@@ -131,6 +131,8 @@ L.probe(providerId, capability): Promise<MarketResult>   // 诊断页「测试�
 L.setCredential(profileId, value|null): void             // owner：该凭据档代际 fence；peer：no-op
 L.clearCache(): void             // 同步、幂等：清 L2 缓存与 last-good；不清预算、不动熔断、不发请求；peer / none 时 no-op
 L.onEvent(cb): () => void        // cb({ type, at, generation, … })；dispose 后不再回调
+                                 // generation = 选举代际（与 state().generation、描述符、网关握手同一个数）；
+                                 // 已被替换的旧服务实例发出的迟到事件丢弃（引擎分册 §2.9）
 connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, request, close }
 ```
 

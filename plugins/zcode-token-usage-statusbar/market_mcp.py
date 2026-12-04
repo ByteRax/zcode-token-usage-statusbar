@@ -439,7 +439,7 @@ TOOLS = [
     },
     {
         "name": "market_list_instruments",
-        "description": "在本地资产目录里按关键词列资产（keyword ≤64 字符；limit 1..50，默认 20；不出网）。",
+        "description": "列出本地资产目录里的资产（keyword 可省略，≤64 字符，省略时不按关键字过滤；market ≤32 字符；limit 1..50，默认 20；不出网）。",
         "inputSchema": {
             "type": "object",
             "properties": {

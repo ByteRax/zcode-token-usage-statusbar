@@ -418,29 +418,42 @@ test("[MC-LC-09] peer 经网关代理查询带回 owner 的结果；owner 不在
   }
 });
 
-test("[MC-LC-10] 代际 fence：旧代际的事件被丢弃，在途请求随 disable 以 cancelled 结算", { timeout: 15000 }, async () => {
+test("[MC-LC-10] 事件出口：服务层代际 ≠ 选举代际的事件照常送达并改写为选举代际；被替换的旧服务实例的迟到事件丢弃；在途请求随 disable 以 cancelled 结算", { timeout: 15000 }, async () => {
+  // 真机缺陷回归：旧实现拿 evt.generation 与选举代际比较，而真实服务的 generation 是它自己的计数
+  // （enable / applyConfig / 凭据档 fence 时自增）——真实事件全部被丢掉。桩服务以前总发选举代际，盖不住。
   const dir = tmpdir("lc10");
   const L = makeLifecycle(dir);
   try {
     L.applyConfig({ enabled: true });
     await L.activate();
-    const svc = gw.lastService();
+    const svcOld = gw.lastService();
     const gen = L.state().generation;
     const seen = [];
     const off = L.onEvent((e) => seen.push(e));
-    svc.__emitEvent({ type: "quote", generation: gen }); // 当前代际 → 送达
-    svc.__emitEvent({ type: "quote", generation: gen - 1 }); // 旧代际 → 丢弃
-    assert.strictEqual(seen.length, 1);
-    assert.strictEqual(seen[0].generation, gen);
+    svcOld.__emitEvent({ type: "quote", generation: gen + 7 }); // 服务层自己的代际，与选举代际无关
+    assert.strictEqual(seen.length, 1, "不同代际数照样送达");
+    assert.strictEqual(seen[0].generation, gen, "对外的 generation 是选举代际");
     // 在途请求：disable 后以 cancelled 结算，且不再有新的服务调用
-    svc.script.hangQuery = true;
-    const qBefore = lastCalls(svc, "query").length;
+    svcOld.script.hangQuery = true;
+    const qBefore = lastCalls(svcOld, "query").length;
     const pending = L.query({ capability: "quote.latest" });
     await wait(60);
     L.deactivate();
     const r = await pending;
     assert.strictEqual(r.error.code, "cancelled");
-    assert.strictEqual(lastCalls(svc, "query").length, qBefore + 1, "no additional service queries after fence");
+    assert.strictEqual(lastCalls(svcOld, "query").length, qBefore + 1, "no additional service queries after fence");
+    svcOld.__emitEvent({ type: "quote", generation: gen }); // 已被替换的旧服务实例 → 丢弃
+    assert.strictEqual(seen.length, 1, "旧服务实例的迟到事件被丢弃");
+    // 重新启用：新服务实例的事件带新的选举代际
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const svcNew = gw.lastService();
+    assert.notStrictEqual(svcNew, svcOld);
+    const gen2 = L.state().generation;
+    assert.notStrictEqual(gen2, gen);
+    svcNew.__emitEvent({ type: "quote", generation: 1 });
+    assert.strictEqual(seen.length, 2);
+    assert.strictEqual(seen[1].generation, gen2);
     off();
   } finally {
     L.dispose();

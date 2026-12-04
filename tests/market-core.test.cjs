@@ -154,3 +154,24 @@ test("[MC-CORE-10] Token 清洗：原文→sk-…，错误/结果出口统一过
   assert.equal(core.mktValidateQueryParams("quote.batch", { instrumentIds: ["a", "a"] }).normalized.instrumentIds.length, 1);
   assert.equal(core.mktValidateRequestId("../etc"), null);
 });
+
+test("[MC-CORE-11] instrument.search 的 keyword 可省略：省略或空白列出目录（limit 缺省 20），market 过滤仍生效", () => {
+  // 真机缺陷回归：挂载层用 { limit: 50 } 取自选「添加资产」的目录，此前被 required 校验拒绝 → 目录恒为空
+  assert.equal(core.mktValidateQueryParams("instrument.search", { limit: 50 }).ok, true, "不带 keyword 合法");
+  assert.equal(core.mktValidateQueryParams("instrument.search", {}).ok, true);
+  assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: "" }).ok, true, "空串合法");
+  assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: "x".repeat(65) }).ok, false, "长度上限不变");
+  assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: 5 }).ok, false, "类型仍是 string");
+  const total = core.MKT_INSTRUMENTS.length;
+  assert.equal(total, 32, "契约分册 §2：目录全表 32 项");
+  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).length, 32, "省略 → 全表");
+  assert.equal(core.mktSearchInstruments("   ", null, 50).length, 32, "空白 → 不过滤");
+  assert.equal(core.mktSearchInstruments(undefined, null, undefined).length, 20, "limit 缺省 20");
+  assert.equal(core.mktSearchInstruments(undefined, null, 5).length, 5, "limit 仍生效");
+  const ex = core.MKT_INSTRUMENTS[0].exchange;
+  const byMarket = core.mktSearchInstruments("", ex, 50);
+  assert.ok(byMarket.length > 0 && byMarket.length < 32, "market 过滤仍生效");
+  assert.ok(byMarket.every((x) => x.exchange === ex || x.kind === String(ex).toLowerCase()));
+  assert.equal(core.mktSearchInstruments("XAU", null, 50).length, 1, "带关键字仍按关键字过滤");
+  assert.equal(core.mktSearchInstruments("不存在的关键字", null, 50).length, 0);
+});

@@ -131,6 +131,12 @@
 
 - `onEvent(evt)`：`{type:"update"|"quota"|"auth"|"circuit"|"schedule", capability?, instrumentIds?,
   providerId?, at, generation}`；按订阅者的 demand.capabilities 过滤后投递；旧 generation 的事件丢弃。
+- **服务层的 `generation` 是服务自己的计数**（`enable` / `applyConfig` / 凭据档 fence 时自增），与选举代际
+  （描述符、网关握手、`L.state().generation`）不是同一个数。`createMarketLifecycle` 的事件出口（总纲 §4.1b 的
+  `L.onEvent`）因此不比较这两个数：是否「旧代」按**发出事件的服务实例**判定——`fence` / 失去所有权后
+  `service` 置空或换成新实例，旧实例的迟到事件丢弃；转发时把 `generation` 改写为选举代际。拿
+  `evt.generation` 与选举代际直接比较，会把真实服务发出的事件全部丢掉（真机实证：服务代际 2、选举代际 1）。
+  健康快照同理：`L.health()` 与网关 `health` 应答里的 `generation` 都是选举代际，不是服务层自己的计数。
 - 多订阅者共享同一查询（SingleFlight）只发一次上游，但每个订阅者各收一次事件；视图据此 `view.notify`，
   页面单飞重拉（总纲 §4.3），引擎不直接推页面。
 - `disable()`/`dispose()` 后不再发出任何事件；迟到结算不产生事件。
@@ -243,6 +249,7 @@ module.exports = {
 | CORE-08 | `index:SSE:000001` ≠ `equity:SZSE:000001`（sz000001 符号可达也不路由） | G07 | 否 |
 | CORE-09 | 期货连续 ≠ 现货；USD ≠ USDT（assetType 不同不等价） | G07 | 否 |
 | CORE-10 | Token 清洗：原文→`sk-…`，错误/日志/health/snapshot 全出口 | G10 | 否 |
+| CORE-11 | `instrument.search` 的 `keyword` 可省略（契约分册 §1）：省略或空白 → 列出目录（`limit` 缺省 20、上限 50），`market` 过滤仍生效；带关键字仍按关键字过滤 | G07 G12 | 否 |
 
 ### MC-XPORT（受控传输；G10）
 
@@ -291,6 +298,7 @@ module.exports = {
 | LC-17 | `applyConfig` 的 `false` / `0` 值补丁不被忽略：MCP 门 `false` 重新拒绝、刷新间隔 `0` 钳到 30、总开关 `false` 同步停机 | G06 G14 | 否 |
 | LC-18 | 端点路径超长（架构分册 §3.8 第 3 步；按字节计，中文目录名也算）：不建 `market/` 目录、不监听、不写文件，`state()` 为 `none/failed/endpoint-too-long`；查询不抛 | G06 G10 | 否 |
 | LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
+| LC-20 | 事件出口（§2.9）：服务层代际 ≠ 选举代际的事件照常送达、`generation` 改写为选举代际；被替换的旧服务实例（fence 之后）的迟到事件丢弃 | G06 | 否 |
 
 **层间符号约定（整合期定案）**：core 的 `mktIsOwn(table, key)` 是「查表取值」，值可能是 `false` / `0` / `null`；
 判断「有没有这个键」必须用 gateway 私有的 `mktGwHasOwn(obj, key)`（拼接作用域内 lifecycle 共用）。拿
@@ -319,6 +327,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | PROD-03 | 真套接字网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束（关 → 开 → 关）；停用后不可达 | G03 G10 G14 |
 | PROD-04 | 命令行：`--selftest` 退出 0；`--health` 活 owner 0 / 无 owner 3 / 错 token 4 / 代际不符 5；输出不被截断 | G03 G19 |
 | PROD-05 | 挂载层 + 真实引擎：文件落在宿主给的隔离数据目录；诊断 / 设置快照自洽；凭据不出任何出口；总开关关闭同步停机；停用后句柄归零 | G01 G03 G06 G15 |
+| PROD-06 | 真机缺陷回归（零桩）：真实服务发出的事件经 `L.onEvent` 送达且带选举代际；不带关键字的 `instrument.search` 列出目录全表 32 项、零上游请求；挂载层自选快照的 `catalog` 是全表 | G06 G12 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 

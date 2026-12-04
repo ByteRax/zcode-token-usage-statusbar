@@ -82,17 +82,18 @@ const MKT_DEFAULT_WATCHLIST = [
 ];
 const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
 
-/* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。 */
+/* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。
+   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录与
+   MCP market_list_instruments 都这样取全表。 */
 function mktSearchInstruments(keyword, market, limit) {
   const kw = String(keyword == null ? "" : keyword).trim().toLowerCase();
-  if (!kw) return [];
   const cap = limit == null ? 20 : limit;
   const out = [];
   for (const ins of MKT_INSTRUMENTS) {
     if (market && String(market).toLowerCase() !== String(ins.exchange).toLowerCase() &&
       String(market).toLowerCase() !== String(ins.kind).toLowerCase()) continue;
     const hay = (ins.symbol + " " + ins.name.zh + " " + ins.name.en + " " + ins.id).toLowerCase();
-    if (hay.indexOf(kw) >= 0) {
+    if (!kw || hay.indexOf(kw) >= 0) {
       out.push({
         instrumentId: ins.id, symbol: ins.symbol, name: ins.name, exchange: ins.exchange,
         currency: ins.currency, quoteUnit: ins.quoteUnit, kind: ins.kind,

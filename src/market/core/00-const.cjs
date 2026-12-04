@@ -90,7 +90,8 @@ const MKT_CAPABILITIES_STAGE_A = [
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
   "instrument.search": {
-    keyword: { type: "string", min: 1, max: 64, required: true },
+    // keyword 可省略（契约分册 §1）：省略或为空 = 不按关键字过滤，列出目录
+    keyword: { type: "string", min: 0, max: 64 },
     market: { type: "string", max: 16 },
     limit: { type: "int", min: 1, max: 50 },
   },

@@ -309,6 +309,13 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     const overview = await run("overview");
     assert.strictEqual(overview.error.code, "unavailable", "全 BLOCKED：总览显式 unavailable，不造数据");
     assert.strictEqual(overview.module.enabled, true);
+    // 自选「添加资产」的目录：挂载层不带关键字取全表（真机缺陷回归：此前被 required 校验拒绝，目录恒为空）
+    const watch = await run("watchlist");
+    assert.strictEqual(watch.error, null);
+    assert.strictEqual(watch.data.catalog.length, 32, "目录是全表 32 项：" + JSON.stringify(watch.data).slice(0, 200));
+    assert.ok(watch.data.catalog.every((x) => x.instrumentId && x.symbol && x.name));
+    // 诊断页的「代际」与描述符、state() 是同一个数（不是服务层自己的计数）
+    assert.strictEqual(diag.data.health.generation, JSON.parse(fs.readFileSync(path.join(mdir, "owner.json"), "utf8")).generation);
     // 凭据只进引擎、不出现在任何出口（快照 / 诊断 / 日志）
     const SECRET = "SEKTOKEN-prod-7766";
     await h.ctx.settings.update({ values: { market_jin10_token: SECRET } });
@@ -331,4 +338,47 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
   await idle();
   if (baselineSockets != null) assert.strictEqual(sockets(), baselineSockets, "停用后不留监听 / 连接句柄");
   if (baselineTimers != null) assert.ok(timers() <= baselineTimers, "停用后不留定时器：" + timers() + " > " + baselineTimers);
+});
+
+test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际；health 的代际与描述符一致；不带关键字的目录搜索列出全表", { timeout: 15000 }, async () => {
+  // 真机缺陷回归（零桩）：服务层代际（enable / applyConfig 自增）与选举代际不是同一个数，旧的事件出口
+  // 拿两者比较，把真实服务的事件全部丢掉——桩服务总是发选举代际，桩测试盖不住。
+  const E = require(PRODUCT);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprod6-"));
+  const L = E.createMarketLifecycle({ dataPath: work, log: { info() {}, warn() {}, error() {} } });
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    L.applyConfig({ refreshBaseSeconds: 60 }); // 挂载层启动后会下发完整配置：服务层代际由此与选举代际错开
+    const electionGen = L.state().generation;
+    const seen = [];
+    const off = L.onEvent((e) => seen.push(e));
+    L.setCredential("jin10", "sentinel-token-123");
+    assert.strictEqual(seen.length, 1, "真实服务发出的 auth 事件必须送达");
+    assert.strictEqual(seen[0].type, "auth");
+    assert.strictEqual(seen[0].generation, electionGen, "事件代际 = 选举代际");
+    off();
+    L.setCredential("jin10", null);
+    assert.strictEqual(seen.length, 1, "退订后不再回调");
+    const descriptorGen = JSON.parse(fs.readFileSync(path.join(work, "market", "owner.json"), "utf8")).generation;
+    assert.strictEqual(descriptorGen, electionGen);
+    assert.strictEqual((await L.health()).generation, electionGen, "health 的 generation 是选举代际，不是服务层自己的计数");
+    // 网关 health 应答（peer 视角）与上面是同一个数
+    const token = fs.readFileSync(path.join(work, "market", "auth"), "utf8").trim();
+    const c = E.connectGateway(path.join(work, "market", "gw.sock"), { auth: token, role: "peer", instanceId: "prod6", timeoutMs: 3000 });
+    try {
+      const reply = await c.request({ id: "h", generation: electionGen, action: "health" });
+      assert.ok(!reply.error, "peer health 成功：" + JSON.stringify(reply).slice(0, 200));
+      assert.strictEqual(reply.result.generation, electionGen);
+    } finally { c.close(); }
+    const r = await L.query({ capability: "instrument.search", params: { limit: 50 } });
+    assert.strictEqual(r.error, null);
+    assert.strictEqual(r.data.length, 32, "目录全表 32 项（契约分册 §2）");
+    assert.strictEqual((await L.query({ capability: "instrument.search", params: {} })).data.length, 20, "limit 缺省 20");
+    assert.strictEqual((await L.health()).counters.upstreamRequests, 0, "本地目录不出网");
+  } finally {
+    L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });

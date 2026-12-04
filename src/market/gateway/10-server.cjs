@@ -169,7 +169,9 @@ function mktCreateGateway(deps) {
       try { snap = await service.health(); } catch (e) {
         return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, (e && e.code) || "unavailable", (e && e.message) || "health failed")));
       }
-      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(snap, ownerInstanceId, statsSnapshot()));
+      // 与 lifecycle 的 health() 同口径：服务层快照的 generation 是服务自己的计数，对外报选举代际
+      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(
+        Object.assign({}, snap && typeof snap === "object" ? snap : {}, { generation: generation }), ownerInstanceId, statsSnapshot()));
     }
     // query（配置写 / 凭据写 / 订阅 / 通知动作在协议层不存在，§4.2）
     var leaseMs = mktGwEffectiveLeaseMs(conn.role, req.leaseMs);

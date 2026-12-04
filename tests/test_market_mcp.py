@@ -236,12 +236,17 @@ class MarketMcpContract(unittest.TestCase):
             ("market_news", {"limit": 5}),
             ("market_search_news", {"keyword": "联储", "range": "24h"}),
             ("market_list_instruments", {"keyword": "XAU", "limit": 10}),
+            ("market_list_instruments", {"limit": 32}),   # keyword 可省略：引擎列出目录
         ]
         for i, (name, args) in enumerate(cases):
             r, payload = self.proc.call(name, args, req_id=10 + i)
             self.assertFalse(r["result"]["isError"], "%s 应成功" % name)
             for key in ("data", "source", "timing", "quality", "error"):
                 self.assertIn(key, payload, "%s 投影缺 %s" % (name, key))
+        # 不带 keyword 的调用：转发给网关的 params 里没有 keyword 键，limit 原样透传
+        listed = [req["query"]["params"] for req in self.gateway.requests
+                  if req["query"]["capability"] == "instrument.search"]
+        self.assertIn({"limit": 32}, listed, "省略 keyword 时不往 params 里塞空串：%r" % (listed,))
         caps = [req["query"]["capability"] for req in self.gateway.requests]
         for cap in ("quote.latest", "quote.batch", "chart.intraday", "calendar.economic",
                     "news.feed", "news.search", "instrument.search"):

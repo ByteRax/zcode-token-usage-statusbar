@@ -16,7 +16,7 @@
 
 | 能力 | 阶段 | params 白名单 | 上限与约束 |
 |---|---|---|---|
-| `instrument.search` | A（本地） | `keyword:string[1,64]`、`market?:enum`、`limit?:int[1,50]` | A 阶段只查本地资产目录，不出网；无 provider 声明 |
+| `instrument.search` | A（本地） | `keyword?:string[1,64]`、`market?:enum`、`limit?:int[1,50]` | A 阶段只查本地资产目录，不出网；无 provider 声明。`keyword` 省略或为空 = 不按关键字过滤，列出目录（仍受 `market` 与 `limit` 约束，`limit` 缺省 20）；自选页的「添加资产」目录与 MCP `market_list_instruments` 都靠这一条 |
 | `quote.latest` | A | 无附加参数 | 单资产 |
 | `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项 |
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 属 B |

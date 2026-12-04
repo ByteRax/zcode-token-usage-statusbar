@@ -90,7 +90,8 @@ const MKT_CAPABILITIES_STAGE_A = [
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
   "instrument.search": {
-    keyword: { type: "string", min: 1, max: 64, required: true },
+    // keyword 可省略（契约分册 §1）：省略或为空 = 不按关键字过滤，列出目录
+    keyword: { type: "string", min: 0, max: 64 },
     market: { type: "string", max: 16 },
     limit: { type: "int", min: 1, max: 50 },
   },
@@ -510,17 +511,18 @@ const MKT_DEFAULT_WATCHLIST = [
 ];
 const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
 
-/* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。 */
+/* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。
+   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录与
+   MCP market_list_instruments 都这样取全表。 */
 function mktSearchInstruments(keyword, market, limit) {
   const kw = String(keyword == null ? "" : keyword).trim().toLowerCase();
-  if (!kw) return [];
   const cap = limit == null ? 20 : limit;
   const out = [];
   for (const ins of MKT_INSTRUMENTS) {
     if (market && String(market).toLowerCase() !== String(ins.exchange).toLowerCase() &&
       String(market).toLowerCase() !== String(ins.kind).toLowerCase()) continue;
     const hay = (ins.symbol + " " + ins.name.zh + " " + ins.name.en + " " + ins.id).toLowerCase();
-    if (hay.indexOf(kw) >= 0) {
+    if (!kw || hay.indexOf(kw) >= 0) {
       out.push({
         instrumentId: ins.id, symbol: ins.symbol, name: ins.name, exchange: ins.exchange,
         currency: ins.currency, quoteUnit: ins.quoteUnit, kind: ins.kind,
@@ -4434,7 +4436,9 @@ function mktCreateGateway(deps) {
       try { snap = await service.health(); } catch (e) {
         return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, (e && e.code) || "unavailable", (e && e.message) || "health failed")));
       }
-      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(snap, ownerInstanceId, statsSnapshot()));
+      // 与 lifecycle 的 health() 同口径：服务层快照的 generation 是服务自己的计数，对外报选举代际
+      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(
+        Object.assign({}, snap && typeof snap === "object" ? snap : {}, { generation: generation }), ownerInstanceId, statsSnapshot()));
     }
     // query（配置写 / 凭据写 / 订阅 / 通知动作在协议层不存在，§4.2）
     var leaseMs = mktGwEffectiveLeaseMs(conn.role, req.leaseMs);
@@ -5300,13 +5304,17 @@ function mktCreateLifecycle(deps) {
     return { data: null, error: { code: e.code, message: e.message }, quality: { status: "unavailable", freshness: "unknown" } };
   }
 
-  // ---- 事件出口：旧代际丢弃（总纲 §4.1 硬规则），通知合并由挂载层负责 ----
-  function forwardEvent(evt) {
+  // ---- 事件出口（总纲 §4.1 硬规则：旧代际丢弃；引擎分册 §2.9）----
+  // 服务层有自己的代际计数（enable / applyConfig / 凭据档 fence 时自增），与选举代际不是同一个数：拿
+  // evt.generation 和选举代际比较，会把真实服务的事件全部丢掉（真机实证）。是否「旧代」按发出事件的服务实例
+  // 判定（fence / 失去所有权后 service 置空或换成新实例）；对外的 generation 一律改写为选举代际，
+  // 与 state()、描述符、网关握手是同一个数。
+  function deliverEvent(evt) {
     if (!evt || typeof evt !== "object") return;
-    if (mktGwHasOwn(evt, "generation") && typeof evt.generation === "number" && evt.generation !== generation) return;
+    var out = Object.assign({}, evt, { generation: generation });
     var subs = Array.from(eventSubs);
     for (var i = 0; i < subs.length; i++) {
-      try { subs[i](evt); } catch (e) { /* 订阅者异常不外溢 */ }
+      try { subs[i](out); } catch (e) { /* 订阅者异常不外溢 */ }
     }
   }
 
@@ -5314,7 +5322,9 @@ function mktCreateLifecycle(deps) {
     if (service) return;
     registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
     transport = mktCreateTransport({});
-    service = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log, onEvent: forwardEvent });
+    var fresh = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log,
+      onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
+    service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
   }
 
@@ -5717,7 +5727,9 @@ function mktCreateLifecycle(deps) {
   function ownerHealthView(snap) {
     var stats = null;
     try { stats = gateway ? gateway.stats() : null; } catch (e) { stats = null; }
-    return mktGwOwnerHealthView(snap && typeof snap === "object" ? snap : {}, instanceId, stats);
+    // 服务层快照里的 generation 是服务自己的计数；对外的健康快照一律报选举代际（与描述符、握手同一个数）
+    return mktGwOwnerHealthView(
+      Object.assign({}, snap && typeof snap === "object" ? snap : {}, { generation: generation }), instanceId, stats);
   }
 
   function health() {
