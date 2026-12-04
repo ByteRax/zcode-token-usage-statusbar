@@ -1,6 +1,6 @@
 /* 自动使用 5 小时重置卡回归（specs/auto-reset-card.md）：
- * 纯函数边界（决策/配置/分级/提频/lastUsedAt 解析）+ 集成链路（dry_run 全链不发写、
- * 实弹成功形状、复核否决、B/A 类止损、服务端冷却）。全程替身网络，零真实请求。 */
+ * 纯函数边界（决策/配置/分级/提频/lastUsedAt 解析）+ 集成链路（实弹成功形状、
+ * 复核否决、B/A 类止损、服务端冷却）。全程替身网络，零真实请求。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
@@ -32,21 +32,33 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   for (const raw of [undefined, null]) {
     const c = Q.normalizeAutoResetCfg(raw);
     assert.equal(c.enabled, false);
-    assert.equal(c.dryRun, false);
     assert.equal(c.minUsedPercent, 98);
     assert.equal(c.thresholdsValid, true);
   }
   assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
-  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: 1 }).dryRun, false);
-  const good = Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 80, min_reset_remain_min: 60, max_card_expire_min: 0, cooldown_min: 5, high_water_poll_sec: 120 });
+  const good = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 80, min_reset_remain_min: 60, max_card_expire_min: 45, cooldown_min: 5, high_water_poll_sec: 120 });
   assert.equal(good.enabled, true);
-  assert.equal(good.dryRun, true);
-  assert.equal(good.maxCardExpireMin, 0);
+  assert.equal(good.maxCardExpireMin, 45);
   assert.equal(good.thresholdsValid, true);
   const clamped = Q.normalizeAutoResetCfg({ enabled: true, cooldown_min: 9999, high_water_poll_sec: 1 });
   assert.equal(clamped.cooldownMin, 300);        // 越界钳位
-  assert.equal(clamped.highWaterPollSec, 60);
-  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // 阈值损坏 fail-closed
+  assert.equal(clamped.highWaterPollSec, 30);    // v621：提频下限 60→30
+  /* v621：五键下限统一为 1（用户拍板）。阈值两键的 0 属损坏 fail-closed——绝不静默钳成 1 分钟
+   *（那会让卡只剩 <1 分钟才触发、功能悄悄失灵）；存量 max=0（原「不限」）同款处理。 */
+  for (const k of ["min_reset_remain_min", "max_card_expire_min"]) {
+    const z = Q.normalizeAutoResetCfg({ enabled: true, [k]: 0 });
+    assert.equal(z.thresholdsValid, false, k + "=0 应判阈值损坏");
+    assert.ok(z.configError, k + "=0 应带 configError");
+    const one = Q.normalizeAutoResetCfg({ enabled: true, [k]: 1 });
+    assert.equal(one.thresholdsValid, true, k + "=1 是合法下限");
+  }
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, min_reset_remain_min: 1 }).minResetRemainMin, 1);
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 1 }).maxCardExpireMin, 1);
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 30 }).highWaterPollSec, 30);   // 新下限原样保留
+  const floor10 = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 10 });   // v617 下限 50 放宽到 10
+  assert.equal(floor10.thresholdsValid, true);
+  assert.equal(floor10.minUsedPercent, 10);
+  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // 阈值损坏 fail-closed（7 低于新下限 10 仍拒绝）
   assert.equal(broken.thresholdsValid, false);
   assert.ok(broken.configError);
   const nonObj = Q.normalizeAutoResetCfg("junk");
@@ -78,7 +90,7 @@ test("auto-reset evaluate: resetsAt null and strict-greater boundary", () => {
   assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 120 * 60000 + 1 } } })).ok, true);
   assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 - HOUR } } })).reason, "reset_soon");   // 已过期窗口
 });
-test("auto-reset evaluate: card window strict-less, safety buffer, max=0 unlimited, expired skipped", () => {
+test("auto-reset evaluate: card window strict-less, safety buffer, legacy max=0 fails closed, expired skipped", () => {
   const q = { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 3 * HOUR } };
   assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 + 120 * 60000 }], lastUsedAt: 0 } })).reason, "no_card_in_window");   // 恰等于：严格 <
   assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 + 120 * 60000 - 1 }], lastUsedAt: 0 } })).ok, true);
@@ -88,9 +100,21 @@ test("auto-reset evaluate: card window strict-less, safety buffer, max=0 unlimit
     cards: [{ expireAt: T0 + 30 * 24 * HOUR }, { expireAt: T0 + 45 * 60000 }], lastUsedAt: 0 } }));   // 升序：远卡跳过取近卡
   assert.equal(mix.ok, true);
   assert.equal(mix.decision.cardRemainMs, 45 * 60000);
-  const unlimited = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
-    cards: [{ expireAt: T0 + 30 * 24 * HOUR }], lastUsedAt: 0 }, cfg: Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 0 }) }));
-  assert.equal(unlimited.ok, true);   // 0=不限到期时间
+  const legacy0 = Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 0 });   // v621：存量「不限」配置
+  assert.equal(legacy0.thresholdsValid, false);
+  const z = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 30 * 24 * HOUR }], lastUsedAt: 0 }, cfg: legacy0 }));
+  assert.equal(z.ok, false);          // 绝不因远期卡触发
+  assert.equal(z.reason, "config_error");   // 以配置损坏暂停，而非被钳成 1 分钟后静默改语义
+  const min1 = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 59 * 1000 }], lastUsedAt: 0 }, cfg: Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 1 }) }));
+  assert.equal(min1.ok, true);        // 下限 1 分钟本身可用：卡剩 59s 触发
+  /* 判定函数自身的防线（上面 legacy0 在归一化就被拦，走不到这两行）：即便 cfg 被外部构造成
+   * max=0 且 thresholdsValid=true（热换/注入/调用方绕过归一化），判定也不得把 0 当「不限」放行远期卡。 */
+  const forged = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 30 * 24 * HOUR }], lastUsedAt: 0 },
+    cfg: Object.assign(Q.normalizeAutoResetCfg({ enabled: true }), { maxCardExpireMin: 0, thresholdsValid: true }) }));
+  assert.equal(forged.ok, false, "max=0 不得被当成「不限」放行远期卡");
 });
 test("auto-reset evaluate: gates, cred source, staleness, cooldowns, frozen/busy", () => {
   assert.equal(fire(Object.assign(evalInput({}), { cfg: Q.normalizeAutoResetCfg({}) })).reason, "disabled");
@@ -130,6 +154,12 @@ test("auto-reset high water: only near threshold with usable card, clamped, bloc
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, true), 0);     // 冷却
   assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 600 }), T0, 99, cards, false, false), 600000);
   assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 99, [{ expireAt: T0 + 400 * 60000 }], false, false), 0);   // 卡不在到期窗口附近
+  /* v621：快查间隔下限 60→30，提频地板必须同步——地板若仍写死 60s，填 30 就是假开关 */
+  const p30 = Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 30 });
+  assert.equal(p30.highWaterPollSec, 30);
+  assert.equal(Q.autoHighWaterPollMs(p30, T0, 99, cards, false, false), 30000);   // 30s 真生效（变异：地板回 60000 必红）
+  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 45 }), T0, 99, cards, false, false), 45000);
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, false), 60000);    // 默认值仍 60s
 });
 test("auto-reset normalizeResetStatus.lastUsedAt: sec/ms adaptive, missing zero", () => {
   const v = Q.normalizeResetStatus({ code: 0, data: {
@@ -225,19 +255,6 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
   return { client, clock, calls, writeCfg, dir, state };
 }
 
-test("auto-reset integration: dry-run fires decision, never POSTs /use", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true, dry_run: true } });
-  h.client.tick();
-  const fired = await waitFor(() => h.client.view().autoReset && h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.ok === true);
-  assert.ok(fired, "decision should fire");
-  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // dry_run 绝不发写请求
-  const lr = h.client.view().autoReset.lastResult;
-  assert.equal(lr.dryRun, true);
-  assert.equal(lr.percent, 98);
-  assert.equal(lr.cardRemainMs, 90 * 60000);
-  fs.rmSync(h.dir, { recursive: true, force: true });
-});
-
 test("auto-reset integration: real fire success shape, cooldown set, chains force-refreshed", async () => {
   const h = makeAutoClient({ cfgObj: { enabled: true } });
   h.client.tick();
@@ -252,6 +269,14 @@ test("auto-reset integration: real fire success shape, cooldown set, chains forc
   assert.equal(use.headers["Bigmodel-Target-Type"], "PERSONAL");
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
   assert.ok(h.client.view().autoReset.cooldownSec > 0);
+  const log = h.client.view().autoReset.log;   // v613 事件环：v619 降噪后 hit/ok 在案（fire 不再记）
+  assert.ok(log.some((e) => e.k === "hit"), "判定命中在案");
+  assert.ok(log.some((e) => e.k === "ok"), "核销成功在案");
+  assert.ok(!log.some((e) => e.k === "fire"), "fire 已降噪不记");
+  const okE = log.filter((e) => e.k === "ok").pop();
+  assert.equal(okE.bf, 2);   // v619 重置前剩余（替身命中 percent 98 → 剩余 2）
+  assert.ok(await waitFor(() => typeof okE.af === "number"), "成功后首次新鲜结算补重置后剩余");
+  assert.equal(okE.af, 2);   // 替身额度不变，重置后剩余同值
   /* 成功块自带 tick 强刷两条链：结算1 + 复核1 + 刷新1 = 3 次 quota；status 首轮两族2次 + 刷新1 = 3 */
   assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "quota").length >= 3));
   assert.ok(h.calls.filter((c) => c.kind === "status").length >= 3);
@@ -266,6 +291,8 @@ test("auto-reset integration: fresh recheck veto blocks when live quota already 
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "below_percent"));
   assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // 绝不拿缓存烧卡
   assert.ok(h.calls.filter((c) => c.kind === "quota").length >= 2);   // 结算 + 复核各一次
+  assert.ok(h.client.view().autoReset.log.some((e) => e.k === "hit"), "首次判定命中在案");
+  assert.ok(h.client.view().autoReset.log.some((e) => e.k === "veto" && e.x === "below_percent"), "复核否决在案");
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
@@ -298,13 +325,65 @@ test("auto-reset integration: server-side lastUsedAt cooldown blocks even with c
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
+/* ---------- v621：配置损坏的可观测性（存量 max=0 真机实证的缺陷） ----------
+ * 真机现象：引擎已判 configError 暂停，但面板停在旧帧、仍显「待命中」+ 旧值——配置损坏路径早退不推 onUpdate。
+ * 这里锁三件事：①损坏体现在视图（configError + 原始值回显，非钳位值）；②损坏期间绝不核销；③修好即恢复。 */
+test("auto-reset v621: broken config shows in view with raw value, never fires, resumes when fixed", async () => {
+  // 全新实例直接以损坏配置启动（不先跑一次成功核销，避开冷却干扰）
+  const h = makeAutoClient({ cfgObj: { enabled: true, min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 0, cooldown_min: 10, high_water_poll_sec: 60 } });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset && h.client.view().autoReset.configError === "threshold invalid"),
+    "损坏应体现在视图（而非停在旧帧显待命中）");
+  const v = h.client.view().autoReset;
+  assert.equal(v.cfg.max_card_expire_min, 0, "回显原始值 0，而非钳位后的 1——用户一眼看出错在哪");
+  assert.equal(v.cfg.min_used_percent, 98, "其余合法键原样回显");
+  assert.equal(v.lastDecision.reason, "config_error", "以配置损坏暂停");
+  assert.equal(v.enabled, true, "开关状态照常下发（损坏不等于关闭）");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0, "损坏期间绝不发核销");
+  // 修好配置：视图恢复健康、回显归一值
+  h.writeCfg({ enabled: true, min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 90, cooldown_min: 10, high_water_poll_sec: 60 });
+  h.client.tick();
+  assert.ok(await waitFor(() => !h.client.view().autoReset.configError), "修好配置后应恢复");
+  assert.equal(h.client.view().autoReset.cfg.max_card_expire_min, 90);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset v621: config broken mid-run halts an otherwise-armed setup", async () => {
+  // 高水位提频：已用 98% + 有近到期卡 → bigmodel 源 nextAt 被提到 60s；拨钟 61s 即可触发一次新结算让判定重跑
+  //（不拨钟则源仍在缓存期，改配置后判定根本不跑——用例会因「本来就不会核销」而假绿，已用对照组证伪过一次）
+  const h = makeAutoClient({ cfgObj: { enabled: true, max_card_expire_min: 90 } });
+  h.client.tick();
+  // 运行中改成存量「不限」：三条件本会满足（98% / 卡剩 90 分在窗内），也必须停下
+  h.writeCfg({ enabled: true, max_card_expire_min: 0 });
+  for (let i = 0; i < 4; i++) {
+    h.clock.t += 61 * 1000;
+    h.client.tick();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(h.client.view().autoReset.configError, "threshold invalid", "损坏体现在视图");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0, "多拍内恒不核销");
+  // 对照：同一路径写回合法值 —— 必须真的核销，证明上面的 0 是「配置损坏拦下的」而非路径没走到
+  const g = makeAutoClient({ cfgObj: { enabled: true, max_card_expire_min: 90 } });
+  g.client.tick();
+  g.writeCfg({ enabled: true, max_card_expire_min: 120 });   // 窗须 > 卡剩余（拨钟后约 86 分），否则恒 no_card_in_window——对照组自己就假绿
+  for (let i = 0; i < 4; i++) {
+    g.clock.t += 61 * 1000;
+    g.client.tick();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(g.calls.filter((c) => c.kind === "use").length > 0, "CONTROL: 合法值下同路径应真的核销");
+  assert.ok(await waitFor(() => g.client.view().autoReset.lastResult && g.client.view().autoReset.lastResult.ok === true));
+  fs.rmSync(h.dir, { recursive: true, force: true });
+  fs.rmSync(g.dir, { recursive: true, force: true });
+});
+
 /* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
-test("auto-reset keep-alive: pane on another provider still polls bigmodel and fires decision", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true, dry_run: true } });
+test("auto-reset keep-alive: pane on another provider still polls bigmodel and fires a real use", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true } });
   h.client.noteProvider("");   // 焦点 pane 不在任何 BigModel 模型上
   h.client.tick();
-  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.dryRun === true),
-    "keep-alive should poll bigmodel and reach dry-run decision");
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true),
+    "keep-alive should poll bigmodel and reach a real use");
   assert.ok(h.calls.filter((c) => c.kind === "quota").length >= 1);
   const src = h.client.view().sources.bigmodel;
   assert.equal(src.status, "ok");

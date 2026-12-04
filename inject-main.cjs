@@ -4843,6 +4843,44 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
+/* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI，specs/auto-reset-card.md §6b）：渲染端提交
+ * auto_reset_card 增量补丁。键白名单 7 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
+ * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后
+ * updateConfig 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
+ * updateConfig 原子替换即 mtime 失效）。 */
+const AUTO_RESET_CARD_KEYS = {
+  enabled: "bool",
+  min_used_percent: [10, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200],
+  cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
+};
+async function setAutoResetCardPrefs(patch, wc, requestId) {
+  try {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("bad payload");
+    const curCfg = readCfgCached();
+    const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
+    const next = Object.assign({}, cur);
+    let touched = 0;
+    for (const k of Object.keys(patch)) {
+      const rule = AUTO_RESET_CARD_KEYS[k];
+      if (!rule) continue;
+      const v = patch[k];
+      if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
+      else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
+      next[k] = v;
+      touched++;
+    }
+    if (!touched) throw new Error("no valid keys");
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, {}, curCfg.python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { auto_reset_card: next });
+    cfgCache = null;
+    broadcastPluginState();
+    if (quotaClient) quotaClient.tick();
+    deliverPluginRequest(wc, requestId, { ok: true, applied: next });
+  } catch (e) {
+    LOG("auto-reset-card prefs failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
 /* 侧边栏「上下文洞察」入口开关（⚙ 面板）：原子写 config.json 的 insights_entry_enabled（缺省开）。
  * 扩展进程监听运行目录的 config.json，写入后自行重打 nav.primary 条目的可见性，这里不用通知它。 */
 async function setInsightsEntryEnabled(enabled, wc, requestId) {
@@ -5841,6 +5879,8 @@ async function pollPluginRequests() {
           setResetBadgeEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "insights-entry" && typeof req.enabled === "boolean") {
           setInsightsEntryEnabled(req.enabled, wc, req.requestId);
+        } else if (req && req.action === "auto-reset-card" && req.patch && typeof req.patch === "object") {
+          setAutoResetCardPrefs(req.patch, wc, req.requestId);   // v613：⚙ 自动使用重置卡参数写入
         } else if (req && req.action === "mobile-relay") {
           if (typeof req.enabled === "boolean") await setMobileRelayEnabled(req.enabled, wc, req.requestId);
           else deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid enabled" });
