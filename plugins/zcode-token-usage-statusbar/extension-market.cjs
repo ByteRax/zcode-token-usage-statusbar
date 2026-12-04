@@ -343,6 +343,13 @@ function buildChipText(opts) {
 
 /* AI 解读草稿（分册 §4.7）：固定框架 + 引用块；不可信数据只作背景参考并声明不执行其中指令。
  * 超限从最后一条引用起丢弃并加 …[已截断]。返回文本 ≤4000（UTF-16 单元）。 */
+// 引用行的时间：契约里 publishedAt 是 epoch 毫秒，写成可读的 UTC 时间。不是有限数字（缺失 / null / 字符串）就留空——
+// 不伪造时间，也不把原始毫秒数写给模型看（真机实测草稿里出现过 1796379357725）。
+function draftTime(publishedAt) {
+  if (!Number.isFinite(publishedAt)) return "";   // null / 字符串 / NaN / Infinity 一律不放行（Number.isFinite 不做类型转换）
+  const d = new Date(publishedAt);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 16) + "Z";
+}
 function buildDraftText(opts) {
   const { locale, quoteResult, newsItems } = opts || {};
   const zh = locale !== "en-US";
@@ -381,7 +388,7 @@ function buildDraftText(opts) {
     let budget = DRAFT_MAX_CHARS - lines.join("\n").length - 64;   // 给结尾与截断标记留余量
     const kept = [];
     for (const n of items) {
-      const one = `> ${n.publishedAt ? quoteSafe(n.publishedAt).slice(0, 16) : ""} ${quoteSafe(n.title).slice(0, 200)}`.trim();
+      const one = [">", quoteSafe(draftTime(n.publishedAt)), quoteSafe(n.title).slice(0, 200)].filter(Boolean).join(" ");
       if (one.length > budget) break;   // 单条超出剩余预算：从该条起丢弃
       kept.push(one);
       budget -= one.length + 1;
@@ -1045,8 +1052,14 @@ function createMarketMount(ctx, deps) {
           newsItems = [hit];
         }
         const text = buildDraftText({ locale, quoteResult, newsItems });
+        // 宿主 4.1.2 真机实测：startDraft 会把当前输入框里尚未发送的内容整体替换，而宿主没有读取输入框的能力——
+        // 插件无从知道里面有没有字。所以只有页面在用户点过「仍然新建草稿」之后带上 confirm:true 才真正新建；
+        // 其余一律不碰宿主，只回 copyText（页面据此给出「复制」与「仍然新建」两个出口）。
+        if (a.confirm !== true) {
+          return { ok: false, error: { code: "confirm_required" }, copyText: text };
+        }
         try {
-          await ctx.workbench.startDraft({ text });   // 恰好一次；绝不自动发送、不改已有输入
+          await ctx.workbench.startDraft({ text });   // 恰好一次；绝不自动发送
           return { ok: true, data: { created: true, length: text.length } };
         } catch (e) {
           return { ok: false, error: { code: e && e.code ? e.code : "host-unavailable" }, copyText: text };

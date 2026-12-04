@@ -501,3 +501,86 @@ test("[MC-VIEW-17] watchlist group renders as a text pill and edits submit watch
   await v.flush();
   assert.strictEqual(lastGroupAction().group, "", "清空即清除分组");
 });
+
+/* ---------- [MC-VIEW-18] AI 草稿先确认 ---------- */
+// 宿主的 startDraft 会替换输入框里尚未发送的内容（分册 §3.7 真机结论），而页面读不到输入框：
+// 首次点击不带 confirm；只有用户点「仍然新建草稿」那一次才带 confirm:true。
+test("[MC-VIEW-18] AI draft asks first: the first click sends draft.create without confirm, only 'create anyway' sends confirm:true, copy goes to the clipboard", { timeout: 10000 }, async () => {
+  const newsItem = { id: "n1", providerId: "jin10", publishedAt: T0, title: "美联储会议纪要发布", importance: 3 };
+  const DRAFT = "【行情解读请求】\n…草稿文本…";
+  const writes = [];
+  const actions = [];
+  const tools = allSectionTools({ news: () => proj("news", { items: [newsItem], cursor: null, hasMore: false }) });
+  tools.market_action = (input) => {
+    actions.push(JSON.parse(JSON.stringify(input)));
+    if (input.action !== "draft.create") return { ok: false, error: { code: "invalid-input" } };
+    return input.confirm === true
+      ? { ok: true, data: { created: true, length: DRAFT.length } }
+      : { ok: false, error: { code: "confirm_required" }, copyText: DRAFT };
+  };
+  const v = loadMarketView("extension-view-market.js", tools, {
+    navigator: { clipboard: { writeText: (text) => { writes.push(text); return Promise.resolve(); } } },
+  });
+  await v.flush();
+  v.tabs[4].click();   // 快讯
+  await v.flush();
+  const confirmRow = () => v.content().all("div").find((d) => d.className === "row"
+    && d.children.some((c) => c.textContent === "仍然新建草稿"));
+  assert.ok(findBtn(v.content(), "AI 解读"), "快讯行有「AI 解读」按钮");
+  assert.ok(!v.htmlText().includes("替换输入框"), "确认之前没有替换提示");
+  findBtn(v.content(), "AI 解读").click();
+  await v.flush(); await v.flush();
+  assert.deepStrictEqual(actions, [{ action: "draft.create", kind: "news", id: "n1" }], "首次点击不带 confirm");
+  assert.ok(v.content().all("span").some((s) => s.textContent === "新建草稿会替换输入框里尚未发送的内容"), "回执 confirm_required 后出现替换提示");
+  assert.ok(findBtn(v.content(), "复制解读文本") && findBtn(v.content(), "仍然新建草稿"), "两个出口都在");
+  // 「复制解读文本」：只写剪贴板、不提交第二次；确认行收起，文本仍可再复制
+  findBtn(v.content(), "复制解读文本").click();
+  await v.flush();
+  assert.deepStrictEqual(writes, [DRAFT], "复制写入剪贴板");
+  assert.strictEqual(actions.length, 1, "复制不提交第二次");
+  assert.strictEqual(confirmRow(), undefined, "复制后确认行收起");
+  assert.ok(findBtn(v.content(), "复制解读文本"), "文本仍可再复制");
+  // 再点一次「AI 解读」→「仍然新建草稿」：只有这一次带 confirm:true；成功后提示行消失
+  findBtn(v.content(), "AI 解读").click();
+  await v.flush(); await v.flush();
+  assert.strictEqual(actions.length, 2);
+  findBtn(v.content(), "仍然新建草稿").click();
+  await v.flush(); await v.flush();
+  assert.deepStrictEqual(actions[2], { action: "draft.create", kind: "news", id: "n1", confirm: true }, "只有「仍然新建草稿」带 confirm:true");
+  assert.strictEqual(confirmRow(), undefined, "新建成功后提示行消失");
+  assert.ok(!findBtn(v.content(), "复制解读文本"), "新建成功后复制行也消失");
+  assert.strictEqual(v.get("mktToast").textContent, "草稿已放入输入框，编辑后再发送");
+  assert.strictEqual(writes.length, 1, "新建不走剪贴板");
+
+  // 新建失败：文本留着，行里只剩「复制」（降级形态），不再出现「仍然新建草稿」
+  const v2 = loadMarketView("extension-view-market.js", Object.assign({}, tools, {
+    market_action: (input) => {
+      if (input.action !== "draft.create") return { ok: false, error: { code: "invalid-input" } };
+      return input.confirm === true
+        ? { ok: false, error: { code: "host-unavailable" }, copyText: DRAFT }
+        : { ok: false, error: { code: "confirm_required" }, copyText: DRAFT };
+    },
+  }));
+  await v2.flush();
+  v2.tabs[4].click();
+  await v2.flush();
+  findBtn(v2.content(), "AI 解读").click();
+  await v2.flush(); await v2.flush();
+  findBtn(v2.content(), "仍然新建草稿").click();
+  await v2.flush(); await v2.flush();
+  assert.ok(findBtn(v2.content(), "复制解读文本"), "新建失败后仍可复制");
+  assert.ok(!findBtn(v2.content(), "仍然新建草稿"), "失败后不再重复提供新建");
+  assert.strictEqual(v2.get("mktToast").textContent, "草稿创建失败，文本已备好可复制");
+
+  // 英文界面：提示与按钮文案跟随语言（页面语言取自投影的 locale，所以夹具投影也要标 en-US）
+  const toolsEn = allSectionTools({ news: () => proj("news", { items: [newsItem], cursor: null, hasMore: false }, { locale: "en-US" }) });
+  toolsEn.market_action = tools.market_action;
+  const v3 = loadMarketView("extension-view-market.js", toolsEn, { locale: "en-US" });
+  await v3.flush();
+  v3.tabs[4].click();
+  await v3.flush();
+  findBtn(v3.content(), "AI note").click();
+  await v3.flush(); await v3.flush();
+  assert.ok(findBtn(v3.content(), "Create draft anyway") && findBtn(v3.content(), "Copy draft text"), "英文按钮文案");
+  assert.ok(v3.htmlText().includes("Creating the draft replaces the unsent text in the composer"), "英文替换提示");
+});

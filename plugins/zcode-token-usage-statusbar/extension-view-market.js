@@ -194,7 +194,7 @@
         calRange: "today", calImportance: 0, calKeyword: "",
         newsExtra: [], newsCursor: null, newsHasMore: false, newsFilter: "",
         watchSearch: "", confirmReset: false, confirmCacheKeepGood: false, credDraft: "",
-        draftCopy: null, toastTimer: null, disSeq: 0
+        draftCopy: null, draftConfirm: null, toastTimer: null, disSeq: 0
       };
 
       /* ---------- 小工具 ---------- */
@@ -250,6 +250,7 @@
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
           more: "加载更多", noMore: "没有更多了", remoteSearchOff: "远程搜索未开放，当前只在已加载内容里过滤",
           draft: "AI 解读", draftCopy: "复制解读文本", copied: "已复制", draftFail: "草稿创建失败，文本已备好可复制",
+          draftWarn: "新建草稿会替换输入框里尚未发送的内容", draftGo: "仍然新建草稿", draftDone: "草稿已放入输入框，编辑后再发送",
           srcPrefix: "来源", origLink: "原文", filterBtn: "过滤", rangeHint: "引擎当前返回的是 @R 窗口",
           setEnabled: "总开关（启用即联网）", setEnabledD: "开启后引擎按需求采集；关闭立即停采并保留自选与偏好。",
           setChip: "状态条芯片", chipMode: "模式", chipInstr: "品种", chipFixed: "固定", chipCompact: "紧凑", chipHidden: "隐藏",
@@ -278,6 +279,7 @@
           err_timeout: "请求超时", err_network: "网络异常", err_http: "服务返回错误", err_parse: "响应解析失败",
           err_invalid_data: "数据校验未通过", err_stale: "仅有过期数据", err_budget: "本地日预算已用尽",
           err_cancelled: "已取消", err_unavailable: "暂无可用数据", err_invalid_input: "请求参数无效",
+          err_confirm_required: "需要先确认：新建草稿会替换输入框里尚未发送的内容",
           refreshDisabled: "行情模块未启用，先在设置里开启", refreshDisabledNoSrc: "没有已准入的数据源，刷新不会发起请求",
           quality: "质量", freshness: "新鲜度", marketUnknown: "A 阶段没有交易时钟：休市不按故障显示",
           gen: "代际", at: "数据时间"
@@ -310,6 +312,8 @@
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
           more: "Load more", noMore: "No more items", remoteSearchOff: "Remote search unavailable; filtering loaded items only",
           draft: "AI note", draftCopy: "Copy draft text", copied: "Copied", draftFail: "Draft failed; text ready to copy",
+          draftWarn: "Creating the draft replaces the unsent text in the composer", draftGo: "Create draft anyway",
+          draftDone: "Draft placed in the composer — edit, then send",
           srcPrefix: "Source", origLink: "link", filterBtn: "Filter", rangeHint: "Engine currently returns the @R window",
           setEnabled: "Master switch (enables network)", setEnabledD: "When on, the engine collects on demand; off stops everything and keeps your watchlist and preferences.",
           setChip: "Status chip", chipMode: "Mode", chipInstr: "Instrument", chipFixed: "Fixed", chipCompact: "Compact", chipHidden: "Hidden",
@@ -338,6 +342,7 @@
           err_timeout: "Timed out", err_network: "Network problem", err_http: "Server error", err_parse: "Parse failed",
           err_invalid_data: "Data validation failed", err_stale: "Only stale data available", err_budget: "Local daily budget used up",
           err_cancelled: "Cancelled", err_unavailable: "No data available", err_invalid_input: "Invalid input",
+          err_confirm_required: "Needs confirmation: creating the draft replaces unsent text in the composer",
           refreshDisabled: "Module is off; enable it in Settings", refreshDisabledNoSrc: "No approved source; refresh would send nothing",
           quality: "Quality", freshness: "Freshness", marketUnknown: "No trading clock in Release A: market hours are never an error",
           gen: "Gen", at: "As of"
@@ -1041,10 +1046,18 @@
           var db = el("button", "mkt-btn", t("draft"));
           db.onclick = async function () {
             db.disabled = true;
+            // 第一次不带 confirm：宿主的 startDraft 会替换输入框里尚未发送的内容（分册 §3.7），插件读不到输入框，
+            // 所以先只拿文本，由下面的提示行让用户在「复制」与「仍然新建」之间选；后者才带 confirm 再提交
             var res = await doAction("draft.create", { kind: "news", id: n.id });
             if (res && !res.ok) {
-              if (res.copyText) { S.draftCopy = String(res.copyText); showToast(t("draftFail")); render(); }
-              else showToast((res.error && errText(res.error)) || t("opFail"));
+              if (res.copyText) {
+                S.draftCopy = String(res.copyText);
+                S.draftConfirm = res.error && res.error.code === "confirm_required" ? { kind: "news", id: n.id } : null;
+                if (!S.draftConfirm) showToast(t("draftFail"));
+                render();
+              } else showToast((res.error && errText(res.error)) || t("opFail"));
+            } else if (res && res.ok) {
+              S.draftConfirm = null; S.draftCopy = null; render();
             }
           };
           side.appendChild(db);
@@ -1053,8 +1066,7 @@
         });
         if (S.draftCopy) {
           var cr = el("div", "row");
-          var cb = el("button", "mkt-btn on", t("draftCopy"));
-          cb.onclick = function () {
+          var copyDraft = function () {
             var done = function () { showToast(t("copied")); };
             try {
               if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
@@ -1062,6 +1074,28 @@
               } else done();
             } catch (e) { done(); }
           };
+          var cb;
+          if (S.draftConfirm) {
+            // 确认行：提示文案是固定字符串（不拼上游内容），两个出口——复制不动输入框；仍然新建才带 confirm
+            cr.appendChild(el("span", "mkt-note-line", t("draftWarn")));
+            var go = el("button", "mkt-btn on", t("draftGo"));
+            go.onclick = async function () {
+              go.disabled = true;
+              var res = await doAction("draft.create", { kind: S.draftConfirm.kind, id: S.draftConfirm.id, confirm: true });
+              if (res && res.ok) { S.draftConfirm = null; S.draftCopy = null; showToast(t("draftDone")); }
+              else {
+                S.draftConfirm = null;   // 新建失败：文本留着，行里只剩「复制」
+                showToast(res && res.copyText ? t("draftFail") : ((res && res.error && errText(res.error)) || t("opFail")));
+              }
+              render();
+            };
+            cr.appendChild(go);
+            cb = el("button", "mkt-btn", t("draftCopy"));
+            cb.onclick = function () { copyDraft(); S.draftConfirm = null; render(); };
+          } else {
+            cb = el("button", "mkt-btn on", t("draftCopy"));
+            cb.onclick = copyDraft;
+          }
           cr.appendChild(cb);
           card.appendChild(cr);
         }

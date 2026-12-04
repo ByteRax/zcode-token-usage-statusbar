@@ -55,6 +55,7 @@ Draft PR 阶段：模块默认关闭（`market_enabled=false`），四个候选�
 | `error.rate_limit` | `rate_limit` | 已限流，稍后自动恢复 | Rate limited; will retry later |
 | `error.network`/`timeout`/`http`/`parse`/`invalid_data` | 对应码 | 网络异常，已保留上次数据（如有） | Network problem; last good data kept if any |
 | `error.disabled` | 工具回 `disabled` | 行情模块未启用 | Market module is off |
+| `error.confirm_required` | 动作回 `confirm_required`（只有 `draft.create`） | 需要先确认：新建草稿会替换输入框里尚未发送的内容（页面另给「复制 / 仍然新建」两个按钮） | Needs confirmation: creating the draft replaces unsent text in the composer |
 | 休市说明 | `marketStatus=unknown` 恒定 | A 阶段没有交易时钟，不把休市显示为故障/过期 | No trading clock in Release A; market hours are never shown as an error |
 
 错误码到文案的映射是**穷举表**：未知码按原文码展示（`textContent`），不美化、不折叠成「错误」。
@@ -79,7 +80,7 @@ Draft PR 阶段：模块默认关闭（`market_enabled=false`），四个候选�
 | 日历 星级/前值/预期/公布值 | 事件行 | 只展示；缺失显示 `—` | — |
 | 快讯 搜索 | 快讯页 | `news.search {keyword}`；A 未实现远程搜索时按钮禁用：`远程搜索未开放，当前只在已加载内容里过滤` / `Remote search unavailable; filtering loaded items only` | 关键词为空禁用 |
 | 快讯 加载更多 | 快讯页 | `news.more {cursor}` | `hasMore=false` 或无游标：`没有更多了` / `No more items` |
-| 快讯 AI 解读草稿 | 快讯行 | `draft.create {kind:"news", id}`；失败回执带 `copyText` → 出现「复制」按钮（剪贴板由用户点击触发） | 无数据不渲染；**绝不自动发送、不写已有输入框**（总纲 §5.7） |
+| 快讯 AI 解读草稿 | 快讯行 | `draft.create {kind:"news", id}` 先回 `confirm_required` + `copyText` → 快讯卡末尾出现提示行「新建草稿会替换输入框里尚未发送的内容」和两个按钮：「复制解读文本」（写剪贴板）、「仍然新建草稿」（带 `confirm:true` 再调）；`startDraft` 失败的回执同样带 `copyText` → 提示行只剩「复制解读文本」 | 无数据不渲染；**绝不自动发送**；用户点「仍然新建草稿」之前不碰输入框（分册 §3.7 / §4.7） |
 | 设置 总开关 | 设置页 | `settings.update {values:{market_enabled}}`，即时生效并在旁边回显引擎状态 | — |
 | 设置 芯片模式/品种 | 设置页 | `chip.set {mode, instrumentId?}`；`events/rotate` 在 A 会被引擎回 `unsupported`，选项照实标注（A 降级为 fixed） | 品种未选时禁用：`先选择品种` / `Pick an instrument first` |
 | 设置 涨跌色 | 设置页 | `settings.update {values:{market_color_mode}}`（cn/intl），即时反映到页面根 `data-colormode` | — |
@@ -158,7 +159,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
    `eastmoney.com`、`jin10.com`、`finance.sina.com.cn`、`sina.com.cn`、`tencent.com`。
    不满足 → 按**纯文本**渲染 URL（可复制、不可点击）。链接恒带 `rel="noopener noreferrer"` + `target="_blank"`。
 3. 不加载远程脚本、字体、CDN；页面不发起任何直连网络请求（数据只经 `market_snapshot`）。
-4. AI 草稿：点击「新建 AI 解读草稿」才调用 `draft.create`，失败降级为「复制」按钮；页面绝不自动发送。
+4. AI 草稿：点击「新建 AI 解读草稿」才调用 `draft.create`；第一次调用不带确认，只拿到文本并显示「复制解读文本 / 仍然新建草稿」两个出口，后者才真正新建；失败降级为「复制」按钮；页面绝不自动发送。
 
 ## 8. 视图消费投影（页面侧最小契约）
 
@@ -196,6 +197,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 | `[MC-VIEW-15]` 凭据「保存」跟着输入长度走：<8 或 >256 字符禁用并带原因，范围内可点并只提交一次 `credential.set`；提交后输入框清空 | §4 设置凭据 | G12 |
 | `[MC-VIEW-16]` 自选目录搜索随输入在本地过滤（名称或代码，大小写不敏感），重渲染后保留输入，「添加」提交对应 `instrumentId` | §4 自选添加 | G12 |
 | `[MC-VIEW-17]` 自选分组以纯文本徽标显示，输入框带出当前分组；改动提交 `watch.group`（带 `instrumentId`，截到 32 字符，清空即清除；去空白在挂载层 MC-EXT-06d） | §4 自选分组 | G12 |
+| `[MC-VIEW-18]` AI 草稿先确认：首次点击只提交不带 `confirm` 的 `draft.create`；拿到 `confirm_required` 后出现替换提示与「复制解读文本」「仍然新建草稿」两个按钮；只有后者带 `confirm:true` 再提交，成功后提示行消失；「复制」走剪贴板且不提交第二次 | §4 AI 草稿 | G15 |
 
 离线视觉取证（harness 截图，非实机证据）与测试编号同见 `tests/extension-view-market.test.cjs` 文件头与
 QA 目录 README。

@@ -148,6 +148,7 @@ function loadMarketView(file, tools, opts = {}) {
   };
   window.__calls = [];
   const sandbox = { window, document: doc, URL, setTimeout, clearTimeout, console };
+  if (opts.navigator) sandbox.navigator = opts.navigator;   // 需要观察剪贴板写入的用例自己注入（页面只在用户点击时写剪贴板）
   vm.createContext(sandbox);
   vm.runInContext(script, sandbox, { filename: file });
   const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };

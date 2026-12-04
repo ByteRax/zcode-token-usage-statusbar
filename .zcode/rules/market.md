@@ -73,6 +73,11 @@
 - **自选 JSON 有 `groups`**：`{"version":1,"items":[],"highFreq":[],"groups":{}}`；归一只认仍在自选里的资产与非空字符串
   （≤32），`persistWatchlist()` 负责在删自选项时带掉分组。投影的 `group` 来自这里，别再硬编码空串。
 - **草稿引用块里的不可信文本先过 `quoteSafe()`**：压平换行、中和结束标记；直接拼 `title` 会让伪造的结束标记逃逸。
+- **`workbench.startDraft` 会替换输入框里尚未发送的内容**（ZCode 4.1.2 真机实测；公开文档写的「不覆盖」与实机不符），
+  而宿主没有读取输入框的能力。任何调用它的路径都必须先让用户在页面上确认（`draft.create` 的 `confirm:true` 只有页面
+  的「仍然新建草稿」能带上），并留一个只写剪贴板的出口；别照着文档直接调。
+- **草稿里的时间是格式化后的字符串**：`publishedAt` 是 epoch 毫秒，先转成 `YYYY-MM-DDTHH:mmZ` 再进引用行；
+  直接 `String()` 会把 `1796379357725` 这种原始毫秒数写给模型看（真机实测）。
 - **`instrument.search` 的 `keyword` 可省略**：省略 = 列出本地目录（`limit` 缺省 20）。自选页「添加资产」的目录
   和 MCP `market_list_instruments` 都依赖这一条；别把校验改回必填。
 

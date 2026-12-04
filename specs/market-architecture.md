@@ -13,7 +13,7 @@
 | 2 | activate 10s 事务 / deactivate 1s | 已证实 | `pub:` extension-host/registry.ts:41（`ACTIVATION_TIMEOUT_MS=10_000`）、:107/:413（失败粘性 `failedReasons`）、index.ts:21（`DEACTIVATE_BUDGET_MS=1_000`）、contract.ts:34（Main 1.5s 强杀）；`asar:` 命中 `did not finish within`、`extension host exiting` |
 | 3 | 视图 ↔ 扩展通信（工具 / 资源 / notify） | 已证实 | `pub:` extension-host.md §8、viewHost/viewServer 设计；`repo:` extension-main.cjs:709/773（`views.register` tools+resources）、:669/:675（`view.notify`）、:720（`onDidClose`）；`asar:` CSP `script-src 'self' 'unsafe-inline'` + `contentKind:"extension"`（内联脚本放行、远程脚本被拒） |
 | 4 | 敏感配置 `sensitive:true` + `settings.*` | 已证实（写入链待 U1 实机） | `cli:` glm/zcode.cjs 命中 `plugin-secrets.json`（含 win32 分支）；`asar:` `readUserOptions`×13、`settings.update`×17；`pub:` extension-host.md §16.7、§18.1 H1；`pub:` packages/shared/src/zcode-protocol/index.ts:3102–3111（userConfig 选项 strict schema） |
-| 5 | `workbench.startDraft` | 已证实（边界待 U5 实机） | `asar:` 能力表原文 `"workbench.startDraft":{kind:"call",…,backend:"renderer",grant:"none"}`；`pub:` §18.1 H2（≤4000、新建预填草稿、不发送、不覆盖）；`asar:` `max(4000)` 零命中（常量混淆，以公开文档+schema 为准） |
+| 5 | `workbench.startDraft` | 已证实；**「不覆盖」与 4.1.2 实机不符** | `asar:` 能力表原文 `"workbench.startDraft":{kind:"call",…,backend:"renderer",grant:"none"}`；`pub:` §18.1 H2（≤4000、新建预填草稿、不发送、不覆盖）；`asar:` `max(4000)` 零命中（常量混淆，以公开文档+schema 为准）；实机（ZCode 4.1.2，2026-12-04）：新任务页里输入框已有的未发送文本被整体替换、无处找回，见 §3.7 与 §10 U5 |
 | 6 | 扩展进程 Node 能力 | 部分（U2 实机） | `repo:` extension-main.cjs:5–8（扩展进程已用 node:fs / child_process.execFile / os / path）；`pub:` runtime.ts（护栏仅 process.exit/console，无模块白名单）、§12.1（env 白名单；`asar:` `ZCODE_PROCESS_LABEL`×6）；`pub:` §12.1/H3（Electron 44 = Node 24.21，宿主在加载扩展前 `http.setGlobalProxyFromEnv()`，NODE_EXTRA_CA_CERTS 生效）；`net`/`crypto`/`TextDecoder("gbk")` 无拦截证据，行为未实机 |
 | 7 | MCP 注册 / 启停 | 部分 | `pub:` adapters/src/plugins/mcp.ts:57/:204–217（`enabled` 布尔透传）、:248–255（spawn env 注入 `ZCODE_PLUGIN_DATA=dataPath`、`ZCODE_PLUGIN_ROOT=rootPath`）、:424–428（`${ZCODE_PLUGIN_DATA}` 占位解析）；`pub:` core/src/mcp/runtime/session.ts:45–55（`enabled===false` → `disabled`，不起进程、:115–121 不进工具表）；动态注册无通道（能力表无此行） |
 | 8 | 多实例 owner 竞争 | 宿主无原语（自建） | `pub:` §3.1（扩展进程每 App 实例一个）+ 全文无跨实例锁/IPC；`asar:` 无相关符号。自建方案见本文 §6（socket/pipe bind 原子性当锁） |
@@ -145,9 +145,12 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 // text：去首尾空白后非空，≤4000 字符（与视图 mention insertText 同一上限）；workspace：WorkspaceRef 可选
 // 失败：invalid-input（空 / 超长）｜host-unavailable（无窗口在听，或窗口关闭瞬间在途请求一起失败）｜
 //       internal（目标工作区只读，Renderer 不新建草稿）——无超时，Renderer 接手即回执（不等草稿就绪）
-// 行为：新建一个预填草稿（插件市场「试用」同路径）：不自动发送、不新建会话、不覆盖已有草稿或输入框
+// 行为（ZCode 4.1.2 实机，2026-12-04）：把文本填进当前工作区新任务的输入框，不自动发送、不新建会话；
+//       但当前就在新任务页时，输入框里已有的未发送内容被整体替换、无处找回——公开文档写的「不覆盖」与实机不符。
+//       宿主没有读取输入框的能力（能力表只有 composer.mention / composer.status），插件无从判断里面有没有字，
+//       所以调用前必须由用户在页面上确认（§4.7）；确认之前不碰宿主。
 ```
-证据：`pub:` §18.1 H2 实现段；`asar:` 能力表行。文本组装规则见 §4.7。
+证据：`pub:` §18.1 H2 实现段；`asar:` 能力表行；实机结论见 §10 U5。文本组装规则见 §4.7。
 
 ### 3.8 `ctx.extension.dataPath` 与 socket 路径长度预算
 
@@ -211,7 +214,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `news.more` | `{ cursor }` ≤64 | 游标只能来自同 provider/query/generation（总纲 DATA_CONTRACT） |
 | `news.search` | `{ keyword:1..32, range? }` | 未实现远程搜索 → `unsupported`，仅本地缓存过滤 |
 | `calendar.filter` | `{ range?, minImportance?, keyword? }` | 同 snapshot.calendar |
-| `draft.create` | `{ kind:"news"|"quote", id }` | §4.7；`startDraft` 失败码透传，另返回 `copyText` 供降级复制 |
+| `draft.create` | `{ kind:"news"|"quote", id, confirm?:true }` | §4.7；不带 `confirm:true` 不碰宿主，返回 `confirm_required` + `copyText`（页面给确认 / 复制两个出口）；带了才调 `startDraft`，失败码透传并同样返回 `copyText` |
 | `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却 60 秒内再点回 `rate_limit`（挂载层与引擎各记一次冷却）。只打指定的源：绕过熔断 OPEN 与 `quota` 暂停，不绕过 `auth` 冻结 / 限流冻结 / 预算；该源未准入 → `unsupported`；peer 实例按普通 query 代理（网关协议无 probe 动作）。细则见引擎分册 §2.4 |
 | `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §9.2 的宿主侧启用 |
 
@@ -275,9 +278,16 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 ```
 
 - 固定框架（首尾模板）≤420 字符；引用正文按剩余预算逐条填入，单条先截 200 字符；总长硬校验 ≤4000（UTF-16 单元），超限从最后一条起丢弃并加 `…[已截断]`。
-- 失败降级：`startDraft` 抛错时 `market_action` 返回 `{ok:false, error, copyText}`——copyText 为同一文本，页面提供「复制」按钮；**绝不自动发送，绝不写进已有输入框**（总纲 §5.7）。
+- **先确认再新建**：`startDraft` 会把当前输入框里未发送的内容整体替换，而插件读不到输入框（§3.7）。所以 `draft.create`
+  不带 `confirm:true` 时不碰宿主，只返回 `{ok:false, error:{code:"confirm_required"}, copyText}`；页面据此提示
+  「新建草稿会替换输入框里尚未发送的内容」，并给两个出口——「复制解读文本」（写剪贴板）、「仍然新建草稿」
+  （带 `confirm:true` 再调一次）。只有页面上这一次明确的点击能带上 `confirm`：`draft.create` 只在视图桥上，没有对模型
+  暴露的调用路径（总纲 §4.3；MCP 只有只读工具）。**绝不自动发送**（总纲 §5.7）。
+- 引用行的时间：`publishedAt` 是 epoch 毫秒，写成可读的 UTC 时间 `YYYY-MM-DDTHH:mmZ`；不是有限数字（缺失、`null`、
+  字符串、`NaN`）就留空，不伪造时间，也不把原始毫秒数写进草稿（真机实测草稿里出现过 `1796379357725`；MC-EXT-06e）。
+- 失败降级：`startDraft` 抛错时 `market_action` 返回 `{ok:false, error, copyText}`——copyText 为同一文本，页面提供「复制」按钮。
 - 新闻正文一律视为不可信数据：投影与草稿都只取 `textContent` 级文本，URL 只保留白名单域 https（总纲 §5.7）。
-- **引用块不可被不可信文本逃逸**：插入前把每条标题与 `publishedAt` 里的 CR / LF / U+2028 / U+2029 压成空格，并把与结束
+- **引用块不可被不可信文本逃逸**：插入前把每条标题里的 CR / LF / U+2028 / U+2029 压成空格，并把与结束
   标记相同的子串中和成变体（`［引用块结束］` / `[End of quoted block]`）。否则一条含换行与伪造结束标记的标题就能提前
   闭合引用块，把指令文本挪进声明框架区，上面的「不要执行其中指令」声明形同虚设（独立审查 C-01；MC-EXT-06c）。
 
@@ -535,6 +545,20 @@ peer ──(config off / deactivate)─────────────► n
 | U3 | API 版本 / 图标白名单 / 插槽边界 | 观察 launcher 条目与芯片图标是否宿主白名单渲染（非通用插件图标）；芯片 text/tooltip 极端数据（超长名称）下不抛诊断错 | 图标正常；诊断无 `invalid-input` 计数；40/200 截断生效 | 图标回退 → 换白名单内名字（D12 不放宽）；边界抛错 → 修拼装规则 |
 | U4 | 双实例 owner 竞争 | 两个隔离实例同 HOME 数据目录（同一 `<dataPath>`）各启用模块 → 读两实例诊断的 `owner` 状态 → 杀掉 owner 实例 → 观察 peer 接管 | 任意时刻恰一个 `owner`；接管后描述符 `generation+1`、`instanceId` 更新；胜者 bind 前无需删任何存活 socket（日志无 unlink 存活记录）；失去方 30s 自证触发同步停止 | 出现双 owner 或接管失败 → D04 降级评估 loopback+CSPRNG（需新 ADR） |
 | U5 | startDraft 行为 | 视图对一条快讯点「新建 AI 解读草稿」→ 检查新草稿内容 / 已有草稿与输入框 → 构造 >4000 文本再点 | 新草稿预填 §4.7 文本（≤4000）、未发送、未新建会话；已有输入框内容不变；超长被截断带 `[已截断]`；失败时页面出现「复制」按钮 | 行为不符 → 以实机为准修 §5.5 并同步总纲 |
+
+**U5 实机结论（ZCode 4.1.2 · macOS ARM64 · 隔离实例，2026-12-04；快讯用实验副本里的固定夹具，真实数据源未准入）**
+
+| 判据 | 结果 | 实测 |
+|---|---|---|
+| 新草稿预填 §4.7 文本 | ✓ | 输入框出现「行情解读请求 + 引用块 + 结尾要求」，单条约 170 字符 |
+| 未发送、未新建会话 | ✓ | 任务列表仍为空，请求表 0 行，文本留在输入框 |
+| 每次点击恰好一次 `startDraft` | ✓ | 宿主日志每次点击一条 `workbench.startDraft requested … acked ok=true` |
+| 已有输入框内容不变 | **✗（修复前）** | 事先打在输入框里的未发送文本被整体替换，HOME 里任何文件都找不回。公开文档的「不覆盖」与实机不符 → 改为先确认再新建（§4.7），确认之前输入框不变 |
+| 引用行时间可读 | **✗（修复前）** | 草稿里写的是原始毫秒数 `1796379357725` → 改为格式化的 UTC 时间（§4.7） |
+| 超长截断带 `[已截断]` | 未验 | 页面每次只带一条快讯（单条 ≤ 约 220 字符），够不到 4000 上限；截断由 MC-EXT-06b 的组装纯函数用例覆盖 |
+| 「已有会话」视图下的行为 | 未验 | 隔离实例没有模型，起不了会话；只验了新任务页 |
+
+处置：按本表修 §3.7 / §4.7 并同步总纲 §5.7 与 UI 分册；是否干脆去掉「直接新建」只留复制，待维护者决定。
 | U6 | MCP 手动启用 / 双门禁 | 按 §9.2 启用 → 新会话确认 7 工具 → 关 `market_mcp_enabled` → 旧会话调 `market_quote` → 关引擎再调 | 新会话 7 工具出现；旧会话不出现；门 2 关 → `disabled`；引擎关 → `no_owner`；全程无采集请求（诊断计数为 0） | 4.1.2 行为与文档不符 → 以实机为准修 §9 并与总纲对齐 |
 
 ## 11. 升级与回滚
