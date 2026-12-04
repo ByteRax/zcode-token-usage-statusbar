@@ -37,6 +37,12 @@
 - **分片不能单独 `node --check`**：六层共享一个拼接作用域，只 check 构建产物（与 overlay 分片同坑）。
 - **批量报价的参数位置**：`quote.batch` 的资产列表在 `params.instrumentIds`，不在查询顶层。
 - **语法检查清单里带目录的目标**：`scripts/check_all.py` 把日志名压平（`/` → `__`），别再按路径拼日志文件名。
+- **套接字路径按字节计，上限很小**：macOS 104 字节、Linux 107；宿主数据目录是 `…/plugins/data/<id>@<市场名>/`
+  （46 字节），真实余量只有 6 字节。端点判定只在 `mktEndpointForDir`（`lifecycle/00-owner.cjs`）：先 `gw.sock`、
+  放不下换 `m.s`、再放不下记 `endpoint-too-long` 且不建目录。别在别处拼端点路径；测试别假设端点文件名是 `gw.sock`
+  （读描述符的 `endpoint`）。
+- **隔离实例的 HOME 要短**：HOME 落在长路径下，网关 `listen` 直接 `EINVAL`。真机取证用 `/private/tmp/` 下
+  ≤18 字节的 HOME（要验 `m.s` 回退就用 19~22 字节的）。
 
 ## 3. 验证
 

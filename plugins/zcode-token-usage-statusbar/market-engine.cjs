@@ -4843,6 +4843,7 @@ var MKT_FILE_MODE = 0o600;
 var MKT_OWNER_DESCRIPTOR = "owner.json";
 var MKT_AUTH_FILE = "auth";
 var MKT_ENDPOINT_FILE = "gw.sock";
+var MKT_ENDPOINT_SHORT_FILE = "m.s"; // §3.8 超长回退：端点仍在本目录，文件名省 4 字节
 var MKT_STALE_MARKER_PREFIX = ".stale.";
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
@@ -4865,13 +4866,25 @@ function mktMarketDirOf(dataPath) {
   return mktPath.join(String(dataPath || ""), "market");
 }
 
-// 端点路径：POSIX = <dir>/gw.sock（§3.8 路径预算）；Windows = 具名管道，名字空间扁平无路径限制
-function mktEndpointInDir(dir) {
+// POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限：macOS 实测 104 字节可 listen、105 报 EINVAL
+// （宿主自带 Node v24.21 / darwin 27，2026-12-04）；Linux sun_path 108 取 107。Windows 具名管道无路径限制。
+function mktSocketPathMaxBytes() {
+  return process.platform === "darwin" ? 104 : 107;
+}
+
+// 端点路径的唯一判定点（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false
+// （调用方不启用网关、不建目录、不写文件，诊断记 endpoint-too-long；不回退 loopback、不写半截路径）。
+// Windows = 具名管道，名字空间扁平无路径限制。→ { fits:true, endpoint } | { fits:false, endpoint:"" }
+function mktEndpointForDir(dir) {
   if (mktIsWindows()) {
     var name = "zusage-market-" + mktCrypto.createHash("sha256").update(String(dir)).digest("hex").slice(0, 16);
-    return "\\\\.\\pipe\\" + name;
+    return { fits: true, endpoint: "\\\\.\\pipe\\" + name };
   }
-  return mktPath.join(dir, MKT_ENDPOINT_FILE);
+  var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
+  if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
+  var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
+  if (Buffer.byteLength(short) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: short };
+  return { fits: false, endpoint: "" };
 }
 
 function mktPrepareMarketDir(dir) {
@@ -5242,7 +5255,7 @@ function mktCreateLifecycle(deps) {
     return mktMarketDirOf(dataPath);
   }
   function endpointPath() {
-    return mktEndpointInDir(marketDir());
+    return mktEndpointForDir(marketDir()).endpoint;
   }
 
   // ---- 定时器（全部 unref、按名登记，状态退出即清，架构分册 §8.3） ----
@@ -5439,6 +5452,13 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     var dir = marketDir();
+    // 端点路径预算（架构分册 §3.8 第 3 步）：放不下就不启用网关——不建目录、不参选、不写任何文件。
+    // 先于 mktPrepareMarketDir 判定，留不下空的 market/ 目录；日志不带路径。
+    if (!mktEndpointForDir(dir).fits) {
+      setState("none", "failed", "endpoint-too-long");
+      log.warn(mktScrubText("market engine: endpoint path too long (endpoint-too-long), gateway not started"));
+      return;
+    }
     var prep = mktPrepareMarketDir(dir);
     if (!prep.ok) {
       setState("none", "failed", "unconfigured");

@@ -161,7 +161,7 @@ const MARKET_GW_CAPTURE_NAMES = [
   "mktElectOwner", "mktConfirmOwnership", "mktProbeOwner", "mktStaleEndpointCleanup",
   "mktIsClearNoListenerCode", "mktReadDescriptor", "mktWriteDescriptorSync", "mktReadAuthFile",
   "mktWriteAuthFileSync", "mktGenToken", "mktEndpointIno", "mktPrepareMarketDir", "mktMarketDirOf",
-  "mktEndpointInDir", "mktReleaseDescriptorSync", "mktUnlinkEndpointIfOwn", "mktCleanupStaleMarkers",
+  "mktEndpointForDir", "mktReleaseDescriptorSync", "mktUnlinkEndpointIfOwn", "mktCleanupStaleMarkers",
   "mktSelfVerifyByHandshake", "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
 ];
 

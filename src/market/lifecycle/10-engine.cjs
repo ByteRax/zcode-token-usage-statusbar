@@ -37,7 +37,7 @@ function mktCreateLifecycle(deps) {
     return mktMarketDirOf(dataPath);
   }
   function endpointPath() {
-    return mktEndpointInDir(marketDir());
+    return mktEndpointForDir(marketDir()).endpoint;
   }
 
   // ---- 定时器（全部 unref、按名登记，状态退出即清，架构分册 §8.3） ----
@@ -234,6 +234,13 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     var dir = marketDir();
+    // 端点路径预算（架构分册 §3.8 第 3 步）：放不下就不启用网关——不建目录、不参选、不写任何文件。
+    // 先于 mktPrepareMarketDir 判定，留不下空的 market/ 目录；日志不带路径。
+    if (!mktEndpointForDir(dir).fits) {
+      setState("none", "failed", "endpoint-too-long");
+      log.warn(mktScrubText("market engine: endpoint path too long (endpoint-too-long), gateway not started"));
+      return;
+    }
     var prep = mktPrepareMarketDir(dir);
     if (!prep.ok) {
       setState("none", "failed", "unconfigured");

@@ -25,7 +25,7 @@
 - 视图作用域 `scope:"app"`：标签跨工作区保留、实例不随焦点会话重建（`pub:` §18.1 H5）。
 - settings：`get()` → `{values}`（含敏感值）；`update({values?,clear?})` ≤64 键、键 ≤128 字符、字符串值 ≤16384 字符、同键不可既写又清；`onDidChange` 只在设置页保存 / `settings.update` 成功后触发，**直接改文件不触发**（`pub:` §16.8）。
 - 设置页值归一：`packages/ui/src/settings/pluginConfigPatch.ts:35–44`——sensitive 空串=「不修改」、null=清除；number 经 `Number()` + `Number.isFinite` 校验。
-- 网关目录 `<dataPath>/market/`：`dataPath` 由宿主在激活前 `mkdir -p`（`pub:` registry.ts:86–98、§18.1 H6）；本插件 `<dataPath>/market/gw.sock` 全长预算见 §3.8。
+- 网关目录 `<dataPath>/market/`：`dataPath` 由宿主在激活前 `mkdir -p`（`pub:` registry.ts:86–98、§18.1 H6）；本插件端点 `<dataPath>/market/gw.sock`（放不下时 `m.s`）的长度预算与超长降级见 §3.8。
 
 ### 1.2 公开源码（@ a4b44451）与已安装 4.1.2 的差异
 
@@ -151,20 +151,32 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
 ### 3.8 `ctx.extension.dataPath` 与 socket 路径长度预算
 
-- 形态：`<CLI 插件存储根>/data/<净化插件 id>/`，即 `~/.zcode/cli/plugins/data/zcode-token-usage-statusbar/`（38 字符 id 原样通过净化）；宿主在 `activate` 前已 `mkdir -p`（`pub:` registry.ts:86–98）。与 MCP server 的 `${ZCODE_PLUGIN_DATA}` 同值（§1 表 #7）。
-- POSIX socket 路径上限 104 字节（含 NUL）。预算表（以 `<home>` 展开后计）：
+- 形态：`<CLI 插件存储根>/data/<插件键>/`，插件键是 `<id>@<市场名>`。宿主 4.1.2 隔离实例实测（2026-12-04）：
+  `~/.zcode/cli/plugins/data/zcode-token-usage-statusbar@zusage-marketplace/`（46 字节；早先按 28 字节的裸 id 估算的
+  余量作废）；宿主在 `activate` 前已 `mkdir -p`（`pub:` registry.ts:86–98）。与 MCP server 的 `${ZCODE_PLUGIN_DATA}`
+  同值（§1 表 #7）。
+- POSIX socket 路径按**字节**计（UTF-8：中文目录名每字 3 字节），不含结尾 NUL 的上限：macOS **104**、Linux **107**。
+  macOS 数字是宿主自带 Node（v24.21，darwin 27）实测：104 字节可 `listen`，105 报 `EINVAL`；放不下时 `listen` 直接失败。
+  预算表（以 `<home>` 展开后计）：
 
-| 分量 | 字符 |
+| 分量 | 字节 |
 |---|---|
 | `<home>`（示例 `/Users/smzdm`） | 12 |
-| `/.zcode/cli/plugins/data/` | 26 |
-| `zcode-token-usage-statusbar` | 28 |
+| `/.zcode/cli/plugins/data/` | 25 |
+| `zcode-token-usage-statusbar@zusage-marketplace` | 46 |
 | `/market/` | 8 |
 | `gw.sock` | 7 |
-| 合计（示例 home） | **81** / 103 可用 |
+| 合计（示例 home） | **98** / 104 可用 |
 
-  余量 22；`<home>` ≤ 68 字符都安全。**超长回退**：`<home>` 更长时改用短文件名 `m.s`（省 4 字符）；仍超长则不启用网关，诊断记 `endpoint-too-long`，不回退到 loopback，也不写半截路径。
-- Windows：`\\.\pipe\zusage-market-<sha256(home)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §5.8。
+  余量只有 6。**端点判定只有一个入口 `mktEndpointForDir(dir)`**（`lifecycle/00-owner.cjs`），三步按序：
+  1. `<dir>/gw.sock` 放得下 → 用它；
+  2. 放不下 → 改用短文件名 `<dir>/m.s`（省 4 字节，端点仍在本目录，余量 10）；
+  3. 仍放不下 → **不启用网关**：不建 `market/` 目录、不参选、不监听、不写任何文件，状态
+     `role:"none" / status:"failed" / reason:"endpoint-too-long"`（诊断页 `notes` 可见）。不回退到 loopback，也不写半截路径。
+
+  macOS 上 `<home>` ≤ 18 字节走 `gw.sock`、≤ 22 字节走 `m.s`、更长即 `endpoint-too-long`（Linux 为 21 / 25）。
+  真机取证的隔离实例 HOME 落在长路径下会直接命中第 3 步，取证要用 `/private/tmp/` 下的短 HOME。
+- Windows：`\\.\pipe\zusage-market-<sha256(market 目录)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §5.8。
 
 ## 4. 视图桥细则（总纲 §4.3 的落地）
 
@@ -268,7 +280,7 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 | 目录本身 | — | `0700`（创建时 `mkdir {mode:0o700}`；已存在则 `stat` 核模式，不符记诊断并 `chmod` 一次，失败 → 网关禁用，状态 `unconfigured`） |
 | `owner.json` | `{v:1, protocolVersion:1, instanceId, generation, endpoint, startedAt, state:"owner"|"released"}` | `0600` 原子写（tmp + rename，`repo:` extension-main.cjs:53–75 同款重试） |
 | `auth` | `authToken = randomBytes(32).toString("hex")`（`node:crypto`），owner 换代时重生成 | `0600`；同用户进程可读（mcp 子进程与 peer 扩展进程都是本用户） |
-| `gw.sock` / named pipe | 监听端点 | — |
+| `gw.sock`（超长回退 `m.s`，§3.8）/ named pipe | 监听端点 | — |
 
 ### 5.2 选举流程（扩展进程启动后首次需要引擎时执行）
 
@@ -391,6 +403,9 @@ peer ──(config off / deactivate)─────────────► n
 
 引擎 `require("./market-engine.cjs")` 与 owner 选举发生在：`market_enabled===true` 且（芯片启用、视图 `onDidOpen`、`market_mcp_enabled` 变更或恢复的 demand 存在）首次触发时；选举全程异步，不占 activate 预算。
 
+引擎每次启动与重选（`startEngine()`）先过端点预算判定（§3.8 第 3 步）：路径放不下就直接落 `none/failed/endpoint-too-long`，
+不建目录、不参选；判定是纯路径计算，不重试、不占 I/O，下一次 demand 或配置变更到来时重新判定一次。
+
 ### 7.3 `deactivate()` 1s 内的同步序（目标 ≤300ms）
 
 1. 摘除出口：停止 `view.notify`（实例集合清空由宿主 dispose 回调驱动）≤5ms；
@@ -503,7 +518,7 @@ peer ──(config off / deactivate)─────────────► n
 | 旧配置升级（无任何 `market_*` 键） | 全部取默认：`market_enabled=false` → 模块关闭；不迁移、不猜测旧字段（未知键忽略，总纲 §4.4） |
 | 关闭总开关 | `disable()` fence（§7.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在 userConfig |
 | 回滚版本 | 常规 revert PR（不 reset main）；旧版本无行情代码即无采集；新版本写下的 `<dataPath>/market/` 文件对旧版本是惰性残留，不构成行为 |
-| 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、`gw.sock`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件与 userConfig（宿主按既有策略处理） |
+| 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、端点文件 `gw.sock` / `m.s`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件与 userConfig（宿主按既有策略处理） |
 | 热更边界（D11） | `market-engine.cjs` / `market_mcp.py` / `extension-view-market.js` 更新后：扩展宿主下次启动生效；发布说明写明「更新后请『重新加载扩展』或重启 ZCode」 |
 
 ## 12. 与总纲的偏差申报（无冲突，仅提示）

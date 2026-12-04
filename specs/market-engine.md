@@ -289,6 +289,8 @@ module.exports = {
 | GW-14 | 键存在性不被假值骗过：未知键值为 `null` / `0` / `false` / `""` 照样 `bad_frame`；`leaseMs:0` 合法且保留 | G10 | 否 |
 | LC-16 | `L.probe`：owner 委托 `service.probe(源, 能力)`；模块关闭 `disabled`；停用后 `no_owner`；peer 按普通 query 代理 | G09 | 否 |
 | LC-17 | `applyConfig` 的 `false` / `0` 值补丁不被忽略：MCP 门 `false` 重新拒绝、刷新间隔 `0` 钳到 30、总开关 `false` 同步停机 | G06 G14 | 否 |
+| LC-18 | 端点路径超长（架构分册 §3.8 第 3 步；按字节计，中文目录名也算）：不建 `market/` 目录、不监听、不写文件，`state()` 为 `none/failed/endpoint-too-long`；查询不抛 | G06 G10 | 否 |
+| LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
 
 **层间符号约定（整合期定案）**：core 的 `mktIsOwn(table, key)` 是「查表取值」，值可能是 `false` / `0` / `null`；
 判断「有没有这个键」必须用 gateway 私有的 `mktGwHasOwn(obj, key)`（拼接作用域内 lifecycle 共用）。拿

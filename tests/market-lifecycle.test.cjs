@@ -629,6 +629,109 @@ test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false
   }
 });
 
+// ---- 端点路径预算（架构分册 §3.8）。真机回归：隔离实例的长 HOME 让 listen 直接报 EINVAL ----
+// POSIX socket 路径按字节计，上限 macOS 104 / Linux 107（宿主自带 Node 实测：104 可 listen、105 报 EINVAL）。
+// 下面两条不写死「内核一定收」：LC-19 的 owner 是真 listen，上限常量偏大会被内核拒绝而翻红。
+const SOCK_MAX = process.platform === "darwin" ? 104 : 107;
+
+// 造一个 dataPath，使 <dataPath>/market/<file> 的字节数恰为 want；han=true 时用中文名（每字 3 字节）
+function dataPathFor(work, file, want, han) {
+  const k = want - (Buffer.byteLength(path.join(work, "market", file)) + 1);
+  assert.ok(k > 0 && k <= 240, "cannot build a path of " + want + " bytes (k=" + k + ")");
+  return path.join(work, (han ? "字".repeat(Math.floor(k / 3)) : "") + "x".repeat(han ? k % 3 : k));
+}
+
+test("[MC-LC-18] 端点路径超长：不建目录、不监听、不写文件，none/failed/endpoint-too-long（中文名按字节计）", { timeout: 15000 }, async () => {
+  if (process.platform === "win32") return; // 具名管道无路径限制（§5.8，未实机）
+  for (const han of [false, true]) {
+    const work = tmpdir(han ? "lc18h" : "lc18");
+    // 最短的候选 <dir>/m.s 恰好超上限 1 字节 → 两个候选都放不下
+    const dataPath = dataPathFor(work, "m.s", SOCK_MAX + 1, han);
+    if (han) assert.ok(Buffer.byteLength(path.join(dataPath, "market", "m.s")) > SOCK_MAX && path.join(dataPath, "market", "m.s").length < SOCK_MAX, "字符数不超、字节数超");
+    assert.deepStrictEqual(I.mktEndpointForDir(path.join(dataPath, "market")), { fits: false, endpoint: "" });
+    const handles = serverHandleCount();
+    const svcBefore = gw.lastService(); // 桩的「最近一次装配」是进程级的：只断言没有新的装配
+    gw.stubs.serviceScript = { query: scriptQueryResult() };
+    const L = makeLifecycle(dataPath);
+    try {
+      L.applyConfig({ enabled: true });
+      await L.activate();
+      assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "endpoint-too-long" });
+      assert.strictEqual(fs.existsSync(dataPath), false, "连 market/ 目录都不建（dataPath 本身也未建）");
+      assert.strictEqual(serverHandleCount(), handles, "没有新增监听句柄");
+      assert.strictEqual(gw.lastService(), svcBefore, "不装配服务");
+      assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "no_owner", "查询不抛，按无 owner 降级");
+      assert.strictEqual((await L.health()).reason, "endpoint-too-long");
+      // 关再开（重选路径）结论一致，仍零足迹
+      L.applyConfig({ enabled: false });
+      L.applyConfig({ enabled: true });
+      await L.activate();
+      assert.strictEqual(L.state().reason, "endpoint-too-long");
+      assert.strictEqual(fs.existsSync(dataPath), false);
+    } finally {
+      L.dispose();
+      gw.stubs.serviceScript = {};
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+});
+
+test("[MC-LC-19] 超长回退 m.s：gw.sock 放不下而 m.s 放得下 → 以 m.s 成为 owner，描述符、第二实例与 --health 都经它连上；恰好等于上限仍用 gw.sock", { timeout: 20000 }, async () => {
+  if (process.platform === "win32") return;
+  const work = tmpdir("lc19");
+  // <dir>/gw.sock 恰好超上限 1 字节（m.s 短 4 字节 → 余 3）
+  const dataPath = dataPathFor(work, "gw.sock", SOCK_MAX + 1, false);
+  const mdir = marketDirOf(dataPath);
+  const shortEp = path.join(mdir, "m.s");
+  assert.deepStrictEqual(I.mktEndpointForDir(mdir), { fits: true, endpoint: shortEp });
+  assert.strictEqual(Buffer.byteLength(shortEp), SOCK_MAX - 3);
+  const bundlePath = writeBundle(work);
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const L = makeLifecycle(dataPath);
+  const P = makeLifecycle(dataPath);
+  const dataPath2 = dataPathFor(work, "gw.sock", SOCK_MAX, false); // 边界：恰好等于上限
+  const L2 = makeLifecycle(dataPath2);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner", "m.s 要能真正 listen");
+    assert.ok(fs.statSync(shortEp).isSocket(), "端点文件就是 m.s");
+    assert.strictEqual(fs.existsSync(endpointOf(dataPath)), false, "不留 gw.sock，也不写半截路径");
+    assert.strictEqual(readDescriptor(dataPath).endpoint, shortEp, "描述符记录的是实际端点");
+    assert.strictEqual(fileMode(mdir), 0o700);
+    assert.strictEqual(fileMode(path.join(mdir, "auth")), 0o600);
+    // 第二实例按描述符里的端点连上 → peer
+    P.applyConfig({ enabled: true });
+    await P.activate();
+    assert.strictEqual(P.state().role, "peer");
+    assert.strictEqual(P.state().generation, L.state().generation);
+    const ph = await P.health();
+    assert.strictEqual(ph.role, "peer", "peer 的健康快照带 owner 视图");
+    assert.strictEqual(ph.owner && ph.owner.instanceId, (await L.health()).owner.instanceId);
+    // 跨进程：--health --dir 读描述符里的端点
+    const st = await runNode([bundlePath, "--health", "--dir", mdir]);
+    assert.strictEqual(st.status, 0, "health should be 0: " + st.stderr);
+    assert.strictEqual(JSON.parse(st.stdout).role, "owner");
+    P.dispose();
+    L.dispose();
+    assert.strictEqual(fs.existsSync(shortEp), false, "停用后摘掉自己的端点文件");
+    assert.strictEqual(readDescriptor(dataPath).state, "released");
+    // 边界：<dir>/gw.sock 恰好等于上限 → 仍用 gw.sock，不回退
+    assert.strictEqual(I.mktEndpointForDir(marketDirOf(dataPath2)).endpoint, endpointOf(dataPath2));
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "owner", "恰好到上限仍能 listen");
+    assert.ok(fs.statSync(endpointOf(dataPath2)).isSocket());
+    assert.strictEqual(fs.existsSync(path.join(marketDirOf(dataPath2), "m.s")), false, "没有回退文件");
+  } finally {
+    L.dispose();
+    P.dispose();
+    L2.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）", { timeout: 15000 }, async () => {
   const work = tmpdir("lc13");
   const dataPath = path.join(work, "data");
