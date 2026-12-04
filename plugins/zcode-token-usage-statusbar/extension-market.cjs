@@ -388,7 +388,9 @@ function buildDraftText(opts) {
     let budget = DRAFT_MAX_CHARS - lines.join("\n").length - 64;   // 给结尾与截断标记留余量
     const kept = [];
     for (const n of items) {
-      const one = [">", quoteSafe(draftTime(n.publishedAt)), quoteSafe(n.title).slice(0, 200)].filter(Boolean).join(" ");
+      // 空标题写占位，不留一行裸「>」（复审 r7）；先去首尾空白再截 200
+      const title = quoteSafe(n.title).trim().slice(0, 200) || (zh ? "（无标题）" : "(no title)");
+      const one = [">", quoteSafe(draftTime(n.publishedAt)), title].filter(Boolean).join(" ");
       if (one.length > budget) break;   // 单条超出剩余预算：从该条起丢弃
       kept.push(one);
       budget -= one.length + 1;

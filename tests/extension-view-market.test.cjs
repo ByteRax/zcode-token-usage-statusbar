@@ -584,3 +584,111 @@ test("[MC-VIEW-18] AI draft asks first: the first click sends draft.create witho
   assert.ok(findBtn(v3.content(), "Create draft anyway") && findBtn(v3.content(), "Copy draft text"), "英文按钮文案");
   assert.ok(v3.htmlText().includes("Creating the draft replaces the unsent text in the composer"), "英文替换提示");
 });
+
+/* ---------- [MC-VIEW-19] AI 草稿确认行的边界 ---------- */
+// 复审 r7 的三条：「仍然新建草稿」双击只提交一次，在途状态记在页面状态里（重渲染后的新按钮也置灰）；
+// 待确认的快讯被本地过滤掉时提示行隐藏；确认在途时为另一条快讯发起了新的确认，旧回执不抹掉新的提示行。
+test("[MC-VIEW-19] draft confirm edges: double click submits once (disabled across re-render), filtering the pending item hides the row, an in-flight receipt keeps a newer confirm row", { timeout: 10000 }, async () => {
+  const n1 = { id: "n1", providerId: "jin10", publishedAt: T0, title: "美联储会议纪要发布", importance: 3 };
+  const n2 = { id: "n2", providerId: "jin10", publishedAt: T0 + 1000, title: "欧洲央行利率决议", importance: 2 };
+  const D1 = "【行情解读请求】\n…草稿一…", D2 = "【行情解读请求】\n…草稿二…";
+  const actions = [];
+  const writes = [];
+  let confirmGate = null;   // 带确认的请求：回执由用例拿着，先挂起，再放行
+  const tools = allSectionTools({ news: () => proj("news", { items: [n1, n2], cursor: null, hasMore: false }) });
+  tools.market_action = (input) => {
+    actions.push(JSON.parse(JSON.stringify(input)));
+    if (input.action !== "draft.create") return { ok: false, error: { code: "invalid-input" } };
+    if (input.confirm !== true) return { ok: false, error: { code: "confirm_required" }, copyText: input.id === "n1" ? D1 : D2 };
+    return new Promise((resolve) => { confirmGate = () => resolve({ ok: true, data: { created: true, length: 1 } }); });
+  };
+  const v = loadMarketView("extension-view-market.js", tools, {
+    navigator: { clipboard: { writeText: (text) => { writes.push(text); return Promise.resolve(); } } },
+  });
+  await v.flush();
+  v.tabs[4].click();   // 快讯
+  await v.flush();
+  const goBtn = () => findBtn(v.content(), "仍然新建草稿");
+  const aiBtns = () => v.content().all("button").filter((b) => b.textContent === "AI 解读");
+  const warnShown = () => v.content().all("span").some((s) => s.textContent === "新建草稿会替换输入框里尚未发送的内容");
+
+  // (1) 过滤：待确认的快讯被过滤掉 → 提示行隐藏；清掉过滤词 → 恢复（状态没丢，也不重新提交）
+  aiBtns()[1].click();   // 第二条（欧洲央行）
+  await v.flush(); await v.flush();
+  assert.deepStrictEqual(actions, [{ action: "draft.create", kind: "news", id: "n2" }], "首次点击不带 confirm");
+  assert.ok(warnShown() && goBtn(), "出现替换提示与「仍然新建草稿」");
+  const filter = v.content().all("input").find((i) => i.className === "mkt-input");
+  filter.value = "美联储"; filter.fire("input");
+  await v.flush();
+  assert.strictEqual(aiBtns().length, 1, "过滤后只剩匹配的那条快讯");
+  assert.ok(!warnShown() && !goBtn(), "待确认的快讯被过滤掉：提示行隐藏");
+  filter.value = ""; filter.fire("input");
+  await v.flush();
+  assert.ok(warnShown() && goBtn(), "清掉过滤词：提示行恢复");
+  assert.strictEqual(actions.length, 1, "过滤与恢复都不重新提交");
+
+  // (2) 双击只提交一次：回执挂着不放行时按钮置灰，整页重渲染之后的新按钮仍置灰，放行之后不补发
+  goBtn().click(); goBtn().click();
+  await v.flush();
+  assert.deepStrictEqual(actions.slice(1), [{ action: "draft.create", kind: "news", id: "n2", confirm: true }], "双击只提交一次");
+  assert.strictEqual(goBtn().disabled, true, "在途期间按钮置灰");
+  v.tabs[0].click(); await v.flush(); v.tabs[4].click(); await v.flush();   // 切走再切回 = 整页重渲染
+  assert.strictEqual(goBtn().disabled, true, "重渲染之后的新按钮仍置灰");
+  goBtn().click();   // 夹具的 click() 不拦 disabled，由处理函数自己守
+  await v.flush();
+  assert.strictEqual(actions.length, 2, "在途期间再点不提交");
+  confirmGate();
+  await v.flush(); await v.flush();
+  assert.strictEqual(actions.length, 2, "回执之后不补发");
+  assert.ok(!goBtn() && !warnShown(), "新建成功后提示行消失");
+
+  // (3) 在途回执不抹掉另一条的提示行：第一条的确认还挂着时，为第二条发起新的确认
+  aiBtns()[0].click();   // 第一条（美联储）
+  await v.flush(); await v.flush();
+  assert.ok(goBtn(), "第一条出现确认行");
+  goBtn().click();       // 确认第一条，回执挂起
+  await v.flush();
+  assert.strictEqual(goBtn().disabled, true, "第一条的确认在途");
+  aiBtns()[1].click();   // 在途期间为第二条发起新的确认
+  await v.flush(); await v.flush();
+  assert.ok(warnShown(), "第二条的替换提示出现");
+  confirmGate();         // 第一条的回执这时才到
+  await v.flush(); await v.flush();
+  assert.ok(warnShown() && goBtn(), "旧回执不抹掉第二条的提示行");
+  assert.strictEqual(goBtn().disabled, false, "在途结束，第二条的「仍然新建草稿」可以点");
+  findBtn(v.content(), "复制解读文本").click();
+  await v.flush();
+  assert.deepStrictEqual(writes, [D2], "提示行里留着的是第二条的文本，不是第一条的");
+
+  // (4) 只剩「复制」的降级形态不受过滤影响：文本没有对应的待确认条目，过滤掉那条快讯后复制出口还在
+  filter.value = "美联储"; filter.fire("input");
+  await v.flush();
+  assert.strictEqual(aiBtns().length, 1, "过滤后只剩第一条快讯");
+  assert.ok(findBtn(v.content(), "复制解读文本") && !goBtn(), "降级形态的复制出口不随过滤消失");
+
+  // (5) 旧回执是失败时同理：另一条的提示行不被抹掉；提示也不说「文本已备好」（行里是另一条的文本）
+  let failGate = null;
+  const tools4 = allSectionTools({ news: () => proj("news", { items: [n1, n2], cursor: null, hasMore: false }) });
+  tools4.market_action = (input) => {
+    if (input.action !== "draft.create") return { ok: false, error: { code: "invalid-input" } };
+    if (input.confirm !== true) return { ok: false, error: { code: "confirm_required" }, copyText: input.id === "n1" ? D1 : D2 };
+    return new Promise((resolve) => { failGate = () => resolve({ ok: false, error: { code: "host-unavailable" }, copyText: D1 }); });
+  };
+  const v4 = loadMarketView("extension-view-market.js", tools4);
+  await v4.flush();
+  v4.tabs[4].click();
+  await v4.flush();
+  const go4 = () => findBtn(v4.content(), "仍然新建草稿");
+  const ai4 = () => v4.content().all("button").filter((b) => b.textContent === "AI 解读");
+  ai4()[0].click();
+  await v4.flush(); await v4.flush();
+  go4().click();         // 确认第一条，失败回执挂起
+  await v4.flush();
+  ai4()[1].click();      // 在途期间为第二条发起新的确认
+  await v4.flush(); await v4.flush();
+  failGate();            // 第一条的失败回执这时才到
+  await v4.flush(); await v4.flush();
+  assert.ok(go4() && go4().disabled === false, "失败回执同样不抹掉第二条的提示行");
+  assert.notStrictEqual(v4.get("mktToast").textContent, "草稿创建失败，文本已备好可复制", "行里是另一条的文本：不说「文本已备好」");
+  assert.ok(v4.get("mktToast").textContent.length > 0, "仍给出失败提示");
+});

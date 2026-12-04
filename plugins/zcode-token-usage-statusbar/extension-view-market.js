@@ -194,7 +194,7 @@
         calRange: "today", calImportance: 0, calKeyword: "",
         newsExtra: [], newsCursor: null, newsHasMore: false, newsFilter: "",
         watchSearch: "", confirmReset: false, confirmCacheKeepGood: false, credDraft: "",
-        draftCopy: null, draftConfirm: null, toastTimer: null, disSeq: 0
+        draftCopy: null, draftConfirm: null, draftBusy: false, toastTimer: null, disSeq: 0
       };
 
       /* ---------- 小工具 ---------- */
@@ -1064,7 +1064,9 @@
           r.appendChild(side);
           card.appendChild(r);
         });
-        if (S.draftCopy) {
+        // 待确认的那条快讯被本地过滤掉时提示行一并隐藏（状态保留，清掉过滤词后恢复）；只剩「复制」的降级形态不受过滤影响
+        var confirmShown = !S.draftConfirm || shown.some(function (n) { return n && n.id === S.draftConfirm.id; });
+        if (S.draftCopy && confirmShown) {
           var cr = el("div", "row");
           var copyDraft = function () {
             var done = function () { showToast(t("copied")); };
@@ -1079,13 +1081,21 @@
             // 确认行：提示文案是固定字符串（不拼上游内容），两个出口——复制不动输入框；仍然新建才带 confirm
             cr.appendChild(el("span", "mkt-note-line", t("draftWarn")));
             var go = el("button", "mkt-btn on", t("draftGo"));
+            go.disabled = !!S.draftBusy;   // 在途状态记在页面状态里：重渲染之后的新按钮同样置灰
             go.onclick = async function () {
-              go.disabled = true;
-              var res = await doAction("draft.create", { kind: S.draftConfirm.kind, id: S.draftConfirm.id, confirm: true });
-              if (res && res.ok) { S.draftConfirm = null; S.draftCopy = null; showToast(t("draftDone")); }
-              else {
-                S.draftConfirm = null;   // 新建失败：文本留着，行里只剩「复制」
-                showToast(res && res.copyText ? t("draftFail") : ((res && res.error && errText(res.error)) || t("opFail")));
+              if (S.draftBusy || !S.draftConfirm) return;   // 双击 / 连点只提交一次
+              var target = S.draftConfirm;
+              S.draftBusy = true; go.disabled = true;
+              var res = await doAction("draft.create", { kind: target.kind, id: target.id, confirm: true });
+              S.draftBusy = false;
+              var mine = S.draftConfirm === target;   // 在途期间用户可能已为另一条快讯发起了新的确认：回执只清理自己那一条
+              if (res && res.ok) {
+                if (mine) { S.draftConfirm = null; S.draftCopy = null; }
+                showToast(t("draftDone"));
+              } else {
+                if (mine) S.draftConfirm = null;   // 新建失败：文本留着，行里只剩「复制」
+                // 不是自己那一条时，提示行里是另一条的文本：不说「文本已备好」，只报错误
+                showToast(res && res.copyText && mine ? t("draftFail") : ((res && res.error && errText(res.error)) || t("opFail")));
               }
               render();
             };

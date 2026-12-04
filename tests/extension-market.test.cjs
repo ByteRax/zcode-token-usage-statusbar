@@ -668,6 +668,14 @@ test("[MC-EXT-06e] 草稿引用行的时间是格式化的 UTC 时间（publishe
   }
   assert.ok(!buildDraftText({ locale: "zh-CN", newsItems: [{ id: "n1", publishedAt: 1796379357725, title: "x" }] }).includes("1796379357725"),
     "原始毫秒数不进草稿");
+  // 标题为空（或只有空白）：写占位，不留一行裸「>」（复审 r7）
+  const emptyTitle = (title, locale) => buildDraftText({ locale, newsItems: [{ id: "n1", publishedAt: 1700000000000, title }] })
+    .split("\n").find((l) => l.startsWith("> "));
+  assert.equal(emptyTitle("", "zh-CN"), "> 2023-11-14T22:13Z （无标题）");
+  assert.equal(emptyTitle("   ", "zh-CN"), "> 2023-11-14T22:13Z （无标题）", "只有空白也算空标题");
+  assert.equal(emptyTitle("", "en-US"), "> 2023-11-14T22:13Z (no title)");
+  const noTimeNoTitle = buildDraftText({ locale: "zh-CN", newsItems: [{ id: "n1", publishedAt: null, title: "" }] }).split("\n");
+  assert.ok(noTimeNoTitle.includes("> （无标题）") && !noTimeNoTitle.includes(">"), "没有时间也没有标题：仍不是一行裸「>」");
 });
 
 test("[MC-EXT-06d] 自选分组持久化：watch.group 写进自选 JSON 的 groups，投影与重读一致；删自选项带掉分组；归一只认成员与非空字符串", async () => {
