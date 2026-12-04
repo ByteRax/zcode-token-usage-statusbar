@@ -1346,5 +1346,25 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   onSelect('weather');
   assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'city', city: '北京', pick: { latitude: 39.9, longitude: 116.4 } }, '带点选记忆');
   env.pend({ ok: false });
+  // 英文界面（菜单打开时取语言）：四种回执的指引都是英文串
+  h.ctx.state.lang = 'en';
+  cm({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
+  const onSelectEn = menu.__opens[menu.__opens.length - 1].onSelect;
+  env.status = () => ({ ready: false });
+  onSelectEn('weather');
+  assert.ok(/turn on weather query consent/.test(lastSay().text), lastSay().text);
+  env.status = () => ({ ready: true });
+  bhv.__cfg.weather = { mode: 'city', city: null };
+  env.pickFor = () => null;
+  onSelectEn('weather');
+  env.pend({ ok: false, error: 'no_city' });
+  assert.ok(/No city set yet/.test(lastSay().text), lastSay().text);
+  bhv.__cfg.weather = { mode: 'city', city: '北京' };
+  onSelectEn('weather');
+  env.pend({ ok: false, error: 'ambiguous' });
+  assert.ok(/Several places share this name/.test(lastSay().text), lastSay().text);
+  onSelectEn('weather');
+  env.pend({ ok: false });
+  assert.ok(/Weather is unavailable right now/.test(lastSay().text), lastSay().text);
   h.ctx.zuMascotDispose();
 });

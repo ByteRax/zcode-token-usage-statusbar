@@ -531,3 +531,44 @@ test("IP 来源的缓存视图在面板重挂 / 渲染端重载后仍标「按 I
   await tick(); await tick();
   assert.equal(pb.view()[2], "观测 12:00", "回执不带来源：按城市来源画，不乱标");
 });
+
+test("面板候选最多列 5 个：回执带 6 个候选 → 1 行标题 + 5 个按钮（服务端已截到 5，这里是渲染端的第二道闸）", async () => {
+  const six = [];
+  for (let i = 0; i < 6; i++) six.push({ name: "北京", admin1: "省" + i, country: "中国", countryCode: "CN", latitude: 30 + i * 0.1, longitude: 107 + i * 0.1 });
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action, payload) {
+    if (action === "pet-lib-env-query") return payload.latitude !== undefined ? OK_REPLY() : { ok: false, error: "ambiguous", candidates: six };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick();
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  const btns = byClass(p.cands(), "zu-pet3-env-cand");
+  assert.deepEqual([p.cands().children.length, btns.length, btns[4].textContent], [6, 5, "北京 · 省4 · 中国"], "只列前 5 个");
+});
+
+test("点选记忆的淘汰顺序（v594）：重选已在记忆里的城市会把它挪到最新，不会在满 16 条时把自己挤掉", async () => {
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action, payload) {
+    if (action === "pet-lib-env-query") return payload.latitude !== undefined ? OK_REPLY() : { ok: false, error: "ambiguous", candidates: CANDS };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  /* 预置 16 条：最早一条是「北京」且值是坏值（忽略后照样列候选） */
+  const pre = { "北京": "bad" };
+  for (let i = 1; i <= 15; i++) pre["城" + i] = i + "," + i;
+  w.ls.set("zusage3.petEnvPick", JSON.stringify(pre));
+  const p = mountPanel(w);
+  await tick();
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  assert.equal(envQueries(w)[0].payload.latitude, undefined, "坏值不当坐标用");
+  byClass(p.cands(), "zu-pet3-env-cand")[1].fire("click");
+  await tick();
+  const saved = JSON.parse(w.ls.get("zusage3.petEnvPick"));
+  assert.deepEqual([Object.keys(saved).length, Object.keys(saved)[0], Object.keys(saved)[15]], [16, "城1", "北京"], "这次淘汰的是第二早的城1；北京挪到最后（最新）");
+  assert.deepEqual([saved["北京"], saved["城15"]], ["30.1,107.2", "15,15"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(w.zuPetEnv.pickFor("北京"))), { latitude: 30.1, longitude: 107.2 }, "北京还在记忆里");
+});

@@ -531,11 +531,69 @@ test("最短 60s：缓存被逐出后 60s 内重查同 key → busy（不轰炸�
   const r = await callQuery(h, { mode: "city", city: "城0" });
   assert.equal(r.ok, false);
   assert.equal(r.error, "busy");
-  assert.ok(r.retryAfterSec >= 1);
+  assert.equal(r.retryAfterSec, 60, "刚拉过就重查：建议 60 秒后（倒计时起点，不是随手写的常数）");
+  h.advance(15000);
+  const r15 = await callQuery(h, { mode: "city", city: "城0" });
+  assert.deepEqual([r15.ok, r15.error, r15.retryAfterSec], [false, "busy", 45], "倒计时：已过 15 秒 → 还要等 45 秒");
   /* 地板过后可重查 */
-  h.advance(61000);
+  h.advance(46000);
   const r2 = await callQuery(h, { mode: "city", city: "城0" });
   assert.equal(r2.ok, true);
+});
+
+test("候选最多 5 条：地名服务返回 6 个同名地点 → ambiguous 且只给前 5 个", async () => {
+  const six = [];
+  for (let i = 0; i < 6; i++) six.push(["北京", "省" + i, "中国", "CN", 30 + i * 0.1, 107 + i * 0.1]);
+  const h = makeSvc({
+    cfgDoc: { weather: { lookupConsent: true } },
+    respond: makeFetcher({ "https://geocoding-api.open-meteo.com/v1/search": geoResults(six), "https://api.open-meteo.com/v1/forecast": forecastJson() }),
+  });
+  const res = await callQuery(h, { mode: "city", city: "北京" });
+  assert.equal(res.error, "ambiguous");
+  assert.deepEqual([res.candidates.length, res.candidates[0].admin1, res.candidates[4].admin1], [5, "省0", "省4"], "截到 5 条，取前面的");
+});
+
+test("IP 城市缓存 6 小时：期内再查不重新定位；过期后再查重新定位（换网 / 开关 VPN 后城市会更新）", async () => {
+  let ipCalls = 0;
+  const fake = ipwhoFake();
+  const h = makeSvc({
+    cfgDoc: { weather: { lookupConsent: true, ipConsent: true } },
+    respond: makeFetcher({
+      "https://ipwho.is/": function (url) { ipCalls++; return fake(url); },
+      "https://api.open-meteo.com/v1/forecast": function () { return forecastJson(); },
+    }),
+  });
+  assert.equal((await callQuery(h, { mode: "ip" })).ok, true);
+  h.advance(6 * 3600 * 1000 - 1000);
+  assert.equal((await callQuery(h, { mode: "ip" })).ok, true);
+  assert.equal(ipCalls, 1, "6 小时内不重新定位");
+  h.advance(2000);
+  assert.equal((await callQuery(h, { mode: "ip" })).ok, true);
+  assert.equal(ipCalls, 2, "过了 6 小时重新定位");
+});
+
+test("地名缓存键含国家、有效期 7 天：带 / 不带国家是两把键各联网一次（大小写归一）；过期后只带城市名也重新联网", async () => {
+  let geoCalls = 0;
+  const h = makeSvc({
+    cfgDoc: { weather: { lookupConsent: true } },
+    respond: makeFetcher({
+      "https://geocoding-api.open-meteo.com/v1/search": function () { geoCalls++; return geoResults([["苏州", "江苏", "中国", "CN", 31.3, 120.6]]); },
+      "https://api.open-meteo.com/v1/forecast": forecastJson(),
+    }),
+  });
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州" })).ok, true);
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州" })).ok, true);
+  assert.equal(geoCalls, 1, "不带国家：期内复用");
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州", country: "cn" })).ok, true);
+  assert.equal(geoCalls, 2, "带国家是另一把键：重新取一次");
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州", country: "CN" })).ok, true);
+  assert.equal(geoCalls, 2, "国家大小写归一后同键");
+  h.advance(7 * 24 * 3600 * 1000);
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州" })).ok, true);
+  assert.equal(geoCalls, 2, "差 1 秒满 7 天：仍复用");
+  h.advance(2000);
+  assert.equal((await callQuery(h, { mode: "city", city: "苏州" })).ok, true);
+  assert.equal(geoCalls, 3, "过了 7 天：只带城市名也重新联网");
 });
 
 /* ---------- cancel / epoch / 撤销 ---------- */
