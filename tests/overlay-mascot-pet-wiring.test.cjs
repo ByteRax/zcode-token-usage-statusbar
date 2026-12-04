@@ -8,6 +8,8 @@ const turnStats = require('../turn-stats.js');
 // G 的接线测试：05-pet-sprite.js + 05-pixel-mascot.js 载入同一沙箱，zuPetClient 用注入替身
 //（specs/pet-library.md §9/§11；zuMascotMasterOf/CapCheck/ActiveList/Notify meta/EndDrag/自由停放）。
 const SPRITE = readOverlayPart('05-pet-sprite.js');
+// Pet 3.0：物理纯函数层在生产 overlay.js 里按字典序拼在 sprite/mascot 之间，沙箱按同序载入。
+const PHYS = readOverlayPart('05-pet-physics-core.js');
 const MASCOT = readOverlayPart('05-pixel-mascot.js');
 
 function makeEl(tag, opts = {}) {
@@ -227,6 +229,7 @@ function createHarness(opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(SPRITE, ctx);
+  vm.runInContext(PHYS, ctx);
   vm.runInContext(MASCOT, ctx);
   return {
     ctx, head, body, surface, composer, docListeners, winListeners,
@@ -626,6 +629,23 @@ test('R1-10a: zuMascotCapCheck(delta) rejects adding 17th pet when 16 are alread
   assert.equal(cap.ok, false);
   assert.equal(cap.count, 17);
   assert.ok(cap.msg.includes('16'));
+});
+
+test('Pet 3.0 integration: zuMascotActorPetKey is the single identity mapper (interfaces §1) — natives single letter, minis m0/m1/m2, sprite = package key', () => {
+  const h = createHarness({ roster: { c: 1, k: 1 } });
+  // 主进程（petBhvPetKeyValid）与渲染端（zuPetBhvPetKeyValid）同款校验正则
+  const KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+  const key = (kind) => h.ctx.zuMascotActorPetKey({ kind });
+  assert.deepEqual(
+    ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard'].map(key),
+    ['native:g', 'native:c', 'native:k', 'native:d', 'native:w', 'native:m0', 'native:m1', 'native:m2']);
+  const all = ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard', 'minicrab'].map(key);
+  assert.ok(all.every((k) => KEY_RE.test(k)), 'every native key passes the shared validation regex (species names like native:glm do not)');
+  assert.equal(new Set(all).size, all.length, 'keys are unique per species (迷你三只各计 1)');
+  const entry = { kind: 'sprite', key: 'local-demo', pkg: DEMO_PKG, format: 2 };
+  assert.equal(h.ctx.zuMascotActorPetKey({ kind: 'sprite', entry }), 'local-demo', 'third-party pets use the package key as is');
+  assert.equal(h.ctx.zuMascotActorPetKey(null), '');
+  assert.equal(h.ctx.zuMascotActorPetKey({ kind: 'constructor' }), '', 'unknown species → empty (own-key lookup only)');
 });
 
 test('R1-10b & R1-11b: preset click enforces cap and off-preset keeps master enabled while rest-all CAS is pending', () => {

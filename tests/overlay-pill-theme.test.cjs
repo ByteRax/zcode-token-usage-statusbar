@@ -1912,6 +1912,52 @@ test('pill layout safety browser regressions (isolated fixture)', { skip: skipRe
 // issue #517: the pill bar floats over the message timeline (ZCode 4.0 mounts
 // the composer as sticky inside the scrollable timeline), so content scrolls
 // behind the bar. The bar must clip the timeline below itself instead.
+test('injected stylesheets are brace-balanced (isolated fixture)', { skip: skipReason, timeout: 45000 }, async t => {
+  // 2026-12-03 智能伙伴 3.0 集成期实证：06 分片一条新样式行漏了收尾 `}`，浏览器把同一 <style> 里其后
+  // 682 条规则（全部 tooltip / 药丸样式）当成未闭合块丢弃；VM 切片测试与静态棘轮都不解析 CSS，
+  // 只有上面的真实几何用例变红、还被误判成时序抖动。这里直接对「实际注入的样式文本」做花括号配平：
+  // CSS 字符串与注释之外，深度不为负、收尾为 0。
+  const b = await startBrowser(t);
+  await reset(b, { stored: 'default' });
+  await b.waitFor(`!!document.querySelector('.zusage-root .zu-main .it')`, 'bar cells missing');
+  const report = await b.evaluate(`(() => [...document.querySelectorAll('style')].map((el, index) => {
+    const text = el.textContent || '';
+    let depth = 0, min = 0, at = -1;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? text.length : e + 1; continue; }
+      if (c === '"' || c === "'") { i++; while (i < text.length && text[i] !== c) { if (text[i] === '\\\\') i++; i++; } continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth < 0 && at < 0) at = i; }
+      if (depth < min) min = depth;
+    }
+    let parsed = -1;
+    try { parsed = el.sheet ? el.sheet.cssRules.length : -1; } catch (e) { parsed = -2; }
+    return { index, chars: text.length, depth, min, at, parsed, opens: (text.match(/\\{/g) || []).length,
+      tail: depth !== 0 || min < 0 ? text.slice(Math.max(0, (at >= 0 ? at : text.length) - 240), (at >= 0 ? at : text.length) + 40) : '' };
+  }))()`);
+  assert.ok(report.some((r) => r.opens > 300), 'expected at least one large injected stylesheet; got ' + JSON.stringify(report.map((r) => [r.index, r.chars, r.opens])));
+  const bad = report.filter((r) => r.chars > 0 && (r.depth !== 0 || r.min < 0));
+  assert.deepEqual(bad, [], 'unbalanced injected <style> (the browser silently drops every rule after the unclosed one)');
+  // 配平的前提下浏览器不得丢规则：顶层规则数 × 2 ≥ 文本里的 `{` 数只对「无嵌套」成立；这里锁更严的下界——
+  // 每张样式表解析出的规则数不少于「配平文本里可解析出的顶层块数」（逐块扫描，允许 @media 等嵌套）。
+  // r.parsed 是 CSSOM 顶层规则数；文本顶层块数由页面侧再数一遍
+  const tops = await b.evaluate(`(() => [...document.querySelectorAll('style')].map((el) => {
+    const text = el.textContent || ''; let depth = 0, top = 0, seen = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? text.length : e + 1; continue; }
+      if (c === '"' || c === "'") { i++; while (i < text.length && text[i] !== c) { if (text[i] === '\\\\') i++; i++; } continue; }
+      if (c === '{') { if (depth === 0) top++; depth++; }
+      else if (c === '}') depth--;
+    }
+    return top;
+  }))()`);
+  const dropped = report.filter((r, k) => r.chars > 0 && r.parsed >= 0 && r.parsed < tops[k])
+    .map((r, k) => ({ index: r.index, parsed: r.parsed, topLevelBlocksInText: tops[k] }));
+  assert.deepEqual(dropped, [], 'browser parsed fewer top-level rules than the balanced text contains');
+});
+
 test('pill bar clips timeline content below the floating bar (isolated fixture)', { skip: skipReason, timeout: 60000 }, async t => {
   const b = await startBrowser(t);
 

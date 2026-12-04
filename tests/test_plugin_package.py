@@ -133,7 +133,16 @@ class PluginPackageTests(unittest.TestCase):
         # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
         # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈，specs/project-row-running-spinner.md）
-        self.assertEqual(len(parts), 57)
+        # 58 = 57 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心，specs/smart-pet-config.md）
+        # 61 = 58 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui，specs/smart-pet-quota-notify.md）
+        # 62 = 61 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心，specs/smart-pet-physics.md）
+        # 64 = 62 + 05-pet-behavior-core.js / 05-pet-behavior-runtime.js（智能伙伴 3.0 行为状态机纯逻辑与渲染端门面，
+        # specs/smart-pet-behavior.md）
+        # 66 = 64 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件，specs/smart-pet-center-ui.md）
+        # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时，specs/smart-pet-animations.md）
+        # 72 = 68 + 05-pet-env-core.js / 05-pet-env-ui.js / 05-pet-chat-core.js / 05-pet-chat-ui.js
+        #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗，specs/smart-pet-env-chat.md）
+        self.assertEqual(len(parts), 72)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -178,7 +187,15 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
-        self.assertEqual(len(parts), 8)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）
+        # 11 = 8 + 智能伙伴 3.0 三分片（08-behavior-config / 09-behavior-store / 10-behavior-service，
+        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」，specs/smart-pet-config.md）
+        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务，specs/smart-pet-quota-notify.md）
+        # 14 = 12 + 14-anim-ext.cjs（受信动画扩展校验与分发）/ 15-anim-ext-asset.cjs（构建期常量：智谱娘专属扩展
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
+        # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
+        # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
+        self.assertEqual(len(parts), 16)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

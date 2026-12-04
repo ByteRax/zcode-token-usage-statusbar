@@ -483,15 +483,313 @@ def _compare_first9(rep_a, rep_b):
     return out
 
 
+# ------------------------------------------------------------- 扩展 sidecar QA（--ext）
+# 规格 specs/smart-pet-animations.md §5：受信内置动画扩展的逐帧只读 QA。
+# 与 Node 校验器（src/pet/14-anim-ext.cjs）互为复核：这里用 Pillow 真实解码做
+# 空白帧 / 相邻重复 / 裁切 / 身份漂移 / 预算的独立判定，防单点校验。
+EXT_ACTION_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
+EXT_ASSET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:png|webp)\Z")
+EXT_PETKEY_RE = re.compile(
+    r"(?:native:[a-z][0-2]?|(?:acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})\Z")
+EXT_STD_ROWS = {"idle", "running", "running-left", "running-right", "waving",
+                "jumping", "failed", "waiting", "review"}
+EXT_MAX_ACTIONS = 64
+EXT_MAX_FRAMES_PER_ACTION = 32
+EXT_MAX_TOTAL_FRAMES = 512
+EXT_MIN_FRAME_MS, EXT_MAX_FRAME_MS = 40, 2000
+EXT_MAX_DECODE_BYTES = 32 * 1024 * 1024
+EXT_IDENTITY_MIN_SHARE = 0.34
+EXT_SIDE_TOP_KEYS = {"schemaVersion", "petKey", "requirePackage", "atlas", "actions", "animations"}
+EXT_ANIM_KEYS = {"sleep", "balance", "events", "click", "impact", "whisper", "weather"}
+EXT_EVENT_KEYS = {"thinking", "typing", "building", "compacting", "subagent", "result",
+                  "waiting", "success", "error"}
+HEX64_RE = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _ext_bad_int(v, lo, hi):
+    return not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi
+
+
+def inspect_ext(sidecar_path, pinned_sha=None):
+    """扩展 sidecar + 同目录扩展图集的只读 QA 报告（errors 非空 = exit 1）。"""
+    rep = {"path": str(sidecar_path), "sidecarSha256": None, "petKey": None,
+           "schemaVersion": None, "atlas": None, "actions": {}, "sleep": None,
+           "balance": None, "events": None, "totals": None, "errors": [], "warnings": []}
+    p = Path(sidecar_path)
+    if not p.is_file():
+        rep["errors"].append("ext_sidecar_not_found: %s" % p)
+        return rep
+    raw = p.read_bytes()
+    rep["sidecarSha256"] = _sha256_bytes(raw)
+    if pinned_sha is not None:
+        if not isinstance(pinned_sha, str) or not HEX64_RE.match(pinned_sha):
+            rep["errors"].append("ext_pin_sha_malformed")
+        elif pinned_sha != rep["sidecarSha256"]:
+            rep["errors"].append("ext_sidecar_sha_mismatch: pinned %s actual %s"
+                                 % (pinned_sha, rep["sidecarSha256"]))
+    fields, dups, err = _parse_manifest(raw)
+    if err:
+        rep["errors"].append("ext_sidecar_parse_error: %s" % err)
+        return rep
+    if dups:
+        rep["errors"].append("ext_sidecar_duplicate_keys: %s" % ",".join(sorted(dups)))
+        return rep
+    if not isinstance(fields, dict):
+        rep["errors"].append("ext_sidecar_not_object")
+        return rep
+    bad_keys = sorted(set(fields) - EXT_SIDE_TOP_KEYS)
+    if bad_keys:
+        rep["errors"].append("ext_sidecar_extra_keys: %s" % ",".join(bad_keys))
+    if fields.get("schemaVersion") != 1 or isinstance(fields.get("schemaVersion"), bool):
+        rep["errors"].append("ext_bad_schema_version: %r" % (fields.get("schemaVersion"),))
+        return rep
+    rep["schemaVersion"] = 1
+    pet_key = fields.get("petKey")
+    if not isinstance(pet_key, str) or not EXT_PETKEY_RE.match(pet_key):
+        rep["errors"].append("ext_bad_pet_key: %r" % (pet_key,))
+        return rep
+    rep["petKey"] = pet_key
+    req = fields.get("requirePackage")
+    if not isinstance(req, dict) or not HEX64_RE.match(str(req.get("sha256"))):
+        rep["errors"].append("ext_bad_require_package")
+    atlas = fields.get("atlas")
+    if not isinstance(atlas, dict):
+        rep["errors"].append("ext_bad_atlas")
+        return rep
+    for key in ("sha256",):
+        if not HEX64_RE.match(str(atlas.get(key))):
+            rep["errors"].append("ext_bad_atlas: %s" % key)
+    for key in ("width", "height", "cellWidth", "cellHeight", "cols", "rows"):
+        if _ext_bad_int(atlas.get(key), 1, 100000):
+            rep["errors"].append("ext_bad_atlas: %s" % key)
+    apath = atlas.get("path")
+    if not isinstance(apath, str) or not EXT_ASSET_RE.match(apath):
+        rep["errors"].append("ext_bad_asset_path: %r" % (apath,))
+        return rep
+    if rep["errors"]:
+        return rep
+    cols, rows = atlas["cols"], atlas["rows"]
+    cw, ch = atlas["cellWidth"], atlas["cellHeight"]
+    if cols * cw != atlas["width"] or rows * ch != atlas["height"]:
+        rep["errors"].append("ext_bad_atlas: geometry mismatch")
+        return rep
+    if atlas["width"] * atlas["height"] * 4 > EXT_MAX_DECODE_BYTES:
+        rep["errors"].append("ext_budget_exceeded: decoded %d bytes"
+                             % (atlas["width"] * atlas["height"] * 4))
+    a_file = p.parent / apath
+    if not a_file.is_file():
+        rep["errors"].append("ext_atlas_not_found: %s" % a_file)
+        return rep
+    a_raw = a_file.read_bytes()
+    if _sha256_bytes(a_raw) != atlas["sha256"]:
+        rep["errors"].append("ext_atlas_sha_mismatch: declared %s actual %s"
+                             % (atlas["sha256"], _sha256_bytes(a_raw)))
+    actions = fields.get("actions")
+    if not isinstance(actions, dict) or not actions:
+        rep["errors"].append("ext_bad_actions: empty or missing")
+        return rep
+    if len(actions) > EXT_MAX_ACTIONS:
+        rep["errors"].append("ext_bad_actions: %d > %d" % (len(actions), EXT_MAX_ACTIONS))
+    std_hit = sorted(set(actions) & EXT_STD_ROWS)
+    if std_hit:
+        rep["errors"].append("ext_bad_actions: standard row names refused: %s" % ",".join(std_hit))
+    for aid in actions:
+        if not EXT_ACTION_ID_RE.match(str(aid)):
+            rep["errors"].append("ext_bad_actions: bad id %r" % (aid,))
+    unknown, total, per_ok = [], 0, True
+    for aid, body in sorted(actions.items()):
+        frames = body.get("frames") if isinstance(body, dict) else None
+        detail = {"frames": 0, "cells": [], "perFrame": [], "identity": None}
+        rep["actions"][aid] = detail
+        if not isinstance(frames, list) or not frames:
+            if "ext_bad_actions" not in rep["errors"]:
+                rep["errors"].append("ext_bad_actions: %s frames empty" % aid)
+            per_ok = False
+            continue
+        detail["frames"] = len(frames)
+        if len(frames) > EXT_MAX_FRAMES_PER_ACTION:
+            rep["errors"].append("ext_too_many_frames: %s %d > %d"
+                                 % (aid, len(frames), EXT_MAX_FRAMES_PER_ACTION))
+            per_ok = False
+        total += len(frames)
+        for fr in frames:
+            if not isinstance(fr, list) or len(fr) != 3:
+                rep["errors"].append("ext_bad_actions: %s bad frame tuple" % aid)
+                per_ok = False
+                continue
+            r_, c_, ms = fr
+            if _ext_bad_int(r_, 0, rows - 1) or _ext_bad_int(c_, 0, cols - 1):
+                rep["errors"].append("ext_cell_out_of_range: %s [%r,%r]" % (aid, r_, c_))
+                per_ok = False
+            if _ext_bad_int(ms, EXT_MIN_FRAME_MS, EXT_MAX_FRAME_MS):
+                rep["errors"].append("ext_frame_ms: %s %r" % (aid, ms))
+                per_ok = False
+            detail["cells"].append([r_, c_, ms if isinstance(ms, int) else None])
+    if total > EXT_MAX_TOTAL_FRAMES:
+        rep["errors"].append("ext_budget_exceeded: %d frames > %d" % (total, EXT_MAX_TOTAL_FRAMES))
+    anims = fields.get("animations")
+    if not isinstance(anims, dict):
+        rep["errors"].append("ext_bad_actions: animations missing")
+        return rep
+    extra_anim = sorted(set(anims) - EXT_ANIM_KEYS)
+    if extra_anim:
+        rep["errors"].append("ext_unknown_key: animations.%s" % ",".join(extra_anim))
+    balance = anims.get("balance")
+    if not isinstance(balance, list) or len(balance) != 6 or not all(
+            isinstance(x, str) and x in actions for x in balance):
+        rep["errors"].append("ext_bad_balance")
+    else:
+        rep["balance"] = list(balance)
+    events = anims.get("events")
+    if not isinstance(events, dict) or set(events) != EXT_EVENT_KEYS or not all(
+            isinstance(x, str) and x in actions for x in events.values()):
+        rep["errors"].append("ext_bad_events")
+    else:
+        rep["events"] = {k: v for k, v in sorted(events.items())}
+    sleep = anims.get("sleep")
+    set_ids = []
+    if not isinstance(sleep, list) or not (1 <= len(sleep) <= 4):
+        rep["errors"].append("ext_bad_sleep")
+    else:
+        out_sleep = []
+        for s in sleep:
+            if not isinstance(s, dict) or not EXT_ACTION_ID_RE.match(str(s.get("id"))) \
+                    or not isinstance(s.get("loop"), list) or not s["loop"] \
+                    or not all(isinstance(x, str) and x in actions for x in
+                               (list(s.get("loop") or []) + list(s.get("start") or []) + list(s.get("end") or []))):
+                rep["errors"].append("ext_bad_sleep: set %r" % (s.get("id"),))
+                per_ok = False
+                continue
+            set_ids.append(s["id"])
+            out_sleep.append({"id": s["id"], "start": list(s.get("start") or []),
+                              "loop": list(s["loop"]), "end": list(s.get("end") or [])})
+        rep["sleep"] = out_sleep
+    for pool in ("click", "impact", "whisper", "weather"):
+        pv = anims.get(pool)
+        if pv is None:
+            continue
+        if not isinstance(pv, list) or not (1 <= len(pv) <= 8) or not all(
+                isinstance(x, str) and x in actions for x in pv):
+            rep["errors"].append("ext_bad_pool: %s" % pool)
+    rep["totals"] = {"actions": len(actions), "frames": total}
+    if not per_ok or rep["errors"]:
+        return rep
+    _ext_analyze_pixels(rep, a_raw, actions, cw, ch)
+    return rep
+
+
+def _ext_analyze_pixels(rep, a_raw, actions, cw, ch):
+    """Pillow 真实解码后的逐帧判定：空白 / 相邻重复 / 裁切 / 身份漂移 / 主色族占比。"""
+    from PIL import Image
+    import io as _io
+    try:
+        with Image.open(_io.BytesIO(a_raw)) as im:
+            im.load()
+            rgba = im.convert("RGBA")
+            size = im.size
+    except Exception as exc:
+        rep["errors"].append("ext_atlas_decode_failed: %s: %s" % (type(exc).__name__, exc))
+        return
+    rep["atlas"] = {"size": list(size), "sha256": _sha256_bytes(a_raw)}
+    for aid, detail in sorted(rep["actions"].items()):
+        prev_bytes = None
+        dominants = []
+        family_shares = []
+        for cell in detail["cells"]:
+            r_, c_, ms = cell
+            box = (c_ * cw, r_ * ch, (c_ + 1) * cw, (r_ + 1) * ch)
+            crop = rgba.crop(box)
+            bb = crop.getbbox()
+            info = {"cell": [r_, c_], "ms": ms, "bbox": list(bb) if bb else None}
+            if bb is None:
+                info["blank"] = True
+                rep["errors"].append("ext_blank_frame: %s [%d,%d]" % (aid, r_, c_))
+            else:
+                x0, y0, x1, y1 = bb
+                touch = [s for s, v in zip(("left", "top", "right", "bottom"),
+                                           (x0 == 0, y0 == 0, x1 == cw, y1 == ch)) if v]
+                if touch:
+                    info["touches"] = touch
+                    rep["errors"].append("ext_clipped_frame: %s [%d,%d] %s" % (aid, r_, c_, ",".join(touch)))
+                px = crop.load()
+                counts = {}
+                opaque = 0
+                for yy in range(bb[1], bb[3]):
+                    for xx in range(bb[0], bb[2]):
+                        pr = px[xx, yy]
+                        if pr[3] >= 8:
+                            opaque += 1
+                            counts[pr[:3]] = counts.get(pr[:3], 0) + 1
+                dom = max(counts.items(), key=lambda kv: kv[1])[0] if counts else None
+                share = (counts[dom] / opaque) if (dom and opaque) else 0.0
+                info["dominant"] = list(dom) if dom else None
+                info["dominantShare"] = round(share, 4)
+                # 色族占比：与该帧主色 RGB 距离 ≤40 的像素占比（像素画的同族描色
+                # 会拆成多个相近深色，单色占比天然偏低，族占比才是身份信号）
+                if dom and opaque:
+                    near = sum(n for c, n in counts.items()
+                               if (c[0] - dom[0]) ** 2 + (c[1] - dom[1]) ** 2 + (c[2] - dom[2]) ** 2 <= 1600)
+                    family_shares.append(near / opaque)
+                else:
+                    family_shares.append(0.0)
+                dominants.append(tuple(dom) if dom else None)
+            if prev_bytes is not None and bb is not None and crop.tobytes() == prev_bytes:
+                info["duplicateWithPrev"] = True
+                rep["errors"].append("ext_duplicate_frames: %s adjacent cells %s"
+                                     % (aid, info["cell"]))
+            prev_bytes = crop.tobytes() if bb is not None else None
+            detail["perFrame"].append(info)
+        if dominants and all(d is not None for d in dominants):
+            from collections import Counter
+            mode_color, _n = Counter(dominants).most_common(1)[0]
+            drift = [i for i, d in enumerate(dominants) if d != mode_color]
+            detail["identity"] = {"modeColor": list(mode_color), "driftFrames": drift,
+                                  "familyShareMin": round(min(family_shares), 4) if family_shares else 0.0}
+            if drift:
+                rep["errors"].append("ext_identity_drift: %s frames %s"
+                                     % (aid, ",".join(str(i) for i in drift)))
+            weakest = min(family_shares) if family_shares else 0.0
+            if weakest < EXT_IDENTITY_MIN_SHARE:
+                rep["warnings"].append("ext_weak_identity: %s dominant family share %.3f < %.2f"
+                                       % (aid, weakest, EXT_IDENTITY_MIN_SHARE))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="pet_atlas_qa.py",
         description="Read-only QA for a local pet package (ZIP or manifest+atlas pair). "
                     "Development tool: requires Pillow for decoding (users do not need it).")
-    ap.add_argument("paths", nargs="+", help="ZIP / directory / pet.json / atlas file (1 or 2 paths)")
+    ap.add_argument("paths", nargs="*", help="ZIP / directory / pet.json / atlas file (1 or 2 paths)")
     ap.add_argument("--json", metavar="OUT", help="write the JSON report to OUT instead of stdout")
     ap.add_argument("--pil-path", metavar="DIR", help="site-packages dir carrying PIL (isolated runs)")
+    ap.add_argument("--ext", metavar="SIDECAR", default=None,
+                    help="pet-animations.json 扩展 sidecar（specs/smart-pet-animations.md §5）："
+                         "校验描述符并对扩展图集做逐帧 QA（atlas 文件取 sidecar 同目录 atlas.path）")
+    ap.add_argument("--ext-sha", metavar="HEX", default=None,
+                    help="可选：钉死 sidecar 文件的 sha256（受信内置扩展的哈希核对）")
     args = ap.parse_args(argv)
+    if args.ext:
+        if args.paths:
+            _die("--ext 与位置 paths 互斥（扩展图集路径取 sidecar 同目录 atlas.path）")
+        _require_pillow(args.pil_path)
+        rep = inspect_ext(args.ext, args.ext_sha)
+        payload = json.dumps({"tool": "pet_atlas_qa", "mode": "ext", "ok": not rep["errors"],
+                              "ext": rep, "errorCount": len(rep["errors"]),
+                              "warningCount": len(rep["warnings"])}, ensure_ascii=False, indent=1)
+        if args.json:
+            out = Path(args.json)
+            if str(out.parent) and not out.parent.exists():
+                out.parent.mkdir(parents=True)
+            out.write_text(payload + "\n", encoding="utf-8")
+            sys.stderr.buffer.write(("pet_atlas_qa: report written to %s (%s)\n"
+                                     % (args.json, "ok" if not rep["errors"] else "errors=%d" % len(rep["errors"]))).encode("utf-8", "replace"))
+            sys.stderr.buffer.flush()
+        else:
+            sys.stdout.buffer.write((payload + "\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+        return 0 if not rep["errors"] else 1
+    if not args.paths:
+        _die("need 1-2 paths, or --ext SIDECAR")
     if len(args.paths) > 2:
         _die("at most 2 paths (a pair for the V1/V2 first-9-rows comparison)")
     _require_pillow(args.pil_path)

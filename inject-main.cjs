@@ -20,7 +20,7 @@ const path = require("path");
 const fs = require("fs");
 const { spawn, execFile } = require("child_process");
 const { createHash } = require("crypto");
-const { app, BrowserWindow, webContents, dialog, nativeImage } = require("electron");
+const { app, BrowserWindow, webContents, dialog, nativeImage, Notification, systemPreferences } = require("electron");
 const { fileURLToPath } = require("url");
 /* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
 let accountCore = null, accountQuota = null;
@@ -1311,6 +1311,9 @@ function fireDbEvent() {
   /* v348：远控页面用量与桌面用量采用相同的刷新触发条件——DB 写入（每次请求落库）即对账推送，
    * 不再由 mobile-relay 自己 1.5s 轮询；查询节流在其内部（MIN_PUSH_INTERVAL_MS）。 */
   try { if (mobileRelay) mobileRelay.pump(); } catch (e) { }
+  /* Pet 3.0（specs/smart-pet-quota-notify.md）：系统通知服务复用同一 DB 事件——fs.watch 是主进程 OS 级监听，
+   * 不受窗口可见性影响，是全部窗口隐藏时仍能拿到真实终态的唯一通路。服务未开启通知时立即返回，零额外工作。 */
+  try { if (typeof petLibrary !== "undefined" && petLibrary && typeof petLibrary.onDbEvent === "function") petLibrary.onDbEvent(); } catch (e) { }   // typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定
 }
 function onDbEvent(ev, f) {
   const base = path.basename(dbFile()) || "db.sqlite";
@@ -1619,6 +1622,56 @@ function petPush(wc, msg) {
   const js = "window.__zusagePetLib && window.__zusagePetLib(" + JSON.stringify(msg).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029") + ")";
   return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
 }
+/* Pet 3.0（specs/smart-pet-quota-notify.md）：宠物通知服务的受限 Python 调用——只跑 zusage.py 的只读子命令
+ * pet-events。解释器解析与超时杀进程沿用 queryTurnText 的惯例；stdout 上限 256KiB；超时/失败/非零退出
+ * 一律 reject 且不重试（重试节流在服务侧）。本函数是冷文件的一部分：旧 loader 没有它，宠物子系统据此
+ * 把通知能力标为「需完全重启」。 */
+function petRunPython(args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let py = null, killTimer = null, finished = false, out = "", err = "";
+    const finish = (fn, v) => {
+      if (finished) return;
+      finished = true;
+      if (killTimer && typeof clearTimeout === "function") clearTimeout(killTimer);
+      killTimer = null;
+      fn(v);
+    };
+    try {
+      const pa = pythonArgv();
+      py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true });
+    } catch (e) { reject(new Error("spawn")); return; }
+    killTimer = setTimeout(() => {
+      try { py.kill(); } catch (e) { }
+      finish(reject, new Error("timeout"));
+    }, timeoutMs || 8000);
+    if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
+    py.on("error", () => finish(reject, new Error("spawn")));
+    py.stdout.setEncoding("utf8");
+    py.stdout.on("data", (d) => {
+      out += d;
+      if (out.length > 262144) { try { py.kill(); } catch (e) { } finish(reject, new Error("too_large")); }
+    });
+    py.stderr.setEncoding("utf8");
+    py.stderr.on("data", (d) => { err += d; if (err.length > 8192) err = err.slice(0, 8192); });
+    py.on("close", (code) => {
+      /* 成功回执 = stdout 字符串（通知服务的消费契约：typeof out !== "string" 即按失败保留水位）；
+       * stderr 只进日志，不进回执。 */
+      if (code === 0) finish(resolve, out);
+      else { if (err) LOG("pet python stderr:", err.slice(0, 512)); finish(reject, new Error("exit_" + code)); }
+    });
+  });
+}
+/* Pet 3.0：通知点击只恢复可信主窗口——宿主没有经核实的「按会话导航」接口，不做任何跳转（specs/smart-pet-quota-notify.md）。 */
+/* 通知点击只恢复**第一个**可信主窗口（还原/显示/置前即返回）：多主窗口时逐个置前会把用户正在用的
+ * 其它窗口也抢到前台（roles/E-integration.md §2）。无会话导航接口，不做跳转。 */
+function petFocusTrustedWindow() {
+  for (const wc of webContents.getAllWebContents()) {
+    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+    const win = hostWindowOf(wc);
+    if (!win) continue;
+    try { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); return; } catch (e) { }
+  }
+}
 function initPetLibrary() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } }   // 热换：先取消在途任务、释放句柄，再重建
   petLibrary = null;
@@ -1629,6 +1682,35 @@ function initPetLibrary() {
       /* webContents 交给模块做库/配置变更帧的扇出，每个目标仍各自经 petPush 的可信主窗口门（J-R1-MAIN-03） */
       electron: { nativeImage, dialog, BrowserWindow, webContents },
       push: petPush, deliver: deliverPluginRequest, log: LOG,
+      /* Pet 3.0（specs/smart-pet-config.md §11）：只有本冷文件才拿得到的宿主能力，全部可选——缺任一项时
+       * pet-library.cjs 把对应能力标 supported:false（reason:"restart-required"），不静默降级。
+       * 通知/隐藏事件源/聊天模型通道走这里；行为配置、睡眠同步、额度情绪、天气不依赖它们（热换即用）。
+       * Notification/zusagePy 单独 try 赋值：VM 切片沙箱（tests/inject-pet-library.test.cjs）没有这两个绑定，
+       * 装配段求值不得因此抛错——缺键即「能力不可用」。 */
+      deps: (() => {
+        const d = {
+          windowActivity: () => windowActivity(),
+          notificationPermission: () => {
+            try { return systemPreferences && typeof systemPreferences.getNotificationPermission === "function" ? String(systemPreferences.getNotificationPermission()) : "unknown"; }
+            catch (e) { return "unknown"; }
+          },
+          runPython: (args, ms) => petRunPython(args, ms),
+          dbFile: () => dbFile(),
+          quotaView: () => { try { return quotaClient ? quotaClient.view() : null; } catch (e) { return null; } },
+          chatComplete: (providerId, modelId, messages, opts) => (modelPuller && typeof modelPuller.chatComplete === "function"
+            ? modelPuller.chatComplete(providerId, modelId, messages, opts) : Promise.reject(new Error("unavailable"))),
+          /* 宠物聊天的可用模型白名单（同步、零联网，specs/smart-pet-env-chat.md §4）：聊天服务对每次 follow/fixed 请求
+           * 都查它；缺 → 一律 model_unavailable（不猜模型、不给任意模型外发的口子） */
+          chatModels: () => { try { return modelPuller && typeof modelPuller.chatModelCandidates === "function" ? modelPuller.chatModelCandidates() : []; } catch (e) { return []; } },
+          focusTrustedWindow: () => petFocusTrustedWindow(),
+          /* 系统通知文案语言（roles/E-integration.md §2）：跟随运行目录 config.json 的 lang，缺省中文 */
+          lang: () => { try { const c = readCfgCached() || {}; return c.lang === "en" ? "en" : "zh"; } catch (e) { return "zh"; } },
+          now: Date.now,
+        };
+        try { if (typeof Notification === "function") d.Notification = Notification; } catch (e) { }
+        try { if (typeof path !== "undefined" && typeof HERE !== "undefined") d.zusagePy = path.join(HERE, "zusage.py"); } catch (e) { }
+        return d;
+      })(),
     });
     return petLibrary;
   } catch (e) {

@@ -1005,6 +1005,12 @@
     if (typeof zuSuggestDispose === "function") zuSuggestDispose();   // 建议下一条提示词：取消在途、事件监听与幽灵覆层随代际清理
     if (typeof zuMascotDispose === "function") zuMascotDispose();   // 像素伙伴：定时节拍、舞台 DOM、事件监听与样式表随代际清理
     if (typeof zuPetLibClose === "function") zuPetLibClose(true);   // 宠物库弹框随代际关闭
+    /* Pet 3.0（specs/smart-pet-env-chat.md / smart-pet-center-ui.md）：右键菜单、聊天浮窗、天气设置面板、伙伴中心
+     * 随代际清理（DOM、cfg 订阅、观察器、样式表）；分片缺席（旧构建）时跳过 */
+    if (typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.close === "function") { try { zuPetMenu.close(); } catch (eP3a) { } }
+    if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.dispose === "function") { try { zuPetChat.dispose(); } catch (eP3b) { } }
+    if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.dispose === "function") { try { zuPetEnv.dispose(); } catch (eP3c) { } }
+    if (typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter.dispose === "function") { try { zuPetCenter.dispose(); } catch (eP3d) { } }
     if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.dispose === "function") zuPetClient.dispose();   // 宠物库客户端：取消在途请求与分块定时器
     if (typeof window !== "undefined" && window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN) {
       delete window.__zusagePetLib;   // 仅删本代入口：旧代 dispose 晚于新代 boot 时绝不误删新代

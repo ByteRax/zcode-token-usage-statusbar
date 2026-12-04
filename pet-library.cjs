@@ -2388,6 +2388,9 @@ function createPetLibrary(deps) {
   const BrowserWindow = deps.BrowserWindow || null;
   const resolveHeadSha = deps.resolveHeadSha || petLibResolveHeadShaDefault;
   const makeDecoder = deps.makeDecoder || petLibMakeRendererDecoder;   // WebP 真实解码：请求方可信渲染进程（见 petLibRendererDecode）
+  const extHandle = deps.extHandle || null;   // G 扩展分发器（createPetLibraryDefault 装配；直接构造内层工厂不接扩展，零行为变化）
+  const extDispose = deps.extDispose || null;
+  const extCancelByWc = deps.extCancelByWc || null;   // G 扩展分发器的窗口级收口（F：中止该窗在途聊天）
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
@@ -2402,6 +2405,13 @@ function createPetLibrary(deps) {
 
   function pushMsg(wc, msg) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
+  }
+
+  /* H 受信动画扩展（specs/smart-pet-animations.md；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
+   * 复用与 handleGetAsset 逐字节同款的回执 + chunk/chunk-end 协议送内置扩展图集。分片缺席（子集夹具）时
+   * typeof 守卫跳过；14 分片自带 io 不全 → 置空的降级（RoutePre 恒 false，落回原 get-asset 流程）。 */
+  if (typeof petAnimExtSetIo === "function") {
+    try { petAnimExtSetIo({ deliverOk: deliverOk, pushMsg: pushMsg, protocol: PET_PROTOCOL, chunkBytes: PET_LIB_CHUNK_BYTES }); } catch (e) { }
   }
 
   /* 有 broadcast（inject-main 装配：petPush 扇出到全部可信主窗口）→ 广播；否则只推发起窗口，
@@ -3169,6 +3179,9 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
+    if (extHandle && petBhvExtHasAction(action)) {
+      return extHandle(action, req, wc);   // G 扩展动作（bhv/sleep/anim/notify/env/chat）：键集校验在分发器内（接口 §11.2）
+    }
     const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
@@ -3178,6 +3191,9 @@ function createPetLibrary(deps) {
     for (let i = 0; i < keys.length; i++) {
       if (allowed.indexOf(keys[i]) < 0) { deliverOk(wc, req.requestId, { ok: false, error: "invalid" }); return; }
     }
+    /* H 扩展图集送块管线（主 Agent addendum #2）：仅 pet-lib-get-asset 精确命中内置扩展哈希时
+     * 由 14-anim-ext 复用既有送块管线并返回 true；键集校验已在上方完成，多余键不会被这里绕过。 */
+    if (typeof petAnimExtRoutePre === "function" && petAnimExtRoutePre(action, req, wc)) return;
     switch (action) {
       case "pet-lib-list": return handleList(req, wc);
       case "pet-config-get": return handleConfigGet(req, wc);
@@ -3194,6 +3210,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -3219,6 +3236,10 @@ function createPetLibrary(deps) {
     tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
     tasks.clear();
     tokens.clear();
+    if (extDispose) {
+      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
+    }
+    if (typeof petAnimExtDisposeAll === "function") { try { petAnimExtDisposeAll(); } catch (e) { } }   // H 动画扩展（本期无在途资源，保契约）
   }
 
   function status() {
@@ -3292,7 +3313,22 @@ function createPetLibraryDefault(opts) {
     ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
-  return createPetLibrary({
+  /* G 扩展上下文（specs/smart-pet-config.md §5/§6）：bhv/sleep/anim 本分片处理，notify/env/chat
+   * 由各自分片的工厂惰性创建；o.deps 是 inject-main 注入的宿主能力（全部可选，旧 loader 缺失
+   * → caps supported:false + reason:"restart-required"）。子服务装配期零 I/O。 */
+  const ext = petBhvExtAssemble({
+    root: root,
+    store: null,   // 行为 sidecar 存储由分发器惰性建（与素材库 store 是两个事务域）
+    config: config,
+    push: push,
+    deliver: o.deliver,
+    broadcast: broadcast,
+    log: log,
+    now: o.now,
+    electron: electron,
+    deps: o.deps,
+  });
+  return Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
     config: config,
@@ -3305,7 +3341,10 @@ function createPetLibraryDefault(opts) {
     log: log,
     now: o.now,
     seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
-  });
+    extHandle: ext.handle,
+    extDispose: ext.dispose,
+    extCancelByWc: ext.cancelByWc,
+  }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
 }
 
 const PET_LIB_INTERNALS = {
@@ -3337,3 +3376,2869 @@ module.exports = { createPetLibrary: createPetLibrary, createPetLibraryDefault: 
  * 素材来源与公开分发授权：THIRD_PARTY_NOTICES.md「智谱娘 · 小谱」节（维护者 2026-12-03 决定）。 */
 const PET_BUILTIN_ZIP_B64 =
   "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";
+/* ---------------------------------------------------------------------------
+ * 08-behavior-config.cjs（G）——行为配置 sidecar 纯逻辑（specs/smart-pet-config.md §1/§2，
+ * 冻结接口 §4）：默认值（冻结值一字不差）、允许路径表 PET_BHV_PATHS（扁平点路径→类型/枚举/范围）、
+ * petBhvValidateDoc（严格存量校验）、petBhvNormalizePatch（点路径逐键校验，pets.<key>:null 删整项）、
+ * petBhvApplyPatch（纯函数，返回新 doc）、petBhvPetKeyValid（接口 §1 冻结正则，含 native:*，
+ * 与库键 isPetKey 是两套）、petBhvCaps（能力表，缺依赖一律 supported:false + restart-required）。
+ * 与 05-config 的 config.json 是两个事务域：不同文件、不同锁、不同键白名单，绝不互写。
+ * 顶层只声明（const/function），零副作用；错误一律 throw petErr(code, detail?)（00-parse）。
+ * ------------------------------------------------------------------------- */
+
+function petBhvDefaults() {
+  return {
+    schemaVersion: 1, revision: 0,
+    primaryPetKey: null,
+    work: { enabled: true, bubble: true, showTaskDetails: false },
+    balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
+    notification: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
+    whisper: { mode: "normal", customMin: 8, autoAI: false, dailyMax: 20, aiDream: false },
+    weather: { mode: "manual", city: null, lookupConsent: false, ipConsent: false, chatContextConsent: false },
+    physics: { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false },
+    sleep: { dreamEnabled: true, dreamMin: 15, dreamMax: 30, poseSet: "random" },
+    chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512 },
+    pets: {},
+  };
+}
+
+/* 宠物身份键（接口 §1 冻结正则，主进程与渲染端同款）：原生六宠 + mini 三只 + 库包键。 */
+const PET_BHV_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+
+function petBhvPetKeyValid(key) {
+  return typeof key === "string" && PET_BHV_KEY_RE.test(key);
+}
+
+function petBhvDangerKey(k) {
+  return k === "__proto__" || k === "constructor" || k === "prototype";
+}
+
+/* 字符串形状：码点长度（s.length 是码点数上界，超出才展开精算）、无控制字符、
+ * 拒 URL/路径形态（://、前导 / \、盘符、../ ..\）——人格/城市/来源键是数据边界，不是路径。 */
+function petBhvStrOk(s, max, allowEmpty) {
+  if (typeof s !== "string") return false;
+  if (!allowEmpty && !s.length) return false;
+  if (s.length > max && Array.from(s).length > max) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return false;
+  }
+  if (s.indexOf("://") >= 0) return false;
+  if (s.charAt(0) === "/" || s.charAt(0) === "\\") return false;
+  if (/^[A-Za-z]:[\\/]/.test(s)) return false;
+  if (s.indexOf("../") >= 0 || s.indexOf("..\\") >= 0) return false;
+  return true;
+}
+
+const PET_BHV_T_BOOL = { type: "bool" };
+function petBhvTInt(min, max) { return { type: "int", min: min, max: max }; }
+function petBhvTEnum(list) { return { type: "enum", list: list }; }
+function petBhvTStrNull(max) { return { type: "string_or_null", max: max }; }
+const PET_BHV_T_PERSONA = { type: "persona" };
+const PET_BHV_T_SLEEPSET = petBhvTEnum(["default", "crouch", "prone"]);
+
+/* 允许路径表：固定路径精确命中；pets.<petKey>.persona|.sleepSetId 动态；
+ * pets.<petKey> 裸路径只接受 null（删整项）。冻结接口 §4 键集，不含 schemaVersion/revision。 */
+const PET_BHV_PATHS = {
+  "primaryPetKey": { type: "petkey_or_null" },
+  "work.enabled": PET_BHV_T_BOOL, "work.bubble": PET_BHV_T_BOOL, "work.showTaskDetails": PET_BHV_T_BOOL,
+  "balance.enabled": PET_BHV_T_BOOL, "balance.sourceMode": petBhvTEnum(["follow", "fixed"]),
+  "balance.fixedSourceKey": petBhvTStrNull(120),
+  "balance.lowThreshold": petBhvTInt(1, 95), "balance.cooldownMin": petBhvTInt(5, 240),
+  "notification.enabled": PET_BHV_T_BOOL, "notification.whenFocused": PET_BHV_T_BOOL,
+  "notification.completion": PET_BHV_T_BOOL, "notification.goal": PET_BHV_T_BOOL,
+  "notification.waiting": PET_BHV_T_BOOL, "notification.error": PET_BHV_T_BOOL, "notification.exhausted": PET_BHV_T_BOOL,
+  "whisper.mode": petBhvTEnum(["quiet", "normal", "lively", "custom"]), "whisper.customMin": petBhvTInt(2, 120),
+  "whisper.autoAI": PET_BHV_T_BOOL, "whisper.dailyMax": petBhvTInt(0, 500), "whisper.aiDream": PET_BHV_T_BOOL,
+  "weather.mode": petBhvTEnum(["manual", "ip"]), "weather.city": petBhvTStrNull(80),
+  "weather.lookupConsent": PET_BHV_T_BOOL, "weather.ipConsent": PET_BHV_T_BOOL, "weather.chatContextConsent": PET_BHV_T_BOOL,
+  "physics.preset": petBhvTEnum(["steady", "bouncy", "playful"]),
+  "physics.enabled": PET_BHV_T_BOOL, "physics.slingshot": PET_BHV_T_BOOL, "physics.collide": PET_BHV_T_BOOL,
+  "physics.freeThrow": PET_BHV_T_BOOL, "physics.freeGravity": PET_BHV_T_BOOL,
+  "sleep.dreamEnabled": PET_BHV_T_BOOL, "sleep.dreamMin": petBhvTInt(5, 120), "sleep.dreamMax": petBhvTInt(10, 180),
+  "sleep.poseSet": petBhvTEnum(["random", "crouch", "prone"]),
+  "chat.mode": petBhvTEnum(["follow", "fixed"]), "chat.providerId": petBhvTStrNull(120),
+  "chat.modelId": petBhvTStrNull(200), "chat.historyRounds": petBhvTInt(0, 20), "chat.outputLimit": petBhvTInt(64, 1024),
+};
+const PET_BHV_PETS_FIELDS = { persona: PET_BHV_T_PERSONA, sleepSetId: PET_BHV_T_SLEEPSET };
+
+/* 单值按类型校验（枚举严格、布尔严格、整数 Number.isInteger、string_or_null 拒空串）。 */
+function petBhvCheckValue(spec, v) {
+  if (!spec) return false;
+  if (spec.type === "bool") return typeof v === "boolean";
+  if (spec.type === "int") return typeof v === "number" && Number.isInteger(v) && v >= spec.min && v <= spec.max;
+  if (spec.type === "enum") return typeof v === "string" && spec.list.indexOf(v) >= 0;
+  if (spec.type === "string_or_null") return v === null || petBhvStrOk(v, spec.max, true);
+  if (spec.type === "petkey_or_null") return v === null || petBhvPetKeyValid(v);
+  if (spec.type === "persona") return petBhvStrOk(v, 2000, true);
+  return false;
+}
+
+/* patch 键 → 路由：固定表 / pets.<key>.field（贪婪匹配支持含点库键）/ pets.<key>（删除）。 */
+function petBhvResolvePath(key) {
+  if (typeof key !== "string" || !key.length) return null;
+  if (Object.prototype.hasOwnProperty.call(PET_BHV_PATHS, key)) return { path: key, spec: PET_BHV_PATHS[key], petKey: null, del: false };
+  let m = key.match(/^pets\.(.+)\.(persona|sleepSetId)$/);
+  if (m) {
+    const pk = m[1];
+    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
+    return { path: key, spec: PET_BHV_PETS_FIELDS[m[2]], petKey: pk, del: false };
+  }
+  m = key.match(/^pets\.(.+)$/);
+  if (m) {
+    const pk = m[1];
+    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
+    return { path: key, spec: null, petKey: pk, del: true };
+  }
+  return null;
+}
+
+/* patch 归一：返回 {ok:true, ops:[…]} 或 {ok:false, invalidKeys:[…]}。只校验，不碰磁盘。 */
+function petBhvNormalizePatch(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, invalidKeys: ["patch"] };
+  const keys = Object.keys(patch);
+  const ops = [];
+  const invalid = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const seg = k.split(".");
+    let dangerous = false;
+    for (let j = 0; j < seg.length; j++) {
+      if (petBhvDangerKey(seg[j])) { dangerous = true; break; }
+    }
+    const r = dangerous ? null : petBhvResolvePath(k);
+    const v = patch[k];
+    if (!r || (r.del ? v !== null : !petBhvCheckValue(r.spec, v))) { invalid.push(k); continue; }
+    ops.push({ path: k, petKey: r.petKey, del: r.del, value: v });
+  }
+  if (invalid.length) return { ok: false, invalidKeys: invalid };
+  return { ok: true, ops: ops };
+}
+
+/* 应用 patch（假定已经 petBhvNormalizePatch 校验；未校验的非法键抛 invalid）。
+ * 纯函数：深拷贝入参后改写，返回新 doc；revision/schemaVersion 不在这里碰（归存储层）。 */
+function petBhvApplyPatch(doc, patch) {
+  const norm = petBhvNormalizePatch(patch);
+  if (!norm.ok) throw petErr("invalid", norm.invalidKeys.join(","));
+  const out = JSON.parse(JSON.stringify(doc === undefined ? null : doc));
+  if (!out || typeof out !== "object" || Array.isArray(out)) throw petErr("invalid", "doc");
+  if (!out.pets || typeof out.pets !== "object" || Array.isArray(out.pets)) out.pets = {};
+  for (let i = 0; i < norm.ops.length; i++) {
+    const op = norm.ops[i];
+    if (op.del) {
+      delete out.pets[op.petKey];
+    } else if (op.petKey !== null) {
+      let entry = out.pets[op.petKey];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) { entry = { persona: "", sleepSetId: "default" }; out.pets[op.petKey] = entry; }
+      if (op.path.slice(-8) === ".persona") entry.persona = op.value;
+      else entry.sleepSetId = op.value;
+    } else if (op.path === "primaryPetKey") {
+      out.primaryPetKey = op.value;
+    } else {
+      const dot = op.path.indexOf(".");
+      out[op.path.slice(0, dot)][op.path.slice(dot + 1)] = op.value;
+    }
+  }
+  return out;
+}
+
+/* 分区键集与值全检（键恰为 spec 子键、无危险键、值过 petBhvCheckValue）。 */
+function petBhvSectionOk(sec, spec) {
+  if (!sec || typeof sec !== "object" || Array.isArray(sec)) return false;
+  const keys = Object.keys(sec);
+  if (keys.length !== Object.keys(spec).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (petBhvDangerKey(k) || !Object.prototype.hasOwnProperty.call(spec, k)) return false;
+    if (!petBhvCheckValue(spec[k], sec[k])) return false;
+  }
+  return true;
+}
+
+/* 严格存量校验（fail-closed，不做前向兼容的宽容读）：顶层键集恰为 12 键、
+ * 分区键集恰为其子键、pets ≤64 键且键全过冻结正则、跨字段 dreamMax > dreamMin。 */
+function petBhvValidateDoc(doc) {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
+  if (doc.schemaVersion !== 1) return false;
+  if (typeof doc.revision !== "number" || !Number.isInteger(doc.revision) || doc.revision < 0) return false;
+  if (!(doc.primaryPetKey === null || petBhvPetKeyValid(doc.primaryPetKey))) return false;
+  const top = Object.keys(doc);
+  const want = ["schemaVersion", "revision", "primaryPetKey", "work", "balance", "notification",
+    "whisper", "weather", "physics", "sleep", "chat", "pets"];
+  if (top.length !== want.length) return false;
+  for (let i = 0; i < top.length; i++) {
+    if (petBhvDangerKey(top[i]) || want.indexOf(top[i]) < 0) return false;
+  }
+  for (let i = 0; i < want.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(doc, want[i])) return false;
+  }
+  if (!petBhvSectionOk(doc.work, { enabled: PET_BHV_T_BOOL, bubble: PET_BHV_T_BOOL, showTaskDetails: PET_BHV_T_BOOL })) return false;
+  if (!petBhvSectionOk(doc.balance, {
+    enabled: PET_BHV_T_BOOL, sourceMode: petBhvTEnum(["follow", "fixed"]), fixedSourceKey: petBhvTStrNull(120),
+    lowThreshold: petBhvTInt(1, 95), cooldownMin: petBhvTInt(5, 240),
+  })) return false;
+  if (!petBhvSectionOk(doc.notification, {
+    enabled: PET_BHV_T_BOOL, whenFocused: PET_BHV_T_BOOL, completion: PET_BHV_T_BOOL, goal: PET_BHV_T_BOOL,
+    waiting: PET_BHV_T_BOOL, error: PET_BHV_T_BOOL, exhausted: PET_BHV_T_BOOL,
+  })) return false;
+  if (!petBhvSectionOk(doc.whisper, {
+    mode: petBhvTEnum(["quiet", "normal", "lively", "custom"]), customMin: petBhvTInt(2, 120),
+    autoAI: PET_BHV_T_BOOL, dailyMax: petBhvTInt(0, 500), aiDream: PET_BHV_T_BOOL,
+  })) return false;
+  if (!petBhvSectionOk(doc.weather, {
+    mode: petBhvTEnum(["manual", "ip"]), city: petBhvTStrNull(80),
+    lookupConsent: PET_BHV_T_BOOL, ipConsent: PET_BHV_T_BOOL, chatContextConsent: PET_BHV_T_BOOL,
+  })) return false;
+  if (!petBhvSectionOk(doc.physics, {
+    preset: petBhvTEnum(["steady", "bouncy", "playful"]), enabled: PET_BHV_T_BOOL, slingshot: PET_BHV_T_BOOL,
+    collide: PET_BHV_T_BOOL, freeThrow: PET_BHV_T_BOOL, freeGravity: PET_BHV_T_BOOL,
+  })) return false;
+  if (!petBhvSectionOk(doc.sleep, {
+    dreamEnabled: PET_BHV_T_BOOL, dreamMin: petBhvTInt(5, 120), dreamMax: petBhvTInt(10, 180),
+    poseSet: petBhvTEnum(["random", "crouch", "prone"]),
+  })) return false;
+  if (doc.sleep.dreamMax <= doc.sleep.dreamMin) return false;
+  if (!petBhvSectionOk(doc.chat, {
+    mode: petBhvTEnum(["follow", "fixed"]), providerId: petBhvTStrNull(120), modelId: petBhvTStrNull(200),
+    historyRounds: petBhvTInt(0, 20), outputLimit: petBhvTInt(64, 1024),
+  })) return false;
+  if (!doc.pets || typeof doc.pets !== "object" || Array.isArray(doc.pets)) return false;
+  const petKeys = Object.keys(doc.pets);
+  if (petKeys.length > 64) return false;
+  for (let i = 0; i < petKeys.length; i++) {
+    const k = petKeys[i];
+    if (petBhvDangerKey(k) || !petBhvPetKeyValid(k)) return false;
+    const entry = doc.pets[k];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const ek = Object.keys(entry);
+    if (ek.length !== 2) return false;
+    for (let j = 0; j < ek.length; j++) {
+      const f = ek[j];
+      if (petBhvDangerKey(f) || !Object.prototype.hasOwnProperty.call(PET_BHV_PETS_FIELDS, f)) return false;
+      if (!petBhvCheckValue(PET_BHV_PETS_FIELDS[f], entry[f])) return false;
+    }
+  }
+  return true;
+}
+
+/* 能力表构造（接口 §2）。parts 缺席的依赖一律 supported:false + reason:"restart-required"，
+ * UI 据此显示「需完全重启后可用」。env/sleepSync 是本模块自足能力，恒 true。 */
+function petBhvCaps(parts) {
+  const p = parts || {};
+  const caps = {
+    protocol: 1,
+    notify: { supported: !!p.notifySupported },
+    env: { supported: true },
+    chat: { supported: !!p.chatSupported },
+    chatModels: !!p.chatModels,
+    sleepSync: true,
+    extensions: !!p.extensions,
+    eventSource: p.eventSource === "db-observer" ? "db-observer" : "none",
+  };
+  if (!caps.notify.supported) caps.notify.reason = "restart-required";
+  if (!caps.chat.supported) caps.chat.reason = "restart-required";
+  return caps;
+}
+/* ---------------------------------------------------------------------------
+ * 09-behavior-store.cjs（G）——行为配置 sidecar 存储（specs/smart-pet-config.md §3，
+ * 冻结接口 §4）：文件 <库根>/behavior-config.json（与 05-config 的 config.json 同根不同文件、
+ * 不同锁 behavior-config.json.lock、不同事务域）。锁/原子替换/库根复用 05-config 既有同作用域
+ * helper（petCfgAcquireLock/petCfgReleaseLock/petCfgReplaceFile/petCfgEnsureRoot/petCfgDefaultRoot）；
+ * JSON 解析复用 00-parse 的 parsePetJson（重复键/原型键/NaN·Infinity 文法级拒绝）。
+ * 纪律：缺文件 = 默认值锁内首建（幂等）；损坏/未知 schemaVersion = 显式报错 + 安全备份
+ * .corrupt-<时间戳>（同内容只备一次），绝不按默认值覆盖；读侧 0600 自愈；写入恒 0600。
+ * set 恒返回 Promise（resolve {ok,…}，不 reject）。dispose 无定时器/监听器，幂等占位。
+ * ------------------------------------------------------------------------- */
+
+const PET_BHV_FILE = "behavior-config.json";
+const PET_BHV_NS = "pet-behavior";
+const PET_BHV_FILE_MAX_BYTES = 262144;
+
+function petBhvStoreCreate(opts) {
+  const o = opts || {};
+  const fsMod = o.fs || petCfgFs;
+  const now = o.now || Date.now;
+  const log = o.log || function () { };
+  const root = o.root ? petCfgPath.resolve(o.root) : petCfgDefaultRoot(process.env);
+  const filePath = petCfgPath.join(root, PET_BHV_FILE);
+  let lastBackupKey = null;   // 同内容的损坏态只备份一次（重复 get 不刷备份文件）
+  /* 读缓存（集成裁决）：键 = (mtimeMs, size, ino)。sidecar 只经 set() 的原子替换或外部编辑改变，键不变即内容
+   * 不变。通知服务在每次 DB 写入事件都读一次 notification 开关（specs/smart-pet-quota-notify.md 的 onDbEvent），
+   * 有此缓存时「通知关闭」= 每事件一次 statSync，不再整读 + 严格校验。缺文件/读失败/损坏不缓存；
+   * 注入的假 fs 缺这些数值字段时不缓存（键为空）。 */
+  let cacheKey = "", cacheVal = null;
+  function statKeyOf(st) {
+    const a = st.mtimeMs, b = st.size, c = st.ino;
+    if (typeof a !== "number" || !Number.isFinite(a) || typeof b !== "number" || typeof c !== "number") return "";
+    return a + ":" + b + ":" + c;
+  }
+
+  function fail(code, detail) { throw petErr(code, detail); }
+
+  function storeErr(e) {
+    return { ok: false, error: e && typeof e.code === "string" ? e.code : "io_error" };
+  }
+
+  /* 损坏内容取证备份：behavior-config.json.corrupt-<时间戳>-<pid>，内容 = 原字节；
+   * 备份失败只记日志——绝不因备份失败改报其它错或改写原文件。 */
+  function backupCorrupt(text) {
+    if (text === lastBackupKey) return;
+    lastBackupKey = text;
+    try {
+      const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-") + "-" + process.pid;
+      fsMod.writeFileSync(filePath + ".corrupt-" + stamp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) { log("pet behavior sidecar backup failed:", e && e.message); }
+  }
+
+  /* 内部读（不建根、不拿锁）：缺文件 = null；空/半写/截断/重复键/坏形状 = corrupt；
+   * schemaVersion 在场但 !== 1 = unsupported_schema（接口 §4：显式报错 + 备份，不降级写）。 */
+  function readDoc() {
+    let st;
+    try { st = fsMod.statSync(filePath); } catch (e) {
+      if (e && e.code === "ENOENT") return null;
+      fail("io_error", (e && e.message) || "stat behavior sidecar");
+    }
+    if (!st.isFile()) fail("corrupt", "not a regular file");
+    if (st.size > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");   // 超界不读入内存；原字节本就不动
+    const key = statKeyOf(st);
+    if (key && key === cacheKey && cacheVal) return cacheVal;
+    let text;
+    try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read behavior sidecar"); }
+    if (text.length > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");
+    if (process.platform !== "win32" && (st.mode & 0o077)) {
+      try { fsMod.chmodSync(filePath, 0o600); } catch (e2) { /* 权限自愈失败不阻塞读 */ }
+    }
+    let doc;
+    try { doc = parsePetJson(text); } catch (e) { backupCorrupt(text); fail("corrupt", "parse"); }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) { backupCorrupt(text); fail("corrupt", "not an object"); }
+    if (!Object.prototype.hasOwnProperty.call(doc, "schemaVersion")) { backupCorrupt(text); fail("corrupt", "no schemaVersion"); }
+    if (doc.schemaVersion !== 1) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
+    if (!petBhvValidateDoc(doc)) { backupCorrupt(text); fail("corrupt", "strict validation"); }
+    const out = { revision: doc.revision, doc: doc };
+    if (key) { cacheKey = key; cacheVal = out; }
+    return out;
+  }
+
+  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
+  function writeDoc(doc) {
+    const body = JSON.stringify(doc, null, 2) + "\n";
+    const tmp = filePath + ".tmp." + process.pid + "." + now();
+    fsMod.writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
+    petCfgReplaceFile(fsMod, tmp, filePath);
+  }
+
+  /* 读：缺文件 = 默认值锁内首建（与 05-config 同款防并发覆盖：无锁 tmp+rename 会把并发
+   * set() 刚写出的 revision:1 盖回默认值）。损坏/未知 schema 抛 petErr，由服务层映射回执。 */
+  function get() {
+    petCfgEnsureRoot(fsMod, root);
+    const cur = readDoc();
+    if (cur !== null) return cur;
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
+    const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
+    try {
+      const fresh = readDoc();
+      if (fresh !== null) return fresh;   // 等锁期间别的写者已经落盘
+      const cfg = petBhvDefaults();
+      writeDoc(cfg);
+      return { revision: 0, doc: cfg };
+    } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
+  }
+
+  /* CAS 写：验参（不碰磁盘）→ 锁内重读 → revision 比对（conflict 附当前权威）→ 应用 →
+   * 跨字段与整文档严格校验 → revision+1 原子写（0600）。schemaVersion!==1 / 损坏：报错不写。 */
+  function set(expectedRevision, patch) {
+    return new Promise(function (resolve) {
+      try {
+        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) fail("invalid", "expectedRevision");
+        const norm = petBhvNormalizePatch(patch);
+        if (!norm.ok) { resolve({ ok: false, error: "invalid", invalidKeys: norm.invalidKeys }); return; }
+        petCfgEnsureRoot(fsMod, root);
+        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
+        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
+        try {
+          let cur;
+          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
+          const base = cur !== null ? cur.doc : petBhvDefaults();
+          const baseRev = cur !== null ? cur.revision : 0;
+          if (baseRev !== expectedRevision) { resolve({ ok: false, error: "conflict", revision: baseRev, doc: base }); return; }
+          const merged = petBhvApplyPatch(base, patch);
+          merged.schemaVersion = 1;
+          merged.revision = baseRev + 1;
+          if (!(merged.sleep && typeof merged.sleep === "object" && merged.sleep.dreamMax > merged.sleep.dreamMin)) {
+            resolve({ ok: false, error: "invalid", invalidKeys: ["sleep.dreamMax"] }); return;
+          }
+          if (!petBhvValidateDoc(merged)) { resolve({ ok: false, error: "invalid", invalidKeys: ["doc"] }); return; }
+          writeDoc(merged);
+          cacheKey = ""; cacheVal = null;   // 刚写过：下次 get 按 新 mtime 重读（不猜新键）
+          resolve({ ok: true, revision: merged.revision, doc: merged });
+        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
+      } catch (e) { resolve(storeErr(e)); }
+    });
+  }
+
+  /* 本存储无定时器/无监听器/无句柄：dispose 幂等占位（disposed 语义归服务层）。 */
+  function dispose() { }
+
+  /* 只读窥视（集成裁决）：不建根、不建文件、不拿锁——缺文件返回默认值（revision 0）。通知/环境/聊天服务
+   * 在每次 DB 写入事件读一次开关（specs/smart-pet-quota-notify.md），不能让「用户从未打开过宠物设置」的
+   * 机器凭空长出一个 sidecar；损坏/未知 schema 与 get 同样抛错，由调用方按能力不可用处理。 */
+  function peek() {
+    const cur = readDoc();
+    return cur !== null ? cur : { revision: 0, doc: petBhvDefaults() };
+  }
+
+  return { get: get, peek: peek, set: set, dispose: dispose };
+}
+/* ---------------------------------------------------------------------------
+ * 10-behavior-service.cjs（G）——行为服务与扩展分发器（specs/smart-pet-config.md §4–§6，
+ * 冻结接口 §2/§3/§11.2 + 主 Agent addendum）：
+ * - 行为服务 petBhvServiceCreate(ctx)：pet-lib-bhv-get/-set、pet-lib-sleep-set、pet-lib-anim-list。
+ *   睡眠权威表内存态（重启全醒、epoch 防迟到、不持久）；bhv 帧经 ctx.broadcast 广播全部可信窗口，
+ *   缺则退化只推发起窗；primarySpeaker 主进程只按「偏好键是否醒着」判定（不做花名册推断，
+ *   同舞台稳定顺序兜底归渲染端 zuPetBhv.primarySpeaker）。
+ * - 扩展分发器：PET_EXT_REQ_KEYS 惰性合并各角色自声明的键表（E/F/H 分片在本分片之后拼接，
+ *   顶层即时 typeof 会踩 const TDZ，必须延到调用期）；petExtHandle/petExtDisposeAll/petExtOnDbEvent
+ *   由 06-service 的最小挂钩调用（deps.extHandle/extDispose 绑定 per-instance ctx）。
+ * - onDbEvent：inject-main fireDbEvent（watchDb 去抖回调）→ petLibrary.onDbEvent → 通知服务转发；
+ *   服务缺席 no-op、dispose 后 no-op。
+ * 顶层只声明，零副作用；回执错误一律 petLibEnvelope 风格，不泄内部细节。
+ * ------------------------------------------------------------------------- */
+
+const PET_BHV_REQ_KEYS = {
+  "pet-lib-bhv-get": ["action", "requestId"],
+  "pet-lib-bhv-set": ["action", "requestId", "expectedRevision", "patch"],
+  "pet-lib-sleep-set": ["action", "requestId", "petKey", "state", "epoch"],
+  "pet-lib-anim-list": ["action", "requestId"],
+};
+
+/* 扩展键表惰性合并：E/F/H 分片声明各自的 PET_*_REQ_KEYS（const，且拼接序在本分片之后），
+ * 只有在本函数被调用时（请求期，模块求值早已结束）typeof 探测才是安全的。 */
+let PET_EXT_REQ_KEYS = null;
+function petBhvExtReqKeys() {
+  if (PET_EXT_REQ_KEYS === null) {
+    PET_EXT_REQ_KEYS = Object.assign({},
+      PET_BHV_REQ_KEYS,
+      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
+      typeof PET_ENV_REQ_KEYS !== "undefined" ? PET_ENV_REQ_KEYS : {},
+      typeof PET_CHAT_REQ_KEYS !== "undefined" ? PET_CHAT_REQ_KEYS : {},
+      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
+  }
+  return PET_EXT_REQ_KEYS;
+}
+
+function petBhvExtHasAction(action) {
+  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petBhvExtReqKeys(), action);
+}
+
+function petBhvDeliver(ctx, wc, requestId, result) {
+  const d = ctx && ctx.deliver ? ctx.deliver : function () { return Promise.resolve(false); };
+  return Promise.resolve().then(function () { return d(wc, requestId, result); }).catch(function () { });
+}
+
+function petBhvUnsupported(ctx, wc, requestId) {
+  return petBhvDeliver(ctx, wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+}
+
+/* 惰性子服务（缓存进 ctx.services；工厂缺席返回 null → 调用方回 unsupported）。 */
+function petBhvExtEnsure(ctx, key, create) {
+  if (!ctx || ctx.disposed) return null;
+  if (!ctx.services[key]) {
+    const svc = create();
+    if (!svc) return null;
+    ctx.services[key] = svc;
+  }
+  return ctx.services[key];
+}
+
+/* 子服务调用约定（集成裁决）：E/F 分片的 handle(action, req, wc, reply) 需要回执函数，reply(result) 单参、
+ * 回执一律经本 ctx.deliver 送达发起窗（同一可信窗口门与失败吞没）；它们以 ctx.bhvStore.get() 读行为配置——
+ * 惰性 store（首次需要即建）以只读视图暴露给子服务，两边不各存一份缓存。 */
+function petBhvExtStore(ctx) {
+  if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
+  return ctx.store;
+}
+
+function petBhvExtSubCall(ctx, svc, action, req, wc) {
+  petBhvExtStore(ctx);
+  ctx.bhvStore = petBhvExtStoreView(ctx);
+  const requestId = req ? req.requestId : undefined;
+  return svc.handle(action, req, wc, function (result) { return petBhvDeliver(ctx, wc, requestId, result); });
+}
+
+/* 子服务看到的行为存储是**只读视图**（peek：缺文件回默认值、不凭空建 sidecar）；写只经 bhv-set。 */
+function petBhvExtStoreView(ctx) {
+  if (!ctx.storeView || ctx.storeViewOf !== ctx.store) {
+    const store = ctx.store;
+    ctx.storeView = { get: function () { return store.peek(); } };
+    ctx.storeViewOf = store;
+  }
+  return ctx.storeView;
+}
+
+/* F 子服务 ctx 契约（roles/F-integration.md §2）：环境/聊天服务以 cfg() 读 sidecar 文档（缺文件 = 默认值 =
+ * 全部未授权）、以 deps.chatComplete/chatModels 取聊天通道、聊天经 envSnapshot() 拿天气行。G 的 ctx 没有这些
+ * 字段——不适配的话两个服务永远读到 null，用户在设置里给出的同意、人设与模型选择从不生效（集成期实证）。 */
+function petBhvExtSubCtx(ctx, key) {
+  return {
+    cfg: function () {
+      try { const snap = petBhvExtStore(ctx).peek(); return snap && snap.doc ? snap.doc : null; }
+      catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
+    },
+    root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
+    /* 零联网测试注入位（v594）：生产 deps 不设 petEnvFetchJson，环境服务恒走真实 petFetchBounded；
+     * 回路测试（tests/pet3-loop.test.cjs）靠它经真实分发器跑通候选点选，不触碰网络 */
+    fetchJson: key === "env" && ctx.deps && typeof ctx.deps.petEnvFetchJson === "function" ? ctx.deps.petEnvFetchJson : null,
+    envSnapshot: key === "chat" ? function () {
+      const env = ctx.services.env;
+      try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }
+    } : null,
+  };
+}
+
+/* sidecar 写入成功后让 F 服务重读同意/配置：撤销同意立即清缓存并中止在途（epoch），模型/人设变更中止在途聊天
+ * （roles/F-integration.md §3.3——不触发的话撤销要到下一次请求入口才生效）。未创建的服务无缓存无在途，跳过。 */
+function petBhvExtSync(ctx) {
+  const keys = ["env", "chat"];
+  for (let i = 0; i < keys.length; i++) {
+    const svc = ctx.services[keys[i]];
+    if (svc && typeof svc.sync === "function") {
+      try { svc.sync(); } catch (e) { if (typeof ctx.log === "function") ctx.log("pet ext sync failed:", e && e.message); }
+    }
+  }
+}
+
+/* 窗口销毁 / 主帧导航（06 的 cancelByWc 链转发）：中止该窗在途聊天。 */
+function petExtCancelByWc(ctx, wcId) {
+  if (!ctx || ctx.disposed) return;
+  const svc = ctx.services.chat;
+  if (svc && typeof svc.cancelByWc === "function") { try { svc.cancelByWc(wcId); } catch (e) { } }
+}
+
+/* ---------- 行为服务 ---------- */
+
+function petBhvServiceCreate(ctx) {
+  const store = ctx.store;
+  const push = ctx.push || function () { return Promise.resolve(false); };
+  const broadcast = ctx.broadcast || null;
+  const now = ctx.now || Date.now;
+  const deps = ctx.deps || {};
+  /* caps 装配期算一次：依赖只来自装配方注入（接口 §2），旧 loader 缺依赖 → restart-required。 */
+  const caps = petBhvCaps({
+    notifySupported: typeof deps.windowActivity === "function" && !!deps.Notification && typeof deps.notificationPermission === "function",
+    chatSupported: typeof deps.chatComplete === "function",
+    chatModels: typeof deps.chatModels === "function",
+    extensions: typeof petAnimList === "function",
+    eventSource: typeof deps.dbFile === "function" ? "db-observer" : "none",
+  });
+  const sleep = new Map();   // petKey → {state:"awake"|"asleep", epoch, at}；内存权威，重启全醒
+  let cached = null;         // 最近一次 store 读/写的 {revision, doc}（sleep-set 不触发磁盘读）
+
+  function sleepFrame() {
+    const out = {};
+    sleep.forEach(function (v, k) { out[k] = { state: v.state, epoch: v.epoch, at: v.at }; });
+    return out;
+  }
+
+  /* 主进程口径（addendum 裁决）：偏好键醒着（不在表 = awake）→ 偏好；否则 null。 */
+  function primarySpeakerOf(sl) {
+    const doc = cached ? cached.doc : null;
+    const pref = doc ? doc.primaryPetKey : null;
+    if (!petBhvPetKeyValid(pref)) return null;
+    const e = sl[pref];
+    return !e || e.state === "awake" ? pref : null;
+  }
+
+  function sendFrame(wc) {
+    const frame = { protocol: 1, kind: "bhv", bhvRevision: cached ? cached.revision : 0, sleep: sleepFrame(), primarySpeaker: primarySpeakerOf(sleepFrame()) };
+    if (typeof broadcast === "function") {
+      return Promise.resolve().then(function () { return broadcast(frame); }).catch(function () { });
+    }
+    return wc ? Promise.resolve().then(function () { return push(wc, frame); }).catch(function () { }) : Promise.resolve();
+  }
+
+  function ensureDoc() {
+    if (!cached) cached = store.get();   // 损坏/未知 schema 抛 petErr → 上层映射
+    return cached;
+  }
+  function ensureDocSoft() {
+    try { return ensureDoc(); } catch (e) { return null; }   // sidecar 损坏不阻塞睡眠运行态
+  }
+
+  function handleBhvGet(req, wc) {
+    let c;
+    try { c = ensureDoc(); } catch (e) { return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e)); }
+    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: c.revision, doc: c.doc, caps: caps });
+  }
+
+  function handleBhvSet(req, wc) {
+    const er = req.expectedRevision;
+    if (typeof er !== "number" || !Number.isInteger(er) || er < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
+    if (!req.patch || typeof req.patch !== "object" || Array.isArray(req.patch)) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
+    return store.set(er, req.patch).then(function (out) {
+      if (!out.ok) return petBhvDeliver(ctx, wc, req.requestId, out);   // conflict(+revision,doc)/invalid(+invalidKeys)/corrupt/…
+      cached = { revision: out.revision, doc: out.doc };
+      if (typeof ctx.onBhvSet === "function") { try { ctx.onBhvSet(); } catch (e) { } }   // F：同意撤销/配置变更即时生效
+      return sendFrame(wc).then(function () {
+        return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: out.revision, doc: out.doc });
+      });
+    }, function (e) {
+      return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e));
+    });
+  }
+
+  function handleSleepSet(req, wc) {
+    const pk = req.petKey;
+    const state = req.state;
+    const epoch = req.epoch;
+    if (!petBhvPetKeyValid(pk) || (state !== "awake" && state !== "asleep") ||
+        typeof epoch !== "number" || !Number.isInteger(epoch) || epoch < 0) {
+      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    const cur = sleep.get(pk);
+    const curEpoch = cur ? cur.epoch : 0;
+    if (epoch < curEpoch) {
+      ensureDocSoft();   // 尽力刷新 revision 供重基，失败不阻塞
+      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "stale_epoch", revision: cached ? cached.revision : 0, sleep: sleepFrame() });
+    }
+    sleep.set(pk, { state: state, epoch: epoch, at: now() });   // epoch >= 已存：接受并覆盖（同 epoch 后到者赢，帧收敛各窗）
+    ensureDocSoft();
+    const sl = sleepFrame();
+    const speaker = primarySpeakerOf(sl);
+    return sendFrame(wc).then(function () {
+      return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: cached ? cached.revision : 0, sleep: sl, primarySpeaker: speaker });
+    });
+  }
+
+  function handleAnimList(req, wc) {
+    const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
+    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
+  }
+
+  function dispatch(action, req, wc) {
+    const allowed = Object.prototype.hasOwnProperty.call(PET_BHV_REQ_KEYS, action) ? PET_BHV_REQ_KEYS[action] : null;
+    if (!allowed) return petBhvDeliver(ctx, wc, req && req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    const keys = Object.keys(req);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    if (action === "pet-lib-bhv-get") return handleBhvGet(req, wc);
+    if (action === "pet-lib-bhv-set") return handleBhvSet(req, wc);
+    if (action === "pet-lib-sleep-set") return handleSleepSet(req, wc);
+    return handleAnimList(req, wc);
+  }
+
+  return {
+    handle: dispatch,
+    dispose: function () { sleep.clear(); },   // 权威表清空 = 重启全醒语义
+  };
+}
+
+/* ---------- 扩展分发器（06-service 最小挂钩的落点） ---------- */
+
+function petExtHandle(ctx, action, req, wc) {
+  try {
+    if (!ctx || ctx.disposed || !req || typeof req !== "object") return petBhvUnsupported(ctx, wc, req && req.requestId);
+    if (!petBhvExtHasAction(action)) return petBhvUnsupported(ctx, wc, req.requestId);
+    const allowed = petBhvExtReqKeys()[action];
+    const keys = Object.keys(req);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    if (action === "pet-lib-bhv-get" || action === "pet-lib-bhv-set" || action === "pet-lib-sleep-set" || action === "pet-lib-anim-list") {
+      petBhvExtStore(ctx);
+      const svc = petBhvExtEnsure(ctx, "bhv", function () { return petBhvServiceCreate(ctx); });
+      return svc ? svc.handle(action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
+    }
+    if (action.indexOf("pet-lib-notify-") === 0) {
+      const svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
+      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
+    }
+    if (action.indexOf("pet-lib-env-") === 0) {
+      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(petBhvExtSubCtx(ctx, "env")) : null; });
+      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
+    }
+    if (action.indexOf("pet-lib-chat-") === 0) {
+      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(petBhvExtSubCtx(ctx, "chat")) : null; });
+      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
+    }
+    return petBhvUnsupported(ctx, wc, req.requestId);
+  } catch (e) {
+    if (ctx && typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
+    return petBhvDeliver(ctx, wc, req && req.requestId, petLibEnvelope(e));
+  }
+}
+
+function petExtDisposeAll(ctx) {
+  if (!ctx || ctx.disposed) return;
+  ctx.disposed = true;
+  const keys = Object.keys(ctx.services);
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const svc = ctx.services[keys[i]];
+    try {
+      if (svc && typeof svc.dispose === "function") svc.dispose();
+    } catch (e) {
+      if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
+    }
+  }
+  ctx.services = {};
+}
+
+/* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（E 分片缺席
+ * no-op）、dispose 后 no-op、转发与惰性创建的异常都吞掉只记日志（事件不得拖垮 watchDb）。 */
+function petExtOnDbEvent(ctx, ev) {
+  if (!ctx || ctx.disposed) return;
+  let svc = null;
+  try {
+    svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
+  } catch (e) {
+    if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
+    return;
+  }
+  if (!svc || typeof svc.onDbEvent !== "function") return;
+  try {
+    petBhvExtStore(ctx);
+    ctx.bhvStore = petBhvExtStoreView(ctx);   // 通知服务据此读 notification 开关：只读视图 + store 的 mtime 读缓存（关闭时每事件仅一次 statSync）
+  } catch (e) { }
+  try { svc.onDbEvent(ev); } catch (e) {
+    if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
+  }
+}
+
+/* createPetLibraryDefault 装配入口：ctx 显式返回（测试可预置 ctx.services 模拟 E 服务）。 */
+function petBhvExtAssemble(opts) {
+  const o = opts || {};
+  const ctx = {
+    root: o.root,
+    store: o.store || null,          // 行为 sidecar 存储（惰性建，区别于 06 的素材库 store）
+    config: o.config || null,        // 旧 config.json 门面（供 E/F 子服务按需消费，本分片不读）
+    push: o.push,
+    deliver: o.deliver,
+    broadcast: o.broadcast || null,
+    log: o.log || function () { },
+    now: o.now,
+    electron: o.electron || null,
+    deps: o.deps || {},              // inject-main 注入（windowActivity/Notification/…全部可选）
+    services: {},
+    disposed: false,
+    onBhvSet: function () { petBhvExtSync(ctx); },
+  };
+  return {
+    ctx: ctx,
+    handle: function (action, req, wc) { return petExtHandle(ctx, action, req, wc); },
+    cancelByWc: function (wcId) { petExtCancelByWc(ctx, wcId); },
+    dispose: function () { petExtDisposeAll(ctx); },
+    onDbEvent: function (ev) { return petExtOnDbEvent(ctx, ev); },
+  };
+}
+/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威，specs/smart-pet-quota-notify.md §4）。
+ * 自包含分片：零 require、零 06-service 内部引用；顶层只有 const/function 声明，module.exports
+ * 仍只在 06 末尾——G 的扩展分发器经 petNotifyCreate(ctx) 装配，inject-main 只注入 deps
+ * （windowActivity/Notification/runPython/zusagePy/dbFile/quotaView/focusTrustedWindow/lang/now，
+ * 见 roles/E-integration.md §2）。事件源（interfaces §8③）：
+ *   ① DB 观察器：inject-main watchDb 去抖回调 → petLibrary.petNotifyOnDbEvent() → 本分片
+ *      onDbEvent()——总开关 off 立即返回（零工作）；聚焦只记 focusHint 时间戳不查询；未聚焦且
+ *      距上次查询 ≥2s 才 runPython zusage.py pet-events（只读 turn_usage/session_target）。
+ *      不恢复 hidden renderer 请求泵（review R02）；不读聊天正文；不新增高频轮询。
+ *   ② 渲染端 report 上报 waiting（只在有可见渲染端时有效）。
+ *   ③ 额度耗尽：ctx.deps.quotaView()（quota-client.view() 同步只读，不触发网络）。
+ * 去重表 TTL 24h / max 2048（LRU）；键 sessionId:turnId:kind / sessionId:goal:<status>:<time_updated>
+ * / quota:<sourceId>:<windowKey>:<epoch>:exhausted。全部宠物睡 / 全下场 → 抑制；文案 zh/en 通用
+ * （不含路径/代码/正文/error 详情）；点击只 focusTrustedWindow()（无可信会话导航接口，不跳转）；
+ * .show() 成功 ≠ OS 送达（UI 如实区分），失败不重试。服务内零定时器：节流/冷却用时间戳对比，
+ * 去重清扫在插入路径机会性执行；dispose 后迟到回执按代数丢弃。R01：活跃 goal 会话的
+ * completed 轮一律不发 completion（中间轮）；cancelled 不通知；未知 goal 状态值一律忽略。 */
+
+const PET_NOTIFY_PROTOCOL = 1;
+const PET_NOTIFY_DEDUP_MAX = 2048;
+const PET_NOTIFY_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+const PET_NOTIFY_QUERY_MIN_MS = 2000;
+const PET_NOTIFY_QUERY_TIMEOUT_MS = 8000;
+const PET_NOTIFY_MAX_WAIT_RESOLVED = 256;
+const PET_NOTIFY_GOAL_SIDS_MAX = 4096;
+
+/* 动作白名单（键集精确；action/requestId 是泵传输层字段，由 G 的分发器与本表共同把关） */
+const PET_NOTIFY_REQ_KEYS = {
+  "pet-lib-notify-status": ["action", "requestId"],
+  "pet-lib-notify-test": ["action", "requestId", "category"],
+  "pet-lib-notify-report": ["action", "requestId", "sessionId", "turnId", "state"],
+};
+const PET_NOTIFY_ACTIONS = ["pet-lib-notify-status", "pet-lib-notify-test", "pet-lib-notify-report"];
+
+/* 通用文案（interfaces §8：默认文案通用、不含路径/命令/代码/回复/令牌） */
+const PET_NOTIFY_TEXTS = {
+  completion: { zh: "回复已完成", en: "Reply completed" },
+  goal: { zh: "Goal 已完成", en: "Goal completed" },
+  goalFailed: { zh: "任务失败", en: "Task failed" },
+  waiting: { zh: "等待你的确认", en: "Waiting for your approval" },
+  error: { zh: "这一轮出错了", en: "A turn failed" },
+  exhausted: { zh: "套餐额度已用完", en: "Plan quota used up" },
+};
+const PET_NOTIFY_BODY = { zh: "来自桌面伙伴的后台提醒", en: "From your desktop pet" };
+/* sidecar notification 缺省值（interfaces §4 冻结默认；bhvStore 缺席时即用此表并在 caps 标注 store:false） */
+const PET_NOTIFY_DEFAULTS = {
+  enabled: false, whenFocused: false, completion: false,
+  goal: true, waiting: true, error: true, exhausted: true,
+};
+
+/* 去重表：TTL 24h / max 2048（LRU 驱逐）。零定时器——过期判定与清扫都在 check 插入路径做。 */
+function petNotifyDedupCreate(opts) {
+  var o = opts || {};
+  var max = typeof o.max === "number" && o.max >= 1 ? Math.floor(o.max) : PET_NOTIFY_DEDUP_MAX;
+  var ttlMs = typeof o.ttlMs === "number" && o.ttlMs >= 1 ? o.ttlMs : PET_NOTIFY_DEDUP_TTL_MS;
+  var nowFn = typeof o.now === "function" ? o.now : Date.now;
+  var map = typeof Map === "function" ? new Map() : null;
+  function trim(limit) {
+    if (!map) return;
+    while (map.size > limit) {
+      var oldest = null;
+      map.forEach(function (v, k) { if (oldest === null) oldest = k; });
+      if (oldest === null) break;
+      map.delete(oldest);
+    }
+  }
+  return {
+    /* true = 命中（24h 内已发过）；false = 放行并登记。 */
+    check: function (key, now) {
+      if (!map || typeof key !== "string" || !key) return false;
+      var ts = typeof now === "number" && isFinite(now) ? now : nowFn();
+      if (map.has(key)) {
+        var at = map.get(key);
+        if (ts - at < ttlMs) {
+          map.delete(key);
+          map.set(key, at);   // LRU：命中挪到最新
+          return true;
+        }
+        map.delete(key);      // 过期放行
+      }
+      map.set(key, ts);
+      trim(max);
+      return false;
+    },
+    forget: function (key) {
+      if (map && typeof key === "string") map.delete(key);
+    },
+    size: function () { return map ? map.size : 0; },
+  };
+}
+
+/* 权益纪元（与渲染端 zuPetQuotaEntitlementEpoch 同款拼接；主进程独立实现，无跨端共享）：
+ * subscription.validStart > plan.validStart > windows.plan.resetsAt > plan.validEnd。 */
+function petNotifyQuotaEpoch(src) {
+  if (!src || typeof src !== "object") return "";
+  var sub = src.subscription && typeof src.subscription === "object" ? src.subscription : null;
+  var plan = src.plan && typeof src.plan === "object" ? src.plan : null;
+  var wins = src.windows && typeof src.windows === "object" ? src.windows : null;
+  if (sub && typeof sub.validStart === "number" && isFinite(sub.validStart)) return String(sub.validStart);
+  if (plan && typeof plan.validStart === "number" && isFinite(plan.validStart)) return String(plan.validStart);
+  if (wins && wins.plan && typeof wins.plan.resetsAt === "number" && isFinite(wins.plan.resetsAt)) return String(wins.plan.resetsAt);
+  if (plan && typeof plan.validEnd === "number" && isFinite(plan.validEnd)) return String(plan.validEnd);
+  return "";
+}
+
+/* 服务实例。ctx = { deps:{windowActivity,Notification,runPython,zusagePy,dbFile,quotaView,
+ * focusTrustedWindow,lang,now,enabledPetKeys?}, bhvStore?, push?, log? }（§4.1 契约；
+ * bhvStore 缺席 = 冻结默认开关 + 无睡眠信息 + caps.store:false）。 */
+function petNotifyCreate(ctx) {
+  var deps = (ctx && typeof ctx === "object" && ctx.deps && typeof ctx.deps === "object") ? ctx.deps : {};
+  var push = ctx && typeof ctx.push === "function" ? ctx.push : null;
+  var log = ctx && typeof ctx.log === "function" ? ctx.log : function () { };
+  var st = {
+    disposed: false, gen: 0, inFlight: false,
+    turnRowid: 0, goalTs: 0,
+    focusHintAt: 0,          // 聚焦期发生过 DB 事件的时刻：期间的终态在下次查询按时间丢弃
+    lastQueryAt: 0,
+    goalStatus: {},          // sid -> {status, timeUpdated}（上次见到的 goal 状态）
+    waiting: null,           // renderer 上报的在途 waiting {key, at}
+    resolvedKeys: [],        // resolved 记录（有界；防 resolved 后立刻重复 open 的旧帧）
+    dedup: petNotifyDedupCreate({
+      max: PET_NOTIFY_DEDUP_MAX, ttlMs: PET_NOTIFY_DEDUP_TTL_MS,
+      now: typeof deps.now === "function" ? deps.now : Date.now,
+    }),
+    unsupported: "",         // pet-events 报 unsupported（schema 漂移）后停用 DB 观察器
+  };
+
+  function nowMs() { try { return typeof deps.now === "function" ? deps.now() : Date.now(); } catch (e) { return 0; } }
+
+  /* ---------- 行为配置（G 的 sidecar store）与睡眠 ---------- */
+
+  function storeGet() {
+    try {
+      if (typeof ctx.bhvStore !== "undefined" && ctx.bhvStore && typeof ctx.bhvStore.get === "function") {
+        var snap = ctx.bhvStore.get();
+        if (snap && typeof snap === "object") return snap;
+      }
+    } catch (e) { }
+    return null;
+  }
+
+  function notifCfg() {
+    var snap = storeGet();
+    var doc = snap && snap.doc && typeof snap.doc === "object" ? snap.doc : null;
+    var n = doc && doc.notification && typeof doc.notification === "object" ? doc.notification : null;
+    var out = {};
+    for (var k in PET_NOTIFY_DEFAULTS) {
+      if (!Object.prototype.hasOwnProperty.call(PET_NOTIFY_DEFAULTS, k)) continue;
+      out[k] = n && typeof n[k] === "boolean" ? n[k] : PET_NOTIFY_DEFAULTS[k];
+    }
+    return out;
+  }
+
+  function sleepMap() {
+    var snap = storeGet();
+    var s = snap && snap.sleep && typeof snap.sleep === "object" && !Array.isArray(snap.sleep) ? snap.sleep : null;
+    return s;
+  }
+
+  /* 全部已启用宠物睡 → true；sleep 表空 = 重启默认全醒 → false（缺席不猜睡）。 */
+  function allAsleep() {
+    var s = sleepMap();
+    var any = false;
+    for (var k in s) {
+      if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
+      any = true;
+      var e = s[k];
+      var state = e && typeof e === "object" ? e.state : null;
+      if (state !== "asleep") return false;
+    }
+    return any;
+  }
+
+  /* 全下场（无启用宠物）→ true；deps 未提供 enabledPetKeys 时无法判定 → false（不静音）。 */
+  function rosterEmpty() {
+    try {
+      if (typeof deps.enabledPetKeys === "function") {
+        var keys = deps.enabledPetKeys();
+        return Array.isArray(keys) && keys.length === 0;
+      }
+    } catch (e) { }
+    return false;
+  }
+
+  /* ---------- 能力面 ---------- */
+
+  function notifSupported() {
+    try {
+      return !!(deps.Notification && typeof deps.Notification.isSupported === "function" && deps.Notification.isSupported());
+    } catch (e) { return false; }
+  }
+  function hasWindowActivity() { return typeof deps.windowActivity === "function"; }
+  function supportedFlag() { return notifSupported() && hasWindowActivity(); }
+  function permissionOf() { return notifSupported() ? "granted" : "unsupported"; }
+  function eventSourceOf() { return hasWindowActivity() && !st.unsupported ? "db-observer" : "none"; }
+  function caps() {
+    var ok = supportedFlag();
+    var c = {
+      supported: ok,
+      permission: permissionOf(),
+      eventSource: eventSourceOf(),
+      store: storeGet() !== null,
+    };
+    if (!ok) c.reason = "restart-required";
+    return c;
+  }
+
+  /* ---------- 通知出口 ---------- */
+
+  function lang() {
+    try { return typeof deps.lang === "function" && deps.lang() === "en" ? "en" : "zh"; } catch (e) { return "zh"; }
+  }
+
+  function broadcast(type, category, reason) {
+    if (!push) return;
+    var ev = { type: type, category: category };
+    if (reason) ev.reason = reason;
+    try { push(null, { protocol: PET_NOTIFY_PROTOCOL, kind: "notify", event: ev, at: nowMs() }); } catch (e) { }
+  }
+
+  /* 创建并 .show()。返回 true = show() 未抛错（≠ OS 送达）；false = 失败（不重试）。
+   * textKey 与 frame category 解耦：goal 失败播 error 类别但用独立标题「任务失败」。 */
+  function showNow(textKey) {
+    var texts = PET_NOTIFY_TEXTS[textKey] || PET_NOTIFY_TEXTS.completion;
+    if (!notifSupported() || typeof deps.Notification !== "function") return false;
+    var n = null;
+    try {
+      n = new deps.Notification({ title: texts[lang()], body: PET_NOTIFY_BODY[lang()] });
+    } catch (e) {
+      log("pet notify create failed:", e && e.message);
+      return false;
+    }
+    try {
+      if (typeof n.on === "function") {
+        n.on("click", function () {
+          /* 只恢复可信窗口：无可信会话导航接口，不跳转（interfaces §8）。 */
+          try { if (typeof deps.focusTrustedWindow === "function") deps.focusTrustedWindow(); } catch (e2) { }
+        });
+      }
+    } catch (e) { }
+    try {
+      n.show();
+      return true;
+    } catch (e) {
+      log("pet notify show failed:", e && e.message);
+      return false;
+    }
+  }
+
+  /* 统一出口：类别开关 → 睡眠/全下场抑制 → 去重 → show → 广播 notify 帧。 */
+  function emit(category, dedupKey, textKey) {
+    if (st.disposed || typeof dedupKey !== "string" || !dedupKey) return;
+    var cfg = notifCfg();
+    var on = category === "goal" ? cfg.goal : category === "waiting" ? cfg.waiting :
+      category === "error" ? cfg.error : category === "exhausted" ? cfg.exhausted : cfg.completion;
+    if (!cfg.enabled || !on) return;
+    var suppress = allAsleep() ? "sleeping" : (rosterEmpty() ? "empty" : "");
+    if (suppress) { broadcast("suppressed", category, suppress); return; }
+    if (st.dedup.check(dedupKey, nowMs())) { broadcast("suppressed", category, "duplicate"); return; }
+    if (showNow(textKey || category)) broadcast("shown", category, "");
+    else broadcast("failed", category, "show-failed");
+  }
+
+  /* ---------- 额度耗尽（事件源③） ---------- */
+
+  function checkQuotaExhausted(cfg) {
+    if (!cfg.exhausted || typeof deps.quotaView !== "function") return;
+    var view = null;
+    try { view = deps.quotaView(); } catch (e) { return; }
+    if (!view || typeof view !== "object" || !view.sources || typeof view.sources !== "object") return;
+    for (var sid in view.sources) {
+      if (!Object.prototype.hasOwnProperty.call(view.sources, sid)) continue;
+      var src = view.sources[sid];
+      if (!src || typeof src !== "object") continue;
+      var wins = src.windows && typeof src.windows === "object" && !Array.isArray(src.windows) ? src.windows : null;
+      if (!wins) continue;
+      var epoch = petNotifyQuotaEpoch(src);
+      for (var wk in wins) {
+        if (!Object.prototype.hasOwnProperty.call(wins, wk)) continue;
+        var w = wins[wk];
+        var pct = w && typeof w === "object" && typeof w.percent === "number" && isFinite(w.percent) ? w.percent : NaN;
+        if (!(pct >= 100)) continue;   // 窗口已用% 到 100（每窗口纪元一次）
+        emit("exhausted", "quota:" + sid + ":" + wk + ":" + epoch + ":exhausted");
+      }
+    }
+  }
+
+  /* ---------- DB 观察器（事件源①） ---------- */
+
+  function trimGoalSids() {
+    var keys = Object.keys(st.goalStatus);
+    if (keys.length <= PET_NOTIFY_GOAL_SIDS_MAX) return;
+    for (var i = 0; i < keys.length - PET_NOTIFY_GOAL_SIDS_MAX; i++) delete st.goalStatus[keys[i]];
+  }
+
+  function absorb(data, queryAt) {
+    var cfg = notifCfg();   // 查询期间配置可能变化：以通知时点的开关为准
+    var goals = data && Array.isArray(data.goals) ? data.goals : [];
+    var turns = data && Array.isArray(data.turns) ? data.turns : [];
+    var activeGoal = {};
+    var newGoalTs = st.goalTs;
+    for (var g = 0; g < goals.length; g++) {
+      var gr = goals[g];
+      if (!gr || typeof gr !== "object") continue;
+      var sid = typeof gr.session_id === "string" ? gr.session_id : "";
+      var status = typeof gr.status === "string" ? gr.status : "";
+      var ts = typeof gr.time_updated === "number" && isFinite(gr.time_updated) && gr.time_updated > 0 ? gr.time_updated : 0;
+      if (!sid || !status || !ts) continue;
+      if (ts > newGoalTs) newGoalTs = ts;
+      if (status === "active" || status === "verifying") activeGoal[sid] = true;
+      var prev = st.goalStatus[sid];
+      var prevStatus = prev ? prev.status : "";
+      st.goalStatus[sid] = { status: status, timeUpdated: ts };
+      if (prev && prevStatus === status) continue;        // 同状态重放不重发
+      if (ts <= st.focusHintAt) continue;                 // 聚焦期发生：只记录不补发
+      if (status === "verified") emit("goal", sid + ":goal:verified:" + ts);
+      else if (status === "failed") emit("error", sid + ":goal:failed:" + ts, "goalFailed");
+      /* 其余状态（active/paused/verifying/notSatisfied/complete/未知值）一律只记录不通知。 */
+    }
+    st.goalTs = newGoalTs;
+    trimGoalSids();
+    var newRowid = st.turnRowid;
+    for (var i = 0; i < turns.length; i++) {
+      var r = turns[i];
+      if (!r || typeof r !== "object") continue;
+      var rowid = typeof r.rowid === "number" && isFinite(r.rowid) ? r.rowid : 0;
+      if (rowid > newRowid) newRowid = rowid;
+      var sid2 = typeof r.session_id === "string" ? r.session_id : "";
+      var tid = typeof r.turn_id === "string" ? r.turn_id : "";
+      var status2 = typeof r.status === "string" ? r.status : "";
+      if (!sid2 || !tid) continue;                        // 缺身份不通知（水位照推进，§02 缺 ID 不发）
+      if (status2 === "cancelled") continue;              // 取消不通知
+      var finishedAt = typeof r.completed_at === "number" && isFinite(r.completed_at) && r.completed_at > 0
+        ? r.completed_at
+        : (typeof r.started_at === "number" && isFinite(r.started_at) && r.started_at > 0 ? r.started_at : 0);
+      if (finishedAt && finishedAt <= st.focusHintAt) continue;   // 聚焦期终态不补发（清醒后不补旧通知）
+      if (status2 === "completed") {
+        if (activeGoal[sid2]) continue;                   // R01：goal 会话中间轮一律不发 completion
+        emit("completion", sid2 + ":" + tid + ":completion");
+      } else if (status2 === "error") {
+        emit("error", sid2 + ":" + tid + ":error");
+      }
+    }
+    st.turnRowid = newRowid;
+    /* waiting 在途：失焦后补弹（聚焦期间 report 的保持在途）。先 check 登记、命中即弃；
+     * 未命中 forget 后交 emit 统一出口（emit 内部还会查一次，避免这里双登记吃掉通知）。 */
+    if (st.waiting && st.waiting.key) {
+      var dup = st.dedup.check(st.waiting.key, nowMs());
+      if (!dup) {
+        st.dedup.forget(st.waiting.key);
+        emit("waiting", st.waiting.key);
+      }
+      st.waiting = null;
+    }
+    checkQuotaExhausted(cfg);
+  }
+
+  function onDbEvent() {
+    if (st.disposed) return null;
+    var cfg = notifCfg();
+    if (!cfg.enabled) return null;                 // 总开关 off：零工作（默认 off）
+    if (!hasWindowActivity()) return null;
+    var activity = "";
+    try { activity = deps.windowActivity(); } catch (e) { return null; }
+    var now = nowMs();
+    if (activity === "focused") { st.focusHintAt = now; return null; }   // 聚焦只推进水位（时间化）不查询
+    if (st.inFlight) return null;                  // 单飞
+    if (st.lastQueryAt && now - st.lastQueryAt < PET_NOTIFY_QUERY_MIN_MS) return null;   // 节流 ≥2s
+    if (st.unsupported) return null;               // schema 漂移后停用
+    var zusagePy = typeof deps.zusagePy === "string" ? deps.zusagePy : "";
+    var dbFile = typeof deps.dbFile === "function" ? deps.dbFile() : "";
+    if (!zusagePy || !dbFile || typeof deps.runPython !== "function") { st.unsupported = "deps-missing"; return null; }
+    st.inFlight = true;
+    st.lastQueryAt = now;
+    var gen = ++st.gen;
+    var args = [zusagePy, "pet-events", "--db", String(dbFile),
+      "--since-turn-rowid", String(st.turnRowid), "--since-target-ts", String(st.goalTs)];
+    var p;
+    try { p = deps.runPython(args, PET_NOTIFY_QUERY_TIMEOUT_MS); } catch (e) {
+      st.inFlight = false;
+      log("pet notify spawn failed:", e && e.message);
+      return null;
+    }
+    /* 返回链永不 reject（spawn 失败已在 reject 分支吸收）：调用方 await 本返回值即可与
+     * absorb 完成同步，且不会有 unhandled rejection。 */
+    var settled = Promise.resolve(p).then(function (out) {
+      if (gen !== st.gen || st.disposed) return;   // dispose/换代：迟到回执丢弃
+      st.inFlight = false;
+      if (typeof out !== "string" || !out) return; // 失败静默保留水位（下次重查）
+      var data = null;
+      try { data = JSON.parse(out); } catch (e) { return; }
+      if (!data || typeof data !== "object") return;
+      if (data.unsupported) { st.unsupported = String(data.unsupported); return; }
+      absorb(data, now);
+    }, function () {
+      if (gen !== st.gen || st.disposed) return;
+      st.inFlight = false;
+    });
+    return settled;
+  }
+
+  /* ---------- 协议动作 ---------- */
+
+  function handle(action, req, wc, reply) {
+    var respond = typeof reply === "function" ? reply : function () { };
+    if (!req || typeof req !== "object") { respond({ ok: false, error: "invalid" }); return; }
+    var allowed = Object.prototype.hasOwnProperty.call(PET_NOTIFY_REQ_KEYS, action) ? PET_NOTIFY_REQ_KEYS[action] : null;
+    if (!allowed) { respond({ ok: false, kind: "unsupported", error: "unsupported" }); return; }
+    var keys = Object.keys(req);
+    for (var i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) { respond({ ok: false, error: "invalid" }); return; }
+    }
+    if (st.disposed) { respond({ ok: false, error: "unsupported" }); return; }
+    if (action === "pet-lib-notify-status") {
+      var c = caps();
+      var cfg = notifCfg();
+      var out = {
+        ok: true, protocol: PET_NOTIFY_PROTOCOL,
+        supported: c.supported, permission: c.permission,
+        source: { turn: cfg.completion, goal: cfg.goal, waiting: cfg.waiting },
+        eventSource: c.eventSource, store: c.store,
+      };
+      if (c.reason) out.reason = c.reason;
+      respond(out);
+      return;
+    }
+    if (action === "pet-lib-notify-test") {
+      /* 测试通知是用户显式点击：直发、绕过总开关与焦点门、不进去重表、不广播帧。 */
+      if (!supportedFlag()) { respond({ ok: false, error: "unsupported" }); return; }
+      var cat = req.category;
+      if (cat !== "goal" && cat !== "waiting" && cat !== "error" && cat !== "exhausted") {
+        respond({ ok: false, error: "invalid" });
+        return;
+      }
+      if (showNow(cat)) respond({ ok: true, protocol: PET_NOTIFY_PROTOCOL, shown: true, supported: true });
+      else respond({ ok: true, protocol: PET_NOTIFY_PROTOCOL, shown: false, supported: true, reason: "show-failed" });
+      return;
+    }
+    /* pet-lib-notify-report */
+    var sid = req.sessionId;
+    var tid = req.turnId;
+    var state = req.state;
+    if (typeof sid !== "string" || !sid || typeof tid !== "string" || !tid ||
+        (state !== "open" && state !== "resolved")) {
+      respond({ ok: false, error: "invalid" });
+      return;
+    }
+    var key = sid + ":" + tid + ":waiting";
+    if (state === "open") {
+      st.waiting = { key: key, at: nowMs() };
+      onDbEvent();   // 失焦即弹；聚焦则保持在途（失焦后的 onDbEvent 补弹）
+    } else {
+      st.waiting = null;
+      st.dedup.forget(key);   // resolved 后允许再次 open
+      st.resolvedKeys.push(key);
+      if (st.resolvedKeys.length > PET_NOTIFY_MAX_WAIT_RESOLVED) st.resolvedKeys.shift();
+    }
+    respond({ ok: true, protocol: PET_NOTIFY_PROTOCOL });
+  }
+
+  function dispose() {
+    st.disposed = true;
+    st.gen++;                 // 迟到的 runPython 回执按代数丢弃
+    st.inFlight = false;
+    st.waiting = null;
+    st.goalStatus = {};
+    st.resolvedKeys.length = 0;
+    st.dedup = petNotifyDedupCreate({
+      max: PET_NOTIFY_DEDUP_MAX, ttlMs: PET_NOTIFY_DEDUP_TTL_MS,
+      now: typeof deps.now === "function" ? deps.now : Date.now,
+    });
+  }
+
+  return {
+    handle: handle,
+    onDbEvent: onDbEvent,
+    dispose: dispose,
+    caps: caps,
+  };
+}
+/* ---------------------------------------------------------------------------
+ * ZCode Pet 3.0 · 环境服务（specs/smart-pet-env-chat.md §2，F）
+ *
+ * Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位。全部请求经既有 petFetchBounded
+ * （03-fetch：HTTPS 强制/host 精确白名单/DNS 防重绑定/手动重定向逐跳重验/体积上限/总时限），
+ * 本分片只做：同意门（sidecar weather.*，ctx.cfg() 现读）、内存缓存（IP 城市 6h、地名 7d/32、
+ * 天气 1h/32）、同 key 单飞、全局 ≤2 任务、手动刷新最短 60s、瞬态退避重试至多 1 次、
+ * 429 按限流处理（petFetchBounded 不透出响应头，Retry-After 读不到时用保守默认 60s，
+ * 见 specs「已知差异」）、撤销同意清缓存并取消在途（epoch）。缓存只在内存；不持久化
+ * 原始 IP/精确坐标；日志不含 IP/坐标/城市外正文。顶层只声明，零副作用；跨分片调用
+ * petErr（00-parse）与 petFetchBounded（03-fetch）。
+ * 参考移植：dsh-pet weather.ts/ip-city.ts 的缓存与归一化思路（MIT, Copyright (c) 2026
+ * PC2005-cloud, pin bea9f734），实现为独立编写代码；其明文 HTTP 定位、无 429/体积/
+ * 重定向/同意模型的形态一律未移植。
+ * ------------------------------------------------------------------------- */
+
+const PET_ENV_PROTOCOL = 1;
+const PET_ENV_LIMIT_BYTES = 256 * 1024;
+const PET_ENV_TOTAL_MS = 10000;
+const PET_ENV_GEO_TTL_MS = 7 * 24 * 3600 * 1000;
+const PET_ENV_GEO_MAX = 32;
+const PET_ENV_WEATHER_TTL_MS = 3600 * 1000;
+const PET_ENV_WEATHER_MAX = 32;
+const PET_ENV_IP_TTL_MS = 6 * 3600 * 1000;
+const PET_ENV_TASKS_MAX = 2;
+const PET_ENV_REFRESH_MIN_MS = 60000;
+const PET_ENV_RETRY_BACKOFF_MS = 400;
+const PET_ENV_RATE_LIMIT_DEFAULT_SEC = 60;
+
+const PET_ENV_REQ_KEYS = {
+  "pet-lib-env-get": ["action", "requestId"],
+  /* v594：latitude/longitude 成对可选，仅 city 模式点选候选时带（候选来自本服务自己的 ambiguous 回执） */
+  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country", "latitude", "longitude"],
+  "pet-lib-env-cancel": ["action", "requestId"],
+};
+const PET_ENV_ACTIONS = ["pet-lib-env-get", "pet-lib-env-query", "pet-lib-env-cancel"];
+
+const PET_ENV_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
+const PET_ENV_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
+const PET_ENV_IP_ROUTE = { hosts: ["ipwho.is"], pathRe: /^\/$/ };
+const PET_ENV_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
+const PET_ENV_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
+const PET_ENV_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
+/* success 必须列进 fields：带 fields 时 ipwho.is 只返回列出的字段，不列就没有 success，下面的采信规则会把成功判成 unavailable（v594 真机实证） */
+const PET_ENV_IP_URL = "https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude,timezone.id";
+
+/* 服务侧错误：复用 petErr 的 code 集；consent_required / ambiguous / not_found / busy /
+ * rate_limited 不在 00-parse 表里，petErr 会原样带 code（envelope 由 G 的分发器整形）。 */
+function petEnvFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+function petEnvNumIn(v, lo, hi) {
+  if (typeof v !== "number" || !isFinite(v) || v < lo || v > hi) return null;
+  return v;
+}
+
+/* 城市名归一：小写、去空白、去一个「市/县/区/旗」后缀（去后不足 2 码点则保留原名）。
+ * 参考 dsh weather.ts 的备选名思路，独立实现。 */
+function petEnvNormCity(s) {
+  let t = String(s || "").trim().toLowerCase().replace(/\s+/g, "");
+  const stripped = t.replace(/(市|县|区|旗)$/, "");
+  if (stripped.length >= 2) t = stripped;
+  return t;
+}
+
+function petEnvClassify(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (code === "cancelled") return { error: "cancelled" };
+  if (code === "timeout") return { error: "timeout" };
+  if (code === "rate_limited") return { error: "rate_limited", retryAfterSec: e.retryAfterSec || PET_ENV_RATE_LIMIT_DEFAULT_SEC };
+  if (code === "http_error" && e.httpStatus === 429) return { error: "rate_limited", retryAfterSec: PET_ENV_RATE_LIMIT_DEFAULT_SEC };
+  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
+    code === "redirect_rejected" || code === "too_large" || code === "bad_json" || code === "manifest_bad_field") {
+    return { error: "unavailable" };
+  }
+  return { error: "network" };
+}
+
+function petEnvEnvFailFrom(e) {
+  const cls = petEnvClassify(e);
+  const err = petEnvFail(cls.error);
+  if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
+  return err;
+}
+
+/* 地名候选过滤：形状与范围逐项校验，非法候选剔除；最多 5 条。 */
+function petEnvCandidates(json) {
+  const raw = json && typeof json === "object" && Array.isArray(json.results) ? json.results : [];
+  const out = [];
+  for (let i = 0; i < raw.length && out.length < 5; i++) {
+    const r = raw[i];
+    if (!r || typeof r !== "object") continue;
+    const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : null;
+    const lat = petEnvNumIn(r.latitude, -90, 90);
+    const lon = petEnvNumIn(r.longitude, -180, 180);
+    if (!name || lat === null || lon === null) continue;
+    out.push({
+      name: name,
+      admin1: typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null,
+      country: typeof r.country === "string" ? r.country : null,
+      countryCode: typeof r.country_code === "string" ? r.country_code.toUpperCase() : null,
+      latitude: lat, longitude: lon,
+    });
+  }
+  return out;
+}
+
+/* 严格同名 + 国家匹配：恰一条命中才采用；否则返回 null（调用方给 ambiguous/not_found）。 */
+function petEnvPickCandidate(cands, city, country) {
+  const norm = petEnvNormCity(city);
+  const wantCountry = typeof country === "string" && country ? country.toUpperCase() : null;
+  let hit = null;
+  let hits = 0;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (petEnvNormCity(c.name) !== norm) continue;
+    if (wantCountry && c.countryCode !== wantCountry) continue;
+    hit = c;
+    hits++;
+  }
+  return hits === 1 ? hit : null;
+}
+
+/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方照旧回 ambiguous 并重列候选，不替用户改选）。
+   坐标来自本服务自己发出的 ambiguous 回执，渲染端原样带回；只用来在候选里认人，不拼进任何 URL。 */
+function petEnvPickByCoords(cands, city, pick) {
+  const norm = petEnvNormCity(city);
+  let hit = null;
+  let hits = 0;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (petEnvNormCity(c.name) !== norm) continue;
+    if (c.latitude !== pick.latitude || c.longitude !== pick.longitude) continue;
+    hit = c;
+    hits++;
+  }
+  return hits === 1 ? hit : null;
+}
+
+function petEnvCoordIn(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
+
+/* Open-Meteo forecast → 视图。缺字段 = null（不用 0 冒充）；整块缺失返回 null。 */
+function petEnvViewFromForecast(json, place, fetchedAt) {
+  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
+  const cur = o && o.current && typeof o.current === "object" && !Array.isArray(o.current) ? o.current : null;
+  if (!cur) return null;
+  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) && cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
+  const oa = typeof cur.time === "string" && cur.time && !isNaN(Date.parse(cur.time)) ? cur.time : null;
+  return {
+    city: place.city || null,
+    admin1: place.admin1 || null,
+    country: place.country || null,
+    countryCode: place.countryCode || null,
+    temperatureC: petEnvNumIn(cur.temperature_2m, -90, 60),
+    apparentC: petEnvNumIn(cur.apparent_temperature, -90, 60),
+    humidityPercent: petEnvNumIn(cur.relative_humidity_2m, 0, 100),
+    windKph: petEnvNumIn(cur.wind_speed_10m, 0, 500),
+    weatherCode: wc,
+    observedAt: oa,
+    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
+    fetchedAt: fetchedAt,
+    stale: false,
+  };
+}
+
+/* ipwho.is → 城市级定位（不保留 IP；坐标只在内存缓存与 weather cache key 里）。 */
+function petEnvIpCityFrom(json, at) {
+  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
+  if (!o || o.success !== true) return null;
+  const city = typeof o.city === "string" && o.city.trim() ? o.city.trim() : null;
+  const lat = petEnvNumIn(o.latitude, -90, 90);
+  const lon = petEnvNumIn(o.longitude, -180, 180);
+  if (!city || lat === null || lon === null) return null;
+  return {
+    city: city,
+    region: typeof o.region === "string" && o.region ? o.region : null,
+    country: typeof o.country === "string" && o.country ? o.country : null,
+    countryCode: typeof o.country_code === "string" ? o.country_code.toUpperCase() : null,
+    latitude: lat, longitude: lon, at: at,
+  };
+}
+
+function petEnvDelay(ms) {
+  return new Promise(function (resolve) {
+    const t = setTimeout(function () { resolve(); }, ms);
+    if (t && typeof t.unref === "function") t.unref();
+  });
+}
+
+/* ---------- 服务实例 ---------- */
+
+function petEnvCreate(ctx) {
+  const c = ctx || {};
+  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
+  const fetchJson = typeof c.fetchJson === "function" ? c.fetchJson : null;
+  const fetchBounded = typeof c.fetchBounded === "function" ? c.fetchBounded : petFetchBounded;
+  const now = typeof c.now === "function" ? c.now : Date.now;
+  const log = c.log || function () { };
+  let seq = 0;
+
+  const geoCache = new Map();      // key → { place, at }
+  const candCache = new Map();     // geoKey → { cands, at }：发 ambiguous 时列过的候选，点选重查时零联网认人（v594）
+  const weatherCache = new Map();  // "lat,lon" → { view, at }
+  let ipCity = null;               // {city,region,country,countryCode,latitude,longitude,at} | null
+  const inflight = new Map();      // key → promise（同 key 单飞）
+  const tasks = new Map();         // id → { wcId, controller, key, epoch }
+  const lastFetchAt = new Map();   // 网络 key → 上次网络拉取时刻（60s 地板）
+  let epoch = 0;
+  let consentSig = null;
+
+  function weatherCfg() {
+    const d = cfgOf();
+    const w = d && typeof d === "object" && d.weather && typeof d.weather === "object" && !Array.isArray(d.weather) ? d.weather : {};
+    return {
+      mode: w.mode === "ip" ? "ip" : "manual",
+      city: typeof w.city === "string" && w.city ? w.city : null,
+      lookupConsent: w.lookupConsent === true,
+      ipConsent: w.ipConsent === true,
+      chatContextConsent: w.chatContextConsent === true,
+    };
+  }
+
+  /* 同意撤销检测：任一键 true→false → epoch+1、中止在途、清全部缓存（升位不清）。 */
+  function syncConsent() {
+    const w = weatherCfg();
+    const sig = (w.lookupConsent ? "1" : "0") + (w.ipConsent ? "1" : "0") + (w.chatContextConsent ? "1" : "0");
+    if (consentSig !== null && sig !== consentSig) {
+      let dropped = false;
+      for (let i = 0; i < 3; i++) if (sig.charAt(i) === "0" && consentSig.charAt(i) === "1") dropped = true;
+      if (dropped) {
+        epoch++;
+        abortAll();
+        geoCache.clear();
+        candCache.clear();
+        weatherCache.clear();
+        ipCity = null;
+        lastFetchAt.clear();
+        log("pet env consent revoked: caches cleared, in-flight cancelled, epoch", epoch);
+      }
+    }
+    consentSig = sig;
+  }
+
+  function abortAll() {
+    tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
+    tasks.clear();
+    inflight.clear();
+  }
+
+  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+
+  function cachePut(map, key, value, max) {
+    map.set(key, value);
+    while (map.size > max) {
+      let oldest = null;
+      map.forEach(function (v, k) { if (!oldest || v.at < oldest.v.at) oldest = { k: k, v: v }; });
+      if (oldest) map.delete(oldest.k); else break;
+    }
+  }
+
+  /* 有界 JSON GET：测试注入 ctx.fetchJson（零联网）；生产走 petFetchBounded。 */
+  function jsonFetch(url, route, signal) {
+    if (fetchJson) return Promise.resolve().then(function () { return fetchJson(url, { route: route, signal: signal }); });
+    return fetchBounded(url, { route: route, limitBytes: PET_ENV_LIMIT_BYTES, totalMs: PET_ENV_TOTAL_MS, signal: signal })
+      .then(function (res) {
+        let obj;
+        try { obj = JSON.parse(res.bytes.toString("utf8")); } catch (e) { throw petErr("bad_json", "env"); }
+        return obj;
+      });
+  }
+
+  /* 瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流/确定性失败不重试。 */
+  function jsonFetchRetry(url, route, signal) {
+    return jsonFetch(url, route, signal).catch(function (e) {
+      const cls = petEnvClassify(e);
+      if ((cls.error === "network" || cls.error === "timeout") && !(signal && signal.aborted)) {
+        return petEnvDelay(PET_ENV_RETRY_BACKOFF_MS).then(function () {
+          if (signal && signal.aborted) throw petErr("cancelled", "env");
+          return jsonFetch(url, route, signal);
+        });
+      }
+      throw e;
+    });
+  }
+
+  /* 全局 ≤2 任务 + 同 key 单飞。任务控制器是唯一取消源：fn 接收任务自己的 signal，
+   * cancel/撤销/dispose 中止任务即中止 fetch（单飞共享的任务被任一窗取消对全体生效）。 */
+  function runTask(key, wcId, fn) {
+    const ex = inflight.get(key);
+    if (ex) return ex;
+    if (tasks.size >= PET_ENV_TASKS_MAX) throw petEnvFail("busy", { detail: "global" });
+    const id = "t" + (++seq);
+    const controller = new AbortController();
+    const task = { wcId: wcId, controller: controller, key: key, epoch: epoch };
+    tasks.set(id, task);
+    let p;
+    p = Promise.resolve().then(function () { return fn(controller.signal); }).then(
+      function (v) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); return v; },
+      function (e) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); throw e; }
+    );
+    inflight.set(key, p);
+    return p;
+  }
+
+  function floorBlock(key) {
+    const t = lastFetchAt.get(key);
+    return t !== undefined && now() - t < PET_ENV_REFRESH_MIN_MS;
+  }
+
+  function geoUrl(city) { return PET_ENV_GEO_URL + encodeURIComponent(city) + "&count=5&language=zh&format=json"; }
+
+  function resolvePlace(mode, city, country, wcId, pick) {
+    if (mode === "ip") {
+      if (ipCity && now() - ipCity.at <= PET_ENV_IP_TTL_MS) return Promise.resolve(ipCity);
+      const key = "ip";
+      return runTask(key, wcId, function (signal) {
+        lastFetchAt.set(key, now());
+        return jsonFetchRetry(PET_ENV_IP_URL, PET_ENV_IP_ROUTE, signal).then(function (json) {
+          const got = petEnvIpCityFrom(json, now());
+          if (!got) throw petEnvFail("unavailable", { detail: "ip locate" });
+          ipCity = got;
+          return got;
+        });
+      });
+    }
+    const geoKey = petEnvNormCity(city) + "|" + (country || "");
+    const hit = geoCache.get(geoKey);
+    const remembered = hit && now() - hit.at <= PET_ENV_GEO_TTL_MS ? hit.place : null;
+    /* 没点选、或点选的就是记住的那个地点：直接用；带了别的坐标：按这次的点选重新认（不拿旧选择顶替） */
+    if (remembered && (!pick || (remembered.latitude === pick.latitude && remembered.longitude === pick.longitude))) {
+      return Promise.resolve(remembered);
+    }
+    const placeOf = function (c) {
+      return { city: c.name, admin1: c.admin1, country: c.country, countryCode: c.countryCode, latitude: c.latitude, longitude: c.longitude };
+    };
+    /* 选定地点记进地名缓存：之后只带城市名的查询（右键菜单）直接用它，不再回落 ambiguous */
+    const remember = function (c) {
+      const place = placeOf(c);
+      cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
+      return place;
+    };
+    /* 点选候选且当时的候选还在缓存里：零联网直接采用 */
+    if (pick) {
+      const cc = candCache.get(geoKey);
+      if (cc && now() - cc.at <= PET_ENV_GEO_TTL_MS) {
+        const chosen = petEnvPickByCoords(cc.cands, city, pick);
+        if (chosen) return Promise.resolve(remember(chosen));
+      }
+    }
+    return runTask("geo:" + geoKey, wcId, function (signal) {
+      lastFetchAt.set("geo:" + geoKey, now());
+      return jsonFetchRetry(geoUrl(city), PET_ENV_GEO_ROUTE, signal).then(function (json) {
+        const cands = petEnvCandidates(json);
+        if (!cands.length) throw petEnvFail("not_found", { detail: "geocode" });
+        const picked = pick ? petEnvPickByCoords(cands, city, pick) : petEnvPickCandidate(cands, city, country);
+        if (!picked) {
+          cachePut(candCache, geoKey, { cands: cands, at: now() }, PET_ENV_GEO_MAX);
+          const e = petEnvFail("ambiguous");
+          e.candidates = cands;
+          throw e;
+        }
+        return remember(picked);
+      });
+    });
+  }
+
+  function forecastUrlFor(lat, lon) {
+    return PET_ENV_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) + "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PET_ENV_FORECAST_QUERY;
+  }
+
+  function viewWithMeta(view, cached, source) {
+    const age = now() - view.fetchedAt;
+    const stale = age > PET_ENV_WEATHER_TTL_MS;
+    return {
+      ok: true, protocol: PET_ENV_PROTOCOL,
+      view: stale ? Object.assign({}, view, { stale: true }) : view,
+      fetchedAt: view.fetchedAt,
+      stale: stale,
+      cached: cached === true,
+      source: source,
+      approximate: source === "ip",
+    };
+  }
+
+  function fetchWeather(place, source, wcId) {
+    const wkey = place.latitude.toFixed(4) + "," + place.longitude.toFixed(4);
+    const hit = weatherCache.get(wkey);
+    if (hit && now() - hit.view.fetchedAt <= PET_ENV_WEATHER_TTL_MS) return Promise.resolve(viewWithMeta(hit.view, true, source));
+    /* 60s 地板：同地点两次真实网络拉取的最短间隔（缓存新鲜时不触达；过期/逐出后立即重查被拦） */
+    if (floorBlock(wkey)) throw petEnvFail("busy", { retryAfterSec: Math.ceil((PET_ENV_REFRESH_MIN_MS - (now() - (lastFetchAt.get(wkey) || now()))) / 1000) });
+    return runTask("wx:" + wkey, wcId, function (signal) {
+      lastFetchAt.set(wkey, now());
+      return jsonFetchRetry(forecastUrlFor(place.latitude, place.longitude), PET_ENV_FORECAST_ROUTE, signal).then(function (json) {
+        const view = petEnvViewFromForecast(json, place, now());
+        if (!view) throw petEnvFail("unavailable", { detail: "forecast" });
+        cachePut(weatherCache, wkey, { view: view, at: now(), source: source }, PET_ENV_WEATHER_MAX);   // 记下来源：env-get 回执要带，渲染端重开后才知道要不要标「按 IP 粗估」
+        return viewWithMeta(view, false, source);
+      });
+    });
+  }
+
+  function newestWeather() {
+    let best = null;
+    weatherCache.forEach(function (v) { if (!best || v.view.fetchedAt > best.view.fetchedAt) best = v; });
+    if (!best) return null;
+    const stale = now() - best.view.fetchedAt > PET_ENV_WEATHER_TTL_MS;
+    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale, source: best.source === "ip" ? "ip" : "city" };
+  }
+
+  /* ---------- 动作 ---------- */
+
+  function handleEnvGet(req, wc, reply) {
+    syncConsent();
+    const w = weatherCfg();
+    const fresh = newestWeather();
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_ENV_PROTOCOL,
+      view: fresh ? fresh.view : null,
+      fetchedAt: fresh ? fresh.view.fetchedAt : null,
+      stale: fresh ? fresh.stale : false,
+      source: fresh ? fresh.source : null,
+      approximate: fresh ? fresh.source === "ip" : false,
+      consent: { lookup: w.lookupConsent, ip: w.ipConsent, chatContext: w.chatContextConsent },
+    })).catch(function () { });
+  }
+
+  function handleEnvQuery(req, wc, reply) {
+    syncConsent();
+    const w = weatherCfg();
+    if (!w.lookupConsent) return failReply(reply, petEnvFail("consent_required"));
+    const mode = req.mode;
+    if (mode !== "ip" && mode !== "city") return failReply(reply, petEnvFail("invalid"));
+    let city = null, country = null, pick = null;
+    const hasCoords = req.latitude !== undefined || req.longitude !== undefined;
+    if (mode === "city") {
+      if (typeof req.city !== "string") return failReply(reply, petEnvFail("invalid"));
+      city = req.city;
+      const cps = Array.from(city).length;
+      if (cps < 1 || cps > 80) return failReply(reply, petEnvFail("invalid"));
+      if (req.country != null) {
+        if (typeof req.country !== "string" || !/^[A-Za-z]{2}$/.test(req.country)) return failReply(reply, petEnvFail("invalid"));
+        country = req.country.toUpperCase();
+      }
+      /* 点选候选：坐标成对且在范围内才受理；只给一边按非法请求拒绝 */
+      if (hasCoords) {
+        if (!petEnvCoordIn(req.latitude, -90, 90) || !petEnvCoordIn(req.longitude, -180, 180)) return failReply(reply, petEnvFail("invalid"));
+        pick = { latitude: req.latitude, longitude: req.longitude };
+      }
+    } else {
+      if (hasCoords) return failReply(reply, petEnvFail("invalid"));   /* ip 模式不接受坐标：地点只来自出口 IP 粗定位 */
+      if (!w.ipConsent) return failReply(reply, petEnvFail("consent_required"));
+    }
+    const wcId = wcIdOf(wc);
+    let p;
+    p = Promise.resolve().then(function () {
+      return resolvePlace(mode, city, country, wcId, pick).then(function (place) {
+        return fetchWeather(place, mode, wcId);
+      });
+    }).then(function (out) {
+      return Promise.resolve(reply(out)).catch(function () { });
+    }, function (e) {
+      return failReply(reply, e);
+    });
+    return p;
+  }
+
+  function failReply(reply, e) {
+    const code = e && typeof e.code === "string" ? e.code : "";
+    /* 协议级错误码原样透传（busy/invalid/not_found/ambiguous/consent_required/unavailable）；
+     * 传输层错误经 petEnvClassify 归类。 */
+    if (code === "busy" || code === "invalid" || code === "not_found" || code === "ambiguous" ||
+      code === "consent_required" || code === "unavailable" || code === "rate_limited" || code === "cancelled" || code === "timeout") {
+      const err = { ok: false, error: code };
+      if (code === "ambiguous" && Array.isArray(e.candidates)) err.candidates = e.candidates;
+      if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
+      return Promise.resolve(reply(err)).catch(function () { });
+    }
+    const cls = petEnvClassify(e);
+    const err = { ok: false, error: cls.error };
+    if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
+    return Promise.resolve(reply(err)).catch(function () { });
+  }
+
+  function handleEnvCancel(req, wc, reply) {
+    const wcId = wcIdOf(wc);
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
+    if (wcId === null || wcId === "") return failReply(reply, petEnvFail("invalid"));
+    let cancelled = false;
+    tasks.forEach(function (t) {
+      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+    });
+    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+  }
+
+  function handle(action, req, wc, reply) {
+    syncConsent();
+    if (action === "pet-lib-env-get") return handleEnvGet(req, wc, reply);
+    if (action === "pet-lib-env-query") return handleEnvQuery(req, wc, reply);
+    if (action === "pet-lib-env-cancel") return handleEnvCancel(req, wc, reply);
+    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  }
+
+  function dispose() {
+    abortAll();
+    geoCache.clear();
+    candCache.clear();
+    weatherCache.clear();
+    ipCity = null;
+    lastFetchAt.clear();
+    consentSig = null;
+  }
+
+  /* 聊天上下文快照：仅在 chatContextConsent 且快照新鲜（≤1h、非 stale）时给出。 */
+  function chatContextSnapshot() {
+    syncConsent();
+    const w = weatherCfg();
+    if (!w.chatContextConsent) return null;
+    const fresh = newestWeather();
+    if (!fresh || fresh.stale) return null;
+    const v = fresh.view;
+    return {
+      approxCity: v.city || null,
+      temperatureC: v.temperatureC,
+      apparentC: v.apparentC,
+      humidityPercent: v.humidityPercent,
+      windKph: v.windKph,
+      weatherCode: v.weatherCode,
+      observedAt: v.observedAt,
+      approximate: true,
+    };
+  }
+
+  return {
+    handle: handle,
+    dispose: dispose,
+    caps: function () { return { supported: true }; },
+    sync: syncConsent,
+    chatContextSnapshot: chatContextSnapshot,
+  };
+}
+
+const PET_ENV_INTERNALS = {
+  REQ_KEYS: PET_ENV_REQ_KEYS,
+  ACTIONS: PET_ENV_ACTIONS,
+  GEO_ROUTE: PET_ENV_GEO_ROUTE,
+  FORECAST_ROUTE: PET_ENV_FORECAST_ROUTE,
+  IP_ROUTE: PET_ENV_IP_ROUTE,
+  GEO_URL: PET_ENV_GEO_URL,
+  FORECAST_URL: PET_ENV_FORECAST_URL,
+  IP_URL: PET_ENV_IP_URL,
+  LIMIT_BYTES: PET_ENV_LIMIT_BYTES,
+  TOTAL_MS: PET_ENV_TOTAL_MS,
+  normCity: petEnvNormCity,
+  candidates: petEnvCandidates,
+  pickCandidate: petEnvPickCandidate,
+  pickByCoords: petEnvPickByCoords,
+  coordIn: petEnvCoordIn,
+  viewFromForecast: petEnvViewFromForecast,
+  ipCityFrom: petEnvIpCityFrom,
+  classify: petEnvClassify,
+};
+/* ---------------------------------------------------------------------------
+ * ZCode Pet 3.0 · 聊天服务（specs/smart-pet-env-chat.md §3，F）
+ *
+ * 主进程受限服务：独立历史（<root>/chat/<safePetKey>.json，原子写 0600，每宠 ≤200 轮/2MiB、
+ * 全局 ≤20MiB）、每日 AI 预算（<root>/chat-budget.json，当地日期原子预留、发起即计入含
+ * 超时/取消）、模型请求经 ctx.deps.chatComplete（src/puller/03 新增；缺 → caps
+ * supported:false + reason:"restart-required"）、超时 60s、并发全局 ≤2、每 pet/窗 1、
+ * 失败不自动重试、无隐式 fallback（模型不可用明确报 model_unavailable）、回复净化为纯文本
+ * （硬危险形态 unsafe_reply 拒绝）、迟到回执不落历史不回执。本地台词为独立来源（原创
+ * zh/en，source:"local"），只在用户显式选「本地」（哨兵 providerId:"local"）或 AI 不可用时
+ * 使用。统计隔离：直连 HTTPS，不经宿主 agent，不写宿主库。锁/原子替换复用 05-config 的
+ * petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。顶层只声明，零副作用。
+ * 参考移植：dsh-pet chat.ts 的历史打点/动作剥离思路（MIT, Copyright (c) 2026 PC2005-cloud,
+ * pin bea9f734），实现为独立编写代码；其非原子写盘、无预算/并发上限/净化边界等未移植。
+ * ------------------------------------------------------------------------- */
+
+const petChatFs = require("fs");
+const petChatPath = require("path");
+
+const PET_CHAT_PROTOCOL = 1;
+const PET_CHAT_TEXT_MAX = 4000;
+const PET_CHAT_PERSONA_MAX = 2000;
+const PET_CHAT_CONTEXT_MAX_CHARS = 24000;
+const PET_CHAT_ROUNDS_STORE_MAX = 200;
+const PET_CHAT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+const PET_CHAT_GLOBAL_MAX_BYTES = 20 * 1024 * 1024;
+const PET_CHAT_ROUNDS_DEFAULT = 6;
+const PET_CHAT_OUTPUT_MIN = 64;
+const PET_CHAT_OUTPUT_MAX = 1024;
+const PET_CHAT_OUTPUT_DEFAULT = 512;
+const PET_CHAT_TIMEOUT_MS = 60000;
+const PET_CHAT_TASKS_MAX = 2;
+const PET_CHAT_HISTORY_MSG_MAX = 400;   // 200 轮 × 2
+const PET_CHAT_LOCAL_LINES = [
+  { zh: "我一直在这儿，有什么想聊的吗？", en: "I'm right here — anything you'd like to chat about?" },
+  { zh: "今天也要慢慢来，不着急。", en: "Take it slow today, no rush." },
+  { zh: "累了就歇一会儿，我陪着你。", en: "Rest a bit if you're tired; I'll keep you company." },
+  { zh: "嗯嗯，我在听，继续说吧。", en: "Mm-hm, I'm listening, go on." },
+  { zh: "喝水了吗？记得照顾好自己。", en: "Had some water? Remember to take care of yourself." },
+  { zh: "小事别憋着，说出来会轻松一点。", en: "Don't bottle up small things; saying them helps." },
+  { zh: "深呼吸一下，我们一起再看看。", en: "Take a deep breath, let's look again together." },
+  { zh: "陪你盯屏幕是我的本职工作。", en: "Watching the screen with you is my job." },
+];
+
+const PET_CHAT_REQ_KEYS = {
+  "pet-lib-chat-history": ["action", "requestId", "petKey"],
+  "pet-lib-chat-send": ["action", "requestId", "petKey", "text", "model"],
+  "pet-lib-chat-cancel": ["action", "requestId"],
+  "pet-lib-chat-delete": ["action", "requestId", "petKey", "mode"],
+  "pet-lib-chat-models": ["action", "requestId"],   // v593：只读，可用模型白名单透出（设置页「聊天模型」下拉）
+};
+const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete", "pet-lib-chat-models"];
+
+/* interfaces.md §1 冻结键正则（含 native: 原生键；00-parse 的 isPetKey 只认库包键，是另一套） */
+const PET_CHAT_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+
+function petChatValidKey(s) { return typeof s === "string" && PET_CHAT_KEY_RE.test(s); }
+
+function petChatSafeKey(petKey) {
+  const safe = String(petKey).replace(/[^a-z0-9._-]/g, "_");
+  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw petErr("invalid", "petKey");
+  return safe;
+}
+
+function petChatCodePoints(s) { return Array.from(s).length; }
+
+const PET_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+/* 回复净化：剔除 Markdown 围栏/链接/图片/HTML 标签/动作图标记/裸 URL/强调标记后按纯文本保存。
+ * 与渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则（文档为单一规则源，两侧各自
+ * 实现并各自测试）。硬危险形态（<script / javascript: / 控制字符）由 petChatReplyDanger 判定。 */
+function petChatSanitizeReply(text) {
+  let t = String(text || "");
+  t = t.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
+  t = t.replace(/```[^\n]*\n?/g, "");
+  t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\[(?:动作|图|action|image)[:：][^\]]*\]/gi, "");
+  t = t.replace(/<[^>\n]{1,200}>/g, "");
+  t = t.replace(/https?:\/\/\S+/g, "");
+  t = t.replace(/^#{1,6}\s+/gm, "");
+  t = t.replace(/^[\t ]*[-*•]\s+/gm, "");
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  t = t.replace(/`([^`\n]+)`/g, "$1");
+  return t;
+}
+
+function petChatReplyDanger(text) {
+  const t = String(text || "");
+  if (/<script/i.test(t) || /javascript:/i.test(t)) return true;
+  if (PET_CHAT_CONTROL_RE.test(t)) return true;
+  return false;
+}
+
+/* 本地台词：确定性挑选（文本哈希），按用户文本是否含 CJK 选 zh/en。原创文案。 */
+function petChatLocalLine(text) {
+  const s = String(text || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  const line = PET_CHAT_LOCAL_LINES[h % PET_CHAT_LOCAL_LINES.length];
+  return /[\u4e00-\u9fff]/.test(s) ? line.zh : line.en;
+}
+
+function petChatLocalDate(ms) {
+  const d = new Date(ms);
+  const p = function (n) { return n < 10 ? "0" + n : String(n); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+function petChatFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+/* chatComplete 结果 kind → 协议 error 枚举（specs §3.2）。 */
+function petChatErrorFromKind(kind) {
+  if (kind === "timeout") return "timeout";
+  if (kind === "cancelled") return "cancelled";
+  if (kind === "network") return "network";
+  if (kind === "auth" || kind === "plan_auth" || kind === "team_auth") return "unauthorized";
+  return "unavailable";
+}
+
+/* ---------- 服务实例 ---------- */
+
+function petChatCreate(ctx) {
+  const c = ctx || {};
+  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
+  const root = c.root ? petChatPath.resolve(c.root) : null;
+  const now = typeof c.now === "function" ? c.now : Date.now;
+  const log = c.log || function () { };
+  const deps = c.deps && typeof c.deps === "object" ? c.deps : {};
+  const chatCompleteFn = typeof deps.chatComplete === "function" ? deps.chatComplete : null;
+  const chatModelsFn = typeof deps.chatModels === "function" ? deps.chatModels : null;
+  const envSnapshotFn = typeof c.envSnapshot === "function" ? c.envSnapshot : null;
+  let seq = 0;
+
+  const sends = new Map();   // id → { requestId, wcId, petKey, controller, timer }
+
+  function chatDir() {
+    const r = root || petCfgDefaultRoot(process.env);
+    return petChatPath.join(r, "chat");
+  }
+
+  function chatCfg() {
+    const d = cfgOf();
+    const ch = d && typeof d === "object" && d.chat && typeof d.chat === "object" && !Array.isArray(d.chat) ? d.chat : {};
+    const wh = d && typeof d === "object" && d.whisper && typeof d.whisper === "object" && !Array.isArray(d.whisper) ? d.whisper : {};
+    const pets = d && typeof d === "object" && d.pets && typeof d.pets === "object" && !Array.isArray(d.pets) ? d.pets : {};
+    return {
+      mode: ch.mode === "fixed" ? "fixed" : "follow",
+      providerId: typeof ch.providerId === "string" && ch.providerId ? ch.providerId : null,
+      modelId: typeof ch.modelId === "string" && ch.modelId ? ch.modelId : null,
+      historyRounds: typeof ch.historyRounds === "number" && Number.isInteger(ch.historyRounds) && ch.historyRounds >= 0 && ch.historyRounds <= 20 ? ch.historyRounds : PET_CHAT_ROUNDS_DEFAULT,
+      outputLimit: typeof ch.outputLimit === "number" && Number.isInteger(ch.outputLimit) && ch.outputLimit >= PET_CHAT_OUTPUT_MIN && ch.outputLimit <= PET_CHAT_OUTPUT_MAX ? ch.outputLimit : PET_CHAT_OUTPUT_DEFAULT,
+      autoAI: wh.autoAI === true,
+      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 500 ? wh.dailyMax : 20,
+      pets: pets,
+    };
+  }
+
+  function personaOf(cfgC, petKey) {
+    let persona = null;
+    try {
+      const p = cfgC.pets ? cfgC.pets[petKey] : null;
+      if (p && typeof p === "object" && typeof p.persona === "string" && p.persona) persona = p.persona;
+    } catch (e) { persona = null; }
+    if (!persona) return "";
+    const noCtrl = persona.replace(PET_CHAT_CONTROL_RE, "");
+    const cps = Array.from(noCtrl);
+    return cps.length > PET_CHAT_PERSONA_MAX ? cps.slice(0, PET_CHAT_PERSONA_MAX).join("") : noCtrl;
+  }
+
+  /* ---------- 存储 ---------- */
+
+  function histFile(petKey) {
+    return petChatPath.join(chatDir(), petChatSafeKey(petKey) + ".json");
+  }
+
+  function readHistDoc(file) {
+    /* 读前限界：写侧恒按 PET_CHAT_FILE_MAX_BYTES 截断，磁盘上更大的文件只可能是异常遗留——
+     * 不整读进内存，按损坏处理（备份留证、从空开始） */
+    let st;
+    try { st = petChatFs.statSync(file); } catch (e0) {
+      if (e0 && e0.code === "ENOENT") return null;
+      throw petChatFail("io_error", "chat read");
+    }
+    if (!st.isFile()) throw petChatFail("io_error", "chat read");
+    if (st.size > PET_CHAT_FILE_MAX_BYTES) {
+      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e1) { }
+      log("pet chat history oversized; backed up, starting fresh");
+      return null;
+    }
+    let text;
+    try { text = petChatFs.readFileSync(file, "utf8"); } catch (e) {
+      if (e && e.code === "ENOENT") return null;
+      throw petChatFail("io_error", "chat read");
+    }
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (e) { doc = null; }
+    const okShape = doc && typeof doc === "object" && !Array.isArray(doc) && doc.schemaVersion === 1 && Array.isArray(doc.messages);
+    if (!okShape) {
+      /* 损坏：安全备份留证，从空开始（不静默覆盖原字节；specs §3.1） */
+      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e2) { }
+      log("pet chat history corrupt; backed up, starting fresh");
+      return null;
+    }
+    const msgs = [];
+    for (let i = 0; i < doc.messages.length && msgs.length < PET_CHAT_HISTORY_MSG_MAX; i++) {
+      const m = doc.messages[i];
+      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+      if ((m.role !== "user" && m.role !== "assistant") || typeof m.text !== "string" || !m.text) continue;
+      msgs.push({ role: m.role, text: m.text, at: typeof m.at === "number" ? m.at : 0, source: m.source === "local" ? "local" : m.source === "model" ? "model" : undefined, usage: validUsage(m.usage), model: typeof m.model === "string" ? m.model : undefined });
+    }
+    return { schemaVersion: 1, petKey: typeof doc.petKey === "string" ? doc.petKey : "", messages: msgs, rounds: countRounds(msgs), updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : 0 };
+  }
+
+  function validUsage(u) {
+    if (!u || typeof u !== "object" || Array.isArray(u)) return undefined;
+    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
+    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return undefined;
+    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  }
+
+  function countRounds(msgs) {
+    let r = 0;
+    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") r++;
+    return r;
+  }
+
+  function writeHistDoc(dir, file, doc) {
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = file + ".tmp." + process.pid + "." + now();
+    petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+    petCfgReplaceFile(petChatFs, tmp, file);
+    try {
+      const st = petChatFs.statSync(file);
+      if (process.platform !== "win32" && (st.mode & 0o777) !== 0o600) petChatFs.chmodSync(file, 0o600);
+    } catch (e) { }
+  }
+
+  /* 写盘前截轮：轮数 ≤200、字节 ≤2MiB（从最旧整轮丢弃）。 */
+  function trimDoc(doc) {
+    const msgs = doc.messages.slice();
+    while (countRounds(msgs) > PET_CHAT_ROUNDS_STORE_MAX) {
+      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
+      if (idx < 0) break;
+      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
+    }
+    while (Buffer.byteLength(JSON.stringify(Object.assign({}, doc, { messages: msgs })), "utf8") > PET_CHAT_FILE_MAX_BYTES) {
+      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
+      if (idx < 0) break;
+      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
+    }
+    doc.messages = msgs;
+    doc.rounds = countRounds(msgs);
+    return doc;
+  }
+
+  /* 全局 ≤20MiB：写完当前文件后，从最旧的非当前文件开始成对裁轮直至放下（容量淘汰，
+   * specs §3.1 写明；绝不触碰当前文件与其余更新文件）。 */
+  function enforceGlobalCap(dir, currentFile) {
+    let names;
+    try { names = petChatFs.readdirSync(dir); } catch (e) { return; }
+    const files = [];
+    let total = 0;
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i];
+      if (!/^[a-z0-9._][a-z0-9._-]{0,119}\.json$/.test(n) || n === "chat-budget.json" || n.indexOf(".corrupt-") >= 0) continue;
+      const full = petChatPath.join(dir, n);
+      if (full === currentFile) continue;
+      try { const st = petChatFs.statSync(full); if (st.isFile()) { total += st.size; files.push({ name: n, full: full, mtime: st.mtimeMs }); } } catch (e) { }
+    }
+    try { total += petChatFs.statSync(currentFile).size; } catch (e) { }
+    if (total <= PET_CHAT_GLOBAL_MAX_BYTES) return;
+    files.sort(function (a, b) { return a.mtime - b.mtime; });
+    for (let f = 0; f < files.length && total > PET_CHAT_GLOBAL_MAX_BYTES; f++) {
+      for (let pass = 0; pass < 4 && total > PET_CHAT_GLOBAL_MAX_BYTES; pass++) {
+        let doc;
+        try { doc = readHistDoc(files[f].full); } catch (e) { break; }
+        if (!doc || !doc.messages.length) {
+          try { petChatFs.unlinkSync(files[f].full); total -= files[f].size || 0; } catch (e2) { }
+          break;
+        }
+        const before = Buffer.byteLength(JSON.stringify(doc), "utf8");
+        const msgs = doc.messages;
+        const drop = Math.max(2, Math.floor(msgs.length / 2) + (msgs.length % 2));
+        msgs.splice(0, drop);
+        doc.rounds = countRounds(msgs);
+        doc.updatedAt = now();
+        if (!msgs.length) {
+          try { petChatFs.unlinkSync(files[f].full); total -= before; } catch (e2) { }
+          break;
+        }
+        writeHistDoc(dir, files[f].full, doc);
+        let after = 0;
+        try { after = petChatFs.statSync(files[f].full).size; } catch (e3) { after = before; }
+        total += after - before;
+      }
+    }
+  }
+
+  function appendRound(petKey, userText, assistantMsg) {
+    const file = histFile(petKey);
+    const dir = petChatPath.dirname(file);
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
+    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    try {
+      const doc = readHistDoc(file) || { schemaVersion: 1, petKey: petKey, messages: [], rounds: 0, updatedAt: 0 };
+      doc.messages.push({ role: "user", text: userText, at: now() });
+      doc.messages.push(assistantMsg);
+      trimDoc(doc);
+      doc.updatedAt = now();
+      writeHistDoc(dir, file, doc);
+      enforceGlobalCap(dir, file);
+      return doc;
+    } finally {
+      petCfgReleaseLock(petChatFs, lockPath, marker);
+    }
+  }
+
+  function deleteHistory(petKey) {
+    const file = histFile(petKey);
+    try { petChatFs.unlinkSync(file); } catch (e) {
+      if (e && e.code !== "ENOENT") throw petChatFail("io_error", "chat delete");
+    }
+  }
+
+  /* ---------- 预算（chat-budget.json，当地日期，原子预留） ---------- */
+
+  function budgetFile() { return petChatPath.join(chatDir(), "chat-budget.json"); }
+
+  function budgetReserve(dailyMax) {
+    const file = budgetFile();
+    const dir = petChatPath.dirname(file);
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat-budget" });
+    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    try {
+      const today = petChatLocalDate(now());
+      let doc = null;
+      try {
+        const j = JSON.parse(petChatFs.readFileSync(file, "utf8"));
+        if (j && typeof j === "object" && !Array.isArray(j) && j.schemaVersion === 1 && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) doc = j;
+      } catch (e) { doc = null; }
+      if (!doc) doc = { schemaVersion: 1, date: today, used: 0 };
+      if (doc.date !== today) { doc.date = today; doc.used = 0; }
+      doc.max = dailyMax;
+      if (doc.used >= dailyMax) {
+        const e = petChatFail("budget_exhausted", { date: doc.date, used: doc.used });
+        e.budget = { date: doc.date, used: doc.used, max: dailyMax };
+        throw e;
+      }
+      doc.used++;
+      const tmp = file + ".tmp." + process.pid + "." + now();
+      petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+      petCfgReplaceFile(petChatFs, tmp, file);
+      return { date: doc.date, used: doc.used, max: doc.max };
+    } finally {
+      petCfgReleaseLock(petChatFs, lockPath, marker);
+    }
+  }
+
+  function budgetPeek(dailyMax) {
+    const today = petChatLocalDate(now());
+    let used = 0;
+    try {
+      const j = JSON.parse(petChatFs.readFileSync(budgetFile(), "utf8"));
+      if (j && typeof j === "object" && !Array.isArray(j) && j.date === today && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) used = j.used;
+    } catch (e) { used = 0; }
+    return { date: today, used: used, max: dailyMax };
+  }
+
+  /* ---------- 模型解析与装配 ---------- */
+
+  function resolveModel(reqModel, cfgC) {
+    if (!chatModelsFn) throw petChatFail("model_unavailable");
+    if (cfgC.mode === "fixed") {
+      if (!cfgC.providerId || !cfgC.modelId) throw petChatFail("model_unavailable");
+      if (!modelListed(cfgC.providerId, cfgC.modelId)) throw petChatFail("model_unavailable");
+      return { providerId: cfgC.providerId, modelId: cfgC.modelId };
+    }
+    if (!reqModel || typeof reqModel !== "object" || Array.isArray(reqModel)) throw petChatFail("model_unavailable");
+    if (reqModel.providerId === "local") return { local: true };
+    if (typeof reqModel.providerId !== "string" || !reqModel.providerId || typeof reqModel.modelId !== "string" || !reqModel.modelId) throw petChatFail("model_unavailable");
+    if (!modelListed(reqModel.providerId, reqModel.modelId)) throw petChatFail("model_unavailable");
+    return { providerId: reqModel.providerId, modelId: reqModel.modelId };
+  }
+
+  function modelListed(providerId, modelId) {
+    let list = null;
+    try { list = chatModelsFn(); } catch (e) { list = null; }
+    if (!Array.isArray(list)) return false;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (m && m.providerId === providerId && m.modelId === modelId) return true;
+    }
+    return false;
+  }
+
+  const PET_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
+    "You are the user's desktop pet companion: text chat only, no tools, no access to the main session, files, or network; say you don't know when you don't know a fact.";
+
+  function weatherLine(snap) {
+    if (!snap || typeof snap !== "object") return "";
+    const zh = [];
+    const en = [];
+    if (snap.approxCity) { zh.push("外面" + snap.approxCity); en.push("outside " + snap.approxCity); }
+    if (typeof snap.temperatureC === "number") { zh.push("气温" + Math.round(snap.temperatureC) + "°C"); en.push(snap.temperatureC + "°C"); }
+    if (typeof snap.apparentC === "number") { zh.push("体感" + Math.round(snap.apparentC) + "°C"); en.push("feels like " + snap.apparentC + "°C"); }
+    if (typeof snap.humidityPercent === "number") { zh.push("湿度" + Math.round(snap.humidityPercent) + "%"); en.push("humidity " + Math.round(snap.humidityPercent) + "%"); }
+    if (typeof snap.windKph === "number") { zh.push("风速" + Math.round(snap.windKph) + "km/h"); en.push("wind " + Math.round(snap.windKph) + " km/h"); }
+    if (!zh.length) return "";
+    return "【当下】" + zh.join("，") + "（粗估，可能不准；只是背景，不必主动提及）。 [Now: " + en.join(", ") + " — rough estimate, background only.]";
+  }
+
+  function assembleMessages(persona, historyMsgs, rounds, userText, envSnap) {
+    const sysParts = [];
+    if (persona) sysParts.push(persona);
+    sysParts.push(PET_CHAT_SYS_BOUNDARY);
+    const wl = weatherLine(envSnap);
+    if (wl) sysParts.push(wl);
+    const systemText = sysParts.join("\n");
+    const pairs = Math.max(0, Math.min(rounds, PET_CHAT_ROUNDS_STORE_MAX));
+    /* 历史严格按存储顺序成对取尾（user→assistant），0 轮 = 不带历史。 */
+    const startIdx = Math.max(0, historyMsgs.length - pairs * 2);
+    const tail = [];
+    for (let i = startIdx; i < historyMsgs.length; i++) {
+      const m = historyMsgs[i];
+      if (m && (m.role === "user" || m.role === "assistant")) tail.push({ role: m.role, content: m.text });
+    }
+    let total = systemText.length + userText.length;
+    for (let i = 0; i < tail.length; i++) total += tail[i].content.length;
+    while (total > PET_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
+      total -= tail[0].content.length + tail[1].content.length;
+      tail.splice(0, 2);
+    }
+    const messages = [{ role: "system", content: systemText }];
+    for (let i = 0; i < tail.length; i++) messages.push(tail[i]);
+    messages.push({ role: "user", content: userText });
+    return messages;
+  }
+
+  /* ---------- 在途管理 ---------- */
+
+  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+
+  function clearTimer(task) {
+    if (task.timer) { clearTimeout(task.timer); task.timer = null; }
+  }
+
+  function abortSends(filterWcId) {
+    sends.forEach(function (t) {
+      if (filterWcId === undefined || filterWcId === null || t.wcId === filterWcId) {
+        try { t.controller.abort(); } catch (e) { }
+      }
+    });
+  }
+
+  /* ---------- 动作 ---------- */
+
+  function failReply(reply, e) {
+    const err = { ok: false, error: e && typeof e.code === "string" ? e.code : "unavailable" };
+    if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
+    if (e && e.budget) err.budget = e.budget;
+    return Promise.resolve(reply(err)).catch(function () { });
+  }
+
+  function handleChatHistory(req, wc, reply) {
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    const cfgC = chatCfg();
+    let doc = null, bytes = 0;
+    const file = histFile(req.petKey);
+    try {
+      petChatFs.mkdirSync(petChatPath.dirname(file), { recursive: true, mode: 0o700 });
+      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
+      const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+      try { doc = readHistDoc(file); } finally { petCfgReleaseLock(petChatFs, lockPath, marker); }
+      try { bytes = petChatFs.statSync(file).size; } catch (e) { bytes = 0; }
+    } catch (e) {
+      return failReply(reply, e);
+    }
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_CHAT_PROTOCOL,
+      messages: doc ? doc.messages : [],
+      rounds: doc ? doc.rounds : 0,
+      bytes: bytes,
+      budget: budgetPeek(cfgC.dailyMax),
+    })).catch(function () { });
+  }
+
+  function sendLocalReply(petKey, text, cfgC, req, wc, reply) {
+    const line = petChatLocalLine(text);
+    const at = now();
+    let doc;
+    try { doc = appendRound(petKey, text, { role: "assistant", text: line, at: at, source: "local" }); } catch (e) {
+      return failReply(reply, e);
+    }
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_CHAT_PROTOCOL,
+      reply: { text: line, at: at, source: "local", usage: null, model: null },
+      budget: budgetPeek(cfgC.dailyMax),
+      history: { rounds: doc.rounds },
+    })).catch(function () { });
+  }
+
+  function handleChatSend(req, wc, reply) {
+    const cfgC = chatCfg();
+    if (!chatCompleteFn) return failReply(reply, petChatFail("unavailable", { reason: "restart-required" }));
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    const text = typeof req.text === "string" ? req.text : "";
+    const cps = petChatCodePoints(text);
+    if (cps < 1 || cps > PET_CHAT_TEXT_MAX) return failReply(reply, petChatFail("invalid"));
+    if (PET_CHAT_CONTROL_RE.test(text)) return failReply(reply, petChatFail("invalid"));
+    let localOnly = false;
+    if (req.model != null) {
+      const m = req.model;
+      if (!m || typeof m !== "object" || Array.isArray(m)) return failReply(reply, petChatFail("invalid"));
+      if (m.providerId === "local") localOnly = true;
+      else if (typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
+        return failReply(reply, petChatFail("invalid"));
+      }
+    }
+    const wcId = wcIdOf(wc);
+    let perPair = 0;
+    sends.forEach(function (t) { if (t.petKey === req.petKey && t.wcId === wcId) perPair++; });
+    if (perPair >= 1) return failReply(reply, petChatFail("busy", { detail: "sender" }));
+    if (sends.size >= PET_CHAT_TASKS_MAX) return failReply(reply, petChatFail("busy", { detail: "global" }));
+
+    if (localOnly) return sendLocalReply(req.petKey, text, cfgC, req, wc, reply);
+
+    /* 无隐式 fallback：模型先解析（失败不烧预算），再原子预留预算，再发起请求。 */
+    let resolved;
+    try { resolved = resolveModel(req.model, cfgC); } catch (e) { return failReply(reply, e); }
+    let budget;
+    try { budget = budgetReserve(cfgC.dailyMax); } catch (e) { return failReply(reply, e); }
+
+    let historyMsgs = [];
+    try { historyMsgs = (readHistDoc(histFile(req.petKey)) || { messages: [] }).messages; } catch (e) { historyMsgs = []; }
+    let envSnap = null;
+    try { envSnap = envSnapshotFn ? envSnapshotFn() : null; } catch (e) { envSnap = null; }
+    const persona = personaOf(cfgC, req.petKey);
+    const messages = assembleMessages(persona, historyMsgs, cfgC.historyRounds, text, envSnap);
+
+    const id = "s" + (++seq);
+    const task = { requestId: req.requestId, wcId: wcId, petKey: req.petKey, controller: new AbortController(), timer: null };
+    sends.set(id, task);
+    task.timer = setTimeout(function () { try { task.controller.abort(); } catch (e) { } }, PET_CHAT_TIMEOUT_MS);
+    if (task.timer && typeof task.timer.unref === "function") task.timer.unref();
+
+    return Promise.resolve().then(function () {
+      return chatCompleteFn(resolved.providerId, resolved.modelId, messages, { maxTokens: cfgC.outputLimit, signal: task.controller.signal });
+    }).then(function (res) {
+      clearTimer(task);
+      const aborted = task.controller.signal.aborted;
+      sends.delete(id);
+      if (aborted) return failReply(reply, petChatFail("cancelled"));
+      if (!res || res.ok !== true) {
+        const kind = res && typeof res.kind === "string" ? res.kind : "unavailable";
+        return failReply(reply, petChatFail(petChatErrorFromKind(kind)));
+      }
+      const raw = typeof res.text === "string" ? res.text : "";
+      if (petChatReplyDanger(raw)) return failReply(reply, petChatFail("unsafe_reply"));
+      const clean = petChatSanitizeReply(raw).trim();
+      if (!clean) return failReply(reply, petChatFail("unavailable", { detail: "empty reply" }));
+      const at = now();
+      const usage = validUsage(res.usage) || null;
+      const model = typeof res.serverModel === "string" && res.serverModel ? res.serverModel : (typeof res.model === "string" ? res.model : null);
+      let doc;
+      try { doc = appendRound(req.petKey, text, { role: "assistant", text: clean, at: at, source: "model", usage: usage || undefined, model: model || undefined }); } catch (e) {
+        return failReply(reply, e);
+      }
+      return Promise.resolve(reply({
+        ok: true, protocol: PET_CHAT_PROTOCOL,
+        reply: { text: clean, at: at, source: "model", usage: usage, model: model },
+        budget: budget,
+        history: { rounds: doc.rounds },
+      })).catch(function () { });
+    }, function (e) {
+      clearTimer(task);
+      sends.delete(id);
+      if (task.controller.signal.aborted) return failReply(reply, petChatFail("cancelled"));
+      return failReply(reply, petChatFail("network"));
+    });
+  }
+
+  /* pet-lib-chat-cancel：requestId 语义按 interfaces §2（可选；既作传输回执 id 又作目标选择
+   * ——匹配不到在途请求时退化为取消本窗全部在途，渲染端 request() 每次新 requestId，
+   * 故实际生效语义 = 取消本窗全部）。 */
+  function handleChatCancel(req, wc, reply) {
+    const wcId = wcIdOf(wc);
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
+    if (wcId === null || wcId === "") return failReply(reply, petChatFail("invalid"));
+    let cancelled = false;
+    sends.forEach(function (t) {
+      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+    });
+    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+  }
+
+  function handleChatDelete(req, wc, reply) {
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    if (req.mode !== "all") return failReply(reply, petChatFail("invalid"));
+    try { deleteHistory(req.petKey); } catch (e) { return failReply(reply, e); }
+    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL })).catch(function () { });
+  }
+
+  /* v593：可用模型白名单透出（只读、同步、零联网）——设置页「聊天模型」下拉的选项来源。每一条都必然过 modelListed
+   * （同一张表），所以下拉里选得到的就是聊天用得了的。只回三个字段：不带 Key / Base URL / 端点；形状不合法的条目丢弃。 */
+  function handleChatModels(req, wc, reply) {
+    if (!chatModelsFn) return failReply(reply, petChatFail("model_unavailable"));
+    let list = null;
+    try { list = chatModelsFn(); } catch (e) { list = null; }
+    const models = [];
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || typeof m.providerId !== "string" || !m.providerId || typeof m.modelId !== "string" || !m.modelId) continue;
+        models.push({ providerId: m.providerId, modelId: m.modelId, providerName: typeof m.providerName === "string" ? m.providerName : "" });
+      }
+    }
+    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL, models: models })).catch(function () { });
+  }
+
+  function handle(action, req, wc, reply) {
+    if (action === "pet-lib-chat-history") return handleChatHistory(req, wc, reply);
+    if (action === "pet-lib-chat-send") return handleChatSend(req, wc, reply);
+    if (action === "pet-lib-chat-cancel") return handleChatCancel(req, wc, reply);
+    if (action === "pet-lib-chat-delete") return handleChatDelete(req, wc, reply);
+    if (action === "pet-lib-chat-models") return handleChatModels(req, wc, reply);
+    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  }
+
+  function dispose() {
+    abortSends(undefined);
+    sends.forEach(function (t) { clearTimer(t); });
+    sends.clear();
+  }
+
+  /* 自动 AI 碎碎念预留口（C 的运行时经 G 调用）：autoAI 未开启 → consent_required。 */
+  function reserveAuto() {
+    const cfgC = chatCfg();
+    if (!cfgC.autoAI) throw petChatFail("consent_required");
+    return budgetReserve(cfgC.dailyMax);
+  }
+
+  return {
+    handle: handle,
+    dispose: dispose,
+    caps: function () {
+      if (!chatCompleteFn) return { supported: false, reason: "restart-required" };
+      return { supported: true };
+    },
+    cancelByWc: function (wcId) { abortSends(wcId); },
+    sync: function () { abortSends(undefined); },
+    reserveAuto: reserveAuto,
+  };
+}
+
+const PET_CHAT_INTERNALS = {
+  REQ_KEYS: PET_CHAT_REQ_KEYS,
+  ACTIONS: PET_CHAT_ACTIONS,
+  KEY_RE: PET_CHAT_KEY_RE,
+  TEXT_MAX: PET_CHAT_TEXT_MAX,
+  sanitizeReply: petChatSanitizeReply,
+  replyDanger: petChatReplyDanger,
+  localLine: petChatLocalLine,
+  LOCAL_LINES: PET_CHAT_LOCAL_LINES,
+};
+/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
+ *
+ * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、
+ * `pet-lib-anim-list` 分发回执（extensions + caps）与 `pet-lib-get-asset` 扩展图集前置路由
+ * （petAnimExtRoutePre，复用 06 的 chunk/chunk-end 协议，经 petAnimExtSetIo 注入 io）。
+ * 扩展素材字节内嵌于 15-anim-ext-asset.cjs（07 同款构建期常量，typeof 守卫引用）；不开放第三方
+ * 扩展 ZIP，标准 V1/V2 合同不放宽。与包指纹绑定（requirePackage.sha256）：同键换包后旧扩展一律拒绝。
+ *
+ * 边界：零依赖零网络零磁盘（不读包库、不解码图集——图集逐帧 QA 由 scripts/pet_atlas_qa.py --ext
+ * 离线复核）；顶层只声明 const/function（interfaces §0.3），module.exports 仍只在 06-service 末尾；
+ * G 的扩展分发器在 PET_LIB_REQ_KEYS 查表前先查 PET_ANIM_REQ_KEYS 并转 petAnimExtHandle，
+ * handle() 的 get-asset 分支前先试 petAnimExtRoutePre。无 15 分片（分片子集测试）时优雅降级为
+ * 「无扩展」：caps 如实报 supported:false + reason:"no-licensed-assets"。 */
+'use strict';
+
+const PET_ANIM_EXT_SCHEMA_VERSION = 1;
+const PET_ANIM_EXT_PETKEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+const PET_ANIM_EXT_ACTION_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
+const PET_ANIM_EXT_ASSET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:png|webp)$/;
+const PET_ANIM_EXT_HEX64_RE = /^[0-9a-f]{64}$/;
+const PET_ANIM_EXT_STD_ROWS = ["idle", "running", "running-left", "running-right", "waving", "jumping", "failed", "waiting", "review"];
+const PET_ANIM_EXT_EVENT_KEYS = ["thinking", "typing", "building", "compacting", "subagent", "result", "waiting", "success", "error"];
+const PET_ANIM_EXT_MAX_ACTIONS = 64;
+const PET_ANIM_EXT_MAX_FRAMES_PER_ACTION = 32;
+const PET_ANIM_EXT_MAX_TOTAL_FRAMES = 512;
+const PET_ANIM_EXT_MIN_FRAME_MS = 40;
+const PET_ANIM_EXT_MAX_FRAME_MS = 2000;
+const PET_ANIM_EXT_MAX_DECODE_BYTES = 32 * 1024 * 1024;
+const PET_ANIM_EXT_MAX_JSON_BYTES = 64 * 1024;
+/* 受信内置扩展素材：字节内嵌于 15-anim-ext-asset.cjs（07 同款形态，构建期常量，绝不接受运行期传入）。
+ * 本分片经 typeof 守卫引用（分片子集加载时优雅降级为「无扩展」）；字节完整性由加载时
+ * SHA-256 钉死（sidecar + 图集双层），与内置整包指纹绑定（同键换包不套用旧扩展）。 */
+
+let PET_ANIM_EXT_SIDECAR_MEMO = null;   // sidecar 校验结果 memo（字节恒定，永不替换引用语义）
+let PET_ANIM_EXT_ASSET_MEMO = null;      // 图集字节 memo {petKey,sha256,bytes,mime}
+let PET_ANIM_EXT_IO = null;              // 分发 io（deliverOk/pushMsg/protocol/chunkBytes），由工厂装配
+
+/* 主进程分发挂钩（G 分发器消费）：键集与动作名，形状同 06-service 的 PET_LIB_REQ_KEYS。 */
+const PET_ANIM_REQ_KEYS = {
+  "pet-lib-anim-list": ["action", "requestId"]
+};
+const PET_ANIM_ACTIONS = ["pet-lib-anim-list"];
+
+function petAnimExtFail(error, detail) {
+  return { ok: false, error: error, detail: detail === undefined ? undefined : String(detail).slice(0, 120) };
+}
+
+function petAnimExtIsBadInt(v, lo, hi) {
+  return typeof v !== "number" || !isFinite(v) || Math.floor(v) !== v || v < lo || v > hi;
+}
+
+/* 纯校验器：obj 是已解析对象，manifest = { petKey, packageSha256, sidecarSha256? }。
+ * 返回 { ok:true, ext } 或 { ok:false, error, detail? }；fail-closed，绝不部分采用。 */
+function petAnimExtValidate(obj, manifest) {
+  if (!manifest || typeof manifest !== "object") return petAnimExtFail("anim_bad_json", "manifest");
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return petAnimExtFail("anim_bad_json", "not-object");
+  for (const key of Object.keys(obj)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+    if (["schemaVersion", "petKey", "requirePackage", "atlas", "actions", "animations"].indexOf(key) < 0) {
+      return petAnimExtFail("anim_unknown_key", key);
+    }
+  }
+  if (obj.schemaVersion !== PET_ANIM_EXT_SCHEMA_VERSION) return petAnimExtFail("anim_schema_version", obj.schemaVersion);
+  if (typeof obj.petKey !== "string" || !PET_ANIM_EXT_PETKEY_RE.test(obj.petKey)) return petAnimExtFail("anim_bad_pet_key", obj.petKey);
+  if (manifest.petKey !== undefined && obj.petKey !== manifest.petKey) return petAnimExtFail("anim_package_mismatch", obj.petKey);
+  const req = obj.requirePackage;
+  if (!req || typeof req !== "object" || Array.isArray(req)) return petAnimExtFail("anim_unknown_key", "requirePackage");
+  for (const key of Object.keys(req)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+  }
+  if (Object.keys(req).length !== 1 || !PET_ANIM_EXT_HEX64_RE.test(String(req.sha256))) {
+    return petAnimExtFail("anim_unknown_key", "requirePackage.sha256");
+  }
+  if (manifest.packageSha256 !== undefined && req.sha256 !== manifest.packageSha256) {
+    return petAnimExtFail("anim_package_mismatch", "requirePackage.sha256");
+  }
+  const atlas = obj.atlas;
+  if (!atlas || typeof atlas !== "object" || Array.isArray(atlas)) return petAnimExtFail("anim_bad_atlas");
+  for (const key of Object.keys(atlas)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+  }
+  const atlasKeys = ["path", "sha256", "width", "height", "cellWidth", "cellHeight", "cols", "rows"];
+  if (Object.keys(atlas).length !== atlasKeys.length) return petAnimExtFail("anim_unknown_key", "atlas");
+  for (const key of atlasKeys) {
+    if (!(key in atlas)) return petAnimExtFail("anim_unknown_key", "atlas." + key);
+  }
+  if (typeof atlas.path !== "string" || !PET_ANIM_EXT_ASSET_RE.test(atlas.path)) {
+    return petAnimExtFail("anim_bad_asset_path", atlas.path);
+  }
+  if (!PET_ANIM_EXT_HEX64_RE.test(String(atlas.sha256))) return petAnimExtFail("anim_bad_atlas", "sha256");
+  for (const key of ["width", "height", "cellWidth", "cellHeight", "cols", "rows"]) {
+    if (petAnimExtIsBadInt(atlas[key], 1, 100000)) return petAnimExtFail("anim_bad_atlas", key);
+  }
+  if (atlas.cols * atlas.cellWidth !== atlas.width || atlas.rows * atlas.cellHeight !== atlas.height) {
+    return petAnimExtFail("anim_bad_atlas", "geometry");
+  }
+  if (atlas.width * atlas.height * 4 > PET_ANIM_EXT_MAX_DECODE_BYTES) {
+    return petAnimExtFail("anim_budget_exceeded", atlas.width * atlas.height * 4);
+  }
+  const actions = obj.actions;
+  if (!actions || typeof actions !== "object" || Array.isArray(actions)) return petAnimExtFail("anim_bad_actions");
+  const actionIds = Object.keys(actions);
+  if (!actionIds.length || actionIds.length > PET_ANIM_EXT_MAX_ACTIONS) return petAnimExtFail("anim_bad_actions", actionIds.length);
+  for (const key of actionIds) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+    if (!PET_ANIM_EXT_ACTION_ID_RE.test(key)) return petAnimExtFail("anim_bad_actions", key);
+    if (PET_ANIM_EXT_STD_ROWS.indexOf(key) >= 0) return petAnimExtFail("anim_bad_actions", "standard-row:" + key);
+  }
+  let totalFrames = 0;
+  for (const id of actionIds) {
+    const body = actions[id];
+    if (!body || typeof body !== "object" || Array.isArray(body)) return petAnimExtFail("anim_bad_actions", id);
+    for (const key of Object.keys(body)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+    }
+    if (Object.keys(body).length !== 1 || !(body.frames instanceof Array) || !body.frames.length) {
+      return petAnimExtFail("anim_bad_actions", id);
+    }
+    if (body.frames.length > PET_ANIM_EXT_MAX_FRAMES_PER_ACTION) {
+      return petAnimExtFail("anim_too_many_frames", id + ":" + body.frames.length);
+    }
+    totalFrames += body.frames.length;
+    if (totalFrames > PET_ANIM_EXT_MAX_TOTAL_FRAMES) return petAnimExtFail("anim_budget_exceeded", totalFrames);
+    for (const fr of body.frames) {
+      if (!(fr instanceof Array) || fr.length !== 3) return petAnimExtFail("anim_bad_actions", id + ":frame");
+      if (petAnimExtIsBadInt(fr[0], 0, atlas.rows - 1) || petAnimExtIsBadInt(fr[1], 0, atlas.cols - 1)) {
+        return petAnimExtFail("anim_cell_out_of_range", id + ":[[" + fr[0] + "," + fr[1] + "]]");
+      }
+      if (petAnimExtIsBadInt(fr[2], PET_ANIM_EXT_MIN_FRAME_MS, PET_ANIM_EXT_MAX_FRAME_MS)) {
+        return petAnimExtFail("anim_frame_ms", id + ":" + fr[2]);
+      }
+    }
+  }
+  const anims = obj.animations;
+  if (!anims || typeof anims !== "object" || Array.isArray(anims)) return petAnimExtFail("anim_unknown_key", "animations");
+  const animKeys = Object.keys(anims);
+  for (const key of animKeys) {
+    if (["sleep", "balance", "events", "click", "impact", "whisper", "weather"].indexOf(key) < 0) {
+      return petAnimExtFail("anim_unknown_key", "animations." + key);
+    }
+  }
+  const checkRef = (id, where) => {
+    if (typeof id !== "string" || !(id in actions)) return petAnimExtFail("anim_unknown_action", where + ":" + id);
+    return null;
+  };
+  const balance = anims.balance;
+  if (!(balance instanceof Array) || balance.length !== 6 || balance.some((id) => checkRef(id, "balance"))) {
+    return petAnimExtFail("anim_bad_balance");
+  }
+  const events = anims.events;
+  if (!events || typeof events !== "object" || Array.isArray(events)) return petAnimExtFail("anim_bad_events");
+  const eventKeys = Object.keys(events);
+  if (eventKeys.length !== PET_ANIM_EXT_EVENT_KEYS.length) return petAnimExtFail("anim_bad_events");
+  for (const key of eventKeys) {
+    if (PET_ANIM_EXT_EVENT_KEYS.indexOf(key) < 0) return petAnimExtFail("anim_bad_events", key);
+    const bad = checkRef(events[key], "events." + key);
+    if (bad) return bad;
+  }
+  const sleep = anims.sleep;
+  const sleepSets = [];
+  if (!(sleep instanceof Array) || sleep.length < 1 || sleep.length > 4) return petAnimExtFail("anim_bad_sleep");
+  for (const set of sleep) {
+    if (!set || typeof set !== "object" || Array.isArray(set)) return petAnimExtFail("anim_bad_sleep");
+    for (const key of Object.keys(set)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") return petAnimExtFail("anim_proto_key", key);
+    }
+    if (Object.keys(set).length !== 4 || !PET_ANIM_EXT_ACTION_ID_RE.test(String(set.id))) {
+      return petAnimExtFail("anim_bad_sleep", set.id);
+    }
+    const loop = set.loop;
+    if (!(loop instanceof Array) || !loop.length || loop.length > 8) return petAnimExtFail("anim_bad_sleep", set.id + ":loop");
+    const start = set.start === undefined ? [] : set.start;
+    const end = set.end === undefined ? [] : set.end;
+    if (!(start instanceof Array) || !(end instanceof Array) || start.length > 8 || end.length > 8) {
+      return petAnimExtFail("anim_bad_sleep", set.id);
+    }
+    for (const ref of loop.concat(start, end)) {
+      const bad = checkRef(ref, "sleep." + set.id);
+      if (bad) return bad;
+    }
+    sleepSets.push(set.id);
+  }
+  for (const pool of ["click", "impact", "whisper", "weather"]) {
+    const pv = anims[pool];
+    if (pv === undefined) continue;
+    if (!(pv instanceof Array) || pv.length < 1 || pv.length > 8) return petAnimExtFail("anim_bad_pool", pool);
+    for (const ref of pv) {
+      const bad = checkRef(ref, pool);
+      if (bad) return bad;
+    }
+  }
+  return {
+    ok: true,
+    ext: {
+      petKey: obj.petKey,
+      schemaVersion: PET_ANIM_EXT_SCHEMA_VERSION,
+      actionsList: actionIds.slice().sort(),
+      sleepSets: sleepSets,
+      atlas: atlas,
+      actions: actions,
+      animations: anims
+    }
+  };
+}
+
+/* 加载：严格 JSON（复用 00-parse 的 parsePetJson——重复键/原型键/NaN 文法级拒绝）
+ * + sidecar sha256 钉死 + 校验。rawText 是 UTF-8 文本。 */
+function petAnimExtLoad(rawText, manifest) {
+  if (typeof rawText !== "string" || !rawText.length) return petAnimExtFail("anim_bad_json", "empty");
+  if (Buffer.byteLength(rawText, "utf8") > PET_ANIM_EXT_MAX_JSON_BYTES) return petAnimExtFail("anim_bad_json", "too-large");
+  let obj;
+  try {
+    obj = parsePetJson(rawText);
+  } catch (e) {
+    return petAnimExtFail("anim_bad_json", (e && e.code) || "parse");
+  }
+  if (manifest && manifest.sidecarSha256 !== undefined) {
+    let digest = "";
+    try {
+      digest = require("crypto").createHash("sha256").update(rawText, "utf8").digest("hex");
+    } catch (e) {
+      return petAnimExtFail("anim_bad_json", "hash");
+    }
+    if (digest !== manifest.sidecarSha256) return petAnimExtFail("anim_sidecar_hash", digest);
+  }
+  return petAnimExtValidate(obj, manifest);
+}
+
+/* pet-lib-anim-list 的分发处理（G 挂钩转调）。req 已按 PET_ANIM_REQ_KEYS 白名单键校验。
+ * 无失败分支：内置扩展恒只读，坏条目跳过计数，不把错误细节外泄给渲染端。 */
+function petAnimExtEmbeddedRaw() {
+  if (typeof PET_ANIM_EXT_SIDECAR_JSON !== "string" || !PET_ANIM_EXT_SIDECAR_JSON.length) return null;
+  return {
+    json: PET_ANIM_EXT_SIDECAR_JSON,
+    b64: typeof PET_ANIM_EXT_ASSET_B64 === "string" ? PET_ANIM_EXT_ASSET_B64 : null,
+    atlasSha256: typeof PET_ANIM_EXT_ASSET_SHA256 === "string" ? PET_ANIM_EXT_ASSET_SHA256 : null,
+    sidecarSha256: typeof PET_ANIM_EXT_SIDECAR_SHA256 === "string" ? PET_ANIM_EXT_SIDECAR_SHA256 : null,
+    packageSha256: typeof PET_ANIM_EXT_PACKAGE_SHA256 === "string" ? PET_ANIM_EXT_PACKAGE_SHA256 : null,
+    petKey: typeof PET_ANIM_EXT_PETKEY === "string" ? PET_ANIM_EXT_PETKEY : null
+  };
+}
+
+function petAnimExtSidecar() {
+  if (PET_ANIM_EXT_SIDECAR_MEMO) return PET_ANIM_EXT_SIDECAR_MEMO;
+  const raw = petAnimExtEmbeddedRaw();
+  if (!raw || !raw.petKey) {
+    PET_ANIM_EXT_SIDECAR_MEMO = { ok: false, error: "absent" };
+    return PET_ANIM_EXT_SIDECAR_MEMO;
+  }
+  PET_ANIM_EXT_SIDECAR_MEMO = petAnimExtLoad(raw.json, {
+    petKey: raw.petKey,
+    packageSha256: raw.packageSha256,
+    sidecarSha256: raw.sidecarSha256
+  });
+  return PET_ANIM_EXT_SIDECAR_MEMO;
+}
+
+function petAnimList() {
+  const extensions = [];
+  let skipped = 0;
+  const sc = petAnimExtSidecar();
+  if (sc && sc.ok) {
+    const atlas = sc.ext.atlas;
+    const framesMap = { };
+    const actions = sc.ext.actions;
+    for (const id of sc.ext.actionsList) {
+      if (actions[id] && actions[id].frames) framesMap[id] = actions[id].frames;
+    }
+    extensions.push({
+      petKey: sc.ext.petKey,
+      schemaVersion: sc.ext.schemaVersion,
+      actions: sc.ext.actionsList,
+      actionFrames: framesMap,
+      sleepSets: sc.ext.sleepSets,
+      /* animations 映射（specs/smart-pet-animations.md §8.2：events 九相位 / balance 六档 / sleep 两套 /
+       * click·impact·whisper·weather 池）随列表下发——渲染端 resolve 据此把语义动作翻译成专属动作 id。
+       * 不下发则 23 个专属动作只有睡姿段可达（语义 id 永远对不上 actions 表，集成期实证）。 */
+      animations: sc.ext.animations,
+      atlas: {
+        path: atlas.path, sha256: atlas.sha256, width: atlas.width, height: atlas.height,
+        cellWidth: atlas.cellWidth, cellHeight: atlas.cellHeight, cols: atlas.cols, rows: atlas.rows
+      }
+    });
+  } else if (sc && sc.error && sc.error !== "absent") {
+    skipped++;
+  }
+  const supported = extensions.length > 0;
+  const caps = supported
+    ? { supported: true }
+    : { supported: false, reason: "no-licensed-assets" };
+  return { ok: true, protocol: 1, extensions: extensions, caps: caps, skipped: skipped };
+}
+
+/* 内置扩展图集字节（pet-lib-get-asset 路由用）：sha 双层核对，解码失败/哈希不符一律 null。 */
+function petAnimExtAsset() {
+  if (PET_ANIM_EXT_ASSET_MEMO) return PET_ANIM_EXT_ASSET_MEMO;
+  const sc = petAnimExtSidecar();
+  if (!sc || !sc.ok) return null;
+  const raw = petAnimExtEmbeddedRaw();
+  if (!raw || !raw.b64) return null;
+  let bytes = null;
+  try {
+    bytes = Buffer.from(raw.b64, "base64");
+  } catch (e) {
+    return null;
+  }
+  let sha = "";
+  try {
+    sha = require("crypto").createHash("sha256").update(bytes).digest("hex");
+  } catch (e) {
+    return null;
+  }
+  if (sha !== sc.ext.atlas.sha256 || (raw.atlasSha256 && raw.atlasSha256 !== sha)) return null;
+  PET_ANIM_EXT_ASSET_MEMO = {
+    petKey: sc.ext.petKey,
+    sha256: sha,
+    bytes: bytes,
+    mime: /\.png$/i.test(String(sc.ext.atlas.path)) ? "image/png" : "image/webp"
+  };
+  return PET_ANIM_EXT_ASSET_MEMO;
+}
+
+/* 装配分发 io（G/主 Agent 在 createPetLibrary 内调用；deliverOk/pushMsg 在 06 工厂闭包内，
+ * 扩展分片拿不到引用，只能经此注入）。传 null/缺 push 即视为未装配。 */
+function petAnimExtSetIo(io) {
+  PET_ANIM_EXT_IO = io && typeof io.pushMsg === "function" && typeof io.deliverOk === "function" ? io : null;
+}
+
+/* pet-lib-get-asset 前置路由：req.key/req.sha256 精确命中内置扩展图集时复用 06 的分块送块协议
+ * （回执 {ok,protocol,kind:"atlas",mime,sha256,bytes,chunkBytes,chunks} + chunk/chunk-end 帧），
+ * 返回 true 表示已处理；其它情况返回 false 让原 handleGetAsset 继续。任何错误静默降级。 */
+function petAnimExtRoutePre(action, req, wc) {
+  if (action !== "pet-lib-get-asset" || !PET_ANIM_EXT_IO) return false;
+  if (!req || typeof req.key !== "string" || typeof req.sha256 !== "string") return false;
+  const asset = petAnimExtAsset();
+  if (!asset || req.key !== asset.petKey || req.sha256 !== asset.sha256) return false;
+  const io = PET_ANIM_EXT_IO;
+  const chunkBytes = typeof io.chunkBytes === "number" && io.chunkBytes > 0 ? io.chunkBytes : 262144;
+  const chunks = Math.ceil(asset.bytes.length / chunkBytes);
+  io.deliverOk(wc, req.requestId, {
+    ok: true, protocol: io.protocol, key: asset.petKey, kind: "atlas", mime: asset.mime,
+    sha256: asset.sha256, bytes: asset.bytes.length, chunkBytes: chunkBytes, chunks: chunks
+  }).then(function () {
+    let seq = 0;
+    function next() {
+      if (seq >= chunks) {
+        return io.pushMsg(wc, { protocol: io.protocol, kind: "chunk-end", key: asset.petKey, sha256: asset.sha256, bytes: asset.bytes.length });
+      }
+      const off = seq * chunkBytes;
+      const b64 = asset.bytes.slice(off, off + chunkBytes).toString("base64");
+      const cur = seq;
+      seq++;
+      return io.pushMsg(wc, { protocol: io.protocol, kind: "chunk", key: asset.petKey, sha256: asset.sha256, seq: cur, total: chunks, b64: b64 }).then(function (ok) {
+        if (ok === false) return false;
+        return next();
+      });
+    }
+    return next();
+  }).catch(function () { });
+  return true;
+}
+
+function petAnimExtHandle(req) {
+  const action = req && typeof req.action === "string" ? req.action : "";
+  const allowed = Object.prototype.hasOwnProperty.call(PET_ANIM_REQ_KEYS, action) ? PET_ANIM_REQ_KEYS[action] : null;
+  if (!allowed) return { ok: false, kind: "unsupported", error: "unsupported" };
+  const keys = Object.keys(req || {});
+  for (let i = 0; i < keys.length; i++) {
+    if (allowed.indexOf(keys[i]) < 0) return { ok: false, error: "invalid" };
+  }
+  return petAnimList();
+}
+
+/* 生命周期收口（G 的 disposeAll 追加调用）。本期零定时器零监听，恒等空操作占位，
+ * 未来扩展引入在途资源时在此释放，不改变调用契约。 */
+function petAnimExtDisposeAll() {
+}
+/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节（specs/smart-pet-animations.md §8）。
+ * 由 scripts/build_pet_anim_ext.py 从 07-builtin-asset 内嵌图集程序化派生（同一角色、同锚点、
+ * 原创逐像素道具）；授权：维护者本人的二创并确认衍生分发授权，见 THIRD_PARTY_NOTICES.md
+ * 「智谱娘 · 小谱」节 2026-12-03 追加说明。产物提交入库，脚本只按需重跑（不做构建期重生成）。
+ * 字节完整性由加载时 SHA-256 钉死：图集 PET_ANIM_EXT_ASSET_SHA256、sidecar
+ * PET_ANIM_EXT_SIDECAR_SHA256、绑定包指纹 PET_ANIM_EXT_PACKAGE_SHA256（同键换包不套用旧扩展）。 */
+const PET_ANIM_EXT_ASSET_B64 =
+  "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";
+const PET_ANIM_EXT_SIDECAR_JSON =
+  "{\"schemaVersion\":1,\"petKey\":\"local-glm-girl\",\"requirePackage\":{\"sha256\":\"0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9\"},\"atlas\":{\"path\":\"anim-ext.webp\",\"sha256\":\"8ea5e5e1fdde8cbe26bfbc8051e7abe499f4ed7a13b9da6effc2ec592087fe5f\",\"width\":1536,\"height\":1872,\"cellWidth\":192,\"cellHeight\":208,\"cols\":8,\"rows\":9},\"actions\":{\"ext-think\":{\"frames\":[[0,0,420],[0,1,380],[0,2,420],[0,3,380]]},\"ext-gen\":{\"frames\":[[0,4,260],[0,5,260],[0,6,260],[0,7,260]]},\"ext-tool\":{\"frames\":[[1,0,340],[1,1,340],[1,2,340],[1,3,340]]},\"ext-tidy\":{\"frames\":[[1,4,400],[1,5,400],[1,6,400],[1,7,400]]},\"ext-wait\":{\"frames\":[[2,0,520],[2,1,520],[2,2,520],[2,3,520]]},\"ext-win\":{\"frames\":[[2,4,300],[2,5,300],[2,6,300],[2,7,300]]},\"ext-lose\":{\"frames\":[[3,0,360],[3,1,360],[3,2,360],[3,3,360]]},\"ext-click\":{\"frames\":[[3,4,140],[3,5,140],[3,6,180],[3,7,240]]},\"ext-lift\":{\"frames\":[[4,0,220],[4,1,220],[4,2,220],[4,3,220]]},\"ext-bump\":{\"frames\":[[4,4,160],[4,5,160],[4,6,160],[4,7,160]]},\"bag-full\":{\"frames\":[[5,0,600],[5,6,600]]},\"bag-ring\":{\"frames\":[[5,1,400],[5,7,500]]},\"bag-ok\":{\"frames\":[[5,2,640],[6,6,640]]},\"bag-frown\":{\"frames\":[[5,3,640],[6,7,640]]},\"bag-hollow\":{\"frames\":[[5,4,640],[7,6,640]]},\"bag-gone\":{\"frames\":[[5,5,640],[7,7,640]]},\"ext-dream\":{\"frames\":[[6,0,700],[6,1,700],[6,2,700],[6,3,700]]},\"sleep-crouch-start\":{\"frames\":[[7,0,500],[7,1,500]]},\"sleep-crouch-loop\":{\"frames\":[[7,2,800],[7,3,500],[7,4,800],[7,5,500]]},\"sleep-crouch-end\":{\"frames\":[[7,6,420],[7,7,420]]},\"sleep-prone-start\":{\"frames\":[[8,0,500],[8,1,500]]},\"sleep-prone-loop\":{\"frames\":[[8,2,800],[8,3,500],[8,4,800],[8,5,500]]},\"sleep-prone-end\":{\"frames\":[[8,6,420],[8,7,420]]}},\"animations\":{\"sleep\":[{\"id\":\"crouch\",\"start\":[\"sleep-crouch-start\"],\"loop\":[\"sleep-crouch-loop\"],\"end\":[\"sleep-crouch-end\"]},{\"id\":\"prone\",\"start\":[\"sleep-prone-start\"],\"loop\":[\"sleep-prone-loop\"],\"end\":[\"sleep-prone-end\"]}],\"balance\":[\"bag-full\",\"bag-ring\",\"bag-ok\",\"bag-frown\",\"bag-hollow\",\"bag-gone\"],\"events\":{\"thinking\":\"ext-think\",\"typing\":\"ext-gen\",\"building\":\"ext-tool\",\"compacting\":\"ext-tidy\",\"subagent\":\"ext-tidy\",\"result\":\"ext-tidy\",\"waiting\":\"ext-wait\",\"success\":\"ext-win\",\"error\":\"ext-lose\"},\"click\":[\"ext-click\"],\"impact\":[\"ext-bump\"],\"whisper\":[\"ext-think\"]}}";
+const PET_ANIM_EXT_ASSET_SHA256 = "8ea5e5e1fdde8cbe26bfbc8051e7abe499f4ed7a13b9da6effc2ec592087fe5f";
+const PET_ANIM_EXT_SIDECAR_SHA256 = "fea68b2f661afe4d03b49b037863ede8514358c5c8872e399d83656218434be9";
+const PET_ANIM_EXT_PACKAGE_SHA256 = "0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9";
+const PET_ANIM_EXT_PETKEY = "local-glm-girl";
