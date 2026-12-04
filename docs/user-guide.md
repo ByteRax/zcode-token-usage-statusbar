@@ -391,7 +391,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
    - **Awesome Codex Pet**：支持 `npx @legeling/codex-pet install <slug>--<author>`（ID 是 `<slug>--<author>` 双段格式；含 `--yes` / `--force` / `--no-stats` / 合法 `--raw-base` 与历史脚本写法）以及详情页链接 `https://codexpet.top/pets/<slug>--<author>`。
    - **Petdex**：支持 `npx petdex install <slug>`、`petdex install <slug>`、安装脚本命令（只当文本读取，不执行）以及详情页链接 `https://petdex.dev/pets/<slug>`（含 `/zh/`）。
    - 粘贴不含 `--` 的单段裸 slug（如 `boba`）时，弹窗会让你二选一确认目标画廊后再解析；双段 `<slug>--<author>` 直接归属 Awesome Codex Pet。解析或下载过程中可随时取消。
-2. **本地导入**：切换到本地导入后点击选择本机 `.zip` 文件（调起系统原生文件选择器，单包上限 16 MiB；包内根目录或单一顶层目录下仅包含清单与图集两文件）。
+2. **本地导入**：切换到本地导入后点击选择本机 `.zip` 文件（调起系统原生文件选择器，单包上限 16 MiB；包内根目录或单一顶层目录下仅包含清单与图集两文件，macOS 打包遗留的 `__MACOSX/` 残留条目会自动忽略）。
 
 **安全校验、幂等与替换**
 

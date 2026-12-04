@@ -1092,6 +1092,89 @@ test("import-local rejects malicious zips without touching the store", async () 
   } finally { svc.cleanup(); try { fs.unlinkSync(evilPath); } catch (e) { } }
 });
 
+/* issue #672：本地导入对不合规 id 的确定性归一化（仅 local 渠道传 allowIdNormalize，在线渠道零变化）。
+ * 复用上方 makeZip / riffWebp / ATLAS_BYTES 夹具，dialog 桩驱动 import-local 出 plan。 */
+let import672Seq = 0;
+async function importLocalPlan672(manifestObj, atlasBytes) {
+  import672Seq += 1;
+  const zip = makeZip([
+    { name: "pet.json", data: Buffer.from(JSON.stringify(manifestObj), "utf8") },
+    { name: "spritesheet.webp", data: atlasBytes },
+  ]);
+  const zipPath = path.join(os.tmpdir(), "pet-import-672-" + process.pid + "-" + import672Seq + ".zip");
+  fs.writeFileSync(zipPath, zip);
+  const svc = makeService({
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [zipPath] }) },
+    BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+  });
+  const r1 = req("pet-lib-import-local");
+  await svc.lib.handle(r1, { id: 1 });
+  const plan = svc.bus.replyOf(r1.requestId).result;
+  return {
+    svc, plan,
+    cleanup: () => { svc.cleanup(); try { fs.unlinkSync(zipPath); } catch (e) { } },
+  };
+}
+
+test("import-local normalizes an unsafe id like Momoka into momoka and installs under the normalized key (issue #672)", async () => {
+  const { svc, plan, cleanup } = await importLocalPlan672(
+    { id: "Momoka", displayName: "Momoka", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 },
+    ATLAS_BYTES,
+  );
+  try {
+    assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+    assert.strictEqual(plan.plan.provider, "local");
+    assert.strictEqual(plan.plan.id, "momoka");
+    assert.ok(plan.plan.warnings.indexOf("id_normalized") >= 0, "id_normalized warning present: " + JSON.stringify(plan.plan.warnings));
+    // install 全链：归一化是确定性的，install 重校验不误触 id_mismatch，库内 id 为归一值
+    const i1 = req("pet-lib-install", { token: plan.plan.token });
+    await svc.lib.handle(i1, { id: 1 });
+    const done = svc.bus.replyOf(i1.requestId).result;
+    assert.strictEqual(done.ok, true, JSON.stringify(done));
+    const row = svc.lib.view().packages.find((x) => x.key === "local-momoka");
+    assert.ok(row, "package installed under normalized key");
+    assert.strictEqual(row.id, "momoka");
+  } finally { cleanup(); }
+});
+
+test("import-local falls back to an ascii displayName when the id key is missing (issue #672)", async () => {
+  const { plan, cleanup } = await importLocalPlan672(
+    { displayName: "Zizimo", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 },
+    ATLAS_BYTES,
+  );
+  try {
+    assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+    assert.strictEqual(plan.plan.id, "zizimo");
+    assert.ok(plan.plan.warnings.indexOf("id_normalized") >= 0, "id_normalized warning present: " + JSON.stringify(plan.plan.warnings));
+  } finally { cleanup(); }
+});
+
+test("import-local rejects a manifest whose id cannot be normalized from id or displayName (issue #672)", async () => {
+  const { plan, cleanup } = await importLocalPlan672(
+    { id: "小白", displayName: "小白", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 },
+    ATLAS_BYTES,
+  );
+  try {
+    assert.strictEqual(plan.ok, false, JSON.stringify(plan));
+    assert.strictEqual(plan.error, "manifest_bad_field");
+    assert.strictEqual(plan.stage, "verify");
+  } finally { cleanup(); }
+});
+
+test("import-local collects legacy_v2_normalized before id_normalized in order (issue #672)", async () => {
+  // 无 spriteVersionNumber + V2 尺寸（1536×2288）→ legacy V2；id 同时不合规 → 双归一
+  const { plan, cleanup } = await importLocalPlan672(
+    { id: "Momoka", displayName: "Momoka", spritesheetPath: "spritesheet.webp" },
+    riffWebp(1536, 2288),
+  );
+  try {
+    assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+    assert.strictEqual(plan.plan.id, "momoka");
+    assert.strictEqual(plan.plan.format, 2);
+    assert.deepStrictEqual(plan.plan.warnings, ["legacy_v2_normalized", "id_normalized"]);
+  } finally { cleanup(); }
+});
+
 /* 最小 ZIP 构造（store/布局两文件；详尽对抗用例在 pet-zip.test.cjs） */
 function makeZip(entries) {
   const parts = [];

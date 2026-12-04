@@ -3,7 +3,8 @@
  * 重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、
  * 解压超限（单条 16MiB、总量 32MiB、压缩比 >100×）、data descriptor 与 central 不一致。
  * 布局裁决（P1）：根目录两文件布局与「单一顶层目录 + 两文件」都接受；目录条目只允许那一个
- * 共同前缀；__MACOSX/、多余文件、多个顶层目录一律拒绝。依赖 00-parse 的 petErr。 */
+ * 共同前缀；__MACOSX/ 前缀条目（AppleDouble 资源叉）忽略不提取，其余多余条目一律拒绝。
+ * 依赖 00-parse 的 petErr。 */
 const petZlib = require("zlib");
 
 const PET_ZIP_LIMITS = {
@@ -141,11 +142,11 @@ function petZipValidateEntries(entries) {
 /* 布局裁决：根布局（pet.json + spritesheet.webp|png）或单一顶层目录布局。
  * 返回 { manifestName, atlasName, atlasExt, dirPrefix(null=根) }；违规 throw。 */
 function petZipPickLayout(entries) {
-  const files = entries.filter((e) => !e.name.endsWith("/"));
-  const dirs = entries.filter((e) => e.name.endsWith("/"));
-  for (const d of dirs) {
-    if (d.name === "__MACOSX/" || d.name.toUpperCase() === "__MACOSX/") throw petZipBad("__MACOSX");
-  }
+  /* __MACOSX/ 前缀条目（AppleDouble 资源叉，目录与文件条目都算）忽略不提取、不参与布局裁决，
+   * 前缀匹配不区分大小写；其余多余条目照旧拒绝（issue #672）。 */
+  const live = entries.filter((e) => !/^__macosx\//i.test(e.name));
+  const files = live.filter((e) => !e.name.endsWith("/"));
+  const dirs = live.filter((e) => e.name.endsWith("/"));
   const roots = new Set(files.map((f) => (f.name.includes("/") ? f.name.slice(0, f.name.indexOf("/") + 1) : "")));
   if (roots.size > 1) throw petZipBad("multiple top-level dirs");
   const prefix = roots.size === 1 ? roots.values().next().value : "";

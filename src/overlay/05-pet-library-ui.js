@@ -83,12 +83,14 @@ function petLibPhaseText(phase) {
 function petLibWarningText(code) {
   if (code === "legacy_v2_normalized") return L("缺版本号的历史 V2 素材，将按 V2 导入。", "A legacy V2 asset without a version number; it will be imported as V2.");
   if (code === "no_upstream_checksum") return L("来源未提供校验和，安装时将校验本地文件哈希。", "The source provides no checksum; the local file hash is verified on install.");
+  if (code === "id_normalized") return L("宠物 ID 已自动规范化（小写字母、数字、连字符）。", "The pet ID was normalized automatically (lowercase letters, digits, and hyphens).");
   return "";
 }
 function petLibErrText(code, res) {
   var extra = "";
   if (code === "http_error" && res && typeof res.httpStatus === "number") extra = " (HTTP " + res.httpStatus + ")";
   else if (code === "unknown_manifest_key" && res && res.detail) extra = " (" + String(res.detail).slice(0, 60) + ")";
+  else if (code === "manifest_bad_field" && res && res.detail) extra = " (" + String(res.detail).slice(0, 60) + ")";
   var zh = "", en = "";
   if (code === "empty") { zh = "内容为空，先粘贴安装命令、slug 或链接。"; en = "Nothing to parse. Paste an install command, slug, or link."; }
   else if (code === "too_long") { zh = "内容过长。"; en = "The input is too long."; }

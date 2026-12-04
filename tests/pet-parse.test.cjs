@@ -332,6 +332,68 @@ test("validatePetManifest：声明版本与实际图集尺寸对账；legacy V2 
   assert.equal(p.validatePetManifest({ id: "boba" }).spriteVersionNumber, 1, "无 dims 不对账，缺省 1");
 });
 
+/* issue #672：petdex 清单 id 违规（大写/空格/下划线/冒号/纯中文/键缺失，全量 5407 份扫描实证 248 只）
+ * 仅本地导入显式归一化。模式仿 legacyV2Normalized——allowIdNormalize:true 才生效，返回带
+ * idNormalized:true；在线三渠道不传、行为零变化。 */
+test("petNormalizePetId 纯函数：NFKC / 小写 / 连跑折叠 / 掐头尾 / 截 128 / 保留名拒", () => {
+  assert.equal(p.petNormalizePetId("Momoka"), "momoka");
+  assert.equal(p.petNormalizePetId("ＭＯＭＯＫＡ"), "momoka", "全角经 NFKC 折叠");
+  assert.equal(p.petNormalizePetId("Pearl Houzuki"), "pearl-houzuki", "空格折叠为 -");
+  assert.equal(p.petNormalizePetId("heimeiqiu_new"), "heimeiqiu-new", "下划线折叠为 -");
+  assert.equal(p.petNormalizePetId("custom:xuefei"), "custom-xuefei", "冒号折叠为 -");
+  assert.equal(p.petNormalizePetId("崩坏学园2_红理惠"), "2", "非 [a-z0-9] 连跑折叠，只剩 2");
+  assert.equal(p.petNormalizePetId("  Rem  "), "rem", "首尾空白掐掉");
+  assert.equal(p.petNormalizePetId("b".repeat(200)), "b".repeat(128), "截 128");
+  assert.equal(p.petNormalizePetId("con"), null, "归一后仍是 Windows 保留名");
+  assert.equal(p.petNormalizePetId(""), null, "空串");
+  assert.equal(p.petNormalizePetId("滋滋墨"), null, "纯中文归一为空");
+  assert.equal(p.petNormalizePetId(42), null, "非字符串");
+  assert.equal(p.petNormalizePetId(undefined), null);
+});
+
+test("validatePetManifest id 归一化（仅 allowIdNormalize:true）：petdex 违规 id 矩阵与缺键兜底", () => {
+  const cases = [
+    ["Momoka", "momoka"],
+    ["Pearl Houzuki", "pearl-houzuki"],
+    ["heimeiqiu_new", "heimeiqiu-new"],
+    ["custom:xuefei", "custom-xuefei"],
+    ["崩坏学园2_红理惠", "2"],
+    ["ＭＯＭＯＫＡ", "momoka"],
+    ["  Rem  ", "rem"],
+  ];
+  for (const [raw, want] of cases) {
+    const out = p.validatePetManifest({ id: raw, displayName: "Display" }, undefined, { allowIdNormalize: true });
+    assert.equal(out.id, want, raw);
+    assert.equal(out.idNormalized, true, raw);
+  }
+  const missing = p.validatePetManifest({ displayName: "Zizimo" }, undefined, { allowIdNormalize: true });
+  assert.equal(missing.id, "zizimo", "id 键缺失由 displayName 兜底归一");
+  assert.equal(missing.idNormalized, true);
+  const alias = p.validatePetManifest({ pet_id: "Pearl Houzuki", displayName: "Pearl" }, undefined, { allowIdNormalize: true });
+  assert.equal(alias.id, "pearl-houzuki", "pet_id 旧别名同样参与归一");
+  assert.equal(alias.idNormalized, true);
+});
+
+test("validatePetManifest id 归一化：归一不出仍 manifest_bad_field", () => {
+  throws(() => p.validatePetManifest({ displayName: "滋滋墨" }, undefined, { allowIdNormalize: true }), "manifest_bad_field", "id 缺失且 displayName 纯中文");
+  throws(() => p.validatePetManifest({}, undefined, { allowIdNormalize: true }), "manifest_bad_field", "id 与 displayName 全缺");
+  throws(() => p.validatePetManifest({ id: "con", displayName: "Con" }, undefined, { allowIdNormalize: true }), "manifest_bad_field", "id 与 displayName 都归一成保留名");
+  throws(() => p.validatePetManifest({ id: "" }, undefined, { allowIdNormalize: true }), "manifest_bad_field", "空串 id（displayName 兜底与 id 同源同败）");
+});
+
+test("validatePetManifest id 归一化：不传/false 行为零变化；displayName/description 既有校验不变", () => {
+  throws(() => p.validatePetManifest({ id: "Momoka", displayName: "Momoka" }), "manifest_bad_field", "缺省 opts 不归一");
+  throws(() => p.validatePetManifest({ id: "Momoka", displayName: "Momoka" }, undefined, { allowIdNormalize: false }), "manifest_bad_field", "显式 false 不归一");
+  const plain = p.validatePetManifest({ id: "boba", displayName: "Boba" }, undefined, { allowIdNormalize: true });
+  assert.ok(!("idNormalized" in plain), "合法 id 不产生 idNormalized 键");
+  assert.deepEqual(plain, { id: "boba", displayName: "Boba", description: "", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 });
+  throws(() => p.validatePetManifest({ id: "a", displayName: "bad\u202ename" }, undefined, { allowIdNormalize: true }), "manifest_bad_field", "displayName 双向控制符仍拒");
+  throws(() => p.validatePetManifest({ id: "a", displayName: "Boba", description: "x\u200by" }, undefined, { allowIdNormalize: true }), "manifest_bad_field", "description 零宽仍拒");
+  let det = null;
+  try { p.validatePetManifest({ id: "Momoka", displayName: "bad\u202ename" }, undefined, { allowIdNormalize: true }); } catch (e) { det = e && e.detail; }
+  assert.equal(det, "displayName", "id 归一成功后 displayName 校验仍独立生效");
+});
+
 test("atlasVersion / safePetId / petKeyOf / isPetKey", () => {
   assert.equal(p.atlasVersion(1536, 1872), 1);
   assert.equal(p.atlasVersion(1536, 2288), 2);

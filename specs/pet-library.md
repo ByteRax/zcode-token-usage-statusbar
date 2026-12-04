@@ -99,7 +99,7 @@
 - Codex Pets（codex-pets.net，v572，用户指定第三渠道；npm `codex-pets` 0.3.0 源码实证）：`npx [-y|--yes] codex-pets[@latest|@x.y.z] add <slug>`、`codex-pets add <slug>`。resolve 两跳——`GET https://codex-pets.net/api/pets/<slug>/share-data`（`pet.id` 必须与请求 slug 严格一致）→ `downloadUrl`（只认同站绝对 https URL 或 `/` 开头相对路径，缺省 `/api/pets/<id>/download`，pathRe 锁 `/api/pets/<id>/download`）→ 单 ZIP（≤20 MiB）内恰 `pet.json` + `spritesheet.webp`（petZipRead 成对校验复用本地导入链）。无上游校验和 → `warnings=["no_upstream_checksum"]`（Petdex 同款）；`share-data.displayName/ownerName/spriteVersionNumber` 作展示元数据，图集版本仍按尺寸判定。
 - 裸 slug → `requiresProviderConfirmation`，由用户在 UI 二选一后带 `provider` 重发。
 - 其它形态与 codex-pets.net 的 URL/分享页写法（无 URL 结构证据，命令除外）→ `unsupported_provider`（提示复制画廊当前命令）；形如 `curl … <url> | sh|bash`（不含其它 shell 元字符）但 URL 主机不在允许列表时判 `unsupported_host`，缺少 `https://` 协议（含协议相对 `//host`）时判 `unsafe_url`，不落入 `second_command`；URL 合法但参数/形状没命中已识别形态（如非官方的 `-sSL`）→ `unsupported_input`（同是一条命令，不报 `second_command`）。
-- manifest：拒绝重复 JSON 键、原型污染键、NaN/Infinity、未知顶层键、控制字符与双向控制符；`spritesheetPath` 只允许三个固定文件名；声明版本必须与实际图集尺寸一致（在线来源不一致即拒绝；缺版本的历史 V2 仅本地导入可显式规范化并提示 `legacy_v2_normalized`）。
+- manifest：拒绝重复 JSON 键、原型污染键、NaN/Infinity、未知顶层键、控制字符与双向控制符；`spritesheetPath` 只允许三个固定文件名；声明版本必须与实际图集尺寸一致（在线来源不一致即拒绝；缺版本的历史 V2 仅本地导入可显式规范化并提示 `legacy_v2_normalized`）。id 归一化是同款先例（#672，仅本地导入传 `opts.allowIdNormalize`）：id 不过 safePetId 时先归一 id 本身、再归一 displayName——NFKC → 小写 → 非 `[a-z0-9]` 连跑折叠为 `-` → 掐头尾 `-` → 截 128；结果仍须过 safePetId 全量校验（含 Windows 保留名），成功则采用归一 id、返回对象带 `idNormalized:true`、服务层转 warnings `id_normalized`，归一不出（id 缺失且 displayName 纯中文）仍 `manifest_bad_field`（petdex 全量 5407 份清单实测 248 只 id 违规：大写/空格/下划线/冒号/纯中文/缺失，此前一律拒杀）；在线三渠道（acp/petdex/codex-pets）不传该 opt、行为零变化，install 对 local 条目经 verifyAssetsWithHead 重校验时传同一 opts，归一化确定性保证 plan 与 install 的 id 一致、不触发 `id_mismatch`。
 
 ## 8. 下载与校验
 
@@ -109,7 +109,7 @@
 - 限额：总时限 20s、空闲 30s、index/manifest ≤256 KiB、脚本/HTML ≤2 MiB、图集 ≤16 MiB、单 ZIP ≤20 MiB（codex-pet-share）；流式累计超限即断；`content-length` 只作展示不作安全依据。并发：全局 2、每窗口 1（在途 resolve、本地导入与安装任务共用名额，超限回 `busy`，取消或出错时释放槽位）。在途 resolve 与本地导入按窗口登记：窗口销毁、主帧整页导航、模块热换或退出时同步中止，中止后迟到的结果不再签发令牌。
 - 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘；新包（resolve 时不存在，`expectedRev:0`）即使带 `replaceApproved:true` 也正常落盘，仅预期替换既有包（`expectedRev > 0`）而目标在下载期间被删时拒为 `conflict`。
   - 真实解码的分工（v554 真机验收修正）：PNG 用 Electron `nativeImage`；**WebP 不在 `nativeImage` 的支持范围（只有 PNG/JPEG），改由发起请求的可信窗口渲染进程用 Chromium 解码器（`createImageBitmap`）对账宽高**——主进程先过头部与声明尺寸，再把字节以 base64 嵌进 `executeJavaScript`（只嵌 base64 与固定 MIME，`userGesture=false`，位图读完宽高即 `close`）；窗口中途销毁 / 导航 / 15s 超时 / 宽高不符一律 `bad_image`，不静默退回只查头部。不新开窗口、不落盘、不走网络。修正前两画廊的 WebP 图集全部被拒（`bad_image decode`），单元测试因替身「什么都能解」而全绿。
-- ZIP（本地导入只收 `.zip`）：先 `stat` 再非阻塞 `open` + `fstat`，循环有界读至 EOF 或超过 16 MiB（超限回 `bad_zip`）；只信 central directory；根目录两文件或单一顶层目录两文件布局；拒绝 zip64、加密位、条目 >128、多余条目（含 `__MACOSX/`）、重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、解压超限（单条 16 MiB、总量 32 MiB、压缩比 >100×）。
+- ZIP（本地导入只收 `.zip`）：先 `stat` 再非阻塞 `open` + `fstat`，循环有界读至 EOF 或超过 16 MiB（超限回 `bad_zip`）；只信 central directory；根目录两文件或单一顶层目录两文件布局；拒绝 zip64、加密位、条目 >128、多余条目、重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、解压超限（单条 16 MiB、总量 32 MiB、压缩比 >100×）。`__MACOSX/` 前缀条目（AppleDouble 资源叉残留：目录条目与 `._*` 文件条目，前缀匹配不区分大小写，#672——petdex 官方 zip 由 macOS 用户打包、实测含 `__MACOSX/._pet.json`，曾整包误拒 `bad_zip`）在布局裁决中忽略：永不提取、不参与两文件布局裁决，但仍过结构校验（加密位/方法/超限/重复名命中任一依旧整包拒绝）；其余多余条目照旧拒绝，顶层名为 `__MACOSX` 的普通文件（无斜杠）不匹配前缀、仍按多余条目拒绝；忽略只认根级前缀，单一顶层目录布局下嵌套的 `<顶层目录>/__MACOSX/…` 仍按多余条目整包拒绝（实测语料均为根级）。
 - 不发画廊安装统计，不存凭据。
 
 ## 9. 渲染端架构
@@ -181,6 +181,7 @@
 | V1/V2 图集（真实 gallery fixtures + 合成夹具） | 实际解码、尺寸、版本一致、动作不裁切、未用格透明；V1 不访问额外行 |
 | 现有六宠、旧配置、预设、移动远控 | 无数据丢失，默认与旧阵容不变，原生行为不退化 |
 | 三画廊当前命令、历史写法、链接、slug、本地 ZIP | 不执行命令；可信下载、进度、取消、重试、署名正确 |
+| 本地 ZIP 含 `__MACOSX/` 残留条目、清单 id 需归一化（大小写/空格/下划线/冒号/纯中文/缺失，#672） | 残留条目不提取、不参与布局裁决、整包可导入；id 归一成功带 `id_normalized` 提示安装，归一不出（id 缺失且 displayName 纯中文）仍 `manifest_bad_field` 拒绝 |
 | 恶意命令、私网重定向、DNS 重绑定、伪 URL、ZIP 穿越/链接/重复/炸弹、假图、哈希不符 | 全部安全拒绝，无系统命令、无外发凭据、无落盘污染，旧宠物保留 |
 | 两窗口并发安装/删除、重复、替换、崩溃 | 串行、幂等、原子回滚、重启恢复、只删目标 |
 | 悬停、快路过、冷却、拖拽取消、16 扇区 | 无误触、无抖动、释放 capture；V1 正确降级 |

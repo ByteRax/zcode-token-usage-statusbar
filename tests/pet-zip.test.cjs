@@ -151,9 +151,81 @@ test("single top-level directory layout is accepted (with and without dir entry)
   assert.strictEqual(petZipRead(noDir).manifestName, "pkg/pet.json");
 });
 
-test("rejects __MACOSX directory entry", () => {
+/* issue #672 回归：petdex 官方 ZIP（macOS 打包上传）带 __MACOSX/ 前缀的 AppleDouble 资源叉
+ * 残留条目——布局裁决按前缀忽略（目录与文件都算、不区分大小写）、永不提取；其余多余条目
+ * 照旧拒绝，结构校验（加密位等）仍先于布局裁决整包拒绝。 */
+const APPLEDOUBLE_BLOB = Buffer.from([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00]);
+
+test("accepts AppleDouble __MACOSX entries in root layout (ignored, never extracted)", () => {
+  const out = petZipRead(buildZip(rootEntries({
+    append: [
+      { name: "__MACOSX/", data: Buffer.alloc(0) },
+      { name: "__MACOSX/._pet.json", data: APPLEDOUBLE_BLOB },
+      { name: "__MACOSX/._spritesheet.webp", data: APPLEDOUBLE_BLOB, method: 8 },
+    ],
+  })));
+  assert.strictEqual(out.manifestName, "pet.json");
+  assert.strictEqual(out.manifestText, MANIFEST_OK.toString("utf8"));
+  assert.strictEqual(out.atlasName, "spritesheet.webp");
+  assert.strictEqual(out.atlasExt, "webp");
+  assert.ok(out.atlas.equals(ATLAS_OK));
+});
+
+test("accepts AppleDouble __MACOSX entries in single top-level directory layout", () => {
+  const out = petZipRead(buildZip([
+    { name: "pkg/", data: Buffer.alloc(0) },
+    { name: "pkg/pet.json", data: MANIFEST_OK },
+    { name: "pkg/spritesheet.webp", data: ATLAS_OK },
+    { name: "__MACOSX/", data: Buffer.alloc(0) },
+    { name: "__MACOSX/._pet.json", data: APPLEDOUBLE_BLOB },
+    { name: "__MACOSX/._spritesheet.webp", data: APPLEDOUBLE_BLOB, method: 8 },
+  ]));
+  assert.strictEqual(out.manifestName, "pkg/pet.json");
+  assert.strictEqual(out.atlasExt, "webp");
+  assert.ok(out.atlas.equals(ATLAS_OK));
+});
+
+test("rejects when only __MACOSX/._pet.json exists without a real pet.json", () => {
+  assert.strictEqual(codeOf(() => petZipRead(buildZip([
+    { name: "__MACOSX/._pet.json", data: APPLEDOUBLE_BLOB },
+    { name: "spritesheet.webp", data: ATLAS_OK },
+  ]))), "bad_zip");
+});
+
+test("still rejects extra unrelated top-level files alongside __MACOSX entries", () => {
   assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
-    append: [{ name: "__MACOSX/", data: Buffer.alloc(0) }],
+    append: [
+      { name: "__MACOSX/", data: Buffer.alloc(0) },
+      { name: "__MACOSX/._pet.json", data: APPLEDOUBLE_BLOB },
+      { name: "readme.txt", data: Buffer.from("x") },
+    ],
+  })))), "bad_zip");
+});
+
+test("rejects a plain top-level file named __MACOSX (no trailing slash)", () => {
+  assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
+    append: [{ name: "__MACOSX", data: Buffer.from("x") }],
+  })))), "bad_zip");
+});
+
+test("ignores __macosx prefix variants case-insensitively", () => {
+  const lower = petZipRead(buildZip(rootEntries({
+    append: [{ name: "__macosx/._x", data: APPLEDOUBLE_BLOB }],
+  })));
+  assert.strictEqual(lower.manifestName, "pet.json");
+  const mixed = petZipRead(buildZip(rootEntries({
+    append: [
+      { name: "__MacOSX/", data: Buffer.alloc(0) },
+      { name: "__macOSX/._x", data: APPLEDOUBLE_BLOB, method: 8 },
+    ],
+  })));
+  assert.strictEqual(mixed.manifestName, "pet.json");
+  assert.strictEqual(mixed.atlasExt, "webp");
+});
+
+test("rejects encrypted __MACOSX entries (structural validation before layout ignore)", () => {
+  assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
+    append: [{ name: "__MACOSX/._pet.json", data: APPLEDOUBLE_BLOB, flags: 1 }],
   })))), "bad_zip");
 });
 
