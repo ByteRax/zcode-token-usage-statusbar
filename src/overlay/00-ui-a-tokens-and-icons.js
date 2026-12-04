@@ -101,7 +101,7 @@ var ZU_TOKENS = {
  * 新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
 var ZU_UI_ROOTS = [
   ".zusage-root",
-  ".zusage-panel", ".zu-settings", ".zu-settings-backdrop", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zu-ud-dlg", ".zu-pet-lib-dlg", ".zu-pet3-menu", ".zu-pet3-dlg", ".zu-pet3-chat", ".zusage-exc", ".zu-pico-ov",
+  ".zusage-panel", ".zu-settings", ".zu-settings-backdrop", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zu-ud-dlg", ".zu-pet-lib-dlg", ".zu-pet3-menu", ".zu-pet3-dlg", ".zu-pet3-chat", ".zu-arc-logdlg", ".zusage-exc", ".zu-pico-ov",
   ".tip", ".zusage-tip-root", ".zu-sv-portal", ".zu-rc-tip",
   ".zu-rc-root", ".zu-rc-menu",
   ".zu-quota", ".zu-git", ".zu-tsb", ".zu-ctxrst", ".zu-enhance", ".zu-ctxpct", ".zu-sysm",

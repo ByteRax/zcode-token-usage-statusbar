@@ -243,6 +243,7 @@ function createQuotaClient(opts) {
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
     if (st.id === "bigmodel") {   // 自动核销：评估 + 高水位提频（specs/auto-reset-card.md §3/§5）
+      autoRestoreFill(value);
       const hw = autoHighWaterCall();
       if (hw > 0) st.nextAt = Math.min(st.nextAt, now() + hw);
       maybeAutoReset("quota_settle");
@@ -787,12 +788,47 @@ function createQuotaClient(opts) {
    * POST /api/v1/coding-plan/reset/use（body 只有 idempotency_key + reset_type，服务端
    * 自选卡），鉴权与 reset/status 完全同款（resolveResetCred 产物）。配置自读
    * runtimeDir/config.json 的 auto_reset_card 键（只读 + mtime/size 缓存，损坏 fail-closed）；
-   * dry_run 走完整判定与两段复核但绝不发写请求。两段复核：命中后实时重查额度与 status，
+   * 两段复核：命中后实时重查额度与 status，
    * 复跑 evaluateAutoReset 仍命中才 POST——绝不拿缓存烧卡。 */
   const autoCfgRead = createAutoResetConfigReader(() => (o.runtimeDir || ""), readFile);   // 直接读 o：j 上无 runtimeDir（切片沙箱/旧装配缺省禁用，fail-closed）
   const autoSt = { inFlight: 0, inFlightSeq: 0, ctl: null, disposed: false, cooldownUntil: 0,
     frozen: false, frozenReason: "", consecFails: 0, nextRetryAt: 0, idemKey: "",
-    lastDecision: null, lastResult: null };
+    lastDecision: null, lastResult: null, log: [], pendingOk: null,
+    cfgEnabled: false, reopenArmed: false };   // v623：开关翻转解冻的边沿状态（cfgEnabled=上一拍是否开启；reopenArmed=关过待解冻）
+  const ARC_LOG_CAP = 30;
+  /* v613 记录日志（设置弹框排查用）：内存环 30 条，仅事件种类/当时 percent/短说明——无凭据、无幂等键、
+   * 无服务端 id（同 view 隐私边界）；v619 降噪：只记使用前后与异常（命中/成功/复核凭据否决/失败/冻结解冻），
+   * 三条件未达的节拍跳过不记（每拍都跳会刷屏，用户实拍 30 条全是「已用未达阈值」）。
+   * 返回条目引用：核销成功行随后就地补 bf（重置前剩余），首次新鲜结算再补 af（重置后剩余）。 */
+  function arcLog(kind, percent, detail) {
+    autoSt.log.push({ at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
+      x: String(detail || "").slice(0, 80) });
+    if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
+    return autoSt.log[autoSt.log.length - 1];
+  }
+  function autoRestoreFill(value) {   // v619：核销成功后首次新鲜 bigmodel 结算，把重置后剩余百分比补进成功行
+    const e = autoSt.pendingOk;
+    if (!e) return;
+    const pct = value && value.windows && value.windows.fiveHour && typeof value.windows.fiveHour.percent === "number" ? value.windows.fiveHour.percent : null;
+    if (pct === null) return;
+    e.af = 100 - pct;
+    autoSt.pendingOk = null;
+  }
+  function autoRawCfg() {   // v621：配置损坏时的回填用——5 个数值键的原始值白名单（无凭据无关字段）
+    const p = o.runtimeDir ? o.runtimeDir + "/config.json" : "";
+    if (!p) return null;
+    try {
+      let obj = readFile(p);
+      if (typeof obj === "string") obj = JSON.parse(obj);
+      const raw = obj && typeof obj === "object" ? obj.auto_reset_card : null;
+      if (!raw || typeof raw !== "object") return null;
+      const out = {};
+      for (const k of ["min_used_percent", "min_reset_remain_min", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {
+        if (raw[k] !== undefined) out[k] = raw[k];
+      }
+      return out;
+    } catch (e) { return null; }
+  }
   function autoQuotaSnapshot(t) {
     const st = states.get("bigmodel");
     if (!st) return null;
@@ -820,40 +856,55 @@ function createQuotaClient(opts) {
   function autoKeepAliveBigmodel() {
     if (autoSt.disposed) return false;
     const cfg = autoCfgRead();
+    autoCfgEdge(cfg);   // v623：开关翻转的边沿处理（见该函数注释——必须挂这个不依赖结算成功的入口）
     if (cfg.enabled !== true || !quotaOn() || !resetOn()) return false;
     const cred = resolveResetCred(RESET_FAMILIES[0]);
     return !!(cred && !cred.decryptFailed && cred.oauth && cred.jwt && !cred.team);
   }
   function autoThaw() {   // 凭据变化或开关重开时重置止损态（A 类解冻契约，spec §4）
+    if (autoSt.frozen || autoSt.consecFails || autoSt.nextRetryAt) arcLog("thaw");
     autoSt.frozen = false; autoSt.frozenReason = ""; autoSt.consecFails = 0;
     autoSt.nextRetryAt = 0; autoSt.idemKey = "";
   }
+  /* v623：开关翻转的边沿处理——只做状态维护，不推帧、不触发执行。观察到「开启→关闭」只记一笔（reopenArmed），
+   * 下一次观察到「关闭→开启」才解冻：spec §4「开关重开解冻」的无条件版（关闭期间若有在途核销补写了冻结，也一并解掉）。
+   * 必须挂在 autoKeepAliveBigmodel：它在 activeSet() 里，tick() 与 view() 每拍必经，不依赖任何源结算成功。
+   * 只挂在 maybeAutoReset 上不够：那个函数只在结算成功后被调，开关关闭期间保活失效、bigmodel 源不再轮询时，
+   * 「关过」这个状态根本没机会被观察到，重开后边沿丢失，冻结就一直留着（R2 审查 MINOR）。幂等：重复调用无副作用。 */
+  function autoCfgEdge(cfg) {
+    if (autoSt.disposed) return;
+    if (autoSt.cfgEnabled && cfg.enabled !== true) autoSt.reopenArmed = true;   // 记下「关过」
+    if (autoSt.reopenArmed && cfg.enabled === true) { autoSt.reopenArmed = false; autoThaw(); }   // 开关重开：解冻（spec §4）
+    autoSt.cfgEnabled = cfg.enabled === true;
+  }
   function maybeAutoReset(trigger) {
-    if (autoSt.disposed || autoSt.inFlight || now() < autoSt.nextRetryAt) return;
+    if (autoSt.disposed || autoSt.inFlight) return;
     const cfg = autoCfgRead();
-    if (cfg.enabled !== true && (autoSt.frozen || autoSt.consecFails || autoSt.nextRetryAt)) autoThaw();
     const t = now();
+    /* 配置损坏（阈值越界/不可读）也是一次判定：照常落 lastDecision（reason=config_error）并停下——不落的话
+     * 视图里「最近决策」会停在上一拍的结果（存量 max=0 真机实证）。v623：排在退避早退之前，B/C 类退避窗
+     * （最长 10 分钟）内配置变坏时这段也走得到。帧不在这里另推：两个调用点结算后各有一次常规推帧
+     * （settleOk / tickReset 的 finally），视图字段都是现算的。 */
+    if (cfg.configError) {
+      autoSt.lastDecision = { at: t, trigger: trigger || "", ok: false, reason: "config_error",
+        percent: null, resetRemainMs: null, cardRemainMs: null };
+      return;
+    }
+    if (now() < autoSt.nextRetryAt) return;
     const input = { cfg, nowMs: t, quotaOn: quotaOn(), resetOn: resetOn(),
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
+    if (d.ok) arcLog("hit", d.decision.percent);   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
       cardRemainMs: d.decision ? d.decision.cardRemainMs : null };
     if (!d.ok) return;
-    if (cfg.dryRun) {   // 验证模式：全判定不落写请求（spec §2）
-      autoSt.lastResult = { dryRun: true, at: t, wouldUse: true, percent: d.decision.percent,
-        resetRemainMs: d.decision.resetRemainMs, cardRemainMs: d.decision.cardRemainMs };
-      log("quota auto-reset: dry-run would use 5h card (percent", d.decision.percent,
-        "reset in", Math.round(d.decision.resetRemainMs / 60000) + "m, card expires in",
-        Math.round(d.decision.cardRemainMs / 60000) + "m)");
-      if (onUpdate) onUpdate();
-      return;
-    }
     const cred = resolveResetCred(RESET_FAMILIES[0]);
     if (!cred || cred.decryptFailed || cred.team || !cred.oauth || !cred.jwt) {   // 评估已过，执行前再验一次；缺失可观测（不计数）
       autoSt.lastResult = { ok: false, at: t, veto: "cred_unavailable" };
+        arcLog("veto", null, "cred_unavailable");
       if (onUpdate) onUpdate();
       return;
     }
@@ -890,6 +941,7 @@ function createQuotaClient(opts) {
       });
       if (!d2.ok) {   // 复核否决（数据已不满足）：本地否决不是上游错误，弃键不计失败；数据自愈清失败计数
         autoSt.lastResult = { ok: false, at: now(), veto: d2.reason };
+        arcLog("veto", d2.decision ? d2.decision.percent : null, d2.reason);
         autoSt.idemKey = "";
         autoSt.consecFails = 0;
         if (onUpdate) onUpdate();
@@ -898,11 +950,11 @@ function createQuotaClient(opts) {
       const cred2 = resolveResetCred(RESET_FAMILIES[0]);   // POST 前重解析：凭据已变化按本地否决处理（弃键不计失败，spec §4）
       if (!cred2 || cred2.decryptFailed || cred2.team || !cred2.oauth || !cred2.jwt || cred2.fingerprint !== cred.fingerprint) {
         autoSt.lastResult = { ok: false, at: now(), veto: "cred_changed" };
+        arcLog("veto", null, "cred_changed");
         autoSt.idemKey = "";
         if (onUpdate) onUpdate();
         return;
       }
-      if (cfg2.dryRun) { autoSt.lastResult = { dryRun: true, at: now(), wouldUse: true }; return; }   // 复核后配置改回 dry_run
       const useRes = await j.http.post(RESET_ORIGIN + RESET_USE_PATH, {
         authorization: /^Bearer\s/i.test(cred2.jwt) ? cred2.jwt : "Bearer " + cred2.jwt,
         "X-Bigmodel-Authorization": cred2.oauth,   // 用复验后的 cred2：指纹算法未来变化也不会静默带上旧 jwt
@@ -925,6 +977,8 @@ function createQuotaClient(opts) {
       if (rs) rs.nextAt = 0;
       tick();
       log("quota auto-reset: 5h reset card used");
+        autoSt.pendingOk = arcLog("ok", decision && decision.percent);
+        if (autoSt.pendingOk && decision && typeof decision.percent === "number") autoSt.pendingOk.bf = 100 - decision.percent;   // 重置前剩余
     } catch (e) {
       if (autoSt.disposed) return;
       const cls = classifyAutoUseFailure(e);
@@ -935,11 +989,13 @@ function createQuotaClient(opts) {
         autoSt.idemKey = "";
         autoSt.nextRetryAt = 0;
         autoSt.lastResult = { ok: false, at: t, frozen: true, reason: autoSt.frozenReason };
+        arcLog("freeze", null, autoSt.frozenReason);
       } else if (cls === "B") {
         autoSt.idemKey = "";
         autoSt.consecFails = 0;
         autoSt.nextRetryAt = t + AUTO_RETRY_BASE_MS;
         autoSt.lastResult = { ok: false, at: t, reason: "card_unavailable" };
+        arcLog("fail", decision && decision.percent, "B:card_unavailable");
         const qs = states.get("bigmodel");
         if (qs) qs.nextAt = 0;
         const rs = resetStates.get(RESET_FAMILIES[0].fam);
@@ -956,6 +1012,7 @@ function createQuotaClient(opts) {
           autoSt.nextRetryAt = t + (autoSt.consecFails >= 2 ? AUTO_GIVEUP_MS : AUTO_RETRY_BASE_MS);
         }
         autoSt.lastResult = { ok: false, at: t, reason: "network_or_unknown" };
+        arcLog("fail", null, "C:" + (e && e.code || "unknown"));
       }
       log("quota auto-reset: use failed", cls, autoSt.lastResult.reason);
     } finally {
@@ -975,10 +1032,16 @@ function createQuotaClient(opts) {
   }
   function autoResetView() {
     const cfg = autoCfgRead();
-    return { enabled: cfg.enabled === true, dryRun: cfg.dryRun === true, frozen: autoSt.frozen,
+    return { enabled: cfg.enabled === true, frozen: autoSt.frozen,
       frozenReason: autoSt.frozenReason || "", configError: cfg.configError || "",
       cooldownSec: Math.max(0, Math.ceil((autoSt.cooldownUntil - now()) / 1000)),
-      lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult };
+      /* v613 设置 UI 回填用数值摘要（加法；clamped 归一值，无凭据）。
+       * v621：配置损坏时改为下发**原始**配置值（autoRawCfg）——钳位后的值（如存量 max=0 被钳成 1）
+       * 会让面板显示一个「看起来合法」的数、掩盖真实配置；原值（那个 0）配 configError 提示，
+       * 用户一眼知道错在哪、改成合法值保存即可。 */
+      cfg: cfg.configError ? autoRawCfg() : { min_used_percent: cfg.minUsedPercent, min_reset_remain_min: cfg.minResetRemainMin,
+        max_card_expire_min: cfg.maxCardExpireMin, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
+      lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult, log: autoSt.log.slice() };
   }
 
   const client = {

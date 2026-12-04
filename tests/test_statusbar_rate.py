@@ -3,6 +3,7 @@
 
 运行：python3 -B -m unittest discover -s tests -p 'test_*.py'
 """
+import contextlib
 import importlib.util
 import io
 import json
@@ -1167,6 +1168,95 @@ class SpeedAuditHardeningTests(unittest.TestCase):
         self._seed(con, "sub1", "sess_subagent_1", "p", "glm", 1_030_000, 1_031_000, 1_036_000, 400, source="subagent")  # 80 t/s
         snap_sub = zusage._session_snapshot(con, "sess_subagent_1", {"context_window": 200000})
         self.assertEqual(snap_sub["last"]["tps"], 80.0, "子代理只读分栏不得被 main_turn 过滤清零")
+
+
+class FoundationBaselineLockTests(unittest.TestCase):
+    """RaxBox Foundation P01 基线锁（specs/raxbox-foundation.md §1/§5）：桌面 JSON 快照
+    顶层键集与 CLI 成功路径报表在此前的锁面里没有逐键/逐段覆盖（P01 行为锁盘点的两处
+    弱区）。只锁「既有键仍在、成功路径可渲染」，不阻止有意新增键。"""
+
+    def _fixture_con(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        con.execute("insert into session (id, title) values ('s', 't')")
+        at = 1_000_000
+        con.execute(
+            "insert into model_usage (id, agent, provider_id, model_id, query_source, status,"
+            " started_at, completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?)",
+            ("r1", "", "account:bigmodel-individual-coding-plan", "m", "main_turn", "completed", at, at, 10))
+        return con
+
+    @staticmethod
+    def _patches(con):
+        return [mock.patch.object(zusage, "connect", return_value=con),
+                mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}),
+                mock.patch.object(zusage, "_cached_agg", side_effect=lambda key, fn: fn()),
+                mock.patch.object(zusage, "_scan_session_ids", return_value=[("s", 1_000_000)]),
+                mock.patch.object(zusage, "_remote_setup", return_value=None),
+                # 两个全局态从真机配置泄漏进判定（R10A/R09A 第一轮）：锚点语言由 _LANG 决定、
+                # mock 连接无宿主标记时 host_of/snapshot 走 resolve_host 读真实 env/config——都钉死。
+                mock.patch.object(zusage, "_LANG", "zh"),
+                mock.patch.object(zusage, "_HOST_OVERRIDE", "zcode")]
+
+    def test_snapshot_top_level_keys_are_superset_of_frozen_contract(self):
+        # 桌面主桥/overlay/CLI json/serve 消费端按既有顶层键读快照，删键或改名即坏帧。
+        # 冻结集 = P01 基线审计（2026-12）时 zcode 快照的无条件核心键；桌面增强门控键
+        # （speed_history/speed_days/peak/all_projects/worktrees 及 *_rev）默认 flags 下
+        # 不产出，各有专属锁；compactions 的快照层门控暂无专属测试，不在此锁面。
+        con = self._fixture_con()
+        patches = self._patches(con)
+        with contextlib.ExitStack() as stack:   # 全部补丁必须应用：全局态钉死漏挂即假红（R09B 第二轮 MAJOR）
+            for patch in patches:
+                stack.enter_context(patch)
+            snap = zusage.snapshot(force_sid="s")
+        for key in ("host", "caps", "local_error", "session", "last_turn", "last", "today",
+                    "remote_today", "remote_error", "remote_errors", "remote_targets",
+                    "not_local", "provider_fallback", "scnet_estimate", "fx",
+                    "remote_enabled", "known_sids", "context_window", "context_auto",
+                    "code", "ctx_exc", "tools", "recent"):
+            self.assertIn(key, snap)
+        self.assertEqual(snap["host"], "zcode")
+
+    def test_cli_now_and_today_success_path_renders_report(self):
+        # CLI 成功路径此前只有失败路径退出码锁（exit 1/2）；渲染入口因重构崩溃时
+        # 只有这里能按成功路径抓住。锚点只钉报表头标志与首节标题（zh 为缺省语言）。
+        # 每个命令单独夹具：main() 的 finally 会关闭 mock 注入的连接，复用即「库已关闭」。
+        for cmd, anchor in (("now", "当前会话"), ("today", "今日")):
+            with self.subTest(cmd=cmd):
+                con = self._fixture_con()
+                patches = self._patches(con)
+                buf = io.StringIO()
+                with contextlib.ExitStack() as stack:   # 同上：全部补丁逐个挂
+                    for patch in patches:
+                        stack.enter_context(patch)
+                    stack.enter_context(contextlib.redirect_stdout(buf))
+                    self.assertEqual(zusage.main([cmd]), 0)   # 成功路径退出码 0（旧输出契约）
+                out = buf.getvalue()
+                self.assertIn("■", out, cmd + " 报表应输出 ■ 报表头")
+                self.assertIn(anchor, out)
+                self.assertNotIn("Traceback", out)
+
+    def test_snapshot_today_db_error_degrades_instead_of_crash(self):
+        # 基线既存缺陷（P01 审查 R10C 实测复现）：today 聚合先于明细绑定炸掉时，
+        # except 只重绑 4 个名字，today_cost/today_detail 未绑定 → 组帧
+        # UnboundLocalError 丢整帧（主泵每 tick 调 snapshot，schema 漂移/瞬时错误即触发）。
+        # 修后行为：today 零值、local_error 带原因、cost_usd 按不可得省略、整帧照常组装。
+        con = self._fixture_con()
+        con.executescript("drop table model_usage")   # 今日聚合与扫描必炸（no such table）
+        patches = self._patches(con)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            snap = zusage.snapshot(force_sid="s")   # 修复前此处抛 UnboundLocalError
+        self.assertEqual(snap["today"]["total"], 0)
+        self.assertEqual(snap["today"]["avg_tps"], 0)
+        self.assertTrue(snap["local_error"], "local_error 应带 sqlite 错误原因")
+        self.assertNotIn("cost_usd", snap["today"], "cost 不可得即省略，不伪造 0")
+        self.assertNotIn("models", snap["today"], "明细与 cost 同源同绑，一并省略（R09D MINOR 对称断言）")
+        self.assertEqual(snap["session"]["sid"], "")   # 本地明细不可用：会话分片空值形
+        self.assertEqual(snap["not_local"], ["s"], "force sid 未在本地命中，标记 not_local 供远端补齐")
 
 
 if __name__ == "__main__":
