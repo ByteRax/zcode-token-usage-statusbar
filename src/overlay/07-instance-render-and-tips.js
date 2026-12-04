@@ -1579,15 +1579,30 @@
         it('<span class="dim">' + ttEsc(message) + '</span>');
         return { s: items.join(""), tips: tips };
       }
+      /* v615（issue #670）：远端部署/配置指引——远端徽标「未同步」态与「不在本地库」徽标
+       * 共用同一段文案，保证两个入口给用户的下一步一致。 */
+      function remoteSetupHint() {
+        return L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
+            "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)");
+      }
       if (d.remote) {   // v9：SSH 远程会话（数据取自远端机），置顶徽标标明数据源
+        /* v615（issue #670）：查询从未成功（missing 且非 stale）时徽标升为「远端未同步」，
+         * tooltip 首行通告「下面的 0 不是真实用量」——与 stats_error 徽标同一通告标准，
+         * 不再只靠悬停后的小字 ⚠ 行区分「查询未成功的 0」与真实 0。stale 显示的是最后
+         * 成功数据、remote_empty 是远端真 0，两者保持「远端」原样。 */
+        var remoteUnsynced = !!d.remote_missing && !d.remote_stale;
         it(ico('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>') +
-          '<span class="dim">' + L("远端", "remote") + "</span>",
-          L("数据源：SSH 远程服务器 ", "Data source: remote server over SSH ") + (d.remote_host || "?") + "\n" +
-          L("会话数据实时取自远端机的 ZCode 数据库，「今日合计」亦为远端值", "Session data is fetched live from the remote machine's ZCode database; today's total is the remote value") +
+          '<span class="dim">' + (remoteUnsynced ? L("远端未同步", "remote not synced") : L("远端", "remote")) + "</span>",
+          (remoteUnsynced
+            ? L("远端查询未成功，下面的 0 不是真实用量。", "The remote query has not succeeded; the zeros below are not real usage.") + "\n" +
+              L("数据源：SSH 远程服务器 ", "Data source: remote server over SSH ") + (d.remote_host || "?") + "\n"
+            : L("数据源：SSH 远程服务器 ", "Data source: remote server over SSH ") + (d.remote_host || "?") + "\n" +
+              L("会话数据实时取自远端机的 ZCode 数据库，「今日合计」亦为远端值", "Session data is fetched live from the remote machine's ZCode database; today's total is the remote value")) +
           (d.remote_error ? "\n⚠ " + L("最近一次远端查询失败：", "Last remote query failed: ") + d.remote_error : "") +
           (d.remote_stale ? "\n" + L("当前显示最后成功快照，正在重试", "Showing last successful snapshot; retrying") : "") +
-          (d.remote_empty ? "\n⚠ " + L("远端库里这个会话还没有已完成的请求（各项为 0）——确认远端 zusage.py 读到的库与远端 ZCode 实际写入的库是同一个",
-                                        "The remote database has no completed requests for this session (all items are 0) — check that the remote zusage.py reads the same database the remote ZCode actually writes") : ""));
+          (!remoteUnsynced && d.remote_empty ? "\n⚠ " + L("远端库里这个会话还没有已完成的请求（各项为 0）——确认远端 zusage.py 读到的库与远端 ZCode 实际写入的库是同一个",
+                                        "The remote database has no completed requests for this session (all items are 0) — check that the remote zusage.py reads the same database the remote ZCode actually writes") : "") +
+          (remoteUnsynced && !d.remote_enabled ? "\n" + remoteSetupHint() : ""));
       }
       if (d.not_local) {   // v62（issue #14）：本地库没有这个会话 —— 全 0 不是插件坏了，是数据不在这儿
         it(ico('<circle cx="12" cy="12" r="9"/><path d="M12 16h.01"/><path d="M12 8h.01"/>') +
@@ -1599,8 +1614,7 @@
               + (d.remote_error ? L("查询失败 ", "query failed: ") + d.remote_error
                  : L("远端库里也没有这个会话（核对远端 zusage.py 读的库/用户与远端 ZCode 实际写入的是否一致）",
                      "the remote database does not have it either (verify the database/user the remote zusage.py reads matches what the remote ZCode writes)"))
-            : L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
-                "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)")));
+            : remoteSetupHint()));
       }
       /* 统计查询失败徽标（specs/stats-query-failure-visibility.md §3）：主进程查询失败时帧带 stats_error
        * （数据部分是上一次成功快照，没有则是空壳）。格面上的 0 不是真实用量——与「不在本地库」

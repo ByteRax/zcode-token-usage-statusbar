@@ -477,8 +477,9 @@
      * → v612 磁盘容量展示改十进制 GB（2026-12-04 用户反馈 mac26 资源中心「95% 438G/460G」与系统设置「已使用 406.56GB/494.38GB」对不上；实测定因＝1024 进制 GiB 标「G」天生差 7.4% ＋ statfs used 是整个 APFS 容器已用（含系统卷/Preboot/VM/本地快照），与设置「已使用」的数据卷类别口径不同源，数值本身无误；v611 号在 rebase 时已被台账补记占用、顺延重编）：zuRcFmtBytes/zuRcFmtBytesFull 与 sysFmtBytes 增 dec 参数（1000 进制 KB/MB/GB/TB 带空格），磁盘专用 6 处切换——资源中心「项目卷占用」sub、系统 Tab 卷表三列、状态条 chip 面 DISK 段、系统 Tooltip 磁盘表三列、chip aria「磁盘可用」；内存/网络速率/目录扫描字节仍二进制；口径差说明写入 specs/statusbar-system-status.md 磁盘条与 specs/resource-center-ui.md 系统 Tab 条
      * → v613 宠物中心两处真机缺陷修复（12-04 隔离实例 G01 矩阵实测）：①「我的宠物」卡窄卡（容器宽 ≤520px）头部改两行网格（标题+添加同行、计数第二行）、内置横幅 order 移到列表之后——en+125%+342px 内容宽+横幅在场时头部换行三次（+63px）加横幅三行（约 102px），首个素材行 bottom 640 超出正文底 572（A08），A08b（无横幅）即通过；②弹框关闭/取消时经 zuPetClient.withdrawQueued() 撤回渲染端队列里尚未被泵取走的 pet-lib-resolve/import-local/install 请求（失焦窗口的泵数秒一拍，此前 Esc 关弹窗后安装仍装完）；已被取走的请求由 taskId pet-lib-cancel 兜底，撤不回的边界写入 specs/pet-library.md「中止在途任务」
      * → v614 petdex ZIP 本地导入兼容（issue #672，与 v613 并行开发、顺延跳号；petdex 画廊 ZIP 的清单 id 常带大写/下划线等本地导入直拒的写法）：主进程本地导入把清单 id 显式归一化（NFKC→小写→非法字符折叠为 -，归一不出合法 id 报 manifest_bad_field、detail 为 id/displayName/description 之一），成功安装的 plan.warnings 带 id_normalized，并把 macOS 打包遗留的 __MACOSX 条目按前缀忽略不提取；渲染端 petLibWarningText 增 id_normalized 双语警示文案，petLibErrText 的 manifest_bad_field 仿 unknown_manifest_key 把 detail 以「 (id)」式后缀缀在文案后（文案本体不变）
+     * → v615 远端徽标「未同步」警示态（issue #670：远端会话状态条全 0 与真实 0 不可区分，原因只在悬停 tooltip）：远端查询从未成功（remote_missing 且非 stale）时 ☁ 徽标升为「远端未同步」，tooltip 首行通告「远端查询未成功，下面的 0 不是真实用量」（与 stats_error 同一通告标准）并带原因原文；未配置任何远端目标（remote_enabled=false）时补部署/配置指引——与「不在本地库」徽标共用同一段文案（07 分片提取 remoteSetupHint）；08 分片 view 组装补 remote_missing 字段（mobile 分支恒 false）；stale 显示最后成功数据、remote_empty 是远端真 0，两者保持「远端」原样；数据口径不变（仍不借本地），tests/overlay-remote-badge.test.cjs 锁定四形态
      */
-    var VERSION = "v614";
+    var VERSION = "v615";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
