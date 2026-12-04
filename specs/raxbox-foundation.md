@@ -108,6 +108,25 @@ unavailable）、请求级与会话累计不可相加、partial/terminal 按 ide
 （会话加权均、首块即落章判定）不变，WorkBuddy 近似速度维持原说明。事件 envelope 仅在出现真实
 消费者时引入；不预建事件总线。既有 `turn-stats.js` 的 epoch/seq/回填防尖峰回归不动。
 
+## 4.1 候选契约 vs 现实现——P04 语义分歧台账（契约测试按现实现锁定）
+
+P04 契约测试（tests/test_data_contract.py、tests/turn-stats-contract.test.cjs）锁定的是
+**现实现语义**；以下各点与工作包候选契约（data-events.md）存在分歧，属候选修订输入，
+在出现真实消费者前不单方面改产品：
+
+1. **缺失与真实 0 不区分**（候选 D01）：现实现全出口归一（`row[…or 0]`/coalesce），
+   无 unavailable 分层。
+2. **终态无粘滞**（候选 E02）：更高 seq 的 running 头帧可把 complete 翻回 false——
+   tracker 以最新窗口为唯一事实，无「终态不被迟到事件改写」保证。
+3. **旧 epoch 无隔离区**（候选 E02）：任何异于当前的 epoch（含更旧）都触发轮次重建、
+   seq 基线重置，无「仅更旧才丢弃」的方向性。
+4. **聚合层无 reconcile**（候选 D04）：partial/terminal 在聚合层逐行累计，
+   去重仅存在于存储层主键（同 id 覆写）。
+5. **越界时长保留原值**（候选 D06 备注）：`<MIN_GEN_MS`/`≥MAX_GEN_MS` 的 genMs 原样
+   保留在 request_stats 输出（标 `generationWindowOutOfRange`、rated 归 0），非钳制值。
+
+P05 引入真实消费者时，以上各点须逐条决策（改产品 or 候选让步），不允许静默带过。
+
 ## 5. P01 审计结论与基线
 
 - 行为锁盘点：插件身份、host/agent 优先级、配置兼容、六处清单、更新器迁移探测、快照投影、
