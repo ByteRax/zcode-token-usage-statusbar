@@ -1572,6 +1572,9 @@
       morePanel.remove();
       bar.remove();
       panel.remove();   // v80：面板挂 body，dispose 需单独摘除
+      var arcBodyDlg = typeof arcLogDlgFind === "function" ? arcLogDlgFind() : null;
+      if (arcBodyDlg) arcBodyDlg.remove();   // v619：记录弹框挂 body（逃面板 transform 困局），dispose 只摘**本实例**的（按令牌，不误删别的窗格的）
+      if (typeof arcLogDlgEsc === "function") arcLogDlgEsc(null, false);   // v623：摘掉弹框打开期间挂的 Escape 监听
       subPanel.remove();
       tip.remove();
       excBubble.remove();

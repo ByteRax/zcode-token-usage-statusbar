@@ -1150,10 +1150,10 @@
         parse_error: L("响应异常", "bad response"), unsupported: L("不支持", "unsupported") };
       return m[sv.status] || sv.status || "";
     }
-    function showSettingsFeedback(error, pending) {
+    function showSettingsFeedback(error, pending, detail) {
       var node = panel.querySelector(".zu-settings-feedback-status");
       if (!node) return;
-      node.textContent = pending ? (state.pluginUpdate && state.pluginUpdate.feedbackVersion >= 1 ? L("操作已发出，等待确认…", "Sent; awaiting confirmation…") : L("操作已发出；保存确认需重启后端", "Sent; restart the backend for save confirmation")) : error ? L("保存失败，请重试", "Save failed; try again") : L("已保存", "Saved");
+      node.textContent = pending ? (state.pluginUpdate && state.pluginUpdate.feedbackVersion >= 1 ? L("操作已发出，等待确认…", "Sent; awaiting confirmation…") : L("操作已发出；保存确认需重启后端", "Sent; restart the backend for save confirmation")) : error ? (detail || L("保存失败，请重试", "Save failed; try again")) : L("已保存", "Saved");
       node.classList.toggle("zu-feedback-error", !!error);
     }
     function showSourceFeedback(id, error, pending, text) {
@@ -2399,6 +2399,209 @@
         else if (sec.insertAdjacentHTML) sec.insertAdjacentHTML("afterbegin", block);
       } catch (e) { }
     }
+    /* v613 自动使用 5 小时重置卡（specs/auto-reset-card.md §6b）：真值源=额度视图 quota.autoReset；
+     * 写入走主进程动作 auto-reset-card（键白名单+范围校验非法整包拒绝）；dirty 输入不回填防打字被覆盖 */
+    function arcFmtClock(ts, sec) {
+      var d = new Date(ts);
+      function p2(x) { return x < 10 ? "0" + x : "" + x; }
+      return p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
+    }
+    function arcStatusText(v) {
+      if (!v) return L("需更新插件后可用。", "Requires a plugin update.");
+      if (v.configError) return L("配置无效已暂停：在下方修正后保存。", "Invalid config paused it: fix values below and save.");
+      if (v.frozen) return L("已暂停：", "Paused: ") + (v.frozenReason || L("未知原因", "unknown"));
+      if (v.enabled !== true) return L("已关闭", "Off");
+      var head = L("待命中", "Armed");
+      var tail = [];
+      if (v.cooldownSec > 0) tail.push(L("冷却 ", "Cooldown ") + v.cooldownSec + "s");
+      if (v.lastResult && v.lastResult.ok === true && v.lastResult.at) tail.push(L("上次核销 ", "Last used ") + arcFmtClock(v.lastResult.at));
+      else if (v.lastResult && v.lastResult.veto) tail.push(L("复核否决 ", "Vetoed ") + v.lastResult.veto);
+      var ld = v.lastDecision;
+      if (ld && ld.ok === true) tail.push(L("判定 ", "Check ") + ld.percent + "%");
+      return head + (tail.length ? " · " + tail.join(" · ") : "");
+    }
+    var ARC_RANGES = { min_used_percent: [10, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200], cooldown_min: [1, 300], high_water_poll_sec: [30, 600] };   // v621：五键下限 1、快查 30（与输入框 min、主进程白名单、引擎归一化四层同值）
+    var ARC_NAMES = { min_used_percent: ["已用阈值", "Used threshold"], min_reset_remain_min: ["距重置超过", "Reset farther than"],
+      max_card_expire_min: ["卡到期少于", "Card expires in"], cooldown_min: ["冷却", "Cooldown"], high_water_poll_sec: ["快查间隔", "Fast poll"] };   // 设置校验与说明文案共用，防两处漂移
+    function arcDescText(cfg) {
+      /* v620 触发条件说明（人话，随参数实时变化）：三条件 AND + 两句安全兜底 */
+      if (!cfg) return L("开启后，在下方设置何时自动用掉重置卡。", "Once on, set below when a reset card is used automatically.");
+      var used = cfg.min_used_percent, remain = cfg.min_reset_remain_min, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
+      var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 以上", " used or more");
+      var s2 = L("、距离5 小时窗口还超过 ", ", the automatic reset is still over ") + remain + L(" 分钟", " min away");   // v623 措辞（12-05 用户要求）：「距离自动恢复」改为「距离5 小时窗口」
+      var s3 = L("、且手头有 ", ", and a reset card expires within ") + exp + L(" 分钟内要过期的重置卡时", " min");   // v621：max ≥ 1，「不限」分支随 0 语义移除
+      var tail = L("，自动用掉最早到期的那一张（三条都满足才会触发）。", ", the earliest-expiring card is used automatically (all three must hold).");
+      if (Number.isFinite(cd) && cd > 0) tail += L("用完后 ", " After use it waits ") + cd + L(" 分钟内不再重复用；", " min before using another; ");
+      else tail += L("用完后冷却期内不再重复用；", " No repeat use during the cooldown; ");
+      return s1 + s2 + s3 + tail + L("连续出错会自动暂停。", "repeated failures pause this automatically.");
+    }
+    function syncArcDesc() {
+      var node = panel.querySelector(".zu-arc-desc");
+      if (!node) return;
+      var inputs = panel.querySelectorAll(".zu-arc-num[data-arc-key]");
+      var cfg = {};
+      for (var i = 0; i < inputs.length; i++) {
+        var raw = String(inputs[i].value).trim();
+        cfg[inputs[i].getAttribute("data-arc-key")] = raw === "" ? NaN : Number(raw);   // 空串必须判未填：Number("") 是 0，会显「已用 0%」误导
+      }
+      if (!Number.isFinite(cfg.min_used_percent) || !Number.isFinite(cfg.min_reset_remain_min) || !Number.isFinite(cfg.max_card_expire_min)) {
+        node.textContent = L("请填写完整的触发条件（已用阈值 / 距重置 / 卡到期）。", "Fill in all trigger values (used / reset distance / card expiry).");
+        return;
+      }
+      /* v621：任一值越界（含存量损坏配置回显的 0）显「哪项不合法、下限多少」——
+       * 不拼触发说明（「有 0 分钟内要过期的卡时自动用掉…」读起来像会触发，与状态行「已暂停」打架） */
+      for (var k in ARC_RANGES) {
+        var v = cfg[k];
+        if (!Number.isFinite(v)) continue;   // 冷却/快查未填不在这里拦（上面只拦三键）；保存时统一校验
+        if (v < ARC_RANGES[k][0] || v > ARC_RANGES[k][1]) {
+          node.textContent = L(ARC_NAMES[k][0], ARC_NAMES[k][1]) + L(" 需为 ", " must be a whole number from ") + ARC_RANGES[k][0] + "~" + ARC_RANGES[k][1] + L(" 的整数，修正后才会自动用卡。", "; fix it to enable automatic use.");
+          return;
+        }
+      }
+      node.textContent = arcDescText(cfg);
+    }
+    function syncAutoResetBlock() {
+      var arcBox = panel.querySelector(".zu-auto-reset-card");
+      var arcParams = panel.querySelector(".zu-auto-reset-params");
+      if (!arcBox || !arcParams) return;
+      var view = lastQuotaAll && lastQuotaAll.autoReset && typeof lastQuotaAll.autoReset === "object" ? lastQuotaAll.autoReset : null;
+      var stale = state.autoResetActionStale === true;
+      arcBox.disabled = !view || stale;
+      if (view) arcBox.checked = view.enabled === true;
+      arcParams.classList.toggle("zu-arc-off", !view || stale || view.enabled !== true);
+      if (view && view.cfg) {
+        for (var ak in view.cfg) {
+          var ai = arcParams.querySelector('.zu-arc-num[data-arc-key="' + ak + '"]');
+          if (ai && document.activeElement !== ai && !(state.arcDirty && state.arcDirty[ak])) ai.value = view.cfg[ak];
+        }
+      }
+      var ast = panel.querySelector(".zu-arc-status-head");   // v613：状态内联在分区标题行后
+      if (ast) {
+        ast.textContent = stale ? "· " + L("设置需完全重启 ZCode 后生效", "Takes effect after ZCode fully restarts.")
+          : "· " + (view ? arcStatusText(view) : L("需更新插件后可用", "Requires a plugin update"));
+      }
+      syncArcDesc();
+      syncArcLogDlg();
+    }
+    function arcEsc(t) {
+      return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+    }
+    function arcEventLabel(k, x) {
+      var map = { hit: L("判定命中", "Hit"), ok: L("核销成功", "Card used"),
+        veto: L("复核否决", "Vetoed"), fail: L("失败", "Failed"), freeze: L("已冻结", "Frozen"), thaw: L("已解冻", "Thawed") };
+      if (map[k]) return map[k];
+      return arcEsc(k);   // v619 降噪后事件只剩使用前后与异常；未知 kind 原样转义
+    }
+    function arcLogDlgOwner() {
+      /* 实例令牌：多窗格多实例各有一个 body 级记录弹框，归属校验靠它（typeof 守卫兼容 VM 切片沙箱） */
+      return typeof settingsOwnerId === "string" ? settingsOwnerId : "";
+    }
+    function arcLogDlgFind() {
+      /* 只找**本实例**的 body 级弹框（按迁挂时打的令牌），绝不用无主的全局选择器——
+       * 多实例下无主查询会让 B 实例删掉/隐藏 A 的节点，A 的「查看记录」此后永久失灵（R2 审查 MAJOR） */
+      var own = arcLogDlgOwner();
+      if (!document.body || !document.body.children) return null;
+      var kids = document.body.children;
+      for (var i = 0; i < kids.length; i++) {
+        var el = kids[i];
+        if (el && el.className === "zu-arc-logdlg" && el.__zuArcOwner === own) return el;
+      }
+      return null;
+    }
+    function arcLogDlgEl() {
+      /* v619：设置面板容器带 transform（fixed 的 containing block）且 overflow:hidden——弹框留在面板内
+       * 会被困在面板盒并被裁掉，改挂 body（与其它弹层同款）。
+       * 归属：迁挂时打本实例令牌；面板重建（新 panel 实例）产生的新标记让位给 body 上本实例既有的那个。
+       * 点击委托绑在 panel 上，节点挂 body 后不在其子树——×/遮罩在节点上自绑（幂等）。 */
+      var inner = panel.querySelector(".zu-arc-logdlg");
+      if (!document.body || !document.body.appendChild) return inner;   // VM 切片桩：无 body 退回面板内查找
+      var d = arcLogDlgFind();
+      if (inner && inner !== d) {
+        inner.__zuArcOwner = arcLogDlgOwner();   // 迁挂前先打令牌：之后任何实例都只认自己的节点
+        document.body.appendChild(inner);
+        d = inner;
+      }
+      if (d && !d.__zuArcWired) {
+        d.__zuArcWired = true;
+        d.addEventListener("click", function (ev) {
+          if (ev.target === d || (ev.target.closest && ev.target.closest(".zu-arc-logdlg-close"))) { d.hidden = true; arcLogDlgEsc(null, false); }
+        });
+      }
+      return d;
+    }
+    /* v623：弹框打开期间挂 document 捕获阶段的 Escape 监听（统计详情弹框同款）。弹框根登记为设置面板的
+     * 子模态后，面板自己的 Escape 处理会整体让位（hasOwnChildModal），这里不接就没人都关得了它。
+     * 关闭 / 关面板 / dispose 三处摘除；同一时刻至多一个监听，重复挂不叠加。 */
+    var arcEscFn = null;
+    function arcLogDlgEsc(dlg, on) {
+      if (on && !arcEscFn) {
+        if (!document || typeof document.addEventListener !== "function") return;
+        arcEscFn = function (e) {
+          if (e && (e.isComposing || e.keyCode === 229)) return;   // IME 组合态不抢键
+          if (!e || e.key !== "Escape" || !dlg || dlg.hidden) return;
+          dlg.hidden = true;
+          arcLogDlgEsc(null, false);
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+        };
+        document.addEventListener("keydown", arcEscFn, true);
+      } else if (!on && arcEscFn) {
+        var fn = arcEscFn;
+        arcEscFn = null;   // 先清引用：替身环境里 removeEventListener 不生效时，残留监听也只空转
+        try { document.removeEventListener("keydown", fn, true); } catch (e) { }
+      }
+    }
+    function syncArcLogDlg() {
+      /* v623：只读现成节点、不在这里迁挂——面板在实例启动时就会同步一次，迁挂留到真正打开弹框那一步
+       * （「查看记录」入口先调 arcLogDlgEl）。未显式打开（hidden !== false）直接返回：闭着的弹框既不渲染行
+       * 也不补图标。此前启动即克隆图标，遇到没有该图标源的环境会抛错，整个实例都起不来。 */
+      var dlg = arcLogDlgFind() || panel.querySelector(".zu-arc-logdlg");
+      if (!dlg || dlg.hidden !== false) return;
+      var ico = dlg.querySelector(".zu-arc-logico");
+      if (ico && !ico.firstChild) {   // v619 克隆侧栏已渲染的统计图标节点：源码不新增内联 SVG（UI 棘轮按文件计数）
+        var src = panel.querySelector('.zu-navitem[data-sec="stats"] svg');
+        if (src) ico.appendChild(src.cloneNode(true));
+      }
+      var view = lastQuotaAll && lastQuotaAll.autoReset && typeof lastQuotaAll.autoReset === "object" ? lastQuotaAll.autoReset : null;
+      var rows = view && Array.isArray(view.log) ? view.log.slice().reverse() : [];
+      var tb = dlg.querySelector("tbody");
+      var empty = dlg.querySelector(".zu-arc-logempty");
+      if (empty) empty.hidden = rows.length > 0;
+      if (tb) tb.innerHTML = rows.map(function (e2) {
+        /* v619：时间到秒；核销成功行附重置前（bf）/重置后（af）剩余百分比，其余行仍 p% + 说明 */
+        var det = (e2.p === null || e2.p === undefined ? "" : arcEsc(e2.p) + "%");
+        if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
+        else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
+        return "<tr><td>" + arcFmtClock(e2.at, true) + "</td><td>" + arcEventLabel(e2.k, e2.x) + "</td><td>" + det + "</td></tr>";
+      }).join("");
+    }
+    function saveAutoResetPrefs() {
+      var ranges = ARC_RANGES;   // v621：与说明文案越界提示同源
+      var patch = {};
+      for (var k in ranges) {
+        var el = panel.querySelector('.zu-arc-num[data-arc-key="' + k + '"]');
+        if (!el) continue;
+        var v = Number(el.value);
+        if (el.value === "" || !Number.isFinite(v) || Math.round(v) !== v || v < ranges[k][0] || v > ranges[k][1]) {
+          /* v617：失败提示带字段与合法范围（用户实报填 10 只见笼统「保存失败」看不出原因） */
+          showSettingsFeedback(true, false, L(ARC_NAMES[k][0], ARC_NAMES[k][1]) + L(" 需为 ", " must be a whole number from ") + ranges[k][0] + "~" + ranges[k][1] + L(" 的整数", ""));
+          return;
+        }
+        patch[k] = v;
+      }
+      showSettingsFeedback(false, true);
+      pluginRequest("auto-reset-card", { patch: patch }, function (result) {
+        if (inactive()) return;
+        if (result && result.ok === true) {
+          state.arcDirty = null;
+          showSettingsFeedback(false, false);
+          return;
+        }
+        if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
+        syncAutoResetBlock();
+        showSettingsFeedback(true);
+      });
+    }
     function syncPanel() {
       /* v535：夹具切片（syncPanel 起始的区间）不含 zuDensityEnsure——typeof 守卫保持切片可载；
        * 生产分片恒已定义，注入不受影响 */
@@ -2484,6 +2687,7 @@
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var qAutorunBox = panel.querySelector(".zu-q-autorun");
       if (qAutorunBox) qAutorunBox.checked = !!state.qAutorun;   // v582：ZCode 增强·队列卡住自动执行
+      if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
       if (smoothCaretBox) smoothCaretBox.checked = !!state.smoothCaret;
       var mr = state.mascotRoster || { c: 1, k: 1, d: 1, w: 1, m: 1 };
@@ -2658,6 +2862,20 @@
           e.target.closest('[data-sec="enhance-provider"]')) return;
       if (typeof zuAccountHubClick === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubClick(e)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
+      var arcSave = e.target.closest && e.target.closest(".zu-arc-save");
+      if (arcSave) { saveAutoResetPrefs(); return; }   // v613：自动核销卡参数保存（整包提交）
+      if (e.target.closest && e.target.closest(".zu-arc-logbtn")) {
+        var dlg2 = arcLogDlgEl();
+        if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); arcLogDlgEsc(dlg2, true); }
+        return;
+      }   // v613：唤起自动核销记录弹框
+      if (e.target.closest && e.target.closest(".zu-arc-logdlg-close")) {
+        var dlg3 = arcLogDlgEl();
+        if (dlg3) dlg3.hidden = true;
+        arcLogDlgEsc(null, false);
+        return;
+      }
+      if (e.target.classList && e.target.classList.contains("zu-arc-logdlg")) { e.target.hidden = true; arcLogDlgEsc(null, false); return; }   // 点遮罩关闭
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
@@ -3689,6 +3907,27 @@
         persist();
         return;
       }
+      if (t2.classList.contains("zu-auto-reset-card")) {
+        /* v613：乐观翻转，真值以主进程写 config.json 后推送的 quota.autoReset.enabled 为准；
+         * 置灰态（旧 quota-client/动作过期）不会进这里——disabled 控件不发 change */
+        var requestedArc = t2.checked;
+        showSettingsFeedback(false, true);
+        pluginRequest("auto-reset-card", { patch: { enabled: requestedArc } }, function (result) {
+          if (inactive()) return;
+          if (result && result.ok === true) { showSettingsFeedback(false, false); return; }
+          t2.checked = !requestedArc;
+          if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
+          syncAutoResetBlock();
+          showSettingsFeedback(true);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-arc-num") && t2.getAttribute("data-arc-key")) {
+        if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {};
+        state.arcDirty[t2.getAttribute("data-arc-key")] = true;   // 编辑中不回填（syncAutoResetBlock 跳过）
+        syncArcDesc();   // v620：说明随输入实时变
+        return;
+      }
       if (t2.classList.contains("zu-task-bg-badge")) {
         /* v523：后台标识显示开关——纯渲染偏好；下一次对账（≤1200ms）自动摘除/补上，
          * 无需手工调 zuTbrSync（进程级文档对象，对账拍本就常驻） */
@@ -3877,7 +4116,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
+      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
