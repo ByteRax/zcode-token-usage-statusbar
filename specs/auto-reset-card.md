@@ -48,7 +48,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 
 三条件（严格 AND，边界开闭固定）：
 1. `Number.isFinite(percent) && percent >= cfg.min_used_percent`；
-2. `resetsAt` 为有限数 且 `(resetsAt - now) > cfg.min_reset_remain_min * 60000`——刚重置完 `resetsAt` 缺失（`null`）时**恒不触发**；`min_reset_remain_min=0` 时仍要求严格 `> 0`（已过期窗口不触发）；
+2. `resetsAt` 为有限数 且 `(resetsAt - now) > cfg.min_reset_remain_min * 60000`——刚重置完 `resetsAt` 缺失（`null`）时**恒不触发**；阈值下限为 1（v621 起，`0` 属配置损坏、见 §2），严格大于已排除已过期窗口（按 `reset_soon` 跳过）；
 3. 存在卡满足 `expireAt - now > CARD_SAFETY_MS(5000)` 且 `expireAt - now < cfg.max_card_expire_min * 60000`（严格小于；`max_card_expire_min` 下限为 1，原「0=不限」分支已随 v621 移除）。
 
 冷却与互斥（任一命中即 skip `cooldown`/`frozen`/`busy`）：
