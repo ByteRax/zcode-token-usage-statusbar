@@ -38,7 +38,7 @@
 
 - 同意缺失 → `consent_required`；键非法 → `invalid`；在途 ≥2 → `busy`。
 - city 模式：地名缓存（7d/32 条，键=归一化城市+国家）→ 未命中走网络。消歧**严格同名+国家匹配**（归一化去「市/县/区/旗」后缀比较，country 给定时比对 `country_code`）：恰一条命中才采用；零命中且无结果 → `not_found`；其余一律 `ambiguous` + `candidates`（≤5：name/admin1/country/countryCode/latitude/longitude），不盲取第一项。
-  - **候选点选（v594）**：渲染端点选某个候选后，用同一 `city`（+`country`）并带该候选的 `latitude`/`longitude` 重查。服务端按「归一化同名 + 坐标逐值相等、恰一条」认地点：先在该 geoKey 的**候选缓存**里找（发 `ambiguous` 时记下当时的候选，7d/32 条，键同地名缓存），命中即采用、不联网；未命中则联网取候选再按坐标找。找到 → 该候选为选定地点并写入地名缓存（之后只带城市名的查询在本进程内直接用它——右键菜单「查询天气」只带城市名；主进程重启后地名缓存丢失，由渲染端的点选记忆补上坐标，见 §5.2）；找不到 → 回落严格同名规则（通常再回 `ambiguous` + 候选，界面重新列出）。`latitude`/`longitude` 只给一边、非有限数或越界（[-90,90] / [-180,180]）→ `invalid`；ip 模式带坐标 → `invalid`。撤销同意与 `dispose()` 同时清候选缓存。
+  - **候选点选（v594）**：渲染端点选某个候选后，用同一 `city`（+`country`）并带该候选的 `latitude`/`longitude` 重查。服务端按「归一化同名 + 坐标逐值相等、恰一条」认地点：先在该 geoKey 的**候选缓存**里找（发 `ambiguous` 时记下当时的候选，7d/32 条，键同地名缓存），命中即采用、不联网；未命中则联网取候选再按坐标找。找到 → 该候选为选定地点并写入地名缓存（之后只带城市名的查询在本进程内直接用它——右键菜单「查询天气」只带城市名；主进程重启后地名缓存丢失，由渲染端的点选记忆补上坐标，见 §5.2）；找不到（坐标对不上任何同名候选，如主进程重启后地名服务返回的候选变了）→ 不替用户改选：照旧 `ambiguous` + 候选，界面重新列出，用户重新点一次即覆盖点选记忆。`latitude`/`longitude` 只给一边、非有限数或越界（[-90,90] / [-180,180]）→ `invalid`；ip 模式带坐标 → `invalid`。撤销同意与 `dispose()` 同时清候选缓存。
 - ip 模式：IP 城市缓存（6h，单条，只存城市级）→ 未命中走 ipwho.is；`success===true` 且 city 非空才采信；响应 `source:"ip"`、`approximate:true`（VPN/代理影响由 UI 标注「按网络粗估」）。
   - **`success` 必须列进 `fields`（v594 修复）**：ipwho.is 带 `fields` 时只返回列出的字段——不列 `success`，成功响应里就没有这个字段，上面的采信规则会把每次成功都判成 `unavailable`（此前 URL 正是没列，IP 粗定位从未成功过；测试夹具是手写的、多带了 `success`，一直假绿）。出错时接口无视 `fields` 回 `{success:false, message}`（保留地址 / 非法地址是 HTTP 200，路径不是 IP 是 404），照旧不采信。测试里的 ipwho.is 替身必须按这个语义写：只回列出的字段、出错才回 `success:false`（`tests/pet-env-service.test.cjs` 的 `ipwhoFake`）。
 - 天气缓存 1h/32 条（键=纬经度 4 位小数+固定单位）。同 key 单飞共享；全局在途 ≤2。
@@ -48,7 +48,7 @@
 
 ### 2.4 回执（成功带 `protocol:1`）
 
-- `pet-lib-env-get` → `{ok, view|null, fetchedAt, stale, consent:{lookup,ip,chatContext}}`
+- `pet-lib-env-get` → `{ok, view|null, fetchedAt, stale, source|null, approximate, consent:{lookup,ip,chatContext}}`。`source` 是缓存里最新那条视图的来源（`city` / `ip`，无视图为 `null`），`approximate` 与之同步；渲染端据此在面板重挂或渲染端热重载后恢复「按 IP 粗估」标注（v594 补：此前回执不带来源，IP 来源的缓存视图重开后被画成城市来源）。
 - `pet-lib-env-query` → `{ok, view, fetchedAt, stale, cached, source:"city"|"ip", approximate}`
 - view 形状（主进程与渲染端同契约）：`{city, admin1, country, countryCode, temperatureC, apparentC, humidityPercent, windKph, weatherCode, observedAt, timezone, fetchedAt, stale}`，不含经纬度/IP/原始响应。
 - `pet-lib-env-cancel` → 中止本窗全部在途，`{ok, cancelled}`。
@@ -108,11 +108,11 @@
 ### 5.2 `05-pet-env-ui.js`（门面 `zuPetEnv`，模块级单例，顶层零副作用）
 
 - `status()` / `query(mode, city, done, pick)` / `cancel(done)` / `cached()` / `showBubble(rec, petKey, view)` / `mountSettings(el)`。`pick`（v594，可选）是点选的候选对象（带 `latitude`/`longitude`），只在 city 模式透传进请求；缺省时请求形状不变。
-- 首次查询前 `mountSettings` 渲染：数据使用说明（查询哪些服务、发什么、不发什么）、网络权限单独勾选（`weather.lookupConsent`）、IP 粗定位单独勾选（`weather.ipConsent`）、模式选择（IP 粗定位/手动城市）、手动城市输入（无需 IP）、查询按钮与状态行、署名 "Weather data by Open-Meteo.com"（CC BY 4.0）、撤销同意（清缓存+取消在途）。
+- 首次查询前 `mountSettings` 渲染：数据使用说明（查询哪些服务、发什么、不发什么）、网络权限单独勾选（`weather.lookupConsent`）、IP 粗定位单独勾选（`weather.ipConsent`）、模式选择（IP 粗定位/手动城市）、手动城市输入（无需 IP）、查询按钮与状态行（**IP 粗定位模式下只隐藏城市输入框，「查询 / 取消」保留**，点查询发 `{mode:"ip"}`、不带城市与坐标、不写 sidecar——v594 修复：此前把整行一起隐藏，选了 IP 粗定位后面板里就没有按钮可点，只剩一句「未查询」）、署名 "Weather data by Open-Meteo.com"（CC BY 4.0）、撤销同意（清缓存+取消在途）。
 - 同意写入经 `zuPetBhv.setCfg({"weather.lookupConsent":true}, done)`，`typeof zuPetBhv !== "undefined"` 守卫；默认不发起查询；查询经 `zuPetClient.request("pet-lib-env-query", …, done, 30000)`（`request` 方法由主 Agent 公开，缺 → 状态「需完全重启后可用」）。
 - **城市落盘（v594）**：面板里点「查询」（手动城市模式）或点选候选时，输入框里的城市写入 sidecar `weather.city`（≤80 码点；与已存值相同不写）。右键菜单「查询天气」按这个键查——此前面板只把城市记在内存里，菜单恒以空城市查询被拒。面板回填时用已存城市预填输入框。
 - **空城市（v594）**：city 模式城市为空（去空白后）不发请求，状态行「请先填写城市名。」（`no_city`），回执 `{ok:false,error:"no_city"}`；菜单路径据此给出「去设置里填城市」的指引。
-- **结果卡（v594）**：有视图时在状态行下方渲染 `.zu-pet3-env-view`——与天气泡同源的 `zuPetEnvCardLines` 文本（地点 + 天气现象一行、气温 / 体感 / 湿度 / 风速一行、观测时间一行；IP 来源附「按 IP 粗估」），无视图时不占位；撤销同意随视图一起清空。此前查完只有一句「已更新。」，天气本身要去气泡里找。
+- **结果卡（v594）**：有视图时在状态行下方渲染 `.zu-pet3-env-view`——与天气泡同源的 `zuPetEnvCardLines` 文本（地点 + 天气现象一行、气温 / 体感 / 湿度 / 风速一行、观测时间一行；IP 来源附「按 IP 粗估」），无视图时不占位；撤销同意随视图一起清空；面板重挂（`mountSettings`）时按当前视图重画（重绘签名随挂载复位，v594 补）。此前查完只有一句「已更新。」，天气本身要去气泡里找。
 - **候选重查（v594）**：候选按钮点选后带坐标重查（§2.3 候选点选）；回执仍是 `ambiguous` 时重新列出候选（此前清空后不再画，用户面对同一句提示却无处可点）。
 - **点选记忆（v594）**：点选候选时把「城市归一名 → "纬度,经度"」记进渲染端 `localStorage`（`zusage3.petEnvPick`，≤16 条、超出丢最早），门面 `pickFor(city)` 读回。面板再查同名城市、右键菜单按 `weather.city` 查询时都先带上这份坐标——主进程重启后不用再选一遍。它只是查询提示，不是配置：授权与城市名仍只在 sidecar（sidecar 键集是严格校验，不为它加键）。「撤销同意并清除缓存」同时清掉它（选错了地点也靠它重来）。
 - **面板样式（v594）**：完整面板的行、药丸按钮、候选、结果卡由 06 的 `.zu-settings .zu-pet3-env-*` 规则承担（Token 包装写法同设置面板其它控件）；此前只有回退行有样式，完整面板按浏览器缺省渲染，「查询」「取消」粘成一串小字。

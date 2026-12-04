@@ -127,7 +127,7 @@ function petEnvPickCandidate(cands, city, country) {
   return hits === 1 ? hit : null;
 }
 
-/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方回落严格同名规则）。
+/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方照旧回 ambiguous 并重列候选，不替用户改选）。
    坐标来自本服务自己发出的 ambiguous 回执，渲染端原样带回；只用来在候选里认人，不拼进任何 URL。 */
 function petEnvPickByCoords(cands, city, pick) {
   const norm = petEnvNormCity(city);
@@ -399,7 +399,7 @@ function petEnvCreate(ctx) {
       return jsonFetchRetry(forecastUrlFor(place.latitude, place.longitude), PET_ENV_FORECAST_ROUTE, signal).then(function (json) {
         const view = petEnvViewFromForecast(json, place, now());
         if (!view) throw petEnvFail("unavailable", { detail: "forecast" });
-        cachePut(weatherCache, wkey, { view: view, at: now() }, PET_ENV_WEATHER_MAX);
+        cachePut(weatherCache, wkey, { view: view, at: now(), source: source }, PET_ENV_WEATHER_MAX);   // 记下来源：env-get 回执要带，渲染端重开后才知道要不要标「按 IP 粗估」
         return viewWithMeta(view, false, source);
       });
     });
@@ -410,7 +410,7 @@ function petEnvCreate(ctx) {
     weatherCache.forEach(function (v) { if (!best || v.view.fetchedAt > best.view.fetchedAt) best = v; });
     if (!best) return null;
     const stale = now() - best.view.fetchedAt > PET_ENV_WEATHER_TTL_MS;
-    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale };
+    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale, source: best.source === "ip" ? "ip" : "city" };
   }
 
   /* ---------- 动作 ---------- */
@@ -424,6 +424,8 @@ function petEnvCreate(ctx) {
       view: fresh ? fresh.view : null,
       fetchedAt: fresh ? fresh.view.fetchedAt : null,
       stale: fresh ? fresh.stale : false,
+      source: fresh ? fresh.source : null,
+      approximate: fresh ? fresh.source === "ip" : false,
       consent: { lookup: w.lookupConsent, ip: w.ipConsent, chatContext: w.chatContextConsent },
     })).catch(function () { });
   }

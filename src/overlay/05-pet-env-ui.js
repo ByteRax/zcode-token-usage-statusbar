@@ -118,13 +118,14 @@ var zuPetEnv = (function () {
     for (var i = 0; i < lines.length; i++) box.appendChild(elOf("div", i === 0 ? "zu-pet3-env-view-title" : "zu-pet3-env-view-line", lines[i]));
   }
 
-  /* 与 sidecar weather.mode 同步单选态（manual|ip）。 */
+  /* 与 sidecar weather.mode 同步单选态（manual|ip）。IP 模式只藏城市输入框，「查询 / 取消」留在面板里——
+     这一档同样要能手动查（v594：此前把整行一起隐藏，选了 IP 粗定位后面板里就没有按钮可点，只剩一句「未查询」）。 */
   function syncMode(mode) {
     if (!st.els) return;
     var ip = mode === "ip";
     if (st.els.modeIp) st.els.modeIp.checked = ip;
     if (st.els.modeManual) st.els.modeManual.checked = !ip;
-    if (st.els.cityRow) st.els.cityRow.style.display = ip ? "none" : "";
+    if (st.els.cityInput) st.els.cityInput.style.display = ip ? "none" : "";
   }
 
   function envGet(done) {
@@ -139,6 +140,11 @@ var zuPetEnv = (function () {
           st.view = typeof zuPetEnvValidateView === "function" ? zuPetEnvValidateView(res.view, Date.now()) : res.view;
           st.stale = res.stale === true;
           st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0;
+          /* 来源随回执恢复（v594）：面板重挂或渲染端热重载后，IP 来源的缓存视图仍要标「按 IP 粗估」 */
+          if (res.source === "ip" || res.source === "city") {
+            st.source = res.source;
+            st.approximate = res.approximate === true;
+          }
           if (st.state !== "loading") setState(res.stale ? "stale" : "ok");
         } else if (st.state !== "loading" && st.state !== "ok") {
           setState(st.state === "idle" ? "idle" : st.state);
@@ -358,6 +364,7 @@ var zuPetEnv = (function () {
       });
     }
     syncMode("manual");
+    st.viewSig = "";   // 新挂的结果卡是空节点：重绘签名随挂载复位，按当前视图重画（否则重挂后结果卡空白）
     setState(st.state === "idle" ? "idle" : st.state);
     envGet();
     return box;

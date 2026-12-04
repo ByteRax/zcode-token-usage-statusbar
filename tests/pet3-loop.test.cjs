@@ -269,6 +269,8 @@ test('loop: weather（v594）面板查询 → 同名候选 → 点选坐标 → 
   assert.equal(candBox.children.length, 0, '候选收起');
   assert.equal(byClass(box, 'zu-pet3-env-attr').textContent, 'Weather data by Open-Meteo.com (CC BY 4.0)', '署名行只在面板底部（结果卡不重复）');
   assert.deepEqual(plain(a.sandbox.zuPetEnv.pickFor('北京')), { latitude: 30.1, longitude: 107.2 }, '点选记忆在渲染端');
+  const g = await ask(a, 'pet-lib-env-get');
+  assert.deepEqual([g.ok, g.source, g.approximate], [true, 'city', false], 'env-get 回执带最新视图的来源（真实环境服务 → 真实分发器 → 渲染端）');
 
   /* 3a. 主进程重建后直接走菜单路径（城市名 + 点选记忆）：新实例的候选缓存是空的 → 联网取候选、按坐标认出；
    *     认定过一次后主进程自己记住了地点，只带城市名也直接采用 */

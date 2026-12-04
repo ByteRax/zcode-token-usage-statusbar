@@ -306,6 +306,29 @@ test("ipwho.is 的 fields 语义（v594 修复）：请求必须把 success 列�
   }
 });
 
+test("env-get 回执带最新视图的来源（v594）：ip 查询后 source=ip / approximate=true，更新的城市查询后 city / false，无视图 null / false；dispose 后清空", async () => {
+  const h = makeSvc({ cfgDoc: { weather: { lookupConsent: true, ipConsent: true } }, respond: makeFetcher({
+    "https://ipwho.is/": ipwhoFake(),
+    "https://geocoding-api.open-meteo.com/v1/search": function () { return geoResults([["上海", null, "中国", "CN", 31.2, 121.5]]); },
+    "https://api.open-meteo.com/v1/forecast": function () { return forecastJson(); },
+  }) });
+  const g0 = await callGet(h);
+  assert.deepEqual([g0.view, g0.source, g0.approximate], [null, null, false], "无视图");
+  const ip = await callQuery(h, { mode: "ip" });
+  assert.equal(ip.ok, true, JSON.stringify(ip));
+  const g1 = await callGet(h);
+  assert.deepEqual([g1.source, g1.approximate, g1.view.city], ["ip", true, ip.view.city], "IP 查询后：回执带 ip 来源");
+  assert.equal("latitude" in g1, false, "回执不带坐标");
+  h.advance(60000);
+  const city = await callQuery(h, { mode: "city", city: "上海" });
+  assert.equal(city.ok, true, JSON.stringify(city));
+  const g2 = await callGet(h);
+  assert.deepEqual([g2.source, g2.approximate, g2.view.admin1], ["city", false, null], "更新的城市查询成为最新视图：来源 city");
+  h.svc.dispose();
+  const g3 = await callGet(h);
+  assert.deepEqual([g3.view, g3.source, g3.approximate], [null, null, false], "dispose 后无视图");
+});
+
 test("ipwho success=false / 缺坐标 → unavailable", async () => {
   for (const body of [{ success: false }, { success: true, city: "X" }, { success: true, city: "X", latitude: 1 }]) {
     const h = makeSvc({
@@ -682,7 +705,7 @@ test("候选点选（v594）：ambiguous 后带 latitude/longitude 重查 → �
   assert.equal((await callQuery(h, { mode: "city", city: "北京" })).view.admin1, "北京市", "记住的选择跟着换");
 });
 
-test("候选点选（v594）：候选缓存丢失（主进程重启）后联网取候选再按坐标找；坐标对不上回落严格同名（再回 ambiguous）；单边/越界/ip 模式带坐标 → invalid", async () => {
+test("候选点选（v594）：候选缓存丢失（主进程重启）后联网取候选再按坐标找；坐标对不上 → 再回 ambiguous（不替用户改选）；单边/越界/ip 模式带坐标 → invalid", async () => {
   const geoOf = function () {
     return geoResults([
       ["北京", "北京市", "中国", "CN", 39.9042, 116.4074],
@@ -701,7 +724,7 @@ test("候选点选（v594）：候选缓存丢失（主进程重启）后联网�
   assert.equal(cold.view.admin1, "重庆市");
   assert.equal(geoCalls, 1, "候选缓存未命中：联网取一次候选后按坐标认出");
   const stale = await callQuery(h, { mode: "city", city: "北京", latitude: 12.34, longitude: 56.78 });
-  assert.equal(stale.error, "ambiguous", "坐标对不上任何同名候选：回落严格同名规则");
+  assert.equal(stale.error, "ambiguous", "坐标对不上任何同名候选：照旧 ambiguous，不替用户改选");
   assert.equal(stale.candidates.length, 2);
   assert.equal(geoCalls, 2);
   const notSameName = await callQuery(h, { mode: "city", city: "上海市", latitude: 30.1, longitude: 107.2 });

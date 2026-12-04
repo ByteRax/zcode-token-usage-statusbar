@@ -470,3 +470,64 @@ test("面板样式（v594）：06 里有完整天气面板的行 / 药丸按钮 
   }
   assert.equal(css.indexOf(".zu-pet3-env-cityrow>input[type=text]{flex:1 1 160px") >= 0, true, "城市输入框吃满整行");
 });
+
+test("IP 模式面板（v594 修复）：只隐藏城市输入框，「查询 / 取消」保留；点查询发 {mode:ip}，不带城市与坐标、不写 sidecar；切回手动城市输入框回来", async () => {
+  const IP_ON = { lookup: true, ip: true, chatContext: false };
+  const w = makeWorld({ consent: IP_ON, respond: function (action, payload) {
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, source: null, approximate: false, consent: IP_ON };
+    if (action === "pet-lib-env-query") return payload.mode === "ip" ? Object.assign(OK_REPLY(), { source: "ip", approximate: true }) : { ok: false, error: "invalid" };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick(); await tick();
+  const rowMode = byClass(p.section, "zu-pet3-env-row").filter((r) => r.tag === "div")[0];
+  assert.equal(p.cityInput.style.display, "", "手动城市：输入框可见");
+  assert.equal(p.queryBtn.disabled, false, "查询按钮可用");
+  rowMode.children[2].checked = true; rowMode.children[0].checked = false; rowMode.children[2].fire("change");   // 真实点「IP 粗定位」单选
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.cfgWrites)), [{ "weather.mode": "ip" }], "选 IP 粗定位写 sidecar");
+  assert.equal(p.cityInput.style.display, "none", "IP 模式：只藏城市输入框");
+  assert.equal(p.queryBtn.disabled, false, "IP 模式：查询按钮保留且可用（此前整行隐藏，面板里没有按钮可点）");
+  p.queryBtn.fire("click");
+  await tick(); await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(envQueries(w)[0].payload)), { mode: "ip" }, "IP 模式的查询不带 city / 坐标");
+  assert.deepEqual(JSON.parse(JSON.stringify(w.cfgWrites)).filter((x) => "weather.city" in x), [], "IP 模式查询不写城市");
+  assert.equal(p.view()[2], "观测 12:00 · 按 IP 粗估，可能受 VPN 影响", "IP 来源的标注");
+  rowMode.children[0].checked = true; rowMode.children[2].checked = false; rowMode.children[0].fire("change");   // 切回手动城市
+  await tick();
+  assert.equal(p.cityInput.style.display, "", "切回手动城市：输入框回来");
+});
+
+test("面板重挂后结果卡按当前视图重画（v594：重挂出的新结果卡是空节点，重绘签名必须随挂载复位）", async () => {
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action) {
+    if (action === "pet-lib-env-get") return { ok: true, view: VIEW, fetchedAt: VIEW.fetchedAt, stale: false, source: "city", approximate: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  let p = mountPanel(w);
+  await tick(); await tick();
+  assert.equal(p.view().length, 3, "首挂：env-get 带视图 → 结果卡");
+  w.zuPetEnv.unmountSettings();
+  p = mountPanel(w);   // 设置面板重建：同一文档上下文里再挂一次
+  await tick(); await tick();
+  assert.deepEqual(p.view(), ["🌦 北京 · 北京市 · 中国 — 小雨", "气温 8°C · 体感 6°C · 湿度 41% · 风速 12km/h", "观测 12:00"], "重挂：结果卡重画，城市来源不带 IP 标注");
+});
+
+test("IP 来源的缓存视图在面板重挂 / 渲染端重载后仍标「按 IP 粗估」（v594：env-get 回执带 source / approximate）；回执不带来源（旧主进程）不乱标", async () => {
+  const IP_ON = { lookup: true, ip: true, chatContext: false };
+  const mk = function (withSource) {
+    return makeWorld({ consent: IP_ON, respond: function (action) {
+      if (action === "pet-lib-env-get") return Object.assign({ ok: true, view: VIEW, fetchedAt: VIEW.fetchedAt, stale: false, consent: IP_ON }, withSource ? { source: "ip", approximate: true } : {});
+      return { ok: false, error: "unavailable" };
+    } });
+  };
+  const a = mk(true);
+  const pa = mountPanel(a);
+  await tick(); await tick();
+  assert.equal(pa.view()[2], "观测 12:00 · 按 IP 粗估，可能受 VPN 影响", "来源随回执恢复");
+  const st = JSON.parse(JSON.stringify(a.zuPetEnv.status()));
+  assert.deepEqual([st.source, st.approximate], ["ip", true], "status() 同步（气泡路径同用 st.source）");
+  const b = mk(false);
+  const pb = mountPanel(b);
+  await tick(); await tick();
+  assert.equal(pb.view()[2], "观测 12:00", "回执不带来源：按城市来源画，不乱标");
+});
