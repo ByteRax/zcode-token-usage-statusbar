@@ -1238,6 +1238,26 @@ class FoundationBaselineLockTests(unittest.TestCase):
                 self.assertIn(anchor, out)
                 self.assertNotIn("Traceback", out)
 
+    def test_snapshot_today_db_error_degrades_instead_of_crash(self):
+        # 基线既存缺陷（P01 审查 R10C 实测复现）：today 聚合先于明细绑定炸掉时，
+        # except 只重绑 4 个名字，today_cost/today_detail 未绑定 → 组帧
+        # UnboundLocalError 丢整帧（主泵每 tick 调 snapshot，schema 漂移/瞬时错误即触发）。
+        # 修后行为：today 零值、local_error 带原因、cost_usd 按不可得省略、整帧照常组装。
+        con = self._fixture_con()
+        con.executescript("drop table model_usage")   # 今日聚合与扫描必炸（no such table）
+        patches = self._patches(con)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            snap = zusage.snapshot(force_sid="s")   # 修复前此处抛 UnboundLocalError
+        self.assertEqual(snap["today"]["total"], 0)
+        self.assertEqual(snap["today"]["avg_tps"], 0)
+        self.assertTrue(snap["local_error"], "local_error 应带 sqlite 错误原因")
+        self.assertNotIn("cost_usd", snap["today"], "cost 不可得即省略，不伪造 0")
+        self.assertNotIn("models", snap["today"], "明细与 cost 同源同绑，一并省略（R09D MINOR 对称断言）")
+        self.assertEqual(snap["session"]["sid"], "")   # 本地明细不可用：会话分片空值形
+        self.assertEqual(snap["not_local"], ["s"], "force sid 未在本地命中，标记 not_local 供远端补齐")
+
 
 if __name__ == "__main__":
     unittest.main()
