@@ -283,7 +283,9 @@ def resolve_host(override=None, cfg=None, follow_agent=None):
     一字不变，想按机器自动选宿主的用户显式写 "host": "auto"。
     follow_agent（RaxBox Foundation P03 显式路由参数）：None/True=既有语义（无显式配置时
     按客户端构建跟随）；False=跳过 agent 跟随分支（WorkBuddy 构建里的新代码想显式读
-    ZCode 库时用，不必改 env/config）。显式配置（override/env/config）的优先级不受影响。"""
+    ZCode 库时用，不必改 env/config）。显式配置（override/env/config）的优先级不受影响；
+    config.host="auto" 属显式配置，False 下仍会按库存在性探测（要硬保证读 ZCode，
+    传 override 或确保 config 非 auto）。"""
     host = normalize_host(override) or normalize_host(_HOST_OVERRIDE)
     if host:
         return host
@@ -549,7 +551,6 @@ def registry_describe():
         "agents": registry_agents(),
         "aliases": registry_aliases(),
     }
-
 
 
 def _ts(ms):

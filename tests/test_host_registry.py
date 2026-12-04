@@ -2,7 +2,8 @@
 """RaxBox Foundation P03 host registry 契约测试（specs/raxbox-foundation.md §3）。
 
 验收矩阵 H01-H06：显式 host/agent 优先级、双宿主并存默认 zcode、未知宿主 fail-closed、
-能力域投影无假零、per-call 路由不写进程覆盖、registry 纯函数无副作用。
+能力域投影无假零、per-call 路由不写进程覆盖（H05，见 H02 类内用例）、registry 纯函数
+无副作用（H06）。
 registry 层是从既有常量/函数派生的只读内省（ADR-0002），本文件同时锁旧入口行为逐字不变。
 隔离：os.environ 清空 ZUSAGE_*/客户端指纹 env；config 走 _effective_host_cfg 替身，
 不读真实文件、不触真实库。
@@ -180,13 +181,39 @@ class H04CapabilityTests(HostRegistryBase):
         zcode_agent = next(a for a in describe["agents"] if a["agent"] == zusage.AGENT_ZCODE)
         wb_agent = next(a for a in describe["agents"] if a["agent"] == zusage.AGENT_WORKBUDDY)
         cli_agent = next(a for a in describe["agents"] if a["agent"] == zusage.AGENT_CLI)
-        self.assertIn("overlay", zcode_agent["domains"]["presentation"])
-        self.assertIn("updater", zcode_agent["domains"]["action"])
-        self.assertIn("rate_line", zcode_agent["domains"]["data"])
-        self.assertNotIn("updater", wb_agent["domains"]["action"])
-        self.assertNotIn("rate_line", wb_agent["domains"]["data"])
-        self.assertEqual(cli_agent["domains"]["presentation"], [], "cli 无浮层")
+        # 精确相等：无遗漏也无发明（R03R 第一轮——in 域断言挡不住发明条目注入）
+        self.assertEqual(zcode_agent["domains"],
+                         {"data": ["mcp", "rate_line"], "presentation": ["overlay"],
+                          "action": ["commands", "updater"]})
+        self.assertEqual(wb_agent["domains"],
+                         {"data": ["mcp"], "presentation": ["overlay"], "action": ["commands"]})
+        self.assertEqual(cli_agent["domains"],
+                         {"data": ["mcp"], "presentation": [], "action": ["commands"]})
         self.assertEqual(describe["capability_domains"], ("data", "presentation", "action"))
+
+    def test_follow_agent_false_still_honors_auto_config(self):
+        # follow_agent 只跳 agent 跟随分支；config.host="auto" 是显式配置，
+        # False 下仍按库存在性探测（R03R 第一轮：交汇点钉死，防 auto 分支被误门控）
+        self.patch_agent(zusage.AGENT_WORKBUDDY)
+        zcode_db = Path(self.tmp.name) / "zcode.db"
+        wb_db = Path(self.tmp.name) / "workbuddy.db"
+        with mock.patch.object(zusage, "_effective_host_cfg",
+                               side_effect=lambda cfg=None, **kw: cfg_host("auto")), \
+                mock.patch.object(zusage, "zcode_db_path", return_value=zcode_db), \
+                mock.patch.object(zusage, "workbuddy_db_path", return_value=wb_db):
+            zcode_db.write_bytes(b"")
+            self.assertEqual(zusage.resolve_host(cfg=CFG, follow_agent=False),
+                             zusage.HOST_ZCODE, "auto：zcode 库在场即 zcode")
+            self.assertEqual(zusage.host_source(cfg=CFG, follow_agent=False), "auto")
+            zcode_db.unlink()
+            wb_db.write_bytes(b"")
+            self.assertEqual(zusage.resolve_host(cfg=CFG, follow_agent=False),
+                             zusage.HOST_WORKBUDDY, "auto：zcode 缺失且 wb 在场→workbuddy")
+
+    def test_registry_agents_stable_order(self):
+        # R08R 第一轮：agents 顺序未锁定（AGENTS + (AGENT_CLI,) 的拼接形态）
+        self.assertEqual([a["agent"] for a in zusage.registry_agents()],
+                         [zusage.AGENT_ZCODE, zusage.AGENT_WORKBUDDY, zusage.AGENT_CLI])
 
     def test_registry_shape_stable(self):
         describe = zusage.registry_describe()
