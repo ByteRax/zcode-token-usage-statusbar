@@ -1,0 +1,142 @@
+"use strict";
+// 市场挂载模块测试公共夹具：ctx 桩（照 tests/extension-phase1.test.cjs 的写法）+ 假引擎。
+// 假引擎记录调用，但 setCredential 只记录 has/length，绝不保留 token 原文——
+// sentinel 用例（[MC-EXT-11]）要扫描 harness 收集的一切出口，夹具自己也不能留原文。
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const flush = async () => {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const QUOTE = (instrumentId, price) => ({
+  instrumentId, price, change: 1.2, changePercent: 0.42, open: price - 6, high: price + 3,
+  low: price - 8, previousClose: price - 1.2, volume: 1234, currency: "USD", quoteUnit: "USD/oz",
+});
+const RESULT = (data, extra = {}) => Object.assign({
+  data, source: { providerId: "sina", fallbackFrom: [] },
+  timing: { fetchedAt: 1700000000000, providerTimestamp: 1700000000000, tradingDate: "2026-12-04" },
+  quality: { status: "ok", freshness: "live", marketStatus: "unknown", missingFields: [], warnings: [] },
+  error: null, generation: 3,
+}, extra);
+
+/* ctx 桩：记录 slots / commands / views / settings / log / workbench 全部调用。 */
+function createCtx(opts = {}) {
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-market-"));
+  // 挂载模块有清单声明门（清单没有市场贡献就完全静默）：默认造一份已声明市场贡献的插件目录，
+  // 模拟整合后的真实布局；opts.marketManifest === false 时指向无清单目录（照常挂载，宿主裁决）。
+  let pluginDir = null;
+  if (opts.marketManifest !== false) {
+    pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-plugin-"));
+    fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, ".zcode-plugin", "plugin.json"), JSON.stringify({
+      name: "zcode-token-usage-statusbar",
+      extension: { contributes: { views: [{ id: "market", title: { "zh-CN": "市场行情" } }], commands: [{ id: "open-market" }] } },
+      slots: {
+        "sidePane.launcher": [{ id: "market", title: { "zh-CN": "市场行情" }, target: { view: "market" } }],
+        "composer.status": [{ id: "market-chip", title: { "zh-CN": "行情" }, target: { command: "open-market" } }],
+      },
+    }));
+  }
+  const store = { values: Object.assign({}, opts.settings) };
+  const settingsListeners = [];
+  const slotUpdates = [];
+  const logLines = [];
+  const openedViews = [];
+  const registeredViews = {};
+  const registeredCommands = {};
+  const workbenchCalls = { visibleSessions: 0, startDraft: [], draftError: opts.draftError || null };
+  const ctx = {
+    extension: { id: "zcode-token-usage-statusbar", version: "1.5.30",
+      path: pluginDir || path.resolve(__dirname, "..", "..", "plugins", "zcode-token-usage-statusbar"), dataPath },
+    log: {
+      info: (...a) => logLines.push(["info", ...a]),
+      warn: (...a) => logLines.push(["warn", ...a]),
+      error: (...a) => logLines.push(["error", ...a]),
+    },
+    slots: { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); if (opts.slotThrows) throw new Error("slot boom"); } },
+    views: {
+      register(id, def) { registeredViews[id] = def; return { dispose() {} }; },
+      async open(id, scope) { openedViews.push({ id, scope }); },
+    },
+    commands: { register(id, run) { registeredCommands[id] = run; return { dispose() {} }; } },
+    env: { async get() { return { locale: opts.locale || "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+    context: { async get() { return null; }, onDidChange() { return { dispose() {} }; } },
+    workbench: {
+      async visibleSessions() { workbenchCalls.visibleSessions += 1; return []; },
+      onDidChange() { return { dispose() {} }; },
+      async startDraft(input) {
+        workbenchCalls.startDraft.push(input && input.text);
+        if (workbenchCalls.draftError) { const e = new Error("no window"); e.code = workbenchCalls.draftError; throw e; }
+      },
+    },
+    settings: {
+      async get() { return { values: Object.assign({}, store.values) }; },
+      async update(patch) {
+        // 宿主语义：values ≤64 键、键须在 userConfig、成功后触发 onDidChange（同键不可既写又清）
+        if (patch.clear) { for (const k of patch.clear) delete store.values[k]; }
+        if (patch.values) {
+          for (const [k, v] of Object.entries(patch.values)) {
+            const t = typeof v;
+            if (t !== "string" && t !== "number" && t !== "boolean") throw errCode("invalid-input");
+            store.values[k] = v;
+          }
+        }
+        const snapshot = Object.assign({}, store.values);
+        for (const fn of settingsListeners.slice()) { try { fn({ values: snapshot }); } catch { /* ignore */ } }
+      },
+      onDidChange(fn) { settingsListeners.push(fn); return { dispose() { const i = settingsListeners.indexOf(fn); if (i >= 0) settingsListeners.splice(i, 1); } }; },
+    },
+  };
+  function errCode(code) { const e = new Error(code); e.code = code; return e; }
+  return { ctx, store, settingsListeners, slotUpdates, logLines, openedViews, registeredViews, registeredCommands, workbenchCalls,
+    cleanup() {
+      try { fs.rmSync(dataPath, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (pluginDir) { try { fs.rmSync(pluginDir, { recursive: true, force: true }); } catch { /* ignore */ } }
+    } };
+}
+
+/* 假引擎：deps.marketEngine 注入。query 按 capability 分派（opts.respond 可覆盖）。 */
+function createFakeEngine(opts = {}) {
+  const calls = { activate: 0, deactivate: 0, applyConfig: [], query: [], refresh: [], probe: [],
+    subscribe: [], unsubscribe: [], setCredential: [], onEventCbs: [], clearCache: 0 };
+  const respond = opts.respond || ((q) => {
+    if (q.capability === "instrument.search") {
+      return RESULT([{ instrumentId: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: "现货黄金" }]);
+    }
+    if (q.capability === "quote.batch") return RESULT(q.params.instrumentIds.map((id) => QUOTE(id, 2391.5)));
+    if (q.capability === "quote.latest") return RESULT(QUOTE(q.instrumentId, 2391.5));
+    if (q.capability === "calendar.economic") return RESULT([{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }]);
+    if (q.capability === "news.feed") {
+      return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000,
+        title: "美联储会议纪要发布", summary: "联储官员讨论利率路径", url: "https://example.com/a", importance: 3, tags: [] }],
+        cursor: { providerId: "jin10", queryHash: "h", opaque: "cur1" }, hasMore: false });
+    }
+    return RESULT(null, { error: { code: "unavailable" } });
+  });
+  const L = {
+    activate: async () => { calls.activate += 1; },
+    deactivate: () => { calls.deactivate += 1; },
+    dispose: () => {},
+    state: () => ({ role: "owner", enabled: true, generation: 3, status: "active" }),
+    applyConfig: (cfg) => calls.applyConfig.push(cfg),
+    query: async (q) => { calls.query.push(q); return respond(q); },
+    refresh: async (scope) => { calls.refresh.push(scope); return [RESULT(QUOTE("x", 1))]; },
+    subscribe: (demand) => {
+      calls.subscribe.push(demand);
+      return { subscriberId: demand.subscriberId, unsubscribe() { calls.unsubscribe.push(demand.subscriberId); } };
+    },
+    unsubscribe: (sid) => calls.unsubscribe.push(sid),
+    health: async () => ({ generation: 3, owner: { instanceId: "fake", startedAt: 1, endpointKind: "unix" } }),
+    probe: async (providerId, capability) => { calls.probe.push({ providerId, capability }); return RESULT({ ok: true }); },
+    setCredential: (profileId, value) => calls.setCredential.push({ profileId, has: value !== null, length: value ? value.length : 0 }),
+    onEvent: (cb) => { calls.onEventCbs.push(cb); return () => { const i = calls.onEventCbs.indexOf(cb); if (i >= 0) calls.onEventCbs.splice(i, 1); }; },
+    clearCache: () => { calls.clearCache += 1; },
+  };
+  return { calls, module: { VERSION: "test", PROTOCOL_VERSION: 1, createMarketLifecycle: () => L, connectGateway: () => { throw new Error("not used"); } } };
+}
+
+module.exports = { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT };
