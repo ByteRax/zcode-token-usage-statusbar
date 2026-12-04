@@ -110,7 +110,8 @@ service.dispose()                 // 同步、幂等：disable + 释放全部资
 ### 4.1b 引擎对外 API（`market-engine.cjs` 的导出；挂载模块只用这一层）
 
 ```js
-module.exports = { VERSION, PROTOCOL_VERSION, createMarketLifecycle, connectGateway };
+module.exports = { VERSION, PROTOCOL_VERSION, PROVIDER_ADMISSION, createMarketLifecycle, connectGateway };
+  // PROVIDER_ADMISSION：准入登记的只读快照，供挂载层在模块关闭、不启动引擎时显示数据源准入状态
 createMarketLifecycle({ dataPath, now?, log?, budgetStore? }) → L
   // 宿主设置与传输不在这里注入：配置由挂载模块读宿主设置后用 L.applyConfig 下发；
   // 传输与登记表由 lifecycle 按跨层符号表在内部装配。
@@ -126,6 +127,7 @@ L.subscribe(demand): handle|null；L.unsubscribe(subscriberId)
 L.health(): HealthSnapshot | { role:"peer", …owner 的快照 } | { role:"none", … }
 L.probe(providerId, capability): Promise<MarketResult>   // 诊断页「测试连接」，有界
 L.setCredential(profileId, value|null): void             // owner：该凭据档代际 fence；peer：no-op
+L.clearCache(): void             // 同步、幂等：清 L2 缓存与 last-good；不清预算、不动熔断、不发请求；peer / none 时 no-op
 L.onEvent(cb): () => void        // cb({ type, at, generation, … })；dispose 后不再回调
 connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, request, close }
 ```

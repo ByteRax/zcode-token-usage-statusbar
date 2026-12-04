@@ -24,6 +24,9 @@ const SNAPSHOT_SECTIONS = ["overview", "watchlist", "quotes", "calendar", "news"
 const CHIP_MODES = ["fixed", "compact", "hidden"];
 const COLOR_MODES = ["cn", "intl"];
 const PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
+/* 准入状态镜像（数据契约 §6）：与 market-engine.cjs 导出的 PROVIDER_ADMISSION 同源。模块关闭时不 require 引擎，
+ * 设置页靠这份镜像显示；引擎已加载后以引擎导出为准。两处一致性由整合用例锁定。 */
+const ADMISSION = Object.freeze({ sina: "BLOCKED", tencent: "BLOCKED", eastmoney: "BLOCKED", jin10: "BLOCKED" });
 const ROUTE_CAPABILITIES = ["quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "instrument.search"];
 const PROBE_COOLDOWN_MS = 60000;   // probe 用户显式冷却（总纲 §4.2 只说「冷却内 rate_limit」，值取 60s）
@@ -433,6 +436,7 @@ function createMarketMount(ctx, deps) {
         log: { info: (...a) => logScrubbed("info", ...a), warn: (...a) => logScrubbed("warn", ...a), error: (...a) => logScrubbed("error", ...a) },
       });
       engine.L = L;
+      engine.mod = mod;
       engine.loaded = true;
       return L;
     } catch (e) {
@@ -442,6 +446,11 @@ function createMarketMount(ctx, deps) {
       logScrubbed("warn", "market engine unavailable:", e && e.code ? e.code : "load_failed");
       return null;
     }
+  }
+  function admissionOf(id) {
+    const list = engine.mod && Array.isArray(engine.mod.PROVIDER_ADMISSION) ? engine.mod.PROVIDER_ADMISSION : null;
+    const hit = list ? list.find((e) => e && e.id === id) : null;
+    return hit && (hit.admission === "APPROVED" || hit.admission === "BLOCKED") ? hit.admission : (ADMISSION[id] || "BLOCKED");
   }
   function engineConfig() {
     return {
@@ -636,7 +645,7 @@ function createMarketMount(ctx, deps) {
     return capProjection(Object.assign({
       section, at: Date.now(), generation: engine.generation, locale,
       module: moduleBrief(),
-      sources: { approved: 0 },   // A 冻结事实：登记表四源全 BLOCKED（数据契约 §6）；B 阶段改由引擎 health 派生
+      sources: { approved: PROVIDER_IDS.filter((id) => admissionOf(id) === "APPROVED").length },
       prefs: { colorMode: cfg.market_color_mode },
     }, extra));
   }
@@ -665,8 +674,7 @@ function createMarketMount(ctx, deps) {
             market_color_mode: cfg.market_color_mode, market_mcp_enabled: cfg.market_mcp_enabled,
           },
           credential: { hasKey: credentialHas },   // 凭据只出 hasKey（总纲 §5.4）
-          // admission 是 A 冻结事实（登记表全 BLOCKED，数据契约 §6）；B 阶段改由引擎 health 派生
-          providers: PROVIDER_IDS.map((id) => ({ id, enabled: cfg.market_providers[id].enabled, admission: "BLOCKED" })),
+          providers: PROVIDER_IDS.map((id) => ({ id, enabled: cfg.market_providers[id].enabled, admission: admissionOf(id) })),
           limits: { watchMax: WATCH_MAX, highFreqMax: HIGH_FREQ_MAX, draftMaxChars: DRAFT_MAX_CHARS },
         },
         error: null,
@@ -915,9 +923,8 @@ function createMarketMount(ctx, deps) {
       }
       case "cache.clear": {
         if (a.confirm !== true) return { ok: false, error: { code: "invalid-input" } };   // last-good 清除需确认
-        if (!engine.active || !engine.L || typeof engine.L.clearCache !== "function") {
-          return { ok: false, error: { code: "unsupported" } };   // 引擎可选能力；冻结 API（总纲 §4.1b）暂未列
-        }
+        if (!engine.active || !engine.L) return { ok: false, error: { code: cfg.market_enabled ? "unsupported" : "disabled" } };
+        if (typeof engine.L.clearCache !== "function") return { ok: false, error: { code: "unsupported" } };
         try { engine.L.clearCache(); return { ok: true }; } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
       }
       case "settings.reset": {
@@ -936,7 +943,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: res && res.data ? res.data : null };
       }
       case "news.search": {
-        if (typeof a.keyword !== "string" || a.keyword.length < 1 || a.keyword.length > 64) {
+        if (typeof a.keyword !== "string" || a.keyword.length < 1 || a.keyword.length > 32) {   // 上限同数据契约 §1
           return { ok: false, error: { code: "invalid-input" } };
         }
         if (a.range !== undefined && !["24h", "week"].includes(a.range)) return { ok: false, error: { code: "invalid-input" } };

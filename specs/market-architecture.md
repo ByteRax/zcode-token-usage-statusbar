@@ -195,10 +195,10 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `cache.clear` | `{}` | 清 L2 + last-good（last-good 清除需确认标志 `{confirm:true}`，缺省 `invalid-input`） |
 | `settings.reset` | `{ confirm:true }` | 清行情键（不含凭据；凭据单独 clear）；缺确认 `invalid-input` |
 | `news.more` | `{ cursor }` ≤64 | 游标只能来自同 provider/query/generation（总纲 DATA_CONTRACT） |
-| `news.search` | `{ keyword:1..64, range? }` | 未实现远程搜索 → `unsupported`，仅本地缓存过滤 |
+| `news.search` | `{ keyword:1..32, range? }` | 未实现远程搜索 → `unsupported`，仅本地缓存过滤 |
 | `calendar.filter` | `{ range?, minImportance?, keyword? }` | 同 snapshot.calendar |
 | `draft.create` | `{ kind:"news"|"quote", id }` | §4.7；`startDraft` 失败码透传，另返回 `copyText` 供降级复制 |
-| `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却内 `rate_limit` |
+| `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却 60 秒内再点回 `rate_limit` |
 | `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §9.2 的宿主侧启用 |
 
 ### 4.3 资源 `ui://market/state`

@@ -137,8 +137,9 @@ admission、熔断态、预算用量与下次探测时间；全部字段脱敏�
 ```js
 module.exports = {
   VERSION,            // 引擎版本（本模块自有，不进 overlay.js 的代际台账）
+  PROVIDER_ADMISSION, // 准入登记的只读快照（冻结数组），供挂载层在模块关闭时显示数据源准入状态
   PROTOCOL_VERSION,   // 网关协议版本，当前 1（总纲 §4.2 的 "v":1）
-  createMarketLifecycle,  // (deps) → { start(), stop(), dispose(), service? }：owner 选举 + 引擎装配 + 网关
+  createMarketLifecycle,  // (deps) → L（总纲 §4.1b 的全部方法，含 clearCache）：owner 选举 + 引擎装配 + 网关
   connectGateway,         // (endpoint, {auth, role, instanceId, timeoutMs}) → 一次性客户端 {handshake, request, close}
 };
 ```
