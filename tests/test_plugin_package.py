@@ -142,7 +142,9 @@ class PluginPackageTests(unittest.TestCase):
         # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时，specs/smart-pet-animations.md）
         # 72 = 68 + 05-pet-env-core.js / 05-pet-env-ui.js / 05-pet-chat-core.js / 05-pet-chat-ui.js
         #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗，specs/smart-pet-env-chat.md）
-        self.assertEqual(len(parts), 72)
+        
+        # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
+        self.assertEqual(len(parts), 73)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

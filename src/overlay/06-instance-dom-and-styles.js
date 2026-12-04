@@ -465,8 +465,16 @@
      *     现在按界面语言显示动作名：动画能力核新增 ZU_PET_ANIM_NAMES（全集 60 项中英名；其中 30 项与预览页姿态按钮的既有文案逐字相同，
      *     同一动作全插件只有一个叫法）与门面 zuPetAnim.name(animId, langEn)；条目 id、顺序、禁用态与原因都不变，不在表里的 id 原样返回
      *     （specs/smart-pet-animations.md §9；预览按钮文案与名表的一致性由 overlay-pet-anim-core 测试守住）。
+     * → v603 套餐限额恢复自动续跑（specs/quota-auto-resume.md）：宿主 5 小时限额横幅（v4-session-quota-banner）在场即记录会话与重置时刻，到点（+90s）经 quota-refresh 强刷确认额度恢复（fiveHour 窗口 percent≤90 或重置时刻前移；无数据按宿主时间放行）后，复用 v108 兜底通道（官方 E2E 输入桥 setText + 发送键 click）向同一会话发送固定续跑文案，只发一次；门控前置（会话切换丢弃/流式中不打断/草稿非空不动/桥未就绪与发送键不可用 +2min 重试、至多 3 次）；30 分钟冷却防循环；进程级单例观察器 + 30s 自续约链（stale 自停），无 body 浮层无样式表；⚙ 套餐额度分区开关（zu-qresume，zusage3.autoResume 缺省关显式 1 开，关闭零足迹）；额度 chip tooltip 增挂起/已发送/放弃状态行（zuQarTipStatus）；inject-main、快照协议、Python 零改动
+     * → v604 审查修复批（自动续跑）：重试排程随 attempts 落镜像，3 次预算跨热重载成立（原实现镜像 attempts 恒 0、换代重置预算）；额度展示特性门（planQuota）关闭时跳过确认按宿主横幅时刻放行（quota-refresh 该状态下静默无操作，原实现会空转 3 次误判放弃）；多源 fiveHour 窗口同时匹配改 AND（别家账号先恢复不早发）；v4-stop 按几何可见判定（display:none 残留节点不再把可发送误判成生成中）；FATAL qrErr 计数与 qrErrLast 异常串分离
+     * → v605 复审修复批（自动续跑）：额度确认的 matched 只计 ok 且非 stale 的源——快照对失败源保留最近成功窗口并标 stale，双端点其一持续 401 时其陈旧 percent=100 曾把可发送永久否决成 gaveup（全 stale 时按无匹配落回宿主横幅时刻放行）；镜像补 nextTryAt 并在读回时保留（原实现热重载落进重试窗口会把剩余预算按缓冲时刻提前烧掉）；镜像形状锁与规格 §6 同步
+     * → v606 限额恢复自动续跑开关迁区（用户规格）：行自「套餐额度」分区整体迁入「ZCode 增强」分区首位（q-autorun 之前），文案逐字节不变——该功能不依赖额度 chip 显示，放额度分区受 planQuota 特性门连带隐藏反而错位；09 分片两处 planQuota 变更白名单摘除 zu-qresume（分区外不再受特性门拦截，change/syncPanel 按类名认领零改动）
+     * → v607 限额恢复自动续跑提前恢复检测（用户实问「用了重置卡能否检测到」）：原实现只认宿主横幅标定时刻，重置卡提前恢复时白等到点；现挂起满 5 分钟起经 quota-poke 软刷新（30s 防抖、门关不发），额度数据明确显示已恢复（fresh 源 percent≤90 或重置时刻前移，stale 源不参与）即提前续跑，仅发一次与既有门控不变
+     * → v608 与 main 合流（宠物线台账 v590–v600 并入；其 v595/v600 与本线初版撞号、b7b14458 已记载顺延事实，本线 v603–v610 为顺延重编，撞号双方条目并存）
+     * → v609 复审修复批（自动续跑提前检测，第 4 轮 3 MAJOR + 2 MINOR）：额度数据整体缺席（quota_enabled 关且无重置徽标链时主进程从不推 quota 键）对早发 fail-closed——原实现在两条缺席早退上无视 forEarly 恒按「无匹配放行」，零证据即发送且横幅在场时每约 35 分钟白发一条；早发尝试独立预算 3 次（进程内 earlyAttempts/earlyNext/earlyDone，不落镜像不烧到点预算），到点分支加 resetAt+90s 守卫——原实现早发 defer 的 +2min 会塌缩到点前到点路径（无匹配放行提前 37 小时发送 / 预算提前烧光到点永不触发）；撤除 quota-poke 软刷新（实测 poke 只触达重置卡族 resetStates、从不刷新适配器源 states，早发检测实际依托既有 10 分钟 TTL 低频轮询，恢复后 ≤约 11 分钟可检出）；测试夹具横幅时刻改动态生成（写死日期到点即腐烂）
+     * → v610 复审顺手修（自动续跑第 5 轮 3 MINOR，无 BLOCKER/MAJOR）：宿主改口出新重置时刻时早发三字段（earlyAttempts/earlyDone/earlyNext）一并归零——原实现旧窗早发预算耗尽会封死新窗的提前检测（到点路径不受影响）；条目形状注释补 early 三字段；早发用例标题与「不新增任何请求」断言对齐
      */
-    var VERSION = "v601";
+    var VERSION = "v610";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3227,6 +3235,7 @@
          v583 起聚合原「通用」区的桌面宿主增强开关（后台标识/双转圈/平滑光标/项目图标/完整路径/命令中心加宽，
          行为键与行级 mobileMode 门逐字节不变——远控页面没有桌面任务侧栏/输入卡/主进程，这些行照旧不渲染） */
       '<section class="zu-settings-section" data-sec="zcode-enhance"' + secHiddenAttr("zcode-enhance") + '><div class="cap">' + L("ZCode 增强", "ZCode enhancements") + '</div><div class="zu-settings-card">' +
+      settingRow('<input type="checkbox" class="zu-qresume">', L("限额恢复自动续跑", "Auto-resume after limit reset"), L("会话因 5 小时套餐限额中断（输入框上方出现限额横幅）时记录该会话；限额重置后自动在输入框填入「继续刚才因套餐额度用尽而中断的任务。」并发送，仅一次。发送前要求草稿为空、没有进行中的回复，并尽力确认额度已恢复；30 分钟内不重复触发。默认关闭。", "When a session is interrupted by the 5-hour plan limit (the banner above the composer), it is recorded; after the limit resets, a continue message is typed into the same composer and sent once. Requires an empty draft, no running reply, and best-effort confirmation that quota has recovered; no repeat within 30 minutes. Off by default.")) +
       settingRow('<input type="checkbox" class="zu-q-autorun">', L("会话结束后自动执行排队问题", "Auto-run stuck queue items"), L("仅当 ZCode 自己的队列自动执行被卡住时接管：会话空闲后排队项仍长时间不动（例如 /goal 干完活但收尾验证没跑），代替你逐条点击「立即」。出错暂停、手动停止或你手动暂停的队列不会被触碰。默认关闭。", "Takes over only when ZCode's own queue auto-run is stuck: items stay queued long after the session goes idle (e.g. a /goal finished its work but never ran its completion check) — clicks Send now for you, one by one. Queues paused by errors, manual stops, or paused manually are never touched. Off by default.")) +
       /* v523（issue #587）：后台运行中标识显示开关。关闭后插件完全不注入标识、行首恢复宿主原生内容；
          纯渲染端偏好，下一个对账周期（≤1200ms）即生效，无需重启（v583 自通用区迁入） */

@@ -388,6 +388,8 @@
       if (qe) qe.checked = state.quotaEnabled;
       var re = panel.querySelector(".zu-rst-enable");   // v135：勾选态由主进程推送的 resetBadgeEnabled 决定
       if (re) re.checked = state.resetBadge;
+      var qr = panel.querySelector(".zu-qresume");   // v603：纯渲染端偏好，localStorage 直读（缺省关）
+      if (qr && typeof zuQarEnabled === "function") qr.checked = zuQarEnabled();
       var ie = panel.querySelector(".zu-insights-entry");   // v504：勾选态由主进程推送的 insightsEntryEnabled 决定
       if (ie) { ie.checked = state.insightsEntryEnabled !== false; ie.disabled = !state.insightsEntrySupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
@@ -3467,6 +3469,10 @@
             showSourceFeedback(field.dataset.src, !result.ok, false);
           });
         }
+        return;
+      }
+      if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好（specs/quota-auto-resume.md）
+        if (typeof zuQarSetPref === "function") zuQarSetPref(!!t2.checked);
         return;
       }
       if (t2.classList.contains("zu-quota-enable")) {
