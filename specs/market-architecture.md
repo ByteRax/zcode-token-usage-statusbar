@@ -155,8 +155,10 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
   `~/.zcode/cli/plugins/data/zcode-token-usage-statusbar@zusage-marketplace/`（46 字节；早先按 28 字节的裸 id 估算的
   余量作废）；宿主在 `activate` 前已 `mkdir -p`（`pub:` registry.ts:86–98）。与 MCP server 的 `${ZCODE_PLUGIN_DATA}`
   同值（§1 表 #7）。
-- POSIX socket 路径按**字节**计（UTF-8：中文目录名每字 3 字节），不含结尾 NUL 的上限：macOS **104**、Linux **107**。
-  macOS 数字是宿主自带 Node（v24.21，darwin 27）实测：104 字节可 `listen`，105 报 `EINVAL`；放不下时 `listen` 直接失败。
+- POSIX socket 路径按**字节**计（UTF-8：中文目录名每字 3 字节），不含结尾 NUL 的上限：macOS **103**、Linux **107**。
+  取客户端里最严的一个：macOS 上 Node（宿主自带 v24.21，darwin 27 实测）104 字节仍可 `listen` / `connect`，
+  但 MCP 服务是 Python，CPython 的 `socket` 对 ≥104 字节直接报 `AF_UNIX path too long`（实测 103 可连）——
+  端点 104 字节时引擎与命令行都正常、唯独 MCP 连不上（真机实证）。放不下时 `listen` 直接报 `EINVAL`。
   预算表（以 `<home>` 展开后计）：
 
 | 分量 | 字节 |
@@ -166,15 +168,15 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `zcode-token-usage-statusbar@zusage-marketplace` | 46 |
 | `/market/` | 8 |
 | `gw.sock` | 7 |
-| 合计（示例 home） | **98** / 104 可用 |
+| 合计（示例 home） | **98** / 103 可用 |
 
-  余量只有 6。**端点判定只有一个入口 `mktEndpointForDir(dir)`**（`lifecycle/00-owner.cjs`），三步按序：
+  余量只有 5。**端点判定只有一个入口 `mktEndpointForDir(dir)`**（`lifecycle/00-owner.cjs`），三步按序：
   1. `<dir>/gw.sock` 放得下 → 用它；
-  2. 放不下 → 改用短文件名 `<dir>/m.s`（省 4 字节，端点仍在本目录，余量 10）；
+  2. 放不下 → 改用短文件名 `<dir>/m.s`（省 4 字节，端点仍在本目录，余量 9）；
   3. 仍放不下 → **不启用网关**：不建 `market/` 目录、不参选、不监听、不写任何文件，状态
      `role:"none" / status:"failed" / reason:"endpoint-too-long"`（诊断页 `notes` 可见）。不回退到 loopback，也不写半截路径。
 
-  macOS 上 `<home>` ≤ 18 字节走 `gw.sock`、≤ 22 字节走 `m.s`、更长即 `endpoint-too-long`（Linux 为 21 / 25）。
+  macOS 上 `<home>` ≤ 17 字节走 `gw.sock`、≤ 21 字节走 `m.s`、更长即 `endpoint-too-long`（Linux 为 21 / 25）。
   真机取证的隔离实例 HOME 落在长路径下会直接命中第 3 步，取证要用 `/private/tmp/` 下的短 HOME。
 - Windows：`\\.\pipe\zusage-market-<sha256(market 目录)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §5.8。
 

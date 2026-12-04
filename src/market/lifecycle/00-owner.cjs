@@ -38,10 +38,11 @@ function mktMarketDirOf(dataPath) {
   return mktPath.join(String(dataPath || ""), "market");
 }
 
-// POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限：macOS 实测 104 字节可 listen、105 报 EINVAL
-// （宿主自带 Node v24.21 / darwin 27，2026-12-04）；Linux sun_path 108 取 107。Windows 具名管道无路径限制。
+// POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
+// 但 MCP 服务是 Python，CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long（实测 103 可连）→ 取 103；
+// Linux sun_path 108 取 107。Windows 具名管道无路径限制。
 function mktSocketPathMaxBytes() {
-  return process.platform === "darwin" ? 104 : 107;
+  return process.platform === "darwin" ? 103 : 107;
 }
 
 // 端点路径的唯一判定点（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false

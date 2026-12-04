@@ -117,6 +117,18 @@ function lastCalls(svc, name) {
 
 // 异步 spawn：等子进程退出并收集输出。不要用 spawnSync —— 它会阻塞本进程事件循环，
 // 而 --health 打的网关就活在本进程里（握手无人应答 → 子进程超时假红）。
+// 让 Python 真连一次本机套接字端点：退出码 0 = 连上；PATH 上没有 python3 → "SKIP"
+function pythonConnect(endpoint) {
+  return new Promise((resolve) => {
+    const code = "import socket,sys\ns=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\ntry:\n    s.connect(sys.argv[1]); s.close(); sys.exit(0)\nexcept OSError as e:\n    sys.stderr.write(str(e)); sys.exit(3)\n";
+    const c = spawn("python3", ["-I", "-c", code, endpoint], { stdio: ["ignore", "ignore", "pipe"] });
+    const timer = setTimeout(() => { c.kill("SIGKILL"); resolve("TIMEOUT"); }, 8000);
+    c.on("error", (e) => { clearTimeout(timer); resolve(e.code === "ENOENT" ? "SKIP" : "ERR:" + e.code); });
+    c.stderr.on("data", () => {});
+    c.on("close", (code2) => { clearTimeout(timer); resolve(code2); });
+  });
+}
+
 function runNode(args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const c = spawn(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -643,9 +655,10 @@ test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false
 });
 
 // ---- 端点路径预算（架构分册 §3.8）。真机回归：隔离实例的长 HOME 让 listen 直接报 EINVAL ----
-// POSIX socket 路径按字节计，上限 macOS 104 / Linux 107（宿主自带 Node 实测：104 可 listen、105 报 EINVAL）。
-// 下面两条不写死「内核一定收」：LC-19 的 owner 是真 listen，上限常量偏大会被内核拒绝而翻红。
-const SOCK_MAX = process.platform === "darwin" ? 104 : 107;
+// POSIX socket 路径按字节计，上限 macOS 103 / Linux 107。macOS 不取 Node 实测的 104：MCP 服务是 Python，
+// CPython 的 socket 对 ≥104 报 AF_UNIX path too long。下面两条不写死「一定连得上」：LC-19 的 owner 是真 listen、
+// 还让 Python 真连一次，上限常量偏大就翻红。
+const SOCK_MAX = process.platform === "darwin" ? 103 : 107;
 
 // 造一个 dataPath，使 <dataPath>/market/<file> 的字节数恰为 want；han=true 时用中文名（每字 3 字节）
 function dataPathFor(work, file, want, han) {
@@ -736,6 +749,11 @@ test("[MC-LC-19] 超长回退 m.s：gw.sock 放不下而 m.s 放得下 → 以 m
     assert.strictEqual(L2.state().role, "owner", "恰好到上限仍能 listen");
     assert.ok(fs.statSync(endpointOf(dataPath2)).isSocket());
     assert.strictEqual(fs.existsSync(path.join(marketDirOf(dataPath2), "m.s")), false, "没有回退文件");
+    // 跨语言边界：端点恰好等于上限时，MCP 服务用的 Python 也要能连上——macOS 上 Node 可到 104 字节，
+    // CPython 的 socket 对 ≥104 直接报 AF_UNIX path too long（真机实证：引擎与命令行都正常、唯独 MCP 连不上）
+    const py = await pythonConnect(endpointOf(dataPath2));
+    assert.notStrictEqual(py, "TIMEOUT", "python connect 卡住");
+    if (py !== "SKIP") assert.strictEqual(py, 0, "Python socket.connect 必须能连上恰好到上限的端点，退出码 " + py);
   } finally {
     L.dispose();
     P.dispose();

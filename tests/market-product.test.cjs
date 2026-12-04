@@ -416,7 +416,7 @@ test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 mar
     ? process.getActiveResourcesInfo().filter((k) => k === "ListenSocket" || k === "TCPSocketWrap" || k === "TCPSocket").length : null);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprod8-"));
   // <dataPath>/market/m.s 恰好超上限 1 字节 → gw.sock 与 m.s 都放不下（与 lifecycle 测试同一构造法）
-  const k = (process.platform === "darwin" ? 104 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
+  const k = (process.platform === "darwin" ? 103 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
   const dataPath = path.join(work, "x".repeat(k));
   const sockets0 = sockets();
   const h = createCtx({ settings: { market_enabled: true }, dataPath });
