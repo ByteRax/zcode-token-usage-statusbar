@@ -247,6 +247,9 @@ test('English UI uses the English strings', () => {
   assert.match(b.tip, /config\.json/);
 });
 
+/* 纵深防御用例：ready 帧携带 remote_missing 行超出移动端 loader 的帧完整性契约
+ * （真实链路 zuMobileSelectView 会把可疑行 fail-closed 降级，校验归 overlay-mobile-context
+ * 套件）；这里在裸帧层锁定 08 分片 mobile 分支对 remote_missing 的抑制不被回退。 */
 test('mobile ready frame suppresses the unsynced badge even when the remote query never succeeded', () => {
   const h = harness({ mobile: true }); setup(h);
   const row = remoteRow({ requests: 0, total: 0, remote_host: '', remote_target: '',
@@ -254,7 +257,10 @@ test('mobile ready frame suppresses the unsynced badge even when the remote quer
   h.window.__zusageUpdate({ remote_evidence: true, scope_bindings: BINDINGS, mine: 'sid_main',
     recent: [row], session: row, last: row.last_turn, today: {}, remote_today: {},
     remote_enabled: false, not_local: [],
-    mobile: { taskId: 'sid_main', binding: IDENT, scopeKind: 'remote', state: 'ready' } });
+    mobile: { taskId: 'sid_main', binding: 'b1', state: 'ready' } });
   assert.ok((h.window.__zuBarHtml || '').indexOf('等待当前会话数据') < 0, 'mobile frame must be past the waiting early-return');
+  const b = remoteBadge(h);
+  assert.ok(b.plain, 'suppressed view still renders the plain 远端 badge');
+  assert.ok(!b.unsynced);
   assert.doesNotMatch(h.window.__zuBarHtml || '', /远端未同步/);
 });
