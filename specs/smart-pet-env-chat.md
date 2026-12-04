@@ -131,9 +131,20 @@
 
 - `status()` / `open(petKey, anchorRect)` / `close()` / `send(petKey, text, done)` / `cancel()` / `history(petKey, done)` / `remove(petKey, done)` / `isOpen()` / `dispose()`。
 - 浮窗：根节点 body 级、`position:fixed`（按 anchorRect 定位、视口钳制）、`z-index:var(--zu-ui-z-modal,…)`、`-webkit-app-region:no-drag`、`.zu-pet3-chat-*` 类名、自有 `<style>` 单例注入；**body 级根的三处登记（`ZU_UI_ROOTS`/no-drag 联合规则/启动自清）由主 Agent 在 `00-ui-a`/`06`/`00-boot` 完成**（见 F-integration.md）。
-- 结构：标题（宠物名+关闭钮）、模型来源行、历史滚动区（`overflow:auto`，屏幕缩小可滚）、输入区（textarea 常驻不被遮挡，Enter 发送/Shift+Enter 换行）、发送/停止、错误重试（用户主动再点发送）、历史轮数下拉（0/2/6/10/20，写 `chat.historyRounds`）、清理历史（确认后 `pet-lib-chat-delete`）、关闭恢复焦点并取消在途。
-- 文本一律 `textContent`；长消息默认钳高、点击展开完整；不读主会话、无工具/图片/语音/附件；手机远控不新增桌宠 UI（`document.body.classList.contains("zu-mobile")` 等既有形态不挂——以守卫简化为：仅桌面注入链调用时创建）。
+- **拖动（v595，用户选定「拖标题栏、只在本次运行记住」）**：标题栏是拖动把手（按钮除外），Pointer Events + `setPointerCapture`，监听器只挂在浮窗自己的节点上（拖动本身不挂 document / window 监听）；移动中整窗钳在视口内。位置记在模块状态，关闭再开沿用；渲染端热重载产生的新模块从默认定位开始（anchorRect，放不下换到左侧，视口钳制）。不写 localStorage、不跨重启。
+- **调大小（v595）**：右下角把手拖动改宽高，最小 280×220、最大不超视口（与 CSS 的 `max-width` / `max-height` 同口径），改大小后位置重新钳制；大小同样只在本次运行记住；默认仍 340×440。
+- **窗口缩放跟随（v595）**：浮窗开着期间挂 `resize` 监听——宿主窗口缩小 / 放大（最大化 → 半屏、拖边框）时把记住的大小与位置按新视口收回（收回即记住，再放大不自动变回）。不跟随的话，贴边的浮窗会整个跑到屏幕外、标题栏也拖不到（隔离实例实测）。监听只在浮窗开着时存在：没开不挂，关窗、dispose 即摘。
+- 结构（v595 重排）：
+  - 标题栏：「和 <宠物显示名> 聊天」（原生宠物经 `zuMascotDisplayName`，宠物键到物种的映射在 `zuPetChatKindOfPetKey`；第三方宠物与取不到名字时回「伙伴」）+ 模型名（过长省略）+「⋯」+「✕」。
+  - 「⋯」菜单：浮窗内绝对定位的小面板（不新建 body 级根），放历史轮数下拉（0/2/6/10/20，写 `chat.historyRounds`）、模型来源下拉、清理历史（确认后 `pet-lib-chat-delete`）。点菜单外的任何位置（含浮窗内）、Esc、关窗都会收起；Esc 先收菜单、菜单没开才关窗。「点外面」的 document `pointerdown` 监听只在菜单开着时存在，收起即摘。
+  - 历史滚动区：每条消息 = 元信息行（角色名 · 时间 HH:MM；用户是「我」，助手是宠物显示名；时间取不到就不显示）+ 正文；本地台词保留「本地台词」标注；长消息（>160 字或含换行）默认折叠为 5 行（正文按整行截断、带省略号）并在气泡右下角显示「展开 ▾」，点击气泡切换展开 / 收起（提示随之变「收起 ▴」、回到正文末尾）；只有长消息可折叠，短气泡点击无反应。
+  - 输入区：textarea 高度随内容自适应（约 1–6 行），Enter 发送 / Shift+Enter 换行；一个动作按钮：空闲时「发送」（没有可发文本或能力缺失时禁用），回答中变「停止」（点击发 cancel）。
+  - 状态行：左边状态文案（过长省略），右边「今日 AI x/y」（模型来源为「本地」时不显示——本地台词不消耗预算）。
+  - 错误重试仍是用户主动再点发送；关闭恢复焦点并取消在途。
+- 文本一律 `textContent`；长消息默认折叠为 5 行、点击展开完整；不读主会话、无工具/图片/语音/附件；手机远控不新增桌宠 UI（`document.body.classList.contains("zu-mobile")` 等既有形态不挂——以守卫简化为：仅桌面注入链调用时创建）。
 - 能力缺失（caps.chat.supported=false 或 `zuPetClient.request` 缺失）：输入禁用+「需完全重启后可用」状态行。
+- 无周期定时器；不加 scroll 监听；拖动 / 调大小过程中实时夹紧，浮窗关着时的视口变化在下次 open 时收回。
+- 浮窗几何与宠物名映射是 `05-pet-chat-core.js` 的纯函数（`zuPetChatFitPos` / `zuPetChatFitSize` / `zuPetChatKindOfPetKey` / `zuPetChatTimeLabel`），UI 与测试共用。
 
 ## 6. 验收场景（对应 G07/G08 的自动化部分）
 

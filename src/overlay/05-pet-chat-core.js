@@ -116,3 +116,36 @@ function zuPetChatSupportedOf(caps) {
   if (!chat || chat.supported !== true) return { supported: false, reason: (chat && chat.reason) || "restart-required" };
   return { supported: true };
 }
+
+/* ---------- 浮窗几何与宠物名（v595，specs §5.4）---------- */
+var ZU_PET_CHAT_MIN_W = 280, ZU_PET_CHAT_MIN_H = 220, ZU_PET_CHAT_DEF_W = 340, ZU_PET_CHAT_DEF_H = 440;
+/* 与 05-pixel-mascot.js 的 ZU_MASCOT_PETKEY_NATIVE 同一张表的反向（物种 → 身份键）；测试锁定两边一致 */
+var ZU_PET_CHAT_NATIVE_KIND = { g: "glm", c: "clawd", k: "cat", d: "dragon", w: "whale", m0: "cowboy", m1: "shades", m2: "wizard", m: "minicrab" };
+
+function zuPetChatClamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+/* 大小钳制：不低于最小尺寸、不超视口（与浮窗 CSS 的 max-width:calc(100vw - 16px) / max-height:calc(100vh - 24px) 同口径；
+   视口比最小尺寸还小时以视口为准）。 */
+function zuPetChatFitSize(w, h, vw, vh) {
+  var mw = Math.min(ZU_PET_CHAT_MIN_W, vw), mh = Math.min(ZU_PET_CHAT_MIN_H, vh);
+  return { w: zuPetChatClamp(w, mw, Math.max(mw, vw - 16)), h: zuPetChatClamp(h, mh, Math.max(mh, vh - 24)) };
+}
+
+/* 位置钳制：整窗留在视口内（窗比视口大时贴左 / 贴顶）。 */
+function zuPetChatFitPos(left, top, w, h, vw, vh) {
+  return { left: zuPetChatClamp(left, 0, Math.max(0, vw - w)), top: zuPetChatClamp(top, 0, Math.max(0, vh - h)) };
+}
+
+/* 身份键 → 原生物物种名（native:g → glm）；第三方宠物与未知键 → null。 */
+function zuPetChatKindOfPetKey(petKey) {
+  var m = /^native:([a-z0-9]+)$/.exec(String(petKey || ""));
+  return m && Object.prototype.hasOwnProperty.call(ZU_PET_CHAT_NATIVE_KIND, m[1]) ? ZU_PET_CHAT_NATIVE_KIND[m[1]] : null;
+}
+
+/* 消息时间标签 HH:MM（本地时区）；at 是毫秒数或可解析字符串，取不到回空串。 */
+function zuPetChatTimeLabel(at) {
+  var n = typeof at === "number" ? at : (typeof at === "string" && at ? Date.parse(at) : NaN);
+  if (!(typeof n === "number" && isFinite(n) && n > 0)) return "";
+  var d = new Date(n);
+  return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
+}

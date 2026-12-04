@@ -121,3 +121,46 @@ test("轮数档与能力守卫", () => {
   assert.deepEqual(host(zuPetChatSupportedOf({})), { supported: false, reason: "restart-required" });
   assert.deepEqual(host(zuPetChatSupportedOf({ chat: "junk" })), { supported: false, reason: "restart-required" });
 });
+
+/* ---------- v595：浮窗几何与宠物名映射（specs §5.4）---------- */
+const {
+  zuPetChatFitSize, zuPetChatFitPos, zuPetChatKindOfPetKey, zuPetChatTimeLabel, ZU_PET_CHAT_NATIVE_KIND,
+} = sandbox;
+
+test("大小钳制（v595）：最小 280×220、最大不超视口（与浮窗 CSS 的 max-width / max-height 同口径）；视口比最小值还小时以视口为准", () => {
+  assert.deepEqual(host(zuPetChatFitSize(340, 440, 1024, 768)), { w: 340, h: 440 }, "范围内原样");
+  assert.deepEqual(host(zuPetChatFitSize(10, 10, 1024, 768)), { w: 280, h: 220 }, "低于最小值：抬到最小值");
+  assert.deepEqual(host(zuPetChatFitSize(9999, 9999, 1024, 768)), { w: 1008, h: 744 }, "超过视口：收到 100vw - 16 / 100vh - 24");
+  assert.deepEqual(host(zuPetChatFitSize(9999, 9999, 200, 100)), { w: 200, h: 100 }, "视口比最小值小：以视口为准");
+  assert.deepEqual(host(zuPetChatFitSize(340, 440, 300, 250)), { w: 284, h: 226 }, "小视口：收到视口减留白");
+});
+
+test("位置钳制（v595）：整窗留在视口内；窗比视口大时贴左 / 贴顶", () => {
+  assert.deepEqual(host(zuPetChatFitPos(100, 50, 340, 440, 1024, 768)), { left: 100, top: 50 }, "范围内原样");
+  assert.deepEqual(host(zuPetChatFitPos(-50, -10, 340, 440, 1024, 768)), { left: 0, top: 0 }, "左上越界");
+  assert.deepEqual(host(zuPetChatFitPos(5000, 5000, 340, 440, 1024, 768)), { left: 684, top: 328 }, "右下越界");
+  assert.deepEqual(host(zuPetChatFitPos(500, 500, 2000, 2000, 1024, 768)), { left: 0, top: 0 }, "窗比视口大");
+});
+
+test("宠物键到物种名（v595）：与 05-pixel-mascot.js 的身份键表互为反向；第三方与未知键回 null", () => {
+  assert.equal(zuPetChatKindOfPetKey("native:g"), "glm");
+  assert.equal(zuPetChatKindOfPetKey("native:m2"), "wizard");
+  for (const bad of ["lib:some-pack", "native:zzz", "native:", "native", "", null, undefined, "NATIVE:G", "native:g x"]) {
+    assert.equal(zuPetChatKindOfPetKey(bad), null, String(bad));
+  }
+  const mascot = readOverlayPart("05-pixel-mascot.js");
+  const m = /var ZU_MASCOT_PETKEY_NATIVE = \{([^}]*)\}/.exec(mascot);
+  assert.ok(m, "舞台的身份键表还在原处（表挪走了要同步改这条测试）");
+  const forward = {};
+  for (const [, kind, key] of m[1].matchAll(/([a-z]+):\s*"([a-z0-9]+)"/g)) forward[key] = kind;
+  assert.ok(Object.keys(forward).length >= 9, "舞台表解析到条目");
+  assert.deepEqual(host(ZU_PET_CHAT_NATIVE_KIND), forward, "两张表互为反向，逐项一致");
+});
+
+test("消息时间标签（v595）：毫秒数与可解析字符串给 HH:MM；0 / 负数 / 坏值回空串", () => {
+  const d = new Date(2026, 11, 4, 8, 5);
+  assert.equal(zuPetChatTimeLabel(d.getTime()), "08:05");
+  assert.equal(zuPetChatTimeLabel(d.toISOString()), "08:05", "ISO 字符串按本地时区显示同一时刻");
+  assert.equal(zuPetChatTimeLabel(new Date(2026, 0, 1, 23, 59).getTime()), "23:59");
+  for (const bad of [0, -1, NaN, null, undefined, "", "not a date", {}, []]) assert.equal(zuPetChatTimeLabel(bad), "", String(bad));
+});
