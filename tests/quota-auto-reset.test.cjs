@@ -116,6 +116,7 @@ test("auto-reset classify: A/B/C buckets", () => {
   assert.equal(Q.classifyAutoUseFailure({ code: "network_error" }), "C");
   assert.equal(Q.classifyAutoUseFailure({ code: "rate_limited" }), "C");
   assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 400, msg: "指定的重置次数不可用，请刷新后重试" } }), "B");
+  assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 400, msg: "重置次数不可用" } }), "B");   // 单词语料：删「不可用」关键词必红（M7）
   assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 401, msg: "登录状态已过期" } }), "A");
   assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 500, msg: "未知错误" } }), "C");
 });
@@ -174,11 +175,16 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
   if (cfgObj) writeCfg(cfgObj);
   const clock = { t: T0 };
   const calls = [];
-  const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0 };
+  const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0, credsSwapped: false, swapCredsAtQuotaCall: 0 };
   const credsObj = {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
     "oauth:bigmodel:access_token": encryptValue("oauth.tok"),
     "oauth:zai:access_token": encryptValue("zai.oauth.tok"),
     zcodejwttoken: encryptValue("zcode.jwt.tok"),
+  };
+  const credsObj2 = {   // 换凭据用单例（不同明文 → 不同指纹）
+    "oauth:bigmodel:access_token": encryptValue("oauth.tok.2"),
+    "oauth:zai:access_token": encryptValue("zai.oauth.tok.2"),
+    zcodejwttoken: encryptValue("zcode.jwt.tok.2"),
   };
   const client = Q.createQuotaClient({
     env: Object.assign({}, ENV),
@@ -187,7 +193,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
     settingPath: path.join(dir, "no-setting.json"),
     readFile: (p) => {
       if (String(p).indexOf("config.json") >= 0) return JSON.parse(fs.readFileSync(p, "utf8"));   // 配置真读（路径区分于凭据桩）
-      return credsObj;
+      return state.credsSwapped ? credsObj2 : credsObj;
     },
     quotaEnabled: () => quotaGate,
     resetEnabled: () => true,
@@ -195,7 +201,9 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
     fetchImpl: (url, init) => {
       if (url.indexOf("/api/biz/subscription/list") >= 0) return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, data: [] }) });
       if (url.indexOf("/api/monitor/usage/quota/limit") >= 0) {
-        const first = state.quotaCalls++ === 0;
+        const nth = ++state.quotaCalls;
+        if (state.swapCredsAtQuotaCall === nth) state.credsSwapped = true;   // 复核腿上换密文：POST 前凭据指纹复验命中
+        const first = nth === 1;
         calls.push({ kind: "quota", url });
         const pct = !first && state.recheckPercent != null ? state.recheckPercent : state.quotaPercent;
         return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => quotaBody(pct, T0 + 3 * HOUR) });
@@ -326,5 +334,19 @@ test("auto-reset integration: C-class timeout retries once with the SAME idempot
   assert.equal(bodies[0], bodies[1]);   // 同一幂等键（服务端去重安全）
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
   assert.equal(h.calls.filter((c) => c.kind === "use").length, 2);   // 成功后不再重试
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: credential changed between decision and POST vetoes with cred_changed, recovers after", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  h.state.swapCredsAtQuotaCall = 2;   // 首次开火的复核腿上换密文 → POST 前指纹复验命中
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "cred_changed"));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // 换凭据后绝不发写请求
+  h.state.credsSwapped = false;   // 换回凭据：下轮结算用新凭据正常开火
+  h.clock.t = T0 + 3 * 60000;
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
   fs.rmSync(h.dir, { recursive: true, force: true });
 });

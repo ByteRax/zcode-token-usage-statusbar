@@ -4258,7 +4258,11 @@ function createQuotaClient(opts) {
       return;
     }
     const cred = resolveResetCred(RESET_FAMILIES[0]);
-    if (!cred || cred.decryptFailed || cred.team || !cred.oauth || !cred.jwt) return;   // 评估已过，执行前再验一次
+    if (!cred || cred.decryptFailed || cred.team || !cred.oauth || !cred.jwt) {   // 评估已过，执行前再验一次；缺失可观测（不计数）
+      autoSt.lastResult = { ok: false, at: t, veto: "cred_unavailable" };
+      if (onUpdate) onUpdate();
+      return;
+    }
     const exp = jwtExpMs(cred.jwt);
     if (exp && exp - t < EXP_SOON_MS) return;   // JWT 临期不发（同 reset 主链纪律）
     fireAutoReset(d.decision, cfg, cred);
@@ -4306,8 +4310,8 @@ function createQuotaClient(opts) {
       }
       if (cfg2.dryRun) { autoSt.lastResult = { dryRun: true, at: now(), wouldUse: true }; return; }   // 复核后配置改回 dry_run
       const useRes = await j.http.post(RESET_ORIGIN + RESET_USE_PATH, {
-        authorization: /^Bearer\s/i.test(cred.jwt) ? cred.jwt : "Bearer " + cred.jwt,
-        "X-Bigmodel-Authorization": cred.oauth,
+        authorization: /^Bearer\s/i.test(cred2.jwt) ? cred2.jwt : "Bearer " + cred2.jwt,
+        "X-Bigmodel-Authorization": cred2.oauth,   // 用复验后的 cred2：指纹算法未来变化也不会静默带上旧 jwt
         "Bigmodel-Target-Type": "PERSONAL",
         "content-type": "application/json",
       }, ctl, JSON.stringify({ idempotency_key: idemKey, reset_type: "FIVE_HOUR" }));
