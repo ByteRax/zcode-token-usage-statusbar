@@ -109,7 +109,7 @@
 
 - `status()` / `query(mode, city, done, pick)` / `cancel(done)` / `cached()` / `showBubble(rec, petKey, view)` / `mountSettings(el)`。`pick`（v594，可选）是点选的候选对象（带 `latitude`/`longitude`），只在 city 模式透传进请求；缺省时请求形状不变。
 - 首次查询前 `mountSettings` 渲染：数据使用说明（查询哪些服务、发什么、不发什么）、网络权限单独勾选（`weather.lookupConsent`）、IP 粗定位单独勾选（`weather.ipConsent`）、模式选择（IP 粗定位/手动城市）、手动城市输入（无需 IP）、查询按钮与状态行（**IP 粗定位模式下只隐藏城市输入框，「查询 / 取消」保留**，点查询发 `{mode:"ip"}`、不带城市与坐标、不写 sidecar——v594 修复：此前把整行一起隐藏，选了 IP 粗定位后面板里就没有按钮可点，只剩一句「未查询」）、署名 "Weather data by Open-Meteo.com"（CC BY 4.0）、撤销同意（清缓存+取消在途）。
-- **挂载回填（v594 补）**：面板每次挂载（`mountSettings`——含启动时在文档外的那次，以及之后每次设置面板 DOM 重建）都按 sidecar 现值回填模式单选、两个授权勾选和已存城市（`zuPetBhv.cfg()` 每次现读，不发请求；预填输入框不算用户操作、不写 sidecar）；cfg 还没读到时先按手动城市，广播到达后同步。此前挂载写死「手动城市」而 cfg 订阅不重放现值——已是 IP 粗定位的用户重开面板看到的是手动城市、点查询按城市模式发。授权的本地镜像照旧由挂载时那次 `pet-lib-env-get` 回执与 cfg 广播喂（启动即挂载，所以右键菜单一启动就判得对），不改。
+- **挂载回填（v594 补）**：面板每次挂载（`mountSettings`——含启动时在文档外的那次，以及之后每次设置面板 DOM 重建）都按 sidecar 现值回填模式单选、两个授权勾选和已存城市（`zuPetBhv.cfg()` 每次现读，不发请求；预填输入框不算用户操作、不写 sidecar）；cfg 还没读到时先按手动城市，广播到达后同步。此前挂载写死「手动城市」而 cfg 订阅不重放现值——已是 IP 粗定位的用户重开面板看到的是手动城市、点查询按城市模式发。授权的本地镜像照旧由挂载时那次 `pet-lib-env-get` 的回执与 cfg 广播喂——启动即挂载并拉取授权，回执落地后右键菜单就判得对；回执落地前的极短窗口内、或回执失败（无重试）时仍是「未授权」，要等下次挂载或广播才补上（既有形态），本条不改。
 - 同意写入经 `zuPetBhv.setCfg({"weather.lookupConsent":true}, done)`，`typeof zuPetBhv !== "undefined"` 守卫；默认不发起查询；查询经 `zuPetClient.request("pet-lib-env-query", …, done, 30000)`（`request` 方法由主 Agent 公开，缺 → 状态「需完全重启后可用」）。
 - **城市落盘（v594）**：面板里点「查询」（手动城市模式）或点选候选时，输入框里的城市写入 sidecar `weather.city`（≤80 码点；与已存值相同不写）。右键菜单「查询天气」按这个键查——此前面板只把城市记在内存里，菜单恒以空城市查询被拒。面板回填时用已存城市预填输入框。
 - **空城市（v594）**：city 模式城市为空（去空白后）不发请求，状态行「请先填写城市名。」（`no_city`），回执 `{ok:false,error:"no_city"}`；菜单路径据此给出「去设置里填城市」的指引。
