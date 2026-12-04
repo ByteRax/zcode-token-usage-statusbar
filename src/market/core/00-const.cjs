@@ -11,6 +11,7 @@ const MKT_PROTOCOL_VERSION = 1;
 const MKT_HOSTS = [
   "hq.sinajs.cn",
   "stock2.finance.sina.com.cn",
+  "quotes.sina.cn",
   "qt.gtimg.cn",
   "web.ifzq.gtimg.cn",
   "ifzq.gtimg.cn",
@@ -74,6 +75,7 @@ const MKT_TTL = {
   calendarMs: 6 * 3600 * 1000,
   newsMs: 5 * 60 * 1000,
   newsSearchMs: 10 * 60 * 1000,
+  ohlcMs: 10 * 60 * 1000,
   backgroundMultiplier: 4,
 };
 
@@ -85,10 +87,10 @@ const MKT_DAILY_BUDGET = {
   jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
 };
 
-/* 能力集合（契约分册 §1）：A 阶段可路由的 8 个 + 仅冻结占位。 */
+/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图与 MCP 暂不消费）。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
-  "chart.sparkline", "calendar.economic", "news.feed", "news.search",
+  "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
 ];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
@@ -110,6 +112,9 @@ const MKT_QUERY_PARAMS = {
   "chart.sparkline": {
     range: { type: "enum", values: ["1h", "4h", "1d"] },
     buckets: { type: "int", min: 12, max: 120 },
+  },
+  "chart.ohlc": {
+    limit: { type: "int", min: 1, max: 320 },   // 日线条数，缺省 120
   },
   "calendar.economic": {
     range: { type: "enum", values: ["today", "tomorrow", "week"] },

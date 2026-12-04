@@ -9,6 +9,8 @@
  *   sh/sz 指数（2026-12-05 实测）：[0]名称 [1]今开 [2]昨收 [3]现价 [4]最高 [5]最低 [30]日期 [31]时间；
  *        [8] 成交量上证按手、深证按股（与腾讯手数对照：上证相等、深证差 100 倍），口径不一致 → 不取。
  *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
+ * 日K kline（quotes.sina.cn，仅 sh/sz 指数，2026-12-05 实测）：行 {day, open, high, low, close, volume}，量为股；
+ * 上证 10 根与腾讯逐根一致（腾讯量是手，×100 后等于这里）。
  * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
  * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
 "use strict";
@@ -106,7 +108,8 @@ function mktSinaParseStock(f, instrumentId, nowMs) {
 
 function mktSinaCreate(instruments) {
   const byId = Object.create(null);
-  for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.sina) byId[ins.id] = ins;
   }
   const quoteIds = [];
@@ -122,6 +125,12 @@ function mktSinaCreate(instruments) {
     const ins = mktIsOwn(byId, instrumentId);
     return ins && ins.providerSymbols.sina ? ins.providerSymbols.sina : null;
   }
+  /* 日K：新浪现成接口只覆盖 A 股指数（sh/sz）。 */
+  const ohlcIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && /^(sh|sz)\d{6}$/.test(String(ins.providerSymbols.sina || ""))) ohlcIds.push(ins.id);
+  }
+
   function intradaySymbolFor(instrumentId) {
     const s = symbolFor(instrumentId);
     if (!s || s.indexOf("hf_") !== 0) return null;
@@ -141,6 +150,7 @@ function mktSinaCreate(instruments) {
       { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: quoteIds.slice(), quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+      { capability: "chart.ohlc", instrumentIds: ohlcIds, quality: "live", limits: { maxBars: 320, maxBodyBytes: 1024 * 1024 } },
     ],
   };
 
@@ -245,10 +255,30 @@ function mktSinaCreate(instruments) {
     return { points: points.slice(-want), providerTimestamp: points[points.length - 1].timestamp, warnings: [] };
   }
 
+  /* 日K（scale=240 即日线）。 */
+  async function executeOhlc(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym || !/^(sh|sz)\d{6}$/.test(sym)) throw mktErr("unsupported", "sina: no daily kline for instrument");
+    const limit = request.params && request.params.limit != null ? request.params.limit : 120;
+    const url = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=" + encodeURIComponent(sym) +
+      "&scale=240&ma=no&datalen=" + String(limit);
+    let rows;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
+      rows = provParseJson(provDecodeUtf8(res.bytes), "新浪日K JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "sina", "chart.ohlc"); }
+    if (!Array.isArray(rows) || !rows.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    const bars = provBars(rows, (r) => (r && typeof r === "object" ? [r.day, r.open, r.high, r.low, r.close, r.volume] : null), 1);
+    if (!bars.length) throw mktErr("unavailable", "sina kline: no usable rows", { detail: "empty-series" });
+    return { bars: bars.slice(-limit) };
+  }
+
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
     if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    if (request.capability === "chart.ohlc") return executeOhlc(request, call);
     throw mktErr("unsupported", "sina: capability not declared");
   }
 

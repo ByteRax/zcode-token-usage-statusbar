@@ -165,6 +165,10 @@ function mktCreateService(deps) {
       const range = q.params && q.params.range ? q.params.range : "1d";
       return { bucket: "intraday", key: q.instrumentId + "|" + range, idKey: q.instrumentId + "|" + range };
     }
+    if (capability === "chart.ohlc") {
+      const limit = q.params && q.params.limit != null ? q.params.limit : 120;
+      return { bucket: "intraday", key: q.instrumentId + "|ohlc|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };
+    }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
       const kw = q.params && q.params.keyword ? q.params.keyword : "";
@@ -190,6 +194,7 @@ function mktCreateService(deps) {
     if (capability === "quote.latest") ttl = scenario === "chip" ? refreshBaseSeconds * 1000 : MKT_TTL.watchlistMs;
     else if (capability === "quote.batch") ttl = MKT_TTL.watchlistMs;
     else if (capability === "chart.intraday") ttl = MKT_TTL.intradayMs;
+    else if (capability === "chart.ohlc") ttl = MKT_TTL.ohlcMs;
     else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;
     else if (capability === "news.feed") ttl = MKT_TTL.newsMs;
     else if (capability === "news.search") ttl = MKT_TTL.newsSearchMs;
@@ -347,6 +352,24 @@ function mktCreateService(deps) {
         tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
       };
     }
+    if (capability === "chart.ohlc") {
+      const ins = mktInstrumentOf(q.instrumentId);
+      const qualityWarnings = [];
+      if (ins && ins.unitUnverified) qualityWarnings.push("unit-unverified");
+      const bars = payload.bars;
+      const last = bars[bars.length - 1];
+      return {
+        data: { instrumentId: q.instrumentId, interval: "1d", bars },
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        providerTimestamp: fetchedAt,   // 日线一天只变一次：取数成功即视为 live（同日历 / 快讯的口径）
+        freshness: "live",
+        // 日线 timestamp 是交易日的 UTC 零点；加 12 小时再按市场时区取日，各时区都落回交易日当天
+        tradingDate: last ? mktTradingDate(ins ? ins.timezone : "UTC", last.timestamp + 12 * 3600e3) : null,
+      };
+    }
     if (capability === "calendar.economic") {
       /* range 过滤按 Asia/Shanghai 自然日（金十事件以北京时间为准）；minImportance / keyword 同步过滤。 */
       const t = fetchedAt;
@@ -424,6 +447,15 @@ function mktCreateService(deps) {
       for (const p of pts) {
         if (!p || p.timestamp == null || p.timestamp <= last) throw mktErr("invalid_data", "points not ascending", { detail: "time-order" });
         last = p.timestamp;
+      }
+    } else if (capability === "chart.ohlc") {
+      const bars = Array.isArray(payload.bars) ? payload.bars : null;
+      if (!bars || !bars.length) throw mktErr("invalid_data", "provider returned no bars");
+      let last = -Infinity;
+      for (const b of bars) {
+        if (!b || b.timestamp == null || b.timestamp <= last) throw mktErr("invalid_data", "bars not ascending", { detail: "time-order" });
+        if (!(b.open > 0 && b.high > 0 && b.low > 0 && b.close > 0)) throw mktErr("invalid_data", "bar prices invalid", { detail: "invalid-ohlc" });
+        last = b.timestamp;
       }
     } else if (capability === "calendar.economic") {
       if (!Array.isArray(payload.events)) throw mktErr("invalid_data", "provider returned no events array");

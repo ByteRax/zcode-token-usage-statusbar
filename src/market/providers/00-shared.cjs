@@ -102,6 +102,28 @@ function provQuote(o) {
   };
 }
 
+/* 日 K 行 → OHLCBar（契约分册 §3）：pick(row) 给出 [日期, 开, 高, 低, 收, 量]；日期取交易日的 UTC 零点
+ * （只表示日期，不是交易时刻）。升序去重；任一价格缺失或非有限数的行丢弃，不伪造。volumeScale 把源的
+ * 量单位乘成目录口径（腾讯 A 股是手，×100 成股；其余 1）。指数无复权 → adjustment 恒 "none"。 */
+function provBars(rows, pick, volumeScale) {
+  const out = [];
+  const seen = Object.create(null);
+  for (const r of rows == null ? [] : rows) {
+    const c = typeof pick === "function" ? pick(r) : r;
+    if (!Array.isArray(c)) continue;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(c[0] == null ? "" : c[0]));
+    const open = provNum(c[1]), high = provNum(c[2]), low = provNum(c[3]), close = provNum(c[4]);
+    if (!m || open == null || high == null || low == null || close == null) continue;
+    const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (seen[ts]) continue;
+    seen[ts] = true;
+    const vol = provNum(c[5]);
+    out.push({ timestamp: ts, open, high, low, close, volume: vol == null ? null : vol * volumeScale, adjustment: "none", interval: "1d", session: "regular" });
+  }
+  out.sort((a, b) => a.timestamp - b.timestamp);
+  return out;
+}
+
 /* provider 输出的分时点（IntradayPoint，无 OHLC）。 */
 function provPoint(o) {
   const p = o == null ? {} : o;

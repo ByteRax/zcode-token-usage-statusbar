@@ -47,7 +47,7 @@ test("[MC-XPORT-01] 白名单外主机零请求；策略拒绝归 network + 脱�
   await assert.rejects(() => t.fetch("https://8.8.8.8/x", {}, {}), (e) => e.code === "network" && e.detail === "ip-literal");
   assert.equal(dnsCalled, 0, "白名单外不发 DNS");
   // 白名单本身只有七个主机
-  assert.equal(x.MKT_HOSTS.length, 7);
+  assert.equal(x.MKT_HOSTS.length, 8);   // 2026-12-05 起加 quotes.sina.cn（新浪日K）
   // 错误消息不含主机原文细节以外的任何 URL/查询串
   try { x.mktAssertAllowedUrl("https://qt.gtimg.cn/q=sh000001?token=abc"); } catch (e) { /* explicit-port 拒绝 */ }
   await assert.rejects(() => t.fetch("https://qt.gtimg.cn.evil/x", {}, {}));

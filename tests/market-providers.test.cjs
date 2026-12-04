@@ -806,3 +806,58 @@ test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记�
   assert.ok(sinaIntraday.indexOf("commodity:spot:XPDUSD") >= 0 && sinaIntraday.indexOf("futures:COMEX:HG:continuous") >= 0);
   assert.ok(sinaIntraday.indexOf("index:SSE:000001") < 0);
 });
+
+test("[MC-PROV-29] 腾讯日K（fqkline/get）：行 [日期,开,收,高,低,量]（第 2 位是收盘）；A 股量手×100 成股、美股不乘；美股代码带点；空序列 unavailable；hf_ 不声明", { timeout: 10000 }, async () => {
+  const body = { code: 0, data: { sh000001: { day: [
+    ["2026-12-04", "3685.620", "3618.690", "3685.620", "3607.620", "538890760.000"],
+    ["2026-12-03", "3600.000", "3610.000", "3620.000", "3590.000", "100.000"],
+    ["2026-12-03", "3600.000", "3610.000", "3620.000", "3590.000", "100.000"],   // 重复日：去重
+    ["2026-12-02", "bad", "3610.000", "3620.000", "3590.000", "100.000"],        // 价格坏行：丢弃
+  ], qt: {}, prec: 2, version: "1" } } };
+  const net = fakeNet((url) => { assert.ok(url.indexOf("fqkline/get?param=sh000001%2Cday%2C%2C%2C120%2C") >= 0, "指数无复权：末段留空、不带 qfq；" + url); return jsonRes(body); });
+  const r = await tencent.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: {} }, call(net));
+  assert.equal(r.bars.length, 2, "升序、去重、丢坏行");
+  assert.deepEqual(r.bars[0], { timestamp: Date.UTC(2026, 11, 3), open: 3600, high: 3620, low: 3590, close: 3610, volume: 10000, adjustment: "none", interval: "1d", session: "regular" });
+  assert.equal(r.bars[1].open, 3685.62, "第 1 位是开");
+  assert.equal(r.bars[1].close, 3618.69, "第 2 位是收盘，不是最高");
+  assert.equal(r.bars[1].high, 3685.62);
+  assert.equal(r.bars[1].low, 3607.62);
+  assert.equal(r.bars[1].volume, 53889076000, "A 股手 ×100 成股（与新浪同日 51219271400 股逐根核对一致）");
+  // limit 透传；美股必须用带点的代码，量不乘
+  const usBody = { code: 0, data: { "us.DJI": { day: [["2026-12-04", "51143.43", "50889.45", "51372.54", "50849.34", "378028344"]] } } };
+  const usNet = fakeNet((url) => { assert.ok(url.indexOf("param=us.DJI%2Cday%2C%2C%2C5%2C") >= 0, url); return jsonRes(usBody); });
+  const us = await tencent.execute({ capability: "chart.ohlc", instrumentId: "index:US:DJI", params: { limit: 5 } }, call(usNet));
+  assert.equal(us.bars.length, 1);
+  assert.equal(us.bars[0].volume, 378028344);
+  // 空序列 → unavailable（不伪造）
+  const emptyNet = fakeNet(() => jsonRes({ code: 0, msg: "", data: { hkHSI: { day: [] } } }));
+  await assert.rejects(() => tencent.execute({ capability: "chart.ohlc", instrumentId: "index:HKEX:HSI", params: {} }, call(emptyNet)),
+    (e) => e.code === "unavailable" && e.detail === "empty-series");
+  // 外盘期货 / 外汇：fqkline 不认 → 不声明，零请求
+  const noNet = fakeNet(() => { throw new Error("must not fetch"); });
+  await assert.rejects(() => tencent.execute({ capability: "chart.ohlc", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(noNet)),
+    (e) => e.code === "unsupported");
+  assert.equal(tencent.declares("chart.ohlc", "index:HKEX:HSTECH"), true);
+  assert.equal(tencent.declares("chart.ohlc", "fx:EUR:USD"), false);
+});
+
+test("[MC-PROV-30] 新浪日K（quotes.sina.cn，仅 A 股指数）：行 {day,open,high,low,close,volume}，量为股；港股 / 外盘不声明", { timeout: 10000 }, async () => {
+  const rows = [
+    { day: "2026-11-23", open: "3503.523", high: "3544.601", low: "3476.650", close: "3538.948", volume: "51219271400" },
+    { day: "2026-11-24", open: "3567.841", high: "3585.223", low: "3539.007", close: "3548.369", volume: "49352629600" },
+  ];
+  const net = fakeNet((url) => {
+    assert.ok(url.indexOf("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=sh000001&scale=240&ma=no&datalen=10") >= 0, url);
+    return jsonRes(rows);
+  });
+  const r = await sina.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 10 } }, call(net));
+  assert.equal(net.state.requests[0].opts.headers.Referer, "https://finance.sina.com.cn");
+  assert.equal(r.bars.length, 2);
+  assert.deepEqual([r.bars[0].open, r.bars[0].high, r.bars[0].low, r.bars[0].close, r.bars[0].volume], [3503.523, 3544.601, 3476.65, 3538.948, 51219271400]);
+  assert.equal(r.bars[0].timestamp, Date.UTC(2026, 10, 23));
+  assert.equal(r.bars[0].adjustment, "none");
+  const noNet = fakeNet(() => { throw new Error("must not fetch"); });
+  await assert.rejects(() => sina.execute({ capability: "chart.ohlc", instrumentId: "index:HKEX:HSI", params: {} }, call(noNet)), (e) => e.code === "unsupported");
+  assert.equal(sina.declares("chart.ohlc", "index:CSI:000905"), true);
+  assert.equal(sina.declares("chart.ohlc", "index:US:DJI"), false);
+});

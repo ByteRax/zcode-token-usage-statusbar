@@ -7,7 +7,10 @@
  * m5 行 [YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]——close 是 [2]、
  * high 是 [3]、low 是 [4]。m5 仅 sh/sz（A 股指数 4 只）；close/volume 转 IntradayPoint +
  * mixed-interval 警告（D09：分时不是 K 线）；固定窗口 320 根，240 根窗口不被 100 截断。
- * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
+ * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。
+ * 日K fqkline/get（2026-12-05 实测）：行 [日期, 开, 收, 高, 低, 量]——第 2 位是收盘不是最高；键 day（指数无复权）。
+ * 覆盖 sh/sz、hk 与美股（美股必须用带点的代码 us.DJI，不带点只给当天 1 根）；hf_ / wh 报 param error。
+ * 量：A 股是手（×100 成股，与新浪同日逐根核对一致）、港股是港元成交额、美股是股。 */
 "use strict";
 
 /* 代码位回校验（防串号）：返回行的 [2] 必须与请求代码对应——sh/sz/bj、hk 去市场前缀，us 前加「.」
@@ -131,6 +134,12 @@ function mktTencentCreate(instruments) {
   for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.tencent) capIds.push(ins.id);
   }
+  /* 日K：sh/sz/hk/us 有（fqkline/get 不认 hf_ / wh）。 */
+  const ohlcIds = [];
+  for (const id of capIds) {
+    if (/^(sh|sz|hk|us)/.test(mktIsOwn(byId, id).providerSymbols.tencent)) ohlcIds.push(id);
+  }
+
   /* 分时只有 sh/sz/hk/us 有（minute/query 不认 hf_ / wh，2026-12-05 实测）：这两族不声明 chart.intraday，
    * 免得每问一次都打一枪空请求再回退。 */
   const minuteIds = [];
@@ -162,6 +171,7 @@ function mktTencentCreate(instruments) {
       { capability: "quote.latest", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: capIds, quality: "live", limits: { batchMax: 32, maxBodyBytes: 512 * 1024 } },
       { capability: "chart.intraday", instrumentIds: minuteIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+      { capability: "chart.ohlc", instrumentIds: ohlcIds, quality: "live", limits: { maxBars: 320, maxBodyBytes: 1024 * 1024 } },
     ],
   };
 
@@ -311,10 +321,33 @@ function mktTencentCreate(instruments) {
     return { points: out, providerTimestamp: points[points.length - 1].timestamp, warnings };
   }
 
+  /* 日K（指数无复权：param 末段留空，不带 qfq）。 */
+  async function executeOhlc(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym || !/^(sh|sz|hk|us)/.test(sym)) throw mktErr("unsupported", "tencent: no daily kline for instrument");
+    const code = /^us/.test(sym) ? "us." + sym.slice(2) : sym;
+    const limit = request.params && request.params.limit != null ? request.params.limit : 120;
+    const url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" + encodeURIComponent(code + ",day,,," + limit + ",");
+    let body;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes: 1024 * 1024 }, call);
+      body = provParseJson(provDecodeUtf8(res.bytes), "腾讯日K JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "tencent", "chart.ohlc"); }
+    const node = body && body.data ? mktIsOwn(body.data, code) : null;
+    const key = node ? ["day", "qfqday"].find((k) => Array.isArray(node[k]) && node[k].length) : null;
+    if (!key) throw mktErr("unavailable", "tencent kline: empty series", { detail: "empty-series" });
+    const scale = /^(sh|sz)/.test(sym) ? 100 : 1;   // A 股手 → 股
+    const bars = provBars(node[key], (r) => (Array.isArray(r) ? [r[0], r[1], r[3], r[4], r[2], r[5]] : null), scale);
+    if (!bars.length) throw mktErr("unavailable", "tencent kline: no usable rows", { detail: "empty-series" });
+    return { bars: bars.slice(-limit) };
+  }
+
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
     if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    if (request.capability === "chart.ohlc") return executeOhlc(request, call);
     throw mktErr("unsupported", "tencent: capability not declared");
   }
 

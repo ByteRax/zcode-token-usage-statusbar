@@ -1594,3 +1594,53 @@ test("[MC-SVC-48] news.feed 的 limit 兜底：源多给了才裁到 limit，裁
     svc.dispose();
   }
 });
+
+test("[MC-SVC-49] chart.ohlc 引擎可答：腾讯失败回退新浪；缓存键含 limit；limit 越界零请求拒绝", { timeout: 10000 }, async () => {
+  const admission = ["sina", "tencent"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  const urls = [];
+  const svc = m.mktCreateService({
+    now: () => T0, jitter: () => 0, admission,
+    config: { providers: { sina: { enabled: true }, tencent: { enabled: true } }, routes: { "chart.ohlc": ["tencent", "sina"] } },
+    transport: {
+      fetch(url) {
+        urls.push(url);
+        if (url.indexOf("fqkline") >= 0) return Promise.reject(new Error("tencent down"));
+        return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify([
+          { day: "2026-12-03", open: "3600", high: "3620", low: "3590", close: "3610", volume: "10000" },
+          { day: "2026-12-04", open: "3685.62", high: "3685.62", low: "3607.62", close: "3618.69", volume: "53889076000" },
+        ]), "utf8") });
+      },
+    },
+  });
+  try {
+    svc.enable();
+    const r = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: {}, requestId: "k1" });
+    assert.equal(r.error, null, "查询成功");
+    assert.equal(r.source.providerId, "sina", "腾讯挂了 → 回退新浪");
+    assert.deepEqual(r.source.fallbackFrom, ["tencent"]);
+    assert.equal(r.data.interval, "1d");
+    assert.equal(r.data.bars.length, 2);
+    assert.equal(r.data.bars[1].close, 3618.69);
+    assert.equal(r.data.bars[1].adjustment, "none");
+    assert.equal(r.timing.tradingDate, "2026-12-04", "按市场时区取交易日（日线戳是 UTC 零点，加 12 小时后取日）：" + JSON.stringify(r.timing));
+    assert.equal(r.quality.freshness, "live");
+    assert.deepEqual(urls.filter((u) => u.indexOf("datalen=120") >= 0).length, 1, "缺省 120 根；第一次取过之后命中缓存");
+    // 换 limit = 换缓存键 → 重新取；仍是腾讯先、新浪兜底
+    const r5 = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 5 }, requestId: "k2" });
+    assert.equal(r5.error, null);
+    assert.ok(urls.some((u) => u.indexOf("datalen=5") >= 0), "limit 透传给新浪");
+    assert.ok(urls.filter((u) => u.indexOf("%2C5%2C") >= 0 || u.indexOf(",5,") >= 0).length >= 1, "也透传给腾讯");
+    // 越界 limit：参数校验拒绝，零请求
+    const before = urls.length;
+    const bad = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 321 }, requestId: "k3" });
+    assert.equal(bad.error.code, "invalid_data");
+    assert.ok(/range:limit/.test(bad.error.message), "原因在 message 里：" + bad.error.message);
+    assert.equal(urls.length, before);
+    // 两家都没有的品种：零请求回 unavailable（黄金的日K 两家都不给）
+    const gold = await svc.query({ capability: "chart.ohlc", instrumentId: "commodity:spot:XAUUSD", params: {}, requestId: "k4" });
+    assert.equal(gold.error.code, "unavailable");
+    assert.equal(urls.length, before);
+  } finally {
+    svc.dispose();
+  }
+});
