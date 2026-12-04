@@ -303,6 +303,19 @@ test('runtime: manualQuery（v600）pending 的作废——刷新后仍不可用
   st.now = T0 + 61000;
   st.onFrame(freshOk(T0 + 61000), FRAME);
   assert.equal(manualSays(st).length, 1, '60 秒后来的帧不补泡');
+  // 边界（独立审查 R3 MINOR-1 / MINOR-2）：fetchedAt 恰好等于点击时刻算「刷新之后」；点击后恰好 60 秒仍补泡，60001 毫秒才作废
+  const clickOnBad = () => { const x = makeHarness({ withBhv: true, now: T0 }); x.q.start(); x.onFrame(bad(), FRAME); x.q.manualQuery(null); return x; };
+  st = clickOnBad();
+  st.onFrame(freshOk(T0), FRAME);
+  assert.equal(manualSays(st).length, 2, 'fetchedAt 恰好等于点击时刻：补明细（规格是 ≥）');
+  st = clickOnBad();
+  st.now = T0 + 60000;
+  st.onFrame(freshOk(T0 + 60000), FRAME);
+  assert.equal(manualSays(st).length, 2, '点击后恰好 60 秒：仍补明细（规格是「超过 60 秒」才作废）');
+  st = clickOnBad();
+  st.now = T0 + 60001;
+  st.onFrame(freshOk(T0 + 60001), FRAME);
+  assert.equal(manualSays(st).length, 1, '点击后 60001 毫秒：作废');
   // stop 清掉
   st = makeHarness({ withBhv: true, now: T0 });
   st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
