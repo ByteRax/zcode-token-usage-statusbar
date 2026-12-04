@@ -1,0 +1,309 @@
+# 市场行情引擎 · 内部细则与测试计划（分册）
+
+> **状态：Draft（S1 冻结，未合并、未部署）。** 上位契约：`specs/market-center.md`（总纲）；数据契约与
+> 准入见 `specs/market-data-contract.md`（下称契约分册）。本文冻结 `services` 层算法、产物形状、
+> 迁移清单与 `MC-CORE` / `MC-XPORT` / `MC-PROV` / `MC-SVC` 测试计划。改冻结接口须三处同步（总纲、
+> 分册、测试），不一致以总纲为准。
+>
+> 产物：`plugins/zcode-token-usage-statusbar/market-engine.cjs`，由 `scripts/build_market.py` 从
+> `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs` 按 **core→transport→
+> providers→services→gateway→lifecycle** 固定顺序拼接（每目录内按文件名字典序）；只放插件目录，
+> 仓库根不留副本（总纲 D03/D11）。旧的 7 个平铺分片 `src/market/0N-*.cjs` 与 `market-client.cjs`
+> 在 S2 删除。加载期零 I/O、零网络、零定时器；生产代码无 mock 数据源、不读环境变量（总纲 D14）。
+
+## 1. `services` 层模块划分
+
+| 模块（`src/market/services/`） | 职责 | 不做 |
+|---|---|---|
+| `00-cache.cjs` | L1 SingleFlight、L2 TTL+LRU（字节记账）、last-good 双桶 | 不发请求、不定时清理（过期在读路径惰性淘汰） |
+| `01-breaker.cjs` | 三态熔断（含 jitter 注入点）、auth/quota/rate_limit 冻结 | 不决定路由顺序 |
+| `02-budget.cjs` | 本地日预算（发起即计、可选持久化、换日） | 不查询服务端余额 |
+| `03-scheduler.cjs` | 需求租约、自续约定时器、优先级、并发闸（全局 4 / 单源 2）、deadline 传递、降频 | 不直接解析数据 |
+| `04-router.cjs` | 按 manifest×资产×准入筛候选链、失败回退、fallbackFrom | 不绕过熔断/预算/并发 |
+| `05-facade.cjs` | 总纲 §4.1 服务门面（`mktCreateService`） | 不含解析 |
+| `06-metrics.cjs` | 计数、延迟分位（有界环形样本）、`health()` 投影 | 不落盘 |
+
+`deps` 注入与门面签名以总纲 §4.1 为准（`now` / `transport` / `lookupImpl` / `registry` / `budgetStore` /
+`jitter` / `log` / `onEvent`），测试全部用 fake clock / 假传输 / 假登记表。
+
+## 2. 算法细则
+
+### 2.1 SingleFlight（L1 在途合并）
+
+- 合并键 `flightKey = [generation, credentialProfile, capability, instrumentId|assetList, 规范化params,
+  qualityRequirement].join("|")`；`params` 规范化 = 白名单字段按字典序拼接（数量、range、keyword 等）。
+- 键内含 generation 与 credentialProfile：换凭据 / 停用后旧代在途 Promise **不服务新请求**，也不删除
+  新代的键（旧草案 M17g 语义，保留）；结算路径只清理「`inflight.get(key) === p`」的自己。
+- `quote.batch` 的键含排序去重后的 id 列表；单资产 query 与覆盖同一资产的 batch **不互相合并**（形状不同）。
+
+### 2.2 L2 缓存（TTL + LRU + 字节记账）
+
+- 三桶：报价（按 instrumentId，≤128）、分时（按 instrumentId+range，≤32）、日历（≤4 份：today/tomorrow/
+  week/关键字组合）、快讯（≤4 页，每页 ≤200 条，最新在前）。上限值来自总纲 §6，改动须三处同步。
+- 命中判定：`now - fetchedAt < ttlMs`；TTL 按场景取总纲 §6 表（芯片=base 秒、自选 120s、选中分时 30s、
+  迷你图随分时、日历 6h、快讯 5min、快讯搜索 10min 按关键词键）。场景由 demand 的 capabilities +
+  `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值（A 阶段均 BLOCKED，运行期不生效）。
+- LRU：读命中与写入都触达；驱逐按最久未触达（区别旧草案的「最旧 at」）。
+- 字节记账：写入时按 `Buffer.byteLength(JSON.stringify(entry))` 记入桶账本（异步分片计算，避免 >50ms
+  同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时按 LRU 先驱 last-good 再驱 L2，直至回限。
+- `refresh(scope)` 绕过 L2 TTL 但仍写回；命中结果 `timing.fetchedAt` 保留**原始抓取时间**，不刷新。
+
+### 2.3 last-good
+
+- 写入：每次**成功**结算（`quality.status ∈ {ok, partial}`）写 `(capability, instrumentId) → {data, timing,
+  generation}`；失败（任何 error.code）**不写、不清、不更新时间戳**（工作包 R04：错误不得清空行情/日历）。
+- 读取：仅当本轮全部候选失败时返回，`quality={partial, stale}`、`error` 带失败原因；请求方
+  `qualityRequirement=fresh` 时拒绝回 last-good，返回 `error.code=stale`。
+- 清除：仅三种——资产从目录移除、用户 `cache.clear` 动作、`dispose()`。`disable()` 只冻结保留（总纲 §4.1）。
+- 容量：每 `(能力, 资产)` 1 份，计入 5MB 总量（§2.2）；A 阶段不持久化 last-good（总纲 §5.8）。
+
+### 2.4 三态熔断（移植 DSA `CircuitBreaker`，键扩维）
+
+- 键：`(providerId, capability, market, credentialProfile)`；A 阶段 credentialProfile：金十=唯一用户档，
+  免费源=`"anon"`。
+- 状态机：CLOSED --连续 **3** 次瞬时失败--> OPEN --冷却到期--> HALF_OPEN --探针成功--> PROBING
+  --再 **2** 次有效结果--> CLOSED；探针或 PROBING 任何失败/超时/取消 --> OPEN（冷却重启）。
+  「瞬时失败」= `timeout/network/http/parse/invalid_data`（契约分册 §7）；`unsupported/unconfigured/
+  budget/cancelled` 不计；`auth`/`quota`/`rate_limit` 走各自冻结，不进本计数。
+- 冷却：60s 起，每次失败后 ×2，上限 30min，加有界抖动 `jitter() × 0.1 × cooldown`（`deps.jitter` 注入，
+  测试注 0 复现）。OPEN 期间该键直接 `unavailable`（`detail="circuit-open"`），不发请求。
+- HALF_OPEN **只放行一个探针**；其余请求在该键上排队或回退下一候选，不得并发探测（半开竞争由 MC-SVC
+  用例锁定）。DSA `record_inconclusive`（超时/取消转回 OPEN）语义保留。
+- `auth` 冻结：到 `setCredential(profileId, …)` / `applyConfig` 变更该凭据档才解除；变更即该档代际 fence，
+  **不重置真实服务端限额**（总纲 §4.1 硬规则）。
+- `quota` 暂停：进入后无自动解锁锚点——旧草案「北京时间次日 0 点自动解除」**删除**；恢复条件仅两个：
+  凭据变更、或诊断页 `probe` 动作用户显式触发（有界、记数）。恢复后首个结果照常过校验。
+- `rate_limit`：冻结到 `Retry-After`（缺省 60s），`error.retryAt` 带回；到期自动回 CLOSED 计数清零。
+
+### 2.5 调度与需求
+
+- **自续约定时器**：所有周期行为在任务结算后 `setTimeout` 续约；禁止 per-pane / per-subscriber
+  `setInterval`（总纲 §6、D15）。`disable()`/`dispose()` 同步清空全部待触发定时器。
+- 需求租约：`demand.expiresAt` 过期即回收，不再为其排程；`unsubscribe` 立即回收；订阅数 ≤64。
+- 优先级：`priority=0`（前台）先于 `1`（后台）；并发闸内 FIFO，避免饥饿（每轮至少让 1 个名额给后台）。
+- 并发闸：全局 4、单源 2，计数覆盖 UI / MCP / 手动刷新；手动 `refresh()` 不绕过（总纲 §6）。
+- deadline 传递：`query` 入队即起 10s 总预算；出队时计算 `remaining`；单请求超时 = `min(5000, remaining)`，
+  传给 transport（MC-XPORT 锁定）。剩余预算不足以完成一个最小请求时直接回 `unavailable`
+  （`detail="deadline-exhausted"`），不发起注定超时的请求。
+- 降频：`hidden` 暂停；`background` TTL×4；同一资产连续 3 次刷新 `providerTimestamp` 无前进 → 间隔 ×2，
+  上限 15min，时间戳恢复前进立即还原（fake clock 用例锁定）。
+- 睡眠恢复：检测到时钟大步进（now 跳变 > 60s）后合并到期的排程为一次，**不补发积压**。
+
+### 2.6 路由与回退
+
+- 候选链 = registry 中 `admission="APPROVED"` ∧ 声明该 capability ∧ 覆盖该资产（market×capability 精确
+  匹配，契约分册 §4）∧ 未被熔断/冻结 ∧ 预算未超 ∧ 并发闸有位；截断到前 **3** 个。
+- 逐个尝试：成功 → 归一化（校验/清洗/`null` 化）→ 写 L2 + last-good → 返回；瞬时失败 → 记 breaker、
+  试下一候选；`budget` → 静默下一候选；`auth`/`quota`/`rate_limit` → 冻结后下一候选。
+- 链尾：有 last-good 回 last-good；无 → `unavailable`（`detail` 记最后一个上游错误码）。
+- `fallbackFrom` 记录见契约分册 §5。`chart.sparkline` 不走路由：取 `chart.intraday` 结果按 `buckets`
+  等距降采样（取每桶最后一点），同一数据源，跨源禁止。
+
+### 2.7 质量计算
+
+- `freshness`：见契约分册 §8（Δ 阈值 120s / 10min；分时取最新点时间为 providerTimestamp）。
+- `marketStatus`：A 阶段恒 `unknown`（无交易时钟，诚实标注）。
+- `missingFields`：按能力列出缺失的契约字段名（如 `["volume","previousClose"]`）；`warnings` 收脱敏码
+  （`mixed-interval`、`unit-unverified`、`circuit-open`、`deadline-exhausted` 等）。
+- `providerTimestamp` 缺失 → `freshness="unknown"`，绝不填 `fetchedAt`。
+
+### 2.8 本地日预算
+
+- 计数口径：**发起即计**（进入候选链的实际网络请求，失败也计）；键 =（provider × capability × UTC+8 日）。
+- 上限（总纲 §6）：全局 5000/日；jin10 quote 50 / intraday 30 / search 30；免费源每能力 3000。
+- 超限：抛 `budget` 内部码 → 路由静默让位；链尾并入 `unavailable`。预算不是服务端余额，仅本地让位。
+- 持久化：`deps.budgetStore` 可选 `{load, save}`（A 阶段默认内存，不落盘——行情载荷不持久化不变，
+  计数属可持久化的本地计数）；换凭据**不清零**；换日锚点 **UTC+8 自然日 0 点**（继承旧实现；
+  若日后取得金十真实 reset 规则，以准入记录更新本条）。
+
+### 2.9 事件与订阅推送
+
+- `onEvent(evt)`：`{type:"update"|"quota"|"auth"|"circuit"|"schedule", capability?, instrumentIds?,
+  providerId?, at, generation}`；按订阅者的 demand.capabilities 过滤后投递；旧 generation 的事件丢弃。
+- 多订阅者共享同一查询（SingleFlight）只发一次上游，但每个订阅者各收一次事件；视图据此 `view.notify`，
+  页面单飞重拉（总纲 §4.3），引擎不直接推页面。
+- `disable()`/`dispose()` 后不再发出任何事件；迟到结算不产生事件。
+
+### 2.10 `health()` 指标
+
+`HealthSnapshot` 形状见契约分册 §3。延迟 P50/P95 用 256 容量环形样本（成功请求的上游耗时，含排队外
+的网络+解析段）；**零样本 → `null`**，明确「无数据」，不用 0 冒充。providers 数组含每个已登记源的
+admission、熔断态、预算用量与下次探测时间；全部字段脱敏。
+
+## 3. 产物与命令行
+
+`market-engine.cjs` 导出（加载期零副作用）：
+
+```js
+module.exports = {
+  VERSION,            // 引擎代际（台账在 lifecycle 分片头，接线时顺延）
+  PROTOCOL_VERSION,   // 网关协议版本，当前 1（总纲 §4.2 的 "v":1）
+  createMarketLifecycle,  // (deps) → { start(), stop(), dispose(), service? }：owner 选举 + 引擎装配 + 网关
+  connectGateway,         // (endpoint, {auth, role, instanceId, timeoutMs}) → 一次性客户端 {handshake, request, close}
+};
+```
+
+- `connectGateway` 是**一次性**客户端：握手 → 单请求 → 服务端关闭（总纲 §4.2）；非 owner 实例与 MCP 都走它，
+  没有第二采集路径。
+- 命令行（只有两个，读环境变量的入口不存在）：
+  - `node market-engine.cjs --selftest`——**离线**自检：分片拼接完整性、16 错误码表完备性、类型清洗纯函数
+    抽测、准入登记 fail-closed 断言（全 BLOCKED 时 provider 注册数 = 0、任一 query 返回 `unavailable`
+    且零网络调用）。退出码：0 通过 / 2 失败。零联网、零写盘。
+  - `node market-engine.cjs --health --socket <path>`——经网关握手（`role:"peer"`）发 `health` 动作，
+    打印脱敏 JSON；网关不可达 / 认证失败 / 代际不符分别退出码 3 / 4 / 5。**不绕过网关直连引擎**。
+
+## 4. 迁移清单
+
+### 4.1 旧分片函数 → 新模块
+
+处置：保留 / 改造 / 重做 / 删除。旧片号指 `src/market/0N-*.cjs`（S2 删除）。
+
+| 旧（片.成员） | 新模块 | 处置 |
+|---|---|---|
+| 00: MARKET_HOSTS / MARKET_JIN10_URL / mktOwn | core/00-const | 保留 |
+| 00: MARKET_TTL / MARKET_LIMITS（8s、256KB–1MB） | core/00-const | 改造（场景化 TTL 表；2MB / 5s / 10s / 5MB / §6 条目数） |
+| 00: MARKET_DAILY_BUDGET（50/30/30） | core/00-const | 改造（＋全局 5000 与免费源 3000） |
+| 00: SourceError / mktErr（16+1 旧码） | core/01-errors | 改造（16 统一码 + `detail`；transport 细分码降级为 detail） |
+| 00: mktNum / mktRound / mktDecimals* / mktNormalizeQuote / mktNormalizeBar | core/02-types | 改造（新类型形状；decimals 移出 Quote） |
+| 00: mktNextBjMidnight / mktBjStamp / mktBjDay | core/03-time | 保留（预算换日用；熔断不再依赖） |
+| 00: mktIsQuotaText | providers/04-jin10 | 保留（配 quota 暂停） |
+| 00: mktDecodeGbk / mktParseJson | transport/03-decode | 保留（parse 错误脱敏再收紧：不回显响应体原文） |
+| 01: MARKET_CODES / MARKET_SHORT / mktNameOf / mktNormCode / mktParseCodes / MARKET_SINA_MAP / MARKET_SINA_MIN_SYMBOL / MARKET_TENCENT_MAP | core/04-instruments | 重做（Instrument 目录 + providerSymbols + 等价判定；坑点注释逐字保留进契约分册 §4） |
+| 02: mktIpParseV4/V6 / mktIsPublicIp / mktIsFakeIpV4 / mktRawUrlProblem / mktAssertAllowedUrl | transport/00-url、01-dns | 保留 |
+| 02: mktMakeGuardedLookup / mktHttpsTransport / mktReadBody / mktFetchBounded | transport/02-http | 改造（deadline 传递、`Retry-After` 头采集、宿主代理 D13、异常分片防 >50ms） |
+| 03: mktParseHf / mktParseFx / mktParseRt / mktParseQt / mktParseMinRow | providers/01–02 解析器 | 保留（纯函数，测试直接注入原始行） |
+| 03: SinaSource/TencentSource `.kline` 现价填 OHLC 段 | providers/01–02 | **重做**（IntradayPoint；腾讯 m5 只取 close/volume 转 point + `mixed-interval`） |
+| 03: SinaSource / TencentSource / EastmoneySource 门面 | providers/01–03 | 改造（manifest 声明、execute 统一签名、NewsItem/NewsPage、importance=null） |
+| 03: 东财游标字符集白名单 | providers/03 | 保留 |
+| 04: mktJin10Create / mktSseExtract / mktRpcFromBytes（MCP 客户端 + 两层 Token 清洗） | providers/04-jin10 | 保留（首次真实请求前接 `tools/list` 比对） |
+| 04: Jin10Source `_used/_count/_wrap`（预算） | services/02-budget | 改造（跨源全局预算 + 发起即计保留） |
+| 04: mktJin10MockCreate；06: mktMock* / mktCreateMockSources / mock 源对象 | tests/market/fixtures/ | **删除出生产代码**（D14：Mock 只在测试目录） |
+| 05: createSourceManager chain / withFallback / disable / sourcesInfo | services/04-router | 重做（manifest×准入筛选、候选 3、fallbackFrom、三态熔断接入） |
+| 06: inflight 合并表 / evictOldest / quotes / klines / calendarCache / flashStore | services/00-cache | 重做（L1 键含 generation+credential、L2 LRU+字节记账、last-good 独立桶） |
+| 06: generation / isCurrent / setApiKey / stop 的代际 fence | services/05-facade | 保留语义（迁 `setCredential` / `disable` / `dispose`；M26 系列用例迁移） |
+| 06: refreshQuotes / kline / calendar / flash / snapshot / hasFreeKline 门面 | services/05-facade | 重做（总纲 §4.1 的 query/refresh/subscribe/health/applyConfig/setCredential） |
+| 06: `--smoke` 命令行与 `JIN10_API_KEY`/`JIN10_MOCK` 读取 | lifecycle/NN-cli | **重做**（`--selftest` 离线 / `--health` 经网关；环境变量读取删除，D14） |
+| —（无对应物） | services/01-breaker、03-scheduler、06-metrics；gateway/*；lifecycle/* | 新增 |
+
+`scripts/build_market.py`：改造——SRC 遍历改为六个子目录按固定顺序拼接、TARGET 改
+`plugins/zcode-token-usage-statusbar/market-engine.cjs`；`--check` 语义不变（逐字节一致）。
+
+### 4.2 旧测试 M 系列 → 新编号去向
+
+| 旧用例 | 去向 |
+|---|---|
+| M01 产物加载零副作用 | MC-LC-01（属 architecture 分册测试计划，此处只登记迁移） |
+| M02 产物与分片逐字节一致 | MC-REL-01 |
+| M03 / M03b 代码归一 / 原型链 | MC-CORE-01 / MC-CORE-02（改断言到 Instrument） |
+| M04 / M05 / M06 新浪 hf_ / fx_s / rt_ 解析 | MC-PROV-01 / 02 / 03（保留，改断言到新类型） |
+| M07 / M07c 腾讯 qt 字段序 / 新浪 Referer | MC-PROV-06 / MC-PROV-05 |
+| M08 / M08b 腾讯分时解析 / 240 根窗口 | MC-PROV-07 / MC-PROV-08（4h 窗口改 m5 点序列语义） |
+| M09 / M09b 东财游标 / 字符集 fail-closed | MC-PROV-10 / MC-PROV-11 |
+| M10 缺字段 null 不伪造 0 | MC-CORE-03 |
+| M11 / M12 路由 / 回退 | MC-SVC-06 组重写（候选 3 + fallbackFrom） |
+| M13 / M13b last-good / 降级不抛 | MC-SVC-05 / MC-SVC-07 |
+| M14 / M14b / M14c 额度熔断到北京 0 点 | **重写**：MC-SVC-14（暂停到明确恢复，自动换日解除删除） |
+| M15 / M15b 预算让位 / 发起即计 | MC-SVC-24（保留语义，新上限） |
+| M16 无凭据降级 | MC-SVC-06b（`unconfigured` 路由跳过） |
+| M17 / M17b–h TTL / 合并 / 上限 / 代际键 | MC-SVC-01–04（改造：新 TTL 表、真 LRU、字节记账） |
+| M18–M21 白名单 / 重定向 / 私网 / 超限 | MC-XPORT-01–04（保留） |
+| M22 / M22b / M22c / M22d Token 清洗 | MC-CORE-10 + MC-PROV-14（保留） |
+| M23 mock 四态 | 删除（生产无 mock；四态语义并入 tests 夹具的假 provider） |
+| M24 stop 幂等零句柄 | MC-SVC-23 |
+| M25 / M25b / M25c 命令行 mock smoke | **重写**：MC-LC（`--selftest` 离线、无环境变量） |
+| M26 / M26b–f setApiKey 代际 / 迟到结算 | MC-SVC-22（`setCredential` 同语义迁移，G06 核心） |
+
+## 5. 测试计划（`[MC-域-序号]`，对应总纲 §8）
+
+标题以编号开头；「时钟」列 = 是否需要 fake clock。每组后标注击穿的门禁。
+
+### MC-CORE（资产身份、类型、清洗；G07 G10）
+
+| 编号 | 场景 | 击穿 | 时钟 |
+|---|---|---|---|
+| CORE-01 | 未登记 instrumentId → `unsupported` 零请求（fail-closed） | G07 | 否 |
+| CORE-02 | `__proto__`/`constructor` 作 id/host/参数名不穿透任何查表 | G10 | 否 |
+| CORE-03 | Quote/IntradayPoint/CalendarEvent/NewsItem 缺字段一律 `null`，绝不伪造 0 | G07 | 否 |
+| CORE-04 | 非有限数（NaN/Infinity/超精度串）→ `null` 或 `invalid_data`，不冒充 0 | G07 | 否 |
+| CORE-05 | `changePercent` 百分数口径（-0.17=跌 0.17%）；数据层不写颜色 | G07 | 否 |
+| CORE-06 | `providerTimestamp` 缺失 → `null`+`unknown`，`fetchedAt` 不冒充 | G07 | 否 |
+| CORE-07 | `tradingDate` 按 market 时区日切；OTC 按 UTC；上游北京时间串正确换算 | G07 | 是 |
+| CORE-08 | `index:SSE:000001` ≠ `equity:SZSE:000001`（sz000001 符号可达也不路由） | G07 | 否 |
+| CORE-09 | 期货连续 ≠ 现货；USD ≠ USDT（assetType 不同不等价） | G07 | 否 |
+| CORE-10 | Token 清洗：原文→`sk-…`，错误/日志/health/snapshot 全出口 | G10 | 否 |
+
+### MC-XPORT（受控传输；G10）
+
+| 编号 | 场景 | 击穿 | 时钟 |
+|---|---|---|---|
+| XPORT-01 | 白名单外主机零请求；策略拒绝归 `network`+脱敏 detail | G10 | 否 |
+| XPORT-02 | 重定向逐跳重验；跳间剥离凭据头；303 转 GET 丢 body；超 2 跳拒 | G10 | 否 |
+| XPORT-03 | 私网/回环/重绑定拒；fake-ip 198.18/15 放行 | G10 | 否 |
+| XPORT-04 | 响应体 >2MB 流式断开（`too_large` detail） | G10 | 否 |
+| XPORT-05 | deadline 传递：剩余 <5s 时单请求超时=min(5000, 剩余)，不超发 | G10 | 是 |
+| XPORT-06 | 429 的 `Retry-After` 头采集并回传 `retryAt` | G10 | 否 |
+| XPORT-07 | GBK 解码失败不抛未捕获（降级 latin1 / `invalid_data`） | G10 | 否 |
+
+### MC-PROV（解析语义、游标、manifest 精确能力；G07 G08）
+
+| 编号 | 场景 | 击穿 | 时钟 |
+|---|---|---|---|
+| PROV-01 | 新浪 `hf_`：涨跌用 `[7]` 昨收，`[3]` 今开不参与（+2% 不算成 -0.01%） | G07 | 否 |
+| PROV-02 | 新浪 `fx_s`：只用 `[5]`；`[10][11]` 禁用；今开 `null` | G07 | 否 |
+| PROV-03 | 新浪 `rt_hkHSI` 字段序与涨跌字段 | G07 | 否 |
+| PROV-04 | 新浪分时：JSONP 提取、minLine_1d 行解析、升序、只产 IntradayPoint（无 OHLC 字段） | G07 | 否 |
+| PROV-05 | 新浪报价与分时请求都带 Referer；403 → `http` 计瞬败 | G07 | 否 |
+| PROV-06 | 腾讯 `qt`：`~` 字段序（`[30][31][32]`）、GBK、none_match 跳过 | G07 | 否 |
+| PROV-07 | 腾讯分时行解析；`date` YYYYMMDD/空双形态兜底 `qt[30]` | G07 | 否 |
+| PROV-08 | 腾讯 m5 仅 sh/sz；close/volume 转点序列 + `mixed-interval` 警告；240 根窗口不被 100 截断 | G07 | 否 |
+| PROV-09 | 腾讯 quote.batch 单请求多码逐项归一 | G07 | 否 |
+| PROV-10 | 东财 `code!=='1'` 报错；sortEnd 游标；importance=null | G07 | 否 |
+| PROV-11 | 东财游标字符集白名单，非法游标 fail-closed 零请求 | G10 | 否 |
+| PROV-12 | 金十握手三步 + JSON/SSE 双形态；无效 JSON → `parse` | G07 | 否 |
+| PROV-13 | 金十 get_kline count 1–100 钳位、time 终点降序 → 引擎归一升序、100 根/页补齐 | G07 | 否 |
+| PROV-14 | 金十 401/403 → `auth`；额度文案 → `quota`；客户端与源两层独立清洗 | G10 | 否 |
+| PROV-15 | manifest 精确能力：未声明的 (capability, 资产) 不路由（含腾讯不接 sz000001 个股、金十无 quote.batch） | G07 | 否 |
+| PROV-16 | NewsPage 游标绑定 provider：跨源/跨 query/跨代拒用；源切换回首屏 | G08 | 否 |
+| PROV-17 | 合法空：日历当日无事件 → `data=[]`+`error=null`；搜索无命中 ≠ 失败 | G08 | 否 |
+| PROV-18 | 错误资产（换行错位）/时间倒挂/未来时间/离群过期 → `invalid_data` | G07 | 否 |
+
+### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
+
+| 编号 | 场景 | 击穿 | 时钟 |
+|---|---|---|---|
+| SVC-01 | 同键并发合并 1 次上游；不同 params / qualityRequirement 不合并 | G09 | 否 |
+| SVC-02 | 旧代在途迟到结算不删新代合并键、不写新缓存 | G06 | 是 |
+| SVC-03 | TTL 内命中零请求；`fetchedAt` 保留原始抓取时间 | G08 | 是 |
+| SVC-04 | LRU 驱逐 + 字节记账 5MB（先 last-good 后 L2） | G08 | 否 |
+| SVC-05 | 全候选失败保留 last-good：时间戳不更新、`partial/stale`、错误不清数据 | G08 | 否 |
+| SVC-06 | 全失败无 last-good → `null`+`unavailable`；`unconfigured` 源被跳过 | G08 | 否 |
+| SVC-07 | 合法空 vs 失败 vs 无范围三分（总纲 §7 表逐行） | G08 | 否 |
+| SVC-08 | 连续 3 次瞬败 → OPEN，冷却内零请求 | G09 | 是 |
+| SVC-09 | 冷却 60s 起 ×2 上限 30min；jitter 注入 0 时确定复现 | G09 | 是 |
+| SVC-10 | HALF_OPEN 单探针；并发请求不产生第二探针（半开竞争） | G09 | 是 |
+| SVC-11 | 稳定期 2 次有效结果回 CLOSED；探针失败回 OPEN 冷却重启 | G09 | 是 |
+| SVC-12 | `auth` 冻结到凭据变更；期间零请求、不自动重试 | G09 | 是 |
+| SVC-13 | 429 → `rate_limit`，冻结到 Retry-After、`retryAt` 回传、不计瞬败 | G09 | 是 |
+| SVC-14 | `quota` 暂停到明确恢复（凭据变更或 probe）；无自动换日解锁 | G09 | 是 |
+| SVC-15 | `unsupported` 不计全源故障、不触发熔断 | G09 | 否 |
+| SVC-16 | 候选上限 3 截断；截断顺序稳定 | G09 | 否 |
+| SVC-17 | 总 deadline 10s 含排队（注入排队延迟后拒绝超发） | G09 | 是 |
+| SVC-18 | 全局 4 / 单源 2 并发闸；手动 refresh 同样受限 | G09 | 是 |
+| SVC-19 | 32 品种一轮在并发闸下排队完成、不超总 deadline（batch 打包） | G09 | 是 |
+| SVC-20 | 多订阅者重复 query 只 1 次上游、各收一次事件 | G06 | 否 |
+| SVC-21 | 断网（transport 全 fail）保 last-good，恢复后自动回 live | G08 | 是 |
+| SVC-22 | 换凭据代际 fence：旧 Key 迟到成功/失败/额度结算不写新态、不发新事件 | G06 | 是 |
+| SVC-23 | `disable()`/`dispose()` 同步中止在途、清定时器、零残留句柄、幂等 | G06 | 否 |
+| SVC-24 | 预算发起即计、失败也计；换凭据不清零；超预算静默让位不报错 | G09 | 是 |
+| SVC-25 | 事件只推当前代、按订阅者能力过滤；dispose 后零事件 | G06 | 否 |
+| SVC-26 | health P50/P95 有界 256 样本；零样本 → `null` 非 0 | G08 | 否 |
+| SVC-27 | 降频：hidden 暂停 / background TTL×4 / 时间戳停滞 ×2 上限 15min | G08 | 是 |
+| SVC-28 | 睡眠恢复（时钟大步进）合并排程、不补发积压 | G08 | 是 |
+| SVC-29 | 需求租约 expiresAt 过期回收；unsubscribe 立即生效 | G06 | 是 |
+
+故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/
+SVC-12；500→SVC-08（http 瞬败）；超时→XPORT-05；合法空→PROV-17/SVC-07；无效 JSON→PROV-12；schema
+drift→PROV-18/SVC-15；错误资产→CORE-08/PROV-15/18；非有限数→CORE-04；错误时间→CORE-06/07、PROV-18；
+过期值→SVC-03/05（stale/delayed 判定）；超大 payload→XPORT-04；源不支持→SVC-15；额度耗尽→SVC-14；
+恢复→SVC-11/14/21；晚返回与取消→SVC-02/22/23；多订阅者单上游→SVC-20；断网 last-good→SVC-21；换 Key
+代际→SVC-22；关闭中止→SVC-23；半开竞争→SVC-10；旧 Key 回包不污染→SVC-22；32 品种排队→SVC-19。
