@@ -1,0 +1,220 @@
+/* services/03-scheduler.cjs —— 需求租约、自续约定时器、优先级、并发闸、deadline、降频。
+ * - 自续约定时器：所有周期行为在 tick 结算后 setTimeout 续约；没有 per-subscriber
+ *   setInterval（D15）；disable()/dispose() 同步清空待触发定时器。
+ * - 需求租约：demand.expiresAt 过期即回收；unsubscribe 立即回收；订阅数 ≤64。
+ * - 优先级：priority=0（前台）先于 1（后台）；并发闸内交替放行避免后台饥饿。
+ * - 并发闸：全局 4、单源 2，覆盖 UI / MCP / 手动刷新。
+ * - 降频：hidden 暂停；background TTL×4；同一资产连续 3 次刷新 providerTimestamp 无前进
+ *   → 间隔 ×2，上限 15min，恢复前进立即还原。
+ * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */
+"use strict";
+
+/* 并发闸（全局 4 / 单源 2）：acquire 返回 Promise；release 唤醒下一个等待者。
+ * 优先级：前台优先，但每两次放行至少让一次给后台（避免饥饿）。 */
+function mktCreateGates() {
+  const globalLimit = MKT_LIMITS.concurrency.global;
+  const perProviderLimit = MKT_LIMITS.concurrency.perProvider;
+  let globalUsed = 0;
+  const perProvider = new Map();
+  const waiters = [];
+  let lastWakeWasForeground = false;
+
+  function pump() {
+    while (globalUsed < globalLimit && waiters.length) {
+      /* 只考虑「该源还有空位」的等待者；优先级：前台优先，但每两次放行至少让一次给后台。 */
+      const eligible = [];
+      for (let i = 0; i < waiters.length; i++) {
+        if ((perProvider.get(waiters[i].providerId) || 0) < perProviderLimit) eligible.push(i);
+      }
+      if (!eligible.length) break;
+      const hiList = eligible.filter((i) => waiters[i].priority === 0);
+      const bgList = eligible.filter((i) => waiters[i].priority === 1);
+      let idx;
+      if (hiList.length && bgList.length) idx = lastWakeWasForeground ? bgList[0] : hiList[0];
+      else if (hiList.length) idx = hiList[0];
+      else idx = bgList[0];
+      lastWakeWasForeground = waiters[idx].priority === 0;
+      const w = waiters.splice(idx, 1)[0];
+      globalUsed++;
+      perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
+      w.resolve();
+    }
+  }
+
+  function acquire(providerId, priority) {
+    return new Promise((resolve) => {
+      waiters.push({ providerId, priority: priority === 1 ? 1 : 0, resolve });
+      pump();
+    });
+  }
+
+  function release(providerId) {
+    const n = perProvider.get(providerId) || 0;
+    if (n > 0) perProvider.set(providerId, n - 1); else perProvider.set(providerId, 0);
+    if (globalUsed > 0) globalUsed--;
+    pump();
+  }
+
+  /* 停用：放行全部等待者（它们过代际检查后自行以 cancelled 收场），不留挂起句柄。 */
+  function cancelAll() {
+    const list = waiters.splice(0, waiters.length);
+    for (const w of list) {
+      globalUsed++;
+      perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
+      try { w.resolve(); } catch (e) { /* 自吞 */ }
+    }
+    lastWakeWasForeground = false;
+  }
+
+  function stats() {
+    const providers = {};
+    for (const [k, v] of perProvider) if (v > 0) providers[k] = v;
+    return { global: globalUsed, providers };
+  }
+  function waiting() { return waiters.length; }
+
+  return { acquire, release, cancelAll, stats, waiting };
+}
+
+function mktCreateScheduler(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const collectDue = opts && typeof opts.collectDue === "function" ? opts.collectDue : null;
+  const intervalFor = opts && typeof opts.intervalFor === "function" ? opts.intervalFor : () => MKT_TTL.chipMs;
+  let timer = null;
+  let disposed = false;
+  let lastTickAt = now();
+  const demands = new Map();   // subscriberId → demand
+  const nextAt = new Map();    // "capability|instrumentId" → epoch ms（发出后置为将来）
+  const stalls = new Map();    // "capability|instrumentId" → {lastTs, missed}
+
+  function setDemands(map) {
+    demands.clear();
+    for (const [k, v] of map) demands.set(k, v);
+    scheduleNext();
+  }
+
+  function clearDemands() {
+    demands.clear();
+    nextAt.clear();
+    stalls.clear();
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+
+  function stallFactor(capability, missedCount) {
+    if (missedCount < MKT_LIMITS.backoff.stallThreshold) return 1;
+    const doublings = Math.floor(missedCount / MKT_LIMITS.backoff.stallThreshold);
+    const base = Math.max(1000, intervalFor(capability));
+    return Math.min(MKT_LIMITS.backoff.maxIntervalMs / base, Math.pow(MKT_LIMITS.backoff.factor, doublings));
+  }
+
+  function intervalForKey(capability, id) {
+    const base = Math.max(1000, intervalFor(capability));
+    const s = stalls.get(capability + "|" + id);
+    const missed = s ? s.missed : 0;
+    return Math.min(MKT_LIMITS.backoff.maxIntervalMs, base * stallFactor(capability, missed));
+  }
+
+  /* tick：收集到期工作并逐项发出（collectDue 回调 facade）；发出即把 nextAt 推到下一周期，
+   * 不等结算——在途由并发闸与 SingleFlight 兜住。睡眠恢复（时钟大步进）天然合并为一次。 */
+  function tick() {
+    if (disposed) return;
+    const t = now();
+    const jumped = t - lastTickAt > MKT_LIMITS.sleepJumpMs;   // 合并到期排程，不补发积压
+    lastTickAt = t;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!collectDue) return;
+    /* 过期租约回收 */
+    for (const [sid, d] of demands) {
+      if (d.expiresAt != null && d.expiresAt <= t) demands.delete(sid);
+    }
+    const due = [];
+    for (const d of demands.values()) {
+      if (disposed) break;
+      if (d.visibility === "hidden") continue;               // hidden 暂停采集
+      if (!Array.isArray(d.capabilities)) continue;
+      for (const cap of d.capabilities) {
+        const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+        for (const id of ids) {
+          const key = cap + "|" + (id == null ? "" : id);
+          let at = nextAt.get(key);
+          if (at === undefined) at = 0;                      // 新订阅：首个周期立即
+          if (at <= t) {
+            const interval = intervalForKey(cap, id == null ? "" : id) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
+            nextAt.set(key, t + interval);
+            due.push({ demand: d, capability: cap, instrumentId: id });
+          }
+        }
+      }
+    }
+    if (due.length) {
+      try { collectDue(due); } catch (e) { /* 回调自吞，排程继续 */ }
+    }
+    scheduleNext();
+  }
+
+  function scheduleNext() {
+    if (disposed) return;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!demands.size) return;
+    const t = now();
+    let minAt = Infinity;
+    for (const d of demands.values()) {
+      if (d.visibility === "hidden") continue;
+      if (d.expiresAt != null && d.expiresAt <= t) continue;
+      if (!Array.isArray(d.capabilities)) continue;
+      for (const cap of d.capabilities) {
+        const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+        for (const id of ids) {
+          const key = cap + "|" + (id == null ? "" : id);
+          const at = nextAt.has(key) ? nextAt.get(key) : t;
+          if (at < minAt) minAt = at;
+        }
+      }
+    }
+    if (!Number.isFinite(minAt)) return;
+    const delay = Math.max(1, minAt - t);
+    timer = setTimeout(tick, delay);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }
+
+  /* 结算回填：providerTimestamp 前进 → 立即还原降频；停滞 → 连续计数
+   * （每满 3 次后续周期的间隔 ×2，上限 15min，由 intervalForKey 在下次排程时生效）。 */
+  function noteResult(capability, instrumentId, providerTimestamp) {
+    const key = capability + "|" + (instrumentId == null ? "" : instrumentId);
+    const s = stalls.get(key) || { lastTs: null, missed: 0 };
+    if (providerTimestamp != null && (s.lastTs == null || providerTimestamp > s.lastTs)) {
+      s.lastTs = providerTimestamp;
+      s.missed = 0;
+    } else {
+      s.missed++;
+    }
+    stalls.set(key, s);
+  }
+
+  function dispose() {
+    disposed = true;
+    clearDemands();
+  }
+
+  return {
+    setDemands, clearDemands, tick, noteResult, dispose,
+    demandCount() { return demands.size; },
+    nextDueAt() {
+      const t = now();
+      let minAt = Infinity;
+      for (const d of demands.values()) {
+        if (d.visibility === "hidden") continue;
+        if (!Array.isArray(d.capabilities)) continue;
+        for (const cap of d.capabilities) {
+          const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+          for (const id of ids) {
+            const key = cap + "|" + (id == null ? "" : id);
+            const at = nextAt.has(key) ? nextAt.get(key) : t;
+            if (at < minAt) minAt = at;
+          }
+        }
+      }
+      return Number.isFinite(minAt) ? minAt : null;
+    },
+  };
+}

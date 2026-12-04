@@ -1,0 +1,668 @@
+/* tests/market-providers.test.cjs —— MC-PROV-01..18：各源解析语义、字段缺失、
+ * 游标绑定、manifest 精确能力。全部离线：注入假传输与合成响应，零真实网络。
+ * 需要 SSE/JSON 双形态的用例用合成字符串；不接触任何真实上游。 */
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { loadMarket } = require("./helpers/market-slices.cjs");
+
+const m = loadMarket({
+  layers: ["core", "transport", "providers", "services"],
+  expose: [
+    "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktJin10SourceCreate",
+    "provJin10ClientCreate", "mktBuildRegistry", "MARKET_PROVIDER_ADMISSION",
+    "MKT_INSTRUMENTS", "mktErr", "mktInstrumentOf", "mktCreateService", "MKT_ERRORS",
+  ],
+});
+
+/* 假传输：fetch 返回 fetchBounded 形状 {statusCode, headers, bytes}；可抛错模拟 4xx。 */
+function fakeNet(handler) {
+  const state = { requests: [] };
+  const transport = {
+    fetch(url, opts) {
+      state.requests.push({ url, opts, body: opts && opts.body });
+      return Promise.resolve().then(() => handler(url, opts, state.requests.length));
+    },
+    decodeGbk(b) { return gbk.decode(Buffer.from(b)); },
+    decodeText(b) { return Buffer.from(b).toString("utf8"); },
+  };
+  transport.state = state;
+  return transport;
+}
+const gbk = new TextDecoder("gbk");
+
+function call(transport, extra) {
+  return Object.assign({
+    transport, signal: null, deadlineMs: 5000,
+    now: Date.UTC(2026, 11, 4, 8, 0, 0),   // 北京时间 2026-12-04 16:00
+    credential: null, profile: "anon",
+  }, extra || {});
+}
+
+// A 股 5 分钟线的真实形态：每个交易日 48 根（09:35–11:30、13:05–15:00，北京时间），跳过周末；
+// 末根锚在 endMs（缺省 2026-12-04 15:00 +08:00），向前铺满 count 根。夹具要迁就现实，不能迁就守卫。
+function aShareM5Bars(count, endMs) {
+  const end = endMs == null ? Date.UTC(2026, 11, 4, 7, 0) : endMs;
+  const slots = [];
+  for (let s = 9 * 60 + 35; s <= 11 * 60 + 30; s += 5) slots.push(s);
+  for (let s = 13 * 60 + 5; s <= 15 * 60; s += 5) slots.push(s);
+  const stamp = (ms) => { const d = new Date(ms + 8 * 3600e3).toISOString(); return d.slice(0, 4) + d.slice(5, 7) + d.slice(8, 10) + d.slice(11, 13) + d.slice(14, 16); };
+  const bars = [];
+  const day = new Date(Date.UTC(2026, 11, 4));
+  while (bars.length < count) {
+    const dow = day.getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      for (let i = slots.length - 1; i >= 0 && bars.length < count; i--) {
+        const ms = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, slots[i]) - 8 * 3600e3;
+        if (ms > end) continue;
+        bars.unshift([stamp(ms), "3290.00", "0", "3310.00", "3285.00", "0", {}, "0.31"]);
+      }
+    }
+    day.setUTCDate(day.getUTCDate() - 1);
+  }
+  for (let i = 0; i < bars.length; i++) { bars[i][2] = String(3300 + i); bars[i][5] = String(1000 + i); }   // 价格按时间升序编号
+  return bars;
+}
+
+function jsonRes(obj) {
+  return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(obj), "utf8") };
+}
+function textRes(text) {
+  return { statusCode: 200, headers: {}, bytes: Buffer.from(text, "utf8") };
+}
+function jsonpText(rows) {
+  return "var _XAU=(" + JSON.stringify({ minLine_1d: rows }) + ");";
+}
+
+const sina = m.mktSinaCreate(m.MKT_INSTRUMENTS);
+const tencent = m.mktTencentCreate(m.MKT_INSTRUMENTS);
+const east = m.mktEastmoneyCreate(m.MKT_INSTRUMENTS);
+
+test("[MC-PROV-01] 新浪 hf_：涨跌用 [7] 昨收，[3] 今开不参与（+2% 不算成 573%）", { timeout: 10000 }, async () => {
+  const row = "673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,x";
+  const net = fakeNet(() => textRes('var hq_str_hf_XAU="' + row + '";'));
+  const r = await sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net));
+  const q = r.quotes[0];
+  assert.equal(q.price, 673.2);
+  assert.equal(q.previousClose, 660.0);           // [7]
+  assert.equal(q.change, 13.2);                   // (673.20-660.00)
+  assert.equal(q.changePercent, 2);               // 若误用 [3]=100 会算出 573%
+  assert.equal(q.open, 100);                      // [3] 是今开，只作展示
+  assert.equal(q.volume, null);                   // 新浪报价无量
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+  assert.ok(net.state.requests[0].url.indexOf("hf_XAU") >= 0);
+});
+
+test("[MC-PROV-02] 新浪 fx_s：只用 [5] 昨收；[10][11] 禁用；今开 null", { timeout: 10000 }, async () => {
+  // [10]=-0.21（「点」）与 [11]=-0.0042（小数比率）都是陷阱值
+  const row = "15:30:00,,,,,1.0500,1.0580,1.0520,1.0550,EURUSD,-0.21,-0.0042,,,,,,2026-12-04";
+  const net = fakeNet(() => textRes('var hq_str_fx_seurusd="' + row + '";'));
+  const r = await sina.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(net));
+  const q = r.quotes[0];
+  assert.equal(q.price, 1.055);
+  assert.equal(q.previousClose, 1.05);
+  assert.equal(q.change, 0.005);
+  assert.equal(q.changePercent, 0.48);            // 由 [5] 自算：(1.0550-1.0500)/1.0500
+  assert.notEqual(q.changePercent, -0.42);
+  assert.equal(q.open, null);                     // fx_s 无今开，不拿昨收顶替
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+});
+
+test("[MC-PROV-03] 新浪 rt_hkHSI 字段序与涨跌字段（优先上游 [7][8]）", { timeout: 10000 }, async () => {
+  const f = new Array(19).fill("0");
+  f[1] = "HSI"; f[2] = "24800.00"; f[3] = "24700.00"; f[4] = "25100.00"; f[5] = "24500.00";
+  f[6] = "24950.50"; f[7] = "150.50"; f[8] = "0.61"; f[17] = "2026/12/04"; f[18] = "16:05:00";
+  const net = fakeNet(() => textRes('var hq_str_rt_hkHSI="' + f.join(",") + '";'));
+  const r = await sina.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSI", params: {} }, call(net));
+  const q = r.quotes[0];
+  assert.equal(q.price, 24950.5);
+  assert.equal(q.change, 150.5);                  // 上游涨跌字段优先（昨收自算是 1.01%）
+  assert.equal(q.changePercent, 0.61);
+  assert.equal(q.previousClose, 24700);
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 8, 5));
+});
+
+test("[MC-PROV-04] 新浪分时：JSONP 提取、行解析、升序、只产 IntradayPoint", { timeout: 10000 }, async () => {
+  const rows = [
+    ["15:45", 100.1, 0, 0, 100.0, "2026-12-04 15:45:00"],
+    ["15:46", 100.2, 0, 0, 100.1, "2026-12-04 15:46:00"],
+    ["15:47", 100.3, 0, 0, 100.2, "2026-12-04 15:47:00"],
+  ];
+  const net = fakeNet(() => textRes(jsonpText(rows)));
+  const r = await sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 2 } }, call(net));
+  assert.equal(r.points.length, 2);               // 按 points 截取最近 2 根
+  for (const p of r.points) {
+    assert.deepEqual(Object.keys(p).sort(), ["price", "timestamp", "volume"]);   // 无 open/high/low/close
+    assert.equal(p.volume, null);
+  }
+  assert.ok(r.points[0].timestamp < r.points[1].timestamp);
+  assert.equal(r.providerTimestamp, Date.UTC(2026, 11, 4, 7, 47));
+  assert.deepEqual(r.warnings, []);
+});
+
+test("[MC-PROV-05] 新浪报价与分时都带 Referer；403 → http 计瞬败（无凭据档不冻结）", { timeout: 10000 }, async () => {
+  const net = fakeNet((url, opts) => {
+    assert.equal(opts.headers.Referer, "https://finance.sina.com.cn");
+    return textRes('var hq_str_hf_XAU="1,2,3,4,5,6,15:30:00,8,9,0,0,0,2026-12-04,x";');
+  });
+  await sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net));
+  const net2 = fakeNet((url, opts) => {
+    assert.equal(opts.headers.Referer, "https://finance.sina.com.cn");
+    return textRes(jsonpText([["15:45", 1, 0, 0, 1, "2026-12-04 15:45:00"]]));
+  });
+  await sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net2));
+  const net3 = fakeNet(() => { throw m.mktErr("auth", "upstream rejected credentials", { httpStatus: 403 }); });
+  await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net3)),
+    (e) => e.code === "http" && e.httpStatus === 403);
+});
+
+test("[MC-PROV-06] 腾讯 qt：~ 字段序（[30][31][32]）、GBK、none_match 跳过", { timeout: 10000 }, async () => {
+  const f = new Array(40).fill("");
+  f[0] = "1"; f[3] = "3300.10"; f[4] = "3280.00"; f[5] = "3290.00"; f[6] = "123456";
+  f[30] = "20261204150000"; f[31] = "20.10"; f[32] = "0.61"; f[33] = "3310.00"; f[34] = "3285.00";
+  const nameBytes = Buffer.from([0xC9, 0xCF, 0xD6, 0xA4, 0xD6, 0xB8, 0xCA, 0xFD]);   // GBK「上证指数」
+  const gbkLine = Buffer.concat([
+    Buffer.from('v_sh000001="1~', "latin1"),
+    nameBytes,
+    Buffer.from('~000001~' + f.slice(3).join("~") + '"; ', "latin1"),
+  ]);
+  const net = fakeNet(() => ({ statusCode: 200, headers: {}, bytes: gbkLine }));
+  const r = await tencent.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(net));
+  assert.ok(net.state.requests[0].url.indexOf("q=sh000001") >= 0);
+  const q = r.quotes[0];
+  assert.equal(q.name, "上证指数");               // GBK 正确解码
+  assert.equal(q.price, 3300.1);
+  assert.equal(q.previousClose, 3280.0);          // [4]
+  assert.equal(q.change, 20.1);                   // [31] 优先
+  assert.equal(q.changePercent, 0.61);            // [32] 优先
+  assert.equal(q.volume, 123456);                 // [6]（A 股口径=手）
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 0));
+  // none_match 占位行跳过：只回占位 → parse 失败而非伪造
+  const noneNet = fakeNet(() => textRes('v_pv_none_match="1"; '));
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(noneNet)),
+    (e) => e.code === "parse");
+});
+
+test("[MC-PROV-07] 腾讯分时行解析；date YYYYMMDD/空双形态兜底 qt[30]", { timeout: 10000 }, async () => {
+  function minuteBody(date, t30) {
+    const node = { data: { date, data: ["0930 3300.10 100 330010000", "0931 3301.00 200 330200000"] } };
+    if (t30 != null) node.qt = { sh000001: new Array(31).fill("").map((_, i) => (i === 30 ? t30 : "")) };
+    return { data: { sh000001: node } };
+  }
+  const net1 = fakeNet(() => jsonRes(minuteBody("20261204", null)));
+  const r1 = await tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range: "1h" } }, call(net1));
+  assert.equal(r1.points.length, 2);
+  assert.equal(r1.points[0].timestamp, Date.UTC(2026, 11, 4, 1, 30));   // 09:30 +08:00
+  assert.equal(r1.points[0].price, 3300.1);
+  assert.equal(r1.points[0].volume, 100);
+  // date 为空（盘中美股形态）→ 兜底 qt[30] 前 10 位
+  const net2 = fakeNet(() => jsonRes(minuteBody("", "20261204150000")));
+  const r2 = await tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range: "1h" } }, call(net2));
+  assert.equal(r2.points.length, 2);
+  assert.equal(r2.points[0].timestamp, Date.UTC(2026, 11, 4, 1, 30));
+  // 两种形态都拿不到日期 → 不猜日期，无可用点 → unavailable
+  const net3 = fakeNet(() => jsonRes(minuteBody("", null)));
+  await assert.rejects(() => tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range: "1h" } }, call(net3)),
+    (e) => e.code === "unavailable");
+});
+
+test("[MC-PROV-08] 腾讯 m5 仅 sh/sz；close/volume 转点序列 + mixed-interval；240 根不被 100 截断", { timeout: 10000 }, async () => {
+  // 320 根 5 分钟线的真实形态：末根 2026-12-04 15:00（北京时间），跨 7 个交易日（含一个周末）
+  const m5 = aShareM5Bars(320);
+  const net = fakeNet((url) => {
+    if (url.indexOf("/minute/query") >= 0) {
+      return jsonRes({ data: { sh000001: { data: { date: "20261204", data: ["1500 3400.00 100 340000000"] } } } });
+    }
+    return jsonRes({ data: { sh000001: { m5 } } });
+  });
+  const r = await tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range: "4h", points: 240 } }, call(net));
+  assert.equal(net.state.requests.length, 2);     // 分时 + m5 两跳
+  assert.ok(net.state.requests[1].url.indexOf("mkline") >= 0);
+  assert.equal(r.points.length, 240);             // 320 根窗口不被 100 截断
+  assert.ok(r.warnings.indexOf("mixed-interval") >= 0);
+  assert.ok(r.points.every((p) => !("open" in p || "high" in p || "low" in p || "close" in p)));
+  assert.equal(r.points[r.points.length - 1].price, 3400, "当日分时 15:00 与 m5 15:00 重叠：保留分时精度");
+  assert.equal(r.points[r.points.length - 2].price, 3300 + 318);   // m5 close→price（high=[3]/low=[4] 不冒充）
+  // 恒指（hkHSI）无 m5 → 4h unavailable
+  const net2 = fakeNet(() => jsonRes({ data: { hkHSI: { data: { date: "20261204", data: ["1000 25000.00 100"] } } } }));
+  await assert.rejects(() => tencent.execute({ capability: "chart.intraday", instrumentId: "index:HKEX:HSI", params: { range: "4h" } }, call(net2)),
+    (e) => e.code === "unavailable" && e.detail === "range-unsupported");
+});
+
+test("[MC-PROV-20] 腾讯 m5 真实跨日形态（320 根跨 9 个自然日）：4h/1d 成功、只返回窗口内点；窗口内混入离群过期点才判 invalid_data", { timeout: 10000 }, async () => {
+  const minute = (day) => jsonRes({ data: { sh000001: { data: { date: day || "20261204", data: ["1500 3400.00 100 340000000"] } } } });
+  const m5net = (bars, day) => fakeNet((url) => (url.indexOf("/minute/query") >= 0 ? minute(day) : jsonRes({ data: { sh000001: { m5: bars } } })));
+  const run = (range, net) => tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range } }, call(net));
+  // 320 根里最早一根距今约 223h：旧守卫（每点都必须在 48h 内）会把它整体判成 invalid_data
+  for (const range of ["4h", "1d"]) {
+    const r = await run(range, m5net(aShareM5Bars(320)));
+    assert.equal(r.points.length, 240, range + "：只返回窗口内 240 根");
+    assert.equal(r.points[0].timestamp, Date.UTC(2026, 10, 30, 1, 35), range + "：窗口起点是最近 240 根里最早的一根（11-30 09:35 +08:00）");
+    assert.ok(r.warnings.indexOf("mixed-interval") >= 0);
+  }
+  // 最新一根已死（距今 > 16 个自然日，例如长期停牌 / 上游停更）→ stale-time
+  const dead = aShareM5Bars(320, Date.UTC(2026, 10, 10, 7, 0));   // 末根 11-10 15:00，距今 24 天（分时也是那天的）
+  await assert.rejects(() => run("1d", m5net(dead, "20261110")), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 窗口内混进一根 40 天前的离群点 → 整次 invalid_data（不静默截断）
+  const outlier = aShareM5Bars(239);
+  outlier.unshift(["202610250935", "3290.00", "1", "2", "0", "1", {}, "0.31"]);
+  await assert.rejects(() => run("1d", m5net(outlier)), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 1h 窗（只用当日分时）序列已死：最新一点距今 > 16 个自然日 → stale-time（48h～16 天的休市见 MC-PROV-21）
+  const deadMinute = fakeNet(() => jsonRes({ data: { sh000001: { data: { date: "20261110", data: ["1500 3400.00 100 340000000"] } } } }));
+  await assert.rejects(() => run("1h", deadMinute), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+});
+
+test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十同一守卫）：多日休市（最新一点 73h 前，超过旧上限 48h）与长假后（9 天前）不算序列已死；超过 16 个自然日才 stale-time；providerTimestamp 是上游最新一点", { timeout: 10000 }, async () => {
+  // 注入时钟 = 2026-12-04 16:00 +08。休市时上游返回的仍是最近一个交易日的序列；旧守卫（最新一点必须在 48h 内）
+  // 会在周一清晨、长假之后把整次查询判成 invalid_data（计入瞬败、累计熔断）。
+  const minuteNet = (day, m5) => fakeNet((url) => (url.indexOf("/minute/query") >= 0
+    ? jsonRes({ data: { sh000001: { data: { date: day, data: ["1500 3400.00 100 340000000"] } } } })
+    : jsonRes({ data: { sh000001: { m5 } } })));
+  const runT = (range, net) => tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range } }, call(net));
+  // 腾讯：末根 12-01 15:00（3 天 1 小时前，超过旧上限 48h）→ 1h / 1d 都照常返回
+  const weekendEnd = Date.UTC(2026, 11, 1, 7, 0);
+  for (const range of ["1h", "1d"]) {
+    const r = await runT(range, minuteNet("20261201", aShareM5Bars(320, weekendEnd)));
+    assert.ok(r.points.length > 0, range + "：休市序列照常返回");
+    assert.equal(r.providerTimestamp, weekendEnd, range + "：providerTimestamp 是上游最新一点（不伪装成现在）");
+  }
+  // 腾讯：长假 9 天（末根 11-25 15:00）→ 仍返回；17 天（末根 11-17 15:00）→ 序列已死
+  const rHoliday = await runT("1d", minuteNet("20261125", aShareM5Bars(320, Date.UTC(2026, 10, 25, 7, 0))));
+  assert.ok(rHoliday.points.length > 0, "长假后第一个交易日：9 天前的序列照常返回");
+  await assert.rejects(() => runT("1d", minuteNet("20261117", aShareM5Bars(320, Date.UTC(2026, 10, 17, 7, 0)))),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 新浪：单日分时，最新一点 3 天前 → 返回；24 天前 → 序列已死
+  const sinaRun = (stamps) => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } },
+    call(fakeNet(() => textRes(jsonpText(stamps.map((s) => [s.slice(11, 16), 100.1, 0, 0, 100.0, s]))))));
+  const rSina = await sinaRun(["2026-12-01 15:44:00", "2026-12-01 15:45:00"]);
+  assert.equal(rSina.points.length, 2, "新浪：周末休市的分时照常返回");
+  assert.equal(rSina.providerTimestamp, Date.UTC(2026, 11, 1, 7, 45));
+  await assert.rejects(() => sinaRun(["2026-11-10 15:45:00"]), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 金十：get_kline 终点是 9 天前（翻页并入 120 根）→ 返回；17 天前 → 序列已死
+  const klineNet = (endSec) => fakeNet((url, opts) => {   // 金十走 MCP：握手三步与 MC-PROV-13 同形
+    const body = JSON.parse(opts.body);
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] } }), "utf8") };
+    if (body.method === "initialize") return { statusCode: 200, headers: { "mcp-session-id": "S" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    const args = body.params.arguments;
+    const endTime = args.time != null ? args.time : endSec;
+    const klines = [];
+    for (let i = 0; i < args.count; i++) klines.push({ time: endTime - i * 60, open: "1", high: "2", low: "0.5", close: String(1 + (i % 7) * 0.01), volume: "1" });
+    return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, data: { code: "XAUUSD", klines } }) }] } }), "utf8") };
+  });
+  const runJ = (endSec) => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+    { capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 120 } },
+    call(klineNet(endSec), { credential: "tok", profile: "jin10" })
+  );
+  const rJ = await runJ(endSecOf(Date.UTC(2026, 10, 25, 7, 0)));
+  assert.equal(rJ.points.length, 120, "金十：长假休市的分时照常返回，翻页补齐");
+  await assert.rejects(() => runJ(endSecOf(Date.UTC(2026, 10, 17, 7, 0))), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+});
+
+function endSecOf(ms) { return Math.floor(ms / 1000); }
+
+test("[MC-PROV-09] 腾讯 quote.batch 单请求多码逐项归一", { timeout: 10000 }, async () => {
+  const f1 = new Array(40).fill(""); f1[3] = "3300.10"; f1[4] = "3280.00"; f1[30] = "20261204150000"; f1[31] = "20.10"; f1[32] = "0.61";
+  const f2 = new Array(40).fill(""); f2[3] = "3900.00"; f2[4] = "3890.00"; f2[30] = "20261204150000"; f2[31] = "10.00"; f2[32] = "0.26";
+  const net = fakeNet(() => textRes('v_sh000001="1~a~000001~' + f1.slice(3).join("~") + '"; v_sh000300="1~b~000300~' + f2.slice(3).join("~") + '";'));
+  const r = await tencent.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000001", "index:CSI:000300"], params: {} }, call(net));
+  assert.equal(net.state.requests.length, 1);     // 单请求
+  assert.ok(net.state.requests[0].url.indexOf("sh000001") >= 0 && net.state.requests[0].url.indexOf("sh000300") >= 0);
+  assert.equal(r.quotes.length, 2);
+  const ids = r.quotes.map((q) => q.instrumentId).sort();
+  assert.deepEqual(ids, ["index:CSI:000300", "index:SSE:000001"]);
+  const sse = r.quotes.find((q) => q.instrumentId === "index:SSE:000001");
+  assert.equal(sse.price, 3300.1);
+});
+
+test("[MC-PROV-10] 东财 code!=='1' 报错；sortEnd 游标；importance 恒 null", { timeout: 10000 }, async () => {
+  const page1 = { code: "1", data: { fastNewsList: [{ code: "c1", title: "【重磅】标题", summary: "内容", showTime: "2026-12-04 15:00" }], sortEnd: "1796317030053210" } };
+  const net = fakeNet(() => jsonRes(page1));
+  const r = await east.execute({ capability: "news.feed", params: {} }, call(net));
+  assert.equal(r.items.length, 1);
+  const item = r.items[0];
+  assert.equal(item.importance, null);            // 「【」启发式不进 importance
+  assert.equal(item.id, "eastmoney:c1");
+  assert.equal(item.providerId, "eastmoney");
+  assert.equal(item.publishedAt, Date.UTC(2026, 11, 4, 7, 0));
+  assert.equal(r.cursor, "1796317030053210");     // sortEnd 游标透出
+  // 第二页带游标：URL 带 sortEnd
+  const net2 = fakeNet((url) => { assert.ok(url.indexOf("sortEnd=1796317030053210") >= 0); return jsonRes(page1); });
+  await east.execute({ capability: "news.feed", params: { cursor: "1796317030053210" } }, call(net2));
+  // code!=='1' → 业务错误 invalid_data（脱敏）
+  const bad = fakeNet(() => jsonRes({ code: "-1", message: "server busy Bearer abcdef1234567890abcdef1234567890" }));
+  await assert.rejects(() => east.execute({ capability: "news.feed", params: {} }, call(bad)),
+    (e) => e.code === "invalid_data" && e.message.indexOf("abcdef1234567890") === -1);
+});
+
+test("[MC-PROV-11] 东财游标字符集白名单，非法游标 fail-closed 零请求", { timeout: 10000 }, async () => {
+  const net = fakeNet(() => { throw new Error("must not fetch"); });
+  await assert.rejects(() => east.execute({ capability: "news.feed", params: { cursor: "abc$%!.." } }, call(net)), (e) => e.code === "invalid_data");
+  await assert.rejects(() => east.execute({ capability: "news.feed", params: { cursor: "x".repeat(65) } }, call(net)), (e) => e.code === "invalid_data");
+  assert.equal(net.state.requests.length, 0);
+  // 合法字符集放行
+  const okNet = fakeNet(() => jsonRes({ code: "1", data: { fastNewsList: [], sortEnd: null } }));
+  await east.execute({ capability: "news.feed", params: { cursor: "2026-12-04 15:00:00,3" } }, call(okNet));
+});
+
+test("[MC-PROV-12] 金十握手三步 + tools/list 比对 + JSON/SSE 双形态；无效 JSON → parse", { timeout: 10000 }, async () => {
+  const quotePayload = JSON.stringify({
+    status: 200, data: { code: "XAUUSD", name: "金", open: "1.20", high: "2.00", low: "0.50", close: "1.50", ups_price: "0.01", ups_percent: "0.67", volume: "9", time: "2026-12-04 15:30" },
+  });
+  const rpc = (id, result) => ({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, result }), "utf8") });
+  const tools = { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] };
+  const steps = [];
+  const net = fakeNet((url, opts, n) => {
+    const body = JSON.parse(opts.body);
+    steps.push(body.method);
+    if (n === 1) {
+      assert.equal(body.method, "initialize");
+      assert.equal(opts.headers.Authorization, "Bearer tok123");
+      return { statusCode: 200, headers: { "mcp-session-id": "S1" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" } }), "utf8") };
+    }
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return rpc(body.id, tools);
+    assert.equal(opts.headers["Mcp-Session-Id"], "S1");
+    // tools/call：SSE 形态返回
+    const sse = 'data: {"jsonrpc":"2.0","id":' + body.id + ',"result":{"content":[{"type":"text","text":' + JSON.stringify(quotePayload) + '}]}}\n\n';
+    return { statusCode: 200, headers: {}, bytes: Buffer.from(sse, "utf8") };
+  });
+  const c = call(net, { credential: "tok123", profile: "jin10" });
+  const r = await m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, c);
+  assert.deepEqual(steps, ["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+  const q = r.quotes[0];
+  assert.equal(q.price, 1.5);
+  assert.equal(q.changePercent, 0.67);
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+  // 缺工具 → unsupported + tool-missing
+  const net2 = fakeNet((url, opts, n) => {
+    const body = JSON.parse(opts.body);
+    if (n === 1) return { statusCode: 200, headers: { "mcp-session-id": "S2" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return rpc(body.id, { tools: [{ name: "get_quote" }] });
+    throw new Error("must not call tools");
+  });
+  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net2, { credential: "tok", profile: "jin10" })),
+    (e) => e.code === "unsupported" && e.detail === "tool-missing");
+  // 无效 JSON → parse（不抛未捕获）
+  const net3 = fakeNet((url, opts, n) => {
+    const body = JSON.parse(opts.body);
+    if (n === 1) return { statusCode: 200, headers: { "mcp-session-id": "S3" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return rpc(body.id, tools);
+    return { statusCode: 200, headers: {}, bytes: Buffer.from('data: {"jsonrpc":"2.0","id":' + body.id + ',"result":{"content":[{"type":"text","text":"{oops"}}]}}\n\n', "utf8") };
+  });
+  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net3, { credential: "tok", profile: "jin10" })),
+    (e) => e.code === "parse");
+});
+
+test("[MC-PROV-13] 金十 get_kline count 钳位、time 终点降序 → 归一升序、100 根/页补齐", { timeout: 10000 }, async () => {
+  const t0 = 1796371200;   // 2026-12-04T08:00:00Z（秒），与注入时钟同日
+  let pageNo = 0;
+  const argsSeen = [];
+  const net = fakeNet((url, opts, n) => {
+    const body = JSON.parse(opts.body);
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] } }), "utf8") };
+    if (body.method === "initialize") return { statusCode: 200, headers: { "mcp-session-id": "S" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    argsSeen.push(body.params.arguments);
+    pageNo++;
+    const count = body.params.arguments.count;
+    const endTime = body.params.arguments.time != null ? body.params.arguments.time : t0;
+    // 终点往前取、降序返回
+    const klines = [];
+    for (let i = 0; i < count; i++) {
+      const ts = endTime - i * 60;
+      klines.push({ time: ts, open: "1", high: "2", low: "0.5", close: String(1 + (ts % 7) * 0.01), volume: "1" });
+    }
+    return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, data: { code: "XAUUSD", klines } }) }] } }), "utf8") };
+  });
+  const r = await m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+    { capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 240 } },
+    call(net, { credential: "tok", profile: "jin10" })
+  );
+  assert.equal(argsSeen.length, 3);               // 240 根 → 100/100/100 三页（封顶 maxPages=3），末页 slice
+  assert.equal(argsSeen[0].count, 100);           // want=240 首页 count 钳到 100
+  assert.equal(argsSeen[1].time, t0 - 99 * 60 - 1);   // time 终点 = 上一页最旧点（t0−99min）− 1
+  assert.ok(argsSeen[2].time < argsSeen[1].time);
+  assert.equal(r.points.length, 240);
+  for (let i = 1; i < r.points.length; i++) assert.ok(r.points[i].timestamp > r.points[i - 1].timestamp, "归一升序");
+});
+
+test("[MC-PROV-14] 金十 401/403 → auth；额度文案 → quota；两层独立 Token 清洗", { timeout: 10000 }, async () => {
+  const TOKEN = "jin10-secret-token-XYZ";
+  const tools = { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] };
+  const rpc = (id, result) => ({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, result }), "utf8") });
+  function handshaker(afterTools) {
+    return fakeNet((url, opts, n) => {
+      const body = JSON.parse(opts.body);
+      if (n === 1) return { statusCode: 200, headers: { "mcp-session-id": "S" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+      if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+      if (body.method === "tools/list") return rpc(body.id, tools);
+      return afterTools(body);
+    });
+  }
+  // 401 → auth
+  const net401 = handshaker(() => { throw m.mktErr("auth", "upstream rejected credentials", { httpStatus: 401 }); });
+  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net401, { credential: TOKEN, profile: "jin10" })),
+    (e) => e.code === "auth" && e.message.indexOf(TOKEN) === -1);
+  // 额度文案 → quota
+  const netQuota = handshaker((body) => ({
+    statusCode: 200, headers: {},
+    bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "MCP error -32000: 今日该工具调用次数已达上限，请明日再试 " + TOKEN }] } }), "utf8"),
+  }));
+  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(netQuota, { credential: TOKEN, profile: "jin10" })),
+    (e) => { assert.equal(e.code, "quota"); assert.equal(e.message.indexOf(TOKEN), -1, "第二层清洗后不含 Token 原文"); return true; });
+  // 客户端层（第一层）独立清洗：错误消息里的 Token 原文被替换
+  const clientNet = fakeNet(() => { throw new Error("boom " + TOKEN); });
+  const client = m.provJin10ClientCreate({ apiKey: TOKEN, transport: clientNet });
+  await assert.rejects(() => client.call("get_quote", {}, { transport: clientNet, credential: TOKEN }),
+    (e) => { assert.equal(String(e.message).indexOf(TOKEN), -1, "第一层清洗后不含原文"); assert.ok(String(e.message).indexOf("sk-") >= 0); return true; });
+});
+
+test("[MC-PROV-15] manifest 精确能力：未声明的 (capability, 资产) 不路由", { timeout: 10000 }, async () => {
+  const approved = m.MARKET_PROVIDER_ADMISSION.map((r) => ({ id: r.id, admission: "APPROVED", approvedAt: "2026-12-04", updatedAt: "2026-12-04", evidence: [], conditions: [], maintainerNeeds: [] }));
+  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, jin10: { enabled: true }, eastmoney: { enabled: true } } };
+  const reg = m.mktBuildRegistry({ config, admission: approved });
+  assert.deepEqual(reg.routes["quote.batch"], ["sina", "tencent"]);   // 新浪（≤8 码/请求）与腾讯声明批量；金十无（契约分册 §4.1 / §5）
+  assert.deepEqual(reg.routes["calendar.economic"], ["jin10"]);
+  assert.deepEqual(reg.routes["news.search"], ["jin10"]);
+  assert.ok(reg.routes["quote.latest"].indexOf("sina") === 0);        // sina → tencent → jin10
+  assert.ok(reg.routes["news.feed"].indexOf("eastmoney") >= 0);
+  // 资产级精确：腾讯不接 equity:SZSE:000001（sz000001 可达也不路由）
+  assert.equal(reg.providers.find((p) => p.id === "tencent").declares("quote.latest", "equity:SZSE:000001"), false);
+  assert.equal(reg.providers.find((p) => p.id === "tencent").declares("quote.latest", "index:SSE:000001"), true);
+  assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "index:HKEX:HSI"), false);   // 恒指无新浪分时
+  assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "futures:NYMEX:CL:continuous"), true);
+  assert.equal(reg.providers.find((p) => p.id === "jin10").declares("quote.batch", "commodity:spot:XAUUSD"), false);   // 金十无 quote.batch
+  // BLOCKED（现状）→ 注册数 0
+  const regBlocked = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION });
+  assert.equal(regBlocked.providers.length, 0);
+  assert.equal(regBlocked.routes["quote.latest"], undefined);
+  // 未启用 → 不登记
+  const regOff = m.mktBuildRegistry({ config: { providers: { sina: { enabled: false } } }, admission: approved });
+  assert.equal(regOff.providers.length, 0);
+});
+
+test("[MC-PROV-16] NewsPage 游标绑定 provider：跨源/跨代拒用，源切换回首屏", { timeout: 10000 }, async () => {
+  const calls = [];
+  function newsProvider(id, priority, cursorValue) {
+    const manifest = { id, version: "t", authType: "none", priority, capabilities: [{ capability: "news.feed", instrumentIds: null }], rateLimit: null, cachePolicy: {}, attribution: id, admission: "APPROVED" };
+    return {
+      id, manifest, priority,
+      declares(cap) { return cap === "news.feed"; },
+      symbolFor() { return null; },
+      async execute(request, callObj) {
+        calls.push({ id, cursor: request.params && request.params.cursor != null ? request.params.cursor : null });
+        if (cursorValue.failNext && calls.filter((c) => c.id === id).length > 1) throw m.mktErr("network", "down");
+        return { items: [{ id: id + ":1", providerId: id, publishedAt: 1, title: "t", summary: "s", url: null, importance: null, tags: [] }], cursor: id === "na" ? "CUR-NA" : "CUR-NB", hasMore: true, providerTimestamp: 1 };
+      },
+    };
+  }
+  const na = newsProvider("na", 1, {});
+  const nb = newsProvider("nb", 2, {});
+  const reg = { instruments: m.MKT_INSTRUMENTS, providers: [na, nb], routes: { "news.feed": ["na", "nb"] } };
+  let clock = Date.UTC(2026, 11, 4, 8, 0, 0);
+  const events = [];
+  const svc = m.mktCreateService({
+    now: () => clock, jitter: () => 0, registry: reg,
+    admission: [{ id: "na", admission: "APPROVED" }, { id: "nb", admission: "APPROVED" }],
+    config: { providers: { na: { enabled: true }, nb: { enabled: true } } },
+    onEvent: (e) => events.push(e),
+  });
+  svc.enable();
+  const r1 = await svc.query({ capability: "news.feed", params: {}, requestId: "p16a" });
+  assert.equal(r1.source.providerId, "na");
+  assert.equal(calls[calls.length - 1].cursor, null);
+  // 第二页带 na 的游标：na 失败 → nb 接手时必须丢掉 na 的游标（首屏重来）
+  const origExecute = na.execute;
+  na.execute = async (request, callObj) => {
+    calls.push({ id: "na", cursor: request.params && request.params.cursor != null ? request.params.cursor : null });
+    throw m.mktErr("network", "down");
+  };
+  const r2 = await svc.query({ capability: "news.feed", params: { cursor: "CUR-NA" }, requestId: "p16b" });
+  assert.equal(r2.source.providerId, "nb");
+  const nbCall = calls.filter((c) => c.id === "nb").pop();
+  assert.equal(nbCall.cursor, null, "跨源游标拒用，回首屏");
+  // 换代后旧游标一律拒用（binding.generation 不符 → 剥游标、回首屏）
+  svc.setCredential("anon", "k");
+  na.execute = origExecute;
+  const r3 = await svc.query({ capability: "news.feed", params: { cursor: "CUR-NB" }, requestId: "p16c" });
+  assert.equal(r3.source.providerId, "na");       // 新一代回 na 首屏
+  assert.equal(calls[calls.length - 1].cursor, null, "跨代游标拒用");
+  svc.dispose();
+});
+
+test("[MC-PROV-17] 合法空：日历当日无事件 → data=[]+error=null；搜索无命中 ≠ 失败", { timeout: 10000 }, async () => {
+  function emptyProvider(id, capability, payload) {
+    const manifest = { id, version: "t", authType: "none", priority: 1, capabilities: [{ capability, instrumentIds: null }], rateLimit: null, cachePolicy: {}, attribution: id, admission: "APPROVED" };
+    return {
+      id, manifest, priority: 1,
+      declares(cap) { return cap === capability; },
+      symbolFor() { return null; },
+      async execute() { return payload; },
+    };
+  }
+  const reg = {
+    instruments: m.MKT_INSTRUMENTS,
+    providers: [emptyProvider("cal", "calendar.economic", { events: [], providerTimestamp: null }), emptyProvider("srch", "news.search", { items: [], cursor: null, hasMore: false, providerTimestamp: null })],
+    routes: { "calendar.economic": ["cal"], "news.search": ["srch"] },
+  };
+  const svc = m.mktCreateService({
+    now: () => Date.UTC(2026, 11, 4, 8, 0, 0), jitter: () => 0, registry: reg,
+    admission: [{ id: "cal", admission: "APPROVED" }, { id: "srch", admission: "APPROVED" }],
+    config: { providers: { cal: { enabled: true }, srch: { enabled: true } } },
+  });
+  svc.enable();
+  const rc = await svc.query({ capability: "calendar.economic", params: { range: "today" }, requestId: "p17a" });
+  assert.deepEqual(rc.data, []);
+  assert.equal(rc.error, null);
+  assert.equal(rc.quality.status, "ok");
+  assert.equal(rc.quality.freshness, "live");     // 合法空是数据不是降级
+  const rs = await svc.query({ capability: "news.search", params: { keyword: "不存在的词" }, requestId: "p17b" });
+  assert.deepEqual(rs.data.items, []);
+  assert.equal(rs.error, null);
+  assert.equal(rs.quality.status, "ok");
+  svc.dispose();
+});
+
+test("[MC-PROV-18] 错误资产/时间倒挂/未来时间/离群过期 → invalid_data / parse", { timeout: 10000 }, async () => {
+  // 换行错位：hf 代码吃到 fx 形态的行 → 首字段是时刻串，price 解析不出 → parse
+  const net1 = fakeNet(() => textRes('var hq_str_hf_XAU="15:30:00,,,,,1.0500,1.0580,1.0520,1.0550,x,-0.21,-0.0042,,,,,,2026-12-04";'));
+  await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net1)), (e) => e.code === "parse");
+  // 时间倒挂：分时行非升序
+  const net2 = fakeNet(() => textRes(jsonpText([
+    ["15:46", 100.2, 0, 0, 100.1, "2026-12-04 15:46:00"],
+    ["15:45", 100.1, 0, 0, 100.0, "2026-12-04 15:45:00"],
+  ])));
+  await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net2)),
+    (e) => e.code === "invalid_data" && e.detail === "time-order");
+  // 未来时间
+  const net3 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-12-06 15:45:00"]])));
+  await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net3)),
+    (e) => e.code === "invalid_data" && e.detail === "future-time");
+  // 序列已死（>16 个自然日；3 天的周末休市见 MC-PROV-21）
+  const net4 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-11-10 15:45:00"]])));
+  await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net4)),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 报价时间离群（>7 天）
+  const net5 = fakeNet(() => textRes('var hq_str_hf_XAU="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-11-01,x";'));
+  await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net5)),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+});
+
+test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离群行只丢该项；>8 个代码分批；全坏 → parse", { timeout: 10000 }, async () => {
+  const HF = "673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,x";
+  const FX = "15:30:00,,,,,150.0000,151.0000,149.5000,150.5000,USDJPY,-0.21,-0.0042,,,,,,2026-12-04";
+  const body = [
+    'var hq_str_hf_XAU="' + HF + '";',
+    'var hq_str_fx_susdjpy="' + FX + '";',
+    'var hq_str_rt_hkHSI="";',                                           // 空串：停牌/无数据
+    'var hq_str_hf_XAG="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-11-01,x";', // 离群过期
+    'var hq_str_hf_GC="1,2,3,4,5,6,15:30:00,8,9,0,0,0,2026-12-04,x";',  // 上游多回、未请求的代码
+  ].join("\r\n");
+  const net = fakeNet(() => textRes(body));
+  const r = await sina.execute({
+    capability: "quote.batch",
+    instrumentIds: ["commodity:spot:XAUUSD", "fx:USD:JPY", "index:HKEX:HSI", "commodity:spot:XAGUSD"],
+    params: {},
+  }, call(net));
+  assert.equal(net.state.requests.length, 1, "≤8 个代码只发一次请求");
+  assert.equal(net.state.requests[0].opts.headers.Referer, "https://finance.sina.com.cn");
+  const codes = net.state.requests[0].url.split("list=")[1].split(",");
+  assert.deepEqual(codes, ["hf_XAU", "fx_susdjpy", "rt_hkHSI", "hf_XAG"]);
+  assert.deepEqual(r.quotes.map((q) => q.instrumentId), ["commodity:spot:XAUUSD", "fx:USD:JPY"], "坏行与未请求的代码不留伪造行");
+  assert.equal(r.quotes[0].price, 673.2);
+  assert.equal(r.quotes[0].change, 13.2);
+  assert.equal(r.quotes[1].price, 150.5);
+  assert.equal(r.quotes[1].open, null);
+  assert.equal(r.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+
+  // >8 个代码：按 batchMax 顺序分批（10 → 8 + 2），全部逐项归一
+  const ten = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "commodity:spot:XPTUSD", "futures:NYMEX:CL:continuous",
+    "futures:ICE:BRN:continuous", "futures:NYMEX:NG:continuous", "fx:EUR:USD", "fx:USD:JPY", "fx:GBP:USD", "fx:USD:CNH"];
+  const net2 = fakeNet((url) => {
+    const syms = url.split("list=")[1].split(",");
+    return textRes(syms.map((s) => 'var hq_str_' + s + '="' + (s.indexOf("hf_") === 0 ? HF : FX) + '";').join("\n"));
+  });
+  const r2 = await sina.execute({ capability: "quote.batch", instrumentIds: ten, params: {} }, call(net2));
+  assert.equal(net2.state.requests.length, 2);
+  assert.equal(net2.state.requests[0].url.split("list=")[1].split(",").length, 8);
+  assert.equal(net2.state.requests[1].url.split("list=")[1].split(",").length, 2);
+  assert.equal(r2.quotes.length, 10);
+  assert.deepEqual(r2.quotes.map((q) => q.instrumentId), ten);
+
+  // 声明核对：quote.batch 与 quote.latest 覆盖同一批资产（总览不会漏掉只在新浪有的品种）
+  const caps = sina.manifest.capabilities;
+  const latest = caps.find((c) => c.capability === "quote.latest");
+  const batch = caps.find((c) => c.capability === "quote.batch");
+  assert.deepEqual(batch.instrumentIds, latest.instrumentIds);
+  assert.equal(batch.limits.batchMax, 8);
+
+  // 全部无可用行 → parse（不是空数组成功）
+  const net3 = fakeNet(() => textRes('var hq_str_hf_XAU="";\n'));
+  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["commodity:spot:XAUUSD"], params: {} }, call(net3)),
+    (e) => e.code === "parse");
+  // 未声明资产（东财/腾讯专属）→ unsupported，零请求
+  const net4 = fakeNet(() => textRes(body));
+  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000001"], params: {} }, call(net4)),
+    (e) => e.code === "unsupported");
+  assert.equal(net4.state.requests.length, 0);
+});
+
+test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / 前后空白 / 空串 / null / 缺字段一律不登记，配置里显式启用也不行", { timeout: 10000 }, () => {
+  const ids = ["sina", "tencent", "eastmoney", "jin10"];
+  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: true } } };
+  const approved = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: "APPROVED" })) });
+  assert.equal(approved.providers.length, 4, "对照组：精确的 APPROVED 才登记 4 个");
+  assert.ok(Object.keys(approved.routes).length > 0);
+  for (const bad of ["REVIEW", "PENDING", "approved", "Approved", " APPROVED", "APPROVED ", "APPROVED\n", "BLOCKED", "", null, undefined, 1, 0, true, {}]) {
+    const reg = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: bad })) });
+    assert.equal(reg.providers.length, 0, "准入值 " + JSON.stringify(bad) + " 不得登记任何源");
+    assert.deepEqual(Object.keys(reg.routes), [], "没有路由");
+  }
+  // 准入记录缺 admission 字段、或表不是数组：同样一个都不登记
+  assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
+  assert.equal(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.length, 0);
+});

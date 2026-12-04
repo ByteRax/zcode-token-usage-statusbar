@@ -23,9 +23,9 @@ PLUGIN = ROOT / "plugins" / "zcode-token-usage-statusbar"
 HOOK = PLUGIN / "hooks" / "session-start.py"
 NOTICE = "Zero-Patch 纯原生模式"
 INFO_LINE = "  [INFO] 运行模式：Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）"
-# 原生链路的全部文件：上下文扩展（manifest 声明 + 入口 + 两个视图页面）、MCP、三份命令
+# 原生链路的全部文件：上下文扩展（manifest 声明 + 入口 + 三个视图页面，含市场行情）、MCP、三份命令
 NATIVE_FILES = (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", ".mcp.json", "extension-main.cjs",
-                "extension-view-insights.js", "extension-view-context.js", "usage_mcp.py",
+                "extension-view-insights.js", "extension-view-context.js", "extension-view-market.js", "usage_mcp.py",
                 "commands/usage.md", "commands/context.md", "commands/zusage-doctor.md")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -432,7 +432,7 @@ class ZeroPatchDoctorTests(IsolatedTestCase):
         self.assertEqual(after, before, "体检只读：前后盘面一致")
         self.assertEqual(self.info_lines(report), [INFO_LINE])
         self.assertRegex(report, r"(?m)^原生链路$")
-        for item, detail in (("上下文扩展", "入口与 2 个视图文件在位"), ("MCP", "已声明 token_usage"),
+        for item, detail in (("上下文扩展", "入口与 3 个视图文件在位"), ("MCP", "已声明 token_usage"),
                              ("命令", "三份命令文件在位")):
             self.assertRegex(report, r"(?m)^  \[OK\] " + item + r": .*" + detail)
         # [INFO] 是中性行：三类计数就是报告里三类行的条数，汇总行不带它
@@ -570,7 +570,10 @@ class ZeroPatchDoctorTests(IsolatedTestCase):
         for step in ("zcode-python", "python3", "python", "py -3"):
             self.assertIn(step, usage, "解释器回退链与 hooks 同款")
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-        self.assertEqual([server["args"] for server in servers.values()], [["${ZCODE_PLUGIN_ROOT}/usage_mcp.py"]])
+        self.assertEqual(servers["zusage"]["args"], ["${ZCODE_PLUGIN_ROOT}/usage_mcp.py"])
+        # 市场行情的第二个 MCP 服务：默认关闭（宿主侧第一道门），与 usage_mcp.py 各自启动各自的脚本
+        self.assertIs(servers["market"]["enabled"], False)
+        self.assertEqual(servers["market"]["args"], ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"])
 
 
 class ZeroPatchMcpTests(IsolatedTestCase):

@@ -1,0 +1,248 @@
+/* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
+ * qt 以 ~ 分隔（实测 A 股行 381 字段）：
+ *   [1]名称 [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
+ *   [33]最高 [34]最低；none_match 占位行跳过。
+ * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
+ * m5 行 [YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]——close 是 [2]、
+ * high 是 [3]、low 是 [4]。m5 仅 sh/sz（A 股指数 4 只）；close/volume 转 IntradayPoint +
+ * mixed-interval 警告（D09：分时不是 K 线）；固定窗口 320 根，240 根窗口不被 100 截断。
+ * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
+"use strict";
+
+function mktTencentParseQt(raw, instrumentId, nowMs) {
+  const m = /="(.*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split("~");
+  const price = provNum(f[3]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[4]);
+  const ts = provParseBjCompact(f[30]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[31]) != null ? provNum(f[31]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[32]) != null ? provNum(f[32]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[5]),
+    high: provNum(f[33]),
+    low: provNum(f[34]),
+    volume: provNum(f[6]),                          // A 股口径=手（manifest 声明）
+    providerTimestamp: ts,
+  });
+}
+
+/* 分时行 "0930 3657.99 3744124 6233609466.50" → 点；day 为空时由调用方兜底。 */
+function mktTencentParseMinRow(row, day) {
+  const parts = String(row).trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  const hhmm = parts[0], price = provNum(parts[1]);
+  if (!/^\d{4}$/.test(hhmm) || price == null) return null;
+  if (!day) return null;
+  const ts = provParseBj(day, hhmm.slice(0, 2) + ":" + hhmm.slice(2));
+  if (ts == null) return null;
+  return { timestamp: ts, price, volume: provNum(parts[2]) };
+}
+
+function mktTencentCreate(instruments) {
+  const byId = Object.create(null);
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.tencent) byId[ins.id] = ins;
+  }
+  const capIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.tencent) capIds.push(ins.id);
+  }
+  /* m5 深度窗口仅 sh/sz（A 股指数 4 只）；恒指/美指无 → 4h unavailable。 */
+  const deep4h = [];
+  for (const id of capIds) {
+    const ins = mktIsOwn(byId, id);
+    if (ins && ins.providerSymbols.tencent && /^(sh|sz)/.test(ins.providerSymbols.tencent)) deep4h.push(id);
+  }
+
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && ins.providerSymbols.tencent ? ins.providerSymbols.tencent : null;
+  }
+
+  const manifest = {
+    id: "tencent",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.tencent,
+    attribution: "腾讯财经",
+    admission: "BLOCKED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, volumeUnit: { "CN": "手" } },
+    capabilities: [
+      { capability: "quote.latest", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "quote.batch", instrumentIds: capIds, quality: "live", limits: { batchMax: 32, maxBodyBytes: 512 * 1024 } },
+      { capability: "chart.intraday", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+    ],
+  };
+
+  async function fetchQt(symbols, call) {
+    let res;
+    try {
+      res = await call.transport.fetch("https://qt.gtimg.cn/q=" + symbols.map(encodeURIComponent).join(","), {
+        method: "GET", limitBytes: 512 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "tencent", "quote"); }
+    return provDecode(res.bytes, call);
+  }
+
+  function parseQtBlock(text) {
+    const out = [];
+    for (const line of text.split(";")) {
+      const codeMatch = /v_(\w+)=/.exec(line);
+      if (!codeMatch) continue;
+      const raw = line.trim();
+      if (raw.indexOf("none_match") >= 0) continue;   // 无匹配代码的占位行跳过
+      out.push({ tencentCode: codeMatch[1], raw });
+    }
+    return out;
+  }
+
+  async function executeQuote(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "tencent: no symbol for instrument");
+    const text = await fetchQt([sym], call);
+    const rows = parseQtBlock(text);
+    for (const r of rows) {
+      if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
+      const q = mktTencentParseQt(r.raw, id, call.now);
+      if (!q) throw mktErr("parse", "tencent quote: unparsable row");
+      return { quotes: [q], providerTimestamp: q.providerTimestamp };
+    }
+    throw mktErr("parse", "tencent quote: row missing");
+  }
+
+  async function executeBatch(request, call) {
+    const ids = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+    if (!ids.length || ids.length > 32) throw mktErr("invalid_data", "tencent: batch size out of range");
+    const symbols = [];
+    for (const id of ids) {
+      const s = symbolFor(id);
+      if (!s) throw mktErr("unsupported", "tencent: no symbol for instrument");
+      symbols.push(s);
+    }
+    const text = await fetchQt(symbols, call);
+    const rows = parseQtBlock(text);
+    const byCode = Object.create(null);
+    for (const r of rows) byCode[r.tencentCode.toLowerCase()] = r.raw;
+    const quotes = [];
+    let latest = null;
+    for (let i = 0; i < ids.length; i++) {
+      const s = symbols[i].toLowerCase();
+      const raw = mktIsOwn(byCode, s);
+      if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
+      const q = mktTencentParseQt(raw, ids[i], call.now);
+      if (!q) continue;
+      quotes.push(q);
+      if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
+    }
+    if (!quotes.length) throw mktErr("parse", "tencent batch: no usable rows");
+    return { quotes, providerTimestamp: latest };
+  }
+
+  /* 分时 + （A 股 4h 深度）m5 close/volume 转点序列。 */
+  async function executeIntraday(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "tencent: no symbol for instrument");
+    const range = request.params && request.params.range != null ? request.params.range : "1h";
+    const want = request.params && request.params.points != null ? request.params.points : (range === "1h" ? 60 : range === "4h" ? 240 : 240);
+    if (range === "4h" && deep4h.indexOf(id) < 0) {
+      throw mktErr("unavailable", "tencent: 4h depth only for sh/sz", { detail: "range-unsupported" });
+    }
+    let body;
+    try {
+      const res = await call.transport.fetch("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + encodeURIComponent(sym), {
+        method: "GET", limitBytes: 1024 * 1024,
+      }, call);
+      body = provParseJson(provDecodeUtf8(res.bytes), "腾讯分时 JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "tencent", "chart.intraday"); }
+    const node = body && body.data ? mktIsOwn(body.data, sym) : null;
+    const rows = node && node.data && Array.isArray(node.data.data) ? node.data.data : [];
+    if (!rows.length) throw mktErr("unavailable", "tencent intraday: empty series", { detail: "empty-series" });
+
+    /* date 双形态：YYYYMMDD（A股）或空（盘中美股）；空时兜底 qt[30] 前 10 位。 */
+    let day = (node.data && node.data.date != null ? String(node.data.date) : "").replace(/\//g, "-");
+    if (/^\d{8}$/.test(day)) day = day.slice(0, 4) + "-" + day.slice(4, 6) + "-" + day.slice(6);
+    if (!day) {
+      const qtArr = node.qt && mktIsOwn(node.qt, sym) ? node.qt[sym] : null;
+      const t30 = qtArr && qtArr[30] ? String(qtArr[30]).replace(/\D/g, "").slice(0, 8) : "";
+      day = t30.length === 8 ? t30.slice(0, 4) + "-" + t30.slice(4, 6) + "-" + t30.slice(6) : "";
+    }
+    const warnings = [];
+    const points = [];
+    for (const r of rows) {
+      const p = mktTencentParseMinRow(r, day);
+      if (p) points.push(p);
+    }
+    points.sort((a, b) => a.timestamp - b.timestamp);
+
+    /* A 股 4h：用 5 分钟 K 线补深度（320 根 ≈ 11 个交易日）；close/volume 转 IntradayPoint。 */
+    if (range === "4h" || range === "1d") {
+      if (deep4h.indexOf(id) >= 0) {
+        let m5 = null;
+        try {
+          const kres = await call.transport.fetch("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=" + encodeURIComponent(sym) + ",m5,,320,1", {
+            method: "GET", limitBytes: 1024 * 1024,
+          }, call);
+          m5 = provParseJson(provDecodeUtf8(kres.bytes), "腾讯五分钟线 JSON 解析失败");
+        } catch (e) { m5 = null; }   // 分时已可用；m5 失败不致命
+        if (m5) {
+          const arr = m5 && m5.data && mktIsOwn(m5.data, sym) && Array.isArray(m5.data[sym].m5) ? m5.data[sym].m5 : [];
+          for (const k of arr) {
+            const iso = String(k[0]).replace(/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/, "$1-$2-$3T$4:$5:00+08:00");
+            const ts = Date.parse(iso);
+            if (!Number.isFinite(ts)) continue;
+            points.push({ timestamp: ts, price: provNum(k[2]), volume: provNum(k[5]) });   // close→price；high=[3]/low=[4] 不冒充
+          }
+          points.sort((a, b) => a.timestamp - b.timestamp);
+          /* m5 与当日分时重叠时段去重（保留先到的分时精度） */
+          const seen = Object.create(null);
+          const deduped = [];
+          for (const p of points) {
+            if (seen[p.timestamp]) continue;
+            seen[p.timestamp] = true;
+            deduped.push(p);
+          }
+          points.length = 0;
+          for (const p of deduped) points.push(p);
+          warnings.push("mixed-interval");
+        }
+      }
+    }
+    if (!points.length) throw mktErr("unavailable", "tencent intraday: no usable rows", { detail: "empty-series" });
+    /* 时间守卫（provCheckIntradaySeries）：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。
+     * 深度窗（4h/1d）会把 320 根 m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，逐点卡年龄会把整次
+     * 查询判成 invalid_data。窗口内：最新一根距今 ≤16 个自然日（序列没死；周末与长假休市照常返回，
+     * 实时性由服务层 freshness 标）；最老一根不早于「最新 − 跨度上限」（1h 窗 48h；深度窗 16 个自然日）。 */
+    const out = points.slice(-want);
+    const bad = provCheckIntradaySeries(points, call.now, range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs, want);
+    if (bad) throw bad;
+    return { points: out, providerTimestamp: points[points.length - 1].timestamp, warnings };
+  }
+
+  async function execute(request, call) {
+    if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "quote.batch") return executeBatch(request, call);
+    if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    throw mktErr("unsupported", "tencent: capability not declared");
+  }
+
+  return {
+    id: "tencent",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}

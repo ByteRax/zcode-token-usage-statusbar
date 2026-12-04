@@ -36,6 +36,7 @@ PLUGIN_FILES = (
     ".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", "hooks/hooks.json",
     "hooks/session-start.py", "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md",
     "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
+    "extension-market.cjs", "extension-view-market.js", "market-engine.cjs", "market_mcp.py",
     "commands/install-overlay.md", "commands/uninstall-overlay.md",
     "commands/zusage-doctor.md", "commands/resource-monitor.md",
     "skills/zcode-token-usage/SKILL.md",
