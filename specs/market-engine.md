@@ -69,6 +69,10 @@
   测试注 0 复现）。OPEN 期间该键直接 `unavailable`（`detail="circuit-open"`），不发请求。
 - HALF_OPEN **只放行一个探针**；其余请求在该键上排队或回退下一候选，不得并发探测（半开竞争由 MC-SVC
   用例锁定）。DSA `record_inconclusive`（超时/取消转回 OPEN）语义保留。
+- **探针槽位不会泄漏**：路由器在 `gate()` 放行探针之后、发起之前退出的每条路径（凭据缺失 / 预算 / deadline /
+  取消 / 所有权自证不过）都 `releaseProbe()` 归还槽位——不计失败、不升冷却。熔断器另有**探针租期** 30s
+  （`MKT_LIMITS.breaker.probeLeaseMs`，远大于单请求总 deadline）：放行后超期仍没有回写，即按「探针丢失」
+  重新放行一个探针，同样不计失败、不升冷却。没有这两层时，该键会永久停在 `probeBusy`（独立审查 A-02 / B-01）。
 - `auth` 冻结：到 `setCredential(profileId, …)` / `applyConfig` 变更该凭据档才解除；变更即该档代际 fence，
   **不重置真实服务端限额**（总纲 §4.1 硬规则）。
 - `quota` 暂停：进入后无自动解锁锚点——旧草案「北京时间次日 0 点自动解除」**删除**；恢复条件仅两个：
@@ -286,6 +290,7 @@ module.exports = {
 | PROV-17 | 合法空：日历当日无事件 → `data=[]`+`error=null`；搜索无命中 ≠ 失败 | G08 | 否 |
 | PROV-18 | 错误资产（换行错位）/时间倒挂/未来时间/离群过期 → `invalid_data` | G07 | 否 |
 | PROV-19 | 新浪 `quote.batch`：多码单请求逐项归一；空串 / 离群行只丢该项；>8 个代码分批；全坏 → `parse` | G07 | 否 |
+| PROV-20 | 腾讯 m5 真实跨日形态（320 根 ≈ 7 个 A 股交易日、跨 9 个自然日）：4h/1d 成功、只返回窗口内 240 根、`mixed-interval` 仍在；最新一根距今 >48h、或窗口内混入离群过期点，才是 `invalid_data/stale-time`（独立审查 B-02；夹具按真实交易时段铺，不再迁就守卫） | G07 | 否 |
 
 ### MC-GW / MC-LC（网关与生命周期；G03 G06 G09 G10）
 
@@ -297,6 +302,10 @@ module.exports = {
 | LC-16 | `L.probe`：owner 委托 `service.probe(源, 能力)`；模块关闭 `disabled`；停用后 `no_owner`；peer 按普通 query 代理 | G09 | 否 |
 | LC-17 | `applyConfig` 的 `false` / `0` 值补丁不被忽略：MCP 门 `false` 重新拒绝、刷新间隔 `0` 钳到 30、总开关 `false` 同步停机 | G06 G14 | 否 |
 | LC-18 | 端点路径超长（架构分册 §3.8 第 3 步；按字节计，中文目录名也算）：不建 `market/` 目录、不监听、不写文件，`state()` 为 `none/failed/endpoint-too-long`；查询不抛 | G06 G10 | 否 |
+| LC-20 | 被取代的旧 owner（§5.4 保证链；独立审查 A-01）：端点被移走、继任者在原路径绑定并写下自己的描述符后触发旧 owner 自证失败——继任者的 socket 路径与 inode 原样、描述符不被覆盖成 `released`、继任者网关仍应答；旧 owner 在一个探测周期内以 peer 回归；第三个实例以 peer 加入 | G03 G06 | 是（macOS） |
+| LC-21 | 服务层排程路径的所有权自证（§5.4；独立审查 A-03）：引擎把 `upstreamAllowed()` 注入服务，端点被替换后钩子不放行并就地排停止序，服务被 fence，路径上别人的文件不动 | G06 | 是（macOS） |
+| LC-22 | 端点路径被非 socket 文件占住：不动它，`none/failed/endpoint_blocked`，不改名、不留监听与定时器 | G03 G10 | 否 |
+| LC-23 | 监听退场的占位目录：自己的路径改名挪位并删除后占位（含本进程 pid 标记）、close 后移除；正常停用后目录里没有占位目录与 socket；空目录 / 死进程标记残留选举前自愈，活进程的占位与其它内容不动 | G03 | 否 |
 | LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
 | LC-20 | 事件出口（§2.9）：服务层代际 ≠ 选举代际的事件照常送达、`generation` 改写为选举代际；被替换的旧服务实例（fence 之后）的迟到事件丢弃 | G06 | 否 |
 
@@ -368,10 +377,14 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | SVC-31 | `quota` 暂停的第二条恢复路径：上游恢复、凭据未变，probe 成功即解除；probe 失败不拿 last-good 顶替 | G09 | 是 |
 | SVC-32 | probe 的边界：不绕过 `auth` 冻结 / `rate_limit` 冻结 / 预算；未登记、未启用、不可探测、模块关闭各自回码 | G09 G10 | 是 |
 | SVC-33 | `clearCache` 同步清空 L2 与 last-good；不动预算；零请求；幂等 | G06 | 否 |
+| SVC-34 | 探针租期（独立审查 A-02 / B-01）：gate 放行探针后一直不回写——租期 30s 内其余请求 `probeBusy`，超期重新放行探针；丢失的探针不计失败，冷却不升级（60s×2 而不是 ×4） | G09 | 是 |
+| SVC-35 | 所有权自证钩子（独立审查 A-03）：`upstreamAllowed()` 不通过时零上游、按 `cancelled` 结算、不计预算；gate 之后退出的探针槽位立即归还，下一次请求立即可作为探针发出 | G06 G09 | 是 |
+| SVC-36 | 探针槽位归还——凭据缺失这条提前退出路径：清掉凭据的请求不占探针位，恢复凭据后立即能探测 | G09 | 是 |
 
 故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/
 SVC-12；500→SVC-08（http 瞬败）；超时→XPORT-05；合法空→PROV-17/SVC-07；无效 JSON→PROV-12；schema
 drift→PROV-18/SVC-15；错误资产→CORE-08/PROV-15/18；非有限数→CORE-04；错误时间→CORE-06/07、PROV-18；
 过期值→SVC-03/05（stale/delayed 判定）；超大 payload→XPORT-04；源不支持→SVC-15；额度耗尽→SVC-14；
 恢复→SVC-11/14/21；晚返回与取消→SVC-02/22/23；多订阅者单上游→SVC-20；断网 last-good→SVC-21；换 Key
-代际→SVC-22；关闭中止→SVC-23；半开竞争→SVC-10；旧 Key 回包不污染→SVC-22；32 品种排队→SVC-19。
+代际→SVC-22；关闭中止→SVC-23；半开竞争→SVC-10；旧 Key 回包不污染→SVC-22；32 品种排队→SVC-19；探针槽位→SVC-34/35/36；
+所有权自证钩子→SVC-35/LC-21；多日窗口的过期判定→PROV-20。

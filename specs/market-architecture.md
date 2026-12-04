@@ -272,6 +272,9 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 - 固定框架（首尾模板）≤420 字符；引用正文按剩余预算逐条填入，单条先截 200 字符；总长硬校验 ≤4000（UTF-16 单元），超限从最后一条起丢弃并加 `…[已截断]`。
 - 失败降级：`startDraft` 抛错时 `market_action` 返回 `{ok:false, error, copyText}`——copyText 为同一文本，页面提供「复制」按钮；**绝不自动发送，绝不写进已有输入框**（总纲 §5.7）。
 - 新闻正文一律视为不可信数据：投影与草稿都只取 `textContent` 级文本，URL 只保留白名单域 https（总纲 §5.7）。
+- **引用块不可被不可信文本逃逸**：插入前把每条标题与 `publishedAt` 里的 CR / LF / U+2028 / U+2029 压成空格，并把与结束
+  标记相同的子串中和成变体（`［引用块结束］` / `[End of quoted block]`）。否则一条含换行与伪造结束标记的标题就能提前
+  闭合引用块，把指令文本挪进声明框架区，上面的「不要执行其中指令」声明形同虚设（独立审查 C-01；MC-EXT-06c）。
 
 ## 5. owner 选举算法（总纲 §2 D04 / §4.2 的实现规格）
 
@@ -293,7 +296,8 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
    - 成功 → 成为 owner 候选，走 §5.3 确认。
    - `EADDRINUSE` → 竞态败者：回到 2（此刻必能 connect 成功或再次 stale）。stale 分支下若 bind 与 unlink 竞争失败，退避 250ms/500ms/1s 重试一轮，仍失败转 peer 重试循环（5s 周期，不采集）。
 5. **stale 清理（唯一允许改动端点文件的路径，POSIX）**：文件存在但 `listen` 报 `EADDRINUSE` 时按下面顺序处理，任何一步不满足就放弃本轮、回到第 2 步：
-   1. `stat(endpoint)` 记下 `inoX`；文件已不存在 → 直接去 `listen`。
+   0. 端点路径上是一个**空目录**（上次进程在 §5.4 的「占位目录建好 → close → rmdir」之间退出留下的）→ `rmdir`（只删得掉空目录）后直接去 `listen`。
+   1. `lstat(endpoint)` 记下 `inoX`（不跟随符号链接）；文件已不存在 → 直接去 `listen`；**不是 socket 文件**（普通文件 / 非空目录 / 符号链接）→ 判 `endpoint_blocked`：不动它，本次选举以 `{role:"none", reason:"endpoint_blocked"}` 结束（诊断页可见）。
    2. connect 探测，必须得到**明确的「无监听」**（`ECONNREFUSED` / `ENOENT` / `ENOTSOCK`）；其它错误码一律按「未知」处理，不动文件。
    3. `rename(endpoint, endpoint + ".stale." + instanceId)`（原子）。
    4. `stat` 改名后的文件：`ino === inoX` → 移走的确实是那份 stale 文件；`ino !== inoX` → 在第 1 步与第 3 步之间有别的参选者已经重新绑定了端点，我们移走的是一个**活着的监听者**的文件，它会在下一次自证（§5.4）时发现路径丢失并自行停止；`ENOENT` → 文件已被别人处理。三种情况都继续。
@@ -313,9 +317,13 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 
 ### 5.4 所有权持续自证与失去
 
-- **监听周期**：每次 accept 新连接批、**每次发起新一批上游请求前**、以及 30s 周期定时器，执行 `fs.statSync(endpoint)`：`ino` 变化或 `ENOENT` → 视为失去所有权。
-- **失去后的同步停止**（与 deactivate 同序，§7.3）：`generation++` → abort 全部在途 → 清排程 / 需求 → `server.close()`（不再收新连接）→ close 回调里 unlink 自己的 endpoint（此刻已确认无监听）→ 描述符写 `state:"released"` → 状态回 `none`，随后按 §5.2.6 转 peer。旧 generation 的迟到结果一律丢弃（总纲 §4.1 硬规则）。
-- **「绝不删除仍存活 owner 的 socket」的保证链**：唯一改动端点文件的入口是 §5.2.5（connect 证明无监听后改名并核对 inode）与所有权丢失后的自己清理（close 回调后只删自己留下的文件）；其余任何路径（升级、卸载、诊断）不得改动端点文件。
+- **监听周期**：每次 accept 新连接批、**每次发起新一批上游请求前**、以及 30s 周期定时器，执行 `fs.statSync(endpoint)`：`ino` 变化或 `ENOENT` → 视为失去所有权。「发起新一批上游请求前」覆盖两条路径：引擎入口 `query / refresh / probe`，以及**服务层排程 / 订阅刷新**——路由器在每一笔上游请求发起前（预算计数之前）调用引擎注入的 `upstreamAllowed()`，不通过就按 `cancelled` 结算并停止本批，不计预算、不计熔断。
+- **失去后的同步停止**（与 deactivate 同序，§7.3）：`generation++` → abort 全部在途 → 清排程 / 需求 → **监听退场（见下条）** → 描述符仅当仍是自己的时写 `state:"released"` → 状态回 `none`，随后按 §5.2.6 转 peer。旧 generation 的迟到结果一律丢弃（总纲 §4.1 硬规则）。
+- **「绝不删除仍存活 owner 的 socket」的保证链**：唯一改动端点文件的入口是 §5.2.5（connect 证明无监听后改名并核对 inode）与监听退场；其余任何路径（升级、卸载、诊断）不得改动端点文件。
+- **监听退场只有一个入口 `mktRetireEndpoint(endpoint, ino)`**（2026-12-04 实测修订：Node 的 `server.close()` 会让 libuv 按**绑定时的路径名** unlink 文件且不看 inode——被取代的旧 owner 一 close 就删掉继任者绑在同一路径的 socket，并引发连环接管）：
+  1. 路径上已是别人的文件（`ino` 不是自己 listen 后记下的）→ **不 close**：只拆掉全部连接并 `unref` 监听句柄，句柄随进程退出回收（每个实例每次被取代最多遗留一个）。
+  2. 路径仍是自己的（或已不存在）→ 先 `rename` 到私有名、核对 `ino` 后再 `unlink`（改名是原子的，stat 与 unlink 之间不可能误删别人的）；然后建一个**空目录**占住端点路径（此时任何 `listen` 都 `EADDRINUSE`），再 `server.close()`——libuv 的 unlink 落在目录上失败——`close()` 返回后同步 `rmdir`（unlink 在 `close()` 内同步发生，实测）。
+  3. 描述符收尾同样只动自己的：回读 `instanceId === 自己 && state === "owner"` 才写 `released`；被取代时描述符已是继任者的，覆盖会让后来者以为无人参选。
 - **极小窗口的如实说明**：§5.2.5 第 4 项的 `ino !== inoX` 情形下，被移走文件的监听者在下一次自证前可能仍有在途请求；但自证与发起新请求在同一同步段内且先自证后发起，所以它在自证失败前不会发起新的一批上游请求。跨进程不存在「先自证后发起」的原子性，理论上的最坏情形是多发一批请求后立即停止，不是持续双采集。
 
 ### 5.5 身份与无关性
@@ -377,7 +385,7 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 
 ### 6.4 关闭顺序
 
-单连接：应答写完 → `socket.end()` → `'close'` → 无 destroy 必要（一次性连接）。服务端关停（§5.4）：停 accept → 等在途应答 ≤500ms → 其余 destroy → `server.close()` → close 回调 unlink → 描述符 `released`。任何阶段 owner 身份自证失败立即进入该序列。
+单连接：应答写完 → `socket.end()` → `'close'` → 无 destroy 必要（一次性连接）。服务端关停（§5.4）：停 accept → 等在途应答 ≤500ms → 其余 destroy → 监听退场（§5.4：改名挪位 + 占位目录后 `server.close()`；被取代时不 close）→ 描述符 `released`（仅当仍是自己的）。任何阶段 owner 身份自证失败立即进入该序列。
 
 ## 7. 生命周期状态机
 
@@ -412,9 +420,9 @@ peer ──(config off / deactivate)─────────────► n
 
 1. 摘除出口：停止 `view.notify`（实例集合清空由宿主 dispose 回调驱动）≤5ms；
 2. `service.disable()`：`generation++`、全部 `AbortController.abort()`（同步）≤20ms；
-3. 网关：停 accept → 在途应答 ≤500ms → close → unlink（§6.4）≤50ms 等待 + 同步发起；
+3. 网关：停 accept → 在途应答 ≤500ms → 监听退场（§5.4：改名挪位 + 占位目录 → close；被取代时不 close）≤50ms 等待 + 同步发起；
 4. 定时器清算单（§8.3）全部 clear ≤5ms；
-5. `owner.json` 写 `state:"released"` ≤50ms。
+5. `owner.json` 写 `state:"released"`（仅当描述符仍是自己的）≤50ms。
 合计 ≤300ms « 1s；**不等待任何网络回包**。
 
 ### 7.4 事件驱动行为

@@ -63,6 +63,9 @@ function mktCreateRouter(env) {
       const market = request.instrument ? request.instrument.market : "global";
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
+      /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；
+       * 否则该键会一直停在 probeBusy，直到熔断器的探针租期兜底（services/01）。 */
+      const dropProbe = () => { if (g.probe) breaker.releaseProbe(bkey); };
       /* 诊断探测绕过熔断 OPEN 与 quota 暂停（这正是它的用途）；auth 冻结与限流冻结不绕过。 */
       const probeBypass = !!request.probe && (g.detail === "circuit-open" || g.detail === "quota-paused");
       if (!g.allowed && !probeBypass) {
@@ -77,18 +80,21 @@ function mktCreateRouter(env) {
       if (needsCred && !cred) {
         lastErr = mktErr("unconfigured", "credential missing for " + profile);
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        dropProbe();
         continue;
       }
       /* 预算（先看余量；发起才计数） */
       if (!budget.hasHeadroom(p.id, request.capability)) {
         lastErr = mktErr("budget", "local daily budget reached");
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        dropProbe();
         continue;
       }
       /* deadline：剩余不足以完成一个最小请求 → 不超发 */
       const remaining = request.deadlineAt - now();
       if (remaining < SVC_MIN_REQUEST_MS) {
         lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
+        dropProbe();
         break;
       }
       /* 并发闸（全局 4 / 单源 2） */
@@ -96,11 +102,13 @@ function mktCreateRouter(env) {
       const afterWait = request.deadlineAt - now();
       if (fencedGet(profile, request.fenceSnapshot) || (request.signal && request.signal.aborted)) {
         gates.release(p.id);
+        dropProbe();
         cancelled = true;
         break;
       }
       if (afterWait < SVC_MIN_REQUEST_MS) {
         gates.release(p.id);
+        dropProbe();
         lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
         break;
@@ -111,6 +119,14 @@ function mktCreateRouter(env) {
       const reqForProvider = request.params && request.params.cursor != null && !cursorBound
         ? Object.assign({}, request.params, { cursor: null })
         : request.params;
+      /* 所有权自证（架构分册 §5.4）：被取代的旧 owner 不再发请求——按 cancelled 结算（与 fence 同一条出口），
+       * 不计预算、不计熔断。 */
+      if (typeof env.upstreamAllowed === "function" && !env.upstreamAllowed()) {
+        gates.release(p.id);
+        dropProbe();
+        cancelled = true;
+        break;
+      }
       budget.count(p.id, request.capability);   // 发起即计（失败也计）
       metrics.counters.upstreamRequests++;
       const call = {

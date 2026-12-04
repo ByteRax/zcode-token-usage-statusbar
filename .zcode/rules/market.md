@@ -47,6 +47,19 @@
 - **两个「代际」不是同一个数**：服务层的 `generation`（`enable` / `applyConfig` / 凭据档 fence 时自增）只管服务
   内部的迟到结果；对外的代际一律是选举代际（描述符、网关握手、`state()`、`L.onEvent`、健康快照）。别拿
   `evt.generation` 与选举代际比较——那样真实服务的事件会被全部丢掉。写桩服务时要让它发自己的代际数。
+- **`server.close()` 会按「绑定时的路径名」删文件，且不看 inode**：被取代的旧 owner 一 close 就删掉继任者绑在同一路径的
+  socket（独立审查 A-01，P0）。owner 监听的退场只有一个入口——引擎 `shutdownGateway()` → `mktRetireEndpoint()`：路径已是
+  别人的 → `abandon()`（绝不 close）；路径仍是自己的 → 改名挪位、核对 inode 后删除，建带本进程 pid 标记的空目录占住
+  路径，再 close，再删占位。别在别处直接 `gateway.close()`；描述符收尾只走 `mktReleaseDescriptorIfOwn()`。选举前
+  `mktPlaceholderHeal()` 自愈占位残留；端点路径上不是 socket（含活着的占位目录）一律不动、报 `endpoint_blocked`。
+  写选举用例时 stale 端点要用真实死 socket（`deadSocketFile()`），别拿普通文件冒充——普通文件现在按规则不会被接管。
+- **`gate()` 之后、发起之前的任何退出路径都要 `dropProbe()`**：否则半开探针槽位被占住（熔断器另有 30s 租期兜底）。
+  排程 / 订阅路径发起上游前要先过 `env.upstreamAllowed()`（引擎注入的所有权自证钩子），新增出网入口时别绕开它。
+- **分时过期守卫只查返回窗口**：深度窗并入的 m5 跨多个自然日，别拿 `intradayMaxAgeMs` 去卡每一个点（独立审查 B-02）。
+  提供方夹具要按真实交易时段铺（`aShareM5Bars()`），不要为了过守卫把数据铺成连续 26.7 小时。
+- **自选 JSON 有 `groups`**：`{"version":1,"items":[],"highFreq":[],"groups":{}}`；归一只认仍在自选里的资产与非空字符串
+  （≤32），`persistWatchlist()` 负责在删自选项时带掉分组。投影的 `group` 来自这里，别再硬编码空串。
+- **草稿引用块里的不可信文本先过 `quoteSafe()`**：压平换行、中和结束标记；直接拼 `title` 会让伪造的结束标记逃逸。
 - **`instrument.search` 的 `keyword` 可省略**：省略 = 列出本地目录（`limit` 缺省 20）。自选页「添加资产」的目录
   和 MCP `market_list_instruments` 都依赖这一条；别把校验改回必填。
 

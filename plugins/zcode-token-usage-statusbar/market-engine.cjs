@@ -48,14 +48,17 @@ const MKT_LIMITS = {
   watchlistMax: 50,
   highFreqMax: 12,
   overviewMax: 12,
-  breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1 },
+  // probeLeaseMs：半开探针的租期。路由器在 gate 放行探针之后、回写结果之前退出（又不归还槽位）时，
+  // 探针位会一直被占着；租期远大于单请求总 deadline，超期按「探针丢失」重新放行（不计失败、不升冷却）。
+  breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1, probeLeaseMs: 30 * 1000 },
   rateLimitDefaultMs: 60 * 1000,      // 429 缺 Retry-After 时的缺省冻结
   latencySamples: 256,                // P50/P95 环形样本容量
   freshness: { liveMs: 120 * 1000, delayedMs: 10 * 60 * 1000 },
   backoff: { stallThreshold: 3, factor: 2, maxIntervalMs: 15 * 60 * 1000 },
   sleepJumpMs: 60 * 1000,             // 时钟跳变超过该值按睡眠恢复合并排程
   futureSkewMs: 5 * 60 * 1000,        // 上游时间超前容忍
-  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时离群过期判定
+  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时序列最新点距现在的上限（序列没死）；1h 窗内各点相对最新点的跨度上限
+  intradayDepthSpanMs: 16 * 24 * 3600 * 1000, // 分时深度窗（4h/1d：240–320 根 m5 ≈ 5–7 个 A 股交易日）的自然日跨度上限（含周末与长假）
   quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
   requestIdMax: 64,
   newsCursorMax: 64,
@@ -1796,15 +1799,23 @@ function mktTencentCreate(instruments) {
       }
     }
     if (!points.length) throw mktErr("unavailable", "tencent intraday: no usable rows", { detail: "empty-series" });
-    /* 时间守卫：升序、未来、离群过期。 */
+    /* 时间守卫：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。深度窗（4h/1d）会把 320 根
+     * m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，拿 48h 去卡每一个点会把整次查询判成 invalid_data。
+     * 窗口内三条：升序、不在未来；最新一根距今 ≤48h（序列没死）；其余各点不早于「最新 − 跨度上限」
+     * （1h 窗 48h；深度窗 16 个自然日）——窗口外混入的更早点不拖累整次查询。 */
     let last = -Infinity;
     for (const p of points) {
       if (p.timestamp <= last) throw mktErr("invalid_data", "tencent intraday: time not ascending", { detail: "time-order" });
-      const bad = provCheckTimestamp(p.timestamp, call.now, MKT_LIMITS.intradayMaxAgeMs);
-      if (bad) throw bad;
+      const badOrder = provCheckTimestamp(p.timestamp, call.now, null);
+      if (badOrder) throw badOrder;
       last = p.timestamp;
     }
-    return { points: points.slice(-want), providerTimestamp: last, warnings };
+    const out = points.slice(-want);
+    const badEnd = provCheckTimestamp(last, call.now, MKT_LIMITS.intradayMaxAgeMs);
+    if (badEnd) throw badEnd;
+    const spanMs = range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs;
+    if (out[0].timestamp < last - spanMs) throw mktErr("invalid_data", "tencent intraday: point out of range", { detail: "stale-time" });
+    return { points: out, providerTimestamp: last, warnings };
   }
 
   async function execute(request, call) {
@@ -2466,6 +2477,8 @@ function mktCreateCache(opts) {
  * 瞬时失败 = timeout/network/http/parse/invalid_data；unsupported/unconfigured/budget/
  * cancelled 不计；auth/quota/rate_limit 走各自冻结。
  * 冷却 60s 起，每次开闸 ×2 上限 30min，加有界抖动 jitter()×0.1×cooldown（测试注入 0 复现）。
+ * 半开探针有租期（probeLeaseMs）：gate 放行探针后路由器提前退出又不回写时，超期重新放行探针——
+ * 不计失败、不升冷却（那不是数据源的错）；路由器在 gate 之后的提前退出路径另会主动 releaseProbe。
  * auth 冻结到凭据变更；quota 暂停到明确恢复（无自动换日解锁）；rate_limit 冻结到
  * Retry-After（缺省 60s），到期自动回 CLOSED 并清计数。 */
 "use strict";
@@ -2484,14 +2497,14 @@ function mktCreateBreaker(opts) {
   function st(key) {
     let v = states.get(key);
     if (!v) {
-      v = { state: "closed", failures: 0, cooldownMs: 0, openUntil: 0, probe: false, stable: 0, freeze: null, freezeUntil: 0 };
+      v = { state: "closed", failures: 0, cooldownMs: 0, openUntil: 0, probe: false, probeAt: 0, stable: 0, freeze: null, freezeUntil: 0 };
       states.set(key, v);
     }
     return v;
   }
 
   function resetToClosed(v) {
-    v.state = "closed"; v.failures = 0; v.stable = 0; v.probe = false; v.openUntil = 0;
+    v.state = "closed"; v.failures = 0; v.stable = 0; v.probe = false; v.probeAt = 0; v.openUntil = 0;
     v.cooldownMs = 0;
   }
 
@@ -2521,15 +2534,31 @@ function mktCreateBreaker(opts) {
     }
     if (v.state === "open") {
       if (t < v.openUntil) return { allowed: false, detail: "circuit-open", openUntil: v.openUntil };
-      v.state = "probing"; v.probe = true; v.stable = 0;   // HALF_OPEN 只放行一个探针
+      v.state = "probing"; v.probe = true; v.probeAt = t; v.stable = 0;   // HALF_OPEN 只放行一个探针
       return { allowed: true, probe: true };
     }
     if (v.state === "probing") {
-      /* 探针在途 → 其余请求不并发探测；探针已成功（稳定期）→ 放行常规请求（其结果
-       * 计第 2 次有效结果，成功即 CLOSED、失败回 OPEN）。 */
-      return v.probe ? { allowed: false, detail: "circuit-open", probeBusy: true } : { allowed: true };
+      if (v.probe) {
+        /* 探针在途 → 其余请求不并发探测。探针租期：放行后超过 probeLeaseMs 仍没有回写，说明路由器在 gate 与
+         * record 之间提前退出且没归还槽位（实测会永久 probeBusy）——按「探针丢失」处理：不计失败、不升冷却，
+         * 直接重新放行一个探针。 */
+        if (t - v.probeAt < MKT_LIMITS.breaker.probeLeaseMs) return { allowed: false, detail: "circuit-open", probeBusy: true };
+        v.probeAt = t; v.stable = 0;
+        return { allowed: true, probe: true, probeLost: true };
+      }
+      /* 探针已成功（稳定期）→ 放行常规请求（其结果计第 2 次有效结果，成功即 CLOSED、失败回 OPEN）。 */
+      return { allowed: true };
     }
     return { allowed: true };
+  }
+
+  /* 路由器在 gate 放行探针之后、发起之前就退出（凭据缺失 / 预算 / deadline / 取消 / 所有权自证不过）：把探针
+   * 槽位还回去——不计失败、不升冷却，回到「冷却已到期的 OPEN」，下一次 gate 重新放行一个探针。 */
+  function releaseProbe(key) {
+    const v = st(key);
+    if (v.state !== "probing" || !v.probe) return false;
+    v.state = "open"; v.openUntil = now(); v.probe = false; v.stable = 0;
+    return true;
   }
 
   function recordSuccess(key) {
@@ -2587,7 +2616,7 @@ function mktCreateBreaker(opts) {
     };
   }
 
-  return { gate, recordSuccess, recordFailure, recordInconclusive, resumeProfile, clear, snapshotFor };
+  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor };
 }
 /* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的实际网络请求，失败也计）；
  * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
@@ -2991,6 +3020,9 @@ function mktCreateRouter(env) {
       const market = request.instrument ? request.instrument.market : "global";
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
+      /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；
+       * 否则该键会一直停在 probeBusy，直到熔断器的探针租期兜底（services/01）。 */
+      const dropProbe = () => { if (g.probe) breaker.releaseProbe(bkey); };
       /* 诊断探测绕过熔断 OPEN 与 quota 暂停（这正是它的用途）；auth 冻结与限流冻结不绕过。 */
       const probeBypass = !!request.probe && (g.detail === "circuit-open" || g.detail === "quota-paused");
       if (!g.allowed && !probeBypass) {
@@ -3005,18 +3037,21 @@ function mktCreateRouter(env) {
       if (needsCred && !cred) {
         lastErr = mktErr("unconfigured", "credential missing for " + profile);
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        dropProbe();
         continue;
       }
       /* 预算（先看余量；发起才计数） */
       if (!budget.hasHeadroom(p.id, request.capability)) {
         lastErr = mktErr("budget", "local daily budget reached");
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        dropProbe();
         continue;
       }
       /* deadline：剩余不足以完成一个最小请求 → 不超发 */
       const remaining = request.deadlineAt - now();
       if (remaining < SVC_MIN_REQUEST_MS) {
         lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
+        dropProbe();
         break;
       }
       /* 并发闸（全局 4 / 单源 2） */
@@ -3024,11 +3059,13 @@ function mktCreateRouter(env) {
       const afterWait = request.deadlineAt - now();
       if (fencedGet(profile, request.fenceSnapshot) || (request.signal && request.signal.aborted)) {
         gates.release(p.id);
+        dropProbe();
         cancelled = true;
         break;
       }
       if (afterWait < SVC_MIN_REQUEST_MS) {
         gates.release(p.id);
+        dropProbe();
         lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
         break;
@@ -3039,6 +3076,14 @@ function mktCreateRouter(env) {
       const reqForProvider = request.params && request.params.cursor != null && !cursorBound
         ? Object.assign({}, request.params, { cursor: null })
         : request.params;
+      /* 所有权自证（架构分册 §5.4）：被取代的旧 owner 不再发请求——按 cancelled 结算（与 fence 同一条出口），
+       * 不计预算、不计熔断。 */
+      if (typeof env.upstreamAllowed === "function" && !env.upstreamAllowed()) {
+        gates.release(p.id);
+        dropProbe();
+        cancelled = true;
+        break;
+      }
       budget.count(p.id, request.capability);   // 发起即计（失败也计）
       metrics.counters.upstreamRequests++;
       const call = {
@@ -3155,6 +3200,8 @@ function mktCreateService(deps) {
       return s != null && s !== epochOf(profile);
     },
     transportGet: () => transportRef,
+    // 引擎注入的所有权自证钩子（架构分册 §5.4）：排程 / 订阅路径发起每一笔上游请求前先问一次
+    upstreamAllowed: typeof d.upstreamAllowed === "function" ? d.upstreamAllowed : null,
   });
 
   function profileFor(providerId) {
@@ -4300,6 +4347,7 @@ function mktCreateGateway(deps) {
   var closing = false;
   var closeWaiter = null;
   var sockets = new Set();
+  var abandoned = false;
   var stats = {
     accepted: 0,
     connections: 0,
@@ -4601,18 +4649,33 @@ function mktCreateGateway(deps) {
     return startClose(grace);
   }
 
+  // 被取代时的退场（架构分册 §5.4）：不调用 server.close()——libuv 会按绑定时的路径名 unlink，删掉继任者
+  // 绑在同一路径的 socket。只停止接受连接、拆掉全部连接、unref；监听句柄随进程退出回收（每个网关实例
+  // 最多遗留一个）。没在监听的网关照常走关停序。
+  function abandon() {
+    if (!server || listenState !== "listening") return startClose(0);
+    abandoned = true;
+    listenState = "abandoned";
+    destroyAll();
+    try { server.removeAllListeners("connection"); } catch (e) { /* 尽力 */ }
+    try { if (typeof server.unref === "function") server.unref(); } catch (e2) { /* 尽力 */ }
+    return Promise.resolve();
+  }
+
   function statsSnapshot() {
     var out = {};
     var keys = Object.keys(stats);
     for (var i = 0; i < keys.length; i++) out[keys[i]] = stats[keys[i]];
     out.connections = sockets.size;
     out.listening = listenState === "listening";
+    out.abandoned = abandoned;
     return out;
   }
 
   return {
     listen: listen,
     close: close,
+    abandon: abandon,
     stats: statsSnapshot,
     get endpoint() { return endpoint; },
     get listening() { return listenState === "listening"; },
@@ -4849,6 +4912,7 @@ var MKT_AUTH_FILE = "auth";
 var MKT_ENDPOINT_FILE = "gw.sock";
 var MKT_ENDPOINT_SHORT_FILE = "m.s"; // §3.8 超长回退：端点仍在本目录，文件名省 4 字节
 var MKT_STALE_MARKER_PREFIX = ".stale.";
+var MKT_PLACEHOLDER_MARK = "retire"; // 监听退场占位目录里的标记文件（内容是本进程 pid）
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
@@ -4979,18 +5043,88 @@ function mktEndpointIno(endpoint) {
   }
 }
 
-// 失去所有权 / 停用后清理自己留下的端点：仅当 ino 仍是自己记录的那一个才删（§5.4 保证链）
-function mktUnlinkEndpointIfOwn(endpoint, ino) {
-  if (mktIsWindows()) return false; // pipe close 即消失，无文件可删
-  if (ino == null) return false;
+// ---- 监听退场（§5.4 保证链）----
+// Node 的 server.close() 会让 libuv 按「绑定时的路径名」unlink 文件且不看 inode（2026-12-04 实测：继任者绑在
+// 同一路径后，旧 owner 一 close 就把继任者的 socket 删了）。所以 close 之前先按 inode 判定端点归属：自己的名字
+// 改名挪走再删，并用一个非空目录占住路径（bind → EADDRINUSE；候选者的自愈只认空目录或已死进程留下的占位，
+// 动不了活的）。本进程 pid 写在占位目录的标记文件里，供后来的选举判断占位是不是死进程留下的。
+function mktPidAlive(pid) {
   try {
-    var st = mktFs.statSync(endpoint);
-    if (st.ino === ino) {
-      mktFs.unlinkSync(endpoint);
-      return true;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!(e && e.code === "EPERM");
+  }
+}
+
+// 占位目录残留自愈（选举前调用）。→ "none"（路径上没有目录）| "healed"（已清掉）| "blocked"（活着的退场序列
+// 或别的东西：不动）。只可能是上次进程在「建占位 → close → 删占位」之间退出才会留下：空目录直接删；只剩标记
+// 文件且标记里的进程已不在 → 删；其它一律不动。
+function mktPlaceholderHeal(endpoint) {
+  var st;
+  try {
+    st = mktFs.lstatSync(endpoint);
+  } catch (e) {
+    return "none";
+  }
+  if (!st.isDirectory()) return "none";
+  var marker = mktPath.join(endpoint, MKT_PLACEHOLDER_MARK);
+  try {
+    var names = mktFs.readdirSync(endpoint);
+    if (names.length === 0) {
+      mktFs.rmdirSync(endpoint);
+      return "healed";
     }
-  } catch (e) { /* 已不在 */ }
-  return false;
+    if (names.length === 1 && names[0] === MKT_PLACEHOLDER_MARK) {
+      var pid = parseInt(String(mktFs.readFileSync(marker, "utf8")).trim(), 10);
+      if (Number.isFinite(pid) && pid > 0 && !mktPidAlive(pid)) {
+        mktFs.unlinkSync(marker);
+        mktFs.rmdirSync(endpoint);
+        return "healed";
+      }
+    }
+  } catch (e2) { /* 读不了 / 删不掉：按 blocked 处理 */ }
+  return "blocked";
+}
+
+function mktPlaceholderRemove(endpoint) {
+  try { mktFs.unlinkSync(mktPath.join(endpoint, MKT_PLACEHOLDER_MARK)); } catch (e) { /* 尽力 */ }
+  try { mktFs.rmdirSync(endpoint); } catch (e2) { /* 尽力；留给 mktPlaceholderHeal */ }
+}
+
+// 监听退场的唯一执行点。ino = listen 成功后记下的 inode。→
+//   "deposed" — 路径已是别人的：调用方绝不 close（只拆连接、unref，句柄随进程退出回收）
+//   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
+//   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
+//   "win"      — Windows 具名管道无文件，直接 close
+function mktRetireEndpoint(endpoint, ino) {
+  if (mktIsWindows()) return "win";
+  if (ino == null) return "skipped";
+  var inoNow = mktEndpointIno(endpoint);
+  if (inoNow != null && inoNow !== ino) return "deposed";
+  if (inoNow != null) {
+    var retire = endpoint + MKT_STALE_MARKER_PREFIX + "retire-" + mktCrypto.randomBytes(6).toString("hex");
+    try {
+      mktFs.renameSync(endpoint, retire);
+    } catch (e) {
+      return "skipped";
+    }
+    var moved = mktEndpointIno(retire);
+    if (moved != null && moved !== ino) {
+      // stat 与 rename 之间被别人换了文件：把它的名字还回去，自己按被取代处理
+      try { mktFs.renameSync(retire, endpoint); } catch (e2) { /* 尽力还原 */ }
+      return "deposed";
+    }
+    try { mktFs.unlinkSync(retire); } catch (e3) { /* 已被并发的 .stale.* 清理删掉 */ }
+  }
+  try {
+    mktFs.mkdirSync(endpoint, { mode: MKT_DIR_MODE });
+    mktFs.writeFileSync(mktPath.join(endpoint, MKT_PLACEHOLDER_MARK), String(process.pid) + "\n", { mode: MKT_FILE_MODE });
+  } catch (e4) {
+    mktPlaceholderRemove(endpoint);
+    return "skipped";
+  }
+  return "retired";
 }
 
 // 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
@@ -5055,15 +5189,22 @@ function mktProbeOwner(endpoint, opts) {
 //   { outcome:"cleaned", marker } — 可以立即重试 listen；marker 是本次改名文件（确认 owner 后删除；
 //     ino 不一致时 marker 为 null —— 移走的可能是活监听者的文件，绝不能删，§5.2.5 第 4 步）
 //   { outcome:"skip" } — 本轮放弃，回到探测循环
+//   { outcome:"blocked", marker:null } — 路径上不是 socket：不动它，本次选举以 endpoint_blocked 结束
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
-  // 1) stat 记 inode；文件已不存在 → 直接去 listen
+  // 0) 占位目录残留（§5.4 监听退场在删占位前退出）：空目录或标记进程已不在 → 清掉；活着的退场序列 → 不动
+  if (mktPlaceholderHeal(endpoint) === "healed") return { outcome: "cleaned", marker: null };
+  // 1) lstat 记 inode（不跟随符号链接）；文件已不存在 → 直接去 listen；不是 socket（含活着的占位目录、
+  //    普通文件、非空目录）→ 不归我们动：blocked
   var inoX = null;
+  var st1;
   try {
-    inoX = mktFs.statSync(endpoint).ino;
+    st1 = mktFs.lstatSync(endpoint);
   } catch (e) {
     if (e && e.code === "ENOENT") return { outcome: "cleaned", marker: null };
     return { outcome: "skip", marker: null };
   }
+  if (!st1.isSocket()) return { outcome: "blocked", marker: null };
+  inoX = st1.ino;
   // 2) connect 探测，必须是明确的无监听；其它错误码一律按「未知」处理，不动文件
   var probe = await mktProbeOwner(endpoint, { timeoutMs: probeTimeoutMs });
   if (probe.alive || !mktIsClearNoListenerCode(probe.code)) return { outcome: "skip", marker: null };
@@ -5177,6 +5318,7 @@ async function mktElectOwner(opts) {
       // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
       // 5. stale 清理六步（唯一允许动端点文件的路径）
       var cleaned = await mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs);
+      if (cleaned.outcome === "blocked") return { role: "none", reason: "endpoint_blocked" };
       if (cleaned.outcome !== "cleaned") continue; // 回到第 2 步
       var bindRes2 = await bind(); // 5.5 立即重试 listen
       if (bindRes2.ok) {
@@ -5213,6 +5355,15 @@ function mktReleaseDescriptorSync(dir, generation) {
     startedAt: (prev && prev.startedAt) || 0,
     state: "released",
   });
+}
+
+// 停用 / 失去所有权后的描述符收尾，只在描述符仍是自己的时候做（state 仍是 owner 且 instanceId 相符）：
+// 被取代时它已经是继任者的描述符，覆盖成 released 会让后来者跳过探测、又因端点被占而选举耗尽（级联）。
+function mktReleaseDescriptorIfOwn(dir, instanceId, generation) {
+  var prev = mktReadDescriptor(dir);
+  if (!prev || prev.state !== "owner" || prev.instanceId !== instanceId) return false;
+  mktReleaseDescriptorSync(dir, generation);
+  return true;
 }
 
 function mktDelay(ms) {
@@ -5324,6 +5475,14 @@ function mktCreateLifecycle(deps) {
     registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
     transport = mktCreateTransport({});
     var fresh = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log,
+      // 服务层排程 / 订阅路径发起每一笔上游请求前的自证（§5.4）：还没确认 owner 或已被取代 → 不放行（路由器按
+      // cancelled 结算，不计预算与熔断）；已被取代就地排一次同步停止序
+      upstreamAllowed: function () {
+        if (state.role !== "owner" || !ownerInfo) return false;
+        if (verifyOwnershipSync()) return true;
+        scheduleOwnershipLoss("endpoint_replaced");
+        return false;
+      },
       onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
     service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
@@ -5350,13 +5509,44 @@ function mktCreateLifecycle(deps) {
     transport = null;
     registry = null;
     if (gw) {
-      gw.close({ drainMs: MKT_GW_CLOSE_GRACE_MS }).then(function () {
-        if (info) mktUnlinkEndpointIfOwn(info.endpoint, info.ino); // close 后只删自己留下的文件（§5.4 保证链）
-        mktReleaseDescriptorSync(marketDir(), generation);
+      // 被取代：绝不能 close（libuv 会按路径删掉继任者的 socket）→ shutdownGateway 走 abandon
+      shutdownGateway(gw, MKT_GW_CLOSE_GRACE_MS).then(function () {
+        mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // 描述符已是继任者的就不动
       });
+    } else if (info) {
+      mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation);
     }
     setState("none", "idle", reason);
-    startPeerProbe(); // §5.4：随后按 §5.2.6 转 peer
+    startRejoinLoop(); // §5.4：状态回 none，随后按 §5.2.6 转 peer
+  }
+
+  // 已绑定网关的退场唯一入口（§5.4 保证链）。gw.__ino 是 listen 成功时记下的 inode：
+  //   路径已是别人的 → 绝不 close → abandon；
+  //   路径仍是自己的 → mktRetireEndpoint 改名挪位 + 占位目录就位 → close（unlink 落在目录上）→ 立即删占位
+  //     （unlink 在 close() 内同步发生，实测）。
+  function shutdownGateway(gw, drainMs) {
+    if (!gw) return Promise.resolve();
+    var verdict = mktRetireEndpoint(gw.__endpoint, gw.__ino);
+    if (verdict === "deposed" || verdict === "skipped") {
+      try { return gw.abandon(); } catch (e) { return Promise.resolve(); }
+    }
+    var p;
+    try { p = gw.close({ drainMs: drainMs }); } catch (e2) { p = null; }
+    if (verdict === "retired") mktPlaceholderRemove(gw.__endpoint);
+    return p || Promise.resolve();
+  }
+
+  // 失去所有权后的回归（§5.4「随后按 §5.2.6 转 peer」）：每个 peer 探测周期重走一次选举——继任者已写好
+  // 描述符就以 peer 身份加入，没人接管就自己重新参选。模块关闭 / deactivate 即清。
+  function startRejoinLoop() {
+    armTimer("rejoin", peerProbeMs, function () {
+      if (disposed || !cfg.enabled || state.role !== "none") return;
+      startEngine().catch(function (e) {
+        setState("none", "failed", mktScrubText(String((e && e.code) || "rejoin_failed")));
+      }).then(function () {
+        if (!disposed && cfg.enabled && state.role === "none") startRejoinLoop();
+      });
+    });
   }
 
   function scheduleOwnershipLoss(reason) {
@@ -5436,13 +5626,14 @@ function mktCreateLifecycle(deps) {
         isMcpEnabled: function () { return !!cfg.mcpEnabled; },
         onAccept: gatewayAcceptGate,
       });
+      fresh.__endpoint = endpointPath();
+      fresh.__ino = null;
       fresh.listen().then(
         function () {
+          fresh.__ino = mktEndpointIno(fresh.__endpoint);
           var old = gateway;
           gateway = fresh;
-          if (old && old !== fresh) {
-            try { old.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
-          }
+          if (old && old !== fresh) shutdownGateway(old, 0);
           resolve({ ok: true });
         },
         function (err) {
@@ -5456,9 +5647,7 @@ function mktCreateLifecycle(deps) {
   function releaseGatewayBind() {
     var gw = gateway;
     gateway = null;
-    if (gw) {
-      try { gw.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
-    }
+    shutdownGateway(gw, 0);
   }
 
   async function startEngine() {
@@ -5535,18 +5724,16 @@ function mktCreateLifecycle(deps) {
     generation++;
     clearAllTimers();
     try { if (service) service.disable(); } catch (e) { /* 吞错 */ }
-    try { if (gateway) gateway.close({ drainMs: 0 }); } catch (e2) { /* 吞错 */ }
     var info = ownerInfo;
+    var gw = gateway;
     ownerInfo = null;
     peerInfo = null;
     service = null;
     gateway = null;
     transport = null;
     registry = null;
-    if (info) {
-      mktReleaseDescriptorSync(marketDir(), generation); // ≤50ms 同步原子写
-      mktUnlinkEndpointIfOwn(info.endpoint, info.ino);   // 仅当 ino 仍是自己（§5.4 保证链）
-    }
+    shutdownGateway(gw, 0); // 监听退场（§5.4 保证链；角色尚未自证失败但实际已被取代时走 abandon）
+    if (info) mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // ≤50ms 同步原子写；只动自己的描述符
     setState("none", cfg.enabled ? "idle" : "disabled", reason);
   }
 

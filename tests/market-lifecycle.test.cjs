@@ -9,7 +9,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const { loadMarketGw, buildMarketGwBundleSource } = require("./helpers/market-gw-load.cjs");
 
@@ -115,6 +115,15 @@ function lastCalls(svc, name) {
   return svc.calls.filter((c) => c[0] === name);
 }
 
+// 真实形态的 stale 端点：进程异常退出留下的 socket 文件（不是普通文件）。六步清理与「不是 socket 就不动」
+// 的判定都按文件类型走，夹具不能拿普通文件冒充。
+function deadSocketFile(ep) {
+  const code = "const net = require('node:net'); const s = net.createServer(() => {}); s.listen(process.argv[1], () => process.exit(0));";
+  const r = spawnSync(process.execPath, ["-e", code, ep], { timeout: 8000 });
+  assert.strictEqual(r.status, 0, "dead-socket helper must exit cleanly: " + String(r.stderr));
+  assert.ok(fs.lstatSync(ep).isSocket(), "stale endpoint must be a real socket file");
+}
+
 // 异步 spawn：等子进程退出并收集输出。不要用 spawnSync —— 它会阻塞本进程事件循环，
 // 而 --health 打的网关就活在本进程里（握手无人应答 → 子进程超时假红）。
 // 让 Python 真连一次本机套接字端点：退出码 0 = 连上；PATH 上没有 python3 → "SKIP"
@@ -217,13 +226,14 @@ test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", 
   const mdir = marketDirOf(dir);
   fs.mkdirSync(mdir, { recursive: true });
   const ep = endpointOf(dir);
-  // 上一代 owner 的残留：描述符 state:"owner" + 端点被普通文件占住（macOS：connect → ENOTSOCK，listen → EADDRINUSE）
+  // 上一代 owner 的残留：描述符 state:"owner" + 端点是它崩溃留下的 socket 文件（connect → ECONNREFUSED，
+  // listen → EADDRINUSE）；不写 auth，握手材料由新 owner 自己写
   fs.writeFileSync(
     path.join(mdir, "owner.json"),
     JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "dead-instance", generation: 7, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
     { mode: 0o600 }
   );
-  fs.writeFileSync(ep, "stale leftover (regular file)", { mode: 0o600 });
+  deadSocketFile(ep);
   const L = makeLifecycle(dir);
   try {
     L.applyConfig({ enabled: true });
@@ -352,17 +362,17 @@ test("[MC-LC-07] 自证发现端点被替换（inode 变了）→ 同步停止�
     await wait(120);
     assert.strictEqual(lastCalls(svc, "refresh").length, refreshBefore, "no late upstream calls after stop");
     assert.strictEqual(L.state().role, "none", "engine must not re-enter owner by itself");
-    // inode 守卫直测（macOS 27 起 server 干净 close 会自动摘路径，占位文件的存亡不可依赖；
-    // 守卫本身的语义直接单测）：ino 不符绝不删，own ino 才删
+    // 退场入口直测：ino 不符 → deposed，别人的文件原样留着（占位文件的存亡在此之前的版本里并不可靠，
+    // 这正是 A-01：libuv 在 close 时按路径删文件）
     const guardDir = path.join(dir, "guard-check");
     fs.mkdirSync(guardDir, { recursive: true });
     const guardFile = path.join(guardDir, "f");
     fs.writeFileSync(guardFile, "x");
     const guardIno = fs.statSync(guardFile).ino;
-    assert.strictEqual(I.mktUnlinkEndpointIfOwn(guardFile, guardIno + 1), false, "wrong ino must never delete");
+    assert.strictEqual(I.mktRetireEndpoint(guardFile, guardIno + 1), "deposed", "foreign ino must be reported as deposed");
     assert.ok(fs.existsSync(guardFile), "file with foreign ino must survive");
-    assert.strictEqual(I.mktUnlinkEndpointIfOwn(guardFile, guardIno), true, "own ino deletes");
-    assert.ok(!fs.existsSync(guardFile));
+    assert.strictEqual(I.mktReleaseDescriptorIfOwn(marketDirOf(dir), "someone-else", 99), false, "descriptor of another instance must not be released");
+    assert.strictEqual(readDescriptor(dir).instanceId, L.__diag().instanceId, "a foreign instanceId must never rewrite the descriptor");
     fs.rmSync(guardDir, { recursive: true, force: true });
   } finally {
     L.dispose();
@@ -806,6 +816,168 @@ test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）
     fs.writeFileSync(descPath, JSON.stringify(desc) + "\n", { mode: 0o600 });
     const st5 = await runNode([bundlePath, "--health", "--dir", mdir]);
     assert.strictEqual(st5.status, 5, "generation mismatch must exit 5");
+  } finally {
+    L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+/* ---------- A-01 / A-03：监听退场保证链、排程路径自证、占位目录自愈、被取代后的回归 ---------- */
+
+test("[MC-LC-20] 被取代的旧 owner：不删继任者的 socket、不覆盖继任者的描述符；旧 owner 随后以 peer 回归，第三个实例也以 peer 加入", { timeout: 20000 }, async () => {
+  const dir = tmpdir("lc20");
+  const ep = endpointOf(dir);
+  const fast = { intervals: { peerProbeMs: 300 } };
+  const L1 = makeLifecycle(dir, fast);
+  const L2 = makeLifecycle(dir, fast);
+  const L3 = makeLifecycle(dir, fast);
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    assert.strictEqual(L1.state().role, "owner");
+    // §5.2.5 第 4 步：L1 的端点文件被移走，继任者 L2 在原路径绑定并写下自己的描述符
+    fs.renameSync(ep, ep + ".stale.moved-by-successor");
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "owner", "successor binds at the vacated path");
+    const ino2 = fs.statSync(ep).ino;
+    const desc2 = readDescriptor(dir);
+    assert.strictEqual(desc2.instanceId, L2.__diag().instanceId);
+    // 触发 L1 的自证失败（refresh 入口）。整个过程里继任者的文件一次都不能被动：改名（哪怕改名后又还回去）
+    // 会更新文件的 ctime——退场前后 ctime 必须一致（macOS 实测改名会改 ctime；ino / mtime / birthtime 不变，不能当证据）
+    const ctimeBefore = fs.statSync(ep, { bigint: true }).ctimeNs;
+    const out = await L1.refresh({ scope: "chip" });
+    assert.strictEqual(out[0].error.code, "no_owner");
+    assert.strictEqual(L1.state().role, "none");
+    await wait(150);                            // 等 abandon 与描述符收尾落地
+    assert.strictEqual(fs.statSync(ep, { bigint: true }).ctimeNs, ctimeBefore, "deposed owner's shutdown must not touch the successor's socket path");
+    assert.ok(fs.existsSync(ep), "deposed owner's shutdown must not unlink the successor's socket path");
+    assert.ok(fs.lstatSync(ep).isSocket());
+    assert.strictEqual(fs.statSync(ep).ino, ino2, "endpoint inode is still the successor's");
+    const descAfter = readDescriptor(dir);
+    assert.strictEqual(descAfter.state, "owner", "descriptor must not be overwritten as released");
+    assert.strictEqual(descAfter.instanceId, desc2.instanceId, "descriptor still belongs to the successor");
+    assert.strictEqual(descAfter.generation, desc2.generation);
+    const h = await L2.health();                // 继任者的网关仍活着
+    assert.strictEqual(h.role, "owner");
+    assert.strictEqual(h.generation, L2.state().generation);
+    // 旧 owner 在一个探测周期内回归为 peer（§5.4「随后按 §5.2.6 转 peer」），不会自己再当 owner
+    await wait(450);
+    assert.strictEqual(L1.state().role, "peer", "deposed owner rejoins as a peer of the successor");
+    // 第三个实例读到的描述符是继任者的 → 以 peer 加入（不是另起一个 owner）
+    L3.applyConfig({ enabled: true });
+    await L3.activate();
+    assert.strictEqual(L3.state().role, "peer");
+    assert.strictEqual(L3.state().generation, L2.state().generation);
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    L3.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-21] 服务层排程路径发起上游前的所有权自证：端点被替换后钩子不放行，并就地进入停止序", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc21");
+  const ep = endpointOf(dir);
+  const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60000 } });
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    assert.strictEqual(typeof svc.upstreamAllowed, "function", "engine must inject the ownership hook into the service");
+    assert.strictEqual(svc.upstreamAllowed(), true, "owner in good standing allows upstream");
+    fs.renameSync(ep, ep + ".moved");
+    fs.writeFileSync(ep, "successor's file", { mode: 0o600 });
+    const allowed = svc.upstreamAllowed();      // 服务层排程器走的就是这条钩子
+    assert.strictEqual(allowed, false, "deposed owner must not start a new upstream batch");
+    await new Promise((r) => setImmediate(r));  // 停止序排在下一拍
+    assert.strictEqual(L.state().role, "none", "engine enters the stop sequence");
+    assert.ok(lastCalls(svc, "disable").length >= 1, "service is fenced");
+    assert.ok(fs.existsSync(ep), "deposed owner's listener is abandoned, not closed: successor's file survives");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-22] 端点路径被非 socket 文件占住：不动它，none/failed/endpoint_blocked，不留监听与定时器", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc22");
+  const mdir = marketDirOf(dir);
+  fs.mkdirSync(mdir, { recursive: true });
+  const ep = endpointOf(dir);
+  fs.writeFileSync(
+    path.join(mdir, "owner.json"),
+    JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "dead-instance", generation: 3, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
+    { mode: 0o600 }
+  );
+  fs.writeFileSync(ep, "not a socket", { mode: 0o600 });
+  const ino = fs.statSync(ep).ino;
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const st = L.state();
+    assert.strictEqual(st.role, "none");
+    assert.strictEqual(st.status, "failed");
+    assert.strictEqual(st.reason, "endpoint_blocked");
+    assert.strictEqual(fs.statSync(ep).ino, ino, "non-socket file at the endpoint is never touched");
+    assert.strictEqual(fs.readFileSync(ep, "utf8"), "not a socket");
+    assert.deepStrictEqual(fs.readdirSync(mdir).filter((n) => n.startsWith(".stale.")), [], "nothing renamed away");
+    assert.strictEqual(L.__diag().timers, 0);
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-23] 监听退场的占位目录：正常停用后不留痕；残留（空目录 / 死进程标记）选举前自愈，活进程的占位不动", { timeout: 15000 }, async () => {
+  const work = tmpdir("lc23");
+  const holder = path.join(work, "h.sock");
+  fs.writeFileSync(holder, "x");
+  const holderIno = fs.statSync(holder).ino;
+  // 自己的路径：改名挪走并删除，占位目录（含本进程 pid 标记）就位；close 后移除占位
+  assert.strictEqual(I.mktRetireEndpoint(holder, holderIno), "retired");
+  assert.ok(fs.lstatSync(holder).isDirectory(), "placeholder directory sits on the endpoint path");
+  assert.strictEqual(fs.readFileSync(path.join(holder, "retire"), "utf8").trim(), String(process.pid));
+  fs.writeFileSync(path.join(work, "probe"), "p");           // 占位期间别的名字照常可用
+  assert.ok(fs.existsSync(path.join(work, "probe")));
+  fs.rmSync(path.join(work, "probe"));
+  I.mktPlaceholderRemove(holder);
+  assert.ok(!fs.existsSync(holder), "placeholder removed after close");
+  // 空目录残留 → healed
+  fs.mkdirSync(holder);
+  assert.strictEqual(I.mktPlaceholderHeal(holder), "healed");
+  assert.ok(!fs.existsSync(holder));
+  // 死进程留下的标记 → healed
+  const dead = spawnSync(process.execPath, ["-e", "0"]);
+  fs.mkdirSync(holder);
+  fs.writeFileSync(path.join(holder, "retire"), String(dead.pid) + "\n");
+  assert.strictEqual(I.mktPlaceholderHeal(holder), "healed");
+  assert.ok(!fs.existsSync(holder));
+  // 活进程的占位 → blocked；别的东西 → blocked
+  fs.mkdirSync(holder);
+  fs.writeFileSync(path.join(holder, "retire"), process.pid + "\n");
+  assert.strictEqual(I.mktPlaceholderHeal(holder), "blocked");
+  assert.ok(fs.existsSync(path.join(holder, "retire")));
+  fs.rmSync(holder, { recursive: true, force: true });
+  fs.mkdirSync(holder);
+  fs.writeFileSync(path.join(holder, "other"), "o");
+  assert.strictEqual(I.mktPlaceholderHeal(holder), "blocked");
+  fs.rmSync(holder, { recursive: true, force: true });
+  // 端到端：正常停用后目录里没有占位目录、没有 socket
+  const dir = path.join(work, "data");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    L.deactivate();
+    const names = fs.readdirSync(marketDirOf(dir));
+    assert.ok(names.indexOf("gw.sock") < 0, "no endpoint entry left: " + names.join(","));
+    assert.ok(names.indexOf("m.s") < 0);
+    assert.deepStrictEqual(names.filter((n) => n.startsWith(".stale.")), [], "retire names are cleaned");
   } finally {
     L.dispose();
     fs.rmSync(work, { recursive: true, force: true });

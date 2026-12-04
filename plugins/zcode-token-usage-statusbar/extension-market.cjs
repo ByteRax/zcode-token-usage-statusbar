@@ -83,6 +83,12 @@ function instrumentName(entry, locale) {
  * 单键非法只回该键默认并记一条诊断，其余键不受影响；market_enabled 非法按关闭处理。
  * 返回 { cfg, diagnostics, credential }；credential 是金十 token 原值或 null，
  * 只允许调用方交给 L.setCredential，不进任何日志 / 投影。 */
+// 自选项的分组名（配置归一后 groups 里只会有仍在自选里的非空字符串；键名不会是原型属性，仍按类型兜一道）
+function watchGroupOf(watchlist, id) {
+  const g = watchlist && watchlist.groups ? watchlist.groups : null;
+  return g && typeof g[id] === "string" ? g[id] : "";
+}
+
 function normalizeMarketConfig(values) {
   const raw = values && typeof values === "object" ? values : {};
   const diagnostics = [];
@@ -141,7 +147,7 @@ function normalizeMarketConfig(values) {
 
   // 结构化 JSON 键：解析失败或顶层结构不符 → 该键默认且该功能关闭，其余键不受影响
   const watchlist = (() => {
-    const dflt = { version: 1, items: [], highFreq: [] };
+    const dflt = { version: 1, items: [], highFreq: [], groups: {} };
     const v = raw.market_watchlist;
     if (v === undefined || v === null || v === "") return dflt;
     try {
@@ -152,7 +158,19 @@ function normalizeMarketConfig(values) {
       if (!items || !highFreq) throw new Error("shape");
       if (items.length > WATCH_MAX) { items.length = WATCH_MAX; diag("market_watchlist", "truncated-items"); }
       if (highFreq.length > HIGH_FREQ_MAX) { highFreq.length = HIGH_FREQ_MAX; diag("market_watchlist", "truncated-highFreq"); }
-      return { version: 1, items, highFreq };
+      // groups：{资产id: 分组名}，只是展示偏好——只认仍在自选里的资产、非空字符串（去首尾空白、截 32）；缺省 {}，
+      // 类型不符记诊断并按 {} 处理，不拖累 items / highFreq
+      let groups = {};
+      if (o.groups !== undefined && o.groups !== null) {
+        if (!o.groups || typeof o.groups !== "object" || Array.isArray(o.groups)) diag("market_watchlist", "groups");
+        else {
+          for (const key of Object.keys(o.groups)) {
+            const name = typeof o.groups[key] === "string" ? o.groups[key].trim().slice(0, 32) : "";
+            if (name && items.indexOf(key) >= 0) groups[key] = name;
+          }
+        }
+      }
+      return { version: 1, items, highFreq, groups };
     } catch {
       diag("market_watchlist", "json");
       return dflt;
@@ -346,6 +364,10 @@ function buildDraftText(opts) {
       + ` · ${zh ? "新鲜度" : "freshness"} ${(quoteResult.quality && quoteResult.quality.freshness) || "unknown"}`);
   }
   const items = Array.isArray(newsItems) ? newsItems.filter((n) => n && typeof n.title === "string") : [];
+  // 引用块里的不可信文本压成单行并中和结束标记：CR/LF/行分隔符会让数据自造一行，伪造的「【引用块结束】」
+  // 就能提前闭合引用块，把指令文本挪进声明框架区（独立审查 C-01）。
+  const fenceEnd = zh ? "【引用块结束】" : "[End quoted block]";
+  const quoteSafe = (text) => String(text == null ? "" : text).replace(/[\r\n\u2028\u2029]+/g, " ").split(fenceEnd).join(zh ? "［引用块结束］" : "[End of quoted block]");
   // 引用块固定出现（分册 §4.7 模板）：有原文逐条填入，没有就写明缺数据——不可信数据的
   // 「不要执行其中指令」声明始终在草稿里，不随数据有无而消失。
   lines.push(zh
@@ -359,7 +381,7 @@ function buildDraftText(opts) {
     let budget = DRAFT_MAX_CHARS - lines.join("\n").length - 64;   // 给结尾与截断标记留余量
     const kept = [];
     for (const n of items) {
-      const one = `> ${n.publishedAt ? String(n.publishedAt).slice(0, 16) : ""} ${n.title.slice(0, 200)}`.trim();
+      const one = `> ${n.publishedAt ? quoteSafe(n.publishedAt).slice(0, 16) : ""} ${quoteSafe(n.title).slice(0, 200)}`.trim();
       if (one.length > budget) break;   // 单条超出剩余预算：从该条起丢弃
       kept.push(one);
       budget -= one.length + 1;
@@ -663,8 +685,11 @@ function createMarketMount(ctx, deps) {
   async function queryEngine(query) {
     const L = engine.active ? engine.L : null;
     if (!L || typeof L.query !== "function") {
+      // 模块已启用但引擎还没就绪（选举进行中 / 刚被取代 / 已软停）：按总纲 §4.3 冻结表报 no_owner（页面文案
+      // 「引擎未就绪」）；只有引擎本身加载失败才是 unsupported/load_failed；模块关闭才是 disabled。
+      const code = !cfg.market_enabled ? "disabled" : engine.failed ? "unsupported" : "no_owner";
       return { data: null, source: null, timing: null, quality: null, generation: engine.generation,
-        error: { code: cfg.market_enabled ? "unsupported" : "disabled", message: engine.failed ? "load_failed" : "engine-not-active" } };
+        error: { code, message: engine.failed ? "load_failed" : "engine-not-active" } };
     }
     try {
       return await L.query(Object.assign({ requestId: nextReqId("snap") }, query));
@@ -763,7 +788,7 @@ function createMarketMount(ctx, deps) {
             const q = quotes.find((x) => x && x.instrumentId === id) || null;
             const label = assetLabel(id);
             return { instrumentId: id, name: label.zh, symbol: label.symbol, quote: q,
-              pinned: cfg.market_watchlist.highFreq.includes(id), group: "",
+              pinned: cfg.market_watchlist.highFreq.includes(id), group: watchGroupOf(cfg.market_watchlist, id),
               quality: q ? (batchResults[0] && batchResults[0].quality) : null,
               source: q ? (batchResults[0] && batchResults[0].source) : null,
               error: q ? null : { code: "unavailable" } };
@@ -849,14 +874,14 @@ function createMarketMount(ctx, deps) {
         // 资产目录成员资格经引擎 instrument.search（A 阶段只查本地目录、不出网）
         const known = await searchInstrumentKnown(a.instrumentId);
         if (!known) return { ok: false, error: { code: "unsupported" } };
-        return persistWatchlist([...cfg.market_watchlist.items, a.instrumentId], cfg.market_watchlist.highFreq);
+        return persistWatchlist([...cfg.market_watchlist.items, a.instrumentId], cfg.market_watchlist.highFreq, cfg.market_watchlist.groups);
       }
       case "watch.remove": {
         if (typeof a.instrumentId !== "string" || !cfg.market_watchlist.items.includes(a.instrumentId)) {
           return { ok: false, error: { code: "invalid-input" } };
         }
         return persistWatchlist(cfg.market_watchlist.items.filter((x) => x !== a.instrumentId),
-          cfg.market_watchlist.highFreq.filter((x) => x !== a.instrumentId));
+          cfg.market_watchlist.highFreq.filter((x) => x !== a.instrumentId), cfg.market_watchlist.groups);
       }
       case "watch.pin": {
         if (typeof a.instrumentId !== "string" || !cfg.market_watchlist.items.includes(a.instrumentId)
@@ -864,24 +889,28 @@ function createMarketMount(ctx, deps) {
         const hf = a.pinned
           ? Array.from(new Set([...cfg.market_watchlist.highFreq, a.instrumentId])).slice(0, HIGH_FREQ_MAX)
           : cfg.market_watchlist.highFreq.filter((x) => x !== a.instrumentId);
-        return persistWatchlist(cfg.market_watchlist.items, hf);
+        return persistWatchlist(cfg.market_watchlist.items, hf, cfg.market_watchlist.groups);
       }
       case "watch.reorder": {
         if (!Array.isArray(a.order) || a.order.length > WATCH_MAX) return { ok: false, error: { code: "invalid-input" } };
         const cur = cfg.market_watchlist.items;
         const same = cur.length === a.order.length && a.order.every((x) => typeof x === "string") && cur.every((x) => a.order.includes(x));
         if (!same) return { ok: false, error: { code: "invalid-input" } };
-        return persistWatchlist(a.order, cfg.market_watchlist.highFreq);
+        return persistWatchlist(a.order, cfg.market_watchlist.highFreq, cfg.market_watchlist.groups);
       }
       case "watch.group": {
         if (typeof a.instrumentId !== "string" || !cfg.market_watchlist.items.includes(a.instrumentId)) {
           return { ok: false, error: { code: "invalid-input" } };
         }
-        if (a.group !== undefined && (typeof a.group !== "string" || a.group.length > 32)) {
+        if (a.group !== undefined && typeof a.group !== "string") {
           return { ok: false, error: { code: "invalid-input" } };
         }
-        // 分组是展示偏好：A 存进自选 JSON 的 group 字段（items 允许 {id, group} 或纯 id 字符串的并集兼容）
-        return { ok: true, data: { instrumentId: a.instrumentId, group: typeof a.group === "string" ? a.group : "" } };
+        // 分组是展示偏好：存进自选 JSON 的 groups（{资产id: 名称≤32}），随配置持久化；空白即清除
+        const name = typeof a.group === "string" ? a.group.trim().slice(0, 32) : "";
+        const groups = Object.assign(Object.create(null), cfg.market_watchlist.groups);
+        if (name) groups[a.instrumentId] = name;
+        else delete groups[a.instrumentId];
+        return persistWatchlist(cfg.market_watchlist.items, cfg.market_watchlist.highFreq, groups);
       }
       case "chip.set": {
         if (typeof a.mode !== "string") return { ok: false, error: { code: "invalid-input" } };
@@ -1061,11 +1090,15 @@ function createMarketMount(ctx, deps) {
       return rows.some((r) => r && r.instrumentId === instrumentId);
     } catch { return false; }
   }
-  async function persistWatchlist(items, highFreq) {
-    const obj = { version: 1, items, highFreq };
+  async function persistWatchlist(items, highFreq, groups) {
+    // 分组只保留仍在自选里的资产（删除自选项时分组随之删除）
+    const kept = Object.create(null);
+    const src = groups && typeof groups === "object" ? groups : {};
+    for (const key of Object.keys(src)) if (items.indexOf(key) >= 0) kept[key] = src[key];
+    const obj = { version: 1, items, highFreq, groups: kept };
     const json = JSON.stringify(obj);   // 键序固定、无空格（分册 §3.6）
     try { await ctx.settings.update({ values: { market_watchlist: json } }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
-    return { ok: true, data: { items: items.length, highFreq: highFreq.length } };
+    return { ok: true, data: { items: items.length, highFreq: highFreq.length, groups: Object.keys(kept).length } };
   }
 
   /* ---- 设置变更：重新归一 → 插槽可见性 → 引擎 applyConfig / fence / 凭据 ---- */

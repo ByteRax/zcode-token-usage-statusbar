@@ -106,6 +106,7 @@ function buildService(providers, opts) {
     transport: { fetch() { throw new Error("real network must not be used"); } },
     onEvent: o.onEvent || null,
     budgetStore: o.budgetStore || null,
+    upstreamAllowed: o.upstreamAllowed || null,
   });
   svc.enable();
   return svc;
@@ -1148,5 +1149,91 @@ test("[MC-SVC-33] clearCache：同步清空 L2 与 last-good；不动预算与�
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2" }, { bypassTtl: true });
   assert.equal(r2.error.code, "network");
   assert.equal(r2.data, null, "last-good 已清空，失败不回旧数据");
+  svc.dispose();
+});
+
+/* ---------- 探针槽位（A-02）与所有权自证钩子（A-03） ---------- */
+
+test("[MC-SVC-34] 探针租期：gate 放行探针后一直不回写，租期（30s）内其余请求 probeBusy；超期重新放行探针且冷却不升级", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const br = m.mktCreateBreaker({ now: () => clock, jitter: () => 0 });
+  const k = "pa|quote.latest|global|anon";
+  for (let i = 0; i < 3; i++) br.recordFailure(k, "network");
+  assert.equal(br.gate(k).allowed, false, "OPEN 冷却内不放行");
+  clock += 60 * 1000;
+  assert.deepEqual(pick(br.gate(k), ["allowed", "probe"]), { allowed: true, probe: true }, "冷却到期放行单探针");
+  assert.equal(br.gate(k).probeBusy, true, "探针未回写：其余请求 probeBusy");
+  clock += 29 * 1000;
+  assert.equal(br.gate(k).probeBusy, true, "租期内仍 probeBusy（不并发探测）");
+  clock += 2 * 1000;                           // 距探针放行 31s ≥ 租期
+  assert.deepEqual(pick(br.gate(k), ["allowed", "probe", "probeLost"]), { allowed: true, probe: true, probeLost: true }, "丢失的探针超期后重新放行");
+  br.recordFailure(k, "network");              // 新探针失败 → OPEN，这是第一次升级：60s × 2
+  assert.equal(br.snapshotFor(k).openUntil - clock, 120 * 1000, "丢失的探针不计失败：冷却按 60s×2，而不是 ×4");
+  br.recordSuccess(k);                         // 冷却到期后的探针成功路径不受影响
+  assert.equal(br.gate(k).allowed, true, "探针成功后稳定期放行常规请求");
+});
+
+function pick(o, keys) {
+  const out = {};
+  for (const k of keys) out[k] = o[k];
+  return out;
+}
+
+test("[MC-SVC-35] 所有权自证钩子：不通过时零上游、按 cancelled 结算、不计预算；gate 之后退出的探针槽位立即归还", { timeout: 10000 }, async () => {
+  let clock = T0;
+  let allowed = true;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(req) { return quotePayload(req.instrumentId, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock, upstreamAllowed: () => allowed });
+  pa.state.ok = false;
+  for (let i = 0; i < 3; i++) {
+    await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g-open" + i }, { bypassTtl: true });
+  }
+  assert.equal(pa.state.calls, 3);
+  clock += 60 * 1000;                          // 冷却到期：下一次 gate 会放行半开探针
+  allowed = false;
+  const usedBefore = svc.__internals().budget.usageOf("pa").used;
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g1" }, { bypassTtl: true });
+  assert.equal(r.error && r.error.code, "cancelled", "自证不过按 cancelled 结算");
+  assert.equal(pa.state.calls, 3, "自证不过：零上游调用");
+  assert.equal(svc.__internals().budget.usageOf("pa").used, usedBefore, "自证不过：不计预算");
+  allowed = true;
+  pa.state.ok = true;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g2" }, { bypassTtl: true });
+  assert.equal(r2.error, null);
+  assert.equal(pa.state.calls, 4, "探针槽位已归还：下一次请求立即作为探针发出，不必等 30s 租期");
+  clock += 121 * 1000;
+  const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g3" }, { bypassTtl: true });
+  assert.equal(r3.error, null);
+  assert.equal(pa.state.calls, 5, "稳定期第 2 次有效结果 → CLOSED（探针语义未被破坏）");
+  svc.dispose();
+});
+
+test("[MC-SVC-36] 探针槽位归还——凭据缺失这条提前退出路径：清掉凭据的请求不占探针位，恢复凭据后立即能探测", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(req) { return quotePayload(req.instrumentId, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  svc.setCredential("anon", "k");             // 未登记的源走 anon 凭据档
+  pa.state.ok = false;
+  for (let i = 0; i < 3; i++) {
+    await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c-open" + i }, { bypassTtl: true });
+  }
+  clock += 60 * 1000;                          // 冷却到期
+  svc.setCredential("anon", null);             // 凭据缺失：gate 放行探针之后、发起之前退出
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c1" }, { bypassTtl: true });
+  assert.equal(r.error.code, "unconfigured");
+  assert.equal(pa.state.calls, 3);
+  svc.setCredential("anon", "k2");
+  pa.state.ok = true;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2" }, { bypassTtl: true });
+  assert.equal(r2.error, null);
+  assert.equal(pa.state.calls, 4, "探针槽位已归还：恢复凭据后立即作为探针发出");
   svc.dispose();
 });

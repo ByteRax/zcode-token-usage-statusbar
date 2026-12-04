@@ -61,6 +61,8 @@ function mktCreateService(deps) {
       return s != null && s !== epochOf(profile);
     },
     transportGet: () => transportRef,
+    // 引擎注入的所有权自证钩子（架构分册 §5.4）：排程 / 订阅路径发起每一笔上游请求前先问一次
+    upstreamAllowed: typeof d.upstreamAllowed === "function" ? d.upstreamAllowed : null,
   });
 
   function profileFor(providerId) {

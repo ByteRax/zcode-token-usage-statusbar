@@ -72,7 +72,7 @@ Draft PR 阶段：模块默认关闭（`market_enabled=false`），四个候选�
 | 一级 Tab ×5 | 导航行 | 切换分节并拉取该节快照 | 恒可用（模块关闭时内容区显示 §2 状态，Tab 不禁用——设置与状态说明必须可达） |
 | 启用模块 | 禁用态内容区 | `settings.update {values:{market_enabled:true}}`；按钮旁固定说明：启用即允许联网并按所选数据源条款查询 | 无（这是唯一显式开门按钮，不自动执行） |
 | 自选 添加 | 自选页 | 本地目录搜索（`instrument.search` 只查本地，A 不出网）→ `watch.add` | 模块关闭或目录为空：`没有可添加的资产` / `No instrument available`；超过 50 条：`自选最多 50 条` / `Watchlist limit is 50` |
-| 自选 删除/置顶/分组 | 自选行 | `watch.remove` / `watch.pin` / `watch.group` | 数据缺行时整行不渲染（不放假按钮） |
+| 自选 删除/置顶/分组 | 自选行 | `watch.remove` / `watch.pin` / `watch.group {instrumentId, group≤32}`；分组存进自选 JSON 的 `groups`（`{资产id: 名称}`），随配置持久化，投影按 `items[i].group` 带出，删除自选项时一并删除（独立审查 C-02：此前回执成功但不落盘） | 数据缺行时整行不渲染（不放假按钮）；不在自选 / 非字符串：`invalid-input` |
 | 行情 周期 Tab 1h/4h/1d | 行情页 | 切换 `range` 重拉分时 | 该范围 `ranges[i].supported=false`：`当前数据源不支持该周期（原因）` / `Not supported by current sources (reason)`；整体能力缺失同因禁用三枚 |
 | 图表 canvas | 行情页 + 总览迷你图 | 只画真实 `IntradayPoint`；相邻点间隔 > 该序列常规间隔 3 倍即**断线**；悬停十字线与价格/时间；键盘用户读文字摘要（首/末/最高/最低） | 无数据：空态文字，不画坐标轴不画假点 |
 | 日历 范围/重要性/关键词 | 日历页 | `calendar.filter {range, minImportance, keyword}` 后重拉 | 模块关闭：`行情模块未启用` |

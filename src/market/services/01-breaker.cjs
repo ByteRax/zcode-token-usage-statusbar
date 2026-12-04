@@ -6,6 +6,8 @@
  * 瞬时失败 = timeout/network/http/parse/invalid_data；unsupported/unconfigured/budget/
  * cancelled 不计；auth/quota/rate_limit 走各自冻结。
  * 冷却 60s 起，每次开闸 ×2 上限 30min，加有界抖动 jitter()×0.1×cooldown（测试注入 0 复现）。
+ * 半开探针有租期（probeLeaseMs）：gate 放行探针后路由器提前退出又不回写时，超期重新放行探针——
+ * 不计失败、不升冷却（那不是数据源的错）；路由器在 gate 之后的提前退出路径另会主动 releaseProbe。
  * auth 冻结到凭据变更；quota 暂停到明确恢复（无自动换日解锁）；rate_limit 冻结到
  * Retry-After（缺省 60s），到期自动回 CLOSED 并清计数。 */
 "use strict";
@@ -24,14 +26,14 @@ function mktCreateBreaker(opts) {
   function st(key) {
     let v = states.get(key);
     if (!v) {
-      v = { state: "closed", failures: 0, cooldownMs: 0, openUntil: 0, probe: false, stable: 0, freeze: null, freezeUntil: 0 };
+      v = { state: "closed", failures: 0, cooldownMs: 0, openUntil: 0, probe: false, probeAt: 0, stable: 0, freeze: null, freezeUntil: 0 };
       states.set(key, v);
     }
     return v;
   }
 
   function resetToClosed(v) {
-    v.state = "closed"; v.failures = 0; v.stable = 0; v.probe = false; v.openUntil = 0;
+    v.state = "closed"; v.failures = 0; v.stable = 0; v.probe = false; v.probeAt = 0; v.openUntil = 0;
     v.cooldownMs = 0;
   }
 
@@ -61,15 +63,31 @@ function mktCreateBreaker(opts) {
     }
     if (v.state === "open") {
       if (t < v.openUntil) return { allowed: false, detail: "circuit-open", openUntil: v.openUntil };
-      v.state = "probing"; v.probe = true; v.stable = 0;   // HALF_OPEN 只放行一个探针
+      v.state = "probing"; v.probe = true; v.probeAt = t; v.stable = 0;   // HALF_OPEN 只放行一个探针
       return { allowed: true, probe: true };
     }
     if (v.state === "probing") {
-      /* 探针在途 → 其余请求不并发探测；探针已成功（稳定期）→ 放行常规请求（其结果
-       * 计第 2 次有效结果，成功即 CLOSED、失败回 OPEN）。 */
-      return v.probe ? { allowed: false, detail: "circuit-open", probeBusy: true } : { allowed: true };
+      if (v.probe) {
+        /* 探针在途 → 其余请求不并发探测。探针租期：放行后超过 probeLeaseMs 仍没有回写，说明路由器在 gate 与
+         * record 之间提前退出且没归还槽位（实测会永久 probeBusy）——按「探针丢失」处理：不计失败、不升冷却，
+         * 直接重新放行一个探针。 */
+        if (t - v.probeAt < MKT_LIMITS.breaker.probeLeaseMs) return { allowed: false, detail: "circuit-open", probeBusy: true };
+        v.probeAt = t; v.stable = 0;
+        return { allowed: true, probe: true, probeLost: true };
+      }
+      /* 探针已成功（稳定期）→ 放行常规请求（其结果计第 2 次有效结果，成功即 CLOSED、失败回 OPEN）。 */
+      return { allowed: true };
     }
     return { allowed: true };
+  }
+
+  /* 路由器在 gate 放行探针之后、发起之前就退出（凭据缺失 / 预算 / deadline / 取消 / 所有权自证不过）：把探针
+   * 槽位还回去——不计失败、不升冷却，回到「冷却已到期的 OPEN」，下一次 gate 重新放行一个探针。 */
+  function releaseProbe(key) {
+    const v = st(key);
+    if (v.state !== "probing" || !v.probe) return false;
+    v.state = "open"; v.openUntil = now(); v.probe = false; v.stable = 0;
+    return true;
   }
 
   function recordSuccess(key) {
@@ -127,5 +145,5 @@ function mktCreateBreaker(opts) {
     };
   }
 
-  return { gate, recordSuccess, recordFailure, recordInconclusive, resumeProfile, clear, snapshotFor };
+  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor };
 }

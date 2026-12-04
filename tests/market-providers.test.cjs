@@ -40,6 +40,31 @@ function call(transport, extra) {
   }, extra || {});
 }
 
+// A 股 5 分钟线的真实形态：每个交易日 48 根（09:35–11:30、13:05–15:00，北京时间），跳过周末；
+// 末根锚在 endMs（缺省 2026-12-04 15:00 +08:00），向前铺满 count 根。夹具要迁就现实，不能迁就守卫。
+function aShareM5Bars(count, endMs) {
+  const end = endMs == null ? Date.UTC(2026, 11, 4, 7, 0) : endMs;
+  const slots = [];
+  for (let s = 9 * 60 + 35; s <= 11 * 60 + 30; s += 5) slots.push(s);
+  for (let s = 13 * 60 + 5; s <= 15 * 60; s += 5) slots.push(s);
+  const stamp = (ms) => { const d = new Date(ms + 8 * 3600e3).toISOString(); return d.slice(0, 4) + d.slice(5, 7) + d.slice(8, 10) + d.slice(11, 13) + d.slice(14, 16); };
+  const bars = [];
+  const day = new Date(Date.UTC(2026, 11, 4));
+  while (bars.length < count) {
+    const dow = day.getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      for (let i = slots.length - 1; i >= 0 && bars.length < count; i--) {
+        const ms = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, slots[i]) - 8 * 3600e3;
+        if (ms > end) continue;
+        bars.unshift([stamp(ms), "3290.00", "0", "3310.00", "3285.00", "0", {}, "0.31"]);
+      }
+    }
+    day.setUTCDate(day.getUTCDate() - 1);
+  }
+  for (let i = 0; i < bars.length; i++) { bars[i][2] = String(3300 + i); bars[i][5] = String(1000 + i); }   // 价格按时间升序编号
+  return bars;
+}
+
 function jsonRes(obj) {
   return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(obj), "utf8") };
 }
@@ -183,15 +208,8 @@ test("[MC-PROV-07] 腾讯分时行解析；date YYYYMMDD/空双形态兜底 qt[3
 });
 
 test("[MC-PROV-08] 腾讯 m5 仅 sh/sz；close/volume 转点序列 + mixed-interval；240 根不被 100 截断", { timeout: 10000 }, async () => {
-  // 320 根 5 分钟线：末根锚在 2026-12-04 15:55（北京时间），向前铺 26.7h（48h 窗口内）
-  const baseMs = Date.UTC(2026, 11, 4, 7, 55);   // 15:55 +08:00
-  const m5 = [];
-  for (let i = 0; i < 320; i++) {
-    const ts = baseMs - (319 - i) * 5 * 60 * 1000;
-    const d = new Date(ts + 8 * 3600e3).toISOString();
-    const stamp = d.slice(0, 4) + d.slice(5, 7) + d.slice(8, 10) + d.slice(11, 13) + d.slice(14, 16);
-    m5.push([stamp, "3290.00", String(3300 + i), "3310.00", "3285.00", String(1000 + i), {}, "0.31"]);
-  }
+  // 320 根 5 分钟线的真实形态：末根 2026-12-04 15:00（北京时间），跨 7 个交易日（含一个周末）
+  const m5 = aShareM5Bars(320);
   const net = fakeNet((url) => {
     if (url.indexOf("/minute/query") >= 0) {
       return jsonRes({ data: { sh000001: { data: { date: "20261204", data: ["1500 3400.00 100 340000000"] } } } });
@@ -204,11 +222,35 @@ test("[MC-PROV-08] 腾讯 m5 仅 sh/sz；close/volume 转点序列 + mixed-inter
   assert.equal(r.points.length, 240);             // 320 根窗口不被 100 截断
   assert.ok(r.warnings.indexOf("mixed-interval") >= 0);
   assert.ok(r.points.every((p) => !("open" in p || "high" in p || "low" in p || "close" in p)));
-  assert.equal(r.points[r.points.length - 1].price, 3300 + 319);   // close→price（high=[3]/low=[4] 不冒充）
+  assert.equal(r.points[r.points.length - 1].price, 3400, "当日分时 15:00 与 m5 15:00 重叠：保留分时精度");
+  assert.equal(r.points[r.points.length - 2].price, 3300 + 318);   // m5 close→price（high=[3]/low=[4] 不冒充）
   // 恒指（hkHSI）无 m5 → 4h unavailable
   const net2 = fakeNet(() => jsonRes({ data: { hkHSI: { data: { date: "20261204", data: ["1000 25000.00 100"] } } } }));
   await assert.rejects(() => tencent.execute({ capability: "chart.intraday", instrumentId: "index:HKEX:HSI", params: { range: "4h" } }, call(net2)),
     (e) => e.code === "unavailable" && e.detail === "range-unsupported");
+});
+
+test("[MC-PROV-20] 腾讯 m5 真实跨日形态（320 根跨 9 个自然日）：4h/1d 成功、只返回窗口内点；窗口内混入离群过期点才判 invalid_data", { timeout: 10000 }, async () => {
+  const minute = (day) => jsonRes({ data: { sh000001: { data: { date: day || "20261204", data: ["1500 3400.00 100 340000000"] } } } });
+  const m5net = (bars, day) => fakeNet((url) => (url.indexOf("/minute/query") >= 0 ? minute(day) : jsonRes({ data: { sh000001: { m5: bars } } })));
+  const run = (range, net) => tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range } }, call(net));
+  // 320 根里最早一根距今约 223h：旧守卫（每点都必须在 48h 内）会把它整体判成 invalid_data
+  for (const range of ["4h", "1d"]) {
+    const r = await run(range, m5net(aShareM5Bars(320)));
+    assert.equal(r.points.length, 240, range + "：只返回窗口内 240 根");
+    assert.equal(r.points[0].timestamp, Date.UTC(2026, 10, 30, 1, 35), range + "：窗口起点是最近 240 根里最早的一根（11-30 09:35 +08:00）");
+    assert.ok(r.warnings.indexOf("mixed-interval") >= 0);
+  }
+  // 最新一根已死（距今 > 48h，例如停牌 / 上游停更）→ stale-time
+  const dead = aShareM5Bars(320, Date.UTC(2026, 10, 30, 7, 0));   // 末根 11-30 15:00，距今 4 天（分时也是那天的）
+  await assert.rejects(() => run("1d", m5net(dead, "20261130")), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 窗口内混进一根 40 天前的离群点 → 整次 invalid_data（不静默截断）
+  const outlier = aShareM5Bars(239);
+  outlier.unshift(["202610250935", "3290.00", "1", "2", "0", "1", {}, "0.31"]);
+  await assert.rejects(() => run("1d", m5net(outlier)), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 1h 窗（只用当日分时）不受深度窗跨度影响：49h 前的分时行仍判过期
+  const staleMinute = fakeNet(() => jsonRes({ data: { sh000001: { data: { date: "20261202", data: ["1500 3400.00 100 340000000"] } } } }));
+  await assert.rejects(() => run("1h", staleMinute), (e) => e.code === "invalid_data" && e.detail === "stale-time");
 });
 
 test("[MC-PROV-09] 腾讯 quote.batch 单请求多码逐项归一", { timeout: 10000 }, async () => {

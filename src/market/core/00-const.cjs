@@ -48,14 +48,17 @@ const MKT_LIMITS = {
   watchlistMax: 50,
   highFreqMax: 12,
   overviewMax: 12,
-  breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1 },
+  // probeLeaseMs：半开探针的租期。路由器在 gate 放行探针之后、回写结果之前退出（又不归还槽位）时，
+  // 探针位会一直被占着；租期远大于单请求总 deadline，超期按「探针丢失」重新放行（不计失败、不升冷却）。
+  breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1, probeLeaseMs: 30 * 1000 },
   rateLimitDefaultMs: 60 * 1000,      // 429 缺 Retry-After 时的缺省冻结
   latencySamples: 256,                // P50/P95 环形样本容量
   freshness: { liveMs: 120 * 1000, delayedMs: 10 * 60 * 1000 },
   backoff: { stallThreshold: 3, factor: 2, maxIntervalMs: 15 * 60 * 1000 },
   sleepJumpMs: 60 * 1000,             // 时钟跳变超过该值按睡眠恢复合并排程
   futureSkewMs: 5 * 60 * 1000,        // 上游时间超前容忍
-  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时离群过期判定
+  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时序列最新点距现在的上限（序列没死）；1h 窗内各点相对最新点的跨度上限
+  intradayDepthSpanMs: 16 * 24 * 3600 * 1000, // 分时深度窗（4h/1d：240–320 根 m5 ≈ 5–7 个 A 股交易日）的自然日跨度上限（含周末与长假）
   quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
   requestIdMax: 64,
   newsCursorMax: 64,

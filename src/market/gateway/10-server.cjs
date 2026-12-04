@@ -33,6 +33,7 @@ function mktCreateGateway(deps) {
   var closing = false;
   var closeWaiter = null;
   var sockets = new Set();
+  var abandoned = false;
   var stats = {
     accepted: 0,
     connections: 0,
@@ -334,18 +335,33 @@ function mktCreateGateway(deps) {
     return startClose(grace);
   }
 
+  // 被取代时的退场（架构分册 §5.4）：不调用 server.close()——libuv 会按绑定时的路径名 unlink，删掉继任者
+  // 绑在同一路径的 socket。只停止接受连接、拆掉全部连接、unref；监听句柄随进程退出回收（每个网关实例
+  // 最多遗留一个）。没在监听的网关照常走关停序。
+  function abandon() {
+    if (!server || listenState !== "listening") return startClose(0);
+    abandoned = true;
+    listenState = "abandoned";
+    destroyAll();
+    try { server.removeAllListeners("connection"); } catch (e) { /* 尽力 */ }
+    try { if (typeof server.unref === "function") server.unref(); } catch (e2) { /* 尽力 */ }
+    return Promise.resolve();
+  }
+
   function statsSnapshot() {
     var out = {};
     var keys = Object.keys(stats);
     for (var i = 0; i < keys.length; i++) out[keys[i]] = stats[keys[i]];
     out.connections = sockets.size;
     out.listening = listenState === "listening";
+    out.abandoned = abandoned;
     return out;
   }
 
   return {
     listen: listen,
     close: close,
+    abandon: abandon,
     stats: statsSnapshot,
     get endpoint() { return endpoint; },
     get listening() { return listenState === "listening"; },

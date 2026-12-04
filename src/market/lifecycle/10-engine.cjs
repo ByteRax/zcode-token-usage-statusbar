@@ -101,6 +101,14 @@ function mktCreateLifecycle(deps) {
     registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
     transport = mktCreateTransport({});
     var fresh = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log,
+      // 服务层排程 / 订阅路径发起每一笔上游请求前的自证（§5.4）：还没确认 owner 或已被取代 → 不放行（路由器按
+      // cancelled 结算，不计预算与熔断）；已被取代就地排一次同步停止序
+      upstreamAllowed: function () {
+        if (state.role !== "owner" || !ownerInfo) return false;
+        if (verifyOwnershipSync()) return true;
+        scheduleOwnershipLoss("endpoint_replaced");
+        return false;
+      },
       onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
     service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
@@ -127,13 +135,44 @@ function mktCreateLifecycle(deps) {
     transport = null;
     registry = null;
     if (gw) {
-      gw.close({ drainMs: MKT_GW_CLOSE_GRACE_MS }).then(function () {
-        if (info) mktUnlinkEndpointIfOwn(info.endpoint, info.ino); // close 后只删自己留下的文件（§5.4 保证链）
-        mktReleaseDescriptorSync(marketDir(), generation);
+      // 被取代：绝不能 close（libuv 会按路径删掉继任者的 socket）→ shutdownGateway 走 abandon
+      shutdownGateway(gw, MKT_GW_CLOSE_GRACE_MS).then(function () {
+        mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // 描述符已是继任者的就不动
       });
+    } else if (info) {
+      mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation);
     }
     setState("none", "idle", reason);
-    startPeerProbe(); // §5.4：随后按 §5.2.6 转 peer
+    startRejoinLoop(); // §5.4：状态回 none，随后按 §5.2.6 转 peer
+  }
+
+  // 已绑定网关的退场唯一入口（§5.4 保证链）。gw.__ino 是 listen 成功时记下的 inode：
+  //   路径已是别人的 → 绝不 close → abandon；
+  //   路径仍是自己的 → mktRetireEndpoint 改名挪位 + 占位目录就位 → close（unlink 落在目录上）→ 立即删占位
+  //     （unlink 在 close() 内同步发生，实测）。
+  function shutdownGateway(gw, drainMs) {
+    if (!gw) return Promise.resolve();
+    var verdict = mktRetireEndpoint(gw.__endpoint, gw.__ino);
+    if (verdict === "deposed" || verdict === "skipped") {
+      try { return gw.abandon(); } catch (e) { return Promise.resolve(); }
+    }
+    var p;
+    try { p = gw.close({ drainMs: drainMs }); } catch (e2) { p = null; }
+    if (verdict === "retired") mktPlaceholderRemove(gw.__endpoint);
+    return p || Promise.resolve();
+  }
+
+  // 失去所有权后的回归（§5.4「随后按 §5.2.6 转 peer」）：每个 peer 探测周期重走一次选举——继任者已写好
+  // 描述符就以 peer 身份加入，没人接管就自己重新参选。模块关闭 / deactivate 即清。
+  function startRejoinLoop() {
+    armTimer("rejoin", peerProbeMs, function () {
+      if (disposed || !cfg.enabled || state.role !== "none") return;
+      startEngine().catch(function (e) {
+        setState("none", "failed", mktScrubText(String((e && e.code) || "rejoin_failed")));
+      }).then(function () {
+        if (!disposed && cfg.enabled && state.role === "none") startRejoinLoop();
+      });
+    });
   }
 
   function scheduleOwnershipLoss(reason) {
@@ -213,13 +252,14 @@ function mktCreateLifecycle(deps) {
         isMcpEnabled: function () { return !!cfg.mcpEnabled; },
         onAccept: gatewayAcceptGate,
       });
+      fresh.__endpoint = endpointPath();
+      fresh.__ino = null;
       fresh.listen().then(
         function () {
+          fresh.__ino = mktEndpointIno(fresh.__endpoint);
           var old = gateway;
           gateway = fresh;
-          if (old && old !== fresh) {
-            try { old.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
-          }
+          if (old && old !== fresh) shutdownGateway(old, 0);
           resolve({ ok: true });
         },
         function (err) {
@@ -233,9 +273,7 @@ function mktCreateLifecycle(deps) {
   function releaseGatewayBind() {
     var gw = gateway;
     gateway = null;
-    if (gw) {
-      try { gw.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
-    }
+    shutdownGateway(gw, 0);
   }
 
   async function startEngine() {
@@ -312,18 +350,16 @@ function mktCreateLifecycle(deps) {
     generation++;
     clearAllTimers();
     try { if (service) service.disable(); } catch (e) { /* 吞错 */ }
-    try { if (gateway) gateway.close({ drainMs: 0 }); } catch (e2) { /* 吞错 */ }
     var info = ownerInfo;
+    var gw = gateway;
     ownerInfo = null;
     peerInfo = null;
     service = null;
     gateway = null;
     transport = null;
     registry = null;
-    if (info) {
-      mktReleaseDescriptorSync(marketDir(), generation); // ≤50ms 同步原子写
-      mktUnlinkEndpointIfOwn(info.endpoint, info.ino);   // 仅当 ino 仍是自己（§5.4 保证链）
-    }
+    shutdownGateway(gw, 0); // 监听退场（§5.4 保证链；角色尚未自证失败但实际已被取代时走 abandon）
+    if (info) mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // ≤50ms 同步原子写；只动自己的描述符
     setState("none", cfg.enabled ? "idle" : "disabled", reason);
   }
 

@@ -89,6 +89,7 @@ const MARKET_GW_STUB_SOURCE = [
   "  var S = { calls: [], script: __stubs.serviceScript || {}, pending: [], gen: 0, enabled: false };",
   "  __mktLastService = S;",
   "  function rec(name) { var a = Array.prototype.slice.call(arguments); S.calls.push(a); __rec.push(['svc.' + name].concat(a.slice(1))); }",
+  "  S.upstreamAllowed = deps && deps.upstreamAllowed;",
   "  S.enable = function () { rec('enable'); S.enabled = true; };",
   "  S.disable = function () {",
   "    rec('disable'); S.enabled = false; S.gen++;",
@@ -161,7 +162,8 @@ const MARKET_GW_CAPTURE_NAMES = [
   "mktElectOwner", "mktConfirmOwnership", "mktProbeOwner", "mktStaleEndpointCleanup",
   "mktIsClearNoListenerCode", "mktReadDescriptor", "mktWriteDescriptorSync", "mktReadAuthFile",
   "mktWriteAuthFileSync", "mktGenToken", "mktEndpointIno", "mktPrepareMarketDir", "mktMarketDirOf",
-  "mktEndpointForDir", "mktReleaseDescriptorSync", "mktUnlinkEndpointIfOwn", "mktCleanupStaleMarkers",
+  "mktEndpointForDir", "mktReleaseDescriptorSync", "mktReleaseDescriptorIfOwn", "mktCleanupStaleMarkers",
+  "mktRetireEndpoint", "mktPlaceholderHeal", "mktPlaceholderRemove",
   "mktSelfVerifyByHandshake", "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
 ];
 

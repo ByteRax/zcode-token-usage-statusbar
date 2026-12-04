@@ -17,6 +17,7 @@ var MKT_AUTH_FILE = "auth";
 var MKT_ENDPOINT_FILE = "gw.sock";
 var MKT_ENDPOINT_SHORT_FILE = "m.s"; // §3.8 超长回退：端点仍在本目录，文件名省 4 字节
 var MKT_STALE_MARKER_PREFIX = ".stale.";
+var MKT_PLACEHOLDER_MARK = "retire"; // 监听退场占位目录里的标记文件（内容是本进程 pid）
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
@@ -147,18 +148,88 @@ function mktEndpointIno(endpoint) {
   }
 }
 
-// 失去所有权 / 停用后清理自己留下的端点：仅当 ino 仍是自己记录的那一个才删（§5.4 保证链）
-function mktUnlinkEndpointIfOwn(endpoint, ino) {
-  if (mktIsWindows()) return false; // pipe close 即消失，无文件可删
-  if (ino == null) return false;
+// ---- 监听退场（§5.4 保证链）----
+// Node 的 server.close() 会让 libuv 按「绑定时的路径名」unlink 文件且不看 inode（2026-12-04 实测：继任者绑在
+// 同一路径后，旧 owner 一 close 就把继任者的 socket 删了）。所以 close 之前先按 inode 判定端点归属：自己的名字
+// 改名挪走再删，并用一个非空目录占住路径（bind → EADDRINUSE；候选者的自愈只认空目录或已死进程留下的占位，
+// 动不了活的）。本进程 pid 写在占位目录的标记文件里，供后来的选举判断占位是不是死进程留下的。
+function mktPidAlive(pid) {
   try {
-    var st = mktFs.statSync(endpoint);
-    if (st.ino === ino) {
-      mktFs.unlinkSync(endpoint);
-      return true;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!(e && e.code === "EPERM");
+  }
+}
+
+// 占位目录残留自愈（选举前调用）。→ "none"（路径上没有目录）| "healed"（已清掉）| "blocked"（活着的退场序列
+// 或别的东西：不动）。只可能是上次进程在「建占位 → close → 删占位」之间退出才会留下：空目录直接删；只剩标记
+// 文件且标记里的进程已不在 → 删；其它一律不动。
+function mktPlaceholderHeal(endpoint) {
+  var st;
+  try {
+    st = mktFs.lstatSync(endpoint);
+  } catch (e) {
+    return "none";
+  }
+  if (!st.isDirectory()) return "none";
+  var marker = mktPath.join(endpoint, MKT_PLACEHOLDER_MARK);
+  try {
+    var names = mktFs.readdirSync(endpoint);
+    if (names.length === 0) {
+      mktFs.rmdirSync(endpoint);
+      return "healed";
     }
-  } catch (e) { /* 已不在 */ }
-  return false;
+    if (names.length === 1 && names[0] === MKT_PLACEHOLDER_MARK) {
+      var pid = parseInt(String(mktFs.readFileSync(marker, "utf8")).trim(), 10);
+      if (Number.isFinite(pid) && pid > 0 && !mktPidAlive(pid)) {
+        mktFs.unlinkSync(marker);
+        mktFs.rmdirSync(endpoint);
+        return "healed";
+      }
+    }
+  } catch (e2) { /* 读不了 / 删不掉：按 blocked 处理 */ }
+  return "blocked";
+}
+
+function mktPlaceholderRemove(endpoint) {
+  try { mktFs.unlinkSync(mktPath.join(endpoint, MKT_PLACEHOLDER_MARK)); } catch (e) { /* 尽力 */ }
+  try { mktFs.rmdirSync(endpoint); } catch (e2) { /* 尽力；留给 mktPlaceholderHeal */ }
+}
+
+// 监听退场的唯一执行点。ino = listen 成功后记下的 inode。→
+//   "deposed" — 路径已是别人的：调用方绝不 close（只拆连接、unref，句柄随进程退出回收）
+//   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
+//   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
+//   "win"      — Windows 具名管道无文件，直接 close
+function mktRetireEndpoint(endpoint, ino) {
+  if (mktIsWindows()) return "win";
+  if (ino == null) return "skipped";
+  var inoNow = mktEndpointIno(endpoint);
+  if (inoNow != null && inoNow !== ino) return "deposed";
+  if (inoNow != null) {
+    var retire = endpoint + MKT_STALE_MARKER_PREFIX + "retire-" + mktCrypto.randomBytes(6).toString("hex");
+    try {
+      mktFs.renameSync(endpoint, retire);
+    } catch (e) {
+      return "skipped";
+    }
+    var moved = mktEndpointIno(retire);
+    if (moved != null && moved !== ino) {
+      // stat 与 rename 之间被别人换了文件：把它的名字还回去，自己按被取代处理
+      try { mktFs.renameSync(retire, endpoint); } catch (e2) { /* 尽力还原 */ }
+      return "deposed";
+    }
+    try { mktFs.unlinkSync(retire); } catch (e3) { /* 已被并发的 .stale.* 清理删掉 */ }
+  }
+  try {
+    mktFs.mkdirSync(endpoint, { mode: MKT_DIR_MODE });
+    mktFs.writeFileSync(mktPath.join(endpoint, MKT_PLACEHOLDER_MARK), String(process.pid) + "\n", { mode: MKT_FILE_MODE });
+  } catch (e4) {
+    mktPlaceholderRemove(endpoint);
+    return "skipped";
+  }
+  return "retired";
 }
 
 // 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
@@ -223,15 +294,22 @@ function mktProbeOwner(endpoint, opts) {
 //   { outcome:"cleaned", marker } — 可以立即重试 listen；marker 是本次改名文件（确认 owner 后删除；
 //     ino 不一致时 marker 为 null —— 移走的可能是活监听者的文件，绝不能删，§5.2.5 第 4 步）
 //   { outcome:"skip" } — 本轮放弃，回到探测循环
+//   { outcome:"blocked", marker:null } — 路径上不是 socket：不动它，本次选举以 endpoint_blocked 结束
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
-  // 1) stat 记 inode；文件已不存在 → 直接去 listen
+  // 0) 占位目录残留（§5.4 监听退场在删占位前退出）：空目录或标记进程已不在 → 清掉；活着的退场序列 → 不动
+  if (mktPlaceholderHeal(endpoint) === "healed") return { outcome: "cleaned", marker: null };
+  // 1) lstat 记 inode（不跟随符号链接）；文件已不存在 → 直接去 listen；不是 socket（含活着的占位目录、
+  //    普通文件、非空目录）→ 不归我们动：blocked
   var inoX = null;
+  var st1;
   try {
-    inoX = mktFs.statSync(endpoint).ino;
+    st1 = mktFs.lstatSync(endpoint);
   } catch (e) {
     if (e && e.code === "ENOENT") return { outcome: "cleaned", marker: null };
     return { outcome: "skip", marker: null };
   }
+  if (!st1.isSocket()) return { outcome: "blocked", marker: null };
+  inoX = st1.ino;
   // 2) connect 探测，必须是明确的无监听；其它错误码一律按「未知」处理，不动文件
   var probe = await mktProbeOwner(endpoint, { timeoutMs: probeTimeoutMs });
   if (probe.alive || !mktIsClearNoListenerCode(probe.code)) return { outcome: "skip", marker: null };
@@ -345,6 +423,7 @@ async function mktElectOwner(opts) {
       // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
       // 5. stale 清理六步（唯一允许动端点文件的路径）
       var cleaned = await mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs);
+      if (cleaned.outcome === "blocked") return { role: "none", reason: "endpoint_blocked" };
       if (cleaned.outcome !== "cleaned") continue; // 回到第 2 步
       var bindRes2 = await bind(); // 5.5 立即重试 listen
       if (bindRes2.ok) {
@@ -381,6 +460,15 @@ function mktReleaseDescriptorSync(dir, generation) {
     startedAt: (prev && prev.startedAt) || 0,
     state: "released",
   });
+}
+
+// 停用 / 失去所有权后的描述符收尾，只在描述符仍是自己的时候做（state 仍是 owner 且 instanceId 相符）：
+// 被取代时它已经是继任者的描述符，覆盖成 released 会让后来者跳过探测、又因端点被占而选举耗尽（级联）。
+function mktReleaseDescriptorIfOwn(dir, instanceId, generation) {
+  var prev = mktReadDescriptor(dir);
+  if (!prev || prev.state !== "owner" || prev.instanceId !== instanceId) return false;
+  mktReleaseDescriptorSync(dir, generation);
+  return true;
 }
 
 function mktDelay(ms) {
