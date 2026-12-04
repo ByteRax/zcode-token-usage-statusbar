@@ -1,0 +1,377 @@
+// ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
+// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、
+// §5.4 自证与失去、§5.8 Windows 差异）。总纲 §5.3「禁止删除仍存活 owner 的 socket」。
+// macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；
+// 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
+// 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
+// 之外补充的，普通文件永远不会是监听者；已列入最终回复待主 Agent 确认）。
+
+var mktFs = require("node:fs");
+var mktPath = require("node:path");
+var mktCrypto = require("node:crypto");
+
+var MKT_DIR_MODE = 0o700;
+var MKT_FILE_MODE = 0o600;
+var MKT_OWNER_DESCRIPTOR = "owner.json";
+var MKT_AUTH_FILE = "auth";
+var MKT_ENDPOINT_FILE = "gw.sock";
+var MKT_STALE_MARKER_PREFIX = ".stale.";
+var MKT_ELECTION_ROUNDS = 4;
+var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
+var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+
+function mktIsWindows() {
+  return process.platform === "win32";
+}
+
+// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）。Windows 命名管道只有 ENOENT（未实机，§5.9）。
+function mktClearNoListenerCodes() {
+  return mktIsWindows() ? { ENOENT: 1 } : { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
+}
+
+function mktIsClearNoListenerCode(code) {
+  return mktIsOwn(mktClearNoListenerCodes(), String(code));
+}
+
+function mktMarketDirOf(dataPath) {
+  return mktPath.join(String(dataPath || ""), "market");
+}
+
+// 端点路径：POSIX = <dir>/gw.sock（§3.8 路径预算）；Windows = 具名管道，名字空间扁平无路径限制
+function mktEndpointInDir(dir) {
+  if (mktIsWindows()) {
+    var name = "zusage-market-" + mktCrypto.createHash("sha256").update(String(dir)).digest("hex").slice(0, 16);
+    return "\\\\.\\pipe\\" + name;
+  }
+  return mktPath.join(dir, MKT_ENDPOINT_FILE);
+}
+
+function mktPrepareMarketDir(dir) {
+  try {
+    mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
+    var st = mktFs.statSync(dir);
+    if (!st.isDirectory()) return { ok: false, reason: "not_a_directory" };
+    if ((st.mode & 0o777) !== MKT_DIR_MODE) {
+      try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: (e && e.code) || "mkdir_failed" };
+  }
+}
+
+// 原子写（tmp + rename；Windows 上 rename 目标存在会失败，按 extension-main.cjs 先例重试）
+function mktAtomicWriteFileSync(filePath, text, mode) {
+  var tmp = filePath + ".tmp-" + mktCrypto.randomBytes(6).toString("hex");
+  mktFs.writeFileSync(tmp, text, { mode: mode });
+  for (var i = 0; i < 3; i++) {
+    try {
+      mktFs.renameSync(tmp, filePath);
+      try { mktFs.chmodSync(filePath, mode); } catch (e2) { /* umask 已保证 */ }
+      return;
+    } catch (e) {
+      if (!mktIsWindows()) {
+        try { mktFs.unlinkSync(tmp); } catch (e3) { /* 尽力 */ }
+        throw e;
+      }
+      try { mktFs.unlinkSync(filePath); } catch (e4) { /* 尽力 */ }
+    }
+  }
+  try { mktFs.unlinkSync(tmp); } catch (e5) { /* 尽力 */ }
+  throw mktErr("unavailable", "atomic write failed: " + mktPath.basename(filePath));
+}
+
+function mktWriteDescriptorSync(dir, desc) {
+  try {
+    mktAtomicWriteFileSync(mktPath.join(dir, MKT_OWNER_DESCRIPTOR), JSON.stringify(desc) + "\n", MKT_FILE_MODE);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 描述符损坏 / 无法解析 → 视同不存在（§5.7）
+function mktReadDescriptor(dir) {
+  try {
+    var parsed = JSON.parse(mktFs.readFileSync(mktPath.join(dir, MKT_OWNER_DESCRIPTOR), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch (e) {
+    return null;
+  }
+}
+
+function mktWriteAuthFileSync(dir, token) {
+  try {
+    mktAtomicWriteFileSync(mktPath.join(dir, MKT_AUTH_FILE), String(token) + "\n", MKT_FILE_MODE);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 与 mcp 同读此文件（§7.2）
+function mktReadAuthFile(dir) {
+  try {
+    var t = String(mktFs.readFileSync(mktPath.join(dir, MKT_AUTH_FILE), "utf8")).trim();
+    return /^[0-9a-f]{32,256}$/.test(t) ? t : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function mktGenToken() {
+  return mktCrypto.randomBytes(32).toString("hex");
+}
+
+// inode 自守 / 自证（§5.3.3、§5.4）；ENOENT → null
+function mktEndpointIno(endpoint) {
+  try {
+    return mktFs.statSync(endpoint).ino;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 失去所有权 / 停用后清理自己留下的端点：仅当 ino 仍是自己记录的那一个才删（§5.4 保证链）
+function mktUnlinkEndpointIfOwn(endpoint, ino) {
+  if (mktIsWindows()) return false; // pipe close 即消失，无文件可删
+  if (ino == null) return false;
+  try {
+    var st = mktFs.statSync(endpoint);
+    if (st.ino === ino) {
+      mktFs.unlinkSync(endpoint);
+      return true;
+    }
+  } catch (e) { /* 已不在 */ }
+  return false;
+}
+
+// 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
+//   { alive:true, reply } | { alive:false, code }（code 是 errno 或 TIMEOUT / BAD_REPLY / unauthorized 等）
+function mktProbeOwner(endpoint, opts) {
+  var net = require("node:net");
+  var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  return new Promise(function (resolve) {
+    var s;
+    try {
+      s = net.connect(String(endpoint));
+    } catch (e) {
+      return resolve({ alive: false, code: (e && e.code) || "ERROR" });
+    }
+    var settled = false;
+    var timer = setTimeout(function () {
+      done({ alive: false, code: "TIMEOUT" });
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    var buf = Buffer.alloc(0);
+    function done(r) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      s.removeAllListeners("data");
+      s.removeAllListeners("error");
+      s.removeAllListeners("close");
+      try { s.destroy(); } catch (e) { /* 已关 */ }
+      resolve(r);
+    }
+    s.on("error", function (e) {
+      done({ alive: false, code: (e && e.code) || "ERROR" });
+    });
+    s.on("connect", function () {
+      try {
+        s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: (opts && opts.token) || "", role: "peer", instanceId: (opts && opts.instanceId) || "probe" }));
+      } catch (e2) {
+        done({ alive: false, code: "EPIPE" });
+      }
+    });
+    s.on("data", function (chunk) {
+      if (settled) return;
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+      var idx = buf.indexOf(0x0a);
+      if (idx === -1) {
+        if (buf.length > MKT_GW_HANDSHAKE_MAX_BYTES) done({ alive: false, code: "BAD_REPLY" });
+        return;
+      }
+      var reply;
+      try {
+        reply = JSON.parse(mktGwDecodeUtf8(buf.slice(0, idx)));
+      } catch (e3) {
+        return done({ alive: false, code: "BAD_REPLY" });
+      }
+      if (reply && reply.ok === true) done({ alive: true, reply: reply });
+      else done({ alive: false, code: (reply && reply.error) || "BAD_REPLY" });
+    });
+  });
+}
+
+// §5.2.5 stale 清理六步（POSIX 唯一允许改动端点文件的路径）。返回：
+//   { outcome:"cleaned", marker } — 可以立即重试 listen；marker 是本次改名文件（确认 owner 后删除；
+//     ino 不一致时 marker 为 null —— 移走的可能是活监听者的文件，绝不能删，§5.2.5 第 4 步）
+//   { outcome:"skip" } — 本轮放弃，回到探测循环
+async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
+  // 1) stat 记 inode；文件已不存在 → 直接去 listen
+  var inoX = null;
+  try {
+    inoX = mktFs.statSync(endpoint).ino;
+  } catch (e) {
+    if (e && e.code === "ENOENT") return { outcome: "cleaned", marker: null };
+    return { outcome: "skip", marker: null };
+  }
+  // 2) connect 探测，必须是明确的无监听；其它错误码一律按「未知」处理，不动文件
+  var probe = await mktProbeOwner(endpoint, { timeoutMs: probeTimeoutMs });
+  if (probe.alive || !mktIsClearNoListenerCode(probe.code)) return { outcome: "skip", marker: null };
+  // 3) rename 改名（原子）
+  var marker = endpoint + MKT_STALE_MARKER_PREFIX + instanceId;
+  try {
+    mktFs.renameSync(endpoint, marker);
+  } catch (e2) {
+    return { outcome: "skip", marker: null };
+  }
+  // 4) stat 改名后的文件核对 inode；三种情况都继续（§5.2.5 第 4 步）
+  try {
+    var st2 = mktFs.statSync(marker);
+    if (st2.ino !== inoX) return { outcome: "cleaned", marker: null, note: "moved_a_live_listeners_file" };
+  } catch (e3) {
+    // ENOENT → 已被别的参选者处理
+  }
+  return { outcome: "cleaned", marker: marker };
+}
+
+// 确认成为 owner 后清理 .stale.* 残留（§5.2.5 第 6 步：它们永远不会是存活 owner 的端点）
+function mktCleanupStaleMarkers(dir, ownMarker) {
+  try {
+    if (ownMarker) {
+      try { mktFs.unlinkSync(ownMarker); } catch (e) { /* 尽力 */ }
+    }
+    var names = mktFs.readdirSync(dir);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i].indexOf(MKT_STALE_MARKER_PREFIX) !== 0) continue;
+      var full = mktPath.join(dir, names[i]);
+      if (full === ownMarker) continue;
+      try { mktFs.unlinkSync(full); } catch (e2) { /* 尽力 */ }
+    }
+  } catch (e3) { /* 尽力 */ }
+}
+
+// §5.3 成为 owner 的前置条件。ctx = { dir, endpoint, instanceId, token, generationBase, now }
+async function mktConfirmOwnership(ctx) {
+  var ino = mktEndpointIno(ctx.endpoint); // listen 后立即记录（前置条件 3 的基准）
+  if (ino == null) return { ok: false, reason: "endpoint_vanished" };
+  var prev = ctx.generationBase;
+  var generation = (prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0) + 1;
+  var written = mktWriteDescriptorSync(
+    ctx.dir,
+    { v: 1, protocolVersion: MKT_PROTOCOL_VERSION, instanceId: ctx.instanceId, generation: generation, endpoint: ctx.endpoint, startedAt: Math.floor(ctx.now() / 1000), state: "owner" }
+  );
+  if (!written) return { ok: false, reason: "descriptor_write_failed" };
+  var back = mktReadDescriptor(ctx.dir); // 前置条件 2：回读 instanceId === 自己
+  if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
+  if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; // 前置条件 3：inode 自守
+  if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; // 前置条件 5
+  return { ok: true, generation: generation, ino: ino };
+}
+
+// ---- 选举主流程（§5.2）。opts = { dir, endpoint, instanceId, token, bind, release, log, now, probeTimeoutMs }
+// bind(): () => Promise<{ ok:true } | { ok:false, code }> —— 由引擎提供（装配网关并 listen）
+// release(): () => void —— bind 成功后确认失败时的回滚（引擎关网关）
+// → { role:"owner", endpoint, generation, ino, token } | { role:"peer", endpoint, generation, instanceId }
+//   | { role:"none", reason }
+async function mktElectOwner(opts) {
+  var dir = opts.dir;
+  var endpoint = opts.endpoint;
+  var instanceId = opts.instanceId;
+  var token = opts.token;
+  var bind = opts.bind;
+  var release = opts.release || function () {};
+  var now = typeof opts.now === "function" ? opts.now : Date.now;
+  var probeTimeoutMs = Number.isFinite(opts.probeTimeoutMs) && opts.probeTimeoutMs > 0 ? opts.probeTimeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  var isWin = mktIsWindows();
+
+  async function tryConfirm(generationBase) {
+    var confirmed = await mktConfirmOwnership({ dir: dir, endpoint: endpoint, instanceId: instanceId, token: token, generationBase: generationBase, now: now });
+    if (confirmed.ok) return { role: "owner", endpoint: endpoint, generation: confirmed.generation, ino: confirmed.ino, token: token };
+    release(); // 确认失败必须释放已占住的监听（描述符指向的不是我们时绝不能留下假 owner）
+    if (confirmed.reason === "endpoint_replaced" || confirmed.reason === "endpoint_vanished") return null; // 回到探测循环
+    return { role: "none", reason: confirmed.reason };
+  }
+
+  for (var round = 0; round < MKT_ELECTION_ROUNDS; round++) {
+    if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
+    // 2. 读描述符并探测现存 owner
+    var desc = mktReadDescriptor(dir);
+    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
+      var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+      if (probe.alive) {
+        if (probe.reply && probe.reply.instanceId === desc.instanceId) {
+          return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
+        }
+        continue; // 端点被未知身份占用：不动任何文件，退避重探
+      }
+      if (!mktIsClearNoListenerCode(probe.code)) continue; // 未知错误：不动文件
+    }
+    // 4. 参选
+    var bindRes = await bind();
+    if (bindRes.ok) {
+      var owned = await tryConfirm(desc);
+      if (owned) return owned;
+      continue;
+    }
+    var code = bindRes.code;
+    if (isWin) {
+      // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
+      var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+      if (winProbe.alive && desc && winProbe.reply && winProbe.reply.instanceId === desc.instanceId) {
+        return { role: "peer", endpoint: endpoint, generation: Number(winProbe.reply.generation) || 0, instanceId: desc.instanceId };
+      }
+      continue;
+    }
+    if (code === "EADDRINUSE" || code === "EEXIST") {
+      // macOS 实测：活 socket 路径通常报 EADDRINUSE，但三方并发参选的竞争窗口里也观察到 EEXIST；
+      // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
+      // 5. stale 清理六步（唯一允许动端点文件的路径）
+      var cleaned = await mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs);
+      if (cleaned.outcome !== "cleaned") continue; // 回到第 2 步
+      var bindRes2 = await bind(); // 5.5 立即重试 listen
+      if (bindRes2.ok) {
+        var owned2 = await tryConfirm(desc);
+        if (owned2 && owned2.role === "owner") {
+          mktCleanupStaleMarkers(dir, cleaned.marker); // 5.6
+          return owned2;
+        }
+        if (owned2 === null) continue;
+        return owned2; // { role:"none", reason }
+      }
+      continue; // 竞争败者，回到第 2 步
+    }
+    return { role: "none", reason: code || "listen_failed" };
+  }
+  return { role: "none", reason: "election_exhausted" };
+}
+
+// Windows 自证：向自己的端点握手，应答 instanceId 必须是自己（§5.8）。本机不可测，未验证。
+async function mktSelfVerifyByHandshake(endpoint, opts) {
+  var probe = await mktProbeOwner(endpoint, { token: opts && opts.token, instanceId: opts && opts.instanceId, timeoutMs: MKT_PROBE_DEFAULT_TIMEOUT_MS });
+  return !!(probe.alive && probe.reply && probe.reply.instanceId === (opts && opts.instanceId));
+}
+
+// 停用 / 失去所有权后的描述符收尾：state:"released"（§5.4、§7.3 第 5 步）
+function mktReleaseDescriptorSync(dir, generation) {
+  var prev = mktReadDescriptor(dir);
+  mktWriteDescriptorSync(dir, {
+    v: 1,
+    protocolVersion: MKT_PROTOCOL_VERSION,
+    instanceId: (prev && prev.instanceId) || "",
+    generation: typeof generation === "number" ? generation : (prev && prev.generation) || 0,
+    endpoint: (prev && prev.endpoint) || "",
+    startedAt: (prev && prev.startedAt) || 0,
+    state: "released",
+  });
+}
+
+function mktDelay(ms) {
+  return new Promise(function (resolve) {
+    var t = setTimeout(resolve, ms);
+    if (typeof t.unref === "function") t.unref();
+  });
+}

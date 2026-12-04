@@ -1,0 +1,585 @@
+// ===== market-lifecycle.test.cjs · MC-LC：owner 选举、崩溃恢复、停用 fence、资源回收 =====
+// 依据总纲 §8：MC-LC 对应门禁 G03 G06。真实 net + 临时目录（macOS 为真实 UDS）；
+// 子进程用例通过临时目录里的 bundle 驱动（require.main 真实路径）。清理一律在 finally。
+
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const { loadMarketGw, buildMarketGwBundleSource } = require("./helpers/market-gw-load.cjs");
+
+const gw = loadMarketGw();
+const I = gw.internals;
+
+function tmpdir(label) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "mclw-" + label + "-"));
+}
+
+function marketDirOf(dataPath) {
+  return path.join(dataPath, "market");
+}
+
+function endpointOf(dataPath) {
+  return path.join(marketDirOf(dataPath), "gw.sock");
+}
+
+function wait(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function makeLifecycle(dataPath, extra) {
+  return gw.exports.createMarketLifecycle(Object.assign({ dataPath }, extra || {}));
+}
+
+// 默认脚本化服务应答：peer 代理用例与 owner 查询用例共用
+function scriptQueryResult() {
+  return { data: { price: 2391.5 }, error: null, quality: { status: "ok", freshness: "live" } };
+}
+
+function readDescriptor(dir) {
+  return I.mktReadDescriptor(marketDirOf(dir));
+}
+
+function fileMode(p) {
+  return fs.statSync(p).mode & 0o777;
+}
+
+function serverHandleCount() {
+  if (typeof process.getActiveResourcesInfo !== "function") return -1;
+  return process.getActiveResourcesInfo().filter((k) => k === "ListenSocket" || k === "TCPSocketWrap" || k === "TCPSocket").length;
+}
+
+// 把当前分片拼成真实 bundle 落到临时目录，供子进程按 require.main 运行
+function writeBundle(dir) {
+  const p = path.join(dir, "market-engine-bundle.cjs");
+  fs.writeFileSync(p, buildMarketGwBundleSource());
+  return p;
+}
+
+// 子进程驱动器：启用模块 → activate → 打印一行角色 JSON；owner 常驻直到被杀，peer 立即退出
+function writeDriver(dir) {
+  const p = path.join(dir, "driver.cjs");
+  const src = [
+    '"use strict";',
+    "const bundlePath = process.argv[2];",
+    "const dataPath = process.argv[3];",
+    "const { createMarketLifecycle } = require(bundlePath);",
+    "const L = createMarketLifecycle({ dataPath });",
+    "L.applyConfig({ enabled: true });",
+    "L.activate().then(() => {",
+    "  const t = setInterval(() => {",
+    "    const s = L.state();",
+    '    if (s.role === "owner") { clearInterval(t); process.stdout.write(JSON.stringify({ role: "owner", generation: s.generation }) + "\\n"); }',
+    '    else if (s.role === "peer") { clearInterval(t); process.stdout.write(JSON.stringify({ role: "peer", generation: s.generation }) + "\\n"); process.exit(0); }',
+    '    else if (s.status === "failed") { clearInterval(t); process.stdout.write(JSON.stringify({ role: "failed", reason: s.reason }) + "\\n"); process.exit(4); }',
+    "  }, 40);",
+    "});",
+    'setTimeout(() => { process.stdout.write(JSON.stringify({ role: "timeout" }) + "\\n"); process.exit(3); }, 9000);',
+  ].join("\n");
+  fs.writeFileSync(p, src);
+  return p;
+}
+
+function readFirstLine(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("driver timeout: " + buf));
+    }, timeoutMs || 12000);
+    const onData = (c) => {
+      buf += String(c);
+      const idx = buf.indexOf("\n");
+      if (idx === -1) return;
+      cleanup();
+      resolve(JSON.parse(buf.slice(0, idx)));
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      child.stdout.off("data", onData);
+    }
+    child.stdout.on("data", onData);
+    child.stdout.on("error", (e) => {
+      cleanup();
+      reject(e);
+    });
+  });
+}
+
+function lastCalls(svc, name) {
+  return svc.calls.filter((c) => c[0] === name);
+}
+
+// 异步 spawn：等子进程退出并收集输出。不要用 spawnSync —— 它会阻塞本进程事件循环，
+// 而 --health 打的网关就活在本进程里（握手无人应答 → 子进程超时假红）。
+function runNode(args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      c.kill("SIGKILL");
+      reject(new Error("child timeout: " + args.join(" ")));
+    }, timeoutMs || 20000);
+    c.stdout.on("data", (d) => {
+      out += d;
+    });
+    c.stderr.on("data", (d) => {
+      err += d;
+    });
+    c.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    c.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout: out, stderr: err });
+    });
+  });
+}
+
+// ---------- MC-LC ----------
+
+test("[MC-LC-01] 首个参选者成为 owner，描述符与认证材料落盘且权限正确", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc01");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const st = L.state();
+    assert.strictEqual(st.role, "owner");
+    assert.strictEqual(st.status, "active");
+    const mdir = marketDirOf(dir);
+    assert.strictEqual(fileMode(mdir), 0o700, "market dir must be 0700");
+    const descPath = path.join(mdir, "owner.json");
+    assert.ok(fs.existsSync(descPath));
+    assert.strictEqual(fileMode(descPath), 0o600, "owner.json must be 0600");
+    const desc = JSON.parse(fs.readFileSync(descPath, "utf8"));
+    assert.strictEqual(desc.state, "owner");
+    assert.strictEqual(desc.instanceId, L.__diag().instanceId);
+    assert.ok(desc.generation >= 1);
+    assert.strictEqual(desc.endpoint, endpointOf(dir));
+    const authPath = path.join(mdir, "auth");
+    assert.strictEqual(fileMode(authPath), 0o600, "auth must be 0600");
+    const token = fs.readFileSync(authPath, "utf8").trim();
+    assert.match(token, /^[0-9a-f]{64}$/, "auth material must be 64 hex chars");
+    assert.ok(fs.statSync(endpointOf(dir)).isSocket(), "endpoint must be a real socket");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写描述符）", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc02");
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    assert.strictEqual(L1.state().role, "owner");
+    const desc1 = readDescriptor(dir);
+    const ino1 = I.mktEndpointIno(endpointOf(dir));
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    const desc2 = readDescriptor(dir);
+    assert.strictEqual(desc2.instanceId, desc1.instanceId, "descriptor must not be rewritten by the peer");
+    assert.strictEqual(desc2.generation, desc1.generation);
+    assert.strictEqual(I.mktEndpointIno(endpointOf(dir)), ino1, "endpoint file must be untouched");
+    assert.strictEqual(L2.state().generation, L1.state().generation);
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc03");
+  const mdir = marketDirOf(dir);
+  fs.mkdirSync(mdir, { recursive: true });
+  const ep = endpointOf(dir);
+  // 上一代 owner 的残留：描述符 state:"owner" + 端点被普通文件占住（macOS：connect → ENOTSOCK，listen → EADDRINUSE）
+  fs.writeFileSync(
+    path.join(mdir, "owner.json"),
+    JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "dead-instance", generation: 7, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
+    { mode: 0o600 }
+  );
+  fs.writeFileSync(ep, "stale leftover (regular file)", { mode: 0o600 });
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const st = L.state();
+    assert.strictEqual(st.role, "owner");
+    assert.strictEqual(st.generation, 8, "generation must be old descriptor + 1");
+    assert.ok(fs.statSync(ep).isSocket(), "endpoint must now be our socket");
+    const leftovers = fs.readdirSync(mdir).filter((n) => n.startsWith(".stale."));
+    assert.strictEqual(leftovers.length, 0, "stale markers must be cleaned after confirmation");
+    const desc = readDescriptor(dir);
+    assert.strictEqual(desc.instanceId, L.__diag().instanceId);
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-04] 存活 owner 的 socket 绝不会被删：参选者探测成功转 peer，端点 inode 不变", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc04");
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    const ep = endpointOf(dir);
+    const ino1 = I.mktEndpointIno(ep);
+    assert.ok(ino1 != null);
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    assert.strictEqual(I.mktEndpointIno(ep), ino1, "live owner's socket inode must not change");
+    assert.ok(fs.existsSync(ep), "live owner's socket must never be deleted");
+    assert.strictEqual(L1.state().role, "owner");
+    // L2 的探测连接打到了 L1 的网关上
+    assert.ok(readDescriptor(dir).instanceId === L1.__diag().instanceId);
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-05] owner 进程被 SIGKILL 后参选者接管（代际 +1）", { timeout: 15000 }, async () => {
+  const work = tmpdir("lc05");
+  const dataPath = path.join(work, "data");
+  const bundlePath = writeBundle(work);
+  const driverPath = writeDriver(work);
+  fs.mkdirSync(dataPath, { recursive: true });
+  let child = null;
+  const L2 = makeLifecycle(dataPath);
+  try {
+    child = spawn(process.execPath, [driverPath, bundlePath, dataPath], { stdio: ["ignore", "pipe", "inherit"] });
+    const line = await readFirstLine(child);
+    assert.strictEqual(line.role, "owner", "child should win the first election, got " + JSON.stringify(line));
+    const gen1 = readDescriptor(dataPath).generation;
+    child.kill("SIGKILL");
+    child = null;
+    await wait(300); // 让内核回收监听、socket 文件残留
+    assert.ok(fs.existsSync(endpointOf(dataPath)), "SIGKILL leaves the socket file behind");
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    const st = L2.state();
+    assert.strictEqual(st.role, "owner", "successor must take over after SIGKILL");
+    assert.strictEqual(st.generation, gen1 + 1, "takeover bumps generation by 1");
+    assert.notStrictEqual(readDescriptor(dataPath).instanceId, line.instanceId || "x");
+  } finally {
+    if (child) {
+      child.kill("SIGKILL");
+      child = null;
+    }
+    L2.dispose();
+    await wait(30);
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-06] 3 个参选者同时启动（子进程）→ 恰好一个 owner", { timeout: 15000 }, async () => {
+  const work = tmpdir("lc06");
+  const dataPath = path.join(work, "data");
+  const bundlePath = writeBundle(work);
+  const driverPath = writeDriver(work);
+  fs.mkdirSync(dataPath, { recursive: true });
+  const children = [];
+  try {
+    const lines = await Promise.all(
+      [0, 1, 2].map(() => {
+        const c = spawn(process.execPath, [driverPath, bundlePath, dataPath], { stdio: ["ignore", "pipe", "inherit"] });
+        children.push(c);
+        return readFirstLine(c);
+      })
+    );
+    const owners = lines.filter((l) => l.role === "owner");
+    const peers = lines.filter((l) => l.role === "peer");
+    assert.strictEqual(owners.length, 1, "exactly one owner among concurrent candidates: " + JSON.stringify(lines));
+    assert.strictEqual(peers.length, 2, "losers must become peers: " + JSON.stringify(lines));
+    const gens = new Set(lines.map((l) => l.generation));
+    assert.strictEqual(gens.size, 1, "peer must see the owner's generation");
+  } finally {
+    for (const c of children.splice(0)) {
+      c.kill("SIGKILL");
+    }
+    await wait(50);
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-07] 自证发现端点被替换（inode 变了）→ 同步停止，之后不再有新的上游调用", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc07");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    const ep = endpointOf(dir);
+    // 模拟端点被替换：原 socket 改名移走，路径上放一个 inode 不同的普通文件
+    fs.renameSync(ep, ep + ".moved");
+    fs.writeFileSync(ep, "someone else now", { mode: 0o600 });
+    const refreshBefore = lastCalls(svc, "refresh").length;
+    const out = await L.refresh({ scope: "chip" });
+    assert.strictEqual(out[0].error.code, "no_owner");
+    assert.strictEqual(lastCalls(svc, "refresh").length, refreshBefore, "upstream refresh must not be dispatched after ownership loss");
+    assert.strictEqual(L.state().role, "none");
+    assert.ok(lastCalls(svc, "disable").length >= 1, "service must be disabled synchronously");
+    await wait(120);
+    assert.strictEqual(lastCalls(svc, "refresh").length, refreshBefore, "no late upstream calls after stop");
+    assert.strictEqual(L.state().role, "none", "engine must not re-enter owner by itself");
+    // inode 守卫直测（macOS 27 起 server 干净 close 会自动摘路径，占位文件的存亡不可依赖；
+    // 守卫本身的语义直接单测）：ino 不符绝不删，own ino 才删
+    const guardDir = path.join(dir, "guard-check");
+    fs.mkdirSync(guardDir, { recursive: true });
+    const guardFile = path.join(guardDir, "f");
+    fs.writeFileSync(guardFile, "x");
+    const guardIno = fs.statSync(guardFile).ino;
+    assert.strictEqual(I.mktUnlinkEndpointIfOwn(guardFile, guardIno + 1), false, "wrong ino must never delete");
+    assert.ok(fs.existsSync(guardFile), "file with foreign ino must survive");
+    assert.strictEqual(I.mktUnlinkEndpointIfOwn(guardFile, guardIno), true, "own ino deletes");
+    assert.ok(!fs.existsSync(guardFile));
+    fs.rmSync(guardDir, { recursive: true, force: true });
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-08] 有在途请求时 deactivate() 在 300ms 内完成，服务被 disable，描述符写 released，定时器与句柄归零", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc08");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const svc = gw.lastService();
+    svc.script.hangQuery = true;
+    const pending = L.query({ capability: "quote.latest" });
+    await wait(60); // 让请求进入在途
+    const t0 = performance.now();
+    L.deactivate();
+    const dt = performance.now() - t0;
+    assert.ok(dt < 300, "deactivate must finish within 300ms, took " + dt.toFixed(1) + "ms");
+    assert.strictEqual(L.state().role, "none");
+    assert.ok(lastCalls(svc, "disable").length >= 1);
+    const desc = readDescriptor(dir);
+    assert.strictEqual(desc.state, "released");
+    const r = await pending;
+    assert.strictEqual(r.error.code, "cancelled", "in-flight request must settle as cancelled");
+    await wait(60);
+    assert.strictEqual(L.__diag().timers, 0);
+    const handles = serverHandleCount();
+    assert.ok(handles === 0 || handles === -1, "no listen/socket handles should remain");
+    // 幂等
+    L.deactivate();
+    assert.strictEqual(L.state().role, "none");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-09] peer 经网关代理查询带回 owner 的结果；owner 不在时得 no_owner", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc09");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    const r = await L2.query({ capability: "quote.latest" });
+    assert.strictEqual(r.error, null);
+    assert.deepStrictEqual(r.data, { price: 2391.5 });
+    assert.strictEqual(L1.state().role, "owner");
+    L1.deactivate(); // 停止并摘除自己的端点
+    await wait(50);
+    const r2 = await L2.query({ capability: "quote.latest" });
+    assert.strictEqual(r2.error.code, "no_owner");
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-10] 代际 fence：旧代际的事件被丢弃，在途请求随 disable 以 cancelled 结算", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc10");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const svc = gw.lastService();
+    const gen = L.state().generation;
+    const seen = [];
+    const off = L.onEvent((e) => seen.push(e));
+    svc.__emitEvent({ type: "quote", generation: gen }); // 当前代际 → 送达
+    svc.__emitEvent({ type: "quote", generation: gen - 1 }); // 旧代际 → 丢弃
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(seen[0].generation, gen);
+    // 在途请求：disable 后以 cancelled 结算，且不再有新的服务调用
+    svc.script.hangQuery = true;
+    const qBefore = lastCalls(svc, "query").length;
+    const pending = L.query({ capability: "quote.latest" });
+    await wait(60);
+    L.deactivate();
+    const r = await pending;
+    assert.strictEqual(r.error.code, "cancelled");
+    assert.strictEqual(lastCalls(svc, "query").length, qBefore + 1, "no additional service queries after fence");
+    off();
+  } finally {
+    L.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-11] applyConfig({enabled:false}) → 服务停、网关关、端点摘除", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc11");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const svc = gw.lastService();
+    const ep = endpointOf(dir);
+    L.applyConfig({ enabled: false });
+    assert.strictEqual(L.state().role, "none");
+    assert.strictEqual(L.state().status, "disabled");
+    assert.ok(lastCalls(svc, "disable").length >= 1, "service must be disabled by config fence");
+    assert.strictEqual(fs.existsSync(ep), false, "endpoint must be unlinked by the owner itself");
+    await wait(60);
+    const handles = serverHandleCount();
+    assert.ok(handles === 0 || handles === -1, "gateway must be closed");
+    assert.strictEqual(L.__diag().timers, 0);
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时器、无句柄、无监听）", { timeout: 15000 }, async () => {
+  const src = buildMarketGwBundleSource();
+  const kinds = ["Timeout", "Immediate", "ListenSocket", "TCPSocketWrap", "TCPSocket", "DNSCHANNEL", "AsyncResource"];
+  function snapshot() {
+    if (typeof process.getActiveResourcesInfo !== "function") return {};
+    const list = process.getActiveResourcesInfo();
+    const out = {};
+    for (const k of kinds) out[k] = list.filter((x) => x === k).length;
+    return out;
+  }
+  const before = snapshot();
+  const fn = new Function("require", "module", "exports", "__filename", "__dirname", "__mktCapture", src);
+  const mod = { exports: {} };
+  fn(require, mod, mod.exports, path.join(os.tmpdir(), "market-gw-bundle.cjs"), process.cwd(), () => {});
+  const after = snapshot();
+  for (const k of kinds) {
+    assert.strictEqual(after[k], before[k], "resource kind " + k + " changed just by loading the bundle");
+  }
+  const keys = Object.keys(mod.exports).sort();
+  assert.deepStrictEqual(keys, ["PROTOCOL_VERSION", "PROVIDER_ADMISSION", "VERSION", "connectGateway", "createMarketLifecycle"]);
+  assert.ok(Object.isFrozen(mod.exports));
+  assert.strictEqual(mod.exports.VERSION, "3.0.0-a.1");
+  assert.strictEqual(mod.exports.PROTOCOL_VERSION, 1);
+  assert.ok(Array.isArray(mod.exports.PROVIDER_ADMISSION.providers));
+  assert.ok(Object.isFrozen(mod.exports.PROVIDER_ADMISSION));
+  assert.ok(Object.isFrozen(mod.exports.PROVIDER_ADMISSION.providers));
+  assert.ok(mod.exports.PROVIDER_ADMISSION.providers.every((p) => Object.isFrozen(p)));
+  assert.strictEqual(typeof mod.exports.createMarketLifecycle, "function");
+  assert.strictEqual(typeof mod.exports.connectGateway, "function");
+});
+
+test("[MC-LC-15] clearCache：同步清空 L2 与 last-good、预算不变、传输层零调用、幂等", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc15");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    // 造出缓存与 last-good 的状态（桩服务上的假账本）
+    svc.cacheEntries = { "quote.latest:commodity:spot:XAUUSD": { fetchedAt: 1, bytes: 128 } };
+    svc.lastGood = { "quote.latest:commodity:spot:XAUUSD": { at: 1 } };
+    svc.budgetUsed = 7; // 本地日预算计数
+    const recBefore = gw.rec.length;
+    L.clearCache(); // 同步
+    L.clearCache(); // 幂等
+    assert.deepStrictEqual(svc.cacheEntries, {}, "L2 cache must be empty after clearCache");
+    assert.strictEqual(svc.lastGood, null, "last-good must be dropped");
+    assert.strictEqual(svc.budgetUsed, 7, "local daily budget counters must be untouched");
+    const transportCalls = gw.rec.slice(recBefore).filter((r) => r[0] === "transport.call");
+    assert.strictEqual(transportCalls.length, 0, "clearCache must not trigger any transport call");
+    assert.ok(lastCalls(svc, "clearCache").length >= 2, "service.clearCache should be delegated on owner");
+    // none 时 no-op（不抛）
+    L.deactivate();
+    L.clearCache();
+    assert.strictEqual(L.state().role, "none");
+  } finally {
+    L.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）", { timeout: 15000 }, async () => {
+  const work = tmpdir("lc13");
+  const dataPath = path.join(work, "data");
+  fs.mkdirSync(dataPath, { recursive: true });
+  const bundlePath = writeBundle(work);
+  const L = makeLifecycle(dataPath);
+  try {
+    // --selftest：离线，退出码 0（owner 起来之前跑，避免与本进程网关并发访问）
+    const st0 = await runNode([bundlePath, "--selftest"]);
+    assert.strictEqual(st0.status, 0, "selftest should pass: " + st0.stderr);
+    assert.ok(st0.stdout.includes("selftest ok"));
+    // 未知入口 → 2
+    const st1 = await runNode([bundlePath, "--bogus"]);
+    assert.strictEqual(st1.status, 2);
+    // --health：无 owner → 3
+    const st2 = await runNode([bundlePath, "--health", "--dir", marketDirOf(dataPath)]);
+    assert.strictEqual(st2.status, 3);
+    // 真实 owner 起来后 → 0
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const mdir = marketDirOf(dataPath);
+    const st3 = await runNode([bundlePath, "--health", "--dir", mdir]);
+    assert.strictEqual(st3.status, 0, "health should be 0: " + st3.stderr);
+    const snap = JSON.parse(st3.stdout);
+    assert.strictEqual(snap.role, "owner");
+    // --socket 形状（引擎分册 §3）同样可用
+    const st3b = await runNode([bundlePath, "--health", "--socket", endpointOf(dataPath)]);
+    assert.strictEqual(st3b.status, 0, "--socket variant should be 0: " + st3b.stderr);
+    // 认证失败 → 4
+    const authPath = path.join(mdir, "auth");
+    const realToken = fs.readFileSync(authPath, "utf8");
+    fs.writeFileSync(authPath, "f".repeat(64) + "\n", { mode: 0o600 });
+    const st4 = await runNode([bundlePath, "--health", "--dir", mdir]);
+    assert.strictEqual(st4.status, 4, "wrong auth must exit 4");
+    fs.writeFileSync(authPath, realToken, { mode: 0o600 });
+    // 代际不符 → 5
+    const descPath = path.join(mdir, "owner.json");
+    const desc = JSON.parse(fs.readFileSync(descPath, "utf8"));
+    desc.generation += 5;
+    fs.writeFileSync(descPath, JSON.stringify(desc) + "\n", { mode: 0o600 });
+    const st5 = await runNode([bundlePath, "--health", "--dir", mdir]);
+    assert.strictEqual(st5.status, 5, "generation mismatch must exit 5");
+  } finally {
+    L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
