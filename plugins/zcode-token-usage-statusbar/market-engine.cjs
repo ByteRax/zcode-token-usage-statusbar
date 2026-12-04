@@ -1,0 +1,3962 @@
+/* core/00-const.cjs —— 常量与限额（specs/market-center.md §6 唯一真值）。
+ * 加载期零 I/O、零网络、零定时器；全部只读常量。 */
+"use strict";
+
+/* 网关协议版本（总纲 §4.2 的 "v":1） */
+const MKT_PROTOCOL_VERSION = 1;
+
+/* 出站主机白名单：四个候选源的端点主机，且仅此七个。
+ * 其余主机一律拒绝（network + detail="host-not-allowed"），不发请求。
+ * 无原型宿主：查表只认自有属性，"__proto__"/"constructor" 穿透不了。 */
+const MKT_HOSTS = [
+  "hq.sinajs.cn",
+  "stock2.finance.sina.com.cn",
+  "qt.gtimg.cn",
+  "web.ifzq.gtimg.cn",
+  "ifzq.gtimg.cn",
+  "np-listapi.eastmoney.com",
+  "mcp.jin10.com",
+];
+const MKT_HOST_SET = Object.create(null);
+for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
+
+/* 只认自有属性的查表（总纲 §4.1 冻结符号）：品种表/主机表/限额表都是普通对象，
+ * 查表必须过 hasOwnProperty，否则 "constructor"、"toString"、"__proto__" 会被当成已知键。 */
+function mktIsOwn(table, key) {
+  return table && typeof table === "object" && Object.prototype.hasOwnProperty.call(table, key)
+    ? table[key]
+    : undefined;
+}
+
+/* 金十 MCP 端点（协议未真实验证，待准入后校准） */
+const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
+
+/* 限额（总纲 §6 表逐项） */
+const MKT_LIMITS = {
+  queryTotalMs: 10 * 1000,            // 单次查询总 deadline（含排队与解析）
+  requestMs: 5 * 1000,                // 单请求超时 = min(5000, 剩余预算)
+  idleMs: 5 * 1000,                   // 单跳空闲兜底
+  maxHops: 2,                         // 重定向最多跳数
+  urlMax: 512,
+  maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
+  memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
+  l2Max: { quote: 128, intraday: 32, calendar: 4, news: 4, newsPageItems: 200 },
+  concurrency: { global: 4, perProvider: 2 },
+  candidatesMax: 3,
+  batchMax: 32,
+  subscriptionsMax: 64,
+  watchlistMax: 50,
+  highFreqMax: 12,
+  overviewMax: 12,
+  breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1 },
+  rateLimitDefaultMs: 60 * 1000,      // 429 缺 Retry-After 时的缺省冻结
+  latencySamples: 256,                // P50/P95 环形样本容量
+  freshness: { liveMs: 120 * 1000, delayedMs: 10 * 60 * 1000 },
+  backoff: { stallThreshold: 3, factor: 2, maxIntervalMs: 15 * 60 * 1000 },
+  sleepJumpMs: 60 * 1000,             // 时钟跳变超过该值按睡眠恢复合并排程
+  futureSkewMs: 5 * 60 * 1000,        // 上游时间超前容忍
+  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时离群过期判定
+  quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
+  requestIdMax: 64,
+  newsCursorMax: 64,
+};
+
+/* TTL 默认值（总纲 §6；数据源准入条款更严时从其值——A 阶段均 BLOCKED，运行期不生效）。
+ * 芯片 = refreshBaseSeconds（配置，30–120s，默认 30）；后台（background）TTL × 4。 */
+const MKT_TTL = {
+  chipMs: 30 * 1000,
+  watchlistMs: 120 * 1000,
+  intradayMs: 30 * 1000,
+  calendarMs: 6 * 3600 * 1000,
+  newsMs: 5 * 60 * 1000,
+  newsSearchMs: 10 * 60 * 1000,
+  backgroundMultiplier: 4,
+};
+
+/* 本地日预算（发起即计；UTC+8 自然日 0 点换日；只是本地让位预算，不代表服务端余额）。
+ * 金十：报价 50 / 分时 30 / 搜索 30；免费源每能力 3000；全局 5000。 */
+const MKT_DAILY_BUDGET = {
+  global: 5000,
+  freePerCapability: 3000,
+  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
+};
+
+/* 能力集合（契约分册 §1）：A 阶段可路由的 8 个 + 仅冻结占位。 */
+const MKT_CAPABILITIES_STAGE_A = [
+  "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
+  "chart.sparkline", "calendar.economic", "news.feed", "news.search",
+];
+
+/* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
+const MKT_QUERY_PARAMS = {
+  "instrument.search": {
+    keyword: { type: "string", min: 1, max: 64, required: true },
+    market: { type: "string", max: 16 },
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "quote.latest": {},
+  "quote.batch": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+  },
+  "chart.intraday": {
+    range: { type: "enum", values: ["1h", "4h", "1d"] },
+    points: { type: "int", min: 60, max: 480 },
+  },
+  "chart.sparkline": {
+    range: { type: "enum", values: ["1h", "4h", "1d"] },
+    buckets: { type: "int", min: 12, max: 120 },
+  },
+  "calendar.economic": {
+    range: { type: "enum", values: ["today", "tomorrow", "week"] },
+    minImportance: { type: "int", min: 1, max: 5 },
+    keyword: { type: "string", min: 0, max: 32 },
+  },
+  "news.feed": {
+    cursor: { type: "opaque", min: 0, max: 64 },
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "news.search": {
+    keyword: { type: "string", min: 1, max: 32, required: true },
+    range: { type: "enum", values: ["24h", "week"] },
+    cursor: { type: "opaque", min: 0, max: 64 },
+  },
+};
+
+/* 凭据档：金十是唯一用户档；免费源一律 "anon"（引擎分册 §2.4）。 */
+const MKT_CREDENTIAL_PROFILES = { jin10: "jin10", sina: "anon", tencent: "anon", eastmoney: "anon" };
+/* core/01-errors.cjs —— 16 个统一错误码与 mktErr、清洗（总纲 §7、契约分册 §7）。
+ * 旧草案的 unsupported_host / unsafe_url / redirect_rejected / too_large / no_source /
+ * all_failed / upstream 等 16+1 旧码全部归并：传输层策略拒绝归 network，细节以脱敏
+ * detail 附带；错误消息不含凭据、原始请求头、URL 查询串与响应体原文。 */
+"use strict";
+
+const MKT_ERRORS = [
+  "disabled", "no_owner", "unconfigured", "unsupported", "auth", "quota",
+  "rate_limit", "timeout", "network", "http", "parse", "invalid_data",
+  "stale", "budget", "cancelled", "unavailable",
+];
+
+class MarketError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.name = "MarketError";
+    this.code = code;
+  }
+}
+
+function mktErr(code, message, extra) {
+  const safeCode = MKT_ERRORS.indexOf(code) >= 0 ? code : "unavailable";
+  const e = new MarketError(message == null ? safeCode : String(message), safeCode);
+  if (extra && typeof extra === "object") {
+    for (const k of Object.keys(extra)) {
+      if (k === "code" || k === "message") continue;
+      try { e[k] = extra[k]; } catch (err) { /* 只读属性放弃 */ }
+    }
+  }
+  return e;
+}
+
+/* 通用脱敏（core 层）：控制字符清理、Bearer/Authorization 头、查询串里的 token 类参数、
+ * 长 hex 串（可能是凭据指纹）一律替换为 "sk-…"，长度截断。金十客户端与源另按
+ * Token 原文精确替换（两层独立清洗，见 providers/05-jin10.cjs）。 */
+function mktScrubText(text) {
+  let s = String(text == null ? "" : text);
+  s = s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ");
+  s = s.replace(/(Bearer\s+)[^\s"',;\\]{4,}/gi, "$1sk-\u2026");
+  s = s.replace(/(Basic\s+)[A-Za-z0-9+/=_-]{8,}/gi, "$1sk-\u2026");
+  s = s.replace(/(authorization\s*[:=]\s*)(?:\S{1,10}\s+)?[^\s"',;\\]{4,}/gi, "$1sk-\u2026");
+  s = s.replace(/([?&](?:token|apikey|api_key|access_token|key|secret|signature|sign)=)[^&\s"']+/gi, "$1sk-\u2026");
+  s = s.replace(/\b[0-9a-fA-F]{32,}\b/g, "sk-\u2026");
+  if (s.length > 200) s = s.slice(0, 200) + "\u2026";
+  return s;
+}
+
+/* 错误出口统一过这里：code 收敛到 16 码，message/detail 脱敏，保留 retryAt。 */
+function mktScrubErr(err) {
+  const code = err && err.code != null && MKT_ERRORS.indexOf(err.code) >= 0 ? err.code : "unavailable";
+  const out = mktErr(code, mktScrubText(err && err.message));
+  if (err && err.detail != null) out.detail = mktScrubText(err.detail);
+  if (err && err.retryAt != null) out.retryAt = err.retryAt;
+  if (err && err.httpStatus != null) out.httpStatus = err.httpStatus;
+  if (err && err.retryAfterMs != null) out.retryAfterMs = err.retryAfterMs;
+  return out;
+}
+/* core/02-types.cjs —— 类型归一与查询校验（契约分册 §1/§3）。
+ * 数值字段缺失、不可解析、非有限数一律 null，绝不伪造 0（M10 语义）；
+ * 0 只在上游真实返回 0 且该字段 0 合法时出现。 */
+"use strict";
+
+/* 宽松数值：null / undefined / 空串与纯空白 / NaN / Infinity / 非数值串 → null */
+function mktNum(v) {
+  if (v == null) return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mktRound(v, d) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Number(n.toFixed(d));
+}
+
+/* Quote（契约 §3）：currency / quoteUnit 取自资产目录，不由 provider 填；
+ * changePercent 是百分数（-0.17 = 跌 0.17%），数据层不写颜色。 */
+function mktNormalizeQuote(q) {
+  const o = q == null ? {} : q;
+  return {
+    instrumentId: o.instrumentId == null ? null : String(o.instrumentId),
+    name: o.name == null ? null : String(o.name),
+    price: mktNum(o.price),
+    change: mktNum(o.change),
+    changePercent: mktNum(o.changePercent),
+    open: mktNum(o.open),
+    high: mktNum(o.high),
+    low: mktNum(o.low),
+    previousClose: mktNum(o.previousClose),
+    volume: mktNum(o.volume),
+    currency: o.currency == null ? null : String(o.currency),
+    quoteUnit: o.quoteUnit == null ? null : String(o.quoteUnit),
+  };
+}
+
+/* IntradayPoint（A 阶段分时唯一类型）：{timestamp, price, volume}，没有 open/high/low/close。 */
+function mktNormalizePoint(p) {
+  const o = p == null ? {} : p;
+  const ts = mktNum(o.timestamp);
+  return {
+    timestamp: ts == null ? null : Math.floor(ts),
+    price: mktNum(o.price),
+    volume: mktNum(o.volume),
+  };
+}
+
+/* CalendarEvent（契约 §3）：importance 不用「【」启发式；status 由 actual/updatedAt 推导。 */
+function mktNormalizeEvent(e) {
+  const o = e == null ? {} : e;
+  const ts = mktNum(o.scheduledAt);
+  const status = o.status == null ? null : String(o.status);
+  const valid = ["scheduled", "awaiting", "released", "revised"];
+  return {
+    id: o.id == null ? null : String(o.id),
+    sourceId: o.sourceId == null ? null : String(o.sourceId),
+    scheduledAt: ts == null ? null : Math.floor(ts),
+    timezone: o.timezone == null ? null : String(o.timezone),
+    title: o.title == null ? null : String(o.title),
+    importance: mktNum(o.importance),
+    actual: o.actual == null ? null : String(o.actual),
+    forecast: o.forecast == null ? null : String(o.forecast),
+    previous: o.previous == null ? null : String(o.previous),
+    unit: o.unit == null ? null : String(o.unit),
+    status: valid.indexOf(status) >= 0 ? status : null,
+    updatedAt: o.updatedAt == null ? null : String(o.updatedAt),
+  };
+}
+
+/* NewsItem（契约 §3）：文本是不可信数据；真实时间未知不伪造。 */
+function mktNormalizeNewsItem(n) {
+  const o = n == null ? {} : n;
+  const ts = mktNum(o.publishedAt);
+  return {
+    id: o.id == null ? null : String(o.id),
+    providerId: o.providerId == null ? null : String(o.providerId),
+    publishedAt: ts == null ? null : Math.floor(ts),
+    title: o.title == null ? null : String(o.title),
+    summary: o.summary == null ? null : String(o.summary),
+    url: o.url == null ? null : String(o.url),
+    importance: mktNum(o.importance),
+    tags: Array.isArray(o.tags) ? o.tags.map(String) : null,
+  };
+}
+
+/* freshness（契约分册 §8）：Δ = fetchedAt − providerTimestamp；
+ * Δ≤120s → live，Δ>120s → delayed（Δ>10min 的成功结果仍是 delayed，由调用方补警告
+ * "old-provider-time"）；providerTimestamp 缺失 → unknown，绝不用 fetchedAt 冒充。 */
+function mktFreshnessOf(providerTimestamp, fetchedAt) {
+  if (providerTimestamp == null || fetchedAt == null) return "unknown";
+  const delta = fetchedAt - providerTimestamp;
+  if (delta <= MKT_LIMITS.freshness.liveMs) return "live";
+  return "delayed";
+}
+
+/* MarketResult 骨架（契约分册 §3）。A 阶段 marketStatus 恒 "unknown"（无交易时钟）。 */
+function mktMakeResult(data, fields) {
+  const o = fields == null ? {} : fields;
+  const src = o.source == null ? {} : o.source;
+  const timing = o.timing == null ? {} : o.timing;
+  const quality = o.quality == null ? {} : o.quality;
+  const error = o.error == null ? null : o.error;
+  return {
+    data: data === undefined ? null : data,
+    source: {
+      providerId: src.providerId == null ? null : String(src.providerId),
+      fallbackFrom: Array.isArray(src.fallbackFrom) ? src.fallbackFrom.map(String) : [],
+      fieldSources: src.fieldSources == null ? null : src.fieldSources,
+    },
+    timing: {
+      fetchedAt: timing.fetchedAt == null ? null : timing.fetchedAt,
+      providerTimestamp: timing.providerTimestamp == null ? null : timing.providerTimestamp,
+      tradingDate: timing.tradingDate == null ? null : String(timing.tradingDate),
+    },
+    quality: {
+      status: quality.status == null ? "unavailable" : String(quality.status),
+      freshness: quality.freshness == null ? "unknown" : String(quality.freshness),
+      marketStatus: "unknown",
+      missingFields: Array.isArray(quality.missingFields) ? quality.missingFields.map(String) : [],
+      warnings: Array.isArray(quality.warnings) ? quality.warnings.map(String) : [],
+    },
+    error: error == null ? null : {
+      code: error.code == null ? "unavailable" : String(error.code),
+      message: error.message == null ? "" : String(error.message),
+      retryAt: error.retryAt == null ? null : error.retryAt,
+    },
+    generation: o.generation == null ? null : o.generation,
+  };
+}
+
+/* MarketQuery 参数白名单校验：未列字段拒绝；required 缺失拒绝；类型/边界超限拒绝。
+ * 返回 { ok:true, normalized } 或 { ok:false, reason }。instrumentIds 会排序去重。 */
+function mktValidateQueryParams(capability, params) {
+  const spec = mktIsOwn(MKT_QUERY_PARAMS, capability);
+  if (spec == null) return { ok: false, reason: "unknown-capability" };
+  const p = params == null ? {} : params;
+  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, reason: "params-not-object" };
+  const out = {};
+  for (const key of Object.keys(p)) {
+    if (!mktIsOwn(spec, key)) return { ok: false, reason: "field-not-allowed:" + mktScrubText(key).slice(0, 40) };
+  }
+  for (const key of Object.keys(spec)) {
+    const rule = spec[key];
+    const v = p[key];
+    if (v == null || v === "") {
+      if (rule.required) return { ok: false, reason: "missing:" + key };
+      continue;
+    }
+    if (rule.type === "string" || rule.type === "opaque") {
+      if (typeof v !== "string") return { ok: false, reason: "type:" + key };
+      if (v.length < rule.min || v.length > rule.max) return { ok: false, reason: "range:" + key };
+      if (rule.type === "opaque" && !/^[0-9A-Za-z ._,:+-]{1,64}$/.test(v)) {
+        return { ok: false, reason: "charset:" + key };
+      }
+      out[key] = v;
+    } else if (rule.type === "int") {
+      const n = Number(v);
+      if (!Number.isSafeInteger(n) || n < rule.min || n > rule.max) return { ok: false, reason: "range:" + key };
+      out[key] = n;
+    } else if (rule.type === "enum") {
+      if (rule.values.indexOf(v) < 0) return { ok: false, reason: "enum:" + key };
+      out[key] = v;
+    } else if (rule.type === "ids") {
+      if (!Array.isArray(v)) return { ok: false, reason: "type:" + key };
+      if (v.length < rule.min || v.length > rule.max) return { ok: false, reason: "range:" + key };
+      const ids = [];
+      const seen = Object.create(null);
+      for (const raw of v) {
+        if (typeof raw !== "string" || raw.length === 0 || raw.length > 96) return { ok: false, reason: "type:" + key };
+        if (!seen[raw]) { seen[raw] = true; ids.push(raw); }
+      }
+      ids.sort();
+      out[key] = ids;
+    }
+  }
+  return { ok: true, normalized: out };
+}
+
+/* requestId（契约分册 §1）：≤64，[0-9A-Za-z._-]。缺省生成一个。 */
+function mktValidateRequestId(id) {
+  if (id == null || id === "") return "req" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const s = String(id);
+  return s.length <= MKT_LIMITS.requestIdMax && /^[0-9A-Za-z._-]{1,64}$/.test(s) ? s : null;
+}
+/* core/03-time.cjs —— 时间工具：引擎内部一律 epoch ms UTC；交易日按资产目录声明的
+ * 市场时区（OTC 按 UTC 日切）；日预算换日锚点是 UTC+8 自然日 0 点。 */
+"use strict";
+
+/* 北京时间 0 点的毫秒数（日预算换日用；熔断不再依赖它——quota 暂停到明确恢复）。 */
+function mktNextBjMidnight(now) {
+  const ms = now == null ? Date.now() : now;
+  return Math.floor((ms + 8 * 3600e3) / 86400e3) * 86400e3 - 8 * 3600e3 + 86400e3;
+}
+
+/* 北京时间 "YYYY-MM-DD HH:mm" / "YYYY-MM-DD" */
+function mktBjStamp(ms) {
+  return new Date((ms == null ? Date.now() : ms) + 8 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+}
+function mktBjDay(ms) {
+  return mktBjStamp(ms).slice(0, 10);
+}
+
+/* 北京时间日期串 + 时刻串 → epoch ms；"2026-12-04" / "2026/12/04" + "HH:mm[:ss]"。
+ * 解析失败返回 null，绝不猜。 */
+function mktParseBeijingTime(datePart, timePart) {
+  const d = String(datePart == null ? "" : datePart).trim().replace(/\//g, "-");
+  const t = String(timePart == null ? "" : timePart).trim();
+  const md = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+  const mt = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+  if (!md || !mt) return null;
+  return Date.UTC(Number(md[1]), Number(md[2]) - 1, Number(md[3]), Number(mt[1]) - 8, Number(mt[2]), Number(mt[3] || 0));
+}
+
+/* 腾讯 qt[30] 形如 YYYYMMDDHHMMSS → epoch ms（北京时间）。 */
+function mktParseBeijingCompact(s) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String(s == null ? "" : s).trim());
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 8, Number(m[5]), Number(m[6]));
+}
+
+let mktTzFormatters = null;   // 懒建 Intl.DateTimeFormat 缓存（加载期零副作用）
+function mktTimezoneDate(epochMs, timezone) {
+  if (epochMs == null) return null;
+  const tz = timezone == null || timezone === "" ? "UTC" : String(timezone);
+  try {
+    if (!mktTzFormatters) mktTzFormatters = Object.create(null);
+    let fmt = mktTzFormatters[tz];
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+      mktTzFormatters[tz] = fmt;
+    }
+    return fmt.format(new Date(epochMs));   // en-CA → "YYYY-MM-DD"
+  } catch (e) {
+    /* 时区不存在或 ICU 缺席：OTC/UTC 语义回退 UTC 日切，绝不抛未捕获异常 */
+    return new Date(epochMs + (tz === "UTC" ? 0 : 0)).toISOString().slice(0, 10);
+  }
+}
+
+/* tradingDate：按资产目录声明的市场时区日切；OTC（timezone=UTC）按 UTC。 */
+function mktTradingDate(timezone, epochMs) {
+  return mktTimezoneDate(epochMs, timezone);
+}
+/* core/04-instruments.cjs —— 资产目录（契约分册 §2，A 阶段登记表 32 项）。
+ * ID 规则 assetType:market:symbol（期货连续合约追加 :continuous 段）。
+ * providerSymbols 只列已核过字段序的符号；未核实的映射不得进表，也不得路由（fail-closed）。
+ * 等价性：只有同一 instrumentId 的结果可互相回退；跨 ID 一律不可（即使 symbol 相同）——
+ * index:SSE:000001 ≠ equity:SZSE:000001（后者不在 A 阶段目录），USD ≠ USDT，
+ * future_continuous 与 spot 永不等价。金十列来自参考实现代码表，未经真实 tools/list
+ * 校准，准入前一律按未确认处理。 */
+"use strict";
+
+/* 默认自选 6 个标 defaultWatch:true；WTI 为可添加候选标 candidate:true。 */
+const MKT_INSTRUMENTS = [
+  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAU", tencent: null, jin10: "XAUUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XAGUSD", symbol: "XAGUSD", name: { zh: "现货白银", en: "Spot Silver" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAG", tencent: null, jin10: "XAGUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XPTUSD", symbol: "XPTUSD", name: { zh: "现货铂金", en: "Spot Platinum" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XPT", tencent: null, jin10: "XPTUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XPDUSD", symbol: "XPDUSD", name: { zh: "现货钯金", en: "Spot Palladium" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: null, tencent: null, jin10: "XPDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:COPPER", symbol: "COPPER", name: { zh: "现货铜", en: "Spot Copper" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: null, kind: "spot", providerSymbols: { sina: null, tencent: null, jin10: "COPPER" }, defaultWatch: false, candidate: false, unitUnverified: true },
+  { id: "futures:NYMEX:CL:continuous", symbol: "CL", name: { zh: "WTI原油连续", en: "WTI Crude" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_CL", tencent: null, jin10: "USOIL" }, defaultWatch: false, candidate: true, unitUnverified: false },
+  { id: "futures:ICE:BRN:continuous", symbol: "BRN", name: { zh: "布伦特原油连续", en: "Brent" }, exchange: "ICE", timezone: "Europe/London", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_OIL", tencent: null, jin10: "UKOIL" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "futures:NYMEX:NG:continuous", symbol: "NG", name: { zh: "天然气连续", en: "Nat Gas" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/MMBtu", kind: "future_continuous", providerSymbols: { sina: "hf_NG", tencent: null, jin10: "NGAS" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:EUR:USD", symbol: "EURUSD", name: { zh: "欧元/美元", en: "EUR/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_seurusd", tencent: null, jin10: "EURUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:JPY", symbol: "USDJPY", name: { zh: "美元/日元", en: "USD/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdjpy", tencent: null, jin10: "USDJPY" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "fx:GBP:USD", symbol: "GBPUSD", name: { zh: "英镑/美元", en: "GBP/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_sgbpusd", tencent: null, jin10: "GBPUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:CNH", symbol: "USDCNH", name: { zh: "美元/离岸人民币", en: "USD/CNH" }, exchange: "OTC", timezone: "UTC", currency: "CNH", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdcnh", tencent: null, jin10: "USDCNH" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "fx:USD:CHF", symbol: "USDCHF", name: { zh: "美元/瑞郎", en: "USD/CHF" }, exchange: "OTC", timezone: "UTC", currency: "CHF", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_suschf", tencent: null, jin10: "USDCHF" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:AUD:USD", symbol: "AUDUSD", name: { zh: "澳元/美元", en: "AUD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_saudusd", tencent: null, jin10: "AUDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:CAD", symbol: "USDCAD", name: { zh: "美元/加元", en: "USD/CAD" }, exchange: "OTC", timezone: "UTC", currency: "CAD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdcad", tencent: null, jin10: "USDCAD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:NZD:USD", symbol: "NZDUSD", name: { zh: "纽元/美元", en: "NZD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_snzdusd", tencent: null, jin10: "NZDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:HKD", symbol: "USDHKD", name: { zh: "美元/港元", en: "USD/HKD" }, exchange: "OTC", timezone: "UTC", currency: "HKD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdhkd", tencent: null, jin10: "USDHKD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SSE:000001", symbol: "000001.SH", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sh000001", jin10: "000001" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "index:CSI:000300", symbol: "000300.SH", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sh000300", jin10: "000300" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SZSE:399001", symbol: "399001.SZ", name: { zh: "深证成指", en: "SZSE Comp" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sz399001", jin10: "399001" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SZSE:399006", symbol: "399006.SZ", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sz399006", jin10: "399006" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", providerSymbols: { sina: "rt_hkHSI", tencent: "hkHSI", jin10: "HSI" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "index:JP:N225", symbol: "N225", name: { zh: "日经225", en: "Nikkei 225" }, exchange: "TSE", timezone: "Asia/Tokyo", currency: "JPY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "N225" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:US:DJI", symbol: "DJI", name: { zh: "道琼斯", en: "Dow Jones" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "usDJI", jin10: "DJI" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:US:SPX", symbol: "SPX", name: { zh: "标普500", en: "S&P 500" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "usINX", jin10: "SPX" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:US:NDX", symbol: "NDX", name: { zh: "纳斯达克100", en: "Nasdaq 100" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "usNDX", jin10: "NDX" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:UK:FTSE", symbol: "FTSE", name: { zh: "富时100", en: "FTSE 100" }, exchange: "LSE", timezone: "Europe/London", currency: "GBp", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "FTSE" }, defaultWatch: false, candidate: false, unitUnverified: true },
+  { id: "index:DE:GDAXI", symbol: "GDAXI", name: { zh: "德国DAX", en: "DAX" }, exchange: "XETR", timezone: "Europe/Berlin", currency: "EUR", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "GDAXI" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:FR:FCHI", symbol: "FCHI", name: { zh: "法国CAC40", en: "CAC40" }, exchange: "EURONEXT", timezone: "Europe/Paris", currency: "EUR", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "FCHI" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:KR:KS11", symbol: "KS11", name: { zh: "韩国KOSPI", en: "KOSPI" }, exchange: "KRX", timezone: "Asia/Seoul", currency: "KRW", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "KS11" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:AU:AXJO", symbol: "AXJO", name: { zh: "澳洲ASX200", en: "ASX 200" }, exchange: "ASX", timezone: "Australia/Sydney", currency: "AUD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "AXJO" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:BR:BVSP", symbol: "BVSP", name: { zh: "巴西Bovespa", en: "Bovespa" }, exchange: "B3", timezone: "America/Sao_Paulo", currency: "BRL", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "BVSP" }, defaultWatch: false, candidate: false, unitUnverified: false },
+];
+
+/* 索引：无原型宿主查表，继承属性名穿透不了（MC-CORE-02）。 */
+const MKT_INSTRUMENT_BY_ID = Object.create(null);
+for (const ins of MKT_INSTRUMENTS) MKT_INSTRUMENT_BY_ID[ins.id] = ins;
+
+const MKT_INSTRUMENT_BY_PROVIDER = Object.create(null);
+for (const pid of ["sina", "tencent", "jin10"]) {
+  const m = Object.create(null);
+  for (const ins of MKT_INSTRUMENTS) {
+    const sym = ins.providerSymbols[pid];
+    if (sym) m[sym] = ins.id;
+  }
+  MKT_INSTRUMENT_BY_PROVIDER[pid] = m;
+}
+
+/* 查目录：未登记 → undefined（fail-closed，调用方回 unsupported 零请求）。 */
+function mktInstrumentOf(id) {
+  if (typeof id !== "string" || id === "") return undefined;
+  return mktIsOwn(MKT_INSTRUMENT_BY_ID, id);
+}
+
+/* provider 符号 → instrumentId（quote.batch 逐项归一用）；未登记符号 → undefined。 */
+function mktInstrumentIdByProviderSymbol(providerId, symbol) {
+  const table = MKT_INSTRUMENT_BY_PROVIDER[providerId];
+  if (!table || typeof symbol !== "string" || symbol === "") return undefined;
+  return mktIsOwn(table, symbol);
+}
+
+/* 等价性判定唯一入口：只有同一 instrumentId 等价（契约分册 §2 规则 1–3）。 */
+function mktSameInstrument(a, b) {
+  return typeof a === "string" && a === b;
+}
+
+/* 默认自选（ID 形态）；芯片默认品种。 */
+const MKT_DEFAULT_WATCHLIST = [
+  "commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "futures:NYMEX:CL:continuous",
+  "fx:USD:JPY", "fx:USD:CNH", "index:HKEX:HSI",
+];
+const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
+
+/* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。 */
+function mktSearchInstruments(keyword, market, limit) {
+  const kw = String(keyword == null ? "" : keyword).trim().toLowerCase();
+  if (!kw) return [];
+  const cap = limit == null ? 20 : limit;
+  const out = [];
+  for (const ins of MKT_INSTRUMENTS) {
+    if (market && String(market).toLowerCase() !== String(ins.exchange).toLowerCase() &&
+      String(market).toLowerCase() !== String(ins.kind).toLowerCase()) continue;
+    const hay = (ins.symbol + " " + ins.name.zh + " " + ins.name.en + " " + ins.id).toLowerCase();
+    if (hay.indexOf(kw) >= 0) {
+      out.push({
+        instrumentId: ins.id, symbol: ins.symbol, name: ins.name, exchange: ins.exchange,
+        currency: ins.currency, quoteUnit: ins.quoteUnit, kind: ins.kind,
+      });
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
+}
+/* transport/00-url.cjs —— URL 路由校验（整仓白名单，无路径规则）。
+ * 策略拒绝统一 mktErr("network", …, {detail})（总纲 §7），detail 是脱敏码。
+ * 从旧 02-market-transport.cjs 保留：原始串预检 → new URL 归一 → 协议/白名单/路径段。 */
+"use strict";
+
+/* new URL() 会把 /a/../b 归一、抹掉 :443、把 %2e 当成 .，归一化之后查不出来，先查原始串。 */
+function mktRawUrlProblem(raw) {
+  if (raw.indexOf("\\") >= 0) return "backslash";
+  if (/[\x00-\x20\x7f]/.test(raw)) return "control-char";
+  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) return "encoded-separator";
+  const rest = raw.replace(/^(?:https?:)?\/\/+/i, "");
+  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(rest)) return "dot-segment";
+  if (raw.indexOf("#") >= 0) return "fragment";
+  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit-port";
+  return null;
+}
+
+/* 校验并返回 URL 对象；违规抛 network + 脱敏 detail。 */
+function mktAssertAllowedUrl(raw, isRedirect) {
+  const bad = (detail) => mktErr("network", "url policy rejected", { detail: isRedirect ? "redirect-rejected:" + detail : detail });
+  if (typeof raw !== "string" || raw === "") throw bad("empty-url");
+  if (raw.length > MKT_LIMITS.urlMax) throw bad("url-too-long");
+  const problem = mktRawUrlProblem(raw);
+  if (problem) throw bad(problem);
+  let u;
+  try { u = new URL(raw); } catch (e) { throw bad("url-parse"); }
+  if (u.protocol !== "https:") throw bad("non-https");
+  if (u.username || u.password) throw bad("userinfo");
+  if (u.port) throw bad("port");
+  if (u.hash) throw bad("fragment");
+  const host = u.hostname.toLowerCase();
+  if (mktNetIsIP(host)) throw bad("ip-literal");
+  if (!mktIsOwn(MKT_HOST_SET, host)) throw bad("host-not-allowed");
+  const segs = u.pathname.split("/");
+  for (let i = 0; i < segs.length; i++) {
+    let dec = segs[i];
+    try { dec = decodeURIComponent(segs[i]); } catch (e) { throw bad("encoding"); }
+    if (dec === "." || dec === "..") throw bad("dot-segment");
+  }
+  return u;
+}
+/* transport/01-dns.cjs —— DNS 公网守卫：解析全部地址 → 逐个过公网判定 → 只回合规地址，
+ * 直连时钉住已校验的地址（连接用的 lookup 就是本函数，每次连接都重验）。
+ * fake-ip 198.18.0.0/15（本机 TUN 代理）单独放行；TLS 校验不关闭。 */
+"use strict";
+
+function mktIpParseV4(str) {
+  if (typeof str !== "string") return null;
+  const parts = str.split(".");
+  if (parts.length !== 4) return null;
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const p = parts[i];
+    if (!/^[0-9]{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+/* 返回 8 组 16 位字或 null（非法/带 scope）。支持 :: 缩写与尾部嵌入 IPv4。 */
+function mktIpParseV6(input) {
+  let s = String(input).toLowerCase();
+  if (s.indexOf("%") >= 0) return null;
+  const lastColon = s.lastIndexOf(":");
+  if (s.lastIndexOf(".") > lastColon) {
+    const v4 = mktIpParseV4(s.slice(lastColon + 1));
+    if (!v4) return null;
+    s = s.slice(0, lastColon + 1) + ((v4[0] << 8) | v4[1]).toString(16) + ":" + ((v4[2] << 8) | v4[3]).toString(16);
+  }
+  const dc = s.indexOf("::");
+  let head, tailParts;
+  if (dc >= 0) {
+    if (s.indexOf("::", dc + 2) >= 0) return null;
+    head = s.slice(0, dc) ? s.slice(0, dc).split(":") : [];
+    tailParts = s.slice(dc + 2) ? s.slice(dc + 2).split(":") : [];
+  } else {
+    head = s.split(":");
+    tailParts = [];
+  }
+  const fill = 8 - head.length - tailParts.length;
+  if (fill < 0) return null;
+  if (dc < 0 && fill !== 0) return null;
+  const words = [];
+  for (let i = 0; i < head.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(head[i])) return null;
+    words.push(parseInt(head[i], 16));
+  }
+  for (let i = 0; i < fill; i++) words.push(0);
+  for (let i = 0; i < tailParts.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(tailParts[i])) return null;
+    words.push(parseInt(tailParts[i], 16));
+  }
+  return words.length === 8 ? words : null;
+}
+
+function mktIpV4Public(p) {
+  const a = p[0], b = p[1], c = p[2];
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;           // CGNAT
+  if (a === 169 && b === 254) return false;                     // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 0) return false;                       // 192.0.0/24 + TEST-NET-1
+  if (a === 192 && b === 168) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false;        // benchmark（fake-ip 例外另行放行）
+  if (a === 198 && b === 51 && c === 100) return false;         // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return false;          // TEST-NET-3
+  if (a >= 224) return false;                                   // 组播 + 保留
+  return true;
+}
+
+/* 只允许明确公网地址；保留/私网/环回/链路本地/组播/映射与 NAT64 嵌入私网都拒绝。
+ * IPv6 只认 2000::/3 再排除 IANA 特殊段；v4 嵌入形只认 ::ffff:0:0/96 与 64:ff9b::/96。 */
+function mktIsPublicIp(ip) {
+  if (typeof ip !== "string" || !ip) return false;
+  const v4 = mktIpParseV4(ip);
+  if (v4) return mktIpV4Public(v4);
+  const w = mktIpParseV6(ip);
+  if (!w) return false;
+  const v4FromTail = [(w[6] >> 8) & 255, w[6] & 255, (w[7] >> 8) & 255, w[7] & 255];
+  const v4Embedded = (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xFFFF) ||
+    (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0);
+  if (v4Embedded) return mktIpV4Public(v4FromTail);
+  if ((w[0] & 0xE000) !== 0x2000) return false;
+  if (w[0] === 0x2001 && (w[1] & 0xFE00) === 0) return false;
+  if (w[0] === 0x2001 && w[1] === 0x0DB8) return false;
+  if (w[0] === 0x2002) return false;
+  if (w[0] === 0x3FFF && (w[1] & 0xF000) === 0) return false;
+  return true;
+}
+
+/* fake-ip 兼容：Clash / Mihomo / sing-box 等本机 TUN 的 fake-ip 模式把域名解析到
+ * 198.18.0.0/15（RFC 2544 基准段，公网不可路由），连接由本机 TUN 按域名截走。
+ * 只放行这一个段；其余私网/回环/链路本地照旧拒绝。 */
+function mktIsFakeIpV4(addr) {
+  const v4 = mktIpParseV4(addr);
+  return !!v4 && v4[0] === 198 && (v4[1] & 0xFE) === 18;   // 198.18.0.0/15
+}
+
+function mktMakeGuardedLookup(lookupImpl) {
+  const impl = lookupImpl || mktDnsLookup;
+  return function mktGuardedLookup(host, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    opts = opts || {};
+    impl(host, { all: true, verbatim: true }, (err, addrs) => {
+      if (err) { cb(err); return; }
+      if (!Array.isArray(addrs) || addrs.length === 0) {
+        const empty = new Error("empty dns result");
+        empty.code = "EMKTDNS";
+        cb(empty);
+        return;
+      }
+      for (let i = 0; i < addrs.length; i++) {
+        const addr = addrs[i] && addrs[i].address;
+        if (!mktIsPublicIp(addr) && !mktIsFakeIpV4(addr)) {
+          const e = new Error("dns policy blocked");
+          e.code = "EMKTDNS";
+          cb(e);
+          return;
+        }
+      }
+      /* Node ≥20 autoSelectFamily 默认开，net 连接带 all:true 来要整个数组；旧二元形状照旧支持 */
+      const list = [];
+      for (let j = 0; j < addrs.length; j++) {
+        const a = addrs[j] && typeof addrs[j].address === "string" ? addrs[j].address : "";
+        if (a) list.push({ address: a, family: addrs[j].family || (a.indexOf(":") >= 0 ? 6 : 4) });
+      }
+      if (!list.length) { const e = new Error("empty dns result"); e.code = "EMKTDNS"; cb(e); return; }
+      if (opts.all === true) cb(null, list);
+      else cb(null, list[0].address, list[0].family);
+    });
+  };
+}
+/* transport/02-http.cjs —— 受控单跳传输与有界请求。
+ * 单跳：Node https + 守卫 lookup（直连时钉住已校验地址）、agent:false、TLS 校验不关闭。
+ * 有界请求：每跳重验白名单；301/302/303/307/308 手动跟随 ≤maxHops 跳；303（及 POST 的
+ * 301/302）转 GET 丢 body；重定向之后的跳一律剥离凭据类请求头；deadline = min(5000,
+ * call.deadlineMs)（MC-XPORT-05）；429 采集 Retry-After（MC-XPORT-06）；响应体流式
+ * 累计超限即断（too_large detail）；定时器结算后一律 clearTimeout + unref。
+ * D13：A 不自建代理；opts.proxy（{host,port}）存在时走 CONNECT 隧道，目标守卫不放松。 */
+"use strict";
+
+const mktHttps = require("node:https");
+const mktDns = require("node:dns");
+const mktNet = require("node:net");
+const mktTls = require("node:tls");
+
+function mktNetIsIP(s) { return mktNet.isIP(s); }
+function mktDnsLookup(host, opts, cb) { return mktDns.lookup(host, opts, cb); }
+
+/* CONNECT 隧道（D13）：向代理发 CONNECT host:port，拿到 200 后把 socket 交给 TLS。
+ * 只在显式传入 opts.proxy 时启用；代理地址不守卫（用户显式配置的出口），目标地址守卫照常。 */
+function mktConnectViaProxy(proxy, host, port, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const socket = mktNet.connect({ host: proxy.host, port: proxy.port });
+    let done = false;
+    const finish = (err, sock) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (err) { try { socket.destroy(); } catch (e) { /* 已毁 */ } reject(err); return; }
+      resolve(sock);
+    };
+    const timer = setTimeout(() => finish(mktErr("timeout", "proxy connect")), timeoutMs == null ? MKT_LIMITS.requestMs : timeoutMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    socket.setTimeout(timeoutMs == null ? MKT_LIMITS.requestMs : timeoutMs, () => finish(mktErr("timeout", "proxy connect")));
+    socket.once("error", (e) => finish(mktErr("network", "proxy error")));
+    socket.once("connect", () => {
+      socket.write("CONNECT " + host + ":" + port + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\n\r\n");
+    });
+    let head = "";
+    const onData = (chunk) => {
+      head += chunk.toString("latin1");
+      const idx = head.indexOf("\r\n\r\n");
+      if (idx < 0) return;
+      socket.removeListener("data", onData);
+      const statusOk = /^HTTP\/1\.[01] 200\b/.test(head);
+      const rest = head.slice(idx + 4);
+      if (!statusOk) { finish(mktErr("network", "proxy refused")); return; }
+      socket.setTimeout(0);
+      socket.pause();
+      if (rest.length) socket.unshift(Buffer.from(rest, "latin1"));
+      finish(null, socket);
+    };
+    socket.on("data", onData);
+  });
+}
+
+/* 默认单跳传输：→ {statusCode, headers, stream, abort} */
+function mktHttpsRequest(urlStr, reqOpts) {
+  return new Promise((resolve, reject) => {
+    let req = null;
+    let settled = false;
+    let onAbort = null;
+    const cleanupSignal = () => {
+      if (onAbort && reqOpts.signal) {
+        try { reqOpts.signal.removeEventListener("abort", onAbort); } catch (e) { /* 旧宿主 signal */ }
+      }
+    };
+    try {
+      const u = new URL(urlStr);
+      const headers = Object.assign({}, reqOpts.headers);
+      if (reqOpts.body != null && headers["Content-Length"] == null) {
+        headers["Content-Length"] = String(Buffer.byteLength(reqOpts.body));
+      }
+      const options = {
+        method: reqOpts.method || "GET",
+        headers,
+        lookup: reqOpts.lookup,
+        agent: false,   // 不复用连接：免代理环境变量、单请求自灭
+      };
+      const issue = (createConnection) => {
+        if (createConnection) options.createConnection = createConnection;
+        req = mktHttps.request(u, options, (res) => {
+          if (settled) { res.destroy(); return; }
+          settled = true;
+          cleanupSignal();
+          resolve({
+            statusCode: res.statusCode,
+            headers: res.headers || {},
+            stream: res,
+            abort: () => { try { res.destroy(); } catch (e) { /* 已毁 */ } },
+          });
+        });
+        req.on("error", (e) => {
+          if (settled) return;
+          settled = true;
+          cleanupSignal();
+          reject(e);
+        });
+        req.setTimeout(reqOpts.idleMs || MKT_LIMITS.idleMs, () => {
+          req.destroy(mktErr("timeout", "idle socket"));
+        });
+        if (reqOpts.signal) {
+          onAbort = () => { try { req.destroy(mktErr("cancelled")); } catch (e) { /* 已毁 */ } };
+          if (reqOpts.signal.aborted) onAbort();
+          else reqOpts.signal.addEventListener("abort", onAbort);
+        }
+        if (reqOpts.body != null) req.end(String(reqOpts.body));
+        else req.end();
+      };
+      if (reqOpts.proxy && reqOpts.proxy.host) {
+        const proxy = reqOpts.proxy;
+        mktConnectViaProxy(proxy, u.hostname, Number(u.port) || 443, reqOpts.idleMs || MKT_LIMITS.idleMs)
+          .then((socket) => {
+            issue(() => mktTls.connect({ socket, servername: u.hostname, rejectUnauthorized: true }));
+          })
+          .catch((e) => {
+            if (settled) return;
+            settled = true;
+            cleanupSignal();
+            reject(e);
+          });
+        return;
+      }
+      issue(null);
+    } catch (e) { reject(e); return; }
+  });
+}
+
+/* 读响应体：流式累计上限、signal 检查；超限断开（network + detail="too_large"）。 */
+function mktReadBody(res, limitBytes, signal) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let received = 0;
+    let done = false;
+    const stream = res.stream;
+    const finish = (err, buf) => {
+      if (done) return;
+      done = true;
+      try { stream.destroy(); } catch (e) { /* 已毁 */ }
+      if (err) reject(err);
+      else resolve(buf);
+    };
+    stream.on("data", (c) => {
+      if (done) return;
+      if (signal && signal.aborted) { finish(mktErr("cancelled")); return; }
+      received += c.length;
+      if (received > limitBytes) { finish(mktErr("network", "body over limit", { detail: "too_large" })); return; }
+      chunks.push(c);
+    });
+    stream.on("end", () => { if (!done) finish(null, Buffer.concat(chunks)); });
+    stream.on("aborted", () => finish(mktErr("network", "aborted")));
+    stream.on("close", () => { if (!done) finish(mktErr("network", "closed-before-end")); });
+    stream.on("error", (e) => {
+      if (done) return;
+      finish(e && e.code === "EMKTDNS" ? mktErr("network", "dns policy", { detail: "private-address" }) : mktErr("network", "read error"));
+    });
+  });
+}
+
+/* Retry-After 头解析：秒数或 HTTP 日期 → 相对毫秒；缺失/非法 → null。 */
+function mktParseRetryAfterMs(value, nowMs) {
+  if (value == null) return null;
+  const s = String(value).trim();
+  if (/^\d{1,6}$/.test(s)) return Number(s) * 1000;
+  const t = Date.parse(s);
+  if (Number.isFinite(t)) return Math.max(0, t - (nowMs == null ? Date.now() : nowMs));
+  return null;
+}
+
+/* 有界请求：mktFetchBounded(url, {method?, headers?, body?, limitBytes?, maxHops?, idleMs?}, call)。
+ * call = {signal?, deadlineMs?}；单请求总时限 = min(MKT_LIMITS.requestMs, call.deadlineMs)。
+ * 401/403 → auth；429 → rate_limit（带 retryAfterMs/retryAt）；其余非 2xx → http。
+ * 策略拒绝（白名单外/私网/重定向被拒/超限）→ network + 脱敏 detail。 */
+function mktFetchBounded(urlStr, opts, call) {
+  opts = opts || {};
+  const call_ = call == null ? {} : call;
+  const transport = opts.transport || mktHttpsRequest;
+  const maxHops = opts.maxHops != null ? opts.maxHops : MKT_LIMITS.maxHops;
+  const idleMs = opts.idleMs != null ? opts.idleMs : MKT_LIMITS.idleMs;
+  const limitBytes = opts.limitBytes || MKT_LIMITS.maxBodyBytes;
+  const proxy = opts.proxy || null;
+  const totalMs = Math.min(MKT_LIMITS.requestMs, call_.deadlineMs != null ? Math.max(1, call_.deadlineMs) : MKT_LIMITS.requestMs);
+  let totalTimer = null;
+  let idleTimer = null;
+  let abortCurrent = null;
+  let settled = false;
+  return new Promise((resolve, reject) => {
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (abortCurrent) { try { abortCurrent(); } catch (e) { /* 已毁 */ } abortCurrent = null; }
+      reject(err);
+    };
+    const clearTimers = () => {
+      if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    };
+    const bumpIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => fail(mktErr("timeout", "idle")), Math.min(idleMs, totalMs));
+      if (idleTimer && typeof idleTimer.unref === "function") idleTimer.unref();
+    };
+    totalTimer = setTimeout(() => fail(mktErr("timeout", "request deadline")), totalMs);
+    if (totalTimer && typeof totalTimer.unref === "function") totalTimer.unref();
+    (async () => {
+      try {
+        let current = String(urlStr || "");
+        let hopMethod = opts.method || "GET";
+        let hopHeaders = opts.headers || {};
+        let hopBody = opts.body;
+        for (let hop = 0; ; hop++) {
+          if (opts.signal && opts.signal.aborted) throw mktErr("cancelled");
+          if (call_.signal && call_.signal.aborted) throw mktErr("cancelled");
+          const u = mktAssertAllowedUrl(current, hop > 0);
+          if (hop > maxHops) throw mktErr("network", "too many redirects", { detail: "redirect-rejected:hops" });
+          bumpIdle();
+          let res;
+          try {
+            res = await transport(u.href, {
+              method: hopMethod,
+              headers: hopHeaders,
+              body: hopBody,
+              lookup: mktMakeGuardedLookup(opts.lookupImpl),
+              signal: opts.signal || call_.signal,
+              idleMs: Math.min(idleMs, totalMs),
+              proxy,
+            });
+          } catch (e) {
+            if (e instanceof MarketError) throw e;
+            if ((e && e.code === "cancelled") || (opts.signal && opts.signal.aborted) || (call_.signal && call_.signal.aborted)) {
+              throw mktErr("cancelled");
+            }
+            throw mktErr("network", "transport error");
+          }
+          abortCurrent = res.abort || null;
+          const status = res.statusCode;
+          if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
+            if (abortCurrent) { try { abortCurrent(); } catch (e) { /* 已毁 */ } abortCurrent = null; }
+            const loc = res.headers && (res.headers.location != null ? res.headers.location : null);
+            if (!loc) throw mktErr("http", "redirect without location", { httpStatus: status });
+            if (hop === maxHops) throw mktErr("network", "too many redirects", { detail: "redirect-rejected:hops" });
+            const locRaw = String(loc);
+            const locProblem = mktRawUrlProblem(locRaw);
+            if (locProblem) throw mktErr("network", "redirect rejected", { detail: "redirect-rejected:" + locProblem });
+            try { current = new URL(locRaw, u.href).href; } catch (e) { throw mktErr("network", "redirect rejected", { detail: "redirect-rejected:bad-location" }); }
+            /* RFC 7231：303 一律转 GET 并丢 body；301/302 惯例上对 POST 同样转 GET（307/308 保持原样） */
+            if (status === 303 || ((status === 301 || status === 302) && hopMethod === "POST")) {
+              hopMethod = "GET";
+              hopBody = null;
+            }
+            /* 重定向之后一律不带凭据类请求头（无论目标是否同主机） */
+            if (hopHeaders && typeof hopHeaders === "object") {
+              const stripped = {};
+              for (const k of Object.keys(hopHeaders)) {
+                if (/^authorization$|^cookie$|^proxy-authorization$|^proxy-cookie$/i.test(k)) continue;
+                stripped[k] = hopHeaders[k];
+              }
+              hopHeaders = stripped;
+            }
+            continue;
+          }
+          if (status === 401 || status === 403) {
+            throw mktErr("auth", "upstream rejected credentials", { httpStatus: status });
+          }
+          if (status === 429) {
+            const wait = mktParseRetryAfterMs(res.headers && res.headers["retry-after"], Date.now());
+            const err = mktErr("rate_limit", "rate limited", { httpStatus: 429 });
+            if (wait != null) {
+              err.retryAfterMs = wait;
+              err.retryAt = Date.now() + wait;
+            }
+            throw err;
+          }
+          if (!(status >= 200 && status < 300)) {
+            throw mktErr("http", "upstream status", { httpStatus: status });
+          }
+          const declaredRaw = Number(res.headers && (res.headers["content-length"] != null ? res.headers["content-length"] : 0));
+          if (Number.isSafeInteger(declaredRaw) && declaredRaw > 0 && declaredRaw > limitBytes) {
+            throw mktErr("network", "body over limit", { detail: "too_large" });
+          }
+          bumpIdle();
+          const bytes = await mktReadBody(res, limitBytes, opts.signal || call_.signal);
+          settled = true;
+          clearTimers();
+          abortCurrent = null;
+          resolve({ statusCode: status, headers: res.headers || {}, bytes });
+          return;
+        }
+      } catch (err) {
+        fail(err);
+      }
+    })();
+  });
+}
+/* transport/03-decode.cjs —— GBK 解码与 JSON 解析（旧 00 分片迁移，parse 脱敏收紧：
+ * 不回显响应体原文，只带长度信息）。 */
+"use strict";
+
+/* GBK 解码：Node/Electron 官方构建带 full-icu；小 icu 环境回退 latin1（ASCII 数值不受影响，
+ * 名称可能乱码——解析以数值字段为主，不因解码器缺席而抛未捕获异常，MC-XPORT-07）。 */
+let mktGbkDecoder;   // undefined=未探测, null=不可用, TextDecoder=可用
+function mktDecodeGbk(buf) {
+  if (buf == null) return "";
+  if (mktGbkDecoder === undefined) {
+    try { mktGbkDecoder = new TextDecoder("gbk"); } catch (e) { mktGbkDecoder = null; }
+  }
+  if (mktGbkDecoder) {
+    try { return mktGbkDecoder.decode(buf); } catch (e) { /* 落到 latin1 */ }
+  }
+  return Buffer.from(buf).toString("latin1");
+}
+
+/* JSON 解析：异常一律转 SourceError(parse)，消息不含响应体原文（只带长度）。 */
+function mktParseJson(text, message) {
+  try { return JSON.parse(text); } catch (e) {
+    throw mktErr("parse", (message || "JSON 解析失败") + "（长度 " + String(text == null ? 0 : text.length) + "）");
+  }
+}
+/* transport/04-factory.cjs —— mktCreateTransport（总纲 §4.1 冻结签名）。
+ * 返回可调用对象：t(url, opts, call) → {statusCode, headers, stream, abort}（单跳），
+ * 同时挂运行时 API（对象属性，非跨层作用域符号）：
+ *   t.fetch(url, opts, call) → {statusCode, headers, bytes}——白名单/逐跳重验/DNS 守卫/
+ *     大小上限/deadline/Retry-After 全套（providers 层经 call.transport.fetch 出网）。
+ *   t.decodeGbk(buf) / t.decodeText(buf) —— GBK 与 UTF-8 解码（迁移自旧 core 分片）。
+ * opts = { lookupImpl?, proxy? }；加载期零副作用。 */
+"use strict";
+
+function mktCreateTransport(opts) {
+  const o = opts == null ? {} : opts;
+  const lookup = mktMakeGuardedLookup(o.lookupImpl);
+  const proxy = o.proxy && o.proxy.host ? o.proxy : null;
+
+  function request(urlStr, reqOpts, call) {
+    const c = call == null ? {} : call;
+    return mktHttpsRequest(urlStr, {
+      method: reqOpts == null ? null : reqOpts.method,
+      headers: reqOpts == null ? null : reqOpts.headers,
+      body: reqOpts == null ? null : reqOpts.body,
+      lookup,
+      proxy,
+      signal: c.signal,
+      idleMs: reqOpts && reqOpts.idleMs != null ? reqOpts.idleMs : MKT_LIMITS.idleMs,
+    });
+  }
+
+  function fetch(urlStr, reqOpts, call) {
+    return mktFetchBounded(urlStr, {
+      method: reqOpts == null ? null : reqOpts.method,
+      headers: reqOpts == null ? null : reqOpts.headers,
+      body: reqOpts == null ? null : reqOpts.body,
+      limitBytes: reqOpts == null ? null : reqOpts.limitBytes,
+      lookupImpl: o.lookupImpl,
+      proxy,
+      signal: c_signal(call),
+    }, call);
+  }
+  function c_signal(call) { return call == null ? null : call.signal; }
+
+  function decodeGbk(buf) { return mktDecodeGbk(buf); }
+  function decodeText(buf) { return buf == null ? "" : Buffer.from(buf).toString("utf8"); }
+
+  const t = request;
+  t.request = request;
+  t.fetch = fetch;
+  t.decodeGbk = decodeGbk;
+  t.decodeText = decodeText;
+  return t;
+}
+/* providers/00-shared.cjs —— providers 层私有助手（不跨层；与 core 同语义的小副本，
+ * 因跨层符号表只冻结 6 个 core 对外符号，层内自足）。
+ * 数值缺失/非有限数一律 null；北京/UTC 时间解析失败返回 null，绝不猜。 */
+"use strict";
+
+const PROV_TRANSIENT_CODES = ["timeout", "network", "http", "parse", "invalid_data"];
+const PROV_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function provNum(v) {
+  if (v == null) return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function provRound(v, d) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Number(n.toFixed(d));
+}
+
+/* 稳定哈希（FNV-1a 32 位，hex 8 位）：NewsItem/CalendarEvent 的去重 id 用。 */
+function provStableHash(s) {
+  let h = 0x811c9dc5;
+  const str = String(s == null ? "" : s);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h * 0x01000193) >>> 0;
+  }
+  return ("00000000" + h.toString(16)).slice(-8);
+}
+
+/* 北京时间日期串 + 时刻串 → epoch ms。 */
+function provParseBj(datePart, timePart) {
+  const d = String(datePart == null ? "" : datePart).trim().replace(/\//g, "-");
+  const t = String(timePart == null ? "" : timePart).trim();
+  const md = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+  const mt = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+  if (!md || !mt) return null;
+  return Date.UTC(Number(md[1]), Number(md[2]) - 1, Number(md[3]), Number(mt[1]) - 8, Number(mt[2]), Number(mt[3] || 0));
+}
+
+/* YYYYMMDDHHMMSS（腾讯 qt[30]）→ epoch ms。 */
+function provParseBjCompact(s) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String(s == null ? "" : s).trim());
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 8, Number(m[5]), Number(m[6]));
+}
+
+/* 上游时间守卫：未来时间 / 离群过期 → invalid_data（契约分册 §3）。 */
+function provCheckTimestamp(ts, nowMs, maxAgeMs) {
+  if (ts == null) return null;
+  const now = nowMs == null ? Date.now() : nowMs;
+  if (ts > now + PROV_FUTURE_SKEW_MS) {
+    return mktErr("invalid_data", "provider time in future", { detail: "future-time" });
+  }
+  if (maxAgeMs != null && ts < now - maxAgeMs) {
+    return mktErr("invalid_data", "provider time out of range", { detail: "stale-time" });
+  }
+  return null;
+}
+
+/* provider 输出的 Quote 形状（服务层再补 currency/quoteUnit 并整体校验）。 */
+function provQuote(o) {
+  const q = o == null ? {} : o;
+  return {
+    instrumentId: q.instrumentId == null ? null : String(q.instrumentId),
+    name: q.name == null ? null : String(q.name),
+    price: provNum(q.price),
+    change: provNum(q.change),
+    changePercent: provNum(q.changePercent),
+    open: provNum(q.open),
+    high: provNum(q.high),
+    low: provNum(q.low),
+    previousClose: provNum(q.previousClose),
+    volume: provNum(q.volume),
+    providerTimestamp: q.providerTimestamp == null ? null : Math.floor(provNum(q.providerTimestamp)),
+  };
+}
+
+/* provider 输出的分时点（IntradayPoint，无 OHLC）。 */
+function provPoint(o) {
+  const p = o == null ? {} : o;
+  const ts = provNum(p.timestamp);
+  return {
+    timestamp: ts == null ? null : Math.floor(ts),
+    price: provNum(p.price),
+    volume: provNum(p.volume),
+  };
+}
+
+/* 传输/解析错误归一：SourceError 原样；免 Key 源的 401/403 是反爬（无凭据可换，
+ * 按引擎分册 MC-PROV-05 计 http 瞬败，不冻结无凭据档）；其余归 network。 */
+function provWrapErr(e, providerId, capability) {
+  if (e instanceof MarketError) {
+    if (e.code === "auth" && (e.httpStatus === 401 || e.httpStatus === 403)) {
+      return mktErr("http", "upstream status", { httpStatus: e.httpStatus });
+    }
+    return e;
+  }
+  if (e && e.code === "cancelled") return mktErr("cancelled");
+  return mktErr("network", providerId + " " + capability + " request failed");
+}
+
+/* 新浪/腾讯共用解码：优先 transport.decodeGbk（迁移自旧 core 分片），缺席回退 utf8。 */
+function provDecode(buf, call) {
+  const t = call && call.transport;
+  if (t && typeof t.decodeGbk === "function") return t.decodeGbk(buf);
+  return buf == null ? "" : Buffer.from(buf).toString("utf8");
+}
+
+function provDecodeUtf8(buf) {
+  return buf == null ? "" : Buffer.from(buf).toString("utf8");
+}
+
+/* JSON 解析（providers 侧）：异常转 parse，不带原文。 */
+function provParseJson(text, message) {
+  try { return JSON.parse(text); } catch (e) {
+    throw mktErr("parse", (message || "JSON 解析失败") + "（长度 " + String(text == null ? 0 : text.length) + "）");
+  }
+}
+
+/* manifest 能力声明匹配（纯查表）：instrumentIds:null 表示全局能力（无 instrument）。 */
+function provDeclares(manifest, capability, instrumentId) {
+  const caps = manifest && Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+  for (const c of caps) {
+    if (!c || c.capability !== capability) continue;
+    if (c.instrumentIds == null) return instrumentId == null;
+    if (instrumentId != null && c.instrumentIds.indexOf(instrumentId) >= 0) return true;
+  }
+  return false;
+}
+
+function provCapabilityEntry(manifest, capability) {
+  const caps = manifest && Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+  for (const c of caps) {
+    if (c && c.capability === capability) return c;
+  }
+  return null;
+}
+/* providers/01-admission.cjs —— 准入登记表（契约分册 §6，四源全 BLOCKED）与登记门。
+ * 原则：代码 MIT 不等于数据权利。状态只允许 APPROVED | BLOCKED，只由受审登记表写入；
+ * 配置（market_providers）没有准入字段，用户不能覆盖（总纲 D08）。
+ * mktBuildRegistry({config, admission})：只有 admission === "APPROVED" 且配置
+ * providers[id].enabled === true 的源才登记；传输层白名单再拦一道（host 白名单）。
+ * 现状（四源 BLOCKED）→ 注册数为 0、路由链为空、一切 query 返回 unavailable 且零请求。 */
+"use strict";
+
+const MARKET_PROVIDER_ADMISSION = [
+  {
+    id: "sina", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    evidence: [
+      { kind: "smoke", ref: "TECH-VERIFICATION.json#sina_hq", date: "2026-12-03" },
+      { kind: "smoke", ref: "LIVE-SMOKE.json#sina_quote_intraday", date: "2026-12-04" },
+      { kind: "terms-missing", note: "无官方接口条款；强制 Referer 证明存在主动反爬", date: "2026-12-04" },
+    ],
+    conditions: [],
+    maintainerNeeds: ["新浪官方授权，或改走智研平台授权 API 并留存证据"],
+  },
+  {
+    id: "tencent", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    evidence: [
+      { kind: "smoke", ref: "TECH-VERIFICATION.json#tencent_qt", date: "2026-12-03" },
+      { kind: "smoke", ref: "LIVE-SMOKE.json#tencent_minute_mkline", date: "2026-12-04" },
+      { kind: "terms-missing", note: "网页自用接口，社区整理字段表，无行情接口开放授权", date: "2026-12-04" },
+    ],
+    conditions: [],
+    maintainerNeeds: ["腾讯官方书面许可，或改用合规行情产品并留存授权证据；补齐量单位与字段表的官方出处"],
+  },
+  {
+    id: "eastmoney", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    evidence: [
+      { kind: "smoke", ref: "TECH-VERIFICATION.json#eastmoney_fastnews", date: "2026-12-03" },
+      { kind: "smoke", ref: "LIVE-SMOKE.json#eastmoney_paging", date: "2026-12-04" },
+      { kind: "terms-missing", note: "存在一般条款但均未授权程序化调用内部接口；快讯文本版权归东财", date: "2026-12-04" },
+    ],
+    conditions: [],
+    maintainerNeeds: ["东财官方授权或改走 Choice 接口并留存证据"],
+  },
+  {
+    id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    evidence: [
+      { kind: "terms-missing", note: "mcp.jin10.com/app 条款正文未取得；上游对数据权利有明确主张，客户端模式是官方预期用法", date: "2026-12-04" },
+      { kind: "smoke-missing", note: "无合法 Token，未做真实 smoke；协议按规范与参考实现离线验证", date: "2026-12-04" },
+    ],
+    conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」；缓存条款未取得按最严执行"],
+    maintainerNeeds: [
+      "归档 mcp.jin10.com/app 用户协议/条款正文（含允许用途、缓存、地域）",
+      "用合法账号实测 tools/list、各工具 schema、延迟与字段",
+      "记录真实额度数值与 reset 规则",
+      "以上写入本登记表并改 admission=APPROVED + approvedAt 日期",
+    ],
+  },
+];
+
+/* 默认路由优先级（契约分册 §5）：轻量免费源优先，金十备用；东财快讯兜底。 */
+const PROV_DEFAULT_PRIORITY = { sina: 1, tencent: 2, jin10: 9, eastmoney: 10 };
+
+/* 登记门：admission 表 × 配置 → { instruments, providers, routes }。
+ * admission 参数允许测试注入等效形状的表；缺省用受审登记表。 */
+function mktBuildRegistry(opts) {
+  const o = opts == null ? {} : opts;
+  const table = Array.isArray(o.admission) && o.admission.length ? o.admission : MARKET_PROVIDER_ADMISSION;
+  const config = o.config == null ? {} : o.config;
+  const providersCfg = config.providers == null ? {} : config.providers;
+  const routesCfg = config.routes == null ? {} : config.routes;
+  const factories = {
+    sina: mktSinaCreate,
+    tencent: mktTencentCreate,
+    eastmoney: mktEastmoneyCreate,
+    jin10: mktJin10SourceCreate,
+  };
+  const providers = [];
+  for (const rec of table) {
+    if (!rec || typeof rec.id !== "string") continue;
+    if (rec.admission !== "APPROVED") continue;               // 准入门（双层 fail-closed 的第一层）
+    const cfg = mktIsOwn(providersCfg, rec.id);
+    if (!cfg || cfg.enabled !== true) continue;               // 配置里显式启用才登记
+    const factory = mktIsOwn(factories, rec.id);
+    if (typeof factory !== "function") continue;
+    let adapter = null;
+    try { adapter = factory(MKT_INSTRUMENTS); } catch (e) { adapter = null; }
+    if (!adapter || adapter.id !== rec.id) continue;
+    providers.push(adapter);
+  }
+  providers.sort((a, b) => {
+    const pa = a.manifest && a.manifest.priority != null ? a.manifest.priority : (mktIsOwn(PROV_DEFAULT_PRIORITY, a.id) == null ? 50 : mktIsOwn(PROV_DEFAULT_PRIORITY, a.id));
+    const pb = b.manifest && b.manifest.priority != null ? b.manifest.priority : (mktIsOwn(PROV_DEFAULT_PRIORITY, b.id) == null ? 50 : mktIsOwn(PROV_DEFAULT_PRIORITY, b.id));
+    return pa - pb;
+  });
+  /* 路由：按能力列已登记源；config.routes 只能重排已登记且声明该能力的源（fail-closed 过滤）。 */
+  const routes = Object.create(null);
+  for (const cap of MKT_CAPABILITIES_STAGE_A) {
+    const declaring = [];
+    for (const p of providers) {
+      if (provDeclares(p.manifest, cap, null) || provCapabilityHasAny(p.manifest, cap)) declaring.push(p.id);
+    }
+    if (!declaring.length) continue;
+    const ordered = [];
+    const override = mktIsOwn(routesCfg, cap);
+    if (Array.isArray(override)) {
+      for (const pid of override) {
+        if (declaring.indexOf(pid) >= 0 && ordered.indexOf(pid) < 0) ordered.push(pid);
+      }
+    }
+    for (const pid of declaring) {
+      if (ordered.indexOf(pid) < 0) ordered.push(pid);
+    }
+    routes[cap] = ordered;
+  }
+  return { instruments: MKT_INSTRUMENTS, providers, routes };
+}
+
+/* 该 provider 是否为某能力声明了至少一个 instrument。 */
+function provCapabilityHasAny(manifest, capability) {
+  const caps = manifest && Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+  for (const c of caps) {
+    if (c && c.capability === capability && Array.isArray(c.instrumentIds) && c.instrumentIds.length) return true;
+  }
+  return false;
+}
+/* providers/02-sina.cjs —— 新浪源适配器（契约分册 §4.1）。
+ * 字段序与坑点（实测核对，参考实现 c8e2f0bd）：
+ *   hf_：[0]现价 [1]昨收 [3]今开 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [12]日期 [13]名称
+ *        —— [3] 是今开，误用它算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
+ *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
+ *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
+ *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
+ *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
+ * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
+ * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
+"use strict";
+
+const PROV_SINA_REFERER = "https://finance.sina.com.cn";
+
+function mktSinaParseHf(f, instrumentId, nowMs) {
+  const price = provNum(f[0]);
+  if (price == null) throw mktErr("parse", "sina hf: no price");
+  const prev = provNum(f[7]) != null ? provNum(f[7]) : provNum(f[1]);
+  const ts = provParseBj(f[12], f[6]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[13] == null || f[13] === "" ? null : f[13],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[3]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,                                   // 新浪报价无量
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaParseFx(f, instrumentId, nowMs) {
+  const price = provNum(f[8]);
+  if (price == null) throw mktErr("parse", "sina fx: no price");
+  const prev = provNum(f[5]);
+  const ts = provParseBj(f[17], f[0]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[9] == null || f[9] === "" ? null : f[9],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: null,                                     // fx_s 无今开：保持 null
+    high: provNum(f[6]),
+    low: provNum(f[7]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaParseRt(f, instrumentId, nowMs) {
+  const price = provNum(f[6]);
+  if (price == null) throw mktErr("parse", "sina rt: no price");
+  const prev = provNum(f[3]);
+  const ts = provParseBj(f[17], f[18]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[7]) != null ? provNum(f[7]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[8]) != null ? provNum(f[8]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[2]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaCreate(instruments) {
+  const byId = Object.create(null);
+  for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.sina) byId[ins.id] = ins;
+  }
+  const quoteIds = [];
+  const intradayIds = [];
+  for (const ins of MKT_INSTRUMENTS) {
+    const s = ins.providerSymbols.sina;
+    if (!s) continue;
+    quoteIds.push(ins.id);
+    if (s.indexOf("hf_") === 0) intradayIds.push(ins.id);   // 仅 hf_ 系有分时；fx/rt 不声明
+  }
+
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && ins.providerSymbols.sina ? ins.providerSymbols.sina : null;
+  }
+  function intradaySymbolFor(instrumentId) {
+    const s = symbolFor(instrumentId);
+    if (!s || s.indexOf("hf_") !== 0) return null;
+    return s.slice(3);
+  }
+
+  const manifest = {
+    id: "sina",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.sina,
+    attribution: "新浪财经",
+    admission: "BLOCKED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false },
+    capabilities: [
+      { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
+      { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+    ],
+  };
+
+  async function executeQuote(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "sina: no symbol for instrument");
+    let res;
+    try {
+      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + encodeURIComponent(sym), {
+        method: "GET",
+        headers: { "Referer": PROV_SINA_REFERER },
+        limitBytes: 256 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "sina", "quote.latest"); }
+    const text = provDecode(res.bytes, call);
+    const m = text.match(/="([^"]*)"/);
+    if (!m || !m[1]) throw mktErr("parse", "sina quote: empty payload");
+    const f = m[1].split(",");
+    const q = sym.indexOf("hf_") === 0 ? mktSinaParseHf(f, id, call.now)
+      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(f, id, call.now)
+        : mktSinaParseRt(f, id, call.now);
+    return { quotes: [q], providerTimestamp: q.providerTimestamp };
+  }
+
+  async function executeIntraday(request, call) {
+    const id = request.instrumentId;
+    const sym = intradaySymbolFor(id);
+    if (!sym) throw mktErr("unsupported", "sina: no intraday for instrument");
+    const url = "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_" + encodeURIComponent(sym) +
+      "=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=" + encodeURIComponent(sym);
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
+    } catch (e) { throw provWrapErr(e, "sina", "chart.intraday"); }
+    const text = provDecode(res.bytes, call);
+    const m = text.match(/=\((\{[\s\S]*\})\)/);
+    if (!m) throw mktErr("parse", "sina intraday: jsonp wrapper missing");
+    const parsed = provParseJson(m[1], "sina intraday JSON 解析失败");
+    const rows = Array.isArray(parsed.minLine_1d) ? parsed.minLine_1d : [];
+    if (!rows.length) throw mktErr("unavailable", "sina intraday: empty series", { detail: "empty-series" });
+    const points = [];
+    let last = -Infinity;
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 2) continue;
+      const stamp = r[r.length - 1];
+      const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
+      const price = provNum(r[1]);
+      if (ts == null || price == null) continue;
+      if (ts <= last) throw mktErr("invalid_data", "sina intraday: time not ascending", { detail: "time-order" });
+      const bad = provCheckTimestamp(ts, call.now, MKT_LIMITS.intradayMaxAgeMs);
+      if (bad) throw bad;
+      points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
+      last = ts;
+    }
+    if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
+    const want = request.params && request.params.points != null ? request.params.points : 240;
+    return { points: points.slice(-want), providerTimestamp: last, warnings: [] };
+  }
+
+  async function execute(request, call) {
+    if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    throw mktErr("unsupported", "sina: capability not declared");
+  }
+
+  return {
+    id: "sina",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+/* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
+ * qt 以 ~ 分隔（实测 A 股行 381 字段）：
+ *   [1]名称 [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
+ *   [33]最高 [34]最低；none_match 占位行跳过。
+ * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
+ * m5 行 [YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]——close 是 [2]、
+ * high 是 [3]、low 是 [4]。m5 仅 sh/sz（A 股指数 4 只）；close/volume 转 IntradayPoint +
+ * mixed-interval 警告（D09：分时不是 K 线）；固定窗口 320 根，240 根窗口不被 100 截断。
+ * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
+"use strict";
+
+function mktTencentParseQt(raw, instrumentId, nowMs) {
+  const m = /="(.*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split("~");
+  const price = provNum(f[3]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[4]);
+  const ts = provParseBjCompact(f[30]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[31]) != null ? provNum(f[31]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[32]) != null ? provNum(f[32]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[5]),
+    high: provNum(f[33]),
+    low: provNum(f[34]),
+    volume: provNum(f[6]),                          // A 股口径=手（manifest 声明）
+    providerTimestamp: ts,
+  });
+}
+
+/* 分时行 "0930 3657.99 3744124 6233609466.50" → 点；day 为空时由调用方兜底。 */
+function mktTencentParseMinRow(row, day) {
+  const parts = String(row).trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  const hhmm = parts[0], price = provNum(parts[1]);
+  if (!/^\d{4}$/.test(hhmm) || price == null) return null;
+  if (!day) return null;
+  const ts = provParseBj(day, hhmm.slice(0, 2) + ":" + hhmm.slice(2));
+  if (ts == null) return null;
+  return { timestamp: ts, price, volume: provNum(parts[2]) };
+}
+
+function mktTencentCreate(instruments) {
+  const byId = Object.create(null);
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.tencent) byId[ins.id] = ins;
+  }
+  const capIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.tencent) capIds.push(ins.id);
+  }
+  /* m5 深度窗口仅 sh/sz（A 股指数 4 只）；恒指/美指无 → 4h unavailable。 */
+  const deep4h = [];
+  for (const id of capIds) {
+    const ins = mktIsOwn(byId, id);
+    if (ins && ins.providerSymbols.tencent && /^(sh|sz)/.test(ins.providerSymbols.tencent)) deep4h.push(id);
+  }
+
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && ins.providerSymbols.tencent ? ins.providerSymbols.tencent : null;
+  }
+
+  const manifest = {
+    id: "tencent",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.tencent,
+    attribution: "腾讯财经",
+    admission: "BLOCKED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, volumeUnit: { "CN": "手" } },
+    capabilities: [
+      { capability: "quote.latest", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "quote.batch", instrumentIds: capIds, quality: "live", limits: { batchMax: 32, maxBodyBytes: 512 * 1024 } },
+      { capability: "chart.intraday", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+    ],
+  };
+
+  async function fetchQt(symbols, call) {
+    let res;
+    try {
+      res = await call.transport.fetch("https://qt.gtimg.cn/q=" + symbols.map(encodeURIComponent).join(","), {
+        method: "GET", limitBytes: 512 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "tencent", "quote"); }
+    return provDecode(res.bytes, call);
+  }
+
+  function parseQtBlock(text) {
+    const out = [];
+    for (const line of text.split(";")) {
+      const codeMatch = /v_(\w+)=/.exec(line);
+      if (!codeMatch) continue;
+      const raw = line.trim();
+      if (raw.indexOf("none_match") >= 0) continue;   // 无匹配代码的占位行跳过
+      out.push({ tencentCode: codeMatch[1], raw });
+    }
+    return out;
+  }
+
+  async function executeQuote(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "tencent: no symbol for instrument");
+    const text = await fetchQt([sym], call);
+    const rows = parseQtBlock(text);
+    for (const r of rows) {
+      if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
+      const q = mktTencentParseQt(r.raw, id, call.now);
+      if (!q) throw mktErr("parse", "tencent quote: unparsable row");
+      return { quotes: [q], providerTimestamp: q.providerTimestamp };
+    }
+    throw mktErr("parse", "tencent quote: row missing");
+  }
+
+  async function executeBatch(request, call) {
+    const ids = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+    if (!ids.length || ids.length > 32) throw mktErr("invalid_data", "tencent: batch size out of range");
+    const symbols = [];
+    for (const id of ids) {
+      const s = symbolFor(id);
+      if (!s) throw mktErr("unsupported", "tencent: no symbol for instrument");
+      symbols.push(s);
+    }
+    const text = await fetchQt(symbols, call);
+    const rows = parseQtBlock(text);
+    const byCode = Object.create(null);
+    for (const r of rows) byCode[r.tencentCode.toLowerCase()] = r.raw;
+    const quotes = [];
+    let latest = null;
+    for (let i = 0; i < ids.length; i++) {
+      const s = symbols[i].toLowerCase();
+      const raw = mktIsOwn(byCode, s);
+      if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
+      const q = mktTencentParseQt(raw, ids[i], call.now);
+      if (!q) continue;
+      quotes.push(q);
+      if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
+    }
+    if (!quotes.length) throw mktErr("parse", "tencent batch: no usable rows");
+    return { quotes, providerTimestamp: latest };
+  }
+
+  /* 分时 + （A 股 4h 深度）m5 close/volume 转点序列。 */
+  async function executeIntraday(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "tencent: no symbol for instrument");
+    const range = request.params && request.params.range != null ? request.params.range : "1h";
+    const want = request.params && request.params.points != null ? request.params.points : (range === "1h" ? 60 : range === "4h" ? 240 : 240);
+    if (range === "4h" && deep4h.indexOf(id) < 0) {
+      throw mktErr("unavailable", "tencent: 4h depth only for sh/sz", { detail: "range-unsupported" });
+    }
+    let body;
+    try {
+      const res = await call.transport.fetch("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + encodeURIComponent(sym), {
+        method: "GET", limitBytes: 1024 * 1024,
+      }, call);
+      body = provParseJson(provDecodeUtf8(res.bytes), "腾讯分时 JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "tencent", "chart.intraday"); }
+    const node = body && body.data ? mktIsOwn(body.data, sym) : null;
+    const rows = node && node.data && Array.isArray(node.data.data) ? node.data.data : [];
+    if (!rows.length) throw mktErr("unavailable", "tencent intraday: empty series", { detail: "empty-series" });
+
+    /* date 双形态：YYYYMMDD（A股）或空（盘中美股）；空时兜底 qt[30] 前 10 位。 */
+    let day = (node.data && node.data.date != null ? String(node.data.date) : "").replace(/\//g, "-");
+    if (/^\d{8}$/.test(day)) day = day.slice(0, 4) + "-" + day.slice(4, 6) + "-" + day.slice(6);
+    if (!day) {
+      const qtArr = node.qt && mktIsOwn(node.qt, sym) ? node.qt[sym] : null;
+      const t30 = qtArr && qtArr[30] ? String(qtArr[30]).replace(/\D/g, "").slice(0, 8) : "";
+      day = t30.length === 8 ? t30.slice(0, 4) + "-" + t30.slice(4, 6) + "-" + t30.slice(6) : "";
+    }
+    const warnings = [];
+    const points = [];
+    for (const r of rows) {
+      const p = mktTencentParseMinRow(r, day);
+      if (p) points.push(p);
+    }
+    points.sort((a, b) => a.timestamp - b.timestamp);
+
+    /* A 股 4h：用 5 分钟 K 线补深度（320 根 ≈ 11 个交易日）；close/volume 转 IntradayPoint。 */
+    if (range === "4h" || range === "1d") {
+      if (deep4h.indexOf(id) >= 0) {
+        let m5 = null;
+        try {
+          const kres = await call.transport.fetch("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=" + encodeURIComponent(sym) + ",m5,,320,1", {
+            method: "GET", limitBytes: 1024 * 1024,
+          }, call);
+          m5 = provParseJson(provDecodeUtf8(kres.bytes), "腾讯五分钟线 JSON 解析失败");
+        } catch (e) { m5 = null; }   // 分时已可用；m5 失败不致命
+        if (m5) {
+          const arr = m5 && m5.data && mktIsOwn(m5.data, sym) && Array.isArray(m5.data[sym].m5) ? m5.data[sym].m5 : [];
+          for (const k of arr) {
+            const iso = String(k[0]).replace(/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/, "$1-$2-$3T$4:$5:00+08:00");
+            const ts = Date.parse(iso);
+            if (!Number.isFinite(ts)) continue;
+            points.push({ timestamp: ts, price: provNum(k[2]), volume: provNum(k[5]) });   // close→price；high=[3]/low=[4] 不冒充
+          }
+          points.sort((a, b) => a.timestamp - b.timestamp);
+          /* m5 与当日分时重叠时段去重（保留先到的分时精度） */
+          const seen = Object.create(null);
+          const deduped = [];
+          for (const p of points) {
+            if (seen[p.timestamp]) continue;
+            seen[p.timestamp] = true;
+            deduped.push(p);
+          }
+          points.length = 0;
+          for (const p of deduped) points.push(p);
+          warnings.push("mixed-interval");
+        }
+      }
+    }
+    if (!points.length) throw mktErr("unavailable", "tencent intraday: no usable rows", { detail: "empty-series" });
+    /* 时间守卫：升序、未来、离群过期。 */
+    let last = -Infinity;
+    for (const p of points) {
+      if (p.timestamp <= last) throw mktErr("invalid_data", "tencent intraday: time not ascending", { detail: "time-order" });
+      const bad = provCheckTimestamp(p.timestamp, call.now, MKT_LIMITS.intradayMaxAgeMs);
+      if (bad) throw bad;
+      last = p.timestamp;
+    }
+    return { points: points.slice(-want), providerTimestamp: last, warnings };
+  }
+
+  async function execute(request, call) {
+    if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "quote.batch") return executeBatch(request, call);
+    if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    throw mktErr("unsupported", "tencent: capability not declared");
+  }
+
+  return {
+    id: "tencent",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+/* providers/04-eastmoney.cjs —— 东方财富快讯源适配器（契约分册 §4.3）。
+ * code !== "1" 即业务错误（带 message）；data.fastNewsList[]：summary/title、showTime
+ * （北京时间串）；data.sortEnd 是下一页游标（实测 16 位纯数字），拼 URL 前先限字符集
+ * （fail-closed，非法游标零请求）。无关键词搜索接口，不声明 news.search。
+ * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。 */
+"use strict";
+
+const PROV_EM_CURSOR_RE = /^[0-9A-Za-z ._,:+-]{1,64}$/;
+
+function mktEastmoneyCreate(instruments) {
+  const manifest = {
+    id: "eastmoney",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.eastmoney,
+    attribution: "东方财富",
+    admission: "BLOCKED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false },
+    capabilities: [
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, maxBodyBytes: 512 * 1024 } },
+    ],
+  };
+
+  async function execute(request, call) {
+    if (request.capability !== "news.feed") throw mktErr("unsupported", "eastmoney: capability not declared");
+    /* 游标字符集白名单 fail-closed：真实 sortEnd 是纯数字串，其它字符或超长一律拒绝零请求。 */
+    const cur = request.params && request.params.cursor != null ? String(request.params.cursor) : "";
+    if (cur !== "" && !PROV_EM_CURSOR_RE.test(cur)) {
+      throw mktErr("invalid_data", "eastmoney: bad cursor", { detail: "bad-cursor" });
+    }
+    const nowMs = call.now != null ? call.now : Date.now();
+    const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
+      encodeURIComponent(cur) + "&pageSize=20&req_trace=" + String(Math.floor(nowMs));
+    let body;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
+      body = provParseJson(provDecodeUtf8(res.bytes), "东财快讯 JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "eastmoney", "news.feed"); }
+    if (!body || body.code !== "1" || !body.data || !Array.isArray(body.data.fastNewsList)) {
+      const biz = body && body.message != null ? "：" + mktScrubText(body.message) : "";
+      throw mktErr("invalid_data", "eastmoney: business error" + biz);
+    }
+    const items = [];
+    let latest = null;
+    for (const x of body.data.fastNewsList) {
+      const o = x == null ? {} : x;
+      const showTime = String(o.showTime == null ? "" : o.showTime);
+      const ts = showTime ? provParseBj(showTime.slice(0, 10), showTime.slice(11, 16)) : null;
+      const title = o.title != null ? String(o.title) : (o.summary != null ? String(o.summary) : null);
+      const summary = o.summary != null ? String(o.summary) : null;
+      const upstreamCode = o.code != null ? String(o.code) : null;
+      const id = "eastmoney:" + (upstreamCode != null && upstreamCode !== "" ? upstreamCode : provStableHash(showTime + "|" + title));
+      items.push({
+        id,
+        providerId: "eastmoney",
+        publishedAt: ts,
+        title,
+        summary,
+        url: null,                       // 东财接口未给外链；渲染层禁用跳转
+        importance: null,                // 「【」启发式不进 importance
+        tags: [],
+      });
+      if (ts != null && (latest == null || ts > latest)) latest = ts;
+    }
+    const nextCursor = body.data.sortEnd != null ? String(body.data.sortEnd) : null;
+    return {
+      items,
+      cursor: nextCursor,
+      hasMore: items.length >= 20 && nextCursor != null && nextCursor !== "",
+      providerTimestamp: latest,
+    };
+  }
+
+  return {
+    id: "eastmoney",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor() { return null; },
+    execute,
+  };
+}
+/* providers/05-jin10.cjs —— 金十源：Streamable HTTP MCP 客户端（两层 Token 清洗保留）+
+ * 数据整理 + 适配器。协议：POST initialize → 取 Mcp-Session-Id → POST
+ * notifications/initialized（失败不阻塞）→ POST tools/call（回带 Session-Id）；
+ * JSON-RPC 2.0；响应可能是 JSON 或 SSE（逐行 data: 前缀抽 JSON-RPC）。
+ * 【未验证，待准入后真实账号校准】——测试用注入传输的合成响应覆盖 JSON/SSE 双形态。
+ * 首次 tools/call 前做一次 tools/list 比对：缺工具 → unsupported + detail="tool-missing"。
+ * 错误特征：额度文案 /上限|额度|调用次数/ → quota；HTTP 401/403 → auth。
+ * Token 只作为 Authorization 头存在于内存；错误/日志/导出一律不含 Token。 */
+"use strict";
+
+const PROV_JIN10_REQUIRED_TOOLS = ["get_quote", "get_kline", "list_calendar", "list_flash", "search_flash"];
+
+/* 金十每日额度用尽的报错特征（照金十参考 isQuotaError）。 */
+function provIsQuotaText(msg) {
+  return /上限|额度|调用次数/.test(String(msg == null ? "" : msg));
+}
+
+/* SSE 响应里抽 JSON-RPC 消息：逐行取 data: 前缀，JSON.parse 直到拿到带 result/error 的消息。 */
+function provSseExtract(text) {
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/^data:/.test(line)) continue;
+    const payload = line.slice(5).trim();
+    if (!payload) continue;
+    try {
+      const msg = JSON.parse(payload);
+      if (msg && (msg.result !== undefined || msg.error !== undefined || msg.method !== undefined)) return msg;
+    } catch (e) { /* 非 JSON data 行跳过 */ }
+  }
+  throw mktErr("parse", "jin10 SSE 响应中没有可解析的 JSON-RPC 消息");
+}
+
+/* 从响应字节抽 JSON-RPC 消息：整体是 JSON 或 SSE 两种形态。 */
+function provRpcFromBytes(bytes) {
+  const text = bytes == null ? "" : Buffer.from(bytes).toString("utf8");
+  if (text.slice(0, 1) === "{") return provParseJson(text, "jin10 响应 JSON 解析失败");
+  return provSseExtract(text);
+}
+
+/* ---------- 金十 MCP 客户端（懒连接，失败后 reset 以便下次重试） ----------
+ * 第一层 Token 清洗在客户端出口：所有对外错误消息里 apiKey 原文一律替换为 "sk-…"；
+ * 第二层在源适配器（两层独立，MC-PROV-14）。 */
+function provJin10ClientCreate(opts) {
+  const apiKey = String((opts && opts.apiKey) || "");
+  const transport = opts && opts.transport;
+  let sid = null;
+  let ready = false;
+  let toolsChecked = false;
+  let connecting = null;
+  let nextId = 1;
+
+  function scrubText(text) {
+    const s = String(text == null ? "" : text);
+    if (!apiKey || s.indexOf(apiKey) < 0) return s;
+    return s.split(apiKey).join("sk-\u2026");
+  }
+  function scrubErr(e) {
+    if (e && typeof e.message === "string") {
+      const s = scrubText(e.message);
+      if (s !== e.message) { try { e.message = s; } catch (err) { /* message 只读时放弃 */ } }
+    }
+    return e;
+  }
+
+  function reset() { sid = null; ready = false; toolsChecked = false; connecting = null; }
+
+  function post(body, call) {
+    const headers = {
+      "Content-Type": "application/json",
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer " + apiKey,
+    };
+    if (sid) headers["Mcp-Session-Id"] = sid;
+    return transport.fetch(MARKET_JIN10_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      limitBytes: 1024 * 1024,
+    }, call);
+  }
+
+  function rpcErrMessage(err) {
+    const m = scrubText(err && err.message ? String(err.message) : String(err));
+    return m.length > 120 ? m.slice(0, 120) + "\u2026" : m;
+  }
+
+  async function ensureSession(call) {
+    if (ready) return;
+    if (!apiKey) throw mktErr("unconfigured", "未配置 jin10 Token");
+    if (!connecting) {
+      connecting = (async () => {
+        const res = await post({
+          jsonrpc: "2.0", id: nextId++, method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26", capabilities: {},
+            clientInfo: { name: "zcode-market-engine", version: "1.0.0" },
+          },
+        }, call).catch((e) => { throw scrubErr(e); });
+        let msg;
+        try { msg = provRpcFromBytes(res.bytes); } catch (e) { throw scrubErr(e); }
+        if (msg.error) throw mktErr("invalid_data", "jin10 initialize 失败: " + rpcErrMessage(msg.error));
+        const sidHeader = res.headers && (res.headers["mcp-session-id"] != null ? res.headers["mcp-session-id"] : res.headers["Mcp-Session-Id"]);
+        sid = sidHeader != null ? String(sidHeader) : null;
+        /* notifications/initialized：无 id 通知；202/200 即可，失败不阻塞 */
+        try { await post({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }, call); } catch (e) { /* 忽略 */ }
+        ready = true;
+      })().catch((e) => { reset(); throw e; });
+    }
+    try { await connecting; connecting = null; } catch (e) { connecting = null; throw e; }
+  }
+
+  /* 首次 tools/call 前做一次 tools/list 比对：README/参考实现的工具名不作权威。 */
+  async function ensureTools(call) {
+    if (toolsChecked) return;
+    const res = await post({ jsonrpc: "2.0", id: nextId++, method: "tools/list", params: {} }, call).catch((e) => { throw scrubErr(e); });
+    let msg;
+    try { msg = provRpcFromBytes(res.bytes); } catch (e) { throw scrubErr(e); }
+    if (msg.error) throw mktErr("invalid_data", "jin10 tools/list 失败: " + rpcErrMessage(msg.error));
+    const tools = msg.result && Array.isArray(msg.result.tools) ? msg.result.tools : [];
+    const names = [];
+    for (const t of tools) if (t && typeof t.name === "string") names.push(t.name);
+    for (const required of PROV_JIN10_REQUIRED_TOOLS) {
+      if (names.indexOf(required) < 0) {
+        throw mktErr("unsupported", "jin10 tool missing: " + required, { detail: "tool-missing" });
+      }
+    }
+    toolsChecked = true;
+  }
+
+  async function call(tool, args, call) {
+    await ensureSession(call);
+    await ensureTools(call);
+    
+    let res;
+    try {
+      res = await post({
+        jsonrpc: "2.0", id: nextId++, method: "tools/call",
+        params: { name: tool, arguments: args || {} },
+      }, call);
+    } catch (e) {
+      reset();   // 连接可能已失效，下次重连
+      throw scrubErr(e);
+    }
+    let msg;
+    try { msg = provRpcFromBytes(res.bytes); } catch (e) { reset(); throw scrubErr(e); }
+    if (msg.error) { reset(); throw mktErr("invalid_data", "jin10 " + tool + " 调用失败: " + rpcErrMessage(msg.error)); }
+    const result = msg.result || {};
+    const content = Array.isArray(result.content) ? result.content : [];
+    let text = "";
+    for (const c of content) {
+      if (c && c.type === "text" && typeof c.text === "string") { text = c.text; break; }
+    }
+    if (result.isError) throw mktErr("invalid_data", "jin10 " + tool + " 返回错误: " + scrubText(text.slice(0, 120) || "unknown"));
+    let payload;
+    try { payload = provParseJson(text, "jin10 " + tool + " 返回异常"); } catch (e) { throw scrubErr(e); }
+    if (payload.status !== 200) throw mktErr("invalid_data", "jin10 " + tool + " 上游错误: " + scrubText(payload.message != null ? payload.message : payload.status));
+    return payload.data;
+  }
+
+  return {
+    call,
+    reset,
+    close: async () => { reset(); },
+    /* 测试钩子：探测 tools/list 是否已通过（不外发任何数据） */
+    isReady() { return ready && toolsChecked; },
+  };
+}
+
+/* ---------- 金十源适配器（manifest 声明 + execute 统一签名） ---------- */
+
+function mktJin10SourceCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const byId = Object.create(null);
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.jin10) byId[ins.id] = ins;
+  }
+  const allIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.jin10) allIds.push(ins.id);
+  }
+  /* 每实例唯一用户档 Token（setCredential 注入；替换即整体重建客户端） */
+  let client = null;
+  let clientKey = "";
+
+  function clientFor(call) {
+    const key = String((call && call.credential) || "");
+    if (!client || clientKey !== key) {
+      client = provJin10ClientCreate({ apiKey: key, transport: call.transport });
+      clientKey = key;
+    }
+    return client;
+  }
+
+  const manifest = {
+    id: "jin10",
+    version: "2026.12",
+    authType: "bearer",
+    priority: PROV_DEFAULT_PRIORITY.jin10,
+    attribution: "金十数据",
+    admission: "BLOCKED",
+    rateLimit: { kind: "daily-tool-quota", verified: false },
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "quote.latest", instrumentIds: allIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024 } },
+      { capability: "chart.intraday", instrumentIds: allIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+      { capability: "calendar.economic", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 1024 * 1024 } },
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 1024 * 1024 } },
+      { capability: "news.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 1024 * 1024 } },
+    ],
+  };
+
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && ins.providerSymbols.jin10 ? ins.providerSymbols.jin10 : null;
+  }
+
+  function toQuote(id, d, nowMs) {
+    const o = d == null ? {} : d;
+    const price = provNum(o.close);
+    if (price == null) throw mktErr("invalid_data", "jin10 quote: no close");
+    const ts = provParseBj(String(o.time == null ? "" : o.time).slice(0, 10), String(o.time == null ? "" : o.time).slice(11, 16));
+    const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+    if (bad) throw bad;
+    return provQuote({
+      instrumentId: id,
+      name: o.name == null ? null : String(o.name),
+      price,
+      change: provNum(o.ups_price),
+      changePercent: provNum(o.ups_percent),
+      open: provNum(o.open),
+      high: provNum(o.high),
+      low: provNum(o.low),
+      previousClose: null,            // 上游无昨收字段：null，不由 change 反推
+      volume: provNum(o.volume),
+      providerTimestamp: ts,
+    });
+  }
+
+  /* get_kline：time 是终点、往前取、降序返回；引擎归一为升序。count 合法域 1–100，
+   * 自源内钳位；翻页按 100 根/页由服务层调度。 */
+  function toPoints(d, nowMs) {
+    const rows = d && Array.isArray(d.klines) ? d.klines : [];
+    if (!rows.length) throw mktErr("unavailable", "jin10 kline: empty", { detail: "empty-series" });
+    const points = [];
+    for (const r of rows) {
+      const o = r == null ? {} : r;
+      let ts = provNum(o.time);
+      if (ts != null && ts < 1e12) ts = ts * 1000;   // 金十 time 秒级 → 引擎内部 ms
+      ts = ts == null ? null : Math.floor(ts);
+      const price = provNum(o.close);
+      if (ts == null || price == null) continue;
+      points.push({ timestamp: ts, price, volume: provNum(o.volume) });
+    }
+    points.sort((a, b) => a.timestamp - b.timestamp);
+    let last = -Infinity;
+    for (const p of points) {
+      if (p.timestamp <= last) throw mktErr("invalid_data", "jin10 kline: time not ascending", { detail: "time-order" });
+      const bad = provCheckTimestamp(p.timestamp, nowMs, MKT_LIMITS.intradayMaxAgeMs * 4);
+      if (bad) throw bad;
+      last = p.timestamp;
+    }
+    return points;
+  }
+
+  function toEvents(rows) {
+    const events = [];
+    let latest = null;
+    for (const r of rows == null ? [] : rows) {
+      const o = r == null ? {} : r;
+      const pubTime = String(o.pub_time == null ? "" : o.pub_time);
+      const ts = pubTime ? provParseBj(pubTime.slice(0, 10), pubTime.slice(11, 16)) : null;
+      const title = o.title == null ? null : String(o.title);
+      const star = provNum(o.star);
+      events.push({
+        id: "jin10:" + provStableHash(pubTime + "|" + title),   // 上游无 id：稳定哈希
+        sourceId: "jin10",
+        scheduledAt: ts,
+        timezone: "Asia/Shanghai",
+        title,
+        importance: star != null && star >= 1 && star <= 5 ? star : null,   // 金十 star 1–5 直通
+        actual: o.actual == null ? null : String(o.actual),
+        forecast: o.consensus == null ? null : String(o.consensus),
+        previous: o.previous == null ? null : String(o.previous),
+        unit: null,
+        status: o.actual != null ? "released" : "scheduled",
+        updatedAt: null,
+      });
+      if (ts != null && (latest == null || ts > latest)) latest = ts;
+    }
+    return { events, providerTimestamp: latest };
+  }
+
+  function toFlashItems(rows, keyword) {
+    const items = [];
+    let latest = null;
+    for (const r of rows == null ? [] : rows) {
+      const o = r == null ? {} : r;
+      const time = String(o.time == null ? "" : o.time);
+      let ts = Date.parse(time);
+      if (!Number.isFinite(ts)) ts = provParseBj(time.slice(0, 10), time.slice(11, 16));
+      if (!Number.isFinite(ts)) ts = null;
+      const content = o.content == null ? "" : String(o.content);
+      const title = o.title != null ? String(o.title) : (content.length > 60 ? content.slice(0, 60) : content);
+      items.push({
+        id: "jin10:" + provStableHash(time + "|" + content),
+        providerId: "jin10",
+        publishedAt: ts,               // 真实时间未知不伪造（null）
+        title,
+        summary: content,
+        url: o.url != null && o.url !== "" ? String(o.url) : null,
+        importance: provNum(o.star),
+        tags: keyword != null ? ["search"] : [],
+      });
+      if (ts != null && (latest == null || ts > latest)) latest = ts;
+    }
+    return { items, providerTimestamp: latest };
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const c = clientFor(call);
+    const mapErr = (e) => {
+      /* 第二层 Token 清洗（源适配器出口；与客户端出口相互独立） */
+      if (e && typeof e.message === "string") {
+        const key = String(call.credential || "");
+        if (key && e.message.indexOf(key) >= 0) {
+          try { e.message = e.message.split(key).join("sk-\u2026"); } catch (err) { /* 只读放弃 */ }
+        }
+      }
+      if (e instanceof MarketError) {
+        if (e.httpStatus === 401 || e.httpStatus === 403) return mktErr("auth", "jin10 认证失败：Token 无效或无权限", { httpStatus: e.httpStatus });
+        if (provIsQuotaText(e.message)) return mktErr("quota", "jin10 额度用尽");
+        return e;
+      }
+      if (e && e.code === "cancelled") return mktErr("cancelled");
+      return mktErr("network", "jin10 " + cap + " request failed");
+    };
+    try {
+      if (cap === "quote.latest") {
+        const id = request.instrumentId;
+        const code = symbolFor(id);
+        if (!code) throw mktErr("unsupported", "jin10: no symbol for instrument");
+        const d = await c.call("get_quote", { code }, call);
+        const q = toQuote(id, d, call.now);
+        return { quotes: [q], providerTimestamp: q.providerTimestamp };
+      }
+      if (cap === "chart.intraday") {
+        const id = request.instrumentId;
+        const code = symbolFor(id);
+        if (!code) throw mktErr("unsupported", "jin10: no symbol for instrument");
+        /* get_kline 的 count 合法域是 1–100（超出自源内钳位）；time 是终点、往前取、降序
+         * 返回——引擎归一为升序并按 100 根/页翻页补齐（MC-PROV-13）。 */
+        const want = request.params && request.params.points != null ? Math.max(1, Math.min(480, Math.floor(request.params.points))) : 240;
+        let collected = [];
+        let timeCursor;
+        const maxPages = Math.min(5, Math.ceil(want / 100));
+        for (let page = 0; page < maxPages; page++) {
+          const args = page === 0 ? { code, count: Math.min(100, want) } : { code, count: 100, time: timeCursor };
+          const d = await c.call("get_kline", args, call);
+          const pagePoints = toPoints(d, call.now);
+          for (const p of pagePoints) collected.push(p);
+          collected.sort((a, b) => a.timestamp - b.timestamp);
+          const deduped = [];
+          const seen = Object.create(null);
+          for (const p of collected) {
+            if (seen[p.timestamp]) continue;
+            seen[p.timestamp] = true;
+            deduped.push(p);
+          }
+          collected = deduped;
+          if (collected.length >= want) break;
+          /* get_kline 的 time 参数是秒级终点：翻页游标 = 上一页最旧点（ms）换算秒 − 1 */
+          timeCursor = Math.floor(collected[0].timestamp / 1000) - 1;
+        }
+        const points = collected.slice(-want);
+        return { points, providerTimestamp: points.length ? points[points.length - 1].timestamp : null, warnings: [] };
+      }
+      if (cap === "calendar.economic") {
+        const d = await c.call("list_calendar", {}, call);
+        const out = toEvents(d);
+        return { events: out.events, providerTimestamp: out.providerTimestamp };
+      }
+      if (cap === "news.feed") {
+        const cur = request.params && request.params.cursor != null ? String(request.params.cursor) : null;
+        const d = await c.call("list_flash", cur ? { cursor: cur } : {}, call);
+        const o = d == null ? {} : d;
+        const out = toFlashItems(Array.isArray(o.items) ? o.items : [], null);
+        return {
+          items: out.items,
+          cursor: o.next_cursor != null && o.next_cursor !== "" ? String(o.next_cursor) : null,
+          hasMore: !!(o.has_more),
+          providerTimestamp: out.providerTimestamp,
+        };
+      }
+      if (cap === "news.search") {
+        const kw = request.params && request.params.keyword != null ? String(request.params.keyword) : "";
+        if (!kw) throw mktErr("invalid_data", "jin10 search: empty keyword");
+        const d = await c.call("search_flash", { keyword: kw }, call);
+        const rows = Array.isArray(d) ? d : (d && Array.isArray(d.items) ? d.items : []);
+        const out = toFlashItems(rows, kw);
+        return { items: out.items, cursor: null, hasMore: false, providerTimestamp: out.providerTimestamp };
+      }
+      throw mktErr("unsupported", "jin10: capability not declared");
+    } catch (e) {
+      throw mapErr(e);
+    }
+  }
+
+  return {
+    id: "jin10",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+/* services/00-cache.cjs —— L1 SingleFlight、L2 TTL+LRU（字节记账）、last-good 双桶。
+ * 不发请求、不定时清理（过期在读路径惰性淘汰）。
+ * L2 三桶上限来自总纲 §6；字节记账按 Buffer.byteLength(JSON.stringify(entry))；
+ * L2 + last-good 合计 > 5MB 时先驱 L2（最久未触达），仍超限再驱 last-good——
+ * 保底数据比可再取的新鲜缓存更该留（引擎分册 §2.2）。 */
+"use strict";
+
+function mktCreateFlights() {
+  const inflight = new Map();
+  function merge(key, fn) {
+    if (inflight.has(key)) return inflight.get(key);
+    const p = (async () => {
+      try { return await fn(); } finally {
+        /* 只清自己：代际 fence 后新请求的合并键不被旧代结算误删（M17g 语义） */
+        if (inflight.get(key) === p) inflight.delete(key);
+      }
+    })();
+    inflight.set(key, p);
+    return p;
+  }
+  return {
+    merge,
+    has(key) { return inflight.has(key); },
+    size() { return inflight.size; },
+    clear() { inflight.clear(); },
+  };
+}
+
+function mktCreateCache(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const buckets = { quote: new Map(), intraday: new Map(), calendar: new Map(), news: new Map() };
+  const lastGood = new Map();   // "capability|instrumentId" → {data, timing, generation, lastTouch, bytes}
+  let totalBytes = 0;
+
+  function bucketMax(name) {
+    const v = mktIsOwn(MKT_LIMITS.l2Max, name);
+    return v == null ? 4 : v;
+  }
+
+  function get(bucket, key, ttlMs) {
+    const b = buckets[bucket];
+    if (!b) return null;
+    const e = b.get(key);
+    if (!e) return null;
+    const t = now();
+    if (t - e.fetchedAt >= ttlMs) { b.delete(key); totalBytes -= e.bytes; return null; }   // 惰性淘汰
+    e.lastTouch = t;   // LRU：读命中触达
+    return e;
+  }
+
+  function set(bucket, key, value, fetchedAt) {
+    const b = buckets[bucket];
+    if (!b) return;
+    const old = b.get(key);
+    if (old) { totalBytes -= old.bytes; b.delete(key); }
+    let bytes = 0;
+    try { bytes = Buffer.byteLength(JSON.stringify(value)); } catch (e) { bytes = 0; }
+    const entry = { key, value, fetchedAt, bytes, lastTouch: now() };
+    b.set(key, entry);
+    totalBytes += bytes;
+    /* 桶内 LRU：驱逐最久未触达（区别旧草案的「最旧 at」） */
+    while (b.size > bucketMax(bucket)) {
+      let oldestKey = null, oldestTouch = Infinity;
+      for (const [k, e] of b) { if (e.lastTouch < oldestTouch) { oldestTouch = e.lastTouch; oldestKey = k; } }
+      if (oldestKey == null) break;
+      totalBytes -= b.get(oldestKey).bytes;
+      b.delete(oldestKey);
+    }
+    enforceBudget();
+  }
+
+  function getLastGood(key) {
+    return lastGood.get(key) || null;
+  }
+
+  function setLastGood(key, payload) {
+    const old = lastGood.get(key);
+    if (old) { totalBytes -= old.bytes; lastGood.delete(key); }
+    let bytes = 0;
+    try { bytes = Buffer.byteLength(JSON.stringify(payload)); } catch (e) { bytes = 0; }
+    lastGood.set(key, { data: payload.data, timing: payload.timing, generation: payload.generation, providerId: payload.providerId || null, lastTouch: now(), bytes });
+    totalBytes += bytes;
+    enforceBudget();
+  }
+
+  function clearLastGoodKey(key) {
+    const e = lastGood.get(key);
+    if (e) { totalBytes -= e.bytes; lastGood.delete(key); }
+  }
+
+  /* 字节记账超限：先淘汰 L2（最久未触达），再淘汰 last-good（最久未触达）。 */
+  function enforceBudget() {
+    if (totalBytes <= MKT_LIMITS.memoryBudgetBytes) return;
+    const l2 = [];
+    for (const name of Object.keys(buckets)) {
+      for (const [k, e] of buckets[name]) l2.push({ name, k, e });
+    }
+    l2.sort((a, b) => a.e.lastTouch - b.e.lastTouch);
+    for (const item of l2) {
+      if (totalBytes <= MKT_LIMITS.memoryBudgetBytes) break;
+      totalBytes -= item.e.bytes;
+      buckets[item.name].delete(item.k);
+    }
+    if (totalBytes > MKT_LIMITS.memoryBudgetBytes) {
+      const lg = [];
+      for (const [k, e] of lastGood) lg.push({ k, e });
+      lg.sort((a, b) => a.e.lastTouch - b.e.lastTouch);
+      for (const item of lg) {
+        if (totalBytes <= MKT_LIMITS.memoryBudgetBytes) break;
+        totalBytes -= item.e.bytes;
+        lastGood.delete(item.k);
+      }
+    }
+  }
+
+  function clear() {
+    for (const name of Object.keys(buckets)) buckets[name].clear();
+    lastGood.clear();
+    totalBytes = 0;
+  }
+
+  return {
+    get, set,
+    getLastGood, setLastGood, clearLastGoodKey,
+    clear,
+    bytesUsed() { return totalBytes; },
+    sizes() {
+      const out = {};
+      for (const name of Object.keys(buckets)) out[name] = buckets[name].size;
+      out.lastGood = lastGood.size;
+      return out;
+    },
+  };
+}
+/* services/01-breaker.cjs —— 三态熔断（移植 DSA CircuitBreaker，键扩维）。
+ * 键 = (providerId, capability, market, credentialProfile)。
+ * 状态机：CLOSED --连续 3 次瞬时失败--> OPEN --冷却到期--> 放行单探针 --探针成功(计第 1 次
+ * 有效结果)--> PROBING --再 1 次有效结果（稳定期共 2 次）--> CLOSED；探针或 PROBING 任何
+ * 失败/超时/取消 --> OPEN（冷却继续按阶梯增长）。
+ * 瞬时失败 = timeout/network/http/parse/invalid_data；unsupported/unconfigured/budget/
+ * cancelled 不计；auth/quota/rate_limit 走各自冻结。
+ * 冷却 60s 起，每次开闸 ×2 上限 30min，加有界抖动 jitter()×0.1×cooldown（测试注入 0 复现）。
+ * auth 冻结到凭据变更；quota 暂停到明确恢复（无自动换日解锁）；rate_limit 冻结到
+ * Retry-After（缺省 60s），到期自动回 CLOSED 并清计数。 */
+"use strict";
+
+const SVC_TRANSIENT_CODES = ["timeout", "network", "http", "parse", "invalid_data"];
+
+function mktBreakerKey(providerId, capability, market, profile) {
+  return providerId + "|" + capability + "|" + (market || "global") + "|" + (profile || "anon");
+}
+
+function mktCreateBreaker(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const jitter = opts && typeof opts.jitter === "function" ? opts.jitter : Math.random;
+  const states = new Map();
+
+  function st(key) {
+    let v = states.get(key);
+    if (!v) {
+      v = { state: "closed", failures: 0, cooldownMs: 0, openUntil: 0, probe: false, stable: 0, freeze: null, freezeUntil: 0 };
+      states.set(key, v);
+    }
+    return v;
+  }
+
+  function resetToClosed(v) {
+    v.state = "closed"; v.failures = 0; v.stable = 0; v.probe = false; v.openUntil = 0;
+    v.cooldownMs = 0;
+  }
+
+  function toOpen(v) {
+    v.cooldownMs = v.cooldownMs
+      ? Math.min(MKT_LIMITS.breaker.cooldownMaxMs, v.cooldownMs * 2)
+      : MKT_LIMITS.breaker.cooldownBaseMs;
+    let cd = v.cooldownMs;
+    const j = jitter();
+    if (j > 0) cd = Math.round(cd * (1 + j * MKT_LIMITS.breaker.jitterFraction));
+    v.state = "open";
+    v.openUntil = now() + cd;
+    v.probe = false;
+    v.stable = 0;
+    v.failures = 0;
+  }
+
+  /* 请求闸门：返回 {allowed:true, probe?} 或 {allowed:false, detail, openUntil?, retryAt?} */
+  function gate(key) {
+    const v = st(key);
+    const t = now();
+    if (v.freeze === "auth") return { allowed: false, detail: "auth-frozen" };
+    if (v.freeze === "quota") return { allowed: false, detail: "quota-paused" };
+    if (v.freeze === "rate") {
+      if (t < v.freezeUntil) return { allowed: false, detail: "rate-limit", retryAt: v.freezeUntil };
+      v.freeze = null; v.freezeUntil = 0; v.failures = 0;   // 到期自动回 CLOSED 计数清零
+    }
+    if (v.state === "open") {
+      if (t < v.openUntil) return { allowed: false, detail: "circuit-open", openUntil: v.openUntil };
+      v.state = "probing"; v.probe = true; v.stable = 0;   // HALF_OPEN 只放行一个探针
+      return { allowed: true, probe: true };
+    }
+    if (v.state === "probing") {
+      /* 探针在途 → 其余请求不并发探测；探针已成功（稳定期）→ 放行常规请求（其结果
+       * 计第 2 次有效结果，成功即 CLOSED、失败回 OPEN）。 */
+      return v.probe ? { allowed: false, detail: "circuit-open", probeBusy: true } : { allowed: true };
+    }
+    return { allowed: true };
+  }
+
+  function recordSuccess(key) {
+    const v = st(key);
+    if (v.state === "probing") {
+      v.stable++;          // 探针成功计第 1 次有效结果
+      v.probe = false;     // 稳定期放行常规请求
+      if (v.stable >= 2) resetToClosed(v);   // 再 1 次有效结果（共 2 次）→ CLOSED
+      return;
+    }
+    resetToClosed(v);
+  }
+
+  function recordFailure(key, code, extra) {
+    const v = st(key);
+    if (code === "auth") { v.freeze = "auth"; v.probe = false; v.state = "closed"; v.failures = 0; return; }
+    if (code === "quota") { v.freeze = "quota"; v.probe = false; v.state = "closed"; v.failures = 0; return; }
+    if (code === "rate_limit") {
+      const wait = extra && extra.retryAfterMs != null ? Math.max(0, extra.retryAfterMs) : MKT_LIMITS.rateLimitDefaultMs;
+      v.freeze = "rate"; v.freezeUntil = now() + wait; v.probe = false;
+      return;
+    }
+    if (SVC_TRANSIENT_CODES.indexOf(code) < 0) return;   // unsupported/unconfigured/budget/cancelled 不计
+    if (v.state === "probing") { toOpen(v); return; }    // 稳定期失败 → OPEN（冷却阶梯继续）
+    v.failures++;
+    if (v.failures >= MKT_LIMITS.breaker.failureThreshold) toOpen(v);
+  }
+
+  /* 超时/取消在稳定期的转回 OPEN（DSA record_inconclusive 语义）。 */
+  function recordInconclusive(key) {
+    const v = st(key);
+    if (v.state === "probing") toOpen(v);
+  }
+
+  /* 凭据变更 / probe 动作：解除该凭据档的 auth/quota 冻结。 */
+  function resumeProfile(profile) {
+    const suffix = "|" + (profile || "anon");
+    for (const [key, v] of states) {
+      if (key.endsWith(suffix) && (v.freeze === "auth" || v.freeze === "quota")) {
+        v.freeze = null; v.freezeUntil = 0;
+      }
+    }
+  }
+
+  function clear() { states.clear(); }
+
+  function snapshotFor(key) {
+    const v = states.get(key);
+    if (!v) return { state: "closed", openUntil: null, halfOpenProbe: false, freeze: null };
+    return {
+      state: v.freeze === "auth" ? "frozen-auth" : v.freeze === "quota" ? "frozen-quota" : v.freeze === "rate" ? "frozen-rate" : v.state,
+      openUntil: v.state === "open" && v.openUntil > now() ? v.openUntil : null,
+      halfOpenProbe: v.probe,
+      freeze: v.freeze,
+    };
+  }
+
+  return { gate, recordSuccess, recordFailure, recordInconclusive, resumeProfile, clear, snapshotFor };
+}
+/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的实际网络请求，失败也计）；
+ * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
+ * 金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误不外显为失败）。
+ * 换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，不落盘）。
+ * 不查询服务端余额。 */
+"use strict";
+
+function mktCreateBudget(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const store = opts && opts.budgetStore && typeof opts.budgetStore === "object" ? opts.budgetStore : null;
+  const counts = new Map();   // "provider|capability|day" → n
+  let globalDay = null;
+  let globalCount = 0;
+  let loaded = false;
+
+  function bjDayOf(ms) {
+    return new Date((ms == null ? Date.now() : ms) + 8 * 3600e3).toISOString().slice(0, 10);
+  }
+
+  function day() {
+    const d = bjDayOf(now());
+    if (d !== globalDay) { globalDay = d; globalCount = 0; prune(d); }
+    return d;
+  }
+
+  function prune(today) {
+    if (counts.size < 256) return;
+    for (const k of Array.from(counts.keys())) {
+      if (k.slice(k.length - 10) !== today) counts.delete(k);
+    }
+  }
+
+  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）；
+   * 免费源每能力 3000。返回 null 表示该能力不设本地预算。 */
+  function limitOf(providerId, capability) {
+    if (providerId === "jin10") return mktIsOwn(MKT_DAILY_BUDGET.jin10, capability);
+    return MKT_DAILY_BUDGET.freePerCapability;
+  }
+
+  function hasHeadroom(providerId, capability) {
+    const d = day();
+    if (globalCount >= MKT_DAILY_BUDGET.global) return false;
+    const limit = limitOf(providerId, capability);
+    if (limit == null) return true;
+    return (counts.get(providerId + "|" + capability + "|" + d) || 0) < limit;
+  }
+
+  /* 发起即计：进入候选链的实际请求（含注定失败的）。 */
+  function count(providerId, capability) {
+    const d = day();
+    globalCount++;
+    const limit = limitOf(providerId, capability);
+    if (limit != null) {
+      const k = providerId + "|" + capability + "|" + d;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    persist();
+    return { day: d };
+  }
+
+  function usageOf(providerId) {
+    const d = day();
+    const out = {};
+    let used = 0;
+    for (const [k, n] of counts) {
+      const parts = k.split("|");
+      if (parts[0] === providerId && parts[2] === d) { out[parts[1]] = n; used += n; }
+    }
+    return { day: d, counts: out, used };
+  }
+
+  function totalUsed() {
+    day();
+    return globalCount;
+  }
+
+  function snapshot() {
+    const providers = {};
+    for (const [k, n] of counts) providers[k] = n;
+    return { day: globalDay, global: globalCount, providers };
+  }
+
+  function apply(s) {
+    if (!s || typeof s !== "object") return;
+    if (typeof s.day !== "string" || s.day !== bjDayOf(now())) return;   // 旧日计数直接作废
+    globalDay = s.day;
+    globalCount = typeof s.global === "number" && Number.isSafeInteger(s.global) && s.global >= 0 ? s.global : 0;
+    if (s.providers && typeof s.providers === "object") {
+      for (const k of Object.keys(s.providers)) {
+        const n = Number(s.providers[k]);
+        if (Number.isSafeInteger(n) && n >= 0 && /^[A-Za-z0-9_.:-]+\|[A-Za-z0-9_.:-]+\|\d{4}-\d{2}-\d{2}$/.test(k)) {
+          counts.set(k, n);
+        }
+      }
+    }
+  }
+
+  function load() {
+    if (loaded || !store || typeof store.load !== "function") return;
+    loaded = true;
+    try {
+      const r = store.load();
+      if (r && typeof r.then === "function") r.then(apply).catch(() => { /* 持久化失败不阻塞 */ });
+      else apply(r);
+    } catch (e) { /* 自吞 */ }
+  }
+
+  function persist() {
+    if (!store || typeof store.save !== "function") return;
+    try {
+      const r = store.save(snapshot());
+      if (r && typeof r.catch === "function") r.catch(() => { /* 自吞 */ });
+    } catch (e) { /* 自吞 */ }
+  }
+
+  return { limitOf, hasHeadroom, count, usageOf, totalUsed, load, snapshot };
+}
+/* services/03-scheduler.cjs —— 需求租约、自续约定时器、优先级、并发闸、deadline、降频。
+ * - 自续约定时器：所有周期行为在 tick 结算后 setTimeout 续约；没有 per-subscriber
+ *   setInterval（D15）；disable()/dispose() 同步清空待触发定时器。
+ * - 需求租约：demand.expiresAt 过期即回收；unsubscribe 立即回收；订阅数 ≤64。
+ * - 优先级：priority=0（前台）先于 1（后台）；并发闸内交替放行避免后台饥饿。
+ * - 并发闸：全局 4、单源 2，覆盖 UI / MCP / 手动刷新。
+ * - 降频：hidden 暂停；background TTL×4；同一资产连续 3 次刷新 providerTimestamp 无前进
+ *   → 间隔 ×2，上限 15min，恢复前进立即还原。
+ * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */
+"use strict";
+
+/* 并发闸（全局 4 / 单源 2）：acquire 返回 Promise；release 唤醒下一个等待者。
+ * 优先级：前台优先，但每两次放行至少让一次给后台（避免饥饿）。 */
+function mktCreateGates() {
+  const globalLimit = MKT_LIMITS.concurrency.global;
+  const perProviderLimit = MKT_LIMITS.concurrency.perProvider;
+  let globalUsed = 0;
+  const perProvider = new Map();
+  const waiters = [];
+  let lastWakeWasForeground = false;
+
+  function pump() {
+    while (globalUsed < globalLimit && waiters.length) {
+      /* 只考虑「该源还有空位」的等待者；优先级：前台优先，但每两次放行至少让一次给后台。 */
+      const eligible = [];
+      for (let i = 0; i < waiters.length; i++) {
+        if ((perProvider.get(waiters[i].providerId) || 0) < perProviderLimit) eligible.push(i);
+      }
+      if (!eligible.length) break;
+      const hiList = eligible.filter((i) => waiters[i].priority === 0);
+      const bgList = eligible.filter((i) => waiters[i].priority === 1);
+      let idx;
+      if (hiList.length && bgList.length) idx = lastWakeWasForeground ? bgList[0] : hiList[0];
+      else if (hiList.length) idx = hiList[0];
+      else idx = bgList[0];
+      lastWakeWasForeground = waiters[idx].priority === 0;
+      const w = waiters.splice(idx, 1)[0];
+      globalUsed++;
+      perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
+      w.resolve();
+    }
+  }
+
+  function acquire(providerId, priority) {
+    return new Promise((resolve) => {
+      waiters.push({ providerId, priority: priority === 1 ? 1 : 0, resolve });
+      pump();
+    });
+  }
+
+  function release(providerId) {
+    const n = perProvider.get(providerId) || 0;
+    if (n > 0) perProvider.set(providerId, n - 1); else perProvider.set(providerId, 0);
+    if (globalUsed > 0) globalUsed--;
+    pump();
+  }
+
+  /* 停用：放行全部等待者（它们过代际检查后自行以 cancelled 收场），不留挂起句柄。 */
+  function cancelAll() {
+    const list = waiters.splice(0, waiters.length);
+    for (const w of list) {
+      globalUsed++;
+      perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
+      try { w.resolve(); } catch (e) { /* 自吞 */ }
+    }
+    lastWakeWasForeground = false;
+  }
+
+  function stats() {
+    const providers = {};
+    for (const [k, v] of perProvider) if (v > 0) providers[k] = v;
+    return { global: globalUsed, providers };
+  }
+  function waiting() { return waiters.length; }
+
+  return { acquire, release, cancelAll, stats, waiting };
+}
+
+function mktCreateScheduler(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const collectDue = opts && typeof opts.collectDue === "function" ? opts.collectDue : null;
+  const intervalFor = opts && typeof opts.intervalFor === "function" ? opts.intervalFor : () => MKT_TTL.chipMs;
+  let timer = null;
+  let disposed = false;
+  let lastTickAt = now();
+  const demands = new Map();   // subscriberId → demand
+  const nextAt = new Map();    // "capability|instrumentId" → epoch ms（发出后置为将来）
+  const stalls = new Map();    // "capability|instrumentId" → {lastTs, missed}
+
+  function setDemands(map) {
+    demands.clear();
+    for (const [k, v] of map) demands.set(k, v);
+    scheduleNext();
+  }
+
+  function clearDemands() {
+    demands.clear();
+    nextAt.clear();
+    stalls.clear();
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+
+  function stallFactor(capability, missedCount) {
+    if (missedCount < MKT_LIMITS.backoff.stallThreshold) return 1;
+    const doublings = Math.floor(missedCount / MKT_LIMITS.backoff.stallThreshold);
+    const base = Math.max(1000, intervalFor(capability));
+    return Math.min(MKT_LIMITS.backoff.maxIntervalMs / base, Math.pow(MKT_LIMITS.backoff.factor, doublings));
+  }
+
+  function intervalForKey(capability, id) {
+    const base = Math.max(1000, intervalFor(capability));
+    const s = stalls.get(capability + "|" + id);
+    const missed = s ? s.missed : 0;
+    return Math.min(MKT_LIMITS.backoff.maxIntervalMs, base * stallFactor(capability, missed));
+  }
+
+  /* tick：收集到期工作并逐项发出（collectDue 回调 facade）；发出即把 nextAt 推到下一周期，
+   * 不等结算——在途由并发闸与 SingleFlight 兜住。睡眠恢复（时钟大步进）天然合并为一次。 */
+  function tick() {
+    if (disposed) return;
+    const t = now();
+    const jumped = t - lastTickAt > MKT_LIMITS.sleepJumpMs;   // 合并到期排程，不补发积压
+    lastTickAt = t;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!collectDue) return;
+    /* 过期租约回收 */
+    for (const [sid, d] of demands) {
+      if (d.expiresAt != null && d.expiresAt <= t) demands.delete(sid);
+    }
+    const due = [];
+    for (const d of demands.values()) {
+      if (disposed) break;
+      if (d.visibility === "hidden") continue;               // hidden 暂停采集
+      if (!Array.isArray(d.capabilities)) continue;
+      for (const cap of d.capabilities) {
+        const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+        for (const id of ids) {
+          const key = cap + "|" + (id == null ? "" : id);
+          let at = nextAt.get(key);
+          if (at === undefined) at = 0;                      // 新订阅：首个周期立即
+          if (at <= t) {
+            const interval = intervalForKey(cap, id == null ? "" : id) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
+            nextAt.set(key, t + interval);
+            due.push({ demand: d, capability: cap, instrumentId: id });
+          }
+        }
+      }
+    }
+    if (due.length) {
+      try { collectDue(due); } catch (e) { /* 回调自吞，排程继续 */ }
+    }
+    scheduleNext();
+  }
+
+  function scheduleNext() {
+    if (disposed) return;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!demands.size) return;
+    const t = now();
+    let minAt = Infinity;
+    for (const d of demands.values()) {
+      if (d.visibility === "hidden") continue;
+      if (d.expiresAt != null && d.expiresAt <= t) continue;
+      if (!Array.isArray(d.capabilities)) continue;
+      for (const cap of d.capabilities) {
+        const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+        for (const id of ids) {
+          const key = cap + "|" + (id == null ? "" : id);
+          const at = nextAt.has(key) ? nextAt.get(key) : t;
+          if (at < minAt) minAt = at;
+        }
+      }
+    }
+    if (!Number.isFinite(minAt)) return;
+    const delay = Math.max(1, minAt - t);
+    timer = setTimeout(tick, delay);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }
+
+  /* 结算回填：providerTimestamp 前进 → 立即还原降频；停滞 → 连续计数
+   * （每满 3 次后续周期的间隔 ×2，上限 15min，由 intervalForKey 在下次排程时生效）。 */
+  function noteResult(capability, instrumentId, providerTimestamp) {
+    const key = capability + "|" + (instrumentId == null ? "" : instrumentId);
+    const s = stalls.get(key) || { lastTs: null, missed: 0 };
+    if (providerTimestamp != null && (s.lastTs == null || providerTimestamp > s.lastTs)) {
+      s.lastTs = providerTimestamp;
+      s.missed = 0;
+    } else {
+      s.missed++;
+    }
+    stalls.set(key, s);
+  }
+
+  function dispose() {
+    disposed = true;
+    clearDemands();
+  }
+
+  return {
+    setDemands, clearDemands, tick, noteResult, dispose,
+    demandCount() { return demands.size; },
+    nextDueAt() {
+      const t = now();
+      let minAt = Infinity;
+      for (const d of demands.values()) {
+        if (d.visibility === "hidden") continue;
+        if (!Array.isArray(d.capabilities)) continue;
+        for (const cap of d.capabilities) {
+          const ids = Array.isArray(d.ids) && d.ids.length ? d.ids : [null];
+          for (const id of ids) {
+            const key = cap + "|" + (id == null ? "" : id);
+            const at = nextAt.has(key) ? nextAt.get(key) : t;
+            if (at < minAt) minAt = at;
+          }
+        }
+      }
+      return Number.isFinite(minAt) ? minAt : null;
+    },
+  };
+}
+/* services/04-router.cjs —— 路由与回退。
+ * 候选链 = registry 中声明了 (capability × 资产) ∧ 已启用 ∧ 未熔断/冻结 ∧ 预算未超 ∧
+ * 并发闸有位的源；截断到前 3 个。逐个尝试：成功 → 校验归一 → 返回；瞬时失败 → 记熔断、
+ * 试下一候选；budget 静默让位；auth/quota/rate_limit 冻结后下一候选；unconfigured 跳过。
+ * fallbackFrom 按顺序记录「尝试过且失败」或「因熔断/预算被跳过」的 providerId（一轮内不重复）。
+ * 不绕过熔断/预算/并发；deadline 剩余不足一个最小请求直接 deadline-exhausted，不超发。 */
+"use strict";
+
+const SVC_MIN_REQUEST_MS = 500;   // 剩余预算低于该值视为无法完成一个最小请求
+
+function mktCreateRouter(env) {
+  const now = env.now;
+  const registryGet = env.registryGet;         // () → {providers, routes, instruments}
+  const enabledGet = env.enabledGet;           // () → {providerId:true}
+  const breaker = env.breaker;
+  const budget = env.budget;
+  const gates = env.gates;
+  const metrics = env.metrics;
+  const validate = env.validate;               // (capability, payload, request) → throws invalid_data
+  const credentialGet = env.credentialGet;     // (profile) → string|null
+  const profileFor = env.profileFor;           // (providerId) → "jin10"|"anon"
+  const fencedGet = env.fencedGet;             // (profile) → bool（已 fence 则丢弃后续尝试）
+
+  function chainFor(capability, request) {
+    const registry = registryGet();
+    const enabled = enabledGet();
+    const order = registry.routes && registry.routes[capability] ? registry.routes[capability] : [];
+    const byId = new Map();
+    for (const p of registry.providers) byId.set(p.id, p);
+    const chain = [];
+    for (const pid of order) {
+      const p = byId.get(pid);
+      if (!p || enabled[p.id] !== true) continue;
+      if (capability === "quote.batch") {
+        const ids = request.instrumentIds || [];
+        let all = ids.length > 0;
+        for (const id of ids) { if (!p.declares(capability, id)) { all = false; break; } }
+        if (!all) continue;                    // 未声明逐项能力：静默跳过，不记 fallbackFrom
+      } else if (!p.declares(capability, request.instrumentId || null)) {
+        continue;                              // 未声明的 (capability, 资产) 不路由（不计全源故障）
+      }
+      chain.push(p);
+      if (chain.length >= MKT_LIMITS.candidatesMax) break;   // 候选上限 3
+    }
+    return chain;
+  }
+
+  async function run(request) {
+    const chain = chainFor(request.capability, request);
+    if (!chain.length) {
+      return { ok: false, fallbackFrom: [], error: mktErr("unavailable", "no approved provider", { detail: "no-approved-provider" }) };
+    }
+    const fallbackFrom = [];
+    let lastErr = null;
+    let cancelled = false;
+    for (const p of chain) {
+      const profile = profileFor(p.id);
+      if (fencedGet(profile, request.fenceSnapshot)) { cancelled = true; break; }
+      /* 熔断闸门 */
+      const market = request.instrument ? request.instrument.market : "global";
+      const bkey = mktBreakerKey(p.id, request.capability, market, profile);
+      const g = breaker.gate(bkey);
+      if (!g.allowed) {
+        lastErr = mktErr("unavailable", "provider unavailable", { detail: g.detail || "circuit-open" });
+        if (g.retryAt != null) lastErr.retryAt = g.retryAt;
+        if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        continue;
+      }
+      /* 凭据 */
+      const needsCred = !!(p.manifest && p.manifest.authType && p.manifest.authType !== "none");
+      const cred = needsCred ? credentialGet(profile) : null;
+      if (needsCred && !cred) {
+        lastErr = mktErr("unconfigured", "credential missing for " + profile);
+        if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        continue;
+      }
+      /* 预算（先看余量；发起才计数） */
+      if (!budget.hasHeadroom(p.id, request.capability)) {
+        lastErr = mktErr("budget", "local daily budget reached");
+        if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        continue;
+      }
+      /* deadline：剩余不足以完成一个最小请求 → 不超发 */
+      const remaining = request.deadlineAt - now();
+      if (remaining < SVC_MIN_REQUEST_MS) {
+        lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
+        break;
+      }
+      /* 并发闸（全局 4 / 单源 2） */
+      await gates.acquire(p.id, request.priority);
+      const afterWait = request.deadlineAt - now();
+      if (fencedGet(profile, request.fenceSnapshot) || (request.signal && request.signal.aborted)) {
+        gates.release(p.id);
+        cancelled = true;
+        break;
+      }
+      if (afterWait < SVC_MIN_REQUEST_MS) {
+        gates.release(p.id);
+        lastErr = mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" });
+        if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        break;
+      }
+      /* 游标绑定：news 游标只回给绑定的 provider；绑定缺失（跨源/跨代/跨 feed）一律首屏
+       * （契约分册 §3：旧草案把金十游标喂给东财 sortEnd 是真 bug，类型上禁止）。 */
+      const cursorBound = !!(request.cursorBinding && request.cursorBinding.providerId === p.id);
+      const reqForProvider = request.params && request.params.cursor != null && !cursorBound
+        ? Object.assign({}, request.params, { cursor: null })
+        : request.params;
+      budget.count(p.id, request.capability);   // 发起即计（失败也计）
+      metrics.counters.upstreamRequests++;
+      const call = {
+        transport: env.transportGet(),
+        signal: request.signal || null,
+        deadlineMs: Math.min(MKT_LIMITS.requestMs, afterWait),
+        now: now(),
+        credential: cred,
+        profile,
+      };
+      const t0 = now();
+      try {
+        const payload = await p.execute({
+          capability: request.capability,
+          instrumentId: request.instrumentId || null,
+          instrument: request.instrument || null,
+          instrumentIds: request.instrumentIds || null,
+          params: reqForProvider || {},
+        }, call);
+        metrics.recordLatency(Math.max(0, now() - t0));
+        if (validate) validate(request.capability, payload, request);   // 漂移 → invalid_data（瞬败）
+        breaker.recordSuccess(bkey);
+        gates.release(p.id);
+        return { ok: true, payload, providerId: p.id, fallbackFrom };
+      } catch (e) {
+        gates.release(p.id);
+        const err = e instanceof MarketError ? e : mktErr("network", "provider failed");
+        if (err.code === "cancelled" || (request.signal && request.signal.aborted)) {
+          breaker.recordInconclusive(bkey);
+          cancelled = true;
+          lastErr = err.code === "cancelled" ? err : mktErr("cancelled");
+          break;
+        }
+        if (err.code === "timeout") breaker.recordInconclusive(bkey);
+        else breaker.recordFailure(bkey, err.code, { retryAfterMs: err.retryAfterMs });
+        if (err.code === "rate_limit" && err.retryAt == null && err.retryAfterMs != null) {
+          err.retryAt = now() + err.retryAfterMs;   // 结果里的 retryAt 回传（总纲 §7）
+        }
+        if (SVC_TRANSIENT_CODES.indexOf(err.code) >= 0) metrics.counters.failures++;
+        lastErr = err;
+        if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
+        /* unsupported/parse 等继续下一候选；cancelled 已 break */
+        if (err.code === "unsupported") continue;
+      }
+    }
+    /* 链尾：budget 静默让位不可用时并入 unavailable（契约分册 §7），detail 保留区分。 */
+    let finalErr = lastErr || mktErr("unavailable", "all candidates failed");
+    if (finalErr.code === "budget") finalErr = mktErr("unavailable", "local budget exhausted", { detail: "budget" });
+    return { ok: false, cancelled, fallbackFrom, error: finalErr };
+  }
+
+  return { run, chainFor };
+}
+/* services/05-facade.cjs —— 服务门面 mktCreateService(deps)（总纲 §4.1 冻结签名）。
+ * deps 全部可注入：now / transport / lookupImpl / registry / budgetStore / jitter / log /
+ * onEvent（另有 admission/config 供 registry 重建）。硬规则：
+ * - disable()/dispose() 返回时不留定时器、socket、句柄、在途请求；
+ * - 旧 generation 的迟到结果既不写缓存也不发事件；
+ * - 凭据撤销只重置对应凭据档的代际，不重置本地预算；
+ * - refresh() 绕过 L2 TTL，不绕过熔断/预算/并发。 */
+"use strict";
+
+function mktCreateService(deps) {
+  const d = deps == null ? {} : deps;
+  const now = typeof d.now === "function" ? d.now : Date.now;
+  const jitter = typeof d.jitter === "function" ? d.jitter : Math.random;
+  const log = d.log && typeof d.log === "object" ? d.log : { info() {}, warn() {}, error() {} };
+  const onEvent = typeof d.onEvent === "function" ? d.onEvent : null;
+  const admissionTable = Array.isArray(d.admission) && d.admission.length ? d.admission : MARKET_PROVIDER_ADMISSION;
+  const transportRef = d.transport || null;
+
+  let disposed = false;
+  let enabled = false;
+  let generation = 1;
+  const startedAt = now();
+  const epochs = new Map();          // credentialProfile → epoch（凭据档代际）
+  const credentials = new Map();     // profile → token string|null
+  const enabledSet = Object.create(null);   // providerId → true
+  let refreshBaseSeconds = 30;
+  let routeOverride = null;
+  const initialConfig = d.config == null ? {} : d.config;
+  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: admissionTable });
+  configProvidersInto(initialConfig);
+
+  const cache = mktCreateCache({ now });
+  const flights = mktCreateFlights();
+  const breaker = mktCreateBreaker({ now, jitter });
+  const budget = mktCreateBudget({ now, budgetStore: d.budgetStore });
+  const gates = mktCreateGates();
+  const metrics = mktCreateMetrics({ now });
+  const demands = new Map();         // subscriberId → demand
+  const newsPages = new Map();       // queryHash → {providerId, cursor, hasMore, generation}
+  let subSeq = 0;
+
+  const router = mktCreateRouter({
+    now,
+    registryGet: () => registry,
+    enabledGet: () => enabledSet,
+    breaker,
+    budget,
+    gates,
+    metrics,
+    validate: validatePayload,
+    credentialGet: (profile) => (credentials.has(profile) ? credentials.get(profile) : null),
+    profileFor,
+    fencedGet(profile, snap) {
+      if (disposed) return true;
+      if (!snap) return false;
+      const s = mktIsOwn(snap, profile);
+      return s != null && s !== epochOf(profile);
+    },
+    transportGet: () => transportRef,
+  });
+
+  function profileFor(providerId) {
+    const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
+    return p || "anon";
+  }
+  function epochOf(profile) {
+    return epochs.has(profile) ? epochs.get(profile) : 0;
+  }
+  function bumpEpoch(profile) {
+    epochs.set(profile, (epochs.get(profile) || 0) + 1);
+    generation++;
+    for (const dm of demands.values()) dm.generation = generation;
+  }
+
+  function configProvidersInto(cfg) {
+    const providers = cfg && cfg.providers && typeof cfg.providers === "object" ? cfg.providers : {};
+    for (const key of Object.keys(enabledSet)) delete enabledSet[key];
+    for (const rec of admissionTable) {
+      if (!rec || rec.admission !== "APPROVED") continue;
+      const c = mktIsOwn(providers, rec.id);
+      if (c && c.enabled === true) enabledSet[rec.id] = true;
+    }
+    if (typeof cfg.refreshBaseSeconds === "number" && Number.isFinite(cfg.refreshBaseSeconds)) {
+      refreshBaseSeconds = Math.min(120, Math.max(30, Math.floor(cfg.refreshBaseSeconds)));
+    }
+    if (cfg.routes && typeof cfg.routes === "object") routeOverride = cfg.routes;
+  }
+
+  /* ---------- 事件 ---------- */
+
+  function emitUpdate(evtBase) {
+    if (disposed || !onEvent || !enabled) return;
+    const evt = {
+      type: "update",
+      at: now(),
+      generation,
+      capability: evtBase.capability || null,
+      instrumentIds: evtBase.instrumentIds || [],
+      providerId: evtBase.providerId || null,
+    };
+    for (const dm of demands.values()) {
+      if (dm.generation !== generation) continue;                    // 旧代需求不投递
+      if (Array.isArray(dm.capabilities) && dm.capabilities.indexOf(evt.capability) < 0) continue;
+      if (Array.isArray(dm.ids) && dm.ids.length && evt.instrumentIds.length &&
+        !evt.instrumentIds.some((id) => dm.ids.indexOf(id) >= 0)) continue;
+      try { onEvent(Object.assign({}, evt, { subscriberId: dm.subscriberId })); } catch (e) { /* 回调自吞 */ }
+    }
+  }
+
+  function emitSystem(type, providerId) {
+    if (disposed || !onEvent) return;
+    try {
+      onEvent({ type, at: now(), generation, providerId: providerId || null, capability: null, instrumentIds: [] });
+    } catch (e) { /* 自吞 */ }
+  }
+
+  /* ---------- 查询校验与键 ---------- */
+
+  function validateQuery(queryArg) {
+    const q = queryArg == null ? {} : queryArg;
+    if (!q || typeof q !== "object") return { ok: false, reason: "query-not-object" };
+    const capability = q.capability;
+    if (typeof capability !== "string" || MKT_CAPABILITIES_STAGE_A.indexOf(capability) < 0) {
+      return { ok: false, reason: "unknown-capability" };
+    }
+    const pv = mktValidateQueryParams(capability, q.params);
+    if (!pv.ok) return { ok: false, reason: pv.reason };
+    if (capability !== "instrument.search" && capability !== "calendar.economic" &&
+      capability !== "news.feed" && capability !== "news.search" && capability !== "quote.batch" &&
+      !q.instrumentId) {
+      return { ok: false, reason: "missing:instrumentId" };
+    }
+    if (q.instrumentId != null && typeof q.instrumentId !== "string") return { ok: false, reason: "type:instrumentId" };
+    const requestId = mktValidateRequestId(q.requestId);
+    if (requestId == null) return { ok: false, reason: "type:requestId" };
+    const qr = q.qualityRequirement == null ? null : String(q.qualityRequirement);
+    if (qr != null && qr !== "fresh") return { ok: false, reason: "enum:qualityRequirement" };
+    return {
+      ok: true,
+      query: {
+        capability,
+        instrumentId: q.instrumentId || null,
+        instrumentIds: pv.normalized.instrumentIds || null,
+        params: pv.normalized,
+        requestId,
+        qualityRequirement: qr,
+      },
+    };
+  }
+
+  function cacheKeyOf(capability, q) {
+    if (capability === "quote.latest") return { bucket: "quote", key: q.instrumentId, idKey: q.instrumentId };
+    if (capability === "quote.batch") {
+      const ids = (q.instrumentIds || []).slice().sort();
+      return { bucket: "quote", key: "batch|" + ids.join(","), idKey: "batch:" + ids.join(",") };
+    }
+    if (capability === "chart.intraday") {
+      const range = q.params && q.params.range ? q.params.range : "1d";
+      return { bucket: "intraday", key: q.instrumentId + "|" + range, idKey: q.instrumentId + "|" + range };
+    }
+    if (capability === "calendar.economic") {
+      const range = q.params && q.params.range ? q.params.range : "today";
+      const kw = q.params && q.params.keyword ? q.params.keyword : "";
+      return { bucket: "calendar", key: range + "|" + kw, idKey: "cal:" + range + "|" + kw };
+    }
+    if (capability === "news.feed" || capability === "news.search") {
+      const hash = svcStableHash(capability + "|" + JSON.stringify(q.params || {}));
+      /* feedHash 是不含 cursor 的 feed 身份：游标绑定（NewsPage.cursor）只在
+       * 同 provider + 同 feed + 同 generation 下可用（契约分册 §3）。 */
+      const feedParams = Object.assign({}, q.params || {});
+      delete feedParams.cursor;
+      const feedHash = svcStableHash(capability + "|" + JSON.stringify(feedParams));
+      return { bucket: "news", key: hash, idKey: "news:" + feedHash, queryHash: feedHash };
+    }
+    return { bucket: "quote", key: String(q.instrumentId || ""), idKey: String(q.instrumentId || "") };
+  }
+
+  function ttlMsFor(capability, scenario, visibility) {
+    let ttl;
+    if (capability === "quote.latest") ttl = scenario === "chip" ? refreshBaseSeconds * 1000 : MKT_TTL.watchlistMs;
+    else if (capability === "quote.batch") ttl = MKT_TTL.watchlistMs;
+    else if (capability === "chart.intraday") ttl = MKT_TTL.intradayMs;
+    else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;
+    else if (capability === "news.feed") ttl = MKT_TTL.newsMs;
+    else if (capability === "news.search") ttl = MKT_TTL.newsSearchMs;
+    else ttl = MKT_TTL.watchlistMs;
+    if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
+    return ttl;
+  }
+
+  /* 合并键的凭据档：链上全部同档取该档；混合档按 "anon"（免费源优先路径不受影响）。 */
+  function chainProfileOf(capability) {
+    const order = registry.routes && registry.routes[capability] ? registry.routes[capability] : [];
+    if (!order.length) return "anon";
+    let profile = null;
+    for (const pid of order) {
+      const p = profileFor(pid);
+      if (profile == null) profile = p;
+      else if (profile !== p) return "anon";
+    }
+    return profile || "anon";
+  }
+
+  /* ---------- 结果组装 ---------- */
+
+  function freshWarningFor(providerTimestamp, fetchedAt, warnings) {
+    const fr = mktFreshnessOf(providerTimestamp, fetchedAt);
+    if (fr === "delayed" && providerTimestamp != null && fetchedAt - providerTimestamp > MKT_LIMITS.freshness.delayedMs) {
+      warnings.push("old-provider-time");
+    }
+    return fr;
+  }
+
+  function assembleQuote(q, providerQuote, fetchedAt) {
+    const ins = mktInstrumentOf(q.instrumentId);
+    const warnings = [];
+    if (ins && ins.unitUnverified) warnings.push("unit-unverified");
+    const quote = {
+      instrumentId: q.instrumentId,
+      name: providerQuote.name == null ? (ins ? ins.name.zh : null) : providerQuote.name,
+      price: providerQuote.price,
+      change: providerQuote.change,
+      changePercent: providerQuote.changePercent,
+      open: providerQuote.open,
+      high: providerQuote.high,
+      low: providerQuote.low,
+      previousClose: providerQuote.previousClose,
+      volume: providerQuote.volume,
+      currency: ins ? ins.currency : null,
+      quoteUnit: ins ? ins.quoteUnit : null,
+    };
+    const missing = [];
+    for (const f of ["price", "change", "changePercent", "open", "high", "low", "previousClose", "volume"]) {
+      if (quote[f] == null) missing.push(f);
+    }
+    const pt = providerQuote.providerTimestamp;
+    return {
+      quote,
+      status: quote.price == null ? "partial" : "ok",
+      missing,
+      warnings,
+      providerTimestamp: pt,
+      freshness: freshWarningFor(pt, fetchedAt, warnings),
+      tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
+    };
+  }
+
+  function downsamplePoints(points, buckets) {
+    if (!Array.isArray(points) || !points.length || buckets == null || points.length <= buckets) return points.slice();
+    const first = points[0].timestamp;
+    const last = points[points.length - 1].timestamp;
+    const size = Math.max(1, (last - first) / buckets);
+    const out = [];
+    let bucketIdx = -1;
+    let lastPoint = null;
+    for (const p of points) {
+      let bi = Math.floor((p.timestamp - first) / size);
+      if (bi >= buckets) bi = buckets - 1;
+      if (bi !== bucketIdx) {
+        if (lastPoint != null && bucketIdx >= 0) out.push(lastPoint);   // 每桶取最后一点
+        bucketIdx = bi;
+      }
+      lastPoint = p;
+    }
+    if (lastPoint != null) out.push(lastPoint);
+    return out;
+  }
+
+  function assemblePayload(q, capability, payload, fetchedAt) {
+    if (capability === "quote.latest") {
+      const a = assembleQuote(q, payload.quotes[0], fetchedAt);
+      return {
+        data: a.quote,
+        status: a.status,
+        missing: a.missing,
+        warnings: [],
+        qualityWarnings: a.warnings,
+        providerTimestamp: a.providerTimestamp,
+        freshness: a.freshness,
+        tradingDate: a.tradingDate,
+      };
+    }
+    if (capability === "quote.batch") {
+      const byId = new Map();
+      for (const item of payload.quotes) byId.set(item.instrumentId, item);
+      const out = [];
+      const missing = [];
+      let latest = payload.providerTimestamp;
+      const warnings = [];
+      for (const id of q.instrumentIds || []) {
+        const item = byId.get(id);
+        if (item) {
+          const a = assembleQuote({ instrumentId: id }, item, fetchedAt);
+          out.push({ instrumentId: id, quote: a.quote, error: null });
+          for (const m of a.missing) missing.push(id + "." + m);
+          for (const w of a.warnings) if (warnings.indexOf(w) < 0) warnings.push(w);
+          if (a.providerTimestamp != null && (latest == null || a.providerTimestamp > latest)) latest = a.providerTimestamp;
+        } else {
+          out.push({ instrumentId: id, quote: null, error: { code: "unavailable", message: "no data" } });
+          missing.push(id);
+        }
+      }
+      return {
+        data: out,
+        status: missing.length ? "partial" : "ok",
+        missing,
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: latest,
+        freshness: freshWarningFor(latest, fetchedAt, warnings),
+        tradingDate: null,
+      };
+    }
+    if (capability === "chart.intraday") {
+      const ins = mktInstrumentOf(q.instrumentId);
+      const warnings = [];
+      if (ins && ins.unitUnverified) warnings.push("unit-unverified");
+      for (const w of payload.warnings || []) if (warnings.indexOf(w) < 0) warnings.push(w);
+      const range = q.params && q.params.range ? q.params.range : "1d";
+      const pt = payload.providerTimestamp;
+      return {
+        data: { instrumentId: q.instrumentId, range, points: payload.points },
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, warnings),
+        tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
+      };
+    }
+    if (capability === "calendar.economic") {
+      /* range 过滤按 Asia/Shanghai 自然日（金十事件以北京时间为准）；minImportance / keyword 同步过滤。 */
+      const t = fetchedAt;
+      const dayStart = Math.floor((t + 8 * 3600e3) / 86400e3) * 86400e3 - 8 * 3600e3;
+      const range = q.params && q.params.range ? q.params.range : "today";
+      const minImp = q.params && q.params.minImportance != null ? q.params.minImportance : null;
+      const kw = q.params && q.params.keyword ? String(q.params.keyword).toLowerCase() : null;
+      const lo = range === "tomorrow" ? dayStart + 86400e3 : dayStart;
+      const hi = range === "week" ? dayStart + 7 * 86400e3 : range === "tomorrow" ? dayStart + 2 * 86400e3 : dayStart + 86400e3;
+      const events = [];
+      for (const e of payload.events || []) {
+        if (e.scheduledAt == null || e.scheduledAt < lo || e.scheduledAt >= hi) continue;
+        if (minImp != null && (e.importance == null || e.importance < minImp)) continue;
+        if (kw && (e.title || "").toLowerCase().indexOf(kw) < 0) continue;
+        events.push(e);
+      }
+      events.sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0));
+      /* 日历/快讯的「上游时间」即本次上游服务时间：fetch 成功视为 live（合法空也是数据）。 */
+      return {
+        data: events,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: t,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    if (capability === "news.feed" || capability === "news.search") {
+      return {
+        data: { items: payload.items || [], hasMore: !!payload.hasMore },
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: payload.providerTimestamp != null ? payload.providerTimestamp : fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+        cursor: payload.cursor != null ? String(payload.cursor) : null,
+      };
+    }
+    return null;
+  }
+
+  /* ---------- 主查询管线 ---------- */
+
+  function validatePayload(capability, payload, request) {
+    if (!payload || typeof payload !== "object") throw mktErr("invalid_data", "provider payload missing");
+    if (capability === "quote.latest" || capability === "quote.batch") {
+      const list = Array.isArray(payload.quotes) ? payload.quotes : null;
+      if (!list || !list.length) throw mktErr("invalid_data", "provider returned no quotes");
+      for (const item of list) {
+        if (!item || item.instrumentId == null) throw mktErr("invalid_data", "quote missing instrumentId");
+        if (capability === "quote.latest" && request.instrumentId && item.instrumentId !== request.instrumentId) {
+          throw mktErr("invalid_data", "quote asset mismatch", { detail: "asset-mismatch" });
+        }
+        if (capability === "quote.batch" && (request.instrumentIds || []).indexOf(item.instrumentId) < 0) {
+          throw mktErr("invalid_data", "quote asset mismatch", { detail: "asset-mismatch" });
+        }
+      }
+    } else if (capability === "chart.intraday") {
+      const pts = Array.isArray(payload.points) ? payload.points : null;
+      if (!pts || !pts.length) throw mktErr("invalid_data", "provider returned no points");
+      let last = -Infinity;
+      for (const p of pts) {
+        if (!p || p.timestamp == null || p.timestamp <= last) throw mktErr("invalid_data", "points not ascending", { detail: "time-order" });
+        last = p.timestamp;
+      }
+    } else if (capability === "calendar.economic") {
+      if (!Array.isArray(payload.events)) throw mktErr("invalid_data", "provider returned no events array");
+    } else if (capability === "news.feed" || capability === "news.search") {
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    }
+  }
+
+  function errorResult(code, message, extra) {
+    const o = extra == null ? {} : extra;
+    const err = mktErr(code, message, o.detail != null ? { detail: o.detail } : null);
+    if (o.retryAt != null) err.retryAt = o.retryAt;
+    return mktMakeResult(null, {
+      source: { providerId: o.providerId || null, fallbackFrom: o.fallbackFrom || [] },
+      timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+      quality: { status: "unavailable", freshness: "unknown" },
+      error: { code: err.code, message: err.message, retryAt: err.retryAt },
+      generation,
+    });
+  }
+
+  function newsBindingFor(q, capability, ck) {
+    if (capability !== "news.feed" || !q.params || q.params.cursor == null) return null;
+    const entry = newsPages.get(ck.queryHash);
+    if (!entry) return null;
+    if (entry.generation !== generation) return null;             // 重开代际 → 首屏重来
+    if (entry.cursor !== q.params.cursor) return null;            // 游标与登记不符 → 首屏重来
+    return { providerId: entry.providerId, opaque: entry.cursor };
+  }
+
+  async function runPipeline(q, capability, ck, sparkBuckets, ctx) {
+    const fenceSnapshot = {};
+    const profile = chainProfileOf(capability);
+    fenceSnapshot[profile] = epochOf(profile);
+    /* 在途中止句柄：disable()/dispose() 同步中止（硬规则），结算后注销。 */
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    if (ctrl) {
+      inflightCalls.add(ctrl);
+      if (ctx.signal) {
+        const onOuterAbort = () => { try { ctrl.abort(); } catch (e) { /* 已毁 */ } };
+        if (ctx.signal.aborted) onOuterAbort();
+        else ctx.signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+    }
+    try {
+      const routed = await router.run({
+        capability,
+        instrumentId: q.instrumentId,
+        instrument: q.instrumentId ? mktInstrumentOf(q.instrumentId) : null,
+        instrumentIds: q.instrumentIds,
+        params: q.params,
+        priority: ctx.priority,
+        signal: ctrl ? ctrl.signal : ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        qualityRequirement: q.qualityRequirement,
+        cursorBinding: newsBindingFor(q, capability, ck),
+        fenceSnapshot,
+      });
+
+    if (routed.cancelled) {
+      const err = routed.error && routed.error.code === "cancelled" ? routed.error : mktErr("cancelled");
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: routed.fallbackFrom || [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: { code: "cancelled", message: err.message },
+        generation,
+      });
+    }
+
+    if (!routed.ok) {
+      const lastCode = routed.error ? routed.error.code : "unavailable";
+      if (lastCode === "quota") emitSystem("quota", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      if (lastCode === "auth") emitSystem("auth", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      /* 全部候选失败 → last-good（fresh 要求拒绝回 last-good，回 stale） */
+      if (q.qualityRequirement === "fresh") {
+        return mktMakeResult(null, {
+          source: { providerId: null, fallbackFrom: routed.fallbackFrom || [] },
+          timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+          quality: { status: "unavailable", freshness: "unknown" },
+          error: { code: "stale", message: "fresh requested but no fresh data" },
+          generation,
+        });
+      }
+      const lg = cache.getLastGood(capability + "|" + ck.idKey);
+      if (lg) {
+        return mktMakeResult(lg.data, {
+          source: { providerId: lg.providerId || null, fallbackFrom: routed.fallbackFrom || [] },
+          timing: { fetchedAt: lg.timing.fetchedAt, providerTimestamp: lg.timing.providerTimestamp, tradingDate: lg.timing.tradingDate },
+          quality: { status: "partial", freshness: "stale", warnings: ["last-good"] },
+          error: {
+            code: routed.error ? routed.error.code : "unavailable",
+            message: routed.error ? routed.error.message : "all candidates failed",
+            retryAt: routed.error && routed.error.retryAt != null ? routed.error.retryAt : null,
+          },
+          generation,
+        });
+      }
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: routed.fallbackFrom || [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: {
+          code: routed.error ? routed.error.code : "unavailable",
+          message: routed.error ? routed.error.message : "all candidates failed",
+          retryAt: routed.error && routed.error.retryAt != null ? routed.error.retryAt : null,
+        },
+        generation,
+      });
+    }
+
+    /* 成功：组装 → 写 L2 + last-good（ok/partial 才写 last-good）→ 事件 */
+    const fetchedAt = now();
+    const assembled = assemblePayload(q, capability, routed.payload, fetchedAt);
+    let data = assembled.data;
+    if (capability === "chart.intraday" && sparkBuckets != null) {
+      data = {
+        instrumentId: q.instrumentId,
+        range: assembled.data.range,
+        buckets: sparkBuckets,
+        points: downsamplePoints(assembled.data.points, sparkBuckets),
+      };
+    }
+    const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
+    const settleProfile = chainProfileOf(capability);
+    const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
+    if (stillCurrent) {
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId }, fetchedAt);
+      cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
+      if (capability === "news.feed" && assembled.cursor != null) {
+        newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
+      }
+      emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
+    }
+    return mktMakeResult(data, {
+      source: { providerId: routed.providerId, fallbackFrom: routed.fallbackFrom || [] },
+      timing,
+      quality: { status: assembled.status, freshness: assembled.freshness, missingFields: assembled.missing, warnings: assembled.warnings.concat(assembled.qualityWarnings) },
+      error: null,
+      generation,
+    });
+    } finally {
+      if (ctrl) inflightCalls.delete(ctrl);
+    }
+  }
+
+  async function query(queryArg, optsArg) {
+    const opts = optsArg == null ? {} : optsArg;
+    metrics.counters.queries++;
+    if (disposed || !enabled) return errorResult("disabled", "market module disabled");
+    const v = validateQuery(queryArg);
+    if (!v.ok) return errorResult("invalid_data", "invalid query: " + v.reason);
+    const q = v.query;
+
+    /* 本地资产检索：A 阶段只查目录，不出网，无 provider 声明。 */
+    if (q.capability === "instrument.search") {
+      const items = mktSearchInstruments(q.params.keyword, q.params.market, q.params.limit != null ? q.params.limit : 20);
+      return mktMakeResult(items, {
+        source: { providerId: null, fallbackFrom: [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "ok", freshness: "unknown" },
+        error: null,
+        generation,
+      });
+    }
+    /* 未登记资产 → unsupported 零请求（fail-closed）。 */
+    if (q.instrumentId && !mktInstrumentOf(q.instrumentId)) return errorResult("unsupported", "unknown instrument: " + q.instrumentId);
+    if (q.instrumentIds) {
+      for (const id of q.instrumentIds) {
+        if (!mktInstrumentOf(id)) return errorResult("unsupported", "unknown instrument: " + id);
+      }
+    }
+
+    let capability = q.capability;
+    let sparkBuckets = null;
+    if (q.capability === "chart.sparkline") {
+      capability = "chart.intraday";                       // sparkline 不走路由：同源 intraday 降采样
+      sparkBuckets = q.params.buckets != null ? q.params.buckets : 24;
+    }
+
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,                        // fetchedAt 保留原始抓取时间
+          quality: {
+            status: "ok",
+            freshness: mktFreshnessOf(hit.value.timing.providerTimestamp, hit.value.timing.fetchedAt),
+          },
+          error: null,
+          generation,
+        });
+      }
+    }
+
+    const profile = chainProfileOf(capability, q);
+    const fkey = [epochOf(profile), profile, capability, ck.idKey, JSON.stringify(q.params || {}), q.qualityRequirement || ""].join("|");
+    return flights.merge(fkey, () => runPipeline(q, capability, ck, sparkBuckets, {
+      bypassTtl: !!opts.bypassTtl,
+      scenario: opts.scenario,
+      visibility: opts.visibility || "visible",
+      signal: opts.signal || null,
+      deadlineAt: now() + MKT_LIMITS.queryTotalMs,
+      priority: opts.priority === 1 ? 1 : 0,
+    }));
+  }
+
+  /* ---------- 手动刷新：绕过 L2 TTL，不绕过熔断/预算/并发 ---------- */
+
+  async function refresh(scopeArg) {
+    const scope = scopeArg == null ? {} : scopeArg;
+    const tasks = [];
+    if (scope === "chip") {
+      tasks.push({ capability: "quote.latest", instrumentId: MKT_DEFAULT_CHIP_INSTRUMENT, params: {} });
+    } else if (scope === "watchlist") {
+      tasks.push({ capability: "quote.batch", instrumentIds: MKT_DEFAULT_WATCHLIST.slice(), params: {} });
+    } else if (typeof scope === "object" && !Array.isArray(scope)) {
+      const cap = scope.capability || (scope.instrumentIds ? "quote.batch" : "quote.latest");
+      if (cap === "quote.batch") {
+        tasks.push({ capability: cap, instrumentIds: scope.instrumentIds || MKT_DEFAULT_WATCHLIST.slice(), params: {} });
+      } else if (scope.instrumentId) {
+        tasks.push({ capability: cap, instrumentId: scope.instrumentId, params: cap === "chart.intraday" ? { range: scope.range || "1d" } : {} });
+      }
+    }
+    const results = [];
+    for (const t of tasks) {
+      results.push(await query({ capability: t.capability, instrumentId: t.instrumentId, instrumentIds: t.instrumentIds, params: t.params, requestId: "refresh" }, { bypassTtl: true, scenario: "chip" }));
+    }
+    return results;
+  }
+
+  /* ---------- 订阅与调度 ---------- */
+
+  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+
+  const scheduler = mktCreateScheduler({
+    now,
+    intervalFor(capability) {
+      if (capability === "chart.intraday") return MKT_TTL.intradayMs;
+      if (capability === "calendar.economic") return MKT_TTL.calendarMs;
+      if (capability === "news.feed") return MKT_TTL.newsMs;
+      if (capability === "news.search") return MKT_TTL.newsSearchMs;
+      return refreshBaseSeconds * 1000;
+    },
+    collectDue(due) {
+      for (const item of due) {
+        if (disposed || !enabled) break;
+        if (SVC_SCHEDULABLE.indexOf(item.capability) < 0) continue;
+        const q = {
+          capability: item.capability,
+          instrumentId: item.instrumentId || undefined,
+          params: item.capability === "chart.intraday" ? { range: "1d" } : {},
+          requestId: "sched",
+        };
+        query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0 })
+          .then((r) => {
+            scheduler.noteResult(item.capability, item.instrumentId || null, r && r.timing ? r.timing.providerTimestamp : null);
+          })
+          .catch(() => { /* 查询失败不影响排程 */ });
+      }
+    },
+  });
+
+  function subscribe(demandArg) {
+    if (disposed || !enabled) return null;
+    const dm = demandArg == null ? {} : demandArg;
+    const visibility = dm.visibility;
+    if (visibility !== "visible" && visibility !== "background" && visibility !== "hidden") return null;
+    if (!Array.isArray(dm.capabilities) || !dm.capabilities.length) return null;
+    for (const c of dm.capabilities) {
+      if (SVC_SCHEDULABLE.indexOf(c) < 0) return null;
+    }
+    const ids = dm.ids == null ? [] : dm.ids;
+    if (!Array.isArray(ids)) return null;
+    for (const id of ids) {
+      if (typeof id !== "string" || !mktInstrumentOf(id)) return null;
+    }
+    if (dm.priority !== 0 && dm.priority !== 1) return null;
+    if (dm.expiresAt != null && !(typeof dm.expiresAt === "number" && Number.isFinite(dm.expiresAt))) return null;
+    if (demands.size >= MKT_LIMITS.subscriptionsMax) return null;
+    const subscriberId = "s" + (++subSeq);
+    const demand = {
+      subscriberId,
+      generation,
+      visibility,
+      capabilities: dm.capabilities.slice(),
+      ids: ids.slice(),
+      priority: dm.priority,
+      expiresAt: dm.expiresAt == null ? null : dm.expiresAt,
+    };
+    demands.set(subscriberId, demand);
+    scheduler.setDemands(demands);
+    return {
+      subscriberId,
+      generation,
+      unsubscribe() {
+        demands.delete(subscriberId);
+        scheduler.setDemands(demands);
+      },
+    };
+  }
+
+  function unsubscribe(subscriberId) {
+    demands.delete(String(subscriberId == null ? "" : subscriberId));
+    scheduler.setDemands(demands);
+  }
+
+  /* ---------- 配置 / 凭据 / 生命周期 ---------- */
+
+  function abortAllInflight() {
+    for (const c of Array.from(inflightCalls)) {
+      try { c.abort(); } catch (e) { /* 已毁 */ }
+    }
+  }
+  const inflightCalls = new Set();
+
+  function enable() {
+    if (disposed || enabled) return;
+    enabled = true;
+    budget.load();
+    scheduler.setDemands(demands);
+  }
+
+  function disable() {
+    if (disposed || !enabled) return;
+    enabled = false;
+    generation++;                                   // 代际 fence
+    for (const key of Array.from(epochs.keys())) epochs.set(key, epochs.get(key) + 1);
+    abortAllInflight();
+    gates.cancelAll();
+    flights.clear();
+    scheduler.clearDemands();                       // 清排程与需求
+    demands.clear();                                // 缓存冻结保留（不清 last-good / L2）
+  }
+
+  function applyConfig(cfgArg) {
+    if (disposed) return;
+    const cfg = cfgArg == null ? {} : cfgArg;
+    const prevEnabled = Object.assign(Object.create(null), enabledSet);
+    const providersCfg = cfg.providers && typeof cfg.providers === "object" ? cfg.providers : null;
+    configProvidersInto({
+      providers: providersCfg || currentProvidersConfig(),
+      routes: cfg.routes && typeof cfg.routes === "object" ? cfg.routes : routeOverride,
+      refreshBaseSeconds: cfg.refreshBaseSeconds,
+    });
+    /* 受影响的凭据档才 fence：逐源比对 enabled 变化。 */
+    const changedProfiles = new Set();
+    for (const rec of admissionTable) {
+      if (!rec) continue;
+      const before = prevEnabled[rec.id] === true;
+      const afterv = enabledSet[rec.id] === true;
+      if (before !== afterv && rec.admission === "APPROVED") changedProfiles.add(profileFor(rec.id));
+    }
+    generation++;
+    for (const p of changedProfiles) {
+      epochs.set(p, (epochs.get(p) || 0) + 1);
+      breaker.resumeProfile(p);
+    }
+    for (const dm of demands.values()) dm.generation = generation;
+    if (enabled) scheduler.setDemands(demands);
+    if (cfg.enabled === true) enable();
+    else if (cfg.enabled === false) disable();
+  }
+
+  function currentProvidersConfig() {
+    const out = {};
+    for (const rec of admissionTable) {
+      if (!rec) continue;
+      out[rec.id] = { enabled: enabledSet[rec.id] === true };
+    }
+    return out;
+  }
+
+  function setCredential(profileId, value) {
+    if (disposed) return;
+    const p = String(profileId == null ? "" : profileId);
+    credentials.set(p, value == null ? null : String(value));
+    bumpEpoch(p);                    // 只 fence 该凭据档；不重置本地预算
+    breaker.resumeProfile(p);        // auth 冻结与 quota 暂停随凭据变更解除
+    emitSystem("auth", null);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disable();
+    disposed = true;
+    scheduler.dispose();
+    gates.cancelAll();
+    flights.clear();
+    cache.clear();                   // dispose 释放全部资源（last-good 一并清除）
+    breaker.clear();
+    newsPages.clear();
+  }
+
+  /* ---------- health ---------- */
+
+  function health() {
+    const t = now();
+    const lat = metrics.percentiles();
+    const providers = [];
+    for (const p of registry.providers) {
+      const profile = profileFor(p.id);
+      let worst = "closed";
+      let openUntil = null;
+      let halfOpenProbe = false;
+      for (const c of p.manifest.capabilities || []) {
+        const snap = breaker.snapshotFor(mktBreakerKey(p.id, c.capability, "global", profile));
+        if (snap.freeze === "auth") worst = "frozen-auth";
+        else if (snap.freeze === "quota" && worst !== "frozen-auth") worst = "frozen-quota";
+        else if (snap.freeze === "rate" && worst === "closed") worst = "frozen-rate";
+        else if (snap.state === "open" && (worst === "closed" || worst === "frozen-rate")) worst = "open";
+        else if (snap.state === "probing" && worst === "closed") worst = "half-open";
+        if (snap.openUntil != null && (openUntil == null || snap.openUntil > openUntil)) openUntil = snap.openUntil;
+        if (snap.halfOpenProbe) halfOpenProbe = true;
+      }
+      const u = budget.usageOf(p.id);
+      const limit = p.manifest.capabilities && p.manifest.capabilities.length
+        ? (budget.limitOf(p.id, p.manifest.capabilities[0].capability) == null ? null : budget.limitOf(p.id, p.manifest.capabilities[0].capability))
+        : null;
+      let admission = "BLOCKED";
+      for (const rec of admissionTable) {
+        if (rec && rec.id === p.id) { admission = rec.admission; break; }
+      }
+      providers.push({
+        id: p.id,
+        admission,
+        enabled: enabledSet[p.id] === true,
+        circuit: { state: worst, openUntil, halfOpenProbe },
+        budget: { used: u.used, limit, day: u.day },
+        usage: { day: u.day, counts: u.counts },
+      });
+    }
+    const gs = gates.stats();
+    return {
+      generation,
+      owner: { instanceId: null, startedAt, endpointKind: null },
+      uptimeMs: Math.max(0, t - startedAt),
+      providers,
+      counters: {
+        queries: metrics.counters.queries,
+        upstreamRequests: metrics.counters.upstreamRequests,
+        cacheHits: metrics.counters.cacheHits,
+        failures: metrics.counters.failures,
+        inflight: gs.global,
+        queued: gates.waiting(),
+      },
+      latency: { p50Ms: lat.p50Ms, p95Ms: lat.p95Ms },
+      updatedAt: t,
+    };
+  }
+
+  /* 测试与诊断只读辅助（非冻结接口）。 */
+  function __internals() {
+    return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet };
+  }
+
+  return {
+    enable,
+    disable,
+    subscribe,
+    unsubscribe,
+    query,
+    refresh,
+    health,
+    applyConfig,
+    setCredential,
+    dispose,
+    __internals,
+  };
+}
+
+/* FNV-1a（services 私有小副本，用于 news queryHash）。 */
+function svcStableHash(s) {
+  let h = 0x811c9dc5;
+  const str = String(s == null ? "" : s);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h * 0x01000193) >>> 0;
+  }
+  return ("00000000" + h.toString(16)).slice(-8);
+}
+/* services/06-metrics.cjs —— 计数与延迟分位（有界环形样本 256），health() 投影。
+ * 零样本 → null（明确「无数据」，不用 0 冒充）；不落盘。 */
+"use strict";
+
+function mktCreateMetrics(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const capacity = MKT_LIMITS.latencySamples;
+  const ring = new Float64Array(capacity);
+  let ringN = 0;
+  let ringPos = 0;
+  const counters = { queries: 0, upstreamRequests: 0, cacheHits: 0, failures: 0, inflight: 0, queued: 0 };
+
+  function recordLatency(ms) {
+    ring[ringPos] = ms;
+    ringPos = (ringPos + 1) % capacity;
+    if (ringN < capacity) ringN++;
+  }
+
+  /* 最近值优先：环形覆盖后旧样本自然淘汰。 */
+  function percentiles() {
+    if (ringN === 0) return { p50Ms: null, p95Ms: null, samples: 0 };
+    const arr = [];
+    for (let i = 0; i < ringN; i++) arr.push(ring[i]);
+    arr.sort((a, b) => a - b);
+    return {
+      p50Ms: arr[Math.floor((arr.length - 1) * 0.5)],
+      p95Ms: arr[Math.floor((arr.length - 1) * 0.95)],
+      samples: arr.length,
+    };
+  }
+
+  return {
+    counters,
+    recordLatency,
+    percentiles,
+    updatedAt: now,
+  };
+}
