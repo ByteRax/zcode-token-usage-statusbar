@@ -182,6 +182,7 @@ test('missing frame: the badge turns "not synced" and the tip explains the zeros
   assert.ok(b.unsynced, 'badge must read 远端未同步 while the remote query never succeeded');
   assert.ok(!b.plain, 'plain 远端 badge must be replaced');
   assert.ok(b.tip, 'remote badge tip rendered');
+  assert.ok(b.tip.includes('数据源：SSH 远程服务器'), 'unsynced tip still names the data source line');
   assert.match(b.tip, /下面的 0 不是真实用量/);
   assert.ok(b.tip.includes('remote target not configured'), 'tip must carry the reason verbatim');
 });
@@ -243,6 +244,7 @@ test('English UI uses the English strings', () => {
   const b = remoteBadge(h);
   assert.ok(b.unsynced);
   assert.ok(b.tip && b.tip.indexOf('The remote query has not succeeded') === 0);
+  assert.ok(b.tip.includes('Data source: remote server over SSH'), 'unsynced tip still names the data source line');
   assert.match(b.tip, /the zeros below are not real usage/);
   assert.match(b.tip, /config\.json/);
 });
