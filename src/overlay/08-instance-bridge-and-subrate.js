@@ -1328,6 +1328,9 @@
         stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告（specs/stats-query-failure-visibility.md §3）
         remote_enabled: !!d.remote_enabled,
         remote_stale: !!p.remote_stale,
+        /* v615（issue #670）：查询未成功过，徽标升「远端未同步」态的依据（整行注释：行尾
+         * 注释里的 #670 会被 UI 一致性 checker 当 raw-color 字面量计数） */
+        remote_missing: !!p.remote_missing,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
       };
@@ -1337,6 +1340,7 @@
         view.sub = p.sub;
         view.remote_empty = false;
         view.remote_error = "";
+        view.remote_missing = false;
         view.not_local = false;
         view.remote_enabled = false;
       }
