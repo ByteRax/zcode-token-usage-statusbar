@@ -175,6 +175,13 @@ test("open：body 级单例根、no-drag、z Token、aria、历史加载；重�
   assert.equal(w.doc.body.children.length, 1, "重复 open 不叠窗");
   assert.ok(root2);
   assert.ok(w.zuPetChat.isOpen());
+  // 独立审查 R2 MINOR-2：重入 open（先关后开）后窗口缩放跟随仍在——监听恰好一份，不少挂也不多挂
+  assert.equal((w.sb.window.listeners.resize || []).length, 1, "开着再开：resize 监听仍恰好一份");
+  w.sb.window.innerWidth = 600; w.sb.window.innerHeight = 400;
+  w.sb.window.fire("resize");
+  assert.ok(px(root2.style.left) <= 600 && px(root2.style.top) <= 400, "重入后的窗口仍跟随缩放");
+  w.zuPetChat.close();
+  assert.equal((w.sb.window.listeners.resize || []).length, 0, "关窗摘净");
 });
 
 test("send（follow）：模型来自会话注入点、用户泡即时、回复渲染、输入清空", async () => {
@@ -261,16 +268,18 @@ test("能力缺失：caps.chat 不支持 → 输入禁用 + 需重启状态；cl
 
 test("转义与展开：历史/回复一律 textContent；钳高消息点击展开", async () => {
   const evil = "<img src=x onerror=alert(1)> " + "很长的一段内容".repeat(30) + " [动作:wave](https://x) `code` **md**";
-  const w = makeWorld({ history: [{ role: "user", text: evil, at: 1 }, { role: "assistant", text: evil, at: 2 }, { role: "assistant", text: "你好", at: 3 }] });
+  const w = makeWorld({ history: [{ role: "user", text: evil, at: 1 }, { role: "assistant", text: evil, at: 2 }, { role: "assistant", text: "你好", at: 3 }, { role: "assistant", text: "第一行\n第二行", at: 4 }] });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   const hist = w.doc.body._all("div.zu-pet3-chat-hist")[0];
   const msgs = hist.children.filter((c) => c._cls.has("zu-pet3-chat-msg"));
-  assert.ok(msgs.length >= 3);
+  assert.ok(msgs.length >= 4);
   const textOf = (m) => m.children.filter((c) => c._cls.has("zu-pet3-chat-text")).map((c) => c.textContent).join("");
   assert.equal(textOf(msgs[0]), evil, "原始文本进 textContent，无 HTML 解析");
   assert.ok(msgs[0]._cls.has("clamp"), "长消息默认钳高");
   const hintOf = (m) => m.children.filter((c) => c._cls.has("zu-pet3-chat-expand"))[0];
+  assert.ok(msgs[3]._cls.has("clamp"), "含换行的短消息也折叠（独立审查 R2 MINOR-3：规格「>160 字或含换行」的换行半边）");
+  assert.equal(hintOf(msgs[3]) && hintOf(msgs[3]).textContent, "展开 ▾", "含换行的短消息带展开提示");
   assert.equal(hintOf(msgs[0]).textContent, "展开 ▾", "折叠时有展开提示");
   msgs[0].fire("click");
   assert.ok(!msgs[0]._cls.has("clamp"), "点击展开");
