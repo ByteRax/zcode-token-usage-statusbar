@@ -421,3 +421,36 @@ test("[MC-VIEW-15] credential save follows the input length: disabled with a rea
   assert.strictEqual(pw.value, "", "提交后输入框清空");
   assert.strictEqual(save.disabled, true, "提交后回到禁用态");
 });
+
+/* ---------- [MC-VIEW-16] 自选目录搜索跟着输入过滤 ---------- */
+test("[MC-VIEW-16] watchlist catalog search filters rows as you type (name or symbol, case-insensitive) and Add submits the right instrument", { timeout: 10000 }, async () => {
+  // 真机缺陷回归：搜索框没绑 input 处理，过滤条件永远是初始的空串——敲什么列表都不变（假控件）
+  const catalog = [
+    { instrumentId: "commodity:spot:XAUUSD", name: "现货黄金", symbol: "XAUUSD" },
+    { instrumentId: "futures:NYMEX:CL:continuous", name: "WTI原油连续", symbol: "CL" },
+    { instrumentId: "futures:ICE:BRN:continuous", name: "布伦特原油连续", symbol: "BRN" },
+  ];
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    watchlist: () => proj("watchlist", { items: [], catalog, limits: { max: 50, highFreq: 12 } }),
+  }));
+  await v.flush();
+  v.tabs[1].click();   // 自选
+  await v.flush();
+  const addCount = () => v.content().all("button").filter((b) => b.textContent === "添加").length;
+  const box = () => v.content().all("input").find((i) => i.getAttribute("aria-label") === "搜索本地资产目录…");
+  assert.strictEqual(addCount(), 3, "无关键字：全部列出");
+  box().value = "原油"; box().fire("input");
+  await v.flush();
+  assert.strictEqual(addCount(), 2, "「原油」命中两条");
+  assert.ok(!v.htmlText().includes("现货黄金"), "不匹配的行不渲染");
+  assert.strictEqual(box().value, "原油", "重渲染后输入框保留已输入内容");
+  box().value = "xau"; box().fire("input");
+  await v.flush();
+  assert.strictEqual(addCount(), 1, "按代码匹配，大小写不敏感");
+  findBtn(v.content(), "添加").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "watch.add", instrumentId: "commodity:spot:XAUUSD" });
+  box().value = ""; box().fire("input");
+  await v.flush();
+  assert.strictEqual(addCount(), 3, "清空后恢复全部");
+});

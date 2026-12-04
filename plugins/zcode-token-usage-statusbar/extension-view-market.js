@@ -780,6 +780,19 @@
         input.placeholder = t("searchPh");
         input.value = S.watchSearch;
         input.setAttribute("aria-label", t("searchPh"));
+        // 过滤条件跟着输入走（在目录里本地过滤，不出网）。缺了这一句搜索框就是个假控件：
+        // 条件永远是初始的空串，敲什么列表都不变（真机实证）。重渲染后恢复焦点与光标位置。
+        input.oninput = function () {
+          var s0 = typeof input.selectionStart === "number" ? input.selectionStart : null;
+          var s1 = typeof input.selectionEnd === "number" ? input.selectionEnd : null;
+          S.watchSearch = input.value || "";
+          render();
+          var nw = $("mktContent").querySelector(".card input");
+          if (nw) {
+            nw.focus();
+            if (s0 != null && typeof nw.setSelectionRange === "function") { try { nw.setSelectionRange(s0, s1); } catch (e) { /* 尽力 */ } }
+          }
+        };
         tool.appendChild(input);
         card.appendChild(tool);
         var q = S.watchSearch.trim().toLowerCase();
