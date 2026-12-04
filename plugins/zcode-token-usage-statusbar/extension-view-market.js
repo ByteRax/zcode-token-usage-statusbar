@@ -539,7 +539,7 @@
 
       /* ---------- 数据访问 ---------- */
       function sectionParams(section) {
-        if (section === "quotes") return { instrumentId: S.quotesInstrument };
+        if (section === "quotes") return { instrumentId: S.quotesInstrument, range: S.quotesRange };
         if (section === "calendar") {
           var p = { range: S.calRange };
           if (S.calImportance > 0) p.minImportance = S.calImportance;
@@ -900,8 +900,7 @@
           title: t("intraday") + " · " + (intr && intr.range ? intr.range : S.quotesRange),
           meta: intr && intr.source && intr.source.providerId ? t("srcPrefix") + " " + intr.source.providerId : ""
         });
-        // 冻结的 quotes 入参只有 instrumentId（architecture §4.1），range 传不出去：
-        // 页面只按返回的 intraday.range 如实标注，不假装已切到所选周期
+        // 周期已随 market_snapshot 的 range 参数下发；引擎若回了别的窗口，仍按返回值如实标注，不假装已切换
         if (pts.length && intr.range && intr.range !== S.quotesRange) {
           ch.appendChild(el("div", "mkt-note-line", t("rangeHint").replace("@R", intr.range)));
         }

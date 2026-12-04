@@ -172,9 +172,9 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
 - 入参：`{ section, params? }`。
   - `section ∈ {"overview","watchlist","quotes","calendar","news","settings","diagnostics"}`（白名单外 → `invalid-input`）。
-  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId }`（≤128 字符，须在资产目录）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..5, keyword?:≤32 }`；`news` `{ cursor?:≤64（同源游标）, keyword?:≤32 }`；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
+  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId, range?:"1h"|"4h"|"1d" }`（`instrumentId` ≤128 字符，须在资产目录；`range` 缺省 `"1d"`）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..5, keyword?:≤32 }`；`news` `{ cursor?:≤64（同源游标）, keyword?:≤32 }`；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
 - 校验全部同步完成（zod 风格手写校验器，引擎内复用）；入参非法 → `{ error:{code:"invalid-input"} }`，不触引擎。
-- 出参：对应分节投影（归一化后字段；≤512KB；含 `generation`、`at`、每项 `source/timing/quality`，形状随 `specs/market-data-contract.md`）。无 owner → `{ error:{code:"no_owner"} }`；模块关 → `disabled`。
+- 出参：对应分节投影（归一化后字段；≤512KB；含 `generation`、`at`、每项 `source/timing/quality`，形状随 `specs/market-data-contract.md` 与 `specs/market-ui.md` §8 的消费侧契约）。无 owner → `{ error:{code:"no_owner"} }`；模块关时 `settings` 与 `diagnostics` 两个分节**仍可读**（由挂载层的配置与状态直接生成，不碰引擎，带 `enabled:false`），其余分节 → `disabled`。
 
 ### 4.2 工具 `market_action`（页面唯一写路径）
 
