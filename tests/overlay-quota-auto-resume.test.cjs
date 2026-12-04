@@ -732,7 +732,7 @@ test('宿主改口出新重置时刻：早发三字段归零，新窗早发可�
   sess.banner.textContent = NEW;
   sb.zuQarScan();
   assert.equal(e.attempts, 0);
-  assert.equal(e.earlyDone, false, '改口归零早发预算（v604）');
+  assert.equal(e.earlyDone, false, '改口归零早发预算（v610）');
   assert.ok(e.earlyAttempts === 0 || e.earlyAttempts == null);
   sess.input.setAttribute('data-e2e-lexical-bridge', 'ready');
   sb.state.data.quota.sources.s1.windows.fiveHour.resetsAt = sb.zuQarParseReset(NEW);   // 新窗数据

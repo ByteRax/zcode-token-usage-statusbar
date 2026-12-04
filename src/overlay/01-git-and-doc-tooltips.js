@@ -365,7 +365,7 @@
       no_plan: L("当前账号未订阅编码套餐", "No coding plan on this account"),
     }[st] || "";
   }
-    function quotaTipHTML(d, el) {   // el=chip 元素：v596 自动续跑状态行按 pane 归属取（无 el 不显示该行）
+    function quotaTipHTML(d, el) {   // el=chip 元素：v603 自动续跑状态行按 pane 归属取（无 el 不显示该行）
       var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
       var row = function (label, text) { return zuRtRow(label, text); };
       /* v371：标题（套餐名/供应商名，远端可控）补 anywhere 断行——无空格长串曾撑破 520px 帽，
@@ -476,7 +476,7 @@
       foot += q.stale ? L("（已过期，等待刷新）", " (stale, refreshing)") : "";
     var err = q.status && q.status !== "ok" && q.status !== "idle" ? quotaStatusText(q.status) : "";
     if (err) foot += (foot ? " · " : "") + '<span class="qt-warn">⚠ ' + err + "</span>";
-    /* v596：限额恢复自动续跑的挂起/已发送/放弃状态（specs/quota-auto-resume.md §5）；无条目或旧代缺席返回空串整行不渲染 */
+    /* v603：限额恢复自动续跑的挂起/已发送/放弃状态（specs/quota-auto-resume.md §5）；无条目或旧代缺席返回空串整行不渲染 */
     var qrLine = (el && typeof zuQarTipStatus === "function") ? zuQarTipStatus(el) : "";
     if (qrLine) out += row(L("自动续跑", "Auto-resume"), esc(qrLine));
     out += '<div class="qt-note">' + (foot ? foot + "<br>" : "") +

@@ -1,4 +1,4 @@
-  /* ---------- v596 套餐限额恢复自动续跑（specs/quota-auto-resume.md） ----------
+  /* ---------- v603 套餐限额恢复自动续跑（specs/quota-auto-resume.md） ----------
    * 会话因 5 小时套餐限额中断（宿主横幅 data-testid="v4-session-quota-banner"）时记录该
    * 会话与横幅里的重置时间；到点（resetAt+90s）确认额度恢复后，在同一会话输入框填入固定
    * 续跑文案并点击发送键，只发一次。默认关（localStorage zusage3.autoResume 仅显式 "1"
@@ -225,7 +225,7 @@
         if (now < entry.nextTryAt) continue;   // 到点重试节奏（+2min/次，attempts 预算）
         zuQarAttempt(entry, now, false);
       } else if (!entry.earlyDone && now >= (entry.earlyNext || 0) && now - entry.recordedAt >= ZU_QR_EARLY_MS) {
-        /* 提前恢复检测（重置卡/提前解锁，v600 引入、v603 修正）：依托额度链既有低频轮询（源 TTL
+        /* 提前恢复检测（重置卡/提前解锁，v607 引入、v609 修正）：依托额度链既有低频轮询（源 TTL
          * 10 分钟 + 主进程泵兜底），恢复后约 ≤11 分钟内数据转 fresh；「有匹配 fresh 源且全部恢复」
          * 才早发。数据整体缺席/无匹配/全 stale 都不早发（fail-closed，与到点路径「无匹配按宿主
          * 时刻放行」有意不同——v600 的 quota-poke 实不触达适配器源，已撤）。早发预算独立（3 次，
