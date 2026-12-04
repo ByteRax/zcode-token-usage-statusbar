@@ -1,0 +1,990 @@
+/* tests/market-service.test.cjs —— MC-SVC-01..29：SingleFlight、缓存与 last-good、
+ * 三态熔断、并发与 deadline、预算、代际。全部离线：fake clock（deps.now）、假传输、
+ * 虚构数据的 mock 数据源（只在 tests/ 下，D14）；调度器/熔断/缓存用独立实例直接驱动。
+ * 假数据源行为统一由 state.hold / state.ok / state.failCode 开关驱动（不换 execute，
+ * 保持路由链与调用计数稳定）；blockers 释放前先 settle（等微任务进入 execute）。 */
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { loadMarket } = require("./helpers/market-slices.cjs");
+
+const m = loadMarket({
+  layers: ["core", "transport", "providers", "services"],
+  expose: [
+    "mktCreateService", "mktCreateBreaker", "mktCreateScheduler", "mktCreateCache",
+    "MKT_INSTRUMENTS", "MKT_LIMITS", "MKT_TTL", "mktErr",
+  ],
+});
+
+const XAU = "commodity:spot:XAUUSD";
+const EUR = "fx:EUR:USD";
+const HSI = "index:HKEX:HSI";
+const DJI = "index:US:DJI";
+const T0 = Date.UTC(2026, 11, 4, 8, 0, 0);
+const settle = () => new Promise((r) => setTimeout(r, 15));
+
+/* ---------- 假数据源与登记表（仅测试） ---------- */
+
+function makeProvider(id, opts) {
+  const caps = opts.capabilities;
+  const state = {
+    calls: 0, active: 0, maxActive: 0, lastRequest: null, lastCall: null,
+    hold: false, resolvers: [], ok: true, failCode: "network", credentialSeen: [],
+  };
+  const manifest = {
+    id, version: "t", authType: opts.authType || "none", priority: opts.priority == null ? 5 : opts.priority,
+    capabilities: caps, rateLimit: null, cachePolicy: {}, attribution: id, admission: "APPROVED",
+  };
+  const baseExecute = opts.execute;
+  return {
+    id, manifest, priority: manifest.priority, state,
+    declares(capability, instrumentId) {
+      for (const c of caps) {
+        if (c.capability !== capability) continue;
+        if (c.instrumentIds == null) return instrumentId == null;
+        if (instrumentId != null && c.instrumentIds.indexOf(instrumentId) >= 0) return true;
+      }
+      return false;
+    },
+    symbolFor() { return null; },
+    async execute(request, call) {
+      state.calls++;
+      state.active++;
+      state.maxActive = Math.max(state.maxActive, state.active);
+      state.lastRequest = request;
+      state.lastCall = call;
+      if (call && call.credential != null) state.credentialSeen.push(call.credential);
+      try {
+        if (!state.ok) throw m.mktErr(state.failCode, "injected failure");
+        if (state.hold) await new Promise((r) => state.resolvers.push(r));
+        return await baseExecute(request, call, state);
+      } finally {
+        state.active--;
+      }
+    },
+    release() {
+      const rs = state.resolvers.splice(0);
+      for (const r of rs) r();
+    },
+  };
+}
+
+function quotePayload(id, price, ts) {
+  return {
+    quotes: [{ instrumentId: id, price, change: price != null ? 1 : null, changePercent: price != null ? 0.5 : null, open: price != null ? price - 1 : null, high: price != null ? price + 1 : null, low: price != null ? price - 2 : null, previousClose: price != null ? price - 1 : null, volume: 100, providerTimestamp: ts }],
+    providerTimestamp: ts,
+  };
+}
+
+function pointsPayload(ts) {
+  return { points: [{ timestamp: ts, price: 1, volume: 1 }], providerTimestamp: ts, warnings: [] };
+}
+
+/* 构造服务：providers 为假数据源数组；now/jitter 可控。 */
+function buildService(providers, opts) {
+  const o = opts == null ? {} : opts;
+  const routes = Object.create(null);
+  const byPriority = providers.slice().sort((a, b) => a.priority - b.priority);
+  for (const p of byPriority) {
+    for (const c of p.manifest.capabilities) {
+      const cap = c.capability;
+      if (!routes[cap]) routes[cap] = [];
+      if (routes[cap].indexOf(p.id) < 0) routes[cap].push(p.id);
+    }
+  }
+  const registry = { instruments: m.MKT_INSTRUMENTS, providers, routes };
+  const admission = providers.map((p) => ({ id: p.id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  const providersCfg = Object.create(null);
+  for (const p of providers) providersCfg[p.id] = { enabled: true };
+  const svc = m.mktCreateService({
+    now: o.now || (() => T0),
+    jitter: () => 0,
+    registry,
+    admission,
+    config: { providers: providersCfg, refreshBaseSeconds: o.refreshBaseSeconds },
+    transport: { fetch() { throw new Error("real network must not be used"); } },
+    onEvent: o.onEvent || null,
+  });
+  svc.enable();
+  return svc;
+}
+
+test("[MC-SVC-01] 同键并发合并 1 次上游；不同 params / qualityRequirement 不合并", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }, { capability: "chart.intraday", instrumentIds: [XAU] }],
+    async execute(req) {
+      if (req.capability === "chart.intraday") return pointsPayload(clock);
+      return quotePayload(req.instrumentId, 100, clock - 5000);
+    },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  // 阶段 1：同键合并
+  pa.state.hold = true;
+  const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" });
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a2" });
+  await settle();
+  assert.equal(pa.state.calls, 1, "同键并发合并 1 次上游");
+  pa.release();
+  const [r1] = await Promise.all([q1, q2]);
+  assert.equal(r1.data.price, 100);
+  // 阶段 2：不同 params（分时 range）不合并
+  pa.state.hold = true;
+  const i1 = svc.query({ capability: "chart.intraday", instrumentId: XAU, params: { range: "1h" }, requestId: "b1" });
+  const i2 = svc.query({ capability: "chart.intraday", instrumentId: XAU, params: { range: "4h" }, requestId: "b2" });
+  await settle();
+  assert.equal(pa.state.calls, 3, "不同 range 各一次上游");
+  pa.release();
+  await Promise.all([i1, i2]);
+  // 阶段 3：qualityRequirement=fresh 与普通 bypassTtl 不合并（TTL 内普通 query 走缓存不计）
+  pa.state.hold = true;
+  const cached = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c1" });
+  assert.equal(pa.state.calls, 3, "TTL 内命中零请求");
+  const f1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2", qualityRequirement: "fresh" }, { bypassTtl: true });
+  const f2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c3" }, { bypassTtl: true });
+  await settle();
+  assert.equal(pa.state.calls, 5, "fresh 与普通 bypass 不合并");
+  pa.release();
+  await Promise.all([f1, f2]);
+  assert.notEqual(cached, null);
+  svc.dispose();
+});
+
+test("[MC-SVC-02] 旧代在途迟到结算不删新代合并键、不写新缓存", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, clock > T0 ? 200 : 100, clock); },
+  });
+  const events = [];
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  const dm = svc.subscribe({ subscriberId: "x", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  pa.state.hold = true;
+  const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g1" });
+  await settle();
+  clock = T0 + 1;
+  svc.setCredential("anon", "k1");            // fence anon 档
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g2" });
+  await settle();
+  assert.equal(pa.state.calls, 2, "旧代不服务新请求：q2 走了第二次上游");
+  pa.release();                               // 两笔都结算
+  const r1 = await q1;
+  const r2 = await q2;
+  assert.equal(r1.error, null);               // 请求方拿到自己那代的结果
+  assert.equal(r2.data.price, 200);
+  const internal = svc.__internals();
+  assert.equal(internal.cache.sizes().quote, 1, "只有新代写缓存");
+  assert.equal(internal.flights.size(), 0, "旧代结算只清自己的键，不误删新代");
+  assert.ok(events.length >= 1);
+  dm.unsubscribe();
+  svc.dispose();
+});
+
+test("[MC-SVC-03] TTL 内命中零请求；fetchedAt 保留原始抓取时间", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "t1" });
+  assert.equal(pa.state.calls, 1);
+  const fetchedAt1 = r1.timing.fetchedAt;
+  clock += 60 * 1000;                          // TTL（watchlist 120s）内
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "t2" });
+  assert.equal(pa.state.calls, 1, "TTL 内零请求");
+  assert.equal(r2.timing.fetchedAt, fetchedAt1, "fetchedAt 保留原始抓取时间");
+  clock += 121 * 1000;
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "t3" });
+  assert.equal(pa.state.calls, 2);
+  svc.dispose();
+});
+
+test("[MC-SVC-04] LRU 驱逐 + 字节记账 5MB：先淘汰 L2，再淘汰 last-good", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const cache = m.mktCreateCache({ now: () => clock });
+  const base = "x".repeat(2 * 1024 * 1024);    // 2MB 基串
+  const mb = base.slice(0, 1024 * 1024);       // 1MB
+  const mb15 = base.slice(0, 1536 * 1024);     // 1.5MB
+  // last-good 2×1.5MB + L2 2×1MB = 5MB；再 +1MB 触发超限 → 先驱 L2 到回限，last-good 不动
+  cache.setLastGood("quote.latest|" + XAU, { data: { blob: mb15 }, timing: { fetchedAt: clock }, generation: 1 });
+  cache.setLastGood("quote.latest|" + EUR, { data: { blob: mb15 }, timing: { fetchedAt: clock }, generation: 1 });
+  cache.set("quote", "q1", { blob: mb }, clock);
+  cache.set("quote", "q2", { blob: mb }, clock);
+  assert.equal(cache.sizes().lastGood, 2);
+  cache.set("quote", "q3", { blob: mb }, clock);   // 6MB → 超限
+  let sizes = cache.sizes();
+  assert.equal(sizes.lastGood, 2, "预算超限时 last-good 不先动");
+  assert.ok(sizes.quote <= 2, "L2 先淘汰到回限（6MB → ≤5MB）");
+  // 继续加压：L2 清空后动 last-good（最久未触达先走）
+  const cache2 = m.mktCreateCache({ now: () => clock });
+  cache2.setLastGood("k|a", { data: { blob: mb15 }, timing: { fetchedAt: clock }, generation: 1 });
+  cache2.setLastGood("k|b", { data: { blob: mb15 }, timing: { fetchedAt: clock }, generation: 1 });
+  cache2.getLastGood("k|a");                   // 触达 a
+  cache2.setLastGood("k|c", { data: { blob: mb15 }, timing: { fetchedAt: clock }, generation: 1 });   // 4.5MB
+  cache2.set("quote", "big1", { blob: mb }, clock);   // 5.5MB → 先驱 L2
+  cache2.set("quote", "big2", { blob: mb }, clock);   // 仍在涨：L2 清空后驱 last-good
+  const sizes2 = cache2.sizes();
+  assert.ok(sizes2.quote <= 1, "L2 先清空");
+  assert.ok(sizes2.lastGood <= 3, "last-good 淘汰后 ≤3");
+  assert.ok(cache2.getLastGood("k|a") != null, "触达过的 last-good 保留");
+  // LRU（桶内条数上限）：读命中触达，驱逐最久未触达
+  cache2.clear();
+  for (let i = 0; i < 130; i++) cache2.set("quote", "k" + i, { v: i }, clock);
+  assert.equal(cache2.sizes().quote, 128);     // 桶上限 128
+  cache2.get("quote", "k5", 10 * 60 * 1000);   // 触达 k5
+  clock += 2000;
+  for (let i = 130; i < 133; i++) cache2.set("quote", "k" + i, { v: i }, clock);
+  assert.equal(cache2.get("quote", "k5", 10 * 60 * 1000) != null, true, "触达过的条目不被 LRU 驱逐");
+  assert.equal(cache2.get("quote", "k0", 10 * 60 * 1000), null, "最久未触达先被驱逐");
+});
+
+test("[MC-SVC-05] 全候选失败保留 last-good：时间戳不更新、partial/stale、错误不清数据", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const good = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g0" });
+  assert.equal(good.error, null);
+  pa.state.ok = false;                         // 断源
+  clock += 121 * 1000;                         // 过 TTL
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g1" });
+  assert.equal(r.data.price, 100, "last-good 数据保留");
+  assert.equal(r.quality.status, "partial");
+  assert.equal(r.quality.freshness, "stale");
+  assert.notEqual(r.error, null, "带失败原因");
+  assert.equal(r.timing.fetchedAt, T0, "时间戳不更新");
+  clock += 121 * 1000;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "g2" });
+  assert.equal(r2.data.price, 100, "再失败一轮也不清 last-good");
+  assert.equal(r2.timing.fetchedAt, T0);
+  svc.dispose();
+});
+
+test("[MC-SVC-06] 全失败无 last-good → null+unavailable；unconfigured 源被跳过", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const paid = makeProvider("paid", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { throw new Error("must not be called without credential"); },
+  });
+  const free = makeProvider("free", {
+    priority: 2,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR] }],
+    async execute(req) { return quotePayload(req.instrumentId, 42, clock); },
+  });
+  const svc = buildService([paid, free], { now: () => clock });
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "u1" });
+  assert.equal(r.source.providerId, "free", "无凭据源被跳过");
+  assert.deepEqual(r.source.fallbackFrom, ["paid"]);
+  assert.equal(r.error, null);
+  // 全失败且该资产无 last-good（free 对 EUR 返回 instrumentId 错位 → invalid_data）
+  free.state.ok = false;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: EUR, params: {}, requestId: "u2" });
+  assert.equal(r2.data, null);
+  assert.notEqual(r2.error, null);
+  assert.equal(r2.quality.status, "unavailable");
+  svc.dispose();
+});
+
+test("[MC-SVC-07] 合法空 vs 失败 vs 无范围三分（总纲 §7 表逐行）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const cal = makeProvider("cal", {
+    priority: 1,
+    capabilities: [{ capability: "calendar.economic", instrumentIds: null }],
+    async execute() { return { events: [], providerTimestamp: null }; },
+  });
+  const svc = buildService([cal], { now: () => clock });
+  // 合法空：data=[]、error=null、ok/live
+  const e = await svc.query({ capability: "calendar.economic", params: { range: "today" }, requestId: "s1" });
+  assert.deepEqual(e.data, []);
+  assert.equal(e.error, null);
+  assert.equal(e.quality.status, "ok");
+  assert.equal(e.quality.freshness, "live");
+  // 失败（换 range：无该键的 last-good）→ error 带原因、data null
+  cal.state.ok = false;
+  const f = await svc.query({ capability: "calendar.economic", params: { range: "week" }, requestId: "s2" });
+  assert.equal(f.data, null);
+  assert.notEqual(f.error, null);
+  assert.equal(f.quality.status, "unavailable");
+  // 有 last-good 的键失败（过 6h TTL）→ 回 last-good（partial/stale），不是失败空
+  clock += 6 * 3600 * 1000 + 1;
+  const g = await svc.query({ capability: "calendar.economic", params: { range: "today" }, requestId: "s2b" });
+  assert.deepEqual(g.data, []);
+  assert.notEqual(g.error, null);
+  assert.equal(g.quality.freshness, "stale");
+  // 无对应范围：未登记资产 → unsupported 零请求
+  const before = cal.state.calls;
+  const u = await svc.query({ capability: "quote.latest", instrumentId: "equity:SZSE:000001", params: {}, requestId: "s3" });
+  assert.equal(u.data, null);
+  assert.equal(u.error.code, "unsupported");
+  assert.equal(cal.state.calls, before);
+  svc.dispose();
+});
+
+test("[MC-SVC-08] 连续 3 次瞬败 → OPEN，冷却内零请求", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { throw m.mktErr("network", "down"); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  for (let i = 0; i < 3; i++) {
+    clock += 1000;
+    const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f" + i }, { bypassTtl: true });
+    assert.notEqual(r.error, null);
+  }
+  assert.equal(pa.state.calls, 3);
+  clock += 1000;
+  const r4 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f4" }, { bypassTtl: true });
+  assert.equal(pa.state.calls, 3, "OPEN 期间零请求");
+  assert.equal(r4.error.code, "unavailable");
+  svc.dispose();
+});
+
+test("[MC-SVC-09] 冷却 60s 起 ×2 上限 30min；jitter=0 确定复现", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const breaker = m.mktCreateBreaker({ now: () => clock, jitter: () => 0 });
+  const key = "pa|quote.latest|OTC|anon";
+  for (let i = 0; i < 3; i++) breaker.recordFailure(key, "network");
+  assert.equal(breaker.gate(key).allowed, false);
+  clock += 60 * 1000 - 1;
+  assert.equal(breaker.gate(key).allowed, false, "60s 内不放行");
+  clock += 1;
+  assert.equal(breaker.gate(key).allowed, true, "60s 到期放行探针");
+  breaker.recordFailure(key, "network");       // 探针失败 → ×2 = 120s
+  clock += 119 * 1000;
+  assert.equal(breaker.gate(key).allowed, false);
+  clock += 1001;
+  assert.equal(breaker.gate(key).allowed, true);
+  let expected = 240 * 1000;
+  for (let round = 0; round < 10; round++) {
+    breaker.recordFailure(key, "network");
+    clock += expected - 1;
+    assert.equal(breaker.gate(key).allowed, false, "round " + round);
+    clock += 1;
+    assert.equal(breaker.gate(key).allowed, true);
+    breaker.recordFailure(key, "network");
+    expected = Math.min(30 * 60 * 1000, expected * 2);
+  }
+  // 30min 上限封顶
+  clock += 30 * 60 * 1000;
+  assert.equal(breaker.gate(key).allowed, true);
+});
+
+test("[MC-SVC-10] HALF_OPEN 单探针；并发请求不产生第二探针", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR] }],
+    async execute(req) { return quotePayload(req.instrumentId, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  pa.state.ok = false;                         // 连续 3 次瞬败 → OPEN
+  for (let i = 0; i < 3; i++) {
+    await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "d" + i }, { bypassTtl: true });
+  }
+  assert.equal(pa.state.calls, 3);
+  clock += 60 * 1000;                          // 冷却到期 → HALF_OPEN
+  pa.state.ok = true;
+  pa.state.hold = true;                        // 探针挂起
+  const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "h1" }, { bypassTtl: true });
+  await settle();
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: EUR, params: {}, requestId: "h2" }, { bypassTtl: true });   // 不同键，不被 SingleFlight 并进探针
+  await settle();
+  assert.equal(pa.state.calls, 4, "并发请求不产生第二探针（3 失败 + 1 探针）");
+  pa.release();
+  const [r1, r2] = await Promise.all([q1, q2]);
+  assert.equal(r1.error, null);
+  assert.equal(r2.error.code, "unavailable", "探针期间其余请求不排队探测、直接失败回退");
+  svc.dispose();
+});
+
+test("[MC-SVC-11] 探针成功后再 1 次有效结果（共 2 次）回 CLOSED；探针失败回 OPEN", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const breaker = m.mktCreateBreaker({ now: () => clock, jitter: () => 0 });
+  const key = "pb|quote.latest|OTC|anon";
+  for (let i = 0; i < 3; i++) breaker.recordFailure(key, "network");
+  clock += 60 * 1000;
+  const g1 = breaker.gate(key);
+  assert.deepEqual([g1.allowed, g1.probe], [true, true], "冷却到期放行单探针");
+  breaker.recordSuccess(key);                  // 探针成功 = 第 1 次有效结果
+  const g2 = breaker.gate(key);
+  assert.equal(g2.allowed, true, "稳定期放行常规请求");
+  assert.equal(g2.probe, undefined);
+  breaker.recordSuccess(key);                  // 第 2 次 → CLOSED
+  assert.equal(breaker.snapshotFor(key).state, "closed");
+  // 探针失败 → 回 OPEN 且冷却阶梯 ×2
+  const key2 = "pc|quote.latest|OTC|anon";
+  for (let i = 0; i < 3; i++) breaker.recordFailure(key2, "network");
+  clock += 60 * 1000;
+  assert.equal(breaker.gate(key2).allowed, true);
+  breaker.recordFailure(key2, "network");
+  clock += 119 * 1000;
+  assert.equal(breaker.gate(key2).allowed, false, "120s 内不开");
+  clock += 1001;
+  assert.equal(breaker.gate(key2).allowed, true);
+  // 稳定期失败 → 回 OPEN
+  breaker.recordSuccess(key2);
+  breaker.recordFailure(key2, "network");
+  clock += 119 * 1000;
+  assert.equal(breaker.gate(key2).allowed, false, "PROBING 失败回 OPEN（剩余冷却内）");
+});
+
+test("[MC-SVC-12] auth 冻结到凭据变更；期间零请求、不自动重试、不清预算", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const jn = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call) {
+      if (call.credential !== "good") throw m.mktErr("auth", "bad key");
+      return quotePayload(XAU, 7, clock);
+    },
+  });
+  const svc = buildService([jn], { now: () => clock });
+  svc.setCredential("jin10", "bad");
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
+  assert.equal(r1.error.code, "auth");
+  assert.equal(jn.state.calls, 1);
+  clock += 60 * 1000;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a2" }, { bypassTtl: true });
+  assert.equal(jn.state.calls, 1, "冻结期间零请求、不自动重试");
+  assert.notEqual(r2.error, null);
+  const usedBefore = svc.__internals().budget.usageOf("jin10").used;
+  svc.setCredential("jin10", "good");          // 凭据变更解除冻结
+  const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a3" }, { bypassTtl: true });
+  assert.equal(r3.error, null);
+  assert.equal(jn.state.calls, 2);
+  assert.ok(svc.__internals().budget.usageOf("jin10").used >= usedBefore, "凭据变更不重置本地预算");
+  svc.dispose();
+});
+
+test("[MC-SVC-13] 429 → rate_limit，冻结到 Retry-After、retryAt 回传、不计瞬败", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { throw m.mktErr("rate_limit", "rate limited", { retryAfterMs: 5000 }); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "r1" }, { bypassTtl: true });
+  assert.equal(r1.error.code, "rate_limit");
+  assert.ok(r1.error.retryAt != null && r1.error.retryAt >= clock + 4900 && r1.error.retryAt <= clock + 5100, "retryAt 回传");
+  clock += 1000;
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "r2" }, { bypassTtl: true });
+  assert.equal(pa.state.calls, 1, "Retry-After 内零请求");
+  clock += 4200;                               // 越过 retryAt
+  const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "r3" }, { bypassTtl: true });
+  assert.equal(pa.state.calls, 2, "到期自动恢复 CLOSED");
+  assert.equal(r3.error.code, "rate_limit");
+  svc.dispose();
+});
+
+test("[MC-SVC-14] quota 暂停到明确恢复（凭据变更）；无自动换日解锁", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const jn = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call) {
+      if (call.credential !== "good") throw m.mktErr("quota", "额度用尽");
+      return quotePayload(XAU, 9, clock);
+    },
+  });
+  const svc = buildService([jn], { now: () => clock });
+  svc.setCredential("jin10", "bad");
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
+  assert.equal(r1.error.code, "quota");
+  assert.equal(jn.state.calls, 1);
+  clock += 24 * 3600 * 1000;                   // 跨日也不自动解锁（旧「北京 0 点自动解除」已删除）
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q2" }, { bypassTtl: true });
+  assert.equal(jn.state.calls, 1, "quota 暂停无自动解锁");
+  svc.setCredential("jin10", "good");          // 凭据变更 → 明确恢复
+  const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q3" }, { bypassTtl: true });
+  assert.equal(r3.error, null);
+  assert.equal(jn.state.calls, 2);
+  svc.dispose();
+});
+
+test("[MC-SVC-15] unsupported 不计全源故障、不触发熔断", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const na = makeProvider("na", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [HSI] }],   // 不覆盖 XAU
+    async execute() { throw new Error("must not be called"); },
+  });
+  const nb = makeProvider("nb", {
+    priority: 2,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 3, clock); },
+  });
+  const svc = buildService([na, nb], { now: () => clock });
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "s15" });
+  assert.equal(na.state.calls, 0, "未声明 (capability, 资产) 不路由");
+  assert.equal(r.source.providerId, "nb");
+  assert.deepEqual(r.source.fallbackFrom, []);
+  svc.dispose();
+});
+
+test("[MC-SVC-16] 候选上限 3 截断；截断顺序稳定", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const mk = (id, priority) => makeProvider(id, {
+    priority,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { throw m.mktErr("network", "down"); },
+  });
+  const ps = [mk("p5", 5), mk("p1", 1), mk("p3", 3), mk("p2", 2), mk("p4", 4)];
+  const svc = buildService(ps, { now: () => clock });
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c1" }, { bypassTtl: true });
+  assert.deepEqual(r.source.fallbackFrom, ["p1", "p2", "p3"]);   // 按 priority 排序截断到 3
+  for (const p of ps) {
+    const expectedCalls = ["p1", "p2", "p3"].indexOf(p.id) >= 0 ? 1 : 0;
+    assert.equal(p.state.calls, expectedCalls, p.id + " 调用次数");
+  }
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2" }, { bypassTtl: true });
+  assert.deepEqual(r2.source.fallbackFrom, ["p1", "p2", "p3"], "截断顺序稳定");
+  svc.dispose();
+});
+
+test("[MC-SVC-17] 总 deadline 10s 含排队（注入排队延迟后拒绝超发）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const slow = makeProvider("slow", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR, HSI, DJI] }],
+    async execute(req) { return quotePayload(req.instrumentId, 1, clock); },
+  });
+  const svc = buildService([slow], { now: () => clock });
+  slow.state.hold = true;
+  const qs = [];
+  for (const id of [XAU, EUR, HSI, DJI]) {     // 单源并发 2：两个在途、两个排队
+    qs.push(svc.query({ capability: "quote.latest", instrumentId: id, params: {}, requestId: "w" + qs.length }, { bypassTtl: true }));
+  }
+  await settle();
+  assert.equal(slow.state.calls, 2, "单源并发 2 在途，其余排队");
+  clock = T0 + 8000;
+  const r5p = svc.query({ capability: "quote.latest", instrumentId: HSI, params: {}, requestId: "w5" }, { bypassTtl: true });   // 排队（deadline 至 18s）
+  await settle();
+  clock = T0 + 17600;                          // r5 剩余 400ms < 最小请求 500ms
+  slow.release();                              // 闸释放：排队者按 afterWait 检查
+  const results = await Promise.all(qs);
+  const r5 = await r5p;
+  assert.equal(r5.error.code, "unavailable", "剩余预算不足以完成一个最小请求");
+  assert.equal(results.filter((r) => r.error != null).length, 2, "T0 发起的两个排队者 deadline 已耗尽");
+  assert.equal(slow.state.calls, 2, "不超发");
+  svc.dispose();
+});
+
+test("[MC-SVC-18] 全局 4 / 单源 2 并发闸；手动 refresh 同样受限", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR, HSI, DJI] }],
+    async execute() { return quotePayload("pa", 1, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  pa.state.hold = true;
+  const qs = [];
+  for (const id of [XAU, EUR, HSI, DJI, XAU, EUR]) {   // 后两个与前面同键 → 合并，不占新闸位
+    qs.push(svc.query({ capability: "quote.latest", instrumentId: id, params: {}, requestId: "g" + qs.length }, { bypassTtl: true }));
+  }
+  await settle();
+  assert.equal(pa.state.maxActive, 2, "单源并发 ≤2");
+  assert.equal(svc.__internals().gates.stats().global, 2);
+  let refreshDone = false;
+  const rf = svc.refresh({ capability: "quote.latest", instrumentId: XAU }).then((rs) => { refreshDone = true; return rs; });
+  await settle();
+  assert.equal(refreshDone, false, "refresh 在并发闸满时排队（不绕过并发闸）");
+  pa.state.hold = false;                       // 排队者进 execute 后直接放行
+  pa.release();
+  await Promise.all(qs);
+  await rf;
+  assert.equal(refreshDone, true);
+  // 双源时全局 ≤4
+  const pb = makeProvider("pb", {
+    priority: 2,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [HSI, DJI] }],
+    async execute() { return quotePayload("pb", 1, clock); },
+  });
+  const svc2 = buildService([pa, pb], { now: () => clock });
+  pa.state.maxActive = 0;
+  pb.state.maxActive = 0;
+  pa.state.hold = true;
+  pb.state.hold = true;
+  const qs2 = [];
+  for (const id of [XAU, EUR, XAU, EUR]) qs2.push(svc2.query({ capability: "quote.latest", instrumentId: id, params: {}, requestId: "h" + qs2.length }, { bypassTtl: true }));
+  for (const id of [HSI, DJI, HSI, DJI]) qs2.push(svc2.query({ capability: "quote.latest", instrumentId: id, params: {}, requestId: "i" + qs2.length }, { bypassTtl: true }));
+  await settle();
+  const g = svc2.__internals().gates.stats().global;
+  assert.ok(g <= 4, "全局并发 ≤4，实际 " + g);
+  pa.state.hold = false;
+  pb.state.hold = false;
+  pa.release();
+  pb.release();
+  await Promise.all(qs2);
+  svc.dispose();
+  svc2.dispose();
+});
+
+test("[MC-SVC-19] 32 品种一轮 batch 打包，在并发闸下排队完成、不超总 deadline", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const slow = makeProvider("slow", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR] }],
+    async execute() { return quotePayload("slow", 1, clock); },
+  });
+  const ids = m.MKT_INSTRUMENTS.slice(0, 32).map((i) => i.id);
+  const batch = makeProvider("batch", {
+    priority: 2,
+    capabilities: [{ capability: "quote.batch", instrumentIds: ids }],
+    async execute(request) {
+      return { quotes: request.instrumentIds.map((id) => ({ instrumentId: id, price: 5, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: clock })), providerTimestamp: clock };
+    },
+  });
+  const svc = buildService([slow, batch], { now: () => clock });
+  slow.state.hold = true;
+  const qs = [];
+  for (const id of [XAU, EUR]) {
+    qs.push(svc.query({ capability: "quote.latest", instrumentId: id, params: {}, requestId: "b" + qs.length }, { bypassTtl: true }));
+  }
+  await settle();
+  const batchQuery = svc.query({ capability: "quote.batch", params: { instrumentIds: ids }, requestId: "b32" }, { bypassTtl: true });
+  await settle();
+  assert.equal(slow.state.maxActive, 2, "闸满时 batch 排队");
+  slow.state.hold = false;
+  slow.release();                              // 释放慢请求 → batch 得到闸位
+  const rb = await batchQuery;
+  assert.equal(rb.error, null);
+  assert.equal(rb.data.length, 32);
+  assert.equal(batch.state.calls, 1, "32 品种单请求完成");
+  await Promise.all(qs);
+  svc.dispose();
+});
+
+test("[MC-SVC-20] 多订阅者重复 query 只 1 次上游、各收一次事件", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const events = [];
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 66, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  const d1 = svc.subscribe({ subscriberId: "s1", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  const d2 = svc.subscribe({ subscriberId: "s2", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  pa.state.hold = true;
+  const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "m1" });
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "m2" });
+  await settle();
+  assert.equal(pa.state.calls, 1, "SingleFlight 合并：只 1 次上游");
+  pa.release();
+  await Promise.all([q1, q2]);
+  const subs = events.map((e) => e.subscriberId).sort();
+  assert.deepEqual(subs, ["s1", "s2"], "每个订阅者各收一次事件");
+  d1.unsubscribe();
+  d2.unsubscribe();
+  svc.dispose();
+});
+
+test("[MC-SVC-21] 断网（transport 全 fail）保 last-good，恢复后自动回 live", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(req, call, state) { return quotePayload(XAU, state.ok ? 105 : 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const g = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "n0" });
+  assert.equal(g.quality.freshness, "live");
+  pa.state.ok = false;                         // 断网
+  clock += 121 * 1000;
+  const bad = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "n1" });
+  assert.equal(bad.quality.freshness, "stale", "断网期间保 last-good");
+  pa.state.ok = true;                          // 恢复
+  clock += 121 * 1000;
+  const back = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "n2" });
+  assert.equal(back.error, null);
+  assert.equal(back.data.price, 105);
+  assert.equal(back.quality.freshness, "live", "恢复后自动回 live");
+  svc.dispose();
+});
+
+test("[MC-SVC-22] 换凭据代际 fence：旧 Key 迟到成功/失败结算不写新态、不发新事件", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const events = [];
+  const jn = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call) { return quotePayload(XAU, call.credential === "old" ? 111 : 222, clock); },
+  });
+  const svc = buildService([jn], { now: () => clock, onEvent: (e) => events.push(e) });
+  svc.setCredential("jin10", "old");
+  const dm = svc.subscribe({ subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  jn.state.hold = true;
+  const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "k1" });
+  await settle();
+  svc.setCredential("jin10", "new");           // 旧 Key 迟到前的 fence
+  const eventsBefore = events.length;
+  jn.release();                                // 旧 Key 迟到结算（成功）
+  await q1;
+  assert.equal(svc.__internals().cache.sizes().quote, 0, "旧代迟到成功不写缓存");
+  assert.equal(events.length, eventsBefore, "旧代迟到成功不发事件");
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "k2" });
+  await settle();
+  assert.equal(jn.state.credentialSeen[jn.state.credentialSeen.length - 1], "new", "新查询用新凭据");
+  jn.release();
+  const r2 = await q2;
+  assert.equal(r2.data.price, 222);
+  assert.equal(svc.__internals().cache.sizes().quote, 1);
+  dm.unsubscribe();
+  svc.dispose();
+});
+
+test("[MC-SVC-23] disable()/dispose() 同步中止在途、清定时器、零残留句柄、幂等", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const events = [];
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call, st) {
+      if (call.signal) {
+        await new Promise((resolve, reject) => {
+          const onAbort = () => reject(m.mktErr("cancelled"));
+          if (call.signal.aborted) return onAbort();
+          call.signal.addEventListener("abort", onAbort, { once: true });
+          st.resolvers.push(() => { call.signal.removeEventListener("abort", onAbort); resolve(); });
+        });
+      }
+      return quotePayload(XAU, 1, clock);
+    },
+  });
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  const dm = svc.subscribe({ subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "z1" });   // 夹具挂在 signal 等待，disable() 的 abort 会中止
+  await settle();
+  svc.disable();                               // 同步中止：abort → execute 收 cancelled
+  const r = await q;
+  assert.equal(r.error.code, "cancelled", "在途被中止");
+  const internal = svc.__internals();
+  assert.equal(internal.gates.stats().global, 0, "零在途句柄");
+  assert.equal(internal.flights.size(), 0);
+  assert.equal(internal.scheduler.nextDueAt(), null, "排程清空");
+  assert.equal(internal.scheduler.demandCount(), 0, "需求清空");
+  svc.disable();                               // 幂等
+  const q2 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "z2" });
+  assert.equal((await q2).error.code, "disabled");
+  const eventsBefore = events.length;
+  svc.dispose();
+  svc.dispose();                               // dispose 幂等
+  assert.equal(events.length, eventsBefore, "dispose 后零事件");
+  assert.equal(svc.subscribe({ subscriberId: "s2", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null }), null, "dispose 后订阅拒绝");
+  void dm;
+});
+
+test("[MC-SVC-24] 预算发起即计、失败也计；换凭据不清零；超预算静默让位", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const jn = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call) {
+      if (call.credential !== "k") throw m.mktErr("network", "fail");
+      return quotePayload(XAU, 1, clock);
+    },
+  });
+  const free = makeProvider("free", {
+    priority: 2,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 2, clock); },
+  });
+  const svc = buildService([jn, free], { now: () => clock });
+  svc.setCredential("jin10", "k");
+  let attempts = 0;
+  for (;;) {
+    clock += 121 * 1000;                       // 每轮过 TTL，强制走上游
+    const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "bt" + attempts }, { bypassTtl: true });
+    attempts++;
+    if (r.source.providerId === "free") break; // jin10 预算耗尽让位
+    assert.ok(attempts <= 60, "预算在 50 次后应让位");
+  }
+  assert.equal(attempts, 51, "金十 quote 预算 50/日：第 51 次让位");
+  assert.equal(svc.__internals().budget.usageOf("jin10").used, 50, "发起即计、失败也计");
+  svc.setCredential("jin10", "k2");            // 换凭据不清零
+  assert.equal(svc.__internals().budget.usageOf("jin10").used, 50);
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "after" });
+  assert.equal(r2.source.providerId, "free", "超预算静默让位（不报错）");
+  assert.equal(r2.error, null);
+  svc.dispose();
+});
+
+test("[MC-SVC-25] 事件只推当前代、按订阅者能力过滤；dispose 后零事件", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const events = [];
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, EUR] }, { capability: "chart.intraday", instrumentIds: [XAU] }],
+    async execute(request) {
+      if (request.capability === "chart.intraday") return pointsPayload(clock);
+      return quotePayload(request.instrumentId, 10, clock);
+    },
+  });
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  const dm = svc.subscribe({ subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  await svc.query({ capability: "chart.intraday", instrumentId: XAU, params: { range: "1d" }, requestId: "e0" });
+  assert.equal(events.length, 0, "能力不符不投递");
+  await svc.query({ capability: "quote.latest", instrumentId: EUR, params: {}, requestId: "e1" });
+  assert.equal(events.length, 0, "id 不符不投递");
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "e2" });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "update");
+  assert.equal(events[0].generation, dm.generation);
+  const eventsBefore = events.length;
+  svc.dispose();
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "e3" });   // disabled，不触达
+  assert.equal(events.length, eventsBefore, "dispose 后零事件");
+  void dm;
+});
+
+test("[MC-SVC-26] health P50/P95 有界 256 样本；零样本 → null 非 0", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 1, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  let h = svc.health();
+  assert.equal(h.latency.p50Ms, null, "零样本 → null");
+  assert.equal(h.latency.p95Ms, null);
+  assert.equal(h.counters.queries, 0);
+  for (let i = 0; i < 3; i++) {
+    clock += 121 * 1000;
+    await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "lat" + i });
+  }
+  h = svc.health();
+  assert.notEqual(h.latency.p50Ms, null);
+  assert.notEqual(h.latency.p95Ms, null);
+  assert.equal(h.counters.upstreamRequests, 3);
+  // 有界环形：写入 300 个样本不膨胀，旧样本被覆盖
+  const internal = svc.__internals();
+  for (let i = 0; i < 300; i++) internal.metrics.recordLatency(i + 1);
+  h = svc.health();
+  assert.ok(h.latency.p50Ms >= 45 && h.latency.p50Ms <= 300, "环形覆盖旧样本，p50=" + h.latency.p50Ms);
+  // providers 投影：admission/circuit/budget/usage 全脱敏
+  assert.equal(h.providers[0].id, "pa");
+  assert.equal(h.providers[0].admission, "APPROVED");
+  assert.equal(h.providers[0].circuit.state, "closed");
+  assert.ok(h.providers[0].budget.limit != null);
+  assert.equal(JSON.stringify(h).indexOf("credential"), -1);
+  svc.dispose();
+});
+
+test("[MC-SVC-27] 降频：hidden 暂停 / background TTL×4 / 时间戳停滞 ×2 上限 15min", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const dueLog = [];
+  const sched = m.mktCreateScheduler({
+    now: () => clock,
+    intervalFor: () => 1000,
+    collectDue(due) { dueLog.push({ at: clock, items: due.map((d) => d.demand.subscriberId + ":" + d.demand.visibility) }); },
+  });
+  const demands = new Map();
+  demands.set("bg", { subscriberId: "bg", generation: 1, visibility: "background", capabilities: ["quote.latest"], ids: [XAU], priority: 1, expiresAt: null });
+  demands.set("hid", { subscriberId: "hid", generation: 1, visibility: "hidden", capabilities: ["quote.latest"], ids: [EUR], priority: 0, expiresAt: null });
+  sched.setDemands(demands);
+  sched.tick();
+  assert.equal(dueLog.length, 1);
+  assert.equal(dueLog[0].items.length, 1, "hidden 不排程");
+  assert.deepEqual(dueLog[0].items, ["bg:background"]);
+  clock += 1000;
+  sched.tick();
+  assert.equal(dueLog.length, 1, "background 间隔 ×4：1s 后不到期");
+  clock += 3000;
+  sched.tick();
+  assert.equal(dueLog.length, 2, "background 第 4s 到期");
+  // 时间戳停滞：连续 3 次无前进 → 间隔 ×2（1s→2s）
+  const demands2 = new Map();
+  demands2.set("fg", { subscriberId: "fg", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  sched.setDemands(demands2);
+  clock += 4000;
+  sched.tick();                                // 新订阅首拍
+  sched.noteResult("quote.latest", XAU, 1000);
+  clock += 1000;
+  sched.tick();                                // due
+  for (let i = 0; i < 3; i++) sched.noteResult("quote.latest", XAU, 1000);   // 停滞 ×3
+  clock += 1000;
+  sched.tick();
+  const lastAt = dueLog[dueLog.length - 1].at;
+  clock += 1000;
+  sched.tick();
+  assert.equal(dueLog[dueLog.length - 1].at, lastAt, "间隔 ×2：1s 后不再到期");
+  clock += 1000;                               // 共 2s
+  sched.tick();
+  assert.equal(dueLog[dueLog.length - 1].at, lastAt + 2000, "2s 后到期（间隔 ×2）");
+  // 恢复前进 → 立即还原
+  sched.noteResult("quote.latest", XAU, 2000);
+  clock += 2000;
+  sched.tick();
+  const afterAt = dueLog[dueLog.length - 1].at;
+  clock += 1000;
+  sched.tick();
+  assert.equal(dueLog[dueLog.length - 1].at, afterAt + 1000, "时间戳恢复前进立即还原为 1s");
+  sched.dispose();
+});
+
+test("[MC-SVC-28] 睡眠恢复（时钟大步进）合并排程、不补发积压", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const dueLog = [];
+  const sched = m.mktCreateScheduler({
+    now: () => clock,
+    intervalFor: () => 1000,
+    collectDue(due) { dueLog.push({ at: clock, n: due.length }); },
+  });
+  const demands = new Map();
+  demands.set("s", { subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  sched.setDemands(demands);
+  sched.tick();                                // 首拍
+  clock += 10 * 60 * 1000;                     // 睡眠 10 分钟（>60s 跳变）
+  sched.tick();                                // 恢复：合并到期排程为一次
+  assert.equal(dueLog.length, 2);
+  assert.equal(dueLog[1].n, 1, "只补一次，不按积压周期重复");
+  const next = sched.nextDueAt();
+  assert.ok(next != null && next >= clock, "下一拍从恢复时刻起算");
+  sched.dispose();
+});
+
+test("[MC-SVC-29] 需求租约 expiresAt 过期回收；unsubscribe 立即生效", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const dueLog = [];
+  const sched = m.mktCreateScheduler({
+    now: () => clock,
+    intervalFor: () => 1000,
+    collectDue(due) { dueLog.push({ at: clock, n: due.length }); },
+  });
+  const demands = new Map();
+  demands.set("s", { subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: clock + 500 });
+  sched.setDemands(demands);
+  sched.tick();                                // 到期前：正常排程
+  assert.equal(dueLog.length, 1);
+  clock += 1000;                               // 租约已过期
+  sched.tick();
+  assert.equal(sched.demandCount(), 0, "过期租约回收");
+  assert.equal(dueLog.length, 1, "过期后不再排程");
+  // service 层：unsubscribe 立即生效
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 1, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const dm = svc.subscribe({ subscriberId: "svc1", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
+  assert.equal(svc.__internals().scheduler.demandCount(), 1);
+  dm.unsubscribe();
+  assert.equal(svc.__internals().scheduler.demandCount(), 0, "unsubscribe 立即回收");
+  svc.dispose();
+  sched.dispose();
+});
