@@ -42,7 +42,7 @@ PR 上 `gh pr checks` 的实际检查（本仓无 required checks）。不 dispa
 
 ### ADR-0002 host registry 内嵌 `zusage.py`
 
-`zusage.py` 单文件分发的硬约束（ADR 见 §1.4）：远端执行通道只在目标机拉起单个 `zusage.py`
+`zusage.py` 单文件分发的硬约束（见 §1.4 不变量）：远端执行通道只在目标机拉起单个 `zusage.py`
 子进程，任何**顶层无条件 import 的新本仓模块**都会打断远端子查询。因此 registry 以进程内纯
 逻辑实现于 `zusage.py` 之内（或走既有「可选伴随模块 + `try/except ImportError` 降级」模式，
 如 `token_pricing`/`usage_stats`/`wb_usage` 先例）；不新增强制伴随文件、不做动态插件加载。
@@ -106,10 +106,12 @@ unavailable）、请求级与会话累计不可相加、partial/terminal 按 ide
 
 - 行为锁盘点：插件身份、host/agent 优先级、配置兼容、六处清单、更新器迁移探测、快照投影、
   token 语义均有具名回归锁定（详见阶段证据）。P01 补三处最小加固：
-  marketplace.json `name` 直接断言、CLI 成功路径报表正文形状逐键锁、MCP `token_usage`
+  marketplace.json `name` 直接断言、CLI 成功路径报表头/首节标题渲染烟测锁、MCP `token_usage`
   `inputSchema` 断言。
-- 文档对齐：`docs/hosts.md` 五处与代码出入已修订（`.claude-plugin` 判定、overlay 取值全集、
-  ZCode 库四层解析缺席、`host` 子命令示例的 credits 口径、§8 与 §6 浮层表述矛盾）。
+- 文档对齐：`docs/hosts.md` 四处与代码出入已修订（`.claude-plugin` 判定、overlay 取值全集、
+  ZCode 库四层解析缺席（含 `hosts.zcode.db_path` 覆盖层注记）、§8 与 §6 浮层表述矛盾）；
+  审查曾误报「`host` 子命令示例 credits 口径过时」，实核该示例为 ZCode 宿主段
+  （`HOST_CAPS` zcode `credits:False`），原文案正确、维持不变。
 - 基线定责（macOS arm64 本地全量 + 远端 CI 四腿回读）：sysmon 的两条 win32 助手用例为
   **测试夹具缺陷**（用例内多段采样间共享 `elReset()` 把替身平台重置回真实平台，非 Windows
   平台走错解析器；产品路径不受影响），已修；远端 CI 其余红项（浏览器几何/计时敏感族、

@@ -1194,11 +1194,17 @@ class FoundationBaselineLockTests(unittest.TestCase):
                 mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}),
                 mock.patch.object(zusage, "_cached_agg", side_effect=lambda key, fn: fn()),
                 mock.patch.object(zusage, "_scan_session_ids", return_value=[("s", 1_000_000)]),
-                mock.patch.object(zusage, "_remote_setup", return_value=None)]
+                mock.patch.object(zusage, "_remote_setup", return_value=None),
+                # 两个全局态从真机配置泄漏进判定（R10A/R09A 第一轮）：锚点语言由 _LANG 决定、
+                # mock 连接无宿主标记时 host_of/snapshot 走 resolve_host 读真实 env/config——都钉死。
+                mock.patch.object(zusage, "_LANG", "zh"),
+                mock.patch.object(zusage, "_HOST_OVERRIDE", "zcode")]
 
     def test_snapshot_top_level_keys_are_superset_of_frozen_contract(self):
         # 桌面主桥/overlay/CLI json/serve 消费端按既有顶层键读快照，删键或改名即坏帧。
-        # 冻结集 = P01 基线审计（2026-12）时 zcode 快照的全量顶层键；有意加键时在此追加。
+        # 冻结集 = P01 基线审计（2026-12）时 zcode 快照的无条件核心键；桌面增强门控键
+        # （speed_history/speed_days/peak/all_projects/worktrees/compactions 及 *_rev）
+        # 默认 flags 下不产出，各有专属锁，不在此锁面。
         con = self._fixture_con()
         patches = self._patches(con)
         with patches[0], patches[1], patches[2], patches[3], patches[4]:

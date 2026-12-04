@@ -26,7 +26,9 @@
 > ZCode 库位置并非固定取上表默认值，而是四层解析：`ZCODE_SESSION_DB_PATH`/`ZCODE_SESSION_DB`
 > env（双别名，空值弃用整个来源）→ `~/.zcode/cli/config.json` 的 `storage.sessionDbPath` →
 > `setting.json` 的 `dataBaseDir`/`ZCODE_DATA_BASE_DIR`（迁移目录库存在且写入新鲜度不落后
-> HOME 默认库才采纳）→ HOME 默认。`zusage` / `token_rate` / 桌面主桥三端同序同源，
+> HOME 默认库才采纳）→ HOME 默认。另有 `hosts.zcode.db_path` 显式覆盖叠于四层之上
+> （[specs/db-path-config-override.md](../specs/db-path-config-override.md)）。
+> `zusage` / `token_rate` / 桌面主桥三端同序同源，
 > 细则见 [specs/db-path-stale-arbitration.md](../specs/db-path-stale-arbitration.md)。
 
 能力由 `zusage.HOST_CAPS` 声明，随快照的 `caps` 字段下发，
@@ -192,7 +194,7 @@ python zusage.py host            # 应显示 zcode 为当前宿主
 ■ 宿主 ZCode（zcode；判定来源：默认值）
   zcode      C:\Users\<你>\.zcode\cli\db\db.sqlite         15925 条用量记录  ← 当前
   workbuddy  C:\Users\<你>\.workbuddy\workbuddy.db          86 条用量记录
-  可用指标 tokens, tps, tools, cost, context, credits, transcript；不可用 -
+  可用指标 tokens, tps, tools, cost, context, transcript；不可用 credits
 ```
 
 MCP 侧验证：
@@ -239,8 +241,8 @@ python3 sync_plugin.py --check                        # 插件副本一致性
 { "agents": { "workbuddy": { "overlay": false } } }
 ```
 
-取值：`false`/`"off"`（及 `"none"`/`"no"`/`"0"`）关闭，`"cdp"`/`"asar"` 显式指定，
-`true`（及 `"on"`/`"auto"`/`"1"`）用策略表默认值；显式 `"asar"` 允许在策略表为 `cdp`
+取值：`false`/`"off"`（及 `"none"`/`"no"`/`"false"`/`"0"`）关闭，`"cdp"`/`"asar"` 显式指定，
+`true`/`"true"`（及 `"on"`/`"auto"`/`"1"`）用策略表默认值；显式 `"asar"` 允许在策略表为 `cdp`
 的 agent 上跨模式强制 asar 入口。
 
 手动启动/排查（客户端已在跑时）：
