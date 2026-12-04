@@ -42,6 +42,7 @@
   报 `AF_UNIX path too long`。端点判定只在 `mktEndpointForDir`（`lifecycle/00-owner.cjs`）：先 `gw.sock`、
   放不下换 `m.s`、再放不下记 `endpoint-too-long` 且不建目录。别在别处拼端点路径；测试别假设端点文件名是 `gw.sock`
   （读描述符的 `endpoint`）。
+- **行情引擎本阶段只在 POSIX 上运行**：`startEngine()` 在 Windows 上先于端点预算判定落 `none/failed/platform-unsupported`（不建目录、不监听、不写文件）。别在 Windows 上「调通」选举，也别把用例的显式跳过改回真跑：自证要换成异步握手，`verifyOwnershipSync` 的全部调用点都得改，放开前要做的事在架构分册 §5.8。`MC-LC` / `MC-GW` / `MC-PROD` 与 `tests/test_market_mcp.py` 在 Windows 上显式跳过并写原因，`MC-PROD-W1` 只在 Windows 上跑。
 - **隔离实例的 HOME 要短**：HOME 落在长路径下，网关 `listen` 直接 `EINVAL`。真机取证用 `/private/tmp/` 下
   ≤17 字节的 HOME（要验 `m.s` 回退就用 18~21 字节的）。
 - **两个「代际」不是同一个数**：服务层的 `generation`（`enable` / `applyConfig` / 凭据档 fence 时自增）只管服务
@@ -81,6 +82,19 @@
   直接 `String()` 会把 `1796379357725` 这种原始毫秒数写给模型看（真机实测）。
 - **`instrument.search` 的 `keyword` 可省略**：省略 = 列出本地目录（`limit` 缺省 20）。自选页「添加资产」的目录
   和 MCP `market_list_instruments` 都依赖这一条；别把校验改回必填。
+- **README 与 marketplace 描述有意不提行情功能**：默认关闭、四源全 BLOCKED，现在也拿不到数据；等准入放开再补宣传文案，别当遗漏补写。
+- **投影的 512KB 上限按 UTF-8 字节比**：别拿 `s.length` 比（中文一个字 3 字节，真超限时旧写法会去截断 JSON 文本而解析失败）。
+  裁剪每段至少留 1 条；单条就超限走显式的「本节不可用」，别把有数据裁成「没有」。
+- **sparkline 的降采样只在出口**：它与分时图共用 L2 键和 last-good，里面必须是完整的分时点。
+- **`calendar.economic` 的缓存键带 `minImportance`**：它和 `keyword` 一样是装配时的本地过滤，过滤后的结果才进缓存。
+- **熔断键的 `market` 维是资产的 `exchange`**（不是 `global`）：`health()` 靠 `breaker.snapshotsWithPrefix` 跨市场聚合；
+  写服务层用例时键里按 `OTC` / `SSE` 这类交易所写。
+- **预算换日锚点只前进不后退**：时钟回拨到前一天不清零当日计数。
+- **`extension-market.cjs` 改完只 `node --check` 那一个文件不够**：投影裁剪、草稿预算、凭据下发都在这个文件里，
+  对应用例是 `MC-EXT-05` / `05c` / `06f` / `13`。
+- **`https.request` 在 `agent:false` 时不认 `options.createConnection`**（实测调用 0 次）：要让请求走 CONNECT 隧道，只能给一个
+  `createConnection` 返回 TLS 套接字的专属 agent（`02-http.cjs` 的代理分支）。写成 `options.createConnection` 的话请求会绕开
+  代理直连、隧道 socket 被晾到超时，而证书照样被拒——只看「被拒」的用例发现不了，要断言握手字节经过了隧道。
 
 ## 3. 验证
 

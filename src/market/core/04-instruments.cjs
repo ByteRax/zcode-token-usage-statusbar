@@ -70,6 +70,13 @@ function mktInstrumentIdByProviderSymbol(providerId, symbol) {
   return mktIsOwn(table, symbol);
 }
 
+/* 熔断键的 market 维（引擎分册 §2.4 四元键）：取资产目录的 exchange（OTC / NYMEX / SSE …，与 MC-SVC-11 的键形
+ * 一致）。目录没有单独的 market 字段，此前恒为 "global"，单市场失败会连带冻结同一数据源的其它市场。 */
+function mktInstrumentMarket(ins) {
+  if (!ins || typeof ins.exchange !== "string" || !ins.exchange) return "global";
+  return ins.exchange;
+}
+
 /* 等价性判定唯一入口：只有同一 instrumentId 等价（契约分册 §2 规则 1–3）。 */
 function mktSameInstrument(a, b) {
   return typeof a === "string" && a === b;

@@ -1,4 +1,4 @@
-/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的实际网络请求，失败也计）；
+/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的每一次 execute，失败也计；数据源内部翻页算一次）；
  * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
  * 金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误不外显为失败）。
  * 换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，不落盘）。
@@ -17,8 +17,10 @@ function mktCreateBudget(opts) {
     return new Date((ms == null ? Date.now() : ms) + 8 * 3600e3).toISOString().slice(0, 10);
   }
 
+  /* 换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的那一天计数，否则当日预算会被清零重计。 */
   function day() {
     const d = bjDayOf(now());
+    if (globalDay != null && d < globalDay) return globalDay;
     if (d !== globalDay) { globalDay = d; globalCount = 0; prune(d); }
     return d;
   }

@@ -385,7 +385,15 @@ function buildDraftText(opts) {
   if (!items.length) {
     lines.push(zh ? "> （本次无快讯 / 日历原文）" : "> (no news/calendar text this time)");
   } else {
-    let budget = DRAFT_MAX_CHARS - lines.join("\n").length - 64;   // 给结尾与截断标记留余量
+    // 条目的预算余量按当前语言真实的收尾算（结束标记 + 指令 + 截断标记）：此前是固定 64 字符，
+    // 英文收尾约 130 字符，条目吃满预算时硬截断会把结束标记和指令一起切掉，草稿以未闭合的引用块收尾
+    const tailLines = [
+      zh ? "【引用块结束】" : "[End quoted block]",
+      zh
+        ? "请基于以上数据做一段简短解读：先说结论，再列依据；数据缺失处明确说明，不要编造。"
+        : "Write a short interpretation: conclusion first, then evidence; state missing data explicitly, do not invent.",
+    ];
+    let budget = DRAFT_MAX_CHARS - lines.join("\n").length - tailLines.join("\n").length - "…[已截断]".length - 8;
     const kept = [];
     for (const n of items) {
       // 空标题写占位，不留一行裸「>」（复审 r7）；先去首尾空白再截 200
@@ -397,11 +405,8 @@ function buildDraftText(opts) {
     }
     lines.push(...kept);
     if (kept.length < items.length) lines.push("…[已截断]");
+    lines.push(...tailLines);
   }
-  lines.push(zh ? "【引用块结束】" : "[End quoted block]");
-  lines.push(zh
-    ? "请基于以上数据做一段简短解读：先说结论，再列依据；数据缺失处明确说明，不要编造。"
-    : "Write a short interpretation: conclusion first, then evidence; state missing data explicitly, do not invent.");
   let text = lines.join("\n");
   if (text.length > DRAFT_MAX_CHARS) text = text.slice(0, DRAFT_MAX_CHARS - 8) + "…[已截断]";
   return text;
@@ -463,7 +468,7 @@ function createMarketMount(ctx, deps) {
   const engine = {
     L: null, loaded: false, failed: false, reason: "", active: false,
     unsub: null, chipDemand: null, viewDemand: null, chipTimer: null, notifyTimer: null,
-    notifyPending: false, startTriggers: new Set(), reqSeq: 0, generation: 0,
+    notifyPending: false, startTriggers: new Set(), reqSeq: 0, generation: 0, role: "none",
   };
 
   /* ---- 引擎接缝（总纲 §4.1b）：有 deps.marketEngine 用它；否则惰性 require，
@@ -539,10 +544,7 @@ function createMarketMount(ctx, deps) {
       } else if (typeof L.applyConfig === "function") {
         L.applyConfig(engineConfig());
       }
-      if (typeof L.state === "function") {
-        const st = L.state();
-        if (st && Number.isFinite(st.generation)) engine.generation = st.generation;
-      }
+      syncEngineRole();
       subscribeChipDemand();
       ensureViewDemand();
       scheduleChipPull(0);
@@ -551,9 +553,23 @@ function createMarketMount(ctx, deps) {
       logScrubbed("error", "market engine start failed:", e && e.message ? scrub(e.message) : "unknown");
     }
   }
+  /* 引擎角色 / 代际对账。owner 失而复得（多窗口竞争、纯引擎内部的回归）之后是一个新的 service 实例，旧的
+   * 订阅已随 fence 失效：代际或角色变了就按新代际重订，否则 owner 推送会退化成定时轮询。
+   * 返回 true = 现在是 owner 且代际 / 角色刚变过，调用方该重订。 */
+  function syncEngineRole() {
+    if (!engine.active || !engine.L || typeof engine.L.state !== "function") return false;
+    let st = null;
+    try { st = engine.L.state(); } catch { return false; }
+    if (!st || !Number.isFinite(st.generation)) return false;
+    const changed = st.generation !== engine.generation || st.role !== engine.role;
+    engine.generation = st.generation;
+    engine.role = st.role;
+    return changed && st.role === "owner";
+  }
   function stopEngineSoft() {
     // 总开关关闭 / 停用：同步 fence。引擎 deactivate 幂等；不 dispose 模块引用（重新启用可复用）。
-    if (engine.chipDemand) { engine.chipDemand = null; }
+    if (engine.chipDemand) { try { engine.chipDemand.unsubscribe(); } catch { /* ignore */ } engine.chipDemand = null; }
+    engine.role = "none";
     if (engine.chipTimer) { clearTimeout(engine.chipTimer); engine.chipTimer = null; }
     if (engine.active && engine.L && typeof engine.L.deactivate === "function") {
       try { engine.L.deactivate(); } catch (e) { diag("engine_deactivate_failed"); }
@@ -612,6 +628,7 @@ function createMarketMount(ctx, deps) {
   }
   async function pullChipOnce() {
     if (!engine.active || !engine.L || typeof engine.L.query !== "function") return;
+    if (syncEngineRole()) { subscribeChipDemand(); ensureViewDemand(); }   // 芯片轮询是唯一持续运行的对账点
     try {
       const res = await engine.L.query({ capability: "quote.latest", instrumentId: cfg.market_chip_instrument, params: {}, requestId: nextReqId("chip") });
       updateChipFromResult(res);
@@ -665,19 +682,31 @@ function createMarketMount(ctx, deps) {
   function capProjection(obj) {
     let s;
     try { s = JSON.stringify(obj); } catch { s = "{}"; }
-    if (s.length <= PROJECTION_MAX_BYTES) return obj;
-    // 超限按分册 §4.3 裁剪：先日历后快讯，逐段减半到合规（形状对齐 §8：events / news.items）
+    const bytes = () => Buffer.byteLength(s, "utf8");   // 上限是字节：中文一个字 3 字节，按字符串长度比会超限
+    if (bytes() <= PROJECTION_MAX_BYTES) return obj;
+    // 超限按分册 §4.3 裁剪：先日历后快讯，逐段减半到合规（形状对齐 §8：events / news.items）。
+    // 每段至少留 1 条：单条就超限时不把它裁没（那会把「有数据」伪装成「没有」），走下面的整节兜底。
     const trimmed = JSON.parse(s);
     const order = [["calendar", "events"], ["overview", "events"], ["overview", "news"], ["news", "items"]];
-    for (const [sec, key] of order) {
-      const box = trimmed.section === sec && trimmed.data ? trimmed.data[key] : null;
-      if (Array.isArray(box)) {
+    for (let round = 0; round < 24; round++) {
+      let shrank = false;
+      for (const [sec, key] of order) {
+        const box = trimmed.section === sec && trimmed.data ? trimmed.data[key] : null;
+        if (!Array.isArray(box) || box.length < 2) continue;
         trimmed.data[key] = box.slice(0, Math.ceil(box.length / 2));
+        shrank = true;
         s = JSON.stringify(trimmed);
-        if (s.length <= PROJECTION_MAX_BYTES) return trimmed;
+        if (bytes() <= PROJECTION_MAX_BYTES) return trimmed;
       }
+      if (!shrank) break;   // 没有可裁的数组（单条就超限，或超限的不是这几段）
     }
-    return JSON.parse(s.slice(0, PROJECTION_MAX_BYTES / 2));   // 极端兜底：绝不超限
+    // 极端兜底：不截 JSON 文本（在任意位置截断必然解析失败，整节都会变 unavailable），退成「本节不可用」的
+    // 最小投影，由页面按错误降级
+    return {
+      section: obj.section, at: obj.at, generation: obj.generation, locale: obj.locale,
+      module: obj.module, sources: obj.sources, data: null,
+      error: { code: "unavailable", message: "projection too large" },
+    };
   }
   function moduleBrief() {
     const st = moduleState();
@@ -1131,13 +1160,16 @@ function createMarketMount(ctx, deps) {
       for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
       const prev = cfg;
       const prevCredentialHas = credentialHas;
+      const prevCredentialValue = credentialValue;
       cfg = norm.cfg;
       credentialValue = norm.credential;
       credentialHas = Boolean(norm.credential);
       applySlotVisibility();
       if (cfg.market_enabled && !engine.failed) void startEngineIfNeeded("settings");
       if (!cfg.market_enabled && (engine.active || engine.loaded)) stopEngineSoft();
-      if (engine.active && engine.L && typeof engine.L.setCredential === "function" && credentialHas !== prevCredentialHas) {
+      // 「有无」翻转或原值被替换（仍是「已设置」）都要下发给引擎：只比有无的话，换 Token 后引擎沿用旧凭据
+      if (engine.active && engine.L && typeof engine.L.setCredential === "function" &&
+          (credentialHas !== prevCredentialHas || credentialValue !== prevCredentialValue)) {
         try { engine.L.setCredential("jin10", credentialHas ? credentialValue : null); } catch { /* ignore */ }
       }
       if (engine.active && prev.market_chip_instrument !== cfg.market_chip_instrument) {

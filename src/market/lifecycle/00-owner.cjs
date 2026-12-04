@@ -1,6 +1,7 @@
 // ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
-// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、
-// §5.4 自证与失去、§5.8 Windows 差异）。总纲 §5.3「禁止删除仍存活 owner 的 socket」。
+// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
+// §5.8 Windows 本阶段不启用引擎——本片的选举、自证与退场全部以「端点是一个 socket 文件」为前提，只在 POSIX 上运行）。
+// 总纲 §5.3「禁止删除仍存活 owner 的 socket」。
 // macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；
 // 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
 // 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
@@ -26,13 +27,11 @@ function mktIsWindows() {
   return process.platform === "win32";
 }
 
-// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）。Windows 命名管道只有 ENOENT（未实机，§5.9）。
-function mktClearNoListenerCodes() {
-  return mktIsWindows() ? { ENOENT: 1 } : { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
-}
+// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）
+var MKT_CLEAR_NO_LISTENER_CODES = { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
 
 function mktIsClearNoListenerCode(code) {
-  return mktIsOwn(mktClearNoListenerCodes(), String(code));
+  return mktIsOwn(MKT_CLEAR_NO_LISTENER_CODES, String(code));
 }
 
 function mktMarketDirOf(dataPath) {
@@ -41,19 +40,15 @@ function mktMarketDirOf(dataPath) {
 
 // POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
 // 但 MCP 服务是 Python，CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long（实测 103 可连）→ 取 103；
-// Linux sun_path 108 取 107。Windows 具名管道无路径限制。
+// Linux sun_path 108 取 107。
 function mktSocketPathMaxBytes() {
   return process.platform === "darwin" ? 103 : 107;
 }
 
 // 端点路径的唯一判定点（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false
 // （调用方不启用网关、不建目录、不写文件，诊断记 endpoint-too-long；不回退 loopback、不写半截路径）。
-// Windows = 具名管道，名字空间扁平无路径限制。→ { fits:true, endpoint } | { fits:false, endpoint:"" }
+// → { fits:true, endpoint } | { fits:false, endpoint:"" }
 function mktEndpointForDir(dir) {
-  if (mktIsWindows()) {
-    var name = "zusage-market-" + mktCrypto.createHash("sha256").update(String(dir)).digest("hex").slice(0, 16);
-    return { fits: true, endpoint: "\\\\.\\pipe\\" + name };
-  }
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
@@ -64,7 +59,7 @@ function mktEndpointForDir(dir) {
 function mktPrepareMarketDir(dir) {
   try {
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
-    var st = mktFs.statSync(dir);
+    var st = mktFs.lstatSync(dir); // 不跟随符号链接：market/ 被预置成指向别处的链接时不启用，下面的 chmod 也不会落到目标目录
     if (!st.isDirectory()) return { ok: false, reason: "not_a_directory" };
     if ((st.mode & 0o777) !== MKT_DIR_MODE) {
       try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
@@ -201,9 +196,7 @@ function mktPlaceholderRemove(endpoint) {
 //   "deposed" — 路径已是别人的：调用方绝不 close（只拆连接、unref，句柄随进程退出回收）
 //   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
 //   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
-//   "win"      — Windows 具名管道无文件，直接 close
 function mktRetireEndpoint(endpoint, ino) {
-  if (mktIsWindows()) return "win";
   if (ino == null) return "skipped";
   var inoNow = mktEndpointIno(endpoint);
   if (inoNow != null && inoNow !== ino) return "deposed";
@@ -380,7 +373,6 @@ async function mktElectOwner(opts) {
   var release = opts.release || function () {};
   var now = typeof opts.now === "function" ? opts.now : Date.now;
   var probeTimeoutMs = Number.isFinite(opts.probeTimeoutMs) && opts.probeTimeoutMs > 0 ? opts.probeTimeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
-  var isWin = mktIsWindows();
   var cancelled = typeof opts.cancelled === "function" ? opts.cancelled : null;
 
   async function tryConfirm(generationBase) {
@@ -416,14 +408,6 @@ async function mktElectOwner(opts) {
     }
     var code = bindRes.code;
     if (code === "ELECTION_CANCELLED") return { role: "none", reason: code }; // 调用方已作废本次选举：立即收尾，不再清理端点或重试
-    if (isWin) {
-      // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
-      var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
-      if (winProbe.alive && desc && winProbe.reply && winProbe.reply.instanceId === desc.instanceId) {
-        return { role: "peer", endpoint: endpoint, generation: Number(winProbe.reply.generation) || 0, instanceId: desc.instanceId };
-      }
-      continue;
-    }
     if (code === "EADDRINUSE" || code === "EEXIST") {
       // macOS 实测：活 socket 路径通常报 EADDRINUSE，但三方并发参选的竞争窗口里也观察到 EEXIST；
       // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
@@ -447,12 +431,6 @@ async function mktElectOwner(opts) {
     return { role: "none", reason: code || "listen_failed" };
   }
   return { role: "none", reason: "election_exhausted" };
-}
-
-// Windows 自证：向自己的端点握手，应答 instanceId 必须是自己（§5.8）。本机不可测，未验证。
-async function mktSelfVerifyByHandshake(endpoint, opts) {
-  var probe = await mktProbeOwner(endpoint, { token: opts && opts.token, instanceId: opts && opts.instanceId, timeoutMs: MKT_PROBE_DEFAULT_TIMEOUT_MS });
-  return !!(probe.alive && probe.reply && probe.reply.instanceId === (opts && opts.instanceId));
 }
 
 // 停用 / 失去所有权后的描述符收尾：state:"released"（§5.4、§7.3 第 5 步）

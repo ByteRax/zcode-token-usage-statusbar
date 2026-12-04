@@ -13,7 +13,7 @@ const m = loadMarket({
   layers: ["core", "transport", "providers", "services"],
   expose: [
     "mktCreateService", "mktCreateBreaker", "mktCreateScheduler", "mktCreateCache",
-    "MKT_INSTRUMENTS", "MKT_LIMITS", "MKT_TTL", "mktErr",
+    "MKT_INSTRUMENTS", "MKT_LIMITS", "MKT_TTL", "MKT_DAILY_BUDGET", "mktCreateBudget", "mktErr",
   ],
 });
 
@@ -1250,7 +1250,7 @@ test("[MC-SVC-37] 探针槽位归还——预算用尽这条提前退出路径�
     async execute() { return quotePayload(XAU, 100, clock); },
   });
   const svc = buildService([jn], { now: () => clock });
-  const key = "jin10|quote.latest|global|jin10";   // 凭据档按 providerId 命名（MKT_CREDENTIAL_PROFILES），不是 anon
+  const key = "jin10|quote.latest|OTC|jin10";     // 凭据档按 providerId 命名（MKT_CREDENTIAL_PROFILES），market 维取资产的 exchange
   const internal = svc.__internals();
   jn.state.ok = false;
   for (let i = 0; i < 3; i++) {
@@ -1271,5 +1271,241 @@ test("[MC-SVC-37] 探针槽位归还——预算用尽这条提前退出路径�
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "b2" }, { bypassTtl: true });
   assert.equal(r2.error, null);
   assert.equal(jn.state.calls, 4, "租期内的下一次请求立即作为探针发出（槽位没被上一次占住）");
+  svc.dispose();
+});
+
+test("[MC-SVC-38] calendar.economic 的缓存键带 minImportance：不同最低重要性的查询互不串结果，同键仍命中", { timeout: 10000 }, async () => {
+  const clock = T0;                            // 北京时间 2026-12-04 16:00；三条事件都排在当天
+  const events = [1, 3, 5].map((imp, i) => ({ id: "e" + imp, importance: imp, scheduledAt: Date.UTC(2026, 11, 4, 10 + i), title: "ev" + imp }));
+  const cal = makeProvider("cal", {
+    priority: 1,
+    capabilities: [{ capability: "calendar.economic", instrumentIds: null }],
+    async execute() { return { events: events.slice(), providerTimestamp: null }; },
+  });
+  const svc = buildService([cal], { now: () => clock });
+  const run = (params, id) => svc.query({ capability: "calendar.economic", params, requestId: id });
+  const ids = (r) => r.data.map((e) => e.id);
+  // 先查「重要性≥5」：过滤后的子集进缓存。此前不带过滤的查询命中同一个键，只拿到 e5
+  assert.deepEqual(ids(await run({ range: "today", minImportance: 5 }, "k1")), ["e5"]);
+  assert.deepEqual(ids(await run({ range: "today" }, "k2")), ["e1", "e3", "e5"]);
+  assert.deepEqual(ids(await run({ range: "today", minImportance: 3 }, "k3")), ["e3", "e5"]);
+  assert.equal(cal.state.calls, 3, "三个键各取一次上游");
+  await run({ range: "today", minImportance: 5 }, "k4");
+  assert.equal(cal.state.calls, 3, "同键第二次命中缓存");
+  // 反向顺序同样正确
+  await run({ range: "tomorrow" }, "k5");
+  assert.deepEqual(ids(await run({ range: "tomorrow", minImportance: 1 }, "k6")), []);
+  assert.equal(cal.state.calls, 5);
+  svc.dispose();
+});
+
+test("[MC-SVC-39] sparkline 与分时图共享缓存，但缓存与 last-good 里始终是完整的点：降采样只在出口，两个方向的形状都对", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const full = () => ({ points: Array.from({ length: 240 }, (_, i) => ({ timestamp: clock - (239 - i) * 60000, price: i, volume: 1 })), providerTimestamp: clock, warnings: [] });
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "chart.intraday", instrumentIds: [XAU, EUR] }],
+    async execute() { return full(); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const intra = (id, rid, opts) => svc.query({ capability: "chart.intraday", instrumentId: id, params: { range: "1d" }, requestId: rid }, opts);
+  const spark = (id, buckets, rid, opts) => svc.query({ capability: "chart.sparkline", instrumentId: id, params: { range: "1d", buckets }, requestId: rid }, opts);
+  // (a) 分时图先取：sparkline 命中同一份缓存，在出口降采样，零上游
+  const i1 = await intra(XAU, "i1");
+  assert.equal(i1.data.points.length, 240);
+  const s1 = await spark(XAU, 24, "s1");
+  assert.equal(pa.state.calls, 1, "sparkline 复用分时图的缓存");
+  assert.equal(s1.data.buckets, 24);
+  assert.equal(s1.data.points.length, 24, "降采样后的点数等于桶数");
+  // (b) 反向：sparkline 先取。此前它把降采样后的点写进共享键，随后的分时图在 TTL 内只拿到 12 个点
+  const s2 = await spark(EUR, 12, "s2");
+  assert.equal(s2.data.points.length, 12);
+  const i2 = await intra(EUR, "i2");
+  assert.equal(pa.state.calls, 2, "分时图命中 sparkline 取回的那份缓存");
+  assert.equal(i2.data.points.length, 240, "分时图拿到的是完整的点");
+  assert.equal(i2.data.buckets, undefined, "分时图的结果不带 buckets");
+  // (c) last-good 同理：上游失败后分时图回 240 点，sparkline 回降采样后的点
+  pa.state.ok = false;
+  const lgIntra = await intra(XAU, "i3", { bypassTtl: true });
+  assert.equal(lgIntra.quality.freshness, "stale");
+  assert.equal(lgIntra.data.points.length, 240);
+  const lgSpark = await spark(XAU, 24, "s3", { bypassTtl: true });
+  assert.equal(lgSpark.quality.freshness, "stale");
+  assert.equal(lgSpark.data.points.length, 24);
+  svc.dispose();
+});
+
+test("[MC-SVC-40] L2 命中回放入缓存时的状态：partial 报价命中后仍是 partial，missingFields 不丢", { timeout: 10000 }, async () => {
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() {
+      return { quotes: [{ instrumentId: XAU, price: null, change: 1, changePercent: 0.5, open: 1, high: 2, low: 0, previousClose: 1, volume: 100, providerTimestamp: T0 }], providerTimestamp: T0 };
+    },
+  });
+  const svc = buildService([pa], { now: () => T0 });
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "p1" });
+  assert.equal(r1.quality.status, "partial");
+  assert.deepEqual(r1.quality.missingFields, ["price"]);
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "p2" });
+  assert.equal(pa.state.calls, 1, "第二次命中缓存");
+  assert.equal(r2.quality.status, "partial", "此前命中恒报 ok");
+  assert.deepEqual(r2.quality.missingFields, ["price"]);
+  svc.dispose();
+});
+
+test("[MC-SVC-41] 预算边界：全局计数恰好到上限即无余量；恢复昨日快照作废；系统时钟回拨不清零", { timeout: 10000 }, () => {
+  let clock = T0;
+  const G = m.MKT_DAILY_BUDGET.global;
+  const b = m.mktCreateBudget({ now: () => clock });
+  for (let i = 0; i < G; i++) b.count("sina", "quote.latest");
+  assert.equal(b.hasHeadroom("sina", "quote.latest"), false, "恰好等于上限：多一个都不放行");
+  assert.equal(b.hasHeadroom("jin10", "calendar.economic"), false, "全局预算对不设单项预算的能力同样生效");
+  assert.equal(b.count("sina", "quote.latest").day, "2026-12-04", "超预算仍可记账（让位由调用方执行）");
+  // 恢复：当日快照生效
+  // 恢复只经 load()（store.load 同步返回快照）：当日快照生效
+  const snap = b.snapshot();
+  const b2 = m.mktCreateBudget({ now: () => clock, budgetStore: { load: () => snap, save() {} } });
+  b2.load();
+  assert.equal(b2.totalUsed(), G + 1);
+  // 时钟回拨到前一天：继续按已记的那一天计数
+  clock = Date.UTC(2026, 11, 3, 8, 0, 0);
+  assert.equal(b2.totalUsed(), G + 1, "回拨不重置当日计数");
+  assert.equal(b2.usageOf("sina").day, "2026-12-04");
+  assert.equal(b2.hasHeadroom("sina", "quote.latest"), false);
+  clock = Date.UTC(2026, 11, 5, 8, 0, 0);
+  assert.equal(b2.totalUsed(), 0, "真正换日才清零");
+  // 恢复非今日的快照：一律作废，不让旧计数复活
+  const stale = { day: "2026-12-04", global: 900, providers: { "sina|quote.latest|2026-12-04": 900 } };
+  const b3 = m.mktCreateBudget({ now: () => clock, budgetStore: { load: () => stale, save() {} } });
+  b3.load();
+  assert.equal(b3.totalUsed(), 0, "昨日快照作废");
+  assert.equal(b3.usageOf("sina").used, 0);
+  const today = { day: "2026-12-05", global: 7, providers: { "sina|quote.latest|2026-12-05": 7 } };
+  const b4 = m.mktCreateBudget({ now: () => clock, budgetStore: { load: () => today, save() {} } });
+  b4.load();
+  assert.equal(b4.totalUsed(), 7, "对照：当日快照生效");
+  assert.equal(b4.usageOf("sina").used, 7);
+});
+
+test("[MC-SVC-42] 熔断器：parse 连续 3 次也开闸；resumeProfile 只解冻指定的凭据档", { timeout: 10000 }, () => {
+  let clock = T0;
+  const br = m.mktCreateBreaker({ now: () => clock, jitter: () => 0 });
+  const k = "sina|quote.latest|OTC|anon";
+  for (let i = 0; i < 2; i++) br.recordFailure(k, "parse");
+  assert.equal(br.gate(k).allowed, true, "两次瞬败还不开闸");
+  br.recordFailure(k, "parse");
+  assert.deepEqual(pick(br.snapshotFor(k), ["state"]), { state: "open" }, "parse 是瞬败：第三次开闸");
+  // 凭据档隔离：jin10 与 anon 各自冻结在 auth；解除 jin10 不动 anon
+  const kj = "jin10|quote.latest|OTC|jin10";
+  const ka = "sina|quote.latest|SSE|anon";
+  br.recordFailure(kj, "auth");
+  br.recordFailure(ka, "auth");
+  br.resumeProfile("jin10");
+  assert.equal(br.gate(kj).allowed, true, "jin10 档解冻");
+  assert.deepEqual(pick(br.gate(ka), ["allowed", "detail"]), { allowed: false, detail: "auth-frozen" }, "anon 档不受影响");
+  br.resumeProfile("anon");
+  assert.equal(br.gate(ka).allowed, true);
+});
+
+test("[MC-SVC-43] 缓存惰性过期归还字节记账；TTL 边界：t == fetchedAt + ttl 即过期", { timeout: 10000 }, () => {
+  let clock = T0;
+  const cache = m.mktCreateCache({ now: () => clock });
+  cache.set("quote", "q1", { blob: "x".repeat(1000) }, clock);
+  const used = cache.bytesUsed();
+  assert.ok(used > 1000);
+  clock += 999;
+  assert.ok(cache.get("quote", "q1", 1000), "差 1ms 仍命中");
+  clock += 1;
+  assert.equal(cache.get("quote", "q1", 1000), null, "恰好到期：已过期");
+  assert.equal(cache.sizes().quote, 0);
+  assert.equal(cache.bytesUsed(), 0, "过期条目的字节归还记账（此前只测驱逐，不测过期）");
+});
+
+test("[MC-SVC-44] qualityRequirement=fresh 且全部候选失败：即使有 last-good 也拒绝回退（stale）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 100, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  assert.equal((await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f1" })).error, null);
+  pa.state.ok = false;
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f2", qualityRequirement: "fresh" }, { bypassTtl: true });
+  assert.equal(r.data, null, "fresh 要求下不回 last-good");
+  assert.equal(r.quality.status, "unavailable");
+  assert.equal(r.error.code, "stale");
+  // 对照：不带 fresh 的同一查询回到 last-good
+  const g = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f3" }, { bypassTtl: true });
+  assert.equal(g.quality.freshness, "stale");
+  assert.equal(g.data.price, 100);
+  svc.dispose();
+});
+
+test("[MC-SVC-45] 熔断键带 market 维（资产的 exchange）：一个市场连败开闸不牵连同一数据源的其它市场；健康快照跨市场取最差", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const seen = [];
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU, HSI] }],
+    async execute(req) {
+      seen.push(req.instrumentId);
+      if (req.instrumentId === XAU) throw m.mktErr("network", "hf_ 系被反爬");
+      return quotePayload(HSI, 100, clock);
+    },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  for (let i = 0; i < 3; i++) {
+    const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "m" + i }, { bypassTtl: true });
+    assert.equal(r.error.code, "network");
+  }
+  const br = svc.__internals().breaker;
+  assert.deepEqual(pick(br.snapshotFor("pa|quote.latest|OTC|anon"), ["state"]), { state: "open" }, "现货黄金所在的市场（OTC）开闸");
+  assert.deepEqual(pick(br.snapshotFor("pa|quote.latest|HKEX|anon"), ["state"]), { state: "closed" }, "恒生所在的市场（HKEX）没有状态");
+  clock += 1000;
+  const hsi = await svc.query({ capability: "quote.latest", instrumentId: HSI, params: {}, requestId: "mh" }, { bypassTtl: true });
+  assert.equal(hsi.error, null, "另一个市场照常请求并成功（此前 market 维恒为 global，这里被连带挡下）");
+  assert.deepEqual(seen, [XAU, XAU, XAU, HSI]);
+  assert.equal(svc.health().providers.find((p) => p.id === "pa").circuit.state, "open", "健康快照：同一能力跨市场取最差");
+  svc.dispose();
+});
+
+test("[MC-SVC-46] applyConfig 的 routes 即刻生效：不注入登记表时按当前启用状态重建；不带 routes 保持；只能排已登记的源", { timeout: 10000 }, () => {
+  const admission = ["sina", "tencent"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  const svc = m.mktCreateService({
+    now: () => T0, jitter: () => 0, admission,
+    config: { providers: { sina: { enabled: true }, tencent: { enabled: true } } },
+    transport: { fetch() { throw new Error("must not fetch"); } },
+  });
+  const route = () => svc.__internals().registry.routes["quote.latest"];
+  assert.deepEqual(route().slice().sort(), ["sina", "tencent"], "缺省：两个源都声明报价");
+  svc.applyConfig({ routes: { "quote.latest": ["tencent", "sina"] } });
+  assert.deepEqual(route(), ["tencent", "sina"], "运行期改路由即刻生效（此前 routes 只写不读，要等下次启动）");
+  svc.applyConfig({ refreshBaseSeconds: 60 });
+  assert.deepEqual(route(), ["tencent", "sina"], "不带 routes 的补丁保持现状");
+  svc.applyConfig({ routes: { "quote.latest": ["nonexistent", "sina"] } });
+  assert.deepEqual(route(), ["sina", "tencent"], "只能重排已登记的源，未登记的名字被忽略");
+  svc.dispose();
+});
+
+test("[MC-SVC-47] news.search 的 range 是本地过滤：24h / week 只留窗口内的条目，没有发布时间的条目保留；不带 range 不过滤", { timeout: 10000 }, async () => {
+  const clock = T0;
+  const H = 3600e3;
+  const rows = [{ id: "fresh", publishedAt: clock - 2 * H }, { id: "day", publishedAt: clock - 30 * H }, { id: "old", publishedAt: clock - 10 * 24 * H }, { id: "notime", publishedAt: null }];
+  const jn = makeProvider("jin10", {
+    priority: 1,
+    capabilities: [{ capability: "news.search", instrumentIds: null }],
+    async execute() {
+      return { items: rows.map((r) => Object.assign({ providerId: "jin10", title: "t " + r.id, summary: "s", url: null, importance: null, tags: [] }, r)), cursor: null, hasMore: false, providerTimestamp: null };
+    },
+  });
+  const svc = buildService([jn], { now: () => clock });
+  const search = (params, id) => svc.query({ capability: "news.search", params, requestId: id });
+  const ids = (r) => r.data.items.map((it) => it.id);
+  assert.deepEqual(ids(await search({ keyword: "美联储" }, "n0")), ["fresh", "day", "old", "notime"], "不带 range：不过滤");
+  assert.deepEqual(ids(await search({ keyword: "美联储", range: "24h" }, "n1")), ["fresh", "notime"]);
+  assert.deepEqual(ids(await search({ keyword: "美联储", range: "week" }, "n2")), ["fresh", "day", "notime"]);
+  assert.equal(jn.state.calls, 3, "三个键各取一次；过滤在本地做，不因此多打上游");
   svc.dispose();
 });

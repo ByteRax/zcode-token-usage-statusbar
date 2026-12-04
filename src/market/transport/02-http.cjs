@@ -4,7 +4,8 @@
  * 301/302）转 GET 丢 body；重定向之后的跳一律剥离凭据类请求头；deadline = min(5000,
  * call.deadlineMs)（MC-XPORT-05）；429 采集 Retry-After（MC-XPORT-06）；响应体流式
  * 累计超限即断（too_large detail）；定时器结算后一律 clearTimeout + unref。
- * D13：A 不自建代理；opts.proxy（{host,port}）存在时走 CONNECT 隧道，目标守卫不放松。 */
+ * D13：A 不自建代理；opts.proxy（{host,port}）存在时走 CONNECT 隧道，目标守卫不放松
+ * （隧道靠专属 agent 的 createConnection 接进 https.request——agent:false 不认 options.createConnection）。 */
 "use strict";
 
 const mktHttps = require("node:https");
@@ -77,7 +78,13 @@ function mktHttpsRequest(urlStr, reqOpts) {
         agent: false,   // 不复用连接：免代理环境变量、单请求自灭
       };
       const issue = (createConnection) => {
-        if (createConnection) options.createConnection = createConnection;
+        if (createConnection) {
+          // agent:false 时 Node 不看 options.createConnection（实测调用 0 次）：请求会绕开代理直连，隧道 socket
+          // 被晾着直到超时。要让这一跳走 CONNECT 隧道，只能给它一个 createConnection 返回 TLS 套接字的专属 agent。
+          const agent = new mktHttps.Agent({ keepAlive: false });
+          agent.createConnection = createConnection;
+          options.agent = agent;
+        }
         req = mktHttps.request(u, options, (res) => {
           if (settled) { res.destroy(); return; }
           settled = true;

@@ -167,7 +167,10 @@ function mktCreateService(deps) {
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
       const kw = q.params && q.params.keyword ? q.params.keyword : "";
-      return { bucket: "calendar", key: range + "|" + kw, idKey: "cal:" + range + "|" + kw };
+      /* minImportance 与 keyword 都是装配时的本地过滤，过滤后的结果才进缓存：键里必须带它，
+       * 否则先查「重要性≥3」的把过滤后的子集缓存 6 小时，之后不带过滤的查询命中同一个键。 */
+      const imp = q.params && q.params.minImportance != null ? q.params.minImportance : "";
+      return { bucket: "calendar", key: range + "|" + kw + "|" + imp, idKey: "cal:" + range + "|" + kw + "|" + imp };
     }
     if (capability === "news.feed" || capability === "news.search") {
       const hash = svcStableHash(capability + "|" + JSON.stringify(q.params || {}));
@@ -272,6 +275,14 @@ function mktCreateService(deps) {
     return out;
   }
 
+  /* sparkline 是 intraday 的降采样视图（契约分册：同一数据源的 chart.intraday 结果按 buckets 降采样）。
+   * 缓存与 last-good 里始终存完整的分时点，降采样只在出口做：降采样后的点一旦写进两者共享的键，
+   * 分时图在 TTL 内就会拿到十几二十个点（独立审查 R9-① MAJOR 2）。 */
+  function sparkView(buckets, data) {
+    if (buckets == null || !data || !Array.isArray(data.points)) return data;
+    return { instrumentId: data.instrumentId, range: data.range, buckets, points: downsamplePoints(data.points, buckets) };
+  }
+
   function assemblePayload(q, capability, payload, fetchedAt) {
     if (capability === "quote.latest") {
       const a = assembleQuote(q, payload.quotes[0], fetchedAt);
@@ -365,8 +376,12 @@ function mktCreateService(deps) {
       };
     }
     if (capability === "news.feed" || capability === "news.search") {
+      /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
+      const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
+        : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
+      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
       return {
-        data: { items: payload.items || [], hasMore: !!payload.hasMore },
+        data: { items, hasMore: !!payload.hasMore },
         status: "ok",
         missing: [],
         warnings: [],
@@ -490,7 +505,7 @@ function mktCreateService(deps) {
       }
       const lg = cache.getLastGood(capability + "|" + ck.idKey);
       if (lg) {
-        return mktMakeResult(lg.data, {
+        return mktMakeResult(sparkView(sparkBuckets, lg.data), {
           source: { providerId: lg.providerId || null, fallbackFrom: routed.fallbackFrom || [] },
           timing: { fetchedAt: lg.timing.fetchedAt, providerTimestamp: lg.timing.providerTimestamp, tradingDate: lg.timing.tradingDate },
           quality: { status: "partial", freshness: "stale", warnings: ["last-good"] },
@@ -518,28 +533,21 @@ function mktCreateService(deps) {
     /* 成功：组装 → 写 L2 + last-good（ok/partial 才写 last-good）→ 事件 */
     const fetchedAt = now();
     const assembled = assemblePayload(q, capability, routed.payload, fetchedAt);
-    let data = assembled.data;
-    if (capability === "chart.intraday" && sparkBuckets != null) {
-      data = {
-        instrumentId: q.instrumentId,
-        range: assembled.data.range,
-        buckets: sparkBuckets,
-        points: downsamplePoints(assembled.data.points, sparkBuckets),
-      };
-    }
+    const data = assembled.data;   // sparkline 也存完整的点，降采样只在出口（sparkView）
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     const settleProfile = chainProfileOf(capability);
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
     if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId }, fetchedAt);
+      // status / missing 随条目保存：命中时回放入缓存时的状态，partial 报价不会在 TTL 内变成 ok
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       if (capability === "news.feed" && assembled.cursor != null) {
         newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
       }
       emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
     }
-    return mktMakeResult(data, {
+    return mktMakeResult(sparkView(sparkBuckets, data), {
       source: { providerId: routed.providerId, fallbackFrom: routed.fallbackFrom || [] },
       timing,
       quality: { status: assembled.status, freshness: assembled.freshness, missingFields: assembled.missing, warnings: assembled.warnings.concat(assembled.qualityWarnings) },
@@ -591,12 +599,14 @@ function mktCreateService(deps) {
       const hit = cache.get(ck.bucket, ck.key, ttl);
       if (hit) {
         metrics.counters.cacheHits++;
-        return mktMakeResult(hit.value.data, {
-          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
-          timing: hit.value.timing,                        // fetchedAt 保留原始抓取时间
+        const hv = hit.value;
+        return mktMakeResult(sparkView(sparkBuckets, hv.data), {
+          source: { providerId: hv.providerId || null, fallbackFrom: [] },
+          timing: hv.timing,                        // fetchedAt 保留原始抓取时间
           quality: {
-            status: "ok",
-            freshness: mktFreshnessOf(hit.value.timing.providerTimestamp, hit.value.timing.fetchedAt),
+            status: hv.status || "ok",              // 回放入缓存时的状态：partial 报价命中后仍是 partial
+            freshness: mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
+            missingFields: hv.missing,
           },
           error: null,
           generation,
@@ -749,11 +759,13 @@ function mktCreateService(deps) {
     const cfg = cfgArg == null ? {} : cfgArg;
     const prevEnabled = Object.assign(Object.create(null), enabledSet);
     const providersCfg = cfg.providers && typeof cfg.providers === "object" ? cfg.providers : null;
+    const prevRoutes = routeOverride;
     configProvidersInto({
       providers: providersCfg || currentProvidersConfig(),
       routes: cfg.routes && typeof cfg.routes === "object" ? cfg.routes : routeOverride,
       refreshBaseSeconds: cfg.refreshBaseSeconds,
     });
+    rebuildRegistry(prevRoutes);
     /* 受影响的凭据档才 fence：逐源比对 enabled 变化。 */
     const changedProfiles = new Set();
     for (const rec of admissionTable) {
@@ -780,6 +792,13 @@ function mktCreateService(deps) {
       out[rec.id] = { enabled: enabledSet[rec.id] === true };
     }
     return out;
+  }
+
+  /* 路由覆盖即刻生效：登记表是 routes 的唯一载体，配置变了就按当前的启用状态重建（此前 routeOverride 只写不读，
+   * 运行期改 market_routes 要等下次启动才生效）。注入了 registry 的夹具不重建——那是对外的测试替身。 */
+  function rebuildRegistry(prevRoutes) {
+    if (d.registry || routeOverride === prevRoutes) return;
+    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: admissionTable });
   }
 
   function setCredential(profileId, value) {
@@ -856,19 +875,20 @@ function mktCreateService(deps) {
     const lat = metrics.percentiles();
     const providers = [];
     for (const p of registry.providers) {
-      const profile = profileFor(p.id);
       let worst = "closed";
       let openUntil = null;
       let halfOpenProbe = false;
+      /* 熔断键带 market 维（资产的 exchange）：同一能力的全部市场合起来看最差的一个 */
       for (const c of p.manifest.capabilities || []) {
-        const snap = breaker.snapshotFor(mktBreakerKey(p.id, c.capability, "global", profile));
-        if (snap.freeze === "auth") worst = "frozen-auth";
-        else if (snap.freeze === "quota" && worst !== "frozen-auth") worst = "frozen-quota";
-        else if (snap.freeze === "rate" && worst === "closed") worst = "frozen-rate";
-        else if (snap.state === "open" && (worst === "closed" || worst === "frozen-rate")) worst = "open";
-        else if (snap.state === "probing" && worst === "closed") worst = "half-open";
-        if (snap.openUntil != null && (openUntil == null || snap.openUntil > openUntil)) openUntil = snap.openUntil;
-        if (snap.halfOpenProbe) halfOpenProbe = true;
+        for (const snap of breaker.snapshotsWithPrefix(p.id + "|" + c.capability + "|")) {
+          if (snap.freeze === "auth") worst = "frozen-auth";
+          else if (snap.freeze === "quota" && worst !== "frozen-auth") worst = "frozen-quota";
+          else if (snap.freeze === "rate" && worst === "closed") worst = "frozen-rate";
+          else if (snap.state === "open" && (worst === "closed" || worst === "frozen-rate")) worst = "open";
+          else if (snap.state === "probing" && worst === "closed") worst = "half-open";
+          if (snap.openUntil != null && (openUntil == null || snap.openUntil > openUntil)) openUntil = snap.openUntil;
+          if (snap.halfOpenProbe) halfOpenProbe = true;
+        }
       }
       const u = budget.usageOf(p.id);
       const limit = p.manifest.capabilities && p.manifest.capabilities.length
@@ -908,7 +928,8 @@ function mktCreateService(deps) {
 
   /* 测试与诊断只读辅助（非冻结接口）。 */
   function __internals() {
-    return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet };
+    return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet,
+      get registry() { return registry; } };   // applyConfig 的 routes 即刻生效（MC-SVC-46）靠它观察
   }
 
   return {

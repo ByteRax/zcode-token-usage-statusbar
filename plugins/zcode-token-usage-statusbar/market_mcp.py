@@ -84,31 +84,28 @@ def _read_auth():
         raise GatewayError("no_owner", "auth material missing")
     if not token:
         raise GatewayError("no_owner", "auth material empty")
+    # 与引擎侧 mktReadAuthFile 同款校验：非十六进制的内容不是认证材料，按没有 owner 收尾
+    # （它若含引号或结构字符，后面输出打码时的原文替换会把 JSON 弄坏）
+    if not re.fullmatch(r"[0-9a-f]{32,256}", token):
+        raise GatewayError("no_owner", "auth material invalid")
     return token
 
 
 class _LineIO(object):
-    """行读写抽象：POSIX 包 socket，Windows 包 named pipe 的二进制文件对象。
-    诊断只带错误码，绝不含认证材料或应答原文。"""
+    """行读写抽象：包住一个 AF_UNIX socket。诊断只带错误码，绝不含认证材料或应答原文。"""
 
-    def __init__(self, sock=None, pipe=None):
+    def __init__(self, sock=None):
         self._sock = sock
-        self._pipe = pipe
         self._buf = b""
 
     def read_line(self, limit):
         while b"\n" not in self._buf:
-            if self._sock is not None:
-                try:
-                    chunk = self._sock.recv(65536)
-                except socket.timeout:
-                    raise GatewayError("timeout", "gateway reply timed out")
-                except OSError as e:
-                    raise GatewayError("no_owner", "connect lost: %s" % getattr(e, "errno", ""))
-            else:
-                chunk = self._pipe.read(65536)
-                if not chunk:
-                    raise GatewayError("no_owner", "connect lost")
+            try:
+                chunk = self._sock.recv(65536)
+            except socket.timeout:
+                raise GatewayError("timeout", "gateway reply timed out")
+            except OSError as e:
+                raise GatewayError("no_owner", "connect lost: %s" % getattr(e, "errno", ""))
             if not chunk:
                 raise GatewayError("no_owner", "connect closed by owner")
             self._buf += chunk
@@ -121,30 +118,20 @@ class _LineIO(object):
         if len(payload) > limit:
             raise GatewayError("bad_frame", "request frame too large")
         data = payload.encode("utf-8") + b"\n"
-        if self._sock is not None:
-            self._sock.sendall(data)
-        else:
-            self._pipe.write(data)
+        self._sock.sendall(data)
 
     def close(self):
         try:
-            if self._sock is not None:
-                self._sock.close()
-            elif self._pipe is not None:
-                self._pipe.close()
+            self._sock.close()
         except OSError:
             pass
 
 
 def _connect_io(endpoint, timeout):
-    """POSIX：AF_UNIX socket（connect 到描述符里的路径）；Windows：命名管道路径
-    `\\\\.\\pipe\\...` 用 open(path,"r+b",buffering=0)。连不上是「明确无监听」→ no_owner。"""
-    if os.name == "nt" or endpoint.startswith("\\\\.\\pipe\\"):
-        try:
-            f = open(endpoint, "r+b", buffering=0)
-        except OSError:
-            raise GatewayError("no_owner", "pipe connect failed")
-        return _LineIO(pipe=f)
+    """AF_UNIX socket（connect 到描述符里的路径）。连不上是「明确无监听」→ no_owner。
+    行情引擎本阶段不在 Windows 上运行（架构分册 §5.8）：那里读不到描述符，走不到这里；
+    真有人手工放一个描述符进来，Windows 标准库没有 AF_UNIX，同样按 no_owner 收尾——
+    不走没有读超时的命名管道（owner 停摆时会挂住单线程的 stdio 循环）。"""
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)

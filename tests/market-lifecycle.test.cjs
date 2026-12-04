@@ -17,6 +17,11 @@ const { loadMarketGw, buildMarketGwBundleSource } = require("./helpers/market-gw
 const gw = loadMarketGw();
 const I = gw.internals;
 
+// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 显式跳过并写明原因（不留静默通过的空用例）。
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+
+
 function tmpdir(label) {
   return fs.mkdtempSync(path.join(os.tmpdir(), "mclw-" + label + "-"));
 }
@@ -167,7 +172,7 @@ function runNode(args, timeoutMs) {
 
 // ---------- MC-LC ----------
 
-test("[MC-LC-01] 首个参选者成为 owner，描述符与认证材料落盘且权限正确", { timeout: 15000 }, async () => {
+test("[MC-LC-01] 首个参选者成为 owner，描述符与认证材料落盘且权限正确", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc01");
   const L = makeLifecycle(dir);
   try {
@@ -197,7 +202,7 @@ test("[MC-LC-01] 首个参选者成为 owner，描述符与认证材料落盘且
   }
 });
 
-test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写描述符）", { timeout: 15000 }, async () => {
+test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写描述符）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc02");
   const L1 = makeLifecycle(dir);
   const L2 = makeLifecycle(dir);
@@ -222,7 +227,7 @@ test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写�
   }
 });
 
-test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", { timeout: 15000 }, async () => {
+test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc03");
   const mdir = marketDirOf(dir);
   fs.mkdirSync(mdir, { recursive: true });
@@ -253,7 +258,7 @@ test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", 
   }
 });
 
-test("[MC-LC-04] 存活 owner 的 socket 绝不会被删：参选者探测成功转 peer，端点 inode 不变", { timeout: 15000 }, async () => {
+test("[MC-LC-04] 存活 owner 的 socket 绝不会被删：参选者探测成功转 peer，端点 inode 不变", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc04");
   const L1 = makeLifecycle(dir);
   const L2 = makeLifecycle(dir);
@@ -278,7 +283,7 @@ test("[MC-LC-04] 存活 owner 的 socket 绝不会被删：参选者探测成功
   }
 });
 
-test("[MC-LC-05] owner 进程被 SIGKILL 后参选者接管（代际 +1）", { timeout: 15000 }, async () => {
+test("[MC-LC-05] owner 进程被 SIGKILL 后参选者接管（代际 +1）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const work = tmpdir("lc05");
   const dataPath = path.join(work, "data");
   const bundlePath = writeBundle(work);
@@ -312,7 +317,7 @@ test("[MC-LC-05] owner 进程被 SIGKILL 后参选者接管（代际 +1）", { t
   }
 });
 
-test("[MC-LC-06] 3 个参选者同时启动（子进程）→ 恰好一个 owner", { timeout: 15000 }, async () => {
+test("[MC-LC-06] 3 个参选者同时启动（子进程）→ 恰好一个 owner", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const work = tmpdir("lc06");
   const dataPath = path.join(work, "data");
   const bundlePath = writeBundle(work);
@@ -342,7 +347,7 @@ test("[MC-LC-06] 3 个参选者同时启动（子进程）→ 恰好一个 owner
   }
 });
 
-test("[MC-LC-07] 自证发现端点被替换（inode 变了）→ 同步停止，之后不再有新的上游调用", { timeout: 15000 }, async () => {
+test("[MC-LC-07] 自证发现端点被替换（inode 变了）→ 同步停止，之后不再有新的上游调用", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc07");
   const L = makeLifecycle(dir);
   try {
@@ -381,7 +386,7 @@ test("[MC-LC-07] 自证发现端点被替换（inode 变了）→ 同步停止�
   }
 });
 
-test("[MC-LC-08] 有在途请求时 deactivate() 在 300ms 内完成，服务被 disable，描述符写 released，定时器与句柄归零", { timeout: 15000 }, async () => {
+test("[MC-LC-08] 有在途请求时 deactivate() 在 300ms 内完成，服务被 disable，描述符写 released，定时器与句柄归零", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc08");
   const L = makeLifecycle(dir);
   try {
@@ -414,7 +419,7 @@ test("[MC-LC-08] 有在途请求时 deactivate() 在 300ms 内完成，服务被
   }
 });
 
-test("[MC-LC-09] peer 经网关代理查询带回 owner 的结果；owner 不在时得 no_owner", { timeout: 15000 }, async () => {
+test("[MC-LC-09] peer 经网关代理查询带回 owner 的结果；owner 不在时得 no_owner", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc09");
   gw.stubs.serviceScript = { query: scriptQueryResult() };
   const L1 = makeLifecycle(dir);
@@ -441,7 +446,7 @@ test("[MC-LC-09] peer 经网关代理查询带回 owner 的结果；owner 不在
   }
 });
 
-test("[MC-LC-10] 事件出口：服务层代际 ≠ 选举代际的事件照常送达并改写为选举代际；被替换的旧服务实例的迟到事件丢弃；在途请求随 disable 以 cancelled 结算", { timeout: 15000 }, async () => {
+test("[MC-LC-10] 事件出口：服务层代际 ≠ 选举代际的事件照常送达并改写为选举代际；被替换的旧服务实例的迟到事件丢弃；在途请求随 disable 以 cancelled 结算", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 真机缺陷回归：旧实现拿 evt.generation 与选举代际比较，而真实服务的 generation 是它自己的计数
   // （enable / applyConfig / 凭据档 fence 时自增）——真实事件全部被丢掉。桩服务以前总发选举代际，盖不住。
   const dir = tmpdir("lc10");
@@ -485,7 +490,7 @@ test("[MC-LC-10] 事件出口：服务层代际 ≠ 选举代际的事件照常�
   }
 });
 
-test("[MC-LC-11] applyConfig({enabled:false}) → 服务停、网关关、端点摘除", { timeout: 15000 }, async () => {
+test("[MC-LC-11] applyConfig({enabled:false}) → 服务停、网关关、端点摘除", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc11");
   const L = makeLifecycle(dir);
   try {
@@ -508,7 +513,7 @@ test("[MC-LC-11] applyConfig({enabled:false}) → 服务停、网关关、端点
   }
 });
 
-test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时器、无句柄、无监听）", { timeout: 15000 }, async () => {
+test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时器、无句柄、无监听）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const src = buildMarketGwBundleSource();
   const kinds = ["Timeout", "Immediate", "ListenSocket", "TCPSocketWrap", "TCPSocket", "DNSCHANNEL", "AsyncResource"];
   function snapshot() {
@@ -541,7 +546,7 @@ test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时�
   assert.strictEqual(typeof mod.exports.connectGateway, "function");
 });
 
-test("[MC-LC-15] clearCache：同步清空 L2 与 last-good、预算不变、传输层零调用、幂等", { timeout: 15000 }, async () => {
+test("[MC-LC-15] clearCache：同步清空 L2 与 last-good、预算不变、传输层零调用、幂等", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc15");
   const L = makeLifecycle(dir);
   try {
@@ -573,7 +578,7 @@ test("[MC-LC-15] clearCache：同步清空 L2 与 last-good、预算不变、传
   }
 });
 
-test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 disabled；停用后 no_owner；peer 按普通 query 代理", { timeout: 15000 }, async () => {
+test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 disabled；停用后 no_owner；peer 按普通 query 代理", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc16");
   const L = makeLifecycle(dir);
   try {
@@ -622,7 +627,7 @@ test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 
   }
 });
 
-test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false 重新拒绝、刷新间隔 0 钳到 30、非法值按关闭", { timeout: 15000 }, async () => {
+test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false 重新拒绝、刷新间隔 0 钳到 30、非法值按关闭", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { mcpEnabled:false } / { enabled:false } 被当成
   // 「没这个键」而静默忽略——模块关不掉、MCP 门关不上。桩装载器的 mktIsOwn 已与 core 同语义。
   const dir = tmpdir("lc17");
@@ -678,8 +683,7 @@ function dataPathFor(work, file, want, han) {
   return path.join(work, (han ? "字".repeat(Math.floor(k / 3)) : "") + "x".repeat(han ? k % 3 : k));
 }
 
-test("[MC-LC-18] 端点路径超长：不建目录、不监听、不写文件，none/failed/endpoint-too-long（中文名按字节计）", { timeout: 15000 }, async () => {
-  if (process.platform === "win32") return; // 具名管道无路径限制（§5.8，未实机）
+test("[MC-LC-18] 端点路径超长：不建目录、不监听、不写文件，none/failed/endpoint-too-long（中文名按字节计）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   for (const han of [false, true]) {
     const work = tmpdir(han ? "lc18h" : "lc18");
     // 最短的候选 <dir>/m.s 恰好超上限 1 字节 → 两个候选都放不下
@@ -713,8 +717,7 @@ test("[MC-LC-18] 端点路径超长：不建目录、不监听、不写文件，
   }
 });
 
-test("[MC-LC-19] 超长回退 m.s：gw.sock 放不下而 m.s 放得下 → 以 m.s 成为 owner，描述符、第二实例与 --health 都经它连上；恰好等于上限仍用 gw.sock", { timeout: 20000 }, async () => {
-  if (process.platform === "win32") return;
+test("[MC-LC-19] 超长回退 m.s：gw.sock 放不下而 m.s 放得下 → 以 m.s 成为 owner，描述符、第二实例与 --health 都经它连上；恰好等于上限仍用 gw.sock", { timeout: 20000, skip: POSIX_ONLY }, async () => {
   const work = tmpdir("lc19");
   // <dir>/gw.sock 恰好超上限 1 字节（m.s 短 4 字节 → 余 3）
   const dataPath = dataPathFor(work, "gw.sock", SOCK_MAX + 1, false);
@@ -774,7 +777,7 @@ test("[MC-LC-19] 超长回退 m.s：gw.sock 放不下而 m.s 放得下 → 以 m
   }
 });
 
-test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）", { timeout: 15000 }, async () => {
+test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const work = tmpdir("lc13");
   const dataPath = path.join(work, "data");
   fs.mkdirSync(dataPath, { recursive: true });
@@ -825,7 +828,7 @@ test("[MC-LC-13] --selftest 与 --health 的退出码（打真实临时网关）
 
 /* ---------- A-01 / A-03：监听退场保证链、排程路径自证、占位目录自愈、被取代后的回归 ---------- */
 
-test("[MC-LC-20] 被取代的旧 owner：不删继任者的 socket、不覆盖继任者的描述符；旧 owner 随后以 peer 回归，第三个实例也以 peer 加入", { timeout: 20000 }, async () => {
+test("[MC-LC-20] 被取代的旧 owner：不删继任者的 socket、不覆盖继任者的描述符；旧 owner 随后以 peer 回归，第三个实例也以 peer 加入", { timeout: 20000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc20");
   const ep = endpointOf(dir);
   const fast = { intervals: { peerProbeMs: 300 } };
@@ -878,7 +881,7 @@ test("[MC-LC-20] 被取代的旧 owner：不删继任者的 socket、不覆盖�
   }
 });
 
-test("[MC-LC-21] 服务层排程路径发起上游前的所有权自证：端点被替换后钩子不放行，并就地进入停止序", { timeout: 15000 }, async () => {
+test("[MC-LC-21] 服务层排程路径发起上游前的所有权自证：端点被替换后钩子不放行，并就地进入停止序", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc21");
   const ep = endpointOf(dir);
   const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60000 } });
@@ -903,7 +906,7 @@ test("[MC-LC-21] 服务层排程路径发起上游前的所有权自证：端点
   }
 });
 
-test("[MC-LC-22] 端点路径被非 socket 文件占住：不动它，none/failed/endpoint_blocked，不留监听与定时器", { timeout: 15000 }, async () => {
+test("[MC-LC-22] 端点路径被非 socket 文件占住：不动它，none/failed/endpoint_blocked，不留监听与定时器", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc22");
   const mdir = marketDirOf(dir);
   fs.mkdirSync(mdir, { recursive: true });
@@ -933,7 +936,7 @@ test("[MC-LC-22] 端点路径被非 socket 文件占住：不动它，none/faile
   }
 });
 
-test("[MC-LC-23] 监听退场的占位目录：正常停用后不留痕；残留（空目录 / 死进程标记）选举前自愈，活进程的占位不动", { timeout: 15000 }, async () => {
+test("[MC-LC-23] 监听退场的占位目录：正常停用后不留痕；残留（空目录 / 死进程标记）选举前自愈，活进程的占位不动", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const work = tmpdir("lc23");
   const holder = path.join(work, "h.sock");
   fs.writeFileSync(holder, "x");
@@ -985,7 +988,7 @@ test("[MC-LC-23] 监听退场的占位目录：正常停用后不留痕；残留
   }
 });
 
-test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举作废，不落账 owner（不监听、不写 owner 描述符）；停用后立刻又 activate 则收尾后重新参选", { timeout: 15000 }, async () => {
+test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举作废，不落账 owner（不监听、不写 owner 描述符）；停用后立刻又 activate 则收尾后重新参选", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 上一代 owner 崩溃留下的残留：描述符仍写 owner，端点是死 socket。参选者要先探测（ECONNREFUSED 下一拍才回）、
   // 再清理、再 bind——选举在途的窗口就这么长，停用必须发生在这个窗口里才测得到
   const staleOwner = (dir) => {
@@ -1065,7 +1068,7 @@ test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举�
   cleanup(L4, d4);
 });
 
-test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——作废后不再排回归定时器，继任者随后下线也不重新参选、不落账 owner，状态停在停用时留下的样子", { timeout: 15000 }, async () => {
+test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——作废后不再排回归定时器，继任者随后下线也不重新参选、不落账 owner，状态停在停用时留下的样子", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 不依赖修复才加的旋钮（探测超时等）：把引擎整体退回修复前的实现，这条用例也必须变红。
   // 「继任者」：在原路径监听，对握手立刻回 unauthorized（不是「明确无监听」，参选者只能退避重探，选举因此停在途）；
   // 停用之后由测试让它下线（关监听、删 socket）——修复前的引擎会在在途选举耗尽后再排一次回归，随即无人占位而重新落账 owner
@@ -1119,7 +1122,7 @@ test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——
   }
 });
 
-test("[MC-LC-26] listen 已发起、尚未成功的那一拍关总开关：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，状态停在 disabled", { timeout: 15000 }, async () => {
+test("[MC-LC-26] listen 已发起、尚未成功的那一拍关总开关：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，状态停在 disabled", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc26");
   const ep = endpointOf(dir);
   const L = makeLifecycle(dir);
@@ -1157,7 +1160,7 @@ test("[MC-LC-26] listen 已发起、尚未成功的那一拍关总开关：刚�
   }
 });
 
-test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点清理（死 socket 原样留在路径上、不留改名文件），状态停在 disabled", { timeout: 15000 }, async () => {
+test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点清理（死 socket 原样留在路径上、不留改名文件），状态停在 disabled", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc27");
   const ep = endpointOf(dir);
   fs.mkdirSync(marketDirOf(dir), { recursive: true });
@@ -1186,5 +1189,32 @@ test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点�
     net.Server.prototype.listen = realListen;
     L.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-28] market/ 被预置成符号链接时不启用：不跟随链接、不 chmod 目标目录、不写文件，none/failed/unconfigured", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const work = tmpdir("lc27");
+  const dataPath = path.join(work, "data");
+  const elsewhere = path.join(work, "elsewhere");
+  fs.mkdirSync(dataPath, { recursive: true });
+  fs.mkdirSync(elsewhere, { mode: 0o755 });
+  const link = path.join(dataPath, "market");
+  fs.symlinkSync(elsewhere, link, "dir");
+  const modeBefore = fileMode(elsewhere);
+  const svcBefore = gw.lastService(); // 桩的「最近一次装配」是进程级的：只断言没有新的装配
+  const L = makeLifecycle(dataPath);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "unconfigured" });
+    assert.ok(fs.lstatSync(link).isSymbolicLink(), "链接本身不动");
+    assert.deepStrictEqual(fs.readdirSync(elsewhere), [], "目标目录里没有写任何文件（此前会顺着链接建 socket 与描述符）");
+    assert.strictEqual(fileMode(elsewhere), modeBefore, "目标目录的权限位不变（此前 chmod 0700 会作用到链接目标）");
+    assert.strictEqual(gw.lastService(), svcBefore, "不装配服务");
+    assert.strictEqual((await L.health()).reason, "unconfigured");
+    assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "no_owner", "查询不抛，按无 owner 降级");
+  } finally {
+    L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
   }
 });

@@ -16,6 +16,11 @@ const { loadMarketGw } = require("./helpers/market-gw-load.cjs");
 const gw = loadMarketGw();
 const I = gw.internals;
 
+// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 显式跳过并写明原因（不留静默通过的空用例）。
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+
+
 const AUTH_OK = "3f2a9c1e5b7d40618c2e4a6b8d0f1234abcd5678ef9012345678abcdef123456";
 
 function tmpdir(label) {
@@ -138,7 +143,7 @@ function serverHandleCount() {
 
 // ---------- MC-GW ----------
 
-test("[MC-GW-01] 握手成功并回代际与 instanceId，health 请求可用", { timeout: 15000 }, async () => {
+test("[MC-GW-01] 握手成功并回代际与 instanceId，health 请求可用", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw01");
   const service = makeService({});
   const g = makeGateway(dir, service);
@@ -165,7 +170,7 @@ test("[MC-GW-01] 握手成功并回代际与 instanceId，health 请求可用", 
   }
 });
 
-test("[MC-GW-02] 认证材料错误 → unauthorized 并关闭", { timeout: 15000 }, async () => {
+test("[MC-GW-02] 认证材料错误 → unauthorized 并关闭", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw02");
   const service = makeService({});
   const g = makeGateway(dir, service);
@@ -187,7 +192,7 @@ test("[MC-GW-02] 认证材料错误 → unauthorized 并关闭", { timeout: 1500
   }
 });
 
-test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000 }, async () => {
+test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw03");
   const service = makeService({});
   const g = makeGateway(dir, service);
@@ -208,7 +213,7 @@ test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000 }, async 
   }
 });
 
-test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限定能力、受 mcpEnabled 门控", { timeout: 15000 }, async () => {
+test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限定能力、受 mcpEnabled 门控", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw04");
   const service = makeService({
     query: { data: { ok: true }, error: null, quality: { status: "ok", freshness: "live" } },
@@ -271,7 +276,7 @@ test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限�
   }
 });
 
-test("[MC-GW-05] 超大帧被拒（握手 >4KB、请求 >16KB）", { timeout: 15000 }, async () => {
+test("[MC-GW-05] 超大帧被拒（握手 >4KB、请求 >16KB）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw05");
   const service = makeService({});
   const g = makeGateway(dir, service);
@@ -306,7 +311,7 @@ test("[MC-GW-05] 超大帧被拒（握手 >4KB、请求 >16KB）", { timeout: 15
   }
 });
 
-test("[MC-GW-06] 畸形 JSON / 非法 UTF-8 被拒（bad_frame，无应答直接断开）", { timeout: 15000 }, async () => {
+test("[MC-GW-06] 畸形 JSON / 非法 UTF-8 被拒（bad_frame，无应答直接断开）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw06");
   const service = makeService({});
   const g = makeGateway(dir, service);
@@ -336,7 +341,7 @@ test("[MC-GW-06] 畸形 JSON / 非法 UTF-8 被拒（bad_frame，无应答直接
   }
 });
 
-test("[MC-GW-07] 代际不符 → stale_generation，且不触达服务", { timeout: 15000 }, async () => {
+test("[MC-GW-07] 代际不符 → stale_generation，且不触达服务", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw07");
   const service = makeService({ query: { data: null, error: null, quality: { status: "ok", freshness: "live" } } });
   const g = makeGateway(dir, service);
@@ -360,7 +365,7 @@ test("[MC-GW-07] 代际不符 → stale_generation，且不触达服务", { time
   }
 });
 
-test("[MC-GW-08] 第 9 个并发连接得 busy 后关闭", { timeout: 15000 }, async () => {
+test("[MC-GW-08] 第 9 个并发连接得 busy 后关闭", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw08");
   const service = makeService({});
   const g = makeGateway(dir, service, { idleMs: 10000 });
@@ -388,7 +393,7 @@ test("[MC-GW-08] 第 9 个并发连接得 busy 后关闭", { timeout: 15000 }, a
   }
 });
 
-test("[MC-GW-09] 每连接空闲超时被关（可注入短空闲窗，不真等 5 秒）", { timeout: 15000 }, async () => {
+test("[MC-GW-09] 每连接空闲超时被关（可注入短空闲窗，不真等 5 秒）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw09");
   const service = makeService({});
   const g = makeGateway(dir, service, { idleMs: 120 });
@@ -407,7 +412,7 @@ test("[MC-GW-09] 每连接空闲超时被关（可注入短空闲窗，不真等
   }
 });
 
-test("[MC-GW-10] 超过 2MB 的应答被安全拒绝（回小错误帧）", { timeout: 15000 }, async () => {
+test("[MC-GW-10] 超过 2MB 的应答被安全拒绝（回小错误帧）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw10");
   const service = makeService({
     query: { data: { blob: "x".repeat(3 * 1024 * 1024) }, error: null, quality: { status: "ok", freshness: "live" } },
@@ -437,7 +442,7 @@ test("[MC-GW-10] 超过 2MB 的应答被安全拒绝（回小错误帧）", { ti
   }
 });
 
-test("[MC-GW-11] 认证材料不出现在任何应答、错误或日志里", { timeout: 15000 }, async () => {
+test("[MC-GW-11] 认证材料不出现在任何应答、错误或日志里", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw11");
   const service = makeService({});
   const logs = [];
@@ -490,7 +495,7 @@ test("[MC-GW-11] 认证材料不出现在任何应答、错误或日志里", { t
   }
 });
 
-test("[MC-GW-12] 关闭时排空在途、中止服务调用、不留服务端句柄", { timeout: 15000 }, async () => {
+test("[MC-GW-12] 关闭时排空在途、中止服务调用、不留服务端句柄", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw12");
   const service = makeService({ hangQuery: true });
   const g = makeGateway(dir, service);
@@ -517,7 +522,7 @@ test("[MC-GW-12] 关闭时排空在途、中止服务调用、不留服务端句
   }
 });
 
-test("[MC-GW-13] 客户端把连接被拒 / 端点异常映射成 no_owner", { timeout: 15000 }, async () => {
+test("[MC-GW-13] 客户端把连接被拒 / 端点异常映射成 no_owner", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw13");
   try {
     // 端点不存在（macOS 实测 connect → ENOENT）
@@ -537,7 +542,7 @@ test("[MC-GW-13] 客户端把连接被拒 / 端点异常映射成 no_owner", { t
   }
 });
 
-test("[MC-GW-14] 键存在性不被假值骗过：未知键的值为 null/0/false 照样 bad_frame；leaseMs:0 合法且原样保留", { timeout: 15000 }, async () => {
+test("[MC-GW-14] 键存在性不被假值骗过：未知键的值为 null/0/false 照样 bad_frame；leaseMs:0 合法且原样保留", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 回归：mktIsOwn 是「查表取值」，当布尔用时值为 false 的键会被当成不存在 → 白名单被跳过
   const dir = tmpdir("gw14");
   const service = makeService({});

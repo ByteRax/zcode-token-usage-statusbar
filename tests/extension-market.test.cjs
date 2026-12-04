@@ -279,6 +279,8 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     const news = await h.registeredViews.market.tools.market_snapshot.run({ section: "news" });
     const size = Buffer.byteLength(JSON.stringify(news));
     assert.ok(size <= 512 * 1024, "投影 ≤512KB，实测 " + size);
+    assert.equal(news.error, null, "是裁剪后的数据，不是出错后的兜底（此前中文内容按字符数比体积，真超限后走截断文本那条路出错）");
+    assert.ok(news.data.items.length > 0 && news.data.items.length < 4000, "确实裁掉了：" + news.data.items.length);
     mount2.deactivate();
     // 资源 read 同形 ≤512KB
     const resText = await h.registeredViews.market.resources["ui://market/state"].read();
@@ -749,6 +751,89 @@ test("[MC-EXT-05b] 模块已启用而引擎尚未就绪：数据分节回 no_own
     await flush();
     assert.equal((await run()).error.code, "disabled", "模块关闭才是 disabled");
     assert.equal((await act({ action: "refresh", scope: "watchlist" })).error.code, "disabled", "动作入口：模块关闭才是 disabled");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-05c] 投影的极端兜底：单条就超过 512KB 时不截 JSON 文本（那会解析失败），退成显式的「本节不可用」；两条各约 300KB 时裁到 1 条", async () => {
+  const h = createCtx({ settings: { market_enabled: true } });
+  try {
+    const item = (id, size) => ({ id, providerId: "jin10", publishedAt: 1, title: "t", summary: "s".repeat(size), url: "https://example.com/a", importance: 1, tags: [] });
+    const run = async (items) => {
+      const fake = createFakeEngine({ respond: (q) => (q.capability === "news.feed"
+        ? RESULT({ items, hasMore: false }) : RESULT(null, { error: { code: "unavailable" } })) });
+      const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+      await mount.activate();
+      await flush();
+      await wait(20);
+      try {
+        return await h.registeredViews.market.tools.market_snapshot.run({ section: "news" });
+      } finally {
+        mount.deactivate();
+      }
+    };
+    const huge = await run([item("n1", 600 * 1024)]);
+    assert.ok(Buffer.byteLength(JSON.stringify(huge)) <= 512 * 1024, "兜底投影本身不超限");
+    assert.equal(huge.section, "news");
+    assert.equal(huge.data, null);
+    assert.equal(huge.error.code, "unavailable");
+    assert.equal(huge.error.message, "projection too large");
+    const two = await run([item("n1", 300 * 1024), item("n2", 300 * 1024)]);
+    assert.equal(two.error, null);
+    assert.equal(two.data.items.length, 1, "两条各约 300KB：减半到 1 条即合规，至少留 1 条");
+    assert.ok(Buffer.byteLength(JSON.stringify(two)) <= 512 * 1024);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-06f] 草稿条目吃满预算时收尾不被切掉：中英文都以完整的结束标记和指令结尾（余量按当前语言的真实收尾算）", () => {
+  const items = Array.from({ length: 400 }, (_, i) => ({ id: "n" + i, publishedAt: 1700000000000, title: "标题" + i }));
+  for (const locale of ["zh-CN", "en-US"]) {
+    const text = buildDraftText({ locale, newsItems: items });
+    assert.ok(text.length <= 4000, locale + " 不超宿主上限：" + text.length);
+    const lines = text.split("\n");
+    const fenceEnd = locale === "en-US" ? "[End quoted block]" : "【引用块结束】";
+    assert.ok(lines.includes("…[已截断]"), locale + " 条目被截断时有标记");
+    assert.equal(lines.filter((l) => l.includes("…[已截断]")).length, 1, locale + " 只有条目截断的那一处标记：收尾没有被硬截断");
+    assert.equal(lines[lines.length - 2], fenceEnd, locale + " 指令的上一行是结束标记");
+    const instruction = locale === "en-US"
+      ? "Write a short interpretation: conclusion first, then evidence; state missing data explicitly, do not invent."
+      : "请基于以上数据做一段简短解读：先说结论，再列依据；数据缺失处明确说明，不要编造。";
+    assert.equal(lines[lines.length - 1], instruction, locale + " 指令一行完整（此前英文草稿的指令会被硬截断成半句）");
+    assert.equal(lines.filter((l) => l === fenceEnd).length, 1, locale + " 结束标记恰好一次");
+  }
+});
+
+test("[MC-EXT-13] 设置里把金十 Token 换成另一个值（仍是「已设置」）时把新凭据下发给引擎；总开关关闭时先退订芯片需求再停引擎", async () => {
+  const TOKEN2 = "SEKTOKEN-beta-7766";
+  const h = createCtx({ settings: { market_enabled: true, market_jin10_token: TOKEN } });
+  const fake = createFakeEngine();
+  try {
+    const mount = await mountEnabled(h.ctx, fake);
+    const before = fake.calls.setCredential.length;
+    assert.ok(before >= 1 && fake.calls.setCredential[before - 1].length === TOKEN.length, "前提：启动时下发过一次");
+    await h.ctx.settings.update({ values: { market_jin10_token: TOKEN2 } });   // 有无不变，原值被替换
+    await flush();
+    await wait(20);
+    await flush();
+    assert.equal(fake.calls.setCredential.length, before + 1, "换 Token 要下发新凭据（此前只比有无，引擎沿用旧值）");
+    assert.deepEqual(fake.calls.setCredential[before], { profileId: "jin10", has: true, length: TOKEN2.length });
+    await h.ctx.settings.update({ values: { market_jin10_token: TOKEN2 } });   // 同值再存一次
+    await flush();
+    await wait(20);
+    await flush();
+    assert.equal(fake.calls.setCredential.length, before + 1, "同值不重复下发");
+    // 关总开关：停引擎之前先退订芯片需求（不靠随后的 fence 连带销毁）
+    assert.ok(fake.calls.subscribe.some((d) => d.subscriberId === "market:chip"), "前提：芯片需求已订阅");
+    const unsub0 = fake.calls.unsubscribe.length;
+    await h.ctx.settings.update({ values: { market_enabled: false } });
+    await flush();
+    await wait(20);
+    await flush();
+    assert.ok(fake.calls.unsubscribe.slice(unsub0).includes("market:chip"), "stopEngineSoft 先退订再丢句柄");
+    mount.deactivate();
   } finally {
     h.cleanup();
   }

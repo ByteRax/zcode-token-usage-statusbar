@@ -48,7 +48,7 @@ function mktTimezoneDate(epochMs, timezone) {
     return fmt.format(new Date(epochMs));   // en-CA → "YYYY-MM-DD"
   } catch (e) {
     /* 时区不存在或 ICU 缺席：OTC/UTC 语义回退 UTC 日切，绝不抛未捕获异常 */
-    return new Date(epochMs + (tz === "UTC" ? 0 : 0)).toISOString().slice(0, 10);
+    return new Date(epochMs).toISOString().slice(0, 10);
   }
 }
 

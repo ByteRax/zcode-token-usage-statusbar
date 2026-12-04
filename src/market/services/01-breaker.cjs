@@ -145,5 +145,13 @@ function mktCreateBreaker(opts) {
     };
   }
 
-  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor };
+  /* 键以 prefix 开头的全部状态快照（只读，不建状态）。熔断键带 market 维之后，健康快照按
+   * (providerId, capability) 聚合要跨市场看。 */
+  function snapshotsWithPrefix(prefix) {
+    const out = [];
+    for (const key of states.keys()) if (key.indexOf(prefix) === 0) out.push(snapshotFor(key));
+    return out;
+  }
+
+  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor, snapshotsWithPrefix };
 }

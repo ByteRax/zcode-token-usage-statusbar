@@ -60,7 +60,7 @@ function mktCreateRouter(env) {
       const profile = profileFor(p.id);
       if (fencedGet(profile, request.fenceSnapshot)) { cancelled = true; break; }
       /* 熔断闸门 */
-      const market = request.instrument ? request.instrument.market : "global";
+      const market = mktInstrumentMarket(request.instrument);
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
       /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；

@@ -423,7 +423,7 @@ function mktTimezoneDate(epochMs, timezone) {
     return fmt.format(new Date(epochMs));   // en-CA → "YYYY-MM-DD"
   } catch (e) {
     /* 时区不存在或 ICU 缺席：OTC/UTC 语义回退 UTC 日切，绝不抛未捕获异常 */
-    return new Date(epochMs + (tz === "UTC" ? 0 : 0)).toISOString().slice(0, 10);
+    return new Date(epochMs).toISOString().slice(0, 10);
   }
 }
 
@@ -501,6 +501,13 @@ function mktInstrumentIdByProviderSymbol(providerId, symbol) {
   const table = MKT_INSTRUMENT_BY_PROVIDER[providerId];
   if (!table || typeof symbol !== "string" || symbol === "") return undefined;
   return mktIsOwn(table, symbol);
+}
+
+/* 熔断键的 market 维（引擎分册 §2.4 四元键）：取资产目录的 exchange（OTC / NYMEX / SSE …，与 MC-SVC-11 的键形
+ * 一致）。目录没有单独的 market 字段，此前恒为 "global"，单市场失败会连带冻结同一数据源的其它市场。 */
+function mktInstrumentMarket(ins) {
+  if (!ins || typeof ins.exchange !== "string" || !ins.exchange) return "global";
+  return ins.exchange;
 }
 
 /* 等价性判定唯一入口：只有同一 instrumentId 等价（契约分册 §2 规则 1–3）。 */
@@ -716,7 +723,8 @@ function mktMakeGuardedLookup(lookupImpl) {
  * 301/302）转 GET 丢 body；重定向之后的跳一律剥离凭据类请求头；deadline = min(5000,
  * call.deadlineMs)（MC-XPORT-05）；429 采集 Retry-After（MC-XPORT-06）；响应体流式
  * 累计超限即断（too_large detail）；定时器结算后一律 clearTimeout + unref。
- * D13：A 不自建代理；opts.proxy（{host,port}）存在时走 CONNECT 隧道，目标守卫不放松。 */
+ * D13：A 不自建代理；opts.proxy（{host,port}）存在时走 CONNECT 隧道，目标守卫不放松
+ * （隧道靠专属 agent 的 createConnection 接进 https.request——agent:false 不认 options.createConnection）。 */
 "use strict";
 
 const mktHttps = require("node:https");
@@ -789,7 +797,13 @@ function mktHttpsRequest(urlStr, reqOpts) {
         agent: false,   // 不复用连接：免代理环境变量、单请求自灭
       };
       const issue = (createConnection) => {
-        if (createConnection) options.createConnection = createConnection;
+        if (createConnection) {
+          // agent:false 时 Node 不看 options.createConnection（实测调用 0 次）：请求会绕开代理直连，隧道 socket
+          // 被晾着直到超时。要让这一跳走 CONNECT 隧道，只能给它一个 createConnection 返回 TLS 套接字的专属 agent。
+          const agent = new mktHttps.Agent({ keepAlive: false });
+          agent.createConnection = createConnection;
+          options.agent = agent;
+        }
         req = mktHttps.request(u, options, (res) => {
           if (settled) { res.destroy(); return; }
           settled = true;
@@ -2628,9 +2642,17 @@ function mktCreateBreaker(opts) {
     };
   }
 
-  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor };
+  /* 键以 prefix 开头的全部状态快照（只读，不建状态）。熔断键带 market 维之后，健康快照按
+   * (providerId, capability) 聚合要跨市场看。 */
+  function snapshotsWithPrefix(prefix) {
+    const out = [];
+    for (const key of states.keys()) if (key.indexOf(prefix) === 0) out.push(snapshotFor(key));
+    return out;
+  }
+
+  return { gate, recordSuccess, recordFailure, recordInconclusive, releaseProbe, resumeProfile, clear, snapshotFor, snapshotsWithPrefix };
 }
-/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的实际网络请求，失败也计）；
+/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的每一次 execute，失败也计；数据源内部翻页算一次）；
  * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
  * 金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误不外显为失败）。
  * 换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，不落盘）。
@@ -2649,8 +2671,10 @@ function mktCreateBudget(opts) {
     return new Date((ms == null ? Date.now() : ms) + 8 * 3600e3).toISOString().slice(0, 10);
   }
 
+  /* 换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的那一天计数，否则当日预算会被清零重计。 */
   function day() {
     const d = bjDayOf(now());
+    if (globalDay != null && d < globalDay) return globalDay;
     if (d !== globalDay) { globalDay = d; globalCount = 0; prune(d); }
     return d;
   }
@@ -3029,7 +3053,7 @@ function mktCreateRouter(env) {
       const profile = profileFor(p.id);
       if (fencedGet(profile, request.fenceSnapshot)) { cancelled = true; break; }
       /* 熔断闸门 */
-      const market = request.instrument ? request.instrument.market : "global";
+      const market = mktInstrumentMarket(request.instrument);
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
       /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；
@@ -3318,7 +3342,10 @@ function mktCreateService(deps) {
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
       const kw = q.params && q.params.keyword ? q.params.keyword : "";
-      return { bucket: "calendar", key: range + "|" + kw, idKey: "cal:" + range + "|" + kw };
+      /* minImportance 与 keyword 都是装配时的本地过滤，过滤后的结果才进缓存：键里必须带它，
+       * 否则先查「重要性≥3」的把过滤后的子集缓存 6 小时，之后不带过滤的查询命中同一个键。 */
+      const imp = q.params && q.params.minImportance != null ? q.params.minImportance : "";
+      return { bucket: "calendar", key: range + "|" + kw + "|" + imp, idKey: "cal:" + range + "|" + kw + "|" + imp };
     }
     if (capability === "news.feed" || capability === "news.search") {
       const hash = svcStableHash(capability + "|" + JSON.stringify(q.params || {}));
@@ -3423,6 +3450,14 @@ function mktCreateService(deps) {
     return out;
   }
 
+  /* sparkline 是 intraday 的降采样视图（契约分册：同一数据源的 chart.intraday 结果按 buckets 降采样）。
+   * 缓存与 last-good 里始终存完整的分时点，降采样只在出口做：降采样后的点一旦写进两者共享的键，
+   * 分时图在 TTL 内就会拿到十几二十个点（独立审查 R9-① MAJOR 2）。 */
+  function sparkView(buckets, data) {
+    if (buckets == null || !data || !Array.isArray(data.points)) return data;
+    return { instrumentId: data.instrumentId, range: data.range, buckets, points: downsamplePoints(data.points, buckets) };
+  }
+
   function assemblePayload(q, capability, payload, fetchedAt) {
     if (capability === "quote.latest") {
       const a = assembleQuote(q, payload.quotes[0], fetchedAt);
@@ -3516,8 +3551,12 @@ function mktCreateService(deps) {
       };
     }
     if (capability === "news.feed" || capability === "news.search") {
+      /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
+      const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
+        : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
+      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
       return {
-        data: { items: payload.items || [], hasMore: !!payload.hasMore },
+        data: { items, hasMore: !!payload.hasMore },
         status: "ok",
         missing: [],
         warnings: [],
@@ -3641,7 +3680,7 @@ function mktCreateService(deps) {
       }
       const lg = cache.getLastGood(capability + "|" + ck.idKey);
       if (lg) {
-        return mktMakeResult(lg.data, {
+        return mktMakeResult(sparkView(sparkBuckets, lg.data), {
           source: { providerId: lg.providerId || null, fallbackFrom: routed.fallbackFrom || [] },
           timing: { fetchedAt: lg.timing.fetchedAt, providerTimestamp: lg.timing.providerTimestamp, tradingDate: lg.timing.tradingDate },
           quality: { status: "partial", freshness: "stale", warnings: ["last-good"] },
@@ -3669,28 +3708,21 @@ function mktCreateService(deps) {
     /* 成功：组装 → 写 L2 + last-good（ok/partial 才写 last-good）→ 事件 */
     const fetchedAt = now();
     const assembled = assemblePayload(q, capability, routed.payload, fetchedAt);
-    let data = assembled.data;
-    if (capability === "chart.intraday" && sparkBuckets != null) {
-      data = {
-        instrumentId: q.instrumentId,
-        range: assembled.data.range,
-        buckets: sparkBuckets,
-        points: downsamplePoints(assembled.data.points, sparkBuckets),
-      };
-    }
+    const data = assembled.data;   // sparkline 也存完整的点，降采样只在出口（sparkView）
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     const settleProfile = chainProfileOf(capability);
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
     if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId }, fetchedAt);
+      // status / missing 随条目保存：命中时回放入缓存时的状态，partial 报价不会在 TTL 内变成 ok
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       if (capability === "news.feed" && assembled.cursor != null) {
         newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
       }
       emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
     }
-    return mktMakeResult(data, {
+    return mktMakeResult(sparkView(sparkBuckets, data), {
       source: { providerId: routed.providerId, fallbackFrom: routed.fallbackFrom || [] },
       timing,
       quality: { status: assembled.status, freshness: assembled.freshness, missingFields: assembled.missing, warnings: assembled.warnings.concat(assembled.qualityWarnings) },
@@ -3742,12 +3774,14 @@ function mktCreateService(deps) {
       const hit = cache.get(ck.bucket, ck.key, ttl);
       if (hit) {
         metrics.counters.cacheHits++;
-        return mktMakeResult(hit.value.data, {
-          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
-          timing: hit.value.timing,                        // fetchedAt 保留原始抓取时间
+        const hv = hit.value;
+        return mktMakeResult(sparkView(sparkBuckets, hv.data), {
+          source: { providerId: hv.providerId || null, fallbackFrom: [] },
+          timing: hv.timing,                        // fetchedAt 保留原始抓取时间
           quality: {
-            status: "ok",
-            freshness: mktFreshnessOf(hit.value.timing.providerTimestamp, hit.value.timing.fetchedAt),
+            status: hv.status || "ok",              // 回放入缓存时的状态：partial 报价命中后仍是 partial
+            freshness: mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
+            missingFields: hv.missing,
           },
           error: null,
           generation,
@@ -3900,11 +3934,13 @@ function mktCreateService(deps) {
     const cfg = cfgArg == null ? {} : cfgArg;
     const prevEnabled = Object.assign(Object.create(null), enabledSet);
     const providersCfg = cfg.providers && typeof cfg.providers === "object" ? cfg.providers : null;
+    const prevRoutes = routeOverride;
     configProvidersInto({
       providers: providersCfg || currentProvidersConfig(),
       routes: cfg.routes && typeof cfg.routes === "object" ? cfg.routes : routeOverride,
       refreshBaseSeconds: cfg.refreshBaseSeconds,
     });
+    rebuildRegistry(prevRoutes);
     /* 受影响的凭据档才 fence：逐源比对 enabled 变化。 */
     const changedProfiles = new Set();
     for (const rec of admissionTable) {
@@ -3931,6 +3967,13 @@ function mktCreateService(deps) {
       out[rec.id] = { enabled: enabledSet[rec.id] === true };
     }
     return out;
+  }
+
+  /* 路由覆盖即刻生效：登记表是 routes 的唯一载体，配置变了就按当前的启用状态重建（此前 routeOverride 只写不读，
+   * 运行期改 market_routes 要等下次启动才生效）。注入了 registry 的夹具不重建——那是对外的测试替身。 */
+  function rebuildRegistry(prevRoutes) {
+    if (d.registry || routeOverride === prevRoutes) return;
+    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: admissionTable });
   }
 
   function setCredential(profileId, value) {
@@ -4007,19 +4050,20 @@ function mktCreateService(deps) {
     const lat = metrics.percentiles();
     const providers = [];
     for (const p of registry.providers) {
-      const profile = profileFor(p.id);
       let worst = "closed";
       let openUntil = null;
       let halfOpenProbe = false;
+      /* 熔断键带 market 维（资产的 exchange）：同一能力的全部市场合起来看最差的一个 */
       for (const c of p.manifest.capabilities || []) {
-        const snap = breaker.snapshotFor(mktBreakerKey(p.id, c.capability, "global", profile));
-        if (snap.freeze === "auth") worst = "frozen-auth";
-        else if (snap.freeze === "quota" && worst !== "frozen-auth") worst = "frozen-quota";
-        else if (snap.freeze === "rate" && worst === "closed") worst = "frozen-rate";
-        else if (snap.state === "open" && (worst === "closed" || worst === "frozen-rate")) worst = "open";
-        else if (snap.state === "probing" && worst === "closed") worst = "half-open";
-        if (snap.openUntil != null && (openUntil == null || snap.openUntil > openUntil)) openUntil = snap.openUntil;
-        if (snap.halfOpenProbe) halfOpenProbe = true;
+        for (const snap of breaker.snapshotsWithPrefix(p.id + "|" + c.capability + "|")) {
+          if (snap.freeze === "auth") worst = "frozen-auth";
+          else if (snap.freeze === "quota" && worst !== "frozen-auth") worst = "frozen-quota";
+          else if (snap.freeze === "rate" && worst === "closed") worst = "frozen-rate";
+          else if (snap.state === "open" && (worst === "closed" || worst === "frozen-rate")) worst = "open";
+          else if (snap.state === "probing" && worst === "closed") worst = "half-open";
+          if (snap.openUntil != null && (openUntil == null || snap.openUntil > openUntil)) openUntil = snap.openUntil;
+          if (snap.halfOpenProbe) halfOpenProbe = true;
+        }
       }
       const u = budget.usageOf(p.id);
       const limit = p.manifest.capabilities && p.manifest.capabilities.length
@@ -4059,7 +4103,8 @@ function mktCreateService(deps) {
 
   /* 测试与诊断只读辅助（非冻结接口）。 */
   function __internals() {
-    return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet };
+    return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet,
+      get registry() { return registry; } };   // applyConfig 的 routes 即刻生效（MC-SVC-46）靠它观察
   }
 
   return {
@@ -4324,7 +4369,7 @@ function mktGwRequestError(id, generation, code, message) {
 function mktGwLineFits(buf) {
   return buf.length <= MKT_GW_RESPONSE_MAX_BYTES;
 }
-// ===== gateway/10-server.cjs · 网关服务端（UDS / Windows 命名管道） =====
+// ===== gateway/10-server.cjs · 网关服务端（UDS；引擎本阶段只在 POSIX 上运行，架构分册 §5.8） =====
 // 依据：总纲 §4.2、架构分册 §6.3/§6.4。一个连接只处理一次握手和一次请求，应答后关闭；
 // 并发 ≤8（第 9 个立即 busy）、每连接空闲 5s 关、快拒计数、优雅关闭排空在途 ≤500ms。
 // 关闭后不留下任何句柄与定时器；本片不做 owner 选举，也不 unlink 端点文件（那是 lifecycle 的职责，
@@ -4906,8 +4951,9 @@ function connectGateway(endpoint, opts) {
   };
 }
 // ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
-// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、
-// §5.4 自证与失去、§5.8 Windows 差异）。总纲 §5.3「禁止删除仍存活 owner 的 socket」。
+// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
+// §5.8 Windows 本阶段不启用引擎——本片的选举、自证与退场全部以「端点是一个 socket 文件」为前提，只在 POSIX 上运行）。
+// 总纲 §5.3「禁止删除仍存活 owner 的 socket」。
 // macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；
 // 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
 // 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
@@ -4933,13 +4979,11 @@ function mktIsWindows() {
   return process.platform === "win32";
 }
 
-// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）。Windows 命名管道只有 ENOENT（未实机，§5.9）。
-function mktClearNoListenerCodes() {
-  return mktIsWindows() ? { ENOENT: 1 } : { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
-}
+// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）
+var MKT_CLEAR_NO_LISTENER_CODES = { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
 
 function mktIsClearNoListenerCode(code) {
-  return mktIsOwn(mktClearNoListenerCodes(), String(code));
+  return mktIsOwn(MKT_CLEAR_NO_LISTENER_CODES, String(code));
 }
 
 function mktMarketDirOf(dataPath) {
@@ -4948,19 +4992,15 @@ function mktMarketDirOf(dataPath) {
 
 // POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
 // 但 MCP 服务是 Python，CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long（实测 103 可连）→ 取 103；
-// Linux sun_path 108 取 107。Windows 具名管道无路径限制。
+// Linux sun_path 108 取 107。
 function mktSocketPathMaxBytes() {
   return process.platform === "darwin" ? 103 : 107;
 }
 
 // 端点路径的唯一判定点（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false
 // （调用方不启用网关、不建目录、不写文件，诊断记 endpoint-too-long；不回退 loopback、不写半截路径）。
-// Windows = 具名管道，名字空间扁平无路径限制。→ { fits:true, endpoint } | { fits:false, endpoint:"" }
+// → { fits:true, endpoint } | { fits:false, endpoint:"" }
 function mktEndpointForDir(dir) {
-  if (mktIsWindows()) {
-    var name = "zusage-market-" + mktCrypto.createHash("sha256").update(String(dir)).digest("hex").slice(0, 16);
-    return { fits: true, endpoint: "\\\\.\\pipe\\" + name };
-  }
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
@@ -4971,7 +5011,7 @@ function mktEndpointForDir(dir) {
 function mktPrepareMarketDir(dir) {
   try {
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
-    var st = mktFs.statSync(dir);
+    var st = mktFs.lstatSync(dir); // 不跟随符号链接：market/ 被预置成指向别处的链接时不启用，下面的 chmod 也不会落到目标目录
     if (!st.isDirectory()) return { ok: false, reason: "not_a_directory" };
     if ((st.mode & 0o777) !== MKT_DIR_MODE) {
       try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
@@ -5108,9 +5148,7 @@ function mktPlaceholderRemove(endpoint) {
 //   "deposed" — 路径已是别人的：调用方绝不 close（只拆连接、unref，句柄随进程退出回收）
 //   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
 //   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
-//   "win"      — Windows 具名管道无文件，直接 close
 function mktRetireEndpoint(endpoint, ino) {
-  if (mktIsWindows()) return "win";
   if (ino == null) return "skipped";
   var inoNow = mktEndpointIno(endpoint);
   if (inoNow != null && inoNow !== ino) return "deposed";
@@ -5287,7 +5325,6 @@ async function mktElectOwner(opts) {
   var release = opts.release || function () {};
   var now = typeof opts.now === "function" ? opts.now : Date.now;
   var probeTimeoutMs = Number.isFinite(opts.probeTimeoutMs) && opts.probeTimeoutMs > 0 ? opts.probeTimeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
-  var isWin = mktIsWindows();
   var cancelled = typeof opts.cancelled === "function" ? opts.cancelled : null;
 
   async function tryConfirm(generationBase) {
@@ -5323,14 +5360,6 @@ async function mktElectOwner(opts) {
     }
     var code = bindRes.code;
     if (code === "ELECTION_CANCELLED") return { role: "none", reason: code }; // 调用方已作废本次选举：立即收尾，不再清理端点或重试
-    if (isWin) {
-      // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
-      var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
-      if (winProbe.alive && desc && winProbe.reply && winProbe.reply.instanceId === desc.instanceId) {
-        return { role: "peer", endpoint: endpoint, generation: Number(winProbe.reply.generation) || 0, instanceId: desc.instanceId };
-      }
-      continue;
-    }
     if (code === "EADDRINUSE" || code === "EEXIST") {
       // macOS 实测：活 socket 路径通常报 EADDRINUSE，但三方并发参选的竞争窗口里也观察到 EEXIST；
       // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
@@ -5354,12 +5383,6 @@ async function mktElectOwner(opts) {
     return { role: "none", reason: code || "listen_failed" };
   }
   return { role: "none", reason: "election_exhausted" };
-}
-
-// Windows 自证：向自己的端点握手，应答 instanceId 必须是自己（§5.8）。本机不可测，未验证。
-async function mktSelfVerifyByHandshake(endpoint, opts) {
-  var probe = await mktProbeOwner(endpoint, { token: opts && opts.token, instanceId: opts && opts.instanceId, timeoutMs: MKT_PROBE_DEFAULT_TIMEOUT_MS });
-  return !!(probe.alive && probe.reply && probe.reply.instanceId === (opts && opts.instanceId));
 }
 
 // 停用 / 失去所有权后的描述符收尾：state:"released"（§5.4、§7.3 第 5 步）
@@ -5512,8 +5535,7 @@ function mktCreateLifecycle(deps) {
   // ---- owner 自证（§5.4）----
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
-    if (mktIsWindows()) return true; // 无 inode：周期/请求前异步握手自证（未实机，§5.8）
-    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino; // 只在 POSIX 上会成为 owner（Windows 本阶段不启用，§5.8）
   }
 
   function ownershipLoss(reason) {
@@ -5683,6 +5705,12 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     var dir = marketDir();
+    // Windows 本阶段不启用引擎（架构分册 §5.8）：与端点预算判定同样的零足迹——不建目录、不参选、不监听、不写任何文件
+    if (mktIsWindows()) {
+      setState("none", "failed", "platform-unsupported");
+      log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
+      return;
+    }
     // 端点路径预算（架构分册 §3.8 第 3 步）：放不下就不启用网关——不建目录、不参选、不写任何文件。
     // 先于 mktPrepareMarketDir 判定，留不下空的 market/ 目录；日志不带路径。
     if (!mktEndpointForDir(dir).fits) {

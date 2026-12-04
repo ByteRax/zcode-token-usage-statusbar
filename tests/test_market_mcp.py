@@ -187,6 +187,8 @@ class McpProc(object):
             self.p.kill()
 
 
+@unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）；"
+                   "假网关用的 AF_UNIX 套接字在 Windows 标准库里也没有")
 class MarketMcpContract(unittest.TestCase):
     """每例起一套独立的假网关 + 临时数据目录 + MCP 子进程。"""
 
@@ -320,6 +322,26 @@ class MarketMcpContract(unittest.TestCase):
         self.proc.request("initialize", {"protocolVersion": "2024-11-05"})
         r, payload = self.proc.call("market_quote", {"instrumentId": "commodity:spot:XAUUSD"}, req_id=60)
         self.assertTrue(r["result"]["isError"], "认证材料不对必须明确报错")
+        self.assertEqual(payload["error"]["code"], "unauthorized")
+
+    def test_non_hex_auth_material_is_no_owner(self):
+        # 认证材料不是引擎写的那种十六进制串（文件被改坏）：按没有 owner 收尾，不拿它去握手
+        self.proc.close()
+        seen = len(self.gateway.requests)
+        for bad in ('"drop tables"\n', "g" * 64 + "\n", "abc\n", "0" * 31 + "\n"):
+            (self.tmp / "market" / "auth").write_text(bad, encoding="utf-8")
+            self.proc = McpProc(self.tmp)
+            self.proc.request("initialize", {"protocolVersion": "2024-11-05"})
+            r, payload = self.proc.call("market_quote", {"instrumentId": "commodity:spot:XAUUSD"}, req_id=61)
+            self.assertTrue(r["result"]["isError"], repr(bad))
+            self.assertEqual(payload["error"]["code"], "no_owner", repr(bad))
+        self.assertEqual(len(self.gateway.requests), seen, "不拿畸形的认证材料去握手")
+        # 对照：合法形状但不对的 token 仍走到网关，由网关拒绝
+        (self.tmp / "market" / "auth").write_text("00" * 32 + "\n", encoding="ascii")
+        self.proc.close()
+        self.proc = McpProc(self.tmp)
+        self.proc.request("initialize", {"protocolVersion": "2024-11-05"})
+        r, payload = self.proc.call("market_quote", {"instrumentId": "commodity:spot:XAUUSD"}, req_id=62)
         self.assertEqual(payload["error"]["code"], "unauthorized")
 
     def test_ohlc_unsupported_without_gateway_roundtrip(self):

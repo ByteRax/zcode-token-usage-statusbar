@@ -164,7 +164,7 @@ const MARKET_GW_CAPTURE_NAMES = [
   "mktWriteAuthFileSync", "mktGenToken", "mktEndpointIno", "mktPrepareMarketDir", "mktMarketDirOf",
   "mktEndpointForDir", "mktReleaseDescriptorSync", "mktReleaseDescriptorIfOwn", "mktCleanupStaleMarkers",
   "mktRetireEndpoint", "mktPlaceholderHeal", "mktPlaceholderRemove",
-  "mktSelfVerifyByHandshake", "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
+  "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
 ];
 
 function marketGwShardFiles() {

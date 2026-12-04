@@ -44,7 +44,7 @@
 - **D01 沿用分支与 Draft PR #671**。备选：另开 `feat/market-center-v3-*`——工作流规定已有 PR 则更新同一 PR（工作包 workflow/WORKFLOW.md「已有 PR 则更新同一 PR」；repo 规则禁止多 PR 并行同一变更）。证据：分支 `feat/market-center-data-layer` @ `f9a6b9d7`，基线 fork/main `d092468e`。代价：历史含数据层草案提交，审阅需按 §4 处置表区分复用与重做。
 - **D02 引擎放原生扩展宿主进程**。备选：①主进程热换模块（`inject-main.cjs` 链）——渲染端接入要过 fail-closed 远端身份链，且不满足工作包「Extension Host 唯一采集引擎」；②独立常驻子进程——违背「0 新增常驻进程」；③MCP 进程内采集——CLI 会话级子进程，无常驻需求方且生命周期不可控。证据：§1 表 #2/#6/#9。代价：与其它扩展共进程，事件循环卫生成为硬约束（§9）；崩溃预算（5 分钟 3 次）共享。
 - **D03 产物只放插件目录，源码 `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs` 固定序拼接**。备选：放仓库根并登记 `sync_plugin.py` `FILES`——`FILES` 同时是独立安装的运行目录清单（repo AGENTS.md §3），独立安装会转发行情模块，违反「独立安装不承诺行情」。证据：`repo:` sync_plugin.py 的 `FILES` 语义与 `PLUGIN_ONLY_FILES`、`_BUNDLE_BUILDERS`（已核实存在）；extension-main.cjs:2–4 的顶层 `.cjs` 先例。代价：产物在插件目录，需登记两份 `plugin.json` 的 `packageLayout.files`（有序）与 `release_unpack.py` `PLUGIN_FILES`（:29，已核实）。
-- **D04 owner 锁 = OS 监听原子（UDS / named pipe）**。备选：PID / 过期时间判断（PID 重用、时钟跳变均不可靠）；租约代替锁（只辅助失联检测）；loopback+CSPRNG（仅 socket/pipe 被实证不可用后才评估）。证据：§1 表 #8；`repo:` extension-main.cjs:53–75 的原子写 / 重试先例。代价：stale socket 与双实例竞态需要专门测试（§6、U4）。
+- **D04 owner 锁 = OS 监听原子（UDS；Windows 本阶段不启用引擎，见 §5.8）**。备选：PID / 过期时间判断（PID 重用、时钟跳变均不可靠）；租约代替锁（只辅助失联检测）；loopback+CSPRNG（仅 socket/pipe 被实证不可用后才评估）。证据：§1 表 #8；`repo:` extension-main.cjs:53–75 的原子写 / 重试先例。代价：stale socket 与双实例竞态需要专门测试（§6、U4）。
 - **D05 视图经宿主视图工具 / 资源连引擎；peer 经网关只读代理**。备选：页面直连 socket——认证材料不得进视图（总纲 §5.6，沙箱页面可被注入不可信文本）；扩展自管 McpServer（写法二）——无增量收益，丢宿主 tools/list 管理。证据：§1 表 #3；`pub:` §8 写法一。代价：快照整份重拉，用「单飞 + 通知合并」控制（§4.4）。
 - **D06 入口不加 `nav.primary`**。备选：insights 让位——改变现有产品行为；`market-side` 第二视图——宿主没有停靠插槽语义（§1 表 #1），推迟 B。证据：`asar:` `nav.primary` `maxItemsPerPlugin:1`，`repo:` plugin.json 已被 insights 占用 1/1。代价：入口只剩 launcher + 芯片两条，发现性略降。
 - **D07 配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`**。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
@@ -181,7 +181,8 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
   macOS 上 `<home>` ≤ 17 字节走 `gw.sock`、≤ 21 字节走 `m.s`、更长即 `endpoint-too-long`（Linux 为 21 / 25）。
   真机取证的隔离实例 HOME 落在长路径下会直接命中第 3 步，取证要用 `/private/tmp/` 下的短 HOME。
-- Windows：`\\.\pipe\zusage-market-<sha256(market 目录)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §5.8。
+- Windows：**本阶段不启用引擎**。`startEngine()` 先于端点预算判定落 `role:"none" / status:"failed" / reason:"platform-unsupported"`，
+  零足迹与第 3 步相同（不建目录、不参选、不监听、不写文件）；原因与放开前要做的事见 §5.8。
 
 ## 4. 视图桥细则（总纲 §4.3 的落地）
 
@@ -225,7 +226,9 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
 ### 4.3 资源 `ui://market/state`
 
-- `read()` 返回与 `market_snapshot("overview")` 同形的投影，≤512KB，超限按分节裁剪（先日历后快讯）。
+- `read()` 返回与 `market_snapshot("overview")` 同形的投影，≤512KB（按 UTF-8 字节计，不是字符串长度），超限按分节
+  裁剪（先日历后快讯）：逐段减半、每段至少留 1 条；单条就超限时不截 JSON 文本，退成显式的「本节不可用」
+  （`error.code=unavailable`、`message=projection too large`），由页面按错误降级。
 - 页面订阅该 uri；引擎更新（订阅推送 / 缓存过期重算 / 状态变化）→ 扩展 `view.notify("ui://market/state")` → 页面单飞重拉。
 
 ### 4.4 通知合并（单飞）
@@ -277,7 +280,7 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 请基于以上数据做一段简短解读：先说结论，再列依据；数据缺失处明确说明，不要编造。
 ```
 
-- 固定框架（首尾模板）≤420 字符；引用正文按剩余预算逐条填入，单条先截 200 字符；总长硬校验 ≤4000（UTF-16 单元），超限从最后一条起丢弃并加 `…[已截断]`。
+- 固定框架（首尾模板）≤420 字符；引用正文按剩余预算逐条填入，单条先截 200 字符；总长硬校验 ≤4000（UTF-16 单元），条目预算的余量按当前语言的真实收尾计算（结束标记 + 指令 + 截断标记：英文收尾约 130 字符，固定 64 的余量不够，条目吃满预算时会把收尾切掉）；超限从最后一条起丢弃并加 `…[已截断]`。
 - **先确认再新建**：`startDraft` 会把当前输入框里未发送的内容整体替换，而插件读不到输入框（§3.7）。所以 `draft.create`
   不带 `confirm:true` 时不碰宿主，只返回 `{ok:false, error:{code:"confirm_required"}, copyText}`；页面据此提示
   「新建草稿会替换输入框里尚未发送的内容」，并给两个出口——「复制解读文本」（写剪贴板）、「仍然新建草稿」
@@ -303,16 +306,16 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 
 | 路径（`<dataPath>/market/`） | 内容 | 权限 |
 |---|---|---|
-| 目录本身 | — | `0700`（创建时 `mkdir {mode:0o700}`；已存在则 `stat` 核模式，不符记诊断并 `chmod` 一次，失败 → 网关禁用，状态 `unconfigured`） |
+| 目录本身 | — | `0700`（创建时 `mkdir {mode:0o700}`；已存在则 `lstat` 核模式——不跟随符号链接，`market/` 是符号链接时判 `not_a_directory`、不启用也不 `chmod` 到链接目标；不符记诊断并 `chmod` 一次，失败 → 网关禁用，状态 `unconfigured`） |
 | `owner.json` | `{v:1, protocolVersion:1, instanceId, generation, endpoint, startedAt, state:"owner"|"released"}` | `0600` 原子写（tmp + rename，`repo:` extension-main.cjs:53–75 同款重试） |
 | `auth` | `authToken = randomBytes(32).toString("hex")`（`node:crypto`），owner 换代时重生成 | `0600`；同用户进程可读（mcp 子进程与 peer 扩展进程都是本用户） |
-| `gw.sock`（超长回退 `m.s`，§3.8）/ named pipe | 监听端点 | — |
+| `gw.sock`（超长回退 `m.s`，§3.8） | 监听端点 | — |
 
 ### 5.2 选举流程（扩展进程启动后首次需要引擎时执行）
 
 1. `mkdir -p market/` + 权限核（§5.1）。
 2. 读 `owner.json`；存在且 `state:"owner"` → **connect 探测** `endpoint`：握手成功且应答 `instanceId` 与描述符一致 → 现存 owner 存活，本实例转 **peer**（记住 endpoint + generation，不读 auth 文件——peer 握手也需 token：peer 与 mcp 同读 `auth`，见 §7.2）。
-3. connect 得到**明确的「无监听」**（POSIX：`ECONNREFUSED` / `ENOENT` / `ENOTSOCK`——普通文件永远不是监听者；Windows：`ENOENT`）→ 判 stale，进入参选。
+3. connect 得到**明确的「无监听」**（`ECONNREFUSED` / `ENOENT` / `ENOTSOCK`——普通文件永远不是监听者）→ 判 stale，进入参选。
 4. 参选：`net.createServer().listen(endpoint)`。
    - 成功 → 成为 owner 候选，走 §5.3 确认。
    - `EADDRINUSE` → 竞态败者：回到 2（此刻必能 connect 成功或再次 stale）。stale 分支下若 bind 与 unlink 竞争失败，退避 250ms/500ms/1s 重试一轮，仍失败转 peer 重试循环（5s 周期，不采集）。
@@ -324,7 +327,7 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
    4. `stat` 改名后的文件：`ino === inoX` → 移走的确实是那份 stale 文件；`ino !== inoX` → 在第 1 步与第 3 步之间有别的参选者已经重新绑定了端点，我们移走的是一个**活着的监听者**的文件，它会在下一次自证（§5.4）时发现路径丢失并自行停止；`ENOENT` → 文件已被别人处理。三种情况都继续。
    5. 立即重试 `listen(endpoint)`：成功 → 进入 §5.3 的确认；`EADDRINUSE` → 本轮竞争失败，转第 2 步。
    6. 确认成为 owner 后删除自己留下的 `.stale.<instanceId>` 文件；其它 `.stale.*` 残留可在确认 owner 身份后清理（它们永远不会是存活 owner 的端点）。
-   **绝不删除有监听者的 endpoint**——判定只认 connect 结果与 inode，不认文件 mtime / PID / 年龄。Windows 命名管道没有 stale 文件，本步整体跳过。
+   **绝不删除有监听者的 endpoint**——判定只认 connect 结果与 inode，不认文件 mtime / PID / 年龄。
 6. peer 状态：不 bind、不写 `owner.json`；周期（5s）connect 探测；owner 失联（连续 2 次明确无监听）→ 回 4 参选。
 
 **在途选举可作废**（2026-12-04 复审跟进，MC-LC-24 / MC-LC-25）：`deactivate()`、`applyConfig({enabled:false})`、`dispose()` 都让
@@ -376,18 +379,35 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 | owner 进程崩溃 / 被杀 | socket 立即无监听；描述符残留（`state:"owner"` 但 connect 失败）→ 下一个参选者按 §5.2.5 接管，`generation+1`。peer 在途请求得 `ECONNRESET` → 按 `no_owner` 处理并触发本地重选举检查 |
 | 描述符损坏 / 无法解析 | 视同不存在；connect 探测独立于描述符（探测的是 endpoint 本身） |
 
-### 5.8 Windows named pipe 差异（分析，不要求本阶段实机）
+### 5.8 Windows：本阶段不启用引擎
 
-- 端点 `\\.\pipe\…`：首 listen 者胜（后来者 `EADDRINUSE`）→ 与 UDS 同构；**close 即消失**，不存在 stale 文件，§5.2.5 的 stale 清理分支在 Windows 上整体跳过（「绝不删除存活 owner 的 socket」天然成立）。
-- 无 inode：§5.3.3 / §5.4 的自证改为「周期性向自己的 endpoint 发起握手，校验应答 `instanceId`===自己」（每次新一批上游请求前 + 30s 周期）。
-- 权限：默认 ACL 继承创建者（本用户）即可满足「只允许本用户」；跨 elevation / 服务会话的可达性**只能实机证明**（U4 的 Windows 部分）。
+- **行为**：`startEngine()` 在端点预算判定（§3.8 第 3 步）之前先判平台，`process.platform === "win32"` 时直接落
+  `role:"none" / status:"failed" / reason:"platform-unsupported"`，与第 3 步同样的零足迹：不建 `market/` 目录、不参选、
+  不监听、不写任何文件、不发任何请求。诊断页 `notes` 可见原因；设置页与自选列表照常；`market_mcp.py` 读不到描述符，
+  按既有的 `no_owner` 报错。
+- **为什么不启用**：Release A 的选举、stale 清理与 owner 自证全部建立在「端点是一个 socket 文件」上（`lstat` 的
+  socket 类型、`ino` 自守、改名 + 占位目录的退场序列）。Windows 没有这三样：端点是具名管道，close 即消失、没有
+  stale 文件，也没有 inode，§5.3.3 / §5.4 的自证必须换成「向自己的端点握手、核对应答 `instanceId`」，而三条自证路径
+  （30s 周期、每批上游请求前、每次 accept）现在都是同步判定。独立审查（2026-12-04）确认：原先留着的 win32 分支只做到了
+  「选举时改用管道名」，自证恒真，被取代的 owner 永不停止（双采集、预算双花）；同一轮 CI 第一次在 windows-x64 上
+  跑这套用例全部失败（用例喂的是 socket 文件路径，Node 在 Windows 上把任何字符串都当管道名）。功能默认关闭，本阶段
+  又没有 Windows 实机，所以按 fail-closed 处理：不支持就明确不启动，不留「写了一半、没跑过」的分支。
+- **放开前要做的**（后续独立任务，须带 Windows 用例进 CI 的四平台矩阵）：
+  1. 端点 `\\.\pipe\zusage-market-<sha256(market 目录)[0:16hex]>`（名字空间扁平，无路径长度限制）；首 listen 者胜，
+     后来者 `EADDRINUSE`；没有 stale 清理分支。
+  2. 自证改为异步握手：周期 + 每批上游请求前 + accept 前，校验应答 `instanceId` === 自己；`verifyOwnershipSync` 的
+     全部调用点都要改。
+  3. `market_mcp.py` 的管道客户端要带读超时：没有超时的话 owner 停摆时，单线程的 stdio 循环会无限挂起。
+  4. 实机证明：pipe ACL 与跨 elevation 的可达性；`ENOENT` 判「无监听」的语义；握手自证替代 inode 的可靠性。
+- **测试**：`MC-LC` / `MC-GW` / `MC-PROD` 与 `tests/test_market_mcp.py` 只在 POSIX 上运行，Windows 上显式跳过并写明
+  原因（不是静默通过）；`MC-LC-W1` 只在 Windows 上运行，锁定「引擎不启动、零足迹」。
 
 ### 5.9 只能实机证明的点
 
 | 平台 | 项 |
 |---|---|
 | POSIX | 0700 目录 / 0600 文件在扩展进程生效；socket 文件 `ino` 在监听期稳定；`ECONNREFUSED` 语义；App Sandbox / TCC 不拦截（扩展进程非沙箱，预期通过） |
-| Windows | pipe ACL 与跨 elevation；`ENOENT` 判无监听；握手自查替代 inode 的可靠性 |
+| Windows | 本阶段引擎不启动，没有待证项；放开前的待证清单见 §5.8 |
 
 ## 6. 网关细则（总纲 §4.2 落地）
 
@@ -445,8 +465,9 @@ peer ──(config off / deactivate)─────────────► n
 
 引擎 `require("./market-engine.cjs")` 与 owner 选举发生在：`market_enabled===true` 且（芯片启用、视图 `onDidOpen`、`market_mcp_enabled` 变更或恢复的 demand 存在）首次触发时；选举全程异步，不占 activate 预算。
 
-引擎每次启动与重选（`startEngine()`）先过端点预算判定（§3.8 第 3 步）：路径放不下就直接落 `none/failed/endpoint-too-long`，
-不建目录、不参选；判定是纯路径计算，不重试、不占 I/O，下一次 demand 或配置变更到来时重新判定一次。
+引擎每次启动与重选（`startEngine()`）先判平台（Windows 直接落 `none/failed/platform-unsupported`，§5.8），
+再过端点预算判定（§3.8 第 3 步）：路径放不下就直接落 `none/failed/endpoint-too-long`，
+不建目录、不参选；两步判定都是纯计算，不重试、不占 I/O，下一次 demand 或配置变更到来时重新判定一次。
 
 ### 7.3 `deactivate()` 1s 内的同步序（目标 ≤300ms）
 

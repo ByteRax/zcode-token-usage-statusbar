@@ -46,7 +46,10 @@
 - LRU：读命中与写入都触达；驱逐按最久未触达（区别旧草案的「最旧 at」）。
 - 字节记账：写入时按 `Buffer.byteLength(JSON.stringify(entry))` 记入桶账本（异步分片计算，避免 >50ms
   同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时先驱 L2（最久未触达），仍超限再驱 last-good（最久未触达），直至回限——保底数据比可再取的新鲜缓存更该留。
-- `refresh(scope)` 绕过 L2 TTL 但仍写回；命中结果 `timing.fetchedAt` 保留**原始抓取时间**，不刷新。
+- `refresh(scope)` 绕过 L2 TTL 但仍写回；命中结果 `timing.fetchedAt` 保留**原始抓取时间**，不刷新；
+  `quality.status` 与 `missingFields` 回放入缓存时的值（partial 报价不会在 TTL 内变成 ok）。
+- 键的组成必须覆盖所有「装配时的本地过滤」参数：`calendar.economic` 的键是 `range|keyword|minImportance`
+  （过滤后的结果才进缓存，键里漏掉 `minImportance` 时不同重要性的查询互串结果集）。
 
 ### 2.3 last-good
 
@@ -60,7 +63,9 @@
 ### 2.4 三态熔断（移植 DSA `CircuitBreaker`，键扩维）
 
 - 键：`(providerId, capability, market, credentialProfile)`；A 阶段 credentialProfile：金十=唯一用户档，
-  免费源=`"anon"`。
+  免费源=`"anon"`。`market` 维取资产的 `exchange`（OTC / NYMEX / SSE …，`mktInstrumentMarket`），没有资产的
+  能力（日历、快讯）为 `global`——一个市场连败开闸不牵连同一数据源的其它市场；`health()` 对同一
+  `(providerId, capability)` 跨市场取最差的一个（`breaker.snapshotsWithPrefix`）。
 - 状态机：CLOSED --连续 **3** 次瞬时失败--> OPEN --冷却到期--> HALF_OPEN --探针成功（计第 1 次有效结果）--> PROBING
   --再 **1** 次有效结果（稳定期共 **2** 次）--> CLOSED；探针或 PROBING 任何失败/超时/取消 --> OPEN（冷却重启）。
   「瞬时失败」= `timeout/network/http/parse/invalid_data`（契约分册 §7）；`unsupported/unconfigured/
@@ -112,7 +117,9 @@
   试下一候选；`budget` → 静默下一候选；`auth`/`quota`/`rate_limit` → 冻结后下一候选。
 - 链尾：有 last-good 回 last-good；无 → `unavailable`（`detail` 记最后一个上游错误码）。
 - `fallbackFrom` 记录见契约分册 §5。`chart.sparkline` 不走路由：取 `chart.intraday` 结果按 `buckets`
-  等距降采样（取每桶最后一点），同一数据源，跨源禁止。
+  等距降采样（取每桶最后一点），同一数据源，跨源禁止。两者共用 L2 键与 last-good，里面**始终存完整的分时点**，
+  降采样只在三个出口做（缓存命中、新鲜结果、回 last-good）：降采样后的点一旦写进共享键，分时图在 TTL 内
+  就只拿到十几二十个点。
 
 ### 2.7 质量计算
 
@@ -124,7 +131,9 @@
 
 ### 2.8 本地日预算
 
-- 计数口径：**发起即计**（进入候选链的实际网络请求，失败也计）；键 =（provider × capability × UTC+8 日）。
+- 计数口径：**发起即计**（进入候选链的每一次 `execute`，失败也计；数据源内部翻页算一次）；
+  键 =（provider × capability × UTC+8 日）。换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的
+  那一天计数，否则当日预算会被清零重计。
 - 上限（总纲 §6）：全局 5000/日；jin10 quote 50 / intraday 30 / search 30；免费源每能力 3000。
 - 超限：抛 `budget` 内部码 → 路由静默让位；链尾并入 `unavailable`。预算不是服务端余额，仅本地让位。
 - 持久化：`deps.budgetStore` 可选 `{load, save}`（A 阶段默认内存，不落盘——行情载荷不持久化不变，
@@ -266,6 +275,8 @@ module.exports = {
 | XPORT-05 | deadline 传递：剩余 <5s 时单请求超时=min(5000, 剩余)，不超发 | G10 | 是 |
 | XPORT-06 | 429 的 `Retry-After` 头采集并回传 `retryAt` | G10 | 否 |
 | XPORT-07 | GBK 解码失败不抛未捕获（降级 latin1 / `invalid_data`） | G10 | 否 |
+| XPORT-08 | 边界补测（独立审查变异清单）：跳间剥离 `Proxy-Authorization` / `Proxy-Cookie`；307/308 保持 POST 与 body；Retry-After 五位秒数（`86400` → 86400000ms）；CGNAT 上界 `100.127.255.255` 拒、`100.128.0.1` 不在这段 | G10 | 否 |
+| XPORT-09 | 真 socket（只连 127.0.0.1 上用例自起的临时 TLS 服务端与假代理）：自签证书在直连与 CONNECT 隧道两条路径上都被拒，并断言握手字节真的经过了隧道（`https.request` 在 `agent:false` 时不认 `options.createConnection`，此前这一跳绕开代理直连、隧道 socket 被晾到超时）；两条路径各有一条关掉校验的对照组 | G10 | 否 |
 
 ### MC-PROV（解析语义、游标、manifest 精确能力；G07 G08）
 
@@ -292,6 +303,7 @@ module.exports = {
 | PROV-19 | 新浪 `quote.batch`：多码单请求逐项归一；空串 / 离群行只丢该项；>8 个代码分批；全坏 → `parse` | G07 | 否 |
 | PROV-20 | 腾讯 m5 真实跨日形态（320 根 ≈ 7 个 A 股交易日、跨 9 个自然日）：4h/1d 成功、只返回窗口内 240 根、`mixed-interval` 仍在；最新一根距今 >16 个自然日、或窗口内混入离群过期点，才是 `invalid_data/stale-time`（独立审查 B-02；夹具按真实交易时段铺，不再迁就守卫） | G07 | 否 |
 | PROV-21 | 休市期间的分时照常返回（三源同一守卫 `provCheckIntradaySeries`；复审 B2-01）：多日休市（最新一点 73h 前，超过旧上限 48h）与长假后（9 天前）不算序列已死，`providerTimestamp` 是上游最新一点；超过 `intradaySeriesMaxAgeMs` 16 个自然日才 `stale-time` | G07 | 否 |
+| PROV-22 | 准入门只认精确的 `"APPROVED"`：`REVIEW` / `approved` / 前后空白 / 空串 / `null` / 缺字段 / 非数组表一律不登记（配置里显式启用也不行）；对照组精确 `APPROVED` 登记 4 个 | G08 | 否 |
 
 ### MC-GW / MC-LC（网关与生命周期；G03 G06 G09 G10）
 
@@ -311,6 +323,7 @@ module.exports = {
 | LC-25 | 回归链发起的选举在途时停用（§5.2「在途选举可作废」；第三轮复审 F1）：作废后不再排回归定时器，继任者随后下线也不重新参选、不落账 owner，状态停在停用时留下的样子，继任者的描述符不动。夹具不依赖修复才加的旋钮：把引擎整体退回修复前的实现，这条也必须变红（第四轮复审 C1） | G03 | 是（注入 `peerProbeMs`） |
 | LC-26 | listen 已发起、尚未成功的那一拍关总开关（§5.2「在途选举可作废」；复审 F4）：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，不写描述符，状态停在 disabled | G03 | 否 |
 | LC-27 | listen 失败的那一拍选举已被作废（第四轮复审 C2）：不发起端点清理，死 socket 原样留在路径上、不留改名文件，零遗留监听，状态停在 disabled | G03 | 否 |
+| LC-28 | `market/` 被预置成符号链接时不启用（目录准备用 `lstat`，不跟随）：链接不动、目标目录里不写文件、权限位不变，`none/failed/unconfigured` | G03 G10 | 否（只在 POSIX 上跑，§5.8） |
 | LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
 | LC-10 | 事件出口（§2.9）：服务层代际 ≠ 选举代际的事件照常送达、`generation` 改写为选举代际；被替换的旧服务实例（fence 之后）的迟到事件丢弃 | G06 | 否 |
 
@@ -344,6 +357,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | PROD-06 | 真机缺陷回归（零桩）：真实服务发出的事件经 `L.onEvent` 送达且带选举代际；不带关键字的 `instrument.search` 列出目录全表 32 项、零上游请求；挂载层自选快照的 `catalog` 是全表 | G06 G12 |
 | PROD-07 | 自选目录名称是字符串且随快照语言取值（中文「现货黄金」/ 英文「Spot Gold」）——引擎的 `name` 是 `{zh,en}`，原样交给页面会显示成 `[object Object]` | G12 |
 | PROD-08 | 端点路径超长（挂载层 + 真实引擎）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=endpoint-too-long`；数据分节按错误降级、自选不造数据 | G06 G10 |
+| PROD-W1 | Windows 上行情引擎不启动（挂载层 + 真实引擎；只在 Windows 上运行）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=platform-unsupported`；数据分节按错误降级、自选不造数据。其余 `MC-LC` / `MC-GW` / `MC-PROD` 与 `tests/test_market_mcp.py` 只在 POSIX 上运行，Windows 上显式跳过并写原因（架构分册 §5.8） | G06 G10 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 
@@ -386,6 +400,16 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | SVC-35 | 所有权自证钩子（独立审查 A-03）：`upstreamAllowed()` 不通过时零上游、按 `cancelled` 结算、不计预算；gate 之后退出的探针槽位立即归还，下一次请求立即可作为探针发出 | G06 G09 | 是 |
 | SVC-36 | 探针槽位归还——凭据缺失这条提前退出路径：清掉凭据的请求不占探针位，恢复凭据后立即能探测 | G09 | 是 |
 | SVC-37 | 探针槽位归还——预算用尽这条提前退出路径：被预算挡下的请求不占探针位（键回到 OPEN），换日后在租期内立即能探测 | G09 | 是 |
+| SVC-38 | `calendar.economic` 缓存键带 `minImportance`：重要性 ≥5 / 不限 / ≥3 三个查询各得各的结果集，同键命中缓存 | G06 G09 | 否 |
+| SVC-39 | sparkline 与分时图共享缓存与 last-good：分时图先取 → sparkline 命中并降采样；sparkline 先取 → 分时图仍拿到完整 240 点；上游失败后两者回 last-good 的形状各自正确 | G06 G09 | 否 |
+| SVC-40 | L2 命中回放 `status` / `missingFields`：partial 报价命中后仍是 partial | G06 | 否 |
+| SVC-41 | 预算边界：全局计数恰好到上限即无余量（含不设单项预算的能力）；时钟回拨不清零、真正换日才清零；恢复非今日的快照作废 | G09 | 是 |
+| SVC-42 | 熔断器：`parse` 连续 3 次开闸；`resumeProfile` 只解冻指定的凭据档 | G09 | 否 |
+| SVC-43 | 缓存：未到期 1ms 仍命中、恰好到期即过期；惰性过期归还字节记账 | G06 | 否 |
+| SVC-44 | `qualityRequirement=fresh` 且全部候选失败：有 last-good 也拒绝回退（`stale`）；不带 fresh 的同一查询回 last-good（对照） | G06 G09 | 否 |
+| SVC-45 | 熔断键的 `market` 维：一个市场连败开闸不牵连同一数据源的其它市场；健康快照跨市场取最差 | G09 | 否 |
+| SVC-46 | `applyConfig` 的 `routes` 即刻生效（重建登记表）；不带 `routes` 的补丁保持现状；只能重排已登记的源 | G06 | 否 |
+| SVC-47 | `news.search` 的 `range` 是本地过滤：24h / week 只留窗口内的条目，没有发布时间的条目保留；不带 range 不过滤 | G06 | 否 |
 
 故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/
 SVC-12；500→SVC-08（http 瞬败）；超时→XPORT-05；合法空→PROV-17/SVC-07；无效 JSON→PROV-12；schema

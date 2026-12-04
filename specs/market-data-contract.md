@@ -20,10 +20,10 @@
 | `quote.latest` | A | 无附加参数 | 单资产 |
 | `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项 |
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 属 B |
-| `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09） |
+| `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09）；缓存与 last-good 里存完整的分时点，降采样只在出口 |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |
 | `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）；MCP `market_news` 每页 ≤ 50（总纲 §6） |
-| `news.search` | A | `keyword:string[1,32]`、`range?:enum("24h","week")`、`cursor?` | 仅金十声明；未实现搜索时按 PRODUCT 标「仅本地缓存」 |
+| `news.search` | A | `keyword:string[1,32]`、`range?:enum("24h","week")`、`cursor?` | 仅金十声明；未实现搜索时按 PRODUCT 标「仅本地缓存」。`range` 是本地过滤（金十 `search_flash` 没有时间参数）：按 `publishedAt` 相对抓取时刻过滤，没有发布时间的条目保留 |
 | `chart.ohlc` | **B（仅冻结类型）** | B 阶段另冻 | `OHLCBar` 类型见 §4，A 不路由 |
 | `calendar.trading` | **B（仅冻结意图）** | B 阶段另冻 | 交易时钟须经验证节假日 / 午休 / DST |
 | `macro.series` `fundamental.snapshot` `stream.quote` | 更晚 | 不冻结 | 仅保留枚举位 |
@@ -362,6 +362,7 @@ MARKET_PROVIDER_ADMISSION = [
 | `marketStatus` | A 阶段恒 `unknown` | A 无交易时钟；**休市不是故障**，不得把休市报成 `stale`/`error`（总纲 §7）；`open/closed/break` 属 B 的 `calendar.trading` |
 
 结果组合按总纲 §7 表执行（新鲜成功 / L2 命中 / 全失败有 last-good / 全失败无 last-good / 合法空 / 无对应范围）。
+L2 命中时 `quality.status` 与 `missingFields` 回放入缓存时的值，不一律报 `ok`。
 
 **合法空 vs 失败**：日历当天真的没有事件、快讯源头为空 → `data=[]`、`error=null`、`quality={ok, live}`——
 是数据，不是降级。「没有对应范围」（未登记资产、窗口无数据、搜索无命中且源头正常）→ `data=null`、

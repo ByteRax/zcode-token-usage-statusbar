@@ -119,8 +119,7 @@ function mktCreateLifecycle(deps) {
   // ---- owner 自证（§5.4）----
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
-    if (mktIsWindows()) return true; // 无 inode：周期/请求前异步握手自证（未实机，§5.8）
-    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino; // 只在 POSIX 上会成为 owner（Windows 本阶段不启用，§5.8）
   }
 
   function ownershipLoss(reason) {
@@ -290,6 +289,12 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     var dir = marketDir();
+    // Windows 本阶段不启用引擎（架构分册 §5.8）：与端点预算判定同样的零足迹——不建目录、不参选、不监听、不写任何文件
+    if (mktIsWindows()) {
+      setState("none", "failed", "platform-unsupported");
+      log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
+      return;
+    }
     // 端点路径预算（架构分册 §3.8 第 3 步）：放不下就不启用网关——不建目录、不参选、不写任何文件。
     // 先于 mktPrepareMarketDir 判定，留不下空的 market/ 目录；日志不带路径。
     if (!mktEndpointForDir(dir).fits) {

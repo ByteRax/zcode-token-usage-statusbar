@@ -650,3 +650,19 @@ test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离
     (e) => e.code === "unsupported");
   assert.equal(net4.state.requests.length, 0);
 });
+
+test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / 前后空白 / 空串 / null / 缺字段一律不登记，配置里显式启用也不行", { timeout: 10000 }, () => {
+  const ids = ["sina", "tencent", "eastmoney", "jin10"];
+  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: true } } };
+  const approved = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: "APPROVED" })) });
+  assert.equal(approved.providers.length, 4, "对照组：精确的 APPROVED 才登记 4 个");
+  assert.ok(Object.keys(approved.routes).length > 0);
+  for (const bad of ["REVIEW", "PENDING", "approved", "Approved", " APPROVED", "APPROVED ", "APPROVED\n", "BLOCKED", "", null, undefined, 1, 0, true, {}]) {
+    const reg = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: bad })) });
+    assert.equal(reg.providers.length, 0, "准入值 " + JSON.stringify(bad) + " 不得登记任何源");
+    assert.deepEqual(Object.keys(reg.routes), [], "没有路由");
+  }
+  // 准入记录缺 admission 字段、或表不是数组：同样一个都不登记
+  assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
+  assert.equal(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.length, 0);
+});

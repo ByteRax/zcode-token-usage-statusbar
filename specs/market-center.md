@@ -31,13 +31,13 @@
 | D01 | 沿用分支 `feat/market-center-data-layer` 与 Draft PR #671，基线 `fork/main` `d092468e` | 另开 `feat/market-center-v3-*`：工作流规定已有 PR 则更新同一 PR |
 | D02 | 引擎放**原生扩展宿主进程**，作为本插件扩展的一个模块 | 主进程热换模块（渲染端无法安全接入，且不是「唯一采集引擎」）；独立常驻子进程（违背 0 新增常驻进程）；MCP 进程内采集（会话级进程，没有常驻的需求方） |
 | D03 | 产物 `market-engine.cjs` **只放插件目录**；源码 `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs`，固定拼接顺序 core→transport→providers→services→gateway→lifecycle | 放仓库根并登记 `FILES`：`FILES` 同时是独立安装的运行目录清单，会让不承诺行情的独立安装转发行情模块 |
-| D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket、Windows named pipe；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
+| D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket（Windows 本阶段不启用引擎，放开时用 named pipe，架构分册 §5.8）；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
 | D05 | 视图经宿主视图工具与资源连引擎：2 个工具 + 1 个资源 + `notify` 变更信号；非 owner 实例经网关只读代理（一次性请求 + 短需求租约，无推送） | 页面直连 socket（认证材料不得进视图）；扩展自管 McpServer |
 | D06 | 入口：`sidePane.launcher` 一条 + `composer.status` 一条；**不加 `nav.primary`**；`market-side` 推迟到 B | 让 insights 让出 `nav.primary`（改变现有产品）；第二个视图（宿主没有停靠插槽语义） |
 | D07 | 配置走宿主 `userConfig` + `settings.get/update/clear`；凭据键 `sensitive:true` | 运行目录 `config.json` 与 `quota-secrets.json`（那是主进程链的接缝）；读宿主 secrets 文件 |
 | D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖 | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
-| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁 | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
+| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
 | D11 | `market-engine.cjs`、`extension-market.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
 | D12 | `extension-view-market.js` 对 UI 一致性棘轮**零新增指纹**：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表用 canvas，不写内联 SVG，`z-index` < 1000 | 重新生成棘轮基线（每次变更都要独立审查，且会放宽门禁） |
 | D13 | A 不自建代理；宿主代理与 CA 设置若能经宿主能力读到就用于传输，读不到则直连并在诊断页写明；SSRF 守卫不放松 | 忽略宿主代理（契约要求尊重） |
@@ -123,6 +123,7 @@ L.dispose(): void                // = deactivate + 释放模块级引用
 L.state(): { role, enabled, generation, status, reason? }
   // role: "none"|"owner"|"peer"；status: "disabled"|"idle"|"starting"|"active"|"failed"|"unsupported"
 L.applyConfig(cfg): void         // cfg = { enabled, providers:{id:{enabled}}, routes, refreshBaseSeconds, mcpEnabled }
+                                 // routes 变更即刻生效：服务按当前启用状态重建登记表（MC-SVC-46）
 L.query(query, opts?): Promise<MarketResult>
 L.refresh({ scope:"chip"|"watchlist"|"quote", instrumentId? }): Promise<MarketResult[]>
 L.subscribe(demand): handle|null；L.unsubscribe(subscriberId)

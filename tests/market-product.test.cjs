@@ -19,6 +19,13 @@ const PRODUCT = path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "marke
 const SOURCE_IDS = ["eastmoney", "jin10", "sina", "tencent"];   // 排序后的四个候选源
 const XAU = "commodity:spot:XAUUSD";
 
+// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 显式跳过并写明原因（不留静默通过的空用例）。
+// 标了 WIN_ONLY 的用例反过来只在 Windows 上跑（锁定「引擎不启动、零足迹」）。
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+const WIN_ONLY = process.platform !== "win32" && "只在 Windows 上运行（验证引擎在 Windows 上不启动）";
+
+
 function tmpdir(label) {
   return fs.mkdtempSync(path.join(os.tmpdir(), "mcprod-" + label + "-"));
 }
@@ -58,7 +65,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 条全 BLOCKED 的数组；加载零副作用", { timeout: 15000 }, () => {
+test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 条全 BLOCKED 的数组；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -78,7 +85,7 @@ test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 �
   assert.ok(adm.every((r) => r.admission === "BLOCKED"), "四个候选源现状全部未准入");
 });
 
-test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，全 BLOCKED 时查询与探测全部拒绝、零上游请求", { timeout: 15000 }, async () => {
+test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，全 BLOCKED 时查询与探测全部拒绝、零上游请求", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lifecycle");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -156,7 +163,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
   }
 });
 
-test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束；停用后不可达", { timeout: 15000 }, async () => {
+test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束；停用后不可达", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gateway");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -234,7 +241,7 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查�
   }
 });
 
-test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退出 0、无 owner 退出 3、错 token 退出 4、代际不符退出 5", { timeout: 30000 }, async () => {
+test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退出 0、无 owner 退出 3、错 token 退出 4、代际不符退出 5", { timeout: 30000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("cli");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -274,7 +281,7 @@ test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退�
   }
 });
 
-test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在隔离数据目录；诊断 / 设置快照自洽；总开关关闭同步停机；停用后句柄归零", { timeout: 20000 }, async () => {
+test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在隔离数据目录；诊断 / 设置快照自洽；总开关关闭同步停机；停用后句柄归零", { timeout: 20000, skip: POSIX_ONLY }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
   const sockets = () => {
@@ -343,7 +350,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
   if (baselineTimers != null) assert.ok(timers() <= baselineTimers, "停用后不留定时器：" + timers() + " > " + baselineTimers);
 });
 
-test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际；health 的代际与描述符一致；不带关键字的目录搜索列出全表", { timeout: 15000 }, async () => {
+test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际；health 的代际与描述符一致；不带关键字的目录搜索列出全表", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   // 真机缺陷回归（零桩）：服务层代际（enable / applyConfig 自增）与选举代际不是同一个数，旧的事件出口
   // 拿两者比较，把真实服务的事件全部丢掉——桩服务总是发选举代际，桩测试盖不住。
   const E = require(PRODUCT);
@@ -386,7 +393,7 @@ test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际�
   }
 });
 
-test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎的 name 是 {zh,en}，页面只认字符串）", { timeout: 20000 }, async () => {
+test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎的 name 是 {zh,en}，页面只认字符串）", { timeout: 20000, skip: POSIX_ONLY }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
@@ -407,8 +414,7 @@ test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎�
   }
 });
 
-test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 market/ 目录、不监听，诊断页给出 endpoint-too-long，数据分节按错误降级", { timeout: 20000 }, async () => {
-  if (process.platform === "win32") return; // 具名管道无路径限制（§5.8，未实机）
+test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 market/ 目录、不监听，诊断页给出 endpoint-too-long，数据分节按错误降级", { timeout: 20000, skip: POSIX_ONLY }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
@@ -437,6 +443,46 @@ test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 mar
       assert.ok(r.error && r.error.code, section + " 按错误降级，不抛不造假数据：" + JSON.stringify(r).slice(0, 120));
     }
     // 自选页本身是本地投影：不带错误码，但目录为空、行内不造报价
+    const w = await run("watchlist");
+    assert.strictEqual(w.error, null);
+    assert.strictEqual(w.data.catalog.length, 0);
+    assert.ok(w.data.items.every((it) => it.quote === null), "自选行不造数据");
+    if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "没有新增监听句柄");
+  } finally {
+    mount.deactivate();
+    await idle();
+    h.cleanup();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-PROD-W1] Windows：行情引擎不启动（挂载层 + 真实引擎）——不建 market/ 目录、不监听，诊断页给出 platform-unsupported，数据分节按错误降级", { timeout: 20000, skip: WIN_ONLY }, async () => {
+  // 与 PROD-08 同一条链路（设置页 / 诊断页照常可用、数据分节按错误降级、不造数据），区别是平台门先于端点预算判定
+  const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
+  const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
+  const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
+  const sockets = () => (typeof process.getActiveResourcesInfo === "function"
+    ? process.getActiveResourcesInfo().filter((k) => k === "ListenSocket" || k === "TCPSocketWrap" || k === "TCPSocket").length : null);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprodw1-"));
+  const dataPath = path.join(work, "data");
+  const sockets0 = sockets();
+  const h = createCtx({ settings: { market_enabled: true }, dataPath });
+  const mount = createMarketMount(h.ctx);
+  try {
+    await mount.activate();
+    await idle();
+    const run = (section) => h.registeredViews.market.tools.market_snapshot.run({ section });
+    const diag = await run("diagnostics");
+    assert.strictEqual(diag.error, null);
+    assert.strictEqual(fs.existsSync(path.join(dataPath, "market")), false, "连 market/ 目录都不建");
+    assert.strictEqual(diag.data.health.role, "none");
+    assert.strictEqual(diag.data.health.reason, "platform-unsupported");
+    assert.ok(diag.data.notes.some((n) => n.includes("reason=platform-unsupported")), JSON.stringify(diag.data.notes));
+    assert.strictEqual(diag.module.enabled, true, "模块开着、只是引擎不启动：设置页与诊断页照常可用");
+    for (const section of ["overview", "quotes", "calendar", "news"]) {
+      const r = await run(section);
+      assert.ok(r.error && r.error.code, section + " 按错误降级，不抛不造假数据：" + JSON.stringify(r).slice(0, 120));
+    }
     const w = await run("watchlist");
     assert.strictEqual(w.error, null);
     assert.strictEqual(w.data.catalog.length, 0);
