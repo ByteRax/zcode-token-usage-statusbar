@@ -468,8 +468,9 @@
      * → v600 限额恢复自动续跑提前恢复探测（用户实问「用了重置卡能否检测到」）：原实现只认宿主横幅标定时刻，重置卡提前恢复时白等到点；现挂起满 5 分钟起经 quota-poke 软刷新（30s 防抖、门关不发），额度数据明确显示已恢复（fresh 源 percent≤90 或重置时刻前移，stale 源不参与）即提前续跑，仅发一次与既有门控不变
      * → v602 与 main（宠物线台账并入，其 v596/v600 与本线撞号、b7b14458 已记载「并行线 feat/quota-auto-resume 已占 v596–v599」）合流：双方台账条目并存，生效号顺延为 v602（版本锁同步）
      * → v603 复审修复批（自动续跑提前检测，第 4 轮 3 MAJOR + 2 MINOR）：额度数据整体缺席（quota_enabled 关且无重置徽标链时主进程从不推 quota 键）对早发 fail-closed——原实现在两条缺席早退上无视 forEarly 恒按「无匹配放行」，零证据即发送且横幅在场时每约 35 分钟白发一条；早发尝试独立预算 3 次（进程内 earlyAttempts/earlyNext/earlyDone，不落镜像不烧到点预算），到点分支加 resetAt+90s 守卫——原实现早发 defer 的 +2min 会塌缩到点前到点路径（无匹配放行提前 37 小时发送 / 预算提前烧光到点永不触发）；撤除 quota-poke 软刷新（实测 poke 只触达重置卡族 resetStates、从不刷新适配器源 states，早发检测实际依托既有 10 分钟 TTL 低频轮询，恢复后 ≤约 11 分钟可检出）；测试夹具横幅时刻改动态生成（写死日期到点即腐烂）
+     * → v604 复审顺手修（自动续跑第 5 轮 3 MINOR，无 BLOCKER/MAJOR）：宿主改口出新重置时刻时早发三字段（earlyAttempts/earlyDone/earlyNext）一并归零——原实现旧窗早发预算耗尽会封死新窗的提前检测（到点路径不受影响）；条目形状注释补 early 三字段；早发用例标题与「不新增任何请求」断言对齐
      */
-    var VERSION = "v603";
+    var VERSION = "v604";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

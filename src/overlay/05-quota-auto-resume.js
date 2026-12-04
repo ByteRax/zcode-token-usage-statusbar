@@ -34,7 +34,7 @@
   var ZU_QR_LS_PREF = "zusage3.autoResume";
   var ZU_QR_LS_PEND = "zusage3.autoResumePend";
   var zuQarTimer = 0, zuQarDeb = 0, zuQarObs = null;
-  var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region}
+  var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region, earlyAttempts, earlyNext, earlyDone}（early 三字段进程内，不落镜像）
   var zuQarLastFire = {};             // sid → 发送时刻（冷却与 tooltip「已发送」共用）
 
   function zuQarEnabled() {
@@ -256,7 +256,7 @@
       var hit = null;
       for (j = 0; j < zuQarEntries.length && !hit; j++) if (zuQarEntries[j].sid === sid && zuQarEntries[j].st === "armed") hit = zuQarEntries[j];
       if (hit) {   // 同会话改口：宿主更新重置时刻则以新值覆盖，已计划的尝试顺延重排
-        if (hit.resetAt !== resetAt) { hit.resetAt = resetAt; hit.nextTryAt = resetAt + ZU_QR_FIRE_BUFFER_MS; hit.attempts = 0; zuQarPersist(); }
+        if (hit.resetAt !== resetAt) { hit.resetAt = resetAt; hit.nextTryAt = resetAt + ZU_QR_FIRE_BUFFER_MS; hit.attempts = 0; hit.earlyAttempts = 0; hit.earlyDone = false; hit.earlyNext = 0; zuQarPersist(); }   // 改口即新窗：早发预算一并归零
         hit.region = region;
         continue;
       }

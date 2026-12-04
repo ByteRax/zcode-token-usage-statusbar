@@ -624,7 +624,7 @@ test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重�
   assert.ok(sb.zuQarEntries[0].nextTryAt > due);
 });
 
-test('提前恢复探测：挂起满 5 分钟且额度数据已恢复 → 不等横幅时刻提前发送；发了 quota-poke', () => {
+test('提前恢复检测：挂起满 5 分钟且额度数据已恢复 → 不等横幅时刻提前发送；不新增任何请求', () => {
   const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_early' });
   const sb = makeSandbox(sess);
   sb.localStorage.setItem('zusage3.autoResume', '1');
