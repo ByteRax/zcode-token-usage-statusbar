@@ -1293,7 +1293,7 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   // 查询天气：未授权 → 指引去设置，零请求
   const env = { calls: [], cached: () => null };
   env.status = () => ({ ready: false });
-  env.query = (mode, city, cb) => { env.calls.push({ mode, city }); env.pend = cb; };
+  env.query = (mode, city, cb, pick) => { const rec = { mode, city }; if (pick) rec.pick = pick; env.calls.push(rec); env.pend = cb; };
   env.showBubble = (r, pk, view) => { env.calls.push({ bubble: pk, temp: view && view.temp }); };
   h.ctx.zuPetEnv = env;
   onSelect('weather');
@@ -1324,6 +1324,27 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   bhv.__cfg.weather = { mode: 'ip', city: null };
   onSelect('weather');
   assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'ip', city: '' }, 'ip 模式不带城市');
+  env.pend({ ok: false });
+  // v594：手动模式没设城市 → 指引去设置填城市（真实门面本地拦截后回 no_city，不出查询）
+  bhv.__cfg.weather = { mode: 'city', city: null };
+  env.pickFor = () => ({ latitude: 1, longitude: 2 });
+  onSelect('weather');
+  assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'city', city: '' }, '没城市时不带点选坐标');
+  env.pend({ ok: false, error: 'no_city' });
+  assert.ok(/还没有设置城市/.test(lastSay().text), lastSay().text);
+  assert.ok(/天气与隐私/.test(lastSay().text), '指明去哪儿填');
+  // 同名地点未选定 → 指引去设置里选，不说「天气暂时查不到」
+  bhv.__cfg.weather = { mode: 'city', city: '北京' };
+  env.pickFor = () => null;
+  onSelect('weather');
+  assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'city', city: '北京' }, '没有点选记忆：只带城市名');
+  env.pend({ ok: false, error: 'ambiguous' });
+  assert.ok(/「北京」有多个同名地点/.test(lastSay().text), lastSay().text);
+  assert.doesNotMatch(lastSay().text, /暂时查不到/);
+  // 以前点选过候选：带上那次的坐标（主进程重启后也不用再选）
+  env.pickFor = (city) => (city === '北京' ? { latitude: 39.9, longitude: 116.4 } : null);
+  onSelect('weather');
+  assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'city', city: '北京', pick: { latitude: 39.9, longitude: 116.4 } }, '带点选记忆');
   env.pend({ ok: false });
   h.ctx.zuMascotDispose();
 });

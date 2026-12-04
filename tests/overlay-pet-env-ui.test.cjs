@@ -31,6 +31,7 @@ class FakeEl {
   get textContent() { return this._own + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._own = String(v == null ? "" : v); }
   get firstElementChild() { return this.children[0] || null; }
+  get firstChild() { return this.children[0] || null; }   // 真实 DOM 有 firstChild（v594：renderCandidates 靠它清空候选）
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
   appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
@@ -78,10 +79,18 @@ function makeWorld(opts) {
       return { ok: false, error: "unavailable" };
     },
   };
+  /* localStorage 桩（v594 同名地点的点选记忆）：抛错的宿主用 o.lsThrows 模拟 */
+  const lsMap = new Map();
+  world.ls = lsMap;
+  const ls = {
+    getItem: (k) => { if (o.lsThrows) throw new Error("ls denied"); return lsMap.has(k) ? lsMap.get(k) : null; },
+    setItem: (k, v) => { if (o.lsThrows) throw new Error("ls denied"); lsMap.set(k, String(v)); },
+    removeItem: (k) => { if (o.lsThrows) throw new Error("ls denied"); lsMap.delete(k); },
+  };
   const sb = {
     console, Date, JSON, Math, Number, Object, Array, String, RegExp, isNaN, isFinite, parseInt,
     setTimeout, clearTimeout,
-    document: doc,
+    document: doc, localStorage: o.noLs ? undefined : ls,
     L: (zh, en) => (world.lang === "en" ? en : zh),
     zuPetClient: world.clientOk ? {
       request: (action, payload, done, ms) => {
@@ -249,4 +258,215 @@ test("dispose：退订 cfg、摘面板、状态停摆", async () => {
   assert.equal(section.children.length, 0, "面板已摘除");
   const res = await new Promise((resolve) => w.zuPetEnv.query("city", "北京", resolve));
   assert.equal(res.error, "unavailable", "dispose 后拒绝新查询");
+});
+
+/* ---------- v594：候选点选 / 城市落盘 / 空城市 / 结果卡 / 点选记忆 / 面板样式 ---------- */
+
+function byClass(root, cls) {
+  const out = [];
+  const walk = (n) => { for (const c of n.children) { if ((" " + c.className + " ").indexOf(" " + cls + " ") >= 0) out.push(c); walk(c); } };
+  walk(root);
+  return out;
+}
+const CANDS = [
+  { name: "北京", admin1: "北京市", country: "中国", countryCode: "CN", latitude: 39.9042, longitude: 116.4074 },
+  { name: "北京", admin1: "重庆市", country: "中国", countryCode: "CN", latitude: 30.1, longitude: 107.2 },
+];
+const tick = (ms) => new Promise((r) => setTimeout(r, ms || 10));
+const envQueries = (w) => w.requests.filter((r) => r.action === "pet-lib-env-query");
+function mountPanel(w) {
+  const section = w.doc.createElement("div");
+  w.doc.body.appendChild(section);
+  w.zuPetEnv.mountSettings(section);
+  const cityRow = byClass(section, "zu-pet3-env-cityrow")[0];
+  return { section, cityInput: cityRow.children[0], queryBtn: cityRow.children[1], cancelBtn: cityRow.children[2],
+    cands: () => byClass(section, "zu-pet3-env-cands")[0], status: () => byClass(section, "zu-pet3-env-status")[0].textContent,
+    view: () => byClass(section, "zu-pet3-env-view")[0].children.map((c) => c.textContent) };
+}
+const CONSENT_ON = { lookup: true, ip: false, chatContext: false };
+const OK_REPLY = (view) => ({ ok: true, view: view || VIEW, fetchedAt: VIEW.fetchedAt, stale: false, cached: false, source: "city", approximate: false });
+
+test("候选点选（v594）：点候选 → 重查请求带上该候选坐标；城市写进 sidecar；点选记忆进 localStorage；再查同名城市自动带坐标", async () => {
+  const SH_CANDS = [{ name: "上海市", admin1: "上海", country: "中国", countryCode: "CN", latitude: 31.2, longitude: 121.5 }];
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action, payload) {
+    if (action === "pet-lib-env-query") {
+      if (payload.latitude !== undefined) return OK_REPLY();
+      return { ok: false, error: "ambiguous", candidates: payload.city === "上海" ? SH_CANDS : CANDS };
+    }
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick();
+  assert.equal(p.queryBtn.disabled, false, "已授权：查询按钮可用");
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(envQueries(w)[0].payload)), { mode: "city", city: "北京" }, "首次只带城市名");
+  assert.deepEqual(w.cfgWrites.map((x) => JSON.parse(JSON.stringify(x))), [{ "weather.city": "北京" }], "城市落盘（右键菜单读它）");
+  assert.match(p.status(), /多个同名地点/);
+  const candBtns = p.cands().children.filter((c) => c.tag === "button");
+  assert.equal(candBtns.length, 2, "两个候选按钮");
+  assert.equal(candBtns[1].textContent, "北京 · 重庆市 · 中国");
+  candBtns[1].fire("click");
+  await tick();
+  const q2 = JSON.parse(JSON.stringify(envQueries(w)[1].payload));
+  assert.deepEqual(q2, { mode: "city", city: "北京", latitude: 30.1, longitude: 107.2 }, "点选：重查带上这一候选的坐标");
+  assert.equal(p.cands().children.length, 0, "查成了：候选清空");
+  assert.equal(p.status(), "已更新。");
+  assert.deepEqual(JSON.parse(w.ls.get("zusage3.petEnvPick")), { "北京": "30.1,107.2" }, "点选记忆");
+  assert.deepEqual(JSON.parse(JSON.stringify(w.zuPetEnv.pickFor("北京市"))), { latitude: 30.1, longitude: 107.2 }, "pickFor 按归一化同名读回");
+  assert.equal(w.zuPetEnv.pickFor("上海"), null);
+  /* 再在面板里查同名城市：自动带上记忆里的坐标，不再问一遍；城市相同不重复写 */
+  p.queryBtn.fire("click");
+  await tick();
+  assert.ok(envQueries(w)[2].payload.latitude === 30.1, "自动带坐标");
+  assert.equal(w.cfgWrites.length, 1, "城市没变不重复写 sidecar");
+  /* 换一个没有记忆的城市：不带坐标 */
+  p.cityInput.value = "上海";
+  p.queryBtn.fire("click");
+  await tick();
+  assert.equal("latitude" in envQueries(w)[3].payload, false);
+  assert.deepEqual(plain(w.cfgWrites[1]), { "weather.city": "上海" });
+  /* 点候选后落盘的是候选的规范地名（不是输入的原串）：右键菜单按 sidecar 的城市名找点选记忆，两者必须同名 */
+  const shBtns = p.cands().children.filter((c) => c.tag === "button");
+  assert.equal(shBtns.length, 1);
+  assert.equal(shBtns[0].textContent, "上海市 · 上海 · 中国");
+  shBtns[0].fire("click");
+  await tick();
+  assert.deepEqual(plain(envQueries(w)[4].payload), { mode: "city", city: "上海市", latitude: 31.2, longitude: 121.5 }, "点候选：按规范地名 + 坐标重查");
+  assert.equal(p.cityInput.value, "上海市", "输入框跟着改成规范地名");
+  assert.deepEqual(plain(w.cfgWrites[2]), { "weather.city": "上海市" }, "点候选：sidecar 改存规范地名（菜单按它找点选记忆）");
+  assert.deepEqual(plain(w.zuPetEnv.pickFor("上海市")), { latitude: 31.2, longitude: 121.5 }, "点选记忆按同一城市名读回");
+});
+
+test("候选点选（v594）：重查仍是 ambiguous（如主进程重启后候选缓存丢了）→ 候选重新列出，不留一句提示却无处可点", async () => {
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action) {
+    if (action === "pet-lib-env-query") return { ok: false, error: "ambiguous", candidates: CANDS };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick();
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  p.cands().children.filter((c) => c.tag === "button")[0].fire("click");
+  await tick();
+  assert.equal(envQueries(w).length, 2);
+  assert.ok(envQueries(w)[1].payload.latitude === 39.9042, "点选带了坐标");
+  assert.equal(p.cands().children.filter((c) => c.tag === "button").length, 2, "候选重新列出");
+  assert.match(p.status(), /多个同名地点/);
+});
+
+test("空城市（v594）：city 模式城市为空不发请求，状态「请先填写城市名。」，回执 no_city；面板查询按钮同款；ip 模式不受影响", async () => {
+  const w = makeWorld({ consent: { lookup: true, ip: true, chatContext: false }, respond: function (action) {
+    if (action === "pet-lib-env-query") return { ok: true, view: VIEW, fetchedAt: 1, stale: false, cached: false, source: "ip", approximate: true };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: { lookup: true, ip: true, chatContext: false } };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick();
+  const res = await new Promise((resolve) => w.zuPetEnv.query("city", "   ", resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(res)), { ok: false, error: "no_city" });
+  assert.equal(p.status(), "请先填写城市名。");
+  p.queryBtn.fire("click");
+  await tick();
+  assert.equal(envQueries(w).length, 0, "空城市零请求");
+  assert.equal(w.sb.zuPetEnvStatusText("no_city", "en"), "Enter a city first.");
+  await new Promise((resolve) => w.zuPetEnv.query("ip", "", resolve));
+  assert.equal(envQueries(w).length, 1, "ip 模式不需要城市");
+  assert.equal(w.zuPetEnv.status().state, "ok");
+});
+
+test("结果卡（v594）：查成功后面板里出地点 / 气温 / 观测三行，不重复署名；env-get 带视图也渲染；切语言重画；撤销清空", async () => {
+  let revoked = false;
+  const w = makeWorld({ consent: CONSENT_ON, respond: function (action) {
+    if (action === "pet-lib-env-query") return OK_REPLY();
+    /* 撤销之后主进程清缓存：env-get 回空视图（桩跟着变，否则撤销后的重画会把旧视图画回来） */
+    if (action === "pet-lib-env-get") return { ok: true, view: revoked ? null : VIEW, fetchedAt: revoked ? null : VIEW.fetchedAt, stale: false, consent: revoked ? { lookup: false, ip: false, chatContext: false } : CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  assert.deepEqual(p.view(), [], "挂载时还没有视图：不占位");
+  await tick();
+  assert.equal(p.view().length, 3, "env-get 带视图：渲染三行");
+  assert.match(p.view()[0], /北京 · 北京市 · 中国 — /, p.view()[0]);
+  assert.match(p.view()[1], /气温 8°C · 体感 6°C · 湿度 41% · 风速 12km\/h/);
+  assert.ok(p.view()[2].indexOf("观测 ") === 0);
+  assert.equal(p.view().some((l) => l.indexOf("Open-Meteo.com") >= 0), false, "面板底部另有署名，结果卡不重复");
+  const before = p.view().join("|");
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  assert.equal(p.view().join("|"), before, "同一视图不重建");
+  w.lang = "en";
+  if (w.cfgSub) w.cfgSub({ weather: { lookupConsent: true, city: "北京" } });
+  assert.match(p.view()[0], /— Light rain/);
+  w.lang = "zh";
+  let revokeBtn = null;
+  const walk = (n) => { for (const c of n.children) { if (c.tag === "button" && c.textContent.indexOf("撤销") >= 0) revokeBtn = c; walk(c); } };
+  walk(p.section);
+  w.ls.set("zusage3.petEnvPick", JSON.stringify({ "北京": "30.1,107.2" }));
+  revokeBtn.fire("click");
+  revoked = true;
+  await tick();
+  assert.deepEqual(p.view(), [], "撤销后结果卡清空");
+  assert.equal(w.ls.has("zusage3.petEnvPick"), false, "撤销同时清掉点选记忆");
+  assert.equal(w.zuPetEnv.pickFor("北京"), null);
+});
+
+test("点选记忆的存储边界：localStorage 缺席或抛错都不影响查询（缺席时只在内存里记）；坏值忽略；超 16 条丢最早", async () => {
+  const w = makeWorld({ noLs: true, consent: CONSENT_ON, respond: function (action) {
+    if (action === "pet-lib-env-query") return { ok: false, error: "ambiguous", candidates: CANDS };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  } });
+  const p = mountPanel(w);
+  await tick();
+  p.cityInput.value = "北京";
+  p.queryBtn.fire("click");
+  await tick();
+  p.cands().children.filter((c) => c.tag === "button")[0].fire("click");
+  await tick();
+  assert.equal(envQueries(w)[1].payload.latitude, 39.9042, "没有 localStorage 照样能点选");
+  assert.deepEqual(JSON.parse(JSON.stringify(w.zuPetEnv.pickFor("北京"))), { latitude: 39.9042, longitude: 116.4074 }, "写不进 localStorage 不抛：本次会话内仍记得（内存）");
+  const w2 = makeWorld({ lsThrows: true });
+  assert.equal(w2.zuPetEnv.pickFor("北京"), null, "读抛错按没有处理");
+  const w3 = makeWorld({});
+  w3.ls.set("zusage3.petEnvPick", JSON.stringify({ "坏值": "abc", "越界": "99,0", "甲": "1,1" }));
+  assert.equal(w3.zuPetEnv.pickFor("坏值"), null);
+  assert.equal(w3.zuPetEnv.pickFor("越界"), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(w3.zuPetEnv.pickFor("甲"))), { latitude: 1, longitude: 1 });
+  const many = {};
+  for (let i = 0; i < 16; i++) many["城" + i] = i + "," + i;
+  const respond3 = function (action) {
+    if (action === "pet-lib-env-query") return { ok: false, error: "ambiguous", candidates: CANDS };
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, consent: CONSENT_ON };
+    return { ok: false, error: "unavailable" };
+  };
+  const w4 = makeWorld({ consent: CONSENT_ON, respond: respond3 });
+  w4.ls.set("zusage3.petEnvPick", JSON.stringify(many));   // 已经记满 16 条
+  const p4 = mountPanel(w4);
+  await tick();
+  p4.cityInput.value = "北京";
+  p4.queryBtn.fire("click");
+  await tick();
+  p4.cands().children.filter((c) => c.tag === "button")[1].fire("click");
+  await tick();
+  const saved = JSON.parse(w4.ls.get("zusage3.petEnvPick"));
+  assert.equal(Object.keys(saved).length, 16, "上限 16 条");
+  assert.equal("城0" in saved, false, "丢最早");
+  assert.equal(saved["北京"], "30.1,107.2");
+});
+
+test("面板样式（v594）：06 里有完整天气面板的行 / 药丸按钮 / 候选 / 结果卡规则（此前只有回退行有样式）", () => {
+  const css = readOverlayPart("06-instance-dom-and-styles.js");
+  for (const sel of [".zu-settings .zu-pet3-env{", ".zu-settings .zu-pet3-env-row{", ".zu-settings .zu-pet3-env-cityrow>input[type=text]{",
+    ".zu-settings .zu-pet3-env-btn{", ".zu-settings .zu-pet3-env-btn:disabled{", ".zu-settings .zu-pet3-env-cands{", ".zu-settings .zu-pet3-env-cand{",
+    ".zu-settings .zu-pet3-env-view{", ".zu-settings .zu-pet3-env-view:empty{", ".zu-settings .zu-pet3-env-view-title{"]) {
+    assert.ok(css.indexOf(sel) >= 0, "缺少规则 " + sel);
+  }
+  assert.equal(css.indexOf(".zu-pet3-env-cityrow>input[type=text]{flex:1 1 160px") >= 0, true, "城市输入框吃满整行");
 });

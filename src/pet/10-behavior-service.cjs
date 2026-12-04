@@ -94,6 +94,9 @@ function petBhvExtSubCtx(ctx, key) {
       catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
     },
     root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
+    /* 零联网测试注入位（v594）：生产 deps 不设 petEnvFetchJson，环境服务恒走真实 petFetchBounded；
+     * 回路测试（tests/pet3-loop.test.cjs）靠它经真实分发器跑通候选点选，不触碰网络 */
+    fetchJson: key === "env" && ctx.deps && typeof ctx.deps.petEnvFetchJson === "function" ? ctx.deps.petEnvFetchJson : null,
     envSnapshot: key === "chat" ? function () {
       const env = ctx.services.env;
       try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }

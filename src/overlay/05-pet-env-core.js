@@ -169,6 +169,7 @@ function zuPetEnvStatusText(state, lang) {
     idle: ["未查询。首次使用请先阅读数据说明并选择定位方式。", "Not queried yet. Read the data notice and pick a location mode first."],
     loading: ["查询中…", "Querying…"],
     consent: ["需要先勾选同意才会联网查询。", "Consent is required before any network query."],
+    no_city: ["请先填写城市名。", "Enter a city first."],
     not_found: ["本次未查到。", "Nothing found this time."],
     ambiguous: ["有多个同名地点，请选择一个候选。", "Multiple places share this name — pick a candidate."],
     busy: ["查询太频繁，稍后再试。", "Too frequent — try again shortly."],

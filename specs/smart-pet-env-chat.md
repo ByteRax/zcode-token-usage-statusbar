@@ -24,9 +24,9 @@
 |---|---|---|
 | 地名 | `https://geocoding-api.open-meteo.com/v1/search?name=<enc>&count=5&language=zh&format=json` | hosts `geocoding-api.open-meteo.com`，path `/v1/search` |
 | 天气 | `https://api.open-meteo.com/v1/forecast?latitude=&longitude=&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto` | hosts `api.open-meteo.com`，path `/v1/forecast` |
-| IP 粗定位 | `https://ipwho.is/?fields=city,region,country,country_code,latitude,longitude,timezone.id`（不带任何用户 IP 参数） | hosts `ipwho.is`，path `/` |
+| IP 粗定位 | `https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude,timezone.id`（不带任何用户 IP 参数；`success` 必须显式列进 fields，见 §2.3） | hosts `ipwho.is`，path `/` |
 
-用户只提供城市名/国家码；URL、headers、代理、cookie 一律不出渲染端。测试可注入 `ctx.fetchJson`（打桩零联网）或 `ctx.fetchBounded`。
+用户只提供城市名/国家码；URL、headers、代理、cookie 一律不出渲染端。测试可注入 `ctx.fetchJson`（打桩零联网）或 `ctx.fetchBounded`。经分发器创建的服务（`petBhvExtSubCtx`）只认 `deps.petEnvFetchJson` 这一个测试注入位——生产 deps 不设它，恒走真实 `petFetchBounded`；回路测试 `tests/pet3-loop.test.cjs` 靠它做到零联网（v594）。
 
 ### 2.2 同意门（sidecar `weather.*`，`ctx.cfg()` 每次现读）
 
@@ -34,11 +34,13 @@
 - 任一同意键从 true 变 false（每次 `handle()` 入口与 `sync()` 检测，G 在 bhv 帧时调 `sync()`）：`epoch` +1、中止全部在途、清空全部内存缓存。缓存只在内存；不持久化原始 IP/精确坐标；日志只记事件名与数字，不含 IP/坐标/城市外正文。
 - 默认不启动任何查询；`pet-lib-env-get` 只读缓存与同意状态，零网络。
 
-### 2.3 查询语义（`pet-lib-env-query`：`mode`("ip"|"city")、`city`(≤80 码点，city 模式必填)、`country`(≤2，可选)）
+### 2.3 查询语义（`pet-lib-env-query`：`mode`("ip"|"city")、`city`(≤80 码点，city 模式必填)、`country`(≤2，可选)、`latitude`/`longitude`(可选，成对；仅 city 模式点选候选时带，v594)）
 
 - 同意缺失 → `consent_required`；键非法 → `invalid`；在途 ≥2 → `busy`。
 - city 模式：地名缓存（7d/32 条，键=归一化城市+国家）→ 未命中走网络。消歧**严格同名+国家匹配**（归一化去「市/县/区/旗」后缀比较，country 给定时比对 `country_code`）：恰一条命中才采用；零命中且无结果 → `not_found`；其余一律 `ambiguous` + `candidates`（≤5：name/admin1/country/countryCode/latitude/longitude），不盲取第一项。
+  - **候选点选（v594）**：渲染端点选某个候选后，用同一 `city`（+`country`）并带该候选的 `latitude`/`longitude` 重查。服务端按「归一化同名 + 坐标逐值相等、恰一条」认地点：先在该 geoKey 的**候选缓存**里找（发 `ambiguous` 时记下当时的候选，7d/32 条，键同地名缓存），命中即采用、不联网；未命中则联网取候选再按坐标找。找到 → 该候选为选定地点并写入地名缓存（之后只带城市名的查询在本进程内直接用它——右键菜单「查询天气」只带城市名；主进程重启后地名缓存丢失，由渲染端的点选记忆补上坐标，见 §5.2）；找不到 → 回落严格同名规则（通常再回 `ambiguous` + 候选，界面重新列出）。`latitude`/`longitude` 只给一边、非有限数或越界（[-90,90] / [-180,180]）→ `invalid`；ip 模式带坐标 → `invalid`。撤销同意与 `dispose()` 同时清候选缓存。
 - ip 模式：IP 城市缓存（6h，单条，只存城市级）→ 未命中走 ipwho.is；`success===true` 且 city 非空才采信；响应 `source:"ip"`、`approximate:true`（VPN/代理影响由 UI 标注「按网络粗估」）。
+  - **`success` 必须列进 `fields`（v594 修复）**：ipwho.is 带 `fields` 时只返回列出的字段——不列 `success`，成功响应里就没有这个字段，上面的采信规则会把每次成功都判成 `unavailable`（此前 URL 正是没列，IP 粗定位从未成功过；测试夹具是手写的、多带了 `success`，一直假绿）。出错时接口无视 `fields` 回 `{success:false, message}`（保留地址 / 非法地址是 HTTP 200，路径不是 IP 是 404），照旧不采信。测试里的 ipwho.is 替身必须按这个语义写：只回列出的字段、出错才回 `success:false`（`tests/pet-env-service.test.cjs` 的 `ipwhoFake`）。
 - 天气缓存 1h/32 条（键=纬经度 4 位小数+固定单位）。同 key 单飞共享；全局在途 ≤2。
 - 手动刷新最短 60s：同地点 60s 内已有网络拉取且无新鲜缓存 → 有缓存回缓存（`cached:true`），无缓存回 `busy`+`retryAfterSec`。
 - 失败分类：瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流不重试——429 → `rate_limited`+`retryAfterSec`（`petFetchBounded` 不透出响应头，Retry-After 不可读时用保守默认 60s，见 report 已知差异）；HTTP 4xx/5xx/超限/重定向拒绝 → `unavailable`；DNS/传输 → `network`；总时限 → `timeout`。
@@ -105,9 +107,15 @@
 
 ### 5.2 `05-pet-env-ui.js`（门面 `zuPetEnv`，模块级单例，顶层零副作用）
 
-- `status()` / `query(mode, city, done)` / `cancel(done)` / `cached()` / `showBubble(rec, petKey, view)` / `mountSettings(el)`。
+- `status()` / `query(mode, city, done, pick)` / `cancel(done)` / `cached()` / `showBubble(rec, petKey, view)` / `mountSettings(el)`。`pick`（v594，可选）是点选的候选对象（带 `latitude`/`longitude`），只在 city 模式透传进请求；缺省时请求形状不变。
 - 首次查询前 `mountSettings` 渲染：数据使用说明（查询哪些服务、发什么、不发什么）、网络权限单独勾选（`weather.lookupConsent`）、IP 粗定位单独勾选（`weather.ipConsent`）、模式选择（IP 粗定位/手动城市）、手动城市输入（无需 IP）、查询按钮与状态行、署名 "Weather data by Open-Meteo.com"（CC BY 4.0）、撤销同意（清缓存+取消在途）。
 - 同意写入经 `zuPetBhv.setCfg({"weather.lookupConsent":true}, done)`，`typeof zuPetBhv !== "undefined"` 守卫；默认不发起查询；查询经 `zuPetClient.request("pet-lib-env-query", …, done, 30000)`（`request` 方法由主 Agent 公开，缺 → 状态「需完全重启后可用」）。
+- **城市落盘（v594）**：面板里点「查询」（手动城市模式）或点选候选时，输入框里的城市写入 sidecar `weather.city`（≤80 码点；与已存值相同不写）。右键菜单「查询天气」按这个键查——此前面板只把城市记在内存里，菜单恒以空城市查询被拒。面板回填时用已存城市预填输入框。
+- **空城市（v594）**：city 模式城市为空（去空白后）不发请求，状态行「请先填写城市名。」（`no_city`），回执 `{ok:false,error:"no_city"}`；菜单路径据此给出「去设置里填城市」的指引。
+- **结果卡（v594）**：有视图时在状态行下方渲染 `.zu-pet3-env-view`——与天气泡同源的 `zuPetEnvCardLines` 文本（地点 + 天气现象一行、气温 / 体感 / 湿度 / 风速一行、观测时间一行；IP 来源附「按 IP 粗估」），无视图时不占位；撤销同意随视图一起清空。此前查完只有一句「已更新。」，天气本身要去气泡里找。
+- **候选重查（v594）**：候选按钮点选后带坐标重查（§2.3 候选点选）；回执仍是 `ambiguous` 时重新列出候选（此前清空后不再画，用户面对同一句提示却无处可点）。
+- **点选记忆（v594）**：点选候选时把「城市归一名 → "纬度,经度"」记进渲染端 `localStorage`（`zusage3.petEnvPick`，≤16 条、超出丢最早），门面 `pickFor(city)` 读回。面板再查同名城市、右键菜单按 `weather.city` 查询时都先带上这份坐标——主进程重启后不用再选一遍。它只是查询提示，不是配置：授权与城市名仍只在 sidecar（sidecar 键集是严格校验，不为它加键）。「撤销同意并清除缓存」同时清掉它（选错了地点也靠它重来）。
+- **面板样式（v594）**：完整面板的行、药丸按钮、候选、结果卡由 06 的 `.zu-settings .zu-pet3-env-*` 规则承担（Token 包装写法同设置面板其它控件）；此前只有回退行有样式，完整面板按浏览器缺省渲染，「查询」「取消」粘成一串小字。
 - `showBubble` 组装天气卡文本后经 `zuPetBhv.say(rec, actor, "weather", text, {ttlMs:10000, source:"weather"})` 守卫调用；IP 源附「按网络粗估，可能受 VPN 影响」。所有动态文本 `textContent`。
 
 ### 5.3 `05-pet-chat-core.js`（纯）
@@ -128,8 +136,8 @@
 
 ## 6. 验收场景（对应 G07/G08 的自动化部分）
 
-- 环境：首次/撤销/不授权、IP/手动/同名消歧、VPN 标注、正常/失败/缺字段/超时/429/重定向/体积超限/非白名单 host/私网目标、缓存过期/切城/单飞/全局 ≤2/最短 60s、cancel/epoch、响应不含 IP/坐标。
+- 环境：首次/撤销/不授权、IP/手动/同名消歧（含 v594 候选点选：坐标重查、候选缓存命中零联网、缓存丢失后联网再找、越界/单边坐标 invalid、撤销清候选缓存；渲染端↔主进程回路见 `tests/pet3-loop.test.cjs`）、VPN 标注、正常/失败/缺字段/超时/429/重定向/体积超限/非白名单 host/私网目标、缓存过期/切城/单飞/全局 ≤2/最短 60s、cancel/epoch、响应不含 IP/坐标。
 - 聊天：手动/本地、预算上限与重启（重新读文件）后仍计数、跨窗并发、模型来源与不可用、输出 cap 透传、多轮/0 轮、超长/注入、timeout/取消/切模（sync 中止）/删除、历史有界、原子写（tmp+rename 形状）、迟到回执丢弃、无隐式 fallback、`unsafe_reply`。
 - puller：messages 装配（三协议）、max_tokens、取消、同账号端点降级腿、`completePrompt` 既有用例全部不变。
 - 渲染端（vm 夹具）：同意门/默认不查询/状态与失败文案/署名/天气卡字段/浮窗转义与关闭取消/能力缺失守卫。
-- 实机（BLOCKED，本次不部署不重启）：真机浮窗观感、真实模型烟测、ipwho.is 真实请求（故意不做，避免外发真实 IP）。
+- 实机（BLOCKED，本次不部署不重启）：真机浮窗观感、真实模型烟测、ipwho.is 面板里的真实点击（v594 修 fields 后：用中性测试 IP 的路径形式实测了 `fields` 语义与成功 / 保留地址 / 非法地址三种返回形状并录进夹具；产品实际用的出口 IP 形式只做过一次结构性核对——只看返回键名与类型，不记录取值）。

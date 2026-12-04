@@ -160,3 +160,9 @@ test("聊天上下文快照：fresh（≤1h、非 stale）边界", () => {
   assert.equal(zuPetEnvChatContextFromView(null, 2000), null);
   assert.equal(zuPetEnvChatContextFromView({ fetchedAt: "x" }, 2000), null);
 });
+
+test('zuPetEnvStatusText：no_city（v594，空城市本地拦截）中英都有、不落到 idle 兜底', () => {
+  assert.match(sandbox.zuPetEnvStatusText('no_city', 'zh'), /请先填写城市名/);
+  assert.match(sandbox.zuPetEnvStatusText('no_city', 'en'), /Enter a city first/);
+  assert.doesNotMatch(sandbox.zuPetEnvStatusText('no_city', 'zh'), /未查询/);
+});

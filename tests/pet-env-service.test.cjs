@@ -254,11 +254,24 @@ test("零结果 → not_found；city 超长/缺 city → invalid", async () => {
 
 /* ---------- IP 粗定位 ---------- */
 
+/* ipwho.is 替身（2026-12-04 用中性测试 IP 实测的语义）：带 fields 时只返回列出的字段——success 不在列表里就不返回；
+ * 出错时无视 fields 回 {success:false, message}。手写夹具曾多带 success，让「fields 没列 success」的缺陷长期假绿。 */
+function ipwhoFake() {
+  const full = { success: true, ip: "203.0.113.7", city: "Hangzhou", region: "Zhejiang", country: "China", country_code: "CN", latitude: 30.29, longitude: 120.16, timezone: { id: "Asia/Shanghai" } };
+  return function (url) {
+    const m = /[?&]fields=([^&]*)/.exec(url);
+    if (!m) return Promise.resolve(full);
+    const o = {};
+    for (const k of decodeURIComponent(m[1]).split(",")) if (Object.prototype.hasOwnProperty.call(full, k)) o[k] = full[k];
+    return Promise.resolve(o);
+  };
+}
+
 test("IP 模式成功：source=ip、approximate=true（VPN 标注由 view source 驱动）", async () => {
   const h = makeSvc({
     cfgDoc: { weather: { lookupConsent: true, ipConsent: true } },
     respond: makeFetcher({
-      "https://ipwho.is/": { success: true, city: "Hangzhou", region: "Zhejiang", country: "China", country_code: "CN", latitude: 30.29, longitude: 120.16, timezone: { id: "Asia/Shanghai" } },
+      "https://ipwho.is/": ipwhoFake(),
       "https://api.open-meteo.com/v1/forecast": forecastJson(),
     }),
   });
@@ -270,6 +283,27 @@ test("IP 模式成功：source=ip、approximate=true（VPN 标注由 view source
   const flat = JSON.stringify(res);
   assert.ok(flat.indexOf("30.29") < 0, "响应不得含 IP 定位坐标");
   assert.ok(flat.indexOf("ip") >= 0 ? flat.indexOf('"ip":') < 0 : true, "响应不得含 IP 字段");
+});
+
+test("ipwho.is 的 fields 语义（v594 修复）：请求必须把 success 列进 fields，否则成功响应不带 success、IP 定位恒判 unavailable；实测的返回形状录进夹具", async () => {
+  assert.match(ENV.IP_URL, /[?&]fields=success,/, "URL 的 fields 首项是 success");
+  assert.ok(ENV.IP_URL.indexOf("ip=") < 0, "不带任何用户 IP 参数");
+  /* 按真实语义的替身：现在的 URL 列了 success → 认出地点 */
+  const h = makeSvc({
+    cfgDoc: { weather: { lookupConsent: true, ipConsent: true } },
+    respond: makeFetcher({ "https://ipwho.is/": ipwhoFake(), "https://api.open-meteo.com/v1/forecast": forecastJson() }),
+  });
+  const res = await callQuery(h, { mode: "ip" });
+  assert.deepEqual([res.ok, res.source, res.approximate, res.view.city], [true, "ip", true, "Hangzhou"]);
+  /* 实测形状（2026-12-04，中性测试 IP 的路径形式） */
+  const captured = { success: true, country: "United States", country_code: "US", region: "California", city: "San Jose", latitude: 37.3393939, longitude: -121.8949553, timezone: { id: "America/Los_Angeles" } };
+  assert.deepEqual(JSON.parse(JSON.stringify(ENV.ipCityFrom(captured, 7))), { city: "San Jose", region: "California", country: "United States", countryCode: "US", latitude: 37.3393939, longitude: -121.8949553, at: 7 }, "成功：fields 列了 success");
+  const noSuccess = Object.assign({}, captured);
+  delete noSuccess.success;   // fields 没列 success 时接口就是这个成功形状
+  assert.equal(ENV.ipCityFrom(noSuccess, 0), null, "不带 success 的成功响应不采信——所以 URL 必须列 success");
+  for (const body of [{ ip: "127.0.0.1", success: false, message: "Reserved range" }, { ip: "256.1.1.1", success: false, message: "Invalid IP address" }, { success: false, message: "404 not found" }]) {
+    assert.equal(ENV.ipCityFrom(body, 0), null, "出错形状不采信：" + body.message);
+  }
 });
 
 test("ipwho success=false / 缺坐标 → unavailable", async () => {
@@ -603,4 +637,126 @@ test("dispose 清空状态：get 回空视图，服务仍可重新查询", async
   assert.equal(g.view, null, "dispose 后缓存为空");
   const res = await callQuery(h, { mode: "city", city: "北京" });
   assert.equal(res.ok, true, "dispose 后仍可重新查询");
+});
+
+/* ---------- v594 候选点选：带坐标重查 ---------- */
+
+test("候选点选（v594）：ambiguous 后带 latitude/longitude 重查 → 采用该候选；候选缓存命中零联网；之后只带城市名直接采用", async () => {
+  let geoCalls = 0;
+  const respond = makeFetcher({
+    "https://geocoding-api.open-meteo.com/v1/search": function () {
+      geoCalls++;
+      return geoResults([
+        ["北京", "北京市", "中国", "CN", 39.9042, 116.4074],
+        ["北京", "重庆市", "中国", "CN", 30.1, 107.2],
+        ["北京", "四川", "中国", "CN", 29.9, 104.1],
+      ]);
+    },
+    "https://api.open-meteo.com/v1/forecast": function () { return forecastJson(); },
+  });
+  const h = makeSvc({ cfgDoc: { weather: { lookupConsent: true } }, respond });
+  const first = await callQuery(h, { mode: "city", city: "北京" });
+  assert.equal(first.error, "ambiguous");
+  assert.equal(first.candidates.length, 3);
+  assert.equal(geoCalls, 1);
+  const pick = first.candidates[1];   // 重庆的那个「北京」
+  const again = await callQuery(h, { mode: "city", city: "北京", latitude: pick.latitude, longitude: pick.longitude });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal([again.view.city, again.view.admin1, again.view.countryCode].join("/"), "北京/重庆市/CN");
+  assert.equal(geoCalls, 1, "候选缓存命中：点选不再联网取地名");
+  const wx = h.state.fetches.filter(function (u) { return u.indexOf("forecast") >= 0; });
+  assert.equal(wx.length, 1);
+  assert.ok(wx[0].indexOf("latitude=30.1&longitude=107.2&") > 0, "天气按点选候选的坐标查：" + wx[0].slice(0, 80));
+  assert.equal("latitude" in again.view, false, "view 不带坐标");
+  const nameOnly = await callQuery(h, { mode: "city", city: "北京" });
+  assert.equal(nameOnly.ok, true);
+  assert.equal(nameOnly.view.admin1, "重庆市", "只带城市名的查询（右键菜单）直接采用记住的地点");
+  assert.equal(nameOnly.cached, true);
+  assert.equal(geoCalls, 1);
+  /* 带了别的坐标：按这次的点选重新认（不拿记住的旧选择顶替），之后只带城市名用新选择 */
+  const other = first.candidates[0];
+  const switched = await callQuery(h, { mode: "city", city: "北京", latitude: other.latitude, longitude: other.longitude });
+  assert.equal(switched.ok, true);
+  assert.equal(switched.view.admin1, "北京市", "换选生效");
+  assert.equal(geoCalls, 1, "候选缓存里就有：换选不联网");
+  assert.equal((await callQuery(h, { mode: "city", city: "北京" })).view.admin1, "北京市", "记住的选择跟着换");
+});
+
+test("候选点选（v594）：候选缓存丢失（主进程重启）后联网取候选再按坐标找；坐标对不上回落严格同名（再回 ambiguous）；单边/越界/ip 模式带坐标 → invalid", async () => {
+  const geoOf = function () {
+    return geoResults([
+      ["北京", "北京市", "中国", "CN", 39.9042, 116.4074],
+      ["北京", "重庆市", "中国", "CN", 30.1, 107.2],
+    ]);
+  };
+  let geoCalls = 0;
+  const respond = makeFetcher({
+    "https://geocoding-api.open-meteo.com/v1/search": function () { geoCalls++; return geoOf(); },
+    "https://api.open-meteo.com/v1/forecast": function () { return forecastJson(); },
+  });
+  const h = makeSvc({ cfgDoc: { weather: { lookupConsent: true, ipConsent: true } }, respond });
+  /* 新进程：没发过 ambiguous，候选缓存是空的 */
+  const cold = await callQuery(h, { mode: "city", city: "北京", latitude: 30.1, longitude: 107.2 });
+  assert.equal(cold.ok, true, JSON.stringify(cold));
+  assert.equal(cold.view.admin1, "重庆市");
+  assert.equal(geoCalls, 1, "候选缓存未命中：联网取一次候选后按坐标认出");
+  const stale = await callQuery(h, { mode: "city", city: "北京", latitude: 12.34, longitude: 56.78 });
+  assert.equal(stale.error, "ambiguous", "坐标对不上任何同名候选：回落严格同名规则");
+  assert.equal(stale.candidates.length, 2);
+  assert.equal(geoCalls, 2);
+  const notSameName = await callQuery(h, { mode: "city", city: "上海市", latitude: 30.1, longitude: 107.2 });
+  assert.equal(notSameName.error, "ambiguous", "坐标不能跨城市名借用：名字对不上就按只带城市名的规则走（这里回 ambiguous + 候选）");
+  const wxFetches = function () { return h.state.fetches.filter(function (u) { return u.indexOf("forecast") >= 0; }).length; };
+  const before = wxFetches();
+  assert.equal((await callQuery(h, { mode: "city", city: "北京", latitude: 91, longitude: 107.2 })).error, "invalid", "纬度越界");
+  assert.equal((await callQuery(h, { mode: "city", city: "北京", latitude: 30.1 })).error, "invalid", "只给一边");
+  assert.equal((await callQuery(h, { mode: "city", city: "北京", latitude: "30.1", longitude: "107.2" })).error, "invalid", "字符串不算坐标");
+  assert.equal((await callQuery(h, { mode: "ip", latitude: 30.1, longitude: 107.2 })).error, "invalid", "ip 模式不接受坐标");
+  assert.equal((await callQuery(h, { mode: "city", city: "", latitude: 30.1, longitude: 107.2 })).error, "invalid", "空城市仍拒绝");
+  assert.equal(geoCalls, 3, "非法请求不触网");
+  assert.equal(wxFetches(), before, "非法请求不查天气");
+});
+
+test("候选点选（v594）：撤销同意清候选缓存——重新授权后点选要再联网取一次候选；dispose 同样清", async () => {
+  let geoCalls = 0;
+  const respond = makeFetcher({
+    "https://geocoding-api.open-meteo.com/v1/search": function (url) {
+      geoCalls++;
+      const name = decodeURIComponent(url.match(/name=([^&]*)/)[1]);
+      return name === "苏州"
+        ? geoResults([["苏州", "江苏", "中国", "CN", 31.3, 120.6], ["苏州", "安徽", "中国", "CN", 31.0, 117.2]])
+        : geoResults([["北京", "北京市", "中国", "CN", 39.9042, 116.4074], ["北京", "重庆市", "中国", "CN", 30.1, 107.2]]);
+    },
+    "https://api.open-meteo.com/v1/forecast": function () { return forecastJson(); },
+  });
+  const h = makeSvc({ cfgDoc: { weather: { lookupConsent: true } }, respond });
+  const first = await callQuery(h, { mode: "city", city: "北京" });
+  assert.equal(first.error, "ambiguous");
+  const pick = first.candidates[1];
+  h.state.cfgDoc = { weather: { lookupConsent: false } };
+  assert.equal((await callQuery(h, { mode: "city", city: "北京", latitude: pick.latitude, longitude: pick.longitude })).error, "consent_required");
+  h.state.cfgDoc = { weather: { lookupConsent: true } };
+  const afterRevoke = await callQuery(h, { mode: "city", city: "北京", latitude: pick.latitude, longitude: pick.longitude });
+  assert.equal(afterRevoke.ok, true);
+  assert.equal(geoCalls, 2, "撤销清掉了候选缓存：重新授权后的点选联网再认一次");
+  /* dispose：先让「苏州」查成 ambiguous（此刻它的候选确实在候选缓存里），dispose 后点选仍要联网再认 */
+  const sz = await callQuery(h, { mode: "city", city: "苏州" });
+  assert.equal(sz.error, "ambiguous");
+  assert.equal(geoCalls, 3);
+  const geoBefore = geoCalls;
+  h.svc.dispose();
+  const afterDispose = await callQuery(h, { mode: "city", city: "苏州", latitude: sz.candidates[0].latitude, longitude: sz.candidates[0].longitude });
+  assert.equal(afterDispose.ok, true);
+  assert.deepEqual([afterDispose.view.city, afterDispose.view.admin1], ["苏州", "江苏"], "dispose 后按点选坐标联网再认出地点");
+  assert.equal(geoCalls, geoBefore + 1, "dispose 清掉候选缓存与地名缓存：点选联网再认");
+});
+
+test("纯函数：pickByCoords 同名 + 坐标逐值相等恰一条才算；coordIn 只认范围内有限数", () => {
+  const cands = ENV.candidates(geoResults([["北京", "北京市", "中国", "CN", 39.9, 116.4], ["北京", "重庆市", "中国", "CN", 30.1, 107.2], ["北京", "四川", "中国", "CN", 30.1, 107.2]]));
+  assert.equal(ENV.pickByCoords(cands, "北京市", { latitude: 39.9, longitude: 116.4 }).admin1, "北京市", "归一化同名（去「市」）");
+  assert.equal(ENV.pickByCoords(cands, "北京", { latitude: 30.1, longitude: 107.2 }), null, "两条同坐标：不盲取");
+  assert.equal(ENV.pickByCoords(cands, "北京", { latitude: 30.1, longitude: 107.20001 }), null, "坐标不等不算");
+  assert.equal(ENV.pickByCoords(cands, "上海", { latitude: 39.9, longitude: 116.4 }), null, "名字对不上不算");
+  assert.equal(ENV.coordIn(90, -90, 90) && ENV.coordIn(-180, -180, 180), true);
+  assert.equal(ENV.coordIn(90.0001, -90, 90) || ENV.coordIn("1", -90, 90) || ENV.coordIn(NaN, -90, 90) || ENV.coordIn(Infinity, -90, 90), false);
 });

@@ -29,7 +29,8 @@ const PET_ENV_RATE_LIMIT_DEFAULT_SEC = 60;
 
 const PET_ENV_REQ_KEYS = {
   "pet-lib-env-get": ["action", "requestId"],
-  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country"],
+  /* v594：latitude/longitude 成对可选，仅 city 模式点选候选时带（候选来自本服务自己的 ambiguous 回执） */
+  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country", "latitude", "longitude"],
   "pet-lib-env-cancel": ["action", "requestId"],
 };
 const PET_ENV_ACTIONS = ["pet-lib-env-get", "pet-lib-env-query", "pet-lib-env-cancel"];
@@ -40,7 +41,8 @@ const PET_ENV_IP_ROUTE = { hosts: ["ipwho.is"], pathRe: /^\/$/ };
 const PET_ENV_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
 const PET_ENV_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
 const PET_ENV_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
-const PET_ENV_IP_URL = "https://ipwho.is/?fields=city,region,country,country_code,latitude,longitude,timezone.id";
+/* success 必须列进 fields：带 fields 时 ipwho.is 只返回列出的字段，不列就没有 success，下面的采信规则会把成功判成 unavailable（v594 真机实证） */
+const PET_ENV_IP_URL = "https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude,timezone.id";
 
 /* 服务侧错误：复用 petErr 的 code 集；consent_required / ambiguous / not_found / busy /
  * rate_limited 不在 00-parse 表里，petErr 会原样带 code（envelope 由 G 的分发器整形）。 */
@@ -125,6 +127,24 @@ function petEnvPickCandidate(cands, city, country) {
   return hits === 1 ? hit : null;
 }
 
+/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方回落严格同名规则）。
+   坐标来自本服务自己发出的 ambiguous 回执，渲染端原样带回；只用来在候选里认人，不拼进任何 URL。 */
+function petEnvPickByCoords(cands, city, pick) {
+  const norm = petEnvNormCity(city);
+  let hit = null;
+  let hits = 0;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (petEnvNormCity(c.name) !== norm) continue;
+    if (c.latitude !== pick.latitude || c.longitude !== pick.longitude) continue;
+    hit = c;
+    hits++;
+  }
+  return hits === 1 ? hit : null;
+}
+
+function petEnvCoordIn(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
+
 /* Open-Meteo forecast → 视图。缺字段 = null（不用 0 冒充）；整块缺失返回 null。 */
 function petEnvViewFromForecast(json, place, fetchedAt) {
   const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
@@ -185,6 +205,7 @@ function petEnvCreate(ctx) {
   let seq = 0;
 
   const geoCache = new Map();      // key → { place, at }
+  const candCache = new Map();     // geoKey → { cands, at }：发 ambiguous 时列过的候选，点选重查时零联网认人（v594）
   const weatherCache = new Map();  // "lat,lon" → { view, at }
   let ipCity = null;               // {city,region,country,countryCode,latitude,longitude,at} | null
   const inflight = new Map();      // key → promise（同 key 单飞）
@@ -216,6 +237,7 @@ function petEnvCreate(ctx) {
         epoch++;
         abortAll();
         geoCache.clear();
+        candCache.clear();
         weatherCache.clear();
         ipCity = null;
         lastFetchAt.clear();
@@ -293,7 +315,7 @@ function petEnvCreate(ctx) {
 
   function geoUrl(city) { return PET_ENV_GEO_URL + encodeURIComponent(city) + "&count=5&language=zh&format=json"; }
 
-  function resolvePlace(mode, city, country, wcId) {
+  function resolvePlace(mode, city, country, wcId, pick) {
     if (mode === "ip") {
       if (ipCity && now() - ipCity.at <= PET_ENV_IP_TTL_MS) return Promise.resolve(ipCity);
       const key = "ip";
@@ -309,21 +331,41 @@ function petEnvCreate(ctx) {
     }
     const geoKey = petEnvNormCity(city) + "|" + (country || "");
     const hit = geoCache.get(geoKey);
-    if (hit && now() - hit.at <= PET_ENV_GEO_TTL_MS) return Promise.resolve(hit.place);
+    const remembered = hit && now() - hit.at <= PET_ENV_GEO_TTL_MS ? hit.place : null;
+    /* 没点选、或点选的就是记住的那个地点：直接用；带了别的坐标：按这次的点选重新认（不拿旧选择顶替） */
+    if (remembered && (!pick || (remembered.latitude === pick.latitude && remembered.longitude === pick.longitude))) {
+      return Promise.resolve(remembered);
+    }
+    const placeOf = function (c) {
+      return { city: c.name, admin1: c.admin1, country: c.country, countryCode: c.countryCode, latitude: c.latitude, longitude: c.longitude };
+    };
+    /* 选定地点记进地名缓存：之后只带城市名的查询（右键菜单）直接用它，不再回落 ambiguous */
+    const remember = function (c) {
+      const place = placeOf(c);
+      cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
+      return place;
+    };
+    /* 点选候选且当时的候选还在缓存里：零联网直接采用 */
+    if (pick) {
+      const cc = candCache.get(geoKey);
+      if (cc && now() - cc.at <= PET_ENV_GEO_TTL_MS) {
+        const chosen = petEnvPickByCoords(cc.cands, city, pick);
+        if (chosen) return Promise.resolve(remember(chosen));
+      }
+    }
     return runTask("geo:" + geoKey, wcId, function (signal) {
       lastFetchAt.set("geo:" + geoKey, now());
       return jsonFetchRetry(geoUrl(city), PET_ENV_GEO_ROUTE, signal).then(function (json) {
         const cands = petEnvCandidates(json);
         if (!cands.length) throw petEnvFail("not_found", { detail: "geocode" });
-        const picked = petEnvPickCandidate(cands, city, country);
+        const picked = pick ? petEnvPickByCoords(cands, city, pick) : petEnvPickCandidate(cands, city, country);
         if (!picked) {
+          cachePut(candCache, geoKey, { cands: cands, at: now() }, PET_ENV_GEO_MAX);
           const e = petEnvFail("ambiguous");
           e.candidates = cands;
           throw e;
         }
-        const place = { city: picked.name, admin1: picked.admin1, country: picked.country, countryCode: picked.countryCode, latitude: picked.latitude, longitude: picked.longitude };
-        cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
-        return place;
+        return remember(picked);
       });
     });
   }
@@ -392,7 +434,8 @@ function petEnvCreate(ctx) {
     if (!w.lookupConsent) return failReply(reply, petEnvFail("consent_required"));
     const mode = req.mode;
     if (mode !== "ip" && mode !== "city") return failReply(reply, petEnvFail("invalid"));
-    let city = null, country = null;
+    let city = null, country = null, pick = null;
+    const hasCoords = req.latitude !== undefined || req.longitude !== undefined;
     if (mode === "city") {
       if (typeof req.city !== "string") return failReply(reply, petEnvFail("invalid"));
       city = req.city;
@@ -402,13 +445,19 @@ function petEnvCreate(ctx) {
         if (typeof req.country !== "string" || !/^[A-Za-z]{2}$/.test(req.country)) return failReply(reply, petEnvFail("invalid"));
         country = req.country.toUpperCase();
       }
-    } else if (!w.ipConsent) {
-      return failReply(reply, petEnvFail("consent_required"));
+      /* 点选候选：坐标成对且在范围内才受理；只给一边按非法请求拒绝 */
+      if (hasCoords) {
+        if (!petEnvCoordIn(req.latitude, -90, 90) || !petEnvCoordIn(req.longitude, -180, 180)) return failReply(reply, petEnvFail("invalid"));
+        pick = { latitude: req.latitude, longitude: req.longitude };
+      }
+    } else {
+      if (hasCoords) return failReply(reply, petEnvFail("invalid"));   /* ip 模式不接受坐标：地点只来自出口 IP 粗定位 */
+      if (!w.ipConsent) return failReply(reply, petEnvFail("consent_required"));
     }
     const wcId = wcIdOf(wc);
     let p;
     p = Promise.resolve().then(function () {
-      return resolvePlace(mode, city, country, wcId).then(function (place) {
+      return resolvePlace(mode, city, country, wcId, pick).then(function (place) {
         return fetchWeather(place, mode, wcId);
       });
     }).then(function (out) {
@@ -458,6 +507,7 @@ function petEnvCreate(ctx) {
   function dispose() {
     abortAll();
     geoCache.clear();
+    candCache.clear();
     weatherCache.clear();
     ipCity = null;
     lastFetchAt.clear();
@@ -507,6 +557,8 @@ const PET_ENV_INTERNALS = {
   normCity: petEnvNormCity,
   candidates: petEnvCandidates,
   pickCandidate: petEnvPickCandidate,
+  pickByCoords: petEnvPickByCoords,
+  coordIn: petEnvCoordIn,
   viewFromForecast: petEnvViewFromForecast,
   ipCityFrom: petEnvIpCityFrom,
   classify: petEnvClassify,

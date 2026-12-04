@@ -7,12 +7,18 @@
  * 声明与单例赋值）；全部动态文本 textContent；无定时器、无 scroll/resize 监听。
  * ------------------------------------------------------------------------- */
 
+var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com (CC BY 4.0)";   // Open-Meteo 署名（CC BY 4.0 要求），面板恒显示
+/* 同名地点的点选记忆（v594）：城市归一名 → "纬度,经度"。主进程的重启会丢掉它记的地点，而 sidecar 的键集是严格校验、
+   不便加键；这条只是渲染端的查询提示（授权与城市名仍在 sidecar），面板和右键菜单查询时据此带上坐标。≤16 条，超出丢最早。 */
+var ZU_PET_ENV_PICK_LS = "zusage3.petEnvPick";
+var zuPetEnvPicks = null;
+
 var zuPetEnv = (function () {
   var st = {
     view: null, stale: false, fetchedAt: 0, source: null, approximate: false,
     consent: { lookup: false, ip: false, chatContext: false },
-    state: "idle", busy: false, candidates: null, city: "",
-    unsubCfg: null, els: null, disposed: false,
+    state: "idle", busy: false, candidates: null, city: "", savedCity: "",
+    unsubCfg: null, els: null, disposed: false, viewSig: "",
   };
 
   function client() {
@@ -21,6 +27,37 @@ var zuPetEnv = (function () {
   function bhv() {
     return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" ? zuPetBhv : null;
   }
+  function picksLoad() {
+    if (zuPetEnvPicks) return zuPetEnvPicks;
+    var o = {};
+    try {
+      var raw = JSON.parse(localStorage.getItem(ZU_PET_ENV_PICK_LS) || "null");
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) o = raw;
+    } catch (e) { }
+    zuPetEnvPicks = o;
+    return o;
+  }
+  function pickParse(v) {
+    var m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(typeof v === "string" ? v : "");
+    if (!m) return null;
+    var la = Number(m[1]), lo = Number(m[2]);
+    return la >= -90 && la <= 90 && lo >= -180 && lo <= 180 ? { latitude: la, longitude: lo } : null;
+  }
+  function rememberedPick(city) { return pickParse(picksLoad()[zuPetEnvNormCity(city)]); }
+  function rememberPick(city, c) {
+    var o = picksLoad();
+    var k = zuPetEnvNormCity(city);
+    delete o[k];
+    o[k] = c.latitude + "," + c.longitude;
+    var ks = Object.keys(o);
+    while (ks.length > 16) { delete o[ks[0]]; ks.shift(); }
+    try { localStorage.setItem(ZU_PET_ENV_PICK_LS, JSON.stringify(o)); } catch (e) { }
+  }
+  function forgetPicks() {
+    zuPetEnvPicks = null;
+    try { localStorage.removeItem(ZU_PET_ENV_PICK_LS); } catch (e) { }
+  }
+
   function t(zh, en) {
     try { if (typeof L === "function") return L(zh, en); } catch (e) { }
     return zh;
@@ -33,10 +70,12 @@ var zuPetEnv = (function () {
       st.els.status.textContent = zuPetEnvStatusText(s, lang());
     }
     refreshControls();
+    renderView();
   }
 
   function mapErrToState(err) {
     if (err === "consent_required") return "consent";
+    if (err === "no_city") return "no_city";
     if (err === "rate_limited") return "rate_limited";
     if (err === "timeout") return "timeout";
     if (err === "network") return "network";
@@ -51,7 +90,9 @@ var zuPetEnv = (function () {
     st.consent.ip = w.ipConsent === true;
     st.consent.chatContext = w.chatContextConsent === true;
     st.city = typeof w.city === "string" && w.city ? w.city : "";
+    st.savedCity = st.city;
     refreshControls();
+    renderView();
   }
 
   function refreshControls() {
@@ -62,6 +103,19 @@ var zuPetEnv = (function () {
     if (e.cityInput && !e.cityInput.value && st.city) e.cityInput.value = st.city;
     if (e.queryBtn) e.queryBtn.disabled = st.busy || !client() || !st.consent.lookup;
     if (e.cancelBtn) e.cancelBtn.disabled = !st.busy;
+  }
+
+  /* 结果卡（v594）：与天气泡同源的 zuPetEnvCardLines 文本；视图 / 语言 / 来源没变就不碰 DOM，没有视图时不占位 */
+  function renderView() {
+    if (!st.els || !st.els.view) return;
+    var sig = JSON.stringify([st.view, lang(), st.source || "city"]);
+    if (sig === st.viewSig) return;
+    st.viewSig = sig;
+    var box = st.els.view;
+    while (box.children.length) box.removeChild(box.children[0]);
+    if (!st.view) return;
+    var lines = typeof zuPetEnvCardLines === "function" ? zuPetEnvCardLines(st.view, lang(), st.source || "city").filter(function (l) { return l !== ZU_PET_ENV_ATTR; }) : [];
+    for (var i = 0; i < lines.length; i++) box.appendChild(elOf("div", i === 0 ? "zu-pet3-env-view-title" : "zu-pet3-env-view-line", lines[i]));
   }
 
   /* 与 sidecar weather.mode 同步单选态（manual|ip）。 */
@@ -91,6 +145,7 @@ var zuPetEnv = (function () {
         }
         if (res.mode != null) syncMode(res.mode);   // 服务端带 mode 时同步单选态（get 现无此字段，防御性）
         refreshControls();
+        renderView();
       }
       done && done(res || { ok: false, error: "unavailable" });
     }, 15000);
@@ -106,6 +161,13 @@ var zuPetEnv = (function () {
       if (!res || res.ok !== true) done && done(res || { ok: false, error: "unavailable" });
       else done && done(res);
     }, 0);
+  }
+
+  /* 面板里填的城市落盘（v594）：右键菜单「查询天气」按 sidecar 的 weather.city 查；与已存值相同不写 */
+  function saveCity(city) {
+    if (!city || city === st.savedCity) return;
+    st.savedCity = city;
+    setConsent({ "weather.city": city }, function () {});
   }
 
   /* ---------- 门面（interfaces §5 冻结形状） ---------- */
@@ -124,18 +186,27 @@ var zuPetEnv = (function () {
     };
   }
 
-  function query(mode, city, done) {
+  /* pick（v594，可选）：点选的候选对象（带 latitude/longitude），只在 city 模式透传——只报城市名会让
+     同名候选再次判成 ambiguous（候选按钮点了等于没点）。 */
+  function query(mode, city, done, pick) {
     if (st.disposed) return done && done({ ok: false, error: "unavailable" });
     var c = client();
     if (!c) { setState("unavailable"); return done && done({ ok: false, error: "unavailable" }); }
     if (st.busy) return done && done({ ok: false, error: "busy" });
     if (!st.consent.lookup) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
     if (mode === "ip" && !st.consent.ip) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
+    var payload = { mode: mode === "ip" ? "ip" : "city" };
+    if (payload.mode === "city") {
+      payload.city = String(city || "").trim();
+      if (!payload.city) { setState("no_city"); return done && done({ ok: false, error: "no_city" }); }   // 空城市不发请求：主进程只会回 invalid
+      if (pick && typeof pick.latitude === "number" && typeof pick.longitude === "number") {
+        payload.latitude = pick.latitude;
+        payload.longitude = pick.longitude;
+      }
+    }
     st.busy = true;
     setState("loading");
     refreshControls();
-    var payload = { mode: mode === "ip" ? "ip" : "city" };
-    if (payload.mode === "city") payload.city = String(city || "");
     c.request("pet-lib-env-query", payload, function (res) {
       st.busy = false;
       var resOk = res && res.ok === true;
@@ -227,7 +298,8 @@ var zuPetEnv = (function () {
     cityRow.appendChild(cancelBtn);
     var candBox = elOf("div", "zu-pet3-env-cands");
     var statusLine = elOf("div", "zu-pet3-env-status");
-    var attr = elOf("div", "zu-pet3-env-attr", "Weather data by Open-Meteo.com (CC BY 4.0)");
+    var viewBox = elOf("div", "zu-pet3-env-view");   // v594 结果卡：没有视图时不占位
+    var attr = elOf("div", "zu-pet3-env-attr", ZU_PET_ENV_ATTR);
     var revoke = elOf("button", "zu-pet3-env-btn zu-pet3-env-btn-ghost", t("撤销同意并清除缓存", "Revoke consent & clear cache"));
     box.appendChild(head);
     box.appendChild(note);
@@ -235,15 +307,16 @@ var zuPetEnv = (function () {
     box.appendChild(rowIp);
     box.appendChild(rowMode);
     box.appendChild(cityRow);
-    box.appendChild(candBox);
     box.appendChild(statusLine);
+    box.appendChild(candBox);
+    box.appendChild(viewBox);
     box.appendChild(attr);
     box.appendChild(revoke);
     sectionEl.appendChild(box);
     st.els = {
       box: box, lookupCb: lookupCb, ipCb: ipCb, modeManual: modeManual, modeIp: modeIp,
       cityRow: cityRow, cityInput: cityInput, queryBtn: queryBtn, cancelBtn: cancelBtn,
-      candBox: candBox, status: statusLine,
+      candBox: candBox, status: statusLine, view: viewBox,
     };
 
     lookupCb.addEventListener("change", function () {
@@ -262,12 +335,16 @@ var zuPetEnv = (function () {
       var mode = st.els && st.els.modeIp && st.els.modeIp.checked ? "ip" : "city";
       st.city = String(cityInput.value || "").trim();
       renderCandidates(null);
-      query(mode, st.city, function (res) { renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null); });
+      saveCity(st.city);   // 落盘：右键菜单「查询天气」读的就是 weather.city
+      /* 这个城市名以前点选过候选（含主进程重启之前）：直接带上坐标，不再问一遍 */
+      var usePick = mode === "city" ? rememberedPick(st.city) : null;
+      query(mode, st.city, function (res) { renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null); }, usePick);
     });
     cancelBtn.addEventListener("click", function () { cancel(); });
     revoke.addEventListener("click", function () {
       setConsent({ "weather.lookupConsent": false, "weather.ipConsent": false, "weather.chatContextConsent": false }, function () {
         st.view = null; st.fetchedAt = 0; st.stale = false;
+        forgetPicks();   // 撤销 = 天气相关的记忆全清（含同名地点的点选；选错了也靠它重来）
         setState("idle");
         envGet();
       });
@@ -299,7 +376,14 @@ var zuPetEnv = (function () {
         var b = elOf("button", "zu-pet3-env-cand", label);
         b.addEventListener("click", function () {
           renderCandidates(null);
-          query("city", c.name, null);   // 严格同名+国家重查（服务端按候选信息消歧）
+          st.city = c.name;
+          if (st.els && st.els.cityInput) st.els.cityInput.value = c.name;
+          saveCity(c.name);
+          rememberPick(c.name, c);
+          /* 带上这一候选的坐标重查；仍是 ambiguous（如主进程重启后候选缓存丢了）就把候选重新列出来 */
+          query("city", c.name, function (res) {
+            renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null);
+          }, c);
         });
         box.appendChild(b);
       })(cands[i]);
@@ -324,6 +408,7 @@ var zuPetEnv = (function () {
     query: query,
     cancel: cancel,
     cached: cached,
+    pickFor: rememberedPick,
     showBubble: showBubble,
     mountSettings: mountSettings,
     unmountSettings: unmountSettings,

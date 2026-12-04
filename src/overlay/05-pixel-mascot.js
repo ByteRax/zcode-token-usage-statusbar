@@ -2197,13 +2197,26 @@
                   if (bhvEnv && typeof zuPetEnv.showBubble === "function") {
                     zuPetEnv.showBubble(rec, bhvPk, bhvEnv);   // 已有缓存：直接出天气泡
                   } else if (bhvEnvSt && bhvEnvSt.ready && typeof zuPetEnv.query === "function") {
-                    // 已授权：按配置发起一次查询（用户显式点击），成功出天气泡、失败给中性提示
+                    // 已授权：按配置发起一次查询（用户显式点击），成功出天气泡、失败按原因给中性提示
+                    // （v594：没设城市 / 同名地点未选定都说去哪儿弄，不再一律「天气暂时查不到」）
                     var bhvWx = (typeof zuPetBhv.cfg === "function" && zuPetBhv.cfg() && zuPetBhv.cfg().weather) || {};
+                    // 城市名以前在设置里点选过同名候选：带上那次的坐标，重启后也不用再去选一遍（v594）
+                    var bhvWxPick = bhvWx.mode === "ip" || !bhvWx.city || typeof zuPetEnv.pickFor !== "function" ? null : zuPetEnv.pickFor(bhvWx.city);
                     zuPetEnv.query(bhvWx.mode === "ip" ? "ip" : "city", bhvWx.city || "", function (bhvWr) {
                       var bhvWv = bhvWr && bhvWr.ok && typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
                       if (bhvWv && typeof zuPetEnv.showBubble === "function") zuPetEnv.showBubble(rec, bhvPk, bhvWv);
-                      else zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", {});
-                    });
+                      else if (bhvWr && bhvWr.error === "no_city") {
+                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
+                          ? "No city set yet: enter one under Settings > Pixel mascot > Weather & privacy and query once (or switch to IP locate)."
+                          : "还没有设置城市：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里填城市并点一次查询（或改用 IP 粗定位）。", {});
+                      } else if (bhvWr && bhvWr.error === "ambiguous") {
+                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
+                          ? "Several places share this name: pick one under Settings > Pixel mascot > Weather & privacy."
+                          : "「" + (bhvWx.city || "") + "」有多个同名地点：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里选一次地点。", {});
+                      } else {
+                        zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", {});
+                      }
+                    }, bhvWxPick);
                   } else {
                     // 未授权：指引到设置，不在菜单里隐式同意
                     zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No weather yet: turn on weather query consent in Settings > Pixel mascot first." : "还没有天气数据：在 ⚙ → 像素伙伴 → 互动设置 里开启天气查询授权后再查。", {});

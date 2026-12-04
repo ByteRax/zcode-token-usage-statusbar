@@ -15,36 +15,55 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const RENDERER_SRC = ['05-pet-client.js', '05-pet-config-core.js', '05-pet-behavior-core.js', '05-pet-behavior-runtime.js', '05-pet-notify-ui.js']
   .map((n) => readOverlayPart(n)).join('\n');
+/* 天气回路（v594）再加环境门面两片：面板 = 真实 05-pet-env-ui.js */
+const RENDERER_ENV_SRC = RENDERER_SRC + '\n' + ['05-pet-env-core.js', '05-pet-env-ui.js'].map((n) => readOverlayPart(n)).join('\n');
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const settle = (ms) => new Promise((r) => setTimeout(r, ms || 40));
+async function until(fn, ms) {
+  const t0 = Date.now();
+  for (;;) { if (fn()) return true; if (Date.now() - t0 > (ms || 3000)) return false; await settle(20); }
+}
 
 function mkEl(tag) {
   const el = { nodeType: 1, tagName: String(tag).toUpperCase(), className: '', style: { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } },
-    children: [], parentNode: null, attrs: {},
+    children: [], parentNode: null, attrs: {}, listeners: {},
+    value: '', checked: false, disabled: false, placeholder: '', type: '', maxLength: undefined,
     appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
     removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; },
     remove() { if (this.parentNode) this.parentNode.removeChild(this); },
-    addEventListener() { }, removeEventListener() { },
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); },
+    fire(type, ev) { (this.listeners[type] || []).slice().forEach((fn) => fn(ev || {})); },
     setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     getBoundingClientRect() { return { left: 10, top: 10, width: 72, height: 78, bottom: 88, right: 82 }; },
     querySelector() { return null; }, querySelectorAll() { return []; }, contains() { return false; },
     textContent: '', isConnected: true };
   Object.defineProperty(el, 'className', { get() { return this._cls || ''; }, set(v) { this._cls = v; } });
+  Object.defineProperty(el, 'firstChild', { get() { return this.children[0] || null; } });   // 天气面板靠它清空候选
   return el;
+}
+
+/* 按空白拆分的 class 找后代（环境门面不暴露 st.els） */
+function byClass(root, cls) {
+  const walk = (n) => { for (const c of n.children) { if (String(c.className).split(/\s+/).indexOf(cls) >= 0) return c; const hit = walk(c); if (hit) return hit; } return null; };
+  return walk(root);
 }
 
 /* 请求/回执账本：bridge.lib 是当前主进程实例，bridge.windows 是全部渲染端窗口（主进程的 push/broadcast
  * 按 id 扇出到各窗的 __zusagePetLib 入口）。 */
-function mkWindow(bridge, id) {
+function mkWindow(bridge, id, src) {
   const waits = {};
   const sent = [];
   let seq = 0;
   const docStub = { hidden: false, hasFocus: () => true, visibilityState: 'visible', createElement: (t) => mkEl(t), body: mkEl('body'), addEventListener() { }, removeEventListener() { } };
+  docStub.createTextNode = (t) => { const el = mkEl('#text'); el.textContent = String(t); return el; };
+  const lsMap = new Map();   // 天气门面的点选记忆落 localStorage
   const win = { __zusageDiag: { pet: {} }, addEventListener() { }, removeEventListener() { }, __zusagePluginState: {} };
   const sandbox = {
     JSON, Object, Array, Number, String, Boolean, Date, Math, Set, Map, RegExp, Error, Promise,
     setTimeout, clearTimeout, setInterval, clearInterval,
     document: docStub, window: win, console,
+    localStorage: { getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null), setItem: (k, v) => { lsMap.set(k, String(v)); }, removeItem: (k) => { lsMap.delete(k); } },
     state: { lang: 'zh' }, L: (zh) => zh, FATAL: {},
     stale: () => false, zuDocHidden: () => false,
     pluginRequest: (action, extra, done) => {
@@ -57,7 +76,7 @@ function mkWindow(bridge, id) {
     },
   };
   vm.createContext(sandbox);
-  vm.runInContext(RENDERER_SRC, sandbox, { filename: 'pet3-renderer.js' });
+  vm.runInContext(src || RENDERER_SRC, sandbox, { filename: 'pet3-renderer.js' });
   return {
     id, sandbox, sent, waits,
     bhv: sandbox.zuPetBhv, notify: sandbox.zuPetNotify, client: sandbox.zuPetClient,
@@ -73,7 +92,7 @@ function fixture(opts) {
   const pet = loadPetLibrary();
   const frames = [];
   const fanout = (msg) => { for (const w of bridge.windows) w.push(plain(msg)); };
-  bridge.lib = pet.createPetLibraryDefault({
+  const makeLib = () => pet.createPetLibraryDefault({
     root, builtinSeed: false, log: function () { },
     push: (wcId, msg) => { fanout(msg); return Promise.resolve(true); },
     broadcast: (msg) => { frames.push(plain(msg)); fanout(msg); return Promise.resolve(true); },
@@ -86,11 +105,15 @@ function fixture(opts) {
     },
     deps: opts.deps || {},
   });
+  bridge.lib = makeLib();
   const a = mkWindow(bridge, 1);
   bridge.windows.push(a);
   return {
-    root, lib: bridge.lib, frames, a, file: path.join(root, 'behavior-config.json'),
-    addWindow: () => { const b = mkWindow(bridge, 2); bridge.windows.push(b); return b; },
+    root, frames, a, file: path.join(root, 'behavior-config.json'),
+    get lib() { return bridge.lib; },
+    addWindow: (src) => { const b = mkWindow(bridge, 2, src); bridge.windows.push(b); return b; },
+    /* 模拟主进程重启：同一库根上换一个新实例（内存里的地名/候选全丢，sidecar 还在） */
+    restart: () => { try { bridge.lib.disposeAll(); } catch (e) { } bridge.lib = makeLib(); },
     cleanup: () => { try { bridge.lib.disposeAll(); } catch (e) { } try { fs.rmSync(root, { recursive: true, force: true }); } catch (e) { } },
   };
 }
@@ -167,8 +190,8 @@ test('loop: env/chat sub-services read the sidecar through the dispatcher adapte
   await new Promise((resolve) => a.bhv.setCfg({ "weather.lookupConsent": true, "weather.mode": "manual", "weather.city": "北京" }, resolve));
   const env1 = await ask(a, "pet-lib-env-get");
   assert.deepEqual([env1.ok, env1.consent.lookup], [true, true], "配置写入后环境服务读到同意（经分发器的 cfg() 适配）");
-  /* 不在本回路里发 pet-lib-env-query：它会真实访问 Open-Meteo（集成期实证返回了真实地名候选），违反本测试
-   * 「零联网」纪律；查询/消歧/退避路径由 tests/pet-env-service.test.cjs 用 fetchJson 桩覆盖。 */
+  /* 本用例不发 pet-lib-env-query（不注入联网桩时它会真实访问 Open-Meteo）：查询/消歧路径见文末天气回路用例
+   * （联网腿经 deps.petEnvFetchJson 桩住）与 tests/pet-env-service.test.cjs。 */
 
   /* 聊天：固定模型 + 在途请求；配置变更（bhv-set）须中止在途聊天（roles/F-integration.md §3.3） */
   await new Promise((resolve) => a.bhv.setCfg({ "chat.mode": "fixed", "chat.providerId": "plan:p1", "chat.modelId": "m1" }, resolve));
@@ -184,4 +207,81 @@ test('loop: env/chat sub-services read the sidecar through the dispatcher adapte
   assert.equal(hist.ok, true, "聊天历史可读（独立历史落库根 = ctx.root）");
   const cancel = await ask(a, "pet-lib-chat-cancel", {});
   assert.equal(cancel.ok, true);
+});
+
+/* 天气回路（v594，修「点查询天气没反应」）：真实面板（05-pet-env-ui）→ 真实 05-pet-client 请求 → 真实分发器
+ * → 真实环境服务；联网腿经 deps.petEnvFetchJson 桩住（零联网）。锁三端的交接面：面板点选的候选坐标能被
+ * 主进程认出（只报城市名会再次判成 ambiguous）、面板填的城市落进 sidecar（右键菜单读的就是它）、主进程重建后
+ * 菜单凭渲染端的点选记忆仍能认定地点。 */
+test('loop: weather（v594）面板查询 → 同名候选 → 点选坐标 → 认定 + 城市落盘 + 结果卡；主进程重建后只带城市名再次 ambiguous，菜单凭点选记忆认定', { timeout: 20000 }, async (t) => {
+  const net = { geo: 0, wx: [] };
+  const h = fixture({ deps: { petEnvFetchJson: (url) => {
+    if (url.indexOf('https://geocoding-api.open-meteo.com/v1/search') === 0) {
+      net.geo++;
+      return Promise.resolve({ results: [
+        { name: '北京', admin1: '北京市', country: '中国', country_code: 'CN', latitude: 39.9042, longitude: 116.4074 },
+        { name: '北京', admin1: '重庆市', country: '中国', country_code: 'CN', latitude: 30.1, longitude: 107.2 },
+        { name: '北京', admin1: '四川', country: '中国', country_code: 'CN', latitude: 29.9, longitude: 104.1 },
+      ] });
+    }
+    if (url.indexOf('https://api.open-meteo.com/v1/forecast') === 0) {
+      net.wx.push(url);
+      return Promise.resolve({ timezone: 'Asia/Shanghai', current: { time: '2026-12-03T12:00', temperature_2m: 8.4, apparent_temperature: 6.1, relative_humidity_2m: 41, wind_speed_10m: 12.3, weather_code: 61 } });
+    }
+    return Promise.reject(new Error('unexpected url ' + url.slice(0, 40)));
+  } } });
+  t.after(h.cleanup);
+  const a = h.addWindow(RENDERER_ENV_SRC);
+  a.bhv.cfg();
+  a.bhv.tick(Date.now());   // 首拍建立 bhv 帧订阅（面板经 onCfg 同步同意/模式镜像）
+  await settle();
+  await new Promise((resolve) => a.bhv.setCfg({ 'weather.lookupConsent': true, 'weather.mode': 'manual' }, resolve));
+  const box = a.sandbox.zuPetEnv.mountSettings(a.sandbox.document.createElement('div'));
+  assert.ok(box, '面板挂上');
+  assert.ok(await until(() => a.sent.filter((r) => r.action === 'pet-lib-env-get').length >= 1, 2000), '面板开机读一次同意/缓存');
+  await settle();
+  const cityRow = byClass(box, 'zu-pet3-env-cityrow');
+  const candBox = byClass(box, 'zu-pet3-env-cands');
+  const view = byClass(box, 'zu-pet3-env-view');
+  const status = byClass(box, 'zu-pet3-env-status');
+  const envQueries = () => a.sent.filter((r) => r.action === 'pet-lib-env-query');
+  const onDisk = () => JSON.parse(fs.readFileSync(h.file, 'utf8')).weather;
+
+  /* 1. 填「北京」点查询：三个同名地点 → 候选；这时还不查天气 */
+  cityRow.children[0].value = '北京';
+  cityRow.children[1].fire('click');
+  assert.ok(await until(() => candBox.children.length === 4, 3000), '列出 3 个候选');
+  assert.deepEqual(candBox.children.slice(1).map((b) => b.textContent), ['北京 · 北京市 · 中国', '北京 · 重庆市 · 中国', '北京 · 四川 · 中国']);
+  assert.deepEqual([envQueries().length, envQueries()[0].mode, envQueries()[0].city, 'latitude' in envQueries()[0]], [1, 'city', '北京', false], '首次查询只带城市名');
+  assert.equal(status.textContent, a.sandbox.zuPetEnvStatusText('ambiguous', 'zh'), '状态行：同名地点待选择');
+  assert.equal(net.wx.length, 0, '消歧前不查天气');
+  assert.ok(await until(() => onDisk().city === '北京', 2000), '面板填的城市落进 sidecar（右键菜单读的就是 weather.city）');
+  assert.deepEqual([onDisk().lookupConsent, onDisk().mode], [true, 'manual']);
+
+  /* 2. 点第二个候选（重庆市那个）：请求带上它的坐标 → 真实环境服务认定 → 天气按该坐标查 → 结果卡 */
+  candBox.children[2].fire('click');
+  assert.ok(await until(() => view.children.length > 0, 3000), '结果卡出现');
+  const q2 = envQueries()[1];
+  assert.deepEqual([q2.mode, q2.city, q2.latitude, q2.longitude], ['city', '北京', 30.1, 107.2], '点选的请求带候选坐标');
+  assert.equal(net.geo, 1, '候选已在主进程缓存：点选不再联网取地名');
+  assert.deepEqual([net.wx.length, net.wx[0].indexOf('latitude=30.1&longitude=107.2') > 0], [1, true], '天气按点选候选的坐标查');
+  assert.deepEqual(view.children.map((l) => l.textContent), ['🌦 北京 · 重庆市 · 中国 — 小雨', '气温 8°C · 体感 6°C · 湿度 41% · 风速 12km/h', '观测 12:00'], '结果卡三行');
+  assert.equal(candBox.children.length, 0, '候选收起');
+  assert.equal(byClass(box, 'zu-pet3-env-attr').textContent, 'Weather data by Open-Meteo.com (CC BY 4.0)', '署名行只在面板底部（结果卡不重复）');
+  assert.deepEqual(plain(a.sandbox.zuPetEnv.pickFor('北京')), { latitude: 30.1, longitude: 107.2 }, '点选记忆在渲染端');
+
+  /* 3a. 主进程重建后直接走菜单路径（城市名 + 点选记忆）：新实例的候选缓存是空的 → 联网取候选、按坐标认出；
+   *     认定过一次后主进程自己记住了地点，只带城市名也直接采用 */
+  h.restart();
+  const menu = await new Promise((resolve) => a.sandbox.zuPetEnv.query('city', '北京', resolve, a.sandbox.zuPetEnv.pickFor('北京')));
+  assert.equal(menu.ok, true, JSON.stringify(menu));
+  assert.deepEqual([menu.view.city, menu.view.admin1], ['北京', '重庆市'], '右键菜单的查询（城市名 + 点选记忆的坐标）认出之前选的地点');
+  assert.deepEqual([net.geo, net.wx.length, net.wx[1].indexOf('latitude=30.1&longitude=107.2') > 0], [2, 2, true], '新实例联网取一次候选；天气按点选坐标查');
+  const byMemory = await ask(a, 'pet-lib-env-query', { mode: 'city', city: '北京' });
+  assert.deepEqual([byMemory.ok, byMemory.view.admin1, net.geo], [true, '重庆市', 2], '认定过一次后：只带城市名直接采用主进程记住的地点，不再联网取地名');
+  /* 3b. 再重建一次、这次只带城市名：主进程不记得选的是哪个 → 又是 ambiguous（点选记忆存在的理由） */
+  h.restart();
+  const nameOnly = await ask(a, 'pet-lib-env-query', { mode: 'city', city: '北京' });
+  assert.deepEqual([nameOnly.ok, nameOnly.error, nameOnly.candidates.length], [false, 'ambiguous', 3], '主进程重建后只报城市名：再次同名歧义');
+  assert.equal(net.geo, 3);
 });
