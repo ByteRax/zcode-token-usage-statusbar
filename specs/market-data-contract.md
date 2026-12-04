@@ -192,7 +192,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 端点 | 报价 `https://hq.sinajs.cn/list=<逗号分隔>`（GBK/GB18030）；分时 `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_<sym>=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=<sym>`（GBK，JSONP 包裹）；日K `https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=<sh/sz>&scale=240&ma=no&datalen=<limit>`（仅 A 股指数；JSON 数组 `{day,open,high,low,close,volume}`，量为股；**只认数组形态**——不是数组 → `invalid_data`，空数组或全部是坏行 → `unavailable/empty-series`；2026-12-05 实测） |
 | 请求头 | **必须 `Referer: https://finance.sina.com.cn`**，缺失一律 403（S0 探测对照组实测：无 Referer → 403，5.07s） |
 | 字段序与坑点 | `hf_`：`[0]`现价 `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`**今开** `[12]`日期 `[13]`名称（`[1]` 黄金白银重复昨收、其余品种为空；`[3]` 不是今开——它随现价同步移动、与 `[2]` 恒差一个买卖价差，`[8]` 全天不变，2026-12-05 连续取样更正）。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[1]`名称 `[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。`sh/sz` 指数（2026-12-05 实测）：`[0]`名称 `[1]`今开 `[2]`昨收 `[3]`现价 `[4]`最高 `[5]`最低 `[30]`日期 `[31]`时间；`[8]` 成交量上证按手、深证按股（与腾讯手数对照），口径不一**不取**。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
-| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD（spot）＋CL, BRN, NG, HG（`hf_`）＋10 个 fx_pair（`fx_s`）＋HSI, HSTECH, HSCEI（`rt_hk`）＋A 股 6 只指数（`sh/sz`）}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它）；`chart.ohlc` × {A 股 6 只指数}（`quotes.sina.cn` 日K，量为股；多给只留末尾 `limit` 根）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD, CL, BRN, NG, HG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
+| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD（spot）＋CL, BRN, NG, HG（`hf_`）＋9 个 fx_pair（`fx_s`）＋HSI, HSTECH, HSCEI（`rt_hk`）＋A 股 6 只指数（`sh/sz`）}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它）；`chart.ohlc` × {A 股 6 只指数}（`quotes.sina.cn` 日K，量为股；多给只留末尾 `limit` 根）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD, CL, BRN, NG, HG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
 | quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；批量逐行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项（服务层标 missing → `partial`），不留伪造行；全部无可用行 → `parse`；分时无游标（当日 only） |
 | rateLimit / cachePolicy | 未公开——本地预算 3000 次/日/能力（总纲 §6）；cachePolicy：无条款 → 按总纲 TTL 默认下限执行，不持久化、不再分发 |
 | attribution / admission | 「新浪财经」；**BLOCKED**（见 §6） |
@@ -240,7 +240,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | `quote.latest` / `quote.batch` | sina → tencent → jin10 | 轻量免费源优先，金十备用（配置键不改变准入，只可在已准入源内调序） |
 | `chart.intraday` | sina（hf_ 系资产）→ tencent（指数资产）→ jin10 | 实际链 = 声明了**该资产**该能力的源按序；HSI 分时只有 tencent→jin10 |
 | `chart.sparkline` | 随 `chart.intraday` | 同源降采样，无独立链 |
-| `chart.ohlc` | tencent（sh/sz/hk/us 指数）→ sina（sh/sz 指数）→ jin10 | 实际链 = 声明了**该资产**该能力的源按序；A 股指数两家都有，港股 / 美股只有腾讯；两家都没有（黄金、外汇、日经等）→ `unavailable` 零请求；不参与调度 |
+| `chart.ohlc` | tencent（sh/sz/hk/us 指数）→ sina（sh/sz 指数）（jin10 未声明，不参与） | 实际链 = 声明了**该资产**该能力的源按序；A 股指数两家都有，港股 / 美股只有腾讯；两家都没有（黄金、外汇、日经等）→ `unavailable` 零请求；不参与调度 |
 | `calendar.economic` | jin10 | 唯一；无凭据 → `unconfigured` 降级，不报错 |
 | `news.feed` | jin10 → eastmoney | 金十优先（有重要性、外链与搜索），东财兜底 |
 | `news.search` | jin10 | 唯一；未配置 → 明确「仅本地缓存」 |

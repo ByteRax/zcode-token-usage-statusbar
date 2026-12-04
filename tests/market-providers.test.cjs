@@ -10,7 +10,7 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 const m = loadMarket({
   layers: ["core", "transport", "providers", "services"],
   expose: [
-    "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktJin10SourceCreate",
+    "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktJin10SourceCreate", "MKT_DEFAULT_WATCHLIST",
     "provJin10ClientCreate", "mktBuildRegistry", "MARKET_PROVIDER_ADMISSION",
     "MKT_INSTRUMENTS", "mktErr", "mktInstrumentOf", "mktCreateService", "MKT_ERRORS",
   ],
@@ -798,7 +798,10 @@ test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记�
   assert.equal(sym("index:DE:GDAXI").sina, null);
   assert.equal(sym("index:DE:GDAXI").tencent, null);
   assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
-  // 默认自选没有被这次扩目录改动：仍是这 6 项（新品种都不进默认自选）
+  // 扩目录没有动「默认范围」：引擎调度用的 MKT_DEFAULT_WATCHLIST 与各行的 defaultWatch 标志都原样（新品种都不进）。
+  // 两处本来就不一致（调度表里是 WTI、标志里是上证指数），是行情中心首版遗留，另行对齐；这里只钉「没被这次改动」。
+  assert.deepEqual(m.MKT_DEFAULT_WATCHLIST,
+    ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "futures:NYMEX:CL:continuous", "fx:USD:JPY", "fx:USD:CNH", "index:HKEX:HSI"]);
   assert.deepEqual(m.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id),
     ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "fx:USD:JPY", "fx:USD:CNH", "index:SSE:000001", "index:HKEX:HSI"]);
   // 腾讯分时只声明 sh/sz/hk/us；新浪分时只声明 hf_
