@@ -1192,20 +1192,26 @@
           pw.placeholder = t("credPh");
           pw.value = S.credDraft;
           pw.setAttribute("aria-label", t("setCredential"));
-          pw.oninput = function () { S.credDraft = pw.value || ""; };
+          pw.oninput = function () { S.credDraft = pw.value || ""; syncSave(false); };
           ctl.appendChild(pw);
           var save = el("button", "mkt-btn", t("credSave"));
-          var syncSave = function () {
+          // 保存按钮跟着输入走（规格 §4「输入 <8 或 >256 字符禁用」）。只在渲染时按草稿判一次是不够的：
+          // 那样按钮永远停在「长度需在 8–256 字符」的初始禁用态，真人敲键盘也点不了（真机实证）。
+          // withNote：渲染时给一次带原因的禁用（title + aria-describedby）；随输入只切换 disabled 与 title，
+          // 不再追加说明（否则每敲一个字多一条）。
+          var syncSave = function (withNote) {
             var n = S.credDraft.length;
-            if (n < 8 || n > 256) disableWithReason(save, t("credLen"));
-            else save.disabled = false;
+            var ok = n >= 8 && n <= 256;
+            if (ok) { save.disabled = false; save.title = ""; }
+            else if (withNote) disableWithReason(save, t("credLen"));
+            else { save.disabled = true; save.title = t("credLen"); }
           };
-          syncSave();
+          syncSave(true);
           save.onclick = async function () {
             var tok = S.credDraft;
             S.credDraft = "";
             await doAction("credential.set", { token: tok });
-            pw.value = ""; syncSave();
+            pw.value = ""; syncSave(false);
           };
           ctl.appendChild(save);
           var clr = el("button", "mkt-btn", t("credClear"));

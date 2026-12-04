@@ -68,6 +68,17 @@ function assetLabel(instrumentId) {
   return { zh: symbol, short: symbol.slice(0, 2), symbol: symbol.slice(0, 6), decimals: 2 };
 }
 
+/* 引擎 instrument.search 的 name 是 { zh, en }（契约分册 §2）；页面按字符串消费，按快照语言取一个。 */
+function instrumentName(entry, locale) {
+  const n = entry && entry.name;
+  if (typeof n === "string" && n) return n;
+  if (n && typeof n === "object") {
+    const pick = String(locale) === "en-US" ? n.en || n.zh : n.zh || n.en;
+    if (pick) return String(pick);
+  }
+  return assetLabel(entry && entry.instrumentId).zh;
+}
+
 /* ---------- 配置归一（纯函数，导出供测试；总纲 §4.4 + 分册 §3.6） ----------
  * 单键非法只回该键默认并记一条诊断，其余键不受影响；market_enabled 非法按关闭处理。
  * 返回 { cfg, diagnostics, credential }；credential 是金十 token 原值或 null，
@@ -755,7 +766,7 @@ function createMarketMount(ctx, deps) {
               error: q ? null : { code: "unavailable" } };
           }),
           catalog: catRes && Array.isArray(catRes.data) && !catRes.error
-            ? catRes.data.map((x) => ({ instrumentId: x.instrumentId, name: x.name || assetLabel(x.instrumentId).zh, symbol: x.symbol || assetLabel(x.instrumentId).symbol }))
+            ? catRes.data.map((x) => ({ instrumentId: x.instrumentId, name: instrumentName(x, locale), symbol: x.symbol || assetLabel(x.instrumentId).symbol }))
             : [],
           limits: { max: WATCH_MAX, highFreq: HIGH_FREQ_MAX },
         },

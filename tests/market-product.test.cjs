@@ -313,7 +313,10 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     const watch = await run("watchlist");
     assert.strictEqual(watch.error, null);
     assert.strictEqual(watch.data.catalog.length, 32, "目录是全表 32 项：" + JSON.stringify(watch.data).slice(0, 200));
-    assert.ok(watch.data.catalog.every((x) => x.instrumentId && x.symbol && x.name));
+    assert.ok(watch.data.catalog.every((x) => x.instrumentId && typeof x.name === "string" && x.name && x.symbol),
+      "目录名称是字符串（引擎的 name 是 {zh,en}，直接交给页面会显示成 [object Object]）");
+    const xauRow = watch.data.catalog.find((x) => x.instrumentId === XAU);
+    assert.deepStrictEqual([xauRow.name, xauRow.symbol], ["现货黄金", "XAUUSD"]);
     // 诊断页的「代际」与描述符、state() 是同一个数（不是服务层自己的计数）
     assert.strictEqual(diag.data.health.generation, JSON.parse(fs.readFileSync(path.join(mdir, "owner.json"), "utf8")).generation);
     // 凭据只进引擎、不出现在任何出口（快照 / 诊断 / 日志）
@@ -380,5 +383,26 @@ test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际�
   } finally {
     L.dispose();
     fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎的 name 是 {zh,en}，页面只认字符串）", { timeout: 20000 }, async () => {
+  const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
+  const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
+  const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
+  const h = createCtx({ settings: { market_enabled: true }, locale: "en-US" });
+  const mount = createMarketMount(h.ctx);
+  try {
+    await mount.activate();
+    await idle();
+    const watch = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    assert.strictEqual(watch.locale, "en-US");
+    assert.strictEqual(watch.data.catalog.length, 32);
+    const xau = watch.data.catalog.find((x) => x.instrumentId === XAU);
+    assert.strictEqual(xau.name, "Spot Gold", "英文环境取 name.en，不是 [object Object]");
+  } finally {
+    mount.deactivate();
+    await idle();
+    h.cleanup();
   }
 });

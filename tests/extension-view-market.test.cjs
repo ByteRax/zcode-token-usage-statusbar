@@ -390,3 +390,34 @@ test("[MC-VIEW-14] each degraded state has a distinct, honest message", { timeou
   assert.ok(v3.htmlText().includes("目前没有已准入的数据源，不会向任何行情接口发请求"), "无已准入源 → 横幅原文");
   assert.ok(v3.status().text().includes("无已准入数据源"), "状态徽标同步");
 });
+
+/* ---------- [MC-VIEW-15] 凭据「保存」跟着输入走 ---------- */
+test("[MC-VIEW-15] credential save follows the input length: disabled with a reason until 8 chars, enabled in range, submits once", { timeout: 10000 }, async () => {
+  // 真机缺陷回归：保存按钮只在渲染时按草稿判一次、输入时不重判 → 永远停在初始禁用态，Token 根本存不了
+  const v = loadMarketView("extension-view-market.js", allSectionTools());
+  await v.flush();
+  v.get("mktSettings").click();
+  await v.flush();
+  const row = findRow(v.content(), "金十 Token（只写不读）");
+  assert.ok(row, "凭据设置行存在");
+  const pw = row.all("input")[0];
+  const save = findBtn(row, "保存");
+  assert.strictEqual(save.disabled, true, "空草稿：禁用");
+  assert.ok(String(save.title).includes("8–256"), "禁用带原因：" + save.title);
+  assert.ok(save.getAttribute("aria-describedby"), "禁用原因可被辅助技术读到");
+  pw.value = "abcdefg"; pw.fire("input");
+  assert.strictEqual(save.disabled, true, "7 个字符仍禁用");
+  pw.value = "abcdef12"; pw.fire("input");
+  assert.strictEqual(save.disabled, false, "8 个字符可点");
+  pw.value = "x".repeat(257); pw.fire("input");
+  assert.strictEqual(save.disabled, true, "257 个字符禁用");
+  pw.value = "tok-12345678"; pw.fire("input");
+  assert.strictEqual(save.disabled, false);
+  const before = v.callsOf("market_action").length;
+  save.click();
+  await v.flush();
+  assert.strictEqual(v.callsOf("market_action").length, before + 1, "只提交一次");
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "credential.set", token: "tok-12345678" });
+  assert.strictEqual(pw.value, "", "提交后输入框清空");
+  assert.strictEqual(save.disabled, true, "提交后回到禁用态");
+});

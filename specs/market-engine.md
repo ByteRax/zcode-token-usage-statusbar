@@ -328,6 +328,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | PROD-04 | 命令行：`--selftest` 退出 0；`--health` 活 owner 0 / 无 owner 3 / 错 token 4 / 代际不符 5；输出不被截断 | G03 G19 |
 | PROD-05 | 挂载层 + 真实引擎：文件落在宿主给的隔离数据目录；诊断 / 设置快照自洽；凭据不出任何出口；总开关关闭同步停机；停用后句柄归零 | G01 G03 G06 G15 |
 | PROD-06 | 真机缺陷回归（零桩）：真实服务发出的事件经 `L.onEvent` 送达且带选举代际；不带关键字的 `instrument.search` 列出目录全表 32 项、零上游请求；挂载层自选快照的 `catalog` 是全表 | G06 G12 |
+| PROD-07 | 自选目录名称是字符串且随快照语言取值（中文「现货黄金」/ 英文「Spot Gold」）——引擎的 `name` 是 `{zh,en}`，原样交给页面会显示成 `[object Object]` | G12 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 
