@@ -1073,12 +1073,16 @@ test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——
   const ep = endpointOf(dir);
   const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60 } });
   let offline = false;
+  const sockets = new Set();
   const successor = net.createServer((sock) => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
     sock.on("error", () => {});
     sock.on("data", () => { if (!offline) sock.write(JSON.stringify({ ok: false, error: "unauthorized" }) + "\n"); });
   });
   const goOffline = () => new Promise((resolve) => {
     offline = true;
+    for (const s of sockets) s.destroy();   // server.close() 要等在途连接结束才回调：先掐掉可能挂着的握手连接
     successor.close(() => { try { fs.unlinkSync(ep); } catch (e) { /* 已不在 */ } resolve(); });
   });
   try {
@@ -1158,6 +1162,7 @@ test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点�
   const ep = endpointOf(dir);
   fs.mkdirSync(marketDirOf(dir), { recursive: true });
   deadSocketFile(ep);                                   // 上一代 owner 崩溃留下的死 socket：listen 报 EADDRINUSE，正常流程走六步清理后接管
+  const inoDead = fs.statSync(ep).ino;
   const L = makeLifecycle(dir);
   const realListen = net.Server.prototype.listen;
   let fire = null;
@@ -1173,7 +1178,7 @@ test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点�
     await L.activate();
     assert.strictEqual(L.state().role, "none");
     assert.strictEqual(L.state().status, "disabled");
-    assert.ok(fs.lstatSync(ep).isSocket(), "死 socket 原样留在路径上：作废后没有发起端点清理（没改名、没删）");
+    assert.ok(fs.lstatSync(ep).isSocket() && fs.statSync(ep).ino === inoDead, "死 socket 原样留在路径上（inode 不变）：作废后没有发起端点清理，也没有清理后重新绑定");
     assert.ok(fs.readdirSync(marketDirOf(dir)).every((n) => !n.startsWith(".stale.")), "没有留下清理用的改名文件");
     assert.strictEqual(L.__diag().timers, 0);
     assert.strictEqual(serverHandleCount(), handlesBefore, "零遗留监听");
