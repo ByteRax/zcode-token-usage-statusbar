@@ -243,6 +243,7 @@ test('系统存储：主值取 V1 主卷并按项目路径裁剪；定位中 / �
   assert.equal(Math.round(v.pct), 60);
   assert.equal(v.cls, 'green');
   assert.equal(v.title.slice(0, 4), '项目卷 ');
+  assert.equal(v.sub, '600 GB / 1 TB', '磁盘 sub 十进制 GB（对齐 macOS 设置）');
   v = api.zuRcStoreView('storage', 'system', { now: NOW, projectPath: '' });
   assert.equal(Math.round(v.pct), 59, '无项目路径取系统卷（不借别的项目）');
   ctx.sysFrame = v1({ disk: { state: 'loading', vols: [], projectPending: true } });

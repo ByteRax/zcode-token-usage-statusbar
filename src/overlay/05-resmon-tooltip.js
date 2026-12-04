@@ -586,9 +586,9 @@
         } else {
           rows += '<tr><td data-label="' + zuRcEsc(L("卷", "Volume")) + '">' + zuRcEsc(name) +
             (v.container ? '<span class="zu-rc-sub">' + zuRcEsc(L("APFS 共享容器", "APFS shared container")) + "</span>" : "") + "</td>" +
-            "<td data-label=\"" + zuRcEsc(L("总量", "Total")) + '">' + (typeof v.total === "number" ? zuRcFmtBytesFull(v.total) : "—") + "</td>" +
-            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">' + (typeof v.used === "number" ? zuRcFmtBytesFull(v.used) : "—") + "</td>" +
-            "<td data-label=\"" + zuRcEsc(L("可用", "Free")) + '">' + (typeof v.avail === "number" ? zuRcFmtBytesFull(v.avail) : "—") + "</td></tr>";
+            "<td data-label=\"" + zuRcEsc(L("总量", "Total")) + '">' + (typeof v.total === "number" ? zuRcFmtBytesFull(v.total, true) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">' + (typeof v.used === "number" ? zuRcFmtBytesFull(v.used, true) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("可用", "Free")) + '">' + (typeof v.avail === "number" ? zuRcFmtBytesFull(v.avail, true) : "—") + "</td></tr>";
         }
       });
       volRows = zuRcTipTbl([L("卷", "Volume"), L("总量", "Total"), L("已用", "Used"), L("可用", "Free")], []);

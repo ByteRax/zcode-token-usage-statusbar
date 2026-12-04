@@ -378,7 +378,7 @@
     out.stale = stale;
     if (stale) out.ageSec = Math.max(0, Math.round((now - stamp) / 1000));
     out.text = out.full = Math.round(usedPct) + "%";
-    out.sub = zuRcFmtBytes(vol.used) + " / " + zuRcFmtBytes(vol.total);
+    out.sub = zuRcFmtBytes(vol.used, true) + " / " + zuRcFmtBytes(vol.total, true);   // 十进制 GB（对齐 macOS 设置，specs/statusbar-system-status.md 磁盘条）
     out.pct = usedPct;
     var sev = stale ? "normal" : zuRcSevSmoothed("storage", "system", pseudo, cfg, now, { freePct: vol.free_pct, key: ctx.projectPath || "system" });
     out.sev = sev;

@@ -2937,7 +2937,7 @@
       if (state.sysmonCfg.metrics.mem && f && f.mem && f.mem.state === "ok") parts.push(L("内存", "Memory") + " " + Math.round(f.mem.pct) + "%");
       if (state.sysmonCfg.metrics.disk && f && f.disk && f.disk.state === "ok") {
         var v = sysVolPick(f.disk.vols);
-        if (v && typeof v.avail === "number") parts.push(L("磁盘可用", "disk free") + " " + sysFmtBytes(v.avail));
+        if (v && typeof v.avail === "number") parts.push(L("磁盘可用", "disk free") + " " + sysFmtBytes(v.avail, true));
       }
       return L("系统状态", "System status") + (parts.length ? "：" + parts.join("，") : "");
     }

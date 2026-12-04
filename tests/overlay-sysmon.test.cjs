@@ -171,6 +171,11 @@ test('sysFmtBytes 与 sysVolPick', () => {
   assert.equal(api.sysFmtBytes(200746721088), '187G');
   assert.equal(api.sysFmtBytes(16 * 1024 * 1024 * 1024), '16G');
   assert.equal(api.sysFmtBytes(1099511627776), '1T');
+  /* dec=true：磁盘容量十进制（对齐 macOS 设置，2026-12-04 用户反馈） */
+  assert.equal(api.sysFmtBytes(494.38e9, true), '494 GB');
+  assert.equal(api.sysFmtBytes(87.82e9, true), '87.8 GB');
+  assert.equal(api.sysFmtBytes(1099511627776, true), '1.1 TB');
+  assert.equal(api.sysFmtBytes(NaN, true), '');
   assert.equal(api.sysFmtBytes(-1), '');
   assert.equal(api.sysFmtBytes(NaN), '');
   const vols = frameOf({}).disk.vols;
@@ -187,7 +192,7 @@ test('sysmonFaceHtml: 三格式面、loading—、预警图标切换、warnColor
   const full = api.sysmonFaceHtml(CFG, f, 'full', NOW);
   assert.match(full, /CPU/);
   assert.match(full, /10\.2G\/16G/);           // full：内存已用/总量
-  assert.match(full, /284G/);                   // DISK=主卷（项目卷优先）可用
+  assert.match(full, /305 GB/);                 // DISK=主卷（项目卷优先）可用，十进制 GB（304.94e9→305 GB）
   assert.ok(!full.includes('zu-sys-stale'), '新鲜帧无过期类');
   assert.ok(!full.includes(' hidden'), 'full 面标签可见（aria-hidden 不算）');
   const compact = api.sysmonFaceHtml(CFG, f, 'compact', NOW);
@@ -280,7 +285,7 @@ test('sysmonTipHtml: APFS 共享容器（v362）——同容器次行不重复�
   const api = evalHelpers({ L: (zh, en) => zh });
   const NOW = 1700000000000 + 1000;
   /* 情况 B：不同 APFS 卷共享同一容器（container 字段由后端标注，前端只认字段不猜容量） */
-  const GB = 926 * 1024 * 1024 * 1024;   // sysFmtBytes 是 1024 进制，字面 926G 对齐
+  const GB = 926 * 1024 * 1024 * 1024;   // 磁盘表十进制显示：994342922240 B → 994 GB
   const shared = api.sysmonTipHtml(CFG, frameOf({ disk: { state: 'ok', vols: [
     { id: '/', mount: '/', role: 'system', container: 'disk3', total: GB, used: 532 * 1024 ** 3, avail: 394 * 1024 ** 3, free_pct: 42.5 },
     { id: '/System/Volumes/Data', mount: '/System/Volumes/Data', role: 'project', container: 'disk3', total: GB, used: 532 * 1024 ** 3, avail: 394 * 1024 ** 3, free_pct: 42.5 },
@@ -289,14 +294,14 @@ test('sysmonTipHtml: APFS 共享容器（v362）——同容器次行不重复�
   assert.equal((shared.match(/APFS 共享/g) || []).length, 1, '徽记只挂首行（次行已有共享说明，双徽记冗余）');
   assert.ok(shared.includes('共享容器空间'), '次行显共享说明');
   assert.equal((shared.match(/共享容器空间/g) || []).length, 1, '仅 follower 行显共享说明（角色分配锁定）');
-  assert.equal((shared.match(/926G/g) || []).length, 1, '同容器容量数值只出现一次（不重复展示误导「磁盘翻倍」）');
-  assert.ok(shared.indexOf('926G') < shared.indexOf('共享容器空间'), '首行显容量、次行显共享（先标 seenC 再算 follower 的变异在此变红）');
+  assert.equal((shared.match(/994 GB/g) || []).length, 1, '同容器容量数值只出现一次（不重复展示误导「磁盘翻倍」）');
+  assert.ok(shared.indexOf('994 GB') < shared.indexOf('共享容器空间'), '首行显容量、次行显共享（先标 seenC 再算 follower 的变异在此变红）');
   /* 情况 D：两行容量完全相同但无 container 字段（不同盘巧合/无法判定）——保守保留两行真实数据 */
   const twin = api.sysmonTipHtml(CFG, frameOf({ disk: { state: 'ok', vols: [
     { id: '/x1', mount: '/x1', role: 'system', total: GB, used: 532 * 1024 ** 3, avail: 394 * 1024 ** 3, free_pct: 42.5 },
     { id: '/x2', mount: '/x2', role: 'project', total: GB, used: 532 * 1024 ** 3, avail: 394 * 1024 ** 3, free_pct: 42.5 },
   ] } }), NOW);
-  assert.equal((twin.match(/926G/g) || []).length, 2, '无共享证据不合并（容量相同不作为判据）');
+  assert.equal((twin.match(/994 GB/g) || []).length, 2, '无共享证据不合并（容量相同不作为判据）');
   assert.ok(!twin.includes('APFS 共享'));
   /* warnColors 关：点转中性灰 + 注记，避免误以为仍会变色 */
   const noColor = JSON.parse(JSON.stringify(CFG)); noColor.warnColors = 0;
