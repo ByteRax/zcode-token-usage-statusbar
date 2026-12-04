@@ -1,5 +1,5 @@
 // ===== lifecycle/10-engine.cjs · 引擎装配与生命周期（总纲 §4.1b） =====
-// owner 时在内部按跨层符号表装配 registry/transport/service 并挂网关；peer 时经 connectGateway
+// owner 时在内部按跨层符号表装配 transport/service 并挂网关（登记表归服务所有，引擎只交配置与准入表）；peer 时经 connectGateway
 // 只读代理（query/health + 需求租约，无推送，架构分册 §7.5）；owner 自证（§5.4：30s 周期 +
 // 每次发起新一批上游请求前 + 每次 accept 新连接批）；失去所有权后的同步停止序（§5.4）。
 // 本片只引用跨层符号表名字与 00-owner 的内部符号；不读环境变量；日志一律经清洗。
@@ -23,7 +23,6 @@ function mktCreateLifecycle(deps) {
   var state = { role: "none", enabled: false, generation: 0, status: "disabled", reason: "default_off" };
   var service = null;
   var gateway = null;
-  var registry = null;
   var transport = null;
   var ownerInfo = null; // { endpoint, ino, token }
   var peerInfo = null; // { endpoint, generation, instanceId }
@@ -100,9 +99,10 @@ function mktCreateLifecycle(deps) {
 
   function ensureServices() {
     if (service) return;
-    registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
     transport = mktCreateTransport({});
-    var fresh = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log,
+    // 登记表由服务按当前配置与准入表自己装配、自己重建（MC-LC-29 / MC-SVC-46）：此前引擎先建登记表再注入，
+    // 服务拿不到配置、不知道哪些源启用，候选链恒为空；运行期改路由或启用状态也到不了登记表
+    var fresh = mktCreateService({ now: now, transport: transport, config: cfg, admission: MARKET_PROVIDER_ADMISSION, budgetStore: budgetStore, log: log,
       // 服务层排程 / 订阅路径发起每一笔上游请求前的自证（§5.4）：还没确认 owner 或已被取代 → 不放行（路由器按
       // cancelled 结算，不计预算与熔断）；已被取代就地排一次同步停止序
       upstreamAllowed: function () {
@@ -134,7 +134,6 @@ function mktCreateLifecycle(deps) {
     gateway = null;
     service = null;
     transport = null;
-    registry = null;
     if (gw) {
       // 被取代：绝不能 close（libuv 会按路径删掉继任者的 socket）→ shutdownGateway 走 abandon
       shutdownGateway(gw, MKT_GW_CLOSE_GRACE_MS).then(function () {
@@ -392,7 +391,6 @@ function mktCreateLifecycle(deps) {
     service = null;
     gateway = null;
     transport = null;
-    registry = null;
     shutdownGateway(gw, 0); // 监听退场（§5.4 保证链；角色尚未自证失败但实际已被取代时走 abandon）
     if (info) mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // ≤50ms 同步原子写；只动自己的描述符
     setState("none", cfg.enabled ? "idle" : "disabled", reason);
@@ -443,7 +441,8 @@ function mktCreateLifecycle(deps) {
     }
     var wasEnabled = cfg.enabled;
     cfg = next;
-    if (state.role === "owner" && service) {
+    // 服务在（含选举中已装配、尚未自证为 owner）就交配置：服务是配置的唯一消费者，漏交一次它就停在旧配置上
+    if (service) {
       try { service.applyConfig(cfg); } catch (e) { /* 服务侧降级 */ }
     }
     if (wasEnabled && !cfg.enabled) {

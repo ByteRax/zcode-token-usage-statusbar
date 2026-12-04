@@ -13,6 +13,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const net = require("node:net");
 
 const { loadMarketGw, buildMarketGwBundleSource } = require("./helpers/market-gw-load.cjs");
+const { loadMarket } = require("./helpers/market-slices.cjs");
 
 const gw = loadMarketGw();
 const I = gw.internals;
@@ -1193,7 +1194,7 @@ test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点�
 });
 
 test("[MC-LC-28] market/ 被预置成符号链接时不启用：不跟随链接、不 chmod 目标目录、不写文件，none/failed/unconfigured", { timeout: 15000, skip: POSIX_ONLY }, async () => {
-  const work = tmpdir("lc27");
+  const work = tmpdir("lc28");
   const dataPath = path.join(work, "data");
   const elsewhere = path.join(work, "elsewhere");
   fs.mkdirSync(dataPath, { recursive: true });
@@ -1216,5 +1217,73 @@ test("[MC-LC-28] market/ 被预置成符号链接时不启用：不跟随链接�
   } finally {
     L.dispose();
     fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 层间接缝（第十轮独立审查 MAJOR）：登记表归服务所有，引擎只交配置与准入表。此前引擎自建登记表注入、
+// 不交配置——服务不知道哪些源启用，候选链恒为空；运行期改路由 / 启用状态也到不了登记表。
+// 四源全 BLOCKED 时两层各自的单测都看不出来，所以这条用例让引擎装配一个真实服务（真实登记表 + 真实路由器）。
+test("[MC-LC-29] 引擎 → 真实服务的配置接缝：启动时候选链就是配置里的启用集合；运行期改启用状态 / 路由经引擎 applyConfig 即刻生效", { timeout: 20000, skip: POSIX_ONLY }, async () => {
+  const work = tmpdir("lc29");
+  const dataPath = work; // 目录要已存在：引擎只负责在 dataPath 下建 market/（宿主激活前 mkdir -p）
+  const admission = ["sina", "tencent"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  const real = loadMarket({ layers: ["core", "transport", "providers", "services"], expose: ["mktCreateService", "mktBuildRegistry", "mktErr"] });
+  const gwReal = loadMarketGw({ admission });
+  // 引擎若还要自己建登记表，也用真实的建（修复前的引擎就是这样）：两种实现下这条用例比的都是真实路由结果
+  gwReal.stubs.buildRegistry = (input) => real.mktBuildRegistry(input);
+  let fetches = 0;
+  gwReal.stubs.createService = (deps) => real.mktCreateService(Object.assign({}, deps, {
+    transport: { fetch() { fetches++; throw real.mktErr("network", "injected transport down"); } },
+  }));
+  const L = gwReal.exports.createMarketLifecycle({ dataPath });
+  const tried = async (id) => {
+    const r = await L.query({ capability: "quote.latest", instrumentId: "index:HKEX:HSI", requestId: id });
+    assert.equal(r.error && r.error.code, "network", id + "：候选链里的源都真实走过并失败（不是「无已准入源」）");
+    return r.source.fallbackFrom.slice();
+  };
+  try {
+    L.applyConfig({ enabled: true, providers: { sina: { enabled: false }, tencent: { enabled: true } } });
+    await L.activate();
+    assert.equal(L.state().role, "owner");
+    assert.deepEqual(await tried("q1"), ["tencent"], "启动时：候选链就是引擎配置里的启用集合（此前服务拿不到配置，候选链恒为空）");
+    L.applyConfig({ providers: { sina: { enabled: true }, tencent: { enabled: true } } });
+    assert.deepEqual(await tried("q2"), ["sina", "tencent"], "运行期启用一个源：经引擎 applyConfig 即刻进入候选链，按默认优先级排在前面（此前要等下次启动）");
+    L.applyConfig({ routes: { "quote.latest": ["tencent", "sina"] } });
+    assert.deepEqual(await tried("q3"), ["tencent", "sina"], "运行期改路由：候选顺序即刻反过来（此前引擎注入的登记表让服务侧的重建短路）");
+    assert.equal(fetches, 5, "上游调用数 = 每一问走过的候选数之和：没有多余的请求");
+  } finally {
+    L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 同一处接缝的另一半：配置要交给「已经建好、还没自证为 owner」的服务（MC-LC-26 那个窗口）。此前只在已是
+// owner 时才交，这一拍的变更要等下一次改设置才到服务。卡这一拍的手法与 MC-LC-26 相同。
+test("[MC-LC-30] 服务已建、角色尚未落账的那一拍改配置：配置照常交给服务（恰好一次、内容是合并后的全量配置），随后正常成为 owner", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc30");
+  const L = makeLifecycle(dir);
+  const realListen = net.Server.prototype.listen;
+  let fire = null;
+  net.Server.prototype.listen = function () {
+    const r = realListen.apply(this, arguments);
+    if (fire) { const f = fire; fire = null; f(); }
+    return r;
+  };
+  try {
+    fire = () => L.applyConfig({ providers: { sina: { enabled: true } }, refreshBaseSeconds: 90 });
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner", "前提：这一拍改配置不打断选举");
+    const svc = gw.lastService();
+    assert.ok(svc && svc.calls.some((c) => c[0] === "enable"), "前提：服务实例在 listen 之前就建好并启用了（否则测不到目标分支）");
+    const forwarded = svc.calls.filter((c) => c[0] === "applyConfig");
+    assert.strictEqual(forwarded.length, 1, "那一拍的配置变更交给了服务恰好一次（此前要等下一次改设置才交）");
+    assert.deepStrictEqual(forwarded[0][1].providers, { sina: { enabled: true } });
+    assert.strictEqual(forwarded[0][1].refreshBaseSeconds, 90);
+    assert.strictEqual(forwarded[0][1].enabled, true, "交的是合并后的全量配置：总开关状态也在里面");
+  } finally {
+    net.Server.prototype.listen = realListen;
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

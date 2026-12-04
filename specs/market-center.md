@@ -116,14 +116,16 @@ module.exports = { VERSION, PROTOCOL_VERSION, PROVIDER_ADMISSION, createMarketLi
   // PROVIDER_ADMISSION：准入登记的只读快照，供挂载层在模块关闭、不启动引擎时显示数据源准入状态
 createMarketLifecycle({ dataPath, now?, log?, budgetStore? }) → L
   // 宿主设置与传输不在这里注入：配置由挂载模块读宿主设置后用 L.applyConfig 下发；
-  // 传输与登记表由 lifecycle 按跨层符号表在内部装配。
+  // 传输由 lifecycle 按跨层符号表在内部装配；登记表归服务所有——lifecycle 只把当前配置与准入表
+  // 交给服务（MC-LC-29：此前 lifecycle 自建登记表注入、不交配置，服务不知道哪些源启用，候选链恒为空）。
 L.activate(): Promise<void>      // 幂等、不抛；按配置决定参选 owner 还是做 peer
 L.deactivate(): void             // 同步、幂等、≤300ms：fence、中止在途、关网关、清定时器
 L.dispose(): void                // = deactivate + 释放模块级引用
 L.state(): { role, enabled, generation, status, reason? }
   // role: "none"|"owner"|"peer"；status: "disabled"|"idle"|"starting"|"active"|"failed"|"unsupported"
 L.applyConfig(cfg): void         // cfg = { enabled, providers:{id:{enabled}}, routes, refreshBaseSeconds, mcpEnabled }
-                                 // routes 变更即刻生效：服务按当前启用状态重建登记表（MC-SVC-46）
+                                 // routes 或启用状态变更即刻生效：服务按当前配置重建登记表（MC-SVC-46）；服务在就转交
+                                 // （含选举中已装配、尚未自证为 owner 的那一拍）
 L.query(query, opts?): Promise<MarketResult>
 L.refresh({ scope:"chip"|"watchlist"|"quote", instrumentId? }): Promise<MarketResult[]>
 L.subscribe(demand): handle|null；L.unsubscribe(subscriberId)

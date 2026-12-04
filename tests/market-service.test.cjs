@@ -13,7 +13,7 @@ const m = loadMarket({
   layers: ["core", "transport", "providers", "services"],
   expose: [
     "mktCreateService", "mktCreateBreaker", "mktCreateScheduler", "mktCreateCache",
-    "MKT_INSTRUMENTS", "MKT_LIMITS", "MKT_TTL", "MKT_DAILY_BUDGET", "mktCreateBudget", "mktErr",
+    "MKT_INSTRUMENTS", "MKT_LIMITS", "MKT_TTL", "MKT_DAILY_BUDGET", "mktCreateBudget", "mktErr", "mktBuildRegistry",
   ],
 });
 
@@ -1471,7 +1471,7 @@ test("[MC-SVC-45] 熔断键带 market 维（资产的 exchange）：一个市场
   svc.dispose();
 });
 
-test("[MC-SVC-46] applyConfig 的 routes 即刻生效：不注入登记表时按当前启用状态重建；不带 routes 保持；只能排已登记的源", { timeout: 10000 }, () => {
+test("[MC-SVC-46] applyConfig 的 routes / 启用状态即刻生效：不注入登记表时按当前启用状态重建；不带 routes 保持；只能排已登记的源；经 query() 的真实候选链跟着变", { timeout: 10000 }, async () => {
   const admission = ["sina", "tencent"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
   const svc = m.mktCreateService({
     now: () => T0, jitter: () => 0, admission,
@@ -1479,14 +1479,52 @@ test("[MC-SVC-46] applyConfig 的 routes 即刻生效：不注入登记表时按
     transport: { fetch() { throw new Error("must not fetch"); } },
   });
   const route = () => svc.__internals().registry.routes["quote.latest"];
+  const reg0 = svc.__internals().registry;
   assert.deepEqual(route().slice().sort(), ["sina", "tencent"], "缺省：两个源都声明报价");
   svc.applyConfig({ routes: { "quote.latest": ["tencent", "sina"] } });
   assert.deepEqual(route(), ["tencent", "sina"], "运行期改路由即刻生效（此前 routes 只写不读，要等下次启动）");
+  assert.notStrictEqual(svc.__internals().registry, reg0, "改了路由：登记表重建过（不是只改了 routes 这个视图）");
+  const reg1 = svc.__internals().registry;
   svc.applyConfig({ refreshBaseSeconds: 60 });
   assert.deepEqual(route(), ["tencent", "sina"], "不带 routes 的补丁保持现状");
+  assert.strictEqual(svc.__internals().registry, reg1, "路由和启用状态都没变：不重建（每次改设置都重建会让在途请求白白换一版适配器）");
   svc.applyConfig({ routes: { "quote.latest": ["nonexistent", "sina"] } });
   assert.deepEqual(route(), ["sina", "tencent"], "只能重排已登记的源，未登记的名字被忽略");
   svc.dispose();
+
+  // 注入了登记表的夹具不重建：那是调用方自己的替身，服务不动它
+  const own = m.mktBuildRegistry({ config: { providers: { sina: { enabled: true }, tencent: { enabled: true } } }, admission });
+  const svcInj = m.mktCreateService({ now: () => T0, jitter: () => 0, admission, registry: own, transport: { fetch() { throw new Error("must not fetch"); } } });
+  svcInj.applyConfig({ providers: { sina: { enabled: false } }, routes: { "quote.latest": ["tencent", "sina"] } });
+  assert.strictEqual(svcInj.__internals().registry, own, "注入的登记表原样保留");
+  svcInj.dispose();
+
+  // 真实适配器 + 每次都失败的传输：fallbackFrom 就是这一问实际走过的候选顺序（只看登记表会漏掉
+  // 「登记表没重建」「服务不知道哪些源启用」两种生产链上的断法）
+  let clock = T0; // 每问之间手动前进 10 分钟：同一问内部时钟不动（否则逐次读取会把 deadline 直接推爆）；
+                  // 也让连败跳闸的源每问都过了冷却期、放行一个探针——每一问都真的走到候选链里的每个源
+  const svc2 = m.mktCreateService({
+    now: () => clock, jitter: () => 0, admission,
+    config: { providers: { sina: { enabled: false }, tencent: { enabled: true } } },
+    transport: { fetch() { throw m.mktErr("network", "injected transport down"); } },
+  });
+  svc2.enable();
+  const tried = async (id) => {
+    clock += 600000;
+    const r = await svc2.query({ capability: "quote.latest", instrumentId: HSI, params: {}, requestId: id });
+    assert.equal(r.error && r.error.code, "network", id + "：走到候选链里的源并失败（不是无已准入源）");
+    return r.source.fallbackFrom.slice();
+  };
+  assert.deepEqual(await tried("q1"), ["tencent"], "启动时只启用腾讯：只走腾讯");
+  svc2.applyConfig({ routes: { "quote.latest": ["tencent", "sina"] } });
+  assert.deepEqual(await tried("q2"), ["tencent"], "路由里排了未启用的源也不走它：启用状态是登记表之外的第二道门");
+  svc2.applyConfig({ providers: { sina: { enabled: true }, tencent: { enabled: true } } });
+  assert.deepEqual(await tried("q3"), ["tencent", "sina"], "运行期启用新浪：登记表重建，新启用的源进入候选链（此前登记表停在启动时的样子，要等下次启动）");
+  svc2.applyConfig({ routes: { "quote.latest": ["sina", "tencent"] } });
+  assert.deepEqual(await tried("q4"), ["sina", "tencent"], "运行期改路由：候选顺序即刻跟着变");
+  svc2.applyConfig({ providers: { sina: { enabled: false }, tencent: { enabled: true } } });
+  assert.deepEqual(await tried("q5"), ["tencent"], "运行期停用新浪：不再进入候选链");
+  svc2.dispose();
 });
 
 test("[MC-SVC-47] news.search 的 range 是本地过滤：24h / week 只留窗口内的条目，没有发布时间的条目保留；不带 range 不过滤", { timeout: 10000 }, async () => {

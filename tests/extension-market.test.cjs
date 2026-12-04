@@ -806,6 +806,27 @@ test("[MC-EXT-06f] 草稿条目吃满预算时收尾不被切掉：中英文都�
   }
 });
 
+test("[MC-EXT-06g] 草稿没有快讯 / 日历原文时同样以结束标记和指令收尾（中英文；newsItems 缺席、空数组、全是无效条目都算没有）", () => {
+  const tails = {
+    "zh-CN": ["【引用块结束】", "请基于以上数据做一段简短解读：先说结论，再列依据；数据缺失处明确说明，不要编造。"],
+    "en-US": ["[End quoted block]", "Write a short interpretation: conclusion first, then evidence; state missing data explicitly, do not invent."],
+  };
+  const placeholders = { "zh-CN": "> （本次无快讯 / 日历原文）", "en-US": "> (no news/calendar text this time)" };
+  for (const locale of ["zh-CN", "en-US"]) {
+    for (const newsItems of [undefined, [], [{ id: "n1", title: 5 }]]) {
+      const lines = buildDraftText({ locale, newsItems }).split("\n");
+      assert.equal(lines[lines.length - 2], tails[locale][0], locale + " 指令的上一行是结束标记");
+      assert.equal(lines[lines.length - 1], tails[locale][1], locale + " 最后一行是解读指令");
+      assert.ok(lines.includes(placeholders[locale]), locale + " 写明本次没有原文");
+      assert.equal(lines.filter((l) => l === tails[locale][0]).length, 1, locale + " 结束标记恰好一次");
+      assert.ok(!lines.includes("…[已截断]"), locale + " 没有条目就没有截断标记");
+    }
+  }
+  // 有条目时收尾相同：整份草稿在任何输入下都以这两行结束，引用块不留未闭合状态
+  const withItems = buildDraftText({ locale: "zh-CN", newsItems: [{ id: "n1", publishedAt: 1700000000000, title: "标题" }] }).split("\n");
+  assert.deepEqual(withItems.slice(-2), tails["zh-CN"]);
+});
+
 test("[MC-EXT-13] 设置里把金十 Token 换成另一个值（仍是「已设置」）时把新凭据下发给引擎；总开关关闭时先退订芯片需求再停引擎", async () => {
   const TOKEN2 = "SEKTOKEN-beta-7766";
   const h = createCtx({ settings: { market_enabled: true, market_jin10_token: TOKEN } });

@@ -3175,7 +3175,8 @@ function mktCreateRouter(env) {
 }
 /* services/05-facade.cjs —— 服务门面 mktCreateService(deps)（总纲 §4.1 冻结签名）。
  * deps 全部可注入：now / transport / lookupImpl / registry / budgetStore / jitter / log /
- * onEvent（另有 admission/config 供 registry 重建）。硬规则：
+ * onEvent（另有 admission/config：登记表归服务所有，按这两项装配，routes 或启用状态变了就重建；
+ * 注入了 registry 的夹具不重建）。硬规则：
  * - disable()/dispose() 返回时不留定时器、socket、句柄、在途请求；
  * - 旧 generation 的迟到结果既不写缓存也不发事件；
  * - 凭据撤销只重置对应凭据档的代际，不重置本地预算；
@@ -3940,7 +3941,7 @@ function mktCreateService(deps) {
       routes: cfg.routes && typeof cfg.routes === "object" ? cfg.routes : routeOverride,
       refreshBaseSeconds: cfg.refreshBaseSeconds,
     });
-    rebuildRegistry(prevRoutes);
+    rebuildRegistry(prevRoutes, prevEnabled);
     /* 受影响的凭据档才 fence：逐源比对 enabled 变化。 */
     const changedProfiles = new Set();
     for (const rec of admissionTable) {
@@ -3969,10 +3970,19 @@ function mktCreateService(deps) {
     return out;
   }
 
-  /* 路由覆盖即刻生效：登记表是 routes 的唯一载体，配置变了就按当前的启用状态重建（此前 routeOverride 只写不读，
-   * 运行期改 market_routes 要等下次启动才生效）。注入了 registry 的夹具不重建——那是对外的测试替身。 */
-  function rebuildRegistry(prevRoutes) {
-    if (d.registry || routeOverride === prevRoutes) return;
+  /* 登记表随配置即刻重建（此前 routeOverride 只写不读，运行期改 market_routes 要等下次启动才生效）：
+   * 登记表是 routes 与「准入 × 启用」的唯一载体，所以路由顺序或任一源的启用状态变了都重建。
+   * 生产链上引擎不注入 registry（10-engine.cjs 的 ensureServices 交 config + admission），重建走的就是这里；
+   * 注入了 registry 的夹具不重建——那是调用方自己的替身。 */
+  function rebuildRegistry(prevRoutes, prevEnabled) {
+    if (d.registry) return;
+    if (routeOverride === prevRoutes) {
+      let sameEnabled = true;
+      for (const rec of admissionTable) {
+        if (rec && (prevEnabled[rec.id] === true) !== (enabledSet[rec.id] === true)) { sameEnabled = false; break; }
+      }
+      if (sameEnabled) return;
+    }
     registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: admissionTable });
   }
 
@@ -4104,7 +4114,7 @@ function mktCreateService(deps) {
   /* 测试与诊断只读辅助（非冻结接口）。 */
   function __internals() {
     return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet,
-      get registry() { return registry; } };   // applyConfig 的 routes 即刻生效（MC-SVC-46）靠它观察
+      get registry() { return registry; } };   // applyConfig 的 routes / 启用状态即刻生效（MC-SVC-46）靠它观察
   }
 
   return {
@@ -5415,7 +5425,7 @@ function mktDelay(ms) {
   });
 }
 // ===== lifecycle/10-engine.cjs · 引擎装配与生命周期（总纲 §4.1b） =====
-// owner 时在内部按跨层符号表装配 registry/transport/service 并挂网关；peer 时经 connectGateway
+// owner 时在内部按跨层符号表装配 transport/service 并挂网关（登记表归服务所有，引擎只交配置与准入表）；peer 时经 connectGateway
 // 只读代理（query/health + 需求租约，无推送，架构分册 §7.5）；owner 自证（§5.4：30s 周期 +
 // 每次发起新一批上游请求前 + 每次 accept 新连接批）；失去所有权后的同步停止序（§5.4）。
 // 本片只引用跨层符号表名字与 00-owner 的内部符号；不读环境变量；日志一律经清洗。
@@ -5439,7 +5449,6 @@ function mktCreateLifecycle(deps) {
   var state = { role: "none", enabled: false, generation: 0, status: "disabled", reason: "default_off" };
   var service = null;
   var gateway = null;
-  var registry = null;
   var transport = null;
   var ownerInfo = null; // { endpoint, ino, token }
   var peerInfo = null; // { endpoint, generation, instanceId }
@@ -5516,9 +5525,10 @@ function mktCreateLifecycle(deps) {
 
   function ensureServices() {
     if (service) return;
-    registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
     transport = mktCreateTransport({});
-    var fresh = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log,
+    // 登记表由服务按当前配置与准入表自己装配、自己重建（MC-LC-29 / MC-SVC-46）：此前引擎先建登记表再注入，
+    // 服务拿不到配置、不知道哪些源启用，候选链恒为空；运行期改路由或启用状态也到不了登记表
+    var fresh = mktCreateService({ now: now, transport: transport, config: cfg, admission: MARKET_PROVIDER_ADMISSION, budgetStore: budgetStore, log: log,
       // 服务层排程 / 订阅路径发起每一笔上游请求前的自证（§5.4）：还没确认 owner 或已被取代 → 不放行（路由器按
       // cancelled 结算，不计预算与熔断）；已被取代就地排一次同步停止序
       upstreamAllowed: function () {
@@ -5550,7 +5560,6 @@ function mktCreateLifecycle(deps) {
     gateway = null;
     service = null;
     transport = null;
-    registry = null;
     if (gw) {
       // 被取代：绝不能 close（libuv 会按路径删掉继任者的 socket）→ shutdownGateway 走 abandon
       shutdownGateway(gw, MKT_GW_CLOSE_GRACE_MS).then(function () {
@@ -5808,7 +5817,6 @@ function mktCreateLifecycle(deps) {
     service = null;
     gateway = null;
     transport = null;
-    registry = null;
     shutdownGateway(gw, 0); // 监听退场（§5.4 保证链；角色尚未自证失败但实际已被取代时走 abandon）
     if (info) mktReleaseDescriptorIfOwn(marketDir(), instanceId, generation); // ≤50ms 同步原子写；只动自己的描述符
     setState("none", cfg.enabled ? "idle" : "disabled", reason);
@@ -5859,7 +5867,8 @@ function mktCreateLifecycle(deps) {
     }
     var wasEnabled = cfg.enabled;
     cfg = next;
-    if (state.role === "owner" && service) {
+    // 服务在（含选举中已装配、尚未自证为 owner）就交配置：服务是配置的唯一消费者，漏交一次它就停在旧配置上
+    if (service) {
       try { service.applyConfig(cfg); } catch (e) { /* 服务侧降级 */ }
     }
     if (wasEnabled && !cfg.enabled) {

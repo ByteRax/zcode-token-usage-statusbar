@@ -24,7 +24,11 @@
 | `06-metrics.cjs` | 计数、延迟分位（有界环形样本）、`health()` 投影 | 不落盘 |
 
 `deps` 注入与门面签名以总纲 §4.1 为准（`now` / `transport` / `lookupImpl` / `registry` / `budgetStore` /
-`jitter` / `log` / `onEvent`），测试全部用 fake clock / 假传输 / 假登记表。
+`jitter` / `log` / `onEvent`，另有 `config` / `admission`），测试全部用 fake clock / 假传输 / 假登记表。
+**登记表归服务所有**：生产链上 lifecycle 不注入 `registry`，只把当前配置与准入表交给服务，服务按
+「准入 × 启用」装配登记表，`applyConfig` 改了 `routes` 或任一源的启用状态就重建（MC-SVC-46）；注入了
+`registry` 的夹具不重建。此前 lifecycle 自建登记表注入、不交配置——服务不知道哪些源启用，候选链恒为空，
+运行期改配置也到不了登记表（四源全 BLOCKED 时看不出来，MC-LC-29 用真实服务锁住这处接缝）。
 
 ## 2. 算法细则
 
@@ -324,6 +328,8 @@ module.exports = {
 | LC-26 | listen 已发起、尚未成功的那一拍关总开关（§5.2「在途选举可作废」；复审 F4）：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，不写描述符，状态停在 disabled | G03 | 否 |
 | LC-27 | listen 失败的那一拍选举已被作废（第四轮复审 C2）：不发起端点清理，死 socket 原样留在路径上、不留改名文件，零遗留监听，状态停在 disabled | G03 | 否 |
 | LC-28 | `market/` 被预置成符号链接时不启用（目录准备用 `lstat`，不跟随）：链接不动、目标目录里不写文件、权限位不变，`none/failed/unconfigured` | G03 G10 | 否（只在 POSIX 上跑，§5.8） |
+| LC-29 | lifecycle → 真实服务的配置接缝：引擎装配真实服务（真实登记表 + 真实路由器），启动时候选链就是配置里的启用集合；运行期启用一个源 / 改路由经 `L.applyConfig` 即刻改变 `fallbackFrom` 记下的候选顺序 | G03 G06 | 否（只在 POSIX 上跑，§5.8） |
+| LC-30 | 服务已建、角色尚未落账的那一拍（MC-LC-26 的窗口）改配置：配置照常交给服务，恰好一次、内容是合并后的全量配置；随后正常成为 owner | G03 G06 | 否（只在 POSIX 上跑，§5.8） |
 | LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
 | LC-10 | 事件出口（§2.9）：服务层代际 ≠ 选举代际的事件照常送达、`generation` 改写为选举代际；被替换的旧服务实例（fence 之后）的迟到事件丢弃 | G06 | 否 |
 
@@ -408,7 +414,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | SVC-43 | 缓存：未到期 1ms 仍命中、恰好到期即过期；惰性过期归还字节记账 | G06 | 否 |
 | SVC-44 | `qualityRequirement=fresh` 且全部候选失败：有 last-good 也拒绝回退（`stale`）；不带 fresh 的同一查询回 last-good（对照） | G06 G09 | 否 |
 | SVC-45 | 熔断键的 `market` 维：一个市场连败开闸不牵连同一数据源的其它市场；健康快照跨市场取最差 | G09 | 否 |
-| SVC-46 | `applyConfig` 的 `routes` 即刻生效（重建登记表）；不带 `routes` 的补丁保持现状；只能重排已登记的源 | G06 | 否 |
+| SVC-46 | `applyConfig` 的 `routes` / 启用状态即刻生效（重建登记表）；不带 `routes` 的补丁保持现状；只能重排已登记的源；真实适配器下 `query()` 的候选顺序跟着变（启动后才启用的源进入候选链，停用后退出） | G06 | 否 |
 | SVC-47 | `news.search` 的 `range` 是本地过滤：24h / week 只留窗口内的条目，没有发布时间的条目保留；不带 range 不过滤 | G06 | 否 |
 
 故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/

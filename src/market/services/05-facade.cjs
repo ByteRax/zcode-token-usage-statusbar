@@ -1,6 +1,7 @@
 /* services/05-facade.cjs —— 服务门面 mktCreateService(deps)（总纲 §4.1 冻结签名）。
  * deps 全部可注入：now / transport / lookupImpl / registry / budgetStore / jitter / log /
- * onEvent（另有 admission/config 供 registry 重建）。硬规则：
+ * onEvent（另有 admission/config：登记表归服务所有，按这两项装配，routes 或启用状态变了就重建；
+ * 注入了 registry 的夹具不重建）。硬规则：
  * - disable()/dispose() 返回时不留定时器、socket、句柄、在途请求；
  * - 旧 generation 的迟到结果既不写缓存也不发事件；
  * - 凭据撤销只重置对应凭据档的代际，不重置本地预算；
@@ -765,7 +766,7 @@ function mktCreateService(deps) {
       routes: cfg.routes && typeof cfg.routes === "object" ? cfg.routes : routeOverride,
       refreshBaseSeconds: cfg.refreshBaseSeconds,
     });
-    rebuildRegistry(prevRoutes);
+    rebuildRegistry(prevRoutes, prevEnabled);
     /* 受影响的凭据档才 fence：逐源比对 enabled 变化。 */
     const changedProfiles = new Set();
     for (const rec of admissionTable) {
@@ -794,10 +795,19 @@ function mktCreateService(deps) {
     return out;
   }
 
-  /* 路由覆盖即刻生效：登记表是 routes 的唯一载体，配置变了就按当前的启用状态重建（此前 routeOverride 只写不读，
-   * 运行期改 market_routes 要等下次启动才生效）。注入了 registry 的夹具不重建——那是对外的测试替身。 */
-  function rebuildRegistry(prevRoutes) {
-    if (d.registry || routeOverride === prevRoutes) return;
+  /* 登记表随配置即刻重建（此前 routeOverride 只写不读，运行期改 market_routes 要等下次启动才生效）：
+   * 登记表是 routes 与「准入 × 启用」的唯一载体，所以路由顺序或任一源的启用状态变了都重建。
+   * 生产链上引擎不注入 registry（10-engine.cjs 的 ensureServices 交 config + admission），重建走的就是这里；
+   * 注入了 registry 的夹具不重建——那是调用方自己的替身。 */
+  function rebuildRegistry(prevRoutes, prevEnabled) {
+    if (d.registry) return;
+    if (routeOverride === prevRoutes) {
+      let sameEnabled = true;
+      for (const rec of admissionTable) {
+        if (rec && (prevEnabled[rec.id] === true) !== (enabledSet[rec.id] === true)) { sameEnabled = false; break; }
+      }
+      if (sameEnabled) return;
+    }
     registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: admissionTable });
   }
 
@@ -929,7 +939,7 @@ function mktCreateService(deps) {
   /* 测试与诊断只读辅助（非冻结接口）。 */
   function __internals() {
     return { cache, flights, breaker, budget, gates, metrics, scheduler, demands, newsPages, epochs, credentials, enabledSet,
-      get registry() { return registry; } };   // applyConfig 的 routes 即刻生效（MC-SVC-46）靠它观察
+      get registry() { return registry; } };   // applyConfig 的 routes / 启用状态即刻生效（MC-SVC-46）靠它观察
   }
 
   return {
