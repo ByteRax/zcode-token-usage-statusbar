@@ -453,29 +453,41 @@ test("M22d: a malformed-JSON initialize response echoing the token is scrubbed b
 /* ---------- M26c 旧代迟到的额度结算不挂回新状态 ---------- */
 
 const JIN10_QUOTA_TEXT = "MCP error -32000: 今日该工具调用次数已达上限，请明日再试";
-/* 金十桩：握手成功，tools/call 一律回「额度用尽」 */
-function jin10QuotaHandler(url, opts) {
-  const body = JSON.parse(opts.body);
-  if (body.method === "initialize") {
-    return { statusCode: 200, headers: { "mcp-session-id": "s" }, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jin10", version: "1" } } }) };
-  }
-  if (body.method === "notifications/initialized") return { statusCode: 202, body: "" };
-  return { statusCode: 200, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: JIN10_QUOTA_TEXT } }) };
-}
 
 test("M26c: a quota settlement that lands after setApiKey does not attach to the new state", { timeout: 10000 }, async () => {
   let leaked = 0;
-  /* 微任务扫描：让 setApiKey 落在从发请求到额度结算之间的每一个微任务间隙，
-   * 任何一个间隙里换 Key，旧代的额度提示都不得留给新代 */
-  for (let hops = 0; hops < 120; hops++) {
-    const client = mc.createMarketClient({ apiKey: "sk-old", transport: stubTransport(jin10QuotaHandler) });
-    const pending = client.refreshQuotes(["COPPER"]);   // COPPER 只有金十支持
-    for (let i = 0; i < hops; i++) await Promise.resolve();
-    client.setApiKey("sk-new");
-    await pending;
+  let quotaRounds = 0;
+  /* 额度错误在响应体读完（end 事件）之后才结算。让换 Key 落在 end 之后的第 n 个微任务间隙：
+   * 从读完到结算之间的任何间隙里换 Key，旧代的额度提示都不得留给新代。 */
+  for (let n = 0; n < 12; n++) {
+    let client;
+    const transport = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      const stream = new PassThrough();
+      const done = (statusCode, headers) => ({ statusCode, headers: headers || {}, stream, abort() {} });
+      if (body.method === "initialize") {
+        stream.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jin10", version: "1" } } }));
+        return done(200, { "mcp-session-id": "s" });
+      }
+      if (body.method === "notifications/initialized") { stream.end(""); return done(202); }
+      /* tools/call 的额度错误：到宏任务里才交付，并在 end 事件之后的第 n 个微任务间隙换 Key */
+      setImmediate(() => {
+        stream.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: JIN10_QUOTA_TEXT } }));
+        stream.once("end", () => {
+          let hops = n;   // 用局部副本倒数：不能动外层循环变量
+          const step = () => { if (hops-- > 0) Promise.resolve().then(step); else client.setApiKey("sk-new"); };
+          step();
+        });
+      });
+      return done(200);
+    };
+    client = mc.createMarketClient({ apiKey: "sk-old", transport });
+    const round = await client.refreshQuotes(["COPPER"]);   // COPPER 只有金十支持
+    if (/上限/.test(round.failed[0] ? round.failed[0].error : "")) quotaRounds++;
     if (client.snapshot().quota) leaked++;
     await client.stop();
   }
+  assert.strictEqual(quotaRounds, 12, "对照：旧一轮报价以额度错误结束，换 Key 落在响应体读完之后");
   assert.strictEqual(leaked, 0, "旧代迟到的额度结算不得挂回新状态");
 });
 
