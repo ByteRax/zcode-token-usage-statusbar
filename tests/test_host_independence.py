@@ -42,7 +42,9 @@ SUBPROC_TIMEOUT = 120
 
 _ISOLATED_ENV_KEYS = ("ZUSAGE_HOST", "ZUSAGE_WORKBUDDY_DB", "WORKBUDDY_HOME", "ZUSAGE_AGENT",
                       "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "ZCODE_DATA_BASE_DIR",
-                      "CODEBUDDY_PLUGIN_ROOT", "ZCODE_PLUGIN_ROOT")
+                      "CODEBUDDY_PLUGIN_ROOT", "ZCODE_PLUGIN_ROOT",
+                      "ZCODE_DESKTOP_HOME_DIR", "ZUSAGE_REMOTE_CHILD",
+                      "PYTHONPATH", "PYTHONHOME")   # PYTHON* 防副本自足证明被回读削弱（R09J F1）
 
 
 def _load(name, path):
@@ -496,6 +498,42 @@ class I06CorruptionTests(I06InProcessBase):
         self.assertTrue(snap["local_error"])
         self.assertEqual(snap["session"]["sid"], "")
         self.assertEqual(snap["today"]["total"], 0)
+
+
+class I04DistributionCompletenessTests(unittest.TestCase):
+    """R09J F2：副本树 ⊇ sync_workbuddy FILES 全清单——「自足」从跑通的链升格为分发完整性。"""
+
+    def test_workbuddy_copy_tree_contains_all_runtime_files(self):
+        import importlib.util
+        repo = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location(
+            "p05_sync_wb", repo / "scripts" / "sync_workbuddy_plugin.py")
+        sync = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync)
+        copy_root = repo / "plugins" / "workbuddy-token-usage"
+        for name in sync.FILES:
+            self.assertTrue((copy_root / name).is_file(),
+                            f"WB 副本缺运行时文件 {name}（同步链漏登记时本测试报警）")
+
+
+class I06MissingPathTests(unittest.TestCase):
+    """R08V F2：库路径不存在 → connect 抛错且不创建文件（v32「路径不存在不许建空库」守卫的直接断言）。"""
+
+    def test_connect_missing_db_raises_and_creates_nothing(self):
+        load = importlib.util.spec_from_file_location
+        repo = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location("p05_zusage_missing", repo / "zusage.py")
+        zusage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(zusage)
+        missing = Path(tempfile.mkdtemp(prefix="zusage-p05-missing-")) / "nope.db"
+        env_patch = mock.patch.dict(os.environ, {"ZUSAGE_WORKBUDDY_DB": str(missing),
+                                                 "ZUSAGE_HOST": "workbuddy"}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.addCleanup(lambda: missing.parent.exists() and shutil.rmtree(missing.parent, True))
+        with self.assertRaises(sqlite3.Error):
+            zusage.connect()
+        self.assertFalse(missing.exists(), "路径不存在时不许建空库（v32 守卫）")
 
 
 if __name__ == "__main__":

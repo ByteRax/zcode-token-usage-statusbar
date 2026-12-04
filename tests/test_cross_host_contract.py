@@ -78,7 +78,10 @@ create table session_usage (
 
 # 隔离 env：任一存在都会把查询引到开发机真实数据源
 _ISOLATED_ENV_KEYS = ("ZUSAGE_HOST", "ZUSAGE_WORKBUDDY_DB", "WORKBUDDY_HOME", "ZUSAGE_AGENT",
-                      "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "ZCODE_DATA_BASE_DIR")
+                      "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "ZCODE_DATA_BASE_DIR",
+                      "CODEBUDDY_PLUGIN_ROOT", "ZCODE_PLUGIN_ROOT",
+                      "ZCODE_DESKTOP_HOME_DIR", "ZUSAGE_REMOTE_CHILD",
+                      "PYTHONPATH", "PYTHONHOME")
 
 # 钉死的判定日（_day_start 打桩目标）：夹具时间戳全部落在这一天内，与墙钟无关
 PINNED_DAY = datetime(2026, 6, 15)
