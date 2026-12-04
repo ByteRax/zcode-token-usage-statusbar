@@ -38,7 +38,7 @@
 | D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖 | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
 | D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁 | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
-| D11 | `market-engine.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
+| D11 | `market-engine.cjs`、`extension-market.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
 | D12 | `extension-view-market.js` 对 UI 一致性棘轮**零新增指纹**：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表用 canvas，不写内联 SVG，`z-index` < 1000 | 重新生成棘轮基线（每次变更都要独立审查，且会放宽门禁） |
 | D13 | A 不自建代理；宿主代理与 CA 设置若能经宿主能力读到就用于传输，读不到则直连并在诊断页写明；SSRF 守卫不放松 | 忽略宿主代理（契约要求尊重） |
 | D14 | Mock 只存在于测试：生产代码没有 mock 数据源，也不读环境变量开关；命令行只有离线 `--selftest` 与经网关的 `--health` | 保留 `JIN10_MOCK` 环境变量（mock 可能被当成真实数据） |
@@ -56,7 +56,8 @@
 | `src/market/gateway/` | 网关线上协议、服务端（socket / pipe）、一次性客户端 | 02 Host/Gateway |
 | `src/market/lifecycle/` | owner 选举、描述符与认证材料、引擎装配、停用 1 秒内的同步 fence、命令行自检 | 02 Host/Gateway |
 | `plugins/zcode-token-usage-statusbar/market-engine.cjs` | 拼接产物（由 `scripts/build_market.py` 从 `src/market/` 生成） | 主 Agent |
-| `plugins/zcode-token-usage-statusbar/extension-main.cjs` | 挂载：视图 / 插槽 / 命令 / 配置 / 凭据 / 草稿 / MCP 开关 | 02 + 06 |
+| `plugins/zcode-token-usage-statusbar/extension-main.cjs` | 只加一小段挂钩：激活事务内惰性 `require` 并调用挂载模块，失败吞掉 | 02 + 06 |
+| `plugins/zcode-token-usage-statusbar/extension-market.cjs` | 挂载模块：视图 / 插槽 / 命令 / 配置归一 / 凭据 / 芯片文案 / 草稿 / MCP 开关；导出 `createMarketMount(ctx, deps)` | 02 + 06 |
 | `plugins/zcode-token-usage-statusbar/extension-view-market.js` | 原生视图页面（内容是自包含 HTML） | 05 UI |
 | `plugins/zcode-token-usage-statusbar/market_mcp.py` | 可选只读 MCP（标准库，stdio） | 06 Integration |
 | `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs`、`tests/test_market_mcp.py` | 离线回归 | 07 + 08 |
@@ -105,6 +106,29 @@ service.dispose()                 // 同步、幂等：disable + 释放全部资
 | providers | `MARKET_PROVIDER_ADMISSION`；`mktBuildRegistry({ config, admission })` → `{ instruments, providers, routes }` |
 | services | `mktCreateService(deps)` → service |
 | gateway / lifecycle | 只引用上表；gateway 只用 core |
+
+### 4.1b 引擎对外 API（`market-engine.cjs` 的导出；挂载模块只用这一层）
+
+```js
+module.exports = { VERSION, PROTOCOL_VERSION, createMarketLifecycle, connectGateway };
+createMarketLifecycle({ dataPath, now?, log?, budgetStore? }) → L
+  // 宿主设置与传输不在这里注入：配置由挂载模块读宿主设置后用 L.applyConfig 下发；
+  // 传输与登记表由 lifecycle 按跨层符号表在内部装配。
+L.activate(): Promise<void>      // 幂等、不抛；按配置决定参选 owner 还是做 peer
+L.deactivate(): void             // 同步、幂等、≤300ms：fence、中止在途、关网关、清定时器
+L.dispose(): void                // = deactivate + 释放模块级引用
+L.state(): { role, enabled, generation, status, reason? }
+  // role: "none"|"owner"|"peer"；status: "disabled"|"idle"|"starting"|"active"|"failed"|"unsupported"
+L.applyConfig(cfg): void         // cfg = { enabled, providers:{id:{enabled}}, routes, refreshBaseSeconds, mcpEnabled }
+L.query(query, opts?): Promise<MarketResult>
+L.refresh({ scope:"chip"|"watchlist"|"quote", instrumentId? }): Promise<MarketResult[]>
+L.subscribe(demand): handle|null；L.unsubscribe(subscriberId)
+L.health(): HealthSnapshot | { role:"peer", …owner 的快照 } | { role:"none", … }
+L.probe(providerId, capability): Promise<MarketResult>   // 诊断页「测试连接」，有界
+L.setCredential(profileId, value|null): void             // owner：该凭据档代际 fence；peer：no-op
+L.onEvent(cb): () => void        // cb({ type, at, generation, … })；dispose 后不再回调
+connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, request, close }
+```
 
 ### 4.2 网关线上协议（socket / pipe，一次性请求）
 
@@ -263,6 +287,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 
 ## 9. 分发、升级、回滚
 
+- 四个新增的插件目录文件：`market-engine.cjs`（生成）、`extension-market.cjs`、`extension-view-market.js`、`market_mcp.py`。
 - 登记点（以真实代码为准，改动后跑 `python3 sync_plugin.py --check` 与 `--verify-manifests`）：
   `sync_plugin.py` 的 `PLUGIN_ONLY_FILES` 与 `_BUNDLE_BUILDERS`、`release_unpack.py` 的 `PLUGIN_FILES`、
   两份 `plugin.json` 的 `packageLayout.files`（有序数组）、`overlay_install.py` 的 `NATIVE_VIEW_ENTRIES`、
