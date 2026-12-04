@@ -26,8 +26,7 @@
   var ZU_QR_RETRY_MS = 120000;        // 未恢复/通道暂不可用的重试间隔
   var ZU_QR_MAX_ATTEMPTS = 3;         // 到点后最多尝试次数（含首次）
   var ZU_QR_COOLDOWN_MS = 1800000;    // 自动续跑后同会话冷却（防循环）
-  var ZU_QR_PROBE_MS = 300000;        // 挂起期间的额度软刷新节奏（quota-poke，主进程另有 30s 防抖）
-  var ZU_QR_EARLY_MS = 300000;        // 提前续跑的最短挂起时长：给额度数据管道至少一轮刷新
+  var ZU_QR_EARLY_MS = 300000;        // 提前续跑的最短挂起时长（额度数据管道至少一轮刷新后才有可信读数）
   var ZU_QR_WIN_MATCH_MS = 900000;    // fiveHour 窗口与记录重置时刻的匹配带宽
   var ZU_QR_WIN_AHEAD_MS = 300000;    // 窗口重置时刻前移超过该值也算恢复
   var ZU_QR_STALE_PEND_MS = 600000;   // 读回持久化条目时 resetAt 已过期超过该值即丢弃
@@ -37,7 +36,6 @@
   var zuQarTimer = 0, zuQarDeb = 0, zuQarObs = null;
   var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region}
   var zuQarLastFire = {};             // sid → 发送时刻（冷却与 tooltip「已发送」共用）
-  var zuQarLastProbe = 0;             // 上次挂起期软刷新时刻（全局一枚，一次 poke 服务全部挂起条目）
 
   function zuQarEnabled() {
     try {
@@ -123,9 +121,11 @@
    * 否则 stale 数据会变成假阳性早发。 */
   function zuQarQuotaRecovered(resetAt, forEarly) {
     try {
-      if (typeof state !== "object" || !state || !state.data) return true;
+      /* 数据整体缺席（quota_enabled 关 / 无任何源）：到点路径按宿主时刻放行；早发路径 fail-closed——
+       * 「零证据」不构成「明确显示已恢复」（第 4 轮审查 MAJOR-1 实证复现）。 */
+      if (typeof state !== "object" || !state || !state.data) return forEarly ? false : true;
       var quota = state.data.quota;
-      if (!quota || typeof quota !== "object" || !quota.sources || typeof quota.sources !== "object") return true;
+      if (!quota || typeof quota !== "object" || !quota.sources || typeof quota.sources !== "object") return forEarly ? false : true;
       var matched = 0, recovered = 0, sid;
       for (sid in quota.sources) {
         if (!Object.prototype.hasOwnProperty.call(quota.sources, sid)) continue;
@@ -146,9 +146,13 @@
     } catch (e) { return true; }
   }
   /* 单条目的一次尝试。返回后条目要么已终结（移除/标记），要么带新 nextTryAt 等待重试。 */
-  function zuQarAttempt(entry, now) {
-    entry.attempts++;
-    var canRetry = entry.attempts < ZU_QR_MAX_ATTEMPTS;
+  function zuQarAttempt(entry, now, forEarly) {
+    if (forEarly) {
+      entry.earlyAttempts = (entry.earlyAttempts || 0) + 1;   // 早发预算独立（进程内），不烧到点预算
+    } else {
+      entry.attempts++;
+    }
+    var canRetry = (forEarly ? entry.earlyAttempts : entry.attempts) < ZU_QR_MAX_ATTEMPTS;
     var region = entry.region && entry.region.isConnected ? entry.region : zuQarRefind(entry.sid, entry.resetAt);
     if (!region) { zuQarFinish(entry, ""); return; }
     entry.region = region;
@@ -159,19 +163,19 @@
     try { api = input ? input.__zcodeLexicalInputE2E : null; } catch (e) { }
     var ready = false;
     try { ready = !!(input && api && input.getAttribute("data-e2e-lexical-bridge") === "ready"); } catch (e) { }
-    if (!ready) { zuQarDefer(entry, now, canRetry); return; }
+    if (!ready) { zuQarDefer(entry, now, canRetry, forEarly); return; }
     var stop = null;
     try { stop = region.querySelector(ZU_QR_STOP_SEL); } catch (e) { }
     if (stop && stop.isConnected && zuQarShown(stop)) { zuQarFinish(entry, ""); return; }   // 正在生成（可见）：用户已手动续跑，不打断不排队
     var send = null;
     try { send = region.querySelector(ZU_QR_SEND_SEL); } catch (e) { }
-    if (!send || send.disabled) { zuQarDefer(entry, now, canRetry); return; }
+    if (!send || send.disabled) { zuQarDefer(entry, now, canRetry, forEarly); return; }
     var draft = "";
-    try { draft = String(api.getText() || ""); } catch (e) { zuQarDefer(entry, now, canRetry); return; }
+    try { draft = String(api.getText() || ""); } catch (e) { zuQarDefer(entry, now, canRetry, forEarly); return; }
     if (draft.replace(/\s+/g, "")) { zuQarFinish(entry, ""); return; }   // 草稿非空：绝不覆盖
-    if (zuQarConfirmActive() && !zuQarQuotaRecovered(entry.resetAt)) {
+    if (zuQarConfirmActive() && !zuQarQuotaRecovered(entry.resetAt, forEarly)) {
       try { if (typeof pluginRequest === "function") pluginRequest("quota-refresh"); } catch (e) { zuQarFail(); }
-      zuQarDefer(entry, now, canRetry);
+      zuQarDefer(entry, now, canRetry, forEarly);
       return;
     }
     try {
@@ -182,14 +186,23 @@
     } catch (e) {
       FATAL.qrErr = (FATAL.qrErr || 0) + 1;
       FATAL.qrErrLast = String((e && e.stack) || e);
-      zuQarDefer(entry, now, canRetry);
+      zuQarDefer(entry, now, canRetry, forEarly);
     }
   }
   /* 重试排程：attempts 未到顶则 +2min，否则标记放弃（保留供 tooltip 显示，到 KEEP_MS 由对账清）。 */
-  function zuQarDefer(entry, now, canRetry) {
-    if (!canRetry) { entry.st = "gaveup"; zuQarPersist(); return; }
+  function zuQarDefer(entry, now, canRetry, forEarly) {
+    if (!canRetry) {
+      if (forEarly) entry.earlyDone = true;   // 早发预算耗尽：只停早发，到点路径照常武装
+      else entry.st = "gaveup";
+      zuQarPersist();
+      return;
+    }
+    if (forEarly) {
+      entry.earlyNext = now + ZU_QR_RETRY_MS;   // 早发节奏在进程内（earlyNext/earlyAttempts 不落镜像，热重载后重新起算）
+      return;
+    }
     entry.nextTryAt = now + ZU_QR_RETRY_MS;
-    zuQarPersist();   // attempts/nextTry 随排程落盘：3 次尝试预算跨热重载/重注入成立
+    zuQarPersist();   // attempts/nextTry 随排程落盘：到点 3 次预算跨热重载/重注入成立
   }
   /* 条目终结：从挂起列表移除（镜像同步）；st="fired" 已记 lastFire，"" 即静默丢弃。 */
   function zuQarFinish(entry, st) {
@@ -207,21 +220,20 @@
         if (now - (entry.doneAt || 0) > ZU_QR_KEEP_MS) zuQarEntries.splice(i, 1);
         continue;
       }
-      if (now < entry.nextTryAt) {
-        /* 提前恢复探测（重置卡/提前解锁，v600）：「检测到套餐恢复」是本功能契约，恢复不总在
-         * 宿主横幅标定的时刻。挂起满一个探测周期才允许提前（给额度数据管道至少一轮刷新），
-         * 且只在额度展示门开、数据明确显示已恢复时提前续跑；stale 源本就不参与判定（v598）。 */
-        if (now - zuQarLastProbe >= ZU_QR_PROBE_MS && now - entry.recordedAt >= ZU_QR_PROBE_MS) {
-          zuQarLastProbe = now;
-          try { if (zuQarConfirmActive() && typeof pluginRequest === "function") pluginRequest("quota-poke"); } catch (e) { zuQarFail(); }
+      var due = now >= entry.resetAt + ZU_QR_FIRE_BUFFER_MS;
+      if (due) {
+        if (now < entry.nextTryAt) continue;   // 到点重试节奏（+2min/次，attempts 预算）
+        zuQarAttempt(entry, now, false);
+      } else if (!entry.earlyDone && now >= (entry.earlyNext || 0) && now - entry.recordedAt >= ZU_QR_EARLY_MS) {
+        /* 提前恢复检测（重置卡/提前解锁，v600 引入、v603 修正）：依托额度链既有低频轮询（源 TTL
+         * 10 分钟 + 主进程泵兜底），恢复后约 ≤11 分钟内数据转 fresh；「有匹配 fresh 源且全部恢复」
+         * 才早发。数据整体缺席/无匹配/全 stale 都不早发（fail-closed，与到点路径「无匹配按宿主
+         * 时刻放行」有意不同——v600 的 quota-poke 实不触达适配器源，已撤）。早发预算独立（3 次，
+         * 进程内）：耗尽只停早发，到点路径预算重新计。 */
+        if (zuQarConfirmActive() && zuQarQuotaRecovered(entry.resetAt, true)) {
+          zuQarAttempt(entry, now, true);
         }
-        if (zuQarConfirmActive() && now - entry.recordedAt >= ZU_QR_EARLY_MS && zuQarQuotaRecovered(entry.resetAt, true)) {
-          zuQarAttempt(entry, now);
-          if (entry.st === "gaveup") entry.doneAt = now;
-        }
-        continue;
       }
-      zuQarAttempt(entry, now);
       if (entry.st === "gaveup") entry.doneAt = now;
     }
   }

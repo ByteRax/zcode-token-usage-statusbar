@@ -13,6 +13,13 @@ const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extrac
 
 const SRC = readOverlayPart('05-quota-auto-resume.js');
 const BANNER_TEXT = '已达到 5 小时的使用上限。您的限额将在 2026-12-04 15:00:38 重置。';
+/* 动态未来时刻横幅：写死日期的夹具到点即腐烂（第 4 轮审查 MINOR），一律用相对时刻生成 */
+function futureBannerText(minAhead) {
+  const d = new Date(Date.now() + minAhead * 60000);
+  const p2 = (n) => (n < 10 ? '0' + n : '' + n);
+  return '您的限额将在 ' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) +
+    ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()) + ' 重置。';
+}
 
 /* ---------- 极简 DOM 桩（回链字段不可枚举，防差分炸弹） ---------- */
 const SEL_RE = /^\[([a-zA-Z-]+)(?:="([^"]*)")?\]$/;
@@ -410,7 +417,7 @@ test('tooltip 状态行：armed/gaveup/已发送三态与 pane 归属；区外�
 });
 
 test('持久化读回：只采纳当前文档可见且 sid+重置时刻匹配的横幅；过期条目丢弃', () => {
-  const TEXT = '您的限额将在 2026-12-05 09:00:00 重置。';
+  const TEXT = futureBannerText(720);
   const probe = makeSandbox(null);
   const resetAt = probe.zuQarParseReset(TEXT);
   assert.ok(resetAt > Date.now(), '夹具重置时刻应在未来');
@@ -599,7 +606,7 @@ test('ok 且未 stale 的未恢复源仍然否决（AND 语义不受 stale 过�
 });
 
 test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重试预算）', () => {
-  const TEXT = '您的限额将在 2026-12-06 09:00:00 重置。';
+  const TEXT = futureBannerText(240);
   const probe = makeSandbox(null);
   const resetAt = probe.zuQarParseReset(TEXT);
   const sess = buildSession({ bannerText: TEXT, sid: 'session_ntr' });
@@ -618,7 +625,7 @@ test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重�
 });
 
 test('提前恢复探测：挂起满 5 分钟且额度数据已恢复 → 不等横幅时刻提前发送；发了 quota-poke', () => {
-  const sess = buildSession({ bannerText: '您的限额将在 2026-12-06 09:00:00 重置。', sid: 'session_early' });
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_early' });
   const sb = makeSandbox(sess);
   sb.localStorage.setItem('zusage3.autoResume', '1');
   sb.zuQarBoot();
@@ -630,11 +637,11 @@ test('提前恢复探测：挂起满 5 分钟且额度数据已恢复 → 不等
   sb.zuQarProcess(Date.now());
   assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '重置卡提前恢复即提前续跑');
   assert.equal(sb.zuQarEntries.length, 0);
-  assert.ok(sb.__reqs.some((r) => r.action === 'quota-poke'), '挂起期发过软刷新');
+  assert.deepEqual(sb.__reqs, [], '早发不新增任何请求（检测依托既有低频轮询，v603 撤 poke）');
 });
 
 test('提前恢复的门：挂起不足 5 分钟不早发；数据 stale 不早发；额度门关不早发', () => {
-  const FUTURE = '您的限额将在 2026-12-06 11:00:00 重置。';
+  const FUTURE = futureBannerText(180);
   // 挂起 1 分钟 + 已恢复 → 不早发
   let sess = buildSession({ bannerText: FUTURE, sid: 'session_gate1' });
   let sb = makeSandbox(sess);
@@ -668,8 +675,44 @@ test('提前恢复的门：挂起不足 5 分钟不早发；数据 stale 不早�
   sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
   sb.zuQarProcess(Date.now());
   assert.deepEqual(sess.input.api.setCalls, [], '门关时无早发路径');
-  assert.equal(sb.__reqs.filter((r) => r.action === 'quota-poke').length, 0, '门关不发软刷新');
+  assert.deepEqual(sb.__reqs, [], '门关不发任何请求');
   assert.equal(e.st, 'armed');
+});
+
+test('数据整体缺席（无 quota 键）不早发：到点路径才按宿主时刻放行', () => {
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_absent' });
+  const sb = makeSandbox(sess);
+  sb.state.data = {};   // quota_enabled 关 + 无重置徽标链：主进程从不推 quota（第 4 轮审查 MAJOR-1 现场）
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 360000;
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [], '零证据不构成明确恢复');
+  assert.equal(e.st, 'armed');
+});
+
+test('早发预算独立：早发 defer 三次只停早发（earlyDone），不烧到点预算，到点仍可正常发送', () => {
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_eb', bridge: false });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 360000;
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };   // 额度已恢复，仅通道未就绪
+  for (let k = 0; k < 3; k++) {
+    e.earlyNext = Date.now() - 1;   // 模拟时间流逝越过早发重试间隔
+    sb.zuQarProcess(Date.now());
+  }
+  assert.equal(e.st, 'armed', '早发耗尽不 gaveup');
+  assert.equal(e.earlyDone, true);
+  assert.equal(e.attempts, 0, '到点预算未被早发预烧');
+  assert.deepEqual(sess.input.api.setCalls, []);
+  sess.input.setAttribute('data-e2e-lexical-bridge', 'ready');   // 桥就绪 + 到点
+  e.resetAt = Date.now() - 600000;
+  e.nextTryAt = Date.now() - 1;
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '到点路径预算重新计');
 });
 
 test('设置行位置锁（源码）：开关在「ZCode 增强」分区首位，不在「套餐额度」分区、不受 planQuota 白名单拦截', () => {
