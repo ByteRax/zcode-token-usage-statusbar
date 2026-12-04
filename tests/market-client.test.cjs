@@ -553,3 +553,101 @@ test("M26d: a stale failure does not serve the new generation's calendar or flas
     await client.stop();
   }
 });
+
+/* ---------- M26e 旧代迟到的成功不写进新状态 ---------- */
+
+/* 带钩子的传输：respond 返回 { hook: true } 的那次请求，响应体到宏任务里才交付，
+ * 并在它的 end 事件之后立刻调用 onEnd()——把换 Key 精确落在「响应体读完、结算之前」的窗口里。 */
+function hookedTransport(respond, onEnd) {
+  const transport = async (url, opts) => {
+    const res = await respond(url, opts);
+    const stream = new PassThrough();
+    if (res.hook) setImmediate(() => { stream.end(res.body); stream.once("end", onEnd); });
+    else stream.end(res.body);
+    return { statusCode: res.statusCode || 200, headers: res.headers || {}, stream, abort() {} };
+  };
+  return transport;
+}
+
+/* 金十成功应答：握手 + tools/call。toolImpl(工具名, 第几次 tools/call) 返回 { data, hook? } */
+function jin10OkRespond(toolImpl) {
+  let n = 0;
+  return (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.method === "initialize") {
+      return { headers: { "mcp-session-id": "s" }, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jin10", version: "1" } } }) };
+    }
+    if (body.method === "notifications/initialized") return { statusCode: 202, body: "" };
+    n++;
+    const out = toolImpl(body.params.name, n);
+    return {
+      hook: !!out.hook,
+      body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, message: "ok", data: out.data }) }], isError: false } }),
+    };
+  };
+}
+
+test("M26e: a late success from the old generation never lands in the new state", { timeout: 10000 }, async () => {
+  /* 日历：旧代响应体读完的瞬间换 Key，随后迟到成功——不得写进新代缓存 */
+  {
+    let client;
+    const respond = jin10OkRespond((name, n) => ({ data: [{ pub_time: "2026-12-04 20:30", title: n === 1 ? "旧代事件" : "新代事件", star: 4 }], hook: n === 1 }));
+    client = mc.createMarketClient({ apiKey: "sk-a", transport: hookedTransport(respond, () => client.setApiKey("sk-b")) });
+    const stale = await client.calendar();
+    assert.strictEqual(stale.events[0].title, "旧代事件", "旧代调用拿到的是自己的数据");
+    assert.strictEqual((await client.calendar()).events[0].title, "新代事件", "旧代迟到的成功没有写进新代日历缓存");
+    await client.stop();
+  }
+  /* 报价（COPPER 只有金十支持）：迟到成功按 cancelled 记为失败，不报 ok */
+  {
+    let client;
+    const respond = jin10OkRespond((name, n) => ({ data: { code: "COPPER", name: "COPPER", open: "100", high: "130", low: "90", close: n === 1 ? "111" : "222", ups_price: "1", ups_percent: "1", volume: "1000", time: "2026-12-04 15:30" }, hook: n === 1 }));
+    client = mc.createMarketClient({ apiKey: "sk-a", transport: hookedTransport(respond, () => client.setApiKey("sk-b")) });
+    const staleQ = await client.refreshQuotes(["COPPER"]);
+    assert.strictEqual(staleQ.ok.length, 0, "旧代迟到的报价成功不报 ok");
+    assert.strictEqual(staleQ.failed.length, 1);
+    assert.strictEqual(client.snapshot({ codes: ["COPPER"] }).quotes[0].pending, true, "旧代报价没有写进新状态");
+    await client.stop();
+  }
+  /* 分钟线：旧代调用拿到自己的数据，但不写进新代缓存 */
+  {
+    let client;
+    const respond = jin10OkRespond((name, n) => ({ data: { code: "COPPER", name: "COPPER", klines: [{ time: 1767000000, open: "100", high: "130", low: "90", close: n === 1 ? "111" : "222", volume: "10" }] }, hook: n === 1 }));
+    client = mc.createMarketClient({ apiKey: "sk-a", transport: hookedTransport(respond, () => client.setApiKey("sk-b")) });
+    assert.strictEqual((await client.kline("COPPER", 60)).bars[0].close, 111, "旧代调用拿到的是自己的数据");
+    assert.strictEqual((await client.kline("COPPER", 60)).bars[0].close, 222, "旧代迟到的分钟线没有写进新代缓存");
+    await client.stop();
+  }
+  /* 快讯（东方财富）：迟到成功以 cancelled 结束，不把新代数据当自己的成功返回 */
+  {
+    let client;
+    let n = 0;
+    const respond = () => {
+      n++;
+      return { hook: n === 1, body: JSON.stringify({ code: "1", message: "ok", data: { fastNewsList: [{ showTime: "2026-12-04 09:30:00", summary: n === 1 ? "旧代快讯" : "新代快讯" }], sortEnd: "1" } }) };
+    };
+    client = mc.createMarketClient({ transport: hookedTransport(respond, () => client.setApiKey("")) });
+    await assert.rejects(client.flash(), (e) => e.code === "cancelled", "旧代迟到的快讯成功以 cancelled 结束");
+    const freshF = await client.flash();
+    assert.strictEqual(freshF.items[0].content, "新代快讯", "旧代迟到的快讯没有写进新代缓存");
+    await client.stop();
+  }
+});
+
+/* ---------- M26f 旧代的失败不把新代的新鲜报价标成 stale ---------- */
+
+test("M26f: a stale failure does not mark the new generation's fresh quote as stale", { timeout: 10000 }, async () => {
+  const transport = parkedFirstTransport(() => ({ body: 'var hq_str_hf_XAU="2650.35,,,,,,,2641.00,,2026-12-04,15:30:00",' }));
+  const client = mc.createMarketClient({ transport });
+  const stale = client.refreshQuotes(["XAUUSD"]);
+  await new Promise((r) => setImmediate(r));
+  client.setApiKey("");
+  const fresh = await client.refreshQuotes(["XAUUSD"]);   // 新代取到新鲜报价
+  assert.strictEqual(fresh.ok.length, 1);
+  transport.failFirst();                                  // 旧代此刻才失败
+  await stale;
+  const snap = client.snapshot({ codes: ["XAUUSD"] });
+  assert.strictEqual(snap.quotes[0].stale, false, "新代的新鲜报价不被旧代失败标成 stale");
+  assert.strictEqual(snap.error, null, "旧代的失败错误也不写入新状态");
+  await client.stop();
+});

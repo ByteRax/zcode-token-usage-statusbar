@@ -410,6 +410,7 @@ function createMarketClient(opts) {
       } else if (!(flashStore.at && now() - flashStore.at < MARKET_TTL.flashMs)) {
         await fetchFlashPage(null, call, gen);
       }
+      if (!isCurrent(gen)) throw mktErr("cancelled", "客户端状态已变更");   // 旧代在途：不把新代快讯当自己的成功返回
       return flashSnapshot(null);
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
