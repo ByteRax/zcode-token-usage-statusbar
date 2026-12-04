@@ -274,3 +274,22 @@ test("chatModelCandidates：同步白名单——带 key 的自定义供应商 �
   assert.deepEqual(mp.chatModelCandidates(), list, "可重复调、结果稳定");
   assert.equal(typeof mp.chatComplete, "function", "chatComplete 仍在实例上导出");
 });
+
+/* v593：条目带 providerName——设置页「聊天模型」下拉的分组标签（pet-lib-chat-models 原样透出）。只多这一个字段。 */
+test("chatModelCandidates：条目带 providerName——取供应商显示名；无名供应商为空串；条目仍只有三个字段", () => {
+  const file = tmpCfgPath();
+  const cfg = sampleCfg();
+  cfg.config.providerConfigRules.providerRules[0].config.personalModelIds = ["gpt-4o"];
+  cfg.config.providerConfigRules.providerRules.push({ providerId: "nameless", providerName: "", config: { access: { type: "api-key", apiKey: "sk-x" }, api: { baseUrl: "https://n.example.com", type: "openai-chat-completions" }, personalModelIds: ["m-a"] } });
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  const { mp, calls } = makePuller(file, [], { credentialsPath: path.join(path.dirname(file), "no-such-credentials.json") });
+  const list = mp.chatModelCandidates();
+  assert.equal(calls.length, 0, "零联网");
+  const mine = list.filter((m) => m.providerId === "custom-relay");
+  assert.deepEqual(mine.map((m) => m.modelId), ["gpt-4o"]);
+  assert.ok(mine.every((m) => m.providerName === "我的中转"), "自定义供应商取 providerName：" + JSON.stringify(mine));
+  const unnamed = list.filter((m) => m.providerId === "nameless");
+  assert.deepEqual(unnamed.map((m) => m.modelId), ["m-a"]);
+  assert.ok(unnamed.every((m) => m.providerName === ""), "无名供应商 → 空串：" + JSON.stringify(unnamed));
+  assert.ok(list.every((m) => Object.keys(m).sort().join(",") === "modelId,providerId,providerName"), "条目只有三个字段：" + JSON.stringify(list[0]));
+});

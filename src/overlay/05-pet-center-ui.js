@@ -25,6 +25,12 @@ var zuPetCenterStaticAd = null;    /* 未上场素材静态预览 adapter（离�
 var zuPetCenterPeekTimer = 0;      /* 「发送测试通知」让位计时（0=没在让位） */
 var zuPetCenterPeekPanel = null;   /* 让位期间被临时隐藏的设置面板 / 遮罩 */
 var zuPetCenterPeekBackdrop = null;
+/* 「聊天模型」下拉的可用模型白名单缓存（v593）：list=最近一次成功列表；at=取到时刻；loading=在途；
+ * serial=代际（dispose 递增，迟到回执丢弃）；failed=最近一次失败；unavailable=主进程没有这个能力；nextAt=失败后的退避时刻；
+ * chatOk=聊天能力就绪（caps.chat.supported，每拍现读） */
+var zuPetCenterModels = { list: null, at: 0, loading: false, serial: 0, failed: false, unavailable: false, nextAt: 0, chatOk: false };
+var ZU_PET_CENTER_MODELS_TTL_MS = 5 * 60 * 1000;
+var ZU_PET_CENTER_MODELS_RETRY_MS = 30 * 1000;
 var ZU_PET_CENTER_PER_PAGE = 6;
 /* 依赖关闭即禁用子控件（值保留，specs/smart-pet-center-ui.md §5）：子路径 → 依赖父路径 */
 var ZU_PET_CENTER_DEPS = {
@@ -149,11 +155,9 @@ function zuPetCenterSettingsHtml() {
     '</div></details>' +
     '<details class="zu-pet3-det"><summary>' + L("聊天与人设", "Chat & persona") + '</summary><div class="zu-pet3-detbody">' +
     '<div class="zu-pet3-chat-status" role="status"></div>' +
-    petCenterBhvRow("chat.mode", "sel", L("聊天模型", "Chat model"), L("跟随当前可验证模型，或独立选择。", "Follow the current model, or pick one."), "follow") +
+    petCenterModelRow() +
     petCenterBhvRow("chat.historyRounds", "range", L("携带历史轮数", "History rounds"), L("0–20 轮。", "0–20 rounds."), 6) +
     petCenterBhvRow("chat.outputLimit", "range", L("输出预算", "Output budget"), L("64–1024 token。", "64–1024 tokens."), 512) +
-    petCenterBhvRow("chat.providerId", "text", L("固定模型的供应商", "Fixed-model provider"), L("选「固定模型」时必填；须是可用模型白名单内的供应商 id。", "Required for Fixed model; must be a whitelisted provider id."), "") +
-    petCenterBhvRow("chat.modelId", "text", L("固定模型的模型名", "Fixed-model id"), L("须是可用模型白名单内的模型 id。", "Must be a whitelisted model id."), "") +
     '</div></details>' +
     '<details class="zu-pet3-det"><summary>' + L("天气与隐私", "Weather & privacy") + '</summary><div class="zu-pet3-detbody">' +
     /* F 的 zuPetEnv.mountSettings 挂载点（集成裁决）：分片在场即挂完整天气隐私面板——城市输入、同名候选消歧、
@@ -181,12 +185,19 @@ function petCenterBhvRow(path, kind, title, note, dft) {
   var ctl;
   if (kind === "chk") ctl = '<input type="checkbox" class="zu-pet3-chk"' + attr + (dft === true ? " checked" : "") + ' aria-label="' + petCenterEscAttr(title) + '">';
   else if (kind === "sel") ctl = '<select class="zu-pet3-sel"' + attr + ' aria-label="' + petCenterEscAttr(title) + '"></select>';
-  else if (kind === "text") ctl = '<input type="text" class="zu-pet3-text" maxlength="120" autocomplete="off"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   else ctl = '<input type="range" class="zu-pet3-range"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   var n = note ? '<em>' + petCenterEscHtml(note) + '</em>' : "";
   /* 数值滑块行带实时读数（拖动时就看得到现在是多少） */
   var ttl = kind === "range" ? '<span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(title) + '</span>' : petCenterEscHtml(title);
   return '<label class="zu-pet3-row">' + ctl + '<span>' + ttl + n + '</span></label>';
+}
+/* 「聊天模型」一个下拉（v593，specs/smart-pet-center-ui.md §5）：第一项跟随当前模型，其后按供应商分组列出主进程
+ * 白名单里的全部可用模型。不带 data-bcfg——选项异步到达，回填与写回都是 chat.mode / providerId / modelId
+ * 三键联动，不走通用 sel 的单路径回填。提示行 .zu-pet3-modelsel-note 随状态换文案（petCenterSyncModelSel）。 */
+function petCenterModelRow() {
+  var title = L("聊天模型", "Chat model");
+  return '<label class="zu-pet3-row"><select class="zu-pet3-modelsel" aria-label="' + petCenterEscAttr(title) + '"></select><span>' + petCenterEscHtml(title) +
+    '<em class="zu-pet3-modelsel-note"></em></span></label>';
 }
 /* 转义小 helper：petLibEsc 走 gt/quote；这里统一 gt+quote（属性位），纯文本位 gt 也无害 */
 function petCenterEscHtml(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v); }
@@ -864,12 +875,12 @@ function petCenterSyncBhv(sec) {
   var chks = root.querySelectorAll(".zu-pet3-chk");
   var sels = root.querySelectorAll(".zu-pet3-sel");
   var ranges = root.querySelectorAll(".zu-pet3-range");
-  var texts = root.querySelectorAll(".zu-pet3-text");
   var i;
   for (i = 0; i < chks.length; i++) petCenterSyncBhvCtl(chks[i], docObj, "chk");
   for (i = 0; i < sels.length; i++) petCenterSyncBhvCtl(sels[i], docObj, "sel");
   for (i = 0; i < ranges.length; i++) petCenterSyncBhvCtl(ranges[i], docObj, "range");
-  for (i = 0; i < texts.length; i++) petCenterSyncBhvCtl(texts[i], docObj, "text");
+  petCenterModelsEnsure(bhv);
+  petCenterSyncModelSel(root, bhv, docObj);
   /* 门面缺失/等待加载的中性提示（每卡一条；夹具种子缺节点时就地补） */
   var pane = root.querySelector(".zu-pet3-paneset") || root;
   var missing = !bhv || docObj == null;
@@ -936,10 +947,6 @@ function petCenterSyncBhvCtl(el, docObj, kind) {
       }
       el.value = String(v);
     }
-  } else if (kind === "text") {
-    var tv = typeof v === "string" ? v : "";
-    /* 正在输入的框不回填（否则每拍同步会吃掉用户刚敲的字） */
-    if (el.value !== tv && !(typeof document !== "undefined" && document && document.activeElement === el)) el.value = tv;
   } else {
     petCenterRangeBounds(el, path);   // 先界后值：value 超出 max 会被浏览器钳到旧上界
     if (typeof v === "number" && isFinite(v)) el.value = String(v);
@@ -949,7 +956,6 @@ function petCenterSyncBhvCtl(el, docObj, kind) {
 var ZU_PET_CENTER_SEL_OPTS = {
   "whisper.mode": [["quiet", "安静", "Quiet"], ["normal", "普通", "Normal"], ["lively", "活泼", "Lively"], ["custom", "自定义", "Custom"]],
   "physics.preset": [["steady", "稳重", "Steady"], ["bouncy", "Q弹", "Bouncy"], ["playful", "欢乐", "Playful"]],
-  "chat.mode": [["follow", "跟随当前模型", "Follow current model"], ["fixed", "固定模型", "Fixed model"]],
   "weather.mode": [["manual", "手动城市", "Manual city"], ["ip", "IP 粗定位", "Coarse IP"]],
   "sleep.poseSet": [["random", "随机", "Random"], ["crouch", "蹲睡", "Crouch"], ["prone", "趴睡", "Prone"]]
 };
@@ -964,6 +970,155 @@ function petCenterFillSel(el, path) {
     o.textContent = L(opts[i][1], opts[i][2]);
     el.appendChild(o);
   }
+}
+/* ---------- 「聊天模型」一个下拉：选项值 follow＝跟随当前模型，其余为 JSON [providerId, modelId] ---------- */
+var ZU_PET_CENTER_MODEL_FOLLOW = "follow";
+function petCenterModelKey(pid, mid) { return JSON.stringify([String(pid), String(mid)]); }
+/* 列表 → 按供应商分组（首次出现的顺序）；组内只差大小写的重复写法只留先出现的（套餐模型的规范写法在前）。
+ * 供应商名是用户配置里的上游数据，只进 textContent / label 属性，不拼 HTML。 */
+function petCenterModelGroups(list) {
+  var groups = [], byPid = Object.create(null);
+  for (var i = 0; list && i < list.length; i++) {
+    var m = list[i];
+    if (!m || typeof m.providerId !== "string" || !m.providerId || typeof m.modelId !== "string" || !m.modelId) continue;
+    var g = byPid[m.providerId];
+    if (!g) {
+      g = { providerId: m.providerId, name: typeof m.providerName === "string" ? m.providerName : "", models: [], seen: Object.create(null) };
+      byPid[m.providerId] = g;
+      groups.push(g);
+    }
+    var low = m.modelId.toLowerCase();
+    if (g.seen[low]) continue;
+    g.seen[low] = true;
+    g.models.push(m.modelId);
+  }
+  return groups;
+}
+/* 已存的一对在分组里的规范写法（大小写不敏感）；不在返回 null */
+function petCenterModelFind(groups, pid, mid) {
+  var want = String(mid).toLowerCase();
+  for (var i = 0; i < groups.length; i++) {
+    if (groups[i].providerId !== pid) continue;
+    for (var j = 0; j < groups[i].models.length; j++) if (groups[i].models[j].toLowerCase() === want) return groups[i].models[j];
+  }
+  return null;
+}
+/* 重建选项。签名（分组 + 已存但不在列表的一对 + 语言）不变就不碰 DOM——每次回填都重建会把用户正打开的原生菜单
+ * 关掉。多于一个供应商时选项文字带供应商名（收起状态下也看得出是哪家的模型）；savedPair 是 mode=fixed 而不在
+ * 列表里的那一对，原样留一组给它显示，不悄悄改写用户已存的配置。 */
+function petCenterModelSelRender(el, groups, savedPair) {
+  var doc = typeof document !== "undefined" ? document : null;
+  if (!doc || !doc.createElement) return;
+  var sig = JSON.stringify([groups, savedPair, L("zh", "en")]);
+  if (el.__zuSig === sig) return;
+  el.__zuSig = sig;
+  petCenterClearChildren(el);
+  var follow = doc.createElement("option");
+  follow.value = ZU_PET_CENTER_MODEL_FOLLOW;
+  follow.textContent = L("跟随当前模型", "Follow current model");
+  el.appendChild(follow);
+  var multi = groups.length > 1;
+  for (var i = 0; i < groups.length; i++) {
+    var g = groups[i], grp = doc.createElement("optgroup"), label = g.name || g.providerId;
+    grp.setAttribute("label", label);
+    for (var j = 0; j < g.models.length; j++) {
+      var o = doc.createElement("option");
+      o.value = petCenterModelKey(g.providerId, g.models[j]);
+      o.textContent = multi ? g.models[j] + " · " + label : g.models[j];
+      grp.appendChild(o);
+    }
+    el.appendChild(grp);
+  }
+  if (savedPair) {
+    var sg = doc.createElement("optgroup");
+    sg.setAttribute("label", L("已保存（不在可用列表）", "Saved (not in the available list)"));
+    var so = doc.createElement("option");
+    so.value = petCenterModelKey(savedPair[0], savedPair[1]);
+    so.textContent = (savedPair[1] || "—") + (savedPair[0] ? " · " + savedPair[0] : "");
+    sg.appendChild(so);
+    el.appendChild(sg);
+  }
+}
+function petCenterSyncModelSel(root, bhv, docObj) {
+  var el = root.querySelector(".zu-pet3-modelsel");
+  if (!el) return;
+  var note = el.parentNode && typeof el.parentNode.querySelector === "function" ? el.parentNode.querySelector(".zu-pet3-modelsel-note") : null;
+  el.disabled = !bhv || docObj == null;
+  var chat = docObj && docObj.chat && typeof docObj.chat === "object" && !Array.isArray(docObj.chat) ? docObj.chat : {};
+  var fixed = chat.mode === "fixed";
+  var savedPair = fixed ? [typeof chat.providerId === "string" ? chat.providerId : "", typeof chat.modelId === "string" ? chat.modelId : ""] : null;
+  var st = zuPetCenterModels;
+  var groups = petCenterModelGroups(st.list || []);
+  var canon = savedPair && savedPair[1] ? petCenterModelFind(groups, savedPair[0], savedPair[1]) : null;
+  petCenterModelSelRender(el, groups, fixed && !canon ? savedPair : null);
+  var want = fixed ? petCenterModelKey(savedPair[0], canon || savedPair[1]) : ZU_PET_CENTER_MODEL_FOLLOW;
+  if (el.value !== want) el.value = want;
+  var text;
+  if (!bhv) text = petCenterFacadeMissing();
+  else if (docObj == null) text = petCenterCfgWait();
+  else if (!st.chatOk) text = petCenterFacadeMissing();
+  else if (st.unavailable) text = L("可用模型列表需更新主进程后可用。", "The model list needs an updated main process.");
+  else if (fixed && !canon && st.list) text = L("已保存的固定模型不在可用列表里，聊天会报模型不可用；请重新选择或改为跟随。", "The saved fixed model is not in the available list, so chat will report it unavailable. Pick another or follow the session.");
+  else if (st.failed) text = L("可用模型列表读取失败，稍后自动重试。", "Could not read the model list; retrying later.");
+  else if (!st.list) text = L("正在读取可用模型…", "Loading available models…");
+  else if (!groups.length) text = L("没有可选的模型：需要带 API Key 的自定义供应商，或凭据可用的套餐；仍可跟随当前模型。", "No selectable models: add a custom provider with an API key, or use a plan you are signed in to. You can still follow the current model.");
+  else text = L("跟随当前会话的模型，或从可用模型里固定一个。", "Follow the session's model, or pin one from the list.");
+  if (note && note.textContent !== text) note.textContent = text;
+}
+/* 聊天能力是否就绪（caps.chat.supported）：旧主进程没有 deps.chatComplete/chatModels 时为 false */
+function petCenterChatOk(bhv) {
+  if (!bhv || typeof bhv.caps !== "function") return false;
+  try { var caps = bhv.caps(); return !!(caps && caps.chat && caps.chat.supported === true); } catch (e) { return false; }
+}
+/* 拉取可用模型白名单（只读，主进程同步零联网）：缓存 5 分钟；失败退避 30 秒；同一时刻至多一条在途。
+ * 聊天能力缺席（旧主进程）时不发——发了也只会回 model_unavailable，提示行照旧说明原因。 */
+function petCenterModelsEnsure(bhv) {
+  var st = zuPetCenterModels;
+  st.chatOk = petCenterChatOk(bhv);   /* 每拍现读（便宜）：提示行据此说话 */
+  if (st.loading) return;
+  var now = Date.now();
+  if (now < st.nextAt) return;   /* 失败后的退避对「有旧列表」同样生效 */
+  if (st.list && now - st.at < ZU_PET_CENTER_MODELS_TTL_MS) return;
+  if (!st.chatOk || typeof zuPetClient === "undefined" || !zuPetClient || typeof zuPetClient.request !== "function") return;
+  st.loading = true;
+  var serial = ++st.serial;
+  zuPetClient.request("pet-lib-chat-models", {}, function (res) {
+    if (serial !== st.serial) return;   /* dispose 之后的迟到回执：不再回填 */
+    st.loading = false;
+    if (res && res.ok === true && Array.isArray(res.models)) {
+      st.list = res.models;
+      st.at = Date.now();
+      st.failed = false;
+      st.unavailable = false;
+    } else {
+      st.failed = true;
+      st.nextAt = Date.now() + ZU_PET_CENTER_MODELS_RETRY_MS;
+      st.unavailable = !!(res && (res.error === "model_unavailable" || res.error === "unsupported" || res.kind === "unsupported"));
+    }
+    petCenterResync();
+  });
+}
+/* 选「跟随」只写 chat.mode（已存的供应商 / 模型原样保留，切回固定不用重选）；选某个模型一次写三键，恒配套 */
+function petCenterModelSelChange(e) {
+  var t = e && e.target;
+  if (!t || !t.classList || !t.classList.contains("zu-pet3-modelsel")) return;
+  var bhv = petCenterBhv();
+  if (!bhv || typeof bhv.setCfg !== "function") return;
+  var patch = null;
+  if (t.value === ZU_PET_CENTER_MODEL_FOLLOW) {
+    patch = { "chat.mode": "follow" };
+  } else {
+    var pair = null;
+    try {
+      var p = JSON.parse(String(t.value));
+      if (Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && p[0] && typeof p[1] === "string" && p[1]) pair = p;
+    } catch (eJ) { pair = null; }
+    if (!pair) { petCenterResync(); return; }   /* 没有选中项：按权威文档回填 */
+    patch = { "chat.mode": "fixed", "chat.providerId": pair[0], "chat.modelId": pair[1] };
+  }
+  bhv.setCfg(patch, function (res) {
+    if (res && res.ok === false) petCenterResync();
+  });
 }
 function petCenterNotifyReply(res, root) { petCenterNotifyResult(root, petCenterNotifyReplyText(res)); }
 function petCenterSyncNotify(root, bhv) {
@@ -1016,15 +1171,10 @@ function petCenterBhvChange(e) {
   if (!path) return;
   var bhv = petCenterBhv();
   if (!bhv || typeof bhv.setCfg !== "function") return;
-  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : t.classList && t.classList.contains("zu-pet3-text") ? "text" : "range";
+  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : "range";
   var patch = {};
   if (kind === "chk") patch[path] = t.checked === true;
   else if (kind === "sel") patch[path] = String(t.value == null ? "" : t.value);
-  else if (kind === "text") {
-    /* 可空字符串路径：清空 = null（petBhvTStrNull 的空值语义），首尾空白不入库 */
-    var sv = String(t.value == null ? "" : t.value).trim();
-    patch[path] = sv || null;
-  }
   else {
     var n = parseInt(t.value, 10);
     if (!isFinite(n)) return;
@@ -1169,19 +1319,19 @@ function petCenterWire(root) {
   var bhChk = root.querySelectorAll(".zu-pet3-chk");
   var bhSel = root.querySelectorAll(".zu-pet3-sel");
   var bhRange = root.querySelectorAll(".zu-pet3-range");
-  var bhText = root.querySelectorAll(".zu-pet3-text");
   var allBhv = [];
   var gi;
   for (gi = 0; gi < bhChk.length; gi++) allBhv.push(bhChk[gi]);
   for (gi = 0; gi < bhSel.length; gi++) allBhv.push(bhSel[gi]);
   for (gi = 0; gi < bhRange.length; gi++) allBhv.push(bhRange[gi]);
-  for (gi = 0; gi < bhText.length; gi++) allBhv.push(bhText[gi]);
   for (var b = 0; b < allBhv.length; b++) {
     try { allBhv[b].addEventListener("change", petCenterBhvChange); } catch (eB) { }
   }
   for (var br = 0; br < bhRange.length; br++) {   // 滑块拖动过程中实时读数（落盘仍在 change）
     try { bhRange[br].addEventListener("input", petCenterBhvInput); } catch (eI) { }
   }
+  var modelSel = root.querySelector(".zu-pet3-modelsel");
+  if (modelSel) modelSel.addEventListener("change", petCenterModelSelChange);
 }
 function petCenterSyncSettings(sec) {
   petCenterSyncDisplay(sec);
@@ -1235,6 +1385,8 @@ var zuPetCenter = {
     if (zuPetCenterCfgUn) { try { zuPetCenterCfgUn(); } catch (e1) { } zuPetCenterCfgUn = null; }
     zuPetCenterStopPreview();
     petCenterCloseDlg();
+    zuPetCenterModels.serial++;   /* 在途的模型列表回执作废（缓存本身留给下一次打开设置） */
+    zuPetCenterModels.loading = false;
     zuPetCenterSec = null;
   }
 };

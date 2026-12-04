@@ -681,7 +681,9 @@
    * 的每次请求都查这张表——不查表等于任意模型都能经宠物聊天外发。来源零联网、便宜、可重复调：
    *   自定义 api-key 供应商 = listProviders() 列出且带 key 的 × 规则里已声明的模型（personalModelIds/modelOrder）；
    *   套餐源 = 凭据可用（planListable）才被列出 × 宿主官方 GLM 规范名单（规范大小写 + 小写两种写法都收，
-   *   会话快照里的写法不保证与规范一致）。端点是否真的开放该模型由 chatComplete 的失败回执表达，白名单不保证 200。 */
+   *   会话快照里的写法不保证与规范一致）。端点是否真的开放该模型由 chatComplete 的失败回执表达，白名单不保证 200。
+   * 条目带 providerName（v593：供应商显示名，缺则空串）——只给设置页「聊天模型」下拉当分组标签；聊天服务的
+   * modelListed 只比对 providerId/modelId，宠物聊天服务经 pet-lib-chat-models 把这张表原样透出（三个字段，无 Key）。 */
   function chatModelCandidates() {
     const out = [];
     let providers = [];
@@ -691,12 +693,13 @@
       const pid = planAliasId(pv.id);
       const isPlan = !!PLAN_SOURCES[pid];
       if (!isPlan && !pv.hasKey) continue;
+      const pname = typeof pv.name === "string" ? pv.name : "";
       const ids = Array.isArray(pv.modelIds) ? pv.modelIds.filter((m) => typeof m === "string" && m) : [];
       if (isPlan) for (const mid of OFFICIAL_GLM_MODEL_IDS) if (!ids.includes(mid)) ids.push(mid);
       for (const mid of ids) {
-        if (!out.some((m) => m.providerId === pid && m.modelId === mid)) out.push({ providerId: pid, modelId: mid });
+        if (!out.some((m) => m.providerId === pid && m.modelId === mid)) out.push({ providerId: pid, modelId: mid, providerName: pname });
         const lower = mid.toLowerCase();
-        if (isPlan && lower !== mid && !out.some((m) => m.providerId === pid && m.modelId === lower)) out.push({ providerId: pid, modelId: lower });
+        if (isPlan && lower !== mid && !out.some((m) => m.providerId === pid && m.modelId === lower)) out.push({ providerId: pid, modelId: lower, providerName: pname });
       }
     }
     return out;

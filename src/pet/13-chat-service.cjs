@@ -47,8 +47,9 @@ const PET_CHAT_REQ_KEYS = {
   "pet-lib-chat-send": ["action", "requestId", "petKey", "text", "model"],
   "pet-lib-chat-cancel": ["action", "requestId"],
   "pet-lib-chat-delete": ["action", "requestId", "petKey", "mode"],
+  "pet-lib-chat-models": ["action", "requestId"],   // v593：只读，可用模型白名单透出（设置页「聊天模型」下拉）
 };
-const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete"];
+const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete", "pet-lib-chat-models"];
 
 /* interfaces.md §1 冻结键正则（含 native: 原生键；00-parse 的 isPetKey 只认库包键，是另一套） */
 const PET_CHAT_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
@@ -609,11 +610,29 @@ function petChatCreate(ctx) {
     return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL })).catch(function () { });
   }
 
+  /* v593：可用模型白名单透出（只读、同步、零联网）——设置页「聊天模型」下拉的选项来源。每一条都必然过 modelListed
+   * （同一张表），所以下拉里选得到的就是聊天用得了的。只回三个字段：不带 Key / Base URL / 端点；形状不合法的条目丢弃。 */
+  function handleChatModels(req, wc, reply) {
+    if (!chatModelsFn) return failReply(reply, petChatFail("model_unavailable"));
+    let list = null;
+    try { list = chatModelsFn(); } catch (e) { list = null; }
+    const models = [];
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || typeof m.providerId !== "string" || !m.providerId || typeof m.modelId !== "string" || !m.modelId) continue;
+        models.push({ providerId: m.providerId, modelId: m.modelId, providerName: typeof m.providerName === "string" ? m.providerName : "" });
+      }
+    }
+    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL, models: models })).catch(function () { });
+  }
+
   function handle(action, req, wc, reply) {
     if (action === "pet-lib-chat-history") return handleChatHistory(req, wc, reply);
     if (action === "pet-lib-chat-send") return handleChatSend(req, wc, reply);
     if (action === "pet-lib-chat-cancel") return handleChatCancel(req, wc, reply);
     if (action === "pet-lib-chat-delete") return handleChatDelete(req, wc, reply);
+    if (action === "pet-lib-chat-models") return handleChatModels(req, wc, reply);
     return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
   }
 

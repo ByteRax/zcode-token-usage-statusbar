@@ -5,6 +5,7 @@
  * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
  * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、
  * 发送测试通知（结果反馈 / 伙伴演出同款气泡与动作 / 设置弹框临时让位与收场）、
+ * 「聊天模型」一个下拉（跟随 + 按供应商分组的可用模型；三键联动写回；已存一对不在列表时原样显示；列表拉取的缓存/退避/能力缺席/dispose）、
  * 数值滑块跟 schema 上下界 + 实时读数 + AI 碎碎念日上限不受开关限制、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
  * 互动设置 Tab）、通知/天气/聊天门面守卫、boot 推送重 sync、dispose。 */
 const test = require('node:test');
@@ -79,6 +80,20 @@ function mkEl(tag, cls, props) {
   el.querySelector = (s) => el.querySelectorAll(s)[0] || null;
   Object.assign(el, props || {});
   return el;
+}
+
+/* v593「聊天模型」一个下拉的真实行结构：label.zu-pet3-row > select.zu-pet3-modelsel + span > em.zu-pet3-modelsel-note。
+ * select.value 按真实浏览器语义：只接受当前选项里存在的值（optgroup 内的也算），否则落空串——迷你 DOM 的 value 是裸属性，
+ * 不这么实现就测不出「选中项其实不在选项里」。__flat() 把 option 摊平（组内的也按顺序列出）。 */
+function mkModelRow() {
+  const sel = mkEl('select', 'zu-pet3-modelsel');
+  let raw = '';
+  const flat = () => { const out = []; sel.children.forEach((c) => { if (c.tagName === 'OPTGROUP') c.children.forEach((o) => out.push(o)); else out.push(c); }); return out; };
+  Object.defineProperty(sel, 'value', { configurable: true, get() { return raw; }, set(v) { raw = flat().some((o) => o.value === String(v)) ? String(v) : ''; } });
+  sel.__flat = flat;
+  const row = mkEl('label', 'zu-pet3-row'); row.appendChild(sel);
+  const sp = mkEl('span'); const note = mkEl('em', 'zu-pet3-modelsel-note'); sp.appendChild(note); row.appendChild(sp);
+  return row;
 }
 
 /* 与 06 mascot 分区结构契约一致的种子 DOM（specs/smart-pet-center-ui.md §2/§3/§4/§5） */
@@ -224,8 +239,7 @@ function seedSettingsPane(settings) {
   ctl2.appendChild(ncat);
   ctl2.appendChild(mkEl('button', 'zu-pet3-notify-test'));
   ctl2.appendChild(mkEl('span', 'zu-pet3-notify-status zu-pet3-notify-result'));   // v591：发送结果反馈位
-  /* 固定模型两行（text）与聊天背景授权开关（集成期补入模板） */
-  ['chat.providerId', 'chat.modelId'].forEach((p) => { const el = mkEl('input', 'zu-pet3-text'); el.setAttribute('data-bcfg', p); ctl2.appendChild(el); });
+  /* 聊天背景授权开关（集成期补入模板） */
   ctl2.appendChild(mkB('weather.chatContextConsent', 'chk'));
   /* F 的 zuPetEnv 面板挂 .zu-pet3-env-host；天气回退行在 .zu-pet3-env-fallback 容器内（本夹具默认无 F 门面，走回退） */
   ctl2.appendChild(mkEl('div', 'zu-pet3-env-host'));
@@ -236,6 +250,7 @@ function seedSettingsPane(settings) {
   sc2.appendChild(ctl2);
   settings.appendChild(sc2);
   const sc3 = mkEl('div', 'zu-settings-card');
+  sc3.appendChild(mkModelRow());   /* v593：「聊天模型」一个下拉（高级配置 › 聊天与人设的首行） */
   [['physics.preset', 'sel'], ['physics.enabled', 'chk'], ['physics.freeThrow', 'chk'], ['sleep.dreamEnabled', 'chk'], ['chat.historyRounds', 'range']].forEach(([p, k]) => {
     const el = mkEl(k === 'sel' ? 'select' : 'input', k === 'sel' ? 'zu-pet3-sel' : k === 'chk' ? 'zu-pet3-chk' : 'zu-pet3-range');
     el.setAttribute('data-bcfg', p);
@@ -648,6 +663,174 @@ test('渲染端 schema 缺席时：滑块按浏览器缺省 0–100、读数照�
   assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '20');
 });
 
+/* ---------- 「聊天模型」一个下拉（v593，specs/smart-pet-center-ui.md §5） ---------- */
+const PLAN = 'account:bigmodel-individual-coding-plan';
+const key = (pid, mid) => JSON.stringify([pid, mid]);
+const MODELS_A = [
+  { providerId: PLAN, modelId: 'GLM-4.6', providerName: 'BigModel Coding Plan' },
+  { providerId: PLAN, modelId: 'glm-4.6', providerName: 'BigModel Coding Plan' },   // 套餐模型的小写写法：与规范写法只差大小写
+  { providerId: PLAN, modelId: 'GLM-4.5-Air', providerName: 'BigModel Coding Plan' },
+  { providerId: 'custom-relay', modelId: 'gpt-4o', providerName: '我的中转' },
+  { providerId: 'host:custom', modelId: 'glm-4.6', providerName: '' },             // 无名供应商 → 组名用 id
+  { providerId: '', modelId: 'bad' }, null, 'junk', { providerId: 'p' },            // 形状不合法：丢弃
+];
+/* zuPetBhv 门面（聊天能力就绪）+ 可控的 zuPetClient.request + 可拨的时钟；回执由用例手动投递 */
+function mkModelCtx(bhvDoc) {
+  const calls = [], reqs = [];
+  let now = 1700000000000;
+  const bhv = { cfg: () => bhvDoc, setCfg: (patch, done) => { calls.push(patch); if (done) done({ ok: true }); }, onCfg: () => () => {}, caps: () => ({ chat: { supported: true } }) };
+  class FakeDate extends Date { static now() { return now; } }
+  const ctx = mkCtx({ zuPetBhv: bhv, zuPetClient: { request: (action, payload, done, ms) => { reqs.push({ action, payload, done, ms }); } }, Date: FakeDate });
+  load(ctx);
+  return { ctx, calls, reqs, advance: (ms) => { now += ms; } };
+}
+const modelSel = (s) => s.settings.querySelectorAll('.zu-pet3-modelsel')[0];
+const modelNote = (s) => modelSel(s).parentNode.querySelector('.zu-pet3-modelsel-note').textContent;
+
+test('聊天模型下拉：选项 = 跟随当前模型 + 按供应商分组（只差大小写的重复只留规范写法、坏条目丢弃、多于一个供应商时带供应商名）；不带 data-bcfg；签名不变不重建选项', () => {
+  const h = mkModelCtx({ chat: { mode: 'follow', providerId: PLAN, modelId: 'GLM-4.6', historyRounds: 6, outputLimit: 512 } });
+  const s = makeSection(h.ctx);
+  h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(h.reqs.length, 1, '首次回填发一条 pet-lib-chat-models');
+  assert.deepEqual([h.reqs[0].action, { ...h.reqs[0].payload }], ['pet-lib-chat-models', {}]);
+  assert.equal(modelSel(s).value, 'follow', 'mode=follow → 选中「跟随当前模型」（即使存着一对固定模型）');
+  assert.equal(modelSel(s).disabled, false);
+  assert.match(modelNote(s), /正在读取可用模型/);
+  h.reqs[0].done({ ok: true, protocol: 1, models: MODELS_A });   // 回执到达 → 重 sync
+  const sel = modelSel(s);
+  assert.deepEqual(sel.children.filter((c) => c.tagName === 'OPTGROUP').map((g) => g.getAttribute('label')), ['BigModel Coding Plan', '我的中转', 'host:custom'], '按供应商分组；无名供应商用 id');
+  assert.deepEqual(sel.__flat().map((o) => [o.value, o.textContent]), [
+    ['follow', '跟随当前模型'],
+    [key(PLAN, 'GLM-4.6'), 'GLM-4.6 · BigModel Coding Plan'],
+    [key(PLAN, 'GLM-4.5-Air'), 'GLM-4.5-Air · BigModel Coding Plan'],
+    [key('custom-relay', 'gpt-4o'), 'gpt-4o · 我的中转'],
+    [key('host:custom', 'glm-4.6'), 'glm-4.6 · host:custom'],
+  ]);
+  assert.equal(sel.__flat().some((o) => o.value === key(PLAN, 'glm-4.6')), false, '小写重复写法不单列');
+  assert.equal(sel.getAttribute('data-bcfg'), null, '不走通用 sel 的单路径回填');
+  assert.match(modelNote(s), /跟随当前会话的模型，或从可用模型里固定一个/);
+  const first = sel.__flat()[1];
+  h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(sel.__flat()[1], first, '签名不变：不重建选项（重建会关掉用户正打开的原生菜单）');
+  assert.equal(h.reqs.length, 1, '缓存期内不再发请求');
+  assert.equal(h.calls.length, 0, '回填不写配置');
+  /* 只有一个供应商时选项文字不带供应商名 */
+  h.advance(5 * 60 * 1000 + 1); h.ctx.zuPetCenter.sync(s.sec);
+  h.reqs[1].done({ ok: true, protocol: 1, models: MODELS_A.slice(0, 3) });
+  assert.deepEqual(modelSel(s).__flat().map((o) => o.textContent), ['跟随当前模型', 'GLM-4.6', 'GLM-4.5-Air']);
+  /* 语言进了签名：切英文即重建 */
+  h.ctx.state.lang = 'en'; h.ctx.zuPetCenter.sync(s.sec);
+  assert.deepEqual(modelSel(s).__flat().map((o) => o.textContent), ['Follow current model', 'GLM-4.6', 'GLM-4.5-Air']);
+  assert.match(modelNote(s), /Follow the session's model/);
+});
+
+test('聊天模型下拉：选模型一次写三键（fixed + 供应商 + 模型）；选跟随只写 chat.mode；三键反推选中项（小写旧值对到规范写法）；不在列表的已存一对原样显示并提示', () => {
+  const h = mkModelCtx({ chat: { mode: 'fixed', providerId: PLAN, modelId: 'glm-4.6', historyRounds: 6, outputLimit: 512 } });
+  const s = makeSection(h.ctx);
+  const sel = modelSel(s);
+  h.ctx.zuPetCenter.sync(s.sec);
+  h.reqs[0].done({ ok: true, protocol: 1, models: MODELS_A });
+  assert.equal(sel.value, key(PLAN, 'GLM-4.6'), '已存的小写写法对到规范写法的选项');
+  assert.equal(sel.__flat().some((o) => o.value === key(PLAN, 'glm-4.6')), false, '不为旧写法单列一项');
+  assert.doesNotMatch(modelNote(s), /不在可用列表/);
+  sel.value = key('custom-relay', 'gpt-4o'); sel.dispatch('change');
+  assert.deepEqual({ ...h.calls[0] }, { 'chat.mode': 'fixed', 'chat.providerId': 'custom-relay', 'chat.modelId': 'gpt-4o' }, '一次补丁三键恒配套');
+  sel.value = 'follow'; sel.dispatch('change');
+  assert.deepEqual({ ...h.calls[1] }, { 'chat.mode': 'follow' }, '跟随只写 mode（已存的一对保留，切回固定不用重选）');
+  sel.value = 'not-an-option'; sel.dispatch('change');
+  assert.equal(h.calls.length, 2, '不是选项的值不写');
+  /* 已存的一对不在列表（供应商丢了 Key / 旧版手填）：原样显示、不改写 */
+  const h2 = mkModelCtx({ chat: { mode: 'fixed', providerId: 'ghost-provider', modelId: 'glm-x' } });
+  const s2 = makeSection(h2.ctx);
+  const sel2 = modelSel(s2);
+  h2.ctx.zuPetCenter.sync(s2.sec);
+  assert.doesNotMatch(modelNote(s2), /不在可用列表/, '列表还没到：不说「不在列表」');
+  h2.reqs[0].done({ ok: true, protocol: 1, models: MODELS_A });
+  const last = sel2.__flat()[sel2.__flat().length - 1];
+  assert.deepEqual([last.value, last.textContent, last.parentNode.getAttribute('label')], [key('ghost-provider', 'glm-x'), 'glm-x · ghost-provider', '已保存（不在可用列表）'], '原样显示已存的一对');
+  assert.equal(sel2.value, key('ghost-provider', 'glm-x'), '选中项不被改写');
+  assert.match(modelNote(s2), /不在可用列表/);
+  assert.equal(h2.calls.length, 0, '不悄悄改写用户已存的配置');
+  /* fixed 但一对为空（旧数据）：仍显示「已保存」那一项，不落到「跟随」冒充 */
+  const h3 = mkModelCtx({ chat: { mode: 'fixed' } });
+  const s3 = makeSection(h3.ctx);
+  const sel3 = modelSel(s3);
+  h3.ctx.zuPetCenter.sync(s3.sec);
+  h3.reqs[0].done({ ok: true, protocol: 1, models: MODELS_A });
+  assert.equal(sel3.value, key('', ''));
+  assert.match(modelNote(s3), /不在可用列表/);
+});
+
+test('聊天模型列表拉取：在途不重复发；缓存 5 分钟；失败退避 30 秒并保留旧列表；model_unavailable → 提示需更新主进程；空列表提示；dispose 后迟到回执作废', () => {
+  const h = mkModelCtx({ chat: { mode: 'follow' } });
+  const s = makeSection(h.ctx);
+  const sel = modelSel(s);
+  const sync = () => h.ctx.zuPetCenter.sync(s.sec);
+  sync();
+  sync();
+  assert.equal(h.reqs.length, 1, '在途期间不重复发');
+  h.reqs[0].done({ ok: true, protocol: 1, models: [] });
+  assert.match(modelNote(s), /没有可选的模型/);
+  assert.equal(sel.value, 'follow', '空列表时仍可跟随');
+  h.advance(5 * 60 * 1000 - 1); sync();
+  assert.equal(h.reqs.length, 1, '5 分钟内不重发');
+  h.advance(2); sync();
+  assert.equal(h.reqs.length, 2, '过期即重发');
+  h.reqs[1].done({ ok: true, protocol: 1, models: MODELS_A });
+  assert.equal(sel.__flat().length, 5, '跟随 + 4 个模型（小写重复写法不单列）');
+  h.advance(5 * 60 * 1000 + 1); sync();
+  h.reqs[2].done({ ok: false, error: 'timeout' });
+  assert.equal(sel.__flat().length, 5, '刷新失败保留上次成功列表');
+  assert.match(modelNote(s), /读取失败/);
+  sync();
+  assert.equal(h.reqs.length, 3, '失败后 30 秒内不重发');
+  h.advance(30 * 1000 + 1); sync();
+  assert.equal(h.reqs.length, 4);
+  h.reqs[3].done({ ok: false, error: 'model_unavailable' });
+  assert.match(modelNote(s), /需更新主进程后可用/);
+  /* 第一条就 model_unavailable：没有列表，只剩跟随 */
+  const h4 = mkModelCtx({ chat: { mode: 'follow' } });
+  const s4 = makeSection(h4.ctx);
+  h4.ctx.zuPetCenter.sync(s4.sec);
+  h4.reqs[0].done({ ok: false, error: 'model_unavailable' });
+  assert.equal(modelSel(s4).__flat().length, 1, '不发明任何选项');
+  assert.equal(modelSel(s4).value, 'follow');
+  assert.match(modelNote(s4), /需更新主进程后可用/);
+  /* dispose 之后的迟到回执：不写入缓存 */
+  const h5 = mkModelCtx({ chat: { mode: 'follow' } });
+  const s5 = makeSection(h5.ctx);
+  h5.ctx.zuPetCenter.sync(s5.sec);
+  assert.equal(h5.reqs.length, 1);
+  h5.ctx.zuPetCenter.dispose();
+  h5.reqs[0].done({ ok: true, protocol: 1, models: MODELS_A });
+  assert.equal(h5.ctx.zuPetCenterModels.list, null, 'dispose 之后的回执不写入缓存');
+  assert.equal(h5.ctx.zuPetCenterModels.loading, false);
+});
+
+test('聊天模型下拉：聊天能力缺席（旧主进程）不发请求、提示需更新主进程、只剩跟随；门面缺失 / 配置未加载时禁用并给中性提示', () => {
+  const reqs = [];
+  const ctx = mkCtx({ zuPetBhv: { cfg: () => ({ chat: { mode: 'follow' } }), setCfg() {}, onCfg: () => () => {}, caps: () => ({ chat: { supported: false, reason: 'restart-required' } }) },
+    zuPetClient: { request: (a, p, d) => { reqs.push(d); } } });
+  load(ctx);
+  const s = makeSection(ctx);
+  ctx.zuPetCenter.sync(s.sec);
+  assert.equal(reqs.length, 0, '能力缺席不发请求');
+  assert.equal(modelSel(s).__flat().length, 1, '只剩跟随');
+  assert.equal(modelSel(s).disabled, false, '下拉本身可用（仍能看能切）');
+  assert.match(modelNote(s), /需更新主进程后可用/);
+  assert.equal(ctx.zuPetCenterModels.chatOk, false);
+  const ctx0 = mkCtx(); load(ctx0);   // 没有 zuPetBhv 门面
+  const s0 = makeSection(ctx0);
+  ctx0.zuPetCenter.sync(s0.sec);
+  assert.equal(modelSel(s0).disabled, true);
+  assert.match(modelNote(s0), /需更新主进程后可用/);
+  const ctx2 = mkCtx({ zuPetBhv: { cfg: () => null, setCfg() {}, onCfg: () => () => {} } }); load(ctx2);   // 门面在、配置未加载
+  const s2 = makeSection(ctx2);
+  ctx2.zuPetCenter.sync(s2.sec);
+  assert.equal(modelSel(s2).disabled, true);
+  assert.match(modelNote(s2), /等待行为配置加载/);
+});
+
 /* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v591，specs/smart-pet-center-ui.md §5） ---------- */
 function notifyHarness(over) {
   const timers = new Map(), cleared = [], says = [], anims = [], tests = [];
@@ -926,7 +1109,7 @@ test('boot：订阅 zuPetClient 推送（view/config）→ 重 sync；dispose �
   assert.ok(ctx.__preview.stop >= 1, 'dispose 停预览');
 });
 
-/* ---------- 集成（主 Agent）：F 天气面板挂载、固定模型文本行、聊天背景授权 ---------- */
+/* ---------- 集成（主 Agent）：F 天气面板挂载、聊天背景授权 ---------- */
 test('集成：zuPetEnv 在场时挂完整天气面板并收起回退行；缺席时回退行可见', () => {
   const mounted = [];
   const ctx = mkCtx({
@@ -956,44 +1139,28 @@ test('集成：zuPetEnv 在场时挂完整天气面板并收起回退行；缺�
   assert.ok(s0.settings.querySelectorAll('.zu-pet3-env-host').length === 1 && s0.settings.querySelectorAll('.zu-pet3-env').length === 0, 'F 缺席：挂载点留空');
 });
 
-test('集成：固定模型文本行回填与提交（trim；清空 = null）；聊天背景授权开关在场', () => {
-  const bhvDoc = {
-    chat: { mode: 'fixed', providerId: 'account:bigmodel-individual-coding-plan', modelId: 'GLM-5.4', historyRounds: 6, outputLimit: 512 },
-    weather: { chatContextConsent: false },
-  };
+test('集成：聊天背景授权开关在场', () => {
+  const bhvDoc = { chat: { mode: 'follow', historyRounds: 6, outputLimit: 512 }, weather: { chatContextConsent: false } };
   const ctx = mkCtx({
-    zuPetBhv: {
-      cfg: () => bhvDoc,
-      setCfg: (patch, done) => { ctx.__setCfgCalls.push(patch); if (done) done({ ok: true }); },
-      onCfg: () => () => {},
-    },
+    zuPetBhv: { cfg: () => bhvDoc, setCfg: (patch, done) => { ctx.__setCfgCalls.push(patch); if (done) done({ ok: true }); }, onCfg: () => () => {} },
   });
   load(ctx);
   const s = makeSection(ctx);
   ctx.zuPetCenter.sync(s.sec);
-  const q = (cls, path) => s.settings.querySelectorAll(cls).filter((el) => el.getAttribute && el.getAttribute('data-bcfg') === path)[0];
-  const prov = q('.zu-pet3-text', 'chat.providerId');
-  const mid = q('.zu-pet3-text', 'chat.modelId');
-  assert.ok(prov && mid, '固定模型的供应商/模型名两行在场（否则「固定模型」无处可选）');
-  assert.deepEqual([prov.value, mid.value, prov.disabled], ['account:bigmodel-individual-coding-plan', 'GLM-5.4', false], '文本回填');
-  mid.value = '  GLM-5.3-FlashX  ';
-  mid.dispatch('change');
-  assert.deepEqual({ ...ctx.__setCfgCalls[0] }, { 'chat.modelId': 'GLM-5.3-FlashX' }, '首尾空白不入库');
-  prov.value = '   ';
-  prov.dispatch('change');
-  assert.deepEqual({ ...ctx.__setCfgCalls[1] }, { 'chat.providerId': null }, '清空 = null（可空字符串路径）');
-  const cc = q('.zu-pet3-chk', 'weather.chatContextConsent');
+  const cc = s.settings.querySelectorAll('.zu-pet3-chk').filter((el) => el.getAttribute('data-bcfg') === 'weather.chatContextConsent')[0];
   assert.ok(cc, '聊天背景授权开关在场（F 的面板只有查询/IP 两项同意）');
   assert.equal(cc.checked, false);
 });
 
-test('集成：模板骨架含天气面板挂载点、聊天背景授权开关与固定模型两行（文本行）', () => {
+test('集成：模板骨架含天气面板挂载点、聊天背景授权开关；聊天模型是一个下拉（v593：没有跟随/固定下拉，也没有两个手填框）', () => {
   const ctx = mkCtx(); load(ctx);
   const html = ctx.zuPetCenterSettingsHtml();
   assert.ok(html.indexOf('class="zu-pet3-env-host"') > 0, '挂载点');
   assert.ok(html.indexOf('class="zu-pet3-env-fallback"') > 0, '回退容器');
   assert.ok(html.indexOf('data-bcfg="weather.chatContextConsent"') > 0, '聊天背景授权开关');
-  assert.ok(/class="zu-pet3-text"[^>]*data-bcfg="chat\.providerId"/.test(html) && /class="zu-pet3-text"[^>]*data-bcfg="chat\.modelId"/.test(html), '固定模型文本行');
+  assert.ok(/<label class="zu-pet3-row"><select class="zu-pet3-modelsel" aria-label="聊天模型"><\/select><span>聊天模型<em class="zu-pet3-modelsel-note"><\/em><\/span><\/label>/.test(html), '聊天模型一个下拉 + 行内提示位');
+  for (const gone of ['data-bcfg="chat.mode"', 'data-bcfg="chat.providerId"', 'data-bcfg="chat.modelId"', 'zu-pet3-text']) assert.equal(html.indexOf(gone), -1, '不再有：' + gone);
+  assert.ok(html.indexOf('class="zu-pet3-modelsel"') < html.indexOf('data-bcfg="chat.historyRounds"'), '下拉在「携带历史轮数」之前（原三格的位置）');
   assert.ok(html.indexOf('class="zu-pet3-env-host"') < html.indexOf('class="zu-pet3-env-fallback"'), '挂载点在回退容器之前');
 });
 

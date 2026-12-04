@@ -65,6 +65,7 @@
 
 - `pet-lib-chat-history`（petKey）→ `{ok, messages, rounds, bytes, budget}`。
 - `pet-lib-chat-send`（petKey, text 1–4000 码点无控制字符, model 可选）→ `{ok, reply:{text, at, source:"model"|"local", usage|null, model}, budget:{date, used, max}, history:{rounds}}`。
+- `pet-lib-chat-models`（只读，键集 `action/requestId`，v593）→ `{ok:true, protocol:1, models:[{providerId, modelId, providerName}]}`：把 `deps.chatModels()` 白名单原样透出给设置页「聊天模型」下拉（specs/smart-pet-center-ui.md §5）——**列表里的每一项都必然通过 `modelListed`**，下拉里选得到的就是聊天用得了的。只含这三个字段（不含 Key、Base URL、端点）；形状不合法的条目丢弃；`deps.chatModels` 缺失 → `{ok:false, error:"model_unavailable"}`。同步、零联网（白名单自身不联网）。
 - 人设 ≤2000 码点（G 侧已验，服务侧再截）；上下文（system+历史+user）总字符 ≤24000，超出从最旧成对丢历史，user 恒保留。
 - 模型来源（无隐式 fallback）：`chat.mode` follow=请求显式 `model`（渲染端取自会话快照）且必须是 `deps.chatModels()` 列表内的 provider/model；fixed=sidecar `chat.providerId/modelId`（未配置 → `model_unavailable`）。列表缺失或不命中 → `model_unavailable`。哨兵 `model:{providerId:"local"}` = 用户显式选择本地台词（独立来源，非 fallback）。`deps.chatComplete` 缺失 → `unavailable`（caps `supported:false, reason:"restart-required"`）。
 - 请求：超时 60s（AbortController+定时器，结算即清+unref）、失败不自动重试、`maxTokens=cfg.chat.outputLimit`（64–1024，默认 512）；并发全局 ≤2、每 pet/窗口 1（超出 → `busy`）；窗口销毁/`pet-lib-chat-cancel`/`dispose`/配置变更（`sync()`）取消；迟到回执不落历史不回执。
@@ -89,6 +90,7 @@
 - 复用 `completePrompt` 的凭据序（v2 条目 key→GLr→zcode 会话 JWT/团队 PAT）、腿序与 open.bigmodel.cn 同账号端点降级（同一模型换端点，非跨模型 fallback）、`classifyProbeStatus`/`maskSecrets`/`readAnthropicStream`/`readEnhanceBody`/`enhanceUnwrapText`、逐腿 AbortController+30s 超时、`redirect:"error"`、usage 解析。
 - 三协议请求体以 `messages` 数组替代固定两元素（openai `messages` / responses `input` / anthropic 去掉顶层 `system`、全量进 `messages`）；无 temperature。返回 `{ok, text, model, serverModel?, usage?}` / `{ok:false, kind, error?, status?}`，与 `completePrompt` 同形状。
 - 在 `createModelPuller()` 返回对象上导出（闭包依赖 `fetchImpl`/`readProviderCfg`，无法进 `module.exports`；见 report 接口异议节）。
+- `chatModelCandidates()`（宠物聊天的同步「可用模型白名单」，同一闭包内导出）：自定义 api-key 供应商 = `listProviders()` 列出且带 key 的 × 规则里已声明的模型（`personalModelIds/modelOrder`）；套餐源 = 凭据可用（`planListable`）才列出 × 宿主官方 GLM 规范名单，规范大小写与小写两种写法都收（会话快照里的写法不保证与规范一致）。条目 `{providerId, modelId, providerName}`——`providerName`（v593 起）是供应商显示名（自定义供应商的 `providerName`，套餐源为 `PLAN_SOURCES[].name`），取不到为空串，只供设置页下拉的分组标签；`modelListed` 只比对前两个键。白名单不保证端点开放该模型（由 `chatComplete` 的失败回执表达）。
 
 ## 5. 渲染端
 

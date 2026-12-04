@@ -576,3 +576,78 @@ test("dispose 中止在途；cancelByWc 只中止本窗", async () => {
   release();
   h.svc.dispose();
 });
+
+/* ---------- v593：可用模型白名单透出（pet-lib-chat-models，只读）——设置页「聊天模型」下拉的选项来源 ---------- */
+
+test("pet-lib-chat-models：白名单原样透出，只含 providerId/modelId/providerName；不触发模型请求", async () => {
+  const f = makeCtx({ chatModels: function () {
+    return [
+      { providerId: "plan:p1", modelId: "glm-x", providerName: "Plan One", apiKey: "sk-leak", baseUrl: "https://secret.example.com" },
+      { providerId: "host:custom", modelId: "m2" },   // 缺 providerName → 空串
+      { providerId: "", modelId: "no-provider" },     // 形状不合法：丢弃
+      { providerId: "p3" },                           // 缺 modelId：丢弃
+      null, "junk", 42,
+    ];
+  } });
+  const res = await call(f.svc, "pet-lib-chat-models", {});
+  assert.equal(res.ok, true);
+  assert.equal(res.protocol, 1);
+  assert.deepEqual(res.models, [
+    { providerId: "plan:p1", modelId: "glm-x", providerName: "Plan One" },
+    { providerId: "host:custom", modelId: "m2", providerName: "" },
+  ]);
+  const wire = JSON.stringify(res);
+  assert.equal(wire.includes("sk-leak"), false, "不透出 Key");
+  assert.equal(wire.includes("secret.example.com"), false, "不透出端点");
+  assert.equal(f.completeCalls(), 0, "只读：不触发任何模型请求");
+});
+
+test("pet-lib-chat-models：透出的每一项都能过 fixed 的 modelListed（下拉里选得到 = 聊天用得了）", async () => {
+  const f = makeCtx();
+  const res = await call(f.svc, "pet-lib-chat-models", {});
+  assert.equal(res.models.length, MODELS.length);
+  for (let i = 0; i < res.models.length; i++) {
+    const m = res.models[i];
+    const h = makeCtx({ cfgDoc: { chat: { mode: "fixed", providerId: m.providerId, modelId: m.modelId } } });
+    const r = await call(h.svc, "pet-lib-chat-send", { petKey: KEY, text: "hi" });
+    assert.equal(r.ok, true, m.providerId + "/" + m.modelId + " 应可用于 fixed 聊天：" + (r.error || ""));
+    assert.equal(h.state.calls.length, 1);
+    assert.equal(h.state.calls[0].pid, m.providerId);
+    assert.equal(h.state.calls[0].mid, m.modelId);
+  }
+});
+
+test("pet-lib-chat-models：deps.chatModels 缺失 → model_unavailable；抛错 / 非数组 → 空列表（不发明选项）", async () => {
+  const off = makeCtx({ chatModels: null });
+  assert.deepEqual(await call(off.svc, "pet-lib-chat-models", {}), { ok: false, error: "model_unavailable" });
+  const bads = [function () { throw new Error("cfg unreadable"); }, function () { return "nope"; }, function () { return null; }];
+  for (let i = 0; i < bads.length; i++) {
+    const h = makeCtx({ chatModels: bads[i] });
+    const r = await call(h.svc, "pet-lib-chat-models", {});
+    assert.deepEqual([r.ok, r.models], [true, []]);
+  }
+});
+
+test("pet-lib-chat-models 经扩展分发器：已登记、键集只认 action/requestId（多键 → invalid）；dispose 后 unsupported", async () => {
+  const tick = () => new Promise(function (r) { setTimeout(r, 10); });
+  assert.deepEqual([...pet.petBhvExtReqKeys()["pet-lib-chat-models"]], ["action", "requestId"]);
+  assert.equal(pet.petBhvExtHasAction("pet-lib-chat-models"), true);
+  assert.ok(pet.PET_CHAT_INTERNALS.ACTIONS.includes("pet-lib-chat-models"), "动作表与键集同源登记");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pet-chat-models-"));
+  const replies = [];
+  const deliver = (wc, requestId, result) => { replies.push({ requestId: requestId, result: JSON.parse(JSON.stringify(result)) }); return Promise.resolve(true); };
+  const deps = { chatComplete: function () { return Promise.resolve({ ok: true, text: "好" }); }, chatModels: function () { return MODELS; } };
+  const ext = pet.petBhvExtAssemble({ root: tmp, push: function () { return Promise.resolve(true); }, deliver: deliver, log: function () { }, deps: deps });
+  try {
+    ext.handle("pet-lib-chat-models", { action: "pet-lib-chat-models", requestId: "m1" }, { id: 1 });
+    await tick();
+    assert.deepEqual(replies.pop(), { requestId: "m1", result: { ok: true, protocol: 1, models: [
+      { providerId: "plan:p1", modelId: "glm-x", providerName: "" }, { providerId: "host:custom", modelId: "m2", providerName: "" }] } });
+    ext.handle("pet-lib-chat-models", { action: "pet-lib-chat-models", requestId: "m2", petKey: "native:g" }, { id: 1 });
+    await tick();
+    assert.deepEqual(replies.pop(), { requestId: "m2", result: { ok: false, error: "invalid" } }, "多余键拒绝");
+  } finally { ext.dispose(); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }
+  ext.handle("pet-lib-chat-models", { action: "pet-lib-chat-models", requestId: "m3" }, { id: 1 });
+  await tick();
+  assert.deepEqual(replies.pop(), { requestId: "m3", result: { ok: false, kind: "unsupported", error: "unsupported" } });
+});
