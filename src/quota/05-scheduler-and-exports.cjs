@@ -242,6 +242,11 @@ function createQuotaClient(opts) {
     st.circuitUntil = 0;   // 成功即闭合熔断
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
+    if (st.id === "bigmodel") {   // 自动核销：评估 + 高水位提频（specs/auto-reset-card.md §3/§5）
+      const hw = autoHighWaterCall();
+      if (hw > 0) st.nextAt = Math.min(st.nextAt, now() + hw);
+      maybeAutoReset("quota_settle");
+    }
     qd.noteSettle(st);   // 套餐额度消耗明细：仅用户开启快照记录时顺带取官方 MCP 日额度
     if (onUpdate) onUpdate();
   }
@@ -364,6 +369,8 @@ function createQuotaClient(opts) {
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
     const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
     for (const id of fixedContextIds) wantedIds.add(id);
+    const keepAlive = autoKeepAliveBigmodel();   // 自动核销保活（specs/auto-reset-card.md §5）
+    if (keepAlive) wantedIds.add("bigmodel");
     for (const id of wantedIds) {
       if (id === "team") {
         const st = stateOf(id);
@@ -376,6 +383,7 @@ function createQuotaClient(opts) {
       const cfg = (j.secrets.sources || {})[a.id] || {};
       if (cfg.enabled === false) continue;
       if (a.id === "anthropic" && cfg.enabled !== true) continue;   // anthropic 仅显式启用（终版契约）
+      if (id === "bigmodel" && keepAlive && !st.ctx) st.ctx = { family: "bigmodel" };   // 保活进入：补 personal 上下文
       set.set(id, { a, st });
     }
     for (const a of ADAPTERS) {
@@ -546,6 +554,8 @@ function createQuotaClient(opts) {
    * stale（同额度链口径），绝不构造假数据。 */
   const RESET_ORIGIN = "https://zcode.z.ai";
   const RESET_LIST_ORIGIN = "https://bigmodel.cn";
+  const RESET_USE_PATH = "/api/v1/coding-plan/reset/use";   // 宿主 useCodingPlanReset 同族核销端点（specs/auto-reset-card.md §1）
+  const AUTO_QUOTA_ORIGIN = "https://bigmodel.cn";          // 两段复核的实时额度来源（与 bigmodel 适配器同源同头）
   const RESET_FAMILIES = [
     { fam: "bigmodel", credKey: "oauth:bigmodel:access_token", listPath: "/api/biz/customer-package-reset/list?targetType=PERSONAL" },
     { fam: "zai", credKey: "oauth:zai:access_token" },
@@ -700,6 +710,7 @@ function createQuotaClient(opts) {
         st.backoffIdx = 0;
         st.nextAt = doneAt + RESET_TTL_MS;
         if (listAttempted) st.listFetchedAt = doneAt;
+        if (famConf.fam === "bigmodel") maybeAutoReset("reset_settle");   // 自动核销评估（specs/auto-reset-card.md）
       }).catch((e) => {
         if (!resetGateOpen() || resetStates.get(famConf.fam) !== st || ep !== st.epoch) return;
         if (syncResetCredential(st, resolveResetCred(famConf))) { if (onUpdate) onUpdate(); return; }
@@ -739,6 +750,205 @@ function createQuotaClient(opts) {
     }
     if (poked) tickReset(false);
     return poked;
+  }
+
+  /* ---------- 自动使用 5 小时重置卡（specs/auto-reset-card.md，显式 opt-in，默认关） ----------
+   * 决策纯函数与配置规范化在 05-auto-reset.cjs；本节持状态与执行器。端点为宿主同族
+   * POST /api/v1/coding-plan/reset/use（body 只有 idempotency_key + reset_type，服务端
+   * 自选卡），鉴权与 reset/status 完全同款（resolveResetCred 产物）。配置自读
+   * runtimeDir/config.json 的 auto_reset_card 键（只读 + mtime/size 缓存，损坏 fail-closed）；
+   * dry_run 走完整判定与两段复核但绝不发写请求。两段复核：命中后实时重查额度与 status，
+   * 复跑 evaluateAutoReset 仍命中才 POST——绝不拿缓存烧卡。 */
+  const autoCfgRead = createAutoResetConfigReader(() => (o.runtimeDir || ""), readFile);   // 直接读 o：j 上无 runtimeDir（切片沙箱/旧装配缺省禁用，fail-closed）
+  const autoSt = { inFlight: 0, inFlightSeq: 0, ctl: null, disposed: false, cooldownUntil: 0,
+    frozen: false, frozenReason: "", consecFails: 0, nextRetryAt: 0, idemKey: "",
+    lastDecision: null, lastResult: null };
+  function autoQuotaSnapshot(t) {
+    const st = states.get("bigmodel");
+    if (!st) return null;
+    return { status: st.status, stale: !!(st.fetchedAt && t - st.fetchedAt > TTL_MS),
+      credSource: st.cred ? st.cred.source : "", isTeam: !!(st.ctx && st.ctx.team),
+      fiveHour: st.value && st.value.windows ? st.value.windows.fiveHour || null : null };
+  }
+  function autoResetSnapshot(t) {
+    const famConf = RESET_FAMILIES[0];
+    const st = resetStates.get(famConf.fam);
+    const cred = resolveResetCred(famConf);
+    return {
+      status: st ? st.status : "idle",
+      stale: !!(st && st.fetchedAt && t - st.fetchedAt > RESET_TTL_MS),
+      isTeam: !!(cred && cred.team), hasOauthJwt: !!(cred && !cred.decryptFailed && cred.oauth && cred.jwt),
+      cards: st && st.value ? st.value.fiveHour || [] : [],
+      lastUsedAt: st && st.value && st.value.lastUsedAt ? st.value.lastUsedAt : 0,
+    };
+  }
+  /* 自动核销保活（specs/auto-reset-card.md §5）：auto_reset_card 开启、两开关都开、且本机有
+   * BigModel 个人 OAuth + zcodejwttoken 时，即使焦点 pane 已切到别的模型也继续轮询 bigmodel
+   * 额度源——否则「卡快到期就烧掉」在换模型时静默失效（2026-12-04 真机实证：切到 MiniMax 后
+   * bigmodel 源被 deactivateSource 撤销，判定恒 stale_data）。⚙ 显式禁用（enabled:false）与
+   * quota_enabled / reset_badge_enabled 关闭一律不保活；团队模式与无宿主 OAuth 不保活。 */
+  function autoKeepAliveBigmodel() {
+    if (autoSt.disposed) return false;
+    const cfg = autoCfgRead();
+    if (cfg.enabled !== true || !quotaOn() || !resetOn()) return false;
+    const cred = resolveResetCred(RESET_FAMILIES[0]);
+    return !!(cred && !cred.decryptFailed && cred.oauth && cred.jwt && !cred.team);
+  }
+  function autoThaw() {   // 凭据变化或开关重开时重置止损态（A 类解冻契约，spec §4）
+    autoSt.frozen = false; autoSt.frozenReason = ""; autoSt.consecFails = 0;
+    autoSt.nextRetryAt = 0; autoSt.idemKey = "";
+  }
+  function maybeAutoReset(trigger) {
+    if (autoSt.disposed || autoSt.inFlight || now() < autoSt.nextRetryAt) return;
+    const cfg = autoCfgRead();
+    if (cfg.enabled !== true && (autoSt.frozen || autoSt.consecFails || autoSt.nextRetryAt)) autoThaw();
+    const t = now();
+    const input = { cfg, nowMs: t, quotaOn: quotaOn(), resetOn: resetOn(),
+      quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
+      guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
+    const d = evaluateAutoReset(input);
+    autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
+      percent: d.decision ? d.decision.percent : null,
+      resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
+      cardRemainMs: d.decision ? d.decision.cardRemainMs : null };
+    if (!d.ok) return;
+    if (cfg.dryRun) {   // 验证模式：全判定不落写请求（spec §2）
+      autoSt.lastResult = { dryRun: true, at: t, wouldUse: true, percent: d.decision.percent,
+        resetRemainMs: d.decision.resetRemainMs, cardRemainMs: d.decision.cardRemainMs };
+      log("quota auto-reset: dry-run would use 5h card (percent", d.decision.percent,
+        "reset in", Math.round(d.decision.resetRemainMs / 60000) + "m, card expires in",
+        Math.round(d.decision.cardRemainMs / 60000) + "m)");
+      if (onUpdate) onUpdate();
+      return;
+    }
+    const cred = resolveResetCred(RESET_FAMILIES[0]);
+    if (!cred || cred.decryptFailed || cred.team || !cred.oauth || !cred.jwt) {   // 评估已过，执行前再验一次；缺失可观测（不计数）
+      autoSt.lastResult = { ok: false, at: t, veto: "cred_unavailable" };
+      if (onUpdate) onUpdate();
+      return;
+    }
+    const exp = jwtExpMs(cred.jwt);
+    if (exp && exp - t < EXP_SOON_MS) return;   // JWT 临期不发（同 reset 主链纪律）
+    fireAutoReset(d.decision, cfg, cred);
+  }
+  async function fireAutoReset(decision, cfg, cred) {
+    const ep = ++autoSt.inFlightSeq;
+    autoSt.inFlight = ep;
+    if (!autoSt.idemKey) autoSt.idemKey = crypto.randomUUID();   // C 类不确定失败保留同键重试（宿主 autoplay 同款）
+    const idemKey = autoSt.idemKey;
+    const ctl = new AbortController();
+    autoSt.ctl = ctl;
+    const kill = setTimeout(() => { try { ctl.abort(); } catch (e) { } }, AUTO_USE_TIMEOUT_MS);
+    if (kill && typeof kill.unref === "function") kill.unref();
+    try {
+      const qBody = await j.http.getJson(AUTO_QUOTA_ORIGIN + QUOTA_PATH, { authorization: cred.oauth }, ctl);
+      const qv = normalizeQuotaBody(qBody);
+      const rBody = await j.http.getJson(RESET_ORIGIN + RESET_PATH, {
+        authorization: /^Bearer\s/i.test(cred.jwt) ? cred.jwt : "Bearer " + cred.jwt,
+        "X-Bigmodel-Authorization": cred.oauth,   // 宿主契约：裸 token，不套 Bearer
+        "Bigmodel-Target-Type": "PERSONAL",
+      }, ctl);
+      const rv = normalizeResetStatus(rBody, now());
+      const cfg2 = autoCfgRead();
+      const d2 = evaluateAutoReset({
+        cfg: cfg2, nowMs: now(), quotaOn: quotaOn(), resetOn: resetOn(),
+        quota: { status: "ok", stale: false, credSource: "host", isTeam: false,
+          fiveHour: qv && qv.windows ? qv.windows.fiveHour || null : null },
+        reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+          cards: rv.fiveHour || [], lastUsedAt: rv.lastUsedAt || 0 },
+        guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: false },
+      });
+      if (!d2.ok) {   // 复核否决（数据已不满足）：本地否决不是上游错误，弃键不计失败；数据自愈清失败计数
+        autoSt.lastResult = { ok: false, at: now(), veto: d2.reason };
+        autoSt.idemKey = "";
+        autoSt.consecFails = 0;
+        if (onUpdate) onUpdate();
+        return;
+      }
+      const cred2 = resolveResetCred(RESET_FAMILIES[0]);   // POST 前重解析：凭据已变化按本地否决处理（弃键不计失败，spec §4）
+      if (!cred2 || cred2.decryptFailed || cred2.team || !cred2.oauth || !cred2.jwt || cred2.fingerprint !== cred.fingerprint) {
+        autoSt.lastResult = { ok: false, at: now(), veto: "cred_changed" };
+        autoSt.idemKey = "";
+        if (onUpdate) onUpdate();
+        return;
+      }
+      if (cfg2.dryRun) { autoSt.lastResult = { dryRun: true, at: now(), wouldUse: true }; return; }   // 复核后配置改回 dry_run
+      const useRes = await j.http.post(RESET_ORIGIN + RESET_USE_PATH, {
+        authorization: /^Bearer\s/i.test(cred2.jwt) ? cred2.jwt : "Bearer " + cred2.jwt,
+        "X-Bigmodel-Authorization": cred2.oauth,   // 用复验后的 cred2：指纹算法未来变化也不会静默带上旧 jwt
+        "Bigmodel-Target-Type": "PERSONAL",
+        "content-type": "application/json",
+      }, ctl, JSON.stringify({ idempotency_key: idemKey, reset_type: "FIVE_HOUR" }));
+      if (!useRes || typeof useRes !== "object" || (useRes.code !== 0 && useRes.code !== 200) || useRes.success === false ||
+          !useRes.data || typeof useRes.data !== "object" || useRes.data.used !== true) {
+        throw qErr("use_rejected", String(useRes && useRes.msg || "invalid use envelope").slice(0, 80), { envelope: useRes || null });
+      }
+      /* 成功：冷却 + 摘要（无凭据/无服务端 id）+ 立即强刷两条链（冷却已设，随后评估只会 skip） */
+      autoSt.cooldownUntil = now() + Math.max(1, cfg2.cooldownMin) * 60000;
+      autoSt.consecFails = 0;
+      autoSt.nextRetryAt = 0;
+      autoSt.idemKey = "";
+      autoSt.lastResult = { ok: true, at: now(), resetType: "FIVE_HOUR" };
+      const qs = states.get("bigmodel");
+      if (qs) qs.nextAt = 0;
+      const rs = resetStates.get(RESET_FAMILIES[0].fam);
+      if (rs) rs.nextAt = 0;
+      tick();
+      log("quota auto-reset: 5h reset card used");
+    } catch (e) {
+      if (autoSt.disposed) return;
+      const cls = classifyAutoUseFailure(e);
+      const t = now();
+      if (cls === "A") {
+        autoSt.frozen = true;
+        autoSt.frozenReason = String(e && e.message || "auth").slice(0, 80);
+        autoSt.idemKey = "";
+        autoSt.nextRetryAt = 0;
+        autoSt.lastResult = { ok: false, at: t, frozen: true, reason: autoSt.frozenReason };
+      } else if (cls === "B") {
+        autoSt.idemKey = "";
+        autoSt.consecFails = 0;
+        autoSt.nextRetryAt = t + AUTO_RETRY_BASE_MS;
+        autoSt.lastResult = { ok: false, at: t, reason: "card_unavailable" };
+        const qs = states.get("bigmodel");
+        if (qs) qs.nextAt = 0;
+        const rs = resetStates.get(RESET_FAMILIES[0].fam);
+        if (rs) rs.nextAt = 0;   // 卡状态已变：立即刷 status 重判
+        tick();
+      } else {   // C：同幂等键退避重试；连续失败计数 → 10min → 3 次冻结止损
+        autoSt.consecFails += 1;
+        if (autoSt.consecFails >= AUTO_CONSEC_FAILS_FREEZE) {
+          autoSt.frozen = true;
+          autoSt.frozenReason = "consecutive failures";
+          autoSt.idemKey = "";
+          autoSt.nextRetryAt = 0;
+        } else {
+          autoSt.nextRetryAt = t + (autoSt.consecFails >= 2 ? AUTO_GIVEUP_MS : AUTO_RETRY_BASE_MS);
+        }
+        autoSt.lastResult = { ok: false, at: t, reason: "network_or_unknown" };
+      }
+      log("quota auto-reset: use failed", cls, autoSt.lastResult.reason);
+    } finally {
+      clearTimeout(kill);
+      if (autoSt.inFlight === ep) { autoSt.inFlight = 0; autoSt.ctl = null; }
+    }
+  }
+  function autoHighWaterCall() {
+    const cfg = autoCfgRead();
+    const t = now();
+    const q = autoQuotaSnapshot(t);
+    const rs = autoResetSnapshot(t);
+    const cooldownActive = t < autoSt.cooldownUntil ||
+      (rs.lastUsedAt > 0 && t - rs.lastUsedAt < Math.max(1, cfg.cooldownMin) * 60000);
+    return autoHighWaterPollMs(cfg, t, q && q.fiveHour ? q.fiveHour.percent : null, rs.cards,
+      autoSt.frozen || !!autoSt.inFlight || t < autoSt.nextRetryAt || !rs.hasOauthJwt || rs.isTeam, cooldownActive);
+  }
+  function autoResetView() {
+    const cfg = autoCfgRead();
+    return { enabled: cfg.enabled === true, dryRun: cfg.dryRun === true, frozen: autoSt.frozen,
+      frozenReason: autoSt.frozenReason || "", configError: cfg.configError || "",
+      cooldownSec: Math.max(0, Math.ceil((autoSt.cooldownUntil - now()) / 1000)),
+      lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult };
   }
 
   const client = {
@@ -832,6 +1042,7 @@ function createQuotaClient(opts) {
         if (isCircuitOpen(st, now())) st.nextAt = 0;   // 熔断中：凭据/配置可能已换，交 tickSource 指纹分支判定（指纹未变仍被熔断门拦回）
       }
       qd.credentialsChanged();
+      autoThaw();   // 凭据可能已换：自动核销的冻结/退避/幂等键一并重置（A 类解冻契约）
       if (resetGateOpen()) for (const famConf of RESET_FAMILIES) {
         const st = resetStates.get(famConf.fam);
         if (!st) continue;
@@ -882,6 +1093,7 @@ function createQuotaClient(opts) {
         }
         out.resets = resets;
       }
+      out.autoReset = autoResetView();   // 自动核销摘要（spec §6：无凭据无 id；旧渲染端判空忽略）
       return out;
     },
     sourcesConfig() {   // ⚙ 面板数据源列表（不回显凭据值）
@@ -927,6 +1139,8 @@ function createQuotaClient(opts) {
     },
     secretsPath,
     dispose() {
+      autoSt.disposed = true;
+      if (autoSt.ctl) { try { autoSt.ctl.abort(); } catch (e) { } }
       qd.dispose();
       client.disposeQianwenFlow();   // 千问登录流随实例销毁（在途轮询按 gen 自弃）
       for (const st of states.values()) {
@@ -954,6 +1168,10 @@ module.exports = {
   decryptValue,
   deriveCipherKey,
   hostCredDecrypt,   // issue #393：model-puller 套餐 token 目录同走键名代际回退单一实现
+  evaluateAutoReset,       // 自动核销纯函数（specs/auto-reset-card.md，测试直接驱动）
+  normalizeAutoResetCfg,
+  classifyAutoUseFailure,
+  autoHighWaterPollMs,
   makeHostDecryptor,
   setDefaultDecryptCtx,
   ensureDefaultV2Key,

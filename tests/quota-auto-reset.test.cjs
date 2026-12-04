@@ -1,0 +1,352 @@
+/* 自动使用 5 小时重置卡回归（specs/auto-reset-card.md）：
+ * 纯函数边界（决策/配置/分级/提频/lastUsedAt 解析）+ 集成链路（dry_run 全链不发写、
+ * 实弹成功形状、复核否决、B/A 类止损、服务端冷却）。全程替身网络，零真实请求。 */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const Q = require(path.join(__dirname, "..", "quota-client.cjs"));
+
+const ENV = { ZCODE_CREDENTIAL_SECRET: "test-secret" };
+const KEY = Q.deriveCipherKey(ENV);
+const T0 = 1700000000000;
+const HOUR = 3600 * 1000;
+
+function encryptValue(plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", KEY, iv);
+  const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+  return "enc:v1:" + iv.toString("base64url") + "." + c.getAuthTag().toString("base64url") + "." + ct.toString("base64url");
+}
+const flush = () => new Promise((r) => setTimeout(r, 5));
+async function waitFor(fn) {
+  for (let i = 0; i < 200; i++) { await flush(); if (fn()) return true; }
+  return false;
+}
+
+/* ---------- 纯函数：normalizeAutoResetCfg ---------- */
+test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, threshold fail-closed", () => {
+  for (const raw of [undefined, null]) {
+    const c = Q.normalizeAutoResetCfg(raw);
+    assert.equal(c.enabled, false);
+    assert.equal(c.dryRun, false);
+    assert.equal(c.minUsedPercent, 98);
+    assert.equal(c.thresholdsValid, true);
+  }
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: 1 }).dryRun, false);
+  const good = Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 80, min_reset_remain_min: 60, max_card_expire_min: 0, cooldown_min: 5, high_water_poll_sec: 120 });
+  assert.equal(good.enabled, true);
+  assert.equal(good.dryRun, true);
+  assert.equal(good.maxCardExpireMin, 0);
+  assert.equal(good.thresholdsValid, true);
+  const clamped = Q.normalizeAutoResetCfg({ enabled: true, cooldown_min: 9999, high_water_poll_sec: 1 });
+  assert.equal(clamped.cooldownMin, 300);        // 越界钳位
+  assert.equal(clamped.highWaterPollSec, 60);
+  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // 阈值损坏 fail-closed
+  assert.equal(broken.thresholdsValid, false);
+  assert.ok(broken.configError);
+  const nonObj = Q.normalizeAutoResetCfg("junk");
+  assert.equal(nonObj.thresholdsValid, false);
+});
+
+/* ---------- 纯函数：evaluateAutoReset 三条件边界 ---------- */
+function evalInput(over) {
+  const base = {
+    cfg: Q.normalizeAutoResetCfg({ enabled: true }), nowMs: T0, quotaOn: true, resetOn: true,
+    quota: { status: "ok", stale: false, credSource: "host", isTeam: false,
+      fiveHour: { percent: 98, resetsAt: T0 + 3 * HOUR } },
+    reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+      cards: [{ expireAt: T0 + 90 * 60000 }], lastUsedAt: 0 },
+    guard: { cooldownUntil: 0, frozen: false, inFlight: false },
+  };
+  return Object.assign(base, over);
+}
+const fire = (input) => Q.evaluateAutoReset(input);
+
+test("auto-reset evaluate: percent boundary 97/98/100", () => {
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 97, resetsAt: T0 + 3 * HOUR } } })).reason, "below_percent");
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 3 * HOUR } } })).ok, true);
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 100, resetsAt: T0 + 3 * HOUR } } })).ok, true);
+});
+test("auto-reset evaluate: resetsAt null and strict-greater boundary", () => {
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: null } } })).reason, "no_reset_time");
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 120 * 60000 } } })).reason, "reset_soon");   // 恰等于：严格 > 不触发
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 120 * 60000 + 1 } } })).ok, true);
+  assert.equal(fire(evalInput({ quota: { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 - HOUR } } })).reason, "reset_soon");   // 已过期窗口
+});
+test("auto-reset evaluate: card window strict-less, safety buffer, max=0 unlimited, expired skipped", () => {
+  const q = { status: "ok", stale: false, credSource: "host", isTeam: false, fiveHour: { percent: 98, resetsAt: T0 + 3 * HOUR } };
+  assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 + 120 * 60000 }], lastUsedAt: 0 } })).reason, "no_card_in_window");   // 恰等于：严格 <
+  assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 + 120 * 60000 - 1 }], lastUsedAt: 0 } })).ok, true);
+  assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 + 5000 }], lastUsedAt: 0 } })).reason, "no_card_in_window");   // ≤5s 安全缓冲
+  assert.equal(fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: [{ expireAt: T0 - 60000 }], lastUsedAt: 0 } })).reason, "no_card_in_window");   // 已过期卡
+  const mix = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 30 * 24 * HOUR }, { expireAt: T0 + 45 * 60000 }], lastUsedAt: 0 } }));   // 升序：远卡跳过取近卡
+  assert.equal(mix.ok, true);
+  assert.equal(mix.decision.cardRemainMs, 45 * 60000);
+  const unlimited = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 30 * 24 * HOUR }], lastUsedAt: 0 }, cfg: Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 0 }) }));
+  assert.equal(unlimited.ok, true);   // 0=不限到期时间
+});
+test("auto-reset evaluate: gates, cred source, staleness, cooldowns, frozen/busy", () => {
+  assert.equal(fire(Object.assign(evalInput({}), { cfg: Q.normalizeAutoResetCfg({}) })).reason, "disabled");
+  assert.equal(fire(Object.assign(evalInput({}), { quotaOn: false })).reason, "gates_off");
+  assert.equal(fire(Object.assign(evalInput({}), { resetOn: false })).reason, "gates_off");
+  assert.equal(fire(Object.assign(evalInput({}), { guard: { cooldownUntil: 0, frozen: true, inFlight: false } })).reason, "frozen");
+  assert.equal(fire(Object.assign(evalInput({}), { guard: { cooldownUntil: 0, frozen: false, inFlight: true } })).reason, "busy");
+  assert.equal(fire(Object.assign(evalInput({}), { quota: Object.assign(evalInput({}).quota, { stale: true }) })).reason, "stale_data");
+  assert.equal(fire(Object.assign(evalInput({}), { reset: Object.assign(evalInput({}).reset, { stale: true }) })).reason, "stale_data");
+  assert.equal(fire(Object.assign(evalInput({}), { quota: Object.assign(evalInput({}).quota, { credSource: "env" }) })).reason, "cred_source");
+  assert.equal(fire(Object.assign(evalInput({}), { reset: Object.assign(evalInput({}).reset, { isTeam: true }) })).reason, "cred_source");
+  assert.equal(fire(Object.assign(evalInput({}), { reset: Object.assign(evalInput({}).reset, { hasOauthJwt: false }) })).reason, "cred_source");
+  assert.equal(fire(Object.assign(evalInput({}), { guard: { cooldownUntil: T0 + 1000, frozen: false, inFlight: false } })).reason, "cooldown");
+  const used = fire(evalInput({ reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
+    cards: [{ expireAt: T0 + 90 * 60000 }], lastUsedAt: T0 - 60000 } }));   // 服务端 1 分钟前刚核销：冷却内
+  assert.equal(used.reason, "cooldown");
+  assert.equal(fire(evalInput({ cfg: Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 }) })).reason, "config_error");
+});
+
+/* ---------- 纯函数：失败分级 / 提频 / lastUsedAt 解析 ---------- */
+test("auto-reset classify: A/B/C buckets", () => {
+  assert.equal(Q.classifyAutoUseFailure({ code: "auth_failed" }), "A");
+  assert.equal(Q.classifyAutoUseFailure({ code: "network_error" }), "C");
+  assert.equal(Q.classifyAutoUseFailure({ code: "rate_limited" }), "C");
+  assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 400, msg: "指定的重置次数不可用，请刷新后重试" } }), "B");
+  assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 400, msg: "重置次数不可用" } }), "B");   // 单词语料：删「不可用」关键词必红（M7）
+  assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 401, msg: "登录状态已过期" } }), "A");
+  assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 500, msg: "未知错误" } }), "C");
+});
+test("auto-reset high water: only near threshold with usable card, clamped, blocked/cooldown zero", () => {
+  const cfg = Q.normalizeAutoResetCfg({ enabled: true });
+  const cards = [{ expireAt: T0 + 90 * 60000 }];
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 89, cards, false, false), 0);    // 98-8-1：未进高水位
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 90, cards, false, false), 60000);
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, [], false, false), 0);       // 无卡
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, true, false), 0);     // 冻结/在途
+  assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, true), 0);     // 冷却
+  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 600 }), T0, 99, cards, false, false), 600000);
+  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 99, [{ expireAt: T0 + 400 * 60000 }], false, false), 0);   // 卡不在到期窗口附近
+});
+test("auto-reset normalizeResetStatus.lastUsedAt: sec/ms adaptive, missing zero", () => {
+  const v = Q.normalizeResetStatus({ code: 0, data: {
+    available_five_hour_resets: [], available_week_resets: [],
+    latest_five_hour_reset_history: { used_at: 1793176110 },
+  } }, 1793176200000);
+  assert.equal(v.lastUsedAt, 1793176110000);
+  const vMs = Q.normalizeResetStatus({ code: 0, data: {
+    available_five_hour_resets: [], available_week_resets: [],
+    latest_five_hour_reset_history: { used_at: 1793176110955 },
+  } }, 1793176200000);
+  assert.equal(vMs.lastUsedAt, 1793176110955);
+  const none = Q.normalizeResetStatus({ code: 0, data: { available_five_hour_resets: [], available_week_resets: [] } }, 1);
+  assert.equal(none.lastUsedAt, 0);
+});
+
+/* ---------- 集成：createQuotaClient 全链路（替身网络 + 受控时钟 + 临时 config.json） ---------- */
+const QUOTA_URL = "https://bigmodel.cn/api/monitor/usage/quota/limit";
+const RESET_STATUS_URL = "https://zcode.z.ai/api/v1/coding-plan/reset/status";
+const RESET_USE_URL = "https://zcode.z.ai/api/v1/coding-plan/reset/use";
+
+function quotaBody(percent, resetsAt) {
+  return JSON.stringify({ success: true, data: { level: "max", limits: [
+    { type: "TOKENS_LIMIT", unit: 3, percentage: percent, nextResetTime: resetsAt },
+  ] } });
+}
+function resetStatusBody(cardsMin, lastUsedSec) {
+  const minutes = Array.isArray(cardsMin) ? cardsMin : [cardsMin];
+  return JSON.stringify({ code: 0, success: true, data: {
+    available_five_hour_resets: minutes.map((m) => ({ expire_at: Math.round((T0 + m * 60000) / 1000) })),
+    available_week_resets: [],
+    ...(lastUsedSec != null ? { latest_five_hour_reset_history: { used_at: lastUsedSec } } : {}),
+  } });
+}
+const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
+
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
+  const writeCfg = (obj) => {
+    const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(doc, null, 1));
+  };
+  if (cfgObj) writeCfg(cfgObj);
+  const clock = { t: T0 };
+  const calls = [];
+  const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0, credsSwapped: false, swapCredsAtQuotaCall: 0 };
+  const credsObj = {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
+    "oauth:bigmodel:access_token": encryptValue("oauth.tok"),
+    "oauth:zai:access_token": encryptValue("zai.oauth.tok"),
+    zcodejwttoken: encryptValue("zcode.jwt.tok"),
+  };
+  const credsObj2 = {   // 换凭据用单例（不同明文 → 不同指纹）
+    "oauth:bigmodel:access_token": encryptValue("oauth.tok.2"),
+    "oauth:zai:access_token": encryptValue("zai.oauth.tok.2"),
+    zcodejwttoken: encryptValue("zcode.jwt.tok.2"),
+  };
+  const client = Q.createQuotaClient({
+    env: Object.assign({}, ENV),
+    now: () => clock.t,
+    credsPath: "/virtual/credentials.json",
+    settingPath: path.join(dir, "no-setting.json"),
+    readFile: (p) => {
+      if (String(p).indexOf("config.json") >= 0) return JSON.parse(fs.readFileSync(p, "utf8"));   // 配置真读（路径区分于凭据桩）
+      return state.credsSwapped ? credsObj2 : credsObj;
+    },
+    quotaEnabled: () => quotaGate,
+    resetEnabled: () => true,
+    runtimeDir: dir,
+    fetchImpl: (url, init) => {
+      if (url.indexOf("/api/biz/subscription/list") >= 0) return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, data: [] }) });
+      if (url.indexOf("/api/monitor/usage/quota/limit") >= 0) {
+        const nth = ++state.quotaCalls;
+        if (state.swapCredsAtQuotaCall === nth) state.credsSwapped = true;   // 复核腿上换密文：POST 前凭据指纹复验命中
+        const first = nth === 1;
+        calls.push({ kind: "quota", url });
+        const pct = !first && state.recheckPercent != null ? state.recheckPercent : state.quotaPercent;
+        return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => quotaBody(pct, T0 + 3 * HOUR) });
+      }
+      if (url.indexOf("/api/v1/coding-plan/reset/status") >= 0) {
+        calls.push({ kind: "status", url });
+        return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => resetStatusBody(state.cardMin, state.usedSec) });
+      }
+      if (url.indexOf("/api/v1/coding-plan/reset/use") >= 0) {
+        calls.push({ kind: "use", url, method: init.method, headers: init.headers, body: init.body });
+        if (useFailFirst && ++state.useCalls === 1) return Promise.reject(new Error("net boom"));   // 首次网络级失败（C 类，同键重试）
+        return Promise.resolve({ status: useStatus, headers: { get: () => null }, text: async () => useRes });
+      }
+      calls.push({ kind: "other", url });
+      return Promise.resolve({ status: 404, headers: { get: () => null }, text: async () => "{}" });
+    },
+  });
+  client.noteProvider("account:bigmodel-individual-coding-plan");   // 激活 bigmodel 源（tick 才会拉额度链）
+  return { client, clock, calls, writeCfg, dir, state };
+}
+
+test("auto-reset integration: dry-run fires decision, never POSTs /use", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true, dry_run: true } });
+  h.client.tick();
+  const fired = await waitFor(() => h.client.view().autoReset && h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.ok === true);
+  assert.ok(fired, "decision should fire");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // dry_run 绝不发写请求
+  const lr = h.client.view().autoReset.lastResult;
+  assert.equal(lr.dryRun, true);
+  assert.equal(lr.percent, 98);
+  assert.equal(lr.cardRemainMs, 90 * 60000);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: real fire success shape, cooldown set, chains force-refreshed", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "use should be called");
+  const use = h.calls.find((c) => c.kind === "use");
+  assert.equal(use.method, "POST");
+  const body = JSON.parse(use.body);
+  assert.equal(body.reset_type, "FIVE_HOUR");
+  assert.ok(/^[0-9a-f-]{36}$/.test(body.idempotency_key));
+  assert.equal(use.headers["X-Bigmodel-Authorization"], "oauth.tok");   // 裸 OAuth，不套 Bearer
+  assert.ok(use.headers.authorization.indexOf("Bearer ") === 0);
+  assert.equal(use.headers["Bigmodel-Target-Type"], "PERSONAL");
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  assert.ok(h.client.view().autoReset.cooldownSec > 0);
+  /* 成功块自带 tick 强刷两条链：结算1 + 复核1 + 刷新1 = 3 次 quota；status 首轮两族2次 + 刷新1 = 3 */
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "quota").length >= 3));
+  assert.ok(h.calls.filter((c) => c.kind === "status").length >= 3);
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.reason === "cooldown"));   // 冷却期内重评 skip
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 1);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: fresh recheck veto blocks when live quota already recovered", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true }, recheckPercent: 30 });   // 复核时已回落
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "below_percent"));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // 绝不拿缓存烧卡
+  assert.ok(h.calls.filter((c) => c.kind === "quota").length >= 2);   // 结算 + 复核各一次
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: B-class card-unavailable backs off without freeze, status force-refreshed", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true }, useRes: JSON.stringify({ code: 400, msg: "指定的重置次数不可用，请刷新后重试", data: null, success: false }) });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.reason === "card_unavailable"));
+  assert.equal(h.client.view().autoReset.frozen, false);
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "status").length >= 3));   // B 类立即刷 status 重判（首轮两族2 + 刷新1）
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 1);   // 不带同键重试
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: A-class 401 freezes; credentialsChanged thaws", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true }, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.frozen === true));
+  assert.ok(h.client.view().autoReset.frozenReason);
+  h.client.credentialsChanged();
+  assert.equal(h.client.view().autoReset.frozen, false);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: server-side lastUsedAt cooldown blocks even with cold in-memory state", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  h.state.usedSec = Math.round((T0 - 60000) / 1000);   // 1 分钟前刚核销（<10min 冷却）
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.reason === "cooldown"));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+/* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
+test("auto-reset keep-alive: pane on another provider still polls bigmodel and fires decision", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true, dry_run: true } });
+  h.client.noteProvider("");   // 焦点 pane 不在任何 BigModel 模型上
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.dryRun === true),
+    "keep-alive should poll bigmodel and reach dry-run decision");
+  assert.ok(h.calls.filter((c) => c.kind === "quota").length >= 1);
+  const src = h.client.view().sources.bigmodel;
+  assert.equal(src.status, "ok");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset keep-alive off: cfg disabled or quota gate off → bigmodel not polled", async () => {
+  for (const opt of [{ cfgObj: { enabled: false } }, { cfgObj: { enabled: true }, quotaGate: false }]) {
+    const h = makeAutoClient(opt);
+    h.client.noteProvider("");
+    h.client.tick();
+    await waitFor(() => h.calls.filter((c) => c.kind === "status").length >= 1);   // reset 链独立照常
+    assert.equal(h.calls.filter((c) => c.kind === "quota").length, 0, JSON.stringify(opt));
+    assert.equal(h.client.view().autoReset.lastResult, null);
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test("auto-reset integration: C-class timeout retries once with the SAME idempotency key", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true }, useFailFirst: true });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
+  h.clock.t = T0 + 3 * 60000;   // 拨过 C 类 2 分钟退避窗：reset 链下轮结算到期，重评再开火
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 2), "retry should happen");
+  const bodies = h.calls.filter((c) => c.kind === "use").map((c) => JSON.parse(c.body).idempotency_key);
+  assert.equal(bodies[0], bodies[1]);   // 同一幂等键（服务端去重安全）
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 2);   // 成功后不再重试
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: credential changed between decision and POST vetoes with cred_changed, recovers after", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  h.state.swapCredsAtQuotaCall = 2;   // 首次开火的复核腿上换密文 → POST 前指纹复验命中
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "cred_changed"));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // 换凭据后绝不发写请求
+  h.state.credsSwapped = false;   // 换回凭据：下轮结算用新凭据正常开火
+  h.clock.t = T0 + 3 * 60000;
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
