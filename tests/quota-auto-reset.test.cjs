@@ -165,7 +165,7 @@ function resetStatusBody(cardsMin, lastUsedSec) {
 }
 const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
 
-function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null } = {}) {
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
   const writeCfg = (obj) => {
     const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
@@ -189,7 +189,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
       if (String(p).indexOf("config.json") >= 0) return JSON.parse(fs.readFileSync(p, "utf8"));   // 配置真读（路径区分于凭据桩）
       return credsObj;
     },
-    quotaEnabled: () => true,
+    quotaEnabled: () => quotaGate,
     resetEnabled: () => true,
     runtimeDir: dir,
     fetchImpl: (url, init) => {
@@ -287,4 +287,29 @@ test("auto-reset integration: server-side lastUsedAt cooldown blocks even with c
   assert.ok(await waitFor(() => h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.reason === "cooldown"));
   assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
   fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+/* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
+test("auto-reset keep-alive: pane on another provider still polls bigmodel and fires decision", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true, dry_run: true } });
+  h.client.noteProvider("");   // 焦点 pane 不在任何 BigModel 模型上
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.dryRun === true),
+    "keep-alive should poll bigmodel and reach dry-run decision");
+  assert.ok(h.calls.filter((c) => c.kind === "quota").length >= 1);
+  const src = h.client.view().sources.bigmodel;
+  assert.equal(src.status, "ok");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset keep-alive off: cfg disabled or quota gate off → bigmodel not polled", async () => {
+  for (const opt of [{ cfgObj: { enabled: false } }, { cfgObj: { enabled: true }, quotaGate: false }]) {
+    const h = makeAutoClient(opt);
+    h.client.noteProvider("");
+    h.client.tick();
+    await waitFor(() => h.calls.filter((c) => c.kind === "status").length >= 1);   // reset 链独立照常
+    assert.equal(h.calls.filter((c) => c.kind === "quota").length, 0, JSON.stringify(opt));
+    assert.equal(h.client.view().autoReset.lastResult, null);
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  }
 });

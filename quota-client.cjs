@@ -3805,6 +3805,8 @@ function createQuotaClient(opts) {
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
     const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
     for (const id of fixedContextIds) wantedIds.add(id);
+    const keepAlive = autoKeepAliveBigmodel();   // 自动核销保活（specs/auto-reset-card.md §5）
+    if (keepAlive) wantedIds.add("bigmodel");
     for (const id of wantedIds) {
       if (id === "team") {
         const st = stateOf(id);
@@ -3817,6 +3819,7 @@ function createQuotaClient(opts) {
       const cfg = (j.secrets.sources || {})[a.id] || {};
       if (cfg.enabled === false) continue;
       if (a.id === "anthropic" && cfg.enabled !== true) continue;   // anthropic 仅显式启用（终版契约）
+      if (id === "bigmodel" && keepAlive && !st.ctx) st.ctx = { family: "bigmodel" };   // 保活进入：补 personal 上下文
       set.set(id, { a, st });
     }
     for (const a of ADAPTERS) {
@@ -4214,6 +4217,18 @@ function createQuotaClient(opts) {
       cards: st && st.value ? st.value.fiveHour || [] : [],
       lastUsedAt: st && st.value && st.value.lastUsedAt ? st.value.lastUsedAt : 0,
     };
+  }
+  /* 自动核销保活（specs/auto-reset-card.md §5）：auto_reset_card 开启、两开关都开、且本机有
+   * BigModel 个人 OAuth + zcodejwttoken 时，即使焦点 pane 已切到别的模型也继续轮询 bigmodel
+   * 额度源——否则「卡快到期就烧掉」在换模型时静默失效（2026-12-04 真机实证：切到 MiniMax 后
+   * bigmodel 源被 deactivateSource 撤销，判定恒 stale_data）。⚙ 显式禁用（enabled:false）与
+   * quota_enabled / reset_badge_enabled 关闭一律不保活；团队模式与无宿主 OAuth 不保活。 */
+  function autoKeepAliveBigmodel() {
+    if (autoSt.disposed) return false;
+    const cfg = autoCfgRead();
+    if (cfg.enabled !== true || !quotaOn() || !resetOn()) return false;
+    const cred = resolveResetCred(RESET_FAMILIES[0]);
+    return !!(cred && !cred.decryptFailed && cred.oauth && cred.jwt && !cred.team);
   }
   function autoThaw() {   // 凭据变化或开关重开时重置止损态（A 类解冻契约，spec §4）
     autoSt.frozen = false; autoSt.frozenReason = ""; autoSt.consecFails = 0;

@@ -68,7 +68,11 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存；缺�
    - **C 类（网络/超时/429/未知）**：同幂等键退避重试一次；仍失败计连续失败，2 连续 C 类退避 10min，3 连续冻结止损。
 5. 网页端点 `bigmodel.cn/api/biz/customer-package-reset/use` **不采用**（需 recordId/浏览器会话，无宿主授权先例）；实测其裸头可通、业务失败为 `HTTP 200 + code 400 + success:false`——该形状知识已用于分类器设计，链路不用它。
 
-## 5. 高水位提频
+## 5. 保活与高水位提频
+
+**保活（2026-12-04 真机实证的必需项）**：`activeSet()` 在 `auto_reset_card.enabled === true && quotaOn() && resetOn()` 且本机有 BigModel 个人 OAuth + `zcodejwttoken`（非团队）时，把裸 `bigmodel` 源并入轮询集并补 `{family:"bigmodel"}` 上下文——焦点 pane 切到别的模型（实测：切 MiniMax 后 bigmodel 被 `deactivateSource` 撤销、判定恒 `stale_data`）也继续轮询，否则「卡快到期就烧掉」静默失效。⚙ 显式禁用（`enabled:false`）、`quota_enabled`/`reset_badge_enabled` 关闭、团队模式、无宿主 OAuth 一律不保活；chip 主显仍跟随 pane 归属（`primaryId` 不变），保活只影响轮询集。
+
+**高水位提频**
 
 `enabled && !frozen && !cooldown && percent >= min_used_percent - 8 && 存在(未过期卡 && (max_card_expire_min===0 || 剩余 < max+60min))` 时，bigmodel 源结算 `nextAt = doneAt + max(60_000, cfg.high_water_poll_sec*1000)`（封顶不超 `TTL_MS`）；条件消失恢复 10 分钟。只调 nextAt，**不新增常驻定时器**（实际节拍仍由既有 60s 兜底 tick 与活跃推送驱动）；其他源不受影响。
 
