@@ -95,6 +95,17 @@
 - **`https.request` 在 `agent:false` 时不认 `options.createConnection`**（实测调用 0 次）：要让请求走 CONNECT 隧道，只能给一个
   `createConnection` 返回 TLS 套接字的专属 agent（`02-http.cjs` 的代理分支）。写成 `options.createConnection` 的话请求会绕开
   代理直连、隧道 socket 被晾到超时，而证书照样被拒——只看「被拒」的用例发现不了，要断言握手字节经过了隧道。
+- **新浪、腾讯 `hf_` 的 `[3]` 是卖价不是今开**（两族同构）：它随现价同步移动、与买价恒差一个价差，今开在 `[8]`；
+  误用会把 +2% 的涨幅算成 -0.01%（MC-PROV-01）。腾讯 `qt` 行的 `[30]` 时间按家族分：`sh/sz` 是 14 位紧凑串，
+  `hk` 是 `YYYY/MM/DD HH:MM:SS`（港铁时间同为 UTC+8，可解），`us` 是 `YYYY-MM-DD HH:MM:SS` 且为美东时间——
+  别当北京时间解，保持 `null`（MC-PROV-33）。
+- **日 K（`chart.ohlc`）的几条硬规矩**：腾讯行序是 `[日期, 开, 收, 高, 低, 量]`（第 2 位是收盘）、只认 `day` 键、
+  美股代码必须带点（`us.DJI`）；两家共用 `provCheckOhlcSeries`——末根交易日距今超过 16 个自然日即 `stale-time`
+  （同分时口径，周末与长假不算死）；服务层 `providerTimestamp` 取末根日期（UTC 零点），不拿取数时刻冒充；
+  假日期（`2026-02-30`）由 `provBars` 丢行，负成交量置 `null`。
+- **新增 L2 桶要改三处**：`cacheKeyOf` 的 bucket 名、`services/00-cache.cjs` 里写死的 `buckets` 对象、
+  `MKT_LIMITS.l2Max`。只改 bucket 名的话 `get` 恒 `null`、`set` 静默丢弃，不报错，缓存等于没有
+  （2026-12-05 日 K 独立桶时发现）。新桶要配一条「挤不掉别的桶」的用例（MC-SVC-51）。
 
 ## 3. 验证
 

@@ -41,7 +41,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, calendar: 4, news: 4, newsPageItems: 200 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 4, newsPageItems: 200 },
   concurrency: { global: 4, perProvider: 2 },
   candidatesMax: 3,
   batchMax: 32,

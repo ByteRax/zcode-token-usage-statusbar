@@ -1,6 +1,9 @@
 /* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
  * qt 以 ~ 分隔（实测 A 股行 381 字段）：
- *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
+ *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间 [31]涨跌额 [32]涨跌%
+ *   [30] 按家族分（2026-12-05 实测）：sh/sz 是 YYYYMMDDHHMMSS（北京时间）；hk 是 "YYYY/MM/DD HH:MM:SS"
+ *   （港铁时间，与北京时间同为 UTC+8，照常解析）；us 是 "YYYY-MM-DD HH:MM:SS" 且为美东时间——不能当
+ *   北京时间解，保持 null（数据时间未知，不猜）。
  *   [33]最高 [34]最低；none_match 占位行跳过。另有两族布局不同，按代码前缀分派（见下方两个解析器）：
  *   hf_ 外盘期货（逗号分隔）、wh 外汇（22 字段）。
  * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
@@ -22,6 +25,13 @@ function mktTencentExpectedQtCode(sym) {
   return null;
 }
 
+function mktTencentParseQtTime(raw, sym) {
+  const s = String(raw == null ? "" : raw).trim();
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+  if (m) return /^hk/.test(String(sym == null ? "" : sym)) ? provParseBj(m[1] + "-" + m[2] + "-" + m[3], m[4] + ":" + m[5] + ":" + m[6]) : null;
+  return provParseBjCompact(s);
+}
+
 function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const m = /="(.*)"/.exec(String(raw));
   if (!m) return null;
@@ -31,7 +41,7 @@ function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const price = provNum(f[3]);
   if (price == null || price <= 0) return null;
   const prev = provNum(f[4]);
-  const ts = provParseBjCompact(f[30]);
+  const ts = mktTencentParseQtTime(f[30], sym);
   const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
   if (bad) throw bad;
   return provQuote({
@@ -335,11 +345,13 @@ function mktTencentCreate(instruments) {
       body = provParseJson(provDecodeUtf8(res.bytes), "腾讯日K JSON 解析失败");
     } catch (e) { throw provWrapErr(e, "tencent", "chart.ohlc"); }
     const node = body && body.data ? mktIsOwn(body.data, code) : null;
-    const key = node ? ["day", "qfqday"].find((k) => Array.isArray(node[k]) && node[k].length) : null;
+    const key = node && Array.isArray(mktIsOwn(node, "day")) ? "day" : null;   // 只认实测过的 day（指数无复权）
     if (!key) throw mktErr("unavailable", "tencent kline: empty series", { detail: "empty-series" });
     const scale = /^(sh|sz)/.test(sym) ? 100 : 1;   // A 股手 → 股
     const bars = provBars(node[key], (r) => (Array.isArray(r) ? [r[0], r[1], r[3], r[4], r[2], r[5]] : null), scale);
     if (!bars.length) throw mktErr("unavailable", "tencent kline: no usable rows", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
     return { bars: bars.slice(-limit) };
   }
 

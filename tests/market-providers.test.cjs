@@ -731,7 +731,7 @@ test("[MC-PROV-25] 腾讯 hf_（外盘期货，逗号分隔）：今开取 [8] �
 test("[MC-PROV-26] 腾讯 wh（外汇，22 字段）：昨收 [6] 今开 [7] 高低 [8][9] 涨跌 [12][13]；代码位回校验；USDCNH 仍无腾讯来源", { timeout: 10000 }, async () => {
   const f = new Array(22).fill("");
   f[0] = "310"; f[1] = "EURUSD"; f[2] = "EURUSD"; f[3] = "1.0830"; f[4] = "0"; f[5] = "20261204150000";
-  f[6] = "1.0816"; f[7] = "1.0812"; f[8] = "1.0859"; f[9] = "1.0789"; f[10] = "1.0829"; f[11] = "1.0830"; f[12] = "0.0014"; f[13] = "0.13"; f[21] = "2026-12-04";
+  f[6] = "1.0816"; f[7] = "1.0812"; f[8] = "1.0859"; f[9] = "1.0789"; f[10] = "1.0829"; f[11] = "1.0830"; f[12] = "0.0020"; f[13] = "0.18"; f[21] = "2026-12-04";   // [12][13] 故意不等于 (价-昨收)：钉住「涨跌用上游的，不自算」
   const net = fakeNet(() => textRes('v_whEURUSD="' + f.join("~") + '";'));
   const r = await tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(net));
   assert.ok(net.state.requests[0].url.indexOf("q=whEURUSD") >= 0);
@@ -741,8 +741,8 @@ test("[MC-PROV-26] 腾讯 wh（外汇，22 字段）：昨收 [6] 今开 [7] 高
   assert.equal(q.open, 1.0812, "腾讯外汇有今开（新浪 fx_s 没有）");
   assert.equal(q.high, 1.0859);
   assert.equal(q.low, 1.0789);
-  assert.equal(q.change, 0.0014);
-  assert.equal(q.changePercent, 0.13);
+  assert.equal(q.change, 0.002, "涨跌额取上游 [12]（自算会是 0.0014）");
+  assert.equal(q.changePercent, 0.18, "涨跌 % 取上游 [13]（自算会是 0.13）");
   assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 0));
   // 代码位回校验：变量名是 whEURUSD、行里的代码却是 USDJPY → 解析不出
   f[2] = "USDJPY";
@@ -758,7 +758,7 @@ test("[MC-PROV-26] 腾讯 wh（外汇，22 字段）：昨收 [6] 今开 [7] 高
 
 test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 [3]；成交量口径不一致不取；A 股指数从此有新浪报价但无新浪分时", { timeout: 10000 }, async () => {
   const f = new Array(33).fill("0");
-  f[0] = "SSE"; f[1] = "3685.6220"; f[2] = "3664.0214"; f[3] = "3618.6890"; f[4] = "3685.6220"; f[5] = "3607.6202";
+  f[0] = "SSE"; f[1] = "3685.6220"; f[2] = "3664.0214"; f[3] = "3618.6890"; f[4] = "3700.0000"; f[5] = "3607.6202";   // 最高故意不等于今开（实测那天开=高，照抄会让 [1]/[4] 取混看不出）
   f[8] = "538890760"; f[9] = "934160268200"; f[30] = "2026-12-04"; f[31] = "15:35:57"; f[32] = "00";
   const net = fakeNet(() => textRes('var hq_str_sh000001="' + f.join(",") + ',";\n'));
   const r = await sina.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(net));
@@ -767,7 +767,7 @@ test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 
   assert.equal(q.price, 3618.689);
   assert.equal(q.previousClose, 3664.0214);
   assert.equal(q.open, 3685.622);
-  assert.equal(q.high, 3685.622);
+  assert.equal(q.high, 3700);
   assert.equal(q.low, 3607.6202);
   assert.equal(q.changePercent, -1.24, "与腾讯同日涨跌 % 一致");
   assert.equal(q.volume, null, "上证手 / 深证股口径不一：不取");
@@ -798,6 +798,9 @@ test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记�
   assert.equal(sym("index:DE:GDAXI").sina, null);
   assert.equal(sym("index:DE:GDAXI").tencent, null);
   assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
+  // 默认自选没有被这次扩目录改动：仍是这 6 项（新品种都不进默认自选）
+  assert.deepEqual(m.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id),
+    ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "fx:USD:JPY", "fx:USD:CNH", "index:SSE:000001", "index:HKEX:HSI"]);
   // 腾讯分时只声明 sh/sz/hk/us；新浪分时只声明 hf_
   const tcIntraday = tencent.manifest.capabilities.find((c) => c.capability === "chart.intraday").instrumentIds;
   assert.ok(tcIntraday.indexOf("index:HKEX:HSTECH") >= 0 && tcIntraday.indexOf("index:SSE:000688") >= 0);
@@ -860,4 +863,87 @@ test("[MC-PROV-30] 新浪日K（quotes.sina.cn，仅 A 股指数）：行 {day,o
   await assert.rejects(() => sina.execute({ capability: "chart.ohlc", instrumentId: "index:HKEX:HSI", params: {} }, call(noNet)), (e) => e.code === "unsupported");
   assert.equal(sina.declares("chart.ohlc", "index:CSI:000905"), true);
   assert.equal(sina.declares("chart.ohlc", "index:US:DJI"), false);
+});
+
+test("[MC-PROV-31] 日 K 按 limit 截尾：上游多给只留末尾 limit 根（两家）；腾讯只认 day 键；新浪返回的不是数组 → invalid_data", { timeout: 10000 }, async () => {
+  const days = (n) => Array.from({ length: n }, (_, i) => String(25 + i));   // 2026-11-25 …（都在 16 天窗口内）
+  const tq = (n) => ({ code: 0, data: { sh000001: { day: days(n).map((d) => ["2026-11-" + d, "100", "101", "102", "99", "10"]) } } });
+  const net3 = fakeNet((url) => { assert.ok(url.indexOf("param=sh000001%2Cday%2C%2C%2C3%2C") >= 0, url); return jsonRes(tq(5)); });
+  const t3 = await tencent.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 3 } }, call(net3));
+  assert.deepEqual(t3.bars.map((b) => new Date(b.timestamp).toISOString().slice(8, 10)), ["27", "28", "29"], "5 根只要 3 根：留末尾 3 根");
+  const sq = (n) => days(n).map((d) => ({ day: "2026-11-" + d, open: "100", high: "102", low: "99", close: "101", volume: "10" }));
+  const net2 = fakeNet((url) => { assert.ok(url.indexOf("datalen=2") >= 0, url); return jsonRes(sq(5)); });
+  const s2 = await sina.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 2 } }, call(net2));
+  assert.deepEqual(s2.bars.map((b) => new Date(b.timestamp).toISOString().slice(8, 10)), ["28", "29"]);
+  // 腾讯只认实测过的 day 键：只有 qfqday（复权）的响应不认 → unavailable，不当无复权数据给出去
+  const qfq = fakeNet(() => jsonRes({ code: 0, data: { sh000001: { qfqday: [["2026-12-04", "1", "1", "2", "0.5", "1"]] } } }));
+  await assert.rejects(() => tencent.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: {} }, call(qfq)),
+    (e) => e.code === "unavailable" && e.detail === "empty-series");
+  // 新浪返回的 JSON 不是数组（比如错误对象）→ invalid_data，不让它在遍历时抛出类型错误
+  const bad = fakeNet(() => jsonRes({ error: "something" }));
+  await assert.rejects(() => sina.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: {} }, call(bad)),
+    (e) => e.code === "invalid_data");
+});
+
+test("[MC-PROV-32] 腾讯 wh 行不足 22 字段就不认：代码位和现价都在也不解析（布局不是实测的那一种）", { timeout: 10000 }, async () => {
+  const f = new Array(22).fill("");
+  f[1] = "EURUSD"; f[2] = "EURUSD"; f[3] = "1.0830"; f[5] = "20261204150000"; f[6] = "1.0816"; f[7] = "1.0812";
+  const short = fakeNet(() => textRes('v_whEURUSD="' + f.slice(0, 10).join("~") + '";'));
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(short)), (e) => e.code === "parse");
+  // 对照：补齐 22 字段的同一行照常解析（不是把外汇行都拒了）
+  const ok = fakeNet(() => textRes('v_whEURUSD="' + f.join("~") + '";'));
+  const r = await tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(ok));
+  assert.equal(r.quotes[0].price, 1.083);
+});
+
+test("[MC-PROV-33] 腾讯 qt 行 [30] 的时间按家族解：hk 的斜杠时间是港铁时间（同为 UTC+8）照常解析并参与时间守卫；us 的是美东时间，不当北京时间解 → null", { timeout: 10000 }, async () => {
+  const row = (name, code, ts) => "200~" + name + "~" + code + "~3469.140~3517.810~3513.130~0~" + new Array(24).fill("").join("~") + ts;
+  const hkNet = fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", "2026/12/04 15:59:59") + '";'));
+  const hk = await tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} }, call(hkNet));
+  assert.equal(hk.quotes[0].price, 3469.14);
+  assert.equal(hk.quotes[0].providerTimestamp, Date.UTC(2026, 11, 4, 7, 59, 59), "港股时间 = 北京时间（2026-12-05 实测 \"2026/12/04 16:08:34\"）");
+  // 同一族、超过 7 天的旧时间：解析出来之后照常被时间守卫拒绝（证明时间真的参与了校验）
+  const oldNet = fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", "2026/11/20 15:59:59") + '";'));
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} }, call(oldNet)),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 美股行的时间是美东时间：解成北京时间会差 13 小时 → 保持未知，也不参与时间守卫
+  const usNet = fakeNet(() => textRes('v_usDJI="' + row("Dow", ".DJI", "2026-12-04 13:46:39") + '";'));
+  const us = await tencent.execute({ capability: "quote.latest", instrumentId: "index:US:DJI", params: {} }, call(usNet));
+  assert.equal(us.quotes[0].price, 3469.14);
+  assert.equal(us.quotes[0].providerTimestamp, null);
+});
+
+test("[MC-PROV-34] 日 K 序列守卫与坏行：末根超过 16 个自然日 → stale-time（两家同款）；假日期（2026-02-30）丢弃；负成交量不当真", { timeout: 10000 }, async () => {
+  const SSE = "index:SSE:000001";
+  await assert.rejects(() => tencent.execute({ capability: "chart.ohlc", instrumentId: SSE, params: {} },
+    call(fakeNet(() => jsonRes({ code: 0, data: { sh000001: { day: [["2026-11-10", "1", "1.5", "2", "0.5", "1"]] } } })))),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  await assert.rejects(() => sina.execute({ capability: "chart.ohlc", instrumentId: SSE, params: {} },
+    call(fakeNet(() => jsonRes([{ day: "2026-11-10", open: "1", high: "2", low: "0.5", close: "1.5", volume: "1" }])))),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 对照：末根在 16 天内（隔了长假的上一个交易日）照常返回
+  const fresh = await sina.execute({ capability: "chart.ohlc", instrumentId: SSE, params: {} },
+    call(fakeNet(() => jsonRes([{ day: "2026-11-30", open: "1", high: "2", low: "0.5", close: "1.5", volume: "1" }]))));
+  assert.equal(fresh.bars.length, 1);
+  // 假日期：2026-02-30 不存在，不能被 Date.UTC 悄悄滚成 3 月 2 日
+  const rows = [
+    { day: "2026-02-30", open: "1", high: "2", low: "0.5", close: "1.5", volume: "1" },
+    { day: "2026-12-03", open: "1", high: "2", low: "0.5", close: "1.5", volume: "-5" },
+    { day: "2026-12-04", open: "1", high: "2", low: "0.5", close: "1.5", volume: "7" },
+  ];
+  const r = await sina.execute({ capability: "chart.ohlc", instrumentId: SSE, params: {} }, call(fakeNet(() => jsonRes(rows))));
+  assert.deepEqual(r.bars.map((b) => b.timestamp), [Date.UTC(2026, 11, 3), Date.UTC(2026, 11, 4)]);
+  assert.equal(r.bars[0].volume, null, "负成交量不是真数据：置未知");
+  assert.equal(r.bars[1].volume, 7);
+});
+
+test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品种与解析表同源（不偷用全局目录）；目录外的品种解析表里没有", { timeout: 10000 }, () => {
+  const only = m.MKT_INSTRUMENTS.filter((i) => i.id === "commodity:spot:XAUUSD" || i.id === "index:SSE:000001");
+  const ids = (provider, cap) => provider.manifest.capabilities.find((c) => c.capability === cap).instrumentIds;
+  const s = m.mktSinaCreate(only);
+  assert.deepEqual(ids(s, "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
+  assert.deepEqual(ids(s, "chart.intraday"), ["commodity:spot:XAUUSD"], "新浪分时只给 hf_ 族");
+  assert.deepEqual(ids(s, "chart.ohlc"), ["index:SSE:000001"], "新浪日 K 只给 A 股指数");
+  assert.equal(s.symbolFor("commodity:spot:XAGUSD"), null);
+  assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });

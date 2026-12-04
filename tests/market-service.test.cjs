@@ -1644,3 +1644,89 @@ test("[MC-SVC-49] chart.ohlc 引擎可答：腾讯失败回退新浪；缓存键
     svc.dispose();
   }
 });
+
+const OHLC_SSE = "index:SSE:000001";
+const ohlcBar = (day, open) => ({ timestamp: Date.UTC(2026, 11, day), open, high: open + 1, low: open - 1, close: open + 0.5, volume: 1, adjustment: "none", interval: "1d", session: "regular" });
+const ohlcProvider = (id, bars) => makeProvider(id, {
+  priority: 1,
+  capabilities: [{ capability: "chart.ohlc", instrumentIds: [OHLC_SSE], quality: "live" }],
+  execute: async () => ({ bars }),
+});
+
+test("[MC-SVC-50] chart.ohlc 服务层校验：源回的 bars 不是升序或价格非正 → invalid_data、不进缓存；providerTimestamp 取末根交易日的日期，不拿取数时刻冒充", { timeout: 10000 }, async () => {
+  const run = async (p, rid) => {
+    const svc = buildService([p]);
+    try { return await svc.query({ capability: "chart.ohlc", instrumentId: OHLC_SSE, params: {}, requestId: rid }); } finally { svc.dispose(); }
+  };
+  const disordered = ohlcProvider("pa", [ohlcBar(3, 10), ohlcBar(2, 11)]);
+  const r1 = await run(disordered, "v1");
+  assert.equal(r1.data, null, "坏数据不给出去");
+  assert.equal(r1.error.code, "invalid_data");
+  assert.equal(r1.error.message, "bars not ascending");
+  assert.equal(r1.quality.status, "unavailable");
+  assert.equal(disordered.state.calls, 1);
+  assert.equal((await run(disordered, "v2")).error.code, "invalid_data");
+  assert.equal(disordered.state.calls, 2, "坏结果没进缓存：再问又走了一次源");
+  const badPrice = ohlcProvider("pb", [ohlcBar(3, 10), ohlcBar(4, -5)]);
+  const r2 = await run(badPrice, "v3");
+  assert.equal(r2.error.code, "invalid_data");
+  assert.equal(r2.error.message, "bar prices invalid");
+  // 对照：合法序列照常成功；上游时间 = 末根交易日的日期（UTC 零点），不是取数时刻
+  const ok = ohlcProvider("pc", [ohlcBar(3, 10), ohlcBar(4, 11)]);
+  const r3 = await run(ok, "v4");
+  assert.equal(r3.error, null);
+  assert.equal(r3.quality.freshness, "live");
+  assert.equal(r3.timing.providerTimestamp, Date.UTC(2026, 11, 4), "末根 2026-12-04 的日期");
+  assert.notEqual(r3.timing.providerTimestamp, r3.timing.fetchedAt);
+  assert.equal(r3.timing.tradingDate, "2026-12-04");
+});
+
+test("[MC-SVC-51] chart.ohlc 缓存 10 分钟：5 分钟内再问不走源，过了 10 分钟重取；日 K 与分时各用各的缓存桶（33 个不同的 limit 挤不掉分时）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const ohlc = ohlcProvider("pa", [ohlcBar(4, 10)]);
+  const intraday = makeProvider("pb", {
+    priority: 2,
+    capabilities: [{ capability: "chart.intraday", instrumentIds: [OHLC_SSE], quality: "live" }],
+    execute: async () => pointsPayload(T0 - 60e3),
+  });
+  const svc = buildService([ohlc, intraday], { now: () => clock });
+  const q = (capability, params, rid) => svc.query({ capability, instrumentId: OHLC_SSE, params, requestId: rid });
+  try {
+    assert.equal((await q("chart.ohlc", {}, "o1")).error, null);
+    assert.equal(ohlc.state.calls, 1);
+    clock = T0 + 5 * 60e3;
+    assert.equal((await q("chart.ohlc", {}, "o2")).error, null);
+    assert.equal(ohlc.state.calls, 1, "5 分钟内命中缓存");
+    clock = T0 + 10 * 60e3 + 1;
+    assert.equal((await q("chart.ohlc", {}, "o3")).error, null);
+    assert.equal(ohlc.state.calls, 2, "过了 10 分钟重新取");
+    assert.equal((await q("chart.intraday", {}, "i1")).error, null);
+    assert.equal(intraday.state.calls, 1);
+    for (let i = 1; i <= 33; i++) assert.equal((await q("chart.ohlc", { limit: i }, "x" + i)).error, null, "limit=" + i);
+    assert.equal(ohlc.state.calls, 2 + 33);
+    assert.equal((await q("chart.intraday", {}, "i2")).error, null);
+    assert.equal(intraday.state.calls, 1, "分时没有被日 K 的缓存项挤掉（独立桶，各 32 条）");
+    // 日 K 桶自己的容量是 32：33 项只挤掉最早的那一项（limit=1），limit=2 起都还在
+    assert.equal((await q("chart.ohlc", { limit: 2 }, "again")).error, null);
+    assert.equal(ohlc.state.calls, 2 + 33, "limit=2 仍命中缓存");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-52] chart.ohlc 的 tradingDate 按市场时区取：美东时区的日线（日期戳是 UTC 零点）落在交易日当天，不是前一天", { timeout: 10000 }, async () => {
+  const us = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "chart.ohlc", instrumentIds: [DJI], quality: "live" }],
+    execute: async () => ({ bars: [ohlcBar(4, 51143)] }),
+  });
+  const svc = buildService([us]);
+  try {
+    const r = await svc.query({ capability: "chart.ohlc", instrumentId: DJI, params: {}, requestId: "tz1" });
+    assert.equal(r.error, null);
+    assert.equal(r.data.bars[0].timestamp, Date.UTC(2026, 11, 4), "日期戳是 UTC 零点");
+    assert.equal(r.timing.tradingDate, "2026-12-04", "2026-12-04 的日线在纽约时间也是 12-04（直接按 UTC 零点换算会算成 12-03）：" + JSON.stringify(r.timing));
+  } finally {
+    svc.dispose();
+  }
+});

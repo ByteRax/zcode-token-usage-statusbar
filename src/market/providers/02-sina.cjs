@@ -114,7 +114,8 @@ function mktSinaCreate(instruments) {
   }
   const quoteIds = [];
   const intradayIds = [];
-  for (const ins of MKT_INSTRUMENTS) {
+  for (const ins of all) {
+    if (!ins || !ins.providerSymbols) continue;
     const s = ins.providerSymbols.sina;
     if (!s) continue;
     quoteIds.push(ins.id);
@@ -268,9 +269,11 @@ function mktSinaCreate(instruments) {
       const res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
       rows = provParseJson(provDecodeUtf8(res.bytes), "新浪日K JSON 解析失败");
     } catch (e) { throw provWrapErr(e, "sina", "chart.ohlc"); }
-    if (!Array.isArray(rows) || !rows.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    if (!Array.isArray(rows)) throw mktErr("invalid_data", "sina kline: unexpected shape");
     const bars = provBars(rows, (r) => (r && typeof r === "object" ? [r.day, r.open, r.high, r.low, r.close, r.volume] : null), 1);
-    if (!bars.length) throw mktErr("unavailable", "sina kline: no usable rows", { detail: "empty-series" });
+    if (!bars.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
     return { bars: bars.slice(-limit) };
   }
 

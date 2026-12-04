@@ -167,7 +167,7 @@ function mktCreateService(deps) {
     }
     if (capability === "chart.ohlc") {
       const limit = q.params && q.params.limit != null ? q.params.limit : 120;
-      return { bucket: "intraday", key: q.instrumentId + "|ohlc|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };
+      return { bucket: "ohlc", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };   // 独立桶：不挤占分时
     }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
@@ -364,7 +364,9 @@ function mktCreateService(deps) {
         missing: [],
         warnings: [],
         qualityWarnings,
-        providerTimestamp: fetchedAt,   // 日线一天只变一次：取数成功即视为 live（同日历 / 快讯的口径）
+        // 上游时间字段 = 末根交易日的日期（UTC 零点，只表示日期；契约分册 §3：不拿取数时刻冒充）。
+        // 能走到这里说明序列没死（提供方的 provCheckOhlcSeries 已按 16 个自然日卡过）→ 恒 live。
+        providerTimestamp: last ? last.timestamp : null,
         freshness: "live",
         // 日线 timestamp 是交易日的 UTC 零点；加 12 小时再按市场时区取日，各时区都落回交易日当天
         tradingDate: last ? mktTradingDate(ins ? ins.timezone : "UTC", last.timestamp + 12 * 3600e3) : null,

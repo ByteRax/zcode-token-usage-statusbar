@@ -41,7 +41,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, calendar: 4, news: 4, newsPageItems: 200 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 4, newsPageItems: 200 },
   concurrency: { global: 4, perProvider: 2 },
   candidatesMax: 3,
   batchMax: 32,
@@ -1211,6 +1211,13 @@ function provQuote(o) {
   };
 }
 
+/* 日 K 序列守卫（两家共用）：末根交易日的 UTC 零点距 now 超过 16 个自然日 → 序列已死（stale-time），
+ * 末根在未来 → future-time。周末与长假休市不算死（同分时的 intradaySeriesMaxAgeMs 口径）。 */
+function provCheckOhlcSeries(bars, nowMs) {
+  if (!bars.length) return null;
+  return provCheckTimestamp(bars[bars.length - 1].timestamp, nowMs, MKT_LIMITS.intradaySeriesMaxAgeMs);
+}
+
 /* 日 K 行 → OHLCBar（契约分册 §3）：pick(row) 给出 [日期, 开, 高, 低, 收, 量]；日期取交易日的 UTC 零点
  * （只表示日期，不是交易时刻）。升序去重；任一价格缺失或非有限数的行丢弃，不伪造。volumeScale 把源的
  * 量单位乘成目录口径（腾讯 A 股是手，×100 成股；其余 1）。指数无复权 → adjustment 恒 "none"。 */
@@ -1224,10 +1231,12 @@ function provBars(rows, pick, volumeScale) {
     const open = provNum(c[1]), high = provNum(c[2]), low = provNum(c[3]), close = provNum(c[4]);
     if (!m || open == null || high == null || low == null || close == null) continue;
     const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (new Date(ts).toISOString().slice(0, 10) !== m[1] + "-" + m[2] + "-" + m[3]) continue;   // 2026-02-30 这类假日期会被 Date.UTC 悄悄滚成别的日子
     if (seen[ts]) continue;
     seen[ts] = true;
     const vol = provNum(c[5]);
-    out.push({ timestamp: ts, open, high, low, close, volume: vol == null ? null : vol * volumeScale, adjustment: "none", interval: "1d", session: "regular" });
+    // 负成交量不是真数据 → 未知
+    out.push({ timestamp: ts, open, high, low, close, volume: vol == null || vol < 0 ? null : vol * volumeScale, adjustment: "none", interval: "1d", session: "regular" });
   }
   out.sort((a, b) => a.timestamp - b.timestamp);
   return out;
@@ -1530,7 +1539,8 @@ function mktSinaCreate(instruments) {
   }
   const quoteIds = [];
   const intradayIds = [];
-  for (const ins of MKT_INSTRUMENTS) {
+  for (const ins of all) {
+    if (!ins || !ins.providerSymbols) continue;
     const s = ins.providerSymbols.sina;
     if (!s) continue;
     quoteIds.push(ins.id);
@@ -1684,9 +1694,11 @@ function mktSinaCreate(instruments) {
       const res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
       rows = provParseJson(provDecodeUtf8(res.bytes), "新浪日K JSON 解析失败");
     } catch (e) { throw provWrapErr(e, "sina", "chart.ohlc"); }
-    if (!Array.isArray(rows) || !rows.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    if (!Array.isArray(rows)) throw mktErr("invalid_data", "sina kline: unexpected shape");
     const bars = provBars(rows, (r) => (r && typeof r === "object" ? [r.day, r.open, r.high, r.low, r.close, r.volume] : null), 1);
-    if (!bars.length) throw mktErr("unavailable", "sina kline: no usable rows", { detail: "empty-series" });
+    if (!bars.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
     return { bars: bars.slice(-limit) };
   }
 
@@ -1709,7 +1721,10 @@ function mktSinaCreate(instruments) {
 }
 /* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
  * qt 以 ~ 分隔（实测 A 股行 381 字段）：
- *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
+ *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间 [31]涨跌额 [32]涨跌%
+ *   [30] 按家族分（2026-12-05 实测）：sh/sz 是 YYYYMMDDHHMMSS（北京时间）；hk 是 "YYYY/MM/DD HH:MM:SS"
+ *   （港铁时间，与北京时间同为 UTC+8，照常解析）；us 是 "YYYY-MM-DD HH:MM:SS" 且为美东时间——不能当
+ *   北京时间解，保持 null（数据时间未知，不猜）。
  *   [33]最高 [34]最低；none_match 占位行跳过。另有两族布局不同，按代码前缀分派（见下方两个解析器）：
  *   hf_ 外盘期货（逗号分隔）、wh 外汇（22 字段）。
  * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
@@ -1731,6 +1746,13 @@ function mktTencentExpectedQtCode(sym) {
   return null;
 }
 
+function mktTencentParseQtTime(raw, sym) {
+  const s = String(raw == null ? "" : raw).trim();
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+  if (m) return /^hk/.test(String(sym == null ? "" : sym)) ? provParseBj(m[1] + "-" + m[2] + "-" + m[3], m[4] + ":" + m[5] + ":" + m[6]) : null;
+  return provParseBjCompact(s);
+}
+
 function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const m = /="(.*)"/.exec(String(raw));
   if (!m) return null;
@@ -1740,7 +1762,7 @@ function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const price = provNum(f[3]);
   if (price == null || price <= 0) return null;
   const prev = provNum(f[4]);
-  const ts = provParseBjCompact(f[30]);
+  const ts = mktTencentParseQtTime(f[30], sym);
   const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
   if (bad) throw bad;
   return provQuote({
@@ -2044,11 +2066,13 @@ function mktTencentCreate(instruments) {
       body = provParseJson(provDecodeUtf8(res.bytes), "腾讯日K JSON 解析失败");
     } catch (e) { throw provWrapErr(e, "tencent", "chart.ohlc"); }
     const node = body && body.data ? mktIsOwn(body.data, code) : null;
-    const key = node ? ["day", "qfqday"].find((k) => Array.isArray(node[k]) && node[k].length) : null;
+    const key = node && Array.isArray(mktIsOwn(node, "day")) ? "day" : null;   // 只认实测过的 day（指数无复权）
     if (!key) throw mktErr("unavailable", "tencent kline: empty series", { detail: "empty-series" });
     const scale = /^(sh|sz)/.test(sym) ? 100 : 1;   // A 股手 → 股
     const bars = provBars(node[key], (r) => (Array.isArray(r) ? [r[0], r[1], r[3], r[4], r[2], r[5]] : null), scale);
     if (!bars.length) throw mktErr("unavailable", "tencent kline: no usable rows", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
     return { bars: bars.slice(-limit) };
   }
 
@@ -2600,7 +2624,7 @@ function mktCreateFlights() {
 
 function mktCreateCache(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
-  const buckets = { quote: new Map(), intraday: new Map(), calendar: new Map(), news: new Map() };
+  const buckets = { quote: new Map(), intraday: new Map(), ohlc: new Map(), calendar: new Map(), news: new Map() };   // 日 K 独立成桶（2026-12-05）：键含 limit、档位多，不挤占分时
   const lastGood = new Map();   // "capability|instrumentId" → {data, timing, generation, lastTouch, bytes}
   let totalBytes = 0;
 
@@ -3551,7 +3575,7 @@ function mktCreateService(deps) {
     }
     if (capability === "chart.ohlc") {
       const limit = q.params && q.params.limit != null ? q.params.limit : 120;
-      return { bucket: "intraday", key: q.instrumentId + "|ohlc|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };
+      return { bucket: "ohlc", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };   // 独立桶：不挤占分时
     }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
@@ -3748,7 +3772,9 @@ function mktCreateService(deps) {
         missing: [],
         warnings: [],
         qualityWarnings,
-        providerTimestamp: fetchedAt,   // 日线一天只变一次：取数成功即视为 live（同日历 / 快讯的口径）
+        // 上游时间字段 = 末根交易日的日期（UTC 零点，只表示日期；契约分册 §3：不拿取数时刻冒充）。
+        // 能走到这里说明序列没死（提供方的 provCheckOhlcSeries 已按 16 个自然日卡过）→ 恒 live。
+        providerTimestamp: last ? last.timestamp : null,
         freshness: "live",
         // 日线 timestamp 是交易日的 UTC 零点；加 12 小时再按市场时区取日，各时区都落回交易日当天
         tradingDate: last ? mktTradingDate(ins ? ins.timezone : "UTC", last.timestamp + 12 * 3600e3) : null,
