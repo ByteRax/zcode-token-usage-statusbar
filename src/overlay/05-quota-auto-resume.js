@@ -47,7 +47,7 @@
     if (on) zuQarBoot(); else zuQarStop();
   }
   function zuQarFail() {
-    FATAL.qrErr = (FATAL.qrErr || 0) + 1;
+    FATAL.qrErr = (FATAL.qrErr || 0) + 1;   // 计数与最近异常串分离（qrErrLast），消费方按数字判读
   }
   /* 横幅文案 → 重置时刻毫秒（本地时区）。只认宿主 v4 文案「限额将在 YYYY-MM-DD HH:MM:SS 重置」，
    * 宿主改版解析失败即不记录（fail-closed）。 */
@@ -76,6 +76,14 @@
       return sid ? String(sid) : "";
     } catch (e) { return ""; }
   }
+  /* 几何可见：宿主可能以 display:none 残留 v4-stop 节点（仅 isConnected 会把可发送误判成生成中）；
+   * 读矩形失败按可见处理——把「不在生成」误判成「在生成」只会少发，方向安全。 */
+  function zuQarShown(el) {
+    try {
+      var r = el.getBoundingClientRect();
+      return !!(r && r.width > 0 && r.height > 0);
+    } catch (e) { return true; }
+  }
   /* 依据持久化摘要找当前文档里的会话区：要求限额横幅在场且解析出的重置时刻一致、sid 匹配。 */
   function zuQarRefind(sid, resetAt) {
     try {
@@ -101,6 +109,11 @@
       localStorage.setItem(ZU_QR_LS_PEND, JSON.stringify(out));
     } catch (e) { }
   }
+  /* 额度确认是否可用：planQuota 特性门关闭时 quota-refresh 是静默无操作（主进程 quotaEnabled/渲染端
+   * 特性双重门），确认链拿不到新数据只会空转到 gaveup——此时跳过确认，按宿主横幅时刻放行。 */
+  function zuQarConfirmActive() {
+    try { return typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota") !== false; } catch (e) { return true; }
+  }
   /* 恢复确认（尽力而为）：true=可发送。扫描 fiveHour 窗口与记录重置时刻匹配的源；
    * 有匹配且全部未恢复 → false；无任何匹配（未配置/不支持/数据缺席）→ true（按宿主时间放行）。 */
   function zuQarQuotaRecovered(resetAt) {
@@ -120,7 +133,7 @@
         if (rAt > resetAt + ZU_QR_WIN_AHEAD_MS) recovered++;
         else if (typeof win.percent === "number" && isFinite(win.percent) && win.percent <= 90) recovered++;
       }
-      return !matched || recovered > 0;
+      return !matched || recovered === matched;   // 多源同时匹配取 AND：别家账号先恢复不代表本会话套餐已恢复
     } catch (e) { return true; }
   }
   /* 单条目的一次尝试。返回后条目要么已终结（移除/标记），要么带新 nextTryAt 等待重试。 */
@@ -140,14 +153,14 @@
     if (!ready) { zuQarDefer(entry, now, canRetry); return; }
     var stop = null;
     try { stop = region.querySelector(ZU_QR_STOP_SEL); } catch (e) { }
-    if (stop && stop.isConnected) { zuQarFinish(entry, ""); return; }   // 正在生成：用户已手动续跑，不打断不排队
+    if (stop && stop.isConnected && zuQarShown(stop)) { zuQarFinish(entry, ""); return; }   // 正在生成（可见）：用户已手动续跑，不打断不排队
     var send = null;
     try { send = region.querySelector(ZU_QR_SEND_SEL); } catch (e) { }
     if (!send || send.disabled) { zuQarDefer(entry, now, canRetry); return; }
     var draft = "";
     try { draft = String(api.getText() || ""); } catch (e) { zuQarDefer(entry, now, canRetry); return; }
     if (draft.replace(/\s+/g, "")) { zuQarFinish(entry, ""); return; }   // 草稿非空：绝不覆盖
-    if (!zuQarQuotaRecovered(entry.resetAt)) {
+    if (zuQarConfirmActive() && !zuQarQuotaRecovered(entry.resetAt)) {
       try { if (typeof pluginRequest === "function") pluginRequest("quota-refresh"); } catch (e) { zuQarFail(); }
       zuQarDefer(entry, now, canRetry);
       return;
@@ -158,7 +171,8 @@
       zuQarLastFire[entry.sid] = now;
       zuQarFinish(entry, "fired");
     } catch (e) {
-      FATAL.qrErr = String((e && e.stack) || e);
+      FATAL.qrErr = (FATAL.qrErr || 0) + 1;
+      FATAL.qrErrLast = String((e && e.stack) || e);
       zuQarDefer(entry, now, canRetry);
     }
   }
@@ -166,6 +180,7 @@
   function zuQarDefer(entry, now, canRetry) {
     if (!canRetry) { entry.st = "gaveup"; zuQarPersist(); return; }
     entry.nextTryAt = now + ZU_QR_RETRY_MS;
+    zuQarPersist();   // attempts/nextTry 随排程落盘：3 次尝试预算跨热重载/重注入成立
   }
   /* 条目终结：从挂起列表移除（镜像同步）；st="fired" 已记 lastFire，"" 即静默丢弃。 */
   function zuQarFinish(entry, st) {

@@ -52,7 +52,7 @@ function makeEl(name) {
     },
     get textContent() { return this._text; },
     set textContent(v) { this._text = String(v); },
-    getBoundingClientRect() { return { width: 10, height: 10, left: 0, top: 0, right: 10, bottom: 10 }; },
+    getBoundingClientRect() { return this._rect || { width: 10, height: 10, left: 0, top: 0, right: 10, bottom: 10 }; },
     click() { this._clicked++; },
   };
   Object.defineProperty(el, '_parent', { value: null, writable: true, enumerable: false, configurable: true });
@@ -280,6 +280,9 @@ test('重试分支：桥未就绪 / 发送键不可用 → +2min 重试；第 3 
     assert.equal(e.st, 'armed');
     assert.ok(e.nextTryAt > Date.now(), '排程重试');
     assert.equal(sess.input.api.setCalls.length, 0);
+    const pend1 = JSON.parse(sb.localStorage.getItem('zusage3.autoResumePend') || '[]');
+    assert.equal(pend1.length, 1);
+    assert.equal(pend1[0].attempts, 1, '尝试预算随排程落盘（跨热重载成立）');
     // 第二次仍失败
     e.nextTryAt = Date.now() - 1;
     sb.zuQarProcess(Date.now());
@@ -446,6 +449,101 @@ test('镜像形状：localStorage 只存 sid/resetAt/recordedAt/attempts 且 ≤
   assert.equal(pend.length, 1);
   const keys = Object.keys(pend[0]).sort().join(',');
   assert.equal(keys, 'attempts,recordedAt,resetAt,sid');
+});
+
+test('v4-stop 不可见（display:none 残留）不拦截发送；可见才判手动续跑', () => {
+  const sess = buildSession();
+  const stop = makeEl('stop');
+  stop.setAttribute('data-testid', 'v4-stop');
+  stop._rect = { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 };
+  sess.card.appendChild(stop);
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.nextTryAt = Date.now() - 1;
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '隐藏 stop 不算生成中');
+  assert.equal(sb.zuQarEntries.length, 0);
+});
+
+test('额度展示门关（planQuota=false）跳过确认，按宿主横幅时刻放行且不发 quota-refresh', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess);
+  sb.zuFeatureEnabled = () => false;   // 渲染端特性门镜像 quota_enabled=false
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.nextTryAt = Date.now() - 1;
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 100, resetsAt: e.resetAt } } } } } };
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。']);
+  assert.equal(sb.__reqs.length, 0, '门关时不发注定空转的刷新');
+});
+
+test('多源窗口同时匹配取 AND：一家未恢复不早发；全部恢复才发送', () => {
+  const mk = () => {
+    const sess = buildSession();
+    const sb = makeSandbox(sess);
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    sb.zuQarBoot();
+    const e = sb.zuQarEntries[0];
+    e.nextTryAt = Date.now() - 1;
+    return { sess, sb, e };
+  };
+  let f = mk();
+  f.sb.state.data = { quota: { sources: {
+    a: { windows: { fiveHour: { percent: 0, resetsAt: f.e.resetAt } } },
+    b: { windows: { fiveHour: { percent: 100, resetsAt: f.e.resetAt } } },
+  } } };
+  f.sb.zuQarProcess(Date.now());
+  assert.equal(f.e.st, 'armed', '别家账号先恢复不早发');
+  assert.equal(f.sess.input.api.setCalls.length, 0);
+  assert.deepEqual(f.sb.__reqs.map((r) => r.action), ['quota-refresh']);
+  f.sb.state.data.quota.sources.b.windows.fiveHour.percent = 0;
+  f.e.nextTryAt = Date.now() - 1;
+  f.sb.zuQarProcess(Date.now());
+  assert.equal(f.sess.input.api.setCalls.length, 1, '全部恢复才发送');
+});
+
+test('region 上溯不越窗格根：首个含输入框祖先在窗格之上时 sid 取空，fail-closed 不武装', () => {
+  const body = makeEl('body');
+  roots.add(body);
+  const wrap = makeEl('wrap');
+  const paneA = makeEl('pane');
+  paneA.setAttribute('data-session-id', 'session_a');
+  const paneB = makeEl('pane');
+  paneB.setAttribute('data-session-id', 'session_b');
+  for (const pane of [paneA, paneB]) {
+    const region = makeEl('region');
+    const input = makeEl('input');
+    input.setAttribute('data-testid', 'v4-composer-input');
+    region.appendChild(input);
+    pane.appendChild(region);
+    wrap.appendChild(pane);
+  }
+  const banner = makeEl('banner');
+  banner.setAttribute('data-testid', 'v4-session-quota-banner');
+  banner.textContent = BANNER_TEXT;
+  wrap.appendChild(banner);   // 横幅与两个窗格同级：上溯到的首个含输入框祖先=wrap（越过了 pane 根）
+  body.appendChild(wrap);
+  const sb = makeSandbox({ body });
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  assert.equal(sb.zuQarEntries.length, 0, '取不到唯一 sid 不武装（不跨会话发送）');
+});
+
+test('stale 换代：tick 下一拍自停并断开观察器、清挂起', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  assert.equal(sb.zuQarEntries.length, 1);
+  const obs = MoStub.all[MoStub.all.length - 1];
+  sb.stale = () => true;   // 新代已注入，本代守卫翻转
+  sb.zuQarTick();
+  assert.equal(obs.disconnected, true, '观察器断开');
+  assert.equal(sb.zuQarEntries.length, 0);
 });
 
 test('01 分片接缝（源码锁）：quotaTipHTML 双参与 showQuotaTip 传 el、状态行走 typeof 守卫', () => {
