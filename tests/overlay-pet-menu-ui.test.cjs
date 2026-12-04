@@ -398,7 +398,7 @@ test('上游文本不进 HTML：标题/条目文本走 textContent；条目区�
   ctx.zuPetMenu.close();
 });
 
-/* ---------- 滚动条只在滚动时显示（v586，specs/smart-pet-center-ui.md §7） ---------- */
+/* ---------- 滚动条只在滚动时显示（v590，specs/smart-pet-center-ui.md §7） ---------- */
 function fakeWinTimers(win) {
   const T = { seq: 1, live: new Map() };
   win.setTimeout = (fn, ms) => { const id = T.seq++; T.live.set(id, { fn, ms }); return id; };

@@ -390,7 +390,7 @@ test("dailyMax 0 → 一律 budget_exhausted；跨日清零（本地日期）", 
   assert.equal(r3.budget.used, 1);
 });
 
-test("dailyMax 上界 500（v588）：300 生效；超出 500 回退 20", () => {
+test("dailyMax 上界 500（v592）：300 生效；超出 500 回退 20", () => {
   const h = makeCtx({ cfgDoc: { whisper: { autoAI: true, dailyMax: 300 } } });
   assert.equal(h.svc.reserveAuto().max, 300);
   const h2 = makeCtx({ cfgDoc: { whisper: { autoAI: true, dailyMax: 501 } } });

@@ -125,7 +125,7 @@ test('behavior cfg: normalizePatch 合法 patch（固定路径 + pets 动态路�
   assert.equal(dotted.ops[0].petKey, 'acp-a.b.c');
 });
 
-test('behavior cfg: whisper.dailyMax 上界 500（v588）——500 通过、501 拒绝', () => {
+test('behavior cfg: whisper.dailyMax 上界 500（v592）——500 通过、501 拒绝', () => {
   const ok = pet.petBhvNormalizePatch({ 'whisper.dailyMax': 500 });
   assert.equal(ok.ok, true);
   assert.equal(ok.ops[0].value, 500);

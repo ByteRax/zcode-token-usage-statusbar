@@ -955,7 +955,7 @@ test('wiring §6b: 键盘打开菜单（ContextMenu 键 / Shift+F10）走文档�
 });
 
 /* ---------- §6c 悬停引用与 §7 生命周期 ---------- */
-test('主舞台钩子登记不靠夹具预置（v587 实机缺陷：额度分片没声明 zuPetQuotaStageOf，Boot 的 typeof 守卫永远不成立）', () => {
+test('主舞台钩子登记不靠夹具预置（v591 实机缺陷：额度分片没声明 zuPetQuotaStageOf，Boot 的 typeof 守卫永远不成立）', () => {
   const on = createHarness({ roster: { g: 1 }, noStageHook: true });
   assert.equal(on.ctx.zuPetQuotaStageOf, null, '只有额度分片的声明：尚未登记');
   on.ctx.zuMascotBoot();

@@ -16,7 +16,7 @@ const vm = require('node:vm');
 
 const SRC = readOverlayPart('05-pet-center-ui.js');
 
-/* 舞台 actor 的 data-species 与身份键的对应关系从 05-pixel-mascot.js 的真代码取，不手抄（v586 教训：
+/* 舞台 actor 的 data-species 与身份键的对应关系从 05-pixel-mascot.js 的真代码取，不手抄（v590 教训：
  * 旧用例给 actor 种的是阵容键 'g'/'c'，真机是种类名 'glm'/'clawd'，原生 solo 永远对不上却全绿）。 */
 const MASCOT_SRC = readOverlayPart('05-pixel-mascot.js');
 const TABLE_SRC = /\n\s*var (ZU_MASCOT_PETKEY_NATIVE = \{[^}]*\});/.exec(MASCOT_SRC)[1];
@@ -223,7 +223,7 @@ function seedSettingsPane(settings) {
   const ncat = mkEl('select', 'zu-pet3-notify-cat');
   ctl2.appendChild(ncat);
   ctl2.appendChild(mkEl('button', 'zu-pet3-notify-test'));
-  ctl2.appendChild(mkEl('span', 'zu-pet3-notify-status zu-pet3-notify-result'));   // v587：发送结果反馈位
+  ctl2.appendChild(mkEl('span', 'zu-pet3-notify-status zu-pet3-notify-result'));   // v591：发送结果反馈位
   /* 固定模型两行（text）与聊天背景授权开关（集成期补入模板） */
   ['chat.providerId', 'chat.modelId'].forEach((p) => { const el = mkEl('input', 'zu-pet3-text'); el.setAttribute('data-bcfg', p); ctl2.appendChild(el); });
   ctl2.appendChild(mkB('weather.chatContextConsent', 'chk'));
@@ -530,7 +530,7 @@ test('solo 应用：在阵容内隐藏其它 actor；未上场素材回退静态
   ctx.zuPetCenter.stopPreview();
 });
 
-/* ---------- 原生 solo 按种类名对号（v586 真机缺陷：拿阵容键比 data-species，原生永远匹配不上） ---------- */
+/* ---------- 原生 solo 按种类名对号（v590 真机缺陷：拿阵容键比 data-species，原生永远匹配不上） ---------- */
 /* 期望集不重写分片的判断：每个 actor 的身份键取自真代码 zuMascotActorPetKey（种类名 → native:键），
  * 「可见」= 身份键等于所选值，或选的是 mini 组（native:m）而身份键是 native:m0|m1|m2。 */
 test('原生 solo：舞台 data-species 是真机形态的种类名，六个原生选项各自只留对号伙伴；未上场的原生画对应种类的静态帧', () => {
@@ -580,7 +580,7 @@ test('原生 solo：舞台 data-species 是真机形态的种类名，六个原�
   ctx.zuPetCenter.stopPreview();
 });
 
-/* ---------- 数值滑块跟 schema + 实时读数；AI 碎碎念日上限不受开关限制（v588，specs/smart-pet-center-ui.md §5） ---------- */
+/* ---------- 数值滑块跟 schema + 实时读数；AI 碎碎念日上限不受开关限制（v592，specs/smart-pet-center-ui.md §5） ---------- */
 const CFG_UI_SRC = /(^|\n)var (ZU_PET_CFG_UI = \{[\s\S]*?\n\});/.exec(readOverlayPart('05-pet-config-core.js'))[2];
 const REAL_CFG_UI = vm.runInNewContext('(' + CFG_UI_SRC + ')', {});
 function withSliderRows(s, paths) {
@@ -648,7 +648,7 @@ test('渲染端 schema 缺席时：滑块按浏览器缺省 0–100、读数照�
   assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '20');
 });
 
-/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v587，specs/smart-pet-center-ui.md §5） ---------- */
+/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v591，specs/smart-pet-center-ui.md §5） ---------- */
 function notifyHarness(over) {
   const timers = new Map(), cleared = [], says = [], anims = [], tests = [];
   let tid = 0, reply = null;
@@ -999,7 +999,7 @@ test('集成：模板骨架含天气面板挂载点、聊天背景授权开关�
 
 /* ---------- 真实 DOM 形状：children 是 HTMLCollection（没有数组方法） ---------- */
 /* 迷你 DOM 把 children 做成数组，数组方法在夹具里能用、在浏览器里抛 TypeError 并被 sync 调用处的守卫吞掉
- * （v586 真机：「预览对象」下拉 0 个选项、sync 自此中断、其后的互动设置回填不执行）。这里把元素的 children
+ * （v590 真机：「预览对象」下拉 0 个选项、sync 自此中断、其后的互动设置回填不执行）。这里把元素的 children
  * 换成 HTMLCollection 形状的对象，appendChild / removeChild / textContent="" 按真实语义改集合。 */
 function withHtmlCollectionChildren(el, ctx) {
   const col = {
@@ -1037,7 +1037,7 @@ test('children 是 HTMLCollection 时：sync 不抛错，「预览对象」下�
   const s = makeSection(ctx);
   withHtmlCollectionChildren(s.solo, ctx);
   s.solo.appendChild(mkEl('option'));   // 上一轮留下的旧选项：要先清掉
-  assert.doesNotThrow(() => ctx.zuPetCenter.sync(s.sec), 'v586 真机缺陷：petCenterClearChildren 里的 el.children.slice() 在这里抛 TypeError');
+  assert.doesNotThrow(() => ctx.zuPetCenter.sync(s.sec), 'v590 真机缺陷：petCenterClearChildren 里的 el.children.slice() 在这里抛 TypeError');
   const opts = Array.prototype.slice.call(s.solo.children);
   assert.deepEqual(opts.map((o) => [o.value, o.textContent]), [['', '当前阵容'], ['native:g', 'GLM 小智'], ['native:c', 'Claude 蟹'], ['native:k', 'Gemini 猫'], ['native:d', 'GPT 白龙'], ['native:w', 'DeepSeek 蓝鲸'], ['native:m', '迷你小蟹角']]);
   assert.equal(s.solo.value, '', '默认 = 当前阵容');
@@ -1146,7 +1146,7 @@ test('petCenterClearChildren：HTMLCollection 形状的 children 不抛错、逐
   assert.equal(b._parent, null);
 });
 
-/* ---------- 假 MutationObserver：舞台 childList 变化后投递回调（v586 真机：回调里清框再重建，页面死循环） ---------- */
+/* ---------- 假 MutationObserver：舞台 childList 变化后投递回调（v590 真机：回调里清框再重建，页面死循环） ---------- */
 /* 真实观察器在当前同步段结束后的微任务里投递；这里在 settle() 的每一轮把待投递的观察器各投一次。
  * 正常流程几轮就收敛；回调每次都改舞台子节点的话投递会一直继续——超过上限记为风暴，用例失败而不是挂死。 */
 test('solo 观察器不会自激：目标不在阵容时静态框只建一次；阵容重建后过滤重应用；目标上场即撤框；回到当前阵容即断开', async () => {
