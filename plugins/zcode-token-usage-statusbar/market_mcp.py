@@ -223,7 +223,7 @@ def tool_market_kline(args):
     if kind not in ("intraday", "ohlc"):
         raise GatewayError("invalid-input", "kind must be intraday or ohlc")
     if kind == "ohlc":
-        # A 阶段无真实 OHLC（D09：不伪造 K 线），B 才路由 chart.ohlc
+        # chart.ohlc 只有引擎数据侧（2026-12-05 起），MCP 工具面不暴露；界面属 B（D09：不伪造 K 线）
         return {"data": None, "source": None, "timing": None, "quality": None,
                 "error": {"code": "unsupported",
                           "message": "ohlc is not available in Release A; use kind=intraday"}}

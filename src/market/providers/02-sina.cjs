@@ -1,11 +1,16 @@
 /* providers/02-sina.cjs —— 新浪源适配器（契约分册 §4.1）。
- * 字段序与坑点（实测核对，参考实现 c8e2f0bd）：
- *   hf_：[0]现价 [1]昨收 [3]今开 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [12]日期 [13]名称
- *        —— [3] 是今开，误用它算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
+ * 字段序与坑点（实测核对，参考实现 c8e2f0bd；hf_ 今开位 2026-12-05 连续取样更正）：
+ *   hf_：[0]现价 [2]买价 [3]卖价 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [8]今开 [12]日期 [13]名称
+ *        （[1] 黄金白银重复昨收，其余品种为空）。[3] 不是今开：它随现价同步移动、与 [2] 恒差一个买卖
+ *        价差；[8] 全天不变才是今开。误用 [3] 算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
  *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
  *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
  *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
+ *   sh/sz 指数（2026-12-05 实测）：[0]名称 [1]今开 [2]昨收 [3]现价 [4]最高 [5]最低 [30]日期 [31]时间；
+ *        [8] 成交量上证按手、深证按股（与腾讯手数对照：上证相等、深证差 100 倍），口径不一致 → 不取。
  *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
+ * 日K kline（quotes.sina.cn，仅 sh/sz 指数，2026-12-05 实测）：行 {day, open, high, low, close, volume}，量为股；
+ * 上证 10 根与腾讯逐根一致（腾讯量是手，×100 后等于这里）。
  * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
  * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
 "use strict";
@@ -27,7 +32,7 @@ function mktSinaParseHf(f, instrumentId, nowMs) {
     previousClose: prev,
     change: prev != null ? provRound(price - prev, 4) : null,
     changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
-    open: provNum(f[3]),
+    open: provNum(f[8]),                            // 今开是 [8]；[3] 是卖价（随现价移动），不进 open
     high: provNum(f[4]),
     low: provNum(f[5]),
     volume: null,                                   // 新浪报价无量
@@ -79,14 +84,38 @@ function mktSinaParseRt(f, instrumentId, nowMs) {
   });
 }
 
+function mktSinaParseStock(f, instrumentId, nowMs) {
+  const price = provNum(f[3]);
+  if (price == null) throw mktErr("parse", "sina stock: no price");
+  const prev = provNum(f[2]);
+  const ts = provParseBj(f[30], f[31]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[0] == null || f[0] === "" ? null : f[0],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[1]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,                                   // [8] 上证手 / 深证股口径不一，不取
+    providerTimestamp: ts,
+  });
+}
+
 function mktSinaCreate(instruments) {
   const byId = Object.create(null);
-  for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.sina) byId[ins.id] = ins;
   }
   const quoteIds = [];
   const intradayIds = [];
-  for (const ins of MKT_INSTRUMENTS) {
+  for (const ins of all) {
+    if (!ins || !ins.providerSymbols) continue;
     const s = ins.providerSymbols.sina;
     if (!s) continue;
     quoteIds.push(ins.id);
@@ -97,6 +126,12 @@ function mktSinaCreate(instruments) {
     const ins = mktIsOwn(byId, instrumentId);
     return ins && ins.providerSymbols.sina ? ins.providerSymbols.sina : null;
   }
+  /* 日K：新浪现成接口只覆盖 A 股指数（sh/sz）。 */
+  const ohlcIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && /^(sh|sz)\d{6}$/.test(String(ins.providerSymbols.sina || ""))) ohlcIds.push(ins.id);
+  }
+
   function intradaySymbolFor(instrumentId) {
     const s = symbolFor(instrumentId);
     if (!s || s.indexOf("hf_") !== 0) return null;
@@ -116,6 +151,7 @@ function mktSinaCreate(instruments) {
       { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: quoteIds.slice(), quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+      { capability: "chart.ohlc", instrumentIds: ohlcIds, quality: "live", limits: { maxBars: 320, maxBodyBytes: 1024 * 1024 } },
     ],
   };
 
@@ -134,7 +170,8 @@ function mktSinaCreate(instruments) {
   function parseBySymbol(sym, fields, instrumentId, call) {
     return sym.indexOf("hf_") === 0 ? mktSinaParseHf(fields, instrumentId, call.now)
       : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(fields, instrumentId, call.now)
-        : mktSinaParseRt(fields, instrumentId, call.now);
+        : /^(sh|sz)\d{6}$/.test(sym) ? mktSinaParseStock(fields, instrumentId, call.now)
+          : mktSinaParseRt(fields, instrumentId, call.now);
   }
 
   async function executeQuote(request, call) {
@@ -219,10 +256,32 @@ function mktSinaCreate(instruments) {
     return { points: points.slice(-want), providerTimestamp: points[points.length - 1].timestamp, warnings: [] };
   }
 
+  /* 日K（scale=240 即日线）。 */
+  async function executeOhlc(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym || !/^(sh|sz)\d{6}$/.test(sym)) throw mktErr("unsupported", "sina: no daily kline for instrument");
+    const limit = request.params && request.params.limit != null ? request.params.limit : 120;
+    const url = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=" + encodeURIComponent(sym) +
+      "&scale=240&ma=no&datalen=" + String(limit);
+    let rows;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
+      rows = provParseJson(provDecodeUtf8(res.bytes), "新浪日K JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "sina", "chart.ohlc"); }
+    if (!Array.isArray(rows)) throw mktErr("invalid_data", "sina kline: unexpected shape");
+    const bars = provBars(rows, (r) => (r && typeof r === "object" ? [r.day, r.open, r.high, r.low, r.close, r.volume] : null), 1);
+    if (!bars.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
+    return { bars: bars.slice(-limit) };
+  }
+
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
     if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    if (request.capability === "chart.ohlc") return executeOhlc(request, call);
     throw mktErr("unsupported", "sina: capability not declared");
   }
 

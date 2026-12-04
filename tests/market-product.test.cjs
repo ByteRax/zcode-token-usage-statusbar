@@ -319,7 +319,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     // 自选「添加资产」的目录：挂载层不带关键字取全表（真机缺陷回归：此前被 required 校验拒绝，目录恒为空）
     const watch = await run("watchlist");
     assert.strictEqual(watch.error, null);
-    assert.strictEqual(watch.data.catalog.length, 32, "目录是全表 32 项：" + JSON.stringify(watch.data).slice(0, 200));
+    assert.strictEqual(watch.data.catalog.length, 37, "目录是全表 37 项：" + JSON.stringify(watch.data).slice(0, 200));
     assert.ok(watch.data.catalog.every((x) => x.instrumentId && typeof x.name === "string" && x.name && x.symbol),
       "目录名称是字符串（引擎的 name 是 {zh,en}，直接交给页面会显示成 [object Object]）");
     const xauRow = watch.data.catalog.find((x) => x.instrumentId === XAU);
@@ -384,7 +384,7 @@ test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际�
     } finally { c.close(); }
     const r = await L.query({ capability: "instrument.search", params: { limit: 50 } });
     assert.strictEqual(r.error, null);
-    assert.strictEqual(r.data.length, 32, "目录全表 32 项（契约分册 §2）");
+    assert.strictEqual(r.data.length, 37, "目录全表 37 项（契约分册 §2）");
     assert.strictEqual((await L.query({ capability: "instrument.search", params: {} })).data.length, 20, "limit 缺省 20");
     assert.strictEqual((await L.health()).counters.upstreamRequests, 0, "本地目录不出网");
   } finally {
@@ -404,7 +404,7 @@ test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎�
     await idle();
     const watch = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
     assert.strictEqual(watch.locale, "en-US");
-    assert.strictEqual(watch.data.catalog.length, 32);
+    assert.strictEqual(watch.data.catalog.length, 37);
     const xau = watch.data.catalog.find((x) => x.instrumentId === XAU);
     assert.strictEqual(xau.name, "Spot Gold", "英文环境取 name.en，不是 [object Object]");
   } finally {
