@@ -2213,6 +2213,11 @@
                         zuPetBhv.say(rec, actor, "manual", bhvLangEn
                           ? "Several places share this name: pick one under Settings > Pixel mascot > Weather & privacy."
                           : "「" + (bhvWx.city || "") + "」有多个同名地点：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里选一次地点。", {});
+                      } else if (bhvWr && bhvWr.error === "consent_required") {
+                        // IP 粗定位档要单独勾 IP 授权（联网授权已开也查不了）：说清去哪儿勾，不落「天气暂时查不到」（v594）
+                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
+                          ? "IP locate consent is off: tick \"Allow IP rough locate\" under Settings > Pixel mascot > Weather & privacy (or switch to Manual city)."
+                          : "还没有开启 IP 粗定位授权：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里勾选「允许 IP 粗定位」（或改用手动城市）。", {});
                       } else {
                         zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", {});
                       }

@@ -1346,7 +1346,14 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   onSelect('weather');
   assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'city', city: '北京', pick: { latitude: 39.9, longitude: 116.4 } }, '带点选记忆');
   env.pend({ ok: false });
-  // 英文界面（菜单打开时取语言）：四种回执的指引都是英文串
+  // v594：IP 粗定位档但 IP 授权没开（联网授权已开）→ 门面回 consent_required：指引去设置勾 IP 授权，不落「天气暂时查不到」
+  bhv.__cfg.weather = { mode: 'ip', city: null };
+  onSelect('weather');
+  env.pend({ ok: false, error: 'consent_required' });
+  assert.ok(/IP 粗定位/.test(lastSay().text), lastSay().text);
+  assert.ok(/天气与隐私/.test(lastSay().text), '指明去哪儿勾');
+  assert.doesNotMatch(lastSay().text, /暂时查不到/);
+  // 英文界面（菜单打开时取语言）：五种回执的指引都是英文串
   h.ctx.state.lang = 'en';
   cm({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
   const onSelectEn = menu.__opens[menu.__opens.length - 1].onSelect;
@@ -1366,5 +1373,10 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   onSelectEn('weather');
   env.pend({ ok: false });
   assert.ok(/Weather is unavailable right now/.test(lastSay().text), lastSay().text);
+  bhv.__cfg.weather = { mode: 'ip', city: null };
+  onSelectEn('weather');
+  env.pend({ ok: false, error: 'consent_required' });
+  assert.ok(/IP locate/.test(lastSay().text), lastSay().text);
+  assert.ok(/Weather & privacy/.test(lastSay().text), '英文指引指明去哪儿勾');
   h.ctx.zuMascotDispose();
 });

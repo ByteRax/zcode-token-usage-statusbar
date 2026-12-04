@@ -84,8 +84,12 @@ var zuPetEnv = (function () {
     return "unavailable";
   }
 
+  function weatherOf(doc) {
+    return doc && typeof doc === "object" && !Array.isArray(doc) && doc.weather && typeof doc.weather === "object" && !Array.isArray(doc.weather) ? doc.weather : {};
+  }
+
   function applyCfgDoc(doc) {
-    var w = doc && typeof doc === "object" && !Array.isArray(doc) && doc.weather && typeof doc.weather === "object" && !Array.isArray(doc.weather) ? doc.weather : {};
+    var w = weatherOf(doc);
     st.consent.lookup = w.lookupConsent === true;
     st.consent.ip = w.ipConsent === true;
     st.consent.chatContext = w.chatContextConsent === true;
@@ -93,6 +97,13 @@ var zuPetEnv = (function () {
     st.savedCity = st.city;
     refreshControls();
     renderView();
+  }
+
+  function cfgMode(doc) { return weatherOf(doc).mode === "ip" ? "ip" : "manual"; }
+
+  /* sidecar 行为配置现值（zuPetBhv.cfg 每次现读，不发请求）；门面缺席 / 还没读到 → null */
+  function cfgDoc() {
+    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function" ? (zuPetBhv.cfg() || null) : null;
   }
 
   function refreshControls() {
@@ -356,15 +367,19 @@ var zuPetEnv = (function () {
       });
     });
 
+    st.viewSig = "";   // 新挂的结果卡是空节点：重绘签名随挂载复位，按当前视图重画（否则重挂后结果卡空白）
     /* cfg 订阅：同意/模式在别的窗变化时同步本地镜像（缓存清理由主进程 sync 负责）。 */
     if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.onCfg === "function") {
       st.unsubCfg = zuPetBhv.onCfg(function (doc) {
         applyCfgDoc(doc);
-        syncMode(doc && doc.weather && doc.weather.mode === "ip" ? "ip" : "manual");
+        syncMode(cfgMode(doc));
       });
     }
-    syncMode("manual");
-    st.viewSig = "";   // 新挂的结果卡是空节点：重绘签名随挂载复位，按当前视图重画（否则重挂后结果卡空白）
+    /* 订阅不重放现值：挂载按 sidecar 现值回填一次（v594 修复）。此前这里写死「手动城市」——已是 IP 粗定位的用户
+       重开面板看到的是手动城市被选中、城市输入框露出来，点查询按城市模式发；已存城市也没预填进输入框。 */
+    var doc0 = cfgDoc();
+    if (doc0) applyCfgDoc(doc0);
+    syncMode(cfgMode(doc0));
     setState(st.state === "idle" ? "idle" : st.state);
     envGet();
     return box;

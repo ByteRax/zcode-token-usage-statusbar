@@ -498,6 +498,54 @@ test("IP 模式面板（v594 修复）：只隐藏城市输入框，「查询 / 
   assert.equal(p.cityInput.style.display, "", "切回手动城市：输入框回来");
 });
 
+test("面板挂载按 sidecar 现值回填（v594 修复）：已是 IP 粗定位时重开面板选中「IP 粗定位」、城市输入框藏起，点查询发 {mode:ip}；手动模式用已存城市预填输入框；cfg 还没读到先按手动城市、广播到达后同步", async () => {
+  const IP_ON = { lookup: true, ip: true, chatContext: false };
+  const reply = function (action, payload) {
+    if (action === "pet-lib-env-get") return { ok: true, view: null, fetchedAt: null, stale: false, source: null, approximate: false, consent: IP_ON };
+    if (action === "pet-lib-env-query") return payload.mode === "ip" ? Object.assign(OK_REPLY(), { source: "ip", approximate: true }) : { ok: false, error: "invalid" };
+    return { ok: false, error: "unavailable" };
+  };
+  const modeRow = (p) => byClass(p.section, "zu-pet3-env-row").filter((r) => r.tag === "div")[0];
+  const IP_DOC = { weather: { mode: "ip", city: null, lookupConsent: true, ipConsent: true, chatContextConsent: false } };
+  /* 已是 IP 粗定位（用户上次在面板里选的）：重开面板——此前挂载时写死手动城市，订阅又不重放现值 */
+  const w = makeWorld({ consent: IP_ON, cfgDoc: IP_DOC, respond: reply });
+  const p = mountPanel(w);
+  await tick(); await tick();
+  const row = modeRow(p);
+  assert.equal(row.children[2].checked, true, "IP 粗定位选中（sidecar 现值）");
+  assert.equal(row.children[0].checked, false, "手动城市不选");
+  assert.equal(p.cityInput.style.display, "none", "IP 模式：城市输入框藏起");
+  const cbs = [];
+  const walk = (n) => { for (const c of n.children) { if (c.tag === "input" && c.type === "checkbox") cbs.push(c.checked); walk(c); } };
+  walk(p.section);
+  assert.deepEqual(cbs, [true, true], "两个授权勾选按 sidecar 现值回填");
+  assert.deepEqual(w.requests.map((r) => r.action), ["pet-lib-env-get"], "回填不发别的请求");
+  assert.deepEqual(JSON.parse(JSON.stringify(w.cfgWrites)), [], "回填不写 sidecar");
+  p.queryBtn.fire("click");
+  await tick(); await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(envQueries(w)[0].payload)), { mode: "ip" }, "按 IP 模式发（不是城市模式、更不是「请先填写城市名」）");
+  /* 手动城市 + 已存城市：输入框预填、单选选中手动城市；预填不算用户操作，不写 sidecar */
+  const MANUAL_DOC = { weather: { mode: "manual", city: "北京", lookupConsent: true, ipConsent: false, chatContext: false } };
+  const w2 = makeWorld({ consent: CONSENT_ON, cfgDoc: MANUAL_DOC, respond: reply });
+  const p2 = mountPanel(w2);
+  await tick(); await tick();
+  assert.equal(p2.cityInput.value, "北京", "已存城市预填输入框");
+  assert.equal(modeRow(p2).children[0].checked, true, "手动城市选中");
+  assert.equal(p2.cityInput.style.display, "", "手动模式输入框可见");
+  assert.deepEqual(JSON.parse(JSON.stringify(w2.cfgWrites)), [], "预填不写 sidecar");
+  /* cfg 还没读到就挂载（门面启动早期）：先按手动城市；cfg 广播到达后同步成 IP */
+  const w3 = makeWorld({ cfgDoc: null, consent: IP_ON, respond: reply });
+  const p3 = mountPanel(w3);
+  await tick();
+  const row3 = modeRow(p3);
+  assert.equal(row3.children[0].checked, true, "cfg 未到：先按手动城市");
+  assert.equal(p3.cityInput.style.display, "", "cfg 未到：输入框可见");
+  assert.equal(typeof w3.cfgSub, "function", "已订阅 cfg");
+  w3.cfgSub(IP_DOC);
+  assert.equal(row3.children[2].checked, true, "广播到达后：IP 粗定位选中");
+  assert.equal(p3.cityInput.style.display, "none", "广播到达后：输入框藏起");
+});
+
 test("面板重挂后结果卡按当前视图重画（v594：重挂出的新结果卡是空节点，重绘签名必须随挂载复位）", async () => {
   const w = makeWorld({ consent: CONSENT_ON, respond: function (action) {
     if (action === "pet-lib-env-get") return { ok: true, view: VIEW, fetchedAt: VIEW.fetchedAt, stale: false, source: "city", approximate: false, consent: CONSENT_ON };
