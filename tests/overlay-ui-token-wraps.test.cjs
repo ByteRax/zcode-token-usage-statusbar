@@ -173,6 +173,7 @@ const GOLD_FORMS = {
     'var(--color-input-border-focused,var(--color-brand,#888))',
   ],
   'c-input': [
+    'var(--color-input,#2b2b2b)',   // 宠物聊天浮窗（05-pet-chat-ui，Pet 3.0）：输入框底色（宿主深色权威值）
     'var(--color-input,rgba(0,0,0,.22))',
     'var(--color-input,rgba(0,0,0,.25))',
     'var(--color-input,rgba(0,0,0,.3))',
@@ -181,6 +182,7 @@ const GOLD_FORMS = {
     'var(--color-input,var(--color-background,#13161e))',
   ],
   'c-input-border': [
+    'var(--color-input-border,#ffffff1a)',   // 宠物聊天浮窗（05-pet-chat-ui，Pet 3.0）：输入框描边（宿主深色权威值）
     'var(--color-input-border,rgba(255,255,255,.08))',
     'var(--color-input-border,rgba(255,255,255,.12))',
     'var(--color-input-border,rgba(255,255,255,.14))',
@@ -188,6 +190,7 @@ const GOLD_FORMS = {
     'var(--color-input-border,var(--color-border,transparent))',
   ],
   'c-on-primary': [
+    'var(--color-primary-foreground,#000)',   // 宠物聊天浮窗（05-pet-chat-ui，Pet 3.0）：主按钮前景
     'var(--color-primary-foreground,#111)',
     'var(--color-primary-foreground,#1c212b)',
     'var(--color-primary-foreground,#fff)',

@@ -7,6 +7,9 @@ const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const SRC = readOverlayPart('05-pixel-mascot.js');
+// Pet 3.0：物理纯函数层（zuPetPhys*）与 mascot 同处一个生产闭包（overlay.js 字典序拼接在 mascot 之前），
+// 夹具须按真实拼接序先载入，否则步进 / 拖拽里的 zuPetPhys* 调用在沙箱内无定义（同 tests/overlay-pixel-mascot.test.cjs）。
+const PHYS = readOverlayPart('05-pet-physics-core.js');
 
 function makeEl(tag, opts = {}) {
   const attrs = Object.assign({}, opts.attrs || {});
@@ -125,6 +128,7 @@ function createHarness() {
     getComputedStyle: () => ({}),
   };
   vm.createContext(ctx);
+  vm.runInContext(PHYS, ctx, { filename: '05-pet-physics-core.js' });
   vm.runInContext(SRC, ctx);
   return {
     ctx,
@@ -248,6 +252,26 @@ test('state changes, external forces and visibility resume re-arm the physics lo
   h.ctx.zuMascotOnVisible();
   assert.equal(h.ctx.zuMascotPhysRaf, 0, 'OnVisible does not arm an idle loop');
   h.ctx.zuMascotDispose();
+});
+
+test('Pet 3.0 运动态也过静止门：弹簧拖拽 / 挤压 / 残余速度都应拉起物理环（合并主线 v587 的 pending 门时的并集，specs/smart-pet-physics.md）', () => {
+  const cases = [
+    ['弹簧拖拽', { dragging: true, springMode: true, vx: 0, vy: 0 }],
+    ['挤压', { dragging: false, flying: false, squashAt: 1, vx: 0, vy: 0 }],
+    ['残余速度', { dragging: false, flying: false, vx: 0.5, vy: 0 }],
+  ];
+  for (const [name, motion] of cases) {
+    const h = createHarness();
+    const actor = Object.assign({ x: 0, y: 0, w: 72, flying: false, dragging: false, el: { style: {} } }, motion);
+    const rec = { host: makeEl('DIV'), stage: makeEl('DIV', { clientWidth: 320 }), actors: [actor] };
+    h.ctx.zuMascotStages = new Map([[rec.host, rec]]);
+    assert.equal(h.ctx.zuMascotPhysPending(), true, name + ' 算运动中');
+    h.ctx.zuMascotArmPhys();
+    assert.ok(h.ctx.zuMascotPhysRaf, name + ' 拉起物理环（挡在环外 = 这类动画一帧都不走）');
+    h.ctx.zuMascotDispose();
+  }
+  const h0 = createHarness();
+  assert.equal(h0.ctx.zuMascotPhysPending(), false, '没有舞台 / 演员时不算运动中');
 });
 
 test('a static stage reads host geometry at most once per second', () => {

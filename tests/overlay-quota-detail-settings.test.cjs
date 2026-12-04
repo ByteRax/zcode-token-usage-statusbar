@@ -251,11 +251,14 @@ test('instance bridge object: identity gate, prefs fallback, request promise sem
 test('dialog class is registered in every whitelist, the no-drag rule and the hot-reload cleanup chain (U02/U08)', () => {
   /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（specs/usage-detail-center.md、ui-design-system.md §3），下列各列表同步
    * v554：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记（specs/pet-library.md），三处列表尾部同步 */
+  /* Pet 3.0（specs/smart-pet-center-ui.md）：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 同组登记，
+   * 紧随 .zu-pet-lib-dlg（启动自清另含挂菜单根内的子菜单 flyout .zu-pet3-sub；聊天浮窗根 .zu-pet3-chat 与其样式表
+   * style.zu-pet3-chat-style 同组登记，specs/smart-pet-env-chat.md） */
   assert.match(source, /\.zusage-panel,\.zu-more-panel,\.tip,\.zu-mp-ov,\.zu-compact-dlg,\.zu-rot-pk-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg\{-webkit-app-region:no-drag\}/);
-  assert.match(source, /var OWN_LAYER_SEL = "\.zusage-panel,#zu-ah-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-settings-backdrop";/);
-  assert.match(source, /inModal = !!\(t && t\.closest && t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-pico-ov,\.zu-settings-backdrop"\)\)/);
-  assert.match(source, /t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-sub-pop,\.zu-more-panel,\.zu-pet-lib-dlg,\.zu-pico-ov,\.zu-settings-backdrop"\)/);
-  assert.match(source, /\.zu-rot-pk-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-qd-entry,\.zu-qd-entries,#zu-qd-style,#zu-ud-style,#zu-ah-panel,\.zu-pet-lib-dlg,\.zusage-git-tip/);
+  assert.match(source, /var OWN_LAYER_SEL = "\.zusage-panel,#zu-ah-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-pet3-menu,\.zu-pet3-dlg,\.zu-pet3-chat,\.zu-settings-backdrop";/);
+  assert.match(source, /inModal = !!\(t && t\.closest && t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-pet3-menu,\.zu-pet3-dlg,\.zu-pet3-chat,\.zu-pico-ov,\.zu-settings-backdrop"\)\)/);
+  assert.match(source, /t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-sub-pop,\.zu-more-panel,\.zu-pet-lib-dlg,\.zu-pet3-menu,\.zu-pet3-dlg,\.zu-pet3-chat,\.zu-pico-ov,\.zu-settings-backdrop"\)/);
+  assert.match(source, /\.zu-rot-pk-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-qd-entry,\.zu-qd-entries,#zu-qd-style,#zu-ud-style,#zu-ah-panel,\.zu-pet-lib-dlg,\.zu-pet3-menu,\.zu-pet3-sub,\.zu-pet3-dlg,\.zu-pet3-chat,style\.zu-pet3-chat-style,\.zusage-git-tip/);
   assert.match(source, /ZuQuotaDetail\.syncEntries\(anchor, zuQdIo\(\)\)/, '上下文对账点必须调用入口同步');
   assert.match(source, /ZuQuotaDetail\.release\(zuQdIoObj\)/, '实例 dispose 必须撤销弹框绑定');
   assert.equal(extract('    function zuQdCanUse() {', '    function zuQdDownload(').includes('zuRichIdentity(api)'), true, '身份闸与逐问富文本同源');

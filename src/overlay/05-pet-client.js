@@ -10,6 +10,9 @@
  * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
+ * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
+ * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
+ * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -152,6 +155,10 @@ var zuPetClient = (function () {
   }
 
   function request(action, payload, done, ms) {
+    /* ms === 0：无看门——给「开机即发、无人等回执」的被动读/上报用（行为配置首读、通知状态首查、等待确认上报）。
+     * 带看门的请求会在浮层 dispose 后留下最长 30s 的定时器，违反「dispose 后零残留」的生命周期契约
+     * （v554 开机探测同款先例）；代价是主进程不回时不下结论，由各门面按自己的拍判定重发。 */
+    if (ms === 0) { requestNoWait(action, payload, done); return; }
     var w = startWait(done, ms || 30000);
     try {
       pluginRequest(action, payload, function (res) {
@@ -495,6 +502,11 @@ var zuPetClient = (function () {
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
+    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——帧的字段平铺在
+     * 订阅消息顶层（{kind, protocol, bhvRevision, sleep, primarySpeaker} / {kind, protocol, event, at}），与本客户端
+     * 其它推送同一约定；字段解析与信任判定在各门面（zuPetBhv / zuPetNotify 按顶层字段读，包 {kind,data} 外壳
+     * 它们会整帧丢弃——集成期回路测试实证）。其它未知 kind 仍静默丢弃。 */
+    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, msg); return; }
   }
 
   return {
@@ -528,6 +540,10 @@ var zuPetClient = (function () {
     remove: remove,
     loadAsset: loadAsset,
     onPush: onPush,
+    /* Pet 3.0：行为/额度/通知/环境/聊天子系统复用同一请求通道（同一看门、隐藏挂起、旧代丢弃与
+     * 迟到回执规则）。动作名与键集白名单在主进程 pet-library.cjs 的扩展分发器，这里不做语义解析；
+     * 调用方是闭包内的其它分片，不暴露到 window。 */
+    request: request,
     /* 内部卫生方法（合同 §10.1 之外的唯一额外方法，H/G 不调用）：窗口关闭/热重载旧代
      * 由 12 分片或 GC 触发；清订阅、看门与在途分块，已发请求的回执按 dead() 丢弃。 */
     dispose: function () {

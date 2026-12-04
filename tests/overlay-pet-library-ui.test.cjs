@@ -754,6 +754,26 @@ test('九处登记点：.zu-pet-lib-dlg 进 ZU_UI_ROOTS/自清/no-drag/isOwnOver
   assert.ok(perf.includes('.zu-pet-lib-dlg'), '#8 性能观测自有 UI');
   const spec = rd('specs/ui-design-system.md');
   assert.ok(spec.includes('.zu-pet-lib-dlg'), '#9 §11 浮层表');
+  /* Pet 3.0（specs/smart-pet-center-ui.md）：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 是新的 body 级根，
+   * 与 .zu-pet-lib-dlg 九处同权登记（子菜单 flyout .zu-pet3-sub 挂菜单根内，自清选择器一并兜底）。 */
+  assert.ok(uiA.includes('".zu-pet3-menu"') && uiA.includes('".zu-pet3-dlg"'), 'pet3 #1 ZU_UI_ROOTS');
+  assert.ok(bootSrc.includes('.zu-pet3-menu') && bootSrc.includes('.zu-pet3-sub') && bootSrc.includes('.zu-pet3-dlg'), 'pet3 #2 启动自清');
+  assert.ok(/\.zu-pet3-menu[^{]*\{[^}]*no-drag/.test(s06) && /\.zu-pet3-dlg[^{]*\{[^}]*no-drag/.test(s06) && /\.zu-pet3-sub[^{]*\{[^}]*no-drag/.test(s06), 'pet3 #3 no-drag');
+  assert.ok(s08.includes('.zu-pet3-menu') && s08.includes('.zu-pet3-dlg'), 'pet3 #4 tip 外点豁免');
+  assert.ok(s09.includes('.zu-pet3-menu') && s09.includes('.zu-pet3-dlg'), 'pet3 #5 inModal 豁免');
+  assert.ok(/OWN_LAYER_SEL = "[^"]*zu-pet3-menu/.test(s10) && s10.includes('.zu-pet3-dlg'), 'pet3 #6/#7 isOwnOverlay + OWN_LAYER_SEL');
+  assert.ok(perf.includes('.zu-pet3-menu') && perf.includes('.zu-pet3-dlg'), 'pet3 #8 性能观测自有 UI');
+  assert.ok(spec.includes('.zu-pet3-menu') && spec.includes('.zu-pet3-dlg'), 'pet3 #9 §11 浮层表');
+  const s01 = rd('src/overlay/01-git-and-doc-tooltips.js');
+  assert.ok(/ZU_SET_CHILD_MODAL_SEL = "[^"]*zu-pet3-menu/.test(s01) && /ZU_SET_OWN_DIALOG_SEL = "[^"]*zu-pet3-dlg/.test(s01), 'pet3 设置面板子弹窗白名单');
+  /* 聊天浮窗根 .zu-pet3-chat（specs/smart-pet-env-chat.md）与样式表 style.zu-pet3-chat-style：同权登记 */
+  assert.ok(uiA.includes('".zu-pet3-chat"'), 'chat #1 ZU_UI_ROOTS');
+  assert.ok(bootSrc.includes('.zu-pet3-chat,style.zu-pet3-chat-style'), 'chat #2 启动自清（含样式表）');
+  assert.ok(/\.zu-pet3-chat[^{]*\{[^}]*no-drag/.test(s06), 'chat #3 no-drag');
+  assert.ok(s08.includes('.zu-pet3-chat') && s09.includes('.zu-pet3-chat'), 'chat #4/#5 tip 外点豁免 + inModal');
+  assert.ok(/OWN_LAYER_SEL = "[^"]*zu-pet3-chat/.test(s10), 'chat #6/#7 isOwnOverlay + OWN_LAYER_SEL');
+  assert.ok(perf.includes('.zu-pet3-chat'), 'chat #8 性能观测自有 UI');
+  assert.ok(/ZU_SET_CHILD_MODAL_SEL = "[^"]*zu-pet3-chat/.test(s01), 'chat 设置面板子弹窗白名单');
 });
 test('06 样式与「我的宠物」骨架并入（主 Agent splice 后自动生效）', (t) => {
   const s06 = rd('src/overlay/06-instance-dom-and-styles.js');
