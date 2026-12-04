@@ -314,6 +314,20 @@ var zuPetClient = (function () {
     request("pet-lib-cancel", { taskId: taskId }, function (res) { applyReply(res, done); });
   }
 
+  /* v613：撤回仍排在渲染端发送队列里的弹框请求（specs/pet-library.md「中止在途任务」）。
+   * 弹框关闭/取消时调用：失焦窗口的请求泵可能数秒才取一拍，不撤回会出现「Esc 关了弹窗、
+   * 安装仍装完」。只按 action 精确匹配本窗口队列（quota-providers 同款先例，01 分片）；
+   * 已被泵取走的请求撤不回，由 taskId 的 pet-lib-cancel 兜底。 */
+  function withdrawQueued() {
+    var q = typeof window !== "undefined" ? window.__zusagePluginRequests : null;
+    if (!q || typeof q.splice !== "function") return 0;
+    var n = 0;
+    for (var i = q.length - 1; i >= 0; i--) {
+      if (q[i] && (q[i].action === "pet-lib-resolve" || q[i].action === "pet-lib-import-local" || q[i].action === "pet-lib-install")) { q.splice(i, 1); n++; }
+    }
+    return n;
+  }
+
   function remove(key, expectedRevision, done) {
     if (typeof key !== "string" || !key) { done({ ok: false, error: "invalid" }); return; }
     request("pet-lib-remove", { key: key, expectedRevision: expectedRevision }, function (res) { applyReply(res, done); });
@@ -537,6 +551,7 @@ var zuPetClient = (function () {
     importLocal: importLocal,
     install: install,
     cancel: cancel,
+    withdrawQueued: withdrawQueued,
     remove: remove,
     loadAsset: loadAsset,
     onPush: onPush,

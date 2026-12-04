@@ -852,6 +852,12 @@ function petLibUnbindKey() {
 function petLibCancelTask() {
   var m = petLibM;
   if (!m) return;
+  /* v613：先撤回仍排在渲染端发送队列里的弹框请求（specs/pet-library.md「中止在途任务」）。
+   * 失焦窗口的请求泵可能数秒才取一拍；不撤回会出现「Esc 关了弹窗、安装仍装完」（G01 取消验收）。
+   * 已被泵取走的请求撤不回，由下方 taskId 的 pet-lib-cancel 兜底；taskId 未知的在途短任务
+   * 如实放行（本地 ZIP ≤16MiB、总时限 20s 自终止）。 */
+  var cw = petLibClient();
+  if (cw && typeof cw.withdrawQueued === "function") { try { cw.withdrawQueued(); } catch (e) { } }
   var tid = m.taskId;
   if (!tid && m.phase === "installing" && typeof m.installStartedAt === "number") {
     /* 兜底扫描 05-pet-client 的 st.tasks（映射形状 { [taskId]: { phase, received, total, at } }）：

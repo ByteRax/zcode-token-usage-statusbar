@@ -73,6 +73,7 @@
 | `pet-lib-remove` | `{key, expectedRevision}` | `{ok, protocol:1, revision}`（`expectedRevision` 为客户端最近一次 `view` 帧的**库 `revision`**） |
 | `pet-lib-get-asset` | `{key, sha256}` | `{ok, protocol:1, key, kind, mime, sha256, bytes, chunkBytes, chunks}` + 分块推送 |
 
+- 「中止在途任务」两段语义（v613，G01 安装取消验收暴露的缺陷）：弹框在 parsing/installing 阶段被关闭（Esc/×/遮罩）或按下「取消」时，`petLibCancelTask` 先调 `zuPetClient.withdrawQueued()` 撤回**尚未被请求泵取走**的 `pet-lib-resolve` / `pet-lib-import-local` / `pet-lib-install` 队列条目（按 action 精确匹配本窗口 `window.__zusagePluginRequests`，同 `quota-providers` 先例；失焦窗口的泵可能数秒才取一拍，不撤回会出现「Esc 关了弹窗、安装仍装完」），再走既有 taskId 取消与 st.tasks 兜底扫描。边界：请求一旦被泵取走即无法撤回——主进程侧任务只能经 `pet-lib-cancel`（taskId 随首个 progress 帧回到弹框；弹框已关时无人再取消）；taskId 未知的在途任务如实放行（本地 ZIP ≤16 MiB 一次性写盘、总时限 20s 自终止），不引入跨窗口按 action 广播取消。
 - `plan` 不含 URL/路径；`token` 不透明，绑定发起窗口、resolve 时记下的既有包 revision（不存在记 0）、10 分钟 TTL、单次消费。在途计划每窗口最多 4 个、全局 16 个，超出挤掉最早到期的那个（被挤掉的令牌再用 = `token_invalid`，重新 resolve 即可），签发时顺手清扫过期令牌。`plan.sameContent:true` 表示与既有包同内容（acp 以 index 记录的哈希/字节、本地导入以缓冲哈希判定；petdex 无校验和记录恒 `false`）：此时 `replaceRequested` 为 `false`，install 不下载、不写盘，直接幂等成功。install 时既有包 revision 与 resolve 记下的不同（含 resolve 后被别的窗口装上或删掉）一律 `conflict`。
 - `pet-lib-remove` 的 `expectedRevision` 核对的是客户端最近一次 `view` 帧的**库 `revision`**（`index.json` 整体修订号，与 `pet-lib-list`、`view` 推送和成功回执里的 `revision` 字段一致）；不符即 `conflict`。包条目自身的 `rev` 只用于安装/替换的 ABA 判定（`existingRev`），两者不是同一字段。
 - 失败信封 `{ok:false, error:<码>, stage?, httpStatus?, detail?}`；模块缺席 `{ok:false, kind:"unavailable", error:"restart required"}`；未知子动作 `kind:"unsupported"`。

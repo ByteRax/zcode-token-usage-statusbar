@@ -550,3 +550,17 @@ test('client: request(..., 0) is watchdog-free and still delivers the reply; def
   const watched = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
   assert.deepEqual([watched.ok, armed], [true, [30000]], '缺省仍带 30s 看门');
 });
+
+test('client: withdrawQueued 只撤回队列里尚未被泵取走的弹框请求（v613 Esc 取消链）', () => {
+  const state = makeHarness({});
+  state.sandbox.window.__zusagePluginRequests.push(
+    { action: 'pet-lib-install', requestId: 'zusage-1-9' },
+    { action: 'turn-text', sid: 's1' },
+    { action: 'pet-lib-resolve', requestId: 'zusage-1-7' },
+    { action: 'pet-config-set' },
+  );
+  const n = state.client.withdrawQueued();
+  assert.equal(n, 2, '撤回两条 pet-lib-* 弹框请求');
+  assert.deepEqual(state.sandbox.window.__zusagePluginRequests.map((r) => r.action), ['turn-text', 'pet-config-set'], '非弹框请求原样保留');
+  assert.equal(state.client.withdrawQueued(), 0, '空队列再撤返回 0');
+});
