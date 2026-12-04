@@ -70,6 +70,10 @@ PLUGIN_ONLY_FILES = (
     "extension-main.cjs",
     "extension-view-context.js",
     "extension-view-insights.js",
+    "extension-market.cjs",
+    "extension-view-market.js",
+    "market-engine.cjs",
+    "market_mcp.py",
     "skills/zcode-token-usage/SKILL.md",
 )
 
@@ -199,12 +203,13 @@ _BUNDLE_BUILDERS = (
     ("build_puller.py", "sync_build_puller"),
     ("build_sysmon.py", "sync_build_sysmon"),
     ("build_pet.py", "sync_build_pet"),
+    ("build_market.py", "sync_build_market"),   # 市场行情引擎：产物在插件目录，六层子目录拼接
 )
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取、系统状态采样与宠物素材库产物；油猴脚本产物不入库，由独立脚本在发版时构建。
-    缺构建脚本一律跳过（残缺树只构建存在的产物）；「--check 必须五构建器齐全」的严格性在 main() 的
+    """构建桌面、额度、模型拉取、系统状态采样、宠物素材库与市场行情引擎产物；油猴脚本产物不入库，由独立脚本在发版时构建。
+    缺构建脚本一律跳过（残缺树只构建存在的产物）；「--check 必须六构建器齐全」的严格性在 main() 的
     check_only 路径上，不在这里——独立安装器夹具等局部检出会直接调本函数。"""
     for script_name, mod_name in _BUNDLE_BUILDERS:
         builder = Path(root) / "scripts" / script_name
@@ -213,7 +218,7 @@ def _maybe_build_bundles(root=ROOT, check_only=False):
         mod = _load_module(mod_name, builder)
         rc = mod.main(["--check"] if check_only else [], root=root)
         if rc != 0:
-            # 点名是哪个构建器没过：scripts/check_all.py 经本命令一次完成五个构建校验，靠这一行给出独立失败名
+            # 点名是哪个构建器没过：scripts/check_all.py 经本命令一次完成六个构建校验，靠这一行给出独立失败名
             print(f"构建校验失败: scripts/{script_name}" + (" --check" if check_only else ""))
             return False
     return True

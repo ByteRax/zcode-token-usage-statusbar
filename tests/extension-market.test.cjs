@@ -78,9 +78,10 @@ test("[MC-EXT-01] 默认关闭：注册视图与命令、双条目隐藏、零�
     handle.dispose();
     // 对照：插件清单没有市场贡献（未整合 / 旧缓存）时挂载完全静默——零注册、零插槽补丁，
     // 现有扩展的插槽补丁序列与注册列表不被污染（真实宿主对未声明条目本就会拒绝）。
-    const h2 = createCtx({ marketManifest: false });
+    const h2 = createCtx({ marketManifest: "undeclared" });
+    let handle2 = null;
     try {
-      const handle2 = await activate(h2.ctx);
+      handle2 = await activate(h2.ctx);
       assert.equal(h2.registeredViews.market, undefined, "清单未声明：不注册 market 视图");
       assert.equal(h2.registeredCommands["open-market"], undefined, "清单未声明：不注册 open-market");
       assert.deepEqual(h2.slotUpdates.filter((s) => s.itemId === "market" || s.itemId === "market-chip"), []);
@@ -88,8 +89,8 @@ test("[MC-EXT-01] 默认关闭：注册视图与命令、双条目隐藏、零�
       await mount2.activate();
       assert.ok(mount2.exportDiagnostics().counts.manifest_not_declared >= 1, "静默原因进诊断");
       mount2.deactivate();
-      handle2.dispose();
     } finally {
+      if (handle2) handle2.dispose();   // 断言失败也要停掉挂载（留着活句柄会让测试进程不退出）
       h2.cleanup();
     }
   } finally {
@@ -468,6 +469,26 @@ test("[MC-EXT-08] deactivate ≤300ms、引擎被停、通知停止、定时器�
     mount.deactivate();   // 幂等
     assert.equal(mount.debugTimers(), 0);
   } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-08b] deactivate 释放视图与命令的注册句柄（扩展停用 / 重载后不留残余注册）；幂等", async () => {
+  const h = createCtx({});
+  const fake = createFakeEngine();
+  const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+  try {
+    await mount.activate();
+    await flush();
+    assert.ok(h.registrationDisposables.length >= 2, "视图与命令各注册一次");
+    assert.ok(h.registrationDisposables.every((d) => !d.disposed), "激活期间句柄存活");
+    mount.deactivate();
+    assert.ok(h.registrationDisposables.every((d) => d.disposed), "deactivate 后全部注册句柄已释放");
+    assert.equal(h.settingsListeners.length, 0, "设置订阅同时解除");
+    mount.deactivate();                               // 幂等：不重复 dispose、不抛
+    assert.ok(h.registrationDisposables.every((d) => d.disposed));
+  } finally {
+    mount.deactivate();
     h.cleanup();
   }
 });

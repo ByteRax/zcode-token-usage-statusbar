@@ -409,6 +409,7 @@ peer ──(config off / deactivate)─────────────► n
 | 宿主失联（能力调用 `host-unavailable`） | 订阅暂停、缓存保留；扩展照常运行；重连后宿主自动重订能力（`pub:` §12.1），视图实例由 Renderer 按新代际重建 |
 | 配置变更（`settings.onDidChange`） | `applyConfig`：`market_enabled` false→走 §7.3 fence；凭据档变化只重置对应代际；`market_mcp_enabled` 变化只改 MCP 门状态 |
 | 清单变更（宿主要求计划重启） | 本模块无持久句柄需特殊处理；跟随宿主重启流程（`pub:` §12.1） |
+| 扩展停用 / 释放（挂载层 `deactivate()`） | 引擎按 §7.3 停止；清定时器、退订需求、解除设置订阅，并释放 `market` 视图与 `open-market` 命令的注册句柄——停用或重载扩展后不留残余注册（`MC-EXT-08b` 锁定） |
 
 ### 7.5 peer 的只读代理与需求租约
 

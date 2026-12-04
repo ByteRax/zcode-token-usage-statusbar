@@ -97,7 +97,12 @@ class PluginContractTests(unittest.TestCase):
 
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-        self.assertEqual(list(servers), ["zusage"])
+        self.assertEqual(list(servers), ["zusage", "market"])
+        # 市场行情 MCP（7 个只读工具，specs/market-center.md）：宿主侧第一道门默认关闭，引擎侧另有第二道门
+        self.assertEqual(
+            servers["market"],
+            {"type": "stdio", "command": "zcode-python", "args": ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"], "enabled": False},
+        )
         # ZCode 3.19.0 起内置预装工具，宿主把其 bin 放在 MCP 子进程 PATH 首位；
         # zcode-python 是宿主自带的 Python（含 sqlite3）。直接启动 usage_mcp.py，不再经
         # node 中转：Windows 上每个会话白占 119–153MB（issue #486；issue #234 的解释器

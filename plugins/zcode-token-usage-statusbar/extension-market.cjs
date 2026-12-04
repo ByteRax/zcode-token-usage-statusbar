@@ -1255,6 +1255,10 @@ function createMarketMount(ctx, deps) {
       if (settingsDisposable && typeof settingsDisposable.dispose === "function") settingsDisposable.dispose();
     } catch { /* ignore */ }
     settingsDisposable = null;
+    // 视图 / 命令的注册句柄随 deactivate 释放：扩展停用或重载后不留残余注册
+    for (const d of disposables.splice(0)) {
+      try { if (d && typeof d.dispose === "function") d.dispose(); } catch { /* ignore */ }
+    }
   }
 
   return {

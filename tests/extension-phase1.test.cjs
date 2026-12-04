@@ -74,7 +74,8 @@ test("extension.mjs phase 1: dot badge, views, context_snapshot and commands", a
   const handle = await activate(ctx);
   try {
     // 1. First activation sets dot badge on insights
-    assert.deepEqual(slotUpdates[0], { itemId: "insights", patch: { badge: "dot" }, scope: "app" });
+    // （行情挂载在真实清单声明市场贡献时会另发 market / market-chip 两条 visible:false；本文件只看 insights 条目）
+    assert.deepEqual(slotUpdates.find((u) => u.itemId === "insights"), { itemId: "insights", patch: { badge: "dot" }, scope: "app" });
 
     // 2. Opening insights view clears dot badge and persists ui-state.json
     const closeListeners = [];
@@ -83,7 +84,7 @@ test("extension.mjs phase 1: dot badge, views, context_snapshot and commands", a
       notify() {},
       onDidClose(fn) { closeListeners.push(fn); return { dispose() {} }; },
     });
-    assert.deepEqual(slotUpdates[1], { itemId: "insights", patch: { badge: null }, scope: "app" });
+    assert.deepEqual(slotUpdates.filter((u) => u.itemId === "insights")[1], { itemId: "insights", patch: { badge: null }, scope: "app" });
     const persisted = JSON.parse(fs.readFileSync(path.join(dataPath, "ui-state.json"), "utf8"));
     assert.equal(persisted.insightsSeen, true);
 
@@ -578,7 +579,7 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
   const slotUpdates = [];
   const ctx = minimalCtx([]);
   ctx.slots = { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); } };
-  const visiblePatches = () => slotUpdates.filter((u) => "visible" in u.patch);
+  const visiblePatches = () => slotUpdates.filter((u) => u.itemId === "insights" && "visible" in u.patch);
   const run = async (raw) => {
     slotUpdates.length = 0;
     if (raw === null) fs.rmSync(cfgPath, { force: true }); else fs.writeFileSync(cfgPath, raw);
@@ -603,7 +604,7 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     assert.deepEqual(await run("\uFEFF" + JSON.stringify({ insights_entry_enabled: false })), hidden, "带 BOM 的配置同样隐藏");
     // 对照：缺字段时激活只发蓝点这一条更新，隐藏开关不影响蓝点逻辑
     assert.deepEqual(await run("{}"), []);
-    assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "缺字段时激活只发蓝点");
+    assert.deepEqual(slotUpdates.filter((u) => u.itemId === "insights"), [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "缺字段时激活只发蓝点");
     // 宿主的 slots.update 抛错（如条目未声明）不能打断激活：吞掉异常，蓝点与视图注册照常进行
     const acceptingSlots = ctx.slots;
     const registeredViews = [];
@@ -619,8 +620,9 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     let handle = null;
     try {
       handle = await activate(ctx);
-      assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "插槽抛错后激活继续走到蓝点");
-      assert.deepEqual(registeredViews, ["insights", "context"], "插槽抛错后视图照常注册");
+      assert.deepEqual(slotUpdates.filter((u) => u.itemId === "insights"), [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "插槽抛错后激活继续走到蓝点");
+      // 行情视图在上下文两个视图之后注册；它的两条 visible 补丁同样被上面的桩拒掉，不影响注册
+      assert.deepEqual(registeredViews, ["insights", "context", "market"], "插槽抛错后视图照常注册");
     } finally {
       if (handle) handle.dispose();
       ctx.slots = acceptingSlots;
@@ -638,7 +640,7 @@ function insightsLiveSetup(onVisible) {
   const ctx = minimalCtx([]);
   ctx.slots = {
     update(itemId, patch, scope) {
-      if ("visible" in patch) { attempts.push(patch.visible); if (onVisible) onVisible(); }
+      if (itemId === "insights" && "visible" in patch) { attempts.push(patch.visible); if (onVisible) onVisible(); }
       slotUpdates.push({ itemId, patch, scope });
     },
   };
@@ -650,7 +652,7 @@ function insightsLiveSetup(onVisible) {
   const writeCfg = (raw) => fs.writeFileSync(cfgPath, raw);
   return {
     ctx, slotUpdates, attempts, intervals, watchers, cfgPath, writeCfg,
-    visible: () => slotUpdates.filter((u) => "visible" in u.patch).map((u) => u.patch.visible),
+    visible: () => slotUpdates.filter((u) => u.itemId === "insights" && "visible" in u.patch).map((u) => u.patch.visible),
     poll: () => intervals.find((i) => i.ms === 10000).fn(),
     restore() {
       global.setInterval = real.setInterval; global.clearInterval = real.clearInterval; fs.watch = real.watch;

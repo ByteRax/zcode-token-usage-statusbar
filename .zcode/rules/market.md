@@ -1,0 +1,50 @@
+# 市场行情中心（Market Center）
+
+适用：`src/market/`、`scripts/build_market.py`、插件目录的 `market-engine.cjs`、`extension-market.cjs`、
+`extension-view-market.js`、`market_mcp.py` 与对应测试。完整契约见 [specs/market-center.md](../../specs/market-center.md)
+及其引用的架构 / 数据 / 引擎 / 界面分册；本文件只写长期约束与陷阱。
+
+## 1. 不变的边界
+
+- **准入 fail-closed**：数据源能否使用只看 `providers/01-admission.cjs` 的登记表。`BLOCKED` 的源不注册、不路由、
+  不发请求，用户配置不能覆盖。四个源全部未准入时任何查询都是 `unavailable`——这是预期，不是缺陷。
+- **产物只在插件目录**：`market-engine.cjs` 由 `scripts/build_market.py` 从六个层目录（`core`、`transport`、
+  `providers`、`services`、`gateway`、`lifecycle`）按固定顺序拼接，登记在 `sync_plugin.py` 的 `PLUGIN_ONLY_FILES`；
+  不进 `FILES`、不进运行目录、不走 `deploy_hot.py`（原生扩展宿主从插件目录直跑）。改分片后必须重建再跑测试，
+  `tests/market-product.test.cjs` 读的是构建产物。
+- **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。
+  MCP 要两道门同时开：宿主侧 `.mcp.json` 的 `market.enabled`（缺省 `false`）与引擎侧 `market_mcp_enabled`。
+- **生产无 mock、不读环境变量**：假数据源只在 `tests/`；凭据只经 `ctx.settings` 进引擎内存，不出现在快照、
+  日志、诊断与命令行输出。
+- **owner 唯一**：同一数据目录同一时刻只有一个 owner（本机套接字 listen 的原子性裁决）；peer 实例只读代理、
+  不采集。只有选举六步与失去所有权后的自清理可以动端点文件。
+
+## 2. 陷阱
+
+- **`mktIsOwn` 是「查表取值」，不是布尔**：值可能是 `false` / `0` / `null`。判断「有没有这个键」用 `mktGwHasOwn`
+  （`gateway/00-wire.cjs`，拼接作用域内 lifecycle 共用）。拿 `mktIsOwn` 当布尔用，会让 `{enabled:false}` 这类补丁
+  被当成「没这个键」而静默忽略——模块关不掉、握手帧里值为假的未知键跳过白名单。
+- **桩装载器必须与 core 同语义**：`tests/helpers/market-gw-load.cjs` 的 `mktIsOwn` 是取值版；改回布尔版，桩测试
+  就盖不住上一条。
+- **桩测试盖不住层间接缝**：各 `market-<层>.test.cjs` 只装载自己那几层，别的层用桩。改任何跨层符号（导出形状、
+  错误码、方法名、快照字段）后必须跑 `tests/market-product.test.cjs`（真实产物零桩）。
+- **机器协议输出不进 `mktScrubText`**：那是日志行脱敏（截到 200 字符、遮盖长 hex），套在 JSON 上会输出坏 JSON。
+- **健康快照的 `providers` 只列已登记的源**：全部未准入时是空数组；准入状态看导出的 `PROVIDER_ADMISSION`。
+- **探测与凭据不经网关**：`probe` 与 `setCredential` 只在 owner 进程内生效；peer 的探测按普通 query 代理，
+  `providerId` 与凭据不外发。
+- **挂载层测试不能依赖「产物文件不存在」**：模拟引擎加载失败要拦截 `require`（见 `MC-EXT-09`）。否则构建出产物后
+  用例翻红，而且失败路径上没停掉的真引擎会让测试进程挂住不退。
+- **分片不能单独 `node --check`**：六层共享一个拼接作用域，只 check 构建产物（与 overlay 分片同坑）。
+- **批量报价的参数位置**：`quote.batch` 的资产列表在 `params.instrumentIds`，不在查询顶层。
+- **语法检查清单里带目录的目标**：`scripts/check_all.py` 把日志名压平（`/` → `__`），别再按路径拼日志文件名。
+
+## 3. 验证
+
+- 重建与自检：`python3 scripts/build_market.py`、`node plugins/zcode-token-usage-statusbar/market-engine.cjs --selftest`
+  （离线，退出 0）。
+- 定向：`node --test tests/market-*.test.cjs tests/extension-market.test.cjs tests/extension-view-market.test.cjs`、
+  `python3 -B -m unittest tests/test_market_mcp.py`。
+- 宿主运行时复跑：扩展宿主用的是宿主自带 Node（版本低于开发机），macOS 上用
+  `ELECTRON_RUN_AS_NODE=1 /Applications/ZCode.app/Contents/MacOS/ZCode --test <文件>` 再跑一遍市场相关用例。
+- 真机：用隔离实例（独立 HOME 与数据目录）验激活零外网、视图渲染与 owner 选举；不连正在使用的客户端调试端口，
+  不往个人 `~/.zcode` 装带实验代码的插件。隔离实例配方见 [.zcode/rules/tests.md](tests.md) §4。

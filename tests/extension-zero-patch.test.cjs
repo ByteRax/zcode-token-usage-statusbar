@@ -151,7 +151,8 @@ test("Zero-Patch: activate() succeeds with no runtime directory at all; views, t
     assert.deepEqual(uncaught.seen, [], "无未捕获异常 / 未处理的 Promise 拒绝");
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.warnings, [], "没有请求文件可读，也不该报 warn");
-    assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights"]);
+    assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market"]);
+    assert.deepEqual(Object.keys(state.views.market.tools).sort(), ["market_action", "market_snapshot"]);
     assert.deepEqual(Object.keys(state.views.insights.tools).sort(), ["insights_open_session", "insights_snapshot"]);
     assert.deepEqual(Object.keys(state.views.context.tools).sort(),
       ["context_browser", "context_capture_set", "context_open_folder", "context_snapshot"]);
@@ -159,9 +160,13 @@ test("Zero-Patch: activate() succeeds with no runtime directory at all; views, t
       assert.equal(fs.existsSync(path.join(PLUGIN, state.views[id].entry)), true, id + " 的视图页面在位");
       assert.equal(typeof state.views[id].resources[Object.keys(state.views[id].resources)[0]].read, "function");
     }
-    assert.deepEqual(Object.keys(state.commands).sort(), ["open-context", "open-insights"]);
+    assert.deepEqual(Object.keys(state.commands).sort(), ["open-context", "open-insights", "open-market"]);
     // 首次使用：主导航亮未读蓝点（已读标记落在 ctx.extension.dataPath，不在运行目录）
-    assert.deepEqual(state.slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }]);
+    assert.deepEqual(state.slotUpdates.filter((u) => u.itemId === "insights"),
+      [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }]);
+    // 行情模块缺省关闭：侧栏入口与输入框芯片两条目都隐藏（visible:false），不设 text
+    assert.deepEqual(state.slotUpdates.filter((u) => u.itemId !== "insights").map((u) => [u.itemId, u.patch, u.scope]),
+      [["market", { visible: false }, "app"], ["market-chip", { visible: false }, "app"]]);
     // 运行目录不存在时允许为监听而创建目录，不得因此写入其它文件
     assert.equal(fs.statSync(RUNTIME).isDirectory(), true, "为监听建了运行目录");
     assert.deepEqual(fs.readdirSync(RUNTIME), [], "运行目录里只有目录本身：没有 config.json / ext-open-request.json / inject-main.cjs");
@@ -174,6 +179,7 @@ test("Zero-Patch: activate() succeeds with no runtime directory at all; views, t
     uncaught.stop();
   }
   assert.ok(state.disposed.includes("view:insights") && state.disposed.includes("command:open-context"));
+  assert.ok(state.disposed.includes("view:market") && state.disposed.includes("command:open-market"), "行情视图与命令同样随扩展释放");
   assert.ok(state.disposed.includes("env") && state.disposed.includes("workbench") && state.disposed.includes("context"));
 });
 

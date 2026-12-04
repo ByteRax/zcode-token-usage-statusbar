@@ -27,9 +27,18 @@ const RESULT = (data, extra = {}) => Object.assign({
 function createCtx(opts = {}) {
   const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-market-"));
   // 挂载模块有清单声明门（清单没有市场贡献就完全静默）：默认造一份已声明市场贡献的插件目录，
-  // 模拟整合后的真实布局；opts.marketManifest === false 时指向无清单目录（照常挂载，宿主裁决）。
+  // 模拟整合后的真实布局；opts.marketManifest === "undeclared" 时造一份**没有**市场贡献的插件目录
+  // （旧缓存 / 未整合的形态——不能指向真实插件目录，那一份现在已声明市场贡献）。
   let pluginDir = null;
-  if (opts.marketManifest !== false) {
+  if (opts.marketManifest === "undeclared") {
+    pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-plugin-plain-"));
+    fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, ".zcode-plugin", "plugin.json"), JSON.stringify({
+      name: "zcode-token-usage-statusbar",
+      extension: { contributes: { views: [{ id: "insights" }, { id: "context" }], commands: [{ id: "open-insights" }] } },
+      slots: { "nav.primary": [{ id: "insights", target: { view: "insights" } }] },
+    }));
+  } else {
     pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-plugin-"));
     fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true });
     fs.writeFileSync(path.join(pluginDir, ".zcode-plugin", "plugin.json"), JSON.stringify({
@@ -48,6 +57,8 @@ function createCtx(opts = {}) {
   const openedViews = [];
   const registeredViews = {};
   const registeredCommands = {};
+  const registrationDisposables = [];   // 每个注册句柄记录是否被 dispose
+  const track = () => { const d = { disposed: false, dispose() { this.disposed = true; } }; registrationDisposables.push(d); return d; };
   const workbenchCalls = { visibleSessions: 0, startDraft: [], draftError: opts.draftError || null };
   const ctx = {
     extension: { id: "zcode-token-usage-statusbar", version: "1.5.30",
@@ -59,10 +70,10 @@ function createCtx(opts = {}) {
     },
     slots: { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); if (opts.slotThrows) throw new Error("slot boom"); } },
     views: {
-      register(id, def) { registeredViews[id] = def; return { dispose() {} }; },
+      register(id, def) { registeredViews[id] = def; return track(); },
       async open(id, scope) { openedViews.push({ id, scope }); },
     },
-    commands: { register(id, run) { registeredCommands[id] = run; return { dispose() {} }; } },
+    commands: { register(id, run) { registeredCommands[id] = run; return track(); } },
     env: { async get() { return { locale: opts.locale || "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
     context: { async get() { return null; }, onDidChange() { return { dispose() {} }; } },
     workbench: {
@@ -92,7 +103,7 @@ function createCtx(opts = {}) {
     },
   };
   function errCode(code) { const e = new Error(code); e.code = code; return e; }
-  return { ctx, store, settingsListeners, slotUpdates, logLines, openedViews, registeredViews, registeredCommands, workbenchCalls,
+  return { ctx, store, settingsListeners, slotUpdates, logLines, openedViews, registeredViews, registeredCommands, registrationDisposables, workbenchCalls,
     cleanup() {
       try { fs.rmSync(dataPath, { recursive: true, force: true }); } catch { /* ignore */ }
       if (pluginDir) { try { fs.rmSync(pluginDir, { recursive: true, force: true }); } catch { /* ignore */ } }

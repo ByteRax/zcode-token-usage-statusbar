@@ -505,6 +505,37 @@
       "reason": "原生上下文洞察扩展入口、双沙箱视图（受 UI 棘轮与旧解包器契约覆盖）"
     },
     {
+      "id": "fam_market",
+      "dependency_group": "market",
+      "source_globs": [
+        "src/market/**",
+        "plugins/zcode-token-usage-statusbar/market-engine.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-market.cjs",
+        "plugins/zcode-token-usage-statusbar/market_mcp.py",
+        "scripts/build_market.py"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/market-core.test.cjs",
+        "tests/market-xport.test.cjs",
+        "tests/market-providers.test.cjs",
+        "tests/market-service.test.cjs",
+        "tests/market-gateway.test.cjs",
+        "tests/market-lifecycle.test.cjs",
+        "tests/market-product.test.cjs",
+        "tests/extension-market.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_market_mcp.py",
+        "tests/test_plugin_package.py",
+        "tests/test_release_tool.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "市场行情引擎六层分片与插件目录内的生成物、原生扩展挂载与默认关闭的 MCP 服务（行情视图页面归 fam_extension；跨层符号改动必跑 market-product）"
+    },
+    {
       "id": "fam_engine_patch",
       "dependency_group": "engine_patch",
       "source_globs": [
