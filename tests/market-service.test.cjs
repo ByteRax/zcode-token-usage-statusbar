@@ -1556,3 +1556,209 @@ test("[MC-SVC-47] news.search 的 range 是本地过滤：24h / week 只留窗�
   assert.equal(jn.state.calls, 3, "三个键各取一次；过滤在本地做，不因此多打上游");
   svc.dispose();
 });
+
+test("[MC-SVC-48] news.feed 的 limit 兜底：源多给了才裁到 limit，裁过就不再续页（hasMore=false、游标不记、带 limit-trimmed 警告）；不带 limit 原样透出", { timeout: 10000 }, async () => {
+  const admission = ["eastmoney"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  // 上游无视 pageSize、照回 8 条（现实里东财按 pageSize 给；这里模拟一个不认 limit 的源，走服务层兜底）
+  const body = { code: "1", data: { fastNewsList: Array.from({ length: 8 }, (_, i) => ({ code: "c" + i, title: "t" + i, showTime: "2026-12-04 15:00" })), sortEnd: "1796317030053210" } };
+  let fetches = 0;
+  const svc = m.mktCreateService({
+    now: () => T0, jitter: () => 0, admission,
+    config: { providers: { eastmoney: { enabled: true } } },
+    transport: { fetch() { fetches++; return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(body), "utf8") }); } },
+  });
+  try {
+    svc.enable();
+    const r = await svc.query({ capability: "news.feed", params: { limit: 5 }, requestId: "n1" });
+    assert.equal(r.error, null, "查询成功");
+    assert.equal(r.data.items.length, 5, "源回了 8 条，limit=5 → 只给 5 条");
+    assert.equal(r.data.hasMore, false, "裁过就按没有更多处理");
+    assert.deepEqual(r.quality.warnings, ["limit-trimmed"]);
+    assert.equal(svc.__internals().newsPages.size, 0, "裁过的页不记游标：拿它续页会跳过被裁掉的条目");
+    // 条数不超过 limit：不裁、不带警告，hasMore 由源决定
+    const body5 = { code: "1", data: { fastNewsList: body.data.fastNewsList.slice(0, 5), sortEnd: "1796317030053210" } };
+    const svc2 = m.mktCreateService({
+      now: () => T0, jitter: () => 0, admission,
+      config: { providers: { eastmoney: { enabled: true } } },
+      transport: { fetch() { return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(body5), "utf8") }); } },
+    });
+    try {
+      svc2.enable();
+      const r2 = await svc2.query({ capability: "news.feed", params: { limit: 5 }, requestId: "n2" });
+      assert.equal(r2.error, null);
+      assert.equal(r2.data.items.length, 5);
+      assert.equal(r2.data.hasMore, true, "正好取满 limit → 源说还有更多");
+      assert.deepEqual(r2.quality.warnings, []);
+    } finally { svc2.dispose(); }
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-49] chart.ohlc 引擎可答：腾讯失败回退新浪；缓存键含 limit；limit 越界零请求拒绝", { timeout: 10000 }, async () => {
+  const admission = ["sina", "tencent"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  const urls = [];
+  const svc = m.mktCreateService({
+    now: () => T0, jitter: () => 0, admission,
+    config: { providers: { sina: { enabled: true }, tencent: { enabled: true } }, routes: { "chart.ohlc": ["tencent", "sina"] } },
+    transport: {
+      fetch(url) {
+        urls.push(url);
+        if (url.indexOf("fqkline") >= 0) return Promise.reject(new Error("tencent down"));
+        return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify([
+          { day: "2026-12-03", open: "3600", high: "3620", low: "3590", close: "3610", volume: "10000" },
+          { day: "2026-12-04", open: "3685.62", high: "3685.62", low: "3607.62", close: "3618.69", volume: "53889076000" },
+        ]), "utf8") });
+      },
+    },
+  });
+  try {
+    svc.enable();
+    const r = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: {}, requestId: "k1" });
+    assert.equal(r.error, null, "查询成功");
+    assert.equal(r.source.providerId, "sina", "腾讯挂了 → 回退新浪");
+    assert.deepEqual(r.source.fallbackFrom, ["tencent"]);
+    assert.equal(r.data.interval, "1d");
+    assert.equal(r.data.bars.length, 2);
+    assert.equal(r.data.bars[1].close, 3618.69);
+    assert.equal(r.data.bars[1].adjustment, "none");
+    assert.equal(r.timing.tradingDate, "2026-12-04", "按市场时区取交易日（日线戳是 UTC 零点，加 12 小时后取日）：" + JSON.stringify(r.timing));
+    assert.equal(r.quality.freshness, "live");
+    assert.deepEqual(urls.filter((u) => u.indexOf("datalen=120") >= 0).length, 1, "缺省 120 根；第一次取过之后命中缓存");
+    // 换 limit = 换缓存键 → 重新取；仍是腾讯先、新浪兜底
+    const r5 = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 5 }, requestId: "k2" });
+    assert.equal(r5.error, null);
+    assert.ok(urls.some((u) => u.indexOf("datalen=5") >= 0), "limit 透传给新浪");
+    assert.ok(urls.filter((u) => u.indexOf("%2C5%2C") >= 0 || u.indexOf(",5,") >= 0).length >= 1, "也透传给腾讯");
+    // 越界 limit：参数校验拒绝，零请求
+    const before = urls.length;
+    const bad = await svc.query({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 321 }, requestId: "k3" });
+    assert.equal(bad.error.code, "invalid_data");
+    assert.ok(/range:limit/.test(bad.error.message), "原因在 message 里：" + bad.error.message);
+    assert.equal(urls.length, before);
+    // 两家都没有的品种：零请求回 unavailable（黄金的日K 两家都不给）
+    const gold = await svc.query({ capability: "chart.ohlc", instrumentId: "commodity:spot:XAUUSD", params: {}, requestId: "k4" });
+    assert.equal(gold.error.code, "unavailable");
+    assert.equal(urls.length, before);
+  } finally {
+    svc.dispose();
+  }
+});
+
+const OHLC_SSE = "index:SSE:000001";
+const ohlcBar = (day, open) => ({ timestamp: Date.UTC(2026, 11, day), open, high: open + 1, low: open - 1, close: open + 0.5, volume: 1, adjustment: "none", interval: "1d", session: "regular" });
+const ohlcProvider = (id, bars) => makeProvider(id, {
+  priority: 1,
+  capabilities: [{ capability: "chart.ohlc", instrumentIds: [OHLC_SSE], quality: "live" }],
+  execute: async () => ({ bars }),
+});
+
+test("[MC-SVC-50] chart.ohlc 服务层校验：源回的 bars 不是升序或价格非正 → invalid_data、不进缓存；providerTimestamp 取末根交易日的日期，不拿取数时刻冒充", { timeout: 10000 }, async () => {
+  const run = async (p, rid) => {
+    const svc = buildService([p]);
+    try { return await svc.query({ capability: "chart.ohlc", instrumentId: OHLC_SSE, params: {}, requestId: rid }); } finally { svc.dispose(); }
+  };
+  const disordered = ohlcProvider("pa", [ohlcBar(3, 10), ohlcBar(2, 11)]);
+  const r1 = await run(disordered, "v1");
+  assert.equal(r1.data, null, "坏数据不给出去");
+  assert.equal(r1.error.code, "invalid_data");
+  assert.equal(r1.error.message, "bars not ascending");
+  assert.equal(r1.quality.status, "unavailable");
+  assert.equal(disordered.state.calls, 1);
+  assert.equal((await run(disordered, "v2")).error.code, "invalid_data");
+  assert.equal(disordered.state.calls, 2, "坏结果没进缓存：再问又走了一次源");
+  const badPrice = ohlcProvider("pb", [ohlcBar(3, 10), ohlcBar(4, -5)]);
+  const r2 = await run(badPrice, "v3");
+  assert.equal(r2.error.code, "invalid_data");
+  assert.equal(r2.error.message, "bar prices invalid");
+  // 对照：合法序列照常成功；上游时间 = 末根交易日的日期（UTC 零点），不是取数时刻
+  const ok = ohlcProvider("pc", [ohlcBar(3, 10), ohlcBar(4, 11)]);
+  const r3 = await run(ok, "v4");
+  assert.equal(r3.error, null);
+  assert.equal(r3.quality.freshness, "live");
+  assert.equal(r3.timing.providerTimestamp, Date.UTC(2026, 11, 4), "末根 2026-12-04 的日期");
+  assert.notEqual(r3.timing.providerTimestamp, r3.timing.fetchedAt);
+  assert.equal(r3.timing.tradingDate, "2026-12-04");
+});
+
+test("[MC-SVC-51] chart.ohlc 缓存 10 分钟：5 分钟内再问不走源，过了 10 分钟重取；日 K 与分时各用各的缓存桶（33 个不同的 limit 挤不掉分时）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const ohlc = ohlcProvider("pa", [ohlcBar(4, 10)]);
+  const intraday = makeProvider("pb", {
+    priority: 2,
+    capabilities: [{ capability: "chart.intraday", instrumentIds: [OHLC_SSE], quality: "live" }],
+    execute: async () => pointsPayload(T0 - 60e3),
+  });
+  const svc = buildService([ohlc, intraday], { now: () => clock });
+  const q = (capability, params, rid) => svc.query({ capability, instrumentId: OHLC_SSE, params, requestId: rid });
+  try {
+    assert.equal((await q("chart.ohlc", {}, "o1")).error, null);
+    assert.equal(ohlc.state.calls, 1);
+    clock = T0 + 5 * 60e3;
+    assert.equal((await q("chart.ohlc", {}, "o2")).error, null);
+    assert.equal(ohlc.state.calls, 1, "5 分钟内命中缓存");
+    clock = T0 + 10 * 60e3 + 1;
+    assert.equal((await q("chart.ohlc", {}, "o3")).error, null);
+    assert.equal(ohlc.state.calls, 2, "过了 10 分钟重新取");
+    assert.equal((await q("chart.intraday", {}, "i1")).error, null);
+    assert.equal(intraday.state.calls, 1);
+    for (let i = 1; i <= 33; i++) assert.equal((await q("chart.ohlc", { limit: i }, "x" + i)).error, null, "limit=" + i);
+    assert.equal(ohlc.state.calls, 2 + 33);
+    assert.equal((await q("chart.intraday", {}, "i2")).error, null);
+    assert.equal(intraday.state.calls, 1, "分时没有被日 K 的缓存项挤掉（独立桶，各 32 条）");
+    // 日 K 桶自己的容量是 32：33 项只挤掉最早的那一项（limit=1），limit=2 起都还在
+    assert.equal((await q("chart.ohlc", { limit: 2 }, "again")).error, null);
+    assert.equal(ohlc.state.calls, 2 + 33, "limit=2 仍命中缓存");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-52] chart.ohlc 的 tradingDate 按市场时区取：美东时区的日线（日期戳是 UTC 零点）落在交易日当天，不是前一天", { timeout: 10000 }, async () => {
+  const us = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "chart.ohlc", instrumentIds: [DJI], quality: "live" }],
+    execute: async () => ({ bars: [ohlcBar(4, 51143)] }),
+  });
+  const svc = buildService([us]);
+  try {
+    const r = await svc.query({ capability: "chart.ohlc", instrumentId: DJI, params: {}, requestId: "tz1" });
+    assert.equal(r.error, null);
+    assert.equal(r.data.bars[0].timestamp, Date.UTC(2026, 11, 4), "日期戳是 UTC 零点");
+    assert.equal(r.timing.tradingDate, "2026-12-04", "2026-12-04 的日线在纽约时间也是 12-04（直接按 UTC 零点换算会算成 12-03）：" + JSON.stringify(r.timing));
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-53] 缓存命中回放取数时的新鲜度，不重新算：日 K 与快讯首次是 live、命中也是 live；报价（3 分钟前的数据）两次都是 delayed", { timeout: 10000 }, async () => {
+  const probe = async (label, p, q) => {
+    const svc = buildService([p]);
+    try {
+      const first = await svc.query(Object.assign({ requestId: "f" }, q));
+      const hit = await svc.query(Object.assign({ requestId: "h" }, q));
+      assert.equal(first.error, null, label);
+      assert.equal(hit.error, null, label);
+      assert.equal(p.state.calls, 1, label + "：第二次命中缓存");
+      return [first.quality.freshness, hit.quality.freshness];
+    } finally {
+      svc.dispose();
+    }
+  };
+  // 日 K：数据时间是末根交易日的日期（离取数时刻好几个小时），不能因此把命中结果算成 delayed
+  assert.deepEqual(await probe("日 K", ohlcProvider("pa", [ohlcBar(4, 10)]), { capability: "chart.ohlc", instrumentId: OHLC_SSE, params: {} }), ["live", "live"]);
+  // 快讯：最新一条是 1 小时前发布的，取数成功即 live；命中也回放 live
+  const news = makeProvider("pb", {
+    priority: 1,
+    capabilities: [{ capability: "news.feed", instrumentIds: null, quality: "live" }],
+    execute: async () => ({ items: [{ id: "pb:1", providerId: "pb", publishedAt: T0 - 3600e3, title: "t", importance: null, tags: [] }], cursor: null, hasMore: false, providerTimestamp: T0 - 3600e3 }),
+  });
+  assert.deepEqual(await probe("快讯", news, { capability: "news.feed", params: {} }), ["live", "live"]);
+  // 对照：报价的新鲜度本来就按「数据时间 − 取数时刻」算，3 分钟前的报价两次都是 delayed
+  const quoteP = makeProvider("pc", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [OHLC_SSE], quality: "live" }],
+    execute: async () => quotePayload(OHLC_SSE, 3618.69, T0 - 180e3),
+  });
+  assert.deepEqual(await probe("报价", quoteP, { capability: "quote.latest", instrumentId: OHLC_SSE, params: {} }), ["delayed", "delayed"]);
+});

@@ -165,6 +165,10 @@ function mktCreateService(deps) {
       const range = q.params && q.params.range ? q.params.range : "1d";
       return { bucket: "intraday", key: q.instrumentId + "|" + range, idKey: q.instrumentId + "|" + range };
     }
+    if (capability === "chart.ohlc") {
+      const limit = q.params && q.params.limit != null ? q.params.limit : 120;
+      return { bucket: "ohlc", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };   // 独立桶：不挤占分时
+    }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
       const kw = q.params && q.params.keyword ? q.params.keyword : "";
@@ -190,6 +194,7 @@ function mktCreateService(deps) {
     if (capability === "quote.latest") ttl = scenario === "chip" ? refreshBaseSeconds * 1000 : MKT_TTL.watchlistMs;
     else if (capability === "quote.batch") ttl = MKT_TTL.watchlistMs;
     else if (capability === "chart.intraday") ttl = MKT_TTL.intradayMs;
+    else if (capability === "chart.ohlc") ttl = MKT_TTL.ohlcMs;
     else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;
     else if (capability === "news.feed") ttl = MKT_TTL.newsMs;
     else if (capability === "news.search") ttl = MKT_TTL.newsSearchMs;
@@ -347,6 +352,26 @@ function mktCreateService(deps) {
         tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
       };
     }
+    if (capability === "chart.ohlc") {
+      const ins = mktInstrumentOf(q.instrumentId);
+      const qualityWarnings = [];
+      if (ins && ins.unitUnverified) qualityWarnings.push("unit-unverified");
+      const bars = payload.bars;
+      const last = bars[bars.length - 1];
+      return {
+        data: { instrumentId: q.instrumentId, interval: "1d", bars },
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        // 上游时间字段 = 末根交易日的日期（UTC 零点，只表示日期；契约分册 §3：不拿取数时刻冒充）。
+        // 能走到这里说明序列没死（提供方的 provCheckOhlcSeries 已按 16 个自然日卡过）→ 恒 live。
+        providerTimestamp: last ? last.timestamp : null,
+        freshness: "live",
+        // 日线 timestamp 是交易日的 UTC 零点；加 12 小时再按市场时区取日，各时区都落回交易日当天
+        tradingDate: last ? mktTradingDate(ins ? ins.timezone : "UTC", last.timestamp + 12 * 3600e3) : null,
+      };
+    }
     if (capability === "calendar.economic") {
       /* range 过滤按 Asia/Shanghai 自然日（金十事件以北京时间为准）；minImportance / keyword 同步过滤。 */
       const t = fetchedAt;
@@ -380,17 +405,22 @@ function mktCreateService(deps) {
       /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
       const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
         : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
-      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      const allItems = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      /* limit 兜底（契约分册 §1：limit int[1,50]）：源自己按 limit 取页时这里不触发；源多给了才裁。
+       * 裁掉的条目在源游标之前——再拿这个游标续页会跳过它们，所以裁过就按「没有更多」处理（fail-closed）。 */
+      const limit = q.params && q.params.limit != null ? q.params.limit : null;
+      const trimmed = limit != null && allItems.length > limit;
+      const items = trimmed ? allItems.slice(0, limit) : allItems;
       return {
-        data: { items, hasMore: !!payload.hasMore },
+        data: { items, hasMore: trimmed ? false : !!payload.hasMore },
         status: "ok",
         missing: [],
-        warnings: [],
+        warnings: trimmed ? ["limit-trimmed"] : [],
         qualityWarnings: [],
         providerTimestamp: payload.providerTimestamp != null ? payload.providerTimestamp : fetchedAt,
         freshness: "live",
         tradingDate: null,
-        cursor: payload.cursor != null ? String(payload.cursor) : null,
+        cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
     return null;
@@ -419,6 +449,15 @@ function mktCreateService(deps) {
       for (const p of pts) {
         if (!p || p.timestamp == null || p.timestamp <= last) throw mktErr("invalid_data", "points not ascending", { detail: "time-order" });
         last = p.timestamp;
+      }
+    } else if (capability === "chart.ohlc") {
+      const bars = Array.isArray(payload.bars) ? payload.bars : null;
+      if (!bars || !bars.length) throw mktErr("invalid_data", "provider returned no bars");
+      let last = -Infinity;
+      for (const b of bars) {
+        if (!b || b.timestamp == null || b.timestamp <= last) throw mktErr("invalid_data", "bars not ascending", { detail: "time-order" });
+        if (!(b.open > 0 && b.high > 0 && b.low > 0 && b.close > 0)) throw mktErr("invalid_data", "bar prices invalid", { detail: "invalid-ohlc" });
+        last = b.timestamp;
       }
     } else if (capability === "calendar.economic") {
       if (!Array.isArray(payload.events)) throw mktErr("invalid_data", "provider returned no events array");
@@ -540,8 +579,9 @@ function mktCreateService(deps) {
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
     if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
-      // status / missing 随条目保存：命中时回放入缓存时的状态，partial 报价不会在 TTL 内变成 ok
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing }, fetchedAt);
+      // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
+      // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       if (capability === "news.feed" && assembled.cursor != null) {
         newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
@@ -606,7 +646,7 @@ function mktCreateService(deps) {
           timing: hv.timing,                        // fetchedAt 保留原始抓取时间
           quality: {
             status: hv.status || "ok",              // 回放入缓存时的状态：partial 报价命中后仍是 partial
-            freshness: mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
+            freshness: hv.freshness != null ? hv.freshness : mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
             missingFields: hv.missing,
           },
           error: null,

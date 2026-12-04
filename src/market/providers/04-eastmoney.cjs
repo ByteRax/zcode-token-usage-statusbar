@@ -2,7 +2,9 @@
  * code !== "1" 即业务错误（带 message）；data.fastNewsList[]：summary/title、showTime
  * （北京时间串）；data.sortEnd 是下一页游标（实测 16 位纯数字），拼 URL 前先限字符集
  * （fail-closed，非法游标零请求）。无关键词搜索接口，不声明 news.search。
- * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。 */
+ * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。
+ * 单页条数 = 请求的 limit（1..50，缺省 20）：上游按 pageSize 返回（2026-12-05 实测 5 / 20 / 50 条各如数），
+ * 游标 sortEnd 即本页末条的 code，所以按 limit 取页后游标天然对齐，服务层不必裁。 */
 "use strict";
 
 const PROV_EM_CURSOR_RE = /^[0-9A-Za-z ._,:+-]{1,64}$/;
@@ -18,7 +20,7 @@ function mktEastmoneyCreate(instruments) {
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
-      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, maxBodyBytes: 512 * 1024 } },
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, pageSizeMax: 50, maxBodyBytes: 512 * 1024 } },
     ],
   };
 
@@ -30,8 +32,9 @@ function mktEastmoneyCreate(instruments) {
       throw mktErr("invalid_data", "eastmoney: bad cursor", { detail: "bad-cursor" });
     }
     const nowMs = call.now != null ? call.now : Date.now();
+    const pageSize = request.params && request.params.limit != null ? request.params.limit : 20;   // 参数已由 core 校验为 1..50
     const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
-      encodeURIComponent(cur) + "&pageSize=20&req_trace=" + String(Math.floor(nowMs));
+      encodeURIComponent(cur) + "&pageSize=" + String(pageSize) + "&req_trace=" + String(Math.floor(nowMs));
     let body;
     try {
       const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
@@ -67,7 +70,7 @@ function mktEastmoneyCreate(instruments) {
     return {
       items,
       cursor: nextCursor,
-      hasMore: items.length >= 20 && nextCursor != null && nextCursor !== "",
+      hasMore: items.length >= pageSize && nextCursor != null && nextCursor !== "",   // 没取满一页 = 已经到头
       providerTimestamp: latest,
     };
   }

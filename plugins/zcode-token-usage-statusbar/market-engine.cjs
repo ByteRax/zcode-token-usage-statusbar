@@ -11,6 +11,7 @@ const MKT_PROTOCOL_VERSION = 1;
 const MKT_HOSTS = [
   "hq.sinajs.cn",
   "stock2.finance.sina.com.cn",
+  "quotes.sina.cn",
   "qt.gtimg.cn",
   "web.ifzq.gtimg.cn",
   "ifzq.gtimg.cn",
@@ -40,7 +41,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, calendar: 4, news: 4, newsPageItems: 200 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 4, newsPageItems: 200 },
   concurrency: { global: 4, perProvider: 2 },
   candidatesMax: 3,
   batchMax: 32,
@@ -74,6 +75,7 @@ const MKT_TTL = {
   calendarMs: 6 * 3600 * 1000,
   newsMs: 5 * 60 * 1000,
   newsSearchMs: 10 * 60 * 1000,
+  ohlcMs: 10 * 60 * 1000,
   backgroundMultiplier: 4,
 };
 
@@ -85,10 +87,10 @@ const MKT_DAILY_BUDGET = {
   jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
 };
 
-/* 能力集合（契约分册 §1）：A 阶段可路由的 8 个 + 仅冻结占位。 */
+/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图与 MCP 暂不消费）。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
-  "chart.sparkline", "calendar.economic", "news.feed", "news.search",
+  "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
 ];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
@@ -110,6 +112,9 @@ const MKT_QUERY_PARAMS = {
   "chart.sparkline": {
     range: { type: "enum", values: ["1h", "4h", "1d"] },
     buckets: { type: "int", min: 12, max: 120 },
+  },
+  "chart.ohlc": {
+    limit: { type: "int", min: 1, max: 320 },   // 日线条数，缺省 120
   },
   "calendar.economic": {
     range: { type: "enum", values: ["today", "tomorrow", "week"] },
@@ -431,7 +436,11 @@ function mktTimezoneDate(epochMs, timezone) {
 function mktTradingDate(timezone, epochMs) {
   return mktTimezoneDate(epochMs, timezone);
 }
-/* core/04-instruments.cjs —— 资产目录（契约分册 §2，A 阶段登记表 32 项）。
+/* core/04-instruments.cjs —— 资产目录（契约分册 §2，A 阶段登记表 37 项）。
+ * 2026-12-05 扩充（联网实测后登记，原始样本见运行现场 probe-20261205.log / probe2-20261205.log）：新增恒生科技、
+ * 国企指数、科创50、中证500、美铜连续；钯金补两家代码；黄金 / 白银 / 铂金 / 三只能源与 8 个货币对补腾讯为第二来源
+ * （腾讯 hf_ 与 wh 两族）；A 股 6 只指数补新浪为第二来源（新浪 sh/sz 族）。美元指数、VIX、int_ 全球指数、
+ * DAX / CAC / KOSPI / ASX / Bovespa 的候选代码要么取不到、要么字段含义无法核实，未登记。
  * ID 规则 assetType:market:symbol（期货连续合约追加 :continuous 段）。
  * providerSymbols 只列已核过字段序的符号；未核实的映射不得进表，也不得路由（fail-closed）。
  * 等价性：只有同一 instrumentId 的结果可互相回退；跨 ID 一律不可（即使 symbol 相同）——
@@ -442,28 +451,33 @@ function mktTradingDate(timezone, epochMs) {
 
 /* 默认自选 6 个标 defaultWatch:true；WTI 为可添加候选标 candidate:true。 */
 const MKT_INSTRUMENTS = [
-  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAU", tencent: null, jin10: "XAUUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
-  { id: "commodity:spot:XAGUSD", symbol: "XAGUSD", name: { zh: "现货白银", en: "Spot Silver" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAG", tencent: null, jin10: "XAGUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
-  { id: "commodity:spot:XPTUSD", symbol: "XPTUSD", name: { zh: "现货铂金", en: "Spot Platinum" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XPT", tencent: null, jin10: "XPTUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "commodity:spot:XPDUSD", symbol: "XPDUSD", name: { zh: "现货钯金", en: "Spot Palladium" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: null, tencent: null, jin10: "XPDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAU", tencent: "hf_XAU", jin10: "XAUUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XAGUSD", symbol: "XAGUSD", name: { zh: "现货白银", en: "Spot Silver" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XAG", tencent: "hf_XAG", jin10: "XAGUSD" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XPTUSD", symbol: "XPTUSD", name: { zh: "现货铂金", en: "Spot Platinum" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XPT", tencent: "hf_XPT", jin10: "XPTUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "commodity:spot:XPDUSD", symbol: "XPDUSD", name: { zh: "现货钯金", en: "Spot Palladium" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", providerSymbols: { sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "commodity:spot:COPPER", symbol: "COPPER", name: { zh: "现货铜", en: "Spot Copper" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: null, kind: "spot", providerSymbols: { sina: null, tencent: null, jin10: "COPPER" }, defaultWatch: false, candidate: false, unitUnverified: true },
-  { id: "futures:NYMEX:CL:continuous", symbol: "CL", name: { zh: "WTI原油连续", en: "WTI Crude" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_CL", tencent: null, jin10: "USOIL" }, defaultWatch: false, candidate: true, unitUnverified: false },
-  { id: "futures:ICE:BRN:continuous", symbol: "BRN", name: { zh: "布伦特原油连续", en: "Brent" }, exchange: "ICE", timezone: "Europe/London", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_OIL", tencent: null, jin10: "UKOIL" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "futures:NYMEX:NG:continuous", symbol: "NG", name: { zh: "天然气连续", en: "Nat Gas" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/MMBtu", kind: "future_continuous", providerSymbols: { sina: "hf_NG", tencent: null, jin10: "NGAS" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:EUR:USD", symbol: "EURUSD", name: { zh: "欧元/美元", en: "EUR/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_seurusd", tencent: null, jin10: "EURUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:USD:JPY", symbol: "USDJPY", name: { zh: "美元/日元", en: "USD/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdjpy", tencent: null, jin10: "USDJPY" }, defaultWatch: true, candidate: false, unitUnverified: false },
-  { id: "fx:GBP:USD", symbol: "GBPUSD", name: { zh: "英镑/美元", en: "GBP/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_sgbpusd", tencent: null, jin10: "GBPUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "futures:NYMEX:CL:continuous", symbol: "CL", name: { zh: "WTI原油连续", en: "WTI Crude" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_CL", tencent: "hf_CL", jin10: "USOIL" }, defaultWatch: false, candidate: true, unitUnverified: false },
+  { id: "futures:ICE:BRN:continuous", symbol: "BRN", name: { zh: "布伦特原油连续", en: "Brent" }, exchange: "ICE", timezone: "Europe/London", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", providerSymbols: { sina: "hf_OIL", tencent: "hf_OIL", jin10: "UKOIL" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "futures:NYMEX:NG:continuous", symbol: "NG", name: { zh: "天然气连续", en: "Nat Gas" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/MMBtu", kind: "future_continuous", providerSymbols: { sina: "hf_NG", tencent: "hf_NG", jin10: "NGAS" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "futures:COMEX:HG:continuous", symbol: "HG", name: { zh: "美铜连续", en: "COMEX Copper" }, exchange: "COMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USc/lb", kind: "future_continuous", providerSymbols: { sina: "hf_HG", tencent: "hf_HG", jin10: null }, defaultWatch: false, candidate: true, unitUnverified: true },
+  { id: "fx:EUR:USD", symbol: "EURUSD", name: { zh: "欧元/美元", en: "EUR/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_seurusd", tencent: "whEURUSD", jin10: "EURUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:JPY", symbol: "USDJPY", name: { zh: "美元/日元", en: "USD/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdjpy", tencent: "whUSDJPY", jin10: "USDJPY" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "fx:GBP:USD", symbol: "GBPUSD", name: { zh: "英镑/美元", en: "GBP/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_sgbpusd", tencent: "whGBPUSD", jin10: "GBPUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "fx:USD:CNH", symbol: "USDCNH", name: { zh: "美元/离岸人民币", en: "USD/CNH" }, exchange: "OTC", timezone: "UTC", currency: "CNH", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdcnh", tencent: null, jin10: "USDCNH" }, defaultWatch: true, candidate: false, unitUnverified: false },
-  { id: "fx:USD:CHF", symbol: "USDCHF", name: { zh: "美元/瑞郎", en: "USD/CHF" }, exchange: "OTC", timezone: "UTC", currency: "CHF", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_suschf", tencent: null, jin10: "USDCHF" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:AUD:USD", symbol: "AUDUSD", name: { zh: "澳元/美元", en: "AUD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_saudusd", tencent: null, jin10: "AUDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:USD:CAD", symbol: "USDCAD", name: { zh: "美元/加元", en: "USD/CAD" }, exchange: "OTC", timezone: "UTC", currency: "CAD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdcad", tencent: null, jin10: "USDCAD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:NZD:USD", symbol: "NZDUSD", name: { zh: "纽元/美元", en: "NZD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_snzdusd", tencent: null, jin10: "NZDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "fx:USD:HKD", symbol: "USDHKD", name: { zh: "美元/港元", en: "USD/HKD" }, exchange: "OTC", timezone: "UTC", currency: "HKD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdhkd", tencent: null, jin10: "USDHKD" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "index:SSE:000001", symbol: "000001.SH", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sh000001", jin10: "000001" }, defaultWatch: true, candidate: false, unitUnverified: false },
-  { id: "index:CSI:000300", symbol: "000300.SH", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sh000300", jin10: "000300" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "index:SZSE:399001", symbol: "399001.SZ", name: { zh: "深证成指", en: "SZSE Comp" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sz399001", jin10: "399001" }, defaultWatch: false, candidate: false, unitUnverified: false },
-  { id: "index:SZSE:399006", symbol: "399006.SZ", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "sz399006", jin10: "399006" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:CHF", symbol: "USDCHF", name: { zh: "美元/瑞郎", en: "USD/CHF" }, exchange: "OTC", timezone: "UTC", currency: "CHF", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdchf", tencent: "whUSDCHF", jin10: "USDCHF" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:AUD:USD", symbol: "AUDUSD", name: { zh: "澳元/美元", en: "AUD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_saudusd", tencent: "whAUDUSD", jin10: "AUDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:CAD", symbol: "USDCAD", name: { zh: "美元/加元", en: "USD/CAD" }, exchange: "OTC", timezone: "UTC", currency: "CAD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdcad", tencent: "whUSDCAD", jin10: "USDCAD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:NZD:USD", symbol: "NZDUSD", name: { zh: "纽元/美元", en: "NZD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_snzdusd", tencent: "whNZDUSD", jin10: "NZDUSD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "fx:USD:HKD", symbol: "USDHKD", name: { zh: "美元/港元", en: "USD/HKD" }, exchange: "OTC", timezone: "UTC", currency: "HKD", quoteUnit: "rate", kind: "fx_pair", providerSymbols: { sina: "fx_susdhkd", tencent: "whUSDHKD", jin10: "USDHKD" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SSE:000001", symbol: "000001.SH", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sh000001", tencent: "sh000001", jin10: "000001" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "index:CSI:000300", symbol: "000300.SH", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sh000300", tencent: "sh000300", jin10: "000300" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:CSI:000905", symbol: "000905.SH", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sh000905", tencent: "sh000905", jin10: null }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SSE:000688", symbol: "000688.SH", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sh000688", tencent: "sh000688", jin10: null }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SZSE:399001", symbol: "399001.SZ", name: { zh: "深证成指", en: "SZSE Comp" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sz399001", tencent: "sz399001", jin10: "399001" }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:SZSE:399006", symbol: "399006.SZ", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", providerSymbols: { sina: "sz399006", tencent: "sz399006", jin10: "399006" }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", providerSymbols: { sina: "rt_hkHSI", tencent: "hkHSI", jin10: "HSI" }, defaultWatch: true, candidate: false, unitUnverified: false },
+  { id: "index:HKEX:HSTECH", symbol: "HSTECH", name: { zh: "恒生科技", en: "Hang Seng Tech" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", providerSymbols: { sina: "rt_hkHSTECH", tencent: "hkHSTECH", jin10: null }, defaultWatch: false, candidate: false, unitUnverified: false },
+  { id: "index:HKEX:HSCEI", symbol: "HSCEI", name: { zh: "国企指数", en: "Hang Seng CEI" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", providerSymbols: { sina: "rt_hkHSCEI", tencent: "hkHSCEI", jin10: null }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "index:JP:N225", symbol: "N225", name: { zh: "日经225", en: "Nikkei 225" }, exchange: "TSE", timezone: "Asia/Tokyo", currency: "JPY", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: null, jin10: "N225" }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "index:US:DJI", symbol: "DJI", name: { zh: "道琼斯", en: "Dow Jones" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "usDJI", jin10: "DJI" }, defaultWatch: false, candidate: false, unitUnverified: false },
   { id: "index:US:SPX", symbol: "SPX", name: { zh: "标普500", en: "S&P 500" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", providerSymbols: { sina: null, tencent: "usINX", jin10: "SPX" }, defaultWatch: false, candidate: false, unitUnverified: false },
@@ -1197,6 +1211,37 @@ function provQuote(o) {
   };
 }
 
+/* 日 K 序列守卫（两家共用）：末根交易日的 UTC 零点距 now 超过 16 个自然日 → 序列已死（stale-time），
+ * 末根在未来 → future-time。周末与长假休市不算死（同分时的 intradaySeriesMaxAgeMs 口径）。 */
+function provCheckOhlcSeries(bars, nowMs) {
+  if (!bars.length) return null;
+  return provCheckTimestamp(bars[bars.length - 1].timestamp, nowMs, MKT_LIMITS.intradaySeriesMaxAgeMs);
+}
+
+/* 日 K 行 → OHLCBar（契约分册 §3）：pick(row) 给出 [日期, 开, 高, 低, 收, 量]；日期取交易日的 UTC 零点
+ * （只表示日期，不是交易时刻）。升序去重；任一价格缺失或非有限数的行丢弃，不伪造。volumeScale 把源的
+ * 量单位乘成目录口径（腾讯 A 股是手，×100 成股；其余 1）。指数无复权 → adjustment 恒 "none"。 */
+function provBars(rows, pick, volumeScale) {
+  const out = [];
+  const seen = Object.create(null);
+  for (const r of rows == null ? [] : rows) {
+    const c = typeof pick === "function" ? pick(r) : r;
+    if (!Array.isArray(c)) continue;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(c[0] == null ? "" : c[0]));
+    const open = provNum(c[1]), high = provNum(c[2]), low = provNum(c[3]), close = provNum(c[4]);
+    if (!m || open == null || high == null || low == null || close == null) continue;
+    const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (new Date(ts).toISOString().slice(0, 10) !== m[1] + "-" + m[2] + "-" + m[3]) continue;   // 2026-02-30 这类假日期会被 Date.UTC 悄悄滚成别的日子
+    if (seen[ts]) continue;
+    seen[ts] = true;
+    const vol = provNum(c[5]);
+    // 负成交量不是真数据 → 未知
+    out.push({ timestamp: ts, open, high, low, close, volume: vol == null || vol < 0 ? null : vol * volumeScale, adjustment: "none", interval: "1d", session: "regular" });
+  }
+  out.sort((a, b) => a.timestamp - b.timestamp);
+  return out;
+}
+
 /* provider 输出的分时点（IntradayPoint，无 OHLC）。 */
 function provPoint(o) {
   const p = o == null ? {} : o;
@@ -1379,13 +1424,18 @@ function provCapabilityHasAny(manifest, capability) {
   return false;
 }
 /* providers/02-sina.cjs —— 新浪源适配器（契约分册 §4.1）。
- * 字段序与坑点（实测核对，参考实现 c8e2f0bd）：
- *   hf_：[0]现价 [1]昨收 [3]今开 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [12]日期 [13]名称
- *        —— [3] 是今开，误用它算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
+ * 字段序与坑点（实测核对，参考实现 c8e2f0bd；hf_ 今开位 2026-12-05 连续取样更正）：
+ *   hf_：[0]现价 [2]买价 [3]卖价 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [8]今开 [12]日期 [13]名称
+ *        （[1] 黄金白银重复昨收，其余品种为空）。[3] 不是今开：它随现价同步移动、与 [2] 恒差一个买卖
+ *        价差；[8] 全天不变才是今开。误用 [3] 算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
  *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
  *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
  *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
+ *   sh/sz 指数（2026-12-05 实测）：[0]名称 [1]今开 [2]昨收 [3]现价 [4]最高 [5]最低 [30]日期 [31]时间；
+ *        [8] 成交量上证按手、深证按股（与腾讯手数对照：上证相等、深证差 100 倍），口径不一致 → 不取。
  *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
+ * 日K kline（quotes.sina.cn，仅 sh/sz 指数，2026-12-05 实测）：行 {day, open, high, low, close, volume}，量为股；
+ * 上证 10 根与腾讯逐根一致（腾讯量是手，×100 后等于这里）。
  * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
  * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
 "use strict";
@@ -1407,7 +1457,7 @@ function mktSinaParseHf(f, instrumentId, nowMs) {
     previousClose: prev,
     change: prev != null ? provRound(price - prev, 4) : null,
     changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
-    open: provNum(f[3]),
+    open: provNum(f[8]),                            // 今开是 [8]；[3] 是卖价（随现价移动），不进 open
     high: provNum(f[4]),
     low: provNum(f[5]),
     volume: null,                                   // 新浪报价无量
@@ -1459,14 +1509,38 @@ function mktSinaParseRt(f, instrumentId, nowMs) {
   });
 }
 
+function mktSinaParseStock(f, instrumentId, nowMs) {
+  const price = provNum(f[3]);
+  if (price == null) throw mktErr("parse", "sina stock: no price");
+  const prev = provNum(f[2]);
+  const ts = provParseBj(f[30], f[31]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[0] == null || f[0] === "" ? null : f[0],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[1]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,                                   // [8] 上证手 / 深证股口径不一，不取
+    providerTimestamp: ts,
+  });
+}
+
 function mktSinaCreate(instruments) {
   const byId = Object.create(null);
-  for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.sina) byId[ins.id] = ins;
   }
   const quoteIds = [];
   const intradayIds = [];
-  for (const ins of MKT_INSTRUMENTS) {
+  for (const ins of all) {
+    if (!ins || !ins.providerSymbols) continue;
     const s = ins.providerSymbols.sina;
     if (!s) continue;
     quoteIds.push(ins.id);
@@ -1477,6 +1551,12 @@ function mktSinaCreate(instruments) {
     const ins = mktIsOwn(byId, instrumentId);
     return ins && ins.providerSymbols.sina ? ins.providerSymbols.sina : null;
   }
+  /* 日K：新浪现成接口只覆盖 A 股指数（sh/sz）。 */
+  const ohlcIds = [];
+  for (const ins of all) {
+    if (ins && ins.providerSymbols && /^(sh|sz)\d{6}$/.test(String(ins.providerSymbols.sina || ""))) ohlcIds.push(ins.id);
+  }
+
   function intradaySymbolFor(instrumentId) {
     const s = symbolFor(instrumentId);
     if (!s || s.indexOf("hf_") !== 0) return null;
@@ -1496,6 +1576,7 @@ function mktSinaCreate(instruments) {
       { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: quoteIds.slice(), quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+      { capability: "chart.ohlc", instrumentIds: ohlcIds, quality: "live", limits: { maxBars: 320, maxBodyBytes: 1024 * 1024 } },
     ],
   };
 
@@ -1514,7 +1595,8 @@ function mktSinaCreate(instruments) {
   function parseBySymbol(sym, fields, instrumentId, call) {
     return sym.indexOf("hf_") === 0 ? mktSinaParseHf(fields, instrumentId, call.now)
       : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(fields, instrumentId, call.now)
-        : mktSinaParseRt(fields, instrumentId, call.now);
+        : /^(sh|sz)\d{6}$/.test(sym) ? mktSinaParseStock(fields, instrumentId, call.now)
+          : mktSinaParseRt(fields, instrumentId, call.now);
   }
 
   async function executeQuote(request, call) {
@@ -1599,10 +1681,32 @@ function mktSinaCreate(instruments) {
     return { points: points.slice(-want), providerTimestamp: points[points.length - 1].timestamp, warnings: [] };
   }
 
+  /* 日K（scale=240 即日线）。 */
+  async function executeOhlc(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym || !/^(sh|sz)\d{6}$/.test(sym)) throw mktErr("unsupported", "sina: no daily kline for instrument");
+    const limit = request.params && request.params.limit != null ? request.params.limit : 120;
+    const url = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=" + encodeURIComponent(sym) +
+      "&scale=240&ma=no&datalen=" + String(limit);
+    let rows;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
+      rows = provParseJson(provDecodeUtf8(res.bytes), "新浪日K JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "sina", "chart.ohlc"); }
+    if (!Array.isArray(rows)) throw mktErr("invalid_data", "sina kline: unexpected shape");
+    const bars = provBars(rows, (r) => (r && typeof r === "object" ? [r.day, r.open, r.high, r.low, r.close, r.volume] : null), 1);
+    if (!bars.length) throw mktErr("unavailable", "sina kline: empty series", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
+    return { bars: bars.slice(-limit) };
+  }
+
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
     if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    if (request.capability === "chart.ohlc") return executeOhlc(request, call);
     throw mktErr("unsupported", "sina: capability not declared");
   }
 
@@ -1617,23 +1721,48 @@ function mktSinaCreate(instruments) {
 }
 /* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
  * qt 以 ~ 分隔（实测 A 股行 381 字段）：
- *   [1]名称 [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
- *   [33]最高 [34]最低；none_match 占位行跳过。
+ *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间 [31]涨跌额 [32]涨跌%
+ *   [30] 按家族分（2026-12-05 实测）：sh/sz 是 YYYYMMDDHHMMSS（北京时间）；hk 是 "YYYY/MM/DD HH:MM:SS"
+ *   （港铁时间，与北京时间同为 UTC+8，照常解析）；us 是 "YYYY-MM-DD HH:MM:SS" 且为美东时间——不能当
+ *   北京时间解，保持 null（数据时间未知，不猜）。
+ *   [33]最高 [34]最低；none_match 占位行跳过。另有两族布局不同，按代码前缀分派（见下方两个解析器）：
+ *   hf_ 外盘期货（逗号分隔）、wh 外汇（22 字段）。
  * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
  * m5 行 [YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]——close 是 [2]、
  * high 是 [3]、low 是 [4]。m5 仅 sh/sz（A 股指数 4 只）；close/volume 转 IntradayPoint +
  * mixed-interval 警告（D09：分时不是 K 线）；固定窗口 320 根，240 根窗口不被 100 截断。
- * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
+ * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。
+ * 日K fqkline/get（2026-12-05 实测）：行 [日期, 开, 收, 高, 低, 量]——第 2 位是收盘不是最高；键 day（指数无复权）。
+ * 覆盖 sh/sz、hk 与美股（美股必须用带点的代码 us.DJI，不带点只给当天 1 根）；hf_ / wh 报 param error。
+ * 量：A 股是手（×100 成股，与新浪同日逐根核对一致）、港股是港元成交额、美股是股。 */
 "use strict";
 
-function mktTencentParseQt(raw, instrumentId, nowMs) {
+/* 代码位回校验（防串号）：返回行的 [2] 必须与请求代码对应——sh/sz/bj、hk 去市场前缀，us 前加「.」
+ * （usDJI → .DJI，2026-12-05 实测）。对不上就当这一行不是我们要的，不拿别的资产行顶替。 */
+function mktTencentExpectedQtCode(sym) {
+  const s = String(sym == null ? "" : sym);
+  if (/^(sh|sz|bj|hk)/.test(s)) return s.slice(2);
+  if (/^us/.test(s)) return "." + s.slice(2);
+  return null;
+}
+
+function mktTencentParseQtTime(raw, sym) {
+  const s = String(raw == null ? "" : raw).trim();
+  const m = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+  if (m) return /^hk/.test(String(sym == null ? "" : sym)) ? provParseBj(m[1] + "-" + m[2] + "-" + m[3], m[4] + ":" + m[5] + ":" + m[6]) : null;
+  return provParseBjCompact(s);
+}
+
+function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const m = /="(.*)"/.exec(String(raw));
   if (!m) return null;
   const f = m[1].split("~");
+  const expected = mktTencentExpectedQtCode(sym);
+  if (expected != null && String(f[2] == null ? "" : f[2]) !== expected) return null;
   const price = provNum(f[3]);
   if (price == null || price <= 0) return null;
   const prev = provNum(f[4]);
-  const ts = provParseBjCompact(f[30]);
+  const ts = mktTencentParseQtTime(f[30], sym);
   const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
   if (bad) throw bad;
   return provQuote({
@@ -1663,6 +1792,69 @@ function mktTencentParseMinRow(row, day) {
   return { timestamp: ts, price, volume: provNum(parts[2]) };
 }
 
+/* 外盘期货 hf_（逗号分隔，2026-12-05 实测）：[0]现价 [1]涨跌% [2]买价 [3]卖价 [4]最高 [5]最低 [6]时间
+ * [7]昨收 [8]今开 [12]日期 [13]名称——与新浪 hf_ 同构，只是 [1] 是涨跌% 而非昨收；[3] 同样是卖价不是今开。 */
+function mktTencentParseHf(raw, instrumentId, nowMs) {
+  const m = /="([^"]*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split(",");
+  const price = provNum(f[0]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[7]);
+  const ts = provParseBj(f[12], f[6]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[13] == null || f[13] === "" ? null : f[13],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[8]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+/* 外汇 wh（~ 分隔 22 字段，2026-12-05 实测）：[1]名称 [2]代码 [3]现价 [5]时间（YYYYMMDDHHMMSS） [6]昨收
+ * [7]今开 [8]最高 [9]最低 [12]涨跌额 [13]涨跌%；[4] 恒为 0 不用。比新浪 fx_s 多今开与可信的涨跌幅。 */
+function mktTencentParseWh(raw, instrumentId, nowMs, sym) {
+  const m = /="(.*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split("~");
+  if (f.length < 22) return null;
+  if (String(f[2] == null ? "" : f[2]) !== String(sym == null ? "" : sym).slice(2)) return null;   // 代码位回校验
+  const price = provNum(f[3]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[6]);
+  const ts = provParseBjCompact(f[5]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[12]) != null ? provNum(f[12]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[13]) != null ? provNum(f[13]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[7]),
+    high: provNum(f[8]),
+    low: provNum(f[9]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+/* 按代码族分派：hf_ 外盘期货、wh 外汇走各自的布局，其余（sh/sz/hk/us）走通用 qt。 */
+function mktTencentParseRow(raw, sym, instrumentId, nowMs) {
+  if (/^hf_/.test(sym)) return mktTencentParseHf(raw, instrumentId, nowMs);
+  if (/^wh/.test(sym)) return mktTencentParseWh(raw, instrumentId, nowMs, sym);
+  return mktTencentParseQt(raw, instrumentId, nowMs, sym);
+}
+
 function mktTencentCreate(instruments) {
   const byId = Object.create(null);
   const all = instruments == null ? MKT_INSTRUMENTS : instruments;
@@ -1672,6 +1864,18 @@ function mktTencentCreate(instruments) {
   const capIds = [];
   for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.tencent) capIds.push(ins.id);
+  }
+  /* 日K：sh/sz/hk/us 有（fqkline/get 不认 hf_ / wh）。 */
+  const ohlcIds = [];
+  for (const id of capIds) {
+    if (/^(sh|sz|hk|us)/.test(mktIsOwn(byId, id).providerSymbols.tencent)) ohlcIds.push(id);
+  }
+
+  /* 分时只有 sh/sz/hk/us 有（minute/query 不认 hf_ / wh，2026-12-05 实测）：这两族不声明 chart.intraday，
+   * 免得每问一次都打一枪空请求再回退。 */
+  const minuteIds = [];
+  for (const id of capIds) {
+    if (/^(sh|sz|hk|us)/.test(mktIsOwn(byId, id).providerSymbols.tencent)) minuteIds.push(id);
   }
   /* m5 深度窗口仅 sh/sz（A 股指数 4 只）；恒指/美指无 → 4h unavailable。 */
   const deep4h = [];
@@ -1697,7 +1901,8 @@ function mktTencentCreate(instruments) {
     capabilities: [
       { capability: "quote.latest", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: capIds, quality: "live", limits: { batchMax: 32, maxBodyBytes: 512 * 1024 } },
-      { capability: "chart.intraday", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+      { capability: "chart.intraday", instrumentIds: minuteIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+      { capability: "chart.ohlc", instrumentIds: ohlcIds, quality: "live", limits: { maxBars: 320, maxBodyBytes: 1024 * 1024 } },
     ],
   };
 
@@ -1731,7 +1936,7 @@ function mktTencentCreate(instruments) {
     const rows = parseQtBlock(text);
     for (const r of rows) {
       if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
-      const q = mktTencentParseQt(r.raw, id, call.now);
+      const q = mktTencentParseRow(r.raw, sym, id, call.now);
       if (!q) throw mktErr("parse", "tencent quote: unparsable row");
       return { quotes: [q], providerTimestamp: q.providerTimestamp };
     }
@@ -1757,7 +1962,7 @@ function mktTencentCreate(instruments) {
       const s = symbols[i].toLowerCase();
       const raw = mktIsOwn(byCode, s);
       if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
-      const q = mktTencentParseQt(raw, ids[i], call.now);
+      const q = mktTencentParseRow(raw, symbols[i], ids[i], call.now);
       if (!q) continue;
       quotes.push(q);
       if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
@@ -1847,10 +2052,35 @@ function mktTencentCreate(instruments) {
     return { points: out, providerTimestamp: points[points.length - 1].timestamp, warnings };
   }
 
+  /* 日K（指数无复权：param 末段留空，不带 qfq）。 */
+  async function executeOhlc(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym || !/^(sh|sz|hk|us)/.test(sym)) throw mktErr("unsupported", "tencent: no daily kline for instrument");
+    const code = /^us/.test(sym) ? "us." + sym.slice(2) : sym;
+    const limit = request.params && request.params.limit != null ? request.params.limit : 120;
+    const url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" + encodeURIComponent(code + ",day,,," + limit + ",");
+    let body;
+    try {
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes: 1024 * 1024 }, call);
+      body = provParseJson(provDecodeUtf8(res.bytes), "腾讯日K JSON 解析失败");
+    } catch (e) { throw provWrapErr(e, "tencent", "chart.ohlc"); }
+    const node = body && body.data ? mktIsOwn(body.data, code) : null;
+    const key = node && Array.isArray(mktIsOwn(node, "day")) ? "day" : null;   // 只认实测过的 day（指数无复权）
+    if (!key) throw mktErr("unavailable", "tencent kline: empty series", { detail: "empty-series" });
+    const scale = /^(sh|sz)/.test(sym) ? 100 : 1;   // A 股手 → 股
+    const bars = provBars(node[key], (r) => (Array.isArray(r) ? [r[0], r[1], r[3], r[4], r[2], r[5]] : null), scale);
+    if (!bars.length) throw mktErr("unavailable", "tencent kline: no usable rows", { detail: "empty-series" });
+    const bad = provCheckOhlcSeries(bars, call.now);   // 序列已死 / 末根在未来 → 不当活数据给出去
+    if (bad) throw bad;
+    return { bars: bars.slice(-limit) };
+  }
+
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
     if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    if (request.capability === "chart.ohlc") return executeOhlc(request, call);
     throw mktErr("unsupported", "tencent: capability not declared");
   }
 
@@ -1867,7 +2097,9 @@ function mktTencentCreate(instruments) {
  * code !== "1" 即业务错误（带 message）；data.fastNewsList[]：summary/title、showTime
  * （北京时间串）；data.sortEnd 是下一页游标（实测 16 位纯数字），拼 URL 前先限字符集
  * （fail-closed，非法游标零请求）。无关键词搜索接口，不声明 news.search。
- * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。 */
+ * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。
+ * 单页条数 = 请求的 limit（1..50，缺省 20）：上游按 pageSize 返回（2026-12-05 实测 5 / 20 / 50 条各如数），
+ * 游标 sortEnd 即本页末条的 code，所以按 limit 取页后游标天然对齐，服务层不必裁。 */
 "use strict";
 
 const PROV_EM_CURSOR_RE = /^[0-9A-Za-z ._,:+-]{1,64}$/;
@@ -1883,7 +2115,7 @@ function mktEastmoneyCreate(instruments) {
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
-      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, maxBodyBytes: 512 * 1024 } },
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, pageSizeMax: 50, maxBodyBytes: 512 * 1024 } },
     ],
   };
 
@@ -1895,8 +2127,9 @@ function mktEastmoneyCreate(instruments) {
       throw mktErr("invalid_data", "eastmoney: bad cursor", { detail: "bad-cursor" });
     }
     const nowMs = call.now != null ? call.now : Date.now();
+    const pageSize = request.params && request.params.limit != null ? request.params.limit : 20;   // 参数已由 core 校验为 1..50
     const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
-      encodeURIComponent(cur) + "&pageSize=20&req_trace=" + String(Math.floor(nowMs));
+      encodeURIComponent(cur) + "&pageSize=" + String(pageSize) + "&req_trace=" + String(Math.floor(nowMs));
     let body;
     try {
       const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
@@ -1932,7 +2165,7 @@ function mktEastmoneyCreate(instruments) {
     return {
       items,
       cursor: nextCursor,
-      hasMore: items.length >= 20 && nextCursor != null && nextCursor !== "",
+      hasMore: items.length >= pageSize && nextCursor != null && nextCursor !== "",   // 没取满一页 = 已经到头
       providerTimestamp: latest,
     };
   }
@@ -2391,7 +2624,7 @@ function mktCreateFlights() {
 
 function mktCreateCache(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
-  const buckets = { quote: new Map(), intraday: new Map(), calendar: new Map(), news: new Map() };
+  const buckets = { quote: new Map(), intraday: new Map(), ohlc: new Map(), calendar: new Map(), news: new Map() };   // 日 K 独立成桶（2026-12-05）：键含 limit、档位多，不挤占分时
   const lastGood = new Map();   // "capability|instrumentId" → {data, timing, generation, lastTouch, bytes}
   let totalBytes = 0;
 
@@ -3340,6 +3573,10 @@ function mktCreateService(deps) {
       const range = q.params && q.params.range ? q.params.range : "1d";
       return { bucket: "intraday", key: q.instrumentId + "|" + range, idKey: q.instrumentId + "|" + range };
     }
+    if (capability === "chart.ohlc") {
+      const limit = q.params && q.params.limit != null ? q.params.limit : 120;
+      return { bucket: "ohlc", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };   // 独立桶：不挤占分时
+    }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
       const kw = q.params && q.params.keyword ? q.params.keyword : "";
@@ -3365,6 +3602,7 @@ function mktCreateService(deps) {
     if (capability === "quote.latest") ttl = scenario === "chip" ? refreshBaseSeconds * 1000 : MKT_TTL.watchlistMs;
     else if (capability === "quote.batch") ttl = MKT_TTL.watchlistMs;
     else if (capability === "chart.intraday") ttl = MKT_TTL.intradayMs;
+    else if (capability === "chart.ohlc") ttl = MKT_TTL.ohlcMs;
     else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;
     else if (capability === "news.feed") ttl = MKT_TTL.newsMs;
     else if (capability === "news.search") ttl = MKT_TTL.newsSearchMs;
@@ -3522,6 +3760,26 @@ function mktCreateService(deps) {
         tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
       };
     }
+    if (capability === "chart.ohlc") {
+      const ins = mktInstrumentOf(q.instrumentId);
+      const qualityWarnings = [];
+      if (ins && ins.unitUnverified) qualityWarnings.push("unit-unverified");
+      const bars = payload.bars;
+      const last = bars[bars.length - 1];
+      return {
+        data: { instrumentId: q.instrumentId, interval: "1d", bars },
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        // 上游时间字段 = 末根交易日的日期（UTC 零点，只表示日期；契约分册 §3：不拿取数时刻冒充）。
+        // 能走到这里说明序列没死（提供方的 provCheckOhlcSeries 已按 16 个自然日卡过）→ 恒 live。
+        providerTimestamp: last ? last.timestamp : null,
+        freshness: "live",
+        // 日线 timestamp 是交易日的 UTC 零点；加 12 小时再按市场时区取日，各时区都落回交易日当天
+        tradingDate: last ? mktTradingDate(ins ? ins.timezone : "UTC", last.timestamp + 12 * 3600e3) : null,
+      };
+    }
     if (capability === "calendar.economic") {
       /* range 过滤按 Asia/Shanghai 自然日（金十事件以北京时间为准）；minImportance / keyword 同步过滤。 */
       const t = fetchedAt;
@@ -3555,17 +3813,22 @@ function mktCreateService(deps) {
       /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
       const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
         : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
-      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      const allItems = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      /* limit 兜底（契约分册 §1：limit int[1,50]）：源自己按 limit 取页时这里不触发；源多给了才裁。
+       * 裁掉的条目在源游标之前——再拿这个游标续页会跳过它们，所以裁过就按「没有更多」处理（fail-closed）。 */
+      const limit = q.params && q.params.limit != null ? q.params.limit : null;
+      const trimmed = limit != null && allItems.length > limit;
+      const items = trimmed ? allItems.slice(0, limit) : allItems;
       return {
-        data: { items, hasMore: !!payload.hasMore },
+        data: { items, hasMore: trimmed ? false : !!payload.hasMore },
         status: "ok",
         missing: [],
-        warnings: [],
+        warnings: trimmed ? ["limit-trimmed"] : [],
         qualityWarnings: [],
         providerTimestamp: payload.providerTimestamp != null ? payload.providerTimestamp : fetchedAt,
         freshness: "live",
         tradingDate: null,
-        cursor: payload.cursor != null ? String(payload.cursor) : null,
+        cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
     return null;
@@ -3594,6 +3857,15 @@ function mktCreateService(deps) {
       for (const p of pts) {
         if (!p || p.timestamp == null || p.timestamp <= last) throw mktErr("invalid_data", "points not ascending", { detail: "time-order" });
         last = p.timestamp;
+      }
+    } else if (capability === "chart.ohlc") {
+      const bars = Array.isArray(payload.bars) ? payload.bars : null;
+      if (!bars || !bars.length) throw mktErr("invalid_data", "provider returned no bars");
+      let last = -Infinity;
+      for (const b of bars) {
+        if (!b || b.timestamp == null || b.timestamp <= last) throw mktErr("invalid_data", "bars not ascending", { detail: "time-order" });
+        if (!(b.open > 0 && b.high > 0 && b.low > 0 && b.close > 0)) throw mktErr("invalid_data", "bar prices invalid", { detail: "invalid-ohlc" });
+        last = b.timestamp;
       }
     } else if (capability === "calendar.economic") {
       if (!Array.isArray(payload.events)) throw mktErr("invalid_data", "provider returned no events array");
@@ -3715,8 +3987,9 @@ function mktCreateService(deps) {
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
     if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
-      // status / missing 随条目保存：命中时回放入缓存时的状态，partial 报价不会在 TTL 内变成 ok
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing }, fetchedAt);
+      // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
+      // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       if (capability === "news.feed" && assembled.cursor != null) {
         newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
@@ -3781,7 +4054,7 @@ function mktCreateService(deps) {
           timing: hv.timing,                        // fetchedAt 保留原始抓取时间
           quality: {
             status: hv.status || "ok",              // 回放入缓存时的状态：partial 报价命中后仍是 partial
-            freshness: mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
+            freshness: hv.freshness != null ? hv.freshness : mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
             missingFields: hv.missing,
           },
           error: null,
