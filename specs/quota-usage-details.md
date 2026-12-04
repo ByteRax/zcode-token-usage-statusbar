@@ -59,7 +59,7 @@
 ### 5.1 调用方式
 
 - 单个 JSON 位置参数；stdout 只输出一行 JSON；退出码 0 表示已输出契约（含 `ok:false`），参数无法解析才非 0。
-- 只读连接：`file:…?mode=ro` + `PRAGMA query_only=ON`，库文件不存在不新建；锁、缺表、缺列、迁移都归 `unavailable` + `reason`。不用 `immutable=1`，不建索引，不写库。
+- 只读连接：`Path.as_uri() + "?mode=ro"`（URI 经百分号编码，共用 `zusage._ro_db_uri`——库路径含 `#` / `%` 时不会错开到另一个库）+ `PRAGMA query_only=ON`，库文件不存在不新建；锁、缺表、缺列、迁移都归 `unavailable` + `reason`。不用 `immutable=1`，不建索引，不写库。
 - 宿主 `zcode` 以外（WorkBuddy）或请求身份是远端 / 带工作区身份时不出数。
 
 ### 5.2 请求
