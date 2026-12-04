@@ -4861,8 +4861,10 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
     const next = Object.assign({}, cur);
     let touched = 0;
     for (const k of Object.keys(patch)) {
+      /* v623：只认自有键。AUTO_RESET_CARD_KEYS[k] 对 constructor / __proto__ 这类原型链名字取到真值
+       * （函数与对象都真），曾让 {constructor: 5} 绕过白名单落进 config.json。 */
+      if (!Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k)) continue;
       const rule = AUTO_RESET_CARD_KEYS[k];
-      if (!rule) continue;
       const v = patch[k];
       if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
       else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);

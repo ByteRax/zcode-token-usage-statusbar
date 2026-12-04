@@ -69,6 +69,21 @@ test("unknown keys are dropped, valid sibling keys still apply; empty patch reje
   assert.match(empty.calls.replies[0].error, /no valid keys/);
 });
 
+test("v623: names inherited from Object.prototype are not whitelist keys (constructor / toString / __proto__)", async () => {
+  // 审查自查：AUTO_RESET_CARD_KEYS[k] 对原型链上的名字取到真值（constructor 是函数、__proto__ 是对象），
+  // 曾让 {constructor: 5} 这类补丁绕过「未知键静默丢弃」被写进 config.json。
+  const only = run(JSON.parse('{"constructor": 5, "toString": 5, "__proto__": 5}'), {});
+  await only.done();
+  assert.equal(only.calls.replies[0].ok, false, "全是原型链名字：按「没有合法键」拒绝");
+  assert.equal(only.calls.updates.length, 0, "不落盘");
+  const mixed = run(JSON.parse('{"constructor": 5, "hasOwnProperty": 5, "enabled": true}'), {});
+  await mixed.done();
+  assert.equal(mixed.calls.replies[0].ok, true);
+  const merged = mixed.calls.updates[0].merge.auto_reset_card;
+  assert.deepEqual(Object.keys(merged), ["enabled"], "只落合法键");
+  assert.equal(typeof merged.constructor, "function", "原型未被改写");
+});
+
 test("v617: min_used_percent floor lowered to 10 is accepted", async () => {
   const { calls, done } = run({ min_used_percent: 10 }, {});
   await done();
