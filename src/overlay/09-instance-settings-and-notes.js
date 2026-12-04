@@ -3190,13 +3190,13 @@
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
            t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") ||
            t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
-           t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-qresume"))) return;
+           t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") ||
            t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-qd-selcfg") ||
            t2.classList.contains("zu-qd-grant") || t2.classList.contains("zu-rst-enable") ||
-           t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-qresume"))) return;
+           t2.classList.contains("zu-rst-cdh"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }

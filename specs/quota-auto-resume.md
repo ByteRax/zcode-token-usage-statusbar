@@ -4,7 +4,7 @@
 
 ## 1. 开关与零足迹
 
-- ⚙ 设置面板「套餐额度」分区新增「限额恢复自动续跑」行（class `zu-qresume`），纯渲染端偏好：localStorage `zusage3.autoResume`，**缺省关、仅显式 `"1"` 开**（与 `zusage3.ctxEnh`「缺省开显式 0 关」方向相反——本功能替用户发消息，默认必须关）。
+- ⚙ 设置面板「ZCode 增强」分区**首位**「限额恢复自动续跑」行（class `zu-qresume`，v599 自「套餐额度」分区迁入——功能不依赖额度 chip 显示，不受 planQuota 特性门连带隐藏），纯渲染端偏好：localStorage `zusage3.autoResume`，**缺省关、仅显式 `"1"` 开**（与 `zusage3.ctxEnh`「缺省开显式 0 关」方向相反——本功能替用户发消息，默认必须关）。
 - 关闭时零足迹：不挂 MutationObserver、不挂定时器、不读横幅、不发任何请求；已挂起的条目保留在 localStorage 但不参与对账与触发（重新开启后按 §6 重绑）。
 - 切到关闭时立即停观察器与定时器链；再开启由 ⚙ change 分支调 `zuQarSetPref(true)` 重新武装。
 - 移动端远控页（`mobileMode`）无宿主会话横幅，`zuQarBoot` 启动即退。
