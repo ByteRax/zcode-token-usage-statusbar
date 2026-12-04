@@ -1241,6 +1241,7 @@ test("[MC-LC-29] 引擎 → 真实服务的配置接缝：启动时候选链就�
     assert.equal(r.error && r.error.code, "network", id + "：候选链里的源都真实走过并失败（不是「无已准入源」）");
     return r.source.fallbackFrom.slice();
   };
+  const handlesBefore = serverHandleCount();
   try {
     L.applyConfig({ enabled: true, providers: { sina: { enabled: false }, tencent: { enabled: true } } });
     await L.activate();
@@ -1251,8 +1252,14 @@ test("[MC-LC-29] 引擎 → 真实服务的配置接缝：启动时候选链就�
     L.applyConfig({ routes: { "quote.latest": ["tencent", "sina"] } });
     assert.deepEqual(await tried("q3"), ["tencent", "sina"], "运行期改路由：候选顺序即刻反过来（此前引擎注入的登记表让服务侧的重建短路）");
     assert.equal(fetches, 5, "上游调用数 = 每一问走过的候选数之和：没有多余的请求");
-  } finally {
+    // 真实服务 + 真实网关跑过一轮之后的退场也要干净：后面的用例只拿各自的相对基线，抓不到这里的绝对泄漏
     L.dispose();
+    assert.strictEqual(L.__diag().timers, 0, "dispose 后零定时器");
+    await wait(60);
+    const handles = serverHandleCount();
+    assert.ok(handles === -1 || handles === handlesBefore, "dispose 后零遗留监听：" + handles + " / " + handlesBefore);
+  } finally {
+    L.dispose(); // 幂等：上面断言失败时也保证退场
     fs.rmSync(work, { recursive: true, force: true });
   }
 });

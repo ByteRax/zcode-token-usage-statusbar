@@ -329,8 +329,8 @@ MARKET_PROVIDER_ADMISSION = [
 ];
 ```
 
-引擎装配时校验：`admission !== "APPROVED"` 的 provider 不进 registry、不进路由、transport 层再拦一道
-（双层 fail-closed）；该校验由 MC-CORE / MC-SVC 用例锁定。
+装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
+的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；该校验由 MC-CORE / MC-SVC 用例锁定。
 
 ## 7. 统一错误码（16 个）
 

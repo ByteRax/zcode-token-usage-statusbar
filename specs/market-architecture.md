@@ -427,7 +427,7 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 
 | 动作 | `mcp` | `peer` |
 |---|---|---|
-| `query` | ✓（能力子集 = 7 工具所需：`quote.latest` `quote.batch` `chart.intraday` `instrument.search` `calendar.economic` `news.feed` `news.search`） | ✓（引擎登记表允许的任意能力） |
+| `query` | ✓（能力子集 = 7 工具所需：`quote.latest` `quote.batch` `chart.intraday` `instrument.search` `calendar.economic` `news.feed` `news.search`） | ✓（本实例登记表允许的任意能力） |
 | `health` | ✓ | ✓ |
 | `leaseMs`（需求租约） | ✗（忽略并按 0 处理） | ✓ 0..120000 |
 | 配置写 / 凭据写 / 订阅推送 / 通知 | ✗ 不存在这些 action（协议层拒绝） | ✗ |
