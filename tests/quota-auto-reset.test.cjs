@@ -165,7 +165,7 @@ function resetStatusBody(cardsMin, lastUsedSec) {
 }
 const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
 
-function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true } = {}) {
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
   const writeCfg = (obj) => {
     const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
@@ -174,7 +174,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
   if (cfgObj) writeCfg(cfgObj);
   const clock = { t: T0 };
   const calls = [];
-  const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0 };
+  const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0 };
   const credsObj = {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
     "oauth:bigmodel:access_token": encryptValue("oauth.tok"),
     "oauth:zai:access_token": encryptValue("zai.oauth.tok"),
@@ -206,6 +206,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
       }
       if (url.indexOf("/api/v1/coding-plan/reset/use") >= 0) {
         calls.push({ kind: "use", url, method: init.method, headers: init.headers, body: init.body });
+        if (useFailFirst && ++state.useCalls === 1) return Promise.reject(new Error("net boom"));   // 首次网络级失败（C 类，同键重试）
         return Promise.resolve({ status: useStatus, headers: { get: () => null }, text: async () => useRes });
       }
       calls.push({ kind: "other", url });
@@ -312,4 +313,18 @@ test("auto-reset keep-alive off: cfg disabled or quota gate off → bigmodel not
     assert.equal(h.client.view().autoReset.lastResult, null);
     fs.rmSync(h.dir, { recursive: true, force: true });
   }
+});
+
+test("auto-reset integration: C-class timeout retries once with the SAME idempotency key", async () => {
+  const h = makeAutoClient({ cfgObj: { enabled: true }, useFailFirst: true });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
+  h.clock.t = T0 + 3 * 60000;   // 拨过 C 类 2 分钟退避窗：reset 链下轮结算到期，重评再开火
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 2), "retry should happen");
+  const bodies = h.calls.filter((c) => c.kind === "use").map((c) => JSON.parse(c.body).idempotency_key);
+  assert.equal(bodies[0], bodies[1]);   // 同一幂等键（服务端去重安全）
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 2);   // 成功后不再重试
+  fs.rmSync(h.dir, { recursive: true, force: true });
 });

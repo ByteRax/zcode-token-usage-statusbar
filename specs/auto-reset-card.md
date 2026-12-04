@@ -14,7 +14,7 @@ BigModel 个人套餐 5 小时窗口已用达到阈值、距自然重置还远�
   - Headers 与现有 `reset/status` 完全同款（`resolveResetCred` 产物）：
     `Authorization: Bearer <zcodejwttoken>`、`X-Bigmodel-Authorization: <OAuth 裸 token>`、`Bigmodel-Target-Type: PERSONAL`、`content-type: application/json`。
   - Body：`{"idempotency_key":"<trim 后非空且 ≤64 字符>","reset_type":"FIVE_HOUR"}`。**无 recordId**——服务端自选卡（宿主 UI 语义为最快过期优先；插件不指定卡，选卡语义归服务端）。
-  - 成功：信封 `code === 0`（`success !== false`）且 `data.used === true`（宿主 schema 为 literal true，`used:false` 按失败处理）。
+  - 成功：信封 `code === 0` 或 `200`（`success !== false`）且 `data.used === true`（权威判定；宿主 schema 为 literal true，`used:false` 按失败处理）。
   - 超时 15s（对齐宿主 `qi=15e3`）；AbortController 随 dispose 中止。
   - `reset_type` 枚举仅 `FIVE_HOUR`/`WEEK`（宿主侧校验同款）；本功能 v1 只发 `FIVE_HOUR`。
   - 幂等键：每次「决定开火」生成 `crypto.randomUUID()`；**C 类不确定失败（超时/网络断）保留同一把键**退避后重试一次（宿主 autoplay 同款），确认成败后丢弃。
@@ -24,7 +24,7 @@ BigModel 个人套餐 5 小时窗口已用达到阈值、距自然重置还远�
 
 ## 2. 配置（运行目录 config.json 顶层 `auto_reset_card`，缺省=关）
 
-quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存；缺失/损坏/非对象一律按「关闭」fail-closed，不静默重建）。设置 UI 与写动作后置（到时经 inject-main 白名单动作走 updateConfig 事务）。
+quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同毫秒等大小重写可能短暂读旧值、下次写入自愈；缺失/损坏/非对象一律按「关闭」fail-closed，不静默重建）。设置 UI 与写动作后置（到时经 inject-main 白名单动作走 updateConfig 事务）。
 
 | 键 | 含义 | 默认 | 范围 |
 |---|---|---|---|
@@ -59,8 +59,8 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存；缺�
 
 ## 4. 执行器（两段新鲜复核 + 单飞）
 
-1. 任一链结算后评估命中 → 取单飞锁 → **实时**重查 `quota/limit` 与 `reset/status`（复用各自 fetch 路径，不走 10min/2min 缓存）→ 复跑 `evaluateAutoReset` → 仍命中才 POST `/use`。复核失败/不命中/凭据变化/dispose → 放弃并释放锁。
-2. `dry_run=true`：走到复核为止，记录「将触发」决策（含当时 percent/重置剩余/最早卡到期剩余）并释放锁，**不发 POST**。
+1. 任一链结算后评估命中 → 取单飞锁 → **实时**重查 `quota/limit` 与 `reset/status`（复用各自 fetch 路径，不走 10min/2min 缓存）→ 复跑 `evaluateAutoReset` → 仍命中才 POST `/use`。复核失败/不命中/凭据变化/dispose → 放弃并释放锁；**POST 前再重解析一次凭据并比对指纹**，变化按本地否决处理（弃键、不计失败）。
+2. `dry_run=true`：在结算首评命中后记录「将触发」决策（含当时 percent/重置剩余/最早卡到期剩余）并止步，**不演练两段复核腿、绝不发写请求**（复核与 POST 腿已由真实核销验证）。
 3. 成功：写冷却、记 `lastResult={ok:true,at,resetType:"FIVE_HOUR"}`（无凭据、无服务端 id）、立即 force 刷新额度与 reset 两条链并 `onUpdate()` 推送；此后由新鲜 status 看到卡数减少。
 4. 失败分级：
    - **A 类（冻结）**：HTTP 401/403，或业务 msg 含 登录/token/凭据/鉴权。冻结至凭据指纹变化或开关重开；
@@ -78,7 +78,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存；缺�
 
 ## 6. 状态下发与隐私
 
-- 额度 view 顶层新增 `autoReset: {enabled, dryRun, armed, frozen, configError, lastDecision, lastResult, cooldownUntil}`——纯摘要，**无凭据、无幂等键、无服务端 id**；渲染端判空不渲染（热文件先于后端部署时安全）。
+- 额度 view 顶层新增 `autoReset: {enabled, dryRun, frozen, frozenReason, configError, cooldownSec, lastDecision, lastResult}`（`cooldownSec`=冷却剩余秒数，实现以 `autoResetView()` 为准）——纯摘要，**无凭据、无幂等键、无服务端 id**；渲染端判空不渲染（热文件先于后端部署时安全）。
 - 决策/诊断日志只记状态码、分类与脱敏 msg 摘要（≤80 字符）；幂等键不进日志。
 
 ## 7. 与宿主 autoplay 的并发

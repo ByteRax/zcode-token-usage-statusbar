@@ -854,8 +854,16 @@ function createQuotaClient(opts) {
           cards: rv.fiveHour || [], lastUsedAt: rv.lastUsedAt || 0 },
         guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: false },
       });
-      if (!d2.ok) {   // 复核否决（数据已不满足）：本地否决不是上游错误，弃键不计失败
+      if (!d2.ok) {   // 复核否决（数据已不满足）：本地否决不是上游错误，弃键不计失败；数据自愈清失败计数
         autoSt.lastResult = { ok: false, at: now(), veto: d2.reason };
+        autoSt.idemKey = "";
+        autoSt.consecFails = 0;
+        if (onUpdate) onUpdate();
+        return;
+      }
+      const cred2 = resolveResetCred(RESET_FAMILIES[0]);   // POST 前重解析：凭据已变化按本地否决处理（弃键不计失败，spec §4）
+      if (!cred2 || cred2.decryptFailed || cred2.team || !cred2.oauth || !cred2.jwt || cred2.fingerprint !== cred.fingerprint) {
+        autoSt.lastResult = { ok: false, at: now(), veto: "cred_changed" };
         autoSt.idemKey = "";
         if (onUpdate) onUpdate();
         return;

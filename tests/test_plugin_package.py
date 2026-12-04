@@ -154,8 +154,8 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "quota")
-        # v514 套餐额度消耗明细增至 7（05-quota-detail.cjs，specs/quota-usage-details.md）
-        self.assertEqual(len(parts), 7)
+        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs，specs/auto-reset-card.md）
+        self.assertEqual(len(parts), 8)
         self.assertEqual(assembled, (ROOT / "quota-client.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "quota-client.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
