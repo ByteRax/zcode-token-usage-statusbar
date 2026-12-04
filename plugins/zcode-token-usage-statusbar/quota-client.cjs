@@ -4288,7 +4288,7 @@ function createQuotaClient(opts) {
         "Bigmodel-Target-Type": "PERSONAL",
         "content-type": "application/json",
       }, ctl, JSON.stringify({ idempotency_key: idemKey, reset_type: "FIVE_HOUR" }));
-      if (!useRes || typeof useRes !== "object" || useRes.code !== 0 || useRes.success === false ||
+      if (!useRes || typeof useRes !== "object" || (useRes.code !== 0 && useRes.code !== 200) || useRes.success === false ||
           !useRes.data || typeof useRes.data !== "object" || useRes.data.used !== true) {
         throw qErr("use_rejected", String(useRes && useRes.msg || "invalid use envelope").slice(0, 80), { envelope: useRes || null });
       }
