@@ -17,7 +17,7 @@
 | 6 | 扩展进程 Node 能力 | 部分（U2 实机） | `repo:` extension-main.cjs:5–8（扩展进程已用 node:fs / child_process.execFile / os / path）；`pub:` runtime.ts（护栏仅 process.exit/console，无模块白名单）、§12.1（env 白名单；`asar:` `ZCODE_PROCESS_LABEL`×6）；`pub:` §12.1/H3（Electron 44 = Node 24.21，宿主在加载扩展前 `http.setGlobalProxyFromEnv()`，NODE_EXTRA_CA_CERTS 生效）；`net`/`crypto`/`TextDecoder("gbk")` 无拦截证据，行为未实机 |
 | 7 | MCP 注册 / 启停 | 部分 | `pub:` adapters/src/plugins/mcp.ts:57/:204–217（`enabled` 布尔透传）、:248–255（spawn env 注入 `ZCODE_PLUGIN_DATA=dataPath`、`ZCODE_PLUGIN_ROOT=rootPath`）、:424–428（`${ZCODE_PLUGIN_DATA}` 占位解析）；`pub:` core/src/mcp/runtime/session.ts:45–55（`enabled===false` → `disabled`，不起进程、:115–121 不进工具表）；动态注册无通道（能力表无此行） |
 | 8 | 多实例 owner 竞争 | 宿主无原语（自建） | `pub:` §3.1（扩展进程每 App 实例一个）+ 全文无跨实例锁/IPC；`asar:` 无相关符号。自建方案见本文 §6（socket/pipe bind 原子性当锁） |
-| 9 | 与现有功能隔离 | 已证实 | `pub:` §2/§7.3（共进程但按插件事务隔离；未捕获异常只记日志不退进程）、registry.ts:404–417；反向风险（事件循环阻塞连累全进程）见本文 §9 |
+| 9 | 与现有功能隔离 | 已证实 | `pub:` §2/§7.3（共进程但按插件事务隔离；未捕获异常只记日志不退进程）、registry.ts:404–417；反向风险（事件循环阻塞连累全进程）见本文 §8 |
 
 ### 1.1 逐项补充
 
@@ -25,7 +25,7 @@
 - 视图作用域 `scope:"app"`：标签跨工作区保留、实例不随焦点会话重建（`pub:` §18.1 H5）。
 - settings：`get()` → `{values}`（含敏感值）；`update({values?,clear?})` ≤64 键、键 ≤128 字符、字符串值 ≤16384 字符、同键不可既写又清；`onDidChange` 只在设置页保存 / `settings.update` 成功后触发，**直接改文件不触发**（`pub:` §16.8）。
 - 设置页值归一：`packages/ui/src/settings/pluginConfigPatch.ts:35–44`——sensitive 空串=「不修改」、null=清除；number 经 `Number()` + `Number.isFinite` 校验。
-- 网关目录 `<dataPath>/market/`：`dataPath` 由宿主在激活前 `mkdir -p`（`pub:` registry.ts:86–98、§18.1 H6）；本插件 `<dataPath>/market/gw.sock` 全长预算见 §4.7。
+- 网关目录 `<dataPath>/market/`：`dataPath` 由宿主在激活前 `mkdir -p`（`pub:` registry.ts:86–98、§18.1 H6）；本插件 `<dataPath>/market/gw.sock` 全长预算见 §3.8。
 
 ### 1.2 公开源码（@ a4b44451）与已安装 4.1.2 的差异
 
@@ -45,12 +45,12 @@
 - **D02 引擎放原生扩展宿主进程**。备选：①主进程热换模块（`inject-main.cjs` 链）——渲染端接入要过 fail-closed 远端身份链，且不满足工作包「Extension Host 唯一采集引擎」；②独立常驻子进程——违背「0 新增常驻进程」；③MCP 进程内采集——CLI 会话级子进程，无常驻需求方且生命周期不可控。证据：§1 表 #2/#6/#9。代价：与其它扩展共进程，事件循环卫生成为硬约束（§9）；崩溃预算（5 分钟 3 次）共享。
 - **D03 产物只放插件目录，源码 `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs` 固定序拼接**。备选：放仓库根并登记 `sync_plugin.py` `FILES`——`FILES` 同时是独立安装的运行目录清单（repo AGENTS.md §3），独立安装会转发行情模块，违反「独立安装不承诺行情」。证据：`repo:` sync_plugin.py 的 `FILES` 语义与 `PLUGIN_ONLY_FILES`、`_BUNDLE_BUILDERS`（已核实存在）；extension-main.cjs:2–4 的顶层 `.cjs` 先例。代价：产物在插件目录，需登记两份 `plugin.json` 的 `packageLayout.files`（有序）与 `release_unpack.py` `PLUGIN_FILES`（:29，已核实）。
 - **D04 owner 锁 = OS 监听原子（UDS / named pipe）**。备选：PID / 过期时间判断（PID 重用、时钟跳变均不可靠）；租约代替锁（只辅助失联检测）；loopback+CSPRNG（仅 socket/pipe 被实证不可用后才评估）。证据：§1 表 #8；`repo:` extension-main.cjs:53–75 的原子写 / 重试先例。代价：stale socket 与双实例竞态需要专门测试（§6、U4）。
-- **D05 视图经宿主视图工具 / 资源连引擎；peer 经网关只读代理**。备选：页面直连 socket——认证材料不得进视图（总纲 §5.6，沙箱页面可被注入不可信文本）；扩展自管 McpServer（写法二）——无增量收益，丢宿主 tools/list 管理。证据：§1 表 #3；`pub:` §8 写法一。代价：快照整份重拉，用「单飞 + 通知合并」控制（§5.4）。
+- **D05 视图经宿主视图工具 / 资源连引擎；peer 经网关只读代理**。备选：页面直连 socket——认证材料不得进视图（总纲 §5.6，沙箱页面可被注入不可信文本）；扩展自管 McpServer（写法二）——无增量收益，丢宿主 tools/list 管理。证据：§1 表 #3；`pub:` §8 写法一。代价：快照整份重拉，用「单飞 + 通知合并」控制（§4.4）。
 - **D06 入口不加 `nav.primary`**。备选：insights 让位——改变现有产品行为；`market-side` 第二视图——宿主没有停靠插槽语义（§1 表 #1），推迟 B。证据：`asar:` `nav.primary` `maxItemsPerPlugin:1`，`repo:` plugin.json 已被 insights 占用 1/1。代价：入口只剩 launcher + 芯片两条，发现性略降。
 - **D07 配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`**。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
 - **D08 四源全部 BLOCKED（含金十）**。备选：金十「有条件通过」——条款正文未归档（LICENSE 之外另有数据权利声明），MCP `tools/list` 真实语义未用合法账号验证。证据：工作包 DATA_CONTRACT §准入（代码 MIT ≠ 数据权利）、REVIEW.md R07；`repo:` 旧草案 §9 亦未过门禁。代价：A 的 G16（≥2 真实源）保持阻塞，模块默认无任何真实请求。
 - **D09 分时 = `IntradayPoint` 价格序列，spark 由同一源分时降采样**。备选：现价填 OHLC（伪造，工作包 R05 否决）；跨源拼接（无等价性证明）。证据：工作包 DATA_CONTRACT「不伪造 OHLC/volume」。代价：A 无真 K 线，图表页标注「分时」。
-- **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §10（手动启用的运维成本）。
+- **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §9.3（手动启用的运维成本）。
 - **D11 三件产物按 extension-main.cjs 先例登记为「插件目录直跑的扩展模块」**。备选：进 `FILES`/`COLD_FILES`——独立安装转发（同 D03）或被主进程热换链误报热更；扩展宿主不重读清单、Node 不卸载模块，更新生效路径 = 「重新加载扩展」或重启（`pub:` §12.1 计划重启）。证据：extension-main.cjs 顶层先例；D03 同源。代价：更新不即时生效，需写进发布说明。
 - **D12 UI 棘轮零新增指纹**。备选：重生成基线——每次基线变更需独立审查且放宽门禁（repo specs/ui-design-system.md §7）。证据：`repo:` scripts/check_ui_consistency.py 扫描面含扩展两页；现有两视图零新增指纹先例。代价：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表 canvas、无内联 SVG、`z-index`<1000。
 - **D13 不自建代理；用宿主注入的网络环境**。备选：忽略宿主代理——违反总纲 §5.5。证据：`pub:` §12.1/H3——宿主监管器每次启动扩展进程前把设置页代理 / NoProxy / CA 翻译进 env 并 `http.setGlobalProxyFromEnv()`（Electron 44 Node 24.21 提供），自定义 CA 经 `NODE_EXTRA_CA_CERTS` 生效；扩展进程 `fetch`/`http(s)` 默认走该通道。代价：读不到显式代理状态（能力表无），诊断页只能写「跟随宿主网络设置」；SSRF 守卫（公网地址、逐跳重验）不因代理放松。
@@ -67,7 +67,7 @@
 | activate 预算 | 10 秒硬上限；事务内注册先缓存、成功一起生效；超时 / 抛错 → `failed` 粘性（本扩展进程内不再激活） | `pub:` registry.ts:41、:60、:388–392、:404–417 |
 | activate 内允许 | 注册（commands/views/slots）、`settings.get`、`env.get`、`workbench.visibleSessions`、本地文件读（dataPath） | `pub:` §12.2；`repo:` extension-main.cjs:551–559 实测先例 |
 | activate 内禁止 | 任何外网 I/O（总纲 §5.2）；引擎 `require` 与网关监听延迟到首次需求（§8.1） | 总纲 §5.2 + 本文 §8 |
-| deactivate 预算 | 全部扩展共享 1 秒（`DEACTIVATE_BUDGET_MS`），Main 1.5 秒强杀；本模块必须在 ≤300ms 内完成（§8.3） | `pub:` index.ts:21、contract.ts:34 |
+| deactivate 预算 | 全部扩展共享 1 秒（`DEACTIVATE_BUDGET_MS`），Main 1.5 秒强杀；本模块必须在 ≤300ms 内完成（§7.3） | `pub:` index.ts:21、contract.ts:34 |
 | 失败边界 | 市场模块任何异常吞在模块内 → 「模块禁用 + 原因」状态，`activate()` 不抛 | 总纲 §5.2 |
 
 ### 3.2 `ctx.views.register` / `view.notify` / 生命周期回调
@@ -147,7 +147,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 //       internal（目标工作区只读，Renderer 不新建草稿）——无超时，Renderer 接手即回执（不等草稿就绪）
 // 行为：新建一个预填草稿（插件市场「试用」同路径）：不自动发送、不新建会话、不覆盖已有草稿或输入框
 ```
-证据：`pub:` §18.1 H2 实现段；`asar:` 能力表行。文本组装规则见 §5.5。
+证据：`pub:` §18.1 H2 实现段；`asar:` 能力表行。文本组装规则见 §4.7。
 
 ### 3.8 `ctx.extension.dataPath` 与 socket 路径长度预算
 
@@ -163,8 +163,8 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `gw.sock` | 7 |
 | 合计（示例 home） | **81** / 103 可用 |
 
-  余量 22；`<home>` ≤ 68 字符都安全。**超长回退**：`<home>` 更长时改短文件名 `m.s`（省 4）仍超则放弃 UDS，直接用 named pipe 形态（macOS 亦有 `\\.\pipe` 不可用，则网关禁用 + 诊断 `unavailable`），不写半截路径。
-- Windows：`\\.\pipe\zusage-market-<sha256(home)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §6.9。
+  余量 22；`<home>` ≤ 68 字符都安全。**超长回退**：`<home>` 更长时改用短文件名 `m.s`（省 4 字符）；仍超长则不启用网关，诊断记 `endpoint-too-long`，不回退到 loopback，也不写半截路径。
+- Windows：`\\.\pipe\zusage-market-<sha256(home)[0:16hex]>`，名字空间扁平无路径限制；差异分析见 §5.8。
 
 ## 4. 视图桥细则（总纲 §4.3 的落地）
 
@@ -172,7 +172,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
 - 入参：`{ section, params? }`。
   - `section ∈ {"overview","watchlist","quotes","calendar","news","settings","diagnostics"}`（白名单外 → `invalid-input`）。
-  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId }`（≤128 字符，须在资产目录）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..3, keyword?:≤64 }`；`news` `{ cursor?:≤64（同源游标）, keyword?:≤64 }`；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
+  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId }`（≤128 字符，须在资产目录）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..5, keyword?:≤32 }`；`news` `{ cursor?:≤64（同源游标）, keyword?:≤32 }`；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
 - 校验全部同步完成（zod 风格手写校验器，引擎内复用）；入参非法 → `{ error:{code:"invalid-input"} }`，不触引擎。
 - 出参：对应分节投影（归一化后字段；≤512KB；含 `generation`、`at`、每项 `source/timing/quality`，形状随 `specs/market-data-contract.md`）。无 owner → `{ error:{code:"no_owner"} }`；模块关 → `disabled`。
 
@@ -187,7 +187,6 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `watch.pin` | `{ instrumentId, pinned:boolean }` | 同上 |
 | `watch.reorder` | `{ order:[instrumentId] }` ≤50 | 与现自选集合不等 `invalid-input` |
 | `watch.group` | `{ instrumentId, group?:≤32 }` | — |
-| `watch.set_chip` | `{ instrumentId }` | 同 watch.add |
 | `chip.set` | `{ mode, instrumentId? }` | mode ∈ `fixed/compact/hidden`；`events/rotate` → `unsupported`（A 降级） |
 | `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget` |
 | `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | 走 §3.4 `settings.update`；宿主 `invalid-input` 透传 |
@@ -198,9 +197,9 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `news.more` | `{ cursor }` ≤64 | 游标只能来自同 provider/query/generation（总纲 DATA_CONTRACT） |
 | `news.search` | `{ keyword:1..64, range? }` | 未实现远程搜索 → `unsupported`，仅本地缓存过滤 |
 | `calendar.filter` | `{ range?, minImportance?, keyword? }` | 同 snapshot.calendar |
-| `draft.create` | `{ kind:"news"|"quote", id }` | §5.5；`startDraft` 失败码透传，另返回 `copyText` 供降级复制 |
+| `draft.create` | `{ kind:"news"|"quote", id }` | §4.7；`startDraft` 失败码透传，另返回 `copyText` 供降级复制 |
 | `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却内 `rate_limit` |
-| `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §10 的宿主侧启用 |
+| `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §9.2 的宿主侧启用 |
 
 ### 4.3 资源 `ui://market/state`
 
@@ -221,7 +220,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | fixed 英文 | `{symbol≤6} {价格} {±pct}` | `XAUUSD 2,391.5 +0.42%`（21） |
 | compact | `{symbol≤6} {价格}` | `XAU 2,391.5`（11） |
 
-  价格格式化：千分位、小数位按资产 `quoteUnit`（指数/贵金属 2、汇率 4，最多 12 字符，超出按 K/M 缩写）；涨跌 `+`/`-` 固定 6 字符内。**超限裁剪顺序**：去掉 `visible` 之外的可选段（ Compact 已最短），仍超 → 价格缩写 → 名称截到 2 字符 → 最后强制 `text.slice(0,40)`。模块关 / 无数据 → 不设 `text`（宿主不显示，`pub:` §6）。
+  价格格式化：千分位、小数位按资产 `quoteUnit`（指数/贵金属 2、汇率 4，最多 12 字符，超出按 K/M 缩写）；涨跌 `+`/`-` 固定 6 字符内。**超限裁剪顺序**：去掉 `visible` 之外的可选段（ Compact 已最短），仍超 → 价格缩写 → 名称截到 2 字符 → 最后强制 `text.slice(0,40)`。模块关 → 不设 `text`（宿主不显示，`pub:` §6）。有数据但已过期（last-good）→ 价格后加 ` (旧)`。查询失败且没有 last-good → `{名称≤4} {中文短语}`，如 `黄金 无可用数据源`、`美元/日元 未配置数据源`，短语 ≤ 8 个字，细节进 tooltip。
 - tooltip 模板（三行，`\n` 分隔，≤200）：
 
 ```
@@ -279,7 +278,14 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 4. 参选：`net.createServer().listen(endpoint)`。
    - 成功 → 成为 owner 候选，走 §5.3 确认。
    - `EADDRINUSE` → 竞态败者：回到 2（此刻必能 connect 成功或再次 stale）。stale 分支下若 bind 与 unlink 竞争失败，退避 250ms/500ms/1s 重试一轮，仍失败转 peer 重试循环（5s 周期，不采集）。
-5. **stale 清理（唯一允许 unlink 的路径）**：文件存在但 `listen` 报 `EADDRINUSE` 时，先再 connect 一次确认「无监听」，然后 `unlinkSync(endpoint)` 并**立即**重试 `listen`；重试仍 `EADDRINUSE` → 停止清理动作（说明此刻已有新 owner），转 2。**绝不删除有监听者的 endpoint**——判定只认 connect 结果，不认文件 mtime / PID / 年龄。
+5. **stale 清理（唯一允许改动端点文件的路径，POSIX）**：文件存在但 `listen` 报 `EADDRINUSE` 时按下面顺序处理，任何一步不满足就放弃本轮、回到第 2 步：
+   1. `stat(endpoint)` 记下 `inoX`；文件已不存在 → 直接去 `listen`。
+   2. connect 探测，必须得到**明确的「无监听」**（`ECONNREFUSED` / `ENOENT`）；其它错误码一律按「未知」处理，不动文件。
+   3. `rename(endpoint, endpoint + ".stale." + instanceId)`（原子）。
+   4. `stat` 改名后的文件：`ino === inoX` → 移走的确实是那份 stale 文件；`ino !== inoX` → 在第 1 步与第 3 步之间有别的参选者已经重新绑定了端点，我们移走的是一个**活着的监听者**的文件，它会在下一次自证（§5.4）时发现路径丢失并自行停止；`ENOENT` → 文件已被别人处理。三种情况都继续。
+   5. 立即重试 `listen(endpoint)`：成功 → 进入 §5.3 的确认；`EADDRINUSE` → 本轮竞争失败，转第 2 步。
+   6. 确认成为 owner 后删除自己留下的 `.stale.<instanceId>` 文件；其它 `.stale.*` 残留可在确认 owner 身份后清理（它们永远不会是存活 owner 的端点）。
+   **绝不删除有监听者的 endpoint**——判定只认 connect 结果与 inode，不认文件 mtime / PID / 年龄。Windows 命名管道没有 stale 文件，本步整体跳过。
 6. peer 状态：不 bind、不写 `owner.json`；周期（5s）connect 探测；owner 失联（连续 2 次明确无监听）→ 回 4 参选。
 
 ### 5.3 成为 owner 的前置条件（全部满足才开始任何采集）
@@ -294,8 +300,9 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 ### 5.4 所有权持续自证与失去
 
 - **监听周期**：每次 accept 新连接批、**每次发起新一批上游请求前**、以及 30s 周期定时器，执行 `fs.statSync(endpoint)`：`ino` 变化或 `ENOENT` → 视为失去所有权。
-- **失去后的同步停止**（与 deactivate 同序，§8.3）：`generation++` → abort 全部在途 → 清排程 / 需求 → `server.close()`（不再收新连接）→ close 回调里 unlink 自己的 endpoint（此刻已确认无监听）→ 描述符写 `state:"released"` → 状态回 `none`，随后按 §5.2.6 转 peer。旧 generation 的迟到结果一律丢弃（总纲 §4.1 硬规则）。
-- **「绝不删除仍存活 owner 的 socket」的保证链**：唯一 unlink 入口是 §5.2.5（connect 证明无监听后）与 §5.4（自己 close 回调后删自己的）；其余任何路径（升级、卸载、诊断）不得 unlink。
+- **失去后的同步停止**（与 deactivate 同序，§7.3）：`generation++` → abort 全部在途 → 清排程 / 需求 → `server.close()`（不再收新连接）→ close 回调里 unlink 自己的 endpoint（此刻已确认无监听）→ 描述符写 `state:"released"` → 状态回 `none`，随后按 §5.2.6 转 peer。旧 generation 的迟到结果一律丢弃（总纲 §4.1 硬规则）。
+- **「绝不删除仍存活 owner 的 socket」的保证链**：唯一改动端点文件的入口是 §5.2.5（connect 证明无监听后改名并核对 inode）与所有权丢失后的自己清理（close 回调后只删自己留下的文件）；其余任何路径（升级、卸载、诊断）不得改动端点文件。
+- **极小窗口的如实说明**：§5.2.5 第 4 项的 `ino !== inoX` 情形下，被移走文件的监听者在下一次自证前可能仍有在途请求；但自证与发起新请求在同一同步段内且先自证后发起，所以它在自证失败前不会发起新的一批上游请求。跨进程不存在「先自证后发起」的原子性，理论上的最坏情形是多发一批请求后立即停止，不是持续双采集。
 
 ### 5.5 身份与无关性
 
@@ -310,14 +317,14 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 
 | 场景 | 行为 |
 |---|---|
-| 两实例同时参选 | `bind()` 原子性裁决唯一赢家；败者 `EADDRINUSE` → connect 握手成功转 peer。最坏竞态（双方都过了 stale 复核又同时 unlink+bind）：一胜一败，败者退避重查——任何交错都不产生双 owner，因为「owner」的唯一定义是「当前持有监听者」 |
-| 「重新加载扩展」/ 计划重启 | 旧进程走 dispose（1s 预算，§8.3）；新进程 `gen+1`、新 `instanceId`，走完整 §5.2。描述符 `generation` 继续递增，peer 看到新 generation 后重握手 |
+| 两实例同时参选 | `bind()` 原子性裁决唯一赢家；败者 `EADDRINUSE` → connect 握手成功转 peer。最坏竞态（多方同时清理同一份 stale 文件）：`rename` 与 `listen` 都是原子操作，端点路径上最终只有一个监听者；中途被移走文件的监听者按 §5.4 自证失败后同步停止。owner 的唯一定义是「当前持有端点路径上的监听者」 |
+| 「重新加载扩展」/ 计划重启 | 旧进程走 dispose（1s 预算，§7.3）；新进程 `gen+1`、新 `instanceId`，走完整 §5.2。描述符 `generation` 继续递增，peer 看到新 generation 后重握手 |
 | owner 进程崩溃 / 被杀 | socket 立即无监听；描述符残留（`state:"owner"` 但 connect 失败）→ 下一个参选者按 §5.2.5 接管，`generation+1`。peer 在途请求得 `ECONNRESET` → 按 `no_owner` 处理并触发本地重选举检查 |
 | 描述符损坏 / 无法解析 | 视同不存在；connect 探测独立于描述符（探测的是 endpoint 本身） |
 
 ### 5.8 Windows named pipe 差异（分析，不要求本阶段实机）
 
-- 端点 `\\.\pipe\…`：首 listen 者胜（后来者 `EADDRINUSE`）→ 与 UDS 同构；**close 即消失**，不存在 stale 文件，§5.2.5 的 unlink 分支在 Windows 上整体跳过（「绝不删除存活 owner 的 socket」天然成立）。
+- 端点 `\\.\pipe\…`：首 listen 者胜（后来者 `EADDRINUSE`）→ 与 UDS 同构；**close 即消失**，不存在 stale 文件，§5.2.5 的 stale 清理分支在 Windows 上整体跳过（「绝不删除存活 owner 的 socket」天然成立）。
 - 无 inode：§5.3.3 / §5.4 的自证改为「周期性向自己的 endpoint 发起握手，校验应答 `instanceId`===自己」（每次新一批上游请求前 + 30s 周期）。
 - 权限：默认 ACL 继承创建者（本用户）即可满足「只允许本用户」；跨 elevation / 服务会话的可达性**只能实机证明**（U4 的 Windows 部分）。
 
@@ -382,14 +389,14 @@ peer ──(config off / deactivate)─────────────► n
 | 6 | **不 require 引擎、不监听、不读凭据值**——惰性挂 `onDidOpen` / 首个 demand 回调 | — |
 | 合计 | | **≤130ms**；任何一步异常 → 吞掉、记「模块禁用 + 原因」，继续 activate（不抛） |
 
-引擎 `require("./market-engine.cjs")` 与 owner 选举发生在：`market_enabled===true` 且（视图 `onDidOpen` 或 `market_mcp_enabled` 变更或恢复的 demand 存在）首次触发时；选举全程异步，不占 activate 预算。
+引擎 `require("./market-engine.cjs")` 与 owner 选举发生在：`market_enabled===true` 且（芯片启用、视图 `onDidOpen`、`market_mcp_enabled` 变更或恢复的 demand 存在）首次触发时；选举全程异步，不占 activate 预算。
 
 ### 7.3 `deactivate()` 1s 内的同步序（目标 ≤300ms）
 
 1. 摘除出口：停止 `view.notify`（实例集合清空由宿主 dispose 回调驱动）≤5ms；
 2. `service.disable()`：`generation++`、全部 `AbortController.abort()`（同步）≤20ms；
 3. 网关：停 accept → 在途应答 ≤500ms → close → unlink（§6.4）≤50ms 等待 + 同步发起；
-4. 定时器清算单（§9.3）全部 clear ≤5ms；
+4. 定时器清算单（§8.3）全部 clear ≤5ms；
 5. `owner.json` 写 `state:"released"` ≤50ms。
 合计 ≤300ms « 1s；**不等待任何网络回包**。
 
@@ -400,7 +407,7 @@ peer ──(config off / deactivate)─────────────► n
 | 视图打开（`onDidOpen`） | 确保 `market_enabled` 侧引擎已启动（惰性 require + 选举）；登记 demand `{subscriberId:instanceId+viewId, visibility:"visible", …}`；推首份快照 |
 | 视图关闭（`onDidClose`） | `unsubscribe`；无其它需求 → 暂停采集（保留缓存）；**不** disable 模块（MCP/芯片可能是独立需求方） |
 | 宿主失联（能力调用 `host-unavailable`） | 订阅暂停、缓存保留；扩展照常运行；重连后宿主自动重订能力（`pub:` §12.1），视图实例由 Renderer 按新代际重建 |
-| 配置变更（`settings.onDidChange`） | `applyConfig`：`market_enabled` false→走 §8.3 fence；凭据档变化只重置对应代际；`market_mcp_enabled` 变化只改 MCP 门状态 |
+| 配置变更（`settings.onDidChange`） | `applyConfig`：`market_enabled` false→走 §7.3 fence；凭据档变化只重置对应代际；`market_mcp_enabled` 变化只改 MCP 门状态 |
 | 清单变更（宿主要求计划重启） | 本模块无持久句柄需特殊处理；跟随宿主重启流程（`pub:` §12.1） |
 
 ### 7.5 peer 的只读代理与需求租约
@@ -485,7 +492,7 @@ peer ──(config off / deactivate)─────────────► n
 | U2 | 扩展进程 `net` 实听 + GBK + crypto | 隔离实例启用模块 → 打开市场视图 → 诊断分节读「环境自检」结果（引擎启动时执行一次：`TextDecoder("gbk").decode(内置样例)`、临时路径 `net.Server.listen/close`、`randomUUID()`、`timingSafeEqual`） | 四项自检全部 `ok` 且写进诊断；GBK 名称样例（黄金）解码正确；无新增 FATAL 日志 | UDS 监听失败 → 检查错误码；GBK 失败 → 维持 latin1 回退并在诊断标注（名称可能乱码，数值不受影响） |
 | U3 | API 版本 / 图标白名单 / 插槽边界 | 观察 launcher 条目与芯片图标是否宿主白名单渲染（非通用插件图标）；芯片 text/tooltip 极端数据（超长名称）下不抛诊断错 | 图标正常；诊断无 `invalid-input` 计数；40/200 截断生效 | 图标回退 → 换白名单内名字（D12 不放宽）；边界抛错 → 修拼装规则 |
 | U4 | 双实例 owner 竞争 | 两个隔离实例同 HOME 数据目录（同一 `<dataPath>`）各启用模块 → 读两实例诊断的 `owner` 状态 → 杀掉 owner 实例 → 观察 peer 接管 | 任意时刻恰一个 `owner`；接管后描述符 `generation+1`、`instanceId` 更新；胜者 bind 前无需删任何存活 socket（日志无 unlink 存活记录）；失去方 30s 自证触发同步停止 | 出现双 owner 或接管失败 → D04 降级评估 loopback+CSPRNG（需新 ADR） |
-| U5 | startDraft 行为 | 视图对一条快讯点「新建 AI 解读草稿」→ 检查新草稿内容 / 已有草稿与输入框 → 构造 >4000 文本再点 | 新草稿预填 §5.5 文本（≤4000）、未发送、未新建会话；已有输入框内容不变；超长被截断带 `[已截断]`；失败时页面出现「复制」按钮 | 行为不符 → 以实机为准修 §5.5 并同步总纲 |
+| U5 | startDraft 行为 | 视图对一条快讯点「新建 AI 解读草稿」→ 检查新草稿内容 / 已有草稿与输入框 → 构造 >4000 文本再点 | 新草稿预填 §4.7 文本（≤4000）、未发送、未新建会话；已有输入框内容不变；超长被截断带 `[已截断]`；失败时页面出现「复制」按钮 | 行为不符 → 以实机为准修 §5.5 并同步总纲 |
 | U6 | MCP 手动启用 / 双门禁 | 按 §9.2 启用 → 新会话确认 7 工具 → 关 `market_mcp_enabled` → 旧会话调 `market_quote` → 关引擎再调 | 新会话 7 工具出现；旧会话不出现；门 2 关 → `disabled`；引擎关 → `no_owner`；全程无采集请求（诊断计数为 0） | 4.1.2 行为与文档不符 → 以实机为准修 §9 并与总纲对齐 |
 
 ## 11. 升级与回滚
@@ -493,7 +500,7 @@ peer ──(config off / deactivate)─────────────► n
 | 场景 | 行为 |
 |---|---|
 | 旧配置升级（无任何 `market_*` 键） | 全部取默认：`market_enabled=false` → 模块关闭；不迁移、不猜测旧字段（未知键忽略，总纲 §4.4） |
-| 关闭总开关 | `disable()` fence（§8.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在 userConfig |
+| 关闭总开关 | `disable()` fence（§7.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在 userConfig |
 | 回滚版本 | 常规 revert PR（不 reset main）；旧版本无行情代码即无采集；新版本写下的 `<dataPath>/market/` 文件对旧版本是惰性残留，不构成行为 |
 | 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、`gw.sock`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件与 userConfig（宿主按既有策略处理） |
 | 热更边界（D11） | `market-engine.cjs` / `market_mcp.py` / `extension-view-market.js` 更新后：扩展宿主下次启动生效；发布说明写明「更新后请『重新加载扩展』或重启 ZCode」 |

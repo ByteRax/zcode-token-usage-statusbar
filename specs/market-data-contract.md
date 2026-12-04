@@ -19,8 +19,8 @@
 | `instrument.search` | A（本地） | `keyword:string[1,64]`、`market?:enum`、`limit?:int[1,50]` | A 阶段只查本地资产目录，不出网；无 provider 声明 |
 | `quote.latest` | A | 无附加参数 | 单资产 |
 | `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项 |
-| `chart.intraday` | A | `range:enum("1h","4h")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d`/真实 OHLC 属 B |
-| `chart.sparkline` | A | `range:enum("1h","4h")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09） |
+| `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 属 B |
+| `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09） |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |
 | `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）；MCP `market_news` 每页 ≤ 50（总纲 §6） |
 | `news.search` | A | `keyword:string[1,32]`、`range?:enum("24h","week")`、`cursor?` | 仅金十声明；未实现搜索时按 PRODUCT 标「仅本地缓存」 |
@@ -31,7 +31,7 @@
 ## 2. 资产目录（A 阶段登记表）
 
 ID 规则 `assetType:market:symbol`（期货连续合约追加 `:continuous` 段）。`providerSymbols` 只列**已核过
-字段序**的符号；未核实的映射不得进表，也不得路由（fail-closed）。默认自选 6 个标 ◆，WTI 为可添加候选标 △。
+字段序**的符号；未核实的映射不得进表，也不得路由（fail-closed）。金十列来自参考实现的代码表，未经真实 `tools/list` 校准；金十准入前这些映射一律按未确认处理。默认自选 6 个标 ◆，WTI 为可添加候选标 △。
 
 | id | symbol | 名称（中/英） | exchange | timezone | currency | quoteUnit | kind | providerSymbols（sina / tencent / jin10） |
 |---|---|---|---|---|---|---|---|---|
@@ -347,7 +347,7 @@ MARKET_PROVIDER_ADMISSION = [
 | 轴 | 取值 | 判定 |
 |---|---|---|
 | `quality.status` | `ok` / `partial` / `unavailable` | 关键字段齐全=ok；部分缺失（missingFields 非空）或多源补充=partial；无数据=unavailable |
-| `freshness` | `live` / `delayed` / `stale` / `unknown` | 由 `providerTimestamp` 与 `fetchedAt` 之差 Δ：Δ≤120s→live，Δ≤10min→delayed；last-good 命中（失败回退）→stale；providerTimestamp 缺失→unknown。**禁止用 fetchedAt 伪装 providerTimestamp** |
+| `freshness` | `live` / `delayed` / `stale` / `unknown` | 由 `providerTimestamp` 与 `fetchedAt` 之差 Δ：Δ≤120s→live，Δ≤10min→delayed；Δ>10min 的**成功**结果仍是 `delayed`，并附警告 `old-provider-time`（上游时间较旧，常见于休市，不是故障）；last-good 命中（失败回退）→stale；providerTimestamp 缺失→unknown。**禁止用 fetchedAt 伪装 providerTimestamp** |
 | `marketStatus` | A 阶段恒 `unknown` | A 无交易时钟；**休市不是故障**，不得把休市报成 `stale`/`error`（总纲 §7）；`open/closed/break` 属 B 的 `calendar.trading` |
 
 结果组合按总纲 §7 表执行（新鲜成功 / L2 命中 / 全失败有 last-good / 全失败无 last-good / 合法空 / 无对应范围）。

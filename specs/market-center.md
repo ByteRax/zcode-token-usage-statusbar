@@ -96,6 +96,16 @@ service.dispose()                 // 同步、幂等：disable + 释放全部资
 硬规则：`disable()` / `dispose()` 返回时不得留下任何定时器、socket、文件句柄或在途请求；旧 `generation`
 的迟到结果既不写缓存也不发事件；凭据撤销只重置对应凭据档的代际，**不重置本地预算**。
 
+跨层符号表（拼接作用域内的函数声明，名称冻结；层与层之间只允许引用这张表里的名字）：
+
+| 层 | 对外符号 |
+|---|---|
+| core | `MKT_ERRORS` `MKT_PROTOCOL_VERSION` `mktErr(code, message, extra?)` `mktScrubText(text)` `mktScrubErr(err)` `mktIsOwn(table, key)` |
+| transport | `mktCreateTransport({ lookupImpl?, proxy? })` → `transport(url, opts, call{signal, deadlineMs})` |
+| providers | `MARKET_PROVIDER_ADMISSION`；`mktBuildRegistry({ config, admission })` → `{ instruments, providers, routes }` |
+| services | `mktCreateService(deps)` → service |
+| gateway / lifecycle | 只引用上表；gateway 只用 core |
+
 ### 4.2 网关线上协议（socket / pipe，一次性请求）
 
 - 一个连接只处理一次握手和一次请求，应答后服务端关闭。每行一个 JSON（UTF-8，`\n` 结尾）。
@@ -134,17 +144,18 @@ service.dispose()                 // 同步、幂等：disable + 释放全部资
 | `market_nav_enabled` | boolean / `true` | 是否显示 `sidePane.launcher` 入口 |
 | `market_chip_enabled` | boolean / `true` | 芯片显示 |
 | `market_chip_instrument` | string / `commodity:spot:XAUUSD` | 芯片品种（须在资产目录内） |
-| `market_chip_mode` | enum / `fixed` | `fixed` `compact` `hidden`；`events` `rotate` 在 A 按宿主只支持短文本降级为 `fixed` |
+| `market_chip_mode` | string / `fixed` | `fixed` `compact` `hidden`；`events` `rotate` 在 A 按宿主只支持短文本降级为 `fixed` |
 | `market_watchlist` | string（JSON）/ `{"version":1,"items":[],"highFreq":[]}` | 最多 50 条，高频最多 12 条；只含偏好 |
 | `market_providers` | string（JSON）/ 四源 `enabled:false` | 每源启用开关；**没有**准入字段 |
 | `market_routes` | string（JSON）/ `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
 | `market_refresh_base_seconds` | number / `30`（30–120） | 芯片刷新间隔；其余 TTL 按乘数派生 |
-| `market_color_mode` | enum / `cn` | `cn` 红涨绿跌，`intl` 绿涨红跌；健康色不随它交换 |
+| `market_color_mode` | string / `cn` | `cn` 红涨绿跌，`intl` 绿涨红跌；健康色不随它交换 |
 | `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
 | `market_jin10_token` | string（`sensitive:true`）/ 空 | 只写不读：表单提交后只显示「已设置 / 未设置」 |
 
-未知的旧字段忽略；schema 校验失败时整份配置不生效并保持关闭。类型以宿主 `userConfig` schema 支持的为准，
-宿主不支持的类型降级为字符串编码（实现时按宿主源码核对后写进 `specs/market-architecture.md`）。
+未知的旧字段忽略。校验按键进行：某个键的类型或取值非法时，只有该键回到默认值并在诊断里计数，其余键不受
+影响；`market_enabled` 本身非法按关闭处理。宿主 `userConfig` 只支持 string / number / boolean，枚举与结构化
+对象都用字符串（JSON 文本）编码，取值由扩展侧校验（细则见 `specs/market-architecture.md` §3.6）。
 
 ### 4.5 清单贡献
 
@@ -189,8 +200,9 @@ service.dispose()                 // 同步、幂等：disable + 释放全部资
 | last-good | 每个 (能力, 资产) 1 份，计入 5 MB 总量；失败时不更新其时间戳 |
 | 需求订阅数 | ≤ 64；过期即回收 |
 | 自选 / 高频 | 50 / 12 |
+| 批量报价 | 每次请求 ≤ 32 个资产 |
 | `market_overview` 资产数 | ≤ 12 |
-| 本地日预算（发起即计） | 全局 5 000 次 / 日；金十：报价 50、分时 30、搜索 30 / 日；免费源每能力 3 000 / 日 |
+| 本地日预算（发起即计） | 全局 5 000 次 / 日；金十：报价 50、分时 30、搜索 30 / 日；免费源每能力 3 000 / 日；换日锚点为 UTC+8 自然日 0 点（这只是本地让位预算，不代表服务端余额） |
 | 网关 | 握手 ≤ 4KB、请求 ≤ 16KB、应答 ≤ 2MB、并发连接 ≤ 8、空闲 5 秒 |
 | 视图投影 | ≤ 512KB |
 | 芯片 | `text` ≤ 40，`tooltip` ≤ 200 |
@@ -205,7 +217,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | 自选其余品种 | 120 秒 |
 | 选中资产分时图 | 30 秒 |
 | 迷你图 | 随分时图 |
-| 经济日历 | 6 小时；事件临近或公布后按预算加倍刷新 |
+| 经济日历 | 6 小时；有事件临近或刚公布时间隔减半（仍受预算与并发约束） |
 | 快讯 | 5 分钟 |
 | 快讯搜索 | 10 分钟 |
 

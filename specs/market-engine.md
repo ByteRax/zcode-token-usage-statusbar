@@ -45,7 +45,7 @@
   `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值（A 阶段均 BLOCKED，运行期不生效）。
 - LRU：读命中与写入都触达；驱逐按最久未触达（区别旧草案的「最旧 at」）。
 - 字节记账：写入时按 `Buffer.byteLength(JSON.stringify(entry))` 记入桶账本（异步分片计算，避免 >50ms
-  同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时按 LRU 先驱 last-good 再驱 L2，直至回限。
+  同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时先驱 L2（最久未触达），仍超限再驱 last-good（最久未触达），直至回限——保底数据比可再取的新鲜缓存更该留。
 - `refresh(scope)` 绕过 L2 TTL 但仍写回；命中结果 `timing.fetchedAt` 保留**原始抓取时间**，不刷新。
 
 ### 2.3 last-good
@@ -61,8 +61,8 @@
 
 - 键：`(providerId, capability, market, credentialProfile)`；A 阶段 credentialProfile：金十=唯一用户档，
   免费源=`"anon"`。
-- 状态机：CLOSED --连续 **3** 次瞬时失败--> OPEN --冷却到期--> HALF_OPEN --探针成功--> PROBING
-  --再 **2** 次有效结果--> CLOSED；探针或 PROBING 任何失败/超时/取消 --> OPEN（冷却重启）。
+- 状态机：CLOSED --连续 **3** 次瞬时失败--> OPEN --冷却到期--> HALF_OPEN --探针成功（计第 1 次有效结果）--> PROBING
+  --再 **1** 次有效结果（稳定期共 **2** 次）--> CLOSED；探针或 PROBING 任何失败/超时/取消 --> OPEN（冷却重启）。
   「瞬时失败」= `timeout/network/http/parse/invalid_data`（契约分册 §7）；`unsupported/unconfigured/
   budget/cancelled` 不计；`auth`/`quota`/`rate_limit` 走各自冻结，不进本计数。
 - 冷却：60s 起，每次失败后 ×2，上限 30min，加有界抖动 `jitter() × 0.1 × cooldown`（`deps.jitter` 注入，
@@ -136,7 +136,7 @@ admission、熔断态、预算用量与下次探测时间；全部字段脱敏�
 
 ```js
 module.exports = {
-  VERSION,            // 引擎代际（台账在 lifecycle 分片头，接线时顺延）
+  VERSION,            // 引擎版本（本模块自有，不进 overlay.js 的代际台账）
   PROTOCOL_VERSION,   // 网关协议版本，当前 1（总纲 §4.2 的 "v":1）
   createMarketLifecycle,  // (deps) → { start(), stop(), dispose(), service? }：owner 选举 + 引擎装配 + 网关
   connectGateway,         // (endpoint, {auth, role, instanceId, timeoutMs}) → 一次性客户端 {handshake, request, close}
@@ -281,7 +281,7 @@ module.exports = {
 | SVC-08 | 连续 3 次瞬败 → OPEN，冷却内零请求 | G09 | 是 |
 | SVC-09 | 冷却 60s 起 ×2 上限 30min；jitter 注入 0 时确定复现 | G09 | 是 |
 | SVC-10 | HALF_OPEN 单探针；并发请求不产生第二探针（半开竞争） | G09 | 是 |
-| SVC-11 | 稳定期 2 次有效结果回 CLOSED；探针失败回 OPEN 冷却重启 | G09 | 是 |
+| SVC-11 | 探针成功后再 1 次有效结果（稳定期共 2 次）回 CLOSED；探针失败回 OPEN 冷却重启 | G09 | 是 |
 | SVC-12 | `auth` 冻结到凭据变更；期间零请求、不自动重试 | G09 | 是 |
 | SVC-13 | 429 → `rate_limit`，冻结到 Retry-After、`retryAt` 回传、不计瞬败 | G09 | 是 |
 | SVC-14 | `quota` 暂停到明确恢复（凭据变更或 probe）；无自动换日解锁 | G09 | 是 |
