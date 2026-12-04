@@ -22,6 +22,7 @@ class PluginContractTests(unittest.TestCase):
         # 收录与旧升级器按名查找的主键（release_tool 只认单插件市场，间接锁噪音大），
         # 属冻结技术身份——显示品牌可演进，这条只能显式改，不许静默漂移。
         market = json.loads((ROOT / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(market.get("name"), "zusage-marketplace")   # 顶层市场名（release_tool 仅发布期 require，这里升级为常开仓库级锁）
         self.assertEqual([item["name"] for item in market["plugins"]],
                          ["zcode-token-usage-statusbar"])
 

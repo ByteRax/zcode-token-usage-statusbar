@@ -5282,6 +5282,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             con.close()
             con = None
             today, rows, have_local, today_rate = (0,) * 16, [], set(), 0
+            today_detail, today_cost = None, None   # 本块可能早于明细绑定就触发（如今日聚合先炸）：不重绑会在组帧时 UnboundLocalError 丢整帧
         known_sids = [s for s in force_sids if s in have_local]
         # 远端补齐（v12）：本地不存在的 force 会话按路由分组查各自远端库
         setup = _remote_setup(cfg)
