@@ -28,6 +28,51 @@
     }
     return out;
   })();
+  /* 动作显示名（specs/smart-pet-animations.md §9）：全集每项 { zh, en }，单一来源。预览 Tab 姿态按钮的
+   * 30 个既有文案在这里逐字复用（tests/overlay-pet-anim-core.test.cjs 守住两处不漂移）；右键菜单
+   * 「播放动画」经 zuPetAnim.name 取名，不在表里的 id 原样返回。新增动作 id 必须同时补这里。 */
+  var ZU_PET_ANIM_NAMES = {
+    idle: { zh: "待机呼吸", en: "Idle" }, "idle-look": { zh: "左顾右盼", en: "Look around" },
+    "idle-wave": { zh: "举钳打招呼", en: "Wave" }, "idle-laptop": { zh: "抱本本敲代码", en: "Laptop" },
+    walk: { zh: "水平漫步巡逻", en: "Walk patrol" }, music: { zh: "戴耳机听歌", en: "Music" },
+    conducting: { zh: "挥指挥棒", en: "Conducting" }, peek: { zh: "探头偷看", en: "Peek" },
+    thinking: { zh: "托腮思考", en: "Thinking" }, typing: { zh: "飞速打字", en: "Typing" },
+    building: { zh: "搞建设", en: "Building" }, compacting: { zh: "打包整理", en: "Compacting" },
+    write: { zh: "埋头写文件", en: "Writing files" }, subagent: { zh: "派子代理帮忙", en: "Sending helpers" },
+    result: { zh: "交付成果", en: "Delivering results" }, waiting: { zh: "等你确认", en: "Waiting for you" },
+    success: { zh: "任务完成", en: "Task complete" }, happy: { zh: "撒花庆祝", en: "Happy" },
+    review: { zh: "等待审查", en: "Awaiting review" }, error: { zh: "报错慌张", en: "Error" },
+    failed: { zh: "任务失败", en: "Task failed" }, running: { zh: "努力运行中", en: "Running" },
+    interrupted: { zh: "被打断", en: "Interrupted" },
+    "balance-full": { zh: "额度满溢", en: "Quota full" }, "balance-glow": { zh: "额度充盈", en: "Quota glowing" },
+    "balance-ok": { zh: "额度如常", en: "Quota fine" }, "balance-worry": { zh: "额度吃紧", en: "Quota tightening" },
+    "balance-low": { zh: "额度告急", en: "Quota low" }, "balance-empty": { zh: "额度耗尽", en: "Quota empty" },
+    "poke-left": { zh: "轻戳左边", en: "Poke left" }, "poke-right": { zh: "轻戳右边", en: "Poke right" },
+    tickle: { zh: "疯狂挠痒痒", en: "Tickle" }, angry: { zh: "连续戳生气", en: "Angry" },
+    drag: { zh: "拎起悬空晃", en: "Drag dangle" }, dangle: { zh: "挂住晃悠", en: "Dangling" },
+    leap: { zh: "开心蹦跳", en: "Leap" }, squash: { zh: "落地挤压回弹", en: "Landing squash" },
+    chaseDot: { zh: "追激光红点", en: "Chase laser dot" }, notification: { zh: "来新消息", en: "Notification" },
+    click: { zh: "被点一下", en: "Clicked" }, impact: { zh: "撞到发懵", en: "Impact" },
+    whisper: { zh: "冒个思考泡", en: "Thought bubble" }, dream: { zh: "做美梦", en: "Dreaming" },
+    weather: { zh: "看天气", en: "Weather" }, "slashPlan": { zh: "蓝图 (/plan)", en: "Blueprint (/plan)" },
+    "slashGoal": { zh: "戴头巾冲刺 (/goal)", en: "Headband sprint (/goal)" },
+    "slashLearnBulb": { zh: "亮灯泡 (/learn)", en: "Idea bulb (/learn)" },
+    "slashCompact": { zh: "抱云朵瘦身 (/compact)", en: "Cloud squeeze (/compact)" },
+    "slashTeam": { zh: "举旗 (/team)", en: "Team flag (/team)" },
+    sleeping: { zh: "60s 空闲打盹", en: "Sleeping (Zzz)" }, waking: { zh: "睡醒伸懒腰", en: "Waking" },
+    sleepCrouchStart: { zh: "蹲睡·入睡", en: "Crouch sleep: doze off" }, sleepCrouch: { zh: "蹲睡·打着呼", en: "Crouch sleep" },
+    sleepCrouchEnd: { zh: "蹲睡·醒来", en: "Crouch sleep: wake up" },
+    sleepProneStart: { zh: "趴睡·入睡", en: "Prone sleep: doze off" }, sleepProne: { zh: "趴睡·打着呼", en: "Prone sleep" },
+    sleepProneEnd: { zh: "趴睡·醒来", en: "Prone sleep: wake up" },
+    glmCode: { zh: "代码星光（GLM 小智专属）", en: "Code sparkles (GLM Xiaozhi only)" },
+    chroma: { zh: "彩虹极光（Gemini 猫专属）", en: "Chroma aura (Gemini Cat only)" },
+    dragonFlame: { zh: "喷火（GPT 白龙专属）", en: "Flame (GPT White Dragon only)" }
+  };
+  function zuPetAnimName(animId, langEn) {
+    if (typeof animId !== "string" || !Object.prototype.hasOwnProperty.call(ZU_PET_ANIM_NAMES, animId)) return animId;
+    var n = ZU_PET_ANIM_NAMES[animId];
+    return langEn ? n.en : n.zh;
+  }
   // sprite（V1/V2 标准九行）的规格 fallback：只收「有标准行可播」的目标；表外 id 一律静态 idle 兜底
   var ZU_PET_ANIM_SPRITE_FALLBACK = {
     thinking: "running", typing: "running", building: "running", compacting: "running",
@@ -190,6 +235,7 @@
     resolve: zuPetAnimResolve,
     capsFor: zuPetAnimCapsFor,
     sleepPose: zuPetAnimSleepPose,
+    name: zuPetAnimName,
     /* 语义动作在该宠物受信扩展里对应的扩展动作 id（无扩展/未映射 = null） */
     extActionFor: function (petKey, animId, caps) { return zuPetAnimExtActionOf(zuPetAnimExtOf(caps, petKey), animId); }
   };

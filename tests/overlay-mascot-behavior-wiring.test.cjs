@@ -1383,3 +1383,62 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   assert.ok(/Weather & privacy/.test(lastSay().text), '英文指引指明去哪儿勾');
   h.ctx.zuMascotDispose();
 });
+
+test('wiring §5f: 播放动画子菜单显示动作名（中文 / 英文界面），不再显示内部 id（specs/smart-pet-animations.md §9）', () => {
+  const h = createHarness({ roster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => !a.entry);
+  const menu = h.ctx.zuPetMenu;
+  const cm = actor.el._listeners.find((e) => e.type === 'contextmenu').fn;
+  const openAnim = () => {
+    menu.__opens.length = 0;
+    cm({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
+    return menu.__opens[menu.__opens.length - 1].items.find((it) => it.id === 'anim');
+  };
+  const ids = [...h.ctx.zuPetAnim.ids];
+  const names = h.ctx.ZU_PET_ANIM_NAMES;
+
+  // 中文界面：每条都是名表里的 zh 名；id、顺序、禁用态都不变
+  const animZh = openAnim();
+  const entriesZh = animZh.children.filter((it) => !it.sep);
+  assert.equal(entriesZh.map((it) => it.id).join(','), ids.map((id) => 'anim:' + id).join(','), '子条目 id 与顺序不变');
+  const zhById = {};
+  entriesZh.forEach((it) => { zhById[it.id.slice(5)] = it; });
+  assert.equal(zhById['balance-full'].label, '额度满溢');
+  assert.equal(zhById.sleepCrouchStart.label, '蹲睡·入睡');
+  assert.equal(zhById.running.label, '努力运行中');
+  assert.equal(zhById.idle.label, '待机呼吸', '与预览页姿态按钮同一个叫法');
+  for (const id of ids) {
+    assert.equal(zhById[id].label, names[id].zh, id + ' 显示 zh 名');
+    assert.notEqual(zhById[id].label, id, id + ' 不再显示内部 id');
+  }
+
+  // 英文界面：菜单打开时取语言，显示 en 名
+  h.ctx.state.lang = 'en';
+  const animEn = openAnim();
+  const entriesEn = animEn.children.filter((it) => !it.sep);
+  const enById = {};
+  entriesEn.forEach((it) => { enById[it.id.slice(5)] = it; });
+  assert.equal(enById['balance-full'].label, 'Quota full');
+  assert.equal(enById.idle.label, 'Idle');
+  for (const id of ids) assert.equal(enById[id].label, names[id].en, id + ' 显示 en 名');
+  h.ctx.zuMascotDispose();
+
+  // 第三方 sprite 宠（无受信扩展）：素材不可用的条目仍禁用并带原因，label 同样是动作名
+  const s = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
+  s.ctx.zuMascotBoot();
+  s.ctx.zuMascotNotify(s.composer);
+  const srec = [...s.ctx.zuMascotStages.values()][0];
+  const sactor = srec.actors.find((a) => a.entry);
+  sactor.el._listeners.find((e) => e.type === 'contextmenu').fn({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
+  const animS = s.ctx.zuPetMenu.__opens[s.ctx.zuPetMenu.__opens.length - 1].items.find((it) => it.id === 'anim');
+  const disabledS = animS.children.filter((it) => it.disabled);
+  assert.ok(disabledS.length > 0, '无扩展的 sprite 宠有素材不可用的条目');
+  for (const it of disabledS) {
+    assert.equal(it.label, names[it.id.slice(5)].zh, it.id + ' 禁用条目同样显示动作名');
+    assert.equal(it.reason, '该伙伴当前素材不可用', it.id + ' 禁用原因不变');
+  }
+  s.ctx.zuMascotDispose();
+});

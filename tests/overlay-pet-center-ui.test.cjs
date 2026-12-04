@@ -1286,6 +1286,9 @@ test('第三方静态帧：素材已缓存时 loadAsset 同步回执，画框已
     else setTimeout(() => done({ ok: true, blob: { size: 9 }, cached: true }), 0);
   };
   const tick = () => new Promise((r) => setTimeout(r, 10));
+  /* 等到条件成立（最多 5s），不能固定等一拍：事件循环被抢 CPU 时（CI 上多路测试并行），10ms 的 tick 会排到
+   * 「回执 → adapter 就绪」这条 0ms 定时器链的中间，固定等一拍就假红（2026-12-04 main 的每夜 CI，macOS x64 / Windows） */
+  const until = async (fn, what) => { for (let i = 0; i < 500 && !fn(); i++) await tick(); assert.ok(fn(), what); };
   ctx.zuPetCenter.sync(s.sec);
   ctx.zuPetCenter.setTab('preview');
   /* 同步回执 */
@@ -1312,8 +1315,7 @@ test('第三方静态帧：素材已缓存时 loadAsset 同步回执，画框已
   s.solo.value = 'petdex-p9';
   s.solo.dispatch('change');
   assert.equal(draws.length, 1, '异步回执还没到');
-  await tick();
-  assert.equal(draws.length, 2, '异步回执到了再画');
+  await until(() => draws.length === 2, '异步回执到了再画（5s 内没有第二帧）');
   assert.equal(draws[1].boxesOnStage, 1);
   const ad2 = ctx.zuPetCenterStaticAd;
   /* 异步回执到达前用户已切走：画框已撤，回执里不建 adapter、不画 */
