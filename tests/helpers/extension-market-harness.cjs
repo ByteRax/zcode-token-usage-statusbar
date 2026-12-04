@@ -25,7 +25,8 @@ const RESULT = (data, extra = {}) => Object.assign({
 
 /* ctx 桩：记录 slots / commands / views / settings / log / workbench 全部调用。 */
 function createCtx(opts = {}) {
-  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-market-"));
+  // opts.dataPath：指定数据目录（验端点路径预算这类取决于路径长度的分支）；缺省建一个短路径的临时目录
+  const dataPath = opts.dataPath || fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-market-"));
   // 挂载模块有清单声明门（清单没有市场贡献就完全静默）：默认造一份已声明市场贡献的插件目录，
   // 模拟整合后的真实布局；opts.marketManifest === "undeclared" 时造一份**没有**市场贡献的插件目录
   // （旧缓存 / 未整合的形态——不能指向真实插件目录，那一份现在已声明市场贡献）。

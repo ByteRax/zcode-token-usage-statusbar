@@ -406,3 +406,46 @@ test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎�
     h.cleanup();
   }
 });
+
+test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 market/ 目录、不监听，诊断页给出 endpoint-too-long，数据分节按错误降级", { timeout: 20000 }, async () => {
+  if (process.platform === "win32") return; // 具名管道无路径限制（§5.8，未实机）
+  const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
+  const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
+  const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
+  const sockets = () => (typeof process.getActiveResourcesInfo === "function"
+    ? process.getActiveResourcesInfo().filter((k) => k === "ListenSocket" || k === "TCPSocketWrap" || k === "TCPSocket").length : null);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprod8-"));
+  // <dataPath>/market/m.s 恰好超上限 1 字节 → gw.sock 与 m.s 都放不下（与 lifecycle 测试同一构造法）
+  const k = (process.platform === "darwin" ? 104 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
+  const dataPath = path.join(work, "x".repeat(k));
+  const sockets0 = sockets();
+  const h = createCtx({ settings: { market_enabled: true }, dataPath });
+  const mount = createMarketMount(h.ctx);
+  try {
+    await mount.activate();
+    await idle();
+    const run = (section) => h.registeredViews.market.tools.market_snapshot.run({ section });
+    const diag = await run("diagnostics");
+    assert.strictEqual(diag.error, null);
+    assert.strictEqual(fs.existsSync(dataPath), false, "连 market/ 目录都不建");
+    assert.strictEqual(diag.data.health.role, "none");
+    assert.strictEqual(diag.data.health.reason, "endpoint-too-long");
+    assert.ok(diag.data.notes.some((n) => n.includes("reason=endpoint-too-long")), JSON.stringify(diag.data.notes));
+    assert.strictEqual(diag.module.enabled, true, "模块开着、只是网关起不来：设置页与诊断页照常可用");
+    for (const section of ["overview", "quotes", "calendar", "news"]) {
+      const r = await run(section);
+      assert.ok(r.error && r.error.code, section + " 按错误降级，不抛不造假数据：" + JSON.stringify(r).slice(0, 120));
+    }
+    // 自选页本身是本地投影：不带错误码，但目录为空、行内不造报价
+    const w = await run("watchlist");
+    assert.strictEqual(w.error, null);
+    assert.strictEqual(w.data.catalog.length, 0);
+    assert.ok(w.data.items.every((it) => it.quote === null), "自选行不造数据");
+    if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "没有新增监听句柄");
+  } finally {
+    mount.deactivate();
+    await idle();
+    h.cleanup();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

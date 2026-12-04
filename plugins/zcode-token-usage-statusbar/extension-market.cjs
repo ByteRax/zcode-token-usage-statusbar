@@ -699,6 +699,9 @@ function createMarketMount(ctx, deps) {
       const notes = [];
       const st = moduleState();
       notes.push(`module=${st.module}${st.reason ? " reason=" + st.reason : ""}`);
+      // 引擎自身的状态与原因（架构分册 §3.8 的 endpoint-too-long 就是从这里让用户看见）
+      const est = engine.active && engine.L && typeof engine.L.state === "function" ? engine.L.state() : null;
+      notes.push("engine=" + (est ? est.role + "/" + est.status + (est.reason ? " reason=" + est.reason : "") : "not-running"));
       if (engine.failed) notes.push("engine-load-failed (market-engine.cjs 缺失或损坏，其它扩展功能不受影响)");
       notes.push(`triggers=${Array.from(engine.startTriggers).join(",") || "none"}`);
       for (const [k, v] of Object.entries(diagCounts)) notes.push(`diag ${k}×${v}`);
