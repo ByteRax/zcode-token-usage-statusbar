@@ -275,12 +275,15 @@ def host_db_path(host=None, cfg=None):
     return workbuddy_db_path(cfg) if host == HOST_WORKBUDDY else zcode_db_path(cfg)
 
 
-def resolve_host(override=None, cfg=None):
+def resolve_host(override=None, cfg=None, follow_agent=None):
     """宿主判定优先级：显式 override > 环境变量 ZUSAGE_HOST > config.host > 默认 zcode。
 
     "auto" 是可选的自动探测（ZCode 库存在即选 zcode，否则 ZCode 库缺失且 WorkBuddy 库
     存在时选 workbuddy）。**默认不用 auto**：装了 WorkBuddy 的机器上原 ZCode 行为必须
-    一字不变，想按机器自动选宿主的用户显式写 "host": "auto"。"""
+    一字不变，想按机器自动选宿主的用户显式写 "host": "auto"。
+    follow_agent（RaxBox Foundation P03 显式路由参数）：None/True=既有语义（无显式配置时
+    按客户端构建跟随）；False=跳过 agent 跟随分支（WorkBuddy 构建里的新代码想显式读
+    ZCode 库时用，不必改 env/config）。显式配置（override/env/config）的优先级不受影响。"""
     host = normalize_host(override) or normalize_host(_HOST_OVERRIDE)
     if host:
         return host
@@ -293,7 +296,7 @@ def resolve_host(override=None, cfg=None):
         return choice
     # 没有任何显式配置时跟随客户端：WorkBuddy 构建默认读 WorkBuddy 库
     # （ZCode 构建里 detect_agent 恒为 zcode，行为与以前完全一致）。
-    if detect_agent() == AGENT_WORKBUDDY:
+    if follow_agent is not False and detect_agent() == AGENT_WORKBUDDY:
         return HOST_WORKBUDDY
     if str(eff.get("host") or "").strip().lower() == "auto":
         if zcode_db_path(cfg).exists():
@@ -303,8 +306,9 @@ def resolve_host(override=None, cfg=None):
     return HOST_ZCODE
 
 
-def host_source(override=None, cfg=None):
-    """当前宿主的判定来源（host 子命令/诊断用）：cli | env | config | agent | auto | default。"""
+def host_source(override=None, cfg=None, follow_agent=None):
+    """当前宿主的判定来源（host 子命令/诊断用）：cli | env | config | agent | auto | default。
+    follow_agent 语义与 resolve_host 一致（False 跳过 agent 分支，诊断显式路由）。"""
     if normalize_host(override) or normalize_host(_HOST_OVERRIDE):
         return "cli"
     if normalize_host(os.environ.get("ZUSAGE_HOST")):
@@ -312,7 +316,7 @@ def host_source(override=None, cfg=None):
     eff = _effective_host_cfg(cfg)
     if normalize_host(eff.get("host")):
         return "config"
-    if detect_agent() == AGENT_WORKBUDDY:
+    if follow_agent is not False and detect_agent() == AGENT_WORKBUDDY:
         return "agent"
     if str(eff.get("host") or "").strip().lower() == "auto":
         return "auto"
@@ -483,6 +487,68 @@ def node_candidates():
 def overlay_entrypoint():
     """CDP 浮层注入器路径（与 usage_mcp.py 同目录；ZCode 构建里不存在）。"""
     return Path(__file__).parent / "wb-overlay.cjs"
+
+
+# ---------- RaxBox Foundation P03：host registry（进程内显式注册表）----------
+# specs/raxbox-foundation.md §3 / ADR-0002：把上面的宿主/agent 事实收敛为一份可内省的注册表。
+# 所有字段从既有常量与函数派生（无第二事实源）；既有入口（resolve_host/host_caps/
+# normalize_host/…）不改写为委托，行为与优先级逐字保持。新代码用 registry_* 做显式路由
+# 与能力域查询；未知宿主 fail-closed（registry_host 返回 None，绝不回退 zcode）。
+# 能力域两分：data=读哪个库的哪些指标（host 维度）；presentation/action=在哪个客户端
+# 跑什么（agent 维度，来自 AGENT_STRATEGY 投影）。
+
+REGISTRY_CAPABILITY_DOMAINS = ("data", "presentation", "action")
+
+
+def _registry_agent_domains(agent):
+    """agent 维度能力域投影（只读既有策略表，不引入新事实）。"""
+    strategy = agent_strategy(agent)
+    return {
+        "data": [name for name, on in (("mcp", strategy.get("mcp")),
+                                       ("rate_line", strategy.get("rate_line"))) if on],
+        "presentation": ["overlay"] if strategy.get("overlay") else [],
+        "action": [name for name, on in (("commands", strategy.get("commands")),
+                                         ("updater", strategy.get("updater"))) if on],
+    }
+
+
+def registry_host(value):
+    """宿主名/别名 → 注册表条目；未知值 fail-closed 返回 None（绝不回退 zcode）。"""
+    key = normalize_host(value)
+    if key is None:
+        return None
+    return {
+        "host": key,
+        "label": _HOST_LABELS.get(key, key),
+        "caps": host_caps(key),
+    }
+
+
+def registry_agents():
+    """已注册 agent 及其能力域（稳定顺序；cli 不在 AGENTS 元组、在策略表里）。"""
+    out = []
+    for agent in AGENTS + (AGENT_CLI,):
+        out.append({
+            "agent": agent,
+            "strategy": agent_strategy(agent),
+            "domains": _registry_agent_domains(agent),
+        })
+    return out
+
+
+def registry_aliases():
+    """别名 → 宿主映射（只读副本）。"""
+    return dict(_HOST_ALIASES)
+
+
+def registry_describe():
+    """注册表全量快照（诊断与契约测试用；除 host_caps 的 WB 运行时回退外无副作用）。"""
+    return {
+        "capability_domains": REGISTRY_CAPABILITY_DOMAINS,
+        "hosts": [registry_host(host) for host in HOSTS],
+        "agents": registry_agents(),
+        "aliases": registry_aliases(),
+    }
 
 
 

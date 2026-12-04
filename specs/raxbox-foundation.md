@@ -67,7 +67,7 @@ registry 封装现有判定（`HOST_CAPS`/`resolve_host`/`detect_agent`/能力�
 force push、改保护。基线失败定责先于重构：两树同环境复现、逐一归因，测试缺陷修测试、
 产品缺陷修产品，不在基线红上叠加新改动。
 
-## 3. host / agent 现状与 registry 候选设计（P03 实施）
+## 3. host / agent 现状与 registry（P03 已落地内省层；显式路由 follow_agent 已入 resolve_host/host_source）
 
 现状事实（P01 审计结论，符号级）：
 
