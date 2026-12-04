@@ -1379,9 +1379,10 @@ function provCapabilityHasAny(manifest, capability) {
   return false;
 }
 /* providers/02-sina.cjs —— 新浪源适配器（契约分册 §4.1）。
- * 字段序与坑点（实测核对，参考实现 c8e2f0bd）：
- *   hf_：[0]现价 [1]昨收 [3]今开 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [12]日期 [13]名称
- *        —— [3] 是今开，误用它算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
+ * 字段序与坑点（实测核对，参考实现 c8e2f0bd；hf_ 今开位 2026-12-05 连续取样更正）：
+ *   hf_：[0]现价 [2]买价 [3]卖价 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [8]今开 [12]日期 [13]名称
+ *        （[1] 黄金白银重复昨收，其余品种为空）。[3] 不是今开：它随现价同步移动、与 [2] 恒差一个买卖
+ *        价差；[8] 全天不变才是今开。误用 [3] 算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
  *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
  *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
  *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
@@ -1407,7 +1408,7 @@ function mktSinaParseHf(f, instrumentId, nowMs) {
     previousClose: prev,
     change: prev != null ? provRound(price - prev, 4) : null,
     changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
-    open: provNum(f[3]),
+    open: provNum(f[8]),                            // 今开是 [8]；[3] 是卖价（随现价移动），不进 open
     high: provNum(f[4]),
     low: provNum(f[5]),
     volume: null,                                   // 新浪报价无量
@@ -1626,10 +1627,21 @@ function mktSinaCreate(instruments) {
  * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
 "use strict";
 
-function mktTencentParseQt(raw, instrumentId, nowMs) {
+/* 代码位回校验（防串号）：返回行的 [2] 必须与请求代码对应——sh/sz/bj、hk 去市场前缀，us 前加「.」
+ * （usDJI → .DJI，2026-12-05 实测）。对不上就当这一行不是我们要的，不拿别的资产行顶替。 */
+function mktTencentExpectedQtCode(sym) {
+  const s = String(sym == null ? "" : sym);
+  if (/^(sh|sz|bj|hk)/.test(s)) return s.slice(2);
+  if (/^us/.test(s)) return "." + s.slice(2);
+  return null;
+}
+
+function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const m = /="(.*)"/.exec(String(raw));
   if (!m) return null;
   const f = m[1].split("~");
+  const expected = mktTencentExpectedQtCode(sym);
+  if (expected != null && String(f[2] == null ? "" : f[2]) !== expected) return null;
   const price = provNum(f[3]);
   if (price == null || price <= 0) return null;
   const prev = provNum(f[4]);
@@ -1731,7 +1743,7 @@ function mktTencentCreate(instruments) {
     const rows = parseQtBlock(text);
     for (const r of rows) {
       if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
-      const q = mktTencentParseQt(r.raw, id, call.now);
+      const q = mktTencentParseQt(r.raw, id, call.now, sym);
       if (!q) throw mktErr("parse", "tencent quote: unparsable row");
       return { quotes: [q], providerTimestamp: q.providerTimestamp };
     }
@@ -1757,7 +1769,7 @@ function mktTencentCreate(instruments) {
       const s = symbols[i].toLowerCase();
       const raw = mktIsOwn(byCode, s);
       if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
-      const q = mktTencentParseQt(raw, ids[i], call.now);
+      const q = mktTencentParseQt(raw, ids[i], call.now, symbols[i]);
       if (!q) continue;
       quotes.push(q);
       if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
@@ -1867,7 +1879,9 @@ function mktTencentCreate(instruments) {
  * code !== "1" 即业务错误（带 message）；data.fastNewsList[]：summary/title、showTime
  * （北京时间串）；data.sortEnd 是下一页游标（实测 16 位纯数字），拼 URL 前先限字符集
  * （fail-closed，非法游标零请求）。无关键词搜索接口，不声明 news.search。
- * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。 */
+ * 「【」开头的重要性是启发式，importance 一律 null（不猜方向）。
+ * 单页条数 = 请求的 limit（1..50，缺省 20）：上游按 pageSize 返回（2026-12-05 实测 5 / 20 / 50 条各如数），
+ * 游标 sortEnd 即本页末条的 code，所以按 limit 取页后游标天然对齐，服务层不必裁。 */
 "use strict";
 
 const PROV_EM_CURSOR_RE = /^[0-9A-Za-z ._,:+-]{1,64}$/;
@@ -1883,7 +1897,7 @@ function mktEastmoneyCreate(instruments) {
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
-      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, maxBodyBytes: 512 * 1024 } },
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { pageSize: 20, pageSizeMax: 50, maxBodyBytes: 512 * 1024 } },
     ],
   };
 
@@ -1895,8 +1909,9 @@ function mktEastmoneyCreate(instruments) {
       throw mktErr("invalid_data", "eastmoney: bad cursor", { detail: "bad-cursor" });
     }
     const nowMs = call.now != null ? call.now : Date.now();
+    const pageSize = request.params && request.params.limit != null ? request.params.limit : 20;   // 参数已由 core 校验为 1..50
     const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
-      encodeURIComponent(cur) + "&pageSize=20&req_trace=" + String(Math.floor(nowMs));
+      encodeURIComponent(cur) + "&pageSize=" + String(pageSize) + "&req_trace=" + String(Math.floor(nowMs));
     let body;
     try {
       const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
@@ -1932,7 +1947,7 @@ function mktEastmoneyCreate(instruments) {
     return {
       items,
       cursor: nextCursor,
-      hasMore: items.length >= 20 && nextCursor != null && nextCursor !== "",
+      hasMore: items.length >= pageSize && nextCursor != null && nextCursor !== "",   // 没取满一页 = 已经到头
       providerTimestamp: latest,
     };
   }
@@ -3555,17 +3570,22 @@ function mktCreateService(deps) {
       /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
       const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
         : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
-      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      const allItems = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      /* limit 兜底（契约分册 §1：limit int[1,50]）：源自己按 limit 取页时这里不触发；源多给了才裁。
+       * 裁掉的条目在源游标之前——再拿这个游标续页会跳过它们，所以裁过就按「没有更多」处理（fail-closed）。 */
+      const limit = q.params && q.params.limit != null ? q.params.limit : null;
+      const trimmed = limit != null && allItems.length > limit;
+      const items = trimmed ? allItems.slice(0, limit) : allItems;
       return {
-        data: { items, hasMore: !!payload.hasMore },
+        data: { items, hasMore: trimmed ? false : !!payload.hasMore },
         status: "ok",
         missing: [],
-        warnings: [],
+        warnings: trimmed ? ["limit-trimmed"] : [],
         qualityWarnings: [],
         providerTimestamp: payload.providerTimestamp != null ? payload.providerTimestamp : fetchedAt,
         freshness: "live",
         tradingDate: null,
-        cursor: payload.cursor != null ? String(payload.cursor) : null,
+        cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
     return null;

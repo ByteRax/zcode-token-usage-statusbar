@@ -1556,3 +1556,41 @@ test("[MC-SVC-47] news.search 的 range 是本地过滤：24h / week 只留窗�
   assert.equal(jn.state.calls, 3, "三个键各取一次；过滤在本地做，不因此多打上游");
   svc.dispose();
 });
+
+test("[MC-SVC-48] news.feed 的 limit 兜底：源多给了才裁到 limit，裁过就不再续页（hasMore=false、游标不记、带 limit-trimmed 警告）；不带 limit 原样透出", { timeout: 10000 }, async () => {
+  const admission = ["eastmoney"].map((id) => ({ id, admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }));
+  // 上游无视 pageSize、照回 8 条（现实里东财按 pageSize 给；这里模拟一个不认 limit 的源，走服务层兜底）
+  const body = { code: "1", data: { fastNewsList: Array.from({ length: 8 }, (_, i) => ({ code: "c" + i, title: "t" + i, showTime: "2026-12-04 15:00" })), sortEnd: "1796317030053210" } };
+  let fetches = 0;
+  const svc = m.mktCreateService({
+    now: () => T0, jitter: () => 0, admission,
+    config: { providers: { eastmoney: { enabled: true } } },
+    transport: { fetch() { fetches++; return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(body), "utf8") }); } },
+  });
+  try {
+    svc.enable();
+    const r = await svc.query({ capability: "news.feed", params: { limit: 5 }, requestId: "n1" });
+    assert.equal(r.error, null, "查询成功");
+    assert.equal(r.data.items.length, 5, "源回了 8 条，limit=5 → 只给 5 条");
+    assert.equal(r.data.hasMore, false, "裁过就按没有更多处理");
+    assert.deepEqual(r.quality.warnings, ["limit-trimmed"]);
+    assert.equal(svc.__internals().newsPages.size, 0, "裁过的页不记游标：拿它续页会跳过被裁掉的条目");
+    // 条数不超过 limit：不裁、不带警告，hasMore 由源决定
+    const body5 = { code: "1", data: { fastNewsList: body.data.fastNewsList.slice(0, 5), sortEnd: "1796317030053210" } };
+    const svc2 = m.mktCreateService({
+      now: () => T0, jitter: () => 0, admission,
+      config: { providers: { eastmoney: { enabled: true } } },
+      transport: { fetch() { return Promise.resolve({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify(body5), "utf8") }); } },
+    });
+    try {
+      svc2.enable();
+      const r2 = await svc2.query({ capability: "news.feed", params: { limit: 5 }, requestId: "n2" });
+      assert.equal(r2.error, null);
+      assert.equal(r2.data.items.length, 5);
+      assert.equal(r2.data.hasMore, true, "正好取满 limit → 源说还有更多");
+      assert.deepEqual(r2.quality.warnings, []);
+    } finally { svc2.dispose(); }
+  } finally {
+    svc.dispose();
+  }
+});

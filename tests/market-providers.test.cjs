@@ -79,7 +79,7 @@ const sina = m.mktSinaCreate(m.MKT_INSTRUMENTS);
 const tencent = m.mktTencentCreate(m.MKT_INSTRUMENTS);
 const east = m.mktEastmoneyCreate(m.MKT_INSTRUMENTS);
 
-test("[MC-PROV-01] 新浪 hf_：涨跌用 [7] 昨收，[3] 今开不参与（+2% 不算成 573%）", { timeout: 10000 }, async () => {
+test("[MC-PROV-01] 新浪 hf_：涨跌用 [7] 昨收；今开取 [8]，[3]（卖价）既不参与涨跌也不当今开", { timeout: 10000 }, async () => {
   const row = "673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,x";
   const net = fakeNet(() => textRes('var hq_str_hf_XAU="' + row + '";'));
   const r = await sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net));
@@ -88,7 +88,7 @@ test("[MC-PROV-01] 新浪 hf_：涨跌用 [7] 昨收，[3] 今开不参与（+2%
   assert.equal(q.previousClose, 660.0);           // [7]
   assert.equal(q.change, 13.2);                   // (673.20-660.00)
   assert.equal(q.changePercent, 2);               // 若误用 [3]=100 会算出 573%
-  assert.equal(q.open, 100);                      // [3] 是今开，只作展示
+  assert.equal(q.open, 661.2);                    // [8] 才是今开；[3]=100 是卖价（随现价移动），不进 open
   assert.equal(q.volume, null);                   // 新浪报价无量
   assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
   assert.ok(net.state.requests[0].url.indexOf("hf_XAU") >= 0);
@@ -665,4 +665,44 @@ test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / �
   // 准入记录缺 admission 字段、或表不是数组：同样一个都不登记
   assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
   assert.equal(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.length, 0);
+});
+
+test("[MC-PROV-23] 腾讯 qt 代码位回校验：返回行的 [2] 与请求代码对不上就丢弃，不拿别的资产行顶替", { timeout: 10000 }, async () => {
+  const row = (code) => { const f = new Array(40).fill(""); f[3] = "3300.10"; f[4] = "3280.00"; f[30] = "20261204150000"; f[31] = "20.10"; f[32] = "0.61"; return "1~x~" + code + "~" + f.slice(3).join("~"); };
+  // 变量名说是 sh000001，行里的代码位却是 000300：串号 → 单项报价 parse 失败而非把沪深300当成上证
+  const crossed = fakeNet(() => textRes('v_sh000001="' + row("000300") + '";'));
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(crossed)),
+    (e) => e.code === "parse");
+  // 批量：两行的代码位互换 → 两行都不认，没有可用行
+  const swapped = fakeNet(() => textRes('v_sh000001="' + row("000300") + '"; v_sh000300="' + row("000001") + '";'));
+  await assert.rejects(() => tencent.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000001", "index:CSI:000300"], params: {} }, call(swapped)),
+    (e) => e.code === "parse");
+  // 代码位正确时照常解析（对照：回校验不是把所有行都拒了）
+  const ok = fakeNet(() => textRes('v_sh000001="' + row("000001") + '";'));
+  const r = await tencent.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(ok));
+  assert.equal(r.quotes[0].price, 3300.1);
+  // 各家族的代码位写法：hk 去前缀、us 前加点
+  const usRow = "200~Dow~.DJI~39000.00~38900.00~38950.00~100~" + new Array(24).fill("").join("~") + "2026-12-04 13:46:39";
+  const usNet = fakeNet(() => textRes('v_usDJI="' + usRow + '";'));
+  const us = await tencent.execute({ capability: "quote.latest", instrumentId: "index:US:DJI", params: {} }, call(usNet));
+  assert.equal(us.quotes[0].price, 39000);
+});
+
+test("[MC-PROV-24] 东财快讯按 limit 取页：pageSize=limit，hasMore 以 limit 计，游标仍是本页末条", { timeout: 10000 }, async () => {
+  const page = (n) => ({ code: "1", data: { fastNewsList: Array.from({ length: n }, (_, i) => ({ code: "c" + i, title: "t" + i, showTime: "2026-12-04 15:00" })), sortEnd: "1796317030053210" } });
+  const net5 = fakeNet(() => jsonRes(page(5)));
+  const r5 = await east.execute({ capability: "news.feed", params: { limit: 5 } }, call(net5));
+  assert.ok(net5.state.requests[0].url.indexOf("pageSize=5") >= 0, "limit=5 → pageSize=5");
+  assert.equal(r5.items.length, 5);
+  assert.equal(r5.hasMore, true, "取满 5 条 → 还有更多");
+  // 要 20 条只回 3 条：没取满一页 = 到头
+  const net3 = fakeNet(() => jsonRes(page(3)));
+  const r3 = await east.execute({ capability: "news.feed", params: {} }, call(net3));
+  assert.ok(net3.state.requests[0].url.indexOf("pageSize=20") >= 0, "缺省 pageSize=20");
+  assert.equal(r3.hasMore, false);
+  assert.equal(r3.cursor, "1796317030053210");
+  // 缺省一页取满 → 还有更多
+  const net20 = fakeNet(() => jsonRes(page(20)));
+  assert.equal((await east.execute({ capability: "news.feed", params: {} }, call(net20))).hasMore, true);
+  assert.equal(east.manifest.capabilities[0].limits.pageSizeMax, 50);
 });

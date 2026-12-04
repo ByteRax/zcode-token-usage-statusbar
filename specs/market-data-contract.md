@@ -22,7 +22,7 @@
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 属 B |
 | `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09）；缓存与 last-good 里存完整的分时点，降采样只在出口 |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |
-| `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）；MCP `market_news` 每页 ≤ 50（总纲 §6） |
+| `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）；MCP `market_news` 每页 ≤ 50（总纲 §6）。`limit` 生效：东财按 `limit` 取页（上游 `pageSize=limit`，2026-12-05 实测 5 / 20 / 50 条各如数，游标是本页末条）；服务层兜底——源多给了才裁，裁过即 `hasMore:false`、不记游标、警告 `limit-trimmed`（MC-SVC-48） |
 | `news.search` | A | `keyword:string[1,32]`、`range?:enum("24h","week")`、`cursor?` | 仅金十声明；未实现搜索时按 PRODUCT 标「仅本地缓存」。`range` 是本地过滤（金十 `search_flash` 没有时间参数）：按 `publishedAt` 相对抓取时刻过滤，没有发布时间的条目保留 |
 | `chart.ohlc` | **B（仅冻结类型）** | B 阶段另冻 | `OHLCBar` 类型见 §4，A 不路由 |
 | `calendar.trading` | **B（仅冻结意图）** | B 阶段另冻 | 交易时钟须经验证节假日 / 午休 / DST |
@@ -104,9 +104,9 @@ ID 规则 `assetType:market:symbol`（期货连续合约追加 `:continuous` 段
 | 字段 | 口径 |
 |---|---|
 | `price` | 现价；缺失 → `null`，无价不猜 |
-| `change` / `changePercent` | **`changePercent` 是百分数**（-0.17 = 跌 0.17%），不是小数比例。计算：新浪 `hf_` 必须用 `[7]` 昨收（`[3]` 是今开，误用会把 +2% 算成 -0.01%）；`fx_s` 只认 `[5]` 昨收（`[10]` 单位是「点」、`[11]` 大多是小数比率但日元给百分数，单位不统一，**两个字段禁用**）；`rt_`/腾讯 `qt` 优先上游涨跌字段（`qt[31]`/`qt[32]`），缺失由昨收自算。昨收缺失或 0 → 两值 `null` |
+| `change` / `changePercent` | **`changePercent` 是百分数**（-0.17 = 跌 0.17%），不是小数比例。计算：新浪 `hf_` 必须用 `[7]` 昨收（`[3]` 是卖价、随现价移动，误用会把 +2% 算成 -0.01%）；`fx_s` 只认 `[5]` 昨收（`[10]` 单位是「点」、`[11]` 大多是小数比率但日元给百分数，单位不统一，**两个字段禁用**）；`rt_`/腾讯 `qt` 优先上游涨跌字段（`qt[31]`/`qt[32]`），缺失由昨收自算。昨收缺失或 0 → 两值 `null` |
 | `previousClose` | 自算用的昨收原值，保留供展示（新浪 `hf_[7]`、`fx_s[5]`、`rt_[3]`、`qt[4]`） |
-| `open/high/low` | 上游有才有；`fx_s` 无今开 → `null`，不拿昨收顶替 |
+| `open/high/low` | 上游有才有；`fx_s` 无今开 → `null`，不拿昨收顶替。新浪 `hf_` 今开是 `[8]`——`[3]` 是卖价：2026-12-05 连续取样，`[3]` 与现价恒差一个买卖价差、`[8]` 全天不变（此前把 `[3]` 当今开，界面上黄金等品种的今开其实是当时的卖价） |
 | `volume` | 上游数值原样；单位由 manifest 按 market 声明（腾讯 A 股口径=手）；新浪报价无量 → `null` |
 | `currency` / `quoteUnit` | 取自资产目录，不由 provider 填 |
 
@@ -184,7 +184,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | id / version / authType | `sina` / `2026.12`（字段序按参考实现 c8e2f0bd） / `none`（但**必须带请求头**） |
 | 端点 | 报价 `https://hq.sinajs.cn/list=<逗号分隔>`（GBK/GB18030）；分时 `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_<sym>=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=<sym>`（GBK，JSONP 包裹） |
 | 请求头 | **必须 `Referer: https://finance.sina.com.cn`**，缺失一律 403（S0 探测对照组实测：无 Referer → 403，5.07s） |
-| 字段序与坑点 | `hf_`：`[0]`现价 `[1]`昨收 `[3]`今开 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`昨结 `[12]`日期 `[13]`名称。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
+| 字段序与坑点 | `hf_`：`[0]`现价 `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`**今开** `[12]`日期 `[13]`名称（`[1]` 黄金白银重复昨收、其余品种为空；`[3]` 不是今开——它随现价同步移动、与 `[2]` 恒差一个买卖价差，`[8]` 全天不变，2026-12-05 连续取样更正）。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
 | capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD（spot）＋9 个 fx_pair＋HSI}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 XAUUSD / XAGUSD / USDJPY / USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它们）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, CL, BRN, NG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
 | quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；批量逐行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项（服务层标 missing → `partial`），不留伪造行；全部无可用行 → `parse`；分时无游标（当日 only） |
 | rateLimit / cachePolicy | 未公开——本地预算 3000 次/日/能力（总纲 §6）；cachePolicy：无条款 → 按总纲 TTL 默认下限执行，不持久化、不再分发 |
@@ -196,7 +196,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 |---|---|
 | id / version / authType | `tencent` / `2026.12`（v0.8.0 新增源，工作包引用的 41bb1a0a 中不存在） / `none` |
 | 端点 | 报价 `https://qt.gtimg.cn/q=<逗号分隔>`（GBK）；分时 `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=<t>`；5 分钟线 `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=<t>,m5,,320,1` |
-| 字段序与坑点 | `qt` 以 `~` 分隔：`[1]`名称 `[3]`现价 `[4]`昨收 `[5]`今开 `[6]`成交量 `[30]`时间（`YYYYMMDDHHMMSS`） `[31]`涨跌额 `[32]`涨跌% `[33]`最高 `[34]`最低；`none_match` 占位行跳过；实测 A 股行 381 字段。分时行 `HHMM 价格 量 额`；`date` 字段 `YYYYMMDD` 或空（盘中美股），空时兜底 `qt[30]` 前 10 位。`m5` 行 `[YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]`——**close 是 `[2]`、high 是 `[3]`、low 是 `[4]`**。量单位：A 股口径=手（个股日K 手/股差异见 DSA `_lots_to_shares`，属 B） |
+| 字段序与坑点 | `qt` 以 `~` 分隔：`[1]`名称 `[3]`现价 `[4]`昨收 `[5]`今开 `[6]`成交量 `[30]`时间（`YYYYMMDDHHMMSS`） `[31]`涨跌额 `[32]`涨跌% `[33]`最高 `[34]`最低；`none_match` 占位行跳过；返回行 `[2]` 是代码位，必须与请求代码对应（sh/sz/hk 去前缀，us 为 `.XXX`），对不上整行丢弃（防串号，MC-PROV-23）；实测 A 股行 381 字段。分时行 `HHMM 价格 量 额`；`date` 字段 `YYYYMMDD` 或空（盘中美股），空时兜底 `qt[30]` 前 10 位。`m5` 行 `[YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]`——**close 是 `[2]`、high 是 `[3]`、low 是 `[4]`**。量单位：A 股口径=手（个股日K 手/股差异见 DSA `_lots_to_shares`，属 B） |
 | capabilities | `quote.latest` × {SSE/CSI/SZSE 指数 4 ＋ HSI ＋ 美指 3}；`quote.batch` × 同集合（单请求多码）；`chart.intraday` × 上列 8 资产（美指仅盘中，盘外 → `unavailable`）；`chart.intraday`（4h 窗口深度） × {A 股指数 4}（`m5` 仅 sh/sz；恒指/美指无 → 该窗口 `unavailable`） |
 | quality / limits | `live`（实测 207–310ms）；`m5` 固定窗口 320 根（≈11 个交易日）；分时无游标 |
 | rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日/能力；无条款 → 总纲默认；「腾讯财经」；**BLOCKED**（见 §6） |
@@ -206,10 +206,10 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 项 | 值 |
 |---|---|
 | id / version / authType | `eastmoney` / `2026.12` / `none` |
-| 端点 | `https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=<cursor>&pageSize=20&req_trace=<epochMs>` |
+| 端点 | `https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=<cursor>&pageSize=<limit 1..50，缺省 20>&req_trace=<epochMs>` |
 | 字段序与坑点 | `code !== "1"` 即业务错误（带 `message`）；`data.fastNewsList[]`：`summary`/`title`、`showTime`（北京时间串）；`data.sortEnd` 是下一页游标（实测 16 位纯数字）；**无关键词搜索接口**；「【」开头的重要性是启发式，不进 `importance` |
 | capabilities | `news.feed` × 全局 7×24 快讯（仅此一项） |
-| quality / limits | `live`（实测 124ms）；单页 20 条，累计保留 ≤ 200 条（最新在前） |
+| quality / limits | `live`（实测 124ms）；单页 = 请求的 `limit`（缺省 20、上限 50；上游按 `pageSize` 返回，实测 5 / 20 / 50 条各如数，没取满一页即 `hasMore:false`），累计保留 ≤ 200 条（最新在前） |
 | rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日；无条款 → 总纲默认；「东方财富」；**BLOCKED**（见 §6） |
 
 ### 4.4 jin10（MCP）
@@ -273,7 +273,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 条款证据 | 无接口条款；2022 下半年起强制 `Referer: https://finance.sina.com.cn`，缺失 403（S0 探测对照组实测）；官方合规替代：新浪财经智研平台 https://zyhub.finance.sina.cn（需 API Key） |
 | 允许用途 / 缓存 / 再分发 / 署名 | 无授权证据 |
 | 地域 / 认证 / HTTPS / 代理 | 面向中国大陆；免 Key + 强制 Referer；HTTPS（GB18030/GBK） |
-| 覆盖与映射 | §4.1 表；`hf_` 昨收 `[7]`、`fx_s` 昨收 `[5]`、`[10][11]` 禁用 |
+| 覆盖与映射 | §4.1 表；`hf_` 昨收 `[7]`、`fx_s` 昨收 `[5]`、`[10][11]` 禁用；`hf_` 今开 `[8]`（`[3]` 是卖价） |
 | 时间 / 延迟 / 单位 | 北京时间串；实测 88–206ms；报价无量 |
 | 限额与 reset | 未公开；403 证明存在主动反爬 |
 | schema / 游标 | 分时无游标；JSONP 需正则提取 |
@@ -293,7 +293,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 覆盖与映射 | §4.3 表（仅 news.feed）；`sortEnd` 游标字符集白名单 `[0-9A-Za-z ._,:+-]{1,64}` fail-closed |
 | 时间 / 延迟 / 单位 | showTime 北京时间；实测 124ms |
 | 限额与 reset | 未公开 |
-| schema / 游标 | `sortEnd`；`code!=='1'` 业务错误 |
+| schema / 游标 | `sortEnd`（本页末条的 `code`；`pageSize=limit`，实测 5 / 20 / 50）；`code!=='1'` 业务错误 |
 | 脱敏 fixture | 暂无；探测仅样本片段与计数 |
 | 真实 smoke | TECH-VERIFICATION：200（9673B，20 条，sortEnd=1796317030053210）；LIVE-SMOKE：翻页 20→40 条（游标 16 位数字） |
 | 风险 | 未授权调用内部接口（P0，违反其内容所有权条款的风险）；文本版权；importance 启发式无原始依据（本契约已置 null） |

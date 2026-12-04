@@ -9,10 +9,21 @@
  * 量单位：A 股口径=手。恒指/美指无 4h 深度窗口 → unavailable。 */
 "use strict";
 
-function mktTencentParseQt(raw, instrumentId, nowMs) {
+/* 代码位回校验（防串号）：返回行的 [2] 必须与请求代码对应——sh/sz/bj、hk 去市场前缀，us 前加「.」
+ * （usDJI → .DJI，2026-12-05 实测）。对不上就当这一行不是我们要的，不拿别的资产行顶替。 */
+function mktTencentExpectedQtCode(sym) {
+  const s = String(sym == null ? "" : sym);
+  if (/^(sh|sz|bj|hk)/.test(s)) return s.slice(2);
+  if (/^us/.test(s)) return "." + s.slice(2);
+  return null;
+}
+
+function mktTencentParseQt(raw, instrumentId, nowMs, sym) {
   const m = /="(.*)"/.exec(String(raw));
   if (!m) return null;
   const f = m[1].split("~");
+  const expected = mktTencentExpectedQtCode(sym);
+  if (expected != null && String(f[2] == null ? "" : f[2]) !== expected) return null;
   const price = provNum(f[3]);
   if (price == null || price <= 0) return null;
   const prev = provNum(f[4]);
@@ -114,7 +125,7 @@ function mktTencentCreate(instruments) {
     const rows = parseQtBlock(text);
     for (const r of rows) {
       if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
-      const q = mktTencentParseQt(r.raw, id, call.now);
+      const q = mktTencentParseQt(r.raw, id, call.now, sym);
       if (!q) throw mktErr("parse", "tencent quote: unparsable row");
       return { quotes: [q], providerTimestamp: q.providerTimestamp };
     }
@@ -140,7 +151,7 @@ function mktTencentCreate(instruments) {
       const s = symbols[i].toLowerCase();
       const raw = mktIsOwn(byCode, s);
       if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
-      const q = mktTencentParseQt(raw, ids[i], call.now);
+      const q = mktTencentParseQt(raw, ids[i], call.now, symbols[i]);
       if (!q) continue;
       quotes.push(q);
       if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;

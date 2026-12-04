@@ -380,17 +380,22 @@ function mktCreateService(deps) {
       /* news.search 的 range（24h / week）是本地过滤：金十的 search_flash 没有时间参数。没有发布时间的条目判断不了，保留。 */
       const windowMs = capability === "news.search" && q.params && q.params.range === "week" ? 7 * 86400e3
         : capability === "news.search" && q.params && q.params.range === "24h" ? 86400e3 : null;
-      const items = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      const allItems = (payload.items || []).filter((it) => windowMs == null || !it || it.publishedAt == null || fetchedAt - it.publishedAt <= windowMs);
+      /* limit 兜底（契约分册 §1：limit int[1,50]）：源自己按 limit 取页时这里不触发；源多给了才裁。
+       * 裁掉的条目在源游标之前——再拿这个游标续页会跳过它们，所以裁过就按「没有更多」处理（fail-closed）。 */
+      const limit = q.params && q.params.limit != null ? q.params.limit : null;
+      const trimmed = limit != null && allItems.length > limit;
+      const items = trimmed ? allItems.slice(0, limit) : allItems;
       return {
-        data: { items, hasMore: !!payload.hasMore },
+        data: { items, hasMore: trimmed ? false : !!payload.hasMore },
         status: "ok",
         missing: [],
-        warnings: [],
+        warnings: trimmed ? ["limit-trimmed"] : [],
         qualityWarnings: [],
         providerTimestamp: payload.providerTimestamp != null ? payload.providerTimestamp : fetchedAt,
         freshness: "live",
         tradingDate: null,
-        cursor: payload.cursor != null ? String(payload.cursor) : null,
+        cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
     return null;
