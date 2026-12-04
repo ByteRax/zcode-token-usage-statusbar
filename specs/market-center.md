@@ -162,7 +162,7 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 | `market_action` | `{ action, …args }`，动作白名单见下 | `{ ok, error?, data? }` |
 | 资源 `ui://market/state` | 无 | 与 `market_snapshot("overview")` 同形的投影，≤ 512KB |
 
-动作白名单：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group` `watch.set_chip`
+动作白名单（18 个，与架构分册 §4.2 一致）：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group`
 `chip.set` `refresh` `settings.update` `credential.set` `credential.clear` `cache.clear` `settings.reset`
 `news.more` `news.search` `calendar.filter` `draft.create` `probe` `mcp.set_enabled`。
 

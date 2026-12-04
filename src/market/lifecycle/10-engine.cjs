@@ -14,6 +14,7 @@ function mktCreateLifecycle(deps) {
   var intervals = (deps && deps.intervals) || {};
   var peerProbeMs = Number.isFinite(intervals.peerProbeMs) && intervals.peerProbeMs > 0 ? intervals.peerProbeMs : 5000;
   var ownerVerifyMs = Number.isFinite(intervals.ownerVerifyMs) && intervals.ownerVerifyMs > 0 ? intervals.ownerVerifyMs : 30000;
+  var electionProbeTimeoutMs = Number.isFinite(intervals.electionProbeTimeoutMs) && intervals.electionProbeTimeoutMs > 0 ? intervals.electionProbeTimeoutMs : 0; // 0 = 选举模块的缺省超时
 
   var disposed = false;
   var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30 };
@@ -167,12 +168,15 @@ function mktCreateLifecycle(deps) {
   // 失去所有权后的回归（§5.4「随后按 §5.2.6 转 peer」）：每个 peer 探测周期重走一次选举——继任者已写好
   // 描述符就以 peer 身份加入，没人接管就自己重新参选。模块关闭 / deactivate 即清。
   function startRejoinLoop() {
+    // 回归链直接调 startEngine()、不经过 activate()，所以必须自己看 wanted：deactivate() 不改 cfg.enabled，
+    // 少了这道判断，停用后在途选举作废收尾，控制权回到下面的 .then()，下一拍又排一次回归、重新落账 owner。
+    if (disposed || !wanted) return;
     armTimer("rejoin", peerProbeMs, function () {
-      if (disposed || !cfg.enabled || state.role !== "none") return;
+      if (disposed || !wanted || !cfg.enabled || state.role !== "none") return;
       startEngine().catch(function (e) {
         setState("none", "failed", mktScrubText(String((e && e.code) || "rejoin_failed")));
       }).then(function () {
-        if (!disposed && cfg.enabled && state.role === "none") startRejoinLoop();
+        if (!disposed && wanted && cfg.enabled && state.role === "none") startRejoinLoop();
       });
     });
   }
@@ -310,17 +314,21 @@ function mktCreateLifecycle(deps) {
       release: releaseGatewayBind,
       log: log,
       now: now,
+      probeTimeoutMs: electionProbeTimeoutMs || undefined,
+      cancelled: function () { return disposed || epoch !== electionEpoch; }, // 选举主流程每轮开头与探测返回后各问一次
     });
     if (epoch !== electionEpoch) {
-      // 选举在途时被停用 / 关总开关 / dispose：确认流程可能已经落账（监听 + owner 描述符），按 §5.4 的退场
-      // 流程原样收掉、不留僵尸 owner，状态保持调用方停用时留下的样子；调用方此刻仍要引擎运行（停用后立刻
-      // 又 activate，复用的正是这次在途启动）则按新代次重新参选
-      if (election.role === "owner") {
+      // 选举在途时被停用 / 关总开关 / dispose：统一走 §5.4 的退场流程——没落账时 fence 只是把 bind 入口已经建好的
+      // 服务实例停掉；确认流程若已落账（监听 + owner 描述符），顺带收掉监听并把自己的描述符写成 released，不留
+      // 僵尸 owner。角色与启停状态保持调用方停用时留下的样子（没落账时 reason 也保持）；调用方此刻仍要引擎
+      // 运行（停用后立刻又 activate，复用的正是这次在途启动）则按新代次重新参选
+      var landed = election.role === "owner";
+      if (landed) {
         ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
         generation = election.generation;
-        fence("election_cancelled");
         log.info(mktScrubText("market engine: election cancelled after confirm, released"));
       }
+      fence(landed ? "election_cancelled" : (state.reason || "election_cancelled"));
       if (disposed || !wanted) return;
       return startEngine();
     }

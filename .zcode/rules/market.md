@@ -53,9 +53,12 @@
   路径，再 close，再删占位。别在别处直接 `gateway.close()`；描述符收尾只走 `mktReleaseDescriptorIfOwn()`。选举前
   `mktPlaceholderHeal()` 自愈占位残留；端点路径上不是 socket（含活着的占位目录）一律不动、报 `endpoint_blocked`。
   写选举用例时 stale 端点要用真实死 socket（`deadSocketFile()`），别拿普通文件冒充——普通文件现在按规则不会被接管。
-- **在途选举可作废（选举代次 `electionEpoch`）**：`deactivate()` / 关总开关 / `dispose()` 都让代次 +1，bind 入口、listen 成功拍、
-  选举返回处各核一次；别在别处直接调 `mktElectOwner` / `bindGateway` 绕过代次（会回到「停用了却落账 owner」的僵尸状态）。测这个
-  窗口不用拖慢选举：`activate()` 之后同一拍 `deactivate()` 即可——探测死端点的 `ECONNREFUSED` 下一拍才回，选举必然还在途。
+- **在途选举可作废（选举代次 `electionEpoch` + `wanted`）**：`deactivate()` / 关总开关 / `dispose()` 都让代次 +1；选举主流程
+  每轮开头与探测返回后问 `cancelled()` 谓词，bind 入口、listen 成功拍、选举返回处再各核一次代次。别在别处直接调
+  `mktElectOwner` / `bindGateway` 绕过代次（会回到「停用了却落账 owner」的僵尸状态）。**凡是不经过 `activate()` 直接调
+  `startEngine()` 的路径（回归循环）都要自己看 `wanted`**——`deactivate()` 不改 `cfg.enabled`，只看 `cfg.enabled` 会在停用后
+  让引擎复活。测这个窗口不用拖慢选举：`activate()` 之后同一拍 `deactivate()` 即可——探测死端点的 `ECONNREFUSED` 下一拍才回，
+  选举必然还在途；回归链用 `intervals.peerProbeMs` / `electionProbeTimeoutMs` 调小，配一个只连不应答的假继任者。
 - **引擎不可用的错误码只从 `engineAbsentCode()` 取**：查询入口和 `refresh` / `cache.clear` / `probe` 共用；别再手写
   `cfg.market_enabled ? "unsupported" : "disabled"`（引擎未就绪会被谎报成 unsupported）。
 - **熔断键的凭据档按 `MKT_CREDENTIAL_PROFILES` 命名**：金十是 `jin10|…|jin10`，其它源才是 `anon`；测试里手写键写错会读到

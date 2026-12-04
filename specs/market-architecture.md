@@ -310,12 +310,16 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
    **绝不删除有监听者的 endpoint**——判定只认 connect 结果与 inode，不认文件 mtime / PID / 年龄。Windows 命名管道没有 stale 文件，本步整体跳过。
 6. peer 状态：不 bind、不写 `owner.json`；周期（5s）connect 探测；owner 失联（连续 2 次明确无监听）→ 回 4 参选。
 
-**在途选举可作废**（2026-12-04 复审跟进，MC-LC-24）：`deactivate()`、`applyConfig({enabled:false})`、`dispose()` 都让选举代次
-`electionEpoch` +1。bind 入口发现代次已变就不装配、不占端口，以 `ELECTION_CANCELLED` 回报，选举主流程立即收尾（不再清理端点、
-不再重试）；listen 成功的同一拍与选举返回处再各核一次代次——确认流程若已落账（监听 + owner 描述符），按 §5.4 的退场流程收掉
-并写 `released`，状态保持调用方停用时留下的样子。没有这一层时，停用只清得掉已就绪的角色，清不掉在途选举：确认流程照常落账，
-模块已关却还在当 owner（僵尸 owner），新实例还会去依附它。调用方在停用后立刻又 `activate()` 时等的是同一次在途启动，引擎据此
-在收尾后按新代次重新参选（`wanted` 标记：`activate` 置真，`deactivate` / 关总开关置假）。
+**在途选举可作废**（2026-12-04 复审跟进，MC-LC-24 / MC-LC-25）：`deactivate()`、`applyConfig({enabled:false})`、`dispose()` 都让
+选举代次 `electionEpoch` +1。选举主流程每轮开头与每次探测返回后问一次调用方的作废谓词（`cancelled()`，引擎实现为「已 dispose 或
+代次已变」），为真就以 `ELECTION_CANCELLED` 立即收尾——不清理端点、不重试、不再探测；bind 入口发现代次已变同样不装配、不占
+端口；listen 成功的同一拍与选举返回处再各核一次代次。选举返回处统一走 §5.4 的退场流程：没落账时只是把 bind 入口已建好的服务
+实例停掉；确认流程若已落账（监听 + owner 描述符），收掉监听并把自己的描述符写成 `released`，不留僵尸 owner。角色与启停状态
+（role / status）保持调用方停用时留下的样子，没落账时 reason 也保持，已落账的记 `election_cancelled`。没有这一层时，停用只清得
+掉已就绪的角色，清不掉在途选举：确认流程照常落账，模块已关却还在当 owner（僵尸 owner），新实例还会去依附它。
+调用方在停用后立刻又 `activate()` 时等的是同一次在途启动，引擎据此在收尾后按新代次重新参选（`wanted` 标记：`activate` 置真，
+`deactivate` / 关总开关置假）。**失去所有权后的回归循环（§5.2.6）直接调选举、不经过 `activate()`，两处守卫（定时器触发、
+收尾后是否再排）同样要看 `wanted`**——`deactivate()` 不改 `cfg.enabled`，只看 `cfg.enabled` 的回归循环会在停用后让引擎复活。
 
 ### 5.3 成为 owner 的前置条件（全部满足才开始任何采集）
 

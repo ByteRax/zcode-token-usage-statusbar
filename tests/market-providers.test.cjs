@@ -253,7 +253,7 @@ test("[MC-PROV-20] 腾讯 m5 真实跨日形态（320 根跨 9 个自然日）�
   await assert.rejects(() => run("1h", deadMinute), (e) => e.code === "invalid_data" && e.detail === "stale-time");
 });
 
-test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十同一守卫）：周末后首个清晨（最新一点 65h 前）与长假后（9 天前）不算序列已死；超过 16 个自然日才 stale-time；providerTimestamp 是上游最新一点", { timeout: 10000 }, async () => {
+test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十同一守卫）：多日休市（最新一点 73h 前，超过旧上限 48h）与长假后（9 天前）不算序列已死；超过 16 个自然日才 stale-time；providerTimestamp 是上游最新一点", { timeout: 10000 }, async () => {
   // 注入时钟 = 2026-12-04 16:00 +08。休市时上游返回的仍是最近一个交易日的序列；旧守卫（最新一点必须在 48h 内）
   // 会在周一清晨、长假之后把整次查询判成 invalid_data（计入瞬败、累计熔断）。
   const minuteNet = (day, m5) => fakeNet((url) => (url.indexOf("/minute/query") >= 0

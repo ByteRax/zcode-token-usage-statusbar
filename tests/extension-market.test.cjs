@@ -705,6 +705,8 @@ test("[MC-EXT-05b] 模块已启用而引擎尚未就绪：数据分节回 no_own
     assert.equal((await act({ action: "refresh", scope: "watchlist" })).error.code, "no_owner", "refresh");
     assert.equal((await act({ action: "cache.clear", confirm: true })).error.code, "no_owner", "cache.clear");
     assert.equal((await act({ action: "probe", providerId: "sina", capability: "quote.latest" })).error.code, "no_owner", "probe");
+    assert.equal((await act({ action: "probe", providerId: "sina", capability: "quote.latest" })).error.code, "no_owner",
+      "引擎未就绪的探测不消耗冷却：紧接着再探仍回 no_owner，不是 rate_limit");
     await h.ctx.settings.update({ values: { market_enabled: false } });
     await flush();
     assert.equal((await run()).error.code, "disabled", "模块关闭才是 disabled");

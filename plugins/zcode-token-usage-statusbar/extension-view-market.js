@@ -273,6 +273,7 @@
           budget: "预算", used: "已用", day: "今日",
           err_disabled: "行情模块未启用", err_no_owner: "引擎未就绪（多实例竞争或未启动）",
           err_unconfigured: "数据源未配置凭据", err_unsupported: "该能力当前数据源不支持",
+          err_engine_load_failed: "行情引擎加载失败（market-engine.cjs 缺失或损坏），其它功能不受影响",
           err_auth: "凭据无效或已过期", err_quota: "数据源额度不足", err_rate_limit: "已限流，稍后自动恢复",
           err_timeout: "请求超时", err_network: "网络异常", err_http: "服务返回错误", err_parse: "响应解析失败",
           err_invalid_data: "数据校验未通过", err_stale: "仅有过期数据", err_budget: "本地日预算已用尽",
@@ -332,6 +333,7 @@
           budget: "Budget", used: "used", day: "today",
           err_disabled: "Market module is off", err_no_owner: "Engine not ready",
           err_unconfigured: "Source credential is not configured", err_unsupported: "Not supported by current sources",
+          err_engine_load_failed: "Market engine failed to load (market-engine.cjs missing or damaged); other features are unaffected",
           err_auth: "Credential invalid or expired", err_quota: "Source quota exhausted", err_rate_limit: "Rate limited; will retry later",
           err_timeout: "Timed out", err_network: "Network problem", err_http: "Server error", err_parse: "Parse failed",
           err_invalid_data: "Data validation failed", err_stale: "Only stale data available", err_budget: "Local daily budget used up",
@@ -371,6 +373,11 @@
       function errText(err) {
         if (!err) return "";
         var code = err.code || "unknown";
+        // 冻结表里引擎文件加载失败与「数据源不支持」同为 unsupported，靠 message 区分：前者不是说数据源的问题
+        if (code === "unsupported" && err.message === "load_failed") {
+          var engineLabel = t("err_engine_load_failed");
+          if (engineLabel !== "err_engine_load_failed") return engineLabel;
+        }
         var key = "err_" + code;
         var label = t(key);
         if (label !== key) return label;

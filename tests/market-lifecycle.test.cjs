@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const net = require("node:net");
 
 const { loadMarketGw, buildMarketGwBundleSource } = require("./helpers/market-gw-load.cjs");
 
@@ -1062,4 +1063,82 @@ test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举�
   assert.strictEqual(L4.state().role, "none", "dispose 后不得落账 owner");
   assert.strictEqual(serverHandleCount(), handlesBefore, "dispose 后零遗留监听");
   cleanup(L4, d4);
+});
+
+test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——作废后不再探测、不再排回归定时器，状态停在停用时留下的样子；继任者的描述符与端点不动", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc25");
+  const ep = endpointOf(dir);
+  const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60, electionProbeTimeoutMs: 80 } });
+  // 「继任者」：在原路径监听但永不应答握手 → 回归链的选举每次探测都要等到超时，在途窗口足够宽
+  const successor = net.createServer((sock) => { sock.on("error", () => {}); sock.resume(); });
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    fs.renameSync(ep, ep + ".stale.moved-by-successor");
+    await new Promise((resolve) => successor.listen(ep, resolve));
+    fs.writeFileSync(
+      path.join(marketDirOf(dir), "owner.json"),
+      JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "successor", generation: 2, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
+      { mode: 0o600 }
+    );
+    const inoSuccessor = fs.statSync(ep).ino;
+    const out = await L.refresh({ scope: "chip" });   // 触发自证失败 → 失去所有权 → 回归循环
+    assert.strictEqual(out[0].error.code, "no_owner");
+    assert.strictEqual(L.state().role, "none");
+    await wait(120);                                   // 回归定时器（60ms）已触发，选举卡在探测继任者（80ms 超时）
+    L.deactivate();                                    // 选举在途时停用
+    assert.strictEqual(L.state().reason, "deactivated");
+    await wait(400);                                   // 在途选举此时已按作废收尾
+    assert.strictEqual(L.__diag().timers, 0, "作废收尾后不再排回归定时器");
+    await wait(2600);                                  // 远超一轮完整选举（4 次探测 + 退避）加一个回归周期
+    const st = L.state();
+    assert.strictEqual(st.role, "none", "停用后引擎不得经回归链复活、重新落账 owner");
+    assert.strictEqual(st.reason, "deactivated", "状态保持停用时留下的样子，不被选举失败态覆盖");
+    assert.strictEqual(L.__diag().timers, 0);
+    assert.strictEqual(readDescriptor(dir).instanceId, "successor", "没动继任者的描述符");
+    assert.strictEqual(fs.statSync(ep).ino, inoSuccessor, "没动继任者的端点");
+  } finally {
+    L.dispose();
+    await new Promise((resolve) => successor.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-26] listen 已发起、尚未成功的那一拍关总开关：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，状态停在 disabled", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc26");
+  const ep = endpointOf(dir);
+  const L = makeLifecycle(dir);
+  // 在 server.listen() 被调用的同一拍里关总开关：此时服务实例已由 bind 入口建好并 enable，端口还没 listen 成功——
+  // 这是「作废收尾」里唯一会出现「服务已建、角色未落账」的窗口；从测试代码里用定时器去卡这一拍卡不准，所以挂在这里
+  const realListen = net.Server.prototype.listen;
+  let fire = null;
+  net.Server.prototype.listen = function () {
+    const r = realListen.apply(this, arguments);
+    if (fire) { const f = fire; fire = null; f(); }
+    return r;
+  };
+  try {
+    const handlesBefore = serverHandleCount();
+    fire = () => L.applyConfig({ enabled: false });
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    const st = L.state();
+    assert.strictEqual(st.role, "none", "关总开关后不得落账 owner");
+    assert.strictEqual(st.status, "disabled");
+    const svc = gw.lastService();
+    assert.ok(svc && svc.calls.some((c) => c[0] === "enable"), "前提：服务实例确实在 listen 之前就建好并启用了（否则测不到目标分支）");
+    assert.strictEqual(svc.enabled, false, "作废收尾把已建好的服务实例停掉");
+    assert.strictEqual(svc.calls.filter((c) => c[0] === "disable").length, 1, "恰好停一次");
+    assert.strictEqual(serverHandleCount(), handlesBefore, "刚占的端口按退场流程收掉，零遗留监听");
+    assert.strictEqual(L.__diag().timers, 0, "零定时器");
+    assert.ok(!fs.existsSync(ep), "端口路径没留下 socket，也没留下占位目录");
+    assert.ok(!fs.existsSync(path.join(marketDirOf(dir), "owner.json")), "没写描述符");
+    const off = await L.query({ capability: "quote.latest" });
+    assert.strictEqual(off.error.code, "disabled", "停掉之后查询按关闭口径应答");
+  } finally {
+    net.Server.prototype.listen = realListen;
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

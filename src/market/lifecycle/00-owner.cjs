@@ -364,7 +364,8 @@ async function mktConfirmOwnership(ctx) {
   return { ok: true, generation: generation, ino: ino };
 }
 
-// ---- 选举主流程（§5.2）。opts = { dir, endpoint, instanceId, token, bind, release, log, now, probeTimeoutMs }
+// ---- 选举主流程（§5.2）。opts = { dir, endpoint, instanceId, token, bind, release, log, now, probeTimeoutMs, cancelled }
+// cancelled(): 调用方的作废谓词——真则立即以 ELECTION_CANCELLED 收尾，不动任何文件、不再探测或参选
 // bind(): () => Promise<{ ok:true } | { ok:false, code }> —— 由引擎提供（装配网关并 listen）
 // release(): () => void —— bind 成功后确认失败时的回滚（引擎关网关）
 // → { role:"owner", endpoint, generation, ino, token } | { role:"peer", endpoint, generation, instanceId }
@@ -379,6 +380,7 @@ async function mktElectOwner(opts) {
   var now = typeof opts.now === "function" ? opts.now : Date.now;
   var probeTimeoutMs = Number.isFinite(opts.probeTimeoutMs) && opts.probeTimeoutMs > 0 ? opts.probeTimeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
   var isWin = mktIsWindows();
+  var cancelled = typeof opts.cancelled === "function" ? opts.cancelled : null;
 
   async function tryConfirm(generationBase) {
     var confirmed = await mktConfirmOwnership({ dir: dir, endpoint: endpoint, instanceId: instanceId, token: token, generationBase: generationBase, now: now });
@@ -389,11 +391,13 @@ async function mktElectOwner(opts) {
   }
 
   for (var round = 0; round < MKT_ELECTION_ROUNDS; round++) {
+    if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; // 每轮开头：在途期间被作废就不动文件、不参选
     if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
     // 2. 读描述符并探测现存 owner
     var desc = mktReadDescriptor(dir);
     if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
       var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+      if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; // 探测返回后再核：作废后不去清理端点
       if (probe.alive) {
         if (probe.reply && probe.reply.instanceId === desc.instanceId) {
           return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };

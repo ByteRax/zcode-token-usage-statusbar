@@ -691,9 +691,10 @@ function createMarketMount(ctx, deps) {
   async function queryEngine(query) {
     const L = engine.active ? engine.L : null;
     if (!L || typeof L.query !== "function") {
-      const code = engineAbsentCode();
+      // 引擎在而缺 query 方法（理论场景：门面恒有 query）才是 unsupported，与动作入口同款
+      const code = L ? "unsupported" : engineAbsentCode();
       return { data: null, source: null, timing: null, quality: null, generation: engine.generation,
-        error: { code, message: engine.failed ? "load_failed" : "engine-not-active" } };
+        error: { code, message: engine.failed ? "load_failed" : L ? "query-unavailable" : "engine-not-active" } };
     }
     try {
       return await L.query(Object.assign({ requestId: nextReqId("snap") }, query));
