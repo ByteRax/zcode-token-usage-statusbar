@@ -157,7 +157,11 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 circuit:{state, openUntil|null, halfOpenProbe}, budget:{used, limit, day}, usage:{day, counts}}],
 counters:{queries, upstreamRequests, cacheHits, failures, inflight, queued},
 latency:{p50Ms, p95Ms|null}, updatedAt}`——P50/P95 用有界环形样本（256），**零样本为 `null`**，
-明确无未知冒充。所有字段脱敏，不含凭据与 URL。
+明确无未知冒充。所有字段脱敏，不含凭据与 URL。`providers` 只列**已登记**的源（全部 BLOCKED 时为
+`[]`）。经网关 `health` 应答或 `L.health()` 取得时另带 owner 视图：`role:"owner"`、`owner.instanceId`
+（描述符里的实例身份）、`gateway:{accepted, connections, handshakeOk, requests, busy, unauthorized,
+bad_version, bad_frame, frame_too_large, stale_generation, response_too_large, idle_closed, aborted,
+rejected, listening}`（快拒计数，架构分册 §6）。
 
 ## 4. 数据源 manifest（四源）
 
@@ -174,8 +178,8 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 端点 | 报价 `https://hq.sinajs.cn/list=<逗号分隔>`（GBK/GB18030）；分时 `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_<sym>=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=<sym>`（GBK，JSONP 包裹） |
 | 请求头 | **必须 `Referer: https://finance.sina.com.cn`**，缺失一律 403（S0 探测对照组实测：无 Referer → 403，5.07s） |
 | 字段序与坑点 | `hf_`：`[0]`现价 `[1]`昨收 `[3]`今开 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`昨结 `[12]`日期 `[13]`名称。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
-| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD（spot）＋9 个 fx_pair＋HSI}；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, CL, BRN, NG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
-| quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；分时无游标（当日 only） |
+| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD（spot）＋9 个 fx_pair＋HSI}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 XAUUSD / XAGUSD / USDJPY / USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它们）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, CL, BRN, NG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
+| quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；批量逐行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项（服务层标 missing → `partial`），不留伪造行；全部无可用行 → `parse`；分时无游标（当日 only） |
 | rateLimit / cachePolicy | 未公开——本地预算 3000 次/日/能力（总纲 §6）；cachePolicy：无条款 → 按总纲 TTL 默认下限执行，不持久化、不再分发 |
 | attribution / admission | 「新浪财经」；**BLOCKED**（见 §6） |
 

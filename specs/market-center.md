@@ -89,6 +89,8 @@ service.refresh(scope)            // 手动刷新：绕过 L2 TTL，不绕过熔
 service.health()                  // → HealthSnapshot
 service.applyConfig(cfg)          // 校验后的配置；变更即代际 fence（只影响相关凭据档）
 service.setCredential(profileId, value|null)
+service.clearCache()              // 同步、幂等：清 L2 与 last-good；不动预算与熔断、不发请求
+service.probe(providerId, capability)  // → Promise<MarketResult>；诊断探测（细则见引擎分册 §2.4）
 service.dispose()                 // 同步、幂等：disable + 释放全部资源
 // demand = { subscriberId, generation, visibility:"visible"|"background"|"hidden",
 //            capabilities:[…], ids:[instrumentId…], priority:0|1, expiresAt: epochMs|null }
@@ -281,7 +283,8 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | `MC-CORE` | 资产身份、类型校验、清洗、时间 | G07 G10 |
 | `MC-XPORT` | 白名单、重定向、DNS 守卫、大小上限、deadline | G10 |
 | `MC-PROV` | 各源解析语义、字段缺失、游标绑定、manifest 精确能力 | G07 G08 |
-| `MC-SVC` | SingleFlight、缓存与 last-good、熔断三态、并发与 deadline、预算、代际 | G06 G08 G09 |
+| `MC-SVC` | SingleFlight、缓存与 last-good、熔断三态、并发与 deadline、预算、代际、诊断探测与清缓存 | G06 G08 G09 |
+| `MC-PROD` | 真实产物集成（零桩）：导出形状、全 BLOCKED fail-closed、真套接字网关、命令行退出码、挂载层 + 真实引擎 | G01 G03 G06 G08 G10 G14 G15 G19 |
 | `MC-GW` | 握手、权限、帧上限、代际、快拒绝 | G03 G10 |
 | `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
 | `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、草稿、激活零外网 | G01 G04 G11 G14 G15 |

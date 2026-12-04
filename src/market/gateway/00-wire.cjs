@@ -47,12 +47,29 @@ function mktGwIsPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+// core 的 mktIsOwn 是「查表取值」（值可能是 false / 0 / null）；判断「有没有这个键」必须用本函数。
+// 拿 mktIsOwn 当布尔用，值为 false 的键会被当成不存在——白名单键被跳过、总开关关不掉都出自这里。
+function mktGwHasOwn(obj, key) {
+  return obj !== null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+// 健康快照的 owner 视图：服务层不知道实例身份，role / owner.instanceId / gateway 诊断块
+// （快拒计数，架构分册 §6）由网关应答与 lifecycle 的 health() 共用这一处补齐。
+function mktGwOwnerHealthView(snap, instanceId, gatewayStats) {
+  if (!mktGwIsPlainObject(snap)) return snap;
+  var owner = mktGwIsPlainObject(snap.owner) ? Object.assign({}, snap.owner) : {};
+  if (owner.instanceId == null) owner.instanceId = instanceId;
+  var out = Object.assign({}, snap, { role: "owner", owner: owner });
+  if (gatewayStats) out.gateway = Object.assign({}, gatewayStats);
+  return out;
+}
+
 // 未知键拒绝（§6.1 字段白名单）
 function mktGwCheckKeys(obj, allowed) {
   var keys = Object.keys(obj);
   for (var i = 0; i < keys.length; i++) {
-    if (!mktIsOwn(obj, keys[i])) continue;
-    if (!mktIsOwn(allowed, keys[i])) return false;
+    if (!mktGwHasOwn(obj, keys[i])) continue;
+    if (!mktGwHasOwn(allowed, keys[i])) return false;
   }
   return true;
 }
@@ -108,12 +125,12 @@ function mktGwParseRequest(line) {
   }
   if (!mktIsOwn(MKT_GW_ACTIONS, obj.action)) return { ok: false, error: "bad_frame", id: id };
   if (obj.action === "query" && !mktGwIsPlainObject(obj.query)) return { ok: false, error: "bad_frame", id: id };
-  if (mktIsOwn(obj, "leaseMs") && (typeof obj.leaseMs !== "number" || !Number.isFinite(obj.leaseMs) || obj.leaseMs < 0 || obj.leaseMs > MKT_GW_LEASE_MAX_MS)) {
+  if (mktGwHasOwn(obj, "leaseMs") && (typeof obj.leaseMs !== "number" || !Number.isFinite(obj.leaseMs) || obj.leaseMs < 0 || obj.leaseMs > MKT_GW_LEASE_MAX_MS)) {
     return { ok: false, error: "bad_frame", id: id };
   }
   var out = { ok: true, id: id, generation: obj.generation, action: obj.action };
   if (obj.action === "query") out.query = obj.query;
-  if (mktIsOwn(obj, "leaseMs")) out.leaseMs = obj.leaseMs;
+  if (mktGwHasOwn(obj, "leaseMs")) out.leaseMs = obj.leaseMs;
   return out;
 }
 

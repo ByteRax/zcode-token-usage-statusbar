@@ -38,6 +38,10 @@ function mktCreateService(deps) {
   const demands = new Map();         // subscriberId → demand
   const newsPages = new Map();       // queryHash → {providerId, cursor, hasMore, generation}
   let subSeq = 0;
+  let probeNotBefore = 0;           // 诊断探测冷却到期时刻（service.probe）
+
+  const SVC_PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+  const SVC_PROBE_COOLDOWN_MS = 60 * 1000;
 
   const router = mktCreateRouter({
     now,
@@ -453,6 +457,7 @@ function mktCreateService(deps) {
         deadlineAt: ctx.deadlineAt,
         qualityRequirement: q.qualityRequirement,
         cursorBinding: newsBindingFor(q, capability, ck),
+        probe: q.probe ? { providerId: q.probe } : null,
         fenceSnapshot,
       });
 
@@ -523,6 +528,7 @@ function mktCreateService(deps) {
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     const settleProfile = chainProfileOf(capability);
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
+    if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
       cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
@@ -795,6 +801,52 @@ function mktCreateService(deps) {
     newsPages.clear();
   }
 
+  /* 清空 L2 缓存与 last-good（诊断页「清空缓存」）：同步、幂等；不动本地日预算、
+   * 不动熔断状态、不发任何请求。 */
+  function clearCache() {
+    cache.clear();
+  }
+
+  /* 诊断页「测试连接」：用户显式触发的有界单次探测。只对指定的 (provider, capability)
+   * 发一次请求，绕过熔断 OPEN 与 quota 暂停（quota 暂停只有两条恢复路径：凭据变更，
+   * 或这里探测成功）；不绕过 auth 冻结、预算、并发闸与 deadline。失败按常规记账。
+   * 冷却 60 秒内重复触发回 rate_limit（带 retryAt），不让诊断页变成绕过限流的口子。 */
+  async function probe(providerIdArg, capabilityArg) {
+    metrics.counters.queries++;
+    if (disposed || !enabled) return errorResult("disabled", "market module disabled");
+    const providerId = String(providerIdArg == null ? "" : providerIdArg);
+    const capability = String(capabilityArg == null ? "" : capabilityArg);
+    if (SVC_PROBE_CAPABILITIES.indexOf(capability) < 0) return errorResult("unsupported", "capability not probeable", { providerId });
+    const p = registry.providers.find((x) => x.id === providerId);
+    if (!p) return errorResult("unsupported", "provider not registered", { providerId });
+    if (enabledSet[providerId] !== true) return errorResult("disabled", "provider disabled", { providerId });
+    let instrumentId = null;
+    if (capability === "quote.latest" || capability === "chart.intraday") {
+      instrumentId = MKT_DEFAULT_WATCHLIST.find((id) => p.declares(capability, id)) || null;
+      if (!instrumentId) return errorResult("unsupported", "provider declares no instrument for " + capability, { providerId });
+    }
+    const t0 = now();
+    if (t0 < probeNotBefore) return errorResult("rate_limit", "probe cooling down", { providerId, retryAt: probeNotBefore });
+    probeNotBefore = t0 + SVC_PROBE_COOLDOWN_MS;
+    const q = {
+      capability,
+      instrumentId,
+      params: capability === "chart.intraday" ? { range: "1d" }
+        : capability === "calendar.economic" ? { range: "today" } : {},
+      qualityRequirement: null,
+      probe: providerId,
+    };
+    const r = await runPipeline(q, capability, cacheKeyOf(capability, q), null, {
+      signal: null,
+      deadlineAt: t0 + MKT_LIMITS.queryTotalMs,
+      priority: 1,
+      visibility: "visible",
+    });
+    /* 探测只回报这次请求本身：失败不拿 last-good 顶替。 */
+    if (r.error) return errorResult(r.error.code, r.error.message, { providerId, retryAt: r.retryAt });
+    return r;
+  }
+
   /* ---------- health ---------- */
 
   function health() {
@@ -867,6 +919,8 @@ function mktCreateService(deps) {
     health,
     applyConfig,
     setCredential,
+    clearCache,
+    probe,
     dispose,
     __internals,
   };

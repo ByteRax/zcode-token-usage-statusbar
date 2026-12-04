@@ -105,6 +105,7 @@ function buildService(providers, opts) {
     config: { providers: providersCfg, refreshBaseSeconds: o.refreshBaseSeconds },
     transport: { fetch() { throw new Error("real network must not be used"); } },
     onEvent: o.onEvent || null,
+    budgetStore: o.budgetStore || null,
   });
   svc.enable();
   return svc;
@@ -987,4 +988,165 @@ test("[MC-SVC-29] 需求租约 expiresAt 过期回收；unsubscribe 立即生效
   assert.equal(svc.__internals().scheduler.demandCount(), 0, "unsubscribe 立即回收");
   svc.dispose();
   sched.dispose();
+});
+
+/* ---------- 诊断 probe 与 clearCache（MC-SVC-30..33） ---------- */
+
+test("[MC-SVC-30] probe：绕过熔断 OPEN 发出请求并回到 CLOSED；冷却 60s 内再点回 rate_limit 且零请求", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(req) { return quotePayload(req.instrumentId, 11, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  pa.state.ok = false;
+  pa.state.failCode = "network";
+  for (let i = 0; i < 3; i++) await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "o" + i }, { bypassTtl: true });
+  assert.equal(svc.health().providers[0].circuit.state, "open", "3 次瞬败后 health 应报 OPEN");
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "o4" }, { bypassTtl: true });
+  assert.equal(pa.state.calls, 3, "OPEN 冷却内普通查询零请求");
+  pa.state.ok = true;
+  const pr = await svc.probe("pa", "quote.latest");
+  assert.equal(pr.error, null);
+  assert.equal(pr.source.providerId, "pa");
+  assert.equal(pr.data.instrumentId, XAU);
+  assert.equal(pa.state.calls, 4, "probe 在 OPEN 期间照样发出");
+  assert.equal(pa.state.lastRequest.capability, "quote.latest");
+  assert.equal(svc.health().providers[0].circuit.state, "closed", "探测成功回到 CLOSED");
+  const after = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "o5" }, { bypassTtl: true });
+  assert.equal(after.error, null, "熔断解除后普通查询恢复");
+  assert.equal(pa.state.calls, 5);
+  const cool = await svc.probe("pa", "quote.latest");
+  assert.equal(cool.error.code, "rate_limit");
+  assert.equal(cool.error.retryAt, clock + 60 * 1000, "retryAt = 冷却到期时刻");
+  assert.equal(pa.state.calls, 5, "冷却内零请求");
+  clock += 60 * 1000;
+  const again = await svc.probe("pa", "quote.latest");
+  assert.equal(again.error, null, "冷却到期可再探");
+  svc.dispose();
+});
+
+test("[MC-SVC-31] probe：quota 暂停的第二条恢复路径——上游恢复后 probe 成功即解除，无需换凭据", { timeout: 10000 }, async () => {
+  let clock = T0;
+  let upstreamOk = false;
+  const jn = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute(request, call) {
+      if (call.credential !== "k") throw m.mktErr("auth", "bad key");
+      if (!upstreamOk) throw m.mktErr("quota", "额度用尽");
+      return quotePayload(XAU, 9, clock);
+    },
+  });
+  const svc = buildService([jn], { now: () => clock });
+  svc.setCredential("jin10", "k");
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
+  assert.equal(r1.error.code, "quota");
+  assert.equal(svc.health().providers[0].circuit.state, "frozen-quota");
+  clock += 24 * 3600 * 1000;
+  await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q2" }, { bypassTtl: true });
+  assert.equal(jn.state.calls, 1, "暂停期间普通查询零请求（换日不解锁）");
+  const still = await svc.probe("jin10", "quote.latest");
+  assert.equal(still.error.code, "quota", "探测失败不拿 last-good 顶替，照实回报");
+  assert.equal(still.data, null);
+  assert.equal(jn.state.calls, 2, "probe 绕过 quota 暂停发出请求");
+  assert.equal(svc.health().providers[0].circuit.state, "frozen-quota", "probe 失败：暂停保持");
+  upstreamOk = true;                             // 上游额度恢复（凭据没变，不会触发凭据变更恢复）
+  clock += 60 * 1000;
+  const ok = await svc.probe("jin10", "quote.latest");
+  assert.equal(ok.error, null);
+  assert.equal(jn.state.calls, 3);
+  assert.equal(svc.health().providers[0].circuit.state, "closed", "probe 成功：解除 quota 暂停");
+  const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q3" }, { bypassTtl: true });
+  assert.equal(r3.error, null, "解除后普通查询恢复");
+  svc.dispose();
+});
+
+test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预算；未登记、未启用、不可探测与模块关闭各自回码", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("jin10", {
+    priority: 1, authType: "bearer",
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }, { capability: "quote.batch", instrumentIds: [XAU] }],
+    async execute(request, call) {
+      if (call.credential !== "good") throw m.mktErr("auth", "bad key");
+      if (pa.state.failCode === "rate_limit") throw m.mktErr("rate_limit", "rate limited", { retryAfterMs: 5000 });
+      return quotePayload(request.instrumentId || XAU, 5, clock);
+    },
+  });
+  // 预算用尽的形态由持久化快照灌入：全局日预算已到 5000（当日）
+  const budgetStore = { loaded: null, load() { return this.loaded; }, save() {} };
+  const svc = buildService([pa], { now: () => clock, budgetStore });
+  // 凭据型数据源用真实 id jin10（凭据档表只认四个真实源 id）；未登记的源 / 不可探测的能力
+  assert.equal((await svc.probe("nope", "quote.latest")).error.code, "unsupported");
+  assert.equal((await svc.probe("jin10", "quote.batch")).error.code, "unsupported");
+  // auth 冻结不绕过：零额外请求
+  svc.setCredential("jin10", "bad");
+  const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
+  assert.equal(r1.error.code, "auth");
+  assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
+  const p1 = await svc.probe("jin10", "quote.latest");
+  assert.equal(p1.error.code, "unavailable");
+  assert.equal(pa.state.calls, 1, "auth 冻结期间 probe 零请求");
+  assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
+  // 换凭据解除后：429 冻结同样不绕过
+  svc.setCredential("jin10", "good");
+  clock += 60 * 1000;
+  pa.state.failCode = "rate_limit";
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a2" }, { bypassTtl: true });
+  assert.equal(r2.error.code, "rate_limit");
+  const p2 = await svc.probe("jin10", "quote.latest");
+  assert.equal(p2.error.code, "unavailable");
+  assert.equal(pa.state.calls, 2, "Retry-After 内 probe 零请求");
+  // 预算不绕过：全局日预算用尽。形态由持久化快照灌入（只在启动时读一次），另起一个服务实例
+  clock += 60 * 1000;
+  pa.state.failCode = "";
+  budgetStore.loaded = { day: new Date(clock + 8 * 3600e3).toISOString().slice(0, 10), global: 5000, providers: {} };
+  svc.dispose();
+  const svc2 = buildService([pa], { now: () => clock, budgetStore });
+  svc2.setCredential("jin10", "good");
+  assert.equal(svc2.__internals().budget.totalUsed(), 5000);
+  const p3 = await svc2.probe("jin10", "quote.latest");
+  assert.equal(p3.error.code, "unavailable");
+  assert.equal(pa.state.calls, 2, "预算用尽 probe 零请求");
+  // 源被配置关闭 / 模块关闭
+  svc2.applyConfig({ providers: { pa: { enabled: false } } });
+  assert.equal((await svc2.probe("jin10", "quote.latest")).error.code, "disabled");
+  svc2.applyConfig({ providers: { pa: { enabled: true } } });
+  svc2.disable();
+  assert.equal((await svc2.probe("jin10", "quote.latest")).error.code, "disabled");
+  assert.equal(pa.state.calls, 2);
+  svc2.dispose();
+});
+
+test("[MC-SVC-33] clearCache：同步清空 L2 与 last-good；不动预算与熔断；零请求；幂等", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 21, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c1" }, { bypassTtl: true });
+  assert.equal(r.error, null);
+  const cache = svc.__internals().cache;
+  const lgKey = "quote.latest|" + XAU;
+  assert.ok(cache.get("quote", XAU, 60 * 1000), "L2 有缓存");
+  assert.ok(cache.getLastGood(lgKey), "last-good 有缓存");
+  const usedBefore = svc.__internals().budget.totalUsed();
+  assert.equal(usedBefore, 1);
+  const out = svc.clearCache();                  // 同步
+  assert.equal(out, undefined);
+  svc.clearCache();                              // 幂等
+  assert.equal(cache.get("quote", XAU, 60 * 1000), null, "L2 已清空");
+  assert.equal(cache.getLastGood(lgKey), null, "last-good 已清空");
+  assert.equal(svc.__internals().budget.totalUsed(), 1, "本地日预算计数不动");
+  assert.equal(pa.state.calls, 1, "clearCache 零请求");
+  // 清空后下一次查询重新取数（不拿已清掉的 last-good 顶替）
+  pa.state.ok = false;
+  pa.state.failCode = "network";
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2" }, { bypassTtl: true });
+  assert.equal(r2.error.code, "network");
+  assert.equal(r2.data, null, "last-good 已清空，失败不回旧数据");
+  svc.dispose();
 });

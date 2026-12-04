@@ -24,9 +24,12 @@ function mktCreateRouter(env) {
   function chainFor(capability, request) {
     const registry = registryGet();
     const enabled = enabledGet();
-    const order = registry.routes && registry.routes[capability] ? registry.routes[capability] : [];
     const byId = new Map();
     for (const p of registry.providers) byId.set(p.id, p);
+    /* 诊断探测（service.probe）：链只含指定的那一个源；仍须已启用且声明了该能力。 */
+    const order = request.probe
+      ? (byId.get(request.probe.providerId) ? [request.probe.providerId] : [])
+      : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
     for (const pid of order) {
       const p = byId.get(pid);
@@ -60,7 +63,9 @@ function mktCreateRouter(env) {
       const market = request.instrument ? request.instrument.market : "global";
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
-      if (!g.allowed) {
+      /* 诊断探测绕过熔断 OPEN 与 quota 暂停（这正是它的用途）；auth 冻结与限流冻结不绕过。 */
+      const probeBypass = !!request.probe && (g.detail === "circuit-open" || g.detail === "quota-paused");
+      if (!g.allowed && !probeBypass) {
         lastErr = mktErr("unavailable", "provider unavailable", { detail: g.detail || "circuit-open" });
         if (g.retryAt != null) lastErr.retryAt = g.retryAt;
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);

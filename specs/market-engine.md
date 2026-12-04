@@ -73,6 +73,17 @@
   **不重置真实服务端限额**（总纲 §4.1 硬规则）。
 - `quota` 暂停：进入后无自动解锁锚点——旧草案「北京时间次日 0 点自动解除」**删除**；恢复条件仅两个：
   凭据变更、或诊断页 `probe` 动作用户显式触发（有界、记数）。恢复后首个结果照常过校验。
+- **诊断探测 `service.probe(providerId, capability)`**（挂载层 `probe` 动作 → `L.probe` → 本方法）：
+  只对指定的 `(provider, capability)` 发一次请求，候选链只含该源（仍须已启用且声明了该能力；未准入的源
+  不在登记表里 → `unsupported`，不「发一次试试」）。**绕过**熔断 OPEN 与 `quota` 暂停——这是 `quota`
+  暂停的第二条恢复路径（上游额度恢复而凭据未变时，只有它能解锁）；**不绕过** `auth` 冻结、`rate_limit`
+  冻结、本地预算、并发闸与 deadline（这些闸门拦下时零请求，回 `unavailable`）。探测成功即解除该凭据档的
+  `auth` / `quota` 冻结并回 CLOSED；失败照常规记账，且**不拿 last-good 顶替**（`data:null` + 真实错误码）。
+  冷却 60 秒内重复触发回 `rate_limit`（带 `retryAt`），不让诊断页成为绕过限流的口子。可探测能力：
+  `quote.latest` `chart.intraday` `calendar.economic` `news.feed` `news.search`（前两个取默认自选里该源
+  声明的首个资产）。网关协议没有 `probe` 动作：**peer** 实例的探测按普通 `query` 代理到 owner（无绕过，
+  `providerId` 不外发），只作连通性诊断。
+- **清缓存 `service.clearCache()`**：同步、幂等，清 L2 与 last-good；不动本地日预算、不动熔断状态、不发请求。
 - `rate_limit`：冻结到 `Retry-After`（缺省 60s），`error.retryAt` 带回；到期自动回 CLOSED 计数清零。
 
 ### 2.5 调度与需求
@@ -140,7 +151,7 @@ module.exports = {
   PROVIDER_ADMISSION, // 准入登记的只读快照（冻结数组），供挂载层在模块关闭时显示数据源准入状态
   PROTOCOL_VERSION,   // 网关协议版本，当前 1（总纲 §4.2 的 "v":1）
   createMarketLifecycle,  // (deps) → L（总纲 §4.1b 的全部方法，含 clearCache）：owner 选举 + 引擎装配 + 网关
-  connectGateway,         // (endpoint, {auth, role, instanceId, timeoutMs}) → 一次性客户端 {handshake, request, close}
+  connectGateway,         // (endpoint, {auth, role, instanceId, timeoutMs}) → 一次性客户端 {hello, request, close}
 };
 ```
 
@@ -151,7 +162,7 @@ module.exports = {
     抽测、准入登记 fail-closed 断言（全 BLOCKED 时 provider 注册数 = 0、任一 query 返回 `unavailable`
     且零网络调用）。退出码：0 通过 / 2 失败。零联网、零写盘。
   - `node market-engine.cjs --health --dir <market 目录>`（或 `--socket <端点路径>`）——经网关握手（`role:"peer"`）发 `health` 动作，
-    打印脱敏 JSON；网关不可达 / 认证失败 / 代际不符分别退出码 3 / 4 / 5。**不绕过网关直连引擎**。
+    打印 JSON（不进日志脱敏 `mktScrubText`——那会把输出截到 200 字符；`JSON.stringify` 自身已转义控制字符）；网关不可达 / 认证失败 / 代际不符分别退出码 3 / 4 / 5。**不绕过网关直连引擎**。
 
 ## 4. 迁移清单
 
@@ -267,6 +278,45 @@ module.exports = {
 | PROV-16 | NewsPage 游标绑定 provider：跨源/跨 query/跨代拒用；源切换回首屏 | G08 | 否 |
 | PROV-17 | 合法空：日历当日无事件 → `data=[]`+`error=null`；搜索无命中 ≠ 失败 | G08 | 否 |
 | PROV-18 | 错误资产（换行错位）/时间倒挂/未来时间/离群过期 → `invalid_data` | G07 | 否 |
+| PROV-19 | 新浪 `quote.batch`：多码单请求逐项归一；空串 / 离群行只丢该项；>8 个代码分批；全坏 → `parse` | G07 | 否 |
+
+### MC-GW / MC-LC（网关与生命周期；G03 G06 G09 G10）
+
+网关与生命周期的用例清单在架构分册各节；这里只登记整合期补的回归：
+
+| 编号 | 场景 | 击穿 | 时钟 |
+|---|---|---|---|
+| GW-14 | 键存在性不被假值骗过：未知键值为 `null` / `0` / `false` / `""` 照样 `bad_frame`；`leaseMs:0` 合法且保留 | G10 | 否 |
+| LC-16 | `L.probe`：owner 委托 `service.probe(源, 能力)`；模块关闭 `disabled`；停用后 `no_owner`；peer 按普通 query 代理 | G09 | 否 |
+| LC-17 | `applyConfig` 的 `false` / `0` 值补丁不被忽略：MCP 门 `false` 重新拒绝、刷新间隔 `0` 钳到 30、总开关 `false` 同步停机 | G06 G14 | 否 |
+
+**层间符号约定（整合期定案）**：core 的 `mktIsOwn(table, key)` 是「查表取值」，值可能是 `false` / `0` / `null`；
+判断「有没有这个键」必须用 gateway 私有的 `mktGwHasOwn(obj, key)`（拼接作用域内 lifecycle 共用）。拿
+`mktIsOwn` 当布尔用曾让 `{enabled:false}` / `{mcpEnabled:false}` 补丁被当成「没这个键」而静默忽略——
+模块关不掉、MCP 门关不上；白名单键的值为假时也被跳过。桩装载器（`tests/helpers/market-gw-load.cjs`）
+的 `mktIsOwn` 必须与 core 同语义，否则桩测试盖不住这一类缺陷。
+
+**健康快照的 owner 视图**：服务层不知道实例身份。网关的 `health` 应答与 lifecycle 的 `health()` 共用
+`mktGwOwnerHealthView(snap, instanceId, gatewayStats)`：补 `role:"owner"`、`owner.instanceId`（描述符里的
+实例身份）与 `gateway` 诊断块（快拒计数）。`health` 的 `providers` 只列**已登记**的源——全部 BLOCKED 时为
+空数组，准入状态看导出的 `PROVIDER_ADMISSION`（冻结数组，与 providers 层登记表同形状）。
+
+**机器协议输出不进日志脱敏**：`--health` 的 JSON 输出不得套 `mktScrubText`（日志行脱敏：截到 200 字符、
+遮盖长 hex），否则输出被截成坏 JSON（MC-PROD-04 锁定）。
+
+### MC-PROD（真实产物集成；G03 G06 G10 G19）
+
+其余 `market-*.test.cjs` 各自装载自己那几层分片、别的层用桩；本组 `require` 构建出来的整份
+`plugins/zcode-token-usage-statusbar/market-engine.cjs`，真实的 core → transport → providers → services →
+gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。全部离线（现状四个源全部 BLOCKED）。
+
+| 编号 | 场景 | 击穿 |
+|---|---|---|
+| PROD-01 | 导出五个键、整体冻结、准入快照是 4 条全 BLOCKED 的数组；加载零副作用 | G03 G19 |
+| PROD-02 | 模块关闭零落盘；启用后选出 owner，目录 0700 / 文件 0600；六种查询与四源探测全部拒绝、零上游请求；总开关 `false` 同步停机 | G03 G06 G08 |
+| PROD-03 | 真套接字网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束（关 → 开 → 关）；停用后不可达 | G03 G10 G14 |
+| PROD-04 | 命令行：`--selftest` 退出 0；`--health` 活 owner 0 / 无 owner 3 / 错 token 4 / 代际不符 5；输出不被截断 | G03 G19 |
+| PROD-05 | 挂载层 + 真实引擎：文件落在宿主给的隔离数据目录；诊断 / 设置快照自洽；凭据不出任何出口；总开关关闭同步停机；停用后句柄归零 | G01 G03 G06 G15 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 
@@ -301,6 +351,10 @@ module.exports = {
 | SVC-27 | 降频：hidden 暂停 / background TTL×4 / 时间戳停滞 ×2 上限 15min | G08 | 是 |
 | SVC-28 | 睡眠恢复（时钟大步进）合并排程、不补发积压 | G08 | 是 |
 | SVC-29 | 需求租约 expiresAt 过期回收；unsubscribe 立即生效 | G06 | 是 |
+| SVC-30 | 诊断探测绕过熔断 OPEN 发出请求并回 CLOSED；冷却 60s 内再点回 `rate_limit` 且零请求 | G09 | 是 |
+| SVC-31 | `quota` 暂停的第二条恢复路径：上游恢复、凭据未变，probe 成功即解除；probe 失败不拿 last-good 顶替 | G09 | 是 |
+| SVC-32 | probe 的边界：不绕过 `auth` 冻结 / `rate_limit` 冻结 / 预算；未登记、未启用、不可探测、模块关闭各自回码 | G09 G10 | 是 |
+| SVC-33 | `clearCache` 同步清空 L2 与 last-good；不动预算；零请求；幂等 | G06 | 否 |
 
 故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/
 SVC-12；500→SVC-08（http 瞬败）；超时→XPORT-05；合法空→PROV-17/SVC-07；无效 JSON→PROV-12；schema

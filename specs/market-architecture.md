@@ -198,7 +198,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `news.search` | `{ keyword:1..32, range? }` | 未实现远程搜索 → `unsupported`，仅本地缓存过滤 |
 | `calendar.filter` | `{ range?, minImportance?, keyword? }` | 同 snapshot.calendar |
 | `draft.create` | `{ kind:"news"|"quote", id }` | §4.7；`startDraft` 失败码透传，另返回 `copyText` 供降级复制 |
-| `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却 60 秒内再点回 `rate_limit` |
+| `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却 60 秒内再点回 `rate_limit`（挂载层与引擎各记一次冷却）。只打指定的源：绕过熔断 OPEN 与 `quota` 暂停，不绕过 `auth` 冻结 / 限流冻结 / 预算；该源未准入 → `unsupported`；peer 实例按普通 query 代理（网关协议无 probe 动作）。细则见引擎分册 §2.4 |
 | `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §9.2 的宿主侧启用 |
 
 ### 4.3 资源 `ui://market/state`

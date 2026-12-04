@@ -11,6 +11,7 @@
 "use strict";
 
 const PROV_SINA_REFERER = "https://finance.sina.com.cn";
+const PROV_SINA_BATCH_MAX = 8;       // 与 manifest limits.batchMax 一致
 
 function mktSinaParseHf(f, instrumentId, nowMs) {
   const price = provNum(f[0]);
@@ -113,30 +114,75 @@ function mktSinaCreate(instruments) {
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
       { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
+      { capability: "quote.batch", instrumentIds: quoteIds.slice(), quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
     ],
   };
+
+  async function fetchQuoteText(symbols, capability, call) {
+    let res;
+    try {
+      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + symbols.map(encodeURIComponent).join(","), {
+        method: "GET",
+        headers: { "Referer": PROV_SINA_REFERER },
+        limitBytes: 256 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "sina", capability); }
+    return provDecode(res.bytes, call);
+  }
+
+  function parseBySymbol(sym, fields, instrumentId, call) {
+    return sym.indexOf("hf_") === 0 ? mktSinaParseHf(fields, instrumentId, call.now)
+      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(fields, instrumentId, call.now)
+        : mktSinaParseRt(fields, instrumentId, call.now);
+  }
 
   async function executeQuote(request, call) {
     const id = request.instrumentId;
     const sym = symbolFor(id);
     if (!sym) throw mktErr("unsupported", "sina: no symbol for instrument");
-    let res;
-    try {
-      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + encodeURIComponent(sym), {
-        method: "GET",
-        headers: { "Referer": PROV_SINA_REFERER },
-        limitBytes: 256 * 1024,
-      }, call);
-    } catch (e) { throw provWrapErr(e, "sina", "quote.latest"); }
-    const text = provDecode(res.bytes, call);
+    const text = await fetchQuoteText([sym], "quote.latest", call);
     const m = text.match(/="([^"]*)"/);
     if (!m || !m[1]) throw mktErr("parse", "sina quote: empty payload");
-    const f = m[1].split(",");
-    const q = sym.indexOf("hf_") === 0 ? mktSinaParseHf(f, id, call.now)
-      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(f, id, call.now)
-        : mktSinaParseRt(f, id, call.now);
+    const q = parseBySymbol(sym, m[1].split(","), id, call);
     return { quotes: [q], providerTimestamp: q.providerTimestamp };
+  }
+
+  /* 批量：list= 支持逗号多码；单请求至多 batchMax（8）个代码，更多则顺序分批。
+   * 每行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项，不让一行拖垮整批；
+   * 缺失项由服务层标 missing（partial），不留伪造行。 */
+  async function executeBatch(request, call) {
+    const ids = Array.isArray(request.instrumentIds) ? request.instrumentIds.slice() : [];
+    if (!ids.length || ids.length > 32) throw mktErr("invalid_data", "sina: batch size out of range");
+    const idBySymbol = Object.create(null);
+    for (const id of ids) {
+      const s = symbolFor(id);
+      if (!s) throw mktErr("unsupported", "sina: no symbol for instrument");
+      idBySymbol[s] = id;
+    }
+    const quotes = [];
+    let latest = null;
+    for (let i = 0; i < ids.length; i += PROV_SINA_BATCH_MAX) {
+      const syms = ids.slice(i, i + PROV_SINA_BATCH_MAX).map((id) => symbolFor(id));
+      const lines = (await fetchQuoteText(syms, "quote.batch", call)).split("\n");
+      for (const rawLine of lines) {
+        const m = /^var hq_str_([^="]+)="([^"]*)";?\s*$/.exec(rawLine.trim());
+        if (!m || !m[2]) continue;
+        const id = mktIsOwn(idBySymbol, m[1]);
+        if (!id) continue;                      // 上游多回的代码不认
+        let q;
+        try {
+          q = parseBySymbol(m[1], m[2].split(","), id, call);
+        } catch (e) {
+          if (e instanceof MarketError && (e.code === "parse" || e.code === "invalid_data")) continue;
+          throw e;
+        }
+        quotes.push(q);
+        if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
+      }
+    }
+    if (!quotes.length) throw mktErr("parse", "sina batch: no usable rows");
+    return { quotes, providerTimestamp: latest };
   }
 
   async function executeIntraday(request, call) {
@@ -176,6 +222,7 @@ function mktSinaCreate(instruments) {
 
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
     throw mktErr("unsupported", "sina: capability not declared");
   }

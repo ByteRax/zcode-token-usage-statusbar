@@ -1347,6 +1347,7 @@ function provCapabilityHasAny(manifest, capability) {
 "use strict";
 
 const PROV_SINA_REFERER = "https://finance.sina.com.cn";
+const PROV_SINA_BATCH_MAX = 8;       // 与 manifest limits.batchMax 一致
 
 function mktSinaParseHf(f, instrumentId, nowMs) {
   const price = provNum(f[0]);
@@ -1449,30 +1450,75 @@ function mktSinaCreate(instruments) {
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
       { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
+      { capability: "quote.batch", instrumentIds: quoteIds.slice(), quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
       { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
     ],
   };
+
+  async function fetchQuoteText(symbols, capability, call) {
+    let res;
+    try {
+      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + symbols.map(encodeURIComponent).join(","), {
+        method: "GET",
+        headers: { "Referer": PROV_SINA_REFERER },
+        limitBytes: 256 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "sina", capability); }
+    return provDecode(res.bytes, call);
+  }
+
+  function parseBySymbol(sym, fields, instrumentId, call) {
+    return sym.indexOf("hf_") === 0 ? mktSinaParseHf(fields, instrumentId, call.now)
+      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(fields, instrumentId, call.now)
+        : mktSinaParseRt(fields, instrumentId, call.now);
+  }
 
   async function executeQuote(request, call) {
     const id = request.instrumentId;
     const sym = symbolFor(id);
     if (!sym) throw mktErr("unsupported", "sina: no symbol for instrument");
-    let res;
-    try {
-      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + encodeURIComponent(sym), {
-        method: "GET",
-        headers: { "Referer": PROV_SINA_REFERER },
-        limitBytes: 256 * 1024,
-      }, call);
-    } catch (e) { throw provWrapErr(e, "sina", "quote.latest"); }
-    const text = provDecode(res.bytes, call);
+    const text = await fetchQuoteText([sym], "quote.latest", call);
     const m = text.match(/="([^"]*)"/);
     if (!m || !m[1]) throw mktErr("parse", "sina quote: empty payload");
-    const f = m[1].split(",");
-    const q = sym.indexOf("hf_") === 0 ? mktSinaParseHf(f, id, call.now)
-      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(f, id, call.now)
-        : mktSinaParseRt(f, id, call.now);
+    const q = parseBySymbol(sym, m[1].split(","), id, call);
     return { quotes: [q], providerTimestamp: q.providerTimestamp };
+  }
+
+  /* 批量：list= 支持逗号多码；单请求至多 batchMax（8）个代码，更多则顺序分批。
+   * 每行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项，不让一行拖垮整批；
+   * 缺失项由服务层标 missing（partial），不留伪造行。 */
+  async function executeBatch(request, call) {
+    const ids = Array.isArray(request.instrumentIds) ? request.instrumentIds.slice() : [];
+    if (!ids.length || ids.length > 32) throw mktErr("invalid_data", "sina: batch size out of range");
+    const idBySymbol = Object.create(null);
+    for (const id of ids) {
+      const s = symbolFor(id);
+      if (!s) throw mktErr("unsupported", "sina: no symbol for instrument");
+      idBySymbol[s] = id;
+    }
+    const quotes = [];
+    let latest = null;
+    for (let i = 0; i < ids.length; i += PROV_SINA_BATCH_MAX) {
+      const syms = ids.slice(i, i + PROV_SINA_BATCH_MAX).map((id) => symbolFor(id));
+      const lines = (await fetchQuoteText(syms, "quote.batch", call)).split("\n");
+      for (const rawLine of lines) {
+        const m = /^var hq_str_([^="]+)="([^"]*)";?\s*$/.exec(rawLine.trim());
+        if (!m || !m[2]) continue;
+        const id = mktIsOwn(idBySymbol, m[1]);
+        if (!id) continue;                      // 上游多回的代码不认
+        let q;
+        try {
+          q = parseBySymbol(m[1], m[2].split(","), id, call);
+        } catch (e) {
+          if (e instanceof MarketError && (e.code === "parse" || e.code === "invalid_data")) continue;
+          throw e;
+        }
+        quotes.push(q);
+        if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
+      }
+    }
+    if (!quotes.length) throw mktErr("parse", "sina batch: no usable rows");
+    return { quotes, providerTimestamp: latest };
   }
 
   async function executeIntraday(request, call) {
@@ -1512,6 +1558,7 @@ function mktSinaCreate(instruments) {
 
   async function execute(request, call) {
     if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "quote.batch") return executeBatch(request, call);
     if (request.capability === "chart.intraday") return executeIntraday(request, call);
     throw mktErr("unsupported", "sina: capability not declared");
   }
@@ -2903,9 +2950,12 @@ function mktCreateRouter(env) {
   function chainFor(capability, request) {
     const registry = registryGet();
     const enabled = enabledGet();
-    const order = registry.routes && registry.routes[capability] ? registry.routes[capability] : [];
     const byId = new Map();
     for (const p of registry.providers) byId.set(p.id, p);
+    /* 诊断探测（service.probe）：链只含指定的那一个源；仍须已启用且声明了该能力。 */
+    const order = request.probe
+      ? (byId.get(request.probe.providerId) ? [request.probe.providerId] : [])
+      : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
     for (const pid of order) {
       const p = byId.get(pid);
@@ -2939,7 +2989,9 @@ function mktCreateRouter(env) {
       const market = request.instrument ? request.instrument.market : "global";
       const bkey = mktBreakerKey(p.id, request.capability, market, profile);
       const g = breaker.gate(bkey);
-      if (!g.allowed) {
+      /* 诊断探测绕过熔断 OPEN 与 quota 暂停（这正是它的用途）；auth 冻结与限流冻结不绕过。 */
+      const probeBypass = !!request.probe && (g.detail === "circuit-open" || g.detail === "quota-paused");
+      if (!g.allowed && !probeBypass) {
         lastErr = mktErr("unavailable", "provider unavailable", { detail: g.detail || "circuit-open" });
         if (g.retryAt != null) lastErr.retryAt = g.retryAt;
         if (fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
@@ -3078,6 +3130,10 @@ function mktCreateService(deps) {
   const demands = new Map();         // subscriberId → demand
   const newsPages = new Map();       // queryHash → {providerId, cursor, hasMore, generation}
   let subSeq = 0;
+  let probeNotBefore = 0;           // 诊断探测冷却到期时刻（service.probe）
+
+  const SVC_PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+  const SVC_PROBE_COOLDOWN_MS = 60 * 1000;
 
   const router = mktCreateRouter({
     now,
@@ -3493,6 +3549,7 @@ function mktCreateService(deps) {
         deadlineAt: ctx.deadlineAt,
         qualityRequirement: q.qualityRequirement,
         cursorBinding: newsBindingFor(q, capability, ck),
+        probe: q.probe ? { providerId: q.probe } : null,
         fenceSnapshot,
       });
 
@@ -3563,6 +3620,7 @@ function mktCreateService(deps) {
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     const settleProfile = chainProfileOf(capability);
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
+    if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
       cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
@@ -3835,6 +3893,52 @@ function mktCreateService(deps) {
     newsPages.clear();
   }
 
+  /* 清空 L2 缓存与 last-good（诊断页「清空缓存」）：同步、幂等；不动本地日预算、
+   * 不动熔断状态、不发任何请求。 */
+  function clearCache() {
+    cache.clear();
+  }
+
+  /* 诊断页「测试连接」：用户显式触发的有界单次探测。只对指定的 (provider, capability)
+   * 发一次请求，绕过熔断 OPEN 与 quota 暂停（quota 暂停只有两条恢复路径：凭据变更，
+   * 或这里探测成功）；不绕过 auth 冻结、预算、并发闸与 deadline。失败按常规记账。
+   * 冷却 60 秒内重复触发回 rate_limit（带 retryAt），不让诊断页变成绕过限流的口子。 */
+  async function probe(providerIdArg, capabilityArg) {
+    metrics.counters.queries++;
+    if (disposed || !enabled) return errorResult("disabled", "market module disabled");
+    const providerId = String(providerIdArg == null ? "" : providerIdArg);
+    const capability = String(capabilityArg == null ? "" : capabilityArg);
+    if (SVC_PROBE_CAPABILITIES.indexOf(capability) < 0) return errorResult("unsupported", "capability not probeable", { providerId });
+    const p = registry.providers.find((x) => x.id === providerId);
+    if (!p) return errorResult("unsupported", "provider not registered", { providerId });
+    if (enabledSet[providerId] !== true) return errorResult("disabled", "provider disabled", { providerId });
+    let instrumentId = null;
+    if (capability === "quote.latest" || capability === "chart.intraday") {
+      instrumentId = MKT_DEFAULT_WATCHLIST.find((id) => p.declares(capability, id)) || null;
+      if (!instrumentId) return errorResult("unsupported", "provider declares no instrument for " + capability, { providerId });
+    }
+    const t0 = now();
+    if (t0 < probeNotBefore) return errorResult("rate_limit", "probe cooling down", { providerId, retryAt: probeNotBefore });
+    probeNotBefore = t0 + SVC_PROBE_COOLDOWN_MS;
+    const q = {
+      capability,
+      instrumentId,
+      params: capability === "chart.intraday" ? { range: "1d" }
+        : capability === "calendar.economic" ? { range: "today" } : {},
+      qualityRequirement: null,
+      probe: providerId,
+    };
+    const r = await runPipeline(q, capability, cacheKeyOf(capability, q), null, {
+      signal: null,
+      deadlineAt: t0 + MKT_LIMITS.queryTotalMs,
+      priority: 1,
+      visibility: "visible",
+    });
+    /* 探测只回报这次请求本身：失败不拿 last-good 顶替。 */
+    if (r.error) return errorResult(r.error.code, r.error.message, { providerId, retryAt: r.retryAt });
+    return r;
+  }
+
   /* ---------- health ---------- */
 
   function health() {
@@ -3907,6 +4011,8 @@ function mktCreateService(deps) {
     health,
     applyConfig,
     setCredential,
+    clearCache,
+    probe,
     dispose,
     __internals,
   };
@@ -3960,3 +4066,1888 @@ function mktCreateMetrics(opts) {
     updatedAt: now,
   };
 }
+// ===== gateway/00-wire.cjs · 网关线上协议：常量与纯函数 =====
+// 依据：总纲 specs/market-center.md §4.2（帧上限、握手/请求/应答形状、角色权限）、
+// 架构分册 specs/market-architecture.md §6（帧与校验、权限矩阵、限流计数）。
+// 本片只引用 core 层符号（MKT_PROTOCOL_VERSION / mktErr / mktScrubText / mktIsOwn），
+// 不做任何 I/O；由 10-server 与 20-client 消费。拼接作用域内声明，勿在本片启动任何定时器。
+
+var mktGwCrypto = require("node:crypto");
+
+// ---- 协议常量（总纲 §4.2 / §6 预算表，冻结值） ----
+var MKT_GW_PROTOCOL_V = 1; // 与 core 的 MKT_PROTOCOL_VERSION 同值；本片独立常量避免跨层读对象
+var MKT_GW_HANDSHAKE_MAX_BYTES = 4096;
+var MKT_GW_REQUEST_MAX_BYTES = 16384;
+var MKT_GW_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+var MKT_GW_MAX_CONNECTIONS = 8;
+var MKT_GW_IDLE_CLOSE_MS = 5000;
+var MKT_GW_LEASE_MAX_MS = 120000;
+var MKT_GW_CLOSE_GRACE_MS = 500;
+
+var MKT_GW_ROLES = { mcp: 1, peer: 1 };
+var MKT_GW_ACTIONS = { query: 1, health: 1 };
+// mcp 角色允许的能力子集 = 7 个 MCP 工具所需（架构分册 §6.2）
+var MKT_GW_MCP_CAPABILITIES = {
+  "quote.latest": 1,
+  "quote.batch": 1,
+  "chart.intraday": 1,
+  "instrument.search": 1,
+  "calendar.economic": 1,
+  "news.feed": 1,
+  "news.search": 1,
+};
+// 握手失败码（应答 error 字段取值；bad_frame 为快拒分类，同样回给对端便于排查）
+var MKT_GW_HANDSHAKE_ERRORS = { unauthorized: 1, bad_version: 1, busy: 1, bad_frame: 1 };
+
+// ---- UTF-8 严格解码（§6.1：失败 → 快拒 bad_frame） ----
+var mktGwUtf8Decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: true }) : null;
+
+function mktGwDecodeUtf8(buf) {
+  if (!mktGwUtf8Decoder) return buf.toString("utf8");
+  try {
+    return mktGwUtf8Decoder.decode(buf);
+  } catch (e) {
+    throw mktErr("invalid_data", "frame is not valid utf-8");
+  }
+}
+
+function mktGwIsPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+// core 的 mktIsOwn 是「查表取值」（值可能是 false / 0 / null）；判断「有没有这个键」必须用本函数。
+// 拿 mktIsOwn 当布尔用，值为 false 的键会被当成不存在——白名单键被跳过、总开关关不掉都出自这里。
+function mktGwHasOwn(obj, key) {
+  return obj !== null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+// 健康快照的 owner 视图：服务层不知道实例身份，role / owner.instanceId / gateway 诊断块
+// （快拒计数，架构分册 §6）由网关应答与 lifecycle 的 health() 共用这一处补齐。
+function mktGwOwnerHealthView(snap, instanceId, gatewayStats) {
+  if (!mktGwIsPlainObject(snap)) return snap;
+  var owner = mktGwIsPlainObject(snap.owner) ? Object.assign({}, snap.owner) : {};
+  if (owner.instanceId == null) owner.instanceId = instanceId;
+  var out = Object.assign({}, snap, { role: "owner", owner: owner });
+  if (gatewayStats) out.gateway = Object.assign({}, gatewayStats);
+  return out;
+}
+
+// 未知键拒绝（§6.1 字段白名单）
+function mktGwCheckKeys(obj, allowed) {
+  var keys = Object.keys(obj);
+  for (var i = 0; i < keys.length; i++) {
+    if (!mktGwHasOwn(obj, keys[i])) continue;
+    if (!mktGwHasOwn(allowed, keys[i])) return false;
+  }
+  return true;
+}
+
+// ---- 握手行解析 ----
+// → { ok:true, auth, role, instanceId } | { ok:false, error:"bad_frame"|"bad_version" }
+function mktGwParseHandshake(line) {
+  var obj;
+  try {
+    obj = JSON.parse(line);
+  } catch (e) {
+    return { ok: false, error: "bad_frame" };
+  }
+  if (!mktGwIsPlainObject(obj)) return { ok: false, error: "bad_frame" };
+  if (!mktGwCheckKeys(obj, { v: 1, auth: 1, role: 1, instanceId: 1 })) return { ok: false, error: "bad_frame" };
+  if (obj.v !== MKT_GW_PROTOCOL_V) return { ok: false, error: "bad_version" };
+  if (typeof obj.auth !== "string" || obj.auth.length < 16 || obj.auth.length > 512 || !/^[0-9a-f]+$/.test(obj.auth)) {
+    return { ok: false, error: "bad_frame" };
+  }
+  if (!mktIsOwn(MKT_GW_ROLES, obj.role)) return { ok: false, error: "bad_frame" };
+  if (typeof obj.instanceId !== "string" || obj.instanceId.length < 1 || obj.instanceId.length > 128) {
+    return { ok: false, error: "bad_frame" };
+  }
+  return { ok: true, auth: obj.auth, role: obj.role, instanceId: obj.instanceId };
+}
+
+// 认证材料比对：先比长度再常数时间比较（§6.1 / §5.5）
+function mktGwAuthEqual(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string" || expected.length === 0) return false;
+  var a = Buffer.from(provided, "utf8");
+  var b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return mktGwCrypto.timingSafeEqual(a, b);
+}
+
+// ---- 请求行解析（一个连接一次请求；白名单外的动作不存在，§4.2） ----
+// → { ok:true, id, generation, action, query?, leaseMs? } | { ok:false, error:"bad_frame", id:"" }
+function mktGwParseRequest(line) {
+  var obj;
+  try {
+    obj = JSON.parse(line);
+  } catch (e) {
+    return { ok: false, error: "bad_frame", id: "" };
+  }
+  if (!mktGwIsPlainObject(obj)) return { ok: false, error: "bad_frame", id: "" };
+  if (!mktGwCheckKeys(obj, { id: 1, generation: 1, action: 1, query: 1, leaseMs: 1 })) {
+    return { ok: false, error: "bad_frame", id: typeof obj.id === "string" ? obj.id : "" };
+  }
+  var id = typeof obj.id === "string" && obj.id.length >= 1 && obj.id.length <= 128 && /^[\x20-\x7e]*$/.test(obj.id) ? obj.id : null;
+  if (id == null) return { ok: false, error: "bad_frame", id: "" };
+  if (typeof obj.generation !== "number" || !Number.isFinite(obj.generation) || obj.generation < 0 || Math.floor(obj.generation) !== obj.generation) {
+    return { ok: false, error: "bad_frame", id: id };
+  }
+  if (!mktIsOwn(MKT_GW_ACTIONS, obj.action)) return { ok: false, error: "bad_frame", id: id };
+  if (obj.action === "query" && !mktGwIsPlainObject(obj.query)) return { ok: false, error: "bad_frame", id: id };
+  if (mktGwHasOwn(obj, "leaseMs") && (typeof obj.leaseMs !== "number" || !Number.isFinite(obj.leaseMs) || obj.leaseMs < 0 || obj.leaseMs > MKT_GW_LEASE_MAX_MS)) {
+    return { ok: false, error: "bad_frame", id: id };
+  }
+  var out = { ok: true, id: id, generation: obj.generation, action: obj.action };
+  if (obj.action === "query") out.query = obj.query;
+  if (mktGwHasOwn(obj, "leaseMs")) out.leaseMs = obj.leaseMs;
+  return out;
+}
+
+// ---- 角色权限矩阵（架构分册 §6.2） ----
+// → null（允许）| { code, message }；mcp 关闭（market_mcp_enabled=false）时查询回 disabled（总纲 §9.4 门 2）
+function mktGwCheckPermission(role, action, query, isMcpEnabled) {
+  if (action === "health") return null;
+  if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };
+  if (role === "mcp") {
+    if (isMcpEnabled === false) return { code: "disabled", message: "market mcp is disabled" };
+    var cap = typeof query.capability === "string" ? query.capability : "";
+    if (cap.length === 0 || !mktIsOwn(MKT_GW_MCP_CAPABILITIES, cap)) {
+      return { code: "unsupported", message: "capability not allowed for role mcp" };
+    }
+  }
+  return null;
+}
+
+// 需求租约：mcp 一律按 0（§6.2「忽略并按 0 处理」）；peer 限 0..120000
+function mktGwEffectiveLeaseMs(role, leaseMs) {
+  if (role !== "peer") return 0;
+  var n = Number(leaseMs);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(MKT_GW_LEASE_MAX_MS, Math.floor(n));
+}
+
+// ---- 协议层错误 ----
+// unauthorized / bad_version / busy / stale_generation / no_owner / timeout / cancelled 不在
+// 总纲 §7 的 16 个 MarketResult 错误码表内，是网关协议层错误；绝不能经 core 的 mktErr 构造
+// （mktErr 对表外码抛错）。引擎把它映射进 16 码表（见 10-engine 的 resultFromError）。
+function mktGwProtocolError(code, message) {
+  var e = new Error(mktScrubText(String(message || code)));
+  e.code = String(code);
+  e.protocol = true;
+  return e;
+}
+
+// ---- 应答构造（文本一律经 mktScrubText；认证材料从不进入任何应答字段） ----
+function mktGwEncodeLine(value) {
+  return Buffer.from(JSON.stringify(value) + "\n", "utf8");
+}
+
+function mktGwHandshakeOk(generation, instanceId) {
+  return { v: MKT_GW_PROTOCOL_V, ok: true, generation: generation, instanceId: mktScrubText(String(instanceId == null ? "" : instanceId)) };
+}
+
+function mktGwHandshakeError(error) {
+  var code = mktIsOwn(MKT_GW_HANDSHAKE_ERRORS, error) ? error : "bad_frame";
+  return { v: MKT_GW_PROTOCOL_V, ok: false, error: code };
+}
+
+function mktGwRequestOk(id, generation, result) {
+  return { id: id, generation: generation, result: result };
+}
+
+function mktGwRequestError(id, generation, code, message) {
+  var msg = mktScrubText(String(message == null ? "" : message));
+  if (msg.length > 500) msg = msg.slice(0, 500) + "…";
+  return { id: id, generation: generation, error: { code: String(code), message: msg } };
+}
+
+function mktGwLineFits(buf) {
+  return buf.length <= MKT_GW_RESPONSE_MAX_BYTES;
+}
+// ===== gateway/10-server.cjs · 网关服务端（UDS / Windows 命名管道） =====
+// 依据：总纲 §4.2、架构分册 §6.3/§6.4。一个连接只处理一次握手和一次请求，应答后关闭；
+// 并发 ≤8（第 9 个立即 busy）、每连接空闲 5s 关、快拒计数、优雅关闭排空在途 ≤500ms。
+// 关闭后不留下任何句柄与定时器；本片不做 owner 选举，也不 unlink 端点文件（那是 lifecycle 的职责，
+// 见架构分册 §5.4：只有选举六步与失去所有权后的自清理允许动端点文件）。
+
+function mktCreateGateway(deps) {
+  var net = require("node:net");
+  var service = deps.service;
+  var endpoint = String(deps.endpoint || "");
+  var log = deps.log && typeof deps.log.info === "function" ? deps.log : { info: function () {}, warn: function () {}, error: function () {} };
+  var now = typeof deps.now === "function" ? deps.now : Date.now;
+  var authMaterial = deps.auth;
+  var token = typeof authMaterial === "string" ? authMaterial : authMaterial && authMaterial.token;
+  var ownerInstanceId = deps.instanceId != null ? String(deps.instanceId) : (authMaterial && authMaterial.instanceId) || "";
+  // 当前代际：lifecycle 传入 getGeneration()；缺省回退 service 上的只读视图
+  var getGeneration =
+    typeof deps.getGeneration === "function"
+      ? deps.getGeneration
+      : function () {
+          if (service && typeof service.generation === "function") return service.generation();
+          if (service && typeof service.generation === "number") return service.generation;
+          return 0;
+        };
+  var isMcpEnabled = typeof deps.isMcpEnabled === "function" ? deps.isMcpEnabled : function () { return true; };
+  // 每次 accept 新连接批前的 owner 自证钩子（架构分册 §5.4）：返回 false → 立即停听
+  var onAccept = typeof deps.onAccept === "function" ? deps.onAccept : null;
+  // 测试可注入更短空闲窗；生产用冻结值
+  var idleMs = Number.isFinite(deps.idleMs) && deps.idleMs > 0 ? Math.floor(deps.idleMs) : MKT_GW_IDLE_CLOSE_MS;
+
+  var server = null;
+  var listenState = "idle"; // idle | listening | closed
+  var closing = false;
+  var closeWaiter = null;
+  var sockets = new Set();
+  var stats = {
+    accepted: 0,
+    connections: 0,
+    handshakeOk: 0,
+    requests: 0,
+    busy: 0,
+    unauthorized: 0,
+    bad_version: 0,
+    bad_frame: 0,
+    frame_too_large: 0,
+    stale_generation: 0,
+    response_too_large: 0,
+    idle_closed: 0,
+    aborted: 0,
+    rejected: 0,
+  };
+
+  function touchStats(key) {
+    stats[key] = (stats[key] || 0) + 1;
+  }
+
+  // ---- 单连接状态机 ----
+  function armIdle(conn) {
+    if (conn.idleTimer) clearTimeout(conn.idleTimer);
+    conn.idleTimer = setTimeout(function () {
+      conn.idleTimer = null;
+      if (conn.done) return;
+      touchStats("idle_closed");
+      destroyConn(conn);
+    }, idleMs);
+    if (typeof conn.idleTimer.unref === "function") conn.idleTimer.unref();
+  }
+
+  function clearConnTimers(conn) {
+    if (conn.idleTimer) { clearTimeout(conn.idleTimer); conn.idleTimer = null; }
+    if (conn.finTimer) { clearTimeout(conn.finTimer); conn.finTimer = null; }
+  }
+
+  function detachConn(conn) {
+    clearConnTimers(conn);
+    if (sockets.has(conn.socket)) {
+      sockets.delete(conn.socket);
+      stats.connections = sockets.size;
+    }
+    if (conn.ac) {
+      conn.ac.abort();
+      conn.ac = null;
+      touchStats("aborted");
+    }
+    if (closeWaiter && closeWaiter.trySettle) closeWaiter.trySettle(); // 排空后结算关停
+  }
+
+  function destroyConn(conn) {
+    conn.done = true;
+    detachConn(conn);
+    try { conn.socket.destroy(); } catch (e) { /* 已关 */ }
+  }
+
+  // 快拒：计数 + 可选一行应答 + 立即销毁（§6.3）
+  function failFast(conn, kind, replyLine) {
+    touchStats(kind);
+    touchStats("rejected");
+    if (replyLine) {
+      try { conn.socket.write(replyLine); } catch (e) { /* destroy 兜底 */ }
+    }
+    destroyConn(conn);
+  }
+
+  function replyAndClose(conn, lineBuf) {
+    if (conn.done) return;
+    conn.done = true;
+    if (conn.idleTimer) { clearTimeout(conn.idleTimer); conn.idleTimer = null; }
+    try { conn.socket.end(lineBuf); } catch (e) { destroyConn(conn); return; }
+    // 客户端不读时避免悬挂：有限时窗后强拆（unref，结算即清）
+    conn.finTimer = setTimeout(function () {
+      conn.finTimer = null;
+      try { conn.socket.destroy(); } catch (e) { /* 已关 */ }
+    }, idleMs);
+    if (typeof conn.finTimer.unref === "function") conn.finTimer.unref();
+  }
+
+  function handleHandshake(conn, lineBuf) {
+    var text;
+    try { text = mktGwDecodeUtf8(lineBuf); } catch (e) { return failFast(conn, "bad_frame"); }
+    var hs = mktGwParseHandshake(text);
+    if (!hs.ok) {
+      if (hs.error === "bad_version") return failFast(conn, "bad_version", mktGwEncodeLine(mktGwHandshakeError("bad_version")));
+      return failFast(conn, "bad_frame");
+    }
+    if (!mktGwAuthEqual(hs.auth, token)) {
+      return failFast(conn, "unauthorized", mktGwEncodeLine(mktGwHandshakeError("unauthorized")));
+    }
+    conn.role = hs.role;
+    stats.handshakeOk++;
+    conn.phase = "request";
+    conn.limit = MKT_GW_REQUEST_MAX_BYTES;
+    try { conn.socket.write(mktGwEncodeLine(mktGwHandshakeOk(getGeneration(), ownerInstanceId))); } catch (e) { destroyConn(conn); }
+  }
+
+  function sendResult(conn, id, generation, result) {
+    var okLine = mktGwEncodeLine(mktGwRequestOk(id, generation, result));
+    if (!mktGwLineFits(okLine)) {
+      touchStats("response_too_large");
+      touchStats("rejected");
+      // 应答超 2MB：安全拒绝，回小错误帧（§6.1 应答上限）
+      return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(id, generation, "invalid_data", "response too large")));
+    }
+    stats.requests++;
+    replyAndClose(conn, okLine);
+  }
+
+  async function handleRequest(conn, lineBuf) {
+    conn.phase = "replying";
+    var generation = getGeneration();
+    var text;
+    try { text = mktGwDecodeUtf8(lineBuf); } catch (e) {
+      return failFast(conn, "bad_frame", mktGwEncodeLine(mktGwRequestError("", generation, "invalid_data", "bad_frame")));
+    }
+    var req = mktGwParseRequest(text);
+    if (!req.ok) {
+      return failFast(conn, "bad_frame", mktGwEncodeLine(mktGwRequestError(req.id || "", generation, "invalid_data", "bad_frame")));
+    }
+    if (req.generation !== generation) {
+      touchStats("stale_generation");
+      return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, "stale_generation", "generation mismatch")));
+    }
+    var perm = mktGwCheckPermission(conn.role, req.action, req.query, isMcpEnabled());
+    if (perm) {
+      touchStats("rejected");
+      return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, perm.code, perm.message)));
+    }
+    if (req.action === "health") {
+      var snap;
+      try { snap = await service.health(); } catch (e) {
+        return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, (e && e.code) || "unavailable", (e && e.message) || "health failed")));
+      }
+      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(snap, ownerInstanceId, statsSnapshot()));
+    }
+    // query（配置写 / 凭据写 / 订阅 / 通知动作在协议层不存在，§4.2）
+    var leaseMs = mktGwEffectiveLeaseMs(conn.role, req.leaseMs);
+    conn.ac = new AbortController();
+    var result;
+    try {
+      result = await service.query(req.query, { leaseMs: leaseMs, signal: conn.ac.signal });
+    } catch (e) {
+      return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, (e && e.code) || "unavailable", (e && e.message) || "query failed")));
+    } finally {
+      conn.ac = null;
+    }
+    if (conn.done) return; // 连接已断（结果按在途中止丢弃）
+    sendResult(conn, req.id, generation, result);
+  }
+
+  function drain(conn) {
+    if (conn.done || conn.processing) return;
+    var idx = conn.buf.indexOf(0x0a);
+    if (idx === -1) {
+      if (conn.buf.length > conn.limit) failFast(conn, "frame_too_large");
+      return;
+    }
+    var line = conn.buf.slice(0, idx);
+    conn.buf = conn.buf.slice(idx + 1);
+    if (line.length > conn.limit) return failFast(conn, "frame_too_large");
+    if (conn.phase === "handshake") {
+      handleHandshake(conn, line);
+    } else if (conn.phase === "request") {
+      conn.processing = true;
+      Promise.resolve(handleRequest(conn, line)).catch(function (e) {
+        log.error(mktScrubText("gateway request handler error: " + ((e && e.message) || e)));
+        destroyConn(conn);
+      }).then(function () {
+        conn.processing = false;
+        if (!conn.done && conn.buf.length > 0) drain(conn); // 请求后多余数据在 onData 拦截，此处兜底
+      });
+    }
+  }
+
+  function onData(conn, chunk) {
+    if (conn.done) return;
+    // 应答期再收到数据 = 违反一次性协议（§4.2）
+    if (conn.phase === "replying") return failFast(conn, "bad_frame");
+    armIdle(conn);
+    conn.buf = conn.buf.length === 0 ? chunk : Buffer.concat([conn.buf, chunk]);
+    drain(conn);
+  }
+
+  function attach(socket) {
+    var conn = { socket: socket, phase: "handshake", buf: Buffer.alloc(0), limit: MKT_GW_HANDSHAKE_MAX_BYTES, idleTimer: null, finTimer: null, ac: null, role: null, done: false, processing: false };
+    sockets.add(socket);
+    stats.accepted++;
+    stats.connections = sockets.size;
+    armIdle(conn);
+    socket.on("data", function (chunk) { onData(conn, chunk); });
+    socket.on("error", function () { destroyConn(conn); });
+    socket.on("close", function () { destroyConn(conn); });
+  }
+
+  function onConnection(socket) {
+    if (closing) { try { socket.destroy(); } catch (e) { /* 已关 */ } return; }
+    if (onAccept) {
+      var ok = false;
+      try { ok = onAccept() !== false; } catch (e) { ok = false; }
+      if (!ok) {
+        // owner 自证失败：不再收新连接，进入关停序（§5.4）
+        try { socket.destroy(); } catch (e2) { /* 已关 */ }
+        startClose(MKT_GW_CLOSE_GRACE_MS);
+        return;
+      }
+    }
+    if (sockets.size >= MKT_GW_MAX_CONNECTIONS) {
+      touchStats("busy");
+      touchStats("rejected");
+      socket.on("error", function () {});
+      try { socket.end(mktGwEncodeLine(mktGwHandshakeError("busy"))); } catch (e) { try { socket.destroy(); } catch (e2) { /* 已关 */ } }
+      // busy 应答后立即关闭：FIN 已发，限时兜底强拆（不进 sockets 集合，无空闲定时器）
+      var busyTimer = setTimeout(function () { try { socket.destroy(); } catch (e3) { /* 已关 */ } }, 1000);
+      if (typeof busyTimer.unref === "function") busyTimer.unref();
+      return;
+    }
+    attach(socket);
+  }
+
+  // ---- 生命周期 ----
+  function listen() {
+    return new Promise(function (resolve, reject) {
+      if (listenState === "listening") return resolve();
+      if (!server) {
+        server = net.createServer(onConnection);
+        server.on("error", function (err) {
+          log.error(mktScrubText("gateway server error: " + ((err && err.code) || err.message || err)));
+        });
+      }
+      var onErr = function (err) {
+        listenState = "idle";
+        reject(err);
+      };
+      server.once("error", onErr);
+      server.listen(endpoint, function () {
+        server.removeListener("error", onErr);
+        listenState = "listening";
+        closing = false;
+        resolve();
+      });
+    });
+  }
+
+  function destroyAll() {
+    var list = Array.from(sockets);
+    for (var i = 0; i < list.length; i++) {
+      try { list[i].destroy(); } catch (e) { /* 已关 */ }
+    }
+  }
+
+  // 关停序（§6.4）：停 accept → 等在途应答 ≤grace → 其余 destroy → server.close。
+  // 结算条件 = server 句柄已关 且 连接集合已排空（detachConn 里会计数并触发复查），
+  // 保证 close() 结算时在途调用已被 abort、'close' 处理已跑完，不留半结算状态。
+  function startClose(grace) {
+    if (closing && closeWaiter) return closeWaiter.promise;
+    closing = true;
+    var st = { done: false, serverClosed: false, graceTimer: null };
+    var promise = new Promise(function (resolve) {
+      st.resolve = resolve;
+    });
+    closeWaiter = { promise: promise };
+    var trySettle = function () {
+      if (st.done || !st.serverClosed || sockets.size > 0) return;
+      st.done = true;
+      if (st.graceTimer) { clearTimeout(st.graceTimer); st.graceTimer = null; }
+      closeWaiter = null;
+      listenState = "closed";
+      st.resolve();
+    };
+    closeWaiter.trySettle = trySettle;
+    if (!server || listenState !== "listening") {
+      st.serverClosed = true;
+      destroyAll();
+      trySettle();
+      return promise;
+    }
+    st.graceTimer = setTimeout(function () { destroyAll(); }, Math.max(0, grace));
+    if (typeof st.graceTimer.unref === "function") st.graceTimer.unref();
+    try {
+      server.close(function () {
+        st.serverClosed = true;
+        trySettle();
+      });
+    } catch (e) {
+      st.serverClosed = true;
+      destroyAll();
+      trySettle();
+    }
+    return promise;
+  }
+
+  function close(opts) {
+    var grace = opts && Number.isFinite(opts.drainMs) ? Math.max(0, Math.floor(opts.drainMs)) : MKT_GW_CLOSE_GRACE_MS;
+    return startClose(grace);
+  }
+
+  function statsSnapshot() {
+    var out = {};
+    var keys = Object.keys(stats);
+    for (var i = 0; i < keys.length; i++) out[keys[i]] = stats[keys[i]];
+    out.connections = sockets.size;
+    out.listening = listenState === "listening";
+    return out;
+  }
+
+  return {
+    listen: listen,
+    close: close,
+    stats: statsSnapshot,
+    get endpoint() { return endpoint; },
+    get listening() { return listenState === "listening"; },
+  };
+}
+// ===== gateway/20-client.cjs · 一次性网关客户端 =====
+// 依据：总纲 §4.2（一次性请求：连接 → 握手 → 请求 → 应答 → 关闭）、§4.1b（connectGateway 签名）、
+// 架构分册 §5.7（peer 在途请求得 ECONNRESET → 按 no_owner 处理）。
+// 失败映射（任务冻结）：no_owner（连接被拒 / 端点不存在 / 提前关闭）、unauthorized、bad_version、
+// busy、stale_generation、timeout。服务级错误（result.error）不抛，随应答对象返回给调用方解释。
+
+function connectGateway(endpoint, opts) {
+  var net = require("node:net");
+  var endpointStr = String(endpoint || "");
+  var auth = typeof opts.auth === "string" ? opts.auth : opts.auth && opts.auth.token;
+  var role = opts && opts.role === "mcp" ? "mcp" : "peer";
+  var instanceId = String((opts && opts.instanceId) || "mkt-gw-client");
+  var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 10000;
+
+  var socket = null;
+  var closed = false; // 终态：出错或已 close()
+  var used = false; // 一次性：首个 request 结算后即关闭
+  var helloResult = null;
+  var helloPromise = null;
+  var deadlineTimer = null;
+  var startedAt = Date.now();
+  var buf = Buffer.alloc(0);
+  var phase = "connecting"; // connecting | handshake | request | done
+  var pendingRequest = null;
+  var reqCounter = 0;
+
+  function gwFail(code, message) {
+    return mktGwProtocolError(code, message || code);
+  }
+
+  function clearDeadline() {
+    if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+  }
+
+  function armDeadline() {
+    clearDeadline();
+    var remain = timeoutMs - (Date.now() - startedAt);
+    if (remain <= 0) remain = 1;
+    deadlineTimer = setTimeout(function () {
+      deadlineTimer = null;
+      terminate(gwFail("timeout", "gateway deadline exceeded"));
+    }, remain);
+    if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+  }
+
+  function terminate(err) {
+    if (closed) return;
+    closed = true;
+    phase = "done";
+    clearDeadline();
+    if (socket) {
+      socket.removeAllListeners("data");
+      socket.removeAllListeners("error");
+      socket.removeAllListeners("close");
+      try { socket.destroy(); } catch (e) { /* 已关 */ }
+      socket = null;
+    }
+    if (pendingRequest) {
+      var p = pendingRequest;
+      pendingRequest = null;
+      p.reject(err);
+    }
+    if (pendingHelloReject && !helloResult) {
+      var hr = pendingHelloReject;
+      pendingHelloReject = null;
+      hr(err);
+    }
+  }
+
+  function mapConnectError(err) {
+    // macOS 实测：残留 socket → ECONNREFUSED；普通文件/目录 → ENOTSOCK；不存在 → ENOENT。
+    // 这些都是「明确的网关不可达」→ no_owner；ECONNRESET/EPIPE（owner 中途死亡）同族（§5.7）。
+    var code = err && err.code;
+    return gwFail("no_owner", "gateway endpoint unavailable (" + String(code || "unknown") + ")");
+  }
+
+  function parseServerLine(lineStr, kind) {
+    var obj;
+    try { obj = JSON.parse(lineStr); } catch (e) { return { __bad: true }; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { __bad: true };
+    return obj;
+  }
+
+  function onData(chunk) {
+    if (closed || phase === "done") return;
+    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+    var idx = buf.indexOf(0x0a);
+    if (idx === -1) {
+      var limit = phase === "handshake" || phase === "connecting" ? MKT_GW_HANDSHAKE_MAX_BYTES : MKT_GW_RESPONSE_MAX_BYTES;
+      if (buf.length > limit) terminate(gwFail("no_owner", "gateway sent an oversized frame"));
+      return;
+    }
+    var line = buf.slice(0, idx);
+    buf = buf.slice(idx + 1);
+    var text;
+    try { text = mktGwDecodeUtf8(line); } catch (e) { return terminate(gwFail("no_owner", "gateway sent a non-utf8 frame")); }
+    var msg = parseServerLine(text);
+    if (msg.__bad) return terminate(gwFail("no_owner", "gateway sent a malformed frame"));
+    if (phase === "handshake") {
+      if (msg.ok === true && typeof msg.generation === "number") {
+        helloResult = { ok: true, generation: msg.generation, instanceId: typeof msg.instanceId === "string" ? msg.instanceId : "" };
+        phase = "request";
+        if (pendingHelloResolve) {
+          var r = pendingHelloResolve;
+          pendingHelloResolve = null;
+          r(helloResult);
+        }
+        return;
+      }
+      var hsErr = typeof msg.error === "string" && (msg.error === "unauthorized" || msg.error === "bad_version" || msg.error === "busy") ? msg.error : "no_owner";
+      return terminate(gwFail(hsErr, "gateway handshake rejected: " + String(msg.error || "unknown")));
+    }
+    if (phase === "request" && pendingRequest) {
+      var p = pendingRequest;
+      pendingRequest = null;
+      phase = "done";
+      if (msg.error && msg.error.code === "stale_generation") {
+        var se = gwFail("stale_generation", "owner generation changed");
+        p.reject(se);
+      } else {
+        p.resolve({ id: msg.id, generation: msg.generation, result: mktGwHasOwn(msg, "result") ? msg.result : undefined, error: mktGwHasOwn(msg, "error") ? msg.error : null });
+      }
+      close();
+      return;
+    }
+    // 未预期的行：忽略（一次性协议不应出现）
+  }
+
+  var pendingHelloResolve = null;
+  var pendingHelloReject = null;
+
+  function hello() {
+    if (helloResult) return Promise.resolve(helloResult);
+    if (helloPromise) return helloPromise;
+    helloPromise = new Promise(function (resolve, reject) {
+      if (typeof auth !== "string" || auth.length === 0) return reject(gwFail("unauthorized", "no auth material"));
+      var s;
+      try { s = net.connect(endpointStr); } catch (e) { return reject(mapConnectError(e)); }
+      socket = s;
+      phase = "handshake";
+      armDeadline();
+      s.on("error", function (err) {
+        if (helloResult) return;
+        reject(mapConnectError(err));
+        terminate(mapConnectError(err));
+      });
+      s.on("connect", function () {
+        try {
+          s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: auth, role: role, instanceId: instanceId }));
+        } catch (e) {
+          reject(mapConnectError(e));
+          terminate(mapConnectError(e));
+        }
+      });
+      s.on("data", onData);
+      s.on("close", function () {
+        if (!helloResult && !closed) {
+          var err = gwFail("no_owner", "gateway closed before handshake reply");
+          reject(err);
+          terminate(err);
+        }
+      });
+      pendingHelloResolve = resolve;
+      pendingHelloReject = reject;
+    });
+    helloPromise.then(function () {}, function () {});
+    return helloPromise;
+  }
+
+  function request(req) {
+    if (used) return Promise.reject(gwFail("cancelled", "one-shot client already used"));
+    used = true;
+    return hello().then(function (hs) {
+      return new Promise(function (resolve, reject) {
+        if (closed || !socket) return reject(gwFail("no_owner", "connection closed"));
+        var action = req && req.action === "health" ? "health" : "query";
+        var line = {
+          id: req && typeof req.id === "string" && req.id.length <= 128 ? req.id : "r" + ++reqCounter,
+          generation: typeof req.generation === "number" ? req.generation : hs.generation,
+          action: action,
+        };
+        if (action === "query") line.query = req && req.query;
+        if (role !== "mcp" && req && Number.isFinite(req.leaseMs)) line.leaseMs = req.leaseMs;
+        pendingRequest = { resolve: resolve, reject: reject };
+        armDeadline();
+        try { socket.write(mktGwEncodeLine(line)); } catch (e) {
+          pendingRequest = null;
+          reject(mapConnectError(e));
+          close();
+        }
+      });
+    });
+  }
+
+  function close() {
+    if (closed) return;
+    if (pendingRequest) {
+      var p = pendingRequest;
+      pendingRequest = null;
+      phase = "done";
+      p.reject(gwFail("cancelled", "client closed before reply"));
+    }
+    terminate(gwFail("cancelled", "client closed"));
+  }
+
+  return {
+    hello: hello,
+    request: request,
+    close: close,
+    get closed() { return closed; },
+  };
+}
+// ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
+// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、
+// §5.4 自证与失去、§5.8 Windows 差异）。总纲 §5.3「禁止删除仍存活 owner 的 socket」。
+// macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；
+// 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
+// 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
+// 之外补充的，普通文件永远不会是监听者；已列入最终回复待主 Agent 确认）。
+
+var mktFs = require("node:fs");
+var mktPath = require("node:path");
+var mktCrypto = require("node:crypto");
+
+var MKT_DIR_MODE = 0o700;
+var MKT_FILE_MODE = 0o600;
+var MKT_OWNER_DESCRIPTOR = "owner.json";
+var MKT_AUTH_FILE = "auth";
+var MKT_ENDPOINT_FILE = "gw.sock";
+var MKT_STALE_MARKER_PREFIX = ".stale.";
+var MKT_ELECTION_ROUNDS = 4;
+var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
+var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+
+function mktIsWindows() {
+  return process.platform === "win32";
+}
+
+// 「明确的无监听」判定（§5.2.3/§5.2.5 第 2 步）。Windows 命名管道只有 ENOENT（未实机，§5.9）。
+function mktClearNoListenerCodes() {
+  return mktIsWindows() ? { ENOENT: 1 } : { ECONNREFUSED: 1, ENOENT: 1, ENOTSOCK: 1 };
+}
+
+function mktIsClearNoListenerCode(code) {
+  return mktIsOwn(mktClearNoListenerCodes(), String(code));
+}
+
+function mktMarketDirOf(dataPath) {
+  return mktPath.join(String(dataPath || ""), "market");
+}
+
+// 端点路径：POSIX = <dir>/gw.sock（§3.8 路径预算）；Windows = 具名管道，名字空间扁平无路径限制
+function mktEndpointInDir(dir) {
+  if (mktIsWindows()) {
+    var name = "zusage-market-" + mktCrypto.createHash("sha256").update(String(dir)).digest("hex").slice(0, 16);
+    return "\\\\.\\pipe\\" + name;
+  }
+  return mktPath.join(dir, MKT_ENDPOINT_FILE);
+}
+
+function mktPrepareMarketDir(dir) {
+  try {
+    mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
+    var st = mktFs.statSync(dir);
+    if (!st.isDirectory()) return { ok: false, reason: "not_a_directory" };
+    if ((st.mode & 0o777) !== MKT_DIR_MODE) {
+      try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: (e && e.code) || "mkdir_failed" };
+  }
+}
+
+// 原子写（tmp + rename；Windows 上 rename 目标存在会失败，按 extension-main.cjs 先例重试）
+function mktAtomicWriteFileSync(filePath, text, mode) {
+  var tmp = filePath + ".tmp-" + mktCrypto.randomBytes(6).toString("hex");
+  mktFs.writeFileSync(tmp, text, { mode: mode });
+  for (var i = 0; i < 3; i++) {
+    try {
+      mktFs.renameSync(tmp, filePath);
+      try { mktFs.chmodSync(filePath, mode); } catch (e2) { /* umask 已保证 */ }
+      return;
+    } catch (e) {
+      if (!mktIsWindows()) {
+        try { mktFs.unlinkSync(tmp); } catch (e3) { /* 尽力 */ }
+        throw e;
+      }
+      try { mktFs.unlinkSync(filePath); } catch (e4) { /* 尽力 */ }
+    }
+  }
+  try { mktFs.unlinkSync(tmp); } catch (e5) { /* 尽力 */ }
+  throw mktErr("unavailable", "atomic write failed: " + mktPath.basename(filePath));
+}
+
+function mktWriteDescriptorSync(dir, desc) {
+  try {
+    mktAtomicWriteFileSync(mktPath.join(dir, MKT_OWNER_DESCRIPTOR), JSON.stringify(desc) + "\n", MKT_FILE_MODE);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 描述符损坏 / 无法解析 → 视同不存在（§5.7）
+function mktReadDescriptor(dir) {
+  try {
+    var parsed = JSON.parse(mktFs.readFileSync(mktPath.join(dir, MKT_OWNER_DESCRIPTOR), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch (e) {
+    return null;
+  }
+}
+
+function mktWriteAuthFileSync(dir, token) {
+  try {
+    mktAtomicWriteFileSync(mktPath.join(dir, MKT_AUTH_FILE), String(token) + "\n", MKT_FILE_MODE);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 与 mcp 同读此文件（§7.2）
+function mktReadAuthFile(dir) {
+  try {
+    var t = String(mktFs.readFileSync(mktPath.join(dir, MKT_AUTH_FILE), "utf8")).trim();
+    return /^[0-9a-f]{32,256}$/.test(t) ? t : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function mktGenToken() {
+  return mktCrypto.randomBytes(32).toString("hex");
+}
+
+// inode 自守 / 自证（§5.3.3、§5.4）；ENOENT → null
+function mktEndpointIno(endpoint) {
+  try {
+    return mktFs.statSync(endpoint).ino;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 失去所有权 / 停用后清理自己留下的端点：仅当 ino 仍是自己记录的那一个才删（§5.4 保证链）
+function mktUnlinkEndpointIfOwn(endpoint, ino) {
+  if (mktIsWindows()) return false; // pipe close 即消失，无文件可删
+  if (ino == null) return false;
+  try {
+    var st = mktFs.statSync(endpoint);
+    if (st.ino === ino) {
+      mktFs.unlinkSync(endpoint);
+      return true;
+    }
+  } catch (e) { /* 已不在 */ }
+  return false;
+}
+
+// 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
+//   { alive:true, reply } | { alive:false, code }（code 是 errno 或 TIMEOUT / BAD_REPLY / unauthorized 等）
+function mktProbeOwner(endpoint, opts) {
+  var net = require("node:net");
+  var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  return new Promise(function (resolve) {
+    var s;
+    try {
+      s = net.connect(String(endpoint));
+    } catch (e) {
+      return resolve({ alive: false, code: (e && e.code) || "ERROR" });
+    }
+    var settled = false;
+    var timer = setTimeout(function () {
+      done({ alive: false, code: "TIMEOUT" });
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    var buf = Buffer.alloc(0);
+    function done(r) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      s.removeAllListeners("data");
+      s.removeAllListeners("error");
+      s.removeAllListeners("close");
+      try { s.destroy(); } catch (e) { /* 已关 */ }
+      resolve(r);
+    }
+    s.on("error", function (e) {
+      done({ alive: false, code: (e && e.code) || "ERROR" });
+    });
+    s.on("connect", function () {
+      try {
+        s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: (opts && opts.token) || "", role: "peer", instanceId: (opts && opts.instanceId) || "probe" }));
+      } catch (e2) {
+        done({ alive: false, code: "EPIPE" });
+      }
+    });
+    s.on("data", function (chunk) {
+      if (settled) return;
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+      var idx = buf.indexOf(0x0a);
+      if (idx === -1) {
+        if (buf.length > MKT_GW_HANDSHAKE_MAX_BYTES) done({ alive: false, code: "BAD_REPLY" });
+        return;
+      }
+      var reply;
+      try {
+        reply = JSON.parse(mktGwDecodeUtf8(buf.slice(0, idx)));
+      } catch (e3) {
+        return done({ alive: false, code: "BAD_REPLY" });
+      }
+      if (reply && reply.ok === true) done({ alive: true, reply: reply });
+      else done({ alive: false, code: (reply && reply.error) || "BAD_REPLY" });
+    });
+  });
+}
+
+// §5.2.5 stale 清理六步（POSIX 唯一允许改动端点文件的路径）。返回：
+//   { outcome:"cleaned", marker } — 可以立即重试 listen；marker 是本次改名文件（确认 owner 后删除；
+//     ino 不一致时 marker 为 null —— 移走的可能是活监听者的文件，绝不能删，§5.2.5 第 4 步）
+//   { outcome:"skip" } — 本轮放弃，回到探测循环
+async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
+  // 1) stat 记 inode；文件已不存在 → 直接去 listen
+  var inoX = null;
+  try {
+    inoX = mktFs.statSync(endpoint).ino;
+  } catch (e) {
+    if (e && e.code === "ENOENT") return { outcome: "cleaned", marker: null };
+    return { outcome: "skip", marker: null };
+  }
+  // 2) connect 探测，必须是明确的无监听；其它错误码一律按「未知」处理，不动文件
+  var probe = await mktProbeOwner(endpoint, { timeoutMs: probeTimeoutMs });
+  if (probe.alive || !mktIsClearNoListenerCode(probe.code)) return { outcome: "skip", marker: null };
+  // 3) rename 改名（原子）
+  var marker = endpoint + MKT_STALE_MARKER_PREFIX + instanceId;
+  try {
+    mktFs.renameSync(endpoint, marker);
+  } catch (e2) {
+    return { outcome: "skip", marker: null };
+  }
+  // 4) stat 改名后的文件核对 inode；三种情况都继续（§5.2.5 第 4 步）
+  try {
+    var st2 = mktFs.statSync(marker);
+    if (st2.ino !== inoX) return { outcome: "cleaned", marker: null, note: "moved_a_live_listeners_file" };
+  } catch (e3) {
+    // ENOENT → 已被别的参选者处理
+  }
+  return { outcome: "cleaned", marker: marker };
+}
+
+// 确认成为 owner 后清理 .stale.* 残留（§5.2.5 第 6 步：它们永远不会是存活 owner 的端点）
+function mktCleanupStaleMarkers(dir, ownMarker) {
+  try {
+    if (ownMarker) {
+      try { mktFs.unlinkSync(ownMarker); } catch (e) { /* 尽力 */ }
+    }
+    var names = mktFs.readdirSync(dir);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i].indexOf(MKT_STALE_MARKER_PREFIX) !== 0) continue;
+      var full = mktPath.join(dir, names[i]);
+      if (full === ownMarker) continue;
+      try { mktFs.unlinkSync(full); } catch (e2) { /* 尽力 */ }
+    }
+  } catch (e3) { /* 尽力 */ }
+}
+
+// §5.3 成为 owner 的前置条件。ctx = { dir, endpoint, instanceId, token, generationBase, now }
+async function mktConfirmOwnership(ctx) {
+  var ino = mktEndpointIno(ctx.endpoint); // listen 后立即记录（前置条件 3 的基准）
+  if (ino == null) return { ok: false, reason: "endpoint_vanished" };
+  var prev = ctx.generationBase;
+  var generation = (prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0) + 1;
+  var written = mktWriteDescriptorSync(
+    ctx.dir,
+    { v: 1, protocolVersion: MKT_PROTOCOL_VERSION, instanceId: ctx.instanceId, generation: generation, endpoint: ctx.endpoint, startedAt: Math.floor(ctx.now() / 1000), state: "owner" }
+  );
+  if (!written) return { ok: false, reason: "descriptor_write_failed" };
+  var back = mktReadDescriptor(ctx.dir); // 前置条件 2：回读 instanceId === 自己
+  if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
+  if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; // 前置条件 3：inode 自守
+  if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; // 前置条件 5
+  return { ok: true, generation: generation, ino: ino };
+}
+
+// ---- 选举主流程（§5.2）。opts = { dir, endpoint, instanceId, token, bind, release, log, now, probeTimeoutMs }
+// bind(): () => Promise<{ ok:true } | { ok:false, code }> —— 由引擎提供（装配网关并 listen）
+// release(): () => void —— bind 成功后确认失败时的回滚（引擎关网关）
+// → { role:"owner", endpoint, generation, ino, token } | { role:"peer", endpoint, generation, instanceId }
+//   | { role:"none", reason }
+async function mktElectOwner(opts) {
+  var dir = opts.dir;
+  var endpoint = opts.endpoint;
+  var instanceId = opts.instanceId;
+  var token = opts.token;
+  var bind = opts.bind;
+  var release = opts.release || function () {};
+  var now = typeof opts.now === "function" ? opts.now : Date.now;
+  var probeTimeoutMs = Number.isFinite(opts.probeTimeoutMs) && opts.probeTimeoutMs > 0 ? opts.probeTimeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  var isWin = mktIsWindows();
+
+  async function tryConfirm(generationBase) {
+    var confirmed = await mktConfirmOwnership({ dir: dir, endpoint: endpoint, instanceId: instanceId, token: token, generationBase: generationBase, now: now });
+    if (confirmed.ok) return { role: "owner", endpoint: endpoint, generation: confirmed.generation, ino: confirmed.ino, token: token };
+    release(); // 确认失败必须释放已占住的监听（描述符指向的不是我们时绝不能留下假 owner）
+    if (confirmed.reason === "endpoint_replaced" || confirmed.reason === "endpoint_vanished") return null; // 回到探测循环
+    return { role: "none", reason: confirmed.reason };
+  }
+
+  for (var round = 0; round < MKT_ELECTION_ROUNDS; round++) {
+    if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
+    // 2. 读描述符并探测现存 owner
+    var desc = mktReadDescriptor(dir);
+    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
+      var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+      if (probe.alive) {
+        if (probe.reply && probe.reply.instanceId === desc.instanceId) {
+          return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
+        }
+        continue; // 端点被未知身份占用：不动任何文件，退避重探
+      }
+      if (!mktIsClearNoListenerCode(probe.code)) continue; // 未知错误：不动文件
+    }
+    // 4. 参选
+    var bindRes = await bind();
+    if (bindRes.ok) {
+      var owned = await tryConfirm(desc);
+      if (owned) return owned;
+      continue;
+    }
+    var code = bindRes.code;
+    if (isWin) {
+      // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
+      var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+      if (winProbe.alive && desc && winProbe.reply && winProbe.reply.instanceId === desc.instanceId) {
+        return { role: "peer", endpoint: endpoint, generation: Number(winProbe.reply.generation) || 0, instanceId: desc.instanceId };
+      }
+      continue;
+    }
+    if (code === "EADDRINUSE" || code === "EEXIST") {
+      // macOS 实测：活 socket 路径通常报 EADDRINUSE，但三方并发参选的竞争窗口里也观察到 EEXIST；
+      // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
+      // 5. stale 清理六步（唯一允许动端点文件的路径）
+      var cleaned = await mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs);
+      if (cleaned.outcome !== "cleaned") continue; // 回到第 2 步
+      var bindRes2 = await bind(); // 5.5 立即重试 listen
+      if (bindRes2.ok) {
+        var owned2 = await tryConfirm(desc);
+        if (owned2 && owned2.role === "owner") {
+          mktCleanupStaleMarkers(dir, cleaned.marker); // 5.6
+          return owned2;
+        }
+        if (owned2 === null) continue;
+        return owned2; // { role:"none", reason }
+      }
+      continue; // 竞争败者，回到第 2 步
+    }
+    return { role: "none", reason: code || "listen_failed" };
+  }
+  return { role: "none", reason: "election_exhausted" };
+}
+
+// Windows 自证：向自己的端点握手，应答 instanceId 必须是自己（§5.8）。本机不可测，未验证。
+async function mktSelfVerifyByHandshake(endpoint, opts) {
+  var probe = await mktProbeOwner(endpoint, { token: opts && opts.token, instanceId: opts && opts.instanceId, timeoutMs: MKT_PROBE_DEFAULT_TIMEOUT_MS });
+  return !!(probe.alive && probe.reply && probe.reply.instanceId === (opts && opts.instanceId));
+}
+
+// 停用 / 失去所有权后的描述符收尾：state:"released"（§5.4、§7.3 第 5 步）
+function mktReleaseDescriptorSync(dir, generation) {
+  var prev = mktReadDescriptor(dir);
+  mktWriteDescriptorSync(dir, {
+    v: 1,
+    protocolVersion: MKT_PROTOCOL_VERSION,
+    instanceId: (prev && prev.instanceId) || "",
+    generation: typeof generation === "number" ? generation : (prev && prev.generation) || 0,
+    endpoint: (prev && prev.endpoint) || "",
+    startedAt: (prev && prev.startedAt) || 0,
+    state: "released",
+  });
+}
+
+function mktDelay(ms) {
+  return new Promise(function (resolve) {
+    var t = setTimeout(resolve, ms);
+    if (typeof t.unref === "function") t.unref();
+  });
+}
+// ===== lifecycle/10-engine.cjs · 引擎装配与生命周期（总纲 §4.1b） =====
+// owner 时在内部按跨层符号表装配 registry/transport/service 并挂网关；peer 时经 connectGateway
+// 只读代理（query/health + 需求租约，无推送，架构分册 §7.5）；owner 自证（§5.4：30s 周期 +
+// 每次发起新一批上游请求前 + 每次 accept 新连接批）；失去所有权后的同步停止序（§5.4）。
+// 本片只引用跨层符号表名字与 00-owner 的内部符号；不读环境变量；日志一律经清洗。
+
+function mktCreateLifecycle(deps) {
+  var mktCrypto = require("node:crypto");
+  var dataPath = String((deps && deps.dataPath) || "");
+  var now = deps && typeof deps.now === "function" ? deps.now : Date.now;
+  var log = deps && deps.log && typeof deps.log.info === "function" ? deps.log : { info: function () {}, warn: function () {}, error: function () {} };
+  var budgetStore = deps && deps.budgetStore;
+  // 测试可注入更短的探测/自证周期；生产用架构分册 §8.3 的冻结值
+  var intervals = (deps && deps.intervals) || {};
+  var peerProbeMs = Number.isFinite(intervals.peerProbeMs) && intervals.peerProbeMs > 0 ? intervals.peerProbeMs : 5000;
+  var ownerVerifyMs = Number.isFinite(intervals.ownerVerifyMs) && intervals.ownerVerifyMs > 0 ? intervals.ownerVerifyMs : 30000;
+
+  var disposed = false;
+  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30 };
+  var diag = { invalidConfigKeys: 0 };
+  var instanceId = mktCrypto.randomUUID();
+  var generation = 0;
+  var state = { role: "none", enabled: false, generation: 0, status: "disabled", reason: "default_off" };
+  var service = null;
+  var gateway = null;
+  var registry = null;
+  var transport = null;
+  var ownerInfo = null; // { endpoint, ino, token }
+  var peerInfo = null; // { endpoint, generation, instanceId }
+  var activating = null;
+  var pendingToken = null;
+  var peerMisses = 0;
+  var eventSubs = new Set();
+  var timers = new Map();
+
+  function marketDir() {
+    return mktMarketDirOf(dataPath);
+  }
+  function endpointPath() {
+    return mktEndpointInDir(marketDir());
+  }
+
+  // ---- 定时器（全部 unref、按名登记，状态退出即清，架构分册 §8.3） ----
+  function armTimer(name, ms, fn) {
+    clearTimer(name);
+    var t = setTimeout(function () {
+      timers.delete(name);
+      fn();
+    }, ms);
+    if (typeof t.unref === "function") t.unref();
+    timers.set(name, t);
+  }
+  function clearTimer(name) {
+    var t = timers.get(name);
+    if (t) {
+      clearTimeout(t);
+      timers.delete(name);
+    }
+  }
+  function clearAllTimers() {
+    var list = Array.from(timers.values());
+    for (var i = 0; i < list.length; i++) clearTimeout(list[i]);
+    timers.clear();
+  }
+
+  function setState(role, status, reason) {
+    state = { role: role, enabled: cfg.enabled, generation: generation, status: status, reason: reason || "" };
+  }
+
+  // 引擎结果里的错误必须落总纲 §7 的 16 码表；网关协议层错误映射为 unavailable 并以 detail 保留原码
+  var MKT_PROTOCOL_ONLY_CODES = { unauthorized: 1, bad_version: 1, busy: 1, stale_generation: 1 };
+  function resultFromError(err) {
+    var src = err && typeof err === "object" ? err : mktErr("unavailable", String(err));
+    if (src.code && mktIsOwn(MKT_PROTOCOL_ONLY_CODES, src.code)) {
+      return {
+        data: null,
+        error: { code: "unavailable", message: mktScrubText(String(src.message || src.code)), detail: src.code },
+        quality: { status: "unavailable", freshness: "unknown" },
+      };
+    }
+    var e = mktScrubErr(src);
+    return { data: null, error: { code: e.code, message: e.message }, quality: { status: "unavailable", freshness: "unknown" } };
+  }
+
+  // ---- 事件出口：旧代际丢弃（总纲 §4.1 硬规则），通知合并由挂载层负责 ----
+  function forwardEvent(evt) {
+    if (!evt || typeof evt !== "object") return;
+    if (mktGwHasOwn(evt, "generation") && typeof evt.generation === "number" && evt.generation !== generation) return;
+    var subs = Array.from(eventSubs);
+    for (var i = 0; i < subs.length; i++) {
+      try { subs[i](evt); } catch (e) { /* 订阅者异常不外溢 */ }
+    }
+  }
+
+  function ensureServices() {
+    if (service) return;
+    registry = mktBuildRegistry({ config: cfg, admission: MARKET_PROVIDER_ADMISSION });
+    transport = mktCreateTransport({});
+    service = mktCreateService({ now: now, transport: transport, registry: registry, budgetStore: budgetStore, log: log, onEvent: forwardEvent });
+    try { service.enable(); } catch (e) { /* 服务自身降级 */ }
+  }
+
+  // ---- owner 自证（§5.4）----
+  function verifyOwnershipSync() {
+    if (!ownerInfo) return false;
+    if (mktIsWindows()) return true; // 无 inode：周期/请求前异步握手自证（未实机，§5.8）
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
+  }
+
+  function ownershipLoss(reason) {
+    if (disposed || state.role !== "owner") return;
+    generation++; // fence：旧代际的迟到结果与事件一律丢弃
+    clearAllTimers();
+    try { if (service) service.disable(); } catch (e) { /* 同步停止序里的吞错 */ }
+    var info = ownerInfo;
+    ownerInfo = null;
+    peerInfo = null;
+    var gw = gateway;
+    gateway = null;
+    service = null;
+    transport = null;
+    registry = null;
+    if (gw) {
+      gw.close({ drainMs: MKT_GW_CLOSE_GRACE_MS }).then(function () {
+        if (info) mktUnlinkEndpointIfOwn(info.endpoint, info.ino); // close 后只删自己留下的文件（§5.4 保证链）
+        mktReleaseDescriptorSync(marketDir(), generation);
+      });
+    }
+    setState("none", "idle", reason);
+    startPeerProbe(); // §5.4：随后按 §5.2.6 转 peer
+  }
+
+  function scheduleOwnershipLoss(reason) {
+    // 从网关 accept 钩子里触发：推到下一拍，避免在连接回调内重入关停
+    setImmediate(function () { ownershipLoss(reason); });
+  }
+
+  function gatewayAcceptGate() {
+    // 选举 bind 进行中（state 尚为 starting、ownerInfo 未确立）：没有自证基准，必须放行——
+    // 其它实例的探测握手正是这个时候打进来的，若在这里关听会让 winner 拿着一个已关闭的网关。
+    if (state.role === "owner" && ownerInfo) {
+      if (!verifyOwnershipSync()) {
+        scheduleOwnershipLoss("endpoint_replaced");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function startOwnerVerifyTimer() {
+    armTimer("ownerVerify", ownerVerifyMs, function () {
+      if (state.role !== "owner") return;
+      if (!verifyOwnershipSync()) {
+        ownershipLoss("endpoint_replaced");
+        return;
+      }
+      startOwnerVerifyTimer();
+    });
+  }
+
+  // ---- peer 探测循环（§5.2.6：连续 2 次明确无监听 → 回参选） ----
+  function startPeerProbe() {
+    armTimer("peerProbe", peerProbeMs, function () {
+      if (disposed || state.role !== "peer" || !peerInfo) return;
+      mktProbeOwner(peerInfo.endpoint, { token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 }).then(function (probe) {
+        if (disposed || state.role !== "peer") return;
+        if (probe.alive) {
+          peerMisses = 0;
+          if (probe.reply && typeof probe.reply.generation === "number") {
+            peerInfo.generation = probe.reply.generation;
+            generation = probe.reply.generation;
+            setState("peer", "active", "");
+          }
+          startPeerProbe();
+          return;
+        }
+        if (mktIsClearNoListenerCode(probe.code)) {
+          peerMisses++;
+          if (peerMisses >= 2) {
+            peerMisses = 0;
+            peerInfo = null;
+            setState("none", "starting", "owner_lost");
+            startEngine().catch(function (e) {
+              setState("none", "failed", mktScrubText(String((e && e.code) || "reelection_failed")));
+            });
+            return;
+          }
+        }
+        startPeerProbe();
+      });
+    });
+  }
+
+  // ---- 选举与装配 ----
+  function bindGateway() {
+    // 每次参选 bind 都用新网关实例：失败的 listen（如 EADDRINUSE）会留下不可复用的 server 句柄
+    return new Promise(function (resolve) {
+      ensureServices();
+      var fresh = mktCreateGateway({
+        service: service,
+        auth: pendingToken,
+        endpoint: endpointPath(),
+        log: log,
+        now: now,
+        instanceId: instanceId,
+        getGeneration: function () { return generation; },
+        isMcpEnabled: function () { return !!cfg.mcpEnabled; },
+        onAccept: gatewayAcceptGate,
+      });
+      fresh.listen().then(
+        function () {
+          var old = gateway;
+          gateway = fresh;
+          if (old && old !== fresh) {
+            try { old.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
+          }
+          resolve({ ok: true });
+        },
+        function (err) {
+          try { fresh.close({ drainMs: 0 }); } catch (e2) { /* 尽力 */ }
+          resolve({ ok: false, code: (err && err.code) || "listen_failed" });
+        }
+      );
+    });
+  }
+
+  function releaseGatewayBind() {
+    var gw = gateway;
+    gateway = null;
+    if (gw) {
+      try { gw.close({ drainMs: 0 }); } catch (e) { /* 尽力 */ }
+    }
+  }
+
+  async function startEngine() {
+    var dir = marketDir();
+    var prep = mktPrepareMarketDir(dir);
+    if (!prep.ok) {
+      setState("none", "failed", "unconfigured");
+      return;
+    }
+    pendingToken = mktGenToken(); // owner 换代即换 token（§5.5）
+    var election = await mktElectOwner({
+      dir: dir,
+      endpoint: endpointPath(),
+      instanceId: instanceId,
+      token: pendingToken,
+      bind: bindGateway,
+      release: releaseGatewayBind,
+      log: log,
+      now: now,
+    });
+    if (disposed) return;
+    if (election.role === "owner") {
+      ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
+      generation = election.generation;
+      setState("owner", "active", "");
+      startOwnerVerifyTimer();
+      log.info(mktScrubText("market engine: owner at gen " + generation));
+    } else if (election.role === "peer") {
+      peerInfo = { endpoint: election.endpoint, generation: election.generation, instanceId: election.instanceId };
+      generation = election.generation;
+      peerMisses = 0;
+      setState("peer", "active", "");
+      startPeerProbe();
+      log.info(mktScrubText("market engine: peer of gen " + generation));
+    } else {
+      gateway = null;
+      setState("none", "failed", mktScrubText(String(election.reason || "election_failed")));
+    }
+  }
+
+  // ---- 对外 API（总纲 §4.1b） ----
+  async function activate() {
+    if (disposed) return state;
+    if (state.role === "owner" || state.role === "peer") return state;
+    if (activating) return activating;
+    activating = (async function () {
+      try {
+        if (!cfg.enabled) {
+          setState("none", "disabled", "disabled_by_config");
+          return state;
+        }
+        setState("none", "starting", "");
+        await startEngine();
+      } catch (e) {
+        setState("none", "failed", mktScrubText(String((e && e.code) || "activate_failed")));
+        log.warn(mktScrubText("market activate failed: " + ((e && e.message) || e)));
+      } finally {
+        activating = null;
+      }
+      return state;
+    })();
+    return activating;
+  }
+
+  // 同步 fence（§7.3）：≤300ms、幂等、不等待网络回包
+  function fence(reason) {
+    generation++;
+    clearAllTimers();
+    try { if (service) service.disable(); } catch (e) { /* 吞错 */ }
+    try { if (gateway) gateway.close({ drainMs: 0 }); } catch (e2) { /* 吞错 */ }
+    var info = ownerInfo;
+    ownerInfo = null;
+    peerInfo = null;
+    service = null;
+    gateway = null;
+    transport = null;
+    registry = null;
+    if (info) {
+      mktReleaseDescriptorSync(marketDir(), generation); // ≤50ms 同步原子写
+      mktUnlinkEndpointIfOwn(info.endpoint, info.ino);   // 仅当 ino 仍是自己（§5.4 保证链）
+    }
+    setState("none", cfg.enabled ? "idle" : "disabled", reason);
+  }
+
+  function deactivate() {
+    if (disposed) return state;
+    if (state.role === "none" && !service && !gateway && !ownerInfo && timers.size === 0) {
+      setState("none", cfg.enabled ? "idle" : "disabled", "deactivated"); // 幂等
+      return state;
+    }
+    fence("deactivated");
+    return state;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    deactivate();
+    eventSubs.clear();
+    disposed = true;
+  }
+
+  function applyConfig(patch) {
+    if (disposed || !patch || typeof patch !== "object") return;
+    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds };
+    if (mktGwHasOwn(patch, "enabled")) {
+      if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+      else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
+    }
+    if (mktGwHasOwn(patch, "mcpEnabled")) {
+      if (typeof patch.mcpEnabled === "boolean") next.mcpEnabled = patch.mcpEnabled;
+      else { next.mcpEnabled = false; diag.invalidConfigKeys++; }
+    }
+    if (mktGwHasOwn(patch, "providers")) {
+      if (patch.providers && typeof patch.providers === "object" && !Array.isArray(patch.providers)) next.providers = patch.providers;
+      else { next.providers = {}; diag.invalidConfigKeys++; }
+    }
+    if (mktGwHasOwn(patch, "routes")) {
+      if (patch.routes && typeof patch.routes === "object" && !Array.isArray(patch.routes)) next.routes = patch.routes;
+      else { next.routes = {}; diag.invalidConfigKeys++; }
+    }
+    if (mktGwHasOwn(patch, "refreshBaseSeconds")) {
+      var n = Number(patch.refreshBaseSeconds);
+      if (Number.isFinite(n)) next.refreshBaseSeconds = Math.min(120, Math.max(30, n)); // clamp 30..120（§3.6）
+      else { next.refreshBaseSeconds = 30; diag.invalidConfigKeys++; }
+    }
+    var wasEnabled = cfg.enabled;
+    cfg = next;
+    if (state.role === "owner" && service) {
+      try { service.applyConfig(cfg); } catch (e) { /* 服务侧降级 */ }
+    }
+    if (wasEnabled && !cfg.enabled && (state.role === "owner" || state.role === "peer")) {
+      fence("config_disabled");
+      return;
+    }
+    if (!cfg.enabled) setState("none", "disabled", "disabled_by_config");
+    else if (state.role === "none" && state.status === "disabled") setState("none", "idle", "");
+  }
+
+  // ---- peer 代理（架构分册 §7.5）：一次性请求 + 短需求租约，无推送 ----
+  function clampLease(ms) {
+    var n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(MKT_GW_LEASE_MAX_MS, Math.floor(n));
+  }
+
+  async function proxyRequest(body) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var auth = mktReadAuthFile(marketDir());
+      if (!auth || !peerInfo) return null;
+      var client;
+      try {
+        client = connectGateway(peerInfo.endpoint, { auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 });
+      } catch (e) {
+        return { error: resultFromError(e).error };
+      }
+      try {
+        var reply = await client.request(body);
+        return reply;
+      } catch (e2) {
+        if (e2 && e2.code === "stale_generation") continue; // 重读描述符重握手（§7.5）
+        return { error: resultFromError(e2).error };
+      } finally {
+        try { client.close(); } catch (e3) { /* 尽力 */ }
+      }
+    }
+    return { error: { code: "unavailable", message: "owner generation changed" } };
+  }
+
+  async function proxyQuery(query, opts) {
+    var reply = await proxyRequest({ action: "query", query: query, leaseMs: clampLease(opts && opts.leaseMs) });
+    if (!reply) return resultFromError(mktErr("no_owner", "no owner"));
+    if (reply.error) return { data: null, error: reply.error, quality: { status: "unavailable", freshness: "unknown" } };
+    return reply.result;
+  }
+
+  async function proxyHealth() {
+    var reply = await proxyRequest({ action: "health" });
+    if (!reply || reply.error) return { role: "peer", error: (reply && reply.error) || { code: "no_owner", message: "owner absent" } };
+    var snap = reply.result && typeof reply.result === "object" ? reply.result : {};
+    return Object.assign({}, snap, { role: "peer" });
+  }
+
+  async function query(q, opts) {
+    if (disposed) return resultFromError(mktErr("disabled", "engine disposed"));
+    if (!cfg.enabled) return resultFromError(mktErr("disabled", "market disabled"));
+    if (state.role === "owner") {
+      if (!verifyOwnershipSync()) {
+        ownershipLoss("endpoint_replaced");
+        return resultFromError(mktErr("no_owner", "ownership lost"));
+      }
+      try {
+        return await service.query(q, { signal: opts && opts.signal, leaseMs: opts && opts.leaseMs });
+      } catch (e) {
+        return resultFromError(e);
+      }
+    }
+    if (state.role === "peer") return proxyQuery(q, opts);
+    return resultFromError(mktErr("no_owner", "no owner"));
+  }
+
+  // 手动刷新：owner 走 service.refresh（绕 L2 TTL，不绕熔断/预算）；peer 降级为对应能力的代理查询
+  function scopeCapability(scope) {
+    if (scope === "watchlist") return "quote.batch";
+    return "quote.latest"; // chip | quote
+  }
+
+  async function refresh(spec) {
+    var scope = spec && typeof spec.scope === "string" ? spec.scope : "chip";
+    if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
+    if (state.role === "owner") {
+      if (!verifyOwnershipSync()) {
+        ownershipLoss("endpoint_replaced");
+        return [resultFromError(mktErr("no_owner", "ownership lost"))];
+      }
+      try {
+        var out = await service.refresh(scope);
+        return Array.isArray(out) ? out : [out];
+      } catch (e) {
+        return [resultFromError(e)];
+      }
+    }
+    if (state.role === "peer") {
+      var q = { capability: scopeCapability(scope) };
+      if (spec && typeof spec.instrumentId === "string") q.instrumentId = spec.instrumentId;
+      return [await proxyQuery(q, { leaseMs: 0 })];
+    }
+    return [resultFromError(mktErr("no_owner", "no owner"))];
+  }
+
+  // 诊断页「测试连接」：owner → service.probe（只打指定的源；绕过熔断 OPEN 与 quota 暂停，
+  // 是 quota 暂停的第二条恢复路径，见 services/05）。网关协议没有 probe 动作：peer 按普通
+  // query 代理到 owner（无绕过，只作连通性诊断）。
+  async function probe(providerId, capability) {
+    var cap = String(capability || "");
+    if (disposed || !cfg.enabled) return resultFromError(mktErr("disabled", "market disabled"));
+    if (state.role === "owner") {
+      if (!verifyOwnershipSync()) {
+        ownershipLoss("endpoint_replaced");
+        return resultFromError(mktErr("no_owner", "ownership lost"));
+      }
+      try {
+        if (typeof service.probe === "function") return await service.probe(String(providerId || ""), cap);
+        return await service.query({ capability: cap }, { leaseMs: 0 });
+      } catch (e) {
+        return resultFromError(e);
+      }
+    }
+    if (state.role === "peer") {
+      var q = { capability: cap };
+      if (cap === "quote.latest" || cap === "chart.intraday") {
+        q.instrumentId = MKT_DEFAULT_CHIP_INSTRUMENT;
+        if (cap === "chart.intraday") q.params = { range: "1d" };
+      }
+      return proxyQuery(q, { leaseMs: 0 });
+    }
+    return resultFromError(mktErr("no_owner", "no owner"));
+  }
+
+  // owner 的健康快照：与网关应答同一视图（role / owner.instanceId / gateway 诊断块）
+  function ownerHealthView(snap) {
+    var stats = null;
+    try { stats = gateway ? gateway.stats() : null; } catch (e) { stats = null; }
+    return mktGwOwnerHealthView(snap && typeof snap === "object" ? snap : {}, instanceId, stats);
+  }
+
+  function health() {
+    if (state.role === "owner" && service) {
+      try {
+        var snap = service.health();
+        return Promise.resolve(snap).then(ownerHealthView, function (e) { return Object.assign(resultFromError(e), { role: "owner" }); });
+      } catch (e) {
+        return Promise.resolve(Object.assign(resultFromError(e), { role: "owner" }));
+      }
+    }
+    if (state.role === "peer") return proxyHealth();
+    return Promise.resolve({ role: "none", status: state.status, reason: state.reason, generation: generation });
+  }
+
+  function subscribe(demand) {
+    if (state.role !== "owner" || !service) return null; // peer 无推送（§7.5）
+    try { return service.subscribe(demand); } catch (e) { return null; }
+  }
+
+  function unsubscribe(subscriberId) {
+    if (state.role !== "owner" || !service) return;
+    try { service.unsubscribe(subscriberId); } catch (e) { /* 吞错 */ }
+  }
+
+  function setCredential(profileId, value) {
+    if (state.role !== "owner" || !service) return; // peer：no-op（凭据不出本进程也不外发）
+    try { service.setCredential(profileId, value); } catch (e) { /* 吞错 */ }
+  }
+
+  // 清空 L2 缓存与 last-good：同步、幂等；不动本地日预算计数、不动熔断状态、不发任何请求。
+  // peer / none / disposed：no-op（网关协议层没有这个动作，只影响本进程 owner 的服务）。
+  function clearCache() {
+    if (disposed) return;
+    if (state.role === "owner" && service && typeof service.clearCache === "function") {
+      try { service.clearCache(); } catch (e) { /* 吞错 */ }
+    }
+  }
+
+  function onEvent(cb) {
+    if (typeof cb !== "function" || disposed) return function () {};
+    eventSubs.add(cb);
+    return function () { eventSubs.delete(cb); };
+  }
+
+  return {
+    activate: activate,
+    deactivate: deactivate,
+    dispose: dispose,
+    state: function () { return { role: state.role, enabled: state.enabled, generation: generation, status: state.status, reason: state.reason }; },
+    applyConfig: applyConfig,
+    query: query,
+    refresh: refresh,
+    probe: probe,
+    subscribe: subscribe,
+    unsubscribe: unsubscribe,
+    health: health,
+    setCredential: setCredential,
+    clearCache: clearCache,
+    onEvent: onEvent,
+    // 诊断只读视图（视图 diagnostics 分节用；非 §4.1b 冻结面）
+    __diag: function () { return { instanceId: instanceId, diag: diag, timers: timers.size, endpoint: dataPath ? endpointPath() : "" }; },
+  };
+}
+// ===== lifecycle/20-cli.cjs · 命令行自检与健康查询（引擎分册 §3） =====
+// 只有离线 --selftest 与经网关的 --health 两个入口；不读任何环境变量（D14）。
+// 退出码：--selftest 0 通过 / 2 失败；--health 0 正常 / 3 网关不可达 / 4 认证失败 / 5 代际不符。
+// 命令行逻辑收在 mktRunCli 内，可在注入桩的情况下测试；仅 require.main === module 时真正运行。
+
+function mktCliSilentLog() {
+  return { info: function () {}, warn: function () {}, error: function () {} };
+}
+
+function mktCliFlagValue(args, flag) {
+  var idx = args.indexOf(flag);
+  if (idx === -1 || idx + 1 >= args.length) return null;
+  return String(args[idx + 1]);
+}
+
+var MKT_ERROR_CODE_EXPECTED = [
+  "disabled", "no_owner", "unconfigured", "unsupported", "auth", "quota", "rate_limit",
+  "timeout", "network", "http", "parse", "invalid_data", "stale", "budget", "cancelled", "unavailable",
+];
+
+// 离线自检（零联网、零写盘）：→ Promise<0|2>
+async function mktCliSelftest() {
+  await null; // 拼接作用域里 90-exports 的 VERSION 在本片之后赋值；让过模块体再自检
+  var results = [];
+  function check(name, ok) {
+    results.push({ name: name, ok: !!ok });
+  }
+  check("symbol_mktErr", typeof mktErr === "function");
+  check("symbol_mktScrubText", typeof mktScrubText === "function");
+  check("symbol_mktScrubErr", typeof mktScrubErr === "function");
+  check("symbol_mktIsOwn", typeof mktIsOwn === "function");
+  check("symbol_mktCreateService", typeof mktCreateService === "function");
+  check("symbol_mktBuildRegistry", typeof mktBuildRegistry === "function");
+  check("symbol_mktCreateTransport", typeof mktCreateTransport === "function");
+  check("symbol_mktCreateGateway", typeof mktCreateGateway === "function");
+  check("symbol_connectGateway", typeof connectGateway === "function");
+  check("symbol_mktCreateLifecycle", typeof mktCreateLifecycle === "function");
+  check("protocol_version", MKT_PROTOCOL_VERSION === 1);
+  check("version", typeof VERSION === "string" && VERSION.length > 0);
+  check(
+    "provider_admission_snapshot",
+    Array.isArray(PROVIDER_ADMISSION) && PROVIDER_ADMISSION.length > 0 && Object.isFrozen(PROVIDER_ADMISSION)
+      && PROVIDER_ADMISSION.every(function (rec) { return Object.isFrozen(rec); })
+  );
+  var errorCodeCount = Array.isArray(MKT_ERRORS) ? MKT_ERRORS.length : Object.keys(MKT_ERRORS).length;
+  var allCodes = true;
+  for (var i = 0; i < MKT_ERROR_CODE_EXPECTED.length; i++) {
+    if ((Array.isArray(MKT_ERRORS) ? MKT_ERRORS : Object.keys(MKT_ERRORS)).indexOf(MKT_ERROR_CODE_EXPECTED[i]) < 0) allCodes = false;
+  }
+  check("error_code_table_complete", allCodes && errorCodeCount === 16);
+
+  // 准入 fail-closed（D08）：全 BLOCKED → 登记源数为 0、任一查询返回 unavailable、传输层零调用
+  var transportCalls = 0;
+  var baseTransport = mktCreateTransport({});
+  var countingTransport = function (url, opts, call) {
+    transportCalls++;
+    return baseTransport(url, opts, call);
+  };
+  var admission = typeof MARKET_PROVIDER_ADMISSION === "undefined" ? null : MARKET_PROVIDER_ADMISSION;
+  var reg = mktBuildRegistry({ config: {}, admission: admission });
+  check("admission_fail_closed_registry_empty", Array.isArray(reg.providers) && reg.providers.length === 0);
+  var svc = mktCreateService({ now: Date.now, transport: countingTransport, registry: reg, log: mktCliSilentLog(), onEvent: function () {} });
+  var queryRes = null;
+  try {
+    svc.enable(); // 模块启用后仍须 fail-closed（未启用时回 disabled，验不到准入）
+    queryRes = await svc.query({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD" });
+    svc.disable();
+  } catch (e) {
+    queryRes = null;
+  }
+  check("query_unavailable_when_all_blocked", !!(queryRes && queryRes.error && queryRes.error.code === "unavailable"));
+  check("zero_transport_calls_when_all_blocked", transportCalls === 0);
+
+  var failed = [];
+  for (var j = 0; j < results.length; j++) {
+    if (!results[j].ok) failed.push(results[j].name);
+  }
+  if (failed.length > 0) {
+    try { process.stderr.write(mktScrubText("selftest failed: " + failed.join(",")) + "\n"); } catch (e2) { /* 尽力 */ }
+    return 2;
+  }
+  return 0;
+}
+
+// 机器协议的 JSON 输出不进 mktScrubText：那是日志行脱敏（截到 200 字符、遮盖长 hex），
+// 套在 JSON 上会把输出截成坏 JSON。JSON.stringify 自身已转义 C0 控制字符；这里只兜掉
+// DEL / C1 控制字符与行分隔符（替换成空格不会破坏 JSON），不截断、不改任何数值。
+function mktCliJson(value) {
+  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, " ");
+}
+
+// --health --dir <market 目录>（任务冻结形状）：读 owner.json 与 auth，以 peer 角色连网关发 health。
+// 同时接受 --socket <端点路径>（引擎分册 §3 的形状）：端点直接给定，auth 与描述符取其所在目录。
+async function mktCliHealth(args, io) {
+  var dir = mktCliFlagValue(args, "--dir");
+  var socketOverride = mktCliFlagValue(args, "--socket");
+  if (!dir && socketOverride) dir = mktPath.dirname(socketOverride);
+  if (!dir) {
+    io.err(mktCliJson({ error: { code: "invalid_data", message: "missing --dir <market-dir> (or --socket <endpoint>)" } }));
+    return 2;
+  }
+  var desc = mktReadDescriptor(dir);
+  var token = mktReadAuthFile(dir);
+  var endpoint = socketOverride || (desc && desc.endpoint);
+  if (!endpoint || !token) {
+    io.err(mktCliJson({ error: { code: "no_owner", message: "no owner descriptor or auth material" } }));
+    return 3;
+  }
+  var client;
+  try {
+    client = connectGateway(endpoint, { auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 });
+  } catch (e) {
+    io.err(mktCliJson({ error: { code: (e && e.code) || "no_owner" } }));
+    return 3;
+  }
+  try {
+    var reply = await client.request({ id: "health", generation: desc && typeof desc.generation === "number" ? desc.generation : 0, action: "health" });
+    if (reply && reply.error) {
+      var code0 = reply.error.code || "unavailable";
+      io.err(mktCliJson({ error: { code: code0 } }));
+      return code0 === "stale_generation" ? 5 : 3;
+    }
+    io.out(mktCliJson(reply && mktGwHasOwn(reply, "result") ? reply.result : reply));
+    return 0;
+  } catch (e) {
+    var code = (e && e.code) || "no_owner";
+    io.err(mktCliJson({ error: { code: code } }));
+    if (code === "unauthorized") return 4;
+    if (code === "stale_generation") return 5;
+    return 3; // no_owner / timeout / busy / bad_version 等：网关不可达族
+  } finally {
+    try { client.close(); } catch (e2) { /* 尽力 */ }
+  }
+}
+
+// → Promise<exitCode>；io = { out(str), err(str) }（缺省接 process.stdout/stderr）
+function mktRunCli(argv, io) {
+  var out = io && typeof io.out === "function" ? io.out : function (s) { try { process.stdout.write(s + "\n"); } catch (e) { /* 尽力 */ } };
+  var err = io && typeof io.err === "function" ? io.err : function (s) { try { process.stderr.write(s + "\n"); } catch (e) { /* 尽力 */ } };
+  var consoleIo = { out: out, err: err };
+  var args = Array.isArray(argv) ? argv : [];
+  if (args[0] === "--selftest") {
+    return mktCliSelftest().then(function (code) {
+      if (code === 0) out("selftest ok");
+      return code;
+    });
+  }
+  if (args[0] === "--health") return mktCliHealth(args.slice(1), consoleIo);
+  err("usage: market-engine.cjs --selftest | --health --dir <market-dir>");
+  return Promise.resolve(2);
+}
+
+if (typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) {
+  mktRunCli(typeof process !== "undefined" ? process.argv.slice(2) : []).then(
+    function (code) {
+      if (typeof process !== "undefined") process.exitCode = Number(code) || 0;
+    },
+    function (e) {
+      if (typeof process !== "undefined") {
+        try { process.stderr.write(mktScrubText(String((e && e.message) || e)) + "\n"); } catch (e2) { /* 尽力 */ }
+        process.exitCode = 2;
+      }
+    }
+  );
+}
+// ===== lifecycle/90-exports.cjs · 引擎对外导出（总纲 §4.1b，最后一片） =====
+// 挂载模块与命令行只用这一层；加载期零副作用（上面所有分片只声明，不监听、不定时、不联网）。
+// PROVIDER_ADMISSION 是准入登记表的只读快照（数组形状，与 providers 层的登记表一致）：
+// 挂载层在模块关闭（不启动引擎）时也要能读准入状态给设置页显示；数组和每一项都冻结。
+
+var VERSION = "3.0.0-a.1";
+
+function mktFreezeAdmissionSnapshot(src) {
+  var list = Array.isArray(src) ? src
+    : (src && typeof src === "object" && Array.isArray(src.providers) ? src.providers : []);
+  return Object.freeze(list.map(function (rec) {
+    return Object.freeze(Object.assign({}, rec));
+  }));
+}
+
+var PROVIDER_ADMISSION = mktFreezeAdmissionSnapshot(MARKET_PROVIDER_ADMISSION);
+
+module.exports = Object.freeze({
+  VERSION: VERSION,
+  PROTOCOL_VERSION: MKT_PROTOCOL_VERSION,
+  PROVIDER_ADMISSION: PROVIDER_ADMISSION,
+  createMarketLifecycle: mktCreateLifecycle,
+  connectGateway: connectGateway,
+});

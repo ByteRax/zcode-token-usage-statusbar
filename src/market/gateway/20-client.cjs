@@ -118,7 +118,7 @@ function connectGateway(endpoint, opts) {
         var se = gwFail("stale_generation", "owner generation changed");
         p.reject(se);
       } else {
-        p.resolve({ id: msg.id, generation: msg.generation, result: mktIsOwn(msg, "result") ? msg.result : undefined, error: mktIsOwn(msg, "error") ? msg.error : null });
+        p.resolve({ id: msg.id, generation: msg.generation, result: mktGwHasOwn(msg, "result") ? msg.result : undefined, error: mktGwHasOwn(msg, "error") ? msg.error : null });
       }
       close();
       return;

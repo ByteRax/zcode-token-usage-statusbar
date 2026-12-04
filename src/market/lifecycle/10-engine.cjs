@@ -85,7 +85,7 @@ function mktCreateLifecycle(deps) {
   // ---- 事件出口：旧代际丢弃（总纲 §4.1 硬规则），通知合并由挂载层负责 ----
   function forwardEvent(evt) {
     if (!evt || typeof evt !== "object") return;
-    if (mktIsOwn(evt, "generation") && typeof evt.generation === "number" && evt.generation !== generation) return;
+    if (mktGwHasOwn(evt, "generation") && typeof evt.generation === "number" && evt.generation !== generation) return;
     var subs = Array.from(eventSubs);
     for (var i = 0; i < subs.length; i++) {
       try { subs[i](evt); } catch (e) { /* 订阅者异常不外溢 */ }
@@ -334,23 +334,23 @@ function mktCreateLifecycle(deps) {
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
     var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds };
-    if (mktIsOwn(patch, "enabled")) {
+    if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
       else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
     }
-    if (mktIsOwn(patch, "mcpEnabled")) {
+    if (mktGwHasOwn(patch, "mcpEnabled")) {
       if (typeof patch.mcpEnabled === "boolean") next.mcpEnabled = patch.mcpEnabled;
       else { next.mcpEnabled = false; diag.invalidConfigKeys++; }
     }
-    if (mktIsOwn(patch, "providers")) {
+    if (mktGwHasOwn(patch, "providers")) {
       if (patch.providers && typeof patch.providers === "object" && !Array.isArray(patch.providers)) next.providers = patch.providers;
       else { next.providers = {}; diag.invalidConfigKeys++; }
     }
-    if (mktIsOwn(patch, "routes")) {
+    if (mktGwHasOwn(patch, "routes")) {
       if (patch.routes && typeof patch.routes === "object" && !Array.isArray(patch.routes)) next.routes = patch.routes;
       else { next.routes = {}; diag.invalidConfigKeys++; }
     }
-    if (mktIsOwn(patch, "refreshBaseSeconds")) {
+    if (mktGwHasOwn(patch, "refreshBaseSeconds")) {
       var n = Number(patch.refreshBaseSeconds);
       if (Number.isFinite(n)) next.refreshBaseSeconds = Math.min(120, Math.max(30, n)); // clamp 30..120（§3.6）
       else { next.refreshBaseSeconds = 30; diag.invalidConfigKeys++; }
@@ -459,29 +459,47 @@ function mktCreateLifecycle(deps) {
     return [resultFromError(mktErr("no_owner", "no owner"))];
   }
 
+  // 诊断页「测试连接」：owner → service.probe（只打指定的源；绕过熔断 OPEN 与 quota 暂停，
+  // 是 quota 暂停的第二条恢复路径，见 services/05）。网关协议没有 probe 动作：peer 按普通
+  // query 代理到 owner（无绕过，只作连通性诊断）。
   async function probe(providerId, capability) {
-    var q = { capability: String(capability || ""), providerId: String(providerId || ""), probe: true };
+    var cap = String(capability || "");
+    if (disposed || !cfg.enabled) return resultFromError(mktErr("disabled", "market disabled"));
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
         ownershipLoss("endpoint_replaced");
         return resultFromError(mktErr("no_owner", "ownership lost"));
       }
       try {
-        return await service.query(q, { leaseMs: 0 });
+        if (typeof service.probe === "function") return await service.probe(String(providerId || ""), cap);
+        return await service.query({ capability: cap }, { leaseMs: 0 });
       } catch (e) {
         return resultFromError(e);
       }
     }
-    if (state.role === "peer") return proxyQuery(q, { leaseMs: 0 });
+    if (state.role === "peer") {
+      var q = { capability: cap };
+      if (cap === "quote.latest" || cap === "chart.intraday") {
+        q.instrumentId = MKT_DEFAULT_CHIP_INSTRUMENT;
+        if (cap === "chart.intraday") q.params = { range: "1d" };
+      }
+      return proxyQuery(q, { leaseMs: 0 });
+    }
     return resultFromError(mktErr("no_owner", "no owner"));
+  }
+
+  // owner 的健康快照：与网关应答同一视图（role / owner.instanceId / gateway 诊断块）
+  function ownerHealthView(snap) {
+    var stats = null;
+    try { stats = gateway ? gateway.stats() : null; } catch (e) { stats = null; }
+    return mktGwOwnerHealthView(snap && typeof snap === "object" ? snap : {}, instanceId, stats);
   }
 
   function health() {
     if (state.role === "owner" && service) {
       try {
         var snap = service.health();
-        var done = function (s) { return Object.assign({}, s && typeof s === "object" ? s : {}, { role: "owner" }); };
-        return Promise.resolve(snap).then(done, function (e) { return Object.assign(resultFromError(e), { role: "owner" }); });
+        return Promise.resolve(snap).then(ownerHealthView, function (e) { return Object.assign(resultFromError(e), { role: "owner" }); });
       } catch (e) {
         return Promise.resolve(Object.assign(resultFromError(e), { role: "owner" }));
       }

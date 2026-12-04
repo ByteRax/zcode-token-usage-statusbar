@@ -2,8 +2,8 @@
 // 市场挂载模块回归（specs/market-center.md §8 MC-EXT 域 / G01 G04 G11 G14 G15）：
 // 默认关闭零足迹、配置归一、芯片 40/200、凭据不回显、18 动作白名单、事件单飞、
 // 引擎加载失败不连累 insights/context、草稿只调一次 startDraft。
-// 测试全离线：引擎经 deps.marketEngine 注入假引擎；「引擎加载失败」用例依赖本工作树
-// 没有 market-engine.cjs 的既成事实（require 抛 MODULE_NOT_FOUND 即被测路径）。
+// 测试全离线：引擎经 deps.marketEngine 注入假引擎；「引擎加载失败」用例拦截 require 模拟
+// MODULE_NOT_FOUND——不依赖产物文件在不在（产物构建出来后，靠文件缺失的旧写法会翻红）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
@@ -21,12 +21,19 @@ const { createCtx, createFakeEngine, flush, wait, RESULT } = requirePlugin("./he
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
 
-function spyEngineRequire() {
+function spyEngineRequire(opts) {
   const state = { required: 0 };
   const orig = Module._load;
   state.restore = () => { Module._load = orig; };
   Module._load = function (request) {
-    if (typeof request === "string" && request.includes("market-engine")) state.required += 1;
+    if (typeof request === "string" && request.includes("market-engine")) {
+      state.required += 1;
+      if (opts && opts.fail) {   // 模拟产物缺失 / 损坏：与真实 MODULE_NOT_FOUND 同码
+        const err = new Error("Cannot find module '" + request + "'");
+        err.code = "MODULE_NOT_FOUND";
+        throw err;
+      }
+    }
     return orig.apply(this, arguments);
   };
   return state;
@@ -466,11 +473,12 @@ test("[MC-EXT-08] deactivate ≤300ms、引擎被停、通知停止、定时器�
 });
 
 test("[MC-EXT-09] 引擎加载失败：状态 unsupported/load_failed、activate 不抛、insights 照旧", async () => {
-  // 本工作树没有 market-engine.cjs：惰性 require 必抛 MODULE_NOT_FOUND，正是被测路径。
+  // 拦截 require 抛 MODULE_NOT_FOUND（不依赖产物文件是否存在），正是被测路径。
   const h = createCtx({ settings: { market_enabled: true } });
-  const spy = spyEngineRequire();
+  const spy = spyEngineRequire({ fail: true });
+  let handle = null;
   try {
-    const handle = await activate(h.ctx);   // 不注入 deps → 走真实 require
+    handle = await activate(h.ctx);   // 不注入 deps → 走真实 require
     await flush();
     await wait(30);
     await flush();
@@ -487,8 +495,8 @@ test("[MC-EXT-09] 引擎加载失败：状态 unsupported/load_failed、activate
     assert.ok(h.registeredCommands["open-insights"]);
     const launcher = h.slotUpdates.find((s) => s.itemId === "market");
     assert.equal(launcher.patch.visible, null, "模块仍按启用配置放行入口（禁用的是引擎能力）");
-    handle.dispose();
   } finally {
+    if (handle) handle.dispose();   // 断言失败也要停掉挂载，不留活着的引擎
     spy.restore();
     h.cleanup();
   }

@@ -169,7 +169,7 @@ function mktCreateGateway(deps) {
       try { snap = await service.health(); } catch (e) {
         return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, (e && e.code) || "unavailable", (e && e.message) || "health failed")));
       }
-      return sendResult(conn, req.id, generation, snap);
+      return sendResult(conn, req.id, generation, mktGwOwnerHealthView(snap, ownerInstanceId, statsSnapshot()));
     }
     // query（配置写 / 凭据写 / 订阅 / 通知动作在协议层不存在，§4.2）
     var leaseMs = mktGwEffectiveLeaseMs(conn.role, req.leaseMs);

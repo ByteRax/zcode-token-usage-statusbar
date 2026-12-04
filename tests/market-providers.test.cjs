@@ -374,7 +374,7 @@ test("[MC-PROV-15] manifest 精确能力：未声明的 (capability, 资产) 不
   const approved = m.MARKET_PROVIDER_ADMISSION.map((r) => ({ id: r.id, admission: "APPROVED", approvedAt: "2026-12-04", updatedAt: "2026-12-04", evidence: [], conditions: [], maintainerNeeds: [] }));
   const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, jin10: { enabled: true }, eastmoney: { enabled: true } } };
   const reg = m.mktBuildRegistry({ config, admission: approved });
-  assert.deepEqual(reg.routes["quote.batch"], ["tencent"]);           // 仅腾讯声明批量
+  assert.deepEqual(reg.routes["quote.batch"], ["sina", "tencent"]);   // 新浪（≤8 码/请求）与腾讯声明批量；金十无（契约分册 §4.1 / §5）
   assert.deepEqual(reg.routes["calendar.economic"], ["jin10"]);
   assert.deepEqual(reg.routes["news.search"], ["jin10"]);
   assert.ok(reg.routes["quote.latest"].indexOf("sina") === 0);        // sina → tencent → jin10
@@ -499,4 +499,63 @@ test("[MC-PROV-18] 错误资产/时间倒挂/未来时间/离群过期 → inval
   const net5 = fakeNet(() => textRes('var hq_str_hf_XAU="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-11-01,x";'));
   await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net5)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
+});
+
+test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离群行只丢该项；>8 个代码分批；全坏 → parse", { timeout: 10000 }, async () => {
+  const HF = "673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,x";
+  const FX = "15:30:00,,,,,150.0000,151.0000,149.5000,150.5000,USDJPY,-0.21,-0.0042,,,,,,2026-12-04";
+  const body = [
+    'var hq_str_hf_XAU="' + HF + '";',
+    'var hq_str_fx_susdjpy="' + FX + '";',
+    'var hq_str_rt_hkHSI="";',                                           // 空串：停牌/无数据
+    'var hq_str_hf_XAG="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-11-01,x";', // 离群过期
+    'var hq_str_hf_GC="1,2,3,4,5,6,15:30:00,8,9,0,0,0,2026-12-04,x";',  // 上游多回、未请求的代码
+  ].join("\r\n");
+  const net = fakeNet(() => textRes(body));
+  const r = await sina.execute({
+    capability: "quote.batch",
+    instrumentIds: ["commodity:spot:XAUUSD", "fx:USD:JPY", "index:HKEX:HSI", "commodity:spot:XAGUSD"],
+    params: {},
+  }, call(net));
+  assert.equal(net.state.requests.length, 1, "≤8 个代码只发一次请求");
+  assert.equal(net.state.requests[0].opts.headers.Referer, "https://finance.sina.com.cn");
+  const codes = net.state.requests[0].url.split("list=")[1].split(",");
+  assert.deepEqual(codes, ["hf_XAU", "fx_susdjpy", "rt_hkHSI", "hf_XAG"]);
+  assert.deepEqual(r.quotes.map((q) => q.instrumentId), ["commodity:spot:XAUUSD", "fx:USD:JPY"], "坏行与未请求的代码不留伪造行");
+  assert.equal(r.quotes[0].price, 673.2);
+  assert.equal(r.quotes[0].change, 13.2);
+  assert.equal(r.quotes[1].price, 150.5);
+  assert.equal(r.quotes[1].open, null);
+  assert.equal(r.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+
+  // >8 个代码：按 batchMax 顺序分批（10 → 8 + 2），全部逐项归一
+  const ten = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "commodity:spot:XPTUSD", "futures:NYMEX:CL:continuous",
+    "futures:ICE:BRN:continuous", "futures:NYMEX:NG:continuous", "fx:EUR:USD", "fx:USD:JPY", "fx:GBP:USD", "fx:USD:CNH"];
+  const net2 = fakeNet((url) => {
+    const syms = url.split("list=")[1].split(",");
+    return textRes(syms.map((s) => 'var hq_str_' + s + '="' + (s.indexOf("hf_") === 0 ? HF : FX) + '";').join("\n"));
+  });
+  const r2 = await sina.execute({ capability: "quote.batch", instrumentIds: ten, params: {} }, call(net2));
+  assert.equal(net2.state.requests.length, 2);
+  assert.equal(net2.state.requests[0].url.split("list=")[1].split(",").length, 8);
+  assert.equal(net2.state.requests[1].url.split("list=")[1].split(",").length, 2);
+  assert.equal(r2.quotes.length, 10);
+  assert.deepEqual(r2.quotes.map((q) => q.instrumentId), ten);
+
+  // 声明核对：quote.batch 与 quote.latest 覆盖同一批资产（总览不会漏掉只在新浪有的品种）
+  const caps = sina.manifest.capabilities;
+  const latest = caps.find((c) => c.capability === "quote.latest");
+  const batch = caps.find((c) => c.capability === "quote.batch");
+  assert.deepEqual(batch.instrumentIds, latest.instrumentIds);
+  assert.equal(batch.limits.batchMax, 8);
+
+  // 全部无可用行 → parse（不是空数组成功）
+  const net3 = fakeNet(() => textRes('var hq_str_hf_XAU="";\n'));
+  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["commodity:spot:XAUUSD"], params: {} }, call(net3)),
+    (e) => e.code === "parse");
+  // 未声明资产（东财/腾讯专属）→ unsupported，零请求
+  const net4 = fakeNet(() => textRes(body));
+  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000001"], params: {} }, call(net4)),
+    (e) => e.code === "unsupported");
+  assert.equal(net4.state.requests.length, 0);
 });

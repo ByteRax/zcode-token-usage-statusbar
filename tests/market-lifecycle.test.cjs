@@ -495,10 +495,12 @@ test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时�
   assert.ok(Object.isFrozen(mod.exports));
   assert.strictEqual(mod.exports.VERSION, "3.0.0-a.1");
   assert.strictEqual(mod.exports.PROTOCOL_VERSION, 1);
-  assert.ok(Array.isArray(mod.exports.PROVIDER_ADMISSION.providers));
-  assert.ok(Object.isFrozen(mod.exports.PROVIDER_ADMISSION));
-  assert.ok(Object.isFrozen(mod.exports.PROVIDER_ADMISSION.providers));
-  assert.ok(mod.exports.PROVIDER_ADMISSION.providers.every((p) => Object.isFrozen(p)));
+  const admission = mod.exports.PROVIDER_ADMISSION;
+  assert.ok(Array.isArray(admission), "admission snapshot is the array-shaped registry");
+  assert.ok(admission.length > 0);
+  assert.ok(Object.isFrozen(admission));
+  assert.ok(admission.every((p) => Object.isFrozen(p)));
+  assert.ok(admission.every((p) => p && typeof p.id === "string" && p.admission === "BLOCKED"), "all sources BLOCKED (fail-closed)");
   assert.strictEqual(typeof mod.exports.createMarketLifecycle, "function");
   assert.strictEqual(typeof mod.exports.connectGateway, "function");
 });
@@ -528,6 +530,98 @@ test("[MC-LC-15] clearCache：同步清空 L2 与 last-good、预算不变、传
     L.deactivate();
     L.clearCache();
     assert.strictEqual(L.state().role, "none");
+  } finally {
+    L.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 disabled；停用后 no_owner；peer 按普通 query 代理", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc16");
+  const L = makeLifecycle(dir);
+  try {
+    const off = await L.probe("sina", "quote.latest");
+    assert.strictEqual(off.error.code, "disabled", "module off must not reach any service");
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    const r = await L.probe("sina", "quote.latest");
+    assert.strictEqual(r.error, null);
+    const calls = lastCalls(svc, "probe");
+    assert.strictEqual(calls.length, 1, "owner must delegate to service.probe");
+    assert.deepStrictEqual(calls[0].slice(1), ["sina", "quote.latest"]);
+    assert.strictEqual(lastCalls(svc, "query").length, 0, "probe must not fall back to a plain query when service.probe exists");
+    L.deactivate();
+    const stopped = await L.probe("sina", "quote.latest");
+    assert.strictEqual(stopped.error.code, "no_owner");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // peer：网关协议没有 probe 动作 → 以普通 query 代理（无绕过）；providerId 不外发
+  const dir2 = tmpdir("lc16-peer");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const owner = makeLifecycle(dir2);
+  const peer = makeLifecycle(dir2);
+  try {
+    owner.applyConfig({ enabled: true });
+    await owner.activate();
+    const svc = gw.lastService(); // owner 的服务（peer 不建服务；网关把请求转给它）
+    peer.applyConfig({ enabled: true });
+    await peer.activate();
+    assert.strictEqual(peer.state().role, "peer");
+    const r = await peer.probe("jin10", "news.feed");
+    assert.strictEqual(r.error, null);
+    assert.strictEqual(lastCalls(svc, "probe").length, 0, "peer must not trigger the owner's bypass probe");
+    const q = lastCalls(svc, "query");
+    assert.strictEqual(q.length, 1);
+    assert.deepStrictEqual(q[0][1], { capability: "news.feed" });
+  } finally {
+    owner.dispose();
+    peer.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false 重新拒绝、刷新间隔 0 钳到 30、非法值按关闭", { timeout: 15000 }, async () => {
+  // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { mcpEnabled:false } / { enabled:false } 被当成
+  // 「没这个键」而静默忽略——模块关不掉、MCP 门关不上。桩装载器的 mktIsOwn 已与 core 同语义。
+  const dir = tmpdir("lc17");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    const cfgSeen = () => lastCalls(svc, "applyConfig").slice(-1)[0][1];
+    const token = fs.readFileSync(path.join(marketDirOf(dir), "auth"), "utf8").trim();
+    const mcpQuery = async () => {
+      const c = gw.exports.connectGateway(endpointOf(dir), { auth: token, role: "mcp", instanceId: "lc17", timeoutMs: 3000 });
+      const r = await c.request({ id: "m", generation: L.state().generation, action: "query", query: { capability: "quote.latest" } });
+      c.close();
+      return r.error ? r.error.code : null;
+    };
+    assert.strictEqual(await mcpQuery(), "disabled", "默认第二道门关闭");
+    L.applyConfig({ mcpEnabled: true });
+    assert.strictEqual(await mcpQuery(), null, "显式 true 打开");
+    L.applyConfig({ mcpEnabled: false });            // 值为 false 的补丁
+    assert.strictEqual(cfgSeen().mcpEnabled, false);
+    assert.strictEqual(await mcpQuery(), "disabled", "显式 false 必须重新关上");
+    L.applyConfig({ mcpEnabled: "yes" });            // 非法值按关闭
+    assert.strictEqual(cfgSeen().mcpEnabled, false);
+    L.applyConfig({ refreshBaseSeconds: 0 });        // 值为 0 的补丁：钳位到下限，不是忽略
+    assert.strictEqual(cfgSeen().refreshBaseSeconds, 30);
+    L.applyConfig({ refreshBaseSeconds: 9999 });
+    assert.strictEqual(cfgSeen().refreshBaseSeconds, 120);
+    assert.strictEqual(L.state().role, "owner", "非总开关的配置变更不停用 owner");
+    L.applyConfig({ enabled: false });               // 值为 false 的总开关：必须同步停止
+    assert.strictEqual(L.state().role, "none");
+    assert.strictEqual(readDescriptor(dir).state, "released");
+    assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "disabled");
   } finally {
     L.dispose();
     gw.stubs.serviceScript = {};

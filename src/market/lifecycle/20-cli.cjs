@@ -39,12 +39,13 @@ async function mktCliSelftest() {
   check("version", typeof VERSION === "string" && VERSION.length > 0);
   check(
     "provider_admission_snapshot",
-    typeof PROVIDER_ADMISSION !== "undefined" && PROVIDER_ADMISSION != null && Array.isArray(PROVIDER_ADMISSION.providers) && Object.isFrozen(PROVIDER_ADMISSION)
+    Array.isArray(PROVIDER_ADMISSION) && PROVIDER_ADMISSION.length > 0 && Object.isFrozen(PROVIDER_ADMISSION)
+      && PROVIDER_ADMISSION.every(function (rec) { return Object.isFrozen(rec); })
   );
   var errorCodeCount = Array.isArray(MKT_ERRORS) ? MKT_ERRORS.length : Object.keys(MKT_ERRORS).length;
   var allCodes = true;
   for (var i = 0; i < MKT_ERROR_CODE_EXPECTED.length; i++) {
-    if (!mktIsOwn(MKT_ERRORS, MKT_ERROR_CODE_EXPECTED[i])) allCodes = false;
+    if ((Array.isArray(MKT_ERRORS) ? MKT_ERRORS : Object.keys(MKT_ERRORS)).indexOf(MKT_ERROR_CODE_EXPECTED[i]) < 0) allCodes = false;
   }
   check("error_code_table_complete", allCodes && errorCodeCount === 16);
 
@@ -61,7 +62,9 @@ async function mktCliSelftest() {
   var svc = mktCreateService({ now: Date.now, transport: countingTransport, registry: reg, log: mktCliSilentLog(), onEvent: function () {} });
   var queryRes = null;
   try {
+    svc.enable(); // 模块启用后仍须 fail-closed（未启用时回 disabled，验不到准入）
     queryRes = await svc.query({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD" });
+    svc.disable();
   } catch (e) {
     queryRes = null;
   }
@@ -79,6 +82,13 @@ async function mktCliSelftest() {
   return 0;
 }
 
+// 机器协议的 JSON 输出不进 mktScrubText：那是日志行脱敏（截到 200 字符、遮盖长 hex），
+// 套在 JSON 上会把输出截成坏 JSON。JSON.stringify 自身已转义 C0 控制字符；这里只兜掉
+// DEL / C1 控制字符与行分隔符（替换成空格不会破坏 JSON），不截断、不改任何数值。
+function mktCliJson(value) {
+  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, " ");
+}
+
 // --health --dir <market 目录>（任务冻结形状）：读 owner.json 与 auth，以 peer 角色连网关发 health。
 // 同时接受 --socket <端点路径>（引擎分册 §3 的形状）：端点直接给定，auth 与描述符取其所在目录。
 async function mktCliHealth(args, io) {
@@ -86,35 +96,35 @@ async function mktCliHealth(args, io) {
   var socketOverride = mktCliFlagValue(args, "--socket");
   if (!dir && socketOverride) dir = mktPath.dirname(socketOverride);
   if (!dir) {
-    io.err(mktScrubText(JSON.stringify({ error: { code: "invalid_data", message: "missing --dir <market-dir> (or --socket <endpoint>)" } })));
+    io.err(mktCliJson({ error: { code: "invalid_data", message: "missing --dir <market-dir> (or --socket <endpoint>)" } }));
     return 2;
   }
   var desc = mktReadDescriptor(dir);
   var token = mktReadAuthFile(dir);
   var endpoint = socketOverride || (desc && desc.endpoint);
   if (!endpoint || !token) {
-    io.err(mktScrubText(JSON.stringify({ error: { code: "no_owner", message: "no owner descriptor or auth material" } })));
+    io.err(mktCliJson({ error: { code: "no_owner", message: "no owner descriptor or auth material" } }));
     return 3;
   }
   var client;
   try {
     client = connectGateway(endpoint, { auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 });
   } catch (e) {
-    io.err(mktScrubText(JSON.stringify({ error: { code: (e && e.code) || "no_owner" } })));
+    io.err(mktCliJson({ error: { code: (e && e.code) || "no_owner" } }));
     return 3;
   }
   try {
     var reply = await client.request({ id: "health", generation: desc && typeof desc.generation === "number" ? desc.generation : 0, action: "health" });
     if (reply && reply.error) {
       var code0 = reply.error.code || "unavailable";
-      io.err(mktScrubText(JSON.stringify({ error: { code: code0 } })));
+      io.err(mktCliJson({ error: { code: code0 } }));
       return code0 === "stale_generation" ? 5 : 3;
     }
-    io.out(mktScrubText(JSON.stringify(reply && mktIsOwn(reply, "result") ? reply.result : reply)));
+    io.out(mktCliJson(reply && mktGwHasOwn(reply, "result") ? reply.result : reply));
     return 0;
   } catch (e) {
     var code = (e && e.code) || "no_owner";
-    io.err(mktScrubText(JSON.stringify({ error: { code: code } })));
+    io.err(mktCliJson({ error: { code: code } }));
     if (code === "unauthorized") return 4;
     if (code === "stale_generation") return 5;
     return 3; // no_owner / timeout / busy / bad_version 等：网关不可达族

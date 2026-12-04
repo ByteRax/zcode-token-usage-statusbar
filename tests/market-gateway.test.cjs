@@ -536,3 +536,56 @@ test("[MC-GW-13] 客户端把连接被拒 / 端点异常映射成 no_owner", { t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("[MC-GW-14] 键存在性不被假值骗过：未知键的值为 null/0/false 照样 bad_frame；leaseMs:0 合法且原样保留", { timeout: 15000 }, async () => {
+  // 回归：mktIsOwn 是「查表取值」，当布尔用时值为 false 的键会被当成不存在 → 白名单被跳过
+  const dir = tmpdir("gw14");
+  const service = makeService({});
+  const g = makeGateway(dir, service);
+  // 坏握手帧是快拒：不回帧直接关（§6.1）；这里只断言「没握上手 + 连接被关 + 计入 bad_frame」
+  const tryHandshake = async (overrides) => {
+    const sock = await rawConnect(g.endpoint);
+    handshake(sock, overrides);
+    let line = null;
+    try { line = await readLine(sock, 1500); } catch (e) { line = null; }
+    await waitClosed(sock, 2000).catch(() => {});
+    sock.destroy();
+    return line;
+  };
+  try {
+    await g.listen();
+    const badBefore = g.stats().bad_frame;
+    for (const bad of [{ extra: null }, { extra: 0 }, { extra: false }, { extra: "" }]) {
+      const hs = await tryHandshake(bad);
+      assert.ok(hs === null || hs.ok === false, "unknown key " + JSON.stringify(bad) + " must not complete a handshake");
+    }
+    assert.strictEqual(g.stats().bad_frame - badBefore, 4, "四个带假值未知键的握手帧都计入 bad_frame");
+    assert.strictEqual(g.stats().handshakeOk, 0);
+    // 白名单内的键照常放行（leaseMs 属请求帧，不属握手帧）
+    const ok = await tryHandshake({});
+    assert.strictEqual(ok.ok, true);
+    // 请求帧：leaseMs:0（peer 的合法值）通过并保留；越界值拒绝
+    const sock = await rawConnect(g.endpoint);
+    try {
+      handshake(sock, {});
+      await readLine(sock);
+      sendJson(sock, { id: "z", generation: 7, action: "query", query: { capability: "quote.latest" }, leaseMs: 0 });
+      const reply = await readLine(sock);
+      assert.ok(!("error" in reply) || reply.error === null, "leaseMs:0 must be accepted");
+      assert.strictEqual(reply.result.error.code, "unavailable");   // 桩服务登记表为空：请求确实到了服务层
+    } finally {
+      sock.destroy();
+    }
+    const req0 = I.mktGwParseRequest(JSON.stringify({ id: "z", generation: 7, action: "query", query: {}, leaseMs: 0 }));
+    assert.strictEqual(req0.ok, true);
+    assert.strictEqual(req0.leaseMs, 0, "值为 0 的 leaseMs 不得被当成「没这个键」丢掉");
+    const reqBad = I.mktGwParseRequest(JSON.stringify({ id: "z", generation: 7, action: "query", query: {}, leaseMs: null }));
+    assert.strictEqual(reqBad.ok, false, "leaseMs:null 必须校验并拒绝（不能因值为假而跳过）");
+    assert.strictEqual(I.mktGwHasOwn({ a: false }, "a"), true);
+    assert.strictEqual(I.mktGwHasOwn({ a: false }, "b"), false);
+    assert.strictEqual(I.mktGwHasOwn(Object.create({ a: 1 }), "a"), false, "原型链上的键不算");
+  } finally {
+    await g.close({ drainMs: 0 }).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
