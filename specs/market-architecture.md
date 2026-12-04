@@ -274,13 +274,13 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 
 1. `mkdir -p market/` + 权限核（§5.1）。
 2. 读 `owner.json`；存在且 `state:"owner"` → **connect 探测** `endpoint`：握手成功且应答 `instanceId` 与描述符一致 → 现存 owner 存活，本实例转 **peer**（记住 endpoint + generation，不读 auth 文件——peer 握手也需 token：peer 与 mcp 同读 `auth`，见 §7.2）。
-3. connect 得到**明确的「无监听」**（POSIX：`ECONNREFUSED` / `ENOENT`；Windows：`ENOENT`）→ 判 stale，进入参选。
+3. connect 得到**明确的「无监听」**（POSIX：`ECONNREFUSED` / `ENOENT` / `ENOTSOCK`——普通文件永远不是监听者；Windows：`ENOENT`）→ 判 stale，进入参选。
 4. 参选：`net.createServer().listen(endpoint)`。
    - 成功 → 成为 owner 候选，走 §5.3 确认。
    - `EADDRINUSE` → 竞态败者：回到 2（此刻必能 connect 成功或再次 stale）。stale 分支下若 bind 与 unlink 竞争失败，退避 250ms/500ms/1s 重试一轮，仍失败转 peer 重试循环（5s 周期，不采集）。
 5. **stale 清理（唯一允许改动端点文件的路径，POSIX）**：文件存在但 `listen` 报 `EADDRINUSE` 时按下面顺序处理，任何一步不满足就放弃本轮、回到第 2 步：
    1. `stat(endpoint)` 记下 `inoX`；文件已不存在 → 直接去 `listen`。
-   2. connect 探测，必须得到**明确的「无监听」**（`ECONNREFUSED` / `ENOENT`）；其它错误码一律按「未知」处理，不动文件。
+   2. connect 探测，必须得到**明确的「无监听」**（`ECONNREFUSED` / `ENOENT` / `ENOTSOCK`）；其它错误码一律按「未知」处理，不动文件。
    3. `rename(endpoint, endpoint + ".stale." + instanceId)`（原子）。
    4. `stat` 改名后的文件：`ino === inoX` → 移走的确实是那份 stale 文件；`ino !== inoX` → 在第 1 步与第 3 步之间有别的参选者已经重新绑定了端点，我们移走的是一个**活着的监听者**的文件，它会在下一次自证（§5.4）时发现路径丢失并自行停止；`ENOENT` → 文件已被别人处理。三种情况都继续。
    5. 立即重试 `listen(endpoint)`：成功 → 进入 §5.3 的确认；`EADDRINUSE` → 本轮竞争失败，转第 2 步。

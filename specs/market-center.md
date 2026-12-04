@@ -144,6 +144,9 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
   `leaseMs`。**网关不接受任何配置写、凭据写、订阅推送或通知动作。**
 - 限流：并发连接 ≤ 8，每连接空闲 5 秒即关；畸形帧、超大帧、认证失败都是快拒绝并计数。
 - 代际不符回 `stale_generation`；owner 身份丢失时监听立即关闭。
+- 协议层错误（只在线上出现，不属于 16 个统一错误码）：`unauthorized` `bad_version` `busy` `bad_frame`
+  `stale_generation` `no_owner` `timeout`。抛给上层调用方时映射为 `no_owner`（无 owner）或 `unavailable`
+  加 `detail`（其余），不新造错误码。
 
 ### 4.3 视图桥（宿主视图工具 / 资源）
 

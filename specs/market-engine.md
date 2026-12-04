@@ -150,7 +150,7 @@ module.exports = {
   - `node market-engine.cjs --selftest`——**离线**自检：分片拼接完整性、16 错误码表完备性、类型清洗纯函数
     抽测、准入登记 fail-closed 断言（全 BLOCKED 时 provider 注册数 = 0、任一 query 返回 `unavailable`
     且零网络调用）。退出码：0 通过 / 2 失败。零联网、零写盘。
-  - `node market-engine.cjs --health --socket <path>`——经网关握手（`role:"peer"`）发 `health` 动作，
+  - `node market-engine.cjs --health --dir <market 目录>`（或 `--socket <端点路径>`）——经网关握手（`role:"peer"`）发 `health` 动作，
     打印脱敏 JSON；网关不可达 / 认证失败 / 代际不符分别退出码 3 / 4 / 5。**不绕过网关直连引擎**。
 
 ## 4. 迁移清单
