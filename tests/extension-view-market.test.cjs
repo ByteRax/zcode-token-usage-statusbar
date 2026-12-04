@@ -1,0 +1,392 @@
+"use strict";
+// 市场行情中心原生视图（extension-view-market.js）离线回归：假 DOM + 假 window.zcode 驱动页面里的真实脚本。
+// 规格 specs/market-ui.md；门禁映射 G12（六页状态与操作）/ G13（不可信文本渲染、零假按钮）。
+// 页面动态数据一律 createElement + textContent（不用 innerHTML），本套件按真实 DOM 语义断言。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const { loadMarketView } = require("./helpers/market-view-harness.cjs");
+
+const SRC = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar", "extension-view-market.js");
+const T0 = 1764800000000;
+const MIN = 60 * 1000;
+
+/* ---------- 投影构造（形状与 specs/market-ui.md §8 对齐；数据是测试夹具，不是生产行情） ---------- */
+const quote = (price, pct) => ({ price, change: +(price * pct / 100).toFixed(4), changePercent: pct,
+  open: price * 0.99, high: price * 1.01, low: price * 0.98, previousClose: price * (1 - pct / 100),
+  volume: null, currency: "USD", quoteUnit: "USD/oz" });
+const asset = (id, name, symbol, price, pct) => ({ instrumentId: id, name, symbol, quote: quote(price, pct),
+  quality: { status: "ok", freshness: "live" }, source: { providerId: "sina", fallbackFrom: [] }, error: null });
+const proj = (section, data, extra) => Object.assign({
+  section, generation: 1, at: T0, locale: "zh-CN",
+  module: { enabled: true, state: "active" },
+  sources: { approved: 1, total: 4, blocked: ["tencent", "eastmoney", "jin10"] },
+  prefs: { colorMode: "cn" }, data, error: null,
+}, extra || {});
+
+const overviewData = () => ({
+  assets: [asset("commodity:spot:XAUUSD", "现货黄金", "XAUUSD", 2391.5, 0.42),
+           asset("fx:USD:JPY", "美元/日元", "USDJPY", 151.2, -0.31)],
+  chart: { instrumentId: "commodity:spot:XAUUSD", name: "现货黄金", range: "1h",
+    points: Array.from({ length: 8 }, (_, i) => ({ timestamp: T0 + i * MIN, price: 2390 + i })),
+    quality: { status: "ok", freshness: "live" }, source: { providerId: "sina" } },
+  events: [{ id: "e1", sourceId: "jin10", scheduledAt: T0 + 3600 * 1000, timezone: "UTC+8", title: "美国非农就业人口",
+    importance: 4, actual: null, forecast: "180K", previous: "175K", unit: null, status: "scheduled", updatedAt: T0 }],
+  news: [],
+});
+const ranges = (unsupported4h) => ([
+  { range: "1h", supported: true },
+  { range: "4h", supported: !unsupported4h, reason: unsupported4h ? "no m5 depth" : undefined },
+  { range: "1d", supported: true },
+]);
+const quotesData = (points, rangesList) => ({
+  instrument: { instrumentId: "commodity:spot:XAUUSD", name: "现货黄金", symbol: "XAUUSD" },
+  quote: quote(2391.5, 0.42),
+  ranges: rangesList || ranges(false),
+  intraday: points === null ? null : { range: "1h", points, quality: { status: "ok", freshness: "live" }, source: { providerId: "sina" } },
+  quality: { status: "ok", freshness: "live" },
+});
+const settingsData = () => ({
+  values: { market_enabled: false, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
+    market_color_mode: "cn", market_refresh_base_seconds: 30, market_providers: '{"sina":true}', market_mcp_enabled: false },
+  credential: { hasKey: false },
+  providers: [{ id: "sina", enabled: true, admission: "BLOCKED" }, { id: "jin10", enabled: false, admission: "BLOCKED" }],
+});
+const diagData = () => ({
+  health: { generation: 1, role: "owner", uptimeMs: 1000,
+    providers: [{ id: "sina", admission: "BLOCKED", enabled: false, circuit: { state: "closed", openUntil: null }, budget: { used: 0, limit: 3000, day: "2026-12-04" } }],
+    counters: { queries: 0, upstreamRequests: 0, cacheHits: 0, failures: 0, inflight: 0, queued: 0 },
+    latency: { p50Ms: null, p95Ms: null }, updatedAt: T0 },
+  notes: ["跟随宿主网络设置（D13）"],
+});
+
+// 各分节的兜底投影：切到某节就回该节的合法形状，未提及的分节给空数据
+function allSectionTools(overrides) {
+  const ov = overrides || {};
+  return {
+    market_snapshot: (input) => {
+      if (ov[input.section]) return ov[input.section](input);
+      if (input.section === "overview") return proj("overview", overviewData());
+      if (input.section === "settings") return proj("settings", settingsData());
+      if (input.section === "diagnostics") return proj("diagnostics", diagData());
+      if (input.section === "quotes") return proj("quotes", quotesData(gapPoints()));
+      if (input.section === "watchlist") return proj("watchlist", { items: [], catalog: [], limits: { max: 50, highFreq: 12 } });
+      if (input.section === "calendar") return proj("calendar", { range: "today", events: [] });
+      if (input.section === "news") return proj("news", { items: [], cursor: null, hasMore: false });
+      return proj(input.section, null);
+    },
+  };
+}
+function gapPoints() {
+  const pts = [];
+  for (let k = 0; k <= 4; k++) pts.push({ timestamp: T0 + k * MIN, price: 2390 + k });   // 常规 60s 间隔
+  for (let k = 13; k <= 15; k++) pts.push({ timestamp: T0 + k * MIN, price: 2390 + k });  // 9 个常规间隔的缺口
+  return pts;
+}
+// 在渲染树里找 .mkt-set-k 文案对应的设置行（文案在左、控件在右：向上找到 .mkt-set-row 整行）
+function findRow(root, title) {
+  let hit = root.all("div").find((d) => d.className === "mkt-set-k" && d.textContent === title);
+  while (hit && hit.className !== "mkt-set-row") hit = hit.parentElement;
+  return hit || null;
+}
+function findBtn(root, label) { return root.all("button").find((b) => b.textContent === label); }
+
+/* ---------- [MC-VIEW-01] 启动：请求总览并渲染资产卡 ---------- */
+test("[MC-VIEW-01] boot requests overview and renders asset cards from the snapshot", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools());
+  await v.flush();
+  const first = v.callsOf("market_snapshot")[0];
+  assert.deepEqual(first.input, { section: "overview", params: {} }, "启动只发一次总览快照");
+  const txt = v.htmlText();
+  assert.ok(txt.includes("现货黄金") && txt.includes("XAUUSD"), "资产卡：名称与代码");
+  assert.ok(txt.includes("+0.42%") && txt.includes("-0.31%"), "涨跌幅按 changePercent 原样格式化");
+  assert.ok(txt.includes("美国非农就业人口"), "右栏：日历事件");
+  assert.ok(v.callsOf("market_action").length === 0, "启动不触发任何写动作");
+});
+
+/* ---------- [MC-VIEW-02] 空态不画假图 ---------- */
+test("[MC-VIEW-02] empty overview shows explicit empty states and draws no fake chart", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", { assets: [], chart: null, events: [], news: [] }),
+  }));
+  await v.flush();
+  const txt = v.htmlText();
+  assert.ok(txt.includes("暂无可用数据"), "无资产 → 明确空态");
+  assert.ok(txt.includes("暂无分时数据"), "无 chart → 图表空态");
+  assert.equal(v.content().all("canvas").length, 0, "没有数据就不创建画布，更不画点");
+});
+
+/* ---------- [MC-VIEW-03] 模块关闭：启用入口 + 不自动触发写动作 ---------- */
+test("[MC-VIEW-03] module-off state shows the enable entry and auto-fires no write action", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", null, { module: { enabled: false, state: "disabled" }, data: null }),
+  }));
+  await v.flush();
+  const txt = v.htmlText();
+  assert.ok(txt.includes("行情模块未启用"), "状态与文案：模块关闭");
+  assert.ok(txt.includes("启用行情模块"), "启用入口存在");
+  assert.ok(txt.includes("启用后才会联网查询行情"), "写明启用代表联网");
+  assert.ok(txt.includes("目前没有已准入的数据源"), "写明当前无已准入源的现状");
+  assert.ok(v.calls().every((c) => c.name === "market_snapshot"), "除快照外零调用（零假动作）");
+});
+
+/* ---------- [MC-VIEW-04] 不可信文本只按文字渲染 ---------- */
+test("[MC-VIEW-04] hostile markup in news titles renders as text, never as elements", { timeout: 10000 }, async () => {
+  const evil = [
+    { id: "n1", providerId: "eastmoney", publishedAt: T0, title: '<img src=x onerror="alert(1)">标题A', summary: "", url: "", importance: null, tags: [] },
+    { id: "n2", providerId: "eastmoney", publishedAt: T0, title: "<script>alert(2)</script>标题B", summary: "", url: "", importance: null, tags: [] },
+  ];
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    news: () => proj("news", { items: evil, cursor: null, hasMore: false }),
+  }));
+  await v.flush();
+  v.tabs[4].click();          // 切到快讯
+  await v.flush();
+  assert.ok(!v.doc.createdTags.includes("img"), "没有创建 <img> 元素");
+  assert.ok(!v.doc.createdTags.includes("script"), "没有创建 <script> 元素");
+  const txt = v.htmlText();
+  assert.ok(txt.includes('<img src=x onerror="alert(1)">标题A'), "标题 A 按纯文本完整出现");
+  assert.ok(txt.includes("<script>alert(2)</script>标题B"), "标题 B 按纯文本完整出现");
+});
+
+/* ---------- [MC-VIEW-05] 链接策略 ---------- */
+test("[MC-VIEW-05] link policy: https whitelist becomes a link, everything else is plain text", { timeout: 10000 }, async () => {
+  const items = [
+    { id: "a", providerId: "eastmoney", publishedAt: T0, title: "http 链接", summary: "", url: "http://finance.eastmoney.com/x.html", importance: null, tags: [] },
+    { id: "b", providerId: "eastmoney", publishedAt: T0, title: "js 链接", summary: "", url: "javascript:alert(1)", importance: null, tags: [] },
+    { id: "c", providerId: "eastmoney", publishedAt: T0, title: "陌生主机", summary: "", url: "https://evil.example.com/x", importance: null, tags: [] },
+    { id: "d", providerId: "eastmoney", publishedAt: T0, title: "白名单", summary: "", url: "https://www.eastmoney.com/y.html", importance: null, tags: [] },
+  ];
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    news: () => proj("news", { items, cursor: null, hasMore: false }),
+  }));
+  await v.flush();
+  v.tabs[4].click();
+  await v.flush();
+  const links = v.content().all("a");
+  assert.equal(links.length, 1, "只有白名单 https 生成可点链接");
+  assert.equal(links[0].getAttribute("href"), "https://www.eastmoney.com/y.html");
+  assert.equal(links[0].getAttribute("rel"), "noopener noreferrer");
+  assert.equal(links[0].getAttribute("target"), "_blank");
+  const txt = v.htmlText();
+  assert.ok(txt.includes("https://evil.example.com/x"), "非白名单主机按纯文本展示 URL");
+  assert.ok(txt.includes("javascript:alert(1)"), "javascript: 按纯文本展示");
+  assert.ok(txt.includes("http://finance.eastmoney.com/x.html"), "http: 按纯文本展示");
+});
+
+/* ---------- [MC-VIEW-06] 图表：只画真实点、缺口断线、无数据空态 ---------- */
+test("[MC-VIEW-06] chart draws only real points, breaks the line at gaps, empty state without data", { timeout: 10000 }, async () => {
+  let points = gapPoints();   // 5 点 + 缺口 + 3 点 = 2 段，lineTo = (5-1)+(3-1) = 6
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    quotes: () => proj("quotes", quotesData(points)),
+  }));
+  await v.flush();
+  v.tabs[2].click();          // 切到行情
+  await v.flush();
+  let canvases = v.content().all("canvas");
+  assert.equal(canvases.length, 1, "有真实数据才创建画布");
+  const ops = canvases[0].ctxOps.filter((o) => o[0] === "moveTo" || o[0] === "lineTo");
+  const moveTos = ops.filter((o) => o[0] === "moveTo").length;
+  const lineTos = ops.filter((o) => o[0] === "lineTo").length;
+  assert.equal(moveTos, 2, "缺口处断线：两段各一个 moveTo");
+  assert.equal(lineTos, 6, "只画真实点：8 个点恰有 6 条连线");
+  points = [];
+  await v.fireResource();
+  await v.flush();
+  canvases = v.content().all("canvas");
+  assert.equal(canvases.length, 0, "数据清空后不画图");
+  assert.ok(v.htmlText().includes("暂无分时数据"), "空态文案");
+});
+
+/* ---------- [MC-VIEW-07] 周期 Tab 能力不可用 → 禁用并写原因 ---------- */
+test("[MC-VIEW-07] unsupported range tab is disabled with a reason", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    quotes: () => proj("quotes", quotesData(gapPoints(), ranges(true))),
+  }));
+  await v.flush();
+  v.tabs[2].click();
+  await v.flush();
+  const four = findBtn(v.content(), "4h");
+  assert.ok(four, "4h Tab 存在");
+  assert.equal(four.disabled, true, "不支持 → 原生禁用");
+  assert.ok((four.title || "").includes("当前数据源不支持该周期"), "title 写明原因");
+  assert.ok(four.getAttribute("aria-describedby"), "aria-describedby 指向原因锚点");
+  const one = findBtn(v.content(), "1h");
+  assert.ok(one && one.disabled === false && typeof one.onclick === "function", "支持的周期仍可用");
+});
+
+/* ---------- [MC-VIEW-08] 涨跌色按符号与颜色模式，健康色不交换 ---------- */
+test("[MC-VIEW-08] rise/fall classes follow changePercent sign; intl mode swaps only rise/fall", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools(), {});
+  await v.flush();
+  const up = v.content().all("div").find((d) => d.className.includes("acard-c") && d.textContent === "+0.42%");
+  const down = v.content().all("div").find((d) => d.className.includes("acard-c") && d.textContent === "-0.31%");
+  assert.ok(up && up.className.includes("mkt-up"), "涨 → mkt-up");
+  assert.ok(down && down.className.includes("mkt-down"), "跌 → mkt-down");
+  assert.equal(v.doc.documentElement.dataset.colormode, "cn", "默认 cn 模式");
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", overviewData(), { prefs: { colorMode: "intl" } }),
+  }));
+  await v2.flush();
+  assert.equal(v2.doc.documentElement.dataset.colormode, "intl", "快照 prefs 切到 intl");
+  const up2 = v2.content().all("div").find((d) => d.className.includes("acard-c") && d.textContent === "+0.42%");
+  assert.ok(up2 && up2.className.includes("mkt-up"), "intl 下符号判定不变（红绿由 CSS 变量交换）");
+  const src = fs.readFileSync(SRC, "utf8");
+  const m = src.match(/html\[data-colormode="intl"\] \{([\s\S]*?)\}/);
+  assert.ok(m, "intl 覆盖块存在");
+  assert.ok(m[1].includes("--mkt-rise") && m[1].includes("--mkt-fall"), "intl 块只交换 rise/fall");
+  assert.ok(!m[1].includes("--mkt-ok") && !m[1].includes("--mkt-warn") && !m[1].includes("--mkt-err"), "健康状态色不随涨跌模式交换");
+});
+
+/* ---------- [MC-VIEW-09] 窄屏：Tab 横向滚动、页面无横向溢出 ---------- */
+test("[MC-VIEW-09] narrow layout: tabs scroll horizontally, nothing forces page overflow", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools());
+  await v.flush();
+  const src = fs.readFileSync(SRC, "utf8");
+  assert.ok(/@media \(max-width: 639px\)[\s\S]*?\.mkt-tabs \{ flex-wrap: nowrap; overflow-x: auto; \}/.test(src),
+    "窄屏：一级 Tab 进入横向滚动容器");
+  assert.ok(/@media \(max-width: 639px\)[\s\S]*?\.mkt-cards \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(src),
+    "窄屏：资产卡 2 列");
+  assert.ok(src.includes(".mkt-tabswrap"), "Tab 行有专门的滚动容器结构");
+  // 渲染树里没有任何固定 px 宽度（canvas 的位图尺寸不是布局宽度；内联 width 只会出现在十字线上，且 hover 才写）
+  const wide = v.content().all("*").filter((e) => typeof e.style.width === "string" && e.style.width.includes("px"));
+  assert.equal(wide.length, 0, "内容区无固定 px 宽度元素（minmax(0,1fr) 流式布局）");
+  assert.ok(src.includes("minmax(0, 1.75fr) minmax(290px, 1fr)"), "宽屏主内容列 = 1.75fr / minmax(290px,1fr)");
+});
+
+/* ---------- [MC-VIEW-10] 键盘：方向键切 Tab，禁用控件有原因 ---------- */
+test("[MC-VIEW-10] arrow keys move between tabs; disabled controls always carry a reason", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    quotes: () => proj("quotes", quotesData(gapPoints(), ranges(true))),
+  }));
+  await v.flush();
+  v.tabs[1].focus();
+  v.tabs[1].fire("keydown", { key: "ArrowRight", preventDefault() {} });
+  await v.flush();
+  assert.ok(v.tabs[2].className.includes("on"), "ArrowRight：自选 → 行情");
+  assert.equal(v.tabs[2].getAttribute("aria-selected"), "true", "aria-selected 跟随");
+  assert.ok(v.tabs[1].getAttribute("aria-selected") === "false" && v.tabs[1].tabIndex === -1, "roving tabindex");
+  // 禁用控件原因：行情页 4h 周期（趁内容区还在行情页时查）
+  const four = findBtn(v.content(), "4h");
+  assert.ok(four && four.disabled === true && (four.title || "").length > 4 && four.getAttribute("aria-describedby"),
+    "禁用控件带 title + aria-describedby 原因");
+  v.tabs[2].fire("keydown", { key: "End", preventDefault() {} });
+  assert.ok(v.tabs[4].className.includes("on"), "End 跳到最后一个 Tab");
+});
+
+/* ---------- [MC-VIEW-11] 资源更新通知单飞 ---------- */
+test("[MC-VIEW-11] multiple resource notifications collapse into one refetch (single flight)", { timeout: 10000 }, async () => {
+  const resolvers = [];
+  const v = loadMarketView("extension-view-market.js", {
+    market_snapshot: () => new Promise((res) => { resolvers.push(res); }),
+  });
+  await v.flush();
+  assert.equal(v.callsOf("market_snapshot").length, 1, "启动发出第一份快照（还在途）");
+  v.fireResource();
+  v.fireResource();
+  v.fireResource();
+  await v.flush();
+  assert.equal(v.callsOf("market_snapshot").length, 1, "在途期间的三次通知全部合并");
+  const snap = proj("overview", overviewData());
+  resolvers.forEach((r) => r(snap));
+  await v.flush(); await v.flush();
+  assert.equal(v.callsOf("market_snapshot").length, 2, "读完后只补一次重拉");
+});
+
+/* ---------- [MC-VIEW-12] 设置页动作参数与确认门 ---------- */
+test("[MC-VIEW-12] settings actions carry correct params; reset/cache keep-good require confirmation", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools());
+  await v.flush();
+  v.get("mktSettings").click();   // 打开设置页（次级）
+  await v.flush();
+  const before = v.callsOf("market_action").length;
+  assert.ok(before === 0, "打开设置页不触发写动作");
+  // 总开关
+  findBtn(findRow(v.content(), "总开关（启用即联网）"), "OFF").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "settings.update", values: { market_enabled: true } },
+    "总开关 → settings.update");
+  // 涨跌色
+  findBtn(findRow(v.content(), "涨跌色"), "绿涨红跌（国际）").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "settings.update", values: { market_color_mode: "intl" } },
+    "涨跌色 → settings.update");
+  // 恢复默认：未勾选确认时禁用
+  const resetRow = findRow(v.content(), "恢复默认设置");
+  const resetBtn = findBtn(resetRow, "恢复默认设置");
+  assert.equal(resetBtn.disabled, true, "未确认 → 禁用");
+  assert.ok((resetBtn.title || "").includes("确认"), "禁用原因写明需要确认");
+  const chk = resetRow.all("input")[0];
+  chk.checked = true;
+  chk.fire("change");
+  await v.flush();
+  const resetBtn2 = findBtn(findRow(v.content(), "恢复默认设置"), "恢复默认设置");
+  assert.equal(resetBtn2.disabled, false, "勾选确认后可用");
+  resetBtn2.click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "settings.reset", confirm: true },
+    "恢复默认 → settings.reset + confirm");
+  // 清除缓存：默认只清 L2（不带 confirm）；勾选后带 confirm
+  const cacheRow = findRow(v.content(), "清除缓存");
+  findBtn(cacheRow, "清除缓存").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "cache.clear" }, "默认清除缓存不带 confirm");
+  const cchk = findRow(v.content(), "清除缓存").all("input")[0];
+  cchk.checked = true;
+  cchk.fire("change");
+  await v.flush();
+  findBtn(findRow(v.content(), "清除缓存"), "清除缓存").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "cache.clear", confirm: true },
+    "勾选「同时清除保底数据」→ confirm: true");
+  // 数据源：BLOCKED 的开关禁用并写原因
+  const provBtn = v.content().all("button").find((b) => b.textContent.includes("新浪财经"));
+  assert.ok(provBtn && provBtn.disabled === true && (provBtn.title || "").includes("未通过准入审核"),
+    "BLOCKED 源开关禁用并写明原因");
+});
+
+/* ---------- [MC-VIEW-13] 诊断页零样本显示未知 ---------- */
+test("[MC-VIEW-13] diagnostics reports zero-sample latency as unknown, never as 0", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools());
+  await v.flush();
+  v.get("mktDiag").click();
+  await v.flush();
+  const txt = v.htmlText();
+  assert.equal((txt.match(/未知（暂无样本）/g) || []).length, 2, "P50/P95 零样本 → 未知（暂无样本）");
+  assert.ok(!txt.includes("P50 0ms") && !txt.includes("P95 0ms"), "不得冒充 0ms");
+  assert.ok(txt.includes("BLOCKED（未准入）"), "数据源准入状态如实显示");
+  assert.ok(txt.includes("跟随宿主网络设置（D13）"), "备注透传");
+  const probe = v.content().all("button").find((b) => b.textContent === "测试报价");
+  assert.ok(probe && probe.disabled === true && (probe.title || "").includes("未准入"), "BLOCKED 源的探测按钮禁用并写原因");
+});
+
+/* ---------- [MC-VIEW-14] 各状态文案可辨 ---------- */
+test("[MC-VIEW-14] each degraded state has a distinct, honest message", { timeout: 10000 }, async () => {
+  const cases = [
+    ["unconfigured", { error: { code: "unconfigured" } }, "数据源未配置凭据"],
+    ["quota", { error: { code: "quota" } }, "数据源额度不足"],
+    ["unsupported", { error: { code: "unsupported" } }, "该能力当前数据源不支持"],
+  ];
+  for (const [name, err, expect] of cases) {
+    const v = loadMarketView("extension-view-market.js", allSectionTools({
+      overview: () => proj("overview", null, { data: null, error: err.error }),
+    }));
+    await v.flush();
+    assert.ok(v.htmlText().includes(expect), name + " → " + expect);
+  }
+  // 离线保底：成功形状 + freshness=stale → 徽标「已过期」，内容仍是保底数据
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", Object.assign(overviewData(), { quality: { status: "partial", freshness: "stale" } })),
+  }));
+  await v2.flush();
+  assert.ok(v2.status().text().includes("已过期"), "离线保底 → 徽标已过期");
+  assert.ok(v2.htmlText().includes("现货黄金"), "保底数据照常展示");
+  // 无已准入源：模块开启但 approved=0 → 显著横幅
+  const v3 = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", { assets: [], chart: null, events: [], news: [] }, { sources: { approved: 0, total: 4, blocked: ["sina", "tencent", "eastmoney", "jin10"] } }),
+  }));
+  await v3.flush();
+  assert.ok(v3.htmlText().includes("目前没有已准入的数据源，不会向任何行情接口发请求"), "无已准入源 → 横幅原文");
+  assert.ok(v3.status().text().includes("无已准入数据源"), "状态徽标同步");
+});
