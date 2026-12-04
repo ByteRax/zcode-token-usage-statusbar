@@ -22,8 +22,12 @@ REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "plugins" / "zcode-token-usage-statusbar"
 
 # 环境隔离先行：token_rate 在导入期按 env 求 DB_PATH/STATE_FILE，绝不触真实用户库与状态文件。
+# （R08T 第一轮 BLOCKER：import 期改 env 必须在模块加载完成后立即恢复——discover 单进程
+#   下泄漏会打红 test_db_path_resolution 的 env 优先级用例；atexit 来不及。）
 _TMPDIR = tempfile.mkdtemp(prefix="zusage-data-contract-")
 atexit.register(shutil.rmtree, _TMPDIR, True)
+_ENV_KEYS = ("ZCODE_USAGE_DB", "ZUSAGE_RATE_STATE_FILE")
+_ENV_SAVED = {k: os.environ.get(k) for k in _ENV_KEYS}
 os.environ["ZCODE_USAGE_DB"] = os.path.join(_TMPDIR, "unused-db.sqlite")
 os.environ["ZUSAGE_RATE_STATE_FILE"] = os.path.join(_TMPDIR, "unused-state.json")
 
@@ -40,6 +44,14 @@ def load(name, path):
 
 usage_stats = load("data_contract_usage_stats", REPO / "usage_stats.py")
 token_rate = load("data_contract_token_rate", PLUGIN / "token_rate.py")
+
+# 模块加载完成即恢复进程 env（三个被测模块已在导入期固化各自的 DB_PATH/STATE_FILE）
+for _k, _v in _ENV_SAVED.items():
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
+del _k, _v
 zusage = load("data_contract_zusage", REPO / "zusage.py")
 
 # 只建 _session_snapshot 实际读取的表与列（与 tests/test_statusbar_rate.py 同款夹具）
@@ -345,7 +357,10 @@ class CrossProjectionTests(unittest.TestCase):
         self.assertEqual(agg["peak"], 102.2)
         self.assertEqual(agg["unratedOutput"], 11)
 
-        # 出口 B：token_rate.to_item + session_aggregate（逐行恒等 + 会话累计一致）
+        # 出口 B：token_rate.to_item + session_aggregate（会话累计一致）。
+        # 注（R05R F2）：to_item 逐行委托 usage_stats.request_stats——下面的逐行恒等环
+        # 是「同一实现对账」（证明 to_item 只补 input/cache 键不改共享键），真正的跨实现
+        # 独立性由出口 C（zusage 自有 SQL + _turn_rate）与上方手算字面量承担。
         scope_sql, args = token_rate.scope_for(con, "s")
         items_b = [token_rate.to_item(r) for r in rows]
         for row, b in zip(rows, items_b):

@@ -77,11 +77,13 @@ test('E02: 乱序快照不倒退已计状态——旧 seq 整帧拒收，字符�
 test('E02: 新 epoch 重新建立基线——turns 清空、seq 允许从低值重启、稳窗重开', () => {
   let now = 0;
   const tracker = createTracker({ now: () => now });
-  tracker.ingest(snapshot(50, [header(), text('a'.repeat(600))], 's', 'e1'));
+  tracker.ingest(snapshot(50, [header(), text('a'.repeat(100))], 's', 'e1'));
   now = 5000;
   // 纪元切换（宿主日志重开）：旧轮身份作废，seq 基线重置到 -1，低 seq 重新可收
   assert.equal(tracker.ingest(snapshot(1, [header(), text('a'.repeat(600))], 's', 'e2')), true);
-  assert.equal(tracker.get('t').totalCharacters, 600, 'e1 的旧状态已随 turns.clear() 丢弃');
+  const fresh = tracker.get('t');
+  assert.equal(fresh.totalCharacters, 600, 'rowId 替换后字符数一致（此断言不钉 clear——行号替换语义下两种实现同值）');
+  assert.equal(fresh.observedMs, 0, 'observedMs=0 钉住 turns.clear()：新基线的 turn.observedAt 是 e2 摄入时刻；clear 被跳过则残留 e1 时刻、observedMs=5000');
   now = 5010;
   tracker.ingest(snapshot(2, [header(), text('a'.repeat(900))], 's', 'e2'));
   now = 5310;
