@@ -608,6 +608,8 @@ test("win32 助手输出：8 列解析、CPU 100ns 计数差分（单核不除�
     assert.ok(row0.ageSec >= 55 && row0.ageSec <= 70, "ageSec≈60: " + row0.ageSec);
   } finally { client.dispose(); elReset(); }
   /* 内存：工作集合计 + PrivateUsage。 */
+  EL.platform = "win32";   // elReset 归零后必须重钉：否则回落 process.platform，非 Windows 平台走错解析器（2026-12-05 基线实证）
+  EL.python = "python";   // 密闭性：避免 rcPythonCmd 读仓库根 config.json（断言不依赖它）
   relay.children.set(process.pid, { born, id: "serve" });
   EL.ps = mk([row(10000000, 20000000, 1000, 200)]);
   const client2 = await runKeys(["memory:plugin"]);
@@ -619,6 +621,8 @@ test("win32 助手输出：8 列解析、CPU 100ns 计数差分（单核不除�
     assert.equal(mem.source, "winapi");
   } finally { client2.dispose(); elReset(); }
   /* 磁盘 I/O：相邻行差分出正速率，coverage/source 如实标 process-io-counters。 */
+  EL.platform = "win32";   // 同上：elReset 后重钉
+  EL.python = "python";   // 密闭性：避免 rcPythonCmd 读仓库根 config.json
   relay.children.set(process.pid, { born, id: "serve" });
   EL.ps = mk([row(10000000, 20000000, 1000, 200), row(10000000, 20000000, 2600, 950)]);
   const client3 = await runKeys(["diskIo:plugin"]);
@@ -672,6 +676,8 @@ test("win32 助手异常：非零退出 → error helper-failed；退出 0 但�
     assert.equal(s.state, "error");
     assert.equal(s.reason, "helper-failed");
   } finally { client.dispose(); elReset(); }
+  EL.platform = "win32";   // elReset 归零后必须重钉：第二段要在 win32 解析器下验 parse-failed（2026-12-05 基线实证）
+  EL.python = "python";   // 密闭性：同上
   relay.children.set(process.pid, { born: Date.now(), id: "serve" });
   EL.ps = async () => ({ error: null, stdout: "not-a-number-row\n\n" });
   const client2 = await runKeys(["memory:plugin"]);
@@ -1598,6 +1604,7 @@ test("常驻助手：spawn 失败走异步 error 事件——带码结算 + 采�
     assert.equal(r.error && r.error.code, "ENOENT", "异步 error 事件带原始 code 结算在途请求（调用方分类不变）");
     /* 采样器契约：diskIo:electron 对 ENOENT 落 unavailable/no-helper + retryMs（与单次模式同款降级） */
     elTree("darwin");
+    EL.python = "brokenpython";   // elTree 内部 elReset 会清掉顶部钉的解释器替身，重钉保持路径确定性
     EL.treeProbe = async () => ({ rows: new Map([[100, {}]]), tree: new Set([100]), source: "ps" });   // 替身契约：只给「系统进程表」半边（rows+tree），Electron 合并照常走
     EL.rootPid = 100;
     EL.app = fakeApp([[proc(100, "Browser", Date.now() - 1000, 1, 0, 10)]]);

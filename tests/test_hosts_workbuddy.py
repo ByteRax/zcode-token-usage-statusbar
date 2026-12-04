@@ -265,8 +265,16 @@ class WorkBuddySnapshotTests(unittest.TestCase):
         self.assertEqual(snap["host"], "workbuddy")
         self.assertTrue(snap["caps"]["tokens"])   # 正文解析提供逐请求用量
         for key in ("session", "last_turn", "last", "today", "recent", "context_window",
-                    "code", "tools", "known_sids", "local_error", "not_local"):
+                    "code", "tools", "known_sids", "local_error", "not_local",
+                    # Foundation P01 冻结键集（specs/raxbox-foundation.md §1/§5）：WB 帧与
+                    # ZCode 帧对齐的补齐键也属既有契约，消费端按它们判「无数据」而非缺帧。
+                    "project", "remote_today", "remote_error", "remote_errors",
+                    "remote_targets", "provider_fallback", "scnet_estimate", "db_path",
+                    "fx", "remote_enabled", "context_auto", "ctx_exc"):
             self.assertIn(key, snap)   # 消费端按既有键读取，缺键即坏帧
+        self.assertEqual(snap["provider_fallback"], "")   # WB 帧对齐补空串，不缺键
+        self.assertIsNone(snap["scnet_estimate"])
+        self.assertEqual(snap["remote_targets"], [])
         base = snap["session"]
         self.assertEqual(base["sid"], "sess-live-0001")     # 最后活动最新
         self.assertLessEqual(base["started"], base["last_at"])   # 夹具时间自洽：创建不晚于最后活动
