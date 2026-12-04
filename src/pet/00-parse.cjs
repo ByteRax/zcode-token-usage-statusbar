@@ -148,6 +148,17 @@ function safePetId(id) {
   return true;
 }
 
+/* id 显式归一化（仅本地导入）：NFKC → 小写 → 非 [a-z0-9]+ 连跑折叠为 - → 掐头尾 - → 截 128。
+ * 归一结果仍须过 safePetId 全量校验（含 Windows 保留名与 NFKC 恒等），归一不出合法 id 返回 null。 */
+function petNormalizePetId(raw) {
+  if (typeof raw !== "string") return null;
+  let s = raw.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "");
+  if (s.length > 128) s = s.slice(0, 128);
+  s = s.replace(/-+$/, "");
+  if (!s || !safePetId(s)) return null;
+  return s;
+}
+
 /* 图集版本只由尺寸判定（合同 §5）：V1=1536×1872（9 行）、V2=1536×2288（11 行）。
  * 其余一律 bad_atlas，绝不静默猜测。 */
 function atlasVersion(w, h) {
@@ -271,7 +282,9 @@ function parsePetJson(text) {
 
 /* manifest 校验（合同 §5/§9）。dims={width,height} 缺省则跳过尺寸对账；在线来源
  * 声明与实际不一致一律拒绝（manifest_atlas_mismatch），缺版本的历史 V2 仅本地导入
- * 显式 allowLegacyV2 时规范化（返回带 legacyV2Normalized:true，服务层转 warnings）。 */
+ * 显式 allowLegacyV2 时规范化（返回带 legacyV2Normalized:true，服务层转 warnings）。
+ * 违规 id 同样仅本地导入显式 allowIdNormalize 时归一化（先按 id 自身、不行再按
+ * displayName，返回带 idNormalized:true），在线渠道不传、行为零变化。 */
 /* 合同 §9 冻结七键（含 pet_id/display_name 旧别名）：校验与渠道边界归一化共用同一集合（单一事实源）。
  * codex-pet-share 的上游 pet.json 带画廊自有字段（如 kind），在渠道适配层经 petNormalizeManifestKeys
  * 重建为只含允许键的清单后再进校验链——validator 的未知键拒绝语义保持全 provider 一致，不放宽。 */
@@ -298,9 +311,19 @@ function validatePetManifest(obj, dims, opts) {
     if (!allowed.has(keys[i])) throw petErr("unknown_manifest_key", keys[i]);
   }
   if (obj.id != null && obj.pet_id != null && obj.id !== obj.pet_id) throw petErr("manifest_conflict");
-  const id = obj.id != null ? obj.id : obj.pet_id;
+  let id = obj.id != null ? obj.id : obj.pet_id;
   const displayName = obj.displayName != null ? obj.displayName : obj.display_name != null ? obj.display_name : id;
-  if (!safePetId(id)) throw petErr("manifest_bad_field", "id");
+  let idNormalized = false;
+  if (!safePetId(id)) {
+    /* 仅本地导入（allowIdNormalize）显式归一化：先按 id 自身，归一不出再按 displayName 兜底
+     * （displayName 在上行走 id 兜底值时与 id 同源，兜底自然同败）；在线渠道不传、原 throw 保留。 */
+    if (!opts || !opts.allowIdNormalize) throw petErr("manifest_bad_field", "id");
+    let nid = petNormalizePetId(typeof id === "string" ? id : null);
+    if (nid == null) nid = petNormalizePetId(displayName);
+    if (nid == null) throw petErr("manifest_bad_field", "id");
+    id = nid;
+    idNormalized = true;
+  }
   /* displayName：≤120、去首尾空格非空、禁控制字符与双向/隐形控制符
    * （C0/C1、U+202A-202E、U+2066-2069、U+200B-200F、U+2060-2064、U+FEFF、行/段分隔符 U+2028/U+2029，合同 §9；
    * C1 与 U+2028/2029 由第一轮审查 J-R1-MAIN-14 补上） */
@@ -328,6 +351,7 @@ function validatePetManifest(obj, dims, opts) {
   }
   const out = { id: id, displayName: displayName, description: description, spritesheetPath: sp, spriteVersionNumber: version === undefined ? 1 : version };
   if (legacyNormalized) out.legacyV2Normalized = true;
+  if (idNormalized) out.idNormalized = true;
   return out;
 }
 

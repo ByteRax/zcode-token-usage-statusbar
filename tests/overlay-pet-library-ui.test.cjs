@@ -233,6 +233,14 @@ test('错误码参数化：http_error 带状态码、unknown_manifest_key 带键
   assert.ok(ctx.petLibErrText('nope', { detail: 'boom' }).includes('安装失败'));
   assert.ok(ctx.petLibErrText('nope', {}).length > 0);
 });
+test('petdex 本地导入兼容（issue #672）：manifest_bad_field 带 detail 后缀、id_normalized 警示中英可用', () => {
+  const ctx = mkCtx(); load(ctx);
+  assert.equal(ctx.petLibErrText('manifest_bad_field', { detail: 'id' }), '清单字段不合法。 (id)', 'detail 以后缀缀在文案后');
+  assert.equal(ctx.petLibErrText('manifest_bad_field'), '清单字段不合法。', '无 detail 不加后缀');
+  assert.ok(ctx.petLibWarningText('id_normalized').includes('规范化'), '中文警示文案');
+  ctx.state.lang = 'en';
+  assert.ok(ctx.petLibWarningText('id_normalized').includes('normalized'), '英文警示文案');
+});
 test('warnings / 阶段 / provider / 格式文案', () => {
   const ctx = mkCtx(); load(ctx);
   assert.ok(ctx.petLibWarningText('legacy_v2_normalized').includes('V2'));

@@ -465,8 +465,9 @@ function createPetLibrary(deps) {
     });
   }
   function verifyAssetsWithHead(entry, assets, manifestObj, head) {
-    const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local" });
+    const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local", allowIdNormalize: entry.provider === "local" });
     if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
+    if (mout.idNormalized && entry.warnings.indexOf("id_normalized") < 0) entry.warnings.push("id_normalized");
     /* spritesheetPath 与实际图集文件名（基名）的一致性：
      * - acp / 本地 ZIP：声明名 == 实际文件名；
      * - petdex：资产文件名是 sprite.webp（V1）/ sprite-v2.webp（V2），清单声明的是安装后的逻辑名
@@ -628,10 +629,13 @@ function createPetLibrary(deps) {
         const manifestObj = parsePetJson(zip.manifestText);
         return petImageVerifyReal(zip.atlas, zip.atlasExt, null, { nativeImage: nativeImage, decodeInRenderer: decoderFor(wc) }).then(function (head) {
           if (aborted()) throw petErr("cancelled");
-        const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true });
+        const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true, allowIdNormalize: true });
+        const warnings = [];
+        if (mout.legacyV2Normalized) warnings.push("legacy_v2_normalized");
+        if (mout.idNormalized) warnings.push("id_normalized");
         const entry = {
           provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local",
-          source: "local", warnings: mout.legacyV2Normalized ? ["legacy_v2_normalized"] : [],
+          source: "local", warnings: warnings,
           displayName: mout.displayName, author: null, license: null, format: mout.spriteVersionNumber,
           bytes: { manifest: Buffer.byteLength(zip.manifestText, "utf8"), atlas: zip.atlas.length },
           buffers: { manifestText: zip.manifestText, atlasBuf: zip.atlas, atlasExt: zip.atlasExt, atlasName: zip.atlasName },
