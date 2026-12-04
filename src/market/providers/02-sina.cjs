@@ -1,0 +1,191 @@
+/* providers/02-sina.cjs —— 新浪源适配器（契约分册 §4.1）。
+ * 字段序与坑点（实测核对，参考实现 c8e2f0bd）：
+ *   hf_：[0]现价 [1]昨收 [3]今开 [4]最高 [5]最低 [6]时间 [7]昨收（涨跌用它） [12]日期 [13]名称
+ *        —— [3] 是今开，误用它算涨跌会把 +2% 算成 -0.01%（MC-PROV-01）。
+ *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
+ *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
+ *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
+ *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
+ * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
+ * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
+"use strict";
+
+const PROV_SINA_REFERER = "https://finance.sina.com.cn";
+
+function mktSinaParseHf(f, instrumentId, nowMs) {
+  const price = provNum(f[0]);
+  if (price == null) throw mktErr("parse", "sina hf: no price");
+  const prev = provNum(f[7]) != null ? provNum(f[7]) : provNum(f[1]);
+  const ts = provParseBj(f[12], f[6]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[13] == null || f[13] === "" ? null : f[13],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[3]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,                                   // 新浪报价无量
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaParseFx(f, instrumentId, nowMs) {
+  const price = provNum(f[8]);
+  if (price == null) throw mktErr("parse", "sina fx: no price");
+  const prev = provNum(f[5]);
+  const ts = provParseBj(f[17], f[0]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[9] == null || f[9] === "" ? null : f[9],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: null,                                     // fx_s 无今开：保持 null
+    high: provNum(f[6]),
+    low: provNum(f[7]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaParseRt(f, instrumentId, nowMs) {
+  const price = provNum(f[6]);
+  if (price == null) throw mktErr("parse", "sina rt: no price");
+  const prev = provNum(f[3]);
+  const ts = provParseBj(f[17], f[18]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[7]) != null ? provNum(f[7]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[8]) != null ? provNum(f[8]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[2]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+function mktSinaCreate(instruments) {
+  const byId = Object.create(null);
+  for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
+    if (ins && ins.providerSymbols && ins.providerSymbols.sina) byId[ins.id] = ins;
+  }
+  const quoteIds = [];
+  const intradayIds = [];
+  for (const ins of MKT_INSTRUMENTS) {
+    const s = ins.providerSymbols.sina;
+    if (!s) continue;
+    quoteIds.push(ins.id);
+    if (s.indexOf("hf_") === 0) intradayIds.push(ins.id);   // 仅 hf_ 系有分时；fx/rt 不声明
+  }
+
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && ins.providerSymbols.sina ? ins.providerSymbols.sina : null;
+  }
+  function intradaySymbolFor(instrumentId) {
+    const s = symbolFor(instrumentId);
+    if (!s || s.indexOf("hf_") !== 0) return null;
+    return s.slice(3);
+  }
+
+  const manifest = {
+    id: "sina",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.sina,
+    attribution: "新浪财经",
+    admission: "BLOCKED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false },
+    capabilities: [
+      { capability: "quote.latest", instrumentIds: quoteIds, quality: "live", limits: { batchMax: 8, maxBodyBytes: 256 * 1024 } },
+      { capability: "chart.intraday", instrumentIds: intradayIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"] } },
+    ],
+  };
+
+  async function executeQuote(request, call) {
+    const id = request.instrumentId;
+    const sym = symbolFor(id);
+    if (!sym) throw mktErr("unsupported", "sina: no symbol for instrument");
+    let res;
+    try {
+      res = await call.transport.fetch("https://hq.sinajs.cn/list=" + encodeURIComponent(sym), {
+        method: "GET",
+        headers: { "Referer": PROV_SINA_REFERER },
+        limitBytes: 256 * 1024,
+      }, call);
+    } catch (e) { throw provWrapErr(e, "sina", "quote.latest"); }
+    const text = provDecode(res.bytes, call);
+    const m = text.match(/="([^"]*)"/);
+    if (!m || !m[1]) throw mktErr("parse", "sina quote: empty payload");
+    const f = m[1].split(",");
+    const q = sym.indexOf("hf_") === 0 ? mktSinaParseHf(f, id, call.now)
+      : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(f, id, call.now)
+        : mktSinaParseRt(f, id, call.now);
+    return { quotes: [q], providerTimestamp: q.providerTimestamp };
+  }
+
+  async function executeIntraday(request, call) {
+    const id = request.instrumentId;
+    const sym = intradaySymbolFor(id);
+    if (!sym) throw mktErr("unsupported", "sina: no intraday for instrument");
+    const url = "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_" + encodeURIComponent(sym) +
+      "=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=" + encodeURIComponent(sym);
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", headers: { "Referer": PROV_SINA_REFERER }, limitBytes: 1024 * 1024 }, call);
+    } catch (e) { throw provWrapErr(e, "sina", "chart.intraday"); }
+    const text = provDecode(res.bytes, call);
+    const m = text.match(/=\((\{[\s\S]*\})\)/);
+    if (!m) throw mktErr("parse", "sina intraday: jsonp wrapper missing");
+    const parsed = provParseJson(m[1], "sina intraday JSON 解析失败");
+    const rows = Array.isArray(parsed.minLine_1d) ? parsed.minLine_1d : [];
+    if (!rows.length) throw mktErr("unavailable", "sina intraday: empty series", { detail: "empty-series" });
+    const points = [];
+    let last = -Infinity;
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 2) continue;
+      const stamp = r[r.length - 1];
+      const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
+      const price = provNum(r[1]);
+      if (ts == null || price == null) continue;
+      if (ts <= last) throw mktErr("invalid_data", "sina intraday: time not ascending", { detail: "time-order" });
+      const bad = provCheckTimestamp(ts, call.now, MKT_LIMITS.intradayMaxAgeMs);
+      if (bad) throw bad;
+      points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
+      last = ts;
+    }
+    if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
+    const want = request.params && request.params.points != null ? request.params.points : 240;
+    return { points: points.slice(-want), providerTimestamp: last, warnings: [] };
+  }
+
+  async function execute(request, call) {
+    if (request.capability === "quote.latest") return executeQuote(request, call);
+    if (request.capability === "chart.intraday") return executeIntraday(request, call);
+    throw mktErr("unsupported", "sina: capability not declared");
+  }
+
+  return {
+    id: "sina",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
