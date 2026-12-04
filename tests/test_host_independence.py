@@ -114,7 +114,7 @@ def sandbox_env(home, extra=None):
 def spawn(cmd, input_text="", env=None, cwd=None, timeout=SUBPROC_TIMEOUT):
     """有界子进程：UTF-8 解码、超时保护、Windows 防闪窗（tests.md §Windows 纪律）。"""
     return subprocess.run([str(c) for c in cmd], input=input_text, capture_output=True,
-                          encoding="utf-8", errors="replace", timeout=timeout,
+                          encoding="utf-8", timeout=timeout,   # 严格解码（tests.md ①）：产品钉子坏时才看得见
                           env=env, cwd=None if cwd is None else str(cwd),
                           creationflags=CREATE_NO_WINDOW)
 
@@ -389,6 +389,11 @@ class I06BusyDbTests(I06InProcessBase):
         host_patcher = mock.patch.object(zusage, "_HOST_OVERRIDE", "zcode")
         host_patcher.start()
         self.addCleanup(host_patcher.stop)
+        # R08W 第二轮 MAJOR：进程内隔离不弹 HOME（_desktop_home 直读 env），
+        # 不打桩 _remote_setup 会实读开发机 ~/.zcode/v2/setting.json（条件性真实远端探测）
+        remote_patcher = mock.patch.object(zusage, "_remote_setup", return_value=None)
+        remote_patcher.start()
+        self.addCleanup(remote_patcher.stop)
         started = time.monotonic()
         snap = zusage.snapshot(force_sid="s")
         self.assertLess(time.monotonic() - started, 30, "busy 查询必须被 busy timeout 有界")
