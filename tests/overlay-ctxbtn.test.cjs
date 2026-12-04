@@ -706,6 +706,7 @@ test('v361: hovering the badge pokes the reset chain (quota-poke)', () => {
   const b = rst(ui.btn);
   b.listeners.get('mouseenter')[0].call(b);
   assert.equal(pokes().length, 1, 'viewing the tooltip pulls fresh reset data');
+  assert.equal(pokes()[0].reason, 'hover', 'v616 起 hover poke 带 reason（主进程分流 pokeHover：同刷额度源，60s 事件防抖）');
   b.listeners.get('mouseleave')[0].call(b);
 });
 
@@ -869,9 +870,9 @@ test('reset tooltip shows color legend, cadence note and a how-to button opening
   assert.match(tip.innerHTML, /&lt;30 分钟/);
   assert.match(tip.innerHTML, /30 分钟–3 小时/);
   assert.match(tip.innerHTML, /&gt;3 小时/);
-  // 刷新节奏描述（v361：2 分钟稳态 + 事件触发 30s 防抖）
+  // 刷新节奏描述（v361：2 分钟稳态 + 事件触发；v616：悬停徽标/额度 chip 拉新，60s 事件防抖）
   assert.match(tip.innerHTML, /每 2 分钟自动查询/);
-  assert.match(tip.innerHTML, /30 秒防抖/);
+  assert.match(tip.innerHTML, /悬停徽标\/额度 chip 立即拉新（1 分钟一次）/);
   assert.match(tip.innerHTML, /倒计时按本机时钟推算/);
   // 「如何重置」按钮：存在且点击走 openExternal（系统默认浏览器）
   assert.match(tip.innerHTML, /rst-howto/);

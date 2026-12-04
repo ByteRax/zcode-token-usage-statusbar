@@ -5880,8 +5880,10 @@ async function pollPluginRequests() {
           const started = quotaClient && quotaEnabled() && (typeof req.sourceId === "string" && req.sourceId.length <= 256
             ? quotaClient.refreshSource(req.sourceId, req.exact === true) : quotaClient.refresh());
           deliverPluginRequest(wc, req.requestId, started ? { ok: true, pending: true } : { ok: false, error: "quota query already running or unavailable" });
-        } else if (req && req.action === "quota-poke") {   // v361 重置卡软强刷（窗口恢复可见/悬停徽标）：30s 防抖，门控与退避语义在 pokeReset 内
-          const poked = quotaClient ? quotaClient.pokeReset() : 0;
+        } else if (req && req.action === "quota-poke") {   // v361 重置卡软强刷（窗口恢复可见）：30s 防抖，门控与退避语义在 pokeReset 内；v616 悬停 tooltip（reason:"hover"）走 pokeHover：60s 事件防抖并同刷额度源与重置卡族
+          const poked = !quotaClient ? 0
+            : (req.reason === "hover" && typeof quotaClient.pokeHover === "function") ? quotaClient.pokeHover()
+            : quotaClient.pokeReset();   // 旧调度器无 pokeHover（热换竞窗/旧包）：降级为 reset 族 poke，无害
           deliverPluginRequest(wc, req.requestId, { ok: true, poked });
         } else if (req && req.action === "turn-text" && typeof req.sid === "string") {
           queryTurnText(req.sid, wc, req.cn === 0, req.forceKmb === true, req.unitEpoch, req.cost === 0,

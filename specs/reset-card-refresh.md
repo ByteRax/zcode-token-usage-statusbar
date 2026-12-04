@@ -10,6 +10,7 @@
   - 尝试即计时：列表传输失败或形状变化同样写 `listFetchedAt`，本轮沿用上一轮 list，下一个 status 轮再试。
   - force（chip 点击 / 立即刷新）必打列表。
   - pokeReset 只唤醒 status。列表上次尝试未满 TTL 时该轮不打列表——新发卡后 2 分钟内悬停徽标，徽标仍可能先于明细更新，下一个 TTL 轮对齐。
+  - pokeHover（v616，悬停额度 chip/徽标 tooltip 的查看即拉新）同样只置 `nextAt=0` 借 `tickReset` 既有守卫拉新：列表仍受 `RESET_LIST_TTL_MS` 守卫，TTL 内该轮不打列表沿用上一轮；60 秒事件节流（`HOVER_POKE_GAP_MS`）与数据龄无关。
   - status 自身的退避、冻结与 JWT 临期守卫不变。
 - 代价：列表接口请求频率与 status 相同（原约每小时 6 次）。
 - 不在控制范围：两个接口由不同后端提供。同一轮串行请求时若服务端列表滞后，本轮仍可能不一致，下一轮自愈。

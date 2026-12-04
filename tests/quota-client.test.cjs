@@ -2312,6 +2312,125 @@ test("reset client: pokeReset counts only families with usable credentials", asy
   assert.equal(calls.filter((c) => c.url === RESET_URL).length, 2, "首查 1 次 + poke 拉新 1 次；无凭据的 zai 族零请求");
 });
 
+/* ---------- v616 pokeHover：悬停 tooltip 查看即拉新（60s 事件节流，源+族同唤醒） ---------- */
+test("hover poke: wakes ok sources immediately; 60s event throttle independent of data age", async () => {
+  assert.equal(Q.HOVER_POKE_GAP_MS, 60000, "1 分钟事件防抖常量");
+  const { client, clock, calls } = makeClient({ creds: CRED_FILE("jwt.test.token") });
+  client.noteProvider("account:bigmodel-individual-coding-plan");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(client.pokeHover(), 1, "ok 态源被唤醒");
+  await flush();
+  assert.equal(calls.length, 2, "hover poke 立即重查（不等泵 tick）");
+  calls[1].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(client.pokeHover(), 0, "60s 事件窗内防抖（与数据龄无关）");
+  clock.t += 1;
+  await flush();
+  assert.equal(calls.length, 2, "防抖窗内零网络请求");
+  clock.t += Q.HOVER_POKE_GAP_MS;
+  assert.equal(client.pokeHover(), 1, "窗口过后再放行一次（即便数据仍「新鲜」）");
+  await flush();
+  assert.equal(calls.length, 3);
+  calls[2].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+});
+
+test("hover poke: never wakes failing or in-flight sources; gates off no-op without consuming window", async () => {
+  const { client, clock, calls } = makeClient({ creds: CRED_FILE("jwt.test.token") });
+  client.noteProvider("account:bigmodel-individual-coding-plan");
+  client.tick();
+  calls[0].d.resolve(fakeRes(503, "down"));   // network_error → 退避
+  await flush();
+  assert.equal(client.view().status, "network_error");
+  assert.equal(client.pokeHover(), 0, "失败态不被唤醒：退避权威，事件不越过");
+  await flush();
+  assert.equal(calls.length, 1, "退避中的源 hover poke 零请求");
+  clock.t += Q.HOVER_POKE_GAP_MS;   // 空转 poke 也消耗事件窗（节流先行）；窗口过后源仍在退避，依旧不唤醒
+  assert.equal(client.pokeHover(), 0);
+  await flush();
+  assert.equal(calls.length, 1);
+  const hang = makeClient({ creds: CRED_FILE("jwt.test.token") });
+  hang.client.noteProvider("account:bigmodel-individual-coding-plan");
+  hang.client.tick();   // 在途挂起
+  assert.equal(hang.client.pokeHover(), 0, "在途不重入");
+  const off = makeResetClient({ quota: false, reset: false });
+  assert.equal(off.client.pokeHover(), 0, "两门全关：直接 0（不发请求、不耗节流窗）");
+  await flush();
+  assert.equal(off.calls.length, 0, "门关零请求");
+});
+
+test("hover poke: stamp order — gate-open empty poke consumes the window; exact GAP boundary passes", async () => {
+  const { client, clock, calls } = makeClient({ creds: CRED_FILE("jwt.test.token") });
+  client.noteProvider("account:bigmodel-individual-coding-plan");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  const t0 = clock.t;
+  // TTL 到期的第二轮拉新失败 → 源退避（无可唤醒源）；此时 hover 空转（poked=0）也盖章
+  clock.t = t0 + Q.TTL_MS + 1;
+  client.tick();
+  calls[1].d.resolve(fakeRes(503, "down"));
+  await flush();
+  assert.equal(client.view().status, "network_error");
+  const t1 = clock.t;
+  assert.equal(client.pokeHover(), 0, "空转 poke：无唤醒（返回 0）");
+  assert.equal(client.pokeHover(), 0, "盖章后立重入同样 0（节流先行证据）");
+  await flush();
+  // 不推节流窗，仅让退避到期并恢复 ok：若「仅唤醒才盖章」这里会被放行唤醒（变异 M1' 在此转红）
+  clock.t = t1 + 30 * 1000;   // network_error 首档退避 30s 到期
+  client.tick();
+  calls[2].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(client.view().status, "ok");
+  const before = calls.length;
+  assert.equal(client.pokeHover(), 0, "窗口被空转 poke 消耗：源已可唤醒也不放行（盖章次序锁）");
+  await flush();
+  assert.equal(calls.length, before, "不放行即零请求");
+  clock.t = t1 + Q.HOVER_POKE_GAP_MS;   // 恰等 GAP：`<` 与 `<=` 的分界（变异 M2 在此转红）
+  assert.equal(client.pokeHover(), 1, "恰等 HOVER_POKE_GAP_MS 放行");
+  await flush();
+  assert.equal(calls.length, before + 1, "恰等边界放行并立即拉新");
+  calls[calls.length - 1].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+});
+
+test("hover poke: in-flight refetch from an earlier hover is not reentered after the window passes", async () => {
+  const { client, clock, calls } = makeClient({ creds: CRED_FILE("jwt.test.token") });
+  client.noteProvider("account:bigmodel-individual-coding-plan");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(client.pokeHover(), 1, "唤醒并立即拉新（fetch 挂起保持 inFlight）");
+  await flush();
+  assert.equal(calls.length, 2);
+  clock.t += Q.HOVER_POKE_GAP_MS;   // 节流窗已过：唯一拦住重入的是 inFlight 守卫（变异 M5 在此转红）
+  assert.equal(client.pokeHover(), 0, "在途拉新不重入");
+  await flush();
+  assert.equal(calls.length, 2, "在途期零新请求");
+  calls[1].d.resolve(fakeRes(200, OK_BODY));   // 收尾结算，不留挂起
+  await flush();
+});
+
+test("hover poke: wakes reset families without the 30s data-age gate (event throttle is the only guard)", async () => {
+  const { client, clock, calls } = makeResetClient({ quota: false });
+  client.tick();
+  await flush();
+  assert.equal(calls.filter((c) => c.url === RESET_URL).length, 2);
+  assert.equal(client.pokeReset(), 0, "对照：数据龄 30s 门内 pokeReset 不唤醒");
+  assert.equal(client.pokeHover(), 2, "pokeHover 无数据龄门：两族 ok 即唤醒");
+  await flush();
+  assert.equal(calls.filter((c) => c.url === RESET_URL).length, 4, "立即重查");
+  clock.t += 1;
+  assert.equal(client.pokeHover(), 0, "60s 事件窗内防抖");
+  clock.t += Q.HOVER_POKE_GAP_MS;
+  assert.equal(client.pokeHover(), 2, "窗口过后再放行");
+  await flush();
+  assert.equal(calls.filter((c) => c.url === RESET_URL).length, 6);
+});
+
 test("reset list enrichment: HTTP-level failure also counts as attempt (no retry on a poke round, retry on the next status round)", async () => {
   const on = makeResetClient({ resetList: true, listOk: "http503" });
   on.clock.t = Date.parse("2026-10-28T12:00:00+08:00");
@@ -2667,6 +2786,12 @@ test("reset client: subscribers observe busy false after success and failure", a
   await flush();
   assert.equal(updates.at(-1).zai.status, "network_error");
   assert.equal(updates.at(-1).zai.busy, false);
+});
+
+test("quota client: plan/balance TTL values are pinned (2026-12-05 user spec, 5 minutes)", () => {
+  /* 数值钉死：符号化断言（clock.t += Q.TTL_MS）会随常量漂移，回退旧节奏（10/15 分钟）不可检（变异 M14 实证全绿）。 */
+  assert.equal(Q.TTL_MS, 5 * 60 * 1000, "套餐窗稳态 5 分钟");
+  assert.equal(Q.TTL_BALANCE_MS, 5 * 60 * 1000, "余额源与套餐窗同节奏");
 });
 
 test("reset client: TTL is exactly two minutes, including boundary and busy refresh", async (t) => {

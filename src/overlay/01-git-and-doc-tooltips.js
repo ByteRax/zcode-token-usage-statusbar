@@ -483,11 +483,13 @@
       (isBalance
         ? L("余额属于当前供应商账号或 API Key，不是单模型独享。", "Balance belongs to the provider account or API key, not one model.")
         : L("套餐池为账号级：同账号所有模型共用，不是单个模型独享。", "The pool is account-level: shared by every model on this account, not per model.")) +
-      (d.floating ? L(" 点击 ↻ 立即刷新。", " Click ↻ to refresh.") : L("点击 chip 立即刷新。", " Click the chip to refresh.")) + "</div>";
+      (d.floating ? L(" 点击 ↻ 立即刷新。", " Click ↻ to refresh.") : L("点击 chip 立即刷新。", " Click the chip to refresh.")) +
+      L("悬停即拉新（1 分钟一次）。", " Hovering refreshes once per minute.") + "</div>";
     return out;
   }
   function showQuotaTip(el) {
     if (stale() || !el || !el.isConnected || !el.__zuQ) { hideQuotaTip(); return; }
+    pluginRequest("quota-poke", { reason: "hover" });   // v616 查看即拉新（主进程 60s 事件防抖并同刷额度源；旧主进程降级 reset 族 poke，无害）
     /* 内容签名幂等（同 gitTip，overlay-ui.md §4）：泵推送/600ms 对账会反复走到这里，
      * 无条件重写 innerHTML 会打断 tooltip 内的文本选择与滚动。 */
     var html = quotaTipHTML(el.__zuQ, el);
@@ -1332,14 +1334,14 @@
     }
     legend += "</div>";
     out += '<div class="rst-note">' + (foot ? esc(foot) + "<br>" : "") + legend +
-      L("徽标颜色按最快到期卡的剩余时间变化；每 2 分钟自动查询，有可用数据时切回窗口或悬停徽标立即拉新（30 秒防抖），倒计时按本机时钟推算。", "The badge color tracks the soonest card's time left; polled every 2 minutes, refreshed on window focus or hovering the badge when data is available (30s debounce); countdown computed locally.") + "<br>" +
+      L("徽标颜色按最快到期卡的剩余时间变化；每 2 分钟自动查询，有可用数据时切回窗口或悬停徽标/额度 chip 立即拉新（1 分钟一次），倒计时按本机时钟推算。", "The badge color tracks the soonest card's time left; polled every 2 minutes, refreshed on window focus or hovering the badge or the quota chip when data is available (once per minute); countdown computed locally.") + "<br>" +
       L("重置卡核销后立即把对应额度窗口恢复到 100%；到期未用自动作废。", "Using a card restores its quota window to 100% instantly; unused cards expire.") +
       ' <button type="button" class="rst-howto">' + L("如何重置", "How to reset") + "</button></div>";
     return out;
   }
   function showRstTip(el) {
     if (stale() || !el || !el.isConnected || !el.__zuR) { hideRstTip(); return; }
-    pluginRequest("quota-poke");   // v361 查看即拉新（主进程 30s 防抖；旧主进程回 unknown 无害）
+    pluginRequest("quota-poke", { reason: "hover" });   // v361 查看即拉新；v616 起带 hover 标记（主进程 60s 事件防抖并同刷额度源；旧主进程忽略 reason 走 30s reset poke，无害）
     var html = rstTipHTML(el.__zuR);
     if (rstTip.__zuTipSig !== html) {
       rstTip.innerHTML = html;

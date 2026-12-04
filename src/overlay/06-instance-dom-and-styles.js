@@ -478,8 +478,9 @@
      * → v613 宠物中心两处真机缺陷修复（12-04 隔离实例 G01 矩阵实测）：①「我的宠物」卡窄卡（容器宽 ≤520px）头部改两行网格（标题+添加同行、计数第二行）、内置横幅 order 移到列表之后——en+125%+342px 内容宽+横幅在场时头部换行三次（+63px）加横幅三行（约 102px），首个素材行 bottom 640 超出正文底 572（A08），A08b（无横幅）即通过；②弹框关闭/取消时经 zuPetClient.withdrawQueued() 撤回渲染端队列里尚未被泵取走的 pet-lib-resolve/import-local/install 请求（失焦窗口的泵数秒一拍，此前 Esc 关弹窗后安装仍装完）；已被取走的请求由 taskId pet-lib-cancel 兜底，撤不回的边界写入 specs/pet-library.md「中止在途任务」
      * → v614 petdex ZIP 本地导入兼容（issue #672，与 v613 并行开发、顺延跳号；petdex 画廊 ZIP 的清单 id 常带大写/下划线等本地导入直拒的写法）：主进程本地导入把清单 id 显式归一化（NFKC→小写→非法字符折叠为 -，归一不出合法 id 报 manifest_bad_field、detail 为 id/displayName/description 之一），成功安装的 plan.warnings 带 id_normalized，并把 macOS 打包遗留的 __MACOSX 条目按前缀忽略不提取；渲染端 petLibWarningText 增 id_normalized 双语警示文案，petLibErrText 的 manifest_bad_field 仿 unknown_manifest_key 把 detail 以「 (id)」式后缀缀在文案后（文案本体不变）
      * → v615 远端徽标「未同步」警示态（issue #670：远端会话状态条全 0 与真实 0 不可区分，原因只在悬停 tooltip）：远端查询从未成功（remote_missing 且非 stale）时 ☁ 徽标升为「远端未同步」，tooltip 首行通告「远端查询未成功，下面的 0 不是真实用量」（与 stats_error 同一通告标准）并带原因原文；未配置任何远端目标（remote_enabled=false）时补部署/配置指引——与「不在本地库」徽标共用同一段文案（07 分片提取 remoteSetupHint）；08 分片 view 组装补 remote_missing 字段（mobile 分支恒 false）；stale 显示最后成功数据、remote_empty 是远端真 0，两者保持「远端」原样；数据口径不变（仍不借本地），tests/overlay-remote-badge.test.cjs 锁定四形态
+     * → v616 悬停查看即拉新扩到额度链全集（用户规格：悬停额度 chip 或重置卡徽标出现 tooltip 时立即更新一次，1 分钟防抖）：01 分片 showQuotaTip/showRstTip 发 quota-poke 带 reason:"hover"（浮窗悬停同链；徽标自 v361 的裸 poke 升级），额度/徽标两 tooltip 文案同步；主桥（inject-main.cjs quota-poke 段，冷文件需完全重启）按 reason 分流到调度器新 pokeHover——HOVER_POKE_GAP_MS=60s 事件节流（与数据龄无关、节流先行）+ 唤醒 activeSet 内 ok 态适配器源与 ok 态重置族置 nextAt=0 立即 tick(false)，失败/冻结/在途/disabled 不唤醒（pokeReset 纪律同款），旧调度器无 pokeHover 时降级 reset 族 poke；visibilitychange 的裸 poke（v361 语义）不变
      */
-    var VERSION = "v615";
+    var VERSION = "v616";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

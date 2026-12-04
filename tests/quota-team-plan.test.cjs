@@ -367,7 +367,7 @@ test("team: 秒级 expiresAt 的 PAT 在有效期内复用——三步链只跑�
   await sleep(10);
   assert.equal(calls.filter((c) => c.url === TEAM_MONITOR.bigmodel).length, 1);
   assert.equal(teamPatCalls(calls).length, 1);
-  for (const round of [2, 3]) {        // 套餐 TTL 过后再查两轮（共约 20 分钟）：PAT 仍有约 40 分钟有效期
+  for (const round of [2, 3]) {        // 套餐 TTL 过后再查两轮（随 TTL_MS，2026-12-05 起共约 10 分钟）：PAT 仍有约 50 分钟有效期
     clock.t += Q.TTL_MS + 1;
     client.tick();
     await sleep(10);
@@ -378,8 +378,10 @@ test("team: 秒级 expiresAt 的 PAT 在有效期内复用——三步链只跑�
 });
 
 test("team: PAT 落在到期前 2 分钟内即重签，未进提前量则复用——秒级与毫秒 expiresAt 各验一遍", async (t) => {
-  /* 时钟每轮跳一个套餐 TTL（10 分钟）。PAT 有效期取 1290 秒：第二轮在签发后约 600 秒（未进提前量）
-   * 复用，第三轮约 1200 秒（只剩约 90 秒，落入 2 分钟提前量）重签——提前量改成 0 或 60 秒都会红。
+  /* 时钟步长用显式秒数锚定（原借 10 分钟套餐 TTL 跳步，2026-12-05 起 TTL 5 分钟后整条时间行走前移、
+   * 第 4 轮不再落入提前量——与 TTL 解耦后语义只锁 PAT 提前量本身）。PAT 有效期取 1290 秒：第二轮在
+   * 签发后约 600 秒（未进提前量）复用，第三轮约 1140 秒（只剩约 150 秒，仍在提前量外），第四轮约
+   * 1200 秒（只剩约 90 秒，落入 2 分钟提前量）重签——提前量改成 0 或 60 秒都会红。
    * 毫秒口径同时锁死「不分单位一律乘 1000」：放大后过期时间落到遥远未来，缓存永不失效。 */
   for (const [unit, org] of [["s", "org-lead"], ["ms", "org-leadms"]]) {
     const tc = TEAM_CREDS(Q, "plan.team.key");
@@ -389,7 +391,7 @@ test("team: PAT 落在到期前 2 分钟内即重签，未进提前量则复用�
     await teamFirstRound(client, clock);
     assert.equal(teamPatCalls(calls).length, 1, unit);
     const monitors = () => calls.filter((c) => c.url === TEAM_MONITOR.bigmodel).length;
-    clock.t += Q.TTL_MS + 1;             // 签发后约 600 秒：距到期还有约 690 秒
+    clock.t += 600 * 1000 + 1;           // 签发后约 600 秒：距到期还有约 690 秒（步长原为 Q.TTL_MS + 1）
     client.tick();
     await sleep(10);
     assert.equal(monitors(), 2, unit);
@@ -488,7 +490,7 @@ test("team: 离谱的 expiresIn 回落到缺省 1 小时，而不是几十年", 
     Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
     await teamFirstRound(client, clock);
     assert.equal(teamPatCalls(calls).length, 1, raw);
-    clock.t += Q.TTL_MS + 1;             // 签发后约 10 分钟：缺省 1 小时内，复用
+    clock.t += Q.TTL_MS + 1;             // 签发后约一个套餐 TTL（2026-12-05 起 5 分钟）：缺省 1 小时内，复用
     client.tick();
     await sleep(10);
     assert.equal(teamPatCalls(calls).length, 1, "缺省 1 小时内复用：" + raw);

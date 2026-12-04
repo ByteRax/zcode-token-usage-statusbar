@@ -18,7 +18,7 @@
 | `GET /v1/models` | 模型单价（维护/同步用） | `pricing.input_per_m_tokens`、`output_per_m_tokens`、`cache_read_per_m_tokens`、`cache_creation_per_m_tokens` |
 
 - 鉴权：`Authorization: Bearer coder_...`（与 `x-api-key` 等价）。使用普通标准用途推理 key，不索取 management key。
-- 端点共享 60 请求/分钟/Key 的桶；额度链每源每 TTL（套餐 10 分钟）并发 2 个请求，不额外轮询。
+- 端点共享 60 请求/分钟/Key 的桶；额度链每源每 TTL（随 `TTL_MS`，2026-12-05 起 5 分钟）并发 2 个请求，不额外轮询。
 - `monitoring` 用途 key 返回 HTTP 403 `STANDARD_KEY_REQUIRED`，按 `auth_failed` 处理（与 401 同冻结语义），不重试穷举。
 
 ## 3. 凭据发现与安全

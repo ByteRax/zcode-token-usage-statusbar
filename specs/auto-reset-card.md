@@ -59,7 +59,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 
 ## 4. 执行器（两段新鲜复核 + 单飞）
 
-1. 任一链结算后评估命中 → 取单飞锁 → **实时**重查 `quota/limit` 与 `reset/status`（复用各自 fetch 路径，不走 10min/2min 缓存）→ 复跑 `evaluateAutoReset` → 仍命中才 POST `/use`。复核失败/不命中/凭据变化/dispose → 放弃并释放锁；**POST 前再重解析一次凭据并比对指纹**，变化按本地否决处理（弃键、不计失败）。
+1. 任一链结算后评估命中 → 取单飞锁 → **实时**重查 `quota/limit` 与 `reset/status`（复用各自 fetch 路径，不走套餐 5min / 重置 2min 稳态缓存）→ 复跑 `evaluateAutoReset` → 仍命中才 POST `/use`。复核失败/不命中/凭据变化/dispose → 放弃并释放锁；**POST 前再重解析一次凭据并比对指纹**，变化按本地否决处理（弃键、不计失败）。
 2. `dry_run=true`：在结算首评命中后记录「将触发」决策（含当时 percent/重置剩余/最早卡到期剩余）并止步，**不演练两段复核腿、绝不发写请求**（复核与 POST 腿已由真实核销验证）。
 3. 成功：写冷却、记 `lastResult={ok:true,at,resetType:"FIVE_HOUR"}`（无凭据、无服务端 id）、立即 force 刷新额度与 reset 两条链并 `onUpdate()` 推送；此后由新鲜 status 看到卡数减少。
 4. 失败分级：
@@ -74,7 +74,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 
 **高水位提频**
 
-`enabled && !frozen && !cooldown && percent >= min_used_percent - 8 && 存在(未过期卡 && (max_card_expire_min===0 || 剩余 < max+60min))` 时，bigmodel 源结算 `nextAt = doneAt + max(60_000, cfg.high_water_poll_sec*1000)`（封顶不超 `TTL_MS`）；条件消失恢复 10 分钟。只调 nextAt，**不新增常驻定时器**（实际节拍仍由既有 60s 兜底 tick 与活跃推送驱动）；其他源不受影响。
+`enabled && !frozen && !cooldown && percent >= min_used_percent - 8 && 存在(未过期卡 && (max_card_expire_min===0 || 剩余 < max+60min))` 时，bigmodel 源结算 `nextAt = doneAt + max(60_000, cfg.high_water_poll_sec*1000)`（封顶不超 `TTL_MS`）；条件消失恢复套餐窗稳态节奏（2026-12-05 起为 5 分钟，随 `TTL_MS`）。只调 nextAt，**不新增常驻定时器**（实际节拍仍由既有 60s 兜底 tick 与活跃推送驱动）；其他源不受影响。
 
 ## 6. 状态下发与隐私
 

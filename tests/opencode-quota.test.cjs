@@ -495,9 +495,9 @@ test("opencode: value carries label 'OpenCode Go' and kind plan; primary mirror 
   assert.equal(v.active, "opencode:oc");
   assert.equal(v.fetchedAt, T0);
   assert.equal(statusCalls.length, 1);
-  clock.t += 10 * 60 * 1000 - 1;
+  clock.t += Q.TTL_MS - 1;   // 按常量走（2026-12-05 起 5 分钟），不写死数值
   client.tick();
-  assert.equal(calls.length, 1, "plan 类 TTL 10 分钟");
+  assert.equal(calls.length, 1, "plan 类走套餐窗 TTL（Q.TTL_MS）");
   assert.equal(statusCalls.length, 1, "控制台端点同样受 TTL 约束");
   clock.t += 2;
   client.tick();
