@@ -617,6 +617,20 @@ test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重�
   assert.ok(sb.zuQarEntries[0].nextTryAt > due);
 });
 
+test('设置行位置锁（源码）：开关在「ZCode 增强」分区首位，不在「套餐额度」分区、不受 planQuota 白名单拦截', () => {
+  const s06 = readOverlayPart('06-instance-dom-and-styles.js');
+  const iEnh = s06.indexOf('data-sec="zcode-enhance"');
+  const iQr = s06.indexOf('class="zu-qresume"');
+  const iAut = s06.indexOf('class="zu-q-autorun"');
+  const iQuota = s06.indexOf('data-sec="quota"');
+  assert.ok(iEnh >= 0 && iQr >= 0 && iAut >= 0 && iQuota >= 0);
+  assert.ok(iEnh < iQr && iQr < iAut, '开关是「ZCode 增强」分区首行（q-autorun 之前）');
+  assert.ok(iQr < iQuota, '开关在「套餐额度」分区开头之前（不在该分区内）');
+  const s09 = readOverlayPart('09-instance-settings-and-notes.js');
+  assert.ok((s09.match(/zu-qresume/g) || []).length === 2, '09 只剩 change 分支与回填两处');
+  assert.ok(!/planQuota"[^\n]*zu-qresume/.test(s09), '不再受 planQuota 特性白名单拦截');
+});
+
 test('01 分片接缝（源码锁）：quotaTipHTML 双参与 showQuotaTip 传 el、状态行走 typeof 守卫', () => {
   const s01 = readOverlaySource();
   assert.ok(s01.indexOf('function quotaTipHTML(d, el)') > 0, '签名带 el');
