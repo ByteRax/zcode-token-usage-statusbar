@@ -67,7 +67,7 @@ registry 封装现有判定（`HOST_CAPS`/`resolve_host`/`detect_agent`/能力�
 force push、改保护。基线失败定责先于重构：两树同环境复现、逐一归因，测试缺陷修测试、
 产品缺陷修产品，不在基线红上叠加新改动。
 
-## 3. host / agent 现状与 registry 候选设计（P03 实施）
+## 3. host / agent 现状与 registry（P03 已落地内省层；显式路由 follow_agent 已入 resolve_host/host_source）
 
 现状事实（P01 审计结论，符号级）：
 
@@ -84,15 +84,18 @@ force push、改保护。基线失败定责先于重构：两树同环境复现�
   （`providerData.rawUsage`，去重键 conversationRequestId+stepSeq）；`zusage → wb_usage` 单向
   可选 import。快照 WB 帧对齐补 `provider_fallback:""`、`scnet_estimate:null`、`remote_*` 恒空。
 
-registry 候选（P03 落地时按此修订）：
+registry 候选（P03 落地情况：1/2/4 延后至出现真实消费者（P05/P06），3 结构性满足；
+当前交付=registry 内省层 + resolve_host/host_source 的 follow_agent 显式路由，见上）：
 
-1. 显式 `HostContext`（`data_host_id` / `agent_id` / 实例与 profile 的 opaque 隔离键）路由新接口；
-   旧函数签名与输出不变（façade 委托）。
-2. 注册表静态、内置两宿主；别名归一化沿用 `_HOST_ALIASES`；重复注册报错；未知宿主 fail-closed
-   （沿用 `unsupported_host` 口径与 exit code）。
+1. 【延后】显式 `HostContext`（`data_host_id` / `agent_id` / 实例与 profile 的 opaque 隔离键）
+   路由新接口；旧函数签名与输出不变（façade 委托）。
+2. 【部分落地/结构满足】注册表静态、内置两宿主；别名归一化沿用 `_HOST_ALIASES`（registry_aliases
+   只读副本）；重复注册因 registry 从常量派生而结构性不可能；未知宿主 fail-closed（registry_host→None；
+   旧三通道 unchanged_host 口径未动：CLI exit 2 / MCP ValueError / unsupported_host）。
 3. 能力域两分：数据读取（决定读哪个库）与承载宿主 UI/动作（决定在哪安装/显示）——
    「数据源支持 ZCode」不得推导出「在 WorkBuddy/CLI 装 asar 或显示账号切换」。
-4. 缓存能力键含 host、agent、版本、实例与探测代际；未知/未探测不声称支持、不显示假零。
+4. 【延后】缓存能力键含 host、agent、版本、实例与探测代际；未知/未探测不声称支持、不显示假零
+   （无缓存消费者前不引入）。
 5. 高危区（改动前逐项过守护测试）：三端 DB 路径镜像链、快照 caps 投影、CLI/MCP/serve 输出契约
    与退出码、六处清单登记、配置键与 env 双族（`ZCODE_CREDENTIAL_SECRET` 同时是 v1 派生与
    v2 managed secret 源，禁「顺手归一」）。
