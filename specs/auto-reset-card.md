@@ -84,7 +84,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 
 - **位置**：⚙「ZCode 增强」分区，顺序=限额恢复自动续跑（v606 锁首位）→ 队列卡住自动执行 → **自动使用 5 小时重置卡（v613，本节）**——额度类自动化聚在 ZCode 增强，不放套餐额度分区（同 v606 迁区理由：不受 planQuota 特性门连带隐藏）。
 - **控件**：开关行（`zu-auto-reset-card`）+ 参数卡（5 个数值输入：已用阈值%/距重置下限/卡到期上限/冷却分钟/提频秒 + 保存按钮）+ 状态行（待命/已关闭/已冻结:原因/冷却中 Ns + 最近决策或核销摘要）。开关关闭时参数卡置灰。
-- **触发条件说明（v620，随参数实时变化）**：标题行说明不是固定文案，而是 `arcDescText` 按 5 个输入框的**当前值**（含未保存草稿）拼成的人话——「当 5 小时额度已用 X% 以上、距离自动恢复还超过 Y 分钟、且手头有 Z 分钟内要过期的重置卡时，自动用掉最早到期的那一张（三条都满足才会触发）。用完后 C 分钟内不再重复用；连续出错会自动暂停。」。刷新点两处：`syncAutoResetBlock` 尾部（回填后）与 `.zu-arc-num` change 委托（编辑中）；输入不完整（空/非数）显「请填写完整的触发条件」。
+- **触发条件说明（v620，随参数实时变化）**：标题行说明不是固定文案，而是 `arcDescText` 按 5 个输入框的**当前值**（含未保存草稿）拼成的人话——「当 5 小时额度已用 X% 以上、距离5 小时窗口还超过 Y 分钟、且手头有 Z 分钟内要过期的重置卡时，自动用掉最早到期的那一张（三条都满足才会触发）。用完后 C 分钟内不再重复用；连续出错会自动暂停。」。刷新点两处：`syncAutoResetBlock` 尾部（回填后）与 `.zu-arc-num` change 委托（编辑中）；输入不完整（空/非数）显「请填写完整的触发条件」。
 - **真值源与写入**：回填与状态行读**额度视图** `quota.autoReset`（随快照推送，含 `cfg` 数值摘要——v613 起视图追加 `{min_used_percent, min_reset_remain_min, max_card_expire_min, cooldown_min, high_water_poll_sec}` 加法字段（键与配置/输入属性同名，回填零映射））；写入走主进程动作 `auto-reset-card`（payload `{patch}`）：inject-main 按键白名单（仅 6 个配置键，未知键静默丢弃防渲染端先行加键被旧主进程卡死；只认白名单的自有键，`constructor` / `__proto__` 这类原型链名字不算——v623）+ 类型/范围校验（非法值**整包拒绝**、不部分落盘），与现有 `auto_reset_card` 深合并后经 `updateConfig` 事务整键替换，`cfgCache` 失效、广播、`quotaClient.tick()` 立即重评。读路径不变（quota-client 自读 config.json，updateConfig 原子替换即 mtime 失效——读写零耦合，不注入回调）。
 - **开关行交互**：乐观翻转 + 失败回滚（同 `quota-reset` 模式），真值以推送的 `autoReset.enabled` 为准；参数保存整包提交，成功后推送刷新回填。
 - **降级**：额度视图无 `autoReset` 字段（quota-client 未热换/太旧）→ 整块置灰「需更新插件」；视图有字段但动作返回 unknown（inject-main 冷文件未重启）→ 保存时置灰并提示「需完全重启 ZCode 后生效」（同 insights-entry 模式）。

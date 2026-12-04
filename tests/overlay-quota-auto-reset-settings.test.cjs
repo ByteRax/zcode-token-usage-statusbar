@@ -177,6 +177,8 @@ test("v620 arcDescText: plain words that follow the current inputs", () => {
   const d = f({ min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10 });
   assert.match(d, /已用 98% 以上/);
   assert.match(d, /还超过 120 分钟/);
+  assert.match(d, /距离5 小时窗口还超过 120 分钟/);   // v623 措辞（用户要求）：点名「5 小时窗口」，不再说「自动恢复」
+  assert.ok(!/距离自动恢复/.test(d), "旧措辞不残留");
   assert.match(d, /有 120 分钟内要过期的重置卡/);
   assert.match(d, /三条都满足才会触发/);
   assert.match(d, /用完后 10 分钟内不再重复用/);

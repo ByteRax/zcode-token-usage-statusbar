@@ -2428,7 +2428,7 @@
       if (!cfg) return L("开启后，在下方设置何时自动用掉重置卡。", "Once on, set below when a reset card is used automatically.");
       var used = cfg.min_used_percent, remain = cfg.min_reset_remain_min, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
       var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 以上", " used or more");
-      var s2 = L("、距离自动恢复还超过 ", ", the automatic reset is still over ") + remain + L(" 分钟", " min away");
+      var s2 = L("、距离5 小时窗口还超过 ", ", the automatic reset is still over ") + remain + L(" 分钟", " min away");   // v623 措辞（12-05 用户要求）：「距离自动恢复」改为「距离5 小时窗口」
       var s3 = L("、且手头有 ", ", and a reset card expires within ") + exp + L(" 分钟内要过期的重置卡时", " min");   // v621：max ≥ 1，「不限」分支随 0 语义移除
       var tail = L("，自动用掉最早到期的那一张（三条都满足才会触发）。", ", the earliest-expiring card is used automatically (all three must hold).");
       if (Number.isFinite(cd) && cd > 0) tail += L("用完后 ", " After use it waits ") + cd + L(" 分钟内不再重复用；", " min before using another; ");
