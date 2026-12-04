@@ -74,7 +74,7 @@ class Element {
 }
 
 const IDENT = 'remote:ssh:host1:22:alice:/work';
-function harness({ lang = null } = {}) {
+function harness({ lang = null, mobile = false } = {}) {
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   window.__zusagePluginState = {};
@@ -86,6 +86,20 @@ function harness({ lang = null } = {}) {
     getElementById: id => body.children.find(e => e.id === id),
     querySelectorAll: selector => selector.startsWith('textarea,') ? panes : [],
     elementFromPoint: () => panes[0] || body });
+  if (mobile) {
+    window.__zusageMobileMode = true;
+    document.currentScript = { __zusagePlatformApi: { apiVersion: 1, functions: {
+      supportsFeature: id => id === 'mobileScriptLink',
+      prepareFrame: frame => frame,
+      selectView: frame => frame?.mobile ? {
+        state: frame.mobile.state, scopeKey: frame.mobile.binding, session: frame.recent[0],
+        today: frame.today, mobile: frame.mobile, pickedSid: frame.mine,
+      } : null,
+      publishPaneDemand() { },
+      startLiveSpeed: () => () => { },
+      onDisplayPrefsChanged() { },
+    } } };
+  }
   const timers = new Map(), frames = new Map(); let id = 0;
   const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
@@ -122,8 +136,10 @@ function harness({ lang = null } = {}) {
 }
 function setup(h) {
   h.buildComposer('workspace-main', 'sid_main');
-  /* 给桩 pane 元素写齐渲染桥身份属性（03/01 分片 readPaneScope 的属性路径：version=1 +
-   * pane-id 匹配即直读，不走 fiber 兜底）——refreshWants 每次重写 paneScopes 都能拿到远端身份。 */
+  /* 桩 pane 元素带渲染桥身份属性（version=1 + pane-id 匹配）：refreshWants 重写
+   * paneScopes 时从这里读出远端身份，否则被重写为 {sid} 触发 sessionFor fail-closed、
+   * 徽标不渲染。「DOM 身份 → 载荷 → 行匹配」全链的行为断言归属 overlay-remote-scope
+   * （切片直调）与 inject-remote-recovery（主进程）套件，本套件只锁徽标/tooltip 呈现。 */
   const pane = h.panes[0];
   pane.setAttribute('data-zusage-scope-version', '1');
   pane.setAttribute('data-zusage-pane-id', 'workspace-main');
@@ -229,4 +245,16 @@ test('English UI uses the English strings', () => {
   assert.ok(b.tip && b.tip.indexOf('The remote query has not succeeded') === 0);
   assert.match(b.tip, /the zeros below are not real usage/);
   assert.match(b.tip, /config\.json/);
+});
+
+test('mobile ready frame suppresses the unsynced badge even when the remote query never succeeded', () => {
+  const h = harness({ mobile: true }); setup(h);
+  const row = remoteRow({ requests: 0, total: 0, remote_host: '', remote_target: '',
+    remote_missing: true, remote_error: 'remote target not configured' });
+  h.window.__zusageUpdate({ remote_evidence: true, scope_bindings: BINDINGS, mine: 'sid_main',
+    recent: [row], session: row, last: row.last_turn, today: {}, remote_today: {},
+    remote_enabled: false, not_local: [],
+    mobile: { taskId: 'sid_main', binding: IDENT, scopeKind: 'remote', state: 'ready' } });
+  assert.ok((h.window.__zuBarHtml || '').indexOf('等待当前会话数据') < 0, 'mobile frame must be past the waiting early-return');
+  assert.doesNotMatch(h.window.__zuBarHtml || '', /远端未同步/);
 });
