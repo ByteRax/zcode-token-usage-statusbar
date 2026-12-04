@@ -1,0 +1,70 @@
+# 套餐限额恢复自动续跑（v596）
+
+会话因 5 小时套餐限额中断（输入框上方出现宿主限额横幅 `data-testid="v4-session-quota-banner"`，文案含「限额将在 <本地时间> 重置」）时，记录该会话与重置时间；限额重置后自动在**同一会话**的输入框填入固定续跑文案并发送，仅一次。纯渲染端实现（`src/overlay/05-quota-auto-resume.js`，进程级分片、顶层零副作用），`inject-main.cjs`、主进程、快照协议、Python 零改动。
+
+## 1. 开关与零足迹
+
+- ⚙ 设置面板「套餐额度」分区新增「限额恢复自动续跑」行（class `zu-qresume`），纯渲染端偏好：localStorage `zusage3.autoResume`，**缺省关、仅显式 `"1"` 开**（与 `zusage3.ctxEnh`「缺省开显式 0 关」方向相反——本功能替用户发消息，默认必须关）。
+- 关闭时零足迹：不挂 MutationObserver、不挂定时器、不读横幅、不发任何请求；已挂起的条目保留在 localStorage 但不参与对账与触发（重新开启后按 §6 重绑）。
+- 切到关闭时立即停观察器与定时器链；再开启由 ⚙ change 分支调 `zuQarSetPref(true)` 重新武装。
+- 移动端远控页（`mobileMode`）无宿主会话横幅，`zuQarBoot` 启动即退。
+
+## 2. 中断记录（横幅 → 挂起条目）
+
+- 进程级单例 `MutationObserver`（挂 `document.body`，childList+subtree，rAF 式 400ms debounce `setTimeout` 自续约——**不用 `setInterval`**，statusRotator 具名切片区段恒 2 处的契约）扫描 `[data-testid="v4-session-quota-banner"]`。
+- 归属解析：从横幅向上爬祖先（≤8 层）找第一个包含 `[data-testid="v4-composer-input"]` 的节点为**会话区**（region）。爬到头没有输入框（如横幅出现在无 composer 的视图）→ 不记录。
+- 会话身份：`region.closest("[data-session-id]")`（宿主自有属性，与渲染桥 scope 属性同节点）。**取不到 sid 一律不武装**（fail-closed：无法核对「到点时仍是同一会话」就不自动发送）。
+- 重置时间：从横幅 `textContent` 正则解析 `限额将在 YYYY-MM-DD HH:MM:SS 重置`（允许 `T` 分隔），按本地时区折毫秒。解析失败不记录。
+- 条目 `{sid, resetAt, recordedAt, region, attempts}` 按 `(sid, resetAt)` 去重（横幅持续在场会重复扫到）；同一 sid 已有挂起条目时以新 resetAt 覆盖（宿主改口）。
+- **冷却**：sid 在 `lastFire` 后 30 分钟（`ZU_QR_COOLDOWN_MS`）内再出现横幅 → 只记录不武装（tooltip 不显示挂起态）。防「续跑立刻再次打满」的循环自动烧窗口。
+
+## 3. 触发与恢复确认
+
+- 到点 = `resetAt + 90s`（`ZU_QR_FIRE_BUFFER_MS`，覆盖宿主边界与秒级时钟偏差）。模块级 30s `setTimeout` 自续约链轮询到期条目（隐藏窗口被 Chromium 节流到 ≈1 分钟粒度属预期——续跑精度按分钟计；**有意不用 `createVisibleInterval`**：本功能的价值恰在窗口无人值守时触发）。
+- **恢复确认（尽力而为）**：触发 `pluginRequest("quota-refresh")`（全源强刷，绕过 TTL 与软冻结），随后读进程级 `state.data.quota.sources[*].windows.fiveHour`：
+  - 存在 `resetsAt` 与记录值相差 ≤15 分钟的窗口（即同一 5 小时窗）：其 `percent ≤ 90` 或 `resetsAt` 已前移超过记录值 5 分钟 → 判恢复；否则判未恢复。
+  - 拿不到任何匹配窗口（额度源未配置 / 不支持 / 数据缺席）→ **按宿主横幅时间放行**（重置时间是宿主自己写的执行时刻，为权威依据；quota 确认只是防早发的冗余校验）。
+- 判未恢复 → 重试：`+2min` 再刷再查，最多 3 次尝试（含首次）；3 次后放弃并标记 `gaveup`（tooltip 显示），不再自动触发。
+
+## 4. 发送（复用 v108 兜底通道，门控全部前置）
+
+发送前逐项校验，任一不过即按语义处置，**绝不残留草稿**：
+
+| 校验 | 处置 |
+|---|---|
+| 会话切换：`region` 当前 `data-session-id` ≠ 记录的 sid | 丢弃条目（不跨会话发送） |
+| `region` 已脱离文档 | 按 sid 重查一次窗格；查不到丢弃 |
+| 实例桥未就绪：输入节点无 `__zcodeLexicalInputE2E` 或 `data-e2e-lexical-bridge !== "ready"` | 计一次尝试，`+2min` 重试；3 次后放弃 |
+| 正在生成（region 内 `[data-testid="v4-stop"]` 可见——用户已手动续跑） | 丢弃条目（不重复打断） |
+| 发送键缺失或 disabled | 计一次尝试，`+2min` 重试；3 次后放弃 |
+| 草稿非空（`api.getText()` 去空白后非空） | 丢弃条目（绝不覆盖用户草稿） |
+| 额度确认未恢复（§3） | 计一次尝试，`+2min` 重试；3 次后放弃 |
+
+- 全部通过：`api.setText(续跑文案)` → `send.click()`；条目移除并写 `lastFire[sid]`。续跑文案 `L("继续刚才因套餐额度用尽而中断的任务。", "Continue the task that was interrupted by the plan usage limit.")`。
+- **只发一次**：无论成功失败，条目到 3 次尝试或任一「丢弃」语义即终结，不存在自动重发循环；循环防护只靠 §2 冷却 + 本条。
+- 发送成功后若同会话短时间内再出现限额横幅（续跑任务本身再次打满），按 §2 冷却只记录不武装。
+
+## 5. 可见性（额度 chip tooltip 状态行）
+
+- `quotaTipHTML(d, el)` 增加第二参（既有调用不变），`showQuotaTip` 传 chip 元素；分片导出 `zuQarTipLineFor(el)`：沿 el 祖先找挂起条目的 region，命中按状态追加一行 `zuRtRow`：
+  - 挂起：`自动续跑 HH:MM`（到点时刻）
+  - 已发送：`已自动发送继续 HH:MM`（随条目终结保留 30 分钟）
+  - 放弃：`未确认额度恢复，已停止自动续跑`
+- 纯文本拼接、常量经 `L()`，时间走既有 `qTime`；浮动面板与其它 tooltip 不显示。功能关闭或无条目时零输出。
+
+## 6. 持久化与代际
+
+- 挂起条目镜像 localStorage `zusage3.autoResumePend`（仅 `{sid, resetAt, recordedAt}` 数组，≤8 条，DOM 引用不落盘）。热重载/重注入后 `zuQarBoot` 读回：**只采纳当前文档里能看到对应限额横幅且 sid 匹配的条目**（横幅已消失/会话不在场的条目一律丢弃——fail-closed，不向看不见的会话自动发送）；`resetAt` 已过期超过 10 分钟的条目丢弃。
+- 进程级定时器链与观察器以 `stale()`（00 分片 `MY_GEN`/`window.__zusageGen`）自愈：换代后旧链下一拍自停；DOM 不留本模块节点（无 body 级浮层，无需四处登记）。样式零新增（tooltip 行复用 `zuRtRow`）。
+
+## 7. 边界与已知限制
+
+- 横幅 `data-testid` 与文案是 ZCode v4 UI 事实，宿主改版即失效（fail-closed 不动作，不误发）。
+- 用户点横幅上的「关闭」不取消挂起（关闭提醒 ≠ 放弃任务）；会话切换/关闭窗格、手动续跑、草稿非空、升级套餐后手动继续完成一轮——这些路径按 §3/§4 各自语义退出。
+- 「继续」发出去之后任务是否真的继续由宿主会话上下文决定：本功能只负责把这一条消息在恢复后送进原会话，不追踪后续执行、不重试模型错误。
+- 多窗口同开同一会话时，两个渲染进程各自读到同一份 localStorage 镜像；窗口 A 发送移除条目与窗口 B 读到条目之间存在理论竞窗，最坏结果是重复一条「继续」消息（与既有 `zusage3.*` 偏好跨窗语义同级别，接受并记录）。
+- 独立验收方法：限额横幅无法随时刻画，真机用隔离实例向合成输入卡上方插入同 testid 横幅（横幅结构照宿主截图复刻），配合假桥/假发送键驱动 §3/§4 各分支；VM 回归见 `tests/overlay-quota-auto-resume.test.cjs`。
+
+## 8. 回归清单
+
+`tests/overlay-quota-auto-resume.test.cjs`（读分片源码 `readOverlayPart`）：文案解析、记录与去重、sid 缺失不武装、开关关零足迹、发送成功链、各拒绝分支（草稿/流式/发送键/桥未就绪/会话切换）、额度确认三态（恢复/未恢复重试/无数据放行）、3 次放弃、冷却、tooltip 状态行、localStorage 恢复只采纳可见横幅。VERSION 锁测试（`overlay-notes`/`overlay-substat`/`overlay-subagent-row`）随 v596 同批升号。

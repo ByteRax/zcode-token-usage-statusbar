@@ -1732,6 +1732,9 @@
     try { if (typeof zuProjRunBoot === "function") zuProjRunBoot(); } catch (e) { }
     /* v563：侧栏「归档管理」快捷按钮是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/sidebar-archive-button.md）；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
+    /* v596：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/quota-auto-resume.md）；
+     * 默认关（zusage3.autoResume 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }
     /* 平滑打字光标：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/smooth-caret.md） */
     try { if (typeof zuCaretBoot === "function") zuCaretBoot(); } catch (e) { }
     /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/prompt-suggester.md） */

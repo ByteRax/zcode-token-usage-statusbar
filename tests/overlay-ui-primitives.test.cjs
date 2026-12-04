@@ -106,7 +106,7 @@ test('zuQuotaSegHtml：与迁移前 segHtml 对 9 组输入逐字节一致（含
 });
 
 test('调用点迁移锁：01 quotaTipHTML 走原语，旧内联行/CSS 不存在', () => {
-  const slice = sliceOverlay('function quotaTipHTML(d) {', '.qt-note{', { file: S01 });
+  const slice = sliceOverlay('function quotaTipHTML(d, el) {', '.qt-note{', { file: S01 });
   assert.match(slice, /var row = function \(label, text\) \{ return zuRtRow\(label, text\); \};/);
   assert.match(slice, /zuRtCss\("\.zusage-quota-tip", true\)/);
   assert.doesNotMatch(slice, /return '<div class="rt-row"><b>' \+ label/);

@@ -133,7 +133,8 @@ class PluginPackageTests(unittest.TestCase):
         # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
         # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈，specs/project-row-running-spinner.md）
-        self.assertEqual(len(parts), 57)
+        # 58 = 57 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
+        self.assertEqual(len(parts), 58)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

@@ -385,6 +385,8 @@
       if (qe) qe.checked = state.quotaEnabled;
       var re = panel.querySelector(".zu-rst-enable");   // v135：勾选态由主进程推送的 resetBadgeEnabled 决定
       if (re) re.checked = state.resetBadge;
+      var qr = panel.querySelector(".zu-qresume");   // v596：纯渲染端偏好，localStorage 直读（缺省关）
+      if (qr && typeof zuQarEnabled === "function") qr.checked = zuQarEnabled();
       var ie = panel.querySelector(".zu-insights-entry");   // v504：勾选态由主进程推送的 insightsEntryEnabled 决定
       if (ie) { ie.checked = state.insightsEntryEnabled !== false; ie.disabled = !state.insightsEntrySupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
@@ -3188,13 +3190,13 @@
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
            t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") ||
            t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
-           t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
+           t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-qresume"))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") ||
            t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-qd-selcfg") ||
            t2.classList.contains("zu-qd-grant") || t2.classList.contains("zu-rst-enable") ||
-           t2.classList.contains("zu-rst-cdh"))) return;
+           t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-qresume"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
@@ -3461,6 +3463,10 @@
             showSourceFeedback(field.dataset.src, !result.ok, false);
           });
         }
+        return;
+      }
+      if (t2.classList.contains("zu-qresume")) {   // v596：限额恢复自动续跑，纯渲染端偏好（specs/quota-auto-resume.md）
+        if (typeof zuQarSetPref === "function") zuQarSetPref(!!t2.checked);
         return;
       }
       if (t2.classList.contains("zu-quota-enable")) {
