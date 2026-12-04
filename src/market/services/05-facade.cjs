@@ -579,8 +579,9 @@ function mktCreateService(deps) {
     const stillCurrent = !disposed && epochOf(settleProfile) === fenceSnapshot[settleProfile];
     if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
     if (stillCurrent) {
-      // status / missing 随条目保存：命中时回放入缓存时的状态，partial 报价不会在 TTL 内变成 ok
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing }, fetchedAt);
+      // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
+      // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       if (capability === "news.feed" && assembled.cursor != null) {
         newsPages.set(ck.queryHash, { providerId: routed.providerId, cursor: assembled.cursor, hasMore: !!assembled.data.hasMore, generation });
@@ -645,7 +646,7 @@ function mktCreateService(deps) {
           timing: hv.timing,                        // fetchedAt 保留原始抓取时间
           quality: {
             status: hv.status || "ok",              // 回放入缓存时的状态：partial 报价命中后仍是 partial
-            freshness: mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
+            freshness: hv.freshness != null ? hv.freshness : mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt),
             missingFields: hv.missing,
           },
           error: null,

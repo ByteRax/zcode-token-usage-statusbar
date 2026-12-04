@@ -1730,3 +1730,35 @@ test("[MC-SVC-52] chart.ohlc 的 tradingDate 按市场时区取：美东时区�
     svc.dispose();
   }
 });
+
+test("[MC-SVC-53] 缓存命中回放取数时的新鲜度，不重新算：日 K 与快讯首次是 live、命中也是 live；报价（3 分钟前的数据）两次都是 delayed", { timeout: 10000 }, async () => {
+  const probe = async (label, p, q) => {
+    const svc = buildService([p]);
+    try {
+      const first = await svc.query(Object.assign({ requestId: "f" }, q));
+      const hit = await svc.query(Object.assign({ requestId: "h" }, q));
+      assert.equal(first.error, null, label);
+      assert.equal(hit.error, null, label);
+      assert.equal(p.state.calls, 1, label + "：第二次命中缓存");
+      return [first.quality.freshness, hit.quality.freshness];
+    } finally {
+      svc.dispose();
+    }
+  };
+  // 日 K：数据时间是末根交易日的日期（离取数时刻好几个小时），不能因此把命中结果算成 delayed
+  assert.deepEqual(await probe("日 K", ohlcProvider("pa", [ohlcBar(4, 10)]), { capability: "chart.ohlc", instrumentId: OHLC_SSE, params: {} }), ["live", "live"]);
+  // 快讯：最新一条是 1 小时前发布的，取数成功即 live；命中也回放 live
+  const news = makeProvider("pb", {
+    priority: 1,
+    capabilities: [{ capability: "news.feed", instrumentIds: null, quality: "live" }],
+    execute: async () => ({ items: [{ id: "pb:1", providerId: "pb", publishedAt: T0 - 3600e3, title: "t", importance: null, tags: [] }], cursor: null, hasMore: false, providerTimestamp: T0 - 3600e3 }),
+  });
+  assert.deepEqual(await probe("快讯", news, { capability: "news.feed", params: {} }), ["live", "live"]);
+  // 对照：报价的新鲜度本来就按「数据时间 − 取数时刻」算，3 分钟前的报价两次都是 delayed
+  const quoteP = makeProvider("pc", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [OHLC_SSE], quality: "live" }],
+    execute: async () => quotePayload(OHLC_SSE, 3618.69, T0 - 180e3),
+  });
+  assert.deepEqual(await probe("报价", quoteP, { capability: "quote.latest", instrumentId: OHLC_SSE, params: {} }), ["delayed", "delayed"]);
+});

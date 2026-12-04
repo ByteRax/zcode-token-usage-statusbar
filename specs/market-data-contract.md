@@ -370,7 +370,7 @@ MARKET_PROVIDER_ADMISSION = [
 | `marketStatus` | A 阶段恒 `unknown` | A 无交易时钟；**休市不是故障**，不得把休市报成 `stale`/`error`（总纲 §7）；`open/closed/break` 属 B 的 `calendar.trading` |
 
 结果组合按总纲 §7 表执行（新鲜成功 / L2 命中 / 全失败有 last-good / 全失败无 last-good / 合法空 / 无对应范围）。
-L2 命中时 `quality.status` 与 `missingFields` 回放入缓存时的值，不一律报 `ok`。
+L2 命中时 `quality.status`、`quality.freshness` 与 `missingFields` 回放入缓存时的值，不一律报 `ok`；`freshness` 不在命中时重算（快讯 / 日历 / 日 K 取数成功即 `live`，数据时间可能已是几小时前；报价与分时本来就按「数据时间 − 取数时刻」算，回放与重算同值）。
 
 **合法空 vs 失败**：日历当天真的没有事件、快讯源头为空 → `data=[]`、`error=null`、`quality={ok, live}`——
 是数据，不是降级。「没有对应范围」（未登记资产、窗口无数据、搜索无命中且源头正常）→ `data=null`、

@@ -103,6 +103,8 @@
   美股代码必须带点（`us.DJI`）；两家共用 `provCheckOhlcSeries`——末根交易日距今超过 16 个自然日即 `stale-time`
   （同分时口径，周末与长假不算死）；服务层 `providerTimestamp` 取末根日期（UTC 零点），不拿取数时刻冒充；
   假日期（`2026-02-30`）由 `provBars` 丢行，负成交量置 `null`。
+- **L2 命中回放入缓存时的 `freshness`，别用 `mktFreshnessOf` 重算**：那个公式只对报价 / 分时成立；快讯 / 日历 / 日 K
+  取数成功即 `live`，而数据时间可能是几小时前，重算会把命中结果翻成 `delayed`（MC-SVC-53）。
 - **新增 L2 桶要改三处**：`cacheKeyOf` 的 bucket 名、`services/00-cache.cjs` 里写死的 `buckets` 对象、
   `MKT_LIMITS.l2Max`。只改 bucket 名的话 `get` 恒 `null`、`set` 静默丢弃，不报错，缓存等于没有
   （2026-12-05 日 K 独立桶时发现）。新桶要配一条「挤不掉别的桶」的用例（MC-SVC-51）。
