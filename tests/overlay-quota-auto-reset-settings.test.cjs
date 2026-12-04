@@ -372,13 +372,69 @@ test("v623 syncArcLogDlg is a no-op for a never-opened dialog: no icon clone, no
   assert.equal(calls.icoAppend, 1);
 });
 
+test("v623 Escape closes an open log dialog and unbinds the document listener; binding is idempotent and ignores IME / other keys", () => {
+  // R6 复审 MINOR：弹框登记为设置面板子模态后，面板自己的 Escape 处理会整体让位——弹框不接 Esc 就没人关它。
+  const docL = [];
+  const mkDocument = (withAdd) => Object.assign({ body: { children: [], appendChild() {} }, activeElement: null }, withAdd ? {
+    addEventListener: (type, fn, capture) => { docL.push({ type, fn, capture }); },
+    removeEventListener: (type, fn) => { const i = docL.findIndex((x) => x.fn === fn); if (i >= 0) docL.splice(i, 1); },
+  } : {});
+  const boot = (document) => {
+    const ctx = { L: (z) => z, state: {}, panel: { querySelector: () => null }, document, settingsOwnerId: "set-0-p",
+      lastQuotaAll: null, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false };
+    runFn(sliceOverlay("function arcLogDlgOwner", "function syncArcLogDlg"), ctx);
+    return ctx;
+  };
+  const ctx = boot(mkDocument(true));
+  const d = { hidden: false };   // 打开中的弹框
+  ctx.arcLogDlgEsc(d, true); ctx.arcLogDlgEsc(d, true);
+  assert.equal(docL.length, 1, "同一时刻至多一个监听，重复挂不叠加");
+  assert.deepEqual(JSON.parse(JSON.stringify([docL[0].type, docL[0].capture])), ["keydown", true], "keydown 捕获阶段");
+  let prevented = 0, stopped = 0;
+  const ev = (o) => Object.assign({ preventDefault() { prevented++; }, stopPropagation() { stopped++; } }, o);
+  docL[0].fn(ev({ key: "a" })); assert.equal(d.hidden, false, "非 Escape 不动");
+  docL[0].fn(ev({ key: "Escape", isComposing: true })); assert.equal(d.hidden, false, "IME 组合态不抢键");
+  docL[0].fn(ev({ keyCode: 229, key: "Escape" })); assert.equal(d.hidden, false, "keyCode 229 同样不抢");
+  assert.equal(docL.length, 1, "以上都不摘监听");
+  docL[0].fn(ev({ key: "Escape" }));
+  assert.equal(d.hidden, true, "Esc 关闭弹框");
+  assert.equal(docL.length, 0, "关闭即摘除监听");
+  assert.deepEqual([prevented, stopped], [1, 1], "Esc 归弹框：不再冒泡给面板的关闭处理");
+  ctx.arcLogDlgEsc(null, false);
+  assert.equal(docL.length, 0, "没有监听时摘除不抛、不变负");
+  d.hidden = true; ctx.arcLogDlgEsc(d, true);
+  docL[0].fn(ev({ key: "Escape" }));
+  assert.equal(docL.length, 1, "弹框已关：Esc 不动作（关面板后残留的一拍不会把状态改坏）");
+  ctx.arcLogDlgEsc(null, false);
+  const bare = boot(mkDocument(false));   // 无 addEventListener 的替身：挂不上也不抛
+  assert.doesNotThrow(() => bare.arcLogDlgEsc({ hidden: false }, true));
+});
+
+test("v623 Escape listener is bound on open and unbound on every close path; dialog carries color-scheme parity", () => {
+  // 调用点的源码契约：四处缺一处都会漏摘或漏挂（打开与面板委托关闭两支在同一个大委托处理器里，切片成本高）。
+  const s09 = readOverlayPart("09-instance-settings-and-notes.js");
+  assert.ok(s09.includes("if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); arcLogDlgEsc(dlg2, true); }"), "打开即挂 Esc 监听");
+  assert.equal(s09.split("{ d.hidden = true; arcLogDlgEsc(null, false); }").length - 1, 1, "节点自绑的关闭处理摘监听");
+  const closeSlice = sliceOverlay("if (panel.parentNode || panel.parentElement) panel.remove();", "if (typeof srcOrderReset");
+  assert.ok(closeSlice.indexOf("arcBodyDlg.hidden = true") > 0 && closeSlice.indexOf("arcLogDlgEsc(null, false)") > closeSlice.indexOf("arcBodyDlg.hidden = true"),
+    "关面板：收起弹框后摘监听");
+  /* dispose 切片的起点必须用 dispose 独有的行：`var arcBodyDlg = …` 在 06 的 closeSettings 里也有，从它起切会顺带
+   * 带上关面板那行的摘除调用，dispose 漏摘时照样绿（变异实测存活过一次）。 */
+  const disposeSlice = sliceOverlay("panel.remove();   // v80：面板挂 body，dispose 需单独摘除", "subPanel.remove();");
+  assert.ok(!disposeSlice.includes("arcBodyDlg.hidden = true") && disposeSlice.includes("arcBodyDlg.remove()"), "切片落在 dispose 内");
+  assert.ok(disposeSlice.includes("arcLogDlgEsc(null, false)"), "dispose：摘节点同时摘监听");
+  const s06 = readOverlayPart("06-instance-dom-and-styles.js");
+  assert.ok(/\.zu-settings \.zu-arc-logdlg,body>\.zu-arc-logdlg\{[^}]*color-scheme:light\}/.test(s06) && s06.includes("html.dark .zu-arc-logdlg{color-scheme:dark}"),
+    "原生配色随主题（深色主题下记录区的滚动条不显亮色）");
+});
+
 test("v623 log dialog root is registered everywhere a body-level plugin layer must be", () => {
   // 与统计详情弹框的「九处登记」同款（tests/overlay-usage-detail-dialog.test.cjs）。v618 落地时一处都没登记，
   // 颜色只能靠在节点上手写 Token 声明——被 Token 包装棘轮判为裸出现；登记齐全后走宿主变量透传。
   const rd = (f) => readOverlayPart(f);
   assert.ok(rd("00-ui-a-tokens-and-icons.js").includes('".zu-arc-logdlg", ".zusage-exc"'), "#1 ZU_UI_ROOTS（Token 根）");
   assert.ok(rd("00-boot-state-i18n.js").includes(".zu-qd-entries,.zu-arc-logdlg,#zu-qd-style"), "#2 启动自清");
-  assert.ok(/\.zu-settings \.zu-arc-logdlg,body>\.zu-arc-logdlg\{[^}]*-webkit-app-region:no-drag\}/.test(rd("06-instance-dom-and-styles.js")),
+  assert.ok(/\.zu-settings \.zu-arc-logdlg,body>\.zu-arc-logdlg\{[^}]*-webkit-app-region:no-drag[^}]*\}/.test(rd("06-instance-dom-and-styles.js")),
     "#3 no-drag（自有规则，不并入联合规则）");
   assert.ok(rd("08-instance-bridge-and-subrate.js").includes('t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg'), "#4 tip 外点弹框豁免");
   assert.ok(rd("09-instance-settings-and-notes.js").includes('t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg'), "#5 inModal 豁免");

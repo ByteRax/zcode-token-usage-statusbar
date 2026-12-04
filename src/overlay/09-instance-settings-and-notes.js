@@ -2524,10 +2524,32 @@
       if (d && !d.__zuArcWired) {
         d.__zuArcWired = true;
         d.addEventListener("click", function (ev) {
-          if (ev.target === d || (ev.target.closest && ev.target.closest(".zu-arc-logdlg-close"))) d.hidden = true;
+          if (ev.target === d || (ev.target.closest && ev.target.closest(".zu-arc-logdlg-close"))) { d.hidden = true; arcLogDlgEsc(null, false); }
         });
       }
       return d;
+    }
+    /* v623：弹框打开期间挂 document 捕获阶段的 Escape 监听（统计详情弹框同款）。弹框根登记为设置面板的
+     * 子模态后，面板自己的 Escape 处理会整体让位（hasOwnChildModal），这里不接就没人都关得了它。
+     * 关闭 / 关面板 / dispose 三处摘除；同一时刻至多一个监听，重复挂不叠加。 */
+    var arcEscFn = null;
+    function arcLogDlgEsc(dlg, on) {
+      if (on && !arcEscFn) {
+        if (!document || typeof document.addEventListener !== "function") return;
+        arcEscFn = function (e) {
+          if (e && (e.isComposing || e.keyCode === 229)) return;   // IME 组合态不抢键
+          if (!e || e.key !== "Escape" || !dlg || dlg.hidden) return;
+          dlg.hidden = true;
+          arcLogDlgEsc(null, false);
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+        };
+        document.addEventListener("keydown", arcEscFn, true);
+      } else if (!on && arcEscFn) {
+        var fn = arcEscFn;
+        arcEscFn = null;   // 先清引用：替身环境里 removeEventListener 不生效时，残留监听也只空转
+        try { document.removeEventListener("keydown", fn, true); } catch (e) { }
+      }
     }
     function syncArcLogDlg() {
       /* v623：只读现成节点、不在这里迁挂——面板在实例启动时就会同步一次，迁挂留到真正打开弹框那一步
@@ -2844,15 +2866,16 @@
       if (arcSave) { saveAutoResetPrefs(); return; }   // v613：自动核销卡参数保存（整包提交）
       if (e.target.closest && e.target.closest(".zu-arc-logbtn")) {
         var dlg2 = arcLogDlgEl();
-        if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); }
+        if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); arcLogDlgEsc(dlg2, true); }
         return;
       }   // v613：唤起自动核销记录弹框
       if (e.target.closest && e.target.closest(".zu-arc-logdlg-close")) {
         var dlg3 = arcLogDlgEl();
         if (dlg3) dlg3.hidden = true;
+        arcLogDlgEsc(null, false);
         return;
       }
-      if (e.target.classList && e.target.classList.contains("zu-arc-logdlg")) { e.target.hidden = true; return; }   // 点遮罩关闭
+      if (e.target.classList && e.target.classList.contains("zu-arc-logdlg")) { e.target.hidden = true; arcLogDlgEsc(null, false); return; }   // 点遮罩关闭
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
