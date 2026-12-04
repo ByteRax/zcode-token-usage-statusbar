@@ -1203,11 +1203,13 @@ class FoundationBaselineLockTests(unittest.TestCase):
     def test_snapshot_top_level_keys_are_superset_of_frozen_contract(self):
         # 桌面主桥/overlay/CLI json/serve 消费端按既有顶层键读快照，删键或改名即坏帧。
         # 冻结集 = P01 基线审计（2026-12）时 zcode 快照的无条件核心键；桌面增强门控键
-        # （speed_history/speed_days/peak/all_projects/worktrees/compactions 及 *_rev）
-        # 默认 flags 下不产出，各有专属锁，不在此锁面。
+        # （speed_history/speed_days/peak/all_projects/worktrees 及 *_rev）默认 flags 下
+        # 不产出，各有专属锁；compactions 的快照层门控暂无专属测试，不在此锁面。
         con = self._fixture_con()
         patches = self._patches(con)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        with contextlib.ExitStack() as stack:   # 全部补丁必须应用：全局态钉死漏挂即假红（R09B 第二轮 MAJOR）
+            for patch in patches:
+                stack.enter_context(patch)
             snap = zusage.snapshot(force_sid="s")
         for key in ("host", "caps", "local_error", "session", "last_turn", "last", "today",
                     "remote_today", "remote_error", "remote_errors", "remote_targets",
@@ -1226,8 +1228,10 @@ class FoundationBaselineLockTests(unittest.TestCase):
                 con = self._fixture_con()
                 patches = self._patches(con)
                 buf = io.StringIO()
-                with patches[0], patches[1], patches[2], patches[3], patches[4], \
-                        contextlib.redirect_stdout(buf):
+                with contextlib.ExitStack() as stack:   # 同上：全部补丁逐个挂
+                    for patch in patches:
+                        stack.enter_context(patch)
+                    stack.enter_context(contextlib.redirect_stdout(buf))
                     self.assertEqual(zusage.main([cmd]), 0)   # 成功路径退出码 0（旧输出契约）
                 out = buf.getvalue()
                 self.assertIn("■", out, cmd + " 报表应输出 ■ 报表头")

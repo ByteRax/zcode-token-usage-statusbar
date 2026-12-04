@@ -242,8 +242,9 @@ python3 sync_plugin.py --check                        # 插件副本一致性
 ```
 
 取值：`false`/`"off"`（及 `"none"`/`"no"`/`"false"`/`"0"`）关闭，`"cdp"`/`"asar"` 显式指定，
-`true`/`"true"`（及 `"on"`/`"auto"`/`"1"`）用策略表默认值；显式 `"asar"` 允许在策略表为 `cdp`
-的 agent 上跨模式强制 asar 入口。
+`true`/`"true"`（及 `"on"`/`"auto"`/`"1"`）用策略表默认值；未列出的取值同样回退策略表默认。
+显式 `"asar"` 只改变判定值——当前唯一消费点按 `cdp` 才拉起浮层，WorkBuddy 没有 asar 注入链，
+配 `"asar"` 实际等效关闭浮层。
 
 手动启动/排查（客户端已在跑时）：
 

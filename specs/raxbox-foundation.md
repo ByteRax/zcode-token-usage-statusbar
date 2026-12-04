@@ -21,10 +21,13 @@
 2. **默认行为冻结**：ZCode 构建恒 `zcode` 宿主；装了 WorkBuddy 不改变 ZCode 判定；`resolve_host`
    优先级（显式 > env > config 非 auto > agent 跟随 > auto > 默认）不变；未知 host 拒绝（exit 2 /
    MCP ValueError / `unsupported_host`）不变。
-3. **数据只读**：宿主库只读打开（`mode=ro`、探测失败不回落普通连接、只读子命令 `query_only`）；
-   不新增采集（提示词、回复、工具参数、密钥）；不把 host 与 agent 合并判定。
-4. **分发纪律**：`zusage.py` 是单文件分发（远端子查询只保证目标机存在该文件）；生成物正本在
-   `src/` 分片；六处分发清单对账不放宽；WorkBuddy 独立构建不进 ZCode Release。
+3. **数据只读**：宿主库只读打开（`mode=ro` 优先、全程只 SELECT；既有 `_open_ro` 在 WAL shm
+   不可用时的普通连接降级保持原样，新增查询面失败不回落，如 `_ud_open` 先例；只读子命令
+   另加 `PRAGMA query_only=ON`）；不新增采集（提示词、回复、工具参数、密钥）；
+   不把 host 与 agent 合并判定。
+4. **分发纪律**：`zusage.py` 是单文件分发（远端子查询只保证目标机存在该文件）；`src/` 分片是
+   拼接源，`overlay.js` 等单文件产物由其生成并随仓库提交；六处分发清单对账不放宽；
+   WorkBuddy 独立构建不进 ZCode Release。
 5. **Python 3.8+ 标准库**、原生 JS/CJS、既有拼接构建不变。
 6. 仓库规则（AGENTS.md 与 `.zcode/rules/`）比本规格更严格时以规则为准。
 
@@ -105,8 +108,9 @@ unavailable）、请求级与会话累计不可相加、partial/terminal 按 ide
 ## 5. P01 审计结论与基线
 
 - 行为锁盘点：插件身份、host/agent 优先级、配置兼容、六处清单、更新器迁移探测、快照投影、
-  token 语义均有具名回归锁定（详见阶段证据）。P01 补三处最小加固：
-  marketplace.json `name` 直接断言、CLI 成功路径报表头/首节标题渲染烟测锁、MCP `token_usage`
+  token 语义均有具名回归锁定（详见阶段证据）。P01 补五处最小加固：
+  marketplace.json `name` 直接断言、桌面快照 zcode 顶层无条件核心键集超集锁、WB 顶层帧冻结
+  键集与三个对齐补齐值断言、CLI 成功路径报表头/首节标题渲染烟测锁、MCP `token_usage`
   `inputSchema` 断言。
 - 文档对齐：`docs/hosts.md` 四处与代码出入已修订（`.claude-plugin` 判定、overlay 取值全集、
   ZCode 库四层解析缺席（含 `hosts.zcode.db_path` 覆盖层注记）、§8 与 §6 浮层表述矛盾）；
