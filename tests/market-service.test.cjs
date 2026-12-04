@@ -1167,6 +1167,10 @@ test("[MC-SVC-34] 探针租期：gate 放行探针后一直不回写，租期（
   assert.equal(br.gate(k).probeBusy, true, "租期内仍 probeBusy（不并发探测）");
   clock += 2 * 1000;                           // 距探针放行 31s ≥ 租期
   assert.deepEqual(pick(br.gate(k), ["allowed", "probe", "probeLost"]), { allowed: true, probe: true, probeLost: true }, "丢失的探针超期后重新放行");
+  clock += 29 * 1000;
+  assert.equal(br.gate(k).probeBusy, true, "重新放行会刷新租期起点：之后的 29s 内仍 probeBusy");
+  clock += 2 * 1000;
+  assert.deepEqual(pick(br.gate(k), ["allowed", "probe", "probeLost"]), { allowed: true, probe: true, probeLost: true }, "新租期到期再放行");
   br.recordFailure(k, "network");              // 新探针失败 → OPEN，这是第一次升级：60s × 2
   assert.equal(br.snapshotFor(k).openUntil - clock, 120 * 1000, "丢失的探针不计失败：冷却按 60s×2，而不是 ×4");
   br.recordSuccess(k);                         // 冷却到期后的探针成功路径不受影响
@@ -1235,5 +1239,37 @@ test("[MC-SVC-36] 探针槽位归还——凭据缺失这条提前退出路径�
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "c2" }, { bypassTtl: true });
   assert.equal(r2.error, null);
   assert.equal(pa.state.calls, 4, "探针槽位已归还：恢复凭据后立即作为探针发出");
+  svc.dispose();
+});
+
+test("[MC-SVC-37] 探针槽位归还——预算用尽这条提前退出路径：被预算挡下的请求不占探针位（键回到 OPEN），换日后在租期内立即能探测", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const jn = makeProvider("jin10", {            // 预算按 providerId 判：金十报价 50/日
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 100, clock); },
+  });
+  const svc = buildService([jn], { now: () => clock });
+  const key = "jin10|quote.latest|global|jin10";   // 凭据档按 providerId 命名（MKT_CREDENTIAL_PROFILES），不是 anon
+  const internal = svc.__internals();
+  jn.state.ok = false;
+  for (let i = 0; i < 3; i++) {
+    await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "b-open" + i }, { bypassTtl: true });
+  }
+  assert.equal(internal.breaker.snapshotFor(key).state, "open");
+  // 挪到 UTC+8 自然日结束前 20 秒：冷却早已到期，又能用「换日」腾出预算，不必等探针租期过去
+  const bj = new Date(clock + 8 * 3600e3);
+  clock = Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate() + 1) - 8 * 3600e3 - 20 * 1000;
+  for (let i = 0; i < 50; i++) internal.budget.count("jin10", "quote.latest");   // 当日预算占满
+  const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "b1" }, { bypassTtl: true });
+  assert.equal(r.error && r.error.code, "unavailable", "唯一候选被预算挡下：并入 unavailable");
+  assert.equal(jn.state.calls, 3, "预算用尽：零上游调用");
+  assert.deepEqual(pick(internal.breaker.snapshotFor(key), ["state", "halfOpenProbe"]), { state: "open", halfOpenProbe: false },
+    "被预算挡下的请求归还探针槽位：键回到 OPEN，不挂在半开探测上");
+  clock += 25 * 1000;                          // 换日（预算清零）；距探针放行 25s，仍在 30s 租期内
+  jn.state.ok = true;
+  const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "b2" }, { bypassTtl: true });
+  assert.equal(r2.error, null);
+  assert.equal(jn.state.calls, 4, "租期内的下一次请求立即作为探针发出（槽位没被上一次占住）");
   svc.dispose();
 });

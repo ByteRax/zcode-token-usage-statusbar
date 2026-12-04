@@ -57,7 +57,8 @@ const MKT_LIMITS = {
   backoff: { stallThreshold: 3, factor: 2, maxIntervalMs: 15 * 60 * 1000 },
   sleepJumpMs: 60 * 1000,             // 时钟跳变超过该值按睡眠恢复合并排程
   futureSkewMs: 5 * 60 * 1000,        // 上游时间超前容忍
-  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时序列最新点距现在的上限（序列没死）；1h 窗内各点相对最新点的跨度上限
+  intradayMaxAgeMs: 48 * 3600 * 1000, // 1h 分时窗内各点相对最新点的跨度上限
+  intradaySeriesMaxAgeMs: 16 * 24 * 3600 * 1000, // 分时序列「已死」判定：最新一点距现在的上限（周末与长假休市不算死，照常返回）
   intradayDepthSpanMs: 16 * 24 * 3600 * 1000, // 分时深度窗（4h/1d：240–320 根 m5 ≈ 5–7 个 A 股交易日）的自然日跨度上限（含周末与长假）
   quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
   requestIdMax: 64,
@@ -1140,6 +1141,30 @@ function provCheckTimestamp(ts, nowMs, maxAgeMs) {
   return null;
 }
 
+/* 分时序列时间守卫（数据契约分册「时间、单位、涨跌幅总口径」）。全量：升序、不在未来。
+ * 窗口 = 最后 windowCount 个点（缺省全量）：
+ *   - 最新一点距今超过 intradaySeriesMaxAgeMs（16 个自然日）才算「序列已死」——A 股周末与长假休市时上游
+ *     返回的仍是最近一个交易日的序列，照常返回，实时性由服务层的 freshness 标；
+ *   - 窗口内最老一点不早于「最新 − windowSpanMs」（null 不限）。
+ * 过期只针对窗口：深度窗 / 翻页并入的历史点跨多个自然日，不能逐点卡年龄。返回 null 或 MarketError。 */
+function provCheckIntradaySeries(points, nowMs, windowSpanMs, windowCount) {
+  let last = -Infinity;
+  for (const p of points) {
+    if (p.timestamp <= last) return mktErr("invalid_data", "provider time not ascending", { detail: "time-order" });
+    const bad = provCheckTimestamp(p.timestamp, nowMs, null);
+    if (bad) return bad;
+    last = p.timestamp;
+  }
+  const win = windowCount != null ? points.slice(-windowCount) : points;
+  if (!win.length) return null;
+  const badEnd = provCheckTimestamp(last, nowMs, MKT_LIMITS.intradaySeriesMaxAgeMs);
+  if (badEnd) return badEnd;
+  if (windowSpanMs != null && win[0].timestamp < last - windowSpanMs) {
+    return mktErr("invalid_data", "provider time out of range", { detail: "stale-time" });
+  }
+  return null;
+}
+
 /* provider 输出的 Quote 形状（服务层再补 currency/quoteUnit 并整体校验）。 */
 function provQuote(o) {
   const q = o == null ? {} : o;
@@ -1543,22 +1568,21 @@ function mktSinaCreate(instruments) {
     const rows = Array.isArray(parsed.minLine_1d) ? parsed.minLine_1d : [];
     if (!rows.length) throw mktErr("unavailable", "sina intraday: empty series", { detail: "empty-series" });
     const points = [];
-    let last = -Infinity;
     for (const r of rows) {
       if (!Array.isArray(r) || r.length < 2) continue;
       const stamp = r[r.length - 1];
       const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
       const price = provNum(r[1]);
       if (ts == null || price == null) continue;
-      if (ts <= last) throw mktErr("invalid_data", "sina intraday: time not ascending", { detail: "time-order" });
-      const bad = provCheckTimestamp(ts, call.now, MKT_LIMITS.intradayMaxAgeMs);
-      if (bad) throw bad;
       points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
-      last = ts;
     }
     if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
+    /* 时间守卫（provCheckIntradaySeries）：升序、不在未来；最新一点距今 ≤16 个自然日（序列没死）——
+     * min_line_1d 是单日分时，周末与长假休市时返回的仍是最近一个交易日，照常返回。 */
+    const bad = provCheckIntradaySeries(points, call.now, null);
+    if (bad) throw bad;
     const want = request.params && request.params.points != null ? request.params.points : 240;
-    return { points: points.slice(-want), providerTimestamp: last, warnings: [] };
+    return { points: points.slice(-want), providerTimestamp: points[points.length - 1].timestamp, warnings: [] };
   }
 
   async function execute(request, call) {
@@ -1799,23 +1823,14 @@ function mktTencentCreate(instruments) {
       }
     }
     if (!points.length) throw mktErr("unavailable", "tencent intraday: no usable rows", { detail: "empty-series" });
-    /* 时间守卫：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。深度窗（4h/1d）会把 320 根
-     * m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，拿 48h 去卡每一个点会把整次查询判成 invalid_data。
-     * 窗口内三条：升序、不在未来；最新一根距今 ≤48h（序列没死）；其余各点不早于「最新 − 跨度上限」
-     * （1h 窗 48h；深度窗 16 个自然日）——窗口外混入的更早点不拖累整次查询。 */
-    let last = -Infinity;
-    for (const p of points) {
-      if (p.timestamp <= last) throw mktErr("invalid_data", "tencent intraday: time not ascending", { detail: "time-order" });
-      const badOrder = provCheckTimestamp(p.timestamp, call.now, null);
-      if (badOrder) throw badOrder;
-      last = p.timestamp;
-    }
+    /* 时间守卫（provCheckIntradaySeries）：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。
+     * 深度窗（4h/1d）会把 320 根 m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，逐点卡年龄会把整次
+     * 查询判成 invalid_data。窗口内：最新一根距今 ≤16 个自然日（序列没死；周末与长假休市照常返回，
+     * 实时性由服务层 freshness 标）；最老一根不早于「最新 − 跨度上限」（1h 窗 48h；深度窗 16 个自然日）。 */
     const out = points.slice(-want);
-    const badEnd = provCheckTimestamp(last, call.now, MKT_LIMITS.intradayMaxAgeMs);
-    if (badEnd) throw badEnd;
-    const spanMs = range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs;
-    if (out[0].timestamp < last - spanMs) throw mktErr("invalid_data", "tencent intraday: point out of range", { detail: "stale-time" });
-    return { points: out, providerTimestamp: last, warnings };
+    const bad = provCheckIntradaySeries(points, call.now, range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs, want);
+    if (bad) throw bad;
+    return { points: out, providerTimestamp: points[points.length - 1].timestamp, warnings };
   }
 
   async function execute(request, call) {
@@ -2158,7 +2173,7 @@ function mktJin10SourceCreate(instruments) {
 
   /* get_kline：time 是终点、往前取、降序返回；引擎归一为升序。count 合法域 1–100，
    * 自源内钳位；翻页按 100 根/页由服务层调度。 */
-  function toPoints(d, nowMs) {
+  function toPoints(d) {
     const rows = d && Array.isArray(d.klines) ? d.klines : [];
     if (!rows.length) throw mktErr("unavailable", "jin10 kline: empty", { detail: "empty-series" });
     const points = [];
@@ -2172,13 +2187,6 @@ function mktJin10SourceCreate(instruments) {
       points.push({ timestamp: ts, price, volume: provNum(o.volume) });
     }
     points.sort((a, b) => a.timestamp - b.timestamp);
-    let last = -Infinity;
-    for (const p of points) {
-      if (p.timestamp <= last) throw mktErr("invalid_data", "jin10 kline: time not ascending", { detail: "time-order" });
-      const bad = provCheckTimestamp(p.timestamp, nowMs, MKT_LIMITS.intradayMaxAgeMs * 4);
-      if (bad) throw bad;
-      last = p.timestamp;
-    }
     return points;
   }
 
@@ -2277,7 +2285,7 @@ function mktJin10SourceCreate(instruments) {
         for (let page = 0; page < maxPages; page++) {
           const args = page === 0 ? { code, count: Math.min(100, want) } : { code, count: 100, time: timeCursor };
           const d = await c.call("get_kline", args, call);
-          const pagePoints = toPoints(d, call.now);
+          const pagePoints = toPoints(d);
           for (const p of pagePoints) collected.push(p);
           collected.sort((a, b) => a.timestamp - b.timestamp);
           const deduped = [];
@@ -2293,6 +2301,10 @@ function mktJin10SourceCreate(instruments) {
           timeCursor = Math.floor(collected[0].timestamp / 1000) - 1;
         }
         const points = collected.slice(-want);
+        /* 时间守卫（provCheckIntradaySeries）：升序、不在未来；最新一点距今 ≤16 个自然日（序列没死）；
+         * 返回窗口内最老一点不早于「最新 − 16 个自然日」。翻页并入的历史点不逐点卡年龄。 */
+        const bad = provCheckIntradaySeries(collected, call.now, MKT_LIMITS.intradayDepthSpanMs, want);
+        if (bad) throw bad;
         return { points, providerTimestamp: points.length ? points[points.length - 1].timestamp : null, warnings: [] };
       }
       if (cap === "calendar.economic") {
@@ -5305,6 +5317,7 @@ async function mktElectOwner(opts) {
       continue;
     }
     var code = bindRes.code;
+    if (code === "ELECTION_CANCELLED") return { role: "none", reason: code }; // 调用方已作废本次选举：立即收尾，不再清理端点或重试
     if (isWin) {
       // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
       var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
@@ -5402,6 +5415,8 @@ function mktCreateLifecycle(deps) {
   var ownerInfo = null; // { endpoint, ino, token }
   var peerInfo = null; // { endpoint, generation, instanceId }
   var activating = null;
+  var electionEpoch = 0; // 选举代次：停用 / 关总开关 / dispose 时 +1，让在途选举作废（不落「模块已关却还在当 owner」的僵尸）
+  var wanted = false;    // 调用方当前是否仍要引擎运行（activate 置真、deactivate / 关总开关置假）：作废的在途选举收尾后据此决定是否重新参选
   var pendingToken = null;
   var peerMisses = 0;
   var eventSubs = new Set();
@@ -5611,9 +5626,11 @@ function mktCreateLifecycle(deps) {
   }
 
   // ---- 选举与装配 ----
-  function bindGateway() {
+  function bindGateway(epoch) {
     // 每次参选 bind 都用新网关实例：失败的 listen（如 EADDRINUSE）会留下不可复用的 server 句柄
     return new Promise(function (resolve) {
+      // 选举已作废（在途时被停用 / 关总开关 / dispose）：不装配、不占端口，立即回报，选举主流程据此收尾
+      if (epoch !== electionEpoch) { resolve({ ok: false, code: "ELECTION_CANCELLED" }); return; }
       ensureServices();
       var fresh = mktCreateGateway({
         service: service,
@@ -5631,6 +5648,11 @@ function mktCreateLifecycle(deps) {
       fresh.listen().then(
         function () {
           fresh.__ino = mktEndpointIno(fresh.__endpoint);
+          if (epoch !== electionEpoch) { // listen 成功的同一拍里选举已被作废：按退场流程收掉刚占的端口
+            shutdownGateway(fresh, 0);
+            resolve({ ok: false, code: "ELECTION_CANCELLED" });
+            return;
+          }
           var old = gateway;
           gateway = fresh;
           if (old && old !== fresh) shutdownGateway(old, 0);
@@ -5664,17 +5686,31 @@ function mktCreateLifecycle(deps) {
       setState("none", "failed", "unconfigured");
       return;
     }
+    var epoch = electionEpoch;
     pendingToken = mktGenToken(); // owner 换代即换 token（§5.5）
     var election = await mktElectOwner({
       dir: dir,
       endpoint: endpointPath(),
       instanceId: instanceId,
       token: pendingToken,
-      bind: bindGateway,
+      bind: function () { return bindGateway(epoch); },
       release: releaseGatewayBind,
       log: log,
       now: now,
     });
+    if (epoch !== electionEpoch) {
+      // 选举在途时被停用 / 关总开关 / dispose：确认流程可能已经落账（监听 + owner 描述符），按 §5.4 的退场
+      // 流程原样收掉、不留僵尸 owner，状态保持调用方停用时留下的样子；调用方此刻仍要引擎运行（停用后立刻
+      // 又 activate，复用的正是这次在途启动）则按新代次重新参选
+      if (election.role === "owner") {
+        ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
+        generation = election.generation;
+        fence("election_cancelled");
+        log.info(mktScrubText("market engine: election cancelled after confirm, released"));
+      }
+      if (disposed || !wanted) return;
+      return startEngine();
+    }
     if (disposed) return;
     if (election.role === "owner") {
       ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
@@ -5699,7 +5735,8 @@ function mktCreateLifecycle(deps) {
   async function activate() {
     if (disposed) return state;
     if (state.role === "owner" || state.role === "peer") return state;
-    if (activating) return activating;
+    wanted = true;
+    if (activating) return activating; // 复用在途启动；它在途期间被停用过的话，引擎会在收尾后按新代次重新参选
     activating = (async function () {
       try {
         if (!cfg.enabled) {
@@ -5739,6 +5776,8 @@ function mktCreateLifecycle(deps) {
 
   function deactivate() {
     if (disposed) return state;
+    wanted = false;
+    electionEpoch++; // 作废在途选举
     if (state.role === "none" && !service && !gateway && !ownerInfo && timers.size === 0) {
       setState("none", cfg.enabled ? "idle" : "disabled", "deactivated"); // 幂等
       return state;
@@ -5783,9 +5822,13 @@ function mktCreateLifecycle(deps) {
     if (state.role === "owner" && service) {
       try { service.applyConfig(cfg); } catch (e) { /* 服务侧降级 */ }
     }
-    if (wasEnabled && !cfg.enabled && (state.role === "owner" || state.role === "peer")) {
-      fence("config_disabled");
-      return;
+    if (wasEnabled && !cfg.enabled) {
+      wanted = false;
+      electionEpoch++; // 作废在途选举
+      if (state.role === "owner" || state.role === "peer") {
+        fence("config_disabled");
+        return;
+      }
     }
     if (!cfg.enabled) setState("none", "disabled", "disabled_by_config");
     else if (state.role === "none" && state.status === "disabled") setState("none", "idle", "");

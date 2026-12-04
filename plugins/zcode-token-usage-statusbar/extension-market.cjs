@@ -682,12 +682,16 @@ function createMarketMount(ctx, deps) {
       prefs: { colorMode: cfg.market_color_mode },
     }, extra));
   }
+  /* 引擎不可用时的错误码（查询与动作入口共用一处，口径才不会漂移）：模块关闭 → disabled；引擎本身加载失败
+   * → unsupported；模块已启用但引擎还没就绪（选举进行中 / 刚被取代 / 已软停）→ no_owner（总纲 §4.3 冻结表，
+   * 页面文案「引擎未就绪」）。 */
+  function engineAbsentCode() {
+    return !cfg.market_enabled ? "disabled" : engine.failed ? "unsupported" : "no_owner";
+  }
   async function queryEngine(query) {
     const L = engine.active ? engine.L : null;
     if (!L || typeof L.query !== "function") {
-      // 模块已启用但引擎还没就绪（选举进行中 / 刚被取代 / 已软停）：按总纲 §4.3 冻结表报 no_owner（页面文案
-      // 「引擎未就绪」）；只有引擎本身加载失败才是 unsupported/load_failed；模块关闭才是 disabled。
-      const code = !cfg.market_enabled ? "disabled" : engine.failed ? "unsupported" : "no_owner";
+      const code = engineAbsentCode();
       return { data: null, source: null, timing: null, quality: null, generation: engine.generation,
         error: { code, message: engine.failed ? "load_failed" : "engine-not-active" } };
     }
@@ -929,9 +933,8 @@ function createMarketMount(ctx, deps) {
         if (a.scope === "quote" && (typeof a.instrumentId !== "string" || !ID_RE.test(a.instrumentId))) {
           return { ok: false, error: { code: "invalid-input" } };
         }
-        if (!engine.active || !engine.L || typeof engine.L.refresh !== "function") {
-          return { ok: false, error: { code: cfg.market_enabled ? "unsupported" : "disabled" } };
-        }
+        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
+        if (typeof engine.L.refresh !== "function") return { ok: false, error: { code: "unsupported" } };
         try {
           const results = await engine.L.refresh({ scope: a.scope, ...(a.instrumentId !== undefined ? { instrumentId: a.instrumentId } : {}) });
           return { ok: true, data: Array.isArray(results) ? results.length : 0 };
@@ -966,7 +969,7 @@ function createMarketMount(ctx, deps) {
       }
       case "cache.clear": {
         if (a.confirm !== true) return { ok: false, error: { code: "invalid-input" } };   // last-good 清除需确认
-        if (!engine.active || !engine.L) return { ok: false, error: { code: cfg.market_enabled ? "unsupported" : "disabled" } };
+        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
         if (typeof engine.L.clearCache !== "function") return { ok: false, error: { code: "unsupported" } };
         try { engine.L.clearCache(); return { ok: true }; } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
       }
@@ -1050,9 +1053,8 @@ function createMarketMount(ctx, deps) {
           return { ok: false, error: { code: "invalid-input" } };
         }
         if (Date.now() - lastProbeAt < PROBE_COOLDOWN_MS) return { ok: false, error: { code: "rate_limit" } };
-        if (!engine.active || !engine.L || typeof engine.L.probe !== "function") {
-          return { ok: false, error: { code: cfg.market_enabled ? "unsupported" : "disabled" } };
-        }
+        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
+        if (typeof engine.L.probe !== "function") return { ok: false, error: { code: "unsupported" } };
         lastProbeAt = Date.now();
         try {
           const res = await engine.L.probe(a.providerId, a.capability);

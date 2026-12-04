@@ -215,6 +215,10 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `probe` | `{ providerId, capability }` | 用户显式触发、有界单次；冷却 60 秒内再点回 `rate_limit`（挂载层与引擎各记一次冷却）。只打指定的源：绕过熔断 OPEN 与 `quota` 暂停，不绕过 `auth` 冻结 / 限流冻结 / 预算；该源未准入 → `unsupported`；peer 实例按普通 query 代理（网关协议无 probe 动作）。细则见引擎分册 §2.4 |
 | `mcp.set_enabled` | `{ enabled:boolean }` | 写 `market_mcp_enabled`（第二道门）；提示条说明还需 §9.2 的宿主侧启用 |
 
+- 需要引擎的动作（`refresh` / `cache.clear` / `probe`）在引擎不可用时，与查询入口共用一处口径 `engineAbsentCode()`：模块关闭 →
+  `disabled`；引擎本身加载失败 → `unsupported`；模块已启用但引擎还没就绪（选举进行中 / 刚被取代 / 已软停）→ `no_owner`；引擎在
+  而缺该方法才是 `unsupported`（2026-12-04 复审跟进，MC-EXT-05b）。
+
 ### 4.3 资源 `ui://market/state`
 
 - `read()` 返回与 `market_snapshot("overview")` 同形的投影，≤512KB，超限按分节裁剪（先日历后快讯）。
@@ -305,6 +309,13 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
    6. 确认成为 owner 后删除自己留下的 `.stale.<instanceId>` 文件；其它 `.stale.*` 残留可在确认 owner 身份后清理（它们永远不会是存活 owner 的端点）。
    **绝不删除有监听者的 endpoint**——判定只认 connect 结果与 inode，不认文件 mtime / PID / 年龄。Windows 命名管道没有 stale 文件，本步整体跳过。
 6. peer 状态：不 bind、不写 `owner.json`；周期（5s）connect 探测；owner 失联（连续 2 次明确无监听）→ 回 4 参选。
+
+**在途选举可作废**（2026-12-04 复审跟进，MC-LC-24）：`deactivate()`、`applyConfig({enabled:false})`、`dispose()` 都让选举代次
+`electionEpoch` +1。bind 入口发现代次已变就不装配、不占端口，以 `ELECTION_CANCELLED` 回报，选举主流程立即收尾（不再清理端点、
+不再重试）；listen 成功的同一拍与选举返回处再各核一次代次——确认流程若已落账（监听 + owner 描述符），按 §5.4 的退场流程收掉
+并写 `released`，状态保持调用方停用时留下的样子。没有这一层时，停用只清得掉已就绪的角色，清不掉在途选举：确认流程照常落账，
+模块已关却还在当 owner（僵尸 owner），新实例还会去依附它。调用方在停用后立刻又 `activate()` 时等的是同一次在途启动，引擎据此
+在收尾后按新代次重新参选（`wanted` 标记：`activate` 置真，`deactivate` / 关总开关置假）。
 
 ### 5.3 成为 owner 的前置条件（全部满足才开始任何采集）
 

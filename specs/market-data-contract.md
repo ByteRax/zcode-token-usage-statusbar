@@ -143,10 +143,14 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 - `providerTimestamp` 只来自上游时间字段（报价时间 / 最新点时间），解析失败或缺失 → `null` 且
   `freshness="unknown"`；**禁止用 `fetchedAt` 冒充**。
 - 涨跌幅是百分数；涨跌颜色由消费端按 `changePercent` 与 `market_color_mode` 判定，数据层不写颜色。
-- 上游时间倒挂、未来时间、离群过期值 → `invalid_data`，不静默截断。分时序列的「过期」只针对**最终返回的窗口**（腾讯 `chart.intraday`）：
-  最新一根距今超过 `intradayMaxAgeMs`（48h，序列已死），或窗口内有点早于「最新 − 跨度上限」（1h 窗 48h；4h/1d 深度窗
-  16 个自然日 `intradayDepthSpanMs`）才算离群。深度窗并入的 320 根 m5 本来就跨 7–9 个自然日，不能拿 48h 去卡每一个点
-  （独立审查 B-02：旧守卫让 A 股 4h/1d 分时系统性失败并回退烧金十配额）。
+- 上游时间倒挂、未来时间、离群过期值 → `invalid_data`，不静默截断。分时序列的「过期」只针对**最终返回的窗口**，三个分时源
+  （腾讯 / 新浪 / 金十）同一守卫 `provCheckIntradaySeries()`：全量查升序与不在未来；窗口内**最新一点**距今超过
+  `intradaySeriesMaxAgeMs`（16 个自然日，序列已死）才算离群；窗口内最老一点不得早于「最新 − 跨度上限」（腾讯 1h 窗
+  `intradayMaxAgeMs` 48h；深度窗与金十翻页窗 `intradayDepthSpanMs` 16 个自然日；新浪单日分时不限跨度）。
+  **周末与长假休市不算序列已死**：上游此时返回的仍是最近一个交易日的序列，照常返回，`providerTimestamp` 是上游最新一点，
+  实时性由 `freshness`（`delayed` + 警告 `old-provider-time`）表达，不计瞬败。深度窗并入的 320 根 m5 本来就跨 7–9 个自然日，
+  不能逐点卡年龄（独立审查 B-02：旧守卫让 A 股 4h/1d 分时系统性失败并回退烧金十配额；复审 B2-01：「最新一点必须在 48h 内」
+  让休市后的第一个清晨整体失败，三源同病）。
 
 ### MarketResult&lt;T&gt;
 `{data:T|null, source:{providerId, fallbackFrom:[], fieldSources?}, timing:{fetchedAt, providerTimestamp, tradingDate}, quality:{status, freshness, marketStatus, missingFields[], warnings[]}, error:{code, message, retryAt?}|null, generation}`

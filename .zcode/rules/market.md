@@ -53,10 +53,19 @@
   路径，再 close，再删占位。别在别处直接 `gateway.close()`；描述符收尾只走 `mktReleaseDescriptorIfOwn()`。选举前
   `mktPlaceholderHeal()` 自愈占位残留；端点路径上不是 socket（含活着的占位目录）一律不动、报 `endpoint_blocked`。
   写选举用例时 stale 端点要用真实死 socket（`deadSocketFile()`），别拿普通文件冒充——普通文件现在按规则不会被接管。
+- **在途选举可作废（选举代次 `electionEpoch`）**：`deactivate()` / 关总开关 / `dispose()` 都让代次 +1，bind 入口、listen 成功拍、
+  选举返回处各核一次；别在别处直接调 `mktElectOwner` / `bindGateway` 绕过代次（会回到「停用了却落账 owner」的僵尸状态）。测这个
+  窗口不用拖慢选举：`activate()` 之后同一拍 `deactivate()` 即可——探测死端点的 `ECONNREFUSED` 下一拍才回，选举必然还在途。
+- **引擎不可用的错误码只从 `engineAbsentCode()` 取**：查询入口和 `refresh` / `cache.clear` / `probe` 共用；别再手写
+  `cfg.market_enabled ? "unsupported" : "disabled"`（引擎未就绪会被谎报成 unsupported）。
+- **熔断键的凭据档按 `MKT_CREDENTIAL_PROFILES` 命名**：金十是 `jin10|…|jin10`，其它源才是 `anon`；测试里手写键写错会读到
+  一个全新空键的 `closed`。
 - **`gate()` 之后、发起之前的任何退出路径都要 `dropProbe()`**：否则半开探针槽位被占住（熔断器另有 30s 租期兜底）。
   排程 / 订阅路径发起上游前要先过 `env.upstreamAllowed()`（引擎注入的所有权自证钩子），新增出网入口时别绕开它。
-- **分时过期守卫只查返回窗口**：深度窗并入的 m5 跨多个自然日，别拿 `intradayMaxAgeMs` 去卡每一个点（独立审查 B-02）。
-  提供方夹具要按真实交易时段铺（`aShareM5Bars()`），不要为了过守卫把数据铺成连续 26.7 小时。
+- **分时过期守卫只查返回窗口，且「序列已死」按 16 个自然日判**（`provCheckIntradaySeries()`，三源共用）：深度窗并入的 m5
+  跨多个自然日，别逐点卡年龄（独立审查 B-02）；最新一点也别拿 48h 去卡——周末与长假休市时上游返回的是最近一个交易日的
+  序列，卡 48h 会让周一清晨、长假之后整体 `stale-time`（复审 B2-01，腾讯 / 新浪 / 金十同病）。提供方夹具要按真实交易时段铺
+  （`aShareM5Bars()`），不要为了过守卫把数据铺成连续 26.7 小时。
 - **自选 JSON 有 `groups`**：`{"version":1,"items":[],"highFreq":[],"groups":{}}`；归一只认仍在自选里的资产与非空字符串
   （≤32），`persistWatchlist()` 负责在删自选项时带掉分组。投影的 `group` 来自这里，别再硬编码空串。
 - **草稿引用块里的不可信文本先过 `quoteSafe()`**：压平换行、中和结束标记；直接拼 `title` 会让伪造的结束标记逃逸。

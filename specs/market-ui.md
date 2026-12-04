@@ -195,6 +195,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 | `[MC-VIEW-14]` 未配置/额度不足/不支持/离线保底/无已准入源文案可辨 | §2 状态表 | G12 |
 | `[MC-VIEW-15]` 凭据「保存」跟着输入长度走：<8 或 >256 字符禁用并带原因，范围内可点并只提交一次 `credential.set`；提交后输入框清空 | §4 设置凭据 | G12 |
 | `[MC-VIEW-16]` 自选目录搜索随输入在本地过滤（名称或代码，大小写不敏感），重渲染后保留输入，「添加」提交对应 `instrumentId` | §4 自选添加 | G12 |
+| `[MC-VIEW-17]` 自选分组以纯文本徽标显示，输入框带出当前分组；改动提交 `watch.group`（带 `instrumentId`，截到 32 字符，清空即清除；去空白在挂载层 MC-EXT-06d） | §4 自选分组 | G12 |
 
 离线视觉取证（harness 截图，非实机证据）与测试编号同见 `tests/extension-view-market.test.cjs` 文件头与
 QA 目录 README。

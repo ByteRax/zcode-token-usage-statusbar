@@ -410,6 +410,7 @@ async function mktElectOwner(opts) {
       continue;
     }
     var code = bindRes.code;
+    if (code === "ELECTION_CANCELLED") return { role: "none", reason: code }; // 调用方已作废本次选举：立即收尾，不再清理端点或重试
     if (isWin) {
       // Windows 命名管道：无 stale 文件（§5.8），EADDRINUSE 即有人监听 → 探测转 peer 或退避重试。未实机。
       var winProbe = await mktProbeOwner(endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });

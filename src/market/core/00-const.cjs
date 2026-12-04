@@ -57,7 +57,8 @@ const MKT_LIMITS = {
   backoff: { stallThreshold: 3, factor: 2, maxIntervalMs: 15 * 60 * 1000 },
   sleepJumpMs: 60 * 1000,             // 时钟跳变超过该值按睡眠恢复合并排程
   futureSkewMs: 5 * 60 * 1000,        // 上游时间超前容忍
-  intradayMaxAgeMs: 48 * 3600 * 1000, // 分时序列最新点距现在的上限（序列没死）；1h 窗内各点相对最新点的跨度上限
+  intradayMaxAgeMs: 48 * 3600 * 1000, // 1h 分时窗内各点相对最新点的跨度上限
+  intradaySeriesMaxAgeMs: 16 * 24 * 3600 * 1000, // 分时序列「已死」判定：最新一点距现在的上限（周末与长假休市不算死，照常返回）
   intradayDepthSpanMs: 16 * 24 * 3600 * 1000, // 分时深度窗（4h/1d：240–320 根 m5 ≈ 5–7 个 A 股交易日）的自然日跨度上限（含周末与长假）
   quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
   requestIdMax: 64,

@@ -454,3 +454,37 @@ test("[MC-VIEW-16] watchlist catalog search filters rows as you type (name or sy
   await v.flush();
   assert.strictEqual(addCount(), 3, "清空后恢复全部");
 });
+
+/* ---------- [MC-VIEW-17] 自选分组：徽标是纯文本，改动提交 watch.group ---------- */
+// 去空白在挂载层做（MC-EXT-06d）；视图层只截 32 字符
+test("[MC-VIEW-17] watchlist group renders as a text pill and edits submit watch.group with the instrumentId (capped at 32, empty clears)", { timeout: 10000 }, async () => {
+  const XAU = "commodity:spot:XAUUSD";
+  const items = [{ instrumentId: XAU, name: "现货黄金", symbol: "XAUUSD", group: "<贵金属>" }];
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    watchlist: () => proj("watchlist", { items, catalog: [], limits: { max: 50, highFreq: 12 } }),
+  }));
+  await v.flush();
+  v.tabs[1].click();   // 自选
+  await v.flush();
+  const pill = v.content().all("span").find((s) => s.className === "mini-pill");
+  assert.strictEqual(pill && pill.textContent, "<贵金属>", "分组以纯文本徽标显示，尖括号原样");
+  const groupInput = () => v.content().all("input").find((i) => i.getAttribute("aria-label") === "分组（可选）");
+  assert.strictEqual(groupInput().value, "<贵金属>", "输入框带出当前分组");
+  const lastGroupAction = () => {
+    const call = v.callsOf("market_action").pop();
+    assert.strictEqual(call.input.action, "watch.group");
+    return call.input;
+  };
+  // 每次提交后页面重拉自选，输入框按投影回填；夹具投影不变，所以每一步都重新取元素、重新填
+  groupInput().value = "  能源  "; groupInput().fire("change");
+  await v.flush();
+  const a1 = lastGroupAction();
+  assert.strictEqual(a1.instrumentId, XAU);
+  assert.strictEqual(a1.group, "  能源  ", "提交输入框内容（去空白留给挂载层）");
+  groupInput().value = "x".repeat(40); groupInput().fire("change");
+  await v.flush();
+  assert.strictEqual(lastGroupAction().group, "x".repeat(32), "超过 32 字符截断");
+  groupInput().value = ""; groupInput().fire("change");
+  await v.flush();
+  assert.strictEqual(lastGroupAction().group, "", "清空即清除分组");
+});

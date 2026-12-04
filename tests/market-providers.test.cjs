@@ -241,17 +241,66 @@ test("[MC-PROV-20] 腾讯 m5 真实跨日形态（320 根跨 9 个自然日）�
     assert.equal(r.points[0].timestamp, Date.UTC(2026, 10, 30, 1, 35), range + "：窗口起点是最近 240 根里最早的一根（11-30 09:35 +08:00）");
     assert.ok(r.warnings.indexOf("mixed-interval") >= 0);
   }
-  // 最新一根已死（距今 > 48h，例如停牌 / 上游停更）→ stale-time
-  const dead = aShareM5Bars(320, Date.UTC(2026, 10, 30, 7, 0));   // 末根 11-30 15:00，距今 4 天（分时也是那天的）
-  await assert.rejects(() => run("1d", m5net(dead, "20261130")), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 最新一根已死（距今 > 16 个自然日，例如长期停牌 / 上游停更）→ stale-time
+  const dead = aShareM5Bars(320, Date.UTC(2026, 10, 10, 7, 0));   // 末根 11-10 15:00，距今 24 天（分时也是那天的）
+  await assert.rejects(() => run("1d", m5net(dead, "20261110")), (e) => e.code === "invalid_data" && e.detail === "stale-time");
   // 窗口内混进一根 40 天前的离群点 → 整次 invalid_data（不静默截断）
   const outlier = aShareM5Bars(239);
   outlier.unshift(["202610250935", "3290.00", "1", "2", "0", "1", {}, "0.31"]);
   await assert.rejects(() => run("1d", m5net(outlier)), (e) => e.code === "invalid_data" && e.detail === "stale-time");
-  // 1h 窗（只用当日分时）不受深度窗跨度影响：49h 前的分时行仍判过期
-  const staleMinute = fakeNet(() => jsonRes({ data: { sh000001: { data: { date: "20261202", data: ["1500 3400.00 100 340000000"] } } } }));
-  await assert.rejects(() => run("1h", staleMinute), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 1h 窗（只用当日分时）序列已死：最新一点距今 > 16 个自然日 → stale-time（48h～16 天的休市见 MC-PROV-21）
+  const deadMinute = fakeNet(() => jsonRes({ data: { sh000001: { data: { date: "20261110", data: ["1500 3400.00 100 340000000"] } } } }));
+  await assert.rejects(() => run("1h", deadMinute), (e) => e.code === "invalid_data" && e.detail === "stale-time");
 });
+
+test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十同一守卫）：周末后首个清晨（最新一点 65h 前）与长假后（9 天前）不算序列已死；超过 16 个自然日才 stale-time；providerTimestamp 是上游最新一点", { timeout: 10000 }, async () => {
+  // 注入时钟 = 2026-12-04 16:00 +08。休市时上游返回的仍是最近一个交易日的序列；旧守卫（最新一点必须在 48h 内）
+  // 会在周一清晨、长假之后把整次查询判成 invalid_data（计入瞬败、累计熔断）。
+  const minuteNet = (day, m5) => fakeNet((url) => (url.indexOf("/minute/query") >= 0
+    ? jsonRes({ data: { sh000001: { data: { date: day, data: ["1500 3400.00 100 340000000"] } } } })
+    : jsonRes({ data: { sh000001: { m5 } } })));
+  const runT = (range, net) => tencent.execute({ capability: "chart.intraday", instrumentId: "index:SSE:000001", params: { range } }, call(net));
+  // 腾讯：末根 12-01 15:00（3 天 1 小时前，超过旧上限 48h）→ 1h / 1d 都照常返回
+  const weekendEnd = Date.UTC(2026, 11, 1, 7, 0);
+  for (const range of ["1h", "1d"]) {
+    const r = await runT(range, minuteNet("20261201", aShareM5Bars(320, weekendEnd)));
+    assert.ok(r.points.length > 0, range + "：休市序列照常返回");
+    assert.equal(r.providerTimestamp, weekendEnd, range + "：providerTimestamp 是上游最新一点（不伪装成现在）");
+  }
+  // 腾讯：长假 9 天（末根 11-25 15:00）→ 仍返回；17 天（末根 11-17 15:00）→ 序列已死
+  const rHoliday = await runT("1d", minuteNet("20261125", aShareM5Bars(320, Date.UTC(2026, 10, 25, 7, 0))));
+  assert.ok(rHoliday.points.length > 0, "长假后第一个交易日：9 天前的序列照常返回");
+  await assert.rejects(() => runT("1d", minuteNet("20261117", aShareM5Bars(320, Date.UTC(2026, 10, 17, 7, 0)))),
+    (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 新浪：单日分时，最新一点 3 天前 → 返回；24 天前 → 序列已死
+  const sinaRun = (stamps) => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } },
+    call(fakeNet(() => textRes(jsonpText(stamps.map((s) => [s.slice(11, 16), 100.1, 0, 0, 100.0, s]))))));
+  const rSina = await sinaRun(["2026-12-01 15:44:00", "2026-12-01 15:45:00"]);
+  assert.equal(rSina.points.length, 2, "新浪：周末休市的分时照常返回");
+  assert.equal(rSina.providerTimestamp, Date.UTC(2026, 11, 1, 7, 45));
+  await assert.rejects(() => sinaRun(["2026-11-10 15:45:00"]), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 金十：get_kline 终点是 9 天前（翻页并入 120 根）→ 返回；17 天前 → 序列已死
+  const klineNet = (endSec) => fakeNet((url, opts) => {   // 金十走 MCP：握手三步与 MC-PROV-13 同形
+    const body = JSON.parse(opts.body);
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] } }), "utf8") };
+    if (body.method === "initialize") return { statusCode: 200, headers: { "mcp-session-id": "S" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    const args = body.params.arguments;
+    const endTime = args.time != null ? args.time : endSec;
+    const klines = [];
+    for (let i = 0; i < args.count; i++) klines.push({ time: endTime - i * 60, open: "1", high: "2", low: "0.5", close: String(1 + (i % 7) * 0.01), volume: "1" });
+    return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, data: { code: "XAUUSD", klines } }) }] } }), "utf8") };
+  });
+  const runJ = (endSec) => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+    { capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 120 } },
+    call(klineNet(endSec), { credential: "tok", profile: "jin10" })
+  );
+  const rJ = await runJ(endSecOf(Date.UTC(2026, 10, 25, 7, 0)));
+  assert.equal(rJ.points.length, 120, "金十：长假休市的分时照常返回，翻页补齐");
+  await assert.rejects(() => runJ(endSecOf(Date.UTC(2026, 10, 17, 7, 0))), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+});
+
+function endSecOf(ms) { return Math.floor(ms / 1000); }
 
 test("[MC-PROV-09] 腾讯 quote.batch 单请求多码逐项归一", { timeout: 10000 }, async () => {
   const f1 = new Array(40).fill(""); f1[3] = "3300.10"; f1[4] = "3280.00"; f1[30] = "20261204150000"; f1[31] = "20.10"; f1[32] = "0.61";
@@ -533,8 +582,8 @@ test("[MC-PROV-18] 错误资产/时间倒挂/未来时间/离群过期 → inval
   const net3 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-12-06 15:45:00"]])));
   await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net3)),
     (e) => e.code === "invalid_data" && e.detail === "future-time");
-  // 离群过期（>48h）
-  const net4 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-12-01 15:45:00"]])));
+  // 序列已死（>16 个自然日；3 天的周末休市见 MC-PROV-21）
+  const net4 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-11-10 15:45:00"]])));
   await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net4)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
   // 报价时间离群（>7 天）

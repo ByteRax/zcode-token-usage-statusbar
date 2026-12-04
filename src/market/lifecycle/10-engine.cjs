@@ -28,6 +28,8 @@ function mktCreateLifecycle(deps) {
   var ownerInfo = null; // { endpoint, ino, token }
   var peerInfo = null; // { endpoint, generation, instanceId }
   var activating = null;
+  var electionEpoch = 0; // 选举代次：停用 / 关总开关 / dispose 时 +1，让在途选举作废（不落「模块已关却还在当 owner」的僵尸）
+  var wanted = false;    // 调用方当前是否仍要引擎运行（activate 置真、deactivate / 关总开关置假）：作废的在途选举收尾后据此决定是否重新参选
   var pendingToken = null;
   var peerMisses = 0;
   var eventSubs = new Set();
@@ -237,9 +239,11 @@ function mktCreateLifecycle(deps) {
   }
 
   // ---- 选举与装配 ----
-  function bindGateway() {
+  function bindGateway(epoch) {
     // 每次参选 bind 都用新网关实例：失败的 listen（如 EADDRINUSE）会留下不可复用的 server 句柄
     return new Promise(function (resolve) {
+      // 选举已作废（在途时被停用 / 关总开关 / dispose）：不装配、不占端口，立即回报，选举主流程据此收尾
+      if (epoch !== electionEpoch) { resolve({ ok: false, code: "ELECTION_CANCELLED" }); return; }
       ensureServices();
       var fresh = mktCreateGateway({
         service: service,
@@ -257,6 +261,11 @@ function mktCreateLifecycle(deps) {
       fresh.listen().then(
         function () {
           fresh.__ino = mktEndpointIno(fresh.__endpoint);
+          if (epoch !== electionEpoch) { // listen 成功的同一拍里选举已被作废：按退场流程收掉刚占的端口
+            shutdownGateway(fresh, 0);
+            resolve({ ok: false, code: "ELECTION_CANCELLED" });
+            return;
+          }
           var old = gateway;
           gateway = fresh;
           if (old && old !== fresh) shutdownGateway(old, 0);
@@ -290,17 +299,31 @@ function mktCreateLifecycle(deps) {
       setState("none", "failed", "unconfigured");
       return;
     }
+    var epoch = electionEpoch;
     pendingToken = mktGenToken(); // owner 换代即换 token（§5.5）
     var election = await mktElectOwner({
       dir: dir,
       endpoint: endpointPath(),
       instanceId: instanceId,
       token: pendingToken,
-      bind: bindGateway,
+      bind: function () { return bindGateway(epoch); },
       release: releaseGatewayBind,
       log: log,
       now: now,
     });
+    if (epoch !== electionEpoch) {
+      // 选举在途时被停用 / 关总开关 / dispose：确认流程可能已经落账（监听 + owner 描述符），按 §5.4 的退场
+      // 流程原样收掉、不留僵尸 owner，状态保持调用方停用时留下的样子；调用方此刻仍要引擎运行（停用后立刻
+      // 又 activate，复用的正是这次在途启动）则按新代次重新参选
+      if (election.role === "owner") {
+        ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
+        generation = election.generation;
+        fence("election_cancelled");
+        log.info(mktScrubText("market engine: election cancelled after confirm, released"));
+      }
+      if (disposed || !wanted) return;
+      return startEngine();
+    }
     if (disposed) return;
     if (election.role === "owner") {
       ownerInfo = { endpoint: election.endpoint, ino: election.ino, token: election.token };
@@ -325,7 +348,8 @@ function mktCreateLifecycle(deps) {
   async function activate() {
     if (disposed) return state;
     if (state.role === "owner" || state.role === "peer") return state;
-    if (activating) return activating;
+    wanted = true;
+    if (activating) return activating; // 复用在途启动；它在途期间被停用过的话，引擎会在收尾后按新代次重新参选
     activating = (async function () {
       try {
         if (!cfg.enabled) {
@@ -365,6 +389,8 @@ function mktCreateLifecycle(deps) {
 
   function deactivate() {
     if (disposed) return state;
+    wanted = false;
+    electionEpoch++; // 作废在途选举
     if (state.role === "none" && !service && !gateway && !ownerInfo && timers.size === 0) {
       setState("none", cfg.enabled ? "idle" : "disabled", "deactivated"); // 幂等
       return state;
@@ -409,9 +435,13 @@ function mktCreateLifecycle(deps) {
     if (state.role === "owner" && service) {
       try { service.applyConfig(cfg); } catch (e) { /* 服务侧降级 */ }
     }
-    if (wasEnabled && !cfg.enabled && (state.role === "owner" || state.role === "peer")) {
-      fence("config_disabled");
-      return;
+    if (wasEnabled && !cfg.enabled) {
+      wanted = false;
+      electionEpoch++; // 作废在途选举
+      if (state.role === "owner" || state.role === "peer") {
+        fence("config_disabled");
+        return;
+      }
     }
     if (!cfg.enabled) setState("none", "disabled", "disabled_by_config");
     else if (state.role === "none" && state.status === "disabled") setState("none", "idle", "");

@@ -220,23 +220,14 @@ function mktTencentCreate(instruments) {
       }
     }
     if (!points.length) throw mktErr("unavailable", "tencent intraday: no usable rows", { detail: "empty-series" });
-    /* 时间守卫：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。深度窗（4h/1d）会把 320 根
-     * m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，拿 48h 去卡每一个点会把整次查询判成 invalid_data。
-     * 窗口内三条：升序、不在未来；最新一根距今 ≤48h（序列没死）；其余各点不早于「最新 − 跨度上限」
-     * （1h 窗 48h；深度窗 16 个自然日）——窗口外混入的更早点不拖累整次查询。 */
-    let last = -Infinity;
-    for (const p of points) {
-      if (p.timestamp <= last) throw mktErr("invalid_data", "tencent intraday: time not ascending", { detail: "time-order" });
-      const badOrder = provCheckTimestamp(p.timestamp, call.now, null);
-      if (badOrder) throw badOrder;
-      last = p.timestamp;
-    }
+    /* 时间守卫（provCheckIntradaySeries）：全量查升序与未来；过期只针对最终返回的窗口（先截窗口再守卫）。
+     * 深度窗（4h/1d）会把 320 根 m5（≈ 5–7 个 A 股交易日，跨 7–9 个自然日）并进来，逐点卡年龄会把整次
+     * 查询判成 invalid_data。窗口内：最新一根距今 ≤16 个自然日（序列没死；周末与长假休市照常返回，
+     * 实时性由服务层 freshness 标）；最老一根不早于「最新 − 跨度上限」（1h 窗 48h；深度窗 16 个自然日）。 */
     const out = points.slice(-want);
-    const badEnd = provCheckTimestamp(last, call.now, MKT_LIMITS.intradayMaxAgeMs);
-    if (badEnd) throw badEnd;
-    const spanMs = range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs;
-    if (out[0].timestamp < last - spanMs) throw mktErr("invalid_data", "tencent intraday: point out of range", { detail: "stale-time" });
-    return { points: out, providerTimestamp: last, warnings };
+    const bad = provCheckIntradaySeries(points, call.now, range === "1h" ? MKT_LIMITS.intradayMaxAgeMs : MKT_LIMITS.intradayDepthSpanMs, want);
+    if (bad) throw bad;
+    return { points: out, providerTimestamp: points[points.length - 1].timestamp, warnings };
   }
 
   async function execute(request, call) {

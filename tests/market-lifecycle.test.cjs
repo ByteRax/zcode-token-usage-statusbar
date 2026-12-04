@@ -983,3 +983,83 @@ test("[MC-LC-23] 监听退场的占位目录：正常停用后不留痕；残留
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举作废，不落账 owner（不监听、不写 owner 描述符）；停用后立刻又 activate 则收尾后重新参选", { timeout: 15000 }, async () => {
+  // 上一代 owner 崩溃留下的残留：描述符仍写 owner，端点是死 socket。参选者要先探测（ECONNREFUSED 下一拍才回）、
+  // 再清理、再 bind——选举在途的窗口就这么长，停用必须发生在这个窗口里才测得到
+  const staleOwner = (dir) => {
+    const mdir = marketDirOf(dir);
+    fs.mkdirSync(mdir, { recursive: true });
+    const ep = endpointOf(dir);
+    fs.writeFileSync(
+      path.join(mdir, "owner.json"),
+      JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "dead-instance", generation: 7, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
+      { mode: 0o600 }
+    );
+    deadSocketFile(ep);
+    return ep;
+  };
+  const cleanup = (L, dir) => { L.dispose(); fs.rmSync(dir, { recursive: true, force: true }); };
+  const handlesBefore = serverHandleCount();
+  // 1. deactivate()：探测还在途时停用
+  const d1 = tmpdir("lc24a");
+  staleOwner(d1);
+  const L1 = makeLifecycle(d1);
+  try {
+    L1.applyConfig({ enabled: true });
+    const starting = L1.activate();
+    L1.deactivate();
+    await starting;
+    const st = L1.state();
+    assert.strictEqual(st.role, "none", "停用后不得落账 owner（旧实现：选举继续走完确认流程，模块已关却还在当 owner）");
+    assert.strictEqual(st.reason, "deactivated", "状态保持调用方停用时留下的样子");
+    assert.strictEqual(readDescriptor(d1).instanceId, "dead-instance", "没写自己的 owner 描述符");
+    assert.strictEqual(L1.__diag().timers, 0, "零定时器");
+    assert.strictEqual(serverHandleCount(), handlesBefore, "零遗留监听");
+  } finally {
+    cleanup(L1, d1);
+  }
+  // 2. 停用后同一拍又 activate（停用后立刻重启：第二个调用方复用在途启动）→ 收尾后按新代次重新参选，真正成为 owner
+  const d2 = tmpdir("lc24b");
+  const ep2 = staleOwner(d2);
+  const L2 = makeLifecycle(d2);
+  try {
+    L2.applyConfig({ enabled: true });
+    const p1 = L2.activate();
+    L2.deactivate();
+    const p2 = L2.activate();                         // activate 是 async 函数，每次调用各包一层 Promise，但等的是同一次在途启动
+    await Promise.all([p1, p2]);
+    assert.strictEqual(L2.state().role, "owner", "重新启用后以新代次重新参选");
+    assert.strictEqual(L2.state().generation, 8, "代际 = 旧描述符 + 1");
+    assert.ok(fs.statSync(ep2).isSocket(), "端点是自己的 socket");
+    assert.strictEqual(readDescriptor(d2).instanceId, L2.__diag().instanceId, "描述符是自己");
+  } finally {
+    cleanup(L2, d2);
+  }
+  // 3. applyConfig({ enabled:false })：关总开关同样作废在途选举，状态停在 disabled
+  const d3 = tmpdir("lc24c");
+  staleOwner(d3);
+  const L3 = makeLifecycle(d3);
+  try {
+    L3.applyConfig({ enabled: true });
+    const p3 = L3.activate();
+    L3.applyConfig({ enabled: false });
+    await p3;
+    assert.strictEqual(L3.state().role, "none", "关总开关后不得落账 owner");
+    assert.strictEqual(L3.state().status, "disabled");
+    assert.strictEqual(readDescriptor(d3).instanceId, "dead-instance");
+  } finally {
+    cleanup(L3, d3);
+  }
+  // 4. dispose()：选举在途时销毁，不留监听
+  const d4 = tmpdir("lc24d");
+  staleOwner(d4);
+  const L4 = makeLifecycle(d4);
+  L4.applyConfig({ enabled: true });
+  const p4 = L4.activate();
+  L4.dispose();
+  await p4;
+  assert.strictEqual(L4.state().role, "none", "dispose 后不得落账 owner");
+  assert.strictEqual(serverHandleCount(), handlesBefore, "dispose 后零遗留监听");
+  cleanup(L4, d4);
+});

@@ -60,6 +60,30 @@ function provCheckTimestamp(ts, nowMs, maxAgeMs) {
   return null;
 }
 
+/* 分时序列时间守卫（数据契约分册「时间、单位、涨跌幅总口径」）。全量：升序、不在未来。
+ * 窗口 = 最后 windowCount 个点（缺省全量）：
+ *   - 最新一点距今超过 intradaySeriesMaxAgeMs（16 个自然日）才算「序列已死」——A 股周末与长假休市时上游
+ *     返回的仍是最近一个交易日的序列，照常返回，实时性由服务层的 freshness 标；
+ *   - 窗口内最老一点不早于「最新 − windowSpanMs」（null 不限）。
+ * 过期只针对窗口：深度窗 / 翻页并入的历史点跨多个自然日，不能逐点卡年龄。返回 null 或 MarketError。 */
+function provCheckIntradaySeries(points, nowMs, windowSpanMs, windowCount) {
+  let last = -Infinity;
+  for (const p of points) {
+    if (p.timestamp <= last) return mktErr("invalid_data", "provider time not ascending", { detail: "time-order" });
+    const bad = provCheckTimestamp(p.timestamp, nowMs, null);
+    if (bad) return bad;
+    last = p.timestamp;
+  }
+  const win = windowCount != null ? points.slice(-windowCount) : points;
+  if (!win.length) return null;
+  const badEnd = provCheckTimestamp(last, nowMs, MKT_LIMITS.intradaySeriesMaxAgeMs);
+  if (badEnd) return badEnd;
+  if (windowSpanMs != null && win[0].timestamp < last - windowSpanMs) {
+    return mktErr("invalid_data", "provider time out of range", { detail: "stale-time" });
+  }
+  return null;
+}
+
 /* provider 输出的 Quote 形状（服务层再补 currency/quoteUnit 并整体校验）。 */
 function provQuote(o) {
   const q = o == null ? {} : o;

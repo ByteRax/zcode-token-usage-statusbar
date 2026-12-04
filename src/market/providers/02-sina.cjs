@@ -202,22 +202,21 @@ function mktSinaCreate(instruments) {
     const rows = Array.isArray(parsed.minLine_1d) ? parsed.minLine_1d : [];
     if (!rows.length) throw mktErr("unavailable", "sina intraday: empty series", { detail: "empty-series" });
     const points = [];
-    let last = -Infinity;
     for (const r of rows) {
       if (!Array.isArray(r) || r.length < 2) continue;
       const stamp = r[r.length - 1];
       const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
       const price = provNum(r[1]);
       if (ts == null || price == null) continue;
-      if (ts <= last) throw mktErr("invalid_data", "sina intraday: time not ascending", { detail: "time-order" });
-      const bad = provCheckTimestamp(ts, call.now, MKT_LIMITS.intradayMaxAgeMs);
-      if (bad) throw bad;
       points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
-      last = ts;
     }
     if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
+    /* 时间守卫（provCheckIntradaySeries）：升序、不在未来；最新一点距今 ≤16 个自然日（序列没死）——
+     * min_line_1d 是单日分时，周末与长假休市时返回的仍是最近一个交易日，照常返回。 */
+    const bad = provCheckIntradaySeries(points, call.now, null);
+    if (bad) throw bad;
     const want = request.params && request.params.points != null ? request.params.points : 240;
-    return { points: points.slice(-want), providerTimestamp: last, warnings: [] };
+    return { points: points.slice(-want), providerTimestamp: points[points.length - 1].timestamp, warnings: [] };
   }
 
   async function execute(request, call) {

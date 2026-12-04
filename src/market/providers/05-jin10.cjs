@@ -239,7 +239,7 @@ function mktJin10SourceCreate(instruments) {
 
   /* get_kline：time 是终点、往前取、降序返回；引擎归一为升序。count 合法域 1–100，
    * 自源内钳位；翻页按 100 根/页由服务层调度。 */
-  function toPoints(d, nowMs) {
+  function toPoints(d) {
     const rows = d && Array.isArray(d.klines) ? d.klines : [];
     if (!rows.length) throw mktErr("unavailable", "jin10 kline: empty", { detail: "empty-series" });
     const points = [];
@@ -253,13 +253,6 @@ function mktJin10SourceCreate(instruments) {
       points.push({ timestamp: ts, price, volume: provNum(o.volume) });
     }
     points.sort((a, b) => a.timestamp - b.timestamp);
-    let last = -Infinity;
-    for (const p of points) {
-      if (p.timestamp <= last) throw mktErr("invalid_data", "jin10 kline: time not ascending", { detail: "time-order" });
-      const bad = provCheckTimestamp(p.timestamp, nowMs, MKT_LIMITS.intradayMaxAgeMs * 4);
-      if (bad) throw bad;
-      last = p.timestamp;
-    }
     return points;
   }
 
@@ -358,7 +351,7 @@ function mktJin10SourceCreate(instruments) {
         for (let page = 0; page < maxPages; page++) {
           const args = page === 0 ? { code, count: Math.min(100, want) } : { code, count: 100, time: timeCursor };
           const d = await c.call("get_kline", args, call);
-          const pagePoints = toPoints(d, call.now);
+          const pagePoints = toPoints(d);
           for (const p of pagePoints) collected.push(p);
           collected.sort((a, b) => a.timestamp - b.timestamp);
           const deduped = [];
@@ -374,6 +367,10 @@ function mktJin10SourceCreate(instruments) {
           timeCursor = Math.floor(collected[0].timestamp / 1000) - 1;
         }
         const points = collected.slice(-want);
+        /* 时间守卫（provCheckIntradaySeries）：升序、不在未来；最新一点距今 ≤16 个自然日（序列没死）；
+         * 返回窗口内最老一点不早于「最新 − 16 个自然日」。翻页并入的历史点不逐点卡年龄。 */
+        const bad = provCheckIntradaySeries(collected, call.now, MKT_LIMITS.intradayDepthSpanMs, want);
+        if (bad) throw bad;
         return { points, providerTimestamp: points.length ? points[points.length - 1].timestamp : null, warnings: [] };
       }
       if (cap === "calendar.economic") {
