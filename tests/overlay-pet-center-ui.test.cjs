@@ -1412,3 +1412,14 @@ test('solo 观察器不会自激：目标不在阵容时静态框只建一次；
     assert.equal(observers[0].active, false, '离开 solo 断开观察器');
   } finally { childListHook = null; }
 });
+
+test('v613 窄卡（zu-pet3card ≤520px）：头部两行网格 + 横幅移到列表后（G01-A08 修复源码锁）', () => {
+  const css = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.ok(css.includes('@container zu-pet3card (max-width:520px)'), '窄卡容器查询存在');
+  assert.ok(css.includes('grid-template-areas:\\"title add\\" \\"count count\\"'), '头部两行网格：标题+添加 / 计数');
+  assert.ok(css.includes('grid-template-columns:minmax(0,1fr) auto'), '头部两列模板：标题列伸缩、添加列自适应');
+  assert.ok(css.includes('.zu-settings .zu-pet-title{grid-area:title}.zu-settings .zu-pet-count{grid-area:count;min-width:0}.zu-settings .zu-pet-add{grid-area:add}'), 'grid-area 指派行被锁定（删指派会退化成自动布局）');
+  assert.ok(css.includes('.zu-settings .zu-pet-builtin{order:1}'), '内置横幅移到列表之后');
+  assert.ok(css.includes('.zu-settings .zu-pet3-filtered-empty,.zu-settings .zu-pet3-pager,.zu-settings .zu-pet-empty,.zu-settings .zu-pet-note{order:2}'), '分页/空态/本机说明排在横幅后');
+  assert.ok(css.includes('.zu-settings .zu-pet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'), '宽卡头部 flex 布局原样保留');
+});

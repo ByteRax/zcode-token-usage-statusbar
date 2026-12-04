@@ -79,7 +79,7 @@ function mkEl(tag) {
 }
 
 function mkCtx(over) {
-  const calls = { setConfig: [], resolve: [], install: [], cancel: [], remove: [], importLocal: [], probe: [], confirm: [] };
+  const calls = { setConfig: [], resolve: [], install: [], cancel: [], remove: [], importLocal: [], probe: [], confirm: [], withdraw: [] };
   let confirmCb = null;
   const client = {
     supported: true,
@@ -103,6 +103,17 @@ function mkCtx(over) {
     resolve(text, provider, done) { calls.resolve.push([text, provider]); client.__resolveDone = done; },
     install(token, approved, done) { calls.install.push([token, approved]); client.__installDone = done; },
     cancel(taskId, done) { calls.cancel.push(taskId); if (done) done({ ok: true, cancelled: true }); },
+    /* v613：按 action 撤回渲染端发送队列（真实实现在 05-pet-client）；桩与真实现同语义——只撤三种弹框 action 并记账，过滤语义另由 overlay-pet-client 专测在真实现上钉住 */
+    withdrawQueued() {
+      calls.withdraw.push(1);
+      const q = ctx.__win && ctx.__win.__zusagePluginRequests;
+      if (!q) return 0;
+      let n = 0;
+      for (let i = q.length - 1; i >= 0; i--) {
+        if (q[i].action === 'pet-lib-resolve' || q[i].action === 'pet-lib-import-local' || q[i].action === 'pet-lib-install') { q.splice(i, 1); n++; }
+      }
+      return n;
+    },
     remove(key, rev, done) { calls.remove.push([key, rev]); client.libRevision += 1; if (done) done({ ok: true, revision: client.libRevision }); },
     importLocal(done) { calls.importLocal.push(1); client.__localDone = done; },
     subscribe(fn) { client.__subs = client.__subs || []; client.__subs.push(fn); return () => { const i = client.__subs.indexOf(fn); if (i >= 0) client.__subs.splice(i, 1); }; },
@@ -113,7 +124,7 @@ function mkCtx(over) {
   doc.activeElement = null;
   const ctx = Object.assign({
     document: doc,
-    window: { zcode: null },
+    window: { zcode: null, __zusagePluginRequests: [] },
     stale: () => false,
     state: { lang: 'zh' },
     zuConfirm: (title, desc2, ok, onOk) => { calls.confirm.push([title, desc2, ok]); confirmCb = onOk; },
@@ -136,6 +147,7 @@ function mkCtx(over) {
   ctx.__calls = calls;
   ctx.__client = client;
   ctx.__doc = doc;
+  ctx.__win = ctx.window;
   ctx.__confirmCb = () => confirmCb;
   return ctx;
 }
@@ -1482,4 +1494,46 @@ test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 17 只�
   h2.flushNext();
   assert.equal(h2.sent.length, 1, 'A 结算后仍不会发出被拒的 B');
   assert.deepEqual(h2.getServerCfg().enabledCustomIds, ['petdex-a']);
+});
+
+/* ---------- v613 取消接线：先撤回渲染端发送队列，再走 taskId 兜底（specs/pet-library.md「中止在途任务」） ---------- */
+test('v613 取消接线 1：parsing 阶段按 Esc 关闭 → 撤回发送队列 1 次、不误发 cancel、弹框已关不再撤回', () => {
+  const ctx = mkCtx();
+  ctx.__client.tasks = {
+    'old-finished-task-99': { phase: 'save', received: 100, total: 100, at: 5000 },
+  };
+  // 真实世界里 resolve 请求已入渲染端发送队列、尚未被泵取走（桩只记账不入队，这里手工补一条）
+  ctx.__win.__zusagePluginRequests.push({ action: 'pet-lib-resolve', requestId: 'r1' });
+  const root = openModal(ctx);
+  const card = root.children[0];
+  card._q['.zu-pet-lib-in'].value = 'boba';
+  card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  assert.equal(ctx.__calls.resolve.length, 1);
+  assert.equal(ctx.__calls.withdraw.length, 0, '未中止前不撤回');
+  ctx.__doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, target: card });
+  assert.equal(ctx.__calls.withdraw.length, 1, 'parsing 关闭先撤回发送队列');
+  assert.equal(ctx.__win.__zusagePluginRequests.length, 0, '队列的 pet-lib-resolve 条目已被撤回');
+  assert.deepEqual(ctx.__calls.cancel, [], 'parsing 阶段无 taskId，不误发 cancel（含 st.tasks 兜底）');
+  ctx.petLibCancelTask();
+  assert.equal(ctx.__calls.withdraw.length, 1, '撤回只在弹框生命周期内：弹框已关（petLibM=null）不再撤回');
+  assert.deepEqual(ctx.__calls.cancel, []);
+});
+
+test('v613 取消接线 2：installing 阶段点取消 → 撤回队列里的 pet-lib-install、无 taskId 不发 cancel', () => {
+  const ctx = mkCtx();
+  const root = openModal(ctx);
+  const card = root.children[0];
+  card._q['.zu-pet-lib-in'].value = 'boba';
+  card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  ctx.__client.__resolveDone({ ok: true, plan: planOf('tok-w9') });
+  card.dispatch('click', { target: hit('.zu-pet-lib-install') });
+  assert.equal(ctx.__calls.install.length, 1, '已进入 installing（桩回执未结算，phase 停在 installing）');
+  assert.equal(ctx.__calls.withdraw.length, 0, '安装进行中未中止不撤回');
+  // 安装请求仍排在发送队列里等泵取走；同时种一条非弹框请求验证不误伤
+  ctx.__win.__zusagePluginRequests.push({ action: 'pet-lib-install', requestId: 'r9' }, { action: 'turn-text', sid: 's1' });
+  card.dispatch('click', { target: hit('.zu-pet-lib-cancel') });
+  assert.equal(ctx.__calls.withdraw.length, 1, 'installing 收尾撤回发送队列');
+  assert.deepEqual(ctx.__win.__zusagePluginRequests.map((r) => r.action), ['turn-text'], '只撤 pet-lib-install，非弹框条目保留');
+  assert.deepEqual(ctx.__calls.cancel, [], '桩未派发 taskId（client.tasks 为空），不误发 cancel');
+  assert.match(card._q['.zu-pet-lib-status'].textContent, /已取消/, '弹框进入已取消态');
 });

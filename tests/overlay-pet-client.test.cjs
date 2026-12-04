@@ -30,6 +30,7 @@ function makeHarness(opts) {
       const id = 'req-' + (state.requests.length + 1);
       const req = { action, extra, done, id };
       state.requests.push(req);
+      sandbox.window.__zusagePluginRequests.push({ action });   // 镜像 02 分片：全局 pluginRequest 把请求 push 进 window 发送队列（撤回侧剪的就是它）
       if (state.handler) setTimeout(() => state.handler(req), 0);   // 调度时快照各自请求，回调不串台
       return id;
     },
@@ -549,4 +550,30 @@ test('client: request(..., 0) is watchdog-free and still delivers the reply; def
   assert.deepEqual([passive.ok, passive.revision, armed], [true, 1, []], 'ms=0 不挂看门');
   const watched = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
   assert.deepEqual([watched.ok, armed], [true, [30000]], '缺省仍带 30s 看门');
+});
+
+test('client: withdrawQueued 只撤回队列里尚未被泵取走的弹框请求（v613 Esc 取消链）', () => {
+  const state = makeHarness({});
+  state.sandbox.window.__zusagePluginRequests.push(
+    { action: 'pet-lib-install', requestId: 'zusage-1-9' },
+    { action: 'turn-text', sid: 's1' },
+    { action: 'pet-lib-resolve', requestId: 'zusage-1-7' },
+    { action: 'pet-lib-import-local', requestId: 'zusage-1-8' },
+    { action: 'pet-config-set' },
+  );
+  const n = state.client.withdrawQueued();
+  assert.equal(n, 3, '撤回三条 pet-lib-* 弹框请求（install/resolve/import-local 各一）');
+  assert.deepEqual(state.sandbox.window.__zusagePluginRequests.map((r) => r.action), ['turn-text', 'pet-config-set'], '非弹框请求原样保留');
+  assert.equal(state.client.withdrawQueued(), 0, '空队列再撤返回 0');
+  delete state.sandbox.window.__zusagePluginRequests;
+  assert.equal(state.client.withdrawQueued(), 0, '队列缺失（旧宿主/被换形）返回 0');
+});
+
+test('client: withdrawQueued 剪的是 request() 实际入队的同一条 window 队列（入队/撤回闭环）', async () => {
+  const state = makeHarness({ handler: (req) => { if (req.action === 'pet-lib-install') req.done({ ok: true, protocol: 1, revision: 7, package: { key: 'k' } }); } });
+  state.client.request('pet-lib-install', { token: 'tok-e2e' }, () => {});
+  assert.deepEqual(state.sandbox.window.__zusagePluginRequests.map((r) => r.action), ['pet-lib-install'], 'request() 经全局 pluginRequest 镜像入队 window 队列');
+  assert.equal(state.client.withdrawQueued(), 1, '撤回 request() 入队的 pet-lib-install');
+  assert.equal(state.sandbox.window.__zusagePluginRequests.length, 0, '队列已空');
+  await sleep(10);   // 让 handler 回执结算看门，不留活定时器（Node 22 运行器对只剩 unref 定时器的文件会整文件取消）
 });
