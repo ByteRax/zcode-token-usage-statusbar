@@ -46,7 +46,7 @@
 
 - **显示与位置**：停放位置（`.zu-pet-seg-btn`）、尺寸（`.zu-pet-range[data-ctl=scale]`+`.zu-pet-val`）、昼夜摆件（`.zu-mascot-habitat-enable`）、重置位置（`.zu-pet-reset`）。
 - **交互与提醒**：工作状态与气泡（`work.enabled/work.bubble`）、悬停打招呼（`.zu-pet-chk[data-ctl=hover]`）、靠近时环视 + 半径（`.zu-pet-chk[data-ctl=look]`+`.zu-pet-range[data-ctl=radius]`+`.zu-pet-looknote`）、点击反馈（`physics.enabled` 等行为配置）、物理效果（预设/甩抛/重力开关摘要，详项在高级配置）、余额跨档提醒（`balance.enabled/lowThreshold`）、系统通知（`notification.enabled` + 类别 + `zuPetNotify.status()/test(cat,done)` 测试按钮）、本地碎碎念（`whisper.mode/customMin/dailyMax`）。
-- **高级配置**（低频子项用可折叠 `<details>`）：物理预设 稳重/Q弹/欢乐（`physics.preset`）与精调（slingshot/collide/freeThrow/freeGravity，freeThrow/freeGravity 默认 off）、聊天与人设（`chat.mode/historyRounds/outputLimit`、自动 AI 开关与日上限；`zuPetChat.status()` 显示模型来源；不显示 Key）、天气隐私（`weather.mode/city`、`lookupConsent/ipConsent`；`zuPetEnv.status()/query/cancel`；查询按钮与状态行，默认不启动查询）、睡眠梦话（`sleep.dreamEnabled/dreamMin/dreamMax/poseSet`）、气泡频率。
+- **高级配置**（低频子项用可折叠 `<details>`）：物理预设 稳重/Q弹/欢乐（`physics.preset`）与精调（slingshot/collide/freeThrow/freeGravity，freeThrow/freeGravity 默认 off）、聊天与人设（`chat.mode/historyRounds/outputLimit`、自动 AI 开关与日上限；摘要行 `.zu-pet3-chat-status` 按已存的 chat 段显示模型来源，见下方「聊天模型」一个下拉选第 8 点；不显示 Key）、天气隐私（`weather.mode/city`、`lookupConsent/ipConsent`；`zuPetEnv.status()/query/cancel`；查询按钮与状态行，默认不启动查询）、睡眠梦话（`sleep.dreamEnabled/dreamMin/dreamMax/poseSet`）、气泡频率。
 - **行为配置契约**：全部经 `zuPetBhv.cfg()/setCfg(patch,done)/onCfg(fn)`（flat 点路径，接口 §4）；`cfg()` 为 null（未加载）或门面缺失 → 控件 disabled 并显示「该能力需更新主进程后可用」/「等待行为配置加载…」中性提示，**保留控件值**。旧展示类配置（placement/scalePercent/hoverEnabled/lookEnabled/radius/freePositions）继续走 `petLibSetConfig`/`zuPetClient.setConfig`（沿用既有键与 CAS）；这些控件从 `.zu-pet-card` 移入本 Tab 后，`zuPetLibSyncPanel`（查询域限定 card）不再回填它们——由本分片 sync 以同款逻辑回填（值钳制、V1 禁用环视、`.zu-pet-ctl-row` 内 `.zu-pet-val` 实时读数），事件处理直接复用 `petLibCtlInput/petLibCtlChange`。`.zu-pet-seg-btn/.zu-pet-reset` 点击委托在 `zuPetLibPanelClick`（面板级），搬家不受影响。
 -**「发送测试通知」（v591，用户反馈「点击后看不到，被设置弹框遮挡」）**：测试通知本身仍是主进程直发的**系统通知**（`pet-lib-notify-test`，绕过总开关与焦点门，见 specs/smart-pet-quota-notify.md §3），不改。设置页这一侧补三件事：
   1. **结果反馈**：按钮旁 `.zu-pet3-notify-result`（`role=status`）点击即显示「正在发送…」，回执后换成结果——`ok:true,shown:true`＝「已发送 · 请看屏幕右上角的系统通知」；`ok:true,shown:false`＝「系统没有显示这条通知」并提示到 「系统设置 › 通知」检查 ZCode 的通知样式、确认没有开专注模式；`unsupported`＝当前环境不支持；`unavailable`＝中性「需更新主进程」；其它错误（含看门狗超时）＝「没有收到回执，请重试」。只按回执形状说话，不把 `ok:true` 冒充「已显示」。
@@ -61,6 +61,7 @@
   5. **提示行**（行内 `em.zu-pet3-modelsel-note`，随状态换）：默认「跟随当前会话的模型，或从可用模型里固定一个。」；读取中「正在读取可用模型…」；列表为空「没有可选的模型：需要带 API Key 的自定义供应商，或凭据可用的套餐；仍可跟随当前模型。」；已存固定模型不在列表「已保存的固定模型不在可用列表里，聊天会报模型不可用；请重新选择或改为跟随。」。
   6. 选项只在「列表内容 + 已存三键 + 语言」变化时重建（签名比对），避免每次回填都重建 `<select>`、把用户正打开的原生菜单关掉。供应商名与模型 id 是上游数据，一律经 `textContent` / `new Option()` 写入，不拼 HTML。
   7. 聊天浮窗底部的「跟随 / 固定 / 本地」快捷切换（`zuPetChat`）不变，仍只写 `chat.mode`。
+  8. **摘要行**（`.zu-pet3-chat-status`，「聊天与人设」折叠标题下的第一行）按**已存的** chat 段说话：`mode=fixed` → 「聊天模型：<模型名>」（模型名为空的旧数据写「—」，不冒充跟随）；`mode=follow` → 「聊天模型：跟随当前会话」。聊天门面缺席 → 「该能力需更新主进程后可用」；行为配置未加载 → 「等待行为配置加载…」。此前这里读 `zuPetChat.status().model`，而该字段从不存在，摘要恒显「跟随当前会话」（v593 一并修正）。
 - **关闭依赖时 disable 子控件但保留值**（如工作开关关 → 气泡/任务详情禁用；通知总开关关 → 类别禁用；环视关 → 半径禁用）。说明一行；详细帮助经可访问按钮/`title` 完整可读，不只 hover。
 
 ## 6. 能力守卫（门面缺席时的统一行为）

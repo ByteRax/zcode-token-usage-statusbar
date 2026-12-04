@@ -1154,15 +1154,21 @@ function petCenterSyncEnv(root, bhv) {
     }
   }
 }
+/* 摘要行说已存的聊天模型（行为配置 chat 段）：固定 → 模型名，跟随 → 跟随当前会话。聊天浮窗底部的快捷切换
+ * （含不落盘的「本地」）只管浮窗自己，不在这行重复。此前读 zuPetChat.status().model——该字段从不存在，
+ * 摘要恒显「跟随当前会话」（v593 随「聊天模型」下拉一并修）。 */
 function petCenterSyncChat(root, bhv) {
   var el = root.querySelector(".zu-pet3-chat-status");
   if (!el) return;
   var chatOk = typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.status === "function";
-  if (!chatOk) { el.textContent = petCenterFacadeMissing(); return; }
-  try {
-    var s = zuPetChat.status();
-    el.textContent = s && s.model ? (L("聊天模型：", "Chat model: ") + s.model) : L("聊天模型：跟随当前会话", "Chat model: follow the session");
-  } catch (eS) { el.textContent = ""; }
+  if (!chatOk || !bhv) { el.textContent = petCenterFacadeMissing(); return; }
+  var cfg = null;
+  if (typeof bhv.cfg === "function") { try { cfg = bhv.cfg(); } catch (eC) { cfg = null; } }
+  if (!cfg) { el.textContent = petCenterCfgWait(); return; }
+  var chat = cfg.chat && typeof cfg.chat === "object" ? cfg.chat : {};
+  el.textContent = chat.mode === "fixed"
+    ? L("聊天模型：", "Chat model: ") + (typeof chat.modelId === "string" && chat.modelId ? chat.modelId : "—")
+    : L("聊天模型：跟随当前会话", "Chat model: follow the session");
 }
 function petCenterBhvChange(e) {
   var t = e && e.target;

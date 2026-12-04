@@ -250,6 +250,7 @@ function seedSettingsPane(settings) {
   sc2.appendChild(ctl2);
   settings.appendChild(sc2);
   const sc3 = mkEl('div', 'zu-settings-card');
+  sc3.appendChild(mkEl('div', 'zu-pet3-chat-status'));   /* 「聊天与人设」摘要行（模板里紧邻下拉之前） */
   sc3.appendChild(mkModelRow());   /* v593：「聊天模型」一个下拉（高级配置 › 聊天与人设的首行） */
   [['physics.preset', 'sel'], ['physics.enabled', 'chk'], ['physics.freeThrow', 'chk'], ['sleep.dreamEnabled', 'chk'], ['chat.historyRounds', 'range']].forEach(([p, k]) => {
     const el = mkEl(k === 'sel' ? 'select' : 'input', k === 'sel' ? 'zu-pet3-sel' : k === 'chk' ? 'zu-pet3-chk' : 'zu-pet3-range');
@@ -675,12 +676,12 @@ const MODELS_A = [
   { providerId: '', modelId: 'bad' }, null, 'junk', { providerId: 'p' },            // 形状不合法：丢弃
 ];
 /* zuPetBhv 门面（聊天能力就绪）+ 可控的 zuPetClient.request + 可拨的时钟；回执由用例手动投递 */
-function mkModelCtx(bhvDoc) {
+function mkModelCtx(bhvDoc, over) {
   const calls = [], reqs = [];
   let now = 1700000000000;
   const bhv = { cfg: () => bhvDoc, setCfg: (patch, done) => { calls.push(patch); if (done) done({ ok: true }); }, onCfg: () => () => {}, caps: () => ({ chat: { supported: true } }) };
   class FakeDate extends Date { static now() { return now; } }
-  const ctx = mkCtx({ zuPetBhv: bhv, zuPetClient: { request: (action, payload, done, ms) => { reqs.push({ action, payload, done, ms }); } }, Date: FakeDate });
+  const ctx = mkCtx(Object.assign({ zuPetBhv: bhv, zuPetClient: { request: (action, payload, done, ms) => { reqs.push({ action, payload, done, ms }); } }, Date: FakeDate }, over || {}));
   load(ctx);
   return { ctx, calls, reqs, advance: (ms) => { now += ms; } };
 }
@@ -829,6 +830,36 @@ test('聊天模型下拉：聊天能力缺席（旧主进程）不发请求、�
   ctx2.zuPetCenter.sync(s2.sec);
   assert.equal(modelSel(s2).disabled, true);
   assert.match(modelNote(s2), /等待行为配置加载/);
+});
+
+test('「聊天与人设」摘要行跟已存的聊天模型走：固定 → 「聊天模型：<模型名>」；跟随 → 「聊天模型：跟随当前会话」；门面缺席 / 配置未加载给中性提示（v593：此前读不存在的 status().model，恒显跟随）', () => {
+  const chat = { status: () => ({ open: false, sending: false, petKey: null, supported: true, modelMode: 'follow' }) };   // 门面真实形状：没有 model 字段
+  const doc = { chat: { mode: 'fixed', providerId: PLAN, modelId: 'GLM-4.6', historyRounds: 6, outputLimit: 512 } };
+  const h = mkModelCtx(doc, { zuPetChat: chat });
+  const s = makeSection(h.ctx);
+  const line = () => s.settings.querySelectorAll('.zu-pet3-chat-status')[0].textContent;
+  h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(line(), '聊天模型：GLM-4.6', '固定 → 模型名');
+  doc.chat = { mode: 'follow', providerId: PLAN, modelId: 'GLM-4.6' }; h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(line(), '聊天模型：跟随当前会话', '跟随：已存的一对不显示');
+  doc.chat = { mode: 'fixed' }; h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(line(), '聊天模型：—', 'fixed 但模型名为空（旧数据）：不冒充跟随');
+  h.ctx.state.lang = 'en'; doc.chat = { mode: 'fixed', providerId: PLAN, modelId: 'GLM-4.6' }; h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(line(), 'Chat model: GLM-4.6');
+  h.ctx.state.lang = 'zh'; doc.chat = { mode: 'follow' }; h.ctx.zuPetCenter.sync(s.sec);
+  assert.equal(line(), '聊天模型：跟随当前会话');
+  const h0 = mkModelCtx(null, { zuPetChat: chat });   // 门面在、配置未加载
+  const s0 = makeSection(h0.ctx);
+  h0.ctx.zuPetCenter.sync(s0.sec);
+  assert.match(s0.settings.querySelectorAll('.zu-pet3-chat-status')[0].textContent, /等待行为配置加载/);
+  const h1 = mkModelCtx(doc);   // 没有 zuPetChat 门面
+  const s1 = makeSection(h1.ctx);
+  h1.ctx.zuPetCenter.sync(s1.sec);
+  assert.match(s1.settings.querySelectorAll('.zu-pet3-chat-status')[0].textContent, /需更新主进程后可用/);
+  const ctx3 = mkCtx({ zuPetChat: chat }); load(ctx3);   // 有 zuPetChat、没有 zuPetBhv 门面
+  const s3 = makeSection(ctx3);
+  ctx3.zuPetCenter.sync(s3.sec);
+  assert.match(s3.settings.querySelectorAll('.zu-pet3-chat-status')[0].textContent, /需更新主进程后可用/);
 });
 
 /* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v591，specs/smart-pet-center-ui.md §5） ---------- */
@@ -1161,6 +1192,7 @@ test('集成：模板骨架含天气面板挂载点、聊天背景授权开关�
   assert.ok(/<label class="zu-pet3-row"><select class="zu-pet3-modelsel" aria-label="聊天模型"><\/select><span>聊天模型<em class="zu-pet3-modelsel-note"><\/em><\/span><\/label>/.test(html), '聊天模型一个下拉 + 行内提示位');
   for (const gone of ['data-bcfg="chat.mode"', 'data-bcfg="chat.providerId"', 'data-bcfg="chat.modelId"', 'zu-pet3-text']) assert.equal(html.indexOf(gone), -1, '不再有：' + gone);
   assert.ok(html.indexOf('class="zu-pet3-modelsel"') < html.indexOf('data-bcfg="chat.historyRounds"'), '下拉在「携带历史轮数」之前（原三格的位置）');
+  assert.ok(html.indexOf('class="zu-pet3-chat-status" role="status"') > 0 && html.indexOf('class="zu-pet3-chat-status"') < html.indexOf('class="zu-pet3-modelsel"'), '摘要行在「聊天与人设」里、紧邻下拉之前');
   assert.ok(html.indexOf('class="zu-pet3-env-host"') < html.indexOf('class="zu-pet3-env-fallback"'), '挂载点在回退容器之前');
 });
 
