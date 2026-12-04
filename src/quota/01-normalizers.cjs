@@ -212,10 +212,15 @@ function normalizeResetStatus(body, nowMs) {
   const fiveHour = pick(data.available_five_hour_resets);
   const week = pick(data.available_week_resets);
   const valid = fiveHour.concat(week).filter((card) => card.expireAt > t);
+  /* 服务端「上次核销」事实（latest_five_hour_reset_history.used_at，秒/毫秒自适应）：
+   * 自动核销链的服务端冷却锚点（specs/auto-reset-card.md §3）；缺失/非法为 0。 */
+  const hist = data.latest_five_hour_reset_history;
+  const lastUsedAt = hist && typeof hist === "object" ? resetExpireMs(hist.used_at) : null;
   return {
     fiveHour, week,
     count: valid.length,
     expireAt: valid.length ? Math.min(...valid.map((card) => card.expireAt)) : 0,
+    lastUsedAt: lastUsedAt || 0,
   };
 }
 /* 网页控制台的同族列表端点（bigmodel.cn /api/biz/customer-package-reset/list，实测宿主
