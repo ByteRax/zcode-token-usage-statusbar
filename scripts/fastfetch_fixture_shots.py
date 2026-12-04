@@ -11,7 +11,7 @@ window.__zusageFastfetch 推送与 window.__zusageSysmon V2 帧，覆盖：
 零第三方依赖（仅 Python 3.8+ 标准库 + 本机 Chrome）。
 
 用法：
-  python3 -B scripts/fastfetch_fixture_shots.py [--out /Users/smzdm/Downloads/fastfetch-goal-run/screens]
+  python3 -B scripts/fastfetch_fixture_shots.py [--out dist/fastfetch-fixture-screens]
 """
 import argparse
 import base64
@@ -30,13 +30,35 @@ import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DEFAULT_OUT = pathlib.Path("/Users/smzdm/Downloads/fastfetch-goal-run/screens")
-CHROME_CANDIDATES = [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    shutil.which("google-chrome") or "",
-    shutil.which("chromium") or "",
-]
+# 默认输出落在仓库 dist/（不入库），不再依赖某台 macOS 机器的用户目录
+DEFAULT_OUT = ROOT / "dist" / "fastfetch-fixture-screens"
+
+
+def _chrome_candidates():
+    cands = [
+        # macOS
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        shutil.which("google-chrome") or "",
+        shutil.which("chromium") or "",
+        shutil.which("chrome") or "",
+        shutil.which("msedge") or "",
+    ]
+    # Windows（Edge 同为 Chromium 内核，作兜底）；env 缺失时不追加相对路径
+    for env_key, sub in (
+        ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+        ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+        ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+    ):
+        base = os.environ.get(env_key)
+        if base:
+            cands.append(os.path.join(base, sub))
+    return cands
+
+
+CHROME_CANDIDATES = _chrome_candidates()
 
 HEADER_HTML = """<header data-testid="workspace-header" style="height:48px;box-sizing:border-box;padding:8px;-webkit-app-region:drag;flex:none;border-bottom:1px solid var(--color-border,rgba(255,255,255,.08))">
   <div style="display:flex;align-items:center;gap:8px;height:32px;padding-left:232px">

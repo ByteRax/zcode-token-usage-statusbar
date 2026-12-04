@@ -7,6 +7,18 @@ const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token �
 const source = unwrapTokens(fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'));   // Token 包装规范化：串断言仍按迁移前原文匹配
 const { harness, Element } = require('./helpers/quota-chip-harness.cjs');
 
+/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用，
+ * 再摘回关闭态基线（与本文件既有用例「创建即在文档」时代的状态等价：已挂载、无 .open）。 */
+function panelViaGear(h) {
+  const bars = [];
+  (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);
+  const gear = bars.length ? bars[0].queries.get('.zu-gear') : null;
+  for (const fn of (gear && gear.listeners.get('click')) || []) fn({ stopPropagation() {} });
+  const panel = h.body.children.find(e => e.classes.has('zu-settings'));
+  panel.classList.remove('open');
+  return panel;
+}
+
 
 const NOW = Date.now();
 const QUOTA_OK = {
@@ -332,7 +344,7 @@ test('settings checkbox is config-backed: change emits a "quota" plugin request 
   h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
   assert.ok(!h.chipOf(ui.wrap));
   const inst = h.window.quotaTest.instances()[0];
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   assert.ok(panel, 'settings panel mounted on body');
   const box = new Element('input');
   box.classList.add('zu-quota-enable'); box.checked = true; box.type = 'checkbox';
@@ -523,7 +535,7 @@ test('issue #399: qianwen row renders the device-code sign-in button and starts 
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'qianwen', label: '千问 Token Plan', kind: 'plan', enabled: true, unverified: true, credentialFields: ['token'], keyConfigured: false, status: 'not_configured', keyUrl: 'https://platform.qianwenai.com' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const btn = new Element('button');
   btn.classList.add('zu-src-signin'); btn.dataset.src = 'qianwen';
   btn.isConnected = true;
@@ -543,7 +555,7 @@ test('settings source list renders rows and emits quota-src / quota-src-key / qu
     { id: 'minimax', label: 'MiniMax', kind: 'plan', enabled: true, unverified: true, credentialFields: ['apiKey'], keyConfigured: true, status: 'ok' },
     { id: 'mimo', label: '小米 MiMo', kind: 'plan', enabled: false, unverified: true, credentialFields: ['cookie'], keyConfigured: false, status: 'not_configured' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const list = panel.queries.get('.zu-src-list') || new Element();
   // 面板构建走 buildPanel 字符串；syncQuotaSources 直接写 .zu-src-list innerHTML——用面板查询接缝拿不到
   // 实例闭包里的真实 DOM，改从源码契约断言 + change/click 委托行为：
@@ -577,7 +589,7 @@ test('issue #399: source-row feedback text is HTML-escaped on row rebuild (serve
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'qianwen', label: '千问 Token Plan', kind: 'plan', enabled: true, unverified: true, credentialFields: ['token'], keyConfigured: false, status: 'not_configured' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   h.window.zcode = { openExternal() { } };   // 授权页打开桥桩：沙箱无 window.open，缺桩会令 start 回调抛错（FATAL 吞掉）
   const btn = new Element('button');
   btn.classList.add('zu-src-signin'); btn.dataset.src = 'qianwen';
@@ -611,7 +623,7 @@ test('issue #399: sign-in polling survives source-row rebuilds; a stale start re
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'qianwen', label: '千问 Token Plan', kind: 'plan', enabled: true, unverified: true, credentialFields: ['token'], keyConfigured: false, status: 'not_configured' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const opened = [];
   h.window.zcode = { openExternal: (url) => opened.push(url) };
   const click = () => {
@@ -662,7 +674,7 @@ test('issue #399: a late state reply from the previous generation does not add a
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'qianwen', label: '千问 Token Plan', kind: 'plan', enabled: true, unverified: true, credentialFields: ['token'], keyConfigured: false, status: 'not_configured' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const opened = [];
   h.window.zcode = { openExternal: (url) => opened.push(url) };
   const click = () => {
@@ -698,7 +710,7 @@ test('issue #399: an idle poll reply (flow cancelled by the quota switch or a ma
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'qianwen', label: '千问 Token Plan', kind: 'plan', enabled: true, unverified: true, credentialFields: ['token'], keyConfigured: false, status: 'not_configured' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const opened = [];
   h.window.zcode = { openExternal: (url) => opened.push(url) };
   const click = () => {
@@ -1039,7 +1051,7 @@ test("preset chip click writes secrets baseUrl via the whitelist channel; key li
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'minimax', label: 'MiniMax', kind: 'plan', enabled: true, credentialFields: ['apiKey'], keyConfigured: true, status: 'ok' },
   ] });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const preset = new Element('button');
   preset.classList.add('zu-src-preset'); preset.dataset.src = 'minimax'; preset.dataset.base = 'https://api.minimaxi.com';
   preset.closest = (sel) => (sel === '.zu-src-preset' ? preset : null);
@@ -1207,7 +1219,7 @@ test('quota configuration failure returns to the previous visible switch state',
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const toggle = new Element('input');
   toggle.classList.add('zu-quota-enable'); toggle.checked = false;
   panel.listeners.get('change')[0]({ target: toggle });
@@ -1223,7 +1235,7 @@ test('quota configuration failure returns to the previous visible switch state',
 test('source save failure restores toggle and keeps credentials write-only', () => {
   const h = harness(); h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const toggle = new Element('input');
   toggle.classList.add('zu-src-enable'); toggle.dataset.src = 'mimo'; toggle.checked = true;
   panel.listeners.get('change')[0]({ target: toggle });
@@ -1255,7 +1267,7 @@ test('refresh keyboard activation uses Enter once and Space on keyup without scr
 
 test('a late successful credential save does not erase newly edited input', () => {
   const h = harness(); h.buildComposer('workspace-main', 'sid_main'); h.inject(); h.boot(); h.tick();
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const field = new Element('input'); field.type = 'password'; field.classList.add('zu-src-field');
   Object.assign(field.dataset, { src: 'mimo', field: 'cookie' }); field.value = 'first-fixture-key';
   panel.listeners.get('change')[0]({ target: field });
@@ -1329,7 +1341,7 @@ test('v251 quota remaining toggle: panel checkbox persists the pref and re-rende
   h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
   assert.match(h.chipOf(ui.wrap).innerHTML, /26%/);
   assert.match(source, /<input type="checkbox" class="zu-quota-remain">/);
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   assert.ok(panel, 'settings panel mounted on body');
   const box = new Element('input');
   box.classList.add('zu-quota-remain'); box.checked = true;

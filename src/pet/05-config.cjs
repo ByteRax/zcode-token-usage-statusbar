@@ -128,6 +128,7 @@ function petCfgSleepSync(ms) {
 
 /* 同目录 tmp + rename 原子替换；Windows EPERM/EBUSY 有界重试（照 runtime_lock 语义）。 */
 function petCfgReplaceFile(fsMod, from, to) {
+  petStoreSyncFile(fsMod, from);   // rename 前 fsync（WDA：掉电防半截 config；尽力而为）
   let last = null;
   for (let i = 0; i < PET_CFG_REPLACE_RETRIES; i++) {
     try { fsMod.renameSync(from, to); return; } catch (e) { last = e; }

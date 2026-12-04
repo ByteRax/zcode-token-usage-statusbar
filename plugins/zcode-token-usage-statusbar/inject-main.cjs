@@ -306,6 +306,44 @@ function applyRevDedup(wcId, obj) {
   else sentRevByWc.delete(wcId);
 }
 
+/* 快照按修订下发（specs/snapshot-revision-delta.md）：常驻 serve 请求带 since（各块已知
+ * rev），zusage.py 对 rev 未变的块只回 {field_rev} 省略块体；revCache 记「请求集合 →
+ * 上一帧块缓存」，响应处理时先回填再存 lastGoodPayload / 推送——渲染端收到的每帧仍是
+ * 语义完整的全量帧，规则 27 的按窗口 _ref 去重与 need-full-snapshot 补推照常工作，渲染
+ * 端零改动、无能力握手。reqKey=JSON.stringify([sids, scopes])（maybeSpawn 已排序，同集合
+ * 同键）：集合/范围变了整体不附 since、不拼不同请求的缓存。只在常驻路径附 since
+ * （legacySpawn 一次性进程 rev 必不重复，附了永远落空）；legacySpawn 的成功响应仍刷新
+ * 缓存（无害：常驻重启后首批 since 必不匹配，Python 回全量自愈）。降级帧（块体与 _rev
+ * 都缺）不回填、该字段本轮不进缓存（下一帧不发 since，Python 重发全量）。随主进程生灭，
+ * 不落盘。 */
+let revCache = null;   // { reqKey, blocks: { field: { rev, val } } }
+function revReqKey(request) {
+  return JSON.stringify([request.sids || [], request.scopes || []]);
+}
+function revSinceFor(request) {
+  if (!revCache || revCache.reqKey !== revReqKey(request)) return null;
+  const since = {};
+  for (let i = 0; i < REV_FIELDS.length; i++) {
+    const b = revCache.blocks[REV_FIELDS[i]];
+    if (b && typeof b.rev === "string" && b.rev && b.val && typeof b.val === "object") since[REV_FIELDS[i]] = b.rev;
+  }
+  return Object.keys(since).length ? since : null;
+}
+function revMergeInto(payload, reqKey, sinceSent) {
+  const blocks = {};
+  for (let i = 0; i < REV_FIELDS.length; i++) {
+    const field = REV_FIELDS[i];
+    if (sinceSent && sinceSent[field] && payload[field] === undefined && typeof payload[field + "_rev"] === "string") {
+      /* 块体省略（rev 未变）：rev 与缓存一致才回填；不一致（防御）按降级丢弃不回填 */
+      const cached = revCache && revCache.reqKey === reqKey ? revCache.blocks[field] : null;
+      if (cached && cached.rev === payload[field + "_rev"] && cached.val && typeof cached.val === "object") payload[field] = cached.val;
+    }
+    const val = payload[field], rev = payload[field + "_rev"];
+    if (val !== null && typeof val === "object" && typeof rev === "string" && rev) blocks[field] = { rev, val };
+  }
+  revCache = Object.keys(blocks).length ? { reqKey, blocks } : null;
+}
+
 function pushOnce(wc, payload) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !payload || typeof payload !== "object") return;
   /* isLocalHostPage：用量快照是数据出口，与 pollPluginRequests 的信任边界同口径——
@@ -888,9 +926,14 @@ function stopResident(restart = false) {
     state.finish();
   } finally { statsStopIntentional = false; }
 }
+/* 空闲回收阈值（specs/snapshot-revision-delta.md §2）：冷启动实测 ~2.1s（解释器 26ms +
+ * import zusage 552ms + 一次性 json 首帧 1.49–1.61s 大库），30s 短于一次「读回答 + 思考」
+ * 的典型间隙，几乎每个新轮次都在重付冷启动；120s 覆盖绝大多数间隙，同时把常驻生命
+ * 周期上界钉在 2 分钟（空闲零 CPU；serve 侧 _SERVE_IDLE_S=60s 先行重建连接）。不设配置键。 */
+const RESIDENT_IDLE_MS = 120000;
 function armResidentIdle() {
   clearTimeout(residentIdleTimer);
-  if (pyRes) residentIdleTimer = setTimeout(() => stopResident(), 30000);
+  if (pyRes) residentIdleTimer = setTimeout(() => stopResident(), RESIDENT_IDLE_MS);
 }
 function startResident() {
   if (pyRes || !residentAllowed()) return;
@@ -970,10 +1013,15 @@ function runQuery(request) {
   busy = true;
   const startedAt = Date.now();
   let settled = false;
+  /* 按修订下发（specs/snapshot-revision-delta.md）：先算本请求可带的 since；响应到达先
+   * 回填省略块再进 lastGoodPayload / 推送，两处拿到的都是完整帧。 */
+  const reqKey = revReqKey(request);
+  const sinceSent = revSinceFor(request);
   const done = (payload, cancelled) => {
     if (settled) return;
     settled = true;
     busy = false;
+    if (payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
     /* 规则 16（specs/perf-lag-reduction.md）：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
      * 大库/长会话单帧可能远慢于 activity_min_ms：限频若只从「发起」起算，慢帧结算瞬间间隔
      * 已满，下一帧零间隔紧接着发出，serve 连续执行把单核占满（占空比 ≈100%）。上限 15s
@@ -1003,7 +1051,10 @@ function runQuery(request) {
     if (!shuttingDown && lastHadRemote && hasWindows()) scheduleRetry(remotePollMs());
     armResidentIdle();
   };
+  /* since 只附在常驻请求行上（specs/snapshot-revision-delta.md）；legacySpawn 一次性
+   * json 的请求行保持原样（新进程 rev 必不重复，附了永远落空），无 since 行逐字节同旧。 */
   const line = JSON.stringify(request);
+  const residentLine = sinceSent ? JSON.stringify(Object.assign({}, request, { since: sinceSent })) : line;
   if (residentAllowed()) {
     clearTimeout(residentRestartTimer);
     if (!pyRes) startResident();
@@ -1022,7 +1073,7 @@ function runQuery(request) {
       }, Math.max(15000, lastQueryMs * 2));
       state.waiters.push(waiter);
       try {
-        state.proc.stdin.write(line + "\n", (error) => {
+        state.proc.stdin.write(residentLine + "\n", (error) => {
           if (error && !state.finished) {
             LOG("resident write failed:", error.message);
             try { state.proc.kill(); } catch (e) { }

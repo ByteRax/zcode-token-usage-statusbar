@@ -264,12 +264,16 @@ function zuPerfStart(opts) {
     perfObs: null, obsTimer: 0,
     ltSupported: 0, lafSupported: 0,
     lt: { count: 0, max: 0, totalMs: 0 },
+    ltAll: { count: 0, max: 0, totalMs: 0 },   /* 自挂载以来累计（2026-12-04）：不随采集拍清零 */
     laf: { count: 0, max: 0, detail: { items: [], fp: 0 } },
+    lafAll: { count: 0, max: 0 },
     lafCtxCounts: { flush: 0, notify: 0, scroll: 0, other: 0 },
     scrollEl: null, scroll: { detected: 0, ring: zuPerfRingNew(ZU_PERF_SCROLL_RING_MAX), events: 0, anyEvents: 0 },
     input: { supported: 0, ring: zuPerfRingNew(ZU_PERF_INPUT_RING_MAX), pendingAt: null },
     inputSel: null, keyAttached: false,
     sidebarEl: null, paneLastW: null, paneNextAt: 0, paneDedupeAt: 0, paneWindowAt: null,
+    paneRO: null, paneROEl: null,   /* 侧栏宽度 ResizeObserver（2026-12-04）：归属观测器，stop disconnect；paneROEl = 当前盯的元素 */
+    paneBtnT: null, paneBtnB: null, /* 面板开合按钮缓存：isConnected 失效才重查，拍内只读 data-state 属性 */
     pane: { detected: 0, open: null, panelOpen: null, panelPx: null, switches: 0, ring: zuPerfRingNew(ZU_PERF_PANE_RING_MAX), guardHits: 0 },
     refocus: { hiddenMs: null, sinceVisibleMs: null, ring: zuPerfRingNew(ZU_PERF_REFOCUS_RING_MAX), flushes: 0, guardHits: 0 },
     refocusWindowAt: null,
@@ -329,6 +333,7 @@ function zuPerfStop() {  /* 幂等：撤 observer / rAF / 监听 / MO / 全局 h
   if (s.collectTimer) { try { clearTimeout(s.collectTimer); } catch (e) { } s.collectTimer = 0; }
   if (s.perfObs) { try { s.perfObs.disconnect(); } catch (e) { } }
   if (s.mo) { try { s.mo.disconnect(); } catch (e) { } }
+  if (s.paneRO) { try { s.paneRO.disconnect(); } catch (e) { } }   /* 侧栏宽度 RO 随 stop 撤（2026-12-04） */
   for (var i = 0; i < s.listeners.length; i++) {
     var li = s.listeners[i];
     try { li.tgt.removeEventListener(li.type, li.fn, li.cap); } catch (e) { }
@@ -706,8 +711,11 @@ function zuPerfOnPagehide() {
 }
 
 /* ---------- rAF 链（单链独占，rafGen 防双链；帧窗 = 真实 30s）---------- */
-/* 帧统计的消费面（specs/perf-observe.md §B 空载退避）：顶栏 performance 指标、Tooltip（含其详情/设置入口）、
- * ⚙ 设置面板、任一保护补丁。配置读不到 metrics 键（切片沙箱 / 未升级配置）按有人消费处理，不因读不到而停摆。 */
+/* 帧统计的消费面（specs/perf-observe.md §B 空载退避；2026-12-04 收窄）：顶栏 performance 指标、Tooltip
+ *（含其详情/设置入口）、⚙ 设置面板。补丁不再是消费方——全部补丁吃 LoAF/longtask 事件与自有插桩
+ *（PerformanceObserver 回调 / zuPerfMark），没有一个读帧环或逐帧序列，把「任一补丁开」当消费方会让
+ * 补丁用户在静止期白跑 60Hz 帧链（真机 profile 0.57–0.69%）。配置读不到 metrics 键（切片沙箱 / 未升级
+ * 配置）按有人消费处理，不因读不到而停摆。 */
 function zuPerfFramesWanted(s) {
   if (!s.opts.observations.frame) return false;
   var t = perfMs();
@@ -719,10 +727,6 @@ function zuPerfFramesWanted(s) {
   else if (typeof zuRcTipIsOpen === "function" && zuRcTipIsOpen()) v = true;
   else {
     try { if (document.querySelector(".zusage-panel.zu-settings.open")) v = true; } catch (e) { }
-    if (!v) {
-      var ps = cfg.patches, k;
-      if (ps && typeof ps === "object") for (k in ps) if (ps[k] === true) { v = true; break; }
-    }
   }
   s.wantQAt = t; s.wantQV = v;
   return v;
@@ -751,21 +755,40 @@ function zuPerfRafKick() {
 function zuPerfOnStoreNotify() {
   if (!zuPerfRafHandle) zuPerfRafKick();
 }
+/* 排帧回调预分配槽池（2026-12-04 空载治理）：requestAnimationFrame 的入参恒是池内 4 个稳定闭包之一，
+ * 排帧路径零每帧对象分配；每个槽记自己排帧时的代际与句柄，被 stop 取消的旧槽回调迟到时两项比对失配
+ * 自灭、不动新链句柄（语义与旧「闭包捕获 id 比对」一致）。stop/start 轮换槽位，4 槽覆盖任意重启序列。 */
+var ZU_PERF_RAF_SLOTS = 4;
+var zuPerfRafSlotFns = null, zuPerfRafSlotGen = null, zuPerfRafSlotId = null, zuPerfRafSlotIdx = 0;
+function zuPerfRafFireFor(slot) {
+  return function () {
+    if (zuPerfRafSlotGen[slot] !== zuPerfRafGen || zuPerfRafSlotId[slot] !== zuPerfRafHandle) return;   /* 旧代 / 被取消的迟到回调自灭 */
+    zuPerfRafSlotId[slot] = 0;
+    zuPerfRafHandle = 0;
+    if (!zuPerfS) return;
+    try { zuPerfRafTick(); } catch (e) {
+      zuPerfBumpErr(e);
+      /* 异常后续帧（AGENTS.md §4）：tick 半途抛错时尾部的 zuPerfRafSchedule 没执行，这里补排——
+       * 否则帧 / 输入滞后 / 滚动持有整条采样链静默死亡，而快照仍报 started:true。熔断或 stop 后 zuPerfS 为空，自然不续 */
+      if (zuPerfRafSlotGen[slot] === zuPerfRafGen && zuPerfS) zuPerfRafSchedule();
+    }
+  };
+}
+function zuPerfRafSlotsInit() {
+  if (zuPerfRafSlotFns) return;
+  zuPerfRafSlotFns = []; zuPerfRafSlotGen = []; zuPerfRafSlotId = [];
+  for (var i = 0; i < ZU_PERF_RAF_SLOTS; i++) { zuPerfRafSlotFns.push(zuPerfRafFireFor(i)); zuPerfRafSlotGen.push(-1); zuPerfRafSlotId.push(0); }
+}
 function zuPerfRafSchedule() {
   if (zuPerfRafHandle) return;   /* 单链独占：已挂帧不叠第二条。排帧点现有四处（start 收尾、帧尾、切回可见、采集拍兜底），
                                  * start 的首拍是同步跑的——兜底与收尾曾在此各排一帧排成双链（2026-11-30），在此合流 */
-  var gen = zuPerfRafGen;
+  zuPerfRafSlotsInit();
+  var slot = zuPerfRafSlotIdx;
+  zuPerfRafSlotIdx = (zuPerfRafSlotIdx + 1) % ZU_PERF_RAF_SLOTS;
+  zuPerfRafSlotGen[slot] = zuPerfRafGen;
   try {
-    var id = requestAnimationFrame(function () {
-      if (zuPerfRafHandle === id) zuPerfRafHandle = 0;   /* 只清自己的句柄：被 stop 取消的旧回调迟到时，新链的句柄已在位 */
-      if (gen !== zuPerfRafGen || !zuPerfS) return;  /* 旧代回调自灭 */
-      try { zuPerfRafTick(); } catch (e) {
-        zuPerfBumpErr(e);
-        /* 异常后续帧（AGENTS.md §4）：tick 半途抛错时尾部的 zuPerfRafSchedule 没执行，这里补排——
-         * 否则帧 / 输入滞后 / 滚动持有整条采样链静默死亡，而快照仍报 started:true。熔断或 stop 后 zuPerfS 为空，自然不续 */
-        if (gen === zuPerfRafGen && zuPerfS) zuPerfRafSchedule();
-      }
-    });
+    var id = requestAnimationFrame(zuPerfRafSlotFns[slot]);
+    zuPerfRafSlotId[slot] = id;
     zuPerfRafHandle = id;
   } catch (e) { zuPerfBumpErr(e); }
 }
@@ -825,23 +848,44 @@ function zuPerfRafTick() {
       zuPerfEvent("input", { ms: lag }, "measured");
     }
   }
-  if (s.opts.observations.pane) zuPerfPaneSample(t);
+  if (s.opts.observations.pane && typeof ResizeObserver !== "function") zuPerfPaneSample(t);   /* RO 在场时宽度走 RO 回调，帧内不再轮询 rect */
   /* 帧尾：仍不空载才续链（消费面缓存由采集拍 / kick 路径刷新，这里只读在内存交互信号） */
   if (!zuPerfRafIdle(s)) zuPerfRafSchedule();
   else s.rafLast = 0;
 }
 
-/* ---------- 侧栏 / 面板观测（宽度差分 + data-state；选择器失配 detected:false）---------- */
-function zuPerfPaneSample(t) {
-  var s = zuPerfS;
-  if (!s || !s.opts.observations.pane) return;
-  if (s.paneNextAt && t < s.paneNextAt) return;
-  s.paneNextAt = t + ZU_PERF_PANE_SAMPLE_MS;
-  if (!s.sidebarEl) {
+/* ---------- 侧栏 / 面板观测（宽度差分 + data-state；选择器失配 detected:false）----------
+ * 2026-12-04 空载治理：宽度采样由 ResizeObserver 驱动（此前每 250ms 轮询 getBoundingClientRect，
+ * 真机 profile 0.43–0.57% 强制布局）。RO 在场时 rAF 帧与采集拍都不再读 rect；宿主无 RO（切片沙箱 /
+ * 旧内核）回退原轮询。不新增全局 resize 监听。 */
+function zuPerfPaneEnsureRO(s) {  /* 侧栏元素变化时重挂 RO；RO 缺席/未开启观测为 no-op */
+  if (typeof ResizeObserver !== "function") return;
+  if (!s.sidebarEl || s.sidebarEl.isConnected === false) {   /* 元素被宿主换掉（isConnected=false）→ 重查选择器 */
     try { s.sidebarEl = document.querySelector('aside[data-testid="sidebar"]'); } catch (e) { s.sidebarEl = null; }
   }
+  if (s.paneROEl === s.sidebarEl) return;
+  if (!s.paneRO) {
+    try { s.paneRO = new ResizeObserver(function (entries) { zuPerfPaneOnRO(s, entries); }); } catch (e) { s.paneRO = null; return; }
+  }
+  if (s.paneROEl) { try { s.paneRO.unobserve(s.paneROEl); } catch (e0) { } s.paneROEl = null; }
+  if (s.sidebarEl) {
+    try { s.paneRO.observe(s.sidebarEl); s.paneROEl = s.sidebarEl; } catch (e1) { s.paneROEl = null; }
+  }
+}
+function zuPerfPaneOnRO(s, entries) {  /* RO 回调（布局干净时机送达）：border-box 宽与 gBCR().width 同口径；只读样本，不挂定时器 */
+  if (!s || !s.opts || !s.opts.observations.pane) return;
   var w = null;
-  try { w = s.sidebarEl ? s.sidebarEl.getBoundingClientRect().width : null; } catch (e) { w = null; }
+  try {
+    var en = entries && entries.length ? entries[entries.length - 1] : null;
+    if (en && en.borderBoxSize && en.borderBoxSize.length && typeof en.borderBoxSize[0].inlineSize === "number") {
+      w = en.borderBoxSize[0].inlineSize;
+    } else if (s.sidebarEl && s.sidebarEl.isConnected !== false) {
+      w = s.sidebarEl.getBoundingClientRect().width;
+    }
+  } catch (e) { w = null; }
+  zuPerfPaneApplyWidth(s, w, perfMs());
+}
+function zuPerfPaneApplyWidth(s, w, t) {  /* 宽度差分：>2px 且过 150ms 去重记一次开合 + 800ms 帧窗（语义与轮询期一致） */
   if (typeof w === "number" && isFinite(w) && w > 0) {
     s.pane.detected = 1;
     s.pane.panelPx = Math.round(w);
@@ -858,16 +902,37 @@ function zuPerfPaneSample(t) {
     s.paneLastW = null;
     s.pane.panelPx = null;
   }
-  var st = null;  /* 面板开合：按钮 data-state；缺失 → null 不猜（与侧栏开合分开记） */
+}
+function zuPerfPaneButtons(s) {  /* 面板开合：按钮 data-state；元素缓存（isConnected 失效才重查），getAttribute 不触发布局 */
+  var st = null;
   try {
-    var bt = document.querySelector('[data-testid="terminal-toggle"]');
-    var bp = document.querySelector('[data-testid="side-pane-toggle"]');
+    var bt = s.paneBtnT, bp = s.paneBtnB;
+    if (!bt || bt.isConnected === false) { try { bt = document.querySelector('[data-testid="terminal-toggle"]'); } catch (e0) { bt = null; } s.paneBtnT = bt; }
+    if (!bp || bp.isConnected === false) { try { bp = document.querySelector('[data-testid="side-pane-toggle"]'); } catch (e1) { bp = null; } s.paneBtnB = bp; }
     var v1 = bt ? bt.getAttribute("data-state") : null;
     var v2 = bp ? bp.getAttribute("data-state") : null;
     if (v1 === "open" || v2 === "open") st = 1;
     else if (v1 === "closed" || v2 === "closed") st = 0;
   } catch (e) { st = null; }
   s.pane.panelOpen = st;
+}
+function zuPerfPaneSample(t) {  /* RO 缺席时的回退：250ms 轮询宽度；RO 在场时只重挂 RO + 读按钮属性 */
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.pane) return;
+  if (typeof ResizeObserver === "function") {
+    zuPerfPaneEnsureRO(s);
+    zuPerfPaneButtons(s);
+    return;
+  }
+  if (s.paneNextAt && t < s.paneNextAt) return;
+  s.paneNextAt = t + ZU_PERF_PANE_SAMPLE_MS;
+  if (!s.sidebarEl || s.sidebarEl.isConnected === false) {
+    try { s.sidebarEl = document.querySelector('aside[data-testid="sidebar"]'); } catch (e) { s.sidebarEl = null; }
+  }
+  var w = null;
+  try { w = s.sidebarEl ? s.sidebarEl.getBoundingClientRect().width : null; } catch (e) { w = null; }
+  zuPerfPaneApplyWidth(s, w, t);
+  zuPerfPaneButtons(s);
 }
 
 /* ---------- 提交速率 / 会话切换（MutationObserver 只盯 pane 根 data-projection-seq）---------- */
@@ -1057,6 +1122,9 @@ function zuPerfOnPerfEntry(en) {
     s.lt.count++;
     if (ms > s.lt.max) s.lt.max = ms;
     s.lt.totalMs += ms;
+    s.ltAll.count++;   /* 自挂载以来累计（2026-12-04）：不随采集拍清零 */
+    if (ms > s.ltAll.max) s.ltAll.max = ms;
+    s.ltAll.totalMs += ms;
     zuPerfEvent("longtask", { ms: zuPerfRound(ms) }, "measured");
     return;
   }
@@ -1067,6 +1135,8 @@ function zuPerfOnPerfEntry(en) {
   var en2 = st + ms;
   s.laf.count++;
   if (ms > s.laf.max) s.laf.max = ms;
+  s.lafAll.count++;
+  if (ms > s.lafAll.max) s.lafAll.max = ms;
   /* styleMs = 所有脚本 forcedStyleAndLayoutDuration 求和（帧级对象无此字段） */
   var scriptsRaw = en.scripts || [], styleMs = 0, i, sc;
   for (i = 0; i < scriptsRaw.length; i++) {
@@ -1085,6 +1155,7 @@ function zuPerfOnPerfEntry(en) {
     lag = best ? best.lag : null;
     s.lafCtxCounts[src] = (s.lafCtxCounts[src] || 0) + 1;
   }
+  var fnName = null, invType = null;   /* 最贵脚本函数名/触发类型：明细级才有（≥100ms），事件 ctx 一并携带（2026-12-04，持久日志归因用） */
   if (ms >= ZU_PERF_LAF_MIN_DETAIL_MS) {
     var scripts = [], top = null;
     for (i = 0; i < scriptsRaw.length; i++) {
@@ -1096,8 +1167,8 @@ function zuPerfOnPerfEntry(en) {
     scripts.sort(function (a, b) { return b.ms - a.ms; });
     scripts = scripts.slice(0, 5);
     /* v0.4.6：最贵脚本的函数名/触发类型；来源为空时靠它们区分 zusage、宿主片段与本插件 */
-    var fnName = (top && top.sourceFunctionName != null) ? zuPerfTrunc(top.sourceFunctionName, 64) : null;
-    var invType = (top && top.invokerType != null) ? zuPerfTrunc(top.invokerType, 24) : null;
+    fnName = (top && top.sourceFunctionName != null) ? zuPerfTrunc(top.sourceFunctionName, 64) : null;
+    invType = (top && top.invokerType != null) ? zuPerfTrunc(top.invokerType, 24) : null;
     /* v0.4.6：帧起点→样式/布局开始、样式/布局开始→帧结束；缺失/≤0/晚于帧结束时两段为 null（不猜） */
     var preMs = null, renderMs = null;
     var sls = Number(en.styleAndLayoutStart);
@@ -1116,7 +1187,11 @@ function zuPerfOnPerfEntry(en) {
     s.switchActive.lafN30s++;
     s.switchActive.lafMs30s += ms;  /* 30s 长帧 live 累加 */
   }
-  zuPerfEvent("laf", { ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs), scripts: scriptsRaw.length }, "measured", { src: src, lag: lag == null ? -1 : lag });
+  /* 事件 ctx：归因信号 + lag 恒在；fn/type 只在明细级长帧（≥100ms）且有值时加（2026-12-04，持久日志归因用） */
+  var lafCtx = { src: src, lag: lag == null ? -1 : lag };
+  if (fnName) lafCtx.fn = fnName;
+  if (invType) lafCtx.type = invType;
+  zuPerfEvent("laf", { ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs), scripts: scriptsRaw.length }, "measured", lafCtx);
 }
 function zuPerfBaseName(u) {  /* 脚本只留 basename：去 query/hash，data:/blob: 返回空，认反斜杠，硬截 64 */
   if (typeof u !== "string" || !u) return "";
@@ -1631,9 +1706,13 @@ function zuPerfSnapshot() {
       verdictZh: verdict.zh, verdictEn: verdict.en, verdictColor: verdict.color
     },
     commit: { p50: cs.p50, p95: cs.p95, n: commitN, rate: s.commitRate },
-    longTask: { supported: s.ltSupported, count: s.lt.count, max: zuPerfR1(s.lt.max), totalMs: zuPerfR1(s.lt.totalMs) },
+    longTask: {
+      supported: s.ltSupported, count: s.lt.count, max: zuPerfR1(s.lt.max), totalMs: zuPerfR1(s.lt.totalMs),
+      sinceStart: { count: s.ltAll.count, max: zuPerfR1(s.ltAll.max), totalMs: zuPerfR1(s.ltAll.totalMs) }   /* 2026-12-04：自挂载以来累计 */
+    },
     laf: {
       supported: s.lafSupported, count: s.laf.count, max: zuPerfR1(s.laf.max),
+      sinceStart: { count: s.lafAll.count, max: zuPerfR1(s.lafAll.max) },
       ctxCounts: { flush: s.lafCtxCounts.flush, notify: s.lafCtxCounts.notify, scroll: s.lafCtxCounts.scroll, other: s.lafCtxCounts.other },
       detail: zuPerfDetailOut(s.laf.detail, "laf")
     },

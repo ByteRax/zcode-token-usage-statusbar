@@ -246,10 +246,23 @@ class SkillBootstrapTests(unittest.TestCase):
                 self.install("newer.zip", root, apply=True, update=True)
         backups = list(root.glob(".zcode-statusbar-install-backup-*"))
         self.assertEqual(len(backups), 1)
-        self.assertIn(str(backups[0]), str(ctx.exception))
+        # bootstrap 对 root 做过 resolve()（8.3 短名/大小写归一化，见 skill-bootstrap.py 的
+        # symlink 防护），异常消息里是归一化后的长形式；测试侧用同一 resolve 对齐，
+        # 不依赖环境 TEMP 的 8.3/长名写法（Bash 工具 TEMP 是 TANRAN~1 短写法，曾致红）。
+        self.assertIn(str(backups[0].resolve()), str(ctx.exception))
         self.assertIn(b"1.0.1", (backups[0] / "references" / "release.json").read_bytes())
         self.assertFalse(list(root.glob(".zcode-statusbar-install-stage-*")))
         self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
+
+    def test_13_stale_lock_fails_with_actionable_path(self):
+        # ATK-5b: 上次被硬杀留下的锁必须以可行动诊断退出并点名词路径（不自动删除）。
+        root = self.fresh_root()
+        lock = root / ".zcode-statusbar-install.lock"
+        lock.write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit) as ctx:
+            self.install("good.zip", root, apply=True)
+        self.assertIn(str(lock.resolve()), str(ctx.exception))
+        self.assertTrue(lock.exists())
 
 
 if __name__ == "__main__":

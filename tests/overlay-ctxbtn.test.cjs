@@ -105,10 +105,18 @@ function harness({ clock, ls } = {}) {
   });
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.ctxBtnTest = { instances: function() { return instances; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
-  function firePanelChange(target) {   // ⚙ 面板 change 委托真实路径（panel 挂 body，class "panel zu-settings"）
-    const panel = body.children.find(e => e.classList && e.classList.contains('zu-settings'));
-    assert.ok(panel, 'settings panel mounted');
-    for (const fn of (panel.listeners.get('change') || [])) fn({ target });
+  let settingsPanel = null;
+  function firePanelChange(target) {   // ⚙ 面板 change 委托真实路径（面板经齿轮公开路径打开后摘回关闭态基线，specs/settings-center-v2.md §4）
+    if (!settingsPanel) {
+      const bars = [];
+      (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(body);
+      const gear = bars.length ? bars[0].queries.get('.zu-gear') : null;
+      for (const fn of (gear && gear.listeners.get('click')) || []) fn({ stopPropagation() {} });
+      settingsPanel = body.children.find(e => e.classList && e.classList.contains('zu-settings'));
+      if (settingsPanel) settingsPanel.classList.remove('open');
+    }
+    assert.ok(settingsPanel, 'settings panel mounted');
+    for (const fn of (settingsPanel.listeners.get('change') || [])) fn({ target });
   }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }
   function boot() { for (const [n, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(n); t.fn(); } }

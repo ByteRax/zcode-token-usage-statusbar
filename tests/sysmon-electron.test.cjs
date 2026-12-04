@@ -539,22 +539,203 @@ test("uptime:plugin 取中继 startedAt（模块首次加载）", async () => {
   } finally { client.dispose(); elReset(); }
 });
 
-test("Windows 平台：插件 CPU/内存 unavailable platform-unsupported；diskIo 非 Linux no-process-io", async () => {
+test("Windows 平台：解释器缺席 → unavailable no-helper（60s 退避）；processes:plugin 三平台 ok；darwin diskIo:plugin 仍 no-process-io", async () => {
   EL.platform = "win32";
+  EL.python = "python";   // 跳过 config.json 读取，直接钉解释器；命令出口仍走 EL.ps 替身，不触真实进程
   relay.children.set(process.pid, { born: Date.now(), id: "serve" });
+  const calls = [];
+  EL.ps = async (cmd, args, timeoutMs) => { calls.push({ cmd, args, timeoutMs }); return { error: { code: "ENOENT" }, stdout: "" }; };
   const client = await runKeys(["cpu:plugin", "memory:plugin", "processes:plugin", "diskIo:plugin"]);
   try {
     const cpu = await waitSample(client, "cpu:plugin");
     assert.equal(cpu.state, "unavailable");
-    assert.equal(cpu.reason, "platform-unsupported");
-    assert.equal(cpu.retryMs, 600000);
-    assert.equal((await waitSample(client, "memory:plugin")).reason, "platform-unsupported");
-    assert.equal((await waitSample(client, "processes:plugin")).reason, "platform-unsupported");
+    assert.equal(cpu.reason, "no-helper");
+    assert.equal(cpu.retryMs, 60000, "助手缺席按 RC_RETRY_HELPER 延长重探，不是瞬时错误");
+    assert.equal((await waitSample(client, "memory:plugin")).reason, "no-helper");
     const io = await waitSample(client, "diskIo:plugin");
     assert.equal(io.state, "unavailable");
-    assert.equal(io.reason, "no-process-io");
-    assert.equal(io.retryMs, 600000);
+    assert.equal(io.reason, "no-helper");
+    const proc = await waitSample(client, "processes:plugin");
+    assert.equal(proc.state, "ok", "进程数只需中继存活校验，Windows 无需助手");
+    assert.equal(proc.value, 1);
+    assert.equal(proc.source, "rcRelay");
+    assert.equal(calls.length >= 1, true, "助手被调用");
+    assert.equal(calls[0].cmd, "python");
+    assert.deepEqual(calls[0].args.slice(0, 3), ["-B", "-I", "-c"], "助手源码经 -c 传入");
+    assert.equal(calls[0].args[4], String(process.pid), "pid 列表作 argv[1]");
+    assert.equal(calls[0].timeoutMs, 4000, "超时沿用既有 4000ms");
   } finally { client.dispose(); elReset(); }
+  EL.platform = "darwin";   // macOS 插件磁盘 I/O 维持 unavailable（本批只补 Windows）
+  const client2 = await runKeys(["diskIo:plugin"]);
+  try {
+    const io2 = await waitSample(client2, "diskIo:plugin");
+    assert.equal(io2.state, "unavailable");
+    assert.equal(io2.reason, "no-process-io");
+    assert.equal(io2.retryMs, 600000);
+  } finally { client2.dispose(); elReset(); }
+});
+
+test("win32 助手输出：8 列解析、CPU 100ns 计数差分（单核不除核数）、内存工作集+PrivateUsage、磁盘 I/O process-io-counters", async () => {
+  EL.platform = "win32";
+  EL.python = "python";
+  const born = Date.now() - 60000;
+  const row = (ker, usr, ioR, ioW) => process.pid + " " + born + " " + ker + " " + usr + " 20480000 10240000 " + ioR + " " + ioW + "\n";
+  /* 三段各自单采集器跑（同组多采集器并发首拍会各自起一次探针，与 darwin/linux 同一行径）：
+   * 相邻行 CPU +0.5s、I/O +1000/+750，无论探针消费到第几行，相邻两拍的差分都成立。 */
+  const mk = (rows) => { let q = rows.slice(); return async () => ({ error: null, stdout: q.length > 1 ? q.shift() : q[0] }); };
+  /* CPU：首拍 loading → 100ns 计数差分。 */
+  relay.children.set(process.pid, { born, id: "serve" });
+  EL.ps = mk([row(10000000, 20000000, 1000, 200), row(12500000, 22500000, 2000, 950)]);
+  const client = await runKeys(["cpu:plugin"]);
+  try {
+    const s1 = await waitSample(client, "cpu:plugin");
+    assert.equal(s1.state, "loading");
+    assert.equal(s1.values.procs, 1);
+    EL.probeGen++;
+    await sleep(260);   // 窗口拉开 ≥250ms（tests 规则）：快拍下 sampledAt 与单调钟的毫秒级错动会吃掉 30% 容差
+    client.refreshNow();
+    const s2 = await waitSample(client, "cpu:plugin", s1.sampledAt);
+    assert.equal(s2.state, "ok");
+    assert.equal(s2.quality, "partial");
+    assert.equal(s2.coverage, "attributable-processes");
+    assert.equal(s2.source, "winapi");
+    const dtSec = (s2.sampledAt - s1.sampledAt) / 1000;
+    const expected = 0.5 / dtSec * 100;   // Δ0.5 CPU 秒 ÷ 实际间隔：单核百分比（不除核数）
+    assert.ok(Math.abs(s2.value - expected) <= expected * 0.3, "100ns 计数差分 " + s2.value + " ≈ " + Math.round(expected));
+    const row0 = s2.detail.list[0];
+    assert.equal(row0.pid, process.pid);
+    assert.equal(row0.rss, 20480000, "工作集已是字节，不再乘 1024");
+    assert.ok(row0.ageSec >= 55 && row0.ageSec <= 70, "ageSec≈60: " + row0.ageSec);
+  } finally { client.dispose(); elReset(); }
+  /* 内存：工作集合计 + PrivateUsage。 */
+  relay.children.set(process.pid, { born, id: "serve" });
+  EL.ps = mk([row(10000000, 20000000, 1000, 200)]);
+  const client2 = await runKeys(["memory:plugin"]);
+  try {
+    const mem = await waitSample(client2, "memory:plugin");
+    assert.equal(mem.state, "ok");
+    assert.equal(mem.value, 20480000);
+    assert.equal(mem.values.privateBytes, 10240000, "PrivateUsage 进 values（与 memory:electron 同形）");
+    assert.equal(mem.source, "winapi");
+  } finally { client2.dispose(); elReset(); }
+  /* 磁盘 I/O：相邻行差分出正速率，coverage/source 如实标 process-io-counters。 */
+  relay.children.set(process.pid, { born, id: "serve" });
+  EL.ps = mk([row(10000000, 20000000, 1000, 200), row(10000000, 20000000, 2600, 950)]);
+  const client3 = await runKeys(["diskIo:plugin"]);
+  try {
+    const io1 = await waitSample(client3, "diskIo:plugin");
+    assert.equal(io1.state, "loading");
+    EL.probeGen++;
+    await sleep(260);   // 同上：速率断言窗口拉开
+    client3.refreshNow();
+    const io2 = await waitSample(client3, "diskIo:plugin", io1.sampledAt);
+    assert.equal(io2.state, "ok");
+    assert.equal(io2.coverage, "process-io-counters");
+    assert.equal(io2.source, "GetProcessIoCounters");
+    assert.ok(io2.values.read > 0 && io2.values.write > 0, "I/O 计数差分出正速率: " + JSON.stringify(io2.values));
+  } finally { client3.dispose(); elReset(); }
+});
+
+test("win32 PID 复用守卫：创建时间与登记 born 相差超容差 → 跳过该 pid 并在 detail 标 reused", async () => {
+  EL.platform = "win32";
+  EL.python = "python";
+  const born = Date.now();
+  relay.children.set(process.pid, { born, id: "serve" });
+  const rows = [
+    process.pid + " " + (born - 3600000) + " 10000000 10000000 40960000 81920000 0 0\n",   // 创建时刻比登记早 1 小时：复用 pid
+  ];
+  EL.ps = async () => ({ error: null, stdout: rows[0] });
+  const client = await runKeys(["cpu:plugin"]);
+  try {
+    const s1 = await waitSample(client, "cpu:plugin");
+    assert.equal(s1.state, "loading");
+    assert.equal(s1.values.procs, 0, "复用 pid 不进差分基线");
+    EL.probeGen++;
+    await sleep(30);
+    client.refreshNow();
+    const s2 = await waitSample(client, "cpu:plugin", s1.sampledAt);
+    assert.equal(s2.state, "ok");
+    assert.equal(s2.value, 0, "无计时基线：有效 0，不把别的进程的 CPU 算进来");
+    assert.equal(s2.detail.list[0].reused, true, "detail 标出 pid-reused");
+    assert.equal(s2.detail.list[0].rss, null, "复用 pid 的工作集不同样计入");
+  } finally { client.dispose(); elReset(); }
+});
+
+test("win32 助手异常：非零退出 → error helper-failed；退出 0 但解析不出行 → error parse-failed", async () => {
+  EL.platform = "win32";
+  EL.python = "python";
+  relay.children.set(process.pid, { born: Date.now(), id: "serve" });
+  EL.ps = async () => ({ error: { code: 1 }, stdout: "" });
+  const client = await runKeys(["cpu:plugin"]);
+  try {
+    const s = await waitSample(client, "cpu:plugin");
+    assert.equal(s.state, "error");
+    assert.equal(s.reason, "helper-failed");
+  } finally { client.dispose(); elReset(); }
+  relay.children.set(process.pid, { born: Date.now(), id: "serve" });
+  EL.ps = async () => ({ error: null, stdout: "not-a-number-row\n\n" });
+  const client2 = await runKeys(["memory:plugin"]);
+  try {
+    const s2 = await waitSample(client2, "memory:plugin");
+    assert.equal(s2.state, "error", "有存活子进程却一个 pid 都没读到：不冒充「无占用」");
+    assert.equal(s2.reason, "parse-failed");
+  } finally { client2.dispose(); elReset(); }
+});
+
+test("win32 解释器是 Store 存根：退出码 9009（数值 / 字符串两形）→ unavailable no-helper（环境里没有解释器，60s 退避），不是 helper-failed", async () => {
+  for (const code of [9009, "9009"]) {
+    EL.platform = "win32";
+    EL.python = "python";
+    relay.children.set(process.pid, { born: Date.now(), id: "serve" });
+    EL.ps = async () => ({ error: { code }, stdout: "" });
+    const client = await runKeys(["cpu:plugin"]);
+    try {
+      const s = await waitSample(client, "cpu:plugin");
+      assert.equal(s.state, "unavailable", "code " + JSON.stringify(code) + "：存根不是瞬时故障");
+      assert.equal(s.reason, "no-helper", "code " + JSON.stringify(code));
+    } finally { client.dispose(); elReset(); }
+  }
+});
+
+test("win32 真跑：真实 Python 助手 + 忙循环子进程（仅 Windows，非 win32 显式跳过）", { skip: process.platform !== "win32" && "非 Windows：真跑用例按平台跳过" }, async () => {
+  const { spawn } = require("node:child_process");
+  EL.platform = "win32";
+  EL.python = "python";   // 与产品缺省一致（win32 平台默认 python）
+  const child = spawn("python", ["-c", "x = 0\nfor i in range(120 * 1000 * 1000):\n    x += i"], { stdio: "ignore" });
+  child.on("error", () => { });   // spawn 失败是异步 error 事件（tests 规则）：不让它成为未捕获异常
+  relay.children.set(child.pid, { born: Date.now() - 30, id: "busy-loop" });
+  const client = await runKeys(["cpu:plugin", "memory:plugin", "diskIo:plugin"]);
+  try {
+    await sleep(400);   // 让忙循环积累可差的 CPU 时间
+    const s1 = await waitSample(client, "cpu:plugin");
+    assert.equal(s1.state, "loading");
+    assert.equal(s1.values.procs, 1, "真实助手读到登记的子进程");
+    EL.probeGen++;
+    await sleep(300);
+    client.refreshNow();
+    const s2 = await waitSample(client, "cpu:plugin", s1.sampledAt);
+    assert.equal(s2.state, "ok", "真跑差分成立: " + JSON.stringify(s2));
+    assert.ok(s2.value >= 0, "CPU ≥ 0: " + s2.value);
+    assert.ok(s2.values.procs === 1, "创建时间与登记 born 对得上（未被复用守卫剔除）");
+    const mem = await waitSample(client, "memory:plugin");
+    assert.equal(mem.state, "ok");
+    assert.ok(mem.value > 0, "工作集 > 0: " + mem.value);
+    assert.equal(mem.values.procs, 1);
+    EL.probeGen++;
+    await sleep(30);
+    client.refreshNow();
+    const io1 = await waitSample(client, "diskIo:plugin");
+    EL.probeGen++;
+    await sleep(200);
+    client.refreshNow();
+    const io2 = await waitSample(client, "diskIo:plugin", io1.sampledAt);
+    assert.equal(io2.state, "ok", "磁盘 I/O 计数差分成立: " + JSON.stringify(io2));
+  } finally {
+    client.dispose();
+    try { child.kill(); } catch (e) { }
+    relay.children.delete(child.pid);
+    elReset();
+  }
 });
 
 /* ---------- review 01（主进程采集器审查）修复回归 ---------- */

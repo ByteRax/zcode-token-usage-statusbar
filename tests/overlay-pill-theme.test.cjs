@@ -14,6 +14,9 @@ const {
   reset,
   liveProbeBoot,
   liveGeo,
+  openSettingsPanel,
+  withSettings,
+  readSettings,
   choose,
   themes,
   compareSurface,
@@ -81,17 +84,27 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   });
 
   await t.test('default bar adapts counts, folds through the speed cell, and restores independently', async () => {
+    /* 规则 19 信号驱动批（specs/perf-lag-reduction.md）起内嵌形态只按信号对账：直接钳 .zu-main 的内联宽没有
+     * composer/卡片尺寸信号，不再是产品路径（钳了也不重算）。全程改沿真实信号路径——每次改窗格宽度都触发
+     * composer/卡片的 ResizeObserver；目标 .zu-main 宽 = 窗格宽 − 卡片内边距 − 条面固定件（··· 与齿轮），
+     * 两个差值从当前几何一次量得。相邻两次改宽间隔 ≥300ms（> TRACK_OV_MS 250ms）：上一步的对账已经落定，
+     * 每一步都走「信号帧立即对账」，不进 250ms 节流补账链（补账链自身由 tests/overlay-track-geometry.test.cjs
+     * 的假时钟用例锁；本文件「secondary counts」用例按原节奏连发改宽，覆盖的正是补账链）。 */
+    const setWidth = async px => {
+      await delay(300);
+      await b.evaluate(`document.querySelector('#pane-a').style.width = '${px}px'`);
+    };
     await reset(b);
-    await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
+    await setWidth(1100);
     await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-narrow')`, 'wide bar did not restore');
     const full = await b.evaluate(`(() => { const bar = document.querySelector('#pane-a .zusage-root'); return [...bar.querySelectorAll('.zu-secondary')].map(x => x.textContent); })()`);
     assert.ok(full.length >= 3, 'secondary counts exist');
-    await b.evaluate(`document.querySelector('#pane-a').style.width = '420px'`);
+    await setWidth(420);
     await b.waitFor(`document.querySelector('#pane-a .zusage-root').classList.contains('zu-narrow')`, 'narrow bar did not compact');
     const compact = await b.evaluate(`(() => { const bar = document.querySelector('#pane-a .zusage-root'); return { counts: [...bar.querySelectorAll('.zu-secondary')].map(x => [x.textContent, getComputedStyle(x).visibility]), other: document.querySelector('#pane-b .zusage-root').classList.contains('zu-narrow') }; })()`);
     assert.deepEqual(compact.counts.map(x => x[0]), full);
     assert.ok(compact.counts.every(x => x[1] === 'hidden'));
-    await b.evaluate(`document.querySelector('#pane-a').style.width = '220px'`);
+    await setWidth(220);
     /* v357① 探针剥折叠态修复后，220px 是稳定终态：可折叠格全部折进「···」，残部
        （speed+⋯+齿轮）恰好装下——旧断言「此时必须溢出+渐隐」实际骑在折叠↔展开
        震荡的展开相上（探针把已折叠克隆量成全宽装下→shrink 回 0，约 2Hz）。 */
@@ -103,32 +116,41 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
         bar.querySelector('.zu-more').dataset.zuVisible === '1' &&
         m.scrollWidth <= m.clientWidth + 1 && !m.classList.contains('zu-clip');
     })()`, 'narrow bar did not settle fully folded');
-    /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：钳 .zu-main 触发折叠重算（已折叠态的富余按
-       真实内容宽计，失去富余即重算）。速度格是最后候选——先降「极窄」（data-zu-speed-min，仅图标，
-       装得下且富余≥FOLD_HYS 就停），再窄才折进「···」；解除钳制按同一序列回展。旧版本靠钳 48px
-       制造「全折仍溢出→横滚渐隐」已不可达（重算会吸收溢出）。 */
-    const clamp = px => b.evaluate(px ? `document.querySelector('#pane-a .zu-main').style.maxWidth = '${px}px'` : `document.querySelector('#pane-a .zu-main').style.maxWidth = ''`);
-    await clamp(64);
-    await b.waitFor(`(() => {
+    /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：可用宽继续变小触发折叠重算（已折叠态的富余按真实
+     * 内容宽计，失去富余即重算）。速度格是最后候选——先降「极窄」（data-zu-speed-min，仅图标，装得下且富余
+     * ≥FOLD_HYS 就停），再窄才折进「···」；变宽按同一序列回展。 */
+    const chrome = await b.evaluate(`(() => {
+      const bar = document.querySelector('#pane-a .zusage-root'), main = bar.querySelector('.zu-main');
+      return bar.clientWidth - main.clientWidth + document.querySelector('#pane-a').getBoundingClientRect().width - bar.getBoundingClientRect().width;
+    })()`);
+    const mainWidth = () => b.evaluate(`document.querySelector('#pane-a .zu-main').clientWidth`);
+    const squeeze = async (target, message, ready) => {
+      await setWidth(Math.round(target + chrome));
+      await b.waitFor(ready, message);
+      const got = await mainWidth();
+      assert.ok(Math.abs(got - target) <= 3, `squeeze premise: .zu-main is ${got}px, expected ≈${target}px`);
+    };
+    const speedStays = `(() => {
       const bar = document.querySelector('#pane-a .zusage-root'), m = bar.querySelector('.zu-main');
       const speed = m.querySelector('.it[data-zu-key="speed"]');
       return bar.classList.contains('zu-narrow') && !!speed && speed.dataset.zuSpeedMin === '1' && speed.dataset.zuFolded === '0' &&
         [...m.querySelectorAll(':scope > .it')].filter(e => e !== speed).every(e => e.dataset.zuFolded === '1') &&
         m.scrollWidth <= m.clientWidth + 1 && !m.classList.contains('zu-clip');
-    })()`, 'speed cell did not degrade to icon-only before folding');
+    })()`;
+    await squeeze(64, 'speed cell did not degrade to icon-only before folding', speedStays);
     assert.deepEqual(await b.evaluate(`[...document.querySelectorAll('#pane-a .zu-main > .it')].filter(e => e.dataset.zuFolded !== '1').map(e => e.dataset.zuKey)`), ['speed'], 'only the speed cell stays on the bar, icon-only');
-    await clamp(48);
-    await b.waitFor(`(() => { const m = document.querySelector('#pane-a .zu-main'); return [...m.querySelectorAll(':scope > .it')].every(e => e.dataset.zuFolded === '1') && m.scrollWidth <= m.clientWidth + 1; })()`, 'speed cell did not fold when even icon-only leaves no hysteresis slack');
+    /* 仅图标速度格（2.75em，窄档 12px 字号 ≈ 33px）装进 48px 仍有 15px 富余，但不足 FOLD_HYS（24px）：
+     * 迟滞回展环把它折回——「连仅图标都留不出迟滞富余」这一步由 33 < 48 < 33+24 保证 */
+    await squeeze(48, 'speed cell did not fold when even icon-only leaves no hysteresis slack', `(() => { const m = document.querySelector('#pane-a .zu-main'); return [...m.querySelectorAll(':scope > .it')].every(e => e.dataset.zuFolded === '1') && m.scrollWidth <= m.clientWidth + 1; })()`);
     assert.equal(await b.evaluate(`document.querySelector('#pane-a .zu-more').dataset.zuVisible`), '1', 'everything is reachable from the ⋯ menu');
-    await clamp('');
-    await b.waitFor(`(() => {
+    await squeeze(220 - chrome, 'speed cell did not restore after widening', `(() => {
       const bar = document.querySelector('#pane-a .zusage-root'), m = bar.querySelector('.zu-main');
       const speed = m.querySelector('.it[data-zu-key="speed"]');
       const folded = [...m.querySelectorAll(':scope > .it')].filter(e => (e.dataset.zuKey || 'system') !== 'speed');
       return bar.classList.contains('zu-narrow') && !!speed && speed.dataset.zuSpeedMin !== '1' && speed.dataset.zuFolded === '0' &&
         folded.every(e => e.dataset.zuFolded === '1') && m.scrollWidth <= m.clientWidth + 1;
-    })()`, 'speed cell did not restore after unclamping');
-    await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
+    })()`);
+    await setWidth(1100);
     await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-narrow')`, 'wide bar did not restore after folding');
     const restored = await b.evaluate(`(() => { const bar = document.querySelector('#pane-a .zusage-root'); return [...bar.querySelectorAll('.zu-secondary')].map(x => getComputedStyle(x).visibility); })()`);
     assert.ok(restored.every(x => x === 'visible'));
@@ -182,14 +204,16 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     for (const [stored, expected] of [[undefined, 'default'], ['', 'default'], ['invalid', 'default'], ['PILL', 'default'], ['default', 'default'], ['pill', 'pill']]) {
       await reset(b, { stored });
       assert.deepEqual(await themes(b), [expected, expected], `stored theme ${String(stored)}`);
-      const checks = await b.evaluate(`[...document.querySelectorAll('.zu-settings')].map(p => [...p.querySelectorAll('.zu-theme-choice')].filter(x => x.checked).map(x => x.value))`);
-      assert.deepEqual(checks, [[expected], [expected]]);
+      /* 面板关闭态不在文档：逐片经公开路径打开后读选中项 */
+      const checked = `[...document.querySelectorAll('.zu-settings .zu-theme-choice')].filter(x => x.checked).map(x => x.value)`;
+      assert.deepEqual([await readSettings(b, 0, checked), await readSettings(b, 1, checked)], [[expected], [expected]]);
     }
   });
 
   await t.test('theme writes are independent, synchronized across panes, and reversible', async () => {
     await reset(b);
-    await b.evaluate(`document.querySelector('.zu-cn-num').click()`);
+    const clickCnNum = () => withSettings(b, 0, () => b.evaluate(`document.querySelector('.zu-cn-num').click()`));
+    await clickCnNum();
     const ordinaryWrites = await b.evaluate('window.__testWrites');
     assert.ok(ordinaryWrites.length > 0, 'ordinary settings must persist');
     assert.ok(!ordinaryWrites.some(([k]) => k === 'zusage3.theme'), 'ordinary persist must not write theme');
@@ -197,8 +221,9 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     await choose(b, 'pill');
     assert.deepEqual(await themes(b), ['pill', 'pill']);
     assert.deepEqual(await b.evaluate('window.__testWrites'), [['zusage3.theme', 'pill']]);
-    assert.deepEqual(await b.evaluate(`[...document.querySelectorAll('.zu-settings')].map(p => p.querySelector('.zu-theme-choice[value="pill"]').checked)`), [true, true]);
-    await b.evaluate(`document.querySelector('.zu-cn-num').click()`);
+    assert.deepEqual([await readSettings(b, 0, `document.querySelector('.zu-settings .zu-theme-choice[value="pill"]').checked`),
+      await readSettings(b, 1, `document.querySelector('.zu-settings .zu-theme-choice[value="pill"]').checked`)], [true, true]);
+    await clickCnNum();
     assert.equal(await b.evaluate(`localStorage.getItem('zusage3.theme')`), 'pill', 'ordinary persistence must not reset an existing theme');
     await reset(b, { stored: 'pill' });
     assert.deepEqual(await themes(b), ['pill', 'pill'], 'stored preference restores in a new document');
@@ -231,42 +256,51 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     })()`;
     const recheckTurn = `document.querySelector('.zu-settings input[type=checkbox][data-k="turn"]').click()`;
 
+    /* 显示项开关在面板里：整段在打开的面板上操作（面板开着期间档位切换照常生效；compact 切档不关闭设置中心），
+     * 面板内的对齐块读数也在打开态取——关闭态面板不在文档，量不到 */
     await reset(b);
-    await b.evaluate(uncheckSix);
-    assert.deepEqual(await themes(b), ['compact', 'compact']);
-    assert.equal(await b.evaluate(`localStorage.getItem('zusage3.theme')`), 'compact');
-    assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), 'default');
-    assert.ok(await b.evaluate(`[...document.querySelectorAll('.zusage-root')].every(x => getComputedStyle(x).display === 'none')`), '条随精简档隐藏');
-    assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-just-block')).display`), 'none', '对齐设置块随档隐藏');
-    await b.evaluate(recheckTurn);
-    assert.deepEqual(await themes(b), ['default', 'default']);
-    assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), '', '恢复后标记清除');
+    await withSettings(b, 0, async () => {
+      await b.evaluate(uncheckSix);
+      assert.deepEqual(await themes(b), ['compact', 'compact']);
+      assert.equal(await b.evaluate(`localStorage.getItem('zusage3.theme')`), 'compact');
+      assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), 'default');
+      assert.ok(await b.evaluate(`[...document.querySelectorAll('.zusage-root')].every(x => getComputedStyle(x).display === 'none')`), '条随精简档隐藏');
+      assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-settings .zu-just-block')).display`), 'none', '对齐设置块随档隐藏');
+      await b.evaluate(recheckTurn);
+      assert.deepEqual(await themes(b), ['default', 'default']);
+      assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), '', '恢复后标记清除');
+    });
 
     await reset(b);
     await choose(b, 'pill');
-    await b.evaluate(uncheckSix);
-    assert.deepEqual(await themes(b), ['compact', 'compact']);
-    assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), 'pill', '药丸来源被记录');
-    await b.evaluate(recheckTurn);
-    assert.deepEqual(await themes(b), ['pill', 'pill'], '重开格子恢复药丸');
+    await withSettings(b, 0, async () => {
+      await b.evaluate(uncheckSix);
+      assert.deepEqual(await themes(b), ['compact', 'compact']);
+      assert.equal(await b.evaluate(`localStorage.getItem('zusage3.autoCompact')`), 'pill', '药丸来源被记录');
+      await b.evaluate(recheckTurn);
+      assert.deepEqual(await themes(b), ['pill', 'pill'], '重开格子恢复药丸');
+    });
   });
 
   await t.test('horizontal alignment: three choices, default-theme-only, right packs via first-child auto margin (v226)', async () => {
     await reset(b);
+    const pickJust = value => withSettings(b, 0, () => b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="${value}"]').click()`));
     const firstMargin = `getComputedStyle(document.querySelector('.zusage-root .zu-main').firstElementChild).marginLeft`;
     const betweenMargin = await b.evaluate(firstMargin);
     assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zusage-root .zu-main')).justifyContent`), 'space-between', '缺省均分');
-    await b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="start"]').click()`);
+    await pickJust('start');
     assert.equal(await b.evaluate(`localStorage.getItem('zusage3.barJust')`), 'start');
     // Chrome 158（本机系统 Chrome 158.0.8127.37）起 getComputedStyle 把 justify-content: flex-start 序列化成
     // 'flow-start'（CSS Box 演进后的同义别名，语义相同）：两种写法都接受，不再锁死一种序列化。
     const justifyStart = await b.evaluate(`getComputedStyle(document.querySelector('.zusage-root .zu-main')).justifyContent`);
     assert.ok(['flex-start', 'flow-start'].includes(justifyStart), `justify-content: ${justifyStart}`);
+    /* 对齐设置块在面板里：打开后读它在当前档位下的显隐 */
+    const justBlockShown = () => readSettings(b, 0, `getComputedStyle(document.querySelector('.zu-settings .zu-just-block')).display !== 'none'`);
     await choose(b, 'pill');
-    assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-just-block')).display`), 'none', '药丸档隐藏设置块');
+    assert.equal(await justBlockShown(), false, '药丸档隐藏设置块');
     await choose(b, 'default');
-    assert.notEqual(await b.evaluate(`getComputedStyle(document.querySelector('.zu-just-block')).display`), 'none', '切回默认设置块重现');
-    await b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="end"]').click()`);
+    assert.equal(await justBlockShown(), true, '切回默认设置块重现');
+    await pickJust('end');
     /* 夹具默认载荷下条面可能超宽（无自由空间时 auto margin 按规范归 0，溢出态三种对齐视觉等价——
      * 这正是居右不用字面 flex-end 要保的溢出方向正确性）；flex-basis 强制 2000px 制造自由空间，
      * 摆脱字体度量差异做确定性断言（width 会被 flex:1 1 auto 收缩吃掉，必须动 flex） */
@@ -274,7 +308,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const endMargin = await b.evaluate(firstMargin);
     await b.evaluate(`document.querySelector('.zusage-root .zu-main').style.flex = ''`);
     assert.notEqual(endMargin, betweenMargin, '居右=首格 margin-left:auto 右聚拢');
-    await b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="between"]').click()`);
+    await pickJust('between');
     assert.equal(await b.evaluate(firstMargin), betweenMargin, '回均分后恢复原分布');
     assert.equal(await b.evaluate(`localStorage.getItem('zusage3.barJust')`), 'between');
   });
@@ -1141,21 +1175,33 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
 
   await t.test('reinjection removes the previous generation and leaves no duplicate handlers', async () => {
     await reset(b, { stored: 'pill' });
+    /* 旧代两片面板的引用只能在打开时接住（关闭态不在文档）；第 0 片接着保持打开去重注入——
+     * 「重注入摘掉旧代打开着的面板」才量得出来；新代各自的齿轮打开的必须是两个互不相同的新节点 */
+    await b.evaluate('window.__oldPanels = []; window.__newPanels = []');
+    const grabPanel = () => b.evaluate(`window.__oldPanels.unshift(document.querySelector('.zu-settings'))`);
+    await withSettings(b, 1, grabPanel);
+    await openSettingsPanel(b, 0);
+    await grabPanel();
     await b.evaluate(`window.__oldBars = [...document.querySelectorAll('.zusage-root')]; window.__oldGeneration = window.__zusageGen; window.__zusageOverlay = false;`);
     await b.evaluate(overlay);
     await b.waitFor(`document.querySelectorAll('.zusage-root').length === 2 && [...document.querySelectorAll('.zusage-root')].every(b => getComputedStyle(b).display !== 'none')`);
     const clean = await b.evaluate(`({ generation: window.__zusageGen, previous: window.__oldGeneration,
-      oldConnected: window.__oldBars.map(b => b.isConnected), panels: document.querySelectorAll('.zu-settings').length })`);
+      oldConnected: window.__oldBars.map(b => b.isConnected), oldPanelsConnected: window.__oldPanels.map(p => p.isConnected) })`);
     assert.ok(clean.generation > clean.previous);
     assert.deepEqual(clean.oldConnected, [false, false]);
-    assert.equal(clean.panels, 2);
+    assert.deepEqual(clean.oldPanelsConnected, [false, false], 'the old generation leaves no panel behind, not even the open one');
+    for (const i of [0, 1]) await withSettings(b, i, () => b.evaluate(`window.__newPanels.push(document.querySelector('.zu-settings'))`));
+    assert.deepEqual(await b.evaluate(`({ two: window.__newPanels.length === 2 && window.__newPanels[0] !== window.__newPanels[1],
+      noneOld: window.__newPanels.every(p => !window.__oldPanels.includes(p)) })`), { two: true, noneOld: true });
     assert.deepEqual(await themes(b), ['pill', 'pill']);
     await b.evaluate('window.__testWrites.length = 0');
     await choose(b, 'default');
     assert.deepEqual(await themes(b), ['default', 'default']);
     assert.deepEqual(await b.evaluate('window.__testWrites'), [['zusage3.theme', 'default']]);
+    /* 关闭态面板本就不在文档：开着面板释放，才量得出 dispose 把它（连同遮罩）摘干净 */
+    await openSettingsPanel(b, 0);
     await b.evaluate('window.__zusageDispose()');
-    assert.equal(await b.evaluate(`document.querySelectorAll('.zusage-root, .zu-settings').length`), 0);
+    assert.equal(await b.evaluate(`document.querySelectorAll('.zusage-root, .zu-settings, .zu-settings-backdrop').length`), 0);
   });
 });
 
@@ -1430,9 +1476,11 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
       await b.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
     };
     await click(`window.__highspeedBar.querySelector('.zu-gear')`);
-    await b.waitFor(`document.querySelectorAll('.zu-settings')[1].classList.contains('open')`, 'highspeed settings did not open');
-    await click(`document.querySelectorAll('.zu-settings')[1].querySelector('.zu-navitem[data-sec="display"]')`);
-    await click(`document.querySelectorAll('.zu-settings')[1].querySelector('.zu-theme-choice[value="default"]')`);
+    /* 打开的面板是文档里唯一在档的一片（关闭态不在文档）：在档面板按「那一片」取，不按实例序下标；
+     * 后面对 __highspeedBar 的主题断言证明开的是 highspeed 这一片 */
+    await b.waitFor(`document.querySelectorAll('.zu-settings.open').length === 1`, 'highspeed settings did not open');
+    await click(`document.querySelector('.zu-settings').querySelector('.zu-navitem[data-sec="display"]')`);
+    await click(`document.querySelector('.zu-settings').querySelector('.zu-theme-choice[value="default"]')`);
     await b.waitFor(`window.__highspeedBar.dataset.zusageTheme === 'default'`, 'real theme selection did not switch to default');
     await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
     await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
@@ -1471,6 +1519,9 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     await modalBrowser.waitFor(`document.querySelector('.zu-settings').classList.contains('open')`, 'real click did not open plugin settings');
     const fixture = await modalBrowser.evaluate(`(() => {
       window.__modalBars = [...document.querySelectorAll('.zusage-root')];
+      /* 打开态面板的引用：宿主模态出现后面板被关闭并整树脱离文档（specs/settings-center-v2.md §4），
+       * 关闭态只能凭引用判——document.querySelector 此时查不到 */
+      window.__modalPanel = document.querySelector('.zu-settings');
       const backdrop = document.createElement('div');
       backdrop.id = 'host-modal-backdrop';
       backdrop.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.45)';
@@ -1483,8 +1534,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
       dialog.style.cssText = 'position:fixed;left:500px;top:80px;width:200px;height:120px;z-index:101;background:white';
       document.body.appendChild(dialog);
       const r = backdrop.getBoundingClientRect(), dr = dialog.getBoundingClientRect();
-      return { settingsOpen: document.querySelector('.zu-settings').classList.contains('open'),
-        settingsRole: document.querySelector('.zu-settings').getAttribute('role'),
+      return { settingsOpen: window.__modalPanel.classList.contains('open'),
+        settingsRole: window.__modalPanel.getAttribute('role'),
         dialogRole: dialog.getAttribute('role'), dialogVisible: dr.width > 0 && dr.height > 0,
         backdropWidth: r.width, backdropHeight: r.height, viewportWidth: innerWidth, viewportHeight: innerHeight,
         backdropOpacity: getComputedStyle(backdrop).backgroundColor };
@@ -1494,11 +1545,12 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     assert.equal(fixture.backdropHeight, fixture.viewportHeight);
     await modalBrowser.waitFor(`window.__modalBars.every(bar => getComputedStyle(bar).display === 'none')`, 'host alertdialog did not hide all bars');
     const hidden = await modalBrowser.evaluate(`({ visible: window.__modalBars.map(bar => getComputedStyle(bar).display !== 'none'),
-      settingsOpen: document.querySelector('.zu-settings').classList.contains('open'),
+      settingsOpen: window.__modalPanel.classList.contains('open'), settingsInDoc: window.__modalPanel.isConnected,
       hostOpen: !!document.querySelector('#host-alertdialog'), backdrop: !!document.querySelector('#host-modal-backdrop') })`);
     assert.ok(hidden.hostOpen && hidden.backdrop, JSON.stringify(hidden));
     assert.deepEqual(hidden.visible, [false, false], `host alertdialog must hide both bars: ${JSON.stringify(hidden)}`);
     assert.equal(hidden.settingsOpen, false, 'hidden bar must close its plugin settings panel');
+    assert.equal(hidden.settingsInDoc, false, 'a closed settings panel is detached from the document');
     await modalBrowser.evaluate(`document.querySelector('#host-alertdialog').remove(); document.querySelector('#host-modal-backdrop').remove();`);
     await modalBrowser.waitFor(`window.__modalBars.every(bar => bar.isConnected && getComputedStyle(bar).display !== 'none')`, 'bars did not return after host alertdialog closed');
   });

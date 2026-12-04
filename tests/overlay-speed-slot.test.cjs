@@ -1076,8 +1076,8 @@ test('接线锁：tooltip 读真实视图、探针剥离、菜单读全称、折
   assert.ok(source.includes('if (probeSpLabel && !probeSpLabel.textContent) probeSpLabel.textContent = "占位";'), '探针给完成态的空标签填占位：整条选档恒按有状态词的档位占位量，不随完成态升降档');
   /* 窄档真实空位：只在默认样式的窄档、既有 250ms 检查里判定；空位不含速度格自身；升档带 FOLD_HYS、保持只需装得下；切主题摘除 */
   const roomyAt = source.indexOf('var speedRoomy = false;');
-  assert.ok(roomyAt > source.indexOf('if (state.theme === "default" && main.clientWidth > 0 && Date.now() - narrowCheckAt >= 250)') && roomyAt < source.indexOf('var rightClip = state.theme === "default" && main.scrollLeft', roomyAt), '真实空位判定在 250ms 窄宽检查块内');
-  assert.ok(source.includes('if (shrink === 2 && speedRoomOthers > 0) {\n            var speedCell = main.querySelector(".it.zu-speed");'), '只在窄档、且探针已量到其它格窄面宽时判定');
+  assert.ok(roomyAt > source.indexOf('if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250)') && roomyAt < source.indexOf('var rightClip = state.theme === "default" && main.scrollLeft', roomyAt), '真实空位判定在 250ms 窄宽检查块内');
+  assert.ok(source.includes('if (shrink === 2 && speedRoomOthers > 0) {\n          var speedCell = main.querySelector(".it.zu-speed");'), '只在窄档、且探针已量到其它格窄面宽时判定（信号驱动批：探针段移入 trackOverflowPass，缩进 -2）');
   assert.ok(source.includes('var speedLeft = room - speedRoomOthers;'), '空位 = 容器宽 − 其它格未折叠时的窄面宽（探针量得，不看当前折叠后的宽）');
   assert.ok(source.includes('speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);'), '探针第三档：窄档总宽减去速度格自己的紧凑占位');
   assert.ok(!source.includes('speedLeft = room - (zuBarContentWidth()'), '空位不读其它格当前占的宽（折叠后会变大，与回展互相触发）');

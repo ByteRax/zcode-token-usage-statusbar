@@ -806,3 +806,30 @@ test('dispose：断开观察器、清滚动定时器与待锚任务', () => {
   assert.equal(w.sb.zuArchPending, null);
   assert.ok(w.cleared.includes(scrollT), '滚动定时器应被清');
 });
+
+test('WDA-91：菜单开着热重载——旧代残留项原位替换为本代（锚定不再写进停摆闭包）', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  const m = makeMenu(w.doc, { id: 3, project: { id: 'proj-gen' } });
+  w.sb.zuArchBoot();
+  const stale = menuItemOf(w);
+  assert.ok(stale, '预置：本代项已注入');
+  stale.setAttribute(GEN_ATTR, String(Number(stale.getAttribute(GEN_ATTR)) - 1));   // 模拟热重载后的旧代残留
+  w.sb.zuArchSync();
+  const items = m.menu.querySelectorAll('[' + MENU_ATTR + ']');
+  assert.equal(items.length, 1, '旧代项被原位替换，不重复');
+  assert.equal(items[0].getAttribute(GEN_ATTR), buttonsOf(w)[0].getAttribute(GEN_ATTR), '菜单项代际与工具栏按钮同代');
+  assert.notEqual(items[0], stale, '换成了新代项');
+  assert.equal(items[0].getAttribute(MENU_PROJ_ATTR), 'proj-gen', '替换项仍带同源 id');
+  assert.equal(items[0].nextElementSibling, m.pin, '位置语义保持');
+});
+
+test('WDA-91：dispose 连本代菜单项一起摘', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  makeMenu(w.doc, { id: 4, project: { id: 'proj-dispose' } });
+  w.sb.zuArchBoot();
+  assert.ok(menuItemOf(w), '预置：菜单项已注入');
+  w.sb.zuArchDispose();
+  assert.equal(menuItemOf(w), null, '本代菜单项随 dispose 摘除');
+});

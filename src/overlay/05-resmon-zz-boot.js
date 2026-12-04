@@ -242,6 +242,9 @@
         topSync: function () { zuRcTopSync(); },
         mounted: function () { return zuRcMounted(); },
         patches: function () { return typeof zuPatchStatus === "function" ? zuPatchStatus() : null; },
+        /* 只读适用性探测（specs/perf-patches.md §D）：按需调用，绝不安装/包装/写属性/改配置；
+         * 主会话真机验收前经 Runtime.evaluate 调它取全部补丁的 {patchId, applicable, detail}。 */
+        patchProbes: function () { try { return typeof zuPatchProbesAll === "function" ? zuPatchProbesAll() : null; } catch (ePr) { return null; } },
         conflict: function () { return typeof zuPatchConflict === "function" ? zuPatchConflict() : null; },
         perf: function () { return zuRcStorePerf(); },
         report: function () { return typeof zuRcReportText === "function" ? zuRcReportText() : null; },

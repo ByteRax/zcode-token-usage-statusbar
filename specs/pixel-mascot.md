@@ -28,7 +28,7 @@
 - **挂载锚点与全高度拖拽 / 5 层叠叠乐**：
   - 锚定在输入卡片容器（`.chat-composer-input-surface` 或 `[data-composer-layout]`）顶部边缘（`position: absolute; bottom: 100%; left: 14px; right: 14px`），`pointer-events: none` 舞台容器 + `pointer-events: auto` 角色节点，确保不阻挡输入和滚动；
   - 舞台根 `.zu-mascot-stage` 显式标注 `-webkit-app-region: no-drag`；
-  - **问询面板让位（v566）**：问询/权限确认面板卡（`[data-elicitation-dialog-card]`，v408 锚点）弹出在输入卡上方时，舞台在 250ms 节流检查内跳到面板顶上方 4px（`bottom: calc(100% + lift)`，groundY 与既有队列/胶囊让位同一套），宠物站在问题上沿、不遮挡提问文字；面板消失回落。多分栏取与输入卡水平重叠的最低可见卡；水平不重叠的面板不影响舞台。面板顶逼近窗口顶（<56px，与队列让位同阈值）时经 `zuMascotCheckPolite` 置 `data-polite="hide"` 隐藏舞台；
+  - **问询面板让位（v566）**：问询/权限确认面板卡（`[data-elicitation-dialog-card]`，v408 锚点）弹出在输入卡上方时，舞台在舞台几何缓存失效后（ResizeObserver 触发或 1s 兜底对账，见「调度预算与几何缓存」）跳到面板顶上方 4px（`bottom: calc(100% + lift)`，groundY 与既有队列/胶囊让位同一套），宠物站在问题上沿、不遮挡提问文字；面板消失回落。多分栏取与输入卡水平重叠的最低可见卡；水平不重叠的面板不影响舞台。面板顶逼近窗口顶（<56px，与队列让位同阈值）时经 `zuMascotCheckPolite` 置 `data-polite="hide"` 隐藏舞台；
   - 向上拖拽可达输入卡顶部至窗口顶缘（`minY = -(sr.bottom - 56)`），松手后检测下方是否有同水平范围伙伴：若目标塔高 `< 5` 层，则稳稳叠到目标头顶组成高塔（最多 **5 层**），下方伙伴被拖走时上方顺滑落回地面并触发挤压回弹（`squash`）。
 - **小紫猫彩虹极光（Chroma）与 11 款昼夜像素摆件**：
   - **彩虹极光**：当舞台叠成 **≥ 3 层高塔**、4 连击挠痒痒小紫猫或预览「彩虹极光」态时，Gemini 猫（小紫猫）披上流动彩虹极光色；
@@ -49,8 +49,44 @@
   - **礼貌满分（自动避让）**：当输入卡上方出现 `/` 命令菜单、@ 提及弹窗（`[role="listbox"]`、`[role="option"]`、`[data-testid="slash-command-menu"]`）或问答确认卡片（`[data-testid="interaction-takeover-card"]`、`[data-testid="side-question-panel"]`）时，舞台自动平滑隐去避让，不遮挡按钮或菜单。
 - **性能与 UI 一致性约束**：
   - `05-pixel-mascot.js` 顶层零副作用，随 `spawnInstance` 末尾 `zuMascotBoot()` 启动，`disposeOverlay` 中调用 `zuMascotDispose()` 彻底回收；
-  - 帧循环仅使用单一 `setTimeout` 自续约（`100ms`），**不使用 `setInterval(`**；`document.hidden` 时立即停拍，切回可见后自然恢复；
+  - 帧循环仅使用单一 `setTimeout` 自续约（基拍 `100ms`，v587 起全体舞台几何隐藏且无预览时降为 `1000ms` 并按拍补齐 `zuMascotTickIdx`），**不使用 `setInterval(`**；`document.hidden` 时立即停拍，切回可见后自然恢复；
   - 全部 CSS 与颜色遵循 `00-ui-a` 设计 Token，通过 `scripts/check_ui_consistency.py --check`。
+
+## 调度预算与几何缓存（v587）
+
+舞台调度把每帧成本花在「确实有可见变化」的时刻。观感红线是**动画帧推进的时序不变**：原生宠精灵图逐拍换帧（主宠尾/耳 `tickIdx%4`、迷你蟹 `tickIdx%2`、呼吸每 6 拍、摆件火光 `tickIdx%6`），因此**可见舞台保持 100ms 基拍整帧渲染，不跳拍**；降频空间在不产生可见变化的舞台（几何隐藏/菜单隐藏）与不产生位移的物理帧。
+
+### 物理 rAF 环（zuMascotPhysTick / zuMascotArmPhys）
+
+- `zuMascotStepPhysics` 的 `keep` 返回语义：任一演员处于 `thinkingMove` 进行中、`floorJump` 未落地或 `flying`（抛掷/互跳空中，含重力积分）即 `true`；全部落定返回 `false`，rAF 环随之停摆并归零 `zuMascotPhysLastTs`。
+- 拉环门：`zuMascotArmPhys` 仅当 `zuMascotPhysPending()`（任一 composer/自由/预览演员 `flying || floorJump || thinkingMove`）才注册 rAF；全体静止时拉环是空操作，不允许「先拉起再空步进一帧再停」的空转环。**Pet 3.0 合入后（specs/smart-pet-physics.md）判据是并集**：另计入 `dragging && springMode`（弹簧拖拽）、`squashAt`（挤压）与残余速度 `|vx|+|vy| > 0.05`——只认原有三种运动态会把弹簧拖拽 / 挤压 / 惯性滑行挡在环外，一帧都不走（`tests/overlay-mascot-tick-budget.test.cjs`「Pet 3.0 运动态也过静止门」）。步进预算对 Pet 3.0 物理同样生效（拖拽中豁免，弹簧跟随仍是每帧）。
+- 步进预算：运动中至多 30 步/秒（间隔 <33ms 的 rAF 帧跳过步进、只续约下一帧）；任一演员拖拽中豁免、保持每帧。物理按 dt 缩放（封顶 40ms），跳帧不改变 `floorJump`（墙面时钟）与抛掷落地的时刻；`floorJump`/`thinkingMove` 的进度读 `Date.now()`，与步进频率无关。
+- 重新拉起点：状态相位变化（`zuMascotStartThinkingMove`）、受外力（松手抛掷、迷你蟹互跳、跨区 `zuMascotStartFloorJump`）、窗口切回可见（`zuMascotOnVisible` 对 pending 运动补拉）。
+- 物理环内的舞台宽度读 `rec.geo.stageW` 缓存（由几何重读与 ResizeObserver contentRect 维护），不再每帧 `clientWidth` 强制布局；缓存缺失时回退现读。
+
+### 舞台几何缓存（zuMascotAdjustStage / zuMascotFreeBounds）
+
+- 每舞台一份 `rec.geo`（`dirty`/`hr`/`hrAt`/`scopeEl`/`stageW`/`ro`），由 `zuMascotGeoAttach` 惰性创建：可用时单个 `ResizeObserver` 观察舞台、宿主与 composer scope（队列/状态行的出现消失改变 scope 高度，从而触发 RO）；回调只置 `dirty` 并提前唤醒节拍（`zuMascotNudgeTick`），绝不在回调里读布局。ResizeObserver 不可用时退化为纯 1s 兜底。
+- `zuMascotAdjustStage` 重读触发：`geo.dirty`、或距上次重读 ≥`ZU_MASCOT_GEO_RECHECK_MS`（1000ms）兜底对账；拖拽/飞行中维持原 lift 提前返回（不变）。原 250ms 节流撤除。
+- `zuMascotFreeBounds` 的宿主矩形 `hr` 按 `rec.geo` 缓存：`dirty` 或 ≥1s 兜底时重读；拖拽 onMove 与初始布局/缩放重钳位消费缓存，不再每次 pointermove 强制布局。
+- 归属与回收：`rec.geo.ro` 随舞台生命周期在 `zuMascotRecGeoDispose` 断开——Tick 的失连清扫、`zuMascotDisposeCore`、`zuMascotFreeRemove`、`zuMascotStopPreview` 四处出口都调用。
+
+### 外层节拍降频（zuMascotTick）
+
+- 可见舞台：每拍整帧渲染（含 `zuMascotCheckPolite`），动画帧推进不变。
+- 几何隐藏舞台（`rec.liftHidden` 且 `data-polite="hide"`）：静默——整帧渲染仅在 `geo.dirty` 或距上次整帧 ≥1s 时执行；RO 失效即下一拍恢复整帧。
+- 菜单/问答卡隐藏舞台（`data-polite="hide"` 且非 liftHidden）：每拍只跑廉价 `zuMascotCheckPolite`（无强制布局；仅贴顶问询卡在 DOM 时读矩形，保证菜单关闭 ≤1 拍恢复），≥1s 兜底整帧。
+- 全体舞台都处于几何隐藏且无预览/自由舞台时，外层 tick 降为 1000ms，并以 `zuMascotTickDebt` 把跳过的拍数一次性补进 `zuMascotTickIdx`（mod30/呼吸/摆件相位与墙面时钟对齐）；长拍在途时 `zuMascotNudgeTick` 清债提前唤醒；长拍在途时页面转为隐藏则欠账一并作废（隐藏早退同时清 `zuMascotQuietNext` 与 `zuMascotTickDebt`，恢复可见由 OnVisible 从基拍重新调度，首拍不得一次 +10 跳相位）。
+
+### 诊断与验收
+
+- `window.__zusageDiag.pet`（zuPetDiagState）口径不变：`ticks`/`draws`/`lastTickAt` 仍归 sprite 动画器原地更新，本节不新增字段、不替换对象引用。
+- 验收（tests/overlay-mascot-tick-budget.test.cjs）：
+  1. 全体演员静止：拉环被拒，连续 120 帧物理步进 0 次、rAF 环不驻留；
+  2. 运动中：物理步进 ≤30 次/秒；拖拽中不受限；同一时间线上 `floorJump`/`thinkingMove` 的落定时刻与位置和步进频率无关；
+  3. 相位变化/受外力/切回可见：物理环下一帧重新拉起；
+  4. 舞台尺寸变化（RO 触发）：下一拍重读几何并重新钳位；静止舞台几何读取 ≤1 次/秒；
+  5. dispose/换代：RO 全部断开、无残留 rAF/定时器，重新 Boot 可用。
 
 ## 4. 验收场景
 
@@ -84,7 +120,7 @@
 - 当前输入框的 `composer-status-row` 显示状态按钮时，横向与可见按钮组重叠的宠物落到按钮上缘上方，左右空白处的宠物落到输入卡顶缘。判断时计入宠物宽度，避免停在边界时盖住按钮。默认停靠点仍在按钮组上方，可在整条输入卡宽度内拖放。
 - 松手、抛掷落地及自动走动都按所在位置选择落地高度。叠塔沿用底层宠物所在区域的高度。拖拽或抛掷期间保持当前舞台坐标基准，结束后重新对账，不移动手动摆放的横向位置。
 - 宠物自动走到两种高度的交界时，上台先跃起再越过按钮边缘，下台先跳离按钮再下落。落地有短暂回弹，随后继续走动。跳跃中可直接抓住宠物。系统开启「减少动态效果」时不播放跨区跳跃。
-- 按钮隐藏、换行、移除或窗口几何变化后，按 250ms 节流重新测量当前输入框。上方空间不足时沿用隐藏策略，菜单和问答卡避让仍优先。预览舞台仍使用原有单一地面。药丸状态条按最后一个宿主子元素识别附件错误，跳过宠物舞台。
+- 按钮隐藏、换行、移除或窗口几何变化后，在舞台几何缓存失效（ResizeObserver 触发或 1s 兜底对账，见「调度预算与几何缓存」）时重新测量当前输入框。上方空间不足时沿用隐藏策略，菜单和问答卡避让仍优先。预览舞台仍使用原有单一地面。药丸状态条按最后一个宿主子元素识别附件错误，跳过宠物舞台。
 
 ## 第三方宠物与新增交互
 

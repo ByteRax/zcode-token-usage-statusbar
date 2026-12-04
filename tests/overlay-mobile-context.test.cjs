@@ -276,9 +276,9 @@ test('mounted mobile empty bar keeps its original gear/settings and restores com
   assert.equal(bar.classList.contains('zu-compact'), false);
   const main = bar.querySelector('.zu-main'), gear = bar.querySelector('.zu-gear');
   assert.match(main.innerHTML, /等待当前会话/);
-  const panel = h.body.children.find(e => /zusage-panel/.test(e.className || '') && !/sub/.test(e.className || ''));
-  panel.querySelector('.zu-navitem[aria-current="page"]').focus = () => {};
   for (const fn of gear.listeners.get('click') || []) fn({ stopPropagation() {} });
+  const panel = h.body.children.find(e => /zusage-panel/.test(e.className || '') && !/sub/.test(e.className || ''));
+  assert.ok(panel, '打开路径后面板挂回 body（关闭态不在文档）');
   assert.equal(panel.classList.contains('open'), true);
   const ready = frame({ taskId: 'sid_a', row: numbers(11), today: numbers(22) });
   h.window.__zusageUpdate(ready);

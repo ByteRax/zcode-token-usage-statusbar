@@ -1229,7 +1229,8 @@
     }
     function render(d) {
       if (typeof zuHbReg === "function") zuHbReg();   // 首渲染补登记隐藏启动时的唤醒钩子（api 此时已赋值）
-      trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变），不等 100ms 兜底
+      /* 规则 19 信号驱动批：置脏挪到下方 didRebuild 分支——条面真正重建（内容签名变化）才触发下一帧
+       * 几何段；内容未变的泵帧/心跳不再触发（宽度与溢出只随重建变化）。 */
       /* v262：只有真实快照帧才更新共享数据。空对象兜底渲染（实例 spawn 首渲染/桥空窗的
        * `render(state.data || {session:{},...})`）若覆盖 state.data，会把统一轮表连同整帧
        * 抹掉——下一次 hover 的整条渲染读不到 speed_history，走 fb-html 旧版整卡（v261
@@ -1380,6 +1381,7 @@
         lastHtml = h.s;
         main.innerHTML = h.s;
         foldDirty = true;
+        trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变）
       }
       var els = main.querySelectorAll(".it");
       for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;

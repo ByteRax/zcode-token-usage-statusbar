@@ -6,7 +6,7 @@
 
 - 坐标 CSS px（窗口/舞台相对）；速度 px/s；时间秒；事件样本毫秒。物理/轨迹时钟 `zuMascotPhysNow()`：`perfMs`/`performance.now` 优先，回退 `Date.now()`（夹具可控）。
 - **核心层（`05-pet-physics-core.js`）一律 px / px/s / 秒**。运行时既有飞行字段 `vx/vy` 是 px/16.6ms-tick（钉住测试 `overlay-pixel-mascot.test.cjs` "pets land at button height…" 直接以 `vy=32` 驱动飞行），属于**适配器保留单位**：核心层出入参在边界换算（1 px/tick = 60.24 px/s），不得把 tick 速度直接当 px/s 使用。
-- 唯一动态调度 = 现有 rAF `zuMascotPhysTick`：「弹簧跟随 / 飞行 / 弹弓飞行 / 碰撞未静止 / 挤压缩放未结束」任一存在才 arm，全部静止即 cancel；dt 钳 4..50ms、飞行子步上限 8（每子步位移 ≤12px），不追赶隐藏期间时间（arm 时 `PhysLastTs=0` 重置）。无 rAF 环境沿用 `zuMascotRenderStage` 的同步分支（每拍直调 `zuMascotStepPhysics`，测试夹具无 rAF）。
+- 唯一动态调度 = 现有 rAF `zuMascotPhysTick`：「弹簧跟随 / 飞行 / 弹弓飞行 / 碰撞未静止 / 挤压缩放未结束」任一存在才 arm，全部静止即 cancel；dt 钳 4..40ms（封顶值随主线「调度预算与几何缓存」，specs/pixel-mascot.md「物理 rAF 环」——同一条链还带来运动中至多 30 步/秒的预算，任一演员拖拽中豁免、弹簧跟随保持每帧；拉环门的运动态判据是该规格三种与本节几种的并集）、飞行子步上限 8（每子步位移 ≤12px），不追赶隐藏期间时间（arm 时 `PhysLastTs=0` 重置）。无 rAF 环境沿用 `zuMascotRenderStage` 的同步分支（每拍直调 `zuMascotStepPhysics`，测试夹具无 rAF）。
 - 100ms 主循环不写处于动态体（拖拽弹簧中 / flying / physBusyUntil 未到期）的位置；transform 单点写：拖拽/飞行/碰撞期间由物理步写，手势按压期（直跟/弹弓拉线）由指针事件写，两态互斥。
 
 ## 2. 纯函数契约（`05-pet-physics-core.js`，顶层零副作用）

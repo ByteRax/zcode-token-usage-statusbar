@@ -1445,7 +1445,13 @@ function rcEvReadMs() {
 }
 /* ---------- 插件自有子进程归属：中继登记（inject-main 的 spawn 点 track / 退出 untrack）+ 探针。
  * macOS：ps pcpu 是衰减均值不是窗口差分 → quality partial；Linux：/proc utime+stime tick 差分
- * （measured 窗口）+ VmRSS；Windows 无可靠归属 → unavailable。进程消失即从 relay 摘除。 */
+ * （measured 窗口）+ VmRSS；Windows：内嵌 Python ctypes 助手一次读 GetProcessTimes（CPU 累计
+ * 100ns）+ GetProcessMemoryInfo（工作集 / PrivateUsage）+ GetProcessIoCounters（传输字节），
+ * 每拍一个 -c 子进程（不复用 macOS 常驻 worker：那个机制与 proc_pid_rusage 助手源、单请求等待
+ * 槽绑定，与 io 组 diskIo:electron worker 并发争用；specs/resource-metrics.md §4 插件范围平台差异）。
+ * Windows 的 PID 会被复用：助手输出内核创建时间，与登记 born 比对（±5s 容差：登记发生在 spawn
+ * 返回后的毫秒级窗口，另留调度与计时粒度裕量），对不上按 pid-reused 跳过并标 detail。进程消失即
+ * 从 relay 摘除。 */
 function rcPlatformOf(ctx) { return RC_EL.platform || ctx.platform || process.platform; }
 function rcPluginKids() {
   const relay = rcRelay();
@@ -1496,7 +1502,7 @@ function rcPlugParseIoBytes(txt) {
   const r = /^read_bytes:[ \t]*([0-9]+)/m.exec(String(txt || "")), w = /^write_bytes:[ \t]*([0-9]+)/m.exec(String(txt || ""));
   return r && w ? { read: Number(r[1]), write: Number(w[1]) } : null;
 }
-/* 同拍探针共享（与 getAppMetrics 同纪律）：ps / /proc 每拍只探一次，cpu/memory/processes:plugin 共用 */
+/* 同拍探针共享（与 getAppMetrics 同纪律）：ps / /proc / win32 助手每拍只探一次，cpu/memory/diskIo:plugin 共用 */
 async function rcPluginProbe(now) {
   const kids = rcPluginKids();
   const platform = RC_EL.platform || process.platform;
@@ -1506,7 +1512,7 @@ async function rcPluginProbe(now) {
   const cached = RC_EL.probe;
   if (cached && cached.gen === gen && cached.pidsKey === pidsKey && cached.platform === platform
     && typeof cached.at === "number" && (at - cached.at) <= RC_EL_WINDOW_MS) return cached;
-  const probe = { at, gen, pidsKey, platform, kids, procs: new Map(), failed: false };
+  const probe = { at, gen, pidsKey, platform, kids, procs: new Map(), failed: false, helperState: "", helperReason: "", reused: [] };
   if (kids.length && platform === "darwin") {
     const args = ["-o", "pid=,pcpu=,rss=,etime=", "-p", pidsKey];
     const res = RC_EL.ps ? await RC_EL.ps("ps", args, 4000) : await runCmd("ps", args, 4000);
@@ -1523,6 +1529,22 @@ async function rcPluginProbe(now) {
       const rssKB = statusTxt ? rcPlugParseStatusRss(statusTxt) : null;
       if (ticks !== null || rssKB !== null) probe.procs.set(kid.pid, { pid: kid.pid, ticks, rssKB });
     }
+  } else if (kids.length && platform === "win32") {
+    const res = await rcElRun(await rcPythonCmd(), ["-B", "-I", "-c", RC_PY_WINPROBE, pidsKey], 4000);
+    if (res && res.error) {
+      const code = res.error && res.error.code;
+      if (code === "ENOENT" || code === 3 || code === "3" || code === 9009 || code === "9009") probe.helperState = "no-helper";   // 起不来解释器 / 无 winapi / Windows Store 存根（零输出退出 9009）：环境里没有解释器，不是瞬时错误
+      else { probe.failed = true; probe.helperReason = "helper-failed"; }   // 非零退出 / 超时 / 崩溃
+    } else {
+      const rows = res ? rcParseWinProbe(res.stdout) : null;
+      if (!rows || (!rows.size && kids.length)) { probe.failed = true; probe.helperReason = "parse-failed"; }   // 退出 0 但一个 pid 都没读到：不冒充「无占用」
+      else for (const kid of kids) {
+        const row = rows.get(kid.pid);
+        if (!row) continue;   // OpenProcess 失败（权限）/ 进程恰在退出：只跳过该 pid
+        if (kid.born !== null && Math.abs(row.bornMs - kid.born) > RC_WIN_PID_TOL_MS) { probe.reused.push(kid.pid); continue; }   // PID 复用守卫
+        probe.procs.set(kid.pid, row);
+      }
+    }
   }
   RC_EL.probe = probe;
   return probe;
@@ -1533,12 +1555,14 @@ function rcPlugRows(probe, perPid) {
   for (const kid of probe.kids) {
     const raw = probe.procs.get(kid.pid) || null;
     const diffCpu = perPid && typeof perPid.get(kid.pid) === "number" ? perPid.get(kid.pid) : null;
-    rows.push({
+    const row = {
       id: kid.id, pid: kid.pid,
       cpu: raw && typeof raw.pcpu === "number" ? raw.pcpu : diffCpu,
-      rss: raw && typeof raw.rssKB === "number" ? raw.rssKB * 1024 : null,
+      rss: raw && typeof raw.rssKB === "number" ? raw.rssKB * 1024 : raw && typeof raw.wsBytes === "number" ? raw.wsBytes : null,
       ageSec: kid.born ? Math.max(0, Math.round((wall - kid.born) / 1000)) : null,
-    });
+    };
+    if (probe.reused && probe.reused.indexOf(kid.pid) >= 0) row.reused = true;   // PID 复用守卫跳过（win32）：明细里标出
+    rows.push(row);
   }
   rows.sort((a, b) => (b.cpu || 0) - (a.cpu || 0));
   return rows.slice(0, RC_MAX_ROWS);
@@ -1643,6 +1667,78 @@ const RC_PY_RUSAGE_WORKER = [
   "    w.write('\\n'.join(out) + ('\\n' if out else '') + 'END\\n')",
   "    w.flush()",
 ].join("\n");
+/* Windows 插件范围助手（2026-12-04，specs/resource-metrics.md §4 插件范围平台差异）：Python 标准库
+ * ctypes 调 kernel32 / psapi——OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + GetProcessTimes
+ * （创建时刻与内核 / 用户 CPU 累计，100ns 单位）+ GetProcessMemoryInfo（工作集与 PrivateUsage，
+ * PROCESS_MEMORY_COUNTERS_EX 布局，cb=sizeof 填满即得）+ GetProcessIoCounters（Read/WriteTransferCount
+ * 传输字节——含命名管道 / 网络 / 设备 I/O，不等于物理磁盘，只在 diskIo:plugin 以 partial +
+ * process-io-counters 呈现并在 Tooltip 注明）。参数：逗号分隔 pid（argv[1]，与 macOS 助手同形）；
+ * 输出每行「pid 创建时刻(epoch ms) 内核100ns 用户100ns 工作集字节 PrivateUsage字节 读传输 写传输」。
+ * ARM64 / x64 同源：句柄一律 wintypes.HANDLE、计数 c_size_t / c_uint64，不写死指针宽度。
+ * OpenProcess 失败（权限）只跳过该 pid；kernel32 / psapi 取不到（非 Windows 误调）输出 no-winapi
+ * 并以 3 退出（调用方按 no-helper 分类）。源码内嵌在分片里经 -c 传入：不新增分发文件；按拍单次
+ * 冷启动，不复用 macOS 常驻 worker（等待槽与助手源绑定，理由见 rcPluginProbe 注释）。 */
+const RC_PY_WINPROBE = [
+  "import ctypes, ctypes.wintypes as wt, sys",
+  "try:",
+  "    k32 = ctypes.WinDLL('kernel32')",
+  "    psapi = ctypes.WinDLL('psapi')",
+  "except Exception:",
+  "    sys.stdout.write('no-winapi\\n')",
+  "    sys.exit(3)",
+  "PROCESS_QUERY_LIMITED_INFORMATION = 0x1000",
+  "class PMC(ctypes.Structure):",
+  "    _fields_ = [('cb', wt.DWORD), ('PageFaultCount', wt.DWORD), ('PeakWorkingSetSize', ctypes.c_size_t), ('WorkingSetSize', ctypes.c_size_t), ('QuotaPeakPagedPoolUsage', ctypes.c_size_t), ('QuotaPagedPoolUsage', ctypes.c_size_t), ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t), ('QuotaNonPagedPoolUsage', ctypes.c_size_t), ('PagefileUsage', ctypes.c_size_t), ('PeakPagefileUsage', ctypes.c_size_t), ('PrivateUsage', ctypes.c_size_t)]",
+  "class IOC(ctypes.Structure):",
+  "    _fields_ = [(n, ctypes.c_uint64) for n in ('ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount', 'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]",
+  "op = k32.OpenProcess",
+  "op.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]",
+  "op.restype = wt.HANDLE",
+  "gt = k32.GetProcessTimes",
+  "gt.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]",
+  "gt.restype = wt.BOOL",
+  "gm = psapi.GetProcessMemoryInfo",
+  "gm.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD]",
+  "gm.restype = wt.BOOL",
+  "gio = k32.GetProcessIoCounters",
+  "gio.argtypes = [wt.HANDLE, ctypes.c_void_p]",
+  "gio.restype = wt.BOOL",
+  "ch = k32.CloseHandle",
+  "ch.argtypes = [wt.HANDLE]",
+  "ch.restype = wt.BOOL",
+  "out = []",
+  "for a in sys.argv[1].split(','):",
+  "    try:",
+  "        pid = int(a)",
+  "    except Exception:",
+  "        continue",
+  "    h = op(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)",
+  "    if not h:",
+  "        continue",
+  "    try:",
+  "        ct = wt.FILETIME(); et = wt.FILETIME(); kt = wt.FILETIME(); ut = wt.FILETIME()",
+  "        if not gt(h, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):",
+  "            continue",
+  "        born = int(((ct.dwHighDateTime << 32) | ct.dwLowDateTime) // 10000) - 11644473600000",
+  "        ker = (kt.dwHighDateTime << 32) | kt.dwLowDateTime",
+  "        usr = (ut.dwHighDateTime << 32) | ut.dwLowDateTime",
+  "        ws = 0; pr = 0",
+  "        pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)",
+  "        if gm(h, ctypes.byref(pmc), ctypes.sizeof(PMC)):",
+  "            ws = pmc.WorkingSetSize; pr = pmc.PrivateUsage",
+  "        rdb = 0; wrb = 0",
+  "        ic = IOC()",
+  "        if gio(h, ctypes.byref(ic)):",
+  "            rdb = ic.ReadTransferCount; wrb = ic.WriteTransferCount",
+  "        out.append('%d %d %d %d %d %d %d %d' % (pid, born, ker, usr, ws, pr, rdb, wrb))",
+  "    finally:",
+  "        ch(h)",
+  "sys.stdout.write('\\n'.join(out) + ('\\n' if out else ''))",
+].join("\n");
+/* Windows 的 PID 复用守卫容差：登记 born 是 spawn 返回后 track 点的系统时钟读数，助手输出的是内核
+ * 创建时刻——同源时钟相差毫秒级，另留调度迟滞与 Windows 计时粒度（~15.6ms）裕量；同 pid 在 5 秒内
+ * 被系统复用在 Windows 的 PID 分配下实际不可遇，容差取 ±5000ms（specs/resource-metrics.md §1）。 */
+const RC_WIN_PID_TOL_MS = 5000;
 /* 常驻助手的父进程侧状态（挂 RC_EL 随热换换新一代；下一代顶层会把上一代的在册实例关掉）。
  * 异常退出回退单次模式并指数退避（30s×2^n，封顶 300s——封顶值与调度器退避同族），正常应答清零；
  * 空闲 120s 自关（io 组最长间隔 60s（clamp 上限）×2 拍留裕量，退订/停采由 stopExtras 立即收）。
@@ -2066,6 +2162,25 @@ function rcParseRusage(out) {
   }
   return rows;
 }
+/* Windows 助手输出：每行「pid 创建时刻(epoch ms) 内核100ns 用户100ns 工作集字节 PrivateUsage字节
+ * 读传输 写传输」共 8 列；列数不对 / 非 / 负数的行整行跳过（畸形输出按行丢弃，有效行照常采——
+ * 与 rcPlugParsePs 的按行宽容一致；整份输出无有效行由调用方按 parse-failed 处理）。
+ * 内核+用户 100ns 在此合成秒（÷1e7，浮点一次到位），CPU 差分直接用秒、不再有 CLK_TCK 换算。 */
+function rcParseWinProbe(out) {
+  const rows = new Map();
+  for (const line of String(out || "").split("\n")) {
+    const t = line.trim().split(/\s+/);
+    if (t.length !== 8) continue;
+    const pid = Number(t[0]);
+    if (!(pid > 0)) continue;
+    let ok = true;
+    const n = [];
+    for (let i = 1; i < 8; i++) { const v = Number(t[i]); if (!isFinite(v) || v < 0) { ok = false; break; } n.push(v); }
+    if (!ok) continue;
+    rows.set(pid, { bornMs: n[0], cpuSec: (n[1] + n[2]) / 1e7, wsBytes: n[3], privBytes: n[4], ioRead: n[5], ioWrite: n[6] });
+  }
+  return rows;
+}
 /* ioreg -r -c AGXDeviceUserClient：每个 GPU 上下文一个节点，IOUserClientCreator 带创建者 pid、AppUsage 里各 API 的
  * accumulatedGPUTime（纳秒）求和为该进程累计 GPU 时间。一个创建者都没有（没有输出 / 没有 GPU）回 null。 */
 function rcParseGpuUsage(out) {
@@ -2343,10 +2458,9 @@ async function rcSampleStorageElectron(ctx) {
 }
 /* ---------- 插件范围采集器 ---------- */
 async function rcSampleCpuPlugin(ctx) {
-  const platform = rcPlatformOf(ctx);
-  if (platform === "win32") return { state: "unavailable", unit: "percent", reason: "platform-unsupported", retryMs: RC_RETRY_STABLE };
   const probe = await rcPluginProbe(ctx.now);
-  if (probe.failed) return { state: "error", reason: "ps-failed" };
+  if (probe.failed) return { state: "error", reason: probe.helperReason || "ps-failed" };
+  if (probe.helperState === "no-helper") return { state: "unavailable", unit: "percent", reason: "no-helper", retryMs: RC_RETRY_HELPER };
   const values = { procs: probe.procs.size };
   if (probe.platform === "linux") {
     const cur = new Map();
@@ -2369,6 +2483,29 @@ async function rcSampleCpuPlugin(ctx) {
       coverage: "attributable-processes", source: "procfs",
       detail: ctx.details ? { list: rcPlugRows(probe, perPid) } : undefined };
   }
+  if (probe.platform === "win32") {
+    /* GetProcessTimes 内核+用户 100ns 已在解析时合成秒：单核百分比（÷实际间隔，不按逻辑核数归一化，
+     * 与 Linux 同口径）；首拍 / 时钟回拨 / 睡眠唤醒回 loading，单 pid 计数倒退只跳过该 pid。 */
+    const cur = new Map();
+    for (const [pid, raw] of probe.procs) if (raw && typeof raw.cpuSec === "number") cur.set(pid, raw.cpuSec);
+    values.procs = cur.size;
+    const prev = ctx.state.base;
+    ctx.state.base = { clock: ctx.now, sec: cur };
+    const d = prev ? rcDelta(prev.clock, ctx.now, ctx.intervalMs) : null;
+    if (!prev || !d) return { state: "loading", unit: "percent", values };
+    const dtSec = d / 1000;
+    let total = 0;
+    const perPid = new Map();
+    for (const [pid, sec] of cur) {
+      const before = prev.sec.get(pid);
+      if (typeof before !== "number" || sec < before) continue;   // 新子进程 / 计数回退：本拍不计
+      const pct = dtSec > 0 ? (sec - before) / dtSec * 100 : 0;
+      if (pct >= 0) { perPid.set(pid, r2(pct)); total += pct; }
+    }
+    return { state: "ok", quality: "partial", unit: "percent", value: r2(Math.max(0, total)), values,
+      coverage: "attributable-processes", source: "winapi",
+      detail: ctx.details ? { list: rcPlugRows(probe, perPid) } : undefined };
+  }
   let total = 0;
   for (const [, raw] of probe.procs) if (raw && typeof raw.pcpu === "number") total += Math.max(0, raw.pcpu);
   return { state: "ok", quality: "partial", unit: "percent", value: r2(total), values,
@@ -2376,19 +2513,24 @@ async function rcSampleCpuPlugin(ctx) {
     detail: ctx.details ? { list: rcPlugRows(probe, null) } : undefined };
 }
 async function rcSampleMemoryPlugin(ctx) {
-  const platform = rcPlatformOf(ctx);
-  if (platform === "win32") return { state: "unavailable", unit: "bytes", reason: "platform-unsupported", retryMs: RC_RETRY_STABLE };
   const probe = await rcPluginProbe(ctx.now);
-  if (probe.failed) return { state: "error", reason: "ps-failed" };
-  let total = 0, procs = 0;
+  if (probe.failed) return { state: "error", reason: probe.helperReason || "ps-failed" };
+  if (probe.helperState === "no-helper") return { state: "unavailable", unit: "bytes", reason: "no-helper", retryMs: RC_RETRY_HELPER };
+  let total = 0, procs = 0, priv = null;
   for (const [, raw] of probe.procs) {
-    if (raw && typeof raw.rssKB === "number") { total += raw.rssKB * 1024; procs++; }
+    if (raw && typeof raw.rssKB === "number") { total += raw.rssKB * 1024; procs++; }   // macOS / Linux：RSS
+    else if (raw && typeof raw.wsBytes === "number" && raw.wsBytes > 0) {   // Windows：工作集；PrivateUsage 汇入 values
+      total += raw.wsBytes; procs++;
+      priv = (priv || 0) + (raw.privBytes > 0 ? raw.privBytes : 0);
+    }
   }
-  return { state: "ok", quality: "partial", unit: "bytes", value: total, values: { procs },
-    coverage: "attributable-processes", source: probe.platform === "linux" ? "procfs" : "ps" };
+  const values = { procs };
+  if (priv !== null) values.privateBytes = priv;   // 与 memory:electron 同形（values.privateBytes 仅 Windows）
+  return { state: "ok", quality: "partial", unit: "bytes", value: total, values,
+    coverage: "attributable-processes", source: probe.platform === "linux" ? "procfs" : probe.platform === "win32" ? "winapi" : "ps" };
 }
 async function rcSampleProcessesPlugin(ctx) {
-  if (rcPlatformOf(ctx) === "win32") return { state: "unavailable", unit: "count", reason: "platform-unsupported", retryMs: RC_RETRY_STABLE };
+  /* 三平台同源：中继登记 + process.kill(pid,0) 存活校验即可计数，Windows 无需助手。 */
   const kids = rcPluginKids();
   return { state: "ok", quality: "partial", unit: "count", value: kids.length,
     coverage: "attributable-processes", source: "rcRelay" };
@@ -2496,6 +2638,31 @@ async function rcSampleNetworkPlugin(ctx) {
 }
 async function rcSampleDiskIoPlugin(ctx) {
   const platform = rcPlatformOf(ctx);
+  if (platform === "win32") {
+    /* GetProcessIoCounters 的 Read/WriteTransferCount 含文件、命名管道、网络与设备 I/O，不等于
+     * 物理磁盘——如实 partial + process-io-counters 呈现（Tooltip 插件页注明口径），绝不冒充磁盘读写。
+     * 计数器与 CPU 同拍共享一个探针：首拍 loading、回拨 loading、新 pid 只建基线、倒退只跳过该 pid。 */
+    const probe = await rcPluginProbe(ctx.now);
+    if (probe.failed) return { state: "error", reason: probe.helperReason || "helper-failed" };
+    if (probe.helperState === "no-helper") return { state: "unavailable", unit: "bytes/s", reason: "no-helper", retryMs: RC_RETRY_HELPER };
+    const cur = new Map();
+    for (const [pid, raw] of probe.procs) if (raw && typeof raw.ioRead === "number") cur.set(pid, { read: raw.ioRead, write: raw.ioWrite });
+    const prev = ctx.state.prev;
+    ctx.state.prev = { clock: ctx.now, io: cur };
+    const d = prev ? rcDelta(prev.clock, ctx.now, ctx.intervalMs) : null;
+    if (!prev || !d) return { state: "loading", unit: "bytes/s" };
+    const dtSec = d / 1000;
+    let read = 0, write = 0;
+    for (const [pid, io] of cur) {
+      const before = prev.io.get(pid);
+      if (!before) continue;   // 新子进程：本拍只建基线
+      read += Math.max(0, io.read - before.read);
+      write += Math.max(0, io.write - before.write);
+    }
+    return { state: "ok", quality: "partial", unit: "bytes/s",
+      values: { read: Math.round(read / dtSec), write: Math.round(write / dtSec) },
+      coverage: "process-io-counters", source: "GetProcessIoCounters" };
+  }
   if (platform !== "linux") return { state: "unavailable", unit: "bytes/s", reason: "no-process-io", retryMs: RC_RETRY_STABLE };
   const kids = rcPluginKids();
   const F = rcFs();

@@ -114,24 +114,35 @@ function fullWorld(over) {
       { k: 'older', t: BASE - 5000, mt: 181000, w: 'win123', v: { ms: 1262, ok: true, rowsBefore: 3120, rowsAfter: 3180 }, q: 'measured', ctx: { trigger: 'scroll', mode: 'wrapped' } },
       { k: 'older', t: BASE - 9000, mt: 177000, w: 'win123', v: { prepend: 1, px: 240 }, q: 'estimated' },
     ],
+    /* 形状照抄 05-perf-observe.js zuPerfSnapshot() 的真实输出（specs/resource-center-interfaces.md §B.7）：
+     * dom 是对象、laf 上下文计数在 ctxCounts、补页在 older.events、1/0 三态数字、longTask/laf 带 sinceStart 累计。 */
     perf: {
-      frame: { p50: 16, p95: 18, max: 72, allTimeMax: 337, n: 1800 },
-      commit: { p50: 120, p95: 121, n: 250 },
-      longTask: { count: 2, max: 87 },
-      laf: { supported: true, count: 3, max: 186, ctx: { notify: 1, flush: 1, scroll: 0, other: 1 }, detail: [{}] },
-      scroll: { p95: 24, max: 96, events: 12, anyEvents: 40, mismatch: false },
-      input: { p95: 16, max: 41, samples: 55 },
-      dom: 3248, domPeak: 3402, heapMB: 286.2,
-      sessions: [{ sid: 'abcd1234', visible: true, frames: 900, dom: 2100, scrollP95: 24 }],
-      loadOlder: [{ t: BASE - 6000, ms: 318, ok: true, rowsBefore: 3120, rowsAfter: 3180, trigger: 'scroll' }],
-      switch: { items: [{ t: BASE - 8000, from: 'aaaa1111', to: 'bbbb2222', p95: 88 }] },
-      pane: { detected: true, open: true, switches: 4, switchP95: 54 },
-      refocus: { hiddenMs: 137000, p95: 82, flushes: 3 },
-      browser: { focus: true, webview: 1 },
-      timer: { supported: true, count: 1, max: 57, lost: 0, detail: [{}] },
-      tasks: { bridgeTick: { count: 120, totalMs: 3600, p95: 1200, max: 4800 } },
+      frame: { p50: 16, p95: 18, mean: 17.5, max: 72, n: 1800, allTimeMax: 337, paused: 0 },
+      commit: { p50: 120, p95: 121, n: 250, rate: 2.1 },
+      longTask: { supported: 1, count: 2, max: 87, totalMs: 141, sinceStart: { count: 5, max: 120, totalMs: 333 } },
+      laf: {
+        supported: 1, count: 1, max: 90,
+        ctxCounts: { notify: 1, flush: 1, scroll: 0, other: 1 },
+        sinceStart: { count: 3, max: 186 },
+        detail: [{ t: BASE - 1000, ms: 186, styleMs: 42, src: 'flush', lag: 12, scripts: [{ n: 'app.js', ms: 150, inv: 'user-callback' }], fn: 'track', type: 'user-callback', preMs: 104, renderMs: 1 }],
+      },
+      scroll: { detected: 1, p95: 24, max: 96, events: 12, anyEvents: 40, mismatch: 0 },
+      input: { supported: 1, p95: 16, max: 41, samples: 55 },
+      dom: { count: 3248, peak: 3402, heapMB: 286.2, turns: 41 },
+      sessions: [{ sid: 'abcd1234', visible: 1, lastActive: BASE - 1000, frames: 900, commitRate: 2, mountedTurns: 40, dom: 2100, scrollP95: 24 }],
+      older: { detected: 1, wrapped: 1, events: [{ t: BASE - 6000, mt: BASE - 6000, ms: 318, ok: true, rowsBefore: 3120, rowsAfter: 3180, trigger: 'scroll' }] },
+      switch: { items: [{ t: BASE - 8000, mt: BASE - 8000, from: 'aaaa1111', to: 'bbbb2222', f2n: 12, f2p95: 88, f2max: 120, settled: 1 }] },
+      pane: { detected: 1, open: 1, panelOpen: 0, panelPx: 280, switches: 4, switchP95: 54, switchMax: 90, guardHits: 1 },
+      refocus: { hiddenMs: 137000, sinceVisibleMs: 5000, p95: 82, max: 100, flushes: 3, guardHits: 1 },
+      browser: { focus: 1, webview: 1, paneOpen: 0 },
+      timer: { supported: true, lost: false, epoch: 2, count: 1, max: 57, detail: [{}] },
+      tasks: {
+        bridgeTick: { count: 120, totalMs: 3600, avg: 30, p95: 1200, max: 4800 },
+        tip: { count: 60, totalMs: 30, avg: 0.5, p95: 0.5, max: 1 },
+      },
+      self: { count: 2, max: 28, detail: [{ t: BASE - 3000, ms: 28, fn: 'throttledFlush' }] },
     },
-    patchStatus: [{ patchId: 'throttle', requestedEnabled: true, appliedState: 'applied', reason: 'ok', appliedAt: BASE - 9000 }],
+    patchStatus: [{ patchId: 'throttle', requestedEnabled: true, appliedState: 'applied', reason: 'ok', appliedAt: BASE - 9000, hint: 'upstream wrapper drift detected at 23:03' }],
     patchConflict: null,
   };
   return Object.assign(w, over || {});
@@ -150,10 +161,30 @@ test('报告：段落齐全，指标行含状态/质量/样本年龄，无 undef
   const cpuLine = lineOf(text, 'cpu（cpu）');
   assert.ok(cpuLine && cpuLine.indexOf('23.4%') >= 0 && cpuLine.indexOf('ok/measured') >= 0 && cpuLine.indexOf('3s') >= 0, 'cpu cell: value/state/quality/age → ' + cpuLine);
   assert.ok(text.indexOf('P95 18ms') >= 0 && text.indexOf('337ms') >= 0, 'frame stats');
-  assert.ok(text.indexOf('2 次 · 最长 87ms') >= 0, 'long task line');
-  assert.ok(text.indexOf('上下文计数 notify=1') >= 0 && text.indexOf('保留明细 1 条') >= 0, 'LoAF ctx counts');
+  /* A1-4：Long Task / LoAF 同写「本周期」（采集拍清零）与「以来累计」（sinceStart）两种口径 */
+  assert.ok(text.indexOf('Long Task（≥50ms）：本周期 2 次 · 最长 87ms') >= 0, 'long task period line');
+  assert.ok(text.indexOf('以来累计 5 次') >= 0 && text.indexOf('累计最长 120ms') >= 0 && text.indexOf('累计阻塞 333ms') >= 0, 'long task sinceStart line');
+  assert.ok(text.indexOf('LoAF：本周期 1 次 · 最长 90ms') >= 0 && text.indexOf('以来累计 3 次 · 累计最长 186ms') >= 0, 'LoAF period + sinceStart line');
+  assert.ok(text.indexOf('上下文计数 notify=1') >= 0 && text.indexOf('保留明细 1 条') >= 0, 'LoAF ctx counts (ctxCounts key)');
+  assert.ok(text.indexOf('最贵脚本 track · 触发类型 user-callback · 样式布局前 104ms / 后 1ms') >= 0, 'last long frame from real detail shape');
   assert.ok(text.indexOf('选择器失配') < 0, 'no mismatch flag when healthy');
-  assert.ok(text.indexOf('3120 → 3180') >= 0, 'loadOlder rows');
+  assert.ok(text.indexOf('3120 → 3180') >= 0, 'loadOlder rows (snap.older.events)');
+  /* A1-1：dom 是对象 {count, peak, heapMB, turns}；heap 不再误报「宿主不支持」 */
+  assert.ok(text.indexOf('DOM 节点：3248（30s 峰值 3402）') >= 0, 'DOM nodes from dom.count/peak');
+  assert.ok(text.indexOf('JS Heap：286 MB') >= 0, 'heap from dom.heapMB');
+  /* A1-3 + 真实形状三态：sessions visible、browser focus/webview、pane open 是 1/0 */
+  assert.ok(text.indexOf('可见=Y') >= 0, 'session visible=1 renders Y');
+  assert.ok(text.indexOf('文档焦点=Y · 选中 guest=Y') >= 0, 'browser tri-state accepts 1/0');
+  assert.ok(text.indexOf('侧栏：开合 4 次') >= 0 && text.indexOf('当前开') >= 0, 'pane switches + open=1');
+  assert.ok(text.indexOf('2s 帧 P95 88ms') >= 0, 'switch f2p95 rendered');
+  /* A1-5：自身开销段把 P95 > 4ms 的任务单列（只陈述），达标任务不列 */
+  assert.ok(text.indexOf('P95 超过普通 UI 更新目标（4ms）') >= 0, 'overhead over-target banner');
+  const overIdx = text.indexOf('P95 超过普通 UI 更新目标（4ms）');
+  const overSeg = text.slice(overIdx, overIdx + 400);
+  assert.ok(overSeg.indexOf('bridgeTick') >= 0 && overSeg.indexOf('1200ms') >= 0, 'over-target task listed with P95');
+  assert.ok(overSeg.indexOf('tip') < 0, 'within-target task not listed');
+  /* A1-6：补丁行附 hint（截 80） */
+  assert.ok(text.indexOf('提示=upstream wrapper drift detected at 23:03') >= 0, 'patch hint appended after reason');
   /* 性能关联事件段按真实事件形状渲染：类别取 k、量值取 v 里的数值；单调钟 / 匿名标识 / 证据质量 / ctx 不进报告 */
   assert.ok(text.indexOf('长帧 LoAF：ms=186 styleMs=42 scripts=2') >= 0, '事件行：类别 + 数值量值');
   assert.ok(text.indexOf('历史补页：ms=1262 rowsBefore=3120 rowsAfter=3180') >= 0, '包装补页事件：量值取 v');
@@ -165,6 +196,43 @@ test('报告：段落齐全，指标行含状态/质量/样本年龄，无 undef
   assert.ok(text.indexOf('bridgeTick × 120') >= 0, 'own task marks');
   assert.ok(text.indexOf('throttle：请求=on 实际=applied') >= 0, 'patch status row');
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
+test('报告：A1 真实快照形状回归——版本回退 currentVersion、dom 缺席、三态未知、hint 截断、累计缺席只写本周期', () => {
+  /* A1-2：plugin-updater.cjs 实际推送键是 currentVersion；旧键 version 仍优先 */
+  const w1 = fullWorld({ pluginState: { currentVersion: '1.5.99-rc', quotaSources: [{ id: 's' }] } });
+  const t1 = makeWorld(w1).ctx.zuRcReportText();
+  assert.ok(t1.indexOf('插件版本：1.5.99-rc') >= 0, 'currentVersion fallback → ' + (lineOf(t1, '插件版本') || ''));
+  const t2 = makeWorld(fullWorld({ pluginState: {} })).ctx.zuRcReportText();
+  assert.ok(t2.indexOf('插件版本：未取得') >= 0, 'no version keys → 未取得');
+  /* dom 段整体缺席：写「无样本」，不崩、不写 0 */
+  const w3 = fullWorld({});
+  delete w3.perf.dom;
+  const t3 = makeWorld(w3).ctx.zuRcReportText();
+  assert.ok(/DOM 节点：无样本/.test(t3) && /30s 峰值 无样本/.test(t3), 'missing dom object → 无样本');
+  assert.ok(/JS Heap：宿主不支持/.test(t3), 'missing heap → unsupported');
+  /* 会话 visible 未知（null）→ “?”；A1-3 的反面 */
+  const w4 = fullWorld({});
+  w4.perf.sessions[0].visible = null;
+  const t4 = makeWorld(w4).ctx.zuRcReportText();
+  assert.ok(t4.indexOf('可见=?') >= 0, 'visible=null renders ?');
+  /* A1-6：hint >80 字符截断；非字符串 hint 忽略 */
+  const longHint = 'x'.repeat(200);
+  const w5 = fullWorld({ patchStatus: [{ patchId: 'p', requestedEnabled: true, appliedState: 'applied', reason: 'r', appliedAt: BASE - 1000, hint: longHint }] });
+  const t5 = makeWorld(w5).ctx.zuRcReportText();
+  const hintLine = lineOf(t5, '提示=');
+  assert.ok(hintLine && hintLine.indexOf('xxxxxxx') >= 0 && hintLine.length < 220, 'long hint truncated: len=' + (hintLine || '').length);
+  const w6 = fullWorld({ patchStatus: [{ patchId: 'p2', requestedEnabled: true, appliedState: 'applied', reason: 'r2', appliedAt: BASE - 1000, hint: 42 }] });
+  const t6 = makeWorld(w6).ctx.zuRcReportText();
+  assert.ok(t6.indexOf('提示=') < 0, 'non-string hint ignored');
+  /* 旧快照（无 sinceStart）只写本周期口径，不出「累计」字样 */
+  const w7 = fullWorld({});
+  delete w7.perf.longTask.sinceStart;
+  delete w7.perf.laf.sinceStart;
+  const t7 = makeWorld(w7).ctx.zuRcReportText();
+  assert.ok(t7.indexOf('Long Task（≥50ms）：本周期 2 次') >= 0, 'period-only long task line');
+  assert.ok(t7.indexOf('以来累计') < 0, 'no sinceStart wording when absent');
+  assert.ok(!/undefined|NaN/.test(t7), 'no undefined/NaN leakage');
 });
 
 test('报告：画面跳动 / 左栏 / 遮罩自检 / 自身回调 / 风暴期段落（v0.4.6）', () => {
@@ -219,6 +287,29 @@ test('报告：不可用指标不出现假 0，缺失指标写未采集，未启
   assert.ok(memLine && memLine.indexOf('未采集（等待资源帧或宿主不支持）') >= 0, 'no sample → not collected');
   assert.ok(text.indexOf('不支持（宿主无 LongTask API') >= 0, 'LongTask unsupported never faked from frames');
   assert.ok(text.indexOf('JS Heap：宿主不支持') >= 0, 'heap missing → unsupported');
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
+test('报告：指标行按样本真实形状取值——内存行用 values.pct 而不是把字节套百分比，存储卷表不写成值不可用', () => {
+  /* 形状照抄 2026-12-04 真机 store（sysmon 的 os.totalmem / statfs 采集器）：memory:system 的 value 是已用字节、
+   * unit 是 bytes，百分比在 values.pct；storage:system 是逐卷表，既没有 value 也没有 values（汇总无意义）。
+   * 旧实现按注册表的 percent 口径格式化 value，真机输出「11112947712%」与「值不可用（ok）」。 */
+  const { ctx } = makeWorld({
+    samples: {
+      'memory:system': { state: 'ok', unit: 'bytes', value: 11112947712, sampledAt: Date.now() - 3000, source: 'os.totalmem',
+        values: { total: 25724375040, used: 11112947712, avail: 14611427328, pct: 43.2, wired: null, swapTotal: null, swapUsed: null } },
+      'storage:system': { state: 'ok', sampledAt: Date.now() - 3000, sampleIntervalMs: 60000, unit: 'bytes', source: 'statfs' },
+    },
+    perf: { longTask: null, frame: null },
+  });
+  const text = ctx.zuRcReportText();
+  const memLine = lineOf(text, 'memory（memory）');
+  assert.ok(memLine && memLine.indexOf('43.2%') >= 0, 'memory percent comes from values.pct → ' + memLine);
+  assert.ok(memLine && memLine.indexOf('11112947712%') < 0, 'used bytes are never rendered with a percent sign → ' + memLine);
+  assert.ok(memLine && memLine.indexOf('已用') >= 0 && memLine.indexOf('总量') >= 0, 'memory row carries used / total → ' + memLine);
+  const stoLine = lineOf(text, 'storage（storage）');
+  assert.ok(stoLine && stoLine.indexOf('值不可用') < 0, 'a collected volume table is not "value unavailable" → ' + stoLine);
+  assert.ok(stoLine && stoLine.indexOf('卷表') >= 0, 'storage row says it is a volume table → ' + stoLine);
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
 });
 

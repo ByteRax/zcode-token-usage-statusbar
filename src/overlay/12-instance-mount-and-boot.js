@@ -60,13 +60,54 @@
     var curDisplay = "none", lastPos = [-1, -1], hideSince = 0;
     /* v80：true=条挂在输入卡片内部（group/toolbar 工具行之后）；false=旧 below-card 悬浮兜底 */
     var cardMode = false;
-    /* v444（issue #452，specs/perf-lag-reduction.md 规则 19）：track 空闲门状态。trackAt=上次几何段时刻；
-     * trackCard=上次几何段时的 cardMode（翻转后的首帧必读）；trackDirty=脏标（render 重建条面——切档尾部
-     * 同走 render——与解除让位抑制时置位）；trackVw/trackVh=上一帧视口（无 window 尺寸的环境恒 0，永不误判
-     * 变化）；trackFastUntil=视口变化后的逐帧保持期截止；trackFrames/trackPasses=走到门的帧数/执行几何段的次数。 */
+    /* v444（issue #452，specs/perf-lag-reduction.md 规则 19）：track 几何段信号驱动。trackAt=上次几何段时刻；
+     * trackCard=上次几何段时的 cardMode（翻转后的首帧必读）；trackDirty=脏标（条面重建、条面滚动、解除让位
+     * 抑制、ResizeObserver 尺寸信号与视口变化时置位）；trackVw/trackVh=上一帧视口（无 window 尺寸的环境恒 0，
+     * 永不误判变化）；trackFastUntil=视口变化后的逐帧保持期截止；trackFrames/trackPasses=走到门的帧数/执行
+     * 几何段的次数。内嵌形态下几何段只在信号到来时执行（静止帧零读取），无 ResizeObserver 的环境退回
+     * TRACK_IDLE_MS 兜底节奏（TRACK_IDLE_MS 仍被 11 分片精简浮层门引用，常量保留）。 */
     var TRACK_IDLE_MS = 100, TRACK_FAST_MS = 400;
     var trackAt = 0, trackCard = false, trackDirty = true, trackFastUntil = 0, trackFrames = 0, trackPasses = 0;
     var trackVw = typeof innerWidth === "number" ? innerWidth : 0, trackVh = typeof innerHeight === "number" ? innerHeight : 0;
+    /* 崩塌守卫：宿主打开模态弹窗（v62）/原生设置页与幽灵壳（v61/v91/v566）没有插件侧信号，由
+     * trackGuardStale（hcObserver 见 body 直属子层增删即置位——Radix 弹层/对话框 Portal 挂卸）或
+     * ⚙ 面板开合当帧触发；否则按 TRACK_GUARD_MS（1s，⚙ 面板打开期间 TRACK_GUARD_OPEN_MS=250ms）做一次
+     * 廉价结构探针（对话框/设置页标记计数 + composer 是否落设置视图，均不触发布局），签名变化才触发
+     * 全量几何段（modalOpen/inGhostSubtree/命中测试真值判定仍在几何段内，收条迟滞与 v62/v566 语义不变）。 */
+    var TRACK_GUARD_MS = 1000, TRACK_GUARD_OPEN_MS = 250;
+    var TRACK_GUARD_SEL = '[role="dialog"],[role="alertdialog"],[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame]';
+    var trackGuardAt = 0, trackGuardSig = "\u0000", trackGuardStale = false, trackGuardPanel = false, trackV566Once = false;
+    /* 溢出对账拆分：显隐判定随几何段信号走；窄宽探针/裁剪标注/syncBarOverflow 合并为几何段尾部单一对账段，
+     * 内嵌形态至多每 TRACK_OV_MS（250ms）一次；错过节流的宽度类信号记 trackOvPending，由届满后的轻量帧
+     * （只跑溢出段、不读显隐）补账，一次性尺寸信号不因节流丢失。悬浮/药丸形态不设门保持原逐帧。 */
+    var TRACK_OV_MS = 250;
+    var trackOvAt = 0, trackOvPending = false;
+    /* composer 与卡片宿主的 ResizeObserver：尺寸信号 → 置脏标（读 entry 不触发布局）。视口变化不经它——
+     * 既有 innerWidth/innerHeight 逐帧标量比较就是信号；严禁全局 resize/scroll 监听。无 RO 的环境
+     * （trackNoRo）整段退回 TRACK_IDLE_MS 兜底节奏。随实例 dispose 断开。 */
+    var trackRo = null, trackRoComposer = null, trackRoHost = null;
+    var trackNoRo = typeof ResizeObserver !== "function";
+    try { if (trackNoRo) throw 0; trackRo = new ResizeObserver(function () { trackDirty = true; }); } catch (eRo) { trackRo = null; trackNoRo = true; }
+    function trackObserveGeo() {
+      if (!trackRo) return;
+      var host = cardHost || cardCache;
+      if (composer === trackRoComposer && host === trackRoHost) return;
+      try { if (trackRoComposer) trackRo.unobserve(trackRoComposer); if (trackRoHost) trackRo.unobserve(trackRoHost); } catch (e) { }
+      trackRoComposer = composer; trackRoHost = host;
+      try { if (composer) trackRo.observe(composer); if (host) trackRo.observe(host); } catch (e) { }
+    }
+    function trackGuardDue(trackNow) {
+      var panelOpen = panel.classList.contains("open");
+      if (panelOpen !== trackGuardPanel) { trackGuardPanel = panelOpen; if (panelOpen) trackV566Once = true; }   // ⚙ 打开当帧安排一次 v566 检测（廉价查询，不触发几何段）
+      if (trackGuardStale) { trackGuardStale = false; trackGuardAt = trackNow; return true; }
+      if (trackNow - trackGuardAt < (panelOpen ? TRACK_GUARD_OPEN_MS : TRACK_GUARD_MS)) return false;
+      trackGuardAt = trackNow;
+      var sig = "";
+      try { sig = String(document.querySelectorAll(TRACK_GUARD_SEL).length); } catch (e) { return true; }
+      try { sig += composer && composer.isConnected && inSettingsView(composer) ? "s" : ""; } catch (e) { sig += "e"; }
+      if (sig !== trackGuardSig) { trackGuardSig = sig; return true; }
+      return false;
+    }
     /* v408：in-card 的实际宿主（多数是 cardCache；elicitation 面板是其内容列 wrapper，
      * 条不在 cardCache 的直接子层）——帧级补挂与同卡去重按它判宿主 */
     var cardHost = null;
@@ -956,6 +997,124 @@
       if (morePanel.classList.contains("open")) moreEntriesRefresh();
       barMorePosition();
     }
+    /* 溢出对账段（specs/perf-lag-reduction.md 规则 19 信号驱动批）：窄宽三档探针、zu-clip 渐隐标注与
+     * v352 折叠对账合并为每趟唯一的一个读-写对账段。内嵌形态由 track 的 TRACK_OV_MS 门节流（至多
+     * 250ms 一次，错过的信号经 trackOvPending 由轻量帧补账）；悬浮/药丸形态每帧调用（内层 250ms
+     * narrowCheckAt 只节流探针重测，窄宽状态机判定照旧逐帧）。显隐判定不在此段——它随几何段信号走。 */
+    function trackOverflowPass(trackNow) {
+      /* 节流基线只在「本段真会对账」时推进：default 档量不出容器宽（main.clientWidth 不可用）时
+       * 不推进——旧实现的窄宽块由 narrowCheckAt 自节流，此处保持同款「跑不了就下次照常跑」。 */
+      if (state.theme !== "default" || main.clientWidth > 0) trackOvAt = trackNow;
+      /* 用脱离布局的副本量完整/紧凑自然宽度，避免 space-between 或宿主 flex
+       * 把分配到的空白误算为内容宽度。文本或字体变化才重测，不改真实条面。
+       * 两道 250ms 门共用本帧的同一个时刻：narrowCheckAt 与上面的 trackOvAt 都记 trackNow，不另取
+       * Date.now()——几何段走到这里之前先花掉 1~15ms，两个时间戳一旦相差 δ，届满补账帧恰落在
+       * [trackOvAt+250, narrowCheckAt+250) 窗口时会被对账门放行、又被这道探针门判未到期而跳过档位
+       * 状态机，欠账却已销，这次尺寸信号就此丢失（specs/perf-lag-reduction.md 规则 19）。 */
+      if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250) {
+        narrowCheckAt = trackNow;
+        var mainStyle = getComputedStyle(main);
+        /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：速度格外宽固定、其面文字不影响自然宽，
+         * 测量签名把 .zu-live 内容与格上的全称属性（aria-label / data-zu-full，随状态与计时变化）
+         * 剔除——计时/速度走字不再触发整条克隆重测（此前每 250ms 一次）。面结构恒为「.zu-live
+         * 包装层 + 2~3 个无嵌套子 span + 格收尾」，包装层收尾唯一可辨；两属性由 zuSpeedCellAttrs
+         * 以固定相邻顺序产出，仅速度格携带 data-zu-full。签名不变不重测（旧签名里的 10s 强制
+         * 过期项随信号驱动批删除：宽度只随内容/字体/对齐变化，全部已在签名内）。 */
+        var measureKey = main.innerHTML.replace(ZU_SPEED_FULL_ATTRS_RE, "").replace(ZU_SPEED_FACE_KEY_RE, "$1</span>") + "|" + mainStyle.font + "|" + mainStyle.letterSpacing + "|" + mainStyle.fontVariantNumeric + "|" + state.barJust;
+        if (!narrowWidths || measureKey !== narrowMeasureKey) {
+          /* 三档各带终态类的一次性探针：三个克隆先全部构建并插入，再统一读取——每次重测至多一次
+           * 强制布局（旧实现写→读→写→读→写→读至少三次）。窄档与真实布局同形（zu-tight+zu-narrow）。 */
+          var zuProbeClone = function (cls, cls2) {
+            var probe = document.createElement("div");
+            probe.className = bar.className;
+            probe.classList.remove("zu-narrow", "zu-tight", "zu-in", "zu-just-end", "zu-speed-mid", "zu-speed-tight", "zu-sp-roomy");
+            if (cls) probe.classList.add(cls);
+            if (cls2) probe.classList.add(cls2);
+            probe.style.cssText = "position:fixed;left:-10000px;top:0;visibility:hidden;pointer-events:none;width:max-content;min-width:0;max-width:none";
+            probe.style.fontFamily = mainStyle.fontFamily;
+            probe.style.fontSize = mainStyle.fontSize;
+            var probeMain = main.cloneNode(true);
+            /* 探针量的是「未折叠自然宽」：克隆里的 data-zu-folded 会命中 06 的 display:none
+             * 规则把已折叠格量成 0 宽，shrink 档据此误判「完整宽装得下」→ 反复展/折叠
+             * 以约 2Hz 震荡（v352 探针写于折叠机制之前，串联时未教它剥折叠态）。 */
+            probeMain.querySelectorAll("[data-zu-folded]").forEach(function (el) { el.removeAttribute("data-zu-folded"); });
+            /* 同理剥速度格极窄档：折叠段内写入的 data-zu-speed-min 若被探针量到，自然宽会随
+             * 档位反转（极窄装得下→离开折叠→恢复全宽→又溢出），与 v357 同款震荡环 */
+            probeMain.querySelectorAll("[data-zu-speed-min]").forEach(function (el) { el.removeAttribute("data-zu-speed-min"); });
+            /* 完成态紧凑占位（specs/speed-chip-stable-slot.md）：完成态的空标签会让速度格按 7.2em 下限量，整条会随
+             * 「当前是不是完成态」升降档（一轮对话里反复切）。副本里给空标签填占位文字，恒按有状态词的档位占位量。 */
+            var probeSpLabel = probeMain.querySelector(".it.zu-speed>.zu-live>.zu-sp-label");
+            if (probeSpLabel && !probeSpLabel.textContent) probeSpLabel.textContent = "占位";
+            probeMain.classList.remove("zu-clip", "zu-clip-left");
+            probeMain.style.cssText = "width:max-content;min-width:max-content;flex:none;overflow:visible";
+            /* v356 修复（用户实报「开启系统状态后整条抖动」）：format:"auto" 的系统状态面随
+             * 档位切换（探针档位钩子换面）会改变探针测量的对象本身——full↔compact 面宽差
+             * 大于迟滞带宽，档位↔面宽互相反转成震荡环。探针副本内把系统状态格固定为 full
+             * 面（auto 的最宽形态）做保守判定：档位只由「假定 sysmon 占满宽」决定，切档后
+             * 窄面变宽不再反馈进测量，环断；measureKey 因换面仍会触发一次重测，但 full 口径
+             * 下 narrowWidths 恒定、判定收敛不再切档。 */
+            var probeSys = probeMain.querySelector('.it[data-zu-key="sysmon"]');
+            if (probeSys) { try { probeSys.innerHTML = sysmonFaceHtml(state.sysmonCfg, sysFrame, "full"); } catch (eProbe) { } }
+            probe.appendChild(probeMain);
+            return { wrap: probe, main: probeMain };
+          };
+          var probeFull = zuProbeClone("", "");
+          var probeTight = zuProbeClone("zu-tight", "");
+          var probeNarrow = zuProbeClone("zu-tight", "zu-narrow");
+          bar.parentElement.appendChild(probeFull.wrap);
+          bar.parentElement.appendChild(probeTight.wrap);
+          bar.parentElement.appendChild(probeNarrow.wrap);
+          try {
+            var fullWidth = probeFull.main.getBoundingClientRect().width;
+            var tightWidth = probeTight.main.getBoundingClientRect().width;
+            /* 第三档：窄档自然宽，减去速度格自己的紧凑占位 = 其它格未折叠时在窄档下要占的宽（窄档真实空位判定用，见下）。
+             * 不用「其它格当前占的宽」：别的格被折叠后空位反而变大，速度格升档又和它们的回展互相触发 */
+            var probeMain = probeNarrow.main;
+            var probeSpeedCell = probeMain.querySelector(".it.zu-speed");
+            speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);
+            narrowWidths = [fullWidth, tightWidth];
+            narrowMeasureKey = measureKey;
+          } finally { probeFull.wrap.remove(); probeTight.wrap.remove(); probeNarrow.wrap.remove(); }
+        }
+        var room = main.clientWidth, ns = shrink;
+        if (shrink === 0) ns = narrowWidths[0] > room + 1 ? (narrowWidths[1] <= room + 1 ? 1 : 2) : 0;
+        else if (shrink === 1) ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] > room + 1 ? 2 : 1);
+        else ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] + 24 <= room ? 1 : 2);
+        if (ns !== shrink) {
+          shrink = ns;
+          bar.classList.toggle("zu-tight", shrink > 0);
+          bar.classList.toggle("zu-narrow", shrink === 2);
+          foldDirty = true;   // 档位切换即重算折叠（折叠仅在 shrink===2 生效）
+          try { sysmonApplyFace(); } catch (e) { }   // v356：format:"auto" 的系统状态面随档位切换（探针节流与迟滞沿用窄宽状态机，无新探针）
+        }
+        /* 窄档真实空位（specs/speed-chip-stable-slot.md「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
+         * 空间，带状态词的速度面不必跟着收成「图标+数值」。空位 = 容器宽 − 其它格未折叠时在窄档下要占的宽
+         * （speedRoomOthers，上面探针的第三档量得）——与折叠状态、速度格自身宽度都无关，不构成反馈环；装得下速度格
+         * 固定宽（6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
+         * 只在默认样式的窄档、既有 250ms 检查里执行，无新增测量；完成态本就无标签，不受影响。 */
+        var speedRoomy = false;
+        if (shrink === 2 && speedRoomOthers > 0) {
+          var speedCell = main.querySelector(".it.zu-speed");
+          if (speedCell) {
+            var speedLeft = room - speedRoomOthers;
+            var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与速度格固定宽 6.6em 及其后分隔线 10px 间隙同源（不再有档位上限公式）
+            speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);
+          }
+        }
+        if (speedRoomy !== bar.classList.contains("zu-sp-roomy")) {
+          bar.classList.toggle("zu-sp-roomy", speedRoomy);
+          foldDirty = true;   // 速度格占位变了，折叠重算一遍（占位在空位之内，不会因此折叠）
+        }
+      }
+      var rightClip = state.theme === "default" && main.scrollLeft + main.clientWidth < main.scrollWidth - 1;
+      var leftClip = state.theme === "default" && main.scrollLeft > 1;
+      main.classList.toggle("zu-clip", rightClip);
+      main.classList.toggle("zu-clip-left", leftClip);
+      /* v352 优先级折叠（PR #345）：窄宽三档（完整/紧凑/藏次要）之后的空间不足由整格折叠
+       * 接管——仅在 shrink===2（次要已藏）仍溢出时启用，宽了先经窄宽状态机恢复，折叠再
+       * 按 FOLD_HYS 迟滞回展。全折仍装不下回到上面的横滚+渐隐兜底。 */
+      syncBarOverflow();
+    }
     moreButton.addEventListener("click", function (e) {
       e.stopPropagation();
       if (morePanel.classList.contains("open")) { closeMore(true); return; }
@@ -1040,6 +1199,7 @@
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
       var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计（specs/perf-observe.md §F）
+      var trackOvOnly = false;  // 轻量帧：只补溢出对账欠账（显隐状态未变，跳过全部显隐读取）
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
          * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
@@ -1053,8 +1213,16 @@
         if (pillSurface && pillSurface.parentElement !== pillParent) queuePillSurface();
         /* v566：宿主打开原生设置页或高优先级原生模态/alertdialog（非插件 qdGrantBusy 临时让位）时
          * 必须在 !composer 早退、compact 早退与 cardMode 空闲门之前立即收起设置中心，防止插件 z-popover
-         * 遮罩压住宿主 z-50 原生对话框造成死锁；关闭态短路零开销，且普通 hideBar 临时隐藏不关设置。 */
-        if (panel.classList.contains("open") && !(typeof qdGrantBusy !== "undefined" && qdGrantBusy)) {
+         * 遮罩压住宿主 z-50 原生对话框造成死锁；关闭态短路零开销，且普通 hideBar 临时隐藏不关设置。
+         * 信号驱动批：检测随崩塌守卫走（Portal 挂卸/面板开合当帧、否则 ≤1s/面板开 250ms 廉价结构
+         * 探针）——真值判定（querySelectorAll + isElVisible）原样保留，只是不再逐帧空转。
+         * 守卫在 !composer / compact 早退**之前**求值（仅面板打开期间付这次廉价求值）：两条早退路径同样要能
+         * 安排并执行本检测——P4 回归（宿主 alertdialog 压住设置中心造成死锁）正是在这两条早退上守住的；
+         * 守卫若排在早退之后，这两条路径上永不求值、「面板打开当帧」的一次性标志也永不置位。 */
+        var trackNow = Date.now(), trackGuardEvaluated = false, trackGuarded = false;
+        if (panel.classList.contains("open")) { trackGuarded = trackGuardDue(trackNow); trackGuardEvaluated = true; }
+        if ((trackGuarded || trackV566Once) && panel.classList.contains("open") && !(typeof qdGrantBusy !== "undefined" && qdGrantBusy)) {
+          trackV566Once = false;   // 一次性：面板打开瞬间的 v566 检测（守卫帧照常重评）
           var zuHostSettingsNow = (composer && composer.isConnected && inSettingsView(composer));
           if (!zuHostSettingsNow) {
             try {
@@ -1096,15 +1264,17 @@
         } else if (cardCache && (state.theme === "pill" || !paddedCard || paddedCard.style.marginBottom !== CARD_MARGIN)) {
           ensureCardPad();   // 流式期间 React 重置内联边距时立刻补回（仅 below-card 兜底形态）
         }
-        /* v444（issue #452，specs/perf-lag-reduction.md 规则 19）：内嵌形态的条随输入卡片排版，逐帧读
-         * 几何只服务于显隐与溢出对账；宿主每帧改 DOM（流式输出/打字/虚拟列表滚动）时，这些读取会把
-         * 本帧的样式重算与布局强制进本回调（本机实测 1.3ms/帧、占主线程 7.8%，其中约 87% 是嵌套的
-         * 强制样式重算与布局）。
-         * 上方补挂对账仍每帧（纯 DOM 引用读取）；下方几何段在 cardMode 下按门执行：脏标（render 重建
-         * 条面/解除让位抑制）、cardMode 翻转、视口变化立即读；设置面板/子代理浮层/⋯ 菜单打开
-         * 期间或视口保持期内逐帧；否则按 TRACK_IDLE_MS 兜底对账（宿主自发的布局变化没有插件侧事件）。
-         * 药丸与 below-card 悬浮形态（cardMode 为假）不设门——条不随卡片排版，必须逐帧跟随。 */
-        var trackNow = Date.now();
+        trackObserveGeo();   // ResizeObserver 目标随 composer/卡片宿主重挂重绑（引用未变时仅两次比较）
+        /* v444（issue #452）+ 信号驱动批（specs/perf-lag-reduction.md 规则 19）：内嵌形态的条随输入卡片
+         * 排版，几何读取只服务于显隐与溢出对账；宿主每帧改 DOM（流式输出/打字/虚拟列表滚动）时，这些
+         * 读取会把本帧的样式重算与布局强制进本回调（真机实测 track 占渲染主线程 5.7–6.2%，93% 是读
+         * 几何时被强制的样式重算与布局）。
+         * 上方补挂对账仍每帧（纯 DOM 引用读取）；下方几何段在 cardMode 下按信号执行：脏标（条面重建/
+         * 条面滚动/解除让位抑制/ResizeObserver 尺寸信号）、cardMode 翻转、视口变化（既有逐帧标量比较）
+         * 立即读；视口保持期、⚙ 面板/子代理浮层/⋯ 菜单打开或收条迟滞（hideSince）未决期间逐帧；
+         * 崩塌守卫到期（结构变化或 1s/250ms 廉价结构探针）读一次；溢出对账欠账到期走只读溢出段的轻量帧。
+         * 其余帧零几何读取。药丸与 below-card 悬浮形态（cardMode 为假）不设门——条不随卡片排版，逐帧跟随。 */
+        /* trackNow 已在本帧开头的 v566 守卫处取过（同一帧只用一个时刻，时钟回拨判定与守卫共用） */
         /* 时钟回拨：保持期截止时刻只在此前的视口变化时写入，回拨后会落在「未来」，不作废则门被撑开、逐帧执行到
          * 时钟追上。先于视口判断作废——回拨与视口变化落在同一帧时，本帧的视口变化照常重新武装保持期。 */
         if (trackNow < trackAt) trackFastUntil = 0;
@@ -1113,13 +1283,24 @@
           trackDirty = true; trackFastUntil = trackNow + TRACK_FAST_MS;
         }
         trackFrames++;
+        if (!trackGuardEvaluated) trackGuarded = trackGuardDue(trackNow);   // 面板关着时守卫到几何段才求值（关闭态在早退段零开销）
         if (cardMode && trackNow >= trackFastUntil && !subPopOpen() && !morePanel.classList.contains("open") &&
-            cardMode === trackCard && !trackDirty) {
-          var trackSince = trackNow - trackAt;
-          if (trackSince >= 0 && trackSince < TRACK_IDLE_MS) return;   // 负差=系统时钟回拨，视为到期（与 heavy 降频门同口径）
+            cardMode === trackCard && !trackDirty && !hideSince && !trackGuarded &&
+            !(trackNoRo && (trackNow - trackAt < 0 || trackNow - trackAt >= TRACK_IDLE_MS))) {
+          /* 无信号帧：溢出对账欠账也未到期时整帧零几何读取；到期则走只跑溢出段的轻量帧补账 */
+          if (!(trackOvPending && trackNow - trackOvAt >= TRACK_OV_MS)) return;
+          trackOvOnly = true;
         }
         trackCard = cardMode; trackDirty = false; trackAt = trackNow; trackPasses++;
         if (typeof perfMs === "function") trackMarkT0 = perfMs();   // 实跑帧起点（空闲门早退的帧不置位，finally 不打点）
+        if (trackOvOnly) {
+          /* 轻量帧：只补溢出对账欠账（250ms 节流内到期的宽度类信号），不做任何显隐读取 */
+          if (curDisplay === "none") trackOvPending = false;   // 条隐藏期间不补账（复显由信号驱动全量帧）
+          else { trackOvPending = false; trackOverflowPass(trackNow); }
+          positionSubPop();
+          everMounted = true;
+          return;
+        }
         var r = composer.getBoundingClientRect();
         var hostSettingsOpen = inSettingsView(composer);
         var hostModalOpen = modalOpenCached();
@@ -1132,7 +1313,7 @@
           if (slot === 0) diagHidden(r);   // 隐藏现场周期转储（v61，节流 4s；仅 0 号实例写，槽位共享）
           // 迟滞：连续 400ms 判定不可见才隐藏，瞬时失败（流式装饰层等）不闪
           if (!hideSince) hideSince = Date.now();
-          if (Date.now() - hideSince > 400) { hideBar(); }
+          if (Date.now() - hideSince > 400) { hideBar(); hideSince = 0; }   // 收条完成即回零：门重新闭合，复显由守卫/信号驱动
           return;
         }
         hideSince = 0;
@@ -1192,99 +1373,16 @@
            * 时不裁，防止只裁掉卡底一条却无条遮挡。每帧调用，函数内幂等。 */
           syncPillClip(pillUnsafe ? null : Math.min(top, Math.round(ar.bottom)));
         }
-        /* 用脱离布局的副本量完整/紧凑自然宽度，避免 space-between 或宿主 flex
-         * 把分配到的空白误算为内容宽度。文本或字体变化才重测，不改真实条面。 */
-        if (state.theme === "default" && main.clientWidth > 0 && Date.now() - narrowCheckAt >= 250) {
-          narrowCheckAt = Date.now();
-          var mainStyle = getComputedStyle(main);
-          /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：速度格外宽固定、其面文字不影响自然宽，
-           * 测量签名把 .zu-live 内容与格上的全称属性（aria-label / data-zu-full，随状态与计时变化）
-           * 剔除——计时/速度走字不再触发整条克隆重测（此前每 250ms 一次）。面结构恒为「.zu-live
-           * 包装层 + 2~3 个无嵌套子 span + 格收尾」，包装层收尾唯一可辨；两属性由 zuSpeedCellAttrs
-           * 以固定相邻顺序产出，仅速度格携带 data-zu-full。 */
-          var measureKey = main.innerHTML.replace(ZU_SPEED_FULL_ATTRS_RE, "").replace(ZU_SPEED_FACE_KEY_RE, "$1</span>") + "|" + mainStyle.font + "|" + mainStyle.letterSpacing + "|" + mainStyle.fontVariantNumeric + "|" + state.barJust + "|" + Math.floor(Date.now() / 10000);
-          if (!narrowWidths || measureKey !== narrowMeasureKey) {
-            var probe = document.createElement("div");
-            probe.className = bar.className;
-            probe.classList.remove("zu-narrow", "zu-tight", "zu-in", "zu-just-end", "zu-speed-mid", "zu-speed-tight", "zu-sp-roomy");
-            probe.style.cssText = "position:fixed;left:-10000px;top:0;visibility:hidden;pointer-events:none;width:max-content;min-width:0;max-width:none";
-            probe.style.fontFamily = mainStyle.fontFamily;
-            probe.style.fontSize = mainStyle.fontSize;
-            var probeMain = main.cloneNode(true);
-            /* 探针量的是「未折叠自然宽」：克隆里的 data-zu-folded 会命中 06 的 display:none
-             * 规则把已折叠格量成 0 宽，shrink 档据此误判「完整宽装得下」→ 反复展/折叠
-             * 以约 2Hz 震荡（v352 探针写于折叠机制之前，串联时未教它剥折叠态）。 */
-            probeMain.querySelectorAll("[data-zu-folded]").forEach(function (el) { el.removeAttribute("data-zu-folded"); });
-            /* 同理剥速度格极窄档：折叠段内写入的 data-zu-speed-min 若被探针量到，自然宽会随
-             * 档位反转（极窄装得下→离开折叠→恢复全宽→又溢出），与 v357 同款震荡环 */
-            probeMain.querySelectorAll("[data-zu-speed-min]").forEach(function (el) { el.removeAttribute("data-zu-speed-min"); });
-            /* 完成态紧凑占位（specs/speed-chip-stable-slot.md）：完成态的空标签会让速度格按 7.2em 下限量，整条会随
-             * 「当前是不是完成态」升降档（一轮对话里反复切）。副本里给空标签填占位文字，恒按有状态词的档位占位量。 */
-            var probeSpLabel = probeMain.querySelector(".it.zu-speed>.zu-live>.zu-sp-label");
-            if (probeSpLabel && !probeSpLabel.textContent) probeSpLabel.textContent = "占位";
-            probeMain.classList.remove("zu-clip", "zu-clip-left");
-            probeMain.style.cssText = "width:max-content;min-width:max-content;flex:none;overflow:visible";
-            /* v356 修复（用户实报「开启系统状态后整条抖动」）：format:"auto" 的系统状态面随
-             * 档位切换（探针档位钩子换面）会改变探针测量的对象本身——full↔compact 面宽差
-             * 大于迟滞带宽，档位↔面宽互相反转成震荡环。探针副本内把系统状态格固定为 full
-             * 面（auto 的最宽形态）做保守判定：档位只由「假定 sysmon 占满宽」决定，切档后
-             * 窄面变宽不再反馈进测量，环断；measureKey 因换面仍会触发一次重测，但 full 口径
-             * 下 narrowWidths 恒定、判定收敛不再切档。 */
-            var probeSys = probeMain.querySelector('.it[data-zu-key="sysmon"]');
-            if (probeSys) { try { probeSys.innerHTML = sysmonFaceHtml(state.sysmonCfg, sysFrame, "full"); } catch (eProbe) { } }
-            probe.appendChild(probeMain);
-            bar.parentElement.appendChild(probe);
-            try {
-              var fullWidth = probeMain.getBoundingClientRect().width;
-              probe.classList.add("zu-tight");
-              var tightWidth = probeMain.getBoundingClientRect().width;
-              /* 第三档：窄档自然宽，减去速度格自己的紧凑占位 = 其它格未折叠时在窄档下要占的宽（窄档真实空位判定用，见下）。
-               * 不用「其它格当前占的宽」：别的格被折叠后空位反而变大，速度格升档又和它们的回展互相触发 */
-              probe.classList.add("zu-narrow");
-              var probeSpeedCell = probeMain.querySelector(".it.zu-speed");
-              speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);
-              narrowWidths = [fullWidth, tightWidth];
-              narrowMeasureKey = measureKey;
-            } finally { probe.remove(); }
-          }
-          var room = main.clientWidth, ns = shrink;
-          if (shrink === 0) ns = narrowWidths[0] > room + 1 ? (narrowWidths[1] <= room + 1 ? 1 : 2) : 0;
-          else if (shrink === 1) ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] > room + 1 ? 2 : 1);
-          else ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] + 24 <= room ? 1 : 2);
-          if (ns !== shrink) {
-            shrink = ns;
-            bar.classList.toggle("zu-tight", shrink > 0);
-            bar.classList.toggle("zu-narrow", shrink === 2);
-            foldDirty = true;   // 档位切换即重算折叠（折叠仅在 shrink===2 生效）
-            try { sysmonApplyFace(); } catch (e) { }   // v356：format:"auto" 的系统状态面随档位切换（探针节流与迟滞沿用窄宽状态机，无新探针）
-          }
-          /* 窄档真实空位（specs/speed-chip-stable-slot.md「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
-           * 空间，带状态词的速度面不必跟着收成「图标+数值」。空位 = 容器宽 − 其它格未折叠时在窄档下要占的宽
-           * （speedRoomOthers，上面探针的第三档量得）——与折叠状态、速度格自身宽度都无关，不构成反馈环；装得下速度格
-           * 固定宽（6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
-           * 只在默认样式的窄档、既有 250ms 检查里执行，无新增测量；完成态本就无标签，不受影响。 */
-          var speedRoomy = false;
-          if (shrink === 2 && speedRoomOthers > 0) {
-            var speedCell = main.querySelector(".it.zu-speed");
-            if (speedCell) {
-              var speedLeft = room - speedRoomOthers;
-              var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与速度格固定宽 6.6em 及其后分隔线 10px 间隙同源（不再有档位上限公式）
-              speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);
-            }
-          }
-          if (speedRoomy !== bar.classList.contains("zu-sp-roomy")) {
-            bar.classList.toggle("zu-sp-roomy", speedRoomy);
-            foldDirty = true;   // 速度格占位变了，折叠重算一遍（占位在空位之内，不会因此折叠）
-          }
+        /* 溢出对账段（窄宽探针/裁剪标注/折叠对账，见 trackOverflowPass）：内嵌形态至多每 TRACK_OV_MS
+         * （250ms）一次；错过节流的宽度类信号记 trackOvPending，由届满轻量帧补账。悬浮/药丸形态
+         * （cardMode 为假）不节流，保持原逐帧。节流基线由 trackOverflowPass 在对账段真正可执行时
+         * 自行推进（量不出容器宽的环境不推进，保持旧逐段对账行为）。 */
+        if (!cardMode || trackNow - trackOvAt >= TRACK_OV_MS) {
+          trackOvPending = false;
+          trackOverflowPass(trackNow);
+        } else if (cardMode) {
+          trackOvPending = true;   // 本帧欠账：一次性宽度信号不因节流丢失（轻量帧不读显隐）
         }
-        var rightClip = state.theme === "default" && main.scrollLeft + main.clientWidth < main.scrollWidth - 1;
-        var leftClip = state.theme === "default" && main.scrollLeft > 1;
-        main.classList.toggle("zu-clip", rightClip);
-        main.classList.toggle("zu-clip-left", leftClip);
-        /* v352 优先级折叠（PR #345）：窄宽三档（完整/紧凑/藏次要）之后的空间不足由整格折叠
-         * 接管——仅在 shrink===2（次要已藏）仍溢出时启用，宽了先经窄宽状态机恢复，折叠再
-         * 按 FOLD_HYS 迟滞回展。全折仍装不下回到上面的横滚+渐隐兜底。 */
-        syncBarOverflow();
         positionSubPop();
         everMounted = true;
         if (slot === 0 && mountDiagDue(cardMode ? "in-card" : "below-card")) {
@@ -1373,6 +1471,9 @@
     var hcObserver = null, hcObsQueued = false;
     try {
       hcObserver = new MutationObserver(function () {
+        /* 信号驱动批（规则 19）：body 直属子层增删 = 弹层/对话框 Portal 挂卸 → 崩塌守卫失效
+         * （v62 模态收条 / v566 宿主设置页收 ⚙ 的结构信号），下一帧全量几何段重判。 */
+        trackGuardStale = true;
         if (state.theme === "pill" && pillSurface && pillSurface.parentElement !== pillParent) queuePillSurface();
         if (hcObsQueued) return;
         hcObsQueued = true;
@@ -1427,6 +1528,7 @@
       if (quotaSelectionObserver) quotaSelectionObserver.disconnect();
       quotaSelectionObserver = null; quotaPaneRoot = null; quotaSelection = null;
       if (hcObserver) hcObserver.disconnect();   // v105：停弹层压缩按钮观察器
+      if (trackRo) { trackRo.disconnect(); trackRo = null; }   // 信号驱动批：track 尺寸信号观察器随实例销毁
       clearTimeout(acFlashTimer); acFlashTimer = 0;   // v189：阈值行高亮计时器随实例销毁
       closeCompactDlg();   // v105：本实例打开的确认弹框与 Esc/Enter 监听一并摘除
       cleanupMpModal();   // v130：本实例打开的模型拉取弹窗与 Esc 监听一并摘除（body 级 DOM 不随 pane 走）

@@ -825,6 +825,7 @@ function createPetLibrary(deps) {
       const f = petBuiltinStateFile();
       petFs.mkdirSync(petPath.dirname(f), { recursive: true });
       petFs.writeFileSync(f + ".tmp", JSON.stringify(st, null, 2) + "\n", "utf8");
+      petStoreSyncFile(petFs, f + ".tmp");   // rename 前 fsync：掉电窗口防半截 state（尽力而为）
       let done = false, last = null;   // Windows 上目标被瞬时占用：与 04-store 的有界重试同款
       for (let i = 0; i < 10 && !done; i++) {
         try { petFs.renameSync(f + ".tmp", f); done = true; }

@@ -32,7 +32,7 @@
 │ 00-sysmon-core.cjs       头部与 V1 归一  │     │ 05-resmon-store.js      V2 帧入库、共享 store、15min ring、过期派生
 │ 01-sysmon-cpu-mem.cjs    系统 CPU/内存   │     │ 05-perf-observe.js      只读观测器（每 Renderer 单例）
 │ 02-sysmon-disk.cjs       磁盘卷容量      │     │ 05-perf-patch-registry.js  补丁登记与还原
-│ 03-sysmon-system.cjs     网络/IO/设备    │     │ 05-perf-patches.js      9 常规 + 4 实验 + T1
+│ 03-sysmon-system.cjs     网络/IO/设备    │     │ 05-perf-patches.js      9 常规 + 5 实验 + T1
 │ 04-sysmon-electron.cjs   Electron/插件   │     │ 05-resmon-topbar.js     顶部 A/B/C 组件（窗口单例）
 │ 05-sysmon-client.cjs     采样器实例/帧   │     │ 05-resmon-tooltip.js    六 Tab Tooltip（窗口单例）
 └──────────────► sysmon-client.cjs（热模块）┘     │ 05-resmon-settings.js   五分类设置（字符串构建 + 事件处理）
@@ -106,15 +106,15 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 
 | id | 中文 / English | unit(system) | unit(electron) | unit(plugin) | 适用范围 | 默认开 | 默认优先级 | 采集组（默认周期） |
 |---|---|---|---|---|---|---|---|---|
-| `cpu` | CPU | `percent`（整机；附核数、1/5/15m 负载） | `percent`（归一化：ΣΔ累计 CPU ÷ (实际间隔 × 逻辑核数) × 100；范围 = ZCode 进程树，逐进程差分） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
-| `memory` | 内存 | `percent` + 字节（已用 / 总量 / 可用 / Wired / Swap） | `bytes`（ZCode 进程树的常驻内存之和；标注可能重复共享内存） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
+| `cpu` | CPU | `percent`（整机；附核数、1/5/15m 负载） | `percent`（归一化：ΣΔ累计 CPU ÷ (实际间隔 × 逻辑核数) × 100；范围 = ZCode 进程树，逐进程差分） | `partial`：可归属自有子进程合计（macOS `ps pcpu` 衰减均值、Linux `/proc` utime+stime tick 差分、Windows `GetProcessTimes` 内核+用户 100ns 计数差分——单核百分比不按核数归一；`coverage: attributable-processes`；与宿主共享进程内不可拆分的部分恒不计入） | system / electron / plugin | 是 | high | `cpu`（5s） |
+| `memory` | 内存 | `percent` + 字节（已用 / 总量 / 可用 / Wired / Swap） | `bytes`（ZCode 进程树的常驻内存之和；标注可能重复共享内存） | `partial`：可归属自有子进程工作集 Σ（macOS / Linux RSS；Windows `GetProcessMemoryInfo` 工作集，`values.privateBytes`＝PrivateUsage）；共享内存可能重复计 | system / electron / plugin | 是 | high | `cpu`（5s） |
 | `storage` | 存储 | `bytes`（卷表；APFS 共享容器去重） | `bytes`（安装 / 用户数据 / 缓存 / 日志目录） | `bytes`（库 / WAL / SHM、配置、缓存、日志、运行文件） | system / electron / plugin | 是 | normal | 系统 `disk`（60s）；目录 `dirs`（120s） |
 | `network` | 网络 | `bytes/s`（`rx` / `tx` 差分；附接口表与累计） | `partial`：ZCode 进程树每进程收发字节差分（macOS `nettop`；`coverage: process-tree-nettop`；其余平台 `unavailable` `no-process-traffic`） | `partial`：自有请求层字节 | system / electron / plugin | 是 | normal | 系统 `net`（5s，下限 2s；2026-11-30 默认对齐 `cpu` 拍）；应用 `pnet`（10s） |
-| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | `unavailable`（无可靠归属） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
+| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | Linux `partial`（`/proc/<pid>/io`，物理磁盘读写）；Windows `partial`（`GetProcessIoCounters` 传输字节差分，`coverage: process-io-counters`——含命名管道 / 网络 / 设备 I/O，**不等于物理磁盘**，Tooltip 注明）；macOS `unavailable`（`no-process-io`） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
 | `gpu` | GPU | `percent`（逐设备；附显存，不相加） | `partial`：GPU 时间占比——进程树 GPU 时间 ÷ 全部进程 GPU 时间 × 设备利用率（macOS；`coverage: gpu-time-share`；其余平台 `unavailable` `no-attribution`） | `unavailable`（`no-attribution`） | system / electron / plugin | 否 | normal | `gpu`（5s） |
 | `temperature` | 温度 | `°C`（逐传感器，名称可见；Linux 走 `hwmon`，macOS 15+ / Windows x64 / ARM64 可选按需安装 Fastfetch，见 [fastfetch-sensor-enhancement.md](fastfetch-sensor-enhancement.md)） | `notApplicable` | `notApplicable` | system | 否 | low | `temp`（10s） |
 | `battery` | 电池 | `percent`（供电 / 充放电；剩余时间可选；无电池 → `notApplicable`） | `notApplicable` | `notApplicable` | system | 否 | low | `batt`（30s） |
-| `processes` | 进程 | `count`（系统进程数） | `count` + 明细表（ZCode 进程树：类型 / PID / CPU / 内存 / 运行时长） | `count`（可归属独立进程） | system / electron / plugin | 否 | low | `cpu`（5s）；明细按需 |
+| `processes` | 进程 | `count`（系统进程数） | `count` + 明细表（ZCode 进程树：类型 / PID / CPU / 内存 / 运行时长） | `count`（可归属独立进程；三平台同源——中继登记 + 存活校验，Windows 无需助手） | system / electron / plugin | 否 | low | `cpu`（5s）；明细按需 |
 | `uptime` | 运行时间 | `seconds`（`os.uptime()`） | `seconds`（主应用真实启动时长） | `seconds`（插件本次加载时长） | system / electron / plugin | 否 | low | 单调时间派生 |
 | `performance` | 性能 | 整机值（平均负载） | **窗口帧 P95**（ms，标注「帧 P95」） | **可归属任务墙钟 P95**（ms，标注「任务」） | system / electron / plugin | 否 | high | 渲染端观测（帧独立 rAF） |
 
@@ -184,8 +184,8 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 ## 11. 诊断、日志与报告
 
 - 进程内诊断：`window.__zusageDiag` 只追加数值 / 短字符串字段（`rcFrame`、`rcTickErr`、`perfErr`、`patchState`），原地更新。
-- 持久诊断日志默认关；开启后 50MB 预算（20/50/100/200 可选）、每文件 5MB 轮转、保留 14 天；只写运行目录 `resmon-log/` 下白名单文件名；清理前 `lstat` 复核身份与大小，根目录非符号链接 / Junction，活动日志与最近 10 分钟写入不删，异常宁可超额；绝不删宿主数据库、项目文件或其他插件文件。
-- 报告：环境 / 能力、11 指标及质量、帧 / 提交 / 长任务 / LoAF、滚动 / 输入 / DOM / Heap、多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器、T1 / 自有慢任务、补丁请求与生效状态、资源监控自身开销、A/B 与限制。只输出观察事实、相关指标、候选解释、证据不足与排查方向；事件与资源样本只陈述时间相关，不给虚构概率。导出前脱敏预览；复制 / 下载在渲染端完成，落盘经主进程白名单动作。
+- 持久诊断日志默认关；开启后 50MB 预算（20/50/100/200 可选）、每文件 5MB 轮转、保留 14 天；只写运行目录 `resmon-log/` 下白名单文件名；清理前 `lstat` 复核身份与大小，根目录非符号链接 / Junction，活动日志与最近 10 分钟写入不删，异常宁可超额；绝不删宿主数据库、项目文件或其他插件文件。渲染端转发每 5s 一批、上限 50 行（2026-12-04 起与主进程 `RESMON_LOG_MAX_LINES` 对齐，此前 20 行/拍在持续事件流下贴着 14.4k 行/小时转发上限、高概率被截断）。事件行在时间 / 种类 / 数值之外补归因字段：`task` 行加 `name=<任务名>`（来源是固定插桩名单的枚举，`ctx.name`），`laf` 行加 `style=<ms> scripts=<n>`，明细级（≥100ms）长帧再加 `fn=<函数名> type=<触发类型>`；函数名只在匹配 `^[A-Za-z_$][A-Za-z0-9_$]{0,63}$` 时写入，否则省略。隐私红线不放松：不写路径、URL、正文。三类丢弃分开陈述、不得混淆：主进程写入丢弃（`resmon-log-status` 的 `dropped`，「丢弃 N」）、渲染端转发失败丢弃（「本地丢弃 N」）、渲染端事件环 200 容量溢出丢弃（2026-12-04 起计数，「事件环丢弃 N」，`zuRcStoreEventDropped()`，随代际 dispose 清零）。
+- 报告：环境 / 能力、11 指标及质量、帧 / 提交 / 长任务 / LoAF、滚动 / 输入 / DOM / Heap、多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器、T1 / 自有慢任务、补丁请求与生效状态、资源监控自身开销、A/B 与限制。只输出观察事实、相关指标、候选解释、证据不足与排查方向；事件与资源样本只陈述时间相关，不给虚构概率。导出前脱敏预览；复制 / 下载在渲染端完成，落盘经主进程白名单动作。报告读取一律对齐 `zuPerfSnapshot()` 的真实形状（2026-12-04 修正：`dom` 是对象 `{count, peak, heapMB, turns}`、LoAF 上下文计数在 `laf.ctxCounts`、补页历史在 `snap.older.events`、会话 `visible` 与浏览器 `focus`/`webview`、面板 `open` 是 1/0 三态不是布尔）；Long Task / LoAF 同时写「本周期」（采集拍清零）与「以来累计」（`sinceStart`）两种口径；插件版本优先读 `__zusagePluginState.version`、缺席回退 `currentVersion`（plugin-updater.cjs 推送键）；自身开销段把 P95 超过「普通 UI 更新 P95 <4ms」目标的自有任务单列一行（只陈述，不归责）；补丁行在原因后附状态条目自带的 `hint` 字符串（≤80 字符、typeof 守卫，不依赖该字段存在）。指标行按样本真实形状取值（2026-12-04 修正）：`memory:system` 样本的 `value` 是已用字节、百分比在 `values.pct`，报告写百分比并附已用 / 总量，不把字节套注册表的 percent 口径；采集成功但没有标量的样本（`storage:system` 是逐卷表，样本不带 `value` / `values`）写「已采集（卷表，无数值汇总）」，不写与 `ok` 自相矛盾的「值不可用」。
 - `/resource-monitor report|status|benchmark|restore`：frontmatter 仅 `description` / `argument-hint`；不接管外部 `/lagfix`。
 
 ## 12. 验收索引

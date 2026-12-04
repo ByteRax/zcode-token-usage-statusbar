@@ -141,6 +141,117 @@ class ServeStdinTests(unittest.TestCase):
         for key in ("speed_history", "speed_history_rev", "all_projects", "all_projects_rev"):
             self.assertNotIn(key, d, "远端子查询 stdout 契约不变")
 
+    def live_serve(self, env):
+        """起一个常驻 serve 子进程，返回 ask(payload)→帧 的交互句柄（since 是同进程内的
+        缓存语义，必须对同一进程连续提问才能咬到省略路径）。"""
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(self.root / "zusage.py"), "serve"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=str(self.root), creationflags=NO_WINDOW)
+        self.addCleanup(self._kill_proc, proc)
+
+        def ask(payload):
+            proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            self.assertTrue(line, "serve 在响应前退出")
+            return json.loads(line.decode("utf-8"))
+
+        return ask
+
+    @staticmethod
+    def _kill_proc(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate()
+
+    def test_serve_since_omits_unchanged_blocks(self):
+        """按修订下发（specs/snapshot-revision-delta.md）真子进程对照：serve 请求带 since 时
+        修订未变的块只回 field_rev 省略块体；修订不同（真算换代）回新块与新 rev；since 形状
+        非法一律当无 since（输出与不带 since 一致）。一次性 json 子命令不解析 since（硬边界）。"""
+        import sqlite3
+        import time as _time
+        self.seed_db()
+        env = isolated_env(self.home)
+        ask = self.live_serve(env)
+        base = {"sids": ["s1"], "scopes": []}
+        full = ask(base)
+        for field in ("speed_history", "speed_days", "all_projects"):
+            self.assertIn(field, full)
+            self.assertIsInstance(full.get(field + "_rev"), str)
+        revs = {f: full[f + "_rev"] for f in ("speed_history", "speed_days", "all_projects")}
+        # 修订未变：三个块体全部省略，_rev 原样返回（主进程据此回填）
+        since = ask(dict(base, since=revs))
+        for field in ("speed_history", "speed_days", "all_projects"):
+            self.assertNotIn(field, since, "rev 未变的块体省略")
+            self.assertEqual(since[field + "_rev"], revs[field])
+        # 单字段 rev 不匹配：只有该块回全量（同值同对象同 rev），其余两块仍省略
+        bogus = dict(revs, speed_history="bogus.rev")
+        mixed = ask(dict(base, since=bogus))
+        self.assertIn("speed_history", mixed)
+        self.assertEqual(mixed["speed_history_rev"], revs["speed_history"], "数据未变时 rev 不因 since 落空而变")
+        for field in ("speed_days", "all_projects"):
+            self.assertNotIn(field, mixed)
+        # 形状非法（非对象 / 空表 / 值非字符串 / 未知字段）一律当无 since：全量输出
+        for bad in ("x", {}, {"speed_history": 1}, {"unknown_field": "r"}):
+            frame = ask(dict(base, since=bad))
+            self.assertIn("speed_history", frame, "非法 since 当无 since: %r" % (bad,))
+        # 会话集合不同：三个块都是全库统一数据（rev 按库身份区分），rev 未变仍省略——
+        # 「请求集合变化不复用」的仲裁在主进程 reqKey 门（规格 §1.3 规则 1），Python 端不重复判。
+        other = ask({"sids": ["s2"], "scopes": [], "since": revs})
+        self.assertNotIn("speed_history", other)
+        # 真算换代：同进程内库写入新行使水位失效，TTL 过期后重算产出新对象 → 新 rev →
+        # 带旧 since 的请求必须回全量新块（b)「修订不同：返回新块与新 rev」）
+        db = self.home / ".zcode" / "cli" / "db" / "db.sqlite"
+        con = sqlite3.connect(str(db))
+        try:
+            con.execute("""insert into model_usage
+                (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                 started_at,first_token_at,completed_at,input_tokens,output_tokens)
+                values ('b','s1','t2','main_turn','p','glm','completed',6000,6100,7000,50,70)""")
+            con.commit()
+        finally:
+            con.close()
+        _time.sleep(2.3)   # 越过 2s 缓存 TTL（_SPEED_HISTORY_TTL_MS/_AGG_TTL_MS），让水位失效生效
+        recomputed = ask(dict(base, since=revs))
+        new_revs = {}
+        for field in ("speed_history", "speed_days", "all_projects"):
+            self.assertIn(field, recomputed, "rev 已换代必须回全量块")
+            self.assertNotEqual(recomputed[field + "_rev"], revs[field], "真算即换代（规则 27）")
+            new_revs[field] = recomputed[field + "_rev"]
+        # 换代后的新 rev 照常参与省略
+        stable = ask(dict(base, since=new_revs))
+        for field in ("speed_history", "speed_days", "all_projects"):
+            self.assertNotIn(field, stable)
+        # 一次性 json 子命令（legacySpawn 回退链）不解析 since：请求行带 since 也回全量
+        child = subprocess.run(
+            [sys.executable, "-B", str(self.root / "zusage.py"), "json",
+             json.dumps(dict(base, since=revs))],
+            capture_output=True, env=env, cwd=str(self.root), timeout=60, creationflags=NO_WINDOW)
+        self.assertEqual(child.returncode, 0, child.stderr[-400:])
+        one_shot = json.loads(child.stdout.decode("utf-8"))
+        self.assertIn("speed_history", one_shot, "一次性 json 不吃 since（硬边界）")
+        self.assertIn("speed_history_rev", one_shot)
+
+    def test_serve_no_since_matches_one_shot_desktop_frame(self):
+        """无 since 的 serve 帧与一次性 json 桌面帧同构（同门控同序列化）：剥掉跨进程必异的
+        rev 串后逐字段相等——不带 since 的输出路径没有因增量协议引入任何形状漂移。
+        （对改前基线的逐字节对照属开发期一次性验收，见 specs/snapshot-revision-delta.md §4a。）"""
+        self.seed_db()
+        env = isolated_env(self.home)
+        request = (json.dumps({"sids": ["s1"], "scopes": []}) + "\n").encode("utf-8")
+        served = self.frames(env, request, 1)[0]
+        child = subprocess.run(
+            [sys.executable, "-B", str(self.root / "zusage.py"), "json", '{"sids":["s1"],"scopes":[]}'],
+            capture_output=True, env=env, cwd=str(self.root), timeout=60, creationflags=NO_WINDOW)
+        self.assertEqual(child.returncode, 0, child.stderr[-400:])
+        one_shot = json.loads(child.stdout.decode("utf-8"))
+        self.assertEqual(sorted(served.keys()), sorted(one_shot.keys()), "顶层键集合一致")
+        for key in served:
+            if key.endswith("_rev"):
+                continue   # rev 绑定进程随机量（规则 27），跨进程必异
+            self.assertEqual(served[key], one_shot[key], "字段 %s 逐值一致" % key)
+
     def test_malformed_utf8_request_is_replaced_not_fatal(self):
         """畸形字节按 U+FFFD 替换后照常回一帧快照，读循环不被击穿（errors="replace"）。"""
         env = isolated_env(self.home)
