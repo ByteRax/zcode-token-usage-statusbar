@@ -318,18 +318,22 @@
   function zuRcEsc(s) {
     return String(s === undefined || s === null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
-  function zuRcFmtBytes(b) {
+  /* dec=true：十进制（1000 进制，KB/MB/GB/TB）——磁盘容量专用，对齐 macOS 设置与苹果标称容量
+   * （1024 进制天生差 7.4%，2026-12-04 用户反馈 mac26 对照储存空间对不上）；内存、网络与目录扫描字节仍二进制。 */
+  function zuRcFmtBytes(b, dec) {
     if (typeof b !== "number" || !isFinite(b) || b < 0) return "—";
-    var tb = 1024 * 1024 * 1024 * 1024, gb = 1024 * 1024 * 1024, mb = 1024 * 1024, kb = 1024;
+    var base = dec ? 1000 : 1024;
+    var tb = base * base * base * base, gb = base * base * base, mb = base * base, kb = base;
     function t1(n) { return n >= 100 ? String(Math.round(n)) : String(Math.round(n * 10) / 10); }
-    if (b >= tb) return t1(b / tb) + "T";
-    if (b >= gb) return t1(b / gb) + "G";
-    if (b >= mb) return t1(b / mb) + "M";
-    if (b >= kb) return t1(b / kb) + "K";
+    function u(p) { return dec ? " " + p + "B" : p; }
+    if (b >= tb) return t1(b / tb) + u("T");
+    if (b >= gb) return t1(b / gb) + u("G");
+    if (b >= mb) return t1(b / mb) + u("M");
+    if (b >= kb) return t1(b / kb) + u("K");
     return Math.round(b) + "B";
   }
-  function zuRcFmtBytesFull(b) {
-    var s = zuRcFmtBytes(b);
+  function zuRcFmtBytesFull(b, dec) {
+    var s = zuRcFmtBytes(b, dec);
     return s === "—" || /B$/.test(s) ? s : s.replace(/([KMGT])$/, " $1B");
   }
   function zuRcFmtRate(bps, full) { return (full ? zuRcFmtBytesFull(bps) : zuRcFmtBytes(bps)) + "/s"; }

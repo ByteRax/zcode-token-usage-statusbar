@@ -460,14 +460,18 @@
     out.overall = ["cpu", "mem", "disk"].reduce(function (level, key) { return SYS_LEVEL_RANK[out[key]] > SYS_LEVEL_RANK[level] ? out[key] : level; }, "normal");
     return out;
   }
-  function sysFmtBytes(b) {
+  /* dec=true：十进制（1000 进制，KB/MB/GB/TB 带空格）——磁盘容量专用，对齐 macOS 设置与苹果标称
+   * （1024 进制天生差 7.4%，2026-12-04 用户反馈 mac26 对照储存空间对不上）；内存仍走二进制。 */
+  function sysFmtBytes(b, dec) {
     if (typeof b !== "number" || !isFinite(b) || b < 0) return "";
-    var tb = 1024 * 1024 * 1024 * 1024, gb = 1024 * 1024 * 1024, mb = 1024 * 1024;
+    var base = dec ? 1000 : 1024;
+    var tb = base * base * base * base, gb = base * base * base, mb = base * base;
     function t1(n) { return n >= 100 ? String(Math.round(n)) : String(Math.round(n * 10) / 10); }
-    if (b >= tb) return t1(b / tb) + "T";
-    if (b >= gb) return t1(b / gb) + "G";
-    if (b >= mb) return t1(b / mb) + "M";
-    return Math.max(0, Math.round(b / 1024)) + "K";
+    function u(p) { return dec ? " " + p + "B" : p; }
+    if (b >= tb) return t1(b / tb) + u("T");
+    if (b >= gb) return t1(b / gb) + u("G");
+    if (b >= mb) return t1(b / mb) + u("M");
+    return Math.max(0, Math.round(b / base)) + u("K");
   }
   /* chip 面（纯函数，html() 与原地刷新共用同一产出）：format 解析由调用方完成
    * （auto→窄宽档位映射在 07/11 接线层），本函数只认 full/compact/minimal。 */
@@ -504,7 +508,7 @@
     }
     if (m.disk) {
       var vol = frame && frame.disk && frame.disk.state === "ok" ? sysVolPick(frame.disk.vols) : null;
-      segs.push(seg("DISK", vol && typeof vol.avail === "number" && vol.avail >= 0 ? sysFmtBytes(vol.avail) : "—", "disk"));
+      segs.push(seg("DISK", vol && typeof vol.avail === "number" && vol.avail >= 0 ? sysFmtBytes(vol.avail, true) : "—", "disk"));
     }
     return html + segs.join('<span class="zu-sys-sep" aria-hidden="true">|</span>');
   }
@@ -744,9 +748,9 @@
           if (isFollower) {
             s += '<span class="zu-sys-vshare" role="cell">' + L("共享容器空间", "shares container") + "</span></div>";
           } else {
-            s += "<span>" + (typeof v.total === "number" ? sysFmtBytes(v.total) : "—") + "</span>" +
-              "<span>" + (typeof v.used === "number" ? sysFmtBytes(v.used) : "—") + "</span>" +
-              "<span>" + (typeof v.avail === "number" ? sysFmtBytes(v.avail) : "—") + "</span></div>";
+            s += "<span>" + (typeof v.total === "number" ? sysFmtBytes(v.total, true) : "—") + "</span>" +
+              "<span>" + (typeof v.used === "number" ? sysFmtBytes(v.used, true) : "—") + "</span>" +
+              "<span>" + (typeof v.avail === "number" ? sysFmtBytes(v.avail, true) : "—") + "</span></div>";
           }
         });
         s += "</div>";

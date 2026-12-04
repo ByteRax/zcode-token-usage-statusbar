@@ -474,8 +474,9 @@
      * → v609 复审修复批（自动续跑提前检测，第 4 轮 3 MAJOR + 2 MINOR）：额度数据整体缺席（quota_enabled 关且无重置徽标链时主进程从不推 quota 键）对早发 fail-closed——原实现在两条缺席早退上无视 forEarly 恒按「无匹配放行」，零证据即发送且横幅在场时每约 35 分钟白发一条；早发尝试独立预算 3 次（进程内 earlyAttempts/earlyNext/earlyDone，不落镜像不烧到点预算），到点分支加 resetAt+90s 守卫——原实现早发 defer 的 +2min 会塌缩到点前到点路径（无匹配放行提前 37 小时发送 / 预算提前烧光到点永不触发）；撤除 quota-poke 软刷新（实测 poke 只触达重置卡族 resetStates、从不刷新适配器源 states，早发检测实际依托既有 10 分钟 TTL 低频轮询，恢复后 ≤约 11 分钟可检出）；测试夹具横幅时刻改动态生成（写死日期到点即腐烂）
      * → v610 复审顺手修（自动续跑第 5 轮 3 MINOR，无 BLOCKER/MAJOR）：宿主改口出新重置时刻时早发三字段（earlyAttempts/earlyDone/earlyNext）一并归零——原实现旧窗早发预算耗尽会封死新窗的提前检测（到点路径不受影响）；条目形状注释补 early 三字段；早发用例标题与「不新增任何请求」断言对齐
      * → v611 台账补记（无新行为，纯溯源回填）：状态轮播扩展词包「补开落盘覆盖用户配置」修复（issue #637 / PR #642，2026-12-03 合入 2861f9d9，合并时漏记台账）——v1.5.30 起 PACK_META 首次多包，存量配置 knownPackIds 缺新 id 即 merged=true，原实现在字段合并中途把仍是默认值的 base 写回 localStorage，customPhrases / appearance / whaleTail / whaleTailMotion / schedule / activePreset 被默认值永久覆盖，当次运行不可见、下次重载才暴露；修复把补开落盘挪到 try 块末尾（05 分片，全部用户字段回填后才写、合并中途抛异常不落盘），回归用例锁定六组用户字段存活（tests/overlay-status-rotator.test.cjs）
+     * → v612 磁盘容量展示改十进制 GB（2026-12-04 用户反馈 mac26 资源中心「95% 438G/460G」与系统设置「已使用 406.56GB/494.38GB」对不上；实测定因＝1024 进制 GiB 标「G」天生差 7.4% ＋ statfs used 是整个 APFS 容器已用（含系统卷/Preboot/VM/本地快照），与设置「已使用」的数据卷类别口径不同源，数值本身无误；v611 号在 rebase 时已被台账补记占用、顺延重编）：zuRcFmtBytes/zuRcFmtBytesFull 与 sysFmtBytes 增 dec 参数（1000 进制 KB/MB/GB/TB 带空格），磁盘专用 6 处切换——资源中心「项目卷占用」sub、系统 Tab 卷表三列、状态条 chip 面 DISK 段、系统 Tooltip 磁盘表三列、chip aria「磁盘可用」；内存/网络速率/目录扫描字节仍二进制；口径差说明写入 specs/statusbar-system-status.md 磁盘条与 specs/resource-center-ui.md 系统 Tab 条
      */
-    var VERSION = "v611";
+    var VERSION = "v612";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

@@ -299,6 +299,14 @@ test('格式化：字节 / 速率 / 时长 / 毫秒 / 千分位（非有限数�
   assert.equal(api.zuRcFmtBytesFull(820 * M), '820 MB');
   assert.equal(api.zuRcFmtBytesFull(460 * K), '460 KB');
   assert.equal(api.zuRcFmtBytesFull(512), '512B');
+  /* dec=true：磁盘容量十进制（对齐 macOS 设置，2026-12-04 用户反馈） */
+  assert.equal(api.zuRcFmtBytes(494.38e9, true), '494 GB');
+  assert.equal(api.zuRcFmtBytes(406.56e9, true), '407 GB');
+  assert.equal(api.zuRcFmtBytes(87.82e9, true), '87.8 GB');
+  assert.equal(api.zuRcFmtBytes(999, true), '999B');
+  assert.equal(api.zuRcFmtBytes(NaN, true), '—');
+  assert.equal(api.zuRcFmtBytesFull(1.5e12, true), '1.5 TB');
+  assert.equal(api.zuRcFmtBytesFull(820e6, true), '820 MB');
   assert.equal(api.zuRcFmtRate(2.4 * M), '2.4M/s');
   assert.equal(api.zuRcFmtRate(2.4 * M, true), '2.4 MB/s');
   assert.equal(api.zuRcFmtRate(460 * K, true), '460 KB/s');
