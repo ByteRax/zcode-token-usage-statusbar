@@ -315,6 +315,17 @@ test('runtime: manualQuery（v600）pending 的作废——刷新后仍不可用
   st.onFrame({ active: '', byProvider: {}, sources: {} }, { sourceId: 'nope', provider: '' });   // 来源整个没了
   assert.equal(st.q.manualQuery(null), false);
   assert.deepEqual(st.requests, [], '来源没了就不发刷新');
+  // 早退的另一条路径：快照里没有 sources / sources 坏形状，同样清主显源（独立审查 R3 中断前的发现：这条没有用例）。
+  // 整帧为 null 走的是更前面的守卫（不碰任何状态），不在此列。
+  for (const bad of [{}, { sources: [] }]) {
+    st = makeHarness({ withBhv: true, now: T0 });
+    st.q.start(); st.onFrame(quotaFrame(50), FRAME);
+    assert.equal(st.q.manualQuery(null), true, '对照：来源在的时候回 true');
+    st.requests.length = 0;
+    st.onFrame(bad, FRAME);
+    assert.equal(st.q.manualQuery(null), false, '帧 ' + JSON.stringify(bad) + '：主显源一并清掉');
+    assert.deepEqual(st.requests, []);
+  }
 });
 
 test('runtime: manualQuery（v600）英文界面出英文明细；zuPetBhv 缺席时不炸、仍回 true', () => {
