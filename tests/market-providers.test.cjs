@@ -909,6 +909,11 @@ test("[MC-PROV-33] 腾讯 qt 行 [30] 的时间按家族解：hk 的斜杠时间
   const oldNet = fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", "2026/11/20 15:59:59") + '";'));
   await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} }, call(oldNet)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // [30] 带尾随空白：先去空白再认，照常解析；带尾随垃圾：整串不认（正则钉到末尾），数据时间保持未知
+  const at = (ts) => tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} },
+    call(fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", ts) + '";'))));
+  assert.equal((await at("2026/12/04 15:59:59 ")).quotes[0].providerTimestamp, Date.UTC(2026, 11, 4, 7, 59, 59), "尾随空白不碍事");
+  assert.equal((await at("2026/12/04 15:59:59x")).quotes[0].providerTimestamp, null, "尾随垃圾：不当成有效时间");
   // 美股行的时间是美东时间：解成北京时间会差 13 小时 → 保持未知，也不参与时间守卫
   const usNet = fakeNet(() => textRes('v_usDJI="' + row("Dow", ".DJI", "2026-12-04 13:46:39") + '";'));
   const us = await tencent.execute({ capability: "quote.latest", instrumentId: "index:US:DJI", params: {} }, call(usNet));
