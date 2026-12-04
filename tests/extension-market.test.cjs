@@ -510,6 +510,15 @@ test("[MC-EXT-09] 引擎加载失败：状态 unsupported/load_failed、activate
     assert.ok(snap.data.notes.some((n) => n.includes("load_failed")), "诊断 notes 带失败原因");
     const overview = await h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
     assert.equal(overview.error.code, "unsupported", "数据分节显式 unsupported，不是 0 值冒充");
+    assert.equal(overview.error.message, "load_failed", "错误对象带 message：页面据此区分「引擎加载失败」与「数据源不支持」");
+    // 动作入口同款：刷新 / 清缓存 / 诊断探测在引擎加载失败时都带 load_failed，页面提示不会说成数据源不支持
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    for (const input of [{ action: "refresh", scope: "watchlist" }, { action: "cache.clear", confirm: true }, { action: "probe", providerId: "sina", capability: "quote.latest" }]) {
+      const r = await act(input);
+      assert.equal(r.ok, false, input.action);
+      assert.equal(r.error.code, "unsupported", input.action);
+      assert.equal(r.error.message, "load_failed", input.action + "：错误对象带 load_failed");
+    }
     assert.equal(overview.module.enabled, true, "关闭判定走 module.enabled，错误分节同样携带");
     assert.ok(h.registeredViews.insights, "insights 注册照旧");
     assert.ok(h.registeredViews.context, "context 注册照旧");

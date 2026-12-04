@@ -1065,12 +1065,22 @@ test("[MC-LC-24] 选举在途时停用 / 关总开关 / dispose：在途选举�
   cleanup(L4, d4);
 });
 
-test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——作废后不再探测、不再排回归定时器，状态停在停用时留下的样子；继任者的描述符与端点不动", { timeout: 15000 }, async () => {
+test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——作废后不再排回归定时器，继任者随后下线也不重新参选、不落账 owner，状态停在停用时留下的样子", { timeout: 15000 }, async () => {
+  // 不依赖修复才加的旋钮（探测超时等）：把引擎整体退回修复前的实现，这条用例也必须变红。
+  // 「继任者」：在原路径监听，对握手立刻回 unauthorized（不是「明确无监听」，参选者只能退避重探，选举因此停在途）；
+  // 停用之后由测试让它下线（关监听、删 socket）——修复前的引擎会在在途选举耗尽后再排一次回归，随即无人占位而重新落账 owner
   const dir = tmpdir("lc25");
   const ep = endpointOf(dir);
-  const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60, electionProbeTimeoutMs: 80 } });
-  // 「继任者」：在原路径监听但永不应答握手 → 回归链的选举每次探测都要等到超时，在途窗口足够宽
-  const successor = net.createServer((sock) => { sock.on("error", () => {}); sock.resume(); });
+  const L = makeLifecycle(dir, { intervals: { peerProbeMs: 60 } });
+  let offline = false;
+  const successor = net.createServer((sock) => {
+    sock.on("error", () => {});
+    sock.on("data", () => { if (!offline) sock.write(JSON.stringify({ ok: false, error: "unauthorized" }) + "\n"); });
+  });
+  const goOffline = () => new Promise((resolve) => {
+    offline = true;
+    successor.close(() => { try { fs.unlinkSync(ep); } catch (e) { /* 已不在 */ } resolve(); });
+  });
   try {
     L.applyConfig({ enabled: true });
     await L.activate();
@@ -1082,25 +1092,25 @@ test("[MC-LC-25] 回归链发起的选举在途时停用：引擎不复活——
       JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "successor", generation: 2, endpoint: ep, startedAt: 0, state: "owner" }) + "\n",
       { mode: 0o600 }
     );
-    const inoSuccessor = fs.statSync(ep).ino;
     const out = await L.refresh({ scope: "chip" });   // 触发自证失败 → 失去所有权 → 回归循环
     assert.strictEqual(out[0].error.code, "no_owner");
     assert.strictEqual(L.state().role, "none");
-    await wait(120);                                   // 回归定时器（60ms）已触发，选举卡在探测继任者（80ms 超时）
+    await wait(120);                                   // 回归定时器（60ms）已触发：首轮探测已被拒，选举停在 250ms 退避里
     L.deactivate();                                    // 选举在途时停用
     assert.strictEqual(L.state().reason, "deactivated");
-    await wait(400);                                   // 在途选举此时已按作废收尾
+    await wait(280);
     assert.strictEqual(L.__diag().timers, 0, "作废收尾后不再排回归定时器");
-    await wait(2600);                                  // 远超一轮完整选举（4 次探测 + 退避）加一个回归周期
+    await goOffline();                                 // 继任者下线：此刻若还有人在跑选举，就会把自己选成 owner
+    await wait(3000);                                  // 远超修复前「在途选举耗尽（≈1.8s）→ 再排回归 → 重新参选」所需的时间
     const st = L.state();
     assert.strictEqual(st.role, "none", "停用后引擎不得经回归链复活、重新落账 owner");
     assert.strictEqual(st.reason, "deactivated", "状态保持停用时留下的样子，不被选举失败态覆盖");
     assert.strictEqual(L.__diag().timers, 0);
     assert.strictEqual(readDescriptor(dir).instanceId, "successor", "没动继任者的描述符");
-    assert.strictEqual(fs.statSync(ep).ino, inoSuccessor, "没动继任者的端点");
+    assert.ok(!fs.existsSync(ep), "没人在继任者下线后重新占住端点");
   } finally {
     L.dispose();
-    await new Promise((resolve) => successor.close(resolve));
+    await new Promise((resolve) => (successor.listening ? successor.close(resolve) : resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1136,6 +1146,37 @@ test("[MC-LC-26] listen 已发起、尚未成功的那一拍关总开关：刚�
     assert.ok(!fs.existsSync(path.join(marketDirOf(dir), "owner.json")), "没写描述符");
     const off = await L.query({ capability: "quote.latest" });
     assert.strictEqual(off.error.code, "disabled", "停掉之后查询按关闭口径应答");
+  } finally {
+    net.Server.prototype.listen = realListen;
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-27] listen 失败的那一拍选举已被作废：不发起端点清理（死 socket 原样留在路径上、不留改名文件），状态停在 disabled", { timeout: 15000 }, async () => {
+  const dir = tmpdir("lc27");
+  const ep = endpointOf(dir);
+  fs.mkdirSync(marketDirOf(dir), { recursive: true });
+  deadSocketFile(ep);                                   // 上一代 owner 崩溃留下的死 socket：listen 报 EADDRINUSE，正常流程走六步清理后接管
+  const L = makeLifecycle(dir);
+  const realListen = net.Server.prototype.listen;
+  let fire = null;
+  net.Server.prototype.listen = function () {
+    const r = realListen.apply(this, arguments);
+    if (fire) { const f = fire; fire = null; f(); }     // listen 已发起、失败事件还没到：此时关总开关
+    return r;
+  };
+  try {
+    const handlesBefore = serverHandleCount();
+    fire = () => L.applyConfig({ enabled: false });
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "none");
+    assert.strictEqual(L.state().status, "disabled");
+    assert.ok(fs.lstatSync(ep).isSocket(), "死 socket 原样留在路径上：作废后没有发起端点清理（没改名、没删）");
+    assert.ok(fs.readdirSync(marketDirOf(dir)).every((n) => !n.startsWith(".stale.")), "没有留下清理用的改名文件");
+    assert.strictEqual(L.__diag().timers, 0);
+    assert.strictEqual(serverHandleCount(), handlesBefore, "零遗留监听");
   } finally {
     net.Server.prototype.listen = realListen;
     L.dispose();

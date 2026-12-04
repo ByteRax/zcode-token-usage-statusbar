@@ -58,7 +58,8 @@
   `mktElectOwner` / `bindGateway` 绕过代次（会回到「停用了却落账 owner」的僵尸状态）。**凡是不经过 `activate()` 直接调
   `startEngine()` 的路径（回归循环）都要自己看 `wanted`**——`deactivate()` 不改 `cfg.enabled`，只看 `cfg.enabled` 会在停用后
   让引擎复活。测这个窗口不用拖慢选举：`activate()` 之后同一拍 `deactivate()` 即可——探测死端点的 `ECONNREFUSED` 下一拍才回，
-  选举必然还在途；回归链用 `intervals.peerProbeMs` / `electionProbeTimeoutMs` 调小，配一个只连不应答的假继任者。
+  选举必然还在途；回归链配一个对握手立刻回 `unauthorized` 的假继任者（选举停在退避里），断言窗口要盖过「在途选举耗尽 →
+  再排回归 → 重新参选」的时间。**回归用例不要依赖修复才加的旋钮**：把被修的文件整体退回修复前，用例也必须变红。
 - **引擎不可用的错误码只从 `engineAbsentCode()` 取**：查询入口和 `refresh` / `cache.clear` / `probe` 共用；别再手写
   `cfg.market_enabled ? "unsupported" : "disabled"`（引擎未就绪会被谎报成 unsupported）。
 - **熔断键的凭据档按 `MKT_CREDENTIAL_PROFILES` 命名**：金十是 `jin10|…|jin10`，其它源才是 `anon`；测试里手写键写错会读到

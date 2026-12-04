@@ -365,7 +365,8 @@ async function mktConfirmOwnership(ctx) {
 }
 
 // ---- 选举主流程（§5.2）。opts = { dir, endpoint, instanceId, token, bind, release, log, now, probeTimeoutMs, cancelled }
-// cancelled(): 调用方的作废谓词——真则立即以 ELECTION_CANCELLED 收尾，不动任何文件、不再探测或参选
+// cancelled(): 调用方的作废谓词——真则尽快以 ELECTION_CANCELLED 收尾：不再探测、不再参选、不再发起端点清理
+//   （清理六步内部不再插入检查：第 4 步的 inode 核对保证移走活监听者的文件时不会删它，见 §5.2.5）
 // bind(): () => Promise<{ ok:true } | { ok:false, code }> —— 由引擎提供（装配网关并 listen）
 // release(): () => void —— bind 成功后确认失败时的回滚（引擎关网关）
 // → { role:"owner", endpoint, generation, ino, token } | { role:"peer", endpoint, generation, instanceId }
@@ -426,6 +427,7 @@ async function mktElectOwner(opts) {
     if (code === "EADDRINUSE" || code === "EEXIST") {
       // macOS 实测：活 socket 路径通常报 EADDRINUSE，但三方并发参选的竞争窗口里也观察到 EEXIST；
       // 两者同义「路径被占」，是否 stale 交给六步里的 connect 探测判定（§5.2.4/§5.2.5）
+      if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; // 作废后不发起端点清理
       // 5. stale 清理六步（唯一允许动端点文件的路径）
       var cleaned = await mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs);
       if (cleaned.outcome === "blocked") return { role: "none", reason: "endpoint_blocked" };

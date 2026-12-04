@@ -14,7 +14,6 @@ function mktCreateLifecycle(deps) {
   var intervals = (deps && deps.intervals) || {};
   var peerProbeMs = Number.isFinite(intervals.peerProbeMs) && intervals.peerProbeMs > 0 ? intervals.peerProbeMs : 5000;
   var ownerVerifyMs = Number.isFinite(intervals.ownerVerifyMs) && intervals.ownerVerifyMs > 0 ? intervals.ownerVerifyMs : 30000;
-  var electionProbeTimeoutMs = Number.isFinite(intervals.electionProbeTimeoutMs) && intervals.electionProbeTimeoutMs > 0 ? intervals.electionProbeTimeoutMs : 0; // 0 = 选举模块的缺省超时
 
   var disposed = false;
   var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30 };
@@ -314,7 +313,6 @@ function mktCreateLifecycle(deps) {
       release: releaseGatewayBind,
       log: log,
       now: now,
-      probeTimeoutMs: electionProbeTimeoutMs || undefined,
       cancelled: function () { return disposed || epoch !== electionEpoch; }, // 选举主流程每轮开头与探测返回后各问一次
     });
     if (epoch !== electionEpoch) {

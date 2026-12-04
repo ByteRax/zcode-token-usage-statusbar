@@ -688,6 +688,10 @@ function createMarketMount(ctx, deps) {
   function engineAbsentCode() {
     return !cfg.market_enabled ? "disabled" : engine.failed ? "unsupported" : "no_owner";
   }
+  // 动作入口用的完整错误对象：message 让页面把「引擎文件加载失败」与「数据源不支持」区分开（冻结表里同为 unsupported）
+  function engineAbsentError() {
+    return { code: engineAbsentCode(), message: engine.failed ? "load_failed" : "engine-not-active" };
+  }
   async function queryEngine(query) {
     const L = engine.active ? engine.L : null;
     if (!L || typeof L.query !== "function") {
@@ -934,7 +938,7 @@ function createMarketMount(ctx, deps) {
         if (a.scope === "quote" && (typeof a.instrumentId !== "string" || !ID_RE.test(a.instrumentId))) {
           return { ok: false, error: { code: "invalid-input" } };
         }
-        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
+        if (!engine.active || !engine.L) return { ok: false, error: engineAbsentError() };
         if (typeof engine.L.refresh !== "function") return { ok: false, error: { code: "unsupported" } };
         try {
           const results = await engine.L.refresh({ scope: a.scope, ...(a.instrumentId !== undefined ? { instrumentId: a.instrumentId } : {}) });
@@ -970,7 +974,7 @@ function createMarketMount(ctx, deps) {
       }
       case "cache.clear": {
         if (a.confirm !== true) return { ok: false, error: { code: "invalid-input" } };   // last-good 清除需确认
-        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
+        if (!engine.active || !engine.L) return { ok: false, error: engineAbsentError() };
         if (typeof engine.L.clearCache !== "function") return { ok: false, error: { code: "unsupported" } };
         try { engine.L.clearCache(); return { ok: true }; } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
       }
@@ -1054,7 +1058,7 @@ function createMarketMount(ctx, deps) {
           return { ok: false, error: { code: "invalid-input" } };
         }
         if (Date.now() - lastProbeAt < PROBE_COOLDOWN_MS) return { ok: false, error: { code: "rate_limit" } };
-        if (!engine.active || !engine.L) return { ok: false, error: { code: engineAbsentCode() } };
+        if (!engine.active || !engine.L) return { ok: false, error: engineAbsentError() };
         if (typeof engine.L.probe !== "function") return { ok: false, error: { code: "unsupported" } };
         lastProbeAt = Date.now();
         try {

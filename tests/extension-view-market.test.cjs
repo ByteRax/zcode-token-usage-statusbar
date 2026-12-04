@@ -382,6 +382,12 @@ test("[MC-VIEW-14] each degraded state has a distinct, honest message", { timeou
   await vL.flush();
   assert.ok(vL.htmlText().includes("行情引擎加载失败"), "load_failed → 引擎加载失败文案");
   assert.ok(!vL.htmlText().includes("该能力当前数据源不支持"), "load_failed 不显示成数据源不支持");
+  const vLEn = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", null, { data: null, error: { code: "unsupported", message: "load_failed" }, locale: "en-US" }),
+  }), { locale: "en-US" });
+  await vLEn.flush();
+  assert.ok(vLEn.htmlText().includes("Market engine failed to load"), "load_failed → 英文文案");
+  assert.ok(!vLEn.htmlText().includes("Not supported by current sources"), "英文下同样不说成数据源不支持");
   // 离线保底：成功形状 + freshness=stale → 徽标「已过期」，内容仍是保底数据
   const v2 = loadMarketView("extension-view-market.js", allSectionTools({
     overview: () => proj("overview", Object.assign(overviewData(), { quality: { status: "partial", freshness: "stale" } })),
