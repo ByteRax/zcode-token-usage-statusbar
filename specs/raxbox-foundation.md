@@ -1,0 +1,130 @@
+# RaxBox Foundation 基础建设规格
+
+状态：P01（基线、耦合审计与规范）依据当前 main 的只读审计定稿。后续阶段遵循「先改本规格再实现」；
+候选设计与外部工作包（RaxBox Foundation 工作包）冲突时，以本规格与仓库规则为准。
+
+## 0. 目标与非目标
+
+目标：在不改变任何现有行为的前提下，为「一仓多宿主」建立可验证的基础——host registry、
+数据/事件公共契约、两宿主（ZCode / WorkBuddy）纵向贯通、跨宿主质量与分发基础设施、
+新宿主（DeepSeek Harness / Kimi Code / MiniMax Code）的证据驱动预研。
+
+非目标：不新建仓库、不改插件技术身份、不引入常驻服务 / 新端口 / 强制依赖（Node/npm/Python 第三方）、
+不做大而全重构、不统一凭据格式、不合并 host（数据源）与 agent（执行客户端）。
+正式发版、tag、渠道分支写入、GitCode 镜像写入、真实仓库改名均为独立审批事项，不随阶段执行。
+
+## 1. 不变量（任何阶段不得破坏）
+
+1. **旧身份冻结**：插件 name `zcode-token-usage-statusbar`、市场 `zusage-marketplace`、完整插件 ID、
+   两份 plugin.json 与根 marketplace.json 的一致性、`ZUSAGE_*`/`ZCODE_*` env 族、CLI/MCP 签名与
+   退出码、旧配置键（含显式 `false`、未知键保留、损坏不重建）全部不变。
+2. **默认行为冻结**：ZCode 构建恒 `zcode` 宿主；装了 WorkBuddy 不改变 ZCode 判定；`resolve_host`
+   优先级（显式 > env > config 非 auto > agent 跟随 > auto > 默认）不变；未知 host 拒绝（exit 2 /
+   MCP ValueError / `unsupported_host`）不变。
+3. **数据只读**：宿主库只读打开（`mode=ro`、探测失败不回落普通连接、只读子命令 `query_only`）；
+   不新增采集（提示词、回复、工具参数、密钥）；不把 host 与 agent 合并判定。
+4. **分发纪律**：`zusage.py` 是单文件分发（远端子查询只保证目标机存在该文件）；生成物正本在
+   `src/` 分片；六处分发清单对账不放宽；WorkBuddy 独立构建不进 ZCode Release。
+5. **Python 3.8+ 标准库**、原生 JS/CJS、既有拼接构建不变。
+6. 仓库规则（AGENTS.md 与 `.zcode/rules/`）比本规格更严格时以规则为准。
+
+## 2. 决策记录（ADR）
+
+### ADR-0001 「远端 CI 门」的裁定
+
+外部工作包要求每阶段「远端 CI 通过」后合并；本仓 CI（`.github/workflows/ci.yml`）仅按日程
+（每日 04:00 北京，只跑 main）与手动 dispatch 触发，且仓库规则明确**不主动触发远端 CI**
+（2026-12-04 定案：runner 分钟自费、验证职责由本地 `scripts/check_all.py` 承担）。
+裁定：阶段合并的强制门 = 本地 `check_all.py` 完整套件（冻结树）+ 两轮独立清洁审查 +
+分发清单校验；远端 CI 改为**只读回读**——记录最近 schedule run 的 main 健康与失败归因、
+PR 上 `gh pr checks` 的实际检查（本仓无 required checks）。不 dispatch、不等待日程跑完才合并。
+依据：工作包自身条款「若包与最新仓库规则冲突：安全与当前规则优先；将冲突记录到证据」。
+
+### ADR-0002 host registry 内嵌 `zusage.py`
+
+`zusage.py` 单文件分发的硬约束（ADR 见 §1.4）：远端执行通道只在目标机拉起单个 `zusage.py`
+子进程，任何**顶层无条件 import 的新本仓模块**都会打断远端子查询。因此 registry 以进程内纯
+逻辑实现于 `zusage.py` 之内（或走既有「可选伴随模块 + `try/except ImportError` 降级」模式，
+如 `token_pricing`/`usage_stats`/`wb_usage` 先例）；不新增强制伴随文件、不做动态插件加载。
+registry 封装现有判定（`HOST_CAPS`/`resolve_host`/`detect_agent`/能力域），旧入口委托但输出逐字节不变；
+对未知显式新宿主 fail-closed。证据：`resolve_host` 的 agent 跟随分支是 agent 与 host 判定的
+唯一交汇点，registry 必须原样保留该分支语义（ZCode 构建恒 zcode）。
+
+### ADR-0003 证据与台账在仓库外
+
+阶段证据（基线报告、审查台账、gate JSON、CI 归因）存放于仓库外独占目录，不入库、不进 PR——
+避免本机路径与运行细节进公开历史；PR 只带脱敏摘要与可公开的 CI URL。仓库内只沉淀
+长期有效的规格、ADR、规则与测试（不写会漂移的行号、用例数、PR 号）。
+
+### ADR-0004 阶段推进与 PR 策略
+
+每阶段从最新 `fork/main` 新开 worktree 与独立分支（`raxbox/foundation-pXX-*`）；阶段内可多个
+小 PR，PR 串行收口；合并方式用仓库允许的普通合并（本仓保护无 required checks/reviews，
+`enforce_admins` 仅限 force push/删除）；合并后回读 merged 状态再进下一阶段；禁止直接推 main、
+force push、改保护。基线失败定责先于重构：两树同环境复现、逐一归因，测试缺陷修测试、
+产品缺陷修产品，不在基线红上叠加新改动。
+
+## 3. host / agent 现状与 registry 候选设计（P03 实施）
+
+现状事实（P01 审计结论，符号级）：
+
+- 判定核心都在 `zusage.py`：`HOST_CAPS`（静态能力表，未知宿主回退 zcode 拷贝）、
+  `resolve_host`（六来源优先级）、`host_caps`（WB 运行时按 `_wb_usage`/`_pricing` 缺失降级）、
+  `connect`/`host_of`（连接标记优先、无标记回退全局判定）、`detect_agent`（env > 插件根 env >
+  manifest 目录 > 默认 zcode）、`overlay_mode`/`node_candidates`（agent 启动策略，唯一生产
+  消费点在 `usage_mcp.start_agent_overlay`；`agent_strategy` 目前仅测试引用）。
+- DB 路径解析三端镜像（`zusage.resolve_db_path` ≡ `token_rate._default_db_path` ≡
+  `inject-main.cjs` 的 `resolveHostDbDir`/`resolveConfiguredDbPath`）：env 双别名 →
+  CLI config `storage.sessionDbPath` → `dataBaseDir` 新鲜度仲裁 → HOME 默认；另有
+  `hosts.zcode.db_path` 显式覆盖三端同款。registry 不得只改一处。
+- WorkBuddy 数据面：`session_usage` SQL 在 `zusage.py` 的 WB 段；正文 JSONL 解析在 `wb_usage.py`
+  （`providerData.rawUsage`，去重键 conversationRequestId+stepSeq）；`zusage → wb_usage` 单向
+  可选 import。快照 WB 帧对齐补 `provider_fallback:""`、`scnet_estimate:null`、`remote_*` 恒空。
+
+registry 候选（P03 落地时按此修订）：
+
+1. 显式 `HostContext`（`data_host_id` / `agent_id` / 实例与 profile 的 opaque 隔离键）路由新接口；
+   旧函数签名与输出不变（façade 委托）。
+2. 注册表静态、内置两宿主；别名归一化沿用 `_HOST_ALIASES`；重复注册报错；未知宿主 fail-closed
+   （沿用 `unsupported_host` 口径与 exit code）。
+3. 能力域两分：数据读取（决定读哪个库）与承载宿主 UI/动作（决定在哪安装/显示）——
+   「数据源支持 ZCode」不得推导出「在 WorkBuddy/CLI 装 asar 或显示账号切换」。
+4. 缓存能力键含 host、agent、版本、实例与探测代际；未知/未探测不声称支持、不显示假零。
+5. 高危区（改动前逐项过守护测试）：三端 DB 路径镜像链、快照 caps 投影、CLI/MCP/serve 输出契约
+   与退出码、六处清单登记、配置键与 env 双族（`ZCODE_CREDENTIAL_SECRET` 同时是 v1 派生与
+   v2 managed secret 源，禁「顺手归一」）。
+
+## 4. 数据、事件与统计契约（P04 实施）
+
+采用工作包候选契约的最小子集：`UsageRecord` 的 provenance/quality（reported/derived/estimated/
+unavailable）、请求级与会话累计不可相加、partial/terminal 按 identity+revision reconcile、
+缺失与真实 0 区分；时间统一 UTC epoch ms、半开区间；速度聚合保持既有 ZCode 口径
+（会话加权均、首块即落章判定）不变，WorkBuddy 近似速度维持原说明。事件 envelope 仅在出现真实
+消费者时引入；不预建事件总线。既有 `turn-stats.js` 的 epoch/seq/回填防尖峰回归不动。
+
+## 5. P01 审计结论与基线
+
+- 行为锁盘点：插件身份、host/agent 优先级、配置兼容、六处清单、更新器迁移探测、快照投影、
+  token 语义均有具名回归锁定（详见阶段证据）。P01 补三处最小加固：
+  marketplace.json `name` 直接断言、CLI 成功路径报表正文形状逐键锁、MCP `token_usage`
+  `inputSchema` 断言。
+- 文档对齐：`docs/hosts.md` 五处与代码出入已修订（`.claude-plugin` 判定、overlay 取值全集、
+  ZCode 库四层解析缺席、`host` 子命令示例的 credits 口径、§8 与 §6 浮层表述矛盾）。
+- 基线定责（macOS arm64 本地全量 + 远端 CI 四腿回读）：sysmon 的两条 win32 助手用例为
+  **测试夹具缺陷**（用例内多段采样间共享 `elReset()` 把替身平台重置回真实平台，非 Windows
+  平台走错解析器；产品路径不受影响），已修；远端 CI 其余红项（浏览器几何/计时敏感族、
+  宠物中心「第三方静态帧」）为 runner 环境敏感或已知抖动，本地不可复现者不在本阶段盲修，
+  记录归因后由对应领域跟进。
+
+## 6. 阶段门禁映射
+
+| 阶段 | 内容 | 本规格依据 |
+|---|---|---|
+| P01 | 基线、耦合审计、规范 | 本文定稿 |
+| P02 | 品牌与改名兼容准备（不执行实际改名） | §1.1；改名 runbook 由外部工作包承载 |
+| P03 | Host registry、身份与能力 | §3 + ADR-0002 |
+| P04 | 数据、事件与公共统计 | §4 |
+| P05 | 两宿主贯通与解耦 | §3、§4 |
+| P06 | 功能、配置与 UI 边界 | §1、§3.3 |
+| P07 | 跨宿主质量、分发与安全基础设施 | §1.4–1.5；含 Python 3.8 依赖门禁增强（现状无静态检查，CI 仅 3.13） |
+| P08 | 新宿主预研与最小适配验证 | §0 非目标边界；无证据不标支持 |

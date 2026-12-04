@@ -186,12 +186,20 @@ class UsageMcpStdioTests(unittest.TestCase):
         hello = session.response(1)
         session.send(jsonrpc="2.0", method="notifications/initialized")   # 通知不回响应
         session.send(jsonrpc="2.0", id=2, method="tools/list", params={})
-        tools = [tool["name"] for tool in session.response(2)["result"]["tools"]]
+        declared = session.response(2)["result"]["tools"]
+        tools = [tool["name"] for tool in declared]
         code = session.close()
         raw = bytes(session.raw)
         self.assertEqual(hello["result"]["protocolVersion"], "2024-11-05")
         self.assertEqual(hello["result"]["serverInfo"]["name"], "zcode-token-usage")
         self.assertEqual(tools, ["token_usage"])
+        # Foundation P01 基线锁：inputSchema 是 scope/host 参数的唯一机器声明面，
+        # 此前无直接断言——改名或漏 enum 会让宿主与调用方在参数校验上漂移。
+        schema = declared[0]["inputSchema"]
+        self.assertEqual(schema.get("type"), "object")
+        self.assertEqual(sorted(schema.get("properties", {})), ["host", "scope"])
+        self.assertEqual(schema["properties"]["scope"].get("type"), "string")
+        self.assertEqual(schema["properties"]["host"].get("enum"), ["zcode", "workbuddy"])
         self.assertEqual(code, 0)
         self.assertEqual(raw.count(b"\n"), 2, "stdout 只应有两帧响应")
         self.assertTrue(raw.endswith(b"\n"), "最后一帧必须以 LF 收尾")

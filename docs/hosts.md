@@ -12,7 +12,7 @@
 
 | | ZCode（默认） | WorkBuddy |
 |---|---|---|
-| 用量库 | `~/.zcode/cli/db/db.sqlite` | `~/.workbuddy/workbuddy.db` |
+| 用量库 | `~/.zcode/cli/db/db.sqlite`（默认层；完整解析见下注） | `~/.workbuddy/workbuddy.db` |
 | 数据粒度 | 逐请求（`model_usage`） | 上下文/window 在 `session_usage`（会话级），逐请求用量在会话正文 `projects/*/*.jsonl` 的 `providerData.rawUsage` |
 | 上下文用量 | `last_request_input` | `session_usage.used` |
 | 上下文窗口 | `context_window`（模型表/配置） | `session_usage.size` → `sessions.context_window` → 配置 |
@@ -22,6 +22,12 @@
 | 预估费用 | 有（单价表） | **有**（同一单价表；价表未收录的模型如实标「不可得」），另有宿主的 **credit** |
 | 子代理 / 会话分栏 | 有 | **无**（本地库无该维度） |
 | 账号管家（多账号快照 / 切换 / 各账号套餐额度） | 有（默认关闭；读 ZCode 登录凭据，数据存 `~/.zcode/zusage-accounts/`） | **无**（只在 ZCode 构建里，WorkBuddy 插件包不含账号管家模块） |
+
+> ZCode 库位置并非固定取上表默认值，而是四层解析：`ZCODE_SESSION_DB_PATH`/`ZCODE_SESSION_DB`
+> env（双别名，空值弃用整个来源）→ `~/.zcode/cli/config.json` 的 `storage.sessionDbPath` →
+> `setting.json` 的 `dataBaseDir`/`ZCODE_DATA_BASE_DIR`（迁移目录库存在且写入新鲜度不落后
+> HOME 默认库才采纳）→ HOME 默认。`zusage` / `token_rate` / 桌面主桥三端同序同源，
+> 细则见 [specs/db-path-stale-arbitration.md](../specs/db-path-stale-arbitration.md)。
 
 能力由 `zusage.HOST_CAPS` 声明，随快照的 `caps` 字段下发，
 消费端按能力决定展示什么，**不会把「取不到的 0」当成真实值**。
@@ -186,7 +192,7 @@ python zusage.py host            # 应显示 zcode 为当前宿主
 ■ 宿主 ZCode（zcode；判定来源：默认值）
   zcode      C:\Users\<你>\.zcode\cli\db\db.sqlite         15925 条用量记录  ← 当前
   workbuddy  C:\Users\<你>\.workbuddy\workbuddy.db          86 条用量记录
-  可用指标 tokens, tps, tools, cost, context, transcript；不可用 credits
+  可用指标 tokens, tps, tools, cost, context, credits, transcript；不可用 -
 ```
 
 MCP 侧验证：
@@ -218,7 +224,7 @@ python3 sync_plugin.py --check                        # 插件副本一致性
 
 判定（`zusage.detect_agent`）：`ZUSAGE_AGENT` > `CODEBUDDY_PLUGIN_ROOT`（WorkBuddy）/
 `ZCODE_PLUGIN_ROOT`（ZCode）> 插件目录里的 manifest 目录（`.codebuddy-plugin` /
-`.zcode-plugin`）> 默认 `zcode`。**不看 `CLIENT_INFO_PLATFORM` 这类客户端指纹**——
+`.zcode-plugin` / `.claude-plugin`）> 默认 `zcode`。**不看 `CLIENT_INFO_PLATFORM` 这类客户端指纹**——
 它会被子进程继承，在 WorkBuddy 终端里跑 ZCode 那份会误判。
 
 启动点分工：
@@ -233,7 +239,9 @@ python3 sync_plugin.py --check                        # 插件副本一致性
 { "agents": { "workbuddy": { "overlay": false } } }
 ```
 
-取值：`false`/`"off"` 关闭，`"cdp"` 显式指定，`true` 用策略表默认值。
+取值：`false`/`"off"`（及 `"none"`/`"no"`/`"0"`）关闭，`"cdp"`/`"asar"` 显式指定，
+`true`（及 `"on"`/`"auto"`/`"1"`）用策略表默认值；显式 `"asar"` 允许在策略表为 `cdp`
+的 agent 上跨模式强制 asar 入口。
 
 手动启动/排查（客户端已在跑时）：
 
@@ -325,8 +333,8 @@ python scripts/install_workbuddy_plugin.py  # 重新部署到 WorkBuddy 缓存
 
 ## 8. 已知边界
 
-- **状态条浮层注入仍只针对 ZCode**（`app.asar` 注入、渲染桥、窗口 IPC 都是 ZCode 客户端契约）。
-  WorkBuddy 侧的接入面是 CLI / MCP / JSON 快照，不改动 WorkBuddy 客户端文件。
+- **`app.asar` 注入、渲染桥、窗口 IPC 仍是 ZCode 客户端专属契约**。WorkBuddy 侧的浮层走
+  CDP（`wb-overlay.cjs`，§6），不改动 WorkBuddy 客户端文件；接入面是 CDP 浮层 / CLI / MCP / JSON 快照。
 - 快照顶层的 `host`、`caps`、以及 WorkBuddy 行的 `credits` / `credit_entries` / `cwd` / `status` / `model`
   是新增字段；旧消费端读到未列出的键会忽略，缺字段仍按既有默认值降级。
 - 远程（SSH/WSL/Docker）查询链路仍是 ZCode 语义：它转发的是 `zusage.py json`，
