@@ -644,9 +644,9 @@ test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离
   const net3 = fakeNet(() => textRes('var hq_str_hf_XAU="";\n'));
   await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["commodity:spot:XAUUSD"], params: {} }, call(net3)),
     (e) => e.code === "parse");
-  // 未声明资产（东财/腾讯专属）→ unsupported，零请求
+  // 未声明资产（腾讯专属：美股指数）→ unsupported，零请求（A 股指数 2026-12-05 起有新浪报价，不再当反例）
   const net4 = fakeNet(() => textRes(body));
-  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000001"], params: {} }, call(net4)),
+  await assert.rejects(() => sina.execute({ capability: "quote.batch", instrumentIds: ["index:US:DJI"], params: {} }, call(net4)),
     (e) => e.code === "unsupported");
   assert.equal(net4.state.requests.length, 0);
 });
@@ -705,4 +705,104 @@ test("[MC-PROV-24] 东财快讯按 limit 取页：pageSize=limit，hasMore 以 l
   const net20 = fakeNet(() => jsonRes(page(20)));
   assert.equal((await east.execute({ capability: "news.feed", params: {} }, call(net20))).hasMore, true);
   assert.equal(east.manifest.capabilities[0].limits.pageSizeMax, 50);
+});
+
+test("[MC-PROV-25] 腾讯 hf_（外盘期货，逗号分隔）：今开取 [8] 不取 [3]（卖价）、昨收 [7]；黄金从此有腾讯报价但不声明分时", { timeout: 10000 }, async () => {
+  // 2026-12-05 实测形态：[1] 是涨跌%（新浪同位置是昨收），[3] 是卖价
+  const row = "673.20,2.00,673.20,673.55,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,XAU";
+  const net = fakeNet(() => textRes('v_hf_XAU="' + row + '";'));
+  const r = await tencent.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net));
+  assert.ok(net.state.requests[0].url.indexOf("q=hf_XAU") >= 0);
+  const q = r.quotes[0];
+  assert.equal(q.price, 673.2);
+  assert.equal(q.previousClose, 660);             // [7]
+  assert.equal(q.open, 661.2);                    // [8] 才是今开；[3]=673.55 是卖价
+  assert.equal(q.high, 677.6);
+  assert.equal(q.low, 672.1);
+  assert.equal(q.change, 13.2);
+  assert.equal(q.changePercent, 2);
+  assert.equal(q.volume, null);
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 30));
+  assert.equal(tencent.declares("quote.latest", "commodity:spot:XAUUSD"), true, "黄金有腾讯报价（第二来源）");
+  assert.equal(tencent.declares("quote.batch", "commodity:spot:XAUUSD"), true);
+  assert.equal(tencent.declares("chart.intraday", "commodity:spot:XAUUSD"), false, "minute/query 不认 hf_：不声明分时");
+});
+
+test("[MC-PROV-26] 腾讯 wh（外汇，22 字段）：昨收 [6] 今开 [7] 高低 [8][9] 涨跌 [12][13]；代码位回校验；USDCNH 仍无腾讯来源", { timeout: 10000 }, async () => {
+  const f = new Array(22).fill("");
+  f[0] = "310"; f[1] = "EURUSD"; f[2] = "EURUSD"; f[3] = "1.0830"; f[4] = "0"; f[5] = "20261204150000";
+  f[6] = "1.0816"; f[7] = "1.0812"; f[8] = "1.0859"; f[9] = "1.0789"; f[10] = "1.0829"; f[11] = "1.0830"; f[12] = "0.0014"; f[13] = "0.13"; f[21] = "2026-12-04";
+  const net = fakeNet(() => textRes('v_whEURUSD="' + f.join("~") + '";'));
+  const r = await tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(net));
+  assert.ok(net.state.requests[0].url.indexOf("q=whEURUSD") >= 0);
+  const q = r.quotes[0];
+  assert.equal(q.price, 1.083);
+  assert.equal(q.previousClose, 1.0816);
+  assert.equal(q.open, 1.0812, "腾讯外汇有今开（新浪 fx_s 没有）");
+  assert.equal(q.high, 1.0859);
+  assert.equal(q.low, 1.0789);
+  assert.equal(q.change, 0.0014);
+  assert.equal(q.changePercent, 0.13);
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 0));
+  // 代码位回校验：变量名是 whEURUSD、行里的代码却是 USDJPY → 解析不出
+  f[2] = "USDJPY";
+  const crossed = fakeNet(() => textRes('v_whEURUSD="' + f.join("~") + '";'));
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(crossed)),
+    (e) => e.code === "parse");
+  // 离岸人民币：腾讯 whUSDCNH 不返回（2026-12-05 实测）→ 目录里保持为空，回 unsupported 零请求
+  const cnhNet = fakeNet(() => { throw new Error("must not fetch"); });
+  await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "fx:USD:CNH", params: {} }, call(cnhNet)),
+    (e) => e.code === "unsupported");
+  assert.equal(tencent.declares("chart.intraday", "fx:EUR:USD"), false, "外汇不声明腾讯分时");
+});
+
+test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 [3]；成交量口径不一致不取；A 股指数从此有新浪报价但无新浪分时", { timeout: 10000 }, async () => {
+  const f = new Array(33).fill("0");
+  f[0] = "SSE"; f[1] = "3685.6220"; f[2] = "3664.0214"; f[3] = "3618.6890"; f[4] = "3685.6220"; f[5] = "3607.6202";
+  f[8] = "538890760"; f[9] = "934160268200"; f[30] = "2026-12-04"; f[31] = "15:35:57"; f[32] = "00";
+  const net = fakeNet(() => textRes('var hq_str_sh000001="' + f.join(",") + ',";\n'));
+  const r = await sina.execute({ capability: "quote.latest", instrumentId: "index:SSE:000001", params: {} }, call(net));
+  assert.ok(net.state.requests[0].url.indexOf("sh000001") >= 0);
+  const q = r.quotes[0];
+  assert.equal(q.price, 3618.689);
+  assert.equal(q.previousClose, 3664.0214);
+  assert.equal(q.open, 3685.622);
+  assert.equal(q.high, 3685.622);
+  assert.equal(q.low, 3607.6202);
+  assert.equal(q.changePercent, -1.24, "与腾讯同日涨跌 % 一致");
+  assert.equal(q.volume, null, "上证手 / 深证股口径不一：不取");
+  assert.equal(q.providerTimestamp, Date.UTC(2026, 11, 4, 7, 35, 57), "时间 [31] 带秒");
+  assert.equal(sina.declares("quote.latest", "index:SSE:000001"), true, "A 股指数有新浪报价（第二来源）");
+  assert.equal(sina.declares("chart.intraday", "index:SSE:000001"), false, "新浪 A 股指数无分时");
+  // 批量：沪市与深市代码混在一批，逐行归位
+  const g = f.slice(); g[0] = "SZSE"; g[2] = "11035.204"; g[3] = "10701.060";
+  const net2 = fakeNet(() => textRes('var hq_str_sh000688="' + f.join(",") + ',";\nvar hq_str_sz399001="' + g.join(",") + ',";\n'));
+  const rb = await sina.execute({ capability: "quote.batch", instrumentIds: ["index:SSE:000688", "index:SZSE:399001"], params: {} }, call(net2));
+  assert.equal(rb.quotes.length, 2);
+  assert.deepEqual(rb.quotes.map((x) => x.instrumentId).sort(), ["index:SSE:000688", "index:SZSE:399001"]);
+});
+
+test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记）：新增 5 项、钯金补两家、A 股指数与 8 个货币对补第二来源；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
+  assert.equal(m.MKT_INSTRUMENTS.length, 37);
+  const sym = (id) => m.MKT_INSTRUMENTS.find((i) => i.id === id).providerSymbols;
+  assert.deepEqual(sym("index:HKEX:HSTECH"), { sina: "rt_hkHSTECH", tencent: "hkHSTECH", jin10: null });
+  assert.deepEqual(sym("index:HKEX:HSCEI"), { sina: "rt_hkHSCEI", tencent: "hkHSCEI", jin10: null });
+  assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688", jin10: null });
+  assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905", jin10: null });
+  assert.deepEqual(sym("futures:COMEX:HG:continuous"), { sina: "hf_HG", tencent: "hf_HG", jin10: null });
+  assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" });
+  assert.equal(sym("commodity:spot:XAUUSD").tencent, "hf_XAU", "默认芯片品种黄金有了第二来源");
+  assert.equal(sym("fx:USD:CNH").tencent, null, "腾讯 whUSDCNH 不返回：保持只有新浪");
+  assert.equal(sym("fx:USD:CHF").sina, "fx_susdchf", "美元/瑞郎的新浪代码更正（fx_suschf 上游返回空）");
+  // 取不到 / 无法核实的候选：不登记（美元指数 DINIW 字段含义未核实；VIX 腾讯停更；DAX 等两家都没有）
+  assert.equal(sym("index:DE:GDAXI").sina, null);
+  assert.equal(sym("index:DE:GDAXI").tencent, null);
+  assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
+  // 腾讯分时只声明 sh/sz/hk/us；新浪分时只声明 hf_
+  const tcIntraday = tencent.manifest.capabilities.find((c) => c.capability === "chart.intraday").instrumentIds;
+  assert.ok(tcIntraday.indexOf("index:HKEX:HSTECH") >= 0 && tcIntraday.indexOf("index:SSE:000688") >= 0);
+  for (const id of ["commodity:spot:XAUUSD", "fx:EUR:USD", "futures:COMEX:HG:continuous"]) assert.ok(tcIntraday.indexOf(id) < 0, id);
+  const sinaIntraday = sina.manifest.capabilities.find((c) => c.capability === "chart.intraday").instrumentIds;
+  assert.ok(sinaIntraday.indexOf("commodity:spot:XPDUSD") >= 0 && sinaIntraday.indexOf("futures:COMEX:HG:continuous") >= 0);
+  assert.ok(sinaIntraday.indexOf("index:SSE:000001") < 0);
 });

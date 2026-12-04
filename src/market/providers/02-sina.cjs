@@ -6,6 +6,8 @@
  *   fx_s：[0]时间 [5]昨收（唯一全品种稳定） [6]最高 [7]最低 [8]现价 [9]名称 [17]日期；
  *        [10] 涨跌「点」与 [11] 涨跌幅单位不统一，禁用；无今开 → null 不拿昨收顶替。
  *   rt_：[1]名称 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌 [8]涨跌% [17]日期 [18]时间。
+ *   sh/sz 指数（2026-12-05 实测）：[0]名称 [1]今开 [2]昨收 [3]现价 [4]最高 [5]最低 [30]日期 [31]时间；
+ *        [8] 成交量上证按手、深证按股（与腾讯手数对照：上证相等、深证差 100 倍），口径不一致 → 不取。
  *   分时 minLine_1d：价格取 [1]、完整时间戳取末列（北京时间串）；JSONP 需正则提取 =({…})。
  * 必须带 Referer: https://finance.sina.com.cn，缺失一律 403。分时只产 IntradayPoint，
  * 没有 open/high/low/close（D09）；外汇与恒指无新浪分时，不声明（堵回退漏洞）。 */
@@ -80,6 +82,28 @@ function mktSinaParseRt(f, instrumentId, nowMs) {
   });
 }
 
+function mktSinaParseStock(f, instrumentId, nowMs) {
+  const price = provNum(f[3]);
+  if (price == null) throw mktErr("parse", "sina stock: no price");
+  const prev = provNum(f[2]);
+  const ts = provParseBj(f[30], f[31]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[0] == null || f[0] === "" ? null : f[0],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[1]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,                                   // [8] 上证手 / 深证股口径不一，不取
+    providerTimestamp: ts,
+  });
+}
+
 function mktSinaCreate(instruments) {
   const byId = Object.create(null);
   for (const ins of instruments == null ? MKT_INSTRUMENTS : instruments) {
@@ -135,7 +159,8 @@ function mktSinaCreate(instruments) {
   function parseBySymbol(sym, fields, instrumentId, call) {
     return sym.indexOf("hf_") === 0 ? mktSinaParseHf(fields, instrumentId, call.now)
       : sym.indexOf("fx_s") === 0 ? mktSinaParseFx(fields, instrumentId, call.now)
-        : mktSinaParseRt(fields, instrumentId, call.now);
+        : /^(sh|sz)\d{6}$/.test(sym) ? mktSinaParseStock(fields, instrumentId, call.now)
+          : mktSinaParseRt(fields, instrumentId, call.now);
   }
 
   async function executeQuote(request, call) {

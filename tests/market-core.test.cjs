@@ -24,10 +24,10 @@ test("[MC-CORE-01] 未登记 instrumentId 查不到目录，支持 fail-closed",
   assert.equal(core.mktInstrumentOf("commodity:spot:XAUUSD").symbol, "XAUUSD");
   assert.equal(core.mktInstrumentOf(""), undefined);
   assert.equal(core.mktInstrumentOf(null), undefined);
-  assert.equal(core.MKT_INSTRUMENTS.length, 32);   // 契约分册 §2：A 阶段 32 项
+  assert.equal(core.MKT_INSTRUMENTS.length, 37);   // 契约分册 §2：A 阶段 37 项（2026-12-05 扩充）
   // 目录内 32 项 id 唯一
   const ids = new Set(core.MKT_INSTRUMENTS.map((i) => i.id));
-  assert.equal(ids.size, 32);
+  assert.equal(ids.size, 37);
 });
 
 test("[MC-CORE-02] __proto__/constructor 作 id/host/参数名不穿透任何查表", () => {
@@ -163,9 +163,9 @@ test("[MC-CORE-11] instrument.search 的 keyword 可省略：省略或空白列�
   assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: "x".repeat(65) }).ok, false, "长度上限不变");
   assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: 5 }).ok, false, "类型仍是 string");
   const total = core.MKT_INSTRUMENTS.length;
-  assert.equal(total, 32, "契约分册 §2：目录全表 32 项");
-  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).length, 32, "省略 → 全表");
-  assert.equal(core.mktSearchInstruments("   ", null, 50).length, 32, "空白 → 不过滤");
+  assert.equal(total, 37, "契约分册 §2：目录全表 37 项");
+  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).length, 37, "省略 → 全表");
+  assert.equal(core.mktSearchInstruments("   ", null, 50).length, 37, "空白 → 不过滤");
   assert.equal(core.mktSearchInstruments(undefined, null, undefined).length, 20, "limit 缺省 20");
   assert.equal(core.mktSearchInstruments(undefined, null, 5).length, 5, "limit 仍生效");
   const ex = core.MKT_INSTRUMENTS[0].exchange;

@@ -1,7 +1,8 @@
 /* providers/03-tencent.cjs —— 腾讯源适配器（契约分册 §4.2）。
  * qt 以 ~ 分隔（实测 A 股行 381 字段）：
- *   [1]名称 [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
- *   [33]最高 [34]最低；none_match 占位行跳过。
+ *   [1]名称 [2]代码（回校验） [3]现价 [4]昨收 [5]今开 [6]成交量 [30]时间（YYYYMMDDHHMMSS） [31]涨跌额 [32]涨跌%
+ *   [33]最高 [34]最低；none_match 占位行跳过。另有两族布局不同，按代码前缀分派（见下方两个解析器）：
+ *   hf_ 外盘期货（逗号分隔）、wh 外汇（22 字段）。
  * 分时行 "HHMM 价格 量 额"；date 字段 YYYYMMDD 或空（盘中美股），空时兜底 qt[30] 前 10 位。
  * m5 行 [YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]——close 是 [2]、
  * high 是 [3]、low 是 [4]。m5 仅 sh/sz（A 股指数 4 只）；close/volume 转 IntradayPoint +
@@ -57,6 +58,69 @@ function mktTencentParseMinRow(row, day) {
   return { timestamp: ts, price, volume: provNum(parts[2]) };
 }
 
+/* 外盘期货 hf_（逗号分隔，2026-12-05 实测）：[0]现价 [1]涨跌% [2]买价 [3]卖价 [4]最高 [5]最低 [6]时间
+ * [7]昨收 [8]今开 [12]日期 [13]名称——与新浪 hf_ 同构，只是 [1] 是涨跌% 而非昨收；[3] 同样是卖价不是今开。 */
+function mktTencentParseHf(raw, instrumentId, nowMs) {
+  const m = /="([^"]*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split(",");
+  const price = provNum(f[0]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[7]);
+  const ts = provParseBj(f[12], f[6]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[13] == null || f[13] === "" ? null : f[13],
+    price,
+    previousClose: prev,
+    change: prev != null ? provRound(price - prev, 4) : null,
+    changePercent: prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null,
+    open: provNum(f[8]),
+    high: provNum(f[4]),
+    low: provNum(f[5]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+/* 外汇 wh（~ 分隔 22 字段，2026-12-05 实测）：[1]名称 [2]代码 [3]现价 [5]时间（YYYYMMDDHHMMSS） [6]昨收
+ * [7]今开 [8]最高 [9]最低 [12]涨跌额 [13]涨跌%；[4] 恒为 0 不用。比新浪 fx_s 多今开与可信的涨跌幅。 */
+function mktTencentParseWh(raw, instrumentId, nowMs, sym) {
+  const m = /="(.*)"/.exec(String(raw));
+  if (!m) return null;
+  const f = m[1].split("~");
+  if (f.length < 22) return null;
+  if (String(f[2] == null ? "" : f[2]) !== String(sym == null ? "" : sym).slice(2)) return null;   // 代码位回校验
+  const price = provNum(f[3]);
+  if (price == null || price <= 0) return null;
+  const prev = provNum(f[6]);
+  const ts = provParseBjCompact(f[5]);
+  const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+  if (bad) throw bad;
+  return provQuote({
+    instrumentId,
+    name: f[1] == null || f[1] === "" ? null : f[1],
+    price,
+    previousClose: prev,
+    change: provNum(f[12]) != null ? provNum(f[12]) : (prev != null ? provRound(price - prev, 4) : null),
+    changePercent: provNum(f[13]) != null ? provNum(f[13]) : (prev != null && prev !== 0 ? provRound((price - prev) / prev * 100, 2) : null),
+    open: provNum(f[7]),
+    high: provNum(f[8]),
+    low: provNum(f[9]),
+    volume: null,
+    providerTimestamp: ts,
+  });
+}
+
+/* 按代码族分派：hf_ 外盘期货、wh 外汇走各自的布局，其余（sh/sz/hk/us）走通用 qt。 */
+function mktTencentParseRow(raw, sym, instrumentId, nowMs) {
+  if (/^hf_/.test(sym)) return mktTencentParseHf(raw, instrumentId, nowMs);
+  if (/^wh/.test(sym)) return mktTencentParseWh(raw, instrumentId, nowMs, sym);
+  return mktTencentParseQt(raw, instrumentId, nowMs, sym);
+}
+
 function mktTencentCreate(instruments) {
   const byId = Object.create(null);
   const all = instruments == null ? MKT_INSTRUMENTS : instruments;
@@ -66,6 +130,12 @@ function mktTencentCreate(instruments) {
   const capIds = [];
   for (const ins of all) {
     if (ins && ins.providerSymbols && ins.providerSymbols.tencent) capIds.push(ins.id);
+  }
+  /* 分时只有 sh/sz/hk/us 有（minute/query 不认 hf_ / wh，2026-12-05 实测）：这两族不声明 chart.intraday，
+   * 免得每问一次都打一枪空请求再回退。 */
+  const minuteIds = [];
+  for (const id of capIds) {
+    if (/^(sh|sz|hk|us)/.test(mktIsOwn(byId, id).providerSymbols.tencent)) minuteIds.push(id);
   }
   /* m5 深度窗口仅 sh/sz（A 股指数 4 只）；恒指/美指无 → 4h unavailable。 */
   const deep4h = [];
@@ -91,7 +161,7 @@ function mktTencentCreate(instruments) {
     capabilities: [
       { capability: "quote.latest", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "quote.batch", instrumentIds: capIds, quality: "live", limits: { batchMax: 32, maxBodyBytes: 512 * 1024 } },
-      { capability: "chart.intraday", instrumentIds: capIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
+      { capability: "chart.intraday", instrumentIds: minuteIds, quality: "live", limits: { maxBodyBytes: 1024 * 1024, ranges: ["1h", "4h", "1d"], deep4hInstrumentIds: deep4h } },
     ],
   };
 
@@ -125,7 +195,7 @@ function mktTencentCreate(instruments) {
     const rows = parseQtBlock(text);
     for (const r of rows) {
       if (r.tencentCode.toLowerCase() !== sym.toLowerCase()) continue;
-      const q = mktTencentParseQt(r.raw, id, call.now, sym);
+      const q = mktTencentParseRow(r.raw, sym, id, call.now);
       if (!q) throw mktErr("parse", "tencent quote: unparsable row");
       return { quotes: [q], providerTimestamp: q.providerTimestamp };
     }
@@ -151,7 +221,7 @@ function mktTencentCreate(instruments) {
       const s = symbols[i].toLowerCase();
       const raw = mktIsOwn(byCode, s);
       if (!raw) continue;                            // none_match 已跳过；缺失项不留伪造行
-      const q = mktTencentParseQt(raw, ids[i], call.now, symbols[i]);
+      const q = mktTencentParseRow(raw, symbols[i], ids[i], call.now);
       if (!q) continue;
       quotes.push(q);
       if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;

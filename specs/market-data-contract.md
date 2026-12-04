@@ -33,30 +33,37 @@
 ID 规则 `assetType:market:symbol`（期货连续合约追加 `:continuous` 段）。`providerSymbols` 只列**已核过
 字段序**的符号；未核实的映射不得进表，也不得路由（fail-closed）。金十列来自参考实现的代码表，未经真实 `tools/list` 校准；金十准入前这些映射一律按未确认处理。默认自选 6 个标 ◆，WTI 为可添加候选标 △。
 
+2026-12-05 扩充（联网实测后登记，共 37 项；原始样本见维护者运行现场 `probe-20261205.log` / `probe2-20261205.log`）：新增恒生科技、国企指数、科创50、中证500、美铜连续（△）；钯金补两家；黄金 / 白银 / 铂金 / 三只能源与 8 个货币对补腾讯为第二来源；A 股 6 只指数补新浪为第二来源。**未登记的候选**：美元指数（新浪 `DINIW` 有值，但 `[3]` / `[5]` 哪个是昨收、哪个是今开无法核实）、VIX（腾讯 `usVIX` 停在 2026-11-27 且高低为 0）、`int_` 全球指数（只有名称 / 现价 / 涨跌，无时间戳）、DAX / CAC / KOSPI / ASX200 / Bovespa（两家都取不到）、离岸人民币的腾讯代码（`whUSDCNH` 不返回）。顺带更正：美元/瑞郎的新浪代码此前写成 `fx_suschf`（上游返回空串，该品种在新浪一直取不到），正确是 `fx_susdchf`。
+
 | id | symbol | 名称（中/英） | exchange | timezone | currency | quoteUnit | kind | providerSymbols（sina / tencent / jin10） |
 |---|---|---|---|---|---|---|---|---|
-| ◆ commodity:spot:XAUUSD | XAUUSD | 现货黄金 / Spot Gold | OTC | UTC | USD | USD/oz | spot | `hf_XAU` / — / `XAUUSD` |
-| ◆ commodity:spot:XAGUSD | XAGUSD | 现货白银 / Spot Silver | OTC | UTC | USD | USD/oz | spot | `hf_XAG` / — / `XAGUSD` |
-| commodity:spot:XPTUSD | XPTUSD | 现货铂金 / Spot Platinum | OTC | UTC | USD | USD/oz | spot | `hf_XPT` / — / `XPTUSD` |
-| commodity:spot:XPDUSD | XPDUSD | 现货钯金 / Spot Palladium | OTC | UTC | USD | USD/oz | spot | — / — / `XPDUSD` |
+| ◆ commodity:spot:XAUUSD | XAUUSD | 现货黄金 / Spot Gold | OTC | UTC | USD | USD/oz | `hf_XAU` / `hf_XAU` / `XAUUSD` |
+| ◆ commodity:spot:XAGUSD | XAGUSD | 现货白银 / Spot Silver | OTC | UTC | USD | USD/oz | `hf_XAG` / `hf_XAG` / `XAGUSD` |
+| commodity:spot:XPTUSD | XPTUSD | 现货铂金 / Spot Platinum | OTC | UTC | USD | USD/oz | `hf_XPT` / `hf_XPT` / `XPTUSD` |
+| commodity:spot:XPDUSD | XPDUSD | 现货钯金 / Spot Palladium | OTC | UTC | USD | USD/oz | `hf_XPD` / `hf_XPD` / `XPDUSD` |
 | commodity:spot:COPPER | COPPER | 现货铜 / Spot Copper | OTC | UTC | USD | 待核对 | spot | — / — / `COPPER` |
-| △ futures:NYMEX:CL:continuous | CL | WTI 原油连续 / WTI Crude | NYMEX | America/New_York | USD | USD/bbl | future_continuous | `hf_CL` / — / `USOIL` |
-| futures:ICE:BRN:continuous | BRN | 布伦特原油连续 / Brent | ICE | Europe/London | USD | USD/bbl | future_continuous | `hf_OIL` / — / `UKOIL` |
-| futures:NYMEX:NG:continuous | NG | 天然气连续 / Nat Gas | NYMEX | America/New_York | USD | USD/MMBtu | future_continuous | `hf_NG` / — / `NGAS` |
-| fx:EUR:USD | EURUSD | 欧元/美元 | OTC | UTC | USD | rate | fx_pair | `fx_seurusd` / — / `EURUSD` |
-| ◆ fx:USD:JPY | USDJPY | 美元/日元 | OTC | UTC | JPY | rate | fx_pair | `fx_susdjpy` / — / `USDJPY` |
-| fx:GBP:USD | GBPUSD | 英镑/美元 | OTC | UTC | USD | rate | fx_pair | `fx_sgbpusd` / — / `GBPUSD` |
+| △ futures:NYMEX:CL:continuous | CL | WTI 原油连续 / WTI Crude | NYMEX | America/New_York | USD | USD/bbl | `hf_CL` / `hf_CL` / `USOIL` |
+| futures:ICE:BRN:continuous | BRN | 布伦特原油连续 / Brent | ICE | Europe/London | USD | USD/bbl | `hf_OIL` / `hf_OIL` / `UKOIL` |
+| futures:NYMEX:NG:continuous | NG | 天然气连续 / Nat Gas | NYMEX | America/New_York | USD | USD/MMBtu | `hf_NG` / `hf_NG` / `NGAS` |
+| △ futures:COMEX:HG:continuous | HG | 美铜连续 / COMEX Copper | COMEX | America/New_York | USD | USc/lb（待核对） | future_continuous | `hf_HG` / `hf_HG` / — |
+| fx:EUR:USD | EURUSD | 欧元/美元 | OTC | UTC | USD | rate | `fx_seurusd` / `whEURUSD` / `EURUSD` |
+| ◆ fx:USD:JPY | USDJPY | 美元/日元 | OTC | UTC | JPY | rate | `fx_susdjpy` / `whUSDJPY` / `USDJPY` |
+| fx:GBP:USD | GBPUSD | 英镑/美元 | OTC | UTC | USD | rate | `fx_sgbpusd` / `whGBPUSD` / `GBPUSD` |
 | ◆ fx:USD:CNH | USDCNH | 美元/离岸人民币 | OTC | UTC | CNH | rate | fx_pair | `fx_susdcnh` / — / `USDCNH` |
-| fx:USD:CHF | USDCHF | 美元/瑞郎 | OTC | UTC | CHF | rate | fx_pair | `fx_suschf` / — / `USDCHF` |
-| fx:AUD:USD | AUDUSD | 澳元/美元 | OTC | UTC | USD | rate | fx_pair | `fx_saudusd` / — / `AUDUSD` |
-| fx:USD:CAD | USDCAD | 美元/加元 | OTC | UTC | CAD | rate | fx_pair | `fx_susdcad` / — / `USDCAD` |
-| fx:NZD:USD | NZDUSD | 纽元/美元 | OTC | UTC | USD | rate | fx_pair | `fx_snzdusd` / — / `NZDUSD` |
-| fx:USD:HKD | USDHKD | 美元/港元 | OTC | UTC | HKD | rate | fx_pair | `fx_susdhkd` / — / `USDHKD` |
-| ◆ index:SSE:000001 | 000001.SH | 上证指数 / SSE Composite | SSE | Asia/Shanghai | CNY | 点 | index | — / `sh000001` / `000001` |
-| index:CSI:000300 | 000300.SH | 沪深300 / CSI 300 | SSE | Asia/Shanghai | CNY | 点 | index | — / `sh000300` / `000300` |
-| index:SZSE:399001 | 399001.SZ | 深证成指 / SZSE Comp | SZSE | Asia/Shanghai | CNY | 点 | index | — / `sz399001` / `399001` |
-| index:SZSE:399006 | 399006.SZ | 创业板指 / ChiNext | SZSE | Asia/Shanghai | CNY | 点 | index | — / `sz399006` / `399006` |
+| fx:USD:CHF | USDCHF | 美元/瑞郎 | OTC | UTC | CHF | rate | `fx_susdchf` / `whUSDCHF` / `USDCHF` |
+| fx:AUD:USD | AUDUSD | 澳元/美元 | OTC | UTC | USD | rate | `fx_saudusd` / `whAUDUSD` / `AUDUSD` |
+| fx:USD:CAD | USDCAD | 美元/加元 | OTC | UTC | CAD | rate | `fx_susdcad` / `whUSDCAD` / `USDCAD` |
+| fx:NZD:USD | NZDUSD | 纽元/美元 | OTC | UTC | USD | rate | `fx_snzdusd` / `whNZDUSD` / `NZDUSD` |
+| fx:USD:HKD | USDHKD | 美元/港元 | OTC | UTC | HKD | rate | `fx_susdhkd` / `whUSDHKD` / `USDHKD` |
+| ◆ index:SSE:000001 | 000001.SH | 上证指数 / SSE Composite | SSE | Asia/Shanghai | CNY | 点 | `sh000001` / `sh000001` / `000001` |
+| index:CSI:000300 | 000300.SH | 沪深300 / CSI 300 | SSE | Asia/Shanghai | CNY | 点 | `sh000300` / `sh000300` / `000300` |
+| index:CSI:000905 | 000905.SH | 中证500 / CSI 500 | SSE | Asia/Shanghai | CNY | 点 | index | `sh000905` / `sh000905` / — |
+| index:SSE:000688 | 000688.SH | 科创50 / STAR 50 | SSE | Asia/Shanghai | CNY | 点 | index | `sh000688` / `sh000688` / — |
+| index:SZSE:399001 | 399001.SZ | 深证成指 / SZSE Comp | SZSE | Asia/Shanghai | CNY | 点 | `sz399001` / `sz399001` / `399001` |
+| index:SZSE:399006 | 399006.SZ | 创业板指 / ChiNext | SZSE | Asia/Shanghai | CNY | 点 | `sz399006` / `sz399006` / `399006` |
 | ◆ index:HKEX:HSI | HSI | 恒生指数 / Hang Seng | HKEX | Asia/Hong_Kong | HKD | 点 | index | `rt_hkHSI` / `hkHSI` / `HSI` |
+| index:HKEX:HSTECH | HSTECH | 恒生科技 / Hang Seng Tech | HKEX | Asia/Hong_Kong | HKD | 点 | index | `rt_hkHSTECH` / `hkHSTECH` / — |
+| index:HKEX:HSCEI | HSCEI | 国企指数 / Hang Seng CEI | HKEX | Asia/Hong_Kong | HKD | 点 | index | `rt_hkHSCEI` / `hkHSCEI` / — |
 | index:JP:N225 | N225 | 日经225 / Nikkei 225 | TSE | Asia/Tokyo | JPY | 点 | index | — / — / `N225` |
 | index:US:DJI | DJI | 道琼斯 / Dow Jones | US | America/New_York | USD | 点 | index | — / `usDJI` / `DJI` |
 | index:US:SPX | SPX | 标普500 / S&P 500 | US | America/New_York | USD | 点 | index | — / `usINX` / `SPX` |
@@ -71,7 +78,7 @@ ID 规则 `assetType:market:symbol`（期货连续合约追加 `:continuous` 段
 说明：
 - 外汇 / 贵金属现货是 OTC，无集中交易所与交易时段；`timezone=UTC` 只用于**交易日归属**（`tradingDate` 按
   UTC 日切）。上游给的是北京时间戳，归一化时转 UTC epoch ms 后再算交易日。
-- `commodity:spot:COPPER` 的 `quoteUnit` 与 `index:UK:FTSE` 的 GBp（便士）口径未与上游逐字核对，
+- `commodity:spot:COPPER` 的 `quoteUnit`、`futures:COMEX:HG:continuous` 的 USc/lb 与 `index:UK:FTSE` 的 GBp（便士）口径未与上游逐字核对，
   登记为待核对项；核实前相关字段照常展示，`quality.warnings` 附 `unit-unverified`。
 
 **为什么 `index:SSE:000001` 与 `equity:SZSE:000001` 是两个资产**：ID 第二段是市场命名空间，不是代码。
@@ -184,8 +191,8 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | id / version / authType | `sina` / `2026.12`（字段序按参考实现 c8e2f0bd） / `none`（但**必须带请求头**） |
 | 端点 | 报价 `https://hq.sinajs.cn/list=<逗号分隔>`（GBK/GB18030）；分时 `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_<sym>=/GlobalFuturesService.getGlobalFuturesMinLine?symbol=<sym>`（GBK，JSONP 包裹） |
 | 请求头 | **必须 `Referer: https://finance.sina.com.cn`**，缺失一律 403（S0 探测对照组实测：无 Referer → 403，5.07s） |
-| 字段序与坑点 | `hf_`：`[0]`现价 `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`**今开** `[12]`日期 `[13]`名称（`[1]` 黄金白银重复昨收、其余品种为空；`[3]` 不是今开——它随现价同步移动、与 `[2]` 恒差一个买卖价差，`[8]` 全天不变，2026-12-05 连续取样更正）。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
-| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD（spot）＋9 个 fx_pair＋HSI}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 XAUUSD / XAGUSD / USDJPY / USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它们）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, CL, BRN, NG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
+| 字段序与坑点 | `hf_`：`[0]`现价 `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`**昨收（涨跌用它）** `[8]`**今开** `[12]`日期 `[13]`名称（`[1]` 黄金白银重复昨收、其余品种为空；`[3]` 不是今开——它随现价同步移动、与 `[2]` 恒差一个买卖价差，`[8]` 全天不变，2026-12-05 连续取样更正）。`fx_s`：`[0]`时间 `[5]`**昨收（唯一全品种稳定）** `[6]`最高 `[7]`最低 `[8]`现价 `[9]`名称 `[10]`涨跌「点」（**禁用**） `[11]`涨跌幅（单位不统一，**禁用**） `[17]`日期；无今开字段。`rt_`：`[1]`名称 `[2]`今开 `[3]`昨收 `[4]`最高 `[5]`最低 `[6]`现价 `[7]`涨跌 `[8]`涨跌% `[17]`日期 `[18]`时间。`sh/sz` 指数（2026-12-05 实测）：`[0]`名称 `[1]`今开 `[2]`昨收 `[3]`现价 `[4]`最高 `[5]`最低 `[30]`日期 `[31]`时间；`[8]` 成交量上证按手、深证按股（与腾讯手数对照），口径不一**不取**。分时行 `minLine_1d`：价格取 `[1]`、完整时间戳取末列（`YYYY-MM-DD HH:MM`，+08:00）；JSONP 需正则提取 `=(\{…\})` |
+| capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD（spot）＋CL, BRN, NG, HG（`hf_`）＋10 个 fx_pair（`fx_s`）＋HSI, HSTECH, HSCEI（`rt_hk`）＋A 股 6 只指数（`sh/sz`）}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD, CL, BRN, NG, HG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
 | quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；批量逐行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项（服务层标 missing → `partial`），不留伪造行；全部无可用行 → `parse`；分时无游标（当日 only） |
 | rateLimit / cachePolicy | 未公开——本地预算 3000 次/日/能力（总纲 §6）；cachePolicy：无条款 → 按总纲 TTL 默认下限执行，不持久化、不再分发 |
 | attribution / admission | 「新浪财经」；**BLOCKED**（见 §6） |
@@ -196,8 +203,8 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 |---|---|
 | id / version / authType | `tencent` / `2026.12`（v0.8.0 新增源，工作包引用的 41bb1a0a 中不存在） / `none` |
 | 端点 | 报价 `https://qt.gtimg.cn/q=<逗号分隔>`（GBK）；分时 `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=<t>`；5 分钟线 `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=<t>,m5,,320,1` |
-| 字段序与坑点 | `qt` 以 `~` 分隔：`[1]`名称 `[3]`现价 `[4]`昨收 `[5]`今开 `[6]`成交量 `[30]`时间（`YYYYMMDDHHMMSS`） `[31]`涨跌额 `[32]`涨跌% `[33]`最高 `[34]`最低；`none_match` 占位行跳过；返回行 `[2]` 是代码位，必须与请求代码对应（sh/sz/hk 去前缀，us 为 `.XXX`），对不上整行丢弃（防串号，MC-PROV-23）；实测 A 股行 381 字段。分时行 `HHMM 价格 量 额`；`date` 字段 `YYYYMMDD` 或空（盘中美股），空时兜底 `qt[30]` 前 10 位。`m5` 行 `[YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]`——**close 是 `[2]`、high 是 `[3]`、low 是 `[4]`**。量单位：A 股口径=手（个股日K 手/股差异见 DSA `_lots_to_shares`，属 B） |
-| capabilities | `quote.latest` × {SSE/CSI/SZSE 指数 4 ＋ HSI ＋ 美指 3}；`quote.batch` × 同集合（单请求多码）；`chart.intraday` × 上列 8 资产（美指仅盘中，盘外 → `unavailable`）；`chart.intraday`（4h 窗口深度） × {A 股指数 4}（`m5` 仅 sh/sz；恒指/美指无 → 该窗口 `unavailable`） |
+| 字段序与坑点 | `qt` 以 `~` 分隔：`[1]`名称 `[3]`现价 `[4]`昨收 `[5]`今开 `[6]`成交量 `[30]`时间（`YYYYMMDDHHMMSS`） `[31]`涨跌额 `[32]`涨跌% `[33]`最高 `[34]`最低；`none_match` 占位行跳过；返回行 `[2]` 是代码位，必须与请求代码对应（sh/sz/hk 去前缀，us 为 `.XXX`），对不上整行丢弃（防串号，MC-PROV-23）；实测 A 股行 381 字段。另有两族布局不同，按代码前缀分派：`hf_` 外盘期货（逗号分隔）`[0]`现价 `[1]`涨跌% `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`昨收 `[8]`今开 `[12]`日期 `[13]`名称（与新浪 `hf_` 同构，只是 `[1]` 不是昨收）；`wh` 外汇（22 字段）`[1]`名称 `[2]`代码 `[3]`现价 `[5]`时间 `[6]`昨收 `[7]`今开 `[8]`最高 `[9]`最低 `[12]`涨跌额 `[13]`涨跌%（2026-12-05 实测）。分时行 `HHMM 价格 量 额`；`date` 字段 `YYYYMMDD` 或空（盘中美股），空时兜底 `qt[30]` 前 10 位。`m5` 行 `[YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]`——**close 是 `[2]`、high 是 `[3]`、low 是 `[4]`**。量单位：A 股口径=手（个股日K 手/股差异见 DSA `_lots_to_shares`，属 B） |
+| capabilities | `quote.latest` × {A 股 6 只指数（`sh/sz`）＋HSI / HSTECH / HSCEI（`hk`）＋美指 3（`us`）＋外盘期货 8（`hf_`：XAU, XAG, XPT, XPD, HG, CL, OIL, NG）＋外汇 8（`wh`，无 USDCNH）}；`quote.batch` × 同集合（单请求多码）；`chart.intraday` × 上列 `sh/sz/hk/us` 共 12 资产（美指仅盘中，盘外 → `unavailable`；`hf_` / `wh` 无分时，**不声明**——`minute/query` 不认这两族）；`chart.intraday`（4h 窗口深度） × {A 股指数 6}（`m5` 仅 sh/sz；恒指/美指无 → 该窗口 `unavailable`） |
 | quality / limits | `live`（实测 207–310ms）；`m5` 固定窗口 320 根（≈11 个交易日）；分时无游标 |
 | rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日/能力；无条款 → 总纲默认；「腾讯财经」；**BLOCKED**（见 §6） |
 
@@ -220,7 +227,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 端点与握手 | `https://mcp.jin10.com/mcp`：POST `initialize`（`Accept: application/json, text/event-stream`）→ 取响应头 `Mcp-Session-Id` → POST `notifications/initialized`（失败不阻塞）→ POST `tools/call`（回带 Session-Id）；响应可能是 JSON 或 SSE（逐行 `data:` 前缀抽 JSON-RPC）；业务载荷 `status !== 200` → 上游错误 |
 | 工具与参数（**不作权威**） | `get_quote{code}`；`get_kline{code, count∈[1,100], time?}`——time 是**终点、往前取、降序返回**，引擎归一为升序并按 100 根/页翻页补齐；`list_calendar{}`；`list_flash{cursor?}` → `{items, next_cursor, has_more}`；`search_flash{keyword}`。**首次真实请求前必须 `tools/list` 比对**：README/参考实现的工具名与字段不作权威（总纲 §10、工作包 R 未验证项 2） |
 | 错误特征 | 额度文案 `/上限|额度|调用次数/` → `quota`；HTTP 401/403 → `auth`（MCP 层 `-32000` 包裹同判） |
-| capabilities | `quote.latest` × **资产目录全表 32 项**；`chart.intraday` × 同全表（1–100 根/页翻页）；`calendar.economic` × 全局（唯一来源）；`news.feed` × 全局快讯；`news.search` × 全局（唯一来源）。**无 `quote.batch`**（逐个调用烧额度，不声明） |
+| capabilities | `quote.latest` × **目录里登记了金十代码的 32 项**（全表 37 项；2026-12-05 新增的 5 项暂无金十代码）；`chart.intraday` × 同全表（1–100 根/页翻页）；`calendar.economic` × 全局（唯一来源）；`news.feed` × 全局快讯；`news.search` × 全局（唯一来源）。**无 `quote.batch`**（逐个调用烧额度，不声明） |
 | quality / limits | `live`（未实测——S0 无合法 Token，未验证）；按工具每日额度，真实数值与 reset 规则**未验证** |
 | rateLimit / cachePolicy / attribution / admission | 服务端额度未知 → 本地预算 quote 50 / intraday 30 / search 30（总纲 §6）＋ `quota` 暂停机制；缓存依条款（未取得）→ 最严执行；「金十数据」；**BLOCKED**（见 §6） |
 
