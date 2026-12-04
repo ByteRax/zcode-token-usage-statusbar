@@ -6213,6 +6213,9 @@ def serve():
         # PYTHONUTF8（WorkBuddy 的 wb-overlay.cjs 注入了），区域代码页下含非 ASCII 的
         # workspaceIdentity 会被解成乱码——远端分栏查不到已配置的目标，恒 remote_missing。
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        # stderr 同钉（与 token_rate / patch_install / overlay_install / MCP 同款）：区域代码页下
+        # stderr 的中文诊断是 GBK 字节，主桥按 UTF-8 收 stderr 只落乱码日志。
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
     # v202 价表/汇率 12h 定时同步（daemon 线程随本进程退出终止）；一次性 json 路径不启动。
@@ -6667,7 +6670,11 @@ def pet_events_cli(argv):
 
 def main(argv):
     try:
+        # stdout / stderr 都钉 UTF-8（与 token_rate / patch_install / overlay_install / MCP 同款）：
+        # 宿主只给工具 shell 与 hooks 注入 PYTHONUTF8，区域代码页下 stderr 的中文诊断曾是
+        # GBK 字节——主桥按 UTF-8 收 stderr 只落乱码日志，按严格 UTF-8 读它的消费者直接解码失败。
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
     try:
