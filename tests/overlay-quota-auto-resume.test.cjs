@@ -715,6 +715,32 @@ test('早发预算独立：早发 defer 三次只停早发（earlyDone），不�
   assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '到点路径预算重新计');
 });
 
+test('宿主改口出新重置时刻：早发三字段归零，新窗早发可再试', () => {
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_rearm', bridge: false });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 360000;
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
+  for (let k = 0; k < 3; k++) {
+    e.earlyNext = Date.now() - 1;
+    sb.zuQarProcess(Date.now());
+  }
+  assert.equal(e.earlyDone, true, '旧窗早发预算耗尽');
+  const NEW = futureBannerText(600);
+  sess.banner.textContent = NEW;
+  sb.zuQarScan();
+  assert.equal(e.attempts, 0);
+  assert.equal(e.earlyDone, false, '改口归零早发预算（v604）');
+  assert.ok(e.earlyAttempts === 0 || e.earlyAttempts == null);
+  sess.input.setAttribute('data-e2e-lexical-bridge', 'ready');
+  sb.state.data.quota.sources.s1.windows.fiveHour.resetsAt = sb.zuQarParseReset(NEW);   // 新窗数据
+  e.earlyNext = Date.now() - 1;
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '新窗早发可再试');
+});
+
 test('设置行位置锁（源码）：开关在「ZCode 增强」分区首位，不在「套餐额度」分区、不受 planQuota 白名单拦截', () => {
   const s06 = readOverlayPart('06-instance-dom-and-styles.js');
   const iEnh = s06.indexOf('data-sec="zcode-enhance"');
