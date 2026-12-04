@@ -17,6 +17,14 @@ def prompt_hook():
 
 
 class PluginContractTests(unittest.TestCase):
+    def test_marketplace_entry_name_is_frozen_technical_identity(self):
+        # RaxBox Foundation P01（specs/raxbox-foundation.md §1.1）：市场条目 name 是官方
+        # 收录与旧升级器按名查找的主键（release_tool 只认单插件市场，间接锁噪音大），
+        # 属冻结技术身份——显示品牌可演进，这条只能显式改，不许静默漂移。
+        market = json.loads((ROOT / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["name"] for item in market["plugins"]],
+                         ["zcode-token-usage-statusbar"])
+
     def test_marketplace_and_manifests_share_localization(self):
         # 官方收录仓库（zai-org/zcode-plugins）validate.py 强制插件 manifest 与市场条目
         # 逐字共享 description_i18n(en+zh-CN)；本地市场沿用同一份文本，manifest.description
