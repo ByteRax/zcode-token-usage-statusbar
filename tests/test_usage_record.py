@@ -95,6 +95,13 @@ class QualityInvariantTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             zusage._v1_metric(True, "reported", "t", "m", 0)
 
+    def test_ttft_non_positive_unavailable(self):
+        # S04 R2 修复 pin：ttft<=0 → unavailable/null（不击穿整条查询、错误码不错标）
+        for bad in (0, -5):
+            rec = zusage.usage_record_v1(row(rid="t%d" % bad, ttft=bad), "zcode", 1)
+            self.assertEqual(rec["metrics"]["ttft_ms"]["quality"], "unavailable")
+            self.assertIsNone(rec["metrics"]["ttft_ms"]["value"])
+
     def test_window_eligible_half_open(self):
         eligible = zusage.usage_record_v1(row(window=200), "zcode", 1)
         self.assertTrue(eligible["rate_sample"]["eligible"])
@@ -272,6 +279,53 @@ class SummaryCliTests(unittest.TestCase):
              NOW - 20_000, 10_000, 1_000, 10, None, 0, 0, 0, 10, 0, 0, 0))
         con.commit()
         con.close()
+
+    def test_covers_wiring_reaches_production_chain(self):
+        # S04 R2 修复 pin：usage_v1_query 必须把规则查询结果传入投影——covers=
+        # {provider} 时思考行窗口=ct−ft（covered 语义）；接线被删（恒空集）时
+        # 思考行走 ct−st，本断言红。
+        con = sqlite3.connect(str(self.zcode_db))
+        con.execute(
+            "insert into model_usage values (" + ",".join("?" * 22) + ")",
+            ("req-think", "sess-1", "turn1", "main_turn", "", "account:test",
+             "GLM-5.3", "completed", NOW - 20_000, NOW - 12_000, NOW,
+             20_000, 8_000, 10, 100, 1_000, 0, 0, 110, 0, 0, 0))
+        con.commit()
+        con.close()
+        # 行事实：st=NOW−20000、ft=NOW−12000、ct=NOW → ct−ft=12000、ct−st=20000
+        patch = mock.patch.object(zusage, "_provider_first_token_cover_rules",
+                                  side_effect=lambda con, wm=None, use_cache=True:
+                                      frozenset({"account:test"}))
+        patch.start()
+        self.addCleanup(patch.stop)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = zusage.main(["usage-v1", "--summary"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        think = next(r for r in payload["records"]
+                     if r["identity"]["record_key"] == "zcode:req-think")
+        self.assertEqual(think["metrics"]["generation_window_ms"]["value"], 12_000,
+                         "covers 接线承重：covered 思考行窗口=ct−ft")
+
+    def test_cli_survives_bad_ttft_row(self):
+        # S04 R2 修复 pin：ttft<=0 行投影 unavailable，CLI 链 exit 0（不击穿）
+        con = sqlite3.connect(str(self.zcode_db))
+        con.execute(
+            "insert into model_usage values (" + ",".join("?" * 22) + ")",
+            ("req-bad-ttft", "sess-1", "turn1", "main_turn", "", "account:test",
+             "GLM-5.3", "completed", NOW - 30_000, NOW - 30_000, NOW - 20_000,
+             10_000, -5, 10, 100, 0, 0, 0, 110, 0, 0, 0))
+        con.commit()
+        con.close()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = zusage.main(["usage-v1", "--summary"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        bad = next(r for r in payload["records"]
+                   if r["identity"]["record_key"] == "zcode:req-bad-ttft")
+        self.assertEqual(bad["metrics"]["ttft_ms"]["quality"], "unavailable")
 
     def test_mutation_window_threshold_breaks_real_entry(self):
         # 断路变异（规格 §3.3 三件套之三）：破坏窗口半开界判定 → 真实 CLI 链的

@@ -265,7 +265,7 @@ legacy 输出逐字节不变、新契约独立 fail-closed。
 
 UsageRecord v1（纯逻辑层，无宿主依赖）：
 
-- `USAGE_RECORD_VERSION = "1"`；`usage_record_v1(row, host_id, observed_at_ms=None)`
+- `USAGE_RECORD_VERSION = "1"`；`usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset())`
   把 adapter 行（`ReadSession.get_usage` 的行 dict）投影为 v1 记录：
   - `identity`：`record_key`（`<host_id>:<稳定源键>`：zcode=`model_usage.id`、
     wb=`session_id@updated_at` 派生 opaque，不泄漏路径）、`data_host_id`、
@@ -301,7 +301,7 @@ UsageRecord v1（纯逻辑层，无宿主依赖）：
 
 S03 遗留收口（随本阶段一并）：
 
-- gate 白名单改由 `CAPABILITY_STATES` 结构派生（`_OPENABLE_STATES`，消费常量本身）
+- gate 白名单改由 `CAPABILITY_STATES` 结构派生（`_OPENABLE_CAPABILITY_STATES`，消费常量本身）
   + 派生一致性断言；`ReadSession` 的 `con.zusage_host` 赋值并入 try/close（第三方
   reader 落地前的连接泄漏隐患）；规格 :223 C04 措辞改「非白名单一律拒绝」；
   snapshot/serve/main 的窄捕获面放宽为含 `RuntimeError`（S02 遗留前瞻加固，
@@ -309,7 +309,7 @@ S03 遗留收口（随本阶段一并）：
 
 测试（tests/test_usage_record.py 新增 + test_host_context.py 增补）：
 
-- v1 quality 不变式矩阵（unavailable null / 负值 fail-closed / 越界窗口 flag）；
+- v1 quality 不变式矩阵（unavailable null / 负值 fail-closed / rated 资格承载于 rate_sample.eligible）；
   zcode/wb 双夹具同投影对账；dedupe 计数；summary 加权均手算对账（同夹具与
   usage_stats.aggregate_requests 同值互证）；`--summary` CLI 真实链出聚合块；
   mutation 三件套（quality 造 0 / 窗口判定破坏 / gate 摘除）真实入口红；
