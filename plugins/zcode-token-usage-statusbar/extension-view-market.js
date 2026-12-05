@@ -4,7 +4,7 @@
   hooks/*.py、commands/*.md、skills/…，新建子目录或 .html 会让旧版用户无法自动更新。
   本文件不是 JavaScript：不要对它做语法检查，也不要当作脚本加载。
 
-  规格见 specs/market-ui.md。Draft 阶段模块默认关闭、四个数据源全部 BLOCKED：
+  规格见 specs/market-ui.md。模块默认关闭；数据源能不能用以准入登记表为准（没有已准入的源时不发请求）：
   本页如实呈现该现状——没有已准入数据源时不发请求、不画假图、不放假按钮。
   与现有两视图不同，本页动态数据一律 textContent 建节点，不使用 innerHTML（快讯/日历是不可信文本）。
 -->

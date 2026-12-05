@@ -542,7 +542,9 @@ test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时�
   assert.ok(admission.length > 0);
   assert.ok(Object.isFrozen(admission));
   assert.ok(admission.every((p) => Object.isFrozen(p)));
-  assert.ok(admission.every((p) => p && typeof p.id === "string" && p.admission === "BLOCKED"), "all sources BLOCKED (fail-closed)");
+  // 这里拼的是桩登记表（tests/helpers/market-gw-load.cjs，四条桩源全 BLOCKED），锁的是导出形状；
+  // 真实登记表的内容由 MC-PROV-36（源码）与 MC-PROD-01（产物）锁定
+  assert.ok(admission.every((p) => p && typeof p.id === "string" && p.admission === "BLOCKED"), "桩登记表全 BLOCKED 原样导出");
   assert.strictEqual(typeof mod.exports.createMarketLifecycle, "function");
   assert.strictEqual(typeof mod.exports.connectGateway, "function");
 });

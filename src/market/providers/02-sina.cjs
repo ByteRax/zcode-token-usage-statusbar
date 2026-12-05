@@ -144,7 +144,7 @@ function mktSinaCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.sina,
     attribution: "新浪财经",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [

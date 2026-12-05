@@ -261,7 +261,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     const settings = await run({ section: "settings" });
     assert.equal(settings.data.credential.hasKey, true);
     assert.equal(settings.module.enabled, true, "投影携带 module 全局字段");
-    assert.equal(settings.sources.approved, 0, "A 阶段四源全 BLOCKED：approved=0");
+    assert.equal(settings.sources.approved, 3, "按登记表：新浪 / 腾讯 / 东财已准入、金十未准入 → approved=3（桩引擎不带准入快照，读的是挂载层镜像）");
     assert.ok(!JSON.stringify(settings).includes(TOKEN), "settings 投影不含 token");
     // 超大响应裁剪到 ≤512KB
     const big = createFakeEngine({ respond: (q) => {

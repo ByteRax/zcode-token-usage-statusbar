@@ -174,7 +174,7 @@ function mktTencentCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.tencent,
     attribution: "腾讯财经",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false, volumeUnit: { "CN": "手" } },
     capabilities: [

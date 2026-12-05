@@ -66,7 +66,7 @@ const MKT_LIMITS = {
   newsCursorMax: 64,
 };
 
-/* TTL 默认值（总纲 §6；数据源准入条款更严时从其值——A 阶段均 BLOCKED，运行期不生效）。
+/* TTL 默认值（总纲 §6；数据源准入条款更严时从其值——已准入的三源都没有条款，按默认值执行）。
  * 芯片 = refreshBaseSeconds（配置，30–120s，默认 30）；后台（background）TTL × 4。 */
 const MKT_TTL = {
   chipMs: 30 * 1000,
@@ -1302,44 +1302,52 @@ function provCapabilityEntry(manifest, capability) {
   }
   return null;
 }
-/* providers/01-admission.cjs —— 准入登记表（契约分册 §6，四源全 BLOCKED）与登记门。
+/* providers/01-admission.cjs —— 准入登记表（契约分册 §6）与登记门。
  * 原则：代码 MIT 不等于数据权利。状态只允许 APPROVED | BLOCKED，只由受审登记表写入；
  * 配置（market_providers）没有准入字段，用户不能覆盖（总纲 D08）。
  * mktBuildRegistry({config, admission})：只有 admission === "APPROVED" 且配置
  * providers[id].enabled === true 的源才登记；传输层白名单再拦一道（host 白名单）。
- * 现状（四源 BLOCKED）→ 注册数为 0、路由链为空、一切 query 返回 unavailable 且零请求。 */
+ * 现状（2026-12-05）：新浪 / 腾讯 / 东财 APPROVED——维护者决定，没有供应方书面许可（契约分册 §6.0）；
+ * 金十 BLOCKED。登记还要过第二道门（用户显式启用），而数据源默认全关，所以默认状态仍是注册数为 0、
+ * 路由链为空、一切 query 返回 unavailable 且零请求。 */
 "use strict";
 
 const MARKET_PROVIDER_ADMISSION = [
   {
-    id: "sina", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    id: "sina", admission: "APPROVED", approvedAt: "2026-12-05", updatedAt: "2026-12-05",
     evidence: [
       { kind: "smoke", ref: "TECH-VERIFICATION.json#sina_hq", date: "2026-12-03" },
       { kind: "smoke", ref: "LIVE-SMOKE.json#sina_quote_intraday", date: "2026-12-04" },
       { kind: "terms-missing", note: "无官方接口条款；强制 Referer 证明存在主动反爬", date: "2026-12-04" },
+      { kind: "smoke", ref: "PR #682 真实数据验证：只走新浪 25/25 个品种成功；日 K 上证 10 根、中证500 5 根", date: "2026-12-05" },
+      { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
     conditions: [],
-    maintainerNeeds: ["新浪官方授权，或改走智研平台授权 API 并留存证据"],
+    maintainerNeeds: ["准入后仍待补：新浪官方授权，或改走智研平台授权 API 并留存证据"],
   },
   {
-    id: "tencent", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    id: "tencent", admission: "APPROVED", approvedAt: "2026-12-05", updatedAt: "2026-12-05",
     evidence: [
       { kind: "smoke", ref: "TECH-VERIFICATION.json#tencent_qt", date: "2026-12-03" },
       { kind: "smoke", ref: "LIVE-SMOKE.json#tencent_minute_mkline", date: "2026-12-04" },
       { kind: "terms-missing", note: "网页自用接口，社区整理字段表，无行情接口开放授权", date: "2026-12-04" },
+      { kind: "smoke", ref: "PR #682 真实数据验证：只走腾讯 25/25 个品种成功；日 K 上证 / 恒生科技 / 道琼斯 / 标普成功", date: "2026-12-05" },
+      { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
     conditions: [],
-    maintainerNeeds: ["腾讯官方书面许可，或改用合规行情产品并留存授权证据；补齐量单位与字段表的官方出处"],
+    maintainerNeeds: ["准入后仍待补：腾讯官方书面许可，或改用合规行情产品并留存授权证据；补齐量单位与字段表的官方出处"],
   },
   {
-    id: "eastmoney", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    id: "eastmoney", admission: "APPROVED", approvedAt: "2026-12-05", updatedAt: "2026-12-05",
     evidence: [
       { kind: "smoke", ref: "TECH-VERIFICATION.json#eastmoney_fastnews", date: "2026-12-03" },
       { kind: "smoke", ref: "LIVE-SMOKE.json#eastmoney_paging", date: "2026-12-04" },
       { kind: "terms-missing", note: "存在一般条款但均未授权程序化调用内部接口；快讯文本版权归东财", date: "2026-12-04" },
+      { kind: "smoke", ref: "PR #682 真实数据验证：快讯 pageSize 5 / 20 / 50 各如数返回", date: "2026-12-05" },
+      { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
     conditions: [],
-    maintainerNeeds: ["东财官方授权或改走 Choice 接口并留存证据"],
+    maintainerNeeds: ["准入后仍待补：东财官方授权或改走 Choice 接口并留存证据"],
   },
   {
     id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
@@ -1569,7 +1577,7 @@ function mktSinaCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.sina,
     attribution: "新浪财经",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
@@ -1895,7 +1903,7 @@ function mktTencentCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.tencent,
     attribution: "腾讯财经",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false, volumeUnit: { "CN": "手" } },
     capabilities: [
@@ -2111,7 +2119,7 @@ function mktEastmoneyCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.eastmoney,
     attribution: "东方财富",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [
@@ -6398,7 +6406,8 @@ async function mktCliSelftest() {
   }
   check("error_code_table_complete", allCodes && errorCodeCount === 16);
 
-  // 准入 fail-closed（D08）：全 BLOCKED → 登记源数为 0、任一查询返回 unavailable、传输层零调用
+  // 准入 × 启用 fail-closed（D08）：配置里没有显式启用的源 → 登记源数为 0、任一查询返回 unavailable、传输层零调用
+  // （用空配置装配真实登记表：已准入的源没被用户启用也不登记）
   var transportCalls = 0;
   var baseTransport = mktCreateTransport({});
   var countingTransport = function (url, opts, call) {
@@ -6417,8 +6426,8 @@ async function mktCliSelftest() {
   } catch (e) {
     queryRes = null;
   }
-  check("query_unavailable_when_all_blocked", !!(queryRes && queryRes.error && queryRes.error.code === "unavailable"));
-  check("zero_transport_calls_when_all_blocked", transportCalls === 0);
+  check("query_unavailable_without_registered_provider", !!(queryRes && queryRes.error && queryRes.error.code === "unavailable"));
+  check("zero_transport_calls_without_registered_provider", transportCalls === 0);
 
   var failed = [];
   for (var j = 0; j < results.length; j++) {

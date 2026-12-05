@@ -1,9 +1,10 @@
 /* tests/market-product.test.cjs —— MC-PROD：直接打真实产物 market-engine.cjs 的集成用例。
  * 其余 market-*.test.cjs 各自装载自己那几层分片，别的层用桩；本文件 require 构建出来的
  * 整份产物：真实的 core → transport → providers → services → gateway → lifecycle 接在一起跑
- * （零桩），锁定的是「层与层的接缝」：导出形状、准入全 BLOCKED 时的 fail-closed、
- * 真本机套接字网关的握手 / 权限 / 认证、命令行退出码。
- * 全部离线：现状四个数据源全部 BLOCKED，登记表为空，任何查询都不碰传输层。
+ * （零桩），锁定的是「层与层的接缝」：导出形状、准入快照的内容与挂载层镜像的一致、
+ * 不启用数据源时的 fail-closed、真本机套接字网关的握手 / 权限 / 认证、命令行退出码。
+ * 全部离线：登记表里新浪 / 腾讯 / 东财已准入，但用例一律不启用任何数据源——登记表为空，
+ * 任何查询都不碰传输层。别在产物用例里启用数据源：产物自建真实传输层，启用后会真的联网。
  * 产物由 scripts/build_market.py 从 src/market/ 生成；改了分片要先重建再跑本文件。 */
 "use strict";
 
@@ -65,7 +66,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 条全 BLOCKED 的数组；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
+test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 条记录的数组且如实反映登记表；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -82,10 +83,20 @@ test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 �
   assert.ok(Object.isFrozen(adm));
   assert.deepStrictEqual(adm.map((r) => r.id).sort(), SOURCE_IDS);
   assert.ok(adm.every((r) => Object.isFrozen(r)), "每一项也冻结");
-  assert.ok(adm.every((r) => r.admission === "BLOCKED"), "四个候选源现状全部未准入");
+  assert.deepStrictEqual(Object.fromEntries(adm.map((r) => [r.id, r.admission])), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" },
+    "准入快照如实反映登记表：三源已准入（维护者决定），金十未准入");
+  for (const r of adm) {
+    if (r.admission === "APPROVED") {
+      assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, r.id + "：批准带日期");
+      assert.ok(r.evidence.some((e) => e && e.kind === "maintainer-decision" && String(e.note).includes("没有供应方书面许可")),
+        r.id + "：批准证据照实写「维护者决定、没有供应方书面许可」");
+    } else {
+      assert.strictEqual(r.approvedAt, null, r.id + "：未准入的源没有批准日期");
+    }
+  }
 });
 
-test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，全 BLOCKED 时查询与探测全部拒绝、零上游请求", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，不启用任何数据源时查询与探测全部拒绝、零上游请求", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lifecycle");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -115,7 +126,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
     }
     assert.match(readToken(dataPath), /^[0-9a-f]{64}$/, "认证材料是 32 字节随机数的 hex");
 
-    // 全 BLOCKED：登记表为空 → 任何查询 unavailable、data 为 null、不记 fallbackFrom（根本没尝试）
+    // 不启用任何数据源（applyConfig 只开总开关）：登记表为空 → 任何查询 unavailable、data 为 null、不记 fallbackFrom（根本没尝试）
     for (const q of [
       { capability: "quote.latest", instrumentId: XAU },
       { capability: "quote.batch", params: { instrumentIds: [XAU, "fx:USD:JPY"] } },   // 批量 ids 在 params 里（契约分册 §1）
@@ -129,7 +140,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
       assert.strictEqual(r.data, null, q.capability);
       assert.deepStrictEqual(r.source.fallbackFrom, [], q.capability);
     }
-    // 探测：未准入的源不在登记表里 → unsupported（不是「发一次请求试试」）
+    // 探测：没被登记的源（未准入，或已准入但用户没启用）→ unsupported（不是「发一次请求试试」）
     for (const id of SOURCE_IDS) {
       const pr = await L.probe(id, "quote.latest");
       assert.strictEqual(pr.error.code, "unsupported", id);
@@ -138,14 +149,14 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
     const refresh = await L.refresh("chip");
     assert.ok(Array.isArray(refresh) && refresh.length === 1 && refresh[0].error.code === "unavailable");
     assert.strictEqual(typeof L.clearCache(), "undefined");
-    // 订阅 / 退订在 owner 上不抛（全 BLOCKED 时没有任何上游可拉，只登记需求）
+    // 订阅 / 退订在 owner 上不抛（登记表为空时没有任何上游可拉，只登记需求）
     const demand = L.subscribe({ subscriberId: "p1", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
     assert.ok(demand && typeof demand === "object");
     L.unsubscribe("p1");
 
     const h = await L.health();
     assert.strictEqual(h.role, "owner");
-    assert.deepStrictEqual(h.providers, [], "health 只列已登记的源（引擎分册 §2.10）：全 BLOCKED → 空；准入状态看 PROVIDER_ADMISSION");
+    assert.deepStrictEqual(h.providers, [], "health 只列已登记的源（引擎分册 §2.10）：没有启用的源 → 空；准入状态看 PROVIDER_ADMISSION");
     assert.ok(h.owner && typeof h.owner.instanceId === "string" && h.owner.instanceId.length > 0, "owner.instanceId 是本实例的身份");
     assert.strictEqual(typeof h.gateway, "object", "gateway 诊断块存在（快拒计数）");
     assert.strictEqual(h.counters.upstreamRequests, 0, "零上游请求");
@@ -192,7 +203,7 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查�
     assert.ok(hr.result.gateway.unauthorized >= 1, "快拒计数进 gateway 诊断块（上面那次错 token）");
     assert.strictEqual(hr.result.counters.upstreamRequests, 0);
 
-    // peer 查询：全 BLOCKED 的 unavailable 原样透传（不变成成功、不造数据）
+    // peer 查询：登记表为空的 unavailable 原样透传（不变成成功、不造数据）
     const qr = await connect({ auth: token, role: "peer", instanceId: "prod-peer-2" })
       .request({ id: "q1", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU }, leaseMs: 0 });
     assert.strictEqual(qr.error, null);
@@ -211,7 +222,7 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查�
     const mcpOk = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
       .request({ id: "m2", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU }, leaseMs: 60000 });
     assert.strictEqual(mcpOk.error, null);
-    assert.strictEqual(mcpOk.result.error.code, "unavailable", "白名单内的能力放行到服务层；全 BLOCKED → unavailable");
+    assert.strictEqual(mcpOk.result.error.code, "unavailable", "白名单内的能力放行到服务层；没有已登记的源 → unavailable");
     L.applyConfig({ mcpEnabled: false });
     const mcpOffAgain = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
       .request({ id: "m3", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU } });
@@ -312,9 +323,24 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     assert.ok(diag.data.notes.some((n) => n.startsWith("module=active")), JSON.stringify(diag.data.notes));
     const settings = await run("settings");
     assert.deepStrictEqual(settings.data.providers.map((p) => p.id).sort(), SOURCE_IDS);
-    assert.ok(settings.data.providers.every((p) => p.admission === "BLOCKED"), "设置页逐源给出未准入");
+    const admissionOf = (list) => Object.fromEntries(list.map((p) => [p.id, p.admission]));
+    assert.deepStrictEqual(admissionOf(settings.data.providers), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" }, "设置页逐源给出准入状态（引擎已加载：以引擎导出为准）");
+    assert.strictEqual(settings.sources.approved, 3, "已准入的源按登记表数：三个");
+    assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源默认全关：准入不等于启用");
+    // 模块关闭、引擎没加载时，设置页读的是挂载层里的准入镜像——必须与产物导出的登记表一致（第三处准入状态）
+    const off = createCtx({ settings: { market_enabled: false } });
+    let mirror = null;
+    try {
+      const mountOff = createMarketMount(off.ctx);
+      await mountOff.activate();
+      mirror = await off.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      mountOff.deactivate();
+    } finally { off.cleanup(); }
+    assert.deepStrictEqual(admissionOf(mirror.data.providers), admissionOf(require(PRODUCT).PROVIDER_ADMISSION),
+      "挂载层镜像与产物导出的准入快照一致（模块关闭时设置页靠镜像）");
+    assert.strictEqual(mirror.sources.approved, 3);
     const overview = await run("overview");
-    assert.strictEqual(overview.error.code, "unavailable", "全 BLOCKED：总览显式 unavailable，不造数据");
+    assert.strictEqual(overview.error.code, "unavailable", "没有启用任何数据源：总览显式 unavailable，不造数据");
     assert.strictEqual(overview.module.enabled, true);
     // 自选「添加资产」的目录：挂载层不带关键字取全表（真机缺陷回归：此前被 required 校验拒绝，目录恒为空）
     const watch = await run("watchlist");

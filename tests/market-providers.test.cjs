@@ -476,10 +476,16 @@ test("[MC-PROV-15] manifest 精确能力：未声明的 (capability, 资产) 不
   assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "index:HKEX:HSI"), false);   // 恒指无新浪分时
   assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "futures:NYMEX:CL:continuous"), true);
   assert.equal(reg.providers.find((p) => p.id === "jin10").declares("quote.batch", "commodity:spot:XAUUSD"), false);   // 金十无 quote.batch
-  // BLOCKED（现状）→ 注册数 0
-  const regBlocked = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION });
-  assert.equal(regBlocked.providers.length, 0);
-  assert.equal(regBlocked.routes["quote.latest"], undefined);
+  // 生产登记表 × 四源全部启用：只登记已准入的三源；金十（BLOCKED）不登记，经济日历因此没有路由
+  const regProd = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION });
+  assert.deepEqual(regProd.providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent"]);
+  assert.equal(regProd.routes["calendar.economic"], undefined, "经济日历只有金十声明，生产登记表下没有路由");
+  assert.ok(regProd.routes["news.feed"].indexOf("eastmoney") >= 0);
+  assert.ok(regProd.routes["chart.ohlc"].length >= 1, "日 K 数据侧在生产登记表下有路由");
+  // 生产登记表 × 没有启用任何源（默认状态）→ 注册数 0
+  const regOffProd = m.mktBuildRegistry({ config: {}, admission: m.MARKET_PROVIDER_ADMISSION });
+  assert.equal(regOffProd.providers.length, 0);
+  assert.equal(regOffProd.routes["quote.latest"], undefined);
   // 未启用 → 不登记
   const regOff = m.mktBuildRegistry({ config: { providers: { sina: { enabled: false } } }, admission: approved });
   assert.equal(regOff.providers.length, 0);
@@ -662,9 +668,13 @@ test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / �
     assert.equal(reg.providers.length, 0, "准入值 " + JSON.stringify(bad) + " 不得登记任何源");
     assert.deepEqual(Object.keys(reg.routes), [], "没有路由");
   }
-  // 准入记录缺 admission 字段、或表不是数组：同样一个都不登记
+  // 准入记录缺 admission 字段：同样一个都不登记
   assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
-  assert.equal(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.length, 0);
+  // 表不是数组：视同没传，退回受审登记表——用的还是审过的那张表，不是绕过准入
+  // （四源全 BLOCKED 时这里恰好也是 0，曾经被当成「不登记」；三源准入后必须与受审登记表同结果）
+  const reviewed = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION }).providers.map((p) => p.id).sort();
+  assert.deepEqual(reviewed, ["eastmoney", "sina", "tencent"]);
+  assert.deepEqual(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.map((p) => p.id).sort(), reviewed);
 });
 
 test("[MC-PROV-23] 腾讯 qt 代码位回校验：返回行的 [2] 与请求代码对不上就丢弃，不拿别的资产行顶替", { timeout: 10000 }, async () => {
@@ -954,4 +964,30 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(s, "chart.ohlc"), ["index:SSE:000001"], "新浪日 K 只给 A 股指数");
   assert.equal(s.symbolFor("commodity:spot:XAGUSD"), null);
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
+});
+
+test("[MC-PROV-36] 生产登记表如实记录：新浪 / 腾讯 / 东财 APPROVED，带批准日期与「维护者决定、没有供应方书面许可」的证据；金十仍 BLOCKED；适配器自述与登记表同步", { timeout: 10000 }, () => {
+  const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
+  assert.deepEqual(Object.keys(byId).sort(), ["eastmoney", "jin10", "sina", "tencent"]);
+  for (const id of ["sina", "tencent", "eastmoney"]) {
+    const r = byId[id];
+    assert.equal(r.admission, "APPROVED", id);
+    assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, id + "：批准带日期");
+    const decision = r.evidence.filter((e) => e && e.kind === "maintainer-decision");
+    assert.equal(decision.length, 1, id + "：恰有一条「维护者决定」的证据");
+    assert.equal(decision[0].date, r.approvedAt, id + "：证据日期与批准日期一致");
+    // 照实写：这是维护者决定，不是供应方许可
+    const note = String(decision[0].note);
+    assert.ok(note.includes("维护者决定") && note.includes("没有供应方书面许可"), id + "：" + note);
+    assert.ok(!/已(获)?(授权|许可)/.test(note), id + "：不得写成供应方已授权");
+    // 条款缺失的记录原样保留；供应方许可仍列为待补
+    assert.ok(r.evidence.some((e) => e && e.kind === "terms-missing"), id + "：条款缺失的证据保留");
+    assert.ok(r.maintainerNeeds.some((x) => String(x).includes("准入后仍待补")), id + "：供应方许可仍列为待补");
+  }
+  assert.equal(byId.jin10.admission, "BLOCKED", "金十不在这次准入里");
+  assert.equal(byId.jin10.approvedAt, null);
+  // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）
+  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
+    assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");
+  }
 });
