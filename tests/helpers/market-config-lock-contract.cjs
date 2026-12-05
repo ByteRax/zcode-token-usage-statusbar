@@ -11,10 +11,14 @@
 // withLock(dir, fn, opts) 的契约：
 //   - 返回 Promise<{ok:true, value} | {ok:false, error:{code:"busy"}}>；取到锁后才调 fn（fn 可同步可异步），
 //     fn 的返回值放在 value；fn 抛错或拒绝 → 原样抛出，且锁已放掉；
-//   - opts = { waitMs = 2000, staleMs = 10000, retryMs = 25 }（用例里缩短，保证跑得快）；
-//   - 锁文件 <dir>/market-config.json.lock：独占创建（wx），内容恰是本进程 pid 的十进制文本，用完即删；
-//     mtime 早于「现在 − staleMs」视为残留，删掉后重试；不可重入；放锁只删自己创建的那一把
-//     （持锁期间锁文件被别人换过就不动它）。
+//   - opts = { waitMs = 2000, staleMs = 10000, retryMs = 25, leaseMs = 60000 }（用例里缩短，保证跑得快）；
+//   - 锁文件 <dir>/market-config.json.lock：独占创建（wx），内容恰是 JSON {"pid","token","createdAt"}
+//     （ADR D25：token 是 ≥8 字节随机 hex，createdAt 是取锁时刻毫秒数），用完即删；
+//     残留回收（ADR D25，取代「mtime 超 staleMs 即删」）：mtime 超过 staleMs **且**
+//     （锁内 pid 已死——ESRCH 算死、EPERM 算活；**或** 租约超 leaseMs——有 createdAt 按它算，否则退回
+//     mtime 年龄）才删掉重试；pid 活且租约未超 → 继续等（慢事务不被活持有者抢）；删除前仍双 stat 核 inode；
+//     释放只删自己的锁：读回锁内容，token 与自己一致才 unlink（不一致 = 锁已被别人持有，不删）；
+//     旧格式（纯 pid 十进制文本）锁按 pid 判死活、按 mtime 年龄算租约，保持可回收；不可重入。
 
 const { test } = require("node:test");
 const assert = require("node:assert");
@@ -24,15 +28,47 @@ const path = require("node:path");
 const LOCK_NAME = "market-config.json.lock";
 const lockPath = (dir) => path.join(dir, LOCK_NAME);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const cp = require("node:child_process");
+
+/* 必死进程的 pid（跑完即退）：判「pid 已死」的用例共用一个，整个进程生命周期只 spawn 一次。 */
+let deadPidPromise = null;
+function deadPid() {
+  if (!deadPidPromise) {
+    deadPidPromise = new Promise((resolve, reject) => {
+      const child = cp.spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+      child.on("close", () => resolve(child.pid));
+      child.on("error", reject);
+    });
+  }
+  return deadPidPromise;
+}
+
+/* 伪造一把外部锁：JSON {pid, token, createdAt} + 可选回拨 mtime/createdAt。 */
+async function forgeLock(dir, { pid, token, ageMs, createdAgoMs } = {}) {
+  const now = Date.now();
+  const createdAt = now - (createdAgoMs === undefined ? (ageMs || 0) : createdAgoMs);
+  fs.writeFileSync(lockPath(dir), JSON.stringify({
+    pid: pid === undefined ? process.pid : pid,
+    token: token || "f".repeat(16),
+    createdAt,
+  }));
+  if (ageMs) {
+    const old = new Date(now - ageMs);
+    fs.utimesSync(lockPath(dir), old, old);
+  }
+}
 
 function registerLockContract({ name, withLock, tmp }) {
-  test(`${name}：无锁时立即取到，持锁期间锁文件存在且写着 pid，用完即删`, { timeout: 10000 }, async () => {
+  test(`${name}：无锁时立即取到，持锁期间锁文件存在且写着 JSON {pid,token,createdAt}（token ≥8 字节 hex），用完即删`, { timeout: 10000 }, async () => {
     const dir = tmp();
     assert.strictEqual(fs.existsSync(lockPath(dir)), false);
     const r = await withLock(
       dir,
       () => {
-        assert.strictEqual(fs.readFileSync(lockPath(dir), "utf8"), String(process.pid));
+        const raw = JSON.parse(fs.readFileSync(lockPath(dir), "utf8"));
+        assert.strictEqual(raw.pid, process.pid, "内容带本进程 pid");
+        assert.strictEqual(typeof raw.createdAt, "number", "内容带取锁时刻");
+        assert.match(raw.token, /^[0-9a-f]{16,}$/, "token 是 ≥8 字节随机 hex");
         return 7;
       },
       { waitMs: 1000 },
@@ -51,14 +87,63 @@ function registerLockContract({ name, withLock, tmp }) {
     assert.strictEqual(fs.readFileSync(lockPath(dir), "utf8"), "999999");
   });
 
-  test(`${name}：残留锁（mtime 超过 staleMs）→ 删掉后取锁成功`, { timeout: 10000 }, async () => {
+  test(`${name}：残留锁（mtime 超过 staleMs 且锁内 pid 已死）→ 删掉后取锁成功`, { timeout: 10000 }, async () => {
     const dir = tmp();
-    fs.writeFileSync(lockPath(dir), "1");
+    await forgeLock(dir, { pid: await deadPid(), ageMs: 5000 });
+    const r = await withLock(dir, () => "done", { waitMs: 1000, staleMs: 1000 });
+    assert.deepStrictEqual(r, { ok: true, value: "done" });
+    assert.strictEqual(fs.existsSync(lockPath(dir)), false);
+  });
+
+  test(`${name}：旧格式残留锁（纯 pid 文本、pid 已死、mtime 超时）→ 仍可回收（升级兼容）`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    fs.writeFileSync(lockPath(dir), String(await deadPid()));
     const old = new Date(Date.now() - 5000);
     fs.utimesSync(lockPath(dir), old, old);
     const r = await withLock(dir, () => "done", { waitMs: 1000, staleMs: 1000 });
     assert.deepStrictEqual(r, { ok: true, value: "done" });
     assert.strictEqual(fs.existsSync(lockPath(dir)), false);
+  });
+
+  test(`${name}：pid 活（EPERM 算活）且租约未超：mtime 超过 staleMs 也不回收 → busy，慢事务 60 秒内不被活进程抢`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    await forgeLock(dir, { pid: 1, ageMs: 5000, createdAgoMs: 3000 });   // mtime 5s 前、createdAt 3s 前：双 stat 已超 stale，但持有者活着、租约远未到
+    const r = await withLock(dir, () => assert.fail("不该进 fn"), { waitMs: 150, retryMs: 20, staleMs: 1000 });
+    assert.deepStrictEqual(r, { ok: false, error: { code: "busy" } });
+    const raw = JSON.parse(fs.readFileSync(lockPath(dir), "utf8"));
+    assert.strictEqual(raw.token, "f".repeat(16), "活持有者的锁没有被回收");
+  });
+
+  test(`${name}：pid 活但租约超上限（createdAt 距今超 60 秒）→ 回收成功`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    await forgeLock(dir, { pid: process.pid, ageMs: 61000, createdAgoMs: 61000 });
+    const r = await withLock(dir, () => "done", { waitMs: 1000, staleMs: 1000 });
+    assert.deepStrictEqual(r, { ok: true, value: "done" });
+    assert.strictEqual(fs.existsSync(lockPath(dir)), false);
+  });
+
+  test(`${name}：伪造死 pid + 超 10s 残留锁 → 回收成功（与上一条合看：死活判定按 kill 语义）`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    await forgeLock(dir, { pid: await deadPid(), ageMs: 11000, createdAgoMs: 11000 });
+    const r = await withLock(dir, () => "done", { waitMs: 1000, staleMs: 10000 });
+    assert.deepStrictEqual(r, { ok: true, value: "done" });
+    assert.strictEqual(fs.existsSync(lockPath(dir)), false);
+  });
+
+  test(`${name}：释放只删自己的锁——持锁期间锁文件内容被换成外来 token（同 inode），放锁后外来锁还在`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    const r = await withLock(
+      dir,
+      () => {
+        const mine = JSON.parse(fs.readFileSync(lockPath(dir), "utf8"));
+        fs.writeFileSync(lockPath(dir), JSON.stringify({ pid: process.pid, token: "a".repeat(16), createdAt: mine.createdAt + 1 }));
+        return "done";
+      },
+      { waitMs: 1000 },
+    );
+    assert.deepStrictEqual(r, { ok: true, value: "done" });
+    const raw = JSON.parse(fs.readFileSync(lockPath(dir), "utf8"));
+    assert.strictEqual(raw.token, "a".repeat(16), "外来 token 的锁没有被放锁动作误删");
   });
 
   test(`${name}：等待期间对方放锁 → 等待方取到`, { timeout: 10000 }, async () => {
@@ -219,4 +304,27 @@ function registerLostUpdateContract({ a, b, tmp }) {
   });
 }
 
-module.exports = { registerLockContract, registerLostUpdateContract, LOCK_NAME };
+/* revision 递增契约（ADR D25 / 设置面板分册 §2.2）：两侧实现在同一把锁上对同一份 market_watchlist.revision
+ * 做并发「读 → +1 → 原子写」，一次不丢、终值 = 总次数——revision 的递增纪律与锁互斥由两侧共同保证。 */
+function registerRevisionContract({ a, b, tmp }) {
+  test("两侧锁下并发 revision+1（各 6 次）：计数一次不丢、终值 12", { timeout: 20000 }, async () => {
+    const dir = tmp();
+    const cfg = path.join(dir, "market-config.json");
+    const bump = async () => {
+      let rev = 0;
+      try { rev = JSON.parse(fs.readFileSync(cfg, "utf8")).market_watchlist.revision; } catch { /* 首次：0 */ }
+      if (!Number.isInteger(rev) || rev < 0) rev = 0;
+      await sleep(3);
+      const tmpPath = cfg + ".tmp." + Math.random().toString(36).slice(2);
+      fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, market_watchlist: { revision: rev + 1 } }));
+      fs.renameSync(tmpPath, cfg);
+      return rev + 1;
+    };
+    const via = (lock) => () => lock(dir, bump, { waitMs: 5000 });
+    const rs = await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? via(b)() : via(a)())));
+    assert.ok(rs.every((x) => x.ok), "等待窗口足够长，不应有 busy");
+    assert.strictEqual(JSON.parse(fs.readFileSync(cfg, "utf8")).market_watchlist.revision, 12);
+  });
+}
+
+module.exports = { registerLockContract, registerLostUpdateContract, registerRevisionContract, LOCK_NAME };
