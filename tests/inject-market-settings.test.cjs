@@ -391,6 +391,59 @@ test("分发：market-* 动作进 handleMarketSettingsRequest；白名单外动�
   assert.deepEqual(fb.fallbacks, [{ id: "m3", result: { ok: false, error: "unknown action: brand-new-action" } }]);
 });
 
+test("version 门：version 不是 1（含缺失）→ 整份回默认，写入也不沿用旧键（对照组：version 为 1 照常读）", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 2, market_enabled: true, market_chip_mode: "compact", market_providers: { sina: { enabled: true } } }));
+  let env = makeEnv({ dir });
+  await env.call({ action: "market-config-get" });
+  let r = resultOf(env);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.config.market_enabled, false, "version 不是 1 → 整份按默认");
+  assert.strictEqual(r.config.market_chip_mode, "fixed");
+  assert.strictEqual(r.config.market_providers.sina.enabled, false);
+  assert.strictEqual(r.config.market_refresh_base_seconds, 30);
+  // 对照组：同一份值只要 version 是 1 就照常读出
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_enabled: true, market_chip_mode: "compact", market_providers: { sina: { enabled: true } } }));
+  env = makeEnv({ dir });
+  await env.call({ action: "market-config-get" });
+  assert.strictEqual(resultOf(env).config.market_enabled, true);
+  // 缺失 version 同样整份默认
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ market_enabled: true }));
+  env = makeEnv({ dir });
+  await env.call({ action: "market-config-get" });
+  assert.strictEqual(resultOf(env).config.market_enabled, false);
+  // 写入：version 不对的文件不沿用旧键，只落补丁，并把 version 写成 1
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 2, market_enabled: true, market_chip_mode: "compact" }));
+  env = makeEnv({ dir });
+  await env.call({ action: "market-config-set", patch: { market_color_mode: "intl" } });
+  const saved = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.strictEqual(saved.version, 1);
+  assert.strictEqual(saved.market_color_mode, "intl");
+  assert.strictEqual(saved.market_enabled, undefined, "version 不对的旧键不沿用");
+  assert.strictEqual(saved.market_chip_mode, undefined);
+});
+
+test("原型键安全：文件里的 __proto__ 自有键不改读取结果，写入后的回执也不受污染（对照组：普通键照常）", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  // 对象字面量造不出自有的 __proto__ 数据键，只有 JSON.parse 会——与读文件的路径同款
+  fs.writeFileSync(cfgPath(dir), JSON.stringify(JSON.parse('{"version":1,"__proto__":{"market_enabled":true,"market_color_mode":"intl"},"market_chip_mode":"compact"}')));
+  let env = makeEnv({ dir });
+  await env.call({ action: "market-config-get" });
+  let r = resultOf(env);
+  assert.strictEqual(r.config.market_enabled, false, "原型上的值不算数");
+  assert.strictEqual(r.config.market_color_mode, "cn");
+  assert.strictEqual(r.config.market_chip_mode, "compact", "对照组：普通键照常读出");
+  env = makeEnv({ dir });
+  await env.call({ action: "market-config-set", patch: { market_nav_enabled: false } });
+  r = resultOf(env);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.config.market_enabled, false, "写后回执不受原型键影响");
+  assert.strictEqual(r.config.market_color_mode, "cn");
+  const saved = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.strictEqual(saved.market_nav_enabled, false);
+  assert.strictEqual(saved.market_enabled, undefined, "落盘内容里没有这个键");
+});
+
 /* 配置锁共享用例契约（§2.2）：主进程桥侧实现与行情扩展共用同一组用例描述。
  * 回执对象在 VM 域里创建、原型与宿主不同，deepStrictEqual 过不去——按既有切片测试的做法
  * 在适配器里原样重建到宿主域（value 是宿主 fn 的返回值，本就来自宿主域）。 */
