@@ -192,6 +192,12 @@ function stableKeyStringify(v) {
   return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + stableKeyStringify(v[k])).join(",") + "}";
 }
 
+/* 配置指纹：只看归一化后的已知键。动作路径带回的配置可能带文件里不认识的顶层键，监听重读的归一结果不带——
+ * 指纹必须两边同一口径，否则每次写后都会被监听多重读应用一次（自限、幂等，但白发一次通知）。 */
+function marketConfigFingerprint(next) {
+  return stableKeyStringify(Object.assign({ version: MARKET_CONFIG_VERSION }, normalizeMarketConfig(next).cfg));
+}
+
 /* 文件原始值 → 归一化配置。version 缺失或不是 1 → 整份默认 + 诊断（规格 §2.1）；
  * 对象键的 JSON 字符串形态由 normalizeMarketConfig 兼容读取。cfg 带 version:1（写回时原样落盘）。 */
 function marketConfigFromRaw(raw) {
@@ -749,7 +755,7 @@ function createMarketMount(ctx, deps) {
     if (deactivated) return;   // 停用后仍在途的视图动作回执：不再应用，也不排状态文件的尾随写
     const prev = cfg;
     cfg = next;
-    appliedCfgKey = stableKeyStringify(next);
+    appliedCfgKey = marketConfigFingerprint(next);
     mountGen += 1;
     applySlotVisibility();
     if (cfg.market_enabled && !engine.failed) void startEngineIfNeeded("config");
@@ -789,7 +795,7 @@ function createMarketMount(ctx, deps) {
    * boot 触发器（与旧 settings.get 路径同款，避免与 boot 并发把 L.activate() 调两次）；文件变化才走 applyConfigObject。 */
   function loadInitialConfig() {
     cfg = loadConfigFromDisk();
-    appliedCfgKey = stableKeyStringify(cfg);
+    appliedCfgKey = marketConfigFingerprint(cfg);
     mountGen += 1;
     applySlotVisibility();
     writeStatusFile(false);
@@ -804,7 +810,7 @@ function createMarketMount(ctx, deps) {
       const file = readRawMarketConfigFile(runtimeDir);
       if (!file.exists) return;
       const norm = marketConfigFromRaw(file.corrupt ? null : file.raw);
-      if (stableKeyStringify(norm.cfg) === appliedCfgKey) return;   // 内容没变（含重放事件；键序不同不算变）
+      if (marketConfigFingerprint(norm.cfg) === appliedCfgKey) return;   // 内容没变（含重放事件；键序不同不算变）
       for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
       if (file.corrupt) diag("config_corrupt");
       applyConfigObject(norm.cfg);
@@ -893,7 +899,7 @@ function createMarketMount(ctx, deps) {
     };
   }
   function writeStatusFile(force) {
-    if (zeroPatch || (deactivated && !force)) return;   // Zero-Patch 零足迹（也不排尾随写定时器）；停用后不再排尾随写（deactivate 自己的收尾写是 force）
+    if (zeroPatch || deactivated) return;   // Zero-Patch 零足迹（也不排尾随写定时器）；停用后不再写（状态文件已删，不补回来）
     const now = Date.now();
     if (!force && now - statusLastWriteAt < MARKET_STATUS_THROTTLE_MS) {
       if (!statusTimer) {   // 节流窗口内的尾随写：窗口走完补一拍，落最终状态
@@ -922,6 +928,10 @@ function createMarketMount(ctx, deps) {
         }
         if (typeof L.applyConfig === "function") L.applyConfig(engineConfig());
         if (typeof L.activate === "function") await L.activate();
+        if (deactivated) {   // 启动在途时被停用：那时 engine.active 还是 false，deactivate() 没停到这次激活——在这里收尾
+          try { if (typeof L.deactivate === "function") L.deactivate(); } catch { diag("engine_deactivate_failed"); }
+          return;
+        }
         engine.active = true;
         attachEngineEvents(L);
       } else if (typeof L.applyConfig === "function") {
@@ -1700,7 +1710,9 @@ function createMarketMount(ctx, deps) {
   /* ---- deactivate：同步、≤300ms、幂等。停通知、停引擎、清定时器、关目录监听 ---- */
   function deactivate() {
     deactivated = true;
-    try { writeStatusFile(true); } catch { /* ignore */ }   // 模块关闭也写一次（面板显示「已关闭」而不是「扩展未运行」）
+    // 停用（插件停用 / 卸载 / 重载 / 宿主退出）后没人再维护状态文件：删掉它，面板显示「行情扩展未运行」，
+    // 而不是停在停用前的「运行中」（宿主进程还活着、pid 没变时，pid 存活判定救不了）。本来就没有就什么都不做。
+    try { if (!zeroPatch) fs.unlinkSync(statusPath); } catch { /* 本来就没有：忽略 */ }
     try {
       if (engine.notifyTimer) { clearTimeout(engine.notifyTimer); engine.notifyTimer = null; }
       engine.notifyPending = false;

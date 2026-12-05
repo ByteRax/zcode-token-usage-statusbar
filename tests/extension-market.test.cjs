@@ -1323,6 +1323,9 @@ test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0
 
 test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写状态文件", { timeout: 15000 }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: true, market_color_mode: "cn" } });
+  // 文件里预置一个本版本不认识的顶层键：动作写回带着它、监听重读的归一结果不带——指纹口径不一致就会重复应用
+  const cfgFile = path.join(h.runtimeDir, "market-config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify(Object.assign({}, JSON.parse(fs.readFileSync(cfgFile, "utf8")), { future_key: { keep: true } })));
   const fake = createFakeEngine();
   let mount = null;
   try {
@@ -1337,7 +1340,7 @@ test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写�
     assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
     await flush();
     await wait(120);   // 等文件监听把这次写入重读一遍（30ms 去抖）：同内容不得重复应用
-    assert.equal(fake.calls.applyConfig.length, applied0 + 1, "对照组：停用前写入会应用到引擎");
+    assert.equal(fake.calls.applyConfig.length, applied0 + 1, "对照组：停用前写入会应用到引擎，且（文件里有未知键时）只应用一次");
     assert.ok(fs.statSync(statusPath).mtimeMs > st0, "对照组：停用前写入会写状态文件");
     // 占住锁：下一次 settings.update 卡在取锁处
     fs.writeFileSync(lockPath, "999999");
@@ -1346,17 +1349,73 @@ test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写�
     await flush();
     await wait(40);
     mount.deactivate();
-    await wait(1100);   // 等停用收尾的状态写与节流窗口都走完
-    const st1 = fs.statSync(statusPath).mtimeMs;
+    assert.equal(fs.existsSync(statusPath), false, "停用即删除状态文件");
+    await wait(1100);   // 等节流窗口走完
     fs.unlinkSync(lockPath);   // 放锁：在途动作继续
     const r = await pending;
     await flush();
     await wait(1200);
     assert.equal(r.ok, true, "文件写入本身完成（文件系统层面不丢这次写入）");
     assert.equal(fake.calls.applyConfig.length, applied1, "停用后到达的回执不再应用到引擎");
-    assert.equal(fs.statSync(statusPath).mtimeMs, st1, "停用后也不再写状态文件");
+    assert.equal(fs.existsSync(statusPath), false, "停用后到达的回执不再写状态文件：被删的文件没有复活");
   } finally {
     try { if (mount) mount.deactivate(); } catch (e) { /* 已停用 */ }
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-26] 停用（deactivate）后删除状态文件：面板显示「行情扩展未运行」，不停留在停用前的「运行中」", { timeout: 10000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  const statusPath = path.join(h.runtimeDir, "market-status.json");
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    await wait(30);
+    assert.equal(fs.existsSync(statusPath), true, "前置：运行期间有状态文件");
+    assert.equal(JSON.parse(fs.readFileSync(statusPath, "utf8")).module.enabled, true);
+    mount.deactivate();
+    assert.equal(fs.existsSync(statusPath), false, "停用后状态文件被删除");
+    await wait(1200);
+    assert.equal(fs.existsSync(statusPath), false, "节流窗口走完也没有尾随写把它补回来");
+    assert.equal(fs.existsSync(path.join(h.runtimeDir, "market-config.json")), true, "配置文件不动");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-27] 引擎启动在途时停用：启动收尾把这次激活停掉，不回到运行态、不订需求、不排定时器、不写状态文件", { timeout: 10000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true, market_chip_instrument: "commodity:spot:XAUUSD" } });
+  const fake = createFakeEngine();
+  // 让引擎的 activate 停在闸门上：复现「启动还在路上时插件被停用」（停用那一刻 engine.active 还是 false）
+  let open = null;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const inner = fake.module.createMarketLifecycle;
+  const engineModule = Object.assign({}, fake.module, {
+    createMarketLifecycle: () => { const L = inner(); L.activate = async () => { fake.calls.activate += 1; await gate; }; return L; },
+  });
+  const mount = createMarketMount(h.ctx, { marketEngine: engineModule, runtimeDir: h.runtimeDir });
+  liveMounts.add(mount);
+  const statusPath = path.join(h.runtimeDir, "market-status.json");
+  try {
+    await mount.activate();   // 激活事务不等引擎启动：boot 触发的那次启动停在闸门上
+    await flush();
+    assert.equal(fake.calls.activate, 1, "前置：引擎启动在途");
+    mount.deactivate();
+    assert.equal(fs.existsSync(statusPath), false, "停用即删除状态文件");
+    const timersAtStop = mount.debugTimers();
+    open();
+    await flush();
+    assert.equal(mount.debugTimers(), timersAtStop, "收尾不排定时器");
+    await wait(30);
+    await flush();
+    assert.equal(fake.calls.deactivate, 1, "在途的激活在收尾时被停掉");
+    assert.equal(mount.status().module.module, "loading", "模块没有回到运行态");
+    assert.equal(fake.calls.subscribe.length, 0, "停用后不订芯片需求");
+    assert.equal(fs.existsSync(statusPath), false, "收尾不写状态文件");
+  } finally {
+    mount.deactivate();
     h.cleanup();
   }
 });
