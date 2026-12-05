@@ -23,7 +23,7 @@ function clampAutoInt(v, lo, hi, def) {
  * cooldown/high_water 越界按范围钳位。 */
 function normalizeAutoResetCfg(raw) {
   const out = { enabled: false, minUsedPercent: 1, minResetRemainMin: 20,
-    maxCardExpireMin: 2, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // v630：默认值三键改 1/20/2（12-05 用户拍板）
+    maxCardExpireMin: 2, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // v634：默认值三键改 1/20/2（12-05 用户拍板）
   if (raw === null || raw === undefined) return out;
   if (typeof raw !== "object") return Object.assign(out, { configError: "auto_reset_card not an object", thresholdsValid: false });
   out.enabled = raw.enabled === true;
@@ -44,9 +44,9 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "dry_run removed";
   }
-  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 1);      // v630：默认 98 改 1（12-05 用户拍板，取自其实验配置）
-  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 20);   // v630：默认 120 改 20
-  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 2);   // v630：默认 120 改 2
+  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 1);      // v634：默认 98 改 1（12-05 用户拍板，取自其实验配置）
+  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 20);   // v634：默认 120 改 20
+  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 2);   // v634：默认 120 改 2
   out.cooldownMin = clampAutoInt(raw.cooldown_min, 1, 300, 10);
   out.highWaterPollSec = clampAutoInt(raw.high_water_poll_sec, 30, 600, 60);
   return out;

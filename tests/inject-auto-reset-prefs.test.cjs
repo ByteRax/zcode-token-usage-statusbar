@@ -84,7 +84,7 @@ test("v623: names inherited from Object.prototype are not whitelist keys (constr
   assert.equal(typeof merged.constructor, "function", "原型未被改写");
 });
 
-test("v628: min_used_percent floor lowered to 1 is accepted; 0 is rejected", async () => {
+test("v632: min_used_percent floor lowered to 1 is accepted; 0 is rejected", async () => {
   const { calls, done } = run({ min_used_percent: 1 }, {});
   await done();
   assert.equal(calls.replies[0].ok, true);

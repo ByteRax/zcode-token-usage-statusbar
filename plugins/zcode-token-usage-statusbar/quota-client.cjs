@@ -2680,7 +2680,7 @@ function clampAutoInt(v, lo, hi, def) {
  * cooldown/high_water 越界按范围钳位。 */
 function normalizeAutoResetCfg(raw) {
   const out = { enabled: false, minUsedPercent: 1, minResetRemainMin: 20,
-    maxCardExpireMin: 2, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // v630：默认值三键改 1/20/2（12-05 用户拍板）
+    maxCardExpireMin: 2, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // v634：默认值三键改 1/20/2（12-05 用户拍板）
   if (raw === null || raw === undefined) return out;
   if (typeof raw !== "object") return Object.assign(out, { configError: "auto_reset_card not an object", thresholdsValid: false });
   out.enabled = raw.enabled === true;
@@ -2701,9 +2701,9 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "dry_run removed";
   }
-  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 1);      // v630：默认 98 改 1（12-05 用户拍板，取自其实验配置）
-  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 20);   // v630：默认 120 改 20
-  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 2);   // v630：默认 120 改 2
+  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 1);      // v634：默认 98 改 1（12-05 用户拍板，取自其实验配置）
+  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 20);   // v634：默认 120 改 20
+  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 2);   // v634：默认 120 改 2
   out.cooldownMin = clampAutoInt(raw.cooldown_min, 1, 300, 10);
   out.highWaterPollSec = clampAutoInt(raw.high_water_poll_sec, 30, 600, 60);
   return out;
@@ -4250,7 +4250,7 @@ function createQuotaClient(opts) {
   function arcLog(kind, percent, detail, extra) {
     const e = { at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
       x: String(detail || "").slice(0, 80) };
-    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v629：目标卡到期时间 ce / 额度窗口 w
+    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v633：目标卡到期时间 ce / 额度窗口 w
     autoSt.log.push(e);
     if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
     return e;
@@ -4344,7 +4344,7 @@ function createQuotaClient(opts) {
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
-    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v629：附目标卡到期与窗口
+    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,

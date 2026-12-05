@@ -27,15 +27,15 @@ async function waitFor(fn) {
   return false;
 }
 
-const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // v630：边界用例显式给值——不再搭默认值的便车（默认已改 1/20/2）
+const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // v634：边界用例显式给值——不再搭默认值的便车（默认已改 1/20/2）
 /* ---------- 纯函数：normalizeAutoResetCfg ---------- */
 test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, threshold fail-closed", () => {
   for (const raw of [undefined, null]) {
     const c = Q.normalizeAutoResetCfg(raw);
     assert.equal(c.enabled, false);
-    assert.equal(c.minUsedPercent, 1, "v630：默认 1");
-    assert.equal(c.minResetRemainMin, 20, "v630：默认 20");
-    assert.equal(c.maxCardExpireMin, 2, "v630：默认 2");
+    assert.equal(c.minUsedPercent, 1, "v634：默认 1");
+    assert.equal(c.minResetRemainMin, 20, "v634：默认 20");
+    assert.equal(c.maxCardExpireMin, 2, "v634：默认 2");
     assert.equal(c.thresholdsValid, true);
   }
   assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
@@ -61,10 +61,10 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   const floor10 = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 10 });   // v617 下限 50 放宽到 10
   assert.equal(floor10.thresholdsValid, true);
   assert.equal(floor10.minUsedPercent, 10);
-  const seven = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // v628：下限 10 改 1，7 合法
+  const seven = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // v632：下限 10 改 1，7 合法
   assert.equal(seven.thresholdsValid, true);
   assert.equal(seven.minUsedPercent, 7, "合法值原样保留（不钳位）");
-  const onePct = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 1 });   // v628：1 是合法下限
+  const onePct = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 1 });   // v632：1 是合法下限
   assert.equal(onePct.thresholdsValid, true);
   assert.equal(onePct.minUsedPercent, 1);
   const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 0 });   // 阈值损坏 fail-closed（0 低于下限 1，绝不静默钳成 1%）
@@ -168,7 +168,7 @@ test("auto-reset classify: A/B/C buckets", () => {
 test("auto-reset high water: only near threshold with usable card, clamped, blocked/cooldown zero", () => {
   const cfg = Q.normalizeAutoResetCfg(BOUNDARY_CFG);
   const cards = [{ expireAt: T0 + 90 * 60000 }];
-  const bw = (poll) => Q.normalizeAutoResetCfg(Object.assign({}, BOUNDARY_CFG, { high_water_poll_sec: poll }));   // v630：窗口判定不再搭默认值的便车
+  const bw = (poll) => Q.normalizeAutoResetCfg(Object.assign({}, BOUNDARY_CFG, { high_water_poll_sec: poll }));   // v634：窗口判定不再搭默认值的便车
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 89, cards, false, false), 0);    // 98-8-1：未进高水位
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 90, cards, false, false), 60000);
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, [], false, false), 0);       // 无卡
