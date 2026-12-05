@@ -22,6 +22,7 @@
 | 预估费用 | 有（单价表） | **有**（同一单价表；价表未收录的模型如实标「不可得」），另有宿主的 **credit** |
 | 子代理 / 会话分栏 | 有 | **无**（本地库无该维度） |
 | 账号管家（多账号快照 / 切换 / 各账号套餐额度） | 有（默认关闭；读 ZCode 登录凭据，数据存 `~/.zcode/zusage-accounts/`） | **无**（只在 ZCode 构建里，WorkBuddy 插件包不含账号管家模块） |
+| 限额恢复自动续跑 | 有（默认关闭；跨会话识别读 ZCode 会话库） | **无**（WorkBuddy 浮层没有该功能，`zusage.py` 在 WorkBuddy 宿主上也不产出跨会话识别字段） |
 
 > ZCode 库位置并非固定取上表默认值，而是四层解析：`ZCODE_SESSION_DB_PATH`/`ZCODE_SESSION_DB`
 > env（双别名，空值弃用整个来源）→ `~/.zcode/cli/config.json` 的 `storage.sessionDbPath` →
