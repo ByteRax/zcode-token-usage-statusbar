@@ -27,6 +27,7 @@
 | 宿主引擎行为排查 / 逆向 / 引擎补丁 | [.zcode/rules/host-engine.md](.zcode/rules/host-engine.md) |
 | `account-core.cjs`、`account-quota.cjs`、`inject-main.cjs` 的 account-hub 段、`src/overlay/05-account-hub-capsule.js`、`09-account-hub-settings.js`、`tests/account-hub.test.cjs`、`tests/overlay-account-hub.test.cjs` | 完整契约 [specs/account-hub.md](specs/account-hub.md)；凭据与归一化口径同 [.zcode/rules/quota.md](.zcode/rules/quota.md)，渲染端同 [.zcode/rules/overlay-ui.md](.zcode/rules/overlay-ui.md) |
 | `src/market/`、`scripts/build_market.py`、`plugins/zcode-token-usage-statusbar/` 下的 `market-engine.cjs`、`extension-market.cjs`、`extension-view-market.js`、`market_mcp.py` 与 `.mcp.json` 的 `market` 服务、`tests/market-*.test.cjs`、`tests/extension-market.test.cjs`、`tests/extension-view-market.test.cjs`、`tests/test_market_mcp.py` | 完整契约 [specs/market-center.md](specs/market-center.md) 及其架构 / 数据 / 引擎 / 界面分册；长期约束与陷阱同 [.zcode/rules/market.md](.zcode/rules/market.md) |
+| `specs/session-assets*.md`、`tests/helpers/session_assets_fixture.py`、`tests/test_session_assets_fixture.py` | 完整契约 [specs/session-assets.md](specs/session-assets.md)，宿主事实 [specs/session-assets-host-facts.md](specs/session-assets-host-facts.md)；分发登记同 [.zcode/rules/install-release.md](.zcode/rules/install-release.md) |
 
 规则文件只写长期约束与陷阱；PR 号、提交哈希、发版状态、用例数等易变事实不写入任何一层。本文件与规则文件冲突时以源码与测试为准，并同步修文档。
 
