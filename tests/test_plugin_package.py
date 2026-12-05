@@ -249,7 +249,7 @@ class PluginPackageTests(unittest.TestCase):
         forced = [block for block in re.findall(r"(?ms)^```[a-z]*\n(.*?)^```", post)
                   if "plugin-releases" in block and re.search(r"--force[^ \n]*", block)]
         self.assertEqual(forced, [], "渠道分支的命令块里不得出现强推")
-        rules = (ROOT / ".zcode" / "rules" / "repo-workflow.md").read_text(encoding="utf-8")
+        rules = (ROOT / "docs" / "rules" / "repo-workflow.md").read_text(encoding="utf-8")
         self.assertNotIn("唯一允许的非快进推送", rules)
         self.assertIn("只进不退", rules)
 
