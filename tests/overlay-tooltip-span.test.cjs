@@ -42,6 +42,18 @@ function fixture() {
   };
 }
 
+function modelRows(tip) {
+  const table = tip.match(/<table class="[^"]*\bzu-model-rank\b[^"]*"[^>]*>[\s\S]*?<tbody[^>]*>([\s\S]*?)<\/tbody>/);
+  assert.ok(table, 'model table exists');
+  return Array.from(table[1].matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g), match => match[0]);
+}
+
+function modelCell(row, name) {
+  const cell = row.match(new RegExp(`<td class="zu-c-${name}(?: |\")[^>]*>([\\s\\S]*?)</td>`));
+  assert.ok(cell, `model ${name} cell exists`);
+  return cell[1].replace(/<div class="zu-md-sub"[\s\S]*?<\/div>/g, '').replace(/<[^>]+>/g, '').trim();
+}
+
 test('tooltip uses supplied weighted rate and complete local date ranges in both languages', () => {
   for (const lang of ['zh', 'en']) {
     const tips = render(fixture(), lang);
@@ -116,8 +128,11 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   // 模型明细五列表格（v375 加平均速度；2 模型 ≤6 全显，无展开按钮）
   assert.match(zh, /zu-pj-table/);
   assert.match(strip(zh), /模型明细\s*Token 用量 ↓\s*请求次数\s*平均速度\s*预估费用/);   // v331：分区名并入首列 th
-  assert.match(strip(zh), /GLM-5\.3\s*6000\s*40\s*66\.6 t\/s\s*\$12\.00/);
-  assert.match(strip(zh), /gpt-6\.1-sol\s*700\s*5\s*44\.4 t\/s\s*\$0\.50/);
+  const projectRows = modelRows(zh);
+  assert.deepEqual(projectRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [
+    ['GLM-5.3', '6000占总量 90%', '40', '66.6 t/s', '$12.00'],
+    ['gpt-6.1-sol', '700占总量 10%', '5', '44.4 t/s', '$0.50'],
+  ]);
   assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-pj-more/);   // N<=6 无展开按钮（v303 剥内联 style）
   // 时间范围：em dash、精确到秒
   assert.match(zh, /2026-10-19 13:42:00 — 2026-10-19 13:43:00/);
@@ -140,8 +155,11 @@ test('v163 session total card: per-model table rows from snapshot models', () =>
   assert.match(strip(zh), /总用量\s*1250300/);
   assert.match(zh, /zu-stat-time/);
   assert.match(zh, /2026-10-19 13:42:00 — 2026-10-19 13:43:00/);   // v166 精确到秒 + em dash
-  assert.match(strip(zh), /GLM-5\.3\s*1200000\s*180/);
-  assert.match(strip(zh), /未知模型\s*300\s*7/);
+  const sessionRows = modelRows(zh);
+  assert.deepEqual(sessionRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [
+    ['GLM-5.3', '1200000占总量 96%', '180', '—', '—'],
+    ['未知模型', '300', '7', '—', '—'],
+  ]);
   // 无 models 字段（轻量行/旧快照）：模型明细块降级但不报错
   const bare = render(fixture(), 'zh', null, { proj: false }).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--session"'));
   assert.ok(bare, 'session card renders');

@@ -18,6 +18,7 @@ const updateSource = slice(BOOT, '  function zuDesktopPrepareFrame(d) {', '  win
 const selectSource = slice(BRIDGE, '    var mobileViewKey =', '      excOn = excActive(p);');
 const viewSource = slice(BRIDGE, '      var myTarget = p.remote_target || "";\n      var view = {', '      /* 只切换实际显隐');
 const htmlSource = slice(RENDER, '    function html(d) {', '    /* 当前会话识别');
+const statTipWidthSource = slice(RENDER, '    function statTipWidth(kind)', '    /* v412 四卡共享响应式核心');
 const helpers = slice(RENDER, '    function fmt(n, count)', '    /* 档位表') +
   slice(RENDER, '    function fmtTime(ms)', '    /* ---------- v202 预估费用') +
   slice(RENDER, '    function turnVBkt(', '    /* v202 本轮/今日 tooltip');
@@ -56,7 +57,7 @@ function fixture(mobileMode = true) {
     STAT_TIP_W: { turn: 540, session: 600, today: 600, project: 760, tools: 450 },   // v412：卡根 data-zu-w 取值
   };
   const ctx = vm.createContext(s);
-  vm.runInContext(contextSource + updateSource + helpers + '\nfunction ico() { return ""; }\n' + htmlSource, ctx);
+  vm.runInContext(contextSource + updateSource + helpers + statTipWidthSource + '\nfunction ico() { return ""; }\n' + htmlSource, ctx);
   vm.runInContext(mobileLoaderBase + '\n' + mobilePlatSource, ctx);
   /* C 阶段：手机模式装手机端实现（与 20 分片 loadOverlay 交付的同一批函数）；桌面模式
    * render 的 platSelectView 只走本实例闭包实现，zuPlat 仅作 supportsFeature 桩。 */

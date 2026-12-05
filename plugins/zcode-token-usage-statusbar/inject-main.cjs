@@ -1446,6 +1446,7 @@ function pushPluginState(wc, state) {
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
     usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
     /* v554 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
      * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
     /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
@@ -4923,9 +4924,9 @@ const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在
  * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
  * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
 const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
-const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend/percentiles 视图接入白名单
+const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles", "chart"];
 const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
-const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [] };   // turns 固定轮序无排序（与 Python 统一为空）；trend 仅 time_desc；percentiles 单发视图无排序；turn×trend 的 scope_unsupported 由 Python 回（A05 §4），主进程不预判
+const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [], chart: [] };
 const USAGE_DETAIL_LIMITS = [20, 50, 100];
 const USAGE_DETAIL_MAX = 2;
 const usageDetailInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
@@ -5173,16 +5174,24 @@ async function handleUsageDetailRequest(req, wc) {
    * usage-detail-center.md §1.2），勿宣称双保险。远端身份带「:」本就过不了 SID 正则，但要回专用枚举 remote_scope（§7），不 spawn。 */
   if (sid && REMOTE_IDENTITY_RE.test(sid)) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "remote_scope" });
   if ((kind === "turn" || kind === "session") ? !USAGE_DETAIL_SID_RE.test(sid) : sid !== "") return bad();
-  const dir = usageDetailCleanText(scopeIn.directory);
+  const chartProjectExact = scopeIn.chartProjectExact === true;
+  if (Object.prototype.hasOwnProperty.call(scopeIn, "chartProjectExact") && (!chartProjectExact || kind !== "project")) return bad();
+  const exactDir = kind === "project" && (view === "chart" || filtersIn.chartRange === true || chartProjectExact);
+  const dir = exactDir
+    ? (typeof scopeIn.directory === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(scopeIn.directory) ? scopeIn.directory : null)
+    : usageDetailCleanText(scopeIn.directory);
   if (dir === null) return bad();
   if (dir ? kind !== "project" || Buffer.byteLength(dir, "utf8") > 1024 : kind === "project") return bad();
+  if (exactDir) { try { encodeURIComponent(dir); } catch (e) { return bad(); } }   // 拒绝孤立代理字符，合法代理对保留
   const pid = usageDetailCleanText(scopeIn.projectId);
   if (pid === null) return bad();
   if (pid && (kind !== "project" || !USAGE_DETAIL_SID_RE.test(pid))) return bad();
+  if (chartProjectExact && !pid) return bad();
   const scope = { kind };
   if (sid) scope.sessionId = sid;
   if (dir) scope.directory = dir;
   if (pid) scope.projectId = pid;
+  if (chartProjectExact) scope.chartProjectExact = true;
   const tem = scopeIn.turnEndedMs;
   if (tem != null) {   // null 等同缺席；仅 turn 允许非空且必须为安全正整数，类型 / scope / 上界错一律 bad_request
     if (kind !== "turn" || !Number.isSafeInteger(tem) || tem <= 0) return bad();
@@ -5196,6 +5205,16 @@ async function handleUsageDetailRequest(req, wc) {
   if (fromMs != null && toMs != null && fromMs >= toMs) return bad();
   if (fromMs != null) filters.fromMs = fromMs;
   if (toMs != null) filters.toMs = toMs;
+  if (filtersIn.chartRange != null) {
+    if (typeof filtersIn.chartRange !== "boolean" || (filtersIn.chartRange && view !== "requests")) return bad();
+    if (filtersIn.chartRange) filters.chartRange = true;
+  }
+  if (scopeIn.chartTurnId != null) {
+    if (kind !== "turn" || !(view === "chart" || (view === "requests" && filters.chartRange)) ||
+        typeof scopeIn.chartTurnId !== "string" || !USAGE_DETAIL_SID_RE.test(scopeIn.chartTurnId)) return bad();
+    scope.chartTurnId = scopeIn.chartTurnId;
+  }
+  if (view === "chart" && kind === "turn" && !scope.chartTurnId) return bad();
   /* 跨度 ≤366 天不是主进程硬门：Python clamp 到 366 天并回 warnings:["range_clamped"]（§4.2，不报错） */
   const q = usageDetailCleanText(filtersIn.q);
   if (q === null || q.length > 120) return bad();
@@ -5203,6 +5222,11 @@ async function handleUsageDetailRequest(req, wc) {
   const model = usageDetailCleanText(filtersIn.model);
   if (model === null || model.length > 120) return bad();
   if (model) filters.model = model;
+  for (const key of ["provider", "agent"]) {
+    const value = usageDetailCleanText(filtersIn[key]);
+    if (value === null || value.length > 120 || (value && view !== "requests")) return bad();
+    if (value) filters[key] = value;
+  }
   const sort = filtersIn.sort;
   if (sort != null && sort !== "") {
     if (typeof sort !== "string" || USAGE_DETAIL_SORTS[view].indexOf(sort) < 0) return bad();

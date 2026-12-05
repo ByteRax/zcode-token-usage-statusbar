@@ -97,6 +97,22 @@ test("usage-detail: view in body, whitelisted payload, single JSON argv, envelop
   void p;
 });
 
+test("图表时间上界不可用标记经主桥送达渲染端", async () => {
+  const env = runHandlers({});
+  const pending = env.call({ action: "usage-detail-chart", requestId: "chart-time", view: "chart",
+    scope: { kind: "session", sessionId: "s1" }, filters: {}, limit: 50 });
+  assert.equal(env.spawns.length, 1);
+  const child = env.spawns[0].child;
+  child.stdout.emit("data", Buffer.from(JSON.stringify({ v: 1, ok: false, status: "unavailable",
+    reason: "scope_unsupported", view: "chart", meta: { chartTimeUnavailable: true }, items: [] }) + "\n"));
+  child.emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries[0].result.scopeKey, "local:session:s1");
+  assert.equal(env.deliveries[0].result.meta.chartTimeUnavailable, true);
+  assert.equal(env.deliveries[0].result.view, "chart");
+  void pending;
+});
+
 test("usage-detail: unknown view suffix is ignored silently (no spawn, no reply, like any other unknown action; v2)", async () => {
   const env = runHandlers({});
   await env.call({ action: "usage-detail-trendX", requestId: "u1", view: "trendX", scope: { kind: "today" } });   // trend 已是合法视图（P4）：垃圾后缀用合法名+后缀探 M1
@@ -211,6 +227,37 @@ test("usage-detail: scopeKey derives from sid or directory; turns view accepted 
     env.spawns[0].child.emit("close", 0);
     await env.settle();
     assert.equal(env.deliveries[0].result.scopeKey, want);
+  }
+});
+
+test("chart project paths preserve spaces and exact identity across detail views", async () => {
+  for (const [view, filters, marker] of [
+    ["chart", {}, false], ["requests", { chartRange: true }, true], ["overview", {}, true],
+  ]) {
+    const env = runHandlers({});
+    const scope = { kind: "project", projectId: "p1", directory: "/repo-😀 " };
+    if (marker) scope.chartProjectExact = true;
+    void env.call({ action: "usage-detail-" + view, requestId: "p", view, scope, filters });
+    assert.equal(env.spawns.length, 1, view);
+    const arg = JSON.parse(env.spawns[0].args[3]);
+    assert.equal(arg.scope.directory, scope.directory, view);
+    if (marker) assert.equal(arg.scope.chartProjectExact, true);
+    env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
+    env.spawns[0].child.emit("close", 0);
+    await env.settle();
+    assert.equal(env.deliveries[0].result.scopeKey, "local:project:/repo-😀 ");
+  }
+  for (const scope of [
+    { kind: "project", directory: "/repo ", projectId: "p1", chartProjectExact: null },
+    { kind: "project", directory: "/repo ", chartProjectExact: true },
+    { kind: "today", chartProjectExact: true },
+    { kind: "project", directory: "/re\u0085po ", projectId: "p1", chartProjectExact: true },
+    { kind: "project", directory: "/re\ud800po ", projectId: "p1", chartProjectExact: true },
+  ]) {
+    const env = runHandlers({});
+    await env.call(req7({ scope }));
+    assert.equal(env.spawns.length, 0);
+    assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r", result: BAD_REQUEST }]);
   }
 });
 
@@ -377,6 +424,7 @@ test("usage-detail: pushPluginState carries usageDetail capability flag (rendere
   });
   const payload = JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
   assert.equal(payload.usageDetail, true, "能力帧必须带 usageDetail:true；缺标记 = 旧主进程");
+  assert.equal(payload.usageChart, true, "图表与查询接线同时存在时才声明图表能力");
   assert.equal(payload.quotaDetail.supported, true);
 });
 

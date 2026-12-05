@@ -179,7 +179,7 @@ test('v412 模型明细三模式 DOM 支撑：副行常驻+段值取舍、data-l
   assert.match(tip, /<div class="zu-md-sub" title="66\.6 t\/s · \$0\.50">66\.6 t\/s · \$0\.50<\/div>/);
   assert.doesNotMatch(tip, /glm-small<div class="zu-md-sub"/, '全缺省不产副行节点');
   assert.match(tip, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="glm-big">glm-big<div class="zu-md-sub"/);
-  assert.match(tip, /<td class="zu-c-tok" data-l="Token 用量">1000(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td>/);   // v534 §5 可带占比条
+  assert.match(tip, /<td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td>/);   // 可带占比文字
   assert.match(tip, /<td class="zu-c-req" data-l="请求次数">1<\/td>/);
   assert.match(tip, /<th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>/);   // v534 §5 表头带排序属性
   assert.match(tip, /<th class="zu-c-spd"[^>]*>平均速度<\/th><th class="zu-c-cost"[^>]*>预估费用<\/th>/);

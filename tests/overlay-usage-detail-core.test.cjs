@@ -39,6 +39,35 @@ test('zuUdCapability: true only for a capability frame explicitly carrying usage
   assert.equal(ud('zuUdCapability(undefined)', ctx), false);
 });
 
+test('图表下钻请求保留供应商、Agent 与明确时间范围', () => {
+  const ctx = makeCtx();
+  const req = host(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'session', sessionId: 'sess_abc' },
+    { model: 'm', provider: 'p', agent: 'a', chartRange: true, fromMs: 100, toMs: 200 }, 50, null], ctx));
+  assert.deepEqual(req.filters, { fromMs: 100, toMs: 200, chartRange: true, model: 'm', provider: 'p', agent: 'a' });
+  assert.equal(call('zuUdBuildRequest', [9, 3, 'models', { kind: 'today' }, { provider: 'p' }, 50, null], ctx), null);
+  const turn = host(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'turn', sessionId: 's', chartTurnId: 't1' }, { chartRange: true }, 50, null], ctx));
+  assert.equal(turn.scope.chartTurnId, 't1');
+  assert.equal(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'turn', sessionId: 's', chartTurnId: 't1' }, {}, 50, null], ctx), null);
+});
+
+test('图表下钻项目路径保留首尾空格，普通详情沿用清洗规则', () => {
+  const ctx = makeCtx();
+  const project = { kind: 'project', projectId: 'p1', directory: '/repo ' };
+  const exact = host(call('zuUdBuildRequest', [9, 3, 'requests', { ...project, chartProjectExact: true },
+    { chartRange: true }, 50, null], ctx));
+  assert.equal(exact.scope.directory, '/repo ');
+  assert.equal(exact.scope.chartProjectExact, true);
+  const regular = host(call('zuUdBuildRequest', [9, 4, 'requests', project, {}, 50, null], ctx));
+  assert.equal(regular.scope.directory, '/repo');
+  assert.equal(call('zuUdNormScope', [{ ...project, chartProjectExact: true, directory: '/re\u0001po ' }], ctx), null);
+  assert.equal(call('zuUdNormScope', [{ ...project, chartProjectExact: true, directory: '/re\u0085po ' }], ctx), null);
+  assert.equal(call('zuUdNormScope', [{ ...project, chartProjectExact: true, directory: '/re\ud800po ' }], ctx), null);
+  assert.equal(host(call('zuUdNormScope', [{ ...project, chartProjectExact: true, directory: '/repo-😀 ' }], ctx)).directory, '/repo-😀 ');
+  assert.equal(call('zuUdNormScope', [{ ...project, chartProjectExact: true, projectId: '' }], ctx), null);
+  assert.equal(call('zuUdNormScope', [{ ...project, chartProjectExact: null }], ctx), null);
+  assert.equal(call('zuUdNormScope', [{ kind: 'today', chartProjectExact: true }], ctx), null);
+});
+
 test('zuUdNormFilters: canonical string drops absent keys, rounds numbers, trims q; invalid → null', () => {
   const ctx = makeCtx();
   assert.equal(call('zuUdNormFilters', [{}], ctx), '', '空筛选 → 空串（不是 null）');

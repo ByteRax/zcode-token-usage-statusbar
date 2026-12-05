@@ -102,8 +102,20 @@ const GOLD_FORMS = {
   'c-chart-1': [
     'var(--color-usage-chart-1,#4099ff)',
   ],
+  'c-chart-2': [
+    'var(--color-usage-chart-2,#46bf72)',
+  ],
   'c-chart-3': [
     'var(--color-usage-chart-3,#7b5ce5)',
+  ],
+  'c-chart-4': [
+    'var(--color-usage-chart-4,#ff5c5c)',
+  ],
+  'c-chart-5': [
+    'var(--color-usage-chart-5,#ff8a30)',
+  ],
+  'c-chart-6': [
+    'var(--color-usage-chart-6,#42c8c8)',
   ],
   'c-accent': [
     'var(--color-brand,#fff)',
@@ -133,6 +145,7 @@ const GOLD_FORMS = {
 'var(--color-border,#ffffff1a)',
     'var(--color-border,rgba(0,0,0,.08))',
     'var(--color-border,rgba(0,0,0,.1))',
+    'var(--color-border,rgba(0,0,0,.2))',
     'var(--color-border,rgba(127,127,127,.25))',
     'var(--color-border,rgba(127,127,127,.35))',
     'var(--color-border,rgba(128,128,128,.25))',
@@ -245,6 +258,7 @@ const GOLD_FORMS = {
     'var(--color-hover,#e5e5e5)',
     'var(--color-hover,rgba(0,0,0,.06))',
     'var(--color-hover,rgba(128,128,128,.12))',
+    'var(--color-hover,rgba(128,128,128,.18))',
     'var(--color-hover,rgba(128,128,128,.2))',
     'var(--color-hover,rgba(255,255,255,.03))',
 'var(--color-hover,rgba(255,255,255,.035))',

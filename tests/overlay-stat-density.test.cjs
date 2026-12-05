@@ -93,7 +93,7 @@ test('v535 compact：规模/耗时/范围说明行与输入输出副行、构成
   assert.doesNotMatch(raw, /zu-krow-timing/, '耗时行收起');
   assert.doesNotMatch(raw, /zu-scale-note/, '范围说明行收起');
   assert.doesNotMatch(raw, /含思考|zu-comp-bar|zu-stat-dsub|zu-turn-hit/, '输入输出副行、命中率徽标与构成条收起');
-  assert.doesNotMatch(raw, /zu-tok-bar/, '占比条收起');
+  assert.doesNotMatch(raw, /zu-tok-share|title="占总量/, '紧凑档不显示占比文字或提示');
   assert.match(raw, /zu-krow-total/, '核心区保留');
   assert.match(raw, /zu-krow-efficiency/, '效率区保留');
   assert.match(raw, /zu-detail-btn/, '详情入口保留');

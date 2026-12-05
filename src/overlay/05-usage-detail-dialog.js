@@ -32,6 +32,7 @@
   var zuUdPending = {};         /* requestId -> 12s 兜底 timer（结算/关闭即 clearTimeout + unref） */
   var zuUdFallbackSeq = 0;      /* pluginRequest 返回 null/undefined 时的局部兜底键序号 */
   var zuUdComposing = false;    /* 搜索框 IME 组合态（防中文拼音输入过程触发去抖重绘打断选词） */
+  var zuUdRenderPending = false, zuUdRenderTimer = 0; /* 组合期间异步回包的重绘延到组合结束 */
   var zuUdIdxNoteShown = false; /* index_unknown_fullscan 每打开周期至多显示一次 */
   var zuUdPct = null;           /* P4 百分位：overview「计算分布」按钮按需触发的小状态机 */
   var zuUdInvalid = false;     /* 切会话失效闸：scope_mismatch 之后零查询（筛选条禁用是 UI 层，各 fetch 入口是请求侧闸）；重新打开复位 */
@@ -180,6 +181,7 @@
   }
   function zuUdClearTimer() {
     if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (e) { } zuUdDebounce = 0; }
+    zuUdCancelPendingRender();
     var k;
     for (k in zuUdPending) {
       if (Object.prototype.hasOwnProperty.call(zuUdPending, k)) {
@@ -189,6 +191,23 @@
     }
   }
   function zuUdUnref(t) { try { if (t && typeof t.unref === "function") t.unref(); } catch (e) { } }
+  function zuUdCancelPendingRender() {
+    if (zuUdRenderTimer) { try { clearTimeout(zuUdRenderTimer); } catch (e) { } zuUdRenderTimer = 0; }
+    zuUdRenderPending = false;
+  }
+  function zuUdRenderAfterQuery() {
+    if (!zuUdOpen) return;
+    if (zuUdComposing && zuUdRefs && zuUdRefs.qin) { zuUdRenderPending = true; return; }
+    zuUdRender();
+  }
+  function zuUdFlushPendingRender() {
+    if (!zuUdRenderPending || zuUdRenderTimer) return;
+    zuUdRenderTimer = setTimeout(function () {
+      zuUdRenderTimer = 0;
+      if (zuUdOpen && zuUdRenderPending && !zuUdComposing) zuUdRender();
+    }, 0); /* 留到下一任务，先接收 compositionend 后可能紧跟的最终 input */
+    zuUdUnref(zuUdRenderTimer);
+  }
   function zuUdMyGen() { return typeof MY_GEN === "number" && MY_GEN > 0 ? MY_GEN : 0; }   /* 信封校验的跨代全等参数：0 = 无代际（切片沙箱），退回尾段匹配 */
 
   /* ---------- 每页签独立六态状态 ---------- */
@@ -199,6 +218,7 @@
       nextCursor: null, stack: [], totalCount: null, asOfMs: null,
       coverage: null, meta: null, rangeTotal: null,
       q: "", sort: sorts[0] || "", range: (zuUdKind === "today" ? "today" : "7d"), customFrom: null, customTo: null, loading: false,   /* §8.3：今日入口默认「今天」，其余范围默认最近 7 天 */
+      chartFilter: null,
       fromMs: null, toMs: null,
       stale: false,            /* 在途请求被切离作废：页签里的数据相对当前控件（搜索 / 排序 / 范围）已过期，切回须重发 */
       rangeFallback: null      /* 自定义日期不完整 / 次序颠倒时的回退原因（"incomplete" | "order"），渲染端给注记 */
@@ -238,13 +258,20 @@
     var k = kindOverride || zuUdKind, s = zuUdScope || {};
     var sid = zuUdTrim(sidOverride != null ? sidOverride : (s.sessionId || ""), 120);   /* F-1：null 与 undefined 同待（主路径 fetch 传 null） */
     if (k !== "turn" && k !== "session") sid = "";           /* 非 turn/session scope 时 sessionId 必须为空 */
-    return {
+    var exactPath = k === "project" && s.chartProjectExact === true;
+    var out = {
       kind: k,
       sessionId: sid,
-      directory: k === "project" ? zuUdTrim(s.directory, Infinity) : "",   /* 与主进程 / core 同款清洗（去控制字符 + 首尾空白），不截断——预期 scopeKey 要和回显逐字相等；长度交给 core 的 1024 字节帽 */
+      directory: k === "project" ? (exactPath ? s.directory : zuUdTrim(s.directory, Infinity)) : "",   /* 图表下钻保留路径原文，其余沿用清洗规则；长度由 core 校验 */
       projectId: k === "project" ? zuUdTrim(s.projectId || "", 120) : "",
       turnEndedMs: (k === "turn" && zuUdIsMs(s.turnEndedMs)) ? s.turnEndedMs : null
     };
+    if (exactPath) out.chartProjectExact = true;
+    if (k === "turn" && zuUdTab === "requests") {
+      var t = zuUdTabState("requests");
+      if (t.chartFilter && t.chartFilter.turnId) out.chartTurnId = t.chartFilter.turnId;
+    }
+    return out;
   }
   /* 解析时间范围并冻结进页签状态（Review F1①）：只在页签初始化 / 用户改范围时求值一次 Date.now()，
    * 之后 filters 每次读同一窗口——页缓存键（含 fromMs/toMs 规范串）在翻页期间恒定，上一页才能命中缓存 */
@@ -285,6 +312,11 @@
     var f = { fromMs: null, toMs: null, q: "", model: "", sort: (ZU_UD_SORTS[view] || []).indexOf(t.sort) >= 0 ? t.sort : "" };
     if (!scoped) { f.fromMs = t.fromMs; f.toMs = t.toMs; }       /* F1①：读冻结窗口，翻页期间缓存键恒定 */
     if (view === "requests" || view === "models") f.q = zuUdTrim(t.q, 120);
+    if (view === "requests" && t.chartFilter) {
+      var chart = t.chartFilter;
+      f.fromMs = chart.fromMs; f.toMs = chart.toMs; f.chartRange = true;
+      f.model = chart.model || ""; f.provider = chart.provider || ""; f.agent = chart.agent || "";
+    }
     return f;
   }
 
@@ -302,6 +334,15 @@
     try { norm = zuUdNormFilters(filters); } catch (e) { return; }
     if (norm === null) return;
     try { zuUdCache.put(zuUdCacheKey(zuUdScopeKey, view, norm, filters.sort, cursor || null), data); } catch (e2) { }
+  }
+  function zuUdQuerySucceeded(data) {
+    return !!data && data.ok === true && (data.status === "ready" || data.status === "partial" || data.status === "empty");
+  }
+  function zuUdQueryFailure(data) {
+    if (data && data.ok === false && (data.status === "error" || data.status === "unavailable")) {
+      return { status: data.status, reason: typeof data.reason === "string" && data.reason ? data.reason : "internal" };
+    }
+    return { status: "error", reason: "bad_output" };
   }
   /* 渲染端采纳：缓存命中与回包共用一条路（append=下一页续拼） */
   function zuUdAdopt(view, data, append, sentSeq) {
@@ -323,16 +364,17 @@
      * 否则回退一页后 Prev 永久禁用 */
     if (sentSeq !== undefined) t.seq = sentSeq;
     t.stale = false;
-    if (zuUdOpen) zuUdRender();
+    zuUdRenderAfterQuery();
   }
-  function zuUdSetErr(view, sentSeq, reason) {
+  function zuUdSetErr(view, sentSeq, reason, status, meta) {
     if (!zuUdOpen || zuUdSess.stale(sentSeq)) return;
     var t = zuUdTabState(view);
     t.loading = false;
-    t.st = "error";
+    t.st = status === "unavailable" ? "unavailable" : "error";
     t.reason = reason || "internal";
     t.warnings = [];
-    zuUdRender();
+    t.meta = meta && typeof meta === "object" ? meta : null;
+    zuUdRenderAfterQuery();
   }
   /* 发起一页：缓存命中直接采纳；未命中经 pluginRequest 入队（主进程 usage-detail-<view> 分支）。 */
   function zuUdFetch(view, cursor, append, kindOverride, sidOverride, onOpen, pushCursor) {
@@ -348,7 +390,7 @@
     var seq = zuUdSess.current();
     t.loading = true;
     var hit = (!append && !onOpen) ? zuUdCacheGet(view, filters, cursor) : null;
-    if (hit) {
+    if (zuUdQuerySucceeded(hit)) {
       if (cursor == null) t.stack = [null];                      /* F1②：缓存回首页同样锚定边界栈 */
       zuUdAdopt(view, hit, false, seq);
       return;
@@ -390,7 +432,13 @@
         return;
       }
       var d = env.data;
-      if (pushCursor) t.stack.push(pushCursor);                          /* 翻页成功才压边界栈，失败不留脏栈 */
+      if (!zuUdQuerySucceeded(d)) {
+        var failure = zuUdQueryFailure(d);
+        zuUdSetErr(view, seq, failure.reason, failure.status,
+          d && d.ok === false ? d.meta : null);
+        return;
+      }
+      if (pushCursor) t.stack.push(pushCursor);
       zuUdCachePut(view, filters, cursor, d);
       zuUdAdopt(view, d, append, seq);
       if (!append && cursor == null) t.stack = [null];           /* F1②：仅回首页（cursor==null）时锚定边界栈 */
@@ -418,8 +466,8 @@
   function zuUdTurnsFetch(cursor, append, stack) {
     if (!zuUdTurns || zuUdInvalid) return;
     var sid = zuUdTurns.sid;
-    if (append) zuUdTurns.loading = true;
-    else { zuUdTurnsReset(sid); if (stack) zuUdTurns.stack = stack; }      /* Prev：沿用调用方弹出的栈，不回首页 */
+    if (append || stack) zuUdTurns.loading = true;
+    else zuUdTurnsReset(sid);                                    /* 首次展开重置；翻页成功后才提交新边界 */
     if (typeof stale === "function" && stale()) { zuUdTurns.loading = false; return; }
     var seq = zuUdSess.current();
     if (zuUdOpen) zuUdRender();
@@ -448,6 +496,12 @@
       } catch (e1) { zuUdFail("env-turns", e1); }
       if (!env || !env.ok) { zuUdTurns.st = "error"; zuUdTurns.reason = env && env.reason ? env.reason : "bad_output"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
       var d = env.data;
+      if (!zuUdQuerySucceeded(d)) {
+        var failure = zuUdQueryFailure(d);
+        zuUdTurns.st = failure.status; zuUdTurns.reason = failure.reason; zuUdTurns.loading = false;
+        if (zuUdOpen) zuUdRender();
+        return;
+      }
       zuUdTurns.st = d && d.status ? d.status : "error";
       zuUdTurns.reason = d && typeof d.reason === "string" && d.reason ? d.reason : null;
       zuUdTurns.warnings = d && Array.isArray(d.warnings) ? d.warnings : [];
@@ -455,6 +509,7 @@
       zuUdTurns.appended = !!append;
       zuUdTurns.nextCursor = d && typeof d.nextCursor === "string" && d.nextCursor ? d.nextCursor : null;
       zuUdTurns.loading = false;
+      if (!append && stack) zuUdTurns.stack = stack;
       if (append && cursor) zuUdTurns.stack.push(cursor);           /* 追加页成功才压栈（原先只在非追加时压，Prev 永久禁用） */
       if (zuUdOpen) zuUdRender();
     };
@@ -594,6 +649,7 @@
   function zuUdRender() {
     var doc = zuUdDoc();
     if (!doc || !zuUdCard) return;
+    zuUdCancelPendingRender();
     var keepScroll = 0;
     try { keepScroll = zuUdRefs && zuUdRefs.body ? zuUdRefs.body.scrollTop : 0; } catch (e0) { }
     var keepFocusKey = null, keepSelStart = null, keepSelEnd = null;
@@ -679,14 +735,34 @@
       qin.setAttribute("data-zu-ud-focus", "qin");
       qin.setAttribute("placeholder", zuUdL("搜索模型或供应商", "Search model or provider"));
       qin.setAttribute("aria-label", zuUdL("搜索模型或供应商", "Search model or provider"));
-      qin.addEventListener("compositionstart", function () { zuUdComposing = true; });
-      qin.addEventListener("compositionend", function () { zuUdComposing = false; zuUdOnSearch(qin.value); });
+      qin.addEventListener("compositionstart", function () {
+        if (!zuUdRefs || zuUdRefs.qin !== qin) return;
+        zuUdComposing = true;
+        if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (e) { } zuUdDebounce = 0; }
+      });
+      qin.addEventListener("compositionend", function () {
+        if (!zuUdRefs || zuUdRefs.qin !== qin) return;
+        zuUdComposing = false;
+        zuUdOnSearch(qin.value);
+        zuUdFlushPendingRender();
+      });
       qin.addEventListener("input", function (ev) {
+        if (!zuUdRefs || zuUdRefs.qin !== qin) return;
         if (zuUdComposing || (ev && ev.isComposing)) { zuUdTabState(zuUdTab).q = typeof qin.value === "string" ? qin.value : ""; return; }
         zuUdOnSearch(qin.value);
       });
       refs.qin = qin;
       fbar.appendChild(qin);
+    }
+    if (zuUdTab === "requests" && t.chartFilter) {
+      var cf = t.chartFilter;
+      var details = [cf.model, cf.provider, cf.agent].filter(Boolean).join(" · ");
+      if (cf.fromMs || cf.toMs) details += (details ? " · " : "") + zuUdStamp(cf.fromMs) + " — " + zuUdStamp(cf.toMs);
+      fbar.appendChild(zuUdEl("span", "zu-ud-chart-filter", zuUdL("图表筛选：", "Chart filter: ") + (details || zuUdL("所选时间", "selected time"))));
+      var clearChart = zuUdEl("button", "zu-ud-hbtn", zuUdL("清除筛选", "Clear filter"));
+      clearChart.type = "button";
+      clearChart.addEventListener("click", function () { zuUdApplyFilters(function (tt) { tt.chartFilter = null; }); });
+      fbar.appendChild(clearChart);
     }
 
     var sorts = ZU_UD_SORTS[zuUdTab] || [];
@@ -704,7 +780,7 @@
       ssel.addEventListener("change", function () { zuUdApplyFilters(function (tt) { tt.sort = ssel.value; }); });
       fbar.appendChild(ssel);
     }
-    if (!scoped) {
+    if (!scoped && !t.chartFilter) {
       var rsel = zuUdEl("select", "zu-ud-sel");
       rsel.setAttribute("data-zu-ud-focus", "range");
       rsel.setAttribute("aria-label", zuUdL("时间范围", "Time range"));
@@ -1044,11 +1120,17 @@
       if (!env || !env.ok) { zuUdPct.st = "error"; zuUdPct.reason = env && env.reason ? env.reason : "bad_output"; }
       else {
         var d = env.data;
-        zuUdPct.st = d && d.status ? d.status : "error";
-        zuUdPct.reason = d && typeof d.reason === "string" && d.reason ? d.reason : null;
-        zuUdPct.warnings = d && Array.isArray(d.warnings) ? d.warnings : [];
-        zuUdPct.items = Array.isArray(d.items) ? d.items : [];
-        zuUdPct.meta = d && d.meta && typeof d.meta === "object" ? d.meta : null;
+        if (!zuUdQuerySucceeded(d)) {
+          var failure = zuUdQueryFailure(d);
+          zuUdPct.st = failure.status; zuUdPct.reason = failure.reason;
+          zuUdPct.meta = d && d.ok === false && d.meta && typeof d.meta === "object" ? d.meta : null;
+        } else {
+          zuUdPct.st = d.status;
+          zuUdPct.reason = typeof d.reason === "string" && d.reason ? d.reason : null;
+          zuUdPct.warnings = Array.isArray(d.warnings) ? d.warnings : [];
+          zuUdPct.items = Array.isArray(d.items) ? d.items : [];
+          zuUdPct.meta = d.meta && typeof d.meta === "object" ? d.meta : null;
+        }
       }
       if (zuUdOpen) zuUdRender();
     };
@@ -1077,7 +1159,7 @@
       tt.stack = [];
       if (zuUdTab === "overview") zuUdPct = null;              /* 总览重来：在途 / 已算出的分布一并作废（同改筛选） */
       zuUdSess.next();
-      zuUdFetch(zuUdTab, null, false);
+      zuUdFetch(zuUdTab, null, false, null, null, true);        /* 重试必须重新查询，不能命中先前首页缓存 */
     });
     var wrap = zuUdEl("div");
     wrap.style.textAlign = "center";
@@ -1549,6 +1631,7 @@
       zuUdTabState(zuUdTab).stale = true;
     }
     var tOff = zuUdTabState(zuUdTab);
+    if (zuUdComposing) tOff.stale = true;                     /* 组合开始可能取消了旧去抖；切回须按搜索框当前词取数 */
     if (tOff.loading) {                                        /* 切离页签：其在途请求已被下面的 seq 递增作废——在途标志复位（否则切回时
                                                                  * 「在途不重发」恒成立、骨架永久卡死），并标记数据过期（被作废的可能是改搜索 / 排序 / 范围后的
                                                                  * 查询：旧 items 还在，切回若不重发，表与控件就对不上） */
@@ -1915,7 +1998,25 @@
      * cost / turns / 非法值一律回默认——按全量视图枚举放行会让费用关仍发费用查询、turn×trend 照发、非页签视图跌进费用表 */
     var dv = opts && typeof opts.view === "string" ? opts.view : "";
     var jumpPct = false;
-    if (dv === "trend" && zuUdKind !== "turn") zuUdTab = "trend";
+    if (dv === "requests" && opts && opts.chartFilter && typeof opts.chartFilter === "object") {
+      var incoming = opts.chartFilter, valid = true, selected = {};
+      ["model", "provider", "agent"].forEach(function (key) {
+        if (incoming[key] != null && (typeof incoming[key] !== "string" || incoming[key].length > 120)) valid = false;
+        else if (incoming[key]) selected[key] = zuUdTrim(incoming[key], 120);
+      });
+      if (incoming.turnId != null) {
+        if (zuUdKind !== "turn" || typeof incoming.turnId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(incoming.turnId)) valid = false;
+        else selected.turnId = incoming.turnId;
+      }
+      ["fromMs", "toMs"].forEach(function (key) {
+        if (incoming[key] != null && !zuUdIsMs(incoming[key])) valid = false;
+        else if (incoming[key] != null) selected[key] = incoming[key];
+      });
+      if (selected.fromMs && selected.toMs && selected.fromMs >= selected.toMs) valid = false;
+      if (valid) { zuUdTab = "requests"; zuUdTabState("requests").chartFilter = selected; }
+      else zuUdTab = "overview";
+    }
+    else if (dv === "trend" && zuUdKind !== "turn") zuUdTab = "trend";
     else { zuUdTab = "overview"; jumpPct = dv === "percentiles"; }
     zuUdInvalid = false;
     zuUdExportNote = "";
