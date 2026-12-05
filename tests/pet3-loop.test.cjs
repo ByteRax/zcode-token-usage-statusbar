@@ -17,6 +17,9 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const RENDERER_SRC = ['05-pet-client.js', '05-pet-config-core.js', '05-pet-notify-ui.js']
   .map((n) => readOverlayPart(n)).join('\n');
+/* PC4 runtime×真实 client seam（R2 新发现 1：防桩假绿灯复发）——只加载真 client+runtime+core。 */
+const RENDERER_PC4_SRC = ['05-pet-client.js', '05-pet-companion-core.js', '05-pet-companion-runtime.js']
+  .map((n) => readOverlayPart(n)).join('\n');
 /* 天气回路（v594）再加环境门面两片：面板 = 真实 05-pet-env-ui.js */
 const RENDERER_ENV_SRC = RENDERER_SRC + '\n' + ['05-pet-env-core.js', '05-pet-env-ui.js'].map((n) => readOverlayPart(n)).join('\n');
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -303,4 +306,23 @@ test('loop: PC4 天气 search→select 城市落盘（doc 含坐标/view 无坐�
   assert.deepEqual([g2.snapshot && g2.snapshot.city, g2.snapshot && g2.snapshot.admin1], ['北京', '重庆市'], '重启后凭 doc 城市认领同一地点');
   assert.equal(net2.geo, 1, '新单例候选注册表为空：认领联网取一次候选');
   assert.equal(net2.wx, 1, '天气按认领坐标查');
+});
+
+/* runtime×真实 client seam（N2 防复发锁）：真 05-pet-client + 真 companion-runtime 在 VM 里经
+ * 真分发器/协调器完成 pc4-state 握手，断言 rt.active——「桩用旧名、生产用 pc4* 名」的
+ * spy 假绿灯在此必红（R2 新发现 1）。零表现层（presentation/pump 缺席按 dropped 语义）。 */
+test('loop: runtime×真实 client 握手激活 seam（N2 防复发锁）', { timeout: 20000 }, async (t) => {
+  const h = fixture({});
+  t.after(h.cleanup);
+  const a = h.addWindow(RENDERER_PC4_SRC);
+  assert.ok(a.sandbox.zuPetClient && a.sandbox.ZU_PC4_RUNTIME && a.sandbox.ZU_PC4_CORE, '三件套在位');
+  a.sandbox.ZU_PC4_RUNTIME.autoStart({
+    core: a.sandbox.ZU_PC4_CORE, client: a.sandbox.zuPetClient,
+    now: () => Date.now(), wall: () => Date.now(), lang: 'zh',
+    cfgProvider: () => (typeof a.sandbox.zuPetClient.pc4View === 'function' ? a.sandbox.zuPetClient.pc4View() : null),
+  });
+  assert.ok(await until(() => a.sandbox.ZU_PC4_RUNTIME.engineSnapshot().active === true, 5000), '真 client 握手后 runtime 激活');
+  const snap = a.sandbox.ZU_PC4_RUNTIME.engineSnapshot();
+  assert.equal(snap.mismatch, false, '无协议错位');
+  assert.equal(typeof snap.paused, 'boolean', 'paused 字段在（D5 菜单标签源）');
 });

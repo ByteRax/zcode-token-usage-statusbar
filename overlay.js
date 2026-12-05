@@ -22284,6 +22284,9 @@ var zuPetClient = (function () {
         if (lruHas(s.termSeen, dkey)) return;   // 同终态一次（LRU 有界）
         lruAdd(s.termSeen, dkey);
         var verified = evt.verified === true;
+        /* C2：后台会话终态不投影不装饰（D2——其他会话只聚合计数，不冒充当前任务标签）；
+         * 事实去重已记账，前台标签纠偏由下一次 task.snapshot 完成。 */
+        if (sid !== s.primarySid) return;
         var mode = cv.companion.workMode;
         var actor = pickActor(false, true);
         if (mode !== "off") {
@@ -22321,6 +22324,8 @@ var zuPetClient = (function () {
         if (!w || s.work.awaiting) return false;
         if (s.work.nextAt !== null && t < s.work.nextAt) return false;   // 冷却窗未到（含 sampled 窗口）
         if (s.work.lastAckAt !== null && t < s.work.lastAckAt + w[0]) return false;
+        if (!autoGapOk(t)) return false;      // C1：应用级 8s 间隔对终态句同锁（R2-C1 补全）
+        if (inNightNow()) return false;       // C1：深夜只允许显式 lateNight（D2 §4，装饰性终态句不豁免）
         return lockOk("work", t);
       }
 
@@ -22420,6 +22425,7 @@ var zuPetClient = (function () {
         if (grantedQueue.length >= C.maxima.bubbleQueue) {
           // 展示队列有界（≤6）：溢出按拒收处理 + 保守锁，不静默排队
           lease.done = true;
+          delete s.leases[rid];   // R2-03
           if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = applyConservativeLock(kind, t); }
           clearAwaiting(rid);
           fx.push({ effect: "cancel", scope: "grant:" + rid });
@@ -22452,7 +22458,7 @@ var zuPetClient = (function () {
         var kind = entry.kind;
         var rid = entry.requestId;
         var lease = s.leases[rid];
-        if (lease) lease.done = true;
+        if (lease) { lease.done = true; delete s.leases[rid]; }   // R2-03：结论闭环即删（防尸体无界增长）
         var cand = lease && lease.candidate;
         if (evt.result === "displayed") {
           s.lastAutoDisplayAt = t;   // 应用级 8s 自动间隔从实际展示起算（所有自动类共享）
@@ -22532,11 +22538,16 @@ var zuPetClient = (function () {
         for (var rid in s.leases) {
           if (!Object.prototype.hasOwnProperty.call(s.leases, rid)) continue;
           var lease = s.leases[rid];
-          if (lease.done || t < lease.expiresAt) continue;
+          if (lease.done) { delete s.leases[rid]; continue; }   // R2-03：已结论条目兜底清扫
+          if (t < lease.expiresAt) continue;
           lease.done = true;
           applyConservativeLock(lease.kind, lease.expiresAt);   // 丢 ack 保守锁（S12）
           if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = s.locks[lease.kind]; }
           clearAwaiting(rid);
+          /* C7：排空 grantedQueue 残项（≤6 有界，连续丢 ack 不得永久占满哑火）。 */
+          for (var q = grantedQueue.length - 1; q >= 0; q--) {
+            if (grantedQueue[q].requestId === rid) grantedQueue.splice(q, 1);
+          }
           delete s.leases[rid];
         }
       }
@@ -22608,7 +22619,7 @@ var zuPetClient = (function () {
         if (p !== "active" && p !== "idle") return false;   // 用户在场（非 away/unknown）
         if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
         if (s.presence.composing || s.presence.modal) return false;
-        if (s.paused || isDndNow(cv)) return false;
+        if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗
         return true;
       }
       function evalDream(t, cv, fx) {
@@ -22621,6 +22632,7 @@ var zuPetClient = (function () {
         if (s.dream.deadline === null && !s.dream.awaiting) { s.dream.deadline = t + sampleInt(w[0], w[1]); return; }
         if (s.dream.deadline !== null && t >= s.dream.deadline) {
           if (s.candidates.length > 0 || grantedQueue.length > 0 || s.work.awaiting || s.idle.awaiting) return;   // 无更高优先级表现才发言
+          if (!autoGapOk(t) || !lockOk("dream", t)) return;   // C6：8s 全局间隔与丢 ack 保守锁对梦话同锁
           var actor = pickSleepActor();
           var req = speakReq("dream", actor, "dream", {});
           fx.push(req);
@@ -22643,7 +22655,7 @@ var zuPetClient = (function () {
           if (isCare) {
             if (c.kind === "lateNight") {
               if (!inNight || (c.meta.nightKey && c.meta.nightKey !== nightKeyNow())) continue;   // 夜段已过不补播
-            } else if (dnd) continue;
+            } else if (dnd || inNightNow()) continue;   // R1-3：夜段只允许显式 lateNight 例外
             if (s.presence.composing || s.presence.modal || hasWaitingTask()) continue;   // 输入/审批期不打扰（D2 关怀行）
             if (t < (s.careUntil || 0)) continue;                  // 关怀共享冷却 15min
             var flag = c.kind === "sedentary" ? care.sedentary : c.kind === "stalled" ? care.stalled :
@@ -22656,7 +22668,7 @@ var zuPetClient = (function () {
             fx.push(req);
             issueLease(req.meta.requestId, c.kind, c, t);
           } else if (c.kind === "meme") {
-            if (dnd) continue;
+            if (dnd || inNightNow()) continue;   // R1-3：冻结夜窗
             if (cv.companion.memeMode !== "enabled") continue;     // config.changed 后关闭：候选到期即清
             if (t < (s.memeUntil || 0)) continue;
             if (hasWaitingTask() || s.presence.composing || s.presence.modal) continue;
@@ -22676,7 +22688,7 @@ var zuPetClient = (function () {
         if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) return;
         var mode = cv.companion.workMode;
         if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; return; }
-        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }
+        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }   // R1-3：冻结夜窗
         if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; return; }
         var rec = primaryTask();
         if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; return; }   // 门禁不过丢弃（不补播）
@@ -22693,7 +22705,7 @@ var zuPetClient = (function () {
         if (presenceState(t) !== "active") return false;
         if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
         if (s.presence.composing || s.presence.modal) return false;
-        if (s.paused || isDndNow(cv)) return false;
+        if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗（idle/greeting 不入夜）
         if (!zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin)) return false;   // off 不排
         if (!pickActor(true, true)) return false;   // 需要一只清醒且非手动睡眠的目标
         return true;
@@ -22909,6 +22921,11 @@ var zuPetClient = (function () {
     var rt = {
       gen: 0, active: false, mismatch: false, reason: null,   // gen=start 代际：握手回执按代核对，旧代回执丢弃
       engine: null, client: null, pres: null, cfgProvider: null, onProtocolMismatch: null,
+      /* R1-2：grant 身份（桥在 boot/焦点沿/名册沿注入；grant 载荷与 window.focus/roster.changed
+       * 镜像同源——协调器 lastFocus/roster 记账与 req 逐字段对账，两边必须一致）。 */
+      identity: { windowKey: null, focusGeneration: 1, stageGeneration: 1 },
+      configRevision: null,
+      lastSid: null, lastTurnId: null,
       now: function () { return 0; }, lang: "zh",
       pumpOff: null, pumpAttached: false, clientSub: null,
       bootGreetDone: false,   // 主进程开机问候记账（字段未实现时回退引擎生命周期一次）
@@ -22997,7 +23014,12 @@ var zuPetClient = (function () {
       var payload = {
         candidateId: rid || null, kind: kind, actorKey: e.actorKey || null,
         semanticId: e.semanticId || kind, meta: e.meta || {}, generation: rt.gen,
-        focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+        focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration"),
+        /* R1-2(b)：协调器 scope 复查字段（PC4_REQ_KEYS 白名单内）——windowKey/configRevision 与
+         * 身份镜像同源；sid/turnId 只在任务域 kind 携带（host-events.json grant.request）。 */
+        windowKey: rt.identity.windowKey, configRevision: rt.configRevision,
+        sid: (kind === "work" || kind === "terminal") ? (rt.lastSid || null) : null,
+        turnId: (kind === "work" || kind === "terminal") ? (rt.lastTurnId || null) : null
       };
       callMethod(rt.client, "pc4Grant", [payload, function (res) {
         if (!rt.active) return;   // stop 后迟到回执：丢弃（主进程按无 ack 保守锁自收）
@@ -23050,6 +23072,7 @@ var zuPetClient = (function () {
 
     // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
     function onBridgeTaskSnapshot(d) {
+      if (evt && typeof evt.sid === "string" && evt.sid) { rt.lastSid = evt.sid; rt.lastTurnId = str(evt.turnId) || rt.lastTurnId; }
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
       var sid = str(d.sid);
@@ -23086,16 +23109,29 @@ var zuPetClient = (function () {
       if (rt.focusSig === sig) return;   // 补充门：变值沿才喂（权威在主进程 focusGeneration）
       rt.focusSig = sig;
       engineEvent({ type: "window.focus", focused: d.focused === true, visible: d.visible !== false });
+      /* R1-2(a)：焦点镜像上报主进程（coordinator lastFocus 记账；grant 逐字段对账同源）。
+       * 帧很小、已有 ≥1s 沿节流；IPC 失败静默（fail-closed 由 no_focus 兜）。 */
+      if (rt.identity.windowKey !== null) {
+        callMethod(rt.client, "pc4Event", [{ type: "window.focus", windowKey: rt.identity.windowKey,
+          focusGeneration: rt.identity.focusGeneration, focused: d.focused === true, visible: d.visible !== false }]);
+      }
     }
     function onBridgeRoster(d) {
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
+      if (typeof d.stageGeneration === "number" && d.stageGeneration > 0) {
+        rt.identity.stageGeneration = d.stageGeneration;   // 桥计数推进（R1-2：grant stage_generation 对账源）
+      }
       engineEvent({
         type: "roster.changed",
         keys: Array.isArray(d.keys) ? d.keys : [],
         primaryKey: str(d.primaryKey) || null,
-        stageGeneration: d.stageGeneration === undefined ? null : d.stageGeneration
+        stageGeneration: rt.identity.stageGeneration
       });
+      if (rt.identity.windowKey !== null) {
+        callMethod(rt.client, "pc4Event", [{ type: "roster.changed", keys: Array.isArray(d.keys) ? d.keys : [],
+          primaryKey: str(d.primaryKey) || null, stageGeneration: rt.identity.stageGeneration }]);
+      }
     }
     function onBridgeSleepIntent(d) {
       if (!ready()) return;
@@ -23198,7 +23234,7 @@ var zuPetClient = (function () {
     // ---- 客户端推送分发（client.subscribe 回调；pc4-config 刷配置、pc4-evt 白名单喂引擎） ----
     function onClientPush(m) {
       if (!rt.active || !m || typeof m !== "object") return;
-      if (m.kind === "pc4-config") { onConfigChanged(); return; }
+      if (m.kind === "pc4-config") { if (typeof m.revision === "number") rt.configRevision = m.revision; onConfigChanged(); return; }
       if (m.kind === "pc4-evt" && m.event && typeof m.event === "object") onMainEvent(m.event);
     }
 
@@ -23245,6 +23281,8 @@ var zuPetClient = (function () {
       detachClientSub();
       clearLeases();   // 在途 grant 不逐个补 ack：主进程按租约过期保守锁自收
       callMethod(rt.pres, "cancel", ["all"]);
+      callMethod(rt.pres, "dispose");   // H-1：表现层全量收口（观察器/画布/租约表归零）
+      rt.pres = null;
     }
 
     // ---- 生命周期 ----
@@ -23274,6 +23312,7 @@ var zuPetClient = (function () {
           return;
         }
         rt.bootGreetDone = hs.bootGreetDone === true;   // 主进程字段未实现 → false：回退引擎生命周期一次
+        if (typeof hs.revision === "number") rt.configRevision = hs.revision;   // R1-2(b)：configRevision 对账源
         rt.active = true;
         rt.mismatch = false;
         rt.reason = null;
@@ -23285,17 +23324,19 @@ var zuPetClient = (function () {
     function stop(reason) {
       if (!rt.startedOnce) return;   // 幂等：从未 start 直接返回
       var pending = grantedIds();
-      deactivate(str(reason) || "stop");
-      rt.engine = null;   // 引擎弃用；pres/cfgProvider 引用保留供收尾，下次 start 覆盖
-      // 已 granted 未 ack 的在途表现：补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
-      if (rt.client) {
+      /* 已 granted 未 ack 的在途表现：先补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
+       * ——必须在 deactivate 之前取代际（deactivate 会置空 pres）。 */
+      if (rt.client && pending.length) {
+        var genF = presNum("focusGeneration"), genS = presNum("stageGeneration");
         for (var i = 0; i < pending.length; i++) {
           callMethod(rt.client, "pc4Ack", [{
             grantId: pending[i], result: "dropped",
-            focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+            focusGeneration: genF, stageGeneration: genS
           }]);
         }
       }
+      deactivate(str(reason) || "stop");
+      rt.engine = null;   // 引擎弃用；cfgProvider 引用保留供收尾，下次 start 覆盖
     }
     function engineSnapshot() {
       var snap = (rt.active && rt.engine && isFn(rt.engine.snapshot)) ? rt.engine.snapshot() : null;
@@ -23310,6 +23351,12 @@ var zuPetClient = (function () {
 
     return {
       start: start, autoStart: autoStart, stop: stop, engineSnapshot: engineSnapshot,
+      setFocusIdentity: function (part) {   // 桥注入身份（windowKey/focusGeneration/stageGeneration）
+        var p = part && typeof part === "object" ? part : {};
+        if (typeof p.windowKey === "string" && p.windowKey) rt.identity.windowKey = p.windowKey;
+        if (typeof p.focusGeneration === "number" && p.focusGeneration > 0) rt.identity.focusGeneration = p.focusGeneration;
+        if (typeof p.stageGeneration === "number" && p.stageGeneration > 0) rt.identity.stageGeneration = p.stageGeneration;
+      },
       cfgForEngine: cfgForEngine, consent: consent, pumpTick: pumpTick,
       phaseOfStats: phaseOfStats, scanSubmitted: scanSubmitted,
       onBridgeTaskSnapshot: onBridgeTaskSnapshot,
@@ -23701,6 +23748,15 @@ var zuPetClient = (function () {
       // cancel(scope)："candidate:<id>" / "grant:<requestId>" → 对应泡撤下（未结算按 dropped 结算）。
       function cancel(scope) {
         if (typeof scope !== "string" || !scope) return;
+        /* H-1："all" 全撤下（runtime 停用/stop 收口用），逐租约 dropped 结算并退场。 */
+        if (scope === "all") {
+          var all = Object.keys(leaseByReq);
+          for (var ai = all.length - 1; ai >= 0; ai--) {
+            var la = leaseByReq[all[ai]];
+            if (la) { resolveOnce(la, "dropped"); retireQuiet(la, nowF()); }
+          }
+          return;
+        }
         var rid = null;
         if (scope.indexOf("grant:") === 0) rid = scope.slice(6);
         else if (scope.indexOf("candidate:") === 0) {
@@ -24303,14 +24359,20 @@ var ZU_PC4_CORPUS = (function () {
       function hasTopic(e, t) { return isArray(e.topics) && e.topics.indexOf(t) >= 0; }
       function topicStrict(e) { return !topic || hasTopic(e, topic); }
       // 兼容通用池：同 category 且 topics 含 "general" 或同 topic（语言 / 人格仍硬过滤）
+      /* S3：宽池极性护栏——error 场景放宽后不得抽到 success 台词（反之亦然），防「失败庆祝」。 */
+      function polarityClash(e) {
+        if (subtype !== "error" && subtype !== "success") return false;
+        return typeof e.subtype === "string" && e.subtype !== subtype && (e.subtype === "error" || e.subtype === "success");
+      }
       function topicWide(e) { return !topic || hasTopic(e, topic) || hasTopic(e, "general"); }
+      function wideOk(e) { return topicWide(e) && !polarityClash(e); }
 
       var strict = [], wide = [];
       for (var i = 0; i < entries.length; i++) {
         var e = entries[i];
         if (!usable(e)) continue;
         if (topicStrict(e) && (!subtype || e.subtype === subtype)) strict.push(e);
-        if (topicWide(e)) wide.push(e);
+        if (wideOk(e)) wide.push(e);
       }
 
       function minusRecent(pool) {
@@ -25276,10 +25338,13 @@ function pc4CreateEnvFx(opts) {
     if ("hidden" in s) state.hidden = s.hidden === true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
-    if (!staticPermanent && !degraded) longStreak = 0;
+    /* F-P2③：长帧计数只在输入真变化时复位——持方（mascot 总拍）逐拍 update 不得清零，
+     * 否则连续长帧阈值永不达成、degraded 不可进入。 */
+    var changed = ("view" in s) || ("scope" in s) || ("busy" in s) || ("reduceMotion" in s) || ("hidden" in s);
+    if (changed && !staticPermanent && !degraded) longStreak = 0;
     parkedForHidden = false;                 // 恢复尝试（隐藏解除后由本调用拉起）
     var active = recomputePlan();
-    rebuildParticlesIfNeeded();
+    if (!staticPermanent) rebuildParticlesIfNeeded();   // F-P2④：恒静态跳过粒子重建
     if (effectiveHidden()) { parkedForHidden = true; return status(); }
     if (!active) { clearLayer(); return status(); }
     if (staticPermanent) { needsStaticRepaint = false; paint(now()); return status(); }
@@ -25690,9 +25755,9 @@ var zuPetEnv = (function () {
     hub.submit(function (out) {
       if (out && out.ok === true) {
         st.view = null; st.stale = false; st.fetchedAt = 0; st.candidates = null;
-        st.state = "revoked";   /* 撤销授权=清缓存停自动（缓存清理由主进程按 consent 变更执行） */
+        st.state = "revoked";   /* 撤销授权=清缓存停自动（R2-04：cancel 携 consent:false 让主进程即时撤权） */
         var c = wx();
-        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({}, function () { });
+        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({ consent: false }, function () { });
       }
       render();
       done && done(out || { ok: false, error: "unavailable" });
@@ -32864,7 +32929,13 @@ var zuPetCompanion = (function () {
     // 08-bridge 登记/注销 V2 通道（requestSleepIntent 的转发钩子）。
     setSleepIntentHook: function (fn) { zuMascotSleepIntentHook = typeof fn === "function" ? fn : null; },
     // runtime.start({pump})：注册 V2 总拍（宿主 100ms 拍内驱动，应用级唯一行为排期拍）。
-    setPump: function (fn) { zuMascotPc4Pump = typeof fn === "function" ? fn : null; },
+    /* setPump 返回退订 off（runtime attachPump 认 off 才算泵挂上；换代重挂时旧 off 只清自己的 fn）。 */
+    setPump: function (fn) {
+      zuMascotPc4Pump = typeof fn === "function" ? fn : null;
+      return function () {
+        if (zuMascotPc4Pump === fn) zuMascotPc4Pump = null;
+      };
+    },
     // 气泡锚点（stage 分片消费）：{element, stage, x, y, bottomY, headTop, placed} 或 null。
     getStageAnchor: function (petKey) { return zuMascotPc4StageAnchorOf(petKey); },
     // roster：演员集视图 [{petKey, visible, generation}]（08-bridge 钩子已有变化上报，这里是数据源）。
@@ -61009,6 +61080,9 @@ function zuRcTopMenuKey(e) {
      * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
      * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
     var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    /* R1-2：grant 身份计数（windowKey=实例键；focus/stage 代际在沿上递增，经 runtime 镜像主进程对账）。 */
+    var pc4WinKey = "wk-" + pid;
+    var pc4FocusGen = 1, pc4StageGen = 1;
     function pc4PaneReports() {   // 泵确认的焦点会话才喂；返回可上报 sid 或空串
       var sid = instSid || pickedSid || "";
       if (!sid || String(pid).indexOf("selection-side-chat:") === 0 || String(sid).indexOf("sess_subagent_") === 0) return "";
@@ -61030,7 +61104,10 @@ function zuRcTopMenuKey(e) {
       pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
       try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
       if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
-      if (!hidden) ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      if (!hidden) {
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
+        ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      }
       var modal = panel.classList.contains("open") || morePanel.classList.contains("open") || (typeof subPopOpen === "function" && subPopOpen());
       if (modal !== pc4ModalSeen) { ZU_PC4_RUNTIME.onBridgeActivity({ kind: modal ? "modal" : "input" }); pc4ModalSeen = modal; }   // 关自家浮层视同一次活动
       ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
@@ -61059,7 +61136,9 @@ function zuRcTopMenuKey(e) {
       var sig = keys.join(",") + "|" + prim;
       if (sig === pc4RosterSig) return;
       pc4RosterSig = sig;
-      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: null });
+      pc4StageGen += 1;   // R1-2：舞台代际真值（协调器 roster.stageGeneration>0 才放 grant）
+      if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ stageGeneration: pc4StageGen });
+      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: pc4StageGen });
     }
     function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
@@ -61090,6 +61169,7 @@ function zuRcTopMenuKey(e) {
             now: function () { return perfMs(); }
           });
         }
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
         ZU_PC4_RUNTIME.autoStart({ core: ZU_PC4_CORE, client: zuPetClient, lang: lang,
           now: function () { return perfMs(); }, wall: function () { return Date.now(); },
           presentation: pres || undefined,

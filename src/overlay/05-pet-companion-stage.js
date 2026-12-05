@@ -374,6 +374,15 @@
       // cancel(scope)："candidate:<id>" / "grant:<requestId>" → 对应泡撤下（未结算按 dropped 结算）。
       function cancel(scope) {
         if (typeof scope !== "string" || !scope) return;
+        /* H-1："all" 全撤下（runtime 停用/stop 收口用），逐租约 dropped 结算并退场。 */
+        if (scope === "all") {
+          var all = Object.keys(leaseByReq);
+          for (var ai = all.length - 1; ai >= 0; ai--) {
+            var la = leaseByReq[all[ai]];
+            if (la) { resolveOnce(la, "dropped"); retireQuiet(la, nowF()); }
+          }
+          return;
+        }
         var rid = null;
         if (scope.indexOf("grant:") === 0) rid = scope.slice(6);
         else if (scope.indexOf("candidate:") === 0) {

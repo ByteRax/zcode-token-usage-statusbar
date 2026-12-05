@@ -479,6 +479,9 @@
         if (lruHas(s.termSeen, dkey)) return;   // 同终态一次（LRU 有界）
         lruAdd(s.termSeen, dkey);
         var verified = evt.verified === true;
+        /* C2：后台会话终态不投影不装饰（D2——其他会话只聚合计数，不冒充当前任务标签）；
+         * 事实去重已记账，前台标签纠偏由下一次 task.snapshot 完成。 */
+        if (sid !== s.primarySid) return;
         var mode = cv.companion.workMode;
         var actor = pickActor(false, true);
         if (mode !== "off") {
@@ -516,6 +519,8 @@
         if (!w || s.work.awaiting) return false;
         if (s.work.nextAt !== null && t < s.work.nextAt) return false;   // 冷却窗未到（含 sampled 窗口）
         if (s.work.lastAckAt !== null && t < s.work.lastAckAt + w[0]) return false;
+        if (!autoGapOk(t)) return false;      // C1：应用级 8s 间隔对终态句同锁（R2-C1 补全）
+        if (inNightNow()) return false;       // C1：深夜只允许显式 lateNight（D2 §4，装饰性终态句不豁免）
         return lockOk("work", t);
       }
 
@@ -615,6 +620,7 @@
         if (grantedQueue.length >= C.maxima.bubbleQueue) {
           // 展示队列有界（≤6）：溢出按拒收处理 + 保守锁，不静默排队
           lease.done = true;
+          delete s.leases[rid];   // R2-03
           if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = applyConservativeLock(kind, t); }
           clearAwaiting(rid);
           fx.push({ effect: "cancel", scope: "grant:" + rid });
@@ -647,7 +653,7 @@
         var kind = entry.kind;
         var rid = entry.requestId;
         var lease = s.leases[rid];
-        if (lease) lease.done = true;
+        if (lease) { lease.done = true; delete s.leases[rid]; }   // R2-03：结论闭环即删（防尸体无界增长）
         var cand = lease && lease.candidate;
         if (evt.result === "displayed") {
           s.lastAutoDisplayAt = t;   // 应用级 8s 自动间隔从实际展示起算（所有自动类共享）
@@ -727,11 +733,16 @@
         for (var rid in s.leases) {
           if (!Object.prototype.hasOwnProperty.call(s.leases, rid)) continue;
           var lease = s.leases[rid];
-          if (lease.done || t < lease.expiresAt) continue;
+          if (lease.done) { delete s.leases[rid]; continue; }   // R2-03：已结论条目兜底清扫
+          if (t < lease.expiresAt) continue;
           lease.done = true;
           applyConservativeLock(lease.kind, lease.expiresAt);   // 丢 ack 保守锁（S12）
           if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = s.locks[lease.kind]; }
           clearAwaiting(rid);
+          /* C7：排空 grantedQueue 残项（≤6 有界，连续丢 ack 不得永久占满哑火）。 */
+          for (var q = grantedQueue.length - 1; q >= 0; q--) {
+            if (grantedQueue[q].requestId === rid) grantedQueue.splice(q, 1);
+          }
           delete s.leases[rid];
         }
       }
@@ -803,7 +814,7 @@
         if (p !== "active" && p !== "idle") return false;   // 用户在场（非 away/unknown）
         if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
         if (s.presence.composing || s.presence.modal) return false;
-        if (s.paused || isDndNow(cv)) return false;
+        if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗
         return true;
       }
       function evalDream(t, cv, fx) {
@@ -816,6 +827,7 @@
         if (s.dream.deadline === null && !s.dream.awaiting) { s.dream.deadline = t + sampleInt(w[0], w[1]); return; }
         if (s.dream.deadline !== null && t >= s.dream.deadline) {
           if (s.candidates.length > 0 || grantedQueue.length > 0 || s.work.awaiting || s.idle.awaiting) return;   // 无更高优先级表现才发言
+          if (!autoGapOk(t) || !lockOk("dream", t)) return;   // C6：8s 全局间隔与丢 ack 保守锁对梦话同锁
           var actor = pickSleepActor();
           var req = speakReq("dream", actor, "dream", {});
           fx.push(req);
@@ -838,7 +850,7 @@
           if (isCare) {
             if (c.kind === "lateNight") {
               if (!inNight || (c.meta.nightKey && c.meta.nightKey !== nightKeyNow())) continue;   // 夜段已过不补播
-            } else if (dnd) continue;
+            } else if (dnd || inNightNow()) continue;   // R1-3：夜段只允许显式 lateNight 例外
             if (s.presence.composing || s.presence.modal || hasWaitingTask()) continue;   // 输入/审批期不打扰（D2 关怀行）
             if (t < (s.careUntil || 0)) continue;                  // 关怀共享冷却 15min
             var flag = c.kind === "sedentary" ? care.sedentary : c.kind === "stalled" ? care.stalled :
@@ -851,7 +863,7 @@
             fx.push(req);
             issueLease(req.meta.requestId, c.kind, c, t);
           } else if (c.kind === "meme") {
-            if (dnd) continue;
+            if (dnd || inNightNow()) continue;   // R1-3：冻结夜窗
             if (cv.companion.memeMode !== "enabled") continue;     // config.changed 后关闭：候选到期即清
             if (t < (s.memeUntil || 0)) continue;
             if (hasWaitingTask() || s.presence.composing || s.presence.modal) continue;
@@ -871,7 +883,7 @@
         if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) return;
         var mode = cv.companion.workMode;
         if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; return; }
-        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }
+        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }   // R1-3：冻结夜窗
         if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; return; }
         var rec = primaryTask();
         if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; return; }   // 门禁不过丢弃（不补播）
@@ -888,7 +900,7 @@
         if (presenceState(t) !== "active") return false;
         if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
         if (s.presence.composing || s.presence.modal) return false;
-        if (s.paused || isDndNow(cv)) return false;
+        if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗（idle/greeting 不入夜）
         if (!zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin)) return false;   // off 不排
         if (!pickActor(true, true)) return false;   // 需要一只清醒且非手动睡眠的目标
         return true;

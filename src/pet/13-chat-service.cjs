@@ -560,6 +560,10 @@ function pc4CreateChatService(deps) {
 
   function handleChatDelete(req) {
     if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    /* I-P2b：显式删除连带取消该宠全部在途 send（迟到回包按 cancelled 结束、不落历史）。 */
+    sends.forEach(function (t, id) {
+      if (t && t.petKey === req.petKey) dropTask(id);
+    });
     hists.delete(req.petKey);
     histSeeded.delete(req.petKey);
     shownLocal.delete(req.petKey);
@@ -584,8 +588,22 @@ function pc4CreateChatService(deps) {
     return Promise.resolve(okResult({ models: models }));
   }
 
+  /* I-P2a：每 action 键集白名单（fail-closed；action/requestId 是传输层字段，由协调器/分发器把关）。 */
+  const PC4_CHAT_REQ_KEYS = {
+    "chat-history": ["petKey"],
+    "chat-send": ["petKey", "text", "mode", "model", "outputLimit", "historyRounds", "dailyLimit", "persona", "personaPreset", "lang"],
+    "chat-cancel": ["wcId"],
+    "chat-delete": ["petKey"],
+    "chat-models": [],
+  };
   function handle(action, req, wc) {
     const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const allowed = Object.prototype.hasOwnProperty.call(PC4_CHAT_REQ_KEYS, action) ? PC4_CHAT_REQ_KEYS[action] : null;
+    if (!allowed) return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
+    const keys = Object.keys(r);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) return Promise.resolve(errResult("invalid"));
+    }
     if (action === "chat-history") return handleChatHistory(r);
     if (action === "chat-send") return handleChatSend(r, wc);
     if (action === "chat-cancel") return handleChatCancel(r, wc);

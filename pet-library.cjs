@@ -3962,6 +3962,23 @@ function pc4NormalizePatch(patch) {
   if (invalid.length) {
     return { ok: false, error: "invalid", path: invalid[0], invalidKeys: invalid, reason: invalid.reason || undefined };
   }
+  /* K1：pets 父子互斥——裸删（pets.<key>:null）与同键叶子写混写时净结果取决于 apply 的键序，
+   * 一律拒绝（同一目标一次 patch 只许一个意图）。 */
+  const delPets = {};
+  const leafPets = [];
+  const fk = Object.keys(flat);
+  for (let i = 0; i < fk.length; i++) {
+    const m = fk[i].match(/^pets\.(.+)$/);
+    if (!m) continue;
+    if (flat[fk[i]] === null && fk[i].indexOf(".", 5) < 0) delPets[m[1]] = true;
+    else leafPets.push(fk[i]);
+  }
+  for (let j = 0; j < leafPets.length; j++) {
+    const m2 = leafPets[j].match(/^pets\.(.+?)\.(?:personaPreset|personaText|sleepPose)$/);
+    if (m2 && delPets[m2[1]]) {
+      return { ok: false, error: "invalid", path: leafPets[j], invalidKeys: invalid, reason: "pets_delete_and_write" };
+    }
+  }
   const keys = Object.keys(flat);
   if (!keys.length) return { ok: false, error: "invalid", path: "patch", invalidKeys: ["patch"] };
   return { ok: true, patch: flat };
@@ -4424,7 +4441,13 @@ const PC4_LEASES_MAX = 8;                 // maxima.pendingCandidates（防御�
 const PC4_ACKED_MAX = 64;                 // ack 幂等记账上限（FIFO 驱逐）
 const PC4_MIRROR_MAX = 256;               // 逐 sid 镜像表（task/goal 相位）上限
 const PC4_RECENT_MAX = 1024;              // 终态/提交去重表上限（CONTRACT_LOCK §1 终态去重 1024）
-const PC4_GRANT_KINDS = ["work", "idle", "care", "meme"];
+/* R1-2(c)：kind 词表对齐引擎细粒度（05-pet-companion-core 效果词表）；冷却按基类共享
+ * （care 四子类共享 900s；greeting→idle；terminal→work；dream 独立）。 */
+const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
+  "return", "lateNight", "meme", "dream"];
+const PC4_CD_BASE = { work: "work", terminal: "work", idle: "idle", greeting: "idle",
+  care: "care", sedentary: "care", stalled: "care", return: "care", lateNight: "care",
+  meme: "meme", dream: "dream" };
 const PC4_DND_DEF_START = "23:00";        // state-machine.json nightStart/End（quietHours 坏值时回退）
 const PC4_DND_DEF_END = "06:00";
 
@@ -4475,7 +4498,7 @@ function pc4CreateCoordinator(deps) {
   /* ---- 有界簿记（全部零定时器，惰性 sweep） ---- */
   const leases = new Map();        // grantId → 在途租约（≤8；displayed/dropped/过期后移出）
   const acked = new Map();         // grantId → {kind, result, at}（幂等记账，FIFO ≤64）
-  const kindCd = {};               // kind → {cooldownUntil, lockUntil, lastDisplayAt}
+  const kindCd = {};               // 冷却基类 → {cooldownUntil, lockUntil, lastDisplayAt}（子类共享基类账本）
   let lastGlobalDisplayAt = 0;     // displayed ack 起算的应用级 globalAutoGap 锚点
   let paused = false;              // policy paused（pause 事件；优先于 lateNight 例外）
   const lastFocus = { windowKey: null, focusGeneration: 0, focused: false, visible: false, at: 0 };
@@ -4490,7 +4513,7 @@ function pc4CreateCoordinator(deps) {
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
-    kindCd[PC4_GRANT_KINDS[i]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
+    kindCd[PC4_CD_BASE[PC4_GRANT_KINDS[i]]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
   }
 
   function kindMinCooldown(kind) {
@@ -4514,7 +4537,7 @@ function pc4CreateCoordinator(deps) {
   function sweep(t) {
     leases.forEach(function (lease, gid) {
       if (lease.expiresAt < t) {
-        const cd = kindCd[lease.kind] || null;
+        const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
@@ -4578,6 +4601,19 @@ function pc4CreateCoordinator(deps) {
     return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate() };
   }
 
+  /* R1-3：冻结夜窗（state-machine.json 23:00/06:00，恒生效不随 quietHours.enabled）。
+   * 与配置窗取并集由调用方（nightAt(t) || frozenNightAt(t)）完成；夜段 key=23:00 所在日期。 */
+  function frozenNightAt(t) {
+    const startMin = pc4HmMinutes(PC4_DND_DEF_START);
+    const endMin = pc4HmMinutes(PC4_DND_DEF_END);
+    const dt = new Date(t);
+    const m = dt.getHours() * 60 + dt.getMinutes();
+    const inNight = m >= startMin || m < endMin;   // 跨午夜半开 [23:00,06:00)
+    if (!inNight) return null;
+    const anchor = m < endMin ? new Date(t - 86400000) : dt;
+    return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate(), frozen: true };
+  }
+
   function safeStrOk(s, max) {
     if (typeof s !== "string" || !s.length || s.length > max) return false;
     for (let i = 0; i < s.length; i++) {
@@ -4618,16 +4654,17 @@ function pc4CreateCoordinator(deps) {
     const snap = readDocSafe();
     if (!snap || typeof snap.revision !== "number" || req.configRevision !== snap.revision) return denyGrant(reply, "config_stale");
     if (!safeStrOk(req.windowKey, 120) || !safeStrOk(req.actorKey, 120)) return denyGrant(reply, "scope");
-    /* DND 夜段：care.lateNight 显式例外每夜 key 一次（pause 已在上方优先拦截）。 */
-    const night = nightAt(t);
+    /* DND 夜段（R1-3）：冻结夜窗 23:00-06:00 恒生效（D2 §4「深夜只允许显式 lateNight」，
+     * 与用户 quietHours 配置窗取并集）；care.lateNight 显式例外每夜 key 一次（pause 优先已拦截）。 */
+    const night = nightAt(t) || frozenNightAt(t);
     if (night) {
-      const lateOk = kind === "care" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
+      const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
       if (!lateOk) return denyGrant(reply, "dnd");
       if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
       nightUsedKey = night.key;   // 例外消费记账：本夜段（起点日期）只此一次
     }
     /* 冷却（displayed 起算）与保守锁取较大者；再过应用级 globalAutoGap。 */
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     const blockUntil = Math.max(cd.cooldownUntil, cd.lockUntil);
     if (t < blockUntil) return denyGrant(reply, "cooldown");
     if (lastGlobalDisplayAt > 0 && t - lastGlobalDisplayAt < PC4_GLOBAL_AUTO_GAP_MS) return denyGrant(reply, "gap");
@@ -4644,14 +4681,14 @@ function pc4CreateCoordinator(deps) {
   }
 
   function bookDisplay(kind, t) {
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     cd.cooldownUntil = t + kindMinCooldown(kind);
     cd.lastDisplayAt = t;
     lastGlobalDisplayAt = t;
   }
 
   function bookConservativeLock(kind, t) {
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(kind);
   }
 
@@ -5889,10 +5926,16 @@ function pc4CreateWeatherService(deps) {
     log("pc4 weather: city cleared, epoch", epoch);
   }
 
-  /* 撤权检测：显式 consent === false 才触发清理；缺省/undefined 只作零网络门。 */
+  /* 授权位（R1-1 修复）：显式 consent === false 触发清理并复位 authorized（撤权后能力位归零，
+   * 旧实现只清数据不清位 → 撤权后缺省请求仍可联网，D4「req.consent !== true 一律零网络」被绕过）。
+   * 各 action 的网络门一律按「当次 req.consent === true」判定（见 613/659/668/712 四门）。 */
   function syncAuth(req) {
-    if (req.consent === false && authorized) revoke();
-    else if (req.consent === true) authorized = true;
+    if (req.consent === false) {
+      if (authorized) revoke();
+      authorized = false;
+    } else if (req.consent === true) {
+      authorized = true;
+    }
   }
 
   /* 自动刷新武装条件（D4）：城市已选 + consent + auto + 应用可见。 */
@@ -6085,7 +6128,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionGet(reqId, req) {
     syncAuth(req);
-    if (!authorized) {
+    if (req.consent !== true) {   // R1-1：授权门按当次请求判定（非「曾授权过」）
       return Promise.resolve({
         ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
         authorized: false, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
@@ -6131,7 +6174,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionSearch(reqId, req) {
     syncAuth(req);
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (typeof req.query !== "string") return Promise.resolve(errResult(reqId, "invalid", null, null));
     const q = req.query.trim();
     if (!q || Array.from(q).length > PC4_WEATHER_QUERY_MAX_CP) return Promise.resolve(errResult(reqId, "invalid", null, null));
@@ -6140,7 +6183,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionSelect(reqId, req) {
     syncAuth(req);
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (req.placeId === null) {
       clearCity();
       persistCitySafe(null);   // 清空城市真实写 null（V2 doc 同步）
@@ -6184,7 +6227,7 @@ function pc4CreateWeatherService(deps) {
         placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
     }
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (!selected) return Promise.resolve(errResult(reqId, "no_place", null, null));
     return serveOrFetch(reqId);
   }
@@ -6849,6 +6892,10 @@ function pc4CreateChatService(deps) {
 
   function handleChatDelete(req) {
     if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    /* I-P2b：显式删除连带取消该宠全部在途 send（迟到回包按 cancelled 结束、不落历史）。 */
+    sends.forEach(function (t, id) {
+      if (t && t.petKey === req.petKey) dropTask(id);
+    });
     hists.delete(req.petKey);
     histSeeded.delete(req.petKey);
     shownLocal.delete(req.petKey);
@@ -6873,8 +6920,22 @@ function pc4CreateChatService(deps) {
     return Promise.resolve(okResult({ models: models }));
   }
 
+  /* I-P2a：每 action 键集白名单（fail-closed；action/requestId 是传输层字段，由协调器/分发器把关）。 */
+  const PC4_CHAT_REQ_KEYS = {
+    "chat-history": ["petKey"],
+    "chat-send": ["petKey", "text", "mode", "model", "outputLimit", "historyRounds", "dailyLimit", "persona", "personaPreset", "lang"],
+    "chat-cancel": ["wcId"],
+    "chat-delete": ["petKey"],
+    "chat-models": [],
+  };
   function handle(action, req, wc) {
     const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const allowed = Object.prototype.hasOwnProperty.call(PC4_CHAT_REQ_KEYS, action) ? PC4_CHAT_REQ_KEYS[action] : null;
+    if (!allowed) return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
+    const keys = Object.keys(r);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) return Promise.resolve(errResult("invalid"));
+    }
     if (action === "chat-history") return handleChatHistory(r);
     if (action === "chat-send") return handleChatSend(r, wc);
     if (action === "chat-cancel") return handleChatCancel(r, wc);

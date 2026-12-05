@@ -368,6 +368,23 @@ function pc4NormalizePatch(patch) {
   if (invalid.length) {
     return { ok: false, error: "invalid", path: invalid[0], invalidKeys: invalid, reason: invalid.reason || undefined };
   }
+  /* K1：pets 父子互斥——裸删（pets.<key>:null）与同键叶子写混写时净结果取决于 apply 的键序，
+   * 一律拒绝（同一目标一次 patch 只许一个意图）。 */
+  const delPets = {};
+  const leafPets = [];
+  const fk = Object.keys(flat);
+  for (let i = 0; i < fk.length; i++) {
+    const m = fk[i].match(/^pets\.(.+)$/);
+    if (!m) continue;
+    if (flat[fk[i]] === null && fk[i].indexOf(".", 5) < 0) delPets[m[1]] = true;
+    else leafPets.push(fk[i]);
+  }
+  for (let j = 0; j < leafPets.length; j++) {
+    const m2 = leafPets[j].match(/^pets\.(.+?)\.(?:personaPreset|personaText|sleepPose)$/);
+    if (m2 && delPets[m2[1]]) {
+      return { ok: false, error: "invalid", path: leafPets[j], invalidKeys: invalid, reason: "pets_delete_and_write" };
+    }
+  }
   const keys = Object.keys(flat);
   if (!keys.length) return { ok: false, error: "invalid", path: "patch", invalidKeys: ["patch"] };
   return { ok: true, patch: flat };

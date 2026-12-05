@@ -2586,7 +2586,13 @@
     // 08-bridge 登记/注销 V2 通道（requestSleepIntent 的转发钩子）。
     setSleepIntentHook: function (fn) { zuMascotSleepIntentHook = typeof fn === "function" ? fn : null; },
     // runtime.start({pump})：注册 V2 总拍（宿主 100ms 拍内驱动，应用级唯一行为排期拍）。
-    setPump: function (fn) { zuMascotPc4Pump = typeof fn === "function" ? fn : null; },
+    /* setPump 返回退订 off（runtime attachPump 认 off 才算泵挂上；换代重挂时旧 off 只清自己的 fn）。 */
+    setPump: function (fn) {
+      zuMascotPc4Pump = typeof fn === "function" ? fn : null;
+      return function () {
+        if (zuMascotPc4Pump === fn) zuMascotPc4Pump = null;
+      };
+    },
     // 气泡锚点（stage 分片消费）：{element, stage, x, y, bottomY, headTop, placed} 或 null。
     getStageAnchor: function (petKey) { return zuMascotPc4StageAnchorOf(petKey); },
     // roster：演员集视图 [{petKey, visible, generation}]（08-bridge 钩子已有变化上报，这里是数据源）。

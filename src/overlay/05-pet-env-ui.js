@@ -359,9 +359,9 @@ var zuPetEnv = (function () {
     hub.submit(function (out) {
       if (out && out.ok === true) {
         st.view = null; st.stale = false; st.fetchedAt = 0; st.candidates = null;
-        st.state = "revoked";   /* 撤销授权=清缓存停自动（缓存清理由主进程按 consent 变更执行） */
+        st.state = "revoked";   /* 撤销授权=清缓存停自动（R2-04：cancel 携 consent:false 让主进程即时撤权） */
         var c = wx();
-        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({}, function () { });
+        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({ consent: false }, function () { });
       }
       render();
       done && done(out || { ok: false, error: "unavailable" });

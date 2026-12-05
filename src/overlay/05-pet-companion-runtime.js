@@ -36,6 +36,11 @@
     var rt = {
       gen: 0, active: false, mismatch: false, reason: null,   // gen=start 代际：握手回执按代核对，旧代回执丢弃
       engine: null, client: null, pres: null, cfgProvider: null, onProtocolMismatch: null,
+      /* R1-2：grant 身份（桥在 boot/焦点沿/名册沿注入；grant 载荷与 window.focus/roster.changed
+       * 镜像同源——协调器 lastFocus/roster 记账与 req 逐字段对账，两边必须一致）。 */
+      identity: { windowKey: null, focusGeneration: 1, stageGeneration: 1 },
+      configRevision: null,
+      lastSid: null, lastTurnId: null,
       now: function () { return 0; }, lang: "zh",
       pumpOff: null, pumpAttached: false, clientSub: null,
       bootGreetDone: false,   // 主进程开机问候记账（字段未实现时回退引擎生命周期一次）
@@ -124,7 +129,12 @@
       var payload = {
         candidateId: rid || null, kind: kind, actorKey: e.actorKey || null,
         semanticId: e.semanticId || kind, meta: e.meta || {}, generation: rt.gen,
-        focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+        focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration"),
+        /* R1-2(b)：协调器 scope 复查字段（PC4_REQ_KEYS 白名单内）——windowKey/configRevision 与
+         * 身份镜像同源；sid/turnId 只在任务域 kind 携带（host-events.json grant.request）。 */
+        windowKey: rt.identity.windowKey, configRevision: rt.configRevision,
+        sid: (kind === "work" || kind === "terminal") ? (rt.lastSid || null) : null,
+        turnId: (kind === "work" || kind === "terminal") ? (rt.lastTurnId || null) : null
       };
       callMethod(rt.client, "pc4Grant", [payload, function (res) {
         if (!rt.active) return;   // stop 后迟到回执：丢弃（主进程按无 ack 保守锁自收）
@@ -177,6 +187,7 @@
 
     // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
     function onBridgeTaskSnapshot(d) {
+      if (evt && typeof evt.sid === "string" && evt.sid) { rt.lastSid = evt.sid; rt.lastTurnId = str(evt.turnId) || rt.lastTurnId; }
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
       var sid = str(d.sid);
@@ -213,16 +224,29 @@
       if (rt.focusSig === sig) return;   // 补充门：变值沿才喂（权威在主进程 focusGeneration）
       rt.focusSig = sig;
       engineEvent({ type: "window.focus", focused: d.focused === true, visible: d.visible !== false });
+      /* R1-2(a)：焦点镜像上报主进程（coordinator lastFocus 记账；grant 逐字段对账同源）。
+       * 帧很小、已有 ≥1s 沿节流；IPC 失败静默（fail-closed 由 no_focus 兜）。 */
+      if (rt.identity.windowKey !== null) {
+        callMethod(rt.client, "pc4Event", [{ type: "window.focus", windowKey: rt.identity.windowKey,
+          focusGeneration: rt.identity.focusGeneration, focused: d.focused === true, visible: d.visible !== false }]);
+      }
     }
     function onBridgeRoster(d) {
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
+      if (typeof d.stageGeneration === "number" && d.stageGeneration > 0) {
+        rt.identity.stageGeneration = d.stageGeneration;   // 桥计数推进（R1-2：grant stage_generation 对账源）
+      }
       engineEvent({
         type: "roster.changed",
         keys: Array.isArray(d.keys) ? d.keys : [],
         primaryKey: str(d.primaryKey) || null,
-        stageGeneration: d.stageGeneration === undefined ? null : d.stageGeneration
+        stageGeneration: rt.identity.stageGeneration
       });
+      if (rt.identity.windowKey !== null) {
+        callMethod(rt.client, "pc4Event", [{ type: "roster.changed", keys: Array.isArray(d.keys) ? d.keys : [],
+          primaryKey: str(d.primaryKey) || null, stageGeneration: rt.identity.stageGeneration }]);
+      }
     }
     function onBridgeSleepIntent(d) {
       if (!ready()) return;
@@ -325,7 +349,7 @@
     // ---- 客户端推送分发（client.subscribe 回调；pc4-config 刷配置、pc4-evt 白名单喂引擎） ----
     function onClientPush(m) {
       if (!rt.active || !m || typeof m !== "object") return;
-      if (m.kind === "pc4-config") { onConfigChanged(); return; }
+      if (m.kind === "pc4-config") { if (typeof m.revision === "number") rt.configRevision = m.revision; onConfigChanged(); return; }
       if (m.kind === "pc4-evt" && m.event && typeof m.event === "object") onMainEvent(m.event);
     }
 
@@ -372,6 +396,8 @@
       detachClientSub();
       clearLeases();   // 在途 grant 不逐个补 ack：主进程按租约过期保守锁自收
       callMethod(rt.pres, "cancel", ["all"]);
+      callMethod(rt.pres, "dispose");   // H-1：表现层全量收口（观察器/画布/租约表归零）
+      rt.pres = null;
     }
 
     // ---- 生命周期 ----
@@ -401,6 +427,7 @@
           return;
         }
         rt.bootGreetDone = hs.bootGreetDone === true;   // 主进程字段未实现 → false：回退引擎生命周期一次
+        if (typeof hs.revision === "number") rt.configRevision = hs.revision;   // R1-2(b)：configRevision 对账源
         rt.active = true;
         rt.mismatch = false;
         rt.reason = null;
@@ -412,17 +439,19 @@
     function stop(reason) {
       if (!rt.startedOnce) return;   // 幂等：从未 start 直接返回
       var pending = grantedIds();
-      deactivate(str(reason) || "stop");
-      rt.engine = null;   // 引擎弃用；pres/cfgProvider 引用保留供收尾，下次 start 覆盖
-      // 已 granted 未 ack 的在途表现：补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
-      if (rt.client) {
+      /* 已 granted 未 ack 的在途表现：先补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
+       * ——必须在 deactivate 之前取代际（deactivate 会置空 pres）。 */
+      if (rt.client && pending.length) {
+        var genF = presNum("focusGeneration"), genS = presNum("stageGeneration");
         for (var i = 0; i < pending.length; i++) {
           callMethod(rt.client, "pc4Ack", [{
             grantId: pending[i], result: "dropped",
-            focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+            focusGeneration: genF, stageGeneration: genS
           }]);
         }
       }
+      deactivate(str(reason) || "stop");
+      rt.engine = null;   // 引擎弃用；cfgProvider 引用保留供收尾，下次 start 覆盖
     }
     function engineSnapshot() {
       var snap = (rt.active && rt.engine && isFn(rt.engine.snapshot)) ? rt.engine.snapshot() : null;
@@ -437,6 +466,12 @@
 
     return {
       start: start, autoStart: autoStart, stop: stop, engineSnapshot: engineSnapshot,
+      setFocusIdentity: function (part) {   // 桥注入身份（windowKey/focusGeneration/stageGeneration）
+        var p = part && typeof part === "object" ? part : {};
+        if (typeof p.windowKey === "string" && p.windowKey) rt.identity.windowKey = p.windowKey;
+        if (typeof p.focusGeneration === "number" && p.focusGeneration > 0) rt.identity.focusGeneration = p.focusGeneration;
+        if (typeof p.stageGeneration === "number" && p.stageGeneration > 0) rt.identity.stageGeneration = p.stageGeneration;
+      },
       cfgForEngine: cfgForEngine, consent: consent, pumpTick: pumpTick,
       phaseOfStats: phaseOfStats, scanSubmitted: scanSubmitted,
       onBridgeTaskSnapshot: onBridgeTaskSnapshot,

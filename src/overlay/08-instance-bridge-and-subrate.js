@@ -1176,6 +1176,9 @@
      * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
      * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
     var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    /* R1-2：grant 身份计数（windowKey=实例键；focus/stage 代际在沿上递增，经 runtime 镜像主进程对账）。 */
+    var pc4WinKey = "wk-" + pid;
+    var pc4FocusGen = 1, pc4StageGen = 1;
     function pc4PaneReports() {   // 泵确认的焦点会话才喂；返回可上报 sid 或空串
       var sid = instSid || pickedSid || "";
       if (!sid || String(pid).indexOf("selection-side-chat:") === 0 || String(sid).indexOf("sess_subagent_") === 0) return "";
@@ -1197,7 +1200,10 @@
       pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
       try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
       if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
-      if (!hidden) ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      if (!hidden) {
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
+        ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      }
       var modal = panel.classList.contains("open") || morePanel.classList.contains("open") || (typeof subPopOpen === "function" && subPopOpen());
       if (modal !== pc4ModalSeen) { ZU_PC4_RUNTIME.onBridgeActivity({ kind: modal ? "modal" : "input" }); pc4ModalSeen = modal; }   // 关自家浮层视同一次活动
       ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
@@ -1226,7 +1232,9 @@
       var sig = keys.join(",") + "|" + prim;
       if (sig === pc4RosterSig) return;
       pc4RosterSig = sig;
-      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: null });
+      pc4StageGen += 1;   // R1-2：舞台代际真值（协调器 roster.stageGeneration>0 才放 grant）
+      if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ stageGeneration: pc4StageGen });
+      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: pc4StageGen });
     }
     function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
@@ -1257,6 +1265,7 @@
             now: function () { return perfMs(); }
           });
         }
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
         ZU_PC4_RUNTIME.autoStart({ core: ZU_PC4_CORE, client: zuPetClient, lang: lang,
           now: function () { return perfMs(); }, wall: function () { return Date.now(); },
           presentation: pres || undefined,

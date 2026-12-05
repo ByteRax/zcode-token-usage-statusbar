@@ -35,4 +35,4 @@ resume 清全部未决候选并重钳各窗、挂起不累计久坐；navigation
 
 ## 5. 确定性验证
 
-时间/随机全注入（now/wall/rng）；tests/overlay-pet-companion-core.test.cjs 70 例覆盖全部阈值 ±1ms、scenarios.json S01–S12 全序列、grant 生命周期（granted/ack/丢 ack/denied/队列溢出）、resume/navigation、DND 纯表与 purity 沙箱。实现裁决（已测试锁定）：候选池实际 ≤5（每类最新 1）满池逐低保高；通道类 grant 队列溢出拒收不加保守锁；off 档仍发 verified 终态 flavor 清理（事实通道幂等）。
+时间/随机全注入（now/wall/rng）；tests/overlay-pet-companion-core.test.cjs 70 例覆盖全部阈值 ±1ms、scenarios.json S01–S12 全序列、grant 生命周期（granted/ack/丢 ack/denied/队列溢出）、resume/navigation、DND 纯表与 purity 沙箱。实现裁决（已测试锁定）：候选池实际 ≤5（每类最新 1）满池逐低保高；通道类 grant 队列溢出拒收不加保守锁；off 档仍发 verified 终态 flavor 清理（事实通道幂等）；**C7 取舍**——granted 未 ack 的租约 2s 过期即被 sweep 排空队列残项并加保守锁，「气泡已展示但 ack 晚于 2s」会出队且不记冷却（慢轮询偏差为既定取舍，保守锁防重发）；grant 终态句与梦话同受 autoGap 8s/夜窗/保守锁约束（C1/C6）。

@@ -49,7 +49,13 @@ const PC4_LEASES_MAX = 8;                 // maxima.pendingCandidates（防御�
 const PC4_ACKED_MAX = 64;                 // ack 幂等记账上限（FIFO 驱逐）
 const PC4_MIRROR_MAX = 256;               // 逐 sid 镜像表（task/goal 相位）上限
 const PC4_RECENT_MAX = 1024;              // 终态/提交去重表上限（CONTRACT_LOCK §1 终态去重 1024）
-const PC4_GRANT_KINDS = ["work", "idle", "care", "meme"];
+/* R1-2(c)：kind 词表对齐引擎细粒度（05-pet-companion-core 效果词表）；冷却按基类共享
+ * （care 四子类共享 900s；greeting→idle；terminal→work；dream 独立）。 */
+const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
+  "return", "lateNight", "meme", "dream"];
+const PC4_CD_BASE = { work: "work", terminal: "work", idle: "idle", greeting: "idle",
+  care: "care", sedentary: "care", stalled: "care", return: "care", lateNight: "care",
+  meme: "meme", dream: "dream" };
 const PC4_DND_DEF_START = "23:00";        // state-machine.json nightStart/End（quietHours 坏值时回退）
 const PC4_DND_DEF_END = "06:00";
 
@@ -100,7 +106,7 @@ function pc4CreateCoordinator(deps) {
   /* ---- 有界簿记（全部零定时器，惰性 sweep） ---- */
   const leases = new Map();        // grantId → 在途租约（≤8；displayed/dropped/过期后移出）
   const acked = new Map();         // grantId → {kind, result, at}（幂等记账，FIFO ≤64）
-  const kindCd = {};               // kind → {cooldownUntil, lockUntil, lastDisplayAt}
+  const kindCd = {};               // 冷却基类 → {cooldownUntil, lockUntil, lastDisplayAt}（子类共享基类账本）
   let lastGlobalDisplayAt = 0;     // displayed ack 起算的应用级 globalAutoGap 锚点
   let paused = false;              // policy paused（pause 事件；优先于 lateNight 例外）
   const lastFocus = { windowKey: null, focusGeneration: 0, focused: false, visible: false, at: 0 };
@@ -115,7 +121,7 @@ function pc4CreateCoordinator(deps) {
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
-    kindCd[PC4_GRANT_KINDS[i]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
+    kindCd[PC4_CD_BASE[PC4_GRANT_KINDS[i]]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
   }
 
   function kindMinCooldown(kind) {
@@ -139,7 +145,7 @@ function pc4CreateCoordinator(deps) {
   function sweep(t) {
     leases.forEach(function (lease, gid) {
       if (lease.expiresAt < t) {
-        const cd = kindCd[lease.kind] || null;
+        const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
@@ -203,6 +209,19 @@ function pc4CreateCoordinator(deps) {
     return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate() };
   }
 
+  /* R1-3：冻结夜窗（state-machine.json 23:00/06:00，恒生效不随 quietHours.enabled）。
+   * 与配置窗取并集由调用方（nightAt(t) || frozenNightAt(t)）完成；夜段 key=23:00 所在日期。 */
+  function frozenNightAt(t) {
+    const startMin = pc4HmMinutes(PC4_DND_DEF_START);
+    const endMin = pc4HmMinutes(PC4_DND_DEF_END);
+    const dt = new Date(t);
+    const m = dt.getHours() * 60 + dt.getMinutes();
+    const inNight = m >= startMin || m < endMin;   // 跨午夜半开 [23:00,06:00)
+    if (!inNight) return null;
+    const anchor = m < endMin ? new Date(t - 86400000) : dt;
+    return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate(), frozen: true };
+  }
+
   function safeStrOk(s, max) {
     if (typeof s !== "string" || !s.length || s.length > max) return false;
     for (let i = 0; i < s.length; i++) {
@@ -243,16 +262,17 @@ function pc4CreateCoordinator(deps) {
     const snap = readDocSafe();
     if (!snap || typeof snap.revision !== "number" || req.configRevision !== snap.revision) return denyGrant(reply, "config_stale");
     if (!safeStrOk(req.windowKey, 120) || !safeStrOk(req.actorKey, 120)) return denyGrant(reply, "scope");
-    /* DND 夜段：care.lateNight 显式例外每夜 key 一次（pause 已在上方优先拦截）。 */
-    const night = nightAt(t);
+    /* DND 夜段（R1-3）：冻结夜窗 23:00-06:00 恒生效（D2 §4「深夜只允许显式 lateNight」，
+     * 与用户 quietHours 配置窗取并集）；care.lateNight 显式例外每夜 key 一次（pause 优先已拦截）。 */
+    const night = nightAt(t) || frozenNightAt(t);
     if (night) {
-      const lateOk = kind === "care" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
+      const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
       if (!lateOk) return denyGrant(reply, "dnd");
       if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
       nightUsedKey = night.key;   // 例外消费记账：本夜段（起点日期）只此一次
     }
     /* 冷却（displayed 起算）与保守锁取较大者；再过应用级 globalAutoGap。 */
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     const blockUntil = Math.max(cd.cooldownUntil, cd.lockUntil);
     if (t < blockUntil) return denyGrant(reply, "cooldown");
     if (lastGlobalDisplayAt > 0 && t - lastGlobalDisplayAt < PC4_GLOBAL_AUTO_GAP_MS) return denyGrant(reply, "gap");
@@ -269,14 +289,14 @@ function pc4CreateCoordinator(deps) {
   }
 
   function bookDisplay(kind, t) {
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     cd.cooldownUntil = t + kindMinCooldown(kind);
     cd.lastDisplayAt = t;
     lastGlobalDisplayAt = t;
   }
 
   function bookConservativeLock(kind, t) {
-    const cd = kindCd[kind];
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
     if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(kind);
   }
 

@@ -121,14 +121,20 @@
       function hasTopic(e, t) { return isArray(e.topics) && e.topics.indexOf(t) >= 0; }
       function topicStrict(e) { return !topic || hasTopic(e, topic); }
       // 兼容通用池：同 category 且 topics 含 "general" 或同 topic（语言 / 人格仍硬过滤）
+      /* S3：宽池极性护栏——error 场景放宽后不得抽到 success 台词（反之亦然），防「失败庆祝」。 */
+      function polarityClash(e) {
+        if (subtype !== "error" && subtype !== "success") return false;
+        return typeof e.subtype === "string" && e.subtype !== subtype && (e.subtype === "error" || e.subtype === "success");
+      }
       function topicWide(e) { return !topic || hasTopic(e, topic) || hasTopic(e, "general"); }
+      function wideOk(e) { return topicWide(e) && !polarityClash(e); }
 
       var strict = [], wide = [];
       for (var i = 0; i < entries.length; i++) {
         var e = entries[i];
         if (!usable(e)) continue;
         if (topicStrict(e) && (!subtype || e.subtype === subtype)) strict.push(e);
-        if (topicWide(e)) wide.push(e);
+        if (wideOk(e)) wide.push(e);
       }
 
       function minusRecent(pool) {

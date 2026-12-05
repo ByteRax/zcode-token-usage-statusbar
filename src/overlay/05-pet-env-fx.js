@@ -466,10 +466,13 @@ function pc4CreateEnvFx(opts) {
     if ("hidden" in s) state.hidden = s.hidden === true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
-    if (!staticPermanent && !degraded) longStreak = 0;
+    /* F-P2③：长帧计数只在输入真变化时复位——持方（mascot 总拍）逐拍 update 不得清零，
+     * 否则连续长帧阈值永不达成、degraded 不可进入。 */
+    var changed = ("view" in s) || ("scope" in s) || ("busy" in s) || ("reduceMotion" in s) || ("hidden" in s);
+    if (changed && !staticPermanent && !degraded) longStreak = 0;
     parkedForHidden = false;                 // 恢复尝试（隐藏解除后由本调用拉起）
     var active = recomputePlan();
-    rebuildParticlesIfNeeded();
+    if (!staticPermanent) rebuildParticlesIfNeeded();   // F-P2④：恒静态跳过粒子重建
     if (effectiveHidden()) { parkedForHidden = true; return status(); }
     if (!active) { clearLayer(); return status(); }
     if (staticPermanent) { needsStaticRepaint = false; paint(now()); return status(); }

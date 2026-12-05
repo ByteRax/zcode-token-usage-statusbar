@@ -1394,65 +1394,39 @@ test('grant.denied：候选类保守锁且候选留至 TTL；通道类清 awaiti
   }
 });
 
-test('气泡队列 ≤6 溢出拒收：第 7 条 grant 溢出 → cancel、不入队不展示；通道类溢出不加保守锁（实现口径，见裁决请求）', () => {
-  // 全链路攒满 6 条未 ack 展示：stalled/work/lateNight/return/sedentary/meme 各一（五种候选 + work 通道）
-  const h = H({ cfg: { companion: { memeMode: 'enabled' }, care: { lateNight: true } }, wall0: W(2026, 12, 6, 23, 30, 0) });
+test('气泡队列 ≤6 溢出拒收：第 7 条 grant 溢出 → cancel 不展示；C7 租约过期 sweep 排空残项（R2-02 语义更新）', () => {
+  /* C7 后语义：granted 未 ack 的租约 2s 过期即被 sweep 排空（防连续丢 ack 永久占满），
+   * 跨分钟攒队不可达——本用例在同一租约窗内以 7 个不同 messageId 梗连发
+   * （memeUntil 只在 displayed ack 记账，未 ack 前可连泵；梗候选「同类仅最新」由
+   * 逐拍泵发+即时 grant 绕开：上一候选已发 lease，替换不影响在队条目）。 */
+  const h = H({ cfg: { companion: { memeMode: 'enabled' } }, wall0: W(2026, 12, 6, 10, 0, 0) });
   h.roster(['p1']); h.focus(true); h.activity('input');
-  h.task('s1', 'thinking', 1, { progressSupported: true, progressMarker: 'm1' });
-  h.setT(1); h.tick();                                     // night startAt=1、sedentary startAt=0
-  const ping = tt => { h.setT(tt); h.activity('input'); };
-  // —— 前段：保活至 660000，落 stalled（480000）与 lateNight（600001）候选 + work 首窗
-  for (let tt = 60000; tt <= 420000; tt += 60000) ping(tt);
-  ping(480000);
-  h.setT(480000);
-  const fx480 = h.tick();                                  // stalled 候选泵发 + work 首窗（同 tick 两条）
-  assert.equal(speaks(fx480).length, 2, 'stalled 候选泵发 + work 首窗');
-  h.setT(480001); h.evt({ type: 'grant.granted', grantId: 'q1', candidateId: h.reqAt(fx480, 'stalled').meta.requestId });
-  h.setT(480002); h.evt({ type: 'grant.granted', grantId: 'q2', candidateId: h.reqAt(fx480, 'work').meta.requestId });
-  assert.equal(h.snap().queue, 2);
-  ping(540000); ping(600000);
-  h.setT(600001);
-  const fx600 = h.tick();                                  // lateNight 候选 + 泵发（夜段 1+600000）
-  h.setT(600002); h.evt({ type: 'grant.granted', grantId: 'q3', candidateId: h.reqAt(fx600, 'lateNight').meta.requestId });
-  assert.equal(h.snap().queue, 3);
-  ping(660000);
-  // —— 回归 epoch（900001 处 awayDur=180001）→ return 候选
-  h.setT(720000); h.focus(false);
-  h.setT(900001); h.focus(true);
-  h.setT(900002);
-  const fx900 = h.tick();
-  h.setT(900003); h.evt({ type: 'grant.granted', grantId: 'q4', candidateId: h.reqAt(fx900, 'return').meta.requestId });
-  assert.equal(h.snap().queue, 4);
-  // —— 久坐段自 900001 起算 → 2400001 候选
-  for (let tt = 960000; tt <= 2340000; tt += 60000) ping(tt);
-  ping(2400000);
-  h.setT(2400001);
-  const fx2400 = h.tick();
-  h.setT(2400002); h.evt({ type: 'grant.granted', grantId: 'q5', candidateId: h.reqAt(fx2400, 'sedentary').meta.requestId });
-  assert.equal(h.snap().queue, 5);
-  // —— 梗（工作中 attach）→ 6 条在队
-  h.setT(2400100); h.evt({ type: 'submitted.meta', messageId: 'mx', memeId: 'kyun' });
-  h.setT(2400101);
-  const fxm = h.tick();
-  h.setT(2400102);
-  const bfx = h.evt({ type: 'grant.granted', grantId: 'q6', candidateId: h.reqAt(fxm, 'meme').meta.requestId });
-  assert.deepEqual(snap(anims(bfx)).map(a => a.animId), ['meme-prop'], '工作中梗附道具');
-  assert.equal(h.snap().queue, 6, '队列恰满 6');
-  // —— 结束工作 → 闲聊资格成立 → greeting 窗
-  h.setT(2400200); h.task('s1', 'idle', 2);
-  h.setT(2400201); h.tick();
-  assert.ok(h.snap().idle.deadlineInMs !== null, 'greeting 窗 2400201+300000');
-  for (let tt = 2460000; tt <= 5400000; tt += 60000) ping(tt);
-  h.setT(5400201);
-  const fx7 = h.tick();
-  const req7 = h.reqAt(fx7, 'greeting');
-  h.setT(5400202);
-  const ofx = h.evt({ type: 'grant.granted', grantId: 'q7', candidateId: req7.meta.requestId });
-  assert.deepEqual(snap(ofx), [{ effect: 'cancel', scope: 'grant:' + req7.meta.requestId }], '溢出拒收：仅 cancel 效果');
-  assert.deepEqual(bubbles(ofx), [], '不展示');
-  assert.equal(h.snap().queue, 6, '队列不超 6');
-  assert.equal(h.snap().idle.deadlineInMs, null, 'greeting 通道的 awaiting 已被溢出收口清除断言（deadline 已在到期发言时消费）');
-  assert.equal(h.snap().cooldowns.locks.greeting, undefined, '通道类溢出不加保守锁（实现口径 → 裁决请求）');
+  let t = 1;
+  const rids = [];
+  for (let k = 1; k <= 7; k++) {
+    h.setT(t); h.evt({ type: 'submitted.meta', messageId: 'm' + k, memeId: 'doge' });
+    h.setT(t + 50);
+    const fx = h.tick();
+    const req = h.reqAt(fx, 'meme');
+    assert.ok(req, '第 ' + k + ' 条梗泵发');
+    rids.push(req.meta.requestId);
+    h.setT(t + 100);
+    const g = h.evt({ type: 'grant.granted', grantId: 'g' + k, candidateId: req.meta.requestId });
+    if (k <= 6) {
+      assert.equal(h.snap().queue, k, '前 6 条依次入队');
+    } else {
+      assert.deepEqual(snap(g), [{ effect: 'cancel', scope: 'grant:' + req.meta.requestId }], '第 7 条溢出仅 cancel');
+      assert.deepEqual(bubbles(g), [], '溢出不展示');
+      assert.equal(h.snap().queue, 6, '队列不超 6');
+      assert.ok((h.snap().cooldowns.locks.meme || 0) > 0, '梗类溢出带保守锁（候选在场）');
+    }
+    t += 100;
+  }
+  assert.ok(t - 1 < 2000, '7 条 grant 全部落在首条租约 2s 窗内（前提自检）');
+  // C7：租约过期 → sweep 排空全部残项，队列归零；梗保守锁仍在（防紧循环重发）
+  h.setT(t + 3000); h.tick();
+  assert.equal(h.snap().queue, 0, '租约过期 sweep 排空残项（C7）');
+  assert.ok((h.snap().cooldowns.locks.meme || 0) > 0, '过期租约保守锁仍在');
 });
 
 test('globalAutoGap 8000：从实际展示起算且跨类共享，±1ms；deadline 保留延后（不重采样）', () => {

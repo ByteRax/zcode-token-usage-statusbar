@@ -315,26 +315,29 @@ test('pc4 coord: DND 夜段 [23:00,06:00) 拦截；lateNight 例外每夜 key �
 
   const h2 = makeCoord({ clock: makeClock(NIGHT), doc: { care: { lateNight: true } } });
   await h2.seedGrantEnv();
-  const care1 = await h2.call('pet-lib-pc4-grant', h2.grantReq('care'));
-  assert.equal(care1.ok, true, 'lateNight=true 夜段例外放行一次');
+  const care1 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.equal(care1.ok, true, 'lateNight=true 夜段例外放行一次（kind 精确 lateNight，R1-2c 词表）');
   await h2.call('pet-lib-pc4-ack', { grantId: care1.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
   h2.clock.advance(16 * 60000);   // 23:46：关怀冷却 15min 已过、仍在同一夜段
-  const care2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('care'));
+  const care2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
   assert.deepEqual([care2.ok, care2.reason], [false, 'night_used'], '例外每夜 key（23:00 所在日期）只一次');
 
   const h3 = makeCoord({ clock: makeClock(NIGHT), doc: { care: { lateNight: true } } });
   await h3.seedGrantEnv();
   await h3.call('pet-lib-pc4-event', { event: { type: 'pause', paused: true } });
-  const carePaused = await h3.call('pet-lib-pc4-grant', h3.grantReq('care'));
+  const carePaused = await h3.call('pet-lib-pc4-grant', h3.grantReq('lateNight'));
   assert.deepEqual([carePaused.ok, carePaused.reason], [false, 'paused'], 'pause 优先于 lateNight 例外');
   await h3.call('pet-lib-pc4-event', { event: { type: 'pause', paused: false } });
-  const careResumed = await h3.call('pet-lib-pc4-grant', h3.grantReq('care'));
+  const careResumed = await h3.call('pet-lib-pc4-grant', h3.grantReq('lateNight'));
   assert.equal(careResumed.ok, true, 'pause 解除后例外可用');
 
+  /* R1-3：冻结夜窗 23:00-06:00 恒生效——quietHours.enabled=false 不解除深夜静默（与配置窗取并集）。 */
   const h4 = makeCoord({ clock: makeClock(NIGHT), doc: [{ care: { lateNight: true } }, { quietHours: { enabled: false, start: '23:00', end: '06:00' } }] });
   await h4.seedGrantEnv();
   const workDndOff = await h4.call('pet-lib-pc4-grant', h4.grantReq('work'));
-  assert.equal(workDndOff.ok, true, 'quietHours.enabled=false = DND 关闭（夜段不拦）');
+  assert.deepEqual([workDndOff.ok, workDndOff.reason], [false, 'dnd'], 'quietHours.enabled=false 仍拦（冻结夜窗恒静默）');
+  const lateOff = await h4.call('pet-lib-pc4-grant', h4.grantReq('lateNight'));
+  assert.equal(lateOff.ok, true, '冻结夜窗内 lateNight 例外照常可用');
 
   const h5 = makeCoord({ clock: makeClock(DAY), doc: { care: { lateNight: false } } });
   await h5.seedGrantEnv();

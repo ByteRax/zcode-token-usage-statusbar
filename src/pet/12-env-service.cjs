@@ -414,10 +414,16 @@ function pc4CreateWeatherService(deps) {
     log("pc4 weather: city cleared, epoch", epoch);
   }
 
-  /* 撤权检测：显式 consent === false 才触发清理；缺省/undefined 只作零网络门。 */
+  /* 授权位（R1-1 修复）：显式 consent === false 触发清理并复位 authorized（撤权后能力位归零，
+   * 旧实现只清数据不清位 → 撤权后缺省请求仍可联网，D4「req.consent !== true 一律零网络」被绕过）。
+   * 各 action 的网络门一律按「当次 req.consent === true」判定（见 613/659/668/712 四门）。 */
   function syncAuth(req) {
-    if (req.consent === false && authorized) revoke();
-    else if (req.consent === true) authorized = true;
+    if (req.consent === false) {
+      if (authorized) revoke();
+      authorized = false;
+    } else if (req.consent === true) {
+      authorized = true;
+    }
   }
 
   /* 自动刷新武装条件（D4）：城市已选 + consent + auto + 应用可见。 */
@@ -610,7 +616,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionGet(reqId, req) {
     syncAuth(req);
-    if (!authorized) {
+    if (req.consent !== true) {   // R1-1：授权门按当次请求判定（非「曾授权过」）
       return Promise.resolve({
         ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
         authorized: false, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
@@ -656,7 +662,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionSearch(reqId, req) {
     syncAuth(req);
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (typeof req.query !== "string") return Promise.resolve(errResult(reqId, "invalid", null, null));
     const q = req.query.trim();
     if (!q || Array.from(q).length > PC4_WEATHER_QUERY_MAX_CP) return Promise.resolve(errResult(reqId, "invalid", null, null));
@@ -665,7 +671,7 @@ function pc4CreateWeatherService(deps) {
 
   function actionSelect(reqId, req) {
     syncAuth(req);
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (req.placeId === null) {
       clearCity();
       persistCitySafe(null);   // 清空城市真实写 null（V2 doc 同步）
@@ -709,7 +715,7 @@ function pc4CreateWeatherService(deps) {
         placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
     }
-    if (!authorized) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
     if (!selected) return Promise.resolve(errResult(reqId, "no_place", null, null));
     return serveOrFetch(reqId);
   }

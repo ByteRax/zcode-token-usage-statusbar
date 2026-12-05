@@ -118,6 +118,34 @@ test("attribution 常量冻结、应用级单例在场（coordinator typeof 探�
   assert.equal(g.snapshot, null);
 });
 
+/* ---------- R1-1 回归：授权→撤权→缺省/consent:false 再请求一律零网络 ---------- */
+
+test("R1-1 授权门按当次请求判定：撤权后缺省/consent:false 的 search/get/select/refresh 零联网", async () => {
+  const h = makeSvc({ https: geoAndWx(function () { return beijingGeo(); }, function () { return bytesOf(forecastJson()); }) });
+  const before = function () { return urlCount(h.state.urls, "geocoding") + urlCount(h.state.urls, "forecast"); };
+  const { select } = await searchAndSelect(h);
+  assert.equal(select.ok, true, "授权选中成立");
+  const afterAuth = before();
+  assert.ok(afterAuth >= 1, "授权期确实联网（前置成立）");
+  // 撤权：显式 consent:false（清理缓存/停自动）
+  await handle(h.svc, "weather-search", { consent: false, query: "北京" });
+  h.state.urls.length = 0;
+  // 撤权后：缺省 consent 字段
+  const g1 = await handle(h.svc, "weather-get", { city: { placeId: "1", city: "北京", admin1: "北京市", countryCode: "CN" } });
+  assert.equal(g1.authorized, false, "get 缺省 → unauthorized");
+  const s2 = await handle(h.svc, "weather-search", { query: "北京" });
+  assert.deepEqual([s2.ok, s2.error], [false, "consent_required"], "search 缺省 → consent_required");
+  const sel2 = await handle(h.svc, "weather-select", { placeId: "1" });
+  assert.deepEqual([sel2.ok, sel2.error], [false, "consent_required"], "select 缺省 → consent_required");
+  const r2 = await handle(h.svc, "weather-refresh", { mode: "manual" });
+  assert.deepEqual([r2.ok, r2.error], [false, "consent_required"], "refresh 缺省 → consent_required");
+  // 撤权后：显式 consent:false 同样零网络
+  const s3 = await handle(h.svc, "weather-search", { consent: false, query: "上海" });
+  assert.deepEqual([s3.ok, s3.error], [false, "consent_required"], "search consent:false → consent_required");
+  assert.equal(before(), 0, "撤权后四动作零联网（R1-1 P0 回归锁）");
+  h.svc.dispose();
+});
+
 /* ---------- 白名单 ---------- */
 
 test("白名单硬门：只发两个冻结端点、固定路径与参数；route 拒绝其它 host/路径（真实 petAssertAllowedUrl）", async () => {
