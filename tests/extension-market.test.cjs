@@ -514,7 +514,9 @@ test("[MC-EXT-06] 18 个动作：白名单校验与正常路径", async () => {
     assert.equal(setCred.ok, true);
     assert.deepEqual(setCred.data, { hasKey: true });
     const credRaw = fs.readFileSync(h.credentialPath);
-    assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "凭据文件权限 0600");
+    // 0600 是 POSIX 权限位语义；Windows 上 mode 只跟随只读属性（带写位的 chmod 一律显示 0o666、不带的显示 0o444，
+// 实测），没有 0600 可言——私有性由运行目录 ACL 继承承担，不断言
+    if (process.platform !== "win32") assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "凭据文件权限 0600");
     assert.deepEqual(JSON.parse(credRaw.toString("utf8")), { jin10_token: "abcd12345" });
     assert.equal((await act({ action: "credential.set", token: "short" })).error.code, "invalid-input", "8..256 之外拒绝");
     const settingsProj = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
@@ -1285,17 +1287,20 @@ test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同�
     const saved = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
     assert.equal(saved.future_key && saved.future_key.keep, true, "不认识的键原样保留");
     assert.equal(saved.market_color_mode, "intl");
-    // 真写失败：运行目录改成只读，锁文件建不出来（EACCES，不是 EEXIST）
-    fs.chmodSync(h.runtimeDir, 0o500);
+    // 真写失败：POSIX 把运行目录改成只读（锁文件建不出来，EACCES，不是 EEXIST）；Windows 上目录 chmod 不阻止
+    // 建文件（实测 0o500 的目录里照常建出文件），等价注入是把配置文件设成只读属性——原子写的 rename 覆盖报 EPERM
+    const posix = process.platform !== "win32";
+    if (posix) fs.chmodSync(h.runtimeDir, 0o500); else fs.chmodSync(cfgFile, 0o444);
     let r = null;
     try {
       r = await act({ action: "settings.update", values: { market_color_mode: "cn" } });
     } finally {
-      fs.chmodSync(h.runtimeDir, 0o700);
+      if (posix) fs.chmodSync(h.runtimeDir, 0o700); else fs.chmodSync(cfgFile, 0o600);
     }
     assert.equal(r && r.ok, false, "写失败回结构化错误");
     assert.equal(typeof r.error, "string");
     assert.equal(JSON.parse(fs.readFileSync(cfgFile, "utf8")).market_color_mode, "intl", "失败的写入没有落盘");
+    assert.deepEqual(fs.readdirSync(h.runtimeDir).filter((n) => /\.(?:tmp\..*|lock)$/.test(n)), [], "失败的写入不留临时文件与锁文件");
     // 对照组：目录恢复可写后同一动作成功
     assert.equal((await act({ action: "settings.update", values: { market_color_mode: "cn" } })).ok, true);
   } finally {
@@ -1305,7 +1310,7 @@ test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同�
   }
 });
 
-test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0600", { timeout: 10000 }, async () => {
+test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0600", { timeout: 10000, skip: process.platform === "win32" && "Windows 无 POSIX 权限位：mode 只跟随只读属性（带写位的 chmod 一律显示 0o666），没有可放宽再收回的 0600" }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   h.writeCredentialFile(TOKEN);
   fs.chmodSync(h.credentialPath, 0o644);

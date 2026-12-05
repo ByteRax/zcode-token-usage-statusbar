@@ -447,8 +447,10 @@ test("原型键安全：文件里的 __proto__ 自有键不改读取结果，写
 
 test("statusAlive：无权限向它发信号的进程（EPERM）算活着", { timeout: 5000 }, async () => {
   const dir = tmp();
-  // pid 1 恒存在：普通用户对它 process.kill(pid, 0) 得 EPERM（root 下直接成功，两种情况都该判「活着」）
-  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: 1, module: { enabled: false, state: "disabled" }, engine: { state: "", reason: null }, providers: [], credentialSet: false }));
+  // 「恒存在但普通用户无权向它发信号」的进程：POSIX 是 pid 1，process.kill(pid, 0) 得 EPERM（root 下直接成功，
+  // 两种情况都该判「活着」）。Windows 上 pid 1 不存在（ESRCH），等价物是 System 进程 pid 4（OpenProcess 被拒 → EPERM）。
+  const protectedPid = process.platform === "win32" ? 4 : 1;
+  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: protectedPid, module: { enabled: false, state: "disabled" }, engine: { state: "", reason: null }, providers: [], credentialSet: false }));
   const env = makeEnv({ dir });
   await env.call({ action: "market-config-get" });
   assert.equal(resultOf(env).statusAlive, true);
