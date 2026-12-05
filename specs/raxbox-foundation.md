@@ -399,6 +399,43 @@ WB 逐请求接线（I02/I12）：
 - legacy 并存：`--host workbuddy now`（legacy 渲染链）与 usage-v1 同进程共存，
   双出口互不影响。
 
+### 3.6 S07（Phase II）：功能生命周期、依赖棘轮与诚实阻塞清单
+
+功能生命周期（Q11/Q12）：
+
+- evSpeed 速率功能的真实用户入口落地：「ZCode 增强」分区新增 `.zu-ev-speed` 开关行
+  （06 分片 settingRow；09 分片回填读 localStorage `zusage3.evSpeed`——与 wire optIn
+  同一解析、损坏 JSON 安全回 false；点击委托写偏好并即刻生效：关闭经
+  `ZUsageEventReducerWire.detachAll()` 全量回收，开启由下次 store 绑定自动挂载）。
+  静态钉三处（tests/overlay-ev-speed-setting.test.cjs）+ 偏好写入形态镜像测试。
+- 功能生命周期由 wire 模块既有 API 承载（ensure/liveRateFor/stats/detachAll 即
+  start/consume/status/stop）——**不新建空壳 registry 抽象**（工作包红线：无真实
+  UI/消费者不建大组件库）。真机视觉验收（opt-in 下主 chip 实显归约器速率、与
+  legacy 读数手感差异）**待部署授权批**：本轮不含真实客户端部署，功能语义由
+  切片/静态钉测试锁定，BLOCKED 项如实记录。
+
+依赖棘轮（Q13）：
+
+- test_dependency_gate 新增**门 4**：事件归约器区域依赖棘轮——core 禁
+  sqlite3/localStorage/DOM/定时器/网络；wire 禁 sqlite3/DOM/定时器/网络（localStorage
+  仅 optIn 读取显式允许）；单 IIFE 结构棘轮（顶层零副作用）。负用例：任何禁区词
+  出现即红（变异插入违禁调用必红）。
+- `scripts/check_all.py` 预检链纳入 `sync_workbuddy_plugin.py --check`（S06 R2-B
+  实证的内容漂移逃逸口闭合）；test_check_all 计数/列表钉同步。
+
+诚实阻塞与部分（不得以模拟冒充）：
+
+- Q14：Python 3.8 **运行时**实测本机不可得（仅 3.13/3.14；ast 语法门为等价替代，
+  与仓库既有声明一致）——BLOCKED；Windows/Linux/mac Intel 平台矩阵无实机——
+  以每日 04:00 schedule CI（main 四平台）为后验证据源，当前 SHA 待下次日程。
+- Q15：安装/升级/卸载沙箱实跑依赖既有安装链套件（全量内），独立沙箱安装实跑
+  本轮未执行——PARTIAL。
+- Q16：30–60 分钟多会话/多 Goal 真机压测与 5 轮 A/B 需隔离实机与授权窗口——
+  BLOCKED（不以上一轮 FULL PASS 或 fixture 冒充）。
+- Q17：check_all 看门狗/互斥/进程树守护在本轮两次全量中实际运行——PASS。
+- Q18：远端完整 CI 为 schedule-only（每日 04:00，仅 main）——当前 SHA 的远端
+  全量结论按里程碑补验机制后验；required checks/reviews 均无（保护配置实证）。
+
 ## 4. 数据、事件与统计契约（P04 实施）
 
 

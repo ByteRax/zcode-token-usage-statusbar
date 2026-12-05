@@ -219,6 +219,50 @@ class Gate2TemplateDependencyTests(unittest.TestCase):
                          "模板触达 zusage.registry 之外的表面（新表面须显式登记）")
 
 
+# ---------- 门 4 常量（S07：事件归约器区域依赖棘轮，specs/raxbox-foundation.md §3.6） ----------
+GATE4_CORE = REPO / "src" / "overlay" / "05-event-reducer-core.js"
+GATE4_WIRE = REPO / "src" / "overlay" / "05-event-reducer-wire.js"
+GATE4_FORBIDDEN_CORE = ("sqlite3", "localStorage", "document", "setTimeout",
+                        "setInterval", "fetch", "XMLHttpRequest", "require(")
+GATE4_FORBIDDEN_WIRE = ("sqlite3", "document", "setTimeout", "setInterval",
+                        "fetch", "XMLHttpRequest", "require(")
+
+
+class Gate4EventReducerDependencyTests(unittest.TestCase):
+    """门 4：事件归约器区域依赖棘轮（S07 Q13）。core=纯逻辑（无存储/DOM/定时器/网络）；
+    wire=只允许 localStorage（optIn 读取）与注入式订阅（store.subscribe），禁止
+    sqlite/定时器/DOM 写/网络。负用例（沙箱变异插入违禁调用）由
+    tests/overlay-ev-speed-setting.test.cjs 的静态钉与该门的负例共同承担。"""
+
+    def _source(self, path):
+        return path.read_text(encoding="utf-8")
+
+    def test_gate4_core_forbidden_surfaces(self):
+        core = self._source(GATE4_CORE)
+        lowered = core.lower()
+        for word in GATE4_FORBIDDEN_CORE:
+            self.assertNotIn(word.lower(), lowered,
+                             "归约器 core 出现禁区 %r（纯逻辑层不得触存储/DOM/定时器/网络）" % word)
+
+    def test_gate4_wire_forbidden_surfaces(self):
+        wire = self._source(GATE4_WIRE)
+        lowered = wire.lower()
+        for word in GATE4_FORBIDDEN_WIRE:
+            self.assertNotIn(word.lower(), lowered,
+                             "wire 出现禁区 %r（旁路层只允许注入订阅与 optIn 的 localStorage 读）" % word)
+        self.assertIn("localStorage", wire, "wire 的 optIn 读取面应显式使用 localStorage")
+
+    def test_gate4_top_level_single_iife(self):
+        # 顶层零副作用结构棘轮：整文件恰为单个 IIFE 包裹（(function ... )(); 形态），
+        # 除包裹外无其他顶层语句
+        for path in (GATE4_CORE, GATE4_WIRE):
+            src = self._source(path).strip()
+            while src.startswith("/*"):   # 头注释块不参与结构判定
+                src = src[src.index("*/", 2) + 2:].strip()
+            self.assertTrue(src.startswith("(function"), "%s 顶层应以单 IIFE 开头" % path.name)
+            self.assertTrue(src.endswith("})();"), "%s 顶层应以单 IIFE 结尾" % path.name)
+
+
 class _Gate3Base(unittest.TestCase):
     """门 3 公共隔离层（test_cross_host_contract.BaseHostTestCase 同款手法）。"""
 

@@ -644,8 +644,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        # 主干 3 条（sync_plugin 内含六个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
+        # 主干 4 条（sync_plugin 内含六个构建校验、WB 插件副本一致性、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 5)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
         # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
@@ -759,7 +759,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         sync, = [call for call in calls if "sync_plugin.py" in call]
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
-        self.assertEqual([c[3] for c in check_all.consistency_commands()], ["sync_plugin", "check_ui_consistency", "ui_lab_build"])
+        self.assertEqual([c[3] for c in check_all.consistency_commands()],
+                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build"])
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
