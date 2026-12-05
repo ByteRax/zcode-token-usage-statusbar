@@ -1,6 +1,6 @@
 /* src/overlay/05-pet-quota-core.js —— 额度情绪适配纯函数层（Pet 3.0 · 角色 E，specs/smart-pet-quota-notify.md §1）。
  * 顶层零副作用：只有 var/function 声明与纯数据；不触 DOM/window/定时器。数据只来自调用方传入的
- * quota-client entryView——windows.*.percent 统一是已用口径（.zcode/rules/quota.md L30/L64），
+ * quota-client entryView——windows.*.percent 统一是已用口径（docs/rules/quota.md），
  * remaining 只作显示补数；chip 的档位色/主窗逻辑完全不消费本分片（两条刻度并存不互替）。
  * 六档 = [0,20)[20,40)[40,60)[60,80)[80,100)[100,+∞)（interfaces §8 冻结）。NaN/负数/不可用
  * 一律不落 0 或 100 档（工作包 04-SERVICES §1、review R12）。

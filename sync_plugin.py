@@ -77,7 +77,7 @@ PLUGIN_ONLY_FILES = (
     "skills/zcode-token-usage/SKILL.md",
 )
 
-# 派生清单契约（对应 .zcode/rules/install-release.md §1 的 6 处登记点）：
+# 派生清单契约（对应 docs/rules/install-release.md §1 的 6 处登记点）：
 # - install.py 独立链运行目录：与 FILES 相同（独立链的 MCP 也从运行目录跑 usage_mcp.py）
 STANDALONE_RUNTIME_FILES = tuple(FILES)
 # - overlay_install.py 插件链运行目录：FILES 去掉从插件目录直跑的 usage_mcp.py

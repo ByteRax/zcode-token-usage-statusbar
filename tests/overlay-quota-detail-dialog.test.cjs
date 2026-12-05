@@ -55,7 +55,7 @@ function setConnected(el, on) { el.isConnected = on; for (const c of el.children
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase();
-    /* 回链字段不可枚举：assert 失败时 Node 会全深度 inspect 两侧再跑差分，可枚举的 children / parentElement 回链会让输出指数膨胀（.zcode/rules/tests.md「失败断言的差分炸弹」） */
+    /* 回链字段不可枚举：assert 失败时 Node 会全深度 inspect 两侧再跑差分，可枚举的 children / parentElement 回链会让输出指数膨胀（docs/rules/tests.md「失败断言的差分炸弹」） */
     Object.defineProperty(this, 'children', { value: [], writable: true, configurable: true });
     Object.defineProperty(this, 'parentElement', { value: null, writable: true, configurable: true });
     this._class = new Set();

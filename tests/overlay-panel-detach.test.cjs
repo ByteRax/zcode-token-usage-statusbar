@@ -3,7 +3,7 @@
  * ⚙ 设置面板「关闭态脱离文档」契约（specs/settings-center-v2.md §4 关闭态脱离文档）整源行为回归。
  * 面板只在打开期间是文档节点：创建后与每次关闭后整树脱离 body，打开瞬间由 openSettings 挂回，
  * 关闭（✕ / Esc / 移动外点 / toggle / dispose）在摘 .open 的同一处整树摘离；监听只绑一次。
- * 夹具为 overlay-settings-center-e2e 同款整源 VM harness（纪律见 .zcode/rules/tests.md §2：
+ * 夹具为 overlay-settings-center-e2e 同款整源 VM harness（纪律见 docs/rules/tests.md §2：
  * Element 暴露、performance.now 冻结为 0、回链不可枚举防差分炸弹）。
  */
 const test = require('node:test');

@@ -14,11 +14,10 @@ mobile-relay-diag.json
 !.zcode/skills/zcode-github-release/
 !.zcode/skills/zcode-issue-pr-resolver/
 !.zcode/skills/zcode-review-fix-merge/
-!.zcode/skills/zcode-prd-to-spec/
+!.zcode/skills/zcode-prd-delivery/
 !.zcode/skills/zcode-health-review/
 !.zcode/skills/source-feature-adaptation/
 !.zcode/skills/distill-project-memory/
-!.zcode/rules/
 !.zcode/agents/
 config.json
 enhance-provider.json

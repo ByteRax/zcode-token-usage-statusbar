@@ -27,10 +27,8 @@
 > ZCode 库位置并非固定取上表默认值，而是四层解析：`ZCODE_SESSION_DB_PATH`/`ZCODE_SESSION_DB`
 > env（双别名，空值弃用整个来源）→ `~/.zcode/cli/config.json` 的 `storage.sessionDbPath` →
 > `setting.json` 的 `dataBaseDir`/`ZCODE_DATA_BASE_DIR`（迁移目录库存在且写入新鲜度不落后
-> HOME 默认库才采纳）→ HOME 默认。另有 `hosts.zcode.db_path` 显式覆盖叠于四层之上
-> （[specs/db-path-config-override.md](../specs/db-path-config-override.md)）。
-> `zusage` / `token_rate` / 桌面主桥三端同序同源，
-> 细则见 [specs/db-path-stale-arbitration.md](../specs/db-path-stale-arbitration.md)。
+> HOME 默认库才采纳）→ HOME 默认。另有 `hosts.zcode.db_path` 显式覆盖叠于四层之上。
+> `zusage` / `token_rate` / 桌面主桥三端同序同源。
 
 能力由 `zusage.HOST_CAPS` 声明，随快照的 `caps` 字段下发，
 消费端按能力决定展示什么，**不会把「取不到的 0」当成真实值**。
@@ -124,8 +122,7 @@ agent 跟随读 WorkBuddy 库（清单 `mcpServers.env` 的 `ZUSAGE_HOST=workbud
 - **读盘缓存**：正文解析结果按 `(path, mtime_ns, size, ino, dev)` 记住（LRU 有界，
   条目数与粗粒度体积双上限），目录清单带子目录 mtime 哨兵跨帧复用——文件未变的
   刷新帧零正文打开，文件增删/截断/替换（含同 size 同 mtime 换 inode）下一拍只重读
-  必要文件。契约与验收见 [specs/workbuddy-transcript-cache.md](
-  ../specs/workbuddy-transcript-cache.md)。
+  必要文件。
 
 ### 预估费用
 
@@ -346,5 +343,4 @@ python scripts/install_workbuddy_plugin.py  # 重新部署到 WorkBuddy 缓存
 - 逐问速率行（`token_rate.py`）依赖逐请求 token 与耗时，WorkBuddy 不适用。
 - 桌面主桥（`inject-main.cjs`）的库文件监听与写入判断跟随解析后的库位置：`hosts.zcode.db_path`
   覆盖同样作用于 `dbFile()` / `dbDir()` / `dbStamp()` / `watchDb()`（按覆盖库文件名及其
-  `-wal`/`-shm` 计戳监听，与 zusage / token_rate 三端同源，见
-  [specs/db-path-config-override.md](../specs/db-path-config-override.md) 规则 7）。
+  `-wal`/`-shm` 计戳监听，与 zusage / token_rate 三端同源）。

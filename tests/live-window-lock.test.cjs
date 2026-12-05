@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
 const { createLiveWindowLock } = require('./helpers/live-window-lock.cjs');
 
-/* 连真机套件互斥锁的单元测试（.zcode/rules/tests.md §4）：用临时目录里的独立锁路径检验判定、接管与互斥，
+/* 连真机套件互斥锁的单元测试（docs/rules/tests.md §4）：用临时目录里的独立锁路径检验判定、接管与互斥，
  * 不碰两个几何套件在用的真实锁。独立审查先后指出过三个边界：陈旧锁删不掉时不能空转（且空转回归必须变红，
  * 不能挂死）；两个等待者同时判为陈旧时后到者不能误删别人刚建的新锁（接管必须先拿接管锁再重新判定）；
  * Windows 上 PID 复用频繁，崩溃遗留的锁不能因为 PID 被别的进程占用而被当成活锁。 */
