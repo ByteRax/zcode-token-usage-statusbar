@@ -187,7 +187,7 @@ HostContext（不可变）：
 - `class HostContext`：`__slots__` 全字段，构造后禁改（写属性抛 `AttributeError`）。
   字段：`data_host_id`（注册表精确 id）、`agent_id`（AGENT_* 常量或 "cli"）、
   `machine_id`（sha256(hostname + 固定盐)[:16] 十六进制——不透明派生 token，不落
-  主机名/硬件序列号/路径明文）、`host_instance_id`（`"inst-" + uuid4().hex[:16]`，
+  主机名/硬件序列号/路径明文）、`host_instance_id`（`"inst-" + os.urandom(8).hex()`，
   进程内唯一，不承诺跨重启）、`profile_id`（显式传入 str 或 None）、
   `scope_limited`（profile 为 None 时 True——不发明跨账号身份）、
   `generation`（进程内单调计数 int，运行/流代际，不等于持久实例）。
@@ -203,10 +203,13 @@ HostContext（不可变）：
   降级分离）；失败按因分类抛（文件不存在 → `FileNotFoundError`、锁定/损坏 →
   `sqlite3.Error` 原样、URI 不可表达 → OSError/ValueError 同 `_ro_db_uri` 契约）。
   新路径绝不静默读另一个库、绝不新建库。
-- `open_context(context)` → `ReadSession`：capability gate 通过后经 `_adapter_open`
-  打开 strict 连接；`get_usage(query)`/`close()`（幂等，close 经 finally 保证）。
-  query 显式 scope：`since_ms`/`until_ms`（半开 [since,until)）与 `limit`
-  （默认 200、上限 1000，越界 ValueError）。
+- `open_context(context)` → `ReadSession`：capability gate 白名单放行
+  （supported/partial/experimental；unknown/unsupported 拒绝）后按注册表条目打开
+  strict 连接——内置条目走 `strict_reader` 工厂，仅 reader 的适配器（如 fake）走
+  `reader` 后统一补 `PRAGMA query_only = ON`；`get_usage(query)`/`close()`（幂等，
+  open 成功后的关闭由调用方 finally 保证——`usage_v1_query` 即此形态）。
+  query 显式 scope：`since_ms`/`until_ms`（半开 [since,until)，≤2^63-1 否则
+  ValueError）与 `limit`（默认 200、上限 1000，越界 ValueError）。
 
 五态能力（C04）：
 

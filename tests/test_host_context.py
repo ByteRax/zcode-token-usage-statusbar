@@ -223,10 +223,21 @@ class UsageV1QueryTests(HostContextBase):
             zusage.usage_v1_query(ctx, {"since_ms": 100, "until_ms": 100})
         with self.assertRaises(ValueError):
             zusage.usage_v1_query(ctx, {"limit": True})
+        # SQLite INTEGER 上限：越界必须 ValueError（不得 OverflowError 裸穿）
+        with self.assertRaises(ValueError):
+            zusage.usage_v1_query(ctx, {"until_ms": 1 << 63})
+        with self.assertRaises(ValueError):
+            zusage.usage_v1_query(ctx, {"since_ms": -5})
         closed = zusage.open_context(ctx)
         closed.close()
         with self.assertRaises(ValueError):
             closed.get_usage()
+
+    def test_strict_factory_pragma_direct(self):
+        # strict 工厂自身的 query_only 契约直断言（不依赖 ReadSession 二次钳制兜底）
+        con = zusage._zcode_reader_strict()
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("PRAGMA query_only").fetchone()[0], 1)
 
     def test_capability_gate_refuses_unknown(self):
         zusage.registry_register(fake_reader_mod.FAKE_HOST_ID,
@@ -398,6 +409,47 @@ class UsageV1CliTests(HostContextBase):
         with redirect_stdout(out):
             zusage.main(["now"])
         self.assertIn("output 300", out.getvalue())
+
+    def test_cli_window_filter_really_applies(self):
+        # R1 BLOCKER 回归锁：CLI 连字符 flag 必须真的落进 SQL 窗口（键名错位时
+        # 这里会拿到全量行且回显 null）
+        import json
+        code, text = self._run_cli(
+            ["--since-ms", str(_NOW - 15_000), "--until-ms", str(_NOW)])
+        self.assertEqual(code, 0)
+        payload = json.loads(text)
+        self.assertEqual({r["id"] for r in payload["rows"]}, {"req-2"})
+        self.assertEqual(payload["query"]["since_ms"], _NOW - 15_000)
+        self.assertEqual(payload["query"]["until_ms"], _NOW)
+        # 零行窗口：空窗与错误必须可区分（此前键名错位时此探针返回全量行 exit 0）
+        code2, text2 = self._run_cli(["--since-ms", "0", "--until-ms", "1"])
+        self.assertEqual(code2, 0)
+        self.assertEqual(json.loads(text2)["rows"], [])
+
+    def test_cli_overflow_and_negative_exit_2(self):
+        import json
+        code, text = self._run_cli(["--until-ms", str(1 << 63)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(text)["error"]["code"], "INVALID_REQUEST")
+        code2, text2 = self._run_cli(["--since-ms", "-5"])
+        self.assertEqual(code2, 2)
+        self.assertEqual(json.loads(text2)["error"]["code"], "INVALID_REQUEST")
+
+    def test_cli_capability_gate_refusal(self):
+        # CLI 级 gate 拒绝：已注册宿主 + unknown 能力 → exit 2 JSON（非 HostContext
+        # 构造错误的 UNSUPPORTED_HOST 路径）
+        import json
+        patch = mock.patch.object(
+            zusage, "adapter_capabilities",
+            side_effect=lambda hid: {"host_id": hid, "data_read": "unknown",
+                                     "reason": "mutation: gate removed",
+                                     "observed_at_ms": 0, "health": "unknown",
+                                     "permission": "unknown"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        code, text = self._run_cli(["--host", "zcode"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(text)["error"]["code"], "INVALID_REQUEST")
 
 
 if __name__ == "__main__":

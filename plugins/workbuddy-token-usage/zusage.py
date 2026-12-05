@@ -699,6 +699,11 @@ class HostContext:
         profile = profile_id.strip() if isinstance(profile_id, str) else None
         if profile is not None and not 0 < len(profile) <= 128:
             raise ValueError("HostContext: profile_id must be 1..128 chars")
+        for name, value in (("machine_id", machine_id),
+                            ("host_instance_id", host_instance_id)):
+            if value is not None and (not isinstance(value, str)
+                                      or not 0 < len(value) <= 128):
+                raise ValueError(f"HostContext: {name} must be 1..128 chars")
         set_ = object.__setattr__
         set_(self, "data_host_id", host)
         set_(self, "agent_id", agent)
@@ -767,11 +772,13 @@ def _open_ro_strict(path, probe):
     if not path.exists():
         raise FileNotFoundError(f"database not found: {path.name}")
     con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3, factory=_HostConn)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA query_only = ON")
     try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only = ON")
         con.execute(probe).fetchone()
     except BaseException:
+        # connect 成功后的任何一步失败都显式关连接再抛：连接对象与语句缓存互相引用，
+        # Windows 下库文件会保持占用（legacy _open_ro 同款纪律）。
         con.close()
         raise
     return con
@@ -785,7 +792,9 @@ class ReadSession:
 
     def __init__(self, context):
         caps = adapter_capabilities(context.data_host_id)
-        if caps["data_read"] == "unknown":
+        # 白名单放行：只认可读能力，unknown/unsupported 一律拒绝（fail-closed，
+        # 不给未来自报 unsupported 的适配器留门）。
+        if caps["data_read"] not in ("supported", "partial", "experimental"):
             raise ValueError(
                 f"open_context: capability gate refused ({caps['reason']})")
         entry = _ADAPTERS[context.data_host_id]
@@ -821,6 +830,10 @@ class ReadSession:
             if value is not None and (not isinstance(value, int)
                                       or isinstance(value, bool) or value < 0):
                 raise ValueError(f"query.{name} must be a non-negative int")
+            # SQLite INTEGER 上限 2**63-1：越界会 OverflowError 裸穿（绕开 JSON 错误
+            # 契约），在边界处转 ValueError fail-closed（R1 审查修复）。
+            if value is not None and value > (1 << 63) - 1:
+                raise ValueError(f"query.{name} exceeds SQLite INTEGER range")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000:
             raise ValueError("query.limit must be 1..1000")
         if since is not None and until is not None and since >= until:
@@ -909,8 +922,10 @@ def _usage_v1_cli(argv):
         if name == "--host":
             host_id = value
         else:
+            # CLI flag 是连字符形态（--since-ms），get_usage 消费下划线键（since_ms）：
+            # 显式归一，不静默丢窗（R1 审查 BLOCKER 修复）。
             try:
-                query[name[2:]] = int(value)
+                query[name[2:].replace("-", "_")] = int(value)
             except ValueError:
                 return _usage_v1_fail("INVALID_REQUEST",
                                       f"{name} expects an integer, got {value!r}")
@@ -7213,7 +7228,9 @@ def main(argv):
         elif cmd == "usage-v1":
             # S03 严格查询（specs/raxbox-foundation.md §3.2）：HostContext + capability
             # gate + strict ro，机器可读 JSON；自带参数解析与失败映射，必须在通用
-            # connect() 之前接手（不经 legacy 连接；--host 走 context 不写覆盖）。
+            # connect() 之前接手（不经 legacy 连接）。此分支只接「--host X usage-v1」
+            # 全局形态——X 已由上方 _extract_host_flag/set_host 写入 _HOST_OVERRIDE
+            # （与其他子命令同款语义）；首参数形态不经过这里、不写覆盖。
             return _usage_v1_cli(argv[1:])
         con = connect()
         if cmd == "now":
