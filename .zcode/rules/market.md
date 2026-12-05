@@ -147,3 +147,8 @@
 - 文件监听要落在**目录**上，不能盯文件本身：原子替换是同目录 rename，盯旧文件描述符的 `fs.watch` 在
   替换后再也等不到事件（macOS 尤其明显）；rename 事件还可能合并或迟到，轮询兜底是正确性的一部分，
   不是性能优化。文件损坏走「改名 `market-config.json.corrupt-<时间戳>` 留证再重建」，不许默默覆盖。
+- **扩展宿主全程只有一个周期定时器、一个目录监听**：`extension-main.cjs` 为 `ext-open-request.json` 建的那一套是唯一的；
+  行情扩展要感知运行目录变化就订阅进程内的 `onRuntimeDirEvent(listener)`（停用时退订），不许自建 `setInterval` 或
+  `fs.watch`——`tests/extension-phase1.test.cjs` 会红。运行目录里没有 `inject-main.cjs`（Zero-Patch，状态条桥不在位）
+  时不写 `market-status.json`、不监听、不轮询，运行目录在激活后必须只有目录本身——`tests/extension-zero-patch.test.cjs`
+  守着这条零足迹。
