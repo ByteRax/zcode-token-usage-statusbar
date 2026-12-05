@@ -218,9 +218,9 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `watch.group` | `{ instrumentId, group?:≤32 }` | — |
 | `chip.set` | `{ mode, instrumentId? }` | mode ∈ `fixed/compact/hidden`；`events/rotate` → `unsupported`（A 降级） |
 | `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget` |
-| `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | 走 §3.4 `settings.update`；宿主 `invalid-input` 透传 |
-| `credential.set` | `{ token: 8..256 字符 }`（仅金十） | 走 `settings.update({values:{market_jin10_token}})`；成功后投影只含 `hasKey:true` |
-| `credential.clear` | `{}` | `settings.update({clear:["market_jin10_token"]})` |
+| `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | D07′：扩展在配置锁内读改写运行目录 `market-config.json`，不再走宿主 `settings.update`；非法值按 `normalizeMarketConfig` 回默认并记诊断（[specs/market-settings-panel.md](market-settings-panel.md) §2） |
+| `credential.set` | `{ token: 8..256 字符 }`（仅金十） | D07′：写入扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；成功后投影只含 `hasKey:true` |
+| `credential.clear` | `{}` | D07′：删除 `market/credential.json` |
 | `cache.clear` | `{}` | 清 L2 + last-good（last-good 清除需确认标志 `{confirm:true}`，缺省 `invalid-input`） |
 | `settings.reset` | `{ confirm:true }` | 清行情键（不含凭据；凭据单独 clear）；缺确认 `invalid-input` |
 | `news.more` | `{ cursor }` ≤64 | 游标只能来自同 provider/query/generation（总纲 DATA_CONTRACT） |
