@@ -17,6 +17,10 @@
 - 模块关闭时的说明只写不随登记表变化的事实（启用后才联网、只访问你启用的已准入源）。「目前没有已准入的数据源」
   这一行（`offDesc2`）只在 `sources.approved === 0` 时显示：有已准入的源时不得对用户这样写（MC-VIEW-03）。
 - 没有数据就不画图、不放假按钮、不把 0 冒充真实值（数据契约 §3：缺失一律 null，不伪造 0）。
+- 设置入口有两处，读写同一份运行目录 `market-config.json`（D07′，2026-12-05，契约
+  `specs/market-settings-panel.md`）：状态条设置面板的「市场行情」分区（经主进程桥 `market-config-*`
+  动作）与本页「设置」次级页（`market_action`，动作名与参数不变）。文件是唯一事实源，两处改动互相同步；
+  Zero-Patch 模式（没有状态条）下本页是唯一入口。
 
 ## 1. 页面结构
 
@@ -87,9 +91,9 @@
 | 设置 芯片模式/品种 | 设置页 | `chip.set {mode, instrumentId?}`；`events/rotate` 在 A 会被引擎回 `unsupported`，选项照实标注（A 降级为 fixed） | 品种未选时禁用：`先选择品种` / `Pick an instrument first` |
 | 设置 涨跌色 | 设置页 | `settings.update {values:{market_color_mode}}`（cn/intl），即时反映到页面根 `data-colormode` | — |
 | 设置 刷新间隔 | 设置页 | `settings.update {values:{market_refresh_base_seconds}}`（30–120，输入即时 clamp） | — |
-| 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`：JSON 文本 `{"<源 id>":{"enabled":布尔}}`，四源全量（与 `userConfig` 默认值同构）。底数 = 设置快照 `providers` 的逐源 `enabled`（`values` 不带这个键），叠加已点出去、快照还没回来的开关，只翻当前这一个——连点两个源不会把前一个冲掉。**不写扁平的 `{"<源 id>":true}`**：挂载层只认逐源 `enabled`，结构不符的条目被逐条忽略，纯扁平写入的结果等同全关（2026-12-05 实机：点了不生效；MC-VIEW-20 / MC-VIEW-21 / MC-VIEW-22 / MC-EXT-14 锁定）。恢复默认成功后清掉还没被快照追上的点击意图；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
+| 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`：JSON 文本 `{"<源 id>":{"enabled":布尔}}`，四源全量（与 `market-config.json` 默认值同构）。底数 = 设置快照 `providers` 的逐源 `enabled`（`values` 不带这个键），叠加已点出去、快照还没回来的开关，只翻当前这一个——连点两个源不会把前一个冲掉。**不写扁平的 `{"<源 id>":true}`**：挂载层只认逐源 `enabled`，结构不符的条目被逐条忽略，纯扁平写入的结果等同全关（2026-12-05 实机：点了不生效；MC-VIEW-20 / MC-VIEW-21 / MC-VIEW-22 / MC-EXT-14 锁定）。恢复默认成功后清掉还没被快照追上的点击意图；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
 | 设置 MCP 开关 | 设置页 | `mcp.set_enabled {enabled}`；旁注：还需按发布说明手动启用 `.mcp.json` 并重启 | — |
-| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}` | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
+| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}`；旁注「Token 存在插件自己的私密文件里」（状态条设置面板不提供输入框，只显示已设置 / 未设置，D07′） | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
 | 恢复默认 | 设置页 | `settings.reset {confirm:true}`；**先勾选确认框**，未勾选时按钮禁用：`确认后才会清除行情配置（不含凭据）` | 未确认 |
 | 清除缓存 | 设置页 | `cache.clear {}`；勾选「同时清除保底数据」→ `{confirm:true}` | 未确认复选时只清 L2（按引擎语义），勾选后才带 confirm |
 | 诊断「测试连接」 | 诊断页 | `probe {providerId, capability}`（用户显式触发，有界） | 模块关闭 / 该源 BLOCKED：`数据源未准入` / `Provider not admitted` |

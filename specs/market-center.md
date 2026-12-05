@@ -35,7 +35,7 @@
 | D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket（Windows 本阶段不启用引擎，放开时用 named pipe，架构分册 §5.8）；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
 | D05 | 视图经宿主视图工具与资源连引擎：2 个工具 + 1 个资源 + `notify` 变更信号；非 owner 实例经网关只读代理（一次性请求 + 短需求租约，无推送） | 页面直连 socket（认证材料不得进视图）；扩展自管 McpServer |
 | D06 | 入口：`sidePane.launcher` 一条 + `composer.status` 一条；**不加 `nav.primary`**；`market-side` 推迟到 B | 让 insights 让出 `nav.primary`（改变现有产品）；第二个视图（宿主没有停靠插槽语义） |
-| D07 | 配置走宿主 `userConfig` + `settings.get/update/clear`；凭据键 `sensitive:true` | 运行目录 `config.json` 与 `quota-secrets.json`（那是主进程链的接缝）；读宿主 secrets 文件 |
+| D07′ | 配置不走宿主 `userConfig`：落运行目录 `market-config.json`（原生 JSON 类型），状态落 `market-status.json`，凭据落扩展数据目录 `market/credential.json`（0600）；状态条设置面板新增「市场行情」分区。完整契约 [specs/market-settings-panel.md](market-settings-panel.md)（2026-12-05 取代 D07） | 原 D07（宿主 `userConfig` + `settings.get/update/clear`）：维护者要求设置放进插件自己的状态条设置面板（「类似资源与性能中心」），而面板在渲染端、与行情扩展不同进程，宿主设置通道无法双向连通，只能落运行目录文件 |
 | D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖。**2026-12-05 修订**：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED（数据契约 §6.0） | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
 | D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
@@ -173,7 +173,10 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 引擎有更新时扩展调 `view.notify("ui://market/state")`，页面单飞重拉。投影只含归一化后的字段：
 不含原始上游响应、不含凭据、不含请求头或 URL 查询串。
 
-### 4.4 配置键（宿主 `userConfig`，均带默认值）
+### 4.4 配置键（运行目录 `market-config.json`，原生 JSON 类型）
+
+D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 凭据的完整契约见
+[specs/market-settings-panel.md](market-settings-panel.md) §2。键与默认值：
 
 | 键 | 类型 / 默认 | 说明 |
 |---|---|---|
@@ -181,18 +184,21 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 | `market_nav_enabled` | boolean / `true` | 是否显示 `sidePane.launcher` 入口 |
 | `market_chip_enabled` | boolean / `true` | 芯片显示 |
 | `market_chip_instrument` | string / `commodity:spot:XAUUSD` | 芯片品种（须在资产目录内） |
-| `market_chip_mode` | string / `fixed` | `fixed` `compact` `hidden`；`events` `rotate` 在 A 按宿主只支持短文本降级为 `fixed` |
-| `market_watchlist` | string（JSON）/ `{"version":1,"items":[],"highFreq":[]}` | 最多 50 条，高频最多 12 条；只含偏好 |
-| `market_providers` | string（JSON）/ 四源 `enabled:false` | 每源启用开关；**没有**准入字段 |
-| `market_routes` | string（JSON）/ `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
+| `market_chip_mode` | string / `fixed` | `fixed` `compact` `hidden` |
+| `market_watchlist` | object / `{"version":1,"items":[],"highFreq":[],"groups":{}}` | 最多 50 条，高频最多 12 条；只含偏好 |
+| `market_providers` | object / 四源 `enabled:false` | 每源启用开关；**没有**准入字段 |
+| `market_routes` | object / `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
 | `market_refresh_base_seconds` | number / `30`（30–120） | 芯片刷新间隔；其余 TTL 按乘数派生 |
 | `market_color_mode` | string / `cn` | `cn` 红涨绿跌，`intl` 绿涨红跌；健康色不随它交换 |
 | `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
-| `market_jin10_token` | string（`sensitive:true`）/ 空 | 只写不读：表单提交后只显示「已设置 / 未设置」 |
+
+金十 Token 不再是配置键：凭据落扩展数据目录 `market/credential.json`（0600，只由行情扩展读写，
+见 [specs/market-settings-panel.md](market-settings-panel.md) §2.4）。
 
 未知的旧字段忽略。校验按键进行：某个键的类型或取值非法时，只有该键回到默认值并在诊断里计数，其余键不受
-影响；`market_enabled` 本身非法按关闭处理。宿主 `userConfig` 只支持 string / number / boolean，枚举与结构化
-对象都用字符串（JSON 文本）编码，取值由扩展侧校验（细则见 `specs/market-architecture.md` §3.6）。
+影响；`market_enabled` 本身非法按关闭处理。文件是原生 JSON 类型，无字符串编码层；读取方对
+`market_providers` / `market_routes` / `market_watchlist` 容忍旧的 JSON 字符串形态（兼容期）。文件损坏时
+改名留证再重建，不被默默覆盖（[specs/market-settings-panel.md](market-settings-panel.md) §2.1）。
 
 ### 4.5 清单贡献
 
@@ -201,7 +207,8 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 - `slots["sidePane.launcher"]`：`market` → `{ view:"market" }`；`slots["composer.status"]`：`market-chip`
   → `{ command:"open-market" }`，动态值 `text` ≤ 40 个 UTF-16 单元、`tooltip` ≤ 200，超出即截断，
   更新同步抛错时吞掉并记诊断。
-- `contributes.userConfig`：§4.4 各键。
+- `contributes.userConfig`：**不声明**（D07′：配置走运行目录 `market-config.json`，
+  [specs/market-settings-panel.md](market-settings-panel.md)；清单契约测试锁定不许加回）。
 
 ## 5. 安全与准入不变量
 
@@ -212,8 +219,9 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
    保持「模块禁用 + 原因」状态，不让 `activate()` 抛错，不影响 insights / context / usage。
 3. `deactivate()` 与 `dispose()` 同步完成 fence 与中止，不等待网络。旧 owner 必须失去监听才可能被接管；
    禁止删除仍存活 owner 的 socket。任何时刻最多一个上游采集器。
-4. 凭据只存在于扩展进程内存与宿主敏感设置。不进普通配置、缓存、日志、截图、渲染端、MCP 响应、命令行
-   参数、URL 与 git。设置表单只显示掩码或「已设置」。错误信息不含原始请求头、URL 查询串与响应体。
+4. 凭据只存在于扩展进程内存与扩展数据目录 `market/credential.json`（0600，只有行情扩展读写，D07′）。
+   不进普通配置（含 `market-config.json` / `market-status.json`）、缓存、日志、截图、渲染端、MCP 响应、
+   命令行参数、URL 与 git。设置表单只显示掩码或「已设置」。错误信息不含原始请求头、URL 查询串与响应体。
 5. 传输只走 HTTPS 且校验证书；域名 / 协议白名单、逐跳重验的重定向、公网地址守卫、响应体上限、全局预算。
    不向第三方转发凭据，不规避反爬 / 地域 / 额度限制。
 6. 网关只允许本用户、带正确认证材料与协议版本的调用方；不监听 `0.0.0.0`，不提供文件路径、命令执行、
@@ -309,7 +317,9 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
   `scripts/check_all.py` 的 `SYNTAX_TARGETS`。
 - 不登记：`FILES`、`COLD_FILES`、`RESTART_HASH_FILES`、`install.py` 与 `overlay_install.py` 的
   `RUNTIME_FILES`、`restart_notice.py`、`plugin-updater.cjs` 冷清单、`scripts/deploy_hot.py`（D11）。
-- 升级：旧配置没有行情键 → 模块关闭。回滚：常规 revert PR，不 reset main；关闭总开关即可隔离。
+- 升级：旧配置没有行情键 → 模块关闭。D07′ 起配置走运行目录 `market-config.json`；宿主插件设置里的
+  旧行情值不再读取、不迁移（[specs/market-settings-panel.md](market-settings-panel.md) §6）。
+  回滚：常规 revert PR，不 reset main；关闭总开关即可隔离。
 - 卸载：只清本插件 `dataPath/market/` 下的描述符、认证材料与本地计数，不动其它数据。
 
 ## 10. 未验证项与阻塞

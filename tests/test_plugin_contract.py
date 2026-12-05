@@ -125,6 +125,29 @@ class PluginContractTests(unittest.TestCase):
         self.assertEqual(servers["zusage"]["type"], "stdio")
         self.assertIs(servers["zusage"]["enabled"], True)
 
+    def test_market_config_lives_outside_user_config_and_distribution_lists(self):
+        # D07′（specs/market-settings-panel.md §2/§6）：行情配置的唯一事实源是运行目录 market-config.json，
+        # 不再走宿主 userConfig（清单去掉声明后，ctx.settings.update 对未声明键会抛 invalid-input，
+        # 别把 ctx.settings.* 当行情配置通道）。两份清单都不许再加回 userConfig；
+        # market-config.json / market-status.json / 配置锁文件是运行时生成物，不进任何分发清单。
+        for directory in (".zcode-plugin", ".claude-plugin"):
+            manifest = json.loads((PLUGIN / directory / "plugin.json").read_text(encoding="utf-8"))
+            self.assertNotIn("userConfig", manifest,
+                             f"{directory}: D07′ 后不许再加回 userConfig（行情设置走运行目录文件）")
+            for name in manifest.get("packageLayout", {}).get("files", []):
+                self.assertFalse(
+                    name.endswith("market-config.json") or name.endswith("market-status.json") or name.endswith(".lock"),
+                    name)
+        sync_spec = importlib.util.spec_from_file_location("contract_sync_plugin_lists", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        for list_name in ("FILES", "PLUGIN_ONLY_FILES", "STANDALONE_RUNTIME_FILES", "PLUGIN_RUNTIME_FILES",
+                          "COLD_FILES", "RESTART_HASH_FILES", "RELEASE_PLUGIN_FILES", "RELEASE_ZIP_FILES"):
+            for name in getattr(sync_mod, list_name):
+                self.assertNotIn("market-config.json", name, f"{list_name}: {name}")
+                self.assertNotIn("market-status.json", name, f"{list_name}: {name}")
+                self.assertFalse(name.endswith(".lock"), f"{list_name}: {name}")
+
     def test_prompt_hook_no_longer_injects_model_instruction(self):
         # 统计行已改为确定性渲染（overlay.js 经 renderer 只读桥插入），hook 不再要求
         # 模型自跑 token_rate.py；背景行 / 开关判断通道保留，重启提醒改走

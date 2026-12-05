@@ -419,7 +419,7 @@ test("[MC-VIEW-15] credential save follows the input length: disabled with a rea
   await v.flush();
   v.get("mktSettings").click();
   await v.flush();
-  const row = findRow(v.content(), "金十 Token（只写不读）");
+  const row = findRow(v.content(), "金十 Token（存在插件自己的私密文件里）");
   assert.ok(row, "凭据设置行存在");
   const pw = row.all("input")[0];
   const save = findBtn(row, "保存");
@@ -813,9 +813,9 @@ test("[MC-VIEW-22] a successful settings.reset drops pending provider toggles", 
 /* 12-05 实机：引擎的 quote.batch 逐项是信封 {instrumentId, quote, error}，挂载层把整个信封当报价塞给页面，
  * 六张资产卡的价格全是「—」。这条用例让真挂载层 + 与真引擎同形的假引擎产出投影，再交给真页面脚本渲染。 */
 test("[MC-VIEW-23] the mount's overview projection renders prices in the view (engine envelope unwrapped)", { timeout: 15000 }, async () => {
-  const h = createCtx({ settings: { market_enabled: true } });
+  const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
-  const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+  const mount = createMarketMount(h.ctx, { marketEngine: fake.module, runtimeDir: h.runtimeDir });
   try {
     await mount.activate();
     await flush(); await wait(20); await flush();

@@ -27,8 +27,8 @@
   `tests/market-product.test.cjs` 读的是构建产物。
 - **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。
   MCP 要两道门同时开：宿主侧 `.mcp.json` 的 `market.enabled`（缺省 `false`）与引擎侧 `market_mcp_enabled`。
-- **生产无 mock、不读环境变量**：假数据源只在 `tests/`；凭据只经 `ctx.settings` 进引擎内存，不出现在快照、
-  日志、诊断与命令行输出。
+- **生产无 mock、不读环境变量**：假数据源只在 `tests/`；凭据只经行情扩展的 `credential.set` 进引擎内存
+  （落 `<dataPath>/market/credential.json`，0600，D07′），不出现在快照、日志、诊断与命令行输出。
 - **owner 唯一**：同一数据目录同一时刻只有一个 owner（本机套接字 listen 的原子性裁决）；peer 实例只读代理、
   不采集。只有选举六步与失去所有权后的自清理可以动端点文件。
 
@@ -133,3 +133,22 @@
   `ELECTRON_RUN_AS_NODE=1 /Applications/ZCode.app/Contents/MacOS/ZCode --test <文件>` 再跑一遍市场相关用例。
 - 真机：用隔离实例（独立 HOME 与数据目录）验激活零外网、视图渲染与 owner 选举；不连正在使用的客户端调试端口，
   不往个人 `~/.zcode` 装带实验代码的插件。隔离实例配方见 [.zcode/rules/tests.md](tests.md) §4。
+
+## 4. 设置面板与配置文件（D07′）
+
+- 行情配置的唯一事实源是运行目录 `market-config.json`（原生 JSON 类型）；状态条设置面板的「市场行情」
+  分区与行情视图设置页是它的两个前端。两个写入方（主进程桥 `market-config-*`、行情扩展）写配置必须走
+  同一把锁 `market-config.json.lock`，两侧实现行为一致、由同一组用例描述；绕过锁直接读写改名都会丢更新。
+  契约见 [specs/market-settings-panel.md](../../specs/market-settings-panel.md)。
+- 配置与状态文件不得出现凭据：金十 Token 只在 `<dataPath>/market/credential.json`（0600，只由行情扩展
+  读写）；状态文件只反映 `credentialSet` 布尔。快照、投影、日志、诊断同理。
+- 两份 `plugin.json` 不许再加回 `userConfig`：宿主对未声明键的 `settings.update` 抛 `invalid-input`，
+  别把 `ctx.settings.*` 当行情配置通道；清单契约测试锁定。
+- 文件监听要落在**目录**上，不能盯文件本身：原子替换是同目录 rename，盯旧文件描述符的 `fs.watch` 在
+  替换后再也等不到事件（macOS 尤其明显）；rename 事件还可能合并或迟到，轮询兜底是正确性的一部分，
+  不是性能优化。文件损坏走「改名 `market-config.json.corrupt-<时间戳>` 留证再重建」，不许默默覆盖。
+- **扩展宿主全程只有一个周期定时器、一个目录监听**：`extension-main.cjs` 为 `ext-open-request.json` 建的那一套是唯一的；
+  行情扩展要感知运行目录变化就订阅进程内的 `onRuntimeDirEvent(listener)`（停用时退订），不许自建 `setInterval` 或
+  `fs.watch`——`tests/extension-phase1.test.cjs` 会红。运行目录里没有 `inject-main.cjs`（Zero-Patch，状态条桥不在位）
+  时不写 `market-status.json`、不监听、不轮询，运行目录在激活后必须只有目录本身——`tests/extension-zero-patch.test.cjs`
+  守着这条零足迹。

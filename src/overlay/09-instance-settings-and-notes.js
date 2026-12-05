@@ -103,6 +103,8 @@
       } else if (typeof zuAccountHubSecStop === "function") {
         try { zuAccountHubSecStop(); } catch (eAhStop) { }
       }
+      /* v635 行情分区：进入即拉一次 market-config-get（2s 节流；之后靠主进程 {marketSettings} 推送跟进，无轮询） */
+      if (state.settingsSec === "market" && typeof zuMktSecActive === "function") { try { zuMktSecActive(panel); } catch (eMktAct) { } }
 
     }
     function canStartEnhanceTest() {
@@ -2784,6 +2786,7 @@
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：会话上下文卡回填（广播/他窗同步后即时收敛）
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
       if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
+      if (typeof zuMktSettingsSync === "function") zuMktSettingsSync(panel);   // v635：行情分区回填（面板打开后首次拉取也在这里触发）
       syncUpdate();
     }
     var relaunchAckTimer = 0;   /* v177：relaunch 回执超时（v244 起主进程回执随投递即返，含 1s 轮询约 1s 量级；超时≈旧主进程） */
@@ -2909,6 +2912,7 @@
           e.target.closest('[data-sec="enhance-provider"]')) return;
       if (typeof zuAccountHubClick === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubClick(e)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
+      if (typeof zuMktSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-mkt") && zuMktSettingsClick(e.target)) return;   // v635：行情设置分区
       var arcSave = e.target.closest && e.target.closest(".zu-arc-save");
       if (arcSave) { saveAutoResetPrefs(); return; }   // v613：自动核销卡参数保存（整包提交）
       if (e.target.closest && e.target.closest(".zu-arc-logbtn")) {
@@ -3449,6 +3453,7 @@
     panel.addEventListener("change", function (e) {
       if (typeof zuAccountHubChange === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubChange(e.target)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
+      if (typeof zuMktSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-mkt") && zuMktSettingsChange(e.target)) return;   // v635：行情设置分区
       var t2 = e.target;
       if (typeof supportsFeature === "function" && !supportsFeature("nativeContext") && t2.classList &&
           (t2.classList.contains("zu-ctx-enh") || t2.classList.contains("zu-ctx-bkd"))) return;

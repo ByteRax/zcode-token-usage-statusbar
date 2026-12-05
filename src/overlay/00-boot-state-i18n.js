@@ -937,6 +937,10 @@
     /* 阶段 3 多源配置列表（id/label/enabled/keyConfigured/status...，主进程 sourcesConfig 推送） */
     quotaSources: (window.__zusagePluginState && Array.isArray(window.__zusagePluginState.quotaSources)
       ? window.__zusagePluginState.quotaSources : []),
+    /* v635 市场行情设置（specs/market-settings-panel.md §3）：主进程随 market-config/status.json 变化推送的
+       {config,status,statusAt,at}，05-market-settings 分区消费；分区激活时另有 market-config-get 拉取。
+       热重载后先认 __zusagePluginState 上的缓存（与 quotaDetail 同做法），缺省 null = 主进程还没推过 */
+    marketSettings: (window.__zusagePluginState && window.__zusagePluginState.marketSettings && typeof window.__zusagePluginState.marketSettings === "object") ? window.__zusagePluginState.marketSettings : null,
   };
   /* ---------- i18n（v57）：L(中文, English) 内联双语文案，语言存 localStorage ---------- */
   function L(zh, en) { return state.lang === "en" ? en : zh; }

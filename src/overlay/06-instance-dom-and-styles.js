@@ -495,8 +495,9 @@
      * → v632 自动核销已用阈值下限 10 改 1（12-05 用户拍板）：四层同值同步——界面校验 ARC_RANGES、输入框 min、主进程白名单 AUTO_RESET_CARD_KEYS（属冷文件 inject-main.cjs，完全退出重启前主进程仍按 10 拒绝 1~9）、引擎归一化 bad / clamp（quota-client 热换即生效）；0 仍属阈值损坏 fail-closed，绝不静默钳成 1%，默认 98 不变；规格 §2 范围行与用户指南同步
      * → v633 自动核销记录弹框三处可读性（12-05 用户要求）：时间含年（2026-12-05 17:49:44）；判定命中与核销成功的事件附目标卡——卡片数据无卡号，按到期时间指认（引擎日志条目新增 ce=选卡到期毫秒，hit 与 ok 都带）；说明标注额度窗口（引擎日志新增 w，恒 "5h"：本功能 reset_type 只用 FIVE_HOUR、周卡是非目标；渲染端 w 缺省按 5 小时额度、week 显周额度）；
      * → v634 自动核销三键默认值改为其实验配置（12-05 用户拍板）：已用阈值 98 改 1、距重置超过 120 改 20、卡到期少于 120 改 2（冷却 10 分与快查 60 秒不变）；只影响未写过配置的新用户与缺键回退，已保存的 config.json 不动；规格 §2 默认列同步
+     * → v635 市场行情设置分区（specs/market-settings-panel.md §3/§4）：行情设置从宿主 userConfig 搬到运行目录 market-config.json 后，⚙ 面板新增「市场行情」分区（data 组、资源与性能中心之后；远控页按 mobileMode 隐藏）；新进程级分片 05-market-settings.js（顶层零副作用、无定时器无监听）提供分区 HTML 与点击、change 委托及回填，09 分片面板级委托按 .zu-mkt 根认领（同资源中心模式）；配置与状态的事实源是运行目录 market-config.json 与 market-status.json，渲染端经主进程 market-config-get、set、reset 动作读写（动作名拼法走 pluginRequest 通道，requestHostAction 是 open-ext-view 专用白名单壳不经它；旧主进程动作不存在回 {ok:false,error:"unknown action: …"}，即提示「需要重启 ZCode 后才能在这里改行情设置」，写入同样给出该提示不静默失败）；控件与写入映射=总开关 market_enabled、侧栏入口 market_nav_enabled、芯片开关 market_chip_enabled、样式 market_chip_mode（fixed 或 compact 或 hidden）、涨跌配色 market_color_mode（cn 或 intl）、刷新间隔 market_refresh_base_seconds（30–120，非法回退不写）、四源逐源 market_providers 单源补丁（未准入 admission !== "APPROVED" 禁用并标「未准入」，绝不写准入字段）、MCP 第二道门 market_mcp_enabled、高级路由顺序 JSON 文本框 market_routes（渲染端先验 JSON 对象，主进程再校验）、恢复默认 market-config-reset（行内二次确认，不动凭据）；金十 Token 无输入框，状态行只显示已设置或未设置（凭据只由行情扩展读写）；数据链=分区激活与面板打开时 get 一次（2s 节流）+ 主进程文件变化推 {marketSettings}（00 分片 state 初值认 __zusagePluginState 缓存、01 分片 __zusagePluginUpdate 消费入 state.marketSettings 后调 05 分片 zuMktOnPush 跟进），操作反馈内联显示在本分区（成功 4s 后由下一次同步清掉、失败保留到下一次操作），状态行三种专提示：状态文件缺失或 statusAlive 为 false 显示「行情扩展未运行」、动作不存在显示「需重启」、corrupt 显示「配置损坏，下次保存自动重建」；引擎文案按状态文件 module.state 的真实取值（active / loading / disabled / unsupported）翻译；跨层用例 tests/market-settings-roundtrip.test.cjs（真生产方喂真消费方）锁住主进程、行情扩展、浮层三方接口；致谢卡新增 eacape/zcode-jin10-plugins（「市场行情中心」的移植来源，MIT，按零 npm 依赖重写）
      */
-    var VERSION = "v634";
+    var VERSION = "v635";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2833,6 +2834,8 @@
         icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
       { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
         icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
+      { id: "market", group: "data", zh: "市场行情", en: "Market quotes",
+        icon: '<path d="M3 17l5-5 4 4 8-8"/>' },
       { id: "accountHub", group: "data", zh: "账号管家", en: "Account hub",
         icon: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/><path d="M16 3.5a4 4 0 0 1 0 7"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
@@ -2850,12 +2853,12 @@
     /* v497 分区可见性（specs/statusbar-cross-platform-architecture.md B 阶段）：分区按本端
      * supportsFeature 收缩，全部子项隐藏的分区不进导航；记住的选中分区被隐藏时回退首个
      * 可见分区。mobile 分区的脚本链接是独立功能项（两端都支持），推送管理隐藏后仍有内容。
-     * resmon / accountHub / mascot 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
-     * 依赖桌面输入卡——三者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。
+     * resmon / accountHub / mascot / market 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
+     * 依赖桌面输入卡，行情分区依赖运行目录 market-config.json 主进程动作——四者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。
      * zcode-enhance 同此口径（v582，specs/zcode-enhance-queue-autorun.md）：功能依赖桌面
      * 宿主的 v4 队列面板与渲染端 fiber，远控页没有这些宿主结构。 */
     function zuSectionMobileOnly(id) {
-      return (id === "resmon" || id === "accountHub" || id === "mascot" || id === "zcode-enhance") && typeof mobileMode !== "undefined" && mobileMode;
+      return (id === "resmon" || id === "accountHub" || id === "mascot" || id === "zcode-enhance" || id === "market") && typeof mobileMode !== "undefined" && mobileMode;
     }
     function zuSectionVisible(id) {
       if (zuSectionMobileOnly(id)) return false;
@@ -3386,6 +3389,11 @@
       '<section class="zu-settings-section" data-sec="resmon"' + secHiddenAttr("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
       (zuSectionVisible("resmon") && typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
       '</section>' +
+      /* v635 市场行情设置分区（specs/market-settings-panel.md §4）：内容由 05-market-settings 分片提供
+         （typeof 守卫兼容切片沙箱）；配置真值在运行目录 market-config.json，经主进程 market-config-* 动作读写 */
+      '<section class="zu-settings-section" data-sec="market"' + secHiddenAttr("market") + '><div class="cap">' + L("市场行情", "Market quotes") + '</div>' +
+      (zuSectionVisible("market") && typeof zuMktSettingsHtml === "function" ? zuMktSettingsHtml() : "") +
+      '</section>' +
       '<section class="zu-settings-section" data-sec="update"' + secHiddenAttr("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-auto-update">', L("自动更新", "Automatic updates"), L("每 1 小时检查并安装新版，默认开启", "Check and install every hour; on by default")) +
       settingRow('<input type="checkbox" class="zu-restart-notice">', L("更新后在状态条显示红点提醒", "Show a status bar badge after updates"), L("插件的更新包含需重启 ZCode 的文件时，状态条 ⚙ 与左侧「插件更新」项显示红点，点进「插件更新」分区后消失；关闭后不再显示。更新成功且无需重启（已自动热重载）不显示红点。", "When an update includes files that need a ZCode restart, the status bar gear and the Plugin updates entry show a red dot until you open that section; turn off to hide. No dot when an update finished without a restart (hot-reloaded automatically).")) +
@@ -3437,8 +3445,9 @@
       '<a class="zu-credit-card" data-zu-credit data-href="https://linux.do/" href="https://linux.do/" title="LINUX DO — 开源社区"><span class="zu-credit-top"><span class="zu-credit-name">LINUX DO</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">' + L("开源社区致谢", "Open-source community") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/RMvdesi/obsidian-prism" href="https://github.com/RMvdesi/obsidian-prism" title="RMvdesi/obsidian-prism — GPL-3.0-only · 设计灵感"><span class="zu-credit-top"><span class="zu-credit-name">RMvdesi/obsidian-prism</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">GPL-3.0-only · ' + L("致谢展示形式与更新提示措辞的设计灵感", "Design inspiration for credits layout & update note wording") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/0DNANCY/agy-claude-style" href="https://github.com/0DNANCY/agy-claude-style" title="0DNANCY/agy-claude-style — 像素伙伴参考"><span class="zu-credit-top"><span class="zu-credit-name">0DNANCY/agy-claude-style</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">' + L("像素伙伴 Clawd 19 套双层精灵图与互动避让设计参考", "Reference for Clawd 19 dual-layer sprites, interactions & polite clearance") + '</span></a>' +
+      '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/eacape/zcode-jin10-plugins" href="https://github.com/eacape/zcode-jin10-plugins" title="eacape/zcode-jin10-plugins — MIT · 市场行情中心移植来源"><span class="zu-credit-top"><span class="zu-credit-name">eacape/zcode-jin10-plugins</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ' + L("市场行情中心的移植来源", "Market Quotes Center ported from here") + '</span></a>' +
       '</div><details class="zu-credits-license"><summary>' + L("MIT 开源与署名许可", "MIT license & attribution") + '</summary><pre>' +
-      L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务；像素伙伴（Claude 蟹）的 19 套双层精灵图动画、互动彩蛋与礼貌避让参考 0DNANCY/agy-claude-style。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only; this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations; the Pixel Mascot (Claude Crab) 19 dual-layer sprites, interactions and polite clearance reference 0DNANCY/agy-claude-style. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
+      L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，「市场行情中心」移植自 eacape/zcode-jin10-plugins（MIT，在本仓按零 npm 依赖重写）；本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务；像素伙伴（Claude 蟹）的 19 套双层精灵图动画、互动彩蛋与礼貌避让参考 0DNANCY/agy-claude-style。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only, and the Market Quotes Center is ported from eacape/zcode-jin10-plugins (MIT; rewritten in this repository with zero npm dependencies); this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations; the Pixel Mascot (Claude Crab) 19 dual-layer sprites, interactions and polite clearance reference 0DNANCY/agy-claude-style. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
       '</pre></details><div class="pnote">' + L("ZCodeBox 是社区维护的非官方增强插件，与 ZCode 官方无隶属、赞助或背书关系。", "ZCodeBox is a community-maintained, unofficial enhancement plugin and is not affiliated with, sponsored by, or endorsed by ZCode.") + '</div></section></div></div>' +
       '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch"' + (zuFeatOn("pluginUpdates") ? "" : " hidden") + '>' + L("重启 ZCode", "Restart ZCode") + '</button>' +
       '<span class="zu-settings-foot-spacer" aria-hidden="true"></span>' +

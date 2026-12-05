@@ -242,6 +242,7 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 - 「像素伙伴（Pixel Mascot）」中 Claude 蟹（Clawd）的 19 套双层精灵图动画、日常发呆彩蛋、全互动状态机与礼貌避让机制参考了 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style)，特此致谢（完整上游许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - 宠物素材库的精灵图帧表、互动参数与画廊命令解析分类参考了 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（MIT，Copyright (c) 2026 十叶）与 [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet)（MIT，Copyright (c) 2026 Lingxiaotian），均为独立重写实现，仓库与分发包不含任何画廊或同人美术素材（完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - 智能伙伴 3.0 的统一物理（弹簧拖拽、甩抛、弹弓、碰撞）概念、行为状态机与环境/聊天服务的同意门与预算思路参考了 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT，Copyright (c) 2026 PC2005-cloud），实现为本项目独立代码，未复制其任何素材（完整上游许可文本见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+- 「市场行情中心」移植自 [eacape/zcode-jin10-plugins](https://github.com/eacape/zcode-jin10-plugins)（MIT，Copyright (c) 2026 yong），在本仓按零 npm 依赖重写，未带入其依赖；行情数据版权归各数据源所有，本插件不包含也不再分发其数据（完整声明见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
 ### 免责声明
 

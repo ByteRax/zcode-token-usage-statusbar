@@ -129,6 +129,8 @@ const INJECT_SLICES = {
   /* Fastfetch 硬件传感器增强（specs/fastfetch-sensor-enhancement.md §9）：IPC/推送/对话适配 + 管理器初始化 */
   fastfetchBlock: ['/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配', 'async function handleResmonRequest(req, wc) {'],
   fastfetchInitBlock: ['/* ---------- Fastfetch 硬件传感器组件管理器', '/* ---------- v258 主进程子模块热替换'],
+  /* 市场行情设置（D07′，specs/market-settings-panel.md §2/§3）：主进程桥的锁/校验/读写/目录监听区块 */
+  marketSettings: ['/* ---------- market settings (D07′', '/* end market settings */', { includeEnd: true }],
 };
 
 function getNamedSlice(name, opts = {}) {

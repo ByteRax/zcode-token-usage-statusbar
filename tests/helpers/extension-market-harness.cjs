@@ -23,10 +23,14 @@ const RESULT = (data, extra = {}) => Object.assign({
   error: null, generation: 3,
 }, extra);
 
-/* ctx 桩：记录 slots / commands / views / settings / log / workbench 全部调用。 */
+/* ctx 桩：记录 slots / commands / views / settings / log / workbench 全部调用。
+ * opts.marketConfig：激活前预写进运行目录 market-config.json 的原始值（D07′ 配置源）；
+ * 每个夹具都有独立的临时运行目录（opts.runtimeDir 可指定），绝不落个人运行目录。 */
 function createCtx(opts = {}) {
   // opts.dataPath：指定数据目录（验端点路径预算这类取决于路径长度的分支）；缺省建一个短路径的临时目录
   const dataPath = opts.dataPath || fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-market-"));
+  const runtimeDir = opts.runtimeDir || fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-runtime-"));
+  if (opts.marketConfig) writeConfigFile(opts.marketConfig);
   // 挂载模块有清单声明门（清单没有市场贡献就完全静默）：默认造一份已声明市场贡献的插件目录，
   // 模拟整合后的真实布局；opts.marketManifest === "undeclared" 时造一份**没有**市场贡献的插件目录
   // （旧缓存 / 未整合的形态——不能指向真实插件目录，那一份现在已声明市场贡献）。
@@ -104,9 +108,27 @@ function createCtx(opts = {}) {
     },
   };
   function errCode(code) { const e = new Error(code); e.code = code; return e; }
+  /* 运行目录 market-config.json 的直读写（模拟主进程 / 外部写入；setup 不走锁，单进程内没有竞争） */
+  function writeConfigFile(values) {
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, "market-config.json"),
+      JSON.stringify(Object.assign({ version: 1 }, values)), "utf8");
+  }
+  function readConfigFile() {
+    try { return JSON.parse(fs.readFileSync(path.join(runtimeDir, "market-config.json"), "utf8")); }
+    catch { return null; }
+  }
   return { ctx, store, settingsListeners, slotUpdates, logLines, openedViews, registeredViews, registeredCommands, registrationDisposables, workbenchCalls,
+    runtimeDir, dataPath, writeConfigFile, readConfigFile,
+    credentialPath: path.join(dataPath, "market", "credential.json"),
+    writeCredentialFile(token) {
+      fs.mkdirSync(path.join(dataPath, "market"), { recursive: true });
+      fs.writeFileSync(path.join(dataPath, "market", "credential.json"),
+        JSON.stringify({ jin10_token: token }), { encoding: "utf8", mode: 0o600 });
+    },
     cleanup() {
       try { fs.rmSync(dataPath, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(runtimeDir, { recursive: true, force: true }); } catch { /* ignore */ }
       if (pluginDir) { try { fs.rmSync(pluginDir, { recursive: true, force: true }); } catch { /* ignore */ } }
     } };
 }

@@ -12,7 +12,7 @@
 | 1 | 视图 / 插槽 / 清单声明 | 已证实 | `asar:` 插槽目录原文 `"composer.status":{targets:["command"],scope:"session",maxItemsPerPlugin:1},"sidePane.launcher":{targets:["view"],scope:"workspace",maxItemsPerPlugin:5}`、`"nav.primary":{targets:["view","surface"],scope:"app",maxItemsPerPlugin:1}`；`pub:` docs/plugins/extension-host.md §16.2–16.4；`repo:` plugin.json 的 `scope:"app"` 视图与两插槽在 4.1.2 正常激活 |
 | 2 | activate 10s 事务 / deactivate 1s | 已证实 | `pub:` extension-host/registry.ts:41（`ACTIVATION_TIMEOUT_MS=10_000`）、:107/:413（失败粘性 `failedReasons`）、index.ts:21（`DEACTIVATE_BUDGET_MS=1_000`）、contract.ts:34（Main 1.5s 强杀）；`asar:` 命中 `did not finish within`、`extension host exiting` |
 | 3 | 视图 ↔ 扩展通信（工具 / 资源 / notify） | 已证实 | `pub:` extension-host.md §8、viewHost/viewServer 设计；`repo:` extension-main.cjs:709/773（`views.register` tools+resources）、:669/:675（`view.notify`）、:720（`onDidClose`）；`asar:` CSP `script-src 'self' 'unsafe-inline'` + `contentKind:"extension"`（内联脚本放行、远程脚本被拒） |
-| 4 | 敏感配置 `sensitive:true` + `settings.*` | 已证实（写入链待 U1 实机） | `cli:` glm/zcode.cjs 命中 `plugin-secrets.json`（含 win32 分支）；`asar:` `readUserOptions`×13、`settings.update`×17；`pub:` extension-host.md §16.7、§18.1 H1；`pub:` packages/shared/src/zcode-protocol/index.ts:3102–3111（userConfig 选项 strict schema） |
+| 4 | 敏感配置 `sensitive:true` + `settings.*`（D07′ 起行情不再使用该通道，历史证据保留） | 已证实（写入链待 U1 实机） | `cli:` glm/zcode.cjs 命中 `plugin-secrets.json`（含 win32 分支）；`asar:` `readUserOptions`×13、`settings.update`×17；`pub:` extension-host.md §16.7、§18.1 H1；`pub:` packages/shared/src/zcode-protocol/index.ts:3102–3111（userConfig 选项 strict schema） |
 | 5 | `workbench.startDraft` | 已证实；**「不覆盖」与 4.1.2 实机不符** | `asar:` 能力表原文 `"workbench.startDraft":{kind:"call",…,backend:"renderer",grant:"none"}`；`pub:` §18.1 H2（≤4000、新建预填草稿、不发送、不覆盖）；`asar:` `max(4000)` 零命中（常量混淆，以公开文档+schema 为准）；实机（ZCode 4.1.2，2026-12-04）：新任务页里输入框已有的未发送文本被整体替换、无处找回，见 §3.7 与 §10 U5 |
 | 6 | 扩展进程 Node 能力 | 部分（U2 实机） | `repo:` extension-main.cjs:5–8（扩展进程已用 node:fs / child_process.execFile / os / path）；`pub:` runtime.ts（护栏仅 process.exit/console，无模块白名单）、§12.1（env 白名单；`asar:` `ZCODE_PROCESS_LABEL`×6）；`pub:` §12.1/H3（Electron 44 = Node 24.21，宿主在加载扩展前 `http.setGlobalProxyFromEnv()`，NODE_EXTRA_CA_CERTS 生效）；`net`/`crypto`/`TextDecoder("gbk")` 无拦截证据，行为未实机 |
 | 7 | MCP 注册 / 启停 | 部分 | `pub:` adapters/src/plugins/mcp.ts:57/:204–217（`enabled` 布尔透传）、:248–255（spawn env 注入 `ZCODE_PLUGIN_DATA=dataPath`、`ZCODE_PLUGIN_ROOT=rootPath`）、:424–428（`${ZCODE_PLUGIN_DATA}` 占位解析）；`pub:` core/src/mcp/runtime/session.ts:45–55（`enabled===false` → `disabled`，不起进程、:115–121 不进工具表）；动态注册无通道（能力表无此行） |
@@ -47,7 +47,8 @@
 - **D04 owner 锁 = OS 监听原子（UDS；Windows 本阶段不启用引擎，见 §5.8）**。备选：PID / 过期时间判断（PID 重用、时钟跳变均不可靠）；租约代替锁（只辅助失联检测）；loopback+CSPRNG（仅 socket/pipe 被实证不可用后才评估）。证据：§1 表 #8；`repo:` extension-main.cjs:53–75 的原子写 / 重试先例。代价：stale socket 与双实例竞态需要专门测试（§6、U4）。
 - **D05 视图经宿主视图工具 / 资源连引擎；peer 经网关只读代理**。备选：页面直连 socket——认证材料不得进视图（总纲 §5.6，沙箱页面可被注入不可信文本）；扩展自管 McpServer（写法二）——无增量收益，丢宿主 tools/list 管理。证据：§1 表 #3；`pub:` §8 写法一。代价：快照整份重拉，用「单飞 + 通知合并」控制（§4.4）。
 - **D06 入口不加 `nav.primary`**。备选：insights 让位——改变现有产品行为；`market-side` 第二视图——宿主没有停靠插槽语义（§1 表 #1），推迟 B。证据：`asar:` `nav.primary` `maxItemsPerPlugin:1`，`repo:` plugin.json 已被 insights 占用 1/1。代价：入口只剩 launcher + 芯片两条，发现性略降。
-- **D07 配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`**。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
+- **D07′ 配置与凭据走插件自己的文件（2026-12-05 反转，取代原 D07）：运行目录 `market-config.json`（原生 JSON 类型）+ `market-status.json`（模块 / 引擎 / 数据源状态，扩展写）+ 扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；完整契约见 `specs/market-settings-panel.md`**。反转原因：维护者 2026-12-05 要求把行情设置从宿主插件设置页搬进插件自己的状态条设置面板（「类似资源与性能中心」）。原 D07 的进程假设不成立：设置面板是渲染端浮层，与扩展宿主进程不同进程——扩展读不到渲染端 localStorage，宿主 `userConfig` 的 `onDidChange` 也只存在于扩展进程内，浮层既订阅不到、也拿不到「扩展在跑、引擎什么状态」的回传；两个进程要共享同一份数据与状态，落运行目录文件是唯一解。代价：自建跨进程互斥锁与损坏自愈（原宿主事务语义不再可用）；凭据从宿主敏感设置改为插件自管 0600 文件，用户可见的保管口径随之改写（「存在插件自己的私密文件里」）。
+  - **历史（原 D07，已被上面取代）**：配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
 - **D08 四源全部 BLOCKED（含金十）**（2026-12-05 修订：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED，数据契约 §6.0）。备选：金十「有条件通过」——条款正文未归档（LICENSE 之外另有数据权利声明），MCP `tools/list` 真实语义未用合法账号验证。证据：工作包 DATA_CONTRACT §准入（代码 MIT ≠ 数据权利）、REVIEW.md R07；`repo:` 旧草案 §9 亦未过门禁。代价：A 的 G16（≥2 真实源）当时保持阻塞（2026-12-05 三源准入后改为「部分完成」，见总纲 §10），模块默认无任何真实请求。
 - **D09 分时 = `IntradayPoint` 价格序列，spark 由同一源分时降采样**。备选：现价填 OHLC（伪造，工作包 R05 否决）；跨源拼接（无等价性证明）。证据：工作包 DATA_CONTRACT「不伪造 OHLC/volume」。代价：A 无真 K 线，图表页标注「分时」。
 - **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §9.3（手动启用的运维成本）。
@@ -98,6 +99,10 @@ ctx.views.register(id, {
 
 ### 3.4 `ctx.settings.get / update / onDidChange` 确切签名
 
+> **已由 D07′ 取代（2026-12-05）**：行情配置不再读 `ctx.settings.*`，改读运行目录 `market-config.json`
+> 并监听其变化（本分册 §7.2 / §7.4，契约 `specs/market-settings-panel.md` §2.5 / §3）。本节保留作宿主
+> 能力证据与历史。
+
 ```js
 const { values } = await ctx.settings.get();
 // values: Record<string, string | number | boolean>——本插件 user 层有效值，含敏感值；旧 CLI 只回非敏感值
@@ -112,6 +117,9 @@ const d = ctx.settings.onDidChange((e) => { /* e.values 同 get() 形状 */ }); 
 证据：`pub:` §16.7、§16.8、§18.1 H1 实现段；`repo:` jin10 extension-main.mjs 用法一致。
 
 ### 3.5 `userConfig` 清单 schema（宿主 strict 定义）
+
+> **已由 D07′ 取代（2026-12-05）**：两份 `plugin.json` 不再声明 `userConfig`（清单契约测试锁定，
+> `specs/market-settings-panel.md` §6）；本节保留作宿主 schema 证据。
 
 `pub:` packages/shared/src/zcode-protocol/index.ts:3102–3111：
 
@@ -130,6 +138,9 @@ zcodePluginUserConfigOptionSchema = z.object({      // .strict() —— 只允�
 - 类型支持：`string / number / boolean / directory / file`。`directory/file` 与本模块无关。
 
 ### 3.6 降级编码规则（宿主不支持的类型）
+
+> **已随 §3.5 一并取代**：`market-config.json` 用原生 JSON 类型，无降级编码；「非法值该键回默认、
+> 单键不扩大到整份关闭」的 fail-closed 语义保留（`specs/market-settings-panel.md` §2.1）。
 
 | 总纲意图 | 宿主类型 | 编码与校验规则 |
 |---|---|---|
@@ -207,9 +218,9 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `watch.group` | `{ instrumentId, group?:≤32 }` | — |
 | `chip.set` | `{ mode, instrumentId? }` | mode ∈ `fixed/compact/hidden`；`events/rotate` → `unsupported`（A 降级） |
 | `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget` |
-| `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | 走 §3.4 `settings.update`；宿主 `invalid-input` 透传 |
-| `credential.set` | `{ token: 8..256 字符 }`（仅金十） | 走 `settings.update({values:{market_jin10_token}})`；成功后投影只含 `hasKey:true` |
-| `credential.clear` | `{}` | `settings.update({clear:["market_jin10_token"]})` |
+| `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | D07′：扩展在配置锁内读改写运行目录 `market-config.json`，不再走宿主 `settings.update`；非法值按 `normalizeMarketConfig` 回默认并记诊断（[specs/market-settings-panel.md](market-settings-panel.md) §2） |
+| `credential.set` | `{ token: 8..256 字符 }`（仅金十） | D07′：写入扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；成功后投影只含 `hasKey:true` |
+| `credential.clear` | `{}` | D07′：删除 `market/credential.json` |
 | `cache.clear` | `{}` | 清 L2 + last-good（last-good 清除需确认标志 `{confirm:true}`，缺省 `invalid-input`） |
 | `settings.reset` | `{ confirm:true }` | 清行情键（不含凭据；凭据单独 clear）；缺确认 `invalid-input` |
 | `news.more` | `{ cursor }` ≤64 | 游标只能来自同 provider/query/generation（总纲 DATA_CONTRACT） |
@@ -456,7 +467,7 @@ peer ──(config off / deactivate)─────────────► n
 
 | 步 | 动作 | 上限 |
 |---|---|---|
-| 1 | `settings.get()`（一次 RPC） | 100ms |
+| 1 | 读 `market-config.json`（运行目录，一次文件读；D07′ 取代原 `settings.get()` RPC） | 100ms |
 | 2 | 配置解析与校验（纯函数） | 10ms |
 | 3 | `views.register` + `commands.register`（进激活事务） | 5ms |
 | 4 | `slots.update`（入口 / 芯片可见性，按配置） | 5ms |
@@ -486,7 +497,7 @@ peer ──(config off / deactivate)─────────────► n
 | 视图打开（`onDidOpen`） | 确保 `market_enabled` 侧引擎已启动（惰性 require + 选举）；登记 demand `{subscriberId:instanceId+viewId, visibility:"visible", …}`；推首份快照 |
 | 视图关闭（`onDidClose`） | `unsubscribe`；无其它需求 → 暂停采集（保留缓存）；**不** disable 模块（MCP/芯片可能是独立需求方） |
 | 宿主失联（能力调用 `host-unavailable`） | 订阅暂停、缓存保留；扩展照常运行；重连后宿主自动重订能力（`pub:` §12.1），视图实例由 Renderer 按新代际重建 |
-| 配置变更（`settings.onDidChange`） | `applyConfig`：`market_enabled` false→走 §7.3 fence；凭据档变化只重置对应代际；`market_mcp_enabled` 变化只改 MCP 门状态 |
+| 配置变更（D07′：监听运行目录 `market-config.json`，`fs.watch` 目录 + 轮询兜底；本进程写入仍即时 `applyConfig`，不等文件事件） | `applyConfig`：`market_enabled` false→走 §7.3 fence；凭据档变化只重置对应代际；`market_mcp_enabled` 变化只改 MCP 门状态 |
 | 清单变更（宿主要求计划重启） | 本模块无持久句柄需特殊处理；跟随宿主重启流程（`pub:` §12.1） |
 | 扩展停用 / 释放（挂载层 `deactivate()`） | 引擎按 §7.3 停止；清定时器、退订需求、解除设置订阅，并释放 `market` 视图与 `open-market` 命令的注册句柄——停用或重载扩展后不留残余注册（`MC-EXT-08b` 锁定） |
 
@@ -568,7 +579,7 @@ peer ──(config off / deactivate)─────────────► n
 
 | # | 验什么 | 步骤 | 通过判据 | 失败处置 |
 |---|---|---|---|---|
-| U1 | 敏感设置写入 / 掩码 / 清除 | 隔离实例装插件 → 设置页填 `market_jin10_token` → 保存 → 再查看表单 → 清除 | `config.json`（隔离 HOME）无该键；`plugin-secrets.json` 有；`settings.get` 能读到；表单只显示「已设置」；清除后两处消失、`onDidChange` 触发（诊断页计数） | 任一步失败 → 凭据链降级：仅 session-only（内存持有，来源改为视图手动粘贴、不落盘），并在 D07 追加 ADR |
+| U1 | 凭据写入 / 掩码 / 清除（D07′ 改版：Token 落扩展数据目录 `market/credential.json`） | 隔离实例装插件 → 行情视图设置页填金十 Token → 保存 → 再查看表单 → 清除 | 宿主 `plugin-secrets.json` 无该键；`<dataPath>/market/credential.json` 存在、权限 0600；表单只显示「已设置」；状态文件 `credentialSet` 为 true；清除后文件删除、`credentialSet` 翻 false | 任一步失败 → 凭据链降级：仅 session-only（内存持有，来源改为视图手动粘贴、不落盘），并在 D07′ 追加 ADR |
 | U2 | 扩展进程 `net` 实听 + GBK + crypto | 隔离实例启用模块 → 打开市场视图 → 诊断分节读「环境自检」结果（引擎启动时执行一次：`TextDecoder("gbk").decode(内置样例)`、临时路径 `net.Server.listen/close`、`randomUUID()`、`timingSafeEqual`） | 四项自检全部 `ok` 且写进诊断；GBK 名称样例（黄金）解码正确；无新增 FATAL 日志 | UDS 监听失败 → 检查错误码；GBK 失败 → 维持 latin1 回退并在诊断标注（名称可能乱码，数值不受影响） |
 | U3 | API 版本 / 图标白名单 / 插槽边界 | 观察 launcher 条目与芯片图标是否宿主白名单渲染（非通用插件图标）；芯片 text/tooltip 极端数据（超长名称）下不抛诊断错 | 图标正常；诊断无 `invalid-input` 计数；40/200 截断生效 | 图标回退 → 换白名单内名字（D12 不放宽）；边界抛错 → 修拼装规则 |
 | U4 | 双实例 owner 竞争 | 两个隔离实例同 HOME 数据目录（同一 `<dataPath>`）各启用模块 → 读两实例诊断的 `owner` 状态 → 杀掉 owner 实例 → 观察 peer 接管 | 任意时刻恰一个 `owner`；接管后描述符 `generation+1`、`instanceId` 更新；胜者 bind 前无需删任何存活 socket（日志无 unlink 存活记录）；失去方 30s 自证触发同步停止 | 出现双 owner 或接管失败 → D04 降级评估 loopback+CSPRNG（需新 ADR） |
@@ -598,13 +609,14 @@ peer ──(config off / deactivate)─────────────► n
 | 场景 | 行为 |
 |---|---|
 | 旧配置升级（无任何 `market_*` 键） | 全部取默认：`market_enabled=false` → 模块关闭；不迁移、不猜测旧字段（未知键忽略，总纲 §4.4） |
-| 关闭总开关 | `disable()` fence（§7.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在 userConfig |
+| 宿主插件设置里的旧行情值（D07′ 升级） | 不再读取、不迁移：留在宿主配置里无害；要在状态条设置面板「市场行情」分区重新打开；主进程是冷文件，升级后完全退出并重启 ZCode（`specs/market-settings-panel.md` §6） |
+| 关闭总开关 | `disable()` fence（§7.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在运行目录 `market-config.json`（D07′） |
 | 回滚版本 | 常规 revert PR（不 reset main）；旧版本无行情代码即无采集；新版本写下的 `<dataPath>/market/` 文件对旧版本是惰性残留，不构成行为 |
-| 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、端点文件 `gw.sock` / `m.s`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件与 userConfig（宿主按既有策略处理） |
+| 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、凭据 `credential.json`、端点文件 `gw.sock` / `m.s`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件；运行目录 `market-config.json` / `market-status.json` 不在卸载清单里，残留无害（重装读回，D07′） |
 | 热更边界（D11） | `market-engine.cjs` / `market_mcp.py` / `extension-view-market.js` 更新后：扩展宿主下次启动生效；发布说明写明「更新后请『重新加载扩展』或重启 ZCode」 |
 
 ## 12. 与总纲的偏差申报（无冲突，仅提示）
 
 1. 总纲 §4.4 的 `enum` 类型标注：宿主 schema 仅 `string/number/boolean/directory/file`（§3.5），分册按总纲尾注降级为 string + 扩展侧值域校验（§3.6）；总纲表格措辞是否同步由维护者定。
-2. 总纲 §4.4「schema 校验失败时整份配置不生效并保持关闭」：分册按字面实现为「结构损坏的 JSON 键 → 该键回默认且该功能关闭，其余键不受影响」与「宿主层类型校验失败 → `settings.update` 抛错（该次写入不生效）」两层；若维护者意图是前者也整份关闭，需改总纲后再收紧。
+2. 总纲 §4.4「schema 校验失败时整份配置不生效并保持关闭」：分册按字面实现为「结构损坏的 JSON 键 → 该键回默认且该功能关闭，其余键不受影响」与「宿主层类型校验失败 → `settings.update` 抛错（该次写入不生效）」两层（后者是 D07′ 前的宿主通道；现在行情键不经宿主，非法值由扩展归一化回默认并记诊断）；若维护者意图是前者也整份关闭，需改总纲后再收紧。
 3. jin10 参考清单的 `placeholder` 字段不在宿主 strict schema（§3.5），本插件清单不使用——不涉及总纲。

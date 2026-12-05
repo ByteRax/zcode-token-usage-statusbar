@@ -1,0 +1,438 @@
+/* src/overlay/05-market-settings.js —— ⚙「市场行情」分区（specs/market-settings-panel.md §4）。
+ * 分区 HTML / 点击·change 委托 / 回填 / market-config-get·set·reset 接线。09 分片的面板级委托按
+ * .zu-mkt 根认领后调用（同 05-resmon-settings 模式：zuMktSettingsSync(panel) / zuMktSettingsClick(el) /
+ * zuMktSettingsChange(el) / zuMktSecActive(panel)）；配置与状态的事实源是运行目录 market-config.json /
+ * market-status.json，渲染端只经主进程桥读写（冷文件 inject-main 的 market-* 动作；旧主进程动作不存在
+ * → 「需要重启」提示，写入同样给出该提示，不静默失败）。本分片无定时器、无监听：数据靠分区激活时的
+ * market-config-get 与主进程文件变化推送 {marketSettings}（00/01 分片消费入 state.marketSettings，
+ * zuMktOnPush 跟进回填）两路；热重载后模块状态归零，靠激活/面板打开重新 get。
+ * 金十 Token 不提供输入框（凭据只由行情扩展读写），只显示已设置 / 未设置。
+ * 顶层只有 var 与 function；远控页（__zusageMobileMode）分区不可见，全部函数早退。 */
+/* 四个数据源（id 与 market-config.json 的 market_providers 键一致；准入判定只认扩展状态文件里的 APPROVED） */
+var ZU_MKT_SOURCES = [
+  ["sina", "新浪财经", "Sina Finance"],
+  ["tencent", "腾讯财经", "Tencent Quotes"],
+  ["eastmoney", "东方财富", "Eastmoney"],
+  ["jin10", "金十数据", "Jin10"],
+];
+var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
+var ZU_MKT_CHIP_MODES = ["fixed", "compact", "hidden"];
+var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
+var zuMktNeedRestart = false;  /* market-config-* 回执是「动作不存在」= 旧主进程（冷文件未重启） */
+var zuMktAlive = null;     /* get 回执 statusAlive（null=未知；false=状态文件里的 pid 已死） */
+var zuMktLastPid = null;    /* 上次见过的状态文件 pid：扩展进程换了就把 zuMktAlive 放回未知，等下一次 get 重新判定 */
+var zuMktCorrupt = false;  /* get 回执 corrupt：配置文件存在但 JSON 解析失败 */
+var zuMktNote = null;      /* 分区自己的操作反馈 {text, err}；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次操作 */
+var zuMktNoteAt = 0;
+function zuMktEsc(s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function zuMktCfgOf() {
+  var c = typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.config;
+  return (c && typeof c === "object" && !Array.isArray(c)) ? c : null;
+}
+/* 准入判定：扩展状态文件的 providers[].admission !== "APPROVED" 即未准入；拿不到状态（扩展未运行）按未知
+ * 处理——不禁用、不标（此刻改配置正是面板的用途，写入是否受理由主进程按归一化裁决）。 */
+function zuMktAdmissionOf(id) {
+  var st = (typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.status) || null;
+  var list = st && Array.isArray(st.providers) ? st.providers : null;
+  if (list) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) return list[i].admission === "APPROVED";
+    }
+  }
+  return null;
+}
+/* ---------- 分区正文（06 buildPanel 经 typeof 守卫拼进 <section data-sec="market">；<style> 挂根内） ---------- */
+function zuMktSetRow(input, title, note) {
+  return '<label>' + input + '<span>' + title + '<em>' + note + '</em></span></label>';
+}
+function zuMktSettingsHtml() {
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return "";
+  var h = '<div class="zu-mkt" data-zu-mkt-root><style>' +
+    '.zu-mkt{min-width:0}' +
+    '.zu-mkt .zu-mkt-status{padding:8px 2px 2px;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));line-height:1.5;overflow-wrap:anywhere}' +
+    '.zu-mkt .zu-mkt-corrupt{padding:2px 2px 6px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));line-height:1.5}' +
+    '.zu-mkt .zu-mkt-note{padding:4px 2px 6px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-height:1em;overflow-wrap:anywhere}' +
+    '.zu-mkt .zu-mkt-note.zu-mkt-note-err{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}' +
+    '.zu-mkt .zu-mkt-sel{height:28px;padding:0 6px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);max-width:220px}' +
+    '.zu-mkt .zu-mkt-num{width:64px;height:28px;padding:0 7px;box-sizing:border-box;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);font-variant-numeric:tabular-nums;text-align:right}' +
+    '.zu-mkt .zu-mkt-routes{width:100%;min-height:96px;box-sizing:border-box;padding:8px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:var(--font-mono,ui-monospace,monospace);font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;resize:vertical}' +
+    '.zu-mkt .zu-mkt-adv{margin:10px 0}' +
+    '.zu-mkt .zu-mkt-adv>summary{cursor:pointer;padding:6px 2px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+    '.zu-mkt .zu-mkt-adv-body{padding:0 2px 6px}' +
+    '.zu-mkt .zu-mkt-routes-name{display:block;padding:2px 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px)}' +
+    '.zu-mkt .zu-mkt-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 2px}' +
+    '.zu-mkt .zu-mkt-btn{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:7px;padding:5px 10px;color:var(--zu-ui-c-text,var(--color-foreground,#fff));background:transparent;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer}' +
+    '.zu-mkt .zu-mkt-btn:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}' +
+    '.zu-mkt .zu-mkt-btn.zu-mkt-btn-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));border-color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}' +
+    '.zu-mkt .zu-mkt-bad{display:inline-block;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-radius:5px;padding:0 5px;margin-right:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));white-space:nowrap}' +
+    '</style>';
+  h += '<div class="zu-mkt-status" role="status" aria-live="polite"></div>' +
+    '<div class="zu-mkt-corrupt" role="status" hidden></div>' +
+    '<div class="zu-mkt-note" role="status" aria-live="polite"></div>';
+  h += '<div class="zu-settings-card">';
+  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_enabled">',
+    L("市场行情总开关", "Market quotes master switch"),
+    L("开启并启用数据源后才会联网；关闭时行情引擎同步停止，已选品种与偏好保留。", "Network access starts only after this is on and a data source is enabled; turning it off stops the engine and keeps your instruments and preferences."));
+  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_nav_enabled">',
+    L("侧栏「市场行情」入口", "Sidebar Market quotes entry"),
+    L("开启后 ZCode 侧栏启动页显示「市场行情」入口。", "Shows the Market quotes entry on the ZCode sidebar start page."));
+  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_chip_enabled">',
+    L("输入框行情芯片", "Composer market chip"),
+    L("在输入框工具行显示行情芯片。", "Shows the market chip on the composer toolbar."));
+  h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-mode" aria-label="' + L("芯片样式", "Chip style") + '">' +
+    '<option value="fixed">' + L("固定", "Fixed") + '</option><option value="compact">' + L("紧凑", "Compact") + '</option><option value="hidden">' + L("隐藏", "Hidden") + '</option></select>',
+    L("芯片样式", "Chip style"),
+    L("固定显示代码与价格，紧凑只显价格，隐藏即不占位（等同于关掉上方开关）。", "Fixed shows code and price, compact price only, hidden reserves no space (same as the switch above)."));
+  h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-color" aria-label="' + L("涨跌配色", "Up/down colors") + '">' +
+    '<option value="cn">' + L("红涨绿跌（中）", "Red up, green down (CN)") + '</option><option value="intl">' + L("绿涨红跌（国际）", "Green up, red down (intl)") + '</option></select>',
+    L("涨跌配色", "Up/down colors"),
+    L("中国习惯红涨绿跌，国际习惯绿涨红跌。", "Chinese convention colors gains red; international convention colors them green."));
+  h += zuMktSetRow('<input type="number" class="zu-mkt-num" min="30" max="120" step="1" inputmode="numeric" aria-label="' + L("芯片刷新间隔（秒）", "Chip refresh interval (seconds)") + '">',
+    L("芯片刷新间隔（秒）", "Chip refresh interval (seconds)"),
+    L("行情芯片的刷新间隔，30–120 秒。", "How often the market chip refreshes, 30–120 seconds."));
+  for (var i = 0; i < ZU_MKT_SOURCES.length; i++) {
+    var src = ZU_MKT_SOURCES[i];
+    h += zuMktSetRow('<input type="checkbox" class="zu-mkt-src" data-zu-mkt-src="' + src[0] + '">',
+      '<span class="zu-mkt-srcname">' + L(src[1], src[2]) + '</span><span class="zu-mkt-bad" data-zu-mkt-bad="' + src[0] + '" hidden>' + L("未准入", "Not approved") + '</span>',
+      L("启用后该源参与行情查询；开关逐源保存，不会冲掉别处刚改的源。", "When on, this source serves market queries. Each switch is saved per source and never overwrites changes made elsewhere."));
+  }
+  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_mcp_enabled">',
+    L("AI 查行情（只读 MCP）第二道门", "AI market quotes (read-only MCP) second gate"),
+    L("关闭后 ZCode MCP 的行情工具不可用；不影响行情芯片与视图。", "Turn off to disable the market tools of the ZCode MCP; the chip and the view are unaffected."));
+  h += '</div>';
+  h += '<details class="zu-mkt-adv"><summary>' + L("高级", "Advanced") + '</summary><div class="zu-mkt-adv-body">' +
+    '<span class="zu-mkt-routes-name">' + L("路由顺序（JSON）", "Route order (JSON)") + '</span>' +
+    '<textarea class="zu-mkt-routes" rows="5" spellcheck="false" aria-label="' + L("路由顺序（JSON）", "Route order (JSON)") + '"></textarea>' +
+    '<div class="pnote">' + L("每个能力的候选数据源顺序，JSON 对象；留空保存即恢复为空表。保存时由 ZCode 校验，只接受已准入且声明了该能力的源。", "Per-capability candidate source order as a JSON object; saving an empty value resets it to an empty table. ZCode validates on save and only accepts approved sources that declare the capability.") + '</div>' +
+    '</div></details>';
+  h += '<div class="zu-settings-card"><div class="zu-mkt-actions">' +
+    '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="reset-arm">' + L("恢复默认（行情设置）", "Reset market quotes settings") + '</button>' +
+    '<button type="button" class="zu-mkt-btn zu-mkt-btn-danger" data-zu-mkt-act="reset-confirm" hidden>' + L("确认恢复", "Confirm reset") + '</button>' +
+    '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="reset-cancel" hidden>' + L("取消", "Cancel") + '</button></div>' +
+    '<div class="pnote">' + L("把全部行情设置恢复为默认值；不动行情视图里填写的凭据。", "Restores every market quotes setting to its default; credentials entered in the market view are untouched.") + '</div></div>';
+  h += '<div class="pnote">' + L("芯片品种与自选品种在行情视图里设置；金十 Token 在行情视图的设置页里填写，此处只显示是否已设置。", "Chip instrument and watchlist are managed in the market view; the Jin10 token is entered on the market view's settings page — this section only shows whether it is set.") + '</div>';
+  h += '</div>';
+  return h;
+}
+/* ---------- 主进程桥（动作名与回执形状见 specs/market-settings-panel.md §3；pluginRequest 即主桥动作通道，
+ * requestHostAction 是 open-ext-view 专用的白名单壳，行情动作不经它） ---------- */
+function zuMktIsRestartErr(res) {
+  return !!res && res.ok === false && typeof res.error === "string" && res.error.indexOf("unknown action") === 0;
+}
+/* 失败文案说人话：锁被占（error 是对象 {code:"busy"}）与取值不合法（status:"invalid-input"，keys 指名）各有专句；
+ * 其余失败带主进程给的原始报错 */
+function zuMktFailText(res) {
+  if (res && res.error && typeof res.error === "object" && res.error.code === "busy") {
+    return L("行情设置正在被别处写入，请稍后再试", "Market settings are being saved elsewhere; try again shortly");
+  }
+  if (res && res.status === "invalid-input") {
+    var ks = Array.isArray(res.keys) ? res.keys : (Array.isArray(res.invalidKeys) ? res.invalidKeys : []);
+    return L("保存失败：取值不合法", "Save failed: invalid value") + (ks.length ? "（" + zuMktEsc(ks.join("、")) + "）" : "");
+  }
+  var msg = res && typeof res.error === "string" ? res.error : "";
+  return L("保存失败：", "Save failed: ") + (msg || L("无回执", "no response"));
+}
+function zuMktApplyConfig(cfg) {
+  if (typeof state === "undefined" || !state) return;
+  if (!state.marketSettings || typeof state.marketSettings !== "object") {
+    state.marketSettings = { config: null, status: null, statusAt: null, at: 0 };
+  }
+  state.marketSettings.config = (cfg && typeof cfg === "object" && !Array.isArray(cfg)) ? cfg : null;
+  state.marketSettings.at = Date.now();
+  zuMktCorrupt = false;   /* 写入成功 = 主进程已重建好文件 */
+}
+function zuMktNoteShow(text, err) {
+  zuMktNote = { text: text, err: err === true };
+  zuMktNoteAt = Date.now();
+}
+function zuMktSyncOpen() {
+  if (typeof document === "undefined" || !document || !document.querySelectorAll) return;
+  try {
+    var secs = document.querySelectorAll('.zusage-panel.open .zu-settings-section[data-sec="market"]');
+    for (var i = 0; i < secs.length; i++) {
+      if (secs[i].hidden) continue;
+      var panel = secs[i].closest ? secs[i].closest(".zusage-panel") : null;
+      if (panel) zuMktSettingsSync(panel);
+    }
+  } catch (e) { }
+}
+function zuMktGet() {
+  if (typeof pluginRequest !== "function" || (typeof stale === "function" && stale())) return;
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return;
+  var now = Date.now();
+  if (now - zuMktGetAt < 2000) return;   /* 面板打开与分区激活同帧双触发去重；无回执（旧主进程从不回）不重发 */
+  zuMktGetAt = now;
+  pluginRequest("market-config-get", {}, function (res) {
+    if (typeof stale === "function" && stale()) return;
+    if (res && res.ok === true) {
+      if (typeof state !== "undefined" && state) {
+        state.marketSettings = {
+          config: (res.config && typeof res.config === "object") ? res.config : null,
+          status: (res.status && typeof res.status === "object") ? res.status : null,
+          statusAt: (typeof res.statusAt === "number") ? res.statusAt : null,
+          at: Date.now(),
+        };
+      }
+      zuMktAlive = res.statusAlive === undefined ? null : !!res.statusAlive;
+      zuMktCorrupt = res.corrupt === true;
+      zuMktNeedRestart = false;
+    } else if (zuMktIsRestartErr(res)) {
+      zuMktNeedRestart = true;   /* 旧主进程：动作不存在 → 需重启提示，写入同样被拒 */
+    }
+    /* 其它失败保留旧值（下次激活重试），不覆盖 state.marketSettings */
+    zuMktSyncOpen();
+  });
+}
+function zuMktSet(patch, el) {
+  if (zuMktNeedRestart) {
+    zuMktNoteShow(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
+    zuMktSyncOpen();   /* 提示落进打开中的分区（控件值在下次同步时按旧配置回退） */
+    return;
+  }
+  if (typeof pluginRequest !== "function" || (typeof stale === "function" && stale())) return;
+  pluginRequest("market-config-set", { patch: patch }, function (res) {
+    if (typeof stale === "function" && stale()) return;
+    if (res && res.ok === true) {
+      zuMktApplyConfig(res.config);
+      zuMktNoteShow(L("已保存", "Saved"), false);
+    } else {
+      if (zuMktIsRestartErr(res)) zuMktNeedRestart = true;
+      zuMktNoteShow(zuMktFailText(res), true);
+    }
+    zuMktSyncOpen();   /* 成功失败都按当前配置回填：失败即视觉回退原值 */
+  });
+}
+function zuMktReset(root) {
+  if (zuMktNeedRestart) {
+    zuMktNoteShow(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
+    zuMktSyncOpen();
+    return;
+  }
+  if (typeof pluginRequest !== "function" || (typeof stale === "function" && stale())) return;
+  pluginRequest("market-config-reset", {}, function (res) {
+    if (typeof stale === "function" && stale()) return;
+    if (res && res.ok === true) {
+      zuMktApplyConfig(res.config);
+      zuMktNoteShow(L("已恢复行情设置的默认值", "Market quotes settings restored to defaults"), false);
+    } else {
+      if (zuMktIsRestartErr(res)) zuMktNeedRestart = true;
+      zuMktNoteShow(zuMktFailText(res), true);
+    }
+    zuMktFoldReset(root, false);
+    zuMktSyncOpen();
+  });
+}
+/* ---------- 状态行文案（模块开/关、引擎状态、准入数、金十 Token；三处专提示按规格 §4 的判定） ---------- */
+/* 引擎文案以状态文件的 module.state 为准——那是行情扩展 moduleState() 的真实取值：active / loading /
+ * disabled / unsupported（disabled 且 reason=not_started = 总开关开着、引擎还没被芯片 / 视图 / MCP 用到）。
+ * 2026-12-05 跨层用例抓到首版照另一套凭印象的取值翻译，引擎在跑也显示「已关闭」。 */
+function zuMktReasonText(s) {
+  var e = (s && typeof s.engine === "object" && s.engine) || {};
+  var mod = (s && typeof s.module === "object" && s.module) || {};
+  if (e.platform === "platform-unsupported") return L("（Windows 上暂不支持）", " (not supported on Windows yet)");
+  var r = typeof mod.reason === "string" && mod.reason ? mod.reason : (typeof e.reason === "string" ? e.reason : "");
+  if (r === "load_failed") return L("（引擎加载失败）", " (engine failed to load)");
+  return r ? "（" + zuMktEsc(r) + "）" : "";
+}
+function zuMktEngineText(s) {
+  var mod = (s && typeof s.module === "object" && s.module) || {};
+  var e = (s && typeof s.engine === "object" && s.engine) || {};
+  var t = typeof mod.state === "string" ? mod.state : "";
+  var r = typeof mod.reason === "string" ? mod.reason : "";
+  if (t === "active") return L("运行中", "running");
+  if (t === "loading") return L("启动中", "starting");
+  if (t === "unsupported") return L("不可用", "unavailable") + zuMktReasonText(s);
+  if (t === "disabled") return r === "not_started" ? L("未启动", "not started") : L("已关闭", "off");
+  /* 没有 module.state（更早的状态文件）：按引擎自身状态退一步判——有 role/status 就是活的 */
+  if (typeof e.state === "string" && e.state) return L("运行中", "running") + zuMktReasonText(s);
+  return L("已关闭", "off") + zuMktReasonText(s);
+}
+function zuMktStatusLine() {
+  if (zuMktNeedRestart) return L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here");
+  var st = (typeof state !== "undefined" && state && state.marketSettings) || null;
+  if (!st) return L("正在读取行情设置…", "Loading market quotes settings…");
+  var s = st.status;
+  if (!s || typeof s !== "object" || zuMktAlive === false) return L("行情扩展未运行", "Market extension is not running");
+  var mod = (s.module && typeof s.module === "object" && s.module) || {};
+  var parts = [];
+  parts.push(L("模块", "Module") + (mod.enabled === true ? L("开", " on") : L("关", " off")) + " · " + L("引擎", "engine") + " " + zuMktEngineText(s));
+  var n = 0;
+  if (Array.isArray(s.providers)) {
+    for (var i = 0; i < s.providers.length; i++) {
+      if (s.providers[i] && s.providers[i].admission === "APPROVED") n++;
+    }
+  }
+  parts.push(L("已准入数据源", "Approved sources") + " " + n + "/" + ZU_MKT_SOURCES.length);
+  parts.push(s.credentialSet === true ? L("金十 Token：已设置", "Jin10 token: set") : L("金十 Token：未设置", "Jin10 token: not set"));
+  return parts.join(L("；", "; "));
+}
+/* ---------- 行内二次确认（恢复默认；不挂 body 浮层根） ---------- */
+function zuMktFoldReset(root, show) {
+  if (!root || !root.querySelector) return;
+  var arm = root.querySelector('[data-zu-mkt-act="reset-arm"]');
+  var go = root.querySelector('[data-zu-mkt-act="reset-confirm"]');
+  var no = root.querySelector('[data-zu-mkt-act="reset-cancel"]');
+  if (arm) arm.hidden = show === true;
+  if (go) go.hidden = show !== true;
+  if (no) no.hidden = show !== true;
+}
+/* ---------- 点击委托（09 分片 .zu-mkt 门控后调用；返回是否已处理） ---------- */
+function zuMktSettingsClick(el) {
+  if (!el || !el.closest || (typeof window !== "undefined" && window.__zusageMobileMode)) return false;
+  var act = el.closest("[data-zu-mkt-act]");
+  if (!act) return false;
+  var k = act.getAttribute("data-zu-mkt-act");
+  var root = act.closest(".zu-mkt");
+  if (k === "reset-arm") { zuMktFoldReset(root, true); return true; }
+  if (k === "reset-cancel") { zuMktFoldReset(root, false); return true; }
+  if (k === "reset-confirm") { zuMktReset(root); return true; }
+  return false;
+}
+/* ---------- change 委托（09 分片 .zu-mkt 门控后调用；返回是否已处理） ---------- */
+function zuMktSettingsChange(el) {
+  if (!el || !el.classList || (typeof window !== "undefined" && window.__zusageMobileMode)) return false;
+  if (el.closest && !el.closest(".zu-mkt")) return false;
+  var cfg = zuMktCfgOf();
+  if (el.classList.contains("zu-mkt-b")) {
+    var k = el.getAttribute("data-zu-mkt");
+    if (k && ZU_MKT_BOOL_KEYS.indexOf(k) >= 0) {
+      var p = {};
+      p[k] = !!el.checked;
+      zuMktSet(p, el);
+    }
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-src")) {
+    var sid = el.getAttribute("data-zu-mkt-src");
+    if (sid && zuMktAdmissionOf(sid) === false) {
+      /* 未准入的源：开关本已禁用，到这里（程序化派发/残留学生点击）一律回退，绝不写准入相关字段 */
+      el.checked = false;
+      return true;
+    }
+    if (sid && ["sina", "tencent", "eastmoney", "jin10"].indexOf(sid) >= 0) {
+      var prov = {};
+      prov[sid] = { enabled: !!el.checked };
+      zuMktSet({ market_providers: prov }, el);   /* 补丁只带被点的这一个源（逐源合并，不冲掉别处） */
+    }
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-mode")) {
+    if (ZU_MKT_CHIP_MODES.indexOf(el.value) >= 0) zuMktSet({ market_chip_mode: el.value }, el);
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-color")) {
+    if (el.value === "cn" || el.value === "intl") zuMktSet({ market_color_mode: el.value }, el);
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-num")) {
+    var raw = String(el.value == null ? "" : el.value);
+    var n = Math.floor(Number(raw));
+    if (raw === "" || !isFinite(n)) {
+      if (cfg && isFinite(Number(cfg.market_refresh_base_seconds))) el.value = String(cfg.market_refresh_base_seconds);
+      zuMktNoteShow(L("刷新间隔需为 30–120 的整数", "Refresh interval must be an integer between 30 and 120"), true);
+      return true;
+    }
+    n = Math.min(120, Math.max(30, n));
+    el.value = String(n);
+    zuMktSet({ market_refresh_base_seconds: n }, el);
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-routes")) {
+    var txt = String(el.value == null ? "" : el.value).trim();
+    if (txt === "") {
+      zuMktSet({ market_routes: {} }, el);
+      return true;
+    }
+    var obj = null;
+    try { obj = JSON.parse(txt); } catch (eJ) { obj = null; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+      zuMktNoteShow(L("路由顺序不是合法的 JSON 对象，未保存", "Route order is not a valid JSON object; not saved"), true);
+      return true;
+    }
+    zuMktSet({ market_routes: obj }, el);
+    return true;
+  }
+  return false;
+}
+/* ---------- 分区激活（09 activateSettingsSec；进入分区拉一次配置，之后靠推送跟进） ---------- */
+function zuMktSecActive(panelEl) {
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return;
+  zuMktGet();
+  if (panelEl) zuMktSettingsSync(panelEl);
+}
+/* ---------- 推送跟进（00/01 分片把 {marketSettings} 落进 state.marketSettings 后调用；无轮询） ---------- */
+function zuMktOnPush() {
+  if (typeof stale === "function" && stale()) return;
+  var st = (typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.status) || null;
+  var pid = st && typeof st.pid === "number" ? st.pid : null;
+  if (pid !== zuMktLastPid) { zuMktLastPid = pid; zuMktAlive = null; }   /* 扩展进程死而复生：旧的「已死」判定作废 */
+  zuMktSyncOpen();
+}
+/* ---------- 回填（09 syncPanel → zuMktSettingsSync(panel)；幂等，不夺焦点不重置滚动；
+ * 面板打开后的首次 market-config-get 也从这里触发，之后数据只靠推送跟进） ---------- */
+function zuMktSettingsSync(panelEl) {
+  if (!panelEl || !panelEl.querySelectorAll) return;
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return;
+  var root = null;
+  try { root = panelEl.querySelector(".zu-mkt"); } catch (eR) { root = null; }
+  if (!root || !root.querySelector) return;
+  var cfg = zuMktCfgOf();
+  function q(sel) { try { return panelEl.querySelectorAll(sel); } catch (e) { return []; } }
+  var i, el;
+  var actEl = null;
+  try { actEl = (typeof document !== "undefined" && document) ? document.activeElement : null; } catch (eA) { actEl = null; }
+  var boxes = q(".zu-mkt-b");
+  for (i = 0; i < boxes.length; i++) {
+    var bk = boxes[i].getAttribute ? boxes[i].getAttribute("data-zu-mkt") : null;
+    if (bk && cfg && typeof cfg[bk] === "boolean") boxes[i].checked = cfg[bk];
+  }
+  var srcs = q(".zu-mkt-src");
+  for (i = 0; i < srcs.length; i++) {
+    var sid = srcs[i].getAttribute ? srcs[i].getAttribute("data-zu-mkt-src") : null;
+    if (!sid) continue;
+    var on = cfg && cfg.market_providers && cfg.market_providers[sid] && cfg.market_providers[sid].enabled === true;
+    srcs[i].checked = on === true;
+    var approved = zuMktAdmissionOf(sid);
+    srcs[i].disabled = approved === false;
+    var badge = null;
+    try { badge = root.querySelector('[data-zu-mkt-bad="' + sid + '"]'); } catch (eB) { badge = null; }
+    if (badge) badge.hidden = approved !== false;
+  }
+  var modes = q(".zu-mkt-mode");
+  for (i = 0; i < modes.length; i++) {
+    if (cfg && typeof cfg.market_chip_mode === "string") { try { modes[i].value = cfg.market_chip_mode; } catch (eV) { } }
+  }
+  var colors = q(".zu-mkt-color");
+  for (i = 0; i < colors.length; i++) {
+    if (cfg && (cfg.market_color_mode === "cn" || cfg.market_color_mode === "intl")) { try { colors[i].value = cfg.market_color_mode; } catch (eV2) { } }
+  }
+  var nums = q(".zu-mkt-num");
+  for (i = 0; i < nums.length; i++) {
+    if (actEl === nums[i]) continue;   /* 焦点所在控件不回填（输入未提交值不得被覆写，同资源中心 M-3） */
+    if (cfg && isFinite(Number(cfg.market_refresh_base_seconds))) { try { nums[i].value = String(cfg.market_refresh_base_seconds); } catch (eV3) { } }
+  }
+  var routes = q(".zu-mkt-routes");
+  for (i = 0; i < routes.length; i++) {
+    if (actEl === routes[i]) continue;
+    try { routes[i].value = cfg && cfg.market_routes && typeof cfg.market_routes === "object" && !Array.isArray(cfg.market_routes) ? JSON.stringify(cfg.market_routes) : "{}"; } catch (eJ2) { }
+  }
+  var stat = root.querySelector(".zu-mkt-status");
+  if (stat) stat.textContent = zuMktStatusLine();
+  var corr = root.querySelector(".zu-mkt-corrupt");
+  if (corr) {
+    corr.hidden = zuMktCorrupt !== true;
+    if (zuMktCorrupt) corr.textContent = L("行情配置文件已损坏：下次保存时自动重建。", "The market config file is corrupted; it will be rebuilt on the next save.");
+  }
+  var note = root.querySelector(".zu-mkt-note");
+  if (note) {
+    if (zuMktNote && zuMktNote.err !== true && Date.now() - zuMktNoteAt > 4000) zuMktNote = null;   /* 成功反馈 4s 后由下一次同步清掉（无定时器） */
+    note.textContent = zuMktNote ? zuMktNote.text : "";
+    if (note.classList && typeof note.classList.add === "function") {
+      if (zuMktNote && zuMktNote.err === true) note.classList.add("zu-mkt-note-err");
+      else note.classList.remove("zu-mkt-note-err");
+    }
+  }
+  if (!zuMktGetAt) zuMktGet();   /* 面板打开后首次拉取；分区激活走 zuMktSecActive（2s 节流去重） */
+}
