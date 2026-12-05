@@ -28,7 +28,7 @@
 **登记表归服务所有**：生产链上 lifecycle 不注入 `registry`，只把当前配置与准入表交给服务，服务按
 「准入 × 启用」装配登记表，`applyConfig` 改了 `routes` 或任一源的启用状态就重建（MC-SVC-46）；注入了
 `registry` 的夹具不重建。此前 lifecycle 自建登记表注入、不交配置——服务不知道哪些源启用，候选链恒为空，
-运行期改配置也到不了登记表（四源全 BLOCKED 时看不出来，MC-LC-29 用真实服务锁住这处接缝）。
+运行期改配置也到不了登记表（登记表为空时看不出来，MC-LC-29 用真实服务锁住这处接缝）。
 
 ## 2. 算法细则
 
@@ -46,7 +46,7 @@
   week/关键字组合）、快讯（≤4 页，每页 ≤200 条，最新在前）。上限值来自总纲 §6，改动须三处同步。
 - 命中判定：`now - fetchedAt < ttlMs`；TTL 按场景取总纲 §6 表（芯片=base 秒、自选 120s、选中分时 30s、
   迷你图随分时、日历 6h、快讯 5min、快讯搜索 10min 按关键词键）。场景由 demand 的 capabilities +
-  `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值（A 阶段均 BLOCKED，运行期不生效）。
+  `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值；没有条款的源按这里的默认值执行。
 - LRU：读命中与写入都触达；驱逐按最久未触达（区别旧草案的「最旧 at」）。
 - 字节记账：写入时按 `Buffer.byteLength(JSON.stringify(entry))` 记入桶账本（异步分片计算，避免 >50ms
   同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时先驱 L2（最久未触达），仍超限再驱 last-good（最久未触达），直至回限——保底数据比可再取的新鲜缓存更该留。
@@ -182,7 +182,7 @@ module.exports = {
   没有第二采集路径。
 - 命令行（只有两个，读环境变量的入口不存在）：
   - `node market-engine.cjs --selftest`——**离线**自检：分片拼接完整性、16 错误码表完备性、类型清洗纯函数
-    抽测、准入登记 fail-closed 断言（全 BLOCKED 时 provider 注册数 = 0、任一 query 返回 `unavailable`
+    抽测、准入登记 fail-closed 断言（没有显式启用的源时 provider 注册数 = 0、任一 query 返回 `unavailable`
     且零网络调用）。退出码：0 通过 / 2 失败。零联网、零写盘。
   - `node market-engine.cjs --health --dir <market 目录>`（或 `--socket <端点路径>`）——经网关握手（`role:"peer"`）发 `health` 动作，
     打印 JSON（不进日志脱敏 `mktScrubText`——那会把输出截到 200 字符；`JSON.stringify` 自身已转义控制字符）；网关不可达 / 认证失败 / 代际不符分别退出码 3 / 4 / 5。**不绕过网关直连引擎**。
@@ -307,7 +307,7 @@ module.exports = {
 | PROV-19 | 新浪 `quote.batch`：多码单请求逐项归一；空串 / 离群行只丢该项；>8 个代码分批；全坏 → `parse` | G07 | 否 |
 | PROV-20 | 腾讯 m5 真实跨日形态（320 根 ≈ 7 个 A 股交易日、跨 9 个自然日）：4h/1d 成功、只返回窗口内 240 根、`mixed-interval` 仍在；最新一根距今 >16 个自然日、或窗口内混入离群过期点，才是 `invalid_data/stale-time`（独立审查 B-02；夹具按真实交易时段铺，不再迁就守卫） | G07 | 否 |
 | PROV-21 | 休市期间的分时照常返回（三源同一守卫 `provCheckIntradaySeries`；复审 B2-01）：多日休市（最新一点 73h 前，超过旧上限 48h）与长假后（9 天前）不算序列已死，`providerTimestamp` 是上游最新一点；超过 `intradaySeriesMaxAgeMs` 16 个自然日才 `stale-time` | G07 | 否 |
-| PROV-22 | 准入门只认精确的 `"APPROVED"`：`REVIEW` / `approved` / 前后空白 / 空串 / `null` / 缺字段 / 非数组表一律不登记（配置里显式启用也不行）；对照组精确 `APPROVED` 登记 4 个 | G08 | 否 |
+| PROV-22 | 准入门只认精确的 `"APPROVED"`：`REVIEW` / `approved` / 前后空白 / 空串 / `null` / 缺字段一律不登记（配置里显式启用也不行）；对照组精确 `APPROVED` 登记 4 个；`admission` 入参不是非空数组（含空数组）同样一个都不登记，没传才用受审登记表（服务层同口径，MC-SVC-54） | G08 | 否 |
 
 ### MC-GW / MC-LC（网关与生命周期；G03 G06 G09 G10）
 
@@ -341,7 +341,7 @@ module.exports = {
 
 **健康快照的 owner 视图**：服务层不知道实例身份。网关的 `health` 应答与 lifecycle 的 `health()` 共用
 `mktGwOwnerHealthView(snap, instanceId, gatewayStats)`：补 `role:"owner"`、`owner.instanceId`（描述符里的
-实例身份）与 `gateway` 诊断块（快拒计数）。`health` 的 `providers` 只列**已登记**的源——全部 BLOCKED 时为
+实例身份）与 `gateway` 诊断块（快拒计数）。`health` 的 `providers` 只列**已登记**的源——没有已登记的源时为
 空数组，准入状态看导出的 `PROVIDER_ADMISSION`（冻结数组，与 providers 层登记表同形状）。
 
 **机器协议输出不进日志脱敏**：`--health` 的 JSON 输出不得套 `mktScrubText`（日志行脱敏：截到 200 字符、
@@ -351,12 +351,13 @@ module.exports = {
 
 其余 `market-*.test.cjs` 各自装载自己那几层分片、别的层用桩；本组 `require` 构建出来的整份
 `plugins/zcode-token-usage-statusbar/market-engine.cjs`，真实的 core → transport → providers → services →
-gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。全部离线（现状四个源全部 BLOCKED）。
+gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。全部离线：用例不启用任何数据源，登记表为空，
+任何查询都不碰传输层。
 
 | 编号 | 场景 | 击穿 |
 |---|---|---|
-| PROD-01 | 导出五个键、整体冻结、准入快照是 4 条全 BLOCKED 的数组；加载零副作用 | G03 G19 |
-| PROD-02 | 模块关闭零落盘；启用后选出 owner，目录 0700 / 文件 0600；六种查询与四源探测全部拒绝、零上游请求；总开关 `false` 同步停机 | G03 G06 G08 |
+| PROD-01 | 导出五个键、整体冻结、准入快照是 4 条记录的数组（新浪 / 腾讯 / 东财 APPROVED、金十 BLOCKED）；加载零副作用 | G03 G19 |
+| PROD-02 | 模块关闭零落盘；启用后选出 owner，目录 0700 / 文件 0600；不启用任何数据源时六种查询与四源探测全部拒绝、零上游请求；总开关 `false` 同步停机 | G03 G06 G08 |
 | PROD-03 | 真套接字网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束（关 → 开 → 关）；停用后不可达 | G03 G10 G14 |
 | PROD-04 | 命令行：`--selftest` 退出 0；`--health` 活 owner 0 / 无 owner 3 / 错 token 4 / 代际不符 5；输出不被截断 | G03 G19 |
 | PROD-05 | 挂载层 + 真实引擎：文件落在宿主给的隔离数据目录；诊断 / 设置快照自洽；凭据不出任何出口；总开关关闭同步停机；停用后句柄归零 | G01 G03 G06 G15 |

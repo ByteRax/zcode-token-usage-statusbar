@@ -16,7 +16,7 @@ function mktEastmoneyCreate(instruments) {
     authType: "none",
     priority: PROV_DEFAULT_PRIORITY.eastmoney,
     attribution: "东方财富",
-    admission: "BLOCKED",
+    admission: "APPROVED",
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false },
     capabilities: [

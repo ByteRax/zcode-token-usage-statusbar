@@ -4,7 +4,7 @@
   hooks/*.py、commands/*.md、skills/…，新建子目录或 .html 会让旧版用户无法自动更新。
   本文件不是 JavaScript：不要对它做语法检查，也不要当作脚本加载。
 
-  规格见 specs/market-ui.md。Draft 阶段模块默认关闭、四个数据源全部 BLOCKED：
+  规格见 specs/market-ui.md。模块默认关闭；数据源能不能用以准入登记表为准（没有已准入的源时不发请求）：
   本页如实呈现该现状——没有已准入数据源时不发请求、不画假图、不放假按钮。
   与现有两视图不同，本页动态数据一律 textContent 建节点，不使用 innerHTML（快讯/日历是不可信文本）。
 -->
@@ -233,7 +233,7 @@
           offDesc2: "目前没有已准入的数据源；你现在启用，也只会看到空态，不会向任何行情接口发请求。",
           enable: "启用行情模块",
           noSrcTitle: "目前没有已准入的数据源，不会向任何行情接口发请求",
-          noSrcDesc: "所有候选数据源（新浪财经、腾讯财经、东方财富、金十数据）在准入登记表中均为 BLOCKED。维护者批准之前，本页保持空态，不发任何查询。",
+          noSrcDesc: "目前没有已准入的数据源：登记表里的数据源都未通过准入审核，本页保持空态，不发任何查询。",
           assets: "总览资产", chart: "分时（1h / 4h / 1d 为当日窗口，不是 K 线）", events: "经济日历", newsT: "快讯",
           watchlist: "自选", quotes: "行情", calendar: "经济日历", news: "7×24 快讯",
           searchPh: "搜索本地资产目录…", add: "添加", added: "已在自选", remove: "删除", pin: "置顶", unpin: "取消置顶",
@@ -295,7 +295,7 @@
           offDesc2: "There is no approved data source yet; even enabled, this page stays empty and sends no requests.",
           enable: "Enable market module",
           noSrcTitle: "No approved data source yet; no requests are sent to any market API",
-          noSrcDesc: "All candidate sources (Sina, Tencent, Eastmoney, Jin10) are BLOCKED in the admission registry. Until a maintainer approves one, this page stays empty.",
+          noSrcDesc: "No data source is approved in the admission registry yet. This page stays empty and sends no queries.",
           assets: "Overview assets", chart: "Intraday (1h / 4h / 1d are intraday windows, not candles)", events: "Economic calendar", newsT: "News",
           watchlist: "Watchlist", quotes: "Quotes", calendar: "Economic calendar", news: "7×24 News",
           searchPh: "Search local catalog…", add: "Add", added: "Added", remove: "Remove", pin: "Pin", unpin: "Unpin",
@@ -680,7 +680,8 @@
         var c = el("div", "card");
         c.appendChild(el("div", "card-h", t("offTitle")));
         c.appendChild(el("div", "mkt-note-line", t("offDesc1")));
-        c.appendChild(el("div", "mkt-note-line", t("offDesc2")));
+        // 「目前没有已准入的数据源」只在 sources.approved === 0 时才成立；有已准入的源时不得这样写（specs/market-ui.md §0）
+        if (S.sources && S.sources.approved === 0) c.appendChild(el("div", "mkt-note-line", t("offDesc2")));
         var btn = el("button", "mkt-btn on", t("enable"));
         btn.style.marginTop = "8px";
         btn.onclick = async function () {

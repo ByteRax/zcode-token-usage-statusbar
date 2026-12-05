@@ -4,8 +4,10 @@
 > 本文冻结**资产身份、类型、数据源 manifest 与准入**；引擎内部算法见 `specs/market-engine.md`。
 > 改冻结接口必须同时改总纲、本文与契约测试，不一致以总纲为准。
 >
-> 准入现状（D08）：**四个候选源全部 BLOCKED，用户不能覆盖**。登记表不改成 APPROVED 之前，
-> 路由链为空，一切 query 返回 `unavailable`（不发请求）。Mock 只用于测试。
+> 准入现状（2026-12-05 更新）：**新浪、腾讯、东财三源 APPROVED，金十 BLOCKED，用户不能覆盖**。三源的准入
+> 是**维护者决定、没有供应方书面许可**（§6 各节与 §6.0「准入决定记录」）。登记表之外还有第二道门：用户在
+> 设置里显式启用某个已准入的源，它才会被登记、才会发请求。没有已登记的源时路由链为空，一切 query 返回
+> `unavailable`（不发请求）。Mock 只用于测试。
 
 ## 1. 能力集合与 `MarketQuery` 参数白名单
 
@@ -171,7 +173,7 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 circuit:{state, openUntil|null, halfOpenProbe}, budget:{used, limit, day}, usage:{day, counts}}],
 counters:{queries, upstreamRequests, cacheHits, failures, inflight, queued},
 latency:{p50Ms, p95Ms|null}, updatedAt}`——P50/P95 用有界环形样本（256），**零样本为 `null`**，
-明确无未知冒充。所有字段脱敏，不含凭据与 URL。`providers` 只列**已登记**的源（全部 BLOCKED 时为
+明确无未知冒充。所有字段脱敏，不含凭据与 URL。`providers` 只列**已登记**的源（没有已登记的源时为
 `[]`）。经网关 `health` 应答或 `L.health()` 取得时另带 owner 视图：`role:"owner"`、`owner.instanceId`
 （描述符里的实例身份）、`gateway:{accepted, connections, handshakeOk, requests, busy, unauthorized,
 bad_version, bad_frame, frame_too_large, stale_generation, response_too_large, idle_closed, aborted,
@@ -181,8 +183,8 @@ rejected, listening}`（快拒计数，架构分册 §6）。
 
 `ProviderManifest {id, version, authType, capabilities:[{capability, markets, instrumentKinds, quality,
 limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` 纯查表无网络；`execute`
-经受控 transport。**market × capability 逐项列出，不做笛卡尔积**。四源 `admission` 现均为 `BLOCKED`：
-不注册、不路由、不发请求；下表能力覆盖是**批准后**生效的声明。
+经受控 transport。**market × capability 逐项列出，不做笛卡尔积**。`admission` 与登记表同步：新浪 / 腾讯 / 东财为 `APPROVED`（维护者决定，见 §6），金十为 `BLOCKED`——
+不注册、不路由、不发请求。下表的能力覆盖只在该源已准入**且用户已启用**时生效。
 
 ### 4.1 sina
 
@@ -195,7 +197,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | capabilities | `quote.latest` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD（spot）＋CL, BRN, NG, HG（`hf_`）＋9 个 fx_pair（`fx_s`）＋HSI, HSTECH, HSCEI（`rt_hk`）＋A 股 6 只指数（`sh/sz`）}；`quote.batch` × 同集合（单请求 ≤ 8 码，更多顺序分批；与 §5 路由表「sina → tencent → jin10」一致——默认自选里的 USDCNH 只有新浪有报价，不声明批量则总览永远拿不到它）；`chart.ohlc` × {A 股 6 只指数}（`quotes.sina.cn` 日K，量为股；多给只留末尾 `limit` 根）；`chart.intraday` × {XAUUSD, XAGUSD, XPTUSD, XPDUSD, CL, BRN, NG, HG}（**仅 `hf_` 系**；fx_pair 与 HSI 无新浪分时，**不得声明**——参考实现 v0.7.1 已堵此回退漏洞） |
 | quality / limits | `live`（无 SLA，实测 88–206ms）；报价单请求 ≤ 8 个 `list=` 项；批量逐行独立解析：空串（停牌 / 代码无数据）与单项时间离群只丢该项（服务层标 missing → `partial`），不留伪造行；全部无可用行 → `parse`；分时无游标（当日 only） |
 | rateLimit / cachePolicy | 未公开——本地预算 3000 次/日/能力（总纲 §6）；cachePolicy：无条款 → 按总纲 TTL 默认下限执行，不持久化、不再分发 |
-| attribution / admission | 「新浪财经」；**BLOCKED**（见 §6） |
+| attribution / admission | 「新浪财经」；**APPROVED**（维护者决定，无供应方书面许可；见 §6） |
 
 ### 4.2 tencent
 
@@ -206,7 +208,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 字段序与坑点 | `qt` 以 `~` 分隔：`[1]`名称 `[3]`现价 `[4]`昨收 `[5]`今开 `[6]`成交量 `[30]`时间（按家族分：`sh/sz` 是 `YYYYMMDDHHMMSS`；`hk` 是 `YYYY/MM/DD HH:MM:SS`，港铁时间同为 UTC+8，照常解析并参与时间守卫；`us` 是 `YYYY-MM-DD HH:MM:SS` 且为**美东时间**，不能当北京时间解 → `providerTimestamp: null`、数据时间未知；2026-12-05 实测，MC-PROV-33） `[31]`涨跌额 `[32]`涨跌% `[33]`最高 `[34]`最低；`none_match` 占位行跳过；返回行 `[2]` 是代码位，必须与请求代码对应（sh/sz/hk 去前缀，us 为 `.XXX`），对不上整行丢弃（防串号，MC-PROV-23）；实测 A 股行 381 字段。另有两族布局不同，按代码前缀分派：`hf_` 外盘期货（逗号分隔）`[0]`现价 `[1]`涨跌% `[2]`买价 `[3]`卖价 `[4]`最高 `[5]`最低 `[6]`时间 `[7]`昨收 `[8]`今开 `[12]`日期 `[13]`名称（与新浪 `hf_` 同构，只是 `[1]` 不是昨收）；`wh` 外汇（22 字段）`[1]`名称 `[2]`代码 `[3]`现价 `[5]`时间 `[6]`昨收 `[7]`今开 `[8]`最高 `[9]`最低 `[12]`涨跌额 `[13]`涨跌%（2026-12-05 实测）。分时行 `HHMM 价格 量 额`；`date` 字段 `YYYYMMDD` 或空（盘中美股），空时兜底 `qt[30]` 前 10 位。`m5` 行 `[YYYYMMDDHHMM, open, close, high, low, volume, {}, 涨跌%]`——**close 是 `[2]`、high 是 `[3]`、low 是 `[4]`**。量单位：A 股口径=手（个股日K 手/股差异见 DSA `_lots_to_shares`，属 B） |
 | capabilities | `quote.latest` × {A 股 6 只指数（`sh/sz`）＋HSI / HSTECH / HSCEI（`hk`）＋美指 3（`us`）＋外盘期货 8（`hf_`：XAU, XAG, XPT, XPD, HG, CL, OIL, NG）＋外汇 8（`wh`，无 USDCNH）}；`quote.batch` × 同集合（单请求多码）；`chart.intraday` × 上列 `sh/sz/hk/us` 共 12 资产（美指仅盘中，盘外 → `unavailable`；`hf_` / `wh` 无分时，**不声明**——`minute/query` 不认这两族）；`chart.intraday`（4h 窗口深度） × {A 股指数 6}；`chart.ohlc` × {A 股 6 ＋ 港股 3 ＋ 美指 3}（`fqkline/get`；A 股量手 ×100 成股，港股是港元成交额，美股是股）（`m5` 仅 sh/sz；恒指/美指无 → 该窗口 `unavailable`） |
 | quality / limits | `live`（实测 207–310ms）；`m5` 固定窗口 320 根（≈11 个交易日）；分时无游标 |
-| rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日/能力；无条款 → 总纲默认；「腾讯财经」；**BLOCKED**（见 §6） |
+| rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日/能力；无条款 → 总纲默认；「腾讯财经」；**APPROVED**（维护者决定，无供应方书面许可；见 §6） |
 
 ### 4.3 eastmoney
 
@@ -217,7 +219,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 字段序与坑点 | `code !== "1"` 即业务错误（带 `message`）；`data.fastNewsList[]`：`summary`/`title`、`showTime`（北京时间串）；`data.sortEnd` 是下一页游标（实测 16 位纯数字）；**无关键词搜索接口**；「【」开头的重要性是启发式，不进 `importance` |
 | capabilities | `news.feed` × 全局 7×24 快讯（仅此一项） |
 | quality / limits | `live`（实测 124ms）；单页 = 请求的 `limit`（缺省 20、上限 50；上游按 `pageSize` 返回，实测 5 / 20 / 50 条各如数，没取满一页即 `hasMore:false`），累计保留 ≤ 200 条（最新在前） |
-| rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日；无条款 → 总纲默认；「东方财富」；**BLOCKED**（见 §6） |
+| rateLimit / cachePolicy / attribution / admission | 未公开——3000 次/日；无条款 → 总纲默认；「东方财富」；**APPROVED**（维护者决定，无供应方书面许可；见 §6） |
 
 ### 4.4 jin10（MCP）
 
@@ -250,13 +252,20 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 已准入源（现状）→ 不发请求，`error=unavailable`、`detail="no-approved-provider"`。
 `unsupported`（资产/能力不在 manifest）不计入全源故障，也不触发熔断。
 
-## 6. 准入登记（四源全 BLOCKED）
+## 6. 准入登记（新浪 / 腾讯 / 东财 APPROVED · 金十 BLOCKED）
 
 原则一句话：**代码 MIT 不等于数据权利**——参考仓库的 MIT 只许可代码，各源数据权利以本节记录为准；
 无确认不得默认或自动请求；Mock 只用于测试。状态只允许 `APPROVED | BLOCKED` 两值，只由受审登记表
 写入；配置（`market_providers`）**没有准入字段**，用户不能覆盖（总纲 D08、§5.1）。
 
-### 6.1 腾讯（tencent）——BLOCKED
+### 6.0 准入决定记录（2026-12-05）
+
+- **决定**：维护者以维护者身份决定新浪、腾讯、东财三源准入（`admission="APPROVED"`、`approvedAt="2026-12-05"`）。金十不在这次决定里，仍为 `BLOCKED`。
+- **依据与限度**：这个决定**不是供应方许可**。三源用的都是对方网页自用的非公开接口，没有拿到任何一家的书面许可或条款授权（§6.1–6.3「条款证据」与「风险」两行原样保留）。决定的依据是本机实测：接口可用，字段经真实样本核对（PR #682 正文的「真实数据验证」）。风险——接口随时变更或被限制、条款风险——由项目与维护者承担。
+- **没有改变的边界**：登记表仍只由受审变更写入，用户不能覆盖；模块默认关闭、数据源默认全关。用户显式启用某个已准入的源之后，才会有该源的网络请求（总纲 §5.1）。
+- **仍然欠着**：§6.1–6.3「供应方许可（准入后仍待补）」一行是取得供应方许可的路径；拿到书面许可后补登证据。
+
+### 6.1 腾讯（tencent）——APPROVED（维护者决定，无供应方书面许可）
 
 | 字段 | 记录 |
 |---|---|
@@ -271,9 +280,9 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 脱敏 fixture | 暂无真实响应 fixture；现有夹具来自社区字段序 + S0 探测样本片段（≤200 字符 + sha256 前缀），不构成生产行情 |
 | 真实 smoke | TECH-VERIFICATION 2026-12-03T19:37Z：qt 200（1761B）、minute 200（242 行）、mkline 200（320 根）；LIVE-SMOKE 2026-12-04T02:10Z：000001 240 根、HSI 42 根（darwin/node v26，CN 网络经代理 fake-ip） |
 | 风险 | 未授权使用私有接口（P0）；字段/校验随时可变；量单位手/股陷阱；GBK |
-| 维护者要批准需补 | 腾讯官方书面许可，或改用腾讯云行情 / 开放平台合规产品并留存授权证据；补齐量单位与字段表的官方出处 |
+| 供应方许可（准入后仍待补） | **未取得**。取得路径：腾讯官方书面许可，或改用腾讯云行情 / 开放平台合规产品并留存授权证据；补齐量单位与字段表的官方出处 |
 
-### 6.2 新浪（sina）——BLOCKED
+### 6.2 新浪（sina）——APPROVED（维护者决定，无供应方书面许可）
 
 | 字段 | 记录 |
 |---|---|
@@ -288,9 +297,9 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 脱敏 fixture | 暂无；解析器夹具为注入原始行（不构成生产行情） |
 | 真实 smoke | TECH-VERIFICATION：hq 200（354B，hf_XAU 38 字段）、**无 Referer 403（对照）**、分时 200（76744B，1236 行）；LIVE-SMOKE：报价 6/6、XAUUSD 190 根分时 |
 | 风险 | 未授权（P0）；伪 OHLC 出处（本契约已按 IntradayPoint 修正）；fx_s 字段单位陷阱；外汇/恒指无分时 |
-| 维护者要批准需补 | 新浪官方授权，或改走智研平台授权 API 并留存证据 |
+| 供应方许可（准入后仍待补） | **未取得**。取得路径：新浪官方授权，或改走智研平台授权 API 并留存证据 |
 
-### 6.3 东方财富（eastmoney）——BLOCKED
+### 6.3 东方财富（eastmoney）——APPROVED（维护者决定，无供应方书面许可）
 
 | 字段 | 记录 |
 |---|---|
@@ -305,7 +314,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 脱敏 fixture | 暂无；探测仅样本片段与计数 |
 | 真实 smoke | TECH-VERIFICATION：200（9673B，20 条，sortEnd=1796317030053210）；LIVE-SMOKE：翻页 20→40 条（游标 16 位数字） |
 | 风险 | 未授权调用内部接口（P0，违反其内容所有权条款的风险）；文本版权；importance 启发式无原始依据（本契约已置 null） |
-| 维护者要批准需补 | 东财官方授权或改走 Choice 接口并留存证据；金十快讯是其授权替代（但金十当前同样 BLOCKED） |
+| 供应方许可（准入后仍待补） | **未取得**。取得路径：东财官方授权或改走 Choice 接口并留存证据；金十快讯是其授权替代（但金十当前同样 BLOCKED） |
 
 ### 6.4 金十（jin10）——BLOCKED
 
@@ -324,21 +333,26 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 风险 | 协议与 schema 未真实验证（P0 待办）；额度 reset 未知；数据版权禁止再分发 |
 | 维护者要批准需补 | ① 归档 mcp.jin10.com/app 用户协议 / 条款正文（开通流程中取得，含允许用途、缓存、地域）；② 用合法账号实测 `tools/list`、各工具 schema、延迟与字段；③ 记录真实额度数值与 reset 规则；④ 以上写入本登记表并改 `admission="APPROVED"` + `approvedAt` 日期 |
 
-**登记表的机器可读形状**（`src/market/providers/00-admission.cjs` 内数据，只读常量）：
+**登记表的机器可读形状**（`src/market/providers/01-admission.cjs` 内数据，只读常量）：
 
 ```js
 // admission 只允许 "APPROVED" | "BLOCKED"；approvedAt 为 ISO 日期或 null
 MARKET_PROVIDER_ADMISSION = [
-  { id: "sina",      admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+  { id: "sina",      admission: "APPROVED", approvedAt: "2026-12-05", updatedAt: "2026-12-05",
     evidence: [{ kind: "smoke", ref: "TECH-VERIFICATION.json#sina_hq", date: "2026-12-03" },
-               { kind: "terms-missing", note: "无官方接口条款", date: "2026-12-04" }],
-    conditions: [], maintainerNeeds: ["官方授权或智研平台 API 证据"] },
-  // tencent / eastmoney / jin10 同形；jin10 的 maintainerNeeds 见 §6.4
+               { kind: "terms-missing", note: "无官方接口条款", date: "2026-12-04" },
+               { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可……", date: "2026-12-05" }],
+    conditions: [], maintainerNeeds: ["准入后仍待补：官方授权或智研平台 API 证据"] },
+  // tencent / eastmoney 同形（同样 APPROVED）；jin10 仍是 BLOCKED，maintainerNeeds 见 §6.4
 ];
 ```
 
 装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
 的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；该校验由 MC-CORE / MC-SVC 用例锁定。
+已准入的源还要配置里显式启用（`providers[id].enabled === true`）才登记。生产登记表的内容（哪几个源 APPROVED、
+批准带日期与证据、金十仍 BLOCKED）由 MC-PROV-36 锁定；它与挂载层镜像的一致由 MC-PROD-05 锁定。
+`admission` 入参**没传时**才用受审登记表；传了但不是非空数组（空数组、字符串、`null`）一个都不登记——
+畸形入参不得静默换成生产登记表（登记门与服务层同口径，MC-PROV-22 / MC-SVC-54）。
 
 ## 7. 统一错误码（16 个）
 

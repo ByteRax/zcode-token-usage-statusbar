@@ -1,7 +1,8 @@
 # 市场行情中心（Market Center V3.0）· 总纲与冻结接口
 
-> **状态：Draft（实现中，未合并、未部署、未发版）。** 四个候选数据源在准入登记表里**全部是 BLOCKED**：
-> 登记表改成 APPROVED 之前，模块不会向任何真实上游发请求。默认总开关为关。
+> **状态：主干已合并、未发版。** 准入登记表里**新浪、腾讯、东财为 APPROVED（维护者决定，没有供应方书面许可），
+> 金十为 BLOCKED**（2026-12-05 更新，记录见 `specs/market-data-contract.md` §6.0）。发请求要同时满足「模块已启用 +
+> 数据源已启用 + 登记表 APPROVED + 存在有效需求」：默认总开关为关、数据源默认全关，默认状态下不会向任何真实上游发请求。
 >
 > 本文是跨模块契约的唯一真值。细则分册：架构与生命周期 `specs/market-architecture.md`、数据契约
 > `specs/market-data-contract.md`、引擎内部 `specs/market-engine.md`、界面 `specs/market-ui.md`。
@@ -35,7 +36,7 @@
 | D05 | 视图经宿主视图工具与资源连引擎：2 个工具 + 1 个资源 + `notify` 变更信号；非 owner 实例经网关只读代理（一次性请求 + 短需求租约，无推送） | 页面直连 socket（认证材料不得进视图）；扩展自管 McpServer |
 | D06 | 入口：`sidePane.launcher` 一条 + `composer.status` 一条；**不加 `nav.primary`**；`market-side` 推迟到 B | 让 insights 让出 `nav.primary`（改变现有产品）；第二个视图（宿主没有停靠插槽语义） |
 | D07 | 配置走宿主 `userConfig` + `settings.get/update/clear`；凭据键 `sensitive:true` | 运行目录 `config.json` 与 `quota-secrets.json`（那是主进程链的接缝）；读宿主 secrets 文件 |
-| D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖 | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
+| D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖。**2026-12-05 修订**：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED（数据契约 §6.0） | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
 | D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
 | D11 | `market-engine.cjs`、`extension-market.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
@@ -290,7 +291,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | `MC-XPORT` | 白名单、重定向、DNS 守卫、大小上限、deadline | G10 |
 | `MC-PROV` | 各源解析语义、字段缺失、游标绑定、manifest 精确能力 | G07 G08 |
 | `MC-SVC` | SingleFlight、缓存与 last-good、熔断三态、并发与 deadline、预算、代际、诊断探测与清缓存 | G06 G08 G09 |
-| `MC-PROD` | 真实产物集成（零桩）：导出形状、全 BLOCKED fail-closed、真套接字网关、命令行退出码、挂载层 + 真实引擎 | G01 G03 G06 G08 G10 G14 G15 G19 |
+| `MC-PROD` | 真实产物集成（零桩）：导出形状、不启用数据源时的 fail-closed、准入快照与挂载层镜像一致、真套接字网关、命令行退出码、挂载层 + 真实引擎 | G01 G03 G06 G08 G10 G14 G15 G19 |
 | `MC-GW` | 握手、权限、帧上限、代际、快拒绝 | G03 G10 |
 | `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
 | `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、草稿、激活零外网 | G01 G04 G11 G14 G15 |
@@ -315,8 +316,8 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 数据源准入 | **阻塞** | 四源均 BLOCKED；维护者批准路径见 `specs/market-data-contract.md` §准入 |
-| 真实数据验收（G16） | **阻塞** | 没有 ≥ 2 个已授权真实源，无法做两市场类与等价回退的真实证明 |
+| 数据源准入 | **部分放开（维护者决定）** | 新浪 / 腾讯 / 东财已 APPROVED，没有供应方书面许可；金十仍 BLOCKED。记录见 `specs/market-data-contract.md` §6.0 |
+| 真实数据验收（G16） | **部分完成** | 2026-12-05 在本机实验引擎上做过真实数据验证（新浪、腾讯两个真实源，跨商品 / 外汇 / 港股 / A 股；记录在 PR #682 正文「真实数据验证」）。按验收表逐条做的等价回退证明、以及真实宿主里的显示，都还没有做 |
 | 三平台真机（G20）、24 小时运行（G18）、Windows 多 Goal 性能（G17） | 未做 | 本机只有 macOS ARM64 |
 | 宿主实机项 U1–U6 | 部分（2026-12-04，macOS ARM64 隔离实例） | U1 敏感设置写入、U2 socket 实听、U4 双实例竞争、U5 草稿行为已做（U5 查出宿主会替换输入框，已改为先确认再新建）；U3 图标白名单、U6 MCP 手动启用（需要真实会话，隔离实例没有模型）未做；逐项见 `specs/market-architecture.md` §10 |
 | 远端 CI（G27） | 未做 | 仓库规则：不主动触发；PR 也不自动触发 CI |

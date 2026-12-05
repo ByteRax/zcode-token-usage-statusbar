@@ -48,7 +48,7 @@
 - **D05 视图经宿主视图工具 / 资源连引擎；peer 经网关只读代理**。备选：页面直连 socket——认证材料不得进视图（总纲 §5.6，沙箱页面可被注入不可信文本）；扩展自管 McpServer（写法二）——无增量收益，丢宿主 tools/list 管理。证据：§1 表 #3；`pub:` §8 写法一。代价：快照整份重拉，用「单飞 + 通知合并」控制（§4.4）。
 - **D06 入口不加 `nav.primary`**。备选：insights 让位——改变现有产品行为；`market-side` 第二视图——宿主没有停靠插槽语义（§1 表 #1），推迟 B。证据：`asar:` `nav.primary` `maxItemsPerPlugin:1`，`repo:` plugin.json 已被 insights 占用 1/1。代价：入口只剩 launcher + 芯片两条，发现性略降。
 - **D07 配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`**。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
-- **D08 四源全部 BLOCKED（含金十）**。备选：金十「有条件通过」——条款正文未归档（LICENSE 之外另有数据权利声明），MCP `tools/list` 真实语义未用合法账号验证。证据：工作包 DATA_CONTRACT §准入（代码 MIT ≠ 数据权利）、REVIEW.md R07；`repo:` 旧草案 §9 亦未过门禁。代价：A 的 G16（≥2 真实源）保持阻塞，模块默认无任何真实请求。
+- **D08 四源全部 BLOCKED（含金十）**（2026-12-05 修订：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED，数据契约 §6.0）。备选：金十「有条件通过」——条款正文未归档（LICENSE 之外另有数据权利声明），MCP `tools/list` 真实语义未用合法账号验证。证据：工作包 DATA_CONTRACT §准入（代码 MIT ≠ 数据权利）、REVIEW.md R07；`repo:` 旧草案 §9 亦未过门禁。代价：A 的 G16（≥2 真实源）当时保持阻塞（2026-12-05 三源准入后改为「部分完成」，见总纲 §10），模块默认无任何真实请求。
 - **D09 分时 = `IntradayPoint` 价格序列，spark 由同一源分时降采样**。备选：现价填 OHLC（伪造，工作包 R05 否决）；跨源拼接（无等价性证明）。证据：工作包 DATA_CONTRACT「不伪造 OHLC/volume」。代价：A 无真 K 线，图表页标注「分时」。
 - **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §9.3（手动启用的运维成本）。
 - **D11 三件产物按 extension-main.cjs 先例登记为「插件目录直跑的扩展模块」**。备选：进 `FILES`/`COLD_FILES`——独立安装转发（同 D03）或被主进程热换链误报热更；扩展宿主不重读清单、Node 不卸载模块，更新生效路径 = 「重新加载扩展」或重启（`pub:` §12.1 计划重启）。证据：extension-main.cjs 顶层先例；D03 同源。代价：更新不即时生效，需写进发布说明。
@@ -347,7 +347,7 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 1. `listen` 成功且 `server.listening === true`；
 2. `owner.json` 原子写完成且回读 `instanceId` === 自己；
 3. **inode 自守**（POSIX）：`fs.statSync(endpoint).ino` === listen 后立即记录的 `ino`（防描述符指向被替换的文件）；
-4. 配置门通过：`market_enabled===true` 且源登记表存在 APPROVED 项（A 全 BLOCKED → 实际采集恒为零，网关与状态机仍运行）；
+4. 配置门通过：`market_enabled===true` 且源登记表存在 APPROVED 项（没有 APPROVED 项、或用户没有启用任何已准入的源 → 实际采集恒为零，网关与状态机仍运行）；
 5. 认证材料已写盘（`auth` 0600）。
 满足后状态置 `owner`，`generation` 取「旧描述符 generation + 1」（无旧文件则 1）。
 

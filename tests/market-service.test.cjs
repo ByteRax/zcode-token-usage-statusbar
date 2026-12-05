@@ -1762,3 +1762,34 @@ test("[MC-SVC-53] 缓存命中回放取数时的新鲜度，不重新算：日 K
   });
   assert.deepEqual(await probe("报价", quoteP, { capability: "quote.latest", instrumentId: OHLC_SSE, params: {} }), ["delayed", "delayed"]);
 });
+
+test("[MC-SVC-54] 准入表入参 fail-closed：没传才用受审登记表；空数组 / 字符串 / null 一个都不登记——查询 unavailable、零传输调用（与登记门同口径）", { timeout: 10000 }, async () => {
+  const allOn = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: true } } };
+  const mk = (admission) => {
+    let fetches = 0;
+    const deps = { now: () => T0, jitter: () => 0, config: allOn, transport: { fetch() { fetches++; throw new Error("must not fetch"); } } };
+    if (admission !== undefined) deps.admission = admission;
+    const svc = m.mktCreateService(deps);
+    svc.enable();
+    return { svc, fetches: () => fetches };
+  };
+  // 畸形入参：登记表为空 → 任何查询 unavailable、零传输调用；health 不列任何源
+  for (const badTable of [[], "APPROVED", null]) {
+    const { svc, fetches } = mk(badTable);
+    try {
+      const r = await svc.query({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD" });
+      assert.equal(r.error.code, "unavailable", "admission=" + JSON.stringify(badTable));
+      assert.equal(r.data, null);
+      const h = await svc.health();
+      assert.deepEqual(h.providers, [], "admission=" + JSON.stringify(badTable) + "：没有已登记的源");
+      assert.equal(fetches(), 0, "零传输调用");
+    } finally { svc.disable(); }
+  }
+  // 没传 admission：才用受审登记表——四源全启用时登记已准入的三源（只看登记结果，不发查询）
+  const { svc, fetches } = mk(undefined);
+  try {
+    const h = await svc.health();
+    assert.deepEqual(h.providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent"], "受审登记表：三源已登记，金十没有");
+    assert.equal(fetches(), 0, "登记本身不联网");
+  } finally { svc.disable(); }
+});

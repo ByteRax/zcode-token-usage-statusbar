@@ -127,7 +127,14 @@ test("[MC-VIEW-03] module-off state shows the enable entry and auto-fires no wri
   assert.ok(txt.includes("行情模块未启用"), "状态与文案：模块关闭");
   assert.ok(txt.includes("启用行情模块"), "启用入口存在");
   assert.ok(txt.includes("启用后才会联网查询行情"), "写明启用代表联网");
-  assert.ok(txt.includes("目前没有已准入的数据源"), "写明当前无已准入源的现状");
+  assert.ok(!txt.includes("目前没有已准入的数据源"), "夹具里有已准入源（approved=1）：关闭屏不得声称没有已准入的数据源");
+  // approved=0 时才写这一句（如实呈现现状）
+  const v0 = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", null, { module: { enabled: false, state: "disabled" }, data: null,
+      sources: { approved: 0, total: 4, blocked: ["sina", "tencent", "eastmoney", "jin10"] } }),
+  }));
+  await v0.flush();
+  assert.ok(v0.htmlText().includes("目前没有已准入的数据源"), "没有已准入源时写明这个现状");
   assert.ok(v.calls().every((c) => c.name === "market_snapshot"), "除快照外零调用（零假动作）");
 });
 
@@ -402,6 +409,7 @@ test("[MC-VIEW-14] each degraded state has a distinct, honest message", { timeou
   await v3.flush();
   assert.ok(v3.htmlText().includes("目前没有已准入的数据源，不会向任何行情接口发请求"), "无已准入源 → 横幅原文");
   assert.ok(v3.status().text().includes("无已准入数据源"), "状态徽标同步");
+  assert.ok(v3.htmlText().includes("登记表里的数据源都未通过准入审核"), "无已准入源横幅的说明照实写原因，不再点名各源的状态");
 });
 
 /* ---------- [MC-VIEW-15] 凭据「保存」跟着输入走 ---------- */

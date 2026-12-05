@@ -49,7 +49,8 @@ async function mktCliSelftest() {
   }
   check("error_code_table_complete", allCodes && errorCodeCount === 16);
 
-  // 准入 fail-closed（D08）：全 BLOCKED → 登记源数为 0、任一查询返回 unavailable、传输层零调用
+  // 准入 × 启用 fail-closed（D08）：配置里没有显式启用的源 → 登记源数为 0、任一查询返回 unavailable、传输层零调用
+  // （用空配置装配真实登记表：已准入的源没被用户启用也不登记）
   var transportCalls = 0;
   var baseTransport = mktCreateTransport({});
   var countingTransport = function (url, opts, call) {
@@ -68,8 +69,8 @@ async function mktCliSelftest() {
   } catch (e) {
     queryRes = null;
   }
-  check("query_unavailable_when_all_blocked", !!(queryRes && queryRes.error && queryRes.error.code === "unavailable"));
-  check("zero_transport_calls_when_all_blocked", transportCalls === 0);
+  check("query_unavailable_without_registered_provider", !!(queryRes && queryRes.error && queryRes.error.code === "unavailable"));
+  check("zero_transport_calls_without_registered_provider", transportCalls === 0);
 
   var failed = [];
   for (var j = 0; j < results.length; j++) {
