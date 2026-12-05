@@ -4247,11 +4247,13 @@ function createQuotaClient(opts) {
    * 无服务端 id（同 view 隐私边界）；v619 降噪：只记使用前后与异常（命中/成功/复核凭据否决/失败/冻结解冻），
    * 三条件未达的节拍跳过不记（每拍都跳会刷屏，用户实拍 30 条全是「已用未达阈值」）。
    * 返回条目引用：核销成功行随后就地补 bf（重置前剩余），首次新鲜结算再补 af（重置后剩余）。 */
-  function arcLog(kind, percent, detail) {
-    autoSt.log.push({ at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
-      x: String(detail || "").slice(0, 80) });
+  function arcLog(kind, percent, detail, extra) {
+    const e = { at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
+      x: String(detail || "").slice(0, 80) };
+    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v629：目标卡到期时间 ce / 额度窗口 w
+    autoSt.log.push(e);
     if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
-    return autoSt.log[autoSt.log.length - 1];
+    return e;
   }
   function autoRestoreFill(value) {   // v619：核销成功后首次新鲜 bigmodel 结算，把重置后剩余百分比补进成功行
     const e = autoSt.pendingOk;
@@ -4342,7 +4344,7 @@ function createQuotaClient(opts) {
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
-    if (d.ok) arcLog("hit", d.decision.percent);   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记
+    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v629：附目标卡到期与窗口
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
@@ -4424,7 +4426,7 @@ function createQuotaClient(opts) {
       if (rs) rs.nextAt = 0;
       tick();
       log("quota auto-reset: 5h reset card used");
-        autoSt.pendingOk = arcLog("ok", decision && decision.percent);
+        autoSt.pendingOk = arcLog("ok", decision && decision.percent, "", { ce: now() + ((decision && decision.cardRemainMs) || 0), w: "5h" });
         if (autoSt.pendingOk && decision && typeof decision.percent === "number") autoSt.pendingOk.bf = 100 - decision.percent;   // 重置前剩余
     } catch (e) {
       if (autoSt.disposed) return;
