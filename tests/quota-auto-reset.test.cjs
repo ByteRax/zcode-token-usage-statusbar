@@ -63,6 +63,18 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   assert.ok(broken.configError);
   const nonObj = Q.normalizeAutoResetCfg("junk");
   assert.equal(nonObj.thresholdsValid, false);
+  /* v625：已移除的 dry_run 同样 fail-closed——开关开着且 dry_run:true 判配置损坏（原因码单列，供界面提示）；
+   * dry_run:false 与开关关着不拦；阈值同时损坏时先报阈值。 */
+  const legacyDry = Q.normalizeAutoResetCfg({ enabled: true, dry_run: true });
+  assert.equal(legacyDry.configError, "dry_run removed");
+  assert.equal(legacyDry.thresholdsValid, false);
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: false }).configError, "");
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: false, dry_run: true }).configError, "", "开关关着不判（拨开那一刻才拦）");
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: "yes" }).configError, "", "仅 === true（与 enabled 同款严格）");
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 7 }).configError, "threshold invalid");
+  // 暂停期间不提频（thresholdsValid=false 是提频函数的同一道门）
+  assert.equal(Q.autoHighWaterPollMs(legacyDry, T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false), 0, "dry_run 暂停期间不提频");
+  assert.ok(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false) > 0, "CONTROL: 同条件去掉 dry_run 才提频");
 });
 
 /* ---------- 纯函数：evaluateAutoReset 三条件边界 ---------- */
@@ -420,6 +432,40 @@ test("auto-reset v621: config broken mid-run halts an otherwise-armed setup", as
   assert.ok(await waitFor(() => g.client.view().autoReset.lastResult && g.client.view().autoReset.lastResult.ok === true));
   fs.rmSync(h.dir, { recursive: true, force: true });
   fs.rmSync(g.dir, { recursive: true, force: true });
+});
+
+/* ---------- v625：已移除的 dry_run fail-closed（specs/auto-reset-card.md §2） ----------
+ * dry_run 自 v617 整键移除、引擎不再读取——此前存量 dry_run:true 被无视，以为还在试运行的用户会真实烧卡。
+ * 锁四件事：①开关开着 + dry_run:true 体现在视图且绝不核销；②对照组证明同配置只是去掉 dry_run 就真的核销；
+ * ③dry_run:false 不拦；④去掉该键（对应设置里点「保存」）即恢复并真的核销。 */
+test("auto-reset v625: legacy dry_run:true fails closed, surfaces in the view, never fires; removing the key resumes", async () => {
+  const base = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // 窗 120 > 卡剩余 90：三条本来都满足
+  const uses = (x) => x.calls.filter((c) => c.kind === "use").length;
+  const h = makeAutoClient({ cfgObj: Object.assign({ enabled: true, dry_run: true }, base) });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset && h.client.view().autoReset.configError === "dry_run removed"),
+    "存量 dry_run 应体现在视图（原因码），而不是被无视");
+  const v = h.client.view().autoReset;
+  assert.equal(v.enabled, true, "开关状态照常下发（暂停不等于关闭）");
+  assert.equal(v.cfg.max_card_expire_min, 120, "阈值合法：原始值照常回显");
+  assert.ok(await waitFor(() => v.lastDecision && v.lastDecision.reason === "config_error"), "结算后以配置损坏落判定");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(uses(h), 0, "dry_run:true 期间绝不发核销");
+  // 对照：同一路径、同配置，仅去掉 dry_run —— 必须真的核销，证明上面是被 dry_run 拦下的而非路径没走到
+  const g = makeAutoClient({ cfgObj: Object.assign({ enabled: true }, base) });
+  g.client.tick();
+  assert.ok(await waitFor(() => uses(g) > 0), "CONTROL: 去掉 dry_run 后同配置应真的核销");
+  // dry_run:false 不拦（本意就是真实模式）
+  const f = makeAutoClient({ cfgObj: Object.assign({ enabled: true, dry_run: false }, base) });
+  f.client.tick();
+  assert.equal(f.client.view().autoReset.configError, "", "dry_run:false 不判配置损坏");
+  assert.ok(await waitFor(() => uses(f) > 0), "CONTROL: dry_run:false 真的核销");
+  // 去掉该键即恢复（对应设置里点「保存」后主进程清键）：同一实例先暂停、后放行
+  h.writeCfg(Object.assign({ enabled: true }, base));
+  assert.ok(await waitFor(() => !h.client.view().autoReset.configError), "去掉 dry_run 后视图恢复健康");
+  h.client.tick(true);
+  assert.ok(await waitFor(() => uses(h) > 0), "恢复后应真的核销");
+  for (const d of [h.dir, g.dir, f.dir]) fs.rmSync(d, { recursive: true, force: true });
 });
 
 /* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */

@@ -664,10 +664,24 @@ test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
   const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
   assert.ok(spec.includes('统计详情弹框（`.zu-ud-dlg`'), '#9 §11 浮层表登记');
-  assert.ok(spec.includes('桌面浮层共 30 个'), '#9 §11 总数 27→28（本弹框），v554 宠物库弹窗后 29，v623 自动核销记录弹框后 30');
+  assert.ok(spec.includes('桌面浮层共 36 个'), '#9 §11 总数 27→28（本弹框），v554 宠物库弹窗后 29，v623 自动核销记录弹框后 30，v625 补齐表外三个弹层并更正为 36');
   const built = rd(path.join(ROOT, 'overlay.js'));
   assert.ok(built.includes('统计详情中心 · 弹框门面'), '构建产物含新分片头');
   assert.ok(built.includes('.zu-ud-dlg'), '构建产物含弹框根类');
+});
+
+test('§11 overlay table stays self-consistent: the four row counts add up to the stated total', () => {
+  // v625：Pet 3.0 给「文档级单例」加 3 个成员时表头总数没跟着改（漂了一段才被发现）。
+  // 新增浮层时只改行、不改总数，会在这里红。
+  const rd = (p) => fs.readFileSync(p, 'utf8');
+  const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
+  const total = Number((spec.match(/桌面浮层共 (\d+) 个/) || [])[1]);
+  const sec = spec.slice(spec.indexOf('## 11. 浮层归属与状态契约'), spec.indexOf('### 11.1'));
+  const rows = [...sec.matchAll(/^\| (文档级单例|实例级闭包|进程级单例|瞬态) \| (\d+) \|/gm)].map((m) => Number(m[2]));
+  assert.equal(rows.length, 4, '四行归属都在');
+  assert.equal(total, rows.reduce((a, b) => a + b, 0), '四行数量之和应等于表头总数');
+  // v625 补齐的三个弹层（登记在 ZU_UI_ROOTS 却曾没入表）
+  for (const cls of ['.zu-qd-dlg', '.zu-ah-root', '.zu-pico-ov']) assert.ok(sec.includes(cls), cls + ' 已入表');
 });
 
 /* ---------- roving tabindex 与 aria ---------- */

@@ -4860,6 +4860,7 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
     const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
     const next = Object.assign({}, cur);
     let touched = 0;
+    let paramSave = false;   // v625：补丁含数值键=参数保存（区别于只拨 enabled 开关）
     for (const k of Object.keys(patch)) {
       /* v623：只认自有键。AUTO_RESET_CARD_KEYS[k] 对 constructor / __proto__ 这类原型链名字取到真值
        * （函数与对象都真），曾让 {constructor: 5} 绕过白名单落进 config.json。 */
@@ -4870,8 +4871,13 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
       else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
       next[k] = v;
       touched++;
+      if (k !== "enabled") paramSave = true;
     }
     if (!touched) throw new Error("no valid keys");
+    /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
+     * specs/auto-reset-card.md §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
+     * 「恢复真实核销」只认显式的保存动作。 */
+    if (paramSave) delete next.dry_run;
     const { updateConfig } = require("./plugin-updater.cjs");
     await updateConfig(HERE, {}, curCfg.python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { auto_reset_card: next });
     cfgCache = null;
