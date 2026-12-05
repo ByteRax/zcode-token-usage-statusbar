@@ -107,8 +107,9 @@ Phase II 的 S02 把 P03 的「内省层」升级为**可调用的 reader 路由
 
 事实表与注册表：
 
-- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述只含
-  `reader`（零参工厂，打开该宿主的只读连接）一个键；「builtin」不存储——由
+- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述含
+  `reader`（零参工厂，legacy 语义只读连接，含 WAL shm 降级）；S03 起内置条目另含
+  `strict_reader`（§3.2 严格工厂，query_only、无 fallback）；「builtin」不存储——由
   `registry_adapters()` 以 `host in _BUILTIN_ADAPTERS` 动态派生。zcode 工厂 =
   `_open_ro(zcode_db_path(), "select 1 from model_usage limit 1")`；workbuddy 工厂 =
   `_open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")`——即现
@@ -173,6 +174,89 @@ Fake Host（扩展性证明，R04）：
 单文件与兼容（R05）：改动全部内嵌 zusage.py；不新增 import；usage_mcp.py 只在被测路径
 上继续调用 `zusage.connect`（其 normalize_host ValueError 契约不动）。`sync_plugin.py`
 同步两份插件副本；六清单不变（无新增分发文件）。
+
+### 3.2 S03（Phase II）：HostContext、五态能力与严格只读查询
+
+Phase II 的 S03 在 S02 注册表之上落显式 HostContext 与严格查询路径。原则不变：内嵌
+zusage.py 单文件、legacy 行为逐字不动、新路径 fail-closed 且错误可审计。
+（注册表外既有直连读者——`_pet_events_open_ro`/`_tool_usage_open`/`_ud_open` 三处
+恒 zcode 的特性专用读与 doctor 诊断逐库探测——不属 connect 分派命题域，本阶段不触碰。）
+
+HostContext（不可变）：
+
+- `class HostContext`：`__slots__` 全字段，构造后禁改（写属性抛 `AttributeError`）。
+  字段：`data_host_id`（注册表精确 id）、`agent_id`（AGENT_* 常量或 "cli"）、
+  `machine_id`（sha256(hostname + 固定盐)[:16] 十六进制——不透明派生 token，不落
+  主机名/硬件序列号/路径明文）、`host_instance_id`（`"inst-" + os.urandom(8).hex()`，
+  进程内唯一，不承诺跨重启）、`profile_id`（显式传入 str 或 None）、
+  `scope_limited`（profile 为 None 时 True——不发明跨账号身份）、
+  `generation`（进程内单调计数 int，运行/流代际，不等于持久实例）。
+- 构造校验：`data_host_id` 必须已注册（`_ADAPTERS` 成员）否则 ValueError fail-closed；
+  `agent_id`/`profile_id` 类型与长度有界（str、≤128、非空约束按字段语义）。
+- `default_context(host_id=None)`：可信本地入口工厂（host 缺省走 resolve_host；
+  agent=detect_agent）。context 只由受控入口构造，不接受任意 client path。
+
+严格只读路径（C02）：
+
+- `_open_ro_strict(path, probe)`：`mode=ro` URI + 连接后 `PRAGMA query_only=ON` +
+  打开前路径存在性检查；**无普通连接 fallback**（与 legacy `_open_ro` 的 WAL shm
+  降级分离）；失败按因分类抛（文件不存在 → `FileNotFoundError`、锁定/损坏 →
+  `sqlite3.Error` 原样、URI 不可表达 → OSError/ValueError 同 `_ro_db_uri` 契约）。
+  新路径绝不静默读另一个库、绝不新建库。
+- `open_context(context)` → `ReadSession`：capability gate 白名单放行
+  （supported/partial/experimental；unknown/unsupported 拒绝）后按注册表条目打开
+  strict 连接——内置条目走 `strict_reader` 工厂，仅 reader 的适配器（如 fake）走
+  `reader` 后统一补 `PRAGMA query_only = ON`；`get_usage(query)`/`close()`（幂等，
+  open 成功后的关闭由调用方 finally 保证——`usage_v1_query` 即此形态）。
+  query 显式 scope：`since_ms`/`until_ms`（半开 [since,until)，≤2^63-1 否则
+  ValueError）与 `limit`（默认 200、上限 1000，越界 ValueError）。
+
+五态能力（C04）：
+
+- `adapter_capabilities(host_id)` → `{"host_id", "data_read", "reason",
+  "observed_at_ms", "health", "permission"}`；`data_read` ∈
+  supported/partial/experimental/unsupported/unknown。派生（单一事实源 = 注册表 +
+  host_caps 既有语义）：未注册=unknown；注册=supported；WB 且 `_wb_usage`/`_pricing`
+  缺席=partial（与 host_caps 运行时降级同因）；experimental 预留给 S08。
+  health/permission 独立字段：本阶段 supported 场景恒 `"ok"`/`"granted"`，
+  unknown 场景 `"unknown"`（不假报）。纯派生函数、不触库不探文件（H06 口径）。
+- `open_context` 消费 gate：unknown 拒绝 → `ValueError`（含 reason）；
+  capability gate 摘除变异 → `open_context`/`usage-v1` 必须红。
+
+真实新入口（C01 生产证据载体）：
+
+- `usage_v1_query(context, query)`：严格 scoped 查询，返回结构化 dict
+  （`{"ok", "host", "capability", "rows", "coverage", "query"}`；行集为合成库下的
+  model_usage 同构投影）；经 CLI 子命令 `usage-v1`（opt-in，机器可读 JSON stdout）
+  暴露为真实公开入口。S04 在此之上补真实 reader 分页、UsageRecord quality 与
+  统计消费者。
+- CLI 形态：`python zusage.py usage-v1 [--host <id>] [--since-ms N] [--until-ms N]
+  [--limit N]`；无 argparse（与全仓手写分派一致，`_extract_host_flag` 不覆盖该子命令
+  的 `--host`——usage-v1 自行解析其参数并构造 context，不写 `_HOST_OVERRIDE`）。
+  错误输出：`{"ok": false, "error": {"code": ...}}` 单行 JSON 到 stdout + 退出码 2
+  （未知宿主语义与旧 `--host` 未知一致）。旧子命令表与其 golden 零改动。
+
+隔离与生命周期（C03/C05）：
+
+- 同宿主双 instance/profile：两个 HostContext 各自 opaque instance/profile，连接按
+  context 各自打开，同 session/request 并发 interleave 无串；跨 host 相同 id 不互认
+  （context 键含 data_host_id）；错误隔离（一个 context 的 busy/损坏不影响另一个）；
+  `close()` 100 次幂等无泄漏。probe 有界：capability 纯派生 + reader 一次打开，
+  无重试循环无扫描；缓存不建（无真实需要）。
+
+Legacy 不变（C06）：
+
+- `connect()`/`resolve_host`/`host_caps`/CLI 报表/MCP token_usage/三端 DB 路径镜像
+  零改动；`usage-v1` 是唯一新增 CLI 子命令，追加在 main() 手写分派尾部特性子命令区
+  （`pet-events` 同区），先于通用 `con = connect()` 行——旧子命令表与未知子命令
+  return 0 契约不变。
+
+测试与变异（新增 tests/test_host_context.py）：
+
+- HostContext 不可变性/校验（未注册 host 拒绝、字段有界）；machine/instance 不透明
+  （无主机名明文）；usage-v1 CLI 真实链（合成库）出数 + strict 连接写拒绝断言
+  （query_only PRAGMA 反证）；capability gate 摘除变异 → usage-v1 红、legacy 出口
+  不受影响；双实例并发 interleave；close 100 次；C06 全量 legacy 回归继续绿。
 
 ## 4. 数据、事件与统计契约（P04 实施）
 

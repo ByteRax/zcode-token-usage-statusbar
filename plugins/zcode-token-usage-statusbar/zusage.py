@@ -10,11 +10,13 @@
 """
 import hashlib
 import fnmatch
+import itertools
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -423,9 +425,17 @@ def _workbuddy_reader():
     return _open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")
 
 
+def _zcode_reader_strict():
+    return _open_ro_strict(zcode_db_path(), "select 1 from model_usage limit 1")
+
+
+def _workbuddy_reader_strict():
+    return _open_ro_strict(workbuddy_db_path(), "select 1 from session_usage limit 1")
+
+
 _BUILTIN_ADAPTERS = {
-    HOST_ZCODE: {"reader": _zcode_reader},
-    HOST_WORKBUDDY: {"reader": _workbuddy_reader},
+    HOST_ZCODE: {"reader": _zcode_reader, "strict_reader": _zcode_reader_strict},
+    HOST_WORKBUDDY: {"reader": _workbuddy_reader, "strict_reader": _workbuddy_reader_strict},
 }
 _ADAPTERS = {host: dict(entry) for host, entry in _BUILTIN_ADAPTERS.items()}
 
@@ -648,6 +658,291 @@ def registry_adapters():
     纯函数：不触文件系统、不探库、不做宿主判定。"""
     return [{"host_id": host, "builtin": host in _BUILTIN_ADAPTERS}
             for host in sorted(_ADAPTERS)]
+
+
+# ---------- S03：HostContext、五态能力与严格只读查询 ----------
+# specs/raxbox-foundation.md §3.2：显式 HostContext（不可变、opaque 隔离键）+ 五态
+# capability gate + strict ro（query_only、无 fallback）+ usage-v1 严格查询。
+# 全部派生自既有事实（注册表/host_caps/detect_agent）；legacy 出口零改动。
+
+CAPABILITY_STATES = ("supported", "partial", "experimental", "unsupported", "unknown")
+_CONTEXT_GENERATION = itertools.count(1)
+_CONTEXT_MACHINE_SALT = "zusage-context-machine-v1"
+
+
+def _context_machine_id():
+    """不透明机器 token：sha256(hostname + 固定盐)[:16]。同机可复现、跨机不同；
+    绝不落主机名/硬件序列号/路径明文（§3.2 契约）。"""
+    raw = (socket.gethostname() or "localhost") + "|" + _CONTEXT_MACHINE_SALT
+    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+class HostContext:
+    """显式查询上下文（S03）：不可变、opaque 隔离键。data_host（读哪个库）与
+    agent（在哪个客户端跑）分离；host_instance_id 进程内唯一（不承诺跨重启）；
+    profile 未知 → scope_limited=True（不发明跨账号身份）；generation 是进程内
+    运行代际计数，区别于持久实例。只由受控入口（default_context/显式构造）创建，
+    不接受任意 client path。"""
+    __slots__ = ("data_host_id", "agent_id", "machine_id", "host_instance_id",
+                 "profile_id", "scope_limited", "generation")
+
+    def __init__(self, data_host_id, agent_id="cli", machine_id=None,
+                 host_instance_id=None, profile_id=None):
+        host = str(data_host_id or "").strip()
+        if not host or host not in _ADAPTERS:
+            raise ValueError(
+                f"HostContext: unregistered data_host_id {data_host_id!r} "
+                f"(registered: {', '.join(sorted(_ADAPTERS))})")
+        agent = str(agent_id or "cli").strip() or "cli"
+        if len(agent) > 128:
+            raise ValueError("HostContext: agent_id must be at most 128 chars")
+        profile = profile_id.strip() if isinstance(profile_id, str) else None
+        if profile is not None and not 0 < len(profile) <= 128:
+            raise ValueError("HostContext: profile_id must be 1..128 chars")
+        for name, value in (("machine_id", machine_id),
+                            ("host_instance_id", host_instance_id)):
+            if value is not None and (not isinstance(value, str)
+                                      or not 0 < len(value) <= 128):
+                raise ValueError(f"HostContext: {name} must be 1..128 chars")
+        set_ = object.__setattr__
+        set_(self, "data_host_id", host)
+        set_(self, "agent_id", agent)
+        set_(self, "machine_id", machine_id or _context_machine_id())
+        set_(self, "host_instance_id",
+             host_instance_id or ("inst-" + os.urandom(8).hex()))
+        set_(self, "profile_id", profile)
+        set_(self, "scope_limited", profile is None)
+        set_(self, "generation", next(_CONTEXT_GENERATION))
+
+    def __setattr__(self, name, value):
+        raise AttributeError("HostContext is immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError("HostContext is immutable")
+
+    def __repr__(self):
+        return (f"HostContext(host={self.data_host_id}, agent={self.agent_id}, "
+                f"instance={self.host_instance_id}, "
+                f"profile={self.profile_id or '<scope-limited>'}, "
+                f"gen={self.generation})")
+
+
+def default_context(host_id=None):
+    """可信本地入口工厂（S03）：host_id 显式给定时按精确 id（注册表校验），缺省走
+    resolve_host（既有优先级，不写 _HOST_OVERRIDE）；agent 按 detect_agent。"""
+    if host_id is None or str(host_id).strip() == "":
+        host_id = resolve_host()
+    return HostContext(data_host_id=str(host_id).strip(),
+                       agent_id=_agent_key(detect_agent()))
+
+
+def adapter_capabilities(host_id):
+    """五态能力派生（S03 C04）：supported/partial/experimental/unsupported/unknown。
+    单一事实源 = S02 注册表 + host_caps 既有降级语义（WB 缺 _wb_usage/_pricing 即
+    partial，与 host_caps 同因同判）；experimental 预留给 S08。纯派生函数：不触库、
+    不探文件、不做宿主判定（H06 口径）；health/permission 独立字段不假报。"""
+    key = str(host_id or "").strip()
+    observed = int(time.time() * 1000)
+    if not key or key not in _ADAPTERS:
+        return {"host_id": key or None, "data_read": "unknown",
+                "reason": "not registered in adapter registry",
+                "observed_at_ms": observed, "health": "unknown",
+                "permission": "unknown"}
+    if key == HOST_WORKBUDDY:
+        missing = []
+        if _wb_usage is None:
+            missing.append("transcript parser (wb_usage)")
+        if getattr(_wb_usage, "_pricing", None) is None:
+            missing.append("pricing (token_pricing)")
+        if missing:
+            return {"host_id": key, "data_read": "partial",
+                    "reason": "optional companion absent: " + ", ".join(missing),
+                    "observed_at_ms": observed, "health": "ok",
+                    "permission": "granted"}
+    return {"host_id": key, "data_read": "supported",
+            "reason": "registered reader available", "observed_at_ms": observed,
+            "health": "ok", "permission": "granted"}
+
+
+def _open_ro_strict(path, probe):
+    """严格只读连接（S03 C02）：mode=ro + PRAGMA query_only=ON + 打开前存在性预检；
+    绝无普通连接 fallback（legacy _open_ro 的 WAL shm 降级不适用于新路径）；
+    失败按因分类抛：不存在 → FileNotFoundError、锁/损坏 → sqlite3.Error 原样。"""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"database not found: {path.name}")
+    con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3, factory=_HostConn)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only = ON")
+        con.execute(probe).fetchone()
+    except BaseException:
+        # connect 成功后的任何一步失败都显式关连接再抛：连接对象与语句缓存互相引用，
+        # Windows 下库文件会保持占用（legacy _open_ro 同款纪律）。
+        con.close()
+        raise
+    return con
+
+
+class ReadSession:
+    """context 绑定的严格只读会话（S03）：经 capability gate + strict reader 打开，
+    连接统一 query_only（fake 等仅 reader 的适配器同样被钳为只读）；get_usage 半开
+    窗口有界查询；close() 幂等。"""
+    __slots__ = ("_context", "_con", "_closed")
+
+    def __init__(self, context):
+        caps = adapter_capabilities(context.data_host_id)
+        # 白名单放行：只认可读能力，unknown/unsupported 一律拒绝（fail-closed，
+        # 不给未来自报 unsupported 的适配器留门）。
+        if caps["data_read"] not in ("supported", "partial", "experimental"):
+            raise ValueError(
+                f"open_context: capability gate refused ({caps['reason']})")
+        entry = _ADAPTERS[context.data_host_id]
+        strict = entry.get("strict_reader") or entry["reader"]
+        con = strict()
+        try:
+            con.execute("PRAGMA query_only = ON")
+        except BaseException:
+            con.close()
+            raise
+        con.zusage_host = context.data_host_id
+        set_ = object.__setattr__
+        set_(self, "_context", context)
+        set_(self, "_con", con)
+        set_(self, "_closed", False)
+
+    @property
+    def context(self):
+        return self._context
+
+    def get_usage(self, query=None):
+        """严格 scoped 查询：半开 [since_ms, until_ms) + 有界 limit（默认 200、
+        上限 1000）。行集按宿主同构投影（zcode=model_usage、wb=session_usage），
+        coverage 如实标注是否截断。已关闭的会话拒绝查询。"""
+        if self._closed:
+            raise ValueError("ReadSession is closed")
+        query = dict(query or {})
+        since = query.get("since_ms")
+        until = query.get("until_ms")
+        limit = query.get("limit", 200)
+        for name, value in (("since_ms", since), ("until_ms", until),
+                            ("limit", limit)):
+            if value is not None and (not isinstance(value, int)
+                                      or isinstance(value, bool) or value < 0):
+                raise ValueError(f"query.{name} must be a non-negative int")
+            # SQLite INTEGER 上限 2**63-1：越界会 OverflowError 裸穿（绕开 JSON 错误
+            # 契约），在边界处转 ValueError fail-closed（R1 审查修复）。
+            if value is not None and value > (1 << 63) - 1:
+                raise ValueError(f"query.{name} exceeds SQLite INTEGER range")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000:
+            raise ValueError("query.limit must be 1..1000")
+        if since is not None and until is not None and since >= until:
+            raise ValueError("query window must satisfy since_ms < until_ms")
+        if self._context.data_host_id == HOST_WORKBUDDY:
+            sql = ("select session_id, used, size, updated_at from session_usage"
+                   " where updated_at >= ? and updated_at < ? order by updated_at,"
+                   " session_id limit ?")
+            args = (since or 0, until if until is not None else 1 << 62, limit)
+        else:
+            sql = ("select id, session_id, turn_id, query_source, provider_id,"
+                   " model_id, status, started_at, first_token_at, completed_at,"
+                   " duration_ms, time_to_first_token_ms, input_tokens,"
+                   " output_tokens, reasoning_tokens, cache_read_input_tokens,"
+                   " cache_creation_input_tokens, computed_total_tokens,"
+                   " tool_call_count, retry_count, context_exceeded"
+                   " from model_usage where completed_at >= ? and completed_at < ?"
+                   " order by completed_at, id limit ?")
+            args = (since or 0, until if until is not None else 1 << 62, limit)
+        rows = [dict(row) for row in self._con.execute(sql, args).fetchall()]
+        return {"rows": rows,
+                "coverage": {"returned": len(rows), "limit": limit,
+                             "complete": len(rows) < limit},
+                "query": {"since_ms": since, "until_ms": until, "limit": limit}}
+
+    def close(self):
+        """幂等关闭（finally 由调用方保证语义）：重复 close 无副作用。"""
+        if not self._closed:
+            con = self._con
+            object.__setattr__(self, "_closed", True)
+            object.__setattr__(self, "_con", None)
+            con.close()
+
+
+def open_context(context):
+    """S03 严格入口：HostContext → capability gate → strict reader → ReadSession。
+    unknown 能力拒绝（ValueError 含 reason），绝不空成功；gate 摘除变异必须使
+    本入口与 usage-v1 红。"""
+    if not isinstance(context, HostContext):
+        raise ValueError("open_context: explicit HostContext required")
+    return ReadSession(context)
+
+
+def usage_v1_query(context, query=None):
+    """严格 scoped 查询（S03 C01 真实入口）：capability → strict ro → 有界窗口。
+    返回结构化 dict（host/capability/rows/coverage/query），S04 在此之上补真实
+    reader 分页、UsageRecord quality 与统计消费者。"""
+    caps = adapter_capabilities(context.data_host_id)
+    session = open_context(context)
+    try:
+        page = session.get_usage(query)
+    finally:
+        session.close()
+    return {"ok": True, "host": context.data_host_id,
+            "capability": {"data_read": caps["data_read"], "reason": caps["reason"]},
+            "profile": context.profile_id,
+            "scope_limited": context.scope_limited,
+            **page}
+
+
+def _usage_v1_fail(code, message):
+    print(json.dumps({"ok": False, "error": {"code": code, "message": message[:200]}},
+                     separators=(",", ":"), ensure_ascii=False))
+    return 2
+
+
+def _usage_v1_cli(argv):
+    """usage-v1 子命令（S03 C01 真实公开入口）：opt-in 严格查询，机器可读 JSON。
+    自行解析参数并构造 default_context（不写 _HOST_OVERRIDE）；未知宿主/坏参数/
+    源不可用 → 单行 JSON 错误 + 退出码 2（与旧 --host 未知语义同码）。"""
+    host_id, query = None, {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--host" or arg == "--since-ms" or arg == "--until-ms" or arg == "--limit":
+            if i + 1 >= len(argv):
+                return _usage_v1_fail("INVALID_REQUEST", f"missing value for {arg}")
+            name, value = arg, argv[i + 1]
+            i += 2
+        elif arg.startswith("--host=") or arg.startswith("--since-ms=") \
+                or arg.startswith("--until-ms=") or arg.startswith("--limit="):
+            name, value = arg.split("=", 1)
+            i += 1
+        else:
+            return _usage_v1_fail("INVALID_REQUEST", f"unknown argument: {arg}")
+        if name == "--host":
+            host_id = value
+        else:
+            # CLI flag 是连字符形态（--since-ms），get_usage 消费下划线键（since_ms）：
+            # 显式归一，不静默丢窗（R1 审查 BLOCKER 修复）。
+            try:
+                query[name[2:].replace("-", "_")] = int(value)
+            except ValueError:
+                return _usage_v1_fail("INVALID_REQUEST",
+                                      f"{name} expects an integer, got {value!r}")
+    try:
+        context = default_context(host_id)
+    except ValueError as exc:
+        return _usage_v1_fail("UNSUPPORTED_HOST", str(exc))
+    try:
+        result = usage_v1_query(context, query)
+    except FileNotFoundError as exc:
+        return _usage_v1_fail("NOT_INSTALLED", str(exc))
+    except sqlite3.Error as exc:
+        return _usage_v1_fail("SOURCE_UNAVAILABLE", str(exc))
+    except ValueError as exc:
+        return _usage_v1_fail("INVALID_REQUEST", str(exc))
+    print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
+    return 0
 
 
 def _ts(ms):
@@ -6856,6 +7151,11 @@ def main(argv):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    if argv and argv[0] == "usage-v1":
+        # S03 严格查询（specs/raxbox-foundation.md §3.2）：首参数形态在全局 --host
+        # 摘除之前接手——usage-v1 自有参数解析构造 HostContext，不写 _HOST_OVERRIDE；
+        # `--host X usage-v1` 形态仍走下方全局路径（与其他子命令同款语义）。
+        return _usage_v1_cli(argv[1:])
     try:
         argv, host_flag = _extract_host_flag(list(argv or []))
     except ValueError as exc:
@@ -6925,6 +7225,13 @@ def main(argv):
             if line is not None:
                 print(line)
             return code
+        elif cmd == "usage-v1":
+            # S03 严格查询（specs/raxbox-foundation.md §3.2）：HostContext + capability
+            # gate + strict ro，机器可读 JSON；自带参数解析与失败映射，必须在通用
+            # connect() 之前接手（不经 legacy 连接）。此分支只接「--host X usage-v1」
+            # 全局形态——X 已由上方 _extract_host_flag/set_host 写入 _HOST_OVERRIDE
+            # （与其他子命令同款语义）；首参数形态不经过这里、不写覆盖。
+            return _usage_v1_cli(argv[1:])
         con = connect()
         if cmd == "now":
             print(render_current(con))
