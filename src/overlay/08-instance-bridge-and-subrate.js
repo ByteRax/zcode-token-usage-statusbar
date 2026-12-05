@@ -1626,8 +1626,11 @@
       hideFxTip();   // innerHTML 重建会换掉 ? 图标节点，旧气泡悬挂无依附——先收
       var chartRebuilding = force && typeof statChartState !== "undefined" && statChartState;
       if (chartRebuilding) chartRebuilding.rebuilding = true;
+      /* v637：拆卸窗门禁——innerHTML 拆卸移除聚焦节点时其 blur/focusout 同步派发（节点
+       * 此刻尚未脱离 tip），消费方（zuSpeedChartPick 的 v637 门禁）据此丢弃拆卸中的重入重建 */
+      tip.__zuInnerSwap = true;
       try { tip.innerHTML = '<div class="tbody"></div>'; }
-      finally { if (chartRebuilding) chartRebuilding.rebuilding = false; }
+      finally { tip.__zuInnerSwap = false; if (chartRebuilding) chartRebuilding.rebuilding = false; }
       if (t.charCodeAt(0) === 1) tip.firstChild.innerHTML = t.slice(1);   // \x01 前缀 = 结构化 HTML（v67.1）
       else tip.firstChild.textContent = t;
       tip.firstChild.scrollTop = oldScroll;

@@ -1,5 +1,7 @@
 # 统计卡差异化 KPI 与轻量分析（P2）
 
+> **v637 起 [stat-inspector-3.md](stat-inspector-3.md) 取代本规格 §2 规模行与 §3 耗时行**（三格 KPI 行改为元信息行 + 扩展区；字段集合、口径、门控不变）；§1 不变量、§4 构成条、§5 排序与占比、§6 附加元数据、§7 状态与费用说明、§8 验收继续生效。
+
 适用：本轮、会话累计、今日合计、项目累计四类统计卡的规模行、耗时行文案、工具统计、构成条、明细表排序与费用说明。视觉层级沿用 [stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)；宽度、四档模式、定位与交互沿用 [stat-tooltip-responsive.md](stat-tooltip-responsive.md)。本规格自 v534 起替换 stat-tooltip-responsive.md §5「不新增交互排序」与 §7「`请求会话=所属项目累计会话数`（v302 用户规格）」两条，其余不变项继续生效。
 
 ## 1. 不变量

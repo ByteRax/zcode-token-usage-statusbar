@@ -1,5 +1,7 @@
 # 统计 Tooltip 响应式布局
 
+> **v637 起 [stat-inspector-3.md](stat-inspector-3.md) 取代本规格 §4「KPI 统计卡响应」并修订 §1 宽度值**（理想宽随分析面状态自适应，趋势宽档见新规格 §4）；§2 布局模式、§3 高度、§5 模型明细三模式、§6 header/页脚、§7 明确不变项、§8 验收继续生效。
+
 适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 的 `statCompactStyle`/`statModelsTable`/`buildProjectTipHTML`、`06-instance-dom-and-styles.js` 共享统计卡规则、`08-instance-bridge-and-subrate.js` 的 `positionTip`）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围内**：宽度与排版保持现状（450px 跟随视口收缩），共享模式规则的作用域选择器必须把它排除。大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)（继续生效，本规格不放宽任何一条）；分组、字号阶梯、缓存命中率文字与明细表样式见 [stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)；规模行差异化、构成条、表头排序与费用说明见 [stat-kpi-differentiation.md](stat-kpi-differentiation.md)。
 
 ## 1. 宽度体系

@@ -1,5 +1,7 @@
 # 统计卡视觉层级
 
+> **v637 起 [stat-inspector-3.md](stat-inspector-3.md) 取代本规格 §2 语义分组表与 §3 字号阶梯表**（四行 KPI 卡布局改为核心摘要/元信息/扩展区结构）；本规格 §1 不变量、§4 缓存命中率文字、§5 明细表、§6 高度与滚动、§7 验收方法继续生效。
+
 适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 里 `html(d)` 内联的三卡、`buildProjectTipHTML` 的项目卡，以及 `statCompactStyle` / `statGroupCore` 两段卡内联样式）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围**：`statGroupCore` 只注入四卡变体，tools 变体的样式串逐字节不变。宽度体系、四档模式、定位、保活与交互沿用 [stat-tooltip-responsive.md](stat-tooltip-responsive.md)；大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)，不放宽任何一条。此前 R-L1/R-D1 参考图提供信息组成与主题方向，不再冻结其逐格纵排、大字号和双背景骨架；本次以更紧凑的主次层级为准。
 
 ## 1. 范围与不变量

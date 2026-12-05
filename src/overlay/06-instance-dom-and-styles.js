@@ -497,8 +497,9 @@
      * → v634 自动核销三键默认值改为其实验配置（12-05 用户拍板）：已用阈值 98 改 1、距重置超过 120 改 20、卡到期少于 120 改 2（冷却 10 分与快查 60 秒不变）；只影响未写过配置的新用户与缺键回退，已保存的 config.json 不动；规格 §2 默认列同步
      * → v635 市场行情设置分区（specs/market-settings-panel.md §3/§4）：行情设置从宿主 userConfig 搬到运行目录 market-config.json 后，⚙ 面板新增「市场行情」分区（data 组、资源与性能中心之后；远控页按 mobileMode 隐藏）；新进程级分片 05-market-settings.js（顶层零副作用、无定时器无监听）提供分区 HTML 与点击、change 委托及回填，09 分片面板级委托按 .zu-mkt 根认领（同资源中心模式）；配置与状态的事实源是运行目录 market-config.json 与 market-status.json，渲染端经主进程 market-config-get、set、reset 动作读写（动作名拼法走 pluginRequest 通道，requestHostAction 是 open-ext-view 专用白名单壳不经它；旧主进程动作不存在回 {ok:false,error:"unknown action: …"}，即提示「需要重启 ZCode 后才能在这里改行情设置」，写入同样给出该提示不静默失败）；控件与写入映射=总开关 market_enabled、侧栏入口 market_nav_enabled、芯片开关 market_chip_enabled、样式 market_chip_mode（fixed 或 compact 或 hidden）、涨跌配色 market_color_mode（cn 或 intl）、刷新间隔 market_refresh_base_seconds（30–120，非法回退不写）、四源逐源 market_providers 单源补丁（未准入 admission !== "APPROVED" 禁用并标「未准入」，绝不写准入字段）、MCP 第二道门 market_mcp_enabled、高级路由顺序 JSON 文本框 market_routes（渲染端先验 JSON 对象，主进程再校验）、恢复默认 market-config-reset（行内二次确认，不动凭据）；金十 Token 无输入框，状态行只显示已设置或未设置（凭据只由行情扩展读写）；数据链=分区激活与面板打开时 get 一次（2s 节流）+ 主进程文件变化推 {marketSettings}（00 分片 state 初值认 __zusagePluginState 缓存、01 分片 __zusagePluginUpdate 消费入 state.marketSettings 后调 05 分片 zuMktOnPush 跟进），操作反馈内联显示在本分区（成功 4s 后由下一次同步清掉、失败保留到下一次操作），状态行三种专提示：状态文件缺失或 statusAlive 为 false 显示「行情扩展未运行」、动作不存在显示「需重启」、corrupt 显示「配置损坏，下次保存自动重建」；引擎文案按状态文件 module.state 的真实取值（active / loading / disabled / unsupported）翻译；跨层用例 tests/market-settings-roundtrip.test.cjs（真生产方喂真消费方）锁住主进程、行情扩展、浮层三方接口；致谢卡新增 eacape/zcode-jin10-plugins（「市场行情中心」的移植来源，MIT，按零 npm 依赖重写）
      * → v636 四类统计卡模型图表与排行：按范围聚合、支持指标与维度切换、悬停和请求下钻；保留原字段及统计口径，焦点交互期间暂存刷新（specs/stat-model-chart-migration.md）。
+     * → v637 速度图拆卸窗重入门禁（Usage Inspector 3.0 A0，specs/stat-inspector-3.md 新立）：v636 的窗口 blur 过滤（e.target===window，键盘 tooltip 支持的正确意图）移除了旧链「拆卸 blur→tipBoundaryHide→hideTip→tipFor 置空」对 focusout 重入的意外拦截——innerHTML 拆卸移除聚焦柱时其 blur/focusout 先于节点脱离同步派发（探针实证 target 仍 tip.contains=true），06 的 focusout→zuSpeedChartPick(-1) 重入 drawTip 再设 innerHTML 抛 NotFoundError，v232 键盘切卡信息卡丢失（overlay-pill-theme 基线 2 红）。修复=drawTip 拆卸窗置 tip.__zuInnerSwap 门禁、zuSpeedChartPick 拆卸中丢弃收卡重建（焦点归还链经 focusin 重新对齐悬停段，终态一致）；同批建立 specs/stat-inspector-3.md（对 stat-tooltip-visual-hierarchy §2/§3、stat-kpi-differentiation §2/§3、stat-tooltip-responsive §4、stat-model-chart-migration 图表自动展开/900 宽条款做显式 supersedes）与 ui-lab 生成物同步（v636 未重生成）。
      */
-    var VERSION = "v636";
+    var VERSION = "v637";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -4035,6 +4036,12 @@
      * （cur 类与信息卡随串自愈 → 数据刷新整卡重建不丢悬停状态）；v240 起 -1/离开=不显示信息卡。 */
     function zuSpeedChartPick(idx) {
       if (idx === speedChartHover) return;
+      /* v637：innerHTML 拆卸期间聚焦柱的 blur/focusout 先于节点脱离同步派发，会经本
+       * 函数重入 drawTip 再设 innerHTML（Chromium 抛 NotFoundError 丢信息卡、焦点跌落）。
+       * v636 前窗口 blur 捕获无过滤，拆卸 blur 先走 tipBoundaryHide→hideTip 置空 tipFor
+       * 意外拦下了这条链；blur 过滤修正后在此显式门禁：拆卸中的收卡重建丢弃，若本次
+       * 重建携带焦点，拾取链经焦点归还的 focusin 重新对齐悬停段（终态一致）。 */
+      if (tip.__zuInnerSwap) return;
       /* v291：热力图格子（.zu-hm-cell）与柱体（.zu-sc-col）共用同一悬停/焦点契约 */
       var hadFocus = tip.contains(document.activeElement) &&
         document.activeElement.closest && document.activeElement.closest(".zu-sc-col,.zu-hm-cell,.zu-sv3-hit");
