@@ -842,15 +842,16 @@ function createMarketMount(ctx, deps) {
       const proj = wrapProjection("watchlist", {
         error: null,
         data: {
-          items: ids.map((id) => {
+          items: ids.map((id, idx) => {
+            const chunkRes = batchResults[Math.floor(idx / 32)];   // 该品种所在分片的整批结果（与上面 chunk(ids, 32) 对应）
             const item = quotes.find((x) => x && x.instrumentId === id) || null;
             const q = item ? item.quote : null;   // 同总览：拆开 quote.batch 的逐项信封
             const label = assetLabel(id);
             return { instrumentId: id, name: label.zh, symbol: label.symbol, quote: q,
               pinned: cfg.market_watchlist.highFreq.includes(id), group: watchGroupOf(cfg.market_watchlist, id),
-              quality: q ? (batchResults[0] && batchResults[0].quality) : null,
-              source: q ? (batchResults[0] && batchResults[0].source) : null,
-              error: q ? null : ((item && item.error) || { code: "unavailable" }) };
+              quality: q ? (chunkRes && chunkRes.quality) : null,   // 同上：取自己那一批的，不恒取第一批
+              source: q ? (chunkRes && chunkRes.source) : null,
+              error: q ? null : ((item && item.error) || (chunkRes && chunkRes.error) || { code: "unavailable" }) };
           }),
           catalog: catRes && Array.isArray(catRes.data) && !catRes.error
             ? catRes.data.map((x) => ({ instrumentId: x.instrumentId, name: instrumentName(x, locale), symbol: x.symbol || assetLabel(x.instrumentId).symbol }))

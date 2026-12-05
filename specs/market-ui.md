@@ -170,7 +170,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 `quality.{status,freshness}`、`locale`、`prefs.colorMode`。分节数据形状（页面消费口径，如与挂载模块
 实现冲突以实现为准并回改本表）：
 
-- `overview.data`：`{ assets:[{instrumentId,name,symbol,quote|null,quality,source|null,error|null}]（`quote` 是报价对象本身：挂载层已拆开引擎 `quote.batch` 的逐项信封，单项失败进 `error`；`watchlist.data.items[]` 同）, chart:{instrumentId,name,points,range,quality,source}|null, events:[CalendarEvent], news:[NewsItem] }`
+- `overview.data`：`{ assets:[{instrumentId,name,symbol,quote|null,quality,source|null,error|null}]（`quote` 是报价对象本身：挂载层已拆开引擎 `quote.batch` 的逐项信封，单项失败进 `error`；`watchlist.data.items[]` 同）, chart:{instrumentId,name,points,range,quality,source}|null, events:[CalendarEvent], news:[NewsItem] }`。自选超过 32 个时分批查询，每个品种的 `quality` / `source` / 整批错误取自己所在的那一批；整批失败时该批的每个品种都带整批的错误码，不再一律「暂无可用数据」（MC-EXT-16 / MC-EXT-17）。
 - `watchlist.data`：`{ items:[{…asset, pinned, group}], catalog:[{instrumentId,name,symbol}], limits:{max,highFreq} }`
 - `quotes.data`：`{ instrument, quote|null, ranges:[{range:"1h"|"4h"|"1d", supported, reason?}], intraday:{range,points,quality,source}|null }`
 - `calendar.data`：`{ range, events:[CalendarEvent] }`；`news.data`：`{ items, cursor|null, hasMore }`
