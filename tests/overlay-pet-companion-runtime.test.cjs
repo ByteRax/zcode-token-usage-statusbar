@@ -29,10 +29,10 @@ function makeClientStub(opts) {
     calls: [], payloads: [], subs: [],   // payloads: grant/ack/event 全量载荷（JSON 断言用）
     hsReply: opts.hsReply !== undefined ? opts.hsReply : { ok: true, protocol: 2, caps: { task: true }, bootGreetDone: false },
     grantReply: opts.grantReply !== undefined ? opts.grantReply : { ok: true, grantId: 'g1', expiresAt: 1 },
-    handshake(done) { this.calls.push(['handshake']); if (this.hsReply) done(this.hsReply); },
-    grant(payload, done) { this.calls.push(['grant', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); if (this.grantReply) done(this.grantReply); },
-    ack(payload, done) { this.calls.push(['ack', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); },
-    event(payload) { this.calls.push(['event', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); },
+    pc4Handshake(done) { this.calls.push(['handshake']); if (this.hsReply) done(this.hsReply); },
+    pc4Grant(payload, done) { this.calls.push(['grant', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); if (this.grantReply) done(this.grantReply); },
+    pc4Ack(payload, done) { this.calls.push(['ack', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); },
+    pc4Event(payload) { this.calls.push(['event', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload))); },
     subscribe(fn) { this.subs.push(fn); return () => { const i = this.subs.indexOf(fn); if (i >= 0) this.subs.splice(i, 1); }; },
     pc4View() { return this.viewData || null; },
   };

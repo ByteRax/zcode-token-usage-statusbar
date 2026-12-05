@@ -187,7 +187,7 @@ function buildCompliant600() {
     ['topic', TOPIC_IDS, 90, null],
     ['daily', ['general', 'worker'], 90, 'general'],
     ['meme', MEME_IDS, 65, 'general'],
-    ['care', ['sedentary', 'stalled', 'return', 'lateNight'], 45, 'general'],
+    ['care', ['sedentary', 'stalled', 'return', 'latenight'], 45, 'general'],
     ['weather', ['thunder', 'snow', 'rain', 'frost', 'fog', 'heat', 'wind'], 45, 'general'],
     ['dream', ['general'], 40, 'general'],
     ['greeting', ['morning', 'evening'], 35, 'general'],

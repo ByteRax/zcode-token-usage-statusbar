@@ -368,11 +368,13 @@ test("dayNight 与天气独立：scope off / 无快照不禁合法本地昼夜�
   m.fx.mount(host);
   m.fx.update({ scope: "off", dayNight: true });
   assert.equal(m.fx.status().category, null, "off 禁天气层");
-  assert.equal(m.fx.status().armed, true, "昼夜摆件仍在驱动");
+  /* D7 硬门「关天气动态循环 0」：昼夜摆件静态重画（update/mount/resize/整点翻转路径），不进 rAF 循环 */
+  assert.equal(m.fx.status().armed, false, "无天气类目循环停车（昼夜摆件静态）");
   const m2 = makeFx();
   m2.fx.mount(makeHost(300, 200));
   m2.fx.update({ view: RAIN_VIEW, scope: "local", dayNight: false });
   assert.equal(m2.fx.status().category, "rain", "dayNight=false 不禁天气");
+  assert.equal(m2.fx.status().armed, true, "有天气类目才进 rAF 循环");
   m.fx.dispose();
   m2.fx.dispose();
 });

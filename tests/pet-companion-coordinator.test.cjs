@@ -139,7 +139,7 @@ test('pc4 coord: get/patch/state——渲染端视图无坐标、conflict 附裁
   assert.equal(patched.ok, true);
   assert.equal(patched.revision, 1);
   assert.equal(patched.doc.companion.idleMode, 'off');
-  const cfgPush = h.pushes.filter((f) => f.kind === 'event' && f.event.type === 'config.changed').pop();
+  const cfgPush = h.pushes.filter((f) => f.kind === 'pc4-evt' && f.event.type === 'config.changed').pop();
   assert.ok(cfgPush, 'revision bump 推 config.changed');
   assert.deepEqual(cfgPush.event.changedPaths, ['companion.idleMode']);
 
@@ -352,7 +352,7 @@ test('pc4 coord: goal 终态 verified 复核——complete→verified、budget_l
     return Promise.resolve(bySid[q.sid] || null);
   };
   const h = makeCoord({ notifySource: notifySource });
-  const pushEvents = () => h.pushes.filter((f) => f.kind === 'event' && f.event.type === 'task.terminal');
+  const pushEvents = () => h.pushes.filter((f) => f.kind === 'pc4-evt' && f.event.type === 'task.terminal');
 
   const r1 = await h.call('pet-lib-pc4-event', { event: { type: 'task.terminal', sid: 's1', turnId: 't1', goalId: 'g1', terminalKind: 'goal', isWholeGoal: true, verified: true } });
   assert.equal(r1.ok, true);
@@ -401,7 +401,7 @@ test('pc4 coord: 镜像记账与 sleep 意图——epoch 防迟到、广播帧�
   const s1 = await h.call('pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'sleep', on: true, epoch: 1 });
   assert.equal(s1.ok, true);
   assert.deepEqual(s1.sleep['native:g'], { intent: 'sleep', on: true, epoch: 1, at: DAY });
-  const sleepFrame = h.pushes.filter((f) => f.kind === 'sleep').pop();
+  const sleepFrame = h.pushes.filter((f) => f.kind === 'pc4-sleep').pop();
   assert.deepEqual(sleepFrame.intents, [{ petKey: 'native:g', intent: 'sleep', on: true, epoch: 1 }], 'sleep 意图广播');
   const s2 = await h.call('pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'wake', on: false, epoch: 0 });
   assert.deepEqual([s2.ok, s2.error], [false, 'stale_epoch'], 'epoch 回退拒');

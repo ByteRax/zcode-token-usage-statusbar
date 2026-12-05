@@ -1,8 +1,8 @@
   // ---------- PC4 Beta 陪伴运行时（渲染端进程级分片；PC4 CONTRACT_LOCK §5/§7，A04'' 接线） ----------
   // 职责：把真实宿主信号（08 桥钩子与 client 推送喂入）归一成 ZU_PC4_CORE 引擎事件（归一+去抖），把引擎效果
-  // 执行掉——grant 全链闭环：speak-request→client.grant→granted→presentation.showBubble→ack(grantId,result)
-  // →client.ack；denied/队列溢出/丢 ack 一律 presentation 撤下、不重试（保守锁由核心记账）。协议握手（D17）：
-  // start 时 client.handshake()，protocol!==2 或失败 → 停用态（零表现、零 grant、零上报）并触发 opts.onProtocol
+  // 执行掉——grant 全链闭环：speak-request→client.pc4Grant→granted→presentation.showBubble→ack(grantId,result)
+  // →client.pc4Ack；denied/队列溢出/丢 ack 一律 presentation 撤下、不重试（保守锁由核心记账）。协议握手（D17）：
+  // start 时 client.pc4Handshake()，protocol!==2 或失败 → 停用态（零表现、零 grant、零上报）并触发 opts.onProtocol
   // Mismatch（完整重启提示由 UI 代理渲染）。边界：只依赖 ZU_PC4_CORE 与注入项——不引用语料/语义/对话分片符号
   // （语料选择由表现层做，showBubble 只收 semanticId 由 A07 自取台词）；零新增定时器——tick 经 opts.pump(fn) 挂
   // 表现层总拍（mascot 100ms 拍），无 pump 时桥喂拍走 pumpTick()（内部 100ms 节流，pump 已挂即零操作）；顶层
@@ -126,7 +126,7 @@
         semanticId: e.semanticId || kind, meta: e.meta || {}, generation: rt.gen,
         focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
       };
-      callMethod(rt.client, "grant", [payload, function (res) {
+      callMethod(rt.client, "pc4Grant", [payload, function (res) {
         if (!rt.active) return;   // stop 后迟到回执：丢弃（主进程按无 ack 保守锁自收）
         if (res && res.ok === true && res.grantId) {
           rememberLease(rid, res.grantId, kind);
@@ -137,7 +137,7 @@
         }
       }]);
     }
-    // bubble show → presentation.showBubble(spec) → Promise<displayed|dropped> → 引擎记账 + client.ack
+    // bubble show → presentation.showBubble(spec) → Promise<displayed|dropped> → 引擎记账 + client.pc4Ack
     function doBubbleShow(e) {
       var rid = e.requestId;
       var lease = rid ? rt.leases[rid] : null;
@@ -163,14 +163,14 @@
       if (!rt.active) return;
       engineEvent({ type: "grant.ack.result", grantId: grantId, result: result });   // 未知/重复：引擎幂等忽略
       if (grantId && rt.client) {
-        callMethod(rt.client, "ack", [{
+        callMethod(rt.client, "pc4Ack", [{
           grantId: grantId, result: result,
           focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
         }]);
       }
       // 开机问候实际展示后才上报记账（主进程字段未实现时无回执，静默）
       if (result === "displayed" && kind === "greeting" && rt.client) {
-        callMethod(rt.client, "event", [{ type: "boot-greet-done" }]);
+        callMethod(rt.client, "pc4Event", [{ type: "boot-greet-done" }]);
       }
       forgetLease(rid);
     }
@@ -392,7 +392,8 @@
       rt.lastTermKey = ""; rt.activityAt = {}; rt.focusSig = null; rt.lastTickAt = -1e12;
       if (!rt.engine || !rt.client) { rt.reason = "missing-engine-or-client"; return; }
       attachPump(opts.pump);
-      callMethod(rt.client, "handshake", [function (hs) {
+      callMethod(rt.client, "pc4Handshake", [function (hs) {
+        try { FATAL.pc4Hs = String((hs && hs.ok) + "/" + (hs && hs.protocol) + "/" + (hs && hs.error) || "null"); } catch (eHd) { }
         if (rt.gen !== gen) return;   // start 竞态：旧代回执丢弃
         if (!hs || hs.ok !== true || hs.protocol !== PROTOCOL) {
           deactivate("protocol_mismatch", (hs && hs.error) || "protocol_mismatch");   // D17：冷热不一致 → 停用 + 提示完整重启
@@ -404,6 +405,7 @@
         rt.mismatch = false;
         rt.reason = null;
         rt.clientSub = callMethod(rt.client, "subscribe", [onClientPush]) || null;
+        try { FATAL.pc4Active = "1"; } catch (eAc) { }
         engineEvent({ type: "lifecycle", kind: "boot" });
       }]);
     }
@@ -415,7 +417,7 @@
       // 已 granted 未 ack 的在途表现：补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
       if (rt.client) {
         for (var i = 0; i < pending.length; i++) {
-          callMethod(rt.client, "ack", [{
+          callMethod(rt.client, "pc4Ack", [{
             grantId: pending[i], result: "dropped",
             focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
           }]);
@@ -423,11 +425,13 @@
       }
     }
     function engineSnapshot() {
+      var snap = (rt.active && rt.engine && isFn(rt.engine.snapshot)) ? rt.engine.snapshot() : null;
       return {
         active: rt.active, mismatch: rt.mismatch, reason: rt.reason,
         protocol: rt.active ? PROTOCOL : null,
         bootGreetDone: rt.bootGreetDone, pumpAttached: rt.pumpAttached,
-        engine: (rt.active && rt.engine && isFn(rt.engine.snapshot)) ? rt.engine.snapshot() : null
+        paused: snap ? snap.paused === true : false,   // D5 菜单「暂停/恢复陪伴」标签用
+        engine: snap
       };
     }
 

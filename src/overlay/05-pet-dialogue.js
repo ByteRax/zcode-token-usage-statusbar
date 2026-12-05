@@ -25,7 +25,7 @@
     var WORK_SUBTYPES = ["thinking", "typing", "tool", "subagent", "compacting", "success", "error"];
     var TOPIC_IDS = ["code", "debug", "test", "review", "deploy", "git", "design", "research", "data", "write", "planning", "general"];
     var MEME_IDS = ["kyun", "omg", "doge", "sike", "worship", "peace", "doubt", "wakuwaku", "smilepain", "ojisan", "deploy", "meeting", "review"];
-    var CARE_SUBTYPES = ["sedentary", "stalled", "return", "lateNight"];
+    var CARE_SUBTYPES = ["sedentary", "stalled", "return", "latenight"];   // 语料/构建器全小写（R2-S1 对齐）
     var WEATHER_SUBTYPES = ["thunder", "snow", "rain", "frost", "fog", "heat", "wind"];
     var PERSONAS = ["default", "worker", "tech", "gentle", "playful", "calm"];
 

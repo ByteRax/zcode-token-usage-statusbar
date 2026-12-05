@@ -4708,7 +4708,7 @@ function pc4CreateCoordinator(deps) {
       return;
     }
     sleepIntents.set(pk, { intent: req.intent, on: req.on, epoch: req.epoch, at: t });
-    pushFrame({ protocol: PC4_PROTOCOL, kind: "sleep", intents: sleepList() });
+    pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-sleep", intents: sleepList() });
     reply(pc4Rep({ ok: true, sleep: sleepMirror() }));
   }
 
@@ -4821,7 +4821,7 @@ function pc4CreateCoordinator(deps) {
     return Promise.resolve(src).then(function (row) {
       const v = verdictOf(row);
       const f = frame(v.verified, v.goalState);
-      if (v.verified !== null) pushFrame({ protocol: PC4_PROTOCOL, kind: "event", event: f });
+      if (v.verified !== null) pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-evt", event: f });
       reply(pc4Rep({ ok: true, event: f, confirmed: v.verified !== null }));
     }).catch(function () {
       reply(pc4Rep({ ok: true, event: frame(null, null), confirmed: false }));
@@ -4856,7 +4856,7 @@ function pc4CreateCoordinator(deps) {
         reply(pc4Rep(safe));
         return;
       }
-      pushFrame({ protocol: PC4_PROTOCOL, kind: "event", event: { type: "config.changed", revision: out.revision, changedPaths: Object.keys(req.patch) } });
+      pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-evt", event: { type: "config.changed", revision: out.revision, changedPaths: Object.keys(req.patch) } });
       /* 回执只带渲染端视图：权威 doc（含坐标）不出主进程。 */
       reply(pc4Rep({ ok: true, revision: out.revision, doc: pc4SanitizeForRenderer(out.doc) }));
     }).catch(function () {

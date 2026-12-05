@@ -33,13 +33,13 @@ var PC4_ENV_FX_BUDGET_FALLBACK = {
   longFrameMs: 50, longFrameStreak: 3, staticRecoverMs: 30000
 };
 
-/* 场景调色板解析：色值只登记在 00-ui-a ZU_TOKENS.color（host:null 场景装饰色，Token 样式表按
- * 字面量下发）；本分片零散落色值（UI 一致性棘轮），注册表缺席（隔离测试沙箱）回空串=画布沿用默认。 */
+/* 场景调色板解析：色值只登记在 00-ui-a ZU_TOKENS.scene（纯常量族，非宿主变量映射）；本分片
+ * 零散落色值（UI 一致性棘轮），注册表缺席（隔离测试沙箱）回空串=画布沿用默认。 */
 function pc4EnvSceneCol(name) {
   try {
-    if (typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.color) {
-      var t = ZU_TOKENS.color[name];
-      if (t && typeof t.fallback === "string") return t.fallback;
+    if (typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.scene) {
+      var v = ZU_TOKENS.scene[name];
+      if (typeof v === "string") return v;
     }
   } catch (eT) { }
   return "";
@@ -230,12 +230,12 @@ function pc4CreateEnvFx(opts) {
     var isDay = hr >= 6 && hr < 18;
     var cx = geo.w - 26, cy = 26, r = 9;
     ctx.globalAlpha = 0.35;
-    ctx.fillStyle = isDay ? pc4EnvSceneCol("c-env-sun") : pc4EnvSceneCol("c-env-moon");
+    ctx.fillStyle = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, 6.2832);
     ctx.fill();
     if (!isDay) {
-      ctx.fillStyle = pc4EnvSceneCol("c-env-moon-crater");
+      ctx.fillStyle = pc4EnvSceneCol("env-moon-crater");
       ctx.beginPath();
       ctx.arc(cx - 3, cy - 2, r * 0.45, 0, 6.2832);
       ctx.fill();
@@ -249,7 +249,7 @@ function pc4CreateEnvFx(opts) {
     ctx.lineWidth = 1;
     if (category === "rain" || category === "thunder") {
       ctx.globalAlpha = category === "thunder" ? 0.28 : 0.32;
-      ctx.strokeStyle = pc4EnvSceneCol("c-env-rain");
+      ctx.strokeStyle = pc4EnvSceneCol("env-rain");
       ctx.beginPath();
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
@@ -265,7 +265,7 @@ function pc4CreateEnvFx(opts) {
         /* 小区域静态闪电图标：局部锯齿折线，不闪全屏 */
         var bx = geo.w * 0.5, by = geo.h * 0.3;
         ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = pc4EnvSceneCol("c-env-bolt");
+        ctx.strokeStyle = pc4EnvSceneCol("env-bolt");
         ctx.beginPath();
         ctx.moveTo(bx, by);
         ctx.lineTo(bx - 5, by + 9);
@@ -275,7 +275,7 @@ function pc4CreateEnvFx(opts) {
       }
     } else if (category === "snow") {
       ctx.globalAlpha = 0.5;
-      ctx.fillStyle = pc4EnvSceneCol("c-env-snow");
+      ctx.fillStyle = pc4EnvSceneCol("env-snow");
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
         p.phase += dt * 1.2;
@@ -288,7 +288,7 @@ function pc4CreateEnvFx(opts) {
       }
     } else if (category === "frost") {
       ctx.globalAlpha = 0.4;
-      ctx.fillStyle = pc4EnvSceneCol("c-env-frost");
+      ctx.fillStyle = pc4EnvSceneCol("env-frost");
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
         ctx.beginPath();
@@ -298,7 +298,7 @@ function pc4CreateEnvFx(opts) {
     } else if (category === "fog") {
       /* 半透明局部雾层：静态、低透明度、不铺满 */
       ctx.globalAlpha = 0.16;
-      ctx.fillStyle = pc4EnvSceneCol("c-env-fog");
+      ctx.fillStyle = pc4EnvSceneCol("env-fog");
       for (i = 0; i < 3; i++) {
         var fx = geo.w * (0.22 + 0.28 * i);
         var fy = geo.h * (0.45 + 0.14 * i);
@@ -310,7 +310,7 @@ function pc4CreateEnvFx(opts) {
     } else if (category === "heat") {
       /* 暖色极细热浪：小幅正弦摆动，禁止扭曲正文（ alpha 低、高度限制在下半区） */
       ctx.globalAlpha = 0.22;
-      ctx.strokeStyle = pc4EnvSceneCol("c-env-heat");
+      ctx.strokeStyle = pc4EnvSceneCol("env-heat");
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
         p.phase += dt * 2.4;
@@ -322,7 +322,7 @@ function pc4CreateEnvFx(opts) {
       }
     } else if (category === "wind") {
       ctx.globalAlpha = 0.3;
-      ctx.strokeStyle = pc4EnvSceneCol("c-env-wind");
+      ctx.strokeStyle = pc4EnvSceneCol("env-wind");
       ctx.beginPath();
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
@@ -333,7 +333,7 @@ function pc4CreateEnvFx(opts) {
       }
       ctx.stroke();
       ctx.globalAlpha = 0.45;
-      ctx.fillStyle = pc4EnvSceneCol("c-env-leaf");
+      ctx.fillStyle = pc4EnvSceneCol("env-leaf");
       for (i = 0; i < particles.length; i++) {
         p = particles[i];
         if (!p.leaf) continue;
@@ -382,6 +382,9 @@ function pc4CreateEnvFx(opts) {
   function schedule() {
     if (disposed || !mounted || rafHandle !== null || parkedForHidden) return;
     if (staticPermanent) return;   // 恒静态：不进循环
+    /* D7 硬门「关天气动态循环 0」：昼夜摆件是静态装饰（小时粒度才变），无天气类目即不进循环——
+     * 重画只发生在 mount/update/resize/持方整点刷新（05-pixel-mascot 总拍 hourly 检查）。 */
+    if (!category) return;
     rafHandle = raf(tick);
   }
 

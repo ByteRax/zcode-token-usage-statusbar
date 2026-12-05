@@ -153,7 +153,7 @@ test('loop: pc4-patch → V2 sidecar 落盘 + config.changed 推送；notify-sta
   await settle();
   const refreshed = await new Promise((resolve) => h.a.notify.refresh(resolve));
   assert.equal(refreshed.source.turn, true, '通知服务经 V2 只读视图读到新开关（source.turn = notifications.completion）');
-  const cfgEv = h.frames.filter((f) => f.kind === 'event' && f.event && f.event.type === 'config.changed');
+  const cfgEv = h.frames.filter((f) => f.kind === 'pc4-evt' && f.event && f.event.type === 'config.changed');
   assert.equal(cfgEv.length, 1, 'config.changed 事件帧广播一次');
   assert.deepEqual([cfgEv[0].event.revision, cfgEv[0].event.changedPaths], [1, ['notifications.completion', 'companion.customMin']]);
   // V2 协议门（D17）：缺 protocol 的 pc4 帧 → protocol_mismatch + restartRequired
@@ -162,7 +162,7 @@ test('loop: pc4-patch → V2 sidecar 落盘 + config.changed 推送；notify-sta
   // pc4-sleep：内存权威（epoch 防迟到，不改盘）
   const sl = await ask(a0(h), 'pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'manual', on: true, epoch: 3 });
   assert.equal(sl.ok, true, 'pc4-sleep 受理: ' + JSON.stringify(sl));
-  const sf = h.frames.filter((f) => f.kind === 'sleep').pop();
+  const sf = h.frames.filter((f) => f.kind === 'pc4-sleep').pop();
   assert.ok(sf && Array.isArray(sf.intents) && sf.intents.some((i) => i.petKey === 'native:g' && i.intent === 'manual' && i.on === true), 'sleep 意图帧广播（intent 列表形状）');
   assert.equal(JSON.parse(fs.readFileSync(h.file, 'utf8')).revision, 1, '睡眠意图是内存权威：不改 V2 sidecar');
   const stale = await ask(a0(h), 'pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'manual', on: false, epoch: 2 });

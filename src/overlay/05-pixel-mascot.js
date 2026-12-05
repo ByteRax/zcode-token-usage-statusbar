@@ -2072,8 +2072,16 @@
       var bhvNeutral = function () {
         zuMascotPc4FactSay(bhvPk, bhvLangEn ? "This needs a newer host build to use." : "该能力需更新主进程后可用。", 6000);
       };
+      /* PC4 运行态（D5 菜单：暂停/恢复陪伴）：engineSnapshot().paused；缺席（runtime 未启动）按未暂停。 */
+      var bhvPc4Paused = false;
+      try {
+        if (typeof ZU_PC4_RUNTIME !== "undefined" && ZU_PC4_RUNTIME && typeof ZU_PC4_RUNTIME.engineSnapshot === "function") {
+          bhvPc4Paused = ZU_PC4_RUNTIME.engineSnapshot().paused === true;   // runtime 包装字段（引擎 snapshot.paused）
+        }
+      } catch (ePz) { }
       var bhvItems = [
         { id: "chat", label: bhvLangEn ? "Chat with me (T)" : "和我聊天(T)", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        { id: "say", label: bhvLangEn ? "Say hi" : "说句话", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         { id: "quota", label: bhvLangEn ? "Quota details" : "查看额度", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         { id: "weather", label: bhvLangEn ? "Weather" : "查询天气", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         {
@@ -2082,6 +2090,7 @@
           children: bhvAnimChildren || undefined
         },
         { id: "sleep", label: bhvAsleep ? (bhvLangEn ? "Wake up (S)" : "起来(S)") : (bhvLangEn ? "Sleep (S)" : "睡觉(S)") },
+        { id: "pause", label: bhvPc4Paused ? (bhvLangEn ? "Resume companion" : "恢复陪伴") : (bhvLangEn ? "Pause companion" : "暂停陪伴") },
         { id: "home", label: bhvLangEn ? "Back to spot" : "回到原位" },
         { id: "reload", label: bhvLangEn ? "Reload config" : "重载配置", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         { id: "settings", label: bhvLangEn ? "Pet settings" : "宠物设置" },
@@ -2117,6 +2126,31 @@
                 if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.open === "function") {
                   zuPetChat.open(bhvPk, bhvAnchor);
                 } else bhvNeutral();
+              } else if (id === "say") {
+                /* 说句话（D2 manual 显式动作，不受普通冷却）：唯一语料 manual 类选句 + 事实气泡。 */
+                var pc4Say = null;
+                try {
+                  if (typeof ZU_PC4_DIALOGUE !== "undefined" && ZU_PC4_DIALOGUE && typeof ZU_PC4_DIALOGUE.pick === "function" &&
+                      typeof ZU_PC4_CORPUS !== "undefined" && ZU_PC4_CORPUS && ZU_PC4_CORPUS.entries) {
+                    var pc4Persona = "default";
+                    var pc4ViewSay = typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+                    var pc4PetSay = pc4ViewSay && pc4ViewSay.pets ? pc4ViewSay.pets[bhvPk] : null;
+                    if (pc4PetSay && typeof pc4PetSay.personaPreset === "string") pc4Persona = pc4PetSay.personaPreset;
+                    var pc4Pick = ZU_PC4_DIALOGUE.pick(ZU_PC4_CORPUS.entries, { category: "manual", persona: pc4Persona, lang: bhvLangEn ? "en" : "zh" }, { rng: Math.random });
+                    pc4Say = pc4Pick && pc4Pick.entry ? (bhvLangEn ? pc4Pick.entry.en : pc4Pick.entry.zh) : null;
+                  }
+                } catch (eSay) { }
+                if (pc4Say) zuMascotPc4FactSay(bhvPk, pc4Say, 6000);
+                else bhvNeutral();
+              } else if (id === "pause") {
+                /* 暂停/恢复陪伴（D5）：pause 是临时运行态（重启清空），经 runtime 喂引擎 pause 事件。 */
+                try {
+                  if (typeof ZU_PC4_RUNTIME !== "undefined" && ZU_PC4_RUNTIME && typeof ZU_PC4_RUNTIME.onMainEvent === "function") {
+                    var pc4PausedNow = false;
+                    try { pc4PausedNow = ZU_PC4_RUNTIME.engineSnapshot().paused === true; } catch (ePs0) { }
+                    ZU_PC4_RUNTIME.onMainEvent({ type: "pause", on: !pc4PausedNow });
+                  } else bhvNeutral();
+                } catch (ePa) { bhvNeutral(); }
               } else if (id === "quota") {
                 if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") {
                   // 没有可查的额度来源时给中性提示，不再静默无动作（真机验收实证）；

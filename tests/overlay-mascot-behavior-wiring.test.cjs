@@ -444,7 +444,7 @@ test('wiring §5: 右键打开 zuPetMenu 全集——让位、取消拖拽、菜
   assert.equal(opts.title, 'GLM 小智', '原生宠菜单标题用显示名');
   assert.equal(opts.subtitle, 'native:g');
   const ids = opts.items.map((it) => it.id).join(',');
-  assert.equal(ids, 'chat,quota,weather,anim,sleep,home,reload,settings,primary,exit', '菜单项全集（X01/X14：碎碎念项已删）');
+  assert.equal(ids, 'chat,say,quota,weather,anim,sleep,pause,home,reload,settings,primary,exit', '菜单项全集（D5：含说句话/暂停陪伴；X01/X14：碎碎念项已删）');
   assert.equal(opts.items.every((it) => !it.disabled), true, '醒着时无禁用项');
   assert.equal(rec.menuYield, true, '舞台让位置位');
 
