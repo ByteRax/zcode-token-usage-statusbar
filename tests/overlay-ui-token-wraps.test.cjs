@@ -1,5 +1,5 @@
 'use strict';
-/* Phase 3 全量 Token 包装的规则锁（specs/ui-design-system.md §9 Phase 3）。
+/* Phase 3 全量 Token 包装的规则锁。
  * 桌面分片里的宿主颜色引用一律经语义 Token 取值：`var(--zu-ui-c-<T>,var(--color-<host>,…原回退…))`——
  * 宿主变量存在时取值与迁移前逐字节相同，Token 层只提供「换语义不翻全仓」的改写位。
  * 本文件锁包装的形态与完整性（host 一致、无双重包装、回退位内不包装、可映射候选清零、内层写法集合），
@@ -95,7 +95,7 @@ test('非注册表分片里 --zu-ui-c- 只以「带宿主回退的包装」出�
 
 /* ↓ 自动生成（v516 批量包装后的形态快照）：颜色 Token → 内层原文写法集合（不含计数）。
  * 同一 Token 的多种回退字面量是迁移前既有写法的原样保留（浅色主题覆盖行、不同面板各自的兜底色），
- * 统一回退是 specs/ui-design-system.md §11.3 登记的后续债务；新增写法须在此登记并说明取舍。 */
+ * 统一回退是 ui-design-system.md（git 历史） §11.3 登记的后续债务；新增写法须在此登记并说明取舍。 */
 const GOLD_FORMS = {
   // 键是去掉 --zu-ui- 前缀的 Token 名
     /* 账号管家（05-account-hub-capsule）新增消费：套餐代际/徽标紫 = chart-3，链接/进度蓝 = chart-1 */

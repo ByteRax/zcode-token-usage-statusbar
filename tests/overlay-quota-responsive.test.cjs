@@ -258,7 +258,7 @@ test('DOM behavior: quota fn seam dispose — owner removes, foreign token survi
   assert.equal(h2.window.__zusageQuotaFns, foreign, 'seam overwritten by a foreign owner must survive this instance dispose');
 });
 
-/* —— 测量签名缓存验收（2026-12-04 性能线 D，specs/quota-chip-responsive.md）——
+/* —— 测量签名缓存验收（2026-12-04 性能线 D）——
  * 夹具几何：chip gBCR 桩恒 {left:20,width:500}、lead 右缘可调 → avail = 500 + (20 − L) − 8 = 512 − L。
  * 探针自然宽按 data-zusage-qlevel 属性定值（真实 DOM 由 CSS 盒模型决定，VM 桩按档位定宽）。 */
 function calibrated(h, ui) {

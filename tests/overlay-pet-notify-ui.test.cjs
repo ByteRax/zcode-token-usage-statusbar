@@ -1,5 +1,5 @@
 'use strict';
-/* 通知设置数据门面回归（specs/smart-pet-quota-notify.md §3，interfaces §2/§5）：
+/* 通知设置数据门面回归（smart-pet-quota-notify.md（git 历史） §3，interfaces §2/§5）：
  * status/refresh/test/report 全走 zuPetClient.request（用户显式动作 refresh/test 用 30s 看门；被动首查与上报
  * ms=0 无看门，集成期补锁），客户端缺席/非函数
  * 静默降级；notify 帧经 subscribe 消费；顶层零副作用。 */

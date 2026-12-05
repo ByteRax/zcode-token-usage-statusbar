@@ -109,7 +109,7 @@ test("v621: floor-1 thresholds and 30s poll are accepted", async () => {
 });
 
 test("v625: a parameter save strips a legacy dry_run key; an enabled-only toggle keeps it", async () => {
-  // dry_run 自 v617 整键移除；引擎对「开关开着 + dry_run:true」判配置损坏，出口是设置里保存一次（specs/auto-reset-card.md §2）
+  // dry_run 自 v617 整键移除；引擎对「开关开着 + dry_run:true」判配置损坏，出口是设置里保存一次
   const save = run({ min_used_percent: 95 }, { enabled: true, dry_run: true });
   await save.done();
   assert.equal(save.calls.replies[0].ok, true);

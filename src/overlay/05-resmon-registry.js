@@ -1,11 +1,11 @@
-/* src/overlay/05-resmon-registry.js —— 资源中心注册表：三范围、11 项指标、图标、配置 schema v2 归一化、格式化与严重度判定（specs/resource-center-interfaces.md §B.3） */
-  /* ---------- 资源中心（specs/resource-performance-center.md）：注册表与配置 v2。
+/* src/overlay/05-resmon-registry.js —— 资源中心注册表：三范围、11 项指标、图标、配置 schema v2 归一化、格式化与严重度判定 */
+  /* ---------- 资源中心：注册表与配置 v2。
    * 本分片是进程级模块：只声明 var 与 function，顶层不调用其它模块、不触 DOM。
    * V1 的 normalizeSysmonCfg（00 分片）逐字保留；zuRcRegNormalize 在其结果上叠加 V2 键，
    * 旧键旧值一律带走、新增项按默认（不强开）。 */
   var ZU_RC_SCOPES = [
     { id: "system", zh: "整机系统", short: "系统", en: "System", shortEn: "System", icon: "monitor" },
-    { id: "electron", zh: "ZCode 应用", short: "应用", en: "ZCode app", shortEn: "App", icon: "app" },   // 范围 = ZCode 进程树（specs/app-scope-process-tree.md），键名沿用 electron
+    { id: "electron", zh: "ZCode 应用", short: "应用", en: "ZCode app", shortEn: "App", icon: "app" },   // 范围 = ZCode 进程树，键名沿用 electron
     { id: "plugin", zh: "插件自身", short: "插件", en: "This plugin", shortEn: "Plugin", icon: "puzzle" }
   ];
   /* 默认显示序即数组序。pct：该范围是否百分比型（顶部 2px 进度线）；head：顶部标签覆盖
@@ -47,7 +47,7 @@
   var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
   var ZU_RC_LOG_MB = [20, 50, 100, 200];
   /* 24×24 线性图标（stroke 1.7 currentColor），统一 viewBox，无 Emoji 无联网字体。 */
-  /* 图标本体已迁入 00 分片 ZU_ICONS（specs/ui-design-system.md §5）：本表是其别名视图，逐键转发读取；
+  /* 图标本体已迁入 00 分片 ZU_ICONS：本表是其别名视图，逐键转发读取；
    * 键集合与迁移前的图标字典完全一致（不含兜底 dot），zuRcIcon 的拼接逻辑与渲染产物逐字节不变。 */
   var ZU_RC_ICONS = (function () {
     var keys = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime",

@@ -1,4 +1,4 @@
-/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
+/* ZCode Pet v2 · 受信动画扩展分片。
  *
  * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、
  * `pet-lib-anim-list` 分发回执（extensions + caps）与 `pet-lib-get-asset` 扩展图集前置路由
@@ -272,7 +272,7 @@ function petAnimList() {
       actions: sc.ext.actionsList,
       actionFrames: framesMap,
       sleepSets: sc.ext.sleepSets,
-      /* animations 映射（specs/smart-pet-animations.md §8.2：events 九相位 / balance 六档 / sleep 两套 /
+      /* animations 映射（smart-pet-animations.md（git 历史） §8.2：events 九相位 / balance 六档 / sleep 两套 /
        * click·impact·whisper·weather 池）随列表下发——渲染端 resolve 据此把语义动作翻译成专属动作 id。
        * 不下发则 23 个专属动作只有睡姿段可达（语义 id 永远对不上 actions 表，集成期实证）。 */
       animations: sc.ext.animations,

@@ -178,7 +178,7 @@ test('writeQuotaSecrets pushes revoked quota immediately, but never fetches with
       quotaClient: { credentialsChanged: () => events.push('changed'), tick: () => events.push('tick'),
         view: () => ({ sources: { openrouter: { status: 'disabled' } } }) },
       lastGoodPayload: lastGood, webContents: { getAllWebContents: () => ['window'] },
-      /* 补推基帧由 quotaPushBase 统一取（specs/quota-independent-of-stats.md）；本切片只验「已有快照」这一侧，
+      /* 补推基帧由 quotaPushBase 统一取；本切片只验「已有快照」这一侧，
        * 无快照时改用空壳的行为见 tests/inject-quota-without-stats.test.cjs */
       quotaPushBase: () => lastGood,
       pushOnce: (wc, payload) => pushes.push(payload), broadcastPluginState: () => events.push('settings'),

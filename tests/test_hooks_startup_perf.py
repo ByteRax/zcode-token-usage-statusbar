@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Hooks 启动与稳态延迟优化回归（specs/hooks-startup-perf.md）。
+"""Hooks 启动与稳态延迟优化回归。
 
 覆盖四项治本优化与安全边界：
 1. hooks/prompt-submit.py & hooks/session-start.py 轻量宿主判定与 zusage.detect_agent 逐值等价，
@@ -626,7 +626,7 @@ class AsarReadOnlyCacheTests(unittest.TestCase):
             self.installer.run_hook()
         install_mock.assert_called_once()
 
-        # 非 ZCode 假归档绝不落盘缓存文件（specs/hooks-startup-perf.md：绝不缓存 isZcode=False）
+        # 非 ZCode 假归档绝不落盘缓存文件（hooks-startup-perf.md（git 历史）：绝不缓存 isZcode=False）
         self.cache_file().unlink(missing_ok=True)
         self.write_asar(injected=True, zcode_pkg=False)
         self.installer.run_hook()

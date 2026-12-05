@@ -1,5 +1,5 @@
 /* src/sysmon/04-sysmon-electron.cjs —— 应用（ZCode 进程树）/ 插件范围采集器：进程树探针、进程 CPU·内存·明细、进程级网络 / 磁盘 I/O / GPU、事件循环延迟、自有请求字节、受控目录扫描、自有子进程归属（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* ---------- 资源中心：Electron 与插件范围（specs/resource-center-interfaces.md §A）。
+/* ---------- 资源中心：Electron 与插件范围。
  * Electron 语义（v44.7.0 文档）：CPUUsage.cumulativeCPUUsage 单位「秒」（进程启动以来累计，
  * 推荐差分原语）、percentCPUUsage 每次调用重开测量窗；MemoryInfo 单位 KB、privateBytes 仅
  * Windows；ProcessMetric.creationTime 毫秒 epoch，与 pid 组成官方 PID 复用防护键；type 含 Tab。
@@ -123,7 +123,7 @@ function rcEvReadMs() {
  * （measured 窗口）+ VmRSS；Windows：内嵌 Python ctypes 助手一次读 GetProcessTimes（CPU 累计
  * 100ns）+ GetProcessMemoryInfo（工作集 / PrivateUsage）+ GetProcessIoCounters（传输字节），
  * 每拍一个 -c 子进程（不复用 macOS 常驻 worker：那个机制与 proc_pid_rusage 助手源、单请求等待
- * 槽绑定，与 io 组 diskIo:electron worker 并发争用；specs/resource-metrics.md §4 插件范围平台差异）。
+ * 槽绑定，与 io 组 diskIo:electron worker 并发争用；resource-metrics.md（git 历史） §4 插件范围平台差异）。
  * Windows 的 PID 会被复用：助手输出内核创建时间，与登记 born 比对（±5s 容差：登记发生在 spawn
  * 返回后的毫秒级窗口，另留调度与计时粒度裕量），对不上按 pid-reused 跳过并标 detail。进程消失即
  * 从 relay 摘除。 */
@@ -242,7 +242,7 @@ function rcPlugRows(probe, perPid) {
   rows.sort((a, b) => (b.cpu || 0) - (a.cpu || 0));
   return rows.slice(0, RC_MAX_ROWS);
 }
-/* ---------- ZCode 进程树（specs/app-scope-process-tree.md）：应用范围 = 运行本采样器的 Electron 主进程及其
+/* ---------- ZCode 进程树：应用范围 = 运行本采样器的 Electron 主进程及其
  * 全部后代（渲染 / GPU / 网络服务、Host / Agent CLI、它们拉起的任务与 MCP 进程）。macOS 用 ps -axo 取
  * pid / ppid / rss / 累计 CPU 时间 / 可执行名，Linux 扫 /proc/<pid>/stat；Windows 没有轻量进程表 → 进程树不可用，
  * 当拍退回「仅 Electron 自身进程」并在 coverage 标明，不整拍作废。
@@ -293,7 +293,7 @@ const RC_PY_RUSAGE = [
   "        out.append('%d %d %d' % (pid, ri.ri_diskio_bytesread, ri.ri_diskio_byteswritten))",
   "sys.stdout.write('\\n'.join(out) + ('\\n' if out else ''))",
 ].join("\n");
-/* 常驻助手（2026-11-30 空载治理，specs/app-scope-process-tree.md §3 磁盘 I/O 行）：diskIo:electron 被订阅
+/* 常驻助手（2026-11-30 空载治理）：diskIo:electron 被订阅
  * 期间只按需起**一个**长驻 stdin/stdout Python 子进程，循环读一行逗号分隔 pid、输出同款「pid 读 写」行 +
  * 哨兵行 END——省掉每拍 ~10-80ms 的解释器冷启动。声明头（flavor/字段/哨兵）与单次版逐字共享：三道锁
  * （静态契约、多 pid 真跑、越界哨兵替身）对两个形态同样成立。stdin EOF（父进程关流 / 退出 / 崩溃）即
@@ -342,7 +342,7 @@ const RC_PY_RUSAGE_WORKER = [
   "    w.write('\\n'.join(out) + ('\\n' if out else '') + 'END\\n')",
   "    w.flush()",
 ].join("\n");
-/* Windows 插件范围助手（2026-12-04，specs/resource-metrics.md §4 插件范围平台差异）：Python 标准库
+/* Windows 插件范围助手（2026-12-04）：Python 标准库
  * ctypes 调 kernel32 / psapi——OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + GetProcessTimes
  * （创建时刻与内核 / 用户 CPU 累计，100ns 单位）+ GetProcessMemoryInfo（工作集与 PrivateUsage，
  * PROCESS_MEMORY_COUNTERS_EX 布局，cb=sizeof 填满即得）+ GetProcessIoCounters（Read/WriteTransferCount
@@ -412,7 +412,7 @@ const RC_PY_WINPROBE = [
 ].join("\n");
 /* Windows 的 PID 复用守卫容差：登记 born 是 spawn 返回后 track 点的系统时钟读数，助手输出的是内核
  * 创建时刻——同源时钟相差毫秒级，另留调度迟滞与 Windows 计时粒度（~15.6ms）裕量；同 pid 在 5 秒内
- * 被系统复用在 Windows 的 PID 分配下实际不可遇，容差取 ±5000ms（specs/resource-metrics.md §1）。 */
+ * 被系统复用在 Windows 的 PID 分配下实际不可遇，容差取 ±5000ms。 */
 const RC_WIN_PID_TOL_MS = 5000;
 /* 常驻助手的父进程侧状态（挂 RC_EL 随热换换新一代；下一代顶层会把上一代的在册实例关掉）。
  * 异常退出回退单次模式并指数退避（30s×2^n，封顶 300s——封顶值与调度器退避同族），正常应答清零；
@@ -996,7 +996,7 @@ async function rcSampleUptimeElectron(ctx) {
   return { state: "ok", unit: "seconds", value: Math.max(0, Math.round((ctx.now.wallMs - browser.creationTime) / 1000)),
     values: { startedAt: browser.creationTime }, source: "getAppMetrics" };
 }
-/* ---------- 受控目录扫描（specs/resource-performance-center.md §7）：异步、白名单根、父子去重、
+/* ---------- 受控目录扫描：异步、白名单根、父子去重、
  * lstat 不跟符号链接、hardlink (dev,ino) 去重、条目/深度/时限/并发上限、可取消、权限错误标 partial；
  * 输出逻辑字节，不与 statfs 使用量相加。绝不读任何文件内容（只 lstat/stat 取大小）。 */
 async function rcScanDirs(roots, opts) {
@@ -1364,7 +1364,7 @@ async function rcSampleDiskIoPlugin(ctx) {
     values: { read: Math.round(read / dtSec), write: Math.round(write / dtSec) },
     coverage: "attributable-processes", source: "procfs-io" };
 }
-/* ---------- ZCode 进程树的进程级网络 / 磁盘 I/O / GPU（specs/app-scope-process-tree.md）。
+/* ---------- ZCode 进程树的进程级网络 / 磁盘 I/O / GPU。
  * 三者都是「每进程累计计数器 → 逐 pid 差分 → 对树成员求和」；首拍只有基线回 loading，时钟回拨 / 睡眠唤醒回 loading，
  * 某 pid 计数倒退只跳过该 pid。取不到按平台如实 unavailable，不填 0。 ---------- */
 async function rcSampleNetworkElectron(ctx) {
@@ -1402,7 +1402,7 @@ async function rcSampleDiskIoElectron(ctx) {
   let source = "procfs-io";
   if (platform === "darwin") {
     source = "proc_pid_rusage";
-    /* 2026-11-30 起常驻助手优先（specs/app-scope-process-tree.md §3）：rcRusageRead 内部在 worker 缺席的
+    /* 2026-11-30 起常驻助手优先：rcRusageRead 内部在 worker 缺席的
      * 退避窗回退本拍单次冷启动（下一行注释保留单次模式的错误分类契约）。 */
     const res = await rcRusageRead(Array.from(snap.tree).join(","));
     if (res.error) {
@@ -1485,7 +1485,7 @@ rcRegisterCollectors([
   { key: "storage:plugin", group: "dirs", timeoutMs: 20000, run: rcSampleStoragePlugin },
   { key: "network:plugin", group: "net", timeoutMs: 4000, run: rcSampleNetworkPlugin },
   { key: "diskIo:plugin", group: "io", timeoutMs: 4000, run: rcSampleDiskIoPlugin },
-  /* ZCode 进程树的进程级指标（specs/app-scope-process-tree.md）：网络单次 nettop 约 5 秒，独立组 + 9 秒超时 */
+  /* ZCode 进程树的进程级指标：网络单次 nettop 约 5 秒，独立组 + 9 秒超时 */
   { key: "network:electron", group: "pnet", timeoutMs: 9000, run: rcSampleNetworkElectron },
   { key: "diskIo:electron", group: "io", timeoutMs: 6000, run: rcSampleDiskIoElectron },
   { key: "gpu:electron", group: "gpu", timeoutMs: 5000, run: rcSampleGpuElectron },

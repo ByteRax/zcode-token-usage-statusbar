@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 只读性能观测分片（specs/perf-observe.md）：
+/* 只读性能观测分片：
  * 帧统计 30s 裁剪/hidden 暂停、LoAF 分类与明细、滚动 200ms 窗与 mismatch、输入代理、
  * 多会话 5 桶 LRU、会话切换 2s/30s、浏览器三态、T1 记录、zuPerfMark、启停幂等与 dispose
  * 无残留、stale 守卫、移动模式不启动、样本形状。全部用注入的假 PerformanceObserver /
@@ -1466,7 +1466,7 @@ test('采集拍抛错后链不断：记错并照常排下一拍，恢复后照�
   assert.equal(env.sandbox.FATAL.perf.err, 1, '恢复后不再记错');
 });
 
-/* ---------- 规则 21（specs/perf-lag-reduction.md）：整源夹具的对应用例在 overlay-visibility-throttle.test.cjs ---------- */
+/* ---------- 规则 21：整源夹具的对应用例在 overlay-visibility-throttle.test.cjs ---------- */
 test('规则 21：文档隐藏时帧链不自调度、采集体不跑只续链；切回可见重启一帧；事件丢失由采集拍兜底', () => {
   const env = makeEnv();
   boot(env);
@@ -1497,7 +1497,7 @@ test('规则 21：文档隐藏时帧链不自调度、采集体不跑只续链�
   assert.ok(env.published.length > pub0, '可见后采集体恢复发布');
 });
 
-/* ---------- 空载退避与消费面门（specs/perf-observe.md §B，2026-11-30 空载治理）---------- */
+/* ---------- 空载退避与消费面门（perf-observe.md（git 历史） §B，2026-11-30 空载治理）---------- */
 test('空载退避：无消费者且 5s 无交互时 rAF 停排；交互立即恢复、恢复首帧不记伪长帧', () => {
   const env = makeEnv({ metrics: { cpu: true, memory: true, storage: true, network: true } });
   boot(env);
@@ -1632,7 +1632,7 @@ test('帧环：Float64Array 双数组定长环形，30s 窗统计与降采样序
   assert.equal(arr[arr.length - 1].ms, 4, '越容后最新样本仍在队尾');
 });
 
-/* ---------- 空闲跳拍与 guest 短路（specs/perf-observe.md §B，2026-11-30 空载治理）---------- */
+/* ---------- 空闲跳拍与 guest 短路（perf-observe.md（git 历史） §B，2026-11-30 空载治理）---------- */
 test('补页观测空闲跳拍：滚动/提交信号静默超一个周期后不扫行；基线跨拍保留、恢复活动照常判差', () => {
   const env = makeEnv();
   const v = vlist(env);

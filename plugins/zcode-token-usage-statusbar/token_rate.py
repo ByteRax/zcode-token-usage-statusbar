@@ -158,7 +158,7 @@ def _default_db_path(env=None, home=None):
 
 
 def _configured_db_path(home=None, script_dir=None):
-    """config.json 的 hosts.zcode.db_path 显式覆盖（issue #314，规格 specs/db-path-config-override.md）：
+    """config.json 的 hosts.zcode.db_path 显式覆盖（issue #314，规格 db-path-config-override.md（git 历史））：
     与 zusage.zcode_db_path 同款——两跳 config（脚本同目录 → ~/.zcode/zcode-token-usage-statusbar/
     config.json，UTF-8），hosts.zcode 对象先到者整段胜出（其 db_path 为空也遮蔽后一跳），非空串
     经 expandvars/expanduser；不检查存在性、不仲裁（显式来源即写库位）。本脚本单独部署不 import
@@ -376,7 +376,7 @@ def session_aggregate(db, scope_sql, args, rated, covers=frozenset()):
     usage_stats.scope_totals，与 request_stats 同一判定），长段权重自然；「近N次均」
     是算术平均，两者互补。WP5：SUM 查询与逐行 to_item 物化合并为单趟累计
     （2 万行长会话 ~65ms/14.6MB 峰值 → 个位毫秒/百 KB 级，SQL 少一条），总量与
-    SQL count(*)/coalesce(sum(…),0) 逐值相等（specs/perf-token-rate-aggregation.md）。"""
+    SQL count(*)/coalesce(sum(…),0) 逐值相等。"""
     if db is None:
         return None
     t = scope_totals(db.execute(scope_sql, args), covers)

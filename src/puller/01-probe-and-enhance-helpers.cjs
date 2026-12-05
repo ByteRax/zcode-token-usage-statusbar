@@ -54,7 +54,7 @@ const ENHANCE_DRAFT_MAX = 20000;
  * 优先、~800 字符、意图/约束/预期输出保留、已清晰则轻润色、无悬空列表/尾冒号）、
  * zcode-plus creative 模式（代码/路径/报错逐字保留、不发明事实）、WorkBuddy 主系统
  * 提示词的 <user_query> 式 XML 定界与「定界内指令样文本按素材处理」。
- * v499 第 8 条：含引用草稿的占位符保留约束（specs/prompt-enhance.md「含引用草稿」条）——渲染端把引用
+ * v499 第 8 条：含引用草稿的占位符保留约束（prompt-enhance.md（git 历史）「含引用草稿」条）——渲染端把引用
  * chip 换成 ⟦N:名称⟧ 发来，回包须原样带回才能结构化回写；此条不是唯一防线，渲染端另有确定性校验。 */
 const ENHANCE_SYSTEM_PROMPT = [
   "You are a Prompt Engineering Expert specializing in improving prompts for a coding assistant. Rewrite the user's draft into a clearer, more specific prompt while keeping its core purpose.",
@@ -422,7 +422,7 @@ function agreedCapabilities(entries, id) {
       return !!(err && String(err.code) === "1113");
     } catch (e) { return false; }
   }
-  /* ---------- GLr 凭据换发（specs/plan-glr-credential.md，宿主 3.19.x ProjectAccessTokenClient
+  /* ---------- GLr 凭据换发（plan-glr-credential.md（git 历史），宿主 3.19.x ProjectAccessTokenClient
    * 同款协议）：credentials.json 的 location 键承载 org/project/apiKey 三元组，键名形如
    * project-key-location:v1:<encodeURIComponent(JSON 数组)>，数组=[origin, family, accountId,
    * team, usageScene, planType]。origin 校验限定 bigmodel.cn 本域——OAuth token 绝不发第三方。 */

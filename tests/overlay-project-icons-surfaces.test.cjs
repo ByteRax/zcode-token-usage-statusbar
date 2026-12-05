@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 字形应用与 UI 注入（specs/project-custom-icons.md §5.2–§5.4）：
+/* issue #549 字形应用与 UI 注入：
  * 侧栏/管理行/Composer 项的字形应用（相邻插入+可逆隐藏+签名幂等）、远程/无身份/非法值还原、
  * 菜单项注入（本地+映射条件、幂等、克隆剥身份属性）、编辑弹窗按钮（身份绑定窗口、失败不出）。
  * 极小 DOM 桩只实现分片用到的面（选择器=逗号分隔的 [attr]/[attr="v"]/[attr^='v']/tag 复合）。 */

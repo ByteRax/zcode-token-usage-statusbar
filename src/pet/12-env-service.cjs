@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境服务（specs/smart-pet-env-chat.md §2，F）
+ * ZCode Pet 3.0 · 环境服务
  *
  * Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位。全部请求经既有 petFetchBounded
  * （03-fetch：HTTPS 强制/host 精确白名单/DNS 防重绑定/手动重定向逐跳重验/体积上限/总时限），

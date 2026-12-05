@@ -3,7 +3,7 @@
 // 切片方式仿 tests/inject-usage-detail.test.cjs，但 spawn 指向真实解释器与本树 zusage.py；
 // 合成库由 tests/helpers/usage_detail_e2e_fixture.py 造（多会话/子代理/多 provider/turn_usage 部分缺行），
 // 子进程用 ZCODE_SESSION_DB_PATH + HOME 指向临时目录，零接触真实库（G6）。
-// 断言一律按 specs/usage-detail-query.md §7：timeout/too_large/spawn_failed/bad_output/busy/internal
+// 断言一律按 usage-detail-query.md（git 历史） §7：timeout/too_large/spawn_failed/bad_output/busy/internal
 // 的 status 为 "error"（IPC 修复轮 70c91c31 已合入本树并对齐）。
 const test = require('node:test');
 const { after } = require('node:test');

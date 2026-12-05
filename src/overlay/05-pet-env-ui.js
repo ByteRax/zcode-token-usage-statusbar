@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境门面 zuPetEnv（specs/smart-pet-env-chat.md §5.2，F）
+ * ZCode Pet 3.0 · 环境门面 zuPetEnv
  * 文档级单例（模块级对象，仿 05-pet-client）。默认不发起任何查询；同意写入 sidecar
  * （经 zuPetBhv.setCfg，typeof 守卫）；请求经 zuPetClient.request（主 Agent 公开该方法，
  * 缺失 → 状态「需完全重启后可用」）。设置面板内容经 mountSettings(el) 挂（B 的分区调用）。

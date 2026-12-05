@@ -1,4 +1,4 @@
-  /* ---------- 受信扩展动画运行时（specs/smart-pet-animations.md §8；Pet 3.0 · H） ----------
+  /* ---------- 受信扩展动画运行时 ----------
    * 职责：按 pet-lib-anim-list 惰性发现内置扩展（当前只有 local-glm-girl），经 zuPetClient.loadAsset
    * 取扩展图集字节、createImageBitmap 解码后挂到 sprite adapter（attachExt）；同一位图引用计数共享，
    * adapter.dispose 时释放（refs 归零 close）。

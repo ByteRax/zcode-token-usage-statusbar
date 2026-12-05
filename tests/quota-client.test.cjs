@@ -1477,7 +1477,7 @@ test('env-only credentials activate enabled vendor adapters, explicit per-source
     assert.equal(x.calls.length, 1, id + ' env credential reaches fetch');
     x.client.dispose();
   }
-  // 额度分级（specs/quota-tier-circuit-breaker.md）：minimax/kimi/commandcode 改为 Tier 2 且 defaultOn:false——
+  // 额度分级：minimax/kimi/commandcode 改为 Tier 2 且 defaultOn:false——
   // 仅凭 env key 不再自动激活，须在 ⚙ 面板显式打开（sources.<id>.enabled === true）才发请求
   for (const [env, id] of [
     [{ MINIMAX_API_KEY: 'mm' }, 'minimax'], [{ KIMI_CODING_API_KEY: 'kimi' }, 'kimi'],
@@ -2546,7 +2546,7 @@ test("reset list enrichment: a newly issued card reaches status and list in the 
   client.pokeReset();
   await flush();
   assert.deepEqual(badgeVsRows(), { badge: 3, rows: 2 },
-    "TTL 内 poke 只刷 status：徽标先于明细（已知残余，specs/reset-card-refresh.md）");
+    "TTL 内 poke 只刷 status：徽标先于明细（已知残余）");
   clock.t += Q.RESET_TTL_MS;   // 下一次 status 刷新：列表若还按更长的独立周期，这一轮就对不上
   client.tick();
   await flush();

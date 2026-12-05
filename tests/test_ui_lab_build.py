@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UI Lab 生成器与分发隔离的契约（specs/ui-design-system.md §13；docs/ui/DESIGN.md）。
+"""UI Lab 生成器与分发隔离的契约（ui-design-system.md（git 历史） §13；docs/ui/DESIGN.md）。
 
 - `ui_lab_build.py --check`：重新生成 docs/ui/ui-lab.html 并与仓库里的逐字节比较（含被 Lab 加载的生产文件指纹）；
 - 换时区再核对一次：生成只依赖冻结时钟与 TZ=UTC，与开发机时区无关；

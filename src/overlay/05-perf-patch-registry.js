@@ -1,6 +1,6 @@
 /* src/overlay/05-perf-patch-registry.js —— 宿主补丁注册表：身份校验、单层保证、写回复核与只还原自有引用的还原纪律。
- * 冻结接口 specs/resource-center-interfaces.md §B.6；安装/还原/共存骨架按分域规格
- * specs/perf-patches.md
+ * 冻结接口 resource-center-interfaces.md（git 历史） §B.6；安装/还原/共存骨架按分域规格
+ * perf-patches.md（git 历史）
  * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 核心不变量：
  *   ① 身份校验不过 → unverified，绝不写目标；写回后读回复核，失败即回滚（绝不半包装）。
@@ -15,7 +15,7 @@
  * 新版本不在表内即自动回到 unverified。把验收通过的 id 填进对应版本（或验收期经
  * zuPatchHostsVerify 登记，两条路等效）。bigSession 永不进均衡，但可登记为「已验证」供
  * 自定义模式放行；四项实验与 T1 只走逐项显式开启 + 本表放行。各版本登记了什么、依据哪次
- * 验收，见 specs/perf-patches.md §D。 */
+ * 验收，见 perf-patches.md（git 历史） §D。 */
 var ZU_PATCH_VERIFIED_HOSTS = {
   /* 2026-11-30 真机验收通过（ZCode 4.0.0 / Electron 44.7.0，macOS，Apple Silicon）。七项常规优化在主窗口
    * 真实会话上逐项验过：装得上、行为与规格一致、关得净、热重载单层接管；开与关的帧指标持平。
@@ -164,7 +164,7 @@ function zuPatchStatusState(patchId, appliedState, reason) {
 function zuPatchStatusHint(patchId) {
   try {
     var e = ZU_PATCH_STATUS[patchId];
-    /* 判定优先级即 specs/perf-patches.md §D 的枚举顺序：mask 空操作（更具体）先于运行态自禁用。 */
+    /* 判定优先级即 perf-patches.md（git 历史） §D 的枚举顺序：mask 空操作（更具体）先于运行态自禁用。 */
     if (patchId === "mask" && typeof zuPatchMaskState === "function" && zuPatchMaskState() === 0) return "self-noop";
     if (e && e.appliedState === "selfDisabled") return "self-disabled";
     if (zuPatchHostVerified(patchId)) return "";
@@ -188,7 +188,7 @@ function zuPatchAppliedState(patchId) {
   return e ? e.appliedState : "off";
 }
 
-/* ---- 外部包装指纹硬门（specs/perf-patches.md §A 第 2 步 / §E fail-closed）----
+/* ---- 外部包装指纹硬门（perf-patches.md（git 历史） §A 第 2 步 / §E fail-closed）----
  * 上游 lagfix 的包装带固定自有属性标记：store subscribe→__lagfixThrottle、loadAllOlder→
  * __lagfixLoadAll、loadOlder→__lagfixLoadOlder（子标记 __lagfixLoadAllGuard / __lagfixPace /
  * __lagfixSwitchPage），统一 /__lagfix/ 前缀；window 定时器被非原生且非本插件 T1 的函数替换同理。

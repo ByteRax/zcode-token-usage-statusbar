@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 状态条设置中心 V2（specs/settings-center-v2.md，v563）专项回归与性能计数套件。
+ * 状态条设置中心 V2（settings-center-v2.md（git 历史），v563）专项回归与性能计数套件。
  * 覆盖：
  * - 九处自有层登记点对称（.zu-settings-backdrop）与零裸 z-index / 零 backdrop-filter blur
  * - zuSettingsCoord 文档级单活协调器：跨 pane 单活、单例遮罩、桌面模态 Tab 焦点陷阱与 Escape 不穿透、

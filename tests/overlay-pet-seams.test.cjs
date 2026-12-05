@@ -1,5 +1,5 @@
 'use strict';
-/* Pet 3.0 主 Agent 集成接缝回归（specs/smart-pet-quota-notify.md §2/§3；roles/E-integration.md §1/§5）：
+/* Pet 3.0 主 Agent 集成接缝回归（smart-pet-quota-notify.md（git 历史） §2/§3；roles/E-integration.md §1/§5）：
  * - 08 updateLive：额度帧按本实例闭包的主显源交给 zuPetQuota.onFrame；pendingApproval 出现/解除沿经
  *   zuPetNotify.report 上报一次（sid:turnId 身份有界去重）；门面缺席/抛错不影响 updateLive。
  * - 单一挂点：00 帧分发处不得再挂 onFrame（同帧双发会让情绪事件重复）。

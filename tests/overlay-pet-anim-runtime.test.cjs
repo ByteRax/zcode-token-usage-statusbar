@@ -2,7 +2,7 @@
 /* overlay-pet-anim-runtime.test.cjs（H）——受信扩展动画运行时：
  * animator 的扩展帧播放（enterExt/tick/回基底/loop）、adapter.attachExt 与 ext 位图 draw、
  * runtime 的惰性发现/解码挂载/引用计数释放/失败降级。
- * 规格 specs/smart-pet-animations.md §8；加载走 tests/helpers/overlay-extract.cjs。 */
+ * 规格 smart-pet-animations.md（git 历史） §8；加载走 tests/helpers/overlay-extract.cjs。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');

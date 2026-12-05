@@ -1,6 +1,6 @@
 'use strict';
 /* pet-behavior-config.test.cjs（G）——src/pet/08-behavior-config.cjs 纯逻辑回归
- * （specs/smart-pet-config.md §1/§2，冻结接口 §4）：默认值逐键对拍、每条路径的合法/非法值
+ * ：默认值逐键对拍、每条路径的合法/非法值
  * （布尔严格、整数边界、枚举、码点长度、64 宠上限）、危险键（__proto__/constructor/prototype）、
  * NaN/Infinity、URL/路径形态值、pets.<key>:null 删除、ApplyPatch 纯度（不改入参）。
  * 零磁盘、零网络。 */

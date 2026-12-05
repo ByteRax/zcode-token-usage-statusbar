@@ -1,4 +1,4 @@
-  /* ---------- 套餐额度消耗明细 · DOM 门面（specs/quota-usage-details.md §6、§8–§11） ----------
+  /* ---------- 套餐额度消耗明细 · DOM 门面 ----------
    * 文档级单例弹框 .zu-qd-dlg 挂 body（不在宿主 hover-card 子树里，父浮层关闭不影响）；
    * 入口按钮 .zu-qd-entry 由 syncEntries 挂在「剩余额度」段末尾的独立一行 .zu-qd-entries
    * （两格进度条下方；每格仅 88–93px，塞进标签行会挤窄宿主标签）。两格的识别是挂载闸：
@@ -41,7 +41,7 @@
   }
   function zuQdIcon(name, size) {
     var wrap = zuQdEl("span");
-    /* 统一图标工厂（specs/ui-design-system.md §5，全部线性图标的唯一出口）；尺寸取阶梯 12 / 14 / 16。
+    /* 统一图标工厂；尺寸取阶梯 12 / 14 / 16。
      * 切片沙箱里工厂缺席时留空占位（真机与拼接产物里工厂恒在） */
     wrap.innerHTML = typeof zuIcon === "function" ? zuIcon(name, size) : "";
     return wrap.firstChild || wrap;

@@ -1,4 +1,4 @@
-  /* ---------- issue #549 项目自定义图标 · surface 适配与对账（specs/project-custom-icons.md §5.2/§7） ----------
+  /* ---------- issue #549 项目自定义图标 · surface 适配与对账 ----------
    * 只增强已证实的三个槽位：侧栏项目行（virtual-project-row）、原生设置项目管理行
    * （project-management-row，身份属性是 data-project-id + data-host-id）、Composer 项目
    * 菜单项（composer-project-menu 内带 data-project-id 的项）。手法=相邻插入自有节点 +

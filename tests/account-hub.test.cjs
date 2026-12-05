@@ -507,7 +507,7 @@ test("disable aborts an in-flight monitor query and prevents subsequent requests
   assert.equal(core.cachedToken(core.planKeyOf(channel)).token, "cached");
 });
 
-/* ---------- 补测：第 1 轮变异审查的存活项，以及 specs/account-hub.md 里本轮收紧的规则 ---------- */
+/* ---------- 补测：第 1 轮变异审查的存活项，以及 account-hub.md（git 历史） 里本轮收紧的规则 ---------- */
 
 /* 切换类用例的公共前置：当前登录 first（bigmodel），已保存 second（zai）的快照 */
 function switchFixture(t) {

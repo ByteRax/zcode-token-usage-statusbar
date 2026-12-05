@@ -20,10 +20,10 @@ const PRODUCT = path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "marke
 const SOURCE_IDS = ["eastmoney", "jin10", "sina", "tencent"];   // 排序后的四个候选源
 const XAU = "commodity:spot:XAUUSD";
 
-// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
 // 显式跳过并写明原因（不留静默通过的空用例）。
 // 标了 WIN_ONLY 的用例反过来只在 Windows 上跑（锁定「引擎不启动、零足迹」）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
 const WIN_ONLY = process.platform !== "win32" && "只在 Windows 上运行（验证引擎在 Windows 上不启动）";
 
 

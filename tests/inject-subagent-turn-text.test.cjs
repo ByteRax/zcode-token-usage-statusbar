@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { getInjectSlice, readInjectSource } = require('./helpers/overlay-extract.cjs');
 
-// v458 子代理统计行（specs/subagent-turn-stats-line.md 规则 5）：主桥 queryTurnText 对
+// v458 子代理统计行（subagent-turn-stats-line.md（git 历史） 规则 5）：主桥 queryTurnText 对
 // sess_subagent_* 前缀 sid 且带 turnRef（窗格里这一轮的页面轮号）的请求改走
 // token_rate --turn-ref——按轮号只认这一轮、轮已结束才出数。没有 turnRef 的子代理 sid、
 // sess_dwf-* 与其它 sid 一律维持 --current 口径（hook 只给用户提问记 promptTs，子会话带
@@ -145,7 +145,7 @@ test('v458 主桥：处理器把渲染端的 turnRef 透传给 queryTurnText（�
   assert.ok(call.includes('req.cost === 0,\n            typeof req.turnRef === "string" ? req.turnRef : "", req.lang)'), 'turnRef 与 lang 透传');
 });
 
-/* issue #607（specs/turn-text-cost-and-format.md 规则 8）：渲染端 ⚙ 语言经请求 lang 转达给 token_rate.py——
+/* issue #607（turn-text-cost-and-format.md（git 历史） 规则 8）：渲染端 ⚙ 语言经请求 lang 转达给 token_rate.py——
    只有 lang === "en" 才加 --lang en；缺省（旧渲染端不带字段）、"zh" 与任何非法值都不加，Python 侧缺省中文。 */
 test('issue #607 主桥：lang === "en" → 参数带 --lang en；缺省 / "zh" / 非法值一律不带', () => {
   for (const [lang, expected] of [['en', true], ['zh', false], [undefined, false], [null, false], ['', false],

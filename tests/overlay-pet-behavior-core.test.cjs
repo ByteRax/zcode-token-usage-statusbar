@@ -1,5 +1,5 @@
 'use strict';
-/* tests/overlay-pet-behavior-core.test.cjs —— Pet 3.0 行为纯逻辑层边界（specs/smart-pet-behavior.md §2/§3/§4/§5/§7/§8）。
+/* tests/overlay-pet-behavior-core.test.cjs —— Pet 3.0 行为纯逻辑层边界。
  * 分片经 tests/helpers/overlay-extract.cjs 读取、node:vm 跑进手工 context（顶层零副作用，只取符号）。 */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

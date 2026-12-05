@@ -1,5 +1,5 @@
 'use strict';
-/* 资源中心注册表（specs/resource-center-interfaces.md §B.3）：配置 schema v2 归一化、旧值保留、
+/* 资源中心注册表：配置 schema v2 归一化、旧值保留、
  * 写入校验、rc 采集需求块、格式化与严重度防抖的 VM 行为锁。
  * 共享 store 的行为锁在 tests/overlay-resmon-store.test.cjs（不重复）。 */
 const test = require('node:test');

@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v535 四卡「详情」入口（specs/usage-detail-center.md §1）：
+/* v535 四卡「详情」入口：
  * 恒渲染（含旧主进程/远端 aria-disabled）、mobileMode 不渲染、点击 → api.getScope 派生
  * scope → window.__zusageUsageDetail.open(kind, scope, triggerEl) + 主 tip 以 sub-pop 收起；
  * 各卡 scope 锚（turnEndedMs/project directory=workspacePath/双 Tab 判 kind）。 */

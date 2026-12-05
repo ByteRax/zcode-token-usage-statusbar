@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天浮窗门面 zuPetChat（specs/smart-pet-env-chat.md §5.4，F）
+ * ZCode Pet 3.0 · 聊天浮窗门面 zuPetChat
  * 文档级单例（body 级根；ZU_UI_ROOTS / no-drag 联合规则 / 启动自清三处登记由主 Agent 在
  * 00-ui-a / 06 / 00-boot 完成，见 roles/F-integration.md）。默认不读主会话；无工具/图片/
  * 语音/附件；文本一律 textContent；长消息默认钳高、点击展开；关闭恢复焦点并取消在途；

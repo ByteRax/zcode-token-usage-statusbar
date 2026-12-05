@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-/* F-01（specs/perf-lag-reduction.md 规则 22、23、25）行为级回归：两个 500ms 全文档扫描改消息流观察、
+/* F-01（perf-lag-reduction.md（git 历史） 规则 22、23、25）行为级回归：两个 500ms 全文档扫描改消息流观察、
  * 桥心跳自适应 setTimeout 链、切回可见的 50ms 与 150ms 时隙。
  *
  * 夹具：完整跑 turn-stats.js + overlay.js（VM 同上下文），最小 DOM 复刻 ZCode 4.0 实测结构——

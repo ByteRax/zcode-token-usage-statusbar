@@ -1,4 +1,4 @@
-  // ---------- Pet 3.0 行为状态机 · 渲染端运行时门面 zuPetBhv（specs/smart-pet-behavior.md；interfaces.md §5，v1） ----------
+  // ---------- Pet 3.0 行为状态机 · 渲染端运行时门面 zuPetBhv（smart-pet-behavior.md（git 历史）；interfaces.md §5，v1） ----------
   // 职责：配置缓存与意图队列（pet-lib-bhv-get/set，CAS 重试 ≤2）、睡眠运行时（乐观本地 + pet-lib-sleep-set +
   // zuPetClient bhv 帧订阅）、主伙伴、每舞台单气泡 DOM 仲裁、一次性动画、碎碎念/梦话排期。
   // 边界：无自开定时器/监听——一切周期工作在 tick(now)（挂 zuMascotTick 100ms 拍，第二轮接线）；

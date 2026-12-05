@@ -26,7 +26,7 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_ASSET = 16 * 1024 * 1024
 MAX_MANIFEST = 256 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
-# 油猴脚本产物不入库（specs/mobile-userscript-build.md）：publish 按发布源码现建，随 Release 作为资产分发。
+# 油猴脚本产物不入库：publish 按发布源码现建，随 Release 作为资产分发。
 # 构建输入因此与 NAMES 一样必须已提交且与 HEAD 逐字节一致。
 USCRIPT_NAMES = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USCRIPT_BUILDER = "scripts/build_mobile_userscript.py"
@@ -258,7 +258,7 @@ def release_catalog(repo, version, asset_name, sha256, marketplace):
 
 
 def reconcile(repo, asset, manifest_path, published_asset, published_manifest_path, catalog_out):
-    """补推前的对账（specs/release-channel-slim.md）：重建包与线上发布包各自通过 verify 且身份
+    """补推前的对账：重建包与线上发布包各自通过 verify 且身份
     一致；字节相同直接通过，字节不同（打包机或压缩实现不同）时逐成员比对内容。渠道清单
     必须指向真正托管的那份包，所以 sha256 恒取线上发布清单的值。"""
     repo = repository(repo)
@@ -280,7 +280,7 @@ def reconcile(repo, asset, manifest_path, published_asset, published_manifest_pa
 
 
 def channel_commit(root, catalog_path, version, parent=None, orphan=False):
-    """把渠道清单做成只含 marketplace.json 与 LICENSE 的提交对象（specs/release-channel-slim.md）。
+    """把渠道清单做成只含 marketplace.json 与 LICENSE 的提交对象。
     不动工作区与索引、不推送：推送由发布技能按独立授权执行。已有分支必须给 parent——市场克隆按
     快进跟进分支，孤儿 tip 会让它们静默卡在旧清单（issue #497）；orphan=True 只用于首次创建分支。"""
     root = Path(root).resolve()
@@ -383,7 +383,7 @@ def userscript_inputs(root):
 
 
 def build_userscripts(root, out_dir):
-    """按被发布仓库自己的源码构建正式/调试两份油猴脚本到发布目录（specs/mobile-userscript-build.md）。
+    """按被发布仓库自己的源码构建正式/调试两份油猴脚本到发布目录。
     构建器取自该仓库：连同它的输入一起受 preflight 的「已提交且与 HEAD 一致」约束。"""
     path = root / USCRIPT_BUILDER
     read_file(path)
@@ -495,7 +495,7 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
 
     # Lookups carry the token too: anonymous calls draw on a shared robot-account pool
     # (HTTP 429 "Limited account:p_repoRobot" once it is exhausted), and this step runs
-    # only after the GitHub release is already public (specs/gitcode-mirror-auth.md).
+    # only after the GitHub release is already public (gitcode-mirror-auth.md（git 历史）).
     status, payload = gitcode_api(f"/repos/{gitcode_repo}/releases/tags/{tag}", token=token)
     if status == 200:
         release = json.loads(payload)
@@ -658,7 +658,7 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         require(label and label.lower() not in (PLUGIN, "zusage-marketplace") and not re.fullmatch(
             rf"(?:(?:{re.escape(PLUGIN)}|zusage-marketplace|release)\s*[-:–—]?\s*)?v?"
             + re.escape(manifest["version"]), label, re.I), "release notes are empty or placeholder-only")
-        # 油猴脚本产物不入库（specs/mobile-userscript-build.md）：预演与正式发布都按发布源码现建到发布目录
+        # 油猴脚本产物不入库：预演与正式发布都按发布源码现建到发布目录
         # （ZIP 与清单所在处），随后与 ZIP、清单同纪律——只上传、回读和比对自有快照，不碰可变的输入文件。
         userscripts = build_userscripts(root, Path(manifest_input).parent)
         uploads = [asset, manifest_path]

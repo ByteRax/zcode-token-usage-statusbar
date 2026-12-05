@@ -1,4 +1,4 @@
-  /* ---------- 宠物动画能力核（specs/smart-pet-animations.md；Pet 3.0 · H） ----------
+  /* ---------- 宠物动画能力核（smart-pet-animations.md（git 历史）；Pet 3.0 · H） ----------
    * 职责：动作 ID 全集与分类、每类宠物（原生六宠 / sprite V1 / V2 / 内置）的动作能力表、
    * resolve 的受信扩展优先与规格 fallback（非专属素材注记）、睡姿三套×三段的姿态名映射。
    * 顶层零副作用：只声明 var/function 与纯数据；跨分片（B 预览 Tab、C2 行为运行时）只在调用时解析。
@@ -28,7 +28,7 @@
     }
     return out;
   })();
-  /* 动作显示名（specs/smart-pet-animations.md §9）：全集每项 { zh, en }，单一来源。预览 Tab 姿态按钮的
+  /* 动作显示名：全集每项 { zh, en }，单一来源。预览 Tab 姿态按钮的
    * 30 个既有文案在这里逐字复用（tests/overlay-pet-anim-core.test.cjs 守住两处不漂移）；右键菜单
    * 「播放动画」经 zuPetAnim.name 取名，不在表里的 id 原样返回。新增动作 id 必须同时补这里。 */
   var ZU_PET_ANIM_NAMES = {
@@ -124,7 +124,7 @@
     return null;
   }
 
-  /* 语义动作 → 扩展动作 id（specs/smart-pet-animations.md §8.2 的 animations 映射，随 pet-lib-anim-list 下发）：
+  /* 语义动作 → 扩展动作 id（smart-pet-animations.md（git 历史） §8.2 的 animations 映射，随 pet-lib-anim-list 下发）：
    * raw 扩展 id 直通；events 九相位直查；balance 六档按档序取；click/impact/whisper/weather 池取首个；
    * 睡眠类按 setId + 段取。只回该扩展 actions 表内的 id（坏形状 / 越界引用一律 null → 走规格 fallback）。 */
   var ZU_PET_ANIM_BALANCE_ORDER = ["balance-full", "balance-glow", "balance-ok", "balance-worry", "balance-low", "balance-empty"];

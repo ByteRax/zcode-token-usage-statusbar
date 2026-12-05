@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-// specs/smart-pet-physics.md 运行时接线：手势状态机、弹簧/甩抛/弹弓、互撞、Q 弹、free 有界飞行、
+// smart-pet-physics.md（git 历史） 运行时接线：手势状态机、弹簧/甩抛/弹弓、互撞、Q 弹、free 有界飞行、
 // 取消出口与诊断归零。夹具照 overlay-mascot-pet-wiring.test.cjs（假 DOM/指针/FakeDate/无 rAF 同步路径），
 // 物理分片按生产拼接序（sprite → physics → mascot）载入同一沙箱。
 const SPRITE = readOverlayPart('05-pet-sprite.js');

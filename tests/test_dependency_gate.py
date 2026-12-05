@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""RaxBox Foundation Q01：依赖静态门禁 + 帧内层键集棘轮（specs/raxbox-foundation.md
-§1.4–1.5、§6 P07）。
+"""RaxBox Foundation Q01：依赖静态门禁 + 帧内层键集棘轮。
 
 门 1：zusage.py registry 块（registry_host / registry_agents / registry_aliases /
 registry_describe / _registry_agent_domains）函数体内无宿主实现 import、无凭据文件

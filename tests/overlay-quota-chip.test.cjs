@@ -7,7 +7,7 @@ const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token �
 const source = unwrapTokens(fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'));   // Token 包装规范化：串断言仍按迁移前原文匹配
 const { harness, Element } = require('./helpers/quota-chip-harness.cjs');
 
-/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用，
+/* 面板关闭态不在文档：经齿轮公开打开路径拿到面板引用，
  * 再摘回关闭态基线（与本文件既有用例「创建即在文档」时代的状态等价：已挂载、无 .open）。 */
 function panelViaGear(h) {
   const bars = [];
@@ -470,7 +470,7 @@ test('session without any request history falls back to the account-level provid
 });
 
 test('stats outage: a shell frame carrying quota still mounts the chip (quota re-push without a stats snapshot)', () => {
-  // 统计链一帧未成功时主进程改用空壳帧补推额度（specs/quota-independent-of-stats.md）。供应商取 pane 里的
+  // 统计链一帧未成功时主进程改用空壳帧补推额度。供应商取 pane 里的
   // 宿主模型标记，不依赖 recent[]。空壳只在主进程没有成功快照时出现，所以界面此前同样一帧统计都没有：
   // 条面零值不变，只多出额度。
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main', { live: true, provider: 'account:zai-individual-coding-plan', model: 'GLM-5.4' });
@@ -488,7 +488,7 @@ test('stats outage: a shell frame carrying quota still mounts the chip (quota re
   // 额度刷新（主进程再推一帧空壳 + quota）：chip 原地跟随，不丢
   h.window.__zusageUpdate(Object.assign(shell(), { quota: { active: 'zai', byProvider: {}, sources: { zai: Object.assign({}, entry, { windows: { fiveHour: { percent: 73, resetsAt: null, details: [] }, weekly: null } }) } } }));
   assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 73%/);
-  // 统计失败通告帧（specs/stats-query-failure-visibility.md）同样带额度：失败徽标由渲染端另一处负责，这里只验 chip 不被摘掉
+  // 统计失败通告帧同样带额度：失败徽标由渲染端另一处负责，这里只验 chip 不被摘掉
   h.window.__zusageUpdate(Object.assign(shell(), { stats_error: { message: 'boom', at: NOW }, quota: zai }));
   assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 26%/, 'the failure notice carries quota: the chip stays');
   assert.equal(h.window.quotaTest.state().data.stats_error.message, 'boom');

@@ -1038,7 +1038,7 @@ VM_ASSERTIONS = r'''
 
 
 class PlanDeployTests(unittest.TestCase):
-    """并入钩子 renderer_bridge.plan_deploy（specs/asar-single-transaction.md）：loader 与桥
+    """并入钩子 renderer_bridge.plan_deploy：loader 与桥
     落进同一次重打包，桥在任何不利情形下都只是不并入。"""
 
     def setUp(self):
@@ -1150,7 +1150,7 @@ class PlanDeployTests(unittest.TestCase):
 
 
 class BridgeApplicableTests(unittest.TestCase):
-    """只读预判 renderer_bridge.bridge_applicable（specs/host-compat-notice.md）：
+    """只读预判 renderer_bridge.bridge_applicable：
     与安装链打桥同一套判定，不算整包摘要、不写盘、不取锁。"""
 
     def setUp(self):

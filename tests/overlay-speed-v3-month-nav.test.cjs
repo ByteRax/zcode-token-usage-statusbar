@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { readOverlayPart, sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-// v479 月份导航事件级 harness（specs/speed-tooltip-v3.md §28.5）：把 06 主卡链与 01 精简
+// v479 月份导航事件级 harness：把 06 主卡链与 01 精简
 // chip 链的真实源码切片（spd3Activate / tpsSpd3Activate、speedTabActivate、tip 的
 // mousedown 与 keydown 委托）跑在 VM 里，配极简假元素，验证四类动作、Esc、互斥、
 // 边界与焦点归位在两条链上同构。状态机本体（wire 分片 spd3MonthAct/Anchor/Focus）与

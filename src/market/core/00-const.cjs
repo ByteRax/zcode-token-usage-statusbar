@@ -1,4 +1,4 @@
-/* core/00-const.cjs —— 常量与限额（specs/market-center.md §6 唯一真值）。
+/* core/00-const.cjs —— 常量与限额。
  * 加载期零 I/O、零网络、零定时器；全部只读常量。 */
 "use strict";
 

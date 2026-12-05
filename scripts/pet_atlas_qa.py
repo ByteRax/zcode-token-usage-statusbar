@@ -484,7 +484,7 @@ def _compare_first9(rep_a, rep_b):
 
 
 # ------------------------------------------------------------- 扩展 sidecar QA（--ext）
-# 规格 specs/smart-pet-animations.md §5：受信内置动画扩展的逐帧只读 QA。
+# 规格 smart-pet-animations.md（git 历史） §5：受信内置动画扩展的逐帧只读 QA。
 # 与 Node 校验器（src/pet/14-anim-ext.cjs）互为复核：这里用 Pillow 真实解码做
 # 空白帧 / 相邻重复 / 裁切 / 身份漂移 / 预算的独立判定，防单点校验。
 EXT_ACTION_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
@@ -763,7 +763,7 @@ def main(argv=None):
     ap.add_argument("--json", metavar="OUT", help="write the JSON report to OUT instead of stdout")
     ap.add_argument("--pil-path", metavar="DIR", help="site-packages dir carrying PIL (isolated runs)")
     ap.add_argument("--ext", metavar="SIDECAR", default=None,
-                    help="pet-animations.json 扩展 sidecar（specs/smart-pet-animations.md §5）："
+                    help="pet-animations.json 扩展 sidecar："
                          "校验描述符并对扩展图集做逐帧 QA（atlas 文件取 sidecar 同目录 atlas.path）")
     ap.add_argument("--ext-sha", metavar="HEX", default=None,
                     help="可选：钉死 sidecar 文件的 sha256（受信内置扩展的哈希核对）")

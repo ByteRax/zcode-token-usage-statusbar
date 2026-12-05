@@ -1,5 +1,5 @@
 'use strict';
-/* 05-pet-center-ui 分片测试（specs/smart-pet-center-ui.md）：三 Tab 紧凑设置中心。
+/* 05-pet-center-ui 分片测试：三 Tab 紧凑设置中心。
  * 覆盖：静态纪律、默认 manage / setTab/getTab、预览只在活动 Tab（切换启动/离开停止/语言重建保留 Tab
  * 不启动预览）、分页/搜索/筛选/钳页/过滤空态、缩略图只挂当前页（petLibDrawThumbs 包装）、
  * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
@@ -96,7 +96,7 @@ function mkModelRow() {
   return row;
 }
 
-/* 与 06 mascot 分区结构契约一致的种子 DOM（specs/smart-pet-center-ui.md §2/§3/§4/§5） */
+/* 与 06 mascot 分区结构契约一致的种子 DOM */
 function makeSection(ctx) {
   const sec = mkEl('section', 'zu-settings-section');
   sec.setAttribute('data-sec', 'mascot');
@@ -596,7 +596,7 @@ test('原生 solo：舞台 data-species 是真机形态的种类名，六个原�
   ctx.zuPetCenter.stopPreview();
 });
 
-/* ---------- 数值滑块跟 schema + 实时读数；AI 碎碎念日上限不受开关限制（v592，specs/smart-pet-center-ui.md §5） ---------- */
+/* ---------- 数值滑块跟 schema + 实时读数；AI 碎碎念日上限不受开关限制（v592） ---------- */
 const CFG_UI_SRC = /(^|\n)var (ZU_PET_CFG_UI = \{[\s\S]*?\n\});/.exec(readOverlayPart('05-pet-config-core.js'))[2];
 const REAL_CFG_UI = vm.runInNewContext('(' + CFG_UI_SRC + ')', {});
 function withSliderRows(s, paths) {
@@ -664,7 +664,7 @@ test('渲染端 schema 缺席时：滑块按浏览器缺省 0–100、读数照�
   assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '20');
 });
 
-/* ---------- 「聊天模型」一个下拉（v593，specs/smart-pet-center-ui.md §5） ---------- */
+/* ---------- 「聊天模型」一个下拉（v593） ---------- */
 const PLAN = 'account:bigmodel-individual-coding-plan';
 const key = (pid, mid) => JSON.stringify([pid, mid]);
 const MODELS_A = [
@@ -862,7 +862,7 @@ test('「聊天与人设」摘要行跟已存的聊天模型走：固定 → 「
   assert.match(s3.settings.querySelectorAll('.zu-pet3-chat-status')[0].textContent, /需更新主进程后可用/);
 });
 
-/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v591，specs/smart-pet-center-ui.md §5） ---------- */
+/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v591） ---------- */
 function notifyHarness(over) {
   const timers = new Map(), cleared = [], says = [], anims = [], tests = [];
   let tid = 0, reply = null;

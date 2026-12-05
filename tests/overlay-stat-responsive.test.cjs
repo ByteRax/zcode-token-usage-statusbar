@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md）回归：
+/* v412 统计 Tooltip 响应式布局回归：
  * 每卡理想宽度、data-zu-mode 模式映射、:is 四卡作用域（tools/速度卡豁免）、
  * 模型明细三模式 DOM 支撑（zu-md-sub 常驻副行 / data-l 字段名 / zu-c-* 列类）、
  * statKpi title 完整值兜底、.tbody 滚动条可见化、@media 视口兜底、行一标记类。 */

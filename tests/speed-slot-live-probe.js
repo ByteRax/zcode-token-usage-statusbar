@@ -1,10 +1,10 @@
-/* 速度格实机量宽探针（specs/speed-chip-stable-slot.md）——在 ZCode 渲染进程里执行的表达式，由
+/* 速度格实机量宽探针——在 ZCode 渲染进程里执行的表达式，由
    tests/speed-slot-live-probe.py 经 CDP(9229) 送入。对当前页面的第一条状态条：逐档（默认四档 + 药丸三档）
    × 三种界面字号（当前值 / 11px / 20px）× 全部状态面，把速度格的格面换成各种状态文案后量矩形。
    页面里有精简主题的工具栏速率 chip（.zu-tsb）时，另量它的三档（精简主题下状态条隐藏且可能没有速度格，
    此时只量 chip）。
    同一个同步表达式里临时显示条并切换档位类，量完全部还原（中间不让出事件循环，不会画到屏幕上）。
-   面分两类记宽（specs/speed-chip-stable-slot.md「占位」）：带状态词的面记 speedW / turnL，
+   面分两类记宽（speed-chip-stable-slot.md（git 历史）「占位」）：带状态词的面记 speedW / turnL，
    完成态（无状态词）记 plainW / plainTurnL——v459 起全部格面固定宽，两类都必须等于 6.6em × 格字号
    （极窄档 2.75em）。精简 chip v469 起按内容定宽、档位 em（12.4/9.7/6.6em）只是上限：宽度随面变，只查越界。
    状态面与 zuSpeedFaceHtml 同构、不经数据链；数据链的行为由 tests/overlay-pill-theme.test.cjs 锁定。 */

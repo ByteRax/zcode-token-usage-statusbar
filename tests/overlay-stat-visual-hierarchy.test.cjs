@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v533 统计卡视觉层级契约（specs/stat-tooltip-visual-hierarchy.md §2–§5、DECISIONS DEC-01~DEC-03）：
+/* v533 统计卡视觉层级契约（stat-tooltip-visual-hierarchy.md（git 历史） §2–§5、DECISIONS DEC-01~DEC-03）：
  * 语义组类（scale/timing/efficiency，行一 zu-krow-total 既有）、statGroupCore 仅四卡注入
  * （tools 逐字节不变）、statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包
  * 里取不到基线提交）、字号阶梯

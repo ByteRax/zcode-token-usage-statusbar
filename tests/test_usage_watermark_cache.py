@@ -1,4 +1,4 @@
-"""model_usage 水位延长聚合缓存（specs/perf-lag-reduction.md §8）。
+"""model_usage 水位延长聚合缓存。
 
 宿主请求完成才一次性 INSERT，流式期间 model_usage 恒定：TTL 过期后若水位未变继续复用，
 有新请求完成（水位变）立即重算；内存库/桩连接退回纯 TTL。

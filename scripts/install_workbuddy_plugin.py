@@ -16,7 +16,7 @@
 另外把插件内容复制到 plugins/marketplaces/<market> 与 plugins/cache/<market>/<plugin>/<ver>。
 
 注意：WorkBuddy 正在运行时退出可能回写 settings.json，若重启后插件不见了，重跑本脚本即可。
-三入口的登记结构预检契约见 specs/workbuddy-install-validation.md。
+三入口的登记结构预检契约见 workbuddy-install-validation.md（git 历史）。
 """
 import json
 import shutil

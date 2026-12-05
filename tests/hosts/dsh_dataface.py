@@ -4,7 +4,7 @@
 RaxBox Foundation P08 预研交付（N03/N04）：把 dsh 会话 JSONL 事件流投影为与
 本插件 ``model_usage`` 消费面同构的行，用于**契约证明**，不是产品适配——
 产品侧 ``HOSTS`` 注册未发生（真实接入须先取得可核实证据，见
-specs/raxbox-foundation.md 预研节与外部台账 evidence/P08/）。
+raxbox-foundation.md（git 历史） 预研节与外部台账 evidence/P08/）。
 
 字段形态依据（2026-12-05 调查快照，外部台账 deepseek-harness-research.md）：
 - 公开版本化 schema ``docs/persistence-schema.json``（SESSION_FORMAT_VERSION V4，

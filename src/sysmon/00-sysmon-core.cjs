@@ -1,5 +1,5 @@
 /* src/sysmon/00-sysmon-core.cjs —— 头部、常量、V1 配置归一与通用工具（由 scripts/build_sysmon.py 按字典序拼接为根目录 sysmon-client.cjs；改分片后运行 python3 sync_plugin.py，勿直接改根文件） */
-/* sysmon-client.cjs —— 系统资源采样器（主进程热模块，issue #338 / specs/statusbar-system-status.md）。
+/* sysmon-client.cjs —— 系统资源采样器（主进程热模块，issue #338 / statusbar-system-status.md（git 历史））。
  * 单例采样：CPU（os.cpus() tick 差分）、内存（平台口径）、磁盘（fs.statfs + 卷枚举）。
  * 订阅制：setSubscribed(true) 才启动轮询（CPU/内存 intervalMs、磁盘 diskIntervalMs 双链独立）；
  * want→0 停表，最近一帧保留供 view() 回读（渲染端按 ts 判过期）。多窗口/多分栏共享同一份缓存，
@@ -16,7 +16,7 @@ const CPU_DEFAULT_MS = 5000, DISK_DEFAULT_MS = 60000;
 const CPU_MIN_MS = 2000, CPU_MAX_MS = 60000, DISK_MIN_MS = 30000, DISK_MAX_MS = 600000;
 const MAX_VOLS = 8;               // 系统卷/项目卷恒保留，其余本地卷裁到此上限
 const STATFS_TIMEOUT_MS = 3000;   // 断连网络盘/慢卷不拖垮采样链
-/* 规则 29（specs/perf-lag-reduction.md，issue #518 后台波峰）——与 fork/main 的单文件采样器逐字一致 */
+/* 规则 29（perf-lag-reduction.md（git 历史），issue #518 后台波峰）——与 fork/main 的单文件采样器逐字一致 */
 const HIDDEN_MIN_MS = 30000;      // 全部窗口隐藏时采样间隔下限：max(intervalMs, 30000)
 const SWAP_CACHE_MS = 60000;      // macOS `sysctl -n vm.swapusage` 结果缓存：子进程派生，60s 内不重复 spawn
 const MEM_SUBPROCESS = process.platform === "darwin";   // 内存口径是否子进程派生（vm_stat / sysctl）
@@ -65,7 +65,7 @@ function runCmd(cmd, args, timeoutMs) {
   });
 }
 
-/* ---------- 资源中心 V2（specs/resource-performance-center.md §4–§7）：指标键、采集需求归一与并集、样本构造。
+/* ---------- 资源中心 V2：指标键、采集需求归一与并集、样本构造。
  * V1 信封（cpu/mem/disk）与 normalizeSysmonConfig 逐字保留；V2 只在其上叠加——订阅者未协商 proto:2 时
  * rc 为 null，整个服务的行为与 V1 完全一致（不排新采集组、帧不带 v2 成员）。 */
 const RC_METRICS = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime", "performance"];
@@ -77,7 +77,7 @@ const RC_GROUPS = {
   cpu: [CPU_MIN_MS, CPU_MAX_MS, CPU_DEFAULT_MS], disk: [DISK_MIN_MS, DISK_MAX_MS, DISK_DEFAULT_MS],
   dirs: [DISK_MIN_MS, DISK_MAX_MS, 120000], net: [2000, CPU_MAX_MS, 5000], io: [2000, CPU_MAX_MS, 5000],   // net 默认 2026-11-30 起 5s（对齐 cpu 拍），下限 2000 保留
   sys: [2000, CPU_MAX_MS, 5000], gpu: [3000, CPU_MAX_MS, 5000], temp: [5000, 120000, 10000], batt: [10000, DISK_MAX_MS, 30000],
-  pnet: [10000, 60000, 10000],   // 应用范围的进程级网络（specs/app-scope-process-tree.md）：nettop 单次固定约 5 秒出结果，下限 10 秒
+  pnet: [10000, 60000, 10000],   // 应用范围的进程级网络：nettop 单次固定约 5 秒出结果，下限 10 秒
 };
 const RC_EXTRA_GROUPS = ["sys", "dirs", "net", "io", "gpu", "temp", "batt", "pnet"];   // V2 新增采集组（cpu/disk 走 V1 定时器）
 const RC_FLUSH_MS = 500;           // V2 合并冲刷窗口：≤ 1 帧 / 500ms
@@ -192,7 +192,7 @@ function rcClock() {
   try { mono = Number(process.hrtime.bigint() / 1000000n); } catch (e) { }
   return { monoMs: mono, wallMs: Date.now() };
 }
-/* 差分门（规格见 specs/resource-metrics.md）：时钟回拨 / 睡眠唤醒 → 返回 null，
+/* 差分门（规格见 resource-metrics.md（git 历史））：时钟回拨 / 睡眠唤醒 → 返回 null，
  * 调用方重置基线并记 loading（不填 0、不出负数、不产假尖峰）。计数器回退由各采集器按源粒度自查。 */
 function rcDelta(prev, cur, intervalMs) {
   if (!prev || !cur) return null;

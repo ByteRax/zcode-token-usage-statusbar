@@ -1,5 +1,5 @@
 'use strict';
-/* 额度情绪运行时门面回归（specs/smart-pet-quota-notify.md §2，interfaces §5/§8）：
+/* 额度情绪运行时门面回归（smart-pet-quota-notify.md（git 历史） §2，interfaces §5/§8）：
  * 帧驱动（start/stop）、零新增定时器/轮询、睡眠禁自动泡/动画、多窗不重复、previewSet、
  * manualQuery（quota-refresh 复用 + 冷却解除一次）、切源丢弃、zuPetBhv 缺席不报错。 */
 const test = require('node:test');

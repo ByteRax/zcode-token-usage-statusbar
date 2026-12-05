@@ -1,5 +1,5 @@
 "use strict";
-// v613 自动使用 5 小时重置卡·设置 UI 回归（specs/auto-reset-card.md §6b）：
+// v613 自动使用 5 小时重置卡·设置 UI 回归：
 // ZCode 增强分区位置锁 / 参数卡标记齐全 / arcStatusText 分支 / saveAutoResetPrefs 校验与提交 /
 // syncAutoResetBlock 回填与置灰降级。全部切片直跑，零 DOM 依赖。
 const test = require("node:test");

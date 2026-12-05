@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * 08-behavior-config.cjs（G）——行为配置 sidecar 纯逻辑（specs/smart-pet-config.md §1/§2，
+ * 08-behavior-config.cjs（G）——行为配置 sidecar 纯逻辑（smart-pet-config.md（git 历史） §1/§2，
  * 冻结接口 §4）：默认值（冻结值一字不差）、允许路径表 PET_BHV_PATHS（扁平点路径→类型/枚举/范围）、
  * petBhvValidateDoc（严格存量校验）、petBhvNormalizePatch（点路径逐键校验，pets.<key>:null 删整项）、
  * petBhvApplyPatch（纯函数，返回新 doc）、petBhvPetKeyValid（接口 §1 冻结正则，含 native:*，

@@ -1,5 +1,5 @@
 "use strict";
-// python-runtime.cjs 单元与故障注入（specs/managed-python-runtime.md §4，WP03 gate）。
+// python-runtime.cjs 单元与故障注入。
 // 探针全部走注入的 spawn 桩（零真实网络/零真实解释器依赖）；错误分类、缓存单飞、
 // 冷却恢复、失效与 epoch 轮换在这里锁定。真实解释器探测（LIVE）单独标注入门。
 const test = require("node:test");

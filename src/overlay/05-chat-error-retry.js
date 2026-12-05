@@ -1,4 +1,4 @@
-  /* ---------- v628 聊天报错自动重试（specs/chat-error-auto-retry.md） ----------
+  /* ---------- v628 聊天报错自动重试 ----------
    * 会话因供应商速率限制（宿主 chat-error-banner 且 data-error-code="1302"）报错时，在横幅
    * 「展开详情」左侧注入自动重试倒计时 chip；到点把触发报错的原消息重新发送，报错不消失就按
    * 所选间隔循环。默认关（localStorage zusage3.errRetry 仅显式 "1" 开），关闭零足迹：不挂

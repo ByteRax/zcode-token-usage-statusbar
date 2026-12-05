@@ -408,7 +408,7 @@ test("failed runtime sync can be retried after restart without reinstalling plug
   assert.equal(f.calls.filter((c) => c[0] === "update").length, 1);
 });
 // issue #548：上一个更新器实例留下的安装进程仍存活——recoverPending 只置 phase=updating，check() 收尾照样
-// 清 busy。「安装是否仍在进行」必须是独立于 busy、读取时现探的信号（specs/relaunch-after-pending-asar.md）。
+// 清 busy。「安装是否仍在进行」必须是独立于 busy、读取时现探的信号。
 function writePendingInstall(f, pid, ageMs = 0) {
   const at = f.options.now() - ageMs;
   fs.writeFileSync(path.join(f.runtime, "plugin-update.json"), JSON.stringify({

@@ -12,7 +12,7 @@ I03（并发隔离）：同进程内 connect(host=...) 打标与默认 connect �
 override / follow_agent 显式路由不泄漏、同 session_id 双宿主各读各库。
 
 全部合成夹具；env 与 Path.home / CONFIG_PATH / _LANG / _HOST_OVERRIDE 全部钉死，
-不读开发机真实配置与数据（specs/raxbox-foundation.md §3/§4，docs/hosts.md）。
+不读开发机真实配置与数据（raxbox-foundation.md（git 历史） §3/§4，docs/hosts.md）。
 """
 import contextlib
 import hashlib

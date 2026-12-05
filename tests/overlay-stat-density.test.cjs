@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v535 统计卡密度（specs/usage-detail-export-density.md §3 + §6）：
+/* v535 统计卡密度：
  * compact = 隐藏规模行/耗时行/范围说明行/输入输出副行（缓存命中率·含思考·构成条）+ 占比条，
  *           项目卡两表明细默认前 3（有「查看全部」展开链，独立展开仍可看全量；三卡模型表
  *           无展开链、区内滚承载全量，不切片——数据可达性优先）；

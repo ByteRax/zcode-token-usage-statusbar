@@ -1,5 +1,5 @@
 'use strict';
-/* 宠物长期库存储回归（specs/pet-library.md 存储层，实现合同 §6，E）：
+/* 宠物长期库存储回归（pet-library.md（git 历史） 存储层，实现合同 §6，E）：
  * 全部用临时目录（mkdtemp + 用例后删除），绝不触碰真实 ~/.zcode；
  * 分片经 helpers/pet_load.cjs 加载（00-parse + 04-store + 05-config）。 */
 const test = require('node:test');

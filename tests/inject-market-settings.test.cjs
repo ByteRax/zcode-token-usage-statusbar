@@ -1,5 +1,5 @@
 "use strict";
-// 市场行情设置（specs/market-settings-panel.md §2/§3）：主进程桥冷接线回归。
+// 市场行情设置：主进程桥冷接线回归。
 // market settings 区块真实函数切片直跑（临时目录真写真读）+ 配置锁共享用例契约
 // （tests/helpers/market-config-lock-contract.cjs，主进程桥侧实现）+ pollPluginRequests 分发分支。
 const test = require("node:test");

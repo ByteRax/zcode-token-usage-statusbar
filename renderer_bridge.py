@@ -1035,8 +1035,7 @@ def _inspect_deploy(asar_path, source=None, *, fingerprint=True):
 
 
 def bridge_applicable(asar_path):
-    """只读预判渲染桥能否适配该归档的宿主（SessionStart 兼容性提示与体检共用，
-    specs/host-compat-notice.md）。判定与安装链打桥是同一套（_inspect_deploy），但不算
+    """只读预判渲染桥能否适配该归档的宿主（SessionStart 兼容性提示与体检共用）。判定与安装链打桥是同一套（_inspect_deploy），但不算
     整包摘要、不写盘、不取锁。答案是关乎这份归档的，不是关乎版本号的：
       True  = 桥可打（表内指纹或表外结构推导）或已带桥；
       False = 结构推导被拒（skipped-unknown：表外版本推不出，或表内版本资产漂移且
@@ -1059,7 +1058,7 @@ def plan_deploy(asar_path):
     """loader 安装事务的并入钩子（patch_install.install(extra_modify=...) 的数据来源）：
     只读判定目标 asar 是否缺桥，缺则给出改写后的渲染资产与判定时的整包指纹。返回 None =
     不并入（已带桥、布局无法验证或任何读档失败）——桥是旁路增强，绝不影响 loader 安装。
-    调用方只有在本指纹与其重打包来源一致时才并入（specs/asar-single-transaction.md）。"""
+    调用方只有在本指纹与其重打包来源一致时才并入。"""
     try:
         asar_path = Path(asar_path)
         kind, payload = _inspect_deploy(asar_path)

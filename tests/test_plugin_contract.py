@@ -24,7 +24,7 @@ def prompt_hook():
 
 class PluginContractTests(unittest.TestCase):
     def test_marketplace_entry_name_is_frozen_technical_identity(self):
-        # RaxBox Foundation P01（specs/raxbox-foundation.md §1.1）：市场条目 name 是官方
+        # RaxBox Foundation P01：市场条目 name 是官方
         # 收录与旧升级器按名查找的主键（release_tool 只认单插件市场，间接锁噪音大），
         # 属冻结技术身份——显示品牌可演进，这条只能显式改，不许静默漂移。
         market = json.loads((ROOT / "marketplace.json").read_text(encoding="utf-8"))
@@ -100,7 +100,7 @@ class PluginContractTests(unittest.TestCase):
             chain = ("zcode-python", "python3", "python", "py -3")
             self.assertTrue(hook["command"].startswith(
                 f'{chain[0]} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'), event)
-            # 全链次序一并钉死：候选顺序是文档化的契约（specs/hook-interpreter-guard.md），只锁成员会让中段互换存活。
+            # 全链次序一并钉死：候选顺序是文档化的契约，只锁成员会让中段互换存活。
             # 非首候选用 " || " 锚定查找：`python "…"` 本身是 `zcode-python "…"` 的子串，裸 index 会命中链首内部
             positions = []
             for i, interpreter in enumerate(chain):
@@ -113,7 +113,7 @@ class PluginContractTests(unittest.TestCase):
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(list(servers), ["zusage", "market"])
-        # 市场行情 MCP（7 个只读工具，specs/market-center.md）：宿主侧第一道门默认关闭，引擎侧另有第二道门
+        # 市场行情 MCP（7 个只读工具）：宿主侧第一道门默认关闭，引擎侧另有第二道门
         self.assertEqual(
             servers["market"],
             {"type": "stdio", "command": "zcode-python", "args": ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"], "enabled": False},
@@ -132,7 +132,7 @@ class PluginContractTests(unittest.TestCase):
         self.assertIs(servers["zusage"]["enabled"], True)
 
     def test_market_config_lives_outside_user_config_and_distribution_lists(self):
-        # D07′（specs/market-settings-panel.md §2/§6）：行情配置的唯一事实源是运行目录 market-config.json，
+        # D07′：行情配置的唯一事实源是运行目录 market-config.json，
         # 不再走宿主 userConfig（清单去掉声明后，ctx.settings.update 对未声明键会抛 invalid-input，
         # 别把 ctx.settings.* 当行情配置通道）。两份清单都不许再加回 userConfig；
         # market-config.json / market-status.json / 配置锁文件是运行时生成物，不进任何分发清单。

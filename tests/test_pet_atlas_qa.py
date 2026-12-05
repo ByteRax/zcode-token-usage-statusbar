@@ -325,7 +325,7 @@ class RealPackageOptionalTests(PetAtlasQaBase):
 
 
 # ------------------------------------------------------------- 扩展 sidecar QA（--ext）
-# 规格 specs/smart-pet-animations.md §5：受信动画扩展夹具（无角色素材，全合成色块）。
+# 规格 smart-pet-animations.md（git 历史） §5：受信动画扩展夹具（无角色素材，全合成色块）。
 # 夹具不变量：所有在用格共享同一底色 + 格内唯一位置白标记 → 逐字节互异、主色可投票、
 # 单动作跨帧主色一致（想制造漂移/重复/空白由用例显式破坏）。
 

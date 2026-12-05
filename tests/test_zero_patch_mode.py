@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Zero-Patch 纯原生降级模式（specs/zero-patch-mode.md）：SessionStart 一次性运行模式说明、体检的
+"""Zero-Patch 纯原生降级模式：SessionStart 一次性运行模式说明、体检的
 「原生链路」一组检查与 [INFO] 运行模式结论行、无运行目录配置时 usage_mcp.py 的 stdio 契约。
 HOME、运行目录、归档与宿主存储全部是临时夹具，不读真机安装、不写用户目录。"""
 import contextlib
@@ -62,7 +62,7 @@ class IsolatedTestCase(unittest.TestCase):
 
 
 class ZeroPatchHintTests(IsolatedTestCase):
-    """SessionStart 一次性运行模式说明（specs/zero-patch-mode.md §4）。"""
+    """SessionStart 一次性运行模式说明。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="zusage-zero-patch-")
@@ -353,7 +353,7 @@ class ZeroPatchHintTests(IsolatedTestCase):
 
 
 class ZeroPatchDoctorTests(IsolatedTestCase):
-    """/zusage-doctor 的「原生链路」一组检查与 [INFO] 运行模式结论行（specs/zero-patch-mode.md §5）。"""
+    """/zusage-doctor 的「原生链路」一组检查与 [INFO] 运行模式结论行。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="zusage-zero-doctor-")

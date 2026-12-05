@@ -1416,8 +1416,8 @@ test('phrases 模式直接关闭（不经 host 模式中转）：耗时格恢复
   assert.equal(label.classList.contains('zu-rotator-active-label'), false, 'active label class removed');
 });
 
-/* ---------- v347 附加工作时长与悬停提示（specs/status-rotator-work-duration.md；
- * 性能预算 specs/perf-lag-reduction.md 规则 17）---------- */
+/* ---------- v347 附加工作时长与悬停提示（status-rotator-work-duration.md（git 历史）；
+ * 性能预算 perf-lag-reduction.md（git 历史） 规则 17）---------- */
 
 test('v347 defaults: appendWorkDuration defaults on; explicit false survives; dirty value falls back', () => {
   const fresh = makeRotatorEnv('zh');
@@ -1587,7 +1587,7 @@ test('v347 panel: append-duration checkbox rendered, synced and saved through th
   window.__adPanel = null;
 });
 
-/* 实时速度段（specs/status-rotator-work-duration.md 实时速度段）：逐行绑定窗格会话——
+/* 实时速度段（status-rotator-work-duration.md（git 历史） 实时速度段）：逐行绑定窗格会话——
  * 子代理行取 subRate 槽位实时估算（3s 新鲜度），主会话行取字符流估算；无会话均值回退
  * （静态 avg 曾让全部行恒显同值，用户实报「一直是 76」已撤）。 */
 function pushLiveRotatorInstance(ctx, characterRate, avgTps, slots, mainSid) {
@@ -1759,7 +1759,7 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(!/\.zu-rot-livetip:hover::after\{[^}]*box-shadow/.test(css), 'no shadow on the bubble (native TooltipContent has none)');
 });
 
-/* ---------- 规则 30（specs/perf-lag-reduction.md，验收 19）：轮播关闭态零挂载 + 内置词包瘦身 ----------
+/* ---------- 规则 30（perf-lag-reduction.md（git 历史），验收 19）：轮播关闭态零挂载 + 内置词包瘦身 ----------
  * 口径：关闭（缺省）时轮播运行时不建 rotatorTimer、不建 MutationObserver、不做任何轮播选择器的
  * querySelector(All)（文档级与元素级都算）；遗留 DOM 还原只剩本代启动时的一次性引导清理。 */
 
@@ -1988,7 +1988,7 @@ test('rule 30 pack slimming: exactly one default bilingual pack `coding`, 10–1
   assert.equal(vm.runInContext('ZU_ROTATOR_PACK_BY_ID.coding === ZU_ROTATOR_BUILTIN_PACKS[0]', ctx), true);
   assert.equal(vm.runInContext('ZU_ROTATOR_DEFAULT_PACK_ID', ctx), 'coding');
   // 分片体积与残留引用
-  assert.ok(packDataSlice.split('\n').length - 1 <= 220, 'builtin pack data shard stays lean (single builtin pack; the extra-pack validation layer lives in 04-status-rotator-data.js, specs/rotator-extra-packs.md)');
+  assert.ok(packDataSlice.split('\n').length - 1 <= 220, 'builtin pack data shard stays lean (single builtin pack; the extra-pack validation layer lives in 04-status-rotator-data.js)');
   RETIRED_PACK_IDS.forEach(id => {
     assert.equal(packDataSlice.indexOf('"' + id + '"'), -1, id + ' gone from the pack shard');
     assert.equal(rotatorSlice.indexOf('"' + id + '"'), -1, id + ' gone from the data/runtime shards');
@@ -2121,7 +2121,7 @@ test('rule 30: the instance lifecycle coordinator is independent of the rotator 
   assert.equal(vm.runInContext('instances.length', ctx), 1, 'coordinator still reconciling after the rotator was torn down');
 });
 
-/* ---------- v524 扩展词包（specs/rotator-extra-packs.md）：默认远程下载 + ⚙ 手动导入 ----------
+/* ---------- v524 扩展词包：默认远程下载 + ⚙ 手动导入 ----------
  * 内置保持单包（规则 30）；退役包经本通道回归，装载后与内置包同权。 */
 
 function extraPack(id, opts = {}) {
@@ -2167,7 +2167,7 @@ test('extra packs: strict per-pack validation, builtin wins on id clash, registr
   assert.deepEqual(j('zuRotRegisterExtraPacks(__good)'), [], 'registration is idempotent');
 
   // 同 id 新数据对象（2026-12-06 修）：换引用替换而非按 id 跳过——boot gate 先登记旧 store 再 fetch 的
-  // 更新链依赖这里，否则登记表永久锁死在旧版（specs/rotator-extra-packs.md 登记与启用）。
+  // 更新链依赖这里，否则登记表永久锁死在旧版（rotator-extra-packs.md（git 历史） 登记与启用）。
   // 用独立 id replaceme，不改 deepseek 夹具数据（原断言仍依赖它）
   env.ctx.__good2 = [extraPack('replaceme')];
   vm.runInContext('rotatorCfg.enabledPacks = ["coding", "deepseek", "replaceme"];', env.ctx);
@@ -2269,7 +2269,7 @@ test('extra packs fetch chain: primary success persists arrival, failure falls t
 });
 
 test('extra packs remote download has a body size cap (mirrors the 8 MB import cap): oversized is rejected before parsing, never registered', async () => {
-  // specs/rotator-extra-packs.md 数据源与获取：远程响应体体积帽。A hijacked or broken CDN answering with hundreds of
+  // rotator-extra-packs.md（git 历史） 数据源与获取：远程响应体体积帽。A hijacked or broken CDN answering with hundreds of
   // megabytes must not be pulled into renderer memory whole; the import path already rejects >8 MB files.
   const packs = [extraPack('deepseek')];
   const good = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, { packs }));

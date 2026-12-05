@@ -414,7 +414,7 @@ class RefreshTests(unittest.TestCase):
 
 
 class PeakValleyTests(unittest.TestCase):
-    """峰谷时段纯函数：北京边界、周末分界、切换点扫描与口径一致（specs/peak-valley-time.md）。"""
+    """峰谷时段纯函数：北京边界、周末分界、切换点扫描与口径一致。"""
 
     def bj(self, y, mo, d, h, mi=0, s=0):
         # 北京墙钟时刻 → epoch 秒：先按 UTC 组时刻再减 8h，不依赖本机时区

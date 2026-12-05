@@ -18,9 +18,9 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 const gw = loadMarketGw();
 const I = gw.internals;
 
-// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
 // 显式跳过并写明原因（不留静默通过的空用例）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
 
 
 function tmpdir(label) {

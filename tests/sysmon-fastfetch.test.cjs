@@ -1,5 +1,5 @@
 "use strict";
-/* sysmon-fastfetch 单元与端到端 schema 回归（specs/fastfetch-sensor-enhancement.md §5/§8/§10）：
+/* sysmon-fastfetch 单元与端到端 schema 回归：
  * 1. rcFastfetchParse 纯解析：覆盖 templates/fixtures.synthetic.json 全部 8 个合成用例、根错误对象、
  *    数值边界（显式 0 / -0 / -50 / 150 / NaN / Inf / 字符串 / null）、大小写/类型混淆、GPU 稳定排序与
  *    重名后缀截断、控制字符与 XSS 名称清洗、超 16 条截断、Rosetta 幽灵 GPU 剔除与 A01 真实脱敏样本。
