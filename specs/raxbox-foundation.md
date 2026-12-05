@@ -316,6 +316,47 @@ S03 遗留收口（随本阶段一并）：
   partial 放行腿（WB _wb_usage=None → partial → open_context 可开）；
   open_context(非 HostContext) 拒绝；legacy golden 全量回归继续绿。
 
+### 3.4 S05（Phase II）：真实事件归约与速度消费
+
+S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源数据）接到最小
+事件归约器，opt-in 驱动真实功能状态（主 chip 生成中速率）。原则不变：legacy tracker
+语义逐字节不动（旁路 tap，不改变其输入输出）；新通道 fail-closed、有界、可清理。
+
+归约器（新分片 05-event-reducer-core.js，纯逻辑、VM 直测）：
+
+- envelope：`schema_version`（major=1，否则拒）、`kind` 白名单（stream.epoch /
+  model.output.delta / turn.terminal，未知 kind 计数拒收）、`streamId`/`epoch` 必填、
+  metadata 序列化 ≤16KiB。事件只含计数与身份——不含正文/提示词/参数/路径。
+- epoch：仅 `stream.epoch` 事件激活（宿主 logEpoch 经 wire 转换）；同值幂等、异值
+  切换并清旧状态；旧 epoch 迟到事件丢弃并计数（staleEpoch），绝不重置新状态；
+  普通事件不可改 epoch。
+- 去重与顺序：event_id 去重（LRU 4096）；seq 单调水位，≤水位拒收，跳变标
+  coverage.gap（有界，不忙对账）。
+- 终态粘滞：turn.terminal（complete/cancel/fail）首见定格；终态后 model.output.delta
+  丢弃计数（retry=新 streamId 自然独立）。
+- 速率窗：样本窗与 tracker windowRate 同门径（跨度 ≥200ms、末样本 ≤2s 新；分母
+  冻结在末样本、不随查询时刻衰减——与 legacy 的查询时刻分母是**已披露差异**）；回填
+  （replay=true）样本计入 chars 但不进速率窗——不产尖峰、不发通知。
+- 有界：活跃 turn 1024 LRU（逐出计数 evicted）、样本 64/流；订阅退订、dispose
+  幂等；统计计数器暴露 stats()。
+
+接线（新分片 05-event-reducer-wire.js + 08 分片两处加性改动）：
+
+- wire 仅在 opt-in（localStorage `zusage3.evSpeed === true`）时挂载：裸订阅宿主
+  store（不经 subscribeStore 合并批定时器——派生为同步轻量差分），自有 tracker 派生
+  最小事件（chars 增量来自其 totalCharacters 差分；epoch 来自 snapshot.logEpoch；
+  complete 翻转来自 tracker 终态（completedSuccess/Interrupted/failed 一律派
+  outcome:"complete" 作粘滞标记，不做结果细分）。未 opt-in 零挂载零成本（F06）；开关变更在
+  下一次 store 绑定（切会话/重绑）生效；每 store 至多一条（幂等）；detachAll 释放。
+- 消费（真实功能状态）：08 分片主 chip 生成中速率在 opt-in 且归约器有该轮实时速率
+  时改读 `liveRateFor(turnId)`（characterRate 覆盖，展示链路与档位渲染不变）；无速率
+  （未流式/终态/未 opt-in）时 stats 逐字节走 legacy tracker 直读——legacy 语义零改动。
+  ⚙ 面板 UI 开关随 S07 功能模块化落位。
+- 生产证明（E11/E16）：测试经真实 store 快照流 + 真实 turn-stats tracker + 08 消费
+  表达式同款镜像断言 opt-in 消费 source=reducer、bypass（liveRateFor 旁路为 null）
+  退 legacy 且该形态下测试必红；旁路一致性断言（有 wire 与无 wire 的 tracker 输出
+  逐字节一致）；真实 DOM/隔离 Electron 链路随 S06/S07 真机验收补强。
+
 ## 4. 数据、事件与统计契约（P04 实施）
 
 
