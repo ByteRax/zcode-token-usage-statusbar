@@ -703,7 +703,12 @@ test("[MC-VIEW-19] draft confirm edges: double click submits once (disabled acro
 
 /* ---------- [MC-VIEW-20] 数据源开关：写全量嵌套结构、以快照为底、挂载层读得懂 ---------- */
 /* 12-05 实机（准入三源后第一次走完整路径）：旧写法写扁平的 {"id":true}，挂载层只认 {"id":{"enabled":…}}，
- * 整键被忽略——点开关不生效；且底数取自 values.market_providers（快照根本不带）→ 每点一个源就把前一个冲掉。 */
+ * 条目被逐条忽略——点开关不生效；且底数取自 values.market_providers（快照根本不带）→ 每点一个源就把前一个冲掉。 */
+// allSectionTools 只分发 market_snapshot；要让动作成功（ok:true，会触发刷新）得自己把 market_action 接上
+const withAction = (ov) => Object.assign(allSectionTools(ov), { market_action: () => ({ ok: true }) });
+process.env.ZUSAGE_PLUGIN_RUNTIME = process.env.ZUSAGE_PLUGIN_RUNTIME || require("node:os").tmpdir() + "/zusage-ext-view-test";
+const { createMarketMount, normalizeMarketConfig } = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+const { createCtx, createFakeEngine, flush, wait } = require("./helpers/extension-market-harness.cjs");
 const provSettings = (state) => proj("settings", {
   values: { market_enabled: true, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
     market_color_mode: "cn", market_refresh_base_seconds: 30, market_mcp_enabled: false },
@@ -717,10 +722,11 @@ const provSettings = (state) => proj("settings", {
 }, { module: { enabled: true, state: "active" }, sources: { approved: 3, total: 4, blocked: ["jin10"] } });
 const provBtn = (v, label) => v.content().all("button").find((b) => b.textContent.indexOf(label) === 0);
 const lastProvidersJson = (v) => JSON.parse(v.callsOf("market_action").pop().input.values.market_providers);
+const cardPrices = (v) => v.content().all("div").filter((d) => d.className === "acard-p").map((d) => d.textContent);
 
 test("[MC-VIEW-20] provider switch writes the full nested shape from the snapshot and keeps already-enabled sources", { timeout: 10000 }, async () => {
-  const v = loadMarketView("extension-view-market.js", allSectionTools({
-    settings: () => provSettings({ sina: false, tencent: true, eastmoney: false }), market_action: () => ({ ok: true }),
+  const v = loadMarketView("extension-view-market.js", withAction({
+    settings: () => provSettings({ sina: false, tencent: true, eastmoney: false }),
   }));
   await v.flush();
   v.get("mktSettings").click();   // 打开设置页（次级）
@@ -732,8 +738,6 @@ test("[MC-VIEW-20] provider switch writes the full nested shape from the snapsho
     '{"sina":{"enabled":true},"tencent":{"enabled":true},"eastmoney":{"enabled":false},"jin10":{"enabled":false}}' } },
     "翻当前这一个（新浪）；快照里已启用的腾讯保留；四源全量、嵌套结构");
   // 跨层：挂载层真的读得懂这份配置
-  process.env.ZUSAGE_PLUGIN_RUNTIME = process.env.ZUSAGE_PLUGIN_RUNTIME || require("node:os").tmpdir() + "/zusage-ext-view-test";
-  const { normalizeMarketConfig } = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
   const norm = normalizeMarketConfig(Object.assign({ market_enabled: true }, input.values));
   assert.deepEqual(norm.cfg.market_providers,
     { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } });
@@ -747,38 +751,85 @@ test("[MC-VIEW-20] provider switch writes the full nested shape from the snapsho
   assert.equal(v.callsOf("market_action").length, 1, "未准入的源点了也不发更新");
 });
 
-test("[MC-VIEW-21] two provider clicks before the snapshot catches up keep both; the overlay clears once it does", { timeout: 10000 }, async () => {
+test("[MC-VIEW-21] a provider toggle outlives refreshes that have not caught up, and clears once the snapshot has", { timeout: 10000 }, async () => {
   const state = { sina: false, tencent: false, eastmoney: false };
-  const v = loadMarketView("extension-view-market.js", allSectionTools({
-    settings: () => provSettings(state), market_action: () => ({ ok: true }),
-  }));
+  const v = loadMarketView("extension-view-market.js", withAction({ settings: () => provSettings(state) }));
   await v.flush();
   v.get("mktSettings").click();
   await v.flush();
-  // 快照还没变（宿主没回来）：连点两个源
-  provBtn(v, "腾讯财经").click();
+  provBtn(v, "腾讯财经").click();   // 意图：腾讯开；快照还没回来
   await v.flush();
+  v.fireResource();                 // 状态没变的一次刷新（宿主还没追上）
+  await v.flush(); await v.flush();
   provBtn(v, "新浪财经").click();
   await v.flush();
   assert.deepEqual(lastProvidersJson(v),
     { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } },
-    "连点两个源：前一个不被冲掉");
-  // 宿主追上：快照回显两个都已启用
-  state.tencent = true; state.sina = true;
-  v.fireResource();
-  await v.flush(); await v.flush();
-  // 别处（例如宿主插件设置页）把腾讯关了，快照如实回显；叠加必须已经清掉，下一击以宿主为准
-  state.tencent = false;
-  v.fireResource();
-  await v.flush(); await v.flush();
+    "快照未追上时叠加保留：前一次点击不被清掉");
   provBtn(v, "东方财富").click();
   await v.flush();
   assert.deepEqual(lastProvidersJson(v),
-    { sina: { enabled: true }, tencent: { enabled: false }, eastmoney: { enabled: true }, jin10: { enabled: false } },
-    "快照追上后不再叠加旧的点击意图：腾讯按宿主现状是关的");
-  // 关掉新浪：其余保持
-  provBtn(v, "新浪财经").click();
+    { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: false } });
+  // 宿主追上：快照回显三个都已启用
+  state.tencent = true; state.sina = true; state.eastmoney = true;
+  v.fireResource();
+  await v.flush(); await v.flush();
+  // 别处（例如宿主插件设置页）把腾讯关了，快照如实回显；叠加已经清掉，下一击以宿主为准
+  state.tencent = false;
+  v.fireResource();
+  await v.flush(); await v.flush();
+  provBtn(v, "新浪财经").click();   // 关掉新浪
   await v.flush();
   assert.deepEqual(lastProvidersJson(v),
-    { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: true }, jin10: { enabled: false } });
+    { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: true }, jin10: { enabled: false } },
+    "快照追上后不再叠加旧的点击意图：腾讯按宿主现状是关的");
+});
+
+/* ---------- [MC-VIEW-22] 恢复默认成功后清掉还没回来的数据源点击意图 ---------- */
+test("[MC-VIEW-22] a successful settings.reset drops pending provider toggles", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", withAction({
+    settings: () => provSettings({ sina: false, tencent: false, eastmoney: false }),
+  }));
+  await v.flush();
+  v.get("mktSettings").click();
+  await v.flush();
+  provBtn(v, "腾讯财经").click();   // 意图：腾讯开；快照还没回来
+  await v.flush();
+  const chk = findRow(v.content(), "恢复默认设置").all("input")[0];
+  chk.checked = true;
+  chk.fire("change");
+  await v.flush();
+  findBtn(findRow(v.content(), "恢复默认设置"), "恢复默认设置").click();
+  await v.flush();
+  assert.deepEqual(v.callsOf("market_action").pop().input, { action: "settings.reset", confirm: true });
+  provBtn(v, "新浪财经").click();   // 重置后点别的源：不得把刚才的意图（腾讯开）带回去
+  await v.flush();
+  assert.deepEqual(lastProvidersJson(v),
+    { sina: { enabled: true }, tencent: { enabled: false }, eastmoney: { enabled: false }, jin10: { enabled: false } },
+    "恢复默认后残留的点击意图被清掉");
+});
+
+/* ---------- [MC-VIEW-23] 跨层：挂载层的总览投影 → 页面渲染出价格 ---------- */
+/* 12-05 实机：引擎的 quote.batch 逐项是信封 {instrumentId, quote, error}，挂载层把整个信封当报价塞给页面，
+ * 六张资产卡的价格全是「—」。这条用例让真挂载层 + 与真引擎同形的假引擎产出投影，再交给真页面脚本渲染。 */
+test("[MC-VIEW-23] the mount's overview projection renders prices in the view (engine envelope unwrapped)", { timeout: 15000 }, async () => {
+  const h = createCtx({ settings: { market_enabled: true } });
+  const fake = createFakeEngine();
+  const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+  try {
+    await mount.activate();
+    await flush(); await wait(20); await flush();
+    const tools = h.registeredViews.market.tools;
+    const v = loadMarketView("extension-view-market.js", {
+      market_snapshot: (input) => tools.market_snapshot.run(input),
+      market_action: (input) => tools.market_action.run(input),
+    });
+    await v.flush(); await v.flush();
+    const prices = cardPrices(v);
+    assert.equal(prices.length, 6, "总览六张资产卡");
+    assert.ok(prices.every((p) => p !== "—" && /2[,\s]?391\.5/.test(p)), "每张卡的价格来自信封里的报价对象：" + prices.join(" | "));
+  } finally {
+    mount.deactivate();
+    h.cleanup();
+  }
 });

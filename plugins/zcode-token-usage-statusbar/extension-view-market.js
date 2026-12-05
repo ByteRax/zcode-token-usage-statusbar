@@ -625,7 +625,7 @@
       }
 
       /* 数据源开关的下一份配置：写全量嵌套 {id:{enabled}}（挂载层只认逐源 enabled；扁平的 {id:true} 会被当成
-       * 结构不符而整键忽略——12-05 实机：点了不生效）。底数 = 设置快照 providers 的逐源状态，叠加已点出去、
+       * 结构不符的条目被逐条忽略（纯扁平写入等同全关）——12-05 实机：点了不生效）。底数 = 设置快照 providers 的逐源状态，叠加已点出去、
        * 快照还没回来的开关（连点两个源不会把前一个冲掉）。 */
       function providerEnabled(providers, toggles, id) {
         for (var i = 0; i < providers.length; i++) {
@@ -1319,7 +1319,11 @@
           ctl.appendChild(lbl);
           var btn = el("button", "mkt-btn", t("setReset"));
           if (!S.confirmReset) disableWithReason(btn, t("resetNeedConfirm"));
-          else btn.onclick = function () { void doAction("settings.reset", { confirm: true }); };
+          else btn.onclick = function () {
+            void doAction("settings.reset", { confirm: true }).then(function (r) {
+              if (r && r.ok) S.providerToggles = {};   // 重置后别把还没被快照追上的点击意图带回去
+            });
+          };
           ctl.appendChild(btn);
         }));
         // 清除缓存（勾选才带 confirm：连同保底数据）

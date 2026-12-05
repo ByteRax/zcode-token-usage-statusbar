@@ -16,7 +16,7 @@ const requirePlugin = createRequire(__filename);
 const { createMarketMount, normalizeMarketConfig, buildChipText, buildDraftText, validateSnapshotInput } =
   requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
 const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
-const { createCtx, createFakeEngine, flush, wait, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
+const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
 
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
@@ -884,6 +884,44 @@ test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyCo
       { id: "eastmoney", enabled: false, admission: "APPROVED" },
       { id: "jin10", enabled: true, admission: "BLOCKED" },
     ], "设置快照按归一后的逐源 enabled 回显");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-15] overview / watchlist projections unwrap the engine's quote.batch envelope (per-item {instrumentId, quote, error})", async () => {
+  // 12-05 实机：挂载层把整个信封当报价塞给页面，六张资产卡的价格全是「—」（假引擎当时返回的是扁平报价，没测出来）。
+  const base = createFakeEngine();
+  const failing = "index:SSE:000001";
+  const fake = createFakeEngine({ respond: (q) => q.capability !== "quote.batch" ? base.module.createMarketLifecycle().query(q)
+    : RESULT(q.params.instrumentIds.map((id) => (id === failing
+      ? { instrumentId: id, quote: null, error: { code: "stale-time" } }
+      : { instrumentId: id, quote: QUOTE(id, 2391.5), error: null }))) });
+  const h = createCtx({ settings: { market_enabled: true,
+    market_watchlist: JSON.stringify({ version: 1, items: [XAU, failing], highFreq: [], groups: {} }) } });
+  try {
+    const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+    await mount.activate();
+    await flush();
+    await wait(20);
+    await flush();
+    const ov = await h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    assert.ok(ov.data.assets.length >= 5, "总览资产卡");
+    for (const a of ov.data.assets) {
+      if (a.instrumentId === failing) {
+        assert.equal(a.quote, null, "单项失败：quote 为 null，不伪造报价");
+        assert.deepEqual(a.error, { code: "stale-time" }, "单项错误透传到资产卡");
+        continue;
+      }
+      assert.equal(a.quote.price, 2391.5, a.instrumentId + "：quote 是报价对象本身");
+      assert.equal(a.quote.quote, undefined, "没有把整个信封塞进 quote");
+      assert.equal(a.error, null);
+    }
+    const wl = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    assert.equal(wl.data.items.length, 2);
+    assert.equal(wl.data.items.find((i) => i.instrumentId === XAU).quote.price, 2391.5, "自选页同样拆信封");
+    assert.deepEqual(wl.data.items.find((i) => i.instrumentId === failing).error, { code: "stale-time" });
     mount.deactivate();
   } finally {
     h.cleanup();

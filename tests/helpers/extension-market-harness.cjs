@@ -119,7 +119,9 @@ function createFakeEngine(opts = {}) {
     if (q.capability === "instrument.search") {
       return RESULT([{ instrumentId: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: "现货黄金" }]);
     }
-    if (q.capability === "quote.batch") return RESULT(q.params.instrumentIds.map((id) => QUOTE(id, 2391.5)));
+    // 与真引擎同形：quote.batch 逐项是信封 {instrumentId, quote, error}（src/market/services/05-facade.cjs 的 out.push），
+    // quote.latest 的 data 才是报价对象。12-05 实机：这里曾返回扁平报价，挂载层照着假引擎写，真引擎的报价在页面上全是「—」。
+    if (q.capability === "quote.batch") return RESULT(q.params.instrumentIds.map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
     if (q.capability === "quote.latest") return RESULT(QUOTE(q.instrumentId, 2391.5));
     if (q.capability === "calendar.economic") return RESULT([{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }]);
     if (q.capability === "news.feed") {
