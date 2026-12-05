@@ -5482,7 +5482,12 @@ function zuMarketLoadRaw(dir) {
   }
 }
 function zuMarketRenameCorrupt(dir) {
-  try { fs.renameSync(zuMarketCfgPath(dir), path.join(dir, MARKET_CFG_NAME + ".corrupt-" + Date.now())); } catch (e) { }   // 留证失败也要继续重建
+  try {
+    /* 目标名已占用就往后挪 1 毫秒：rename 会静默覆盖，同一毫秒的两份留证不能丢掉前一份 */
+    let ts = Date.now();
+    while (fs.existsSync(path.join(dir, MARKET_CFG_NAME + ".corrupt-" + ts))) ts += 1;
+    fs.renameSync(zuMarketCfgPath(dir), path.join(dir, MARKET_CFG_NAME + ".corrupt-" + ts));
+  } catch (e) { }   // 留证失败也要继续重建
 }
 function zuMarketWriteAtomic(dir, obj) {
   fs.mkdirSync(dir, { recursive: true });

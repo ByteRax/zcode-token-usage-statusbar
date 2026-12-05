@@ -198,6 +198,12 @@ function readMarketConfigFile(dir) {
 
 /* 锁内「读 → mutator 原地改 → 归一 → 原子写」；fn 抛错原样抛出（锁照放）。发现坏文件先改名
  * market-config.json.corrupt-<时间戳> 留证再写（规格 §2.1，不许默默覆盖）。 */
+/* 坏文件改名留证：目标名已占用就往后挪 1 毫秒（rename 会静默覆盖，同一毫秒的两份留证不能丢掉前一份）。 */
+function renameCorruptConfig(dir) {
+  let ts = Date.now();
+  while (fs.existsSync(path.join(dir, MARKET_CONFIG_FILE + ".corrupt-" + ts))) ts += 1;
+  fs.renameSync(path.join(dir, MARKET_CONFIG_FILE), path.join(dir, MARKET_CONFIG_FILE + ".corrupt-" + ts));
+}
 async function writeMarketConfigFile(dir, mutator) {
   const r = await withMarketConfigLock(dir, () => {
     const file = readRawMarketConfigFile(dir);
@@ -206,7 +212,7 @@ async function writeMarketConfigFile(dir, mutator) {
     // 归一化兜一道：mutator 塞进的字符串形态转回原生类型、未知键丢弃；version 由本函数补回
     const next = Object.assign({ version: MARKET_CONFIG_VERSION }, normalizeMarketConfig(cur).cfg);
     if (file.corrupt) {
-      try { fs.renameSync(path.join(dir, MARKET_CONFIG_FILE), path.join(dir, MARKET_CONFIG_FILE + ".corrupt-" + Date.now())); } catch { /* 改不了名也要写 */ }
+      try { renameCorruptConfig(dir); } catch { /* 改不了名也要写 */ }
     }
     atomicWriteText(dir, MARKET_CONFIG_FILE, JSON.stringify(next));
     return next;
@@ -635,6 +641,7 @@ function createMarketMount(ctx, deps) {
       engine.failed = true;
       engine.reason = "load_failed";
       diag("engine_load_failed");
+      writeStatusFile(false);   // 面板显示「不可用」
       logScrubbed("warn", "market engine unavailable:", e && e.code ? e.code : "load_failed");
       return null;
     }
@@ -852,6 +859,7 @@ function createMarketMount(ctx, deps) {
     if (engine.failed) return;
     const L = ensureEngine();
     if (!L) return;
+    writeStatusFile(false);   // 已加载未活跃：面板显示「启动中」
     try {
       if (!engine.active) {
         if (typeof L.setCredential === "function") {
@@ -869,9 +877,11 @@ function createMarketMount(ctx, deps) {
       subscribeChipDemand();
       ensureViewDemand();
       scheduleChipPull(0);
+      writeStatusFile(false);   // 引擎转活跃：面板的「未启动 / 启动中」要变成「运行中」（节流 ≥1 秒，尾随写落最终态）
     } catch (e) {
       diag("engine_start_failed");
       logScrubbed("error", "market engine start failed:", e && e.message ? scrub(e.message) : "unknown");
+      writeStatusFile(false);
     }
   }
   /* 引擎角色 / 代际对账。owner 失而复得（多窗口竞争、纯引擎内部的回归）之后是一个新的 service 实例，旧的
@@ -885,6 +895,7 @@ function createMarketMount(ctx, deps) {
     const changed = st.generation !== engine.generation || st.role !== engine.role;
     engine.generation = st.generation;
     engine.role = st.role;
+    if (changed) writeStatusFile(false);   // 状态文件里的 engine 角色跟上
     return changed && st.role === "owner";
   }
   function stopEngineSoft() {
@@ -897,6 +908,7 @@ function createMarketMount(ctx, deps) {
     }
     engine.active = false;
     updateChipSlot(null);   // 芯片退回隐藏（text 由宿主不渲染）
+    writeStatusFile(false);
   }
   function subscribeChipDemand() {
     if (!engine.active || !engine.L || typeof engine.L.subscribe !== "function") return;

@@ -215,17 +215,29 @@ function zuMktReset(root) {
   });
 }
 /* ---------- 状态行文案（模块开/关、引擎状态、准入数、金十 Token；三处专提示按规格 §4 的判定） ---------- */
-function zuMktEngineText(s) {
+/* 引擎文案以状态文件的 module.state 为准——那是行情扩展 moduleState() 的真实取值：active / loading /
+ * disabled / unsupported（disabled 且 reason=not_started = 总开关开着、引擎还没被芯片 / 视图 / MCP 用到）。
+ * 2026-12-05 跨层用例抓到首版照另一套凭印象的取值翻译，引擎在跑也显示「已关闭」。 */
+function zuMktReasonText(s) {
   var e = (s && typeof s.engine === "object" && s.engine) || {};
-  var t = typeof e.state === "string" ? e.state : "";
+  var mod = (s && typeof s.module === "object" && s.module) || {};
+  if (e.platform === "platform-unsupported") return L("（Windows 上暂不支持）", " (not supported on Windows yet)");
+  var r = typeof mod.reason === "string" && mod.reason ? mod.reason : (typeof e.reason === "string" ? e.reason : "");
+  if (r === "load_failed") return L("（引擎加载失败）", " (engine failed to load)");
+  return r ? "（" + zuMktEsc(r) + "）" : "";
+}
+function zuMktEngineText(s) {
+  var mod = (s && typeof s.module === "object" && s.module) || {};
+  var e = (s && typeof s.engine === "object" && s.engine) || {};
+  var t = typeof mod.state === "string" ? mod.state : "";
+  var r = typeof mod.reason === "string" ? mod.reason : "";
   if (t === "active") return L("运行中", "running");
-  if (t === "starting") return L("启动中", "starting");
-  if (t === "idle") return L("待命", "idle");
-  if (t === "failed") {
-    var r = typeof e.reason === "string" ? e.reason : "";
-    return L("故障", "failed") + (r ? "（" + zuMktEsc(r) + "）" : "");
-  }
-  return L("已关闭", "off");
+  if (t === "loading") return L("启动中", "starting");
+  if (t === "unsupported") return L("不可用", "unavailable") + zuMktReasonText(s);
+  if (t === "disabled") return r === "not_started" ? L("未启动", "not started") : L("已关闭", "off");
+  /* 没有 module.state（更早的状态文件）：按引擎自身状态退一步判——有 role/status 就是活的 */
+  if (typeof e.state === "string" && e.state) return L("运行中", "running") + zuMktReasonText(s);
+  return L("已关闭", "off") + zuMktReasonText(s);
 }
 function zuMktStatusLine() {
   if (zuMktNeedRestart) return L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here");
@@ -243,7 +255,7 @@ function zuMktStatusLine() {
     }
   }
   parts.push(L("已准入数据源", "Approved sources") + " " + n + "/" + ZU_MKT_SOURCES.length);
-  parts.push(L("金十 Token", "Jin10 token") + (s.credentialSet === true ? L("已设置", " set") : L("未设置", " not set")));
+  parts.push(s.credentialSet === true ? L("金十 Token：已设置", "Jin10 token: set") : L("金十 Token：未设置", "Jin10 token: not set"));
   return parts.join(L("；", "; "));
 }
 /* ---------- 行内二次确认（恢复默认；不挂 body 浮层根） ---------- */

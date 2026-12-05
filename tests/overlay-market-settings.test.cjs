@@ -140,7 +140,7 @@ function defaultStatus() {
   return {
     version: 1, updatedAt: 1, pid: 1234, generation: 1,
     module: { enabled: true, state: 'active' },
-    engine: { state: 'active', reason: null, platform: 'darwin' },
+    engine: { state: 'owner/active', reason: null, platform: 'supported' },   // 形状照行情扩展真实写出的状态文件（engineStatusBrief / buildStatusFile）
     providers: [
       { id: 'sina', admission: 'APPROVED', enabled: true },
       { id: 'tencent', admission: 'APPROVED', enabled: false },
@@ -364,7 +364,7 @@ test('文案全过 L()：英文界面输出英文分区与状态文案', () => {
   const P = mkPanel();
   ctx.state.marketSettings = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
   ctx.zuMktSettingsSync(P.panel);
-  assert.ok(P.els.status.textContent.includes('Module on') && P.els.status.textContent.includes('Jin10 token set'), '英文状态行');
+  assert.ok(P.els.status.textContent.includes('Module on') && P.els.status.textContent.includes('Jin10 token: set'), '英文状态行');
   assert.ok(!P.els.status.textContent.includes('模块'), '中文状态词不出现');
 });
 
