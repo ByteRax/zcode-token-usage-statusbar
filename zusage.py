@@ -5235,9 +5235,82 @@ def _provider_fallback_uncached(con):
     return (row or ("",))[0] or ""
 
 
+# v627 跨会话识别（specs/quota-auto-resume.md §2.1）：只认 5 小时上限的 1308；48 小时外的陈旧中断不收
+# （维护者决定 2026-12-05，初版 24 小时）。只在 ZCode 宿主上跑：snapshot() 入口对 WorkBuddy 提前返回。
+_QUOTA_LIMIT_CODE = "1308"
+_QUOTA_INTERRUPTED_MAX_AGE_MS = 48 * 60 * 60 * 1000
+_QUOTA_LIMIT_RESET_RE = re.compile(r"限额将在\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
+
+
+def _dict_value(obj, key):
+    return obj.get(key) if isinstance(obj, dict) else None
+
+
+def _quota_interrupted(con, now_ms=None):
+    """v627：因 5 小时套餐限额中断、其后无任何活动的主会话（快照顶层 quota_interrupted）——
+    [{"sid", "reset_at", "at"}]，按中断时刻升序，≤8 条。限额恢复自动续跑在没有横幅可看时
+    靠它认出该续跑哪个会话（specs/quota-auto-resume.md §2.1）。
+    判据：会话最后一条消息（按 sequence 倒序——宿主的显示顺序，后台通知补插的旧时间戳不挤占）
+    是带 1308（model_rate_limited / rate_limited）错误的助手消息；重置时刻从错误正文解析
+    （与宿主限额横幅同一句「限额将在 … 重置」，本地时区）。只收 parent_id 为空、未删除未归档、
+    last_outcome='error' 且 48 小时内更新过的主会话：子代理会话、更早的陈旧中断、其它错误
+    （server_error 等）不收；正文解析不出重置时刻的也不收（没有到点时刻就无法排程）。
+    无连接返回 None；列漂移由 _quota_interrupted_safe 兜成 None（按无字段降级）。
+    每帧必跑但候选集极小（last_outcome='error' 的主会话），不挂缓存。"""
+    if con is None:
+        return None
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    out = []
+    rows = con.execute(
+        "select id from session where last_outcome = 'error' and parent_id is null"
+        " and time_deleted is null and time_archived is null and time_updated >= ?"
+        " order by time_updated", (now - _QUOTA_INTERRUPTED_MAX_AGE_MS,)).fetchall()
+    for row in rows:
+        sid = row[0]
+        msg = con.execute(
+            "select data, time_created from message where session_id = ?"
+            " order by sequence desc, time_created desc, id desc limit 1", (sid,)).fetchone()
+        if not msg:
+            continue
+        try:
+            data = json.loads(msg[0])
+        except (TypeError, ValueError):
+            continue
+        err = _dict_value(data, "error")
+        attr = _dict_value(_dict_value(err, "data"), "attribution")
+        if (not isinstance(data, dict) or data.get("role") != "assistant"
+                or not isinstance(attr, dict)
+                or str(attr.get("providerErrorCode")) != _QUOTA_LIMIT_CODE
+                or attr.get("reason") != "rate_limited"):
+            continue
+        m = _QUOTA_LIMIT_RESET_RE.search(str(_dict_value(err, "data").get("message") or ""))
+        if not m:
+            continue
+        try:
+            reset_at = _epoch_ms(datetime(*(int(p) for p in m.groups())))
+            at = int(msg[1] or 0)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        out.append({"sid": sid, "reset_at": reset_at, "at": at})
+    out.sort(key=lambda item: (item["at"], item["sid"]))
+    return out[:8]
+
+
+def _quota_interrupted_safe(con):
+    """同 _all_projects_usage_safe 口径：任何异常静默省略，不拖垮整帧。"""
+    if con is None:
+        return None
+    try:
+        return _quota_interrupted(con)
+    except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError, OverflowError,
+            AttributeError, OSError):
+        return None
+
+
 def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=False,
              include_all_projects=False, include_speed_days=False, include_worktree=False,
-             include_compactions=False, include_peak=False, since=None):
+             include_compactions=False, include_peak=False, since=None,
+             include_quota_interrupted=False):
     """单次快照：最新会话 + 最近 6+6 会话池 + 今日。
     force_sid：各窗口当前会话 id，逗号分隔（泵按窗口汇总上报：主进程 IPC 映射的焦点会话 +
     overlay localStorage 键兜底），全部强制纳入快照——不在 6+6 池里的会话（新开的、久远的）
@@ -5260,6 +5333,10 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     include_peak（v480，specs/model-peak-factor-badge.md）：同门控产出峰谷时段段
     （挂顶层 peak，{glm_plan: {is_peak,next_change_at,factors}}，纯函数现算）；价表模块
     缺失/异常省略，模型选择器倍率徽标的数据源，口径单一来源 token_pricing。
+    include_quota_interrupted（v627，specs/quota-auto-resume.md §2.1）：与 include_all_projects
+    同门控产出「被 5 小时上限中断、其后无活动」的主会话清单（挂顶层 quota_interrupted，
+    ≤8 条、百字节级，无 rev 去重）；无连接 / 缺列 / 查询失败按无字段降级，渲染端只认横幅。
+    只在 ZCode 宿主产出——WorkBuddy 不支持自动续跑（上面的宿主分流已提前 return）。
     since（specs/snapshot-revision-delta.md，仅 serve 常驻链传入）：{field: 已知 rev} 表，
     三个 rev 字段修订未变时省略块体只回 field_rev，主进程回填后再推送；None（CLI/一次性
     json/远端子查询）时输出与旧实现逐字节一致。
@@ -5441,6 +5518,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链显式开启；
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
+        qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
         wt_facts = _worktree_facts_safe(con, force_sids) if include_worktree else None
         # v421：压缩边界表候选=最新会话 + force_sid（去重保序）——时间线标注只关心
         # 当前各窗口正在显示的会话，与 worktrees 的候选集合同型。
@@ -5522,6 +5600,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # 无连接/缺列降级时省略，渲染端判空显「暂不可用」，不借当前项目数据冒充
             # 规则 27：同时带 all_projects_rev（与 speed_history_rev 同款；降级省略时 rev 一并省略）
             **_with_rev("all_projects", all_proj, (since or {}).get("all_projects")),
+            # v627 跨会话识别（specs/quota-auto-resume.md §2.1）：桌面快照链顶层可选字段；
+            # 降级省略（不是 null），渲染端按「来源不可用」处理
+            **({"quota_interrupted": qi_list} if qi_list is not None else {}),
             # 受管 worktree 会话路径与创建记录（specs/worktree-branch.md）：桌面链顶层可选
             # 字段；无命中/降级省略（不是 null），渲染端判空回退现状
             **({"worktrees": wt_facts} if wt_facts is not None else {}),
@@ -6279,7 +6360,8 @@ def serve():
                                       include_speed_days=not lean,
                                       include_worktree=not lean,
                                       include_compactions=not lean,
-                                      include_peak=not lean, since=since), separators=(",", ":"))
+                                      include_peak=not lean, since=since,
+                                      include_quota_interrupted=not lean), separators=(",", ":"))
         except Exception as e:
             out = json.dumps({"error": str(e)[:200]})   # 单次查询失败不杀常驻进程
             _drop()   # 异常路径下连接状态未知：弃用，下轮重建
@@ -6703,7 +6785,8 @@ def main(argv):
                                       include_speed_days=desktop,
                                       include_worktree=desktop,
                                       include_compactions=desktop,
-                                      include_peak=desktop), separators=(",", ":")))   # v384 同上
+                                      include_peak=desktop,
+                                      include_quota_interrupted=desktop), separators=(",", ":")))   # v384 同上
             return 0
         if cmd == "serve":
             serve()
