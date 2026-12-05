@@ -334,7 +334,8 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
   coverage.gap（有界，不忙对账）。
 - 终态粘滞：turn.terminal（complete/cancel/fail）首见定格；终态后 model.output.delta
   丢弃计数（retry=新 streamId 自然独立）。
-- 速率窗：样本窗与 tracker windowRate 同口径（跨度 ≥200ms、末样本 ≤2s 新）；回填
+- 速率窗：样本窗与 tracker windowRate 同门径（跨度 ≥200ms、末样本 ≤2s 新；分母
+  冻结在末样本、不随查询时刻衰减——与 legacy 的查询时刻分母是**已披露差异**）；回填
   （replay=true）样本计入 chars 但不进速率窗——不产尖峰、不发通知。
 - 有界：活跃 turn 1024 LRU（逐出计数 evicted）、样本 64/流；订阅退订、dispose
   幂等；统计计数器暴露 stats()。
@@ -344,7 +345,8 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
 - wire 仅在 opt-in（localStorage `zusage3.evSpeed === true`）时挂载：裸订阅宿主
   store（不经 subscribeStore 合并批定时器——派生为同步轻量差分），自有 tracker 派生
   最小事件（chars 增量来自其 totalCharacters 差分；epoch 来自 snapshot.logEpoch；
-  complete 翻转来自 tracker 终态三态）。未 opt-in 零挂载零成本（F06）；开关变更在
+  complete 翻转来自 tracker 终态（completedSuccess/Interrupted/failed 一律派
+  outcome:"complete" 作粘滞标记，不做结果细分）。未 opt-in 零挂载零成本（F06）；开关变更在
   下一次 store 绑定（切会话/重绑）生效；每 store 至多一条（幂等）；detachAll 释放。
 - 消费（真实功能状态）：08 分片主 chip 生成中速率在 opt-in 且归约器有该轮实时速率
   时改读 `liveRateFor(turnId)`（characterRate 覆盖，展示链路与档位渲染不变）；无速率

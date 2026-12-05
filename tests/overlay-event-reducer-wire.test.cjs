@@ -53,6 +53,19 @@ function consumerRate(trackerStats, charsPerToken) {
   return { rate: null, source: 'legacy' };
 }
 
+test('E11-static: 08 分片真实接线静态钉（覆盖块与 ensure 挂载在场，防静默移除）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'overlay', '08-instance-bridge-and-subrate.js'), 'utf8');
+  assert.match(src, /ZUsageEventReducerWire\.ensure\(store\)/,
+    '08 绑定 store 后必须挂 wire（删除即红）');
+  assert.match(src, /ZUsageEventReducerWire\.liveRateFor\(bridge\.turnId\)/,
+    '08 主 chip 消费点必须读归约器（删除即红）');
+  assert.match(src, /characterRate: evRate/,
+    'opt-in 覆盖必须落到 characterRate（删除即红）');
+});
+
 test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（opt-in）', () => {
   setOptIn(true);
   Wire.detachAll();
