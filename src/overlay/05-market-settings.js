@@ -129,7 +129,8 @@ function zuMktFailText(res) {
   }
   if (res && res.status === "invalid-input") {
     var ks = Array.isArray(res.keys) ? res.keys : (Array.isArray(res.invalidKeys) ? res.invalidKeys : []);
-    return L("保存失败：取值不合法", "Save failed: invalid value") + (ks.length ? "（" + zuMktEsc(ks.join("、")) + "）" : "");
+    /* 括号与顿号随语言：英文界面用半角括号与「, 」（静态文案经 L() 给英文半角，动态拼接处同口径） */
+    return L("保存失败：取值不合法", "Save failed: invalid value") + (ks.length ? L("（", " (") + zuMktEsc(ks.join(L("、", ", "))) + L("）", ")") : "");
   }
   var msg = res && typeof res.error === "string" ? res.error : "";
   return L("保存失败：", "Save failed: ") + (msg || L("无回执", "no response"));
@@ -234,7 +235,7 @@ function zuMktReasonText(s) {
   if (e.platform === "platform-unsupported") return L("（Windows 上暂不支持）", " (not supported on Windows yet)");
   var r = typeof mod.reason === "string" && mod.reason ? mod.reason : (typeof e.reason === "string" ? e.reason : "");
   if (r === "load_failed") return L("（引擎加载失败）", " (engine failed to load)");
-  return r ? "（" + zuMktEsc(r) + "）" : "";
+  return r ? L("（", " (") + zuMktEsc(r) + L("）", ")") : "";   // 括号随语言（同上：英文半角，前面留一个空格接在模块文案之后）
 }
 function zuMktEngineText(s) {
   var mod = (s && typeof s.module === "object" && s.module) || {};
