@@ -574,5 +574,28 @@ class AntiReworkContractTests(unittest.TestCase):
         self.assertIn("def test_node_inject_main_matches_python_across_all_scenarios(", test_src)
 
 
+class ColdFileDocTests(unittest.TestCase):
+    """发版文档「重启要求」里的冷文件 diff 命令是给人照抄的：示例清单落后于 sync_plugin.py 时，
+    只动 account-* / pet-library / python-runtime / fastfetch-manager 的 PR 会被误判成「无需重启」。"""
+
+    @staticmethod
+    def _load_sync_plugin():
+        spec = importlib.util.spec_from_file_location("sync_plugin_cold_file_doc", ROOT / "sync_plugin.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_restart_command_lists_every_cold_file(self):
+        mod = self._load_sync_plugin()
+        hot_files = {"overlay.js", "zusage.py"}
+        asar_py = {"renderer_bridge.py", "patch_install.py", "pending_zip_patch.py"}
+        expected = set(mod.COLD_FILES) | (set(mod.RESTART_HASH_FILES) - hot_files) | asar_py
+        document = (ROOT / ".zcode/skills/zcode-github-release/references/pre-publish-checks.md").read_text(encoding="utf-8")
+        section = document.split("## 重启要求\n", 1)[1].split("\n## ", 1)[0]
+        commands = re.findall(r"(?m)^git diff --name-only PREV_TAG\.\.TARGET -- (.+)$", section)
+        self.assertEqual(len(commands), 1, "「重启要求」必须有且只有一条冷文件 diff 命令")
+        self.assertEqual(set(commands[0].split()), expected)
+
+
 if __name__ == "__main__":
     unittest.main()
