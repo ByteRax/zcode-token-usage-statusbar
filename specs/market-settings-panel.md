@@ -53,7 +53,9 @@
 | `market_refresh_base_seconds` | number / `30` | 芯片刷新间隔，30–120 |
 | `market_providers` | object / 四源全 `{"enabled":false}` | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |
 | `market_routes` | object / `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
-| `market_watchlist` | object / `{"version":1,"items":[],"highFreq":[],"groups":{}}` | 最多 50 条，高频最多 12 条；只含偏好 |
+| `market_watchlist` | object / `{"version":1,"items":[],"highFreq":[],"groups":{},"revision":0}` | 最多 50 条，高频最多 12 条；只含偏好；`revision` 随每次自选变更递增（ADR D25 乐观并发控制，缺省 0） |
+| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
+| `market_provider_consents` | object / `{}` | **逐源同意记录**（2026-12-06 新增，ADR D27）：`{"<源id>":{"admission":"APPROVED","at":<epochMs>}}`；不是授权本身，只记录「用户在哪个准入状态下显式开启了该源」 |
 | `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
 
 - 读取与归一（fail-closed，沿用扩展 `normalizeMarketConfig` 现有规则）：
@@ -68,9 +70,19 @@
 
 ### 2.2 互斥锁 `market-config.json.lock`
 
-- 两个写入方（主进程桥、行情扩展）写配置前必须取锁：独占创建（`wx`），内容写 pid；
-- 取锁间隔 25 毫秒，最多等 2 秒；锁文件 mtime 超过 10 秒视为残留，删除后重试；
+- 两个写入方（主进程桥、行情扩展）写配置前必须取锁：独占创建（`wx`），内容写 JSON
+  `{pid, token, createdAt}`（2026-12-06 加固，ADR D25：旧内容只有 pid）——`token` 是取锁方随机
+  ≥8 字节 hex，**释放只删自己的锁**（读回 token 与自己一致才 unlink；不一致说明锁已被别人持有，走重试）；
+- 取锁间隔 25 毫秒，最多等 2 秒；**残留锁的回收要证明无活动持有者**（同 ADR D25，取代「mtime 超 10 秒
+  即删」）：锁 mtime 超过 10 秒**且**（锁内 `pid` 已死——`ESRCH` 算死、`EPERM` 算活；**或**锁年龄超过
+  60 秒租约上限）才删除重试；`pid` 存活且未超 60 秒 → 继续等（慢事务不被抢）；删除前双 `stat` 核对
+  inode 未变（既有行为保留）。
 - 取不到 → 本次写入失败，返回 `{ok:false,error:{code:"busy"}}`；用完（成功或失败）立即删除；
+- **自选变更带乐观并发控制**（同 ADR D25，V3.1 E05）：`market_watchlist` 增加 `revision` 整数键（归一化
+  缺省 0，只增不清）；每次自选变更（add/remove/pin/group/reorder）在锁内 `revision+1` 落盘；`watch.reorder`
+  必须带 `expectedRevision`——与当前不一致时**不落盘**，返回
+  `{ok:false,error:{code:"conflict"},revision:<当前值>,watchlist:<当前自选>}` 让页面提示刷新后重试，不自动
+  覆盖其他窗口的新项。两个写入方的行为一致并由共享用例契约锁定。
 - 两个写入方各持一份**行为一致**的实现，由同一组用例描述（先写共享用例契约，再各侧实现）。
 
 ### 2.3 状态文件 `market-status.json`
@@ -107,6 +119,20 @@
 - 权限 0600，内容 `{"jin10_token":"…"}`；**只由行情扩展读写**：
   - 视图动作 `credential.set`（长度 8–256）写入；`credential.clear` 删除；
   - 不进任何快照、状态文件、日志、诊断、投影与导出。
+- **落盘事务加固（2026-12-06，ADR D26）**：
+  - 原子写：同目录临时文件（`0600`）+ `rename`，不在最终路径上就地 `writeFileSync`（中断不留残缺 JSON）；
+  - 写前校验（任一不过就不写，fail-closed）：`market/` 目录与 `credential.json`（如已存在）`lstat` 必须
+    是本用户所有的普通目录/普通文件、非符号链接；已存在文件的 mode 必须 `0600`；
+  - 写后校验：`stat` 回读 mode 与内容字节数；`chmod` 失败**不再静默忽略**——删除已写文件并返回失败
+    （旧实现 chmod 失败仍留明文，是 fail-open 泄漏面）；
+  - 写失败回执 `{ok:false,error:{code:"credential-store-failed"}}`，凭据只留在内存（session-only），不降级
+    写明文；
+  - 读路径同校验（非本用户 / 链接 / 弱权限 → 按未设置处理并记诊断，不读内容）；
+  - 检测到旧明文放宽权限的存量文件：首次写入时按上述校验重建（先删旧文件再原子写）；不自动上传、不
+    复制到其他位置。
+  - OS keychain 评估记录：宿主未提供扩展可用的 keychain API 证据（架构分册 §10 U1 只证明过宿主
+    `settings.*` 通道，D07′ 已弃用该通道），维持「插件自管 0600 文件 + 上述 fail-closed 加固」；未来拿到
+    宿主安全存储能力再迁移（ADR 记录，不阻塞本版）。
 - 状态条设置面板**不提供 Token 输入框**：只显示「已设置 / 未设置」（读状态文件 `credentialSet`），
   并说明在行情视图的设置页里填写。
 
@@ -140,7 +166,18 @@
   - 布尔键必须布尔；枚举键必须在集合内；数字键必须有限且 30–120，否则回 `invalid-input` 并指出键；
   - `market_providers` 必须是对象，键只能是 `sina / tencent / eastmoney / jin10`，值必须是 `{enabled: 布尔}`；
     **不要求四源齐全**——补丁按源合并，面板只带被点的那一个源，不会把别处刚改的源冲掉；
-  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准），整键替换。
+    **启用即写同意记录（ADR D27）**：某个源 `enabled:false→true` 落盘时，同一次写事务内把
+    `market_provider_consents["<源id>"]` 写成 `{"admission":"<该源当前登记状态>","at":<epochMs>}`——
+    记录「用户在该准入状态下显式开启」；关到 `false` 不删记录（保留历史），重新开启覆盖刷新；
+  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准），整键替换；
+    `market_watchlist` 的 `revision` 由写入方维护（页面不传），`watch.reorder` 的 `expectedRevision`
+    校验在两侧一致（§2.2）。
+- **consent 门（ADR D27，V3.1 E06）**：引擎登记一个源发真实请求的第三道门——「登记表 APPROVED ∧ 用户
+  `enabled:true` ∧ 同意记录存在且 `admission` 字段等于该源**当前**登记状态」。准入状态变化（如 BLOCKED→
+  APPROVED）后旧 `enabled:true` 因记录不符**不再联网**（fail-closed）：设置页该源标「准入状态已变化，
+  需重新确认」，用户重新开启一次即刷新记录恢复；BLOCKED 的源无论如何都不登记（第一道门不变，用户不能
+  覆盖）。主进程桥与扩展两个写入方都按同一规则维护记录。未发版无存量用户：现有开发环境里已开启的源
+  在升级后需重新开启一次，规格如实记入升级说明。
 - 推送：主进程监听运行目录，`market-config.json` 或 `market-status.json` 变化时读文件，向浮层推
   `{marketSettings:{config, status, statusAt, at}}`（走现有推送通道）。面板靠它跟进别处（视图设置页）的
   改动，不需要自己轮询。通道固定为 `pushPluginState`（`__zusagePluginUpdate` 插件状态通道，与 `quotaDetail` /

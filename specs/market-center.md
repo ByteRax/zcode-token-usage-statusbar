@@ -18,10 +18,14 @@
 日历 / 快讯 / 设置 / 诊断）；`sidePane.launcher` 入口一条；`composer.status` 芯片一条；可选只读 MCP
 `market_mcp.py`（7 个工具，默认关）；「新建 AI 解读草稿」。
 
-**不在本 PR**：真实 OHLC（`chart.ohlc`）、交易时钟、预警、全球市场扩展源、可选 Overlay 增强、宠物联动
+**不在本 PR**：交易时钟、预警、全球市场扩展源、可选 Overlay 增强、宠物联动
 （以上属 Release B，A 的门禁通过后另开 PR）；自定义协议 / 远控 / WorkBuddy / 移动端 / 独立安装（Release C
 与其它宿主，只保留契约，不装模块）。不改宿主 `app.asar`，不改 `inject-main.cjs`、`overlay.js` 与
 `src/overlay/*`，不改 `usage_mcp.py` 的现有工具契约。
+（2026-12-06 修订，V3.1 批次）：`chart.ohlc` 自 2026-12-05 起引擎数据侧已答（指数日线，契约分册 §3）；
+其**视图消费与能力感知投影**并入 V3.1 批次交付（P04，V31-14），MCP 消费仍属 B。交易时钟与预警的
+V3.1 处置：交易时钟维持 `marketStatus=unknown` 诚实口径（无授权日历源，ADR D27 同源约束），预警属
+Release B 保持未实现、入口不展示。
 
 ## 2. 决策记录（ADR 索引）
 
@@ -45,6 +49,21 @@
 | D14 | Mock 只存在于测试：生产代码没有 mock 数据源，也不读环境变量开关；命令行只有离线 `--selftest` 与经网关的 `--health` | 保留 `JIN10_MOCK` 环境变量（mock 可能被当成真实数据） |
 | D15 | 扩展进程事件循环卫生：引擎内不出现超过 50ms 的同步块；解析、解码、大 JSON 一律异步分片；定时器结算后自续约，没有按窗格的 `setInterval` | 同步解析（扩展进程被阻塞会被宿主整进程杀掉，连累 insights / context） |
 | D16 | 工作包原型数据与截图只作设计参考 | 把原型数据或真实上游响应提交进仓库 |
+| D17 | 快讯游标对外只交付不透明句柄字符串（`data.cursor` ≤64 ASCII，注册表 ≤128/30min LRU，ADR 详架构分册 §2；V3.1 P1-03/M12，2026-12-06） | 交付 `{providerId,queryHash,opaque}` 结构对象（外泄服务端绑定语义）；现状游标不出 `data`（投影恒 null、「加载更多」死） |
+| D18 | 投影层 `error`+`data` 并存必须保留数据，overview 四区块独立降级不连坐（V3.1 P1-02，2026-12-06） | 维持「有错即丢 data」——last-good 保底与 stale 徽标链路全被卡死 |
+| D19 | 手动刷新以完整 spec 透传（`service.refresh({scope,instrumentId?,range?})`，watchlist 刷配置自选、instrumentIds 入 params，V3.1 E03，2026-12-06） | 字符串 scope 丢参——自选手动刷新 owner 上恒 `invalid_data`、quote 范围空转 |
+| D20 | BatchPlanner 按源×能力拆批：ids 分组到源、组间并行、组失败仅该组回退、输出按原序逐项信封（V3.1 P1-04，2026-12-06） | 「单源覆盖全部 ids 才批」——混合自选整批不可用，单项失败拖垮整批 |
+| D21 | CLOSED 态真实上游超时按瞬败计数（连续 3 次→OPEN）；`recordInconclusive` 只留给半开与「没到上游」的本地结算（V3.1 P1-05，2026-12-06） | timeout→inconclusive——连续超时永不熔断 |
+| D22 | 并发队列硬上限 64、waiter 可取消/到点即出队、reserve+计数同临界区、预算按真实 HTTP 计（httpAttempts 含重定向/翻页，providerExecutions 只进诊断）（V3.1 P1-06，2026-12-06） | 无界等待队列、按 execute 计预算漏计翻页与重定向 |
+| D23 | 分时缓存键含 points、fresh 查询只接受 live 命中、批量逐项独立 timing/quality（V3.1 P1-07，2026-12-06） | 键漏 points（480 冒充 60）、delayed 缓存当 fresh 交付、批内最新时间代表全体 |
+| D24 | 逐候选（源×凭据档）epoch fence：结算前逐一校验；单源禁用即中止该源在途（V3.1 M14，2026-12-06） | 链级坍缩 anon 档——混档链下 jin10 旧结果穿透 fence 写缓存发事件 |
+| D25 | 配置锁 `{pid,token,createdAt}`+释放须 token 匹配+残留回收须证明无活动持有者；自选 `revision` 乐观并发、`watch.reorder` 带 `expectedRevision`（V3.1 E05，2026-12-06） | mtime>10s 即删（活锁被抢）、reorder 无版本（双窗口互相覆盖） |
+| D26 | 凭据落盘事务 fail-closed：0600 临时文件+rename 原子写、写前 lstat 校验、chmod 失败删文件回错误（session-only 降级）；OS keychain 因宿主无 API 证据不采用（V3.1 M13，2026-12-06） | 就地 writeFileSync+chmod 静默忽略——中断留残缺、chmod 失败留明文 |
+| D27 | `market_provider_consents` 逐源同意记录：启用即记录 `{admission,at}`，引擎第三道门要求记录匹配当前登记状态，不符 fail-closed 不联网（V3.1 E06，2026-12-06） | 双层门——准入状态变化后旧 enabled 无感联网（#694 场景） |
+| D28 | 订阅供给修正：facade 过滤不可排程能力后接受、排程 batch 带 `instrumentIds`、E 发有界租约（60s/30s 续约）并合并 chip/view 需求（V3.1 P1-08/E01，2026-12-06） | E 层死值 demand + 整体拒绝——视图需求从未成功、排程 batch 全部 unavailable |
+| D29 | 能力感知图表投影（`ranges[].supported` 由登记表推导）+ 日K视图消费（快照入参 `ohlc?:boolean`，能力缺失禁用带原因）（V3.1 E04 + V31-14，2026-12-06） | 投影恒 `supported:true`——页面禁用机制成死代码 |
+| D30 | 报价单点离群守卫对齐 16 自然日（`quoteMaxAgeMs` 7→16，与序列守卫同源）（V3.1 M10 残留，2026-12-06） | 7 日口径在超长假尾段把最近收盘整行丢弃呈错误态 |
+| D31 | 预警/像素伙伴/可选 Overlay 不在 V3.1 批次实施（Release B 授权与实机证据不可得；保持 Release A 形态，入口不展示）（2026-12-06） | 离线实验版 alert engine——无真机通知证据与用户 Release B 授权，新增无生产可用性的模块面 |
 
 ## 3. 模块地图与归属
 
@@ -87,6 +106,8 @@ service.subscribe(demand)         // → { subscriberId, generation, unsubscribe
 service.unsubscribe(subscriberId)
 service.query(query, opts?)       // → Promise<MarketResult>；opts = { signal, leaseMs }
 service.refresh(scope)            // 手动刷新：绕过 L2 TTL，不绕过熔断 / 预算 / 并发
+                                  // scope 是完整 spec {scope:"chip"|"watchlist"|"quote", instrumentId?, range?}（D19，2026-12-06）：
+                                  // watchlist 刷新配置自选、quote 刷新指定资产（含 range 图表）、instrumentIds 入 params
 service.health()                  // → HealthSnapshot
 service.applyConfig(cfg)          // 校验后的配置；变更即代际 fence（只影响相关凭据档）
 service.setCredential(profileId, value|null)

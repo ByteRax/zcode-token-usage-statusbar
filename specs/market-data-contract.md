@@ -1,12 +1,13 @@
 # 市场行情中心 · 数据契约与数据源准入（分册）
 
-> **状态：Draft（S1 冻结，未合并、未部署）。** 上位契约：`specs/market-center.md`（唯一真值，下称总纲）。
+> **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D17/D20/D23/D27/D30）。** 上位契约：`specs/market-center.md`（唯一真值，下称总纲）。
 > 本文冻结**资产身份、类型、数据源 manifest 与准入**；引擎内部算法见 `specs/market-engine.md`。
 > 改冻结接口必须同时改总纲、本文与契约测试，不一致以总纲为准。
 >
 > 准入现状（2026-12-05 更新）：**新浪、腾讯、东财三源 APPROVED，金十 BLOCKED，用户不能覆盖**。三源的准入
-> 是**维护者决定、没有供应方书面许可**（§6 各节与 §6.0「准入决定记录」）。登记表之外还有第二道门：用户在
-> 设置里显式启用某个已准入的源，它才会被登记、才会发请求。没有已登记的源时路由链为空，一切 query 返回
+> 是**维护者决定、没有供应方书面许可**（§6 各节与 §6.0「准入决定记录」）。登记表之外还有两道门：用户在
+> 设置里显式启用某个已准入的源（第二道），且同意记录 `market_provider_consents` 与该源当前登记状态匹配
+> （第三道，ADR D27；准入状态变化后旧 enabled 不再联网，需重新确认），才会被登记、才会发请求。没有已登记的源时路由链为空，一切 query 返回
 > `unavailable`（不发请求）。Mock 只用于测试。
 
 ## 1. 能力集合与 `MarketQuery` 参数白名单
@@ -20,7 +21,7 @@
 |---|---|---|---|
 | `instrument.search` | A（本地） | `keyword?:string[1,64]`、`market?:enum`、`limit?:int[1,50]` | A 阶段只查本地资产目录，不出网；无 provider 声明。`keyword` 省略或为空 = 不按关键字过滤，列出目录（仍受 `market` 与 `limit` 约束，`limit` 缺省 20）；自选页的「添加资产」目录与 MCP `market_list_instruments` 都靠这一条 |
 | `quote.latest` | A | 无附加参数 | 单资产 |
-| `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项：`data` 是**逐项信封** `{instrumentId, quote\|null, error\|null}`（单项失败只失败该项，`quote` 为 null）；`quote.latest` 的 `data` 是报价对象本身（形状见下表）。消费方（挂载层投影）要拆开信封，不能把信封当报价用（2026-12-05 实机：没拆，总览六张卡价格全是「—」；MC-EXT-15 / MC-VIEW-23 锁定） |
+| `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；**批处理规划器按源拆分**（2026-12-06 修订，ADR D20，取代「由声明批量的源单请求完成」的旧口径）：规划器把输入 ids 按「声明 `quote.batch` 且覆盖该资产」的源分组，每组一次批量请求（仍受并发闸/预算/熔断约束），某源组失败只让该组走下一候选，不拖垮其它组；单项-only 的候选可在并发预算内有限 fanout。结果按输入**首次出现顺序**逐项信封 `{instrumentId, quote\|null, error\|null, source, timing, quality}`（单项失败只失败该项，`quote` 为 null）；`quote.latest` 的 `data` 是报价对象本身（形状见下表）。消费方（挂载层投影）要拆开信封，不能把信封当报价用（2026-12-05 实机：没拆，总览六张卡价格全是「—」；MC-EXT-15 / MC-VIEW-23 锁定）。整批输入 schema 非法才整批拒绝；未知 id 不影响其它合法 id。混合例子：XAU+USDCNH+SPX（新浪无 SPX、腾讯无 USDCNH）→ 新浪批 2 项 + 腾讯批 1 项，共 2 次 HTTP，不是 1 源拒绝也不是 3 次单请求 |
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 见下行 `chart.ohlc` |
 | `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09）；缓存与 last-good 里存完整的分时点，降采样只在出口 |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |
@@ -123,6 +124,9 @@ ID 规则 `assetType:market:symbol`（期货连续合约追加 `:continuous` 段
 `{timestamp: epochMsUTC, price, volume}`。**没有 open/high/low/close**——新浪分时与腾讯分时上游只有
 逐分钟价，旧草案「现价填开高低收」是伪 K 线（工作包 R05，P0），禁止回归。腾讯 A 股 4 小时窗用 5 分钟
 K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`quality.warnings` 附 `mixed-interval`。
+**逐点有限性校验（2026-12-06 补，V3.1 P1-01）**：`price` 必须是有限数、`volume` 为 `null` 或有限数——
+非有限的点在引擎出口组装处丢弃（`NaN`/`Infinity` 不进 `points`）；全无合法点的序列按 `invalid_data`
+失败处理（不交付空壳序列冒充成功）。时间升序去重与「假时间不归一」沿用 OHLCBar 同款纪律。
 
 ### OHLCBar（数据侧已实现：指数日线，2026-12-05；界面与 MCP 属 B）
 `{timestamp, open, high, low, close, volume, adjustment, interval, session}`。A 阶段数据侧的取值约定：`timestamp` = 交易日的 UTC 零点（只表示日期，不是交易时刻；`tradingDate` 由服务层按市场时区另算）；`interval` 恒 `1d`、`session` 恒 `regular`、`adjustment` 恒 `none`（指数无复权，请求不带 qfq）；`volume` 单位：A 股 = 股（腾讯是手，×100，与新浪同日逐根核对一致）、港股 = 港元成交额、美股 = 股；任一价格缺失或非有限数的行丢弃，升序去重；假日期（如 `2026-02-30`）丢弃——`Date.UTC` 会把它悄悄滚成别的日子；成交量为负 → `null`（不是真数据）。`providerTimestamp` = 末根交易日的 UTC 零点（只表示日期；只来自上游时间字段，不拿取数时刻冒充），`freshness` 恒 `live`——序列已死（末根距今超过 16 个自然日）在提供方就被 `stale-time` 拒掉，走回退或 last-good。腾讯行序是 `[日期, 开, 收, 高, 低, 量]`（第 2 位是收盘）。`adjustment`
@@ -143,9 +147,15 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 `NewsItem {id, providerId, publishedAt, title, summary, url, importance, tags}`——文本是不可信数据；
 真实时间未知不伪造（`publishedAt: null`）；`url` 空或不属许可域 → 渲染层禁用跳转；去重 ID = provider +
 上游 code（有则用）否则规范文本 hash；跨源保留 `providerId` 署名。
-`NewsPage {items, cursor:{providerId, queryHash, opaque}, hasMore}`——**游标只在同 provider + 同 queryHash
-+ 同 generation 下可用**；源切换、换凭据、重开代际后一律从首屏重来（旧草案把金十游标喂给东财 `sortEnd`
-是被白名单挡住的真 bug，本契约直接在类型上禁止）。
+`NewsPage {items, hasMore, cursor: string|null}`（2026-12-06 修订，ADR D17，取代「cursor 为
+`{providerId, queryHash, opaque}` 对象」的旧草案）——`news.feed` 的 `MarketResult.data` 形状即
+`{items, hasMore, cursor, reset?}`；`cursor` 是**服务层铸造的不透明续页句柄**：≤64 字符、字符集
+`[0-9A-Za-z._:-]`，不是上游 token（上游 `sortEnd` 等只存在服务端绑定里，不出引擎）。句柄在服务端绑定
+{provider, capability, 规范化过滤条件 queryHash, generation, 到期时刻}；**只在同 provider + 同 queryHash
++ 同 generation 下可用**，源切换、换凭据、重开代际后一律从首屏重来（旧草案把金十游标喂给东财 `sortEnd`
+是被白名单挡住的真 bug，本契约在服务端绑定上禁止）。句柄注册表有界：≤128 条、单条 TTL 30 分钟、LRU
+淘汰；`clearCache()` 同步清空注册表；陌生、过期或被淘汰的句柄**不报错**，返回新首屏并带 `reset:true`，
+消费端据此清掉旧列表重新渲染。`hasMore:false` 时不交付句柄（`cursor:null`）。
 
 ### 时间、单位、涨跌幅总口径
 - 引擎内部时间一律 epoch ms UTC；`tradingDate` 是 `YYYY-MM-DD`，属资产目录声明的市场时区。
@@ -160,6 +170,10 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
   实时性由 `freshness`（`delayed` + 警告 `old-provider-time`）表达，不计瞬败。深度窗并入的 320 根 m5 本来就跨 7–9 个自然日，
   不能逐点卡年龄（独立审查 B-02：旧守卫让 A 股 4h/1d 分时系统性失败并回退烧金十配额；复审 B2-01：「最新一点必须在 48h 内」
   让休市后的第一个清晨整体失败，三源同病）。
+  **报价单点的离群守卫与序列口径对齐**（2026-12-06 补，ADR D30）：单条报价的时间戳守卫
+  `quoteMaxAgeMs` 从 7 个自然日放宽到与序列一致的 **16 个自然日**——超长假（春节 8 天等）尾段上游返回的
+  最近收盘报价是合法降级数据，旧 7 日口径会把整行丢弃呈错误态（V3.1 M10 残留；分时/日K 序列的 16 日口径
+  已于独立审查 B-02/B2-01 落地，单点报价同病同治）。超 16 日的报价仍 `stale-time` 拒绝。
 
 ### MarketResult&lt;T&gt;
 `{data:T|null, source:{providerId, fallbackFrom:[], fieldSources?}, timing:{fetchedAt, providerTimestamp, tradingDate}, quality:{status, freshness, marketStatus, missingFields[], warnings[]}, error:{code, message, retryAt?}|null, generation}`
