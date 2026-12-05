@@ -5350,6 +5350,279 @@ function handleAutoCompactConfig(req, wc) {
     respond({ ok: false, error: e.message });
   }
 }
+/* ---------- market settings (D07′，specs/market-settings-panel.md §2/§3)：行情配置的主进程桥 ----------
+ * 配置与状态落在运行目录 market-config.json / market-status.json（与 ext-open-request.json 同一 HERE），
+ * 与行情扩展共一把锁 market-config.json.lock（§2.2：独占创建写 pid，异步重试等待，残留按 mtime 判）。
+ * 深度校验归行情扩展；这里只做浅校验与「文件里的值叠在默认值上」的回显，不认识的键不回显也不删。 */
+const MARKET_CFG_NAME = "market-config.json";
+const MARKET_STATUS_NAME = "market-status.json";
+const MARKET_LOCK_NAME = "market-config.json.lock";
+const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
+const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
+const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "hidden"], market_color_mode: ["cn", "intl"] };
+const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
+function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
+async function zuMarketAcquireLock(opts) {
+  const waitMs = opts && opts.waitMs !== undefined ? opts.waitMs : 2000;
+  const staleMs = opts && opts.staleMs !== undefined ? opts.staleMs : 10000;
+  const retryMs = opts && opts.retryMs !== undefined ? opts.retryMs : 25;
+  const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    let conflict = false;
+    try {
+      fs.writeFileSync(lockPath, String(process.pid), { flag: "wx" });   // 独占创建，内容恰是本进程 pid
+      return { ok: true };
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw e;   // 目录缺失等真错误不当竞争吞掉
+      conflict = true;
+    }
+    if (conflict) {
+      let stale = false;
+      try { stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
+      if (stale) { try { fs.unlinkSync(lockPath); } catch (e2) { } }   // 残留锁：删掉后下一轮重取
+    }
+    if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
+    await zuMarketSleep(retryMs);
+  }
+}
+async function zuMarketWithLock(dir, fn, opts) {
+  const got = await zuMarketAcquireLock(Object.assign({ dir: dir }, opts || {}));
+  if (!got.ok) return got;
+  try {
+    return { ok: true, value: await fn() };
+  } finally {
+    try { fs.unlinkSync(path.join(dir, MARKET_LOCK_NAME)); } catch (e) { }   // 被外部删掉也算放掉
+  }
+}
+/* patch 浅校验（扩展归一化的子集，§3）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。 */
+function zuMarketValidatePatch(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, status: "invalid-input", error: "patch must be an object" };
+  const known = MARKET_BOOL_KEYS.concat(["market_chip_instrument", "market_chip_mode", "market_color_mode",
+    "market_refresh_base_seconds", "market_providers", "market_routes", "market_watchlist"]);
+  const invalidKeys = Object.keys(patch).filter((k) => known.indexOf(k) < 0);
+  if (invalidKeys.length) return { ok: false, status: "invalid-input", error: "unknown market config keys", invalidKeys: invalidKeys };
+  const bad = [];
+  for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined && typeof patch[k] !== "boolean") bad.push(k);
+  for (const k of Object.keys(MARKET_ENUM_KEYS)) {
+    if (patch[k] !== undefined && (typeof patch[k] !== "string" || MARKET_ENUM_KEYS[k].indexOf(patch[k]) < 0)) bad.push(k);
+  }
+  if (patch.market_refresh_base_seconds !== undefined &&
+      (typeof patch.market_refresh_base_seconds !== "number" || !Number.isFinite(patch.market_refresh_base_seconds) ||
+       patch.market_refresh_base_seconds < 30 || patch.market_refresh_base_seconds > 120)) bad.push("market_refresh_base_seconds");
+  if (patch.market_chip_instrument !== undefined && typeof patch.market_chip_instrument !== "string") bad.push("market_chip_instrument");
+  if (patch.market_providers !== undefined) {
+    const prov = patch.market_providers;
+    let badProv = !prov || typeof prov !== "object" || Array.isArray(prov);
+    if (!badProv) {
+      for (const id of Object.keys(prov)) {
+        const v = prov[id];
+        if (MARKET_PROVIDER_IDS.indexOf(id) < 0 || !v || typeof v !== "object" || Array.isArray(v) || typeof v.enabled !== "boolean") { badProv = true; break; }
+      }
+    }
+    if (badProv) bad.push("market_providers");
+  }
+  for (const k of ["market_routes", "market_watchlist"]) {
+    if (patch[k] !== undefined && (!patch[k] || typeof patch[k] !== "object" || Array.isArray(patch[k]))) bad.push(k);
+  }
+  if (bad.length) return { ok: false, status: "invalid-input", error: "invalid market config keys: " + bad.join(","), keys: bad };
+  return null;
+}
+/* 回显归一（§3「文件里的值叠在默认值上」，口径随扩展 normalizeMarketConfig）：缺键/非法回默认；
+ * market_providers / market_routes / market_watchlist 容忍 JSON 字符串形态（兼容期）。 */
+function zuMarketNormalizeConfig(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const boolKey = (k, dflt) => (typeof src[k] === "boolean" ? src[k] : dflt);
+  const strKey = (k, dflt) => (typeof src[k] === "string" && src[k] ? src[k] : dflt);
+  const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
+  const objKey = (k, dflt) => {
+    let v = src[k];
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { return dflt; } }
+    return v && typeof v === "object" && !Array.isArray(v) ? v : dflt;
+  };
+  const providers = {};
+  for (const id of MARKET_PROVIDER_IDS) providers[id] = { enabled: false };   // 四源默认全关（准入用户不可改，归扩展）
+  const provRaw = objKey("market_providers", null);
+  if (provRaw) {
+    for (const id of MARKET_PROVIDER_IDS) {
+      const v = provRaw[id];
+      if (v && typeof v === "object" && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
+    }
+  }
+  const refresh = (() => {
+    let v = src.market_refresh_base_seconds;
+    if (v === undefined || v === null || v === "") return 30;
+    v = typeof v === "number" ? v : Number(v);
+    if (!Number.isFinite(v)) return 30;
+    return Math.min(120, Math.max(30, v));   // 范围与扩展侧同款钳 [30,120]
+  })();
+  return {
+    market_enabled: boolKey("market_enabled", false),
+    market_nav_enabled: boolKey("market_nav_enabled", true),
+    market_chip_enabled: boolKey("market_chip_enabled", true),
+    market_chip_instrument: strKey("market_chip_instrument", "commodity:spot:XAUUSD"),
+    market_chip_mode: enumKey("market_chip_mode", "fixed"),
+    market_color_mode: enumKey("market_color_mode", "cn"),
+    market_refresh_base_seconds: refresh,
+    market_providers: providers,
+    market_routes: objKey("market_routes", {}),
+    market_watchlist: objKey("market_watchlist", { version: 1, items: [], highFreq: [], groups: {} }),
+    market_mcp_enabled: boolKey("market_mcp_enabled", false),
+  };
+}
+function zuMarketLoadRaw(dir) {
+  let text;
+  try { text = fs.readFileSync(zuMarketCfgPath(dir), "utf8"); } catch (e) { return { exists: false, corrupt: false, raw: null }; }
+  try {
+    const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+    return { exists: true, corrupt: false, raw: raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null };
+  } catch (e) {
+    return { exists: true, corrupt: true, raw: null };
+  }
+}
+function zuMarketRenameCorrupt(dir) {
+  try { fs.renameSync(zuMarketCfgPath(dir), path.join(dir, MARKET_CFG_NAME + ".corrupt-" + Date.now())); } catch (e) { }   // 留证失败也要继续重建
+}
+function zuMarketWriteAtomic(dir, obj) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, ".market-config.tmp." + process.pid + "." + Date.now());
+  fs.writeFileSync(tmpPath, JSON.stringify(obj), "utf8");
+  fs.renameSync(tmpPath, zuMarketCfgPath(dir));
+}
+function zuMarketReadConfig(dir) {
+  const loaded = zuMarketLoadRaw(dir);
+  return { config: zuMarketNormalizeConfig(loaded.raw), exists: loaded.exists, corrupt: loaded.corrupt };
+}
+/* 写入（§3）：锁内 读 → 合并 → 原子替换；坏文件先改名留证（§2.1）；文件里不认识的键原样保留。 */
+function zuMarketApplyPatch(dir, patch) {
+  return zuMarketWithLock(dir, () => {
+    const loaded = zuMarketLoadRaw(dir);
+    if (loaded.corrupt) zuMarketRenameCorrupt(dir);
+    const out = Object.assign({}, loaded.raw || {});
+    for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined) out[k] = patch[k];
+    if (patch.market_chip_instrument !== undefined) out.market_chip_instrument = patch.market_chip_instrument;
+    if (patch.market_chip_mode !== undefined) out.market_chip_mode = patch.market_chip_mode;
+    if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
+    if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
+    if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
+    if (patch.market_watchlist !== undefined) out.market_watchlist = patch.market_watchlist;
+    if (patch.market_providers) {
+      let prov = out.market_providers;
+      if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
+      prov = prov && typeof prov === "object" && !Array.isArray(prov) ? Object.assign({}, prov) : {};
+      for (const id of Object.keys(patch.market_providers)) prov[id] = { enabled: patch.market_providers[id].enabled };   // 补丁按源合并（§3）
+      out.market_providers = prov;
+    }
+    out.version = 1;
+    zuMarketWriteAtomic(dir, out);
+    return { config: zuMarketNormalizeConfig(out) };
+  });
+}
+function zuMarketResetConfig(dir) {
+  return zuMarketWithLock(dir, () => {
+    const loaded = zuMarketLoadRaw(dir);
+    if (loaded.corrupt) zuMarketRenameCorrupt(dir);
+    const out = { version: 1 };
+    zuMarketWriteAtomic(dir, out);
+    return { config: zuMarketNormalizeConfig(out) };
+  });
+}
+/* 状态文件（§2.3）只读：statusAt 取文件 mtime；pid 存活按 process.kill(pid,0)（ESRCH 死 / EPERM 活）；
+ * 文件缺失或解析失败三值全 null，不当 0 假值。 */
+function zuMarketPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
+}
+function zuMarketReadStatus(dir) {
+  let st = null, mtime = null;
+  try {
+    const fp = path.join(dir, MARKET_STATUS_NAME);
+    mtime = fs.statSync(fp).mtimeMs;
+    st = JSON.parse(fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, ""));
+  } catch (e) { return { status: null, statusAt: null, statusAlive: null }; }
+  if (!st || typeof st !== "object" || Array.isArray(st)) return { status: null, statusAt: null, statusAlive: null };
+  return { status: st, statusAt: mtime, statusAlive: zuMarketPidAlive(st.pid) };
+}
+/* 三个动作（§3）：信任门与 resmon 同款（主窗 + 本地页）。主进程是冷文件：旧主进程上这些动作
+ * 落到 pollPluginRequests 末尾的未知动作兜底回执 {ok:false,error:"unknown action: …"}。 */
+async function handleMarketSettingsRequest(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;
+  const a = req.action;
+  if (a === "market-config-get") {
+    const cfg = zuMarketReadConfig(HERE);
+    const st = zuMarketReadStatus(HERE);
+    reply({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive });
+    return;
+  }
+  if (a === "market-config-set") {
+    const invalid = zuMarketValidatePatch(req.patch);
+    if (invalid) { reply(invalid); return; }
+    try {
+      const r = await zuMarketApplyPatch(HERE, req.patch);
+      if (!r.ok) { reply(r); return; }   // 锁被占：{ok:false,error:{code:"busy"}} 原样回
+      reply({ ok: true, config: r.value.config });
+      zuMarketPushFrame();   // 写路径主动推送（§7 场景 7）：别处打开的面板不用等文件事件
+    } catch (e) {
+      LOG("market-config-set failed:", e.message);
+      reply({ ok: false, error: (e && e.message) || "market config write failed" });
+    }
+    return;
+  }
+  if (a === "market-config-reset") {
+    try {
+      const r = await zuMarketResetConfig(HERE);
+      if (!r.ok) { reply(r); return; }
+      reply({ ok: true, config: r.value.config });
+      zuMarketPushFrame();
+    } catch (e) {
+      LOG("market-config-reset failed:", e.message);
+      reply({ ok: false, error: (e && e.message) || "market config write failed" });
+    }
+    return;
+  }
+  reply({ ok: false, error: "unknown market action" });
+}
+/* 目录监听 → 推送（§3）：market-config.json / market-status.json 变化去抖一帧，推给全部受信窗口。
+ * 监听目录本身（原子替换是同目录 rename，盯文件描述符会漏事件）；错误关掉慢重试，监听器只建一份。 */
+let zuMarketWatcher = null;
+let zuMarketWatchTimer = null;
+let zuMarketWatchRetryTimer = null;
+function zuMarketPushFrame() {
+  if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }   // 主动推送取代在途去抖
+  const cfg = zuMarketReadConfig(HERE);
+  const st = zuMarketReadStatus(HERE);
+  const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, at: Date.now() } };
+  for (const wc of webContents.getAllWebContents()) pushOnce(wc, frame);
+}
+function zuMarketWatchStart() {
+  if (zuMarketWatcher) return;
+  try {
+    zuMarketWatcher = fs.watch(HERE, (_ev, name) => {
+      /* 原子替换的 rename 事件在有的平台只报临时文件名，一并放行（那正是配置写入本身） */
+      if (name && name !== MARKET_CFG_NAME && name !== MARKET_STATUS_NAME && String(name).indexOf(".market-config.tmp.") !== 0) return;
+      if (zuMarketWatchTimer) return;   // 去抖窗口内的后续事件合并成一帧
+      zuMarketWatchTimer = setTimeout(zuMarketPushFrame, MARKET_WATCH_MS);
+      if (zuMarketWatchTimer && typeof zuMarketWatchTimer.unref === "function") zuMarketWatchTimer.unref();
+    });
+    zuMarketWatcher.on("error", () => { zuMarketWatchStop(); zuMarketWatchRetry(); });   // 目录暂删/EMFILE 等一律关掉慢重试
+  } catch (e) {
+    zuMarketWatcher = null;
+    zuMarketWatchRetry();
+  }
+}
+function zuMarketWatchRetry() {
+  if (zuMarketWatchRetryTimer) return;
+  zuMarketWatchRetryTimer = setTimeout(() => { zuMarketWatchRetryTimer = null; zuMarketWatchStart(); }, 5000);
+  if (zuMarketWatchRetryTimer && typeof zuMarketWatchRetryTimer.unref === "function") zuMarketWatchRetryTimer.unref();
+}
+function zuMarketWatchStop() {
+  if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }
+  if (zuMarketWatcher) { try { zuMarketWatcher.close(); } catch (e) { } zuMarketWatcher = null; }
+}
+/* end market settings */
+zuMarketWatchStart();   // 随主进程启动建一次；退出由 disposePluginOnQuit 释放
 /* 确定性历史行的数据库富文本（v75）：渲染端只从 turn 容器拿到 DOM turn id，
  * 桥接数据里没有首字延迟/分段/峰值/累计等字段，拼不出模型时代那行统计；这里按
  * turn 身份一次性查库（token_rate.py --turn --session --turn-id，纯文本），把结果
@@ -5956,6 +6229,8 @@ async function pollPluginRequests() {
           handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，九视图子动作在 handleUsageDetailRequest 内逐个校验
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
+        } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线，specs/market-settings-panel.md §3）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
+          handleMarketSettingsRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {
@@ -6251,6 +6526,7 @@ function disposePluginOnQuit() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
+  zuMarketWatchStop();   // 行情设置目录监听随退出释放（specs/market-settings-panel.md §3）
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
   clearTimeout(gitWatchTimer);   // v433：git watch 链与其它监听器同款归属清理（进程将退，防御性对称）
   for (const list of gitWatchers.values()) for (const w of list) { try { w.close(); } catch (e) { } }
