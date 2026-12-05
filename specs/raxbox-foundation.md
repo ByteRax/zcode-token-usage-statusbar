@@ -84,7 +84,7 @@ force push、改保护。基线失败定责先于重构：两树同环境复现�
   （`providerData.rawUsage`，去重键 conversationRequestId+stepSeq）；`zusage → wb_usage` 单向
   可选 import。快照 WB 帧对齐补 `provider_fallback:""`、`scnet_estimate:null`、`remote_*` 恒空。
 
-registry 候选（P03 落地情况：1/2/4 延后至出现真实消费者（P05/P06），3 结构性满足；
+registry 候选（P03 落地情况：1/4 延后至出现真实消费者（P05/P06），2 部分落地、3 结构性满足；
 当前交付=registry 内省层 + resolve_host/host_source 的 follow_agent 显式路由，见上）：
 
 1. 【延后】显式 `HostContext`（`data_host_id` / `agent_id` / 实例与 profile 的 opaque 隔离键）
@@ -126,6 +126,8 @@ P04 契约测试（tests/test_data_contract.py、tests/turn-stats-contract.test.
    保留在 request_stats 输出（标 `generationWindowOutOfRange`、rated 归 0），非钳制值。
 
 P05 引入真实消费者时，以上各点须逐条决策（改产品 or 候选让步），不允许静默带过。
+快照内层键集（wb today/session、zcode today）由 tests/test_dependency_gate.py 门 3 与
+tests/test_data_contract.py 双棘轮精确冻结：新增/删减键须显式登记对账语义，不允许静默漂移。
 
 ## 5. P01 审计结论与基线
 
