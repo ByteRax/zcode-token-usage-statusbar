@@ -8,17 +8,12 @@
     "note": "保守升级阈值：当选测文件占比过高时直接回退 FULL_FALLBACK，避免精细选测失去收益或漏跨族交互"
   },
   "docs_only_allowlist": [
-    "specs/**/*.md",
     "docs/*.md",
     "docs/tour/**",
     "docs/contact/**",
     "docs/fastfetch/**",
     "docs/performance/**",
     "docs/promo/**",
-    ".zcode/rules/*.md",
-    ".zcode/skills/**",
-    ".zcode/agents/**",
-    "AGENTS.md",
     "tests/README.md",
     ".github/SECURITY.md"
   ],
@@ -26,10 +21,9 @@
     "docs/ui/**",
     "docs/rotator-packs/**",
     "docs/promo/icon.webp",
-    ".zcode/rules/repo-workflow.md",
+    "docs/rules/**",
     ".zcode/skills/zcode-github-release/**",
-    "docs/SKILL-INSTALL.md",
-    "specs/ui-design-system.md"
+    "docs/SKILL-INSTALL.md"
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -80,6 +74,10 @@
     "scripts/build_*.py",
     "scripts/check_ui_consistency.py",
     "scripts/ui_consistency_baseline.json",
+    "scripts/check_conventions.py",
+    "scripts/check_agent_docs.py",
+    "scripts/agent_docs_baseline.json",
+    "scripts/check_overlay_version.py",
     "scripts/ui_lab_build.py",
     "tests/helpers/overlay-extract.cjs",
     "tests/helpers/py_test_support.py",
@@ -134,6 +132,7 @@
         "sync_plugin",
         "check_ui_consistency",
         "ui_lab_build",
+        "check_overlay_version",
         "build_mobile_userscript"
       ],
       "node_patterns": [
@@ -757,7 +756,7 @@
       "id": "fam_release_governance_docs",
       "dependency_group": "release_governance",
       "source_globs": [
-        ".zcode/rules/repo-workflow.md",
+        "docs/rules/repo-workflow.md",
         ".zcode/skills/zcode-github-release/**"
       ],
       "required_quick": [],
@@ -880,35 +879,6 @@
       "reason": "单价表同步脚本"
     },
     {
-      "id": "fam_ui_design_spec",
-      "dependency_group": "ui_design_spec",
-      "source_globs": [
-        "specs/ui-design-system.md"
-      ],
-      "required_quick": [
-        "check_ui_consistency",
-        "ui_lab_build"
-      ],
-      "node_patterns": [
-        "tests/ui-lab.test.cjs",
-        "tests/ui-visual-diff.test.cjs",
-        "tests/overlay-ui-tokens.test.cjs",
-        "tests/overlay-ui-token-wraps.test.cjs",
-        "tests/overlay-formatters-golden.test.cjs",
-        "tests/overlay-quota-detail-settings.test.cjs",
-        "tests/overlay-pet-library-ui.test.cjs",
-        "tests/overlay-usage-detail-dialog.test.cjs",
-        "tests/wb-ui-tokens.test.cjs",
-        "tests/extension-ui-tokens.test.cjs"
-      ],
-      "python_patterns": [
-        "tests/test_ui_consistency.py",
-        "tests/test_ui_lab_build.py"
-      ],
-      "allow_empty_patterns": [],
-      "reason": "UI 设计系统规格：§9/§11 登记表被多个契约测试源码级断言"
-    },
-    {
       "id": "fam_helper_pill_theme",
       "dependency_group": "helper_pill_theme",
       "source_globs": [
@@ -925,6 +895,30 @@
       ],
       "allow_empty_patterns": [],
       "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+    },
+    {
+      "id": "fam_agent_docs",
+      "dependency_group": "agent_docs",
+      "source_globs": [
+        "AGENTS.md",
+        "docs/rules/*.md",
+        ".zcode/skills/**",
+        ".zcode/agents/**",
+        "scripts/check_agent_docs.py",
+        "scripts/agent_docs_baseline.json",
+        "scripts/check_conventions.py"
+      ],
+      "required_quick": [
+        "agent_docs",
+        "check_conventions"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_agent_docs.py",
+        "tests/test_check_conventions.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     }
   ]
 }

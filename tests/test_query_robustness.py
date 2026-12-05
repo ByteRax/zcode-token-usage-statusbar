@@ -15,6 +15,7 @@ import io
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -97,6 +98,19 @@ class ScanSessionIdsTests(unittest.TestCase):
         zusage._AGG_CACHE.clear()
         # NULL title 曾 TypeError；现在应正常渲染（空标题）
         self.assertIn("当前会话", zusage.render_current(con))
+
+    def test_render_current_keeps_the_latest_session_when_it_is_idle(self):
+        """30 分钟阈值只判活跃／闲置：唯一会话两小时没动仍被 current 选中，阈值不缩窄选择窗。"""
+        con = self._con()
+        con.execute("insert into session (id, title) values ('s', 'OldSession')")
+        two_hours_ago = int(time.time() * 1000) - 2 * 3600 * 1000
+        con.execute("insert into model_usage (id, session_id, status, started_at, completed_at)"
+                    " values ('r','s','completed',?, ?)", (two_hours_ago - 1000, two_hours_ago))
+        zusage._AGG_CACHE.clear()
+        text = zusage.render_current(con)
+        self.assertIn("OldSession", text)
+        self.assertIn("闲置", text)
+        self.assertNotIn("活跃", text)
 
 
 class SnapshotNullTests(unittest.TestCase):

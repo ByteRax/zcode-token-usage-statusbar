@@ -418,6 +418,7 @@ test("atlasVersion / safePetId / petKeyOf / isPetKey", () => {
   assert.equal(p.isPetKey("acp-"), false);
   assert.equal(p.isPetKey("acp-" + "a".repeat(120)), false, "超键长帽");
   assert.equal(p.isPetKey(42), false);
+  assert.equal(p.isPetKey("native:boba"), false, "库键不含 native:*，不要拿它校验接口键");
 });
 
 test("plan 不变量：parsePetInput/As 输出不含任何 URL；petdex URL 只在 parsePetdexScript 输出", () => {
