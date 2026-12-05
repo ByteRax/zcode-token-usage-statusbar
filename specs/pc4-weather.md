@@ -9,7 +9,7 @@
 - 端点白名单硬门：仅 `geocoding-api.open-meteo.com/v1/search` 与 `api.open-meteo.com/v1/forecast`；HTTPS GET 固定路径+参数白名单；拒绝其他端点/私有目标/非预期 redirect；超时 ≤10s；响应 ≤256KiB；候选 ≤10。
 - 单飞与代际：placeEpoch 随 select/清空/撤权 bump；先清旧快照、abort 在途，旧回包即使成功也丢弃（不采用 newest-any-city）；缓存键 placeId|epoch；天气 1h（now<expiresAt 才新鲜）、地名 ≤7d LRU；失败退避 60s/5m/15m/30m→cap 1h（cancelled/not_found 不进）；手动刷新同走缓存/退避；自动刷新唯一 deadline 定时器（城市+consent+auto+可见才武装；恢复至多一次合格刷新，无补发风暴）。
 - 冷恢复：主进程重启后 weather-get 带 rendererView 城市（无坐标）→ 注册表未命中时按 placeId 重新 search 精确认领（认领不到 `place_gone`）；认领成功把坐标补落盘（store 特权写 `pc4SetWeatherCity`，恰 6 键 placeId/city/admin1/countryCode/latitude/longitude；渲染端 patch 白名单不含 city，view 永无坐标）。
-- 归属：天气页常驻「Weather data by Open-Meteo.com」链接（PC4_WEATHER_ATTRIBUTION）。许可条件（免费层/非商业/CC BY 4.0 署名）发布前复核，不满足则保持手动关闭并报告阻塞。
+- 归属：天气页常驻「Weather data by Open-Meteo.com」链接（PC4_WEATHER_ATTRIBUTION）。**许可复核结论（2026-12-06，open-meteo.com/en/terms 实查）**：免费层限非商业用途、CC BY 4.0 署名（本插件 UI 已常驻归属链接，达标）；限额 600 次/分/10,000 次/日（本插件单飞+1h 缓存，日调用量个位数，无风险）；本插件无订阅/广告，属非商业范畴 ✓。
 
 ## 2. 七类效果与 WMO 映射（registry 逐字）
 

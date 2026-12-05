@@ -610,5 +610,26 @@ class ColdFileDocTests(unittest.TestCase):
         self.assertEqual(set(commands[0].split()), expected)
 
 
+class TestPC4ParityGates(unittest.TestCase):
+    """PC4 Beta 防漂移门（R3-3/R2 流程性复发收口）：corpus 唯一源与 ui-lab 生成物的字节一致
+    门挂进 CI 可达的测试面（check_all 全量必经本文件）。"""
+
+    def test_corpus_unique_source_check(self):
+        # docs/pc4/corpus.json ↔ 05-pet-corpus-data.js / src/pet/16-corpus-data.cjs 逐字节一致
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "build_corpus.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
+
+    def test_ui_lab_generated_parity(self):
+        # docs/ui/ui-lab.html 与 overlay 分片同步（R2/R3 三次流程性红：动 overlay 必须重生成）
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
