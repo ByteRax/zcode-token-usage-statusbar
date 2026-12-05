@@ -212,6 +212,8 @@ var ZU_ICONS = {
   wrench: '<path d="M14 6a6 6 0 0 0-8 8L2 18l4 4 4-4a6 6 0 0 0 8-8l-4 4-4-4z"/>',
   zap: '<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  chartBars: '<path d="M5 20V11m7 9V4m7 16v-6"/>',
+  chartLine: '<path d="m3 17 5-6 4 3 7-9m-4 0h4v4"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',

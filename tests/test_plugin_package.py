@@ -146,15 +146,12 @@ class PluginPackageTests(unittest.TestCase):
         # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
         # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
         # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区，specs/market-settings-panel.md）
-        # 79 = 75 + PC4 Beta 四分片（05-pet-corpus-data 生成数据 / 05-pet-dialogue 选择器与质量门 /
-        # 05-pet-semantics 语义分类器 / 05-pet-companion-core 行为纯核心；docs/pc4/corpus.json
-        # 唯一源经 scripts/build_corpus.py 生成双端数据）
-        # 84 = 79 + PC4 并行批五分片（05-pet-companion-runtime 行为运行时 / 05-pet-companion-stage
-        # 舞台气泡表现 / 05-pet-env-fx 环境 Canvas / 05-pet-ui-companion 陪伴区 / 05-pet-lab-ui 实验室；
-        # 06/08/09/12/13 分片同批 V2 改装）
-        # 82 = 84 − P7 删除 V1 行为双分片（05-pet-behavior-core / 05-pet-behavior-runtime；X14，
+        # 86 = 75 基线 + 05-usage-chart-{core,view}（#710/v636 图表线）+ 05-event-reducer-{core,wire}（S05，
+        # 原 v636 撞号顺延 v644）+ PC4 Beta 九分片（05-pet-{corpus-data,dialogue,semantics,companion-core,
+        # companion-runtime,companion-stage,env-fx,ui-companion,lab-ui}；docs/pc4/corpus.json 唯一源经
+        # scripts/build_corpus.py 生成双端数据）− P7 删除 V1 行为双分片（05-pet-behavior-{core,runtime}，X14，
         # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
-        self.assertEqual(len(parts), 82)
+        self.assertEqual(len(parts), 86)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

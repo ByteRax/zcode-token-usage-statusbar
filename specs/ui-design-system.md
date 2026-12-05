@@ -123,6 +123,7 @@
 - 注册表 `ZU_ICONS`：名字 → 24×24 viewBox 内部片段（线性、`currentColor`、线宽 1.7）。只接受注册名；缺失名回退固定的 `dot` 图标并可被测试断言。
 - 工厂 `zuIcon(name, size, cls)`：输出 `<svg class="zu-ico …" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">`；`cls` 经转义；尺寸阶梯 12 / 14 / 16 / 20。不注入任意 SVG 或属性。
 - 图标按钮必须有独立可访问名称（`aria-label` 或可见文字）；装饰图标 `aria-hidden`。
+- 统计图表使用注册表的柱状与折线图标，按钮名称随语言提供，图标本身不承载操作名称。
 - 例外（保持原样并登记）：品牌 / 特殊填充图标、业务动画、用户皮肤图标、克隆宿主 lucide 的菜单项（`05-project-open-folder.js`）。资源中心 `ZU_RC_ICONS` 收敛为 `ZU_ICONS` 的别名视图，**渲染结果逐字节不变**。
 
 ## 6. 跨端适配

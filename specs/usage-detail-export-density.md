@@ -75,7 +75,7 @@
 ### 3.1 配置落点与兼容
 
 - 键：`localStorage["zusage3.density"]` ∈ `compact | standard | detail`（`zusage3.*` 是显示偏好的现行家：`zusage3.show/cost/lang/theme/barOrder…` 二十余键先例；**行为开关才进 config.json** 的仓库纪律不适用——密度是显示偏好，不动 `config.example.json`）。
-- 读侧归一：缺键 / 非法值 / 旧版本残留值 → `standard`（对齐「显式 false ≠ 缺字段」纪律）。standard = P2 落地后的现状，**缺键即现状**，老用户零 diff。
+- 读侧归一：缺键 / 非法值 / 旧版本残留值 → `standard`（对齐「显式 false ≠ 缺字段」纪律）。缺键仍选择 standard；视觉样式随 [视觉层级规格](stat-tooltip-visual-hierarchy.md) 更新，字段门控与默认明细条数不变。
 - 设置页「显示」分区新增三选一枚举控件（复用既有下拉/分段控件原语）；切换即写 localStorage 并触发当前实例 `render()` 下一帧重画（即时生效）；**不监听 `storage` 事件**（不新增监听器纪律）——多窗口/多分栏不实时互相同步，重开浮层后生效（规格明示，不做跨窗通知）。
 
 ### 3.2 三档在四卡上的呈现（只改「拼哪些行/格与明细切片数」，不改样式体系）
@@ -83,11 +83,11 @@
 | 档 | 呈现规则 |
 |---|---|
 | compact | 隐藏：规模行、耗时行、范围说明行、输入/输出副行（缓存命中率/含思考/构成条）；保留：核心区（总用量/输入/输出）、效率区（速度/费用）、明细表**默认前 3**（模型表与项目明细表同收 3，独立展开仍可看全量）、页脚时间范围、双 Tab、详情入口。宽度/断点/`fitModelNames` 不变 |
-| standard | = 现状（P1 v533 视觉 + P2 KPI 落地形态），逐字节不变 |
-| detail | = standard 全部内容，另加：①副行增显「含缓存写入 N」（`cache_write > 0` 才显示，有值才显示纪律）；②明细表默认前 8；③规模行下新增「趋势 · 分布」两个次级文本链接——点击 = 打开详情弹框并直跳 `trend`/`percentiles` 视图（**按需查询**：卡内不嵌图表、不发任何查询，关闭态零 spawn 与 P3 同款）。无对应 scope 支持（如 turn×trend）时该链接不渲染（中心规格能力探测同款） |
+| standard | 保留完整 P2 KPI、范围说明、构成、明细和现有门控；项目明细默认前 5，模型明细默认前 6，独立展开不变。视觉布局以当前视觉层级规格为准 |
+| detail | = standard 全部内容，另加：①副行增显「含缓存写入 N」（`cache_write > 0` 才显示，有值才显示纪律）；②明细表默认前 8；③规模行下新增「趋势 · 分布」两个次级文本链接——点击后打开详情弹框并直跳 `trend`/`percentiles` 视图，查询按需发起。模型图表独立按[图表规格](stat-model-chart-migration.md)在卡片打开时查询；卡片关闭时不发图表查询。无对应 scope 支持（如 turn×trend）时该链接不渲染（中心规格能力探测同款） |
 
-- **与视觉层级规格不冲突**：密度不触碰字号阶梯（§3 表）、语义组类（`zu-krow-*`）、长值分桶（`turnVBkt`）、四档断点、对比度规则——它只改变「行/格是否进入拼串」与明细切片数；不加新 CSS 类、不扩 UI 棘轮 baseline（`check_ui_consistency.py --check` 零新增指纹是硬验收）。
-- 高度纪律（视觉层级 §6 ≤24px 增量目标）按档独立测量：compact 应低于 standard；detail 的增量行在窄窗随既有行折叠规则收起，不产生横向溢出。
+- **与视觉层级规格不冲突**：密度仍只决定哪些行/格进入拼串及明细切片数；三档共同使用更新后的视觉层级和长值分桶，四档断点与对比度规则保持。不得借视觉调整扩大 compact 隐藏集合、减少 standard/detail 内容或调整各档默认明细条数；不扩 UI 棘轮 baseline（`check_ui_consistency.py --check` 零新增指纹是硬验收）。
+- 高度按档独立测量：compact 应低于 standard；detail 的增量行在窄窗随既有行折叠规则收起，不产生横向溢出。standard 优先通过排列与样式收紧，不隐藏字段换取高度。
 
 ### 3.3 移动端与 WorkBuddy
 
@@ -101,10 +101,10 @@
   2. 导出 = 当前页签已加载行集合；超过 5000 行只导前 5000 行并返回 `truncated: true`，文件内不写注记、由界面提示截断。
   3. 费用关：CSV 列集断言（无费用列）、JSON 无费用键、注记出现。
   4. 密度归一：缺键/`"weird"`/旧值 → standard；三档四卡拼串快照断言（compact 隐藏集合逐卡、detail 新增键有值才显）；`html(d)` 同帧重绘不重复计数。
-  5. detail 的「趋势/分布」链接：点击发对应 action、卡内零查询（spy 计数 0）、关闭态零 spawn；turn scope 无 trend 链接。
+  5. detail 的「趋势/分布」链接：点击发对应 action，未点击时不发趋势或分布查询；模型图表查询按其独立门控进行，卡片关闭态零图表 spawn；turn scope 无 trend 链接。
   6. `check_ui_consistency.py --check` 零新增指纹；三档下 `statResponsiveCore()` 输出不变；阶梯断言不回归。
   7. 导出纯在渲染端完成（无独立 IPC action 与 Python 导出分支），覆盖 `05-usage-detail-export.js` 纯函数与弹框导出单测。
-- 真实 Chromium：三档 × 深/浅 × 14/17/20px × 320–900 宽，四卡高度记录（compact < standard；detail 增量 ≤24px 目标同视觉层级 §6）；非目标 UI（tools 卡、速度卡、额度 chip）零差异。
+- 真实 Chromium：三档 × 深/浅 × 14/17/20px × 320–900 宽，四卡高度记录（compact < standard，detail 与原同档逐项对照）；对照字段、默认条数与完整值可达性；非目标 UI（tools 卡、速度卡、额度 chip）零差异。
 - 实机：导出文件在真实 Excel/Numbers 打开无公式执行、中文不乱码（BOM 验证）；密度切换即时生效、重开浮层保持；Electron 真机未执行标 NOT_VERIFIED。
 
 ## 5. 不做清单（出现即违规）

@@ -42,12 +42,23 @@
     if (from != null && to != null && from >= to) return null;
     if (from != null) parts.push("from:" + from);
     if (to != null) parts.push("to:" + to);
+    if (filters.chartRange != null && typeof filters.chartRange !== "boolean") return null;
+    if (filters.chartRange) parts.push("chartRange:true");
     var q = zuUdCleanText(filters.q);
     if (q.length > 120) return null;
     if (q) parts.push("q:" + JSON.stringify(q));
     var model = zuUdCleanText(filters.model);
     if (model.length > 120) return null;
     if (model) parts.push("model:" + JSON.stringify(model));
+    /* v642.3（review F-R1-01）：source 进缓存键（"unknown" 是合法筛选值，与 Python
+     * _ud_q_frag 的 NULL/空串双匹配同语义） */
+    for (var i = 0; i < 3; i++) {
+      var key = i === 0 ? "provider" : i === 1 ? "agent" : "source", raw = filters[key];
+      if (raw != null && typeof raw !== "string") return null;
+      var exact = zuUdCleanText(raw);
+      if (exact.length > 120) return null;
+      if (exact) parts.push(key + ":" + JSON.stringify(exact));
+    }
     if (filters.sort != null && filters.sort !== "") {
       if (typeof filters.sort !== "string") return null;
       parts.push("sort:" + filters.sort);
@@ -60,15 +71,25 @@
     if (ZU_UD_SCOPES.indexOf(kind) < 0) return null;
     var sid = zuUdCleanText(scope.sessionId);
     if ((kind === "turn" || kind === "session") ? !ZU_UD_SID_RE.test(sid) : sid !== "") return null;
-    var dir = zuUdCleanText(scope.directory);
+    var exactPath = scope.chartProjectExact === true;
+    if (Object.prototype.hasOwnProperty.call(scope, "chartProjectExact") && (!exactPath || kind !== "project")) return null;
+    var dir = exactPath ? (typeof scope.directory === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(scope.directory) ? scope.directory : null) : zuUdCleanText(scope.directory);
+    if (dir === null) return null;
     if (dir ? kind !== "project" || zuUdUtf8Len(dir) > 1024 : kind === "project") return null;   // 1024 UTF-8 字节，与主进程/规格 §10 同口径（A09-F4：512 字符帽对 CJK 过松，会主进程 bad_request 而本地放行）
+    if (exactPath) { try { encodeURIComponent(dir); } catch (e) { return null; } }
     var pid = zuUdCleanText(scope.projectId);
     if (pid && (kind !== "project" || pid.length > 120)) return null;
+    if (exactPath && !ZU_UD_SID_RE.test(pid)) return null;
     var out = { kind: kind };
     if (sid) out.sessionId = sid;
     if (dir) out.directory = dir;
     if (pid) out.projectId = pid;
+    if (exactPath) out.chartProjectExact = true;
     if (kind === "turn" && zuUdIsFiniteNum(scope.turnEndedMs) && scope.turnEndedMs > 0) out.turnEndedMs = Math.floor(scope.turnEndedMs);
+    if (scope.chartTurnId != null) {
+      if (kind !== "turn" || typeof scope.chartTurnId !== "string" || !ZU_UD_SID_RE.test(scope.chartTurnId)) return null;
+      out.chartTurnId = scope.chartTurnId;
+    }
     return out;
   }
   /* 构造规格请求对象（usage-detail-query.md §1.1）；任一非法 → null。requestId = "zusage-<gen>-<seq>"，
@@ -86,8 +107,17 @@
     var filtersOut = {};
     if (filters.fromMs != null) filtersOut.fromMs = Math.round(filters.fromMs);
     if (filters.toMs != null) filtersOut.toMs = Math.round(filters.toMs);
+    if (filters.chartRange) {
+      if (view !== "requests") return null;
+      filtersOut.chartRange = true;
+    }
+    if (scopeNorm.chartTurnId && (view !== "requests" || !filtersOut.chartRange)) return null;
     if (zuUdCleanText(filters.q)) filtersOut.q = zuUdCleanText(filters.q);
     if (zuUdCleanText(filters.model)) filtersOut.model = zuUdCleanText(filters.model);
+    if (zuUdCleanText(filters.provider)) filtersOut.provider = zuUdCleanText(filters.provider);
+    if (zuUdCleanText(filters.agent)) filtersOut.agent = zuUdCleanText(filters.agent);
+    if (zuUdCleanText(filters.source)) filtersOut.source = zuUdCleanText(filters.source);
+    if (view !== "requests" && (filtersOut.provider || filtersOut.agent || filtersOut.source)) return null;
     if (sort) filtersOut.sort = sort;
     if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
     if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;

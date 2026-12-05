@@ -788,6 +788,13 @@ test('pack view dialog: view buttons precede checkboxes, dialog lists deduped ph
   assert.ok(html.indexOf('内置词包与排程预设') > 0 && html.indexOf('16 个内置词包') < 0, 'section caption no longer hardcodes the old pack count');
   const firstItem = html.slice(html.indexOf('zu-rot-pack-item'));
   assert.ok(firstItem.indexOf('zu-rot-pack-cb') < firstItem.indexOf('zu-rot-pack-view'), 'view button follows the pack title (right side)');
+  // v651 徽标口径=查看弹框去重数：coding zh 13 条直加、去重且仅字符串条目后 10（3 条 {tps} 加权条目不列）
+  assert.equal((firstItem.match(/<small>(\d+)<\/small>/) || [])[1], '10', 'badge matches the deduped dialog count (never the per-phase sum)');
+  // 去重行为锁（M4 变异防守）：跨相重复短语只计一次——synthetic 包 5 条直加、去重后 4；删 indexOf 去重本断言变 5 红
+  vm.runInContext('zuRotRegisterExtraPacks([{ id: "duppack", label: { zh: "重复包", en: "Dup" }, phrases: { zh: { thinking: ["重复句A", "独有B"], running: ["重复句A", "独有C"], long: ["独有D"] } } }])', ctx);
+  const gridAfterDup = vm.runInContext('zuRotatorSectionHtml(true)', ctx);
+  const dupItem = gridAfterDup.slice(gridAfterDup.indexOf('data-pack="duppack"'));
+  assert.equal((dupItem.match(/<small>(\d+)<\/small>/) || [])[1], '4', 'badge counts cross-phase duplicate phrases once (dedup is observable)');
 
   // 打开 coding 包：界面语言 zh → 该语言三相同池去重平铺。弹框只列字符串条目（带权重的 { text, weight }
   // 对象条目既有逻辑就不列），zh 13 条里 3 条是对象（三相各一条 {tps}）→ 10 条
@@ -2025,11 +2032,11 @@ test('rule 30 archive docs/rotator-packs/extra-packs.json: parseable, the 15 ret
   });
   assert.equal(arch.packs.slice(0, 15).reduce((n, p) => n + count(p), 0), 2766, 'every retired phrase entry is archived');
   assert.equal(count(arch.packs[15]), 170, 'the pre-slimming coding pack is archived whole (zh 88 + en 82)');
-  assert.deepEqual(arch.packs[15].label, { zh: '写代码日常（瘦身前完整版）', en: 'Coding (pre-slimming full)' });
+  assert.deepEqual(arch.packs[15].label, { zh: '写代码日常', en: 'Coding (pre-slimming full)' });
   // 逐字锁：规范化 JSON 的 SHA-256（导出时对瘦身前 d2adf4a 的原数组同法计算）。前 15 个退役包的锁随归档
   // 内容更新（chairman-mao 2026-12-05 增补语录），向尾部追加新包仍不动它们
   assert.equal(sha256(JSON.stringify(arch.packs.slice(0, 15))), '8c0f989bc08b212ec9a08952df3e173061d9f8b1fdfcd8d3873b40daff6cae7b', 'the 15 retired packs match the export byte for byte');
-  assert.equal(sha256(JSON.stringify(arch.packs)), 'ffd9118793429f48d830fdb6a6d88db1691c6b93170bb0d949be68168fd662c6', 'archive data matches the export byte for byte');
+  assert.equal(sha256(JSON.stringify(arch.packs)), '4fef512fd381f11947598d1b50b49841b5534d8d6dcb76b68ad412801cd8a9d9', 'archive data matches the export byte for byte');
   // 保留版 26 条全部在档：22 条逐字取自瘦身前的 coding 包，另 4 条 {tps}（中英 thinking / running 各一）逐字取自原摸鱼包
   const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object'
     ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
@@ -2167,6 +2174,27 @@ test('extra packs: strict per-pack validation, builtin wins on id clash, registr
   assert.deepEqual(j('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})'), ['deepseek', 'slacking']);
   assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.ext;}).map(function(m){return m.id;})'), ['deepseek', 'slacking'], 'META tail entries flagged ext');
   assert.deepEqual(j('zuRotRegisterExtraPacks(__good)'), [], 'registration is idempotent');
+
+  // 同 id 新数据对象（2026-12-06 修）：换引用替换而非按 id 跳过——boot gate 先登记旧 store 再 fetch 的
+  // 更新链依赖这里，否则登记表永久锁死在旧版（specs/rotator-extra-packs.md 登记与启用）。
+  // 用独立 id replaceme，不改 deepseek 夹具数据（原断言仍依赖它）
+  env.ctx.__good2 = [extraPack('replaceme')];
+  vm.runInContext('rotatorCfg.enabledPacks = ["coding", "deepseek", "replaceme"];', env.ctx);
+  vm.runInContext('__good2[0].phrases.zh.running = ["新版短语 replaceme"];', env.ctx);
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), ['replaceme'], 'first registration of a new id lands');
+  env.ctx.__good2 = [extraPack('replaceme')];   // 宿主侧生成全新对象（VM 上下文里没有 extraPack）
+  vm.runInContext('__good2[0].phrases.zh.running = ["再版短语 replaceme"];', env.ctx);
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), ['replaceme'], 'same id with fresh data is replaced, not skipped');
+  assert.deepEqual(j('ZU_ROTATOR_PACK_BY_ID.replaceme.phrases.zh.running'), ['再版短语 replaceme'], 'registry holds the replaced data');
+  assert.deepEqual(j('getMergedPhrasePool("running", "zh", new Date()).some(function(p){return p.text === "再版短语 replaceme";})'), true, 'merged pool serves the replaced data immediately');
+  assert.deepEqual(j('getMergedPhrasePool("running", "zh", new Date()).filter(function(p){return p.pack === "replaceme";}).length'), 1, 'replaced pack contributes once, no duplicate rows');
+  assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.ext;}).map(function(m){return m.id;})'), ['deepseek', 'slacking', 'replaceme'], 'replacement does not duplicate META entries');
+  // 同 id 仅 label 变化（2026-12-06 改名场景）：替换分支回写 META，清单与弹框标题本代内即显新名
+  env.ctx.__good2 = [extraPack('replaceme')];
+  vm.runInContext('__good2[0].label.zh = "改名后的词包";', env.ctx);
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), ['replaceme'], 'label-only change still replaces');
+  assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.id === "replaceme";})[0].zh'), '改名后的词包', 'replacement writes the META label back');
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), [], 'same-reference replay after label replacement stays idempotent');
 
   vm.runInContext('rotatorCfg.enabledPacks = ["coding", "deepseek"];', env.ctx);
   const pool = j('getMergedPhrasePool("running", "zh", new Date())');
@@ -2338,12 +2366,14 @@ test('extra packs boot gate: TTL-fresh remote and import stores skip the downloa
   const freshImport = mk({ at: NOW0 - 3600 * 1000, src: 'import', packs }, 'fresh import');
   const staleRemote = mk({ at: NOW0 - 8 * 24 * 3600 * 1000, src: 'remote', packs }, 'stale remote');
   const none = mk(null, 'missing store');
+  // M5 变异防守：3 天前的缓存在 1 天 TTL 下必须判 stale 触发 fetch（TTL 漂回 7 天会判 fresh 不拉，本用例即红）
+  const staleAt3d = mk({ at: NOW0 - 3 * 24 * 3600 * 1000, src: 'remote', packs }, 'stale at 3d under 1d ttl');
   for (const c of [freshRemote, freshImport]) {
     await new Promise(r => setImmediate(r));
     assert.equal(c.calls(), 0, c.src + ' store within gate: no download');
     assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, c.src + ' packs registered from cache');
   }
-  for (const c of [staleRemote, none]) {
+  for (const c of [staleRemote, staleAt3d, none]) {
     await new Promise(r => setImmediate(r));
     assert.equal(c.calls(), 1, c.src + ': fetched once at boot');
     assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, 'arrival registered');

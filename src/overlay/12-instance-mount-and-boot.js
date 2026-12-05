@@ -1576,6 +1576,7 @@
       if (arcBodyDlg) arcBodyDlg.remove();   // v619：记录弹框挂 body（逃面板 transform 困局），dispose 只摘**本实例**的（按令牌，不误删别的窗格的）
       if (typeof arcLogDlgEsc === "function") arcLogDlgEsc(null, false);   // v623：摘掉弹框打开期间挂的 Escape 监听
       subPanel.remove();
+      if (typeof statChartClose === "function") statChartClose();
       tip.remove();
       excBubble.remove();
     }

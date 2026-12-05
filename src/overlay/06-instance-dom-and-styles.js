@@ -496,9 +496,18 @@
      * → v633 自动核销记录弹框三处可读性（12-05 用户要求）：时间含年（2026-12-05 17:49:44）；判定命中与核销成功的事件附目标卡——卡片数据无卡号，按到期时间指认（引擎日志条目新增 ce=选卡到期毫秒，hit 与 ok 都带）；说明标注额度窗口（引擎日志新增 w，恒 "5h"：本功能 reset_type 只用 FIVE_HOUR、周卡是非目标；渲染端 w 缺省按 5 小时额度、week 显周额度）；
      * → v634 自动核销三键默认值改为其实验配置（12-05 用户拍板）：已用阈值 98 改 1、距重置超过 120 改 20、卡到期少于 120 改 2（冷却 10 分与快查 60 秒不变）；只影响未写过配置的新用户与缺键回退，已保存的 config.json 不动；规格 §2 默认列同步
      * → v635 市场行情设置分区（specs/market-settings-panel.md §3/§4）：行情设置从宿主 userConfig 搬到运行目录 market-config.json 后，⚙ 面板新增「市场行情」分区（data 组、资源与性能中心之后；远控页按 mobileMode 隐藏）；新进程级分片 05-market-settings.js（顶层零副作用、无定时器无监听）提供分区 HTML 与点击、change 委托及回填，09 分片面板级委托按 .zu-mkt 根认领（同资源中心模式）；配置与状态的事实源是运行目录 market-config.json 与 market-status.json，渲染端经主进程 market-config-get、set、reset 动作读写（动作名拼法走 pluginRequest 通道，requestHostAction 是 open-ext-view 专用白名单壳不经它；旧主进程动作不存在回 {ok:false,error:"unknown action: …"}，即提示「需要重启 ZCode 后才能在这里改行情设置」，写入同样给出该提示不静默失败）；控件与写入映射=总开关 market_enabled、侧栏入口 market_nav_enabled、芯片开关 market_chip_enabled、样式 market_chip_mode（fixed 或 compact 或 hidden）、涨跌配色 market_color_mode（cn 或 intl）、刷新间隔 market_refresh_base_seconds（30–120，非法回退不写）、四源逐源 market_providers 单源补丁（未准入 admission !== "APPROVED" 禁用并标「未准入」，绝不写准入字段）、MCP 第二道门 market_mcp_enabled、高级路由顺序 JSON 文本框 market_routes（渲染端先验 JSON 对象，主进程再校验）、恢复默认 market-config-reset（行内二次确认，不动凭据）；金十 Token 无输入框，状态行只显示已设置或未设置（凭据只由行情扩展读写）；数据链=分区激活与面板打开时 get 一次（2s 节流）+ 主进程文件变化推 {marketSettings}（00 分片 state 初值认 __zusagePluginState 缓存、01 分片 __zusagePluginUpdate 消费入 state.marketSettings 后调 05 分片 zuMktOnPush 跟进），操作反馈内联显示在本分区（成功 4s 后由下一次同步清掉、失败保留到下一次操作），状态行三种专提示：状态文件缺失或 statusAlive 为 false 显示「行情扩展未运行」、动作不存在显示「需重启」、corrupt 显示「配置损坏，下次保存自动重建」；引擎文案按状态文件 module.state 的真实取值（active / loading / disabled / unsupported）翻译；跨层用例 tests/market-settings-roundtrip.test.cjs（真生产方喂真消费方）锁住主进程、行情扩展、浮层三方接口；致谢卡新增 eacape/zcode-jin10-plugins（「市场行情中心」的移植来源，MIT，按零 npm 依赖重写）
-     * → v636 智能伙伴 Pixel Companion 4.0 Beta 重构（specs/pc4-*.md 五册；工作包第三轮 Review 冻结方案，GOAL 无人值守交付）：V2 单一权威删除 V1 行为链（X01-X14，pc4-goal-work/DELETE_PLAN.md 回填）——删 05-pet-behavior-core/runtime 两分片与 src/pet/08-behavior-config.cjs、09-behavior-store.cjs、10-behavior-service.cjs 旧分片，新增 src/pet/{08-companion-config,09-companion-store,10-companion-coordinator,16-corpus-data} 与 overlay 侧 {companion-core,companion-runtime,companion-stage,corpus-data,dialogue,semantics,env-fx,ui-companion,lab-ui} 九分片；608 条原创双语台词唯一源 docs/pc4/corpus.json 经 scripts/build_corpus.py 生成双端数据片（构建期配额/去重/长度红线门+--check 逐字节）；行为=正交状态纯核心+应用级授予单权威（grant 租约 2s/分类冷却/DND 23:00-06:00 冻结夜窗/优先级仲裁/丢 ack 保守锁），零新增每宠定时器、时间随机全注入；配置唯一权威 companion-config-v2.json（CAS/原子写/0600/一次性 V1 迁移 marker 幂等，Beta 升级重置：城市与权限需重新设置）；天气删 IP 全链改单一手动城市（open-meteo 双域白名单/单飞/退避/撤权即停，环境 Canvas 层预算 30/15fps·粒子 24/64·DPR≤2·backing≤2M·reduced-motion 恒静态）；聊天删自动 AI（本地恒可用走唯一语料，AI 显式发送+每日预算，历史改内存态重启清空）；四区设置中心（伙伴/陪伴/环境/实验室）+互动实验室隔离沙盒+D5 右键菜单；**需完全退出 ZCode 重启生效（inject-main.cjs 冷文件）；首次 V2 启动会一次性迁移并重置 Beta 设置**；对抗审查三轮+旧会话验证线复核收口（pc4-goal-work/evidence/FINAL-EVIDENCE.md），真机隔离实例实证全链（grant 出泡/暂停翻转/说句话/实验室隔离 fetch=0/CPU 空闲 p95 较基线 -4.8pp）
+     * → v636 四类统计卡模型图表与排行：按范围聚合、支持指标与维度切换、悬停和请求下钻；保留原字段及统计口径，焦点交互期间暂存刷新（specs/stat-model-chart-migration.md）。
+     * → v637 速度图拆卸窗重入门禁（Usage Inspector 3.0 A0，specs/stat-inspector-3.md 新立）：v636 的窗口 blur 过滤（e.target===window，键盘 tooltip 支持的正确意图）移除了旧链「拆卸 blur→tipBoundaryHide→hideTip→tipFor 置空」对 focusout 重入的意外拦截——innerHTML 拆卸移除聚焦柱时其 blur/focusout 先于节点脱离同步派发（探针实证 target 仍 tip.contains=true），06 的 focusout→zuSpeedChartPick(-1) 重入 drawTip 再设 innerHTML 抛 NotFoundError，v232 键盘切卡信息卡丢失（overlay-pill-theme 基线 2 红）。修复=drawTip 拆卸窗置 tip.__zuInnerSwap 门禁、zuSpeedChartPick 拆卸中丢弃收卡重建（焦点归还链经 focusin 重新对齐悬停段，终态一致）；同批建立 specs/stat-inspector-3.md（对 stat-tooltip-visual-hierarchy §2/§3、stat-kpi-differentiation §2/§3、stat-tooltip-responsive §4、stat-model-chart-migration 图表自动展开/900 宽条款做显式 supersedes）与 ui-lab 生成物同步（v636 未重生成）。
+     * → v638 Usage Inspector 3.0 A1（specs/stat-inspector-3.md 新立，A0 已随 v637 入库）：四类统计卡四行 KPI 布局重构为紧凑 Inspector——核心摘要 .zu-ins-core（总量主数值 + 输入/输出/均速/估价同行键值，长度分桶 turnVBkt 沿用、构成条门控不变）、元信息行 .zu-ins-meta（缓存/思考/规模段 + 范围说明 + 「更多统计」开关，段数组连接消灭悬挂分隔符）、扩展区 .zu-ins-ext（用量/性能/费用/请求四组键值，只消费快照字段零查询，重查询给「在详情查看」指引）、分析壳 .zu-ana（明细/排行/趋势分段 + 全部项目 Projects/Models/Trend 三入口与 Models 明细|排行二态）；T22 首次打开零图表查询（chart 分片只在 rank/trend/modelrank 视图进 DOM，statChartShell/statTrendLinks/statScaleNote 退役）；宽度按分析面取值（概览 540/600/600/760，趋势宽档 680/760/820/900，不再「有图表能力一律 900」）；偏好 zusage3.statAna 按卡类存视图/指标/拆分（无身份），compact 恒明细；D03 截断文案改「展开已加载 N 项」+「在详情查看全部」（不冒充已载全量）；重试/错误行单一来源 statExtGroups；挤杀优先级配合 inject-main v639（chart 档可被挤杀、显式查询保护）
+     * → v639 A2 调度优先级（inject-main.cjs，specs/stat-inspector-3.md §5）：usage-detail 每窗并发到上限时受害者优先取在途 chart 档（__zuUdChart=view==="chart"），显式详情/筛选/翻页不再被图表查询挤杀；全显式/全 chart 维持最早优先；回归 tests/inject-usage-detail.test.cjs 优先级用例（冷文件，完全重启生效）
+     * → v640 A2 图表 DPR 与宿主字体（05-usage-chart-view.js）：backing store=CSS rect×devicePixelRatio（上限 2，取不到 rect 时按现有 backing 尺寸=dpr1 语义），ctx.setTransform 后全部绘制与命中走 CSS 逻辑像素（statChartActivate/statChartPointer 不再乘 device 尺寸比）；轴线/刻度字体取宿主计算样式（canvas font-size=calc(var(--ui-font-size,14px)−3px)，字族继承宿主栈），废止固定 11px sans-serif
+     * → v641 A2 图表选中态（specs/stat-inspector-3.md §5，工作包 D04）：点击画布先选桶（携带命中桶真实半开区间）、点击排行先选组（重复点击取消；「其他」不可选）——chips 行（时段/分组+清除+显式「查看请求」）组合筛选下钻 statChartDrillPicked（真实 scope+桶区间+组身份白名单字段），不再点击即钻；Esc 分层插入 06 keydown 链（statChartEscSelect 清选中先于档位说明/费用/关卡）；选中高亮走既有 highlight 机制粘滞回退；pick 路径一律非强制渲染（焦点/选区在图表内时挂 needsRender）
+     * → v642 A3 指标与来源拆分（specs/stat-inspector-3.md §6）：图表 split 加 source（后端 sourceKey，NULL=unknown，不归并 main_turn——历史归属迁移未授权）；指标加 input/output/cache_read/cache_write/reasoning/bare_input（消费后端 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立标志，不复用 tokensKnown）与 cache_hit（比率非可加不堆叠不占比）；快捷按钮+「更多指标」下拉（data-zu-chart-metric-select 走 change 委托，选中组随拆分切换丢弃）；source 可用性按行字段探测（旧帧无 sourceKey 不可用不显假按钮）；后端同行新增请求行 agent 字段与 source 筛选（zusage.py 侧，tests/test_inspector_metrics.py）
+     * → v643 对抗评审修复（两路独立 review，findings 全清；含 v642.2/v642.3 过渡标记）：v640.1 DPR 回归钉（05:残旧 var w=canvas.width 重复声明以物理像素胜出——dpr>1 布局双倍裁右半柱，删）；source 下钻三级断链（dialog 白名单/norm/buildRequest/core 缓存键/chips 显示/inject dispatcher 全链接通；Python unknown 桶聚合含空串、下钻双匹配 IS NULL OR ''）；statInspectorActivate 键盘死区（手势中断悬挂槽位吞键盘激活——吞时清槽+合成 click 直达）；compact/非图表环境 rank/trend Tab 与全部项目 modelrank 子 Tab 收敛（假按钮）；「更多指标」下拉纯聚焦短路（不清组选中）；busy 挤杀独立文案；paint grouped 复用（高亮/主题重绘不重算聚合）；失效指纹并入快照 pricingRev（牌价 synced_at+fx.at，spec §5 落实）；costPerMillion 分子分母同集合（exact+fuzzy，default 兜底价两侧不入）；overview 派生键接详情中心总览页消费（G2 field→UI 可达）；DPR>1 回归测试钉
+     * → v644 事件归约器（原 v636 与 #710 图表线撞号，合并顺延）接入实时速度（specs/raxbox-foundation.md §3.4，RaxBox Foundation Phase II S05）：新进程级分片 05-event-reducer-core.js（纯归约器：envelope fail-closed、epoch 由可信生命周期事件激活、event_id/seq 去重、终态粘滞、gap 标记、有界状态 1024 turn/4096 seen、订阅退订与 dispose）与 05-event-reducer-wire.js（旁路 tap：store 快照流经自有 tracker 派生最小 metadata 事件——仅计数与身份、无正文——喂归约器；每 store 至多一条、幂等、detachAll 释放）；08 分片绑定 store 后 ensure 一条 wire（幂等），主 chip 生成中速率在 zusage3.evSpeed（localStorage，⚙ UI 开关随 S07 功能模块化落位）opt-in 时改读归约器 liveRateFor（归约器无实时速率时 stats 逐字节走 legacy tracker 直读——legacy 语义零改动，消费切换只发生在 opt-in 用户的真实格面）；归约器速率窗与 tracker 同口径（≥200ms 跨度、末样本 ≤2s 新），回填样本不进速率窗（无尖峰无通知）
+     * → v645 智能伙伴 Pixel Companion 4.0 Beta 重构（specs/pc4-*.md 五册；工作包第三轮 Review 冻结方案，GOAL 无人值守交付）：V2 单一权威删除 V1 行为链（X01-X14，pc4-goal-work/DELETE_PLAN.md 回填）——删 05-pet-behavior-core/runtime 两分片与 src/pet/08-behavior-config.cjs、09-behavior-store.cjs、10-behavior-service.cjs 旧分片，新增 src/pet/{08-companion-config,09-companion-store,10-companion-coordinator,16-corpus-data} 与 overlay 侧 {companion-core,companion-runtime,companion-stage,corpus-data,dialogue,semantics,env-fx,ui-companion,lab-ui} 九分片；608 条原创双语台词唯一源 docs/pc4/corpus.json 经 scripts/build_corpus.py 生成双端数据片（构建期配额/去重/长度红线门+--check 逐字节）；行为=正交状态纯核心+应用级授予单权威（grant 租约 2s/分类冷却/DND 23:00-06:00 冻结夜窗/优先级仲裁/丢 ack 保守锁），零新增每宠定时器、时间随机全注入；配置唯一权威 companion-config-v2.json（CAS/原子写/0600/一次性 V1 迁移 marker 幂等，Beta 升级重置：城市与权限需重新设置）；天气删 IP 全链改单一手动城市（open-meteo 双域白名单/单飞/退避/撤权即停，环境 Canvas 层预算 30/15fps·粒子 24/64·DPR≤2·backing≤2M·reduced-motion 恒静态）；聊天删自动 AI（本地恒可用走唯一语料，AI 显式发送+每日预算，历史改内存态重启清空）；四区设置中心（伙伴/陪伴/环境/实验室）+互动实验室隔离沙盒+D5 右键菜单；**需完全退出 ZCode 重启生效（inject-main.cjs 冷文件）；首次 V2 启动会一次性迁移并重置 Beta 设置**；对抗审查三轮+旧会话验证线复核收口（pc4-goal-work/evidence/FINAL-EVIDENCE.md），真机隔离实例实证全链（grant 出泡/暂停翻转/说句话/实验室隔离 fetch=0/CPU 空闲 p95 较基线 -4.8pp）
      */
-    var VERSION = "v636";
+    var VERSION = "v645";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3790,7 +3799,7 @@
       if (host && projTipPj) {
         var prevBottom = (typeof projTipPrevBottom === "function") ? projTipPrevBottom() : 0;
         host.__tip = "\x01" + buildProjectTipHTML(projTipPj, projTipKey);
-        drawTip(host, true);
+        drawTip(host, true, true);
         if (typeof projTipPositionGrowUp === "function") projTipPositionGrowUp(host, prevBottom);
       }
     }
@@ -3932,7 +3941,7 @@
        * v331：双范围 Tab 同入名单 */
       var t = e.target;
       if (!t || !t.closest) return;
-      var interactive = t.closest(".zu-pj-more") || t.closest(".zu-pj-tab") || t.closest(".zu-sv-tab") || t.closest("[data-zu-sys-th]") ||
+      var interactive = t.closest(".zu-pj-more") || t.closest(".zu-pj-tab") || t.closest(".zu-sv-tab") || t.closest("[data-zu-sys-th]") || t.closest(".zu-chart-section button") ||
         t.closest(".zu-sv3-fbar") || (t.closest(".zu-sv3-fpop") && !t.classList.contains("zu-sv3-fpop-input")) ||
         t.closest(".zu-sv3-mnav") || t.closest(".zu-sv3-mpop") ||   /* v479：月份导航胶囊与月历弹层 */
         t.closest(".zu-sv3-more") || t.closest(".zu-sv3-empty-wrap");   /* v384 筛选区 + v387 空态动作入名单；搜索输入框豁免 */
@@ -4017,6 +4026,8 @@
         if (fsBtn && fsBtn.focus) fsBtn.focus();
         return;
       }
+      /* v641：图表选中态先于档位说明/费用/关卡（02 规格 Esc 分层：子浮层→选中态→固定/主浮层） */
+      if (typeof statChartEscSelect === "function" && statChartEscSelect()) return;
       if (spdLegendTip.style.display === "block") { spdLegendTipHide(); return; }
       if (fxTip.style.display === "block") { hideFxTip(); return; }
       var back = tipFor;
@@ -4035,6 +4046,12 @@
      * （cur 类与信息卡随串自愈 → 数据刷新整卡重建不丢悬停状态）；v240 起 -1/离开=不显示信息卡。 */
     function zuSpeedChartPick(idx) {
       if (idx === speedChartHover) return;
+      /* v637：innerHTML 拆卸期间聚焦柱的 blur/focusout 先于节点脱离同步派发，会经本
+       * 函数重入 drawTip 再设 innerHTML（Chromium 抛 NotFoundError 丢信息卡、焦点跌落）。
+       * v636 前窗口 blur 捕获无过滤，拆卸 blur 先走 tipBoundaryHide→hideTip 置空 tipFor
+       * 意外拦下了这条链；blur 过滤修正后在此显式门禁：拆卸中的收卡重建丢弃，若本次
+       * 重建携带焦点，拾取链经焦点归还的 focusin 重新对齐悬停段（终态一致）。 */
+      if (tip.__zuInnerSwap) return;
       /* v291：热力图格子（.zu-hm-cell）与柱体（.zu-sc-col）共用同一悬停/焦点契约 */
       var hadFocus = tip.contains(document.activeElement) &&
         document.activeElement.closest && document.activeElement.closest(".zu-sc-col,.zu-hm-cell,.zu-sv3-hit");
@@ -4206,6 +4223,7 @@
       themeObserver = new MutationObserver(function () {
         var d = themeIsDark();
         if (d !== themeDark) { themeDark = d; applyTheme(); }
+        if (typeof statChartThemeChanged === "function") statChartThemeChanged();
         queuePillSurface();
       });
       themeObserver.observe(rootEl, { attributes: true, attributeFilter: ["class", "style"] });
