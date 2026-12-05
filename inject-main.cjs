@@ -5596,7 +5596,9 @@ function zuMarketPushFrame() {
   const cfg = zuMarketReadConfig(HERE);
   const st = zuMarketReadStatus(HERE);
   const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, at: Date.now() } };
-  for (const wc of webContents.getAllWebContents()) pushOnce(wc, frame);
+  /* 走插件状态通道（__zusagePluginUpdate，浮层 01 分片消费 s.marketSettings，与 quotaDetail / enginePatch 同款）；
+   * 不用 pushOnce——那是用量快照通道（__zusageUpdate），浮层不在那里消费本键。 */
+  for (const wc of webContents.getAllWebContents()) pushPluginState(wc, frame);
 }
 function zuMarketWatchStart() {
   if (zuMarketWatcher) return;

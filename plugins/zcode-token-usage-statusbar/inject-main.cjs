@@ -5432,7 +5432,7 @@ function zuMarketValidatePatch(patch) {
 /* 回显归一（§3「文件里的值叠在默认值上」，口径随扩展 normalizeMarketConfig）：缺键/非法回默认；
  * market_providers / market_routes / market_watchlist 容忍 JSON 字符串形态（兼容期）。 */
 function zuMarketNormalizeConfig(raw) {
-  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) && raw.version === 1 ? raw : {};   // version 不是 1（含缺失）→ 整份按默认（§2.1）
   const boolKey = (k, dflt) => (typeof src[k] === "boolean" ? src[k] : dflt);
   const strKey = (k, dflt) => (typeof src[k] === "string" && src[k] ? src[k] : dflt);
   const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
@@ -5499,7 +5499,9 @@ function zuMarketApplyPatch(dir, patch) {
   return zuMarketWithLock(dir, () => {
     const loaded = zuMarketLoadRaw(dir);
     if (loaded.corrupt) zuMarketRenameCorrupt(dir);
-    const out = Object.assign({}, loaded.raw || {});
+    /* 用展开而不是 Object.assign：文件里的 __proto__ 只会落成自有数据键，不会改掉 out 的原型；
+     * version 不对的旧键不沿用（与读取口径一致，整份按默认）。 */
+    const out = { ...(loaded.raw && loaded.raw.version === 1 ? loaded.raw : {}) };
     for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined) out[k] = patch[k];
     if (patch.market_chip_instrument !== undefined) out.market_chip_instrument = patch.market_chip_instrument;
     if (patch.market_chip_mode !== undefined) out.market_chip_mode = patch.market_chip_mode;
@@ -5510,7 +5512,7 @@ function zuMarketApplyPatch(dir, patch) {
     if (patch.market_providers) {
       let prov = out.market_providers;
       if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
-      prov = prov && typeof prov === "object" && !Array.isArray(prov) ? Object.assign({}, prov) : {};
+      prov = prov && typeof prov === "object" && !Array.isArray(prov) ? { ...prov } : {};
       for (const id of Object.keys(patch.market_providers)) prov[id] = { enabled: patch.market_providers[id].enabled };   // 补丁按源合并（§3）
       out.market_providers = prov;
     }
@@ -5594,7 +5596,9 @@ function zuMarketPushFrame() {
   const cfg = zuMarketReadConfig(HERE);
   const st = zuMarketReadStatus(HERE);
   const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, at: Date.now() } };
-  for (const wc of webContents.getAllWebContents()) pushOnce(wc, frame);
+  /* 走插件状态通道（__zusagePluginUpdate，浮层 01 分片消费 s.marketSettings，与 quotaDetail / enginePatch 同款）；
+   * 不用 pushOnce——那是用量快照通道（__zusageUpdate），浮层不在那里消费本键。 */
+  for (const wc of webContents.getAllWebContents()) pushPluginState(wc, frame);
 }
 function zuMarketWatchStart() {
   if (zuMarketWatcher) return;

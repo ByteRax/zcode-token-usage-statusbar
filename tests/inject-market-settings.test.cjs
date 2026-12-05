@@ -58,7 +58,7 @@ function makeEnv({ dir, mainState = true, localPage = true } = {}) {
     HERE: dir || tmp(),
     LOG: () => { },
     deliverPluginRequest: (_wc, requestId, result) => { deliveries.push({ requestId, result: JSON.parse(JSON.stringify(result)) }); return Promise.resolve(true); },
-    pushOnce: (_wc, payload) => { frames.push(JSON.parse(JSON.stringify(payload))); },
+    pushPluginState: (_wc, payload) => { frames.push(JSON.parse(JSON.stringify(payload))); },   // 插件状态通道（__zusagePluginUpdate），与浮层 01 分片的消费点同一条
     webContents: { getAllWebContents: () => [{ id: 1, isDestroyed: () => false }] },
     isMainWindowState: () => mainState,
     isLocalHostPage: () => localPage,
