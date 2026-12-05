@@ -307,8 +307,8 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
   const baselineSockets = sockets();
   const baselineTimers = timers();
-  const h = createCtx({ settings: { market_enabled: true } });
-  const mount = createMarketMount(h.ctx);            // 不注入 deps.marketEngine → 惰性 require 真实产物
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });   // 不注入 deps.marketEngine → 惰性 require 真实产物
   try {
     await mount.activate();
     await idle();
@@ -328,10 +328,10 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     assert.strictEqual(settings.sources.approved, 3, "已准入的源按登记表数：三个");
     assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源默认全关：准入不等于启用");
     // 模块关闭、引擎没加载时，设置页读的是挂载层里的准入镜像——必须与产物导出的登记表一致（第三处准入状态）
-    const off = createCtx({ settings: { market_enabled: false } });
+    const off = createCtx({ marketConfig: { market_enabled: false } });
     let mirror = null;
     try {
-      const mountOff = createMarketMount(off.ctx);
+      const mountOff = createMarketMount(off.ctx, { runtimeDir: off.runtimeDir });
       await mountOff.activate();
       mirror = await off.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
       mountOff.deactivate();
@@ -354,13 +354,13 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     assert.strictEqual(diag.data.health.generation, JSON.parse(fs.readFileSync(path.join(mdir, "owner.json"), "utf8")).generation);
     // 凭据只进引擎、不出现在任何出口（快照 / 诊断 / 日志）
     const SECRET = "SEKTOKEN-prod-7766";
-    await h.ctx.settings.update({ values: { market_jin10_token: SECRET } });
+    await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: SECRET });   // D07′：凭据落 <dataPath>/market/credential.json
     await idle();
     const all = JSON.stringify([await run("diagnostics"), await run("settings"), await run("overview")]);
     assert.ok(!all.includes(SECRET), "凭据原文不出现在任何快照");
     assert.ok(!h.logLines.some((l) => l.join(" ").includes(SECRET)), "凭据原文不进日志");
     // 总开关经宿主设置关闭 → 引擎同步停机、描述符 released、数据分节回 disabled
-    await h.ctx.settings.update({ values: { market_enabled: false } });
+    await h.registeredViews.market.tools.market_action.run({ action: "settings.update", values: { market_enabled: false } });
     await idle();
     assert.strictEqual(descriptorState(), "released");
     assert.strictEqual((await run("overview")).error.code, "disabled");
@@ -423,8 +423,8 @@ test("[MC-PROD-07] 英文语言环境下自选目录名称取英文名（引擎�
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extension-market.cjs"));
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
-  const h = createCtx({ settings: { market_enabled: true }, locale: "en-US" });
-  const mount = createMarketMount(h.ctx);
+  const h = createCtx({ marketConfig: { market_enabled: true }, locale: "en-US" });
+  const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
   try {
     await mount.activate();
     await idle();
@@ -451,8 +451,8 @@ test("[MC-PROD-08] 端点路径超长（挂载层 + 真实引擎）：不建 mar
   const k = (process.platform === "darwin" ? 103 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
   const dataPath = path.join(work, "x".repeat(k));
   const sockets0 = sockets();
-  const h = createCtx({ settings: { market_enabled: true }, dataPath });
-  const mount = createMarketMount(h.ctx);
+  const h = createCtx({ marketConfig: { market_enabled: true }, dataPath });
+  const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
   try {
     await mount.activate();
     await idle();
@@ -492,8 +492,8 @@ test("[MC-PROD-W1] Windows：行情引擎不启动（挂载层 + 真实引擎）
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprodw1-"));
   const dataPath = path.join(work, "data");
   const sockets0 = sockets();
-  const h = createCtx({ settings: { market_enabled: true }, dataPath });
-  const mount = createMarketMount(h.ctx);
+  const h = createCtx({ marketConfig: { market_enabled: true }, dataPath });
+  const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
   try {
     await mount.activate();
     await idle();

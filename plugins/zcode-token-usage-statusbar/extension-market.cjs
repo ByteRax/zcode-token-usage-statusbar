@@ -1,14 +1,17 @@
 "use strict";
 /* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；数据源能不能用以准入登记表为准）。
  * 职责：视图 market 的注册与视图桥（2 工具 + 1 资源 + 18 动作）、open-market 命令、
- * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、12 个 userConfig 键的归一、
- * 金十凭据接缝（只经 ctx.settings 读写，一切出口只出 hasKey）、芯片文案、AI 解读草稿组装、
+ * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、运行目录 market-config.json 的
+ * 读写与监听（D07′，specs/market-settings-panel.md：唯一事实源，不碰宿主 userConfig）、
+ * market-status.json 状态文件、金十凭据接缝（落 <dataPath>/market/credential.json，0600，
+ * 一切出口只出 hasKey / credentialSet 布尔）、芯片文案、AI 解读草稿组装、
  * 引擎 market-engine.cjs 的惰性加载与生命周期（specs/market-center.md §4.1b 是引擎唯一依赖面）。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
  * （总纲 §5.2）；激活零外网、零引擎 require（分册 §7.2 步骤 6），引擎启动在激活事务之外异步进行。
- * 凭据纪律：token 只存在本模块内存与宿主敏感设置，不进普通配置、日志、投影、错误与诊断导出。 */
+ * 凭据纪律：token 只存在本模块内存与凭据文件，不进配置、状态文件、日志、投影、错误与诊断导出。 */
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const MARKET_STATE_URI = "ui://market/state";
@@ -84,10 +87,137 @@ function instrumentName(entry, locale) {
   return assetLabel(entry && entry.instrumentId).zh;
 }
 
+/* ---------- 运行目录配置 / 状态文件（D07′，specs/market-settings-panel.md §2） ----------
+ * 配置的唯一事实源是 <运行目录>/market-config.json；主进程桥（market-config-* 动作）与本模块是两个
+ * 写入方，写前必须取同一把锁 market-config.json.lock，锁内完成「读 → 改 → 原子写」，后写者不丢更新。
+ * 监听要落在目录上：原子替换是同目录 rename，盯旧文件描述符的 fs.watch 在替换后等不到事件。 */
+const MARKET_CONFIG_FILE = "market-config.json";
+const MARKET_STATUS_FILE = "market-status.json";
+const MARKET_LOCK_FILE = "market-config.json.lock";
+const MARKET_CONFIG_VERSION = 1;
+const MARKET_STATUS_THROTTLE_MS = 1000;   // 状态文件节流下限（规格 §2.3：≥1 秒）
+const CONFIG_POLL_MS = 10000;             // 配置文件轮询兜底周期（规格 §2.5，照 ext-open-request 的 10 秒）
+/* settings.update 只放行这 11 个已知键：凭据键 market_jin10_token 不在其中（凭据走凭据文件，
+ * 绝不进配置文件），未知键整体拒绝。 */
+const MARKET_CONFIG_KEYS = [
+  "market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument",
+  "market_chip_mode", "market_watchlist", "market_providers", "market_routes",
+  "market_refresh_base_seconds", "market_color_mode", "market_mcp_enabled",
+];
+
+function defaultRuntimeDir() {
+  return process.env.ZUSAGE_PLUGIN_RUNTIME || path.join(os.homedir(), ".zcode", "zcode-token-usage-statusbar");
+}
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* 同目录临时文件 + rename 原子替换（失败清掉临时文件后原样抛）。 */
+function atomicWriteText(dir, name, text) {
+  const dst = path.join(dir, name);
+  const tmp = path.join(dir, "." + name + ".tmp." + process.pid + "." + Date.now());
+  fs.writeFileSync(tmp, text, "utf8");
+  try {
+    fs.renameSync(tmp, dst);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/* ---------- 配置锁（规格 §2.2；与主进程桥的行为由 tests/helpers/market-config-lock-contract.cjs
+ * 的同一组用例描述）：独占创建（wx）、内容恰是本进程 pid、不可重入；取不到回 busy，fn 抛错也放锁。 */
+async function withMarketConfigLock(dir, fn, opts) {
+  const o = opts || {};
+  const waitMs = o.waitMs === undefined ? 2000 : o.waitMs;
+  const staleMs = o.staleMs === undefined ? 10000 : o.staleMs;
+  const retryMs = o.retryMs === undefined ? 25 : o.retryMs;
+  const lockPath = path.join(dir, MARKET_LOCK_FILE);
+  const deadline = Date.now() + waitMs;
+  let fd = null;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, "wx");
+      break;
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw e;   // 目录不存在等真实错误原样抛
+      let stale = false;
+      try { stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch { stale = false; }
+      if (stale) {
+        try { fs.unlinkSync(lockPath); } catch { /* 对方刚删或换新：继续重试 */ }
+        continue;
+      }
+      if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
+      await sleepMs(retryMs);
+    }
+  }
+  try {
+    fs.writeFileSync(fd, String(process.pid), "utf8");
+    return { ok: true, value: await fn() };
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
+    try { fs.unlinkSync(lockPath); } catch { /* 外部已删：放锁不抛 */ }
+  }
+}
+
+/* 读出原始文件：{ raw, exists, corrupt }。raw 是解析出的 JSON 值（非对象也算），读不到为 null；
+ * corrupt 只指「文件存在但 JSON 解析失败」（规格 §2.1）。 */
+function readRawMarketConfigFile(dir) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, MARKET_CONFIG_FILE), "utf8");
+  } catch {
+    return { raw: null, exists: false, corrupt: false };
+  }
+  try {
+    // 与主桥读配置同款：先去掉开头的 U+FEFF
+    return { raw: JSON.parse(text.replace(/^\uFEFF/, "")), exists: true, corrupt: false };
+  } catch {
+    return { raw: null, exists: true, corrupt: true };
+  }
+}
+
+/* 文件原始值 → 归一化配置。version 缺失或不是 1 → 整份默认 + 诊断（规格 §2.1）；
+ * 对象键的 JSON 字符串形态由 normalizeMarketConfig 兼容读取。cfg 带 version:1（写回时原样落盘）。 */
+function marketConfigFromRaw(raw) {
+  const dflt = normalizeMarketConfig({}).cfg;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { cfg: Object.assign({ version: MARKET_CONFIG_VERSION }, dflt), diagnostics: [] };
+  }
+  if (raw.version !== MARKET_CONFIG_VERSION) {
+    return { cfg: Object.assign({ version: MARKET_CONFIG_VERSION }, dflt), diagnostics: [{ key: "version", issue: "unsupported" }] };
+  }
+  const norm = normalizeMarketConfig(raw);
+  return { cfg: Object.assign({ version: MARKET_CONFIG_VERSION }, norm.cfg), diagnostics: norm.diagnostics };
+}
+
+/* 导出面（跨层用例与主控用）：config 是归一化后的完整配置对象（原生类型，叠在默认值上）。 */
+function readMarketConfigFile(dir) {
+  const file = readRawMarketConfigFile(dir);
+  const norm = marketConfigFromRaw(file.corrupt ? null : file.raw);
+  return { config: norm.cfg, exists: file.exists, corrupt: file.corrupt };
+}
+
+/* 锁内「读 → mutator 原地改 → 归一 → 原子写」；fn 抛错原样抛出（锁照放）。发现坏文件先改名
+ * market-config.json.corrupt-<时间戳> 留证再写（规格 §2.1，不许默默覆盖）。 */
+async function writeMarketConfigFile(dir, mutator) {
+  const r = await withMarketConfigLock(dir, () => {
+    const file = readRawMarketConfigFile(dir);
+    const cur = marketConfigFromRaw(file.corrupt ? null : file.raw).cfg;
+    mutator(cur);
+    // 归一化兜一道：mutator 塞进的字符串形态转回原生类型、未知键丢弃；version 由本函数补回
+    const next = Object.assign({ version: MARKET_CONFIG_VERSION }, normalizeMarketConfig(cur).cfg);
+    if (file.corrupt) {
+      try { fs.renameSync(path.join(dir, MARKET_CONFIG_FILE), path.join(dir, MARKET_CONFIG_FILE + ".corrupt-" + Date.now())); } catch { /* 改不了名也要写 */ }
+    }
+    atomicWriteText(dir, MARKET_CONFIG_FILE, JSON.stringify(next));
+    return next;
+  });
+  return r.ok ? { ok: true, config: r.value } : r;
+}
+
 /* ---------- 配置归一（纯函数，导出供测试；总纲 §4.4 + 分册 §3.6） ----------
- * 单键非法只回该键默认并记一条诊断，其余键不受影响；market_enabled 非法按关闭处理。
- * 返回 { cfg, diagnostics, credential }；credential 是金十 token 原值或 null，
- * 只允许调用方交给 L.setCredential，不进任何日志 / 投影。 */
+ * 单键非法只回该键默认并记一条诊断，其余键不受影响；market_enabled 非法按关闭处理；
+ * market_providers / market_routes / market_watchlist 同时容忍 JSON 字符串形态（兼容期）。
+ * 凭据不在这张表里：金十 token 落独立凭据文件（D07′），未知键不回显、不删，返回 { cfg, diagnostics }。 */
 // 自选项的分组名（配置归一后 groups 里只会有仍在自选里的非空字符串；键名不会是原型属性，仍按类型兜一道）
 function watchGroupOf(watchlist, id) {
   const g = watchlist && watchlist.groups ? watchlist.groups : null;
@@ -224,12 +354,6 @@ function normalizeMarketConfig(values) {
   })();
 
   const mcpEnabled = boolKey("market_mcp_enabled", false);
-  const credential = (() => {
-    const v = raw.market_jin10_token;
-    if (v === undefined || v === null || v === "") return null;
-    if (typeof v !== "string") { diag("market_jin10_token", "type"); return null; }
-    return v;
-  })();
 
   return {
     cfg: {
@@ -246,7 +370,6 @@ function normalizeMarketConfig(values) {
       market_mcp_enabled: mcpEnabled,
     },
     diagnostics,
-    credential,
   };
 }
 
@@ -452,13 +575,27 @@ function validateSnapshotInput(section, params) {
 function createMarketMount(ctx, deps) {
   deps = deps || {};
   const dataPath = ctx.extension && ctx.extension.dataPath ? ctx.extension.dataPath : "";
+  // 运行目录沿用 extension-main.cjs 顶层同一条 env 接缝；deps.runtimeDir 供测试注入隔离目录
+  const runtimeDir = deps.runtimeDir || defaultRuntimeDir();
+  const configPath = path.join(runtimeDir, MARKET_CONFIG_FILE);
+  const statusPath = path.join(runtimeDir, MARKET_STATUS_FILE);
+  const credPath = dataPath ? path.join(dataPath, "market", "credential.json") : "";
   let locale = "zh-CN";
   let credentialValue = null;      // 金十 token 原值；只在内存，只交给 L.setCredential
   let credentialHas = false;
-  let cfg = normalizeMarketConfig({}).cfg;
-  let settingsDisposable = null;
+  let pushedCredential = { has: false, value: null };   // 最近下发给引擎的凭据（换值才重发）
+  let cfg = Object.assign({ version: MARKET_CONFIG_VERSION }, normalizeMarketConfig({}).cfg);
+  let appliedCfgKey = "";          // 最近应用的配置指纹：内容没变（含 watcher 重放事件）不重复应用
+  let mountGen = 0;                // 模块代际：每次配置应用递增（状态文件的 generation）
   let deactivated = false;
   let lastProbeAt = 0;
+  let configWatcher = null;        // 目录级 fs.watch（原子替换是 rename，不能盯文件本身）
+  let configPollTimer = null;      // 10 秒轮询兜底（Windows 漏事件靠它追平）
+  let configDebounceTimer = null;  // watcher 事件 30ms 合并
+  let lastConfigMtime = -1;        // 轮询比对用 mtime（内容比对在 reload 里做）
+  let lastWatcherErrorPollAt = 0;
+  let statusLastWriteAt = 0;
+  let statusTimer = null;          // 节流的尾随写（距上次 ≥1 秒）
   const diagCounts = {};
   const diag = (key) => { diagCounts[key] = (diagCounts[key] || 0) + 1; };
 
@@ -535,7 +672,180 @@ function createMarketMount(ctx, deps) {
     return { module: engine.active ? "active" : "loading" };
   }
 
-  /* ---- 引擎启动（异步，不占激活预算）。触发器：chip / view / mcp / demand / boot / settings ---- */
+  /* ---- 金十凭据文件 <dataPath>/market/credential.json（0600，只由本模块读写；规格 §2.4）。
+   * 一切出口只出 hasKey / credentialSet 布尔；token 不进配置、状态文件、日志、投影与诊断。 ---- */
+  function loadCredentialFromDisk() {
+    if (!credPath) return null;
+    try {
+      const o = JSON.parse(fs.readFileSync(credPath, "utf8"));
+      if (o && typeof o === "object" && typeof o.jin10_token === "string" && o.jin10_token) return o.jin10_token;
+      diag("credential_format");
+    } catch (e) {
+      if (e && e.code !== "ENOENT") diag("credential_read_failed");
+    }
+    return null;
+  }
+  function writeCredentialToDisk(token) {
+    fs.mkdirSync(path.dirname(credPath), { recursive: true });
+    fs.writeFileSync(credPath, JSON.stringify({ jin10_token: token }), { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(credPath, 0o600); } catch { /* ignore */ }   // 已存在的旧文件也钉回 0600
+  }
+  function clearCredentialFromDisk() {
+    try { fs.unlinkSync(credPath); } catch (e) { if (e && e.code !== "ENOENT") throw e; }
+  }
+  function syncCredentialToEngine() {
+    const next = { has: credentialHas, value: credentialHas ? credentialValue : null };
+    if (next.has === pushedCredential.has && next.value === pushedCredential.value) return;   // 同值不重复下发
+    pushedCredential = next;
+    if (engine.active && engine.L && typeof engine.L.setCredential === "function") {
+      try { engine.L.setCredential("jin10", next.value); } catch { /* ignore */ }
+    }
+  }
+
+  /* ---- 配置应用（唯一入口）：插槽可见性 → 引擎启动 / 软停 → 芯片重订 → MCP 门 → 通知 + 状态文件。
+   * 视图动作的锁内写盘与文件监听两条路都汇到这里；appliedCfgKey 让监听路径对同内容去重。 ---- */
+  function applyConfigObject(next) {
+    const prev = cfg;
+    cfg = next;
+    appliedCfgKey = JSON.stringify(next);
+    mountGen += 1;
+    applySlotVisibility();
+    if (cfg.market_enabled && !engine.failed) void startEngineIfNeeded("config");
+    if (!cfg.market_enabled && (engine.active || engine.loaded)) stopEngineSoft();
+    if (engine.active && prev.market_chip_instrument !== cfg.market_chip_instrument) {
+      subscribeChipDemand();
+      void pullChipOnce();
+    }
+    if (prev.market_mcp_enabled !== cfg.market_mcp_enabled && cfg.market_enabled) {
+      void startEngineIfNeeded("mcp");   // 触发器之一（任务与分册 §7.2）
+    }
+    scheduleNotify();
+    writeStatusFile(false);
+  }
+  /* 动作写配置：锁内改文件 → 本进程立即应用（不等文件事件）；取不到锁回 busy（规格 §2.2）。 */
+  async function updateConfigFromAction(mutator) {
+    const r = await writeMarketConfigFile(runtimeDir, mutator);
+    if (r.ok) applyConfigObject(r.config);
+    return r;
+  }
+  /* 激活时的初始读盘：文件不存在 / 解析失败 / version 不符都按默认（读方不删键、不改名——改名留证是写入方的事）。 */
+  function loadConfigFromDisk() {
+    const file = readRawMarketConfigFile(runtimeDir);
+    const norm = marketConfigFromRaw(file.corrupt ? null : file.raw);
+    for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
+    if (file.corrupt) diag("config_corrupt");
+    return norm.cfg;
+  }
+  /* 激活时的初始装载：只设 cfg + 插槽可见性 + 状态文件首写，不触发引擎——引擎启动交给激活事务末尾的
+   * boot 触发器（与旧 settings.get 路径同款，避免与 boot 并发把 L.activate() 调两次）；文件变化才走 applyConfigObject。 */
+  function loadInitialConfig() {
+    cfg = loadConfigFromDisk();
+    appliedCfgKey = JSON.stringify(cfg);
+    mountGen += 1;
+    applySlotVisibility();
+    writeStatusFile(false);
+  }
+
+  /* ---- market-config.json 监听（规格 §2.5）：目录级 fs.watch + 10 秒轮询兜底，照 ext-open-request.json
+   * 的既有模式。macOS 的 fs.watch 会把建监听前刚落盘的写入补发给新 watcher：appliedCfgKey 按内容比对，
+   * 重放同内容不重复应用。文件读不到（原子替换瞬间 / 外部删除）等下一拍，不按默认误应用。 ---- */
+  function reloadConfigFromDisk() {
+    if (deactivated) return;
+    try {
+      const file = readRawMarketConfigFile(runtimeDir);
+      if (!file.exists) return;
+      const norm = marketConfigFromRaw(file.corrupt ? null : file.raw);
+      if (JSON.stringify(norm.cfg) === appliedCfgKey) return;   // 内容没变（含重放事件）
+      for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
+      if (file.corrupt) diag("config_corrupt");
+      applyConfigObject(norm.cfg);
+    } catch (e) {
+      diag("config_reload_failed");
+    }
+  }
+  function scheduleConfigReload() {
+    if (configDebounceTimer) clearTimeout(configDebounceTimer);
+    configDebounceTimer = setTimeout(() => {
+      configDebounceTimer = null;
+      reloadConfigFromDisk();
+    }, 30);
+    if (typeof configDebounceTimer.unref === "function") configDebounceTimer.unref();
+  }
+  function ensureConfigWatcher() {
+    if (configWatcher || deactivated) return;
+    try {
+      fs.mkdirSync(runtimeDir, { recursive: true });
+      const w = fs.watch(runtimeDir, (_eventType, filename) => {
+        if (!filename || filename === MARKET_CONFIG_FILE) scheduleConfigReload();
+      });
+      w.on("error", () => {
+        // 报 error 后 watcher 不再派发事件：关掉，留给轮询重建（防 error → 重建 → error 忙循环）
+        if (configWatcher === w) configWatcher = null;
+        try { w.close(); } catch { /* ignore */ }
+        if (Date.now() - lastWatcherErrorPollAt >= CONFIG_POLL_MS) {
+          lastWatcherErrorPollAt = Date.now();
+          pollConfigFile();
+        }
+      });
+      configWatcher = w;
+    } catch { /* 目录暂不可用：轮询时再试 */ }
+  }
+  function pollConfigFile() {
+    if (deactivated) return;
+    ensureConfigWatcher();
+    fs.stat(configPath, (err, st) => {
+      if (deactivated) return;
+      const mtime = err || !st ? -1 : st.mtimeMs;
+      if (mtime === lastConfigMtime) return;
+      lastConfigMtime = mtime;
+      scheduleConfigReload();
+    });
+  }
+  function stopConfigWatch() {
+    if (configDebounceTimer) { clearTimeout(configDebounceTimer); configDebounceTimer = null; }
+    if (configPollTimer) { clearInterval(configPollTimer); configPollTimer = null; }
+    if (configWatcher) { try { configWatcher.close(); } catch { /* ignore */ } configWatcher = null; }
+  }
+
+  /* ---- 状态文件 market-status.json（规格 §2.3）：原子写、节流 ≥1 秒、不含凭据（只出 credentialSet 布尔）。
+   * 关闭模块也写一次（面板才能显示「已关闭」而不是「扩展未运行」）；写失败只记诊断计数。 ---- */
+  function engineStatusBrief() {
+    if (engine.active && engine.L && typeof engine.L.state === "function") {
+      try {
+        const st = engine.L.state();
+        if (st) return { state: `${st.role || "?"}/${st.status || "?"}`, reason: st.reason || null };
+      } catch { /* ignore */ }
+    }
+    return { state: "", reason: engine.failed ? "load_failed" : null };
+  }
+  function buildStatusFile() {
+    return {
+      version: MARKET_CONFIG_VERSION,
+      updatedAt: Date.now(),
+      pid: process.pid,
+      generation: mountGen,
+      module: moduleBrief(),
+      engine: engineStatusBrief(),
+      // 平台结论照引擎 lifecycle 的判定镜像（win32 → platform-unsupported，引擎不启动）
+      platform: process.platform === "win32" ? "platform-unsupported" : "supported",
+      providers: PROVIDER_IDS.map((id) => ({ id, admission: admissionOf(id), enabled: cfg.market_providers[id].enabled })),
+      credentialSet: credentialHas,
+    };
+  }
+  function writeStatusFile(force) {
+    const now = Date.now();
+    if (!force && now - statusLastWriteAt < MARKET_STATUS_THROTTLE_MS) {
+      if (!statusTimer) {   // 节流窗口内的尾随写：窗口走完补一拍，落最终状态
+        statusTimer = setTimeout(() => { statusTimer = null; writeStatusFile(true); }, MARKET_STATUS_THROTTLE_MS - (now - statusLastWriteAt));
+        if (typeof statusTimer.unref === "function") statusTimer.unref();
+      }
+      return;
+    }
+    statusLastWriteAt = Date.now();
+    try { atomicWriteText(runtimeDir, MARKET_STATUS_FILE, JSON.stringify(buildStatusFile())); } catch { diag("status_write_failed"); }
+  }
+
+  /* ---- 引擎启动（异步，不占激活预算）。触发器：chip / view / mcp / demand / boot / config ---- */
   async function startEngineIfNeeded(trigger) {
     if (!cfg.market_enabled || deactivated) return;
     engine.startTriggers.add(trigger);
@@ -544,7 +854,10 @@ function createMarketMount(ctx, deps) {
     if (!L) return;
     try {
       if (!engine.active) {
-        if (typeof L.setCredential === "function") L.setCredential("jin10", credentialHas ? credentialValue : null);
+        if (typeof L.setCredential === "function") {
+          L.setCredential("jin10", credentialHas ? credentialValue : null);
+          pushedCredential = { has: credentialHas, value: credentialHas ? credentialValue : null };
+        }
         if (typeof L.applyConfig === "function") L.applyConfig(engineConfig());
         if (typeof L.activate === "function") await L.activate();
         engine.active = true;
@@ -976,13 +1289,14 @@ function createMarketMount(ctx, deps) {
         if (typeof a.mode !== "string") return { ok: false, error: { code: "invalid-input" } };
         if (a.mode === "events" || a.mode === "rotate") return { ok: false, error: { code: "unsupported" } };   // A 降级
         if (!CHIP_MODES.includes(a.mode)) return { ok: false, error: { code: "invalid-input" } };
-        const values = { market_chip_mode: a.mode };
-        if (a.instrumentId !== undefined) {
-          if (typeof a.instrumentId !== "string" || !ID_RE.test(a.instrumentId)) return { ok: false, error: { code: "invalid-input" } };
-          values.market_chip_instrument = a.instrumentId;
+        if (a.instrumentId !== undefined && (typeof a.instrumentId !== "string" || !ID_RE.test(a.instrumentId))) {
+          return { ok: false, error: { code: "invalid-input" } };
         }
-        try { await ctx.settings.update({ values }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
-        return { ok: true };
+        const r = await updateConfigFromAction((c) => {
+          c.market_chip_mode = a.mode;
+          if (a.instrumentId !== undefined) c.market_chip_instrument = a.instrumentId;
+        });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "refresh": {
         if (!["chip", "watchlist", "quote"].includes(a.scope)) return { ok: false, error: { code: "invalid-input" } };
@@ -1005,22 +1319,31 @@ function createMarketMount(ctx, deps) {
           const v = values[k];
           const t = typeof v;
           if (t !== "string" && t !== "number" && t !== "boolean") return { ok: false, error: { code: "invalid-input" } };
-          if (!k.startsWith("market_")) return { ok: false, error: { code: "invalid-input" } };   // 只放行行情键
+          // 只放行已知行情键：凭据键 market_jin10_token 不在白名单（凭据走 credential.set，绝不进配置文件）
+          if (!MARKET_CONFIG_KEYS.includes(k)) return { ok: false, error: { code: "invalid-input" } };
         }
-        try { await ctx.settings.update({ values }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
-        return { ok: true };
+        const r = await updateConfigFromAction((c) => { Object.assign(c, values); });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "credential.set": {
         if (typeof a.token !== "string" || a.token.length < 8 || a.token.length > 256) {
           return { ok: false, error: { code: "invalid-input" } };
         }
-        try { await ctx.settings.update({ values: { market_jin10_token: a.token } }); }   // 敏感键走宿主 plugin-secrets.json
-        catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
+        if (!credPath) return { ok: false, error: { code: "unavailable" } };
+        try { writeCredentialToDisk(a.token); }   // 落插件自己的私密文件（0600），不进配置
+        catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
+        credentialValue = a.token;
+        credentialHas = true;
+        syncCredentialToEngine();
         return { ok: true, data: { hasKey: true } };
       }
       case "credential.clear": {
         if (a.token !== undefined || a.instrumentId !== undefined) return { ok: false, error: { code: "invalid-input" } };
-        try { await ctx.settings.update({ clear: ["market_jin10_token"] }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
+        if (!credPath) return { ok: false, error: { code: "unavailable" } };
+        try { clearCredentialFromDisk(); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
+        credentialValue = null;
+        credentialHas = false;
+        syncCredentialToEngine();
         return { ok: true, data: { hasKey: false } };
       }
       case "cache.clear": {
@@ -1031,11 +1354,9 @@ function createMarketMount(ctx, deps) {
       }
       case "settings.reset": {
         if (a.confirm !== true) return { ok: false, error: { code: "invalid-input" } };
-        const clearKeys = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument",
-          "market_chip_mode", "market_watchlist", "market_providers", "market_routes", "market_refresh_base_seconds",
-          "market_color_mode", "market_mcp_enabled"];   // 不含凭据键（凭据单独 credential.clear）
-        try { await ctx.settings.update({ clear: clearKeys }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
-        return { ok: true };
+        // 整份默认（等价 {"version":1}）；凭据在独立文件里，天然不动（仍走单独的 credential.clear）
+        const r = await updateConfigFromAction((c) => { for (const k of Object.keys(c)) delete c[k]; });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "news.more": {
         if (typeof a.cursor !== "string" || !CURSOR_RE.test(a.cursor)) return { ok: false, error: { code: "invalid-input" } };
@@ -1125,8 +1446,8 @@ function createMarketMount(ctx, deps) {
       }
       case "mcp.set_enabled": {
         if (typeof a.enabled !== "boolean") return { ok: false, error: { code: "invalid-input" } };
-        try { await ctx.settings.update({ values: { market_mcp_enabled: a.enabled } }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
-        return { ok: true, data: { enabled: a.enabled } };
+        const r = await updateConfigFromAction((c) => { c.market_mcp_enabled = a.enabled; });
+        return r.ok ? { ok: true, data: { enabled: a.enabled } } : { ok: false, error: r.error };
       }
       default:
         return { ok: false, error: { code: "invalid-input" } };
@@ -1155,48 +1476,13 @@ function createMarketMount(ctx, deps) {
     } catch { return false; }
   }
   async function persistWatchlist(items, highFreq, groups) {
-    // 分组只保留仍在自选里的资产（删除自选项时分组随之删除）
+    // 分组只保留仍在自选里的资产（删除自选项时分组随之删除）；写进配置文件的 market_watchlist（锁内读改写）
     const kept = Object.create(null);
     const src = groups && typeof groups === "object" ? groups : {};
     for (const key of Object.keys(src)) if (items.indexOf(key) >= 0) kept[key] = src[key];
-    const obj = { version: 1, items, highFreq, groups: kept };
-    const json = JSON.stringify(obj);   // 键序固定、无空格（分册 §3.6）
-    try { await ctx.settings.update({ values: { market_watchlist: json } }); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "invalid-input" } }; }
+    const r = await updateConfigFromAction((c) => { c.market_watchlist = { version: 1, items, highFreq, groups: kept }; });
+    if (!r.ok) return { ok: false, error: r.error };
     return { ok: true, data: { items: items.length, highFreq: highFreq.length, groups: Object.keys(kept).length } };
-  }
-
-  /* ---- 设置变更：重新归一 → 插槽可见性 → 引擎 applyConfig / fence / 凭据 ---- */
-  async function handleSettingsChange(e) {
-    try {
-      const values = e && e.values ? e.values : {};
-      const norm = normalizeMarketConfig(values);
-      for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
-      const prev = cfg;
-      const prevCredentialHas = credentialHas;
-      const prevCredentialValue = credentialValue;
-      cfg = norm.cfg;
-      credentialValue = norm.credential;
-      credentialHas = Boolean(norm.credential);
-      applySlotVisibility();
-      if (cfg.market_enabled && !engine.failed) void startEngineIfNeeded("settings");
-      if (!cfg.market_enabled && (engine.active || engine.loaded)) stopEngineSoft();
-      // 「有无」翻转或原值被替换（仍是「已设置」）都要下发给引擎：只比有无的话，换 Token 后引擎沿用旧凭据
-      if (engine.active && engine.L && typeof engine.L.setCredential === "function" &&
-          (credentialHas !== prevCredentialHas || credentialValue !== prevCredentialValue)) {
-        try { engine.L.setCredential("jin10", credentialHas ? credentialValue : null); } catch { /* ignore */ }
-      }
-      if (engine.active && prev.market_chip_instrument !== cfg.market_chip_instrument) {
-        subscribeChipDemand();
-        void pullChipOnce();
-      }
-      if (prev.market_mcp_enabled !== cfg.market_mcp_enabled && cfg.market_enabled) {
-        void startEngineIfNeeded("mcp");   // 触发器之一（任务与分册 §7.2）
-      }
-      scheduleNotify();
-    } catch (err) {
-      diag("settings_change_failed");
-      logScrubbed("warn", "market settings change failed:", err && err.message ? scrub(err.message) : "unknown");
-    }
   }
 
   /* ---- 清单声明门：插件清单（.zcode-plugin / .claude-plugin 的 plugin.json）没有市场贡献时
@@ -1222,7 +1508,7 @@ function createMarketMount(ctx, deps) {
     } catch { return true; }
   }
 
-  /* ---- activate：注册 + 读一次设置 + 插槽可见性；零外网、零引擎 require、零监听（分册 §7.2） ---- */
+  /* ---- activate：注册 + 读一次配置与凭据文件 + 目录监听 + 插槽可见性；零外网、零引擎 require（分册 §7.2） ---- */
   async function activate() {
     if (!manifestDeclaresMarket()) {
       diag("manifest_not_declared");   // 零注册、零补丁、零订阅：清单没有市场贡献
@@ -1235,18 +1521,10 @@ function createMarketMount(ctx, deps) {
           if (env && typeof env.locale === "string" && env.locale) locale = env.locale;
         } catch { /* host-unavailable：默认 zh-CN */ }
       }
-      let values = {};
-      if (ctx.settings && typeof ctx.settings.get === "function") {
-        try {
-          const r = await ctx.settings.get();
-          values = r && r.values ? r.values : {};
-        } catch (e) { diag("settings_get_failed"); }
-      }
-      const norm = normalizeMarketConfig(values);
-      for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
-      cfg = norm.cfg;
-      credentialValue = norm.credential;
-      credentialHas = Boolean(norm.credential);
+      const cred = loadCredentialFromDisk();
+      credentialValue = cred;
+      credentialHas = Boolean(cred);
+      pushedCredential = { has: credentialHas, value: cred };
 
       // 视图桥：2 工具 + 1 资源（总纲 §4.3）；页面文件由 UI 角色提供，这里只定义接口
       disposables.push(ctx.views.register("market", {
@@ -1324,11 +1602,11 @@ function createMarketMount(ctx, deps) {
         await ctx.views.open("market", "app");
       }));
 
-      applySlotVisibility();
-
-      if (ctx.settings && typeof ctx.settings.onDidChange === "function") {
-        settingsDisposable = ctx.settings.onDidChange(handleSettingsChange);
-      }
+      // 目录监听先建（顺带确保运行目录存在），再读初始配置：监听与轮询都按内容比对，重放不重复应用
+      ensureConfigWatcher();
+      loadInitialConfig();
+      configPollTimer = setInterval(pollConfigFile, CONFIG_POLL_MS);
+      if (configPollTimer.unref) configPollTimer.unref();
 
       // 激活事务结束后：已启用且存在需求（芯片 / MCP 门 / 恢复的自选）时异步启动引擎（不占激活预算）
       if (cfg.market_enabled && (cfg.market_chip_enabled || cfg.market_mcp_enabled || cfg.market_watchlist.items.length)) {
@@ -1341,9 +1619,10 @@ function createMarketMount(ctx, deps) {
     }
   }
 
-  /* ---- deactivate：同步、≤300ms、幂等。停通知、停引擎、清定时器、退订设置 ---- */
+  /* ---- deactivate：同步、≤300ms、幂等。停通知、停引擎、清定时器、关目录监听 ---- */
   function deactivate() {
     deactivated = true;
+    try { writeStatusFile(true); } catch { /* ignore */ }   // 模块关闭也写一次（面板显示「已关闭」而不是「扩展未运行」）
     try {
       if (engine.notifyTimer) { clearTimeout(engine.notifyTimer); engine.notifyTimer = null; }
       engine.notifyPending = false;
@@ -1365,10 +1644,8 @@ function createMarketMount(ctx, deps) {
     } catch { /* ignore */ }
     engine.active = false;
     marketViews.clear();
-    try {
-      if (settingsDisposable && typeof settingsDisposable.dispose === "function") settingsDisposable.dispose();
-    } catch { /* ignore */ }
-    settingsDisposable = null;
+    try { if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; } } catch { /* ignore */ }
+    stopConfigWatch();
     // 视图 / 命令的注册句柄随 deactivate 释放：扩展停用或重载后不留残余注册
     for (const d of disposables.splice(0)) {
       try { if (d && typeof d.dispose === "function") d.dispose(); } catch { /* ignore */ }
@@ -1389,6 +1666,7 @@ function createMarketMount(ctx, deps) {
     exportDiagnostics: () => ({ counts: Object.assign({}, diagCounts) }),
     refreshChipNow: pullChipOnce,
     debugTimers: () => (engine.notifyTimer ? 1 : 0) + (engine.chipTimer ? 1 : 0),
+    debugReloadConfig: reloadConfigFromDisk,   // 测试接缝：手动跑一次「读盘 → 内容比对 → 应用」
   };
 }
 
@@ -1398,6 +1676,9 @@ module.exports = {
   buildChipText,
   buildDraftText,
   validateSnapshotInput,
+  withMarketConfigLock,
+  readMarketConfigFile,
+  writeMarketConfigFile,
   MARKET_STATE_URI,
   OVERVIEW_IDS,
 };
