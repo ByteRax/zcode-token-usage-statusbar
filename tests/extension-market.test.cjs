@@ -1345,7 +1345,7 @@ test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写�
     // 占住锁：下一次 settings.update 卡在取锁处
     fs.writeFileSync(lockPath, "999999");
     const applied1 = fake.calls.applyConfig.length;
-    const pending = act({ action: "settings.update", values: { market_color_mode: "cn" } });
+    const pending = act({ action: "settings.update", values: { market_enabled: false } });
     await flush();
     await wait(40);
     mount.deactivate();
@@ -1357,6 +1357,8 @@ test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写�
     await wait(1200);
     assert.equal(r.ok, true, "文件写入本身完成（文件系统层面不丢这次写入）");
     assert.equal(fake.calls.applyConfig.length, applied1, "停用后到达的回执不再应用到引擎");
+    assert.equal(mount.status().enabled, true, "停用后到达的回执不改变挂载内存里的配置");
+    assert.equal(mount.status().module.module, "loading", "停用后到达的回执不改变模块状态");
     assert.equal(fs.existsSync(statusPath), false, "停用后到达的回执不再写状态文件：被删的文件没有复活");
   } finally {
     try { if (mount) mount.deactivate(); } catch (e) { /* 已停用 */ }
@@ -1414,6 +1416,38 @@ test("[MC-EXT-27] 引擎启动在途时停用：启动收尾把这次激活停�
     assert.equal(mount.status().module.module, "loading", "模块没有回到运行态");
     assert.equal(fake.calls.subscribe.length, 0, "停用后不订芯片需求");
     assert.equal(fs.existsSync(statusPath), false, "收尾不写状态文件");
+  } finally {
+    mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-28] 引擎启动在途时停用、随后启动失败：失败分支不写状态文件（被删的文件不复活）、不留定时器", { timeout: 10000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  // 启动停在闸门上；停用之后闸门以失败解开——走的是 startEngineIfNeeded 的 catch 分支（它也会写状态文件）
+  let fail = null;
+  const gate = new Promise((_, reject) => { fail = reject; });
+  const inner = fake.module.createMarketLifecycle;
+  const engineModule = Object.assign({}, fake.module, {
+    createMarketLifecycle: () => { const L = inner(); L.activate = async () => { fake.calls.activate += 1; await gate; }; return L; },
+  });
+  const mount = createMarketMount(h.ctx, { marketEngine: engineModule, runtimeDir: h.runtimeDir });
+  liveMounts.add(mount);
+  const statusPath = path.join(h.runtimeDir, "market-status.json");
+  try {
+    await mount.activate();
+    await flush();
+    assert.equal(fs.existsSync(statusPath), true, "前置：启动在途时状态文件已写（启动中）");
+    mount.deactivate();
+    assert.equal(fs.existsSync(statusPath), false, "停用即删除状态文件");
+    fail(new Error("activation aborted"));
+    await flush();
+    await wait(1100);   // 让开状态文件的节流窗口：没有守卫时这里会落一拍尾随写
+    await flush();
+    assert.equal(fs.existsSync(statusPath), false, "启动失败的收尾不写状态文件：被删的文件没有复活");
+    assert.equal(mount.debugTimers(), 0, "不留定时器");
+    assert.equal(mount.status().module.module, "loading", "模块没有回到运行态");
   } finally {
     mount.deactivate();
     h.cleanup();
