@@ -2005,7 +2005,7 @@ test('rule 30 archive docs/rotator-packs/extra-packs.json: parseable, the 15 ret
   assert.equal(arch.format, 1);
   assert.equal(arch.exportedFrom, 'src/overlay/04-rotator-builtin-packs.js');
   assert.equal(arch.note, '扩展词包存档，不随插件分发；coding-full 是瘦身前的默认 coding 包原样（保留版只留了其中一部分短语）');
-  assert.deepEqual(arch.packs.map(p => p.id), RETIRED_PACK_IDS.concat('coding-full'), 'the 15 retired packs in their original order, then the pre-slimming default pack');
+  assert.deepEqual(arch.packs.map(p => p.id), RETIRED_PACK_IDS.concat('coding-full', ['xiuxian', 'three-kingdoms', 'journey-west', 'workplace', 'cat', 'detective', 'existential', 'hallucination', 'schrodinger']), 'the 15 retired packs in their original order, the pre-slimming default pack, then the hand-authored fun packs');
   assert.ok(!arch.packs.some(p => p.id === 'coding'), 'the retained pack itself is not archived');
   const count = p => Object.values(p.phrases).reduce((n, phs) => n + Object.values(phs).reduce((m, a) => m + a.length, 0), 0);
   arch.packs.forEach(p => {
@@ -2019,13 +2019,13 @@ test('rule 30 archive docs/rotator-packs/extra-packs.json: parseable, the 15 ret
       });
     });
   });
-  assert.equal(arch.packs.slice(0, 15).reduce((n, p) => n + count(p), 0), 2679, 'every retired phrase entry is archived');
+  assert.equal(arch.packs.slice(0, 15).reduce((n, p) => n + count(p), 0), 2766, 'every retired phrase entry is archived');
   assert.equal(count(arch.packs[15]), 170, 'the pre-slimming coding pack is archived whole (zh 88 + en 82)');
   assert.deepEqual(arch.packs[15].label, { zh: '写代码日常（瘦身前完整版）', en: 'Coding (pre-slimming full)' });
-  // 逐字锁：规范化 JSON 的 SHA-256（导出时对瘦身前 d2adf4a 的原数组同法计算）。前 15 个退役包沿用原锁，
-  // 证明追加 coding-full 没有动到它们
-  assert.equal(sha256(JSON.stringify(arch.packs.slice(0, 15))), '77ef8b3cb2c28fb6ae24434aa5446c7c0f4e170891b15f85c799d504f34a1d86', 'the 15 retired packs match the export byte for byte');
-  assert.equal(sha256(JSON.stringify(arch.packs)), '11da338623fd8b35fecbc35b2c541ebc958694e6c00c6aa86f1a01ef3020eb74', 'archive data matches the export byte for byte');
+  // 逐字锁：规范化 JSON 的 SHA-256（导出时对瘦身前 d2adf4a 的原数组同法计算）。前 15 个退役包的锁随归档
+  // 内容更新（chairman-mao 2026-12-05 增补语录），向尾部追加新包仍不动它们
+  assert.equal(sha256(JSON.stringify(arch.packs.slice(0, 15))), '8c0f989bc08b212ec9a08952df3e173061d9f8b1fdfcd8d3873b40daff6cae7b', 'the 15 retired packs match the export byte for byte');
+  assert.equal(sha256(JSON.stringify(arch.packs)), 'ffd9118793429f48d830fdb6a6d88db1691c6b93170bb0d949be68168fd662c6', 'archive data matches the export byte for byte');
   // 保留版 26 条全部在档：22 条逐字取自瘦身前的 coding 包，另 4 条 {tps}（中英 thinking / running 各一）逐字取自原摸鱼包
   const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object'
     ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
