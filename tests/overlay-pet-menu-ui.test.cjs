@@ -505,3 +505,19 @@ test('滚动条显隐：热更旧代的计时回调自己关闭菜单，不再�
   fireScroll(list);
   assert.equal(T.live.size, 0, '旧代不再挂计时器');
 });
+
+/* ---------- aria-label 的分隔符随界面语言（v626 每日巡检 WDA-103） ---------- */
+test('根的 aria-label = 标题 + 分隔符 + 副标题：中文全角逗号、英文逗号加空格；没有副标题不带分隔符；L 缺席时退回中文写法不抛错', () => {
+  const zh = mkCtx(); load(zh);
+  zh.zuPetMenu.open({ anchorRect: { left: 10, top: 10 }, title: '智谱娘 · 小谱', subtitle: '主伙伴 · 待机中', items: [{ id: 'a', label: '和我聊天' }], onSelect() {} });
+  assert.equal(zh.zuPetMenuEl.getAttribute('aria-label'), '智谱娘 · 小谱，主伙伴 · 待机中');
+  const en = mkCtx(); load(en);
+  en.state.lang = 'en';
+  en.zuPetMenu.open({ anchorRect: { left: 10, top: 10 }, title: 'Xiaopu', subtitle: 'Primary · idle', items: [{ id: 'a', label: 'Chat' }], onSelect() {} });
+  assert.equal(en.zuPetMenuEl.getAttribute('aria-label'), 'Xiaopu, Primary · idle', '英文界面不再出现全角逗号');
+  en.zuPetMenu.open({ anchorRect: { left: 10, top: 10 }, title: 'Only title', items: [{ id: 'a', label: 'Chat' }], onSelect() {} });
+  assert.equal(en.zuPetMenuEl.getAttribute('aria-label'), 'Only title', '没有副标题不带分隔符');
+  const bare = mkCtx({ L: undefined }); load(bare);
+  bare.zuPetMenu.open({ anchorRect: { left: 10, top: 10 }, title: 'A', subtitle: 'B', items: [{ id: 'a', label: 'x' }], onSelect() {} });
+  assert.equal(bare.zuPetMenuEl.getAttribute('aria-label'), 'A，B', 'L 缺席：退回中文分隔符');
+});

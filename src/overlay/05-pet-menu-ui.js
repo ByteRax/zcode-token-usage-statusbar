@@ -168,7 +168,8 @@ function zuPetMenuOpen(opts) {
   root.setAttribute("tabindex", "-1");
   try { root.style.setProperty("-webkit-app-region", "no-drag"); } catch (eNd) { }
   var label = o.title == null ? "" : String(o.title);
-  if (o.subtitle != null) label += "，" + String(o.subtitle);
+  /* 分隔符随界面语言（v626 WDA-103）：中文全角逗号、英文逗号加空格；L 缺席时退回中文写法 */
+  if (o.subtitle != null) label += (typeof L === "function" ? L("，", ", ") : "，") + String(o.subtitle);
   if (label) root.setAttribute("aria-label", label);
   var head = doc.createElement("div");
   head.className = "zu-pet3-menu-head";

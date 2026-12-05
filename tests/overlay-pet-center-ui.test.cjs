@@ -2,7 +2,8 @@
 /* 05-pet-center-ui 分片测试（specs/smart-pet-center-ui.md）：三 Tab 紧凑设置中心。
  * 覆盖：静态纪律、默认 manage / setTab/getTab、预览只在活动 Tab（切换启动/离开停止/语言重建保留 Tab
  * 不启动预览）、分页/搜索/筛选/钳页/过滤空态、缩略图只挂当前页（petLibDrawThumbs 包装）、
- * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
+ * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、轻量对话框（Esc / 挂载后初始焦点 /
+ * 焦点回流 / 人设草稿守卫 / 名字随语言，v626）、单宠 solo 应用与
  * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、
  * 发送测试通知（结果反馈 / 伙伴演出同款气泡与动作 / 设置弹框临时让位与收场）、
  * 「聊天模型」一个下拉（跟随 + 按供应商分组的可用模型；三键联动写回；已存一对不在列表时原样显示；列表拉取的缓存/退避/能力缺席/dispose）、
@@ -45,6 +46,7 @@ function mkEl(tag, cls, props) {
   Object.defineProperties(el, {
     className: { get() { return el.attrs['class'] || ''; }, set(v) { el.attrs['class'] = String(v); } },
     parentNode: { get() { return el._parent; } },
+    parentElement: { get() { return el._parent; } },   /* 对话框摘根走 parentElement（真机与 parentNode 同一节点） */
     isConnected: { get() { return true; } },
     innerHTML: { get() { return ''; }, set() { el.children = []; if (childListHook) childListHook(el); } },
   });
@@ -517,6 +519,216 @@ test('行尾更多菜单：注入 .zu-pet3-more；移除走 petLibRemoveAsk；�
   more.dispatch('click');
   ctx.__menu[1].onSelect('remove');
   assert.equal(ctx.__removed, 'petdex-p0', '移除走 petLibRemoveAsk（zuConfirm 在其内部）');
+});
+
+/* ---------- 轻量对话框（v626 每日巡检 WDA-100 / WDA-101）：Esc / 初始焦点 / 焦点回流 / 人设草稿守卫 ---------- */
+/* 焦点记录：迷你 DOM 的 focus() 只计数，反映不出「调 focus 那一刻元素在不在文档里」。这里把 focus 换成
+ * 记下当时是否已挂在 body 下——实现把 focus 写在 appendChild 之前就会留下 detached（真机上挂载前调 focus 不生效）。 */
+function withFocusLog(ctx) {
+  const doc = ctx.document, mk = doc.createElement, log = [];
+  doc.createElement = (t) => {
+    const el = mk(t);
+    el.focus = () => { el.focusCount += 1; doc.activeElement = el; let n = el; while (n && n !== doc.body) n = n._parent; log.push({ el, inDoc: n === doc.body }); };
+    return el;
+  };
+  return log;
+}
+function mkBhv(ctx, bhvDoc) {
+  ctx.__setCfgCalls = [];
+  return { cfg: () => bhvDoc, setCfg: (patch, done) => { ctx.__setCfgCalls.push(patch); if (done) done({}); }, onCfg: () => () => {}, previewSet() {}, sleepState: () => 'awake' };
+}
+const dlgRoot = (ctx) => ctx.document.body.children.filter((c) => c.classList.contains('zu-pet3-dlg'))[0] || null;
+function openDlg(ctx, s, row, action) {   /* 走真实入口：行尾「更多」→ 菜单项 → petCenterRowAction；返回 opener */
+  const more = s.list.children[row].querySelector('.zu-pet3-more');
+  more.dispatch('click');
+  ctx.__menu[ctx.__menu.length - 1].onSelect(action);
+  return more;
+}
+const btnByText = (root, text) => root.querySelectorAll('.zu-pet3-dlgbtn').filter((b) => b.textContent === text)[0];
+function escEv(stopped) { return { preventDefault() { stopped.n += 1; }, stopPropagation() { stopped.n += 1; } }; }
+
+test('对话框 Esc 可关（WDA-100）：在场期间挂 document 捕获 keydown，Escape 摘根并摘监听；IME 组字态与其它键不动；关闭后不残留监听', () => {
+  const ctx = mkCtx(); load(ctx);
+  const s = setupManage(ctx, 2, [0]);
+  openDlg(ctx, s, 0, 'detail');
+  const root = dlgRoot(ctx);
+  assert.ok(root, '详情对话框已挂到 body');
+  assert.equal((ctx.document.listeners.keydown || []).length, 1, '在场期间恰一个 keydown 监听');
+  ctx.document.dispatch('keydown', { key: 'a' });
+  assert.equal(dlgRoot(ctx), root, '其它键不关');
+  const stopped = { n: 0 };
+  ctx.document.dispatch('keydown', Object.assign({ key: 'Escape', isComposing: true }, escEv(stopped)));
+  ctx.document.dispatch('keydown', Object.assign({ key: 'Escape', keyCode: 229 }, escEv(stopped)));
+  assert.equal(dlgRoot(ctx), root, 'IME 组字态的 Esc 归输入法，不关对话框');
+  assert.equal(stopped.n, 0, '组字态不抢键（不 preventDefault / stopPropagation）');
+  ctx.document.dispatch('keydown', Object.assign({ key: 'Escape' }, escEv(stopped)));
+  assert.equal(dlgRoot(ctx), null, 'Escape 关掉对话框');
+  assert.equal(stopped.n, 2, 'Escape 被对话框消费掉，不再冒到设置面板');
+  assert.equal((ctx.document.listeners.keydown || []).length, 0, '关闭即摘监听');
+  assert.equal(ctx.document.body.children.length, 0, '根已摘除');
+  ctx.document.dispatch('keydown', { key: 'Escape' });   // 关闭后的 Esc 空转，不抛错
+});
+
+test('确认框在上层时让位（WDA-100）：petLibConfirmOpen 为真时 Esc 不关对话框、不抢事件；确认框关了以后才关', () => {
+  const ctx = mkCtx(); load(ctx);
+  const s = setupManage(ctx, 2, [0]);
+  let confirmOpen = true;
+  ctx.petLibConfirmOpen = () => confirmOpen;
+  openDlg(ctx, s, 0, 'detail');
+  const root = dlgRoot(ctx);
+  const stopped = { n: 0 };
+  ctx.document.dispatch('keydown', Object.assign({ key: 'Escape' }, escEv(stopped)));
+  assert.equal(dlgRoot(ctx), root, '确认框在：对话框不动');
+  assert.equal(stopped.n, 0, 'Esc 归确认框');
+  confirmOpen = false;
+  ctx.document.dispatch('keydown', Object.assign({ key: 'Escape' }, escEv(stopped)));
+  assert.equal(dlgRoot(ctx), null, '确认框关了以后 Esc 才关对话框');
+});
+
+test('初始焦点在挂载之后落进卡片（WDA-100）：详情 = ✕、人设 = textarea、睡姿 = 第一个选项，三者调 focus 时都已在文档里', () => {
+  const ctx = mkCtx(); load(ctx);
+  ctx.zuPetBhv = mkBhv(ctx, { pets: {} });
+  const s = setupManage(ctx, 2, [0]);
+  const log = withFocusLog(ctx);
+  openDlg(ctx, s, 0, 'detail');
+  assert.equal(log.length, 1, '详情：恰一次 focus');
+  assert.ok(log[0].inDoc, 'focus 发生在根挂到文档之后（挂载前调 focus 真机上不生效）');
+  assert.ok(log[0].el.classList.contains('zu-pet3-dlgx'), '详情落 ✕');
+  ctx.petCenterCloseDlg();
+  log.length = 0;
+  openDlg(ctx, s, 0, 'persona');
+  assert.equal(log.length, 1, '人设：恰一次 focus');
+  assert.ok(log[0].inDoc && log[0].el.tagName === 'TEXTAREA', '人设落 textarea，且在文档里');
+  ctx.petCenterCloseDlg();
+  log.length = 0;
+  openDlg(ctx, s, 0, 'sleepset');
+  assert.equal(log.length, 1, '睡姿也有初始焦点');
+  assert.ok(log[0].inDoc && log[0].el.classList.contains('zu-pet3-dlgbtn'), '睡姿落第一个选项，且在文档里');
+  ctx.petCenterCloseDlg();
+});
+
+test('关闭后焦点回到 opener（WDA-100）：✕ / 遮罩 / Esc / 保存 / 清除 / 睡姿选项都回流；opener 已脱离文档不回流；单例重开时先关的旧对话框不回流', () => {
+  const ctx = mkCtx(); load(ctx);
+  ctx.zuPetBhv = mkBhv(ctx, { pets: {} });
+  const s = setupManage(ctx, 2, [0]);
+  let more = openDlg(ctx, s, 0, 'detail');
+  assert.equal(more.focusCount, 0, '打开不动 opener 的焦点');
+  dlgRoot(ctx).querySelector('.zu-pet3-dlgx').dispatch('click');
+  assert.equal(dlgRoot(ctx), null, '✕ 关闭');
+  assert.equal(more.focusCount, 1, '✕ 关闭后焦点回到「更多」');
+  more = openDlg(ctx, s, 0, 'detail');
+  dlgRoot(ctx).dispatch('mousedown');   // 点遮罩（target = 根）
+  assert.equal(dlgRoot(ctx), null, '点遮罩关闭');
+  assert.equal(more.focusCount, 2, '遮罩关闭后回流');
+  more = openDlg(ctx, s, 0, 'persona');
+  dlgRoot(ctx).querySelector('.zu-pet3-dlgta').value = '新人设';
+  btnByText(dlgRoot(ctx), '保存').dispatch('click');
+  assert.equal(dlgRoot(ctx), null, '保存即关');
+  assert.equal(more.focusCount, 3, '保存后回流');
+  assert.deepEqual({ ...ctx.__setCfgCalls[0] }, { 'pets.petdex-p0.persona': '新人设' }, '保存写回');
+  more = openDlg(ctx, s, 0, 'persona');
+  btnByText(dlgRoot(ctx), '清除').dispatch('click');
+  assert.equal(more.focusCount, 4, '清除后回流');
+  assert.deepEqual({ ...ctx.__setCfgCalls[1] }, { 'pets.petdex-p0.persona': '' }, '清除写回空串');
+  more = openDlg(ctx, s, 0, 'sleepset');
+  dlgRoot(ctx).querySelector('.zu-pet3-dlgbtn').dispatch('click');
+  assert.equal(more.focusCount, 5, '睡姿选项关闭后回流');
+  more = openDlg(ctx, s, 0, 'detail');
+  ctx.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(more.focusCount, 6, 'Esc 关闭后回流');
+  // opener 已被列表重绘摘掉：不往脱离文档的元素上还焦点
+  let goneFocus = 0;
+  ctx.petCenterDetailDlg('petdex-p1', { isConnected: false, focus() { goneFocus += 1; } });
+  dlgRoot(ctx).querySelector('.zu-pet3-dlgx').dispatch('click');
+  assert.equal(goneFocus, 0, 'opener 不在文档里就不回流');
+  // 单例重开：旧对话框被新的顶掉时不回流（焦点马上转进新对话框）
+  const openerA = { isConnected: true, focus() { goneFocus += 1; } };
+  const openerB = { isConnected: true, focus() { goneFocus += 1; } };
+  ctx.petCenterDetailDlg('petdex-p0', openerA);
+  ctx.petCenterDetailDlg('petdex-p1', openerB);
+  assert.equal(goneFocus, 0, '顶掉旧对话框不回流');
+  ctx.zuPetCenter.dispose();
+  assert.equal(dlgRoot(ctx), null, 'dispose 关掉对话框');
+  assert.equal(goneFocus, 1, 'dispose 关闭时焦点回到当前对话框的 opener');
+});
+
+test('人设草稿守卫（WDA-101）：没改动时 Esc / 遮罩直接关；改动后先 zuConfirm，确认才关且不写配置；确认框在时 Esc 只归确认框；确认通道缺席时直接关', () => {
+  const ctx = mkCtx(); load(ctx);
+  ctx.zuPetBhv = mkBhv(ctx, { pets: {} });
+  const confirms = [];
+  ctx.zuConfirm = (title, desc, okText, onOk) => { confirms.push({ title, desc, okText, onOk }); };
+  const s = setupManage(ctx, 2, [0]);
+  openDlg(ctx, s, 0, 'persona');
+  assert.ok(dlgRoot(ctx), '人设对话框已挂');
+  ctx.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dlgRoot(ctx), null, '草稿没改：Esc 直接关');
+  assert.equal(confirms.length, 0, '没改不动用确认');
+  openDlg(ctx, s, 0, 'persona');
+  let root = dlgRoot(ctx);
+  const ta = root.querySelector('.zu-pet3-dlgta');
+  ta.value = '新写的人设';
+  ctx.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dlgRoot(ctx), root, '有未保存改动：Esc 不直接关');
+  assert.equal(confirms.length, 1, '先弹确认');
+  assert.ok(String(confirms[0].title).indexOf('未保存') >= 0, '确认标题点明「未保存」');
+  assert.equal(ta.value, '新写的人设', '草稿还在');
+  ctx.petLibConfirmOpen = () => true;   // 确认框还开着：Esc 归它（zuConfirm 自己的监听负责关）
+  ctx.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dlgRoot(ctx), root, '确认框在时 Esc 不关对话框');
+  assert.equal(confirms.length, 1, '不重复弹确认');
+  ctx.petLibConfirmOpen = () => false;
+  confirms[0].onOk();
+  assert.equal(dlgRoot(ctx), null, '点「放弃」才关');
+  assert.equal(ctx.__setCfgCalls.length, 0, '放弃不写配置');
+  openDlg(ctx, s, 0, 'persona');
+  dlgRoot(ctx).querySelector('.zu-pet3-dlgta').value = '又改了';
+  dlgRoot(ctx).dispatch('mousedown');
+  assert.equal(confirms.length, 2, '点遮罩同样先确认');
+  assert.ok(dlgRoot(ctx), '对话框还在');
+  confirms[1].onOk();
+  ctx.zuPetBhv = mkBhv(ctx, { pets: { 'petdex-p0': { persona: '原本人设' } } });
+  openDlg(ctx, s, 0, 'persona');
+  assert.equal(dlgRoot(ctx).querySelector('.zu-pet3-dlgta').value, '原本人设', '打开回填已存人设');
+  ctx.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dlgRoot(ctx), null, '已存人设没动：直接关');
+  assert.equal(confirms.length, 2);
+  // 确认通道缺席（旧代 / 极简夹具）：直接关，不困住用户
+  const bare = mkCtx(); load(bare);
+  bare.zuPetBhv = mkBhv(bare, { pets: {} });
+  const sb = setupManage(bare, 2, [0]);
+  openDlg(bare, sb, 0, 'persona');
+  dlgRoot(bare).querySelector('.zu-pet3-dlgta').value = 'x';
+  assert.doesNotThrow(() => bare.document.dispatch('keydown', { key: 'Escape' }));
+  assert.equal(dlgRoot(bare), null, '没有 zuConfirm 时直接关');
+});
+
+test('dispose 关掉对话框并摘监听；热更旧代收到 Esc 自清', () => {
+  const ctx = mkCtx(); load(ctx);
+  const s = setupManage(ctx, 2, [0]);
+  openDlg(ctx, s, 0, 'detail');
+  assert.equal((ctx.document.listeners.keydown || []).length, 1);
+  ctx.zuPetCenter.dispose();
+  assert.equal(dlgRoot(ctx), null, 'dispose 关掉对话框');
+  assert.equal((ctx.document.listeners.keydown || []).length, 0, '监听随之摘除');
+  const st = mkCtx(); load(st);
+  const s2 = setupManage(st, 2, [0]);
+  openDlg(st, s2, 0, 'detail');
+  st.stale = () => true;
+  st.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dlgRoot(st), null, '旧代自清');
+  assert.equal((st.document.listeners.keydown || []).length, 0);
+});
+
+test('「Claude 蟹」随界面语言（WDA-102）：预览对象下拉在英文界面给英文名；下拉与经典伙伴卡的名字都不得写死', () => {
+  const ctx = mkCtx(); load(ctx);
+  const s = makeSection(ctx);
+  ctx.state.lang = 'en';
+  ctx.zuPetCenter.sync(s.sec);
+  const names = Array.prototype.slice.call(s.solo.children).map((o) => [o.value, o.textContent]);
+  assert.deepEqual(names, [['', 'Current lineup'], ['native:g', 'GLM Xiaozhi'], ['native:c', 'Claude Crab'], ['native:k', 'Gemini Cat'], ['native:d', 'GPT White Dragon'], ['native:w', 'DeepSeek Whale'], ['native:m', 'Mini Crabs']], '六个原生选项都是英文名');
+  assert.equal((SRC.match(/"native:[a-z]", L\(/g) || []).length, 6, '下拉的六项都经 L()');
+  const s06 = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.equal((s06.match(/zu-pet3-cname">' \+ L\(/g) || []).length, 6, '经典伙伴六张卡的名字都经 L()（首帧 HTML）');
 });
 
 /* ---------- 单宠 solo ---------- */
