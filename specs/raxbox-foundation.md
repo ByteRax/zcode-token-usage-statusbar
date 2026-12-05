@@ -100,7 +100,82 @@ registry 候选（P03 落地情况：1/4 延后至出现真实消费者（P05/P0
    与退出码、六处清单登记、配置键与 env 双族（`ZCODE_CREDENTIAL_SECRET` 同时是 v1 派生与
    v2 managed secret 源，禁「顺手归一」）。
 
+### 3.1 S02（Phase II）：可调用 Adapter Registry 与 reader 分派
+
+Phase II 的 S02 把 P03 的「内省层」升级为**可调用的 reader 路由层**。原则（ADR-0002 不变）：
+全部逻辑内嵌 `zusage.py` 单文件；旧入口语义逐字节保持；新入口严格 fail-closed。
+
+事实表与注册表：
+
+- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述只含
+  `reader`（零参工厂，打开该宿主的只读连接）一个键；「builtin」不存储——由
+  `registry_adapters()` 以 `host in _BUILTIN_ADAPTERS` 动态派生。zcode 工厂 =
+  `_open_ro(zcode_db_path(), "select 1 from model_usage limit 1")`；workbuddy 工厂 =
+  `_open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")`——即现
+  `connect()` 内部两行原样搬入工厂，探测 SQL、fallback、timeout 全部不变。
+  路径/别名/caps 等事实仍只此一份（`zcode_db_path`/`workbuddy_db_path`/`_HOST_ALIASES`/
+  `HOST_CAPS`），注册表不复制事实，只绑定 reader。
+- `_ADAPTERS`：运行时分派表，import 时从 `_BUILTIN_ADAPTERS` 逐条目浅拷贝播种（条目
+  形状 `{"reader": fn}`）。`registry_register(host_id, reader)` 是唯一注册缝：host_id
+  必须是 str 且去首尾空白后非空、reader 可调用、不得与已注册 id（含内置两宿主）重复
+  （ValueError，fail-closed）。生产代码
+  （zusage.py / usage_mcp.py / 其余分发文件）**从不调用** `registry_register`——它只服务
+  测试注入与后续阶段的显式扩展点；内置条目不可被 `registry_register` 覆盖。
+- registry 内省扩展走**新函数** `registry_adapters()`：返回当前注册表全部条目
+  （`[{"host_id", "builtin"}…]`，稳定排序），含测试注入的 id。既有 `registry_host()`
+  条目（host/label/caps 三键）与 `registry_describe()` 顶层键集
+  （capability_domains/hosts/agents/aliases）**一字不改**——Phase I 棘轮
+  （tests/test_host_registry.py `test_registry_shape_stable`、tests/hosts/fake_host.py
+  的逐键契约自校验）钉死了这两个形状，registry_host 加键会破坏模板契约比对，
+  registry_describe 加键会破坏形状棘轮；新增函数是纯增量，旧断言零削弱零改动。
+  `registry_adapters()` 同样纯函数、不触文件系统/不探库（H06 纯净性口径）。
+
+分派与旧兼容：
+
+- `_adapter_open(host_id)`：唯一分派函数。`_ADAPTERS.get(host_id)` → `entry["reader"]()`；
+  未注册返回 None（调用方决定 fallback 或 fail-closed）。
+- `connect(host=None)` 改为 façade：`target = resolve_host(host)`（优先级/别名/auto 语义
+  不动）→ `con = _adapter_open(target)`。对两个内置宿主，行为与旧实现逐字节一致（同一
+  工厂体、同一连接标记 `con.zusage_host = target`）。注册表缺内置条目（只能由测试变异
+  造成）抛 `RuntimeError("adapter not registered: ...")` fail-closed，绝不回退 if/else——
+  这是分派权移交注册表的语义保证。
+- `open_registered(host_id)`：新严格入口（S02 起供新代码与测试使用）。精确 id 查
+  `_ADAPTERS`——不做别名归一、不读 env/config/`_HOST_OVERRIDE`、不回退默认宿主；仅对
+  id 做去首尾空白的对称归一（register 与 open 两侧同款 strip，非别名解析）；空 id /
+  未注册 → `ValueError`（消息含合法 id 列表）；成功连接同样打 `zusage_host = host_id`
+  标记（fake 等新宿主标记自身 id，`host_of()` 原样返回）。旧 `connect()` 不改签名不改
+  语义；新调用方一律走 `open_registered` 或（S03 起）`HostContext`。
+
+Fake Host（扩展性证明，R04）：
+
+- **真实 in-memory reader 落独立夹具 `tests/hosts/fake_contract_reader.py`**（新文件）：
+  `sqlite3` 内存库（`:memory:` + schema 子集），工厂经 `registry_register("fake-contract",
+  reader)` 注册。声明式模板 `tests/hosts/fake_host.py` **一字不动**——门 2 白名单禁模板
+  import sqlite3，可执行 reader 与模板分离正是为保住该白名单。
+  生产注册表不包含 fake——注册只发生在测试进程内。
+- 证明口径：fake 与 zcode/workbuddy 走**同一个** `_adapter_open` 分派（无任何
+  `if host_id == "fake-contract"` 特判分支）；渲染层按 `host_of(con)` 的等值判断分派，
+  未知标记自然走通用非 WB 分支——fake 不冒充 zcode（标记是 `fake-contract`）。
+  新增适配器不改通用查询分派 = 仅调用 `registry_register` 即可被 `open_registered` 路由。
+
+生产证明与断路变异（R01/R06，Phase II 硬门）：
+
+- 真实入口 = `python zusage.py now` 的 CLI 链（`main()` → `connect()` → `render_*`）与
+  `usage_mcp.py` `token_usage` 链（同一 `zusage.connect`）。变异 = 进程内把
+  `_ADAPTERS[HOST_ZCODE]["reader"]` 换成 sentinel（抛错/返回标记连接）后调用真实分派函数
+  （`zusage.main(["now"])` / `tool_token_usage`）：正常输出必须变为失败或改变，
+  `--host workbuddy` 链路不受影响；恢复原 factory 后全绿。仅断言 `registry_host` 被调用、
+  或实际仍有 if/else 决定 reader 的实现不通过门禁。
+- 旧 golden（连接标记、fallback、probe 失败不新建库、未知宿主默认 zcode）由
+  tests/test_host_registry.py 既有断言继续锁定；新增 tests/test_adapter_registry.py 锁
+  注册表分派、open_registered fail-closed、fake 同分派、变异正反例。
+
+单文件与兼容（R05）：改动全部内嵌 zusage.py；不新增 import；usage_mcp.py 只在被测路径
+上继续调用 `zusage.connect`（其 normalize_host ValueError 契约不动）。`sync_plugin.py`
+同步两份插件副本；六清单不变（无新增分发文件）。
+
 ## 4. 数据、事件与统计契约（P04 实施）
+
 
 采用工作包候选契约的最小子集：`UsageRecord` 的 provenance/quality（reported/derived/estimated/
 unavailable）、请求级与会话累计不可相加、partial/terminal 按 identity+revision reconcile、

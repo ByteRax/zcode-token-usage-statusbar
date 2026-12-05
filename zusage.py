@@ -395,14 +395,48 @@ def _open_ro(path, probe):
 
 
 def connect(host=None):
-    """按宿主打开只读连接；连接上带 zusage_host 标记供上层分派。"""
+    """按宿主打开只读连接；连接上带 zusage_host 标记供上层分派。
+    读取分派委托 adapter 注册表（RaxBox Foundation S02，specs/raxbox-foundation.md §3.1）：
+    resolve_host 的优先级/别名/auto 语义不动，选中宿主后由注册表里的 reader 工厂打开
+    连接（内置工厂体 = 旧实现的两行原样）。注册表缺内置条目（只能由测试变异造成）
+    fail-closed 抛 RuntimeError，绝不回退 if/else——分派权在注册表，不在分支。"""
     target = resolve_host(host)
-    if target == HOST_WORKBUDDY:
-        con = _open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")
-    else:
-        con = _open_ro(zcode_db_path(), "select 1 from model_usage limit 1")
+    con = _adapter_open(target)
+    if con is None:
+        raise RuntimeError(
+            f"adapter not registered: {target!r} (expected one of {', '.join(HOSTS)})")
     con.zusage_host = target
     return con
+
+
+# ---------- S02：adapter 注册表（reader 工厂单一事实绑定） ----------
+# reader 工厂 = 旧 connect() 内部两行原样搬入：探测 SQL、_open_ro fallback、timeout
+# 逐字节不变；路径事实仍归 zcode_db_path / workbuddy_db_path 单一来源，注册表只绑定
+# reader，不复制事实。生产代码从不调用 registry_register——它只服务测试注入与后续
+# 阶段的显式扩展点；内置条目不可被覆盖。
+
+def _zcode_reader():
+    return _open_ro(zcode_db_path(), "select 1 from model_usage limit 1")
+
+
+def _workbuddy_reader():
+    return _open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")
+
+
+_BUILTIN_ADAPTERS = {
+    HOST_ZCODE: {"reader": _zcode_reader},
+    HOST_WORKBUDDY: {"reader": _workbuddy_reader},
+}
+_ADAPTERS = {host: dict(entry) for host, entry in _BUILTIN_ADAPTERS.items()}
+
+
+def _adapter_open(host_id):
+    """唯一分派函数：注册表查条目并调用 reader 工厂；未注册返回 None
+    （调用方决定 fallback 或 fail-closed——connect/open_registered 各按自身契约处理）。"""
+    entry = _ADAPTERS.get(host_id)
+    if entry is None:
+        return None
+    return entry["reader"]()
 
 
 # ---------- 宿主客户端（agent）与启动策略 ----------
@@ -568,6 +602,52 @@ def registry_describe():
         "agents": registry_agents(),
         "aliases": registry_aliases(),
     }
+
+
+# ---------- S02：reader 注册缝与严格新入口（specs/raxbox-foundation.md §3.1） ----------
+# registry_host()/registry_describe() 的形状被 Phase I 棘轮与模板逐键契约
+# 钉死（tests/test_host_registry.py test_registry_shape_stable），reader 绑定的内省
+# 走下面的新函数，不动旧形状。registry_register 生产链路从不调用（内置两宿主在模块
+# 加载时已播种）；open_registered 是新代码的严格入口——精确 id、无别名/env/默认回退。
+
+def registry_register(host_id, reader):
+    """注册缝（测试注入/显式扩展）：host_id 必须 str 且去首尾空白后非空、reader 可调用、
+    不得与已注册 id（含内置两宿主）重复，违规一律 ValueError fail-closed。返回归一后的 id。"""
+    if not isinstance(host_id, str):
+        raise ValueError("registry_register: host id must be a string")
+    key = host_id.strip()
+    if not key:
+        raise ValueError("registry_register: host id must be a non-empty string")
+    if not callable(reader):
+        raise ValueError("registry_register: reader must be callable")
+    if key in _ADAPTERS:
+        raise ValueError(f"registry_register: duplicate host id {key!r}")
+    _ADAPTERS[key] = {"reader": reader}
+    return key
+
+
+def open_registered(host_id):
+    """严格新入口（S02）：按精确 id 走注册表分派——不做别名归一、不读 env/config/
+    _HOST_OVERRIDE、不回退默认宿主；仅做与 registry_register 同款的去首尾空白对称归一
+    （非别名解析）；未注册/空 id 一律 ValueError fail-closed。连接同样
+    打 zusage_host = 精确 id 标记（新宿主标记自身 id，host_of 原样返回）。"""
+    key = str(host_id or "").strip()
+    if not key:
+        raise ValueError(
+            f"open_registered: host id required (registered: {', '.join(sorted(_ADAPTERS))})")
+    con = _adapter_open(key)
+    if con is None:
+        raise ValueError(
+            f"unknown host: {key!r} (registered: {', '.join(sorted(_ADAPTERS))})")
+    con.zusage_host = key
+    return con
+
+
+def registry_adapters():
+    """reader 注册表内省（S02）：全部已注册条目（内置 + 测试注入），稳定排序。
+    纯函数：不触文件系统、不探库、不做宿主判定。"""
+    return [{"host_id": host, "builtin": host in _BUILTIN_ADAPTERS}
+            for host in sorted(_ADAPTERS)]
 
 
 def _ts(ms):
