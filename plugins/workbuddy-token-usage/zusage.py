@@ -666,6 +666,9 @@ def registry_adapters():
 # 全部派生自既有事实（注册表/host_caps/detect_agent）；legacy 出口零改动。
 
 CAPABILITY_STATES = ("supported", "partial", "experimental", "unsupported", "unknown")
+# 可开门的能力态（S04 消费 CAPABILITY_STATES 派生，避免与 gate 白名单两套字面量漂移）
+_OPENABLE_CAPABILITY_STATES = frozenset(
+    CAPABILITY_STATES[:CAPABILITY_STATES.index("unsupported")])
 _CONTEXT_GENERATION = itertools.count(1)
 _CONTEXT_MACHINE_SALT = "zusage-context-machine-v1"
 
@@ -792,9 +795,9 @@ class ReadSession:
 
     def __init__(self, context):
         caps = adapter_capabilities(context.data_host_id)
-        # 白名单放行：只认可读能力，unknown/unsupported 一律拒绝（fail-closed，
-        # 不给未来自报 unsupported 的适配器留门）。
-        if caps["data_read"] not in ("supported", "partial", "experimental"):
+        # 白名单放行（结构派生自 CAPABILITY_STATES，unsupported 及未知态一律拒绝，
+        # fail-closed，不给未来自报 unsupported 的适配器留门）。
+        if caps["data_read"] not in _OPENABLE_CAPABILITY_STATES:
             raise ValueError(
                 f"open_context: capability gate refused ({caps['reason']})")
         entry = _ADAPTERS[context.data_host_id]
@@ -802,10 +805,12 @@ class ReadSession:
         con = strict()
         try:
             con.execute("PRAGMA query_only = ON")
+            # 标记也在守卫内：第三方裸 reader（无 __dict__ 的连接）失败时同样
+            # 关连接再抛，不泄漏（S04 审查遗留收口）。
+            con.zusage_host = context.data_host_id
         except BaseException:
             con.close()
             raise
-        con.zusage_host = context.data_host_id
         set_ = object.__setattr__
         set_(self, "_context", context)
         set_(self, "_con", con)
@@ -878,20 +883,190 @@ def open_context(context):
 
 
 def usage_v1_query(context, query=None):
-    """严格 scoped 查询（S03 C01 真实入口）：capability → strict ro → 有界窗口。
-    返回结构化 dict（host/capability/rows/coverage/query），S04 在此之上补真实
-    reader 分页、UsageRecord quality 与统计消费者。"""
+    """严格 scoped 查询（S03 C01 真实入口 + S04 v1 记录）：capability → strict ro →
+    有界窗口。返回结构化 dict（host/capability/profile/scope_limited/schema_version/
+    rows/records/coverage/query）；summary 由 usage-v1 --summary 消费（U07）。"""
     caps = adapter_capabilities(context.data_host_id)
     session = open_context(context)
     try:
         page = session.get_usage(query)
     finally:
         session.close()
+    observed = int(time.time() * 1000)
+    records = [usage_record_v1(row, context.data_host_id, observed)
+               for row in page["rows"]]
     return {"ok": True, "host": context.data_host_id,
             "capability": {"data_read": caps["data_read"], "reason": caps["reason"]},
             "profile": context.profile_id,
             "scope_limited": context.scope_limited,
-            **page}
+            "schema_version": USAGE_RECORD_VERSION,
+            **page, "records": records}
+
+
+# ---------- S04：UsageRecord v1 与公共统计（specs/raxbox-foundation.md §3.3） ----------
+# 纯逻辑层：无宿主 DB/路径/DOM/凭据依赖；quality 不变式（unavailable ⇒ null，
+# 其余 ⇒ 非负有限）由投影自身 fail-closed 保证；legacy 出口零改动。
+
+USAGE_RECORD_VERSION = "1"
+# v1 评分窗口半开界：与 usage_stats 的 MIN_GEN_MS/MAX_GEN_MS 同值同语义
+# （S03 起经 usage_stats 单一实现共享；此处只做窗口 eligible 判定，不做 provider
+# 斜率细化——那仍是 legacy 评分路径的口径）。
+_RECORD_MIN_GEN_MS = 200
+_RECORD_MAX_GEN_MS = 3_600_000
+
+
+def _v1_metric(value, quality, source, method, observed):
+    """v1 指标项：unavailable ⇒ value=null；其余 quality ⇒ 非负有限数，
+    投影自产坏值 fail-closed 抛 ValueError（绝不造 0 冒充）。"""
+    if quality == "unavailable":
+        return {"value": None, "quality": quality, "source": source,
+                "method": method, "observed_at_ms": observed, "stale": False}
+    if not isinstance(value, (int, float)) or isinstance(value, bool) \
+            or value < 0 or value != value or value in (float("inf"), float("-inf")):
+        raise ValueError(
+            f"usage_record_v1: {source}/{method} quality={quality!r} "
+            f"requires a finite non-negative value, got {value!r}")
+    return {"value": value, "quality": quality, "source": source,
+            "method": method, "observed_at_ms": observed, "stale": False}
+
+
+def _v1_unavailable(source, observed):
+    return _v1_metric(None, "unavailable", source, "not-available-from-source",
+                      observed)
+
+
+def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
+    """adapter 行 → UsageRecord v1（specs/raxbox-foundation.md §3.3）。
+    zcode（model_usage 行）：token 分项/窗口/TTFT/tps 如实投影；生成窗口经
+    usage_stats.row_gen_ms 同源计算（首块即落章 covers 规则由 adapter 层传规则，
+    缺省空集=无 provider 覆盖），与 legacy 评分口径逐字节同源（D03 对账）；
+    wb（session_usage 会话行）：分项/窗口/ttft/tps 一律 unavailable（wb 逐请求
+    分项在正文 JSONL，S06 接线——绝不以会话聚合冒充请求分项）。"""
+    observed = int(observed_at_ms) if observed_at_ms is not None \
+        else int(time.time() * 1000)
+    if host_id == HOST_WORKBUDDY:
+        record_key = "wb:%s@%s" % (row.get("session_id"), row.get("updated_at"))
+        metrics = {
+            "input_total": _v1_unavailable("session_usage", observed),
+            "output_total": _v1_unavailable("session_usage", observed),
+            "cache_read": _v1_unavailable("session_usage", observed),
+            "cache_write": _v1_unavailable("session_usage", observed),
+            "reasoning": _v1_unavailable("session_usage", observed),
+            "generation_window_ms": _v1_unavailable("session_usage", observed),
+            "ttft_ms": _v1_unavailable("session_usage", observed),
+            "output_tps": _v1_unavailable("session_usage", observed),
+        }
+        rate_sample = {"output_tokens": None, "window_ms": None, "eligible": False}
+    else:
+        record_key = "zc:%s" % row.get("id")
+        # 生成窗口与 legacy 评分同一实现（usage_stats.row_gen_ms；可选伴随缺席时
+        # 退回 raw duration 的 MIN/MAX 判定并降级 method——单文件部署仍可用）
+        if _shared_row_gen_ms is not None:
+            window = _shared_row_gen_ms(row, covers,
+                                        hides_reasoning_fn=_shared_hides_reasoning)
+            window_method = "row_gen_ms(first-token-covers-aware)"
+        else:
+            window = row.get("duration_ms")
+            window_method = "duration_ms-raw-fallback"
+        eligible = bool(isinstance(window, int) and not isinstance(window, bool)
+                        and _RECORD_MIN_GEN_MS <= window < _RECORD_MAX_GEN_MS)
+        ttft = row.get("time_to_first_token_ms")
+        output = row.get("output_tokens")
+        tps_value = None
+        if eligible and output is not None and window:
+            tps_value = output * 1000.0 / window
+        metrics = {
+            "input_total": (_v1_unavailable("model_usage", observed)
+                            if row.get("input_tokens") is None
+                            else _v1_metric(row["input_tokens"], "reported",
+                                            "model_usage", "source-column", observed)),
+            "output_total": (_v1_unavailable("model_usage", observed)
+                             if output is None
+                             else _v1_metric(output, "reported",
+                                             "model_usage", "source-column", observed)),
+            "cache_read": (_v1_unavailable("model_usage", observed)
+                           if row.get("cache_read_input_tokens") is None
+                           else _v1_metric(row["cache_read_input_tokens"], "reported",
+                                           "model_usage", "source-column", observed)),
+            "cache_write": (_v1_unavailable("model_usage", observed)
+                            if row.get("cache_creation_input_tokens") is None
+                            else _v1_metric(row["cache_creation_input_tokens"],
+                                            "reported", "model_usage",
+                                            "source-column", observed)),
+            "reasoning": (_v1_unavailable("model_usage", observed)
+                          if row.get("reasoning_tokens") is None
+                          else _v1_metric(row["reasoning_tokens"], "reported",
+                                          "model_usage", "source-column", observed)),
+            "generation_window_ms": (_v1_unavailable("model_usage", observed)
+                                     if window is None
+                                     else _v1_metric(window, "derived",
+                                                     "model_usage",
+                                                     window_method, observed)),
+            "ttft_ms": (_v1_unavailable("model_usage", observed)
+                        if not ttft
+                        else _v1_metric(ttft, "reported", "model_usage",
+                                        "time_to_first_token_ms", observed)),
+            "output_tps": (_v1_unavailable("model_usage", observed)
+                           if tps_value is None
+                           else _v1_metric(tps_value, "derived", "model_usage",
+                                           "eligible-tokens-over-window",
+                                           observed)),
+        }
+        rate_sample = {"output_tokens": output if eligible else None,
+                       "window_ms": window if eligible else None,
+                       "eligible": eligible}
+    return {"schema_version": USAGE_RECORD_VERSION,
+            "identity": {"record_key": record_key, "data_host_id": host_id,
+                         "session_id": row.get("session_id"),
+                         "turn_id": row.get("turn_id")},
+            "metrics": metrics, "rate_sample": rate_sample}
+
+
+def usage_stats_summary(records):
+    """v1 记录聚合（S04 U07 纯函数）：token 合计只计非空 reported/derived（unavailable
+    计入 coverage.unavailable_*，绝不造 0 混入合计）；rated tps = Σeligible tokens /
+    Σeligible 窗口 ×1000（分母只用对应窗口，绝不平均各记录 tps）；同 record_key
+    重复首见保留 + duplicates 计数（partial→terminal 完整 reconcile 在 S05 出现
+    真实 partial 生产者时启用）。"""
+    seen = set()
+    duplicates = 0
+    input_total = output_total = 0
+    unavailable = {"input_total": 0, "output_total": 0}
+    rate_tokens = rate_ms = 0
+    rated_count = 0
+    sessions = set()
+    for rec in records:
+        key = rec["identity"]["record_key"]
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        sid = rec["identity"].get("session_id")
+        if sid:
+            sessions.add(sid)
+        m = rec["metrics"]
+        for name in ("input_total", "output_total"):
+            metric = m[name]
+            if metric["value"] is None:
+                unavailable[name] += 1
+            else:
+                if name == "input_total":
+                    input_total += metric["value"]
+                else:
+                    output_total += metric["value"]
+        sample = rec.get("rate_sample") or {}
+        if sample.get("eligible") and sample.get("window_ms"):
+            rate_tokens += sample.get("output_tokens") or 0
+            rate_ms += sample["window_ms"]
+            rated_count += 1
+    agg_tps = (rate_tokens * 1000.0 / rate_ms) if rate_ms else None
+    return {"schema_version": USAGE_RECORD_VERSION,
+            "requests": len(seen), "sessions": len(sessions),
+            "input_total": input_total, "output_total": output_total,
+            "aggregate_tps": round(agg_tps, 1) if agg_tps is not None else None,
+            "rated_requests": rated_count,
+            "coverage": {"duplicates": duplicates, "unavailable": unavailable,
+                         "rated": rate_ms > 0}}
 
 
 def _usage_v1_fail(code, message):
@@ -905,9 +1080,14 @@ def _usage_v1_cli(argv):
     自行解析参数并构造 default_context（不写 _HOST_OVERRIDE）；未知宿主/坏参数/
     源不可用 → 单行 JSON 错误 + 退出码 2（与旧 --host 未知语义同码）。"""
     host_id, query = None, {}
+    want_summary = False
     i = 0
     while i < len(argv):
         arg = argv[i]
+        if arg == "--summary":
+            want_summary = True
+            i += 1
+            continue
         if arg == "--host" or arg == "--since-ms" or arg == "--until-ms" or arg == "--limit":
             if i + 1 >= len(argv):
                 return _usage_v1_fail("INVALID_REQUEST", f"missing value for {arg}")
@@ -941,6 +1121,9 @@ def _usage_v1_cli(argv):
         return _usage_v1_fail("SOURCE_UNAVAILABLE", str(exc))
     except ValueError as exc:
         return _usage_v1_fail("INVALID_REQUEST", str(exc))
+    if want_summary:
+        # U07 生产消费：真实 CLI 链尾部消费 v1 记录与公共聚合（specs §3.3）
+        result["summary"] = usage_stats_summary(result["records"])
     print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
     return 0
 
@@ -5763,7 +5946,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     try:
         if owns_con:
             con = connect()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, RuntimeError) as exc:
+        # RuntimeError：注册表缺内置条目的 fail-closed（生产不可达），帧内降级同
+        # sqlite3.Error（S04 收口 S02 R3 前瞻加固）。
         local_error = str(exc)[:200]
     try:
         force_sids = []
@@ -6736,7 +6921,10 @@ def serve():
                 con = connect()
                 if stamp_now is not None:
                     stamp = stamp_now
-            except sqlite3.Error:
+            except (sqlite3.Error, RuntimeError):
+                # RuntimeError：S02 起注册表缺内置条目（生产不可达、测试变异可达）
+                # 的 fail-closed——常驻泵必须降级重建而非裸栈杀进程（S02 R3 前瞻加固，
+                # S04 收口；specs/raxbox-foundation.md §3.3）。
                 con = None
         try:
             force_sid, routes = _parse_query(line.strip())
@@ -7285,9 +7473,11 @@ def main(argv):
                 time.sleep(sec)
         else:
             print(__doc__)
-    except sqlite3.DatabaseError as e:
-        # 列/表变更不在 connect 的表存在性探测内（那会破坏按需裁剪的测试夹具库），
-        # 在入口统一转换成可行动提示，替代整段查询栈回溯。宿主名按当前判定取值，
+    except (sqlite3.DatabaseError, RuntimeError) as e:
+        # RuntimeError：注册表 fail-closed（生产不可达）与 DatabaseError 同走可行动
+        # 提示而非裸栈（S04 收口 S02 R3 前瞻加固）。列/表变更不在 connect 的表存在性
+        # 探测内（那会破坏按需裁剪的测试夹具库），在入口统一转换成可行动提示，
+        # 替代整段查询栈回溯。宿主名按当前判定取值，
         # 避免把 WorkBuddy 的库结构漂移说成 ZCode 升级。
         label = host_label()
         print(L(f"查询失败：{e}", f"query failed: {e}"))

@@ -302,7 +302,80 @@ class CapabilitiesTests(HostContextBase):
 
 
 class IsolationLifecycleTests(HostContextBase):
-    """C03/C05：双实例并发无串、close 幂等 100 次。"""
+    """C03/C05：双实例并发无串、close 幂等 100 次；S04 增补 WB 分支/partial 腿。"""
+
+    def test_wb_get_usage_branch(self):
+        # S04 补盲区：WB 分支 SQL（session_usage 投影、updated_at 半开窗）
+        wb_db = Path(self.tmp.name) / "wb.db"
+        con = sqlite3.connect(str(wb_db))
+        con.executescript(
+            "create table sessions (id text primary key, cwd text, user_id text,"
+            " title text, custom_title text, status text, created_at integer,"
+            " updated_at integer, last_activity_at integer, deleted_at integer,"
+            " is_playground integer default 0, is_background_automation integer,"
+            " model text, context_window integer);"
+            "create table session_usage (session_id text primary key, used integer"
+            " not null, size integer not null, updated_at integer not null,"
+            " credit_json text);")
+        con.execute("insert into sessions (id, cwd, user_id, title, custom_title,"
+                    " status, created_at, updated_at, last_activity_at, deleted_at,"
+                    " is_playground, is_background_automation, model, context_window)"
+                    " values ('wb-1', 'D:/w', 'u', 't', NULL, 'working', 1, 1, 1,"
+                    " NULL, 0, NULL, 'm', 100000)")
+        con.executemany(
+            "insert into session_usage (session_id, used, size, updated_at,"
+            " credit_json) values (?,?,?,?,?)",
+            [("wb-2", 100, 1000, _NOW - 5_000, None),
+             ("wb-1", 100, 1000, _NOW - 15_000, None)])
+        con.commit()
+        con.close()
+        patch = mock.patch.object(zusage, "workbuddy_db_path",
+                                  side_effect=lambda cfg=None: wb_db)
+        patch.start()
+        self.addCleanup(patch.stop)
+        session = zusage.open_context(zusage.default_context("workbuddy"))
+        try:
+            page = session.get_usage({"since_ms": _NOW - 10_000, "until_ms": _NOW})
+            self.assertEqual(len(page["rows"]), 1, "updated_at 半开窗")
+            self.assertEqual(page["rows"][0]["session_id"], "wb-2")
+        finally:
+            session.close()
+        rec = zusage.usage_record_v1(
+            {"session_id": "wb-1", "updated_at": _NOW, "used": 100, "size": 1000},
+            "workbuddy", 1)
+        self.assertIsNone(rec["metrics"]["output_total"]["value"],
+                          "wb 会话行分项 unavailable，不冒充请求分项")
+
+    def test_partial_capability_gate_passes(self):
+        # S04 补盲区：partial 放行腿（WB _wb_usage 缺席 → partial → 可开）
+        patch = mock.patch.object(zusage, "_wb_usage", None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.assertEqual(zusage.adapter_capabilities("workbuddy")["data_read"],
+                         "partial")
+        wb_db = Path(self.tmp.name) / "wb-partial.db"
+        con = sqlite3.connect(str(wb_db))
+        con.executescript(
+            "create table sessions (id text primary key);"
+            "create table session_usage (session_id text primary key);")
+        con.commit()
+        con.close()
+        patch2 = mock.patch.object(zusage, "workbuddy_db_path",
+                                   side_effect=lambda cfg=None: wb_db)
+        patch2.start()
+        self.addCleanup(patch2.stop)
+        session = zusage.open_context(zusage.default_context("workbuddy"))
+        session.close()
+
+    def test_open_context_rejects_non_hostcontext(self):
+        with self.assertRaises(ValueError):
+            zusage.open_context("zcode")
+
+    def test_openable_states_derived_from_constant(self):
+        self.assertEqual(zusage._OPENABLE_CAPABILITY_STATES,
+                         frozenset(("supported", "partial", "experimental")))
+        self.assertNotIn("unsupported", zusage._OPENABLE_CAPABILITY_STATES)
+        self.assertNotIn("unknown", zusage._OPENABLE_CAPABILITY_STATES)
 
     def test_dual_instances_interleave_no_bleed(self):
         s1 = zusage.open_context(

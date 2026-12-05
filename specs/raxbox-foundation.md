@@ -220,7 +220,7 @@ HostContext（不可变）：
   缺席=partial（与 host_caps 运行时降级同因）；experimental 预留给 S08。
   health/permission 独立字段：本阶段 supported 场景恒 `"ok"`/`"granted"`，
   unknown 场景 `"unknown"`（不假报）。纯派生函数、不触库不探文件（H06 口径）。
-- `open_context` 消费 gate：unknown 拒绝 → `ValueError`（含 reason）；
+- `open_context` 消费 gate：非白名单（unknown/unsupported 等）一律拒绝 → `ValueError`（含 reason）；
   capability gate 摘除变异 → `open_context`/`usage-v1` 必须红。
 
 真实新入口（C01 生产证据载体）：
@@ -257,6 +257,62 @@ Legacy 不变（C06）：
   （无主机名明文）；usage-v1 CLI 真实链（合成库）出数 + strict 连接写拒绝断言
   （query_only PRAGMA 反证）；capability gate 摘除变异 → usage-v1 红、legacy 出口
   不受影响；双实例并发 interleave；close 100 次；C06 全量 legacy 回归继续绿。
+
+### 3.3 S04（Phase II）：UsageRecord v1、公共统计与兼容投影
+
+S04 在 S03 的 usage-v1 之上落统一用量记录与真实统计消费者。原则不变：内嵌单文件、
+legacy 输出逐字节不变、新契约独立 fail-closed。
+
+UsageRecord v1（纯逻辑层，无宿主依赖）：
+
+- `USAGE_RECORD_VERSION = "1"`；`usage_record_v1(row, host_id, observed_at_ms=None)`
+  把 adapter 行（`ReadSession.get_usage` 的行 dict）投影为 v1 记录：
+  - `identity`：`record_key`（host_id + 稳定源键：zcode=`model_usage.id`、
+    wb=`session_id@updated_at` 派生 opaque，不泄漏路径）、`data_host_id`、
+    `session_id`/`turn_id`（wb 会话行 turn 维度 unavailable）；
+  - `metrics`（每项 `{value, quality, source, method, observed_at_ms, stale}`）：
+    zcode 行 input/output/cache_read/cache_write/reasoning=reported（源列缺失/None →
+    value=null + `unavailable`，绝不造 0）；`generation_window_ms`=derived
+    （raw duration）+ `window_eligible`（按 `MIN_GEN_MS ≤ window < MAX_GEN_MS`
+    半开界判定，越界如实标 flag，阈值常量与 usage_stats 同源）；`ttft_ms` reported
+    （>0 才有效）；`output_tps`=derived（仅 eligible 窗口，`rate_sample` 携带
+    eligible tokens/ms）；wb 会话行 input/output 分项、窗口、ttft、tps 一律
+    `unavailable`（value=null）——wb 逐请求分项在正文 JSONL（S06 接线），
+    本阶段绝不以会话聚合冒充请求分项；
+  - quality 不变式：`unavailable ⇒ value=null`；其余 quality ⇒ 非负有限数
+    （投影自产坏值 fail-closed 抛 ValueError）；
+  - 时间统一 UTC epoch ms（源即 ms 整数透传）。
+- `usage_v1_query` 输出加 `schema_version` 与 `records`（v1 记录列表；`rows` 保留为
+  兼容投影——规格此处补记 S03 实现已有的 `profile`/`scope_limited` 两键）。
+
+公共统计（U07 生产消费者）：
+
+- `usage_stats_summary(records)` 纯函数：token 合计（只计 reported/derived 非空值，
+  unavailable 计入 `coverage.unavailable_*`）、rated tps 加权均 =
+  Σeligible_output_tokens / Σeligible_window_ms × 1000（分母只用对应可用窗口，
+  绝不平均各记录 tps）、请求/会话计数；同 `record_key` 重复：首见保留 +
+  `coverage.duplicates` 计数（partial→terminal 的完整 reconcile 在出现真实 partial
+  生产者时于 S05 启用，本阶段契约与计数先落）。
+- 生产接线：`usage-v1 --summary` 在真实 CLI 链尾部消费 v1 记录与聚合（opt-in 新
+  flag，旧输出零改动）；断路变异 = 破坏投影 quality 规则或窗口判定 → usage-v1
+  --summary 必红，legacy 出口不受影响。
+
+S03 遗留收口（随本阶段一并）：
+
+- gate 白名单改由 `CAPABILITY_STATES` 结构派生（`_OPENABLE_STATES`，消费常量本身）
+  + 派生一致性断言；`ReadSession` 的 `con.zusage_host` 赋值并入 try/close（第三方
+  reader 落地前的连接泄漏隐患）；规格 :223 C04 措辞改「非白名单一律拒绝」；
+  snapshot/serve/main 的窄捕获面放宽为含 `RuntimeError`（S02 遗留前瞻加固，
+  行为差异仅限生产不可达路径）。
+
+测试（tests/test_usage_record.py 新增 + test_host_context.py 增补）：
+
+- v1 quality 不变式矩阵（unavailable null / 负值 fail-closed / 越界窗口 flag）；
+  zcode/wb 双夹具同投影对账；dedupe 计数；summary 加权均手算对账（同夹具与
+  usage_stats.aggregate_requests 同值互证）；`--summary` CLI 真实链出聚合块；
+  mutation 三件套（quality 造 0 / 窗口判定破坏 / gate 摘除）真实入口红；
+  partial 放行腿（WB _wb_usage=None → partial → open_context 可开）；
+  open_context(非 HostContext) 拒绝；legacy golden 全量回归继续绿。
 
 ## 4. 数据、事件与统计契约（P04 实施）
 
