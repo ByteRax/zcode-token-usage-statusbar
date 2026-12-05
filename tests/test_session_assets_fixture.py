@@ -69,20 +69,32 @@ EXPECTED_TRIGGERS = {
 
 
 def _signature(part):
-    """(storageKind, 带 filename, 带 source, 带 sha256, url 形态)——各 FilePart 生产者分支的判别位。"""
+    """(storageKind, 带 filename, 带 source, 带 sha256, url 形态)——各 FilePart 生产者分支的判别位。
+    绝对路径两种写法都认：`/` 开头是夹具里的合成 POSIX 路径，盘符开头是 Windows 上真实临时目录下的路径。
+    不能只认 `/`（Windows 的文件引用类用例会被判成 relative），也不能只靠 os.path.isabs（它对 `/` 开头
+    的判定随平台与 Python 版本变化）。"""
     meta = part.get("metadata") or {}
     url = part.get("url")
     shape = "none" if not isinstance(url, str) else "artifact" if url.startswith("zcode-artifact://") \
         else "data" if url.startswith("data:") else "file" if url.startswith("file:") \
-        else "absolute" if url.startswith("/") else "relative"
+        else "absolute" if (url.startswith("/") or os.path.isabs(url)) else "relative"
     return (meta.get("storageKind"), "filename" in part, "source" in part, "sha256" in meta, shape)
 
 
 def _rows(con, sql, root):
-    """把行里的夹具根路径归一成占位符——不同临时目录下的两次构建应只差这个前缀。"""
+    """把行里的夹具根路径归一成占位符——不同临时目录下的两次构建应只差这个前缀。
+    行值是 JSON 文本：Windows 路径里的反斜杠在其中已翻倍，裸 root 替换不中，转义写法也要归一；非 ASCII
+    的临时目录（中文用户名机器的常态）按原样与 \\u 转义两种写法各备一份。"""
+    plain = str(root)
+    forms = (plain, json.dumps(plain, ensure_ascii=False)[1:-1], json.dumps(plain)[1:-1])
     out = []
     for row in con.execute(sql):
-        out.append(tuple(value.replace(root, "<root>") if isinstance(value, str) else value for value in row))
+        def norm(value):
+            for form in forms:
+                if isinstance(value, str) and form in value:
+                    value = value.replace(form, "<root>")
+            return value
+        out.append(tuple(norm(value) for value in row))
     return out
 
 
