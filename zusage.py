@@ -905,6 +905,28 @@ def usage_v1_query(context, query=None):
     observed = int(time.time() * 1000)
     records = [usage_record_v1(row, context.data_host_id, observed, covers)
                for row in page["rows"]]
+    transcripts_scanned = None
+    # S06 I02：WB 逐请求分项接线——正文 JSONL（providerData.rawUsage）经生产解析器
+    # 产请求级 v1 记录（_grain="wb_request"）。**同一 scoped query 契约**：窗口按
+    # 请求 ts 半开过滤、limit 钳 records、coverage 如实反映请求行集（含截断可见
+    # transcripts_scanned）；wb_usage 缺席时维持会话行 unavailable 降级；legacy 出口
+    # 零改动。
+    if context.data_host_id == HOST_WORKBUDDY and _wb_usage is not None:
+        wb_rows, transcripts_scanned = _wb_v1_request_rows(
+            session_limit=20,
+            since_ms=query.get("since_ms") if query else None,
+            until_ms=query.get("until_ms") if query else None)
+        effective_limit = (query or {}).get("limit", 200)
+        wb_rows = wb_rows[:effective_limit]
+        records = [usage_record_v1(row, context.data_host_id, observed)
+                   for row in wb_rows]
+        page["rows"] = [
+            {"_grain": "wb_request", "req": row["req"], "step": row["step"],
+             "session_id": row["session_id"]} for row in wb_rows]
+        page["coverage"] = {"returned": len(wb_rows), "limit": effective_limit,
+                            "complete": len(wb_rows) < effective_limit,
+                            "grain": "wb_request",
+                            "transcripts_scanned": transcripts_scanned}
     return {"ok": True, "host": context.data_host_id,
             "capability": {"data_read": caps["data_read"], "reason": caps["reason"]},
             "profile": context.profile_id,
@@ -953,6 +975,65 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
     分项在正文 JSONL，S06 接线——绝不以会话聚合冒充请求分项）。"""
     observed = int(observed_at_ms) if observed_at_ms is not None \
         else int(time.time() * 1000)
+    if host_id == HOST_WORKBUDDY and row.get("_grain") == "wb_request":
+        # S06 I02：WB 逐请求粒度——token 分项来自正文 providerData.rawUsage（生产
+        # JSONL 解析器 wb_usage.parse_transcript，reported）；窗口=响应−触发者
+        # （WB 近似口径，estimated——绝不冒充纯输出精确速度）；ttft 无该维度
+        # （unavailable）。record_key=<host>:<conversationRequestId>:<stepSeq>。
+        record_key = "%s:%s:%s" % (host_id, row.get("req") or "",
+                                   row.get("step") or 0)
+        window = row.get("gen_ms")
+        eligible = bool(isinstance(window, int) and not isinstance(window, bool)
+                        and _RECORD_MIN_GEN_MS <= window < _RECORD_MAX_GEN_MS
+                        and isinstance(row.get("output"), int)
+                        and not isinstance(row.get("output"), bool)
+                        and row["output"] > 0)
+        tps_value = (row["output"] * 1000.0 / window) if eligible and window else None
+        metrics = {
+            "input_total": (_v1_unavailable("transcript.rawUsage", observed)
+                            if row.get("prompt") is None
+                            else _v1_metric(row["prompt"], "reported",
+                                            "transcript.rawUsage", "prompt_tokens",
+                                            observed)),
+            "output_total": (_v1_unavailable("transcript.rawUsage", observed)
+                             if row.get("output") is None
+                             else _v1_metric(row["output"], "reported",
+                                             "transcript.rawUsage", "completion_tokens",
+                                             observed)),
+            "cache_read": (_v1_unavailable("transcript.rawUsage", observed)
+                           if row.get("cache_read") is None
+                           else _v1_metric(row["cache_read"], "reported",
+                                           "transcript.rawUsage", "cached_tokens",
+                                           observed)),
+            "cache_write": (_v1_unavailable("transcript.rawUsage", observed)
+                            if row.get("cache_write") is None
+                            else _v1_metric(row["cache_write"], "reported",
+                                            "transcript.rawUsage", "cache_creation",
+                                            observed)),
+            "reasoning": (_v1_unavailable("transcript.rawUsage", observed)
+                          if row.get("reasoning") is None
+                          else _v1_metric(row["reasoning"], "reported",
+                                          "transcript.rawUsage", "reasoning_tokens",
+                                          observed)),
+            "generation_window_ms": (_v1_unavailable("transcript", observed)
+                                     if not window
+                                     else _v1_metric(window, "estimated",
+                                                     "transcript", "response-minus-trigger",
+                                                     observed)),
+            "ttft_ms": _v1_unavailable("transcript", observed),
+            "output_tps": (_v1_unavailable("transcript", observed)
+                           if tps_value is None
+                           else _v1_metric(tps_value, "estimated", "transcript",
+                                           "output-over-response-window", observed)),
+        }
+        rate_sample = {"output_tokens": row.get("output") if eligible else None,
+                       "window_ms": window if eligible else None,
+                       "eligible": eligible}
+        return {"schema_version": USAGE_RECORD_VERSION,
+                "identity": {"record_key": record_key, "data_host_id": host_id,
+                             "session_id": row.get("session_id"),
+                             "turn_id": row.get("req")},
+                "metrics": metrics, "rate_sample": rate_sample}
     if host_id == HOST_WORKBUDDY:
         record_key = "%s:%s@%s" % (host_id, row.get("session_id"),
                                    row.get("updated_at"))
@@ -1076,6 +1157,57 @@ def usage_stats_summary(records):
             "rated_requests": rated_count,
             "coverage": {"duplicates": duplicates, "unavailable": unavailable,
                          "rated": rate_ms > 0}}
+
+
+def _wb_v1_request_rows(session_limit=20, home=None,
+                        since_ms=None, until_ms=None):
+    """S06 I02：WB 逐请求行——经生产 JSONL 解析器（wb_usage.transcript_paths +
+    parse_transcript，providerData.rawUsage、req+step 去重）枚举最近 session_limit
+    份正文，产出 usage_record_v1（_grain="wb_request"）可直接投影的行。
+    返回 (rows, scanned)；scanned=实际读取的正文份数（截断可见性，S06 R1 修复）。
+    scoped：since_ms/until_ms 半开窗按请求 ts 过滤（与 zcode 侧同一 query 契约）。
+    wb_usage 缺席/解析失败 → ([], scanned)（调用方按 unavailable 降级，绝不冒充）。
+    有界：只读最近 N 份正文；单份解析异常跳过不拖垮整批。空 req 请求以
+    首见 ts 合成匿名子键（镜像解析器的 ("", ts) 去重键，R1 修复：避免同 step 碰撞）。"""
+    if _wb_usage is None:
+        return [], 0
+    try:
+        paths = _wb_usage.transcript_paths(home)[:max(1, int(session_limit))]
+    except Exception:
+        return [], 0
+    out = []
+    for path in paths:
+        try:
+            parsed = _wb_usage.parse_transcript(path)
+        except Exception:
+            continue
+        sid = Path(str(path)).stem
+        for rq in parsed.get("requests") or []:
+            if not isinstance(rq, dict):
+                continue
+            ts = rq.get("ts") or 0
+            if since_ms is not None and ts < since_ms:
+                continue
+            if until_ms is not None and ts >= until_ms:
+                continue
+            req = rq.get("req") or ""
+            if not req:
+                req = "anon-%s" % ts   # 镜像解析器 ("", ts) 去重键，保逐请求粒度
+            out.append({
+                "_grain": "wb_request",
+                "req": req,
+                "step": rq.get("step") or 0,
+                "session_id": sid,
+                "model_id": rq.get("model") or None,
+                "prompt": rq.get("prompt"),
+                "output": rq.get("output"),
+                "reasoning": rq.get("reasoning"),
+                "cache_read": rq.get("cache_read"),
+                "cache_write": rq.get("cache_write"),
+                "gen_ms": rq.get("gen_ms") or 0,
+                "ts": ts,
+            })
+    return out, len(paths)
 
 
 def _usage_v1_fail(code, message):

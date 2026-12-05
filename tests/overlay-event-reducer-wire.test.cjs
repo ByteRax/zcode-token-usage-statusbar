@@ -149,6 +149,22 @@ test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
   Wire.detachAll();
 });
 
+test('E13-pin: epoch 换代清 seenEvents（确定性 eventId 跨代重放不被旧表遮蔽）', () => {
+  // S05 R3-B 缺口 pin：resetForEpoch 必须连 seenEvents/seenOrder 一并清理
+  const RD = globalThis.ZUsageEventReducer.createReducer();
+  RD.ingest({ schema_version: '1.0', kind: 'stream.epoch', eventId: 'ep1',
+              streamId: '*', epoch: 'e1' });
+  assert.equal(RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
+                           eventId: 'd:t:100', streamId: 't', epoch: 'e1',
+                           sequence: 1, metadata: { charsDelta: 5 } }), true);
+  RD.ingest({ schema_version: '1.0', kind: 'stream.epoch', eventId: 'ep2',
+              streamId: '*', epoch: 'e2' });
+  assert.equal(RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
+                           eventId: 'd:t:100', streamId: 't', epoch: 'e2',
+                           sequence: 1, metadata: { charsDelta: 5 } }), true,
+               '换代后 seenEvents 已清：同 id 新代事件不得被旧表拒收');
+});
+
 test('E13: epoch 换代（宿主 logEpoch 变化）→ 归约器清态，旧流速率消失', () => {
   setOptIn(true);
   Wire.detachAll();
