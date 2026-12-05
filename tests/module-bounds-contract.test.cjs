@@ -43,7 +43,6 @@ class Element {
     return el;
   }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(e => e !== this); this.parentElement = null; this.isConnected = false; }
-  setAttribute(k, v) { this.dataset[k] = v; }
   querySelector(k) { if (!this.queries.has(k)) this.queries.set(k, new Element()); return this.queries.get(k); }
   querySelectorAll() { return []; }
   contains(el) { return el === this || this.children.some(e => e.contains(el)); }
