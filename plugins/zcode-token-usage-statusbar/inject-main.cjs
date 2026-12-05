@@ -5361,6 +5361,7 @@ const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
 const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "hidden"], market_color_mode: ["cn", "intl"] };
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
+const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
 async function zuMarketAcquireLock(opts) {
@@ -5368,6 +5369,7 @@ async function zuMarketAcquireLock(opts) {
   const staleMs = opts && opts.staleMs !== undefined ? opts.staleMs : 10000;
   const retryMs = opts && opts.retryMs !== undefined ? opts.retryMs : 25;
   const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
+  fs.mkdirSync(opts.dir, { recursive: true });   // 运行目录可能还没建（全新安装）：取锁前先建，与写入侧同口径
   const deadline = Date.now() + waitMs;
   for (;;) {
     let fd;
@@ -5447,6 +5449,11 @@ function zuMarketValidatePatch(patch) {
   }
   for (const k of ["market_routes", "market_watchlist"]) {
     if (patch[k] !== undefined && (!patch[k] || typeof patch[k] !== "object" || Array.isArray(patch[k]))) bad.push(k);
+    else if (patch[k] !== undefined) {
+      let size = MARKET_OBJ_MAX_CHARS + 1;
+      try { size = JSON.stringify(patch[k]).length; } catch (e) { /* 超深嵌套序列化会抛：按超限处理 */ }
+      if (size > MARKET_OBJ_MAX_CHARS) bad.push(k);
+    }
   }
   if (bad.length) return { ok: false, status: "invalid-input", error: "invalid market config keys: " + bad.join(","), keys: bad };
   return null;

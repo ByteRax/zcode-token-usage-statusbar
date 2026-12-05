@@ -240,6 +240,31 @@ test("状态行覆盖 moduleState() 的其余真实取值：loading / unsupporte
   assert.match(mk({ enabled: true, state: "unsupported", reason: "load_failed" }, { state: "", reason: "load_failed", platform: "platform-unsupported" }), /引擎 不可用（Windows 上暂不支持）/);
 });
 
+test("运行目录还没建（全新安装）：两侧写入都先自动建目录再落盘", { timeout: 10000 }, async () => {
+  const base = tmp();
+  const w = await ext.writeMarketConfigFile(path.join(base, "not-yet", "rt"), (c) => { c.market_enabled = true; });
+  assert.equal(w.ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(base, "not-yet", "rt", "market-config.json"), "utf8")).market_enabled, true, "行情扩展：目录自动建出、文件落盘");
+  const dir2 = path.join(base, "not-yet-2", "rt");
+  const m = await makeMain(dir2).zuMarketApplyPatch(dir2, { market_color_mode: "intl" });
+  assert.equal(m.ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir2, "market-config.json"), "utf8")).market_color_mode, "intl", "主进程桥：同口径");
+});
+
+test("market_routes / market_watchlist 有大小上限：超过 64KB 的对象整体拒绝并指名键（对照组：同形状的小对象放行）", { timeout: 10000 }, async () => {
+  const dir = tmp();
+  const deliveries = [];
+  const env = makeMain(dir, { deliverPluginRequest: (_wc, _id, result) => { deliveries.push(j(result)); return Promise.resolve(true); } });
+  const wc = { isDestroyed: () => false, id: 1 };
+  const call = (patch) => env.handleMarketSettingsRequest({ action: "market-config-set", requestId: "r1", patch }, wc);
+  await call({ market_routes: { "quote.latest": ["tencent".repeat(12000)] } });   // 约 86KB
+  assert.deepEqual(deliveries[deliveries.length - 1].keys, ["market_routes"], "超大对象整体拒绝并指名键");
+  assert.equal(deliveries[deliveries.length - 1].status, "invalid-input");
+  assert.equal(fs.existsSync(cfgPath(dir)), false, "没有落盘");
+  await call({ market_watchlist: { version: 1, items: Array.from({ length: 1500 }, (_, i) => "commodity:spot:X" + i), highFreq: [], groups: {} } });   // 约 52KB，低于上限
+  assert.equal(deliveries[deliveries.length - 1].ok, true, "对照组：低于上限的同形状对象放行（深度校验归行情扩展）");
+});
+
 /* 两侧锁实现放到同一把锁上对撞（§2.2 / §7 场景 4） */
 {
   const main = makeMain(tmp());

@@ -131,6 +131,7 @@ async function withMarketConfigLock(dir, fn, opts) {
   const staleMs = o.staleMs === undefined ? 10000 : o.staleMs;
   const retryMs = o.retryMs === undefined ? 25 : o.retryMs;
   const lockPath = path.join(dir, MARKET_LOCK_FILE);
+  fs.mkdirSync(dir, { recursive: true });   // 运行目录可能还没建（全新安装）：与主进程侧 zuMarketWriteAtomic 同口径
   const deadline = Date.now() + waitMs;
   let fd = null;
   let own = null;
@@ -706,7 +707,10 @@ function createMarketMount(ctx, deps) {
     if (!credPath) return null;
     try {
       const o = JSON.parse(fs.readFileSync(credPath, "utf8"));
-      if (o && typeof o === "object" && typeof o.jin10_token === "string" && o.jin10_token) return o.jin10_token;
+      if (o && typeof o === "object" && typeof o.jin10_token === "string" && o.jin10_token) {
+        try { fs.chmodSync(credPath, 0o600); } catch { /* ignore */ }   // 被外部放宽过就收回（幂等）
+        return o.jin10_token;
+      }
       diag("credential_format");
     } catch (e) {
       if (e && e.code !== "ENOENT") diag("credential_read_failed");

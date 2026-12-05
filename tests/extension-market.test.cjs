@@ -1304,3 +1304,19 @@ test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同�
     h.cleanup();
   }
 });
+
+test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0600", { timeout: 10000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  h.writeCredentialFile(TOKEN);
+  fs.chmodSync(h.credentialPath, 0o644);
+  assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o644, "前置：权限确实被放宽了");
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "激活读回凭据后权限收回");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
