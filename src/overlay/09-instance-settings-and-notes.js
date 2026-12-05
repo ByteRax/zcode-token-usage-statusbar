@@ -2736,6 +2736,14 @@
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
       var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
+      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：ZCode 增强·事件归约器实时速度（真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析）
+      if (evSpeedBox) {
+        try {
+          var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
+          var _evPrefs = _evRaw ? JSON.parse(_evRaw) : null;
+          evSpeedBox.checked = !!( _evPrefs && _evPrefs.evSpeed === true);
+        } catch (e) { evSpeedBox.checked = false; }
+      }
       var errMinsSel = panel.querySelector(".zu-err-mins");
       if (errMinsSel) errMinsSel.value = String(typeof zuCerMins === "function" ? zuCerMins() : 1);
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
@@ -3748,6 +3756,23 @@
       }
       if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好（specs/chat-error-auto-retry.md）
         if (typeof zuCerSetPref === "function") zuCerSetPref(!!t2.checked);
+        return;
+      }
+      if (t2.classList.contains("zu-ev-speed")) {   // S07：事件归约器实时速度（纯渲染端偏好，specs/raxbox-foundation.md §3.6）
+        try {
+          var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
+          var _evPrefs = _evRaw ? JSON.parse(_evRaw) : {};
+          if (!_evPrefs || typeof _evPrefs !== "object" || Array.isArray(_evPrefs)) _evPrefs = {};
+          if (t2.checked) _evPrefs.evSpeed = true;
+          else delete _evPrefs.evSpeed;
+          if (globalThis.localStorage) localStorage.setItem("zusage3", JSON.stringify(_evPrefs));
+        } catch (e) { return; }   // 存储不可写：开关回弹由下次 syncPanel 回填
+        // 生命周期即刻生效：关闭 → 全量 detach（未 opt-in 零挂载语义）；开启 → 下次
+        // store 绑定（切会话/重绑）自动挂载，与 wire 的生效模型一致。
+        if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+          if (t2.checked) { /* 挂载由重绑触发，无需主动 */ }
+          else ZUsageEventReducerWire.detachAll();
+        }
         return;
       }
       if (t2.classList.contains("zu-err-mins")) {   // v628：自动重试间隔（分钟）
