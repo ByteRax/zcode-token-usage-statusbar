@@ -495,27 +495,72 @@ function petCenterRowAction(id, key, anchorEl) {
   }
 }
 
-/* ---------- 轻量对话框（详情 / 人设 / 睡姿）：body 级单例，关闭即摘 ---------- */
+/* ---------- 轻量对话框（详情 / 人设 / 睡姿）：body 级单例，关闭即摘 ----------
+ * v626（每日巡检 WDA-100 / WDA-101）：
+ * - Esc：根登记在 ZU_SET_CHILD_MODAL_SEL，设置面板自己的 Escape 处理因此整体让位——对话框在场期间挂 document
+ *   捕获监听（IME 组字态不抢键；.zu-compact-dlg 确认框在上层时让位），关闭 / dispose / 旧代自清三处摘除。
+ * - 初始焦点在根挂到文档之后才落（挂载前调 focus 不生效）；关闭时把焦点还给 opener。
+ * - 用户发起的关闭（Esc / 点遮罩）先过 guard：人设草稿改过就先 zuConfirm；保存 / 清除 / 选项是显式动作，直接关。 */
 var petCenterDlgEl = null;
-function petCenterCloseDlg() {
-  var el = petCenterDlgEl;
-  petCenterDlgEl = null;
-  if (el) { try { if (el.parentElement) el.remove(); } catch (e) { } }
+var petCenterDlgOpener = null;    /* 打开它的元素（行尾「更多」按钮）：关闭时把焦点还回去 */
+var petCenterDlgGuard = null;     /* 用户发起关闭前的守卫：返回 false = 先不关（已弹确认） */
+var petCenterDlgEscFn = null;     /* document 捕获 keydown 句柄，仅对话框在场时存在 */
+function petCenterDlgOffKey() {
+  var fn = petCenterDlgEscFn;
+  petCenterDlgEscFn = null;   /* 先清引用：替身环境里 removeEventListener 不生效时，残留监听也只空转 */
+  if (!fn) return;
+  try { document.removeEventListener("keydown", fn, true); } catch (e) { }
 }
-function petCenterOpenDlg(build) {
+function petCenterCloseDlg(restoreFocus) {
+  var el = petCenterDlgEl;
+  var opener = petCenterDlgOpener;
+  petCenterDlgEl = null;
+  petCenterDlgOpener = null;
+  petCenterDlgGuard = null;
+  petCenterDlgOffKey();
+  if (el) { try { if (el.parentElement) el.remove(); } catch (e) { } }
+  /* 被直接当事件监听用时 restoreFocus 是事件对象（恒真）；只有单例重开显式传 false */
+  if (restoreFocus === false || !opener) return;
+  try { if (opener.isConnected === false) return; } catch (eC) { }   /* opener 已被重绘摘掉：不往脱离文档的元素上还焦点 */
+  if (typeof opener.focus === "function") { try { opener.focus(); } catch (eF) { } }
+}
+function petCenterDlgDismiss() {
+  var guard = petCenterDlgGuard;
+  if (typeof guard === "function" && guard() === false) return;
+  petCenterCloseDlg();
+}
+function petCenterDlgOnKey(e) {
+  if (!e || (e.isComposing || e.keyCode === 229)) return;   /* 输入法组字中的 Esc 归输入法 */
+  if (e.key !== "Escape" && e.keyCode !== 27) return;
+  if (typeof stale === "function" && stale()) { petCenterCloseDlg(false); return; }   /* 热更旧代自清 */
+  if (typeof petLibConfirmOpen === "function" && petLibConfirmOpen(document)) return;   /* 确认框在上层：Esc 归它 */
+  if (e.preventDefault) e.preventDefault();
+  if (e.stopPropagation) e.stopPropagation();
+  petCenterDlgDismiss();
+}
+function petCenterOpenDlg(build, opener, guard) {
   var doc = typeof document !== "undefined" ? document : null;
   if (!doc || !doc.body) return;
-  petCenterCloseDlg();
+  petCenterCloseDlg(false);   /* 单例：先关旧的（不回流焦点，焦点马上转进新对话框） */
   var root = doc.createElement("div");
   root.className = "zu-pet3-dlg";
   try { root.style.setProperty("-webkit-app-region", "no-drag"); } catch (eNd) { }
   var card = doc.createElement("div");
   card.className = "zu-pet3-dlgcard";
   root.appendChild(card);
-  root.addEventListener("mousedown", function (ev) { if (ev.target === root) petCenterCloseDlg(); });
+  root.addEventListener("mousedown", function (ev) { if (ev.target === root) petCenterDlgDismiss(); });
   build(card, petCenterCloseDlg);
+  petCenterDlgGuard = typeof guard === "function" ? guard : null;
   doc.body.appendChild(root);
   petCenterDlgEl = root;
+  petCenterDlgOpener = opener || null;
+  /* 初始焦点：挂到文档之后才落——详情 = ✕、人设 = textarea、睡姿 = 第一个选项 */
+  var first = card.querySelector(".zu-pet3-dlgx") || card.querySelector(".zu-pet3-dlgta") || card.querySelector(".zu-pet3-dlgbtn");
+  if (first && typeof first.focus === "function") { try { first.focus(); } catch (eF) { } }
+  if (typeof doc.addEventListener === "function") {
+    petCenterDlgEscFn = petCenterDlgOnKey;
+    try { doc.addEventListener("keydown", petCenterDlgEscFn, true); } catch (eK) { petCenterDlgEscFn = null; }
+  }
 }
 function petCenterKvRow(label, value) {
   var doc = typeof document !== "undefined" ? document : null;
@@ -558,12 +603,14 @@ function petCenterDetailDlg(key, anchorEl) {
       card.appendChild(petCenterKvRow(L("许可证", "License"), pkg.license || L("许可证未知", "License unknown")));
       if (pkg.atlas && pkg.atlas.bytes) card.appendChild(petCenterKvRow(L("大小", "Size"), (typeof petLibMib === "function" ? petLibMib(pkg.atlas.bytes) : "?") + " MiB"));
     }
-    if (anchorEl && typeof anchorEl.focus === "function") { try { x.focus(); } catch (eF) { } }
-  });
+  }, anchorEl);
 }
 function petCenterPersonaDlg(key, anchorEl) {
   var bhv = petCenterBhv();
   if (!bhv || typeof bhv.cfg !== "function" || typeof bhv.setCfg !== "function") return;
+  var init = "";   /* 打开时已存的人设：草稿与它不同才算「改过」 */
+  try { init = String(petCenterPathGet(bhv.cfg(), "pets." + key + ".persona") || ""); } catch (eV) { }
+  var ta = null;
   petCenterOpenDlg(function (card, close) {
     var doc = typeof document !== "undefined" ? document : null;
     var st = petCenterLibState();
@@ -577,11 +624,11 @@ function petCenterPersonaDlg(key, anchorEl) {
     note.className = "zu-pet3-dlgnote";
     note.textContent = L("人设只随聊天请求发送（≤2000 字），不上传、不进日志。", "Sent only with chat requests (≤2000 chars); never uploaded or logged.");
     card.appendChild(note);
-    var ta = doc.createElement("textarea");
+    ta = doc.createElement("textarea");
     ta.className = "zu-pet3-dlgta";
     ta.maxLength = 2000;
     ta.setAttribute("aria-label", L("角色人设", "Persona"));
-    try { ta.value = String(petCenterPathGet(bhv.cfg(), "pets." + key + ".persona") || ""); } catch (eV) { }
+    ta.value = init;
     card.appendChild(ta);
     var foot = doc.createElement("div");
     foot.className = "zu-pet3-dlgfoot";
@@ -608,7 +655,15 @@ function petCenterPersonaDlg(key, anchorEl) {
       bhv.setCfg(patch0, function () { petCenterResync(); });
       close();
     });
-    try { ta.focus(); } catch (eF) { }
+  }, anchorEl, function () {
+    /* Esc / 点遮罩：草稿改过就先确认，不静默丢掉最多 2000 字的输入 */
+    var dirty = !!ta && String(ta.value || "") !== init;
+    if (!dirty) return true;
+    if (typeof zuConfirm !== "function") return true;   /* 确认通道缺席：不困住用户 */
+    zuConfirm(L("放弃未保存的人设？", "Discard unsaved persona?"),
+      L("关闭后这次修改不会保留。", "Your edits will be lost if you close now."),
+      L("放弃", "Discard"), function () { petCenterCloseDlg(); });
+    return false;
   });
 }
 function petCenterSleepDlg(key, anchorEl) {
@@ -640,7 +695,7 @@ function petCenterSleepDlg(key, anchorEl) {
         card.appendChild(b);
       })(opts[i]);
     }
-  });
+  }, anchorEl);
 }
 
 /* ---------- 预览 pane：solo 应用与 fixture ---------- */
@@ -792,7 +847,7 @@ function petCenterSyncPreview(sec) {
         return o;
       };
       sel.appendChild(mk("", L("当前阵容", "Current lineup")));
-      var natives = [["native:g", L("GLM 小智", "GLM Xiaozhi")], ["native:c", "Claude 蟹"], ["native:k", L("Gemini 猫", "Gemini Cat")], ["native:d", L("GPT 白龙", "GPT White Dragon")], ["native:w", L("DeepSeek 蓝鲸", "DeepSeek Whale")], ["native:m", L("迷你小蟹角", "Mini Crabs")]];
+      var natives = [["native:g", L("GLM 小智", "GLM Xiaozhi")], ["native:c", L("Claude 蟹", "Claude Crab")], ["native:k", L("Gemini 猫", "Gemini Cat")], ["native:d", L("GPT 白龙", "GPT White Dragon")], ["native:w", L("DeepSeek 蓝鲸", "DeepSeek Whale")], ["native:m", L("迷你小蟹角", "Mini Crabs")]];
       for (var ni = 0; ni < natives.length; ni++) sel.appendChild(mk(natives[ni][0], natives[ni][1]));
       var st = petCenterLibState();
       var pkgs = (st && st.packages) || [];

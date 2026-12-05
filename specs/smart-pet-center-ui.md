@@ -24,10 +24,15 @@
 - **工具行**：搜索框 `.zu-pet3-search`（名称/ID 子串，不区分大小写）+ 筛选 `.zu-pet3-filter`（select：全部/上场/休息/V1/V2）。变更即过滤并把页码重置为 0。
 - **分页**：过滤后 ≤6 只时隐藏分页；>6 只每页 6（按库返回顺序的稳定排序），`.zu-pet3-pager`（上一页/页码文本「x / y 页」/下一页，aria-label 完整）。库变化（签名变化触发重绘/移除）后**钳页**。
 - **过滤实现**：不重写列表 DOM——`zuPetLibSyncPanel` 按签名渲染全部条目后，sync 对 `.zu-pet-item` 按 `data-key` 计算「本页可见集」，非本页/不匹配条目置 `hidden`；过滤空集显示 `.zu-pet3-filtered-empty` 行（区别于库空态 `.zu-pet-empty`）。**缩略图只挂当前页**：本分片把 `petLibDrawThumbs` 包一层 `__zuPet3Paged` 包装（仅过滤 pkgs 到当前页后转调原实现；分片缺席时零影响），分页翻页时补调 `petLibDrawThumbs(card, allPkgs)`（包装内按页过滤）为新一页补图；adapter 由原函数画完即 dispose，本分片不持有引用（隐藏/翻页不滞留 adapter）。
-- **行尾**：保留开关 `.zu-pet-act[data-act=toggle]`（aria-pressed，`zuPetLibPanelClick` 原委托处理）；原常驻「移除」按钮收进「更多」`.zu-pet3-more` 菜单（`zuPetMenu.open`）：设为主伙伴 / 单宠预览 / 角色人设 / 睡姿配置 / 移除 / 详情。移除走既有 `petLibRemoveAsk`（zuConfirm 确认）；单宠预览 = 记住 solo 键并 `setTab("preview")`。设为主伙伴/人设/睡姿依赖 `zuPetBhv`（§6 守卫）；详情打开 `.zu-pet3-detail` 对话框（来源/格式/作者/许可证/大小/ID，复用 `.zu-pet-lib-kv` 行样式，textContent 转义）。
+- **行尾**：保留开关 `.zu-pet-act[data-act=toggle]`（aria-pressed，`zuPetLibPanelClick` 原委托处理）；原常驻「移除」按钮收进「更多」`.zu-pet3-more` 菜单（`zuPetMenu.open`）：设为主伙伴 / 单宠预览 / 角色人设 / 睡姿配置 / 移除 / 详情。移除走既有 `petLibRemoveAsk`（zuConfirm 确认）；单宠预览 = 记住 solo 键并 `setTab("preview")`。设为主伙伴/人设/睡姿依赖 `zuPetBhv`（§6 守卫）；详情 / 人设 / 睡姿打开下条的轻量对话框。
+- **轻量对话框**（详情 / 角色人设 / 睡姿配置：`.zu-pet3-dlg` body 级单例，卡片 `.zu-pet3-dlgcard`；详情列出 ID / 来源 / 名称 / 作者 / 格式 / 许可证 / 大小，复用 `.zu-pet-lib-kv` 行样式、textContent 转义；v626 每日巡检 WDA-100 / WDA-101）：
+  1. **Esc 可关**：对话框在场期间挂 document 捕获阶段的 Escape 监听——IME 组字态（`isComposing` / `keyCode 229`）不抢键；`.zu-compact-dlg` 确认框在上层时让位（Esc 归确认框）；关闭、`dispose`、热更旧代（`stale()`）三处摘除，同一时刻至多一个监听。对话框根登记在 `ZU_SET_CHILD_MODAL_SEL`，设置面板自己的 Escape 处理会因此整体让位——这里不接，键盘用户就关不掉它。已知边界：宿主原生弹窗（`[role="dialog"]`）恰好叠在本对话框之上时不让位——第一次 Esc 先关本对话框，再一次才归宿主；本对话框是带遮罩的模态，这种叠放很少见，而让位判定依赖 01 分片私有的宿主弹窗可见性逻辑，不在本分片复制一份。
+  2. **初始焦点**：根挂到文档**之后**才落进卡片（详情 = ✕、人设 = textarea、睡姿 = 第一个选项）；挂载前调 `focus()` 不生效。
+  3. **焦点回流**：关闭（✕ / 遮罩 / Esc / 保存 / 清除 / 选项）后把焦点还给 opener（行尾「更多」按钮），opener 已不在文档里就不还；单例重开（先关旧的再开新的）不回流。
+  4. **人设草稿守卫**：textarea 现值与打开时不同（dirty）期间，Esc 与点遮罩不直接关，先经 `zuConfirm`（「放弃未保存的人设？」）确认，确认才关；「保存」「清除」是显式写操作，照旧直接关；确认通道缺席时退化为直接关，不困住用户。详情与睡姿没有草稿，Esc / 遮罩直接关。
 - **状态可见性**：真实启用状态走既有 `data-enabled` 与 aria-pressed；主伙伴星标由 `.zu-pet3-star`（primaryPetKey 命中行）承载，带 accessible label（aria-label「当前主伙伴」）；睡觉中状态读 `zuPetBhv.sleepState`（守卫缺失则不显示）。不用纯颜色表达状态（文本/星标/aria）。
 - **窄卡头部（v613，G01-A08 修复）**：`.zu-pet3-petcard` 是 `zu-pet3card` 内容宽容器；容器 ≤520px 时头部改两行网格（标题与「添加宠物」同行、计数独占第二行），内置横幅 `order` 移到列表之后、过滤空态/分页/空态/本机说明之前——否则英文 + 125% 字号 + 窄内容区 + 横幅在场时头部换行三次（实测 +63px）加横幅三行（约 102px），首个素材行被顶出首屏（隔离实例实测 342px 内容宽：修前 firstRow bottom 640 > 正文底 572，无横幅对照即通过）。宽卡布局、全部锚点类名与 DOM 结构不变，纯 CSS 无 JS 分支；容器查询只动布局属性，不新增颜色/字号。
-- **经典伙伴卡**（第二张卡，素材库之后）：标题「经典伙伴」+ 合计 `.zu-pet3-actor-total`（原生 g..w 各 1、mini 组按 3 计 + 已启用第三方，上限 16）；紧凑行式整卡按钮保留 `.zu-mascot-card[data-roster]`/`.zu-mascot-dot`/`.zu-mascot-pill` 锚点与 `aria-pressed`（09 委托与 syncPanel 回填不改），新修饰类 `.zu-pet3-classic` 把卡压成 36px 高的行式布局（色点 + 名称可截断 + 末端 `.zu-mascot-pill` 文本状态）。列数用容器查询：≥900px 6 列、540–899 3 列、320–539 2 列、<320 1 列（范围查询写法，`minmax(0,1fr)`，无 5+1；长英文名 ellipsis + `title` 完整名）。预设五键 `.zu-mascot-preset-btn[data-mpreset]` 原样保留（一行可换行），选中推导仍在 09:2815/syncPanel:2487；「全员休息」仍走 `zuPetLibRestAll`；不自动选新宠、不自动移除已启用宠。昼夜摆件开关移至「互动设置」Tab（锚点类名 `.zu-mascot-habitat-enable` 不变，09:3683 委托不变）。
+- **经典伙伴卡**（第二张卡，素材库之后）：标题「经典伙伴」+ 合计 `.zu-pet3-actor-total`（原生 g..w 各 1、mini 组按 3 计 + 已启用第三方，上限 16）；紧凑行式整卡按钮保留 `.zu-mascot-card[data-roster]`/`.zu-mascot-dot`/`.zu-mascot-pill` 锚点与 `aria-pressed`（09 委托与 syncPanel 回填不改），新修饰类 `.zu-pet3-classic` 把卡压成 36px 高的行式布局（色点 + 名称可截断 + 末端 `.zu-mascot-pill` 文本状态）。列数用容器查询：≥900px 6 列、540–899 3 列、320–539 2 列、<320 1 列（范围查询写法，`minmax(0,1fr)`，无 5+1；长英文名 ellipsis + `title` 完整名）。预设五键 `.zu-mascot-preset-btn[data-mpreset]` 原样保留（一行可换行），选中推导仍在 09:2815/syncPanel:2487；「全员休息」仍走 `zuPetLibRestAll`；不自动选新宠、不自动移除已启用宠。卡片名一律 `L(zh,en)`（v626 每日巡检 WDA-102：「Claude 蟹」此前写死，英文界面显示中文；预览对象下拉的同一处一并修正，英文名与 `ZU_MASCOT_NAMES_EN` 一致）。昼夜摆件开关移至「互动设置」Tab（锚点类名 `.zu-mascot-habitat-enable` 不变，09:3683 委托不变）。
 
 ## 4. 动画预览 Tab
 
@@ -71,7 +76,7 @@
 
 ## 7. 右键菜单组件 `zuPetMenu`（05-pet-menu-ui.js）
 
-- 文档级单例（同时最多一个，`open` 先关旧的）；根 `.zu-pet3-menu` 挂 body，`role="menu"`，标题 `.zu-pet3-menu-title` + 副标题 `.zu-pet3-menu-sub`（宠物名/状态/主伙伴），条目区受限高度（max-height：视口 − 锚点安全边距，单一滚动区）。
+- 文档级单例（同时最多一个，`open` 先关旧的）；根 `.zu-pet3-menu` 挂 body，`role="menu"`，标题 `.zu-pet3-menu-title` + 副标题 `.zu-pet3-menu-sub`（宠物名/状态/主伙伴），根的 `aria-label` = 标题 + 分隔符 + 副标题、分隔符随界面语言（中文 `，`、英文 `, `；v626 每日巡检 WDA-103，此前写死全角逗号），条目区受限高度（max-height：视口 − 锚点安全边距，单一滚动区）。
 - items：`{ id, label, disabled?, reason?, danger?, sep?, children?: [{id,label,disabled?,reason?}] }`；disabled 条目 `role="menuitem"` + `aria-disabled="true"` + `title=reason`，选中忽略；`children` 为二级子菜单（播放动画分类），父项 `aria-haspopup="true"` + `aria-expanded`，子菜单 flyout 优先右侧、无空间左翻、仍钳窗口。「播放动画 ▸」子条目的 `label` 是动作显示名 `zuPetAnim.name(animId, langEn)`——按界面语言取中 / 英文名，不再显示内部 id；`id` 仍是 `anim:<动作 id>`（v601，specs/smart-pet-animations.md §9）。
 - **定位**：按 `anchorRect`（指针事件传 `{left,top}` 即可）先右下，底部溢出上翻、右侧溢出左翻，四周 8px 安全钳制；窗口 resize 关闭。
 - **键盘**：打开即聚焦根；↑/↓ 在可启用条目间循环，Home/End 首尾，→ 打开子菜单、← 关回，Enter/Space 选择，Esc 逐级关闭并归还焦点到 `opener`（`close(restoreFocus)`，restoreFocus=false 不归还），Tab 关闭；`contextmenu` key/Shift+F10 的**打开侧**接线属角色 C（本组件只要求以 anchorRect+opener 形式可被键盘打开）。
@@ -84,5 +89,5 @@
 
 - 新样式并入 06 mascot CSS 块之后；菜单/对话框样式不挂 `.zu-settings` 作用域（body 级根）。容器查询只用于固定 `minmax(0,1fr)` 网格或纯布局降级（经典卡列数、管理列表 1/2 列 ≥680px、互动设置双列、宠物卡头部两行 `zu-pet3card` ≤520px），边界用范围查询互补写法（OUI:121 规则）。减动效组置于块尾。
 - `check_ui_consistency.py --check` 全过（无新增裸颜色/字号/字族/层级）；`ui_lab_build.py` 重新生成 `docs/ui/ui-lab.html`。
-- 行为验收（G01 UI 行）：管理 Tab 标题/添加按钮/空库提示首屏可见；分页/搜索/筛选作用于真实计数；无 5+1；全部旧预设与 data-pose 入口可达；预览只在活动 Tab；菜单定位/键盘/Esc/焦点还原；依赖关闭子控件禁用且值保留；能力缺失中性提示；窄卡（内容宽 ≤520px）头部两行、内置横幅不把首个素材行挤出首屏。
+- 行为验收（G01 UI 行）：管理 Tab 标题/添加按钮/空库提示首屏可见；分页/搜索/筛选作用于真实计数；无 5+1；全部旧预设与 data-pose 入口可达；预览只在活动 Tab；菜单定位/键盘/Esc/焦点还原；对话框 Esc 可关、初始焦点落在卡片内、关闭后焦点回到「更多」、人设草稿未保存时先确认；依赖关闭子控件禁用且值保留；能力缺失中性提示；窄卡（内容宽 ≤520px）头部两行、内置横幅不把首个素材行挤出首屏。
 - **DOM 集合不是数组（v590 真机缺陷）**：`el.children` 是 `HTMLCollection`，没有 `slice/map/forEach`。`petCenterClearChildren` 曾写 `el.children.slice()`，真实浏览器里抛 `TypeError` 并被 `zuPetCenter.sync` 调用处的守卫吞掉：「预览对象」下拉恒空（0 个选项）、`sync` 自 `petCenterSyncPreview` 中断（其后的预览 fixture 禁用态与互动设置回填都不执行）、`petCenterWire` 里天气隐私面板挂不上；迷你 DOM 夹具把 `children` 做成数组，单测全绿。约定：对 DOM 集合一律先 `Array.prototype.slice.call(coll)` 再用；宠物各分片静态纪律禁止对 `.children` 直接用数组方法（`tests/overlay-pet-center-ui.test.cjs`）；涉及集合操作的用例用 HTMLCollection 形状的 `children`（`withHtmlCollectionChildren`）。`sync` 各步之间不互相吞错：任何一步抛错都会让后面的回填整段失效，真机验收要覆盖「下拉有选项 / 互动设置有值」这类结果，而不只看面板能打开。
