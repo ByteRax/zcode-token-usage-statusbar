@@ -1092,7 +1092,7 @@ function createPetLibraryDefault(opts) {
     electron: electron,
     deps: o.deps,
   });
-  return Object.assign(createPetLibrary({
+  const lib = Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
     config: config,
@@ -1109,6 +1109,49 @@ function createPetLibraryDefault(opts) {
     extDispose: ext.dispose,
     extCancelByWc: ext.cancelByWc,
   }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
+  /* PC4 V2 协调器接线（P1/A02'）：pet-lib-pc4-* 前缀直路由 10 分片协调器（后置于 06，分发期
+   * typeof 惰性探测工厂符号；分片缺席/旧构建 → unavailable fail-closed，restartRequired:false；
+   * deps 全注入、10 分片零 Electron require；V1 行为路径零改动）。 */
+  let pc4Coord = null;
+  const pc4Deliver = o.deliver || function () { return Promise.resolve(false); };
+  const pc4Reply = function (wc, requestId, result) { return Promise.resolve().then(function () { return pc4Deliver(wc, requestId, result); }).catch(function () { }); };
+  let pc4Store = null;
+  const pc4EnsureCoord = function () {
+    if (pc4Coord) return pc4Coord;
+    if (typeof pc4CreateCoordinator !== "function" || typeof pc4CreateStore !== "function") return null;
+    const d = o.deps || {};
+    pc4Store = pc4CreateStore({ root: root, now: o.now, log: log });
+    pc4Coord = pc4CreateCoordinator({
+      store: pc4Store, now: o.now, log: log,
+      focusWindow: typeof d.windowActivity === "function" ? d.windowActivity : null,
+      notifySource: typeof d.pc4NotifySource === "function" ? d.pc4NotifySource : null,
+      petPush: broadcast,
+    });
+    /* 天气城市落盘（PC4 Beta D4）：候选坐标只有 env 服务持有，经 store 特权写通道进 V2 doc
+     * （渲染端 patch 白名单不含 city，rendererView 永无坐标）。12 分片单例后置，分发期探测。 */
+    if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
+      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4Store.setWeatherCity(cityOrNull); });
+    }
+    return pc4Coord;
+  };
+  const pc4RawHandle = lib.handle;
+  lib.handle = function (req, wc) {
+    const action = req && typeof req.action === "string" ? req.action : "";
+    if (action.indexOf("pet-lib-pc4-") !== 0) return pc4RawHandle(req, wc);
+    const coord = pc4EnsureCoord();
+    if (!coord || typeof coord.pc4Handle !== "function") {
+      if (typeof req.requestId === "string" && req.requestId && req.requestId.length <= 120) pc4Reply(wc, req.requestId, { ok: false, error: "unavailable", restartRequired: false });
+      return;
+    }
+    return coord.pc4Handle(action, req, wc, function (result) { return pc4Reply(wc, req.requestId, result); });
+  };
+  const pc4RawDispose = lib.disposeAll;
+  lib.disposeAll = function () {
+    if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
+    pc4Coord = null;
+    return pc4RawDispose();
+  };
+  return lib;
 }
 
 const PET_LIB_INTERNALS = {

@@ -505,3 +505,87 @@ test('滚动条显隐：热更旧代的计时回调自己关闭菜单，不再�
   fireScroll(list);
   assert.equal(T.live.size, 0, '旧代不再挂计时器');
 });
+
+/* ---------- PC4 D5 菜单清单与快捷键门（specs/05-ui-ux.md §交互细节） ---------- */
+function loadD5(ctx) {
+  // 同源码再入一次只取新增符号（本文件上方 load(ctx) 已把 zuPetMenu 装进 ctx；D5 符号同文件）
+  load(ctx);
+  return { items: ctx.zuPetMenuD5Items, gate: ctx.zuPetMenuKeyGate, ids: ctx.ZU_PET_MENU_D5_IDS };
+}
+
+test('D5 清单：逐项齐全且有序（聊天/说句话/播放动画/额度/查询天气/睡觉醒来/暂停恢复/设置/主伙伴/下场）', () => {
+  const ctx = mkCtx(); const d5 = loadD5(ctx);
+  const items = d5.items({ langEn: false });
+  const ids = items.filter((it) => it.id).map((it) => it.id);
+  assert.deepEqual(ids, d5.ids, '清单顺序与冻结名单一致');
+  const labels = items.filter((it) => it.id).map((it) => it.label);
+  assert.ok(labels.some((l) => l.indexOf('聊天(T)') >= 0), '聊天带 T 快捷键标注');
+  assert.ok(labels.some((l) => l === '说句话'), '说句话（取代碎碎念入口）');
+  assert.ok(labels.every((l) => l.indexOf('碎碎念') < 0 && l.indexOf('IP') < 0 && l.indexOf('梗') < 0), '无碎碎念/IP/独立梗一级菜单');
+  assert.ok(labels.some((l) => l === '睡觉(S)'), '睡觉带 S 标注');
+  assert.ok(labels.some((l) => l.indexOf('暂停陪伴') >= 0), '暂停陪伴');
+  assert.ok(labels.some((l) => l === '下场'), '下场');
+  const anim = items.filter((it) => it.id === 'anim')[0];
+  assert.equal(anim.disabled, true, '未提供 animChildren 时播放动画禁用');
+  assert.ok(items.some((it) => it.sep), '管理项前有分隔');
+});
+
+test('D5 清单：清醒/睡眠两态——睡眠禁用非唤醒/管理项并解释；睡觉/醒来与暂停/恢复标签翻转', () => {
+  const ctx = mkCtx(); const d5 = loadD5(ctx);
+  const asleep = d5.items({ asleep: true, sleepingText: '我在睡觉' });
+  const sleepItem = asleep.filter((it) => it.id === 'sleep')[0];
+  assert.equal(sleepItem.label, '醒来(S)', '睡眠态显示醒来');
+  const pause = asleep.filter((it) => it.id === 'pause')[0];
+  assert.equal(pause.disabled, undefined || false, '暂停是管理项不禁用');
+  for (const id of ['chat', 'say', 'anim', 'quota', 'weather']) {
+    const it = asleep.filter((x) => x.id === id)[0];
+    assert.equal(it.disabled, true, id + ' 睡眠禁用');
+    assert.equal(it.reason, '我在睡觉', id + ' 禁用解释');
+  }
+  for (const id of ['sleep', 'pause', 'settings', 'primary', 'exit']) {
+    const it = asleep.filter((x) => x.id === id)[0];
+    if (id === 'primary') continue;   // primary 随 asleep 禁用（已有 reason）
+    assert.ok(!it.disabled, id + ' 可用（唤醒/管理项）');
+  }
+  const awake = d5.items({});
+  assert.equal(awake.filter((it) => it.id === 'sleep')[0].label, '睡觉(S)');
+  assert.equal(awake.filter((it) => it.id === 'pause')[0].label, '暂停陪伴');
+  const paused = d5.items({ paused: true });
+  assert.equal(paused.filter((it) => it.id === 'pause')[0].label, '恢复陪伴');
+  const prim = d5.items({ isPrimary: true });
+  assert.equal(prim.filter((it) => it.id === 'primary')[0].disabled, true, '已是主伙伴 → 禁用');
+});
+
+test('D5 清单：animChildren 注入二级子菜单；pauseSupported=false 显式禁用并解释', () => {
+  const ctx = mkCtx(); const d5 = loadD5(ctx);
+  const items = d5.items({ animChildren: [{ id: 'anim:daily', label: '待机' }, { id: 'anim:sleep', label: '瞌睡' }] });
+  const anim = items.filter((it) => it.id === 'anim')[0];
+  assert.equal(anim.disabled, undefined || false);
+  assert.deepEqual(JSON.parse(JSON.stringify(anim.children.map((c) => c.id))), ['anim:daily', 'anim:sleep']);
+  const noPause = d5.items({ pauseSupported: false });
+  const p = noPause.filter((it) => it.id === 'pause')[0];
+  assert.equal(p.disabled, true);
+  assert.ok(p.reason.indexOf('更新主进程') >= 0, '禁用解释');
+});
+
+test('快捷键门：T/S 仅在合法焦点/悬停、无修饰键、非 IME、无输入目标、无模态时消费', () => {
+  const ctx = mkCtx(); const d5 = loadD5(ctx);
+  const ev = (over) => Object.assign({ key: 't', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, isComposing: false, target: { tagName: 'DIV' } }, over);
+  assert.equal(d5.gate(ev(), { hoverOk: true }), true, '合法悬停消费');
+  assert.equal(d5.gate(ev(), { hoverOk: false }), false, '未悬停宠物不消费（放行宿主）');
+  assert.equal(d5.gate(ev({ key: 's' }), { hoverOk: true }), true, 'S 同门');
+  assert.equal(d5.gate(ev({ ctrlKey: true }), { hoverOk: true }), false, 'Ctrl 组合不消费');
+  assert.equal(d5.gate(ev({ metaKey: true }), { hoverOk: true }), false, 'Cmd 组合不消费');
+  assert.equal(d5.gate(ev({ shiftKey: true }), { hoverOk: true }), false, 'Shift 不消费（allowShift 才放行）');
+  assert.equal(d5.gate(ev({ shiftKey: true, isComposing: false }), { hoverOk: true, allowShift: true }), true, 'allowShift 显式放行');
+  assert.equal(d5.gate(ev({ isComposing: true }), { hoverOk: true }), false, 'IME 组合中不消费');
+  assert.equal(d5.gate(ev({ target: { tagName: 'TEXTAREA' } }), { hoverOk: true }), false, '文本输入焦点不消费');
+  assert.equal(d5.gate(ev({ target: { tagName: 'INPUT' } }), { hoverOk: true }), false, '输入框不消费');
+  assert.equal(d5.gate(ev({ target: { tagName: 'DIV', isContentEditable: true } }), { hoverOk: true }), false, 'contentEditable 不消费');
+  assert.equal(d5.gate(ev(), { hoverOk: true, modalOpen: () => true }), false, '模态在场不消费');
+  assert.equal(d5.gate(null, { hoverOk: true }), false, '非事件对象放行');
+  // 菜单开着：按键归菜单导航
+  ctx.zuPetMenu.open({ anchorRect: { left: 0, top: 0 }, title: 'T', items: [{ id: 'a', label: 'A' }], onSelect() {} });
+  assert.equal(d5.gate(ev(), { hoverOk: true }), false, '菜单开着不消费');
+  ctx.zuPetMenu.close();
+});

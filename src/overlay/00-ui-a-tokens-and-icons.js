@@ -41,7 +41,21 @@ var ZU_TOKENS = {
     "c-chart-3": { host: "--color-usage-chart-3", fallback: "#7b5ce5" },
     "c-chart-4": { host: "--color-usage-chart-4", fallback: "#ff5c5c" },
     "c-chart-5": { host: "--color-usage-chart-5", fallback: "#ff8a30" },
-    "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" }
+    "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" },
+    /* PC4 环境场景装饰色（05-pet-env-fx 画布调色板）：无宿主变量映射（host:null，样式表按字面量下发，
+     * WorkBuddy 适配同款）；画布不经 CSS var 消费，05-pet-env-fx 直接读 ZU_TOKENS.color[...].fallback——
+     * 场景色值只允许登记在本注册表，分片内零散落色（UI 一致性棘轮）。 */
+    "c-env-sun": { host: null, fallback: "#f6b73c" },
+    "c-env-moon": { host: null, fallback: "#c8ccd4" },
+    "c-env-moon-crater": { host: null, fallback: "rgba(0,0,0,0.35)" },
+    "c-env-rain": { host: null, fallback: "#7aa7d9" },
+    "c-env-bolt": { host: null, fallback: "#e8c34a" },
+    "c-env-snow": { host: null, fallback: "#dfe7ef" },
+    "c-env-frost": { host: null, fallback: "#bcd8e8" },
+    "c-env-fog": { host: null, fallback: "#aeb6bf" },
+    "c-env-heat": { host: null, fallback: "#e2a23c" },
+    "c-env-wind": { host: null, fallback: "#9db8a2" },
+    "c-env-leaf": { host: null, fallback: "#8fae7e" }
   },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {

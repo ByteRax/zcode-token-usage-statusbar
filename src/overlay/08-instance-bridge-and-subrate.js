@@ -739,7 +739,7 @@
       var tracker = TURN_STATS.createTracker();
       var initModelKey = paneLiveModelKey(sid);
       var initC2t = typeof zuC2tRead === "function" ? zuC2tRead(initModelKey, sid) : null;
-      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null };
+      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null, pc4SubSeen: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
         if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
@@ -758,6 +758,7 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        try { pc4SubmittedScan(handle, rows); } catch (ePc4s) { }   // PC4 提交行就地分类（consent 门；runtime 缺席零开销）
         if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
         try { updateLive(); } catch (e) { FATAL.bridgeLiveErr = String((e && e.stack) || e); }
@@ -846,6 +847,7 @@
       try { subRateTick(subRunningList(stats)); }   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
+      try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
@@ -1164,6 +1166,98 @@
       };
     }
     var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
+
+
+    /* ---------- PC4 Beta 陪伴运行时桥接钩子（定点扩展，CONTRACT_LOCK §5/§7；不动本文件其余逻辑）----------
+     * phase 快照 / 活动焦点沿 / 提交行就地分类 / runtime 启动（接替 V1 zuPetBhv 宿主信号入口，V1 分片本体保留
+     * P7 删）。经 ZU_PC4_RUNTIME 门面（缺席/未 start 零开销短路）；只有「泵确认的当前会话」的本 pane 才上报
+     * （primarySid 只跟当前会话；辅助对话窗格与 sess_subagent_ 只读分栏不认领）。submitted.meta 经 scanSubmitted
+     * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
+     * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
+    var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    function pc4PaneReports() {   // 泵确认的焦点会话才喂；返回可上报 sid 或空串
+      var sid = instSid || pickedSid || "";
+      if (!sid || String(pid).indexOf("selection-side-chat:") === 0 || String(sid).indexOf("sess_subagent_") === 0) return "";
+      var want = typeof window !== "undefined" && window ? window.__zusageWantSid : undefined;
+      return typeof want === "string" && want !== sid ? "" : sid;
+    }
+    function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
+      var sid = pc4PaneReports(); if (!sid) return;
+      if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
+      pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
+      if (phase !== pc4LastPhase) {
+        pc4LastPhase = phase;
+        ZU_PC4_RUNTIME.onBridgeTaskSnapshot({ sid: sid, turnId: bridge.turnId || "", phase: phase, seq: ++pc4Seq, subagentCount: stats && Array.isArray(stats.runningSubagents) ? stats.runningSubagents.length : 0, progressSupported: false });   // 渲染端无可信进展标记：卡住判定由主进程侧补
+      }
+      var now = Date.now(), hidden = false, focused = true;
+      if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
+      pc4SenseAt = now;
+      try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
+      if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
+      if (!hidden) ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      var modal = panel.classList.contains("open") || morePanel.classList.contains("open") || (typeof subPopOpen === "function" && subPopOpen());
+      if (modal !== pc4ModalSeen) { ZU_PC4_RUNTIME.onBridgeActivity({ kind: modal ? "modal" : "input" }); pc4ModalSeen = modal; }   // 关自家浮层视同一次活动
+      ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
+    }
+    var pc4RecentLines = [];   /* 应用级「最近实际展示」台词 ID 环（stage 推入并截断 ≤20，契约锁 §1） */
+    function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
+      if (ZU_PC4_RUNTIME.engineSnapshot().active) return;   // 已有代在跑不换引擎
+      var lang = "zh"; try { lang = state.lang === "en" ? "en" : "zh"; } catch (eL) { }
+      try {
+        /* 表现层组装（PC4 Beta）：stage 工厂 + mascot API + 唯一语料/选择器/语义注册表；任一缺席则
+         * 无表现启动（效果按 dropped 结案，runtime 排期照常——A04'' 语义）。 */
+        var pres = null;
+        if (typeof ZU_PC4_STAGE !== "undefined" && ZU_PC4_STAGE && typeof ZU_PC4_STAGE.create === "function" &&
+            typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API &&
+            typeof ZU_PC4_DIALOGUE !== "undefined" && ZU_PC4_DIALOGUE &&
+            typeof ZU_PC4_CORPUS !== "undefined" && ZU_PC4_CORPUS) {
+          pres = ZU_PC4_STAGE.create({
+            doc: document,
+            mascotApi: ZU_MASCOT_PC4_API,
+            dialogue: ZU_PC4_DIALOGUE,
+            corpus: ZU_PC4_CORPUS,
+            semantics: typeof ZU_PC4_SEMANTICS !== "undefined" ? ZU_PC4_SEMANTICS : undefined,
+            rng: Math.random,
+            lang: lang,
+            personaOf: function (petKey) {
+              var v = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+              var e = v && v.pets ? v.pets[petKey] : null;
+              return e && typeof e.personaPreset === "string" ? e.personaPreset : "default";
+            },
+            recentRing: pc4RecentLines,
+            now: function () { return perfMs(); }
+          });
+        }
+        ZU_PC4_RUNTIME.autoStart({ core: ZU_PC4_CORE, client: zuPetClient, lang: lang,
+          now: function () { return perfMs(); }, wall: function () { return Date.now(); },
+          presentation: pres || undefined,
+          /* 泵装配：mascot 总拍同时驱动引擎 tick 与 presentation.pump（气泡结算/TTL/退场摘除靠它）。 */
+          pump: (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.setPump === "function")
+            ? function (fn) {
+              return ZU_MASCOT_PC4_API.setPump(function (nowMs) {
+                try { fn(nowMs); } catch (eTick) { }
+                if (pres && typeof pres.pump === "function") { try { pres.pump(nowMs); } catch (ePres) { } }
+              });
+            }
+            : undefined,
+          cfgProvider: function () { return typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null; } });
+      } catch (eBoot) { try { FATAL.pc4BootErr = String((eBoot && eBoot.message) || eBoot); } catch (e2) { } }
+    }
+    pc4RuntimeBoot();
+    /* PC4 用户活动上报（keydown 捕获；≥1s 节流与 isComposing 门在门面内；绝不取键值，随实例 dispose 归零） */
+    listenGlobal(document, "keydown", function (e) {
+      if (inactive() || typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || !pc4PaneReports()) return;
+      ZU_PC4_RUNTIME.onBridgeActivity({ kind: e && e.isComposing ? "composing" : "input" });   // 只报「有输入/IME 组合」事实
+    }, true);
+    function pc4SubmittedScan(handle, rows) {   /* PC4 submitted.meta 就地分类（consent 门 + v521 只读纪律；记账与白名单收口在 scanSubmitted） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.scanSubmitted !== "function" || typeof ZU_PC4_SEMANTICS === "undefined" || !ZU_PC4_SEMANTICS) return;
+      ZU_PC4_RUNTIME.scanSubmitted(handle, rows, bridge.turnId || "", function (text) {
+        var topic = ZU_PC4_SEMANTICS.classifyTopic(text), meme = ZU_PC4_SEMANTICS.matchMeme(text, { enabled: true });
+        return { topicId: topic && topic.confidence !== "weak" && topic.topicId !== "general" ? topic.topicId : "", memeId: meme && meme.memeId ? meme.memeId : "" };
+      });
+    }
 
     var mobileViewKey = "";
     /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：实例选数收敛到平台

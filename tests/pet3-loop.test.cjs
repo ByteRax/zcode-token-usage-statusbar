@@ -175,115 +175,128 @@ function ask(w, action, payload) {
   return new Promise((resolve) => w.sandbox.zuPetClient.request(action, payload || {}, resolve, 8000));
 }
 
-test('loop: env/chat sub-services read the sidecar through the dispatcher adapter (consent + model config), and a config change syncs them', { timeout: 20000 }, async (t) => {
-  const calls = [];
+test('loop: V1 env 路由随 PC4 重写优雅降级（V2 天气经 coordinator 委托 pc4WeatherService，全链见文末 PC4 天气回路）', { timeout: 20000 }, async (t) => {
+  const h = fixture({});
+  t.after(h.cleanup);
+  const a = h.a;
+  a.bhv.cfg();
+  await settle();
+  /* X02/X10：V1 环境链（pet-lib-env-*、IP 同意、sidecar weather 字段）已随 12 分片重写删除——
+   * V1 动作必须优雅降级不可用，绝不触达网络；V2 天气全链回路见文末 PC4 天气用例。 */
+  const envGet = await ask(a, "pet-lib-env-get", {});
+  assert.equal(envGet.ok, false, "V1 env-get 降级不可用: " + JSON.stringify(envGet));
+  const envQuery = await ask(a, "pet-lib-env-query", { mode: "city", city: "北京" });
+  assert.equal(envQuery.ok, false, "V1 env-query 同样降级: " + JSON.stringify(envQuery));
+});
+
+test('loop: V1 聊天路由随 pc4 重写优雅降级 unsupported（V2 聊天经 companion coordinator 委托 pc4ChatService，见 pet-companion-chat-service.test.cjs）', { timeout: 20000 }, async (t) => {
   const h = fixture({ deps: {
-    chatComplete: (pid, mid, messages, o) => new Promise((resolve, reject) => { calls.push({ pid, mid, signal: o && o.signal }); if (o && o.signal) o.signal.addEventListener("abort", function () { reject(Object.assign(new Error("cancelled"), { name: "AbortError" })); }); }),
+    chatComplete: () => { throw new Error("X01：自动链不得再有 chatComplete 可达路径"); },
     chatModels: () => [{ providerId: "plan:p1", modelId: "m1" }],
   } });
   t.after(h.cleanup);
   const a = h.a;
   a.bhv.cfg();
   await settle();
-  const env0 = await ask(a, "pet-lib-env-get");
-  assert.deepEqual([env0.ok, env0.consent], [true, { lookup: false, ip: false, chatContext: false }], "环境服务读到 sidecar 默认值：全部未授权");
-  await new Promise((resolve) => a.bhv.setCfg({ "weather.lookupConsent": true, "weather.mode": "manual", "weather.city": "北京" }, resolve));
-  const env1 = await ask(a, "pet-lib-env-get");
-  assert.deepEqual([env1.ok, env1.consent.lookup], [true, true], "配置写入后环境服务读到同意（经分发器的 cfg() 适配）");
-  /* 本用例不发 pet-lib-env-query（不注入联网桩时它会真实访问 Open-Meteo）：查询/消歧路径见文末天气回路用例
-   * （联网腿经 deps.petEnvFetchJson 桩住）与 tests/pet-env-service.test.cjs。 */
-
-  /* 聊天：固定模型 + 在途请求；配置变更（bhv-set）须中止在途聊天（roles/F-integration.md §3.3） */
+  /* 聊天（X01/X07 重写后）：V1 分发器的 petChatCreate 已随 13 分片重写删除（工厂改名为
+   * pc4CreateChatService，由 V2 coordinator 以 typeof 探测委托）——V1 聊天动作必须优雅降级
+   * 为 unsupported，绝不触达注入的 chatComplete（自动链零模型可达）。 */
   await new Promise((resolve) => a.bhv.setCfg({ "chat.mode": "fixed", "chat.providerId": "plan:p1", "chat.modelId": "m1" }, resolve));
-  const send = ask(a, "pet-lib-chat-send", { petKey: "native:g", text: "你好呀", model: { providerId: "plan:p1", modelId: "m1" } });
-  await settle(80);
-  assert.equal(calls.length, 1, "聊天请求到达注入的 chatComplete（真实分发器 → 真实聊天服务）");
-  assert.deepEqual([calls[0].pid, calls[0].mid], ["plan:p1", "m1"]);
-  await new Promise((resolve) => a.bhv.setCfg({ "chat.historyRounds": 4 }, resolve));
-  const reply = await Promise.race([send, settle(1500).then(() => null)]);
-  assert.ok(reply, "配置变更后在途聊天被中止并给出回执");
-  assert.equal(reply.ok, false);
+  const reply = await ask(a, "pet-lib-chat-send", { petKey: "native:g", text: "你好呀", model: { providerId: "plan:p1", modelId: "m1" } });
+  assert.deepEqual(reply, { ok: false, kind: "unsupported", error: "unsupported" }, "V1 聊天路由降级 unsupported");
   const hist = await ask(a, "pet-lib-chat-history", { petKey: "native:g" });
-  assert.equal(hist.ok, true, "聊天历史可读（独立历史落库根 = ctx.root）");
+  assert.deepEqual(hist, { ok: false, kind: "unsupported", error: "unsupported" }, "V1 聊天历史同样降级");
   const cancel = await ask(a, "pet-lib-chat-cancel", {});
-  assert.equal(cancel.ok, true);
+  assert.deepEqual(cancel, { ok: false, kind: "unsupported", error: "unsupported" });
 });
 
-/* 天气回路（v594，修「点查询天气没反应」）：真实面板（05-pet-env-ui）→ 真实 05-pet-client 请求 → 真实分发器
- * → 真实环境服务；联网腿经 deps.petEnvFetchJson 桩住（零联网）。锁三端的交接面：面板点选的候选坐标能被
- * 主进程认出（只报城市名会再次判成 ambiguous）、面板填的城市落进 sidecar（右键菜单读的就是它）、主进程重建后
- * 菜单凭渲染端的点选记忆仍能认定地点。 */
-test('loop: weather（v594）面板查询 → 同名候选 → 点选坐标 → 认定 + 城市落盘 + 结果卡；主进程重建后只带城市名再次 ambiguous，菜单凭点选记忆认定', { timeout: 20000 }, async (t) => {
-  const net = { geo: 0, wx: [] };
-  const h = fixture({ deps: { petEnvFetchJson: (url) => {
-    if (url.indexOf('https://geocoding-api.open-meteo.com/v1/search') === 0) {
-      net.geo++;
-      return Promise.resolve({ results: [
-        { name: '北京', admin1: '北京市', country: '中国', country_code: 'CN', latitude: 39.9042, longitude: 116.4074 },
-        { name: '北京', admin1: '重庆市', country: '中国', country_code: 'CN', latitude: 30.1, longitude: 107.2 },
-        { name: '北京', admin1: '四川', country: '中国', country_code: 'CN', latitude: 29.9, longitude: 104.1 },
-      ] });
-    }
-    if (url.indexOf('https://api.open-meteo.com/v1/forecast') === 0) {
-      net.wx.push(url);
-      return Promise.resolve({ timezone: 'Asia/Shanghai', current: { time: '2026-12-03T12:00', temperature_2m: 8.4, apparent_temperature: 6.1, relative_humidity_2m: 41, wind_speed_10m: 12.3, weather_code: 61 } });
-    }
-    return Promise.reject(new Error('unexpected url ' + url.slice(0, 40)));
-  } } });
-  t.after(h.cleanup);
-  const a = h.addWindow(RENDERER_ENV_SRC);
-  a.bhv.cfg();
-  a.bhv.tick(Date.now());   // 首拍建立 bhv 帧订阅（面板经 onCfg 同步同意/模式镜像）
-  await settle();
-  await new Promise((resolve) => a.bhv.setCfg({ 'weather.lookupConsent': true, 'weather.mode': 'manual' }, resolve));
-  const box = a.sandbox.zuPetEnv.mountSettings(a.sandbox.document.createElement('div'));
-  assert.ok(box, '面板挂上');
-  assert.ok(await until(() => a.sent.filter((r) => r.action === 'pet-lib-env-get').length >= 1, 2000), '面板开机读一次同意/缓存');
-  await settle();
-  const cityRow = byClass(box, 'zu-pet3-env-cityrow');
-  const candBox = byClass(box, 'zu-pet3-env-cands');
-  const view = byClass(box, 'zu-pet3-env-view');
-  const status = byClass(box, 'zu-pet3-env-status');
-  const envQueries = () => a.sent.filter((r) => r.action === 'pet-lib-env-query');
-  const onDisk = () => JSON.parse(fs.readFileSync(h.file, 'utf8')).weather;
+/* PC4 天气回路（X10 替换 v594 渲染端面板版，面板八态由 tests/overlay-pet-env-ui.test.cjs 锁）：
+ * 真实渲染端动作链 → 真实分发器（06 pc4 前缀直路由）→ 真实协调器 → 真实 env 服务（loadPetLibrary
+ * extra 把单例换成网桩实例，零联网）。锁四端交接面：同名候选（无坐标）→ select 落盘城市进
+ * companion-config-v2.json（含坐标，主进程私有）→ pc4-get 的 rendererView 无坐标 → 主进程重启
+ * （同根新 lib + 全新模块单例）后 weather-get 凭 doc 城市认领恢复、天气按认领坐标查。 */
+test('loop: PC4 天气 search→select 城市落盘（doc 含坐标/view 无坐标）→ 重启后 weather-get 凭城市认领恢复', { timeout: 30000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pc4-weather-loop-'));
+  t.after(() => { try { fs.rmSync(root, { recursive: true, force: true }); } catch (e) { } globalThis.__pc4LoopFetch = undefined; });
+  const mkNet = () => {
+    const net = { geo: 0, wx: 0 };
+    net.stub = function (url) {
+      const bytes = (obj) => ({ bytes: Buffer.from(JSON.stringify(obj), 'utf8') });   // https 桩契约：{bytes}
+      if (url.indexOf('https://geocoding-api.open-meteo.com/v1/search') === 0) {
+        net.geo++;
+        return Promise.resolve(bytes({ results: [
+          { id: 1816669, name: '北京', admin1: '北京市', country: '中国', country_code: 'CN', latitude: 39.9042, longitude: 116.4074 },
+          { id: 1814906, name: '北京', admin1: '重庆市', country: '中国', country_code: 'CN', latitude: 30.1, longitude: 107.2 },
+        ] }));
+      }
+      if (url.indexOf('https://api.open-meteo.com/v1/forecast') === 0) {
+        net.wx++;
+        return Promise.resolve(bytes({ timezone: 'Asia/Shanghai', current: { time: '2026-12-03T12:00', temperature_2m: 8.4, apparent_temperature: 6.1, relative_humidity_2m: 41, wind_speed_10m: 12.3, weather_code: 61 } }));
+      }
+      return Promise.reject(new Error('unexpected url ' + String(url).slice(0, 48)));
+    };
+    return net;
+  };
+  const EXTRA = 'pc4WeatherService = pc4CreateWeatherService({ https: function (u) { return globalThis.__pc4LoopFetch(u); }, log: function () { } });\n';
+  const mkLib = () => {
+    const pend = new Map();
+    let seq = 0;
+    const lib = loadPetLibrary({ extra: EXTRA }).createPetLibraryDefault({
+      root, builtinSeed: false, log: function () { },
+      broadcast: function () { return Promise.resolve(true); },
+      push: function () { return Promise.resolve(true); },
+      deliver: function (wc, requestId, result) {
+        const done = pend.get(requestId);
+        pend.delete(requestId);
+        if (done) setTimeout(function () { done(plain(result)); }, 0);
+        return Promise.resolve(true);
+      },
+      deps: {},
+    });
+    return {
+      ask(action, payload) {
+        const rid = 'r' + (++seq);
+        return new Promise(function (resolve) {
+          pend.set(rid, resolve);
+          lib.handle(plain(Object.assign({ action, protocol: 2, requestId: rid }, payload || {})), { id: 'w1' });
+        });
+      },
+    };
+  };
 
-  /* 1. 填「北京」点查询：三个同名地点 → 候选；这时还不查天气 */
-  cityRow.children[0].value = '北京';
-  cityRow.children[1].fire('click');
-  assert.ok(await until(() => candBox.children.length === 4, 3000), '列出 3 个候选');
-  assert.deepEqual(candBox.children.slice(1).map((b) => b.textContent), ['北京 · 北京市 · 中国', '北京 · 重庆市 · 中国', '北京 · 四川 · 中国']);
-  assert.deepEqual([envQueries().length, envQueries()[0].mode, envQueries()[0].city, 'latitude' in envQueries()[0]], [1, 'city', '北京', false], '首次查询只带城市名');
-  assert.equal(status.textContent, a.sandbox.zuPetEnvStatusText('ambiguous', 'zh'), '状态行：同名地点待选择');
-  assert.equal(net.wx.length, 0, '消歧前不查天气');
-  assert.ok(await until(() => onDisk().city === '北京', 2000), '面板填的城市落进 sidecar（右键菜单读的就是 weather.city）');
-  assert.deepEqual([onDisk().lookupConsent, onDisk().mode], [true, 'manual']);
+  /* 1. 同名候选：geo 候选无坐标；select 前不查天气 */
+  const net1 = mkNet();
+  globalThis.__pc4LoopFetch = net1.stub;
+  const L1 = mkLib();
+  const s1 = await L1.ask('pet-lib-pc4-weather-search', { consent: true, query: '北京' });
+  assert.equal(s1.ok, true, JSON.stringify(s1));
+  assert.equal(Array.isArray(s1.candidates) && s1.candidates.length, 2, '列出 2 个同名候选');
+  assert.ok(s1.candidates.every((c) => !('latitude' in c)), '候选不含坐标（坐标只存主进程）');
+  const cq = s1.candidates.filter((c) => c.admin1 === '重庆市')[0];
+  assert.ok(cq && cq.placeId, '候选带稳定 placeId');
 
-  /* 2. 点第二个候选（重庆市那个）：请求带上它的坐标 → 真实环境服务认定 → 天气按该坐标查 → 结果卡 */
-  candBox.children[2].fire('click');
-  assert.ok(await until(() => view.children.length > 0, 3000), '结果卡出现');
-  const q2 = envQueries()[1];
-  assert.deepEqual([q2.mode, q2.city, q2.latitude, q2.longitude], ['city', '北京', 30.1, 107.2], '点选的请求带候选坐标');
-  assert.equal(net.geo, 1, '候选已在主进程缓存：点选不再联网取地名');
-  assert.deepEqual([net.wx.length, net.wx[0].indexOf('latitude=30.1&longitude=107.2') > 0], [1, true], '天气按点选候选的坐标查');
-  assert.deepEqual(view.children.map((l) => l.textContent), ['🌦 北京 · 重庆市 · 中国 — 小雨', '气温 8°C · 体感 6°C · 湿度 41% · 风速 12km/h', '观测 12:00'], '结果卡三行');
-  assert.equal(candBox.children.length, 0, '候选收起');
-  assert.equal(byClass(box, 'zu-pet3-env-attr').textContent, 'Weather data by Open-Meteo.com (CC BY 4.0)', '署名行只在面板底部（结果卡不重复）');
-  assert.deepEqual(plain(a.sandbox.zuPetEnv.pickFor('北京')), { latitude: 30.1, longitude: 107.2 }, '点选记忆在渲染端');
-  const g = await ask(a, 'pet-lib-env-get');
-  assert.deepEqual([g.ok, g.source, g.approximate], [true, 'city', false], 'env-get 回执带最新视图的来源（真实环境服务 → 真实分发器 → 渲染端）');
+  /* 2. select：落盘城市进 V2 doc（含坐标）；rendererView 无坐标 */
+  const sel = await L1.ask('pet-lib-pc4-weather-select', { consent: true, placeId: cq.placeId });
+  assert.equal(sel.ok, true, JSON.stringify(sel));
+  assert.equal(net1.geo, 1, '候选已在服务注册表：select 不再联网取地名');
+  const docOnDisk = JSON.parse(fs.readFileSync(path.join(root, 'companion-config-v2.json'), 'utf8'));
+  const diskCity = docOnDisk.environment.weather.city;
+  assert.deepEqual([diskCity.placeId, diskCity.city, diskCity.admin1, diskCity.latitude, diskCity.longitude],
+    [cq.placeId, '北京', '重庆市', 30.1, 107.2], '城市带坐标落盘（主进程私有）');
+  /* 同会话读：渲染端带缓存视图城市（select 后 doc 已有值，无坐标）——city:null 是「清空」语义 */
+  const g1 = await L1.ask('pet-lib-pc4-weather-get', { consent: true, city: { placeId: cq.placeId, city: '北京', admin1: '重庆市', countryCode: 'CN' } });
+  assert.equal(g1.ok, true, JSON.stringify(g1));
+  assert.ok(g1.snapshot && !('latitude' in g1.snapshot), '快照无坐标');
+  assert.equal(g1.snapshot.weatherCode, 61, '天气按认领坐标查（WMO 61=rain）');
 
-  /* 3a. 主进程重建后直接走菜单路径（城市名 + 点选记忆）：新实例的候选缓存是空的 → 联网取候选、按坐标认出；
-   *     认定过一次后主进程自己记住了地点，只带城市名也直接采用 */
-  h.restart();
-  const menu = await new Promise((resolve) => a.sandbox.zuPetEnv.query('city', '北京', resolve, a.sandbox.zuPetEnv.pickFor('北京')));
-  assert.equal(menu.ok, true, JSON.stringify(menu));
-  assert.deepEqual([menu.view.city, menu.view.admin1], ['北京', '重庆市'], '右键菜单的查询（城市名 + 点选记忆的坐标）认出之前选的地点');
-  assert.deepEqual([net.geo, net.wx.length, net.wx[1].indexOf('latitude=30.1&longitude=107.2') > 0], [2, 2, true], '新实例联网取一次候选；天气按点选坐标查');
-  const byMemory = await ask(a, 'pet-lib-env-query', { mode: 'city', city: '北京' });
-  assert.deepEqual([byMemory.ok, byMemory.view.admin1, net.geo], [true, '重庆市', 2], '认定过一次后：只带城市名直接采用主进程记住的地点，不再联网取地名');
-  /* 3b. 再重建一次、这次只带城市名：主进程不记得选的是哪个 → 又是 ambiguous（点选记忆存在的理由） */
-  h.restart();
-  const nameOnly = await ask(a, 'pet-lib-env-query', { mode: 'city', city: '北京' });
-  assert.deepEqual([nameOnly.ok, nameOnly.error, nameOnly.candidates.length], [false, 'ambiguous', 3], '主进程重建后只报城市名：再次同名歧义');
-  assert.equal(net.geo, 3);
+  /* 3. 重启：同根新 lib + 全新模块单例（注册表为空）→ weather-get 凭 doc 城市精确认领恢复 */
+  const net2 = mkNet();
+  globalThis.__pc4LoopFetch = net2.stub;
+  const L2 = mkLib();
+  const viewCity = { placeId: cq.placeId, city: '北京', admin1: '重庆市', countryCode: 'CN' };
+  const g2 = await L2.ask('pet-lib-pc4-weather-get', { consent: true, city: viewCity });
+  assert.equal(g2.ok, true, JSON.stringify(g2));
+  assert.deepEqual([g2.snapshot && g2.snapshot.city, g2.snapshot && g2.snapshot.admin1], ['北京', '重庆市'], '重启后凭 doc 城市认领同一地点');
+  assert.equal(net2.geo, 1, '新单例候选注册表为空：认领联网取一次候选');
+  assert.equal(net2.wx, 1, '天气按认领坐标查');
 });

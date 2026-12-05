@@ -1987,9 +1987,13 @@ test('rule 30 pack slimming: exactly one default bilingual pack `coding`, 10–1
   assert.equal(vm.runInContext('ZU_ROTATOR_DEFAULT_PACK_ID', ctx), 'coding');
   // 分片体积与残留引用
   assert.ok(packDataSlice.split('\n').length - 1 <= 220, 'builtin pack data shard stays lean (single builtin pack; the extra-pack validation layer lives in 04-status-rotator-data.js, specs/rotator-extra-packs.md)');
+  /* 残留扫描读分片本体而非 overlay.js 截取段：PC4 Beta 语料分片（含合法的 daily 台词类目）按字典序
+   * 落在 Status Rotator 起止锚点之间，产物内截取会把整段语料卷进扫描（PC4 集成裁决，见
+   * pc4-goal-work/evidence/INTEGRATION-report.md）。 */
+  const rotatorDataShard = readOverlayPart('04-status-rotator-data.js');
   RETIRED_PACK_IDS.forEach(id => {
     assert.equal(packDataSlice.indexOf('"' + id + '"'), -1, id + ' gone from the pack shard');
-    assert.equal(rotatorSlice.indexOf('"' + id + '"'), -1, id + ' gone from the data/runtime shards');
+    assert.equal(rotatorDataShard.indexOf('"' + id + '"'), -1, id + ' gone from the rotator data shard');
   });
   assert.equal(rotatorSlice.indexOf('LEGACY_PACK_IDS'), -1, 'no retired-id seed list left in the runtime');
   assert.equal(rotatorSlice.indexOf('16 个内置词包'), -1, 'no hardcoded pack count left');

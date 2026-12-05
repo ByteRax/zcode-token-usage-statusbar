@@ -20,6 +20,14 @@
   //   {effect:"anim", actorKey, reqId, animId} / {effect:"cancel", scope:"candidate:<id>"|"grant:<requestId>"}
   // 注入接口：ZU_PC4_CORE.createEngine({now, wall, rng, cfg, lang})；cfg() 返回 V2 行为配置视图
   //   （companion/care/quietHours/sleep 字段，contracts/config.schema.json）。
+  // A04' 测试期修复登记（不改公开 API/事件词表/效果词表/冻结常量值）：
+  //   FIX-A workChannelFree 增补全局门禁（paused/DND/composing/modal/前台可见）——修复 verified wholeGoal
+  //     终态在 pause/DND/输入弹窗/失焦下仍发庆祝发言（违反 D2 §2「终态 flavor 同窗口（非 DND/pause）」、
+  //     §3「全局 pause/DND 照常拦截」与 §4「深夜只允许显式 lateNight」）；事实投影（status/clear）不受影响。
+  //   FIX-B meme 候选泵发要求存在清醒且非手动睡眠目标（pickActor(true,true) 非空）——修复全员手动睡时
+  //     仍发 null actor 梗请求（D2 §2 meme 门禁含 manual sleep）。
+  //   FIX-C meme 泵发把 attach 决定写回候选 meta（c.meta.attach）——修复 grant 时的头顶道具动画永不触发
+  //     （onGrantGranted 读 cand.meta.attach，而泵发只把 attach 放进 speak-request meta、从未落回候选）。
   // 语义裁决（对 D2 的实现解释，均由测试锁定）：
   //   1) 深夜窗 = 冻结常量 23:00–06:00（本地墙钟），与 quietHours 配置窗（DND 拦截）解耦，默认两者重合。
   //   2) verified=false 的终态只发 status 展示投影：不清 flavor、不庆祝、不记事实去重以外的副作用。
@@ -501,6 +509,9 @@
       }
 
       function workChannelFree(t, cv) {
+        // FIX-A：终态庆祝同受 work flavor 全局门禁（D2 §2/§3/§4，见文件头登记）
+        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal) return false;
+        if (!s.presence.focused || !s.presence.visible) return false;
         var w = zuPc4WorkWindow(cv.companion.workMode);
         if (!w || s.work.awaiting) return false;
         if (s.work.nextAt !== null && t < s.work.nextAt) return false;   // 冷却窗未到（含 sampled 窗口）
@@ -845,8 +856,11 @@
             if (t < (s.memeUntil || 0)) continue;
             if (hasWaitingTask() || s.presence.composing || s.presence.modal) continue;
             if (!autoGapOk(t) || !lockOk("meme", t)) continue;
+            var memeActor = pickActor(true, true);
+            if (!memeActor) continue;   // FIX-B：D2 meme 门禁含 manual sleep——无清醒且非手动睡目标不发（见文件头登记）
             var busy2 = primaryTask() && ZU_PC4_ACTIVE_PHASES.indexOf(primaryTask().phase) >= 0;
-            var req2 = speakReq("meme", pickActor(true, true), "meme:" + c.meta.memeId,
+            c.meta.attach = !!busy2;   // FIX-C：attach 决定落回候选，供 grant 侧道具动画判定（见文件头登记）
+            var req2 = speakReq("meme", memeActor, "meme:" + c.meta.memeId,
               { memeId: c.meta.memeId, topicId: c.meta.topicId || null, attach: !!busy2 });
             fx.push(req2);
             issueLease(req2.meta.requestId, "meme", c, t);

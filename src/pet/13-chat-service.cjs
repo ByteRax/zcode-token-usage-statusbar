@@ -1,75 +1,99 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天服务（specs/smart-pet-env-chat.md §3，F）
+ * PC4 Beta · 聊天服务（specs/03-dialogue-topic-meme.md §5，CONTRACT_LOCK §5，X01/X07 重写）
  *
- * 主进程受限服务：独立历史（<root>/chat/<safePetKey>.json，原子写 0600，每宠 ≤200 轮/2MiB、
- * 全局 ≤20MiB）、每日 AI 预算（<root>/chat-budget.json，当地日期原子预留、发起即计入含
- * 超时/取消）、模型请求经 ctx.deps.chatComplete（src/puller/03 新增；缺 → caps
- * supported:false + reason:"restart-required"）、超时 60s、并发全局 ≤2、每 pet/窗 1、
- * 失败不自动重试、无隐式 fallback（模型不可用明确报 model_unavailable）、回复净化为纯文本
- * （硬危险形态 unsafe_reply 拒绝）、迟到回执不落历史不回执。本地台词为独立来源（原创
- * zh/en，source:"local"），只在用户显式选「本地」（哨兵 providerId:"local"）或 AI 不可用时
- * 使用。统计隔离：直连 HTTPS，不经宿主 agent，不写宿主库。锁/原子替换复用 05-config 的
- * petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。顶层只声明，零副作用。
- * 参考移植：dsh-pet chat.ts 的历史打点/动作剥离思路（MIT, Copyright (c) 2026 PC2005-cloud,
- * pin bea9f734），实现为独立编写代码；其非原子写盘、无预算/并发上限/净化边界等未移植。
+ * 只有显式用户发送才进本服务；任何自动行为（行为核心 / 梦话 / 碎碎念）都没有 chatComplete
+ * 可达路径——V1 的 reserveAuto() 与 whisper.autoAI 配置读取已整体删除，本文件不再提供任何
+ * 自动预留口。两条路径：
+ *   本地聊天（mode==="local" 或 model.providerId==="local" 哨兵）：零模型调用、零预算、
+ *     零写盘——从唯一语料 PC4_CORPUS_DATA（16-corpus-data.cjs 生成，禁止第二份词库）取
+ *     category==="chat" 条目，按意图子型（轻量关键词表 → greeting/question/cheer/night，
+ *     由 subtype 承载）+ req.lang + persona 过滤、避开本轮已展示（内存环，池尽重开）、
+ *     固定种子加权抽 1 条；回复 {ok, kind:"local", line:{id,text,lang,subtype}}。
+ *   AI 聊天：仅 req 显式 mode!=="local" 且 providerId/modelId 过白名单
+ *     （deps.puller.chatModelCandidates，即 chatModelCandidates 名单）才发起；先解析模型
+ *     （失败不烧预算），再原子预留每日预算（0–500，默认 20；发起请求即计一次，取消/失败
+ *     不退回，记账如实返回 {budget:{used,limit}}），再经 deps.puller.chatComplete 发请求；
+ *     输出限长 req.outputLimit（64–1024）；回复净化为纯文本（硬危险形态 unsafe_reply 拒绝）；
+ *     模型不可用显示真实原因（model_unavailable / unavailable），绝不隐式换模型或隐式
+ *     fallback 到本地——用户可手动切本地。
+ * 历史：按 petKey 隔离、只存 {role,text}（无时间/来源/usage 元数据）、内存上限 20 轮、
+ *   显式 delete。用户文本只在本服务内存中存在，不落日志、不进诊断、不写盘；V1 历史文件
+ *   （<root>/chat/<safePetKey>.json）若已有，只读播种一次、保持既有 0600 与路径、绝不扩大，
+ *   显式 delete 时按同一路径移除。预算文件（chat-budget.json）不含用户文本，原子预留复用
+ *   05-config 的 petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。
+ * 取消/迟到回包：AbortController + 代际（sends 表移除即失效）；chat-cancel / cancelByWc /
+ *   sync / dispose 一律移除在途任务并 abort，迟到的 chatComplete 回包只按 cancelled 结束，
+ *   不落历史、不改预算。零定时器（超时由 puller chatComplete 的逐腿超时兜底）；顶层只声明，
+ *   零副作用；加载期零 I/O。
+ * 接口：pc4CreateChatService(deps) 工厂，deps 注入 {now, log, puller, root, fs, corpus}；
+ *   实例 pc4ChatService.handle(action, req, wc) → Promise<result>，action ∈
+ *   "chat-history"|"chat-send"|"chat-cancel"|"chat-delete"|"chat-models"（不带 pc4- 前缀，
+ *   10-companion-coordinator 以 typeof 探测本分片后委托）。测试可经 deps.corpus 注入语料桩，
+ *   缺省回共享作用域 PC4_CORPUS_DATA。
  * ------------------------------------------------------------------------- */
 
 const petChatFs = require("fs");
 const petChatPath = require("path");
 
-const PET_CHAT_PROTOCOL = 1;
-const PET_CHAT_TEXT_MAX = 4000;
-const PET_CHAT_PERSONA_MAX = 2000;
-const PET_CHAT_CONTEXT_MAX_CHARS = 24000;
-const PET_CHAT_ROUNDS_STORE_MAX = 200;
-const PET_CHAT_FILE_MAX_BYTES = 2 * 1024 * 1024;
-const PET_CHAT_GLOBAL_MAX_BYTES = 20 * 1024 * 1024;
-const PET_CHAT_ROUNDS_DEFAULT = 6;
-const PET_CHAT_OUTPUT_MIN = 64;
-const PET_CHAT_OUTPUT_MAX = 1024;
-const PET_CHAT_OUTPUT_DEFAULT = 512;
-const PET_CHAT_TIMEOUT_MS = 60000;
-const PET_CHAT_TASKS_MAX = 2;
-const PET_CHAT_HISTORY_MSG_MAX = 400;   // 200 轮 × 2
-const PET_CHAT_LOCAL_LINES = [
-  { zh: "我一直在这儿，有什么想聊的吗？", en: "I'm right here — anything you'd like to chat about?" },
-  { zh: "今天也要慢慢来，不着急。", en: "Take it slow today, no rush." },
-  { zh: "累了就歇一会儿，我陪着你。", en: "Rest a bit if you're tired; I'll keep you company." },
-  { zh: "嗯嗯，我在听，继续说吧。", en: "Mm-hm, I'm listening, go on." },
-  { zh: "喝水了吗？记得照顾好自己。", en: "Had some water? Remember to take care of yourself." },
-  { zh: "小事别憋着，说出来会轻松一点。", en: "Don't bottle up small things; saying them helps." },
-  { zh: "深呼吸一下，我们一起再看看。", en: "Take a deep breath, let's look again together." },
-  { zh: "陪你盯屏幕是我的本职工作。", en: "Watching the screen with you is my job." },
-];
+const PC4_CHAT_PROTOCOL = 2;
+const PC4_CHAT_TEXT_MAX = 4000;
+const PC4_CHAT_PERSONA_MAX = 2000;
+const PC4_CHAT_CONTEXT_MAX_CHARS = 24000;
+const PC4_CHAT_ROUNDS_STORE_MAX = 20;      // 内存历史上限（轮）；historyRounds 设置同为 0–20
+const PC4_CHAT_ROUNDS_DEFAULT = 6;
+const PC4_CHAT_OUTPUT_MIN = 64;
+const PC4_CHAT_OUTPUT_MAX = 1024;
+const PC4_CHAT_OUTPUT_DEFAULT = 512;
+const PC4_CHAT_DAILY_MAX = 500;
+const PC4_CHAT_DAILY_DEFAULT = 20;
+const PC4_CHAT_LEGACY_FILE_MAX_BYTES = 2 * 1024 * 1024;   // V1 历史文件只读播种的尺寸上限
+const PC4_CHAT_TASKS_MAX = 2;              // 全局在途 ≤2；每 pet/窗 ≤1
 
-const PET_CHAT_REQ_KEYS = {
-  "pet-lib-chat-history": ["action", "requestId", "petKey"],
-  "pet-lib-chat-send": ["action", "requestId", "petKey", "text", "model"],
-  "pet-lib-chat-cancel": ["action", "requestId"],
-  "pet-lib-chat-delete": ["action", "requestId", "petKey", "mode"],
-  "pet-lib-chat-models": ["action", "requestId"],   // v593：只读，可用模型白名单透出（设置页「聊天模型」下拉）
-};
-const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete", "pet-lib-chat-models"];
+const PC4_CHAT_ACTIONS = ["chat-history", "chat-send", "chat-cancel", "chat-delete", "chat-models"];
 
-/* interfaces.md §1 冻结键正则（含 native: 原生键；00-parse 的 isPetKey 只认库包键，是另一套） */
-const PET_CHAT_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+/* V2 冻结宠物身份键（08-companion-config 的 pc4PetKeyValid 同款；拼接缺 08 分片时用本地同款正则） */
+const PC4_CHAT_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 
-function petChatValidKey(s) { return typeof s === "string" && PET_CHAT_KEY_RE.test(s); }
+function pc4ChatKeyValid(s) {
+  if (typeof s !== "string") return false;
+  if (typeof pc4PetKeyValid === "function") { try { return pc4PetKeyValid(s) === true; } catch (e) { } }
+  return PC4_CHAT_KEY_RE.test(s);
+}
 
-function petChatSafeKey(petKey) {
+function pc4ChatSafeKey(petKey) {
   const safe = String(petKey).replace(/[^a-z0-9._-]/g, "_");
-  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw petErr("invalid", "petKey");
+  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw pc4ChatFail("invalid", "petKey");
   return safe;
 }
 
-function petChatCodePoints(s) { return Array.from(s).length; }
+function pc4ChatCodePoints(s) { return Array.from(s).length; }
 
-const PET_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const PC4_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
-/* 回复净化：剔除 Markdown 围栏/链接/图片/HTML 标签/动作图标记/裸 URL/强调标记后按纯文本保存。
- * 与渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则（文档为单一规则源，两侧各自
- * 实现并各自测试）。硬危险形态（<script / javascript: / 控制字符）由 petChatReplyDanger 判定。 */
-function petChatSanitizeReply(text) {
+function pc4ChatFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+function pc4ChatClampInt(v, lo, hi, dflt) {
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.floor(v) !== v) return dflt;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function pc4ChatLocalDate(ms) {
+  const d = new Date(ms);
+  const p = function (n) { return n < 10 ? "0" + n : String(n); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/* ---------- 回复净化（渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则：
+ * 文档为单一规则源，两侧各自实现并各自测试输出一致）---------- */
+
+function pc4ChatSanitizeReply(text) {
   let t = String(text || "");
   t = t.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
   t = t.replace(/```[^\n]*\n?/g, "");
@@ -85,39 +109,116 @@ function petChatSanitizeReply(text) {
   return t;
 }
 
-function petChatReplyDanger(text) {
+function pc4ChatReplyDanger(text) {
   const t = String(text || "");
   if (/<script/i.test(t) || /javascript:/i.test(t)) return true;
-  if (PET_CHAT_CONTROL_RE.test(t)) return true;
+  if (PC4_CHAT_CONTROL_RE.test(t)) return true;
   return false;
 }
 
-/* 本地台词：确定性挑选（文本哈希），按用户文本是否含 CJK 选 zh/en。原创文案。 */
-function petChatLocalLine(text) {
+/* ---------- 本地选句（唯一语料 PC4_CORPUS_DATA；选择逻辑为轻量自实现——渲染端
+ * 05-pet-chat-core.js 对 ZU_PC4_CORPUS 另有同源轻实现，两端数据同源）---------- */
+
+/* 意图关键词表（轻量启发，顺序即优先级）：night / greeting / cheer 命中显式意图词，
+ * question 兜底问句形态，都未命中回 ""（不过滤子型，全 chat 池选）。 */
+const PC4_CHAT_INTENT_RE = [
+  ["night", /晚安|该睡了|去睡了|睡觉了|困了|好困|打瞌睡|夜深了|深夜|good ?night|bedtime|go to bed|sleepy/i],
+  ["greeting", /你好|您好|哈喽|哈罗|嗨[呀啊，,。！!]|在吗|在么|早上好|中午好|下午好|晚上好|(^|[^\w])(hi|hello|hey|yo|good ?(morning|afternoon|evening))([^\w]|$)/i],
+  ["cheer", /加油|辛苦了|干得好|做得好|真棒|好厉害|坚持住|别灰心|好样的|你可以的|重新来过|good ?job|well done|keep going|hang in there|you got this|cheer up/i],
+  ["question", /[?？]|是什么|为什么|怎么办|怎么样|怎么看|怎么办呀|能不能|会不会|是不是|^(what|how|why|when|where|who|which|can|could|do|does|did|is|are|should)\b/i],
+];
+
+function pc4ChatIntentOf(text) {
   const s = String(text || "");
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  const line = PET_CHAT_LOCAL_LINES[h % PET_CHAT_LOCAL_LINES.length];
-  return /[\u4e00-\u9fff]/.test(s) ? line.zh : line.en;
-}
-
-function petChatLocalDate(ms) {
-  const d = new Date(ms);
-  const p = function (n) { return n < 10 ? "0" + n : String(n); };
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
-}
-
-function petChatFail(code, extra) {
-  const e = petErr(code, code);
-  if (extra && typeof extra === "object") {
-    const ks = Object.keys(extra);
-    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  for (let i = 0; i < PC4_CHAT_INTENT_RE.length; i++) {
+    if (PC4_CHAT_INTENT_RE[i][1].test(s)) return PC4_CHAT_INTENT_RE[i][0];
   }
-  return e;
+  return "";
 }
 
-/* chatComplete 结果 kind → 协议 error 枚举（specs §3.2）。 */
-function petChatErrorFromKind(kind) {
+/* FNV-1a 32 位字符串种子 + mulberry32（与渲染端 ZU_PC4_CORE 的 hashSeed/mulberry32 同款算法，
+ * 本地轻实现以避免对后置分片的加载期依赖；只用于固定种子抽样，无 Math.random）。 */
+function pc4ChatHash32(str) {
+  let h = 0x811c9dc5;
+  const s = String(str == null ? "" : str);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function pc4ChatMulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pc4ChatClampWeight(w) {
+  if (typeof w === "number" && Number.isFinite(w)) {
+    w = Math.floor(w);
+    if (w >= 1 && w <= 5) return w;
+  }
+  return 1;
+}
+
+function pc4ChatWeightedPick(pool, rng) {
+  const ws = [];
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) { ws.push(pc4ChatClampWeight(pool[i].weight)); total += ws[i]; }
+  let r = rng();
+  if (typeof r !== "number" || !Number.isFinite(r) || r < 0) r = 0;
+  if (r > 1) r = 1;
+  let acc = 0;
+  for (let i = 0; i < pool.length; i++) {
+    acc += ws[i];
+    if (r * total < acc) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
+
+/* 从 chat 条目池选 1 条（q = {lang, persona, subtype, excludeIds}）。放宽链（场景不放，逐级放宽
+ * 人格 / 子型）：subtype+persona → 仅 subtype → 仅 persona → 仅语言；每级先避开 excludeIds，
+ * 全部为空回 null（调用方决定是否重开展示环）。纯函数，无副作用。 */
+function pc4ChatPickFrom(entries, q) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const lang = q.lang === "en" ? "en" : "zh";
+  const subtype = typeof q.subtype === "string" && q.subtype ? q.subtype : "";
+  const persona = typeof q.persona === "string" && q.persona ? q.persona : "";
+  const exclude = {};
+  if (q.excludeIds) {
+    const list = q.excludeIds;
+    for (let i = 0; i < list.length; i++) if (typeof list[i] === "string" && list[i]) exclude[list[i]] = 1;
+  }
+  const tiers = [
+    function (e) { return (!subtype || e.subtype === subtype) && (!persona || e.personas.indexOf(persona) >= 0); },
+    function (e) { return !subtype || e.subtype === subtype; },
+    function (e) { return !persona || e.personas.indexOf(persona) >= 0; },
+    function () { return true; },
+  ];
+  for (let t = 0; t < tiers.length; t++) {
+    const fresh = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || e.category !== "chat" || typeof e[lang] !== "string" || !e[lang] || !Array.isArray(e.personas)) continue;
+      if (!tiers[t](e) || exclude[e.id]) continue;
+      fresh.push(e);
+    }
+    if (fresh.length) {
+      const rng = pc4ChatMulberry32(pc4ChatHash32("pc4-chat-local\u241f" + (q.seedText || "") + "\u241f" + t));
+      return pc4ChatWeightedPick(fresh, rng);
+    }
+  }
+  return null;
+}
+
+/* ---------- chatComplete 结果 kind → 协议 error 枚举 ---------- */
+
+function pc4ChatErrorFromKind(kind) {
   if (kind === "timeout") return "timeout";
   if (kind === "cancelled") return "cancelled";
   if (kind === "network") return "network";
@@ -127,274 +228,133 @@ function petChatErrorFromKind(kind) {
 
 /* ---------- 服务实例 ---------- */
 
-function petChatCreate(ctx) {
-  const c = ctx || {};
-  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
-  const root = c.root ? petChatPath.resolve(c.root) : null;
-  const now = typeof c.now === "function" ? c.now : Date.now;
-  const log = c.log || function () { };
-  const deps = c.deps && typeof c.deps === "object" ? c.deps : {};
-  const chatCompleteFn = typeof deps.chatComplete === "function" ? deps.chatComplete : null;
-  const chatModelsFn = typeof deps.chatModels === "function" ? deps.chatModels : null;
-  const envSnapshotFn = typeof c.envSnapshot === "function" ? c.envSnapshot : null;
-  let seq = 0;
+function pc4CreateChatService(deps) {
+  const d = deps && typeof deps === "object" ? deps : {};
+  const now = typeof d.now === "function" ? d.now : Date.now;
+  const log = typeof d.log === "function" ? d.log : function () { };
+  const fsMod = typeof d.fs === "object" && d.fs !== null ? d.fs : petChatFs;
+  const root = d.root ? petChatPath.resolve(d.root) : null;
+  const puller = d.puller && typeof d.puller === "object" ? d.puller : null;
+  /* puller 通道按调用期解析（model-puller 热换 / 测试替换 puller 对象成员后立即生效）。 */
+  function chatCompleteFn() {
+    return puller && typeof puller.chatComplete === "function" ? puller.chatComplete : null;
+  }
+  function chatModelsList() {
+    if (!puller) return undefined;
+    /* 白名单函数名：model-puller 模块导出为 chatModelCandidates（V1 ctx 适配器名 chatModels 兼容）。 */
+    const fn = typeof puller.chatModelCandidates === "function" ? puller.chatModelCandidates
+      : typeof puller.chatModels === "function" ? puller.chatModels : null;
+    if (!fn) return undefined;
+    try { const list = fn(); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+  }
+  /* 唯一语料：deps.corpus 桩优先（测试），缺省用共享作用域 PC4_CORPUS_DATA（16 分片，加载在后，
+   * 调用时已就绪）；两者都缺席 → 空池（本地路径 fail-closed 报 unavailable，宁可不说）。 */
+  const corpusData = d.corpus && Array.isArray(d.corpus.entries) ? d.corpus
+    : (typeof PC4_CORPUS_DATA !== "undefined" && PC4_CORPUS_DATA && Array.isArray(PC4_CORPUS_DATA.entries) ? PC4_CORPUS_DATA : { entries: [] });
 
-  const sends = new Map();   // id → { requestId, wcId, petKey, controller, timer }
+  let seq = 0;
+  const sends = new Map();        // id → { wcId, petKey, controller }
+  const hists = new Map();        // petKey → [{role,text}]（内存历史，只存 role/text，≤20 轮）
+  const histSeeded = new Set();   // 已做过 V1 历史文件只读播种的 petKey
+  const shownLocal = new Map();   // petKey → Set(已展示本地台词 id，本轮去重；池尽重开)
 
   function chatDir() {
     const r = root || petCfgDefaultRoot(process.env);
     return petChatPath.join(r, "chat");
   }
 
-  function chatCfg() {
-    const d = cfgOf();
-    const ch = d && typeof d === "object" && d.chat && typeof d.chat === "object" && !Array.isArray(d.chat) ? d.chat : {};
-    const wh = d && typeof d === "object" && d.whisper && typeof d.whisper === "object" && !Array.isArray(d.whisper) ? d.whisper : {};
-    const pets = d && typeof d === "object" && d.pets && typeof d.pets === "object" && !Array.isArray(d.pets) ? d.pets : {};
-    return {
-      mode: ch.mode === "fixed" ? "fixed" : "follow",
-      providerId: typeof ch.providerId === "string" && ch.providerId ? ch.providerId : null,
-      modelId: typeof ch.modelId === "string" && ch.modelId ? ch.modelId : null,
-      historyRounds: typeof ch.historyRounds === "number" && Number.isInteger(ch.historyRounds) && ch.historyRounds >= 0 && ch.historyRounds <= 20 ? ch.historyRounds : PET_CHAT_ROUNDS_DEFAULT,
-      outputLimit: typeof ch.outputLimit === "number" && Number.isInteger(ch.outputLimit) && ch.outputLimit >= PET_CHAT_OUTPUT_MIN && ch.outputLimit <= PET_CHAT_OUTPUT_MAX ? ch.outputLimit : PET_CHAT_OUTPUT_DEFAULT,
-      autoAI: wh.autoAI === true,
-      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 500 ? wh.dailyMax : 20,
-      pets: pets,
-    };
+  /* ---------- 内存历史（V1 文件只读播种；此后绝不写盘） ---------- */
+
+  function legacyHistFile(petKey) {
+    return petChatPath.join(chatDir(), pc4ChatSafeKey(petKey) + ".json");
   }
 
-  function personaOf(cfgC, petKey) {
-    let persona = null;
-    try {
-      const p = cfgC.pets ? cfgC.pets[petKey] : null;
-      if (p && typeof p === "object" && typeof p.persona === "string" && p.persona) persona = p.persona;
-    } catch (e) { persona = null; }
-    if (!persona) return "";
-    const noCtrl = persona.replace(PET_CHAT_CONTROL_RE, "");
-    const cps = Array.from(noCtrl);
-    return cps.length > PET_CHAT_PERSONA_MAX ? cps.slice(0, PET_CHAT_PERSONA_MAX).join("") : noCtrl;
-  }
-
-  /* ---------- 存储 ---------- */
-
-  function histFile(petKey) {
-    return petChatPath.join(chatDir(), petChatSafeKey(petKey) + ".json");
-  }
-
-  function readHistDoc(file) {
-    /* 读前限界：写侧恒按 PET_CHAT_FILE_MAX_BYTES 截断，磁盘上更大的文件只可能是异常遗留——
-     * 不整读进内存，按损坏处理（备份留证、从空开始） */
-    let st;
-    try { st = petChatFs.statSync(file); } catch (e0) {
-      if (e0 && e0.code === "ENOENT") return null;
-      throw petChatFail("io_error", "chat read");
-    }
-    if (!st.isFile()) throw petChatFail("io_error", "chat read");
-    if (st.size > PET_CHAT_FILE_MAX_BYTES) {
-      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e1) { }
-      log("pet chat history oversized; backed up, starting fresh");
-      return null;
-    }
-    let text;
-    try { text = petChatFs.readFileSync(file, "utf8"); } catch (e) {
-      if (e && e.code === "ENOENT") return null;
-      throw petChatFail("io_error", "chat read");
-    }
+  /* V1 历史文件只读播种：同路径、不改字节、不建目录；损坏 / 超限 / 非法形状一律按空处理。 */
+  function seedFromLegacy(petKey) {
+    histSeeded.add(petKey);
+    const file = legacyHistFile(petKey);
+    let st = null;
+    try { st = fsMod.statSync(file); } catch (e) { return; }
+    if (!st || !st.isFile() || st.size > PC4_CHAT_LEGACY_FILE_MAX_BYTES) return;
+    let text = "";
+    try { text = fsMod.readFileSync(file, "utf8"); } catch (e) { return; }
     let doc = null;
-    try { doc = JSON.parse(text); } catch (e) { doc = null; }
-    const okShape = doc && typeof doc === "object" && !Array.isArray(doc) && doc.schemaVersion === 1 && Array.isArray(doc.messages);
-    if (!okShape) {
-      /* 损坏：安全备份留证，从空开始（不静默覆盖原字节；specs §3.1） */
-      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e2) { }
-      log("pet chat history corrupt; backed up, starting fresh");
-      return null;
-    }
+    try { doc = JSON.parse(text); } catch (e2) { return; }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc) || !Array.isArray(doc.messages)) return;
     const msgs = [];
-    for (let i = 0; i < doc.messages.length && msgs.length < PET_CHAT_HISTORY_MSG_MAX; i++) {
+    for (let i = 0; i < doc.messages.length; i++) {
       const m = doc.messages[i];
       if (!m || typeof m !== "object" || Array.isArray(m)) continue;
       if ((m.role !== "user" && m.role !== "assistant") || typeof m.text !== "string" || !m.text) continue;
-      msgs.push({ role: m.role, text: m.text, at: typeof m.at === "number" ? m.at : 0, source: m.source === "local" ? "local" : m.source === "model" ? "model" : undefined, usage: validUsage(m.usage), model: typeof m.model === "string" ? m.model : undefined });
+      msgs.push({ role: m.role, text: m.text });
     }
-    return { schemaVersion: 1, petKey: typeof doc.petKey === "string" ? doc.petKey : "", messages: msgs, rounds: countRounds(msgs), updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : 0 };
+    /* 只取最近 20 轮（40 条），从最旧整轮丢弃。 */
+    while (msgs.length > PC4_CHAT_ROUNDS_STORE_MAX * 2) msgs.shift();
+    if (msgs.length) hists.set(petKey, msgs);
   }
 
-  function validUsage(u) {
-    if (!u || typeof u !== "object" || Array.isArray(u)) return undefined;
-    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
-    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return undefined;
-    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  function histOf(petKey) {
+    if (!histSeeded.has(petKey)) seedFromLegacy(petKey);
+    let msgs = hists.get(petKey);
+    if (!msgs) { msgs = []; hists.set(petKey, msgs); }
+    return msgs;
   }
 
-  function countRounds(msgs) {
-    let r = 0;
-    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") r++;
-    return r;
+  function appendPair(petKey, userText, assistantText) {
+    const msgs = histOf(petKey);
+    msgs.push({ role: "user", text: userText });
+    msgs.push({ role: "assistant", text: assistantText });
+    while (msgs.length > PC4_CHAT_ROUNDS_STORE_MAX * 2) msgs.splice(0, 2);
   }
 
-  function writeHistDoc(dir, file, doc) {
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = file + ".tmp." + process.pid + "." + now();
-    petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(petChatFs, tmp, file);
-    try {
-      const st = petChatFs.statSync(file);
-      if (process.platform !== "win32" && (st.mode & 0o777) !== 0o600) petChatFs.chmodSync(file, 0o600);
-    } catch (e) { }
-  }
-
-  /* 写盘前截轮：轮数 ≤200、字节 ≤2MiB（从最旧整轮丢弃）。 */
-  function trimDoc(doc) {
-    const msgs = doc.messages.slice();
-    while (countRounds(msgs) > PET_CHAT_ROUNDS_STORE_MAX) {
-      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
-      if (idx < 0) break;
-      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
-    }
-    while (Buffer.byteLength(JSON.stringify(Object.assign({}, doc, { messages: msgs })), "utf8") > PET_CHAT_FILE_MAX_BYTES) {
-      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
-      if (idx < 0) break;
-      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
-    }
-    doc.messages = msgs;
-    doc.rounds = countRounds(msgs);
-    return doc;
-  }
-
-  /* 全局 ≤20MiB：写完当前文件后，从最旧的非当前文件开始成对裁轮直至放下（容量淘汰，
-   * specs §3.1 写明；绝不触碰当前文件与其余更新文件）。 */
-  function enforceGlobalCap(dir, currentFile) {
-    let names;
-    try { names = petChatFs.readdirSync(dir); } catch (e) { return; }
-    const files = [];
-    let total = 0;
-    for (let i = 0; i < names.length; i++) {
-      const n = names[i];
-      if (!/^[a-z0-9._][a-z0-9._-]{0,119}\.json$/.test(n) || n === "chat-budget.json" || n.indexOf(".corrupt-") >= 0) continue;
-      const full = petChatPath.join(dir, n);
-      if (full === currentFile) continue;
-      try { const st = petChatFs.statSync(full); if (st.isFile()) { total += st.size; files.push({ name: n, full: full, mtime: st.mtimeMs }); } } catch (e) { }
-    }
-    try { total += petChatFs.statSync(currentFile).size; } catch (e) { }
-    if (total <= PET_CHAT_GLOBAL_MAX_BYTES) return;
-    files.sort(function (a, b) { return a.mtime - b.mtime; });
-    for (let f = 0; f < files.length && total > PET_CHAT_GLOBAL_MAX_BYTES; f++) {
-      for (let pass = 0; pass < 4 && total > PET_CHAT_GLOBAL_MAX_BYTES; pass++) {
-        let doc;
-        try { doc = readHistDoc(files[f].full); } catch (e) { break; }
-        if (!doc || !doc.messages.length) {
-          try { petChatFs.unlinkSync(files[f].full); total -= files[f].size || 0; } catch (e2) { }
-          break;
-        }
-        const before = Buffer.byteLength(JSON.stringify(doc), "utf8");
-        const msgs = doc.messages;
-        const drop = Math.max(2, Math.floor(msgs.length / 2) + (msgs.length % 2));
-        msgs.splice(0, drop);
-        doc.rounds = countRounds(msgs);
-        doc.updatedAt = now();
-        if (!msgs.length) {
-          try { petChatFs.unlinkSync(files[f].full); total -= before; } catch (e2) { }
-          break;
-        }
-        writeHistDoc(dir, files[f].full, doc);
-        let after = 0;
-        try { after = petChatFs.statSync(files[f].full).size; } catch (e3) { after = before; }
-        total += after - before;
-      }
-    }
-  }
-
-  function appendRound(petKey, userText, assistantMsg) {
-    const file = histFile(petKey);
-    const dir = petChatPath.dirname(file);
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
-    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
-    try {
-      const doc = readHistDoc(file) || { schemaVersion: 1, petKey: petKey, messages: [], rounds: 0, updatedAt: 0 };
-      doc.messages.push({ role: "user", text: userText, at: now() });
-      doc.messages.push(assistantMsg);
-      trimDoc(doc);
-      doc.updatedAt = now();
-      writeHistDoc(dir, file, doc);
-      enforceGlobalCap(dir, file);
-      return doc;
-    } finally {
-      petCfgReleaseLock(petChatFs, lockPath, marker);
-    }
-  }
-
-  function deleteHistory(petKey) {
-    const file = histFile(petKey);
-    try { petChatFs.unlinkSync(file); } catch (e) {
-      if (e && e.code !== "ENOENT") throw petChatFail("io_error", "chat delete");
-    }
-  }
-
-  /* ---------- 预算（chat-budget.json，当地日期，原子预留） ---------- */
+  /* ---------- 预算（chat-budget.json，当地日期，原子预留；文件不含用户文本） ---------- */
 
   function budgetFile() { return petChatPath.join(chatDir(), "chat-budget.json"); }
 
-  function budgetReserve(dailyMax) {
+  function budgetReserve(dailyLimit) {
     const file = budgetFile();
     const dir = petChatPath.dirname(file);
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat-budget" });
-    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    fsMod.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pc4-chat-budget" });
+    const lockPath = petCfgAcquireLock(fsMod, file + ".lock", marker);
     try {
-      const today = petChatLocalDate(now());
+      const today = pc4ChatLocalDate(now());
       let doc = null;
       try {
-        const j = JSON.parse(petChatFs.readFileSync(file, "utf8"));
+        const j = JSON.parse(fsMod.readFileSync(file, "utf8"));
         if (j && typeof j === "object" && !Array.isArray(j) && j.schemaVersion === 1 && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) doc = j;
       } catch (e) { doc = null; }
       if (!doc) doc = { schemaVersion: 1, date: today, used: 0 };
       if (doc.date !== today) { doc.date = today; doc.used = 0; }
-      doc.max = dailyMax;
-      if (doc.used >= dailyMax) {
-        const e = petChatFail("budget_exhausted", { date: doc.date, used: doc.used });
-        e.budget = { date: doc.date, used: doc.used, max: dailyMax };
+      doc.max = dailyLimit;
+      if (doc.used >= dailyLimit) {
+        const e = pc4ChatFail("budget_exhausted", { budget: { used: doc.used, limit: dailyLimit } });
         throw e;
       }
       doc.used++;
       const tmp = file + ".tmp." + process.pid + "." + now();
-      petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
-      petCfgReplaceFile(petChatFs, tmp, file);
-      return { date: doc.date, used: doc.used, max: doc.max };
+      fsMod.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+      petCfgReplaceFile(fsMod, tmp, file);
+      return { used: doc.used, limit: dailyLimit };
     } finally {
-      petCfgReleaseLock(petChatFs, lockPath, marker);
+      petCfgReleaseLock(fsMod, lockPath, marker);
     }
   }
 
-  function budgetPeek(dailyMax) {
-    const today = petChatLocalDate(now());
+  function budgetPeek(dailyLimit) {
+    const today = pc4ChatLocalDate(now());
     let used = 0;
     try {
-      const j = JSON.parse(petChatFs.readFileSync(budgetFile(), "utf8"));
+      const j = JSON.parse(fsMod.readFileSync(budgetFile(), "utf8"));
       if (j && typeof j === "object" && !Array.isArray(j) && j.date === today && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) used = j.used;
     } catch (e) { used = 0; }
-    return { date: today, used: used, max: dailyMax };
+    return { used: used, limit: dailyLimit };
   }
 
-  /* ---------- 模型解析与装配 ---------- */
-
-  function resolveModel(reqModel, cfgC) {
-    if (!chatModelsFn) throw petChatFail("model_unavailable");
-    if (cfgC.mode === "fixed") {
-      if (!cfgC.providerId || !cfgC.modelId) throw petChatFail("model_unavailable");
-      if (!modelListed(cfgC.providerId, cfgC.modelId)) throw petChatFail("model_unavailable");
-      return { providerId: cfgC.providerId, modelId: cfgC.modelId };
-    }
-    if (!reqModel || typeof reqModel !== "object" || Array.isArray(reqModel)) throw petChatFail("model_unavailable");
-    if (reqModel.providerId === "local") return { local: true };
-    if (typeof reqModel.providerId !== "string" || !reqModel.providerId || typeof reqModel.modelId !== "string" || !reqModel.modelId) throw petChatFail("model_unavailable");
-    if (!modelListed(reqModel.providerId, reqModel.modelId)) throw petChatFail("model_unavailable");
-    return { providerId: reqModel.providerId, modelId: reqModel.modelId };
-  }
+  /* ---------- 模型白名单（chatModelCandidates 即白名单；不隐式换模型） ---------- */
 
   function modelListed(providerId, modelId) {
-    let list = null;
-    try { list = chatModelsFn(); } catch (e) { list = null; }
+    const list = chatModelsList();
     if (!Array.isArray(list)) return false;
     for (let i = 0; i < list.length; i++) {
       const m = list[i];
@@ -403,40 +363,27 @@ function petChatCreate(ctx) {
     return false;
   }
 
-  const PET_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
+  const PC4_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
     "You are the user's desktop pet companion: text chat only, no tools, no access to the main session, files, or network; say you don't know when you don't know a fact.";
 
-  function weatherLine(snap) {
-    if (!snap || typeof snap !== "object") return "";
-    const zh = [];
-    const en = [];
-    if (snap.approxCity) { zh.push("外面" + snap.approxCity); en.push("outside " + snap.approxCity); }
-    if (typeof snap.temperatureC === "number") { zh.push("气温" + Math.round(snap.temperatureC) + "°C"); en.push(snap.temperatureC + "°C"); }
-    if (typeof snap.apparentC === "number") { zh.push("体感" + Math.round(snap.apparentC) + "°C"); en.push("feels like " + snap.apparentC + "°C"); }
-    if (typeof snap.humidityPercent === "number") { zh.push("湿度" + Math.round(snap.humidityPercent) + "%"); en.push("humidity " + Math.round(snap.humidityPercent) + "%"); }
-    if (typeof snap.windKph === "number") { zh.push("风速" + Math.round(snap.windKph) + "km/h"); en.push("wind " + Math.round(snap.windKph) + " km/h"); }
-    if (!zh.length) return "";
-    return "【当下】" + zh.join("，") + "（粗估，可能不准；只是背景，不必主动提及）。 [Now: " + en.join(", ") + " — rough estimate, background only.]";
-  }
-
-  function assembleMessages(persona, historyMsgs, rounds, userText, envSnap) {
+  /* AI 请求装配：system（自由人设 + 边界声明）+ 最近 historyRounds 轮 {role,text} + 本次输入。
+   * 总字符超限时从最旧整轮裁起；0 轮 = 不带历史。天气等环境上下文不在本链（需独立授权的
+   * 新鲜城市级天气，见 specs §5；未接线前不传，宁缺勿滥）。 */
+  function assembleMessages(persona, historyMsgs, rounds, userText) {
     const sysParts = [];
     if (persona) sysParts.push(persona);
-    sysParts.push(PET_CHAT_SYS_BOUNDARY);
-    const wl = weatherLine(envSnap);
-    if (wl) sysParts.push(wl);
+    sysParts.push(PC4_CHAT_SYS_BOUNDARY);
     const systemText = sysParts.join("\n");
-    const pairs = Math.max(0, Math.min(rounds, PET_CHAT_ROUNDS_STORE_MAX));
-    /* 历史严格按存储顺序成对取尾（user→assistant），0 轮 = 不带历史。 */
+    const pairs = pc4ChatClampInt(rounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
     const startIdx = Math.max(0, historyMsgs.length - pairs * 2);
     const tail = [];
     for (let i = startIdx; i < historyMsgs.length; i++) {
       const m = historyMsgs[i];
-      if (m && (m.role === "user" || m.role === "assistant")) tail.push({ role: m.role, content: m.text });
+      if (m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string") tail.push({ role: m.role, content: m.text });
     }
     let total = systemText.length + userText.length;
     for (let i = 0; i < tail.length; i++) total += tail[i].content.length;
-    while (total > PET_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
+    while (total > PC4_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
       total -= tail[0].content.length + tail[1].content.length;
       tail.splice(0, 2);
     }
@@ -446,176 +393,186 @@ function petChatCreate(ctx) {
     return messages;
   }
 
-  /* ---------- 在途管理 ---------- */
+  /* ---------- 在途管理（AbortController + 代际；移除即失效 → 迟到回包丢弃） ---------- */
 
   function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
 
-  function clearTimer(task) {
-    if (task.timer) { clearTimeout(task.timer); task.timer = null; }
+  function dropTask(id) {
+    const t = sends.get(id);
+    if (!t) return false;
+    sends.delete(id);
+    try { t.controller.abort(); } catch (e) { }
+    return true;
   }
 
   function abortSends(filterWcId) {
-    sends.forEach(function (t) {
+    let n = 0;
+    sends.forEach(function (t, id) {
       if (filterWcId === undefined || filterWcId === null || t.wcId === filterWcId) {
-        try { t.controller.abort(); } catch (e) { }
+        if (dropTask(id)) n++;
       }
     });
+    return n;
   }
 
   /* ---------- 动作 ---------- */
 
-  function failReply(reply, e) {
-    const err = { ok: false, error: e && typeof e.code === "string" ? e.code : "unavailable" };
-    if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
-    if (e && e.budget) err.budget = e.budget;
-    return Promise.resolve(reply(err)).catch(function () { });
+  function okResult(extra) {
+    return Object.assign({ ok: true, protocol: PC4_CHAT_PROTOCOL }, extra || {});
   }
 
-  function handleChatHistory(req, wc, reply) {
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
-    const cfgC = chatCfg();
-    let doc = null, bytes = 0;
-    const file = histFile(req.petKey);
-    try {
-      petChatFs.mkdirSync(petChatPath.dirname(file), { recursive: true, mode: 0o700 });
-      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
-      const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
-      try { doc = readHistDoc(file); } finally { petCfgReleaseLock(petChatFs, lockPath, marker); }
-      try { bytes = petChatFs.statSync(file).size; } catch (e) { bytes = 0; }
-    } catch (e) {
-      return failReply(reply, e);
-    }
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_CHAT_PROTOCOL,
-      messages: doc ? doc.messages : [],
-      rounds: doc ? doc.rounds : 0,
-      bytes: bytes,
-      budget: budgetPeek(cfgC.dailyMax),
-    })).catch(function () { });
+  function errResult(error, extra) {
+    return Object.assign({ ok: false, error: error }, extra || {});
   }
 
-  function sendLocalReply(petKey, text, cfgC, req, wc, reply) {
-    const line = petChatLocalLine(text);
-    const at = now();
-    let doc;
-    try { doc = appendRound(petKey, text, { role: "assistant", text: line, at: at, source: "local" }); } catch (e) {
-      return failReply(reply, e);
-    }
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_CHAT_PROTOCOL,
-      reply: { text: line, at: at, source: "local", usage: null, model: null },
-      budget: budgetPeek(cfgC.dailyMax),
-      history: { rounds: doc.rounds },
-    })).catch(function () { });
+  function handleChatHistory(req) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    const msgs = histOf(req.petKey);
+    let rounds = 0;
+    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") rounds++;
+    return Promise.resolve(okResult({ petKey: req.petKey, messages: msgs.slice(), rounds: rounds }));
   }
 
-  function handleChatSend(req, wc, reply) {
-    const cfgC = chatCfg();
-    if (!chatCompleteFn) return failReply(reply, petChatFail("unavailable", { reason: "restart-required" }));
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+  /* 本地聊天：零模型、零预算、零写盘。语料池尽（整轮都展示过）先重开展示环再选。
+   * persona 过滤用人格预设 id（req.personaPreset，对应语料 personas 数组）；自由人设
+   * （personaText）只进 AI 请求的 system，与本路径无关。 */
+  function sendLocal(req) {
+    const entries = Array.isArray(corpusData.entries) ? corpusData.entries : [];
     const text = typeof req.text === "string" ? req.text : "";
-    const cps = petChatCodePoints(text);
-    if (cps < 1 || cps > PET_CHAT_TEXT_MAX) return failReply(reply, petChatFail("invalid"));
-    if (PET_CHAT_CONTROL_RE.test(text)) return failReply(reply, petChatFail("invalid"));
-    let localOnly = false;
-    if (req.model != null) {
-      const m = req.model;
-      if (!m || typeof m !== "object" || Array.isArray(m)) return failReply(reply, petChatFail("invalid"));
-      if (m.providerId === "local") localOnly = true;
-      else if (typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
-        return failReply(reply, petChatFail("invalid"));
-      }
+    const lang = req.lang === "en" ? "en" : req.lang === "zh" ? "zh" : (/[\u4e00-\u9fff]/.test(text) ? "zh" : "en");
+    const persona = typeof req.personaPreset === "string" ? req.personaPreset : "";
+    let shown = shownLocal.get(req.petKey);
+    if (!shown) { shown = new Set(); shownLocal.set(req.petKey, shown); }
+    const q = { lang: lang, persona: persona, subtype: pc4ChatIntentOf(text), excludeIds: Array.from(shown), seedText: req.petKey + "\u241f" + text };
+    let hit = pc4ChatPickFrom(entries, q);
+    if (!hit && shown.size) {
+      /* 展示环已覆盖本轮池：重开一轮（「避开最近 5 条已展示」由新环的空集起点自然满足）。 */
+      shown.clear();
+      hit = pc4ChatPickFrom(entries, Object.assign({}, q, { excludeIds: [] }));
     }
+    if (!hit) return Promise.resolve(errResult("unavailable", { detail: "no local line" }));
+    shown.add(hit.id);
+    /* 展示环以整轮去重实现：环大小自然 ≤ chat 池大小，「避开最近 5 条已展示」是其真子集，
+     * 且同轮内选句不重复直到池尽（池尽重开）。 */
+    const line = { id: hit.id, text: lang === "en" ? hit.en : hit.zh, lang: lang, subtype: typeof hit.subtype === "string" ? hit.subtype : "" };
+    return Promise.resolve(okResult({ kind: "local", line: line }));
+  }
+
+  function handleChatSend(req, wc) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    const text = typeof req.text === "string" ? req.text : "";
+    const cps = pc4ChatCodePoints(text);
+    if (cps < 1 || cps > PC4_CHAT_TEXT_MAX) return Promise.resolve(errResult("invalid"));
+    if (PC4_CHAT_CONTROL_RE.test(text)) return Promise.resolve(errResult("invalid"));
+
+    const wantsLocal = req.mode === "local" || (!!req.model && typeof req.model === "object" && !Array.isArray(req.model) && req.model.providerId === "local");
+    if (wantsLocal) return sendLocal(req);
+
+    /* AI 路径：无 chatComplete（缺 model-puller）→ 明确不可用（本地不受影响，见上方早退）。 */
+    if (!chatCompleteFn()) return Promise.resolve(errResult("unavailable", { reason: "restart-required" }));
+
     const wcId = wcIdOf(wc);
     let perPair = 0;
     sends.forEach(function (t) { if (t.petKey === req.petKey && t.wcId === wcId) perPair++; });
-    if (perPair >= 1) return failReply(reply, petChatFail("busy", { detail: "sender" }));
-    if (sends.size >= PET_CHAT_TASKS_MAX) return failReply(reply, petChatFail("busy", { detail: "global" }));
-
-    if (localOnly) return sendLocalReply(req.petKey, text, cfgC, req, wc, reply);
+    if (perPair >= 1) return Promise.resolve(errResult("busy", { detail: "sender" }));
+    if (sends.size >= PC4_CHAT_TASKS_MAX) return Promise.resolve(errResult("busy", { detail: "global" }));
 
     /* 无隐式 fallback：模型先解析（失败不烧预算），再原子预留预算，再发起请求。 */
-    let resolved;
-    try { resolved = resolveModel(req.model, cfgC); } catch (e) { return failReply(reply, e); }
-    let budget;
-    try { budget = budgetReserve(cfgC.dailyMax); } catch (e) { return failReply(reply, e); }
+    const m = req.model;
+    if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
+      return Promise.resolve(errResult("invalid"));
+    }
+    if (!modelListed(m.providerId, m.modelId)) return Promise.resolve(errResult("model_unavailable"));
 
-    let historyMsgs = [];
-    try { historyMsgs = (readHistDoc(histFile(req.petKey)) || { messages: [] }).messages; } catch (e) { historyMsgs = []; }
-    let envSnap = null;
-    try { envSnap = envSnapshotFn ? envSnapshotFn() : null; } catch (e) { envSnap = null; }
-    const persona = personaOf(cfgC, req.petKey);
-    const messages = assembleMessages(persona, historyMsgs, cfgC.historyRounds, text, envSnap);
+    const dailyLimit = pc4ChatClampInt(req.dailyLimit, 0, PC4_CHAT_DAILY_MAX, PC4_CHAT_DAILY_DEFAULT);
+    let budget;
+    try { budget = budgetReserve(dailyLimit); } catch (e) {
+      const err = errResult(e && e.code === "budget_exhausted" ? "budget_exhausted" : "io_error");
+      if (e && e.budget) err.budget = e.budget;
+      return Promise.resolve(err);
+    }
+
+    /* 自由人设（personaText）：剥控制字符、钳 2000 码点，只进 AI system。 */
+    const personaRaw = typeof req.persona === "string" ? req.persona.replace(PC4_CHAT_CONTROL_RE, "") : "";
+    const persona = personaRaw ? (pc4ChatCodePoints(personaRaw) > PC4_CHAT_PERSONA_MAX ? Array.from(personaRaw).slice(0, PC4_CHAT_PERSONA_MAX).join("") : personaRaw) : "";
+    const rounds = pc4ChatClampInt(req.historyRounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
+    const outputLimit = pc4ChatClampInt(req.outputLimit, PC4_CHAT_OUTPUT_MIN, PC4_CHAT_OUTPUT_MAX, PC4_CHAT_OUTPUT_DEFAULT);
+    const messages = assembleMessages(persona, histOf(req.petKey), rounds, text);
 
     const id = "s" + (++seq);
-    const task = { requestId: req.requestId, wcId: wcId, petKey: req.petKey, controller: new AbortController(), timer: null };
+    const task = { wcId: wcId, petKey: req.petKey, controller: new AbortController() };
     sends.set(id, task);
-    task.timer = setTimeout(function () { try { task.controller.abort(); } catch (e) { } }, PET_CHAT_TIMEOUT_MS);
-    if (task.timer && typeof task.timer.unref === "function") task.timer.unref();
 
     return Promise.resolve().then(function () {
-      return chatCompleteFn(resolved.providerId, resolved.modelId, messages, { maxTokens: cfgC.outputLimit, signal: task.controller.signal });
+      return chatCompleteFn()(m.providerId, m.modelId, messages, { maxTokens: outputLimit, signal: task.controller.signal });
     }).then(function (res) {
-      clearTimer(task);
-      const aborted = task.controller.signal.aborted;
+      /* 迟到回包丢弃：任务已被 cancel / cancelByWc / sync / dispose 移除（代际失效）→
+        * 只按 cancelled 结束；不落历史、不写盘、预算不退（发起即计一次）。 */
+      if (sends.get(id) !== task || task.controller.signal.aborted) {
+        dropTask(id);
+        return errResult("cancelled", { budget: budget });
+      }
       sends.delete(id);
-      if (aborted) return failReply(reply, petChatFail("cancelled"));
       if (!res || res.ok !== true) {
         const kind = res && typeof res.kind === "string" ? res.kind : "unavailable";
-        return failReply(reply, petChatFail(petChatErrorFromKind(kind)));
+        return errResult(pc4ChatErrorFromKind(kind), { budget: budget });
       }
       const raw = typeof res.text === "string" ? res.text : "";
-      if (petChatReplyDanger(raw)) return failReply(reply, petChatFail("unsafe_reply"));
-      const clean = petChatSanitizeReply(raw).trim();
-      if (!clean) return failReply(reply, petChatFail("unavailable", { detail: "empty reply" }));
-      const at = now();
-      const usage = validUsage(res.usage) || null;
+      if (pc4ChatReplyDanger(raw)) return errResult("unsafe_reply", { budget: budget });
+      const clean = pc4ChatSanitizeReply(raw).trim();
+      if (!clean) return errResult("unavailable", { detail: "empty reply", budget: budget });
+      const usage = validUsageOf(res.usage);
       const model = typeof res.serverModel === "string" && res.serverModel ? res.serverModel : (typeof res.model === "string" ? res.model : null);
-      let doc;
-      try { doc = appendRound(req.petKey, text, { role: "assistant", text: clean, at: at, source: "model", usage: usage || undefined, model: model || undefined }); } catch (e) {
-        return failReply(reply, e);
-      }
-      return Promise.resolve(reply({
-        ok: true, protocol: PET_CHAT_PROTOCOL,
-        reply: { text: clean, at: at, source: "model", usage: usage, model: model },
+      appendPair(req.petKey, text, clean);
+      const msgs = histOf(req.petKey);
+      let rounds2 = 0;
+      for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") rounds2++;
+      return okResult({
+        kind: "model",
+        reply: { text: clean, source: "model", usage: usage, model: model },
         budget: budget,
-        history: { rounds: doc.rounds },
-      })).catch(function () { });
+        rounds: rounds2,
+      });
     }, function (e) {
-      clearTimer(task);
+      const wasAborted = task.controller.signal.aborted;
       sends.delete(id);
-      if (task.controller.signal.aborted) return failReply(reply, petChatFail("cancelled"));
-      return failReply(reply, petChatFail("network"));
+      if (wasAborted) return errResult("cancelled", { budget: budget });
+      const kind = e && typeof e.kind === "string" ? e.kind : "";
+      log("pc4 chat complete failed:", kind || "unknown");   // 只记分类码：用户文本与上游响应体不进日志
+      return errResult(kind ? pc4ChatErrorFromKind(kind) : "network", { budget: budget });
     });
   }
 
-  /* pet-lib-chat-cancel：requestId 语义按 interfaces §2（可选；既作传输回执 id 又作目标选择
-   * ——匹配不到在途请求时退化为取消本窗全部在途，渲染端 request() 每次新 requestId，
-   * 故实际生效语义 = 取消本窗全部）。 */
-  function handleChatCancel(req, wc, reply) {
+  function validUsageOf(u) {
+    if (!u || typeof u !== "object" || Array.isArray(u)) return null;
+    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
+    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return null;
+    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  }
+
+  function handleChatCancel(req, wc) {
     const wcId = wcIdOf(wc);
-    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
-    if (wcId === null || wcId === "") return failReply(reply, petChatFail("invalid"));
-    let cancelled = false;
-    sends.forEach(function (t) {
-      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
-    });
-    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id）。 */
+    if (wcId === null || wcId === "") return Promise.resolve(errResult("invalid"));
+    const n = abortSends(wcId);
+    return Promise.resolve(okResult({ cancelled: n }));
   }
 
-  function handleChatDelete(req, wc, reply) {
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
-    if (req.mode !== "all") return failReply(reply, petChatFail("invalid"));
-    try { deleteHistory(req.petKey); } catch (e) { return failReply(reply, e); }
-    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL })).catch(function () { });
+  function handleChatDelete(req) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    hists.delete(req.petKey);
+    histSeeded.delete(req.petKey);
+    shownLocal.delete(req.petKey);
+    /* 显式删除连带清掉 V1 遗留历史文件（同路径；ENOENT 视为已删）。绝不创建或改写其它文件。 */
+    try { fsMod.unlinkSync(legacyHistFile(req.petKey)); } catch (e) {
+      if (e && e.code !== "ENOENT") return Promise.resolve(errResult("io_error"));
+    }
+    return Promise.resolve(okResult({ petKey: req.petKey }));
   }
 
-  /* v593：可用模型白名单透出（只读、同步、零联网）——设置页「聊天模型」下拉的选项来源。每一条都必然过 modelListed
-   * （同一张表），所以下拉里选得到的就是聊天用得了的。只回三个字段：不带 Key / Base URL / 端点；形状不合法的条目丢弃。 */
-  function handleChatModels(req, wc, reply) {
-    if (!chatModelsFn) return failReply(reply, petChatFail("model_unavailable"));
-    let list = null;
-    try { list = chatModelsFn(); } catch (e) { list = null; }
+  function handleChatModels() {
+    const list = chatModelsList();
+    if (!Array.isArray(list)) return Promise.resolve(errResult("unavailable"));
     const models = [];
     if (Array.isArray(list)) {
       for (let i = 0; i < list.length; i++) {
@@ -624,51 +581,27 @@ function petChatCreate(ctx) {
         models.push({ providerId: m.providerId, modelId: m.modelId, providerName: typeof m.providerName === "string" ? m.providerName : "" });
       }
     }
-    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL, models: models })).catch(function () { });
+    return Promise.resolve(okResult({ models: models }));
   }
 
-  function handle(action, req, wc, reply) {
-    if (action === "pet-lib-chat-history") return handleChatHistory(req, wc, reply);
-    if (action === "pet-lib-chat-send") return handleChatSend(req, wc, reply);
-    if (action === "pet-lib-chat-cancel") return handleChatCancel(req, wc, reply);
-    if (action === "pet-lib-chat-delete") return handleChatDelete(req, wc, reply);
-    if (action === "pet-lib-chat-models") return handleChatModels(req, wc, reply);
-    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
-  }
-
-  function dispose() {
-    abortSends(undefined);
-    sends.forEach(function (t) { clearTimer(t); });
-    sends.clear();
-  }
-
-  /* 自动 AI 碎碎念预留口（C 的运行时经 G 调用）：autoAI 未开启 → consent_required。 */
-  function reserveAuto() {
-    const cfgC = chatCfg();
-    if (!cfgC.autoAI) throw petChatFail("consent_required");
-    return budgetReserve(cfgC.dailyMax);
+  function handle(action, req, wc) {
+    const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    if (action === "chat-history") return handleChatHistory(r);
+    if (action === "chat-send") return handleChatSend(r, wc);
+    if (action === "chat-cancel") return handleChatCancel(r, wc);
+    if (action === "chat-delete") return handleChatDelete(r);
+    if (action === "chat-models") return handleChatModels(r);
+    return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
   }
 
   return {
     handle: handle,
-    dispose: dispose,
+    dispose: function () { abortSends(undefined); sends.clear(); },
     caps: function () {
-      if (!chatCompleteFn) return { supported: false, reason: "restart-required" };
+      if (!chatCompleteFn()) return { supported: false, reason: "restart-required" };
       return { supported: true };
     },
     cancelByWc: function (wcId) { abortSends(wcId); },
     sync: function () { abortSends(undefined); },
-    reserveAuto: reserveAuto,
   };
 }
-
-const PET_CHAT_INTERNALS = {
-  REQ_KEYS: PET_CHAT_REQ_KEYS,
-  ACTIONS: PET_CHAT_ACTIONS,
-  KEY_RE: PET_CHAT_KEY_RE,
-  TEXT_MAX: PET_CHAT_TEXT_MAX,
-  sanitizeReply: petChatSanitizeReply,
-  replyDanger: petChatReplyDanger,
-  localLine: petChatLocalLine,
-  LOCAL_LINES: PET_CHAT_LOCAL_LINES,
-};

@@ -1,8 +1,10 @@
-/* overlay-pet-chat-ui.test.cjs（F）——05-pet-chat-ui.js 门面：文档级单例浮窗（body 级根、
- * no-drag、z Token）、open/close 焦点恢复与取消、send 装配（follow/local 模型来源、乐观泡、
- * 错误回滚与重试文案）、历史渲染 textContent 转义与钳高展开、停止/清理/能力缺失守卫、
- * 手机远控不创建；v595：标题栏拖动（夹紧 / 记住位置 / dispose 复位）、右下角调大小、「⋯」菜单、
- * 合并的发送/停止按钮、气泡元信息与宠物显示名。vm + 极小 DOM 桩（零联网）。 */
+/* overlay-pet-chat-ui.test.cjs（A03'）——05-pet-chat-ui.js 门面（PC4 Beta 收敛重写）：
+ * 文档级单例浮窗（body 级根、no-drag、z Token）、open/close 焦点恢复与取消、单入口 send 装配
+ * （模型三态只读 cfg.chat.mode，选择器在陪伴区 UI；V2 wire action pet-lib-pc4-chat-*；
+ * 本地模式不要求聊天能力 caps——T091；错误 / 取消回执不改模型选择）、本地 / AI 徽标、
+ * 历史渲染 textContent 转义与钳高展开、停止/清理/能力缺失守卫、手机远控不创建；
+ * v595：标题栏拖动（夹紧 / 记住位置 / dispose 复位）、右下角调大小、「⋯」菜单（历史轮数 +
+ * 清理历史）、合并的发送/停止按钮、气泡元信息与宠物显示名。vm + 极小 DOM 桩（零联网）。 */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -105,8 +107,8 @@ function makeWorld(opts) {
     doc, win, requests: [], cfgWrites: [], confirms: [],
     lang: "zh", clientOk: o.clientOk !== false, mobileMode: o.mobileMode === true,
     respond: o.respond || function (action, payload) {
-      if (action === "pet-lib-chat-history") return { ok: true, messages: o.history || [], rounds: (o.history || []).length / 2, bytes: 10, budget: { date: "2026-12-03", used: 1, max: 20 } };
-      if (action === "pet-lib-chat-cancel") return { ok: true, cancelled: true };
+      if (action === "pet-lib-pc4-chat-history") return { ok: true, messages: o.history || [], rounds: (o.history || []).length / 2 };
+      if (action === "pet-lib-pc4-chat-cancel") return { ok: true, cancelled: 1 };
       return { ok: false, error: "unavailable" };
     },
   };
@@ -134,6 +136,7 @@ function makeWorld(opts) {
   if (o.petNameFn) sb.zuMascotDisplayName = o.petNameFn;   // 舞台的名字表（v595 标题 / 气泡用；缺席时回「伙伴」）
   Object.defineProperty(sb, "mobileMode", { get: () => world.mobileMode, configurable: true });
   vm.runInNewContext(readOverlayPart("05-pet-env-core.js"), sb, { filename: "05-pet-env-core.js" });
+  vm.runInNewContext(readOverlayPart("05-pet-corpus-data.js"), sb, { filename: "05-pet-corpus-data.js" });   // 唯一语料（桥缺席时的本地兜底选句）
   vm.runInNewContext(readOverlayPart("05-pet-chat-core.js"), sb, { filename: "05-pet-chat-core.js" });
   vm.runInNewContext(readOverlayPart("05-pet-chat-ui.js"), sb, { filename: "05-pet-chat-ui.js" });
   world.sb = sb;
@@ -147,7 +150,13 @@ function bubbleTexts(world) {
 }
 
 const CHAT_OK = function (action, payload) {
-  if (action === "pet-lib-chat-send") return { ok: true, reply: { text: "宠物回复正文", at: 1, source: "model", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, model: "glm-x" }, budget: { date: "2026-12-03", used: 2, max: 20 }, history: { rounds: 3 } };
+  if (action === "pet-lib-pc4-chat-send") return { ok: true, kind: "model", reply: { text: "宠物回复正文", source: "model", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, model: "glm-x" }, budget: { used: 2, limit: 20 }, rounds: 3 };
+  return { ok: false, error: "unavailable" };
+};
+
+const CHAT_LOCAL_OK = function (action, payload) {
+  if (action === "pet-lib-pc4-chat-send") return { ok: true, kind: "local", line: { id: "chat.greeting.001", text: "你好呀，我一直在呢。", lang: "zh", subtype: "greeting" } };
+  if (action === "pet-lib-pc4-chat-history") return { ok: true, messages: [], rounds: 0 };
   return { ok: false, error: "unavailable" };
 };
 
@@ -169,8 +178,8 @@ test("open：body 级单例根、no-drag、z Token、aria、历史加载；重�
   await new Promise((r) => setTimeout(r, 10));
   const texts = bubbleTexts(w);
   assert.ok(texts.some((t) => t.indexOf("之前的问题") >= 0) && texts.some((t) => t.indexOf("之前的回答") >= 0), "历史渲染");
-  assert.ok(w.requests.some((r) => r.action === "pet-lib-chat-history"));
-  assert.ok(w.requests.every((r) => r.action !== "pet-lib-chat-send"), "打开零模型请求");
+  assert.ok(w.requests.some((r) => r.action === "pet-lib-pc4-chat-history"));
+  assert.ok(w.requests.every((r) => r.action !== "pet-lib-pc4-chat-send"), "打开零模型请求");
   const root2 = w.zuPetChat.open("native:c", null);
   assert.equal(w.doc.body.children.length, 1, "重复 open 不叠窗");
   assert.ok(root2);
@@ -184,16 +193,21 @@ test("open：body 级单例根、no-drag、z Token、aria、历史加载；重�
   assert.equal((w.sb.window.listeners.resize || []).length, 0, "关窗摘净");
 });
 
-test("send（follow）：模型来自会话注入点、用户泡即时、回复渲染、输入清空", async () => {
+test("send（follow）：模型来自会话注入点、V2 载荷（钳制齐备）、用户泡即时、回复渲染、输入清空", async () => {
   const w = makeWorld({ respond: CHAT_OK });
   w.zuPetChat.setSessionModel(() => ({ providerId: "plan:p1", modelId: "glm-x" }));
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   await new Promise((resolve) => w.zuPetChat.send("native:g", "你好呀", resolve));
-  const sendReq = w.requests.filter((r) => r.action === "pet-lib-chat-send").pop();
-  assert.deepEqual(JSON.parse(JSON.stringify(sendReq.payload)), { petKey: "native:g", text: "你好呀", model: { providerId: "plan:p1", modelId: "glm-x" } });
+  const sendReq = w.requests.filter((r) => r.action === "pet-lib-pc4-chat-send").pop();
+  assert.deepEqual(JSON.parse(JSON.stringify(sendReq.payload)), {
+    petKey: "native:g", text: "你好呀", mode: "follow",
+    model: { providerId: "plan:p1", modelId: "glm-x" },
+    outputLimit: 512, historyRounds: 6, dailyLimit: 20,
+  }, "V2 载荷：mode/model/输出限长/轮数/日上限全部随载荷（缺省钳制值）");
   const texts = bubbleTexts(w).join("|");
   assert.ok(texts.indexOf("你好呀") >= 0 && texts.indexOf("宠物回复正文") >= 0);
+  assert.ok(texts.indexOf("AI · glm-x") >= 0, "AI 徽标带模型名");
   assert.ok(texts.indexOf("本地台词") < 0, "模型回复无本地标注");
   const hist = w.doc.body._all("div.zu-pet3-chat-hist")[0];
   const input = w.doc.body._all("textarea")[0];
@@ -201,42 +215,42 @@ test("send（follow）：模型来自会话注入点、用户泡即时、回复�
   assert.ok(hist);
 });
 
-test("send（本地哨兵）：payload model={providerId:local}、回复带「本地台词」标注、预算行更新", async () => {
-  const w = makeWorld({
-    respond: function (action) {
-      if (action === "pet-lib-chat-send") return { ok: true, reply: { text: "我一直在这儿。", at: 1, source: "local", usage: null, model: null }, budget: { date: "d", used: 0, max: 20 }, history: { rounds: 1 } };
-      if (action === "pet-lib-chat-history") return { ok: true, messages: [], rounds: 0, bytes: 0, budget: { date: "d", used: 0, max: 20 } };
-      return { ok: false, error: "unavailable" };
-    },
-  });
+test("send（cfg mode=local）：本地哨兵透传主进程、回复带「本地台词」标注；本地模式不要求聊天能力 caps（T091）", async () => {
+  const w = makeWorld({ cfgDoc: { chat: { mode: "local" } }, caps: { chat: { supported: false, reason: "restart-required" } }, respond: CHAT_LOCAL_OK });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
-  const modelSel = w.doc.body._all("select")[1];
-  modelSel.value = "local";
-  modelSel.fire("change");
+  const status0 = w.doc.body._all("div.zu-pet3-chat-status").map((c) => c.textContent).join("|");
+  assert.ok(status0.indexOf("完全重启") < 0, "本地模式不因能力缺失禁用");
+  const input = w.doc.body._all("textarea")[0];
+  assert.equal(input.disabled, false, "本地聊天永远可用：输入不禁用");
   await new Promise((resolve) => w.zuPetChat.send("native:g", "hello there friend", resolve));
-  const sendReq = w.requests.filter((r) => r.action === "pet-lib-chat-send").pop();
-  assert.deepEqual(JSON.parse(JSON.stringify(sendReq.payload.model)), { providerId: "local" }, "本地哨兵透传主进程");
+  const sendReq = w.requests.filter((r) => r.action === "pet-lib-pc4-chat-send").pop();
+  const p = JSON.parse(JSON.stringify(sendReq.payload));
+  assert.deepEqual(p.model, { providerId: "local" }, "本地哨兵透传主进程");
+  assert.equal(p.mode, "local");
   assert.ok(bubbleTexts(w).join("|").indexOf("本地台词") >= 0, "来源标注");
+  assert.equal(w.zuPetChat.status().modelMode, "local");
 });
 
-test("send 失败：乐观泡回滚、错误状态文案、用户可再次发送（重试）", async () => {
+test("send 失败：乐观泡回滚、错误状态文案、用户可再次发送（重试）、回执不改模型选择", async () => {
   let fail = true;
   const w = makeWorld({
     respond: function (action) {
-      if (action === "pet-lib-chat-send") return fail ? { ok: false, error: "network" } : CHAT_OK(action);
-      if (action === "pet-lib-chat-history") return { ok: true, messages: [], rounds: 0, bytes: 0, budget: null };
-      return { ok: true, cancelled: true };
+      if (action === "pet-lib-pc4-chat-send") return fail ? { ok: false, error: "network", budget: { used: 1, limit: 20 } } : CHAT_OK(action);
+      if (action === "pet-lib-pc4-chat-history") return { ok: true, messages: [], rounds: 0 };
+      return { ok: true, cancelled: 1 };
     },
   });
   w.zuPetChat.setSessionModel(() => ({ providerId: "plan:p1", modelId: "glm-x" }));
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
+  const before = w.zuPetChat.status().modelMode;
   await new Promise((resolve) => w.zuPetChat.send("native:g", "你好", resolve));
   assert.ok(bubbleTexts(w).join("|").indexOf("你好") < 0, "失败的乐观泡回滚");
   const status = w.doc.body._all("div.zu-pet3-chat-status").map((c) => c.textContent).join("|");
   assert.ok(status.indexOf("网络失败") >= 0, "失败文案");
   assert.equal(w.zuPetChat.status().sending, false);
+  assert.equal(w.zuPetChat.status().modelMode, before, "错误回执不改模型选择");
   fail = false;
   await new Promise((resolve) => w.zuPetChat.send("native:g", "你好", resolve));
   assert.ok(bubbleTexts(w).join("|").indexOf("宠物回复正文") >= 0, "重试成功");
@@ -248,12 +262,25 @@ test("model_unavailable：无会话模型时明确报不可用，不隐式换源
   await new Promise((r) => setTimeout(r, 10));
   const res = await new Promise((resolve) => w.zuPetChat.send("native:g", "你好", resolve));
   assert.equal(res.error, "model_unavailable");
-  assert.equal(w.requests.filter((r) => r.action === "pet-lib-chat-send").length, 0, "零模型请求");
+  assert.equal(w.requests.filter((r) => r.action === "pet-lib-pc4-chat-send").length, 0, "零模型请求");
   const res2 = await new Promise((resolve) => w.zuPetChat.send("native:g", "你好", resolve));
   assert.equal(res2.error, "model_unavailable");
 });
 
-test("能力缺失：caps.chat 不支持 → 输入禁用 + 需重启状态；client 缺失 open 拒绝", async () => {
+test("本地兜底（T091 离线半边）：桥在途中断后本地模式仍可用——渲染端唯一语料选句、零模型请求、本地徽标", async () => {
+  const w = makeWorld({ cfgDoc: { chat: { mode: "local" } }, respond: CHAT_LOCAL_OK });
+  w.zuPetChat.open("native:g", null);
+  await new Promise((r) => setTimeout(r, 10));
+  const before = w.requests.length;
+  w.sb.zuPetClient = undefined;   // 桥消失（极端降级）
+  await new Promise((resolve) => w.zuPetChat.send("native:g", "晚安", resolve));
+  assert.equal(w.requests.length, before, "零桥零请求（渲染端本地选句）");
+  const texts = bubbleTexts(w).join("|");
+  assert.ok(texts.indexOf("本地台词") >= 0, "本地徽标");
+  assert.ok(texts.indexOf("晚安") >= 0, "用户泡保留");
+});
+
+test("能力缺失（AI 模式）：caps.chat 不支持 → 输入禁用 + 需重启状态；client 缺失 open 拒绝", async () => {
   const w = makeWorld({ caps: { chat: { supported: false, reason: "restart-required" } } });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
@@ -296,20 +323,20 @@ test("转义与展开：历史/回复一律 textContent；钳高消息点击展�
 
 test("stop/close：停止发 cancel、关闭摘根并恢复焦点、Escape 关闭", async () => {
   const focusTarget = new FakeEl("button");
-  const w = makeWorld({ respond: function (action) { return { ok: true, cancelled: true }; }, activeElement: focusTarget });
+  const w = makeWorld({ respond: function (action) { return { ok: true, cancelled: 1 }; }, activeElement: focusTarget });
   w.zuPetChat.setSessionModel(() => ({ providerId: "plan:p1", modelId: "glm-x" }));
   w.zuPetChat.open("native:g", null);
   w.zuPetChat.send("native:g", "hi", null);
   await new Promise((r) => setTimeout(r, 10));
   w.zuPetChat.cancel();
-  assert.ok(w.requests.some((r) => r.action === "pet-lib-chat-cancel"), "停止发取消");
+  assert.ok(w.requests.some((r) => r.action === "pet-lib-pc4-chat-cancel"), "停止发取消");
   const texts = w.doc.body._all("button").map((b) => b.textContent);
   assert.ok(texts.indexOf("发送") >= 0 && texts.indexOf("停止") < 0, "回答结束后同一个按钮回到「发送」，没有独立的停止按钮");
   w.zuPetChat.close();
   assert.equal(w.zuPetChat.isOpen(), false);
   assert.equal(w.doc.body.children.length, 0, "根已摘除");
   assert.equal(focusTarget.focused, true, "焦点恢复");
-  assert.ok(w.requests.some((r) => r.action === "pet-lib-chat-cancel"), "关闭也取消在途");
+  assert.ok(w.requests.some((r) => r.action === "pet-lib-pc4-chat-cancel"), "关闭也取消在途");
   // Escape 关闭
   const w3 = makeWorld({});
   const root3 = w3.zuPetChat.open("native:g", null);
@@ -318,7 +345,7 @@ test("stop/close：停止发 cancel、关闭摘根并恢复焦点、Escape 关�
 });
 
 test("清理历史：经 zuConfirm 确认后 delete；无 zuConfirm 直接执行", async () => {
-  const w = makeWorld({ respond: function (action) { return action === "pet-lib-chat-delete" ? { ok: true } : { ok: true, messages: [], rounds: 0, bytes: 0, budget: null }; } });
+  const w = makeWorld({ respond: function (action) { return action === "pet-lib-pc4-chat-delete" ? { ok: true, protocol: 2 } : { ok: true, messages: [], rounds: 0 }; } });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   const clearBtn = w.doc.body._all("button").find((b) => b.textContent === "清理历史…");
@@ -326,14 +353,16 @@ test("清理历史：经 zuConfirm 确认后 delete；无 zuConfirm 直接执行
   clearBtn.fire("click");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(w.confirms.length, 1, "破坏操作走确认");
-  assert.ok(w.requests.some((r) => r.action === "pet-lib-chat-delete" && r.payload.mode === "all"));
-  const w2 = makeWorld({ noConfirm: true, respond: function (action) { return action === "pet-lib-chat-delete" ? { ok: true } : { ok: true, messages: [], rounds: 0, bytes: 0, budget: null }; } });
+  const delReq = w.requests.find((r) => r.action === "pet-lib-pc4-chat-delete");
+  assert.ok(delReq, "delete 已发");
+  assert.deepEqual(JSON.parse(JSON.stringify(delReq.payload)), { petKey: "native:g" }, "V2 delete 只带 petKey");
+  const w2 = makeWorld({ noConfirm: true, respond: function (action) { return action === "pet-lib-pc4-chat-delete" ? { ok: true, protocol: 2 } : { ok: true, messages: [], rounds: 0 }; } });
   w2.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   const clearBtn2 = w2.doc.body._all("button").find((b) => b.textContent === "清理历史…");
   clearBtn2.fire("click");
   await new Promise((r) => setTimeout(r, 10));
-  assert.ok(w2.requests.some((r) => r.action === "pet-lib-chat-delete"));
+  assert.ok(w2.requests.some((r) => r.action === "pet-lib-pc4-chat-delete"));
 });
 
 test("历史轮数下拉变更写 sidecar；手机远控不创建浮窗", async () => {
@@ -495,7 +524,7 @@ test("「⋯」菜单（v595）：默认收起；点开才挂 document 监听；
   more.fire("click");
   assert.equal(menu.hidden, false, "点「⋯」展开");
   assert.equal((w.doc.listeners.pointerdown || []).length, 1, "开着时才挂一个 document 监听");
-  assert.equal(menu.children.filter((c) => c.tag === "label").length, 2, "历史轮数 / 模型来源两行");
+  assert.equal(menu.children.filter((c) => c.tag === "label").length, 1, "历史轮数一行（模型三态选择器在陪伴区 UI，specs §5 单入口）");
   assert.ok(btnByText(w, "清理历史…"), "清理历史在菜单里");
   const poke = (target) => w.doc.listeners.pointerdown.slice().forEach((fn) => fn({ target }));
   poke(menu);
@@ -521,7 +550,7 @@ test("「⋯」菜单（v595）：默认收起；点开才挂 document 监听；
 });
 
 test("合并按钮（v595）：空文本时「发送」禁用；输入后启用；回答中变「停止」，点击发 cancel；底部只剩状态与今日用量", async () => {
-  const w = makeWorld({ respond: (action) => (action === "pet-lib-chat-send" ? { ok: true, reply: { text: "好", at: 1, source: "model" }, budget: null } : { ok: true, cancelled: true }) });
+  const w = makeWorld({ respond: (action) => (action === "pet-lib-pc4-chat-send" ? { ok: true, kind: "model", reply: { text: "好", source: "model" }, budget: null } : { ok: true, cancelled: 1 }) });
   w.zuPetChat.setSessionModel(() => ({ providerId: "plan:p1", modelId: "glm-x" }));
   w.zuPetChat.open("native:g", null);
   const input = w.doc.body._all("textarea")[0];
@@ -534,16 +563,16 @@ test("合并按钮（v595）：空文本时「发送」禁用；输入后启用�
   input.fire("input");
   assert.equal(btn.disabled, false, "有文本：启用");
   btn.fire("click");
-  assert.equal(w.requests.filter((r) => r.action === "pet-lib-chat-send").length, 1, "点「发送」发出请求");
+  assert.equal(w.requests.filter((r) => r.action === "pet-lib-pc4-chat-send").length, 1, "点「发送」发出请求");
   assert.equal(input.value, "", "发送后输入清空");
   assert.equal(btn.textContent, "停止", "回答中变「停止」");
   assert.equal(btn.disabled, false, "「停止」可点");
   btn.fire("click");
-  assert.ok(w.requests.some((r) => r.action === "pet-lib-chat-cancel"), "点「停止」发取消");
+  assert.ok(w.requests.some((r) => r.action === "pet-lib-pc4-chat-cancel"), "点「停止」发取消");
   assert.equal(btn.textContent, "发送", "停止后回到「发送」");
   const foot = byCls(w, "div", "zu-pet3-chat-foot");
   assert.deepEqual(foot.children.map((c) => Array.from(c._cls).join(" ")), ["zu-pet3-chat-status", "zu-pet3-chat-src"], "底部只有状态行 + 今日用量（两个下拉与清理都进了菜单）");
-  assert.equal(w.doc.body._all("select").length, 2, "两个下拉都还在（菜单里）");
+  assert.equal(w.doc.body._all("select").length, 1, "只剩历史轮数下拉（模型选择器移至陪伴区 UI）");
   await new Promise((r) => setTimeout(r, 10));
 });
 

@@ -1730,7 +1730,21 @@ var ZU_TOKENS = {
     "c-chart-3": { host: "--color-usage-chart-3", fallback: "#7b5ce5" },
     "c-chart-4": { host: "--color-usage-chart-4", fallback: "#ff5c5c" },
     "c-chart-5": { host: "--color-usage-chart-5", fallback: "#ff8a30" },
-    "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" }
+    "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" },
+    /* PC4 环境场景装饰色（05-pet-env-fx 画布调色板）：无宿主变量映射（host:null，样式表按字面量下发，
+     * WorkBuddy 适配同款）；画布不经 CSS var 消费，05-pet-env-fx 直接读 ZU_TOKENS.color[...].fallback——
+     * 场景色值只允许登记在本注册表，分片内零散落色（UI 一致性棘轮）。 */
+    "c-env-sun": { host: null, fallback: "#f6b73c" },
+    "c-env-moon": { host: null, fallback: "#c8ccd4" },
+    "c-env-moon-crater": { host: null, fallback: "rgba(0,0,0,0.35)" },
+    "c-env-rain": { host: null, fallback: "#7aa7d9" },
+    "c-env-bolt": { host: null, fallback: "#e8c34a" },
+    "c-env-snow": { host: null, fallback: "#dfe7ef" },
+    "c-env-frost": { host: null, fallback: "#bcd8e8" },
+    "c-env-fog": { host: null, fallback: "#aeb6bf" },
+    "c-env-heat": { host: null, fallback: "#e2a23c" },
+    "c-env-wind": { host: null, fallback: "#9db8a2" },
+    "c-env-leaf": { host: null, fallback: "#8fae7e" }
   },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
@@ -20354,61 +20368,53 @@ function zuPatchTeardownDispose() {
     };
     return api;
   })();
-/* src/overlay/05-pet-center-ui.js —— 像素伙伴「三 Tab 紧凑设置中心」zuPetCenter（Pet 3.0 角色 B，specs/smart-pet-center-ui.md）。
- * 门面（冻结接口 §5）：mount(sectionEl) / sync(sectionEl) / setTab("manage"|"preview"|"settings") / getTab() /
- * stopPreview() / dispose()。分区静态骨架在 06 分片（Tab 条、管理 pane 的「我的宠物」卡与经典伙伴卡、
- * 预览 pane 的舞台与姿态按钮）；本分片提供互动设置 pane 的 HTML（zuPetCenterSettingsHtml，06 经 typeof
- * 守卫调用）与全部行为：Tab 状态机（渲染端内存态，不写 localStorage）、列表搜索/筛选/分页（缩略图只挂
- * 当前页——petLibDrawThumbs 经 __zuPet3Paged 包装按页过滤 pkgs）、行尾「更多」菜单（zuPetMenu）、
- * 单宠预览（阵容内隐藏其余 actor；未上场素材静态首帧 + 标注）、互动设置的展示控件回填（控件搬出
- * .zu-pet-card 后 zuPetLibSyncPanel 不再覆盖，这里按同款逻辑回填并复用 petLibCtlInput/Change）与
- * 行为配置行（zuPetBhv cfg/setCfg/onCfg，flat 点路径；门面缺失一律禁用 + 「该能力需更新主进程后可用」）。
+/* src/overlay/05-pet-center-ui.js —— 像素伙伴「四区 hub」zuPetCenter（PC4 Beta，D5 §1：伙伴/陪伴/
+ * 环境/实验室，默认伙伴页；Tab 与滚动位置存 UI session，关闭重开不重复挂载）。
+ * 本分片是容器 + 伙伴区：Tab 状态机与滚动会话、hub 骨架重建（替换 06 静态三 Tab 骨架——旧
+ * 「动画预览」「互动设置」页入口随之移除，X12）、V2 配置 hub（05-pet-config-core 的草稿/CAS
+ * 管道是唯一写路径）、伙伴区（当前上场/主伙伴/下场/搜索筛选添加=素材库卡沿 library-ui 既有
+ * 安全链嵌入、卡片进详情=六人格+自由 AI 人设≤2000 码点+睡姿、手动聊天配置与 T125/T126）、
+ * 陪伴/环境/实验室三区分别委托 05-pet-ui-companion / 05-pet-env-ui / 05-pet-lab-ui。
+ * 冻结接缝：配置经 zuPetClient.pc4Get/pc4Patch/pc4State（P1 包装器；回执
+ * {ok:true,doc} / {ok:false,error:"revision_conflict",doc} / {ok:false,error:"invalid",path} /
+ * {ok:false,error:"protocol_mismatch",restartRequired:true}），模型白名单经 pc4ChatModels。
  * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫（VM 切片沙箱缺兄弟分片不报错）。
- * boot（zuPetCenterBoot，12 分片随首个实例幂等启动）订阅 zuPetClient 推送重 sync；stale 代自清。
- * 宿主颜色一律语义 Token 包装；文案经 L()；转义经 petLibEsc；本分片不触碰 05-pixel-mascot.js（右键
- * 事件接菜单是角色 C 第二轮的工作）。 */
-var zuPetCenterTab = "manage";     /* 渲染端内存态（裁决 B1）：默认 manage；进入分区/全新打开重置（09） */
-var zuPetCenterPage = 0;           /* 列表当前页（0 起） */
-var zuPetCenterQuery = "";         /* 搜索词（名称/ID 子串，不区分大小写） */
-var zuPetCenterFilter = "all";     /* all|active|rest|v1|v2 */
-var zuPetCenterSolo = "";          /* 预览 solo：""=当前阵容；"native:g…" 或库包键 */
+ * 宿主颜色一律语义 Token 包装；文案经 L()；转义经 petLibEsc；本分片不触碰 05-pixel-mascot.js。 */
+var zuPetCenterTab = "roster";     /* UI session：关闭重开保留（D5；09 不再强制回管理页） */
+var ZU_PET_CENTER_TABS = [
+  ["roster", "伙伴", "Companions"],
+  ["companion", "陪伴", "Companionship"],
+  ["environment", "环境", "Environment"],
+  ["lab", "实验室", "Lab"],
+];
+var ZU_PET_CENTER_TAB_ALIASES = { manage: "roster" };   /* 12 分片 openMascotSettings 直达别名 */
+var zuPetCenterScrolls = {};       /* tab -> 滚动容器 scrollTop（UI session） */
 var zuPetCenterSec = null;         /* 最近一次 sync 的 mascot 分区元素 */
 var zuPetCenterUnsub = null;       /* zuPetClient 订阅退订 */
-var zuPetCenterObs = null;         /* solo 期间预览舞台 childList 观察器（阵容重建后重应用过滤） */
-var zuPetCenterObsStage = null;
-var zuPetCenterCfgUn = null;       /* zuPetBhv.onCfg 退订 */
-var zuPetCenterStaticAd = null;    /* 未上场素材静态预览 adapter（离开即 dispose） */
-var zuPetCenterPeekTimer = 0;      /* 「发送测试通知」让位计时（0=没在让位） */
-var zuPetCenterPeekPanel = null;   /* 让位期间被临时隐藏的设置面板 / 遮罩 */
-var zuPetCenterPeekBackdrop = null;
-/* 「聊天模型」下拉的可用模型白名单缓存（v593）：list=最近一次成功列表；at=取到时刻；loading=在途；
- * serial=代际（dispose 递增，迟到回执丢弃）；failed=最近一次失败；unavailable=主进程没有这个能力；nextAt=失败后的退避时刻；
- * chatOk=聊天能力就绪（caps.chat.supported，每拍现读） */
-var zuPetCenterModels = { list: null, at: 0, loading: false, serial: 0, failed: false, unavailable: false, nextAt: 0, chatOk: false };
+var zuPetCenterScrollEl = null;    /* 滚动容器（.zu-settings-body）与 scroll 监听归属 */
+var zuPetCenterOnScroll = null;
+var zuPetCenterPanel = null;       /* 最近一次的 .zu-settings 祖先（开→关→开沿检测用） */
+var zuPetCenterPanelOpen = false;
+var petCenterDlgEl = null;         /* body 级轻量对话框单例 */
+/* V2 配置 hub（单一真值：权威 doc + 意图草稿 + 修订；全部经 05-pet-config-core） */
+var pc4HubDraft = null;
+var pc4HubReady = false;
+var pc4HubFetched = false;
+var pc4HubBusy = false;
+var pc4HubNote = "";               /* 协议不匹配 / 能力缺失的横幅文案（""=无） */
+var pc4HubState = null;            /* pc4State 回执（{protocol,appSessionId,configRevision,roster,primaryKey,…}） */
+var pc4HubKnownRev = -1;
+/* 「固定模型」下拉的可用模型白名单缓存（V1 zuPetCenterModels 同款生命周期：TTL 5min、失败退避 30s、
+ * 单飞 + dispose 代际作废；能力缺席 → unavailable=true，本地入口恒可用（T126）） */
+var zuPetCenterModels = { list: null, at: 0, loading: false, serial: 0, failed: false, unavailable: false, nextAt: 0 };
 var ZU_PET_CENTER_MODELS_TTL_MS = 5 * 60 * 1000;
 var ZU_PET_CENTER_MODELS_RETRY_MS = 30 * 1000;
 var ZU_PET_CENTER_PER_PAGE = 6;
-/* 依赖关闭即禁用子控件（值保留，specs/smart-pet-center-ui.md §5）：子路径 → 依赖父路径 */
-var ZU_PET_CENTER_DEPS = {
-  "work.bubble": "work.enabled", "work.showTaskDetails": "work.enabled",
-  "balance.lowThreshold": "balance.enabled", "balance.cooldownMin": "balance.enabled",
-  "balance.sourceMode": "balance.enabled", "balance.fixedSourceKey": "balance.enabled",
-  "notification.whenFocused": "notification.enabled", "notification.completion": "notification.enabled",
-  "notification.goal": "notification.enabled", "notification.waiting": "notification.enabled",
-  "notification.error": "notification.enabled", "notification.exhausted": "notification.enabled",
-  "physics.preset": "physics.enabled", "physics.slingshot": "physics.enabled",
-  "physics.collide": "physics.enabled", "physics.freeThrow": "physics.enabled", "physics.freeGravity": "physics.enabled",
-  "sleep.dreamMin": "sleep.dreamEnabled", "sleep.dreamMax": "sleep.dreamEnabled", "sleep.poseSet": "sleep.dreamEnabled"
-};
-var ZU_PET_CENTER_POSE_ROWS = {
-  idle: "idle", "idle-look": "idle", "idle-wave": "waving", "idle-laptop": "running",
-  walk: "running-right", thinking: "running", typing: "running", building: "running", compacting: "running",
-  music: "waving", conducting: "waving", happy: "review", peek: "waiting", notification: "waiting",
-  error: "failed", sleeping: "idle", waking: "idle",
-  "poke-left": "idle", "poke-right": "idle", tickle: "waving", angry: "failed",
-  "drag": "waiting", squash: "idle", chaseDot: "running",
-  glmCode: "running", chroma: "waving", dragonFlame: "failed",
-  slashPlan: "running", slashLearnBulb: "waving", slashTeam: "waving"
+var ZU_PET_CENTER_PERSONA_PRESETS = [["default", "默认", "Default"], ["worker", "干活", "Worker"], ["tech", "技术", "Tech"], ["gentle", "温柔", "Gentle"], ["playful", "欢脱", "Playful"], ["calm", "冷静", "Calm"]];
+/* 原生身份键的显示名（经典伙伴卡同款；仅显示层，不代表阵容归属） */
+var ZU_PET_CENTER_NATIVE_NAMES = {
+  "native:g": ["GLM 小智", "GLM Xiaozhi"], "native:c": ["Claude 蟹", "Claude Crab"], "native:k": ["Gemini 猫", "Gemini Cat"],
+  "native:d": ["GPT 白龙", "GPT White Dragon"], "native:w": ["DeepSeek 蓝鲸", "DeepSeek Whale"], "native:m": ["迷你小蟹角", "Mini Crabs"],
 };
 
 /* ---------- 基础与守卫 ---------- */
@@ -20422,12 +20428,9 @@ function petCenterRootOf(sec) {
   if (!sec || typeof sec.querySelector !== "function") return null;
   try { return sec.querySelector(".zu-pet3-root"); } catch (e) { return null; }
 }
-function petCenterBhv() { return typeof zuPetBhv !== "undefined" && zuPetBhv ? zuPetBhv : null; }
-function petCenterFacadeMissing() {
-  return L("该能力需更新主进程后可用", "This capability needs a newer ZCode main process.");
-}
-function petCenterCfgWait() {
-  return L("等待行为配置加载…", "Waiting for the behavior config…");
+function petCenterPaneOf(root, tab) {
+  if (!root || typeof root.querySelector !== "function") return null;
+  try { return root.querySelector('.zu-pet3-pane[data-pane="' + tab + '"]'); } catch (e) { return null; }
 }
 function petCenterLibState() {
   if (typeof petLibState !== "function") return null;
@@ -20435,8 +20438,7 @@ function petCenterLibState() {
 }
 function petCenterClearChildren(el) {
   if (!el) return;
-  // el.children 是 HTMLCollection（有 length/下标，没有数组方法）：先转成静态数组再遍历。直接 .slice()
-  // 在真实 DOM 里抛 TypeError；迷你 DOM 夹具把 children 做成数组，测不出（v590 真机：「预览对象」下拉恒空）
+  // el.children 是 HTMLCollection（有 length/下标，没有数组方法）：先转成静态数组再遍历
   var cs = el.children ? Array.prototype.slice.call(el.children) : [];
   for (var i = 0; i < cs.length; i++) { try { if (cs[i] && cs[i].remove) cs[i].remove(); } catch (e) { } }
   try { el.textContent = ""; } catch (e2) { }
@@ -20446,123 +20448,293 @@ function petCenterPkgName(st, key) {
   for (var i = 0; i < pkgs.length; i++) {
     if (pkgs[i] && pkgs[i].key === key) return pkgs[i].displayName || pkgs[i].id || key;
   }
+  if (key && Object.prototype.hasOwnProperty.call(ZU_PET_CENTER_NATIVE_NAMES, key)) return L(ZU_PET_CENTER_NATIVE_NAMES[key][0], ZU_PET_CENTER_NATIVE_NAMES[key][1]);
   return key;
 }
-function petCenterPathGet(docObj, path) {
-  var cur = docObj;
-  if (!cur || !path) return undefined;
-  var parts = String(path).split(".");
-  for (var i = 0; i < parts.length; i++) {
-    if (cur == null || typeof cur !== "object") return undefined;
-    cur = cur[parts[i]];
-  }
-  return cur;
-}
-
-/* ---------- 互动设置 pane 的 HTML（06 分片 buildPanel 经 typeof 守卫调用；文案随语言重建） ---------- */
-function zuPetCenterSettingsHtml() {
-  var h = "";
-  /* 显示与位置：控件类名保持旧锚点（.zu-pet-seg-btn/.zu-pet-range/.zu-pet-val/.zu-pet-chk/.zu-pet-reset/
-   * .zu-mascot-habitat-enable），petLibPanelClick 的面板级委托与 petLibCtlInput/Change 原样生效 */
-  h += '<div class="zu-settings-card zu-pet3-scard">' +
-    '<div class="zu-pet3-sec"><strong>' + L("显示与位置", "Display & placement") + '</strong></div><div class="zu-pet-ctl">' +
-    '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
-    '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
-    '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
-    '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
-    '<label class="zu-pet-ctl-row"><span>' + L("显示昼夜像素摆件", "Day/night habitat prop") + '</span><input type="checkbox" class="zu-mascot-habitat-enable" checked></label>' +
-    '<div class="zu-pet-ctl-row"><button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
-    '</div><div class="zu-pet3-hint" hidden></div></div>';
-  /* 交互与提醒 */
-  h += '<div class="zu-settings-card zu-pet3-scard">' +
-    '<div class="zu-pet3-sec"><strong>' + L("交互与提醒", "Interaction & reminders") + '</strong></div><div class="zu-pet-ctl zu-pet3-rows">' +
-    '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
-    '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
-    '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
-    petCenterBhvRow("work.enabled", "chk", L("工作状态与气泡", "Work status & bubbles"), L("跟随当前任务在伙伴头顶显示状态气泡。", "Show a status bubble above the pet during tasks."), true) +
-    petCenterBhvRow("work.bubble", "chk", L("任务细节进气泡", "Task details in bubble"), L("气泡内附带当前任务的简短细节。", "Include brief task details in the bubble."), true) +
-    petCenterBhvRow("balance.enabled", "chk", L("余额变化提醒", "Balance change alerts"), L("额度跨档时由伙伴提醒（不改额度来源）。", "Pets alert on quota tier changes (source unchanged)."), true) +
-    petCenterBhvRow("balance.lowThreshold", "range", L("低余额阈值", "Low-balance threshold"), L("低于该百分比（1–95）按低余额处理。", "Percent (1–95) treated as low balance."), 20) +
-    petCenterBhvRow("notification.enabled", "chk", L("系统通知", "System notifications"), L("任务完成/等待/异常时发系统通知，默认关。", "OS notifications for tasks; off by default."), false) +
-    petCenterBhvRow("notification.goal", "chk", L("通知：Goal 状态", "Notify: goal updates"), "", true) +
-    petCenterBhvRow("notification.waiting", "chk", L("通知：等待确认", "Notify: waiting"), "", true) +
-    petCenterBhvRow("notification.error", "chk", L("通知：出错", "Notify: errors"), "", true) +
-    petCenterBhvRow("notification.exhausted", "chk", L("通知：额度耗尽", "Notify: quota exhausted"), "", true) +
-    '<div class="zu-pet3-inline"><span class="zu-pet3-notify-status" role="status"></span>' +
-    '<select class="zu-pet3-notify-cat" aria-label="' + L("测试通知类别", "Test notification category") + '">' +
-    '<option value="goal">' + L("Goal 状态", "Goal") + '</option><option value="waiting">' + L("等待确认", "Waiting") + '</option>' +
-    '<option value="error">' + L("出错", "Error") + '</option><option value="exhausted">' + L("额度耗尽", "Exhausted") + '</option></select>' +
-    '<button type="button" class="zu-pet3-notify-test">' + L("发送测试通知", "Send test notification") + '</button>' +
-    '<span class="zu-pet3-notify-status zu-pet3-notify-result" role="status" aria-live="polite"></span></div>' +
-    petCenterBhvRow("whisper.mode", "sel", L("本地碎碎念", "Local whispers"), L("安静/普通/活泼/自定义；不上网。", "Quiet/normal/lively/custom; offline."), "normal") +
-    petCenterBhvRow("whisper.autoAI", "chk", L("AI 自动碎碎念", "AI auto whispers"), L("用模型生成碎碎念，默认关。", "Model-generated whispers; off by default."), false) +
-    petCenterBhvRow("whisper.dailyMax", "range", L("AI 碎碎念日上限", "Daily AI whisper cap"), L("每天至多次数（0–500），开启「AI 自动碎碎念」后生效。", "Max per day (0–500); applies once AI auto whispers is on."), 20) +
-    '</div><div class="zu-pet3-hint" hidden></div></div>';
-  /* 高级配置：低频子项折叠（details） */
-  h += '<div class="zu-settings-card zu-pet3-scard">' +
-    '<div class="zu-pet3-sec"><strong>' + L("高级配置", "Advanced") + '</strong></div>' +
-    '<details class="zu-pet3-det"><summary>' + L("物理手感与碰撞", "Physics feel & collisions") + '</summary><div class="zu-pet3-detbody">' +
-    petCenterBhvRow("physics.enabled", "chk", L("物理互动效果", "Physics effects"), L("弹簧拖拽、碰撞与挤压（弹幕/弹弓）。", "Springy drag, collisions and squash."), true) +
-    petCenterBhvRow("physics.preset", "sel", L("物理预设", "Physics preset"), L("稳重 / Q弹 / 欢乐。", "Steady / bouncy / playful."), "bouncy") +
-    petCenterBhvRow("physics.slingshot", "chk", L("弹弓甩出", "Slingshot flick"), "", true) +
-    petCenterBhvRow("physics.collide", "chk", L("伙伴间碰撞", "Pet collisions"), "", true) +
-    petCenterBhvRow("physics.freeThrow", "chk", L("自由停放甩抛", "Free-mode throw"), L("默认关：自由停放默认不甩抛。", "Off by default: free placement does not throw."), false) +
-    petCenterBhvRow("physics.freeGravity", "chk", L("自由停放重力", "Free-mode gravity"), L("默认关。", "Off by default."), false) +
-    '</div></details>' +
-    '<details class="zu-pet3-det"><summary>' + L("聊天与人设", "Chat & persona") + '</summary><div class="zu-pet3-detbody">' +
-    '<div class="zu-pet3-chat-status" role="status"></div>' +
-    petCenterModelRow() +
-    petCenterBhvRow("chat.historyRounds", "range", L("携带历史轮数", "History rounds"), L("0–20 轮。", "0–20 rounds."), 6) +
-    petCenterBhvRow("chat.outputLimit", "range", L("输出预算", "Output budget"), L("64–1024 token。", "64–1024 tokens."), 512) +
-    '</div></details>' +
-    '<details class="zu-pet3-det"><summary>' + L("天气与隐私", "Weather & privacy") + '</summary><div class="zu-pet3-detbody">' +
-    /* F 的 zuPetEnv.mountSettings 挂载点（集成裁决）：分片在场即挂完整天气隐私面板——城市输入、同名候选消歧、
-       Open-Meteo 署名（CC BY 4.0 要求）、撤销同意。下方回退行只在 F 缺席的旧构建/夹具里显示：同一组键不出两套控件 */
-    '<div class="zu-pet3-env-host"></div>' +
-    petCenterBhvRow("weather.chatContextConsent", "chk", L("聊天背景附带天气", "Weather as chat context"), L("仅在已查询且未过期时附带城市级天气；需先开启天气查询授权。", "Fresh city-level weather only; enable weather query consent first."), false) +
-    '<div class="zu-pet3-env-fallback">' +
-    petCenterBhvRow("weather.mode", "sel", L("定位方式", "Location mode"), L("手动城市或 IP 粗定位（IP 默认关）。", "Manual city or coarse IP (IP off by default)."), "manual") +
-    '<div class="zu-pet3-inline"><span class="zu-pet3-env-status" role="status"></span>' +
-    '<button type="button" class="zu-pet3-env-query">' + L("查询天气", "Query weather") + '</button></div>' +
-    petCenterBhvRow("weather.lookupConsent", "chk", L("天气查询授权", "Weather query consent"), L("撤销即清缓存并取消在途查询。", "Revoking clears cache and cancels in-flight queries."), false) +
-    petCenterBhvRow("weather.ipConsent", "chk", L("IP 粗定位授权", "Coarse IP consent"), "", false) +
-    '</div></div></details>' +
-    '<details class="zu-pet3-det"><summary>' + L("睡眠与梦话", "Sleep & dreams") + '</summary><div class="zu-pet3-detbody">' +
-    petCenterBhvRow("sleep.dreamEnabled", "chk", L("梦话", "Dream talk"), L("主动睡眠时的安静气泡，默认开。", "Quiet bubbles while sleeping; on by default."), true) +
-    petCenterBhvRow("sleep.dreamMin", "range", L("梦话最短间隔", "Dream min interval"), L("分钟（5–120）。", "Minutes (5–120)."), 15) +
-    petCenterBhvRow("sleep.dreamMax", "range", L("梦话最长间隔", "Dream max interval"), L("分钟（10–180）。", "Minutes (10–180)."), 30) +
-    petCenterBhvRow("sleep.poseSet", "sel", L("睡姿组", "Sleep pose set"), L("随机 / 蹲睡 / 趴睡。", "Random / crouch / prone."), "random") +
-    '</div></details>' +
-    '<div class="zu-pet3-hint" hidden></div></div>';
-  return h;
-}
-function petCenterBhvRow(path, kind, title, note, dft) {
-  var attr = ' data-bcfg="' + petCenterEscAttr(path) + '"';
-  var ctl;
-  if (kind === "chk") ctl = '<input type="checkbox" class="zu-pet3-chk"' + attr + (dft === true ? " checked" : "") + ' aria-label="' + petCenterEscAttr(title) + '">';
-  else if (kind === "sel") ctl = '<select class="zu-pet3-sel"' + attr + ' aria-label="' + petCenterEscAttr(title) + '"></select>';
-  else ctl = '<input type="range" class="zu-pet3-range"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
-  var n = note ? '<em>' + petCenterEscHtml(note) + '</em>' : "";
-  /* 数值滑块行带实时读数（拖动时就看得到现在是多少） */
-  var ttl = kind === "range" ? '<span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(title) + '</span>' : petCenterEscHtml(title);
-  return '<label class="zu-pet3-row">' + ctl + '<span>' + ttl + n + '</span></label>';
-}
-/* 「聊天模型」一个下拉（v593，specs/smart-pet-center-ui.md §5）：第一项跟随当前模型，其后按供应商分组列出主进程
- * 白名单里的全部可用模型。不带 data-bcfg——选项异步到达，回填与写回都是 chat.mode / providerId / modelId
- * 三键联动，不走通用 sel 的单路径回填。提示行 .zu-pet3-modelsel-note 随状态换文案（petCenterSyncModelSel）。 */
-function petCenterModelRow() {
-  var title = L("聊天模型", "Chat model");
-  return '<label class="zu-pet3-row"><select class="zu-pet3-modelsel" aria-label="' + petCenterEscAttr(title) + '"></select><span>' + petCenterEscHtml(title) +
-    '<em class="zu-pet3-modelsel-note"></em></span></label>';
-}
-/* 转义小 helper：petLibEsc 走 gt/quote；这里统一 gt+quote（属性位），纯文本位 gt 也无害 */
 function petCenterEscHtml(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v); }
 function petCenterEscAttr(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true, quote: true }) : String(v == null ? "" : v); }
+function petCenterFacadeMissing() {
+  return L("该能力需更新主进程后可用", "This capability needs a newer ZCode main process.");
+}
+function petCenterCfgWait() {
+  return L("等待陪伴配置加载…", "Waiting for the companion config…");
+}
+function petCenterCodePoints(s) {
+  var v = String(s == null ? "" : s);
+  return typeof Array.from === "function" ? Array.from(v).length : v.length;
+}
 
-/* ---------- Tab 状态机 ---------- */
+/* ---------- V2 配置 hub（唯一写路径：config-core 的 CAS 管道） ---------- */
+function pc4CenterApi() {
+  return typeof pc4CfgDefaultApi === "function" ? pc4CfgDefaultApi() : null;
+}
+var zuPetCenterHub = {
+  ready: function () { return pc4HubReady && !!pc4HubDraft && !!pc4HubDraft.doc; },
+  doc: function () { return pc4HubDraft ? pc4HubDraft.doc : null; },
+  draft: function () { return pc4HubDraft; },
+  value: function (path) { return pc4HubDraft ? pc4CfgDraftValue(pc4HubDraft, path) : undefined; },
+  apply: function (path, value) {
+    if (!pc4HubDraft) return false;
+    return pc4CfgDraftApply(pc4HubDraft, path, value);
+  },
+  dirty: function () { return pc4HubDraft ? pc4CfgDraftDirty(pc4HubDraft) : 0; },
+  note: function () { return pc4HubNote; },
+  state: function () { return pc4HubState; },
+  /* CAS 提交（busy 串行；冲突自动重试一次在 config-core 内）：结算后全 pane 回填 */
+  submit: function (done) {
+    if (!pc4HubDraft || pc4HubBusy) { done && done({ ok: false, error: "busy", doc: pc4HubDraft ? pc4HubDraft.doc : null }); return; }
+    var api = pc4CenterApi();
+    if (!api) { done && done({ ok: false, error: "unavailable", restartRequired: false, doc: pc4HubDraft.doc }); return; }
+    pc4HubBusy = true;
+    pc4CfgSubmit(pc4HubDraft, api, function (out) {
+      pc4HubBusy = false;
+      if (out && out.ok === true && out.doc) { pc4HubNote = ""; petCenterResync(); }
+      else if (out && out.restartRequired) pc4HubNote = petCenterFacadeMissing();
+      else if (out && out.error === "revision_conflict") pc4HubNote = L("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
+      else if (out && out.error === "invalid") pc4HubNote = L("有字段未通过校验，已还原为可用值。", "Some fields failed validation and were restored.");
+      else if (out && out.error !== "busy") pc4HubNote = L("保存失败，已回显当前生效值。", "Save failed; current effective values restored.");
+      petCenterResync();
+      done && done(out);
+    });
+  },
+  /* 拉权威文档（保留意图草稿；push 场景只更新非编辑字段） */
+  refresh: function (done) {
+    var api = pc4CenterApi();
+    if (!api) { pc4HubNote = petCenterFacadeMissing(); petCenterResync(); done && done({ ok: false, error: "unavailable" }); return; }
+    pc4CfgFetch(api, function (res) {
+      if (res && res.ok === true && res.doc && typeof res.doc === "object") {
+        if (!pc4HubDraft) pc4HubDraft = pc4CfgDraftCreate(res.doc);
+        else pc4CfgDraftAdopt(pc4HubDraft, res.doc);
+        pc4HubReady = true;
+        pc4HubFetched = true;
+        pc4HubNote = "";
+        pc4HubKnownRev = typeof res.doc.revision === "number" ? res.doc.revision : pc4HubKnownRev;
+      } else if (res && res.error === "protocol_mismatch") {
+        pc4HubNote = petCenterFacadeMissing();
+        pc4HubFetched = true;
+      } else if (!pc4HubFetched) {
+        pc4HubNote = petCenterFacadeMissing();
+      }
+      petCenterResync();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  },
+  /* 运行态（上场阵容/主伙伴）——pc4State 包装器；缺席 → null */
+  refreshState: function () {
+    if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4State === "function") {
+      try { pc4HubState = zuPetClient.pc4State() || null; } catch (e) { pc4HubState = null; }
+    } else pc4HubState = null;
+    return pc4HubState;
+  },
+  syncAll: function () { petCenterResync(); },
+};
+function petCenterHubEnsure() {
+  if (!pc4HubFetched) zuPetCenterHub.refresh();
+  zuPetCenterHub.refreshState();
+}
+
+/* ---------- hub 骨架（重建 06 静态三 Tab；锚点类名保持 09/library-ui 契约不变） ---------- */
+function petCenterPetCardHtml() {
+  /* 「我的宠物」卡：锚点类名与 06 静态骨架逐字一致（05-pet-library-ui 回填契约），宿主为伙伴区 pane */
+  return '<div class="zu-settings-card zu-pet-card zu-pet3-petcard" hidden>' +
+    '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
+    '<span class="zu-pet-count"></span>' +
+    '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
+    '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
+    '<div class="zu-pet-builtin" hidden><span class="zu-pet-builtin-text">' +
+    L("内置宠物「", "Built-in pet \u201c") + '<span class="zu-pet-builtin-name"></span>' +
+    L("」已就绪，一键启用。", "\u201d is ready \u2014 enable it with one click.") + '</span>' +
+    '<button type="button" class="zu-pet-builtin-on">' + L("一键启用", "Enable") + '</button>' +
+    '<button type="button" class="zu-pet-builtin-x" aria-label="' + L("知道了", "Dismiss") + '">' +
+    (typeof zuIcon === "function" ? zuIcon("x", 12) : "") + '</button></div>' +
+    '<div class="zu-pet3-toolbar">' +
+    '<input type="text" class="zu-pet3-search" spellcheck="false" placeholder="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '" aria-label="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '">' +
+    '<select class="zu-pet3-filter" aria-label="' + L("筛选宠物", "Filter pets") + '">' +
+    '<option value="all">' + L("全部", "All") + '</option>' +
+    '<option value="active">' + L("上场", "Active") + '</option>' +
+    '<option value="rest">' + L("休息", "Resting") + '</option>' +
+    '<option value="v1">V1</option><option value="v2">V2</option></select></div>' +
+    '<div class="zu-pet-list"></div>' +
+    '<div class="zu-pet3-filtered-empty" hidden>' + L("没有匹配的宠物。", "No pets match the filter.") + '</div>' +
+    '<div class="zu-pet3-pager" hidden>' +
+    '<button type="button" class="zu-pet3-pg-prev" aria-label="' + L("上一页", "Previous page") + '">‹</button>' +
+    '<span class="zu-pet3-pageinfo"></span>' +
+    '<button type="button" class="zu-pet3-pg-next" aria-label="' + L("下一页", "Next page") + '">›</button></div>' +
+    '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
+    '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>';
+}
+function petCenterClassicHtml() {
+  /* 经典伙伴卡：09 的 .zu-mascot-card / .zu-mascot-preset-btn 委托契约原样保留 */
+  var cards = [
+    ["g", L("GLM 小智", "GLM Xiaozhi")], ["c", "Claude 蟹"], ["k", L("Gemini 猫", "Gemini Cat")],
+    ["d", L("GPT 白龙", "GPT White Dragon")], ["w", L("DeepSeek 蓝鲸", "DeepSeek Whale")], ["m", L("迷你小蟹角", "Mini Crabs")],
+  ];
+  var h = '<div class="zu-settings-card zu-pet3-classic-card">' +
+    '<div class="zu-pet3-classic-head"><strong>' + L("经典伙伴", "Classic pets") + '</strong><span class="zu-pet3-actor-total"></span></div>' +
+    '<div class="zu-mascot-roster-grid zu-pet3-classic-grid">';
+  for (var i = 0; i < cards.length; i++) {
+    h += '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="' + cards[i][0] + '" aria-pressed="false">' +
+      '<span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="' + cards[i][0] + '"></span><span class="zu-pet3-cname">' + petCenterEscHtml(cards[i][1]) + '</span></span>' +
+      '<span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>';
+  }
+  h += '</div><div class="zu-mascot-presets">' +
+    '<button type="button" class="zu-mascot-preset-btn" data-mpreset="duo" aria-pressed="false">' + L("双宠经典", "Duo") + '</button>' +
+    '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad" aria-pressed="false">' + L("四宠同台", "4 Pets") + '</button>' +
+    '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad_crabs" aria-pressed="false">' + L("四宠+三蟹", "4 Pets + 3 Crabs") + '</button>' +
+    '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
+    '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
+    '</div></div>';
+  return h;
+}
+function petCenterChatCardHtml() {
+  return '<div class="zu-settings-card zu-pet3-scard zu-hub-chat"><div class="zu-pet3-sec"><strong>' + L("手动聊天配置", "Manual chat setup") + '</strong><em class="zu-pet3-secnote">' +
+    petCenterEscHtml(L("聊天不后台自动进行；只在你明确发送消息时使用。", "Chat never runs by itself; it only runs when you send a message.")) + '</em></div><div class="zu-pet3-rows">' +
+    '<label class="zu-pet3-row"><span>' + petCenterEscHtml(L("模型来源", "Model source")) + "</span>" +
+    '<select class="zu-pet3-sel zu-hub-chatmode" data-chat="chat.mode" aria-label="' + petCenterEscAttr(L("模型来源", "Model source")) + '">' +
+    '<option value="local">' + petCenterEscHtml(L("本地（不用模型/不联网）", "Local (no model, offline)")) + "</option>" +
+    '<option value="follow">' + petCenterEscHtml(L("跟随当前模型", "Follow current model")) + "</option>" +
+    '<option value="fixed">' + petCenterEscHtml(L("固定模型", "Fixed model")) + "</option></select></label>" +
+    '<label class="zu-pet3-row zu-hub-modelrow"><span>' + petCenterEscHtml(L("固定模型", "Fixed model")) + "</span>" +
+    '<select class="zu-pet3-sel zu-hub-modelsel" aria-label="' + petCenterEscAttr(L("固定模型", "Fixed model")) + '"></select></label>' +
+    '<div class="zu-pet3-hint zu-hub-modelnote" role="status"></div>' +
+    '<div class="zu-pet3-row"><button type="button" class="zu-pet3-env-btn zu-hub-uselocal" hidden>' + petCenterEscHtml(L("改用本地模式", "Switch to local mode")) + "</button></div>" +
+    '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-chat="chat.dailyLimit" min="0" max="500" step="1" aria-label="' + petCenterEscAttr(L("AI 每日预算（次）", "AI daily budget")) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(L("AI 每日预算（次，0–500）", "AI daily budget (0–500)")) + "</span></label>" +
+    '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-chat="chat.historyRounds" min="0" max="20" step="1" aria-label="' + petCenterEscAttr(L("携带历史轮数", "History rounds")) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(L("携带历史轮数（0–20）", "History rounds (0–20)")) + "</span></label>" +
+    '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-chat="chat.outputLimit" min="64" max="1024" step="1" aria-label="' + petCenterEscAttr(L("输出限长", "Output limit")) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(L("输出限长（64–1024 token）", "Output limit (64–1024 tokens)")) + "</span></label>" +
+    '</div></div>';
+}
+function zuPetCenterHubHtml() {
+  var tabs = '<div class="zu-pet3-tabs" role="tablist">';
+  for (var i = 0; i < ZU_PET_CENTER_TABS.length; i++) {
+    var tb = ZU_PET_CENTER_TABS[i];
+    tabs += '<button type="button" class="zu-pet3-tab" data-pane="' + tb[0] + '" aria-selected="' + (tb[0] === zuPetCenterTab ? "true" : "false") +
+      '" aria-controls="zu-pet4-pane-' + tb[0] + '" tabindex="' + (tb[0] === zuPetCenterTab ? "0" : "-1") + '">' + L(tb[1], tb[2]) + "</button>";
+  }
+  tabs += "</div>";
+  var roster = '<div class="zu-pet3-pane" data-pane="roster" id="zu-pet4-pane-roster">' +
+    '<div class="zu-settings-card zu-pet3-scard zu-hub-status"><div class="zu-pet3-sec"><strong>' + L("当前上场", "On stage") + '</strong><span class="zu-hub-stagecount" role="status"></span>' +
+    '<span class="zu-hub-primary" role="status"></span></div><div class="zu-pet3-hint zu-hub-note" role="status" hidden></div></div>' +
+    petCenterPetCardHtml() + petCenterClassicHtml() + petCenterChatCardHtml() + "</div>";
+  var companion = '<div class="zu-pet3-pane" data-pane="companion" id="zu-pet4-pane-companion" hidden>' +
+    (typeof zuPetCompanion !== "undefined" && zuPetCompanion && typeof zuPetCompanion.markup === "function" ? zuPetCompanion.markup() : "") + "</div>";
+  var env = '<div class="zu-pet3-pane" data-pane="environment" id="zu-pet4-pane-environment" hidden><div class="zu-pe4-host"></div></div>';
+  var lab = '<div class="zu-pet3-pane" data-pane="lab" id="zu-pet4-pane-lab" hidden><div class="zu-lab-host"></div></div>';
+  return '<div class="zu-pet4-hub">' + tabs + roster + companion + env + lab + "</div>";
+}
+/* ---------- hub 样式（四区新增类名的最小样式面；宿主颜色一律语义 Token 包装，specs/ui-design-system.md。
+ * 06 分片不归本代理改：这里按「菜单 JS 侧先带内联 no-drag 兜底」的既有先例，在挂载时注入一次
+ * <style>，dispose（旧代收尾）摘除；复用 .zu-settings-card/.zu-pet3-* 既有规则，只补布局与选择态。） ---------- */
+var zuPetCenterStyleEl = null;
+/* 颜色一律既有注册形态（specs/ui-design-system.md §7 快照 GOLD_FORMS；不新增内层写法） */
+var ZU_PET_CENTER_HUB_CSS =
+  ".zu-pet4-hub{display:block}" +
+  ".zu-settings .zu-hub-status .zu-pet3-sec{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}" +
+  ".zu-settings .zu-hub-stagecount,.zu-settings .zu-hub-primary{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+  ".zu-settings .zu-pc3-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}" +
+  "@media (max-width:560px){.zu-settings .zu-pc3-presets{grid-template-columns:1fr}}" +
+  ".zu-settings .zu-pc3-preset{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:44px;padding:10px 12px;border-radius:12px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));text-align:left;cursor:pointer}" +
+  ".zu-settings .zu-pc3-preset:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)))}" +
+  ".zu-settings .zu-pc3-preset:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  ".zu-settings .zu-pc3-preset .zu-pc3-pmark{visibility:hidden;margin-right:6px;color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+  ".zu-settings .zu-pc3-preset[aria-pressed=\"true\"]{border:2px solid var(--zu-ui-c-accent,var(--color-brand,#57c7ff));padding:9px 11px;font-weight:600}" +
+  ".zu-settings .zu-pc3-preset[aria-pressed=\"true\"] .zu-pc3-pmark{visibility:visible}" +
+  ".zu-settings .zu-pc3-pnote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-pc3-sub{display:flex;flex-direction:column;gap:4px;margin-top:8px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+  ".zu-settings .zu-pc3-custom{color:var(--zu-ui-c-warning,var(--color-warning,#d97706))}" +
+  ".zu-settings .zu-pc3-busy{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-pe4-citypair{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
+  ".zu-settings .zu-pe4-picked{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
+  ".zu-settings .zu-pe4-statusrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
+  ".zu-settings .zu-pe4-attrlink{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-pe4-attrlink:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  ".zu-settings .zu-lab-head{margin:0 0 8px}" +
+  ".zu-settings .zu-lab-badge{display:inline-flex;gap:8px;align-items:center;padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#d97706));color:var(--zu-ui-c-warning,var(--color-warning,#d97706));font-weight:600;letter-spacing:.08em}" +
+  ".zu-settings .zu-lab-badge-note{font-weight:400;letter-spacing:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-lab-row{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;margin:8px 0}" +
+  ".zu-settings .zu-lab-lab{min-width:64px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-lab-scenes,.zu-settings .zu-lab-ff,.zu-settings .zu-lab-pres{display:flex;gap:8px;flex-wrap:wrap;align-items:center}" +
+  ".zu-settings .zu-lab-scene,.zu-settings .zu-lab-ffbtn,.zu-settings .zu-lab-wx,.zu-settings .zu-lab-fb,.zu-settings .zu-lab-reset,.zu-settings .zu-lab-replay{min-height:32px;padding:4px 10px;border-radius:10px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+  ".zu-settings .zu-lab-scene[aria-pressed=\"true\"]{border:2px solid var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-weight:600}" +
+  ".zu-settings .zu-lab-scene:focus-visible,.zu-settings .zu-lab-ffbtn:focus-visible,.zu-settings .zu-lab-reset:focus-visible,.zu-settings .zu-lab-replay:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  ".zu-settings .zu-lab-stagebox{margin:8px 0}" +
+  ".zu-settings .zu-lab-stage{position:relative;min-height:64px;padding:24px 12px 12px;border-radius:12px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.04)))}" +
+  ".zu-settings .zu-lab-stage[data-night=\"1\"]{background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)))}" +
+  ".zu-settings .zu-lab-stage.zu-lab-still *{animation:none!important;transition:none!important}" +
+  ".zu-settings .zu-lab-bubble{position:absolute;top:6px;left:12px;right:12px;margin:0;padding:4px 8px;border-radius:10px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#1a1d24));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e9edf4));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+  ".zu-settings .zu-lab-status{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-lab-card{margin-top:8px;padding:8px 10px;border-radius:10px;border:1px dashed var(--zu-ui-c-border,var(--color-border,#ffffff1a));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-lab-loghead{margin:8px 0 4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+  ".zu-settings .zu-lab-log{max-height:180px;overflow:auto;margin:0;padding-left:20px;font-family:var(--font-mono,ui-monospace,monospace);font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+  ".zu-settings .zu-lab-entry{margin:2px 0}" +
+  ".zu-settings .zu-hub-tacount{margin:4px 0}" +
+  ".zu-settings .zu-hub-taerr{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}";
+function petCenterEnsureStyles() {
+  var doc = typeof document !== "undefined" ? document : null;
+  if (!doc || !doc.createElement || !doc.head) return;
+  if (zuPetCenterStyleEl && zuPetCenterStyleEl.isConnected) return;
+  var el = doc.createElement("style");
+  el.id = "zu-pet4-hub-css";
+  try { el.textContent = ZU_PET_CENTER_HUB_CSS; } catch (e) { }
+  doc.head.appendChild(el);
+  zuPetCenterStyleEl = el;
+}
+function petCenterRemoveStyles() {
+  var el = zuPetCenterStyleEl;
+  zuPetCenterStyleEl = null;
+  if (el) { try { if (el.parentElement) el.remove(); } catch (e) { } }
+}
+function petCenterHubBuild(root, sec) {
+  petCenterEnsureStyles();
+  root.innerHTML = zuPetCenterHubHtml();
+  root.setAttribute("data-zu-hub", "1");
+  /* 库卡刚被 09 的 zuPetLibSyncPanel 填过、又随骨架重建被换掉：立即按最新库快照重填（签名门控会放行） */
+  petCenterListSigBump();
+  petCenterWire(root);
+  if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(sec); } catch (eLib) { } }
+  var envHost = root.querySelector(".zu-pe4-host");
+  if (envHost && typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.mountHub === "function") {
+    try { zuPetEnv.mountHub(envHost, zuPetCenterHub); } catch (eEnv) { }
+  }
+  var labHost = root.querySelector(".zu-lab-host");
+  if (labHost && typeof zuPetLab !== "undefined" && zuPetLab && typeof zuPetLab.mount === "function") {
+    try { zuPetLab.mount(labHost); } catch (eLab) { }
+  }
+  var compPane = petCenterPaneOf(root, "companion");
+  if (compPane && typeof zuPetCompanion !== "undefined" && zuPetCompanion && typeof zuPetCompanion.wire === "function") {
+    try { zuPetCompanion.wire(compPane, zuPetCenterHub); } catch (eComp) { }
+  }
+}
+function petCenterListSigBump() {
+  /* 05-pet-library-ui 的列表签名门控：骨架重建后的新列表节点必须重绘一次。
+   * 拼接产物里 petLibListSig 与本分片同闭包（直接赋值生效）；VM 切片沙箱里读不到就跳过。 */
+  try {
+    if (typeof petLibListSig === "string") petLibListSig = "";
+  } catch (e) { }
+}
+
+/* ---------- Tab 状态机与滚动会话 ---------- */
+function petCenterTabValid(t) {
+  if (t && ZU_PET_CENTER_TAB_ALIASES[t]) return ZU_PET_CENTER_TAB_ALIASES[t];
+  for (var i = 0; i < ZU_PET_CENTER_TABS.length; i++) if (ZU_PET_CENTER_TABS[i][0] === t) return t;
+  return null;
+}
+function petCenterScrollElOf(root) {
+  if (!root || typeof root.closest !== "function") return null;
+  var el = null;
+  try { el = root.closest(".zu-settings-body"); } catch (e) { el = null; }
+  return el && typeof el.scrollTop === "number" ? el : null;
+}
+function petCenterSaveScroll() {
+  if (zuPetCenterScrollEl) zuPetCenterScrolls[zuPetCenterTab] = zuPetCenterScrollEl.scrollTop;
+}
+function petCenterRestoreScroll(tab) {
+  var el = zuPetCenterScrollEl;
+  if (!el) return;
+  var want = zuPetCenterScrolls[tab] || 0;
+  if (el.scrollTop !== want) el.scrollTop = want;
+}
 function petCenterApplyTab() {
-  var sec = zuPetCenterSec;
-  var root = petCenterRootOf(sec);
+  var root = petCenterRootOf(zuPetCenterSec);
   if (!root) return;
   var panes = root.querySelectorAll(".zu-pet3-pane");
   for (var i = 0; i < panes.length; i++) {
@@ -20570,101 +20742,68 @@ function petCenterApplyTab() {
   }
   var tabs = root.querySelectorAll(".zu-pet3-tab");
   for (var t = 0; t < tabs.length; t++) {
-    tabs[t].setAttribute("aria-selected", tabs[t].getAttribute("data-pane") === zuPetCenterTab ? "true" : "false");
+    var on = tabs[t].getAttribute("data-pane") === zuPetCenterTab;
+    tabs[t].setAttribute("aria-selected", on ? "true" : "false");
+    if (tabs[t].setAttribute) tabs[t].setAttribute("tabindex", on ? "0" : "-1");
   }
 }
-function petCenterStartPreview() {
-  var sec = zuPetCenterSec;
-  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
-  if (stage && typeof zuMascotMountPreview === "function") {
-    try { zuMascotMountPreview(stage); } catch (e) { }
+function petCenterWatchPanel(root) {
+  var panel = null;
+  try { panel = root.closest(".zu-settings"); } catch (e) { panel = null; }
+  if (panel !== zuPetCenterPanel) {
+    zuPetCenterPanel = panel;
+    zuPetCenterPanelOpen = !!(panel && panel.classList && panel.classList.contains("open"));
+    return;   /* 新面板：无「关→开」沿可谈 */
   }
-  petCenterSoloApply();
-}
-/* 离开预览/关闭设置/隐藏/语言重建/销毁的统一释放点：真实预览 + solo 观察器 + 静态 adapter + fixture 复位 */
-function zuPetCenterStopPreview() {
-  if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e0) { } zuPetCenterObs = null; zuPetCenterObsStage = null; }
-  if (zuPetCenterStaticAd) { try { if (zuPetCenterStaticAd.dispose) zuPetCenterStaticAd.dispose(); } catch (e1) { } zuPetCenterStaticAd = null; }
-  if (typeof zuMascotStopPreview === "function") { try { zuMascotStopPreview(); } catch (e2) { } }
-  if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.previewSet === "function") {
-    try { zuPetQuota.previewSet(null); } catch (e3) { }
+  var open = !!(panel && panel.classList && panel.classList.contains("open"));
+  if (open && !zuPetCenterPanelOpen) {
+    petCenterRestoreScroll(zuPetCenterTab);   /* 关闭再开：恢复会话滚动位置（Tab 本就保留） */
   }
-  var bhv = petCenterBhv();
-  if (bhv && typeof bhv.previewSet === "function") {
-    try { bhv.previewSet({ sleepPhase: null, bubbleKind: null, bubbleText: null }); } catch (e4) { }
-  }
-  zuPetCenterPeekEnd(false);
+  zuPetCenterPanelOpen = open;
 }
 
-/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（specs/smart-pet-center-ui.md §5，v591） ---------- */
-/* 测试通知是主进程直发的系统通知（屏幕右上角）；设置页这侧要让用户「看得见、知道结果」。 */
-var ZU_PET_CENTER_NOTIFY_SAMPLE = {   // 类别 → 与真实事件同款的气泡种类 / 文案 / 语义动作
-  goal: { kind: "success", zh: "搞定！", en: "Done!", anim: "success", animKind: "success", ttlMs: 10000 },
-  waiting: { kind: "waiting", zh: "在等你确认…", en: "Waiting for your approval…", anim: "waiting", animKind: "waiting", ttlMs: 8000 },
-  error: { kind: "error", zh: "这轮出错了", en: "This turn failed", anim: "error", animKind: "error", ttlMs: 10000 },
-  exhausted: { kind: "lowQuota", zh: "额度耗尽了", en: "Quota exhausted", anim: "balance-empty", animKind: "lowQuota", ttlMs: 8000 }
-};
-function petCenterNotifySample(cat) {
-  return Object.prototype.hasOwnProperty.call(ZU_PET_CENTER_NOTIFY_SAMPLE, cat) ? ZU_PET_CENTER_NOTIFY_SAMPLE[cat] : ZU_PET_CENTER_NOTIFY_SAMPLE.goal;
-}
-function petCenterNotifyResult(root, text) {
-  var el = root ? root.querySelector(".zu-pet3-notify-result") : null;
-  if (el) el.textContent = text || "";
-}
-/* 主舞台的伙伴演出同款气泡与动作；气泡一律带显式 TTL（waiting 种类缺省不过期）与独立合并键，不与真实事件的气泡合并 */
-function petCenterNotifyPerform(cat) {
-  var bhv = petCenterBhv();
-  var rec = null;
-  try { if (typeof zuPetQuotaStageOf === "function") rec = zuPetQuotaStageOf(); } catch (e) { }
-  if (!bhv || !rec || typeof bhv.say !== "function") return false;
-  var smp = petCenterNotifySample(cat);
-  var handle = null;
-  try { handle = bhv.say(rec, null, smp.kind, L(smp.zh, smp.en), { ttlMs: smp.ttlMs, mergeKey: "notify-test:" + cat }); } catch (eS) { }
-  if (handle && typeof bhv.requestAnim === "function") {
-    try { bhv.requestAnim(rec, null, smp.anim, 4000, { kind: smp.animKind }); } catch (eA) { }
+/* ---------- 伙伴区：上场状态 / 行装饰 / 行菜单 ---------- */
+function petCenterStageSummary() {
+  var state = pc4HubState;
+  var roster = state && Array.isArray(state.roster) ? state.roster : null;
+  var st = petCenterLibState();
+  var cfg = st && st.config;
+  var enabled = (cfg && cfg.enabledCustomIds) || [];
+  var classic = (typeof state === "object" && state && state.mascotRoster) || {};
+  var n = 0;
+  var keys = ["g", "c", "k", "d", "w"];
+  for (var i = 0; i < keys.length; i++) if (classic[keys[i]]) n++;
+  if (classic.m) n += 3;
+  n += enabled.length;
+  if (roster) n = roster.length;   /* V2 运行态在场阵容优先（含 classic 键） */
+  if (typeof petLibPendingAddCount === "function") {
+    try { n += petLibPendingAddCount(); } catch (eP) { }
   }
-  return !!handle;
+  if (n > 16) n = 16;
+  return n;
 }
-/* 结束让位：清计时、摘类；focusBack=到点收场时把焦点还给测试按钮（visibility:hidden 期间浏览器会把焦点丢给 body） */
-function zuPetCenterPeekEnd(focusBack) {
-  if (zuPetCenterPeekTimer) { try { clearTimeout(zuPetCenterPeekTimer); } catch (e) { } zuPetCenterPeekTimer = 0; }
-  var panel = zuPetCenterPeekPanel, bd = zuPetCenterPeekBackdrop;
-  zuPetCenterPeekPanel = null;
-  zuPetCenterPeekBackdrop = null;
-  if (!panel && !bd) return;
-  if (typeof stale === "function" && stale()) return;
-  if (panel) { try { panel.classList.remove("zu-pet3-peek"); } catch (e2) { } }
-  if (bd) { try { bd.classList.remove("zu-pet3-peek"); } catch (e3) { } }
-  if (focusBack && panel && panel.classList.contains("open")) {
-    var btn = panel.querySelector(".zu-pet3-notify-test");
-    if (btn && !btn.disabled) { try { btn.focus(); } catch (e4) { } }
+function petCenterSyncRoster(sec) {
+  var root = petCenterRootOf(sec);
+  if (!root) return;
+  var state = zuPetCenterHub.refreshState();
+  var count = root.querySelector(".zu-hub-stagecount");
+  if (count) count.textContent = L("全阵容 " + petCenterStageSummary() + "/16 只上场", petCenterStageSummary() + "/16 actors on stage");
+  var primary = root.querySelector(".zu-hub-primary");
+  if (primary) {
+    var pk = zuPetCenterHub.ready() ? zuPetCenterHub.value("roster.primaryPetKey") : null;
+    if (!pk && state && typeof state.primaryKey === "string" && state.primaryKey) pk = state.primaryKey;   /* doc 未设时回落运行态主伙伴 */
+    primary.textContent = pk ? L("主伙伴：", "Primary: ") + petCenterPkgName(petCenterLibState(), pk) : L("主伙伴：未设置", "Primary: not set");
   }
-}
-/* 面板保持打开态、只加 visibility:hidden 的 .zu-pet3-peek：分区 / Tab / 滚动位置都不动，摘类即原样回来 */
-function petCenterPeekStart(panel) {
-  zuPetCenterPeekEnd(false);
-  var bd = null;
-  try {
-    var bds = document.querySelectorAll(".zu-settings-backdrop");   // 遮罩是每 document 一个的懒建单例（zuSettingsCoord）
-    for (var i = 0; i < bds.length; i++) if (bds[i].classList && bds[i].classList.contains("open")) { bd = bds[i]; break; }
-  } catch (e) { }
-  zuPetCenterPeekPanel = panel;
-  zuPetCenterPeekBackdrop = bd;
-  try { panel.classList.add("zu-pet3-peek"); if (bd) bd.classList.add("zu-pet3-peek"); } catch (e2) { }
-  zuPetCenterPeekTimer = setTimeout(function () { zuPetCenterPeekTimer = 0; zuPetCenterPeekEnd(true); }, 4000);
-}
-/* 回执 → 文案。只按回执形状说话：ok:true 且 shown:true 才算发出去了；shown:false 是系统没显示（通知样式 / 专注模式） */
-function petCenterNotifyReplyText(res) {
-  if (res && typeof res === "object" && res.ok === true) {
-    if (res.shown === true) return L("已发送 · 请看屏幕右上角的系统通知", "Sent · check the system notification at the top-right of your screen");
-    return L("系统没有显示这条通知：请到「系统设置 › 通知」检查 ZCode 的通知样式，并确认没有开专注模式。", "The system did not display it: check ZCode under System Settings › Notifications, and make sure Focus is off.");
+  var note = root.querySelector(".zu-hub-note");
+  if (note) {
+    var text = pc4HubNote || (!pc4CenterApi() ? petCenterFacadeMissing() : (zuPetCenterHub.ready() ? "" : petCenterCfgWait()));
+    if (note.textContent !== text) note.textContent = text;
+    note.hidden = !text;
   }
-  if (res && res.error === "unsupported") return L("当前环境不支持系统通知。", "System notifications are not supported here.");
-  if (res && res.error === "unavailable") return petCenterFacadeMissing();
-  return L("没有收到回执，请重试。", "No reply came back; please try again.");
+  petCenterApplyList(sec);
+  petCenterSyncChatCard(root);
+  petCenterModelsEnsure();
 }
-
-/* ---------- 列表：搜索/筛选/分页（缩略图只挂当前页） ---------- */
 function petCenterPkgsFiltered(st) {
   var pkgs = (st && st.packages) || [];
   var cfg = st && st.config;
@@ -20700,8 +20839,6 @@ function petCenterPagePkgs(pkgs) {
   }
   return out;
 }
-/* 包装 petLibDrawThumbs（05-pet-library-ui，未在本分片可改区）：pkgs 先按当前页过滤再转调原实现，
- * 让「50 包也只挂当前页缩略图」成立；本分片缺席（旧代/切片沙箱）时原函数行为不变。 */
 function petCenterWrapDrawThumbs() {
   if (typeof petLibDrawThumbs !== "function" || petLibDrawThumbs.__zuPet3Paged) return;
   var base = petLibDrawThumbs;
@@ -20719,10 +20856,8 @@ function petCenterRowDecorate(it, st) {
   if (!meta) return;
   var name = meta.querySelector(".zu-pet-name");
   var disp = petCenterPkgName(st, key);
-  if (name && typeof name.setAttribute === "function") name.setAttribute("title", disp);   /* 截断也保留完整可访问名 */
-  var bhv = petCenterBhv();
-  var primary = bhv && typeof bhv.cfg === "function" ? bhv.cfg() : null;
-  primary = primary ? primary.primaryPetKey : null;
+  if (name && typeof name.setAttribute === "function") name.setAttribute("title", disp);
+  var primary = zuPetCenterHub.ready() ? zuPetCenterHub.value("roster.primaryPetKey") : null;
   var star = meta.querySelector(".zu-pet3-star");
   if (!star) {
     var doc = typeof document !== "undefined" ? document : null;
@@ -20761,7 +20896,7 @@ function petCenterApplyList(sec) {
   var filtered = petCenterPkgsFiltered(st);
   var total = filtered.length;
   var maxPage = Math.max(0, Math.ceil(total / ZU_PET_CENTER_PER_PAGE) - 1);
-  if (zuPetCenterPage > maxPage) zuPetCenterPage = maxPage;   /* 删除/过滤后钳页 */
+  if (zuPetCenterPage > maxPage) zuPetCenterPage = maxPage;
   if (zuPetCenterPage < 0) zuPetCenterPage = 0;
   var start = zuPetCenterPage * ZU_PET_CENTER_PER_PAGE;
   var pageKeys = {};
@@ -20787,31 +20922,25 @@ function petCenterApplyList(sec) {
     if (next) next.disabled = zuPetCenterPage >= maxPage;
   }
   if (typeof petLibDrawThumbs === "function") {
-    try { petLibDrawThumbs(card, st.packages || []); } catch (eT) { }   /* 包装内按当前页过滤：只为可见页取素材 */
+    try { petLibDrawThumbs(card, st.packages || []); } catch (eT) { }
   }
 }
-
-/* ---------- 行「更多」菜单（zuPetMenu） ---------- */
 function petCenterRowSubtitle(key) {
-  var bhv = petCenterBhv();
   var st = petCenterLibState();
-  var on = false;
   var cfg = st && st.config;
   var enabled = (cfg && cfg.enabledCustomIds) || [];
-  on = enabled.indexOf(key) >= 0;
-  var state = on ? L("上场中", "Active") : L("休息中", "Resting");
-  if (bhv && typeof bhv.sleepState === "function") {
-    try { if (bhv.sleepState(key) !== "awake") state = L("睡觉中", "Sleeping"); } catch (e) { }
-  }
-  var primary = bhv && typeof bhv.cfg === "function" ? bhv.cfg() : null;
-  if (primary && primary.primaryPetKey === key) state = L("主伙伴 · ", "Primary · ") + state;
+  var state = enabled.indexOf(key) >= 0 ? L("上场中", "Active") : L("休息中", "Resting");
+  var stateInfo = pc4HubState;
+  if (stateInfo && Array.isArray(stateInfo.roster) && stateInfo.roster.indexOf(key) >= 0) state = L("上场中", "Active");
+  var primary = zuPetCenterHub.ready() ? zuPetCenterHub.value("roster.primaryPetKey") : null;
+  if (primary === key) state = L("主伙伴 · ", "Primary · ") + state;
   return state;
 }
 function petCenterRowMenu(key, anchorEl) {
   if (typeof zuPetMenu === "undefined" || !zuPetMenu || typeof zuPetMenu.open !== "function") return;
   var st = petCenterLibState();
-  var bhv = petCenterBhv();
-  var missing = petCenterFacadeMissing();
+  var primary = zuPetCenterHub.ready() ? zuPetCenterHub.value("roster.primaryPetKey") : null;
+  var isPrimary = primary === key;
   var rect = null;
   if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
     try { rect = anchorEl.getBoundingClientRect(); } catch (eR) { rect = null; }
@@ -20821,38 +20950,39 @@ function petCenterRowMenu(key, anchorEl) {
     title: petCenterPkgName(st, key),
     subtitle: petCenterRowSubtitle(key),
     items: [
-      { id: "primary", label: L("设为主伙伴", "Set as primary pet"), disabled: !bhv, reason: missing },
-      { id: "preview", label: L("单宠预览", "Preview this pet") },
-      { id: "persona", label: L("角色人设", "Persona…"), disabled: !bhv, reason: missing },
-      { id: "sleepset", label: L("睡姿配置", "Sleep pose…"), disabled: !bhv, reason: missing },
-      { sep: true },
+      { id: "primary", label: L("设为主伙伴", "Set as primary pet"), disabled: isPrimary || !zuPetCenterHub.ready(), reason: isPrimary ? L("已经是主伙伴", "Already the primary pet") : petCenterFacadeMissing() },
+      { id: "persona", label: L("人格与睡姿…", "Persona & sleep pose…"), disabled: !zuPetCenterHub.ready(), reason: petCenterFacadeMissing() },
       { id: "detail", label: L("详情", "Details") },
-      { id: "remove", label: L("移除", "Remove"), danger: true }
+      { id: "offstage", label: L("下场", "Send off stage"), disabled: !zuPetCenterHub.ready(), reason: petCenterFacadeMissing() },
+      { sep: true },
+      { id: "remove", label: L("移除素材", "Remove asset"), danger: true }
     ],
     onSelect: function (id) { petCenterRowAction(id, key, anchorEl); },
     opener: anchorEl || null
   });
 }
 function petCenterRowAction(id, key, anchorEl) {
-  var bhv = petCenterBhv();
-  if (id === "primary" && bhv && typeof bhv.setCfg === "function") {
-    bhv.setCfg({ "primaryPetKey": key }, function () { petCenterResync(); });
-  } else if (id === "preview") {
-    zuPetCenterSolo = key;
-    zuPetCenter.setTab("preview");
-  } else if (id === "persona" && bhv) {
+  if (!zuPetCenterHub.ready()) return;
+  if (id === "primary") {
+    zuPetCenterHub.apply("roster.primaryPetKey", key);
+    zuPetCenterHub.submit();
+  } else if (id === "persona") {
     petCenterPersonaDlg(key, anchorEl);
-  } else if (id === "sleepset" && bhv) {
-    petCenterSleepDlg(key, anchorEl);
   } else if (id === "detail") {
     petCenterDetailDlg(key, anchorEl);
+  } else if (id === "offstage") {
+    var cur = zuPetCenterHub.value("roster.enabledKeys");
+    var keys = Array.isArray(cur) ? cur.slice() : [];
+    var at = keys.indexOf(key);
+    if (at >= 0) keys.splice(at, 1);
+    zuPetCenterHub.apply("roster.enabledKeys", keys);
+    zuPetCenterHub.submit();
   } else if (id === "remove" && typeof petLibRemoveAsk === "function") {
-    petLibRemoveAsk(key);   /* 破坏操作复用既有 zuConfirm 通道 */
+    petLibRemoveAsk(key);   /* 破坏操作复用既有 zuConfirm 通道（素材安装链） */
   }
 }
 
-/* ---------- 轻量对话框（详情 / 人设 / 睡姿）：body 级单例，关闭即摘 ---------- */
-var petCenterDlgEl = null;
+/* ---------- 轻量对话框（详情 / 人格与睡姿）：body 级单例，关闭即摘 ---------- */
 function petCenterCloseDlg() {
   var el = petCenterDlgEl;
   petCenterDlgEl = null;
@@ -20917,34 +21047,66 @@ function petCenterDetailDlg(key, anchorEl) {
     if (anchorEl && typeof anchorEl.focus === "function") { try { x.focus(); } catch (eF) { } }
   });
 }
+/* 人格编辑（D5 伙伴行「选中卡片进入人格编辑」）：六人格 preset + 自由 AI 人设（≤2000 码点）+
+ * 睡姿；一次 patch 提交 pets.<key> 三叶。 */
 function petCenterPersonaDlg(key, anchorEl) {
-  var bhv = petCenterBhv();
-  if (!bhv || typeof bhv.cfg !== "function" || typeof bhv.setCfg !== "function") return;
+  if (!zuPetCenterHub.ready()) return;
   petCenterOpenDlg(function (card, close) {
     var doc = typeof document !== "undefined" ? document : null;
     var st = petCenterLibState();
     var head = doc.createElement("div");
     head.className = "zu-pet3-dlghead";
     var t = doc.createElement("strong");
-    t.textContent = L("角色人设 · ", "Persona · ") + petCenterPkgName(st, key);
+    t.textContent = L("人格与睡姿 · ", "Persona & sleep pose · ") + petCenterPkgName(st, key);
     head.appendChild(t);
     card.appendChild(head);
     var note = doc.createElement("div");
     note.className = "zu-pet3-dlgnote";
     note.textContent = L("人设只随聊天请求发送（≤2000 字），不上传、不进日志。", "Sent only with chat requests (≤2000 chars); never uploaded or logged.");
     card.appendChild(note);
+    var presetSel = doc.createElement("select");
+    presetSel.className = "zu-pet3-sel";
+    presetSel.setAttribute("aria-label", L("人格预设", "Persona preset"));
+    var curPreset = zuPetCenterHub.value("pets." + key + ".personaPreset") || "default";
+    for (var i = 0; i < ZU_PET_CENTER_PERSONA_PRESETS.length; i++) {
+      var o = doc.createElement("option");
+      o.value = ZU_PET_CENTER_PERSONA_PRESETS[i][0];
+      o.textContent = L(ZU_PET_CENTER_PERSONA_PRESETS[i][1], ZU_PET_CENTER_PERSONA_PRESETS[i][2]);
+      if (curPreset === o.value) o.selected = true;
+      presetSel.appendChild(o);
+    }
+    card.appendChild(presetSel);
     var ta = doc.createElement("textarea");
     ta.className = "zu-pet3-dlgta";
-    ta.maxLength = 2000;
-    ta.setAttribute("aria-label", L("角色人设", "Persona"));
-    try { ta.value = String(petCenterPathGet(bhv.cfg(), "pets." + key + ".persona") || ""); } catch (eV) { }
+    ta.setAttribute("aria-label", L("自由 AI 人设", "Free-form persona"));
+    var curText = zuPetCenterHub.value("pets." + key + ".personaText");
+    ta.value = typeof curText === "string" ? curText : "";
     card.appendChild(ta);
+    var counter = doc.createElement("div");
+    counter.className = "zu-pet3-dlgnote zu-hub-tacount";
+    card.appendChild(counter);
+    var poseSel = doc.createElement("select");
+    poseSel.className = "zu-pet3-sel";
+    poseSel.setAttribute("aria-label", L("睡姿", "Sleep pose"));
+    var poses = [["inherit", "跟随全局默认", "Follow global default"], ["crouch", "蹲睡", "Crouch"], ["prone", "趴睡", "Prone"]];
+    var curPose = zuPetCenterHub.value("pets." + key + ".sleepPose") || "inherit";
+    for (var p = 0; p < poses.length; p++) {
+      var op = doc.createElement("option");
+      op.value = poses[p][0];
+      op.textContent = L(poses[p][1], poses[p][2]);
+      if (curPose === op.value) op.selected = true;
+      poseSel.appendChild(op);
+    }
+    card.appendChild(poseSel);
+    var err = doc.createElement("div");
+    err.className = "zu-pet3-dlgnote zu-hub-taerr";
+    card.appendChild(err);
     var foot = doc.createElement("div");
     foot.className = "zu-pet3-dlgfoot";
     var clear = doc.createElement("button");
     clear.type = "button";
     clear.className = "zu-pet3-dlgbtn";
-    clear.textContent = L("清除", "Clear");
+    clear.textContent = L("清除人设", "Clear persona");
     var save = doc.createElement("button");
     save.type = "button";
     save.className = "zu-pet3-dlgbtn zu-pet3-primary";
@@ -20952,386 +21114,66 @@ function petCenterPersonaDlg(key, anchorEl) {
     foot.appendChild(clear);
     foot.appendChild(save);
     card.appendChild(foot);
+    function syncCount() {
+      var n = petCenterCodePoints(ta.value);
+      counter.textContent = L("码点数：" + n + " / 2000", "Code points: " + n + " / 2000");
+      var tooLong = n > 2000;
+      save.disabled = tooLong;
+      err.textContent = tooLong ? L("人设超过 2000 码点，请精简后再保存。", "The persona exceeds 2000 code points; shorten it before saving.") : "";
+      return !tooLong;
+    }
+    syncCount();
+    ta.addEventListener("input", syncCount);
+    function applyPersona(preset, text, pose) {
+      zuPetCenterHub.apply("pets." + key + ".personaPreset", preset);
+      zuPetCenterHub.apply("pets." + key + ".personaText", text);
+      zuPetCenterHub.apply("pets." + key + ".sleepPose", pose);
+      zuPetCenterHub.submit(function (out) {
+        if (out && out.ok !== true) petCenterOpenPersonaError(out);
+        else petCenterResync();
+      });
+    }
     save.addEventListener("click", function () {
-      var patch = {};
-      patch["pets." + key + ".persona"] = String(ta.value || "");
-      bhv.setCfg(patch, function () { petCenterResync(); });
+      if (!syncCount()) return;
+      applyPersona(String(presetSel.value), String(ta.value == null ? "" : ta.value), String(poseSel.value));
       close();
     });
     clear.addEventListener("click", function () {
-      var patch0 = {};
-      patch0["pets." + key + ".persona"] = "";
-      bhv.setCfg(patch0, function () { petCenterResync(); });
+      ta.value = "";
+      applyPersona("default", "", String(poseSel.value));
       close();
     });
     try { ta.focus(); } catch (eF) { }
   });
 }
-function petCenterSleepDlg(key, anchorEl) {
-  var bhv = petCenterBhv();
-  if (!bhv || typeof bhv.cfg !== "function" || typeof bhv.setCfg !== "function") return;
+function petCenterOpenPersonaError(out) {
+  var msg = out && out.error === "invalid"
+    ? L("有字段未通过校验（" + petCenterEscHtml(String(out.path || "")) + "），已还原为可用值。", "Some fields failed validation (" + petCenterEscHtml(String(out.path || "")) + "); values restored.")
+    : L("保存失败，请重试。", "Save failed; please retry.");
   petCenterOpenDlg(function (card, close) {
     var doc = typeof document !== "undefined" ? document : null;
-    var st = petCenterLibState();
     var head = doc.createElement("div");
     head.className = "zu-pet3-dlghead";
     var t = doc.createElement("strong");
-    t.textContent = L("睡姿配置 · ", "Sleep pose · ") + petCenterPkgName(st, key);
+    t.textContent = L("保存人设失败", "Could not save the persona");
+    var x = doc.createElement("button");
+    x.type = "button";
+    x.className = "zu-pet3-dlgx";
+    x.setAttribute("aria-label", L("关闭", "Close"));
+    x.textContent = "✕";
+    x.addEventListener("click", close);
     head.appendChild(t);
+    head.appendChild(x);
     card.appendChild(head);
-    var opts = [["default", L("默认", "Default")], ["crouch", L("蹲睡", "Crouch")], ["prone", L("趴睡", "Prone")]];
-    for (var i = 0; i < opts.length; i++) {
-      (function (o) {
-        var b = doc.createElement("button");
-        b.type = "button";
-        b.className = "zu-pet3-dlgbtn";
-        b.textContent = o[1];
-        b.setAttribute("aria-pressed", String(petCenterPathGet(bhv.cfg(), "pets." + key + ".sleepSetId") || "default") === o[0] ? "true" : "false");
-        b.addEventListener("click", function () {
-          var patch = {};
-          patch["pets." + key + ".sleepSetId"] = o[0];
-          bhv.setCfg(patch, function () { petCenterResync(); });
-          close();
-        });
-        card.appendChild(b);
-      })(opts[i]);
-    }
+    var note = doc.createElement("div");
+    note.className = "zu-pet3-dlgnote";
+    note.textContent = msg;
+    card.appendChild(note);
   });
 }
 
-/* ---------- 预览 pane：solo 应用与 fixture ---------- */
-/* 舞台 actor 的 data-species：原生 = 种类名（glm/cat/cowboy…），第三方 = 库包键；下拉的值是身份键
- * （native:g|c|k|d|w|m 或库包键）。两边不是同一套名字——拿阵容键直接比种类名，原生永远匹配不上
- * （v590 真机缺陷）。种类名 ↔ 键只用 05-pixel-mascot.js 的唯一映射表，本分片不另抄一份。 */
-function petCenterNativeTable() {
-  return typeof ZU_MASCOT_PETKEY_NATIVE !== "undefined" ? ZU_MASCOT_PETKEY_NATIVE : null;
-}
-function petCenterSpeciesHit(sp, want) {
-  if (sp === want) return true;   // 第三方：data-species 就是库包键
-  var tbl = petCenterNativeTable();
-  var key = tbl && Object.prototype.hasOwnProperty.call(tbl, String(sp || "")) ? tbl[sp] : "";
-  return !!key && (key === want || (want === "m" && /^m[0-2]?$/.test(key)));
-}
-/* 下拉里的原生键换成代表种类名（静态帧用它画；mini 组取表里排最前的一只）。 */
-function petCenterNativeSpecies(want) {
-  var tbl = petCenterNativeTable();
-  if (!tbl) return want;
-  for (var sp in tbl) if (Object.prototype.hasOwnProperty.call(tbl, sp) && petCenterSpeciesHit(sp, want)) return sp;
-  return want;
-}
-function petCenterClearStatic(stage) {
-  var notes = stage.querySelectorAll(".zu-pet3-solo-note");
-  for (var i = 0; i < notes.length; i++) { try { notes[i].remove(); } catch (e) { } }
-  var boxes = stage.querySelectorAll(".zu-pet3-solostatic");
-  for (var j = 0; j < boxes.length; j++) { try { boxes[j].remove(); } catch (e2) { } }
-  if (zuPetCenterStaticAd) { try { if (zuPetCenterStaticAd.dispose) zuPetCenterStaticAd.dispose(); } catch (e3) { } zuPetCenterStaticAd = null; }
-}
-function petCenterObserveStage(stage) {
-  if (zuPetCenterObsStage === stage && zuPetCenterObs) return;
-  if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e0) { } zuPetCenterObs = null; }
-  if (typeof MutationObserver !== "function") return;
-  zuPetCenterObsStage = stage;
-  try {
-    zuPetCenterObs = new MutationObserver(function () {
-      var st = zuPetCenterObsStage;
-      if (!st || st.isConnected === false) { if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e1) { } zuPetCenterObs = null; } return; }
-      // 回调只走幂等的 petCenterSoloSync：不能清框再重建——那会改舞台子节点、再次触发本观察器，
-      // 页面陷入死循环（v590 真机：选中未上场素材后渲染进程 100%+ CPU 卡死）
-      petCenterSoloSync(st);
-    });
-    zuPetCenterObs.observe(stage, { childList: true });
-  } catch (e2) { zuPetCenterObs = null; }
-}
-function petCenterStaticPreview(stage, solo, sec) {
-  var doc = typeof document !== "undefined" ? document : null;
-  if (!doc || !doc.createElement) return;
-  var box = doc.createElement("div");
-  box.className = "zu-pet3-solostatic";
-  var note = doc.createElement("div");
-  note.className = "zu-pet3-solo-note";
-  note.textContent = L("静态帧预览 · 未上场素材", "Static-frame preview · not on stage");
-  box.appendChild(note);
-  stage.appendChild(box);   // 先挂上再取素材：loadAsset 命中缓存时同步回执，画布此刻必须已经在舞台里，否则回执里按「画布已不在」直接放弃
-  var pose = petCenterCurrentPose(sec);
-  if (solo.indexOf("native:") === 0 && typeof zuMascotDraw === "function") {
-    var cv = doc.createElement("canvas");
-    cv.width = 72;
-    cv.height = 56;
-    cv.className = "zu-pet3-solocv";
-    box.appendChild(cv);
-    try {
-      var g = cv.getContext ? cv.getContext("2d") : null;
-      if (g) zuMascotDraw(g, petCenterNativeSpecies(solo.slice(7)), pose === "sleeping" ? "sleeping" : "idle", 0, {});
-    } catch (eD) { }
-  } else if (typeof zuPetCreateSpriteAdapter === "function") {
-    var st = petCenterLibState();
-    var pkgs = (st && st.packages) || [];
-    var pkg = null;
-    for (var i = 0; i < pkgs.length; i++) if (pkgs[i] && pkgs[i].key === solo) pkg = pkgs[i];
-    var client = typeof petLibClient === "function" ? petLibClient() : null;
-    if (pkg && pkg.atlas && pkg.atlas.sha256 && client && typeof client.loadAsset === "function") {
-      var cv2 = doc.createElement("canvas");
-      cv2.width = 72;
-      cv2.height = 78;
-      cv2.className = "zu-pet3-solocv";
-      box.appendChild(cv2);
-      try {
-        client.loadAsset(solo, pkg.atlas.sha256, function (res) {
-          var blob = res && typeof res === "object" && typeof res.ok === "boolean" ? (res.ok ? res.blob : null) : res;
-          if (!blob || !cv2.isConnected) return;
-          try {
-            var ad = zuPetCreateSpriteAdapter({ petKey: solo, sha256: pkg.atlas.sha256, asset: blob, version: pkg.format === 1 ? 1 : 2, pixelated: true,
-              onReady: function (adp) {
-                adp = adp || zuPetCenterStaticAd;
-                if (!adp) return;
-                if (zuPetCenterStaticAd !== adp && !zuPetCenterStaticAd) zuPetCenterStaticAd = adp;
-                if (!cv2.isConnected || adp.disposed) { try { if (adp.dispose) adp.dispose(); } catch (eR) { } return; }
-                var row = ZU_PET_CENTER_POSE_ROWS[pose] || "idle";
-                try { if (adp.animator && adp.animator.enter) adp.animator.enter(row, 0, true); if (adp.frameAt) adp.frameAt(0); } catch (eF) { }
-                var g2 = cv2.getContext ? cv2.getContext("2d") : null;
-                try { if (g2 && adp.draw) adp.draw(g2, 0, 0); } catch (eDr) { }
-              },
-              onError: function (_c, adp2) { try { if (adp2 && adp2.dispose) adp2.dispose(); } catch (eE) { } if (zuPetCenterStaticAd === adp2) zuPetCenterStaticAd = null; } });
-            if (ad) zuPetCenterStaticAd = ad;
-          } catch (eA) { }
-        });
-      } catch (eL) { }
-    }
-  }
-}
-function petCenterCurrentPose(sec) {
-  var root = petCenterRootOf(sec || zuPetCenterSec);
-  if (!root) return "idle";
-  var btns = root.querySelectorAll(".zu-mascot-pose-btn");
-  for (var i = 0; i < btns.length; i++) {
-    if (btns[i].getAttribute("aria-pressed") === "true") return btns[i].getAttribute("data-pose") || "idle";
-  }
-  return "idle";
-}
-/* solo 状态落到舞台：显隐过滤；目标不在阵容且还没有静态框时补建，目标已上场而静态框还在时撤掉。
- * 观察器回调也走这里：只在上述两种「状态与结构不一致」时才改舞台子节点，改完下一轮回调就不再动结构，不会自激。 */
-function petCenterSoloSync(stage) {
-  var sec = zuPetCenterSec;
-  var want = zuPetCenterSolo ? (zuPetCenterSolo.indexOf("native:") === 0 ? zuPetCenterSolo.slice(7) : zuPetCenterSolo) : null;
-  var actors = stage.querySelectorAll(".zu-mascot-actor");
-  var found = false;
-  for (var i = 0; i < actors.length; i++) {
-    var hit = want != null && petCenterSpeciesHit(actors[i].getAttribute("data-species"), want);
-    actors[i].hidden = want != null && !hit;
-    if (hit) found = true;
-  }
-  if (want == null) return false;
-  var hasBox = !!stage.querySelector(".zu-pet3-solostatic");
-  if (!found && !hasBox) petCenterStaticPreview(stage, zuPetCenterSolo, sec);
-  else if (found && hasBox) petCenterClearStatic(stage);
-  return true;
-}
-function petCenterSoloApply() {
-  var sec = zuPetCenterSec;
-  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
-  if (!stage) return;
-  petCenterClearStatic(stage);   // 选择变了（或进入预览 / 面板重 sync）：先清旧静态框，再按当前目标落一遍
-  if (petCenterSoloSync(stage)) petCenterObserveStage(stage);
-  else if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e) { } zuPetCenterObs = null; zuPetCenterObsStage = null; }
-}
-function petCenterSyncPreview(sec) {
-  var root = petCenterRootOf(sec);
-  var sel = root ? root.querySelector(".zu-pet3-solo-sel") : null;
-  if (sel) {
-    petCenterClearChildren(sel);
-    var doc = typeof document !== "undefined" ? document : null;
-    if (doc && doc.createElement) {
-      var mk = function (value, label) {
-        var o = doc.createElement("option");
-        o.value = value;
-        o.textContent = label;
-        return o;
-      };
-      sel.appendChild(mk("", L("当前阵容", "Current lineup")));
-      var natives = [["native:g", L("GLM 小智", "GLM Xiaozhi")], ["native:c", "Claude 蟹"], ["native:k", L("Gemini 猫", "Gemini Cat")], ["native:d", L("GPT 白龙", "GPT White Dragon")], ["native:w", L("DeepSeek 蓝鲸", "DeepSeek Whale")], ["native:m", L("迷你小蟹角", "Mini Crabs")]];
-      for (var ni = 0; ni < natives.length; ni++) sel.appendChild(mk(natives[ni][0], natives[ni][1]));
-      var st = petCenterLibState();
-      var pkgs = (st && st.packages) || [];
-      for (var pi = 0; pi < pkgs.length; pi++) {
-        if (pkgs[pi] && pkgs[pi].key) sel.appendChild(mk(pkgs[pi].key, pkgs[pi].displayName || pkgs[pi].id));
-      }
-    }
-    try { sel.value = zuPetCenterSolo; } catch (eV) { }
-  }
-  var bhv = petCenterBhv();
-  var quotaOk = typeof zuPetQuota !== "undefined" && zuPetQuota;
-  var fixtures = root ? root.querySelectorAll(".zu-pet3-sleep-btn") : [];
-  for (var s = 0; s < fixtures.length; s++) fixtures[s].disabled = !bhv;
-  var qRange = root ? root.querySelector(".zu-pet3-quota-range") : null;
-  var qClear = root ? root.querySelector(".zu-pet3-quota-clear") : null;
-  if (qRange) qRange.disabled = !quotaOk;
-  if (qClear) qClear.disabled = !quotaOk;
-  var bPlay = root ? root.querySelector(".zu-pet3-bubble-play") : null;
-  var bSel = root ? root.querySelector(".zu-pet3-bubble-sel") : null;
-  if (bPlay) bPlay.disabled = !bhv;
-  if (bSel) bSel.disabled = !bhv;
-  if (zuPetCenterTab === "preview") petCenterSoloApply();
-}
-
-/* ---------- 互动设置 pane：展示控件回填 + 行为配置 ---------- */
-function petCenterSyncDisplay(sec) {
-  var root = petCenterRootOf(sec);
-  if (!root) return;
-  var st = petCenterLibState();
-  var cfg = (st && st.config) || {};
-  var pkgs = (st && st.packages) || [];
-  var enabled = cfg.enabledCustomIds || [];
-  var anyV2 = false;
-  for (var i = 0; i < pkgs.length; i++) if (pkgs[i] && pkgs[i].format === 2 && enabled.indexOf(pkgs[i].key) >= 0) anyV2 = true;
-  var segs = root.querySelectorAll(".zu-pet-seg-btn");
-  var curPl = cfg.placement === "free" ? "free" : "composer";
-  for (var s = 0; s < segs.length; s++) {
-    segs[s].setAttribute("aria-pressed", segs[s].getAttribute("data-placement") === curPl ? "true" : "false");
-  }
-  var scale = cfg.scalePercent;
-  if (!(scale >= 50 && scale <= 150)) scale = 100;
-  var radius = cfg.radius;
-  if (!(radius >= 100 && radius <= 500)) radius = 220;
-  var ranges = root.querySelectorAll(".zu-pet-range");
-  var vals = root.querySelectorAll(".zu-pet-val");
-  var scaleVal = vals.length ? vals[0] : null;
-  var radiusVal = vals.length > 1 ? vals[1] : null;
-  for (var r = 0; r < ranges.length; r++) {
-    var ctl = ranges[r].getAttribute("data-ctl");
-    if (ctl === "scale") {
-      if (ranges[r].value !== String(scale)) ranges[r].value = String(scale);
-      if (scaleVal) scaleVal.textContent = scale + "%";
-    } else if (ctl === "radius") {
-      if (ranges[r].value !== String(radius)) ranges[r].value = String(radius);
-      ranges[r].disabled = !anyV2;
-      if (radiusVal) radiusVal.textContent = radius + "px";
-    }
-  }
-  var chks = root.querySelectorAll(".zu-pet-chk");
-  for (var h = 0; h < chks.length; h++) {
-    var ck = chks[h].getAttribute("data-ctl");
-    if (ck === "hover") chks[h].checked = cfg.hoverEnabled !== false;
-    else if (ck === "look") { chks[h].checked = cfg.lookEnabled !== false; chks[h].disabled = !anyV2; }
-  }
-  var looknote = root.querySelector(".zu-pet-looknote");
-  if (looknote) looknote.hidden = anyV2;
-  var hab = root.querySelector(".zu-mascot-habitat-enable");
-  if (hab) hab.checked = (typeof state === "object" && state && state.mascotHabitat !== 0);
-}
-function petCenterPathOn(docObj, path) {
-  var v = petCenterPathGet(docObj, path);
-  return v === true;
-}
-function petCenterSyncBhv(sec) {
-  var root = petCenterRootOf(sec);
-  if (!root) return;
-  var bhv = petCenterBhv();
-  var docObj = null;
-  if (bhv && typeof bhv.cfg === "function") { try { docObj = bhv.cfg(); } catch (eC) { docObj = null; } }
-  var chks = root.querySelectorAll(".zu-pet3-chk");
-  var sels = root.querySelectorAll(".zu-pet3-sel");
-  var ranges = root.querySelectorAll(".zu-pet3-range");
-  var i;
-  for (i = 0; i < chks.length; i++) petCenterSyncBhvCtl(chks[i], docObj, "chk");
-  for (i = 0; i < sels.length; i++) petCenterSyncBhvCtl(sels[i], docObj, "sel");
-  for (i = 0; i < ranges.length; i++) petCenterSyncBhvCtl(ranges[i], docObj, "range");
-  petCenterModelsEnsure(bhv);
-  petCenterSyncModelSel(root, bhv, docObj);
-  /* 门面缺失/等待加载的中性提示（每卡一条；夹具种子缺节点时就地补） */
-  var pane = root.querySelector(".zu-pet3-paneset") || root;
-  var missing = !bhv || docObj == null;
-  var hints = pane.querySelectorAll(".zu-pet3-hint");
-  if (!hints.length && typeof document !== "undefined" && document && document.createElement) {
-    var hint = document.createElement("div");
-    hint.className = "zu-pet3-hint";
-    pane.appendChild(hint);
-    hints = pane.querySelectorAll(".zu-pet3-hint");
-  }
-  for (var h = 0; h < hints.length; h++) {
-    hints[h].textContent = !bhv ? petCenterFacadeMissing() : (missing ? petCenterCfgWait() : "");
-    hints[h].hidden = !missing;
-  }
-  petCenterSyncNotify(root, bhv);
-  petCenterSyncEnv(root, bhv);
-  petCenterSyncChat(root, bhv);
-  /* onCfg 订阅（每代一条）：主进程 bhv 帧到达后重回填 */
-  if (bhv && typeof bhv.onCfg === "function" && !zuPetCenterCfgUn) {
-    try {
-      zuPetCenterCfgUn = bhv.onCfg(function () { petCenterResync(); });
-    } catch (eO) { zuPetCenterCfgUn = null; }
-  } else if (!bhv && zuPetCenterCfgUn) {
-    try { zuPetCenterCfgUn(); } catch (eU) { }
-    zuPetCenterCfgUn = null;
-  }
-}
-/* 数值滑块的 min/max 跟渲染端 schema（05-pet-config-core 的 ZU_PET_CFG_UI），不手抄：<input type=range> 缺省 0–100，
- * 「输出预算 64–1024」「AI 碎碎念日上限 0–500」这类滑块不设上下界就够不到合法值。schema 缺席时按浏览器缺省 0–100。 */
-function petCenterRangeBounds(el, path) {
-  var sc = typeof ZU_PET_CFG_UI !== "undefined" && ZU_PET_CFG_UI ? ZU_PET_CFG_UI[path] : null;
-  var lo = sc && typeof sc.min === "number" && isFinite(sc.min) ? sc.min : 0;
-  var hi = sc && typeof sc.max === "number" && isFinite(sc.max) ? sc.max : 100;
-  if (String(el.min) !== String(lo)) el.min = String(lo);
-  if (String(el.max) !== String(hi)) el.max = String(hi);
-}
-function petCenterRangeVal(el) {
-  if (!el || !el.parentNode || typeof el.parentNode.querySelector !== "function") return;
-  var v = el.parentNode.querySelector(".zu-pet3-val");
-  if (v) v.textContent = String(el.value);
-}
-function petCenterBhvInput(ev) {
-  var el = ev && ev.target ? ev.target : null;
-  if (el) petCenterRangeVal(el);
-}
-function petCenterSyncBhvCtl(el, docObj, kind) {
-  if (!el) return;
-  var path = el.getAttribute("data-bcfg");
-  if (!path) return;
-  var bhv = petCenterBhv();
-  var dep = ZU_PET_CENTER_DEPS[path];
-  var depOff = dep ? !petCenterPathOn(docObj, dep) : false;
-  var unavailable = !bhv || docObj == null;
-  el.disabled = unavailable || depOff;   /* 关闭依赖：禁用子控件，值保留 */
-  if (docObj == null) return;
-  var v = petCenterPathGet(docObj, path);
-  if (kind === "chk") {
-    el.checked = v === true;
-  } else if (kind === "sel") {
-    if (v != null && el.value !== String(v)) {
-      /* 选项未渲染（静态 HTML 留空）时按需补 option */
-      if (!el.children.length && typeof document !== "undefined" && document && document.createElement) {
-        petCenterFillSel(el, path);
-      }
-      el.value = String(v);
-    }
-  } else {
-    petCenterRangeBounds(el, path);   // 先界后值：value 超出 max 会被浏览器钳到旧上界
-    if (typeof v === "number" && isFinite(v)) el.value = String(v);
-    petCenterRangeVal(el);
-  }
-}
-var ZU_PET_CENTER_SEL_OPTS = {
-  "whisper.mode": [["quiet", "安静", "Quiet"], ["normal", "普通", "Normal"], ["lively", "活泼", "Lively"], ["custom", "自定义", "Custom"]],
-  "physics.preset": [["steady", "稳重", "Steady"], ["bouncy", "Q弹", "Bouncy"], ["playful", "欢乐", "Playful"]],
-  "weather.mode": [["manual", "手动城市", "Manual city"], ["ip", "IP 粗定位", "Coarse IP"]],
-  "sleep.poseSet": [["random", "随机", "Random"], ["crouch", "蹲睡", "Crouch"], ["prone", "趴睡", "Prone"]]
-};
-function petCenterFillSel(el, path) {
-  var opts = ZU_PET_CENTER_SEL_OPTS[path];
-  if (!opts) return;
-  var doc = typeof document !== "undefined" ? document : null;
-  if (!doc || !doc.createElement) return;
-  for (var i = 0; i < opts.length; i++) {
-    var o = doc.createElement("option");
-    o.value = opts[i][0];
-    o.textContent = L(opts[i][1], opts[i][2]);
-    el.appendChild(o);
-  }
-}
-/* ---------- 「聊天模型」一个下拉：选项值 follow＝跟随当前模型，其余为 JSON [providerId, modelId] ---------- */
-var ZU_PET_CENTER_MODEL_FOLLOW = "follow";
+/* ---------- 手动聊天配置（伙伴区；T125/T126） ---------- */
 function petCenterModelKey(pid, mid) { return JSON.stringify([String(pid), String(mid)]); }
-/* 列表 → 按供应商分组（首次出现的顺序）；组内只差大小写的重复写法只留先出现的（套餐模型的规范写法在前）。
- * 供应商名是用户配置里的上游数据，只进 textContent / label 属性，不拼 HTML。 */
 function petCenterModelGroups(list) {
   var groups = [], byPid = Object.create(null);
   for (var i = 0; list && i < list.length; i++) {
@@ -21350,7 +21192,6 @@ function petCenterModelGroups(list) {
   }
   return groups;
 }
-/* 已存的一对在分组里的规范写法（大小写不敏感）；不在返回 null */
 function petCenterModelFind(groups, pid, mid) {
   var want = String(mid).toLowerCase();
   for (var i = 0; i < groups.length; i++) {
@@ -21359,9 +21200,6 @@ function petCenterModelFind(groups, pid, mid) {
   }
   return null;
 }
-/* 重建选项。签名（分组 + 已存但不在列表的一对 + 语言）不变就不碰 DOM——每次回填都重建会把用户正打开的原生菜单
- * 关掉。多于一个供应商时选项文字带供应商名（收起状态下也看得出是哪家的模型）；savedPair 是 mode=fixed 而不在
- * 列表里的那一对，原样留一组给它显示，不悄悄改写用户已存的配置。 */
 function petCenterModelSelRender(el, groups, savedPair) {
   var doc = typeof document !== "undefined" ? document : null;
   if (!doc || !doc.createElement) return;
@@ -21369,18 +21207,13 @@ function petCenterModelSelRender(el, groups, savedPair) {
   if (el.__zuSig === sig) return;
   el.__zuSig = sig;
   petCenterClearChildren(el);
-  var follow = doc.createElement("option");
-  follow.value = ZU_PET_CENTER_MODEL_FOLLOW;
-  follow.textContent = L("跟随当前模型", "Follow current model");
-  el.appendChild(follow);
-  var multi = groups.length > 1;
   for (var i = 0; i < groups.length; i++) {
     var g = groups[i], grp = doc.createElement("optgroup"), label = g.name || g.providerId;
     grp.setAttribute("label", label);
     for (var j = 0; j < g.models.length; j++) {
       var o = doc.createElement("option");
       o.value = petCenterModelKey(g.providerId, g.models[j]);
-      o.textContent = multi ? g.models[j] + " · " + label : g.models[j];
+      o.textContent = groups.length > 1 ? g.models[j] + " · " + label : g.models[j];
       grp.appendChild(o);
     }
     el.appendChild(grp);
@@ -21395,51 +21228,83 @@ function petCenterModelSelRender(el, groups, savedPair) {
     el.appendChild(sg);
   }
 }
-function petCenterSyncModelSel(root, bhv, docObj) {
-  var el = root.querySelector(".zu-pet3-modelsel");
-  if (!el) return;
-  var note = el.parentNode && typeof el.parentNode.querySelector === "function" ? el.parentNode.querySelector(".zu-pet3-modelsel-note") : null;
-  el.disabled = !bhv || docObj == null;
-  var chat = docObj && docObj.chat && typeof docObj.chat === "object" && !Array.isArray(docObj.chat) ? docObj.chat : {};
-  var fixed = chat.mode === "fixed";
-  var savedPair = fixed ? [typeof chat.providerId === "string" ? chat.providerId : "", typeof chat.modelId === "string" ? chat.modelId : ""] : null;
-  var st = zuPetCenterModels;
-  var groups = petCenterModelGroups(st.list || []);
-  var canon = savedPair && savedPair[1] ? petCenterModelFind(groups, savedPair[0], savedPair[1]) : null;
-  petCenterModelSelRender(el, groups, fixed && !canon ? savedPair : null);
-  var want = fixed ? petCenterModelKey(savedPair[0], canon || savedPair[1]) : ZU_PET_CENTER_MODEL_FOLLOW;
-  if (el.value !== want) el.value = want;
-  var text;
-  if (!bhv) text = petCenterFacadeMissing();
-  else if (docObj == null) text = petCenterCfgWait();
-  else if (!st.chatOk) text = petCenterFacadeMissing();
-  else if (st.unavailable) text = L("可用模型列表需更新主进程后可用。", "The model list needs an updated main process.");
-  else if (fixed && !canon && st.list) text = L("已保存的固定模型不在可用列表里，聊天会报模型不可用；请重新选择或改为跟随。", "The saved fixed model is not in the available list, so chat will report it unavailable. Pick another or follow the session.");
-  else if (st.failed) text = L("可用模型列表读取失败，稍后自动重试。", "Could not read the model list; retrying later.");
-  else if (!st.list) text = L("正在读取可用模型…", "Loading available models…");
-  else if (!groups.length) text = L("没有可选的模型：需要带 API Key 的自定义供应商，或凭据可用的套餐；仍可跟随当前模型。", "No selectable models: add a custom provider with an API key, or use a plan you are signed in to. You can still follow the current model.");
-  else text = L("跟随当前会话的模型，或从可用模型里固定一个。", "Follow the session's model, or pin one from the list.");
+function petCenterSyncChatCard(root) {
+  var modeSel = root.querySelector(".zu-hub-chatmode");
+  if (!modeSel) return;
+  var note = root.querySelector(".zu-hub-modelnote");
+  var useLocal = root.querySelector(".zu-hub-uselocal");
+  var modelRow = root.querySelector(".zu-hub-modelrow");
+  var ready = zuPetCenterHub.ready();
+  modeSel.disabled = !ready;
+  var mode = ready ? zuPetCenterHub.value("chat.mode") : "follow";
+  if (ready && modeSel.value !== String(mode)) modeSel.value = String(mode);
+  var fixed = mode === "fixed";
+  if (modelRow) modelRow.hidden = !fixed;
+  var savedPair = null;
+  var canon = null;
+  var groups = petCenterModelGroups(zuPetCenterModels.list || []);
+  if (fixed && ready) {
+    var pid = zuPetCenterHub.value("chat.providerId");
+    var mid = zuPetCenterHub.value("chat.modelId");
+    if (typeof pid === "string" && pid && typeof mid === "string" && mid) {
+      savedPair = [pid, mid];
+      canon = petCenterModelFind(groups, pid, mid);
+    }
+  }
+  var sel = root.querySelector(".zu-hub-modelsel");
+  if (sel) {
+    sel.disabled = !ready || !fixed;
+    petCenterModelSelRender(sel, groups, fixed && !canon ? savedPair : null);
+    var want = fixed ? (canon ? petCenterModelKey(savedPair[0], canon) : (savedPair ? petCenterModelKey(savedPair[0], savedPair[1]) : "")) : "";
+    if (want && sel.value !== want) sel.value = want;
+  }
+  var text = "";
+  var savedUnavailable = false;
+  if (!ready) text = petCenterCfgWait();
+  else if (zuPetCenterModels.unavailable && !zuPetCenterModels.list) text = L("可用模型列表需更新主进程后可用；本地入口始终可用。", "The model list needs an updated main process; the local entry is always available.");
+  else if (!fixed) text = mode === "local"
+    ? L("本地模式：固定句式回复，不依赖 AI 能力或预算。", "Local mode: canned replies; no AI capability or budget needed.")
+    : L("跟随当前会话的模型，或从可用模型里固定一个；本地入口始终可用。", "Follow the session model or pin one; the local entry is always available.");
+  else if (zuPetCenterModels.failed && !zuPetCenterModels.list) text = L("可用模型列表读取失败，稍后自动重试。", "Could not read the model list; retrying later.");
+  else if (!zuPetCenterModels.list) text = L("正在读取可用模型…", "Loading available models…");
+  else if (savedPair && !canon) { savedUnavailable = true; text = L("已保存模型不可用：不在当前候选列表里，聊天会报模型不可用；请重新选择或改用本地。", "Saved model unavailable: not in the current candidates, chat will report it unavailable. Pick another or switch to local."); }
+  else if (!groups.length) text = L("没有可选的模型：需要带 API Key 的自定义供应商，或凭据可用的套餐；本地入口始终可用。", "No selectable models: add a custom provider with an API key, or sign in to a plan; the local entry is always available.");
+  else text = L("已保存的固定模型在候选列表中。", "The saved fixed model is in the candidate list.");
   if (note && note.textContent !== text) note.textContent = text;
+  if (useLocal) {
+    useLocal.hidden = !(fixed && (savedUnavailable || zuPetCenterModels.unavailable));
+    useLocal.disabled = !ready;
+  }
+  /* data-chat 控件回填（保存失败/CAS 回执后按权威文档回显；保存失败不静默保留越界值） */
+  var els = root.querySelectorAll("[data-chat]");
+  for (var i = 0; i < els.length; i++) {
+    (function (el) {
+      var path = el.getAttribute("data-chat");
+      if (!path || !ready) { el.disabled = el.disabled || !ready; return; }
+      var v = zuPetCenterHub.value(path);
+      if (el.tagName === "SELECT") { if (v != null && el.value !== String(v)) el.value = String(v); }
+      else if (el.tagName === "INPUT" && el.type === "range") {
+        if (typeof v === "number" && isFinite(v) && el.value !== String(v)) el.value = String(v);
+        if (el.parentNode && typeof el.parentNode.querySelector === "function") {
+          var val = el.parentNode.querySelector(".zu-pet3-val");
+          if (val) val.textContent = String(el.value);
+        }
+      }
+    })(els[i]);
+  }
 }
-/* 聊天能力是否就绪（caps.chat.supported）：旧主进程没有 deps.chatComplete/chatModels 时为 false */
-function petCenterChatOk(bhv) {
-  if (!bhv || typeof bhv.caps !== "function") return false;
-  try { var caps = bhv.caps(); return !!(caps && caps.chat && caps.chat.supported === true); } catch (e) { return false; }
-}
-/* 拉取可用模型白名单（只读，主进程同步零联网）：缓存 5 分钟；失败退避 30 秒；同一时刻至多一条在途。
- * 聊天能力缺席（旧主进程）时不发——发了也只会回 model_unavailable，提示行照旧说明原因。 */
-function petCenterModelsEnsure(bhv) {
+function petCenterModelsEnsure() {
   var st = zuPetCenterModels;
-  st.chatOk = petCenterChatOk(bhv);   /* 每拍现读（便宜）：提示行据此说话 */
   if (st.loading) return;
   var now = Date.now();
-  if (now < st.nextAt) return;   /* 失败后的退避对「有旧列表」同样生效 */
+  if (now < st.nextAt) return;
   if (st.list && now - st.at < ZU_PET_CENTER_MODELS_TTL_MS) return;
-  if (!st.chatOk || typeof zuPetClient === "undefined" || !zuPetClient || typeof zuPetClient.request !== "function") return;
+  if (typeof zuPetClient === "undefined" || !zuPetClient) { st.unavailable = true; return; }
+  if (typeof zuPetClient.pc4ChatModels !== "function") { st.unavailable = true; return; }   /* T126：能力缺失显真实原因 */
   st.loading = true;
   var serial = ++st.serial;
-  zuPetClient.request("pet-lib-chat-models", {}, function (res) {
-    if (serial !== st.serial) return;   /* dispose 之后的迟到回执：不再回填 */
+  zuPetClient.pc4ChatModels(function (res) {
+    if (serial !== st.serial) return;
     st.loading = false;
     if (res && res.ok === true && Array.isArray(res.models)) {
       st.list = res.models;
@@ -21449,126 +21314,58 @@ function petCenterModelsEnsure(bhv) {
     } else {
       st.failed = true;
       st.nextAt = Date.now() + ZU_PET_CENTER_MODELS_RETRY_MS;
-      st.unavailable = !!(res && (res.error === "model_unavailable" || res.error === "unsupported" || res.kind === "unsupported"));
+      st.unavailable = !!(res && (res.error === "model_unavailable" || res.error === "unsupported"));
     }
     petCenterResync();
   });
 }
-/* 选「跟随」只写 chat.mode（已存的供应商 / 模型原样保留，切回固定不用重选）；选某个模型一次写三键，恒配套 */
+function petCenterChatCardChange(e) {
+  var el = e && e.target;
+  if (!el || !el.getAttribute) return;
+  var path = el.getAttribute("data-chat");
+  if (!path || !zuPetCenterHub.ready()) return;
+  var value;
+  if (el.tagName === "SELECT") value = String(el.value == null ? "" : el.value);
+  else if (el.tagName === "INPUT" && el.type === "range") { value = parseInt(el.value, 10); if (!isFinite(value)) return; }
+  else value = String(el.value == null ? "" : el.value);
+  if (path === "chat.mode" && value === "fixed" && !petCenterFixedPickable()) { petCenterResync(); return; }
+  zuPetCenterHub.apply(path, value);
+  if (path === "chat.mode" && value !== "fixed") {
+    /* 切离 fixed：身份键清空（fixed 模式要求非空身份，主进程校验跨字段） */
+    zuPetCenterHub.apply("chat.providerId", null);
+    zuPetCenterHub.apply("chat.modelId", null);
+  }
+  zuPetCenterHub.submit();
+}
+function petCenterFixedPickable() {
+  return !!(zuPetCenterModels.list && petCenterModelGroups(zuPetCenterModels.list).length);
+}
 function petCenterModelSelChange(e) {
-  var t = e && e.target;
-  if (!t || !t.classList || !t.classList.contains("zu-pet3-modelsel")) return;
-  var bhv = petCenterBhv();
-  if (!bhv || typeof bhv.setCfg !== "function") return;
-  var patch = null;
-  if (t.value === ZU_PET_CENTER_MODEL_FOLLOW) {
-    patch = { "chat.mode": "follow" };
-  } else {
-    var pair = null;
-    try {
-      var p = JSON.parse(String(t.value));
-      if (Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && p[0] && typeof p[1] === "string" && p[1]) pair = p;
-    } catch (eJ) { pair = null; }
-    if (!pair) { petCenterResync(); return; }   /* 没有选中项：按权威文档回填 */
-    patch = { "chat.mode": "fixed", "chat.providerId": pair[0], "chat.modelId": pair[1] };
-  }
-  bhv.setCfg(patch, function (res) {
-    if (res && res.ok === false) petCenterResync();
-  });
+  var el = e && e.target;
+  if (!el || !el.classList || !el.classList.contains("zu-hub-modelsel") || !zuPetCenterHub.ready()) return;
+  var pair = null;
+  try {
+    var p = JSON.parse(String(el.value));
+    if (Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && p[0] && typeof p[1] === "string" && p[1]) pair = p;
+  } catch (eJ) { pair = null; }
+  if (!pair) { petCenterResync(); return; }
+  zuPetCenterHub.apply("chat.mode", "fixed");
+  zuPetCenterHub.apply("chat.providerId", pair[0]);
+  zuPetCenterHub.apply("chat.modelId", pair[1]);
+  zuPetCenterHub.submit();
 }
-function petCenterNotifyReply(res, root) { petCenterNotifyResult(root, petCenterNotifyReplyText(res)); }
-function petCenterSyncNotify(root, bhv) {
-  var statusEl = root.querySelector(".zu-pet3-notify-status");
-  var testBtn = root.querySelector(".zu-pet3-notify-test");
-  var catSel = root.querySelector(".zu-pet3-notify-cat");
-  var notifyOk = typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.status === "function";
-  if (testBtn) testBtn.disabled = !notifyOk;
-  if (catSel) catSel.disabled = !notifyOk;
-  if (statusEl) {
-    if (!notifyOk) statusEl.textContent = petCenterFacadeMissing();
-    else {
-      try {
-        var s = zuPetNotify.status();
-        statusEl.textContent = s && s.supported ? (s.permission === "granted" ? L("通知许可：已授权", "Permission: granted") : L("通知许可：未授权", "Permission: not granted")) : L("此环境不支持系统通知", "System notifications are not supported here");
-      } catch (eS) { statusEl.textContent = ""; }
-    }
-  }
-}
-function petCenterSyncEnv(root, bhv) {
-  /* 只管本中心回退容器里的元素：F 的面板（.zu-pet3-env-host 内）有自己的 .zu-pet3-env-status，不能被这里覆写 */
-  var statusEl = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-status");
-  var queryBtn = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-query");
-  var envOk = typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.status === "function";
-  if (queryBtn) queryBtn.disabled = !envOk;
-  if (statusEl) {
-    if (!envOk) statusEl.textContent = petCenterFacadeMissing();
-    else {
-      try {
-        var s = zuPetEnv.status();
-        statusEl.textContent = s && s.view && s.view.text ? s.view.text : L("尚未查询天气", "Weather not queried yet");
-      } catch (eS) { statusEl.textContent = ""; }
-    }
-  }
-}
-/* 摘要行说已存的聊天模型（行为配置 chat 段）：固定 → 模型名，跟随 → 跟随当前会话。聊天浮窗底部的快捷切换
- * （含不落盘的「本地」）只管浮窗自己，不在这行重复。此前读 zuPetChat.status().model——该字段从不存在，
- * 摘要恒显「跟随当前会话」（v593 随「聊天模型」下拉一并修）。 */
-function petCenterSyncChat(root, bhv) {
-  var el = root.querySelector(".zu-pet3-chat-status");
-  if (!el) return;
-  var chatOk = typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.status === "function";
-  if (!chatOk || !bhv) { el.textContent = petCenterFacadeMissing(); return; }
-  var cfg = null;
-  if (typeof bhv.cfg === "function") { try { cfg = bhv.cfg(); } catch (eC) { cfg = null; } }
-  if (!cfg) { el.textContent = petCenterCfgWait(); return; }
-  var chat = cfg.chat && typeof cfg.chat === "object" ? cfg.chat : {};
-  el.textContent = chat.mode === "fixed"
-    ? L("聊天模型：", "Chat model: ") + (typeof chat.modelId === "string" && chat.modelId ? chat.modelId : "—")
-    : L("聊天模型：跟随当前会话", "Chat model: follow the session");
-}
-function petCenterBhvChange(e) {
-  var t = e && e.target;
-  if (!t || !t.getAttribute) return;
-  var path = t.getAttribute("data-bcfg");
-  if (!path) return;
-  var bhv = petCenterBhv();
-  if (!bhv || typeof bhv.setCfg !== "function") return;
-  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : "range";
-  var patch = {};
-  if (kind === "chk") patch[path] = t.checked === true;
-  else if (kind === "sel") patch[path] = String(t.value == null ? "" : t.value);
-  else {
-    var n = parseInt(t.value, 10);
-    if (!isFinite(n)) return;
-    patch[path] = n;
-  }
-  bhv.setCfg(patch, function (res) {
-    if (res && res.ok === false) petCenterResync();   /* 校验失败按权威文档回填（不静默保留越界值） */
-  });
-}
-
-/* ---------- 经典伙伴合计 ---------- */
-function petCenterSyncClassic(sec) {
-  var root = petCenterRootOf(sec);
-  var el = root ? root.querySelector(".zu-pet3-actor-total") : null;
-  if (!el) return;
-  var roster = (typeof state === "object" && state && state.mascotRoster) || {};
-  var n = 0;
-  var keys = ["g", "c", "k", "d", "w"];
-  for (var i = 0; i < keys.length; i++) if (roster[keys[i]]) n++;
-  if (roster.m) n += 3;   /* mini 组按 3 只 actor 计（上限口径，非 3 卡） */
-  var st = petCenterLibState();
-  var cfg = st && st.config;
-  var enabled = (cfg && cfg.enabledCustomIds) || [];
-  n += enabled.length;
-  if (typeof petLibPendingAddCount === "function") {
-    try { n += petLibPendingAddCount(); } catch (eP) { }
-  }
-  if (n > 16) n = 16;
-  el.textContent = L("全阵容 " + n + "/16 只上场", n + "/16 actors on stage");
+function petCenterUseLocalClick() {
+  if (!zuPetCenterHub.ready()) return;
+  zuPetCenterHub.apply("chat.mode", "local");
+  zuPetCenterHub.apply("chat.providerId", null);
+  zuPetCenterHub.apply("chat.modelId", null);
+  zuPetCenterHub.submit();
 }
 
 /* ---------- 接线（root 每次重建后一次） ---------- */
+var zuPetCenterQuery = "";         /* 搜索词（名称/ID 子串，不区分大小写） */
+var zuPetCenterPage = 0;           /* 列表当前页（0 起） */
+var zuPetCenterFilter = "all";     /* all|active|rest|v1|v2 */
 function petCenterWire(root) {
   var tabs = root.querySelectorAll(".zu-pet3-tab");
   for (var i = 0; i < tabs.length; i++) {
@@ -21582,7 +21379,7 @@ function petCenterWire(root) {
   var search = root.querySelector(".zu-pet3-search");
   if (search) search.addEventListener("input", function () {
     zuPetCenterQuery = String(search.value == null ? "" : search.value);
-    zuPetCenterPage = 0;   /* 过滤后重置页码 */
+    zuPetCenterPage = 0;
     if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec);
   });
   var filter = root.querySelector(".zu-pet3-filter");
@@ -21595,109 +21392,41 @@ function petCenterWire(root) {
   if (prev) prev.addEventListener("click", function () { zuPetCenterPage--; if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec); });
   var next = root.querySelector(".zu-pet3-pg-next");
   if (next) next.addEventListener("click", function () { zuPetCenterPage++; if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec); });
-  var solo = root.querySelector(".zu-pet3-solo-sel");
-  if (solo) solo.addEventListener("change", function () {
-    zuPetCenterSolo = String(solo.value || "");
-    petCenterSoloApply();
-  });
-  var sleeps = root.querySelectorAll(".zu-pet3-sleep-btn");
-  for (var s = 0; s < sleeps.length; s++) {
-    (function (btn) {
-      btn.addEventListener("click", function () {
-        var bhv = petCenterBhv();
-        if (bhv && typeof bhv.previewSet === "function") {
-          try { bhv.previewSet({ sleepPhase: btn.getAttribute("data-sleep") || "enter" }); } catch (e) { }
-        }
-      });
-    })(sleeps[s]);
-  }
-  var qRange = root.querySelector(".zu-pet3-quota-range");
-  if (qRange) qRange.addEventListener("input", function () {
-    if (typeof zuPetQuota === "undefined" || !zuPetQuota || typeof zuPetQuota.previewSet !== "function") return;
-    var v = parseInt(qRange.value, 10);
-    if (isFinite(v)) { try { zuPetQuota.previewSet(v); } catch (e) { } }
-  });
-  var qClear = root.querySelector(".zu-pet3-quota-clear");
-  if (qClear) qClear.addEventListener("click", function () {
-    if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.previewSet === "function") {
-      try { zuPetQuota.previewSet(null); } catch (e) { }
+  var chatCard = root.querySelector(".zu-hub-chat");
+  if (chatCard) {
+    chatCard.addEventListener("change", petCenterChatCardChange);
+    var modelSel = chatCard.querySelector(".zu-hub-modelsel");
+    if (modelSel) modelSel.addEventListener("change", petCenterModelSelChange);
+    var useLocal = chatCard.querySelector(".zu-hub-uselocal");
+    if (useLocal) useLocal.addEventListener("click", petCenterUseLocalClick);
+    var ranges = chatCard.querySelectorAll(".zu-pet3-range");
+    for (var r = 0; r < ranges.length; r++) {
+      (function (rg) {
+        rg.addEventListener("input", function () {
+          if (!rg.parentNode || typeof rg.parentNode.querySelector !== "function") return;
+          var v = rg.parentNode.querySelector(".zu-pet3-val");
+          if (v) v.textContent = String(rg.value);
+        });
+      })(ranges[r]);
     }
-  });
-  var bPlay = root.querySelector(".zu-pet3-bubble-play");
-  if (bPlay) bPlay.addEventListener("click", function () {
-    var bhv = petCenterBhv();
-    var bSel = root.querySelector(".zu-pet3-bubble-sel");
-    if (bhv && typeof bhv.previewSet === "function") {
-      try {
-        bhv.previewSet({ bubbleKind: bSel ? String(bSel.value || "manual") : "manual", bubbleText: L("（模拟）气泡样例", "(simulated) sample bubble") });
-      } catch (e) { }
-    }
-  });
-  var nTest = root.querySelector(".zu-pet3-notify-test");
-  if (nTest) nTest.addEventListener("click", function () {
-    if (typeof zuPetNotify === "undefined" || !zuPetNotify || typeof zuPetNotify.test !== "function") return;
-    var catSel = root.querySelector(".zu-pet3-notify-cat");
-    var cat = catSel ? String(catSel.value || "goal") : "goal";
-    petCenterNotifyResult(root, L("正在发送…", "Sending…"));
-    /* 伙伴演出确实排上才让设置弹框临时让位；没有舞台 / 门面缺席时只给结果反馈（不让用户看 4 秒空白） */
-    var panel = root.closest(".zu-settings");
-    if (panel && petCenterNotifyPerform(cat)) petCenterPeekStart(panel);
-    try {
-      zuPetNotify.test(cat, function (res) {
-        if (!zuPetCenterSec) return;
-        petCenterNotifyReply(res, petCenterRootOf(zuPetCenterSec));
-        petCenterSyncSettings(zuPetCenterSec);
-      });
-    } catch (e) { }
-  });
-  /* F 在场：挂完整天气隐私面板并收起回退行（面板重建时先摘旧盒与旧 cfg 订阅） */
-  var envHost = root.querySelector(".zu-pet3-env-host");
-  if (envHost && typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.mountSettings === "function") {
-    try {
-      zuPetEnv.unmountSettings();
-      petCenterClearChildren(envHost);
-      zuPetEnv.mountSettings(envHost);
-      var envFb = root.querySelector(".zu-pet3-env-fallback");
-      if (envFb) envFb.hidden = true;
-    } catch (eEnvMount) { }
   }
-  var envBtn = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-query");
-  if (envBtn) envBtn.addEventListener("click", function () {
-    if (typeof zuPetEnv === "undefined" || !zuPetEnv || typeof zuPetEnv.query !== "function") return;
-    try {
-      zuPetEnv.query("manual", "", function () { if (zuPetCenterSec) petCenterSyncSettings(zuPetCenterSec); });
-    } catch (e) { }
-  });
-  /* 展示控件（搬入互动设置 pane 的旧锚点类）复用 petLib 的 input/change 处理 */
-  var ranges = root.querySelectorAll(".zu-pet-range");
-  for (var r = 0; r < ranges.length; r++) {
-    if (typeof petLibCtlInput === "function") { try { ranges[r].addEventListener("input", petLibCtlInput); } catch (eR) { } }
-    if (typeof petLibCtlChange === "function") { try { ranges[r].addEventListener("change", petLibCtlChange); } catch (eR2) { } }
+  /* 滚动会话：监听挂滚动容器（面板级，dispose 摘除） */
+  var scrollEl = petCenterScrollElOf(root);
+  if (scrollEl && scrollEl !== zuPetCenterScrollEl) {
+    petCenterDetachScroll();
+    zuPetCenterScrollEl = scrollEl;
+    zuPetCenterOnScroll = function () { petCenterSaveScroll(); };
+    if (typeof scrollEl.addEventListener === "function") scrollEl.addEventListener("scroll", zuPetCenterOnScroll, { passive: true });
+  } else if (!scrollEl) {
+    petCenterDetachScroll();
   }
-  var chks = root.querySelectorAll(".zu-pet-chk");
-  for (var c = 0; c < chks.length; c++) {
-    if (typeof petLibCtlChange === "function") { try { chks[c].addEventListener("change", petLibCtlChange); } catch (eC) { } }
-  }
-  var bhChk = root.querySelectorAll(".zu-pet3-chk");
-  var bhSel = root.querySelectorAll(".zu-pet3-sel");
-  var bhRange = root.querySelectorAll(".zu-pet3-range");
-  var allBhv = [];
-  var gi;
-  for (gi = 0; gi < bhChk.length; gi++) allBhv.push(bhChk[gi]);
-  for (gi = 0; gi < bhSel.length; gi++) allBhv.push(bhSel[gi]);
-  for (gi = 0; gi < bhRange.length; gi++) allBhv.push(bhRange[gi]);
-  for (var b = 0; b < allBhv.length; b++) {
-    try { allBhv[b].addEventListener("change", petCenterBhvChange); } catch (eB) { }
-  }
-  for (var br = 0; br < bhRange.length; br++) {   // 滑块拖动过程中实时读数（落盘仍在 change）
-    try { bhRange[br].addEventListener("input", petCenterBhvInput); } catch (eI) { }
-  }
-  var modelSel = root.querySelector(".zu-pet3-modelsel");
-  if (modelSel) modelSel.addEventListener("change", petCenterModelSelChange);
 }
-function petCenterSyncSettings(sec) {
-  petCenterSyncDisplay(sec);
-  petCenterSyncBhv(sec);
+function petCenterDetachScroll() {
+  if (zuPetCenterScrollEl && zuPetCenterOnScroll && typeof zuPetCenterScrollEl.removeEventListener === "function") {
+    try { zuPetCenterScrollEl.removeEventListener("scroll", zuPetCenterOnScroll); } catch (e) { }
+  }
+  zuPetCenterScrollEl = null;
+  zuPetCenterOnScroll = null;
 }
 function petCenterResync() {
   var sec = zuPetCenterSec;
@@ -21706,7 +21435,7 @@ function petCenterResync() {
   }
 }
 
-/* ---------- 门面（冻结接口 §5） ---------- */
+/* ---------- 门面 ---------- */
 var zuPetCenter = {
   mount: function (sectionEl) { return this.sync(sectionEl); },
   sync: function (el) {
@@ -21715,64 +21444,87 @@ var zuPetCenter = {
     var root = petCenterRootOf(sec);
     if (!root) return false;
     zuPetCenterSec = sec;
-    var fresh = root.getAttribute("data-zu-pet3-wired") !== "1";
+    var fresh = root.getAttribute("data-zu-hub") !== "1";
     if (fresh) {
-      /* 语言重建/开面板的新 DOM：旧预览舞台已随 innerHTML 重建脱离，立即释放（tick 对账兜底） */
-      if (zuPetCenterTab === "preview") zuPetCenterStopPreview();
-      zuPetCenterPeekEnd(false);
+      petCenterDetachScroll();   /* 语言重建/开面板的新 DOM：旧滚动容器已随 innerHTML 重建脱离 */
       petCenterWrapDrawThumbs();
-      petCenterWire(root);
-      try { root.setAttribute("data-zu-pet3-wired", "1"); } catch (eW) { }
+      petCenterHubBuild(root, sec);
     }
+    petCenterWatchPanel(root);
     petCenterApplyTab();
-    petCenterApplyList(sec);
-    petCenterSyncClassic(sec);
-    petCenterSyncPreview(sec);
-    petCenterSyncSettings(sec);
+    if (fresh) petCenterRestoreScroll(zuPetCenterTab);
+    petCenterHubEnsure();
+    petCenterSyncRoster(sec);
+    var compPane = petCenterPaneOf(root, "companion");
+    if (compPane && typeof zuPetCompanion !== "undefined" && zuPetCompanion && typeof zuPetCompanion.sync === "function") {
+      try { zuPetCompanion.sync(compPane, zuPetCenterHub); } catch (eC) { }
+    }
+    if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.syncHub === "function") {
+      try { zuPetEnv.syncHub(); } catch (eE) { }
+    }
+    if (typeof zuPetLab !== "undefined" && zuPetLab && typeof zuPetLab.sync === "function") {
+      try { zuPetLab.sync(); } catch (eL) { }
+    }
     return true;
   },
   setTab: function (t) {
-    if (t !== "manage" && t !== "preview" && t !== "settings") return;
-    var prev = zuPetCenterTab;
-    zuPetCenterTab = t;
-    if (prev === "preview" && t !== "preview") zuPetCenterStopPreview();   /* 离开预览立即停止 */
-    if (t === "preview" && prev !== "preview") petCenterStartPreview();
+    var tab = petCenterTabValid(t);
+    if (!tab) return;   /* 非法值忽略：保留当前 Tab（UI session） */
+    if (tab === zuPetCenterTab) return;
+    petCenterSaveScroll();   /* 离开前保存滚动位置 */
+    zuPetCenterTab = tab;
     petCenterApplyTab();
+    petCenterRestoreScroll(tab);
   },
   getTab: function () { return zuPetCenterTab; },
-  stopPreview: function () { zuPetCenterStopPreview(); },
-  endPeek: function () { zuPetCenterPeekEnd(false); },   /* closeSettings 调：关设置即结束「发送测试通知」的临时让位 */
+  endPeek: function () { },
   dispose: function () {
     if (zuPetCenterUnsub) { try { zuPetCenterUnsub(); } catch (e0) { } zuPetCenterUnsub = null; }
-    if (zuPetCenterCfgUn) { try { zuPetCenterCfgUn(); } catch (e1) { } zuPetCenterCfgUn = null; }
-    zuPetCenterStopPreview();
+    petCenterDetachScroll();
+    petCenterRemoveStyles();
     petCenterCloseDlg();
-    zuPetCenterModels.serial++;   /* 在途的模型列表回执作废（缓存本身留给下一次打开设置） */
+    if (typeof zuPetCompanion !== "undefined" && zuPetCompanion && typeof zuPetCompanion.dispose === "function") { try { zuPetCompanion.dispose(); } catch (e1) { } }
+    if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.unmountHub === "function") { try { zuPetEnv.unmountHub(); } catch (e2) { } }
+    if (typeof zuPetLab !== "undefined" && zuPetLab && typeof zuPetLab.unmount === "function") { try { zuPetLab.unmount(); } catch (e3) { } }
+    zuPetCenterModels.serial++;
     zuPetCenterModels.loading = false;
+    pc4HubBusy = false;
     zuPetCenterSec = null;
+    zuPetCenterPanel = null;
+    zuPetCenterPanelOpen = false;
   }
 };
 
-/* ---------- boot（12 分片随首个实例幂等启动）：订阅推送重 sync，让分页/过滤跟住库变化 ---------- */
+/* ---------- boot（12 分片随首个实例幂等启动）：订阅推送，库变化与配置 push 都即时回填 ---------- */
 function petCenterOnPush(msg) {
-  if (typeof stale === "function" && stale()) { zuPetCenter.dispose(); return; }   /* 热更旧代自清 */
+  if (typeof stale === "function" && stale()) { zuPetCenter.dispose(); return; }
   if (!msg || typeof msg !== "object") return;
   var k = msg.kind;
-  if (k === "view" || k === "config" || k === "ready") petCenterResync();
+  if (k === "view" || k === "config" || k === "ready") petCenterResync();   /* 库/旧配置帧：列表与卡回填 */
+  /* V2 配置 push（冻结接缝的推送代际）：草稿 dirty 时 pc4CfgDraftAdopt 只更新非编辑字段 */
+  if (k === "pc4-config" || (typeof msg.configRevision === "number" && msg.configRevision !== pc4HubKnownRev)) {
+    pc4HubKnownRev = typeof msg.configRevision === "number" ? msg.configRevision : pc4HubKnownRev;
+    zuPetCenterHub.refresh();
+  }
 }
 function zuPetCenterBoot() {
-  if (zuPetCenterUnsub) return;   /* 本代已启动（幂等） */
+  if (zuPetCenterUnsub) return;
   if (typeof stale === "function" && stale()) return;
   petCenterWrapDrawThumbs();
   if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.subscribe === "function") {
     try { zuPetCenterUnsub = zuPetClient.subscribe(petCenterOnPush); } catch (e) { zuPetCenterUnsub = null; }
   }
 }
-
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天纯逻辑（specs/smart-pet-env-chat.md §5.3，F）
- * 顶层零副作用。台词为原创 zh/en（无营销/催付费）；净化规则与主进程
- * src/pet/13-chat-service.cjs 同源（specs §3.2 为单一规则源，两侧各自实现并各自测试）。
+ * PC4 Beta · 聊天纯逻辑（specs/03-dialogue-topic-meme.md §5，X01/X07 收敛重写）
+ * 顶层零副作用，零 DOM / 零定时器 / 零 Date.now / 零 Math.random（抽样种子由入参给定或由
+ * 文本哈希派生，确定性）。本地选句走唯一语料 ZU_PC4_CORPUS（05-pet-corpus-data.js 生成片，
+ * 与主进程 16-corpus-data.cjs 同源同格式）；选择逻辑为渲染端轻实现，与主进程各自维护、
+ * 注释互指——禁止再内嵌第二份词库（V1 的 ZU_PET_CHAT_LOCAL_LINES 已删除）。
+ * 无任何自动 AI 导出与自动聊天入口：AI 请求只由用户显式发送构造（本片的纯函数层），
+ * 错误 / 取消回执不改模型选择。净化规则与主进程 pc4ChatSanitizeReply 同源
+ * （本文件为渲染端实现，两侧各自测试输出一致）。本片在字典序上先于语料数据片加载，
+ * ZU_PC4_CORPUS 只在函数体内按需（调用期）访问并以 typeof 守卫缺席。
  * ------------------------------------------------------------------------- */
 
 function zuPetChatCodePoints(s) { return Array.from(s).length; }
@@ -21788,10 +21540,10 @@ function zuPetChatValidateText(text) {
   return { ok: true };
 }
 
-/* 模型来源选择（specs §3.2，无隐式 fallback）：
- * - mode "local"（用户显式选「本地」）→ {providerId:"local"}（哨兵，主进程认）；
- * - mode "follow" → sessModel（渲染端从当前会话快照取）；没有 → null（明确不可用）；
- * - mode "fixed" → cfg.chat.providerId/modelId；未配置 → null；
+/* 模型来源选择（specs §5，无隐式 fallback；三态选择器 UI 在陪伴区 UI，本片只做解析）：
+ * - mode "local"（用户显式选「本地」）→ {providerId:"local"}（哨兵，主进程认，零模型零预算）；
+ * - mode "fixed" → cfg.chat.providerId/modelId；未配置 → null（明确不可用）；
+ * - mode "follow" → sessModel（渲染端从当前会话快照取）；没有 → null；
  * 返回 {providerId, modelId} | {providerId:"local"} | null。 */
 function zuPetChatPickModel(mode, cfg, sessModel) {
   var c = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : {};
@@ -21809,28 +21561,164 @@ function zuPetChatPickModel(mode, cfg, sessModel) {
   return null;
 }
 
-/* 本地台词池（原创 zh/en 对，确定性挑选）。 */
-var ZU_PET_CHAT_LOCAL_LINES = [
-  { zh: "我一直在这儿，有什么想聊的吗？", en: "I'm right here — anything you'd like to chat about?" },
-  { zh: "今天也要慢慢来，不着急。", en: "Take it slow today, no rush." },
-  { zh: "累了就歇一会儿，我陪着你。", en: "Rest a bit if you're tired; I'll keep you company." },
-  { zh: "嗯嗯，我在听，继续说吧。", en: "Mm-hm, I'm listening, go on." },
-  { zh: "喝水了吗？记得照顾好自己。", en: "Had some water? Remember to take care of yourself." },
-  { zh: "小事别憋着，说出来会轻松一点。", en: "Don't bottle up small things; saying them helps." },
-  { zh: "深呼吸一下，我们一起再看看。", en: "Take a deep breath, let's look again together." },
-  { zh: "陪你盯屏幕是我的本职工作。", en: "Watching the screen with you is my job." }
+/* ---------- 本地选句（唯一语料 ZU_PC4_CORPUS；与主进程 13-chat-service.cjs 的轻实现同源：
+ * 同一张意图关键词表、同一套放宽链，两端各自实现并各自测试）---------- */
+
+/* 意图关键词表（轻量启发，顺序即优先级）：night / greeting / cheer 命中显式意图词，
+ * question 兜底问句形态，都未命中回 ""（不过滤子型，全 chat 池选）。 */
+var ZU_PET_CHAT_INTENT_RE = [
+  ["night", /晚安|该睡了|去睡了|睡觉了|困了|好困|打瞌睡|夜深了|深夜|good ?night|bedtime|go to bed|sleepy/i],
+  ["greeting", /你好|您好|哈喽|哈罗|嗨[呀啊，,。！!]|在吗|在么|早上好|中午好|下午好|晚上好|(^|[^\w])(hi|hello|hey|yo|good ?(morning|afternoon|evening))([^\w]|$)/i],
+  ["cheer", /加油|辛苦了|干得好|做得好|真棒|好厉害|坚持住|别灰心|好样的|你可以的|重新来过|good ?job|well done|keep going|hang in there|you got this|cheer up/i],
+  ["question", /[?？]|是什么|为什么|怎么办|怎么样|怎么看|怎么办呀|能不能|会不会|是不是|^(what|how|why|when|where|who|which|can|could|do|does|did|is|are|should)\b/i]
 ];
 
-function zuPetChatLocalReply(text, lang) {
-  var s = String(text || "");
-  var h = 0;
-  for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  var line = ZU_PET_CHAT_LOCAL_LINES[h % ZU_PET_CHAT_LOCAL_LINES.length];
-  var zh = lang === "en" ? false : lang === "zh" ? true : /[\u4e00-\u9fff]/.test(s);
-  return { text: zh ? line.zh : line.en, lang: zh ? "zh" : "en", source: "local" };
+function zuPetChatIntentOf(text) {
+  var s = String(text == null ? "" : text);
+  for (var i = 0; i < ZU_PET_CHAT_INTENT_RE.length; i++) {
+    if (ZU_PET_CHAT_INTENT_RE[i][1].test(s)) return ZU_PET_CHAT_INTENT_RE[i][0];
+  }
+  return "";
 }
 
-/* 回复净化：与主进程 petChatSanitizeReply 同规则。 */
+/* FNV-1a 32 位字符串种子 + mulberry32（与 ZU_PC4_CORE 同款算法的本地轻实现；纯确定性，
+ * 无 Math.random——抽样种子由 seedText 派生）。 */
+function zuPetChatHash32(str) {
+  var h = 0x811c9dc5;
+  var s = String(str == null ? "" : str);
+  for (var i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function zuPetChatMulberry32(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function zuPetChatClampWeight(w) {
+  if (typeof w === "number" && isFinite(w)) {
+    w = Math.floor(w);
+    if (w >= 1 && w <= 5) return w;
+  }
+  return 1;
+}
+
+function zuPetChatWeightedPick(pool, rng) {
+  var ws = [], total = 0, i, acc = 0;
+  for (i = 0; i < pool.length; i++) { ws.push(zuPetChatClampWeight(pool[i].weight)); total += ws[i]; }
+  var r = rng();
+  if (typeof r !== "number" || !isFinite(r) || r < 0) r = 0;
+  if (r > 1) r = 1;
+  for (i = 0; i < pool.length; i++) {
+    acc += ws[i];
+    if (r * total < acc) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
+
+function zuPetChatIsArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
+
+/* 从条目池选 1 条 chat 台词（q = {lang, persona, subtype, excludeIds, seedText}）。放宽链
+ * （场景不放，逐级放宽人格 / 子型）：subtype+persona → 仅 subtype → 仅 persona → 仅语言；
+ * 每级先避开 excludeIds（最近已展示），该级为空再连历史一起放宽。返回 {id, text, lang, subtype}
+ * 或 null（无合适语料宁可不说）。纯函数，不修改任何入参。 */
+
+function zuPetChatPickFrom(entries, q) {
+  if (!zuPetChatIsArray(entries) || !entries.length) return null;
+  var lang = q.lang === "en" ? "en" : "zh";
+  var subtype = typeof q.subtype === "string" && q.subtype ? q.subtype : "";
+  var persona = typeof q.persona === "string" && q.persona ? q.persona : "";
+  var exclude = {};
+  if (zuPetChatIsArray(q.excludeIds)) {
+    for (var x = 0; x < q.excludeIds.length; x++) {
+      var rid = q.excludeIds[x];
+      if (typeof rid === "string" && rid) exclude[rid] = 1;
+    }
+  }
+  var tiers = [
+    function (e) { return (!subtype || e.subtype === subtype) && (!persona || e.personas.indexOf(persona) >= 0); },
+    function (e) { return !subtype || e.subtype === subtype; },
+    function (e) { return !persona || e.personas.indexOf(persona) >= 0; },
+    function () { return true; }
+  ];
+  for (var t = 0; t < tiers.length; t++) {
+    var fresh = [];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (!e || typeof e !== "object" || e.category !== "chat" || typeof e[lang] !== "string" || !e[lang]) continue;
+      if (!zuPetChatIsArray(e.personas)) continue;
+      if (!tiers[t](e) || exclude[e.id]) continue;
+      fresh.push(e);
+    }
+    if (fresh.length) {
+      var rng = zuPetChatMulberry32(zuPetChatHash32("zu-pc4-chat-local\u241f" + (q.seedText || "") + "\u241f" + t));
+      var hit = zuPetChatWeightedPick(fresh, rng);
+      return { id: hit.id, text: hit[lang], lang: lang, subtype: typeof hit.subtype === "string" ? hit.subtype : "" };
+    }
+  }
+  return null;
+}
+
+/* 本地选句入口（浮窗离线兜底用；主链本地路径在主进程选句）：语料来自 ZU_PC4_CORPUS 唯一源，
+ * 语料片缺席 / 无 chat 条目 → null（宁可不说）。q = {text, lang, persona, excludeIds}。 */
+function zuPetChatLocalPick(q) {
+  var data = typeof ZU_PC4_CORPUS !== "undefined" ? ZU_PC4_CORPUS : null;
+  var entries = data && zuPetChatIsArray(data.entries) && data.entries.length ? data.entries : null;
+  if (!entries) return null;
+  var o = q && typeof q === "object" ? q : {};
+  var text = String(o.text == null ? "" : o.text);
+  var lang = o.lang === "en" ? "en" : o.lang === "zh" ? "zh" : (/[\u4e00-\u9fff]/.test(text) ? "zh" : "en");
+  return zuPetChatPickFrom(entries, {
+    lang: lang,
+    persona: typeof o.persona === "string" ? o.persona : "",
+    subtype: zuPetChatIntentOf(text),
+    excludeIds: zuPetChatIsArray(o.excludeIds) ? o.excludeIds : [],
+    seedText: String(o.seedText == null ? text : o.seedText)
+  });
+}
+
+/* ---------- AI 请求构造（纯函数层：历史裁剪在主进程，这里只做边界与装配）---------- */
+
+/* 整数钳制：非整数 / 越界回默认或边界。 */
+function zuPetChatClampInt(v, lo, hi, dflt) {
+  if (typeof v !== "number" || !isFinite(v) || Math.floor(v) !== v) return dflt;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* 装配 pet-lib-pc4-chat-send 载荷（用户显式发送才调用；无隐式 fallback——model 解析不出
+ * 返回 {ok:false,error:"model_unavailable"}，由调用方如实展示，不改选本地）。 */
+function zuPetChatBuildSendReq(input) {
+  var o = input && typeof input === "object" ? input : {};
+  var v = zuPetChatValidateText(o.text);
+  if (!v.ok) return { ok: false, error: "invalid" };
+  if (typeof o.petKey !== "string" || !o.petKey) return { ok: false, error: "invalid" };
+  var model = zuPetChatPickModel(o.mode, o.cfg, o.sessModel);
+  if (!model) return { ok: false, error: "model_unavailable" };
+  var payload = {
+    petKey: o.petKey,
+    text: o.text,
+    mode: o.mode === "local" ? "local" : model.providerId === "local" ? "local" : o.mode === "fixed" ? "fixed" : "follow",
+    model: model,
+    outputLimit: zuPetChatClampInt(o.outputLimit, 64, 1024, 512),
+    historyRounds: zuPetChatClampInt(o.historyRounds, 0, 20, 6),
+    dailyLimit: zuPetChatClampInt(o.dailyLimit, 0, 500, 20)
+  };
+  /* personaText（自由人设）只进 AI system；personaPreset（人格预设 id）只用于本地语料 personas
+   * 过滤——两条字段互不混用（主进程同款约定）。 */
+  if (typeof o.persona === "string" && o.persona) payload.persona = o.persona;
+  if (typeof o.personaPreset === "string" && o.personaPreset) payload.personaPreset = o.personaPreset;
+  return { ok: true, payload: payload };
+}
+
+/* 回复净化：与主进程 pc4ChatSanitizeReply 同规则。 */
 function zuPetChatSanitizeReply(text) {
   var t = String(text || "");
   t = t.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
@@ -21855,18 +21743,18 @@ function zuPetChatReplyDanger(text) {
   return false;
 }
 
-/* 错误码 → 状态文案（错误重试由用户主动再点发送；en 取英文）。 */
+/* 错误码 → 状态文案（错误重试由用户主动再点发送；en 取英文）。无 consent_required——
+ * V2 没有自动 AI，也就没有同意门。 */
 function zuPetChatErrorText(error, lang) {
   var en = lang === "en";
   var M = {
     invalid: [en ? "Message is empty, too long, or has invalid characters." : "消息为空、超长或含无效字符。", "invalid"],
     busy: [en ? "Another reply is on the way — stop it first." : "上一条回复还在路上，请先停止。", "busy"],
-    consent_required: [en ? "Auto AI is off." : "自动 AI 未开启。", "consent_required"],
     unauthorized: [en ? "Model credential unavailable." : "模型凭据不可用。", "unauthorized"],
     model_unavailable: [en ? "Model unavailable — no fallback; pick another model or Local." : "模型不可用——不自动换模型；请换一个或选「本地」。", "model_unavailable"],
     budget_exhausted: [en ? "Daily AI budget used up." : "今日 AI 次数已用完。", "budget_exhausted"],
     cancelled: [en ? "Stopped." : "已停止。", "cancelled"],
-    timeout: [en ? "Timed out (60s); the attempt still counts toward today's budget." : "已超时（60 秒）；本次仍计入今日次数。", "timeout"],
+    timeout: [en ? "Timed out; the attempt still counts toward today's budget." : "已超时；本次仍计入今日次数。", "timeout"],
     network: [en ? "Network failed — retry by sending again." : "网络失败，重新点击发送即可重试。", "network"],
     unsafe_reply: [en ? "Reply contained unsafe content and was rejected." : "回复包含不安全内容，已拒绝。", "unsafe_reply"],
     unavailable: [en ? "Service unavailable (may need a full restart)." : "服务暂不可用（可能需完全重启后可用）。", "unavailable"],
@@ -21879,7 +21767,8 @@ function zuPetChatErrorText(error, lang) {
 /* 历史轮数可选项（0–20 内的离散档）。 */
 function zuPetChatRoundsOptions() { return [0, 2, 6, 10, 20]; }
 
-/* 能力缺失守卫：request 桥与 caps 任一不满足 → 不可用。 */
+/* 能力缺失守卫：request 桥与 caps 任一不满足 → 不可用。只门控 AI 路径；本地路径不受此限
+ * （本地聊天永远可用，T091）。 */
 function zuPetChatSupportedOf(caps) {
   var c = caps && typeof caps === "object" && !Array.isArray(caps) ? caps : null;
   if (!c) return { supported: false, reason: "probe" };
@@ -21921,13 +21810,17 @@ function zuPetChatTimeLabel(at) {
   return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天浮窗门面 zuPetChat（specs/smart-pet-env-chat.md §5.4，F）
+ * PC4 Beta · 聊天浮窗门面 zuPetChat（specs/03-dialogue-topic-meme.md §5，X01/X07 收敛重写）
  * 文档级单例（body 级根；ZU_UI_ROOTS / no-drag 联合规则 / 启动自清三处登记由主 Agent 在
- * 00-ui-a / 06 / 00-boot 完成，见 roles/F-integration.md）。默认不读主会话；无工具/图片/
- * 语音/附件；文本一律 textContent；长消息默认钳高、点击展开；关闭恢复焦点并取消在途；
- * 手机远控（mobileMode）不创建。
+ * 00-ui-a / 06 / 00-boot 完成）。默认不读主会话；无工具/图片/语音/附件；文本一律 textContent；
+ * 长消息默认钳高、点击展开；关闭恢复焦点并取消在途；手机远控（mobileMode）不创建。
+ * 单入口（specs §5）：发送 = 用户显式点击 / Enter，无任何自动聊天行为；模型三态选择器
+ * （跟随 / 固定 / 本地）在陪伴区 UI，本浮窗只读 cfg.chat.mode 展示当前来源。
+ * 本地聊天永远可用（本地模式不要求聊天能力 caps，T091——主进程本地路径零模型零预算；
+ * 桥缺席时浮窗内兜底走唯一语料的渲染端选句，仍然零模型）；AI 聊天显式发送且过白名单。
+ * 消息带本地 / AI 徽标与角色名时间；错误 / 取消回执如实展示、不改模型选择。
  * v595（用户选定）：标题栏可拖、右下角可调大小——位置与大小只在本次运行记住（模块状态，
- * 渲染端热重载产生的新模块从默认开始）；「⋯」菜单收历史轮数 / 模型来源 / 清理历史；消息带角色名与时间；
+ * 渲染端热重载产生的新模块从默认开始）；「⋯」菜单收历史轮数 / 清理历史；
  * 发送 / 停止合成一个按钮；输入框高度随内容自适应。
  * 样式按代际归属（每 document 每代一份，仿 05-task-background-running）；颜色只走语义 Token
  * 包装、字号只走 --text-ui-*、层级走 --zu-ui-z-modal。无 scroll/resize 监听、无周期定时器；
@@ -21984,7 +21877,7 @@ var zuPetChat = (function () {
   var st = {
     root: null, styleEl: null, petKey: null, sending: false, disposed: false,
     lastFocus: null, unsubCfg: null, cfg: null, els: null, history: [],
-    modelMode: "follow", sessModelFn: null, lastBudget: null, optimistic: null,
+    sessModelFn: null, lastBudget: null, optimistic: null, localShown: null,
     pos: null, size: null, menuOpen: false, menuOutside: null,   // v595：位置 / 大小只在本次运行记住
   };
 
@@ -22000,6 +21893,18 @@ var zuPetChat = (function () {
   }
   function lang() { return t("zh", "en") === "en" ? "en" : "zh"; }
 
+  /* cfg.chat 段（V2 形状：mode/providerId/modelId/historyRounds/outputLimit/dailyLimit；
+   * 缺席字段由 zuPetChatBuildSendReq / pickModel 内的默认值兜底）。 */
+  function cfgChat() {
+    return st.cfg && typeof st.cfg === "object" && st.cfg.chat && typeof st.cfg.chat === "object" && !Array.isArray(st.cfg.chat) ? st.cfg.chat : {};
+  }
+
+  /* 模型三态（选择器 UI 在陪伴区；这里只解析配置）：local / fixed / follow（缺省 follow）。 */
+  function modelMode() {
+    var m = cfgChat().mode;
+    return m === "local" || m === "fixed" ? m : "follow";
+  }
+
   function supported() {
     var b = bhv();
     if (!b) return { supported: false, reason: "restart-required" };
@@ -22010,6 +21915,17 @@ var zuPetChat = (function () {
 
   function sessModel() {
     try { return typeof st.sessModelFn === "function" ? st.sessModelFn() : null; } catch (e) { return null; }
+  }
+
+  /* 宠物人格（V2 pets.<key>.personaText/personaPreset；兼容 V1 pets.<key>.persona 字段名）：
+   * personaText 只进 AI system，personaPreset 只用于本地语料过滤。 */
+  function personaOf(petKey) {
+    var p = st.cfg && st.cfg.pets && typeof st.cfg.pets === "object" ? st.cfg.pets[petKey] : null;
+    if (!p || typeof p !== "object") return {};
+    return {
+      persona: typeof p.personaText === "string" ? p.personaText : (typeof p.persona === "string" ? p.persona : ""),
+      personaPreset: typeof p.personaPreset === "string" ? p.personaPreset : "",
+    };
   }
 
   function ensureStyle() {
@@ -22049,8 +21965,9 @@ var zuPetChat = (function () {
   }
 
   function modelLine() {
-    if (st.modelMode === "local") return t("本地", "Local");
-    var m = zuPetChatPickModel(st.modelMode, st.cfg && st.cfg.chat ? st.cfg.chat : null, sessModel());
+    var mode = modelMode();
+    if (mode === "local") return t("本地", "Local");
+    var m = zuPetChatPickModel(mode, cfgChat(), sessModel());
     if (!m) return t("模型不可用", "Model unavailable");
     return String(m.modelId || "").slice(0, 60);
   }
@@ -22063,19 +21980,20 @@ var zuPetChat = (function () {
     return !!(st.els && String(st.els.input.value || "").trim());
   }
 
-  /* 一个动作按钮：回答中是「停止」，否则是「发送」（没有可发文本或能力缺失时禁用） */
+  /* 一个动作按钮：回答中是「停止」，否则是「发送」。本地模式不要求聊天能力 caps（T091：
+   * 本地聊天永远可用）；AI 模式能力缺失才禁用。 */
   function updateButtons() {
     if (!st.els) return;
-    var sup = supported().supported && !!client();
-    st.els.sendBtn.disabled = st.sending ? false : (!sup || !hasText());
+    var aiBlocked = modelMode() !== "local" && (!supported().supported || !client());
+    st.els.sendBtn.disabled = st.sending ? false : (aiBlocked || !hasText());
     st.els.sendBtn.textContent = st.sending ? t("停止", "Stop") : t("发送", "Send");
-    st.els.input.disabled = !sup;
+    st.els.input.disabled = aiBlocked;
   }
 
   function updateBudget() {
     if (!st.els || !st.els.budget) return;
     var b = st.lastBudget;
-    st.els.budget.textContent = b && st.modelMode !== "local" ? t("今日 AI ", "AI today ") + (b.used != null ? b.used : "?") + "/" + (b.max != null ? b.max : "?") : "";
+    st.els.budget.textContent = b && modelMode() !== "local" ? t("今日 AI ", "AI today ") + (b.used != null ? b.used : "?") + "/" + (b.limit != null ? b.limit : (b.max != null ? b.max : "?")) : "";
   }
 
   /* 输入框高度随内容自适应（约 1–6 行，上限与 CSS max-height 一致） */
@@ -22086,7 +22004,8 @@ var zuPetChat = (function () {
     i.style.height = sh > 0 ? Math.min(sh, 140) + "px" : "";
   }
 
-  function appendMsg(role, text, at, source) {
+  /* source：null（普通 AI 历史）| "local"（本地徽标）| "model"（AI 徽标，带模型名）。 */
+  function appendMsg(role, text, at, source, model) {
     if (!st.els || !st.els.hist) return null;
     var me = role === "user";
     var b = elOf("div", "zu-pet3-chat-msg" + (me ? " me" : ""));
@@ -22107,8 +22026,9 @@ var zuPetChat = (function () {
     });
     st.els.hist.appendChild(b);
     if (source === "local") {
-      var tag = elOf("div", "zu-pet3-chat-src", t("本地台词", "local"));
-      st.els.hist.appendChild(tag);
+      st.els.hist.appendChild(elOf("div", "zu-pet3-chat-src", t("本地台词", "local")));
+    } else if (source === "model") {
+      st.els.hist.appendChild(elOf("div", "zu-pet3-chat-src", t("AI", "AI") + (model ? " · " + String(model).slice(0, 40) : "")));
     }
     try { st.els.hist.scrollTop = st.els.hist.scrollHeight; } catch (e) { }
     return b;
@@ -22125,7 +22045,7 @@ var zuPetChat = (function () {
     }
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
-      appendMsg(m.role === "user" ? "user" : "assistant", m.text, m.at, m.source);
+      appendMsg(m.role === "user" ? "user" : "assistant", m.text, m.at, m.source === "local" ? "local" : (m.source === "model" || !m.source) && m.role !== "user" ? "model" : undefined, m.model);
     }
   }
 
@@ -22134,36 +22054,80 @@ var zuPetChat = (function () {
     st.optimistic = null;
   }
 
+  /* 渲染端本地兜底（桥缺席且本地模式）：唯一语料选句，零模型零预算，徽标同主链本地路径。 */
+  function sendLocalFallback(petKey, text, done) {
+    var persona = personaOf(petKey);
+    var shown = st.localShown && st.localShown.petKey === petKey ? st.localShown.ids : [];
+    var hit = zuPetChatLocalPick({ text: text, lang: lang(), persona: persona.personaPreset, excludeIds: shown.slice(-5), seedText: petKey + "\u241f" + text });
+    if (!hit) {
+      setStatus(zuPetChatErrorText("unavailable", lang()).text);
+      popOptimistic();
+      return done && done({ ok: false, error: "unavailable" });
+    }
+    shown.push(hit.id);
+    if (shown.length > 64) shown.splice(0, shown.length - 64);
+    st.localShown = { petKey: petKey, ids: shown };
+    appendMsg("user", text);   // 兜底路径不经主链乐观泡：这里补用户泡（本地回复同样「只由显式发送产生」）
+    appendMsg("assistant", hit.text, null, "local");
+    setStatus(t("本地回复（离线）。", "Local reply (offline)."));
+    updateButtons();
+    return done && done({ ok: true, kind: "local", line: hit });
+  }
+
+  /* 单入口发送（specs §5）：只由用户显式点击 / Enter 调用；错误 / 取消回执不改模型选择。 */
   function doSend(petKey, text, done) {
     var v = zuPetChatValidateText(text);
     if (!v.ok) { setStatus(zuPetChatErrorText("invalid", lang()).text); return done && done({ ok: false, error: "invalid" }); }
-    var sup = supported();
-    if (!sup.supported || !client()) {
-      setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
-      return done && done({ ok: false, error: "unavailable" });
+    var mode = modelMode();
+    var cc = cfgChat();
+    var persona = personaOf(petKey);
+    var built = zuPetChatBuildSendReq({
+      petKey: petKey, text: text, mode: mode, cfg: cc, sessModel: sessModel(),
+      outputLimit: cc.outputLimit, historyRounds: cc.historyRounds, dailyLimit: cc.dailyLimit,
+      persona: persona.persona, personaPreset: persona.personaPreset,
+    });
+    if (!built.ok) {
+      setStatus(zuPetChatErrorText(built.error, lang()).text);
+      return done && done({ ok: false, error: built.error });
+    }
+    /* 本地聊天永远可用：本地模式不要求聊天能力 caps；桥也缺席时走渲染端兜底（仍然零模型）。 */
+    if (mode !== "local") {
+      var sup = supported();
+      if (!sup.supported || !client()) {
+        setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
+        return done && done({ ok: false, error: "unavailable" });
+      }
+    } else if (!client()) {
+      return sendLocalFallback(petKey, text, done);
     }
     if (st.sending) return done && done({ ok: false, error: "busy" });
-    var model = zuPetChatPickModel(st.modelMode, st.cfg && st.cfg.chat ? st.cfg.chat : null, sessModel());
-    if (!model) { setStatus(zuPetChatErrorText("model_unavailable", lang()).text); return done && done({ ok: false, error: "model_unavailable" }); }
     st.sending = true;
     st.optimistic = appendMsg("user", text);
     setStatus(t("正在回答…", "Thinking…"));
     updateButtons();
-    client().request("pet-lib-chat-send", { petKey: petKey, text: text, model: model }, function (res) {
+    client().request("pet-lib-pc4-chat-send", built.payload, function (res) {
       st.sending = false;
       updateButtons();
       if (res && res.ok === true) {
-        /* 成功：乐观用户泡就地保留（即本轮 user 消息）；失败/取消才回滚 */
+        /* 成功：乐观用户泡就地保留（即本轮 user 消息）；失败/取消才回滚。
+         * 回执不改模型选择（modelMode 只读 cfg）。 */
         st.optimistic = null;
-        st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
-        appendMsg("assistant", res.reply && res.reply.text, res.reply && res.reply.at, res.reply && res.reply.source);
-        setStatus(res.reply && res.reply.source === "local" ? t("本地回复。", "Local reply.") : t("已回复。", "Replied."));
-        updateBudget();
+        if (res.kind === "local" && res.line) {
+          appendMsg("assistant", res.line.text, null, "local");
+          setStatus(t("本地回复。", "Local reply."));
+        } else {
+          st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
+          appendMsg("assistant", res.reply && res.reply.text, null, "model", res.reply && res.reply.model);
+          setStatus(t("已回复。", "Replied."));
+          updateBudget();
+        }
         done && done(res);
       } else {
         var err = res && typeof res.error === "string" ? res.error : "unavailable";
         if (err !== "invalid") popOptimistic();
+        st.lastBudget = res && res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
         setStatus(zuPetChatErrorText(err, lang()).text);
+        updateBudget();
         done && done(res || { ok: false, error: err });
       }
     }, 70000);
@@ -22172,7 +22136,7 @@ var zuPetChat = (function () {
   function loadHistory(petKey, done) {
     var c = client();
     if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-chat-history", { petKey: petKey }, function (res) {
+    c.request("pet-lib-pc4-chat-history", { petKey: petKey }, function (res) {
       if (res && res.ok === true) {
         st.history = Array.isArray(res.messages) ? res.messages : [];
         st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
@@ -22327,7 +22291,7 @@ var zuPetChat = (function () {
     var budget = elOf("div", "zu-pet3-chat-src");
     foot.appendChild(status);
     foot.appendChild(budget);
-    /* 「⋯」菜单：历史轮数 / 模型来源 / 清理历史（原底部一行的三样） */
+    /* 「⋯」菜单：历史轮数 / 清理历史（模型三态选择器在陪伴区 UI，见 specs §5 单入口） */
     var menu = elOf("div", "zu-pet3-chat-menu");
     menu.hidden = true;
     var rowRounds = elOf("label");
@@ -22335,7 +22299,8 @@ var zuPetChat = (function () {
     var roundsSel = document.createElement("select");
     roundsSel.setAttribute("aria-label", t("历史轮数", "History rounds"));
     var opts = zuPetChatRoundsOptions();
-    var cur = st.cfg && st.cfg.chat && typeof st.cfg.chat.historyRounds === "number" ? st.cfg.chat.historyRounds : 6;
+    var curRounds = cfgChat().historyRounds;
+    var cur = typeof curRounds === "number" ? curRounds : 6;
     for (var i = 0; i < opts.length; i++) {
       var o = document.createElement("option");
       o.value = String(opts[i]);
@@ -22344,24 +22309,8 @@ var zuPetChat = (function () {
       roundsSel.appendChild(o);
     }
     rowRounds.appendChild(roundsSel);
-    var rowModel = elOf("label");
-    rowModel.appendChild(elOf("span", "", t("模型来源", "Model")));
-    var modelSel = document.createElement("select");
-    modelSel.setAttribute("aria-label", t("模型来源", "Model source"));
-    var modes = [["follow", t("跟随会话", "Follow session")], ["local", t("本地", "Local")]];
-    var fixedOk = st.cfg && st.cfg.chat && st.cfg.chat.providerId && st.cfg.chat.modelId;
-    if (fixedOk) modes.push(["fixed", t("独立模型", "Fixed model")]);
-    for (var j = 0; j < modes.length; j++) {
-      var om = document.createElement("option");
-      om.value = modes[j][0];
-      om.textContent = modes[j][1];
-      if (st.modelMode === modes[j][0]) om.selected = true;
-      modelSel.appendChild(om);
-    }
-    rowModel.appendChild(modelSel);
     var clearBtn = elOf("button", "zu-pet3-chat-btn ghost", t("清理历史…", "Clear history…"));
     menu.appendChild(rowRounds);
-    menu.appendChild(rowModel);
     menu.appendChild(clearBtn);
     var rsHandle = elOf("div", "zu-pet3-chat-rs");
     root.appendChild(head);
@@ -22370,12 +22319,12 @@ var zuPetChat = (function () {
     root.appendChild(foot);
     root.appendChild(menu);
     root.appendChild(rsHandle);
-    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, roundsSel: roundsSel, modelSel: modelSel, budget: budget, status: status,
+    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, roundsSel: roundsSel, budget: budget, status: status,
       head: head, moreBtn: moreBtn, menu: menu, rsHandle: rsHandle };
     modelEl.textContent = modelLine();
     updateButtons();
     updateBudget();
-    if (!supported().supported || !client()) {
+    if (modelMode() !== "local" && (!supported().supported || !client())) {
       setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
     }
 
@@ -22405,14 +22354,6 @@ var zuPetChat = (function () {
       var v = parseInt(roundsSel.value, 10);
       if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function") {
         zuPetBhv.setCfg({ "chat.historyRounds": v }, null);
-      }
-    });
-    modelSel.addEventListener("change", function () {
-      st.modelMode = modelSel.value === "local" ? "local" : modelSel.value === "fixed" ? "fixed" : "follow";
-      modelEl.textContent = modelLine();
-      updateButtons();
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" && modelSel.value !== "local") {
-        zuPetBhv.setCfg({ "chat.mode": st.modelMode }, null);
       }
     });
     clearBtn.addEventListener("click", function () { closeMenu(); remove(st.petKey || petKey); });
@@ -22454,9 +22395,6 @@ var zuPetChat = (function () {
     if (b && typeof b.onCfg === "function") {
       st.unsubCfg = b.onCfg(function (doc) { st.cfg = doc && typeof doc === "object" ? doc : st.cfg; if (st.els) st.els.modelEl.textContent = modelLine(); });
     }
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" && st.cfg && st.cfg.chat && st.cfg.chat.mode) {
-      st.modelMode = st.cfg.chat.mode === "fixed" ? "fixed" : "follow";
-    }
     ensureStyle();
     st.petKey = petKey;
     try { st.lastFocus = document.activeElement; } catch (e) { st.lastFocus = null; }
@@ -22493,7 +22431,7 @@ var zuPetChat = (function () {
     if (st.els) updateButtons();
     if (!c) return;
     if (st.root) setStatus(t("已请求停止。", "Stop requested."));
-    c.request("pet-lib-chat-cancel", {}, function () { }, 15000);
+    c.request("pet-lib-pc4-chat-cancel", {}, function () { }, 15000);
   }
 
   function send(petKey, text, done) { return doSend(petKey, text, done); }
@@ -22503,9 +22441,10 @@ var zuPetChat = (function () {
     var c = client();
     if (!c) return done && done({ ok: false, error: "unavailable" });
     var doIt = function () {
-      c.request("pet-lib-chat-delete", { petKey: petKey, mode: "all" }, function (res) {
+      c.request("pet-lib-pc4-chat-delete", { petKey: petKey }, function (res) {
         if (res && res.ok === true) {
           st.history = [];
+          st.localShown = null;
           renderHistory([]);
           setStatus(t("历史已清理。", "History cleared."));
         } else {
@@ -22535,10 +22474,11 @@ var zuPetChat = (function () {
     st.sessModelFn = null;
     st.cfg = null;
     st.history = [];
+    st.localShown = null;
   }
 
   return {
-    status: function () { return { open: isOpen(), sending: st.sending, petKey: st.petKey, supported: supported(), modelMode: st.modelMode }; },
+    status: function () { return { open: isOpen(), sending: st.sending, petKey: st.petKey, supported: supported(), modelMode: modelMode() }; },
     open: open,
     close: close,
     send: send,
@@ -22561,10 +22501,16 @@ var zuPetChat = (function () {
  * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
  * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
- * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
+ * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend"|"pc4-config"|…, ...})。
  * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
  * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
  * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
+ * PC4 V2 追加（CONTRACT_LOCK §5，协议握手 D17）：pc4{Handshake,Get,Patch,Sleep,Grant,Ack,Event,State,
+ * Weather*,Chat*} 包装器全部走 pet-lib-pc4-* action 名（复用 inject-main 既有 pet-lib 前缀路由）；握手回执
+ * protocol!==2 / ok=false 归一成 {ok:false,error:"protocol_mismatch"}（业务错误原样透传）给 runtime 判定
+ * 停用态；pc4Get/pc4Patch 成功回执与 protocol:2 "pc4-config" 推送统一吸收进 V2 视图缓存（pc4View()）；
+ * 其余 protocol:2 pc4-* 帧原样透传给订阅者；在途回执按 pc4Gen 防重生（dispose 换代后旧回执一律丢弃，
+ * 等待者按 disposed 结算）。V1 行为 action（pet-lib-bhv-*）不经本客户端包装，随 P7 删除。
  */
 var zuPetClient = (function () {
   var st = {
@@ -22579,6 +22525,9 @@ var zuPetClient = (function () {
     pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready, paused}
     assetCache: {},         // "key:sha256" -> {blob, at}
     disposed: false, readyNotified: false, suspended: false,
+    /* PC4 V2：握手/视图缓存与在途回执记账（pc4Gen 换代防重生；dispose 全清） */
+    pc4Gen: 0, pc4Pending: [],
+    pc4View: null, pc4Revision: -1, pc4Caps: null, pc4HandshakeOk: false, pc4BootGreetDone: false,
   };
   var ASSET_CACHE_MAX = 3;
   var TASKS_MAX = 16;
@@ -23059,9 +23008,90 @@ var zuPetClient = (function () {
     }
   }
 
+  /* ---------- PC4 V2（协议 2）：握手 + pet-lib-pc4-* 包装器（CONTRACT_LOCK §5，握手 D17） ----------
+   * V2 动作一律 ms=0 无看门（开机即发的被动读/上报同款先例）：回执丢失不下结论，由 runtime 门面
+   * 按自己的拍/重启恢复，不留在途定时器。在途回执带 pc4Gen：dispose 换代后旧回执不结算新回调，
+   * 等待者按 {ok:false,error:"disposed"} 收口；视图（rendererView）经 pc4Get/pc4Patch 成功回执与
+   * "pc4-config" 推送统一吸收，runtime 经 pc4View() 读，主进程已裁掉天气坐标等私有字段。 */
+  function pc4Request(action, payload, done) {
+    var gen = st.pc4Gen;
+    var entry = { gen: gen, settled: false, done: typeof done === "function" ? done : null };
+    st.pc4Pending.push(entry);
+    function settle(res) {
+      if (entry.settled) return;
+      entry.settled = true;
+      var at = st.pc4Pending.indexOf(entry);
+      if (at >= 0) st.pc4Pending.splice(at, 1);
+      if (gen !== st.pc4Gen || dead() || !entry.done) return;
+      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { try { FATAL.pc4ClientErr = String((e && e.message) || e); } catch (e2) { } }
+    }
+    request(action, payload || {}, settle, 0);
+  }
+  function pc4Absorb(d) {
+    if (typeof d.revision === "number") st.pc4Revision = d.revision;
+    if (d.view && typeof d.view === "object") st.pc4View = d.view;
+  }
+  function pc4Handshake(done) {
+    pc4Request("pet-lib-pc4-state", {}, function (res) {
+      if (res && res.ok === true && res.protocol === 2) {
+        st.pc4HandshakeOk = true;
+        if (res.caps && typeof res.caps === "object") st.pc4Caps = res.caps;
+        st.pc4BootGreetDone = res.bootGreetDone === true;
+        pc4Absorb(res);
+        if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        return;
+      }
+      /* protocol!==2（V1 主进程 / unknown action / unavailable）→ 停用态判定；protocol:2 的业务
+       * 错误（io_error 等）原样透传，runtime 只认 error==="protocol_mismatch" 为握手失败。 */
+      var err = res && typeof res.error === "string" ? res.error : "bad-reply";
+      if (done) done({ ok: false, error: (res && res.protocol === 2) ? err : "protocol_mismatch" });
+    });
+  }
+  function pc4Get(done) {
+    pc4Request("pet-lib-pc4-get", {}, function (res) {
+      if (res && res.ok === true) pc4Absorb(res);
+      if (done) done(res);
+    });
+  }
+  function pc4Patch(expectedRevision, patch, done) {
+    pc4Request("pet-lib-pc4-patch", { expectedRevision: typeof expectedRevision === "number" ? expectedRevision : st.pc4Revision, patch: patch || {} }, function (res) {
+      if (res && res.ok === true) pc4Absorb(res);
+      if (done) done(res);
+    });
+  }
+  function pc4Sleep(payload, done) { pc4Request("pet-lib-pc4-sleep", payload, done); }
+  function pc4Grant(payload, done) { pc4Request("pet-lib-pc4-grant", payload, done); }
+  function pc4Ack(payload, done) { pc4Request("pet-lib-pc4-ack", payload, done); }
+  function pc4Event(payload, done) { pc4Request("pet-lib-pc4-event", payload, done); }
+  function pc4State(payload, done) { pc4Request("pet-lib-pc4-state", payload, done); }
+  function pc4WeatherGet(payload, done) { pc4Request("pet-lib-pc4-weather-get", payload, done); }
+  function pc4WeatherSearch(payload, done) { pc4Request("pet-lib-pc4-weather-search", payload, done); }
+  function pc4WeatherSelect(payload, done) { pc4Request("pet-lib-pc4-weather-select", payload, done); }
+  function pc4WeatherRefresh(payload, done) { pc4Request("pet-lib-pc4-weather-refresh", payload, done); }
+  function pc4WeatherCancel(payload, done) { pc4Request("pet-lib-pc4-weather-cancel", payload, done); }
+  function pc4ChatHistory(payload, done) { pc4Request("pet-lib-pc4-chat-history", payload, done); }
+  function pc4ChatSend(payload, done) { pc4Request("pet-lib-pc4-chat-send", payload, done); }
+  function pc4ChatCancel(payload, done) { pc4Request("pet-lib-pc4-chat-cancel", payload, done); }
+  function pc4ChatDelete(payload, done) { pc4Request("pet-lib-pc4-chat-delete", payload, done); }
+  function pc4ChatModels(payload, done) { pc4Request("pet-lib-pc4-chat-models", payload, done); }
+  function pc4ViewData() { return st.pc4View; }
+
+  /* protocol:2 帧分发：pc4-config 吸收视图缓存并通知（runtime 收到即刷引擎窗）；其余 pc4-* 帧
+   * 原样透传给订阅者；非 pc4-* 的 V2 帧静默丢弃（不把未知帧解释成新语义）。 */
+  function absorbPc4Push(msg) {
+    if (msg.kind === "pc4-config") {
+      pc4Absorb(msg);
+      notify("pc4-config", { revision: st.pc4Revision });
+      return;
+    }
+    if (typeof msg.kind === "string" && msg.kind.indexOf("pc4-") === 0) { notify(msg.kind, msg); return; }
+  }
+
   /* 主进程推送入口（12 分片挂 window.__zusagePetLib = zuPetClient.onPush）。 */
   function onPush(msg) {
-    if (dead() || !msg || typeof msg !== "object" || msg.protocol !== 1) return;
+    if (dead() || !msg || typeof msg !== "object") return;
+    if (msg.protocol === 2) { absorbPc4Push(msg); return; }
+    if (msg.protocol !== 1) return;
     if (st.supported !== true) { st.supported = true; st.probed = true; }   // 推送即能力证据
     if (msg.kind === "view") { absorbView(msg); return; }
     if (msg.kind === "config") { absorbConfig(msg); return; }
@@ -23111,11 +23141,43 @@ var zuPetClient = (function () {
      * 迟到回执规则）。动作名与键集白名单在主进程 pet-library.cjs 的扩展分发器，这里不做语义解析；
      * 调用方是闭包内的其它分片，不暴露到 window。 */
     request: request,
+    /* PC4 V2 包装器（ZU_PC4_RUNTIME 消费；动作名与回执契约见文件头注释） */
+    pc4Handshake: pc4Handshake,
+    pc4Get: pc4Get,
+    pc4Patch: pc4Patch,
+    pc4Sleep: pc4Sleep,
+    pc4Grant: pc4Grant,
+    pc4Ack: pc4Ack,
+    pc4Event: pc4Event,
+    pc4State: pc4State,
+    pc4WeatherGet: pc4WeatherGet,
+    pc4WeatherSearch: pc4WeatherSearch,
+    pc4WeatherSelect: pc4WeatherSelect,
+    pc4WeatherRefresh: pc4WeatherRefresh,
+    pc4WeatherCancel: pc4WeatherCancel,
+    pc4ChatHistory: pc4ChatHistory,
+    pc4ChatSend: pc4ChatSend,
+    pc4ChatCancel: pc4ChatCancel,
+    pc4ChatDelete: pc4ChatDelete,
+    pc4ChatModels: pc4ChatModels,
+    pc4View: pc4ViewData,
     /* 内部卫生方法（合同 §10.1 之外的唯一额外方法，H/G 不调用）：窗口关闭/热重载旧代
      * 由 12 分片或 GC 触发；清订阅、看门与在途分块，已发请求的回执按 dead() 丢弃。 */
     dispose: function () {
       st.disposed = true;
       st.subs.length = 0;
+      /* PC4 V2 在途请求：换代（pc4Gen++）后旧回执一律丢弃，等待者按 disposed 收口、视图缓存清空 */
+      st.pc4Gen++;
+      var pc4Waiters = st.pc4Pending;
+      st.pc4Pending = [];
+      for (var pi = 0; pi < pc4Waiters.length; pi++) {
+        var w4 = pc4Waiters[pi];
+        if (w4.settled || !w4.done) continue;
+        w4.settled = true;
+        try { w4.done({ ok: false, error: "disposed" }); } catch (e) { }
+      }
+      st.pc4View = null; st.pc4Caps = null;
+      st.pc4HandshakeOk = false; st.pc4BootGreetDone = false;
       while (st.waits.length) {
         var curW = st.waits[0];
         try { curW.settle(); } catch (e) { }
@@ -23164,6 +23226,14 @@ var zuPetClient = (function () {
   //   {effect:"anim", actorKey, reqId, animId} / {effect:"cancel", scope:"candidate:<id>"|"grant:<requestId>"}
   // 注入接口：ZU_PC4_CORE.createEngine({now, wall, rng, cfg, lang})；cfg() 返回 V2 行为配置视图
   //   （companion/care/quietHours/sleep 字段，contracts/config.schema.json）。
+  // A04' 测试期修复登记（不改公开 API/事件词表/效果词表/冻结常量值）：
+  //   FIX-A workChannelFree 增补全局门禁（paused/DND/composing/modal/前台可见）——修复 verified wholeGoal
+  //     终态在 pause/DND/输入弹窗/失焦下仍发庆祝发言（违反 D2 §2「终态 flavor 同窗口（非 DND/pause）」、
+  //     §3「全局 pause/DND 照常拦截」与 §4「深夜只允许显式 lateNight」）；事实投影（status/clear）不受影响。
+  //   FIX-B meme 候选泵发要求存在清醒且非手动睡眠目标（pickActor(true,true) 非空）——修复全员手动睡时
+  //     仍发 null actor 梗请求（D2 §2 meme 门禁含 manual sleep）。
+  //   FIX-C meme 泵发把 attach 决定写回候选 meta（c.meta.attach）——修复 grant 时的头顶道具动画永不触发
+  //     （onGrantGranted 读 cand.meta.attach，而泵发只把 attach 放进 speak-request meta、从未落回候选）。
   // 语义裁决（对 D2 的实现解释，均由测试锁定）：
   //   1) 深夜窗 = 冻结常量 23:00–06:00（本地墙钟），与 quietHours 配置窗（DND 拦截）解耦，默认两者重合。
   //   2) verified=false 的终态只发 status 展示投影：不清 flavor、不庆祝、不记事实去重以外的副作用。
@@ -23645,6 +23715,9 @@ var zuPetClient = (function () {
       }
 
       function workChannelFree(t, cv) {
+        // FIX-A：终态庆祝同受 work flavor 全局门禁（D2 §2/§3/§4，见文件头登记）
+        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal) return false;
+        if (!s.presence.focused || !s.presence.visible) return false;
         var w = zuPc4WorkWindow(cv.companion.workMode);
         if (!w || s.work.awaiting) return false;
         if (s.work.nextAt !== null && t < s.work.nextAt) return false;   // 冷却窗未到（含 sampled 窗口）
@@ -23989,8 +24062,11 @@ var zuPetClient = (function () {
             if (t < (s.memeUntil || 0)) continue;
             if (hasWaitingTask() || s.presence.composing || s.presence.modal) continue;
             if (!autoGapOk(t) || !lockOk("meme", t)) continue;
+            var memeActor = pickActor(true, true);
+            if (!memeActor) continue;   // FIX-B：D2 meme 门禁含 manual sleep——无清醒且非手动睡目标不发（见文件头登记）
             var busy2 = primaryTask() && ZU_PC4_ACTIVE_PHASES.indexOf(primaryTask().phase) >= 0;
-            var req2 = speakReq("meme", pickActor(true, true), "meme:" + c.meta.memeId,
+            c.meta.attach = !!busy2;   // FIX-C：attach 决定落回候选，供 grant 侧道具动画判定（见文件头登记）
+            var req2 = speakReq("meme", memeActor, "meme:" + c.meta.memeId,
               { memeId: c.meta.memeId, topicId: c.meta.topicId || null, attach: !!busy2 });
             fx.push(req2);
             issueLease(req2.meta.requestId, "meme", c, t);
@@ -24196,62 +24272,1045 @@ var zuPetClient = (function () {
       hashSeed: zuPc4HashSeed
     };
   })();
-/* ---------------------------------------------------------------------------
- * 05-pet-config-core.js（G）——行为配置渲染端纯核心（specs/smart-pet-config.md §7，冻结接口
- * §4/§5）。ZU_PET_CFG_DEFAULTS 是主进程 behavior-config.json（src/pet/08-behavior-config.cjs）
- * 冻结默认值的镜像；意图合并解决 petLibCfgPending 单槽「最后一个覆盖此前」丢字段问题
- * （REVIEW R07）：不同路径保留、同路径最新值胜出，C 的 zuPetBhv.setCfg 据此排队。
- * 顶层零副作用：只 var/function/const 数据，不碰 DOM/window/定时器；跨分片引用只在调用时解析。
+  // ---------- PC4 Beta 陪伴运行时（渲染端进程级分片；PC4 CONTRACT_LOCK §5/§7，A04'' 接线） ----------
+  // 职责：把真实宿主信号（08 桥钩子与 client 推送喂入）归一成 ZU_PC4_CORE 引擎事件（归一+去抖），把引擎效果
+  // 执行掉——grant 全链闭环：speak-request→client.grant→granted→presentation.showBubble→ack(grantId,result)
+  // →client.ack；denied/队列溢出/丢 ack 一律 presentation 撤下、不重试（保守锁由核心记账）。协议握手（D17）：
+  // start 时 client.handshake()，protocol!==2 或失败 → 停用态（零表现、零 grant、零上报）并触发 opts.onProtocol
+  // Mismatch（完整重启提示由 UI 代理渲染）。边界：只依赖 ZU_PC4_CORE 与注入项——不引用语料/语义/对话分片符号
+  // （语料选择由表现层做，showBubble 只收 semanticId 由 A07 自取台词）；零新增定时器——tick 经 opts.pump(fn) 挂
+  // 表现层总拍（mascot 100ms 拍），无 pump 时桥喂拍走 pumpTick()（内部 100ms 节流，pump 已挂即零操作）；顶层
+  // 零副作用（IIFE 产出工厂，全局只加 ZU_PC4_RUNTIME 一个 var）；stop 幂等可恢复。
+  var ZU_PC4_RUNTIME = (function () {
+    var PROTOCOL = 2;
+    var ACTIVITY_GAP_MS = 1000;      // 渲染端活动上报节流下限（≥1s 一报）
+    var TICK_FALLBACK_MS = 100;      // 桥喂拍兜底节流（与表现层总拍同级）
+    var LEASE_MAX = 64;              // requestId→grantId 记账上界（ack/denied/cancel 即出表）
+
+    function str(v) { return typeof v === "string" ? v : ""; }
+    function num(v) { return typeof v === "number" && isFinite(v) ? v : undefined; }
+    function isFn(v) { return typeof v === "function"; }
+    function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+    function errMark(e) {   // 诊断留痕（原地追加，不替换闭包共享引用）
+      try { if (typeof FATAL !== "undefined" && FATAL) FATAL.pc4RuntimeErr = String((e && e.message) || e); } catch (e2) { }
+      return undefined;
+    }
+    function tryCall(fn, args) {   // 自由函数调用（无 this 依赖）
+      try { return fn.apply(null, args || []); } catch (e) { return errMark(e); }
+    }
+    function callMethod(obj, name, args) {   // 方法调用（保住宿主域 this——桩/表现层/客户端门面多依赖 this）
+      var fn = obj && obj[name];
+      if (!isFn(fn)) return undefined;
+      try { return fn.apply(obj, args || []); } catch (e) { return errMark(e); }
+    }
+    function terminalOf(phase) {
+      return (phase === "success" || phase === "error" || phase === "cancelled") ? phase : null;
+    }
+
+    var rt = {
+      gen: 0, active: false, mismatch: false, reason: null,   // gen=start 代际：握手回执按代核对，旧代回执丢弃
+      engine: null, client: null, pres: null, cfgProvider: null, onProtocolMismatch: null,
+      now: function () { return 0; }, lang: "zh",
+      pumpOff: null, pumpAttached: false, clientSub: null,
+      bootGreetDone: false,   // 主进程开机问候记账（字段未实现时回退引擎生命周期一次）
+      lastTermKey: "", leases: {}, leaseKeys: [],
+      activityAt: {},         // kind → 上次上报时刻（runtime 时钟；input/composing/modal 分桶）
+      focusSig: null,
+      lastTickAt: -1e12, startedOnce: false
+    };
+
+    function ready() { return rt.active && rt.engine && rt.client; }
+
+    // ---- 配置（cfgProvider 注入优先；client.pc4View 缓存兜底；缺省 fail-closed 全静默） ----
+    function fullView() {
+      var v = isFn(rt.cfgProvider) ? tryCall(rt.cfgProvider, []) : null;
+      if (!v && rt.client) v = callMethod(rt.client, "pc4View");
+      return v && typeof v === "object" ? v : null;
+    }
+    function cfgForEngine() {
+      var v = fullView() || {};
+      return { companion: v.companion || {}, care: v.care || {}, quietHours: v.quietHours || {}, sleep: v.sleep || {} };
+    }
+    function consentOn() {
+      var v = fullView();
+      return !!(v && v.privacy && v.privacy.localTaskText === true);
+    }
+    // consent 门：未激活或 privacy.localTaskText!==true → false（桥据此连行文本都不读）
+    function consent() { return ready() && consentOn(); }
+
+    // ---- grant 记账（requestId → grantId/kind；有界） ----
+    function rememberLease(rid, grantId, kind) {
+      if (!rid) return;
+      if (!rt.leases[rid]) {
+        rt.leaseKeys.push(rid);
+        while (rt.leaseKeys.length > LEASE_MAX) { var old = rt.leaseKeys.shift(); delete rt.leases[old]; }
+      }
+      rt.leases[rid] = { grantId: grantId, kind: kind };
+    }
+    function forgetLease(rid) {
+      if (!rid || !rt.leases[rid]) return;
+      delete rt.leases[rid];
+      var at = rt.leaseKeys.indexOf(rid);
+      if (at >= 0) rt.leaseKeys.splice(at, 1);
+    }
+    function grantedIds() {
+      var out = [];
+      for (var k in rt.leases) if (hasOwn(rt.leases, k) && rt.leases[k].grantId) out.push(rt.leases[k].grantId);
+      return out;
+    }
+    function presNum(name) {
+      var v = callMethod(rt.pres, name);
+      return typeof v === "number" && isFinite(v) ? v : null;
+    }
+
+    // ---- 引擎事件与效果执行 ----
+    function engineEvent(evt) {
+      if (!ready()) return;
+      var out = rt.engine.onEvent(evt);
+      runEffects(out && out.effects);
+    }
+    function runEffects(fx) {
+      if (!rt.active || !fx || !fx.length) return;
+      for (var i = 0; i < fx.length; i++) execEffect(fx[i]);
+    }
+    function execEffect(e) {
+      if (!e || typeof e.effect !== "string") return;
+      if (e.effect === "speak-request") doSpeakRequest(e);
+      else if (e.effect === "bubble") {
+        if (e.op === "clear") {   // lines.flavor 只清附加短句；缺 lines 清整颗气泡（表现层裁决）
+          callMethod(rt.pres, "clearBubble", [e.actorKey || null, e.lines || null]);
+        } else if (e.op === "show") doBubbleShow(e);
+      } else if (e.effect === "status") {
+        callMethod(rt.pres, "applyStatus", [e.actorKey || null, e.phase]);
+      } else if (e.effect === "anim") {
+        callMethod(rt.pres, "playAnim", [e.actorKey || null, e.reqId, e.animId]);
+      } else if (e.effect === "cancel") {
+        callMethod(rt.pres, "cancel", [e.scope]);
+        if (e.scope && String(e.scope).indexOf("grant:") === 0) forgetLease(String(e.scope).slice(6));
+      }
+    }
+    // speak-request → grant（greeting 已由主进程记账时引擎外直接不 grant：租约由核心 sweep 收口）
+    function doSpeakRequest(e) {
+      var kind = str(e.kind);
+      var rid = e.meta && e.meta.requestId;
+      if (!rt.client) return;
+      if (kind === "greeting" && rt.bootGreetDone) return;
+      var payload = {
+        candidateId: rid || null, kind: kind, actorKey: e.actorKey || null,
+        semanticId: e.semanticId || kind, meta: e.meta || {}, generation: rt.gen,
+        focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+      };
+      callMethod(rt.client, "grant", [payload, function (res) {
+        if (!rt.active) return;   // stop 后迟到回执：丢弃（主进程按无 ack 保守锁自收）
+        if (res && res.ok === true && res.grantId) {
+          rememberLease(rid, res.grantId, kind);
+          engineEvent({ type: "grant.granted", grantId: res.grantId, kind: kind, candidateId: rid, expiresAt: num(res.expiresAt) });
+        } else {
+          engineEvent({ type: "grant.denied", kind: kind, reason: (res && res.error) || "denied" });
+          callMethod(rt.pres, "cancel", ["grant:" + rid]);
+        }
+      }]);
+    }
+    // bubble show → presentation.showBubble(spec) → Promise<displayed|dropped> → 引擎记账 + client.ack
+    function doBubbleShow(e) {
+      var rid = e.requestId;
+      var lease = rid ? rt.leases[rid] : null;
+      var grantId = lease ? lease.grantId : null;
+      var kind = lease ? lease.kind : "";
+      if (!isFn(rt.pres && rt.pres.showBubble)) {
+        finishAck(grantId, rid, kind, "dropped");   // 表现层缺席：按 dropped 结案，记账不悬空
+        return;
+      }
+      var spec = {
+        actorKey: e.actorKey || null, lines: e.lines || {}, semanticId: e.semanticId || "",
+        ttlMs: num(e.ttlMs) !== undefined ? num(e.ttlMs) : null,
+        priority: num(e.priority) !== undefined ? num(e.priority) : null,
+        requestId: rid, kind: kind, lang: rt.lang
+      };
+      var out = callMethod(rt.pres, "showBubble", [spec]);
+      if (out === undefined) out = "dropped";
+      Promise.resolve(out).then(function (result) {
+        finishAck(grantId, rid, kind, result === "displayed" ? "displayed" : "dropped");
+      }, function () { finishAck(grantId, rid, kind, "dropped"); });
+    }
+    function finishAck(grantId, rid, kind, result) {
+      if (!rt.active) return;
+      engineEvent({ type: "grant.ack.result", grantId: grantId, result: result });   // 未知/重复：引擎幂等忽略
+      if (grantId && rt.client) {
+        callMethod(rt.client, "ack", [{
+          grantId: grantId, result: result,
+          focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+        }]);
+      }
+      // 开机问候实际展示后才上报记账（主进程字段未实现时无回执，静默）
+      if (result === "displayed" && kind === "greeting" && rt.client) {
+        callMethod(rt.client, "event", [{ type: "boot-greet-done" }]);
+      }
+      forgetLease(rid);
+    }
+
+    // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
+    function onBridgeTaskSnapshot(d) {
+      if (!ready()) return;
+      d = d && typeof d === "object" ? d : {};
+      var sid = str(d.sid);
+      if (!sid) return;
+      var phase = str(d.phase) || "unknown";
+      var turnId = str(d.turnId);
+      var evt = { type: "task.snapshot", sid: sid, turnId: turnId, phase: phase, progressSupported: d.progressSupported === true };
+      if (str(d.goalId)) evt.goalId = str(d.goalId);
+      var n = num(d.seq); if (n !== undefined) evt.seq = n;
+      var sc = num(d.subagentCount); if (sc !== undefined) evt.subagentCount = sc;
+      if (d.progressMarker !== undefined && d.progressMarker !== null) evt.progressMarker = d.progressMarker;
+      engineEvent(evt);   // 迟到/重复快照由引擎按 seq 收敛；相位沿的 status/anim 投影随效果执行
+      var term = terminalOf(phase);
+      if (term && turnId && rt.lastTermKey !== (sid + ":" + turnId + ":" + term)) {
+        rt.lastTermKey = sid + ":" + turnId + ":" + term;
+        // 渲染端 wire 终态一律 verified=false（只投影）；真 verified 由主进程复核后经 pc4-evt 下发
+        engineEvent({ type: "task.terminal", sid: sid, turnId: turnId, kind: term, verified: false, isWholeGoal: false });
+      }
+    }
+    function onBridgeActivity(d) {
+      if (!ready()) return;
+      var kind = d && str(d.kind);
+      if (kind !== "input" && kind !== "composing" && kind !== "modal") return;
+      var t = rt.now();
+      var last = rt.activityAt[kind];
+      if (typeof last === "number" && t - last < ACTIVITY_GAP_MS) return;   // ≥1s 一报
+      rt.activityAt[kind] = t;
+      engineEvent({ type: "user.activity", kind: kind });
+    }
+    function onBridgeFocus(d) {
+      if (!ready()) return;
+      d = d && typeof d === "object" ? d : {};
+      var sig = (d.focused === true ? "f" : "n") + (d.visible !== false ? "v" : "h");
+      if (rt.focusSig === sig) return;   // 补充门：变值沿才喂（权威在主进程 focusGeneration）
+      rt.focusSig = sig;
+      engineEvent({ type: "window.focus", focused: d.focused === true, visible: d.visible !== false });
+    }
+    function onBridgeRoster(d) {
+      if (!ready()) return;
+      d = d && typeof d === "object" ? d : {};
+      engineEvent({
+        type: "roster.changed",
+        keys: Array.isArray(d.keys) ? d.keys : [],
+        primaryKey: str(d.primaryKey) || null,
+        stageGeneration: d.stageGeneration === undefined ? null : d.stageGeneration
+      });
+    }
+    function onBridgeSleepIntent(d) {
+      if (!ready()) return;
+      d = d && typeof d === "object" ? d : {};
+      var key = str(d.petKey);
+      if (key) engineEvent({ type: "sleep.intent", petKey: key, intent: d.intent === "manual" ? "manual" : "auto", on: d.on === true });
+    }
+    function onBridgeSleepPhase(d) {
+      var key = ready() ? str(d && d.petKey) : "";
+      if (key) engineEvent({ type: "sleep.phase", petKey: key, phase: str(d.phase) });
+    }
+    // submitted.meta 白名单收口：只认 {topicId?,memeId?,messageId}，其余字段（含任何原文）一律剥除
+    function onBridgeSubmittedMeta(d) {
+      if (!ready() || !consentOn()) return;
+      d = d && typeof d === "object" ? d : {};
+      var evt = { type: "submitted.meta" }, had = false;
+      var tid = str(d.topicId); if (tid) { evt.topicId = tid; had = true; }
+      var mid = str(d.memeId); if (mid) { evt.memeId = mid; had = true; }
+      var msg = str(d.messageId); if (msg) { evt.messageId = msg; had = true; }
+      if (had) engineEvent(evt);
+    }
+    function onBridgeNavigation() { engineEvent({ type: "lifecycle", kind: "navigation" }); }
+    function onBridgeLifecycle(kind) {
+      if (kind === "suspend" || kind === "resume" || kind === "boot") engineEvent({ type: "lifecycle", kind: kind });
+    }
+
+    // ---- 桥接线便捷件（宿主信号归一的桥侧重活收敛到本片，08 钩子保持薄） ----
+    // turn-stats 统计 → 引擎 V2 相位词表（success/error/cancelled 只经 task.terminal 表达，由
+    // onBridgeTaskSnapshot 在相位沿自动拆出；waiting=审批挂起，subagent=后台代理合成态）。
+    function phaseOfStats(stats) {
+      if (!stats) return "idle";
+      if (stats.complete) {
+        if (stats.state === "failed" || stats.phase === "error") return "error";
+        if (stats.state === "completedSuccess") return "success";
+        if (stats.state === "completedInterrupted") return "cancelled";
+        return "idle";
+      }
+      if (stats.isCompact) return "compacting";
+      if (stats.runningTool) {
+        if (stats.runningTool.status === "pendingApproval") return "waiting";
+        return stats.runningTool.name === "Agent" ? "subagent" : "tool";
+      }
+      return stats.phase === "writing" ? "typing" : stats.phase === "tool" ? "tool" : "thinking";
+    }
+    // submitted.meta 记账与分类收口（不引用语义分片符号，classify(text)→{topicId,memeId} 由桥注入）。只认
+    // userInput(realUser) 新落窗行；首帧（绑定回放）只记账不喂；consent=false 连行文本都不读；非活跃轮只记账；
+    // 记账表有界（>256 重建）。原文只活在闭包内存，出门面只传 id（白名单收口）。
+    function scanSubmitted(handle, rows, activeTurnId, classify) {
+      if (!ready() || !handle || !Array.isArray(rows) || !rows.length || !isFn(classify)) return;
+      var first = !handle.pc4SubSeen;
+      if (first) handle.pc4SubSeen = {};
+      var seen = handle.pc4SubSeen, n = 0;
+      for (var k in seen) if (hasOwn(seen, k) && ++n > 256) { handle.pc4SubSeen = {}; seen = handle.pc4SubSeen; break; }
+      var consent = consentOn();
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var mid = r && typeof r.rowId === "string" && r.rowId ? r.rowId : "";
+        if (!r || r.kind !== "userInput" || r.origin !== "realUser" || !mid || seen[mid]) continue;
+        seen[mid] = true;   // 记账恒做：consent 关闭期间也不积账，防 consent 开启瞬间把历史行当新提交
+        if (first || !consent || r.turnId !== activeTurnId) continue;   // consent=false：连 r.text 都不读
+        var text = typeof r.text === "string" ? r.text : "";
+        if (r.epilogueStart !== undefined) text = text.slice(0, r.epilogueStart);
+        if (!String(text).replace(/\s+/g, "")) continue;
+        var c = tryCall(classify, [text]);
+        if (c && typeof c === "object") onBridgeSubmittedMeta({ messageId: mid, topicId: c.topicId, memeId: c.memeId });
+      }
+    }
+    // 桥接线便捷启动：注入 core/client（可选 now/wall/lang/presentation/pump/cfgProvider）——引擎在片内构建
+    // （时间/随机全注入，种子按代采样；cfg 挂 cfgForEngine 视图链）。表现层缺席时 showBubble 按 dropped 结案、
+    // grant 记账不悬空（A07 接线后注入）。
+    function autoStart(opts) {
+      opts = opts && typeof opts === "object" ? opts : {};
+      var core = opts.core || (typeof ZU_PC4_CORE !== "undefined" ? ZU_PC4_CORE : null);
+      var lang = opts.lang === "en" ? "en" : "zh";
+      var nowF = isFn(opts.now) ? opts.now : (typeof perfMs === "function" ? perfMs : function () { return Date.now(); });
+      var wallF = isFn(opts.wall) ? opts.wall : function () { return Date.now(); };
+      if (core && isFn(core.createEngine)) {
+        var seedSrc = isFn(opts.seed) ? String(opts.seed()) : String(Date.now());
+        opts.engine = core.createEngine({
+          now: nowF, wall: wallF,
+          rng: core.mulberry32(core.hashSeed("pc4:" + seedSrc)),
+          cfg: function () { return cfgForEngine(); },
+          lang: lang
+        });
+      }
+      start({
+        engine: opts.engine, client: opts.client, presentation: opts.presentation,
+        cfgProvider: opts.cfgProvider, pump: opts.pump, now: nowF, lang: lang,
+        onProtocolMismatch: opts.onProtocolMismatch
+      });
+    }
+    // 主进程复核下发的可信事件（pc4-evt 推送；类型白名单）
+    function onMainEvent(evt) {
+      if (!ready() || !evt || typeof evt !== "object") return;
+      var t = evt.type;
+      if (t === "task.terminal" || t === "task.progress" || t === "goal.state" || t === "pause") engineEvent(evt);
+    }
+    function onConfigChanged() { engineEvent({ type: "config.changed" }); }   // pc4-config 推送/patch 成功后刷新：引擎按新窗重排
+
+    // ---- 客户端推送分发（client.subscribe 回调；pc4-config 刷配置、pc4-evt 白名单喂引擎） ----
+    function onClientPush(m) {
+      if (!rt.active || !m || typeof m !== "object") return;
+      if (m.kind === "pc4-config") { onConfigChanged(); return; }
+      if (m.kind === "pc4-evt" && m.event && typeof m.event === "object") onMainEvent(m.event);
+    }
+
+    // ---- 拍驱动（零新增定时器：pump 挂表现层总拍；无 pump 时桥喂 pumpTick 兜底） ----
+    function attachPump(pump) {   // 只认首发：后到注册一律忽略
+      rt.pumpOff = null;
+      rt.pumpAttached = false;
+      if (!isFn(pump)) return;
+      var off = null;
+      try { off = pump(onPumpBeat); } catch (e) { off = null; }
+      if (isFn(off)) { rt.pumpOff = off; rt.pumpAttached = true; }
+    }
+    function onPumpBeat() {
+      if (!rt.active || !rt.engine || !rt.pumpAttached) return;
+      var out = rt.engine.tick();
+      runEffects(out && out.effects);
+    }
+    function pumpTick() {   // 桥喂拍兜底（pump 已挂时零操作；内部 100ms 节流）
+      if (!rt.active || !rt.engine || rt.pumpAttached) return;
+      var t = rt.now();
+      if (t - rt.lastTickAt < TICK_FALLBACK_MS) return;
+      rt.lastTickAt = t;
+      var out = rt.engine.tick();
+      runEffects(out && out.effects);
+    }
+    function detachPump() {
+      if (rt.pumpOff) tryCall(rt.pumpOff, []);   // off 由注入方返回（自由函数，无 this 依赖）
+      rt.pumpOff = null;
+      rt.pumpAttached = false;
+    }
+    function detachClientSub() {
+      if (rt.clientSub) tryCall(rt.clientSub, []);
+      rt.clientSub = null;
+    }
+    function clearLeases() { rt.leases = {}; rt.leaseKeys = []; }
+
+
+    // ---- 停用态（零表现、零 grant、零上报；可经再次 start 恢复） ----
+    function deactivate(reason, detail) {
+      rt.active = false;
+      rt.mismatch = reason === "protocol_mismatch";
+      rt.reason = detail ? String(detail) : (reason || null);
+      detachPump();
+      detachClientSub();
+      clearLeases();   // 在途 grant 不逐个补 ack：主进程按租约过期保守锁自收
+      callMethod(rt.pres, "cancel", ["all"]);
+    }
+
+    // ---- 生命周期 ----
+    function start(opts) {
+      opts = opts && typeof opts === "object" ? opts : {};
+      var gen = rt.gen + 1;
+      deactivate(opts && opts.reason === "protocol_mismatch" ? "protocol_mismatch" : "restart");
+      rt.gen = gen;
+      rt.startedOnce = true;
+      rt.engine = opts.engine || null;
+      rt.client = opts.client && typeof opts.client === "object" ? opts.client : null;
+      rt.pres = opts.presentation && typeof opts.presentation === "object" ? opts.presentation : null;
+      rt.cfgProvider = isFn(opts.cfgProvider) ? opts.cfgProvider : null;
+      rt.onProtocolMismatch = isFn(opts.onProtocolMismatch) ? opts.onProtocolMismatch : null;
+      rt.lang = opts.lang === "en" ? "en" : "zh";
+      rt.now = isFn(opts.now) ? opts.now : rt.now;
+      rt.bootGreetDone = false;
+      rt.lastTermKey = ""; rt.activityAt = {}; rt.focusSig = null; rt.lastTickAt = -1e12;
+      if (!rt.engine || !rt.client) { rt.reason = "missing-engine-or-client"; return; }
+      attachPump(opts.pump);
+      callMethod(rt.client, "handshake", [function (hs) {
+        if (rt.gen !== gen) return;   // start 竞态：旧代回执丢弃
+        if (!hs || hs.ok !== true || hs.protocol !== PROTOCOL) {
+          deactivate("protocol_mismatch", (hs && hs.error) || "protocol_mismatch");   // D17：冷热不一致 → 停用 + 提示完整重启
+          if (rt.onProtocolMismatch) tryCall(rt.onProtocolMismatch, [{ error: rt.reason }]);
+          return;
+        }
+        rt.bootGreetDone = hs.bootGreetDone === true;   // 主进程字段未实现 → false：回退引擎生命周期一次
+        rt.active = true;
+        rt.mismatch = false;
+        rt.reason = null;
+        rt.clientSub = callMethod(rt.client, "subscribe", [onClientPush]) || null;
+        engineEvent({ type: "lifecycle", kind: "boot" });
+      }]);
+    }
+    function stop(reason) {
+      if (!rt.startedOnce) return;   // 幂等：从未 start 直接返回
+      var pending = grantedIds();
+      deactivate(str(reason) || "stop");
+      rt.engine = null;   // 引擎弃用；pres/cfgProvider 引用保留供收尾，下次 start 覆盖
+      // 已 granted 未 ack 的在途表现：补发 dropped（幂等 ack；主进程按 dropped 不消耗冷却）
+      if (rt.client) {
+        for (var i = 0; i < pending.length; i++) {
+          callMethod(rt.client, "ack", [{
+            grantId: pending[i], result: "dropped",
+            focusGeneration: presNum("focusGeneration"), stageGeneration: presNum("stageGeneration")
+          }]);
+        }
+      }
+    }
+    function engineSnapshot() {
+      return {
+        active: rt.active, mismatch: rt.mismatch, reason: rt.reason,
+        protocol: rt.active ? PROTOCOL : null,
+        bootGreetDone: rt.bootGreetDone, pumpAttached: rt.pumpAttached,
+        engine: (rt.active && rt.engine && isFn(rt.engine.snapshot)) ? rt.engine.snapshot() : null
+      };
+    }
+
+    return {
+      start: start, autoStart: autoStart, stop: stop, engineSnapshot: engineSnapshot,
+      cfgForEngine: cfgForEngine, consent: consent, pumpTick: pumpTick,
+      phaseOfStats: phaseOfStats, scanSubmitted: scanSubmitted,
+      onBridgeTaskSnapshot: onBridgeTaskSnapshot,
+      onBridgeActivity: onBridgeActivity,
+      onBridgeFocus: onBridgeFocus,
+      onBridgeRoster: onBridgeRoster,
+      onBridgeSleepIntent: onBridgeSleepIntent,
+      onBridgeSleepPhase: onBridgeSleepPhase,
+      onBridgeSubmittedMeta: onBridgeSubmittedMeta,
+      onBridgeNavigation: onBridgeNavigation,
+      onBridgeLifecycle: onBridgeLifecycle,
+      onMainEvent: onMainEvent,
+      onConfigChanged: onConfigChanged
+    };
+  })();
+  // ---------- PC4 Beta 表现层舞台（A07：presentation 五钩子 + 语料填充 + 舞台租约；HANDOFF §2.3 冻结接口） ----------
+  // 职责：把 ZU_PC4_RUNTIME 的表现裁决落到 mascot 舞台——单舞台单气泡（每 actorKey 一个租约槽）、
+  // 两行结构（真实状态标签 + 装饰短句）、semanticId→语料选择、一次性动画降级链、cancel 撤下。
+  // 注入契约 create(opts)：{doc(宿主 document 引用), mascotApi(ZU_MASCOT_PC4_API), dialogue(ZU_PC4_DIALOGUE),
+  //   corpus(ZU_PC4_CORPUS), semantics(ZU_PC4_SEMANTICS，可选：MEMES 校验 meme id), rng([0,1)),
+  //   lang("zh"|"en"), personaOf(petKey)→personaId, recentRing(应用级 recent 20 实际展示 ID 环，runtime 持有的数组引用),
+  //   now(单调毫秒)}。缺 doc/mascotApi/dialogue 直接返回 null（fail-closed，不造半可用实例）。
+  // 纯度纪律：零定时器（无 setTimeout/setInterval/rAF）、零网络、零配置写、顶层零副作用；
+  // 时间经注入 now()，随机经注入 rng()；TTL 到期/结论结算/重定位全部由调用方泵 presentation.pump(nowMs)
+  // 驱动（宿主 100ms 总拍内，见 05-pixel-mascot 的 zuMascotPc4Pump 注入点）。
+  // 气泡机制（specs/05-ui-ux.md「气泡与舞台」）：锚定角色可见头顶上方 6px、max-width 260px、两行截断、
+  // 视口放不下下翻到角色下方、舞台宽度内夹紧；textContent 赋值（语料/标签永不进 HTML 解析）；
+  // flavor 行 aria-hidden、label 行 role="status"（屏幕阅读器只读真实状态，普通台词不进 live region）；
+  // pointer-events:none（不遮输入/审批框，也不拦截点击）。撤下走 160ms 内联透明度过渡，由 pump 摘除——零 setTimeout。
+  // 结论结算语义：showBubble 同步挂载，Promise 在「下一次 pump 观察到租约仍活着」时结算 "displayed"
+  // （此刻推入 recentRing——ack 即实际展示，与核心「冷却从实际展示起算」一致）；挂载失败/无语料/被更高
+  // 优先级顶替/取消/TTL 首个 pump 前到期 → 结算 "dropped" 且不推 ring。已结算 displayed 的泡之后被顶替/
+  // 清除只撤 DOM，不改写已结算结论（结论一经结算不可逆，避免把已展示误报成 dropped 触发保守锁）。
+  var ZU_PC4_STAGE = (function () {
+    var HEAD_GAP = 6;          // 气泡底边停在头顶上方 6px（specs/05 §气泡与舞台）
+    var MAX_WIDTH = 260;       // 气泡最大宽度
+    var RETIRE_MS = 160;       // 退场过渡时长（pump 摘除窗口；非 setTimeout）
+    var RECENT_MAX = 20;       // recentRing 上限（契约锁 recentDialogueIds）
+    var ANIM_LRU_MAX = 8;      // requestId 去重 LRU（maxima.animationQueue 同量级）
+    var EDGE_PAD = 4;          // 舞台内夹紧边距
+
+    // semanticId → 语料 query 映射（逐行依据注释；未知 semanticId 一律 dropped——宁可不说）。
+    var SEMANTIC_MAP = {
+      // work:<phase> → work/<phase>：语料 work.thinking/typing/tool/subagent/compacting 各 17-18 条（D2 §2 Work flavor）。
+      "work:thinking": { category: "work", subtype: "thinking" },
+      "work:typing": { category: "work", subtype: "typing" },
+      "work:tool": { category: "work", subtype: "tool" },
+      "work:subagent": { category: "work", subtype: "subagent" },
+      "work:compacting": { category: "work", subtype: "compacting" },
+      // 裁决：terminal:<success|error> → work/success|error——work.success/work.error 各 17 条即终态台词
+      //（verified terminal 才有 grant 展示租约，未验证终态只走 status 事实标签）。
+      "terminal:success": { category: "work", subtype: "success" },
+      "terminal:error": { category: "work", subtype: "error" },
+      // idle → daily/idle：语料把 idle 台词放在 daily.idle（8 条），没有独立 idle 主类——按真实语料落位。
+      "idle": { category: "daily", subtype: "idle" },
+      // greeting/dream → 同名 category，不钉 subtype（boot/day/afternoon/night 与 castle/ocean 等
+      // 由加权抽样自由选；greeting 35 条、dream 40 条满足配额）。
+      "greeting": { category: "greeting" },
+      "dream": { category: "dream" },
+      // care:<kind> → care/<kind>（四类各 10-12 条）。注意语料 subtype 是全小写 "latenight"，
+      // 核心事件词是 camelCase "lateNight"——映射表负责这层大小差。
+      "care:sedentary": { category: "care", subtype: "sedentary" },
+      "care:stalled": { category: "care", subtype: "stalled" },
+      "care:return": { category: "care", subtype: "return" },
+      "care:lateNight": { category: "care", subtype: "latenight" },
+      // meme:<id> → meme/<id>（13 梗各 5 条；id 先经注入的 semantics.MEMES 校验，未注册梗不说）。
+      "meme:kyun": { category: "meme", subtype: "kyun" },
+      "meme:omg": { category: "meme", subtype: "omg" },
+      "meme:doge": { category: "meme", subtype: "doge" },
+      "meme:sike": { category: "meme", subtype: "sike" },
+      "meme:worship": { category: "meme", subtype: "worship" },
+      "meme:peace": { category: "meme", subtype: "peace" },
+      "meme:doubt": { category: "meme", subtype: "doubt" },
+      "meme:wakuwaku": { category: "meme", subtype: "wakuwaku" },
+      "meme:smilepain": { category: "meme", subtype: "smilepain" },
+      "meme:ojisan": { category: "meme", subtype: "ojisan" },
+      "meme:deploy": { category: "meme", subtype: "deploy" },
+      "meme:meeting": { category: "meme", subtype: "meeting" },
+      "meme:review": { category: "meme", subtype: "review" }
+    };
+
+    // 语义动画降级链第二级：mascotApi.playAnim(animId) 未命中素材映射时的原生姿态名兜底
+    //（值都是 zuPetAnim 语义 id，mascot 侧 resolve 可直接出原生姿态；""= 不再降级、保持无动画——不空帧）。
+    // 依据：核心效果词（ZU_PC4_PHASE_ANIM/cheer/error/sleep-enter/sleep-exit/meme-prop）→ ZU_PET_ANIM_IDS。
+    // 注：semantic-registry MEMES 表的逐梗 fallbackPose 需要 memeId 才能选，playAnim 只有 animId
+    //（"meme-prop"），故 meme 一律降级到 ""（D2 §2：梗动画只头顶附加道具、不抢姿态）。
+    var FALLBACK_POSE = {
+      "think": "thinking",
+      "type": "typing",
+      "tool": "building",
+      "subagent": "subagent",
+      "compact": "compacting",
+      "wait": "waiting",
+      "cheer": "happy",
+      "error": "error",
+      "sleep-enter": "sleeping",
+      "sleep-exit": "waking",
+      "meme-prop": ""
+    };
+
+    // 事实标签表（applyStatus 专用）：只说中性真实状态，绝不用语料装饰句（D2 §3 两通道分离）。
+    // unknown/idle/空 → 隐藏标签。
+    var STATUS_LABELS = {
+      zh: {
+        thinking: "思考中", typing: "生成中", tool: "运行工具", subagent: "子代理运行中",
+        compacting: "整理上下文", waiting: "等待确认",
+        success: "已完成", error: "已出错", cancelled: "已取消"
+      },
+      en: {
+        thinking: "Thinking", typing: "Generating", tool: "Running tool", subagent: "Subagents running",
+        compacting: "Compacting", waiting: "Waiting for you",
+        success: "Done", error: "Failed", cancelled: "Cancelled"
+      }
+    };
+
+    // 气泡容器与两行的内联样式：颜色/圆角/字号沿用 V1 气泡同款 Token 包装（不新增快照条目），
+    // z-index 40 与 V1 同档（<1000，高层级规则不涉）。pointer-events:none：装饰不拦点击。
+    var BUBBLE_CSS = "position:absolute;z-index:40;max-width:" + MAX_WIDTH + "px;padding:5px 9px;" +
+      "border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));" +
+      "background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#1a1d24));" +
+      "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));" +
+      "border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));" +
+      "box-shadow:var(--zu-ui-sh-popover);" +
+      "font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));" +
+      "line-height:1.45;word-break:break-word;overflow-wrap:anywhere;" +
+      "pointer-events:none;display:flex;flex-direction:column;gap:1px";
+    var LABEL_CSS = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;display:none";
+    var FLAVOR_CSS = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.85";
+
+    function create(opts) {
+      var o = opts || {};
+      var doc = o.doc && typeof o.doc.createElement === "function" ? o.doc : null;
+      var mascot = o.mascotApi && typeof o.mascotApi.getStageAnchor === "function" &&
+        typeof o.mascotApi.playAnim === "function" ? o.mascotApi : null;
+      var dialogue = o.dialogue && typeof o.dialogue.pick === "function" ? o.dialogue : null;
+      if (!doc || !mascot || !dialogue) return null;   // fail-closed：缺注入不可展示
+      var corpus = o.corpus || null;
+      var semantics = o.semantics || null;
+      var rng = typeof o.rng === "function" ? o.rng : null;
+      var lang = o.lang === "en" ? "en" : "zh";
+      var personaOf = typeof o.personaOf === "function" ? o.personaOf : function () { return "default"; };
+      var ring = Array.isArray(o.recentRing) ? o.recentRing : [];   // runtime 持有；缺席时实例内自持
+      var nowF = typeof o.now === "function" ? o.now : function () { return Date.now(); };
+
+      var leases = { };          // actorKey → lease（单舞台单气泡）
+      var leaseByReq = { };      // requestId → lease（cancel "grant:<rid>"）
+      var reqByCandidate = { };  // candidateId → requestId（cancel "candidate:<id>"；spec.candidateId 登记）
+      var exiting = [];          // [{el, at, actorKey}] 退场过渡中的气泡 DOM（pump 摘除；同槽新泡挂载前即时移除）
+      var animKeys = [];         // 动画 requestId LRU（≤8）
+      var animSeen = { };
+
+      // ---- 基础 ----
+      function nowMs(v) { return typeof v === "number" && isFinite(v) ? v : nowF(); }
+      function resolveOnce(l, result) {
+        if (!l || l.done) return;
+        l.done = true;
+        var r = l.resolve;
+        l.resolve = null;
+        if (typeof r === "function") r(result);
+      }
+      function pushRing(id) {
+        if (typeof id !== "string" || !id) return;
+        var at = ring.indexOf(id);
+        if (at >= 0) ring.splice(at, 1);
+        ring.push(id);
+        while (ring.length > RECENT_MAX) ring.shift();
+      }
+      function animSeenAdd(reqId) {
+        var at = animKeys.indexOf(reqId);
+        if (at >= 0) animKeys.splice(at, 1);
+        animKeys.push(reqId);
+        animSeen[reqId] = 1;
+        while (animKeys.length > ANIM_LRU_MAX) { var old = animKeys.shift(); delete animSeen[old]; }
+      }
+
+      // ---- 几何：锚定头顶 6px、舞台内夹紧、视口放不下下翻（复用 mascot 既有锚点几何口径） ----
+      function placeBubble(anchor, el) {
+        if (!anchor || !el || !anchor.stage || !anchor.element) return false;
+        var st = anchor.stage;
+        var sr = typeof st.getBoundingClientRect === "function" ? st.getBoundingClientRect() : null;
+        if (!sr) return false;
+        var bw = el.offsetWidth || 160, bh = el.offsetHeight || 36;
+        var head = typeof anchor.headTop === "number" && isFinite(anchor.headTop) && anchor.headTop > 0 ? anchor.headTop : 0;
+        var vy = sr.top + anchor.y - bh - HEAD_GAP;      // 视口 y：头顶尖 − 气泡高 − 6
+        var top;
+        if (vy < 8) top = anchor.bottomY + HEAD_GAP;     // 视口上沿放不下 → 下翻到角色下方 6px
+        else top = anchor.y - bh - HEAD_GAP;             // 舞台坐标：气泡底贴头顶上方 6px
+        var left = anchor.x - bw / 2;
+        if (left < EDGE_PAD) left = EDGE_PAD;
+        if (left + bw > sr.width - EDGE_PAD) left = Math.max(EDGE_PAD, sr.width - bw - EDGE_PAD);
+        el.style.left = Math.round(left) + "px";
+        el.style.top = Math.round(top) + "px";
+        return true;
+      }
+
+      // ---- 撤下 ----
+      function unregister(l) {
+        if (leases[l.actorKey] === l) delete leases[l.actorKey];
+        if (l.requestId && leaseByReq[l.requestId] === l) delete leaseByReq[l.requestId];
+        if (l.candidateId && reqByCandidate[l.candidateId] === l.requestId) delete reqByCandidate[l.candidateId];
+      }
+      function retireQuiet(l, t) {
+        if (!l || l.retired) return;
+        l.retired = true;
+        unregister(l);
+        if (l.el && l.el.parentNode) {
+          try {
+            l.el.style.transition = "opacity " + RETIRE_MS + "ms ease";
+            l.el.style.opacity = "0";
+          } catch (e) { }
+          exiting.push({ el: l.el, at: t, actorKey: l.actorKey });
+        }
+        l.el = null;
+      }
+      // 同槽硬约束（每舞台≤1 气泡）：同 actorKey 的新泡挂载前，把退场过渡里的旧节点即时移除——
+      // CSS 退场动画只在「无替换」的撤销/TTL 路径播放，绝不与新泡同屏。
+      function forceRemoveSlot(actorKey) {
+        for (var i = exiting.length - 1; i >= 0; i--) {
+          if (exiting[i].actorKey !== actorKey) continue;
+          try { if (exiting[i].el && exiting[i].el.parentNode) exiting[i].el.parentNode.removeChild(exiting[i].el); } catch (e) { }
+          exiting.splice(i, 1);
+        }
+      }
+
+      // ---- presentation 钩子 ----
+      // showBubble(spec)：spec={actorKey, semanticId, ttlMs?, priority?, requestId?, candidateId?, meta?{topicId}}。
+      function showBubble(spec) {
+        return new Promise(function (resolve) {
+          var s = spec && typeof spec === "object" ? spec : {};
+          var actorKey = typeof s.actorKey === "string" ? s.actorKey : "";
+          var semanticId = typeof s.semanticId === "string" ? s.semanticId : "";
+          var lease = {
+            actorKey: actorKey, semanticId: semanticId,
+            requestId: typeof s.requestId === "string" ? s.requestId : "",
+            candidateId: typeof s.candidateId === "string" ? s.candidateId : "",
+            priority: typeof s.priority === "number" && isFinite(s.priority) ? s.priority : 9,
+            resolve: resolve, done: false, retired: false,
+            el: null, labelEl: null, flavorEl: null, anchor: null,
+            entryId: "", hasFlavor: false, hasLabel: false, expiresAt: null
+          };
+          function fail() { resolveOnce(lease, "dropped"); }
+
+          var q = SEMANTIC_MAP[semanticId];
+          if (!q || !actorKey) { fail(); return; }
+          if (q.category === "meme" && semantics && Object.prototype.toString.call(semantics.MEMES) === "[object Array]") {
+            var known = false;
+            for (var mi = 0; mi < semantics.MEMES.length; mi++) {
+              if (semantics.MEMES[mi] && semantics.MEMES[mi].id === q.subtype) { known = true; break; }
+            }
+            if (!known) { fail(); return; }   // 未注册梗：宁可不说
+          }
+          var anchor = mascot.getStageAnchor(actorKey);
+          if (!anchor || !anchor.stage || !anchor.element) { fail(); return; }
+
+          // 语料选择（ZU_PC4_DIALOGUE.pick：persona/lang 硬过滤 + recent 排除 + 通用池扩大；无 rng 由 pick 自行 fail-closed）
+          var meta = s.meta && typeof s.meta === "object" ? s.meta : { };
+          var query = { category: q.category, persona: personaOf(actorKey) || "default", lang: lang, excludeRecent: ring };
+          if (q.subtype) query.subtype = q.subtype;
+          if (typeof meta.topicId === "string" && meta.topicId) query.topic = meta.topicId;
+          var entries = corpus && Object.prototype.toString.call(corpus.entries) === "[object Array]" ? corpus.entries : [];
+          var res = dialogue.pick(entries, query, { rng: rng, recentMax: RECENT_MAX, relax: true });
+          var entry = res && res.entry ? res.entry : null;
+          if (!entry) { fail(); return; }   // 无合适语料：宁可不说，不推 ring
+
+          // 同槽租约：更高/同优先级顶替（旧结论若未结算按 dropped 结算；更低优先级的新请求不说）
+          var old = leases[actorKey];
+          if (old) {
+            if (lease.priority < old.priority) { fail(); return; }
+            resolveOnce(old, "dropped");
+            retireQuiet(old, nowF());
+          }
+
+          // 挂载 DOM（textContent 赋值，语料永不进 HTML 解析）；挂载前即时清同槽退场节点（单泡硬约束）
+          forceRemoveSlot(actorKey);
+          var text = (lang === "en" ? (entry.en || entry.zh) : (entry.zh || entry.en)) || "";
+          var el = null, labelEl = null, flavorEl = null;
+          try {
+            el = doc.createElement("div");
+            el.className = "zu-pc4-bubble";
+            el.style.cssText = BUBBLE_CSS;
+            labelEl = doc.createElement("div");
+            labelEl.className = "zu-pc4-bubble-label";
+            labelEl.style.cssText = LABEL_CSS;
+            labelEl.setAttribute("role", "status");   // 只有真实状态进 live region
+            flavorEl = doc.createElement("div");
+            flavorEl.className = "zu-pc4-bubble-flavor";
+            flavorEl.style.cssText = FLAVOR_CSS;
+            flavorEl.setAttribute("aria-hidden", "true");   // 装饰台词不进屏幕阅读器
+            flavorEl.textContent = text;
+            el.title = text;   // 视觉两行截断时悬停可读全文
+            el.appendChild(labelEl);
+            el.appendChild(flavorEl);
+            anchor.stage.appendChild(el);
+          } catch (e) { fail(); return; }
+          lease.el = el;
+          lease.labelEl = labelEl;
+          lease.flavorEl = flavorEl;
+          lease.anchor = anchor;
+          lease.entryId = typeof entry.id === "string" ? entry.id : "";
+          lease.hasFlavor = !!text;
+          if (typeof s.ttlMs === "number" && isFinite(s.ttlMs) && s.ttlMs > 0) lease.expiresAt = nowF() + s.ttlMs;
+          if (lease.requestId) leaseByReq[lease.requestId] = lease;
+          if (lease.candidateId && lease.requestId) reqByCandidate[lease.candidateId] = lease.requestId;
+          leases[actorKey] = lease;
+          placeBubble(anchor, el);
+          // 结论不在此结算：由下一次 pump 观察租约仍活着时结算 "displayed" 并推 recentRing
+        });
+      }
+
+      // clearBubble(actorKey, lines?)：lines.flavor 只清装饰短句保留状态标签；缺 lines 清整泡。
+      function clearBubble(actorKey, lines) {
+        var l = typeof actorKey === "string" ? leases[actorKey] : null;
+        if (!l) return;
+        if (lines && lines.flavor) {
+          if (l.flavorEl) l.flavorEl.textContent = "";
+          l.hasFlavor = false;
+          if (!l.hasLabel) retireQuiet(l, nowF());   // 标签也没有：泡无内容，整颗撤下
+          return;
+        }
+        resolveOnce(l, "dropped");   // 整泡清除=取消展示（若尚未结算）
+        retireQuiet(l, nowF());
+      }
+
+      // applyStatus(actorKey, phase)：真实标签通道（事实表，非语料）；unknown/空/未知值 → 隐藏标签。
+      function applyStatus(actorKey, phase) {
+        if (typeof actorKey !== "string" || !actorKey) return;
+        var table = STATUS_LABELS[lang] || STATUS_LABELS.zh;
+        var label = Object.prototype.hasOwnProperty.call(table, phase) ? table[phase] : "";
+        var l = leases[actorKey];
+        if (!label) {
+          if (l) {
+            l.hasLabel = false;
+            if (l.labelEl) { l.labelEl.textContent = ""; l.labelEl.style.display = "none"; }
+            if (!l.hasFlavor) retireQuiet(l, nowF());   // 标签清空且无装饰句：整泡撤下
+          }
+          return;
+        }
+        if (!l) {
+          // 只有事实、没有装饰：开一颗常驻标签泡（TTL=null，下一相位变化由本函数收口）
+          var anchor = mascot.getStageAnchor(actorKey);
+          if (!anchor || !anchor.stage || !anchor.element) return;
+          var el = null, labelEl = null, flavorEl = null;
+          try {
+            el = doc.createElement("div");
+            el.className = "zu-pc4-bubble";
+            el.style.cssText = BUBBLE_CSS;
+            labelEl = doc.createElement("div");
+            labelEl.className = "zu-pc4-bubble-label";
+            labelEl.style.cssText = LABEL_CSS;
+            labelEl.setAttribute("role", "status");
+            flavorEl = doc.createElement("div");
+            flavorEl.className = "zu-pc4-bubble-flavor";
+            flavorEl.style.cssText = FLAVOR_CSS;
+            flavorEl.setAttribute("aria-hidden", "true");
+            el.appendChild(labelEl);
+            el.appendChild(flavorEl);
+            anchor.stage.appendChild(el);
+          } catch (e) { return; }
+          l = {
+            actorKey: actorKey, semanticId: "", requestId: "", candidateId: "",
+            priority: 0, resolve: null, done: true, retired: false,   // 事实泡无 grant 结论
+            el: el, labelEl: labelEl, flavorEl: flavorEl, anchor: anchor,
+            entryId: "", hasFlavor: false, hasLabel: false, expiresAt: null
+          };
+          leases[actorKey] = l;
+          placeBubble(anchor, el);
+        }
+        l.hasLabel = true;
+        l.labelEl.textContent = label;
+        l.labelEl.style.display = "";
+      }
+
+      // playAnim(actorKey, reqId, animId) → boolean：语义动画优先 mascot 实际素材映射，缺失退
+      // FALLBACK_POSE，再退无动画（不空帧）。requestId 去重 LRU ≤8：重复请求视为已处理（true，不再重放）。
+      function playAnim(actorKey, reqId, animId) {
+        if (typeof actorKey !== "string" || !actorKey || typeof animId !== "string" || !animId) return false;
+        if (typeof reqId === "string" && reqId) {
+          if (animSeen[reqId] === 1) return true;
+          animSeenAdd(reqId);
+        }
+        try { if (mascot.playAnim(actorKey, reqId, animId)) return true; } catch (e) { }
+        var fb = Object.prototype.hasOwnProperty.call(FALLBACK_POSE, animId) ? FALLBACK_POSE[animId] : "";
+        if (fb) {
+          try { if (mascot.playAnim(actorKey, reqId, fb)) return true; } catch (e2) { }
+        }
+        return false;   // 无动画：不空帧
+      }
+
+      // cancel(scope)："candidate:<id>" / "grant:<requestId>" → 对应泡撤下（未结算按 dropped 结算）。
+      function cancel(scope) {
+        if (typeof scope !== "string" || !scope) return;
+        var rid = null;
+        if (scope.indexOf("grant:") === 0) rid = scope.slice(6);
+        else if (scope.indexOf("candidate:") === 0) {
+          var cid = scope.slice(10);
+          rid = reqByCandidate[cid] || null;
+        } else return;
+        var l = rid ? leaseByReq[rid] : null;
+        if (!l) return;
+        resolveOnce(l, "dropped");
+        retireQuiet(l, nowF());
+      }
+
+      // pump(nowMs?)：调用方泵（宿主 100ms 总拍）——TTL 到期撤泡、结论结算、锚点重定位、退场 DOM 摘除。
+      function pump(nowArg) {
+        var t = nowMs(nowArg);
+        var keys = Object.keys(leases);
+        for (var i = 0; i < keys.length; i++) {
+          var l = leases[keys[i]];
+          if (!l) continue;
+          var expired = l.expiresAt !== null && t >= l.expiresAt;
+          if (expired && !l.done) { resolveOnce(l, "dropped"); retireQuiet(l, t); continue; }   // 首个 pump 前已过期=没展示成
+          if (!l.done) { resolveOnce(l, "displayed"); pushRing(l.entryId); }                    // 可见后结算 + 记历史
+          if (expired) { retireQuiet(l, t); continue; }                                        // TTL 到期自动撤
+          var anchor = mascot.getStageAnchor(l.actorKey);
+          if (!anchor || !anchor.stage || !anchor.element) { retireQuiet(l, t); continue; }     // 角色下场：泡随撤
+          l.anchor = anchor;
+          if (l.el && l.el.parentNode) placeBubble(anchor, l.el);                              // 舞台位移跟随
+        }
+        for (var j = exiting.length - 1; j >= 0; j--) {
+          if (t - exiting[j].at < RETIRE_MS) continue;
+          try { if (exiting[j].el && exiting[j].el.parentNode) exiting[j].el.parentNode.removeChild(exiting[j].el); } catch (e) { }
+          exiting.splice(j, 1);
+        }
+      }
+
+      // dispose()：撤全部泡与退场 DOM、清动画 LRU（runtime 停用/代际更替用）。
+      function dispose() {
+        var keys = Object.keys(leases);
+        for (var i = 0; i < keys.length; i++) {
+          var l = leases[keys[i]];
+          resolveOnce(l, l.done ? undefined : "dropped");
+          l.retired = false;
+          retireQuiet(l, nowF());
+          if (l.el && l.el.parentNode) {
+            try { l.el.parentNode.removeChild(l.el); } catch (e) { }
+            l.el = null;
+          }
+        }
+        for (var j = 0; j < exiting.length; j++) {
+          try { if (exiting[j].el && exiting[j].el.parentNode) exiting[j].el.parentNode.removeChild(exiting[j].el); } catch (e2) { }
+        }
+        exiting = [];
+        leases = { };
+        leaseByReq = { };
+        reqByCandidate = { };
+        animKeys = [];
+        animSeen = { };
+      }
+
+      return {
+        showBubble: showBubble,     // (spec) → Promise<"displayed"|"dropped">
+        clearBubble: clearBubble,   // (actorKey, lines?)
+        applyStatus: applyStatus,   // (actorKey, phase)
+        playAnim: playAnim,         // (actorKey, reqId, animId) → boolean
+        cancel: cancel,             // (scope)
+        pump: pump,                 // (nowMs?) 调用方泵：TTL/结算/重定位/退场摘除（冻结五钩子之外的驱动入口）
+        dispose: dispose            // () 全量撤下
+      };
+    }
+
+    return { create: create };
+  })();/* ---------------------------------------------------------------------------
+ * 05-pet-config-core.js（G·PC4）——V2 陪伴配置渲染端纯核心（PC4 Beta 重构，CONTRACT_LOCK §2；
+ * D5 陪伴区）。contracts/config.defaults.json 与 contracts/profile-patches.json 逐字镜像；
+ * 主进程权威校验在 src/pet/08-companion-config.cjs（PC4_SCHEMA_VERSION=2、全层
+ * additionalProperties:false、revision CAS、environment.weather.city 由天气服务独占写、不在
+ * patch 白名单）。本分片只负责渲染端：意图合并草稿（V1 petLibCfgPending 单槽「最后一个覆盖
+ * 此前」丢字段问题的同款解法）、CAS 提交管道（冲突自动按权威文档重试一次、校验失败剔除非法
+ * 键并回填权威值、协议不匹配透传 restartRequired）、四预设补丁与「按字段精确推导选中态」
+ * （不存 profile ID）。所有 UI 写入都必须走 pc4CfgSubmit，UI 不自己拼装写路径。
+ * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫（VM 切片沙箱缺兄弟分片不报错）。
  * ------------------------------------------------------------------------- */
 
-var ZU_PET_CFG_DEFAULTS = {
-  schemaVersion: 1, revision: 0,
-  primaryPetKey: null,
-  work: { enabled: true, bubble: true, showTaskDetails: false },
-  balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
-  notification: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
-  whisper: { mode: "normal", customMin: 8, autoAI: false, dailyMax: 20, aiDream: false },
-  weather: { mode: "manual", city: null, lookupConsent: false, ipConsent: false, chatContextConsent: false },
-  physics: { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false },
-  sleep: { dreamEnabled: true, dreamMin: 15, dreamMax: 30, poseSet: "random" },
-  chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512 },
+/* 冻结默认（contracts/config.defaults.json 逐字镜像；schemaVersion=2）。 */
+var PC4_CFG_DEFAULTS = {
+  schemaVersion: 2,
+  revision: 0,
+  companion: { idleMode: "normal", customMin: 8, workMode: "chatty", memeMode: "enabled" },
+  privacy: { localTaskText: false },
+  care: { enabled: true, sedentary: true, stalled: true, returnGreeting: true, lateNight: false },
+  quietHours: { enabled: true, start: "23:00", end: "06:00" },
+  sleep: { autoDoze: true, dreamMode: "normal", defaultPose: "random" },
+  appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
+  environment: {
+    dayNight: true,
+    weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
+  },
+  interaction: {
+    hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: "bouncy",
+    slingshot: true, collide: true, freeThrow: false, freeGravity: false,
+  },
+  chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512, dailyLimit: 20 },
+  roster: { primaryPetKey: null, enabledKeys: ["native:g"] },
   pets: {},
+  balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
+  notifications: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
 };
 
-function zuPetCfgDangerKey(k) {
+/* 四预设补丁（contracts/profile-patches.json 逐字镜像）：只写行为字段——绝不写天气/文本/AI/
+ * 通知权限、城市、阵容、人设、DND、睡姿、物理。 */
+var PC4_CFG_PROFILES = {
+  daily: {
+    "companion.workMode": "chatty",
+    "companion.idleMode": "normal",
+    "companion.memeMode": "enabled",
+    "care.enabled": true,
+    "care.sedentary": true,
+    "care.stalled": true,
+    "care.returnGreeting": true,
+    "care.lateNight": false,
+    "sleep.dreamMode": "normal",
+  },
+  focus: {
+    "companion.workMode": "quiet",
+    "companion.idleMode": "off",
+    "companion.memeMode": "manual",
+    "care.enabled": true,
+    "care.sedentary": true,
+    "care.stalled": true,
+    "care.returnGreeting": true,
+    "care.lateNight": false,
+    "sleep.dreamMode": "off",
+  },
+  fun: {
+    "companion.workMode": "chatty",
+    "companion.idleMode": "lively",
+    "companion.memeMode": "enabled",
+    "care.enabled": true,
+    "care.sedentary": true,
+    "care.stalled": true,
+    "care.returnGreeting": true,
+    "care.lateNight": false,
+    "sleep.dreamMode": "normal",
+  },
+  silent: {
+    "companion.workMode": "animation",
+    "companion.idleMode": "off",
+    "companion.memeMode": "manual",
+    "care.enabled": false,
+    "care.sedentary": false,
+    "care.stalled": false,
+    "care.returnGreeting": false,
+    "care.lateNight": false,
+    "sleep.dreamMode": "off",
+  },
+};
+var PC4_CFG_PROFILE_ORDER = ["daily", "focus", "fun", "silent"];
+
+/* V2 冻结身份键正则（主进程 08-companion-config 同款）与 HH:MM。 */
+var PC4_CFG_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+var PC4_CFG_HM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+function pc4CfgPetKeyValid(key) {
+  return typeof key === "string" && PC4_CFG_PET_KEY_RE.test(key);
+}
+function pc4CfgHmValid(s) {
+  return typeof s === "string" && PC4_CFG_HM_RE.test(s);
+}
+
+function pc4CfgDangerKey(k) {
   return k === "__proto__" || k === "constructor" || k === "prototype";
 }
 
-/* 深克隆：sidecar 是纯 JSON，JSON 往返即可；null/undefined 原样返回。 */
-function zuPetCfgClone(doc) {
+/* 深克隆：配置是纯 JSON，JSON 往返即可；null/undefined 原样返回。 */
+function pc4CfgClone(doc) {
   if (doc === null || doc === undefined) return doc;
   return JSON.parse(JSON.stringify(doc));
 }
 
-/* 点路径读：逐段 own-property（查表一律 own，继承键名不算命中），危险段/缺失 → undefined。 */
-function zuPetCfgPathGet(doc, path) {
+/* 点路径读：逐段 own-property（查表一律 own，继承键名不算命中），危险段/缺失 → undefined。
+ * pets 特例：身份键本身可含点（V2 冻结正则），pets.<key>.<field> 的朴素逐段下行会劈开键名——
+ * 逐段失败时按主进程同款正则回配键名再取一次（pc4ResolvePath 的渲染端镜像）。 */
+function pc4CfgPathGet(doc, path) {
   if (!doc || typeof doc !== "object" || typeof path !== "string" || !path.length) return undefined;
   const seg = path.split(".");
   let cur = doc;
+  let ok = true;
   for (let i = 0; i < seg.length; i++) {
     const s = seg[i];
-    if (zuPetCfgDangerKey(s)) return undefined;
-    if (cur === null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, s)) return undefined;
+    if (pc4CfgDangerKey(s)) return undefined;
+    if (cur === null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, s)) { ok = false; break; }
     cur = cur[s];
   }
-  return cur;
+  if (ok) return cur;
+  if (seg[0] === "pets" && seg.length >= 3) {
+    const m = /^pets\.(.+)\.(personaPreset|personaText|sleepPose)$/.exec(path);
+    if (m && doc.pets && typeof doc.pets === "object" && Object.prototype.hasOwnProperty.call(doc.pets, m[1])) {
+      const entry = doc.pets[m[1]];
+      if (entry && typeof entry === "object" && Object.prototype.hasOwnProperty.call(entry, m[2])) return entry[m[2]];
+    }
+  }
+  return undefined;
 }
 
 /* 意图合并（扁平点路径）：先 prev 后 next，同路径 next 覆盖（最新值胜出）、不同路径并存；
  * 危险键与非字符串键防御式丢弃（不抛错，合并照常）。返回新对象，不改入参。 */
-function zuPetCfgIntentMerge(prev, next) {
+function pc4CfgIntentMerge(prev, next) {
   const out = {};
   const add = function (src) {
     if (!src || typeof src !== "object") return;
     const keys = Object.keys(src);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
-      if (typeof k !== "string" || !k.length || zuPetCfgDangerKey(k)) continue;
+      if (typeof k !== "string" || !k.length || pc4CfgDangerKey(k)) continue;
       out[k] = src[k];
     }
   };
@@ -24260,8 +25319,8 @@ function zuPetCfgIntentMerge(prev, next) {
   return out;
 }
 
-/* 意图清理：剔除 key === prefix 或 key 以 prefix+"." 开头的条目（移除宠物/重载清理）。纯函数。 */
-function zuPetCfgIntentDropPath(intent, prefix) {
+/* 意图清理：剔除 key === prefix 或 key 以 prefix+"." 开头的条目。纯函数。 */
+function pc4CfgIntentDropPath(intent, prefix) {
   const out = {};
   if (!intent || typeof intent !== "object") return out;
   const keys = Object.keys(intent);
@@ -24274,57 +25333,228 @@ function zuPetCfgIntentDropPath(intent, prefix) {
   return out;
 }
 
-/* 与主进程 petBhvPetKeyValid 同款冻结正则（接口 §1；native:* 与库键 isPetKey 是两套）。 */
-function zuPetCfgPetKeyValid(key) {
-  return typeof key === "string" && /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/.test(key);
+/* ---------- 四预设 ---------- */
+
+/* 预设补丁（深拷贝；未知 id → null）。 */
+function pc4CfgProfilePatch(id) {
+  if (!id || !Object.prototype.hasOwnProperty.call(PC4_CFG_PROFILES, id)) return null;
+  return pc4CfgClone(PC4_CFG_PROFILES[id]);
 }
 
-/* 设置页控件元数据（B 的设置页消费；pets 动态键用 pets.*.field 通配条目）。不承载行为。 */
-var ZU_PET_CFG_UI = {
-  "primaryPetKey": { kind: "pet", section: "general", zh: "主伙伴偏好", en: "Primary pet" },
-  "work.enabled": { kind: "toggle", section: "work", zh: "工作状态联动", en: "Work status" },
-  "work.bubble": { kind: "toggle", section: "work", zh: "工作气泡", en: "Work bubble" },
-  "work.showTaskDetails": { kind: "toggle", section: "work", zh: "显示任务明细", en: "Task details" },
-  "balance.enabled": { kind: "toggle", section: "balance", zh: "余额联动", en: "Balance link" },
-  "balance.sourceMode": { kind: "enum", section: "balance", zh: "额度来源", en: "Quota source", enum: ["follow", "fixed"] },
-  "balance.fixedSourceKey": { kind: "text", section: "balance", zh: "固定来源键", en: "Fixed source key" },
-  "balance.lowThreshold": { kind: "int", section: "balance", zh: "低余额阈值（%）", en: "Low threshold (%)", min: 1, max: 95 },
-  "balance.cooldownMin": { kind: "int", section: "balance", zh: "提醒冷却（分钟）", en: "Cooldown (min)", min: 5, max: 240 },
-  "notification.enabled": { kind: "toggle", section: "notification", zh: "系统通知", en: "Notifications" },
-  "notification.whenFocused": { kind: "toggle", section: "notification", zh: "聚焦时也通知", en: "Notify when focused" },
-  "notification.completion": { kind: "toggle", section: "notification", zh: "完成通知", en: "Completion" },
-  "notification.goal": { kind: "toggle", section: "notification", zh: "Goal 通知", en: "Goal" },
-  "notification.waiting": { kind: "toggle", section: "notification", zh: "等待输入通知", en: "Waiting" },
-  "notification.error": { kind: "toggle", section: "notification", zh: "失败通知", en: "Error" },
-  "notification.exhausted": { kind: "toggle", section: "notification", zh: "额度耗尽通知", en: "Exhausted" },
-  "whisper.mode": { kind: "enum", section: "whisper", zh: "碎碎念频率", en: "Whisper mode", enum: ["quiet", "normal", "lively", "custom"] },
-  "whisper.customMin": { kind: "int", section: "whisper", zh: "自定义间隔（分钟）", en: "Custom interval (min)", min: 2, max: 120 },
-  "whisper.autoAI": { kind: "toggle", section: "whisper", zh: "AI 自动碎碎念", en: "AI whispers" },
-  "whisper.dailyMax": { kind: "int", section: "whisper", zh: "AI 每日上限", en: "AI daily max", min: 0, max: 500 },
-  "whisper.aiDream": { kind: "toggle", section: "whisper", zh: "AI 梦话", en: "AI dream talk" },
-  "weather.mode": { kind: "enum", section: "weather", zh: "天气定位方式", en: "Weather mode", enum: ["manual", "ip"] },
-  "weather.city": { kind: "text", section: "weather", zh: "城市", en: "City" },
-  "weather.lookupConsent": { kind: "toggle", section: "weather", zh: "城市查询授权", en: "Geocoding consent" },
-  "weather.ipConsent": { kind: "toggle", section: "weather", zh: "IP 定位授权", en: "IP lookup consent" },
-  "weather.chatContextConsent": { kind: "toggle", section: "weather", zh: "聊天上下文授权", en: "Chat context consent" },
-  "physics.preset": { kind: "enum", section: "physics", zh: "物理预设", en: "Physics preset", enum: ["steady", "bouncy", "playful"] },
-  "physics.enabled": { kind: "toggle", section: "physics", zh: "物理动效", en: "Physics" },
-  "physics.slingshot": { kind: "toggle", section: "physics", zh: "弹弓", en: "Slingshot" },
-  "physics.collide": { kind: "toggle", section: "physics", zh: "碰撞", en: "Collisions" },
-  "physics.freeThrow": { kind: "toggle", section: "physics", zh: "自由放置甩抛", en: "Free-place throw" },
-  "physics.freeGravity": { kind: "toggle", section: "physics", zh: "自由放置重力", en: "Free-place gravity" },
-  "sleep.dreamEnabled": { kind: "toggle", section: "sleep", zh: "梦话", en: "Dream talk" },
-  "sleep.dreamMin": { kind: "int", section: "sleep", zh: "梦话最短间隔（分钟）", en: "Dream min (min)", min: 5, max: 120 },
-  "sleep.dreamMax": { kind: "int", section: "sleep", zh: "梦话最长间隔（分钟）", en: "Dream max (min)", min: 10, max: 180 },
-  "sleep.poseSet": { kind: "enum", section: "sleep", zh: "睡姿", en: "Sleep pose", enum: ["random", "crouch", "prone"] },
-  "chat.mode": { kind: "enum", section: "chat", zh: "聊天模型来源", en: "Chat model", enum: ["follow", "fixed"] },
-  "chat.providerId": { kind: "text", section: "chat", zh: "固定供应商", en: "Fixed provider" },
-  "chat.modelId": { kind: "text", section: "chat", zh: "固定模型", en: "Fixed model" },
-  "chat.historyRounds": { kind: "int", section: "chat", zh: "历史轮数", en: "History rounds", min: 0, max: 20 },
-  "chat.outputLimit": { kind: "int", section: "chat", zh: "输出上限（token）", en: "Output limit", min: 64, max: 1024 },
-  "pets.*.persona": { kind: "text", section: "pets", zh: "人设", en: "Persona" },
-  "pets.*.sleepSetId": { kind: "enum", section: "pets", zh: "睡姿包", en: "Sleep set", enum: ["default", "crouch", "prone"] },
+/* 选中态推导（D5：按精确字段推导，不存 profile ID）：预设补丁的每个字段都与 doc 现值相等
+ * （对象值 JSON 比较才算相等）→ 该预设；全都不匹配 → "custom"。 */
+function pc4CfgProfileMatch(doc) {
+  for (var i = 0; i < PC4_CFG_PROFILE_ORDER.length; i++) {
+    var id = PC4_CFG_PROFILE_ORDER[i];
+    var patch = PC4_CFG_PROFILES[id];
+    var keys = Object.keys(patch);
+    var hit = true;
+    for (var j = 0; j < keys.length; j++) {
+      var want = patch[keys[j]];
+      var got = pc4CfgPathGet(doc, keys[j]);
+      if (got === undefined || JSON.stringify(got) !== JSON.stringify(want)) { hit = false; break; }
+    }
+    if (hit) return id;
+  }
+  return "custom";
+}
+
+/* ---------- 控件元数据（bounds/enum 镜像 schema；UI 据此渲染，不承载校验裁决） ---------- */
+
+var PC4_CFG_FIELDS = {
+  "companion.idleMode": { kind: "enum", enum: ["off", "normal", "lively", "custom"], zh: "闲聊", en: "Idle chat" },
+  "companion.customMin": { kind: "int", min: 2, max: 120, zh: "自定义间隔（分钟）", en: "Custom interval (min)" },
+  "companion.workMode": { kind: "enum", enum: ["chatty", "quiet", "status", "animation", "off"], zh: "工作模式", en: "Work mode" },
+  "companion.memeMode": { kind: "enum", enum: ["enabled", "manual", "off"], zh: "梗模式", en: "Meme mode" },
+  "privacy.localTaskText": { kind: "bool", zh: "任务文本本地分类授权", en: "Local task text consent" },
+  "care.enabled": { kind: "bool", zh: "关怀总开关", en: "Care master switch" },
+  "care.sedentary": { kind: "bool", zh: "久坐提醒", en: "Sedentary nudge" },
+  "care.stalled": { kind: "bool", zh: "卡住安抚", en: "Stalled nudge" },
+  "care.returnGreeting": { kind: "bool", zh: "回归问候", en: "Return greeting" },
+  "care.lateNight": { kind: "bool", zh: "深夜例外", en: "Late-night exception" },
+  "quietHours.enabled": { kind: "bool", zh: "免打扰", en: "Do not disturb" },
+  "quietHours.start": { kind: "hm", zh: "开始", en: "Start" },
+  "quietHours.end": { kind: "hm", zh: "结束", en: "End" },
+  "sleep.autoDoze": { kind: "bool", zh: "自动打盹", en: "Auto doze" },
+  "sleep.dreamMode": { kind: "enum", enum: ["off", "normal", "low"], zh: "梦话", en: "Dream talk" },
+  "sleep.defaultPose": { kind: "enum", enum: ["random", "crouch", "prone"], zh: "默认睡姿", en: "Default sleep pose" },
+  "appearance.placement": { kind: "enum", enum: ["composer", "free"], zh: "停放位置", en: "Placement" },
+  "appearance.scalePercent": { kind: "int", min: 50, max: 150, zh: "尺寸（%）", en: "Scale (%)" },
+  "environment.dayNight": { kind: "bool", zh: "昼夜像素摆件", en: "Day/night prop" },
+  "environment.weather.consent": { kind: "bool", zh: "天气查询授权", en: "Weather consent" },
+  "environment.weather.refreshMode": { kind: "enum", enum: ["manual", "auto"], zh: "刷新方式", en: "Refresh" },
+  "environment.weather.effectScope": { kind: "enum", enum: ["off", "local", "window"], zh: "效果范围", en: "Effect scope" },
+  "environment.weather.chatContextConsent": { kind: "bool", zh: "聊天附带天气", en: "Weather in chat context" },
+  "interaction.hoverFeedback": { kind: "bool", zh: "悬停打招呼", en: "Hover greeting" },
+  "interaction.lookAround": { kind: "bool", zh: "环视", en: "Look around" },
+  "interaction.lookRadius": { kind: "int", min: 100, max: 500, zh: "环视半径（px）", en: "Look radius (px)" },
+  "interaction.physicsPreset": { kind: "enum", enum: ["off", "steady", "bouncy", "playful"], zh: "物理预设", en: "Physics preset" },
+  "interaction.slingshot": { kind: "bool", zh: "弹弓甩出", en: "Slingshot" },
+  "interaction.collide": { kind: "bool", zh: "伙伴间碰撞", en: "Collisions" },
+  "interaction.freeThrow": { kind: "bool", zh: "自由停放甩抛", en: "Free-mode throw" },
+  "interaction.freeGravity": { kind: "bool", zh: "自由停放重力", en: "Free-mode gravity" },
+  "chat.mode": { kind: "enum", enum: ["local", "follow", "fixed"], zh: "聊天模型来源", en: "Chat model source" },
+  "chat.providerId": { kind: "text", zh: "固定供应商", en: "Fixed provider" },
+  "chat.modelId": { kind: "text", zh: "固定模型", en: "Fixed model" },
+  "chat.historyRounds": { kind: "int", min: 0, max: 20, zh: "携带历史轮数", en: "History rounds" },
+  "chat.outputLimit": { kind: "int", min: 64, max: 1024, zh: "输出限长（token）", en: "Output limit (tokens)" },
+  "chat.dailyLimit": { kind: "int", min: 0, max: 500, zh: "AI 每日预算（次）", en: "AI daily budget" },
+  "roster.primaryPetKey": { kind: "petkey", zh: "主伙伴", en: "Primary pet" },
+  "balance.enabled": { kind: "bool", zh: "额度提醒", en: "Balance alerts" },
+  "balance.sourceMode": { kind: "enum", enum: ["follow", "fixed"], zh: "额度来源", en: "Quota source" },
+  "balance.fixedSourceKey": { kind: "text", zh: "固定来源键", en: "Fixed source key" },
+  "balance.lowThreshold": { kind: "int", min: 1, max: 95, zh: "低余额阈值（%）", en: "Low threshold (%)" },
+  "balance.cooldownMin": { kind: "int", min: 5, max: 240, zh: "提醒冷却（分钟）", en: "Cooldown (min)" },
+  "notifications.enabled": { kind: "bool", zh: "系统通知", en: "System notifications" },
+  "notifications.whenFocused": { kind: "bool", zh: "聚焦时也通知", en: "Notify when focused" },
+  "notifications.completion": { kind: "bool", zh: "完成", en: "Completion" },
+  "notifications.goal": { kind: "bool", zh: "Goal 状态", en: "Goal" },
+  "notifications.waiting": { kind: "bool", zh: "等待确认", en: "Waiting" },
+  "notifications.error": { kind: "bool", zh: "出错", en: "Error" },
+  "notifications.exhausted": { kind: "bool", zh: "额度耗尽", en: "Quota exhausted" },
+  "pets.*.personaPreset": { kind: "enum", enum: ["default", "worker", "tech", "gentle", "playful", "calm"], zh: "人格预设", en: "Persona preset" },
+  "pets.*.personaText": { kind: "text", max: 2000, zh: "自由 AI 人设", en: "Free-form persona" },
+  "pets.*.sleepPose": { kind: "enum", enum: ["inherit", "crouch", "prone"], zh: "睡姿", en: "Sleep pose" },
 };
+function pc4CfgFieldSpec(path) {
+  if (typeof path !== "string" || !path.length) return null;
+  if (Object.prototype.hasOwnProperty.call(PC4_CFG_FIELDS, path)) return PC4_CFG_FIELDS[path];
+  /* pets.<key>.<field> 通配条目（身份键里的 - . _ 不影响三段结构） */
+  var m = /^pets\.[^.]+\.(personaPreset|personaText|sleepPose)$/.exec(path);
+  if (m) return PC4_CFG_FIELDS["pets.*." + m[1]];
+  return null;
+}
+
+/* ---------- 草稿（权威文档 + 意图层） ---------- */
+
+function pc4CfgDraftCreate(doc) {
+  var d = pc4CfgClone(doc == null ? PC4_CFG_DEFAULTS : doc);
+  return { doc: d, revision: d && typeof d.revision === "number" ? d.revision : 0, intent: {} };
+}
+
+/* 采纳权威文档（get 回执 / push / 冲突回执）：doc 与 revision 换新，意图保留——
+ * 草稿 dirty 时 push 只更新非编辑字段（用户编辑中的路径继续按意图生效）。 */
+function pc4CfgDraftAdopt(draft, doc) {
+  if (!draft || !doc || typeof doc !== "object") return draft;
+  draft.doc = pc4CfgClone(doc);
+  draft.revision = typeof doc.revision === "number" ? doc.revision : draft.revision;
+  return draft;
+}
+
+function pc4CfgDraftApply(draft, path, value) {
+  if (!draft || typeof path !== "string" || !path.length) return false;
+  const segs = path.split(".");
+  for (let i = 0; i < segs.length; i++) {
+    if (pc4CfgDangerKey(segs[i])) return false;   /* 危险段（__proto__/constructor/prototype）逐段拒 */
+  }
+  const one = {};
+  one[path] = value === undefined ? null : value;
+  draft.intent = pc4CfgIntentMerge(draft.intent, one);
+  return true;
+}
+
+/* 草稿生效值：意图有该路径用意图，否则读权威文档。 */
+function pc4CfgDraftValue(draft, path) {
+  if (!draft) return undefined;
+  if (draft.intent && Object.prototype.hasOwnProperty.call(draft.intent, path)) return draft.intent[path];
+  return pc4CfgPathGet(draft.doc, path);
+}
+
+/* 与权威文档逐条 JSON 比较（数组/对象深等）；意图值等于现值就不进 patch。 */
+function pc4CfgDraftPatch(draft) {
+  var out = {};
+  if (!draft || !draft.intent) return out;
+  var keys = Object.keys(draft.intent);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (pc4CfgDangerKey(k)) continue;
+    var want = draft.intent[k];
+    var got = pc4CfgPathGet(draft.doc, k);
+    if (JSON.stringify(got) === JSON.stringify(want)) continue;
+    out[k] = want;
+  }
+  return out;
+}
+
+function pc4CfgDraftDirty(draft) {
+  return draft && draft.intent ? Object.keys(pc4CfgDraftPatch(draft)).length : 0;
+}
+
+function pc4CfgDraftDropKeys(draft, keys) {
+  if (!draft || !draft.intent || !Array.isArray(keys)) return;
+  var cur = draft.intent;
+  for (var i = 0; i < keys.length; i++) {
+    if (typeof keys[i] !== "string" || !keys[i].length) continue;
+    cur = pc4CfgIntentDropPath(cur, keys[i]);   /* 整项 + 子路径一起剔（pets.<key> 拒了就全剔） */
+  }
+  draft.intent = cur;
+}
+
+/* ---------- CAS 提交管道 ---------- */
+
+/* 默认 API（冻结接缝，05-pet-client 的包装器）：缺席 → null（UI 显「需更新主进程」）。 */
+function pc4CfgDefaultApi() {
+  if (typeof zuPetClient === "undefined" || !zuPetClient) return null;
+  if (typeof zuPetClient.pc4Patch !== "function" || typeof zuPetClient.pc4Get !== "function") return null;
+  return { get: zuPetClient.pc4Get, patch: zuPetClient.pc4Patch };
+}
+
+/* 拉权威文档：api.get(done) → 成功 {ok:true,doc} 采纳；其余透传（调用方决定提示）。 */
+function pc4CfgFetch(api, done) {
+  var a = api || pc4CfgDefaultApi();
+  if (!a || typeof a.get !== "function") { done({ ok: false, error: "unavailable", restartRequired: false }); return; }
+  a.get(function (res) {
+    done(res && typeof res === "object" ? res : { ok: false, error: "unavailable" });
+  });
+}
+
+/* 草稿 → patch → CAS 提交。回执分类：
+ * - {ok:true,doc}：采纳权威文档、清已生效意图 → done({ok:true,doc,noop?})
+ * - {ok:false,error:"revision_conflict",doc}：采纳权威文档（意图保留），带新 revision 自动重试
+ *   一次；再冲突 → done({ok:false,error:"revision_conflict",doc,retried:true})（UI 提示重试并回填权威值）
+ * - {ok:false,error:"invalid",path,invalidKeys?}：从意图剔除非法键（整项+子路径）、采纳随附
+ *   权威文档 → done({ok:false,error:"invalid",path,invalidKeys,doc})
+ * - 协议不匹配 {ok:false,error:"protocol_mismatch",restartRequired:true}：原样透传，不重试。
+ * done 一律带 doc（权威或最新草稿底稿），UI 保存失败时回显权威数据。 */
+function pc4CfgSubmit(draft, api, done, _retried) {
+  var a = api || pc4CfgDefaultApi();
+  if (!a || typeof a.patch !== "function") {
+    done({ ok: false, error: "unavailable", restartRequired: false, doc: draft ? draft.doc : null });
+    return;
+  }
+  var patch = pc4CfgDraftPatch(draft);
+  var keys = Object.keys(patch);
+  if (!keys.length) { done({ ok: true, doc: draft.doc, noop: true }); return; }
+  a.patch(draft.revision, patch, function (res) {
+    res = res && typeof res === "object" ? res : { ok: false, error: "bad-reply" };
+    if (res.ok === true && res.doc && typeof res.doc === "object") {
+      pc4CfgDraftAdopt(draft, res.doc);
+      done({ ok: true, doc: draft.doc, applied: keys.length });
+      return;
+    }
+    var err = typeof res.error === "string" ? res.error : "unavailable";
+    if (err === "revision_conflict") {
+      if (res.doc && typeof res.doc === "object") pc4CfgDraftAdopt(draft, res.doc);
+      if (!_retried) { pc4CfgSubmit(draft, api, done, true); return; }
+      done({ ok: false, error: "revision_conflict", retried: true, doc: draft.doc });
+      return;
+    }
+    if (err === "invalid") {
+      var bad = Array.isArray(res.invalidKeys) && res.invalidKeys.length
+        ? res.invalidKeys.filter(function (k) { return typeof k === "string" && k.length; })
+        : [typeof res.path === "string" && res.path ? res.path : "patch"];
+      pc4CfgDraftDropKeys(draft, bad);
+      if (res.doc && typeof res.doc === "object") pc4CfgDraftAdopt(draft, res.doc);
+      done({ ok: false, error: "invalid", path: bad[0], invalidKeys: bad, doc: draft.doc });
+      return;
+    }
+    done({
+      ok: false, error: err,
+      restartRequired: res.restartRequired === true,
+      doc: res.doc && typeof res.doc === "object" ? res.doc : draft.doc,
+    });
+  });
+}
 /* PC4 语料数据分片 · 由 scripts/build_corpus.py 从 docs/pc4/corpus.json 生成，勿手改。
  * 紧凑行格式：[id, category, subtype, zh, en, topics[], personas[], tone, weight]；
  * 双端同源（主进程副本见 src/pet/16-corpus-data.cjs），唯一源校验在构建器内。 */
@@ -24700,10 +25930,16 @@ var ZU_PC4_CORPUS = (function () {
     };
   })();
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境纯逻辑（specs/smart-pet-env-chat.md §5.1，F）
+ * ZCode Pet 4.0 Beta · 环境纯逻辑（D4 specs/04-weather-environment.md，PC4 Beta 重建）
  * 顶层零副作用：只允许 var/function 声明与纯数据。跨分片引用只在调用时解析。
- * WMO 码表 zh/en 文案参考公开 WMO 4677 语义自行撰写（dsh wmo-code.ts 只作对齐核对，
- * MIT pin bea9f734，未逐条复制）；图标用纯文本字符（无内联 SVG，不进 ZU_ICONS）。
+ *
+ * 与 V1（specs/smart-pet-env-chat.md）的差异：IP 定位视图/字段全部删除（渲染端不再解析
+ * Open-Meteo forecast/geocode 原始响应——归一化唯一归主进程 12-env-service，本文件只做
+ * 「服务快照 → 展示/判定」的纯函数）；新增 placeEpoch 比对、快照新鲜度（now<expiresAt 且
+ * 非 stale 才算 fresh；过期是「历史天气/已过期」语义标志）、七类 FX 只读映射表（逐字镜像
+ * contracts/semantic-registry.json 的 weatherPriority，与主进程 PC4_WEATHER_FX_CLASSES
+ * 同表）、effectScope 资格纯函数与工作降档判定（busy→低强度档）及冻结渲染预算常量。
+ * WMO 码表 zh/en 文案沿用 V1 自行撰写版本；图标用纯文本字符（无内联 SVG，不进 ZU_ICONS）。
  * ------------------------------------------------------------------------- */
 
 /* 28 个已知 WMO 码 → {zh, en, glyph}；表外码显示「未知天气」。glyph 是纯文本字符。 */
@@ -24738,6 +25974,34 @@ var ZU_PET_ENV_WMO = {
   99: { zh: "强雷阵雨伴冰雹", en: "Severe thunderstorm with hail", glyph: "⛈" }
 };
 
+/* 七类 FX 只读映射（contracts/semantic-registry.json weatherPriority 逐字镜像；数组顺序=
+ * 优先级。heat/wind 无高优先级：仅当前面各类都不命中且字段为有效有限数时才判定；
+ * 其余代码与缺值一律 → null 氛围类，不推断、null 不转 0）。 */
+var ZU_PC4_WEATHER_FX = [
+  { id: "thunder", codes: [95, 96, 99] },
+  { id: "snow", codes: [71, 73, 75, 77, 85, 86] },
+  { id: "rain", codes: [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82] },
+  { id: "frost", codes: [48] },
+  { id: "fog", codes: [45] },
+  { id: "heat", codes: [], minTempC: 35 },
+  { id: "wind", codes: [], minWindKph: 40 }
+];
+
+/* 冻结渲染预算（CONTRACT_LOCK §6）：帧率空闲 30fps/工作 15fps；粒子 local≤24/window≤64、
+ * 工作≤1/3；DPR≤2、backing pixels≤2M；连续长帧降静态、稳定 30s 迟滞恢复（防振荡）。 */
+var ZU_PC4_ENV_BUDGET = {
+  fpsIdle: 30,
+  fpsWork: 15,
+  particlesLocal: 24,
+  particlesWindow: 64,
+  workScale: 1 / 3,
+  dprMax: 2,
+  backingPixelsMax: 2000000,
+  longFrameMs: 50,
+  longFrameStreak: 3,
+  staticRecoverMs: 30000
+};
+
 function zuPetEnvWmoInfo(code, lang) {
   var hit = typeof code === "number" && Object.prototype.hasOwnProperty.call(ZU_PET_ENV_WMO, code) ? ZU_PET_ENV_WMO[code] : null;
   if (!hit) return { zh: "未知天气", en: "Unknown", glyph: "☁" };
@@ -24749,54 +26013,65 @@ function zuPetEnvNumIn(v, lo, hi) {
   return v;
 }
 
-/* Open-Meteo forecast 响应 → 视图（严格校验；缺字段=null，不用 0 冒充；整块缺失=null）。
- * place = {city, admin1, country, countryCode}；fetchedAt 毫秒。 */
-function zuPetEnvViewFromOpenMeteo(json, place, fetchedAt) {
-  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
-  var cur = json.current && typeof json.current === "object" && !Array.isArray(json.current) ? json.current : null;
-  if (!cur) return null;
-  var wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) && cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
-  var oa = typeof cur.time === "string" && cur.time && !isNaN(Date.parse(cur.time)) ? cur.time : null;
-  var p = place && typeof place === "object" && !Array.isArray(place) ? place : {};
-  return {
-    city: typeof p.city === "string" && p.city ? p.city : null,
-    admin1: typeof p.admin1 === "string" && p.admin1 ? p.admin1 : null,
-    country: typeof p.country === "string" && p.country ? p.country : null,
-    countryCode: typeof p.countryCode === "string" && p.countryCode ? p.countryCode : null,
-    temperatureC: zuPetEnvNumIn(cur.temperature_2m, -90, 60),
-    apparentC: zuPetEnvNumIn(cur.apparent_temperature, -90, 60),
-    humidityPercent: zuPetEnvNumIn(cur.relative_humidity_2m, 0, 100),
-    windKph: zuPetEnvNumIn(cur.wind_speed_10m, 0, 500),
-    weatherCode: wc,
-    observedAt: oa,
-    timezone: typeof json.timezone === "string" && json.timezone ? json.timezone : null,
-    fetchedAt: typeof fetchedAt === "number" && isFinite(fetchedAt) ? fetchedAt : 0,
-    stale: false
-  };
+/* 七类判定：weatherCode 须为 0..99 整数；heat 温度/体感、wind 风速只在字段为有效有限数时
+ * 判定（≥minC / ≥minKph）。顺序即优先级；无命中返回 null（不推断氛围类）。 */
+function zuPetEnvFxCategory(view) {
+  if (!view || typeof view !== "object") return null;
+  var code = typeof view.weatherCode === "number" && Number.isInteger(view.weatherCode) &&
+    view.weatherCode >= 0 && view.weatherCode <= 99 ? view.weatherCode : null;
+  for (var i = 0; i < ZU_PC4_WEATHER_FX.length; i++) {
+    var c = ZU_PC4_WEATHER_FX[i];
+    if (c.codes.length) {
+      if (code !== null && c.codes.indexOf(code) >= 0) return c.id;
+    } else if (c.id === "heat") {
+      var t = typeof view.temperatureC === "number" && isFinite(view.temperatureC) ? view.temperatureC : null;
+      var a = typeof view.apparentC === "number" && isFinite(view.apparentC) ? view.apparentC : null;
+      if ((t !== null && t >= c.minTempC) || (a !== null && a >= c.minTempC)) return c.id;
+    } else if (c.id === "wind") {
+      var w = typeof view.windKph === "number" && isFinite(view.windKph) ? view.windKph : null;
+      if (w !== null && w >= c.minWindKph) return c.id;
+    }
+  }
+  return null;
 }
 
-/* 对服务端送来的视图做防御性再校验（形状不对/越界 → 对应字段置 null）。 */
-function zuPetEnvValidateView(view, nowMs) {
-  if (!view || typeof view !== "object" || Array.isArray(view)) return null;
-  var v = {
-    city: typeof view.city === "string" && view.city ? view.city : null,
-    admin1: typeof view.admin1 === "string" && view.admin1 ? view.admin1 : null,
-    country: typeof view.country === "string" && view.country ? view.country : null,
-    countryCode: typeof view.countryCode === "string" && view.countryCode ? view.countryCode : null,
-    temperatureC: zuPetEnvNumIn(view.temperatureC, -90, 60),
-    apparentC: zuPetEnvNumIn(view.apparentC, -90, 60),
-    humidityPercent: zuPetEnvNumIn(view.humidityPercent, 0, 100),
-    windKph: zuPetEnvNumIn(view.windKph, 0, 500),
-    weatherCode: typeof view.weatherCode === "number" && Number.isInteger(view.weatherCode) && view.weatherCode >= 0 && view.weatherCode <= 99 ? view.weatherCode : null,
-    observedAt: typeof view.observedAt === "string" && view.observedAt && !isNaN(Date.parse(view.observedAt)) ? view.observedAt : null,
-    timezone: typeof view.timezone === "string" && view.timezone ? view.timezone : null,
-    fetchedAt: typeof view.fetchedAt === "number" && isFinite(view.fetchedAt) ? view.fetchedAt : 0,
-    stale: view.stale === true
-  };
-  return v;
+/* 快照新鲜度：形状合法 + now < expiresAt + stale !== true 才算 fresh。
+ * fresh = "fresh"；形状/时间非法 = "invalid"；过期 = "expired"（历史天气语义，仍可展示）。 */
+function zuPetEnvFreshness(view, nowMs) {
+  if (!view || typeof view !== "object" || Array.isArray(view)) return "invalid";
+  if (typeof view.expiresAt !== "number" || !isFinite(view.expiresAt) || view.expiresAt <= 0) return "invalid";
+  if (typeof nowMs !== "number" || !isFinite(nowMs)) return "invalid";
+  if (view.stale === true) return "expired";
+  return nowMs < view.expiresAt ? "fresh" : "expired";
 }
 
-/* 城市名归一（与服务端同规则）：小写、去空白、去一个「市/县/区/旗」后缀（去后不足 2 码点保留原名）。 */
+function zuPetEnvIsFresh(view, nowMs) {
+  return zuPetEnvFreshness(view, nowMs) === "fresh";
+}
+
+/* placeEpoch 比对：视图代际与当前配置代际一致才算当前城市（旧的=别的城市，整体不展示）。 */
+function zuPetEnvEpochMatches(view, placeEpoch) {
+  return !!(view && typeof view === "object" &&
+    typeof view.placeEpoch === "number" && isFinite(view.placeEpoch) &&
+    typeof placeEpoch === "number" && isFinite(placeEpoch) &&
+    view.placeEpoch === placeEpoch);
+}
+
+/* effectScope 渲染资格（纯函数）：scope 只有 "local"|"window" 允许天气层；"off"（或其他值）
+ * 拒绝。且要求代际一致 + 快照新鲜——过期快照不驱动特效（历史天气只进卡片文案）。 */
+function zuPetEnvScopeAllows(scope, view, nowMs, placeEpoch) {
+  if (scope !== "local" && scope !== "window") return false;
+  if (!zuPetEnvEpochMatches(view, placeEpoch)) return false;
+  return zuPetEnvIsFresh(view, nowMs);
+}
+
+/* 工作降档：busy → "work"（低强度档：15fps、粒子 ≤1/3），否则 "idle"。 */
+function zuPetEnvWorkTier(busy) {
+  return busy === true ? "work" : "idle";
+}
+
+/* 城市名归一（与主进程 pc4WeatherNormCity 同规则）：小写、去空白、去一个「市/县/区/旗」
+ * 后缀（去后不足 2 码点保留原名）。只作显示归一，不作地点身份（身份=placeId）。 */
 function zuPetEnvNormCity(s) {
   var t = String(s || "").trim().toLowerCase().replace(/\s+/g, "");
   var stripped = t.replace(/(市|县|区|旗)$/, "");
@@ -24804,42 +26079,35 @@ function zuPetEnvNormCity(s) {
   return t;
 }
 
-function zuPetEnvCandidates(json) {
-  var raw = json && typeof json === "object" && Array.isArray(json.results) ? json.results : [];
-  var out = [];
-  for (var i = 0; i < raw.length && out.length < 5; i++) {
-    var r = raw[i];
-    if (!r || typeof r !== "object") continue;
-    var name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : null;
-    var lat = zuPetEnvNumIn(r.latitude, -90, 90);
-    var lon = zuPetEnvNumIn(r.longitude, -180, 180);
-    if (!name || lat === null || lon === null) continue;
-    out.push({
-      name: name,
-      admin1: typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null,
-      country: typeof r.country === "string" ? r.country : null,
-      countryCode: typeof r.country_code === "string" ? r.country_code.toUpperCase() : null,
-      latitude: lat, longitude: lon
-    });
-  }
-  return out;
+/* 对服务端送来的快照做防御性再校验并重建白名单对象（多余字段——含 latitude/longitude——
+ * 一律丢弃；形状不对/越界 → 对应字段置 null；null/undefined 不转 0）。 */
+function zuPetEnvValidateView(view, nowMs) {
+  if (!view || typeof view !== "object" || Array.isArray(view)) return null;
+  var num = function (v, lo, hi) {
+    return typeof v === "number" && isFinite(v) && v >= lo && v <= hi ? v : null;
+  };
+  return {
+    placeId: typeof view.placeId === "string" && view.placeId ? view.placeId : null,
+    label: typeof view.label === "string" && view.label ? view.label : null,
+    city: typeof view.city === "string" && view.city ? view.city : null,
+    admin1: typeof view.admin1 === "string" && view.admin1 ? view.admin1 : null,
+    country: typeof view.country === "string" && view.country ? view.country : null,
+    countryCode: typeof view.countryCode === "string" && /^[A-Z]{2}$/.test(view.countryCode) ? view.countryCode : null,
+    weatherCode: num(view.weatherCode, 0, 99) !== null && typeof view.weatherCode === "number" && Number.isInteger(view.weatherCode) ? view.weatherCode : null,
+    temperatureC: num(view.temperatureC, -90, 60),
+    apparentC: num(view.apparentC, -90, 60),
+    humidityPercent: num(view.humidityPercent, 0, 100),
+    windKph: num(view.windKph, 0, 500),
+    observedAt: typeof view.observedAt === "string" && view.observedAt && !isNaN(Date.parse(view.observedAt)) ? view.observedAt : null,
+    fetchedAt: typeof view.fetchedAt === "number" && isFinite(view.fetchedAt) && view.fetchedAt > 0 ? view.fetchedAt : 0,
+    expiresAt: typeof view.expiresAt === "number" && isFinite(view.expiresAt) && view.expiresAt > 0 ? view.expiresAt : 0,
+    stale: view.stale === true,
+    timezone: typeof view.timezone === "string" && view.timezone ? view.timezone : null,
+    placeEpoch: typeof view.placeEpoch === "number" && isFinite(view.placeEpoch) ? view.placeEpoch : null
+  };
 }
 
-/* 严格同名 + 国家匹配：恰一条命中返回该候选；否则 null（调用方显示 candidates，不盲取第一项）。 */
-function zuPetEnvPickCandidate(cands, city, country) {
-  var norm = zuPetEnvNormCity(city);
-  var wantCountry = typeof country === "string" && country ? country.toUpperCase() : null;
-  var hit = null, hits = 0;
-  for (var i = 0; i < cands.length; i++) {
-    var c = cands[i];
-    if (zuPetEnvNormCity(c.name) !== norm) continue;
-    if (wantCountry && c.countryCode !== wantCountry) continue;
-    hit = c; hits++;
-  }
-  return hits === 1 ? hit : null;
-}
-
-/* 本地晴雨建议：只描述当下，不预测未来（规格 §2.4）。返回最多 2 条（lang="en" 取英文）。 */
+/* 本地晴雨建议：只描述当下，不预测未来。返回最多 2 条（lang="en" 取英文）。 */
 function zuPetEnvAdvice(view, lang) {
   var en = lang === "en";
   var out = [];
@@ -24867,10 +26135,14 @@ function zuPetEnvAdvice(view, lang) {
 function zuPetEnvStatusText(state, lang) {
   var en = lang === "en";
   var M = {
-    idle: ["未查询。首次使用请先阅读数据说明并选择定位方式。", "Not queried yet. Read the data notice and pick a location mode first."],
+    idle: ["未查询。选择城市并授权后才会联网查询天气。", "Not queried yet. Weather is queried only after you pick a city and consent."],
     loading: ["查询中…", "Querying…"],
     consent: ["需要先勾选同意才会联网查询。", "Consent is required before any network query."],
     no_city: ["请先填写城市名。", "Enter a city first."],
+    no_place: ["请先选择一个城市。", "Pick a city first."],
+    unknown_place: ["该候选已失效，请重新搜索选择。", "That candidate is stale — search again."],
+    place_gone: ["之前选的地点已不在候选里，请重新搜索选择。", "The chosen place is no longer listed — search again."],
+    backoff: ["查询太频繁，稍后再试。", "Too frequent — try again shortly."],
     not_found: ["本次未查到。", "Nothing found this time."],
     ambiguous: ["有多个同名地点，请选择一个候选。", "Multiple places share this name — pick a candidate."],
     busy: ["查询太频繁，稍后再试。", "Too frequent — try again shortly."],
@@ -24879,15 +26151,16 @@ function zuPetEnvStatusText(state, lang) {
     network: ["网络不可用，本次未查到。", "Network unavailable — nothing found this time."],
     unavailable: ["天气服务暂时不可用，本次未查到。", "Weather service unavailable — nothing found this time."],
     cancelled: ["已取消。", "Cancelled."],
-    stale: ["显示的是上次结果（已过期）。", "Showing the last result (expired)."],
+    stale: ["显示的是历史天气（已过期）。", "Showing the last result (expired)."],
     ok: ["已更新。", "Updated."]
   };
   var hit = M[state] || M.idle;
   return en ? hit[1] : hit[0];
 }
 
-/* 天气卡文本（气泡/卡片用；缺失项显示「未知」；en 取英文；归因恒附加）。 */
-function zuPetEnvCardLines(view, lang, source) {
+/* 天气卡文本（气泡/卡片用；缺失项显示「未知」；en 取英文；过期标注；署名恒附加——
+ * 该行与 05-pet-env-ui 的去重过滤共用同一字符串，勿改写措辞）。 */
+function zuPetEnvCardLines(view, lang) {
   var en = lang === "en";
   if (!view || typeof view !== "object") return [en ? "Weather: nothing found this time." : "天气：本次未查到。"];
   var unknown = en ? "unknown" : "未知";
@@ -24895,11 +26168,11 @@ function zuPetEnvCardLines(view, lang, source) {
   if (view.admin1 && view.admin1 !== view.city) title += " · " + view.admin1;
   if (view.country) title += " · " + view.country;
   var wmo = zuPetEnvWmoInfo(view.weatherCode, lang);
-  var lines = [wmo.glyph + " " + title + " — " + (view.weatherCode !== null ? (en ? wmo.en : wmo.zh) : unknown)];
-  lines.push((en ? "Temp " : "气温 ") + (view.temperatureC !== null ? Math.round(view.temperatureC) + "°C" : unknown) +
-    (en ? " · Feels " : " · 体感 ") + (view.apparentC !== null ? Math.round(view.apparentC) + "°C" : unknown) +
-    (en ? " · Humidity " : " · 湿度 ") + (view.humidityPercent !== null ? Math.round(view.humidityPercent) + "%" : unknown) +
-    (en ? " · Wind " : " · 风速 ") + (view.windKph !== null ? Math.round(view.windKph) + "km/h" : unknown));
+  var lines = [wmo.glyph + " " + title + " — " + (view.weatherCode !== null && view.weatherCode !== undefined ? (en ? wmo.en : wmo.zh) : unknown)];
+  lines.push((en ? "Temp " : "气温 ") + (view.temperatureC !== null && view.temperatureC !== undefined ? Math.round(view.temperatureC) + "°C" : unknown) +
+    (en ? " · Feels " : " · 体感 ") + (view.apparentC !== null && view.apparentC !== undefined ? Math.round(view.apparentC) + "°C" : unknown) +
+    (en ? " · Humidity " : " · 湿度 ") + (view.humidityPercent !== null && view.humidityPercent !== undefined ? Math.round(view.humidityPercent) + "%" : unknown) +
+    (en ? " · Wind " : " · 风速 ") + (view.windKph !== null && view.windKph !== undefined ? Math.round(view.windKph) + "km/h" : unknown));
   var stamp = null;
   if (view.observedAt) {
     var d = new Date(view.observedAt);
@@ -24908,465 +26181,1680 @@ function zuPetEnvCardLines(view, lang, source) {
       stamp = p2(d.getHours()) + ":" + p2(d.getMinutes());
     }
   }
-  lines.push((en ? "Observed " : "观测 ") + (stamp || unknown) + (view.stale ? (en ? " (expired)" : "（已过期）") : "") +
-    (source === "ip" ? (en ? " · IP-based rough estimate (VPN may skew it)" : " · 按 IP 粗估，可能受 VPN 影响") : ""));
+  lines.push((en ? "Observed " : "观测 ") + (stamp || unknown) + (view.stale ? (en ? " (expired)" : "（已过期）") : ""));
   lines.push("Weather data by Open-Meteo.com (CC BY 4.0)");
   return lines;
 }
 
-/* 聊天上下文快照（渲染端镜像；fresh = 1 小时内且非 stale）。 */
+/* 聊天上下文快照（渲染端镜像）：新鲜（now<expiresAt 且非 stale）才给；坐标永不进入。 */
 function zuPetEnvChatContextFromView(view, nowMs) {
   if (!view || typeof view !== "object") return null;
-  if (view.stale === true) return null;
-  if (typeof view.fetchedAt !== "number" || !isFinite(view.fetchedAt) || nowMs - view.fetchedAt > 3600 * 1000) return null;
+  if (!zuPetEnvIsFresh(view, nowMs)) return null;
+  var num = function (v) { return typeof v === "number" && isFinite(v) ? v : null; };
+  var code = typeof view.weatherCode === "number" && Number.isInteger(view.weatherCode) &&
+    view.weatherCode >= 0 && view.weatherCode <= 99 ? view.weatherCode : null;
   return {
-    approxCity: typeof view.city === "string" && view.city ? view.city : null,
-    temperatureC: typeof view.temperatureC === "number" && isFinite(view.temperatureC) ? view.temperatureC : null,
-    apparentC: typeof view.apparentC === "number" && isFinite(view.apparentC) ? view.apparentC : null,
-    humidityPercent: typeof view.humidityPercent === "number" && isFinite(view.humidityPercent) ? view.humidityPercent : null,
-    windKph: typeof view.windKph === "number" && isFinite(view.windKph) ? view.windKph : null,
-    weatherCode: typeof view.weatherCode === "number" && Number.isInteger(view.weatherCode) && view.weatherCode >= 0 && view.weatherCode <= 99 ? view.weatherCode : null,
-    observedAt: typeof view.observedAt === "string" && view.observedAt && !isNaN(Date.parse(view.observedAt)) ? view.observedAt : null,
-    approximate: true
+    city: typeof view.city === "string" && view.city ? view.city : null,
+    admin1: typeof view.admin1 === "string" && view.admin1 ? view.admin1 : null,
+    countryCode: typeof view.countryCode === "string" && /^[A-Z]{2}$/.test(view.countryCode) ? view.countryCode : null,
+    temperatureC: num(view.temperatureC),
+    apparentC: num(view.apparentC),
+    humidityPercent: num(view.humidityPercent),
+    windKph: num(view.windKph),
+    weatherCode: code,
+    observedAt: typeof view.observedAt === "string" && view.observedAt && !isNaN(Date.parse(view.observedAt)) ? view.observedAt : null
   };
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境门面 zuPetEnv（specs/smart-pet-env-chat.md §5.2，F）
- * 文档级单例（模块级对象，仿 05-pet-client）。默认不发起任何查询；同意写入 sidecar
- * （经 zuPetBhv.setCfg，typeof 守卫）；请求经 zuPetClient.request（主 Agent 公开该方法，
- * 缺失 → 状态「需完全重启后可用」）。设置面板内容经 mountSettings(el) 挂（B 的分区调用）。
- * 署名 "Weather data by Open-Meteo.com"（CC BY 4.0）恒显示。顶层零副作用（只有 var/function
- * 声明与单例赋值）；全部动态文本 textContent；无定时器、无 scroll/resize 监听。
+ * ZCode Pet 4.0 Beta · 环境 Canvas 渲染器（D4 specs/04-weather-environment.md「环境渲染器」）
+ * 进程级分片，顶层零副作用（只 var/function 声明）；由持有方（05-pet-env-ui / mascot 接线）
+ * 创建并驱动：pc4CreateEnvFx(opts) → {mount, update, dispose, status}。
+ *
+ * 硬预算（冻结值，读 ZU_PC4_ENV_BUDGET，缺席时内置同值兜底）：同窗口至多 1 层（模块级槽位
+ * 登记，第二实例 mount 拒绝 layer-busy）；帧率空闲 ≤30fps / 工作 ≤15fps（rAF 自调度节流，
+ * 绝不用 setInterval）；粒子 local ≤24 / window ≤64，工作档 ≤1/3；DPR ≤2、backing pixels
+ * ≤2M；reduced-motion 恒静态（只画静态帧，永不恢复动态）；document.hidden/失焦（注入的
+ * hidden 探针或 update 传入 hidden）立即停拍——rAF 停车不空转，恢复由下一次 update/resize
+ * 拉起；scope=off、无有效快照立即清层停车。连续长帧（>50ms × 3）自动降静态，稳定 30s 迟滞
+ * 恢复（防振荡）。
+ *
+ * 安全边界：canvas 由注入的 canvasFactory 创建（生产 document.createElement("canvas")），样式
+ * position:absolute 铺满宿主容器、pointer-events:none、aria-hidden，不设 zIndex、不改窗口
+ * bounds/z-order/焦点；每帧不读布局——几何缓存，单 ResizeObserver（contentRect）+挂载时一次
+ * 量测，dispose 全清 rAF/observer/canvas/槽位。dayNight 是与天气独立的维度（本地墙钟摆件），
+ * scope=off 只禁天气层不禁合法昼夜。七类视觉按 D4 表：雨线/雪花/局部闪电图标（不闪全屏）/
+ * 斜雨/霜雾边缘晶粒/半透明局部雾/暖色细热浪/风线叶片。
+ *
+ * 不读宿主 DOM 之外的任何东西；不联网；不写配置。opts 注入 {canvasFactory, now, raf, caf,
+ * resizeObserver, hidden, dpr, rng}——测试全打桩；生产缺省取全局实现。
  * ------------------------------------------------------------------------- */
 
-var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com (CC BY 4.0)";   // Open-Meteo 署名（CC BY 4.0 要求），面板恒显示
-/* 同名地点的点选记忆（v594）：城市归一名 → "纬度,经度"。主进程的重启会丢掉它记的地点，而 sidecar 的键集是严格校验、
-   不便加键；这条只是渲染端的查询提示（授权与城市名仍在 sidecar），面板和右键菜单查询时据此带上坐标。≤16 条，超出丢最早。 */
-var ZU_PET_ENV_PICK_LS = "zusage3.petEnvPick";
-var zuPetEnvPicks = null;
+/* 单层槽位：每个 overlay 注入（=每个窗口）至多一个挂活的环境层。 */
+var PC4_ENV_FX_SLOT = { holder: null };
+
+/* 预算兜底（正常拼接时读 05-pet-env-core 的 ZU_PC4_ENV_BUDGET，两处值必须一致）。 */
+var PC4_ENV_FX_BUDGET_FALLBACK = {
+  fpsIdle: 30, fpsWork: 15,
+  particlesLocal: 24, particlesWindow: 64, workScale: 1 / 3,
+  dprMax: 2, backingPixelsMax: 2000000,
+  longFrameMs: 50, longFrameStreak: 3, staticRecoverMs: 30000
+};
+
+/* 场景调色板解析：色值只登记在 00-ui-a ZU_TOKENS.color（host:null 场景装饰色，Token 样式表按
+ * 字面量下发）；本分片零散落色值（UI 一致性棘轮），注册表缺席（隔离测试沙箱）回空串=画布沿用默认。 */
+function pc4EnvSceneCol(name) {
+  try {
+    if (typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.color) {
+      var t = ZU_TOKENS.color[name];
+      if (t && typeof t.fallback === "string") return t.fallback;
+    }
+  } catch (eT) { }
+  return "";
+}
+
+function pc4CreateEnvFx(opts) {
+  var o = opts || {};
+  var now = typeof o.now === "function" ? o.now : function () { return Date.now(); };
+  var raf = typeof o.raf === "function" ? o.raf : function (cb) { return requestAnimationFrame(cb); };
+  var caf = typeof o.caf === "function" ? o.caf : function (h) { cancelAnimationFrame(h); };
+  var makeObserver = typeof o.resizeObserver === "function"
+    ? o.resizeObserver
+    : function (cb) { return new ResizeObserver(cb); };
+  var canvasFactory = typeof o.canvasFactory === "function"
+    ? o.canvasFactory
+    : function () { return document.createElement("canvas"); };
+  var hiddenProbe = typeof o.hidden === "function"
+    ? o.hidden
+    : function () { return typeof document !== "undefined" && document.hidden === true; };
+  var dprProbe = typeof o.dpr === "function"
+    ? o.dpr
+    : function () { return typeof devicePixelRatio === "number" && isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1; };
+  var rng = typeof o.rng === "function" ? o.rng : Math.random;
+  var B = (typeof ZU_PC4_ENV_BUDGET === "object" && ZU_PC4_ENV_BUDGET) ? ZU_PC4_ENV_BUDGET : PC4_ENV_FX_BUDGET_FALLBACK;
+  var classify = typeof zuPetEnvFxCategory === "function" ? zuPetEnvFxCategory : null;
+  var freshOf = typeof zuPetEnvIsFresh === "function" ? zuPetEnvIsFresh : function (v, n) {
+    return !!(v && typeof v === "object" && typeof v.expiresAt === "number" && n < v.expiresAt && v.stale !== true);
+  };
+
+  var self = { id: "envfx" };
+  var disposed = false;
+  var mounted = false;
+  var host = null;
+  var canvas = null;
+  var ctx = null;
+  var observer = null;
+  var rafHandle = null;
+  var parkedForHidden = false;
+  var needsStaticRepaint = false;
+
+  var geo = { w: 0, h: 0, dpr: 1 };
+  var state = {
+    view: null,
+    scope: "off",
+    dayNight: false,
+    busy: false,
+    reduceMotion: false,
+    hidden: false
+  };
+  var category = null;
+  var tier = "idle";
+  var degraded = false;          // 连续长帧降级（30s 迟滞可恢复）
+  var staticPermanent = false;   // reduced-motion：恒静态、永不恢复动态
+  var degradedSince = 0;
+  var longStreak = 0;
+  var lastPaint = 0;
+  var particles = [];
+
+  /* ---------- 计划与资格 ---------- */
+
+  function weatherEligible() {
+    if (state.scope !== "local" && state.scope !== "window") return false;
+    if (!state.view || !freshOf(state.view, now())) return false;
+    return classify ? !!classify(state.view) : false;
+  }
+
+  function recomputePlan() {
+    var wx = weatherEligible();
+    category = wx && classify ? classify(state.view) : null;
+    tier = state.busy === true ? "work" : "idle";
+    return wx || state.dayNight === true;
+  }
+
+  function particleBudget() {
+    var base = state.scope === "window" ? B.particlesWindow : B.particlesLocal;
+    if (tier === "work") base = Math.floor(base * B.workScale);
+    return Math.max(0, Math.floor(base));
+  }
+
+  /* 各类粒子数（与 rebuildParticles 的构建规则一一对应，供档位变化后的重建判定）。 */
+  function expectedParticleCount(cat, want) {
+    if (!cat) return 0;
+    if (cat === "thunder") return Math.max(1, Math.floor(want / 2));
+    if (cat === "heat") return Math.min(want, 8);
+    if (cat === "frost") return Math.min(want, 16);
+    return want;   // rain/snow/wind；fog 不用粒子（静态雾层直接按几何画）
+  }
+
+  function rebuildParticles() {
+    particles = [];
+    if (!category || geo.w <= 0 || geo.h <= 0) return;
+    var n = particleBudget();
+    var i, p;
+    if (category === "rain" || category === "thunder") {
+      var count = category === "thunder" ? Math.max(1, Math.floor(n / 2)) : n;
+      for (i = 0; i < count; i++) {
+        particles.push({
+          x: rng() * geo.w, y: rng() * geo.h,
+          vy: 90 + rng() * 120, vx: 18 + rng() * 14,
+          len: 7 + rng() * 9, seed: rng()
+        });
+      }
+    } else if (category === "snow") {
+      for (i = 0; i < n; i++) {
+        particles.push({
+          x: rng() * geo.w, y: rng() * geo.h,
+          vy: 14 + rng() * 18, sway: 6 + rng() * 10, phase: rng() * 6.28,
+          r: 1 + rng() * 1.4, seed: rng()
+        });
+      }
+    } else if (category === "wind") {
+      for (i = 0; i < n; i++) {
+        particles.push({
+          x: rng() * geo.w, y: rng() * geo.h,
+          vx: 60 + rng() * 60, len: 10 + rng() * 14, leaf: rng() < 0.3, seed: rng()
+        });
+      }
+    } else if (category === "heat") {
+      for (i = 0; i < Math.min(n, 8); i++) {
+        particles.push({
+          x: geo.w * (0.15 + 0.7 * rng()), base: geo.h * (0.55 + 0.35 * rng()),
+          amp: 2 + rng() * 2, phase: rng() * 6.28, seed: rng()
+        });
+      }
+    } else if (category === "frost") {
+      /* 霜雾边缘晶粒：贴边静态小晶粒，区别于普通雪（不下落） */
+      for (i = 0; i < Math.min(n, 16); i++) {
+        var edge = rng();
+        var m = 14;
+        var x = edge < 0.5 ? (rng() < 0.5 ? m : geo.w - m) : rng() * geo.w;
+        var y = edge < 0.5 ? rng() * geo.h : (rng() < 0.5 ? m : geo.h - m);
+        particles.push({ x: x, y: y, r: 1 + rng() * 1.6, seed: rng() });
+      }
+    }
+    /* fog：无粒子，静态雾层在 drawCategory 按几何直接画 */
+  }
+
+  function rebuildParticlesIfNeeded() {
+    var want = expectedParticleCount(category, particleBudget());
+    if (particles.length !== want) rebuildParticles();
+  }
+
+  /* ---------- 几何（缓存；只在挂载/resize 时读，帧内绝不读布局） ---------- */
+
+  function applyGeometry(w, h) {
+    w = Math.max(0, Number(w) || 0);
+    h = Math.max(0, Number(h) || 0);
+    var d = dprProbe();
+    if (!isFinite(d) || d <= 0) d = 1;
+    d = Math.min(d, B.dprMax);
+    if (w > 0 && h > 0 && w * h * d * d > B.backingPixelsMax) {
+      d = Math.sqrt(B.backingPixelsMax / (w * h));   // 不设下限：极端大宿主仍保 ≤2M backing
+    }
+    geo = { w: w, h: h, dpr: d };
+    if (canvas) {
+      canvas.width = Math.max(1, Math.floor(w * d));
+      canvas.height = Math.max(1, Math.floor(h * d));
+    }
+    rebuildParticles();
+  }
+
+  function measureFromHost() {
+    if (!host) return;
+    try {
+      var r = typeof host.getBoundingClientRect === "function" ? host.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.height > 0) { applyGeometry(r.width, r.height); return; }
+    } catch (e) { /* 受限环境：等 ResizeObserver 首拍 */ }
+  }
+
+  function onResize(entries) {
+    if (disposed || !mounted) return;
+    var rect = null;
+    if (entries && entries.length && entries[0] && entries[0].contentRect) rect = entries[0].contentRect;
+    if (rect) applyGeometry(rect.width, rect.height);
+    else measureFromHost();
+    if (parkedForHidden || effectiveHidden()) return;
+    if (!recomputePlan()) { clearLayer(); return; }
+    paint(now());
+    schedule();
+  }
+
+  /* ---------- 绘制 ---------- */
+
+  function drawDayNight() {
+    if (!ctx || state.dayNight !== true || geo.w <= 0) return;
+    var hr = 12;
+    try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
+    var isDay = hr >= 6 && hr < 18;
+    var cx = geo.w - 26, cy = 26, r = 9;
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = isDay ? pc4EnvSceneCol("c-env-sun") : pc4EnvSceneCol("c-env-moon");
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, 6.2832);
+    ctx.fill();
+    if (!isDay) {
+      ctx.fillStyle = pc4EnvSceneCol("c-env-moon-crater");
+      ctx.beginPath();
+      ctx.arc(cx - 3, cy - 2, r * 0.45, 0, 6.2832);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCategory(dt) {
+    if (!ctx || !category) return;
+    var i, p;
+    ctx.lineWidth = 1;
+    if (category === "rain" || category === "thunder") {
+      ctx.globalAlpha = category === "thunder" ? 0.28 : 0.32;
+      ctx.strokeStyle = pc4EnvSceneCol("c-env-rain");
+      ctx.beginPath();
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.y > geo.h + 12) { p.y = -12; p.x = p.seed * geo.w; }
+        if (p.x > geo.w + 12) p.x = -12;
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.06, p.y - p.len);
+      }
+      ctx.stroke();
+      if (category === "thunder") {
+        /* 小区域静态闪电图标：局部锯齿折线，不闪全屏 */
+        var bx = geo.w * 0.5, by = geo.h * 0.3;
+        ctx.globalAlpha = 0.5;
+        ctx.strokeStyle = pc4EnvSceneCol("c-env-bolt");
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - 5, by + 9);
+        ctx.lineTo(bx + 1, by + 11);
+        ctx.lineTo(bx - 4, by + 21);
+        ctx.stroke();
+      }
+    } else if (category === "snow") {
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = pc4EnvSceneCol("c-env-snow");
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        p.phase += dt * 1.2;
+        p.y += p.vy * dt;
+        p.x += Math.sin(p.phase) * p.sway * dt;
+        if (p.y > geo.h + 4) { p.y = -4; p.x = p.seed * geo.w; }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+        ctx.fill();
+      }
+    } else if (category === "frost") {
+      ctx.globalAlpha = 0.4;
+      ctx.fillStyle = pc4EnvSceneCol("c-env-frost");
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+        ctx.fill();
+      }
+    } else if (category === "fog") {
+      /* 半透明局部雾层：静态、低透明度、不铺满 */
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = pc4EnvSceneCol("c-env-fog");
+      for (i = 0; i < 3; i++) {
+        var fx = geo.w * (0.22 + 0.28 * i);
+        var fy = geo.h * (0.45 + 0.14 * i);
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, geo.w * 0.22, geo.h * 0.09, 0, 0, 6.2832);
+        else ctx.arc(fx, fy, geo.h * 0.08, 0, 6.2832);
+        ctx.fill();
+      }
+    } else if (category === "heat") {
+      /* 暖色极细热浪：小幅正弦摆动，禁止扭曲正文（ alpha 低、高度限制在下半区） */
+      ctx.globalAlpha = 0.22;
+      ctx.strokeStyle = pc4EnvSceneCol("c-env-heat");
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        p.phase += dt * 2.4;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.base);
+        ctx.quadraticCurveTo(p.x + 8, p.base - p.amp, p.x + 16, p.base);
+        ctx.quadraticCurveTo(p.x + 24, p.base + p.amp * (0.5 + 0.5 * Math.sin(p.phase)), p.x + 32, p.base);
+        ctx.stroke();
+      }
+    } else if (category === "wind") {
+      ctx.globalAlpha = 0.3;
+      ctx.strokeStyle = pc4EnvSceneCol("c-env-wind");
+      ctx.beginPath();
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        p.x += p.vx * dt;
+        if (p.x > geo.w + 20) { p.x = -20; p.y = p.seed * geo.h; }
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.len, p.y + 1.5);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = pc4EnvSceneCol("c-env-leaf");
+      for (i = 0; i < particles.length; i++) {
+        p = particles[i];
+        if (!p.leaf) continue;
+        ctx.beginPath();
+        ctx.arc(p.x - p.len * 0.5, p.y + 2, 1.6, 0, 6.2832);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function paint(n) {
+    if (disposed || !mounted || !canvas || !ctx) return;
+    var t0 = n;
+    if (ctx.setTransform) {
+      try { ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0); } catch (e) { /* 替身无变换也不拦 */ }
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    var dt = lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
+    drawDayNight();
+    drawCategory(dt);
+    lastPaint = n;
+    /* 长帧测量 → 连续长帧降静态；reduced-motion 的恒静态不进此测量 */
+    if (!staticPermanent) {
+      var dur = now() - t0;
+      if (dur > B.longFrameMs) longStreak++;
+      else longStreak = 0;
+      if (longStreak >= B.longFrameStreak) {
+        degraded = true;
+        degradedSince = now();
+        longStreak = 0;
+      }
+    }
+  }
+
+  function clearLayer() {
+    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function effectiveHidden() {
+    return state.hidden === true || hiddenProbe();
+  }
+
+  /* ---------- 循环（rAF 自调度；隐藏/无场景即停车，绝不空转） ---------- */
+
+  function schedule() {
+    if (disposed || !mounted || rafHandle !== null || parkedForHidden) return;
+    if (staticPermanent) return;   // 恒静态：不进循环
+    rafHandle = raf(tick);
+  }
+
+  function tick() {
+    rafHandle = null;
+    if (disposed || !mounted) return;
+    if (staticPermanent) {         // update() 置位后仍有一帧在途：补一次静态帧后停车
+      if (needsStaticRepaint) { paint(now()); needsStaticRepaint = false; }
+      return;
+    }
+    var n = now();
+    if (effectiveHidden()) {
+      parkedForHidden = true;      // 停拍：不重排；恢复靠下一次 update()/resize
+      return;
+    }
+    if (!recomputePlan()) {
+      clearLayer();                // 无有效场景：清层停车（update/resize 再拉起）
+      return;
+    }
+    if (degraded) {
+      if (n - degradedSince >= B.staticRecoverMs) {
+        degraded = false;          // 稳定 30s 迟滞恢复（防振荡）
+        longStreak = 0;
+        lastPaint = 0;
+        paint(n);
+      }
+      schedule();                  // 降级巡检：只比时间戳，不重画
+      return;
+    }
+    var iv = Math.ceil(1000 / (tier === "work" ? B.fpsWork : B.fpsIdle));
+    if (n - lastPaint >= iv) paint(n);
+    schedule();
+  }
+
+  /* ---------- 对外接口 ---------- */
+
+  function mount(hostEl) {
+    if (disposed) return { ok: false, reason: "disposed" };
+    if (mounted) return { ok: true };
+    if (!hostEl || typeof hostEl.appendChild !== "function") return { ok: false, reason: "invalid-host" };
+    if (PC4_ENV_FX_SLOT.holder && PC4_ENV_FX_SLOT.holder !== self) {
+      return { ok: false, reason: "layer-busy" };   // 同窗口至多 1 层
+    }
+    PC4_ENV_FX_SLOT.holder = self;
+    host = hostEl;
+    canvas = canvasFactory();
+    if (canvas) {
+      canvas.className = "zu-pc4-env-fx-layer";
+      var st = canvas.style || (canvas.style = {});
+      st.position = "absolute";
+      st.left = "0";
+      st.top = "0";
+      st.width = "100%";
+      st.height = "100%";
+      st.pointerEvents = "none";
+      if (typeof canvas.setAttribute === "function") canvas.setAttribute("aria-hidden", "true");
+      host.appendChild(canvas);
+      ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    }
+    observer = makeObserver(onResize);
+    if (observer && typeof observer.observe === "function") observer.observe(hostEl);
+    measureFromHost();
+    mounted = true;
+    recomputePlan();
+    rebuildParticles();
+    paint(now());
+    schedule();
+    return { ok: true };
+  }
+
+  function update(next) {
+    if (disposed) return status();
+    var s = next && typeof next === "object" ? next : {};
+    if ("view" in s) state.view = s.view || null;
+    if ("scope" in s) state.scope = s.scope === "local" || s.scope === "window" ? s.scope : "off";
+    if ("dayNight" in s) state.dayNight = s.dayNight === true;
+    if ("busy" in s) state.busy = s.busy === true;
+    if ("reduceMotion" in s) state.reduceMotion = s.reduceMotion === true;
+    if ("hidden" in s) state.hidden = s.hidden === true;
+    staticPermanent = state.reduceMotion;
+    needsStaticRepaint = staticPermanent;
+    if (!staticPermanent && !degraded) longStreak = 0;
+    parkedForHidden = false;                 // 恢复尝试（隐藏解除后由本调用拉起）
+    var active = recomputePlan();
+    rebuildParticlesIfNeeded();
+    if (effectiveHidden()) { parkedForHidden = true; return status(); }
+    if (!active) { clearLayer(); return status(); }
+    if (staticPermanent) { needsStaticRepaint = false; paint(now()); return status(); }
+    paint(now());
+    schedule();
+    return status();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (rafHandle !== null) { try { caf(rafHandle); } catch (e) { } rafHandle = null; }
+    if (observer && typeof observer.disconnect === "function") { try { observer.disconnect(); } catch (e) { } }
+    observer = null;
+    if (canvas && host && typeof host.removeChild === "function") {
+      try { host.removeChild(canvas); } catch (e) { /* 宿主已移除 */ }
+    }
+    canvas = null;
+    ctx = null;
+    host = null;
+    particles = [];
+    if (PC4_ENV_FX_SLOT.holder === self) PC4_ENV_FX_SLOT.holder = null;
+  }
+
+  function status() {
+    return {
+      mounted: mounted,
+      disposed: disposed,
+      category: category,
+      tier: tier,
+      scope: state.scope,
+      particles: particles.length,
+      width: Math.round(geo.w),
+      height: Math.round(geo.h),
+      dpr: geo.dpr,
+      backingPixels: canvas ? canvas.width * canvas.height : 0,
+      static: degraded || staticPermanent,
+      parked: parkedForHidden,
+      armed: rafHandle !== null
+    };
+  }
+
+  return {
+    mount: mount,
+    update: update,
+    dispose: dispose,
+    status: status
+  };
+}
+/* ---------------------------------------------------------------------------
+ * 05-pet-env-ui.js（PC4 四区·环境）——环境区面板（D5 环境行 + 天气段交互细节；V1 的定位双档/
+ * IP 授权开关与同名点选记忆（V1 v594）全部删除）。
+ * 内容：停放位置/尺寸/昼夜（appearance、environment.dayNight，经 hub → config-core CAS 管道）、
+ * 天气（默认无城市无授权：授权开关 + 城市输入 + 搜索；同名候选按国家/行政区展示、按唯一 placeId
+ * 选择，选择走 pc4WeatherSelect——environment.weather.city 由天气服务独占写、不在 patch 白名单；
+ * 选定城市后才能开自动刷新；清空城市=select(null) 真实写 null 并重置视图，授权可保留但空城市
+ * 零联网；撤销授权=写 consent:false + cancel 停自动 + 清本地视图；scope off/local/window 可预选、
+ * 无有效数据不渲染效果；状态全覆盖：空/加载/取消/成功/失败/过期（历史天气）/授权撤销/失效，每种
+ * 有明确操作；聊天附带天气授权只此一处）、自然互动 hover/环视、物理预设与高级参数。
+ * 天气/城市动作走冻结接缝 zuPetClient.pc4WeatherGet|Search|Select|Refresh|Cancel（P1 提供包装器；
+ * 缺席 → 状态「需完全重启后可用」，零动作）。归属 PC4_WEATHER_ATTRIBUTION 常驻链接。
+ * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫。
+ * ------------------------------------------------------------------------- */
+
+var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com";   // CC BY 4.0 署名（常驻链接文字；无常量时的兜底）
 
 var zuPetEnv = (function () {
   var st = {
-    view: null, stale: false, fetchedAt: 0, source: null, approximate: false,
-    consent: { lookup: false, ip: false, chatContext: false },
-    state: "idle", busy: false, candidates: null, city: "", savedCity: "",
-    unsubCfg: null, els: null, disposed: false, viewSig: "",
+    host: null, hub: null, root: null,
+    state: "empty",          // empty|loading|cancelled|ok|stale|failed|revoked|unavailable
+    busy: false, saveBusy: false,
+    view: null, stale: false, fetchedAt: 0,
+    candidates: null, cityInput: "",
+    lastError: "", disposed: false, viewSig: "",
   };
-
-  function client() {
-    return typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.request === "function" ? zuPetClient : null;
-  }
-  function bhv() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" ? zuPetBhv : null;
-  }
-  function picksLoad() {
-    if (zuPetEnvPicks) return zuPetEnvPicks;
-    var o = {};
-    try {
-      var raw = JSON.parse(localStorage.getItem(ZU_PET_ENV_PICK_LS) || "null");
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) o = raw;
-    } catch (e) { }
-    zuPetEnvPicks = o;
-    return o;
-  }
-  function pickParse(v) {
-    var m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(typeof v === "string" ? v : "");
-    if (!m) return null;
-    var la = Number(m[1]), lo = Number(m[2]);
-    return la >= -90 && la <= 90 && lo >= -180 && lo <= 180 ? { latitude: la, longitude: lo } : null;
-  }
-  function rememberedPick(city) { return pickParse(picksLoad()[zuPetEnvNormCity(city)]); }
-  function rememberPick(city, c) {
-    var o = picksLoad();
-    var k = zuPetEnvNormCity(city);
-    delete o[k];
-    o[k] = c.latitude + "," + c.longitude;
-    var ks = Object.keys(o);
-    while (ks.length > 16) { delete o[ks[0]]; ks.shift(); }
-    try { localStorage.setItem(ZU_PET_ENV_PICK_LS, JSON.stringify(o)); } catch (e) { }
-  }
-  function forgetPicks() {
-    zuPetEnvPicks = null;
-    try { localStorage.removeItem(ZU_PET_ENV_PICK_LS); } catch (e) { }
-  }
 
   function t(zh, en) {
     try { if (typeof L === "function") return L(zh, en); } catch (e) { }
     return zh;
   }
-  function lang() { return t("zh", "en") === "en" ? "en" : "zh"; }
+  function escHtml(v) {
+    return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v);
+  }
 
-  function setState(s) {
-    st.state = s;
-    if (st.els && st.els.status) {
-      st.els.status.textContent = zuPetEnvStatusText(s, lang());
+  /* ---------- 客户端包装器（冻结接缝） ---------- */
+  function wx() {
+    if (typeof zuPetClient === "undefined" || !zuPetClient) return null;
+    if (typeof zuPetClient.pc4WeatherGet !== "function") return null;
+    return zuPetClient;
+  }
+  function attribution() {
+    return (typeof PC4_WEATHER_ATTRIBUTION !== "undefined" && PC4_WEATHER_ATTRIBUTION &&
+      PC4_WEATHER_ATTRIBUTION.text && PC4_WEATHER_ATTRIBUTION.url) ? PC4_WEATHER_ATTRIBUTION
+      : { text: ZU_PET_ENV_ATTR, url: "https://open-meteo.com/" };
+  }
+
+  /* ---------- 配置视图（经 hub） ---------- */
+  function doc() { return st.hub && typeof st.hub.doc === "function" ? st.hub.doc() : null; }
+  function cfgVal(path) { return st.hub && typeof st.hub.value === "function" ? st.hub.value(path) : undefined; }
+  function cityOf() {
+    var c = cfgVal("environment.weather.city");
+    return c && typeof c === "object" ? c : null;
+  }
+
+  /* ---------- 状态机 ---------- */
+  function deriveState() {
+    if (!wx()) return "unavailable";
+    if (st.busy) return "loading";
+    /* 显式「最后一次动作」状态优先显示（取消/失败是动作结果，不受城市/授权前置门影响） */
+    if (st.state === "cancelled") return "cancelled";
+    if (st.state === "failed") return "failed";
+    var consent = cfgVal("environment.weather.consent") === true;
+    var city = cityOf();
+    if (!consent) return city ? "revoked" : "empty";
+    if (!city) return "empty";
+    if (st.view) return st.stale ? "stale" : "ok";
+    return "empty";
+  }
+  function stateText(s) {
+    if (s === "unavailable") return t("天气能力需完全重启 ZCode 后可用。", "Weather needs a full restart of ZCode to be available.");
+    if (s === "empty") return t("还没有城市：开启授权、输入城市并搜索。", "No city yet: turn on consent, enter a city and search.");
+    if (s === "loading") return t("正在查询天气…", "Querying weather…");
+    if (s === "cancelled") return t("已取消本次查询。", "The query was cancelled.");
+    if (s === "failed") return st.lastError || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry.");
+    if (s === "stale") return t("当前是历史天气，已过期。", "This is historical weather and has expired.");
+    if (s === "revoked") return t("天气授权已撤销：缓存已清、自动刷新已停。", "Weather consent revoked: cache cleared, auto refresh stopped.");
+    if (s === "ok") return t("天气已就绪。", "Weather is up to date.");
+    return "";
+  }
+  function mapErr(err) {
+    if (err === "rate_limited") return t("查询太频繁，稍后再试。", "Too many queries; try again later.");
+    if (err === "timeout") return t("查询超时，请重试。", "The query timed out; please retry.");
+    if (err === "network") return t("网络不可用，请检查连接。", "Network unavailable; check your connection.");
+    if (err === "not_found") return t("没有找到这个城市，换个名字试试。", "City not found; try another name.");
+    if (err === "cancelled") return t("已取消本次查询。", "The query was cancelled.");
+    if (err === "consent_required") return t("需要先开启天气授权。", "Weather consent is required first.");
+    return "";
+  }
+
+  /* ---------- HTML ---------- */
+  function selOpts(cls, path, pairs, title) {
+    var h = '<select class="' + cls + '" data-cfg="' + escHtml(path) + '" aria-label="' + escHtml(title) + '">';
+    for (var i = 0; i < pairs.length; i++) h += '<option value="' + escHtml(pairs[i][0]) + '">' + escHtml(t(pairs[i][1], pairs[i][2])) + "</option>";
+    return h + "</select>";
+  }
+  function rowChk(path, title, note, extraCls) {
+    return '<label class="zu-pet3-row ' + (extraCls || "") + '"><input type="checkbox" class="zu-pet3-chk" data-cfg="' + escHtml(path) +
+      '" aria-label="' + escHtml(title) + '"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function rowRange(path, title, note, min, max) {
+    return '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-cfg="' + escHtml(path) + '" min="' + min + '" max="' + max +
+      '" step="1" aria-label="' + escHtml(title) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + escHtml(title) +
+      (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function rowSel(path, pairs, title, note) {
+    return '<label class="zu-pet3-row"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span>" +
+      selOpts("zu-pet3-sel", path, pairs, title) + "</label>";
+  }
+
+  function hubHtml() {
+    var h = '<div class="zu-pe4">';
+    /* 停放与外观 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("停放与外观", "Placement & looks")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
+      rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
+      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时间切换伙伴小窝的昼夜装饰。", "Switches the habitat prop between day and night.")) +
+      "</div></div>";
+    /* 天气 */
+    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("environment.weather.consent", t("允许联网查询天气（Open-Meteo）", "Allow weather queries (Open-Meteo)"),
+        t("撤销授权会清除缓存并停止自动刷新；不会提交 IP 或位置以外的任何数据。", "Revoking clears the cache and stops auto refresh; no IP is ever sent.")) +
+      '<div class="zu-pet3-row zu-pe4-cityrow"><span>' + escHtml(t("城市", "City")) + "</span>" +
+      '<span class="zu-pe4-citypair"><input type="text" class="zu-pet3-text zu-pe4-city" spellcheck="false" maxlength="80" aria-label="' +
+      escHtml(t("城市名，如 北京 / Beijing", "City, e.g. Beijing")) + '" placeholder="' + escHtml(t("城市名，如 北京 / Beijing", "City, e.g. Beijing")) + '">' +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-search">' + escHtml(t("搜索", "Search")) + "</button>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-cancel" hidden>' + escHtml(t("取消", "Cancel")) + "</button></span></div>" +
+      '<div class="zu-pet3-row zu-pe4-pickedrow"><span>' + escHtml(t("已选地点", "Selected place")) + "</span><span class=\"zu-pe4-picked\"><span class=\"zu-pe4-picked-label\" role=\"status\"></span>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-clearcity">' + escHtml(t("清空城市", "Clear city")) + "</button></span></div>" +
+      '<div class="zu-pet3-env-cands zu-pe4-cands"></div>' +
+      '<div class="zu-pet3-row zu-pe4-statusrow"><span class="zu-pet3-env-status zu-pe4-status" role="status"></span>' +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-refresh">' + escHtml(t("立即刷新", "Refresh now")) + "</button>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-retry" hidden>' + escHtml(t("重试", "Retry")) + "</button></div>" +
+      '<div class="zu-pet3-env-view zu-pe4-view"></div>' +
+      rowSel("environment.weather.refreshMode", [["manual", "手动", "Manual"], ["auto", "自动", "Auto"]], t("刷新方式", "Refresh"),
+        t("选定城市后才能自动刷新；清空城市后自动刷新停止。", "Auto refresh needs a selected city; clearing the city stops it.")) +
+      rowSel("environment.weather.effectScope", [["off", "关闭", "Off"], ["local", "只这只伙伴附近", "Around this pet"], ["window", "整个窗口", "Whole window"]], t("效果范围", "Effect scope"),
+        t("可先预选；没有有效天气数据时不会渲染任何效果。", "Preselect freely; no effects render without valid weather data.")) +
+      rowChk("environment.weather.chatContextConsent", t("聊天附带天气", "Weather as chat context"),
+        t("仅在已查询且未过期时把城市级天气附进聊天上下文；授权只在这里管理。", "Fresh city-level weather is attached to chat context only while unexpired; consent is managed only here.")) +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-revoke">' + escHtml(t("撤销授权并清除缓存", "Revoke consent & clear cache")) + "</button>" +
+      '<div class="zu-pet3-env-attr zu-pe4-attr"><a class="zu-pe4-attrlink" href="' + escHtml(attribution().url) + '" rel="noopener noreferrer" target="_blank">' +
+      escHtml(attribution().text) + "</a></div>" +
+      "</div></div>";
+    /* 自然互动 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("自然互动", "Natural interactions")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("interaction.hoverFeedback", t("悬停打招呼", "Hover greeting")) +
+      rowChk("interaction.lookAround", t("环视", "Look around")) +
+      rowRange("interaction.lookRadius", t("环视半径（px）", "Look radius (px)"), "", 100, 500) +
+      "</div></div>";
+    /* 物理 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("物理手感", "Physics feel")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowSel("interaction.physicsPreset", [["off", "关闭", "Off"], ["steady", "稳重", "Steady"], ["bouncy", "Q弹", "Bouncy"], ["playful", "欢乐", "Playful"]], t("物理预设", "Physics preset")) +
+      '<details class="zu-pet3-det"><summary>' + escHtml(t("高级参数", "Advanced")) + '</summary><div class="zu-pet3-detbody">' +
+      rowChk("interaction.slingshot", t("弹弓甩出", "Slingshot flick"), "", "zu-pe4-dep") +
+      rowChk("interaction.collide", t("伙伴间碰撞", "Pet collisions"), "", "zu-pe4-dep") +
+      rowChk("interaction.freeThrow", t("自由停放甩抛", "Free-mode throw"), t("默认关。", "Off by default."), "zu-pe4-dep") +
+      rowChk("interaction.freeGravity", t("自由停放重力", "Free-mode gravity"), t("默认关。", "Off by default."), "zu-pe4-dep") +
+      "</div></details></div></div>";
+    h += "</div>";
+    return h;
+  }
+
+  /* ---------- 渲染 ---------- */
+  function setHint(text) {
+    if (!st.root) return;
+    var el = st.root.querySelector(".zu-pe4-status");
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function renderCity() {
+    if (!st.root) return;
+    var city = cityOf();
+    var label = st.root.querySelector(".zu-pe4-picked-label");
+    if (label) {
+      label.textContent = city
+        ? (city.city || "") + (city.admin1 ? " · " + city.admin1 : "") + (city.countryCode ? " · " + city.countryCode : "")
+        : t("未选择", "None");
     }
-    refreshControls();
-    renderView();
-  }
-
-  function mapErrToState(err) {
-    if (err === "consent_required") return "consent";
-    if (err === "no_city") return "no_city";
-    if (err === "rate_limited") return "rate_limited";
-    if (err === "timeout") return "timeout";
-    if (err === "network") return "network";
-    if (err === "not_found") return "not_found";
-    if (err === "cancelled") return "cancelled";
-    return "unavailable";
-  }
-
-  function weatherOf(doc) {
-    return doc && typeof doc === "object" && !Array.isArray(doc) && doc.weather && typeof doc.weather === "object" && !Array.isArray(doc.weather) ? doc.weather : {};
-  }
-
-  function applyCfgDoc(doc) {
-    var w = weatherOf(doc);
-    st.consent.lookup = w.lookupConsent === true;
-    st.consent.ip = w.ipConsent === true;
-    st.consent.chatContext = w.chatContextConsent === true;
-    st.city = typeof w.city === "string" && w.city ? w.city : "";
-    st.savedCity = st.city;
-    refreshControls();
-    renderView();
-  }
-
-  function cfgMode(doc) { return weatherOf(doc).mode === "ip" ? "ip" : "manual"; }
-
-  /* sidecar 行为配置现值（zuPetBhv.cfg 每次现读，不发请求）；门面缺席 / 还没读到 → null */
-  function cfgDoc() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function" ? (zuPetBhv.cfg() || null) : null;
-  }
-
-  function refreshControls() {
-    if (!st.els) return;
-    var e = st.els;
-    if (e.lookupCb) e.lookupCb.checked = st.consent.lookup === true;
-    if (e.ipCb) e.ipCb.checked = st.consent.ip === true;
-    if (e.cityInput && !e.cityInput.value && st.city) e.cityInput.value = st.city;
-    if (e.queryBtn) e.queryBtn.disabled = st.busy || !client() || !st.consent.lookup;
-    if (e.cancelBtn) e.cancelBtn.disabled = !st.busy;
-  }
-
-  /* 结果卡（v594）：与天气泡同源的 zuPetEnvCardLines 文本；视图 / 语言 / 来源没变就不碰 DOM，没有视图时不占位 */
-  function renderView() {
-    if (!st.els || !st.els.view) return;
-    var sig = JSON.stringify([st.view, lang(), st.source || "city"]);
-    if (sig === st.viewSig) return;
-    st.viewSig = sig;
-    var box = st.els.view;
-    while (box.children.length) box.removeChild(box.children[0]);
-    if (!st.view) return;
-    var lines = typeof zuPetEnvCardLines === "function" ? zuPetEnvCardLines(st.view, lang(), st.source || "city").filter(function (l) { return l !== ZU_PET_ENV_ATTR; }) : [];
-    for (var i = 0; i < lines.length; i++) box.appendChild(elOf("div", i === 0 ? "zu-pet3-env-view-title" : "zu-pet3-env-view-line", lines[i]));
-  }
-
-  /* 与 sidecar weather.mode 同步单选态（manual|ip）。IP 模式只藏城市输入框，「查询 / 取消」留在面板里——
-     这一档同样要能手动查（v594：此前把整行一起隐藏，选了 IP 粗定位后面板里就没有按钮可点，只剩一句「未查询」）。 */
-  function syncMode(mode) {
-    if (!st.els) return;
-    var ip = mode === "ip";
-    if (st.els.modeIp) st.els.modeIp.checked = ip;
-    if (st.els.modeManual) st.els.modeManual.checked = !ip;
-    if (st.els.cityInput) st.els.cityInput.style.display = ip ? "none" : "";
-  }
-
-  function envGet(done) {
-    var c = client();
-    if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-env-get", {}, function (res) {   // 被动读无看门（设置面板开机即挂载；v554 生命周期先例）
-      if (res && res.ok === true) {
-        st.consent = res.consent && typeof res.consent === "object" ? {
-          lookup: res.consent.lookup === true, ip: res.consent.ip === true, chatContext: res.consent.chatContext === true,
-        } : st.consent;
-        if (res.view) {
-          st.view = typeof zuPetEnvValidateView === "function" ? zuPetEnvValidateView(res.view, Date.now()) : res.view;
-          st.stale = res.stale === true;
-          st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0;
-          /* 来源随回执恢复（v594）：面板重挂或渲染端热重载后，IP 来源的缓存视图仍要标「按 IP 粗估」 */
-          if (res.source === "ip" || res.source === "city") {
-            st.source = res.source;
-            st.approximate = res.approximate === true;
-          }
-          if (st.state !== "loading") setState(res.stale ? "stale" : "ok");
-        } else if (st.state !== "loading" && st.state !== "ok") {
-          setState(st.state === "idle" ? "idle" : st.state);
-        }
-        if (res.mode != null) syncMode(res.mode);   // 服务端带 mode 时同步单选态（get 现无此字段，防御性）
-        refreshControls();
-        renderView();
-      }
-      done && done(res || { ok: false, error: "unavailable" });
-    }, 15000);
-  }
-
-  function setConsent(patch, done) {
-    var b = bhv();
-    if (!b) {
-      setState("unavailable");
-      return done && done({ ok: false, error: "unavailable" });
+    var clearBtn = st.root.querySelector(".zu-pe4-clearcity");
+    if (clearBtn) clearBtn.disabled = st.saveBusy || !city || !wx();
+    var input = st.root.querySelector(".zu-pe4-city");
+    if (input && document.activeElement !== input && input.value !== st.cityInput) input.value = st.cityInput;
+    var refreshMode = st.root.querySelector('[data-cfg="environment.weather.refreshMode"]');
+    if (refreshMode) {
+      var autoOpt = null;
+      var opts = refreshMode.children ? Array.prototype.slice.call(refreshMode.children) : [];
+      for (var i = 0; i < opts.length; i++) if (opts[i].value === "auto") autoOpt = opts[i];
+      if (autoOpt) autoOpt.disabled = !city;   /* 选定城市后才能开自动 */
     }
-    b.setCfg(patch, function (res) {
-      if (!res || res.ok !== true) done && done(res || { ok: false, error: "unavailable" });
-      else done && done(res);
-    }, 0);
   }
-
-  /* 面板里填的城市落盘（v594）：右键菜单「查询天气」按 sidecar 的 weather.city 查；与已存值相同不写 */
-  function saveCity(city) {
-    if (!city || city === st.savedCity) return;
-    st.savedCity = city;
-    setConsent({ "weather.city": city }, function () {});
-  }
-
-  /* ---------- 门面（interfaces §5 冻结形状） ---------- */
-
-  function status() {
-    return {
-      supported: !!client(),
-      ready: st.consent.lookup === true,
-      busy: st.busy === true,
-      state: st.state,
-      view: st.view,
-      stale: st.stale,
-      source: st.source,
-      approximate: st.approximate,
-      consent: { lookup: st.consent.lookup, ip: st.consent.ip, chatContext: st.consent.chatContext },
-    };
-  }
-
-  /* pick（v594，可选）：点选的候选对象（带 latitude/longitude），只在 city 模式透传——只报城市名会让
-     同名候选再次判成 ambiguous（候选按钮点了等于没点）。 */
-  function query(mode, city, done, pick) {
-    if (st.disposed) return done && done({ ok: false, error: "unavailable" });
-    var c = client();
-    if (!c) { setState("unavailable"); return done && done({ ok: false, error: "unavailable" }); }
-    if (st.busy) return done && done({ ok: false, error: "busy" });
-    if (!st.consent.lookup) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
-    if (mode === "ip" && !st.consent.ip) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
-    var payload = { mode: mode === "ip" ? "ip" : "city" };
-    if (payload.mode === "city") {
-      payload.city = String(city || "").trim();
-      if (!payload.city) { setState("no_city"); return done && done({ ok: false, error: "no_city" }); }   // 空城市不发请求：主进程只会回 invalid
-      if (pick && typeof pick.latitude === "number" && typeof pick.longitude === "number") {
-        payload.latitude = pick.latitude;
-        payload.longitude = pick.longitude;
-      }
-    }
-    st.busy = true;
-    setState("loading");
-    refreshControls();
-    c.request("pet-lib-env-query", payload, function (res) {
-      st.busy = false;
-      var resOk = res && res.ok === true;
-      if (resOk) {
-        st.candidates = null;
-        st.view = typeof zuPetEnvValidateView === "function" ? zuPetEnvValidateView(res.view, Date.now()) : res.view || null;
-        st.stale = res.stale === true;
-        st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0;
-        st.source = res.source === "ip" ? "ip" : "city";
-        st.approximate = res.approximate === true;
-        setState(res.stale === true ? "stale" : "ok");
-      } else {
-        var err = res && typeof res.error === "string" ? res.error : "unavailable";
-        if (err === "ambiguous" && res && Array.isArray(res.candidates)) {
-          st.candidates = res.candidates;
-          setState("ambiguous");
-        } else {
-          st.candidates = null;
-          setState(mapErrToState(err));
-        }
-      }
-      refreshControls();
-      done && done(resOk ? res : (res || { ok: false, error: "unavailable" }));
-    }, 30000);
-  }
-
-  function cancel(done) {
-    var c = client();
-    if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-env-cancel", {}, function (res) {
-      if (res && res.ok) { st.busy = false; setState("cancelled"); refreshControls(); }
-      done && done(res || { ok: false, error: "unavailable" });
-    }, 15000);
-  }
-
-  function cached() { return st.view; }
-
-  function showBubble(rec, petKey, view) {
-    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return null;
-    var lines = zuPetEnvCardLines(view, lang(), st.source);
-    return zuPetBhv.say(rec, petKey, "weather", lines.join("\n"), { ttlMs: 10000, source: "weather" });
-  }
-
-  /* ---------- 设置面板（B 的 mascot 分区调用；测试直接传桩 DOM） ---------- */
-
-  function elOf(tag, cls, text) {
-    var el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text != null) el.textContent = text;
-    return el;
-  }
-
-  function mountSettings(sectionEl) {
-    if (st.disposed || !sectionEl || typeof sectionEl.appendChild !== "function") return null;
-    unmountSettings();
-    var box = elOf("div", "zu-pet3-env");
-    var head = elOf("div", "zu-pet3-env-head", t("天气", "Weather"));
-    var note = elOf("div", "zu-pet3-env-note",
-      t("查询会按需访问 Open-Meteo（天气/地名）与 ipwho.is（仅选 IP 粗定位时，只收城市级结果，不存 IP）。默认不查询；数据只用于天气显示与（单独授权的）聊天背景。",
-        "Queries reach Open-Meteo (weather/geocoding) and, only if you pick IP locate, ipwho.is (city-level result; your IP is not stored). Nothing is queried by default; data is used for the weather card and, with separate consent, chat context."));
-    var rowLookup = elOf("label", "zu-pet3-env-row");
-    var lookupCb = document.createElement("input");
-    lookupCb.type = "checkbox";
-    rowLookup.appendChild(lookupCb);
-    rowLookup.appendChild(document.createTextNode(t("允许联网查询天气（Open-Meteo）", "Allow weather queries (Open-Meteo)")));
-    var rowIp = elOf("label", "zu-pet3-env-row");
-    var ipCb = document.createElement("input");
-    ipCb.type = "checkbox";
-    rowIp.appendChild(ipCb);
-    rowIp.appendChild(document.createTextNode(t("允许 IP 粗定位（ipwho.is，按网络估计，VPN 可能不准）", "Allow IP rough locate (ipwho.is; network estimate, VPN may skew)")));
-    var rowMode = elOf("div", "zu-pet3-env-row");
-    var modeManual = document.createElement("input");
-    modeManual.type = "radio"; modeManual.name = "zu-pet3-env-mode";
-    var modeIp = document.createElement("input");
-    modeIp.type = "radio"; modeIp.name = "zu-pet3-env-mode";
-    rowMode.appendChild(modeManual);
-    rowMode.appendChild(document.createTextNode(t("手动城市", "Manual city")));
-    rowMode.appendChild(modeIp);
-    rowMode.appendChild(document.createTextNode(t("IP 粗定位", "IP locate")));
-    var cityRow = elOf("div", "zu-pet3-env-row zu-pet3-env-cityrow");
-    var cityInput = document.createElement("input");
-    cityInput.type = "text";
-    cityInput.maxLength = 80;
-    cityInput.placeholder = t("城市名，如 北京 / Beijing", "City, e.g. Beijing");
-    var queryBtn = elOf("button", "zu-pet3-env-btn", t("查询", "Query"));
-    var cancelBtn = elOf("button", "zu-pet3-env-btn zu-pet3-env-btn-ghost", t("取消", "Cancel"));
-    cityRow.appendChild(cityInput);
-    cityRow.appendChild(queryBtn);
-    cityRow.appendChild(cancelBtn);
-    var candBox = elOf("div", "zu-pet3-env-cands");
-    var statusLine = elOf("div", "zu-pet3-env-status");
-    var viewBox = elOf("div", "zu-pet3-env-view");   // v594 结果卡：没有视图时不占位
-    var attr = elOf("div", "zu-pet3-env-attr", ZU_PET_ENV_ATTR);
-    var revoke = elOf("button", "zu-pet3-env-btn zu-pet3-env-btn-ghost", t("撤销同意并清除缓存", "Revoke consent & clear cache"));
-    box.appendChild(head);
-    box.appendChild(note);
-    box.appendChild(rowLookup);
-    box.appendChild(rowIp);
-    box.appendChild(rowMode);
-    box.appendChild(cityRow);
-    box.appendChild(statusLine);
-    box.appendChild(candBox);
-    box.appendChild(viewBox);
-    box.appendChild(attr);
-    box.appendChild(revoke);
-    sectionEl.appendChild(box);
-    st.els = {
-      box: box, lookupCb: lookupCb, ipCb: ipCb, modeManual: modeManual, modeIp: modeIp,
-      cityRow: cityRow, cityInput: cityInput, queryBtn: queryBtn, cancelBtn: cancelBtn,
-      candBox: candBox, status: statusLine, view: viewBox,
-    };
-
-    lookupCb.addEventListener("change", function () {
-      setConsent({ "weather.lookupConsent": lookupCb.checked === true }, function () { envGet(); });
-    });
-    ipCb.addEventListener("change", function () {
-      setConsent({ "weather.ipConsent": ipCb.checked === true }, function () { envGet(); });
-    });
-    modeManual.addEventListener("change", function () {
-      if (modeManual.checked) setConsent({ "weather.mode": "manual" }, function () { syncMode("manual"); });
-    });
-    modeIp.addEventListener("change", function () {
-      if (modeIp.checked) setConsent({ "weather.mode": "ip" }, function () { syncMode("ip"); });
-    });
-    queryBtn.addEventListener("click", function () {
-      var mode = st.els && st.els.modeIp && st.els.modeIp.checked ? "ip" : "city";
-      st.city = String(cityInput.value || "").trim();
-      renderCandidates(null);
-      saveCity(st.city);   // 落盘：右键菜单「查询天气」读的就是 weather.city
-      /* 这个城市名以前点选过候选（含主进程重启之前）：直接带上坐标，不再问一遍 */
-      var usePick = mode === "city" ? rememberedPick(st.city) : null;
-      query(mode, st.city, function (res) { renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null); }, usePick);
-    });
-    cancelBtn.addEventListener("click", function () { cancel(); });
-    revoke.addEventListener("click", function () {
-      setConsent({ "weather.lookupConsent": false, "weather.ipConsent": false, "weather.chatContextConsent": false }, function () {
-        st.view = null; st.fetchedAt = 0; st.stale = false;
-        forgetPicks();   // 撤销 = 天气相关的记忆全清（含同名地点的点选；选错了也靠它重来）
-        setState("idle");
-        envGet();
-      });
-    });
-
-    st.viewSig = "";   // 新挂的结果卡是空节点：重绘签名随挂载复位，按当前视图重画（否则重挂后结果卡空白）
-    /* cfg 订阅：同意/模式在别的窗变化时同步本地镜像（缓存清理由主进程 sync 负责）。 */
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.onCfg === "function") {
-      st.unsubCfg = zuPetBhv.onCfg(function (doc) {
-        applyCfgDoc(doc);
-        syncMode(cfgMode(doc));
-      });
-    }
-    /* 订阅不重放现值：挂载按 sidecar 现值回填一次（v594 修复）。此前这里写死「手动城市」——已是 IP 粗定位的用户
-       重开面板看到的是手动城市被选中、城市输入框露出来，点查询按城市模式发；已存城市也没预填进输入框。 */
-    var doc0 = cfgDoc();
-    if (doc0) applyCfgDoc(doc0);
-    syncMode(cfgMode(doc0));
-    setState(st.state === "idle" ? "idle" : st.state);
-    envGet();
-    return box;
-  }
-
-  function renderCandidates(cands) {
-    if (!st.els) return;
-    var box = st.els.candBox;
+  function renderCandidates() {
+    if (!st.root) return;
+    var box = st.root.querySelector(".zu-pe4-cands");
+    if (!box) return;
     while (box.firstChild) box.removeChild(box.firstChild);
+    var cands = st.candidates;
     if (!cands || !cands.length) return;
-    var title = elOf("div", "zu-pet3-env-cands-title", t("同名地点较多，请选择：", "Multiple matches — pick one:"));
+    var title = document.createElement("div");
+    title.className = "zu-pet3-env-cands-title";
+    title.textContent = t("同名地点较多，请选择：", "Multiple matches — pick one:");
     box.appendChild(title);
-    for (var i = 0; i < cands.length && i < 5; i++) {
+    for (var i = 0; i < cands.length && i < 10; i++) {
       (function (c) {
-        var label = c.name + (c.admin1 ? " · " + c.admin1 : "") + (c.country ? " · " + c.country : "");
-        var b = elOf("button", "zu-pet3-env-cand", label);
-        b.addEventListener("click", function () {
-          renderCandidates(null);
-          st.city = c.name;
-          if (st.els && st.els.cityInput) st.els.cityInput.value = c.name;
-          saveCity(c.name);
-          rememberPick(c.name, c);
-          /* 带上这一候选的坐标重查；仍是 ambiguous（如主进程重启后候选缓存丢了）就把候选重新列出来 */
-          query("city", c.name, function (res) {
-            renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null);
-          }, c);
-        });
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "zu-pet3-env-cand";
+        b.setAttribute("data-placeid", String(c.placeId == null ? "" : c.placeId));
+        b.textContent = (c.city || c.name || "") + (c.admin1 ? " · " + c.admin1 : "") + (c.country ? " · " + c.country : "");
+        b.addEventListener("click", function () { selectCandidate(c); });
         box.appendChild(b);
       })(cands[i]);
     }
   }
+  function renderView() {
+    if (!st.root) return;
+    var box = st.root.querySelector(".zu-pe4-view");
+    if (!box) return;
+    var sig = JSON.stringify([st.view, st.stale, t("zh", "en")]);
+    if (sig === st.viewSig) return;
+    st.viewSig = sig;
+    while (box.children.length) box.removeChild(box.children[0]);
+    if (!st.view) return;
+    var v = st.view;
+    var title = document.createElement("div");
+    title.className = "zu-pet3-env-view-title";
+    title.textContent = (v.city || "") + (v.country ? " · " + v.country : "") + (st.stale ? t("（历史天气/已过期）", " (historical/expired)") : "");
+    box.appendChild(title);
+    var lines = [];
+    if (typeof v.temperatureC === "number") lines.push(t("气温 ", "Temp ") + v.temperatureC + "°C");
+    if (typeof v.apparentC === "number") lines.push(t("体感 ", "Feels ") + v.apparentC + "°C");
+    if (typeof v.humidityPercent === "number") lines.push(t("湿度 ", "Humidity ") + v.humidityPercent + "%");
+    if (typeof v.windKph === "number") lines.push(t("风速 ", "Wind ") + v.windKph + " km/h");
+    for (var i = 0; i < lines.length; i++) {
+      var el = document.createElement("div");
+      el.className = "zu-pet3-env-view-line";
+      el.textContent = lines[i];
+      box.appendChild(el);
+    }
+  }
+  function renderButtons(state) {
+    if (!st.root) return;
+    var q = function (cls) { return st.root.querySelector("." + cls); };
+    var search = q("zu-pe4-search"), cancel = q("zu-pe4-cancel"), refresh = q("zu-pe4-refresh"),
+      retry = q("zu-pe4-retry"), revoke = q("zu-pe4-revoke");
+    var consent = cfgVal("environment.weather.consent") === true;
+    var city = cityOf();
+    if (search) search.disabled = st.busy || !consent || st.saveBusy || !wx();
+    if (cancel) cancel.hidden = state !== "loading";
+    if (refresh) refresh.disabled = st.busy || !consent || !city || st.saveBusy || !wx();
+    if (retry) {
+      retry.hidden = !(state === "failed" || state === "cancelled" || state === "stale");
+      retry.disabled = st.busy || !consent || !city || st.saveBusy || !wx();
+    }
+    if (revoke) revoke.disabled = st.saveBusy || !consent;
+  }
+  function render() {
+    var state = deriveState();
+    renderCity();
+    renderCandidates();
+    renderView();
+    renderButtons(state);
+    setHint(stateText(state));
+  }
 
-  function unmountSettings() {
-    if (st.unsubCfg) { try { st.unsubCfg(); } catch (e) { } st.unsubCfg = null; }
-    if (st.els && st.els.box && st.els.box.parentNode) { try { st.els.box.parentNode.removeChild(st.els.box); } catch (e) { } }
-    st.els = null;
+  /* ---------- 天气动作（走包装器；零兜底拼接） ---------- */
+  function setBusy(on, state) {
+    st.busy = on;
+    if (on && state) st.state = state;
+    render();
+  }
+  function adoptWeather(res) {
+    if (res && typeof res === "object") {
+      if (res.view && typeof res.view === "object") { st.view = res.view; st.stale = res.stale === true; st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0; }
+      else if (res.ok === true) { st.view = null; st.stale = false; }
+    }
+  }
+  function getWeather(done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherGet(function (res) {
+      setBusy(false);
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.stale === true ? "stale" : (st.view ? "ok" : "empty"); }
+      else { st.state = "failed"; st.lastError = mapErr(res && res.error) || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry."); }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function refreshWeather(done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    var city = cityOf();
+    if (!city) { st.state = "empty"; render(); done && done({ ok: false, error: "no_city" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherRefresh(function (res) {
+      setBusy(false);
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.stale === true ? "stale" : "ok"; }
+      else { st.state = res && res.error === "cancelled" ? "cancelled" : "failed"; st.lastError = mapErr(res && res.error); }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function searchCity(name, done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    var q = String(name || "").trim();
+    if (!q) { done && done({ ok: false, error: "no_city" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherSearch(q, function (res) {
+      setBusy(false);
+      if (res && res.ok === true && Array.isArray(res.candidates)) {
+        st.candidates = res.candidates;
+        if (!res.candidates.length) { st.state = "failed"; st.lastError = mapErr("not_found"); }
+      } else {
+        st.candidates = null;
+        st.state = "failed";
+        st.lastError = mapErr(res && res.error);
+      }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function selectCandidate(c, done) {
+    var c2 = wx();
+    if (!c2) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    setBusy(true, "loading");
+    c2.pc4WeatherSelect(c === undefined ? null : c, function (res) {
+      setBusy(false);
+      if (res && res.ok === true) {
+        st.candidates = null;
+        if (c === null) { st.view = null; st.stale = false; st.fetchedAt = 0; st.state = "empty"; }   /* 清空=写 null+重置视图；授权保留 */
+        hubRefresh(function () {
+          if (c !== null) getWeather();
+          else render();
+        });
+      } else {
+        st.state = "failed";
+        st.lastError = mapErr(res && res.error) || t("没有保存这个地点，请重试。", "Could not save that place; please retry.");
+      }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function cancelWeather(done) {
+    var c = wx();
+    if (!c) { done && done({ ok: false, error: "unavailable" }); return; }
+    c.pc4WeatherCancel(function (res) {
+      if (res && res.ok === true) { st.busy = false; st.state = "cancelled"; render(); }
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function revokeConsent(done) {
+    var hub = st.hub;
+    if (!hub) { done && done({ ok: false, error: "unavailable" }); return; }
+    hub.apply("environment.weather.consent", false);
+    hub.submit(function (out) {
+      if (out && out.ok === true) {
+        st.view = null; st.stale = false; st.fetchedAt = 0; st.candidates = null;
+        st.state = "revoked";   /* 撤销授权=清缓存停自动（缓存清理由主进程按 consent 变更执行） */
+        var c = wx();
+        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel(function () { });
+      }
+      render();
+      done && done(out || { ok: false, error: "unavailable" });
+    });
+  }
+  function hubRefresh(done) {
+    if (st.hub && typeof st.hub.refresh === "function") st.hub.refresh(function () { if (typeof st.hub.syncAll === "function") st.hub.syncAll(); done && done(); });
+    else { done && done(); }
+  }
+
+  /* ---------- 配置字段提交（停放/尺寸/授权/scope 等，经 hub CAS 管道） ---------- */
+  function submitField(root) {
+    var hub = st.hub;
+    if (!hub || st.saveBusy) return;
+    st.saveBusy = true;
+    render();
+    hub.submit(function (out) {
+      st.saveBusy = false;
+      var msg = "";
+      if (out && out.ok !== true) {
+        if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
+        else if (out.error === "invalid") msg = t("有字段未通过校验，已还原为可用值。", "Some fields failed validation and were restored.");
+        else if (out.restartRequired) msg = t("主进程协议不一致，完全重启 ZCode 后可用。", "Main-process protocol mismatch; fully restart ZCode.");
+        else msg = t("保存失败，已回显当前生效值。", "Save failed; current effective values restored.");
+      }
+      if (typeof st.hub.syncAll === "function") st.hub.syncAll();
+      setHint(msg || stateText(deriveState()));
+      render();
+    });
+  }
+
+  /* ---------- V1 门面兼容（mascot 右键「查询天气」在 A07 接线前仍可能调用） ---------- */
+  function status() {
+    var city = cityOf();
+    var consent = cfgVal("environment.weather.consent") === true;
+    var state = deriveState();
+    return {
+      supported: !!wx(),
+      ready: consent && !!city,
+      busy: st.busy,
+      state: state,
+      view: st.view,
+      stale: st.stale,
+      city: city,
+      consent: { weather: consent, chatContext: cfgVal("environment.weather.chatContextConsent") === true },
+    };
+  }
+  function cached() { return st.view; }
+  function showBubble(rec, petKey, view) {
+    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return null;
+    var v = view || st.view;
+    if (!v) return null;
+    var lines = [];
+    if (v.city) lines.push(v.city + (v.country ? " · " + v.country : ""));
+    if (typeof v.temperatureC === "number") lines.push(t("气温 ", "Temp ") + v.temperatureC + "°C");
+    if (typeof v.windKph === "number") lines.push(t("风速 ", "Wind ") + v.windKph + " km/h");
+    lines.push(ZU_PET_ENV_ATTR);
+    return zuPetBhv.say(rec, petKey, "weather", lines.join("\n"), { ttlMs: 10000, source: "weather" });
+  }
+  function query(mode, city, done, pick) {   /* V1 形参容忍：一律走 V2 手动刷新 */
+    refreshWeather(done);
+  }
+
+  /* ---------- 面板挂载 ---------- */
+  function mountHub(host, hub) {
+    if (st.disposed || !host || typeof host.appendChild !== "function") return null;
+    unmountHub();
+    if (hub) st.hub = hub;
+    st.host = host;
+    var root = document.createElement("div");
+    root.innerHTML = hubHtml();
+    host.appendChild(root);
+    st.root = root;
+    st.viewSig = "";
+    wire(root);
+    var input = root.querySelector(".zu-pe4-city");
+    if (input) input.addEventListener("input", function () { st.cityInput = String(input.value == null ? "" : input.value); });
+    render();
+    getWeather();   /* 只读：默认不发刷新/搜索请求 */
+    return root;
+  }
+  function unmountHub() {
+    if (st.root && st.root.parentNode) { try { st.root.parentNode.removeChild(st.root); } catch (e) { } }
+    st.root = null;
+    st.host = null;
+    st.candidates = null;
+  }
+  function syncHub() {
+    if (!st.root) return;
+    eachCfg(st.root, function (el, path) {
+      var v = cfgVal(path);
+      if (el.tagName === "INPUT" && el.type === "checkbox") el.checked = v === true;
+      else if (el.tagName === "SELECT") { if (v != null && el.value !== String(v)) el.value = String(v); }
+      else if (el.tagName === "INPUT" && el.type === "range") {
+        if (typeof v === "number" && isFinite(v) && el.value !== String(v)) el.value = String(v);
+        rangeVal(el);
+      } else if (el.tagName === "INPUT" && document.activeElement !== el) {
+        el.value = v == null ? "" : String(v);
+      }
+      el.disabled = st.saveBusy || !st.hub || !st.hub.ready || !st.hub.ready();
+    });
+    render();
+  }
+  function eachCfg(root, fn) {
+    var all = root.querySelectorAll("[data-cfg]");
+    for (var i = 0; i < all.length; i++) fn(all[i], all[i].getAttribute("data-cfg"));
+  }
+  function rangeVal(el) {
+    if (!el || !el.parentNode || typeof el.parentNode.querySelector !== "function") return;
+    var v = el.parentNode.querySelector(".zu-pet3-val");
+    if (v) v.textContent = String(el.value);
+  }
+  function wire(root) {
+    if (!root || root.getAttribute("data-zu-pe4-wired") === "1") return;
+    root.setAttribute("data-zu-pe4-wired", "1");
+    root.addEventListener("change", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.getAttribute) return;
+      var path = el.getAttribute("data-cfg");
+      if (!path || !st.hub) return;
+      var value;
+      if (el.tagName === "INPUT" && el.type === "checkbox") value = el.checked === true;
+      else if (el.tagName === "SELECT") value = String(el.value == null ? "" : el.value);
+      else if (el.tagName === "INPUT" && el.type === "range") { value = parseInt(el.value, 10); if (!isFinite(value)) return; }
+      else value = String(el.value == null ? "" : el.value);
+      st.hub.apply(path, value);
+      submitField(root);
+    });
+    root.addEventListener("input", function (ev) {
+      var el = ev && ev.target;
+      if (el && el.classList && el.classList.contains("zu-pet3-range")) rangeVal(el);
+    });
+    root.addEventListener("click", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.classList) return;
+      var hub = st.hub;
+      if (el.classList.contains("zu-pe4-search")) {
+        var input = root.querySelector(".zu-pe4-city");
+        st.cityInput = String(input && input.value != null ? input.value : "");
+        searchCity(st.cityInput);
+      } else if (el.classList.contains("zu-pe4-cancel")) {
+        cancelWeather();
+      } else if (el.classList.contains("zu-pe4-refresh") || el.classList.contains("zu-pe4-retry")) {
+        refreshWeather();
+      } else if (el.classList.contains("zu-pe4-clearcity")) {
+        selectCandidate(null);
+      } else if (el.classList.contains("zu-pe4-revoke")) {
+        revokeConsent();
+      }
+    });
   }
 
   function dispose() {
     st.disposed = true;
     st.busy = false;
-    unmountSettings();
+    st.saveBusy = false;
+    unmountHub();
     st.view = null;
+    st.hub = null;
   }
 
   return {
     status: status,
-    query: query,
-    cancel: cancel,
     cached: cached,
-    pickFor: rememberedPick,
     showBubble: showBubble,
-    mountSettings: mountSettings,
-    unmountSettings: unmountSettings,
+    query: query,            /* V1 兼容薄壳 */
+    get: getWeather,
+    refresh: refreshWeather,
+    cancel: cancelWeather,
+    search: searchCity,
+    select: selectCandidate,
+    hubHtml: hubHtml,
+    mountHub: mountHub,
+    unmountHub: unmountHub,
+    syncHub: syncHub,
     dispose: dispose,
+  };
+})();
+/* ---------------------------------------------------------------------------
+ * 05-pet-lab-ui.js（PC4 四区·实验室）——沙盒实验室（D5 实验室行；T129/T130 隔离铁律）。
+ * 隔离实现：引擎是本分片自建的 ZU_PC4_CORE.createEngine（假 now/wall/mulberry32 固定种子；
+ * cfg 只读 PC4_CFG_DEFAULTS 的本分片私有拷贝 + 场景覆盖——绝不读/写真实配置）；天气用固定
+ * fixtures（绝不信天气服务）；通知只画卡片不调系统 API；睡眠只动沙盒引擎不写真实宠物状态；
+ * 零网络、零模型调用、不接任何客户端接缝引用。无任何定时器：时间快进/序列回放全是按钮驱动的
+ * 同步循环，离开实验室即 stop+dispose（引擎/画布/监听器归零）。表现层优先注入 A07 的
+ * ZU_PC4_STAGE.create 工厂（接缝）；stage 分片未就绪时用本文件内置的极简预览渲染（标签 +
+ * 台词卡，同样只吃引擎 effects），A07 分片落地后自动切换。可见「模拟」标识常驻。
+ * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫。
+ * ------------------------------------------------------------------------- */
+
+var zuPetLab = (function () {
+  var st = {
+    host: null, root: null,
+    core: null, engine: null, stage: null,       // stage: ZU_PC4_STAGE.create 的适配器（未就绪为 null）
+    cfg: null,                                    // 沙盒配置（PC4_CFG_DEFAULTS 深拷贝 + 场景覆盖）
+    t0: 0, t: 0,                                  // 假时钟（单调毫秒；wall = t）
+    scene: "", logN: 0, memeEnding: null,         // meme 场景下一次 speak-request 的降级结局
+    reduceMotion: false, night: false,
+    disposed: true,
+  };
+  var LOG_MAX = 60;
+  var STEP_MS = 1000;                             // 快进步长（引擎 tick 粒度）
+  var FF_CAP_STEPS = 7200;                        // 单次快进最多 2h 的步数上限（防失控）
+
+  function t9(zh, en) {
+    try { if (typeof L === "function") return L(zh, en); } catch (e) { }
+    return zh;
+  }
+  function escHtml(v) {
+    return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v);
+  }
+
+  /* ---------- HTML ---------- */
+  var SCENES = [
+    { id: "work-chatty", zh: "工作·话多", en: "Work · chatty" },
+    { id: "work-quiet", zh: "工作·安静", en: "Work · quiet" },
+    { id: "work-status", zh: "工作·仅状态", en: "Work · status" },
+    { id: "work-animation", zh: "工作·仅动画", en: "Work · animation" },
+    { id: "work-off", zh: "工作·关", en: "Work · off" },
+    { id: "terminal-success", zh: "终态·成功", en: "Terminal · success" },
+    { id: "terminal-error", zh: "终态·失败", en: "Terminal · error" },
+    { id: "care-sedentary", zh: "关怀·久坐", en: "Care · sedentary" },
+    { id: "care-stalled", zh: "关怀·卡住", en: "Care · stalled" },
+    { id: "care-return", zh: "关怀·回归", en: "Care · return" },
+    { id: "care-latenight", zh: "关怀·深夜", en: "Care · late-night" },
+    { id: "sleep-doze", zh: "睡眠·打盹", en: "Sleep · doze" },
+    { id: "sleep-dream", zh: "睡眠·梦话", en: "Sleep · dream" },
+    { id: "weather", zh: "天气（7 类）", en: "Weather (7)" },
+    { id: "meme", zh: "梗与降级", en: "Meme & fallbacks" },
+    { id: "manual", zh: "手动动作", en: "Manual actions" },
+    { id: "balance", zh: "低余额卡片", en: "Low-balance card" },
+    { id: "physics", zh: "物理预设", en: "Physics preset" },
+  ];
+  var WEATHER_KINDS = ["thunder", "snow", "rain", "frost", "fog", "heat", "wind"];
+  var MEME_FALLBACKS = [["displayed", "授予并展示", "Grant & display"], ["denied", "拒收（保守锁）", "Deny (conservative lock)"], ["dropped", "展示被丢（TTL 重试）", "Ack dropped (TTL retry)"]];
+
+  function markupHtml() {
+    var scenes = "";
+    for (var i = 0; i < SCENES.length; i++) {
+      scenes += '<button type="button" class="zu-lab-scene" data-scene="' + SCENES[i].id + '" aria-pressed="false">' +
+        escHtml(t9(SCENES[i].zh, SCENES[i].en)) + "</button>";
+    }
+    var wx = "";
+    for (var w = 0; w < WEATHER_KINDS.length; w++) {
+      wx += '<button type="button" class="zu-lab-wx" data-wx="' + WEATHER_KINDS[w] + '">' + escHtml(WEATHER_KINDS[w]) + "</button>";
+    }
+    var fb = "";
+    for (var f = 0; f < MEME_FALLBACKS.length; f++) {
+      fb += '<button type="button" class="zu-lab-fb" data-fb="' + MEME_FALLBACKS[f][0] + '">' + escHtml(t9(MEME_FALLBACKS[f][1], MEME_FALLBACKS[f][2])) + "</button>";
+    }
+    return '<div class="zu-lab">' +
+      '<div class="zu-lab-head"><span class="zu-lab-badge" role="status">' + escHtml(t9("模拟", "SIMULATION")) +
+      '<span class="zu-lab-badge-note">' + escHtml(t9("以下全部是沙盒模拟：不写配置、不联网、不调模型、不发系统通知。", "Everything below is sandboxed: no config writes, no network, no model calls, no system notifications.")) + "</span></span></div>" +
+      '<div class="zu-lab-row"><span class="zu-lab-lab">' + escHtml(t9("场景", "Scene")) + '</span><span class="zu-lab-scenes" role="group" aria-label="' + escHtml(t9("模拟场景", "Simulation scenes")) + '">' + scenes + "</span></div>" +
+      '<div class="zu-lab-row"><span class="zu-lab-lab">' + escHtml(t9("时间快进", "Fast-forward")) + '</span><span class="zu-lab-ff">' +
+      '<button type="button" class="zu-lab-ffbtn" data-ff="60000">+1 ' + escHtml(t9("分钟", "min")) + "</button>" +
+      '<button type="button" class="zu-lab-ffbtn" data-ff="600000">+10 ' + escHtml(t9("分钟", "min")) + "</button>" +
+      '<button type="button" class="zu-lab-ffbtn" data-ff="3600000">+1 ' + escHtml(t9("小时", "h")) + "</button>" +
+      '<span class="zu-lab-clock" role="status"></span>' +
+      '<button type="button" class="zu-lab-reset">' + escHtml(t9("重置", "Reset")) + "</button></span></div>" +
+      '<div class="zu-lab-row"><span class="zu-lab-lab">' + escHtml(t9("表现", "Presentation")) + '</span><span class="zu-lab-pres">' +
+      '<label class="zu-lab-chk"><input type="checkbox" class="zu-lab-motion"> ' + escHtml(t9("减少动态效果", "Reduce motion")) + "</label>" +
+      '<label class="zu-lab-chk"><input type="checkbox" class="zu-lab-night"> ' + escHtml(t9("昼夜切换", "Day/night")) + "</label>" +
+      '<button type="button" class="zu-lab-replay">' + escHtml(t9("回放事件序列", "Replay event sequence")) + "</button></span></div>" +
+      '<div class="zu-lab-stagebox"><div class="zu-lab-stage' + '" aria-label="' + escHtml(t9("模拟舞台", "Simulated stage")) + '"></div>' +
+      '<div class="zu-lab-wxrow" hidden>' + wx + "</div>" +
+      '<div class="zu-lab-fbrow" hidden>' + fb + "</div>" +
+      '<div class="zu-lab-card" hidden role="status"></div></div>' +
+      '<div class="zu-lab-loghead">' + escHtml(t9("事件序列（引擎 effects）", "Event log (engine effects)")) + '<span class="zu-lab-count"></span></div>' +
+      '<ol class="zu-lab-log" aria-live="off"></ol>' +
+      '<div class="zu-lab-note zu-pet3-hint" role="status"></div>' +
+      "</div>";
+  }
+
+  /* ---------- 引擎装配（全部假时钟/固定种子；cfg 是私有拷贝） ---------- */
+  function coreOf() {
+    return (typeof ZU_PC4_CORE !== "undefined" && ZU_PC4_CORE && typeof ZU_PC4_CORE.createEngine === "function") ? ZU_PC4_CORE : null;
+  }
+  function makeCfg() {
+    var base = (typeof PC4_CFG_DEFAULTS !== "undefined" && PC4_CFG_DEFAULTS) ? JSON.parse(JSON.stringify(PC4_CFG_DEFAULTS)) : {};
+    return base;
+  }
+  function sandboxView() {
+    /* 引擎 cfgView 只读 companion/care/quietHours/sleep 四段；给全 doc 也无妨 */
+    return st.cfg || {};
+  }
+  function bootEngine() {
+    stopEngine();
+    st.cfg = makeCfg();
+    st.t0 = 8 * 3600 * 1000 + 30 * 60000;   // 08:30 本地墙钟起点（毫秒_of_day）
+    st.t = st.t0;
+    st.logN = 0;
+    st.scene = "";
+    st.core = coreOf();
+    if (!st.core) { st.engine = null; return; }
+    var seed = 20261206;
+    st.engine = st.core.createEngine({
+      now: function () { return st.t; },
+      wall: function () { return st.t; },
+      rng: st.core.mulberry32(seed),
+      cfg: sandboxView,
+      lang: t9("zh", "en") === "en" ? "en" : "zh",
+    });
+    /* 舞台注入接缝（A07）：ZU_PC4_STAGE.create({host, sandbox:true}) → {apply(effect), dispose()}。
+     * 未就绪 → 内置极简预览（本文件 renderEffect）。 */
+    if (typeof ZU_PC4_STAGE !== "undefined" && ZU_PC4_STAGE && typeof ZU_PC4_STAGE.create === "function") {
+      try { st.stage = ZU_PC4_STAGE.create({ host: st.root && st.root.querySelector(".zu-lab-stage"), sandbox: true }); } catch (eS) { st.stage = null; }
+    }
+  }
+  function stopEngine() {
+    if (st.stage && typeof st.stage.dispose === "function") { try { st.stage.dispose(); } catch (eD) { } }
+    st.stage = null;
+    st.engine = null;
+    st.core = null;
+    st.cfg = null;
+  }
+
+  /* ---------- 台词解析（语料固定种子抽样；缺失时显示类别标签） ---------- */
+  function sampleLine(kind, subtype) {
+    if (typeof ZU_PC4_DIALOGUE !== "undefined" && ZU_PC4_DIALOGUE && typeof ZU_PC4_DIALOGUE.pick === "function" &&
+        typeof ZU_PC4_CORPUS !== "undefined" && ZU_PC4_CORPUS && Array.isArray(ZU_PC4_CORPUS.entries)) {
+      var cat = kind === "terminal" ? "work" : kind === "greeting" ? "greeting" : kind;
+      var q = { category: cat, persona: "default", lang: t9("zh", "en") === "en" ? "en" : "zh" };
+      if (subtype) q.subtype = subtype;
+      try {
+        var r = ZU_PC4_DIALOGUE.pick(ZU_PC4_CORPUS.entries, q, { rng: st.core && st.core.mulberry32 ? st.core.mulberry32(7) : null });
+        if (r && r.entry && (q.lang === "en" ? r.entry.en : r.entry.zh)) return r.entry[q.lang === "en" ? "en" : "zh"];
+      } catch (eP) { }
+    }
+    return null;
+  }
+  function kindLabel(kind, meta) {
+    var names = {
+      work: t9("工作", "work"), terminal: t9("终态", "terminal"), idle: t9("闲聊", "idle"),
+      greeting: t9("开机问候", "boot greeting"), care: t9("关怀", "care"), meme: t9("梗", "meme"),
+      dream: t9("梦话", "dream"), weather: t9("天气", "weather"), manual: t9("手动", "manual"),
+      "lowQuota": t9("低余额", "low quota"),
+    };
+    var base = names[kind] || String(kind || "");
+    if (kind === "care" && meta && meta.careKind) base += " · " + meta.careKind;
+    if (kind === "meme" && meta && meta.memeId) base += " · " + meta.memeId;
+    return base;
+  }
+
+  /* ---------- 极简预览渲染（A07 stage 缺席时的兜底；注释接缝见 bootEngine） ---------- */
+  function renderEffect(fx) {
+    if (!fx || typeof fx !== "object") return;
+    var kind = fx.effect;
+    if (kind === "speak-request") {
+      var meta = fx.meta || {};
+      var line = sampleLine(fx.kind, meta.memeId || meta.careKind || (fx.kind === "terminal" ? meta.terminalKind : null)) || "";
+      log(t9("台词请求 ", "speak-request ") + kindLabel(fx.kind, meta) + (line ? "「" + line + "」" : ""));
+      if (fx.kind !== "meme") setBubble(kindLabel(fx.kind, meta), line);
+      var ending = "displayed";
+      if (fx.kind === "meme" && st.memeEnding) { ending = st.memeEnding; st.memeEnding = null; }
+      completeGrant(fx, ending);   /* 实验室代宿主授权；梗场景可选三种降级 */
+    } else if (kind === "bubble") {
+      if (fx.op === "clear") { log(t9("气泡清除", "bubble clear")); clearBubble(); }
+      else log(t9("气泡展示 ", "bubble show ") + kindLabel(fx.semanticId || "", fx));
+    } else if (kind === "status") {
+      log(t9("状态标签 ", "status ") + String(fx.phase || ""));
+      setStatus(String(fx.phase || ""));
+    } else if (kind === "anim") {
+      log(t9("动画 ", "anim ") + String(fx.animId || ""));
+      setStatus(String(fx.animId || ""));
+    } else if (kind === "cancel") {
+      log(t9("取消 ", "cancel ") + String(fx.scope || ""));
+    }
+    if (st.stage && typeof st.stage.apply === "function") { try { st.stage.apply(fx); } catch (eA) { } }
+  }
+  /* 宿主角色：speak-request → grant.granted → ack（different endings for meme scene） */
+  function completeGrant(fx, ending) {
+    if (!st.engine || !fx || fx.effect !== "speak-request") return;
+    var rid = fx.meta && fx.meta.requestId;
+    if (typeof rid !== "string" || !rid) return;
+    var gid = "lab-g-" + rid;
+    if (ending === "denied") {
+      run({ type: "grant.denied", kind: fx.kind, requestId: rid });
+      log(t9("宿主拒收 → 保守锁", "host denied → conservative lock"));
+      setBubble(t9("已拒收（模拟降级）", "denied (simulated fallback)"), "");
+      return;
+    }
+    run({ type: "grant.granted", candidateId: rid, grantId: gid });
+    run({ type: "grant.ack.result", grantId: gid, result: ending === "dropped" ? "dropped" : "displayed" });
+    if (ending === "dropped") log(t9("展示被丢 → TTL 后重试", "display dropped → retries after TTL"));
+  }
+  function run(evt) {
+    if (!st.engine) return [];
+    var out = null;
+    try { out = st.engine.onEvent(evt); } catch (eE) { return []; }
+    var fx = out && out.effects ? out.effects : [];
+    for (var i = 0; i < fx.length; i++) renderEffect(fx[i]);
+    return fx;
+  }
+  function tick() {
+    if (!st.engine) return;
+    var out = null;
+    try { out = st.engine.tick(); } catch (eT) { return; }
+    var fx = out && out.effects ? out.effects : [];
+    for (var i = 0; i < fx.length; i++) renderEffect(fx[i]);
+  }
+  function fastForward(ms) {
+    if (!st.engine || !isFinite(ms) || ms <= 0) return;
+    var left = ms;
+    var steps = 0;
+    while (left > 0 && steps < FF_CAP_STEPS) {
+      var step = Math.min(STEP_MS, left);
+      st.t += step;
+      left -= step;
+      steps++;
+      tick();
+    }
+    renderClock();
+  }
+  function focusOn(on) {
+    run({ type: "window.focus", focused: on !== false, visible: true });
+  }
+  function activity() {
+    run({ type: "user.activity", kind: "input", at: st.t });
+  }
+  function snapshot(seq, phase, marker) {
+    var evt = { type: "task.snapshot", sid: "lab-sid", turnId: "lab-turn", phase: phase || "typing", seq: seq || 1 };
+    if (marker !== undefined) { evt.progressSupported = true; evt.progressMarker = marker; }
+    run(evt);
+  }
+
+  /* ---------- 场景 ---------- */
+  function setScene(id) {
+    if (!st.engine) { setNote(t9("引擎分片未就绪，场景不可用（需完整构建）。", "Engine shard unavailable; scenes need a full build.")); return; }
+    st.scene = id;
+    markScenes();
+    if (id.indexOf("work-") === 0) {
+      st.cfg.companion.workMode = id.slice(5);
+      run({ type: "config.changed" });
+      activity();
+      focusOn(true);
+      snapshot(1, "typing");
+      log(t9("工作档 ", "work mode ") + st.cfg.companion.workMode + t9(" 已应用，快进等待一次工作窗。", " applied; fast-forward to a work window."));
+      fastForward(120000);
+    } else if (id === "terminal-success" || id === "terminal-error") {
+      var kind = id === "terminal-success" ? "success" : "error";
+      st.cfg.companion.workMode = "chatty";
+      run({ type: "config.changed" });
+      activity();
+      focusOn(true);
+      snapshot(2, "typing");
+      run({ type: "task.terminal", sid: "lab-sid", turnId: "lab-turn", kind: kind, verified: true, isWholeGoal: true });
+      tick();
+    } else if (id === "care-sedentary") {
+      st.cfg.care.enabled = true; st.cfg.care.sedentary = true;
+      st.cfg.companion.workMode = "status";
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      log(t9("在场 25 分钟（无活动输入）→ 久坐候选。", "Present 25min without activity → sedentary candidate."));
+      fastForward(1500000 + 30000);
+    } else if (id === "care-stalled") {
+      st.cfg.care.enabled = true; st.cfg.care.stalled = true;
+      st.cfg.companion.workMode = "status";
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      snapshot(3, "typing", "m1");
+      log(t9("progressMarker 8 分钟无进展 → 卡住候选。", "No progress-marker movement for 8min → stalled candidate."));
+      fastForward(480000 + 30000);
+    } else if (id === "care-return") {
+      st.cfg.care.enabled = true; st.cfg.care.returnGreeting = true;
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      focusOn(false);
+      log(t9("离开 3 分钟后回来 → 回归候选（>180s 严格）。", "Away 3min then back → return candidate (strictly >180s)."));
+      fastForward(190000);
+      focusOn(true);
+      tick();
+    } else if (id === "care-latenight") {
+      st.t = 23 * 3600 * 1000 + 30 * 60000;   /* 23:30 夜段 */
+      st.cfg.care.enabled = true; st.cfg.care.lateNight = true;
+      st.cfg.companion.workMode = "status";
+      st.cfg.quietHours.enabled = false;       /* 深夜例外独立于 DND 演示 */
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      snapshot(4, "typing");
+      renderClock();
+      log(t9("夜段连续工作 10 分钟 → 深夜例外候选（每夜一次）。", "10min active work inside the night → late-night candidate (once per night)."));
+      fastForward(600000 + 30000);
+    } else if (id === "sleep-doze") {
+      st.cfg.sleep.autoDoze = true;
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      log(t9("两分钟无活动且任务空闲 → 打盹。", "2 idle minutes with no task → doze."));
+      fastForward(120000 + 5000);
+    } else if (id === "sleep-dream") {
+      st.cfg.sleep.dreamMode = "normal";
+      run({ type: "config.changed" });
+      focusOn(true);
+      run({ type: "sleep.intent", petKey: "native:g", intent: "manual", on: true });
+      run({ type: "sleep.phase", petKey: "native:g", phase: "loop" });
+      log(t9("睡眠中（loop）快进到梦话窗。", "Asleep (loop); fast-forward into the dream window."));
+      fastForward(900000 + 60000);
+    } else if (id === "weather") {
+      var row = st.root && st.root.querySelector(".zu-lab-wxrow");
+      if (row) row.hidden = false;
+      setNote(t9("天气 fixtures 是固定样例，不走天气服务、不联网。点一个类别试试。", "Weather fixtures are static samples; the weather service is never touched. Pick a kind."));
+    } else if (id === "meme") {
+      var fbRow = st.root && st.root.querySelector(".zu-lab-fbrow");
+      if (fbRow) fbRow.hidden = false;
+      st.cfg.companion.memeMode = "enabled";
+      run({ type: "config.changed" });
+      focusOn(true);
+      activity();
+      run({ type: "submitted.meta", memeId: "deploy", messageId: "lab-msg-1", topicId: null });
+      tick();
+      setNote(t9("同一梗的三种降级：点下方按钮分别重放。", "Three fallbacks for the same meme: replay with the buttons below."));
+    } else if (id === "manual") {
+      log(t9("手动动作（模拟）：优先级高于自动台词，直接展示。", "Manual action (simulated): outranks auto lines, shows directly."));
+      setBubble(t9("手动", "manual"), sampleLine("manual", "click") || t9("戳戳——我在的！", "Poke — I'm here!"));
+      setStatus("happy");
+    } else if (id === "balance") {
+      var card = st.root && st.root.querySelector(".zu-lab-card");
+      if (card) {
+        card.hidden = false;
+        card.textContent = t9("〔模拟通知卡〕额度已低于 20%——不会调用系统通知 API。", "[simulated card] Quota below 20% — the system notification API is never called.");
+      }
+      setBubble(t9("低余额", "low quota"), t9("额度告急啦，省着点用～", "Quota is running low, use it wisely~"));
+      log(t9("通知：只画卡片，不调系统 API。", "Notice: card drawn only; the system notification API is never called."));
+    } else if (id === "physics") {
+      var order = ["off", "steady", "bouncy", "playful"];
+      var at = order.indexOf(st.cfg.interaction.physicsPreset);
+      var next = order[(at + 1) % order.length];
+      st.cfg.interaction.physicsPreset = next;
+      var stageEl = st.root && st.root.querySelector(".zu-lab-stage");
+      if (stageEl) stageEl.setAttribute("data-physics", next);
+      log(t9("物理预设（模拟）→ ", "Physics preset (simulated) → ") + next);
+      setStatus(next);
+    }
+    renderClock();
+  }
+  function markScenes() {
+    if (!st.root) return;
+    var btns = st.root.querySelectorAll(".zu-lab-scene");
+    for (var i = 0; i < btns.length; i++) {
+      var on = btns[i].getAttribute("data-scene") === st.scene;
+      btns[i].setAttribute("aria-pressed", on ? "true" : "false");
+      btns[i].classList.toggle("zu-lab-on", on);
+    }
+    var wxRow = st.root.querySelector(".zu-lab-wxrow");
+    if (wxRow) wxRow.hidden = st.scene !== "weather";
+    var fbRow = st.root.querySelector(".zu-lab-fbrow");
+    if (fbRow) fbRow.hidden = st.scene !== "meme";
+    var card = st.root.querySelector(".zu-lab-card");
+    if (card && st.scene !== "balance") card.hidden = true;
+  }
+
+  /* ---------- 极简舞台 DOM ---------- */
+  function setBubble(label, line) {
+    var stage = st.root && st.root.querySelector(".zu-lab-stage");
+    if (!stage) return;
+    var b = stage.querySelector(".zu-lab-bubble");
+    if (!b) {
+      b = document.createElement("div");
+      b.className = "zu-lab-bubble";
+      stage.appendChild(b);
+    }
+    b.textContent = (label ? label + t9("：", ": ") : "") + (line || "");
+    b.hidden = !b.textContent;
+  }
+  function clearBubble() {
+    var b = st.root && st.root.querySelector(".zu-lab-bubble");
+    if (b) { b.hidden = true; b.textContent = ""; }
+  }
+  function setStatus(phase) {
+    var stage = st.root && st.root.querySelector(".zu-lab-stage");
+    if (!stage) return;
+    var s = stage.querySelector(".zu-lab-status");
+    if (!s) {
+      s = document.createElement("div");
+      s.className = "zu-lab-status";
+      stage.appendChild(s);
+    }
+    s.textContent = phase || "";
+    stage.setAttribute("data-status", phase || "");
+  }
+  function renderClock() {
+    var el = st.root && st.root.querySelector(".zu-lab-clock");
+    if (!el) return;
+    var ms = st.t % (24 * 3600 * 1000);
+    var hh = Math.floor(ms / 3600000), mm = Math.floor((ms % 3600000) / 60000);
+    el.textContent = (hh < 10 ? "0" + hh : "" + hh) + ":" + (mm < 10 ? "0" + mm : "" + mm) + (st.night ? t9("（夜）", " (night)") : "");
+  }
+
+  /* ---------- 日志 ---------- */
+  function log(text) {
+    st.logN++;
+    var box = st.root && st.root.querySelector(".zu-lab-log");
+    if (!box) return;
+    var li = document.createElement("li");
+    li.className = "zu-lab-entry";
+    li.textContent = "#" + st.logN + " " + text;
+    box.appendChild(li);
+    while (box.children.length > LOG_MAX) box.removeChild(box.children[0]);
+    var count = st.root.querySelector(".zu-lab-count");
+    if (count) count.textContent = " " + st.logN;
+  }
+  function clearLog() {
+    st.logN = 0;
+    var box = st.root && st.root.querySelector(".zu-lab-log");
+    if (box) { while (box.children.length) box.removeChild(box.children[0]); }
+    var count = st.root && st.root.querySelector(".zu-lab-count");
+    if (count) count.textContent = "";
+  }
+  function setNote(text) {
+    var el = st.root && st.root.querySelector(".zu-lab-note");
+    if (el) { if (el.textContent !== text) el.textContent = text; el.hidden = !text; }
+  }
+
+  /* ---------- 序列回放（固定脚本：工作→工作词→终态→入睡，全程沙盒） ---------- */
+  function replay() {
+    if (!st.engine) { setNote(t9("引擎分片未就绪，无法回放。", "Engine shard unavailable; cannot replay.")); return; }
+    resetLab(true);
+    st.scene = "work-chatty";
+    markScenes();
+    focusOn(true);
+    activity();
+    snapshot(10, "thinking");
+    fastForward(60000);
+    snapshot(11, "typing");
+    fastForward(60000);
+    run({ type: "task.terminal", sid: "lab-sid", turnId: "lab-turn", kind: "success", verified: true, isWholeGoal: true });
+    tick();
+    fastForward(150000);
+    log(t9("序列回放完毕（工作→台词→终态→入睡）。", "Sequence replay done (work → line → terminal → doze)."));
+  }
+
+  /* ---------- 挂载 / 卸载 ---------- */
+  function syncPres() {
+    var motion = st.root && st.root.querySelector(".zu-lab-motion");
+    if (motion) motion.checked = st.reduceMotion;
+    var nightChk = st.root && st.root.querySelector(".zu-lab-night");
+    if (nightChk) nightChk.checked = st.night;
+    var stage = st.root && st.root.querySelector(".zu-lab-stage");
+    if (stage) {
+      stage.classList.toggle("zu-lab-still", st.reduceMotion);
+      stage.setAttribute("data-night", st.night ? "1" : "0");
+    }
+  }
+  function resetLab(keepScene) {
+    var scene = keepScene ? st.scene : "";
+    bootEngine();
+    clearLog();
+    clearBubble();
+    setStatus("");
+    st.reduceMotion = false;
+    st.night = false;
+    syncPres();
+    markScenes();
+    renderClock();
+    setNote(t9("已重置：引擎、时钟与事件序列全部归零。", "Reset: engine, clock and event log are all cleared."));
+    if (scene) setScene(scene);
+  }
+  function wire(root) {
+    if (!root || root.getAttribute("data-zu-lab-wired") === "1") return;
+    root.setAttribute("data-zu-lab-wired", "1");
+    root.addEventListener("click", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.classList) return;
+      var n = el, btn = null;
+      while (n && n !== root) {
+        if (n.classList && (n.classList.contains("zu-lab-scene") || n.classList.contains("zu-lab-ffbtn") ||
+          n.classList.contains("zu-lab-reset") || n.classList.contains("zu-lab-replay") ||
+          n.classList.contains("zu-lab-wx") || n.classList.contains("zu-lab-fb"))) { btn = n; break; }
+        n = n.parentNode || (n._parent || null);
+      }
+      if (!btn) return;
+      if (btn.classList.contains("zu-lab-scene")) setScene(btn.getAttribute("data-scene"));
+      else if (btn.classList.contains("zu-lab-ffbtn")) { fastForward(parseInt(btn.getAttribute("data-ff"), 10) || 0); log(t9("快进 ", "fast-forward ") + (parseInt(btn.getAttribute("data-ff"), 10) / 60000) + t9(" 分钟。", " min.")); }
+      else if (btn.classList.contains("zu-lab-reset")) resetLab(false);
+      else if (btn.classList.contains("zu-lab-replay")) replay();
+      else if (btn.classList.contains("zu-lab-wx")) weatherFixture(btn.getAttribute("data-wx"));
+      else if (btn.classList.contains("zu-lab-fb")) memeFallback(btn.getAttribute("data-fb"));
+    });
+    root.addEventListener("change", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.classList) return;
+      if (el.classList.contains("zu-lab-motion")) { st.reduceMotion = el.checked === true; syncPres(); }
+      else if (el.classList.contains("zu-lab-night")) { st.night = el.checked === true; syncPres(); renderClock(); }
+    });
+  }
+  /* 天气 fixture：固定样例 + 语料固定种子台词；绝不调天气服务（本分片没有任何网络路径）。 */
+  function weatherFixture(kind) {
+    var samples = {
+      thunder: { zh: "雷雨（fixtures）", en: "Thunder (fixture)" },
+      snow: { zh: "降雪（fixtures）", en: "Snow (fixture)" },
+      rain: { zh: "降雨（fixtures）", en: "Rain (fixture)" },
+      frost: { zh: "霜冻（fixtures）", en: "Frost (fixture)" },
+      fog: { zh: "大雾（fixtures）", en: "Fog (fixture)" },
+      heat: { zh: "高温（fixtures）", en: "Heat (fixture)" },
+      wind: { zh: "大风（fixtures）", en: "Wind (fixture)" },
+    };
+    var s = samples[kind] || samples.rain;
+    var stage = st.root && st.root.querySelector(".zu-lab-stage");
+    if (stage) stage.setAttribute("data-wx", String(kind));
+    var label = t9(s.zh, s.en);
+    var line = sampleLine("weather", kind) || "";
+    setBubble(t9("天气（模拟）", "Weather (simulated)"), line || label);
+    log(t9("天气 fixture ", "weather fixture ") + kind + (line ? "「" + line + "」" : "「" + label + "」") + t9("（零联网）", " (no network)"));
+  }
+  /* 梗降级：重放 submitted.meta，再按所选结局完成宿主授予链。 */
+  function memeFallback(ending) {
+    if (!st.engine) return;
+    st.cfg.companion.memeMode = "enabled";
+    run({ type: "config.changed" });
+    focusOn(true);
+    activity();
+    st.memeEnding = ending || "displayed";
+    run({ type: "submitted.meta", memeId: "deploy", messageId: "lab-msg-fb-" + st.memeEnding, topicId: null });
+    tick();
+  }
+
+  function mount(host) {
+    if (!host || typeof host.appendChild !== "function") return null;
+    unmount();
+    st.host = host;
+    st.disposed = false;
+    var root = document.createElement("div");
+    root.innerHTML = markupHtml();
+    host.appendChild(root);
+    st.root = root;
+    wire(root);
+    bootEngine();
+    syncPres();
+    renderClock();
+    if (!st.engine) setNote(t9("引擎分片（ZU_PC4_CORE）未就绪：界面可用，场景需完整构建后运行。", "Engine shard (ZU_PC4_CORE) unavailable: the panel renders, scenes need a full build."));
+    return root;
+  }
+  function unmount() {
+    stopEngine();   /* 退出实验室 stop+dispose：引擎/舞台适配器归零 */
+    if (st.root && st.root.parentNode) { try { st.root.parentNode.removeChild(st.root); } catch (e) { } }
+    st.root = null;
+    st.host = null;
+    clearLog();
+    st.disposed = true;
+  }
+  function active() { return !st.disposed && !!st.root; }
+  function sync() {
+    /* 语言重建后由 hub 重挂；本分片无外部数据要回填 */
+    if (st.root) renderClock();
+  }
+
+  return {
+    markup: markupHtml,   
+    mount: mount,
+    unmount: unmount,
+    active: active,
+    sync: sync,
+    /* 测试专用（只读观测，不进生产调用面） */
+    _debug: {
+      engine: function () { return st.engine; },
+      clock: function () { return st.t; },
+      cfg: function () { return st.cfg; },
+      scene: function () { return st.scene; },
+      logCount: function () { return st.logN; },
+      setSceneById: setScene,
+      fastForward: fastForward,
+      run: run,
+      tick: tick,
+      memeEnding: function () { return st.memeEnding; },
+      setMemeEnding: function (v) { st.memeEnding = v; },
+    },
   };
 })();
 /* src/overlay/05-pet-library-ui.js —— 像素伙伴「我的宠物」卡与「添加宠物」弹窗（宠物库 UI，v554）。
@@ -26468,7 +28956,8 @@ function zuPetLibBoot() {
     try { window.__zusagePetLibUi = { open: zuPetLibOpenModal, close: zuPetLibClose, sync: zuPetLibSyncPanel }; } catch (e2) { }
   }
 }
-/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7）。
+/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7；
+ * PC4 Beta 追加 D5 菜单清单 zuPetMenuD5Items 与快捷键门 zuPetMenuKeyGate，见下方专属小节）。
  * 文档级单例：open({anchorRect,title,subtitle,items,onSelect,opener}) → {close()}；close(restoreFocus)；isOpen()。
  * items：{id,label,disabled,reason,danger,sep,children:[{id,label,disabled,reason}]}；disabled 条目
  * aria-disabled + title=reason，选中忽略；children 为二级子菜单（播放动画分类）。
@@ -26825,6 +29314,59 @@ function petMenuOutside(e) {
 function petMenuOnResize() {
   if (!zuPetMenuState) return;
   zuPetMenuClose(true);
+}
+
+/* ---------- D5 右键菜单清单（PC4 Beta，specs/05-ui-ux.md §交互细节） ----------
+ * zuPetMenuD5Items(opts)：D5 逐项清单——聊天(T)、说句话、播放动画（二级：日常/工作/梗/睡眠等）、
+ * 额度、查询天气、睡觉/醒来(S)、暂停/恢复陪伴、设置、设为主伙伴、下场；删除 IP 定位、独立梗
+ * 一级菜单、碎碎念入口（「说句话」取代 V1 的「碎碎念」）。睡眠时禁用非唤醒/管理项并解释；
+ * 暂停是临时运行态；下场不等同睡觉（不禁用，但保持可用）。
+ * opts：{ asleep, paused, isPrimary, langEn, sleepingText, canChat, animChildren, pauseSupported }
+ * ——全可缺省（缺省按清醒/未暂停/非主伙伴处理）；animChildren 由调用方（mascot 接线）按
+ * zuPetAnim.categories 组装（id 形如 "anim:<动作>"，与 V1 契约一致）。 */
+var ZU_PET_MENU_D5_IDS = ["chat", "say", "anim", "quota", "weather", "sleep", "pause", "settings", "primary", "exit"];
+function zuPetMenuD5Items(opts) {
+  var o = opts && typeof opts === "object" ? opts : {};
+  var en = o.langEn === true;
+  var asleep = o.asleep === true;
+  var sleepTxt = o.sleepingText != null ? String(o.sleepingText) : (en ? "I'm sleeping" : "我在睡觉");
+  var dis = function () { return { disabled: true, reason: sleepTxt }; };
+  var items = [
+    { id: "chat", label: en ? "Chat with me (T)" : "和我聊天(T)", disabled: asleep || o.canChat === false, reason: asleep ? sleepTxt : (o.canChat === false ? (en ? "Chat needs a newer main process" : "聊天需更新主进程后可用") : "") },
+    { id: "say", label: en ? "Say a line" : "说句话", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    {
+      id: "anim", label: en ? "Play animation ▸" : "播放动画 ▸",
+      disabled: asleep || !o.animChildren, reason: asleep ? sleepTxt : (o.animChildren ? "" : (en ? "No playable animations" : "暂无可播放的动画")),
+      children: o.animChildren || undefined
+    },
+    { id: "quota", label: en ? "Quota details" : "查看额度", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    { id: "weather", label: en ? "Check weather" : "查询天气", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    { id: "sleep", label: asleep ? (en ? "Wake up (S)" : "醒来(S)") : (en ? "Sleep (S)" : "睡觉(S)") },
+    { id: "pause", label: (o.paused === true) ? (en ? "Resume companion" : "恢复陪伴") : (en ? "Pause companion" : "暂停陪伴"), disabled: o.pauseSupported === false, reason: o.pauseSupported === false ? (en ? "Pause needs a newer main process" : "暂停需更新主进程后可用") : "" },
+    { sep: true },
+    { id: "settings", label: en ? "Pet settings" : "设置" },
+    { id: "primary", label: en ? "Set as primary" : "设为主伙伴", disabled: asleep || o.isPrimary === true, reason: asleep ? sleepTxt : (o.isPrimary === true ? (en ? "Already the primary pet" : "已经是主伙伴") : "") },
+    { id: "exit", label: en ? "Send off" : "下场" },
+  ];
+  return items;
+}
+/* 快捷键门（T/S / 右键键开菜单共用；D5：只在合法焦点/悬停且无输入/IME/模态时触发，绝不吞宿主按键）。
+ * 与 V1 判定模式一致（05-pixel-mascot 的 T/S 门同款）：非文本输入目标、无修饰键、非 IME 组合中、
+ * 无模态（调用方经 opts.modalOpen 注入判定；本组件自己的菜单开着也算模态）。
+ * 返回 true = 本组件要消费这个按键（调用方再 preventDefault/stopPropagation；本门自己不动事件），
+ * false = 放行给宿主。hoverOk：宠物悬停态由调用方判定传入（组件不知道舞台）。 */
+function zuPetMenuKeyGate(ev, opts) {
+  if (!ev || typeof ev !== "object") return false;
+  var o = opts && typeof opts === "object" ? opts : {};
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+  if (o.allowShift !== true && ev.shiftKey) return false;
+  if (ev.isComposing === true) return false;
+  var target = ev.target;
+  if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return false;
+  if (typeof o.modalOpen === "function" && o.modalOpen()) return false;
+  if (zuPetMenu.isOpen()) return false;   /* 菜单开着：按键归菜单导航，不作快捷键 */
+  if (o.hoverOk === false) return false;  /* 未悬停宠物：不消费 */
+  return true;
 }
 
 /* ---------- 门面（冻结接口 §5） ---------- */
@@ -28774,11 +31316,376 @@ var zuPetQuota = (function () {
     zuPetLookEnsureArm();
     zuPetDiagSync();
   }
+/* ---------------------------------------------------------------------------
+ * 05-pet-ui-companion.js（PC4 四区·陪伴）——陪伴区面板（D5 陪伴行 + 交互细节）。
+ * 内容：四预设卡（profile-patches.json 字段逐字，点击=一次原子 patch；选中态按当前字段精确
+ * 推导，匹配不上显示「自定义」）、当前效果摘要、工作五档单选择器、闲聊 off/normal/lively/
+ * custom（custom 显示 2..120 分钟滑杆，窗口 n..n+3）、梗模式（manual 说明不自动读取宿主
+ * 文本）、任务文本授权（只本地分类/不上传/撤权立即失效）、四关怀（总开关关时细项 disabled
+ * 保留值；深夜例外每夜至多一次）、睡眠/梦话（梦话 off 仍可选默认睡姿）、免打扰（起止相同
+ * 提示无效且暂不提交）、额度提醒与系统通知细项。
+ * 全部写入走 hub（05-pet-center-ui 提供）→ 05-pet-config-core 的 CAS 管道；本分片不自己拼
+ * 装写路径、不直接碰客户端接缝。本分片零内联颜色与零样式注入——样式类复用 06 分片的
+ * .zu-pet3-* 与 .zu-settings-card 既有规则（宿主颜色一律语义 Token 包装，由 hub 注入层负责）。
+ * 顶层零副作用：只 var/function。
+ * ------------------------------------------------------------------------- */
+
+var zuPetCompanion = (function () {
+  var st = { root: null, hub: null, busy: false, hint: "" };
+
+  function t(zh, en) {
+    try { if (typeof L === "function") return L(zh, en); } catch (e) { }
+    return zh;
+  }
+  function escHtml(v) {
+    return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v);
+  }
+
+  /* ---------- 文案表 ---------- */
+  var LBL = {
+    workMode: { chatty: ["话多", "Chatty"], quiet: ["安静", "Quiet"], status: ["仅状态", "Status only"], animation: ["仅动画", "Animation only"], off: ["关闭", "Off"] },
+    idleMode: { off: ["关闭", "Off"], normal: ["普通（5–8 分钟）", "Normal (5–8 min)"], lively: ["活泼（3–7 分钟）", "Lively (3–7 min)"], custom: ["自定义", "Custom"] },
+    memeMode: { enabled: ["自动", "Auto"], manual: ["仅手动", "Manual only"], off: ["关闭", "Off"] },
+    dreamMode: { off: ["关闭", "Off"], normal: ["普通", "Normal"], low: ["低频", "Low"] },
+    pose: { random: ["随机", "Random"], crouch: ["蹲睡", "Crouch"], prone: ["趴睡", "Prone"] },
+    source: { follow: ["跟随主显源", "Follow primary"], fixed: ["固定来源", "Fixed source"] },
+  };
+  function lbl(group, v) {
+    var g = LBL[group];
+    var e = g && Object.prototype.hasOwnProperty.call(g, v) ? g[v] : null;
+    return e ? t(e[0], e[1]) : String(v == null ? "" : v);
+  }
+
+  var PRESETS = [
+    { id: "daily", zh: "日常", en: "Daily", note: ["话多闲聊 · 梗自动 · 关怀开 · 会做梦", "Chatty · memes on · care on · dreams on"] },
+    { id: "focus", zh: "专注", en: "Focus", note: ["安静工作 · 不闲聊 · 梗手动 · 不做梦", "Quiet work · no idle chat · manual memes · no dreams"] },
+    { id: "fun", zh: "欢乐", en: "Fun", note: ["活泼闲聊 · 梗自动 · 关怀开 · 会做梦", "Lively chat · memes on · care on · dreams on"] },
+    { id: "silent", zh: "静默", en: "Silent", note: ["只有动画 · 不闲聊 · 关怀关 · 不做梦", "Animation only · no chat · care off · no dreams"] },
+  ];
+
+  /* ---------- HTML（静态骨架；文案随语言重建——hub 重建时重新生成） ---------- */
+  function selHtml(cls, path, group, title) {
+    var h = '<select class="' + cls + '" data-cfg="' + escHtml(path) + '" aria-label="' + escHtml(title) + '">';
+    var keys = Object.keys(LBL[group] || {});
+    for (var i = 0; i < keys.length; i++) h += '<option value="' + escHtml(keys[i]) + '">' + escHtml(lbl(group, keys[i])) + '</option>';
+    return h + '</select>';
+  }
+  function rowChk(path, title, note, extraCls) {
+    return '<label class="zu-pet3-row ' + (extraCls || "") + '"><input type="checkbox" class="zu-pet3-chk" data-cfg="' + escHtml(path) +
+      '" aria-label="' + escHtml(title) + '"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function rowSel(path, group, title, note) {
+    return '<label class="zu-pet3-row"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span>" +
+      selHtml("zu-pet3-sel", path, group, title) + "</label>";
+  }
+  function rowRange(path, title, note, min, max) {
+    return '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-cfg="' + escHtml(path) + '" min="' + min + '" max="' + max +
+      '" step="1" aria-label="' + escHtml(title) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + escHtml(title) +
+      (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function hmSelect(path) {
+    var h = '<select class="zu-pet3-sel" data-cfg="' + escHtml(path) + '" aria-label="' + escHtml(t("免打扰时间", "Do-not-disturb time")) + '">';
+    for (var h24 = 0; h24 < 24; h24++) {
+      for (var m60 = 0; m60 < 60; m60 += 15) {
+        var v = (h24 < 10 ? "0" + h24 : "" + h24) + ":" + (m60 === 0 ? "00" : "" + m60);
+        h += '<option value="' + v + '">' + v + "</option>";
+      }
+    }
+    return h + "</select>";
+  }
+
+  function markupHtml() {
+    /* 预设卡（边框 + ✓ 图标 + 文字三重表示选择态；aria-pressed 由 sync 按字段推导） */
+    var presets = '<div class="zu-pc3-presets" role="group" aria-label="' + escHtml(t("陪伴预设", "Companion presets")) + '">';
+    for (var i = 0; i < PRESETS.length; i++) {
+      var p = PRESETS[i];
+      presets += '<button type="button" class="zu-pc3-preset" data-preset="' + p.id + '" aria-pressed="false">' +
+        '<span class="zu-pc3-pmark" aria-hidden="true">✓</span><span class="zu-pc3-pname">' + escHtml(t(p.zh, p.en)) + "</span>" +
+        '<span class="zu-pc3-pnote">' + escHtml(t(p.note[0], p.note[1])) + "</span></button>";
+    }
+    presets += '</div><div class="zu-pc3-sub" role="status"><span class="zu-pc3-summary"></span><span class="zu-pc3-custom" hidden>' +
+      escHtml(t("自定义（未完全匹配任何预设）", "Custom (does not fully match a preset)")) + "</span>" +
+      '<span class="zu-pet3-hint zu-pc3-hint" role="status"></span></div>';
+    var h = '<div class="zu-pc3">' ;
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("陪伴预设", "Companion presets")) + "</strong></div>" +
+      presets + '<div class="zu-pc3-busy" role="status" hidden>' + escHtml(t("保存中…", "Saving…")) + "</div></div>";
+    /* 工作与闲聊 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("工作与闲聊", "Work & idle chat")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowSel("companion.workMode", "workMode", t("工作模式", "Work mode"),
+        t("状态标签与装饰附句分开：仅状态/仅动画/关闭不显示工作气泡，但任务进度仍被感知。", "Status labels and flavor lines are separate: status/animation/off show no work bubbles, tasks are still sensed.")) +
+      rowSel("companion.idleMode", "idleMode", t("闲聊", "Idle chat")) +
+      rowRange("companion.customMin", t("自定义间隔（分钟）", "Custom interval (min)"), t("实际窗口为 n 到 n+3 分钟。", "Actual window is n to n+3 minutes."), 2, 120) +
+      '<div class="zu-pc3-custnote zu-pet3-hint" hidden>' + escHtml(t("选「自定义」后按下方分钟数生效。", "Applies once you pick Custom with the minutes below.")) + "</div>" +
+      rowSel("companion.memeMode", "memeMode", t("梗模式", "Meme mode"),
+        t("「仅手动」不自动读取宿主文本，只响应你在聊天里显式触发的梗。", "Manual never reads host text on its own; memes trigger only when you explicitly say them.")) +
+      rowChk("privacy.localTaskText", t("任务文本本地分类授权", "Local task-text consent"),
+        t("只在本地对任务状态做关键词分类（工作气泡/梗匹配/关怀），不读取思考与回复正文，不上传任何文本；撤销后立即失效。", "Classifies task status locally (work bubbles / meme match / care). Never reads reasoning or reply bodies, uploads nothing; takes effect immediately on revoke.")) +
+      "</div></div>";
+    /* 四关怀 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("关怀", "Care")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("care.enabled", t("关怀总开关", "Care master"), t("关闭后四类关怀都不再主动出现（下方细项保留原值）。", "When off, none of the four care items appear (values below are kept).")) +
+      '<div class="zu-pc3-care-sub">' +
+      rowChk("care.sedentary", t("久坐提醒", "Sedentary"), "", "zu-pc3-dep") +
+      rowChk("care.stalled", t("卡住安抚", "Stalled"), "", "zu-pc3-dep") +
+      rowChk("care.returnGreeting", t("回归问候", "Return greeting"), t("离开一段时间回来时的问候只在这里开关。", "The welcome-back greeting is toggled only here."), "zu-pc3-dep") +
+      rowChk("care.lateNight", t("深夜例外", "Late-night"), t("免打扰深夜时段也允许，每夜至多一次。", "Allowed inside night hours; at most once per night."), "zu-pc3-dep") +
+      "</div></div></div>";
+    /* 睡眠与梦话 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("睡眠与梦话", "Sleep & dreams")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("sleep.autoDoze", t("自动打盹", "Auto doze"), t("任务空闲且两分钟无活动时入睡。", "Dozes off after 2 idle minutes with no active task.")) +
+      rowSel("sleep.dreamMode", "dreamMode", t("梦话", "Dream talk")) +
+      rowSel("sleep.defaultPose", "pose", t("默认睡姿", "Default sleep pose"),
+        t("与梦话独立：梦话关闭时睡姿仍然生效。", "Independent of dream talk: applies even when dream talk is off.")) +
+      "</div></div>";
+    /* 免打扰 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("免打扰", "Do not disturb")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("quietHours.enabled", t("免打扰", "Do not disturb"), t("时段内静默（深夜关怀例外另见上方）。", "Quiet during the window (see the late-night care exception above).")) +
+      '<div class="zu-pet3-row zu-pc3-dndrow"><span>' + escHtml(t("起止", "Window")) + "</span>" +
+      '<span class="zu-pc3-dndpair">' + hmSelect("quietHours.start") + '<span aria-hidden="true">–</span>' + hmSelect("quietHours.end") + "</span></div>" +
+      '<div class="zu-pc3-dndnote zu-pet3-hint" hidden>' + escHtml(t("起止相同不构成有效时段，请调整后再保存。", "Start and end can't be equal; adjust before saving.")) + "</div>" +
+      "</div></div>";
+    /* 额度与系统通知 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("额度提醒", "Balance alerts")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("balance.enabled", t("余额变化提醒", "Balance change alerts"), t("额度跨档时由伙伴提醒（不改额度来源）。", "Pets alert on quota tier changes (source unchanged).")) +
+      rowSel("balance.sourceMode", "source", t("额度来源", "Quota source")) +
+      '<label class="zu-pet3-row zu-pc3-fixrow"><span>' + escHtml(t("固定来源键", "Fixed source key")) + "</span>" +
+      '<input type="text" class="zu-pet3-text" data-cfg="balance.fixedSourceKey" spellcheck="false" aria-label="' + escHtml(t("固定来源键", "Fixed source key")) + '"></label>' +
+      rowRange("balance.lowThreshold", t("低余额阈值", "Low-balance threshold"), t("低于该百分比（1–95）按低余额处理。", "Percent (1–95) treated as low balance."), 1, 95) +
+      rowRange("balance.cooldownMin", t("提醒冷却（分钟）", "Cooldown (min)"), "", 5, 240) +
+      "</div></div>";
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("系统通知", "System notifications")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("notifications.enabled", t("系统通知", "System notifications"), t("任务完成/等待/异常时发系统通知，默认关。", "OS notifications for tasks; off by default.")) +
+      '<div class="zu-pc3-notify-sub">' +
+      rowChk("notifications.whenFocused", t("聚焦时也通知", "Notify when focused"), "", "zu-pc3-dep") +
+      rowChk("notifications.completion", t("完成", "Completion"), "", "zu-pc3-dep") +
+      rowChk("notifications.goal", t("Goal 状态", "Goal"), "", "zu-pc3-dep") +
+      rowChk("notifications.waiting", t("等待确认", "Waiting"), "", "zu-pc3-dep") +
+      rowChk("notifications.error", t("出错", "Error"), "", "zu-pc3-dep") +
+      rowChk("notifications.exhausted", t("额度耗尽", "Quota exhausted"), "", "zu-pc3-dep") +
+      "</div></div></div>";
+    h += "</div>";
+    return h;
+  }
+
+  /* ---------- 生效视图（doc + 意图）与派生 ---------- */
+  function effDoc(hub) {
+    var doc = hub && typeof hub.doc === "function" ? hub.doc() : null;
+    var base = typeof pc4CfgClone === "function" ? pc4CfgClone(doc || PC4_CFG_DEFAULTS) : {};
+    var draft = hub && typeof hub.draft === "function" ? hub.draft() : null;
+    var intent = draft && draft.intent ? draft.intent : {};
+    var keys = Object.keys(intent);
+    for (var i = 0; i < keys.length; i++) {
+      var segs = keys[i].split(".");
+      var cur = base;
+      for (var s = 0; s < segs.length - 1; s++) {
+        if (!cur || typeof cur !== "object") break;
+        if (!Object.prototype.hasOwnProperty.call(cur, segs[s]) || typeof cur[segs[s]] !== "object" || cur[segs[s]] === null) cur[segs[s]] = {};
+        cur = cur[segs[s]];
+      }
+      if (cur && typeof cur === "object") cur[segs[segs.length - 1]] = intent[keys[i]];
+    }
+    return base;
+  }
+  function val(hub, path) {
+    if (hub && typeof hub.value === "function") return hub.value(path);
+    return undefined;
+  }
+
+  /* ---------- 控件回填与可用性 ---------- */
+  function eachCtl(root, fn) {
+    var all = root.querySelectorAll("[data-cfg]");
+    for (var i = 0; i < all.length; i++) fn(all[i], all[i].getAttribute("data-cfg"));
+  }
+  /* 子控件依赖父开关：父关 → disabled，值保留（V1 同款语义）。 */
+  var DEPS = {
+    "care.sedentary": "care.enabled", "care.stalled": "care.enabled",
+    "care.returnGreeting": "care.enabled", "care.lateNight": "care.enabled",
+    "balance.sourceMode": "balance.enabled", "balance.fixedSourceKey": "balance.enabled",
+    "balance.lowThreshold": "balance.enabled", "balance.cooldownMin": "balance.enabled",
+    "notifications.whenFocused": "notifications.enabled", "notifications.completion": "notifications.enabled",
+    "notifications.goal": "notifications.enabled", "notifications.waiting": "notifications.enabled",
+    "notifications.error": "notifications.enabled", "notifications.exhausted": "notifications.enabled",
+    "quietHours.start": "quietHours.enabled", "quietHours.end": "quietHours.enabled",
+  };
+  function setHint(root, cls, text) {
+    var el = root.querySelector("." + cls);
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
+  function sync(root, hub) {
+    if (!root) return;
+    st.root = root;
+    if (hub) st.hub = hub;
+    hub = st.hub;
+    var ready = !!(hub && typeof hub.ready === "function" && hub.ready());
+    var summary = root.querySelector(".zu-pc3-summary");
+    var customBadge = root.querySelector(".zu-pc3-custom");
+    var eff = ready ? effDoc(hub) : null;
+    var match = ready && typeof pc4CfgProfileMatch === "function" ? pc4CfgProfileMatch(eff) : "custom";
+    var presets = root.querySelectorAll(".zu-pc3-preset");
+    for (var p = 0; p < presets.length; p++) {
+      var on = ready && presets[p].getAttribute("data-preset") === match;
+      presets[p].setAttribute("aria-pressed", on ? "true" : "false");
+      presets[p].classList.toggle("zu-pc3-on", on);
+      presets[p].disabled = !ready || st.busy;
+    }
+    if (customBadge) customBadge.hidden = !(ready && match === "custom");
+    if (summary) {
+      summary.textContent = !ready ? t("等待陪伴配置加载…", "Waiting for the companion config…") :
+        t("工作 ", "Work ") + lbl("workMode", eff.companion && eff.companion.workMode) +
+        t(" · 闲聊 ", " · idle ") + lbl("idleMode", eff.companion && eff.companion.idleMode) +
+        t(" · 梗 ", " · memes ") + lbl("memeMode", eff.companion && eff.companion.memeMode) +
+        t(" · 梦话 ", " · dreams ") + lbl("dreamMode", eff.sleep && eff.sleep.dreamMode);
+    }
+    eachCtl(root, function (el, path) {
+      var dep = DEPS[path];
+      var depOff = false;
+      if (dep) {
+        var dv = val(hub, dep);
+        depOff = ready && dv === false;
+      }
+      el.disabled = !ready || depOff || (st.busy && el.classList.contains("zu-pc3-preset"));
+      if (!ready) return;
+      var v = val(hub, path);
+      var spec = typeof pc4CfgFieldSpec === "function" ? pc4CfgFieldSpec(path) : null;
+      if (el.tagName === "INPUT" && el.type === "checkbox") {
+        el.checked = v === true;
+      } else if (el.tagName === "SELECT") {
+        if (v != null && el.value !== String(v)) el.value = String(v);
+      } else if (el.tagName === "INPUT" && el.type === "range") {
+        var n = typeof v === "number" && isFinite(v) ? v : (spec && spec.min) || 0;
+        if (el.value !== String(n)) el.value = String(n);
+        petCompRangeVal(el);
+      } else if (el.tagName === "INPUT") {
+        el.value = v == null ? "" : String(v);
+      }
+      /* 闲聊 custom 的滑杆行只在 custom 档显示 */
+      if (path === "companion.customMin") {
+        var row = el.closest ? (el.closest(".zu-pet3-row") || el.parentNode) : el.parentNode;
+        if (row) row.hidden = eff.companion && eff.companion.idleMode !== "custom";
+      }
+      if (path === "balance.fixedSourceKey") {
+        var row2 = el.closest ? (el.closest(".zu-pet3-row") || el.parentNode) : el.parentNode;
+        if (row2) row2.hidden = eff.balance && eff.balance.sourceMode !== "fixed";
+      }
+    });
+    /* 免打扰起止相同：提示无效，change 处理里也会按住不提交 */
+    var dndBad = ready && val(hub, "quietHours.start") === val(hub, "quietHours.end");
+    setHint(root, "zu-pc3-dndnote", dndBad ? t("起止相同不构成有效时段，请调整后再保存。", "Start and end can't be equal; adjust before saving.") : "");
+    /* 闲聊 custom 说明 */
+    setHint(root, "zu-pc3-custnote", ready && eff.companion && eff.companion.idleMode !== "custom"
+      ? t("选「自定义」后按下方分钟数生效。", "Applies once you pick Custom with the minutes below.") : "");
+    petCompSyncBusy(root);
+  }
+
+  function petCompRangeVal(el) {
+    if (!el || !el.parentNode || typeof el.parentNode.querySelector !== "function") return;
+    var v = el.parentNode.querySelector(".zu-pet3-val");
+    if (v) v.textContent = String(el.value);
+  }
+
+  function petCompSyncBusy(root) {
+    var rootEl = root || st.root;
+    if (!rootEl) return;
+    var busy = rootEl.querySelector(".zu-pc3-busy");
+    if (busy) busy.hidden = !st.busy;
+    var presets = rootEl.querySelectorAll(".zu-pc3-preset");
+    for (var i = 0; i < presets.length; i++) presets[i].disabled = st.busy || !(st.hub && st.hub.ready && st.hub.ready());
+  }
+
+  /* ---------- 提交（一律经 hub → config-core CAS 管道） ---------- */
+  function submit(root) {
+    var hub = st.hub;
+    if (!hub || st.busy) return;
+    st.busy = true;
+    petCompSyncBusy(root);
+    hub.submit(function (out) {
+      st.busy = false;
+      var msg = "";
+      if (out && out.ok !== true) {
+        if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
+        else if (out.error === "invalid") msg = t("有字段未通过校验，已还原为可用值。", "Some fields failed validation and were restored.");
+        else if (out.restartRequired) msg = t("主进程协议不一致，完全重启 ZCode 后可用。", "Main-process protocol mismatch; fully restart ZCode.");
+        else msg = t("保存失败，已回显当前生效值。", "Save failed; current effective values restored.");
+      }
+      sync(root);
+      setHint(root, "zu-pc3-hint", msg);
+    });
+  }
+
+  /* ---------- 接线（每次 hub 重建后一次；委托在 pane 根上，随 pane 移除） ---------- */
+  function wire(root, hub) {
+    if (!root || root.getAttribute("data-zu-pc3-wired") === "1") return;
+    root.setAttribute("data-zu-pc3-wired", "1");
+    if (hub) st.hub = hub;
+    root.addEventListener("click", function (ev) {
+      var target = ev && ev.target;
+      var btn = null;
+      var n = target;
+      while (n && n !== root) { if (n.classList && n.classList.contains("zu-pc3-preset")) { btn = n; break; } n = n.parentNode || (n._parent || null); }
+      if (!btn || st.busy) return;
+      var hub2 = st.hub;
+      if (!hub2 || !hub2.ready || !hub2.ready()) return;
+      var patch = typeof pc4CfgProfilePatch === "function" ? pc4CfgProfilePatch(btn.getAttribute("data-preset")) : null;
+      if (!patch) return;
+      var keys = Object.keys(patch);
+      for (var i = 0; i < keys.length; i++) hub2.apply(keys[i], patch[keys[i]]);
+      submit(root);   /* 一次原子 patch；不触发多句（引擎按单次 config.changed 处理） */
+    });
+    root.addEventListener("change", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.getAttribute) return;
+      var path = el.getAttribute("data-cfg");
+      if (!path) return;
+      var hub2 = st.hub;
+      if (!hub2 || !hub2.ready || !hub2.ready()) return;
+      var value;
+      if (el.tagName === "INPUT" && el.type === "checkbox") value = el.checked === true;
+      else if (el.tagName === "SELECT") value = String(el.value == null ? "" : el.value);
+      else if (el.tagName === "INPUT" && el.type === "range") {
+        value = parseInt(el.value, 10);
+        if (!isFinite(value)) return;
+      } else value = String(el.value == null ? "" : el.value);
+      hub2.apply(path, value);
+      /* 免打扰起止相同：保住意图但不提交（主进程会整包拒绝起止相同的文档） */
+      if (path.indexOf("quietHours.") === 0 && hub2.value("quietHours.start") === hub2.value("quietHours.end")) {
+        sync(root);
+        return;
+      }
+      submit(root);
+    });
+    root.addEventListener("input", function (ev) {
+      var el = ev && ev.target;
+      if (el && el.classList && el.classList.contains("zu-pet3-range")) petCompRangeVal(el);
+    });
+  }
+
+  function dispose() {
+    st.root = null;
+    st.hub = null;
+    st.busy = false;
+    st.hint = "";
+  }
+
+  return {
+    markup: markupHtml,   
+    wire: wire,
+    sync: sync,
+    dispose: dispose,
+  };
+})();
   /* ---------- 像素伙伴（specs/pixel-mascot.md） ----------
    * 统一 Canvas 像素栅格渲染（对齐 obsidian-prism 像素风 + 参考 0DNANCY/agy-claude-style 互动与礼貌避让）：
    * 支持自由单宠配置（Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）与 4 快捷预设，
    * 支持 5 层叠叠乐（含抽底补位与塔顶摇晃）、抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
    * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
+   * PC4 Beta（specs/pixel-companion-4.0-beta）：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
+   * 投影，X06 删除 60s 自动打盹）；手动睡眠意图经 requestSleepIntent 上报（拖拽=显式唤醒并标注）；总拍经
+   * setPump 注入 V2 runtime 泵（注册即短路 V1 碎碎念/梦话循环）；昼夜摆件自绘并入 env-scene（X09，
+   * pc4CreateEnvFx {mount,update,dispose}）；气泡锚点/演员清单/一次性动画经 getStageAnchor/listActors/
+   * playAnim 供 05-pet-companion-stage 表现层消费。
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuMascotBoot() 启动。 */
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
@@ -29403,6 +32310,16 @@ var zuPetQuota = (function () {
   var zuMascotMenuActor = null;
   var zuMascotMenuRec = null;
   var zuMascotQuotaHookOwn = false;
+  /* PC4 Beta（X06/X09 替换面）：V2 睡眠投影与总拍/环境层接线状态。睡眠权威在 ZU_PC4_RUNTIME
+   *（引擎经 runtime 下发 setSleepPhase），本表只是渲染投影；手动睡眠意图经 requestSleepIntent
+   * 上报（08-bridge 钩子转 runtime → engine sleep.intent），纯 hover 不写这张表。均为引用/布尔。 */
+  var zuMascotPc4Sleep = { };          // petKey → { intent:"manual"|"auto", phase:awake|doze|enter|loop|exit }
+  var zuMascotPc4Pump = null;          // runtime.start 注入的 V2 总拍（注册即短路 V1 zuPetBhv.tick 循环）
+  var zuMascotSleepIntentHook = null;  // 08-bridge 登记：requestSleepIntent → runtime（缺席走 V1 setSleep 兜底）
+  var zuMascotEnvFx = null;            // A06 env-scene 实例（pc4CreateEnvFx → {mount,update,dispose}，单窗口单层）
+  var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
+  var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
+  var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
 
   function zuMascotNativeList() {
     // 原六键阵容（键名、顺序、预设语义逐字不变）；预览舞台也只使用原生阵容。
@@ -30571,6 +33488,7 @@ var zuPetQuota = (function () {
     var rec = zuMascotFreeRec;
     zuMascotFreeRec = null;
     zuMascotFreeResetPending = false;
+    if (zuMascotEnvFxHost && (!rec || zuMascotEnvFxHost === rec.stage)) zuMascotEnvFxDispose();   // X09：free 舞台摘除还槽位
     if (!rec) { zuMascotPetUiSync(); return; }
     for (var i = 0; i < rec.actors.length; i++) {
       if (rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: true });
@@ -30723,13 +33641,11 @@ var zuPetQuota = (function () {
     var onDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.preventDefault();
-      // 手动睡眠：单击只唤醒，不计数不拖拽不弹弓（specs/smart-pet-physics.md §4）
+      // 手动睡眠：单击/拖拽只唤醒，不计数不拖拽不弹弓（specs/smart-pet-physics.md §4；PC4 X06：
+      // 唤醒意图经 requestSleepIntent 上报，drag 来源标注「显式唤醒」；V2 表无记录时回落 V1 setSleep 链）
       if (zuMascotPhysManualAsleep(actor)) {
         var pkSleep = zuMascotActorPetKey(actor);
-        if (pkSleep && typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setSleep === "function") {
-          try { zuPetBhv.setSleep(pkSleep, false); } catch (eSm) { }
-        }
-        actor.asleep = false;
+        if (pkSleep) ZU_MASCOT_PC4_API.requestSleepIntent(pkSleep, "manual", false, "drag");
         actor.wakeUntil = Date.now() + 960;
         return;
       }
@@ -30770,7 +33686,6 @@ var zuPetQuota = (function () {
       actor.dragLastCY = actor.dragStartY;
       zuMascotCollapseTowerOnDetach(rec.actors, actor, rec);
       actor.lastActiveAt = Date.now();
-      if (actor.asleep) { actor.asleep = false; actor.wakeUntil = Date.now() + 960; }
       el.style.transition = "none";
       if (move) {
         zuMascotStopThinkingMove(actor);
@@ -31008,7 +33923,7 @@ var zuPetQuota = (function () {
                 if (bhvPk) zuPetBhv.requestAnim(rec, bhvPk, id.slice(5), 6000, { kind: "manual" });
               } else if (id === "sleep" && bhvPk) {
                 if (!bhvAsleep && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs1) { } }
-                zuPetBhv.setSleep(bhvPk, !bhvAsleep);
+                ZU_MASCOT_PC4_API.requestSleepIntent(bhvPk, "manual", !bhvAsleep, "menu");   // PC4：显式操作上报，V2 缺席回落 V1 setSleep
               } else if (id === "home") {
                 if (rec.isFree) {
                   if (typeof zuMascotFreePlace === "function") { try { zuMascotFreePlace(rec, actor, actor.idx, rec.actors.length); } catch (eHm0) { } }
@@ -31297,6 +34212,7 @@ var zuPetQuota = (function () {
     rec.actors = [];
     rec.targetLeft = rec.targetRight = rec.dockLeft = rec.dockRight = null;
     rec.liftCheckAt = 0;
+    zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走环境层画布，dispose 让下一拍换宿主重建
     rec.stage.innerHTML = "";
     // placement:"free" 时全部启用键迁往窗口级舞台，composer 舞台保持空壳（切回即恢复，§9.5）
     var list = rec.isFree ? [] : (zuMascotPlacement() === "free" ? [] : zuMascotActiveList());
@@ -31381,27 +34297,26 @@ var zuPetQuota = (function () {
     return Date.now();
   }
 
-  /* physics 配置段：zuPetBhv.cfg()（可能 null）→ ZU_PET_CFG_DEFAULTS.physics → 字面量兜底；字段逐项回退。 */
+  /* physics 配置段（V2）：pc4View 的 interaction 段（interaction.physicsPreset/slingshot/collide/
+   * freeThrow/freeGravity，PC4 Beta 换装；V1 physics.* 已废弃）→ 字面量兜底。V2 无 enabled 开关，
+   * physicsPreset="off" 视作关闭物理（其余档位恒开）。 */
   function zuMascotPhysCfg() {
-    var doc = null;
+    var p = null;
     try {
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function") doc = zuPetBhv.cfg();
-    } catch (eC) { }
-    var p = doc && doc.physics;
-    if (!p || typeof p !== "object") {
-      p = (typeof ZU_PET_CFG_DEFAULTS !== "undefined" && ZU_PET_CFG_DEFAULTS && ZU_PET_CFG_DEFAULTS.physics) || null;
-    }
-    if (p && typeof p === "object") {
-      return {
-        preset: typeof p.preset === "string" ? p.preset : "bouncy",
-        enabled: p.enabled !== false,
-        slingshot: p.slingshot !== false,
-        collide: p.collide !== false,
-        freeThrow: p.freeThrow === true,
-        freeGravity: p.freeGravity === true
-      };
-    }
-    return { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false };
+      if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") {
+        var v = zuPetClient.pc4View();
+        if (v && typeof v.interaction === "object" && v.interaction) p = v.interaction;
+      }
+    } catch (eV) { }
+    var preset = p && typeof p.physicsPreset === "string" ? p.physicsPreset : "bouncy";
+    return {
+      preset: preset,
+      enabled: preset !== "off",
+      slingshot: !p || p.slingshot !== false,
+      collide: !p || p.collide !== false,
+      freeThrow: !!p && p.freeThrow === true,
+      freeGravity: !!p && p.freeGravity === true
+    };
   }
 
   function zuMascotPhysOn(rec) {
@@ -31431,7 +34346,19 @@ var zuPetQuota = (function () {
     } catch (eDg) { }
   }
 
+  function zuMascotPc4SleepRecOf(actor) {
+    // V2 睡眠投影读取：V2 表里有该 petKey 的记录就按它回答（runtime 是权威，不回读 V1 门面），无记录回 null。
+    var pk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
+    return pk && zuMascotPc4Sleep[pk] ? zuMascotPc4Sleep[pk] : null;
+  }
+
   function zuMascotPhysManualAsleep(actor) {
+    // PC4 X06：睡眠状态以 V2 投影为准（manual intent × enter/loop/exit 才算睡着，doze 不钉物理）；
+    // V2 表无记录时回退 V1 门面（08-bridge 未接入的过渡期与既有接线契约）。
+    var rec = zuMascotPc4SleepRecOf(actor);
+    if (rec) {
+      return rec.intent === "manual" && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit");
+    }
     try {
       if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.isManualAsleep === "function") {
         return !!zuPetBhv.isManualAsleep(actor);
@@ -31439,6 +34366,153 @@ var zuPetQuota = (function () {
     } catch (eMa) { }
     return false;
   }
+
+  /* PC4 Beta V2 API（HANDOFF §2.3 mascotApi 侧）：08-bridge 把本对象注入 ZU_PC4_STAGE.create
+   * 与 ZU_PC4_RUNTIME；全部方法零抛错（typeof/try 守卫），缺席依赖按无能力降级。 */
+  function zuMascotPc4FindActor(petKey) {
+    if (typeof petKey !== "string" || !petKey) return null;
+    var found = null;
+    var scan = function (rec) {
+      if (found || !rec || !rec.actors) return;
+      for (var i = 0; i < rec.actors.length; i++) {
+        var a = rec.actors[i];
+        if (!a || !a.el || a.el.isConnected === false) continue;
+        if (zuMascotActorPetKey(a) !== petKey) continue;
+        found = { rec: rec, actor: a };
+        return;
+      }
+    };
+    scan(zuMascotFreeRec);
+    if (!found && zuMascotStages) zuMascotStages.forEach(function (rec) { if (!found) scan(rec); });
+    return found;
+  }
+
+  function zuMascotPc4StageAnchorOf(petKey) {
+    // 气泡锚点（stage 分片消费）：element=角色节点、stage=挂泡容器、x=角色中心（舞台坐标）、
+    // y=可见头顶线（舞台坐标）、bottomY=脚底线、headTop=头顶相对盒顶 px（读既有绘制最上行/图集包围盒）。
+    var hit = zuMascotPc4FindActor(petKey);
+    if (!hit || !hit.rec || !hit.rec.stage) return null;
+    var st = hit.rec.stage, el = hit.actor.el;
+    var head = zuMascotHeadTop(hit.actor);
+    var sr = typeof st.getBoundingClientRect === "function" ? st.getBoundingClientRect() : null;
+    var ar = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+    if (!sr || !ar) return { element: el, stage: st, x: 0, y: 0, bottomY: 0, headTop: head, placed: false };
+    return {
+      element: el, stage: st,
+      x: ar.left - sr.left + ar.width / 2,
+      y: ar.top - sr.top + head,
+      bottomY: ar.bottom - sr.top,
+      headTop: head,
+      placed: true
+    };
+  }
+
+  function zuMascotPc4PlayAnim(actorKey, animId) {
+    // V2 一次性动画执行：原生宠 resolve 命中 native 姿态 → 复用 extraPose 一次性窗口（级联位在
+    // 手动睡眠与 V1 一次性动画之下）；sprite 宠走 enterExt/标准行（同 zuMascotBhvSpriteAnim 的解析链）。
+    // 未命中返回 false，由 stage 决定降级（FALLBACK_POSE → 无动画，不空帧）。
+    if (typeof actorKey !== "string" || !actorKey || typeof animId !== "string" || !animId) return false;
+    var hit = zuMascotPc4FindActor(actorKey);
+    if (!hit) return false;
+    var a = hit.actor;
+    var now = Date.now();
+    if (a.entry && zuMascotIsSpriteEntry(a.entry)) {
+      var an = a.adapter && a.adapter.animator;
+      if (!an) return false;
+      var fired = false;
+      try {
+        if (an.extActions && an.extActions[animId]) fired = !!an.enterExt(animId, now, false);
+        else if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.resolve === "function") {
+          var r = zuPetAnim.resolve("sprite-v2", actorKey, animId, zuMascotBhvExtInfoOf(a));
+          var rn = r && r.type === "sprite" ? r.row : "";
+          if (rn && r.ext && an.extActions && an.extActions[rn]) fired = !!an.enterExt(rn, now, false);
+          else if (rn && typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS[rn]) { an.enter(rn, now, true); fired = true; }
+        }
+      } catch (eA) { }
+      return fired;
+    }
+    var pose = "";
+    try {
+      if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.resolve === "function") {
+        var r2 = zuPetAnim.resolve("native", actorKey, animId, null);
+        if (r2 && r2.type === "native" && r2.pose) pose = r2.pose;
+      }
+    } catch (eR) { }
+    if (!pose) return false;
+    a.extraPose = pose;
+    a.extraUntil = now + 2600;
+    return true;
+  }
+
+  function zuMascotPc4ListActors() {
+    // roster 上报视图：[{petKey, visible, generation}]；visible=节点在文档且舞台未被 polite/lift 隐藏。
+    var out = [];
+    var walk = function (rec) {
+      if (!rec || !rec.actors || !rec.stage) return;
+      var hiddenStage = !!(rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide");
+      for (var i = 0; i < rec.actors.length; i++) {
+        var a = rec.actors[i];
+        if (!a || !a.el) continue;
+        var pk = zuMascotActorPetKey(a);
+        if (!pk) continue;
+        out.push({
+          petKey: pk,
+          visible: a.el.isConnected !== false && !hiddenStage && !rec.liftHidden,
+          generation: String(MY_GEN)
+        });
+      }
+    };
+    walk(zuMascotFreeRec);
+    if (zuMascotStages) zuMascotStages.forEach(walk);
+    return out;
+  }
+
+  var ZU_MASCOT_PC4_API = {
+    // V2 runtime → mascot：睡眠相位投影（事件词表 sleep.phase 的落地端）。非法 phase 忽略。
+    setSleepPhase: function (petKey, phase) {
+      if (typeof petKey !== "string" || !petKey) return;
+      if (typeof phase !== "string" || ZU_MASCOT_PC4_SLP_PHASES.indexOf(phase) < 0) return;
+      var rec = zuMascotPc4Sleep[petKey];
+      if (!rec) rec = zuMascotPc4Sleep[petKey] = { intent: "auto", phase: "awake" };
+      rec.phase = phase;
+    },
+    // 调试/门禁读取：返回副本，绝不外借内部引用。
+    getSleepState: function (petKey) {
+      var rec = typeof petKey === "string" ? zuMascotPc4Sleep[petKey] : null;
+      return rec ? { intent: rec.intent, phase: rec.phase } : { intent: "auto", phase: "awake" };
+    },
+    // mascot → V2 runtime：菜单/键盘/拖拽显式睡眠意图（拖拽唤醒带 source 标注；纯 hover 不经此）。
+    // 钩子在（V2）：乐观本地投影 + 转发（引擎是权威，后续 setSleepPhase 校正里程碑）；
+    // 钩子缺（V1 过渡）：原样走 zuPetBhv.setSleep 既有链（接线契约 §4/§5b/§6 不变）。
+    requestSleepIntent: function (petKey, intent, on, source) {
+      if (typeof petKey !== "string" || !petKey) return;
+      var manual = intent === "manual";
+      var on0 = on === true;
+      if (typeof zuMascotSleepIntentHook === "function") {
+        var rec = zuMascotPc4Sleep[petKey];
+        if (!rec) rec = zuMascotPc4Sleep[petKey] = { intent: "auto", phase: "awake" };
+        rec.intent = manual ? "manual" : "auto";
+        if (manual && on0 && (rec.phase === "awake" || rec.phase === "doze")) rec.phase = "enter";
+        else if (manual && !on0 && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit")) rec.phase = "exit";
+        else if (!manual && !on0 && rec.phase === "doze") rec.phase = "awake";
+        try { zuMascotSleepIntentHook(petKey, manual ? "manual" : "auto", on0, typeof source === "string" ? source : ""); } catch (eH) { }
+        return;
+      }
+      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setSleep === "function") {
+        try { zuPetBhv.setSleep(petKey, manual ? on0 : false); } catch (eS) { }
+      }
+    },
+    // 08-bridge 登记/注销 V2 通道（requestSleepIntent 的转发钩子）。
+    setSleepIntentHook: function (fn) { zuMascotSleepIntentHook = typeof fn === "function" ? fn : null; },
+    // runtime.start({pump})：注册 V2 总拍（宿主 100ms 拍内驱动，注册即短路 V1 zuPetBhv.tick 循环）。
+    setPump: function (fn) { zuMascotPc4Pump = typeof fn === "function" ? fn : null; },
+    // 气泡锚点（stage 分片消费）：{element, stage, x, y, bottomY, headTop, placed} 或 null。
+    getStageAnchor: function (petKey) { return zuMascotPc4StageAnchorOf(petKey); },
+    // roster：演员集视图 [{petKey, visible, generation}]（08-bridge 钩子已有变化上报，这里是数据源）。
+    listActors: function () { return zuMascotPc4ListActors(); },
+    // V2 一次性动画执行：语义 id 走既有素材映射，未命中 false（stage 侧降级）。
+    playAnim: function (actorKey, reqId, animId) { return zuMascotPc4PlayAnim(actorKey, animId); }
+  };
 
   /* ---------- Pet 3.0 行为接线辅助（C-integration §1-§8；门面缺席全部 typeof 守卫、异常吞掉） ---------- */
 
@@ -31462,7 +34536,10 @@ var zuPetQuota = (function () {
   }
 
   function zuMascotBhvSleepStateOf(actor) {
-    // 手动睡眠相位（enter/loop/exit/awake）：缺门面按 awake，绝不把自动打盹（actor.asleep）混进来。
+    // 手动睡眠相位（enter/loop/exit/awake）：V2 投影优先（X06 后睡眠权威在 runtime），
+    // V2 无记录回退 V1 门面；缺门面按 awake，绝不把 actor.asleep 混进来。doze 无专属姿态，按 awake 渲染。
+    var rec = zuMascotPc4SleepRecOf(actor);
+    if (rec) return (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit") ? rec.phase : "awake";
     try {
       if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.sleepState === "function") {
         var pk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
@@ -32218,7 +35295,6 @@ var zuPetQuota = (function () {
     } else if (now < actor.wakeUntil) {
       pose = "waking";
     } else if (workPose) {
-      actor.asleep = false;
       pose = workPose;
       if (!reduced && !polite && !rec.isFree && (workPose === "thinking" || workPose === "building")) {
         var elapsed = Math.max(0, now - rec.taskPoseSince);
@@ -32282,9 +35358,6 @@ var zuPetQuota = (function () {
         }
       }
       actor.walkSteps--;
-    } else if (now - actor.lastActiveAt > 60000) {
-      actor.asleep = true;
-      pose = "sleeping";
     } else if (now < actor.extraUntil && actor.extraPose) {
       pose = actor.extraPose;
     } else {
@@ -32391,6 +35464,39 @@ var zuPetQuota = (function () {
     rec.sparks = next;
   }
 
+  // ---------- X09（PC4 Beta）：昼夜摆件/环境层并入 A06 env-scene ----------
+  // mascot 不再自绘昼夜摆件（本地 zuMascotDrawHabitat 的逐帧分支已删，仅保留 habWrap 点击预览一处）；
+  // 环境层由 pc4CreateEnvFx（05-pet-env-fx，{mount,update,dispose}）统一渲染：单窗口单层、rAF 自调度、
+  // pointer-events:none。env-fx 分片缺席时一行空转守卫（habWrap 交互与 data-habitat 属性同步保留）。
+  function zuMascotEnvFxDispose() {
+    if (zuMascotEnvFx && typeof zuMascotEnvFx.dispose === "function") { try { zuMascotEnvFx.dispose(); } catch (e) { } }
+    zuMascotEnvFx = null;
+    zuMascotEnvFxHost = null;
+  }
+
+  function zuMascotEnvFxSync(rec, reduced, hiddenStage) {
+    if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
+    if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return;
+    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) zuMascotEnvFxDispose();   // free↔composer 换宿主：让出槽位重建
+    if (!zuMascotEnvFx) {
+      if (Date.now() < zuMascotEnvFxRetryAt) return;   // 挂载失败（如 layer-busy）：1s 节流重试
+      try { zuMascotEnvFx = pc4CreateEnvFx({ hidden: function () { return zuDocHidden(); } }); } catch (eC) { zuMascotEnvFx = null; }
+      if (!zuMascotEnvFx) { zuMascotEnvFxRetryAt = Date.now() + 1000; return; }
+      var mres = null;
+      try { mres = zuMascotEnvFx.mount(rec.stage); } catch (eM) { mres = { ok: false }; }
+      if (!mres || mres.ok === false) { zuMascotEnvFxDispose(); zuMascotEnvFxRetryAt = Date.now() + 1000; return; }
+      zuMascotEnvFxHost = rec.stage;
+    }
+    try {
+      zuMascotEnvFx.update({
+        dayNight: zuMascotHabitatEnabled() && !!(rec.actors && rec.actors.length > 0),
+        busy: !!(rec.taskPose && rec.taskPose !== "success" && rec.taskPose !== "error"),
+        reduceMotion: !!reduced,
+        hidden: !!hiddenStage
+      });
+    } catch (eU) { }
+  }
+
   function zuMascotRenderStage(rec) {
     if (!rec || !rec.stage) return;
     if (rec.isFree) {
@@ -32404,6 +35510,7 @@ var zuPetQuota = (function () {
     var liftHidden = zuMascotAdjustStage(rec, now);
     zuMascotCheckPolite(rec.host, rec.stage);
     if (liftHidden) rec.stage.setAttribute("data-polite", "hide");
+    zuMascotEnvFxSync(rec, reduced, liftHidden || (rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide"));
     var sw = rec.stage.clientWidth || 320;
     if (rec.isFree) {
       // 自由停放：不做叠塔物理与队列地面，只做渲染（钳位已在 FreeTick/拖拽路径完成）
@@ -32422,6 +35529,7 @@ var zuPetQuota = (function () {
     }
     zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
     if (rec.habitatCtx && rec.habitat && rec.habWrap) {
+      // X09：昼夜摆件视觉归 env-scene（EnvFxSync），这里只同步 habWrap 的模式属性/标题（交互件不变）
       var curHi = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
       var hm = zuMascotResolveHabitatMode(curHi);
       if (rec.habitat.getAttribute("data-habitat") !== hm) {
@@ -32431,7 +35539,6 @@ var zuPetQuota = (function () {
         rec.habitat.setAttribute("data-habitat", hm);
         rec.habWrap.setAttribute("title", zuMascotHabitatTitle(hm));
       }
-      zuMascotDrawHabitat(rec.habitatCtx, hm, zuMascotTickIdx);
     }
   }
 
@@ -32476,8 +35583,12 @@ var zuPetQuota = (function () {
     }
     zuMascotTickIdx += 1 + zuMascotTickDebt;   // 静默长拍欠账一次补齐，动画相位与墙面时钟对齐
     zuMascotTickDebt = 0;
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.tick === "function") {
-      try { zuPetBhv.tick(Date.now()); } catch (eBh) { }   // 行为总拍：气泡仲裁/TTL/碎碎念/梦话/睡眠相位推进（C §1b）
+    if (typeof zuMascotPc4Pump === "function") {
+      // PC4 V2 总拍：runtime 泵在宿主既有拍内驱动（08-bridge 经 ZU_MASCOT_PC4_API.setPump 注册）；
+      // 注册即短路 V1 碎碎念/梦话循环——运行时启动点以 08-bridge 为唯一（X04/X14 短路语义，P7 收尾）。
+      try { zuMascotPc4Pump(Date.now()); } catch (ePc4) { }
+    } else if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.tick === "function") {
+      try { zuPetBhv.tick(Date.now()); } catch (eBh) { }   // V1 行为总拍：气泡仲裁/TTL/碎碎念/梦话/睡眠相位推进（C §1b）
     }
     zuMascotMenuYieldSync();   // 菜单让位对账兜底：onClose 钩子未还原的残留（C §5）
     var now = Date.now(), anyRender = false, anyMenuHidden = false;
@@ -32493,6 +35604,7 @@ var zuPetQuota = (function () {
           }
           if (rec.habitatCleanup) rec.habitatCleanup();
           zuMascotRecGeoDispose(rec);   // 几何 observer 随舞台销毁归还（v587 调度预算）
+          if (zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：宿主舞台销毁即还环境层槽位
           try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
           zuMascotStages.delete(host);
           zuMascotDiagActors();
@@ -32666,10 +35778,7 @@ var zuPetQuota = (function () {
         zuMascotDraw(a.ctx, a.kind, pose, zuMascotTickIdx + i, opts);
       }
     }
-    if (p.habitatCtx && p.habitat) {
-      var hm = zuMascotResolveHabitatMode(zuMascotHabitatIdx);
-      zuMascotDrawHabitat(p.habitatCtx, hm, zuMascotTickIdx);
-    }
+    // X09：预览舞台不再自绘昼夜摆件（EnvFxSync 只服务正式舞台；预览保持静态观感）
   }
 
   function zuMascotStopPreview() {
@@ -32887,10 +35996,6 @@ var zuPetQuota = (function () {
       }
       a.lastActiveAt = now;
       if (phase === null || prev === "success" || anchorSwitched) a.happyUntil = 0;
-      if (a.asleep && rec.taskPose && rec.taskPose !== "success" && rec.taskPose !== "error") {
-        a.asleep = false;
-        a.wakeUntil = now + 960;
-      }
       if (celebrate) {
         a.happyUntil = now + 5200;
         a.sym = "heart";
@@ -32917,7 +36022,6 @@ var zuPetQuota = (function () {
       zuMascotStages.forEach(function (rec) {
         for (var i = 0; i < rec.actors.length; i++) {
           var a = rec.actors[i];
-          if (a.asleep) { a.asleep = false; a.wakeUntil = now + 960; }
           a.lastActiveAt = now;
           if (!zuMascotIsMiniKind(a.kind) && a.kind === "clawd") a.writeUntil = now + 1400;
           if (slashPose) { a.slashPose = slashPose; a.slashUntil = now + 2600; }
@@ -32953,9 +36057,9 @@ var zuPetQuota = (function () {
         var bhvPk2 = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(zuMascotHoverActor) : "";
         if (!bhvPk2) return;
         if (ev.key === "s" || ev.key === "S") {
-          var bhvAwake = !(typeof zuPetBhv.isManualAsleep === "function" && zuPetBhv.isManualAsleep(zuMascotHoverActor));
+          var bhvAwake = !zuMascotPhysManualAsleep(zuMascotHoverActor);   // PC4：V2 投影优先，回落 V1 门面
           if (bhvAwake && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs) { } }
-          zuPetBhv.setSleep(bhvPk2, bhvAwake);   // D §2：入睡先收口手势/飞行
+          ZU_MASCOT_PC4_API.requestSleepIntent(bhvPk2, "manual", bhvAwake, "key");   // D §2：入睡先收口手势/飞行
           return;
         }
         /* 和我聊天(T)：与菜单同名动作同义；睡着不聊天；聊天门面缺席才退回本地碎碎念 */
@@ -33036,6 +36140,7 @@ var zuPetQuota = (function () {
     zuMascotQuietNext = false;
     zuMascotCancelAllDrags(true);   // dispose 也是拖拽出口：先统一收口并释放 capture（含飞行落定与弹弓 UI）
     zuMascotPhysDiag(0, 0);
+    zuMascotEnvFxDispose();   // X09：代际归还环境层槽位与 rAF
     zuMascotStopPreview();
     for (var i = 0; i < zuMascotGlobalListeners.length; i++) {
       var l = zuMascotGlobalListeners[i];
@@ -59170,7 +62275,7 @@ function zuRcTopMenuKey(e) {
       var tracker = TURN_STATS.createTracker();
       var initModelKey = paneLiveModelKey(sid);
       var initC2t = typeof zuC2tRead === "function" ? zuC2tRead(initModelKey, sid) : null;
-      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null };
+      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null, pc4SubSeen: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
         if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
@@ -59189,6 +62294,7 @@ function zuRcTopMenuKey(e) {
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        try { pc4SubmittedScan(handle, rows); } catch (ePc4s) { }   // PC4 提交行就地分类（consent 门；runtime 缺席零开销）
         if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
         try { updateLive(); } catch (e) { FATAL.bridgeLiveErr = String((e && e.stack) || e); }
@@ -59277,6 +62383,7 @@ function zuRcTopMenuKey(e) {
       try { subRateTick(subRunningList(stats)); }   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
+      try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
@@ -59595,6 +62702,98 @@ function zuRcTopMenuKey(e) {
       };
     }
     var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
+
+
+    /* ---------- PC4 Beta 陪伴运行时桥接钩子（定点扩展，CONTRACT_LOCK §5/§7；不动本文件其余逻辑）----------
+     * phase 快照 / 活动焦点沿 / 提交行就地分类 / runtime 启动（接替 V1 zuPetBhv 宿主信号入口，V1 分片本体保留
+     * P7 删）。经 ZU_PC4_RUNTIME 门面（缺席/未 start 零开销短路）；只有「泵确认的当前会话」的本 pane 才上报
+     * （primarySid 只跟当前会话；辅助对话窗格与 sess_subagent_ 只读分栏不认领）。submitted.meta 经 scanSubmitted
+     * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
+     * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
+    var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    function pc4PaneReports() {   // 泵确认的焦点会话才喂；返回可上报 sid 或空串
+      var sid = instSid || pickedSid || "";
+      if (!sid || String(pid).indexOf("selection-side-chat:") === 0 || String(sid).indexOf("sess_subagent_") === 0) return "";
+      var want = typeof window !== "undefined" && window ? window.__zusageWantSid : undefined;
+      return typeof want === "string" && want !== sid ? "" : sid;
+    }
+    function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
+      var sid = pc4PaneReports(); if (!sid) return;
+      if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
+      pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
+      if (phase !== pc4LastPhase) {
+        pc4LastPhase = phase;
+        ZU_PC4_RUNTIME.onBridgeTaskSnapshot({ sid: sid, turnId: bridge.turnId || "", phase: phase, seq: ++pc4Seq, subagentCount: stats && Array.isArray(stats.runningSubagents) ? stats.runningSubagents.length : 0, progressSupported: false });   // 渲染端无可信进展标记：卡住判定由主进程侧补
+      }
+      var now = Date.now(), hidden = false, focused = true;
+      if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
+      pc4SenseAt = now;
+      try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
+      if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
+      if (!hidden) ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      var modal = panel.classList.contains("open") || morePanel.classList.contains("open") || (typeof subPopOpen === "function" && subPopOpen());
+      if (modal !== pc4ModalSeen) { ZU_PC4_RUNTIME.onBridgeActivity({ kind: modal ? "modal" : "input" }); pc4ModalSeen = modal; }   // 关自家浮层视同一次活动
+      ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
+    }
+    var pc4RecentLines = [];   /* 应用级「最近实际展示」台词 ID 环（stage 推入并截断 ≤20，契约锁 §1） */
+    function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
+      if (ZU_PC4_RUNTIME.engineSnapshot().active) return;   // 已有代在跑不换引擎
+      var lang = "zh"; try { lang = state.lang === "en" ? "en" : "zh"; } catch (eL) { }
+      try {
+        /* 表现层组装（PC4 Beta）：stage 工厂 + mascot API + 唯一语料/选择器/语义注册表；任一缺席则
+         * 无表现启动（效果按 dropped 结案，runtime 排期照常——A04'' 语义）。 */
+        var pres = null;
+        if (typeof ZU_PC4_STAGE !== "undefined" && ZU_PC4_STAGE && typeof ZU_PC4_STAGE.create === "function" &&
+            typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API &&
+            typeof ZU_PC4_DIALOGUE !== "undefined" && ZU_PC4_DIALOGUE &&
+            typeof ZU_PC4_CORPUS !== "undefined" && ZU_PC4_CORPUS) {
+          pres = ZU_PC4_STAGE.create({
+            doc: document,
+            mascotApi: ZU_MASCOT_PC4_API,
+            dialogue: ZU_PC4_DIALOGUE,
+            corpus: ZU_PC4_CORPUS,
+            semantics: typeof ZU_PC4_SEMANTICS !== "undefined" ? ZU_PC4_SEMANTICS : undefined,
+            rng: Math.random,
+            lang: lang,
+            personaOf: function (petKey) {
+              var v = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+              var e = v && v.pets ? v.pets[petKey] : null;
+              return e && typeof e.personaPreset === "string" ? e.personaPreset : "default";
+            },
+            recentRing: pc4RecentLines,
+            now: function () { return perfMs(); }
+          });
+        }
+        ZU_PC4_RUNTIME.autoStart({ core: ZU_PC4_CORE, client: zuPetClient, lang: lang,
+          now: function () { return perfMs(); }, wall: function () { return Date.now(); },
+          presentation: pres || undefined,
+          /* 泵装配：mascot 总拍同时驱动引擎 tick 与 presentation.pump（气泡结算/TTL/退场摘除靠它）。 */
+          pump: (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.setPump === "function")
+            ? function (fn) {
+              return ZU_MASCOT_PC4_API.setPump(function (nowMs) {
+                try { fn(nowMs); } catch (eTick) { }
+                if (pres && typeof pres.pump === "function") { try { pres.pump(nowMs); } catch (ePres) { } }
+              });
+            }
+            : undefined,
+          cfgProvider: function () { return typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null; } });
+      } catch (eBoot) { try { FATAL.pc4BootErr = String((eBoot && eBoot.message) || eBoot); } catch (e2) { } }
+    }
+    pc4RuntimeBoot();
+    /* PC4 用户活动上报（keydown 捕获；≥1s 节流与 isComposing 门在门面内；绝不取键值，随实例 dispose 归零） */
+    listenGlobal(document, "keydown", function (e) {
+      if (inactive() || typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || !pc4PaneReports()) return;
+      ZU_PC4_RUNTIME.onBridgeActivity({ kind: e && e.isComposing ? "composing" : "input" });   // 只报「有输入/IME 组合」事实
+    }, true);
+    function pc4SubmittedScan(handle, rows) {   /* PC4 submitted.meta 就地分类（consent 门 + v521 只读纪律；记账与白名单收口在 scanSubmitted） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.scanSubmitted !== "function" || typeof ZU_PC4_SEMANTICS === "undefined" || !ZU_PC4_SEMANTICS) return;
+      ZU_PC4_RUNTIME.scanSubmitted(handle, rows, bridge.turnId || "", function (text) {
+        var topic = ZU_PC4_SEMANTICS.classifyTopic(text), meme = ZU_PC4_SEMANTICS.matchMeme(text, { enabled: true });
+        return { topicId: topic && topic.confidence !== "weak" && topic.topicId !== "general" ? topic.topicId : "", memeId: meme && meme.memeId ? meme.memeId : "" };
+      });
+    }
 
     var mobileViewKey = "";
     /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：实例选数收敛到平台
@@ -61236,9 +64435,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         rotPreview.timer = null;
       }
       if (cur === "mascot") {
-        /* v574 Pet 3.0 三 Tab（specs/smart-pet-center-ui.md）：每次进入分区回「宠物管理」；预览只在
-         * 活动 Tab，切入/切出都不借道预览（样式表归还仍归 zuMascotStopPreview）。typeof 守卫兼容切片沙箱。 */
-        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcTab) { } }
+        /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：进入分区不再强制回管理页——Tab 与滚动位置存
+         * UI session，关闭重开保留（X12：旧「动画预览」「互动设置」页入口已随 hub 骨架移除；
+         * 右键直达的强制落页由 12 分片 openMascotSettings 的 setTab("manage")→roster 别名承担）。
+         * 预览样式表归还仍归 zuMascotStopPreview。typeof 守卫兼容切片沙箱。 */
         if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       } else if (typeof zuMascotStopPreview === "function") {
         zuMascotStopPreview();
@@ -64540,7 +67740,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
-      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcOpen) { } }   // v574：关闭再开回「宠物管理」（specs/smart-pet-center-ui.md §2）
+      /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：关闭再开保留 UI session 的 Tab 与滚动位置，不再强制回管理页（X12） */
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -64548,7 +67748,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      else if (activeSettingsSec() === "mascot" && typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcSec) { } }   // v574：直达 mascot 分区落管理 Tab，预览不自动启动（specs/smart-pet-center-ui.md）
+      /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动（specs/05-ui-ux.md §1；X12） */
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
