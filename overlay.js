@@ -11732,7 +11732,10 @@ function zuPctOf(a, b) {
         v.ext = true;
         var ix = ZU_ROTATOR_EXTRA_PACKS.indexOf(cur);
         if (ix >= 0) ZU_ROTATOR_EXTRA_PACKS[ix] = v;
-        ZU_ROTATOR_PACK_BY_ID[v.id] = v;   /* 同 id 新内容（2026-12-06 修：此前按 id 跳过，boot gate 先登记的旧 store 把 fetch 到的新数据永久锁死）：换引用更新，词池与清单实时读表即生效；META 标签未变不动 */
+        ZU_ROTATOR_PACK_BY_ID[v.id] = v;   /* 同 id 新内容（2026-12-06 修：此前按 id 跳过，boot gate 先登记的旧 store 把 fetch 到的新数据永久锁死）：换引用更新，词池与清单实时读表即生效 */
+        for (var mi = 0; mi < ZU_ROTATOR_PACK_META.length; mi++) {
+          if (ZU_ROTATOR_PACK_META[mi].id === v.id) { ZU_ROTATOR_PACK_META[mi].zh = v.label.zh; ZU_ROTATOR_PACK_META[mi].en = v.label.en; break; }   /* 替换可仅改 label（如 coding-full 改名），清单与弹框标题本代内即显新名 */
+        }
         added.push(v.id);
         return;
       }
@@ -45151,7 +45154,7 @@ function zuRcTopMenuKey(e) {
 
   /* ---------- 扩展词包装载：远程下载（默认）+ ⚙ 导入（v524，specs/rotator-extra-packs.md） ----------
    * 每代求值装载一次：window.__zusageExtraPacksSticky 跨代际复用（热重载不重下、不重登记）；
-   * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（7 天）
+   * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（1 天，2026-12-06 由 7 天调短）
    * 只在注入/导航时惰性检查；全部源失败静默留旧缓存，下次注入重试；import 来源的缓存不被远程
    * 覆盖、也不再自动下载。新到达的包经 loadRotatorConfig 既有 knownPackIds 一次性补开默认启用。 */
   function zuRotReadExtraStore() {

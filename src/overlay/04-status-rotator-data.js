@@ -409,7 +409,10 @@
         v.ext = true;
         var ix = ZU_ROTATOR_EXTRA_PACKS.indexOf(cur);
         if (ix >= 0) ZU_ROTATOR_EXTRA_PACKS[ix] = v;
-        ZU_ROTATOR_PACK_BY_ID[v.id] = v;   /* 同 id 新内容（2026-12-06 修：此前按 id 跳过，boot gate 先登记的旧 store 把 fetch 到的新数据永久锁死）：换引用更新，词池与清单实时读表即生效；META 标签未变不动 */
+        ZU_ROTATOR_PACK_BY_ID[v.id] = v;   /* 同 id 新内容（2026-12-06 修：此前按 id 跳过，boot gate 先登记的旧 store 把 fetch 到的新数据永久锁死）：换引用更新，词池与清单实时读表即生效 */
+        for (var mi = 0; mi < ZU_ROTATOR_PACK_META.length; mi++) {
+          if (ZU_ROTATOR_PACK_META[mi].id === v.id) { ZU_ROTATOR_PACK_META[mi].zh = v.label.zh; ZU_ROTATOR_PACK_META[mi].en = v.label.en; break; }   /* 替换可仅改 label（如 coding-full 改名），清单与弹框标题本代内即显新名 */
+        }
         added.push(v.id);
         return;
       }

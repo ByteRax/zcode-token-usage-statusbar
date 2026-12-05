@@ -181,7 +181,7 @@
 
   /* ---------- 扩展词包装载：远程下载（默认）+ ⚙ 导入（v524，specs/rotator-extra-packs.md） ----------
    * 每代求值装载一次：window.__zusageExtraPacksSticky 跨代际复用（热重载不重下、不重登记）；
-   * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（7 天）
+   * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（1 天，2026-12-06 由 7 天调短）
    * 只在注入/导航时惰性检查；全部源失败静默留旧缓存，下次注入重试；import 来源的缓存不被远程
    * 覆盖、也不再自动下载。新到达的包经 loadRotatorConfig 既有 knownPackIds 一次性补开默认启用。 */
   function zuRotReadExtraStore() {

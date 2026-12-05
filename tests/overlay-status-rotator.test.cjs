@@ -2180,7 +2180,12 @@ test('extra packs: strict per-pack validation, builtin wins on id clash, registr
   assert.deepEqual(j('getMergedPhrasePool("running", "zh", new Date()).some(function(p){return p.text === "再版短语 replaceme";})'), true, 'merged pool serves the replaced data immediately');
   assert.deepEqual(j('getMergedPhrasePool("running", "zh", new Date()).filter(function(p){return p.pack === "replaceme";}).length'), 1, 'replaced pack contributes once, no duplicate rows');
   assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.ext;}).map(function(m){return m.id;})'), ['deepseek', 'slacking', 'replaceme'], 'replacement does not duplicate META entries');
-  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), [], 'same-reference replay after replacement stays idempotent');
+  // 同 id 仅 label 变化（2026-12-06 改名场景）：替换分支回写 META，清单与弹框标题本代内即显新名
+  env.ctx.__good2 = [extraPack('replaceme')];
+  vm.runInContext('__good2[0].label.zh = "改名后的词包";', env.ctx);
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), ['replaceme'], 'label-only change still replaces');
+  assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.id === "replaceme";})[0].zh'), '改名后的词包', 'replacement writes the META label back');
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good2)'), [], 'same-reference replay after label replacement stays idempotent');
 
   vm.runInContext('rotatorCfg.enabledPacks = ["coding", "deepseek"];', env.ctx);
   const pool = j('getMergedPhrasePool("running", "zh", new Date())');

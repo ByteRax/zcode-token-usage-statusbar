@@ -24,7 +24,7 @@ v524（2026-12-01）。规则 30（specs/perf-lag-reduction.md）把内置词包
 
 ## 登记与启用
 
-- `zuRotRegisterExtraPacks` 把通过校验的包登记进 `ZU_ROTATOR_PACK_BY_ID` / `ZU_ROTATOR_PACK_META`（尾部追加，条目带 `ext:true` 标记），`ZU_ROTATOR_EXTRA_PACKS` 收录同引用对象；幂等语义（2026-12-06 收紧）：同引用回放（sticky 粘性 / 重复导入同批）跳过，**同 id 新数据对象换引用替换**——此前按 id 跳过会让 boot gate 先登记的旧 store（离线兜底路径）把 fetch 到的新数据永久锁死，只有导航冷启动才解脱。词池合并、清单渲染、查看弹框均实时读登记表，替换即生效；防重复环存已选文本、不持包对象引用，无下游失效面。
+- `zuRotRegisterExtraPacks` 把通过校验的包登记进 `ZU_ROTATOR_PACK_BY_ID` / `ZU_ROTATOR_PACK_META`（尾部追加，条目带 `ext:true` 标记），`ZU_ROTATOR_EXTRA_PACKS` 收录同引用对象；幂等语义（2026-12-06 收紧）：同引用回放（sticky 粘性 / 重复导入同批）跳过，**同 id 新数据对象换引用替换**——此前按 id 跳过会让 boot gate 先登记的旧 store（离线兜底路径）把 fetch 到的新数据永久锁死，只有导航冷启动才解脱。词池合并、清单渲染、查看弹框均实时读登记表，替换即生效；替换分支按 id 回写 `ZU_ROTATOR_PACK_META` 的 zh/en 标签（同 id 仅 label 变化也触发替换，如 coding-full 改名），清单与弹框标题本代内即显新名；防重复环存已选文本、不持包对象引用，无下游失效面。
 - 词池合并（`getMergedPhrasePool`）、⚙ 词包清单、防重复洗牌袋、查看弹框均按 id 经既有路径消费，**无新消费代码**。
 - 启用语义完全沿用既有规则：全新安装默认启用 META 全集（含扩展包）；`enabledPacks` 清洗丢弃未知 id；`knownPackIds` 一次性补开——远程包首次到达即默认开启并落盘，用户显式取消后永不补回；显式空数组保持为空。
 - 缓存分层：`window.__zusageExtraPacksSticky` 跨代际粘性（热重载不重下、不重登记）；`zusage3.rotatorExtra` 跨会话持久（`{v:1, at, src:"remote"|"import", packs:[...]}`，读取时重新过校验）。
