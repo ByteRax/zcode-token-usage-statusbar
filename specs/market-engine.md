@@ -307,7 +307,7 @@ module.exports = {
 | PROV-19 | 新浪 `quote.batch`：多码单请求逐项归一；空串 / 离群行只丢该项；>8 个代码分批；全坏 → `parse` | G07 | 否 |
 | PROV-20 | 腾讯 m5 真实跨日形态（320 根 ≈ 7 个 A 股交易日、跨 9 个自然日）：4h/1d 成功、只返回窗口内 240 根、`mixed-interval` 仍在；最新一根距今 >16 个自然日、或窗口内混入离群过期点，才是 `invalid_data/stale-time`（独立审查 B-02；夹具按真实交易时段铺，不再迁就守卫） | G07 | 否 |
 | PROV-21 | 休市期间的分时照常返回（三源同一守卫 `provCheckIntradaySeries`；复审 B2-01）：多日休市（最新一点 73h 前，超过旧上限 48h）与长假后（9 天前）不算序列已死，`providerTimestamp` 是上游最新一点；超过 `intradaySeriesMaxAgeMs` 16 个自然日才 `stale-time` | G07 | 否 |
-| PROV-22 | 准入门只认精确的 `"APPROVED"`：`REVIEW` / `approved` / 前后空白 / 空串 / `null` / 缺字段一律不登记（配置里显式启用也不行）；对照组精确 `APPROVED` 登记 4 个；`admission` 不是数组视同没传，退回受审登记表 | G08 | 否 |
+| PROV-22 | 准入门只认精确的 `"APPROVED"`：`REVIEW` / `approved` / 前后空白 / 空串 / `null` / 缺字段一律不登记（配置里显式启用也不行）；对照组精确 `APPROVED` 登记 4 个；`admission` 入参不是非空数组（含空数组）同样一个都不登记，没传才用受审登记表（服务层同口径，MC-SVC-54） | G08 | 否 |
 
 ### MC-GW / MC-LC（网关与生命周期；G03 G06 G09 G10）
 

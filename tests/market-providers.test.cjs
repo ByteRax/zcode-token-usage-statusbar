@@ -670,11 +670,16 @@ test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / �
   }
   // 准入记录缺 admission 字段：同样一个都不登记
   assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
-  // 表不是数组：视同没传，退回受审登记表——用的还是审过的那张表，不是绕过准入
-  // （四源全 BLOCKED 时这里恰好也是 0，曾经被当成「不登记」；三源准入后必须与受审登记表同结果）
-  const reviewed = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION }).providers.map((p) => p.id).sort();
-  assert.deepEqual(reviewed, ["eastmoney", "sina", "tencent"]);
-  assert.deepEqual(m.mktBuildRegistry({ config, admission: "APPROVED" }).providers.map((p) => p.id).sort(), reviewed);
+  // 表不是数组、或是空数组：同样一个都不登记。四源全 BLOCKED 的年代这里恰好也是 0，但靠的是「回退到受审登记表、
+  // 而受审登记表恰好为空」——实现其实是 fail-open 的回退，三源准入后会把畸形入参静默换成生产表。
+  // 现在 fail-closed：畸形入参不登记（MC-SVC-54 在服务层钉同一口径）
+  for (const badTable of ["APPROVED", [], null, {}, 0]) {
+    const regBad = m.mktBuildRegistry({ config, admission: badTable });
+    assert.equal(regBad.providers.length, 0, "admission=" + JSON.stringify(badTable) + " 不得登记任何源");
+    assert.deepEqual(Object.keys(regBad.routes), []);
+  }
+  // 没传 admission：才用受审登记表
+  assert.deepEqual(m.mktBuildRegistry({ config }).providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent"]);
 });
 
 test("[MC-PROV-23] 腾讯 qt 代码位回校验：返回行的 [2] 与请求代码对不上就丢弃，不拿别的资产行顶替", { timeout: 10000 }, async () => {

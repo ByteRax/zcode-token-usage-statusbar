@@ -14,7 +14,8 @@ function mktCreateService(deps) {
   const jitter = typeof d.jitter === "function" ? d.jitter : Math.random;
   const log = d.log && typeof d.log === "object" ? d.log : { info() {}, warn() {}, error() {} };
   const onEvent = typeof d.onEvent === "function" ? d.onEvent : null;
-  const admissionTable = Array.isArray(d.admission) && d.admission.length ? d.admission : MARKET_PROVIDER_ADMISSION;
+  // admission 没传才用受审登记表；传了但不是非空数组 → 一个都不登记（与 mktBuildRegistry 同口径，MC-SVC-54）
+  const admissionTable = d.admission === undefined ? MARKET_PROVIDER_ADMISSION : (Array.isArray(d.admission) ? d.admission : []);
   const transportRef = d.transport || null;
 
   let disposed = false;

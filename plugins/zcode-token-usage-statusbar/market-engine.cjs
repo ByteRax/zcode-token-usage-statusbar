@@ -1369,10 +1369,11 @@ const MARKET_PROVIDER_ADMISSION = [
 const PROV_DEFAULT_PRIORITY = { sina: 1, tencent: 2, jin10: 9, eastmoney: 10 };
 
 /* 登记门：admission 表 × 配置 → { instruments, providers, routes }。
- * admission 参数允许测试注入等效形状的表；缺省用受审登记表。 */
+ * admission 参数允许测试注入等效形状的表；没传才用受审登记表。 */
 function mktBuildRegistry(opts) {
   const o = opts == null ? {} : opts;
-  const table = Array.isArray(o.admission) && o.admission.length ? o.admission : MARKET_PROVIDER_ADMISSION;
+  // 传了但不是非空数组（空数组、null、字符串）→ 一个都不登记：畸形入参不得静默换成生产登记表（fail-closed）
+  const table = o.admission === undefined ? MARKET_PROVIDER_ADMISSION : (Array.isArray(o.admission) ? o.admission : []);
   const config = o.config == null ? {} : o.config;
   const providersCfg = config.providers == null ? {} : config.providers;
   const routesCfg = config.routes == null ? {} : config.routes;
@@ -3430,7 +3431,8 @@ function mktCreateService(deps) {
   const jitter = typeof d.jitter === "function" ? d.jitter : Math.random;
   const log = d.log && typeof d.log === "object" ? d.log : { info() {}, warn() {}, error() {} };
   const onEvent = typeof d.onEvent === "function" ? d.onEvent : null;
-  const admissionTable = Array.isArray(d.admission) && d.admission.length ? d.admission : MARKET_PROVIDER_ADMISSION;
+  // admission 没传才用受审登记表；传了但不是非空数组 → 一个都不登记（与 mktBuildRegistry 同口径，MC-SVC-54）
+  const admissionTable = d.admission === undefined ? MARKET_PROVIDER_ADMISSION : (Array.isArray(d.admission) ? d.admission : []);
   const transportRef = d.transport || null;
 
   let disposed = false;

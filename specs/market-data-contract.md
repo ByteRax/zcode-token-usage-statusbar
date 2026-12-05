@@ -351,6 +351,8 @@ MARKET_PROVIDER_ADMISSION = [
 的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；该校验由 MC-CORE / MC-SVC 用例锁定。
 已准入的源还要配置里显式启用（`providers[id].enabled === true`）才登记。生产登记表的内容（哪几个源 APPROVED、
 批准带日期与证据、金十仍 BLOCKED）由 MC-PROV-36 锁定；它与挂载层镜像的一致由 MC-PROD-05 锁定。
+`admission` 入参**没传时**才用受审登记表；传了但不是非空数组（空数组、字符串、`null`）一个都不登记——
+畸形入参不得静默换成生产登记表（登记门与服务层同口径，MC-PROV-22 / MC-SVC-54）。
 
 ## 7. 统一错误码（16 个）
 

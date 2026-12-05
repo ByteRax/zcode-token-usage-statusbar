@@ -9,6 +9,9 @@
 - **准入 fail-closed**：数据源能否使用只看 `providers/01-admission.cjs` 的登记表。`BLOCKED` 的源不注册、不路由、
   不发请求，用户配置不能覆盖。没有已登记的源时（未准入，或已准入但用户没在设置里启用）任何查询都是
   `unavailable`——这是预期，不是缺陷。
+- **准入表入参 fail-closed**：`mktBuildRegistry` / `mktCreateService` 的 `admission` 没传才用受审登记表；传了空数组、
+  字符串、`null` 一律不登记（MC-PROV-22、MC-SVC-54）。别把 `[]` 当「用默认」，也别把回退写成
+  `: MARKET_PROVIDER_ADMISSION`——四源全 BLOCKED 时那种写法看不出问题，三源准入后会把畸形入参静默换成生产表。
 - **准入状态写在多处，改准入要按这张清单逐处核对**：① 登记表 `providers/01-admission.cjs`；② 适配器 manifest 里的
   `admission` 自述；③ 挂载层的镜像 `ADMISSION`（`extension-market.cjs`——模块关闭、引擎没加载时设置页靠它）；
   ④ 两份 `plugin.json` 里 `market_*` 配置项的说明；⑤ 用户指南的行情章节；⑥ 视图里会随登记表失真的文案——审查
