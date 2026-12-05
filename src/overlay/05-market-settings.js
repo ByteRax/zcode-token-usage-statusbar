@@ -20,6 +20,7 @@ var ZU_MKT_CHIP_MODES = ["fixed", "compact", "hidden"];
 var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
 var zuMktNeedRestart = false;  /* market-config-* 回执是「动作不存在」= 旧主进程（冷文件未重启） */
 var zuMktAlive = null;     /* get 回执 statusAlive（null=未知；false=状态文件里的 pid 已死） */
+var zuMktLastPid = null;    /* 上次见过的状态文件 pid：扩展进程换了就把 zuMktAlive 放回未知，等下一次 get 重新判定 */
 var zuMktCorrupt = false;  /* get 回执 corrupt：配置文件存在但 JSON 解析失败 */
 var zuMktNote = null;      /* 分区自己的操作反馈 {text, err}；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次操作 */
 var zuMktNoteAt = 0;
@@ -364,6 +365,9 @@ function zuMktSecActive(panelEl) {
 /* ---------- 推送跟进（00/01 分片把 {marketSettings} 落进 state.marketSettings 后调用；无轮询） ---------- */
 function zuMktOnPush() {
   if (typeof stale === "function" && stale()) return;
+  var st = (typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.status) || null;
+  var pid = st && typeof st.pid === "number" ? st.pid : null;
+  if (pid !== zuMktLastPid) { zuMktLastPid = pid; zuMktAlive = null; }   /* 扩展进程死而复生：旧的「已死」判定作废 */
   zuMktSyncOpen();
 }
 /* ---------- 回填（09 syncPanel → zuMktSettingsSync(panel)；幂等，不夺焦点不重置滚动；

@@ -412,6 +412,7 @@ test('恢复默认：行内二次确认（arm → confirm 发 market-config-rese
   assert.equal(P.els.resetArm.hidden, true, '确认 UI 展开');
   assert.equal(P.els.resetGo.hidden, false);
   assert.equal(P.els.resetNo.hidden, false);
+  assert.equal(calls.requests.filter((r) => r.action === 'market-config-reset').length, 0, '点「恢复默认」本身不发重置，必须再点确认');
   assert.equal(ctx.zuMktSettingsClick(P.els.resetNo), true);
   assert.equal(P.els.resetGo.hidden, true, '取消折回');
   assert.equal(calls.requests.filter((r) => r.action === 'market-config-reset').length, 0, '取消不发重置');
@@ -475,4 +476,17 @@ test('写入失败的文案说人话：锁被占、取值不合法各有专句�
     ctx.zuMktSet({ market_enabled: false }, P.els.market_enabled);
     assert.match(P.els.note.textContent, re, JSON.stringify(reply));
   }
+});
+
+test('09 分片的面板级委托确实接在面板的 click / change 处理器里（删掉接线面板就失灵，直接调函数的用例测不出）', () => {
+  const src = readOverlayPart('09-instance-settings-and-notes.js');
+  const clickAt = src.indexOf('panel.addEventListener("click", function (e) {');
+  const changeAt = src.indexOf('panel.addEventListener("change", function (e) {');
+  const clickWire = src.indexOf('e.target.closest(".zu-mkt") && zuMktSettingsClick(e.target)) return;');
+  const changeWire = src.indexOf('e.target.closest(".zu-mkt") && zuMktSettingsChange(e.target)) return;');
+  assert.ok(clickAt >= 0 && changeAt > clickAt, '面板 click / change 处理器都在');
+  assert.ok(clickWire > clickAt && clickWire < changeAt, '点击委托落在 click 处理器里');
+  assert.ok(changeWire > changeAt, 'change 委托落在 change 处理器里');
+  assert.ok(src.indexOf('state.settingsSec === "market" && typeof zuMktSecActive === "function"') >= 0, '分区激活时拉取');
+  assert.ok(src.indexOf('zuMktSettingsSync(panel)') >= 0, '面板回填');
 });

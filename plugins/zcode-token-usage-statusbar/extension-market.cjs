@@ -133,18 +133,21 @@ async function withMarketConfigLock(dir, fn, opts) {
   const lockPath = path.join(dir, MARKET_LOCK_FILE);
   const deadline = Date.now() + waitMs;
   let fd = null;
+  let own = null;
   for (;;) {
     try {
       fd = fs.openSync(lockPath, "wx");
+      own = fs.fstatSync(fd);   // 记下自己这把锁的 inode：放锁时只删自己创建的那一把
       break;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;   // 目录不存在等真实错误原样抛
-      let stale = false;
-      try { stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch { stale = false; }
-      if (stale) {
-        try { fs.unlinkSync(lockPath); } catch { /* 对方刚删或换新：继续重试 */ }
-        continue;
-      }
+      /* 残留锁：stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > staleMs) {
+          try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch { /* 对方刚删或换新：继续重试 */ }
+        }
+      } catch { /* 锁刚被删：继续重试 */ }
       if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
       await sleepMs(retryMs);
     }
@@ -154,7 +157,11 @@ async function withMarketConfigLock(dir, fn, opts) {
     return { ok: true, value: await fn() };
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
-    try { fs.unlinkSync(lockPath); } catch { /* 外部已删：放锁不抛 */ }
+    try {
+      const cur = fs.statSync(lockPath);
+      const mine = !own || (cur.ino === own.ino && cur.dev === own.dev);
+      if (mine) fs.unlinkSync(lockPath);   // 只放自己创建的那一把：持锁期间被别人换过就不动它
+    } catch { /* 外部已删：放锁不抛 */ }
   }
 }
 
@@ -726,6 +733,7 @@ function createMarketMount(ctx, deps) {
   /* ---- 配置应用（唯一入口）：插槽可见性 → 引擎启动 / 软停 → 芯片重订 → MCP 门 → 通知 + 状态文件。
    * 视图动作的锁内写盘与文件监听两条路都汇到这里；appliedCfgKey 让监听路径对同内容去重。 ---- */
   function applyConfigObject(next) {
+    if (deactivated) return;   // 停用后仍在途的视图动作回执：不再应用，也不排状态文件的尾随写
     const prev = cfg;
     cfg = next;
     appliedCfgKey = JSON.stringify(next);
@@ -872,7 +880,7 @@ function createMarketMount(ctx, deps) {
     };
   }
   function writeStatusFile(force) {
-    if (zeroPatch) return;   // Zero-Patch：状态文件没有消费者，零足迹（也不排尾随写定时器）
+    if (zeroPatch || (deactivated && !force)) return;   // Zero-Patch 零足迹（也不排尾随写定时器）；停用后不再排尾随写（deactivate 自己的收尾写是 force）
     const now = Date.now();
     if (!force && now - statusLastWriteAt < MARKET_STATUS_THROTTLE_MS) {
       if (!statusTimer) {   // 节流窗口内的尾随写：窗口走完补一拍，落最终状态

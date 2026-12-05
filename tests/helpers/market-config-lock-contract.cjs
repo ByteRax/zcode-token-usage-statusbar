@@ -13,7 +13,8 @@
 //     fn 的返回值放在 value；fn 抛错或拒绝 → 原样抛出，且锁已放掉；
 //   - opts = { waitMs = 2000, staleMs = 10000, retryMs = 25 }（用例里缩短，保证跑得快）；
 //   - 锁文件 <dir>/market-config.json.lock：独占创建（wx），内容恰是本进程 pid 的十进制文本，用完即删；
-//     mtime 早于「现在 − staleMs」视为残留，删掉后重试；不可重入。
+//     mtime 早于「现在 − staleMs」视为残留，删掉后重试；不可重入；放锁只删自己创建的那一把
+//     （持锁期间锁文件被别人换过就不动它）。
 
 const { test } = require("node:test");
 const assert = require("node:assert");
@@ -130,6 +131,21 @@ function registerLockContract({ name, withLock, tmp }) {
     );
     assert.deepStrictEqual(r, { ok: true, value: "ok" });
     assert.strictEqual(fs.existsSync(lockPath(dir)), false);
+  });
+
+  test(`${name}：放锁只删自己创建的那一把——持锁期间锁文件被别人换过，放锁后别人的锁还在`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    const r = await withLock(
+      dir,
+      () => {
+        fs.unlinkSync(lockPath(dir));              // 自己的锁被别人按「残留」判定删掉
+        fs.writeFileSync(lockPath(dir), "999999"); // 后继者接手
+        return "done";
+      },
+      { waitMs: 1000 },
+    );
+    assert.deepStrictEqual(r, { ok: true, value: "done" });
+    assert.strictEqual(fs.readFileSync(lockPath(dir), "utf8"), "999999", "别人的锁没被放锁动作误删");
   });
 
   test(`${name}：并发读改写 12 次，一次不丢`, { timeout: 20000 }, async () => {

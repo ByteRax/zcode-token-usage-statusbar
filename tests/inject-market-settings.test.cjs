@@ -444,6 +444,15 @@ test("原型键安全：文件里的 __proto__ 自有键不改读取结果，写
   assert.strictEqual(saved.market_enabled, undefined, "落盘内容里没有这个键");
 });
 
+test("statusAlive：无权限向它发信号的进程（EPERM）算活着", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  // pid 1 恒存在：普通用户对它 process.kill(pid, 0) 得 EPERM（root 下直接成功，两种情况都该判「活着」）
+  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: 1, module: { enabled: false, state: "disabled" }, engine: { state: "", reason: null }, providers: [], credentialSet: false }));
+  const env = makeEnv({ dir });
+  await env.call({ action: "market-config-get" });
+  assert.equal(resultOf(env).statusAlive, true);
+});
+
 /* 配置锁共享用例契约（§2.2）：主进程桥侧实现与行情扩展共用同一组用例描述。
  * 回执对象在 VM 域里创建、原型与宿主不同，deepStrictEqual 过不去——按既有切片测试的做法
  * 在适配器里原样重建到宿主域（value 是宿主 fn 的返回值，本就来自宿主域）。 */

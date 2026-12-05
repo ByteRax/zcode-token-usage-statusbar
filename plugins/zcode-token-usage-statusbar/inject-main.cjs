@@ -5370,22 +5370,44 @@ async function zuMarketAcquireLock(opts) {
   const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
   const deadline = Date.now() + waitMs;
   for (;;) {
-    let conflict = false;
+    let fd;
     try {
-      fs.writeFileSync(lockPath, String(process.pid), { flag: "wx" });   // 独占创建，内容恰是本进程 pid
-      return { ok: true };
+      fd = fs.openSync(lockPath, "wx");   // 独占创建
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;   // 目录缺失等真错误不当竞争吞掉
-      conflict = true;
+      /* 残留锁：stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > staleMs) {
+          try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
+        }
+      } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
+      if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
+      await zuMarketSleep(retryMs);
+      continue;
     }
-    if (conflict) {
-      let stale = false;
-      try { stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
-      if (stale) { try { fs.unlinkSync(lockPath); } catch (e2) { } }   // 残留锁：删掉后下一轮重取
+    try {
+      const own = fs.fstatSync(fd);   // 记下自己这把锁的 inode：放锁时只删自己创建的那一把
+      fs.writeSync(fd, String(process.pid));   // 内容恰是本进程 pid
+      return { ok: true, ino: own.ino, dev: own.dev };
+    } catch (e) {
+      try { fs.unlinkSync(lockPath); } catch (e2) { /* ignore */ }   // 建好了却写不进：撤掉自己这把再抛
+      throw e;
+    } finally {
+      try { fs.closeSync(fd); } catch (e2) { /* ignore */ }
     }
-    if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
-    await zuMarketSleep(retryMs);
   }
+}
+/* 只放自己创建的那一把锁：持锁期间锁文件被别人换过（被误判残留、后继者接手）就不动它。 */
+function zuMarketReleaseLock(dir, got) {
+  const lockPath = path.join(dir, MARKET_LOCK_NAME);
+  try {
+    const cur = fs.statSync(lockPath);
+    if (got && typeof got.ino === "number" && (cur.ino !== got.ino || cur.dev !== got.dev)) return;   // 不是自己的锁
+  } catch (e) {
+    return;   // 已经不在了
+  }
+  try { fs.unlinkSync(lockPath); } catch (e) { }
 }
 async function zuMarketWithLock(dir, fn, opts) {
   const got = await zuMarketAcquireLock(Object.assign({ dir: dir }, opts || {}));
@@ -5393,7 +5415,7 @@ async function zuMarketWithLock(dir, fn, opts) {
   try {
     return { ok: true, value: await fn() };
   } finally {
-    try { fs.unlinkSync(path.join(dir, MARKET_LOCK_NAME)); } catch (e) { }   // 被外部删掉也算放掉
+    zuMarketReleaseLock(dir, got);
   }
 }
 /* patch 浅校验（扩展归一化的子集，§3）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。 */
@@ -5628,6 +5650,7 @@ function zuMarketWatchRetry() {
 }
 function zuMarketWatchStop() {
   if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }
+  if (zuMarketWatchRetryTimer) { clearTimeout(zuMarketWatchRetryTimer); zuMarketWatchRetryTimer = null; }   // 出错后的慢重试一并停掉：退出后不再重建监听
   if (zuMarketWatcher) { try { zuMarketWatcher.close(); } catch (e) { } zuMarketWatcher = null; }
 }
 /* end market settings */
