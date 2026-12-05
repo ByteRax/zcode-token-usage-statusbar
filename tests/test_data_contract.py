@@ -395,5 +395,92 @@ class CrossProjectionTests(unittest.TestCase):
                          "turn2 只有不可评分行：本轮速率为 0，不冒充有效读数")
 
 
+# ---------- P06 升格项（RaxBox Foundation §6 门 3 棘轮的契约面） ----------
+# wb 帧 today 内层键集精确冻结：WB 快照的 today 是跨宿主消费端按名读值的承载面，
+# 新增键必须显式登记字面量（依赖门禁同款棘轮见 tests/test_dependency_gate.py 门 3）。
+# 夹具手法同 tests/test_hosts_workbuddy.py 的 WorkBuddyFixture：临时库 +
+# WORKBUDDY_HOME 隔离（正文解析会读本机真实会话，不隔离今日聚合串味）。
+import json  # noqa: E402  — P06 追加段自带上文没有的依赖
+import time  # noqa: E402
+from unittest import mock  # noqa: E402
+
+WB_TODAY_FREEZE_KEYS = frozenset({
+    "requests", "input", "output", "cache_read", "cache_write", "total", "reasoning",
+    "retries", "started", "sessions", "new_sessions", "credits", "first_at", "last_at",
+    "tool_calls", "tool_errors", "cost_usd", "cost_partial", "cost_unknown", "ctx_max",
+    "models",
+})
+
+
+class WorkBuddyTodayFreezeTests(unittest.TestCase):
+    """wb 帧 today 内层键集冻结（specs/raxbox-foundation.md §1/§6，P06 升格项）。
+
+    today 各键无条件构造（wb_snapshot 内联 dict，无聚合也无缺键），键集是结构
+    契约：消费端（状态条/tooltip/详情中心）按名读值，缺键即坏帧、新增键须登记。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="zusage-wb-today-freeze-")
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(zusage.set_host, None)
+        db_path = Path(self.tmp.name) / "workbuddy.db"
+        con = sqlite3.connect(str(db_path))
+        con.executescript(
+            """
+            create table sessions (
+              id text primary key, cwd text, user_id text, title text, custom_title text,
+              status text, created_at integer, updated_at integer, last_activity_at integer,
+              deleted_at integer, is_playground integer default 0,
+              is_background_automation integer, model text, context_window integer
+            );
+            create table session_usage (
+              session_id text primary key, used integer not null, size integer not null,
+              updated_at integer not null, credit_json text
+            );
+            """
+        )
+        now = int(time.time() * 1000)
+        con.execute(
+            "insert into sessions (id, cwd, user_id, title, custom_title, status, created_at,"
+            " updated_at, last_activity_at, deleted_at, is_playground, is_background_automation,"
+            " model, context_window) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             ("wb-freeze-0001", "D:/work/alpha", "u1", "冻结会话", None, "working",
+             now, now, now, None, 0, None,
+             "deepseek-v4.1-flash", 1000000))
+        con.execute(
+            "insert into session_usage (session_id, used, size, updated_at, credit_json)"
+            " values (?,?,?,?,?)",
+            ("wb-freeze-0001", 83004, 1000000, now, json.dumps({"01a1a635": 2.5})))
+        con.commit()
+        con.close()
+        env = mock.patch.dict(os.environ, {"ZUSAGE_WORKBUDDY_DB": str(db_path),
+                                           "WORKBUDDY_HOME": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        host = mock.patch.object(zusage, "_HOST_OVERRIDE", "workbuddy")
+        host.start()
+        self.addCleanup(host.stop)
+        load = mock.patch.object(zusage, "load_config",
+                                 return_value={"context_window": 128000})
+        load.start()
+        self.addCleanup(load.stop)
+        if zusage._pricing is not None:
+            real_configure = zusage._pricing.configure
+            pricing = mock.patch.object(
+                zusage._pricing, "configure",
+                lambda *a, **k: real_configure({}, config_dir=self.tmp.name))
+            pricing.start()
+            self.addCleanup(pricing.stop)
+
+    def test_P06_wb_today_inner_keys_exact_freeze(self):
+        snap = zusage.snapshot()
+        self.assertEqual(snap["host"], "workbuddy")
+        self.assertEqual(set(snap["today"]), WB_TODAY_FREEZE_KEYS,
+                         "wb today 内层键集漂移：新增键须显式登记 WB_TODAY_FREEZE_KEYS"
+                         "（P06 升格项棘轮，specs/raxbox-foundation.md §6）")
+        # 无正文 → 聚合空：cost_usd 如实 None（不写 0 假值），models 空列表
+        self.assertIsNone(snap["today"]["cost_usd"])
+        self.assertEqual(snap["today"]["models"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
