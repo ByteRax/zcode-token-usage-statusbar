@@ -595,8 +595,19 @@ function createMarketMount(ctx, deps) {
   let mountGen = 0;                // 模块代际：每次配置应用递增（状态文件的 generation）
   let deactivated = false;
   let lastProbeAt = 0;
-  let configWatcher = null;        // 目录级 fs.watch（原子替换是 rename，不能盯文件本身）
-  let configPollTimer = null;      // 10 秒轮询兜底（Windows 漏事件靠它追平）
+  /* 共享事件源（specs/market-settings-panel.md §2.5）：经 extension-main.cjs 激活时由宿主注入，
+   * 把它既有的 ext-open-request.json 目录监听与 10 秒轮询转发进来——扩展宿主全程只有一个周期定时器
+   * 与一个 fs.watch 句柄，本模块不再自建。自建监听 + 轮询只保留为「单独创建挂载、没有共享事件源」
+   * （跨层回归用例直起本模块）时的回退，Windows 漏事件仍靠轮询兜底。 */
+  const sharedRuntimeEvents = typeof deps.onRuntimeDirEvent === "function" ? deps.onRuntimeDirEvent : null;
+  /* Zero-Patch（纯原生模式）判定沿 extension-main.cjs writeExtStatus 的既有口径：运行目录里有没有主桥
+   * inject-main.cjs。仅在经宿主激活（有共享事件源）时判定；桥不在位时状态文件没有消费者——模块不写
+   * market-status.json、不建配置监听、不参与轮询，用户在行情视图设置页改设置时写 market-config.json
+   * 是唯一会出现的文件（写路径自己应用，不等文件事件）。桥在位 → 照规格 §2.3/§2.5 写状态并监听配置。 */
+  const zeroPatch = !!sharedRuntimeEvents && !hasHostBridge();
+  let unsubscribeRuntimeEvents = null;   // 共享事件源的退订函数（deactivate 时调用）
+  let configWatcher = null;        // 目录级 fs.watch（原子替换是 rename，不能盯文件本身）；仅回退路径自建
+  let configPollTimer = null;      // 10 秒轮询兜底（Windows 漏事件靠它追平）；仅回退路径自建
   let configDebounceTimer = null;  // watcher 事件 30ms 合并
   let lastConfigMtime = -1;        // 轮询比对用 mtime（内容比对在 reload 里做）
   let lastWatcherErrorPollAt = 0;
@@ -778,8 +789,18 @@ function createMarketMount(ctx, deps) {
     }, 30);
     if (typeof configDebounceTimer.unref === "function") configDebounceTimer.unref();
   }
+  /* Zero-Patch 判定：与 extension-main.cjs writeExtStatus 同款，看运行目录里有没有主桥。 */
+  function hasHostBridge() {
+    try { return fs.existsSync(path.join(runtimeDir, "inject-main.cjs")); } catch { return false; }
+  }
+  /* 共享事件源回调：watcher 事件带 filename（有的平台给 null，按配置文件处理以防漏），宿主轮询拍以
+   * 空 filename 调用——轮询是兜底，Windows 漏事件靠它追平。应用按内容比对，重放不重复。 */
+  function onSharedRuntimeEvent(filename) {
+    if (deactivated) return;
+    if (!filename || filename === MARKET_CONFIG_FILE) scheduleConfigReload();
+  }
   function ensureConfigWatcher() {
-    if (configWatcher || deactivated) return;
+    if (configWatcher || deactivated || zeroPatch || sharedRuntimeEvents) return;   // Zero-Patch 零足迹；有共享事件源时监听由宿主持有
     try {
       fs.mkdirSync(runtimeDir, { recursive: true });
       const w = fs.watch(runtimeDir, (_eventType, filename) => {
@@ -812,6 +833,7 @@ function createMarketMount(ctx, deps) {
     if (configDebounceTimer) { clearTimeout(configDebounceTimer); configDebounceTimer = null; }
     if (configPollTimer) { clearInterval(configPollTimer); configPollTimer = null; }
     if (configWatcher) { try { configWatcher.close(); } catch { /* ignore */ } configWatcher = null; }
+    if (unsubscribeRuntimeEvents) { try { unsubscribeRuntimeEvents(); } catch { /* ignore */ } unsubscribeRuntimeEvents = null; }
   }
 
   /* ---- 状态文件 market-status.json（规格 §2.3）：原子写、节流 ≥1 秒、不含凭据（只出 credentialSet 布尔）。
@@ -840,6 +862,7 @@ function createMarketMount(ctx, deps) {
     };
   }
   function writeStatusFile(force) {
+    if (zeroPatch) return;   // Zero-Patch：状态文件没有消费者，零足迹（也不排尾随写定时器）
     const now = Date.now();
     if (!force && now - statusLastWriteAt < MARKET_STATUS_THROTTLE_MS) {
       if (!statusTimer) {   // 节流窗口内的尾随写：窗口走完补一拍，落最终状态
@@ -1614,11 +1637,23 @@ function createMarketMount(ctx, deps) {
         await ctx.views.open("market", "app");
       }));
 
-      // 目录监听先建（顺带确保运行目录存在），再读初始配置：监听与轮询都按内容比对，重放不重复应用
-      ensureConfigWatcher();
-      loadInitialConfig();
-      configPollTimer = setInterval(pollConfigFile, CONFIG_POLL_MS);
-      if (configPollTimer.unref) configPollTimer.unref();
+      // 监听先就位，再读初始配置：监听与轮询都按内容比对，重放不重复应用。
+      // Zero-Patch（经宿主激活且桥不在位）不建任何监听与定时器：模块在运行目录零足迹。
+      if (zeroPatch) {
+        loadInitialConfig();
+      } else if (sharedRuntimeEvents) {
+        // 经 extension-main.cjs 激活：复用宿主既有的 ext-open-request.json 目录监听与 10 秒轮询
+        // （订阅口 onRuntimeDirEvent），本模块不再自建 fs.watch 与周期定时器；Windows 漏事件由宿主
+        // 轮询拍兜底（以空 filename 转发）。deactivate 时退订。
+        unsubscribeRuntimeEvents = sharedRuntimeEvents(onSharedRuntimeEvent);
+        loadInitialConfig();
+      } else {
+        // 回退：单独创建挂载、没有共享事件源（跨层回归用例直起本模块）→ 自建目录监听 + 10 秒轮询
+        ensureConfigWatcher();
+        loadInitialConfig();
+        configPollTimer = setInterval(pollConfigFile, CONFIG_POLL_MS);
+        if (configPollTimer.unref) configPollTimer.unref();
+      }
 
       // 激活事务结束后：已启用且存在需求（芯片 / MCP 门 / 恢复的自选）时异步启动引擎（不占激活预算）
       if (cfg.market_enabled && (cfg.market_chip_enabled || cfg.market_mcp_enabled || cfg.market_watchlist.items.length)) {

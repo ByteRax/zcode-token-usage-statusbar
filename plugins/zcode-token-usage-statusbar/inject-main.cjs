@@ -6535,7 +6535,7 @@ function disposePluginOnQuit() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
-  zuMarketWatchStop();   // 行情设置目录监听随退出释放（specs/market-settings-panel.md §3）
+  if (typeof zuMarketWatchStop === "function") zuMarketWatchStop();   // 行情设置目录监听随退出释放（specs/market-settings-panel.md §3）；切片测试只求值本函数，按沙箱惯例做存在性判断
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
   clearTimeout(gitWatchTimer);   // v433：git watch 链与其它监听器同款归属清理（进程将退，防御性对称）
   for (const list of gitWatchers.values()) for (const w of list) { try { w.close(); } catch (e) { } }
