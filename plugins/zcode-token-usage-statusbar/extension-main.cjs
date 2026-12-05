@@ -902,13 +902,27 @@ async function activate(ctx, deps = {}) {
     }),
   );
 
+  /* 运行目录共享事件源（specs/market-settings-panel.md §2.5）：把既有 ext-open-request.json 的目录
+   * 监听与 10 秒轮询转发给行情设置监听，扩展宿主全程只有一个周期定时器与一个 fs.watch 句柄。
+   * watcher 事件带 filename 原样转发（可能是 null），每轮询拍以空 filename 调用一次；
+   * 订阅者（行情挂载模块）在自身 deactivate 时退订。 */
+  const runtimeDirListeners = new Set();
+  const onRuntimeDirEvent = (listener) => {
+    if (typeof listener !== "function") return () => {};
+    runtimeDirListeners.add(listener);
+    return () => { runtimeDirListeners.delete(listener); };
+  };
+  const emitRuntimeDirEvent = (filename) => {
+    for (const l of runtimeDirListeners) { try { l(filename); } catch { /* ignore */ } }
+  };
+
   /* 市场行情中心挂载模块（specs/market-center.md §3）：同一激活事务内惰性 require 并激活，
    * 失败吞掉只记日志——市场模块任何异常都不得影响 insights / context / usage 的注册与停用。
    * market-engine.cjs 由挂载模块在首次需要时自己加载；这里不触碰引擎。 */
   let marketMount = null;
   try {
     const { createMarketMount } = require("./extension-market.cjs");
-    marketMount = createMarketMount(ctx, deps);
+    marketMount = createMarketMount(ctx, { ...deps, onRuntimeDirEvent });
     await marketMount.activate();
   } catch (e) {
     try { ctx.log.error("market mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
@@ -1037,6 +1051,7 @@ async function activate(ctx, deps = {}) {
    * processOpenRequestFile 只拒绝 15 秒前的请求，lastHandledReqId 只在内存里）：轮询这条路上它的
    * mtime 只作种子；真正的门是 seedOpenRequest 记下的 id，watcher 路径同样被它去重。 */
   function pollOpenRequest() {
+    if (runtimeDirListeners.size) emitRuntimeDirEvent("");   // 轮询拍：空 filename 通知订阅者（漏事件兜底）
     applyInsightsEntry();   // 入口开关每拍直接重读一次配置：轮询是兜底，不走防抖（密集事件可能把防抖一直往后推）
     fs.stat(path.join(OPEN_REQ_DIR, OPEN_REQ_FILE), (err, st) => {
       if (disposed) return;
@@ -1056,6 +1071,7 @@ async function activate(ctx, deps = {}) {
         // 有的平台 filename 给 null：两个文件都查一遍
         if (!filename || filename === CONFIG_FILE) scheduleInsightsEntry();
         if (!filename || filename === OPEN_REQ_FILE) scheduleOpenRequest();
+        emitRuntimeDirEvent(filename);   // 转发给行情设置监听（订阅者自己按 filename 过滤）
       });
       watcher = w;
       w.on("error", () => {

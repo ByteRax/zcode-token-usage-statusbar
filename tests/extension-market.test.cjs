@@ -10,6 +10,7 @@ const test = require("node:test");
 const { after } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -1174,4 +1175,98 @@ test("[MC-EXT-17] 自选超过 32 个分两批查询：每个品种的 quality /
   assert.deepEqual(bad.data.items[32].error, { code: "budget-exhausted" }, "第二批整批失败的错误码落在第二批的品种上");
   assert.equal(bad.data.items[32].quality, null);
   assert.equal(bad.data.items[32].source, null);
+});
+
+/* 共享事件源（specs/market-settings-panel.md §2.5 + zero-footprint 收口）：经 extension-main.cjs 的
+ * 激活事务且桥在位（运行目录有 inject-main.cjs）时，行情模块订阅宿主既有的 ext-open-request 目录
+ * 监听与 10 秒轮询——周期定时器与 fs.watch 句柄数与不装行情模块时相同，配置变化经共享轮询拍生效。 */
+test("[MC-EXT-21] 桥在位经激活事务：复用共享事件源，不新增周期定时器与 fs.watch，配置经轮询拍应用", { timeout: 15000 }, async () => {
+  const intervals = [];
+  const watchers = [];
+  const realSetInterval = global.setInterval, realClearInterval = global.clearInterval, realWatch = fs.watch;
+  global.setInterval = (fn, ms) => { const id = { fn, ms, cleared: false }; intervals.push(id); return id; };
+  global.clearInterval = (id) => { if (id && typeof id === "object") id.cleared = true; };
+  fs.watch = (dir, cb) => {
+    const w = new EventEmitter();
+    w.closed = 0;
+    w.close = () => { w.closed += 1; };
+    watchers.push(w);
+    return w;
+  };
+  const h = createCtx({});
+  let handle = null;
+  try {
+    // 基线：清单未声明市场贡献（不装行情模块）的一次激活——extension-main 自身只有一套监听 + 轮询
+    const h0 = createCtx({ marketManifest: "undeclared" });
+    let handle0 = null;
+    try {
+      handle0 = await activate(h0.ctx, { runtimeDir: h0.runtimeDir });
+      assert.equal(intervals.length, 1, "基线：只有 ext-open-request 的 10 秒轮询这一个周期定时器");
+      assert.equal(watchers.length, 1, "基线：只有 ext-open-request 目录这一个 fs.watch");
+      const baseIntervals = intervals.length, baseWatchers = watchers.length;
+      // 桥在位：行情模块经订阅口复用宿主那套，本次激活只新增 extension-main 自己的一份句柄
+      fs.writeFileSync(path.join(h.runtimeDir, "inject-main.cjs"), "// stub");
+      handle = await activate(h.ctx, { runtimeDir: h.runtimeDir });
+      assert.equal(intervals.length, baseIntervals + 1, "行情模块不新增周期定时器（复用宿主轮询）");
+      assert.equal(watchers.length, baseWatchers + 1, "行情模块不新增 fs.watch（复用宿主目录监听）");
+      // 经共享轮询拍应用配置变化：写 market-config.json → 轮询拍（空 filename）→ 30ms 防抖 → 重读应用
+      const snapOf = async () =>
+        (await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" })).data.values.market_color_mode;
+      assert.equal(await snapOf(), "cn", "初始取默认 cn");
+      h.writeConfigFile({ market_color_mode: "intl" });
+      await flush();
+      intervals[0].fn();   // 宿主 10 秒轮询的一拍（watcher 替身不派发事件，只走轮询兜底路径）
+      await wait(80);      // 防抖 30ms + 重读文件
+      await flush();
+      assert.equal(await snapOf(), "intl", "配置经共享轮询拍被应用");
+    } finally {
+      if (handle0) handle0.dispose();
+      h0.cleanup();
+    }
+  } finally {
+    if (handle) handle.dispose();
+    global.setInterval = realSetInterval;
+    global.clearInterval = realClearInterval;
+    fs.watch = realWatch;
+    h.cleanup();
+  }
+});
+
+/* Zero-Patch（运行目录没有主桥 inject-main.cjs）零足迹：总开关开着也不写状态文件、不建配置监听、
+ * 不参与轮询；设置页写 market-config.json 是唯一会出现的文件（写路径自己应用），无残留锁。 */
+test("[MC-EXT-22] Zero-Patch 且总开关开着：激活除既有配置文件外零新增，settings.update 只落 market-config.json", { timeout: 15000 }, async () => {
+  // 无配置在场：激活后目录里只有目录本身
+  const h1 = createCtx({});
+  let handle1 = null;
+  try {
+    handle1 = await activate(h1.ctx, { runtimeDir: h1.runtimeDir });
+    await flush();
+    assert.deepEqual(fs.readdirSync(h1.runtimeDir), [], "激活后运行目录里只有目录本身：没有状态文件、没有监听足迹");
+  } finally {
+    if (handle1) handle1.dispose();
+    h1.cleanup();
+  }
+  // 总开关开着（配置文件是激活前已存在的用户文件）：激活不新增任何文件
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();   // boot 触发器会用引擎：注入假引擎，测试零外网
+  let handle = null;
+  try {
+    assert.deepEqual(fs.readdirSync(h.runtimeDir), ["market-config.json"]);
+    handle = await activate(h.ctx, { runtimeDir: h.runtimeDir, marketEngine: fake.module });
+    await flush();
+    await wait(20);
+    await flush();
+    assert.deepEqual(fs.readdirSync(h.runtimeDir), ["market-config.json"], "总开关开着激活仍零足迹：没有 market-status.json、没有监听足迹");
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
+    await flush();
+    assert.deepEqual(fs.readdirSync(h.runtimeDir), ["market-config.json"], "settings.update 只落 market-config.json：没有残留锁文件");
+    handle.dispose();   // 停用收尾的状态写同样被跳过
+    handle = null;
+    await flush();
+    assert.deepEqual(fs.readdirSync(h.runtimeDir), ["market-config.json"], "停用后仍只有配置文件");
+  } finally {
+    if (handle) handle.dispose();
+    h.cleanup();
+  }
 });
