@@ -2286,6 +2286,26 @@ const PET_LIB_TASKS_PER_WC = 1;
 const PET_LIB_TOKENS_PER_WC = 4;     /* 计划令牌每窗/全局上限：令牌可携带本地导入缓冲（≤16MiB），不能无限囤积 */
 const PET_LIB_TOKENS_MAX = 16;
 const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex", "codex-pet-share"];
+/* PC4 V2 共享单例（P7 换挂）：pc4ChatService 由 10-companion-coordinator 按 typeof 探测委托
+ * chat-*（13 分片工厂在装配期经 deps 适配注入，见 createPetLibraryDefault）；pc4StoreShared 是
+ * 协调器与通知服务 V2 配置视图共用的唯一 store 实例（装配期创建，零 I/O；读在 peek/get）。 */
+var pc4ChatService = null;
+var pc4StoreShared = null;
+/* G 扩展动作键表（P7 换挂后的最终键集 = 素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单；V1 bhv 键
+ * 已随 10-behavior-service 删除，env/weather/chat 走 pc4-* 直路由不在本表）。惰性合并：11/14
+ * 分片声明各自的 PET_*_REQ_KEYS（const，拼接序在本分片之后），只有调用期 typeof 探测才安全。 */
+let PET_EXT_REQ_KEYS = null;
+function petExtReqKeys() {
+  if (PET_EXT_REQ_KEYS === null) {
+    PET_EXT_REQ_KEYS = Object.assign({},
+      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
+      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
+  }
+  return PET_EXT_REQ_KEYS;
+}
+function petExtHasAction(action) {
+  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petExtReqKeys(), action);
+}
 const PET_LIB_ACP_API_HOST = "api.github.com";
 const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -3208,8 +3228,8 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
-    if (extHandle && petBhvExtHasAction(action)) {
-      return extHandle(action, req, wc);   // G 扩展动作（bhv/sleep/anim/notify/env/chat）：键集校验在分发器内（接口 §11.2）
+    if (extHandle && petExtHasAction(action)) {
+      return extHandle(action, req, wc);   // G 扩展动作（notify/anim-list）：键集校验在分发器内；V1 bhv/env/chat 已随 V1 分片删除（X14，env/chat 走 pc4-* 直路由）
     }
     const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
@@ -3239,7 +3259,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
-    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }   // 扩展子服务（notify 在途无窗任务；pc4 聊天由装配方 cancelByWc 包装承接）
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -3266,7 +3286,7 @@ function createPetLibrary(deps) {
     tasks.clear();
     tokens.clear();
     if (extDispose) {
-      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
+      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（notify）统一回收
     }
     if (typeof petAnimExtDisposeAll === "function") { try { petAnimExtDisposeAll(); } catch (e) { } }   // H 动画扩展（本期无在途资源，保契约）
   }
@@ -3342,21 +3362,113 @@ function createPetLibraryDefault(opts) {
     ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
-  /* G 扩展上下文（specs/smart-pet-config.md §5/§6）：bhv/sleep/anim 本分片处理，notify/env/chat
-   * 由各自分片的工厂惰性创建；o.deps 是 inject-main 注入的宿主能力（全部可选，旧 loader 缺失
-   * → caps supported:false + reason:"restart-required"）。子服务装配期零 I/O。 */
-  const ext = petBhvExtAssemble({
-    root: root,
-    store: null,   // 行为 sidecar 存储由分发器惰性建（与素材库 store 是两个事务域）
-    config: config,
-    push: push,
-    deliver: o.deliver,
-    broadcast: broadcast,
-    log: log,
-    now: o.now,
-    electron: electron,
-    deps: o.deps,
-  });
+  /* PC4 V2 共享 store（装配期即建，零 I/O）：协调器与通知服务的 V2 配置视图共用同一实例。 */
+  pc4StoreShared = (typeof pc4CreateStore === "function") ? pc4CreateStore({ root: root, now: o.now, log: log }) : null;
+  /* G 扩展上下文（PC4 Beta P7 换挂）：V1 行为分发器（10-behavior-service petBhvExtAssemble）已随
+   * V1 分片删除（X14）。保留路径只剩 notify（11 分片惰性装配）与 anim-list（14 分片只读清单）；
+   * env/weather/chat 走 pet-lib-pc4-* 前缀直路由协调器（见下方 PC4 接线）。通知配置读 V2 store 的
+   * notifications 段（只读视图映射到 11 分片期望的 doc.notification 形状）；运行态睡眠表缺席
+   * （V2 睡眠权威在渲染端投影/协调器，缺席不猜睡 = 不抑制，11 分片既有语义）。装配期零 I/O。 */
+  const ext = (function () {
+    const ctx = {
+      root: root,
+      push: push,
+      deliver: o.deliver,
+      broadcast: broadcast || null,
+      log: log,
+      now: o.now,
+      electron: electron,
+      deps: o.deps || {},
+      services: {},
+      disposed: false,
+    };
+    /* 通知服务的只读配置视图：V2 doc.notifications → 11 分片的 doc.notification（字段名差映射）；
+     * store 缺席/损坏抛错按「冻结默认开关 + store:false」降级（11 分片 storeGet 的既有吞错语义）。 */
+    ctx.bhvStore = {
+      get: function () {
+        const st2 = pc4StoreShared && typeof pc4StoreShared.peek === "function" ? pc4StoreShared.peek() : null;
+        const doc = st2 && st2.doc && typeof st2.doc === "object" ? st2.doc : null;
+        return { doc: { notification: doc && doc.notifications && typeof doc.notifications === "object" ? doc.notifications : null }, sleep: null };
+      },
+    };
+    function deliver2(wc, requestId, result) {
+      const d2 = ctx.deliver || function () { return Promise.resolve(false); };
+      return Promise.resolve().then(function () { return d2(wc, requestId, result); }).catch(function () { });
+    }
+    function unsupported(wc, requestId) {
+      return deliver2(wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    }
+    function ensureNotify() {
+      if (ctx.disposed) return null;
+      if (!ctx.services.notify && typeof petNotifyCreate === "function") {
+        ctx.services.notify = petNotifyCreate(ctx);
+      }
+      return ctx.services.notify || null;
+    }
+    function handle(action, req, wc) {
+      try {
+        if (ctx.disposed || !req || typeof req !== "object") return unsupported(wc, req && req.requestId);
+        const allowed = petExtReqKeys()[action];
+        if (!allowed) return unsupported(wc, req.requestId);
+        const keys = Object.keys(req);
+        for (let i = 0; i < keys.length; i++) {
+          if (allowed.indexOf(keys[i]) < 0) return deliver2(wc, req.requestId, { ok: false, error: "invalid" });
+        }
+        if (action.indexOf("pet-lib-notify-") === 0) {
+          const svc = ensureNotify();
+          if (!svc || typeof svc.handle !== "function") return unsupported(wc, req.requestId);
+          const requestId = req.requestId;
+          return svc.handle(action, req, wc, function (result) { return deliver2(wc, requestId, result); });
+        }
+        if (action === "pet-lib-anim-list") {
+          const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
+          return deliver2(wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
+        }
+        return unsupported(wc, req.requestId);
+      } catch (e) {
+        if (typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
+        return deliver2(wc, req && req.requestId, petLibEnvelope(e));
+      }
+    }
+    return {
+      ctx: ctx,
+      handle: handle,
+      cancelByWc: function () { },   // notify 无按窗在途任务（report 状态按 sid/turn 记账，不需要窗口取消）
+      dispose: function () {
+        ctx.disposed = true;
+        const keys2 = Object.keys(ctx.services);
+        for (let i = keys2.length - 1; i >= 0; i--) {
+          const svc = ctx.services[keys2[i]];
+          try { if (svc && typeof svc.dispose === "function") svc.dispose(); } catch (e) {
+            if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
+          }
+        }
+        ctx.services = {};
+      },
+      /* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（缺席 no-op）、
+       * dispose 后 no-op、异常吞掉只记日志（事件不得拖垮 watchDb）。 */
+      onDbEvent: function () {
+        if (ctx.disposed) return;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
+          return;
+        }
+        if (!svc || typeof svc.onDbEvent !== "function") return;
+        try { svc.onDbEvent(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
+        }
+      },
+      /* PC4 goal 终态只读镜像（pet-events 水位吸收表；complete→verified 映射在协调器）。
+       * 惰性创建 notify（DB 事件未到过时镜像为空 → 协调器按 unconfirmed fail-closed）。 */
+      goalStatusOf: function (sid) {
+        if (ctx.disposed) return null;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) { return null; }
+        return svc && typeof svc.goalStatusOf === "function" ? svc.goalStatusOf(sid) : null;
+      },
+    };
+  })();
   const lib = Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
@@ -3380,22 +3492,46 @@ function createPetLibraryDefault(opts) {
   let pc4Coord = null;
   const pc4Deliver = o.deliver || function () { return Promise.resolve(false); };
   const pc4Reply = function (wc, requestId, result) { return Promise.resolve().then(function () { return pc4Deliver(wc, requestId, result); }).catch(function () { }); };
-  let pc4Store = null;
   const pc4EnsureCoord = function () {
     if (pc4Coord) return pc4Coord;
-    if (typeof pc4CreateCoordinator !== "function" || typeof pc4CreateStore !== "function") return null;
+    if (typeof pc4CreateCoordinator !== "function" || !pc4StoreShared) return null;
     const d = o.deps || {};
-    pc4Store = pc4CreateStore({ root: root, now: o.now, log: log });
     pc4Coord = pc4CreateCoordinator({
-      store: pc4Store, now: o.now, log: log,
+      store: pc4StoreShared, now: o.now, log: log,
       focusWindow: typeof d.windowActivity === "function" ? d.windowActivity : null,
-      notifySource: typeof d.pc4NotifySource === "function" ? d.pc4NotifySource : null,
+      /* goal 终态复核源（audit-host-signals 口径；complete→verified 映射在协调器）：缺省接
+       * 11 分片 notify 的 goalStatusOf 只读镜像（pet-events 水位查询吸收表）——不动冷文件。
+       * 镜像为空（DB 事件未到过/notify 未建）→ 协调器按 unconfirmed fail-closed。 */
+      notifySource: (typeof d.pc4NotifySource === "function" ? d.pc4NotifySource
+        : (ext && typeof ext.goalStatusOf === "function"
+          ? function (q) {
+            const g = ext.goalStatusOf(q && q.sid);
+            return Promise.resolve(g ? { status: g.status } : null);
+          }
+          : null)),
       petPush: broadcast,
     });
+    /* PC4 聊天服务单例挂表（A03 工厂 × P7 接线）：10 协调器按 typeof 探测 pc4ChatService 委托
+     * chat-*。puller 通道按调用期解析（deps 函数转发注入主进程的 modelPuller，热换即生效）；
+     * 语料缺省回共享作用域 PC4_CORPUS_DATA（16 分片），root 供 V1 历史只读播种与预算文件。 */
+    if (pc4ChatService === null && typeof pc4CreateChatService === "function") {
+      try {
+        pc4ChatService = pc4CreateChatService({
+          now: o.now, log: log, root: root,
+          puller: {
+            chatComplete: typeof d.chatComplete === "function" ? d.chatComplete : null,
+            chatModelCandidates: typeof d.chatModels === "function" ? d.chatModels : null,
+          },
+        });
+      } catch (eCh) {
+        pc4ChatService = null;
+        log("pet pc4 chat service create failed:", eCh && eCh.message);
+      }
+    }
     /* 天气城市落盘（PC4 Beta D4）：候选坐标只有 env 服务持有，经 store 特权写通道进 V2 doc
      * （渲染端 patch 白名单不含 city，rendererView 永无坐标）。12 分片单例后置，分发期探测。 */
     if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
-      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4Store.setWeatherCity(cityOrNull); });
+      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4StoreShared.setWeatherCity(cityOrNull); });
     }
     return pc4Coord;
   };
@@ -3414,7 +3550,15 @@ function createPetLibraryDefault(opts) {
   lib.disposeAll = function () {
     if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
     pc4Coord = null;
+    if (pc4ChatService && typeof pc4ChatService.dispose === "function") { try { pc4ChatService.dispose(); } catch (e) { } }
+    pc4ChatService = null;
     return pc4RawDispose();
+  };
+  /* 窗口销毁/主帧导航：pc4 聊天在途按窗取消（V1 extCancelByWc 链的 V2 对应面）。 */
+  const pc4RawCancelByWc = lib.cancelByWc;
+  lib.cancelByWc = function (wcId) {
+    if (pc4ChatService && typeof pc4ChatService.cancelByWc === "function") { try { pc4ChatService.cancelByWc(wcId); } catch (e) { } }
+    return pc4RawCancelByWc(wcId);
   };
   return lib;
 }
@@ -3448,269 +3592,6 @@ module.exports = { createPetLibrary: createPetLibrary, createPetLibraryDefault: 
  * 素材来源与公开分发授权：THIRD_PARTY_NOTICES.md「智谱娘 · 小谱」节（维护者 2026-12-03 决定）。 */
 const PET_BUILTIN_ZIP_B64 =
   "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";
-/* ---------------------------------------------------------------------------
- * 08-behavior-config.cjs（G）——行为配置 sidecar 纯逻辑（specs/smart-pet-config.md §1/§2，
- * 冻结接口 §4）：默认值（冻结值一字不差）、允许路径表 PET_BHV_PATHS（扁平点路径→类型/枚举/范围）、
- * petBhvValidateDoc（严格存量校验）、petBhvNormalizePatch（点路径逐键校验，pets.<key>:null 删整项）、
- * petBhvApplyPatch（纯函数，返回新 doc）、petBhvPetKeyValid（接口 §1 冻结正则，含 native:*，
- * 与库键 isPetKey 是两套）、petBhvCaps（能力表，缺依赖一律 supported:false + restart-required）。
- * 与 05-config 的 config.json 是两个事务域：不同文件、不同锁、不同键白名单，绝不互写。
- * 顶层只声明（const/function），零副作用；错误一律 throw petErr(code, detail?)（00-parse）。
- * ------------------------------------------------------------------------- */
-
-function petBhvDefaults() {
-  return {
-    schemaVersion: 1, revision: 0,
-    primaryPetKey: null,
-    work: { enabled: true, bubble: true, showTaskDetails: false },
-    balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
-    notification: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
-    whisper: { mode: "normal", customMin: 8, autoAI: false, dailyMax: 20, aiDream: false },
-    weather: { mode: "manual", city: null, lookupConsent: false, ipConsent: false, chatContextConsent: false },
-    physics: { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false },
-    sleep: { dreamEnabled: true, dreamMin: 15, dreamMax: 30, poseSet: "random" },
-    chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512 },
-    pets: {},
-  };
-}
-
-/* 宠物身份键（接口 §1 冻结正则，主进程与渲染端同款）：原生六宠 + mini 三只 + 库包键。 */
-const PET_BHV_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
-
-function petBhvPetKeyValid(key) {
-  return typeof key === "string" && PET_BHV_KEY_RE.test(key);
-}
-
-function petBhvDangerKey(k) {
-  return k === "__proto__" || k === "constructor" || k === "prototype";
-}
-
-/* 字符串形状：码点长度（s.length 是码点数上界，超出才展开精算）、无控制字符、
- * 拒 URL/路径形态（://、前导 / \、盘符、../ ..\）——人格/城市/来源键是数据边界，不是路径。 */
-function petBhvStrOk(s, max, allowEmpty) {
-  if (typeof s !== "string") return false;
-  if (!allowEmpty && !s.length) return false;
-  if (s.length > max && Array.from(s).length > max) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f) return false;
-  }
-  if (s.indexOf("://") >= 0) return false;
-  if (s.charAt(0) === "/" || s.charAt(0) === "\\") return false;
-  if (/^[A-Za-z]:[\\/]/.test(s)) return false;
-  if (s.indexOf("../") >= 0 || s.indexOf("..\\") >= 0) return false;
-  return true;
-}
-
-const PET_BHV_T_BOOL = { type: "bool" };
-function petBhvTInt(min, max) { return { type: "int", min: min, max: max }; }
-function petBhvTEnum(list) { return { type: "enum", list: list }; }
-function petBhvTStrNull(max) { return { type: "string_or_null", max: max }; }
-const PET_BHV_T_PERSONA = { type: "persona" };
-const PET_BHV_T_SLEEPSET = petBhvTEnum(["default", "crouch", "prone"]);
-
-/* 允许路径表：固定路径精确命中；pets.<petKey>.persona|.sleepSetId 动态；
- * pets.<petKey> 裸路径只接受 null（删整项）。冻结接口 §4 键集，不含 schemaVersion/revision。 */
-const PET_BHV_PATHS = {
-  "primaryPetKey": { type: "petkey_or_null" },
-  "work.enabled": PET_BHV_T_BOOL, "work.bubble": PET_BHV_T_BOOL, "work.showTaskDetails": PET_BHV_T_BOOL,
-  "balance.enabled": PET_BHV_T_BOOL, "balance.sourceMode": petBhvTEnum(["follow", "fixed"]),
-  "balance.fixedSourceKey": petBhvTStrNull(120),
-  "balance.lowThreshold": petBhvTInt(1, 95), "balance.cooldownMin": petBhvTInt(5, 240),
-  "notification.enabled": PET_BHV_T_BOOL, "notification.whenFocused": PET_BHV_T_BOOL,
-  "notification.completion": PET_BHV_T_BOOL, "notification.goal": PET_BHV_T_BOOL,
-  "notification.waiting": PET_BHV_T_BOOL, "notification.error": PET_BHV_T_BOOL, "notification.exhausted": PET_BHV_T_BOOL,
-  "whisper.mode": petBhvTEnum(["quiet", "normal", "lively", "custom"]), "whisper.customMin": petBhvTInt(2, 120),
-  "whisper.autoAI": PET_BHV_T_BOOL, "whisper.dailyMax": petBhvTInt(0, 500), "whisper.aiDream": PET_BHV_T_BOOL,
-  "weather.mode": petBhvTEnum(["manual", "ip"]), "weather.city": petBhvTStrNull(80),
-  "weather.lookupConsent": PET_BHV_T_BOOL, "weather.ipConsent": PET_BHV_T_BOOL, "weather.chatContextConsent": PET_BHV_T_BOOL,
-  "physics.preset": petBhvTEnum(["steady", "bouncy", "playful"]),
-  "physics.enabled": PET_BHV_T_BOOL, "physics.slingshot": PET_BHV_T_BOOL, "physics.collide": PET_BHV_T_BOOL,
-  "physics.freeThrow": PET_BHV_T_BOOL, "physics.freeGravity": PET_BHV_T_BOOL,
-  "sleep.dreamEnabled": PET_BHV_T_BOOL, "sleep.dreamMin": petBhvTInt(5, 120), "sleep.dreamMax": petBhvTInt(10, 180),
-  "sleep.poseSet": petBhvTEnum(["random", "crouch", "prone"]),
-  "chat.mode": petBhvTEnum(["follow", "fixed"]), "chat.providerId": petBhvTStrNull(120),
-  "chat.modelId": petBhvTStrNull(200), "chat.historyRounds": petBhvTInt(0, 20), "chat.outputLimit": petBhvTInt(64, 1024),
-};
-const PET_BHV_PETS_FIELDS = { persona: PET_BHV_T_PERSONA, sleepSetId: PET_BHV_T_SLEEPSET };
-
-/* 单值按类型校验（枚举严格、布尔严格、整数 Number.isInteger、string_or_null 拒空串）。 */
-function petBhvCheckValue(spec, v) {
-  if (!spec) return false;
-  if (spec.type === "bool") return typeof v === "boolean";
-  if (spec.type === "int") return typeof v === "number" && Number.isInteger(v) && v >= spec.min && v <= spec.max;
-  if (spec.type === "enum") return typeof v === "string" && spec.list.indexOf(v) >= 0;
-  if (spec.type === "string_or_null") return v === null || petBhvStrOk(v, spec.max, true);
-  if (spec.type === "petkey_or_null") return v === null || petBhvPetKeyValid(v);
-  if (spec.type === "persona") return petBhvStrOk(v, 2000, true);
-  return false;
-}
-
-/* patch 键 → 路由：固定表 / pets.<key>.field（贪婪匹配支持含点库键）/ pets.<key>（删除）。 */
-function petBhvResolvePath(key) {
-  if (typeof key !== "string" || !key.length) return null;
-  if (Object.prototype.hasOwnProperty.call(PET_BHV_PATHS, key)) return { path: key, spec: PET_BHV_PATHS[key], petKey: null, del: false };
-  let m = key.match(/^pets\.(.+)\.(persona|sleepSetId)$/);
-  if (m) {
-    const pk = m[1];
-    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
-    return { path: key, spec: PET_BHV_PETS_FIELDS[m[2]], petKey: pk, del: false };
-  }
-  m = key.match(/^pets\.(.+)$/);
-  if (m) {
-    const pk = m[1];
-    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
-    return { path: key, spec: null, petKey: pk, del: true };
-  }
-  return null;
-}
-
-/* patch 归一：返回 {ok:true, ops:[…]} 或 {ok:false, invalidKeys:[…]}。只校验，不碰磁盘。 */
-function petBhvNormalizePatch(patch) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, invalidKeys: ["patch"] };
-  const keys = Object.keys(patch);
-  const ops = [];
-  const invalid = [];
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    const seg = k.split(".");
-    let dangerous = false;
-    for (let j = 0; j < seg.length; j++) {
-      if (petBhvDangerKey(seg[j])) { dangerous = true; break; }
-    }
-    const r = dangerous ? null : petBhvResolvePath(k);
-    const v = patch[k];
-    if (!r || (r.del ? v !== null : !petBhvCheckValue(r.spec, v))) { invalid.push(k); continue; }
-    ops.push({ path: k, petKey: r.petKey, del: r.del, value: v });
-  }
-  if (invalid.length) return { ok: false, invalidKeys: invalid };
-  return { ok: true, ops: ops };
-}
-
-/* 应用 patch（假定已经 petBhvNormalizePatch 校验；未校验的非法键抛 invalid）。
- * 纯函数：深拷贝入参后改写，返回新 doc；revision/schemaVersion 不在这里碰（归存储层）。 */
-function petBhvApplyPatch(doc, patch) {
-  const norm = petBhvNormalizePatch(patch);
-  if (!norm.ok) throw petErr("invalid", norm.invalidKeys.join(","));
-  const out = JSON.parse(JSON.stringify(doc === undefined ? null : doc));
-  if (!out || typeof out !== "object" || Array.isArray(out)) throw petErr("invalid", "doc");
-  if (!out.pets || typeof out.pets !== "object" || Array.isArray(out.pets)) out.pets = {};
-  for (let i = 0; i < norm.ops.length; i++) {
-    const op = norm.ops[i];
-    if (op.del) {
-      delete out.pets[op.petKey];
-    } else if (op.petKey !== null) {
-      let entry = out.pets[op.petKey];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) { entry = { persona: "", sleepSetId: "default" }; out.pets[op.petKey] = entry; }
-      if (op.path.slice(-8) === ".persona") entry.persona = op.value;
-      else entry.sleepSetId = op.value;
-    } else if (op.path === "primaryPetKey") {
-      out.primaryPetKey = op.value;
-    } else {
-      const dot = op.path.indexOf(".");
-      out[op.path.slice(0, dot)][op.path.slice(dot + 1)] = op.value;
-    }
-  }
-  return out;
-}
-
-/* 分区键集与值全检（键恰为 spec 子键、无危险键、值过 petBhvCheckValue）。 */
-function petBhvSectionOk(sec, spec) {
-  if (!sec || typeof sec !== "object" || Array.isArray(sec)) return false;
-  const keys = Object.keys(sec);
-  if (keys.length !== Object.keys(spec).length) return false;
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (petBhvDangerKey(k) || !Object.prototype.hasOwnProperty.call(spec, k)) return false;
-    if (!petBhvCheckValue(spec[k], sec[k])) return false;
-  }
-  return true;
-}
-
-/* 严格存量校验（fail-closed，不做前向兼容的宽容读）：顶层键集恰为 12 键、
- * 分区键集恰为其子键、pets ≤64 键且键全过冻结正则、跨字段 dreamMax > dreamMin。 */
-function petBhvValidateDoc(doc) {
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
-  if (doc.schemaVersion !== 1) return false;
-  if (typeof doc.revision !== "number" || !Number.isInteger(doc.revision) || doc.revision < 0) return false;
-  if (!(doc.primaryPetKey === null || petBhvPetKeyValid(doc.primaryPetKey))) return false;
-  const top = Object.keys(doc);
-  const want = ["schemaVersion", "revision", "primaryPetKey", "work", "balance", "notification",
-    "whisper", "weather", "physics", "sleep", "chat", "pets"];
-  if (top.length !== want.length) return false;
-  for (let i = 0; i < top.length; i++) {
-    if (petBhvDangerKey(top[i]) || want.indexOf(top[i]) < 0) return false;
-  }
-  for (let i = 0; i < want.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(doc, want[i])) return false;
-  }
-  if (!petBhvSectionOk(doc.work, { enabled: PET_BHV_T_BOOL, bubble: PET_BHV_T_BOOL, showTaskDetails: PET_BHV_T_BOOL })) return false;
-  if (!petBhvSectionOk(doc.balance, {
-    enabled: PET_BHV_T_BOOL, sourceMode: petBhvTEnum(["follow", "fixed"]), fixedSourceKey: petBhvTStrNull(120),
-    lowThreshold: petBhvTInt(1, 95), cooldownMin: petBhvTInt(5, 240),
-  })) return false;
-  if (!petBhvSectionOk(doc.notification, {
-    enabled: PET_BHV_T_BOOL, whenFocused: PET_BHV_T_BOOL, completion: PET_BHV_T_BOOL, goal: PET_BHV_T_BOOL,
-    waiting: PET_BHV_T_BOOL, error: PET_BHV_T_BOOL, exhausted: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.whisper, {
-    mode: petBhvTEnum(["quiet", "normal", "lively", "custom"]), customMin: petBhvTInt(2, 120),
-    autoAI: PET_BHV_T_BOOL, dailyMax: petBhvTInt(0, 500), aiDream: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.weather, {
-    mode: petBhvTEnum(["manual", "ip"]), city: petBhvTStrNull(80),
-    lookupConsent: PET_BHV_T_BOOL, ipConsent: PET_BHV_T_BOOL, chatContextConsent: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.physics, {
-    preset: petBhvTEnum(["steady", "bouncy", "playful"]), enabled: PET_BHV_T_BOOL, slingshot: PET_BHV_T_BOOL,
-    collide: PET_BHV_T_BOOL, freeThrow: PET_BHV_T_BOOL, freeGravity: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.sleep, {
-    dreamEnabled: PET_BHV_T_BOOL, dreamMin: petBhvTInt(5, 120), dreamMax: petBhvTInt(10, 180),
-    poseSet: petBhvTEnum(["random", "crouch", "prone"]),
-  })) return false;
-  if (doc.sleep.dreamMax <= doc.sleep.dreamMin) return false;
-  if (!petBhvSectionOk(doc.chat, {
-    mode: petBhvTEnum(["follow", "fixed"]), providerId: petBhvTStrNull(120), modelId: petBhvTStrNull(200),
-    historyRounds: petBhvTInt(0, 20), outputLimit: petBhvTInt(64, 1024),
-  })) return false;
-  if (!doc.pets || typeof doc.pets !== "object" || Array.isArray(doc.pets)) return false;
-  const petKeys = Object.keys(doc.pets);
-  if (petKeys.length > 64) return false;
-  for (let i = 0; i < petKeys.length; i++) {
-    const k = petKeys[i];
-    if (petBhvDangerKey(k) || !petBhvPetKeyValid(k)) return false;
-    const entry = doc.pets[k];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-    const ek = Object.keys(entry);
-    if (ek.length !== 2) return false;
-    for (let j = 0; j < ek.length; j++) {
-      const f = ek[j];
-      if (petBhvDangerKey(f) || !Object.prototype.hasOwnProperty.call(PET_BHV_PETS_FIELDS, f)) return false;
-      if (!petBhvCheckValue(PET_BHV_PETS_FIELDS[f], entry[f])) return false;
-    }
-  }
-  return true;
-}
-
-/* 能力表构造（接口 §2）。parts 缺席的依赖一律 supported:false + reason:"restart-required"，
- * UI 据此显示「需完全重启后可用」。env/sleepSync 是本模块自足能力，恒 true。 */
-function petBhvCaps(parts) {
-  const p = parts || {};
-  const caps = {
-    protocol: 1,
-    notify: { supported: !!p.notifySupported },
-    env: { supported: true },
-    chat: { supported: !!p.chatSupported },
-    chatModels: !!p.chatModels,
-    sleepSync: true,
-    extensions: !!p.extensions,
-    eventSource: p.eventSource === "db-observer" ? "db-observer" : "none",
-  };
-  if (!caps.notify.supported) caps.notify.reason = "restart-required";
-  if (!caps.chat.supported) caps.chat.reason = "restart-required";
-  return caps;
-}
 /* ---------------------------------------------------------------------------
  * 08-companion-config.cjs（PC4 V2）——陪伴配置 V2 纯逻辑（PC4 Beta 重构，CONTRACT_LOCK §2）：
  * contracts/config.schema.json + config.defaults.json 逐字采纳。PC4_SCHEMA_VERSION=2、
@@ -4152,156 +4033,6 @@ function pc4Caps(parts) {
   };
 }
 /* ---------------------------------------------------------------------------
- * 09-behavior-store.cjs（G）——行为配置 sidecar 存储（specs/smart-pet-config.md §3，
- * 冻结接口 §4）：文件 <库根>/behavior-config.json（与 05-config 的 config.json 同根不同文件、
- * 不同锁 behavior-config.json.lock、不同事务域）。锁/原子替换/库根复用 05-config 既有同作用域
- * helper（petCfgAcquireLock/petCfgReleaseLock/petCfgReplaceFile/petCfgEnsureRoot/petCfgDefaultRoot）；
- * JSON 解析复用 00-parse 的 parsePetJson（重复键/原型键/NaN·Infinity 文法级拒绝）。
- * 纪律：缺文件 = 默认值锁内首建（幂等）；损坏/未知 schemaVersion = 显式报错 + 安全备份
- * .corrupt-<时间戳>（同内容只备一次），绝不按默认值覆盖；读侧 0600 自愈；写入恒 0600。
- * set 恒返回 Promise（resolve {ok,…}，不 reject）。dispose 无定时器/监听器，幂等占位。
- * ------------------------------------------------------------------------- */
-
-const PET_BHV_FILE = "behavior-config.json";
-const PET_BHV_NS = "pet-behavior";
-const PET_BHV_FILE_MAX_BYTES = 262144;
-
-function petBhvStoreCreate(opts) {
-  const o = opts || {};
-  const fsMod = o.fs || petCfgFs;
-  const now = o.now || Date.now;
-  const log = o.log || function () { };
-  const root = o.root ? petCfgPath.resolve(o.root) : petCfgDefaultRoot(process.env);
-  const filePath = petCfgPath.join(root, PET_BHV_FILE);
-  let lastBackupKey = null;   // 同内容的损坏态只备份一次（重复 get 不刷备份文件）
-  /* 读缓存（集成裁决）：键 = (mtimeMs, size, ino)。sidecar 只经 set() 的原子替换或外部编辑改变，键不变即内容
-   * 不变。通知服务在每次 DB 写入事件都读一次 notification 开关（specs/smart-pet-quota-notify.md 的 onDbEvent），
-   * 有此缓存时「通知关闭」= 每事件一次 statSync，不再整读 + 严格校验。缺文件/读失败/损坏不缓存；
-   * 注入的假 fs 缺这些数值字段时不缓存（键为空）。 */
-  let cacheKey = "", cacheVal = null;
-  function statKeyOf(st) {
-    const a = st.mtimeMs, b = st.size, c = st.ino;
-    if (typeof a !== "number" || !Number.isFinite(a) || typeof b !== "number" || typeof c !== "number") return "";
-    return a + ":" + b + ":" + c;
-  }
-
-  function fail(code, detail) { throw petErr(code, detail); }
-
-  function storeErr(e) {
-    return { ok: false, error: e && typeof e.code === "string" ? e.code : "io_error" };
-  }
-
-  /* 损坏内容取证备份：behavior-config.json.corrupt-<时间戳>-<pid>，内容 = 原字节；
-   * 备份失败只记日志——绝不因备份失败改报其它错或改写原文件。 */
-  function backupCorrupt(text) {
-    if (text === lastBackupKey) return;
-    lastBackupKey = text;
-    try {
-      const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-") + "-" + process.pid;
-      fsMod.writeFileSync(filePath + ".corrupt-" + stamp, text, { encoding: "utf8", mode: 0o600 });
-    } catch (e) { log("pet behavior sidecar backup failed:", e && e.message); }
-  }
-
-  /* 内部读（不建根、不拿锁）：缺文件 = null；空/半写/截断/重复键/坏形状 = corrupt；
-   * schemaVersion 在场但 !== 1 = unsupported_schema（接口 §4：显式报错 + 备份，不降级写）。 */
-  function readDoc() {
-    let st;
-    try { st = fsMod.statSync(filePath); } catch (e) {
-      if (e && e.code === "ENOENT") return null;
-      fail("io_error", (e && e.message) || "stat behavior sidecar");
-    }
-    if (!st.isFile()) fail("corrupt", "not a regular file");
-    if (st.size > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");   // 超界不读入内存；原字节本就不动
-    const key = statKeyOf(st);
-    if (key && key === cacheKey && cacheVal) return cacheVal;
-    let text;
-    try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read behavior sidecar"); }
-    if (text.length > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");
-    if (process.platform !== "win32" && (st.mode & 0o077)) {
-      try { fsMod.chmodSync(filePath, 0o600); } catch (e2) { /* 权限自愈失败不阻塞读 */ }
-    }
-    let doc;
-    try { doc = parsePetJson(text); } catch (e) { backupCorrupt(text); fail("corrupt", "parse"); }
-    if (!doc || typeof doc !== "object" || Array.isArray(doc)) { backupCorrupt(text); fail("corrupt", "not an object"); }
-    if (!Object.prototype.hasOwnProperty.call(doc, "schemaVersion")) { backupCorrupt(text); fail("corrupt", "no schemaVersion"); }
-    if (doc.schemaVersion !== 1) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
-    if (!petBhvValidateDoc(doc)) { backupCorrupt(text); fail("corrupt", "strict validation"); }
-    const out = { revision: doc.revision, doc: doc };
-    if (key) { cacheKey = key; cacheVal = out; }
-    return out;
-  }
-
-  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
-  function writeDoc(doc) {
-    const body = JSON.stringify(doc, null, 2) + "\n";
-    const tmp = filePath + ".tmp." + process.pid + "." + now();
-    fsMod.writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, filePath);
-  }
-
-  /* 读：缺文件 = 默认值锁内首建（与 05-config 同款防并发覆盖：无锁 tmp+rename 会把并发
-   * set() 刚写出的 revision:1 盖回默认值）。损坏/未知 schema 抛 petErr，由服务层映射回执。 */
-  function get() {
-    petCfgEnsureRoot(fsMod, root);
-    const cur = readDoc();
-    if (cur !== null) return cur;
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
-    const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-    try {
-      const fresh = readDoc();
-      if (fresh !== null) return fresh;   // 等锁期间别的写者已经落盘
-      const cfg = petBhvDefaults();
-      writeDoc(cfg);
-      return { revision: 0, doc: cfg };
-    } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-  }
-
-  /* CAS 写：验参（不碰磁盘）→ 锁内重读 → revision 比对（conflict 附当前权威）→ 应用 →
-   * 跨字段与整文档严格校验 → revision+1 原子写（0600）。schemaVersion!==1 / 损坏：报错不写。 */
-  function set(expectedRevision, patch) {
-    return new Promise(function (resolve) {
-      try {
-        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) fail("invalid", "expectedRevision");
-        const norm = petBhvNormalizePatch(patch);
-        if (!norm.ok) { resolve({ ok: false, error: "invalid", invalidKeys: norm.invalidKeys }); return; }
-        petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
-        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-        try {
-          let cur;
-          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          const base = cur !== null ? cur.doc : petBhvDefaults();
-          const baseRev = cur !== null ? cur.revision : 0;
-          if (baseRev !== expectedRevision) { resolve({ ok: false, error: "conflict", revision: baseRev, doc: base }); return; }
-          const merged = petBhvApplyPatch(base, patch);
-          merged.schemaVersion = 1;
-          merged.revision = baseRev + 1;
-          if (!(merged.sleep && typeof merged.sleep === "object" && merged.sleep.dreamMax > merged.sleep.dreamMin)) {
-            resolve({ ok: false, error: "invalid", invalidKeys: ["sleep.dreamMax"] }); return;
-          }
-          if (!petBhvValidateDoc(merged)) { resolve({ ok: false, error: "invalid", invalidKeys: ["doc"] }); return; }
-          writeDoc(merged);
-          cacheKey = ""; cacheVal = null;   // 刚写过：下次 get 按 新 mtime 重读（不猜新键）
-          resolve({ ok: true, revision: merged.revision, doc: merged });
-        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-      } catch (e) { resolve(storeErr(e)); }
-    });
-  }
-
-  /* 本存储无定时器/无监听器/无句柄：dispose 幂等占位（disposed 语义归服务层）。 */
-  function dispose() { }
-
-  /* 只读窥视（集成裁决）：不建根、不建文件、不拿锁——缺文件返回默认值（revision 0）。通知/环境/聊天服务
-   * 在每次 DB 写入事件读一次开关（specs/smart-pet-quota-notify.md），不能让「用户从未打开过宠物设置」的
-   * 机器凭空长出一个 sidecar；损坏/未知 schema 与 get 同样抛错，由调用方按能力不可用处理。 */
-  function peek() {
-    const cur = readDoc();
-    return cur !== null ? cur : { revision: 0, doc: petBhvDefaults() };
-  }
-
-  return { get: get, peek: peek, set: set, dispose: dispose };
-}
-/* ---------------------------------------------------------------------------
  * 09-companion-store.cjs（PC4 V2 · Beta 重构 P1/A02'）——companion-config-v2.json 存储分片。
  * 契约：CONTRACT_LOCK §2（V2 唯一权威、不双读双写）+ FILE_MAP §A（本分片职责表）+ A02' brief
  * 冻结接口：pc4CreateStore({now, fs, log, root}) → {get, peek, set(expectedRevision, patch),
@@ -4643,347 +4374,6 @@ function pc4CreateStore(opts) {
   return { get: get, peek: peek, set: set, setWeatherCity: setWeatherCity, rendererView: rendererView, dispose: dispose };
 }
 /* ---------------------------------------------------------------------------
- * 10-behavior-service.cjs（G）——行为服务与扩展分发器（specs/smart-pet-config.md §4–§6，
- * 冻结接口 §2/§3/§11.2 + 主 Agent addendum）：
- * - 行为服务 petBhvServiceCreate(ctx)：pet-lib-bhv-get/-set、pet-lib-sleep-set、pet-lib-anim-list。
- *   睡眠权威表内存态（重启全醒、epoch 防迟到、不持久）；bhv 帧经 ctx.broadcast 广播全部可信窗口，
- *   缺则退化只推发起窗；primarySpeaker 主进程只按「偏好键是否醒着」判定（不做花名册推断，
- *   同舞台稳定顺序兜底归渲染端 zuPetBhv.primarySpeaker）。
- * - 扩展分发器：PET_EXT_REQ_KEYS 惰性合并各角色自声明的键表（E/F/H 分片在本分片之后拼接，
- *   顶层即时 typeof 会踩 const TDZ，必须延到调用期）；petExtHandle/petExtDisposeAll/petExtOnDbEvent
- *   由 06-service 的最小挂钩调用（deps.extHandle/extDispose 绑定 per-instance ctx）。
- * - onDbEvent：inject-main fireDbEvent（watchDb 去抖回调）→ petLibrary.onDbEvent → 通知服务转发；
- *   服务缺席 no-op、dispose 后 no-op。
- * 顶层只声明，零副作用；回执错误一律 petLibEnvelope 风格，不泄内部细节。
- * ------------------------------------------------------------------------- */
-
-const PET_BHV_REQ_KEYS = {
-  "pet-lib-bhv-get": ["action", "requestId"],
-  "pet-lib-bhv-set": ["action", "requestId", "expectedRevision", "patch"],
-  "pet-lib-sleep-set": ["action", "requestId", "petKey", "state", "epoch"],
-  "pet-lib-anim-list": ["action", "requestId"],
-};
-
-/* 扩展键表惰性合并：E/F/H 分片声明各自的 PET_*_REQ_KEYS（const，且拼接序在本分片之后），
- * 只有在本函数被调用时（请求期，模块求值早已结束）typeof 探测才是安全的。 */
-let PET_EXT_REQ_KEYS = null;
-function petBhvExtReqKeys() {
-  if (PET_EXT_REQ_KEYS === null) {
-    PET_EXT_REQ_KEYS = Object.assign({},
-      PET_BHV_REQ_KEYS,
-      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
-      typeof PET_ENV_REQ_KEYS !== "undefined" ? PET_ENV_REQ_KEYS : {},
-      typeof PET_CHAT_REQ_KEYS !== "undefined" ? PET_CHAT_REQ_KEYS : {},
-      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
-  }
-  return PET_EXT_REQ_KEYS;
-}
-
-function petBhvExtHasAction(action) {
-  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petBhvExtReqKeys(), action);
-}
-
-function petBhvDeliver(ctx, wc, requestId, result) {
-  const d = ctx && ctx.deliver ? ctx.deliver : function () { return Promise.resolve(false); };
-  return Promise.resolve().then(function () { return d(wc, requestId, result); }).catch(function () { });
-}
-
-function petBhvUnsupported(ctx, wc, requestId) {
-  return petBhvDeliver(ctx, wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-}
-
-/* 惰性子服务（缓存进 ctx.services；工厂缺席返回 null → 调用方回 unsupported）。 */
-function petBhvExtEnsure(ctx, key, create) {
-  if (!ctx || ctx.disposed) return null;
-  if (!ctx.services[key]) {
-    const svc = create();
-    if (!svc) return null;
-    ctx.services[key] = svc;
-  }
-  return ctx.services[key];
-}
-
-/* 子服务调用约定（集成裁决）：E/F 分片的 handle(action, req, wc, reply) 需要回执函数，reply(result) 单参、
- * 回执一律经本 ctx.deliver 送达发起窗（同一可信窗口门与失败吞没）；它们以 ctx.bhvStore.get() 读行为配置——
- * 惰性 store（首次需要即建）以只读视图暴露给子服务，两边不各存一份缓存。 */
-function petBhvExtStore(ctx) {
-  if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
-  return ctx.store;
-}
-
-function petBhvExtSubCall(ctx, svc, action, req, wc) {
-  petBhvExtStore(ctx);
-  ctx.bhvStore = petBhvExtStoreView(ctx);
-  const requestId = req ? req.requestId : undefined;
-  return svc.handle(action, req, wc, function (result) { return petBhvDeliver(ctx, wc, requestId, result); });
-}
-
-/* 子服务看到的行为存储是**只读视图**（peek：缺文件回默认值、不凭空建 sidecar）；写只经 bhv-set。 */
-function petBhvExtStoreView(ctx) {
-  if (!ctx.storeView || ctx.storeViewOf !== ctx.store) {
-    const store = ctx.store;
-    ctx.storeView = { get: function () { return store.peek(); } };
-    ctx.storeViewOf = store;
-  }
-  return ctx.storeView;
-}
-
-/* F 子服务 ctx 契约（roles/F-integration.md §2）：环境/聊天服务以 cfg() 读 sidecar 文档（缺文件 = 默认值 =
- * 全部未授权）、以 deps.chatComplete/chatModels 取聊天通道、聊天经 envSnapshot() 拿天气行。G 的 ctx 没有这些
- * 字段——不适配的话两个服务永远读到 null，用户在设置里给出的同意、人设与模型选择从不生效（集成期实证）。 */
-function petBhvExtSubCtx(ctx, key) {
-  return {
-    cfg: function () {
-      try { const snap = petBhvExtStore(ctx).peek(); return snap && snap.doc ? snap.doc : null; }
-      catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
-    },
-    root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
-    /* 零联网测试注入位（v594）：生产 deps 不设 petEnvFetchJson，环境服务恒走真实 petFetchBounded；
-     * 回路测试（tests/pet3-loop.test.cjs）靠它经真实分发器跑通候选点选，不触碰网络 */
-    fetchJson: key === "env" && ctx.deps && typeof ctx.deps.petEnvFetchJson === "function" ? ctx.deps.petEnvFetchJson : null,
-    envSnapshot: key === "chat" ? function () {
-      const env = ctx.services.env;
-      try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }
-    } : null,
-  };
-}
-
-/* sidecar 写入成功后让 F 服务重读同意/配置：撤销同意立即清缓存并中止在途（epoch），模型/人设变更中止在途聊天
- * （roles/F-integration.md §3.3——不触发的话撤销要到下一次请求入口才生效）。未创建的服务无缓存无在途，跳过。 */
-function petBhvExtSync(ctx) {
-  const keys = ["env", "chat"];
-  for (let i = 0; i < keys.length; i++) {
-    const svc = ctx.services[keys[i]];
-    if (svc && typeof svc.sync === "function") {
-      try { svc.sync(); } catch (e) { if (typeof ctx.log === "function") ctx.log("pet ext sync failed:", e && e.message); }
-    }
-  }
-}
-
-/* 窗口销毁 / 主帧导航（06 的 cancelByWc 链转发）：中止该窗在途聊天。 */
-function petExtCancelByWc(ctx, wcId) {
-  if (!ctx || ctx.disposed) return;
-  const svc = ctx.services.chat;
-  if (svc && typeof svc.cancelByWc === "function") { try { svc.cancelByWc(wcId); } catch (e) { } }
-}
-
-/* ---------- 行为服务 ---------- */
-
-function petBhvServiceCreate(ctx) {
-  const store = ctx.store;
-  const push = ctx.push || function () { return Promise.resolve(false); };
-  const broadcast = ctx.broadcast || null;
-  const now = ctx.now || Date.now;
-  const deps = ctx.deps || {};
-  /* caps 装配期算一次：依赖只来自装配方注入（接口 §2），旧 loader 缺依赖 → restart-required。 */
-  const caps = petBhvCaps({
-    notifySupported: typeof deps.windowActivity === "function" && !!deps.Notification && typeof deps.notificationPermission === "function",
-    chatSupported: typeof deps.chatComplete === "function",
-    chatModels: typeof deps.chatModels === "function",
-    extensions: typeof petAnimList === "function",
-    eventSource: typeof deps.dbFile === "function" ? "db-observer" : "none",
-  });
-  const sleep = new Map();   // petKey → {state:"awake"|"asleep", epoch, at}；内存权威，重启全醒
-  let cached = null;         // 最近一次 store 读/写的 {revision, doc}（sleep-set 不触发磁盘读）
-
-  function sleepFrame() {
-    const out = {};
-    sleep.forEach(function (v, k) { out[k] = { state: v.state, epoch: v.epoch, at: v.at }; });
-    return out;
-  }
-
-  /* 主进程口径（addendum 裁决）：偏好键醒着（不在表 = awake）→ 偏好；否则 null。 */
-  function primarySpeakerOf(sl) {
-    const doc = cached ? cached.doc : null;
-    const pref = doc ? doc.primaryPetKey : null;
-    if (!petBhvPetKeyValid(pref)) return null;
-    const e = sl[pref];
-    return !e || e.state === "awake" ? pref : null;
-  }
-
-  function sendFrame(wc) {
-    const frame = { protocol: 1, kind: "bhv", bhvRevision: cached ? cached.revision : 0, sleep: sleepFrame(), primarySpeaker: primarySpeakerOf(sleepFrame()) };
-    if (typeof broadcast === "function") {
-      return Promise.resolve().then(function () { return broadcast(frame); }).catch(function () { });
-    }
-    return wc ? Promise.resolve().then(function () { return push(wc, frame); }).catch(function () { }) : Promise.resolve();
-  }
-
-  function ensureDoc() {
-    if (!cached) cached = store.get();   // 损坏/未知 schema 抛 petErr → 上层映射
-    return cached;
-  }
-  function ensureDocSoft() {
-    try { return ensureDoc(); } catch (e) { return null; }   // sidecar 损坏不阻塞睡眠运行态
-  }
-
-  function handleBhvGet(req, wc) {
-    let c;
-    try { c = ensureDoc(); } catch (e) { return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e)); }
-    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: c.revision, doc: c.doc, caps: caps });
-  }
-
-  function handleBhvSet(req, wc) {
-    const er = req.expectedRevision;
-    if (typeof er !== "number" || !Number.isInteger(er) || er < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    if (!req.patch || typeof req.patch !== "object" || Array.isArray(req.patch)) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    return store.set(er, req.patch).then(function (out) {
-      if (!out.ok) return petBhvDeliver(ctx, wc, req.requestId, out);   // conflict(+revision,doc)/invalid(+invalidKeys)/corrupt/…
-      cached = { revision: out.revision, doc: out.doc };
-      if (typeof ctx.onBhvSet === "function") { try { ctx.onBhvSet(); } catch (e) { } }   // F：同意撤销/配置变更即时生效
-      return sendFrame(wc).then(function () {
-        return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: out.revision, doc: out.doc });
-      });
-    }, function (e) {
-      return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e));
-    });
-  }
-
-  function handleSleepSet(req, wc) {
-    const pk = req.petKey;
-    const state = req.state;
-    const epoch = req.epoch;
-    if (!petBhvPetKeyValid(pk) || (state !== "awake" && state !== "asleep") ||
-        typeof epoch !== "number" || !Number.isInteger(epoch) || epoch < 0) {
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    const cur = sleep.get(pk);
-    const curEpoch = cur ? cur.epoch : 0;
-    if (epoch < curEpoch) {
-      ensureDocSoft();   // 尽力刷新 revision 供重基，失败不阻塞
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "stale_epoch", revision: cached ? cached.revision : 0, sleep: sleepFrame() });
-    }
-    sleep.set(pk, { state: state, epoch: epoch, at: now() });   // epoch >= 已存：接受并覆盖（同 epoch 后到者赢，帧收敛各窗）
-    ensureDocSoft();
-    const sl = sleepFrame();
-    const speaker = primarySpeakerOf(sl);
-    return sendFrame(wc).then(function () {
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: cached ? cached.revision : 0, sleep: sl, primarySpeaker: speaker });
-    });
-  }
-
-  function handleAnimList(req, wc) {
-    const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
-    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
-  }
-
-  function dispatch(action, req, wc) {
-    const allowed = Object.prototype.hasOwnProperty.call(PET_BHV_REQ_KEYS, action) ? PET_BHV_REQ_KEYS[action] : null;
-    if (!allowed) return petBhvDeliver(ctx, wc, req && req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-    const keys = Object.keys(req);
-    for (let i = 0; i < keys.length; i++) {
-      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    if (action === "pet-lib-bhv-get") return handleBhvGet(req, wc);
-    if (action === "pet-lib-bhv-set") return handleBhvSet(req, wc);
-    if (action === "pet-lib-sleep-set") return handleSleepSet(req, wc);
-    return handleAnimList(req, wc);
-  }
-
-  return {
-    handle: dispatch,
-    dispose: function () { sleep.clear(); },   // 权威表清空 = 重启全醒语义
-  };
-}
-
-/* ---------- 扩展分发器（06-service 最小挂钩的落点） ---------- */
-
-function petExtHandle(ctx, action, req, wc) {
-  try {
-    if (!ctx || ctx.disposed || !req || typeof req !== "object") return petBhvUnsupported(ctx, wc, req && req.requestId);
-    if (!petBhvExtHasAction(action)) return petBhvUnsupported(ctx, wc, req.requestId);
-    const allowed = petBhvExtReqKeys()[action];
-    const keys = Object.keys(req);
-    for (let i = 0; i < keys.length; i++) {
-      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    if (action === "pet-lib-bhv-get" || action === "pet-lib-bhv-set" || action === "pet-lib-sleep-set" || action === "pet-lib-anim-list") {
-      petBhvExtStore(ctx);
-      const svc = petBhvExtEnsure(ctx, "bhv", function () { return petBhvServiceCreate(ctx); });
-      return svc ? svc.handle(action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-notify-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-env-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(petBhvExtSubCtx(ctx, "env")) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-chat-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(petBhvExtSubCtx(ctx, "chat")) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    return petBhvUnsupported(ctx, wc, req.requestId);
-  } catch (e) {
-    if (ctx && typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
-    return petBhvDeliver(ctx, wc, req && req.requestId, petLibEnvelope(e));
-  }
-}
-
-function petExtDisposeAll(ctx) {
-  if (!ctx || ctx.disposed) return;
-  ctx.disposed = true;
-  const keys = Object.keys(ctx.services);
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const svc = ctx.services[keys[i]];
-    try {
-      if (svc && typeof svc.dispose === "function") svc.dispose();
-    } catch (e) {
-      if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
-    }
-  }
-  ctx.services = {};
-}
-
-/* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（E 分片缺席
- * no-op）、dispose 后 no-op、转发与惰性创建的异常都吞掉只记日志（事件不得拖垮 watchDb）。 */
-function petExtOnDbEvent(ctx, ev) {
-  if (!ctx || ctx.disposed) return;
-  let svc = null;
-  try {
-    svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
-  } catch (e) {
-    if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
-    return;
-  }
-  if (!svc || typeof svc.onDbEvent !== "function") return;
-  try {
-    petBhvExtStore(ctx);
-    ctx.bhvStore = petBhvExtStoreView(ctx);   // 通知服务据此读 notification 开关：只读视图 + store 的 mtime 读缓存（关闭时每事件仅一次 statSync）
-  } catch (e) { }
-  try { svc.onDbEvent(ev); } catch (e) {
-    if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
-  }
-}
-
-/* createPetLibraryDefault 装配入口：ctx 显式返回（测试可预置 ctx.services 模拟 E 服务）。 */
-function petBhvExtAssemble(opts) {
-  const o = opts || {};
-  const ctx = {
-    root: o.root,
-    store: o.store || null,          // 行为 sidecar 存储（惰性建，区别于 06 的素材库 store）
-    config: o.config || null,        // 旧 config.json 门面（供 E/F 子服务按需消费，本分片不读）
-    push: o.push,
-    deliver: o.deliver,
-    broadcast: o.broadcast || null,
-    log: o.log || function () { },
-    now: o.now,
-    electron: o.electron || null,
-    deps: o.deps || {},              // inject-main 注入（windowActivity/Notification/…全部可选）
-    services: {},
-    disposed: false,
-    onBhvSet: function () { petBhvExtSync(ctx); },
-  };
-  return {
-    ctx: ctx,
-    handle: function (action, req, wc) { return petExtHandle(ctx, action, req, wc); },
-    cancelByWc: function (wcId) { petExtCancelByWc(ctx, wcId); },
-    dispose: function () { petExtDisposeAll(ctx); },
-    onDbEvent: function (ev) { return petExtOnDbEvent(ctx, ev); },
-  };
-}
-/* ---------------------------------------------------------------------------
  * 10-companion-coordinator.cjs（PC4 V2 · Beta 重构 P1/A02'）——应用级权威协调器。
  * 契约：CONTRACT_LOCK §1/§5/§7 + contracts/host-events.json、state-machine.json（协议 2）
  * + A02' brief 冻结接口：pc4CreateCoordinator(deps) → {pc4Handle(action, req, wc, reply),
@@ -5017,9 +4407,9 @@ function petBhvExtAssemble(opts) {
  * appSessionId：进程内一次性生成（rng 12 字符 + 首次 now base36），挂 globalThis 固定键使
  *   热换（pet-library.cjs 模块重载）保留同一值——取舍：字符串不可弱引用，常驻至进程完全
  *   退出，泄漏面一个字符串，可接受；不用模块级缓存（热换即丢，违背 D17 稳定标识）。
- * PET_EXT_REQ_KEYS 惰性合并（仿 V1 petBhvExtReqKeys）：pc4ExtReqKeys() 返回 V1 扩展键表
- *   （typeof 探测各分片 PET_*_REQ_KEYS）∪ 本分片 PC4_REQ_KEYS，V1 键优先不覆盖；当前 06 在
- *   V1 白名单之前按前缀直路由 pc4-*（键校验在 pc4Handle 内），本合并表供 P7 删 V1 时换挂。
+ * 扩展键表（P7 收口记录）：06-service 自带最终键表（素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单，
+ *   V1 bhv 键已删；env/weather/chat 走 pc4-* 直路由，键校验在 pc4Handle 内）——A02' 预留的
+ *   pc4ExtReqKeys 合并表未被选用，已随 P7 删除。
  * 顶层只声明+工厂，零副作用、零定时器、零文件 I/O、零网络。
  * ------------------------------------------------------------------------- */
 
@@ -5070,18 +4460,6 @@ function pc4Rep(base) {
 function pc4HmMinutes(s) {
   if (typeof s !== "string" || !PC4_HM_RE.test(s)) return null;
   return parseInt(s.slice(0, 2), 10) * 60 + parseInt(s.slice(3, 5), 10);
-}
-
-/* V1 扩展键表 ∪ PC4 键表（惰性合并；V1 键优先，不覆盖）。 */
-function pc4ExtReqKeys() {
-  return Object.assign({},
-    typeof PET_BHV_REQ_KEYS !== "undefined" ? PET_BHV_REQ_KEYS : {},
-    typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
-    typeof PET_ENV_REQ_KEYS !== "undefined" ? PET_ENV_REQ_KEYS : {},
-    typeof PET_CHAT_REQ_KEYS !== "undefined" ? PET_CHAT_REQ_KEYS : {},
-    typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {},
-    typeof PC4_WEATHER_REQ_KEYS !== "undefined" ? PC4_WEATHER_REQ_KEYS : {},
-    PC4_REQ_KEYS);
 }
 
 function pc4CreateCoordinator(deps) {
@@ -5921,9 +5299,12 @@ function petNotifyCreate(ctx) {
       st.goalStatus[sid] = { status: status, timeUpdated: ts };
       if (prev && prevStatus === status) continue;        // 同状态重放不重发
       if (ts <= st.focusHintAt) continue;                 // 聚焦期发生：只记录不补发
-      if (status === "verified") emit("goal", sid + ":goal:verified:" + ts);
-      else if (status === "failed") emit("error", sid + ":goal:failed:" + ts, "goalFailed");
-      /* 其余状态（active/paused/verifying/notSatisfied/complete/未知值）一律只记录不通知。 */
+      /* DB session_target.status 实际只有 active/paused/budget_limited/complete（CHECK 约束，
+       * audit-host-signals 口径）：complete→verified 发 goal 庆祝；budget_limited→paused 只记录
+       * 不通知（额度暂停不是任务失败，额度耗尽另有 exhausted 类别经 quotaView 发声）——旧
+       * 「verified/failed」过滤在 DB CHECK 下永不成立（specs/smart-pet-quota-notify.md §口径修正，
+       * P7/X11 不继承死分支）；其余（active/paused/未知值）一律只记录不通知。 */
+      if (status === "complete") emit("goal", sid + ":goal:verified:" + ts);
     }
     st.goalTs = newGoalTs;
     trimGoalSids();
@@ -6084,6 +5465,12 @@ function petNotifyCreate(ctx) {
     onDbEvent: onDbEvent,
     dispose: dispose,
     caps: caps,
+    /* PC4 只读镜像：goal 终态最新值（absorb 表，trimGoalSids 有界）。协调器的 pc4NotifySource
+     * 复核链消费（complete→verified 映射在 10-companion-coordinator，audit-host-signals 口径）。 */
+    goalStatusOf: function (sid) {
+      var g = sid && st.goalStatus ? st.goalStatus[sid] : null;
+      return g ? { status: g.status, timeUpdated: g.timeUpdated } : null;
+    },
   };
 }
 /* ---------------------------------------------------------------------------

@@ -515,10 +515,10 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
  * 行为/通知帧只透传给订阅者（帧字段平铺在订阅消息顶层，与本客户端其它推送同约定；zuPetBhv / zuPetNotify
  * 按顶层字段读），客户端不解析、不改自身库/配置状态；其它未知 kind 与无 protocol:1 的帧仍静默丢弃；
  * 公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
-test('client: bhv/notify pushes pass through to subscribers verbatim; unknown kinds stay dropped; request() routes via pluginRequest', async () => {
+test('client: notify pushes pass through to subscribers verbatim; bhv frame retired (X14); unknown kinds stay dropped; request() routes via pluginRequest', async () => {
   const events = [];
   const state = makeHarness({
-    handler: (req) => { if (req.action === 'pet-lib-bhv-get') req.done({ ok: true, protocol: 1, revision: 3, doc: {}, caps: { protocol: 1 } }); },
+    handler: (req) => { if (req.action === 'pet-lib-notify-status') req.done({ ok: true, protocol: 1, supported: false, permission: 'unsupported', source: {}, eventSource: 'none', store: false }); },
   });
   state.client.subscribe((m) => events.push(m));
   const bhv = { protocol: 1, kind: 'bhv', bhvRevision: 3, sleep: { 'native:g': { state: 'asleep', epoch: 1, at: 1 } }, primarySpeaker: null };
@@ -527,18 +527,34 @@ test('client: bhv/notify pushes pass through to subscribers verbatim; unknown ki
   state.client.onPush(notify);
   state.client.onPush({ protocol: 1, kind: 'mystery', x: 1 });
   state.client.onPush({ kind: 'bhv' });
-  assert.deepEqual(events.map((e) => e.kind), ['bhv', 'notify'], '只透传 bhv/notify；未知 kind 与缺 protocol 的帧丢弃');
-  assert.deepEqual(clone(events[0]), { kind: 'bhv', protocol: 1, bhvRevision: 3, sleep: bhv.sleep, primarySpeaker: null }, '行为帧字段平铺在顶层（门面读 msg.bhvRevision / msg.sleep）');
-  assert.deepEqual(clone(events[1]), { kind: 'notify', protocol: 1, event: notify.event, title: 't' }, '通知帧字段平铺在顶层（门面读 msg.event / msg.at）');
+  assert.deepEqual(events.map((e) => e.kind), ['notify'], '只透传 notify（V1 bhv 帧生产者已随 V1 行为分片删除，X14——旧帧静默丢弃）；未知 kind 与缺 protocol 的帧丢弃');
+  assert.deepEqual(clone(events[0]), { kind: 'notify', protocol: 1, event: notify.event, title: 't' }, '通知帧字段平铺在顶层（门面读 msg.event / msg.at）');
   assert.equal(events.some((e) => 'data' in e), false, '不包 {kind,data} 外壳');
   assert.equal(state.client.get().packages.length, 0, '透传帧不改客户端自身库状态');
-  const reply = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
-  assert.deepEqual([reply.ok, reply.revision], [true, 3]);
-  assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-bhv-get', {}]);
+  const reply = await new Promise((resolve) => state.client.request('pet-lib-notify-status', {}, resolve));
+  assert.deepEqual([reply.ok, reply.protocol], [true, 1]);
+  assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-notify-status', {}]);
 });
 
 /* 集成期补锁（主 Agent）：ms=0 是无看门请求——开机即发、无人等回执的被动读/上报用它，不留定时器
  * （v554 开机探测同款先例：带看门的启动期请求会在浮层 dispose 后留下定时器）；缺省仍带 30s 看门。 */
+/* D17/P7：pet-lib-pc4-* 由客户端统一盖 protocol:2（协调器对缺失帧回 protocol_mismatch 并停用表现；
+ * V1 动作不带协议字段）；调用方已带 protocol 时不覆盖。 */
+test('client: pc4 actions are stamped with protocol:2; explicit protocol is kept; v1 actions stay unstamped', async () => {
+  const seen = [];
+  const state = makeHarness({
+    handler: (req) => { seen.push({ action: req.action, protocol: req.extra ? req.extra.protocol : undefined }); req.done({ ok: true, protocol: 2 }); },
+  });
+  await new Promise((resolve) => state.client.request('pet-lib-pc4-get', {}, resolve));
+  await new Promise((resolve) => state.client.request('pet-lib-pc4-chat-send', { protocol: 2, petKey: 'native:g', text: 'hi' }, resolve));
+  await new Promise((resolve) => state.client.request('pet-lib-notify-status', {}, resolve));
+  assert.deepEqual(seen, [
+    { action: 'pet-lib-pc4-get', protocol: 2 },
+    { action: 'pet-lib-pc4-chat-send', protocol: 2 },
+    { action: 'pet-lib-notify-status', protocol: undefined },
+  ], 'pc4-* 盖 protocol:2；显式 protocol 不覆盖；V1 动作零盖章');
+});
+
 test('client: request(..., 0) is watchdog-free and still delivers the reply; default ms keeps the 30s watchdog', async () => {
   const armed = [];
   const state = makeHarness({

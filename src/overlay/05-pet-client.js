@@ -18,7 +18,7 @@
  * protocol!==2 / ok=false 归一成 {ok:false,error:"protocol_mismatch"}（业务错误原样透传）给 runtime 判定
  * 停用态；pc4Get/pc4Patch 成功回执与 protocol:2 "pc4-config" 推送统一吸收进 V2 视图缓存（pc4View()）；
  * 其余 protocol:2 pc4-* 帧原样透传给订阅者；在途回执按 pc4Gen 防重生（dispose 换代后旧回执一律丢弃，
- * 等待者按 disposed 结算）。V1 行为 action（pet-lib-bhv-*）不经本客户端包装，随 P7 删除。
+ * 等待者按 disposed 结算）。V1 行为 action（pet-lib-bhv-*）的消费者已随 V1 行为分片删除（X14）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -167,10 +167,18 @@ var zuPetClient = (function () {
     /* ms === 0：无看门——给「开机即发、无人等回执」的被动读/上报用（行为配置首读、通知状态首查、等待确认上报）。
      * 带看门的请求会在浮层 dispose 后留下最长 30s 的定时器，违反「dispose 后零残留」的生命周期契约
      * （v554 开机探测同款先例）；代价是主进程不回时不下结论，由各门面按自己的拍判定重发。 */
-    if (ms === 0) { requestNoWait(action, payload, done); return; }
+    /* PC4 V2 协议门（D17）：pet-lib-pc4-* 一律由本客户端盖 protocol:2（协调器对缺失/不一致的帧
+     * 回 protocol_mismatch 并停用表现；V1 动作不带此字段，键白名单也不含它）。调用方显式带
+     * protocol 时不覆盖（聊天载荷构造层已盖的以它为准）。 */
+    var reqBody = payload;
+    if (typeof action === "string" && action.indexOf("pet-lib-pc4-") === 0 &&
+        !(reqBody && reqBody.protocol !== undefined)) {
+      reqBody = Object.assign({ protocol: 2 }, reqBody || {});
+    }
+    if (ms === 0) { requestNoWait(action, reqBody, done); return; }
     var w = startWait(done, ms || 30000);
     try {
-      pluginRequest(action, payload, function (res) {
+      pluginRequest(action, reqBody, function (res) {
         if (!w.settle()) return;   // 已超时/已结算/旧代/dispose：迟到回执丢弃
         if (dead()) return;
         done(res || { ok: false, error: "bad-reply" });
@@ -606,11 +614,11 @@ var zuPetClient = (function () {
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
-    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——帧的字段平铺在
-     * 订阅消息顶层（{kind, protocol, bhvRevision, sleep, primarySpeaker} / {kind, protocol, event, at}），与本客户端
-     * 其它推送同一约定；字段解析与信任判定在各门面（zuPetBhv / zuPetNotify 按顶层字段读，包 {kind,data} 外壳
-     * 它们会整帧丢弃——集成期回路测试实证）。其它未知 kind 仍静默丢弃。 */
-    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, msg); return; }
+    /* Pet 3.0（PC4 Beta）：通知帧只做透传——帧的字段平铺在订阅消息顶层（{kind, protocol, event, at}），
+     * 与本客户端其它推送同一约定；字段解析与信任判定在订阅门面（zuPetNotify 按顶层字段读，包
+     * {kind,data} 外壳它会整帧丢弃）。V1 行为帧（kind:"bhv"）的生产者已随 V1 行为分片删除（X14），
+     * 不再透传；其它未知 kind 仍静默丢弃。 */
+    if (msg.kind === "notify") { notify(msg.kind, msg); return; }
   }
 
   return {

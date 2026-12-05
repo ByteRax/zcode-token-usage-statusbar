@@ -5,9 +5,10 @@
    * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
    * PC4 Beta（specs/pixel-companion-4.0-beta）：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
    * 投影，X06 删除 60s 自动打盹）；手动睡眠意图经 requestSleepIntent 上报（拖拽=显式唤醒并标注）；总拍经
-   * setPump 注入 V2 runtime 泵（注册即短路 V1 碎碎念/梦话循环）；昼夜摆件自绘并入 env-scene（X09，
-   * pc4CreateEnvFx {mount,update,dispose}）；气泡锚点/演员清单/一次性动画经 getStageAnchor/listActors/
-   * playAnim 供 05-pet-companion-stage 表现层消费。
+   * setPump 注入 V2 runtime 泵；昼夜摆件/环境层由 env-scene 统一渲染（X09，pc4CreateEnvFx
+   * {mount,update,dispose}，本地自绘摆件与交互件已随 V1 链删除）；气泡锚点/演员清单/一次性动画经
+   * getStageAnchor/listActors/playAnim 供 05-pet-companion-stage 表现层消费；菜单与额度的中性事实
+   * 短句走本分片的 zuMascotPc4FactSay 最小事实气泡（V1 门面 zuPetBhv 已删，X14）。
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuMascotBoot() 启动。 */
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
@@ -24,16 +25,6 @@
     quad_crabs: ["clawd", "cat", "dragon", "whale", "cowboy", "shades", "wizard"],
     five_crabs: ["glm", "clawd", "cat", "dragon", "whale", "cowboy", "shades", "wizard"],
     off: []
-  };
-  var ZU_MASCOT_HABITATS = ["lamp", "lantern", "candle", "campfire", "crystal", "starjar", "cactus", "hourglass", "coffee", "books", "vinyl"];
-  var ZU_MASCOT_HAB_LIGHTS = { lamp: "warm", lantern: "warm", candle: "warm", campfire: "warm", crystal: "prism", starjar: "prism" };
-  var ZU_MASCOT_HAB_NAMES_ZH = {
-    lamp: "暖光台灯", lantern: "小灯笼", candle: "烛火", campfire: "小篝火", crystal: "棱镜水晶",
-    starjar: "星光罐", cactus: "仙人掌", hourglass: "沙漏", coffee: "热咖啡", books: "书堆", vinyl: "黑胶唱片"
-  };
-  var ZU_MASCOT_HAB_NAMES_EN = {
-    lamp: "Warm Lamp", lantern: "Lantern", candle: "Candle", campfire: "Campfire", crystal: "Prism Crystal",
-    starjar: "Star Jar", cactus: "Cactus", hourglass: "Hourglass", coffee: "Coffee", books: "Books", vinyl: "Vinyl"
   };
   var ZU_MASCOT_NAMES_ZH = {
     clawd: "Claude 蟹",
@@ -69,14 +60,7 @@
     ".zu-mascot-actor.is-mini{width:40px;height:36px}" +
     ".zu-mascot-canvas{position:absolute;left:0;bottom:0;width:72px;height:56px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-actor.is-mini .zu-mascot-canvas{width:40px;height:36px}" +
-    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
-    ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
-    "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
-    ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
-    ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-fx{position:absolute;left:0;bottom:0;width:100%;height:72px;pointer-events:none;image-rendering:pixelated;z-index:10}" +
-    "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}" +
     // 自由停放窗口级舞台（specs/pet-library.md §9.5）：覆盖同名单类的基础定位，全窗 fixed、不拦截指针；
     // 层级低于 dropdown/popover/modal（--zu-ui-z-sticky=20），菜单/问答卡避让沿用 data-polite 机制
     ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:var(--zu-ui-z-sticky,20)}";
@@ -553,8 +537,8 @@
     return top;
   }
 
-  // 伙伴可见头顶（相对 actor 盒顶的 px；读不到按盒顶 0）：气泡贴头顶用（05-pet-behavior-runtime 的
-  // bhvPlaceBubble）。原生像素伙伴取最近一帧实际绘制的最上行——待机精灵只占 72×56 盒子的下半段，
+  // 伙伴可见头顶（相对 actor 盒顶的 px；读不到按盒顶 0）：气泡贴头顶用（05-pet-companion-stage 与
+  // 本分片的事实气泡共用锚点口径）。原生像素伙伴取最近一帧实际绘制的最上行——待机精灵只占 72×56 盒子的下半段，
   // 按盒顶放气泡会飘在半空；第三方图集伙伴取 idle 首帧不透明包围盒顶（画布顶与盒顶同高）。
   function zuMascotHeadTop(actor) {
     var top = -1;
@@ -569,39 +553,6 @@
     return top > 0 ? top : 0;
   }
 
-  function zuMascotDrawHabitat(ctx, habMode, tickIdx) {
-    if (!ctx) return;
-    var key = "hab" + habMode.charAt(0).toUpperCase() + habMode.slice(1);
-    var spr = ZU_MASCOT_ATLAS.props[key] || ZU_MASCOT_ATLAS.props.habCactus;
-    if (!spr) return;
-    ctx.clearRect(0, 0, 28, 28);
-    var px = 2, ox = 4, oy = Math.max(1, 13 - spr.rows.length), lf = "";
-    for (var ry = 0; ry < spr.rows.length; ry++) {
-      var row = spr.rows[ry], py = (oy + ry) * px;
-      for (var rx = 0; rx < row.length; rx++) {
-        var ch = row[rx];
-        if (ch === "." || ch === " ") continue;
-        var col = ZU_MASCOT_PROP_PAL[ch];
-        if (!col) continue;
-        if ((ch === "V" || ch === "Y" || ch === "f") && (tickIdx % 6 === 0)) {
-          col = ZU_MASCOT_PROP_PAL.V;
-        }
-        if (col !== lf) { ctx.fillStyle = col; lf = col; }
-        ctx.fillRect((ox + rx) * px, py, px, px);
-      }
-    }
-  }
-
-  function zuMascotResolveHabitatMode(customIdx) {
-    if (customIdx >= 0) return ZU_MASCOT_HABITATS[customIdx % ZU_MASCOT_HABITATS.length];
-    var h = new Date().getHours();
-    var pool = (h >= 21 || h < 6) ? ZU_MASCOT_HABITATS.slice(0, 6)
-      : (h < 11) ? ["coffee", "cactus", "books"]
-        : (h < 17) ? ["cactus", "coffee", "books", "vinyl", "crystal"]
-          : ["lantern", "lamp", "starjar", "candle", "vinyl"];
-    return pool[h % pool.length];
-  }
-
   var zuMascotStyleEl = null;
   var zuMascotTimer = 0;
   var zuMascotTickIdx = 0;
@@ -610,7 +561,6 @@
   var zuMascotStages = typeof Map === "function" ? new Map() : null;
   var zuMascotGlobalListeners = [];
   var zuMascotPreviewRec = null;
-  var zuMascotHabitatIdx = -1;
   // ---------- 第三方宠物接线（specs/pet-library.md §5.1/§9/§11） ----------
   // 配置唯一真值在主进程（经 zuPetClient），渲染端不写第二真值；zusage3.mascot* 旧四键语义不变。
   var zuMascotPetWatchOn = false;      // 能力门内才会开启的配置订阅（幂等）
@@ -631,16 +581,17 @@
   var zuMascotHoverActor = null;
   var zuMascotMenuActor = null;
   var zuMascotMenuRec = null;
-  var zuMascotQuotaHookOwn = false;
-  /* PC4 Beta（X06/X09 替换面）：V2 睡眠投影与总拍/环境层接线状态。睡眠权威在 ZU_PC4_RUNTIME
-   *（引擎经 runtime 下发 setSleepPhase），本表只是渲染投影；手动睡眠意图经 requestSleepIntent
-   * 上报（08-bridge 钩子转 runtime → engine sleep.intent），纯 hover 不写这张表。均为引用/布尔。 */
+  /* PC4 Beta（X06/X09 替换面）：V2 睡眠投影、总拍、环境层与事实气泡状态。睡眠权威在
+   * ZU_PC4_RUNTIME（引擎经 runtime 下发 setSleepPhase），本表只是渲染投影；手动睡眠意图经
+   * requestSleepIntent 上报（08-bridge 钩子转 runtime → engine sleep.intent），纯 hover 不写这张表。
+   * 事实气泡（zuMascotFact）是菜单/额度中性短句的最小直绘通道，到期摘除挂既有总拍。均为引用/布尔。 */
   var zuMascotPc4Sleep = { };          // petKey → { intent:"manual"|"auto", phase:awake|doze|enter|loop|exit }
-  var zuMascotPc4Pump = null;          // runtime.start 注入的 V2 总拍（注册即短路 V1 zuPetBhv.tick 循环）
-  var zuMascotSleepIntentHook = null;  // 08-bridge 登记：requestSleepIntent → runtime（缺席走 V1 setSleep 兜底）
+  var zuMascotPc4Pump = null;          // runtime.start 注入的 V2 总拍
+  var zuMascotSleepIntentHook = null;  // 08-bridge 登记：requestSleepIntent → runtime（缺席只做本地投影）
   var zuMascotEnvFx = null;            // A06 env-scene 实例（pc4CreateEnvFx → {mount,update,dispose}，单窗口单层）
   var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
   var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
+  var zuMascotFact = { };              // petKey → { el, until }（事实气泡；每 petKey 至多一颗，拍内到期摘除）
   var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
 
   function zuMascotNativeList() {
@@ -776,34 +727,15 @@
     return zuMascotMode() !== "off";
   }
 
+  /* 昼夜开关（X09）：唯一消费点是 env-fx 的 dayNight 维度；本地摆件交互件已随 V1 自绘链删除。 */
   function zuMascotHabitatEnabled() {
     return !(typeof state === "object" && state && state.mascotHabitat === 0);
-  }
-
-  function zuMascotSyncHabitatEl(rec) {
-    if (!rec || !rec.stage) return;
-    var want = zuMascotHabitatEnabled() && rec.actors && rec.actors.length > 0;
-    if (want && !rec.habWrap) {
-      zuMascotCreateHabitatEl(rec, rec.stage);
-    } else if (!want && rec.habWrap) {
-      if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
-      try { if (rec.habWrap.remove) rec.habWrap.remove(); } catch (e) { }
-      rec.habWrap = null;
-      rec.habitat = null;
-      rec.habitatCtx = null;
-    }
   }
 
   function zuMascotDisplayName(kind) {
     var isEn = typeof state === "object" && state && state.lang === "en";
     var map = isEn ? ZU_MASCOT_NAMES_EN : ZU_MASCOT_NAMES_ZH;
     return map[kind] || map.clawd;
-  }
-
-  function zuMascotHabitatTitle(habMode) {
-    var isEn = typeof state === "object" && state && state.lang === "en";
-    var name = (isEn ? ZU_MASCOT_HAB_NAMES_EN : ZU_MASCOT_HAB_NAMES_ZH)[habMode] || habMode;
-    return isEn ? ("Habitat prop: " + name + " (click to cycle)") : ("昼夜摆件：" + name + "（点击切换）");
   }
 
   function zuMascotStepH(base, rider) {
@@ -1605,10 +1537,11 @@
     var hidden = polite === "hide" || !!rec.liftHidden;
     try { actor.adapter.setHidden(hidden, now); } catch (e) { }
     try { actor.adapter.setReduced(reduced, now); } catch (e2) { }
-    /* Pet 3.0 行为接线（H §3/C §3）：一次性动画与手动睡眠视觉先于巡逻落帧；睡着不巡逻由 patrol 门控 */
+    /* Pet 3.0 行为接线（PC4）：手动睡眠视觉先于巡逻落帧；睡着不巡逻由 patrol 门控。
+     * V1 zuPetBhv.pickAnimReq 一次性动画消费链已随 V1 行为分片删除（X14）；一次性动画唯一入口是
+     * ZU_MASCOT_PC4_API.playAnim（V2 runtime/菜单）。 */
     if (!hidden) {
       try { zuMascotBhvSpriteSleep(rec, actor, now); } catch (eBh0) { }
-      if (!zuMascotPhysManualAsleep(actor)) { try { zuMascotBhvSpriteAnim(rec, actor, now); } catch (eBh1) { } }
     }
     zuMascotSyncSpriteBox(rec, actor);
     zuMascotSpritePatrol(rec, actor, now, reduced, polite);
@@ -1797,7 +1730,6 @@
     (document.body || document.documentElement).appendChild(stage);
     var rec = {
       host: zuMascotFreeHost, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
-      habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null,
       taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null,
       bySid: { }, bySidOrder: [], anchorSid: null, isFree: true, liftHidden: false
     };
@@ -2096,8 +2028,7 @@
      * handle.close 包装与 zuMascotMenuYieldSync 每拍对账双保险（B 的内部关闭不经 handle）。 */
     var zuPetMenuOpenThis = function (openerEl) {
       if (rec.isPreview) return;
-      if (typeof zuPetMenu === "undefined" || !zuPetMenu || typeof zuPetMenu.open !== "function" ||
-          typeof zuPetBhv === "undefined" || !zuPetBhv) {
+      if (typeof zuPetMenu === "undefined" || !zuPetMenu || typeof zuPetMenu.open !== "function") {
         if (typeof instances !== "undefined") {
           for (var nf = 0; nf < instances.length; nf++) {
             if (instances[nf].openMascotSettings && instances[nf].openMascotSettings(rec.host)) return;
@@ -2139,14 +2070,10 @@
       try { if (el.getBoundingClientRect) bhvAnchor = el.getBoundingClientRect(); } catch (eRc) { }
       if (!bhvAnchor) bhvAnchor = { left: 0, top: 0, width: 0, height: 0 };
       var bhvNeutral = function () {
-        try {
-          zuPetBhv.say(rec, actor, "manual",
-            bhvLangEn ? "This needs a newer host build to use." : "该能力需更新主进程后可用。", {});
-        } catch (eNt) { }
+        zuMascotPc4FactSay(bhvPk, bhvLangEn ? "This needs a newer host build to use." : "该能力需更新主进程后可用。", 6000);
       };
       var bhvItems = [
         { id: "chat", label: bhvLangEn ? "Chat with me (T)" : "和我聊天(T)", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
-        { id: "whisper", label: bhvLangEn ? "Whisper" : "碎碎念", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         { id: "quota", label: bhvLangEn ? "Quota details" : "查看额度", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         { id: "weather", label: bhvLangEn ? "Weather" : "查询天气", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
         {
@@ -2173,7 +2100,6 @@
       }
       rec.menuYield = true;   // D §2：巡逻/碰撞静止障碍让位门
       if (typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCd) { } }
-      try { zuPetBhv.menuOpen(rec, true); } catch (eBh0) { }
       zuMascotMenuActor = actor;
       zuMascotMenuRec = rec;
       var bhvMenu = null;
@@ -2191,61 +2117,50 @@
                 if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.open === "function") {
                   zuPetChat.open(bhvPk, bhvAnchor);
                 } else bhvNeutral();
-              } else if (id === "whisper") {
-                if (typeof ZU_PET_BHV_LINES !== "undefined" && ZU_PET_BHV_LINES && typeof zuPetBhvLinePick === "function") {
-                  var bhvPool = bhvLangEn ? ZU_PET_BHV_LINES.idle.en : ZU_PET_BHV_LINES.idle.zh;
-                  zuPetBhv.say(rec, actor, "whisper", zuPetBhvLinePick(bhvPool, Math.floor(Math.random() * 997)), { mergeKey: "whisper" });
-                } else bhvNeutral();
               } else if (id === "quota") {
                 if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") {
                   // 没有可查的额度来源时给中性提示，不再静默无动作（真机验收实证）；
-                  // 有来源时明细泡由 zuPetQuota 自己出（v600），带上点击的 actor 让泡出在这只宠物头上
+                  // 有来源时明细泡由 zuPetQuota 自己出（v600，V2 事实气泡）
                   if (zuPetQuota.manualQuery(rec, actor) === false) {
-                    zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No plan quota source is available yet." : "还没有可查看的套餐额度来源。", {});
+                    zuMascotPc4FactSay(bhvPk, bhvLangEn ? "No plan quota source is available yet." : "还没有可查看的套餐额度来源。", 6000);
                   }
                 } else bhvNeutral();
               } else if (id === "weather") {
-                if (typeof zuPetEnv !== "undefined" && zuPetEnv) {
-                  var bhvEnv = typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
-                  var bhvEnvSt = typeof zuPetEnv.status === "function" ? zuPetEnv.status() : null;
-                  if (bhvEnv && typeof zuPetEnv.showBubble === "function") {
-                    zuPetEnv.showBubble(rec, bhvPk, bhvEnv);   // 已有缓存：直接出天气泡
-                  } else if (bhvEnvSt && bhvEnvSt.ready && typeof zuPetEnv.query === "function") {
-                    // 已授权：按配置发起一次查询（用户显式点击），成功出天气泡、失败按原因给中性提示
-                    // （v594：没设城市 / 同名地点未选定都说去哪儿弄，不再一律「天气暂时查不到」）
-                    var bhvWx = (typeof zuPetBhv.cfg === "function" && zuPetBhv.cfg() && zuPetBhv.cfg().weather) || {};
-                    // 城市名以前在设置里点选过同名候选：带上那次的坐标，重启后也不用再去选一遍（v594）
-                    var bhvWxPick = bhvWx.mode === "ip" || !bhvWx.city || typeof zuPetEnv.pickFor !== "function" ? null : zuPetEnv.pickFor(bhvWx.city);
-                    zuPetEnv.query(bhvWx.mode === "ip" ? "ip" : "city", bhvWx.city || "", function (bhvWr) {
-                      var bhvWv = bhvWr && bhvWr.ok && typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
-                      if (bhvWv && typeof zuPetEnv.showBubble === "function") zuPetEnv.showBubble(rec, bhvPk, bhvWv);
-                      else if (bhvWr && bhvWr.error === "no_city") {
-                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
-                          ? "No city set yet: enter one under Settings > Pixel mascot > Weather & privacy and query once (or switch to IP locate)."
-                          : "还没有设置城市：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里填城市并点一次查询（或改用 IP 粗定位）。", {});
-                      } else if (bhvWr && bhvWr.error === "ambiguous") {
-                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
-                          ? "Several places share this name: pick one under Settings > Pixel mascot > Weather & privacy."
-                          : "「" + (bhvWx.city || "") + "」有多个同名地点：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里选一次地点。", {});
-                      } else if (bhvWr && bhvWr.error === "consent_required") {
-                        // IP 粗定位档要单独勾 IP 授权（联网授权已开也查不了）：说清去哪儿勾，不落「天气暂时查不到」（v594）
-                        zuPetBhv.say(rec, actor, "manual", bhvLangEn
-                          ? "IP locate consent is off: tick \"Allow IP rough locate\" under Settings > Pixel mascot > Weather & privacy (or switch to Manual city)."
-                          : "还没有开启 IP 粗定位授权：在 ⚙ → 像素伙伴 → 互动设置 › 天气与隐私 里勾选「允许 IP 粗定位」（或改用手动城市）。", {});
-                      } else {
-                        zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", {});
-                      }
-                    }, bhvWxPick);
-                  } else {
-                    // 未授权：指引到设置，不在菜单里隐式同意
-                    zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No weather yet: turn on weather query consent in Settings > Pixel mascot first." : "还没有天气数据：在 ⚙ → 像素伙伴 → 互动设置 里开启天气查询授权后再查。", {});
-                  }
+                // PC4 V2（X09/D5）：读 pc4View 天气授权/城市 + pc4WeatherRefresh 手动刷新，
+                // 结果经事实气泡直出（同额度无来源提示一条通道；署名随泡保留 CC BY 4.0）。
+                var bhvWx = null;
+                try {
+                  var bhvCfgV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
+                  bhvWx = bhvCfgV && bhvCfgV.environment && bhvCfgV.environment.weather ? bhvCfgV.environment.weather : null;
+                } catch (eWv) { bhvWx = null; }
+                if (bhvPk && bhvWx && bhvWx.consent === true && bhvWx.city &&
+                    typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4WeatherRefresh === "function") {
+                  zuPetClient.pc4WeatherRefresh({ consent: true, mode: "manual" }, function (bhvWr) {
+                    var bhvSnap = bhvWr && bhvWr.snapshot && typeof bhvWr.snapshot === "object" ? bhvWr.snapshot : null;
+                    if (bhvWr && bhvWr.ok === true && bhvSnap) {
+                      var bhvLines = [];
+                      if (bhvSnap.city) bhvLines.push(bhvSnap.city + (bhvSnap.country ? " · " + bhvSnap.country : ""));
+                      if (typeof bhvSnap.temperatureC === "number") bhvLines.push((bhvLangEn ? "Temp " : "气温 ") + bhvSnap.temperatureC + "°C");
+                      if (typeof bhvSnap.windKph === "number") bhvLines.push((bhvLangEn ? "Wind " : "风速 ") + bhvSnap.windKph + " km/h");
+                      bhvLines.push(bhvLangEn ? "Weather data by Open-Meteo.com" : "天气数据来自 Open-Meteo.com");
+                      zuMascotPc4FactSay(bhvPk, bhvLines.join("\n"), 10000);
+                    } else if (!(bhvWr && bhvWr.error === "cancelled")) {
+                      // 未设城市/同名未选定/退避/网络失败：一律中性提示（v594 语义收拢为 V2 快照缺席）
+                      zuMascotPc4FactSay(bhvPk, bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", 8000);
+                    }
+                  });
+                } else if (bhvPk) {
+                  // 未授权：指引到环境区（V2 单入口），不在菜单里隐式同意
+                  zuMascotPc4FactSay(bhvPk, bhvLangEn
+                    ? "No weather yet: pick a city and allow weather query in ⚙ Pet settings > Environment first."
+                    : "还没有天气数据：先在 ⚙ 宠物设置 › 环境 里选择城市并开启天气查询授权。", 8000);
                 } else bhvNeutral();
               } else if (typeof id === "string" && id.indexOf("anim:") === 0) {
-                if (bhvPk) zuPetBhv.requestAnim(rec, bhvPk, id.slice(5), 6000, { kind: "manual" });
+                // V2 一次性动画：语义 id 走 mascot playAnim（素材映射→FALLBACK_POSE→无动画不空帧）
+                if (bhvPk) ZU_MASCOT_PC4_API.playAnim(bhvPk, "m" + Date.now(), id.slice(5));
               } else if (id === "sleep" && bhvPk) {
                 if (!bhvAsleep && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs1) { } }
-                ZU_MASCOT_PC4_API.requestSleepIntent(bhvPk, "manual", !bhvAsleep, "menu");   // PC4：显式操作上报，V2 缺席回落 V1 setSleep
+                ZU_MASCOT_PC4_API.requestSleepIntent(bhvPk, "manual", !bhvAsleep, "menu");   // PC4：显式操作上报 V2 runtime
               } else if (id === "home") {
                 if (rec.isFree) {
                   if (typeof zuMascotFreePlace === "function") { try { zuMascotFreePlace(rec, actor, actor.idx, rec.actors.length); } catch (eHm0) { } }
@@ -2259,8 +2174,9 @@
                   } catch (eHm1) { }
                 }
               } else if (id === "reload") {
-                try { if (typeof zuPetBhv.dispose === "function") zuPetBhv.dispose(); } finally {
-                  if (typeof zuPetBhv.cfg === "function") { try { zuPetBhv.cfg(); } catch (eRl) { } }
+                // V2：强制 pc4-get 重读权威配置并刷新视图缓存（回执经 pc4Absorb 进 pc4View）
+                if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4Get === "function") {
+                  try { zuPetClient.pc4Get(function () { }); } catch (eRl) { }
                 }
               } else if (id === "settings") {
                 if (typeof instances !== "undefined") {
@@ -2269,7 +2185,18 @@
                   }
                 }
               } else if (id === "primary" && bhvPk) {
-                if (typeof zuPetBhv.setPrimary === "function") zuPetBhv.setPrimary(bhvPk);
+                // V2：roster.primaryPetKey 经 pc4-patch 落盘（期望版本缺省由 client 以缓存 revision 兜底）
+                if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4Patch === "function") {
+                  try {
+                    var bhvV = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+                    var bhvRev = bhvV && typeof bhvV.revision === "number" ? bhvV.revision : undefined;
+                    zuPetClient.pc4Patch(bhvRev, { "roster.primaryPetKey": bhvPk }, function (bhvPr) {
+                      if (!(bhvPr && bhvPr.ok === true)) {
+                        zuMascotPc4FactSay(bhvPk, bhvLangEn ? "Could not set primary pet; try again." : "主伙伴没能设置，请再试一次。", 6000);
+                      }
+                    });
+                  } catch (ePr) { }
+                } else bhvNeutral();
               } else if (id === "exit") {
                 zuMascotBhvExitActor(rec, actor);
               }
@@ -2337,200 +2264,12 @@
     return actor;
   }
 
-  function zuMascotCreateHabitatEl(rec, stage) {
-    var wrap = document.createElement("div");
-    wrap.className = "zu-mascot-hab-wrap";
-    var hab = document.createElement("canvas");
-    hab.className = "zu-mascot-habitat";
-    hab.width = 28;
-    hab.height = 28;
-    var curHabIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
-    var habMode = zuMascotResolveHabitatMode(curHabIdx);
-    var lk = ZU_MASCOT_HAB_LIGHTS[habMode] || "";
-    if (lk) wrap.setAttribute("data-hab-light", lk);
-    hab.setAttribute("data-habitat", habMode);
-    wrap.setAttribute("title", zuMascotHabitatTitle(habMode));
-    /* v562 拖拽 + 位置记忆：pointer 事件区分「点击切模式」与「拖拽改位置」（阈值 5px），
-     * 偏移存 state.habDragX/habDragY 随 persist 持久化，加载时恢复。 */
-    var habCycle = function () {
-      var baseIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
-      var nextIdx = baseIdx < 0
-        ? (ZU_MASCOT_HABITATS.indexOf(zuMascotResolveHabitatMode(-1)) + 1) % ZU_MASCOT_HABITATS.length
-        : (baseIdx + 1) % ZU_MASCOT_HABITATS.length;
-      zuMascotHabitatIdx = nextIdx;
-      if (typeof state === "object" && state) state.mascotHabIdx = nextIdx;
-      if (typeof persist === "function") try { persist(); } catch (e) { }
-      var nextMode = zuMascotResolveHabitatMode(nextIdx);
-      var nextLk = ZU_MASCOT_HAB_LIGHTS[nextMode] || "";
-      if (nextLk) wrap.setAttribute("data-hab-light", nextLk);
-      else wrap.removeAttribute("data-hab-light");
-      hab.setAttribute("data-habitat", nextMode);
-      wrap.setAttribute("title", zuMascotHabitatTitle(nextMode));
-      zuMascotDrawHabitat(hab.getContext ? hab.getContext("2d") : null, nextMode, zuMascotTickIdx);
-    };
-    var habOff = { x: 0, y: 0 };
-    if (typeof state === "object" && state) {
-      if (typeof state.habDragX === "number") habOff.x = state.habDragX;
-      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
-      /* v571 y = habGroundY 的合法值（随胶囊/队列 lift 变化）；舞台高度变化时 habSyncGround 对齐，旧版悬空值一并拉回地面。 */
-    }
-    if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-    /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
-     * 拖拽中用 habDown 捕获的基准（rect 一旦被中途 transform 污染，反推会逐事件复利漂移）。 */
-    var habClamp = function (nx, ny, bx, by) {
-      try {
-        var r = wrap.getBoundingClientRect();
-        var w = (r && r.width) || 28, h = (r && r.height) || 28;
-        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
-        if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
-        nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
-        ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
-      } catch (eC) { }
-      return { x: nx, y: ny };
-    };
-    var habClampTries = 0;
-    var habClampRestore = function () {
-      if (!wrap.isConnected) return;
-      var r = null;
-      try { r = wrap.getBoundingClientRect(); } catch (eR) { }
-      if (r && r.width) {
-        var cl = habClamp(habOff.x, habOff.y, r.left - habOff.x, r.top - habOff.y);
-        if (cl.x !== habOff.x || cl.y !== habOff.y) {
-          habOff.x = cl.x; habOff.y = cl.y;
-          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-          if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
-          if (typeof persist === "function") try { persist(); } catch (e) { }
-        }
-        return;
-      }
-      if (habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
-    };
-    if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
-    /* v571 摆件地面：transform x 以 wrap 右端为基准（恒负值），对 zuMascotGroundY 的区间判定而言
-     * 永远等于「dock 区间外」——地面即 lift − queueLift（贴输入卡顶缘），无 lift 时 0（舞台底=同一位置）。
-     * 不依赖 targetLeft：首轮 AdjustStage 时它尚未赋值，走 groundY 会错把合法存档 y 覆盖成 0（v570 回归）。 */
-    var habGroundY = function () {
-      return rec.lift ? rec.lift - (rec.queueLift || 0) : 0;
-    };
-    /* 舞台高度变化（胶囊/队列出现消失）时同步摆件到新地面；拖拽中不动 */
-    rec.habSyncGround = function () {
-      if (dragSt || !wrap.isConnected) return;
-      var gy = habGroundY();
-      if (gy !== habOff.y) {
-        habOff.y = gy;
-        wrap.style.transform = "translate(" + habOff.x + "px," + gy + "px)";
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = gy; }
-        if (typeof persist === "function") try { persist(); } catch (e) { }
-      }
-    };
-    var dragSt = null;
-    var habDown = function (ev) {
-      if (ev.button !== undefined && ev.button !== 0) return;
-      ev.stopPropagation();
-      wrap.style.transition = "";   // v569 清掉上次落地动画残留，保证跟手
-      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28, pid: ev.pointerId };
-      try {
-        var r0 = wrap.getBoundingClientRect();
-        dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
-        dragSt.bw = r0.width || 28; dragSt.bh = r0.height || 28;
-      } catch (eD) { }
-      try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
-      wrap.addEventListener("pointermove", habMove);
-      wrap.addEventListener("pointerup", habUp);
-      wrap.addEventListener("pointercancel", habCancel);
-      /* v569 真机缺口：截图/通知/切窗会抢走指针（pointerup 永不到达），blur 时照常落地收口 */
-      window.addEventListener("blur", habWinBlur);
-    };
-    var habWinBlur = function () {
-      if (!dragSt) return;
-      habFinish({ pointerId: dragSt.pid }, true);
-    };
-    var habMove = function (ev) {
-      if (!dragSt) return;
-      var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
-      if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
-      dragSt.moved = true;
-      var nx = dragSt.ox + dx, ny = dragSt.oy + dy;
-      /* v563 约束：不能进输入框文字区（用起拖基准 + 固定尺寸算候选包围盒，免中途量 DOM 抖动） */
-      try {
-        var host = rec.stage ? rec.stage.parentElement : null;
-        var inputEl = null;
-        while (host && host !== document.body && !inputEl) {
-          inputEl = host.querySelector("[contenteditable='true'],textarea,input[type='text']");
-          if (!inputEl) host = host.parentElement;
-        }
-        if (inputEl) {
-          var ir = inputEl.getBoundingClientRect();
-          var hrL = dragSt.bx + nx, hrR = hrL + dragSt.bw, hrT = dragSt.by + ny, hrB = hrT + dragSt.bh;
-          if (hrR > ir.left && hrL < ir.right && hrB > ir.top && hrT < ir.bottom) {
-            var pL = hrR - ir.left, pR = ir.right - hrL, pU = hrB - ir.top, pD = ir.bottom - hrT;
-            var minP = Math.min(pL, pR, pU, pD);
-            if (minP === pL) nx -= pL; else if (minP === pR) nx += pR;
-            else if (minP === pU) ny -= pU; else ny += pD;
-          }
-        }
-      } catch (eH) { }
-      var clH = habClamp(nx, ny, dragSt.bx, dragSt.by);
-      nx = clH.x; ny = clH.y;
-      habOff.x = nx; habOff.y = ny;
-      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
-    };
-    var habUp = function (ev) { habFinish(ev, false); };
-    var habCancel = function (ev) { habFinish(ev, true); };
-    /* v569 统一出口（仿 zuMascotEndDrag）：pointerup / pointercancel / window blur 全部经此收口——
-     * 抢指针的场景（截图、通知、切窗）pointerup 永不到达，cancel/blur 也按同款落地，不留悬空。 */
-    var habFinish = function (ev, cancelled) {
-      try { wrap.releasePointerCapture(ev && ev.pointerId); } catch (e) { }
-      wrap.removeEventListener("pointermove", habMove);
-      wrap.removeEventListener("pointerup", habUp);
-      wrap.removeEventListener("pointercancel", habCancel);
-      window.removeEventListener("blur", habWinBlur);
-      if (dragSt && dragSt.moved) {
-        /* v568/v570 与宠物同款落地：y = zuMascotGroundY 同一地面函数——胶囊/队列抬高舞台（lift）时，
-         * 胶囊水平区间内贴舞台底、区间外补偿 lift 差值贴回输入卡顶缘，摆件与相邻宠物同一条地平线；
-         * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点。 */
-        habOff.y = habGroundY();
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
-        if (typeof persist === "function") try { persist(); } catch (e) { }
-        if (typeof setTimeout === "function") {
-          wrap.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
-          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-          var habDropT = setTimeout(function () {
-            wrap.style.transition = "";
-            if (typeof clearTimeout === "function") clearTimeout(habDropT);
-          }, 240);
-          if (habDropT && typeof habDropT.unref === "function") habDropT.unref();
-        } else {
-          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-        }
-      } else if (!cancelled) {
-        habCycle();
-      }
-      dragSt = null;
-    };
-    wrap.addEventListener("pointerdown", habDown);
-    wrap.appendChild(hab);
-    stage.appendChild(wrap);
-    rec.habWrap = wrap;
-    rec.habitat = hab;
-    rec.habitatCtx = hab.getContext ? hab.getContext("2d") : null;
-    rec.habitatCleanup = function () {
-      try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
-      try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
-      try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
-      try { wrap.removeEventListener("pointercancel", habCancel); } catch (e4) { }
-      try { window.removeEventListener("blur", habWinBlur); } catch (e5) { }
-    };
-  }
-
   function zuMascotPopulateStage(rec) {
     if (!rec || !rec.stage) return;
     for (var i = 0; i < rec.actors.length; i++) {
       if (rec.actors[i].cleanup) rec.actors[i].cleanup();
       try { if (rec.actors[i].el && rec.actors[i].el.remove) rec.actors[i].el.remove(); } catch (e) { }
     }
-    if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
-    rec.habWrap = null; rec.habitat = null; rec.habitatCtx = null;
     rec.actors = [];
     rec.targetLeft = rec.targetRight = rec.dockLeft = rec.dockRight = null;
     rec.liftCheckAt = 0;
@@ -2545,7 +2284,6 @@
       rec.actors.push(na);
       if (na.entry) zuMascotAttachSprite(rec, na);
     }
-    if (list.length > 0 && zuMascotHabitatEnabled()) zuMascotCreateHabitatEl(rec, rec.stage);
     rec.cv = rec.actors[0] ? rec.actors[0].cv : null;
     zuMascotDiagActors();
     zuMascotPetUiSync();
@@ -2558,7 +2296,6 @@
     stage.setAttribute("aria-hidden", "true");
     var rec = {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
-      habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null,
       taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false
     };
     try {
@@ -2676,17 +2413,9 @@
 
   function zuMascotPhysManualAsleep(actor) {
     // PC4 X06：睡眠状态以 V2 投影为准（manual intent × enter/loop/exit 才算睡着，doze 不钉物理）；
-    // V2 表无记录时回退 V1 门面（08-bridge 未接入的过渡期与既有接线契约）。
+    // V2 表无记录 = 没睡着（V1 门面兜底已删，X14——钩子经 08-bridge 常驻登记，缺席只降级不崩溃）。
     var rec = zuMascotPc4SleepRecOf(actor);
-    if (rec) {
-      return rec.intent === "manual" && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit");
-    }
-    try {
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.isManualAsleep === "function") {
-        return !!zuPetBhv.isManualAsleep(actor);
-      }
-    } catch (eMa) { }
-    return false;
+    return !!rec && rec.intent === "manual" && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit");
   }
 
   /* PC4 Beta V2 API（HANDOFF §2.3 mascotApi 侧）：08-bridge 把本对象注入 ZU_PC4_STAGE.create
@@ -2731,7 +2460,7 @@
 
   function zuMascotPc4PlayAnim(actorKey, animId) {
     // V2 一次性动画执行：原生宠 resolve 命中 native 姿态 → 复用 extraPose 一次性窗口（级联位在
-    // 手动睡眠与 V1 一次性动画之下）；sprite 宠走 enterExt/标准行（同 zuMascotBhvSpriteAnim 的解析链）。
+    // 手动睡眠之下）；sprite 宠走 enterExt/标准行（既有解析链）。
     // 未命中返回 false，由 stage 决定降级（FALLBACK_POSE → 无动画，不空帧）。
     if (typeof actorKey !== "string" || !actorKey || typeof animId !== "string" || !animId) return false;
     var hit = zuMascotPc4FindActor(actorKey);
@@ -2804,29 +2533,25 @@
       return rec ? { intent: rec.intent, phase: rec.phase } : { intent: "auto", phase: "awake" };
     },
     // mascot → V2 runtime：菜单/键盘/拖拽显式睡眠意图（拖拽唤醒带 source 标注；纯 hover 不经此）。
-    // 钩子在（V2）：乐观本地投影 + 转发（引擎是权威，后续 setSleepPhase 校正里程碑）；
-    // 钩子缺（V1 过渡）：原样走 zuPetBhv.setSleep 既有链（接线契约 §4/§5b/§6 不变）。
+    // 乐观本地投影恒做（V2 渲染投影自洽）；转发走 08-bridge 登记的 V2 钩子（唯一转发路径，X14——
+    // V1 setSleep 兜底已删；钩子缺 = 只缺引擎侧记账，不崩溃）。
     requestSleepIntent: function (petKey, intent, on, source) {
       if (typeof petKey !== "string" || !petKey) return;
       var manual = intent === "manual";
       var on0 = on === true;
+      var rec = zuMascotPc4Sleep[petKey];
+      if (!rec) rec = zuMascotPc4Sleep[petKey] = { intent: "auto", phase: "awake" };
+      rec.intent = manual ? "manual" : "auto";
+      if (manual && on0 && (rec.phase === "awake" || rec.phase === "doze")) { rec.phase = "enter"; rec.exitSince = undefined; }
+      else if (manual && !on0 && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit")) { rec.phase = "exit"; rec.exitSince = Date.now(); }
+      else if (!manual && !on0 && rec.phase === "doze") rec.phase = "awake";
       if (typeof zuMascotSleepIntentHook === "function") {
-        var rec = zuMascotPc4Sleep[petKey];
-        if (!rec) rec = zuMascotPc4Sleep[petKey] = { intent: "auto", phase: "awake" };
-        rec.intent = manual ? "manual" : "auto";
-        if (manual && on0 && (rec.phase === "awake" || rec.phase === "doze")) rec.phase = "enter";
-        else if (manual && !on0 && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit")) rec.phase = "exit";
-        else if (!manual && !on0 && rec.phase === "doze") rec.phase = "awake";
         try { zuMascotSleepIntentHook(petKey, manual ? "manual" : "auto", on0, typeof source === "string" ? source : ""); } catch (eH) { }
-        return;
-      }
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setSleep === "function") {
-        try { zuPetBhv.setSleep(petKey, manual ? on0 : false); } catch (eS) { }
       }
     },
     // 08-bridge 登记/注销 V2 通道（requestSleepIntent 的转发钩子）。
     setSleepIntentHook: function (fn) { zuMascotSleepIntentHook = typeof fn === "function" ? fn : null; },
-    // runtime.start({pump})：注册 V2 总拍（宿主 100ms 拍内驱动，注册即短路 V1 zuPetBhv.tick 循环）。
+    // runtime.start({pump})：注册 V2 总拍（宿主 100ms 拍内驱动，应用级唯一行为排期拍）。
     setPump: function (fn) { zuMascotPc4Pump = typeof fn === "function" ? fn : null; },
     // 气泡锚点（stage 分片消费）：{element, stage, x, y, bottomY, headTop, placed} 或 null。
     getStageAnchor: function (petKey) { return zuMascotPc4StageAnchorOf(petKey); },
@@ -2836,56 +2561,116 @@
     playAnim: function (actorKey, reqId, animId) { return zuMascotPc4PlayAnim(actorKey, animId); }
   };
 
-  /* ---------- Pet 3.0 行为接线辅助（C-integration §1-§8；门面缺席全部 typeof 守卫、异常吞掉） ---------- */
+  /* ---------- PC4 事实气泡（X14：V1 门面 zuPetBhv.say 的替代通道） ----------
+   * 菜单/额度的中性事实短句最小直绘：复用 stage（05-pet-companion-stage）的 DOM 形态与 Token
+   * 包装（zu-pc4-bubble / flavor 行、textContent 纪律、pointer-events:none），每 petKey 至多
+   * 一颗、同键顶替；零定时器——到期摘除与角色下场回收挂宿主既有 100ms 总拍（zuMascotFactSweep）。
+   * 不进 V2 冷却/租约（D2 真实类别独立），不推 recent ring，无 role=status（装饰短句不进 live region）。 */
+  var ZU_MASCOT_FACT_CSS = "position:absolute;z-index:40;max-width:260px;padding:5px 9px;" +
+    "border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));" +
+    "background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#1a1d24));" +
+    "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));" +
+    "border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));" +
+    "box-shadow:var(--zu-ui-sh-popover);" +
+    "font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));" +
+    "line-height:1.45;word-break:break-word;overflow-wrap:anywhere;" +
+    "pointer-events:none;white-space:pre-line;opacity:1";
+  var ZU_MASCOT_FACT_FLAVOR_CSS = "overflow:hidden;text-overflow:ellipsis;opacity:0.85";
 
-  function zuMascotBhvPhase(rec, phase, meta) {
-    // 相位投影（§2）：工作/等待/终态事件投给行为状态机；meta 只透传 sid/turnId/rawPhase/goal DTO。
-    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.notifyPhase !== "function") return;
+  function zuMascotFactPlace(anchor, el) {
+    // 与 stage.placeBubble 同口径：头顶上方 6px、舞台内夹紧、视口放不下下翻。量测失败按舞台左上兜底。
+    var st = anchor.stage;
+    var sr = typeof st.getBoundingClientRect === "function" ? st.getBoundingClientRect() : null;
+    if (!sr) { el.style.left = "4px"; el.style.top = "4px"; return; }
+    var bw = el.offsetWidth || 160, bh = el.offsetHeight || 36;
+    var head = typeof anchor.headTop === "number" && isFinite(anchor.headTop) && anchor.headTop > 0 ? anchor.headTop : 0;
+    var vy = sr.top + anchor.y - bh - 6;
+    var top = vy < 8 ? anchor.bottomY + 6 : anchor.y - bh - 6;
+    var left = anchor.x - bw / 2;
+    if (left < 4) left = 4;
+    if (left + bw > sr.width - 4) left = Math.max(4, sr.width - bw - 4);
+    el.style.left = Math.round(left) + "px";
+    el.style.top = Math.round(top) + "px";
+  }
+
+  function zuMascotPc4FactSay(petKey, text, ttlMs) {
+    if (typeof petKey !== "string" || !petKey || typeof text !== "string" || !text) return false;
+    if (typeof document === "undefined") return false;
+    var anchor = zuMascotPc4StageAnchorOf(petKey);
+    if (!anchor || !anchor.stage || !anchor.element) return false;
+    var prev = zuMascotFact[petKey];
+    if (prev && prev.el && prev.el.parentNode) { try { prev.el.parentNode.removeChild(prev.el); } catch (e0) { } }
+    var el = null;
     try {
-      var m = meta || {};
-      zuPetBhv.notifyPhase(rec, phase, {
-        sid: m.sid || "", turnId: m.turnId || "", rawPhase: m.rawPhase || "",
-        goal: m.goal || null, goalId: m.goalId || null
-      });
-    } catch (eBh) { }
+      el = document.createElement("div");
+      el.className = "zu-pc4-bubble";
+      el.style.cssText = ZU_MASCOT_FACT_CSS;
+      var flavor = document.createElement("div");
+      flavor.className = "zu-pc4-bubble-flavor";
+      flavor.style.cssText = ZU_MASCOT_FACT_FLAVOR_CSS;
+      flavor.textContent = text;   // 事实短句永不进 HTML 解析
+      el.title = text;
+      el.appendChild(flavor);
+      anchor.stage.appendChild(el);
+    } catch (e1) { return false; }
+    var ttl = typeof ttlMs === "number" && isFinite(ttlMs) && ttlMs > 0 ? ttlMs : 6000;
+    zuMascotFact[petKey] = { el: el, until: Date.now() + ttl, stage: anchor.stage };
+    zuMascotFactPlace(anchor, el);
+    return true;
   }
 
-  function zuMascotBhvRegister(rec) {
-    // 舞台注册视图（§2 挂载语义）：仅每 rec 首次；phase=undefined 由门面按 idle+注册处理，绝不踢活跃泡。
-    if (!rec || rec.bhvRegistered) return;
-    rec.bhvRegistered = true;
-    zuMascotBhvPhase(rec, undefined, null);
+  /* exit 里程碑自推进（渲染端本地；引擎仍是权威，setSleepPhase 到达即覆盖）：手动唤醒的 exit 段
+   * 是短暂过渡（与 wakeUntil 960ms 同窗口），无 runtime 里程碑上报时也不把宠物永远钉在睡着。 */
+  function zuMascotSleepSweep(now) {
+    var keys = Object.keys(zuMascotPc4Sleep);
+    for (var i = 0; i < keys.length; i++) {
+      var rec = zuMascotPc4Sleep[keys[i]];
+      if (rec && rec.intent === "manual" && rec.phase === "exit" &&
+          typeof rec.exitSince === "number" && now - rec.exitSince >= 1000) rec.phase = "awake";
+    }
   }
+
+  function zuMascotFactSweep(now) {
+    var keys = Object.keys(zuMascotFact);
+    for (var i = 0; i < keys.length; i++) {
+      var f = zuMascotFact[keys[i]];
+      var gone = !f || !f.el || !f.el.parentNode || (f.stage && !f.stage.isConnected);
+      if (!gone && typeof now === "number" && isFinite(now) && now >= f.until) gone = true;
+      if (gone) {
+        if (f && f.el && f.el.parentNode) { try { f.el.parentNode.removeChild(f.el); } catch (e2) { } }
+        delete zuMascotFact[keys[i]];
+      }
+    }
+  }
+
+  /* ---------- Pet 3.0 睡眠投影辅助（PC4：V2 权威在 runtime，这里只读渲染投影表） ---------- */
 
   function zuMascotBhvSleepStateOf(actor) {
-    // 手动睡眠相位（enter/loop/exit/awake）：V2 投影优先（X06 后睡眠权威在 runtime），
-    // V2 无记录回退 V1 门面；缺门面按 awake，绝不把 actor.asleep 混进来。doze 无专属姿态，按 awake 渲染。
+    // 手动睡眠相位（enter/loop/exit/awake）：唯一权威是 V2 投影表（X06/X14——V1 门面兜底已删）；
+    // 无记录按 awake，绝不把 actor.asleep 混进来。doze 无专属姿态，按 awake 渲染。
     var rec = zuMascotPc4SleepRecOf(actor);
-    if (rec) return (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit") ? rec.phase : "awake";
-    try {
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.sleepState === "function") {
-        var pk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
-        return zuPetBhv.sleepState(pk) || "awake";
-      }
-    } catch (eSs) { }
-    return "awake";
+    return rec && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit") ? rec.phase : "awake";
   }
 
   function zuMascotBhvSleepPoseOf(actor, phase) {
-    // 睡姿视觉（H §10）：原生六宠走 zuPetAnim.sleepPose 三套三段（default/crouch/prone）；
-    // 配置读 zuPetBhv.cfg() 的 pets.<key>.sleepSetId → sleep.poseSet，random 按键稳定散列二选一；
-    // 门面缺席回落 sleeping/waking（§3 的回落路径）。
+    // 睡姿视觉（PC4 V2）：原生六宠走 zuPetAnim.sleepPose 三套三段（default/crouch/prone）；
+    // 配置读 pc4View 的 pets.<key>.sleepPose（inherit 回退 sleep.defaultPose），random 按键稳定散列二选一；
+    // 视图缺席回落 sleeping/waking（§3 的回落路径）。
     var setId = "default";
     try {
-      var doc = (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function") ? zuPetBhv.cfg() : null;
+      var view = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
       var pk = (typeof zuMascotActorPetKey === "function" && actor) ? zuMascotActorPetKey(actor) : "";
-      var per = doc && doc.pets && Object.prototype.hasOwnProperty.call(doc.pets, pk) ? doc.pets[pk] : null;
-      if (per && (per.sleepSetId === "crouch" || per.sleepSetId === "prone")) setId = per.sleepSetId;
-      else if (doc && doc.sleep && (doc.sleep.poseSet === "crouch" || doc.sleep.poseSet === "prone")) setId = doc.sleep.poseSet;
-      else if (doc && doc.sleep && doc.sleep.poseSet === "random" && pk) {
-        var hsh = 0;
-        for (var i = 0; i < pk.length; i++) hsh = (hsh * 31 + pk.charCodeAt(i)) >>> 0;
-        setId = (hsh & 1) ? "crouch" : "prone";
+      var per = view && view.pets && Object.prototype.hasOwnProperty.call(view.pets, pk) ? view.pets[pk] : null;
+      var perPose = per && typeof per.sleepPose === "string" ? per.sleepPose : "inherit";
+      if (perPose === "crouch" || perPose === "prone") setId = perPose;
+      else {
+        var dflt = view && view.sleep && typeof view.sleep.defaultPose === "string" ? view.sleep.defaultPose : "random";
+        if (dflt === "crouch" || dflt === "prone") setId = dflt;
+        else if (dflt === "random" && pk) {
+          var hsh = 0;
+          for (var i = 0; i < pk.length; i++) hsh = (hsh * 31 + pk.charCodeAt(i)) >>> 0;
+          setId = (hsh & 1) ? "crouch" : "prone";
+        }
       }
     } catch (eCs) { }
     if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.sleepPose === "function") {
@@ -2909,62 +2694,9 @@
     } catch (eEi) { return null; }
   }
 
-  function zuMascotBhvAnimPoseOf(rec, actor, now) {
-    // 一次性动画消费（H §3，原生侧）：pickAnim 命中 → resolve 到原生姿态（prop 的 pose 亦原生可画）；
-    // sprite/static 结果对原生 actor 无消费路径返回 ""。姿态级联是声明式的，TTL 过期自然回落。
-    var id = null;
-    try {
-      if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.pickAnim !== "function") return "";
-      id = zuPetBhv.pickAnim(rec, actor, now);
-    } catch (ePk) { return ""; }
-    if (!id) return "";
-    try {
-      if (typeof zuPetAnim === "undefined" || !zuPetAnim || typeof zuPetAnim.resolve !== "function") return "";
-      var r = zuPetAnim.resolve("native", zuMascotActorPetKey(actor), id, null);
-      return r && (r.type === "native" || r.type === "prop") && r.pose ? r.pose : "";
-    } catch (eRs) { return ""; }
-  }
-
-  function zuMascotBhvSpriteAnim(rec, actor, now) {
-    // 一次性动画消费（H §3，sprite 侧）：扩展动作走 animator.enterExt，标准行走 resolve 规格回退行；
-    // enter/enterExt 会重置帧序号，按请求身份记忆避免每拍重入场——同一请求只入场一次，
-    // 同 animId 的新请求（TTL 内连点同一动作、额度同档连发）照常重播。
-    if (rec.isPreview || actor.dragging || actor.flying) return;
-    var an = actor.adapter && actor.adapter.animator;
-    if (!an) return;
-    var id = null;
-    var seenKey = null;
-    try {
-      if (typeof zuPetBhv === "undefined" || !zuPetBhv) return;
-      if (typeof zuPetBhv.pickAnimReq === "function") {
-        var preq = zuPetBhv.pickAnimReq(rec, actor, now);
-        if (!preq || typeof preq.animId !== "string") return;
-        id = preq.animId;
-        seenKey = typeof preq.id === "number" ? "r" + preq.id : preq.animId;
-      } else if (typeof zuPetBhv.pickAnim === "function") {
-        id = zuPetBhv.pickAnim(rec, actor, now);
-        seenKey = id;
-      } else return;
-    } catch (ePk2) { return; }
-    if (!id) return;
-    if (actor.bhvAnimSeen && actor.bhvAnimSeen.id === seenKey) return;
-    var fired = false;
-    try {
-      if (an.extActions && an.extActions[id]) fired = !!an.enterExt(id, now, false);
-      else if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.resolve === "function") {
-        /* 带扩展信息解析：语义动作命中受信扩展 → 扩展帧（row = 扩展动作 id）；否则规格 fallback 的标准行 */
-        var r2 = zuPetAnim.resolve("sprite-v2", zuMascotActorPetKey(actor), id, zuMascotBhvExtInfoOf(actor));
-        var rn = r2 && r2.type === "sprite" ? r2.row : "";
-        if (rn && r2.ext && an.extActions && an.extActions[rn]) fired = !!an.enterExt(rn, now, false);
-        else if (rn && typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS[rn]) { an.enter(rn, now, true); fired = true; }
-      }
-    } catch (eAe) { }
-    if (fired) actor.bhvAnimSeen = { id: seenKey, anim: id, at: now };
-  }
-
   function zuMascotBhvSpriteSleep(rec, actor, now) {
     // 手动睡眠视觉（§3 sprite 侧）：优先 H 扩展睡姿（同名动作 enterExt，loop 循环/end 一次），
-    // 无扩展钉静态 idle（泡只 dream/wake，由 zuPetBhv 门控）；醒来归还 animator 状态机。
+    // 无扩展钉静态 idle；醒来归还 animator 状态机。
     var asleep = zuMascotPhysManualAsleep(actor);
     var an = actor.adapter ? actor.adapter.animator : null;
     if (asleep && an) {
@@ -3000,8 +2732,7 @@
     // 菜单关闭还原（§5）：该次打开让出的行为门与让位标记即时归还。按打开实例的 rec/actor 还原，
     // 不依赖全局引用仍指向它（单例替换时新菜单已就位，旧实例的 onClose 仍要还原旧 rec）。
     if (!rec) return;
-    try { if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") zuPetBhv.menuOpen(rec, false); } catch (eMr) { }
-    rec.menuYield = false;
+    rec.menuYield = false;   // V1 zuPetBhv.menuOpen 行为门已随 V1 分片删除（X14）；让位标记本侧归还
     if (zuMascotMenuRec === rec) zuMascotMenuRec = null;
     if (zuMascotMenuActor === actor) zuMascotMenuActor = null;
   }
@@ -3014,26 +2745,11 @@
       try { open = !!zuPetMenu.isOpen(); } catch (eIo) { }
       if (open) return;
     }
-    if (zuMascotMenuRec && typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") {
-      try { zuPetBhv.menuOpen(zuMascotMenuRec, false); } catch (eMo) { }
-    }
     var sweep = function (rec) { if (rec && rec.menuYield) rec.menuYield = false; };
     if (zuMascotStages) zuMascotStages.forEach(sweep);
     sweep(zuMascotFreeRec);
     zuMascotMenuRec = null;
     zuMascotMenuActor = null;
-  }
-
-  function zuMascotQuotaStageOfImpl() {
-    // E 额度钩子（E-integration §7）：自由停放是窗口唯一舞台；否则取首个已连接的 composer 舞台；解析不到传 null。
-    if (zuMascotFreeRec && zuMascotFreeRec.stage && zuMascotFreeRec.stage.isConnected !== false) return zuMascotFreeRec;
-    var out = null;
-    if (zuMascotStages) {
-      zuMascotStages.forEach(function (rec) {
-        if (!out && rec && rec.stage && rec.stage.isConnected !== false) out = rec;
-      });
-    }
-    return out;
   }
 
   function zuMascotBhvExitActor(rec, actor) {
@@ -3581,10 +3297,10 @@
     if (actor.kind === "cat" && (maxTowerDepth >= 3 || now < actor.chromaUntil)) {
       opts.chroma = true;
     }
-    /* Pet 3.0 姿态级联（C-integration §3/H §3）：手动睡眠与一次性动画夹在拖拽/飞行之下、peek 之上；
-     * 睡姿三套三段走 zuPetAnim.sleepPose（缺门面回落 sleeping/waking）；睡眠门在读数层，不写 actor 状态。 */
+    /* Pet 3.0 姿态级联（PC4）：手动睡眠夹在拖拽/飞行之下、peek 之上；睡姿三套三段走
+     * zuPetAnim.sleepPose（缺门面回落 sleeping/waking）；睡眠门在读数层，不写 actor 状态。
+     * V1 pickAnim 姿态级联已删（X14）——一次性动画走 extraPose（ZU_MASCOT_PC4_API.playAnim）。 */
     var bhvSleepPhase = zuMascotBhvSleepStateOf(actor);
-    var bhvAnimPose = (bhvSleepPhase === "enter" || bhvSleepPhase === "loop") ? "" : zuMascotBhvAnimPoseOf(rec, actor, now);
     if (actor.floorJump) {
       pose = "leap";
       opts.dir = actor.dir;
@@ -3594,8 +3310,6 @@
       pose = zuMascotBhvSleepPoseOf(actor, bhvSleepPhase === "enter" ? "start" : "loop");   // 手动睡眠压过工作/until 链
     } else if (bhvSleepPhase === "exit") {
       pose = zuMascotBhvSleepPoseOf(actor, "end");
-    } else if (bhvAnimPose) {
-      pose = bhvAnimPose;
     } else if (polite === "peek") {
       pose = "peek";
     } else if (now < actor.angryUntil) {
@@ -3787,9 +3501,9 @@
   }
 
   // ---------- X09（PC4 Beta）：昼夜摆件/环境层并入 A06 env-scene ----------
-  // mascot 不再自绘昼夜摆件（本地 zuMascotDrawHabitat 的逐帧分支已删，仅保留 habWrap 点击预览一处）；
-  // 环境层由 pc4CreateEnvFx（05-pet-env-fx，{mount,update,dispose}）统一渲染：单窗口单层、rAF 自调度、
-  // pointer-events:none。env-fx 分片缺席时一行空转守卫（habWrap 交互与 data-habitat 属性同步保留）。
+  // mascot 不再自绘昼夜摆件（X09 收口：本地摆件自绘、点击切换与交互件容器已随 V1 链整体删除）；
+  // 环境层由 pc4CreateEnvFx（05-pet-env-fx，{mount,update,dispose}）统一渲染：
+  // 单窗口单层、rAF 自调度、pointer-events:none。env-fx 分片缺席时一行空转守卫（不回退本地自绘）。
   function zuMascotEnvFxDispose() {
     if (zuMascotEnvFx && typeof zuMascotEnvFx.dispose === "function") { try { zuMascotEnvFx.dispose(); } catch (e) { } }
     zuMascotEnvFx = null;
@@ -3827,7 +3541,6 @@
     } else if (rec.modeKey !== zuMascotMode() || rec.stageKey !== zuMascotStageKey()) {
       zuMascotPopulateStage(rec);
     }
-    if (!rec.isFree) zuMascotSyncHabitatEl(rec);
     var now = Date.now(), reduced = zuMascotReducedMotion();
     var liftHidden = zuMascotAdjustStage(rec, now);
     zuMascotCheckPolite(rec.host, rec.stage);
@@ -3850,18 +3563,6 @@
       zuMascotRenderActor(rec, rec.actors[i], workPose, now, maxDepth, reduced);
     }
     zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
-    if (rec.habitatCtx && rec.habitat && rec.habWrap) {
-      // X09：昼夜摆件视觉归 env-scene（EnvFxSync），这里只同步 habWrap 的模式属性/标题（交互件不变）
-      var curHi = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
-      var hm = zuMascotResolveHabitatMode(curHi);
-      if (rec.habitat.getAttribute("data-habitat") !== hm) {
-        var lk = ZU_MASCOT_HAB_LIGHTS[hm] || "";
-        if (lk) rec.habWrap.setAttribute("data-hab-light", lk);
-        else rec.habWrap.removeAttribute("data-hab-light");
-        rec.habitat.setAttribute("data-habitat", hm);
-        rec.habWrap.setAttribute("title", zuMascotHabitatTitle(hm));
-      }
-    }
   }
 
   function zuMascotSetAllHidden(hidden) {
@@ -3893,9 +3594,6 @@
       // 页面隐藏也是拖拽出口（specs/pet-library.md §9.4）：先收口再停拍。
       // 隐藏期间全部 sprite adapter 冻结（吞悬停与待播庆祝），环视对账摘除 document pointermove
       // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.hidden === "function") {
-        try { zuPetBhv.hidden(true); } catch (eBh) { }   // 立即收全部泡并暂停碎碎念/梦话排期（C §1a）
-      }
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
       zuMascotPhysDiag(0, 0);   // 隐藏停全部物理：raf/physActive 归零（specs/smart-pet-physics.md §11）
@@ -3906,12 +3604,12 @@
     zuMascotTickIdx += 1 + zuMascotTickDebt;   // 静默长拍欠账一次补齐，动画相位与墙面时钟对齐
     zuMascotTickDebt = 0;
     if (typeof zuMascotPc4Pump === "function") {
-      // PC4 V2 总拍：runtime 泵在宿主既有拍内驱动（08-bridge 经 ZU_MASCOT_PC4_API.setPump 注册）；
-      // 注册即短路 V1 碎碎念/梦话循环——运行时启动点以 08-bridge 为唯一（X04/X14 短路语义，P7 收尾）。
+      // PC4 V2 总拍：runtime 泵在宿主既有拍内驱动（08-bridge 经 ZU_MASCOT_PC4_API.setPump 注册）。
+      // V1 zuPetBhv.tick 行为总拍已随 V1 分片删除（X14）——这里就是唯一的应用级行为排期拍（X04）。
       try { zuMascotPc4Pump(Date.now()); } catch (ePc4) { }
-    } else if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.tick === "function") {
-      try { zuPetBhv.tick(Date.now()); } catch (eBh) { }   // V1 行为总拍：气泡仲裁/TTL/碎碎念/梦话/睡眠相位推进（C §1b）
     }
+    zuMascotFactSweep(Date.now());
+    zuMascotSleepSweep(Date.now());
     zuMascotMenuYieldSync();   // 菜单让位对账兜底：onClose 钩子未还原的残留（C §5）
     var now = Date.now(), anyRender = false, anyMenuHidden = false;
     if (zuMascotStages && zuMascotIsEnabled()) {
@@ -3924,7 +3622,6 @@
             if (rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: true });
             if (rec.actors[i].cleanup) rec.actors[i].cleanup();
           }
-          if (rec.habitatCleanup) rec.habitatCleanup();
           zuMascotRecGeoDispose(rec);   // 几何 observer 随舞台销毁归还（v587 调度预算）
           if (zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：宿主舞台销毁即还环境层槽位
           try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
@@ -4009,10 +3706,7 @@
 
   function zuMascotOnVisible() {
     if (stale() || !zuMascotIsEnabled() && !zuMascotPreviewRec) return;
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.hidden === "function") {
-      try { zuPetBhv.hidden(false); } catch (eBh) { }   // 恢复可见：不补播过期事件（C §1c）
-    }
-    zuMascotArm();
+    zuMascotArm();   // V1 zuPetBhv.hidden 可见性门已随 V1 分片删除（X14）；恢复可见只重武装本侧拍
     zuMascotArmPhys();   // 切回可见：空中/位移中的演员下一帧续跑（ArmPhys 自带 pending 门）
   }
 
@@ -4022,8 +3716,6 @@
       if (p.actors[i].cleanup) p.actors[i].cleanup();
       try { if (p.actors[i].el && p.actors[i].el.remove) p.actors[i].el.remove(); } catch (e) { }
     }
-    if (p.habitatCleanup) { p.habitatCleanup(); p.habitatCleanup = null; }
-    p.habWrap = null; p.habitat = null; p.habitatCtx = null;
     p.actors = [];
     p.stage.innerHTML = "";
     p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(",");   // 启用集变化也触发预览重建（v557）
@@ -4048,14 +3740,12 @@
         zuMascotAttachSprite(p, p.actors[p.actors.length - 1]);
       }
     }
-    if (list.length > 0 && zuMascotHabitatEnabled()) zuMascotCreateHabitatEl(p, p.stage);
   }
 
   function zuMascotRenderPreview() {
     var p = zuMascotPreviewRec;
     if (!p || !p.stage) return;
     if (p.modeKey !== zuMascotMode() + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
-    zuMascotSyncHabitatEl(p);
     var now = Date.now(), basePose = p.pose || "idle", reduced = zuMascotReducedMotion();
     var sw = p.stage.clientWidth || 320;
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(p.actors, sw, now, 1);
@@ -4109,8 +3799,6 @@
       if (zuMascotPreviewRec.actors[i].cleanup) zuMascotPreviewRec.actors[i].cleanup();
       try { if (zuMascotPreviewRec.actors[i].el && zuMascotPreviewRec.actors[i].el.remove) zuMascotPreviewRec.actors[i].el.remove(); } catch (e) { }
     }
-    if (zuMascotPreviewRec.habitatCleanup) zuMascotPreviewRec.habitatCleanup();
-    try { if (zuMascotPreviewRec.habWrap && zuMascotPreviewRec.habWrap.remove) zuMascotPreviewRec.habWrap.remove(); } catch (e) { }
     zuMascotRecGeoDispose(zuMascotPreviewRec);   // 几何 observer 随预览终点归还（v587 调度预算）
     zuMascotPreviewRec = null;
     /* 预览是样式表的借用方：在分区里点「全员休息」后 09 会重新 MountPreview 把样式挂回（样例花名册仍要显示），
@@ -4133,7 +3821,7 @@
     zuMascotStopPreview();
     var styleWasMounted = !!(zuMascotStyleEl && zuMascotStyleEl.parentNode);
     zuMascotEnsureStyle();
-    var p = { stage: stageEl, actors: [], habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null, modeKey: "", pose: pose || "idle", isPreview: true };
+    var p = { stage: stageEl, actors: [], modeKey: "", pose: pose || "idle", isPreview: true };
     try {
       zuMascotPopulatePreview(p);
       zuMascotPreviewRec = p;
@@ -4148,8 +3836,7 @@
       }
       /* 摆件与已发布的记录同样不留给面板（清理项与 zuMascotStopPreview 对齐）：首帧抛错时记录已经发布，
        * 不撤回会留下一条空记录让面板开着时的 tick 持续空转 */
-      try { if (p.habitatCleanup) p.habitatCleanup(); } catch (e4) { }
-      try { if (p.habWrap && p.habWrap.remove) p.habWrap.remove(); } catch (e5) { }
+      try { if (p.stage && p.stage.parentNode) p.stage.remove(); } catch (e5) { }
       if (zuMascotPreviewRec === p) zuMascotPreviewRec = null;
       if (!styleWasMounted) zuMascotRemoveStyle();
       throw e;
@@ -4227,7 +3914,6 @@
       }
       var frec = zuMascotFreeEnsure();
       if (frec) {
-        zuMascotBhvRegister(frec);   // 舞台注册视图（C §2 挂载语义：碎碎念排期依赖）
         var isAnchor = !zuMascotFreeHost || (!!host && host === zuMascotFreeHost);
         var changed = zuMascotApplyPhase(frec, phase, meta, isAnchor);
         if ((changed || isAnchor) && !zuDocHidden()) zuMascotRenderStage(frec);
@@ -4243,12 +3929,10 @@
       zuMascotEnsureStyle();
       if (rec) {
         for (var i = 0; i < rec.actors.length; i++) if (rec.actors[i].cleanup) rec.actors[i].cleanup();
-        if (rec.habitatCleanup) rec.habitatCleanup();
         try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
       }
       rec = zuMascotCreateStage(host);
       zuMascotStages.set(host, rec);
-      zuMascotBhvRegister(rec);   // 舞台注册视图（C §2 挂载语义：zuMascotNotify(rec, undefined) 也进行为视图表）
       // CreateStage 内部跑 PopulateStage 时 rec 尚未入表，登记后补一次对账（actorCount/UI 监听才数得全）
       zuMascotDiagActors();
       zuMascotPetUiSync();
@@ -4296,8 +3980,7 @@
       for (var q = 0; q < rec.actors.length; q++) {
         if (rec.actors[q].adapter) { try { rec.actors[q].adapter.setStatus(spritePhase, turnKey, now); } catch (eQ) { } }
       }
-      zuMascotBhvPhase(rec, phase, meta);   // 行为相位投影（C §2）：pendingApproval 的等待泡依赖此路
-      return true;
+      return true;   // V1 行为相位投影（zuPetBhv.notifyPhase）已随 V1 分片删除（X14）
     }
     rec.taskPose = slot.taskPose;
     rec.taskPoseSince = slot.taskPoseSince;
@@ -4323,8 +4006,7 @@
         a.sym = "heart";
       }
     }
-    zuMascotBhvPhase(rec, phase, meta);   // 行为相位投影（C §2）：泡/终态庆祝/Goal 上下文的实际消费在 zuPetBhv.tick
-    return true;
+    return true;   // V1 行为相位投影（zuPetBhv.notifyPhase）已随 V1 分片删除（X14）
   }
 
   function zuMascotBindInput() {
@@ -4372,7 +4054,7 @@
       // 命中才消费，不 preventDefault、不全局拦截——宿主快捷键与输入法零影响。
       if ((ev.key === "t" || ev.key === "T" || ev.key === "s" || ev.key === "S") &&
           !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey && ev.isComposing !== true) {
-        if (typeof zuPetBhv === "undefined" || !zuPetBhv || !zuMascotHoverActor) return;
+        if (!zuMascotHoverActor) return;
         var bhvT = ev.target;
         if (bhvT && (bhvT.tagName === "TEXTAREA" || bhvT.tagName === "INPUT" || bhvT.isContentEditable)) return;
         if (zuMascotBhvModalOpen()) return;   // modal 门：设置面板/紧凑弹窗/宠物对话框在场不拦
@@ -4384,22 +4066,14 @@
           ZU_MASCOT_PC4_API.requestSleepIntent(bhvPk2, "manual", bhvAwake, "key");   // D §2：入睡先收口手势/飞行
           return;
         }
-        /* 和我聊天(T)：与菜单同名动作同义；睡着不聊天；聊天门面缺席才退回本地碎碎念 */
-        if (typeof zuPetBhv.isManualAsleep === "function" && zuPetBhv.isManualAsleep(zuMascotHoverActor)) return;
+        /* 和我聊天(T)：与菜单同名动作同义；睡着不聊天（PC4：V1 碎碎念兜底路径已删，X01/X14）。 */
+        if (zuMascotPhysManualAsleep(zuMascotHoverActor)) return;
         if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.open === "function") {
           var bhvAnchorT = null;
           try { if (zuMascotHoverActor.el && zuMascotHoverActor.el.getBoundingClientRect) bhvAnchorT = zuMascotHoverActor.el.getBoundingClientRect(); } catch (eAt) { }
           if (!bhvAnchorT) bhvAnchorT = { left: 0, top: 0, width: 0, height: 0 };
           try { zuPetChat.open(bhvPk2, bhvAnchorT); } catch (eCh) { }
           return;
-        }
-        if (typeof ZU_PET_BHV_LINES !== "undefined" && ZU_PET_BHV_LINES && typeof zuPetBhvLinePick === "function") {
-          var bhvEn2 = typeof state === "object" && state && state.lang === "en";
-          var bhvPool2 = bhvEn2 ? ZU_PET_BHV_LINES.idle.en : ZU_PET_BHV_LINES.idle.zh;
-          var bhvRec2 = null;
-          if (zuMascotStages) zuMascotStages.forEach(function (rc) { if (!bhvRec2 && rc.actors && rc.actors.indexOf(zuMascotHoverActor) >= 0) bhvRec2 = rc; });
-          if (!bhvRec2 && zuMascotFreeRec && zuMascotFreeRec.actors && zuMascotFreeRec.actors.indexOf(zuMascotHoverActor) >= 0) bhvRec2 = zuMascotFreeRec;
-          if (bhvRec2) zuPetBhv.say(bhvRec2, zuMascotHoverActor, "whisper", zuPetBhvLinePick(bhvPool2, Math.floor(Math.random() * 997)), { mergeKey: "whisper" });
         }
       }
     };
@@ -4441,10 +4115,7 @@
   function zuMascotBoot() {
     // 配置订阅先于总开关门控：master 关闭时也要能收到「启用第三方宠物」的推送并重算 master
     zuMascotPetWatchStart();
-    // E 额度钩子登记（E-integration §7，可选）：主舞台解析交给本分片，E 缺席时零操作
-    if (!zuMascotQuotaHookOwn && typeof zuPetQuotaStageOf !== "undefined" && !zuPetQuotaStageOf) {
-      try { zuPetQuotaStageOf = zuMascotQuotaStageOfImpl; zuMascotQuotaHookOwn = true; } catch (eQb) { }
-    }
+    // E 额度门面的主舞台钩子已随 V1 气泡通道删除（PC4：事实气泡按 petKey 经 getStageAnchor 锚定）
     if (!zuMascotIsEnabled() || typeof document === "undefined") return;
     try { zuMascotEnsureStyle(); } catch (e) { }
     zuMascotBindInput();
@@ -4474,7 +4145,6 @@
         for (var j = 0; j < rec.actors.length; j++) {
           if (rec.actors[j].cleanup) rec.actors[j].cleanup();   // cleanup 内逐个 adapter.dispose()（解码引用计数释放）
         }
-        if (rec.habitatCleanup) rec.habitatCleanup();
         zuMascotRecGeoDispose(rec);   // 几何 observer 随代际归还（v587 调度预算）
         try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
       });
@@ -4507,14 +4177,7 @@
     }
     zuMascotMenuActor = null;
     zuMascotMenuRec = null;
-    if (zuMascotQuotaHookOwn && typeof zuPetQuotaStageOf !== "undefined") {
-      try { zuPetQuotaStageOf = null; } catch (eQh) { }
-      zuMascotQuotaHookOwn = false;
-    }
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.dispose === "function") {
-      try { zuPetBhv.dispose(); } catch (eBh) { }
-    }
-    zuMascotRemoveStyle();
+    zuMascotRemoveStyle();   // V1 行为门面 dispose 已随 V1 分片删除（X14）；V2 表现层由 runtime dispose 收口
   }
 
   function zuMascotDispose() {

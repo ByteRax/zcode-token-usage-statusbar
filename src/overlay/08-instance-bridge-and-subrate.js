@@ -1169,8 +1169,9 @@
 
 
     /* ---------- PC4 Beta 陪伴运行时桥接钩子（定点扩展，CONTRACT_LOCK §5/§7；不动本文件其余逻辑）----------
-     * phase 快照 / 活动焦点沿 / 提交行就地分类 / runtime 启动（接替 V1 zuPetBhv 宿主信号入口，V1 分片本体保留
-     * P7 删）。经 ZU_PC4_RUNTIME 门面（缺席/未 start 零开销短路）；只有「泵确认的当前会话」的本 pane 才上报
+     * phase 快照 / 活动焦点沿 / 提交行就地分类 / runtime 启动 / 睡眠意图转发 / 名册上报（V1 zuPetBhv
+     * 宿主信号入口已随 V1 行为分片整体删除，X14——本桥是 V2 唯一宿主信号入口）。经 ZU_PC4_RUNTIME
+     * 门面（缺席/未 start 零开销短路）；只有「泵确认的当前会话」的本 pane 才上报
      * （primarySid 只跟当前会话；辅助对话窗格与 sess_subagent_ 只读分栏不认领）。submitted.meta 经 scanSubmitted
      * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
      * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
@@ -1193,6 +1194,7 @@
       var now = Date.now(), hidden = false, focused = true;
       if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
       pc4SenseAt = now;
+      pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
       try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
       if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
       if (!hidden) ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
@@ -1201,6 +1203,31 @@
       ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
     }
     var pc4RecentLines = [];   /* 应用级「最近实际展示」台词 ID 环（stage 推入并截断 ≤20，契约锁 §1） */
+    var pc4RosterSig = "";
+    /* 名册上报（PC4 P7 接线）：mascot 演员集 → 引擎 roster.changed。角色集或主伙伴在场性变化才发
+     * （引擎 pickActor 依赖 roster；主伙伴不在场不猜——按在场首位兜底，全空照发让引擎静默）。 */
+    function pc4RosterFeed() {
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeRoster !== "function" ||
+          typeof ZU_MASCOT_PC4_API === "undefined" || !ZU_MASCOT_PC4_API || typeof ZU_MASCOT_PC4_API.listActors !== "function") return;
+      var acts = [];
+      try { acts = ZU_MASCOT_PC4_API.listActors() || []; } catch (eLA) { return; }
+      var keys = [];
+      for (var ai = 0; ai < acts.length; ai++) {
+        var ak = acts[ai] && acts[ai].petKey;
+        if (ak && keys.indexOf(ak) < 0) keys.push(ak);
+      }
+      var prim = "";
+      try {
+        var vR = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+        prim = vR && vR.roster && typeof vR.roster.primaryPetKey === "string" ? vR.roster.primaryPetKey : "";
+      } catch (eV) { }
+      if (prim && keys.indexOf(prim) < 0) prim = "";
+      if (!prim && keys.length) prim = keys[0];
+      var sig = keys.join(",") + "|" + prim;
+      if (sig === pc4RosterSig) return;
+      pc4RosterSig = sig;
+      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: null });
+    }
     function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
       if (ZU_PC4_RUNTIME.engineSnapshot().active) return;   // 已有代在跑不换引擎
@@ -1243,6 +1270,16 @@
             }
             : undefined,
           cfgProvider: function () { return typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null; } });
+        /* 睡眠意图转发（PC4 P7 接线，X06 替代面收口）：mascot requestSleepIntent 的乐观本地投影之后，
+         * 意图经本钩子进 runtime → engine sleep.intent（引擎是权威，后续 setSleepPhase 校正）。
+         * V1 setSleep 兜底已删，本登记是菜单/键盘 S/拖拽唤醒的唯一转发路径。 */
+        if (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.setSleepIntentHook === "function") {
+          ZU_MASCOT_PC4_API.setSleepIntentHook(function (petKey, intent, on) {
+            if (typeof ZU_PC4_RUNTIME !== "undefined" && ZU_PC4_RUNTIME && typeof ZU_PC4_RUNTIME.onBridgeSleepIntent === "function") {
+              ZU_PC4_RUNTIME.onBridgeSleepIntent({ petKey: petKey, intent: intent, on: on });
+            }
+          });
+        }
       } catch (eBoot) { try { FATAL.pc4BootErr = String((eBoot && eBoot.message) || eBoot); } catch (e2) { } }
     }
     pc4RuntimeBoot();

@@ -269,8 +269,10 @@ var zuPetEnv = (function () {
     render();
   }
   function adoptWeather(res) {
+    /* A06 12-env 回执字段是 snapshot（snapshotOut 含 stale/fetchedAt）；ok 无 snapshot = 无视图。 */
     if (res && typeof res === "object") {
-      if (res.view && typeof res.view === "object") { st.view = res.view; st.stale = res.stale === true; st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0; }
+      var snap = res.snapshot && typeof res.snapshot === "object" ? res.snapshot : null;
+      if (snap) { st.view = snap; st.stale = snap.stale === true; st.fetchedAt = typeof snap.fetchedAt === "number" ? snap.fetchedAt : 0; }
       else if (res.ok === true) { st.view = null; st.stale = false; }
     }
   }
@@ -278,9 +280,9 @@ var zuPetEnv = (function () {
     var c = wx();
     if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
     setBusy(true, "loading");
-    c.pc4WeatherGet(function (res) {
+    c.pc4WeatherGet({ consent: cfgVal("environment.weather.consent") === true, city: cityOf() }, function (res) {
       setBusy(false);
-      if (res && res.ok === true) { adoptWeather(res); st.state = res.stale === true ? "stale" : (st.view ? "ok" : "empty"); }
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.snapshot && res.snapshot.stale === true ? "stale" : (st.view ? "ok" : "empty"); }
       else { st.state = "failed"; st.lastError = mapErr(res && res.error) || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry."); }
       render();
       done && done(res || { ok: false, error: "unavailable" });
@@ -292,9 +294,9 @@ var zuPetEnv = (function () {
     var city = cityOf();
     if (!city) { st.state = "empty"; render(); done && done({ ok: false, error: "no_city" }); return; }
     setBusy(true, "loading");
-    c.pc4WeatherRefresh(function (res) {
+    c.pc4WeatherRefresh({ consent: cfgVal("environment.weather.consent") === true, mode: "manual" }, function (res) {
       setBusy(false);
-      if (res && res.ok === true) { adoptWeather(res); st.state = res.stale === true ? "stale" : "ok"; }
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.snapshot && res.snapshot.stale === true ? "stale" : "ok"; }
       else { st.state = res && res.error === "cancelled" ? "cancelled" : "failed"; st.lastError = mapErr(res && res.error); }
       render();
       done && done(res || { ok: false, error: "unavailable" });
@@ -306,7 +308,7 @@ var zuPetEnv = (function () {
     var q = String(name || "").trim();
     if (!q) { done && done({ ok: false, error: "no_city" }); return; }
     setBusy(true, "loading");
-    c.pc4WeatherSearch(q, function (res) {
+    c.pc4WeatherSearch({ consent: cfgVal("environment.weather.consent") === true, query: q }, function (res) {
       setBusy(false);
       if (res && res.ok === true && Array.isArray(res.candidates)) {
         st.candidates = res.candidates;
@@ -324,7 +326,8 @@ var zuPetEnv = (function () {
     var c2 = wx();
     if (!c2) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
     setBusy(true, "loading");
-    c2.pc4WeatherSelect(c === undefined ? null : c, function (res) {
+    c2.pc4WeatherSelect({ consent: cfgVal("environment.weather.consent") === true,
+      placeId: (c === undefined || c === null) ? null : (c && typeof c.placeId === "string" ? c.placeId : null) }, function (res) {
       setBusy(false);
       if (res && res.ok === true) {
         st.candidates = null;
@@ -344,7 +347,7 @@ var zuPetEnv = (function () {
   function cancelWeather(done) {
     var c = wx();
     if (!c) { done && done({ ok: false, error: "unavailable" }); return; }
-    c.pc4WeatherCancel(function (res) {
+    c.pc4WeatherCancel({}, function (res) {
       if (res && res.ok === true) { st.busy = false; st.state = "cancelled"; render(); }
       done && done(res || { ok: false, error: "unavailable" });
     });
@@ -358,7 +361,7 @@ var zuPetEnv = (function () {
         st.view = null; st.stale = false; st.fetchedAt = 0; st.candidates = null;
         st.state = "revoked";   /* 撤销授权=清缓存停自动（缓存清理由主进程按 consent 变更执行） */
         var c = wx();
-        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel(function () { });
+        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({}, function () { });
       }
       render();
       done && done(out || { ok: false, error: "unavailable" });
@@ -388,38 +391,6 @@ var zuPetEnv = (function () {
       setHint(msg || stateText(deriveState()));
       render();
     });
-  }
-
-  /* ---------- V1 门面兼容（mascot 右键「查询天气」在 A07 接线前仍可能调用） ---------- */
-  function status() {
-    var city = cityOf();
-    var consent = cfgVal("environment.weather.consent") === true;
-    var state = deriveState();
-    return {
-      supported: !!wx(),
-      ready: consent && !!city,
-      busy: st.busy,
-      state: state,
-      view: st.view,
-      stale: st.stale,
-      city: city,
-      consent: { weather: consent, chatContext: cfgVal("environment.weather.chatContextConsent") === true },
-    };
-  }
-  function cached() { return st.view; }
-  function showBubble(rec, petKey, view) {
-    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return null;
-    var v = view || st.view;
-    if (!v) return null;
-    var lines = [];
-    if (v.city) lines.push(v.city + (v.country ? " · " + v.country : ""));
-    if (typeof v.temperatureC === "number") lines.push(t("气温 ", "Temp ") + v.temperatureC + "°C");
-    if (typeof v.windKph === "number") lines.push(t("风速 ", "Wind ") + v.windKph + " km/h");
-    lines.push(ZU_PET_ENV_ATTR);
-    return zuPetBhv.say(rec, petKey, "weather", lines.join("\n"), { ttlMs: 10000, source: "weather" });
-  }
-  function query(mode, city, done, pick) {   /* V1 形参容忍：一律走 V2 手动刷新 */
-    refreshWeather(done);
   }
 
   /* ---------- 面板挂载 ---------- */
@@ -521,10 +492,6 @@ var zuPetEnv = (function () {
   }
 
   return {
-    status: status,
-    cached: cached,
-    showBubble: showBubble,
-    query: query,            /* V1 兼容薄壳 */
     get: getWeather,
     refresh: refreshWeather,
     cancel: cancelWeather,

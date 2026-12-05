@@ -206,7 +206,7 @@ test('迁移锁定：topbar 七处、rotator 气泡五处改为带内层回退�
 
 /* ---------- 主控补锁（Phase 1 独立审查：颜色回退值无黄金、启动链接线无断言、.zu-mp-host 遗漏） ---------- */
 
-test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起回退值只作跨端参考，桌面样式表不下发）', () => {
+test('颜色注册表黄金：40 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起回退值只作跨端参考，桌面样式表不下发；c-env-* 为 PC4 环境场景装饰色，host:null=样式表按字面量下发、画布经 ZU_TOKENS 直读）', () => {
   const golden = {
     'c-bg': ['--color-background', '#161616'], 'c-surface': ['--color-card', '#2b2b2b'],
     'c-surface-alt': ['--color-popover', '#2b2b2b'], 'c-surface-hover': ['--color-hover', '#ffffff0d'],
@@ -222,7 +222,12 @@ test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项�
     'c-tooltip-tag-text': ['--color-tooltip-tag-foreground', '#adadad'],
     'c-chart-1': ['--color-usage-chart-1', '#4099ff'], 'c-chart-2': ['--color-usage-chart-2', '#46bf72'],
     'c-chart-3': ['--color-usage-chart-3', '#7b5ce5'], 'c-chart-4': ['--color-usage-chart-4', '#ff5c5c'],
-    'c-chart-5': ['--color-usage-chart-5', '#ff8a30'], 'c-chart-6': ['--color-usage-chart-6', '#42c8c8']
+    'c-chart-5': ['--color-usage-chart-5', '#ff8a30'], 'c-chart-6': ['--color-usage-chart-6', '#42c8c8'],
+    'c-env-sun': [null, '#f6b73c'], 'c-env-moon': [null, '#c8ccd4'],
+    'c-env-moon-crater': [null, 'rgba(0,0,0,0.35)'], 'c-env-rain': [null, '#7aa7d9'],
+    'c-env-bolt': [null, '#e8c34a'], 'c-env-snow': [null, '#dfe7ef'],
+    'c-env-frost': [null, '#bcd8e8'], 'c-env-fog': [null, '#aeb6bf'],
+    'c-env-heat': [null, '#e2a23c'], 'c-env-wind': [null, '#9db8a2'], 'c-env-leaf': [null, '#8fae7e']
   };
   const got = {};
   for (const k of Object.keys(S.ZU_TOKENS.color)) got[k] = [S.ZU_TOKENS.color[k].host, S.ZU_TOKENS.color[k].fallback];

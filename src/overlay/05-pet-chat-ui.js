@@ -73,8 +73,16 @@ var zuPetChat = (function () {
   function client() {
     return typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.request === "function" ? zuPetClient : null;
   }
-  function bhv() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.caps === "function" ? zuPetBhv : null;
+  /* V2 能力判定（X14：V1 zuPetBhv.caps 已删）：请求通道在即可用——本地恒可用（T091）；
+   * AI 路径的模型/预算错误由 pc4-chat-send 回执如实报错（A03 错误码），此处不预判。
+   * V1 主进程（已探测且 pc4 握手未成）按 restart-required 提示完整重启（D17 停用语义）。 */
+  function v2ChatAvailable() {
+    var c = client();
+    if (!c) return { supported: false, reason: "probe" };
+    var s = null;
+    try { s = typeof c.get === "function" ? c.get() : null; } catch (e) { }
+    if (s && s.supported === true && s.pc4HandshakeOk === false) return { supported: false, reason: "restart-required" };
+    return { supported: true };
   }
   function t(zh, en) {
     try { if (typeof L === "function") return L(zh, en); } catch (e) { }
@@ -95,11 +103,7 @@ var zuPetChat = (function () {
   }
 
   function supported() {
-    var b = bhv();
-    if (!b) return { supported: false, reason: "restart-required" };
-    var caps = null;
-    try { caps = b.caps(); } catch (e) { caps = null; }
-    return zuPetChatSupportedOf(caps);
+    return v2ChatAvailable();
   }
 
   function sessModel() {
@@ -480,26 +484,10 @@ var zuPetChat = (function () {
     var budget = elOf("div", "zu-pet3-chat-src");
     foot.appendChild(status);
     foot.appendChild(budget);
-    /* 「⋯」菜单：历史轮数 / 清理历史（模型三态选择器在陪伴区 UI，见 specs §5 单入口） */
+    /* 「⋯」菜单：清理历史（历史轮数已归陪伴区唯一入口，X11/X12；模型三态选择器同在陪伴区） */
     var menu = elOf("div", "zu-pet3-chat-menu");
     menu.hidden = true;
-    var rowRounds = elOf("label");
-    rowRounds.appendChild(elOf("span", "", t("历史轮数", "History")));
-    var roundsSel = document.createElement("select");
-    roundsSel.setAttribute("aria-label", t("历史轮数", "History rounds"));
-    var opts = zuPetChatRoundsOptions();
-    var curRounds = cfgChat().historyRounds;
-    var cur = typeof curRounds === "number" ? curRounds : 6;
-    for (var i = 0; i < opts.length; i++) {
-      var o = document.createElement("option");
-      o.value = String(opts[i]);
-      o.textContent = String(opts[i]);
-      if (opts[i] === cur) o.selected = true;
-      roundsSel.appendChild(o);
-    }
-    rowRounds.appendChild(roundsSel);
     var clearBtn = elOf("button", "zu-pet3-chat-btn ghost", t("清理历史…", "Clear history…"));
-    menu.appendChild(rowRounds);
     menu.appendChild(clearBtn);
     var rsHandle = elOf("div", "zu-pet3-chat-rs");
     root.appendChild(head);
@@ -508,7 +496,7 @@ var zuPetChat = (function () {
     root.appendChild(foot);
     root.appendChild(menu);
     root.appendChild(rsHandle);
-    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, roundsSel: roundsSel, budget: budget, status: status,
+    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, budget: budget, status: status,
       head: head, moreBtn: moreBtn, menu: menu, rsHandle: rsHandle };
     modelEl.textContent = modelLine();
     updateButtons();
@@ -537,12 +525,6 @@ var zuPetChat = (function () {
         input.value = "";
         autoGrow();
         doSend(st.petKey || petKey, txt, null);
-      }
-    });
-    roundsSel.addEventListener("change", function () {
-      var v = parseInt(roundsSel.value, 10);
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function") {
-        zuPetBhv.setCfg({ "chat.historyRounds": v }, null);
       }
     });
     clearBtn.addEventListener("click", function () { closeMenu(); remove(st.petKey || petKey); });
@@ -577,12 +559,16 @@ var zuPetChat = (function () {
     try { if (typeof mobileMode !== "undefined" && mobileMode) return null; } catch (e) { }
     if (!client()) return null;
     if (st.root) close();
-    var b = bhv();
-    if (b && typeof b.cfg === "function") {
-      try { st.cfg = b.cfg(); } catch (e) { st.cfg = null; }
+    var c2 = client();
+    if (c2 && typeof c2.pc4View === "function") {
+      try { st.cfg = c2.pc4View() || null; } catch (e) { st.cfg = null; }
     }
-    if (b && typeof b.onCfg === "function") {
-      st.unsubCfg = b.onCfg(function (doc) { st.cfg = doc && typeof doc === "object" ? doc : st.cfg; if (st.els) st.els.modelEl.textContent = modelLine(); });
+    if (c2 && typeof c2.subscribe === "function") {
+      st.unsubCfg = c2.subscribe(function (m) {
+        if (!(m && m.kind === "pc4-config")) return;   // 只认 V2 配置推送；视图以 pc4View 缓存为准
+        try { st.cfg = (typeof c2.pc4View === "function") ? (c2.pc4View() || st.cfg) : st.cfg; } catch (e) { }
+        if (st.els) st.els.modelEl.textContent = modelLine();
+      });
     }
     ensureStyle();
     st.petKey = petKey;

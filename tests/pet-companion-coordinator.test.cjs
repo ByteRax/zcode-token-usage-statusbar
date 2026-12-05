@@ -449,10 +449,10 @@ function fakeStoreIn(mod) {
   return { revision: 0, doc, peek() { return { revision: this.revision, doc: this.doc }; }, get() { return this.peek(); } };
 }
 
-/* ---------- 06-service 接线（pc4 前缀直路由 + V1 行为零改动） ---------- */
+/* ---------- 06-service 接线（pc4 前缀直路由；P7/X14：V1 行为三分片已删，保留路径=notify/anim-list） ---------- */
 
 const WIRE_SLICES = ['00-parse.cjs', '01-zip.cjs', '02-image.cjs', '03-fetch.cjs', '04-store.cjs', '05-config.cjs',
-  '06-service.cjs', '08-behavior-config.cjs', '09-behavior-store.cjs', '10-behavior-service.cjs',
+  '06-service.cjs', '11-notify-service.cjs', '14-anim-ext.cjs',
   '08-companion-config.cjs', '09-companion-store.cjs', '10-companion-coordinator.cjs'];
 
 function makeBus() {
@@ -488,11 +488,16 @@ test('pc4 wire: 06 分发链 pet-lib-pc4-* → 协调器（缺 10 分片 → una
   assert.equal(patched.ok, true);
   assert.ok(fs.existsSync(path.join(dir, 'companion-config-v2.json')), 'V2 sidecar 落在同根');
 
+  // V1 行为路径已删（X14/X03）：bhv-get 一律 unsupported，V1 sidecar 不再创建（V2 单事务域）
   const bhv = await wireCall(app, bus, 'pet-lib-bhv-get', {});
-  assert.equal(bhv.ok, true, 'V1 bhv-get 不受接线影响');
-  assert.equal(bhv.protocol, 1, 'V1 协议常量不变');
-  assert.equal(bhv.doc.work.bubble, true, 'V1 行为路径语义零改动');
-  assert.ok(fs.existsSync(path.join(dir, 'behavior-config.json')), 'V1 sidecar 独立落盘（两事务域并存）');
+  assert.equal(bhv.ok, false, 'V1 bhv-get 已随 V1 行为分片删除');
+  assert.equal(bhv.kind, 'unsupported', 'unsupported 信封（非 invalid，键白名单上游拦截）');
+  assert.ok(!fs.existsSync(path.join(dir, 'behavior-config.json')), 'V1 sidecar 不再落盘');
+  // 保留路径：notify（06 扩展装配，配置读 V2 store notifications 段）与 anim-list
+  const notify = await wireCall(app, bus, 'pet-lib-notify-status', {});
+  assert.equal(notify.ok, true, '通知服务经 06 扩展装配可用');
+  const anim = await wireCall(app, bus, 'pet-lib-anim-list', {});
+  assert.equal(anim.ok, true, 'anim-list 经 06 扩展分发可用');
   const cfg = await wireCall(app, bus, 'pet-config-get', {});
   assert.equal(cfg.ok, true, '素材库 config 旧链不受影响');
 
@@ -502,7 +507,7 @@ test('pc4 wire: 06 分发链 pet-lib-pc4-* → 协调器（缺 10 分片 → una
   const un = await wireCall(app2, bus2, 'pet-lib-pc4-get', {});
   assert.deepEqual([un.ok, un.error, un.restartRequired], [false, 'unavailable', false], '10 分片缺席（旧构建/子集）→ unavailable fail-closed');
   const bhv2 = await wireCall(app2, bus2, 'pet-lib-bhv-get', {});
-  assert.equal(bhv2.ok, true, '缺席场景 V1 路径仍完整可用');
+  assert.equal(bhv2.ok, false, '缺席场景 V1 行为路径同样不可达（已删，X14）');
 });
 
 test('pc4 coord: dispose 后簿记清空、pc4Handle 一律 unavailable（热换/收口语义）', async () => {

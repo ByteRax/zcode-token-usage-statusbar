@@ -1,9 +1,11 @@
 'use strict';
-/* Pet 3.0 渲染端 ↔ 主进程全链回路（集成期补锁，主 Agent）：
- * 真实 05-pet-client.js + 05-pet-config-core.js + 行为核心/门面 + 通知 UI 跑在 VM 沙箱里，经一条假的
- * pluginRequest / 推送通道接到真实 pet-library.cjs（createPetLibraryDefault，临时库根）。各角色自己的测试
- * 都用对方的替身，协议错位只会在这种回路里暴露（集成期已实证：petKey 字母键、reply 单参、被动读看门、
- * 动画 io 装配、stdout 字符串）。零联网、零真实 ~/.zcode。 */
+/* PC4 渲染端 ↔ 主进程全链回路（集成期补锁，主 Agent；P7/X14 重写）：
+ * 真实 05-pet-client.js + 05-pet-config-core.js + 通知 UI 跑在 VM 沙箱里，经一条假的
+ * pluginRequest / 推送通道接到真实 pet-library.cjs（createPetLibraryDefault，临时库根）。
+ * V1 行为回路（bhv-get/bhv-set/sleep-set）已随 V1 行为分片删除（X14），等价回路改走 V2：
+ * pc4-get 被动读首建 / pc4-patch 落盘 + config.changed 推送 / pc4-sleep epoch 记忆；通知链经
+ * 06 扩展装配读 V2 store notifications 段。各角色自己的测试都用对方的替身，协议错位只会在
+ * 这种回路里暴露。零联网、零真实 ~/.zcode。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -13,7 +15,7 @@ const path = require('node:path');
 const { loadPetLibrary } = require('./helpers/pet_load.cjs');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-const RENDERER_SRC = ['05-pet-client.js', '05-pet-config-core.js', '05-pet-behavior-core.js', '05-pet-behavior-runtime.js', '05-pet-notify-ui.js']
+const RENDERER_SRC = ['05-pet-client.js', '05-pet-config-core.js', '05-pet-notify-ui.js']
   .map((n) => readOverlayPart(n)).join('\n');
 /* 天气回路（v594）再加环境门面两片：面板 = 真实 05-pet-env-ui.js */
 const RENDERER_ENV_SRC = RENDERER_SRC + '\n' + ['05-pet-env-core.js', '05-pet-env-ui.js'].map((n) => readOverlayPart(n)).join('\n');
@@ -79,7 +81,7 @@ function mkWindow(bridge, id, src) {
   vm.runInContext(src || RENDERER_SRC, sandbox, { filename: 'pet3-renderer.js' });
   return {
     id, sandbox, sent, waits,
-    bhv: sandbox.zuPetBhv, notify: sandbox.zuPetNotify, client: sandbox.zuPetClient,
+    notify: sandbox.zuPetNotify, client: sandbox.zuPetClient,
     actor: (kind) => ({ kind, el: mkEl('div'), w: 72, x: 100, y: 0 }),
     push: (msg) => sandbox.zuPetClient.onPush(msg),
   };
@@ -109,7 +111,7 @@ function fixture(opts) {
   const a = mkWindow(bridge, 1);
   bridge.windows.push(a);
   return {
-    root, frames, a, file: path.join(root, 'behavior-config.json'),
+    root, frames, a, file: path.join(root, 'companion-config-v2.json'),
     get lib() { return bridge.lib; },
     addWindow: (src) => { const b = mkWindow(bridge, 2, src); bridge.windows.push(b); return b; },
     /* 模拟主进程重启：同一库根上换一个新实例（内存里的地名/候选全丢，sidecar 还在） */
@@ -118,57 +120,62 @@ function fixture(opts) {
   };
 }
 
-test('loop: bhv-get is passive (no watchdog), creates the sidecar with defaults; notify-status before it peeks without creating the file', { timeout: 20000 }, async (t) => {
+test('loop: notify-status 首查只窥视（不建 V2 sidecar）；pc4-get 被动读首建 V2 默认文档且无看门', { timeout: 20000 }, async (t) => {
+  /* X14 等价回路：V1 bhv-get 被动读首建 behavior-config.json → V2 pc4-get 被动读首建
+   * companion-config-v2.json（store.get 首建语义）；通知状态首查只 peek，两者都不建文件。 */
   const h = fixture();
   t.after(h.cleanup);
   assert.equal(h.a.notify.status(), null, '首查未回执前回 null');
   await settle();
-  assert.equal(fs.existsSync(h.file), false, '通知状态首查只窥视：不凭空创建 sidecar');
+  assert.equal(fs.existsSync(h.file), false, '通知状态首查只窥视：不凭空创建 V2 sidecar');
   const st = h.a.notify.status();
   assert.equal(st.supported, false, '无宿主通知能力依赖 → supported:false');
-  assert.deepEqual(st.source, { turn: false, goal: true, waiting: true }, '通知类别开关来自 sidecar 默认值');
-  assert.equal(h.a.bhv.cfg(), null, '首读未回执前回 null');
-  await settle();
-  const doc = h.a.bhv.cfg();
-  assert.equal(doc.work.bubble, true);
-  assert.equal(doc.sleep.dreamMin, 15);
-  assert.equal(fs.existsSync(h.file), true, 'bhv-get 首建 sidecar');
+  assert.deepEqual(st.source, { turn: false, goal: true, waiting: true }, '通知类别开关来自 V2 notifications 冻结默认（经 06 扩展装配的只读视图）');
+  const g = await ask(a0(h), 'pet-lib-pc4-get', {});
+  assert.equal(g.ok, true, 'pc4-get 经 06 前缀直路由协调器: ' + JSON.stringify(g).slice(0, 120));
+  assert.equal(g.doc && g.doc.schemaVersion, 2, 'V2 默认文档 schemaVersion=2');
+  assert.equal(fs.existsSync(h.file), true, 'pc4-get 首建 V2 sidecar');
   assert.equal(h.a.client.get().waits.length, 0, '被动读无看门：客户端无在途看门');
   const actions = h.a.sent.map((r) => r.action);
-  assert.deepEqual(actions, ['pet-lib-notify-status', 'pet-lib-bhv-get']);
+  assert.deepEqual(actions, ['pet-lib-notify-status', 'pet-lib-pc4-get']);
 });
 
-test('loop: setCfg → pet-lib-bhv-set → sidecar + bhv frame; notify-status reflects the new switch; sleep-set is memory-only and syncs via frame', { timeout: 20000 }, async (t) => {
+test('loop: pc4-patch → V2 sidecar 落盘 + config.changed 推送；notify-status 反映新开关；pc4-sleep epoch 记忆是内存权威', { timeout: 20000 }, async (t) => {
+  /* X14 等价回路：V1 setCfg→bhv-set→sidecar+bhv 帧 → V2 pc4-patch→companion-config-v2.json+
+   * config.changed 事件帧；通知开关读 V2 notifications 段（真 coordinator+store 落盘）；V1 sleep-set
+   * 内存权威 → V2 pc4-sleep 同样内存权威（不改盘、epoch 防迟到）。 */
   const h = fixture();
   t.after(h.cleanup);
-  const b = h.addWindow();
-  const glm = h.a.actor('glm');
-  h.a.bhv.cfg(); b.bhv.cfg();
-  h.a.bhv.tick(Date.now()); b.bhv.tick(Date.now());   // 生产里由吉祥物 100ms 拍驱动：首拍建立帧订阅
-  await settle();
-  const done = await new Promise((resolve) => h.a.bhv.setCfg({ 'notification.completion': true, 'sleep.dreamMin': 20 }, resolve));
-  assert.deepEqual([done.ok, done.error], [true, undefined], 'setCfg 回执成功');
+  const patch = await ask(a0(h), 'pet-lib-pc4-patch', { expectedRevision: 0, patch: { 'notifications.completion': true, 'companion.customMin': 20 } });
+  assert.deepEqual([patch.ok, patch.error], [true, undefined], 'pc4-patch 回执成功: ' + JSON.stringify(patch).slice(0, 140));
   const onDisk = JSON.parse(fs.readFileSync(h.file, 'utf8'));
-  assert.deepEqual([onDisk.revision, onDisk.notification.completion, onDisk.sleep.dreamMin], [1, true, 20], 'sidecar 落盘');
+  assert.deepEqual([onDisk.revision, onDisk.notifications.completion, onDisk.companion.customMin], [1, true, 20], 'V2 sidecar 落盘');
   await settle();
   const refreshed = await new Promise((resolve) => h.a.notify.refresh(resolve));
-  assert.equal(refreshed.source.turn, true, '通知服务经只读视图读到新开关（source.turn = notification.completion）');
-  const bhvFrames = h.frames.filter((f) => f.kind === 'bhv');
-  assert.equal(bhvFrames.length, 1, 'bhv 帧广播一次');
-  assert.equal(bhvFrames[0].bhvRevision, 1);
-  h.a.bhv.setSleep('native:g', true);   // 门面无回执参数：权威状态经 bhv 帧回来
+  assert.equal(refreshed.source.turn, true, '通知服务经 V2 只读视图读到新开关（source.turn = notifications.completion）');
+  const cfgEv = h.frames.filter((f) => f.kind === 'event' && f.event && f.event.type === 'config.changed');
+  assert.equal(cfgEv.length, 1, 'config.changed 事件帧广播一次');
+  assert.deepEqual([cfgEv[0].event.revision, cfgEv[0].event.changedPaths], [1, ['notifications.completion', 'companion.customMin']]);
+  // V2 协议门（D17）：缺 protocol 的 pc4 帧 → protocol_mismatch + restartRequired
+  const bad = await new Promise((resolve) => h.a.sandbox.zuPetClient.request('pet-lib-pc4-state', { protocol: 1 }, resolve, 8000));
+  assert.deepEqual([bad.ok, bad.error, bad.restartRequired], [false, 'protocol_mismatch', true], '协议不一致不半兼容');
+  // pc4-sleep：内存权威（epoch 防迟到，不改盘）
+  const sl = await ask(a0(h), 'pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'manual', on: true, epoch: 3 });
+  assert.equal(sl.ok, true, 'pc4-sleep 受理: ' + JSON.stringify(sl));
+  const sf = h.frames.filter((f) => f.kind === 'sleep').pop();
+  assert.ok(sf && Array.isArray(sf.intents) && sf.intents.some((i) => i.petKey === 'native:g' && i.intent === 'manual' && i.on === true), 'sleep 意图帧广播（intent 列表形状）');
+  assert.equal(JSON.parse(fs.readFileSync(h.file, 'utf8')).revision, 1, '睡眠意图是内存权威：不改 V2 sidecar');
+  const stale = await ask(a0(h), 'pet-lib-pc4-sleep', { petKey: 'native:g', intent: 'manual', on: false, epoch: 2 });
+  assert.equal(stale.ok, false, 'epoch 回退拒绝（stale epoch 防迟到）');
   await settle();
-  assert.equal(h.a.bhv.isManualAsleep(glm), true, '本窗：手动睡眠生效');
-  assert.equal(b.bhv.isManualAsleep(b.actor('glm')), true, '另一窗：经 bhv 帧同步');
-  assert.equal(JSON.parse(fs.readFileSync(h.file, 'utf8')).revision, 1, '睡眠是内存权威：不改 sidecar');
-  const sf = h.frames.filter((f) => f.kind === 'bhv').pop();
-  assert.deepEqual([sf.sleep['native:g'].state, sf.primarySpeaker], ['asleep', null]);
-  const cap = h.a.bhv.caps();
-  assert.deepEqual([cap.protocol, cap.sleepSync, cap.extensions], [1, true, true], '能力表：H 在场');
-  h.a.bhv.setSleep('native:g', false);
-  await settle();
-  assert.equal(h.a.bhv.isManualAsleep(glm), false, '唤醒');
 });
+
+/* 直接经渲染端客户端发扩展动作（走真实 05-pet-client 的 request → 假通道 → 真实分发器 → 真实子服务）。 */
+function ask(w, action, payload) {
+  return new Promise((resolve) => w.sandbox.zuPetClient.request(action, payload || {}, resolve, 8000));
+}
+/* 首窗句柄（fixture.h.a 与 ask 复用；V1 bhv 门面删除后回路统一走渲染端客户端） */
+function a0(h) { return h.a; }
 
 /* 直接经渲染端客户端发扩展动作（走真实 05-pet-client 的 request → 假通道 → 真实分发器 → 真实子服务）。 */
 function ask(w, action, payload) {
@@ -179,7 +186,6 @@ test('loop: V1 env 路由随 PC4 重写优雅降级（V2 天气经 coordinator �
   const h = fixture({});
   t.after(h.cleanup);
   const a = h.a;
-  a.bhv.cfg();
   await settle();
   /* X02/X10：V1 环境链（pet-lib-env-*、IP 同意、sidecar weather 字段）已随 12 分片重写删除——
    * V1 动作必须优雅降级不可用，绝不触达网络；V2 天气全链回路见文末 PC4 天气用例。 */
@@ -196,12 +202,10 @@ test('loop: V1 聊天路由随 pc4 重写优雅降级 unsupported（V2 聊天经
   } });
   t.after(h.cleanup);
   const a = h.a;
-  a.bhv.cfg();
   await settle();
   /* 聊天（X01/X07 重写后）：V1 分发器的 petChatCreate 已随 13 分片重写删除（工厂改名为
    * pc4CreateChatService，由 V2 coordinator 以 typeof 探测委托）——V1 聊天动作必须优雅降级
    * 为 unsupported，绝不触达注入的 chatComplete（自动链零模型可达）。 */
-  await new Promise((resolve) => a.bhv.setCfg({ "chat.mode": "fixed", "chat.providerId": "plan:p1", "chat.modelId": "m1" }, resolve));
   const reply = await ask(a, "pet-lib-chat-send", { petKey: "native:g", text: "你好呀", model: { providerId: "plan:p1", modelId: "m1" } });
   assert.deepEqual(reply, { ok: false, kind: "unsupported", error: "unsupported" }, "V1 聊天路由降级 unsupported");
   const hist = await ask(a, "pet-lib-chat-history", { petKey: "native:g" });

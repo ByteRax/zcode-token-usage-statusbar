@@ -5,7 +5,8 @@
  * 撤销授权=consent:false patch+cancel+清视图、状态全覆盖（空/加载/取消/成功/失败/过期/授权撤销/
  * 失效）、选定城市后才能开自动刷新、scope 可预选无数据不渲染、聊天附带天气授权只此一处、
  * PC4_WEATHER_ATTRIBUTION 归属链接常驻、配置字段（停放/尺寸/昼夜/互动/物理）全走 hub CAS 管道、
- * V1 门面兼容（mascot 仍可能调用 status/cached/showBubble/query）、挂载卸载无泄漏。
+ * 挂载卸载无泄漏。P7/X14：V1 门面（status/cached/showBubble/query）已删——mascot 菜单改走
+ * pc4View+pc4WeatherRefresh+事实气泡直发；载荷契约=（payload, done）（consent 门在服务端）。
  * vm + tests/helpers/pc4-dom.cjs DOM 桩，零联网。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -55,14 +56,15 @@ function makeWorld(opts) {
     const custom = w.responds[name];
     if (custom) { custom(payload, done); return; }
     if (name === 'pc4WeatherGet') {
-      done(w.weather ? { ok: true, view: w.view || null, stale: !!w.stale, fetchedAt: w.fetchedAt || 0 } : { ok: false, error: 'unavailable' });
+      /* A06 12-env 回执字段是 snapshot（snapshotOut 含 stale/fetchedAt）；P7 接缝修正后按真形状回执 */
+      done(w.weather ? { ok: true, snapshot: w.view ? Object.assign(clone(w.view), { stale: !!w.stale, fetchedAt: w.fetchedAt || 0 }) : null } : { ok: false, error: 'unavailable' });
     } else if (name === 'pc4WeatherSearch') {
       done({ ok: true, candidates: [clone(CITY), { placeId: 'p-beijing-2', city: '北京', admin1: '河北', country: '中国', countryCode: 'CN' }] });
     } else if (name === 'pc4WeatherSelect') {
-      if (payload === null) { w.setCity(null); done({ ok: true }); }
-      else { w.setCity({ placeId: payload.placeId, city: payload.city, admin1: payload.admin1 || '', countryCode: payload.countryCode || 'CN' }); done({ ok: true }); }
+      if (!payload || payload.placeId === null) { w.setCity(null); done({ ok: true }); }
+      else { w.setCity({ placeId: payload.placeId, city: '北京', admin1: '北京市', countryCode: 'CN' }); done({ ok: true }); }
     } else if (name === 'pc4WeatherRefresh') {
-      done(w.refreshFail ? { ok: false, error: w.refreshFail } : { ok: true, view: clone(VIEW), stale: false });
+      done(w.refreshFail ? { ok: false, error: w.refreshFail, snapshot: null } : { ok: true, snapshot: Object.assign(clone(VIEW), { stale: false, fetchedAt: 1 }) });
     } else if (name === 'pc4WeatherCancel') {
       done({ ok: true });
     }
@@ -124,9 +126,6 @@ function makeWorld(opts) {
     document: doc, window: win,
     L: (zh, en) => (o.langEn ? en : zh),
     zuPetClient: o.noClient ? undefined : w.client,
-    zuPetBhv: o.noBhv ? undefined : {
-      say: (rec, actor, kind, text, x) => { w.says = w.says || []; w.says.push({ kind, text, x }); return { h: 1 }; },
-    },
   };
   if (o.attribution) sb.PC4_WEATHER_ATTRIBUTION = o.attribution;
   for (const p of ['05-pet-env-ui.js']) {
@@ -210,7 +209,7 @@ test('env: 搜索→同名候选列表（国家/行政区展示）；按唯一 p
   q(root, 'zu-pe4-search').fire('click');
   await flush();
   assert.equal(byCall(w, 'pc4WeatherSearch').length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSearch')[0].args)), ['北京'], '搜索载荷是城市名');
+  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSearch')[0].args)), [{ consent: true, query: '北京' }], '搜索载荷带授权门与城市名');
   const cands = root.querySelectorAll('.zu-pet3-env-cand');
   assert.equal(cands.length, 2, '同名候选列表');
   assert.ok(cands[0].textContent.indexOf('北京市') >= 0 && cands[0].textContent.indexOf('中国') >= 0, '候选带行政区与国家');
@@ -221,10 +220,10 @@ test('env: 搜索→同名候选列表（国家/行政区展示）；按唯一 p
   await flush();
   await flush();
   assert.equal(byCall(w, 'pc4WeatherSelect').length, 1, '选择走天气服务独占写');
-  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSelect')[0].args)), [{ placeId: 'p-beijing', city: '北京', admin1: '北京市', country: '中国', countryCode: 'CN' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSelect')[0].args)), [{ consent: true, placeId: 'p-beijing' }], '选择载荷只带 placeId（坐标归服务端注册表）');
   assert.equal(byCall(w, 'pc4WeatherGet').length, 2, '选择成功后拉一次视图');
   assert.equal(w.hubPatches.length, patchesBefore, 'city 永不进配置 patch 白名单');
-  assert.equal(w.env.status().city && w.env.status().city.placeId, 'p-beijing', 'doc 城市（无坐标字段渲染）');
+  assert.equal(w.authoritative.environment.weather.city && w.authoritative.environment.weather.city.placeId, 'p-beijing', 'doc 城市（无坐标字段渲染）');
 });
 
 test('env: 清空城市=select(null) 真实写 null+重置视图；授权保留；状态回空', async () => {
@@ -233,12 +232,12 @@ test('env: 清空城市=select(null) 真实写 null+重置视图；授权保留�
   w.view = clone(VIEW);
   const { root } = mountEnv(w);
   await flush();
-  assert.equal(w.env.cached() && w.env.cached().city, '北京', '已有视图');
+  assert.ok(q(root, 'zu-pe4-view').textContent.indexOf('北京') >= 0, '已有视图');
   q(root, 'zu-pe4-clearcity').fire('click');
   await flush();
   await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSelect')[0].args)), [null], 'select(null)');
-  assert.equal(w.env.cached(), null, '视图已重置');
+  assert.deepEqual(JSON.parse(JSON.stringify(byCall(w, 'pc4WeatherSelect')[0].args)), [{ consent: false, placeId: null }], 'select(placeId:null)');
+  assert.equal(q(root, 'zu-pe4-view').children.length, 0, '视图已重置');
   assert.ok(root.textContent.indexOf('还没有城市') >= 0, '状态回空');
   assert.equal(qc(root, 'environment.weather.consent').checked === true || w.authoritative.environment.weather.consent === false, true, '授权字段未被清除写改');
 });
@@ -257,7 +256,7 @@ test('env: 撤销授权=consent:false patch + cancel + 清视图，状态「已�
   await flush();
   assert.deepEqual(JSON.parse(JSON.stringify(w.hubPatches)), [{ 'environment.weather.consent': false }]);
   assert.equal(byCall(w, 'pc4WeatherCancel').length, 1, '停自动/取消在途');
-  assert.equal(w.env.cached(), null, '本地视图清空');
+  assert.equal(q(root, 'zu-pe4-view').children.length, 0, '本地视图清空');
   assert.ok(root.textContent.indexOf('撤销') >= 0 && root.textContent.indexOf('缓存已清') >= 0, '撤销状态文案');
 });
 
@@ -353,18 +352,14 @@ test('env: 配置字段（停放/尺寸/昼夜/互动/物理）经 hub CAS 管�
   assert.deepEqual(lastPatch(w), { 'interaction.physicsPreset': 'steady' });
 });
 
-test('env: V1 门面兼容——status/cached/showBubble/query 不抛；聊天附带天气授权只此一处', async () => {
+test('env: V1 门面已删（X14）——status/cached/showBubble/query 不再暴露；聊天天气授权只此一处', async () => {
   const w = makeWorld({});
   const { root } = mountEnv(w);
   await flush();
-  const st = w.env.status();
-  assert.equal(st.supported, true);
-  assert.equal(st.ready, false, '未授权未选城 → not ready');
-  assert.equal(st.busy, false);
-  assert.doesNotThrow(() => w.env.query('city', '北京', () => {}));
-  await flush();
-  assert.doesNotThrow(() => w.env.showBubble(null, 'native:g', { city: '北京', temperatureC: 3 }));
-  assert.ok((w.says || []).length >= 1, 'showBubble 经 zuPetBhv.say');
+  assert.equal(w.env.status, undefined, 'status 门面已删（mascot 菜单改走 pc4View+刷新+事实气泡）');
+  assert.equal(w.env.cached, undefined, 'cached 门面已删');
+  assert.equal(w.env.showBubble, undefined, 'showBubble 门面已删（不再经 zuPetBhv.say）');
+  assert.equal(w.env.query, undefined, 'query V1 薄壳已删');
   // chatContextConsent 只在环境区（该 checkbox 存在且唯一）；无聊天页开关
   const chatBoxes = root.querySelectorAll('[data-cfg="environment.weather.chatContextConsent"]');
   assert.equal(chatBoxes.length, 1);
@@ -386,7 +381,7 @@ test('env: 挂载/卸载无泄漏——重复 mount 先摘旧根；unmount 后�
   w.env.unmountHub();
   assert.equal(host.children.length, 0);
   assert.doesNotThrow(() => w.env.syncHub(), '卸载后 syncHub 空操作');
-  assert.doesNotThrow(() => w.env.status());
+  assert.doesNotThrow(() => w.env.hubHtml(), '卸载后纯函数只读安全');
   // wire 幂等（重复 change 不双发 patch）
   const root3 = w.env.mountHub(host, w.hub);
   const cb = qc(root3, 'environment.weather.consent');

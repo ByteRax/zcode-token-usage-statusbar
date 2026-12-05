@@ -151,8 +151,10 @@ class PluginPackageTests(unittest.TestCase):
         # 唯一源经 scripts/build_corpus.py 生成双端数据）
         # 84 = 79 + PC4 并行批五分片（05-pet-companion-runtime 行为运行时 / 05-pet-companion-stage
         # 舞台气泡表现 / 05-pet-env-fx 环境 Canvas / 05-pet-ui-companion 陪伴区 / 05-pet-lab-ui 实验室；
-        # 06/08/09/12/13 分片同批 V2 改装，P7 删除 V1 行为双分片后收敛 81）
-        self.assertEqual(len(parts), 84)
+        # 06/08/09/12/13 分片同批 V2 改装）
+        # 82 = 84 − P7 删除 V1 行为双分片（05-pet-behavior-core / 05-pet-behavior-runtime；X14，
+        # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
+        self.assertEqual(len(parts), 82)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -204,9 +206,10 @@ class PluginPackageTests(unittest.TestCase):
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
         # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
         # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
-        # 20 = 17 + 09-companion-store（PC4 V2 存储）/ 10-companion-coordinator（PC4 协调器）；
-        # P7 删除 V1 行为三分片（08-behavior-config / 09-behavior-store / 10-behavior-service）后收敛 17
-        self.assertEqual(len(parts), 20)
+        # 20 = 17 + 09-companion-store（PC4 V2 存储）/ 10-companion-coordinator（PC4 协调器）
+        # 17 = 20 − P7 删除 V1 行为三分片（08-behavior-config / 09-behavior-store / 10-behavior-service；
+        # X03/X14，替代覆盖 = pet-companion-{config,store,coordinator} 测试系列）
+        self.assertEqual(len(parts), 17)
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())

@@ -32,9 +32,9 @@
  * appSessionId：进程内一次性生成（rng 12 字符 + 首次 now base36），挂 globalThis 固定键使
  *   热换（pet-library.cjs 模块重载）保留同一值——取舍：字符串不可弱引用，常驻至进程完全
  *   退出，泄漏面一个字符串，可接受；不用模块级缓存（热换即丢，违背 D17 稳定标识）。
- * PET_EXT_REQ_KEYS 惰性合并（仿 V1 petBhvExtReqKeys）：pc4ExtReqKeys() 返回 V1 扩展键表
- *   （typeof 探测各分片 PET_*_REQ_KEYS）∪ 本分片 PC4_REQ_KEYS，V1 键优先不覆盖；当前 06 在
- *   V1 白名单之前按前缀直路由 pc4-*（键校验在 pc4Handle 内），本合并表供 P7 删 V1 时换挂。
+ * 扩展键表（P7 收口记录）：06-service 自带最终键表（素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单，
+ *   V1 bhv 键已删；env/weather/chat 走 pc4-* 直路由，键校验在 pc4Handle 内）——A02' 预留的
+ *   pc4ExtReqKeys 合并表未被选用，已随 P7 删除。
  * 顶层只声明+工厂，零副作用、零定时器、零文件 I/O、零网络。
  * ------------------------------------------------------------------------- */
 
@@ -85,18 +85,6 @@ function pc4Rep(base) {
 function pc4HmMinutes(s) {
   if (typeof s !== "string" || !PC4_HM_RE.test(s)) return null;
   return parseInt(s.slice(0, 2), 10) * 60 + parseInt(s.slice(3, 5), 10);
-}
-
-/* V1 扩展键表 ∪ PC4 键表（惰性合并；V1 键优先，不覆盖）。 */
-function pc4ExtReqKeys() {
-  return Object.assign({},
-    typeof PET_BHV_REQ_KEYS !== "undefined" ? PET_BHV_REQ_KEYS : {},
-    typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
-    typeof PET_ENV_REQ_KEYS !== "undefined" ? PET_ENV_REQ_KEYS : {},
-    typeof PET_CHAT_REQ_KEYS !== "undefined" ? PET_CHAT_REQ_KEYS : {},
-    typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {},
-    typeof PC4_WEATHER_REQ_KEYS !== "undefined" ? PC4_WEATHER_REQ_KEYS : {},
-    PC4_REQ_KEYS);
 }
 
 function pc4CreateCoordinator(deps) {

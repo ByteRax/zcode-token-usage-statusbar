@@ -21,6 +21,26 @@ const PET_LIB_TASKS_PER_WC = 1;
 const PET_LIB_TOKENS_PER_WC = 4;     /* 计划令牌每窗/全局上限：令牌可携带本地导入缓冲（≤16MiB），不能无限囤积 */
 const PET_LIB_TOKENS_MAX = 16;
 const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex", "codex-pet-share"];
+/* PC4 V2 共享单例（P7 换挂）：pc4ChatService 由 10-companion-coordinator 按 typeof 探测委托
+ * chat-*（13 分片工厂在装配期经 deps 适配注入，见 createPetLibraryDefault）；pc4StoreShared 是
+ * 协调器与通知服务 V2 配置视图共用的唯一 store 实例（装配期创建，零 I/O；读在 peek/get）。 */
+var pc4ChatService = null;
+var pc4StoreShared = null;
+/* G 扩展动作键表（P7 换挂后的最终键集 = 素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单；V1 bhv 键
+ * 已随 10-behavior-service 删除，env/weather/chat 走 pc4-* 直路由不在本表）。惰性合并：11/14
+ * 分片声明各自的 PET_*_REQ_KEYS（const，拼接序在本分片之后），只有调用期 typeof 探测才安全。 */
+let PET_EXT_REQ_KEYS = null;
+function petExtReqKeys() {
+  if (PET_EXT_REQ_KEYS === null) {
+    PET_EXT_REQ_KEYS = Object.assign({},
+      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
+      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
+  }
+  return PET_EXT_REQ_KEYS;
+}
+function petExtHasAction(action) {
+  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petExtReqKeys(), action);
+}
 const PET_LIB_ACP_API_HOST = "api.github.com";
 const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -943,8 +963,8 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
-    if (extHandle && petBhvExtHasAction(action)) {
-      return extHandle(action, req, wc);   // G 扩展动作（bhv/sleep/anim/notify/env/chat）：键集校验在分发器内（接口 §11.2）
+    if (extHandle && petExtHasAction(action)) {
+      return extHandle(action, req, wc);   // G 扩展动作（notify/anim-list）：键集校验在分发器内；V1 bhv/env/chat 已随 V1 分片删除（X14，env/chat 走 pc4-* 直路由）
     }
     const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
@@ -974,7 +994,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
-    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }   // 扩展子服务（notify 在途无窗任务；pc4 聊天由装配方 cancelByWc 包装承接）
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -1001,7 +1021,7 @@ function createPetLibrary(deps) {
     tasks.clear();
     tokens.clear();
     if (extDispose) {
-      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
+      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（notify）统一回收
     }
     if (typeof petAnimExtDisposeAll === "function") { try { petAnimExtDisposeAll(); } catch (e) { } }   // H 动画扩展（本期无在途资源，保契约）
   }
@@ -1077,21 +1097,113 @@ function createPetLibraryDefault(opts) {
     ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
-  /* G 扩展上下文（specs/smart-pet-config.md §5/§6）：bhv/sleep/anim 本分片处理，notify/env/chat
-   * 由各自分片的工厂惰性创建；o.deps 是 inject-main 注入的宿主能力（全部可选，旧 loader 缺失
-   * → caps supported:false + reason:"restart-required"）。子服务装配期零 I/O。 */
-  const ext = petBhvExtAssemble({
-    root: root,
-    store: null,   // 行为 sidecar 存储由分发器惰性建（与素材库 store 是两个事务域）
-    config: config,
-    push: push,
-    deliver: o.deliver,
-    broadcast: broadcast,
-    log: log,
-    now: o.now,
-    electron: electron,
-    deps: o.deps,
-  });
+  /* PC4 V2 共享 store（装配期即建，零 I/O）：协调器与通知服务的 V2 配置视图共用同一实例。 */
+  pc4StoreShared = (typeof pc4CreateStore === "function") ? pc4CreateStore({ root: root, now: o.now, log: log }) : null;
+  /* G 扩展上下文（PC4 Beta P7 换挂）：V1 行为分发器（10-behavior-service petBhvExtAssemble）已随
+   * V1 分片删除（X14）。保留路径只剩 notify（11 分片惰性装配）与 anim-list（14 分片只读清单）；
+   * env/weather/chat 走 pet-lib-pc4-* 前缀直路由协调器（见下方 PC4 接线）。通知配置读 V2 store 的
+   * notifications 段（只读视图映射到 11 分片期望的 doc.notification 形状）；运行态睡眠表缺席
+   * （V2 睡眠权威在渲染端投影/协调器，缺席不猜睡 = 不抑制，11 分片既有语义）。装配期零 I/O。 */
+  const ext = (function () {
+    const ctx = {
+      root: root,
+      push: push,
+      deliver: o.deliver,
+      broadcast: broadcast || null,
+      log: log,
+      now: o.now,
+      electron: electron,
+      deps: o.deps || {},
+      services: {},
+      disposed: false,
+    };
+    /* 通知服务的只读配置视图：V2 doc.notifications → 11 分片的 doc.notification（字段名差映射）；
+     * store 缺席/损坏抛错按「冻结默认开关 + store:false」降级（11 分片 storeGet 的既有吞错语义）。 */
+    ctx.bhvStore = {
+      get: function () {
+        const st2 = pc4StoreShared && typeof pc4StoreShared.peek === "function" ? pc4StoreShared.peek() : null;
+        const doc = st2 && st2.doc && typeof st2.doc === "object" ? st2.doc : null;
+        return { doc: { notification: doc && doc.notifications && typeof doc.notifications === "object" ? doc.notifications : null }, sleep: null };
+      },
+    };
+    function deliver2(wc, requestId, result) {
+      const d2 = ctx.deliver || function () { return Promise.resolve(false); };
+      return Promise.resolve().then(function () { return d2(wc, requestId, result); }).catch(function () { });
+    }
+    function unsupported(wc, requestId) {
+      return deliver2(wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    }
+    function ensureNotify() {
+      if (ctx.disposed) return null;
+      if (!ctx.services.notify && typeof petNotifyCreate === "function") {
+        ctx.services.notify = petNotifyCreate(ctx);
+      }
+      return ctx.services.notify || null;
+    }
+    function handle(action, req, wc) {
+      try {
+        if (ctx.disposed || !req || typeof req !== "object") return unsupported(wc, req && req.requestId);
+        const allowed = petExtReqKeys()[action];
+        if (!allowed) return unsupported(wc, req.requestId);
+        const keys = Object.keys(req);
+        for (let i = 0; i < keys.length; i++) {
+          if (allowed.indexOf(keys[i]) < 0) return deliver2(wc, req.requestId, { ok: false, error: "invalid" });
+        }
+        if (action.indexOf("pet-lib-notify-") === 0) {
+          const svc = ensureNotify();
+          if (!svc || typeof svc.handle !== "function") return unsupported(wc, req.requestId);
+          const requestId = req.requestId;
+          return svc.handle(action, req, wc, function (result) { return deliver2(wc, requestId, result); });
+        }
+        if (action === "pet-lib-anim-list") {
+          const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
+          return deliver2(wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
+        }
+        return unsupported(wc, req.requestId);
+      } catch (e) {
+        if (typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
+        return deliver2(wc, req && req.requestId, petLibEnvelope(e));
+      }
+    }
+    return {
+      ctx: ctx,
+      handle: handle,
+      cancelByWc: function () { },   // notify 无按窗在途任务（report 状态按 sid/turn 记账，不需要窗口取消）
+      dispose: function () {
+        ctx.disposed = true;
+        const keys2 = Object.keys(ctx.services);
+        for (let i = keys2.length - 1; i >= 0; i--) {
+          const svc = ctx.services[keys2[i]];
+          try { if (svc && typeof svc.dispose === "function") svc.dispose(); } catch (e) {
+            if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
+          }
+        }
+        ctx.services = {};
+      },
+      /* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（缺席 no-op）、
+       * dispose 后 no-op、异常吞掉只记日志（事件不得拖垮 watchDb）。 */
+      onDbEvent: function () {
+        if (ctx.disposed) return;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
+          return;
+        }
+        if (!svc || typeof svc.onDbEvent !== "function") return;
+        try { svc.onDbEvent(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
+        }
+      },
+      /* PC4 goal 终态只读镜像（pet-events 水位吸收表；complete→verified 映射在协调器）。
+       * 惰性创建 notify（DB 事件未到过时镜像为空 → 协调器按 unconfirmed fail-closed）。 */
+      goalStatusOf: function (sid) {
+        if (ctx.disposed) return null;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) { return null; }
+        return svc && typeof svc.goalStatusOf === "function" ? svc.goalStatusOf(sid) : null;
+      },
+    };
+  })();
   const lib = Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
@@ -1115,22 +1227,46 @@ function createPetLibraryDefault(opts) {
   let pc4Coord = null;
   const pc4Deliver = o.deliver || function () { return Promise.resolve(false); };
   const pc4Reply = function (wc, requestId, result) { return Promise.resolve().then(function () { return pc4Deliver(wc, requestId, result); }).catch(function () { }); };
-  let pc4Store = null;
   const pc4EnsureCoord = function () {
     if (pc4Coord) return pc4Coord;
-    if (typeof pc4CreateCoordinator !== "function" || typeof pc4CreateStore !== "function") return null;
+    if (typeof pc4CreateCoordinator !== "function" || !pc4StoreShared) return null;
     const d = o.deps || {};
-    pc4Store = pc4CreateStore({ root: root, now: o.now, log: log });
     pc4Coord = pc4CreateCoordinator({
-      store: pc4Store, now: o.now, log: log,
+      store: pc4StoreShared, now: o.now, log: log,
       focusWindow: typeof d.windowActivity === "function" ? d.windowActivity : null,
-      notifySource: typeof d.pc4NotifySource === "function" ? d.pc4NotifySource : null,
+      /* goal 终态复核源（audit-host-signals 口径；complete→verified 映射在协调器）：缺省接
+       * 11 分片 notify 的 goalStatusOf 只读镜像（pet-events 水位查询吸收表）——不动冷文件。
+       * 镜像为空（DB 事件未到过/notify 未建）→ 协调器按 unconfirmed fail-closed。 */
+      notifySource: (typeof d.pc4NotifySource === "function" ? d.pc4NotifySource
+        : (ext && typeof ext.goalStatusOf === "function"
+          ? function (q) {
+            const g = ext.goalStatusOf(q && q.sid);
+            return Promise.resolve(g ? { status: g.status } : null);
+          }
+          : null)),
       petPush: broadcast,
     });
+    /* PC4 聊天服务单例挂表（A03 工厂 × P7 接线）：10 协调器按 typeof 探测 pc4ChatService 委托
+     * chat-*。puller 通道按调用期解析（deps 函数转发注入主进程的 modelPuller，热换即生效）；
+     * 语料缺省回共享作用域 PC4_CORPUS_DATA（16 分片），root 供 V1 历史只读播种与预算文件。 */
+    if (pc4ChatService === null && typeof pc4CreateChatService === "function") {
+      try {
+        pc4ChatService = pc4CreateChatService({
+          now: o.now, log: log, root: root,
+          puller: {
+            chatComplete: typeof d.chatComplete === "function" ? d.chatComplete : null,
+            chatModelCandidates: typeof d.chatModels === "function" ? d.chatModels : null,
+          },
+        });
+      } catch (eCh) {
+        pc4ChatService = null;
+        log("pet pc4 chat service create failed:", eCh && eCh.message);
+      }
+    }
     /* 天气城市落盘（PC4 Beta D4）：候选坐标只有 env 服务持有，经 store 特权写通道进 V2 doc
      * （渲染端 patch 白名单不含 city，rendererView 永无坐标）。12 分片单例后置，分发期探测。 */
     if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
-      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4Store.setWeatherCity(cityOrNull); });
+      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4StoreShared.setWeatherCity(cityOrNull); });
     }
     return pc4Coord;
   };
@@ -1149,7 +1285,15 @@ function createPetLibraryDefault(opts) {
   lib.disposeAll = function () {
     if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
     pc4Coord = null;
+    if (pc4ChatService && typeof pc4ChatService.dispose === "function") { try { pc4ChatService.dispose(); } catch (e) { } }
+    pc4ChatService = null;
     return pc4RawDispose();
+  };
+  /* 窗口销毁/主帧导航：pc4 聊天在途按窗取消（V1 extCancelByWc 链的 V2 对应面）。 */
+  const pc4RawCancelByWc = lib.cancelByWc;
+  lib.cancelByWc = function (wcId) {
+    if (pc4ChatService && typeof pc4ChatService.cancelByWc === "function") { try { pc4ChatService.cancelByWc(wcId); } catch (e) { } }
+    return pc4RawCancelByWc(wcId);
   };
   return lib;
 }

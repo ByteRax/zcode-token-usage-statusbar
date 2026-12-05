@@ -106,6 +106,7 @@ function makeWorld(opts) {
   const world = {
     doc, win, requests: [], cfgWrites: [], confirms: [],
     lang: "zh", clientOk: o.clientOk !== false, mobileMode: o.mobileMode === true,
+    handshakeOk: o.handshakeOk !== false,
     respond: o.respond || function (action, payload) {
       if (action === "pet-lib-pc4-chat-history") return { ok: true, messages: o.history || [], rounds: (o.history || []).length / 2 };
       if (action === "pet-lib-pc4-chat-cancel") return { ok: true, cancelled: 1 };
@@ -124,13 +125,11 @@ function makeWorld(opts) {
         world.requests.push({ action, payload, ms });
         Promise.resolve().then(() => done(world.respond(action, payload)));
       },
+      /* V2 视图桩（P7/X14：V1 zuPetBhv.cfg/onCfg 已删——配置唯一来源是 pc4View + pc4-config 推送） */
+      pc4View: () => o.cfgDoc || null,
+      subscribe: (fn) => { world.cfgSub = fn; return () => { world.cfgSub = null; }; },
+      get: () => ({ supported: true, probed: true, pc4HandshakeOk: world.handshakeOk }),
     } : undefined,
-    zuPetBhv: o.noBhv ? undefined : {
-      caps: () => o.caps || { chat: { supported: true } },
-      cfg: () => o.cfgDoc || null,
-      onCfg: (fn) => { world.cfgSub = fn; return () => { world.cfgSub = null; }; },
-      setCfg: (patch, done) => { world.cfgWrites.push(patch); if (done) Promise.resolve().then(() => done({ ok: true })); },
-    },
     zuConfirm: o.noConfirm ? undefined : (title, desc, okText, onOk) => { world.confirms.push({ title, desc }); onOk(); },
   };
   if (o.petNameFn) sb.zuMascotDisplayName = o.petNameFn;   // 舞台的名字表（v595 标题 / 气泡用；缺席时回「伙伴」）
@@ -200,6 +199,8 @@ test("send（follow）：模型来自会话注入点、V2 载荷（钳制齐备�
   await new Promise((r) => setTimeout(r, 10));
   await new Promise((resolve) => w.zuPetChat.send("native:g", "你好呀", resolve));
   const sendReq = w.requests.filter((r) => r.action === "pet-lib-pc4-chat-send").pop();
+  /* pet-lib-pc4-* 的 protocol:2 协议门由真实 05-pet-client.request 统一盖章（D17/P7 修正），
+   * 本沙箱的 zuPetClient 是传输桩——这里只锁载荷语义；协议盖章断言见 overlay-pet-client.test.cjs。 */
   assert.deepEqual(JSON.parse(JSON.stringify(sendReq.payload)), {
     petKey: "native:g", text: "你好呀", mode: "follow",
     model: { providerId: "plan:p1", modelId: "glm-x" },
@@ -216,7 +217,7 @@ test("send（follow）：模型来自会话注入点、V2 载荷（钳制齐备�
 });
 
 test("send（cfg mode=local）：本地哨兵透传主进程、回复带「本地台词」标注；本地模式不要求聊天能力 caps（T091）", async () => {
-  const w = makeWorld({ cfgDoc: { chat: { mode: "local" } }, caps: { chat: { supported: false, reason: "restart-required" } }, respond: CHAT_LOCAL_OK });
+  const w = makeWorld({ cfgDoc: { chat: { mode: "local" } }, respond: CHAT_LOCAL_OK });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   const status0 = w.doc.body._all("div.zu-pet3-chat-status").map((c) => c.textContent).join("|");
@@ -280,8 +281,8 @@ test("本地兜底（T091 离线半边）：桥在途中断后本地模式仍可
   assert.ok(texts.indexOf("晚安") >= 0, "用户泡保留");
 });
 
-test("能力缺失（AI 模式）：caps.chat 不支持 → 输入禁用 + 需重启状态；client 缺失 open 拒绝", async () => {
-  const w = makeWorld({ caps: { chat: { supported: false, reason: "restart-required" } } });
+test("能力缺失（AI 模式）：pc4 握手未成（V1 主进程）→ 输入禁用 + 需重启状态；client 缺失 open 拒绝", async () => {
+  const w = makeWorld({ handshakeOk: false });
   w.zuPetChat.open("native:g", null);
   await new Promise((r) => setTimeout(r, 10));
   const input = w.doc.body._all("textarea")[0];
@@ -365,14 +366,10 @@ test("清理历史：经 zuConfirm 确认后 delete；无 zuConfirm 直接执行
   assert.ok(w2.requests.some((r) => r.action === "pet-lib-pc4-chat-delete"));
 });
 
-test("历史轮数下拉变更写 sidecar；手机远控不创建浮窗", async () => {
+test("历史轮数设置不在浮窗（已归陪伴区唯一入口，X11/X12）；手机远控不创建浮窗", async () => {
   const w = makeWorld({});
   w.zuPetChat.open("native:g", null);
-  const sel = w.doc.body._all("select")[0];
-  assert.ok(sel && sel.children.some((c) => c.value === "6"));
-  sel.value = "10";
-  sel.fire("change");
-  assert.deepEqual(JSON.parse(JSON.stringify(w.cfgWrites[w.cfgWrites.length - 1])), { "chat.historyRounds": 10 });
+  assert.equal(w.doc.body._all("select").length, 0, "浮窗零下拉：历史轮数/模型选择器都在陪伴区");
   w.zuPetChat.close();
   const w2 = makeWorld({ mobileMode: true });
   assert.equal(w2.zuPetChat.open("native:g", null), null);
@@ -524,7 +521,8 @@ test("「⋯」菜单（v595）：默认收起；点开才挂 document 监听；
   more.fire("click");
   assert.equal(menu.hidden, false, "点「⋯」展开");
   assert.equal((w.doc.listeners.pointerdown || []).length, 1, "开着时才挂一个 document 监听");
-  assert.equal(menu.children.filter((c) => c.tag === "label").length, 1, "历史轮数一行（模型三态选择器在陪伴区 UI，specs §5 单入口）");
+  assert.equal(menu.children.filter((c) => c.tag === "label").length, 0, "无历史轮数行（已归陪伴区唯一入口，X11/X12）");
+  assert.equal(menu.children.filter((c) => c.tag === "select").length, 0, "菜单零下拉");
   assert.ok(btnByText(w, "清理历史…"), "清理历史在菜单里");
   const poke = (target) => w.doc.listeners.pointerdown.slice().forEach((fn) => fn({ target }));
   poke(menu);
@@ -572,7 +570,7 @@ test("合并按钮（v595）：空文本时「发送」禁用；输入后启用�
   assert.equal(btn.textContent, "发送", "停止后回到「发送」");
   const foot = byCls(w, "div", "zu-pet3-chat-foot");
   assert.deepEqual(foot.children.map((c) => Array.from(c._cls).join(" ")), ["zu-pet3-chat-status", "zu-pet3-chat-src"], "底部只有状态行 + 今日用量（两个下拉与清理都进了菜单）");
-  assert.equal(w.doc.body._all("select").length, 1, "只剩历史轮数下拉（模型选择器移至陪伴区 UI）");
+  assert.equal(w.doc.body._all("select").length, 0, "浮窗零下拉（历史轮数与模型选择器都在陪伴区，X11/X12）");
   await new Promise((r) => setTimeout(r, 10));
 });
 
