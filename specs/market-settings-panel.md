@@ -40,6 +40,8 @@
 ### 2.1 配置文件 `market-config.json`
 
 - UTF-8；写入一律「同目录临时文件 + rename」原子替换；**不含凭据**；顶层 `"version": 1`。
+- 写失败（临时文件写不出，或 rename 被拒——Windows 上目标被杀软 / 索引器瞬时占用、或带只读属性时会遇到）时
+  清掉自己那份临时文件后原样抛出，运行目录不留残片；主进程桥与行情扩展两侧同款。
 - 键与默认值（原生 JSON 类型，不再是 JSON 字符串）：
 
 | 键 | 类型 / 默认 | 说明 |
@@ -218,7 +220,7 @@
 | 文件 | 新增 / 修改 | 要锁的行为 |
 |---|---|---|
 | `tests/overlay-market-settings.test.cjs` | 新 | 分区渲染与排序（`data` 组、资源与性能中心之后）；控件 → patch 映射（含逐源 `market_providers`、枚举与范围）；旧主进程提示；推送消费与热重载后重取；文案全过 `L()`；无凭据输入框；移动端不显示 |
-| `tests/inject-market-settings.test.cjs` | 新 | `market-config-get / set / reset` 三动作；未知键 `invalidKeys` 整体拒绝；类型 / 枚举 / 范围校验指名键；锁取不到回 `busy`；原子写与 corrupt 改名；`reset` 不动凭据；文件变化推 `marketSettings` |
+| `tests/inject-market-settings.test.cjs` | 新 | `market-config-get / set / reset` 三动作；未知键 `invalidKeys` 整体拒绝；类型 / 枚举 / 范围校验指名键；锁取不到回 `busy`；原子写（rename 失败回结构化错误、文件不变、不留临时文件与锁文件）与 corrupt 改名；`reset` 不动凭据；文件变化推 `marketSettings` |
 | `tests/market-settings-roundtrip.test.cjs` | 新（跨层） | 主进程写 → 扩展读全链：两侧锁互斥下并发写不丢更新；三个对象键的 JSON 字符串形态兼容读；损坏文件改名后两侧都能继续 |
 | `tests/extension-market.test.cjs` | 改 | 配置源从 `ctx.settings.*` 换成 `market-config.json`（读 + `fs.watch` 目录 + 轮询兜底）；`market-status.json` 写入（节流 ≥1 秒、关闭模块时也写、`credentialSet`、写失败不拖累）；`credential.set / clear` 落 0600 文件；`normalizeMarketConfig` 对原生类型与字符串形态双容忍 |
 | `tests/extension-view-market.test.cjs` | 改 | 设置页动作名与参数不变；凭据提示文案「存在插件自己的私密文件里」 |

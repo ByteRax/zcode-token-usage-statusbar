@@ -5555,8 +5555,15 @@ function zuMarketRenameCorrupt(dir) {
 function zuMarketWriteAtomic(dir, obj) {
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(dir, ".market-config.tmp." + process.pid + "." + Date.now());
-  fs.writeFileSync(tmpPath, JSON.stringify(obj), "utf8");
-  fs.renameSync(tmpPath, zuMarketCfgPath(dir));
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(obj), "utf8");
+    fs.renameSync(tmpPath, zuMarketCfgPath(dir));
+  } catch (e) {
+    /* 写失败清掉自己那份临时文件再原样抛（与行情扩展侧 atomicWriteText 同款）：rename 会被杀软 / 索引器的
+     * 瞬时占用或 Windows 只读属性拒掉，不清就在运行目录留一片带完整配置的残片。 */
+    try { fs.unlinkSync(tmpPath); } catch (e2) { }
+    throw e;
+  }
 }
 function zuMarketReadConfig(dir) {
   const loaded = zuMarketLoadRaw(dir);

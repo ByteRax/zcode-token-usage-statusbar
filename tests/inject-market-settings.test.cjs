@@ -123,6 +123,30 @@ test("market-config-set：正常路径真写真读；第二次 set 合并不冲�
   assert.equal(resultOf(env).config.market_color_mode, "intl");
 });
 
+test("market-config-set：原子写的 rename 失败 → 回结构化错误、文件不变、不留临时文件与锁文件（对照组：rename 恢复后同一动作成功）", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  const before = JSON.stringify({ version: 1, market_color_mode: "cn" });
+  fs.writeFileSync(cfgPath(dir), before);
+  // 继承真 fs，只让 rename 失败：杀软 / 索引器瞬时占用目标、Windows 只读属性都走到这一步（锁已取到、临时文件已写出）
+  const fakeFs = Object.create(fs);
+  let renames = 0;
+  fakeFs.renameSync = () => { renames += 1; const e = new Error("EPERM: operation not permitted, rename"); e.code = "EPERM"; throw e; };
+  const env = makeEnv({ dir, extra: { fs: fakeFs } });
+  await env.call({ action: "market-config-set", requestId: "w1", patch: { market_color_mode: "intl" } });
+  const r = resultOf(env);
+  assert.equal(renames, 1, "走到了 rename");
+  assert.equal(r.ok, false, "写失败回结构化错误");
+  assert.equal(typeof r.error, "string");
+  assert.equal(fs.readFileSync(cfgPath(dir), "utf8"), before, "失败的写入没有落盘");
+  assert.deepEqual(fs.readdirSync(dir), ["market-config.json"], "失败的写入不留临时文件与锁文件");
+  // 对照组：rename 恢复后同一动作成功，目录里仍只有配置文件
+  fakeFs.renameSync = fs.renameSync;
+  await env.call({ action: "market-config-set", requestId: "w2", patch: { market_color_mode: "intl" } });
+  assert.equal(resultOf(env).ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_color_mode, "intl");
+  assert.deepEqual(fs.readdirSync(dir), ["market-config.json"]);
+});
+
 test("market-config-set：未知键列入 invalidKeys 整体拒绝、文件不变（对照组：合法补丁同路径会写）", { timeout: 5000 }, async () => {
   const dir = tmp();
   const before = JSON.stringify({ version: 1, market_enabled: false });
