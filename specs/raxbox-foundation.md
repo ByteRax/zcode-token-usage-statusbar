@@ -100,7 +100,224 @@ registry 候选（P03 落地情况：1/4 延后至出现真实消费者（P05/P0
    与退出码、六处清单登记、配置键与 env 双族（`ZCODE_CREDENTIAL_SECRET` 同时是 v1 派生与
    v2 managed secret 源，禁「顺手归一」）。
 
+### 3.1 S02（Phase II）：可调用 Adapter Registry 与 reader 分派
+
+Phase II 的 S02 把 P03 的「内省层」升级为**可调用的 reader 路由层**。原则（ADR-0002 不变）：
+全部逻辑内嵌 `zusage.py` 单文件；旧入口语义逐字节保持；新入口严格 fail-closed。
+
+事实表与注册表：
+
+- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述含
+  `reader`（零参工厂，legacy 语义只读连接，含 WAL shm 降级）；S03 起内置条目另含
+  `strict_reader`（§3.2 严格工厂，query_only、无 fallback）；「builtin」不存储——由
+  `registry_adapters()` 以 `host in _BUILTIN_ADAPTERS` 动态派生。zcode 工厂 =
+  `_open_ro(zcode_db_path(), "select 1 from model_usage limit 1")`；workbuddy 工厂 =
+  `_open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")`——即现
+  `connect()` 内部两行原样搬入工厂，探测 SQL、fallback、timeout 全部不变。
+  路径/别名/caps 等事实仍只此一份（`zcode_db_path`/`workbuddy_db_path`/`_HOST_ALIASES`/
+  `HOST_CAPS`），注册表不复制事实，只绑定 reader。
+- `_ADAPTERS`：运行时分派表，import 时从 `_BUILTIN_ADAPTERS` 逐条目浅拷贝播种（条目
+  形状 `{"reader": fn}`）。`registry_register(host_id, reader)` 是唯一注册缝：host_id
+  必须是 str 且去首尾空白后非空、reader 可调用、不得与已注册 id（含内置两宿主）重复
+  （ValueError，fail-closed）。生产代码
+  （zusage.py / usage_mcp.py / 其余分发文件）**从不调用** `registry_register`——它只服务
+  测试注入与后续阶段的显式扩展点；内置条目不可被 `registry_register` 覆盖。
+- registry 内省扩展走**新函数** `registry_adapters()`：返回当前注册表全部条目
+  （`[{"host_id", "builtin"}…]`，稳定排序），含测试注入的 id。既有 `registry_host()`
+  条目（host/label/caps 三键）与 `registry_describe()` 顶层键集
+  （capability_domains/hosts/agents/aliases）**一字不改**——Phase I 棘轮
+  （tests/test_host_registry.py `test_registry_shape_stable`、tests/hosts/fake_host.py
+  的逐键契约自校验）钉死了这两个形状，registry_host 加键会破坏模板契约比对，
+  registry_describe 加键会破坏形状棘轮；新增函数是纯增量，旧断言零削弱零改动。
+  `registry_adapters()` 同样纯函数、不触文件系统/不探库（H06 纯净性口径）。
+
+分派与旧兼容：
+
+- `_adapter_open(host_id)`：唯一分派函数。`_ADAPTERS.get(host_id)` → `entry["reader"]()`；
+  未注册返回 None（调用方决定 fallback 或 fail-closed）。
+- `connect(host=None)` 改为 façade：`target = resolve_host(host)`（优先级/别名/auto 语义
+  不动）→ `con = _adapter_open(target)`。对两个内置宿主，行为与旧实现逐字节一致（同一
+  工厂体、同一连接标记 `con.zusage_host = target`）。注册表缺内置条目（只能由测试变异
+  造成）抛 `RuntimeError("adapter not registered: ...")` fail-closed，绝不回退 if/else——
+  这是分派权移交注册表的语义保证。
+- `open_registered(host_id)`：新严格入口（S02 起供新代码与测试使用）。精确 id 查
+  `_ADAPTERS`——不做别名归一、不读 env/config/`_HOST_OVERRIDE`、不回退默认宿主；仅对
+  id 做去首尾空白的对称归一（register 与 open 两侧同款 strip，非别名解析）；空 id /
+  未注册 → `ValueError`（消息含合法 id 列表）；成功连接同样打 `zusage_host = host_id`
+  标记（fake 等新宿主标记自身 id，`host_of()` 原样返回）。旧 `connect()` 不改签名不改
+  语义；新调用方一律走 `open_registered` 或（S03 起）`HostContext`。
+
+Fake Host（扩展性证明，R04）：
+
+- **真实 in-memory reader 落独立夹具 `tests/hosts/fake_contract_reader.py`**（新文件）：
+  `sqlite3` 内存库（`:memory:` + schema 子集），工厂经 `registry_register("fake-contract",
+  reader)` 注册。声明式模板 `tests/hosts/fake_host.py` **一字不动**——门 2 白名单禁模板
+  import sqlite3，可执行 reader 与模板分离正是为保住该白名单。
+  生产注册表不包含 fake——注册只发生在测试进程内。
+- 证明口径：fake 与 zcode/workbuddy 走**同一个** `_adapter_open` 分派（无任何
+  `if host_id == "fake-contract"` 特判分支）；渲染层按 `host_of(con)` 的等值判断分派，
+  未知标记自然走通用非 WB 分支——fake 不冒充 zcode（标记是 `fake-contract`）。
+  新增适配器不改通用查询分派 = 仅调用 `registry_register` 即可被 `open_registered` 路由。
+
+生产证明与断路变异（R01/R06，Phase II 硬门）：
+
+- 真实入口 = `python zusage.py now` 的 CLI 链（`main()` → `connect()` → `render_*`）与
+  `usage_mcp.py` `token_usage` 链（同一 `zusage.connect`）。变异 = 进程内把
+  `_ADAPTERS[HOST_ZCODE]["reader"]` 换成 sentinel（抛错/返回标记连接）后调用真实分派函数
+  （`zusage.main(["now"])` / `tool_token_usage`）：正常输出必须变为失败或改变，
+  `--host workbuddy` 链路不受影响；恢复原 factory 后全绿。仅断言 `registry_host` 被调用、
+  或实际仍有 if/else 决定 reader 的实现不通过门禁。
+- 旧 golden（连接标记、fallback、probe 失败不新建库、未知宿主默认 zcode）由
+  tests/test_host_registry.py 既有断言继续锁定；新增 tests/test_adapter_registry.py 锁
+  注册表分派、open_registered fail-closed、fake 同分派、变异正反例。
+
+单文件与兼容（R05）：改动全部内嵌 zusage.py；不新增 import；usage_mcp.py 只在被测路径
+上继续调用 `zusage.connect`（其 normalize_host ValueError 契约不动）。`sync_plugin.py`
+同步两份插件副本；六清单不变（无新增分发文件）。
+
+### 3.2 S03（Phase II）：HostContext、五态能力与严格只读查询
+
+Phase II 的 S03 在 S02 注册表之上落显式 HostContext 与严格查询路径。原则不变：内嵌
+zusage.py 单文件、legacy 行为逐字不动、新路径 fail-closed 且错误可审计。
+（注册表外既有直连读者——`_pet_events_open_ro`/`_tool_usage_open`/`_ud_open` 三处
+恒 zcode 的特性专用读与 doctor 诊断逐库探测——不属 connect 分派命题域，本阶段不触碰。）
+
+HostContext（不可变）：
+
+- `class HostContext`：`__slots__` 全字段，构造后禁改（写属性抛 `AttributeError`）。
+  字段：`data_host_id`（注册表精确 id）、`agent_id`（AGENT_* 常量或 "cli"）、
+  `machine_id`（sha256(hostname + 固定盐)[:16] 十六进制——不透明派生 token，不落
+  主机名/硬件序列号/路径明文）、`host_instance_id`（`"inst-" + os.urandom(8).hex()`，
+  进程内唯一，不承诺跨重启）、`profile_id`（显式传入 str 或 None）、
+  `scope_limited`（profile 为 None 时 True——不发明跨账号身份）、
+  `generation`（进程内单调计数 int，运行/流代际，不等于持久实例）。
+- 构造校验：`data_host_id` 必须已注册（`_ADAPTERS` 成员）否则 ValueError fail-closed；
+  `agent_id`/`profile_id` 类型与长度有界（str、≤128、非空约束按字段语义）。
+- `default_context(host_id=None)`：可信本地入口工厂（host 缺省走 resolve_host；
+  agent=detect_agent）。context 只由受控入口构造，不接受任意 client path。
+
+严格只读路径（C02）：
+
+- `_open_ro_strict(path, probe)`：`mode=ro` URI + 连接后 `PRAGMA query_only=ON` +
+  打开前路径存在性检查；**无普通连接 fallback**（与 legacy `_open_ro` 的 WAL shm
+  降级分离）；失败按因分类抛（文件不存在 → `FileNotFoundError`、锁定/损坏 →
+  `sqlite3.Error` 原样、URI 不可表达 → OSError/ValueError 同 `_ro_db_uri` 契约）。
+  新路径绝不静默读另一个库、绝不新建库。
+- `open_context(context)` → `ReadSession`：capability gate 白名单放行
+  （supported/partial/experimental；unknown/unsupported 拒绝）后按注册表条目打开
+  strict 连接——内置条目走 `strict_reader` 工厂，仅 reader 的适配器（如 fake）走
+  `reader` 后统一补 `PRAGMA query_only = ON`；`get_usage(query)`/`close()`（幂等，
+  open 成功后的关闭由调用方 finally 保证——`usage_v1_query` 即此形态）。
+  query 显式 scope：`since_ms`/`until_ms`（半开 [since,until)，≤2^63-1 否则
+  ValueError）与 `limit`（默认 200、上限 1000，越界 ValueError）。
+
+五态能力（C04）：
+
+- `adapter_capabilities(host_id)` → `{"host_id", "data_read", "reason",
+  "observed_at_ms", "health", "permission"}`；`data_read` ∈
+  supported/partial/experimental/unsupported/unknown。派生（单一事实源 = 注册表 +
+  host_caps 既有语义）：未注册=unknown；注册=supported；WB 且 `_wb_usage`/`_pricing`
+  缺席=partial（与 host_caps 运行时降级同因）；experimental 预留给 S08。
+  health/permission 独立字段：本阶段 supported 场景恒 `"ok"`/`"granted"`，
+  unknown 场景 `"unknown"`（不假报）。纯派生函数、不触库不探文件（H06 口径）。
+- `open_context` 消费 gate：非白名单（unknown/unsupported 等）一律拒绝 → `ValueError`（含 reason）；
+  capability gate 摘除变异 → `open_context`/`usage-v1` 必须红。
+
+真实新入口（C01 生产证据载体）：
+
+- `usage_v1_query(context, query)`：严格 scoped 查询，返回结构化 dict
+  （`{"ok", "host", "capability", "rows", "coverage", "query"}`；行集为合成库下的
+  model_usage 同构投影）；经 CLI 子命令 `usage-v1`（opt-in，机器可读 JSON stdout）
+  暴露为真实公开入口。S04 在此之上补真实 reader 分页、UsageRecord quality 与
+  统计消费者。
+- CLI 形态：`python zusage.py usage-v1 [--host <id>] [--since-ms N] [--until-ms N]
+  [--limit N]`；无 argparse（与全仓手写分派一致，`_extract_host_flag` 不覆盖该子命令
+  的 `--host`——usage-v1 自行解析其参数并构造 context，不写 `_HOST_OVERRIDE`）。
+  错误输出：`{"ok": false, "error": {"code": ...}}` 单行 JSON 到 stdout + 退出码 2
+  （未知宿主语义与旧 `--host` 未知一致）。旧子命令表与其 golden 零改动。
+
+隔离与生命周期（C03/C05）：
+
+- 同宿主双 instance/profile：两个 HostContext 各自 opaque instance/profile，连接按
+  context 各自打开，同 session/request 并发 interleave 无串；跨 host 相同 id 不互认
+  （context 键含 data_host_id）；错误隔离（一个 context 的 busy/损坏不影响另一个）；
+  `close()` 100 次幂等无泄漏。probe 有界：capability 纯派生 + reader 一次打开，
+  无重试循环无扫描；缓存不建（无真实需要）。
+
+Legacy 不变（C06）：
+
+- `connect()`/`resolve_host`/`host_caps`/CLI 报表/MCP token_usage/三端 DB 路径镜像
+  零改动；`usage-v1` 是唯一新增 CLI 子命令，追加在 main() 手写分派尾部特性子命令区
+  （`pet-events` 同区），先于通用 `con = connect()` 行——旧子命令表与未知子命令
+  return 0 契约不变。
+
+测试与变异（新增 tests/test_host_context.py）：
+
+- HostContext 不可变性/校验（未注册 host 拒绝、字段有界）；machine/instance 不透明
+  （无主机名明文）；usage-v1 CLI 真实链（合成库）出数 + strict 连接写拒绝断言
+  （query_only PRAGMA 反证）；capability gate 摘除变异 → usage-v1 红、legacy 出口
+  不受影响；双实例并发 interleave；close 100 次；C06 全量 legacy 回归继续绿。
+
+### 3.3 S04（Phase II）：UsageRecord v1、公共统计与兼容投影
+
+S04 在 S03 的 usage-v1 之上落统一用量记录与真实统计消费者。原则不变：内嵌单文件、
+legacy 输出逐字节不变、新契约独立 fail-closed。
+
+UsageRecord v1（纯逻辑层，无宿主依赖）：
+
+- `USAGE_RECORD_VERSION = "1"`；`usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset())`
+  把 adapter 行（`ReadSession.get_usage` 的行 dict）投影为 v1 记录：
+  - `identity`：`record_key`（`<host_id>:<稳定源键>`：zcode=`model_usage.id`、
+    wb=`session_id@updated_at` 派生 opaque，不泄漏路径）、`data_host_id`、
+    `session_id`/`turn_id`（wb 会话行 turn 维度 unavailable）；
+  - `metrics`（每项 `{value, quality, source, method, observed_at_ms, stale}`）：
+    zcode 行 input/output/cache_read/cache_write/reasoning=reported（源列缺失/None →
+    value=null + `unavailable`，绝不造 0）；`generation_window_ms`=derived
+    （**经 usage_stats.row_gen_ms 单点实现**——zusage `_row_gen_ms` 内委，covers 规则
+    由 adapter 层经 `_provider_first_token_cover_rules(con)` 传入；可选伴随缺席时用
+    zusage 内联兜底，不再退 raw duration）；rated 资格=窗口落 `MIN_GEN_MS ≤ w <
+    MAX_GEN_MS` 半开界 **且 output>0**（与 legacy request_stats 的 noOutput 规则
+    一致），承载于 `rate_sample.eligible`；`ttft_ms` reported（>0 才有效）；
+    `output_tps`=derived（仅 eligible 样本，`rate_sample` 携带 eligible tokens/ms）；wb 会话行 input/output 分项、窗口、ttft、tps 一律
+    `unavailable`（value=null）——wb 逐请求分项在正文 JSONL（S06 接线），
+    本阶段绝不以会话聚合冒充请求分项；
+  - quality 不变式：`unavailable ⇒ value=null`；其余 quality ⇒ 非负有限数
+    （投影自产坏值 fail-closed 抛 ValueError）；
+  - 时间统一 UTC epoch ms（源即 ms 整数透传）。
+- `usage_v1_query` 输出加 `schema_version` 与 `records`（v1 记录列表；`rows` 保留为
+  兼容投影——规格此处补记 S03 实现已有的 `profile`/`scope_limited` 两键）。
+
+公共统计（U07 生产消费者）：
+
+- `usage_stats_summary(records)` 纯函数：token 合计（只计 reported/derived 非空值，
+  unavailable 计入 `coverage.unavailable_*`）、rated tps 加权均 =
+  Σeligible_output_tokens / Σeligible_window_ms × 1000（分母只用对应可用窗口，
+  绝不平均各记录 tps）、请求/会话计数；同 `record_key` 重复：首见保留 +
+  `coverage.duplicates` 计数（partial→terminal 的完整 reconcile 在出现真实 partial
+  生产者时于 S05 启用，本阶段契约与计数先落）。
+- 生产接线：`usage-v1 --summary` 在真实 CLI 链尾部消费 v1 记录与聚合（opt-in 新
+  flag，旧输出零改动）；断路变异 = 破坏投影 quality 规则或窗口判定 → usage-v1
+  --summary 必红，legacy 出口不受影响。
+
+S03 遗留收口（随本阶段一并）：
+
+- gate 白名单改由 `CAPABILITY_STATES` 结构派生（`_OPENABLE_CAPABILITY_STATES`，消费常量本身）
+  + 派生一致性断言；`ReadSession` 的 `con.zusage_host` 赋值并入 try/close（第三方
+  reader 落地前的连接泄漏隐患）；规格 :223 C04 措辞改「非白名单一律拒绝」；
+  snapshot/serve/main 的窄捕获面放宽为含 `RuntimeError`（S02 遗留前瞻加固，
+  行为差异仅限生产不可达路径）。
+
+测试（tests/test_usage_record.py 新增 + test_host_context.py 增补）：
+
+- v1 quality 不变式矩阵（unavailable null / 负值 fail-closed / rated 资格承载于 rate_sample.eligible）；
+  zcode/wb 双夹具同投影对账；dedupe 计数；summary 加权均手算对账（同夹具与
+  usage_stats.aggregate_requests 同值互证）；`--summary` CLI 真实链出聚合块；
+  mutation 三件套（quality 造 0 / 窗口判定破坏 / gate 摘除）真实入口红；
+  partial 放行腿（WB _wb_usage=None → partial → open_context 可开）；
+  open_context(非 HostContext) 拒绝；legacy golden 全量回归继续绿。
+
 ## 4. 数据、事件与统计契约（P04 实施）
+
 
 采用工作包候选契约的最小子集：`UsageRecord` 的 provenance/quality（reported/derived/estimated/
 unavailable）、请求级与会话累计不可相加、partial/terminal 按 identity+revision reconcile、

@@ -790,6 +790,11 @@ test('pack view dialog: view buttons precede checkboxes, dialog lists deduped ph
   assert.ok(firstItem.indexOf('zu-rot-pack-cb') < firstItem.indexOf('zu-rot-pack-view'), 'view button follows the pack title (right side)');
   // v651 徽标口径=查看弹框去重数：coding zh 13 条直加、去重且仅字符串条目后 10（3 条 {tps} 加权条目不列）
   assert.equal((firstItem.match(/<small>(\d+)<\/small>/) || [])[1], '10', 'badge matches the deduped dialog count (never the per-phase sum)');
+  // 去重行为锁（M4 变异防守）：跨相重复短语只计一次——synthetic 包 5 条直加、去重后 4；删 indexOf 去重本断言变 5 红
+  vm.runInContext('zuRotRegisterExtraPacks([{ id: "duppack", label: { zh: "重复包", en: "Dup" }, phrases: { zh: { thinking: ["重复句A", "独有B"], running: ["重复句A", "独有C"], long: ["独有D"] } } }])', ctx);
+  const gridAfterDup = vm.runInContext('zuRotatorSectionHtml(true)', ctx);
+  const dupItem = gridAfterDup.slice(gridAfterDup.indexOf('data-pack="duppack"'));
+  assert.equal((dupItem.match(/<small>(\d+)<\/small>/) || [])[1], '4', 'badge counts cross-phase duplicate phrases once (dedup is observable)');
 
   // 打开 coding 包：界面语言 zh → 该语言三相同池去重平铺。弹框只列字符串条目（带权重的 { text, weight }
   // 对象条目既有逻辑就不列），zh 13 条里 3 条是对象（三相各一条 {tps}）→ 10 条
@@ -2357,12 +2362,14 @@ test('extra packs boot gate: TTL-fresh remote and import stores skip the downloa
   const freshImport = mk({ at: NOW0 - 3600 * 1000, src: 'import', packs }, 'fresh import');
   const staleRemote = mk({ at: NOW0 - 8 * 24 * 3600 * 1000, src: 'remote', packs }, 'stale remote');
   const none = mk(null, 'missing store');
+  // M5 变异防守：3 天前的缓存在 1 天 TTL 下必须判 stale 触发 fetch（TTL 漂回 7 天会判 fresh 不拉，本用例即红）
+  const staleAt3d = mk({ at: NOW0 - 3 * 24 * 3600 * 1000, src: 'remote', packs }, 'stale at 3d under 1d ttl');
   for (const c of [freshRemote, freshImport]) {
     await new Promise(r => setImmediate(r));
     assert.equal(c.calls(), 0, c.src + ' store within gate: no download');
     assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, c.src + ' packs registered from cache');
   }
-  for (const c of [staleRemote, none]) {
+  for (const c of [staleRemote, staleAt3d, none]) {
     await new Promise(r => setImmediate(r));
     assert.equal(c.calls(), 1, c.src + ': fetched once at boot');
     assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, 'arrival registered');
