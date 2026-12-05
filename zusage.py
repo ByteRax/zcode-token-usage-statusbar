@@ -24,6 +24,7 @@ import time
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 # 宿主路径合法值：绝对路径（POSIX 绝对 / Windows 盘符 / UNC）——相对值宿主无稳定基准，不采纳
@@ -2605,6 +2606,7 @@ def _project_usage(con, sid, with_models=False):
             "duration_ms": dur_sum,
             "avg_tps": round(rated_acc / (gen_acc / 1000), 1) if gen_acc else 0,
             "name": pname,
+            "project_id": prow[0], "directory": prow[1] or "",
             "models": models,
             # None（价表模块缺失）→ JSON null，消费端按缺字段口径隐藏
             "cost_usd": proj_cost,
@@ -4828,6 +4830,8 @@ def _session_snapshot(con, sid, cfg):
                   "cache_write": r[7], "total": r[3], "duration_ms": r[4], "ttft_ms": 0,
                   "started": turn_started, "ended": turn_ended,
                   "tools_source": "fallback"}
+        if _ud_valid_id(last["turn_id"]):
+            lt["turn_id"] = last["turn_id"]
         # 本轮平均耗时/平均首字延迟（v211 用户规格）：对 model_usage 该轮已完成 main_turn 行
         # 直接求均值——turn_usage 的 ttft_ms 聚合列实测既非 Σ 也非 μ（宿主口径不明），不可依赖；
         # >0 过滤无效样本（缺首字/零耗时行不进均值，同测速无效段哲学）
@@ -6162,6 +6166,12 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # v202 预估费用汇率视图（USD→CNY，供展示层换算 ¥）：None=无有效汇率，
             # 展示层诚实降级 USD 原值，不编造汇率。与额度/SCNet 链互不推导。
             "fx": (_pricing.fx_view() if _pricing is not None else None),
+            # v642.2（review F-R2-06，specs/stat-inspector-3.md §5）：价表修订戳（牌价表
+            # synced_at + 汇率取数时刻）——渲染端并入图表失效指纹，价表 12h 运行时同步后
+            # 已打开的费用趋势图据此标「更新中/取数于」并限频重取。旧主桥/旧帧缺键时渲染端
+            # 按缺省处理（指纹退化为旧行为，不报错）。
+            "pricingRev": ((_pricing.PRICING_META.get("synced_at") or "") + ":" +
+                           str(int((_pricing.fx_view() or {}).get("at") or 0))) if _pricing is not None else None,
             # v254 速度 Tooltip 统一轮表（真实库有界扫描、2s 缓存）：桌面快照链产出
             # （serve 常驻与 legacySpawn 一次性 json 都显式带桌面标记，避免常驻进程空闲
             # 回收/重启交替期偶发缺字段而回退旧版整卡）。CLI / MCP / 远端子查询的 stdout
@@ -6499,6 +6509,9 @@ def wb_snapshot(force_sid="", cfg=None, serve_con=None):
             "provider_fallback": "", "scnet_estimate": None,
             "db_path": str(workbuddy_db_path(cfg)),
             "fx": (_pricing.fx_view() if _pricing is not None else None),
+            # v642.2：与 zcode 帧同构（cross-host I02 帧同构契约）——价表修订戳两帧都带
+            "pricingRev": ((_pricing.PRICING_META.get("synced_at") or "") + ":" +
+                           str(int((_pricing.fx_view() or {}).get("at") or 0))) if _pricing is not None else None,
             "remote_enabled": False, "known_sids": known_sids,
             "context_window": base["context_window"], "context_auto": base["context_auto"],
             "code": base["code"], "ctx_exc": 0, "tools": base["tools"],
@@ -9812,7 +9825,7 @@ def tool_usage_cli(raw):
 # =========================================================================
 
 _UD_VIEWS = ("overview", "requests", "models", "sessions", "projects", "cost", "turns",
-             "trend", "percentiles")
+             "trend", "percentiles", "chart")
 _UD_SCOPES = ("turn", "session", "today", "project", "all_projects")
 _UD_LIMITS = (20, 50, 100)
 _UD_REQUEST_MAX_BYTES = 4096
@@ -9834,11 +9847,16 @@ _UD_SORTS = {
     "turns": (),      # 固定 last_at desc, turn_id desc（修订 v2 §4）
     "trend": ("time_desc",),   # 唯一合法值（P4 规格 §1.1）；q/model 接受但忽略
     "percentiles": (),         # 单发视图，无排序
+    "chart": (),               # 整个有界数据集；禁止游标和截断
 }
 _UD_TREND_MAX_ROWS = 20000     # trend 行数帽：超出 → unavailable/sample_capped，不做截断分桶（DEC-13①）
+_UD_CHART_MAX_ROWS = 250000   # 流式聚合，不把大项目的全部逐行记录留在内存
 _UD_PCT_SAMPLE_CAP = 20000     # percentiles 候选行帽（P4 规格 §2.3）
 _UD_PCT_MIN_P50 = 5            # P50 样本门控
 _UD_PCT_MIN_P95 = 20           # P95 样本门控
+_UD_PCT_MIN_P10 = 20           # P10 样本门控（A4：nearest-rank 0.1 分位 ≥20 才给值，不足省键）
+_UD_INTERVAL_CAP = 20000       # intervalStats 区间帽（A4；候选行已同帽，防御性截断并明示）
+_UD_CALENDAR_DAY_CAP = 400     # calendarStats 完整日历日帽（A4；超限截断分母并明示 calendarTruncated）
 _UD_COST_GROUP_CAP = 200       # 轮级费用分组组数帽（P4 规格 §3.2；cost 视图分组帽 _UD_GROUP_MAX 同值）
 # warnings 追加枚举（P4 §5.3）：dst_misaligned / pricing_default_only / empty_model_group
 # 均为展示质量类（ready + 注记条）；reason 追加 scope_unsupported / sample_capped。
@@ -9854,6 +9872,10 @@ _UD_PROJ_MAIN_COND = ("(parent_id IS NULL AND substr(id,1,?)!='sess_subagent'"
                       " AND lower(rtrim(replace(coalesce(directory,''),'\\','/'),'/'))=?)")
 _UD_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND +
                    " OR parent_id IN (SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND + "))")
+_UD_CHART_PROJ_MAIN_COND = ("(parent_id IS NULL AND substr(id,1,?)!='sess_subagent'"
+                            " AND (?='' OR project_id=?) AND zu_chart_path_key(directory)=?)")
+_UD_CHART_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_CHART_PROJ_MAIN_COND +
+                         " OR parent_id IN (SELECT id FROM session WHERE " + _UD_CHART_PROJ_MAIN_COND + "))")
 # project 会话集 >200 时数据查询改用等价子查询（同一集合语义，避免分块合并与
 # 绑定参数上限）；≤200 时按修订 v2 §5 用字面 IN 分块（单块=单条 SQL）。
 
@@ -9907,10 +9929,13 @@ def _ud_parse(req):
     if not isinstance(scope, dict):
         return None, "bad_request"
     for key in scope:
-        if key not in ("kind", "sessionId", "directory", "projectId", "turnEndedMs"):
+        if key not in ("kind", "sessionId", "directory", "projectId", "turnEndedMs", "chartTurnId", "chartProjectExact"):
             return None, "bad_request"
     kind = scope.get("kind")
     if not isinstance(kind, str) or kind not in _UD_SCOPES:
+        return None, "bad_request"
+    chart_project_exact = scope.get("chartProjectExact", False)
+    if "chartProjectExact" in scope and (chart_project_exact is not True or kind != "project"):
         return None, "bad_request"
     raw_sid = scope.get("sessionId")
     if raw_sid is not None and not isinstance(raw_sid, str):
@@ -9960,7 +9985,7 @@ def _ud_parse(req):
     else:
         return None, "bad_request"
     for key in filters:
-        if key not in ("fromMs", "toMs", "q", "model", "sort"):
+        if key not in ("fromMs", "toMs", "q", "model", "provider", "agent", "source", "chartRange", "sort"):
             return None, "bad_request"
     fm, tm = filters.get("fromMs"), filters.get("toMs")
     if fm is not None and not _ud_is_valid_ms(fm):
@@ -9969,6 +9994,24 @@ def _ud_parse(req):
         return None, "bad_request"
     if fm is not None and tm is not None and fm >= tm:
         return None, "bad_request"   # §4.2 start 不得晚于 end−1ms
+    chart_range = filters.get("chartRange", False)
+    if not isinstance(chart_range, bool) or (chart_range and view != "requests"):
+        return None, "bad_request"
+    if kind == "project" and (view == "chart" or chart_range or chart_project_exact):
+        if not project_id:
+            return None, "bad_request"   # 项目图表及其详情不得只按可能碰撞的目录猜测身份
+        if any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in directory):
+            return None, "bad_request"   # 控制字符不清洗，避免把路径改成另一项目
+        try:
+            directory.encode("utf-8", "strict")
+        except UnicodeEncodeError:
+            return None, "bad_request"   # 孤立代理字符不能安全传到 SQLite/JSON
+    chart_turn_id = scope.get("chartTurnId")
+    if chart_turn_id is not None and (kind != "turn" or not _ud_valid_id(chart_turn_id) or
+                                      not (view == "chart" or (view == "requests" and chart_range))):
+        return None, "bad_request"
+    if view == "chart" and kind == "turn" and not chart_turn_id:
+        return None, "scope_unsupported"
     raw_q = filters.get("q")
     if raw_q is None:
         q = ""
@@ -9983,6 +10026,17 @@ def _ud_parse(req):
         model = _ud_clean_str(raw_model, _UD_Q_MAX)
         if model is None:
             return None, "bad_request"
+    if view == "chart" and (q or model):
+        return None, "bad_request"   # 图表过滤尚未接线，不静默忽略筛选条件
+    exact = {}
+    for key in ("provider", "agent", "source"):
+        raw = filters.get(key)
+        if raw is None:
+            exact[key] = ""
+        else:
+            exact[key] = _ud_clean_str(raw, _UD_Q_MAX)
+            if exact[key] is None or (exact[key] and view != "requests"):
+                return None, "bad_request"
     sort = filters.get("sort")
     if sort is None:
         sort = _UD_SORTS[view][0] if _UD_SORTS[view] else ""
@@ -9994,14 +10048,15 @@ def _ud_parse(req):
         return None, "bad_request"
     cur = req.get("cursor")
     if cur is not None:
-        if view in ("overview", "trend", "percentiles"):
+        if view in ("overview", "trend", "percentiles", "chart"):
             return None, "bad_request"   # 单发/整轴视图无游标（P4 §1.1）
         if not isinstance(cur, str) or not 1 <= len(cur) <= 256:
             return None, "bad_request"
     return {
         "view": view, "requestId": request_id, "kind": kind, "sessionId": sid,
-        "anchor": anchor, "projectId": project_id, "turnEndedMs": turn_ended,
-        "fromMs": fm, "toMs": tm, "q": q, "model": model, "sort": sort,
+        "anchor": anchor, "projectId": project_id, "turnEndedMs": turn_ended, "chartTurnId": chart_turn_id,
+        "chartProjectExact": chart_project_exact,
+        "fromMs": fm, "toMs": tm, "q": q, "model": model, "provider": exact["provider"], "agent": exact["agent"], "source": exact["source"], "chartRange": chart_range, "sort": sort,
         "limit": limit, "cursor": cur,
     }, None
 
@@ -10034,8 +10089,18 @@ def _ud_fingerprint(norm, win, turn_id=None):
     取数时点现价）。"""
     scope_part = [norm["kind"], norm["sessionId"], norm["anchor"],
                   norm["projectId"], norm["turnEndedMs"], turn_id]
+    if norm.get("chartProjectExact"):
+        scope_part.append("chartProjectExact")   # 精确项目身份不能借用普通详情的游标
     filters_part = {"q": norm["q"], "model": norm["model"],
                     "fromMs": win[0], "toMs": win[1]}
+    if norm.get("provider"):
+        filters_part["provider"] = norm["provider"]
+    if norm.get("agent"):
+        filters_part["agent"] = norm["agent"]
+    if norm.get("source"):
+        filters_part["source"] = norm["source"]
+    if norm.get("chartRange"):
+        filters_part["chartRange"] = True
     payload = json.dumps([norm["view"], scope_part, filters_part, norm["sort"],
                           norm["limit"]],
                          ensure_ascii=False, separators=(",", ":"))
@@ -10160,14 +10225,22 @@ def _ud_window(norm, end_pin, warnings, now_ms):
     turn/session 无筛选窗：[0, end]（end 仍钉住）。fromMs/toMs 只收窄；
     跨度 >366 天 → clamp + range_clamped。"""
     end = end_pin if end_pin is not None else now_ms
-    if norm["kind"] in ("turn", "session"):
+    if norm.get("chartRange") and (norm["fromMs"] is not None or norm["toMs"] is not None):
+        start = norm["fromMs"] or 0
+        if norm["toMs"] is not None:
+            end = min(end, norm["toMs"])
+        return (start, end)
+    if norm["kind"] in ("turn", "session") or (norm["view"] == "chart" and norm["kind"] in ("project", "all_projects") and norm["fromMs"] is None and norm["toMs"] is None):
         return (0, end)
     if norm["fromMs"] is not None:
         # 显式筛选替换缺省窗（center 规格 §3.2 预设 7/30/90 天 + 自定义 ≤366 天），
         # 不是在 7 天缺省上再收窄——否则更早的 fromMs 永远到不了、clamp 不可达。
         start = norm["fromMs"]
     elif norm["kind"] == "today":
-        start = _ud_local_midnight_ms(end)
+        if norm["view"] == "chart":
+            start = _ud_chart_time_range(end, "day")[0]
+        else:
+            start = _ud_local_midnight_ms(end)
     else:
         start = end - _UD_DEFAULT_WINDOW_MS
     if norm["toMs"] is not None:
@@ -10176,6 +10249,10 @@ def _ud_window(norm, end_pin, warnings, now_ms):
         start = end - _UD_RANGE_MAX_MS
         warnings.append("range_clamped")
     return (start, end)
+
+
+def _ud_chart_scope(norm):
+    return norm["view"] == "chart" or norm.get("chartRange") or norm.get("chartProjectExact")
 
 
 def _ud_resolve(con, norm, pinned_turn, now_ms):
@@ -10208,6 +10285,11 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
                               (norm["sessionId"],)).fetchone()
             if row is None or not row[0]:
                 return None, "scope_unknown"
+            if norm.get("chartTurnId"):
+                found = con.execute("SELECT 1 FROM model_usage WHERE session_id=? AND turn_id=? AND status='completed' AND (query_source IS NULL OR query_source='main_turn') LIMIT 1",
+                                    (norm["sessionId"], pinned_turn)).fetchone()
+                if found is None:
+                    return None, "scope_unknown"
             ctx["turnId"] = pinned_turn   # 游标钉住：续页不再重推导（修订 v2 §2）
         else:
             bound = norm["turnEndedMs"] + 1000 if norm["turnEndedMs"] is not None else now_ms
@@ -10235,14 +10317,24 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
     elif kind == "project":
         if "session" not in tables:
             return None, "scope_unknown"
-        mains_sql = ("SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND)
-        mains = [r[0] for r in con.execute(
-            mains_sql, [_SUB_PREFIX_LEN, norm["projectId"], norm["projectId"], norm["anchor"]]).fetchall()]
+        chart_scope = _ud_chart_scope(norm)
+        if chart_scope:
+            # 与 _project_usage 使用同一 SQL 和 Python 路径归一顺序（SQLite 的 lower
+            # 不处理非 ASCII），也使后续每 500 会话计价分片与原卡一致。
+            mains = [r[0] for r in con.execute(
+                "SELECT id, directory FROM session WHERE project_id=? AND parent_id IS NULL "
+                "AND substr(id,1,?)!='sess_subagent'", (norm["projectId"], _SUB_PREFIX_LEN))
+                     if isinstance(r[1], str) and _norm_path_key(r[1]) == norm["anchor"]]
+        else:
+            mains_sql = ("SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND)
+            mains = [r[0] for r in con.execute(
+                mains_sql, [_SUB_PREFIX_LEN, norm["projectId"], norm["projectId"], norm["anchor"]]).fetchall()]
         if not mains:
             return None, "scope_unknown"   # 锚点无可归属会话：不回退全量（§1.3）
         ids = list(mains)
-        for i in range(0, len(mains), _UD_IN_CHUNK):
-            part = mains[i:i + _UD_IN_CHUNK]
+        chunk = 500 if chart_scope else _UD_IN_CHUNK
+        for i in range(0, len(mains), chunk):
+            part = mains[i:i + chunk]
             qm = ",".join("?" * len(part))
             ids += [r[0] for r in con.execute(
                 "SELECT id FROM session WHERE parent_id IN (" + qm + ")", part).fetchall()]
@@ -10271,7 +10363,8 @@ def _ud_scope_frag(ctx, norm, alias="m", with_turn=True):
         ids = ctx.get("projIds") or []
         if ids and len(ids) <= _UD_IN_CHUNK:
             return (" AND " + col + " IN (" + ",".join("?" * len(ids)) + ")", list(ids))
-        return (" AND " + col + " IN " + _UD_PROJ_IN_SQL,
+        project_sql = _UD_CHART_PROJ_IN_SQL if _ud_chart_scope(norm) else _UD_PROJ_IN_SQL
+        return (" AND " + col + " IN " + project_sql,
                 [_SUB_PREFIX_LEN, norm["projectId"], norm["projectId"], norm["anchor"]] * 2)
     return "", []
 
@@ -10285,15 +10378,29 @@ def _ud_window_frag(win):
 def _ud_q_frag(norm):
     r"""q 只匹配 model_id / provider_id 归一名（LIKE + ESCAPE '\'，转义序 =
     先 \→\\ 再 %→\%、_→\_，复用 _tool_like_escape）；不进 message/part 表。
-    model 为精确筛选（大小写不敏感）。"""
+    model 为精确筛选（普通详情保留 SQLite 规则；图表下钻使用与统计卡一致的 Python lower）。"""
     sql, params = "", []
     if norm["q"]:
         pat = "%" + _tool_like_escape(norm["q"]) + "%"
         sql = " AND (m.model_id LIKE ? ESCAPE '\\' OR m.provider_id LIKE ? ESCAPE '\\')"
         params = [pat, pat]
     if norm["model"]:
-        sql += " AND lower(m.model_id)=lower(?)"
-        params.append(norm["model"])
+        sql += " AND zu_chart_model_lower(m.model_id)=?" if norm.get("chartRange") else " AND lower(m.model_id)=lower(?)"
+        params.append(norm["model"].lower() if norm.get("chartRange") else norm["model"])
+    if norm.get("provider"):
+        sql += " AND m.provider_id COLLATE BINARY=?" if norm.get("chartRange") else " AND lower(m.provider_id)=lower(?)"
+        params.append(norm["provider"])
+    if norm.get("agent"):
+        sql += " AND m.agent COLLATE BINARY=?" if norm.get("chartRange") else " AND m.agent=?"
+        params.append(norm["agent"])
+    if norm.get("source"):
+        # "unknown" 命中 NULL 与空串（聚合桶把两者都归 unknown，见 _ud_chart_aggregate
+        # 注释）；其余原值精确绑定。NULL 是历史主请求的原生形态，绝不归并 main_turn。
+        if norm["source"] == "unknown":
+            sql += " AND (m.query_source IS NULL OR m.query_source='')"
+        else:
+            sql += " AND m.query_source=?"
+            params.append(norm["source"])
     return sql, params
 
 
@@ -10376,6 +10483,662 @@ def _ud_merge_costs(groups):
     return round(total, 8), per, fuzzy
 
 
+def _ud_priced_tokens(named_groups):
+    """pricingCoverage exact+fuzzy 集合口径的计价覆盖 token 合计与成本合计（overview
+    costPerMillion 分子/分母；default 兜底档不可靠计价（可能偏差一个数量级，见
+    token_pricing 头注），两侧都不入——review F-R1-04：分子分母必须同一有效集合）。
+    named_groups: (canon_model, provider, total_tokens, inp, out, cache_read, cache_write)；
+    返回 (priced_tokens, priced_cost)——两侧同为 exact+fuzzy 集合、成本分量公式与
+    compute_group_cost 逐项一致（review F-R1-04：分子分母同一有效集合，default 兜底价
+    两侧都不入）。价表缺失 → (0, 0)（费用键整组缺席，不会走到分母）。"""
+    if _pricing is None:
+        return 0, 0.0
+    priced = 0
+    priced_cost = 0.0
+    for model, provider, total, inp, out, cr, cw in named_groups:
+        try:
+            rates, _key, tier = _pricing.lookup_full(model, provider)
+        except Exception:
+            continue
+        if tier in ("exact", "fuzzy"):
+            priced += total or 0
+            bare = max(0.0, float(inp or 0) - float(cr or 0) - float(cw or 0))
+            try:
+                priced_cost += (bare * rates["input"] + float(cr or 0) * rates["cache_read"]
+                                + float(cw or 0) * rates["cache_write"]
+                                + float(out or 0) * rates["output"]) / 1e6
+            except (KeyError, TypeError):
+                pass
+    return priced, round(priced_cost, 8)
+
+
+def _ud_chart_order_safe(costs):
+    """证明非负 float 分组无论先后，原卡 round(sum, 8) 均落在同一结果。"""
+    if not costs or any(not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in costs):
+        return False
+    with localcontext() as context:
+        context.prec = 96
+        values = [Decimal.from_float(float(v)) for v in costs]
+        target = sum((Decimal(str(v)) for v in costs), Decimal(0))
+        exact = sum(values, Decimal(0))
+        # IEEE 754 相邻正数浮点相加的最坏累计误差；额外覆盖次正规数下溢。
+        u = Decimal(2) ** -53
+        count = max(0, len(values) - 1)
+        gamma = count * u / (1 - count * u)
+        err = abs(exact) * gamma + Decimal(2) ** -1074 * count
+        ftarget = float(target)
+        if not math.isfinite(ftarget):
+            return False
+        representation = abs(Decimal.from_float(ftarget) - target)
+        return abs(exact - target) + err + representation < Decimal("0.000000005")
+
+
+def _ud_chart_repeated_round_safe(costs):
+    """证明任意顺序逐组 round(..., 8) 均等于十进制分组费用之和。"""
+    if not costs or any(not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in costs):
+        return False
+    with localcontext() as context:
+        context.prec = 96
+        amounts = [Decimal(str(v)) for v in costs]
+        quantum = Decimal("0.00000001")
+        if any(v / quantum != (v / quantum).to_integral_value() for v in amounts):
+            return False
+        if len(costs) == 1:
+            return round(float(costs[0]), 8) == float(costs[0])
+        target = sum(amounts, Decimal(0))
+        if not math.isfinite(float(target)):
+            return False
+        # 归纳每次结果是精确 10^-8 单位目标的最近 float：加法前的前缀表示误差、
+        # 当前组表示误差和本次相加的 IEEE 754 误差之和须严格小于半个单位。
+        u, tiny = Decimal(2) ** -53, Decimal(2) ** -1074
+        prefix_err = target * u + tiny
+        group_err = max(abs(Decimal.from_float(float(v)) - amount)
+                        for v, amount in zip(costs, amounts))
+        add_err = (target + prefix_err + group_err) * u + tiny
+        return prefix_err + group_err + add_err < quantum / 2
+
+
+def _ud_chart_model_costs(items):
+    """按前端遍历 items 的顺序分模型相加；小写只用于和原卡匹配。"""
+    costs, names = {}, {}
+    for item in items:
+        model, amount = item.get("modelId"), item.get("costEstUsd")
+        if (not isinstance(model, str) or not isinstance(amount, (int, float)) or
+                isinstance(amount, bool) or not math.isfinite(amount) or amount < 0):
+            return None
+        key = model.lower()
+        if key in names and names[key] != model:
+            return None
+        names[key] = model
+        costs[key] = costs.get(key, 0.0) + amount
+        if not math.isfinite(costs[key]):
+            return None
+    return {key: round(amount, 8) for key, amount in costs.items()}
+
+
+def _ud_chart_cost_units(items, original):
+    """校验精确 10^-8 美元单位与原卡总额、逐模型额一致后再附到图表行。"""
+    with localcontext() as context:
+        # 有限 double 的十进制展开最多约 309 位，另留八位用于美元单位。
+        context.prec = 400
+
+        def units(amount):
+            if (not isinstance(amount, (int, float)) or isinstance(amount, bool) or
+                    not math.isfinite(amount) or amount < 0):
+                return None
+            scaled = Decimal(str(amount)) * Decimal(100000000)
+            if scaled != scaled.to_integral_value():
+                return None
+            value = int(scaled)
+            # 单位作为字符串传递，但最终金额仍须能表示为有限 JSON number。
+            return value if len(str(value)) <= 317 else None
+
+        total, per_model, encoded = 0, {}, []
+        for item in items:
+            model = item.get("modelId")
+            value = units(item.get("costEstUsd"))
+            if not isinstance(model, str) or value is None:
+                return False
+            key = model.lower()
+            total += value
+            per_model[key] = per_model.get(key, 0) + value
+            encoded.append(str(value))
+        target = units(original[0])
+        targets = {key: units(value) for key, value in original[1].items()}
+        if target is None or total != target or per_model != targets:
+            return False
+        for item, value in zip(items, encoded):
+            item["costUnits"] = value
+        return True
+
+
+def _ud_chart_cost_adjust(groups, bases, model_names, cost_kind=None):
+    """仅修可严格证明的 8 位舍入尾差；失败返回原因，不修改原卡口径。"""
+    limit = (1 << 53) - 1
+    quantum = Decimal("0.00000001")
+    half = quantum / 2
+    buckets = {}
+    for key, item in groups.items():
+        pair = (key[1], key[2])
+        buckets.setdefault(pair, []).append((key, item))
+    grouped_bases = []
+    for basis in bases:
+        by_pair = {}
+        for (model_key, provider, _partition, _variant), parts in basis.items():
+            by_pair.setdefault((model_key, provider), []).append(parts)
+        grouped_bases.append(by_pair)
+
+    def components(parts):
+        if any(not isinstance(v, int) or isinstance(v, bool) or abs(v) > limit for v in parts):
+            return None
+        inp, out, cr, cw = (max(0, v) for v in parts)
+        return (max(0, inp - cr - cw), out, cr, cw)
+
+    def measure(parts, cost, rates):
+        vec = components(parts)
+        if vec is None or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+            return None
+        exact = sum((Decimal(v) * r for v, r in zip(vec, rates)), Decimal(0)) / Decimal(1000000)
+        rounded = Decimal(str(cost))
+        units = rounded / quantum
+        if abs(rounded - exact) > half or units != units.to_integral_value():
+            return None
+        return vec, int(units), exact / quantum - units
+
+    with localcontext() as context:
+        context.prec = 96
+        canonical_costs = []
+        canonical_models = {}
+        for pair, entries in buckets.items():
+            model, provider = model_names[pair[0]], pair[1]
+            try:
+                price = _pricing.lookup(model, provider)
+                values = [price[k] for k in ("input", "output", "cache_read", "cache_write")]
+                if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0 for v in values):
+                    return "missing_data"
+                rates = [Decimal.from_float(float(v)) for v in values]
+            except Exception:
+                return "missing_data"
+            measured = []
+            bucket_vec = [0, 0, 0, 0]
+            for key, item in entries:
+                parts = [item[k] for k in ("input", "output", "cacheRead", "cacheWrite")]
+                result = measure(parts, item.get("costEstUsd"), rates)
+                if result is None:
+                    return "cost_mismatch"
+                vec, units, remainder = result
+                bucket_vec = [a + b for a, b in zip(bucket_vec, vec)]
+                measured.append([key, item, units, remainder])
+            targets = []
+            for basis_index, basis in enumerate(grouped_bases):
+                basis_vec, target, count = [0, 0, 0, 0], 0, 0
+                for parts in basis.get(pair, ()):
+                    price_group = _ud_group_cost(model, provider, *parts)
+                    if price_group is None:
+                        return "missing_data"
+                    result = measure(parts, price_group.get("total"), rates)
+                    if result is None:
+                        return "cost_mismatch"
+                    vec, units, _ = result
+                    basis_vec = [a + b for a, b in zip(basis_vec, vec)]
+                    target += units
+                    count += 1
+                    if cost_kind in ("today", "all_projects") and basis_index == len(grouped_bases) - 1:
+                        canonical_costs.append(price_group["total"])
+                        canonical_models.setdefault(pair[0], []).append(price_group["total"])
+                if count == 0 or basis_vec != bucket_vec:
+                    return "cost_mismatch"
+                targets.append((target, count))
+            if not targets or any(target != targets[0][0] for target, _ in targets):
+                return "cost_mismatch"
+            delta = targets[0][0] - sum(row[2] for row in measured)
+            if 2 * abs(delta) > len(measured) + min(count for _, count in targets):
+                return "cost_mismatch"
+            if delta:
+                # 优先修正低估/高估最多的桶；相同余数以桶起点、模型、供应商、Agent 排序。
+                measured.sort(key=lambda row: ((-row[3] if delta > 0 else row[3]), row[0]))
+                eligible = [row for row in measured if row[2] + row[3] > 0] if delta > 0 else measured
+                while delta and eligible:
+                    pending = []
+                    for row in eligible:
+                        if not delta:
+                            break
+                        if delta > 0:
+                            row[2] += 1
+                            delta -= 1
+                        elif row[2] > 0:
+                            row[2] -= 1
+                            delta += 1
+                        if delta > 0 or row[2] > 0:
+                            pending.append(row)
+                    eligible = pending
+                if delta:
+                    return "cost_mismatch"
+            for _key, item, units, _remainder in measured:
+                item["costEstUsd"] = float(Decimal(units) * quantum)
+        if canonical_costs and not _ud_chart_order_safe(canonical_costs):
+            return "cost_mismatch"
+        if canonical_models:
+            model_costs = _ud_chart_model_costs([groups[key] for key in sorted(groups)])
+            if model_costs is None or model_costs.keys() != canonical_models.keys():
+                return "cost_mismatch"
+            for key, costs in canonical_models.items():
+                # 原卡的 merge_model_costs 不把空模型名计入 per_model。
+                if key:
+                    if not _ud_chart_repeated_round_safe(costs):
+                        return "cost_mismatch"
+                    expected = float(sum((Decimal(str(v)) for v in costs), Decimal(0)))
+                else:
+                    expected = 0.0
+                if model_costs[key] != expected:
+                    return "cost_mismatch"
+    return None
+
+
+class _UdChartBoundaryUnavailable(Exception):
+    """系统无法可靠求出图表桶的本地时间边界。"""
+
+
+def _ud_chart_time_range(ts, bucket):
+    """查找可表示的本地时间桶；触及纪元时明确返回截断标记。"""
+    if (not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts <= 0 or
+            ts >= _UD_MS_MAX or not math.isfinite(ts)):
+        raise _UdChartBoundaryUnavailable()
+
+    def time_key(sec):
+        # Windows CRT 可能拒绝负秒，详情请求也不能表达 _UD_MS_MAX 及以上的边界。
+        if sec < 0 or sec * 1000 >= _UD_MS_MAX:
+            return None
+        try:
+            local = time.localtime(sec)
+        except (OSError, OverflowError, ValueError):
+            return None
+        day = (local.tm_year, local.tm_mon, local.tm_mday)
+        return day + (local.tm_hour, local.tm_isdst) if bucket == "hour" else day
+
+    second = int(ts // 1000)
+    key = time_key(second)
+    if key is None:
+        raise _UdChartBoundaryUnavailable()
+    # 二分实际墙钟边界，保留重复小时及半小时跳变；绝不探测纪元之前。
+    span = 7200 if bucket == "hour" else 172800
+    lo, hi = max(0, second - span), second
+    left_key = time_key(lo)
+    if left_key is None:
+        raise _UdChartBoundaryUnavailable()
+    clipped = left_key == key and lo == 0
+    if left_key == key and not clipped:
+        raise _UdChartBoundaryUnavailable()
+    if clipped:
+        start = 0
+    else:
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            if time_key(mid) == key:
+                hi = mid
+            else:
+                lo = mid
+        start = hi * 1000
+    lo, hi = second, min(second + span, (_UD_MS_MAX - 1) // 1000)
+    if hi <= lo or time_key(hi) == key:
+        raise _UdChartBoundaryUnavailable()
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if time_key(mid) == key:
+            lo = mid
+        else:
+            hi = mid
+    # 平台若在找到下一个实际桶之前就拒绝转换，不能把上限冒充桶终点。
+    if time_key(hi) is None:
+        raise _UdChartBoundaryUnavailable()
+    return (start, hi * 1000, clipped)
+
+
+def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, cost_status=None,
+                        cost_kind=None, project_chunks=None, child_turn=False):
+    """按时间、模型、供应商、Agent、query_source（NULL/空 → "unknown" 桶）合并
+    真实请求；不丢弃超限组。
+
+    返回 None 表示超限。输出保留可加的分子和分母，供不同维度再次合并，
+    不先平均速度或首字延迟。费用按每个桶中的模型/供应商组统一估算；
+    每行带 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立
+    已知标志（组内 NULL/非数值行计数=0 才 known，不复用 tokensKnown 等）。
+    """
+    groups = {}
+    model_names = {}
+    # 不同卡的原费用分组并不完全相同：会话/轮按原始模型与供应商，项目另按
+    # 500 会话分片，今日兼容原始分组与增量 lower 分组，全部项目按 lower 分组。
+    basis_kinds = (["raw", "canonical"] if cost_kind == "today" else
+                   ["raw"] if cost_kind in ("turn", "session") else
+                   ["project"] if cost_kind == "project" else ["canonical"])
+    bases = [{} for _ in basis_kinds]
+    basis_capped = False
+    buckets = set()
+    # 按实际本地日/小时缓存；不能用固定 24 小时推导夏令时变更日。
+    ranges = []
+
+    def time_range(ts):
+        for lo, hi, clipped in ranges:
+            if lo <= ts < hi:
+                return lo, hi, clipped
+        result = _ud_chart_time_range(ts, bucket)
+        ranges.append(result)
+        return result
+
+    for row in rows:
+        ts = row.get("completed_at")
+        if not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts <= 0:
+            continue
+        if ts >= _UD_MS_MAX or not math.isfinite(ts):
+            raise _UdChartBoundaryUnavailable()
+        start, end, clipped = time_range(ts)
+        buckets.add(start)
+        if len(buckets) > 366:
+            return None
+        raw_model = row.get("model_id")
+        raw_provider = row.get("provider_id")
+        model = raw_model or ""
+        model_key = model.lower()
+        model_names[model_key] = _canon_model_name(model_names.get(model_key), model)
+        provider = raw_provider or ""
+        agent = row.get("agent") or ""
+        source = row.get("query_source")
+        # NULL/空 query_source 是历史主请求的原生形态 → "unknown" 未知桶；
+        # 绝不归并 main_turn（历史归属迁移未授权），其余原值保留。
+        source_key = source if isinstance(source, str) and source else "unknown"
+        key = (start, model_key, provider, agent, source_key)
+        if key not in groups:
+            if len(groups) >= max_groups:
+                return None
+            groups[key] = {"bucketStartMs": start, "bucketEndMs": end,
+                           "bucketClipped": clipped, "bucketDrillable": not clipped,
+                           "modelId": model, "modelKey": model_key,
+                           "providerId": provider, "agent": agent,
+                           "sourceKey": source_key, "requests": 0,
+                           "total": 0, "input": 0, "output": 0, "cacheRead": 0,
+                           "cacheWrite": 0, "ratedOutput": 0, "ratedGenMs": 0,
+                           "ttftSumMs": 0, "ttftSamples": 0, "tokensKnown": True,
+                           "cacheKnown": True, "costKnown": True,
+                           "inputMissing": 0, "cacheReadMissing": 0,
+                           "cacheWriteMissing": 0, "reasoningMissing": 0}
+        item = groups[key]
+        item["requests"] += 1
+        for field, column in (("total", "computed_total_tokens"), ("input", "input_tokens"),
+                              ("output", "output_tokens"), ("cacheRead", "cache_read_input_tokens"),
+                              ("cacheWrite", "cache_creation_input_tokens")):
+            value = row.get(column)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                item[field] += value
+                if field != "total" and (not isinstance(value, int) or abs(value) > (1 << 53) - 1):
+                    item["costKnown"] = False
+            elif field == "total":
+                item["tokensKnown"] = False
+            elif field == "cacheRead":
+                item["cacheKnown"] = False
+                item["costKnown"] = False
+                item["cacheReadMissing"] += 1
+            else:
+                item["costKnown"] = False
+                if field == "input":
+                    item["cacheKnown"] = False
+                    item["inputMissing"] += 1
+                elif field == "cacheWrite":
+                    item["cacheWriteMissing"] += 1
+        # reasoning 的已知语义 = 该行 reasoning_tokens IS NOT NULL（0 是已知）；
+        # 病态类型（非数值）与上方同口径计为缺失。
+        rv = row.get("reasoning_tokens")
+        if not (isinstance(rv, (int, float)) and not isinstance(rv, bool) and math.isfinite(rv)):
+            item["reasoningMissing"] += 1
+        if not basis_capped:
+            for basis, kind in zip(bases, basis_kinds):
+                partition = None
+                if kind == "project":
+                    partition = (project_chunks or {}).get(row.get("session_id"))
+                    if partition is None:
+                        basis_capped = True
+                        break
+                # 原卡 SQL 的原始分组区分 NULL 与空字符串，即使计价查询均按空串。
+                variant = (model, raw_model is None, raw_provider is None) if kind in ("raw", "project") else model_key
+                bkey = (model_key, provider, partition, variant)
+                if bkey not in basis:
+                    if len(basis) >= max_groups:
+                        basis_capped = True
+                        break
+                    basis[bkey] = [0, 0, 0, 0]
+                acc = basis[bkey]
+                for idx, column in enumerate(("input_tokens", "output_tokens",
+                                              "cache_read_input_tokens", "cache_creation_input_tokens")):
+                    v = row.get(column)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                        acc[idx] += v
+        ttft = row.get("time_to_first_token_ms")
+        if (ttft_all or source in (None, "main_turn")) and isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(ttft) and ttft > 0:
+            item["ttftSumMs"] += ttft
+            item["ttftSamples"] += 1
+        rate_source = source is None or (source in ("subagent", "workflow_child") if child_turn else source == "main_turn")
+        if rate_source:
+            rate = _ud_row_rate(row, covers)
+            if rate["rated"]:
+                item["ratedOutput"] += rate["output"]
+                item["ratedGenMs"] += rate["genMs"]
+    items = []
+    cost_reason = "cost_mismatch" if basis_capped else None
+    for key in sorted(groups):
+        item = groups[key]
+        item["modelId"] = model_names[key[1]]
+        # 每字段独立已知标志按本组缺失计数产出（缺失计数=0 才 known），
+        # 不得被任何跨组聚合 SUM 抹平；内部计数键不随 frame 外发。
+        item["inputKnown"] = item.pop("inputMissing") == 0
+        item["cacheReadKnown"] = item.pop("cacheReadMissing") == 0
+        item["cacheWriteKnown"] = item.pop("cacheWriteMissing") == 0
+        item["reasoningKnown"] = item.pop("reasoningMissing") == 0
+        cost = (_ud_group_cost(item["modelId"], item["providerId"], item["input"],
+                               item["output"], item["cacheRead"], item["cacheWrite"])
+                if item["costKnown"] else None)
+        if cost is not None:
+            item["costEstUsd"] = cost["total"]
+            item["tier"] = cost["tier"]
+        else:
+            cost_reason = "missing_data"
+        items.append(item)
+    if cost_reason is None:
+        cost_reason = _ud_chart_cost_adjust(groups, bases, model_names, cost_kind=cost_kind)
+    if cost_reason is not None:
+        for item in items:
+            item.pop("costEstUsd", None)
+            item.pop("tier", None)
+    if cost_status is not None:
+        cost_status.update({"costAvailable": cost_reason is None, "costReason": cost_reason})
+    return items
+
+
+def _ud_chart_card_cost(con, norm, ctx, win):
+    """复算原卡总额及每模型 float 累加；显式限缩窗口时不冒充原卡。"""
+    if _pricing is None or norm["fromMs"] is not None or norm["toMs"] is not None:
+        return None
+    kind = ctx["kind"]
+
+    def from_models(result):
+        models, total = result
+        if models is None or total is None:
+            return None
+        per = {}
+        for item in models:
+            model, cost = item.get("model"), item.get("cost_usd")
+            if not isinstance(model, str) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
+                return None
+            key = model.lower()
+            if key in per:
+                return None
+            per[key] = cost
+        return total, per
+
+    def from_groups(groups, names):
+        total, per = _pricing.merge_model_costs(groups)
+        # 空模型名在原卡模型明细中展示 0，而总额仍包含该组。
+        return total, {key: per.get(name, 0.0) for key, name in names.items()}
+
+    try:
+        if kind == "turn":
+            return from_models(_scope_models_cost(con, "session_id=? and turn_id=?",
+                                                (norm["sessionId"], ctx["turnId"])))
+        if kind == "session":
+            return from_models(_session_models_cost(con, norm["sessionId"]))
+        if kind == "today":
+            day_end = _ud_chart_time_range(win[1], "day")[1]
+            return from_models(_scope_models_cost(con, "completed_at between ? and ?", (win[0], day_end)))
+        if kind == "project":
+            raw_groups, names = [], {}
+            ids = ctx["projIds"]
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                qm = ",".join("?" * len(part))
+                for r in con.execute(
+                    "SELECT m.model_id, m.provider_id, count(*),"
+                    " coalesce(sum(m.computed_total_tokens),0), coalesce(sum(m.input_tokens),0),"
+                    " coalesce(sum(m.output_tokens),0), coalesce(sum(m.cache_read_input_tokens),0),"
+                    " coalesce(sum(m.cache_creation_input_tokens),0) FROM model_usage m"
+                    " WHERE m.status='completed' AND m.session_id IN (" + qm + ")"
+                    " GROUP BY m.model_id, m.provider_id", part):
+                    model = r[0] or ""
+                    names[model.lower()] = _canon_model_name(names.get(model.lower()), model)
+                    raw_groups.append((model, r[1] or "", r[4], r[5], r[6], r[7]))
+            groups = [(names[model.lower()], provider, inp, out, cr, cw)
+                      for model, provider, inp, out, cr, cw in raw_groups]
+            return from_groups(groups, names)
+        if kind == "all_projects":
+            names, groups = {}, {}
+            for r in con.execute(
+                "SELECT session_id, model_id, provider_id, count(*),"
+                " coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),"
+                " coalesce(sum(cache_read_input_tokens),0), coalesce(sum(cache_creation_input_tokens),0),"
+                " coalesce(sum(computed_total_tokens),0) FROM model_usage WHERE status='completed'"
+                " GROUP BY session_id, model_id, provider_id"):
+                model, provider = r[1] or "", r[2] or ""
+                key = model.lower()
+                names[key] = _canon_model_name(names.get(key), model)
+                acc = groups.setdefault((key, provider), [0, 0, 0, 0])
+                for i in range(4):
+                    acc[i] += r[4 + i]
+            cost_groups = [(names[model], provider, *parts) for (model, provider), parts in groups.items()]
+            return from_groups(cost_groups, names) if groups else None
+    except Exception:
+        return None
+    return None
+
+
+def _ud_view_chart(con, norm, ctx, win, cur, warnings):
+    """四卡图表查询：全范围有界取样，超过任一上限则不返回残缺排行。"""
+    wf, wp = _ud_window_frag(win)
+    sf, sp = _ud_scope_frag(ctx, norm)
+    # 原卡完整范围还可能包含无法落桶的已完成行。只做存在性检查，发现首行即停；
+    # 本日卡的原窗口本就排除其他日期，不能将缺失时间或昨日计入今日缺失。
+    if ctx["kind"] == "today":
+        try:
+            day_end = _ud_chart_time_range(win[1], "day")[1]
+        except _UdChartBoundaryUnavailable:
+            return {"error": "scope_unsupported"}
+        if win[0] == 0:
+            # 负时间可能落在今日的纪元前部分；Windows 上无法可靠判断归属。
+            if con.execute("SELECT 1 FROM model_usage m WHERE m.status='completed'" + sf +
+                           " AND m.completed_at<0 LIMIT 1", sp).fetchone() is not None:
+                return {"error": "scope_unsupported"}
+            bad_time = "(m.completed_at=0 OR (m.completed_at>=? AND m.completed_at<=?))"
+        else:
+            bad_time = "m.completed_at>=? AND m.completed_at<=?"
+        bad_params = [win[1], day_end]
+    else:
+        bad_time = ("(m.completed_at IS NULL OR typeof(m.completed_at) NOT IN ('integer','real')"
+                    " OR m.completed_at<=0 OR m.completed_at>=?)")
+        bad_params = [win[1]]
+    incomplete = con.execute("SELECT 1 FROM model_usage m WHERE m.status='completed'" + sf +
+                             " AND " + bad_time + " LIMIT 1", sp + bad_params).fetchone() is not None
+    where = "m.status='completed'" + wf + sf
+    params = wp + sp
+    cols = _tool_usage_columns(con, "model_usage")
+    agent_col = "m.agent" if "agent" in cols else "NULL"
+    sql = ("SELECT m.session_id, m.model_id, m.provider_id, " + agent_col + " AS agent, m.query_source,"
+           " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms,"
+           " m.input_tokens, m.output_tokens, m.reasoning_tokens, m.computed_total_tokens,"
+           " m.cache_read_input_tokens, m.cache_creation_input_tokens"
+           " FROM model_usage m WHERE " + where + " LIMIT ?")
+    query_params = params + [_UD_CHART_MAX_ROWS + 1]
+    _ud_probe_fullscan(con, sql, query_params, warnings)
+    cursor = con.execute(sql, query_params)
+    names = [col[0] for col in cursor.description]
+    info = {"count": 0, "first": None, "last": None}
+
+    class ChartLimitExceeded(Exception):
+        pass
+
+    def stream():
+        for raw in cursor:
+            info["count"] += 1
+            if info["count"] > _UD_CHART_MAX_ROWS:
+                raise ChartLimitExceeded()
+            row = dict(zip(names, raw))
+            ts = row.get("completed_at")
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0:
+                info["first"] = ts if info["first"] is None else min(info["first"], ts)
+                info["last"] = ts if info["last"] is None else max(info["last"], ts)
+            yield row
+
+    bucket = "hour" if ctx["kind"] in ("turn", "today") else "day"
+    covers = _provider_first_token_cover_rules(con, use_cache=False)
+    cost_status = {}
+    child_turn = False
+    if ctx["kind"] == "turn":
+        sid = norm["sessionId"]
+        child_turn = sid.startswith(("sess_subagent_", "sess_dwf-"))
+        if not child_turn and "parent_id" in _tool_usage_columns(con, "session"):
+            srow = con.execute("SELECT parent_id FROM session WHERE id=?", (sid,)).fetchone()
+            child_turn = bool(srow and srow[0])
+    project_chunks = ({sid: i // 500 for i, sid in enumerate(ctx["projIds"])}
+                      if ctx["kind"] == "project" else None)
+    try:
+        items = _ud_chart_aggregate(stream(), covers, bucket, ttft_all=ctx["kind"] in ("project", "all_projects"),
+                                    cost_status=cost_status, cost_kind=ctx["kind"], project_chunks=project_chunks,
+                                    child_turn=child_turn)
+    except ChartLimitExceeded:
+        return {"error": "sample_capped", "meta": {"candidateRows": info["count"]}}
+    except _UdChartBoundaryUnavailable:
+        return {"error": "scope_unsupported", "meta": {"candidateRows": info["count"]}}
+    if items is None:
+        return {"error": "sample_capped", "meta": {"candidateRows": info["count"]}}
+    if incomplete:
+        warnings.append("partial_sessions")
+        cost_status.update({"costAvailable": False, "costReason": "missing_data"})
+        for item in items:
+            item.pop("costEstUsd", None)
+            item.pop("tier", None)
+    elif items and cost_status.get("costAvailable"):
+        original = _ud_chart_card_cost(con, norm, ctx, win)
+        model_costs = _ud_chart_model_costs(items)
+        if (original is None or model_costs is None or
+                round(sum(item["costEstUsd"] for item in items), 8) != original[0] or
+                model_costs != original[1] or not _ud_chart_cost_units(items, original)):
+            cost_status.update({"costAvailable": False, "costReason": "cost_mismatch"})
+            for item in items:
+                item.pop("costEstUsd", None)
+                item.pop("costUnits", None)
+                item.pop("tier", None)
+    if not items:
+        return {"items": [], "status": "partial" if incomplete else "empty", "totalCount": None,
+                "meta": {"bucket": bucket, "agentAvailable": "agent" in cols,
+                         "trafficAvailable": False, "failuresAvailable": False,
+                         "candidateRows": info["count"], "windowStartMs": win[0],
+                         "windowEndMs": win[1], **cost_status}}
+    if any(item.get("tier") not in (None, "exact") for item in items):
+        warnings.append("cost_fuzzy")
+    rng = (info["first"], info["last"])
+    return {"items": items, "totalCount": None, "dataRange": rng,
+            "coverage": {"firstMs": rng[0], "lastMs": rng[1]},
+            "meta": {"bucket": bucket, "agentAvailable": "agent" in cols,
+                     "trafficAvailable": False, "failuresAvailable": False,
+                     "candidateRows": info["count"], "windowStartMs": win[0],
+                     "windowEndMs": win[1], **cost_status}}
+
+
 def _ud_page_range(rows, first_col, last_col):
     """页内行的实际覆盖窗（rows min/max），空页返回 (0, 0)。"""
     lo = hi = None
@@ -10421,10 +11184,11 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
     if ctx["kind"] == "project" and norm["projectId"] and win is not None:
         # 修订 v2 §3 partial_sessions：同 project_id 但在「主会话+直系一层」集合外
         # （跨代孙会话/目录碰撞排除）存在完成行 → 数据完整性注记。
+        project_sql = _UD_CHART_PROJ_IN_SQL if _ud_chart_scope(norm) else _UD_PROJ_IN_SQL
         excl = con.execute(
             "SELECT count(*) FROM model_usage m JOIN session ps ON ps.id=m.session_id"
             " WHERE m.status='completed'" + wf + " AND ps.project_id=?"
-            " AND m.session_id NOT IN " + _UD_PROJ_IN_SQL,
+            " AND m.session_id NOT IN " + project_sql,
             wp + [norm["projectId"], _SUB_PREFIX_LEN, norm["projectId"], norm["projectId"],
                   norm["anchor"], _SUB_PREFIX_LEN, norm["projectId"], norm["projectId"],
                   norm["anchor"]]).fetchone()
@@ -10447,10 +11211,12 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         "SELECT m.model_id, m.provider_id,"
         " coalesce(sum(m.input_tokens),0) AS input, coalesce(sum(m.output_tokens),0) AS output,"
         " coalesce(sum(m.cache_read_input_tokens),0) AS cache_read,"
-        " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write"
+        " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write,"
+        " coalesce(sum(m.computed_total_tokens),0) AS total"
         " FROM model_usage m WHERE " + where + " GROUP BY m.model_id, m.provider_id"), params)
     canon = {}
     cost_groups = []
+    pricing_totals = []
     for g in groups:
         raw = g["model_id"] or ""
         key = raw.lower()
@@ -10458,9 +11224,12 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         canon[key] = name
         cost_groups.append((name, g["provider_id"] or "", g["input"], g["output"],
                             g["cache_read"], g["cache_write"]))
+        pricing_totals.append((name, g["provider_id"] or "", g.get("total"),
+                               g["input"], g["output"], g["cache_read"], g["cache_write"]))
     merged = _ud_merge_costs(cost_groups)
     if merged and merged[2]:
         warnings.append("cost_fuzzy")
+    priced_tokens, priced_cost = _ud_priced_tokens(pricing_totals)
     item = {"requests": a["requests"], "input": a["input"], "output": a["output"],
             "total": a["total"]}
     bare = a["input"] - a["cache_read"] - a["cache_write"]
@@ -10476,6 +11245,11 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         item["cacheRead"] = a["cache_read"]
     if a["cache_write"] > 0:
         item["cacheWrite"] = a["cache_write"]
+    # A3 扩展区：比率/均值只在有效分母（及约束）成立时给键，绝不把缺失伪造为 0
+    if a["input"] > 0:   # 同集合分子分母；分母 0 省键不显 0
+        item["cacheHit"] = round(a["cache_read"] / a["input"], 4)
+    if a["reasoning"] > 0 and a["output"] > 0 and a["reasoning"] <= a["output"]:
+        item["reasoningShare"] = round(a["reasoning"] / a["output"], 4)
     if a["dur_n"]:
         item["averageDurationMs"] = int(round(a["dur_pos"] / a["dur_n"]))
     if a["ttft_n"]:
@@ -10486,11 +11260,24 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         item["unratedRequests"] = len(rate_rows) - rated_n
         if total_output > 0:
             item["rateCoverage"] = round(rated_out / total_output, 4)
+    if math.isfinite(a["total"]):   # requests>0 已由顶部早退保证
+        item["avgTokensPerRequest"] = int(round(a["total"] / a["requests"]))
+    if math.isfinite(a["input"]):
+        item["avgInputPerRequest"] = int(round(a["input"] / a["requests"]))
+    if math.isfinite(a["output"]):
+        item["avgOutputPerRequest"] = int(round(a["output"] / a["requests"]))
     if ctx["kind"] != "turn":
         item["sessions"] = a["sessions"]   # turn scope 无会话数格（center 规格 §3.1）
     item["turns"] = a["turns"]
     if merged:
         item["costEstUsd"] = merged[0]   # 0 是有效值；价表缺失时整组省略
+        # A3 扩展区·费用组：沿用 _pricing 可用即开的既有门控（费用关全链路不出键）
+        if math.isfinite(merged[0]):
+            item["costPerRequest"] = round(merged[0] / a["requests"], 8)
+            if priced_tokens > 0 and priced_cost > 0:
+                # 分子=exact+fuzzy 组成本合计（与分母同集合）；default 兜底价成本不入
+                # （可能偏差一个数量级），覆盖不全时此键是「已计价集合的每百万单价」
+                item["costPerMillion"] = round(priced_cost / priced_tokens * 1e6, 4)
     # P4 §3.2：每轮平均费（SQL 预算 6→7，DEC-13⑤；轮身份=(session_id, coalesce(turn_id,''))）
     turn_meta = _ud_turn_costs(con, where, params, warnings, known_turns=a["turns"])
     coverage = {"firstMs": a["first_ms"] or 0, "lastMs": a["last_ms"] or 0}
@@ -10503,6 +11290,10 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
     """请求页（修订 v2 §5）：1 条数据 SQL（keyset LIMIT ?+1）+ covers 探测 +
     §4.4 例外 COUNT（turn/session/today 首页，扫描有界 LIMIT 10001）。
     turn scope 谓词 turn_id=? 不限 query_source，行带 querySource。"""
+    cols = _tool_usage_columns(con, "model_usage")
+    if norm.get("agent") and "agent" not in cols:
+        return {"error": "scope_unsupported"}
+    agent_col = "m.agent" if "agent" in cols else "NULL"
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     qf, qp = _ud_q_frag(norm)
@@ -10520,6 +11311,7 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
     order = ("m.completed_at DESC, m.id DESC" if norm["sort"] == "time_desc"
              else "coalesce(m.computed_total_tokens,0) DESC, m.id DESC")
     sql = ("SELECT m.id, m.session_id, m.turn_id, m.query_source, m.provider_id, m.model_id,"
+           " " + agent_col + " AS agent,"
            " m.started_at, m.first_token_at, m.completed_at, m.duration_ms,"
            " m.time_to_first_token_ms, m.input_tokens, m.output_tokens, m.reasoning_tokens,"
            " m.cache_creation_input_tokens, m.cache_read_input_tokens, m.computed_total_tokens"
@@ -10540,6 +11332,8 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
             item["modelId"] = r["model_id"]
         if r["provider_id"]:
             item["providerId"] = r["provider_id"]
+        if r["agent"]:   # 列缺失/NULL/空串省键（agent 为条件探测列）
+            item["agent"] = r["agent"]
         if r["query_source"]:
             item["querySource"] = r["query_source"]
         if r["turn_id"]:
@@ -11127,10 +11921,11 @@ _UD_HANDLERS = {
     "projects": _ud_view_projects,
     "cost": _ud_view_cost,
     "turns": _ud_view_turns,
+    "chart": _ud_view_chart,
 }
 
 
-def _ud_query(con, req):
+def _ud_query_inner(con, req):
     """宿主门之后的完整查询路径（tests 可注入计数包装连接）。恒返回契约 dict：
     游标结构校验（bad_request）→ 作用域解析（scope_unknown/db_missing）→ 解析后
     窗口推导 → 指纹校验（cursor_stale）→ 视图分发；warnings 按「数据完整性 →
@@ -11139,6 +11934,15 @@ def _ud_query(con, req):
     view = norm["view"] if norm else _ud_guess_view(req)
     if err:
         return _ud_envelope(_ud_bad_req_norm(req), view, reason="bad_request")
+    # 图表下钻必须与快照的 Python Unicode lower 相同；SQLite 内建 lower 只覆盖 ASCII。
+    # 查询连接为一次性只读连接，函数只注册在该连接；注册失败时拒绝而非退回错口径。
+    chart_scope = _ud_chart_scope(norm)
+    if chart_scope and (norm.get("model") or norm["kind"] == "project"):
+        try:
+            con.create_function("zu_chart_model_lower", 1, lambda s: s.lower() if isinstance(s, str) else None)
+            con.create_function("zu_chart_path_key", 1, lambda s: _norm_path_key(s) if isinstance(s, str) else "")
+        except (AttributeError, sqlite3.Error):
+            return _ud_envelope(norm, view, reason="scope_unsupported")
     warnings = []
     cur = None
     end_pin = None
@@ -11146,15 +11950,22 @@ def _ud_query(con, req):
         cur, cerr = _ud_parse_cursor(norm["cursor"])
         if cerr:
             return _ud_envelope(norm, view, reason=cerr)
+        if norm.get("chartTurnId") and cur["turnId"] != norm["chartTurnId"]:
+            return _ud_envelope(norm, view, reason="cursor_stale")
         end_pin = cur["endMs"]
     now_ms = int(time.time() * 1000)
-    ctx, rerr = _ud_resolve(con, norm, cur["turnId"] if cur else None, now_ms)
+    if norm["view"] == "chart" and not _ud_is_valid_ms(now_ms):
+        return _ud_envelope(norm, view, reason="scope_unsupported", meta={"chartTimeUnavailable": True})
+    ctx, rerr = _ud_resolve(con, norm, cur["turnId"] if cur else norm.get("chartTurnId"), now_ms)
     if rerr:
         return _ud_envelope(norm, view, reason=rerr)
     if ctx["turnFallback"]:
         warnings.append("turn_fallback")   # turn_usage 无行（进行中轮）→ 回退口径，retries/tool 不冒充真 0
-    win = _ud_window(norm, end_pin, warnings, now_ms)
-    if norm["kind"] not in ("turn", "session") and win[1] <= win[0]:
+    try:
+        win = _ud_window(norm, end_pin, warnings, now_ms)
+    except _UdChartBoundaryUnavailable:
+        return _ud_envelope(norm, view, reason="scope_unsupported")
+    if win[1] <= win[0]:
         # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
         # 不回空集冒充「无数据」。
         return _ud_envelope(norm, view, reason="bad_request")
@@ -11180,6 +11991,22 @@ def _ud_query(con, req):
                         meta=meta, next_cursor=out.get("nextCursor"),
                         total_count=out.get("totalCount"),
                         data_range=out.get("dataRange"), coverage=out.get("coverage"))
+
+
+def _ud_query(con, req):
+    """图表与原卡计价在同一 SQLite 只读快照核对；调用者已有事务时不结束它。"""
+    norm, err = _ud_parse(req)
+    if err or norm["view"] != "chart":
+        return _ud_query_inner(con, req)
+    started = False
+    try:
+        if not con.in_transaction:
+            con.execute("BEGIN")
+            started = True
+        return _ud_query_inner(con, req)
+    finally:
+        if started:
+            con.rollback()
 
 
 def _ud_json_inner(req):
@@ -11450,11 +12277,131 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
             "totalCount": None}
 
 
+def _ud_local_day_key(ms):
+    """毫秒时刻 → 本地日 "YYYY-MM-DD"（time.localtime 与 _ud_chart_time_range 同源；
+    DST 由平台 C 库承载，跨 DST 的本地日去重/排序天然正确）。不可表达时刻返回 None。"""
+    if not isinstance(ms, (int, float)) or isinstance(ms, bool) or ms < 0 or not math.isfinite(ms):
+        return None
+    try:
+        local = time.localtime(ms / 1000.0)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return "%04d-%02d-%02d" % (local.tm_year, local.tm_mon, local.tm_mday)
+
+
+def _ud_interval_stats(rows, candidate):
+    """A4 条件指标·区间并集与并发（specs/stat-inspector-3.md §6）：同完成请求集合的
+    合法 [started_at, completed_at) 毫秒区间（started<completed 才有效，无效剔除并
+    计数 invalidIntervals）。并集/跨度扫线合并；峰值并发扫线为「同刻结束先于开始」
+    的半开语义（[0,10)+[10,20) 峰值 1）；gapMs=span−active（并集⊆[min start,max end)，
+    span≥active 恒成立，无负值）。区间数超 _UD_INTERVAL_CAP 只对前 _UD_INTERVAL_CAP
+    条计算 → intervalsTruncated（超限明示）。仅 percentiles 视图显式调用（零默认查询）。"""
+    intervals = []
+    invalid = 0
+    for r in rows:
+        s = r.get("started_at")
+        e = r.get("completed_at")
+        if (not isinstance(s, (int, float)) or isinstance(s, bool) or
+                not isinstance(e, (int, float)) or isinstance(e, bool) or s >= e):
+            invalid += 1
+            continue
+        intervals.append((s, e))
+    truncated = len(intervals) > _UD_INTERVAL_CAP
+    if truncated:
+        intervals = intervals[:_UD_INTERVAL_CAP]   # 行集无 ORDER BY，按取回序取前段
+    out = {"intervalCount": len(intervals)}
+    if invalid:
+        out["invalidIntervals"] = invalid
+    if candidate > 0:
+        out["coverageIntervals"] = round(len(intervals) / candidate, 4)
+    if truncated:
+        out["intervalsTruncated"] = True
+    if not intervals:
+        return out
+    intervals.sort()
+    sum_ms = 0
+    active = 0
+    cs = ce = None
+    events = []
+    for s, e in intervals:
+        sum_ms += e - s
+        events.append((s, 1))
+        events.append((e, -1))
+        if cs is None:
+            cs, ce = s, e
+        elif s <= ce:   # 重叠或相邻（半开区间首尾相接无隙）并入当前合并段
+            if e > ce:
+                ce = e
+        else:
+            active += ce - cs
+            cs, ce = s, e
+    active += ce - cs
+    span = intervals[-1][1] - intervals[0][0]
+    events.sort()   # (t,-1) < (t,+1)：同刻先减后加，半开边界不虚增峰值
+    peak = cur = 0
+    for _t, d in events:
+        cur += d
+        if cur > peak:
+            peak = cur
+    out["sumIntervalsMs"] = sum_ms
+    out["activeMs"] = active
+    out["spanMs"] = span
+    out["gapMs"] = span - active
+    out["meanConcurrency"] = round(sum_ms / active, 4)   # 有效区间非空 → active>0
+    out["peakConcurrency"] = peak
+    return out
+
+
+def _ud_calendar_stats(rows, now_ms):
+    """A4 条件指标·日历统计（specs/stat-inspector-3.md §7 长期分析有界条款）：数据
+    首日到最后数据日按本地日去重（含 DST；_ud_local_day_key）。activeDayAvg=
+    totalTokens/activeDays；calendarDayAvg 分母=完整日历日数（今天未过完不计入分母，
+    今天已完成量单列 partialTodayTokens），完整日数超 _UD_CALENDAR_DAY_CAP 时分母截到
+    帽值并明示 calendarTruncated。peakDay=total 最大的本地日（并列取最早），只表征
+    范围内数据、不标全量（coverage 语义已有）。仅 percentiles 视图显式调用。"""
+    per_day = {}
+    for r in rows:
+        day = _ud_local_day_key(r.get("completed_at"))
+        if day is not None:
+            per_day[day] = per_day.get(day, 0) + (r.get("computed_total_tokens") or 0)
+    if not per_day:
+        return {}
+    days = sorted(per_day)   # "YYYY-MM-DD" 字典序=时间序
+    total = sum(per_day.values())
+    out = {"activeDays": len(days), "totalTokens": int(total),
+           "activeDayAvg": int(round(total / len(days)))}
+    today = _ud_local_day_key(now_ms)
+    if today is not None and today in per_day:
+        out["partialTodayTokens"] = int(per_day[today])
+    # 完整日历日：数据首日 → 最后一个「今天之前」的数据日（今天未过完不计入分母；
+    # naive datetime 差=纯日历日数，不受 DST 影响）。
+    complete = [d for d in days if today is None or d < today]
+    if complete:
+        first_d = datetime.strptime(complete[0], "%Y-%m-%d")
+        last_d = datetime.strptime(complete[-1], "%Y-%m-%d")
+        n_complete = (last_d - first_d).days + 1
+        if n_complete > _UD_CALENDAR_DAY_CAP:
+            n_complete = _UD_CALENDAR_DAY_CAP
+            out["calendarTruncated"] = True
+        out["calendarDayAvg"] = int(round(total / n_complete))
+    peak_day = None
+    peak_total = None
+    for day in days:   # 并列取最早（严格大于才替换）
+        t = per_day[day]
+        if peak_total is None or t > peak_total:
+            peak_day, peak_total = day, t
+    out["peakDay"] = {"day": peak_day, "total": int(peak_total)}
+    return out
+
+
 def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     """P4.2 百分位（§2.4 SQL 预算 2：count 预检 + 行级取回，无 ORDER BY）。
     三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
     ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
-    nearest-rank 复用 _percentile；门控 5/20，不足省键（不写 0）。"""
+    nearest-rank 复用 _percentile；门控 5/10/20 不足省键（不写 0）。
+    A4 条件指标（specs/stat-inspector-3.md §6）：P10 键、请求覆盖键与样本数、
+    intervalStats（区间并集/并发）、calendarStats（本地活跃日/日均/峰值日）——
+    两组仅在显式打开 percentiles 视图时计算（overview 无这些键，零默认查询）。"""
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     where = "m.status='completed'" + wf + sf
@@ -11465,7 +12412,8 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
         return {"error": "sample_capped", "meta": {"candidateRows": candidate}}
     rows_sql = ("SELECT m.output_tokens, m.first_token_at, m.completed_at, m.started_at,"
                 " m.reasoning_tokens, m.model_id, m.provider_id, m.duration_ms,"
-                " m.time_to_first_token_ms, m.query_source FROM model_usage m WHERE " + where)
+                " m.time_to_first_token_ms, m.query_source, m.computed_total_tokens"
+                " FROM model_usage m WHERE " + where)
     rows = _ud_rows(con, rows_sql, params)
     _ud_probe_fullscan(con, rows_sql, params, warnings)
     covers = _provider_first_token_cover_rules(con, use_cache=False)
@@ -11473,11 +12421,14 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     ttft_vals = []
     dur_vals = []
     rated_out = total_out = 0
+    eligible = 0
     for r in rows:
         total_out += r["output_tokens"] or 0
         st = _ud_row_rate(r, covers)
         # §2.2：速度集只取 main_turn（SQL 全量取回、Python 分集）；ttft/dur 不过滤来源
         is_main = r["query_source"] is None or r["query_source"] == "main_turn"
+        if is_main:
+            eligible += 1
         if st["rated"] and is_main:
             tps_vals.append(st["tokPerSec"])
             rated_out += st["output"]
@@ -11488,8 +12439,12 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
         if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
             dur_vals.append(d)
 
-    def metric_row(metric, vals, unit):
+    def metric_row(metric, vals, unit, p10_unit):
         item = {"metric": metric, "sampleCount": len(vals), "candidateCount": candidate}
+        if len(vals) >= _UD_PCT_MIN_P10:
+            v = _percentile(sorted(vals), 10)
+            # A4 契约键名 p10Tps/p10Ttft/p10Dur（既有 p50/p95 沿单位 Ms 命名，保持不动）
+            item["p10" + p10_unit] = _ud_round1(v) if p10_unit == "Tps" else int(round(v))
         if len(vals) >= _UD_PCT_MIN_P50:
             v = _percentile(sorted(vals), 50)
             item["p50" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
@@ -11498,12 +12453,25 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
             item["p95" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
         return item
 
-    items = [metric_row("tps", tps_vals, "Tps"),
-             metric_row("ttft", ttft_vals, "Ms"),
-             metric_row("dur", dur_vals, "Ms")]
+    items = [metric_row("tps", tps_vals, "Tps", "Tps"),
+             metric_row("ttft", ttft_vals, "Ms", "Ttft"),
+             metric_row("dur", dur_vals, "Ms", "Dur")]
     meta = {}
     if total_out > 0:
         meta["rateCoverage"] = round(rated_out / total_out, 4)   # aggregate_requests 同公式
+    # A4：样本数（计数恒为真实值，0 有效）与请求覆盖（分母 0 省键，不显 0）
+    meta["ratedSamples"] = len(tps_vals)
+    meta["ttftSamples"] = len(ttft_vals)
+    meta["durationSamples"] = len(dur_vals)
+    if eligible > 0:
+        meta["rateRequestCoverage"] = round(len(tps_vals) / eligible, 4)
+    if candidate > 0:
+        meta["ttftCoverage"] = round(len(ttft_vals) / candidate, 4)
+        meta["durationCoverage"] = round(len(dur_vals) / candidate, 4)
+        meta["intervalStats"] = _ud_interval_stats(rows, candidate)
+        calendar = _ud_calendar_stats(rows, int(time.time() * 1000))
+        if calendar:
+            meta["calendarStats"] = calendar
     if covers:
         meta["coversApplied"] = True
     rng = _ud_page_range(rows, "completed_at", "completed_at")

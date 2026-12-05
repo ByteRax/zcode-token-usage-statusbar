@@ -1,0 +1,166 @@
+  /* 颜色只由拆分维度和身份决定，不随其它分组出现或消失而变化。 */
+  function zuChartColor(split, key) {
+    var text = split + ":" + key, hash = 2166136261;
+    for (var i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+    return (hash >>> 0) % 6;
+  }
+
+  function zuChartPartsFilterable(parts) {
+    return Array.isArray(parts) && parts.length > 0 && parts.every(function (part) {
+      return typeof part === "string" && part.length > 0 && part.length <= 120 &&
+        part === part.trim() && !/[\u0000-\u001f\u007f]/.test(part);
+    });
+  }
+
+  /* 与查询库 _UD_MS_MAX 一致：超过 Windows 可处理的时间不能作为筛选边界。 */
+  var ZU_CHART_MS_MAX = 32503680000000;
+  function zuChartValidMs(value) { return Number.isSafeInteger(value) && value > 0 && value < ZU_CHART_MS_MAX; }
+
+  function zuChartBucketDrillable(bin) {
+    return !!bin && bin.drillable !== false && zuChartValidMs(bin.startMs) &&
+      zuChartValidMs(bin.endMs) && bin.endMs > bin.startMs;
+  }
+
+  /* 费用使用后端核验的十进制整数单位；字符串避免 JSON 安全整数上限。 */
+  function zuChartCostValue(units) {
+    if (typeof units !== "bigint") return null;
+    var amount = Number(units.toString() + "e-8");
+    return isFinite(amount) ? amount : null;
+  }
+
+  function zuChartCostUnits(row) {
+    if (typeof BigInt !== "function" || !row || typeof row.costUnits !== "string" ||
+        !/^(?:0|[1-9]\d{0,316})$/.test(row.costUnits) ||
+        typeof row.costEstUsd !== "number" || !isFinite(row.costEstUsd) || row.costEstUsd < 0) return null;
+    var units = BigInt(row.costUnits);
+    return zuChartCostValue(units) === row.costEstUsd ? units : null;
+  }
+
+  function zuChartCostsUsable(items) {
+    if (typeof BigInt !== "function" || !Array.isArray(items)) return false;
+    var sum = BigInt("0");
+    for (var i = 0; i < items.length; i++) {
+      var units = zuChartCostUnits(items[i]);
+      if (units === null) return false;
+      sum += units;
+    }
+    return zuChartCostValue(sum) !== null;
+  }
+
+  function zuChartCostSum(parts, keys) {
+    if (typeof BigInt !== "function") return null;
+    var sum = BigInt("0");
+    for (var i = 0; i < keys.length; i++) {
+      var part = parts[keys[i]];
+      if (!part) continue;
+      if (!part.costKnown || typeof part.costUnits !== "bigint") return null;
+      sum += part.costUnits;
+    }
+    return zuChartCostValue(sum);
+  }
+
+  /* 统计图纯计算：按身份重组同一批时间桶，保留速度和延迟的分子分母。 */
+  function zuChartGroup(items, split, metric) {
+    /* v642（specs/stat-inspector-3.md §6）：拆分加 source（后端 sourceKey，NULL=unknown）；
+     * 指标加 input/output/cache_read/cache_write/reasoning/bare_input（独立 known 标志，
+     * 不复用 tokensKnown/costKnown）与 cache_hit（比率，非可加）。输出列后端暂无独立
+     * 已知标志，沿用 total 语义（tokensKnown）。 */
+    if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source"].indexOf(split) < 0 ||
+        ["tokens", "cost", "calls", "speed", "ttft", "traffic",
+         "input", "output", "cache_read", "cache_write", "reasoning", "bare_input", "cache_hit"].indexOf(metric) < 0) return null;
+    var groups = Object.create(null), bins = Object.create(null), all = [];
+    function number(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
+    function accum(a, row, costUnits) {
+      a.total += number(row.total); a.requests += number(row.requests);
+      a.input += number(row.input); a.cacheRead += number(row.cacheRead);
+      a.output += number(row.output);
+      a.cacheWrite += number(row.cacheWrite); a.reasoning += number(row.reasoning);
+      if (row.tokensKnown === false) a.tokensKnown = false;
+      if (row.cacheKnown === false) a.cacheKnown = false;
+      if (row.inputKnown === false) a.inputKnown = false;
+      if (row.cacheReadKnown === false) a.cacheReadKnown = false;
+      if (row.cacheWriteKnown === false) a.cacheWriteKnown = false;
+      if (row.reasoningKnown === false) a.reasoningKnown = false;
+      a.ratedOutput += number(row.ratedOutput); a.ratedGenMs += number(row.ratedGenMs);
+      a.ttftSumMs += number(row.ttftSumMs); a.ttftSamples += number(row.ttftSamples);
+      if (costUnits === null) a.costKnown = false;
+      else a.costUnits = a.costUnits === null ? costUnits : a.costUnits + costUnits;
+    }
+    function blank() { return { total: 0, requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
+      ratedOutput: 0, ratedGenMs: 0, ttftSumMs: 0, ttftSamples: 0, cost: 0, costUnits: null,
+      costKnown: true, tokensKnown: true, cacheKnown: true,
+      inputKnown: true, cacheReadKnown: true, cacheWriteKnown: true, reasoningKnown: true }; }
+    function val(a) {
+      if (metric === "tokens") return a.tokensKnown ? a.total : null;
+      if (metric === "calls") return a.requests;
+      if (metric === "cost") return a.costKnown ? zuChartCostValue(a.costUnits) : null;
+      if (metric === "speed") return a.ratedGenMs > 0 ? a.ratedOutput * 1000 / a.ratedGenMs : null;
+      if (metric === "ttft") return a.ttftSamples > 0 ? a.ttftSumMs / a.ttftSamples : null;
+      if (metric === "input") return a.inputKnown ? a.input : null;
+      if (metric === "output") return a.tokensKnown ? a.output : null;
+      if (metric === "cache_read") return a.cacheReadKnown ? a.cacheRead : null;
+      if (metric === "cache_write") return a.cacheWriteKnown ? a.cacheWrite : null;
+      if (metric === "reasoning") return a.reasoningKnown ? a.reasoning : null;
+      if (metric === "bare_input") return (a.inputKnown && a.cacheReadKnown && a.cacheWriteKnown &&
+        a.input - a.cacheRead - a.cacheWrite >= 0) ? a.input - a.cacheRead - a.cacheWrite : null;
+      if (metric === "cache_hit") return (a.cacheReadKnown && a.inputKnown && a.input > 0) ? a.cacheRead / a.input : null;
+      return null;
+    }
+    items.forEach(function (row) {
+      if (!row || typeof row.bucketStartMs !== "number" || !isFinite(row.bucketStartMs)) return;
+      var model = typeof row.modelId === "string" ? row.modelId : "";
+      var modelKey = typeof row.modelKey === "string" ? row.modelKey : model;
+      var provider = typeof row.providerId === "string" ? row.providerId : "";
+      var agent = typeof row.agent === "string" ? row.agent : "";
+      var sourceKey = typeof row.sourceKey === "string" && row.sourceKey ? row.sourceKey : "unknown";
+      var parts = split === "modelAt" ? [model, provider] :
+        split === "source" ? [sourceKey] :
+        [split === "model" ? model : split === "provider" ? provider : agent];
+      var colorParts = split === "modelAt" ? [modelKey, provider] : split === "model" ? [modelKey] : parts;
+      var key = JSON.stringify(parts), start = row.bucketStartMs, bkey = String(start);
+      if (!groups[key]) { groups[key] = blank(); groups[key].key = key; groups[key].parts = parts;
+        groups[key].colorKey = JSON.stringify(colorParts); all.push(groups[key]); }
+      if (!bins[bkey]) bins[bkey] = { startMs: start, endMs: row.bucketEndMs,
+        clipped: row.bucketClipped === true, drillable: row.bucketDrillable !== false, values: Object.create(null) };
+      else {
+        if (bins[bkey].endMs !== row.bucketEndMs) bins[bkey].endMs = null;
+        if (row.bucketClipped === true) bins[bkey].clipped = true;
+        if (row.bucketDrillable === false) bins[bkey].drillable = false;
+      }
+      if (!bins[bkey].values[key]) bins[bkey].values[key] = blank();
+      var costUnits = zuChartCostUnits(row);
+      accum(groups[key], row, costUnits); accum(bins[bkey].values[key], row, costUnits);
+    });
+    all.forEach(function (a) {
+      var amount = a.costKnown ? zuChartCostValue(a.costUnits) : null;
+      if (amount === null) a.costKnown = false; else a.cost = amount;
+      a.value = val(a);
+    });
+    all.sort(function (a, b) {
+      if (a.value == null) return b.value == null ? a.key.localeCompare(b.key) : 1;
+      if (b.value == null) return -1;
+      if (metric === "cost") return a.costUnits > b.costUnits ? -1 : a.costUnits < b.costUnits ? 1 : a.key.localeCompare(b.key);
+      return b.value - a.value || a.key.localeCompare(b.key);
+    });
+    var additive = metric === "tokens" || metric === "calls" || metric === "cost" ||
+      metric === "input" || metric === "output" || metric === "cache_read" ||
+      metric === "cache_write" || metric === "reasoning" || metric === "bare_input";
+    var sum = null;
+    if (additive && all.every(function (a) { return a.value != null; })) {
+      if (metric === "cost" && typeof BigInt === "function") {
+        sum = zuChartCostValue(all.reduce(function (n, a) { return n + a.costUnits; }, BigInt("0")));
+      } else if (metric !== "cost") sum = all.reduce(function (n, a) { return n + a.value; }, 0);
+    }
+    var leader = all.length && all[0].value > 0 ? all[0].value : 0;
+    all.forEach(function (a) {
+      a.share = sum > 0 && a.value != null ? a.value / sum : null;
+      a.bar = leader > 0 && a.value != null ? a.value / leader : null;
+    });
+    var axis = Object.keys(bins).map(function (k) { return bins[k]; }).sort(function (a, b) { return a.startMs - b.startMs; });
+    axis.forEach(function (b) {
+      b.parts = b.values;
+      b.values = Object.create(null);
+      Object.keys(b.parts).forEach(function (k) { b.values[k] = val(b.parts[k]); });
+    });
+    return { groups: all, bins: axis, additive: additive, total: sum };
+  }

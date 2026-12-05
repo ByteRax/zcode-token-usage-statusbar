@@ -114,6 +114,60 @@ test('fixture builds synthetic databases (small + 100k perf)', { skip: !PY_OK, t
   assert.ok(fs.existsSync(DB_SMALL) && fs.existsSync(DB_BIG));
 });
 
+test('chart travels through the main bridge to real Python in four scopes and drills into its pinned turn', { skip: !PY_OK, timeout: 30000 }, async () => {
+  const env = mkEnv({ dbPath: DB_SMALL });
+  const scopes = [
+    [{ kind: 'turn', sessionId: 's1', chartTurnId: 't9' }, 'local:turn:s1'],
+    [{ kind: 'session', sessionId: 's1' }, 'local:session:s1'],
+    [{ kind: 'today' }, 'local:today:'],
+    [{ kind: 'project', directory: '/proj', projectId: 'proj' }, 'local:project:/proj'],
+    [{ kind: 'all_projects' }, 'local:all_projects:'],
+  ];
+  let turn;
+  for (const [scope, key] of scopes) {
+    const res = await env.send(req7({ action: 'usage-detail-chart', view: 'chart', scope }));
+    assert.equal(res.ok, true, key);
+    assert.equal(res.scopeKey, key);
+    assert.ok(res.items.length > 0, key);
+    assert.ok(res.items.every(row => row.bucketStartMs < row.bucketEndMs));
+    if (scope.kind === 'turn') turn = res;
+  }
+  const row = turn.items[0];
+  const drill = await env.send(req7({ action: 'usage-detail-requests', view: 'requests',
+    scope: { kind: 'turn', sessionId: 's1', chartTurnId: turn.meta.turnId },
+    filters: { chartRange: true, fromMs: row.bucketStartMs, toMs: Math.min(row.bucketEndMs, turn.meta.windowEndMs),
+      model: row.modelId, provider: row.providerId } }));
+  assert.equal(drill.ok, true);
+  assert.equal(drill.meta.turnId, turn.meta.turnId);
+  assert.equal(drill.items.length, row.requests);
+  assert.ok(drill.items.every(item => item.modelId === row.modelId && item.providerId === row.providerId));
+});
+
+test('project chart and detail preserve a trailing-space path through the main bridge and Python', { skip: !PY_OK, timeout: 30000 }, async () => {
+  const dbPath = path.join(ROOT_TMP, 'spaces.sqlite');
+  buildDb(dbPath, 0);
+  const setup = cp.spawnSync(PY, ['-c',
+    'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]);'
+    + 'c.execute("UPDATE session SET directory=? WHERE id IN (?,?)",("/proj ","s1","sess_subagent_1"));'
+    + 'c.execute("UPDATE session SET directory=?, project_id=? WHERE id=?",("/proj","proj","s2"));'
+    + 'c.commit();c.close()', dbPath], { encoding: 'utf8', timeout: 20000 });
+  assert.equal(setup.status, 0, setup.stderr);
+  const env = mkEnv({ dbPath });
+  const scope = { kind: 'project', directory: '/proj ', projectId: 'proj' };
+  const chart = await env.send(req7({ action: 'usage-detail-chart', view: 'chart', scope }));
+  assert.equal(chart.ok, true);
+  assert.equal(chart.scopeKey, 'local:project:/proj ');
+  const exactScope = { ...scope, chartProjectExact: true };
+  const requests = await env.send(req7({ scope: exactScope, filters: { chartRange: true }, limit: 100 }));
+  assert.equal(requests.ok, true);
+  assert.equal(requests.scopeKey, 'local:project:/proj ');
+  assert.ok(requests.items.length > 0);
+  assert.ok(requests.items.every(row => row.sessionId === 's1' || row.sessionId === 'sess_subagent_1'));
+  const overview = await env.send(req7({ action: 'usage-detail-overview', view: 'overview', scope: exactScope }));
+  assert.equal(overview.ok, true);
+  assert.equal(overview.scopeKey, 'local:project:/proj ');
+});
+
 test('seven views first page: envelope shape, requestId/scopeKey stamp, warnings enum (real python)', { skip: !PY_OK, timeout: 120000 }, async () => {
   const env = mkEnv({ dbPath: DB_SMALL });
   for (const [view, over, wantScopeKey] of SEVEN_VIEWS) {
@@ -226,7 +280,7 @@ test('main-process short replies do not reach python: view/suffix mismatch → b
   assert.deepEqual(plain(bad), { ok: false, status: 'bad_request', reason: 'bad_request' });
   assert.equal(env.spawned.length, 0, '不经 Python');
   // 未知后缀静默忽略（无回执）：不经 send（不会有回执可等），直调 handler 后核对投递表
-  env.sandbox.handleUsageDetailRequest(req7({ requestId: 'zusage-e2e-b2', action: 'usage-detail-trend', view: 'trend', scope: { kind: 'today' } }), env.target);
+  env.sandbox.handleUsageDetailRequest(req7({ requestId: 'zusage-e2e-b2', action: 'usage-detail-trendX', view: 'trendX', scope: { kind: 'today' } }), env.target);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(env.deliveries.filter((d) => d.id === 'zusage-e2e-b2').length, 0, '未知后缀无回执');
 });
