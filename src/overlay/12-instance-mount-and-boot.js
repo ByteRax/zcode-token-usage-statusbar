@@ -1739,6 +1739,9 @@
     /* v603：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/quota-auto-resume.md）；
      * 默认关（zusage3.autoResume 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }
+    /* v628：聊天报错自动重试是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/chat-error-auto-retry.md）；
+     * 默认关（zusage3.errRetry 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuCerBoot === "function") zuCerBoot(); } catch (e) { }
     /* 平滑打字光标：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/smooth-caret.md） */
     try { if (typeof zuCaretBoot === "function") zuCaretBoot(); } catch (e) { }
     /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/prompt-suggester.md） */

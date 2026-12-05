@@ -144,7 +144,8 @@ class PluginPackageTests(unittest.TestCase):
         #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗，specs/smart-pet-env-chat.md）
         
         # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
-        self.assertEqual(len(parts), 73)
+        # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
+        self.assertEqual(len(parts), 74)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
