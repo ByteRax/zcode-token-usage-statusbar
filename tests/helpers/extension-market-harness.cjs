@@ -12,6 +12,11 @@ const flush = async () => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* 假引擎 subscribe 的可排程能力清单：与真引擎 src/market/services/05-facade.cjs 的 SVC_SCHEDULABLE
+ * 同表镜像（手工复制漂移面）——一致性由 extension-market.test.cjs 的镜像棘轮用例锁定（改这处必须
+ * 两处同步，棘轮会红）。导出供棘轮断言。 */
+const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+
 const QUOTE = (instrumentId, price) => ({
   instrumentId, price, change: 1.2, changePercent: 0.42, open: price - 6, high: price + 3,
   low: price - 8, previousClose: price - 1.2, volume: 1234, currency: "USD", quoteUnit: "USD/oz",
@@ -181,7 +186,7 @@ function createFakeEngine(opts = {}) {
       // ADR D28（V3.1）：与真 facade（src/market/services/05-facade.cjs 的 subscribe）同语义——
       // SVC_SCHEDULABLE 之外的能力（如本地 instrument.search）过滤后接受，不再整体返回 null；
       // 回执带 filtered（被过滤掉的能力），过滤后为空才返回 null。
-      const SCHED = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+      const SCHED = SVC_SCHEDULABLE;
       const caps = Array.isArray(demand.capabilities) ? demand.capabilities : [];
       const schedulable = caps.filter((c) => SCHED.indexOf(c) >= 0);
       if (!schedulable.length) return null;
@@ -201,4 +206,4 @@ function createFakeEngine(opts = {}) {
   return { calls, module: { VERSION: "test", PROTOCOL_VERSION: 1, createMarketLifecycle: () => L, connectGateway: () => { throw new Error("not used"); } } };
 }
 
-module.exports = { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT };
+module.exports = { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT, SVC_SCHEDULABLE };

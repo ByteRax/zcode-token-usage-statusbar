@@ -667,7 +667,10 @@ test("[MC-SVC-19] 32 品种一轮 batch 打包，在并发闸下排队完成、�
   const rb = await batchQuery;
   assert.equal(rb.error, null);
   assert.equal(rb.data.length, 32);
-  assert.equal(batch.state.calls, 1, "32 品种同一声明源一组：分组后不增加请求数（仍 1 次批量请求）");
+  /* D20 分组按（源×市场）：同市场内 ≤ 上限一次打包，跨市场不并组（熔断逐市场记分）——
+   * 请求数 = 覆盖到的不同市场数，不再是「同源恒 1 次」。 */
+  const marketCount = new Set(m.MKT_INSTRUMENTS.slice(0, 32).map((i) => i.exchange)).size;
+  assert.equal(batch.state.calls, marketCount, "32 品种同一声明源按（源×市场）分组：每个市场一组一次批量请求（跨市场不并组）");
   await Promise.all(qs);
   svc.dispose();
 });
@@ -2706,6 +2709,314 @@ test("[MC-SVC-58] 分时出口逐点有限性校验（P1-01）：price 非有限
     const bad = await svc.query({ capability: "chart.intraday", instrumentId: XAU, params: { range: "bad" }, requestId: "p2" });
     assert.equal(bad.error.code, "invalid_data");
     assert.equal(bad.data, null);
+  } finally {
+    svc.dispose();
+  }
+});
+
+/* ---------- 审查裁决 FIX-A：排队禁用按候选跳过 / 批量停滞按项回填 / fence 结算面 / 批量保序 / 批量熔断 market 维 / stale 快讯 cursor ---------- */
+
+/* 批量夹具同款响应：按请求 ids 逐行造 quote。 */
+function batchRows(ids, price, ts) {
+  return { quotes: (ids || []).map((id) => ({ instrumentId: id, price, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: ts })), providerTimestamp: ts };
+}
+
+/* 占满全局 4 闸位：两个假源各持 2 笔在途（不同 instrumentId 防合并），批量组只能排队。 */
+function makeHogs(clockRef) {
+  const hog1 = makeProvider("hog1", {
+    priority: 3,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [HSI, N225] }],
+    async execute(req) { return quotePayload(req.instrumentId, 9, clockRef()); },
+  });
+  const hog2 = makeProvider("hog2", {
+    priority: 3,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [DJI, EUR] }],
+    async execute(req) { return quotePayload(req.instrumentId, 9, clockRef()); },
+  });
+  return { hog1, hog2 };
+}
+
+async function occupyAllSlots(svc, hogs) {
+  hogs.hog1.state.hold = true;
+  hogs.hog2.state.hold = true;
+  svc.query({ capability: "quote.latest", instrumentId: HSI, params: {}, requestId: "hog-a" }, { bypassTtl: true });
+  svc.query({ capability: "quote.latest", instrumentId: N225, params: {}, requestId: "hog-b" }, { bypassTtl: true });
+  svc.query({ capability: "quote.latest", instrumentId: DJI, params: {}, requestId: "hog-c" }, { bypassTtl: true });
+  svc.query({ capability: "quote.latest", instrumentId: EUR, params: {}, requestId: "hog-d" }, { bypassTtl: true });
+  await settle();
+  assert.equal(hogs.hog1.state.calls, 2, "占闸：hog1 两笔在途");
+  assert.equal(hogs.hog2.state.calls, 2, "占闸：hog2 两笔在途");
+  assert.equal(svc.__internals().gates.stats().global, 4, "全局 4 闸位占满");
+}
+
+test("[MC-SVC-75] 排队中单源禁用按候选跳过（D24 结算面）：批量两组排队时禁一组源——该组按项结算不整批 cancelled、兄弟组照常完成、被禁源零新增调用", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const sina = makeProvider("sina", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, CNH] }],
+    async execute(request) { return batchRows(request.instrumentIds, 1, T0); },
+  });
+  const tx = makeProvider("tx", {
+    priority: 2,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [SPX] }],
+    async execute(request) { return batchRows(request.instrumentIds, 2, T0); },
+  });
+  const hogs = makeHogs(() => clock);
+  const svc = buildService([sina, tx, hogs.hog1, hogs.hog2], { now: () => clock });
+  try {
+    await occupyAllSlots(svc, hogs);
+    const q = svc.query({ capability: "quote.batch", params: { instrumentIds: [XAU, CNH, SPX] }, requestId: "qd" });
+    await settle();
+    assert.equal(svc.__internals().gates.waiting(), 2, "批量两组都在排队");
+    assert.equal(sina.state.calls + tx.state.calls, 0, "排队中未出网");
+    /* applyConfig 的 providers 是全量语义：禁 sina 必须显式带上其余源。 */
+    svc.applyConfig({ providers: { sina: { enabled: false }, tx: { enabled: true }, hog1: { enabled: true }, hog2: { enabled: true } } });
+    await settle();
+    assert.equal(svc.__internals().gates.waiting(), 1, "被禁源的排队 waiter 即时放行，兄弟组仍在队");
+    hogs.hog1.state.hold = false;
+    hogs.hog2.state.hold = false;
+    hogs.hog1.release();
+    hogs.hog2.release();
+    const r = await q;
+    assert.ok(Array.isArray(r.data), "整批不按 cancelled 收场（旧实现整批 cancelled、data=null）");
+    assert.equal(r.error, null, "有成功组时整批成功收口");
+    const byId = new Map(r.data.map((it) => [it.instrumentId, it]));
+    assert.equal(byId.get(SPX).error, null, "兄弟组照常完成");
+    assert.equal(byId.get(SPX).source.providerId, "tx");
+    assert.equal(byId.get(SPX).quote.price, 2);
+    assert.equal(byId.get(XAU).quote, null, "被禁组按项结算：XAU 无数据");
+    assert.equal(byId.get(XAU).error.code, "cancelled", "被禁组按项结算，外部码仍 cancelled（16 码表「停用中止」）");
+    assert.equal(byId.get(CNH).error.code, "cancelled", "CNH 同组按项结算");
+    assert.equal(sina.state.calls, 0, "被禁源零新增 transport 调用（放行后也不出网）");
+    assert.equal(tx.state.calls, 1, "兄弟组恰好一次批量请求");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-76] 单链同景：排队中被禁的源跳过走下一候选（链尾 last-good 语义），不整链 cancelled", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const s1 = makeProvider("s1", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 1, T0); },
+  });
+  const s2 = makeProvider("s2", {
+    priority: 2,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 2, T0); },
+  });
+  const hogs = makeHogs(() => clock);
+  const svc = buildService([s1, s2, hogs.hog1, hogs.hog2], { now: () => clock });
+  try {
+    await occupyAllSlots(svc, hogs);
+    const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "qs" }, { bypassTtl: true });
+    await settle();
+    assert.equal(svc.__internals().gates.waiting(), 1, "首候选排队");
+    svc.applyConfig({ providers: { s1: { enabled: false }, s2: { enabled: true }, hog1: { enabled: true }, hog2: { enabled: true } } });
+    await settle();
+    hogs.hog1.state.hold = false;
+    hogs.hog2.state.hold = false;
+    hogs.hog1.release();
+    hogs.hog2.release();
+    const r = await q;
+    assert.equal(r.error, null, "整链不按 cancelled 收场（旧实现整链 cancelled）");
+    assert.equal(r.data.price, 2, "下一候选的数据");
+    assert.equal(r.source.providerId, "s2", "链上换到下一候选");
+    assert.deepEqual(r.source.fallbackFrom, ["s1"], "被禁源记入 fallbackFrom");
+    assert.equal(s1.state.calls, 0, "被禁源零新增 transport 调用");
+    assert.equal(s2.state.calls, 1, "下一候选照常出网");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-77] quote.batch 排程停滞按项回填（D23）：批内 A 停滞 B 前进——A 的 missed 逐轮推进（旧实现被批次级最新值重置恒 0）；整批失败才逐 id 记 null", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, CNH] }],
+    async execute(req) {
+      const ids = req.params && req.params.instrumentIds ? req.params.instrumentIds : req.instrumentIds;
+      return { quotes: ids.map((id) => ({ instrumentId: id, price: 5, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: id === XAU ? T0 : clock })), providerTimestamp: clock };
+    },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  try {
+    const dm = svc.subscribe({ subscriberId: "chip", generation: 1, visibility: "visible", capabilities: ["quote.batch"], ids: [XAU, CNH], priority: 0, expiresAt: null });
+    const sched = svc.__internals().scheduler;
+    sched.tick();                                // 首拍
+    await settle();
+    assert.equal(pa.state.calls, 1, "排程发出批量查询");
+    assert.deepEqual(sched.stallOf("quote.batch", XAU), { lastTs: T0, missed: 0 }, "首拍记账（逐项 providerTimestamp）");
+    clock += 120000;                             // 越过 120s TTL：下一拍真出网
+    sched.tick();
+    await settle();
+    assert.equal(pa.state.calls, 2);
+    assert.equal(sched.stallOf("quote.batch", XAU).missed, 1, "A 停滞 missed=1（旧实现被同批 B 的最新值重置恒 0）");
+    assert.equal(sched.stallOf("quote.batch", CNH).missed, 0, "B 前进不记停滞");
+    clock += 120000;
+    sched.tick();
+    await settle();
+    assert.equal(sched.stallOf("quote.batch", XAU).missed, 2, "A 连续停滞 missed=2（退避依据）");
+    // 整批失败（无 data）→ 逐 id 置 null：全部 id 停滞推进
+    pa.state.ok = false;
+    pa.state.failCode = "network";
+    clock += 120000;
+    sched.tick();
+    await settle();
+    assert.equal(sched.stallOf("quote.batch", XAU).missed, 3, "整批失败：停滞 id 继续推进");
+    assert.equal(sched.stallOf("quote.batch", CNH).missed, 1, "整批失败：前进 id 也按 null 记停滞");
+    dm.unsubscribe();
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-78] 旧代 quota 失败不发系统事件（D24 结算面）：失败结算前候选代际失效——事件属状态写，旧代失败只归旧调用方；新代失败照常发", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const events = [];
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { throw m.mktErr("quota", "quota exhausted"); },
+  });
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  try {
+    pa.state.hold = true;
+    const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "qe1" }, { bypassTtl: true });
+    await settle();
+    svc.setCredential("anon", "k2");             // fence：这次失败结算前该候选代际已失效
+    pa.state.hold = false;
+    pa.release();
+    const r = await q;
+    assert.equal(r.error.code, "quota", "失败如实回传调用方");
+    assert.equal(events.filter((e) => e.type === "quota").length, 0, "旧代 quota 失败不发系统事件（旧实现照发）");
+    const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "qe2" }, { bypassTtl: true });
+    assert.equal(r2.error.code, "quota", "新代失败照常回传");
+    assert.equal(events.filter((e) => e.type === "quota" && e.providerId === "pa").length, 1, "新代 quota 失败照常发系统事件（守卫不过度）");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-79] 旧代 probe 成功不解冻新代（D24 结算面）：探测成功结算前代际失效——resumeProfile 只认当前代的成功", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [XAU] }],
+    async execute() { return quotePayload(XAU, 1, clock); },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  try {
+    const key = "pa|quote.latest|OTC|anon";
+    // 探测在途（此时无冻结，闸正常放行）
+    pa.state.hold = true;
+    const p1 = svc.probe("pa", "quote.latest");
+    await settle();
+    assert.equal(pa.state.calls, 1, "探测真实出网");
+    svc.setCredential("anon", "k3");             // fence：探测代际失效（凭据变更本身也解冻——此刻无冻结可解）
+    // 探测仍在途：新代普通请求 quota 失败 → 建立冻结（这次失败的代际有效，照常记账）
+    pa.state.ok = false;
+    pa.state.failCode = "quota";
+    const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "pz0" }, { bypassTtl: true });
+    assert.equal(r1.error.code, "quota");
+    assert.equal(svc.__internals().breaker.snapshotFor(key).freeze, "quota", "前置：新代 quota 失败建立冻结");
+    pa.state.ok = true;
+    pa.state.hold = false;
+    pa.release();
+    const pr = await p1;
+    assert.equal(pr.error, null, "旧代探测成功照常回报这次请求本身");
+    assert.equal(svc.__internals().breaker.snapshotFor(key).freeze, "quota", "旧代探测成功不解冻新代（旧实现 resumeProfile 把冻结清了）");
+    svc.setCredential("anon", "k4");             // 正常恢复路径仍可用
+    assert.equal(svc.__internals().breaker.snapshotFor(key).freeze, null, "凭据变更照常解冻");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-80] 批量输出保输入序（D20）：非字母序输入逐项交付顺序===输入顺序，去重保首现位", { timeout: 10000 }, async () => {
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, CNH, SPX, DJI] }],
+    async execute(req) {
+      return batchRows(req.instrumentIds, 5, T0);   // 每组只回自己组内的 ids（跨市场按（源×市场）分组）
+    },
+  });
+  const svc = buildService([pa], { now: () => T0 });
+  try {
+    const r = await svc.query({ capability: "quote.batch", params: { instrumentIds: [SPX, XAU, CNH] }, requestId: "ord1" });
+    assert.ok(Array.isArray(r.data) && r.data.length === 3);
+    assert.deepEqual(r.data.map((x) => x.instrumentId), [SPX, XAU, CNH], "输出逐项顺序===输入顺序（旧实现规一化 sort 后交付排序序）");
+    const r2 = await svc.query({ capability: "quote.batch", params: { instrumentIds: [SPX, CNH, SPX] }, requestId: "ord2" }, { bypassTtl: true });
+    assert.deepEqual(r2.data.map((x) => x.instrumentId), [SPX, CNH], "去重保首现位（不是排序序）");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-81] 批量熔断键带 market 维（D20）：同源跨市场资产不并组——A 市场连败 OPEN 不牵连 B 市场组", { timeout: 10000 }, async () => {
+  const mix = makeProvider("mix", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, SPX] }],   // 同源两市场：XAU=OTC、SPX=US
+    async execute(req) {
+      if ((req.instrumentIds || []).indexOf(XAU) >= 0) throw m.mktErr("network", "OTC upstream down");
+      return batchRows(req.instrumentIds, 2, T0);
+    },
+  });
+  const svc = buildService([mix], { now: () => T0 });
+  try {
+    for (let i = 1; i <= 3; i++) {
+      const r = await svc.query({ capability: "quote.batch", params: { instrumentIds: [XAU, SPX] }, requestId: "mk" + i }, { bypassTtl: true });
+      assert.ok(Array.isArray(r.data), "第 " + i + " 轮批量有逐项交付");
+      const byId = new Map(r.data.map((x) => [x.instrumentId, x]));
+      assert.equal(byId.get(XAU).error.code, "network", "第 " + i + " 轮 XAU 真实失败");
+      assert.equal(byId.get(SPX).error, null, "第 " + i + " 轮 SPX 照常成功（不并组，不被 XAU 拖累）");
+      assert.equal(mix.state.calls, 2 * i, "每轮两组各一次批量请求（旧实现单组一次）");
+    }
+    const r4 = await svc.query({ capability: "quote.batch", params: { instrumentIds: [XAU, SPX] }, requestId: "mk4" }, { bypassTtl: true });
+    const byId4 = new Map(r4.data.map((x) => [x.instrumentId, x]));
+    assert.equal(mix.state.calls, 7, "第 4 轮 XAU 组熔断 OPEN 零调用，只剩 SPX 组 1 次");
+    assert.equal(byId4.get(XAU).error.code, "unavailable", "XAU 按熔断跳过结算");
+    assert.deepEqual(byId4.get(XAU).source.fallbackFrom, ["mix"], "熔断跳过记入逐项 fallbackFrom");
+    assert.equal(byId4.get(SPX).error, null, "A 市场连败 OPEN 不牵连 B 市场组（旧实现 global 键整组开闸，SPX 也 circuit-open）");
+    assert.equal(svc.__internals().breaker.snapshotFor("mix|quote.batch|OTC|anon").state, "open", "OTC 市场键开闸");
+    assert.equal(svc.__internals().breaker.snapshotFor("mix|quote.batch|US|anon").state, "closed", "US 市场键保持 CLOSED");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-82] 旧代 stale 快讯交付携带可用 cursor（D17/D24 结算面）：hasMore:true 的 stale 页必带续页句柄且句柄可续页", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pn = makeProvider("pn", {
+    priority: 1,
+    capabilities: [{ capability: "news.feed", instrumentIds: null }],
+    async execute(req) {
+      const cur = req.params && req.params.cursor != null ? String(req.params.cursor) : "";
+      if (cur === "") {
+        return { items: [{ id: "n1", providerId: "pn", publishedAt: T0 - 60000, title: "t1", summary: "s", url: "https://e/1", importance: null, tags: [] }], cursor: "raw-1", hasMore: true, providerTimestamp: T0 };
+      }
+      return { items: [{ id: "n2", providerId: "pn", publishedAt: T0 - 120000, title: "t2", summary: "s", url: "https://e/2", importance: null, tags: [] }], cursor: null, hasMore: false, providerTimestamp: T0 };
+    },
+  });
+  const svc = buildService([pn], { now: () => clock });
+  try {
+    pn.state.hold = true;
+    const q1 = svc.query({ capability: "news.feed", params: { limit: 5 }, requestId: "n1" });
+    await settle();
+    svc.setCredential("anon", "k2");             // 代际失效：这一页成功属旧代
+    pn.state.hold = false;
+    pn.release();
+    const r1 = await q1;
+    assert.equal(r1.error, null, "旧代成功照常交付调用方（MC-SVC-02）");
+    assert.equal(r1.data.hasMore, true, "还有下一页");
+    assert.equal(typeof r1.data.cursor, "string", "stale 交付携带续页句柄（旧实现 cursor===undefined，hasMore:true 却无法续页）");
+    assert.ok(r1.data.cursor.startsWith("mkn."), "句柄形态（上游游标不外泄）");
+    const r2 = await svc.query({ capability: "news.feed", params: { limit: 5, cursor: r1.data.cursor }, requestId: "n2" });
+    assert.equal(pn.state.lastRequest.params.cursor, "raw-1", "句柄可正常续页（服务端换入上游游标）");
+    assert.equal(r2.error, null, "续页成功");
+    assert.equal(r2.data.items[0].id, "n2", "续页拿到第二页条目");
   } finally {
     svc.dispose();
   }

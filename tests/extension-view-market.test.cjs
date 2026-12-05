@@ -927,11 +927,12 @@ test("[MC-VIEW-25] section error with non-empty data renders data rows plus a de
   assert.ok(!txt.includes("已保留上次数据"), "无数据时不出「已保留上次数据」双态横幅");
 });
 
-/* ---------- [MC-VIEW-26] 日K切换：带 ohlc:true 重拉、渲染蜡烛与首末根文字摘要；再点回分时（V31-14） ---------- */
+/* ---------- [MC-VIEW-26] 日K切换：带 ohlc:true 重拉、渲染蜡烛与首末根文字摘要；再点回分时（V31-14） ----------
+ * 夹具 = 真引擎形状：bars 无 per-bar tradingDate（信封 timing 才有），timestamp 恰是交易日 UTC 零点。 */
 const ohlcBars = () => ([
-  { timestamp: Date.UTC(2026, 10, 25, 12), tradingDate: "2026-11-25", open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 51219271400 },
-  { timestamp: Date.UTC(2026, 10, 26, 12), tradingDate: "2026-11-26", open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: 49352629600 },
-  { timestamp: Date.UTC(2026, 10, 27, 12), tradingDate: "2026-11-27", open: 3548.4, high: 3600, low: 3520, close: 3590.2, volume: null },
+  { timestamp: Date.UTC(2026, 10, 25), open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 51219271400 },
+  { timestamp: Date.UTC(2026, 10, 26), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: 49352629600 },
+  { timestamp: Date.UTC(2026, 10, 27), open: 3548.4, high: 3600, low: 3520, close: 3590.2, volume: null },
 ]);
 const quotesOhlcTools = (overrides) => {
   const ov = overrides || {};
@@ -972,6 +973,66 @@ test("[MC-VIEW-26] daily-K toggle refetches with ohlc:true, renders candles plus
   const back = v.callsOf("market_snapshot").pop();
   assert.equal(back.input.params.ohlc, undefined, "点回分时 → 不带 ohlc 重拉");
   assert.ok(v.htmlText().includes("分时 ·"), "分时图回来");
+});
+
+/* ---------- [MC-VIEW-29] 日K交易日按 UTC 取日（V3.1 修订）：无 per-bar tradingDate，页面按 UTC 取日 ----------
+ * 真引擎 bars 无 per-bar tradingDate（只有信封 timing 有），旧实现的 barDate 首选 tradingDate、回退
+ * fmtDate 用**本地时区** getter 格式化「交易日 UTC 零点」→ UTC 以西时区日期倒退一天；VIEW-26 夹具伪造
+ * per-bar tradingDate 掩盖了这条路径。 */
+const utcDayLabel = (ts) => {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate());
+};
+const localDayLabel = (ts) => {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+};
+test("[MC-VIEW-29] daily-K dates are UTC-based: legacy per-bar tradingDate is ignored, and a bar whose UTC date differs from the local date still renders the trading day", { timeout: 10000 }, async (t) => {
+  // 兼容变体：bar 带旧 per-bar tradingDate 字段（伪值 1999）→ 页面不理会，按 UTC 取日（字段已从形状里删除）
+  const legacyBars = [
+    { timestamp: Date.UTC(2026, 10, 25), tradingDate: "1999-01-01", open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 1 },
+    { timestamp: Date.UTC(2026, 10, 27), tradingDate: "1999-01-02", open: 3548.4, high: 3600, low: 3520, close: 3590.2, volume: null },
+  ];
+  const ohlcTools = (bars) => quotesOhlcTools({
+    quotes: (input) => {
+      if (input.params && input.params.ohlc === true) {
+        return proj("quotes", Object.assign(quotesData(gapPoints()), { ohlc: { interval: "1d", bars, quality: { status: "ok", freshness: "live" }, source: { providerId: "tencent" } } }));
+      }
+      return proj("quotes", quotesData(gapPoints()));
+    },
+  });
+  const v = loadMarketView("extension-view-market.js", ohlcTools(legacyBars));
+  await v.flush();
+  v.tabs[2].click();
+  await v.flush();
+  findBtn(v.content(), "日K").click();
+  await v.flush();
+  let txt = v.htmlText();
+  assert.ok(txt.includes("2026-11-25") && txt.includes("2026-11-27"), "UTC 零点时间戳按 UTC 日期渲染");
+  assert.ok(!txt.includes("1999"), "per-bar tradingDate（兼容期字段）不再优先");
+  // 跨时区正确性：找「本地日期 ≠ UTC 日期」的时间戳（UTC 零点恰落在本地日期边界另一侧）。
+  // UTC 时区本地取日与 UTC 恒一致，旧实现也不会倒退——无从构造差异夹具，跳过。
+  let divergent = null;
+  for (let h = 0; h < 24 && !divergent; h++) {
+    const ts = Date.UTC(2026, 10, 27, h);
+    if (localDayLabel(ts) !== "2026-11-27") divergent = { ts, local: localDayLabel(ts) };
+  }
+  if (!divergent) { t.skip("UTC 时区：本地日期恒等于 UTC 日期，无法构造倒退夹具"); return; }
+  const tzBars = [
+    { timestamp: divergent.ts, open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 1 },
+    { timestamp: Date.UTC(2026, 11, 1), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: 1 },
+  ];
+  const v2 = loadMarketView("extension-view-market.js", ohlcTools(tzBars));
+  await v2.flush();
+  v2.tabs[2].click();
+  await v2.flush();
+  findBtn(v2.content(), "日K").click();
+  await v2.flush();
+  txt = v2.htmlText();
+  assert.ok(txt.includes("2026-11-27"), "首根交易日按 UTC 取日（本地 " + divergent.local + " 会显示成别的日子）");
+  assert.ok(!txt.includes(divergent.local), "不按本地时区取日（UTC 以西时区曾把日期倒退一天）");
 });
 
 /* ---------- [MC-VIEW-27] ohlcReason → 日K按钮禁用并带原因（title + aria-describedby）；视图落回分时不把用户困在空态 ---------- */

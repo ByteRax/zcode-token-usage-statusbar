@@ -672,8 +672,10 @@ function mktCreateService(deps) {
 
     if (!routed.ok) {
       const lastCode = routed.error ? routed.error.code : "unavailable";
-      if (lastCode === "quota") emitSystem("quota", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
-      if (lastCode === "auth") emitSystem("auth", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      /* ADR D24 结算面：事件也属状态写——最后一个失败候选的代际已失效（routed.stale）时，
+       * 该失败只归旧调用方，不发系统事件；当前代的失败照常发。 */
+      if (lastCode === "quota" && routed.stale !== true) emitSystem("quota", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      if (lastCode === "auth" && routed.stale !== true) emitSystem("auth", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
       /* 全部候选失败 → last-good（fresh 要求拒绝回 last-good，回 stale） */
       if (q.qualityRequirement === "fresh") {
         return mktMakeResult(null, {
@@ -719,41 +721,31 @@ function mktCreateService(deps) {
     const data = assembled.data;   // sparkline 也存完整的点，降采样只在出口（sparkView）
     if (capability === "news.feed") {
       /* D17：句柄进 data（NewsPage.cursor）；回退到别的源、或句柄本就无效（回首屏）→ reset:true。
-       * hasMore:false（含裁页）→ cursor:null、不铸造句柄（MC-SVC-48 行为保持）。 */
+       * hasMore:false（含裁页）→ cursor:null、不铸造句柄（MC-SVC-48 行为保持）。
+       * 交付面恒带句柄（D24 结算面）：hasMore 且上游有游标就铸——句柄是交付给调用方的续页能力，
+       * 不是缓存/last-good 状态写；旧代成功只免缓存/last-good/事件，不免交付——hasMore:true 而
+       * 无句柄的 stale 页让调用方拿到无法续页的数据（实测 data.cursor === undefined）。 */
       if (newsReset || (newsBoundProvider != null && routed.providerId !== newsBoundProvider)) data.reset = true;
       if (!data.hasMore || assembled.cursor == null) data.cursor = null;
+      else data.cursor = newsHandleMint(routed.providerId, ck.queryHash, assembled.cursor);   // 缓存副本携带同一句柄
     }
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     /* ADR D24：结算前逐一校验候选快照——旧代成功照常交付调用方，但不写缓存/last-good、
-     * 不发事件。批量按项校验：失效项只从缓存副本里降级，交付给调用方的原样保留。 */
+     * 不发事件。批量任一成功项的候选代际失效 → 整批判旧代（不做「失效项降级进缓存副本」——
+     * stillCurrent=false 时副本不会被读，是死分支）。 */
     let stillCurrent = !disposed;
-    let cacheData = data;
     if (capability === "quote.batch" && routed.batch) {
-      const okItems = routed.items.filter((e) => e.item);
-      if (okItems.some((e) => !fenceTokenValid(e.fenceToken))) {
-        stillCurrent = false;
-        cacheData = (q.instrumentIds || []).map((id) => {
-          const item = routed.items.find((x) => x.instrumentId === id);
-          const entry = data.find((x) => x.instrumentId === id);
-          if (item && item.item && !fenceTokenValid(item.fenceToken)) {
-            /* 旧代成功项：缓存副本里降级为 error 项（交付给调用方的原样保留）。 */
-            return { instrumentId: id, quote: null, error: { code: "cancelled", message: "superseded" }, source: { providerId: item.providerId, fallbackFrom: routed.fallbackFrom || [] }, timing: { fetchedAt, providerTimestamp: null, tradingDate: null }, quality: { status: "unavailable", freshness: "unknown", marketStatus: "unknown", missingFields: [], warnings: [] } };
-          }
-          return entry;
-        });
-      }
+      if (routed.items.some((e) => e.item && !fenceTokenValid(e.fenceToken))) stillCurrent = false;
     } else if (!fenceTokenValid(routed.fenceToken)) {
       stillCurrent = false;
     }
-    if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
+    /* 探测成功：解除该凭据档的 auth / quota 冻结——只认当前代的成功（旧代探测成功不解冻新代）。 */
+    if (q.probe && routed.ok && fenceTokenValid(routed.fenceToken)) breaker.resumeProfile(profileFor(q.probe));
     if (stillCurrent) {
       // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
       // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
-      if (capability === "news.feed" && data.hasMore && assembled.cursor != null) {
-        data.cursor = newsHandleMint(routed.providerId, ck.queryHash, assembled.cursor);   // 缓存副本携带同一句柄
-      }
-      cache.set(ck.bucket, ck.key, { data: cacheData, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
-      cache.setLastGood(capability + "|" + ck.idKey, { data: cacheData, timing, generation, providerId: routed.providerId });
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
+      cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
     }
     return mktMakeResult(sparkView(sparkBuckets, data), {
@@ -830,7 +822,12 @@ function mktCreateService(deps) {
     }
 
     const profile = chainProfileOf(capability, q);
-    const fkey = [epochOf(profile), profile, capability, ck.idKey, JSON.stringify(q.params || {}), q.qualityRequirement || ""].join("|");
+    /* 合并键用排序后的 ids 副本：规一化去重保序后，同集合不同输入序的批量仍合并（键稳定性，
+     * 与 cacheKeyOf 的排序副本同口径；缓存键排序见 cacheKeyOf quote.batch 分支）。 */
+    const flightParams = capability === "quote.batch"
+      ? Object.assign({}, q.params, { instrumentIds: (q.instrumentIds || []).slice().sort() })
+      : q.params;
+    const fkey = [epochOf(profile), profile, capability, ck.idKey, JSON.stringify(flightParams), q.qualityRequirement || ""].join("|");
     return flights.merge(fkey, () => runPipeline(q, capability, ck, sparkBuckets, {
       bypassTtl: !!opts.bypassTtl,
       scenario: opts.scenario,
@@ -925,6 +922,17 @@ function mktCreateService(deps) {
         const q = { capability: "quote.batch", params: { instrumentIds: ids }, requestId: "sched" };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0 })
           .then((r) => {
+            /* ADR D23 停滞按项判定：按 r.data 逐项的 timing.providerTimestamp 回填——批次级
+             * 「最新值」会让同批停滞项被前进项重置（missed 永不累积，退避失效）；失败项自身
+             * providerTimestamp 为 null 照常记停滞；整批失败（无 data）才逐 id 记 null。 */
+            if (r && Array.isArray(r.data)) {
+              for (const row of r.data) {
+                if (row && row.instrumentId != null) {
+                  scheduler.noteResult("quote.batch", row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
+                }
+              }
+              return;
+            }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
             for (const id of ids) scheduler.noteResult("quote.batch", id, ts);
           })

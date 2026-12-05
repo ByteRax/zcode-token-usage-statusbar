@@ -5594,7 +5594,22 @@ function zuMarketApplyPatch(dir, patch) {
     if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
     if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
     if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
-    if (patch.market_watchlist !== undefined) out.market_watchlist = patch.market_watchlist;
+    if (patch.market_watchlist !== undefined) {
+      /* 自选整键写面与 watch 动作同款纪律（ADR D25，2026-12-06）：结构归一 + 丢弃客户端携带的 revision——
+       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；非法结构按既有键级归一回默认，
+       * revision 同样 current+1。id 形状/条数上限的深度校验仍归行情扩展的归一层，这里只做浅结构投影。 */
+      const wp = patch.market_watchlist;
+      const curRev = zuMarketNormalizeConfig(loaded.raw).market_watchlist.revision;
+      const items = Array.isArray(wp.items) ? wp.items.filter((x) => typeof x === "string") : [];
+      const highFreq = Array.isArray(wp.highFreq) ? wp.highFreq.filter((x) => typeof x === "string") : [];
+      let wlGroups = {};
+      if (wp.groups && typeof wp.groups === "object" && !Array.isArray(wp.groups)) {
+        for (const gk of Object.keys(wp.groups)) {
+          if (typeof wp.groups[gk] === "string" && wp.groups[gk] && items.indexOf(gk) >= 0) wlGroups[gk] = wp.groups[gk];
+        }
+      }
+      out.market_watchlist = { version: 1, items, highFreq, groups: wlGroups, revision: curRev + 1 };
+    }
     if (patch.market_providers) {
       let prov = out.market_providers;
       if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }

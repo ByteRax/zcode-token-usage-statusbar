@@ -198,6 +198,14 @@ async function withMarketConfigLock(dir, fn, opts) {
   }
   try {
     fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), "utf8");
+  } catch (e) {
+    /* 建好了却写不进（ENOSPC 等）：先关句柄再撤掉自己刚 wx 建出的这把再原样抛——0 字节空锁
+     * 读不出 pid 与租约，残留要等满 leaseMs 才能回收，期间所有写入方全 busy（镜像主进程桥的 catch-unlink）。 */
+    try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
+    try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    throw e;
+  }
+  try {
     return { ok: true, value: await fn() };
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
@@ -480,6 +488,24 @@ function normalizeMarketConfig(values) {
     },
     diagnostics,
   };
+}
+
+/* settings.update 通用键写面的 market_watchlist 与 watch 动作同款纪律（ADR D25）：结构归一（对象/JSON
+ * 字符串形态都容忍，非法结构按既有键级归一回默认）+ 丢弃客户端携带的 revision——revision 由写入方在锁内
+ * 维护：文件当前值（非法按 0）+1，只增不清。 */
+function normalizeWatchlistForWrite(currentRevision, rawValue) {
+  const norm = normalizeMarketConfig({ market_watchlist: rawValue }).cfg.market_watchlist;
+  const curRev = Number.isInteger(currentRevision) && currentRevision >= 0 ? currentRevision : 0;
+  return { version: 1, items: norm.items, highFreq: norm.highFreq, groups: norm.groups, revision: curRev + 1 };
+}
+
+/* D26 权限判定的平台分支（纯函数，导出供两分支直测）：Node 的 win32 chmod 只影响写位、可写文件
+ * st.mode ≈ 0o666，「(mode & 0o777) === 0o600」在 Windows 恒不成立 → 曾让 credential.set 在 Windows 必败。
+ * POSIX 保持 0600 相等断言；win32 只要求写位（视为可读），0600 的创建意图仍在写路径保留。 */
+const CRED_WIN = process.platform === "win32";
+function credentialModeOk(mode, isWin) {
+  if (typeof mode !== "number") return false;
+  return isWin ? (mode & 0o200) !== 0 : (mode & 0o777) === 0o600;
 }
 
 /* ---------- 芯片 / 草稿纯函数 ---------- */
@@ -908,9 +934,11 @@ function createMarketMount(ctx, deps) {
 
   /* ---- 金十凭据文件 <dataPath>/market/credential.json（0600，只由本模块读写；规格 §2.4 + ADR D26 落盘事务）。
    * 一切出口只出 hasKey / credentialSet 布尔；token 不进配置、状态文件、日志、投影与诊断。
-   * 写：同目录 0600 临时文件 + rename 原子替换；写前 lstat 校验（market/ 目录与已存在的 credential.json：
-   * 本用户所有、普通目录/文件、非 symlink，已存在文件 mode 必须 0600——弱权限存量按「先删旧再原子写」重建）；
-   * 写后 chmod 钉 0600（失败删已写文件回 credential-store-failed，不再静默忽略）+ stat 回读校验；
+   * 写：同目录 0600 临时文件（"wx" 独占创建，EEXIST 换名重试——不跟随同名 symlink）+ rename 原子替换；
+   * 写前 lstat 校验（market/ 目录与已存在的 credential.json：本用户所有、普通目录/文件、非 symlink，
+   * 已存在文件权限按 credentialModeOk 判定——POSIX 0600 相等、win32 只看写位，弱权限存量按「先删旧再原子写」重建）；
+   * 写后 chmod 钉 0600（失败删已写文件回 credential-store-failed）+ 回读校验（mode 同上 + 字节数）；
+   * 清场删除失败不静默：诊断计数 credential_cleanup_failed + 回执 detail=cleanup-unlink-failed；
    * 读：同校验——链接 / 非普通文件 / 非本用户 / 弱权限按未设置处理并记诊断，不读内容。 ---- */
   function credUidOk(st) {
     return typeof process.getuid !== "function" || st.uid === process.getuid();
@@ -925,7 +953,7 @@ function createMarketMount(ctx, deps) {
   /* 已存在凭据文件的 lstat 校验：null=安全；"hard"=链接/非普通文件/非本用户（拒写不删）；"weak"=权限放宽（先删旧重建） */
   function credentialFileState(st) {
     if (st.isSymbolicLink() || !st.isFile() || !credUidOk(st)) return "hard";
-    return (st.mode & 0o777) === 0o600 ? null : "weak";
+    return credentialModeOk(st.mode, CRED_WIN) ? null : "weak";
   }
   function loadCredentialFromDisk() {
     if (!credPath) return null;
@@ -942,11 +970,17 @@ function createMarketMount(ctx, deps) {
     }
     return null;
   }
-  function credentialStoreError(diagKey) {
+  function credentialStoreError(diagKey, cleanupFailed) {
     if (diagKey) diag(diagKey);
+    if (cleanupFailed) diag("credential_cleanup_failed");   // 清场删除失败：明文可能残留，诊断计数可见
     const e = new Error("credential-store-failed");
     e.code = "credential-store-failed";
+    if (cleanupFailed) e.detail = "cleanup-unlink-failed";   // 回执 detail 带删除失败标记（credential.set 透传）
     return e;
+  }
+  /* 清场删除：删不掉不抛（不破坏主流程），由调用方带 cleanupFailed 标记把残留亮出来 */
+  function unlinkQuietly(p) {
+    try { fs.unlinkSync(p); return true; } catch { return false; }
   }
   function writeCredentialToDisk(token) {
     const dir = path.dirname(credPath);
@@ -959,24 +993,42 @@ function createMarketMount(ctx, deps) {
       try { fs.unlinkSync(credPath); } catch { throw credentialStoreError("credential_store_failed"); }   // 弱权限存量：先删旧再原子写
     }
     const text = JSON.stringify({ jin10_token: token });
-    const tmp = path.join(dir, ".credential.tmp." + process.pid + "." + Date.now());
-    fs.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });   // 0600 建临时文件，rename 保权限
+    /* 临时文件独占创建（"wx" + 0600）：writeFileSync 会跟随同名符号链接，可预测的 tmp 名被预置 symlink
+     * 就能把明文写进别的文件；EEXIST 换名有界重试。 */
+    let tmpFd = null, tmp = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = path.join(dir, ".credential.tmp." + process.pid + "." + Date.now() + (attempt ? "-" + attempt : ""));
+      try {
+        tmpFd = fs.openSync(candidate, "wx", 0o600);
+        tmp = candidate;
+        break;
+      } catch (e) {
+        if (e && e.code === "EEXIST") continue;   // 同名文件/链接已占：换名重试（独占创建绝不穿透）
+        throw credentialStoreError("credential_store_failed");
+      }
+    }
+    if (tmpFd === null) throw credentialStoreError("credential_store_failed");
+    try {
+      fs.writeFileSync(tmpFd, text, "utf8");
+    } finally {
+      try { fs.closeSync(tmpFd); } catch { /* ignore */ }
+    }
     try {
       fs.renameSync(tmp, credPath);
     } catch (e) {
-      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-      throw credentialStoreError("credential_store_failed");
+      const gone = unlinkQuietly(tmp);
+      throw credentialStoreError("credential_store_failed", !gone);
     }
     try {
       fs.chmodSync(credPath, 0o600);   // 钉 0600：失败即删已写文件（fail-closed，不留明文）
     } catch (e) {
-      try { fs.unlinkSync(credPath); } catch { /* ignore */ }
-      throw credentialStoreError("credential_store_failed");
+      const gone = unlinkQuietly(credPath);
+      throw credentialStoreError("credential_store_failed", !gone);
     }
     const after = credLstatSafe(credPath);
-    if (!after || (after.mode & 0o777) !== 0o600 || after.size !== Buffer.byteLength(text, "utf8")) {
-      try { fs.unlinkSync(credPath); } catch { /* ignore */ }
-      throw credentialStoreError("credential_store_failed");
+    if (!after || !credentialModeOk(after.mode, CRED_WIN) || after.size !== Buffer.byteLength(text, "utf8")) {
+      const gone = unlinkQuietly(credPath);
+      throw credentialStoreError("credential_store_failed", !gone);
     }
   }
   function clearCredentialFromDisk() {
@@ -1733,7 +1785,13 @@ function createMarketMount(ctx, deps) {
         }
         const r = await updateConfigFromAction((c) => {
           const prior = c.market_providers;
-          Object.assign(c, values);
+          const rest = Object.assign({}, values);
+          if (rest.market_watchlist !== undefined) {
+            // 通用键写面不走整键替换：与 watch 动作同款——结构归一、丢弃客户端 revision、写入方锁内 current+1（ADR D25）
+            c.market_watchlist = normalizeWatchlistForWrite(c.market_watchlist.revision, rest.market_watchlist);
+            delete rest.market_watchlist;
+          }
+          Object.assign(c, rest);
           if (values.market_providers !== undefined) writeConsentsOnEnable(c, prior, values.market_providers);
         });
         return r.ok ? { ok: true } : { ok: false, error: r.error };
@@ -1744,7 +1802,11 @@ function createMarketMount(ctx, deps) {
         }
         if (!credPath) return { ok: false, error: { code: "unavailable" } };
         try { writeCredentialToDisk(a.token); }   // 落插件自己的私密文件（0600），不进配置
-        catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
+        catch (e) {
+          const err = { code: e && e.code ? e.code : "unavailable" };
+          if (e && e.detail) err.detail = e.detail;   // 清场删除失败（明文可能残留）：回执可见，不静默
+          return { ok: false, error: err };
+        }
         credentialValue = a.token;
         credentialHas = true;
         syncCredentialToEngine();
@@ -2120,6 +2182,7 @@ module.exports = {
   withMarketConfigLock,
   readMarketConfigFile,
   writeMarketConfigFile,
+  credentialModeOk,
   MARKET_STATE_URI,
   OVERVIEW_IDS,
   INTRADAY_MIRROR,

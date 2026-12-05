@@ -75,14 +75,17 @@ function mktCreateRouter(env) {
    * 旧代成功照常交付调用方但不记熔断成功（stale 标记交给 facade 抑制缓存/事件），旧代失败
    * 不推进熔断。另为本候选建独立中止句柄并按源登记（tagInflight）：applyConfig 禁用单源时
    * 只中止该源的在途，其它源不动。
-   * 返回 {state:"ok", payload, profile, token, stale?} | {state:"err", err, skip}（skip=true 记
-   * fallbackFrom 并换下一候选）| {state:"stop", err, skip}（整链停：deadline-exhausted / queue-full）|
-   * {state:"cancelled", err?}（用户取消 / 停用 / 自证不过）。 */
+   * 返回 {state:"ok", payload, profile, token, stale?} | {state:"err", err, skip, stale?}（skip=true
+   * 记 fallbackFrom 并换下一候选；provider 级取消——单源禁用放行排队 waiter、候选代际失效——也走
+   * 这条：外部码仍 cancelled（16 码表「停用中止」），detail="provider-cancelled" 供链上识别）|
+   * {state:"stop", err, skip?}（收口路径分两条：deadline-exhausted 无 skip——单链整链停、批量按该错
+   * 收口未结算项；queue-full 带 skip——单链同样整链停，批量按组换下一候选逐项推进，不整批停）|
+   * {state:"cancelled", err?}（用户取消 / 停用全线中止 / 所有权自证不过——管线级）。 */
   async function attemptOn(p, request, attemptReq) {
     const profile = profileFor(p.id);
     const token = typeof env.fenceCapture === "function" ? env.fenceCapture(p.id, profile) : null;
-    /* 熔断闸门 */
-    const market = mktInstrumentMarket(attemptReq.instrument);
+    /* 熔断闸门（market 维：批量候选显式带组市场，单资产取资产目录 exchange——D20 逐市场记分） */
+    const market = attemptReq.market != null ? attemptReq.market : mktInstrumentMarket(attemptReq.instrument);
     const bkey = mktBreakerKey(p.id, request.capability, market, profile);
     const g = breaker.gate(bkey);
     /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；
@@ -125,14 +128,25 @@ function mktCreateRouter(env) {
       if (slot.reason === "deadline") {
         return { state: "stop", err: mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" }) };
       }
-      return { state: "cancelled" };             // 排队中取消 / 停用放行
+      if (slot.reason === "provider-cancelled") {
+        /* provider 级取消（单源禁用放行排队 waiter，ADR D24）：该候选跳过换下一候选、按项正常
+         * 结算，不发请求——不把整链/整批拖成 cancelled（旧实现的兄弟组孤儿请求与白耗预算）。 */
+        return { state: "err", err: mktErr("cancelled", "provider cancelled while queued", { detail: "provider-cancelled" }), skip: true };
+      }
+      return { state: "cancelled" };             // 用户取消 / 停用放行（管线级）
     }
     const afterWait = request.deadlineAt - now();
-    if ((token && typeof env.fenceValid === "function" && !env.fenceValid(token)) ||
-      (request.signal && request.signal.aborted)) {
+    if (request.signal && request.signal.aborted) {
       gates.release(p.id);
       dropProbe();
-      return { state: "cancelled" };
+      return { state: "cancelled" };             // 管线级取消（用户/停用全线中止）
+    }
+    if (token && typeof env.fenceValid === "function" && !env.fenceValid(token)) {
+      /* 候选代际在排队/放行间隙失效（单源禁用、换凭据）：provider 级取消——跳过本候选换下一候选，
+       * 不发请求；管线级取消（signal 已中止）在上一分支已收场。 */
+      gates.release(p.id);
+      dropProbe();
+      return { state: "err", err: mktErr("cancelled", "provider superseded", { detail: "provider-cancelled" }), skip: true };
     }
     if (afterWait < SVC_MIN_REQUEST_MS) {
       gates.release(p.id);
@@ -232,15 +246,16 @@ function mktCreateRouter(env) {
         err.retryAt = now() + err.retryAfterMs;   // 结果里的 retryAt 回传（总纲 §7）
       }
       if (!stale && SVC_TRANSIENT_CODES.indexOf(err.code) >= 0) metrics.counters.failures++;
-      return { state: "err", err, skip: true };
+      return { state: "err", err, skip: true, stale };   // stale 上浮：facade 据此抑制旧代失败的系统事件（D24 结算面）
     }
   }
 
-  function chainTail(lastErr, fallbackFrom, cancelled) {
-    /* 链尾：budget 静默让位不可用时并入 unavailable（契约分册 §7），detail 保留区分。 */
+  function chainTail(lastErr, fallbackFrom, cancelled, stale) {
+    /* 链尾：budget 静默让位不可用时并入 unavailable（契约分册 §7），detail 保留区分。
+     * stale：最后一个失败候选的代际已失效（旧代失败）——facade 据此不发系统事件（D24 结算面）。 */
     let finalErr = lastErr || mktErr("unavailable", "all candidates failed");
     if (finalErr.code === "budget") finalErr = mktErr("unavailable", "local budget exhausted", { detail: "budget" });
-    return { ok: false, cancelled, fallbackFrom, error: finalErr };
+    return { ok: false, cancelled, fallbackFrom, error: finalErr, stale: stale === true };
   }
 
   async function run(request) {
@@ -252,6 +267,7 @@ function mktCreateRouter(env) {
     }
     const fallbackFrom = [];
     let lastErr = null;
+    let lastErrStale = false;
     let cancelled = false;
     for (const p of chain) {
       const r = await attemptOn(p, request, {
@@ -267,17 +283,18 @@ function mktCreateRouter(env) {
         lastErr = r.err || lastErr;
         break;
       }
-      if (r.err) lastErr = r.err;
+      if (r.err) { lastErr = r.err; lastErrStale = r.stale === true; }
       if (r.skip && fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
       if (r.state === "stop") break;             // deadline-exhausted / queue-full：整链停
     }
-    return chainTail(lastErr, fallbackFrom, cancelled);
+    return chainTail(lastErr, fallbackFrom, cancelled, lastErrStale);
   }
 
-  /* BatchPlanner（ADR D20）：输入 ids（已排序去重、≤32）+ 总 deadline。每轮把未结算 ids 按
-   * 「各自当前候选」分组（同源一组 ≤ 一次批量请求），组间并行；组内成功保留、组失败只让该组
-   * 走下一候选（候选上限 3 按 id 独立计），响应里缺失的单项也只回退该项。输出按输入首次出现
-   * 顺序逐项信封数据（facade 组装）；unknown id 由 facade 标 unsupported，到不了这里。 */
+  /* BatchPlanner（ADR D20）：输入 ids（已去重保输入序、≤32）+ 总 deadline。每轮把未结算 ids 按
+   * 「各自当前候选」分组（同源同市场一组 ≤ 一次批量请求，熔断键的 market 维随组），组间并行；
+   * 组内成功保留、组失败只让该组走下一候选（候选上限 3 按 id 独立计），响应里缺失的单项也只回退
+   * 该项。输出按输入首次出现顺序逐项信封数据（facade 组装）；unknown id 由 facade 标 unsupported，
+   * 到不了这里。 */
   async function runBatch(request) {
     const ids = request.instrumentIds || [];
     const chains = batchChains(request);
@@ -293,16 +310,21 @@ function mktCreateRouter(env) {
     }
     const fallbackFrom = [];
     let lastErr = null;
+    let lastErrStale = false;
     let cancelled = false;
     let stopErr = null;
     let guard = 0;
     while (pending.length && !cancelled && !stopErr && guard++ <= MKT_LIMITS.candidatesMax + 1) {
-      /* 按各 id 当前候选分组：同源一组，组内一次批量请求（≤ 该源上限，输入本身 ≤32）。 */
+      /* 按各 id 当前候选分组：同源同市场一组，组内一次批量请求（≤ 该源上限，输入本身 ≤32）。
+       * 分组键含 market 维（D20：熔断按 (provider,capability,market,profile) 逐市场记分）——
+       * 同源同能力跨市场的资产不并组，否则组级失败/熔断会跨市场牵连。 */
       const groups = new Map();
       for (const id of pending) {
         const p = chains.get(id)[cursor.get(id)];
-        if (!groups.has(p.id)) groups.set(p.id, { provider: p, ids: [] });
-        groups.get(p.id).ids.push(id);
+        const market = mktInstrumentMarket(mktInstrumentOf(id));
+        const gk = p.id + "|" + market;
+        if (!groups.has(gk)) groups.set(gk, { provider: p, market, ids: [] });
+        groups.get(gk).ids.push(id);
       }
       const outcomes = await Promise.all(Array.from(groups.values()).map((grp) =>
         attemptOn(grp.provider, request, {
@@ -310,6 +332,7 @@ function mktCreateRouter(env) {
           instrumentId: null,
           instrument: null,
           instrumentIds: grp.ids,
+          market: grp.market,
           params: request.params,
         }).then((r) => ({ grp, r })).catch((e) => ({
           grp,
@@ -347,13 +370,13 @@ function mktCreateRouter(env) {
           lastErr = r.err || lastErr;
           break;
         }
-        if (r.err) lastErr = r.err;
+        if (r.err) { lastErr = r.err; lastErrStale = r.stale === true; }
         if (r.skip && fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
         for (const id of grp.ids) {
           const fb = perFallback.get(id);
           if (fb.indexOf(p.id) < 0) fb.push(p.id);
           const ci = cursor.get(id);
-          if (r.state === "stop" && !r.skip) {   // deadline-exhausted / queue-full：整链停，未结算项按该错结算
+          if (r.state === "stop" && !r.skip) {   // deadline-exhausted：整批收口，未结算项按该错结算（queue-full 带 skip 走下一候选）
             stopErr = r.err;
           } else if (ci + 1 < chains.get(id).length) {
             cursor.set(id, ci + 1);
@@ -387,7 +410,7 @@ function mktCreateRouter(env) {
     }
     if (!anyOk) {
       /* 全部项失败 → 走链尾语义（facade 按 last-good / unavailable 收口）。 */
-      return chainTail(lastErr || firstErr || mktErr("unavailable", "all candidates failed"), fallbackFrom, false);
+      return chainTail(lastErr || firstErr || mktErr("unavailable", "all candidates failed"), fallbackFrom, false, lastErrStale);
     }
     return { ok: true, batch: true, items, fallbackFrom };
   }

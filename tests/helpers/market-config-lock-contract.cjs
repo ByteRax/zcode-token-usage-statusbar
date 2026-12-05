@@ -327,4 +327,53 @@ function registerRevisionContract({ a, b, tmp }) {
   });
 }
 
-module.exports = { registerLockContract, registerLostUpdateContract, registerRevisionContract, LOCK_NAME };
+/* 锁写失败清场契约（与主进程桥 inject-main.cjs zuMarketAcquireLock 的 catch-unlink 同语义）：
+ * 锁文件已 wx 独占建出、写内容失败（ENOSPC 等）→ 撤掉自己刚建出的这把再原样抛出。
+ * 不撤的后果：0 字节空锁读不出 pid 与租约，残留要等满 leaseMs（60 秒）才能回收，期间所有写入方全 busy。
+ * provoke(dir) 由各侧用自己的 fs 注入实现（扩展侧换 fs 模块重载挂载、桥侧换沙箱 fs），必须以
+ * 「写锁内容失败」的原错误拒绝；withLock 传各侧**未注入**的正常实现（验证失败清场后立即可重新取锁）。 */
+function registerLockWriteFailureContract({ name, withLock, provoke, tmp }) {
+  test(`${name}：锁文件建出但写内容失败 → 撤掉自己这把、错误原样抛出、0 字节空锁不残留、随后立即可取`, { timeout: 10000 }, async () => {
+    const dir = tmp();
+    await assert.rejects(provoke(dir), /ENOSPC/);
+    assert.strictEqual(fs.existsSync(lockPath(dir)), false, "写锁内容失败后空锁不残留");
+    assert.deepStrictEqual(await withLock(dir, () => "ok", { waitMs: 1000 }), { ok: true, value: "ok" },
+      "失败清场后立即可重新取锁（不必等残留回收）");
+  });
+}
+
+/* revision 只增不清（ADR D25 写入方纪律）：预置 revision=5 的自选后，两个写入方并发做「整键替换写」
+ * （不带 revision——写入方在锁内读当前值 +1 落盘，页面/对端不传 revision），16 次一次不丢：
+ * 终值 21（5+16）、内容仍在——整键替换既不把 revision 清零、也不把客户端值写回。
+ * 与 registerRevisionContract 的差别：那份锁「+1 递增本身」的互斥，这份锁「整键替换写面不清零」。 */
+function registerRevisionOnlyIncrementsContract({ a, b, tmp }) {
+  test("revision 只增不清：预置 5，两侧并发整键替换写（写入方读改写 +1）各 8 次 → 终值 21、items 保留", { timeout: 20000 }, async () => {
+    const dir = tmp();
+    const cfg = path.join(dir, "market-config.json");
+    const seed = { version: 1, market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 5 } };
+    fs.writeFileSync(cfg, JSON.stringify(seed));
+    const bump = async () => {
+      let rev = 0;
+      try { rev = JSON.parse(fs.readFileSync(cfg, "utf8")).market_watchlist.revision; } catch { /* 首次：0 */ }
+      if (!Number.isInteger(rev) || rev < 0) rev = 0;
+      await sleep(3);
+      const tmpPath = cfg + ".tmp." + Math.random().toString(36).slice(2);
+      fs.writeFileSync(tmpPath, JSON.stringify({
+        version: 1, market_enabled: true,
+        market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: rev + 1 },
+      }));
+      fs.renameSync(tmpPath, cfg);
+      return rev + 1;
+    };
+    const via = (lock) => () => lock(dir, bump, { waitMs: 5000 });
+    const rs = await Promise.all(Array.from({ length: 16 }, (_, i) => (i % 2 ? via(b)() : via(a)())));
+    assert.ok(rs.every((x) => x.ok), "等待窗口足够长，不应有 busy");
+    const final = JSON.parse(fs.readFileSync(cfg, "utf8")).market_watchlist;
+    assert.strictEqual(final.revision, 21, "整键替换写 16 次：revision 只增不清（5+16）");
+    assert.deepEqual(final.items, ["commodity:spot:XAUUSD"], "自选内容保留");
+    assert.strictEqual(fs.existsSync(path.join(dir, LOCK_NAME)), false);
+  });
+}
+
+module.exports = { registerLockContract, registerLostUpdateContract, registerRevisionContract,
+  registerRevisionOnlyIncrementsContract, registerLockWriteFailureContract, LOCK_NAME };

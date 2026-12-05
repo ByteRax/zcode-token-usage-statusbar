@@ -113,10 +113,12 @@ function mktCreateGates(opts) {
     lastWakeWasForeground = false;
   }
 
-  /* 单源中止（ADR D24）：移除该源的全部排队 waiter 并按 cancelled 结算（其它源不动）。 */
+  /* 单源中止（ADR D24）：移除该源的全部排队 waiter 并按 provider 级取消结算（其它源不动）。
+   * reason="provider-cancelled"：路由器把它映射为「该候选跳过换下一候选」——不是管线级取消；
+   * 旧实现按 "cancelled" 结算会被当成整批/整链收场（兄弟组孤儿请求、白耗预算）。 */
   function cancelProvider(providerId) {
     for (const w of waiters.slice()) {
-      if (w.providerId === providerId) settleWaiter(w, { ok: false, reason: "cancelled" });
+      if (w.providerId === providerId) settleWaiter(w, { ok: false, reason: "provider-cancelled" });
     }
   }
 
@@ -250,8 +252,14 @@ function mktCreateScheduler(opts) {
     clearDemands();
   }
 
+  /* 只读观察面（测试/诊断，非冻结接口）：某键当前的停滞计数与最后时间戳。 */
+  function stallOf(capability, instrumentId) {
+    const s = stalls.get(capability + "|" + (instrumentId == null ? "" : instrumentId));
+    return s ? { lastTs: s.lastTs, missed: s.missed } : null;
+  }
+
   return {
-    setDemands, clearDemands, tick, noteResult, dispose,
+    setDemands, clearDemands, tick, noteResult, stallOf, dispose,
     demandCount() { return demands.size; },
     nextDueAt() {
       const t = now();

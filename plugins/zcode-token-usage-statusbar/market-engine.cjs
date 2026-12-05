@@ -328,7 +328,8 @@ function mktMakeResult(data, fields) {
 }
 
 /* MarketQuery 参数白名单校验：未列字段拒绝；required 缺失拒绝；类型/边界超限拒绝。
- * 返回 { ok:true, normalized } 或 { ok:false, reason }。instrumentIds 会排序去重。 */
+ * 返回 { ok:true, normalized } 或 { ok:false, reason }。instrumentIds 去重保序（保留首次出现
+ * 顺序，ADR D20：批量输出按输入序逐项交付）；缓存/合并键用排序副本（facade cacheKeyOf/fkey）。 */
 function mktValidateQueryParams(capability, params) {
   const spec = mktIsOwn(MKT_QUERY_PARAMS, capability);
   if (spec == null) return { ok: false, reason: "unknown-capability" };
@@ -366,9 +367,8 @@ function mktValidateQueryParams(capability, params) {
       const seen = Object.create(null);
       for (const raw of v) {
         if (typeof raw !== "string" || raw.length === 0 || raw.length > 96) return { ok: false, reason: "type:" + key };
-        if (!seen[raw]) { seen[raw] = true; ids.push(raw); }
+        if (!seen[raw]) { seen[raw] = true; ids.push(raw); }   // 去重保首现位：交付序=输入序（ADR D20）
       }
-      ids.sort();
       out[key] = ids;
     }
   }
@@ -3146,10 +3146,12 @@ function mktCreateGates(opts) {
     lastWakeWasForeground = false;
   }
 
-  /* 单源中止（ADR D24）：移除该源的全部排队 waiter 并按 cancelled 结算（其它源不动）。 */
+  /* 单源中止（ADR D24）：移除该源的全部排队 waiter 并按 provider 级取消结算（其它源不动）。
+   * reason="provider-cancelled"：路由器把它映射为「该候选跳过换下一候选」——不是管线级取消；
+   * 旧实现按 "cancelled" 结算会被当成整批/整链收场（兄弟组孤儿请求、白耗预算）。 */
   function cancelProvider(providerId) {
     for (const w of waiters.slice()) {
-      if (w.providerId === providerId) settleWaiter(w, { ok: false, reason: "cancelled" });
+      if (w.providerId === providerId) settleWaiter(w, { ok: false, reason: "provider-cancelled" });
     }
   }
 
@@ -3283,8 +3285,14 @@ function mktCreateScheduler(opts) {
     clearDemands();
   }
 
+  /* 只读观察面（测试/诊断，非冻结接口）：某键当前的停滞计数与最后时间戳。 */
+  function stallOf(capability, instrumentId) {
+    const s = stalls.get(capability + "|" + (instrumentId == null ? "" : instrumentId));
+    return s ? { lastTs: s.lastTs, missed: s.missed } : null;
+  }
+
   return {
-    setDemands, clearDemands, tick, noteResult, dispose,
+    setDemands, clearDemands, tick, noteResult, stallOf, dispose,
     demandCount() { return demands.size; },
     nextDueAt() {
       const t = now();
@@ -3382,14 +3390,17 @@ function mktCreateRouter(env) {
    * 旧代成功照常交付调用方但不记熔断成功（stale 标记交给 facade 抑制缓存/事件），旧代失败
    * 不推进熔断。另为本候选建独立中止句柄并按源登记（tagInflight）：applyConfig 禁用单源时
    * 只中止该源的在途，其它源不动。
-   * 返回 {state:"ok", payload, profile, token, stale?} | {state:"err", err, skip}（skip=true 记
-   * fallbackFrom 并换下一候选）| {state:"stop", err, skip}（整链停：deadline-exhausted / queue-full）|
-   * {state:"cancelled", err?}（用户取消 / 停用 / 自证不过）。 */
+   * 返回 {state:"ok", payload, profile, token, stale?} | {state:"err", err, skip, stale?}（skip=true
+   * 记 fallbackFrom 并换下一候选；provider 级取消——单源禁用放行排队 waiter、候选代际失效——也走
+   * 这条：外部码仍 cancelled（16 码表「停用中止」），detail="provider-cancelled" 供链上识别）|
+   * {state:"stop", err, skip?}（收口路径分两条：deadline-exhausted 无 skip——单链整链停、批量按该错
+   * 收口未结算项；queue-full 带 skip——单链同样整链停，批量按组换下一候选逐项推进，不整批停）|
+   * {state:"cancelled", err?}（用户取消 / 停用全线中止 / 所有权自证不过——管线级）。 */
   async function attemptOn(p, request, attemptReq) {
     const profile = profileFor(p.id);
     const token = typeof env.fenceCapture === "function" ? env.fenceCapture(p.id, profile) : null;
-    /* 熔断闸门 */
-    const market = mktInstrumentMarket(attemptReq.instrument);
+    /* 熔断闸门（market 维：批量候选显式带组市场，单资产取资产目录 exchange——D20 逐市场记分） */
+    const market = attemptReq.market != null ? attemptReq.market : mktInstrumentMarket(attemptReq.instrument);
     const bkey = mktBreakerKey(p.id, request.capability, market, profile);
     const g = breaker.gate(bkey);
     /* gate 放行的是半开探针、而本候选在发起前就退出时，把探针槽位还回去（不计失败、不升冷却）；
@@ -3432,14 +3443,25 @@ function mktCreateRouter(env) {
       if (slot.reason === "deadline") {
         return { state: "stop", err: mktErr("unavailable", "deadline exhausted", { detail: "deadline-exhausted" }) };
       }
-      return { state: "cancelled" };             // 排队中取消 / 停用放行
+      if (slot.reason === "provider-cancelled") {
+        /* provider 级取消（单源禁用放行排队 waiter，ADR D24）：该候选跳过换下一候选、按项正常
+         * 结算，不发请求——不把整链/整批拖成 cancelled（旧实现的兄弟组孤儿请求与白耗预算）。 */
+        return { state: "err", err: mktErr("cancelled", "provider cancelled while queued", { detail: "provider-cancelled" }), skip: true };
+      }
+      return { state: "cancelled" };             // 用户取消 / 停用放行（管线级）
     }
     const afterWait = request.deadlineAt - now();
-    if ((token && typeof env.fenceValid === "function" && !env.fenceValid(token)) ||
-      (request.signal && request.signal.aborted)) {
+    if (request.signal && request.signal.aborted) {
       gates.release(p.id);
       dropProbe();
-      return { state: "cancelled" };
+      return { state: "cancelled" };             // 管线级取消（用户/停用全线中止）
+    }
+    if (token && typeof env.fenceValid === "function" && !env.fenceValid(token)) {
+      /* 候选代际在排队/放行间隙失效（单源禁用、换凭据）：provider 级取消——跳过本候选换下一候选，
+       * 不发请求；管线级取消（signal 已中止）在上一分支已收场。 */
+      gates.release(p.id);
+      dropProbe();
+      return { state: "err", err: mktErr("cancelled", "provider superseded", { detail: "provider-cancelled" }), skip: true };
     }
     if (afterWait < SVC_MIN_REQUEST_MS) {
       gates.release(p.id);
@@ -3539,15 +3561,16 @@ function mktCreateRouter(env) {
         err.retryAt = now() + err.retryAfterMs;   // 结果里的 retryAt 回传（总纲 §7）
       }
       if (!stale && SVC_TRANSIENT_CODES.indexOf(err.code) >= 0) metrics.counters.failures++;
-      return { state: "err", err, skip: true };
+      return { state: "err", err, skip: true, stale };   // stale 上浮：facade 据此抑制旧代失败的系统事件（D24 结算面）
     }
   }
 
-  function chainTail(lastErr, fallbackFrom, cancelled) {
-    /* 链尾：budget 静默让位不可用时并入 unavailable（契约分册 §7），detail 保留区分。 */
+  function chainTail(lastErr, fallbackFrom, cancelled, stale) {
+    /* 链尾：budget 静默让位不可用时并入 unavailable（契约分册 §7），detail 保留区分。
+     * stale：最后一个失败候选的代际已失效（旧代失败）——facade 据此不发系统事件（D24 结算面）。 */
     let finalErr = lastErr || mktErr("unavailable", "all candidates failed");
     if (finalErr.code === "budget") finalErr = mktErr("unavailable", "local budget exhausted", { detail: "budget" });
-    return { ok: false, cancelled, fallbackFrom, error: finalErr };
+    return { ok: false, cancelled, fallbackFrom, error: finalErr, stale: stale === true };
   }
 
   async function run(request) {
@@ -3559,6 +3582,7 @@ function mktCreateRouter(env) {
     }
     const fallbackFrom = [];
     let lastErr = null;
+    let lastErrStale = false;
     let cancelled = false;
     for (const p of chain) {
       const r = await attemptOn(p, request, {
@@ -3574,17 +3598,18 @@ function mktCreateRouter(env) {
         lastErr = r.err || lastErr;
         break;
       }
-      if (r.err) lastErr = r.err;
+      if (r.err) { lastErr = r.err; lastErrStale = r.stale === true; }
       if (r.skip && fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
       if (r.state === "stop") break;             // deadline-exhausted / queue-full：整链停
     }
-    return chainTail(lastErr, fallbackFrom, cancelled);
+    return chainTail(lastErr, fallbackFrom, cancelled, lastErrStale);
   }
 
-  /* BatchPlanner（ADR D20）：输入 ids（已排序去重、≤32）+ 总 deadline。每轮把未结算 ids 按
-   * 「各自当前候选」分组（同源一组 ≤ 一次批量请求），组间并行；组内成功保留、组失败只让该组
-   * 走下一候选（候选上限 3 按 id 独立计），响应里缺失的单项也只回退该项。输出按输入首次出现
-   * 顺序逐项信封数据（facade 组装）；unknown id 由 facade 标 unsupported，到不了这里。 */
+  /* BatchPlanner（ADR D20）：输入 ids（已去重保输入序、≤32）+ 总 deadline。每轮把未结算 ids 按
+   * 「各自当前候选」分组（同源同市场一组 ≤ 一次批量请求，熔断键的 market 维随组），组间并行；
+   * 组内成功保留、组失败只让该组走下一候选（候选上限 3 按 id 独立计），响应里缺失的单项也只回退
+   * 该项。输出按输入首次出现顺序逐项信封数据（facade 组装）；unknown id 由 facade 标 unsupported，
+   * 到不了这里。 */
   async function runBatch(request) {
     const ids = request.instrumentIds || [];
     const chains = batchChains(request);
@@ -3600,16 +3625,21 @@ function mktCreateRouter(env) {
     }
     const fallbackFrom = [];
     let lastErr = null;
+    let lastErrStale = false;
     let cancelled = false;
     let stopErr = null;
     let guard = 0;
     while (pending.length && !cancelled && !stopErr && guard++ <= MKT_LIMITS.candidatesMax + 1) {
-      /* 按各 id 当前候选分组：同源一组，组内一次批量请求（≤ 该源上限，输入本身 ≤32）。 */
+      /* 按各 id 当前候选分组：同源同市场一组，组内一次批量请求（≤ 该源上限，输入本身 ≤32）。
+       * 分组键含 market 维（D20：熔断按 (provider,capability,market,profile) 逐市场记分）——
+       * 同源同能力跨市场的资产不并组，否则组级失败/熔断会跨市场牵连。 */
       const groups = new Map();
       for (const id of pending) {
         const p = chains.get(id)[cursor.get(id)];
-        if (!groups.has(p.id)) groups.set(p.id, { provider: p, ids: [] });
-        groups.get(p.id).ids.push(id);
+        const market = mktInstrumentMarket(mktInstrumentOf(id));
+        const gk = p.id + "|" + market;
+        if (!groups.has(gk)) groups.set(gk, { provider: p, market, ids: [] });
+        groups.get(gk).ids.push(id);
       }
       const outcomes = await Promise.all(Array.from(groups.values()).map((grp) =>
         attemptOn(grp.provider, request, {
@@ -3617,6 +3647,7 @@ function mktCreateRouter(env) {
           instrumentId: null,
           instrument: null,
           instrumentIds: grp.ids,
+          market: grp.market,
           params: request.params,
         }).then((r) => ({ grp, r })).catch((e) => ({
           grp,
@@ -3654,13 +3685,13 @@ function mktCreateRouter(env) {
           lastErr = r.err || lastErr;
           break;
         }
-        if (r.err) lastErr = r.err;
+        if (r.err) { lastErr = r.err; lastErrStale = r.stale === true; }
         if (r.skip && fallbackFrom.indexOf(p.id) < 0) fallbackFrom.push(p.id);
         for (const id of grp.ids) {
           const fb = perFallback.get(id);
           if (fb.indexOf(p.id) < 0) fb.push(p.id);
           const ci = cursor.get(id);
-          if (r.state === "stop" && !r.skip) {   // deadline-exhausted / queue-full：整链停，未结算项按该错结算
+          if (r.state === "stop" && !r.skip) {   // deadline-exhausted：整批收口，未结算项按该错结算（queue-full 带 skip 走下一候选）
             stopErr = r.err;
           } else if (ci + 1 < chains.get(id).length) {
             cursor.set(id, ci + 1);
@@ -3694,7 +3725,7 @@ function mktCreateRouter(env) {
     }
     if (!anyOk) {
       /* 全部项失败 → 走链尾语义（facade 按 last-good / unavailable 收口）。 */
-      return chainTail(lastErr || firstErr || mktErr("unavailable", "all candidates failed"), fallbackFrom, false);
+      return chainTail(lastErr || firstErr || mktErr("unavailable", "all candidates failed"), fallbackFrom, false, lastErrStale);
     }
     return { ok: true, batch: true, items, fallbackFrom };
   }
@@ -4375,8 +4406,10 @@ function mktCreateService(deps) {
 
     if (!routed.ok) {
       const lastCode = routed.error ? routed.error.code : "unavailable";
-      if (lastCode === "quota") emitSystem("quota", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
-      if (lastCode === "auth") emitSystem("auth", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      /* ADR D24 结算面：事件也属状态写——最后一个失败候选的代际已失效（routed.stale）时，
+       * 该失败只归旧调用方，不发系统事件；当前代的失败照常发。 */
+      if (lastCode === "quota" && routed.stale !== true) emitSystem("quota", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
+      if (lastCode === "auth" && routed.stale !== true) emitSystem("auth", routed.fallbackFrom[routed.fallbackFrom.length - 1]);
       /* 全部候选失败 → last-good（fresh 要求拒绝回 last-good，回 stale） */
       if (q.qualityRequirement === "fresh") {
         return mktMakeResult(null, {
@@ -4422,41 +4455,31 @@ function mktCreateService(deps) {
     const data = assembled.data;   // sparkline 也存完整的点，降采样只在出口（sparkView）
     if (capability === "news.feed") {
       /* D17：句柄进 data（NewsPage.cursor）；回退到别的源、或句柄本就无效（回首屏）→ reset:true。
-       * hasMore:false（含裁页）→ cursor:null、不铸造句柄（MC-SVC-48 行为保持）。 */
+       * hasMore:false（含裁页）→ cursor:null、不铸造句柄（MC-SVC-48 行为保持）。
+       * 交付面恒带句柄（D24 结算面）：hasMore 且上游有游标就铸——句柄是交付给调用方的续页能力，
+       * 不是缓存/last-good 状态写；旧代成功只免缓存/last-good/事件，不免交付——hasMore:true 而
+       * 无句柄的 stale 页让调用方拿到无法续页的数据（实测 data.cursor === undefined）。 */
       if (newsReset || (newsBoundProvider != null && routed.providerId !== newsBoundProvider)) data.reset = true;
       if (!data.hasMore || assembled.cursor == null) data.cursor = null;
+      else data.cursor = newsHandleMint(routed.providerId, ck.queryHash, assembled.cursor);   // 缓存副本携带同一句柄
     }
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
     /* ADR D24：结算前逐一校验候选快照——旧代成功照常交付调用方，但不写缓存/last-good、
-     * 不发事件。批量按项校验：失效项只从缓存副本里降级，交付给调用方的原样保留。 */
+     * 不发事件。批量任一成功项的候选代际失效 → 整批判旧代（不做「失效项降级进缓存副本」——
+     * stillCurrent=false 时副本不会被读，是死分支）。 */
     let stillCurrent = !disposed;
-    let cacheData = data;
     if (capability === "quote.batch" && routed.batch) {
-      const okItems = routed.items.filter((e) => e.item);
-      if (okItems.some((e) => !fenceTokenValid(e.fenceToken))) {
-        stillCurrent = false;
-        cacheData = (q.instrumentIds || []).map((id) => {
-          const item = routed.items.find((x) => x.instrumentId === id);
-          const entry = data.find((x) => x.instrumentId === id);
-          if (item && item.item && !fenceTokenValid(item.fenceToken)) {
-            /* 旧代成功项：缓存副本里降级为 error 项（交付给调用方的原样保留）。 */
-            return { instrumentId: id, quote: null, error: { code: "cancelled", message: "superseded" }, source: { providerId: item.providerId, fallbackFrom: routed.fallbackFrom || [] }, timing: { fetchedAt, providerTimestamp: null, tradingDate: null }, quality: { status: "unavailable", freshness: "unknown", marketStatus: "unknown", missingFields: [], warnings: [] } };
-          }
-          return entry;
-        });
-      }
+      if (routed.items.some((e) => e.item && !fenceTokenValid(e.fenceToken))) stillCurrent = false;
     } else if (!fenceTokenValid(routed.fenceToken)) {
       stillCurrent = false;
     }
-    if (q.probe && routed.ok) breaker.resumeProfile(profileFor(q.probe));   // 探测成功：解除该凭据档的 auth / quota 冻结
+    /* 探测成功：解除该凭据档的 auth / quota 冻结——只认当前代的成功（旧代探测成功不解冻新代）。 */
+    if (q.probe && routed.ok && fenceTokenValid(routed.fenceToken)) breaker.resumeProfile(profileFor(q.probe));
     if (stillCurrent) {
       // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
       // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
-      if (capability === "news.feed" && data.hasMore && assembled.cursor != null) {
-        data.cursor = newsHandleMint(routed.providerId, ck.queryHash, assembled.cursor);   // 缓存副本携带同一句柄
-      }
-      cache.set(ck.bucket, ck.key, { data: cacheData, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
-      cache.setLastGood(capability + "|" + ck.idKey, { data: cacheData, timing, generation, providerId: routed.providerId });
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
+      cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
       emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
     }
     return mktMakeResult(sparkView(sparkBuckets, data), {
@@ -4533,7 +4556,12 @@ function mktCreateService(deps) {
     }
 
     const profile = chainProfileOf(capability, q);
-    const fkey = [epochOf(profile), profile, capability, ck.idKey, JSON.stringify(q.params || {}), q.qualityRequirement || ""].join("|");
+    /* 合并键用排序后的 ids 副本：规一化去重保序后，同集合不同输入序的批量仍合并（键稳定性，
+     * 与 cacheKeyOf 的排序副本同口径；缓存键排序见 cacheKeyOf quote.batch 分支）。 */
+    const flightParams = capability === "quote.batch"
+      ? Object.assign({}, q.params, { instrumentIds: (q.instrumentIds || []).slice().sort() })
+      : q.params;
+    const fkey = [epochOf(profile), profile, capability, ck.idKey, JSON.stringify(flightParams), q.qualityRequirement || ""].join("|");
     return flights.merge(fkey, () => runPipeline(q, capability, ck, sparkBuckets, {
       bypassTtl: !!opts.bypassTtl,
       scenario: opts.scenario,
@@ -4628,6 +4656,17 @@ function mktCreateService(deps) {
         const q = { capability: "quote.batch", params: { instrumentIds: ids }, requestId: "sched" };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0 })
           .then((r) => {
+            /* ADR D23 停滞按项判定：按 r.data 逐项的 timing.providerTimestamp 回填——批次级
+             * 「最新值」会让同批停滞项被前进项重置（missed 永不累积，退避失效）；失败项自身
+             * providerTimestamp 为 null 照常记停滞；整批失败（无 data）才逐 id 记 null。 */
+            if (r && Array.isArray(r.data)) {
+              for (const row of r.data) {
+                if (row && row.instrumentId != null) {
+                  scheduler.noteResult("quote.batch", row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
+                }
+              }
+              return;
+            }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
             for (const id of ids) scheduler.noteResult("quote.batch", id, ts);
           })

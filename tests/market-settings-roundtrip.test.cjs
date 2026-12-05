@@ -11,7 +11,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { getInjectSlice, readOverlayPart } = require("./helpers/overlay-extract.cjs");
-const { registerLostUpdateContract, registerRevisionContract } = require("./helpers/market-config-lock-contract.cjs");
+const { registerLostUpdateContract, registerRevisionContract, registerRevisionOnlyIncrementsContract } = require("./helpers/market-config-lock-contract.cjs");
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "zu-market-rt-"));
 const cfgPath = (dir) => path.join(dir, "market-config.json");
@@ -331,32 +331,45 @@ test("D27 consent 门：consent.admission 与登记状态不符 → 不登记（
 
 /* ---------- V3.1 A5：revision 两侧行为一致（D25，§2.2「两个写入方的行为一致并由共享用例契约锁定」） ---------- */
 
-test("revision 两侧一致：归一对缺失/非法都回 0；主进程整键替换抬高的 revision，扩展 reorder 的 stale expectedRevision 立即冲突", { timeout: 10000 }, async () => {
+test("revision 两侧一致（写入方维护）：主进程整键替换丢弃伪造 revision、落盘 current+1；扩展 reorder 的 stale expectedRevision 立即冲突；两侧对同一文件读出同一 revision", { timeout: 10000 }, async () => {
   const dir = tmp();
   const main = makeMain(dir);
   // 缺失/非法 revision：两侧归一都回 0
   fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: "bogus" } }));
   assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 0, "主进程归一：非法 → 0");
   assert.equal(ext.readMarketConfigFile(dir).config.market_watchlist.revision, 0, "扩展归一：非法 → 0");
-  // 主进程整键替换把 revision 抬到 9（面板 JSON 文本框路径）
+  // 主进程整键替换（面板 JSON 文本框路径）：伪造 revision 9 丢弃，写入方从非法现值 0 起算 +1 → 1
   const m = await main.zuMarketApplyPatch(dir, {
     market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD", "fx:USD:JPY"], highFreq: [], groups: {}, revision: 9 },
   });
   assert.equal(m.ok, true);
-  assert.equal(ext.readMarketConfigFile(dir).config.market_watchlist.revision, 9, "扩展读到主进程写的 revision");
-  // 扩展侧 reorder 带旧 expectedRevision → conflict，回执给当前值；文件未被触碰
+  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 1, "主进程写入方维护 0→1（伪造 9 丢弃）");
+  assert.equal(ext.readMarketConfigFile(dir).config.market_watchlist.revision, 1, "扩展读到同一 revision");
+  // 扩展侧 reorder 带旧投影 0 → conflict，回执给当前值；文件未被触碰
   const w = await ext.writeMarketConfigFile(dir, (c) => {
-    if (c.market_watchlist.revision !== 9) {
+    if (c.market_watchlist.revision !== 1) {
       const e = new Error("conflict");
       e.marketRevisionConflict = { revision: c.market_watchlist.revision, watchlist: c.market_watchlist };
       throw e;
     }
-    c.market_watchlist = { version: 1, items: ["fx:USD:JPY", "commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 10 };
+    c.market_watchlist = { version: 1, items: ["fx:USD:JPY", "commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 2 };
   });
   assert.equal(w.ok, true, "expectedRevision 匹配时扩展在锁内递增落盘");
   const saved = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist;
-  assert.equal(saved.revision, 10);
+  assert.equal(saved.revision, 2);
   assert.deepEqual(saved.items, ["fx:USD:JPY", "commodity:spot:XAUUSD"]);
   // 主进程归一读到同一份递增后的值
-  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 10, "两侧对同一份文件读出同一 revision");
+  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 2, "两侧对同一份文件读出同一 revision");
 });
+
+/* revision 只增不清（写入方纪律）的共享契约：两个写入方在各自锁实现下做「整键替换写」（不带 revision，
+ * 写入方自己读当前值 +1 落盘），预置 5 起并发 16 次一次不丢——整键替换不把 revision 清掉或写回客户端值。 */
+{
+  const main = makeMain(tmp());
+  const rehome = (r) => (r.ok ? { ok: true, value: r.value } : { ok: false, error: { code: r.error && r.error.code } });
+  registerRevisionOnlyIncrementsContract({
+    a: async (dir, fn, opts) => rehome(await main.zuMarketWithLock(dir, fn, opts)),
+    b: ext.withMarketConfigLock,
+    tmp,
+  });
+}

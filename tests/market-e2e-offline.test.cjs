@@ -247,6 +247,23 @@ test("[MC-E2E-7] refresh spec：watchlist 收 instrumentIds 入 params、绕 TTL
   assertClean("[MC-E2E-7]", eng.net);
 });
 
+test("[MC-E2E-8] 批量输出保输入序（D20）：非字母序输入 [DJI, XAU, JPY] 逐项交付顺序===输入顺序，分组与出网次数不受顺序影响", { timeout: 10000 }, async (t) => {
+  const eng = e2e.createEngine();
+  t.after(() => eng.dispose());
+  primeQuoteWire(eng.net);
+
+  const r = await eng.svc.query({ capability: "quote.batch", params: { instrumentIds: [DJI, XAU, JPY] }, requestId: "e2e8" });
+
+  assert.equal(r.error, null, "[MC-E2E-8] 批量成功无错误");
+  assert.deepEqual(r.data.map((x) => x.instrumentId), [DJI, XAU, JPY],
+    "[MC-E2E-8] 非字母序输入按输入序交付（旧实现规一化去重后 sort，交付 [XAU, JPY, DJI]）");
+  assert.equal(r.data[0].source.providerId, "tencent", "[MC-E2E-8] DJI 来自腾讯");
+  assert.equal(r.data[1].source.providerId, "sina", "[MC-E2E-8] XAU 来自新浪");
+  assert.equal(r.data[2].source.providerId, "sina", "[MC-E2E-8] JPY 来自新浪");
+  assert.equal(eng.net.state.calls.length, 2, "[MC-E2E-8] 仍恰好 2 次出网（分组不因输入序改变）");
+  assertClean("[MC-E2E-8]", eng.net);
+});
+
 /* ---------- 抽样变异（内存副本打回旧实现，证明主线断言会红；不触碰 src/**） ---------- */
 
 const M1_FIND = 'const points = q.params && q.params.points != null ? q.params.points : "";';

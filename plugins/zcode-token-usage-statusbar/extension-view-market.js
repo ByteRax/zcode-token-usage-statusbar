@@ -587,13 +587,15 @@
         });
       }
       function barVolume(b) { return typeof b.volume === "number" && isFinite(b.volume) ? b.volume : null; }
+      /* 日K交易日按 UTC 取日（V3.1 修订）：真引擎 bars 无 per-bar tradingDate（信封 timing 才有），
+       * timestamp 恰是交易日 UTC 零点——本地 getter 会在 UTC 以西时区把日期倒退一天，一律用 UTC getters。 */
       function fmtDate(ts) {
         if (typeof ts !== "number" || !isFinite(ts)) return "—";
         var d = new Date(ts);
-        return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+        return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
       }
       function barDate(b) {
-        return typeof b.tradingDate === "string" && b.tradingDate ? b.tradingDate : fmtDate(b.timestamp);
+        return fmtDate(b.timestamp);
       }
       function drawOhlcChart(canvas, bars) {
         var ctx = canvas && canvas.getContext ? canvas.getContext("2d") : null;

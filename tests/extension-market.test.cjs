@@ -24,7 +24,7 @@ const { createMarketMount, normalizeMarketConfig, buildChipText, buildDraftText,
   withMarketConfigLock, readMarketConfigFile, writeMarketConfigFile, OVERVIEW_IDS,
   INTRADAY_MIRROR, quoteRangesFor } =
   requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
-const { registerLockContract } = requirePlugin("./helpers/market-config-lock-contract.cjs");
+const { registerLockContract, registerLockWriteFailureContract } = requirePlugin("./helpers/market-config-lock-contract.cjs");
 const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
 const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
 
@@ -1745,6 +1745,60 @@ test("[MC-EXT-36] D25 reorder CAS：expectedRevision 与当前不一致 → conf
   }
 });
 
+test("[MC-EXT-51] D25 revision 写入方维护：settings.update 通用键写面不旁路——整键替换同样结构归一、丢弃客户端 revision、锁内 current+1（只增不清）", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 7 },
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const onDisk = () => JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist;
+    const reseed = () => { h.writeConfigFile({ market_enabled: true, market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 7 } }); mount.debugReloadConfig(); };
+    // 对象形态仍被 settings.update 的原始类型门拒绝（只有旧 JSON 字符串形态是兼容写面）
+    assert.equal((await act({ action: "settings.update", values: { market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } } })).error.code, "invalid-input");
+    // a) 无 revision 的自选（旧 JSON 字符串形态）：落盘 revision 7→8，内容与 watch 动作同款键级归一
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU, "$bogus$", "fx:USD:JPY"], highFreq: [], groups: { [XAU]: " 贵金属 " } }),
+    } })).ok, true);
+    assert.deepEqual(onDisk(), { version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: { [XAU]: "贵金属" }, revision: 8 },
+      "结构归一（id 白名单、分组清洗）+ 写入方 revision 7→8");
+    // b) 客户端伪造 revision=9999 → 丢弃，落盘 current+1
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU], highFreq: [], groups: {}, revision: 9999 }),
+    } })).ok, true);
+    assert.equal(onDisk().revision, 8, "伪造 9999 不落盘：写入方维护 7→8");
+    // c) 非法结构按既有键级归一回默认（items 空），revision 同样 current+1
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: { market_watchlist: "{bad json" } })).ok, true);
+    assert.deepEqual(onDisk(), { version: 1, items: [], highFreq: [], groups: {}, revision: 8 }, "坏 JSON 回默认 + current+1");
+    // d) 归一后持旧投影 7 的 reorder 得 conflict=8（不被伪造的 9999 骗过）
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: {}, revision: 9999 }),
+    } })).ok, true);
+    assert.equal(onDisk().revision, 8, "先按写入方纪律落到 8");
+    const r = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU], expectedRevision: 7 });
+    assert.equal(r.ok, false);
+    assert.equal(r.error.code, "conflict");
+    assert.equal(r.revision, 8, "回执给真实 revision 8（不是被伪造抬高的 9999）");
+    assert.equal(onDisk().revision, 8, "冲突不落盘");
+    // 对照：持当前投影 8 的 reorder 正常放行并 +1
+    const r2 = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU], expectedRevision: 8 });
+    assert.equal(r2.ok, true);
+    assert.equal(onDisk().revision, 9);
+    // settings.update 改别的键不碰自选：revision 原样保留（不清零、不 +1）
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
+    assert.equal(onDisk().revision, 9, "无关键写入不动 revision");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("[MC-EXT-37] D25 reorder 兼容现网：无 revision 的旧文件 + 缺省 expectedRevision(0) 正常排序；另一写入方抬高 revision 后 stale 冲突", async () => {
   const h = createCtx({ marketConfig: {
     market_enabled: true,
@@ -1896,6 +1950,64 @@ test("[MC-EXT-40] D26 凭据写事务：chmod 失败 → 删除已写文件、�
   }
 });
 
+/* fs 替身：writeFileSync 落在「已打开的锁 fd」（首参为数字）时抛 ENOSPC，其余委托真 fs——
+ * 只让「锁文件建出后的内容写入」失败，不影响配置/凭据的正常文件写。 */
+function loadMountWithLockWriteThrow() {
+  const real = require("node:fs");
+  const fake = Object.create(real);
+  fake.writeFileSync = (target, ...rest) => {
+    if (typeof target === "number") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return real.writeFileSync(target, ...rest);
+  };
+  const orig = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:fs") return fake;
+    return orig.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+    return require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("[MC-EXT-50] D25 锁写失败：锁文件建出但写内容抛错 → 撤掉自己刚建出的锁，0 字节空锁不残留（镜像主进程桥 catch-unlink）", { timeout: 15000 }, async () => {
+  const extFs = loadMountWithLockWriteThrow();
+  try {
+    const h = createCtx({});
+    try {
+      await assert.rejects(
+        extFs.withMarketConfigLock(h.runtimeDir, () => "done", { waitMs: 300 }),
+        /ENOSPC/,
+        "写锁内容的原错误原样抛出",
+      );
+      assert.equal(fs.existsSync(path.join(h.runtimeDir, "market-config.json.lock")), false,
+        "空锁不残留：0 字节锁读不出 pid 与租约，不撤要等满 60 秒 leaseMs 才可回收");
+      const r = await withMarketConfigLock(h.runtimeDir, () => "again", { waitMs: 1000 });
+      assert.deepEqual(r, { ok: true, value: "again" }, "清场后正常实现立即可重新取锁");
+    } finally {
+      h.cleanup();
+    }
+  } finally {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+  }
+});
+
+/* 锁写失败清场的共享契约（helpers/market-config-lock-contract.cjs）：provoke 用注入写失败的实现，
+ * withLock 用正常实现（验证清场后立即可取）。provoke 在测试执行时才换装假 fs、用完即清缓存，
+ * 不让注入版挂载经 require.cache 污染其它用例（MC-EXT-40 同款纪律）。 */
+registerLockWriteFailureContract({
+  name: "行情扩展",
+  withLock: withMarketConfigLock,
+  provoke: (dir) => {
+    const extFs = loadMountWithLockWriteThrow();
+    try { return extFs.withMarketConfigLock(dir, () => "x", { waitMs: 300 }); }
+    finally { delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")]; }
+  },
+  tmp: () => fs.mkdtempSync(path.join(lockRoot, "wf-")),
+});
+
 test("[MC-EXT-41] D26 凭据读路径校验：symlink → 拒写按未设置；弱权限（0644）存量 → 读按未设置、写走先删旧再原子写", { timeout: 15000 }, async () => {
   // symlink：写入拒绝（fail-closed，不删不穿透）
   {
@@ -1979,6 +2091,101 @@ test("[MC-EXT-42] D26 凭据写后校验：0600 临时文件 + rename 原子替�
       h.cleanup();
       try { fs.rmSync(realDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
+  }
+});
+
+test("[MC-EXT-52] D26 win32 mode 平台分支：credentialModeOk(mode, isWin) 纯函数两分支——POSIX 保持 0600 相等，win32 只看写位（旧恒失败回归）", () => {
+  const { credentialModeOk } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  // POSIX：0600 相等断言原样（弱权限 0644 / 放宽 0666 都是 weak）
+  assert.equal(credentialModeOk(0o600, false), true);
+  assert.equal(credentialModeOk(0o644, false), false);
+  assert.equal(credentialModeOk(0o666, false), false);
+  // win32：Node chmod 只影响写位、可写文件 st.mode≈0o666——「(mode&0o777)===0o600」恒失败，曾让 Windows 上 credential.set 必败
+  assert.equal(credentialModeOk(0o666, true), true, "win32 可写文件（≈0666）视为权限合规");
+  assert.equal(credentialModeOk(0o600, true), true);
+  assert.equal(credentialModeOk(0o444, true), false, "只读文件（无写位）在 win32 也不合规");
+  assert.equal(credentialModeOk(undefined, true), false, "取不到 mode 不当作合规（不返回 0/假合规）");
+});
+
+/* fs 替身：chmodSync 恒抛 + unlinkSync 对凭据路径恒抛（其余委托真 fs）——写后清场连明文都删不掉。 */
+function loadMountWithCleanupThrow() {
+  const real = require("node:fs");
+  const fake = Object.create(real);
+  fake.chmodSync = () => { throw Object.assign(new Error("chmod denied"), { code: "EPERM" }); };
+  fake.unlinkSync = (p) => {
+    if (typeof p === "string" && p.includes("credential")) throw Object.assign(new Error("unlink denied"), { code: "EPERM" });
+    return real.unlinkSync(p);
+  };
+  const orig = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:fs") return fake;
+    return orig.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+    return require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("[MC-EXT-53] D26 清场删除失败不静默：chmod 失败后 unlink 也失败 → 诊断计数 credential_cleanup_failed + 回执 detail=cleanup-unlink-failed（明文残留可见），不抛出破坏主流程", { timeout: 15000 }, async () => {
+  const extFs = loadMountWithCleanupThrow();
+  try {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = extFs.createMarketMount(h.ctx, { marketEngine: fake.module, runtimeDir: h.runtimeDir });
+      await mount.activate();
+      await flush();
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "cleanup-token-12345678" });
+      assert.equal(r.ok, false, "写入回执失败");
+      assert.equal(r.error.code, "credential-store-failed");
+      assert.equal(r.error.detail, "cleanup-unlink-failed", "回执 detail 带删除失败标记（明文可能残留）");
+      const counts = mount.exportDiagnostics().counts;
+      assert.ok(counts.credential_cleanup_failed >= 1, "诊断计数 credential_cleanup_failed ≥1");
+      assert.ok(counts.credential_store_failed >= 1, "既有 credential_store_failed 计数仍在");
+      // 主流程不受破坏：随后的设置投影照常回执（失败被吞在本模块内）
+      const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.ok(snap && snap.data && typeof snap.data.credential.hasKey === "boolean", "设置投影照常回执");
+      mount.deactivate();
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  } finally {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+  }
+});
+
+test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名 symlink → EEXIST 换名重试，绝不穿透（预置目标内容原样保留）", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  let mount = null;
+  const sentinelPath = path.join(h.dataPath, "market", "sentinel-target.json");
+  const SENTINEL = '{"keep":"me"}';
+  const origNow = Date.now;
+  try {
+    fs.mkdirSync(path.join(h.dataPath, "market"), { recursive: true });
+    fs.writeFileSync(sentinelPath, SENTINEL);
+    mount = await mountEnabled(h, fake);
+    const T0 = origNow();   // 钉住时钟：tmp 名可预测（.credential.tmp.<pid>.<T0>）
+    Date.now = () => T0;
+    fs.symlinkSync(sentinelPath, path.join(h.dataPath, "market", ".credential.tmp." + process.pid + "." + T0));
+    try {
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "wx-token-12345678" });
+      assert.equal(r.ok, true, "同名 symlink 占位 → EEXIST 换名重试成功（不拒写）");
+      assert.equal(fs.readFileSync(sentinelPath, "utf8"), SENTINEL, "预置目标不被穿透（旧 writeFileSync 会跟随 symlink 覆盖它）");
+      assert.equal(fs.lstatSync(h.credentialPath).isSymbolicLink(), false, "凭据文件本体不是链接");
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { jin10_token: "wx-token-12345678" }, "新值照常落盘");
+    } finally {
+      Date.now = origNow;
+    }
+    mount.deactivate();
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
   }
 });
 
@@ -2220,4 +2427,14 @@ test("[MC-EXT-48] D29/V31-14 日K投影：snapshot 入参 ohlc:true → 引擎 c
   // 入参校验：ohlc 布尔合法、非布尔拒绝
   assert.equal(validateSnapshotInput("quotes", { instrumentId: XAU, ohlc: true }), null);
   assert.equal(validateSnapshotInput("quotes", { instrumentId: XAU, ohlc: "yes" }), "invalid-input");
+});
+
+test("[MC-EXT-49] 镜像棘轮：harness 假引擎 subscribe 的可排程清单 === 真引擎 05-facade 的 SVC_SCHEDULABLE（手工复制漂移面）", () => {
+  const facadeSrc = fs.readFileSync(path.join(__dirname, "..", "src", "market", "services", "05-facade.cjs"), "utf8");
+  const m = /const SVC_SCHEDULABLE = (\[[^\]]*\]);/.exec(facadeSrc);
+  assert.ok(m, "src/market/services/05-facade.cjs 里有 SVC_SCHEDULABLE 常量字面量（改常量形状时同步修这条提取）");
+  const real = JSON.parse(m[1]);
+  const harness = requirePlugin("./helpers/extension-market-harness.cjs");
+  assert.deepEqual(harness.SVC_SCHEDULABLE, real,
+    "harness 假引擎清单漂移：与 src/market/services/05-facade.cjs 的 SVC_SCHEDULABLE 两处同步（ADR D28 镜像纪律）");
 });

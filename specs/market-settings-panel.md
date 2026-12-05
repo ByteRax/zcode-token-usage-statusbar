@@ -169,9 +169,13 @@
     **启用即写同意记录（ADR D27）**：某个源 `enabled:false→true` 落盘时，同一次写事务内把
     `market_provider_consents["<源id>"]` 写成 `{"admission":"<该源当前登记状态>","at":<epochMs>}`——
     记录「用户在该准入状态下显式开启」；关到 `false` 不删记录（保留历史），重新开启覆盖刷新；
-  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准），整键替换；
-    `market_watchlist` 的 `revision` 由写入方维护（页面不传），`watch.reorder` 的 `expectedRevision`
-    校验在两侧一致（§2.2）。
+  - `market_routes` 必须是对象（内容深度以扩展校验为准），整键替换；
+  - `market_watchlist`（2026-12-06 Round-1 审查 F1 修订，ADR D25 补强）：**两条通用写面**（主进程桥
+    `market-config-set` 与扩展 `settings.update`，含旧 JSON 字符串形态）接受它时**必须走与 `watch.*`
+    动作同款的结构归一化，并丢弃调用方携带的 `revision` 字段**，落盘 `revision = (当前值或 0) + 1`——
+    通用写面不得成为绕过 revision 维护的旁路（Round-1 复现：伪造 revision=9999 可通过 CAS）。非法结构
+    按键级归一规则回默认（revision 同样 current+1）。`market-config-reset` 是显式重置语义，
+    revision 随归一化缺省归零；
 - **consent 门（ADR D27，V3.1 E06）**：引擎登记一个源发真实请求的第三道门——「登记表 APPROVED ∧ 用户
   `enabled:true` ∧ 同意记录存在且 `admission` 字段等于该源**当前**登记状态」。准入状态变化（如 BLOCKED→
   APPROVED）后旧 `enabled:true` 因记录不符**不再联网**（fail-closed）：设置页该源标「准入状态已变化，

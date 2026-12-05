@@ -155,7 +155,12 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 + 同 generation 下可用**，源切换、换凭据、重开代际后一律从首屏重来（旧草案把金十游标喂给东财 `sortEnd`
 是被白名单挡住的真 bug，本契约在服务端绑定上禁止）。句柄注册表有界：≤128 条、单条 TTL 30 分钟、LRU
 淘汰；`clearCache()` 同步清空注册表；陌生、过期或被淘汰的句柄**不报错**，返回新首屏并带 `reset:true`，
-消费端据此清掉旧列表重新渲染。`hasMore:false` 时不交付句柄（`cursor:null`）。
+消费端据此清掉旧列表重新渲染。`hasMore:false` 时不交付句柄（`cursor:null`）。**降级交付同样携带句柄**
+（2026-12-06 Round-1 审查 P3 修订）：last-good/stale 降级交付的是缓存/保底副本里的整份 `{items, hasMore,
+ cursor}`——句柄在副本里就随副本交付，不得重建 data 对象把句柄丢掉（丢句柄的降级交付会卡死「加载更多」）。
+**边界明示（同轮记录，不扩面）**：`quote.batch` 部分失败项按该项错误交付，**不**逐项回查该项自己的
+last-good（逐项 last-good 降级只在全候选失败的单资产链生效）；批量内混 live/stale 交付时整批 freshness
+汇总取最差，逐项 timing/quality 各自独立。
 
 ### 时间、单位、涨跌幅总口径
 - 引擎内部时间一律 epoch ms UTC；`tradingDate` 是 `YYYY-MM-DD`，属资产目录声明的市场时区。
