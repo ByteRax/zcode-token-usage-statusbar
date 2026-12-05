@@ -4,9 +4,12 @@ const test = require('node:test');
 const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 /* v534 统计卡差异化 KPI 与轻量分析（specs/stat-kpi-differentiation.md §2–§4、§7）：
- * 规模行按范围差异化（未知显 —）、范围说明行、耗时行新标签与口径 title、
- * 工具注记与模型明细块解耦、构成条四条门控、Token 格占比提示（分母=卡总量）、
- * fxTip 三行（估算非账单 / 匹配层级 / 多供应商）。 */
+ * 构成条四条门控、Token 格占比提示（分母=卡总量）、fxTip 三行（估算非账单 / 匹配层级 /
+ * 多供应商）继续生效。
+ * v638 Usage Inspector 3.0（specs/stat-inspector-3.md §3 显式取代旧 §2/§3 布局）：
+ * 规模行三格/范围说明/耗时行/工具注记分别迁元信息行规模段、zu-ins-scope 次级段、
+ * 扩展区性能组与请求组；估价迁核心摘要键值（fxqIcon 随行）；趋势/分布直跳迁分析壳
+ * 趋势入口与扩展区百分位链接。字段集合、口径、门控、缺失显 — 不伪造 0 不变。 */
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
 const { getNamedSlice } = require('./helpers/overlay-extract.cjs');
@@ -87,38 +90,45 @@ function withProject(data) {
   return data;
 }
 
-test('v534 §2 本轮卡规模行：请求次数/本轮模型数/工具调用，未知显 —（tools_source 回退与缺键）', () => {
+test('v638 §2 本轮卡元信息规模段：请求次数/本轮模型数/工具调用（tools_source 证据门控）', () => {
   const raw = noStyle(renderCard(baseData(), 'turn').tip);
-  assert.match(raw, /本轮模型数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '模型数=非空数组长度');
-  assert.match(raw, /工具调用<\/div><div class="zu-stat-v"[^>]*>0<\/div>/, 'turn_usage 来源下真实 0 显 0');
+  assert.match(raw, /zu-ins-mp">2 次请求/);
+  assert.match(raw, /zu-ins-mp">2 个模型/, '模型数=非空数组长度');
+  assert.match(raw, /zu-ins-mp">0 次工具/, 'turn_usage 来源下真实 0 显 0');
+  /* v638：估价从「四格费用行」迁为核心摘要键值，费用 ? 图标（fxqIcon）随键值标签在场 */
+  const costRaw = noStyle(renderCard(baseData({ last_turn: { cost_usd: 0.5 } }), 'turn').tip);
+  assert.match(costRaw, /<span title="预估费用">估价<\/span><svg class="tip-fxq"[^]*data-mscope="本轮"/, '估价键值带计价范围 ? 图标');
   const fb = noStyle(renderCard(baseData({ last_turn: { tools_source: 'fallback', tool_calls: 0 } }), 'turn').tip);
-  assert.match(fb, /工具调用<\/div><div class="zu-stat-v"[^>]*>—</, '回退帧不冒充 0');
+  assert.doesNotMatch(fb, /次工具/, '回退帧无证据省段不冒充 0');
   const missD = baseData();
   delete missD.last_turn.tools_source;
   const missing = noStyle(renderCard(missD, 'turn').tip);
-  assert.match(missing, /工具调用<\/div><div class="zu-stat-v"[^>]*>—</, '旧快照缺 tools_source 显 —');
+  assert.doesNotMatch(missing, /次工具/, '旧快照缺 tools_source 省段');
   const noModels = noStyle(renderCard(baseData({ last_turn: { models: [] } }), 'turn').tip);
-  assert.match(noModels, /本轮模型数<\/div><div class="zu-stat-v"[^>]*>—</, '空数组（价表降级）显 — 不当 0');
+  assert.doesNotMatch(noModels, /个模型/, '空数组（价表降级）省段不当 0');
 });
 
-test('v534 §2 会话累计卡规模行：请求次数/对话轮数/模型数；今日卡第三格改名活跃会话；项目卡不变', () => {
+test('v638 §2 会话/今日/项目元信息规模段（活跃会话 != null 门控不变）', () => {
   const sess = noStyle(renderCard(baseData(), 'session').tip);
-  assert.match(sess, /对话轮数<\/div><div class="zu-stat-v"[^>]*>3<\/div>/);
-  assert.match(sess, /模型数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/);
+  assert.match(sess, /zu-ins-mp">4 次请求/);
+  assert.match(sess, /zu-ins-mp">3 轮对话/);
+  assert.match(sess, /zu-ins-mp">2 个模型/);
   assert.doesNotMatch(sess, /请求轮数|请求会话/, 'v302 跨范围标签已替换');
   const noSessModels = noStyle(renderCard(baseData({ session: { models: undefined } }), 'session').tip);
-  assert.match(noSessModels, /模型数<\/div><div class="zu-stat-v"[^>]*>—</, 'models 缺键显 —');
+  assert.doesNotMatch(noSessModels, /个模型/, 'models 缺键省段不伪造');
   const today = noStyle(renderCard(baseData(), 'today').tip);
-  assert.match(today, /请求轮数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '今日轮数沿用现名现口径');
-  assert.match(today, /活跃会话<\/div><div class="zu-stat-v"[^>]*>1<\/div>/, '第三格改名活跃会话');
+  assert.match(today, /zu-ins-mp">2 轮请求/, '今日轮数沿用现名现口径');
+  assert.match(today, /zu-ins-mp">1 个活跃会话/, '活跃会话 != null 才显');
+  const bareToday = noStyle(renderCard(baseData({ today: { turns: null, sessions: null } }), 'today').tip);
+  assert.doesNotMatch(bareToday, /轮请求|活跃会话/, '旧远端快照缺轮数/会话数省段不伪造 0');
   const proj = noStyle(renderCard(withProject(baseData()), 'project').tip);
-  assert.match(proj, /请求轮数<\/div><div class="zu-stat-v"[^>]*>3<\/div>/, '项目卡行二不变');
-  assert.match(proj, /请求会话<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '项目卡行三格不变');
+  assert.match(proj, /zu-ins-mp">3 轮请求/);
+  assert.match(proj, /zu-ins-mp">2 个会话/);
 });
 
-test('v534 §2 范围说明有值才出现：本轮两片段、会话一片段、缺项目缺失省', () => {
+test('v638 §2 范围说明并入元信息行：本轮两片段、会话一片段、今日/项目无', () => {
   const raw = noStyle(renderCard(withProject(baseData()), 'turn').tip);
-  assert.match(raw, /zu-stat-head[^]*zu-scale-note zu-scope-note">[^]*所属会话累计 3 轮[^]*zu-krow-total/);
+  assert.match(raw, /zu-ins-scope">所属会话累计 3 轮<i class="zu-turn-sep">·<\/i>所属项目 2 个会话<\/span>/, '范围说明在元信息行次级段');
   assert.match(raw, /所属项目 2 个会话/);
   const noProj = baseData();
   noProj.session.project = undefined;
@@ -126,11 +136,12 @@ test('v534 §2 范围说明有值才出现：本轮两片段、会话一片段�
   assert.match(bareTip, /所属会话累计 3 轮/, '轮数片段仍在');
   assert.doesNotMatch(bareTip, /所属项目/, '项目缺失时片段省略不伪造');
   const sessTip = noStyle(renderCard(withProject(baseData()), 'session').tip);
-  assert.match(sessTip, /所属项目 2 个会话/, '会话卡只有项目片段');
-  assert.match(sessTip, /zu-stat-head[^]*zu-scope-note[^]*所属项目 2 个会话[^]*zu-krow-total/, '范围说明位于标题与核心区之间');
+  assert.match(sessTip, /zu-ins-scope">所属项目 2 个会话<\/span>/, '会话卡只有项目片段');
   assert.doesNotMatch(sessTip, /所属会话累计/, '会话卡不重复轮数说明');
   const todayTip = noStyle(renderCard(baseData(), 'today').tip);
-  assert.doesNotMatch(todayTip, /zu-scale-note/, '今日/项目卡无范围说明');
+  assert.doesNotMatch(todayTip, /zu-ins-scope/, '今日卡无范围说明');
+  const projTip = noStyle(renderCard(withProject(baseData()), 'project').tip);
+  assert.doesNotMatch(projTip, /zu-ins-scope/, '项目卡无范围说明');
 });
 
 test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
@@ -155,29 +166,31 @@ test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
   assert.match(enTip, /Sum of per-request durations/);
 });
 
-test('v534 §3 工具注记解耦：有模型块在标题右侧、无模型块独立成行（三卡 + 本轮只留重试/错误）', () => {
+test('v638 §3 工具/重试注记迁扩展区请求组（三卡；本轮卡仅重试/错误，工具调用在规模段）', () => {
   const sessData = baseData();
   sessData.session.tool_calls = 2;
   const withBlock = noStyle(renderCard(sessData, 'session').tip);
-  assert.match(withBlock, /zu-pj-morder">[^]*工具调用 2 次/, '注记在模型明细标题右侧（>0 段显示）');
+  assert.match(withBlock, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '注记在扩展区请求组（>0 才显示）');
+  /* 表头右侧回归排序兜底文案：注记不再挤占 mhead（statModelsTable headRight 语义退役） */
+  assert.match(withBlock, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</);
   const bare = JSON.parse(JSON.stringify(sessData));
   bare.session.models = undefined;
   const noBlock = noStyle(renderCard(bare, 'session').tip);
   assert.doesNotMatch(noBlock, /zu-pj-mhead/);
-  assert.match(noBlock, /zu-scale-note">[^]*工具调用 2 次/, '无模型块时注记独立成行仍在');
+  assert.match(noBlock, /<span class="zu-ins-k">工具调用<\/span>/, '无模型块时注记仍在扩展区请求组');
   const turnTip = noStyle(renderCard(baseData(), 'turn').tip);
-  assert.match(turnTip, /重试 1 次/);
-  assert.doesNotMatch(turnTip, /工具调用 0 次[^]*zu-pj-mhead/, '本轮卡注记不含工具调用段（已升规模行）');
+  assert.match(turnTip, /<span class="zu-ins-k">重试</, '本轮卡重试注记迁扩展区');
+  assert.doesNotMatch(turnTip, /工具调用/, '本轮卡扩展区不含工具调用段（0 不显，规模段才承载）');
   const turnNoBlock = JSON.parse(JSON.stringify(baseData()));
   turnNoBlock.last_turn.models = undefined;
   const turnBare = noStyle(renderCard(turnNoBlock, 'turn').tip);
-  assert.doesNotMatch(turnBare, /zu-scale-note">[^]*工具调用/, '本轮卡无模型块时注记仍只有重试/错误（工具调用在规模行）');
-  assert.match(turnBare, /zu-scale-note">[^]*重试 1 次/);
+  assert.doesNotMatch(turnBare, /工具调用/, '本轮卡无模型块时扩展区仍只有重试/错误');
+  assert.match(turnBare, /<span class="zu-ins-k">重试</);
   const todayNoBlock = JSON.parse(JSON.stringify(baseData()));
   todayNoBlock.today.models = undefined;
   todayNoBlock.today.retries = 7;
   const todayBare = noStyle(renderCard(todayNoBlock, 'today').tip);
-  assert.match(todayBare, /zu-scale-note">[^]*重试 7 次/, '今日卡无块时注记独立成行');
+  assert.match(todayBare, /<span class="zu-ins-k">重试<\/span><span class="zu-ins-v" title="7">7</, '今日卡重试注记独立进扩展区');
 });
 
 test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式与 Token 包装色类', () => {
@@ -207,7 +220,7 @@ test('构成条零值与四舍五入为 0% 不输出占位节点，缺失与真�
   const zeroTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 0, output: 200, reasoning: 0 } }), 'turn').tip);
   assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-cache/, 'cache_read=0 不画缓存条');
   assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-think/, 'reasoning=0 不画思考条');
-  assert.match(zeroTip, /zu-turn-hit">缓存0%</, '真实 0 仍显缓存0% 徽标（缺失≠0）');
+  assert.match(zeroTip, /zu-ins-hit">缓存0%</, '真实 0 仍显缓存0%（元信息缓存段，缺失≠0）');
   /* 四舍五入后为 0%（<0.5%）同样不画条；>=0.5% 进位为 1% 正常画条 */
   const tinyTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 4, output: 300, reasoning: 1 } }), 'turn').tip);
   assert.doesNotMatch(tinyTip, /zu-comp-bar zu-comp-cache/, '4/1000 四舍五入为 0% 不画缓存条');
@@ -392,4 +405,29 @@ test('v534 fxqIcon：providers>1 随 data-rates 副本捎带，快照行不改�
   assert.equal(rates.providers, 3, 'providers 随牌价副本进传输通道');
   const out1 = ctx.fxqIcon([{ model: 'm1', total: 10, rates: { input: 1 } }], '本轮');
   assert.equal(JSON.parse(out1.match(/data-rates="([^"]*)"/)[1].replace(/&quot;/g, '"')).providers, undefined, '单一 provider 不捎带');
+});
+
+test('v638 detail 档「趋势 · 分布」直跳迁移：趋势=分析壳 tab、分布=扩展区百分位链接（turn 卡无分布）', () => {
+  /* 图表能力可用（window.__zusagePluginState.usageChart=true）且本地（remote_evidence=false）时
+   * 分析壳渲染 明细/排行/趋势 三入口；无能力环境（本文件其余用例的 slice VM 无 window）
+   * tabs 收敛为仅明细——两态都锁住。 */
+  const chartCtx = vm.createContext(ctxSeed({ ctx: s => {
+    s.window = { __zusagePluginState: { usageChart: true } };
+    s.state.data = { remote_evidence: false };
+  } }));
+  vm.runInContext(bandHelpers, chartCtx);
+  vm.runInContext(helpers, chartCtx);
+  /* needle 带 class=" 前缀：内联 <style> 文本含其它卡类名，裸类名会错配到别卡 */
+  const turnChart = noStyle(chartCtx.html(baseData()).tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--turn"')));
+  assert.match(turnChart, /data-zu-ana-view="trend"/, '趋势=分析壳入口（不再有独立直跳链接）');
+  assert.doesNotMatch(turnChart, /data-zu-detailview="percentiles"/, 'turn 卡无百分位分布链接');
+  const sessChart = noStyle(chartCtx.html(baseData()).tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--session"')));
+  assert.match(sessChart, /data-zu-ana-view="trend"/);
+  assert.match(sessChart, /data-zu-detailview="percentiles"/, '分布=扩展区「百分位与分布」链接');
+  const projChart = noStyle(chartCtx.html(withProject(baseData())).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--project"')));
+  assert.match(projChart, /data-zu-detailview="percentiles"/);
+  /* 无图表能力：趋势入口不渲染假按钮（旧端/远端降级显式不可用） */
+  const bareSess = noStyle(renderCard(baseData(), 'session').tip);
+  assert.doesNotMatch(bareSess, /data-zu-ana-view="trend"/, '无图表能力不渲染趋势假按钮');
+  assert.match(bareSess, /data-zu-detailview="percentiles"/, '分布链接不依赖图表能力');
 });

@@ -9388,7 +9388,7 @@ def _ud_parse(req):
     else:
         return None, "bad_request"
     for key in filters:
-        if key not in ("fromMs", "toMs", "q", "model", "provider", "agent", "chartRange", "sort"):
+        if key not in ("fromMs", "toMs", "q", "model", "provider", "agent", "source", "chartRange", "sort"):
             return None, "bad_request"
     fm, tm = filters.get("fromMs"), filters.get("toMs")
     if fm is not None and not _ud_is_valid_ms(fm):
@@ -9432,7 +9432,7 @@ def _ud_parse(req):
     if view == "chart" and (q or model):
         return None, "bad_request"   # 图表过滤尚未接线，不静默忽略筛选条件
     exact = {}
-    for key in ("provider", "agent"):
+    for key in ("provider", "agent", "source"):
         raw = filters.get(key)
         if raw is None:
             exact[key] = ""
@@ -9459,7 +9459,7 @@ def _ud_parse(req):
         "view": view, "requestId": request_id, "kind": kind, "sessionId": sid,
         "anchor": anchor, "projectId": project_id, "turnEndedMs": turn_ended, "chartTurnId": chart_turn_id,
         "chartProjectExact": chart_project_exact,
-        "fromMs": fm, "toMs": tm, "q": q, "model": model, "provider": exact["provider"], "agent": exact["agent"], "chartRange": chart_range, "sort": sort,
+        "fromMs": fm, "toMs": tm, "q": q, "model": model, "provider": exact["provider"], "agent": exact["agent"], "source": exact["source"], "chartRange": chart_range, "sort": sort,
         "limit": limit, "cursor": cur,
     }, None
 
@@ -9500,6 +9500,8 @@ def _ud_fingerprint(norm, win, turn_id=None):
         filters_part["provider"] = norm["provider"]
     if norm.get("agent"):
         filters_part["agent"] = norm["agent"]
+    if norm.get("source"):
+        filters_part["source"] = norm["source"]
     if norm.get("chartRange"):
         filters_part["chartRange"] = True
     payload = json.dumps([norm["view"], scope_part, filters_part, norm["sort"],
@@ -9794,6 +9796,13 @@ def _ud_q_frag(norm):
     if norm.get("agent"):
         sql += " AND m.agent COLLATE BINARY=?" if norm.get("chartRange") else " AND m.agent=?"
         params.append(norm["agent"])
+    if norm.get("source"):
+        # "unknown" 只命中历史 NULL（原生形态，绝不归并 main_turn）；其余原值精确绑定。
+        if norm["source"] == "unknown":
+            sql += " AND m.query_source IS NULL"
+        else:
+            sql += " AND m.query_source=?"
+            params.append(norm["source"])
     return sql, params
 
 
@@ -9874,6 +9883,24 @@ def _ud_merge_costs(groups):
         if model:
             per[model] = round(per.get(model, 0.0) + c["total"], 8)
     return round(total, 8), per, fuzzy
+
+
+def _ud_priced_tokens(named_groups):
+    """pricingCoverage exact+fuzzy 集合口径的计价覆盖 token 合计（overview
+    costPerMillion 分母；default 兜底档不可靠计价，不入分母）。named_groups:
+    (canon_model, provider, total_tokens)；价表缺失 → 0（费用键整组缺席，
+    不会走到分母）。"""
+    if _pricing is None:
+        return 0
+    priced = 0
+    for model, provider, total in named_groups:
+        try:
+            _rates, _key, tier = _pricing.lookup_full(model, provider)
+        except Exception:
+            continue
+        if tier in ("exact", "fuzzy"):
+            priced += total or 0
+    return priced
 
 
 def _ud_chart_order_safe(costs):
@@ -10160,10 +10187,13 @@ def _ud_chart_time_range(ts, bucket):
 
 def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, cost_status=None,
                         cost_kind=None, project_chunks=None, child_turn=False):
-    """按时间、模型、供应商、Agent 合并真实请求；不丢弃超限组。
+    """按时间、模型、供应商、Agent、query_source（NULL/空 → "unknown" 桶）合并
+    真实请求；不丢弃超限组。
 
     返回 None 表示超限。输出保留可加的分子和分母，供不同维度再次合并，
-    不先平均速度或首字延迟。费用按每个桶中的模型/供应商组统一估算。
+    不先平均速度或首字延迟。费用按每个桶中的模型/供应商组统一估算；
+    每行带 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立
+    已知标志（组内 NULL/非数值行计数=0 才 known，不复用 tokensKnown 等）。
     """
     groups = {}
     model_names = {}
@@ -10203,18 +10233,25 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
         model_names[model_key] = _canon_model_name(model_names.get(model_key), model)
         provider = raw_provider or ""
         agent = row.get("agent") or ""
-        key = (start, model_key, provider, agent)
+        source = row.get("query_source")
+        # NULL/空 query_source 是历史主请求的原生形态 → "unknown" 未知桶；
+        # 绝不归并 main_turn（历史归属迁移未授权），其余原值保留。
+        source_key = source if isinstance(source, str) and source else "unknown"
+        key = (start, model_key, provider, agent, source_key)
         if key not in groups:
             if len(groups) >= max_groups:
                 return None
             groups[key] = {"bucketStartMs": start, "bucketEndMs": end,
                            "bucketClipped": clipped, "bucketDrillable": not clipped,
                            "modelId": model, "modelKey": model_key,
-                           "providerId": provider, "agent": agent, "requests": 0,
+                           "providerId": provider, "agent": agent,
+                           "sourceKey": source_key, "requests": 0,
                            "total": 0, "input": 0, "output": 0, "cacheRead": 0,
                            "cacheWrite": 0, "ratedOutput": 0, "ratedGenMs": 0,
                            "ttftSumMs": 0, "ttftSamples": 0, "tokensKnown": True,
-                           "cacheKnown": True, "costKnown": True}
+                           "cacheKnown": True, "costKnown": True,
+                           "inputMissing": 0, "cacheReadMissing": 0,
+                           "cacheWriteMissing": 0, "reasoningMissing": 0}
         item = groups[key]
         item["requests"] += 1
         for field, column in (("total", "computed_total_tokens"), ("input", "input_tokens"),
@@ -10230,10 +10267,19 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
             elif field == "cacheRead":
                 item["cacheKnown"] = False
                 item["costKnown"] = False
+                item["cacheReadMissing"] += 1
             else:
                 item["costKnown"] = False
                 if field == "input":
                     item["cacheKnown"] = False
+                    item["inputMissing"] += 1
+                elif field == "cacheWrite":
+                    item["cacheWriteMissing"] += 1
+        # reasoning 的已知语义 = 该行 reasoning_tokens IS NOT NULL（0 是已知）；
+        # 病态类型（非数值）与上方同口径计为缺失。
+        rv = row.get("reasoning_tokens")
+        if not (isinstance(rv, (int, float)) and not isinstance(rv, bool) and math.isfinite(rv)):
+            item["reasoningMissing"] += 1
         if not basis_capped:
             for basis, kind in zip(bases, basis_kinds):
                 partition = None
@@ -10257,10 +10303,9 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
                     if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                         acc[idx] += v
         ttft = row.get("time_to_first_token_ms")
-        if (ttft_all or row.get("query_source") in (None, "main_turn")) and isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(ttft) and ttft > 0:
+        if (ttft_all or source in (None, "main_turn")) and isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(ttft) and ttft > 0:
             item["ttftSumMs"] += ttft
             item["ttftSamples"] += 1
-        source = row.get("query_source")
         rate_source = source is None or (source in ("subagent", "workflow_child") if child_turn else source == "main_turn")
         if rate_source:
             rate = _ud_row_rate(row, covers)
@@ -10272,6 +10317,12 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
     for key in sorted(groups):
         item = groups[key]
         item["modelId"] = model_names[key[1]]
+        # 每字段独立已知标志按本组缺失计数产出（缺失计数=0 才 known），
+        # 不得被任何跨组聚合 SUM 抹平；内部计数键不随 frame 外发。
+        item["inputKnown"] = item.pop("inputMissing") == 0
+        item["cacheReadKnown"] = item.pop("cacheReadMissing") == 0
+        item["cacheWriteKnown"] = item.pop("cacheWriteMissing") == 0
+        item["reasoningKnown"] = item.pop("reasoningMissing") == 0
         cost = (_ud_group_cost(item["modelId"], item["providerId"], item["input"],
                                item["output"], item["cacheRead"], item["cacheWrite"])
                 if item["costKnown"] else None)
@@ -10551,10 +10602,12 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         "SELECT m.model_id, m.provider_id,"
         " coalesce(sum(m.input_tokens),0) AS input, coalesce(sum(m.output_tokens),0) AS output,"
         " coalesce(sum(m.cache_read_input_tokens),0) AS cache_read,"
-        " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write"
+        " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write,"
+        " coalesce(sum(m.computed_total_tokens),0) AS total"
         " FROM model_usage m WHERE " + where + " GROUP BY m.model_id, m.provider_id"), params)
     canon = {}
     cost_groups = []
+    pricing_totals = []
     for g in groups:
         raw = g["model_id"] or ""
         key = raw.lower()
@@ -10562,9 +10615,11 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         canon[key] = name
         cost_groups.append((name, g["provider_id"] or "", g["input"], g["output"],
                             g["cache_read"], g["cache_write"]))
+        pricing_totals.append((name, g["provider_id"] or "", g.get("total")))
     merged = _ud_merge_costs(cost_groups)
     if merged and merged[2]:
         warnings.append("cost_fuzzy")
+    priced_tokens = _ud_priced_tokens(pricing_totals)
     item = {"requests": a["requests"], "input": a["input"], "output": a["output"],
             "total": a["total"]}
     bare = a["input"] - a["cache_read"] - a["cache_write"]
@@ -10580,6 +10635,11 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         item["cacheRead"] = a["cache_read"]
     if a["cache_write"] > 0:
         item["cacheWrite"] = a["cache_write"]
+    # A3 扩展区：比率/均值只在有效分母（及约束）成立时给键，绝不把缺失伪造为 0
+    if a["input"] > 0:   # 同集合分子分母；分母 0 省键不显 0
+        item["cacheHit"] = round(a["cache_read"] / a["input"], 4)
+    if a["reasoning"] > 0 and a["output"] > 0 and a["reasoning"] <= a["output"]:
+        item["reasoningShare"] = round(a["reasoning"] / a["output"], 4)
     if a["dur_n"]:
         item["averageDurationMs"] = int(round(a["dur_pos"] / a["dur_n"]))
     if a["ttft_n"]:
@@ -10590,11 +10650,22 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         item["unratedRequests"] = len(rate_rows) - rated_n
         if total_output > 0:
             item["rateCoverage"] = round(rated_out / total_output, 4)
+    if math.isfinite(a["total"]):   # requests>0 已由顶部早退保证
+        item["avgTokensPerRequest"] = int(round(a["total"] / a["requests"]))
+    if math.isfinite(a["input"]):
+        item["avgInputPerRequest"] = int(round(a["input"] / a["requests"]))
+    if math.isfinite(a["output"]):
+        item["avgOutputPerRequest"] = int(round(a["output"] / a["requests"]))
     if ctx["kind"] != "turn":
         item["sessions"] = a["sessions"]   # turn scope 无会话数格（center 规格 §3.1）
     item["turns"] = a["turns"]
     if merged:
         item["costEstUsd"] = merged[0]   # 0 是有效值；价表缺失时整组省略
+        # A3 扩展区·费用组：沿用 _pricing 可用即开的既有门控（费用关全链路不出键）
+        if math.isfinite(merged[0]):
+            item["costPerRequest"] = round(merged[0] / a["requests"], 8)
+            if priced_tokens > 0:   # 计价覆盖分母（exact+fuzzy）拿不到完整值省键不显
+                item["costPerMillion"] = round(merged[0] / priced_tokens * 1e6, 4)
     # P4 §3.2：每轮平均费（SQL 预算 6→7，DEC-13⑤；轮身份=(session_id, coalesce(turn_id,''))）
     turn_meta = _ud_turn_costs(con, where, params, warnings, known_turns=a["turns"])
     coverage = {"firstMs": a["first_ms"] or 0, "lastMs": a["last_ms"] or 0}
@@ -10607,8 +10678,10 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
     """请求页（修订 v2 §5）：1 条数据 SQL（keyset LIMIT ?+1）+ covers 探测 +
     §4.4 例外 COUNT（turn/session/today 首页，扫描有界 LIMIT 10001）。
     turn scope 谓词 turn_id=? 不限 query_source，行带 querySource。"""
-    if norm.get("agent") and "agent" not in _tool_usage_columns(con, "model_usage"):
+    cols = _tool_usage_columns(con, "model_usage")
+    if norm.get("agent") and "agent" not in cols:
         return {"error": "scope_unsupported"}
+    agent_col = "m.agent" if "agent" in cols else "NULL"
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     qf, qp = _ud_q_frag(norm)
@@ -10626,6 +10699,7 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
     order = ("m.completed_at DESC, m.id DESC" if norm["sort"] == "time_desc"
              else "coalesce(m.computed_total_tokens,0) DESC, m.id DESC")
     sql = ("SELECT m.id, m.session_id, m.turn_id, m.query_source, m.provider_id, m.model_id,"
+           " " + agent_col + " AS agent,"
            " m.started_at, m.first_token_at, m.completed_at, m.duration_ms,"
            " m.time_to_first_token_ms, m.input_tokens, m.output_tokens, m.reasoning_tokens,"
            " m.cache_creation_input_tokens, m.cache_read_input_tokens, m.computed_total_tokens"
@@ -10646,6 +10720,8 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
             item["modelId"] = r["model_id"]
         if r["provider_id"]:
             item["providerId"] = r["provider_id"]
+        if r["agent"]:   # 列缺失/NULL/空串省键（agent 为条件探测列）
+            item["agent"] = r["agent"]
         if r["query_source"]:
             item["querySource"] = r["query_source"]
         if r["turn_id"]:

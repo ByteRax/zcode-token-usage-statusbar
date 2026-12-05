@@ -145,7 +145,7 @@ test('v534 §5 aria-sort 三态循环：首次降序→再升序→第三次回�
   assert.match(headOf(tip, 'zu-c-tok'), /Token 用量 ↓$/, '默认箭头文案与 v533 前一致');
 });
 
-test('v534 §5 表头右侧兜底文案随排序态变化；有工具注记时注记优先', () => {
+test('v638 表头右侧兜底文案随排序态变化；sortfiller 恒在（工具注记迁扩展区不再挤占表头）', () => {
   const ctx = mkCtx();
   const req = { getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') };
   let tip = tipOf(ctx, baseData(), 'session');
@@ -159,14 +159,13 @@ test('v534 §5 表头右侧兜底文案随排序态变化；有工具注记时�
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
   assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</, '回默认恢复');
-  /* 有工具注记时注记优先（注记存在则兜底文案不渲染、不打 sortfiller 标记） */
+  /* v638：工具注记迁扩展区请求组，表头兜底文案与 sortfiller 恒在（旧「注记优先」语义退役） */
   const dNote = baseData();
   dNote.session.tool_calls = 2;
   ctx.statSortCommit(req);
   const tipNote = tipOf(ctx, dNote, 'session');
-  assert.match(tipNote, /zu-pj-morder">[^]*工具调用 2 次</, '注记优先');
-  assert.doesNotMatch(tipNote, /data-zu-sortfiller/, '有工具注记时不打 sortfiller');
-  assert.doesNotMatch(tipNote, /按 请求/, '注记在场时无兜底文案');
+  assert.match(tipNote, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↓</, '有注记时兜底文案与 sortfiller 仍在');
+  assert.match(tipNote, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '工具注记在扩展区请求组');
 });
 
 test('v534 §5 pointerdown 先行 + click 同列幂等吞掉；keydown Enter/Space 等价', () => {
@@ -345,7 +344,7 @@ test('v534 §5 排序缓存：同帧重复渲染不重复排序（计数断言�
   assert.equal(ctx.__sorts - n1, 3, '新帧换了数组引用才重排（本轮/会话/今日三表各一次）');
 });
 
-test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧重建；有工具注记时不覆盖）', () => {
+test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧重建；注记在场时照常刷新）', () => {
   /* 本轮 / 会话累计 / 今日合计三张卡均验证：首次渲染挂 data-zu-sortfiller，
    * 空闲态点击表头（仅走 statSortCommit → statSortApply，不再调 html(data)）同步刷新右侧文案 */
   for (const [variant, src] of [['turn', 'turn'], ['session', 'sess'], ['today', 'today']]) {
@@ -394,24 +393,28 @@ test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧�
   };
   ctxEn.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
   assert.equal(fillerEn.innerHTML, 'by Requests ↓', '英文原地刷新');
-  /* 有工具注记时三卡均不打 data-zu-sortfiller，排序不覆盖注记 */
+  /* v638：工具注记迁扩展区后 sortfiller 恒在——注记在场时排序照常原地刷新兜底文案 */
   const ctxNote = mkCtx();
   const dNote = baseData();
   dNote.last_turn.retries = 1;
   dNote.session.tool_calls = 2;
   dNote.today.tool_calls = 3;
+  const srcOf = { turn: 'turn', session: 'sess', today: 'today' };
   for (const variant of ['turn', 'session', 'today']) {
     const html = tipOf(ctxNote, dNote, variant);
-    assert.doesNotMatch(html, /data-zu-sortfiller/, variant + ' 有工具注记时不打 sortfiller');
+    assert.match(html, /data-zu-sortfiller/, variant + ' sortfiller 恒在（注记已迁扩展区）');
+    assert.match(html, new RegExp('zu-pj-morder" data-zu-sortfiller="' + srcOf[variant] + '">按用量排序<'), variant + ' 兜底文案默认态');
   }
-  const noteNode = { innerHTML: '工具调用 2 次' };
+  assert.match(tipOf(ctxNote, dNote, 'session'), /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '工具注记在扩展区请求组');
+  const fillerNote = { innerHTML: '按用量排序' };
   const tblNote = { querySelector() { return null; }, innerHTML: '' };
   ctxNote.tip = {
     querySelector(sel) {
       if (sel === 'th[data-zu-sortsrc="sess"]') return { closest: () => tblNote };
-      return null;   // 无 [data-zu-sortfiller] 节点
+      if (sel === '[data-zu-sortfiller="sess"]') return fillerNote;
+      return null;
     },
   };
   ctxNote.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
-  assert.equal(noteNode.innerHTML, '工具调用 2 次', '工具注记不被覆盖');
+  assert.equal(fillerNote.innerHTML, '按 请求 ↓', '注记在场时原地刷新照常（不再被注记压制）');
 });

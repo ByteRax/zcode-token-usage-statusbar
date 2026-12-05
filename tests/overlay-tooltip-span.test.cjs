@@ -63,11 +63,16 @@ test('tooltip uses supplied weighted rate and complete local date ranges in both
     assert.doesNotMatch(turn, /27\.9 (?:tok|t)\/s/);
     // v253 口径行已删（unrated_output 字段照旧生产，仅不再展示）：基础句与「未参与测速」后缀都不出现
     assert.doesNotMatch(turn.replace(/<[^>]+>/g, ''), /未参与测速|excluded from rate|速度＝|Rate = Σ/);
-    // v253 review：夹具 last_turn/today 均无 models（旧快照形态）→ 模型明细表整块不渲染（空态守卫）
+    // v253 review：夹具 last_turn/today 均无 models（旧快照形态）→ 模型明细表整块不渲染（空态守卫；
+    // v638 分析壳以「暂无模型明细」空态承接，不渲染表格骨架）
     // v299：本轮 tip 内联 <style> 含 .zu-pj-mhead 选择器文本——断言先剥 style 块（既有反污染模式）
     const noStyle = s => s.replace(/<style>[\s\S]*?<\/style>/g, '');
-    assert.doesNotMatch(noStyle(turn), /模型明细|zu-pj-mhead/);
-    assert.doesNotMatch(noStyle(tips.find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'))), /模型明细|zu-pj-mhead/);
+    const emptyNote = lang === 'en' ? /No model details/ : /暂无模型明细/;
+    assert.doesNotMatch(noStyle(turn), /zu-stat-table|zu-pj-mhead/);
+    assert.match(noStyle(turn), emptyNote);
+    const todayTip = tips.find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'));
+    assert.doesNotMatch(noStyle(todayTip), /zu-stat-table|zu-pj-mhead/);
+    assert.match(noStyle(todayTip), emptyNote);
     // v210：全部时间范围行精确到秒（v166 先行会话/项目累计，本轮/今日合计/速率最近一段跟进；
     // 本用例未开 proj 开关，项目累计 tip 不渲染，共 4 处）
     assert.equal(tips.filter(tip => tip.includes('2026-10-19 13:42:00 — 2026-10-19 13:43:00')).length, 4);
@@ -113,17 +118,20 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.match(zh, /aria-selected="true"[^>]*>当前项目</);
   assert.match(zh, /aria-selected="false"[^>]*>全部项目</);
   assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-pj-scope/, 'v331 范围胶囊已删除');
-  // v303 四行 KPI：行一总用量、行四费用（0 有效由 typeof 判断承载）
-  assert.match(strip(zh), /总用量\s*6700/);
-  assert.match(strip(zh), /预估费用[^]*?\$12\.50/);
-  // v303 缓存命中率改「缓存 N%」徽标随输入标签右侧（不再占独立副行），输出含思考保留
-  assert.match(zh, /zu-turn-hit">缓存83%</);
-  assert.match(strip(zh), /输入缓存83%\s*6000/);
-  assert.match(strip(zh), /输出\s*700\s*含思考 200/);
-  assert.doesNotMatch(strip(zh), /缓存写入/, '独立明细行已删（v303 四行 KPI）');
-  // 行二规模 + 模型标题行右侧工具/重试（旧规模行删除）
-  assert.match(strip(zh), /请求次数\s*45\s*请求轮数\s*12\s*请求会话\s*3/);
-  assert.match(strip(zh), /工具调用 9 次\s*·\s*重试 2 次/);
+  // v638 Inspector 核心摘要：总量主数值（Token 总用量）+ 同行键值；估价 kvitem（完整语义 title=预估费用）
+  assert.match(strip(zh), /6700\s*Token 总用量/);
+  assert.match(zh, /title="预估费用">估价</);
+  assert.match(strip(zh), /估价\s*\$12\.50/);
+  // v638 缓存命中率/含思考迁元信息行（zu-ins-hit 徽标沿用），输入/输出为核心键值
+  assert.match(zh, /zu-ins-hit">缓存83%</);
+  assert.match(strip(zh), /输入\s*6000/);
+  assert.match(strip(zh), /输出\s*700/);
+  assert.match(strip(zh), /含思考 200/);
+  // v638 缓存写入迁扩展区·用量组（不再占核心键值行）
+  assert.match(zh, /zu-ins-ext[\s\S]*缓存写入/);
+  // v638 规模段迁元信息行：请求/轮/会话；工具/重试迁扩展区·请求组
+  assert.match(strip(zh), /45 次请求·12 轮请求·3 个会话/);
+  assert.match(zh, /zu-ins-ext[\s\S]*工具调用[\s\S]*重试/);
   assert.equal((zh.match(/zu-pj-tabs/g) || []).length, 1, 'v331 范围 Tab 仅头部一份');
   // 模型明细五列表格（v375 加平均速度；2 模型 ≤6 全显，无展开按钮）
   assert.match(zh, /zu-pj-table/);
@@ -139,10 +147,10 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   const en = render(data, 'en', null, { proj: true }).find(tip => tip.includes('zu-project-tip'));
   assert.match(en, /zu-pj-title">Project total</);
   assert.match(en, /aria-selected="true"[^>]*>Current</);   // v331 双范围 Tab 英文同链
-  assert.match(strip(en), /Total tokens\s*6700/);
-  assert.match(strip(en), /incl\. 200/);
-  // v303 规模行改行二 KPI（会话/轮/次），旧 zu-pj-scale 删除
-  assert.match(strip(en), /Requests\s*45\s*Turns\s*12\s*Sessions\s*3/);
+  assert.match(strip(en), /6700\s*Total tokens/);
+  assert.match(strip(en), /incl\. reasoning 200/);
+  // v638 规模段迁元信息行（en 同链）
+  assert.match(strip(en), /45 requests·12 turns·3 sessions/);
   assert.doesNotMatch(en.replace(/<style>[\s\S]*?<\/style>/g, ''), /Show all/);   // N<=6 无展开按钮（英文同链）
 });
 
@@ -152,7 +160,7 @@ test('v163 session total card: per-model table rows from snapshot models', () =>
   data.session.models = [{ model: 'GLM-5.3', requests: 180, total: 1200000 }, { model: '', requests: 7, total: 300 }];
   const zh = render(data, 'zh', null, { proj: false }).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--session"'));
   const strip = s => s.replace(/<[^>]+>/g, '');
-  assert.match(strip(zh), /总用量\s*1250300/);
+  assert.match(strip(zh), /1250300\s*Token 总用量/);   // v638 核心摘要总量主数值
   assert.match(zh, /zu-stat-time/);
   assert.match(zh, /2026-10-19 13:42:00 — 2026-10-19 13:43:00/);   // v166 精确到秒 + em dash
   const sessionRows = modelRows(zh);
@@ -183,13 +191,13 @@ test('v246 turn/today cards lead with total tokens and the tools table dims sub-
   ] };
   const strip = s => s.replace(/<[^>]+>/g, '');
   const turn = render(data).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--turn"'));
-  assert.match(strip(turn), /总用量\s*752/, '本轮首格=总用量（回退「请求次数」即红）');
-  // v299.1：文案再精简为「缓存 N%」内联在输入值右侧，今日卡维持「缓存命中率」不变
-  assert.match(turn, /缓存\s*83%/, '本轮输入标签行右侧=命中率（v299.1 无空格间距由 margin 提供）');
-  // v534 §2：请求次数仍为行二首格（请求次数|本轮模型数|工具调用）
-  assert.match(strip(turn), /请求次数2本轮模型数/);
+  assert.match(strip(turn), /752\s*Token 总用量/, '本轮核心摘要以总用量主数值打头（v638）');
+  // v299.1→v638：命中率徽标迁元信息行（zu-ins-hit），今日卡维持「缓存命中率」文案不变
+  assert.match(turn, /zu-ins-hit">缓存83%</, '本轮命中率徽标随元信息行（v299.1 无空格间距由 margin 提供）');
+  // v638 规模段迁元信息行：请求次数仍为规模段首格（夹具无 models/tools_source 段省略）
+  assert.match(strip(turn), /2 次请求/);
   const today = render(data).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'));
-  assert.match(strip(today), /总用量\s*900/, '今日首格=总用量');
+  assert.match(strip(today), /900\s*Token 总用量/, '今日核心摘要以总用量主数值打头（v638）');
   assert.match(today, /缓存命中率 75%/, '今日命中率=输入格 dsub 副行（v301 三行 KPI 同本轮形态）');
   const tools = render(data, 'zh', null, { tools: true }).find(tip => tip.includes('zu-stat-tip--tools'));
   assert.match(tools, /<td class="dim0">&lt;0\.1s<\/td>/, '工具表 <50ms 显「<0.1s」并弱化');

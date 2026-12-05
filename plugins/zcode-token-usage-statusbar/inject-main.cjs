@@ -5251,12 +5251,21 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
   let inflight = usageDetailInflight.get(wc.id);
   if (!inflight) { inflight = new Map(); usageDetailInflight.set(wc.id, inflight); }
   while (inflight.size >= USAGE_DETAIL_MAX) {   // 到上限：终止最早的一条，同步清 20s kill 定时器并如实回 busy（不留永久加载）；busy 是可重试错误 → status:"error"（§7，与 quota 先例「全 unavailable」刻意不同）
-    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
-    inflight.delete(oldestId);
+    /* v639 调度优先级（specs/stat-inspector-3.md §5）：显式详情/筛选/翻页 > 图表（趋势/排行）。
+     * 受害者优先取在途的 chart 档（Inspector 3.0 起图表只在用户显式打开趋势/排行时查询，
+     * 同窗在途若有 chart 档，新请求挤杀它而不动显式查询；全显式或全 chart 时维持最早优先），
+     * 修复旧「最早任务终止」策略让后台图表抢占显式查询的竞争面。 */
+    let victimId = null;
+    for (const id of inflight.keys()) {
+      if (inflight.get(id).__zuUdChart) { victimId = id; break; }
+    }
+    if (victimId == null) victimId = inflight.keys().next().value;
+    const oldest = inflight.get(victimId);
+    inflight.delete(victimId);
     oldest.__zuUdSuperseded = true;
     if (typeof oldest.__zuUdAbandon === "function") oldest.__zuUdAbandon(true);
     try { oldest.kill(); } catch (e) { }
-    deliverPluginRequest(wc, oldestId, { ok: false, status: "error", reason: "busy" });
+    deliverPluginRequest(wc, victimId, { ok: false, status: "error", reason: "busy" });
   }
   const key = req.requestId;
   /* requestId 重复（渲染端 seq 恒增、同窗唯一，正常不可达）：按「最新取代」处理——先挤杀旧条目（kill + 置位 +
@@ -5278,6 +5287,7 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
     return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
   }
   inflight.set(key, py);
+  py.__zuUdChart = req && req.view === "chart";   // v639 优先级标记：图表档可被新请求挤杀，显式查询保护
   let finished = false;
   const chunks = []; let size = 0;
   const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉

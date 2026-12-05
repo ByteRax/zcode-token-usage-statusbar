@@ -57,9 +57,14 @@ class ChartAggregateTests(unittest.TestCase):
     def test_non_main_or_invalid_rate_is_not_fabricated(self):
         rows = [self.row(query_source="compact", time_to_first_token_ms=-1),
                 self.row(output_tokens=0, time_to_first_token_ms=None)]
-        item = zusage._ud_chart_aggregate(rows, frozenset(), "day")[0]
-        self.assertEqual((item["requests"], item["ratedOutput"], item["ratedGenMs"]), (2, 0, 0))
-        self.assertEqual(item["ttftSamples"], 0)
+        # stat-inspector-3 §6：source 为独立分组维度（合法契约变更），
+        # compact 与 main_turn 不再并入同组；无效样本仍不冒充速率。
+        items = zusage._ud_chart_aggregate(rows, frozenset(), "day")
+        self.assertEqual(len(items), 2)
+        self.assertEqual(sum(x["requests"] for x in items), 2)
+        self.assertEqual([x["ratedOutput"] for x in items], [0, 0])
+        self.assertEqual([x["ratedGenMs"] for x in items], [0, 0])
+        self.assertEqual(sum(x["ttftSamples"] for x in items), 0)
 
     def test_missing_usage_is_not_misrepresented_as_zero(self):
         item = zusage._ud_chart_aggregate([self.row(computed_total_tokens=None,
@@ -287,14 +292,18 @@ class ChartAggregateTests(unittest.TestCase):
                                        "toMs": chart["meta"]["windowEndMs"]}), expected)
 
     def test_ttft_uses_main_turn_samples_only(self):
-        item = zusage._ud_chart_aggregate([self.row(time_to_first_token_ms=1000),
-                                          self.row(query_source="compact", time_to_first_token_ms=9000)],
-                                         frozenset(), "day")[0]
-        self.assertEqual((item["ttftSumMs"], item["ttftSamples"]), (1000, 1))
-        all_item = zusage._ud_chart_aggregate([self.row(time_to_first_token_ms=1000),
-                                              self.row(query_source="compact", time_to_first_token_ms=9000)],
-                                             frozenset(), "day", ttft_all=True)[0]
-        self.assertEqual((all_item["ttftSumMs"], all_item["ttftSamples"]), (10000, 2))
+        rows = [self.row(time_to_first_token_ms=1000),
+                self.row(query_source="compact", time_to_first_token_ms=9000)]
+        # stat-inspector-3 §6：source 为独立分组维度（合法契约变更），逐组断言
+        # main_turn 口径不变：非 main_turn 的 ttft 样本不并入主桶。
+        items = zusage._ud_chart_aggregate(rows, frozenset(), "day")
+        main = next(x for x in items if x["sourceKey"] == "main_turn")
+        self.assertEqual((main["ttftSumMs"], main["ttftSamples"]), (1000, 1))
+        compact = next(x for x in items if x["sourceKey"] == "compact")
+        self.assertEqual((compact["ttftSumMs"], compact["ttftSamples"]), (0, 0))
+        all_items = zusage._ud_chart_aggregate(rows, frozenset(), "day", ttft_all=True)
+        self.assertEqual(sorted((x["sourceKey"], x["ttftSumMs"], x["ttftSamples"]) for x in all_items),
+                         [("compact", 9000, 1), ("main_turn", 1000, 1)])
 
     def test_child_turn_speed_uses_original_child_sources_but_session_does_not(self):
         con = fresh_con()

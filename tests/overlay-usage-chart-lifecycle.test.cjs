@@ -41,6 +41,13 @@ function reply(req, scopeKey, count = 1) {
   req.cb({ ok: true, view: 'chart', scopeKey, items: Array(count).fill({ costEstUsd: 0, costUnits: '0' }), meta: { costAvailable: true } });
 }
 
+/* v641（D04）：点击先选中（桶/组），显式 chips「查看请求」才下钻——测试统一走这条链 */
+function drillPicked(ctx) {
+  const drillBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest: sel => sel === 'button[data-zu-chart-drill]' ? drillBtn : null },
+    preventDefault() {}, stopPropagation() {} });
+}
+
 function followRender(ctx) {
   const source = fs.readFileSync(path.join(__dirname, '../src/overlay/08-instance-bridge-and-subrate.js'), 'utf8');
   const render = source.indexOf('    function render(d) {');
@@ -50,9 +57,13 @@ function followRender(ctx) {
   vm.runInContext('(function () {\n' + source.slice(start, end) + '\n})()', ctx);
 }
 
-test('图表只在支持且本地时提供壳，重绘同范围不重复查询', () => {
+test('图表分片只在趋势/排行视图进 DOM，重绘同范围不重复查询（v638 T22）', () => {
   const { ctx, host, requests } = fixture();
-  assert.match(ctx.statChartShell('project'), /data-zu-chart-kind="project"/);
+  /* v638：statChartShell 退役——明细视图无 .zu-chart-section → mount 零查询 */
+  ctx.tip.querySelector = () => null;
+  ctx.statChartMount();
+  assert.equal(requests.length, 0, '明细视图零图表查询（首开零 spawn）');
+  ctx.tip.querySelector = function (selector) { return selector === '[data-zu-chart-bucket-select]' ? { value: '1000' } : host; };
   ctx.statChartMount();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].action, 'usage-detail-chart');
@@ -63,11 +74,6 @@ test('图表只在支持且本地时提供壳，重绘同范围不重复查询',
   ctx.statChartMount();
   assert.equal(requests.length, 1);
   assert.match(host.innerHTML, /rendered:1:no-cost$/);
-  ctx.window.__zusagePluginState = {};
-  assert.match(ctx.statChartShell('project'), /图表暂不可用/);
-  ctx.window.__zusagePluginState = { usageChart: true };
-  ctx.remote = true;
-  assert.match(ctx.statChartShell('project'), /远程会话暂不支持/);
 });
 
 test('时段下钻使用真实桶边界并钉住本轮身份', () => {
@@ -77,7 +83,8 @@ test('时段下钻使用真实桶边界并钉住本轮身份', () => {
     meta: { turnId: 't1', windowStartMs: 1200, windowEndMs: 1800 },
     items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', requests: 1, total: 10 }] });
   const button = { disabled: false, getAttribute() { return null; }, hasAttribute(name) { return name === 'data-zu-chart-bucket'; } };
-  ctx.statChartActivate({ type: 'click', target: { closest(selector) { return selector === 'button[data-zu-chart-refresh]' ? null : button; } }, preventDefault() {}, stopPropagation() {} });
+  /* v641：closest 桩按子串命中（激活处用合并选择器取按钮；选中 chips 选择器不命中本按钮） */
+  ctx.statChartActivate({ type: 'click', target: { closest(selector) { return selector.indexOf('data-zu-chart-bucket]') >= 0 ? button : null; } }, preventDefault() {}, stopPropagation() {} });
   assert.equal(opened.length, 1);
   assert.equal(opened[0].kind, 'turn');
   assert.deepEqual({ ...opened[0].filter }, { fromMs: 1200, toMs: 1800, turnId: 't1' });
@@ -89,9 +96,15 @@ test('点击画布经实际坐标命中时段并保留真实轮次', () => {
   requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:turn:s1',
     meta: { turnId: 't1', windowStartMs: 1200, windowEndMs: 1800 }, items: [{ bucketStartMs: 1000 }] });
   const canvas = { width: 400, getBoundingClientRect() { return { left: 50, width: 200 }; } };
-  const event = { type: 'pointerdown', button: 0, clientX: 100,
+  /* v640：绘制/命中统一 CSS 逻辑像素——命中 x = clientX - rect.left（不再乘 device 尺寸比） */
+  const event = { type: 'pointerdown', button: 0, clientX: 150,
     target: { closest(sel) { return sel === 'canvas.zu-chart-svg' ? canvas : null; } }, preventDefault() {}, stopPropagation() {} };
   ctx.statChartActivate(event);
+  /* v641：点击先选桶（不直接下钻），chips「查看请求」按选中区间+轮身份组合筛选 */
+  assert.equal(ctx.statChartState.picked && ctx.statChartState.picked.bucketStartMs, 1000, '点击选中时段');
+  assert.equal(opened.length, 0, '选中本身不下钻');
+  drillPicked(ctx);
+  assert.equal(opened.length, 1);
   assert.deepEqual({ ...opened[0].filter }, { fromMs: 1200, toMs: 1800, turnId: 't1' });
 });
 
@@ -129,7 +142,10 @@ test('排行下钻向下取整并拒绝无法表达的亚毫秒起点', () => {
     const button = { disabled: false, getAttribute: name => name === 'data-zu-chart-pick' ? '["m"]' : null, hasAttribute: () => false };
     ctx.statChartActivate({ type: 'click', target: { closest: sel => sel.startsWith('button[data-zu-chart-metric]') ? button : null },
       preventDefault() {}, stopPropagation() {} });
-    assert.equal(opened.length, expected === null ? 0 : 1);
+    assert.equal(ctx.statChartState.picked && ctx.statChartState.picked.groupKey, '["m"]', '点击排行先选组');
+    assert.equal(opened.length, 0, '选中不下钻');
+    drillPicked(ctx);
+    assert.equal(opened.length, expected === null ? 0 : 1, expected === null ? '亚毫秒起点拒绝下钻' : '显式下钻按取整起点');
     if (expected !== null) assert.equal(opened[0].filter.fromMs, expected);
   }
 });
@@ -167,12 +183,15 @@ test('上界内可下钻；超界时段与窗口不能触发请求', () => {
   const button = { disabled: false, getAttribute: name => name === 'data-zu-chart-pick' ? '["m"]' : null, hasAttribute: () => false };
   ctx.statChartActivate({ type: 'click', target: { closest: sel => sel.startsWith('button[data-zu-chart-metric]') ? button : null },
     preventDefault() {}, stopPropagation() {} });
+  drillPicked(ctx);
   assert.equal(opened[0].filter.toMs, 32503679999999);
   ctx.statChartState.data.meta.windowEndMs = 32503680000000;
   ctx.statChartOpenBucket({ startMs: 1000, endMs: 2000 }, button);
   ctx.statChartOpenBucket({ startMs: 1000, endMs: 32503680000000 }, button);
   ctx.statChartActivate({ type: 'click', target: { closest: sel => sel.startsWith('button[data-zu-chart-metric]') ? button : null },
     preventDefault() {}, stopPropagation() {} });
+  /* v641：第二次点击=取消同组选中，不产生新的下钻 */
+  assert.equal(ctx.statChartState.picked && ctx.statChartState.picked.groupKey, undefined, '重复点击取消选中');
   assert.equal(opened.length, 1);
 });
 
@@ -363,12 +382,12 @@ test('指针和时段选择可查看相同时间桶，离开画布清除悬停�
     items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', total: 10, requests: 1 }] });
   const canvas = { width: 400, getBoundingClientRect() { return { left: 50, width: 200 }; } };
   const target = { closest(selector) { return selector === 'canvas.zu-chart-svg' ? canvas : null; } };
-  ctx.statChartPointer({ type: 'pointermove', target, clientX: 100 });
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
   assert.equal(bubble.innerHTML, 'bucket:1000');
   assert.equal(bubble.hidden, false);
   ctx.statChartPointer({ type: 'pointerout', target });
   assert.equal(bubble.hidden, true);
-  ctx.statChartBucketInfo({ target: { value: '1000', matches() { return true; } } });
+  ctx.statChartBucketInfo({ target: { value: '1000', matches: sel => sel === 'select[data-zu-chart-bucket-select]' } });
   assert.equal(detail.innerHTML, 'bucket:1000');
   assert.equal(detail.hidden, false);
 });
@@ -500,6 +519,7 @@ test('焦点在图表内时暂存新结果，操作仍读取屏幕上的旧数�
   const button = { disabled: false, getAttribute(name) { return name === 'data-zu-chart-pick' ? '["old"]' : null; }, hasAttribute() { return false; } };
   ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel.startsWith('button[data-zu-chart-metric]') ? button : null; } },
     preventDefault() {}, stopPropagation() {} });
+  drillPicked(ctx);
   assert.equal(opened[0].filter.model, 'old');
   assert.equal(opened[0].filter.toMs, 2000, '交互仍按可见旧数据的范围执行');
   const outside = {};
@@ -657,6 +677,7 @@ test('图表文字选区期间保留可见数据，选区解除后再应用暂�
   const button = { disabled: false, getAttribute(name) { return name === 'data-zu-chart-pick' ? '["old"]' : null; }, hasAttribute() { return false; } };
   ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel.startsWith('button[data-zu-chart-metric]') ? button : null; } },
     preventDefault() {}, stopPropagation() {} });
+  drillPicked(ctx);
   assert.equal(opened[0].filter.model, 'old');
   assert.equal(opened[0].filter.toMs, 2000);
   selection = { isCollapsed: true };

@@ -303,6 +303,30 @@ test("usage-detail: per-window cap 2 — the oldest in-flight query is killed, g
   assert.deepEqual(env2.targets.filter(([, id]) => id === "a2"), [[7, "a2"]], "busy 回给发这条查询的窗口");
 });
 
+test("usage-detail: v639 调度优先级 — 在途 chart 档先于显式查询被挤杀（显式查询保护）", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  void env.call({ action: "usage-detail-chart", requestId: "chart1", view: "chart", scope: { kind: "today" } });
+  void env.call({ action: "usage-detail-overview", requestId: "expl1", view: "overview", scope: { kind: "today" } });
+  assert.deepEqual(env.spawns.map((s) => s.child.killed), [0, 0], "未到上限互不终止");
+  void env.call({ action: "usage-detail-models", requestId: "expl2", view: "models", scope: { kind: "today" } });
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]),
+    [["chart1", "error", "busy"]], "在途 chart 档被新请求挤杀，先到的显式 overview 不动");
+  assert.equal(env.spawns[0].child.killed, 1, "被挤杀的是 chart 进程");
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "被挤杀的那条只回过一次");
+  for (const i of [1, 2]) { env.spawns[i].child.stdout.emit("data", Buffer.from(GOOD_ENV)); env.spawns[i].child.emit("close", 0); }
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(1).map((d) => d.requestId), ["expl1", "expl2"], "显式查询全部照常回包");
+  // 全显式在途时维持最早优先：chart 新请求挤杀最早显式（同旧行为，显式不因 chart 在场而豁免他人）
+  const env3 = runHandlers({});
+  void env3.call({ action: "usage-detail-overview", requestId: "e1", view: "overview", scope: { kind: "today" } });
+  void env3.call({ action: "usage-detail-requests", requestId: "e2", view: "requests", scope: { kind: "today" } });
+  void env3.call({ action: "usage-detail-chart", requestId: "c1", view: "chart", scope: { kind: "today" } });
+  assert.deepEqual(env3.deliveries.map((d) => d.requestId), ["e1"], "无 chart 在途：维持最早优先");
+  assert.equal(env3.spawns[0].child.killed, 1);
+});
+
 test("usage-detail: 20s kill timer fires, kills the python, replies timeout once, unref'd; late output is not delivered", async () => {
   const slow = runHandlers({ manualTimers: true });
   void slow.call({ action: "usage-detail-overview", requestId: "t", view: "overview", scope: { kind: "today" } });

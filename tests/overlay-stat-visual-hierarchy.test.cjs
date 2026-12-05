@@ -4,12 +4,14 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 统计卡视觉层级契约（specs/stat-tooltip-visual-hierarchy.md §2–§5）：
- * 语义组类（scale/timing/efficiency，行一 zu-krow-total 既有）、statGroupCore 仅四卡注入
- * （tools 逐字节不变）、statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包
- * 里取不到基线提交）、字号阶梯
- * 普通 ≥ 长1 ≥ 长2、缓存命中率浅色 color-mix（Token 包装、双挂载形态、两条路径）、
- * 明细表表头/行/悬停/full 首列规则限定四卡作用域、今日卡「输入」标签 .zu-kpi-label 外壳。 */
+/* 统计卡视觉层级契约（specs/stat-inspector-3.md §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3：
+ * 旧四行 KPI 语义组 zu-krow-total/scale/timing/efficiency 退役 → Inspector 四段结构
+ * .zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana；statGroupCore 仅四卡注入（tools 逐字节不变）、
+ * statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包里取不到基线提交）、
+ * v638 字号阶梯（.zu-ins-tval +9 / .zu-ins-v +2 / .zu-ins-k −2 / .zu-ins-kvsub −3 等，
+ * 全部 calc(var(--ui-font-size,14px)±N) 形态、颜色只在 Token 回退位）、
+ * 缓存命中段（.zu-ins-hit）浅色 color-mix（Token 包装、双挂载形态）、
+ * 明细表表头/行/悬停/full 首列规则限定四卡作用域、v638 新块规则锚定卡变体（tools/速度卡零波及）。 */
 
 /* statResponsiveCore 源切片（07 分片 `function statResponsiveCore() {` 到 `function statHead(` 之前）
  * 的 sha256；v533 实测等于基线 7a0c9252 同一切片（6883 字节）。本规格不许动响应式核心：
@@ -121,64 +123,84 @@ function extractSrc(src, startNeedle, endNeedle) {
   return src.slice(a, b);
 }
 
+/* statGroupCore 的 v638 Inspector 块（specs/stat-inspector-3.md §3/§4 注释锚 → 块尾 @media 兜底） */
+const V638_BLOCK = extractSrc(shardSrc,
+  '/* ---------- v638 Inspector 3.0（specs/stat-inspector-3.md §3/§4）',
+  "row-gap:4px!important}}';");
+
 const VARIANTS = ['turn', 'session', 'today', 'project'];
 const fixtureFor = v => (v === 'project' ? projectFixture() : turnFixture());
 
-test('v533 四卡行容器带语义组类：scale/timing/efficiency，行一保持 zu-krow-total（§2）', { timeout: 20000 }, () => {
-  for (const variant of ['turn', 'session', 'today']) {
-    const tip = renderStat(turnFixture(), variant);
-    assert.equal((tip.match(/<div class="zu-turn-kpis zu-krow-total">/g) || []).length, 1, variant + ' 行一不动');
-    assert.match(tip, /<div class="zu-turn-kpis zu-krow-scale">/);
-    assert.match(tip, /<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">/);
-    assert.match(tip, /<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">/);
+/* 图表能力可用、本地 pane 的全部项目 ctx（分片渲染期才读 window/api——ctxPatch 后注入即可） */
+function chartableAllCtx(ctx) {
+  ctx.projTipKey = ':1';   /* pj.started=1 → pjKey=":1"；预置避免 html() 归属键重置回 cur */
+  ctx.projTipScope = 'all';
+  ctx.state.data = { all_projects: chartableAllCtx.fixture };
+  ctx.window = Object.assign(ctx.window || {}, { __zusagePluginState: { usageChart: true } });
+  ctx.api = { getScope: () => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }) };
+}
+chartableAllCtx.fixture = {
+  projects_total: 3, cost_usd: 0.5, avg_tps: 42.5, total: 300, input: 200, output: 100, cache_read: 50,
+  requests: 6, turns: 4, sessions: 3,
+  avg_duration_ms: 1000, avg_ttft_ms: 500, duration_ms: 3000,
+  projects: [{
+    name: 'p1', directory: '/tmp/p1', total: 100, input: 60, output: 40, cache_read: 10,
+    requests: 2, turns: 1, sessions: 1, cost_usd: 0.5, avg_tps: 42.5,
+    models: [{ model: 'glm-big', requests: 2, total: 100, cost_usd: 0.5, avg_tps: 42.5 }],
+  }],
+};
+
+test('v638 四卡四段齐全：.zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana，旧 zu-krow 行组退役；tools 卡零波及（§3）', { timeout: 20000 }, () => {
+  for (const variant of VARIANTS) {
+    const tip = noStyle(renderStat(fixtureFor(variant), variant));
+    assert.match(tip, /<div class="zu-ins-core">/, variant + ' 核心摘要在');
+    assert.match(tip, /<div class="zu-ins-meta">/, variant + ' 元信息行在');
+    assert.match(tip, new RegExp('<div class="zu-ins-ext" id="zu-ins-ext-' + variant + '" hidden>'), variant + ' 扩展区在（默认收起）');
+    assert.match(tip, /<div class="zu-ana(?: zu-ana--today)?" data-zu-ana-kind="/, variant + ' 分析壳在');
+    /* 旧四行 KPI 容器（语义组类）不再进四卡 DOM */
+    assert.doesNotMatch(tip, /zu-turn-kpis|zu-krow-/, variant + ' 旧四行 KPI 容器退役');
   }
-  const proj = renderStat(projectFixture(), 'project');
-  assert.match(proj, /<div class="zu-turn-kpis zu-krow-total">/);
-  assert.match(proj, /<div class="zu-turn-kpis zu-krow-scale">/);
-  assert.match(proj, /<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">/);
-  assert.match(proj, /<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">/);
-  /* tools 卡行容器不打组类（天然隔离） */
-  const tools = renderStat(toolsPayload(), 'tools', { show: { tools: true } });
-  assert.doesNotMatch(tools, /zu-krow-scale|zu-krow-timing|zu-krow-efficiency/);
+  /* tools 卡天然隔离：无 Inspector 四段 */
+  const tools = noStyle(renderStat(toolsPayload(), 'tools', { show: { tools: true } }));
+  assert.doesNotMatch(tools, /zu-ins-core|zu-ins-meta|zu-ins-ext|class="zu-ana/);
 });
 
-test('v533 全部项目行四：--trio 与费用关 --duo 都带 efficiency 组类，无空盒空列（§2）', { timeout: 20000 }, () => {
-  const allProjects = {
-    projects_total: 3, cost_usd: 0.5, avg_tps: 42.5,
-    avg_duration_ms: 1000, avg_ttft_ms: 500, duration_ms: 3000,
-    projects: [{
-      name: 'p1', directory: '/tmp/p1', total: 100, input: 60, output: 40, cache_read: 10,
-      requests: 2, turns: 1, sessions: 1, cost_usd: 0.5, avg_tps: 42.5,
-      models: [{ model: 'glm-big', requests: 2, total: 100, cost_usd: 0.5, avg_tps: 42.5 }],
-    }],
-  };
-  const allCtx = ctx => {
-    ctx.projTipKey = ':1';   /* pj.started=1 → pjKey=":1"；预置避免 html() 归属键重置回 cur */
-    ctx.projTipScope = 'all';
-    ctx.state.data = { all_projects: allProjects };
-  };
-  const trio = renderStat(projectFixture(), 'project', {}, allCtx);
-  assert.match(trio, /class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency zu-turn-kpis--trio"/);
-  assert.match(trio, /项目数量/);
-  const trioContent = noStyle(trio);
-  assert.match(trioContent, /zu-krow-efficiency zu-turn-kpis--trio[^]*平均输出速度[^]*预估费用[^]*项目数量/, '速度、费用、项目数按列顺序排列');
-  /* 费用关：第三格不渲染、退 --duo，效率区组类仍在 */
-  const duo = noStyle(renderStat(projectFixture(), 'project', { cost: 0 }, allCtx));
-  assert.match(duo, /class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">/);
-  assert.doesNotMatch(duo, /--trio/);
-  /* 费用关：费用 KPI 格与项目表费用列整体不渲染，无空列 */
-  assert.doesNotMatch(duo, /预估费用/);
-  assert.doesNotMatch(duo, /zu-c-cost/);
+test('v638 全部项目：项目桶入元信息规模段、Projects/Models/Trend 三入口；费用关估价键值与费用组整组消失、无空盒（§2/§3）', { timeout: 20000 }, () => {
+  const trio = renderStat(projectFixture(), 'project', {}, chartableAllCtx);
+  assert.match(noStyle(trio), /个项目桶/, '项目数量入规模段（未归属经 projects_total 明示）');
+  assert.deepEqual(noStyle(trio).match(/data-zu-ana-view="(\w+)"/g) || [], ['data-zu-ana-view="projects"', 'data-zu-ana-view="models"', 'data-zu-ana-view="trend"'], '三入口齐备');
+  assert.match(noStyle(trio), /zu-ana-tab on" data-zu-ana-view="projects"/, '默认 Projects（项目明细，零查询）');
+  assert.match(styleOf(trio), /width:min\(760px,calc\(100vw - 16px\)\)/, 'projects 视图=概览宽（不拉趋势宽档）');
+  /* 费用关：核心估价键值消失、扩展区费用组整组不存在、明细表费用列不渲染——无空盒空列 */
+  const duo = noStyle(renderStat(projectFixture(), 'project', { cost: 0 }, chartableAllCtx));
+  assert.doesNotMatch(duo, /title="预估费用"/, '费用关：核心无估价键值');
+  assert.doesNotMatch(duo, /每请求均价|zu-ins-ghead">费用</, '费用关：费用组整组不存在');
+  assert.doesNotMatch(duo, /zu-c-cost/, '费用关：明细表费用列不渲染');
+  assert.match(duo, /zu-ins-ghead">用量</, '费用关：用量组仍在');
+  assert.match(duo, /zu-ins-ghead">性能</, '费用关：性能组仍在');
 });
 
-test('v533 耗时缺失整行收起、费用关效率区仍成组：不留空盒（§2）', { timeout: 20000 }, () => {
+test('v638 缺数据不留空盒：耗时缺失性能组无对应行（turn 整组消失、session 仅剩指引行）；费用关同款（§3.4）', { timeout: 20000 }, () => {
+  /* turn：无百分位指引（不支持）、耗时全缺 → 性能组整组消失 */
   const noTiming = noStyle(renderStat(turnFixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 }), 'turn'));
-  assert.doesNotMatch(noTiming, /zu-krow-timing/, '行三门控收起时不输出组容器');
+  assert.doesNotMatch(noTiming, /zu-ins-ghead">性能</, '性能组门控收起时不输出组容器');
+  assert.doesNotMatch(noTiming, /平均耗时|平均首字延迟|累计请求耗时/, '无耗时行');
+  assert.equal((noTiming.match(/zu-ins-ghead">/g) || []).length, 1, '无数据组整组不渲染（只剩用量组，不是空盒）');
+  assert.match(noTiming, /zu-ins-ghead">用量</, '有数据组照常');
+  /* session：耗时缺但 percentiles 指引可达 → 性能组保留、仅指引行 */
+  const sessData = turnFixture();
+  Object.assign(sessData.session, { avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 });
+  const noTimingSess = noStyle(renderStat(sessData, 'session'));
+  assert.match(noTimingSess, /zu-ins-ghead">性能</, '性能组被「在详情查看」指引撑住');
+  assert.match(noTimingSess, /data-zu-detailview="percentiles"/, 'percentiles 指引行在');
+  assert.doesNotMatch(noTimingSess, /平均耗时|平均首字延迟|累计请求耗时/, '缺数据的数值行不渲染');
+  /* 费用关：费用组整组消失，核心键值与用量组仍在 */
   const noCost = noStyle(renderStat(turnFixture(), 'turn', { cost: 0 }));
-  assert.match(noCost, /class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">/);
-  assert.doesNotMatch(noCost, /预估费用/);
-  assert.doesNotMatch(noCost, /zu-c-cost/);
-  assert.doesNotMatch(noCost, /class="zu-stat-v"[^>]*>¥/);
+  assert.match(noCost, /<div class="zu-ins-core">/, '费用关核心区仍在');
+  assert.doesNotMatch(noCost, /title="预估费用"|每请求均价|zu-ins-ghead">费用</, '费用组整组不存在');
+  assert.doesNotMatch(noCost, /zu-ins-v" title="¥/, '无估价键值残留');
+  assert.doesNotMatch(noCost, /zu-c-cost/, '明细表费用列不渲染');
+  assert.match(noCost, /zu-ins-ghead">用量</, '用量组仍在');
 });
 
 test('v533 tools 变体样式串与 v530 基线逐字节相同、不含 statGroupCore 注入物（§1、§7）', { timeout: 20000 }, () => {
@@ -190,9 +212,9 @@ test('v533 tools 变体样式串与 v530 基线逐字节相同、不含 statGrou
   assert.doesNotMatch(style, /color-mix/);
   assert.doesNotMatch(style, /data-zu-mode/);
   assert.doesNotMatch(style, /max-width:32%|max-width:35%/);
-  /* 四卡样式串则必须带 statGroupCore 注入物 */
+  /* 四卡样式串则必须带 statGroupCore 注入物（v638 起新结构类 + 浅色派生色） */
   const turn = styleOf(renderStat(turnFixture(), 'turn'));
-  assert.match(turn, /zu-krow-scale/);
+  assert.match(turn, /zu-ins-core/);
   assert.match(turn, /color-mix\(in srgb/);
 });
 
@@ -208,62 +230,93 @@ test('v533 statResponsiveCore 源切片指纹不变；statCompactStyle 只在挂
   assert.equal((shardSrc.match(/statGroupCore\(/g) || []).length, 2, '全分片只有定义与挂载两处调用');
 });
 
-test('v533 字号阶梯：每组 普通 ≥ 长1 ≥ 长2 且数值与规格表一致（§3、DEC-03）', { timeout: 20000 }, () => {
+test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯齐全，全部 calc(var(--ui-font-size,14px)±N) 形态、颜色只在 Token 回退位（§4）', { timeout: 20000 }, () => {
+  /* v638 块内逐类取 font-size 偏差（源码切片断言，与旧 krow 阶梯测试同风格） */
+  const fsOf = selRe => {
+    const m = V638_BLOCK.match(new RegExp(selRe + '\\{[^{}]*?font-size:(?:calc\\()?var\\(--ui-font-size,14px\\)\\s*(?:([+-])\\s*(\\d+)px)?\\)?'));
+    assert.ok(m, 'v638 块缺字号规则: ' + selRe);
+    return m[1] === undefined ? 0 : (m[1] === '-' ? -1 : 1) * parseInt(m[2], 10);
+  };
+  const ladder = [
+    ['\\.zu-ins-tval', 9, '总用量主数值'],
+    ['\\.zu-ins-v', 2, '核心键值'],
+    ['\\.zu-ana-title', 1, '分析区标题'],
+    ['\\.zu-ins-gkv \\.zu-ins-v', 0, '扩展区键值（基准档）'],
+    ['\\.zu-ins-tlabel', -2, '总用量标签'],
+    ['\\.zu-ins-k', -2, '键值标签'],
+    ['\\.zu-ins-ghead', -2, '扩展组标题'],
+    ['\\.zu-ana-tab', -2, '分析分段'],
+    ['\\.zu-ana-subtab', -2, '模型视图子分段'],
+    ['\\.zu-ins-kvsub', -3, '键值副行'],
+    ['\\.zu-ins-meta', -3, '元信息行'],
+    ['\\.zu-ins-more', -3, '更多统计按钮'],
+  ];
+  let prev = Infinity;
+  for (const [sel, want, name] of ladder) {
+    const got = fsOf(sel);
+    assert.equal(got, want, name + ' 阶梯值（' + sel + '）');
+    assert.ok(got <= prev, '阶梯单调不升：' + name);
+    prev = got;
+  }
+  /* 「在详情查看」指引行 −2（弱化为次级操作文字，弱于键值、强于元信息） */
+  assert.equal(fsOf('\\.zu-ins-see \\.zu-ins-v'), -2, '指引行 −2');
+  /* 关键规则体逐字锚定（Token 包装 / 权重 / 防截断承接） */
+  assert.ok(V638_BLOCK.includes('.zu-ins-tval{font-size:calc(var(--ui-font-size,14px) + 9px)!important;font-weight:700!important'), '总用量 +9px、700 字重');
+  assert.ok(V638_BLOCK.includes('font-variant-numeric:tabular-nums'), '数值等宽承接');
+  assert.ok(V638_BLOCK.includes('max-width:220px!important'), '总用量窄卡防溢出帽');
+  assert.ok(V638_BLOCK.includes('.zu-ins-v{min-width:0!important;font-size:calc(var(--ui-font-size,14px) + 2px)!important;font-weight:600!important'), '键值 +2px、600 字重');
+  assert.ok(V638_BLOCK.includes('.zu-ins-k{flex:none!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important'), '标签 −2px、次级文字 Token 色');
+  assert.ok(V638_BLOCK.includes('.zu-ins-kvsub{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important'), '副行 −3px');
+  assert.ok(V638_BLOCK.includes('.zu-ins-gkv .zu-ins-v{font-size:var(--ui-font-size,14px)!important;font-weight:500!important'), '扩展区键值基准档');
+  assert.ok(V638_BLOCK.includes('.zu-ins-more{appearance:none!important;flex:none!important;margin-left:auto!important'), '更多统计按钮右贴');
+  assert.ok(V638_BLOCK.includes('.zu-ins-more:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important'), '键盘焦点态（可键盘展开）');
+  /* 形态纪律：块内每条 font-size 都是 calc(var(--ui-font-size,14px)±Npx) 或裸 var 基准 */
+  const total = (V638_BLOCK.match(/font-size:/g) || []).length;
+  const wellFormed = (V638_BLOCK.match(/font-size:(?:calc\()?var\(--ui-font-size,14px\)(?:\s*[+-]\s*\d+px\))?/g) || []).length;
+  assert.equal(wellFormed, total, '全部 font-size 走 --ui-font-size 阶梯形态');
+  /* 颜色纪律：颜色字面量只在 Token 回退位（块内无裸 # 色） */
+  assert.doesNotMatch(V638_BLOCK, /color:#/, '无裸颜色字面量');
+  assert.doesNotMatch(V638_BLOCK, /background:#/, '无裸背景字面量');
+  /* 仍在生效的页脚/表头阶梯（statGroupCore 前段，渲染串上断言）：页脚 −3、表头 −2 */
   const style = styleOf(renderStat(turnFixture(), 'turn'));
   const rs = rules(style);
-  const pick = re => rs.filter(r => re.test(r.sel)).map(r => fsDelta(r.body)).filter(v => v !== null);
-  const groups = {
-    总量首格: [/^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:first-child \.zu-stat-v$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:first-child \.zu-stat-v\.zu-turn-l1$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:first-child \.zu-stat-v\.zu-turn-l2$/],
-    核心区其余: [/^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v\.zu-turn-l1$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v\.zu-turn-l2$/],
-    规模行: [/\.zu-krow-scale \.zu-stat-v$/, /\.zu-krow-scale .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-scale .*\.zu-stat-v\.zu-turn-l2$/],
-    耗时行: [/\.zu-krow-timing \.zu-stat-v$/, /\.zu-krow-timing .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-timing .*\.zu-stat-v\.zu-turn-l2$/],
-    效率区: [/\.zu-krow-efficiency \.zu-stat-v$/, /\.zu-krow-efficiency .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-efficiency .*\.zu-stat-v\.zu-turn-l2$/],
-  };
-  const want = { 总量首格: [9, 5, 3], 核心区其余: [3, 2, 1], 规模行: [0, 0, -1], 耗时行: [0, 0, -1], 效率区: [2, 1, 0] };
-  for (const g of Object.keys(groups)) {
-    const deltas = groups[g].map(re => pick(re));
-    assert.equal(deltas.filter(a => a.length !== 1).length, 0, g + ' 每档应恰有一条规则: ' + JSON.stringify(deltas));
-    const got = deltas.map(a => a[0]);
-    assert.deepEqual(got, want[g], g + ' 阶梯值');
-    assert.ok(got[0] >= got[1] && got[1] >= got[2], g + ' 组内单调 普通 ≥ 长1 ≥ 长2');
-  }
-  /* 标签 -2：组规则特异性必须压过骨架 -3 基准规则 */
-  const labelNew = rs.find(r => r.sel === '.zu-stat-tip--turn .zu-turn-kpis .zu-stat-kpi .zu-stat-k');
-  const labelBase = rs.find(r => r.sel === '.zu-stat-tip--turn .zu-stat-kpi .zu-stat-k');
-  assert.ok(labelNew && fsDelta(labelNew.body) === -2, '标签组规则 -2');
-  assert.ok(labelBase && fsDelta(labelBase.body) === -3, '骨架标签基准 -3 保留');
-  assert.ok(classCount(labelNew.sel) > classCount(labelBase.sel), '标签组规则特异性更高才可生效');
-  /* 副行 -3：组规则特异性压过骨架 -4 基准 */
-  const dsubNew = rs.find(r => r.sel === '.zu-stat-tip--turn .zu-stat-kpi .zu-stat-dsub');
-  const dsubBase = rs.find(r => r.sel === '.zu-stat-tip--turn .zu-stat-dsub');
-  assert.ok(dsubNew && fsDelta(dsubNew.body) === -3, '副行组规则 -3');
-  assert.ok(dsubBase && fsDelta(dsubBase.body) === -4, '骨架副行基准 -4 保留');
-  assert.ok(classCount(dsubNew.sel) > classCount(dsubBase.sel), '副行组规则特异性更高');
-  /* 页脚 -3：直接命中 b/span，压过容器的 -4 继承 */
   const foot = rs.find(r => r.list.includes('.zu-stat-tip--turn .zu-stat-time b'));
   assert.ok(foot && fsDelta(foot.body) === -3, '页脚 -3 规则');
-  /* 表头 -2 */
   const th = rs.find(r => r.list.includes('.zu-stat-tip--turn .zu-stat-table th'));
   assert.ok(th && fsDelta(th.body) === -2, '表头 -2 规则');
 });
 
-test('v533 缓存命中率浅色规则：Token 包装 color-mix、四卡与 .zu-light 双形态、两条路径（§4、DEC-01）', { timeout: 20000 }, () => {
+test('v638 缓存命中段浅色规则：Token 包装 color-mix、四卡与 .zu-light 双形态、.zu-ins-hit 单路径（§4、DEC-01）', { timeout: 20000 }, () => {
   const mix = 'color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) 49%, var(--zu-ui-c-text,var(--color-foreground,#f8f8f8)))';
   for (const v of VARIANTS) {
-    const style = styleOf(renderStat(fixtureFor(v), v));
+    const rs = rules(styleOf(renderStat(fixtureFor(v), v)));
+    /* 深色基础规则：成功色 Token、600 字重 */
+    const deep = rs.find(r => r.list.length === 1 && r.list[0] === '.zu-stat-tip--' + v + ' .zu-ins-hit');
+    assert.ok(deep, v + ' 缺 .zu-ins-hit 深色规则');
+    assert.equal(deep.body, 'font-weight:600!important;color:var(--zu-ui-c-success,var(--color-success,#4ade80))!important', v + ' 深色命中规则体');
+    /* 浅色双挂载形态：49% color-mix 派生色（Token 包装） */
     for (const form of ['.zusage-tip-root.zu-light:has(.zu-stat-tip--' + v + ')', '.zusage-tip-root:has(.zu-stat-tip--' + v + '.zu-light)']) {
-      for (const path of [' .zu-stat-k .hit', ' .zu-stat-dsub .hit']) {
-        const sel = form + ' .zu-stat-tip--' + v + ' .zu-turn-kpis' + path;
-        const r = rules(style).find(r => r.list.includes(sel));
-        assert.ok(r, v + ' 缺浅色命中规则: ' + sel);
-        assert.ok(r.body.includes('color:' + mix + '!important'), 'color-mix 须为 Token 包装派生色');
-        assert.match(r.body, /font-weight:600!important/, '字重保持 600');
+      const sel = form + ' .zu-stat-tip--' + v + ' .zu-ins-hit';
+      const r = rs.find(r => r.list.includes(sel));
+      assert.ok(r, v + ' 缺浅色命中规则: ' + sel);
+      assert.equal(r.body, 'color:' + mix + '!important', 'color-mix 须为 Token 包装派生色');
+    }
+  }
+});
+
+test('v638 新块规则作用域纪律：zu-ins-*/zu-ana* 规则逐段锚定卡变体（tools/速度卡零波及）', { timeout: 20000 }, () => {
+  for (const v of VARIANTS) {
+    const style = styleOf(renderStat(fixtureFor(v), v));
+    for (const r of rules(style)) {
+      if (!/zu-ins-|zu-ana/.test(r.sel)) continue;
+      for (const seg of r.list) {
+        assert.ok(seg.includes('.zu-stat-tip--' + v), v + ' 新块规则越域: ' + seg);
       }
     }
-    /* 深色基础规则不动 */
-    assert.match(style, new RegExp('\\.zu-stat-tip--' + v + ' \\.zu-stat-k \\.hit\\{[^}]*color:#4ade80!important'));
-    if (v === 'today') assert.match(style, /\.zu-stat-tip--today \.zu-stat-dsub \.hit\{color:#4ade80/);
   }
+  /* tools 卡样式无任何 Inspector/分析壳规则（:has 变体锚 + tools 三元豁免双保险） */
+  const toolsStyle = styleOf(renderStat(toolsPayload(), 'tools', { show: { tools: true } }));
+  assert.doesNotMatch(toolsStyle, /zu-ins-|zu-ana/);
 });
 
 test('v533 明细表规则限定四卡作用域：表头/正文行/悬停/full 首列百分比（§5）', { timeout: 20000 }, () => {
@@ -300,21 +353,23 @@ test('v533 明细表规则限定四卡作用域：表头/正文行/悬停/full �
   assert.match(toolsStyle, /width:43%!important/);
 });
 
-test('v533 今日卡「输入」标签带 .zu-kpi-label 外壳，四卡同型（§3）', { timeout: 20000 }, () => {
+test('v638 今日卡「输入」标签带 .zu-kpi-label 外壳，四卡同型（§3）', { timeout: 20000 }, () => {
   for (const v of VARIANTS) {
     const tip = renderStat(fixtureFor(v), v);
     assert.match(tip, /<span class="zu-kpi-label">输入<\/span>/, v + ' 输入标签外壳');
   }
-  /* 今日卡缓存命中率副行仍走 dsub（不带 zu-turn-hit 徽标类） */
+  /* 今日卡趋势入口强调（02 规格矩阵）：zu-ana--today 修饰类 + trend 着色规则随卡注入 */
   const today = renderStat(turnFixture(), 'today');
-  assert.doesNotMatch(today, /<div class="zu-stat-dsub"><span class="hit zu-turn-hit">/);
+  assert.match(today, /zu-ana--today/, '今日卡分析壳带趋势强调修饰类');
+  assert.match(styleOf(today), /\.zu-stat-tip--today \.zu-ana--today \.zu-ana-tab\[data-zu-ana-view="trend"\]\{color:var\(--zu-ui-c-accent,var\(--color-brand,#a3cfff\)\)!important/);
 });
 
-test('四卡次级行和效率行去底色，标签和值可换行，浅色两种挂载形态一致', { timeout: 20000 }, () => {
+test('v638 核心摘要与元信息行无底色（沿用次级行去底色链），键值标签行内对齐，浅色两种挂载形态一致', { timeout: 20000 }, () => {
   const line = 'background:none!important;border-top:0!important;padding:2px 10px!important';
   for (const v of VARIANTS) {
     const rs = rules(styleOf(renderStat(fixtureFor(v), v)));
     const V = '.zu-stat-tip--' + v;
+    /* 旧次级行/效率行去底色规则仍随组样式分发（骨架级 CSS，元素已退役则空操作） */
     const main = rs.find(r => r.list.length === 3 && r.list.includes(V + ' .zu-turn-kpis.zu-krow-scale') && r.list.includes(V + ' .zu-turn-kpis.zu-krow-timing') && r.list.includes(V + ' .zu-turn-kpis.zu-krow-efficiency'));
     assert.ok(main, v + ' 缺次级行/效率行去底色规则');
     assert.equal(main.body, line, v + ' 次级行规则体');
@@ -329,9 +384,14 @@ test('四卡次级行和效率行去底色，标签和值可换行，浅色两�
       assert.equal(lite.body, 'background:none!important');
       assert.ok(classCount(lite.list[0]) > classCount(baseLite.list[0]), '浅色次级行规则特异性须压过骨架浅色底色');
     }
+    /* v638 新段不新增底色：核心摘要/元信息/扩展区规则体不含 background 声明 */
+    for (const cls of ['zu-ins-core', 'zu-ins-meta', 'zu-ins-ext']) {
+      const r = rs.find(r => r.list.includes(V + ' .' + cls));
+      assert.ok(r, v + ' 缺 .' + cls + ' 规则');
+      assert.ok(!/background:/.test(r.body), v + ' .' + cls + ' 无底色声明');
+    }
     const style = styleOf(renderStat(fixtureFor(v), v));
     assert.match(style, /\.zu-stat-k \.zu-kpi-ico\{display:none!important\}/, v + ' 只隐藏装饰图标');
-    assert.match(style, /\.zu-stat-kpi \+ \.zu-stat-kpi\{border-left:0!important;padding-left:0!important\}/, v + ' 去重复竖线');
     assert.match(style, /\.zu-stat-kpi\{display:flex!important;align-items:baseline!important;flex-wrap:wrap!important/, v + ' 标签和值可换行');
     assert.ok(!rs.some(r => r.list.includes(V + ' .zu-turn-kpis.zu-krow-total') && /background:none/.test(r.body)), v + ' 核心区保留背景');
   }

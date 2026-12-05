@@ -102,13 +102,26 @@
           (entry[3] ? ' disabled title="' + text(label("当前数据不可用", "Unavailable for this data")) + '"' : "") + '>' + (icon || text(name)) + '</button>';
       }).join("") + '</div>';
     }
+    /* v642：快捷 5 指标按钮 + 「更多指标」下拉（用量/比率分组，费用指标仍走按钮门控） */
+    var EXT_METRICS = [
+      ["input", "输入", "Input", "usage"], ["output", "输出", "Output", "usage"],
+      ["cache_read", "缓存读取", "Cache read", "usage"], ["cache_write", "缓存写入", "Cache write", "usage"],
+      ["reasoning", "已上报思考", "Reported reasoning", "usage"], ["bare_input", "未缓存输入", "Bare input", "usage"],
+      ["cache_hit", "缓存命中率", "Cache hit", "ratio"]
+    ];
+    var extOpts = '<option value="">' + text(label("更多指标", "More metrics")) + '</option>' +
+      EXT_METRICS.map(function (m2) {
+        return '<option value="' + m2[0] + '"' + (metric === m2[0] ? ' selected' : '') + '>' + text(label(m2[1], m2[2])) + '</option>';
+      }).join("");
     var buttons = choices("metric", [["tokens", "Token", "Tokens"], ["cost", "费用", "Cost", !costAvailable],
       ["calls", "请求", "Requests"], ["speed", "速度", "Speed"], ["ttft", "首字耗时", "TTFT"],
       ["traffic", "流量", "Traffic", !options.trafficAvailable]], metric) +
+      '<select class="zu-chart-metric-ext" data-zu-chart-metric-select aria-label="' + text(label("更多指标", "More metrics")) + '">' + extOpts + '</select>' +
       choices("mode", [["bars", "柱状", "Bars"], ["line", "折线", "Line"]], mode) +
       '<span class="zu-chart-split"><span class="zu-chart-split-label">' + text(label("拆分维度", "Split by")) + '</span>' +
       choices("split", [["model", "模型", "Model"], ["modelAt", "模型·供应商", "Model · provider"],
-        ["provider", "供应商", "Provider"], ["agent", "Agent", "Agent", !options.agentAvailable]], split) + '</span>';
+        ["provider", "供应商", "Provider"], ["agent", "Agent", "Agent", !options.agentAvailable],
+        ["source", "请求来源", "Source", !options.sourceAvailable]], split) + '</span>';
     if (!grouped.groups.length) return '<div class="zu-chart-controls">' + buttons + '</div><div class="zu-chart-empty">' + text(label("暂无数据", "No data")) + '</div>';
     if (metric === "traffic") return '<div class="zu-chart-controls">' + buttons + '</div><div class="zu-chart-empty">' + text(label("流量数据不可用", "Traffic unavailable")) + '</div>';
     var validBins = grouped.bins.filter(function (b) { return typeof b.endMs === "number" && isFinite(b.endMs) && b.endMs > b.startMs; });
@@ -116,6 +129,27 @@
       return '<option value="' + b.startMs + '">' + text(zuChartTimeLabel(b.startMs, options.bucket, true) +
         (b.clipped ? label("（起点受限）", " (limited start)") : "")) + '</option>';
     }).join("") + '</select></label><button type="button" data-zu-chart-bucket' + (zuChartBucketDrillable(validBins[0]) ? '' : ' disabled') + '>' + text(label("查看该时段请求", "View requests")) + '</button></div><div class="zu-chart-bucket-detail" role="status" hidden></div>' : '';
+    /* v641 选中态（specs/stat-inspector-3.md §5，D04）：点击图表先选桶、点击排行先选组，
+     * 选中 chips + 显式「查看请求」才下钻；重复点击同组/同桶取消。多选对比≠下钻过滤，
+     * 「其他」不可选为身份。 */
+    var picked = options.picked || {};
+    var pickedGroup = picked.groupKey ? grouped.groups.filter(function (g) { return g.key === picked.groupKey; })[0] : null;
+    var selChips = "";
+    if (picked.bucketStartMs != null || pickedGroup) {
+      selChips = '<div class="zu-chart-sel" role="status" aria-label="' + text(label("图表选中", "Chart selection")) + '">';
+      if (picked.bucketStartMs != null) {
+        selChips += '<span class="zu-chart-sel-chip">' + text(label("时段 ", "Bucket ") + zuChartTimeLabel(picked.bucketStartMs, options.bucket, true)) +
+          '<button type="button" data-zu-chart-unpick="bucket" aria-label="' + text(label("清除时段选择", "Clear bucket selection")) + '">×</button></span>';
+      }
+      if (pickedGroup) {
+        selChips += '<span class="zu-chart-sel-chip">' + text(keyName(pickedGroup)) +
+          '<button type="button" data-zu-chart-unpick="group" aria-label="' + text(label("清除分组选择", "Clear group selection")) + '">×</button></span>';
+      }
+      var drillablePick = (!pickedGroup || zuChartPartsFilterable(pickedGroup.parts)) &&
+        (picked.bucketStartMs == null || zuChartBucketDrillable({ startMs: picked.bucketStartMs, endMs: picked.bucketEndMs }));
+      selChips += '<button type="button" data-zu-chart-drill' + (drillablePick && options.rankDrillable !== false ? '' : ' disabled') + '>' + text(label("查看请求", "View requests")) + '</button>' +
+        '<button type="button" data-zu-chart-unpick="all">' + text(label("清除选择", "Clear")) + '</button></div>';
+    }
     var limitNotice = grouped.groups.length > 6 ? '<div class="zu-chart-meta">' + text(grouped.additive ? label("图中其余分组已合并", "Remaining groups are combined in the chart") : label("图中显示前六组", "Chart shows the first six groups")) + '</div>' : '';
     if (grouped.bins.some(function (b) { return !zuChartBucketDrillable(b); })) limitNotice += '<div class="zu-chart-meta">' + text(label("部分时段受时间边界限制，无法查看请求", "Some time buckets cannot be filtered precisely")) + '</div>';
     if (options.rankDrillable === false) limitNotice += '<div class="zu-chart-meta">' + text(label("请求时间精度超出筛选范围，排行无法查看请求", "Request time precision prevents ranking filters")) + '</div>';
@@ -128,20 +162,55 @@
       if (costAvailable && metric !== "cost" && g.costKnown) more += ' · ' + (typeof format === "function" ? format(g.cost, "cost") : g.cost);
       var canFilter = options.rankDrillable !== false && zuChartPartsFilterable(g.parts);
       var primary = value(g.value) + (metric === "speed" && g.value != null ? " t/s" : "");
-      return '<button type="button" class="zu-chart-rank" data-zu-chart-pick="' + text(g.key) + '" title="' + text(name) + '"' + (canFilter ? '' : ' disabled') + '>' +
+      return '<button type="button" class="zu-chart-rank" data-zu-chart-pick="' + text(g.key) + '" title="' + text(name) + '"' + (canFilter ? '' : ' disabled') +
+        (pickedGroup && pickedGroup.key === g.key ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' +
         '<span class="zu-chart-rank-head"><i class="zu-chart-swatch zu-chart-color-' + color(g.colorKey) + '"></i><b>' + text(name) + '</b><strong>' + text(primary) + '</strong></span>' +
         '<span class="zu-chart-track"><i class="zu-chart-color-' + color(g.colorKey) + '" style="width:' + (g.bar == null ? 0 : Math.round(g.bar * 1000) / 10) + '%"></i></span>' +
         '<span class="zu-chart-meta">' + text(more + share) + '</span></button>';
     }).join("");
-    return '<div class="zu-chart-controls">' + buttons + '</div><div class="zu-chart-body"><div class="zu-chart-plot">' + plot + '</div><div class="zu-chart-ranks">' + rank + '</div></div>';
+    return '<div class="zu-chart-controls">' + buttons + '</div>' + selChips + '<div class="zu-chart-body"><div class="zu-chart-plot">' + plot + '</div><div class="zu-chart-ranks">' + rank + '</div></div>';
   }
 
   /* 使用画布绘制时间序列，不在 HTML 模板中内联 SVG。 */
+  /* v640 DPR 与宿主字体（specs/stat-inspector-3.md §5）：backing store = CSS rect ×
+   * devicePixelRatio（上限 2），ctx.setTransform 后全部绘制走 CSS 逻辑像素（命中测试
+   * 同坐标系）；轴线/刻度字体取宿主计算样式（canvas 的 font-size 由 CSS 挂
+   * calc(var(--ui-font-size,14px) - 3px)，字族继承宿主 --font-mono/UI 字体栈），
+   * 不再固定 11px sans-serif。 */
+  function zuChartSetupCanvas(canvas) {
+    var rect = typeof canvas.getBoundingClientRect === "function" ? canvas.getBoundingClientRect() : null;
+    /* CSS 尺寸取实测 rect；取不到（夹具/隐藏态桩）按现有 backing store 尺寸当作 CSS 尺寸（dpr=1 同语义） */
+    var cssW = rect && rect.width > 40 ? Math.round(rect.width) : (canvas.width || 400);
+    var cssH = rect && rect.height > 40 ? Math.round(rect.height) : (canvas.height || 236);
+    var dpr = Math.min(2, Math.max(1, deviceRatioSafe()));
+    var pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
+    if (canvas.width !== pw) canvas.width = pw;
+    if (canvas.height !== ph) canvas.height = ph;
+    return { w: cssW, h: cssH, dpr: dpr };
+  }
+  function deviceRatioSafe() {
+    try { return typeof devicePixelRatio === "number" ? devicePixelRatio : 1; } catch (e) { return 1; }
+  }
+  function zuChartFont(style) {
+    var px = 11, family = "sans-serif";
+    try {
+      if (style && typeof style.getPropertyValue === "function") {
+        var fs = parseFloat(style.fontSize);
+        if (isFinite(fs) && fs >= 9) px = Math.round(fs);
+        var ff = style.fontFamily;
+        if (ff) family = ff;
+      }
+    } catch (e) { }
+    return px + "px " + family;
+  }
   function zuChartPaint(canvas, items, options) {
     if (!canvas || typeof canvas.getContext !== "function") return false;
     var grouped = zuChartGroup(items, options.split || "model", options.metric || "tokens");
     var ctx = canvas.getContext("2d");
     if (!grouped || !ctx) return false;
+    var setup = typeof zuChartSetupCanvas === "function" ? zuChartSetupCanvas(canvas) : { w: canvas.width, h: canvas.height, dpr: 1 };
+    var w = setup.w, h = Math.max(1, setup.h - 22);
+    if (typeof ctx.setTransform === "function") ctx.setTransform(setup.dpr, 0, 0, setup.dpr, 0, 0);
     var bins = grouped.bins, top = grouped.groups.slice(0, 6);
     var highlighted = grouped.groups.filter(function (g) { return g.key === options.highlight; })[0];
     if (highlighted && top.indexOf(highlighted) < 0) { top = top.slice(0, 5); top.push(highlighted); }
@@ -180,19 +249,20 @@
       else values.forEach(function (v) { if (v != null) peak = Math.max(peak, v); });
     });
     ctx.font = "11px sans-serif";
+    ctx.font = zuChartFont(style);
     var axisWidth = 0;
     for (var a = 0; a <= 4 && peak > 0; a++) {
       var axisValue = peak * a / 4;
       var axisText = typeof options.formatAxis === "function" ? options.formatAxis(axisValue, options.metric) : String(Math.round(axisValue));
       axisWidth = Math.max(axisWidth, typeof ctx.measureText === "function" ? ctx.measureText(String(axisText)).width : 0);
     }
-    if (!bins.length) { ctx.clearRect(0, 0, canvas.width, canvas.height); canvas.__zuChartGeometry = null; return true; }
+    if (!bins.length) { ctx.clearRect(0, 0, w, setup.h); canvas.__zuChartGeometry = null; return true; }
     var layout = zuChartGeometry(bins, w, axisWidth), left = layout.left, right = layout.right;
     var xpos = layout.xpos, barWidth = layout.barWidth;
     canvas.__zuChartGeometry = layout;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, w, setup.h);
     if (typeof ctx.fillText === "function" && peak > 0) {
-      ctx.font = "11px sans-serif";
+      ctx.font = zuChartFont(style);
       ctx.fillStyle = style && textToken.host && style.getPropertyValue(textToken.host).trim() || textToken.fallback || "gray";
       ctx.textAlign = "right";
       for (var tick = 0; tick <= 4; tick++) {
@@ -205,8 +275,6 @@
           ctx.globalAlpha = 1; ctx.setLineDash([]);
         }
       }
-      var scale = canvas.getBoundingClientRect ? canvas.getBoundingClientRect().width / w : 1;
-      if (!(scale > 0)) scale = 1;
       var labels = bins.map(function (bin, ix) {
         var text = zuChartTimeLabel(bin.startMs, options.bucket);
         var width = typeof ctx.measureText === "function" ? ctx.measureText(text).width : text.length * 7;
@@ -217,10 +285,10 @@
       var previous = -Infinity, lastLabel = labels[labels.length - 1];
       labels.forEach(function (item, ix) {
         var start = item.center - item.width / 2, end = item.center + item.width / 2;
-        var gap = 8 / scale;
+        var gap = 8;
         if (start < previous + gap) return;
         if (ix > 0 && ix < labels.length - 1 && end + gap > lastLabel.center - lastLabel.width / 2) return;
-        ctx.fillText(item.text, item.center, canvas.height - 2);
+        ctx.fillText(item.text, item.center, setup.h - 2);
         previous = end;
       });
     }

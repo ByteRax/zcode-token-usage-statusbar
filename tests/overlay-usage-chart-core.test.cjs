@@ -219,20 +219,37 @@ test('四卡仅在图表有画布时将旧模型明细改为主题中性色', ()
   assert.match(plot, /<canvas class="zu-chart-svg"/);
   assert.doesNotMatch(empty, /<canvas class="zu-chart-svg"/);
   assert.doesNotMatch(unavailable, /<canvas class="zu-chart-svg"/);
-  const shellCtx = vm.createContext({ window: {}, mobileMode: false, statDetailRemoteNow: () => false,
-    L: zh => zh, ttEsc: s => s });
-  vm.runInContext(part('    function statChartShell(kind) {', '    function statChartClose() {'), shellCtx);
-  assert.doesNotMatch(shellCtx.statChartShell('turn'), /<canvas/, '旧主桥无画布');
-  shellCtx.window.__zusagePluginState = { usageChart: true };
-  assert.doesNotMatch(shellCtx.statChartShell('turn'), /<canvas/, '加载时无画布');
+  /* v638：statChartShell 退役 → statAnalysisShell（明细默认视图零画布；chart 分片仅在
+   * rank/trend 视图进 DOM；远端/移动端/无能力只有明细单 tab）——T22 同源断言 */
+  const shellWindow = {};   // 宿主域持有引用：stub 读宿主闭包而非 VM 全局（realm 陷阱）
+  const shellCtx = vm.createContext({ window: shellWindow, mobileMode: false, statDetailRemoteNow: () => false,
+    statChartAvailable: () => !!(shellWindow.__zusagePluginState && shellWindow.__zusagePluginState.usageChart === true),
+    statAnaKind: k => k, L: zh => zh, ttEsc: s => s, escAttr: s => s });
+  vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* 扩展区四组'), shellCtx);
+  const shellOf = (view, entries) => shellCtx.statAnalysisShell('turn', view, '<table class="t"></table>', '', entries);
+  assert.match(shellOf('detail'), /class="zu-ana-detail"/, '明细视图=调用方明细块');
+  assert.doesNotMatch(shellOf('detail'), /zu-chart-section|<canvas/, '明细视图零图表分片零画布（T22）');
+  assert.doesNotMatch(shellOf('detail'), /data-zu-ana-view="rank"/, '无图表能力只有明细单 tab');
+  shellWindow.__zusagePluginState = { usageChart: true };
+  assert.match(shellOf('detail'), /data-zu-ana-view="rank"/, '有能力显三 tab');
+  assert.doesNotMatch(shellOf('detail'), /zu-chart-section/, '有能力但明细视图仍零图表分片');
+  const trend = shellOf('trend');
+  assert.match(trend, /zu-chart-section[^"]*" data-zu-chart-kind="turn"/, '趋势视图挂 chart 分片');
+  assert.doesNotMatch(trend, /<canvas/, '加载态无画布');
+  assert.match(shellOf('rank'), /zu-ana--rankpane/, '排行视图挂 rankpane 修饰类');
+  const allShell = shellCtx.statAnalysisShell('project', 'projects', '<table class="t"></table>', '',
+    [['projects', 'Projects'], ['models', 'Models'], ['trend', 'Trend']]);
+  assert.match(allShell, /data-zu-ana-view="projects"/) ;
+  assert.doesNotMatch(allShell, /zu-chart-section/, '全部项目默认 Projects 零图表分片');
   shellCtx.statDetailRemoteNow = () => true;
-  assert.doesNotMatch(shellCtx.statChartShell('turn'), /<canvas/, '远端无画布');
+  assert.doesNotMatch(shellOf('trend'), /zu-chart-section/, '远端不挂图表');
+  assert.doesNotMatch(shellOf('detail'), /data-zu-ana-view="rank"/, '远端只有明细单 tab');
   shellCtx.mobileMode = true;
-  assert.equal(shellCtx.statChartShell('turn'), '', '移动端不挂载图表');
+  assert.doesNotMatch(shellOf('trend'), /zu-chart-section/, '移动端不挂载图表');
 });
 test('身份缺失的排行不伪装成可筛选项', () => {
   const html = ctx.zuChartMarkup([{ ...rows[0], providerId: '' }], { metric: 'tokens', split: 'provider' });
-  assert.match(html, /data-zu-chart-pick="\[&quot;&quot;\]"[^>]* disabled>/);
+  assert.match(html, /data-zu-chart-pick="\[&quot;&quot;\]"[^>]*disabled/);
   for (const part of [' model', 'model\n', 'm'.repeat(121)]) assert.equal(ctx.zuChartPartsFilterable([part]), false);
   assert.equal(ctx.zuChartPartsFilterable(['model', 'vendor']), true);
 });
@@ -303,7 +320,7 @@ test('纪元截断时段可查看数值但不可筛选，亚毫秒排行明确�
   assert.match(html, /data-zu-chart-bucket disabled/);
   assert.match(html, /部分时段受时间边界限制/);
   assert.match(html, /排行无法查看请求/);
-  assert.match(html, /data-zu-chart-pick="\[&quot;m1&quot;\]"[^>]* disabled>/);
+  assert.match(html, /data-zu-chart-pick="\[&quot;m1&quot;\]"[^>]*disabled/);
   assert.match(ctx.zuChartTooltip(grouped, grouped.bins[0], { metric: 'tokens', split: 'model', bucket: 'hour' }), /时段起点受时间范围限制/);
 });
 test('图表筛选时段使用与查询库一致的跨平台时间上界', () => {
