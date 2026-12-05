@@ -70,9 +70,12 @@
     }
 
     function resetForEpoch(epoch) {
-      /* 新 epoch 激活：清理旧状态（旧 epoch 的迟到事件此后按 staleEpoch 丢弃） */
+      /* 新 epoch 激活：清理全部旧状态（turns 与 seenEvents 都属旧代——不清 seen
+       * 会让新代重放的 event_id 被旧代去重表遮蔽；旧代迟到事件此后按 staleEpoch 丢弃） */
       turns = Object.create(null);
       turnOrder = [];
+      seenEvents = Object.create(null);
+      seenOrder = [];
       currentEpoch = epoch;
       epochAt = clock();
       stats.epochSwitches++;

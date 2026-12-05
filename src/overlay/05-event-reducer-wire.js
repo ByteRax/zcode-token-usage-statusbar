@@ -51,7 +51,8 @@
     var lastComplete = Object.create(null);
     var derive = function () {
       var st = store.getState();
-      var snap = st && st.snapshot;
+      if (st == null) { detach(); return; }   // wrap 层 inactive 信号（null state）→ 生产自回收
+      var snap = st.snapshot;
       if (!snap) return;
       var epoch = snap.logEpoch != null ? String(snap.logEpoch) : null;
       var now = Date.now();
@@ -66,9 +67,13 @@
       if (epoch == null) return;
       try { tapTracker.ingest(snap, true); } catch (e) { return; }
       var rows = snap.rows && Array.isArray(snap.rows.window) ? snap.rows.window : [];
+      // 每 turn 每帧只 get 一次（同 turn 多行先按键折叠——大窗下逐行 get 是
+      // 数百倍浪费，R1 审查实测 1212 行窗 ~2.85ms/通知）
+      var seen = Object.create(null);
       for (var i = 0; i < rows.length; i++) {
         var key = turnKeyOf(rows[i]);
-        if (!key) continue;
+        if (!key || seen[key]) continue;
+        seen[key] = true;
         var view = tapTracker.get(key);
         if (!view) continue;
         var total = typeof view.totalCharacters === "number" ? view.totalCharacters : 0;
@@ -82,6 +87,9 @@
                            sequence: total, occurredAtMs: now,
                            replay: view.observedLive === false,
                            metadata: { charsDelta: total - prev } });
+        } else if (total < prev) {
+          // seq 水位用 total（同代内文本收缩回涨会被拒）——已知降级：该轮
+          // opt-in 速率静默退 legacy（消费端兜底），spec §3.4 已披露
         }
         if (completeNow && !wasComplete) {
           reducer.ingest({ schema_version: "1.0", kind: "turn.terminal",
@@ -93,9 +101,18 @@
         lastComplete[key] = completeNow;
       }
     };
+    function detach() {
+      try { off(); } catch (e) { }
+      try { tapTracker.dispose(); } catch (e) { }
+      try { reducer.dispose(); } catch (e) { }
+      var idx = allWires.indexOf(record);
+      if (idx >= 0) allWires.splice(idx, 1);
+      if (wired) wired.delete(store);
+    }
     var off = store.subscribe(derive);
     if (typeof off !== "function") return null;
     var record = { store: store, reducer: reducer, off: off,
+                   detach: detach,
                    tapTracker: tapTracker,
                    liveRateFor: function (turnKey) {
                      var r = reducer.getLiveRate(turnKey);
@@ -123,9 +140,8 @@
         return allWires.map(function (w) { return w.reducer.stats(); });
       },
       detachAll: function () {
-        for (var i = 0; i < allWires.length; i++) {
-          try { allWires[i].off(); } catch (e) { }
-          try { allWires[i].reducer.dispose(); } catch (e) { }
+        for (var i = allWires.length - 1; i >= 0; i--) {
+          try { allWires[i].detach(); } catch (e) { }   // 含 tapTracker.dispose（行对象持正文引用）
         }
         allWires = [];
         wired = typeof WeakSet === "function" ? new WeakSet() : null;

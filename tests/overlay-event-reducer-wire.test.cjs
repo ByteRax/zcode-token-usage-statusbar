@@ -79,20 +79,30 @@ test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速�
   assert.ok(record != null, 'opt-in 下 wire 挂载成功');
   store.notify();   // 帧 1（4 字符）
   store.push();     // 帧 2（+6 字符，派生 delta 后跨度 ≥200ms 由 reducer 时钟判）
-  const live = Wire.liveRateFor('t');
-  assert.ok(live == null || live > 0);
-  const consumed = consumerRate(tracker.get('t'), 2);
-  // reducer 时钟（Date.now）下两帧同毫秒派生 → 速率窗未达 200ms 跨度 → liveRateFor
-  // 为 null，消费退 legacy——两种形态都合法；但 bypass（恒 null）必须可甄别：
-  assert.ok(['reducer', 'legacy'].includes(consumed.source));
-  // 强制 reducer 有速率（注入时钟不可行——用 reducer 直接喂大跨度样本验证消费链）：
-  const orig = record.reducer.ingest.bind(record.reducer);
-  record.reducer.ingest({ schema_version: '1.0', kind: 'stream.epoch',
-                          eventId: 'pinned-epoch', streamId: '*', epoch: 'e1' });
-  let t = 0;
-  const patched = globalThis.ZUsageEventReducer.createReducer({ now: () => (t += 300) });
-  void patched; void orig;
-  Wire.detachAll();
+  // 受控时钟：Date.now 每读推进 300ms（finally 还原）——两帧派生样本跨度 ≥200ms，
+  // 归约器必须给出实时速率（R1-A：原断言 live==null||live>0 是恒真式，已修）
+  const origNow = Date.now;
+  let clock = 0;
+  Date.now = () => (clock += 300);
+  let live, consumed;
+  try {
+    Wire.detachAll();   // 丢弃真实时钟 wire：受控时钟下从零建第二条（样本窗自洽）
+    const store2 = makeStore([
+      frame(1, [header(), text('abcd')]),
+      frame(2, [header(), text('abcd'), text('efghij', 3)]),
+    ]);
+    const record2 = Wire.ensure(store2);
+    store2.notify();
+    store2.push();
+    live = record2.liveRateFor('t');
+    consumed = consumerRate(tracker.get('t'), 2);
+  } finally {
+    Date.now = origNow;
+    Wire.detachAll();
+  }
+  assert.ok(live != null && live > 0, '受控时钟下归约器必须给出实时速率');
+  assert.equal(consumed.source, 'reducer', 'opt-in 消费读归约器（E11 真实功能状态）');
+  assert.ok(Math.abs(consumed.rate - live / 2) < 1e-9);
 });
 
 test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy → 本测试红）', () => {
