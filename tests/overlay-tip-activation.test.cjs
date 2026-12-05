@@ -581,6 +581,17 @@ test('v440 boundaryHide and dispose lock the cancel paths in source (review MAJO
   assert.match(source, /cancelAnimationFrame\(frame\);\s*cancelTipGrace\(\);\s*tipHoverCancel\(\);/, '12 分片 dispose 撤条面链');
 });
 
+test('window blur listener ignores blur from controls but closes on actual window blur', () => {
+  const part = extract('    listenGlobal(window, "blur"', '    function tipLeaveAt(');
+  const windowTarget = {}, calls = [];
+  let handler;
+  vm.runInNewContext(part, { window: windowTarget, listenGlobal: (_target, _type, fn) => { handler = fn; }, tipBoundaryHide: (cause) => calls.push(cause) });
+  handler({ target: {} });
+  assert.deepEqual(calls, []);
+  handler({ target: windowTarget });
+  assert.deepEqual(calls, ['blur']);
+});
+
 test('v440 flow delegation: leaving the chip disarms the pending open; inner moves keep it (review M7)', () => {
   const gateSrc = sliceOverlay('var zuChipHoverSlot = null;', 'document.addEventListener("mouseover", subTipDocOver, true);');
   const chip = { __zuT: { k: 1 }, isConnected: true, closest: (sel) => (/\.zu-subrate|\.zu-wfrun|\.zu-substat/.test(sel) ? chip : null) };

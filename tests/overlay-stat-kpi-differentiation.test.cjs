@@ -5,7 +5,7 @@ const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs
 
 /* v534 统计卡差异化 KPI 与轻量分析（specs/stat-kpi-differentiation.md §2–§4、§7）：
  * 规模行按范围差异化（未知显 —）、范围说明行、耗时行新标签与口径 title、
- * 工具注记与模型明细块解耦、构成条四条门控、Token 格占比条（分母=卡总量）、
+ * 工具注记与模型明细块解耦、构成条四条门控、Token 格占比提示（分母=卡总量）、
  * fxTip 三行（估算非账单 / 匹配层级 / 多供应商）。 */
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
@@ -118,7 +118,7 @@ test('v534 §2 会话累计卡规模行：请求次数/对话轮数/模型数；
 
 test('v534 §2 范围说明有值才出现：本轮两片段、会话一片段、缺项目缺失省', () => {
   const raw = noStyle(renderCard(withProject(baseData()), 'turn').tip);
-  assert.match(raw, /zu-scale-note">[^]*所属会话累计 3 轮/);
+  assert.match(raw, /zu-stat-head[^]*zu-scale-note zu-scope-note">[^]*所属会话累计 3 轮[^]*zu-krow-total/);
   assert.match(raw, /所属项目 2 个会话/);
   const noProj = baseData();
   noProj.session.project = undefined;
@@ -127,6 +127,7 @@ test('v534 §2 范围说明有值才出现：本轮两片段、会话一片段�
   assert.doesNotMatch(bareTip, /所属项目/, '项目缺失时片段省略不伪造');
   const sessTip = noStyle(renderCard(withProject(baseData()), 'session').tip);
   assert.match(sessTip, /所属项目 2 个会话/, '会话卡只有项目片段');
+  assert.match(sessTip, /zu-stat-head[^]*zu-scope-note[^]*所属项目 2 个会话[^]*zu-krow-total/, '范围说明位于标题与核心区之间');
   assert.doesNotMatch(sessTip, /所属会话累计/, '会话卡不重复轮数说明');
   const todayTip = noStyle(renderCard(baseData(), 'today').tip);
   assert.doesNotMatch(todayTip, /zu-scale-note/, '今日/项目卡无范围说明');
@@ -220,23 +221,39 @@ test('构成条零值与四舍五入为 0% 不输出占位节点，缺失与真�
   assert.equal(ctx.statCompBar(undefined, 1000, 'think'), '', 'undefined 仍返回空串');
 });
 
-test('v534 §5 占比条分母恒为卡总量（不是已显示模型之和），门控与 title', () => {
-  const raw = noStyle(renderCard(baseData(), 'turn').tip);
-  /* 卡 total=1200；模型 1000/1200=83% 画条；200/1200=17% 画条（两模型和=1200 恰等，改用不等场景） */
+test('Token 数值单元格的占比提示以卡总量为分母，保留原有门控', () => {
+  /* Σmodels=1200 < 卡总量：占比按卡总量 5000 算。 */
   const d2 = baseData();
-  d2.last_turn.total = 5000;   // Σmodels=1200 < 卡总量：占比按 5000 算
+  d2.last_turn.total = 5000;
   const raw2 = noStyle(renderCard(d2, 'turn').tip);
-  assert.match(raw2, /title="占总量 20%" style="width:20%"/, '1000/5000 按卡总量取分母');
-  assert.match(raw2, /title="占总量 4%" style="width:4%"/, '200/5000 按卡总量取分母');
-  assert.ok(!/width:83%/.test(raw2), '分母不是已显示模型之和');
+  assert.match(raw2, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 20%"><span class="zu-tok-value">1000<span class="zu-tok-share">占总量 20%<\/span><\/span><\/td>/, '1000/5000 按卡总量取分母');
+  assert.match(raw2, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 4%"><span class="zu-tok-value">200<span class="zu-tok-share">占总量 4%<\/span><\/span><\/td>/, '200/5000 按卡总量取分母');
+  assert.doesNotMatch(raw2, /zu-tok-bar|占总量 83%/, '不画短条，也不以已显示模型之和为分母');
   const d3 = baseData();
   d3.last_turn.models = [{ model: 'x', requests: 1, total: 99999 }];
   const raw3 = noStyle(renderCard(d3, 'turn').tip);
-  assert.doesNotMatch(raw3, /zu-tok-bar/, 'model.total>卡总量不画（不把子集归一 100%）');
+  assert.doesNotMatch(raw3, /title="占总量/, 'model.total>卡总量不生成提示');
   const d4 = baseData();
   d4.last_turn.models = [{ model: 'x', requests: 1, total: 0 }];
   const raw4 = noStyle(renderCard(d4, 'turn').tip);
-  assert.doesNotMatch(raw4, /zu-tok-bar/, 'total=0 不画条');
+  assert.doesNotMatch(raw4, /title="占总量/, 'total=0 不生成提示');
+  const single = noStyle(renderCard(baseData(), 'today').tip);
+  assert.match(single, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 100%"><span class="zu-tok-value">4000<span class="zu-tok-share">占总量 100%<\/span><\/span><\/td>/, '单模型保留占比');
+  const project = noStyle(renderCard(withProject(baseData()), 'project').tip);
+  assert.match(project, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 78%"><span class="zu-tok-value">700<span class="zu-tok-share">占总量 78%<\/span><\/span><\/td>/, '项目模型仍以项目总量为分母');
+  const { ctx } = renderCard(baseData(), 'turn');
+  assert.match(ctx.statTokCell(50, 100, 'Tokens'), /title="占总量 50%"[^>]*><span class="zu-tok-value">50<span class="zu-tok-share">占总量 50%<\/span>/);
+  ctx.L = (_zh, en) => en;
+  assert.match(ctx.statTokCell(50, 100, 'Tokens'), /title="50% of total"[^>]*><span class="zu-tok-value">50<span class="zu-tok-share">50% of total<\/span>/);
+  assert.doesNotMatch(ctx.statTokCell(50, 0, 'Tokens'), /zu-tok-share|title=/, '分母为 0 不生成占比');
+});
+
+test('模型排名比例条使用卡总量并拒绝无效数值', () => {
+  const { ctx } = renderCard(baseData(), 'turn');
+  assert.match(ctx.statModelRowStart(50, 200), /--zu-model-share:25%/);
+  for (const [value, total] of [[0, 100], [101, 100], [-1, 100], [NaN, 100], [1, 0], [1, 1000]]) {
+    assert.equal(ctx.statModelRowStart(value, total), '<tr>');
+  }
 });
 
 test('v534 §7 fxTip 三行：估算声明恒显、tier 缺省省行、providers>1 才显示', () => {
@@ -331,15 +348,38 @@ test('v534 modelsBlock 行内 ? 复用 fxqIcon：providers 随 data-rates 捎带
   assert.match(html, /data-mcount="1"/, '单模型语境不变（气泡仍走模型牌价行）');
 });
 
-test('v534 §5 占比条四舍五入为 0% 不画；tiny 档双路径隐藏', () => {
+test('占比四舍五入为 0% 不生成提示，tiny 档无短条', () => {
   const d = baseData();
   d.last_turn.total = 5000;
   d.last_turn.models = [{ model: 'tiny-model', requests: 1, total: 4 }];
   const raw = noStyle(renderCard(d, 'turn').tip);
-  assert.doesNotMatch(raw, /zu-tok-bar/, '4/5000→0% 不画条');
+  assert.doesNotMatch(raw, /title="占总量|zu-tok-share/, '4/5000→0% 不生成提示');
   const style = renderCard(baseData(), 'turn').tip.match(/<style>[\s\S]*?<\/style>/)[0];
-  assert.match(style, /\.zu-stat-tip--turn\[data-zu-mode="tiny"\] \.zu-stat-table td\.zu-c-tok \.zu-tok-bar,[^{]*\{display:none!important\}/, 'tiny 属性路径隐藏');
-  assert.match(style, /@media \(max-width:375px\)\{\.zu-stat-tip--turn \.zu-stat-table td\.zu-c-tok \.zu-tok-bar/, 'tiny @media 兜底路径同构隐藏');
+  assert.doesNotMatch(style, /zu-tok-bar/, '所有宽度都不再绘制短条');
+});
+
+test('全部项目只为当前可见的同名项目显示可区分的短目录，不改数据', () => {
+  const { ctx } = renderCard(withProject(baseData()), 'project');
+  const rows = Object.freeze([
+    Object.freeze({ name: 'repo', directory: '/fixture/team-a/repo', total: 70, requests: 1 }),
+    Object.freeze({ name: 'repo', directory: 'C:\\fixture\\team-b\\repo', total: 30, requests: 2 }),
+    Object.freeze({ name: 'solo', directory: '/fixture/team-c/solo', total: 10, requests: 3 }),
+    Object.freeze({ name: 'unsafe', directory: '/fixture/<team>/unsafe', total: 5, requests: 4 }),
+    Object.freeze({ name: 'unsafe', directory: '/fixture/other/unsafe', total: 5, requests: 5 }),
+  ]);
+  const html = ctx.pjProjRowsHTML(rows, 'pj:all:proj', 120);
+  assert.match(html, /title="\/fixture\/team-a\/repo">repo<span class="zu-pj-path"> · team-a<\/span>/);
+  assert.match(html, /title="C:\\fixture\\team-b\\repo">repo<span class="zu-pj-path"> · team-b<\/span>/);
+  assert.match(html, /title="\/fixture\/team-c\/solo">solo<\/td>/, '单名项目不显示目录');
+  assert.match(html, /title="\/fixture\/&lt;team&gt;\/unsafe">unsafe<span class="zu-pj-path"> · &lt;team&gt;<\/span>/, '名称与目录均转义');
+  assert.doesNotMatch(ctx.pjProjRowsHTML(rows.slice(0, 1), 'pj:all:proj', 120), /zu-pj-path/, '隐藏的同名行不改变当前显示');
+
+  const ambiguous = [
+    { name: 'repo', directory: '/one/a/b/c/repo' },
+    { name: 'repo', directory: '/two/a/b/c/repo' },
+    { name: 'repo' },
+  ];
+  assert.doesNotMatch(ctx.pjProjRowsHTML(ambiguous, 'pj:all:proj', 120), /zu-pj-path/, '三级父目录仍相同或缺目录时不虚构区分');
 });
 
 test('v534 fxqIcon：providers>1 随 data-rates 副本捎带，快照行不改写', () => {

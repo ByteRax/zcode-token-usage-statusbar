@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v533 统计卡视觉层级契约（specs/stat-tooltip-visual-hierarchy.md §2–§5、DECISIONS DEC-01~DEC-03）：
+/* 统计卡视觉层级契约（specs/stat-tooltip-visual-hierarchy.md §2–§5）：
  * 语义组类（scale/timing/efficiency，行一 zu-krow-total 既有）、statGroupCore 仅四卡注入
  * （tools 逐字节不变）、statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包
  * 里取不到基线提交）、字号阶梯
@@ -160,6 +160,8 @@ test('v533 全部项目行四：--trio 与费用关 --duo 都带 efficiency 组�
   const trio = renderStat(projectFixture(), 'project', {}, allCtx);
   assert.match(trio, /class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency zu-turn-kpis--trio"/);
   assert.match(trio, /项目数量/);
+  const trioContent = noStyle(trio);
+  assert.match(trioContent, /zu-krow-efficiency zu-turn-kpis--trio[^]*平均输出速度[^]*预估费用[^]*项目数量/, '速度、费用、项目数按列顺序排列');
   /* 费用关：第三格不渲染、退 --duo，效率区组类仍在 */
   const duo = noStyle(renderStat(projectFixture(), 'project', { cost: 0 }, allCtx));
   assert.match(duo, /class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">/);
@@ -215,9 +217,9 @@ test('v533 字号阶梯：每组 普通 ≥ 长1 ≥ 长2 且数值与规格表�
     核心区其余: [/^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v\.zu-turn-l1$/, /^\.zu-stat-tip--turn \.zu-krow-total \.zu-stat-kpi:nth-child\(n\+2\) \.zu-stat-v\.zu-turn-l2$/],
     规模行: [/\.zu-krow-scale \.zu-stat-v$/, /\.zu-krow-scale .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-scale .*\.zu-stat-v\.zu-turn-l2$/],
     耗时行: [/\.zu-krow-timing \.zu-stat-v$/, /\.zu-krow-timing .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-timing .*\.zu-stat-v\.zu-turn-l2$/],
-    效率区: [/^\.zu-stat-tip--turn \.zu-stat-kpi \.zu-stat-v$/, /^\.zu-stat-tip--turn \.zu-stat-v\.zu-turn-l1$/, /^\.zu-stat-tip--turn \.zu-stat-v\.zu-turn-l2$/],
+    效率区: [/\.zu-krow-efficiency \.zu-stat-v$/, /\.zu-krow-efficiency .*\.zu-stat-v\.zu-turn-l1$/, /\.zu-krow-efficiency .*\.zu-stat-v\.zu-turn-l2$/],
   };
-  const want = { 总量首格: [9, 5, 3], 核心区其余: [5, 3, 1], 规模行: [2, 0, -2], 耗时行: [2, 0, -2], 效率区: [6, 3, 1] };
+  const want = { 总量首格: [9, 5, 3], 核心区其余: [3, 2, 1], 规模行: [0, 0, -1], 耗时行: [0, 0, -1], 效率区: [2, 1, 0] };
   for (const g of Object.keys(groups)) {
     const deltas = groups[g].map(re => pick(re));
     assert.equal(deltas.filter(a => a.length !== 1).length, 0, g + ' 每档应恰有一条规则: ' + JSON.stringify(deltas));
@@ -271,7 +273,7 @@ test('v533 明细表规则限定四卡作用域：表头/正文行/悬停/full �
   /* 本规格新增表规则的判定体（body 全等/前缀），避免误伤窄档既有规则 */
   const markBodies = [
     'font-size:calc(var(--ui-font-size,14px) - 2px)!important',
-    'height:auto!important;padding-top:3px!important;padding-bottom:3px!important',
+    'height:auto!important;padding-top:3px!important;padding-bottom:3px!important;border-top:0!important',
     'max-width:32%!important',
     'max-width:35%!important',
   ];
@@ -284,7 +286,7 @@ test('v533 明细表规则限定四卡作用域：表头/正文行/悬停/full �
     }
   }
   assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table th,\.zu-stat-tip--turn table\.zu-pj-table th\{font-size:calc\(var\(--ui-font-size,14px\) - 2px\)!important\}/);
-  assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table tbody td,[^}]*\{height:auto!important;padding-top:3px!important;padding-bottom:3px!important\}/);
+  assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table tbody td,[^}]*\{height:auto!important;padding-top:3px!important;padding-bottom:3px!important;border-top:0!important\}/);
   assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table tbody tr:hover,[^}]*\{background:var\(--zu-ui-c-surface-hover,var\(--color-hover,rgba\(255,255,255,\.05\)\)\)!important\}/);
   assert.match(turnStyle, /\.zu-stat-tip--turn\[data-zu-mode="full"\] \.zu-turn-models \.zu-stat-table th:first-child,[^}]*\{max-width:32%!important\}/);
   assert.match(projStyle, /\.zu-stat-tip--project\[data-zu-mode="full"\] table\.zu-pj-table th:first-child,[^}]*\{max-width:35%!important\}/);
@@ -308,27 +310,30 @@ test('v533 今日卡「输入」标签带 .zu-kpi-label 外壳，四卡同型（
   assert.doesNotMatch(today, /<div class="zu-stat-dsub"><span class="hit zu-turn-hit">/);
 });
 
-test('v533 次级行（规模/耗时）去底色改语义细线，浅色双形态同样去底色且特异性压过骨架底色（§2、Review r1 F-1）', { timeout: 20000 }, () => {
-  const line = 'background:none!important;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)))!important';
+test('四卡次级行和效率行去底色，标签和值可换行，浅色两种挂载形态一致', { timeout: 20000 }, () => {
+  const line = 'background:none!important;border-top:0!important;padding:2px 10px!important';
   for (const v of VARIANTS) {
     const rs = rules(styleOf(renderStat(fixtureFor(v), v)));
     const V = '.zu-stat-tip--' + v;
-    const main = rs.find(r => r.list.length === 2 && r.list.includes(V + ' .zu-turn-kpis.zu-krow-scale') && r.list.includes(V + ' .zu-turn-kpis.zu-krow-timing'));
-    assert.ok(main, v + ' 缺次级行去底色规则');
-    assert.equal(main.body, line, v + ' 次级行规则体（去底色 + 语义上边线）');
+    const main = rs.find(r => r.list.length === 3 && r.list.includes(V + ' .zu-turn-kpis.zu-krow-scale') && r.list.includes(V + ' .zu-turn-kpis.zu-krow-timing') && r.list.includes(V + ' .zu-turn-kpis.zu-krow-efficiency'));
+    assert.ok(main, v + ' 缺次级行/效率行去底色规则');
+    assert.equal(main.body, line, v + ' 次级行规则体');
     const base = rs.find(r => r.list.length === 1 && r.list[0] === V + ' .zu-turn-kpis');
     assert.ok(base && /background:rgba\(255,255,255,\.06\)!important/.test(base.body), v + ' 骨架分组底色规则保留（核心区/效率区靠它）');
     assert.ok(classCount(main.list[0]) > classCount(base.sel), '次级行规则特异性须压过骨架底色');
     const baseLite = rs.find(r => r.list.length === 2 && r.list.includes('.zusage-tip-root.zu-light:has(' + V + ') .zu-turn-kpis') && r.list.includes('.zusage-tip-root:has(' + V + '.zu-light) .zu-turn-kpis'));
     assert.ok(baseLite && /background:rgba\(0,0,0,\.045\)!important/.test(baseLite.body), v + ' 骨架浅色底色规则保留');
     for (const form of ['.zusage-tip-root.zu-light:has(' + V + ')', '.zusage-tip-root:has(' + V + '.zu-light)']) {
-      const lite = rs.find(r => r.list.length === 4 && r.list.includes(form + ' ' + V + ' .zu-turn-kpis.zu-krow-scale') && r.list.includes(form + ' ' + V + ' .zu-turn-kpis.zu-krow-timing'));
+      const lite = rs.find(r => r.list.length === 6 && r.list.includes(form + ' ' + V + ' .zu-turn-kpis.zu-krow-scale') && r.list.includes(form + ' ' + V + ' .zu-turn-kpis.zu-krow-timing') && r.list.includes(form + ' ' + V + ' .zu-turn-kpis.zu-krow-efficiency'));
       assert.ok(lite, v + ' 缺浅色次级行规则: ' + form);
       assert.equal(lite.body, 'background:none!important');
       assert.ok(classCount(lite.list[0]) > classCount(baseLite.list[0]), '浅色次级行规则特异性须压过骨架浅色底色');
     }
-    /* 核心区/效率区行不带去底色规则：行一/行四仍吃骨架底色 */
-    assert.ok(!rs.some(r => /zu-krow-total\{|zu-krow-efficiency\{/.test(r.sel) && /background:none/.test(r.body)), v + ' 不得把核心区/效率区底色去掉');
+    const style = styleOf(renderStat(fixtureFor(v), v));
+    assert.match(style, /\.zu-stat-k \.zu-kpi-ico\{display:none!important\}/, v + ' 只隐藏装饰图标');
+    assert.match(style, /\.zu-stat-kpi \+ \.zu-stat-kpi\{border-left:0!important;padding-left:0!important\}/, v + ' 去重复竖线');
+    assert.match(style, /\.zu-stat-kpi\{display:flex!important;align-items:baseline!important;flex-wrap:wrap!important/, v + ' 标签和值可换行');
+    assert.ok(!rs.some(r => r.list.includes(V + ' .zu-turn-kpis.zu-krow-total') && /background:none/.test(r.body)), v + ' 核心区保留背景');
   }
 });
 

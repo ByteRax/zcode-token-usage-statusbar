@@ -85,7 +85,7 @@ function tipOf(ctx, data, variant) {
   return noStyle(tip);
 }
 
-const rowsOf = (tip) => (tip.match(/<tr><td class="zu-c-name[^]*?<\/tr>/g) || []);
+const rowsOf = (tip) => (tip.match(/<tr(?:\s[^>]*)?><td class="zu-c-name[^]*?<\/tr>/g) || []);
 const namesOf = (tip) => rowsOf(tip).map(r => (r.match(/zu-model-fit[^>]*>(?:<div[^>]*>[^]*?<\/div>)?([a-z-]+)</) || [])[1]);
 const headOf = (tip, cls) => (tip.match(new RegExp('<th class="' + cls + '"[^>]*>[^<]*')) || [''])[0];
 const stEq = (st, want) => assert.equal(JSON.stringify(st), JSON.stringify(want));
@@ -212,7 +212,7 @@ test('v534 §5 项目卡双 Tab 排序隔离；归属键变化整体复位', () 
   c2.projTipScope = 'all';
   c2.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'pj:all:proj' : 'requests') });
   allTip = tipOf(c2, Object.assign(baseData(), { session: Object.assign(baseData().session, { project: { started: 1, total: 900, models: [] } }) }), 'project');
-  const projRows = (allTip.match(/<tr><td class="zu-c-name zu-pj-mname" title="\/d\d+"[^]*?<\/tr>/g) || [])
+  const projRows = (allTip.match(/<tr(?:\s[^>]*)?><td class="zu-c-name zu-pj-mname" title="\/d\d+"[^]*?<\/tr>/g) || [])
     .map(r => (r.match(/title="\/(d\d+)"/) || [])[1]);
   assert.deepEqual(projRows, ['d6', 'd5', 'd4', 'd3', 'd2'], '先全量升序再切前 5（p7 requests=60 置末不在首屏）');
   /* cur/all 数据源隔离：cur 态不受 all 态影响（先渲染一帧落归属键，再落排序态） */
@@ -264,9 +264,9 @@ test('v534-r2 F1：排序原地重建保留表体定位属性，排序后展开/
   const root = { querySelector: sel => (sel === '[data-zu-pj-rows]' && tblHtml.indexOf('data-zu-pj-rows') >= 0) ? rowsEl : null };
   const btn = { getAttribute: () => 'k1', closest: () => root, setAttribute() { }, set innerHTML(v) { void v; } };
   assert.equal(ctx.projTipApplyModels(btn, true), true);
-  assert.equal((rowsHtml.match(/<tr>/g) || []).length, 12, '排序后展开=全量 12 行');
+  assert.equal((rowsHtml.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12, '排序后展开=全量 12 行');
   ctx.projTipApplyModels(btn, false);
-  assert.equal((rowsHtml.match(/<tr>/g) || []).length, 6, '排序后收起=前 6 行');
+  assert.equal((rowsHtml.match(/<tr(?:\s[^>]*)?>/g) || []).length, 6, '排序后收起=前 6 行');
   assert.deepEqual((rowsHtml.match(/title="pm-\d+"/g) || []).map(v => v.slice(7, -1)).slice(0, 2), ['pm-0', 'pm-1'], '行序=排序态（requests 同值名称次键）');
 });
 

@@ -227,20 +227,20 @@ test('默认 6 项折叠：N=12 显 6 行 + 查看全部按钮；展开为 12 �
     { model: 'pj-m-' + String(12 - i).padStart(2, '0'), requests: 10 - i, total: 9000 - i * 700, cost_usd: 0.5 + i * 0.1 }));
   const firstP = withProjectModels(h, models);
   const html = h.drawProjectTip();
-  const bodyRows = (html.split('data-zu-pj-rows>')[1] || '').match(/<tr>/g) || [];
+  const bodyRows = (html.split('data-zu-pj-rows>')[1] || '').match(/<tr(?:\s[^>]*)?>/g) || [];
   assert.equal(bodyRows.length, 6);
   assert.match(html, /查看全部 12 个模型/);
   assert.match(html, /aria-expanded="false"/);
   const { rowsEl, pjBtn } = h.clickMore(html);
   assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal((rowsEl.innerHTML.match(/<tr>/g) || []).length, 12);
+  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
   assert.match(rowsEl.innerHTML, /pj-m-01/);
   h.window.__zusageUpdate(firstP);   // 同归属数据刷新：重发同一 payload（started 不漂移）
   assert.match(h.drawProjectTip(), /aria-expanded="true"/);
   assert.doesNotMatch(h.drawProjectTip(), /查看全部/);
   const { rowsEl: rows2, pjBtn: btn2 } = h.clickMore(h.drawProjectTip());
   assert.equal(btn2.getAttribute('aria-expanded'), 'false');
-  assert.equal((rows2.innerHTML.match(/<tr>/g) || []).length, 6);
+  assert.equal((rows2.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 6);
 });
 
 test('N=0/1/6/7 的按钮显隐与降级；排序副本不变异（冻结数组）', () => {
@@ -271,11 +271,11 @@ test('费用语义：0 有效、缺失显 —、开关关收 KPI 格与表格费
   console.error('YENCODE:', [...html].filter(c => c === '¥' || c === '￥').map(c => c.codePointAt(0).toString(16)).join(','));
   assert.ok(html.indexOf('priced') >= 0, 'TBODY: ' + (html.split('data-zu-pj-rows>')[1] || 'NONE').slice(0, 400));
   // v534 §5：Token 格可带占比薄条（占比分母=卡总量；门控不成立时不渲染）
-  assert.match(html, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="unpriced">unpriced<\/td><td class="zu-c-tok" data-l="Token 用量">50(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd">\u2014<\/td><td class="zu-c-cost" data-l="费用">\u2014<\/td>/);
+  assert.match(html, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="unpriced">unpriced<\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">50(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd" data-l="平均速度">\u2014<\/td><td class="zu-c-cost" data-l="费用">\u2014<\/td>/);
   const h2 = harness({ kmbLS: '1' }); setup(h2);
   withProjectModels(h2, [{ model: 'k', requests: 12345, total: 1234567, cost_usd: 1 }]);
   const html2 = h2.drawProjectTip();
-  assert.match(html2, /<td class="zu-c-tok" data-l="Token 用量">1.23M(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td>/);        // token 走强制 K/M/B
+  assert.match(html2, /<td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1.23M(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td>/);        // token 走强制 K/M/B
   assert.match(html2, /<td class="zu-c-req" data-l="请求次数">1.23万<\/td>/);        // 次数不受 forceKmb 影响（保持万/亿口径）
   const h3 = harness({ costLS: '0' }); setup(h3);
   withProjectModels(h3, [{ model: 'k', requests: 1, total: 10, cost_usd: 1 }]);
@@ -383,7 +383,7 @@ test('v329: pointerdown 展开模型明细 + 阻止冒泡与默认行为，后�
   assert.equal(spCalled, true, 'pointerdown 必须 stopPropagation');
   assert.equal(pdCalled, true, 'pointerdown 必须 preventDefault');
   assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal((rowsEl.innerHTML.match(/<tr>/g) || []).length, 12);
+  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
 
   // 2. 紧随其后的 click（由指针抬起产生）保持幂等，不翻转回折叠态
   tip.listeners.get('click')[0]({
@@ -393,7 +393,7 @@ test('v329: pointerdown 展开模型明细 + 阻止冒泡与默认行为，后�
     preventDefault: () => {},
   });
   assert.equal(pjBtn.getAttribute('aria-expanded'), 'true', '紧跟 pointerdown 的 click 不得 double-toggle');
-  assert.equal((rowsEl.innerHTML.match(/<tr>/g) || []).length, 12);
+  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
 
   // 3. mousedown 阻止冒泡与默认行为（防止冒泡至宿主触发失焦）
   let mdSp = false, mdPd = false;
@@ -583,8 +583,8 @@ test('v331 项目明细独立展开（整卡重建核数）+ 切范围重置项�
   clickTab(h, 'all');
   const rowsOf = html => ({
     // 各 tbody 切片到本表 </table> 为止（后续模型表/表头行不串数）
-    proj: (((html.split('data-zu-pj-projects>')[1] || '').split('</table>')[0]).match(/<tr>/g) || []).length,
-    model: (((html.split('data-zu-pj-rows>')[1] || '').split('</table>')[0]).match(/<tr>/g) || []).length,
+    proj: (((html.split('data-zu-pj-projects>')[1] || '').split('</table>')[0]).match(/<tr(?:\s[^>]*)?>/g) || []).length,
+    model: (((html.split('data-zu-pj-rows>')[1] || '').split('</table>')[0]).match(/<tr(?:\s[^>]*)?>/g) || []).length,
   });
   // 默认：项目 5 行 / 模型 6 行
   let r = rowsOf(h.tipRoot().firstChild.innerHTML.replace(/<style>[\s\S]*?<\/style>/g, ''));
@@ -611,7 +611,7 @@ test('v331 缺 all_projects 字段：全部项目显「暂不可用」，切回�
   assert.match(allHtml, /全部项目统计暂不可用/);
   assert.doesNotMatch(allHtml, /data-zu-pj-projects/, '缺数据不渲染项目明细');
   const back = clickTab(h, 'cur').replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(back, /暂不可用/);
+  assert.doesNotMatch(back, /全部项目统计暂不可用/);
   assert.match(back, /zu-pj-pname/, '当前项目模式不受影响');
   // 切到全部后归属键变化（项目 started 变）→ 重置回当前项目
   withAllProjects(h, allProjectsFixture());
@@ -692,7 +692,7 @@ test('v338 行四项目数量格（仅全部项目模式）：计数用 projects
   const growArgs = h.window.__zuGrowArgs || [];
   assert.ok(growArgs.length >= 1 && growArgs[growArgs.length - 1] > 0, 'rebuild 接线传递真实底边基线');
   let bare = h.tipRoot().firstChild.innerHTML.replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.match(bare, /项目数量/, '全部项目模式行四第一列=项目数量');
+  assert.match(bare, /项目数量/, '全部项目模式保留项目数量');
   const stripTags = t => t.replace(/<[^>]+>/g, '');
   assert.match(stripTags(bare), /项目数量\s*3/);
   assert.match(bare, /zu-turn-kpis--trio/, '费用可见时三格');
