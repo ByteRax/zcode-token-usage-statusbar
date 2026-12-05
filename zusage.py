@@ -355,12 +355,15 @@ class _HostConn(sqlite3.Connection):
 
 
 def _ro_db_uri(path):
-    """SQLite 只读连接 URI：Path.as_uri() 带百分号编码再接 mode=ro，全部只读入口共用
+    r"""SQLite 只读连接 URI：Path.as_uri() 带百分号编码再接 mode=ro，全部只读入口共用
     （主链 _open_ro、usage-detail _ud_open、tool-usage _tool_usage_open、pet-events
     _pet_events_open_ro；token_rate.py 单文件部署内联同款）。手拼 "file:" + as_posix() 时
     路径里的 # 截断 URI 并丢掉只读模式（打开或新建另一个库，主链靠回退普通连接才看似正常，
     还在父目录留下 0 字节文件），% 后跟两位十六进制被当成转义。相对路径先取绝对路径；
-    两者都表达不出 file URI 时抛 OSError / ValueError，由调用方并入「打不开」的既有错误映射。"""
+    两者都表达不出 file URI 时抛 OSError / ValueError，由调用方并入「打不开」的既有错误映射。
+    已知不支持的两种形态（手拼时同样打不开，不是回归）：UNC 路径（\\server\share\…）经
+    as_uri() 得到带主机名的 URI，SQLite 默认编译拒收其 authority 段；\\?\ 长路径前缀被
+    百分号编码进 URI。两者都落在上述映射里；本机库路径不经过这两种形态。"""
     p = Path(path)
     try:
         return p.resolve().as_uri() + "?mode=ro"
