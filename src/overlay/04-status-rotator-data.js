@@ -324,7 +324,7 @@
     "https://fastly.jsdelivr.net/gh/ByteRax/zcode-token-usage-statusbar@main/docs/rotator-packs/extra-packs.json",
     "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/docs/rotator-packs/extra-packs.json"
   ];
-  var ZU_ROTATOR_EXTRA_TTL_MS = 7 * 24 * 3600 * 1000;   /* 远程查新周期：7 天；注入/导航时惰性检查，零定时器 */
+  var ZU_ROTATOR_EXTRA_TTL_MS = 24 * 3600 * 1000;   /* 远程查新周期：1 天（24 小时；2026-12-06 由 7 天调短，用户要求更快自动跟进）；注入/导航时惰性检查，零定时器 */
   var ZU_ROTATOR_EXTRA_LS_KEY = "zusage3.rotatorExtra";
   var ZU_ROTATOR_EXTRA_FAIL_LS_KEY = "zusage3.rotatorExtraFail";   /* 全源失败标记 {v,at,msg}：状态行给失败原因；成功装载即清 */
   var ZU_ROTATOR_EXTRA_PACKS = [];                       /* 已登记的扩展包对象（ZU_ROTATOR_PACK_BY_ID 同引用） */
@@ -399,7 +399,20 @@
     var added = [];
     (packs || []).forEach(function (p) {
       var v = (p && p.ext && ZU_ROTATOR_PACK_BY_ID[p.id] === p) ? p : zuRotValidExtraPack(p);
-      if (!v || ZU_ROTATOR_PACK_BY_ID[v.id]) return;
+      if (!v) return;
+      var cur = ZU_ROTATOR_PACK_BY_ID[v.id];
+      if (cur) {
+        if (cur === v) return;   /* 同引用回放（sticky 粘性 / 重复导入同批）：真幂等 */
+        var same = false;
+        try { same = JSON.stringify(cur.label) === JSON.stringify(v.label) && JSON.stringify(cur.phrases) === JSON.stringify(v.phrases); } catch (e) { same = false; }
+        if (same) return;   /* 同 id 同内容（store 每次读取都重新 parse 出新对象）：视为幂等零工作 */
+        v.ext = true;
+        var ix = ZU_ROTATOR_EXTRA_PACKS.indexOf(cur);
+        if (ix >= 0) ZU_ROTATOR_EXTRA_PACKS[ix] = v;
+        ZU_ROTATOR_PACK_BY_ID[v.id] = v;   /* 同 id 新内容（2026-12-06 修：此前按 id 跳过，boot gate 先登记的旧 store 把 fetch 到的新数据永久锁死）：换引用更新，词池与清单实时读表即生效；META 标签未变不动 */
+        added.push(v.id);
+        return;
+      }
       v.ext = true;
       ZU_ROTATOR_EXTRA_PACKS.push(v);
       ZU_ROTATOR_PACK_BY_ID[v.id] = v;

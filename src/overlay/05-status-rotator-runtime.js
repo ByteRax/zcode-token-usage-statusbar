@@ -1682,13 +1682,28 @@
 
   /* ---------- 设置面板「状态轮播」(data-sec="rotator") UI 与事件委托 ---------- */
   /* 词包清单（内置 + 已登记扩展包）：分区 HTML 与包到达后的原地刷新共用同一构建。 */
+  /* 词包短语去重文本集（2026-12-06 用户拍板：清单徽标与查看弹框必须同数）——三相合并、同句只算一次；
+   * 只列字符串条目（{ text, weight } 加权条目与弹框既有行为一致不列），保证两个数字永远相同 */
+  function zuRotPackUniqueTexts(pack, loc) {
+    var locPack = pack && pack.phrases && (pack.phrases[loc] || pack.phrases.zh || pack.phrases.en);
+    var out = [];
+    if (!locPack) return out;
+    ["thinking", "running", "long"].forEach(function (ph) {
+      var arr = locPack[ph];
+      if (!Array.isArray(arr)) return;
+      arr.forEach(function (t) {
+        if (typeof t === "string" && t && out.indexOf(t) < 0) out.push(t);
+      });
+    });
+    return out;
+  }
+
   function zuRotPackGridHtml() {
     var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
     var loc = state.lang === "en" ? "en" : "zh";
     return ZU_ROTATOR_PACK_META.map(function (pm) {
       var pack = ZU_ROTATOR_PACK_BY_ID[pm.id];
-      var locPack = pack && pack.phrases && (pack.phrases[loc] || pack.phrases.zh);
-      var cnt = locPack ? ((locPack.thinking ? locPack.thinking.length : 0) + (locPack.running ? locPack.running.length : 0) + (locPack.long ? locPack.long.length : 0)) : 0;
+      var cnt = zuRotPackUniqueTexts(pack, loc).length;
       var checked = (rotatorCfg.enabledPacks || []).indexOf(pm.id) >= 0 ? " checked" : "";
       return '<div class="zu-rot-pack-item">' +
         '<label><input type="checkbox" class="zu-rot-pack-cb" data-pack="' + pm.id + '"' + checked + '> ' +
@@ -2144,15 +2159,7 @@
     /* 界面语言优先取对应相；该语言缺失的包回退另一语言并提示 */
     var wantEn = state.lang === "en";
     var loc = wantEn && pack.phrases.en ? "en" : (pack.phrases.zh ? "zh" : "en");
-    var locPack = pack.phrases[loc] || {};
-    var phrases = [];
-    ["thinking", "running", "long"].forEach(function (ph) {
-      var arr = locPack[ph];
-      if (!Array.isArray(arr)) return;
-      arr.forEach(function (t) {
-        if (typeof t === "string" && t && phrases.indexOf(t) < 0) phrases.push(t);
-      });
-    });
+    var phrases = zuRotPackUniqueTexts(pack, loc);   /* 与清单徽标同口径（去重、仅字符串条目） */
     var dlg = document.createElement("div");
     dlg.className = "zu-rot-pk-dlg";
     var card = document.createElement("div");
