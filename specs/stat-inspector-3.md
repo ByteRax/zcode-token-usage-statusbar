@@ -86,7 +86,7 @@
 ## 5. 图表交互状态机（增量，数据契约全部继承 stat-model-chart-migration.md）
 
 - 状态：CLOSED → OPEN_OVERVIEW（明细，零查询）→ ANALYSIS_LOADING（用户选趋势）→ READY/PARTIAL/EMPTY/UNAVAILABLE/ERROR。同范围刷新保留旧数据标「更新中/取数于」；身份变化清旧数据+骨架，不允许跨范围旧数据冒充。
-- 显式查询优先级（A2 落地到 `inject-main.cjs` 既有 usage-detail 通道）：显式详情/筛选/翻页 > 主动刷新 > 初次打开趋势 > 后台刷新；低优先级不杀显式查询；同范围单飞合并；关闭/切范围取消排队并拒旧（epoch/generation 沿用）。
+- 显式查询优先级（A2 落地到 `inject-main.cjs` 既有 usage-detail 通道）：显式详情/筛选/翻页 > 图表（趋势/排行）；低优先级不杀显式查询；同范围单飞合并；关闭/切范围取消排队并拒旧（epoch/generation 沿用）。**实现裁决（review F-R1-08）**：主进程按两档（显式/chart）实现——主动刷新与初次开趋势是同一 chart 动作、主进程无法区分，且渲染端单飞+5s 限频已抑制 chart 类相互挤错的密度；spec 原「四级」收敛为两档，显式保护目标不变。chart 档被挤杀时回包 `reason:"busy"` 渲染端显独立提示（已让位给详情查询，可刷新重试）。
 - 失效指纹 `statChartStamp` 扩展为「后端可信修订」：requests/total/last_at/ended/turn_id 之外纳入价表版本（pricingRevision）与当日界（today），图表 frame 的 `meta.asOfMs` 继续展示；无法识别历史回填时标注取数时刻+主动刷新，不扫全库哈希。
 - hover 只改瞬时高亮/浮层，不查询不全量聚合；点击桶=选中时段（真实命中绘图区，非 x 空白误触）、重复点击清除；点击排行=选组高亮+精确筛选（再点取消）；多选对比只控可见序列≠下钻；「其他」不可伪装单一身份；仅显式「查看请求」执行下钻（传真实 scope+bucket interval+identity，白名单校验沿用）。Escape 优先级：子浮层→选中态→固定/主浮层，不截走 Composer 输入。
 - Canvas 绘制：CSS rect × DPR backing store（`devicePixelRatio` 上限 2），宿主字体栈（`--font-mono`/UI 字体）替代固定 `11px sans-serif`，统一逻辑坐标；高亮独立绘制不整帧重算聚合（grouped 缓存复用）；主题/尺寸变化只重画不重新查询。
@@ -97,6 +97,7 @@
 - 契约源：`contracts/metric-registry.json`（73 项=REUSE 29/EXTEND 19/CONDITIONAL 17/HOLD 8）是设计契约，**不作为运行依赖**；生产实现复用现有 JS/Python 纯逻辑与 formatter/L()。
 - REUSE 项直接复用现有字段/聚合，不重复计算；EXTEND 项在既有查询信封上只加键（`_ud_view_overview`/`_ud_view_requests`/`_ud_view_chart` frame），不新增默认 SQL；CONDITIONAL 项按 schema/覆盖验证后才可算可显，未满足显「不可用」+原因；HOLD 项只做能力审计（§8），无假实现、无假按钮。
 - 新增键清单（A3）：overview/models 增加 `cache_write`、`cache_hit`（同集合分子分母）、`reasoning_share`、`pure_output`（仅称「非思考输出（按上报）」）、`bare_input`（仅宿主确认 input 含读写且 read+write≤input 时给值，否则 unknown）、`avg_tokens_per_request`、`cost_per_request`、`cost_per_million`（费用门控）；chart frame 增加独立字段可用性标志（`inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown` 按 group 累积，不复用 tokensKnown/costKnown）；split 增加 `source`（query_source 真实分类，未知保留未知桶）；requests 行增加 `agent`、`querySource` 准确值。轮/会话数不可跨模型/桶相加；均值保留分子分母；percentile 不平均。
+  - **实现补充（review F-R1-09）**：source 并入 chart 聚合组键（五元组）会放大分组数，真实多模型×多来源负载可能更早触顶 2000 组上限 → `sample_capped` 明示缩范围（上限不放宽，D15 合规）；`unknown` 桶聚合含 NULL 与空串两种 query_source，下钻筛选同口径双匹配。`costPerMillion` 的口径=「已计价集合（exact+fuzzy）每百万 Token 单价」——分子分母同集合（review F-R1-04），default 兜底价两侧都不入，覆盖不全时该值不代表全量均价（UI 已标注）。
 - 缓存反事实差额（A4 CONDITIONAL）：逐 (model,provider,价格版本) 同价表对比，delta=base−actual 允许负值，覆盖不全标估算/不可用，不等真实账单，不直接乘命中率。
 - 区间并集/并发（A4 CONDITIONAL）：同完成请求集合的合法 [started,completed) 区间；sumIntervals/active(并集)/span/gap/meanConcurrency/peakConcurrency（扫线，同刻结束先于开始）；不用 duration_ms 或墙钟 span 替代；无效区间剔除并标覆盖。
 

@@ -125,8 +125,8 @@ class WorkBuddyFrameLeakTests(unittest.TestCase):
         expected = {"host", "caps", "local_error", "session", "last_turn", "last", "today",
                     "project", "remote_today", "remote_error", "remote_errors",
                     "remote_targets", "not_local", "provider_fallback", "scnet_estimate",
-                    "db_path", "fx", "remote_enabled", "known_sids", "context_window",
-                    "context_auto", "code", "ctx_exc", "tools", "recent"}
+                    "db_path", "fx", "pricingRev", "remote_enabled", "known_sids", "context_window",
+                    "context_auto", "code", "ctx_exc", "tools", "recent"}   # pricingRev=v643 价表修订戳（zusage.py 侧，两帧同构；specs/stat-inspector-3.md §5）
         self.assertEqual(top_keys, expected, "WB 顶层帧键集变化必须显式登记（Foundation §1 冻结）")
         # 对齐补齐值：远端目标恒空、套餐回退恒空串、SCNet 估算恒 None、远端链恒关
         self.assertEqual(snap["remote_targets"], [])

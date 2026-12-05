@@ -5598,6 +5598,12 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # v202 预估费用汇率视图（USD→CNY，供展示层换算 ¥）：None=无有效汇率，
             # 展示层诚实降级 USD 原值，不编造汇率。与额度/SCNet 链互不推导。
             "fx": (_pricing.fx_view() if _pricing is not None else None),
+            # v642.2（review F-R2-06，specs/stat-inspector-3.md §5）：价表修订戳（牌价表
+            # synced_at + 汇率取数时刻）——渲染端并入图表失效指纹，价表 12h 运行时同步后
+            # 已打开的费用趋势图据此标「更新中/取数于」并限频重取。旧主桥/旧帧缺键时渲染端
+            # 按缺省处理（指纹退化为旧行为，不报错）。
+            "pricingRev": ((_pricing.PRICING_META.get("synced_at") or "") + ":" +
+                           str(int((_pricing.fx_view() or {}).get("at") or 0))) if _pricing is not None else None,
             # v254 速度 Tooltip 统一轮表（真实库有界扫描、2s 缓存）：桌面快照链产出
             # （serve 常驻与 legacySpawn 一次性 json 都显式带桌面标记，避免常驻进程空闲
             # 回收/重启交替期偶发缺字段而回退旧版整卡）。CLI / MCP / 远端子查询的 stdout
@@ -5935,6 +5941,9 @@ def wb_snapshot(force_sid="", cfg=None, serve_con=None):
             "provider_fallback": "", "scnet_estimate": None,
             "db_path": str(workbuddy_db_path(cfg)),
             "fx": (_pricing.fx_view() if _pricing is not None else None),
+            # v642.2：与 zcode 帧同构（cross-host I02 帧同构契约）——价表修订戳两帧都带
+            "pricingRev": ((_pricing.PRICING_META.get("synced_at") or "") + ":" +
+                           str(int((_pricing.fx_view() or {}).get("at") or 0))) if _pricing is not None else None,
             "remote_enabled": False, "known_sids": known_sids,
             "context_window": base["context_window"], "context_auto": base["context_auto"],
             "code": base["code"], "ctx_exc": 0, "tools": base["tools"],
@@ -9260,6 +9269,9 @@ _UD_CHART_MAX_ROWS = 250000   # 流式聚合，不把大项目的全部逐行记
 _UD_PCT_SAMPLE_CAP = 20000     # percentiles 候选行帽（P4 规格 §2.3）
 _UD_PCT_MIN_P50 = 5            # P50 样本门控
 _UD_PCT_MIN_P95 = 20           # P95 样本门控
+_UD_PCT_MIN_P10 = 20           # P10 样本门控（A4：nearest-rank 0.1 分位 ≥20 才给值，不足省键）
+_UD_INTERVAL_CAP = 20000       # intervalStats 区间帽（A4；候选行已同帽，防御性截断并明示）
+_UD_CALENDAR_DAY_CAP = 400     # calendarStats 完整日历日帽（A4；超限截断分母并明示 calendarTruncated）
 _UD_COST_GROUP_CAP = 200       # 轮级费用分组组数帽（P4 规格 §3.2；cost 视图分组帽 _UD_GROUP_MAX 同值）
 # warnings 追加枚举（P4 §5.3）：dst_misaligned / pricing_default_only / empty_model_group
 # 均为展示质量类（ready + 注记条）；reason 追加 scope_unsupported / sample_capped。
@@ -9797,9 +9809,10 @@ def _ud_q_frag(norm):
         sql += " AND m.agent COLLATE BINARY=?" if norm.get("chartRange") else " AND m.agent=?"
         params.append(norm["agent"])
     if norm.get("source"):
-        # "unknown" 只命中历史 NULL（原生形态，绝不归并 main_turn）；其余原值精确绑定。
+        # "unknown" 命中 NULL 与空串（聚合桶把两者都归 unknown，见 _ud_chart_aggregate
+        # 注释）；其余原值精确绑定。NULL 是历史主请求的原生形态，绝不归并 main_turn。
         if norm["source"] == "unknown":
-            sql += " AND m.query_source IS NULL"
+            sql += " AND (m.query_source IS NULL OR m.query_source='')"
         else:
             sql += " AND m.query_source=?"
             params.append(norm["source"])
@@ -9886,21 +9899,32 @@ def _ud_merge_costs(groups):
 
 
 def _ud_priced_tokens(named_groups):
-    """pricingCoverage exact+fuzzy 集合口径的计价覆盖 token 合计（overview
-    costPerMillion 分母；default 兜底档不可靠计价，不入分母）。named_groups:
-    (canon_model, provider, total_tokens)；价表缺失 → 0（费用键整组缺席，
-    不会走到分母）。"""
+    """pricingCoverage exact+fuzzy 集合口径的计价覆盖 token 合计与成本合计（overview
+    costPerMillion 分子/分母；default 兜底档不可靠计价（可能偏差一个数量级，见
+    token_pricing 头注），两侧都不入——review F-R1-04：分子分母必须同一有效集合）。
+    named_groups: (canon_model, provider, total_tokens, inp, out, cache_read, cache_write)；
+    返回 (priced_tokens, priced_cost)——两侧同为 exact+fuzzy 集合、成本分量公式与
+    compute_group_cost 逐项一致（review F-R1-04：分子分母同一有效集合，default 兜底价
+    两侧都不入）。价表缺失 → (0, 0)（费用键整组缺席，不会走到分母）。"""
     if _pricing is None:
-        return 0
+        return 0, 0.0
     priced = 0
-    for model, provider, total in named_groups:
+    priced_cost = 0.0
+    for model, provider, total, inp, out, cr, cw in named_groups:
         try:
-            _rates, _key, tier = _pricing.lookup_full(model, provider)
+            rates, _key, tier = _pricing.lookup_full(model, provider)
         except Exception:
             continue
         if tier in ("exact", "fuzzy"):
             priced += total or 0
-    return priced
+            bare = max(0.0, float(inp or 0) - float(cr or 0) - float(cw or 0))
+            try:
+                priced_cost += (bare * rates["input"] + float(cr or 0) * rates["cache_read"]
+                                + float(cw or 0) * rates["cache_write"]
+                                + float(out or 0) * rates["output"]) / 1e6
+            except (KeyError, TypeError):
+                pass
+    return priced, round(priced_cost, 8)
 
 
 def _ud_chart_order_safe(costs):
@@ -10615,11 +10639,12 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         canon[key] = name
         cost_groups.append((name, g["provider_id"] or "", g["input"], g["output"],
                             g["cache_read"], g["cache_write"]))
-        pricing_totals.append((name, g["provider_id"] or "", g.get("total")))
+        pricing_totals.append((name, g["provider_id"] or "", g.get("total"),
+                               g["input"], g["output"], g["cache_read"], g["cache_write"]))
     merged = _ud_merge_costs(cost_groups)
     if merged and merged[2]:
         warnings.append("cost_fuzzy")
-    priced_tokens = _ud_priced_tokens(pricing_totals)
+    priced_tokens, priced_cost = _ud_priced_tokens(pricing_totals)
     item = {"requests": a["requests"], "input": a["input"], "output": a["output"],
             "total": a["total"]}
     bare = a["input"] - a["cache_read"] - a["cache_write"]
@@ -10664,8 +10689,10 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         # A3 扩展区·费用组：沿用 _pricing 可用即开的既有门控（费用关全链路不出键）
         if math.isfinite(merged[0]):
             item["costPerRequest"] = round(merged[0] / a["requests"], 8)
-            if priced_tokens > 0:   # 计价覆盖分母（exact+fuzzy）拿不到完整值省键不显
-                item["costPerMillion"] = round(merged[0] / priced_tokens * 1e6, 4)
+            if priced_tokens > 0 and priced_cost > 0:
+                # 分子=exact+fuzzy 组成本合计（与分母同集合）；default 兜底价成本不入
+                # （可能偏差一个数量级），覆盖不全时此键是「已计价集合的每百万单价」
+                item["costPerMillion"] = round(priced_cost / priced_tokens * 1e6, 4)
     # P4 §3.2：每轮平均费（SQL 预算 6→7，DEC-13⑤；轮身份=(session_id, coalesce(turn_id,''))）
     turn_meta = _ud_turn_costs(con, where, params, warnings, known_turns=a["turns"])
     coverage = {"firstMs": a["first_ms"] or 0, "lastMs": a["last_ms"] or 0}
@@ -11665,11 +11692,131 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
             "totalCount": None}
 
 
+def _ud_local_day_key(ms):
+    """毫秒时刻 → 本地日 "YYYY-MM-DD"（time.localtime 与 _ud_chart_time_range 同源；
+    DST 由平台 C 库承载，跨 DST 的本地日去重/排序天然正确）。不可表达时刻返回 None。"""
+    if not isinstance(ms, (int, float)) or isinstance(ms, bool) or ms < 0 or not math.isfinite(ms):
+        return None
+    try:
+        local = time.localtime(ms / 1000.0)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return "%04d-%02d-%02d" % (local.tm_year, local.tm_mon, local.tm_mday)
+
+
+def _ud_interval_stats(rows, candidate):
+    """A4 条件指标·区间并集与并发（specs/stat-inspector-3.md §6）：同完成请求集合的
+    合法 [started_at, completed_at) 毫秒区间（started<completed 才有效，无效剔除并
+    计数 invalidIntervals）。并集/跨度扫线合并；峰值并发扫线为「同刻结束先于开始」
+    的半开语义（[0,10)+[10,20) 峰值 1）；gapMs=span−active（并集⊆[min start,max end)，
+    span≥active 恒成立，无负值）。区间数超 _UD_INTERVAL_CAP 只对前 _UD_INTERVAL_CAP
+    条计算 → intervalsTruncated（超限明示）。仅 percentiles 视图显式调用（零默认查询）。"""
+    intervals = []
+    invalid = 0
+    for r in rows:
+        s = r.get("started_at")
+        e = r.get("completed_at")
+        if (not isinstance(s, (int, float)) or isinstance(s, bool) or
+                not isinstance(e, (int, float)) or isinstance(e, bool) or s >= e):
+            invalid += 1
+            continue
+        intervals.append((s, e))
+    truncated = len(intervals) > _UD_INTERVAL_CAP
+    if truncated:
+        intervals = intervals[:_UD_INTERVAL_CAP]   # 行集无 ORDER BY，按取回序取前段
+    out = {"intervalCount": len(intervals)}
+    if invalid:
+        out["invalidIntervals"] = invalid
+    if candidate > 0:
+        out["coverageIntervals"] = round(len(intervals) / candidate, 4)
+    if truncated:
+        out["intervalsTruncated"] = True
+    if not intervals:
+        return out
+    intervals.sort()
+    sum_ms = 0
+    active = 0
+    cs = ce = None
+    events = []
+    for s, e in intervals:
+        sum_ms += e - s
+        events.append((s, 1))
+        events.append((e, -1))
+        if cs is None:
+            cs, ce = s, e
+        elif s <= ce:   # 重叠或相邻（半开区间首尾相接无隙）并入当前合并段
+            if e > ce:
+                ce = e
+        else:
+            active += ce - cs
+            cs, ce = s, e
+    active += ce - cs
+    span = intervals[-1][1] - intervals[0][0]
+    events.sort()   # (t,-1) < (t,+1)：同刻先减后加，半开边界不虚增峰值
+    peak = cur = 0
+    for _t, d in events:
+        cur += d
+        if cur > peak:
+            peak = cur
+    out["sumIntervalsMs"] = sum_ms
+    out["activeMs"] = active
+    out["spanMs"] = span
+    out["gapMs"] = span - active
+    out["meanConcurrency"] = round(sum_ms / active, 4)   # 有效区间非空 → active>0
+    out["peakConcurrency"] = peak
+    return out
+
+
+def _ud_calendar_stats(rows, now_ms):
+    """A4 条件指标·日历统计（specs/stat-inspector-3.md §7 长期分析有界条款）：数据
+    首日到最后数据日按本地日去重（含 DST；_ud_local_day_key）。activeDayAvg=
+    totalTokens/activeDays；calendarDayAvg 分母=完整日历日数（今天未过完不计入分母，
+    今天已完成量单列 partialTodayTokens），完整日数超 _UD_CALENDAR_DAY_CAP 时分母截到
+    帽值并明示 calendarTruncated。peakDay=total 最大的本地日（并列取最早），只表征
+    范围内数据、不标全量（coverage 语义已有）。仅 percentiles 视图显式调用。"""
+    per_day = {}
+    for r in rows:
+        day = _ud_local_day_key(r.get("completed_at"))
+        if day is not None:
+            per_day[day] = per_day.get(day, 0) + (r.get("computed_total_tokens") or 0)
+    if not per_day:
+        return {}
+    days = sorted(per_day)   # "YYYY-MM-DD" 字典序=时间序
+    total = sum(per_day.values())
+    out = {"activeDays": len(days), "totalTokens": int(total),
+           "activeDayAvg": int(round(total / len(days)))}
+    today = _ud_local_day_key(now_ms)
+    if today is not None and today in per_day:
+        out["partialTodayTokens"] = int(per_day[today])
+    # 完整日历日：数据首日 → 最后一个「今天之前」的数据日（今天未过完不计入分母；
+    # naive datetime 差=纯日历日数，不受 DST 影响）。
+    complete = [d for d in days if today is None or d < today]
+    if complete:
+        first_d = datetime.strptime(complete[0], "%Y-%m-%d")
+        last_d = datetime.strptime(complete[-1], "%Y-%m-%d")
+        n_complete = (last_d - first_d).days + 1
+        if n_complete > _UD_CALENDAR_DAY_CAP:
+            n_complete = _UD_CALENDAR_DAY_CAP
+            out["calendarTruncated"] = True
+        out["calendarDayAvg"] = int(round(total / n_complete))
+    peak_day = None
+    peak_total = None
+    for day in days:   # 并列取最早（严格大于才替换）
+        t = per_day[day]
+        if peak_total is None or t > peak_total:
+            peak_day, peak_total = day, t
+    out["peakDay"] = {"day": peak_day, "total": int(peak_total)}
+    return out
+
+
 def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     """P4.2 百分位（§2.4 SQL 预算 2：count 预检 + 行级取回，无 ORDER BY）。
     三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
     ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
-    nearest-rank 复用 _percentile；门控 5/20，不足省键（不写 0）。"""
+    nearest-rank 复用 _percentile；门控 5/10/20 不足省键（不写 0）。
+    A4 条件指标（specs/stat-inspector-3.md §6）：P10 键、请求覆盖键与样本数、
+    intervalStats（区间并集/并发）、calendarStats（本地活跃日/日均/峰值日）——
+    两组仅在显式打开 percentiles 视图时计算（overview 无这些键，零默认查询）。"""
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     where = "m.status='completed'" + wf + sf
@@ -11680,7 +11827,8 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
         return {"error": "sample_capped", "meta": {"candidateRows": candidate}}
     rows_sql = ("SELECT m.output_tokens, m.first_token_at, m.completed_at, m.started_at,"
                 " m.reasoning_tokens, m.model_id, m.provider_id, m.duration_ms,"
-                " m.time_to_first_token_ms, m.query_source FROM model_usage m WHERE " + where)
+                " m.time_to_first_token_ms, m.query_source, m.computed_total_tokens"
+                " FROM model_usage m WHERE " + where)
     rows = _ud_rows(con, rows_sql, params)
     _ud_probe_fullscan(con, rows_sql, params, warnings)
     covers = _provider_first_token_cover_rules(con, use_cache=False)
@@ -11688,11 +11836,14 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     ttft_vals = []
     dur_vals = []
     rated_out = total_out = 0
+    eligible = 0
     for r in rows:
         total_out += r["output_tokens"] or 0
         st = _ud_row_rate(r, covers)
         # §2.2：速度集只取 main_turn（SQL 全量取回、Python 分集）；ttft/dur 不过滤来源
         is_main = r["query_source"] is None or r["query_source"] == "main_turn"
+        if is_main:
+            eligible += 1
         if st["rated"] and is_main:
             tps_vals.append(st["tokPerSec"])
             rated_out += st["output"]
@@ -11703,8 +11854,12 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
         if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
             dur_vals.append(d)
 
-    def metric_row(metric, vals, unit):
+    def metric_row(metric, vals, unit, p10_unit):
         item = {"metric": metric, "sampleCount": len(vals), "candidateCount": candidate}
+        if len(vals) >= _UD_PCT_MIN_P10:
+            v = _percentile(sorted(vals), 10)
+            # A4 契约键名 p10Tps/p10Ttft/p10Dur（既有 p50/p95 沿单位 Ms 命名，保持不动）
+            item["p10" + p10_unit] = _ud_round1(v) if p10_unit == "Tps" else int(round(v))
         if len(vals) >= _UD_PCT_MIN_P50:
             v = _percentile(sorted(vals), 50)
             item["p50" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
@@ -11713,12 +11868,25 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
             item["p95" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
         return item
 
-    items = [metric_row("tps", tps_vals, "Tps"),
-             metric_row("ttft", ttft_vals, "Ms"),
-             metric_row("dur", dur_vals, "Ms")]
+    items = [metric_row("tps", tps_vals, "Tps", "Tps"),
+             metric_row("ttft", ttft_vals, "Ms", "Ttft"),
+             metric_row("dur", dur_vals, "Ms", "Dur")]
     meta = {}
     if total_out > 0:
         meta["rateCoverage"] = round(rated_out / total_out, 4)   # aggregate_requests 同公式
+    # A4：样本数（计数恒为真实值，0 有效）与请求覆盖（分母 0 省键，不显 0）
+    meta["ratedSamples"] = len(tps_vals)
+    meta["ttftSamples"] = len(ttft_vals)
+    meta["durationSamples"] = len(dur_vals)
+    if eligible > 0:
+        meta["rateRequestCoverage"] = round(len(tps_vals) / eligible, 4)
+    if candidate > 0:
+        meta["ttftCoverage"] = round(len(ttft_vals) / candidate, 4)
+        meta["durationCoverage"] = round(len(dur_vals) / candidate, 4)
+        meta["intervalStats"] = _ud_interval_stats(rows, candidate)
+        calendar = _ud_calendar_stats(rows, int(time.time() * 1000))
+        if calendar:
+            meta["calendarStats"] = calendar
     if covers:
         meta["coversApplied"] = True
     rng = _ud_page_range(rows, "completed_at", "completed_at")

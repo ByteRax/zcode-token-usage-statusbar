@@ -503,8 +503,9 @@
      * → v640 A2 图表 DPR 与宿主字体（05-usage-chart-view.js）：backing store=CSS rect×devicePixelRatio（上限 2，取不到 rect 时按现有 backing 尺寸=dpr1 语义），ctx.setTransform 后全部绘制与命中走 CSS 逻辑像素（statChartActivate/statChartPointer 不再乘 device 尺寸比）；轴线/刻度字体取宿主计算样式（canvas font-size=calc(var(--ui-font-size,14px)−3px)，字族继承宿主栈），废止固定 11px sans-serif
      * → v641 A2 图表选中态（specs/stat-inspector-3.md §5，工作包 D04）：点击画布先选桶（携带命中桶真实半开区间）、点击排行先选组（重复点击取消；「其他」不可选）——chips 行（时段/分组+清除+显式「查看请求」）组合筛选下钻 statChartDrillPicked（真实 scope+桶区间+组身份白名单字段），不再点击即钻；Esc 分层插入 06 keydown 链（statChartEscSelect 清选中先于档位说明/费用/关卡）；选中高亮走既有 highlight 机制粘滞回退；pick 路径一律非强制渲染（焦点/选区在图表内时挂 needsRender）
      * → v642 A3 指标与来源拆分（specs/stat-inspector-3.md §6）：图表 split 加 source（后端 sourceKey，NULL=unknown，不归并 main_turn——历史归属迁移未授权）；指标加 input/output/cache_read/cache_write/reasoning/bare_input（消费后端 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立标志，不复用 tokensKnown）与 cache_hit（比率非可加不堆叠不占比）；快捷按钮+「更多指标」下拉（data-zu-chart-metric-select 走 change 委托，选中组随拆分切换丢弃）；source 可用性按行字段探测（旧帧无 sourceKey 不可用不显假按钮）；后端同行新增请求行 agent 字段与 source 筛选（zusage.py 侧，tests/test_inspector_metrics.py）
+     * → v643 对抗评审修复（两路独立 review，findings 全清；含 v642.2/v642.3 过渡标记）：v640.1 DPR 回归钉（05:残旧 var w=canvas.width 重复声明以物理像素胜出——dpr>1 布局双倍裁右半柱，删）；source 下钻三级断链（dialog 白名单/norm/buildRequest/core 缓存键/chips 显示/inject dispatcher 全链接通；Python unknown 桶聚合含空串、下钻双匹配 IS NULL OR ''）；statInspectorActivate 键盘死区（手势中断悬挂槽位吞键盘激活——吞时清槽+合成 click 直达）；compact/非图表环境 rank/trend Tab 与全部项目 modelrank 子 Tab 收敛（假按钮）；「更多指标」下拉纯聚焦短路（不清组选中）；busy 挤杀独立文案；paint grouped 复用（高亮/主题重绘不重算聚合）；失效指纹并入快照 pricingRev（牌价 synced_at+fx.at，spec §5 落实）；costPerMillion 分子分母同集合（exact+fuzzy，default 兜底价两侧不入）；overview 派生键接详情中心总览页消费（G2 field→UI 可达）；DPR>1 回归测试钉
      */
-    var VERSION = "v642";
+    var VERSION = "v643";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

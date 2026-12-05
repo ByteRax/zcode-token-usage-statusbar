@@ -224,7 +224,7 @@ test('四卡仅在图表有画布时将旧模型明细改为主题中性色', ()
   const shellWindow = {};   // 宿主域持有引用：stub 读宿主闭包而非 VM 全局（realm 陷阱）
   const shellCtx = vm.createContext({ window: shellWindow, mobileMode: false, statDetailRemoteNow: () => false,
     statChartAvailable: () => !!(shellWindow.__zusagePluginState && shellWindow.__zusagePluginState.usageChart === true),
-    statAnaKind: k => k, L: zh => zh, ttEsc: s => s, escAttr: s => s });
+    statAnaKind: k => k, zuDensity: () => 'standard', L: zh => zh, ttEsc: s => s, escAttr: s => s });
   vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* 扩展区四组'), shellCtx);
   const shellOf = (view, entries) => shellCtx.statAnalysisShell('turn', view, '<table class="t"></table>', '', entries);
   assert.match(shellOf('detail'), /class="zu-ana-detail"/, '明细视图=调用方明细块');
@@ -330,6 +330,32 @@ test('图表筛选时段使用与查询库一致的跨平台时间上界', () =>
   assert.equal(ctx.zuChartBucketDrillable({ startMs: 1000, endMs: ctx.ZU_CHART_MS_MAX - 1 }), true);
   assert.equal(ctx.zuChartBucketDrillable({ startMs: 1000, endMs: ctx.ZU_CHART_MS_MAX }), false);
 });
+test('v640.1 DPR>1：绘制走 CSS 逻辑像素（backing store 放大不改变坐标语义）', () => {
+  /* 探针在 VM 上下文内运行（fragment 顶层函数挂 context 全局；-e 模块作用域看不到） */
+  const script = `const fs=require('fs'),vm=require('vm'); const c=vm.createContext({ devicePixelRatio: 2 });
+    vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),c);
+    vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),c);
+    vm.runInContext(\`const __t=[], __b=[];
+      const paint = { clearRect() {}, fillRect(x, y, w) { __b.push({ x, w }); },
+        setTransform(a, b, c2, d) { __t.push([a, b, c2, d]); },
+        measureText() { return { width: 10 }; }, fillText() {} };
+      const canvas = { width: 400, height: 236, getContext: () => paint, getBoundingClientRect: () => ({ width: 400 }) };
+      const items = Array.from({ length: 4 }, (_, i) => ({ bucketStartMs: 1000 + i * 1000, bucketEndMs: 2000 + i * 1000,
+        modelId: 'm', total: 10 + i, requests: 1 }));
+      zuChartPaint(canvas, items, { metric: 'tokens', split: 'model', mode: 'bars', formatAxis: v => String(Math.round(v)) });
+      c__snapshot = { transforms: __t, bars: __b };\`.replace('c__snapshot', '__out'), c);
+    process.stdout.write(JSON.stringify(c.__out));`;
+  const child = spawnSync(process.execPath, ['-e', script,
+    path.join(__dirname, '../src/overlay/05-usage-chart-core.js'), path.join(__dirname, '../src/overlay/05-usage-chart-view.js')],
+  { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const out = JSON.parse(child.stdout);
+  assert.deepEqual(out.transforms[0], [2, 0, 0, 2], 'backing store 按 dpr=2 setTransform');
+  for (const b of out.bars) {
+    assert.ok(b.x >= 0 && b.x + b.w <= 400 + 1, '柱坐标留在 CSS 逻辑宽内（v640.1 回归钉：var 遮蔽曾放大 2 倍裁掉右半）: ' + JSON.stringify(b));
+  }
+});
+
 test('时段选项显示年份，并区分夏令时回拨中的两个相同小时', () => {
   const script = `const fs=require('fs'),vm=require('vm'); const c=vm.createContext({});
     vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),c);

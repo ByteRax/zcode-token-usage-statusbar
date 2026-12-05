@@ -316,6 +316,7 @@
       var chart = t.chartFilter;
       f.fromMs = chart.fromMs; f.toMs = chart.toMs; f.chartRange = true;
       f.model = chart.model || ""; f.provider = chart.provider || ""; f.agent = chart.agent || "";
+      f.source = chart.source || "";   // v642.2（review F-R2-02）：来源筛选随图筛选透传
     }
     return f;
   }
@@ -756,7 +757,7 @@
     }
     if (zuUdTab === "requests" && t.chartFilter) {
       var cf = t.chartFilter;
-      var details = [cf.model, cf.provider, cf.agent].filter(Boolean).join(" · ");
+      var details = [cf.model, cf.provider, cf.agent, cf.source].filter(Boolean).join(" · ");
       if (cf.fromMs || cf.toMs) details += (details ? " · " : "") + zuUdStamp(cf.fromMs) + " — " + zuUdStamp(cf.toMs);
       fbar.appendChild(zuUdEl("span", "zu-ud-chart-filter", zuUdL("图表筛选：", "Chart filter: ") + (details || zuUdL("所选时间", "selected time"))));
       var clearChart = zuUdEl("button", "zu-ud-hbtn", zuUdL("清除筛选", "Clear filter"));
@@ -999,6 +1000,19 @@
     if (cost) kpi(zuUdL("预估费用", "Est. cost"), zuUdMoney(o.costEstUsd), zuUdL("当前牌价估算", "at current prices"));
     if (cost && t.meta && typeof t.meta.perTurnAvgCostUsd === "number" && isFinite(t.meta.perTurnAvgCostUsd)) {
       kpi(zuUdL("每轮平均费", "Avg cost / turn"), zuUdMoney(t.meta.perTurnAvgCostUsd), zuUdL("按当前牌价估算 · 有价轮均摊", "estimate at current prices · priced turns only"));   /* P4 §3.2：缺失≠0，键省略即不渲染 */
+    }
+    /* v642.3（review F-R1-05，G2 field→UI 可达）：A3 overview 派生键消费——键省略即不渲染
+     * （缺失≠0 语义同上）；costPerMillion 是「已计价集合（exact+fuzzy）」口径，非全量均价 */
+    kpi(zuUdL("平均 Token/请求", "Avg tokens / req"), typeof o.avgTokensPerRequest === "number" && isFinite(o.avgTokensPerRequest) ? zuUdRaw(o.avgTokensPerRequest) : "—", null);
+    kpi(zuUdL("缓存命中率", "Cache hit"), typeof o.cacheHit === "number" && isFinite(o.cacheHit) ? (o.cacheHit * 100).toFixed(1) + "%" : "—", null);
+    if (typeof o.reasoningShare === "number" && isFinite(o.reasoningShare)) {
+      kpi(zuUdL("思考占比", "Reasoning share"), (o.reasoningShare * 100).toFixed(1) + "%", zuUdL("按上报", "as reported"));
+    }
+    if (cost && typeof o.costPerRequest === "number" && isFinite(o.costPerRequest)) {
+      kpi(zuUdL("每请求均价", "Avg cost / req"), zuUdMoney(o.costPerRequest), zuUdL("按当前牌价估算", "estimate at current prices"));
+    }
+    if (cost && typeof o.costPerMillion === "number" && isFinite(o.costPerMillion)) {
+      kpi(zuUdL("每百万 Token 单价", "Cost / M tokens"), zuUdMoney(o.costPerMillion), zuUdL("已计价集合（exact+fuzzy）", "priced set (exact+fuzzy) only"));
     }
     doc0.appendChild(kpis);
     if (t.coverage && (zuUdIsMs(t.coverage.firstMs) || zuUdIsMs(t.coverage.lastMs))) {
@@ -2000,7 +2014,7 @@
     var jumpPct = false;
     if (dv === "requests" && opts && opts.chartFilter && typeof opts.chartFilter === "object") {
       var incoming = opts.chartFilter, valid = true, selected = {};
-      ["model", "provider", "agent"].forEach(function (key) {
+      ["model", "provider", "agent", "source"].forEach(function (key) {
         if (incoming[key] != null && (typeof incoming[key] !== "string" || incoming[key].length > 120)) valid = false;
         else if (incoming[key]) selected[key] = zuUdTrim(incoming[key], 120);
       });

@@ -5222,7 +5222,7 @@ async function handleUsageDetailRequest(req, wc) {
   const model = usageDetailCleanText(filtersIn.model);
   if (model === null || model.length > 120) return bad();
   if (model) filters.model = model;
-  for (const key of ["provider", "agent"]) {
+  for (const key of ["provider", "agent", "source"]) {   // v642.2（review F-R2-02）：来源筛选与 Python _ud_parse 白名单同链
     const value = usageDetailCleanText(filtersIn[key]);
     if (value === null || value.length > 120 || (value && view !== "requests")) return bad();
     if (value) filters[key] = value;

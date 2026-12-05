@@ -615,7 +615,11 @@ test('v638 分析单区两视图各自展开（整卡重建核数）+ 切范围�
   setup(h2);
   const p02 = withAllProjects(h2, allProjectsFixture({ projects, models }));
   clickTab(h2, 'all');
-  assert.match(bare(h2.tipRoot().firstChild.innerHTML), /data-zu-ana-view="models"/, '偏好生效进入 Models 视图');
+  /* v642.2：非图表环境子 Tab 收敛（F-R2-05）——偏好生效以视图内容断言（模型表在场、
+   * 项目表不在场），不再锚定被收敛掉的子 Tab 标记 */
+  const modelsHtml2 = bare(h2.tipRoot().firstChild.innerHTML);
+  assert.ok(modelsHtml2.indexOf('data-zu-pj-rows') >= 0 && modelsHtml2.indexOf('data-zu-pj-projects') < 0,
+    '偏好生效进入 Models 视图（模型明细表在场、项目明细表不在场）');
   assert.equal(modelRowsOf(bare(h2.tipRoot().firstChild.innerHTML)), 6, '默认前 6 行');
   const rModel = clickMoreKind(h2, undefined);
   assert.equal(rModel.btn.getAttribute('aria-expanded'), 'true');

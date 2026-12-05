@@ -50,8 +50,10 @@
     var model = zuUdCleanText(filters.model);
     if (model.length > 120) return null;
     if (model) parts.push("model:" + JSON.stringify(model));
-    for (var i = 0; i < 2; i++) {
-      var key = i ? "agent" : "provider", raw = filters[key];
+    /* v642.3（review F-R1-01）：source 进缓存键（"unknown" 是合法筛选值，与 Python
+     * _ud_q_frag 的 NULL/空串双匹配同语义） */
+    for (var i = 0; i < 3; i++) {
+      var key = i === 0 ? "provider" : i === 1 ? "agent" : "source", raw = filters[key];
       if (raw != null && typeof raw !== "string") return null;
       var exact = zuUdCleanText(raw);
       if (exact.length > 120) return null;
@@ -114,7 +116,8 @@
     if (zuUdCleanText(filters.model)) filtersOut.model = zuUdCleanText(filters.model);
     if (zuUdCleanText(filters.provider)) filtersOut.provider = zuUdCleanText(filters.provider);
     if (zuUdCleanText(filters.agent)) filtersOut.agent = zuUdCleanText(filters.agent);
-    if (view !== "requests" && (filtersOut.provider || filtersOut.agent)) return null;
+    if (zuUdCleanText(filters.source)) filtersOut.source = zuUdCleanText(filters.source);
+    if (view !== "requests" && (filtersOut.provider || filtersOut.agent || filtersOut.source)) return null;
     if (sort) filtersOut.sort = sort;
     if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
     if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;

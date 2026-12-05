@@ -474,7 +474,10 @@
     }
     function statChartStamp(row) {
       row = row || {};
-      return [row.requests, row.total, row.last_at, row.ended, row.turn_id].join("|");
+      /* v642.2（review F-R2-06）：纳入快照价表修订戳（pricingRev）——价表 12h 同步后
+       * 已打开图表的指纹变化触发限频重取；旧帧缺键按空串（退化为旧行为） */
+      return [row.requests, row.total, row.last_at, row.ended, row.turn_id,
+        (state.data && state.data.pricingRev) || ""].join("|");
     }
     function statChartFingerprint(kind) {
       var data = statDetailData[kind] || {}, date = kind === "today" ? new Date().toDateString() : "";
@@ -581,7 +584,7 @@
       host.__zuChartRendered = true;
       host.__zuChartCost = !!state.cost;
       var canvas = host.querySelector("canvas.zu-chart-svg");
-      if (canvas && typeof zuChartPaint === "function") zuChartPaint(canvas, frame.items, opts);
+      if (canvas && typeof zuChartPaint === "function") zuChartPaint(canvas, frame.items, opts, statChartState.grouped);
       if (typeof positionTip === "function" && typeof tipFor !== "undefined" && tipFor) positionTip(tipFor, true);
       } finally { record.rebuilding = false; }
     }
@@ -727,7 +730,10 @@
             statChartRender(true); statChartWake(); return;
           }
           if (!result || result.ok !== true || result.view !== "chart" || result.scopeKey !== expected || !Array.isArray(result.items) || !result.meta) {
-            record.error = result && result.reason === "sample_capped" ? L("数据超过上限，无法完整展示图表", "Too much data to display the complete chart") : L("图表暂不可用", "Chart unavailable");
+            /* v642.2（review F-R2-09）：busy=被详情查询挤杀，与真不可用区分并给重试指引 */
+            record.error = result && result.reason === "sample_capped" ? L("数据超过上限，无法完整展示图表", "Too much data to display the complete chart") :
+              (result && result.reason === "busy" ? L("已让位给详情查询，可点击刷新重试", "Yielded to detail queries; refresh to retry") :
+                L("图表暂不可用", "Chart unavailable"));
           } else {
             var host = tip.querySelector(".zu-chart-section");
             if (statChartInteracting(host)) record.pendingData = result;
@@ -928,6 +934,9 @@
       if (statChartState && statChartState.data && e.target && e.target.matches &&
           e.target.matches("select[data-zu-chart-metric-select]")) {
         var mv = e.target.value;
+        /* v642.2（review F-R2-07）：本委托同时挂 change 与 focusin——值未变（纯聚焦）时
+         * 短路返回，不丢组选中、不重渲染 */
+        if (mv === statChartState.options.metric) return;
         if (["input", "output", "cache_read", "cache_write", "reasoning", "bare_input", "cache_hit"].indexOf(mv) >= 0) {
           if (typeof document !== "undefined" && document.activeElement === e.target) statChartState.metricSelectEl = e.target;
           statChartState.options.metric = mv;
@@ -1022,8 +1031,13 @@
       if (e.preventDefault) e.preventDefault();
       var identity = el.getAttribute("data-zu-ins-more") != null ? "more:" + el.getAttribute("data-zu-ins-more") : "view:" + el.getAttribute("data-zu-ana-view");
       if (e.type === "pointerdown") { lastInspectorButton = el; lastInspectorDownAt = Date.now(); return true; }
-      if (lastInspectorButton !== el || Date.now() - lastInspectorDownAt >= 1000) {
-        if (lastInspectorButton !== null) return true;   // click 与 pointerdown 非同一按钮：属另一手势，吞掉防双击
+      /* v642.4（真机冒烟抓到 v642.2 的 P0 回归）：此前「槽位非空即吞」把无 pointerdown
+       * 前置的普通 click（含键盘合成、合成 el.click()）也吞掉了——真机全键死。对齐
+       * statChartActivate 模板：仅「同按钮且 <1s 的 click」视为 pointerdown 已处理过的
+       * 幂等重放吞掉；其余（另一按钮、超时、无前置）一律清槽放行——悬挂槽位就此消除 */
+      if (lastInspectorButton === el && Date.now() - lastInspectorDownAt < 1000) {
+        lastInspectorButton = null;
+        return true;
       }
       lastInspectorButton = null;
       var focused = typeof document !== "undefined" && document.activeElement === el;
@@ -1083,7 +1097,7 @@
       if (!el) return;
       e.preventDefault();
       e.stopPropagation();
-      statInspectorActivate({ type: "click", button: 0, target: el, stopPropagation: function () { }, preventDefault: function () { } });
+      statInspectorActivate({ type: "click", button: 0, __zuSyntheticClick: true, target: el, stopPropagation: function () { }, preventDefault: function () { } });
     }
     /* ---------- v202 预估费用（USD 快照原值 × 快照 fx 汇率）----------
      * 汇率由 zusage.py 侧 12h 同步（models.dev 牌价 + er-api 汇率），快照只带 USD 原值
@@ -1482,8 +1496,9 @@
       /* 分析区 detail 类内容：all+projects=项目明细；all+models=模型明细表（含明细|排行
        * 二态子切换）；其余=模型明细表 */
       var modelsDetailHtml = (hasModels
-        ? (all
-          /* v638（D03）：Models 入口内含 明细|排行 二态子切换（02 规格「Models 再切明细/排行」） */
+        ? (all && (typeof statChartAvailable === "function" && statChartAvailable() && !statDetailRemoteNow())
+          /* v638（D03）：Models 入口内含 明细|排行 二态子切换；v642.2（review F-R2-05）：
+           * 非图表环境子 Tab 同主 Tab 门控收敛——否则点「排行」存偏好后静默跳回 Projects */
           ? '<div class="zu-ana-subtabs" role="tablist" aria-label="' + escAttr(L("模型视图", "Models view")) + '">' +
             '<button type="button" class="zu-ana-subtab' + (anaView === "models" ? " on" : "") + '" data-zu-ana-view="models" aria-selected="' + (anaView === "models" ? "true" : "false") + '">' + ttEsc(L("明细", "Details")) + '</button>' +
             '<button type="button" class="zu-ana-subtab' + (anaView === "modelrank" ? " on" : "") + '" data-zu-ana-view="modelrank" aria-selected="' + (anaView === "modelrank" ? "true" : "false") + '">' + ttEsc(L("排行", "Ranking")) + '</button>' +
@@ -2117,7 +2132,9 @@
       var chartable = typeof statChartAvailable === "function" && statChartAvailable() &&
         !(typeof mobileMode !== "undefined" && mobileMode) && !statDetailRemoteNow();
       var tabs = entries || [["detail", L("明细", "Details")], ["rank", L("排行", "Ranking")], ["trend", L("趋势", "Trend")]];
-      if (!chartable) tabs = tabs.slice(0, 1);
+      /* v642.2（review F-R2-04）：compact 恒明细（statAnaView 强制 detail），rank/trend Tab
+       * 收敛为不可达（可点但永不生效的可点死按钮违反 02 §3「不假装按钮」） */
+      if (!chartable || zuDensity() === "compact") tabs = tabs.slice(0, 1);
       var k = statAnaKind(kind);
       var isChartView = chartable && (view === "rank" || view === "trend" || view === "modelrank");
       var btns = tabs.map(function (tb) {

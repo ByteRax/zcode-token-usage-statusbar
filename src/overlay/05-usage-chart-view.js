@@ -203,9 +203,10 @@
     } catch (e) { }
     return px + "px " + family;
   }
-  function zuChartPaint(canvas, items, options) {
+  function zuChartPaint(canvas, items, options, groupedHint) {
     if (!canvas || typeof canvas.getContext !== "function") return false;
-    var grouped = zuChartGroup(items, options.split || "model", options.metric || "tokens");
+    /* v642.1（review F-R2-08）：调用方已有 grouped 缓存时复用，高亮/主题重绘不重算聚合 */
+    var grouped = groupedHint || zuChartGroup(items, options.split || "model", options.metric || "tokens");
     var ctx = canvas.getContext("2d");
     if (!grouped || !ctx) return false;
     var setup = typeof zuChartSetupCanvas === "function" ? zuChartSetupCanvas(canvas) : { w: canvas.width, h: canvas.height, dpr: 1 };
@@ -223,7 +224,8 @@
     }
     var textToken = tokenColors["c-tooltip-tag-text"] || {};
     var otherColor = style && textToken.host && style.getPropertyValue(textToken.host).trim() || textToken.fallback || "gray";
-    var w = canvas.width, h = Math.max(1, canvas.height - 22);
+    /* v640.1（review F-R2-01）：此处残留的旧 `var w=canvas.width` 重复声明会以物理像素
+     * 胜出（dpr>1 时布局双倍缩放、右半柱裁切、命中错位）——w/h 只用 setup 的 CSS 尺寸 */
     var data = bins.map(function (b) {
       var values = top.map(function (g) {
         if (!b.parts[g.key]) return grouped.additive ? 0 : null;

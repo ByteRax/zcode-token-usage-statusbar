@@ -45,6 +45,17 @@ test('图表下钻请求保留供应商、Agent 与明确时间范围', () => {
     { model: 'm', provider: 'p', agent: 'a', chartRange: true, fromMs: 100, toMs: 200 }, 50, null], ctx));
   assert.deepEqual(req.filters, { fromMs: 100, toMs: 200, chartRange: true, model: 'm', provider: 'p', agent: 'a' });
   assert.equal(call('zuUdBuildRequest', [9, 3, 'models', { kind: 'today' }, { provider: 'p' }, 50, null], ctx), null);
+  /* v642.3（review F-R1-01）：source 筛选全链透传（图表来源下钻→请求页） */
+  const srcReq = host(call('zuUdBuildRequest', [9, 4, 'requests', { kind: 'session', sessionId: 'sess_abc' },
+    { fromMs: 1000, toMs: 2000, chartRange: true, source: 'subagent' }, 50, null], ctx));
+  assert.equal(srcReq.filters.source, 'subagent', 'source 随请求体透传');
+  const unkReq = host(call('zuUdBuildRequest', [9, 5, 'requests', { kind: 'session', sessionId: 'sess_abc' },
+    { source: 'unknown' }, 50, null], ctx));
+  assert.equal(unkReq.filters.source, 'unknown', 'unknown 桶是合法筛选值');
+  assert.equal(call('zuUdBuildRequest', [9, 6, 'models', { kind: 'today' }, { source: 'subagent' }, 50, null], ctx), null,
+    'source 仅 requests 视图（与 provider/agent 同门）');
+  assert.ok(host(call('zuUdNormFilters', [{ fromMs: 1000, toMs: 2000, source: 'subagent' }], ctx)).includes('source:' + JSON.stringify('subagent')),
+    'source 进页缓存键');
   const turn = host(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'turn', sessionId: 's', chartTurnId: 't1' }, { chartRange: true }, 50, null], ctx));
   assert.equal(turn.scope.chartTurnId, 't1');
   assert.equal(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'turn', sessionId: 's', chartTurnId: 't1' }, {}, 50, null], ctx), null);
