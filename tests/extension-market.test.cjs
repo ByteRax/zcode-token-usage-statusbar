@@ -1270,3 +1270,37 @@ test("[MC-EXT-22] Zero-Patch 且总开关开着：激活除既有配置文件外
     h.cleanup();
   }
 });
+
+test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同口径）；真写失败包成结构化错误而不是抛出", { timeout: 10000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: false, market_color_mode: "cn" } });
+  const cfgFile = path.join(h.runtimeDir, "market-config.json");
+  // 在文件里塞一个本版本不认识的顶层键
+  fs.writeFileSync(cfgFile, JSON.stringify(Object.assign({}, JSON.parse(fs.readFileSync(cfgFile, "utf8")), { future_key: { keep: true } })));
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
+    const saved = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    assert.equal(saved.future_key && saved.future_key.keep, true, "不认识的键原样保留");
+    assert.equal(saved.market_color_mode, "intl");
+    // 真写失败：运行目录改成只读，锁文件建不出来（EACCES，不是 EEXIST）
+    fs.chmodSync(h.runtimeDir, 0o500);
+    let r = null;
+    try {
+      r = await act({ action: "settings.update", values: { market_color_mode: "cn" } });
+    } finally {
+      fs.chmodSync(h.runtimeDir, 0o700);
+    }
+    assert.equal(r && r.ok, false, "写失败回结构化错误");
+    assert.equal(typeof r.error, "string");
+    assert.equal(JSON.parse(fs.readFileSync(cfgFile, "utf8")).market_color_mode, "intl", "失败的写入没有落盘");
+    // 对照组：目录恢复可写后同一动作成功
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "cn" } })).ok, true);
+  } finally {
+    try { fs.chmodSync(h.runtimeDir, 0o700); } catch (e) { /* ignore */ }
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});

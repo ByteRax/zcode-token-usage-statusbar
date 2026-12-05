@@ -120,7 +120,16 @@ function zuMktSettingsHtml() {
 function zuMktIsRestartErr(res) {
   return !!res && res.ok === false && typeof res.error === "string" && res.error.indexOf("unknown action") === 0;
 }
+/* 失败文案说人话：锁被占（error 是对象 {code:"busy"}）与取值不合法（status:"invalid-input"，keys 指名）各有专句；
+ * 其余失败带主进程给的原始报错 */
 function zuMktFailText(res) {
+  if (res && res.error && typeof res.error === "object" && res.error.code === "busy") {
+    return L("行情设置正在被别处写入，请稍后再试", "Market settings are being saved elsewhere; try again shortly");
+  }
+  if (res && res.status === "invalid-input") {
+    var ks = Array.isArray(res.keys) ? res.keys : (Array.isArray(res.invalidKeys) ? res.invalidKeys : []);
+    return L("保存失败：取值不合法", "Save failed: invalid value") + (ks.length ? "（" + zuMktEsc(ks.join("、")) + "）" : "");
+  }
   var msg = res && typeof res.error === "string" ? res.error : "";
   return L("保存失败：", "Save failed: ") + (msg || L("无回执", "no response"));
 }

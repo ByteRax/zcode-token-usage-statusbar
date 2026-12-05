@@ -455,3 +455,24 @@ test('get 回执为 unknown action 以外的失败：保留旧值、下次激活
   assert.equal(gets(), 2, '激活重试成功后入库');
   assert.equal(P.els.status.textContent.indexOf('模块开'), 0, '状态行恢复');
 });
+
+test('写入失败的文案说人话：锁被占、取值不合法各有专句，其余失败带原始报错', { timeout: 5000 }, () => {
+  const P = mkPanel();
+  const cfg = defaultConfig();
+  const { ctx } = mkctx({
+    docSections: P.docSections,
+    getReply: { ok: true, config: j(cfg), exists: true, corrupt: false, status: defaultStatus(), statusAt: 7, statusAlive: true }
+  });
+  ctx.zuMktSettingsSync(P.panel);
+  const replies = [
+    [{ ok: false, error: { code: 'busy' } }, /正在被别处写入/],
+    [{ ok: false, status: 'invalid-input', keys: ['market_routes'], error: 'invalid market config keys: market_routes' }, /保存失败：取值不合法（market_routes）/],
+    [{ ok: false, status: 'invalid-input', invalidKeys: ['nope'], error: 'unknown market config keys' }, /保存失败：取值不合法（nope）/],
+    [{ ok: false, error: 'config_write_failed' }, /保存失败：config_write_failed/],
+  ];
+  for (const [reply, re] of replies) {
+    ctx.pluginRequest = (_action, _extra, done) => { done(j(reply)); return 'req-x'; };
+    ctx.zuMktSet({ market_enabled: false }, P.els.market_enabled);
+    assert.match(P.els.note.textContent, re, JSON.stringify(reply));
+  }
+});

@@ -209,8 +209,11 @@ async function writeMarketConfigFile(dir, mutator) {
     const file = readRawMarketConfigFile(dir);
     const cur = marketConfigFromRaw(file.corrupt ? null : file.raw).cfg;
     mutator(cur);
-    // 归一化兜一道：mutator 塞进的字符串形态转回原生类型、未知键丢弃；version 由本函数补回
-    const next = Object.assign({ version: MARKET_CONFIG_VERSION }, normalizeMarketConfig(cur).cfg);
+    // 归一化兜一道：mutator 塞进的字符串形态转回原生类型、version 由本函数补回；文件里本版本不认识的顶层键
+    // 原样保留（与主进程桥 zuMarketApplyPatch 同口径）。用展开拷原始对象：__proto__ 只会落成自有数据键
+    const rawOk = !file.corrupt && !!file.raw && typeof file.raw === "object" && !Array.isArray(file.raw) &&
+      file.raw.version === MARKET_CONFIG_VERSION;
+    const next = Object.assign(rawOk ? { ...file.raw } : {}, normalizeMarketConfig(cur).cfg, { version: MARKET_CONFIG_VERSION });
     if (file.corrupt) {
       try { renameCorruptConfig(dir); } catch { /* 改不了名也要写 */ }
     }
@@ -742,7 +745,14 @@ function createMarketMount(ctx, deps) {
   }
   /* 动作写配置：锁内改文件 → 本进程立即应用（不等文件事件）；取不到锁回 busy（规格 §2.2）。 */
   async function updateConfigFromAction(mutator) {
-    const r = await writeMarketConfigFile(runtimeDir, mutator);
+    let r;
+    try {
+      r = await writeMarketConfigFile(runtimeDir, mutator);
+    } catch (e) {
+      // 锁与原子写的真错误（目录缺失、EACCES、ENOSPC）：包成结构化错误回给视图，不把异常抛进动作处理器
+      diag("config_write_failed");
+      return { ok: false, error: "config_write_failed" };
+    }
     if (r.ok) applyConfigObject(r.config);
     return r;
   }
