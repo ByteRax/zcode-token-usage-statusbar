@@ -2401,10 +2401,10 @@
     }
     /* v613 自动使用 5 小时重置卡（specs/auto-reset-card.md §6b）：真值源=额度视图 quota.autoReset；
      * 写入走主进程动作 auto-reset-card（键白名单+范围校验非法整包拒绝）；dirty 输入不回填防打字被覆盖 */
-    function arcFmtClock(ts, sec) {
+    function arcFmtClock(ts, sec, withYear) {
       var d = new Date(ts);
       function p2(x) { return x < 10 ? "0" + x : "" + x; }
-      return p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
+      return (withYear ? d.getFullYear() + "-" : "") + p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
     }
     var ARC_ERR_DRY_RUN = "dry_run removed";   // v625：引擎对存量 dry_run:true 的 configError 原因码（src/quota/05-auto-reset.cjs）
     function arcStatusText(v) {
@@ -2580,10 +2580,13 @@
       if (empty) empty.hidden = rows.length > 0;
       if (tb) tb.innerHTML = rows.map(function (e2) {
         /* v619：时间到秒；核销成功行附重置前（bf）/重置后（af）剩余百分比，其余行仍 p% + 说明 */
-        var det = (e2.p === null || e2.p === undefined ? "" : arcEsc(e2.p) + "%");
+        var wLabel = e2.w === "week" ? L("周额度 ", "weekly quota ") : L("5 小时额度 ", "5-hour quota ");   // v629：说明标注额度窗口（缺省按 5 小时：本功能 reset_type 只用 FIVE_HOUR）
+        var det = (e2.p === null || e2.p === undefined ? "" : wLabel + arcEsc(e2.p) + "%");
         if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
-        return "<tr><td>" + arcFmtClock(e2.at, true) + "</td><td>" + arcEventLabel(e2.k, e2.x) + "</td><td>" + det + "</td></tr>";
+        var evCell = arcEventLabel(e2.k, e2.x);   // v629：事件附目标卡（卡片数据无卡号，按到期时间指认）
+        if (e2.ce && typeof e2.ce === "number" && Number.isFinite(e2.ce)) evCell += L("（" + arcFmtClock(e2.ce, false, true) + " 到期的卡）", "（card expiring " + arcFmtClock(e2.ce, false, true) + "）");
+        return "<tr><td>" + arcFmtClock(e2.at, true, true) + "</td><td>" + evCell + "</td><td>" + det + "</td></tr>";
       }).join("");
     }
     /* v626：分区自己的反馈位——「保存」与开关的操作反馈内联在状态头之后（读作「· 待命中 · 判定 62% · 已保存」），
