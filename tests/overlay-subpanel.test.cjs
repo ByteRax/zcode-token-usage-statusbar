@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { getNamedSlice, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 const positionSource = getNamedSlice('positionSubPop');
 
@@ -245,3 +245,10 @@ test('zero-rect entry falls back to the bar anchor; a detached entry closes the 
     assert.equal(spans[0].textContent, 'est 9.9 t/s', '左列估速行随 tick 刷新（此前只在重建时写一次）');
   });
 }
+
+test('footer copy is fixed wording in both languages (tracked separately, never folded into the session total)', () => {
+  // 用户定稿文案：子代理浮层底部恒有这一行，措辞不许顺手改写
+  const src = readOverlaySource();
+  assert.match(src, /独立统计，不计入会话累计/);
+  assert.match(src, /Tracked separately, not counted in session total\./);
+});

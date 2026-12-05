@@ -35,6 +35,11 @@ def load(name, path):
 
 zusage = load("quota_interrupted_zusage", REPO / "zusage.py")
 
+
+def setUpModule():
+    # 进程内 serve 会起价表同步线程：打成空操作，避免测试真请求 models.dev 并写 pricing-cache.json
+    zusage._pricing.start_refresh = lambda *a, **k: None
+
 SESSION_DDL = """
 create table session ( id text primary key, project_id text not null, workspace_id text, parent_id text,
   slug text not null, directory text not null, path text, title text not null, version text not null,

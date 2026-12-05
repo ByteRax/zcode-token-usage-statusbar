@@ -35,6 +35,9 @@ class PluginPackageTests(unittest.TestCase):
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         self.assertIs(config["plugin_auto_update"], True)
         self.assertNotIn("plugin_auto_install_overlay", config)   # v172：自动安装恒开，开关已移除
+        # 模板不可原样执行：python_path 是占位路径，remote.ssh 是带中文的占位目标
+        self.assertFalse(Path(config["python_path"]).expanduser().exists(), "模板里的 python_path 是占位，不能指向真实解释器")
+        self.assertNotRegex(config["remote"]["ssh"], r"(?a)^ssh\s+[\w.-]+@[\w.-]+$")
         overlay = (ROOT / "overlay.js").read_text(encoding="utf-8")
         self.assertIn("每 1 小时检查并安装新版，默认开启", overlay)
         self.assertIn("Check and install every hour; on by default", overlay)
