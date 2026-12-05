@@ -6,7 +6,8 @@
 区域代码页编码：cp1252 的机器上一句中文 print 就 UnicodeEncodeError 中断（`/install-overlay`、
 doctor、check 全断），cp936 的机器上运行目录含 GBK 外字符（emoji 等）时路径回显同样崩；
 plugin-updater 读 `overlay_install.py sync` 的 JSON 也是按 UTF-8 解码。两个脚本入口在 `__main__`
-把 stdout / stderr 钉成 UTF-8（与 usage_mcp.py、hooks 同款防护）。
+把 stdout / stderr 钉成 UTF-8（与 usage_mcp.py、hooks 同款防护）。`zusage.py` 的 CLI 与 serve 入口同款
+两向都钉：stderr 只按区域代码页输出时，中文 Windows 上是 GBK 字节、英文 Windows 上是 ASCII 转义。
 
 真子进程 + `PYTHONIOENCODING=cp1252`：任何平台都把管道钉成 cp1252，未修代码必崩，不靠 Windows
 默认代码页才咬得到。修好后输出必须能按 UTF-8 严格解码、是中文原文（不是 `\\uXXXX` 转义），退出码
@@ -93,6 +94,18 @@ class CliStdioUtf8Tests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("runtime:", out)
         self.assertIn("运行目录😀", out)
+
+    def test_zusage_cli_pins_stderr_to_utf8_on_any_code_page(self):
+        # zusage.py 曾只钉 stdout：中文 Windows 上 stderr 的中文诊断是 GBK 字节（按严格 UTF-8 读它的
+        # 测试直接 UnicodeDecodeError，主桥按 UTF-8 收 stderr 只落乱码日志），英文 Windows 上 stderr 默认
+        # backslashreplace 输出 \uXXXX 转义。把管道钉成 cp1252 与 gbk 两种代码页，诊断都必须是 UTF-8 原文
+        for code_page in ("cp1252", "gbk"):
+            with self.subTest(io_encoding=code_page):
+                code, out, err = self.run_cli(REPO / "zusage.py", "pet-events", "--wat", io_encoding=code_page)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "", "坏参数不产 stdout 契约")
+                self.assertIn("pet-events: 未知参数 --wat", err)
+                self.assertNotIn("\\u", err, "stderr 没钉 UTF-8：中文被转义或按区域代码页输出")
 
 
 if __name__ == "__main__":

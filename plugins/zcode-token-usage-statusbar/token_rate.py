@@ -261,13 +261,26 @@ def write_session_state(session_id, source):
                 pass
 
 
+def _ro_db_uri(path):
+    r"""SQLite 只读连接 URI（与 zusage._ro_db_uri 同款；本文件单文件部署，不 import zusage）：
+    Path.as_uri() 带百分号编码再接 mode=ro。手拼 "file:" + as_posix() 时路径里的 # 截断 URI
+    并丢掉只读模式（打开或新建另一个库），% 后跟两位十六进制被当成转义。相对路径先取绝对路径；
+    都表达不出 file URI 时抛 OSError / ValueError，并入 open_db 的「打不开」分支。
+    已知不支持 UNC 路径与 \\?\ 长路径前缀（同 zusage._ro_db_uri 的说明；同样并入「打不开」）。"""
+    p = Path(path)
+    try:
+        return p.resolve().as_uri() + "?mode=ro"
+    except (OSError, RuntimeError, ValueError):
+        return p.absolute().as_uri() + "?mode=ro"
+
+
 def open_db():
     """只读连接；库不存在/损坏返回 None（连接 ro URI 失败不会新建空库）。"""
     try:
-        con = sqlite3.connect(f"file:{Path(DB_PATH).as_posix()}?mode=ro", uri=True, timeout=3)
+        con = sqlite3.connect(_ro_db_uri(DB_PATH), uri=True, timeout=3)
         con.row_factory = sqlite3.Row
         return con
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, OSError, ValueError):
         return None
 
 

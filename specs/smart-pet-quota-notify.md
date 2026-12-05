@@ -269,9 +269,14 @@ python3 zusage.py pet-events --db <path> --since-turn-rowid <n> --since-target-t
   库缺失/被锁不报错栈）。
 - `--db` 必填；缺/不可解析 → stderr 一行提示 + 退出码 2（无 stdout 契约）；`--since-turn-rowid`
   / `--since-target-ts` 缺省 0。未知参数 → 退出码 2。
-- 连接：`file:<path>?mode=ro`（URI）+ `PRAGMA query_only=ON` + 首条 `SELECT count(*) FROM
+- 连接：`Path.as_uri() + "?mode=ro"`（URI 经百分号编码，与 usage-detail / tool-usage 共用
+  `zusage._ro_db_uri`）+ `PRAGMA query_only=ON` + 首条 `SELECT count(*) FROM
   sqlite_master` 探锁；缺文件 → `{"unsupported":"db_missing"}`；锁/打不开 →
   `{"unsupported":"db_locked"}`；其余 sqlite 错误 → `{"unsupported":"db_error"}`。
+  库路径含 `#` / `%` / 空格 / 中文时读到的必须是 `--db` 指向的那个库、目录里不新建文件：手拼
+  `file:` + `as_posix()` 时 `#` 会截断 URI 并丢掉只读模式（打开或新建另一个库，再回报一条假的
+  schema 错），`%` 后跟两位十六进制会被当成转义（误报 `db_locked`）；守护在
+  `tests/test_ro_db_uri.py` 与 `tests/test_zusage_pet_events.py`。
 - `PRAGMA table_info` 严格核对两表列集：`turn_usage` 至少含
   `rowid 之外的 select 列集（session_id, turn_id, user_message_id, status, started_at,
   first_token_at, completed_at, cancelled_by_user, error_type）`，`session_target` 至少含

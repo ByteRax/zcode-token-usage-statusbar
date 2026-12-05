@@ -354,13 +354,30 @@ class _HostConn(sqlite3.Connection):
     zusage_host = HOST_ZCODE
 
 
+def _ro_db_uri(path):
+    r"""SQLite 只读连接 URI：Path.as_uri() 带百分号编码再接 mode=ro，全部只读入口共用
+    （主链 _open_ro、usage-detail _ud_open、tool-usage _tool_usage_open、pet-events
+    _pet_events_open_ro；token_rate.py 单文件部署内联同款）。手拼 "file:" + as_posix() 时
+    路径里的 # 截断 URI 并丢掉只读模式（打开或新建另一个库，主链靠回退普通连接才看似正常，
+    还在父目录留下 0 字节文件），% 后跟两位十六进制被当成转义。相对路径先取绝对路径；
+    两者都表达不出 file URI 时抛 OSError / ValueError，由调用方并入「打不开」的既有错误映射。
+    已知不支持的两种形态（手拼时同样打不开，不是回归）：UNC 路径（\\server\share\…）经
+    as_uri() 得到带主机名的 URI，SQLite 默认编译拒收其 authority 段；\\?\ 长路径前缀被
+    百分号编码进 URI。两者都落在上述映射里；本机库路径不经过这两种形态。"""
+    p = Path(path)
+    try:
+        return p.resolve().as_uri() + "?mode=ro"
+    except (OSError, RuntimeError, ValueError):
+        return p.absolute().as_uri() + "?mode=ro"
+
+
 def _open_ro(path, probe):
     """只读连接优先；WAL shm 不可用时退回普通连接（全程只 SELECT）。
     fallback 前先确认文件存在：sqlite3.connect 对不存在的路径会新建空库，
     可能与尚未初始化的宿主产生交互（v32 审查修复）。"""
     path = Path(path)
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3,
+        con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3,
                               factory=_HostConn)
         try:
             con.execute(probe).fetchone()
@@ -369,7 +386,7 @@ def _open_ro(path, probe):
             # Windows 下这段时间库文件保持占用（WinError 32），调用方的临时目录清理会炸。
             con.close()
             raise
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, OSError, ValueError):
         if not path.exists():
             raise
         con = sqlite3.connect(str(path), timeout=3, factory=_HostConn)
@@ -6294,6 +6311,9 @@ def serve():
         # PYTHONUTF8（WorkBuddy 的 wb-overlay.cjs 注入了），区域代码页下含非 ASCII 的
         # workspaceIdentity 会被解成乱码——远端分栏查不到已配置的目标，恒 remote_missing。
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        # stderr 同钉（与 token_rate / patch_install / overlay_install / MCP 同款）：区域代码页下
+        # stderr 的中文诊断是 GBK 字节，主桥按 UTF-8 收 stderr 只落乱码日志。
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
     # v202 价表/汇率 12h 定时同步（daemon 线程随本进程退出终止）；一次性 json 路径不启动。
@@ -6648,12 +6668,12 @@ def _pet_events_open_ro(path):
         return None, "db_missing"
     con = None
     try:
-        con = sqlite3.connect("file:" + p.as_posix() + "?mode=ro", uri=True, timeout=3)
+        con = sqlite3.connect(_ro_db_uri(p), uri=True, timeout=3)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only=ON")
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
         return con, None
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, OSError, ValueError):
         try:
             if con is not None:
                 con.close()
@@ -6749,7 +6769,11 @@ def pet_events_cli(argv):
 
 def main(argv):
     try:
+        # stdout / stderr 都钉 UTF-8（与 token_rate / patch_install / overlay_install / MCP 同款）：
+        # 宿主只给工具 shell 与 hooks 注入 PYTHONUTF8，区域代码页下 stderr 的中文诊断曾是
+        # GBK 字节——主桥按 UTF-8 收 stderr 只落乱码日志，按严格 UTF-8 读它的消费者直接解码失败。
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
     try:
@@ -8501,12 +8525,12 @@ def _tool_usage_open():
         return None, "db_missing"
     con = None
     try:
-        con = sqlite3.connect("file:" + path.as_posix() + "?mode=ro", uri=True, timeout=3)
+        con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only=ON")
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
         return con, None
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, OSError, ValueError):
         try:
             if con is not None:
                 con.close()
@@ -9502,18 +9526,11 @@ def _ud_open():
         return None, "db_missing"
     con = None
     try:
-        try:
-            db_uri = path.resolve().as_uri() + "?mode=ro"
-        except (OSError, RuntimeError, ValueError):
-            try:
-                db_uri = path.absolute().as_uri() + "?mode=ro"
-            except (OSError, ValueError):
-                return None, "db_missing"
-        con = sqlite3.connect(db_uri, uri=True, timeout=3)
+        con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3)
         con.execute("PRAGMA query_only=ON")
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
         return con, None
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, ValueError):
         try:
             if con is not None:
                 con.close()

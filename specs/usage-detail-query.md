@@ -46,7 +46,7 @@
 
 - 宿主非 zcode（WorkBuddy 构建副本）→ `unavailable/unsupported_host`（tool-usage §5.1 同款）。
 - 远端身份/带 workspaceIdentity 的子查询语义不存在于本子命令——它只查本地库；渲染端/主进程已把远端挡在 spawn 之前（fail-closed 双保险）。
-- 数据库缺失/打不开 → `unavailable/db_missing`；只读连接 `file:…?mode=ro` + `PRAGMA query_only=ON`，ro 失败不回落普通连接（`_tool_usage_open :7956-7975` 同款；不落 immutable=1，防掩盖 WAL）。
+- 数据库缺失/打不开 → `unavailable/db_missing`；只读连接 `Path.as_uri()` + `?mode=ro` + `PRAGMA query_only=ON`（URI 经百分号编码：库路径含 `#` / `%` 时仍打开目标库，共用 `zusage._ro_db_uri`），ro 失败不回落普通连接（`_tool_usage_open` 同款；不落 immutable=1，防掩盖 WAL）。
 - session/turn/project scope 的 sid/directory 在库中不存在 → `unavailable/scope_unknown`（fail-closed，不回退全量）。
 - **库归属校验**：sessionId 必须命中 `session` 表；project scope 的 `norm_path_key(directory)` 锚点缺失（无可归属会话）→ `unavailable/scope_unknown`，**不做** `_project_usage` 的「锚点空不过滤」全量回退（详情中心语义更严）。
 

@@ -216,6 +216,29 @@ class PetEventsCliTests(unittest.TestCase):
         self.assertEqual(r.stdout, b"", "坏参数不产 stdout 契约")
         self.assertIn("pet-events", r.stderr.decode("utf-8"))
 
+    def test_main_dispatch_db_path_with_uri_reserved_characters(self):
+        """WDA-99（usage-detail `_ud_open` 的同根因）：库路径含 # / %41 / 中文时读到的仍是目标库。
+        手拼 file: + as_posix() 时 # 截断 URI 并丢掉 mode=ro（回报一条假的 schema 错、打开或新建
+        另一个库），%41 被当成转义（误报 db_locked）。逐入口矩阵另见 tests/test_ro_db_uri.py。"""
+        base = Path(self.tmp.name)
+        cases = (("proj #1 (test)", "db#main.sqlite"), ("pct %41", "db.sqlite"), ("用量 目录", "db.sqlite"))
+        for i, (dirname, dbname) in enumerate(cases):
+            with self.subTest(dirname=dirname, dbname=dbname):
+                folder = base / ("case-%d" % i) / dirname
+                folder.mkdir(parents=True)
+                self.db = folder / dbname
+                con = self.make_db()
+                self.add_turn(con, 1, sid="s#", turn="t#")
+                con.commit()
+                con.close()
+                before = sorted(p.relative_to(base) for p in base.rglob("*") if p.is_file())
+                r = run_cli(["pet-events", "--db", str(self.db), "--since-turn-rowid", "0", "--since-target-ts", "0"], self.home)
+                self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+                data = json.loads(r.stdout.decode("utf-8"))
+                self.assertEqual([t["session_id"] for t in data.get("turns", [])], ["s#"], data)
+                after = sorted(p.relative_to(base) for p in base.rglob("*") if p.is_file())
+                self.assertEqual(after, before, "只读打开不能新建文件")
+
 
 if __name__ == "__main__":
     unittest.main()
