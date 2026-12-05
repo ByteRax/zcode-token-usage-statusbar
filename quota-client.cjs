@@ -2679,8 +2679,8 @@ function clampAutoInt(v, lo, hi, def) {
  * thresholdsValid=false → 决策 fail-closed 暂停触发，绝不静默回退默认值替用户烧卡；
  * cooldown/high_water 越界按范围钳位。 */
 function normalizeAutoResetCfg(raw) {
-  const out = { enabled: false, minUsedPercent: 98, minResetRemainMin: 120,
-    maxCardExpireMin: 120, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };
+  const out = { enabled: false, minUsedPercent: 1, minResetRemainMin: 20,
+    maxCardExpireMin: 2, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // v634：默认值三键改 1/20/2（12-05 用户拍板）
   if (raw === null || raw === undefined) return out;
   if (typeof raw !== "object") return Object.assign(out, { configError: "auto_reset_card not an object", thresholdsValid: false });
   out.enabled = raw.enabled === true;
@@ -2688,7 +2688,7 @@ function normalizeAutoResetCfg(raw) {
     (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < lo || v > hi);
   /* v621：五键下限统一为 1（「卡到期少于」原 0=不限 的语义随用户拍板移除）。存量配置里的 0 属阈值损坏，
    * 走 fail-closed 暂停并在状态行提示——绝不静默钳成 1 分钟（那会让卡只剩 <1 分钟才触发、功能悄悄失灵）。 */
-  if (bad(raw.min_used_percent, 10, 100) || bad(raw.min_reset_remain_min, 1, 300) ||
+  if (bad(raw.min_used_percent, 1, 100) || bad(raw.min_reset_remain_min, 1, 300) ||
       bad(raw.max_card_expire_min, 1, 43200)) {
     out.thresholdsValid = false;
     out.configError = "threshold invalid";
@@ -2701,9 +2701,9 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "dry_run removed";
   }
-  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 10, 100, 98);
-  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 120);
-  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 120);
+  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 1);      // v634：默认 98 改 1（12-05 用户拍板，取自其实验配置）
+  out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 20);   // v634：默认 120 改 20
+  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 2);   // v634：默认 120 改 2
   out.cooldownMin = clampAutoInt(raw.cooldown_min, 1, 300, 10);
   out.highWaterPollSec = clampAutoInt(raw.high_water_poll_sec, 30, 600, 60);
   return out;
@@ -4247,11 +4247,13 @@ function createQuotaClient(opts) {
    * 无服务端 id（同 view 隐私边界）；v619 降噪：只记使用前后与异常（命中/成功/复核凭据否决/失败/冻结解冻），
    * 三条件未达的节拍跳过不记（每拍都跳会刷屏，用户实拍 30 条全是「已用未达阈值」）。
    * 返回条目引用：核销成功行随后就地补 bf（重置前剩余），首次新鲜结算再补 af（重置后剩余）。 */
-  function arcLog(kind, percent, detail) {
-    autoSt.log.push({ at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
-      x: String(detail || "").slice(0, 80) });
+  function arcLog(kind, percent, detail, extra) {
+    const e = { at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
+      x: String(detail || "").slice(0, 80) };
+    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v633：目标卡到期时间 ce / 额度窗口 w
+    autoSt.log.push(e);
     if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
-    return autoSt.log[autoSt.log.length - 1];
+    return e;
   }
   function autoRestoreFill(value) {   // v619：核销成功后首次新鲜 bigmodel 结算，把重置后剩余百分比补进成功行
     const e = autoSt.pendingOk;
@@ -4342,7 +4344,7 @@ function createQuotaClient(opts) {
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
-    if (d.ok) arcLog("hit", d.decision.percent);   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记
+    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
@@ -4424,7 +4426,7 @@ function createQuotaClient(opts) {
       if (rs) rs.nextAt = 0;
       tick();
       log("quota auto-reset: 5h reset card used");
-        autoSt.pendingOk = arcLog("ok", decision && decision.percent);
+        autoSt.pendingOk = arcLog("ok", decision && decision.percent, "", { ce: now() + ((decision && decision.cardRemainMs) || 0), w: "5h" });
         if (autoSt.pendingOk && decision && typeof decision.percent === "number") autoSt.pendingOk.bf = 100 - decision.percent;   // 重置前剩余
     } catch (e) {
       if (autoSt.disposed) return;

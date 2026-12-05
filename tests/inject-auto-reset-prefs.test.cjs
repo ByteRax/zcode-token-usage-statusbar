@@ -49,7 +49,7 @@ test("valid patch merges onto existing config via updateConfig whole-key replace
 });
 
 test("invalid value rejects the whole patch without writing", async () => {
-  for (const bad of [{ min_used_percent: 9 }, { min_used_percent: "98" }, { enabled: 1 }, { cooldown_min: 0.5 },
+  for (const bad of [{ min_used_percent: 0 }, { min_used_percent: "98" }, { enabled: 1 }, { cooldown_min: 0.5 },
     { min_reset_remain_min: 0 }, { max_card_expire_min: 0 }, { high_water_poll_sec: 29 }]) {   // v621：五键下限 1、快查 30
     const { calls, done } = run(bad, { enabled: false });
     await done();
@@ -82,6 +82,16 @@ test("v623: names inherited from Object.prototype are not whitelist keys (constr
   const merged = mixed.calls.updates[0].merge.auto_reset_card;
   assert.deepEqual(Object.keys(merged), ["enabled"], "只落合法键");
   assert.equal(typeof merged.constructor, "function", "原型未被改写");
+});
+
+test("v632: min_used_percent floor lowered to 1 is accepted; 0 is rejected", async () => {
+  const { calls, done } = run({ min_used_percent: 1 }, {});
+  await done();
+  assert.equal(calls.replies[0].ok, true);
+  assert.equal(calls.updates[0].merge.auto_reset_card.min_used_percent, 1);
+  const bad = run({ min_used_percent: 0 }, {});
+  await bad.done();
+  assert.equal(bad.calls.replies[0].ok, false, "0 低于下限 1：整包拒绝");
 });
 
 test("v617: min_used_percent floor lowered to 10 is accepted", async () => {

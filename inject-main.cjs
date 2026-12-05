@@ -4850,7 +4850,7 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
  * updateConfig 原子替换即 mtime 失效）。 */
 const AUTO_RESET_CARD_KEYS = {
   enabled: "bool",
-  min_used_percent: [10, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200],
+  min_used_percent: [1, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200],
   cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
 };
 async function setAutoResetCardPrefs(patch, wc, requestId) {

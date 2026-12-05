@@ -27,12 +27,15 @@ async function waitFor(fn) {
   return false;
 }
 
+const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // v634：边界用例显式给值——不再搭默认值的便车（默认已改 1/20/2）
 /* ---------- 纯函数：normalizeAutoResetCfg ---------- */
 test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, threshold fail-closed", () => {
   for (const raw of [undefined, null]) {
     const c = Q.normalizeAutoResetCfg(raw);
     assert.equal(c.enabled, false);
-    assert.equal(c.minUsedPercent, 98);
+    assert.equal(c.minUsedPercent, 1, "v634：默认 1");
+    assert.equal(c.minResetRemainMin, 20, "v634：默认 20");
+    assert.equal(c.maxCardExpireMin, 2, "v634：默认 2");
     assert.equal(c.thresholdsValid, true);
   }
   assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
@@ -58,7 +61,13 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   const floor10 = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 10 });   // v617 下限 50 放宽到 10
   assert.equal(floor10.thresholdsValid, true);
   assert.equal(floor10.minUsedPercent, 10);
-  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // 阈值损坏 fail-closed（7 低于新下限 10 仍拒绝）
+  const seven = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // v632：下限 10 改 1，7 合法
+  assert.equal(seven.thresholdsValid, true);
+  assert.equal(seven.minUsedPercent, 7, "合法值原样保留（不钳位）");
+  const onePct = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 1 });   // v632：1 是合法下限
+  assert.equal(onePct.thresholdsValid, true);
+  assert.equal(onePct.minUsedPercent, 1);
+  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 0 });   // 阈值损坏 fail-closed（0 低于下限 1，绝不静默钳成 1%）
   assert.equal(broken.thresholdsValid, false);
   assert.ok(broken.configError);
   const nonObj = Q.normalizeAutoResetCfg("junk");
@@ -71,16 +80,16 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: false }).configError, "");
   assert.equal(Q.normalizeAutoResetCfg({ enabled: false, dry_run: true }).configError, "", "开关关着不判（拨开那一刻才拦）");
   assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: "yes" }).configError, "", "仅 === true（与 enabled 同款严格）");
-  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 7 }).configError, "threshold invalid");
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 0 }).configError, "threshold invalid");
   // 暂停期间不提频（thresholdsValid=false 是提频函数的同一道门）
   assert.equal(Q.autoHighWaterPollMs(legacyDry, T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false), 0, "dry_run 暂停期间不提频");
-  assert.ok(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false) > 0, "CONTROL: 同条件去掉 dry_run 才提频");
+  assert.ok(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg(BOUNDARY_CFG), T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false) > 0, "CONTROL: 同条件去掉 dry_run 才提频");
 });
 
 /* ---------- 纯函数：evaluateAutoReset 三条件边界 ---------- */
 function evalInput(over) {
   const base = {
-    cfg: Q.normalizeAutoResetCfg({ enabled: true }), nowMs: T0, quotaOn: true, resetOn: true,
+    cfg: Q.normalizeAutoResetCfg(BOUNDARY_CFG), nowMs: T0, quotaOn: true, resetOn: true,
     quota: { status: "ok", stale: false, credSource: "host", isTeam: false,
       fiveHour: { percent: 98, resetsAt: T0 + 3 * HOUR } },
     reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
@@ -125,7 +134,7 @@ test("auto-reset evaluate: card window strict-less, safety buffer, legacy max=0 
    * max=0 且 thresholdsValid=true（热换/注入/调用方绕过归一化），判定也不得把 0 当「不限」放行远期卡。 */
   const forged = fire(evalInput({ quota: q, reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
     cards: [{ expireAt: T0 + 30 * 24 * HOUR }], lastUsedAt: 0 },
-    cfg: Object.assign(Q.normalizeAutoResetCfg({ enabled: true }), { maxCardExpireMin: 0, thresholdsValid: true }) }));
+    cfg: Object.assign(Q.normalizeAutoResetCfg(BOUNDARY_CFG), { maxCardExpireMin: 0, thresholdsValid: true }) }));
   assert.equal(forged.ok, false, "max=0 不得被当成「不限」放行远期卡");
 });
 test("auto-reset evaluate: gates, cred source, staleness, cooldowns, frozen/busy", () => {
@@ -143,7 +152,7 @@ test("auto-reset evaluate: gates, cred source, staleness, cooldowns, frozen/busy
   const used = fire(evalInput({ reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
     cards: [{ expireAt: T0 + 90 * 60000 }], lastUsedAt: T0 - 60000 } }));   // 服务端 1 分钟前刚核销：冷却内
   assert.equal(used.reason, "cooldown");
-  assert.equal(fire(evalInput({ cfg: Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 }) })).reason, "config_error");
+  assert.equal(fire(evalInput({ cfg: Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 0 }) })).reason, "config_error");
 });
 
 /* ---------- 纯函数：失败分级 / 提频 / lastUsedAt 解析 ---------- */
@@ -157,20 +166,21 @@ test("auto-reset classify: A/B/C buckets", () => {
   assert.equal(Q.classifyAutoUseFailure({ code: "use_rejected", envelope: { code: 500, msg: "未知错误" } }), "C");
 });
 test("auto-reset high water: only near threshold with usable card, clamped, blocked/cooldown zero", () => {
-  const cfg = Q.normalizeAutoResetCfg({ enabled: true });
+  const cfg = Q.normalizeAutoResetCfg(BOUNDARY_CFG);
   const cards = [{ expireAt: T0 + 90 * 60000 }];
+  const bw = (poll) => Q.normalizeAutoResetCfg(Object.assign({}, BOUNDARY_CFG, { high_water_poll_sec: poll }));   // v634：窗口判定不再搭默认值的便车
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 89, cards, false, false), 0);    // 98-8-1：未进高水位
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 90, cards, false, false), 60000);
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, [], false, false), 0);       // 无卡
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, true, false), 0);     // 冻结/在途
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, true), 0);     // 冷却
-  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 600 }), T0, 99, cards, false, false), Q.TTL_MS);   // 600s 超过套餐窗 TTL：封顶到 TTL_MS（2026-12-05 起 5 分钟；随 TTL 常量走，不写死数值）
-  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 99, [{ expireAt: T0 + 400 * 60000 }], false, false), 0);   // 卡不在到期窗口附近
+  assert.equal(Q.autoHighWaterPollMs(bw(600), T0, 99, cards, false, false), Q.TTL_MS);   // 600s 超过套餐窗 TTL：封顶到 TTL_MS（2026-12-05 起 5 分钟；随 TTL 常量走，不写死数值）
+  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg(BOUNDARY_CFG), T0, 99, [{ expireAt: T0 + 400 * 60000 }], false, false), 0);   // 卡不在到期窗口附近
   /* v621：快查间隔下限 60→30，提频地板必须同步——地板若仍写死 60s，填 30 就是假开关 */
-  const p30 = Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 30 });
+  const p30 = bw(30);
   assert.equal(p30.highWaterPollSec, 30);
   assert.equal(Q.autoHighWaterPollMs(p30, T0, 99, cards, false, false), 30000);   // 30s 真生效（变异：地板回 60000 必红）
-  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 45 }), T0, 99, cards, false, false), 45000);
+  assert.equal(Q.autoHighWaterPollMs(bw(45), T0, 99, cards, false, false), 45000);
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, false), 60000);    // 默认值仍 60s
 });
 test("auto-reset normalizeResetStatus.lastUsedAt: sec/ms adaptive, missing zero", () => {
@@ -269,7 +279,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
 }
 
 test("auto-reset integration: real fire success shape, cooldown set, chains force-refreshed", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG });
   h.client.tick();
   assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "use should be called");
   const use = h.calls.find((c) => c.kind === "use");
@@ -299,7 +309,7 @@ test("auto-reset integration: real fire success shape, cooldown set, chains forc
 });
 
 test("auto-reset integration: fresh recheck veto blocks when live quota already recovered", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true }, recheckPercent: 30 });   // 复核时已回落
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, recheckPercent: 30 });   // 复核时已回落
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "below_percent"));
   assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);   // 绝不拿缓存烧卡
@@ -310,7 +320,7 @@ test("auto-reset integration: fresh recheck veto blocks when live quota already 
 });
 
 test("auto-reset integration: B-class card-unavailable backs off without freeze, status force-refreshed", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true }, useRes: JSON.stringify({ code: 400, msg: "指定的重置次数不可用，请刷新后重试", data: null, success: false }) });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, useRes: JSON.stringify({ code: 400, msg: "指定的重置次数不可用，请刷新后重试", data: null, success: false }) });
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.reason === "card_unavailable"));
   assert.equal(h.client.view().autoReset.frozen, false);
@@ -320,7 +330,7 @@ test("auto-reset integration: B-class card-unavailable backs off without freeze,
 });
 
 test("auto-reset integration: A-class 401 freezes; credentialsChanged thaws", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true }, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.frozen === true));
   assert.ok(h.client.view().autoReset.frozenReason);
@@ -332,7 +342,7 @@ test("auto-reset integration: A-class 401 freezes; credentialsChanged thaws", as
 test("auto-reset v623: toggling enabled off then on thaws a freeze even with no successful settle in between", async () => {
   // R2 审查 MINOR 的回归：「开关重开解冻」的边沿曾只在 maybeAutoReset 里认——该函数只在结算成功后被调；
   // 关闭期间保活失效、bigmodel 源不再轮询时，「关过」没人观察到，重开后边沿丢失，冻结一直留着。
-  const h = makeAutoClient({ cfgObj: { enabled: true }, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.frozen === true), "先冻结");
   await new Promise((r) => setTimeout(r, 30));   // 让冻结后的在途请求落定，避免干扰下面的拍
@@ -356,7 +366,7 @@ test("auto-reset v623: config turning broken during a retry backoff window still
   // R2 审查 MINOR 的回归：nextRetryAt 早退曾排在配置健康检查之前——B/C 类退避窗（最长 10 分钟）内
   // 配置变坏，即便有源结算这段也走不到：「最近决策」停在上一拍的结果，翻转帧也不推。
   const frames = [];
-  const h = makeAutoClient({ cfgObj: { enabled: true }, onUpdate: (c) => frames.push(c.view().autoReset),
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, onUpdate: (c) => frames.push(c.view().autoReset),
     useRes: JSON.stringify({ code: 400, msg: "指定的重置次数不可用，请刷新后重试", data: null, success: false }) });   // B 类：短退避
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.reason === "card_unavailable"), "先进 B 类退避");
@@ -374,7 +384,7 @@ test("auto-reset v623: config turning broken during a retry backoff window still
 });
 
 test("auto-reset integration: server-side lastUsedAt cooldown blocks even with cold in-memory state", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG });
   h.state.usedSec = Math.round((T0 - 60000) / 1000);   // 1 分钟前刚核销（<10min 冷却）
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.reason === "cooldown"));
@@ -470,7 +480,7 @@ test("auto-reset v625: legacy dry_run:true fails closed, surfaces in the view, n
 
 /* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
 test("auto-reset keep-alive: pane on another provider still polls bigmodel and fires a real use", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG });
   h.client.noteProvider("");   // 焦点 pane 不在任何 BigModel 模型上
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true),
@@ -482,7 +492,7 @@ test("auto-reset keep-alive: pane on another provider still polls bigmodel and f
 });
 
 test("auto-reset keep-alive off: cfg disabled or quota gate off → bigmodel not polled", async () => {
-  for (const opt of [{ cfgObj: { enabled: false } }, { cfgObj: { enabled: true }, quotaGate: false }]) {
+  for (const opt of [{ cfgObj: { enabled: false } }, { cfgObj: BOUNDARY_CFG, quotaGate: false }]) {
     const h = makeAutoClient(opt);
     h.client.noteProvider("");
     h.client.tick();
@@ -494,7 +504,7 @@ test("auto-reset keep-alive off: cfg disabled or quota gate off → bigmodel not
 });
 
 test("auto-reset integration: C-class timeout retries once with the SAME idempotency key", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true }, useFailFirst: true });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, useFailFirst: true });
   h.client.tick();
   assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
   h.clock.t = T0 + 3 * 60000;   // 拨过 C 类 2 分钟退避窗：reset 链下轮结算到期，重评再开火
@@ -508,7 +518,7 @@ test("auto-reset integration: C-class timeout retries once with the SAME idempot
 });
 
 test("auto-reset integration: credential changed between decision and POST vetoes with cred_changed, recovers after", async () => {
-  const h = makeAutoClient({ cfgObj: { enabled: true } });
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG });
   h.state.swapCredsAtQuotaCall = 2;   // 首次开火的复核腿上换密文 → POST 前指纹复验命中
   h.client.tick();
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.veto === "cred_changed"));

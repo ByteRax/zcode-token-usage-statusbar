@@ -2401,10 +2401,10 @@
     }
     /* v613 自动使用 5 小时重置卡（specs/auto-reset-card.md §6b）：真值源=额度视图 quota.autoReset；
      * 写入走主进程动作 auto-reset-card（键白名单+范围校验非法整包拒绝）；dirty 输入不回填防打字被覆盖 */
-    function arcFmtClock(ts, sec) {
+    function arcFmtClock(ts, sec, withYear) {
       var d = new Date(ts);
       function p2(x) { return x < 10 ? "0" + x : "" + x; }
-      return p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
+      return (withYear ? d.getFullYear() + "-" : "") + p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
     }
     var ARC_ERR_DRY_RUN = "dry_run removed";   // v625：引擎对存量 dry_run:true 的 configError 原因码（src/quota/05-auto-reset.cjs）
     function arcStatusText(v) {
@@ -2424,7 +2424,7 @@
       if (ld && ld.ok === true) tail.push(L("判定 ", "Check ") + ld.percent + "%");
       return head + (tail.length ? " · " + tail.join(" · ") : "");
     }
-    var ARC_RANGES = { min_used_percent: [10, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200], cooldown_min: [1, 300], high_water_poll_sec: [30, 600] };   // v621：五键下限 1、快查 30（与输入框 min、主进程白名单、引擎归一化四层同值）
+    var ARC_RANGES = { min_used_percent: [1, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200], cooldown_min: [1, 300], high_water_poll_sec: [30, 600] };   // v621：其余四键下限 1、快查 30；v632：已用阈值下限 10→1（与输入框 min、主进程白名单、引擎归一化四层同值）
     var ARC_NAMES = { min_used_percent: ["已用阈值", "Used threshold"], min_reset_remain_min: ["距重置超过", "Reset farther than"],
       max_card_expire_min: ["卡到期少于", "Card expires in"], cooldown_min: ["冷却", "Cooldown"], high_water_poll_sec: ["快查间隔", "Fast poll"] };   // 设置校验与说明文案共用，防两处漂移
     function arcDescText(cfg) {
@@ -2580,10 +2580,13 @@
       if (empty) empty.hidden = rows.length > 0;
       if (tb) tb.innerHTML = rows.map(function (e2) {
         /* v619：时间到秒；核销成功行附重置前（bf）/重置后（af）剩余百分比，其余行仍 p% + 说明 */
-        var det = (e2.p === null || e2.p === undefined ? "" : arcEsc(e2.p) + "%");
+        var wLabel = e2.w === "week" ? L("周额度 ", "weekly quota ") : L("5 小时额度 ", "5-hour quota ");   // v633：说明标注额度窗口（缺省按 5 小时：本功能 reset_type 只用 FIVE_HOUR）
+        var det = (e2.p === null || e2.p === undefined ? "" : wLabel + arcEsc(e2.p) + "%");
         if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
-        return "<tr><td>" + arcFmtClock(e2.at, true) + "</td><td>" + arcEventLabel(e2.k, e2.x) + "</td><td>" + det + "</td></tr>";
+        var evCell = arcEventLabel(e2.k, e2.x);   // v633：事件附目标卡（卡片数据无卡号，按到期时间指认）
+        if (e2.ce && typeof e2.ce === "number" && Number.isFinite(e2.ce)) evCell += L("（" + arcFmtClock(e2.ce, false, true) + " 到期的卡）", "（card expiring " + arcFmtClock(e2.ce, false, true) + "）");
+        return "<tr><td>" + arcFmtClock(e2.at, true, true) + "</td><td>" + evCell + "</td><td>" + det + "</td></tr>";
       }).join("");
     }
     /* v626：分区自己的反馈位——「保存」与开关的操作反馈内联在状态头之后（读作「· 待命中 · 判定 62% · 已保存」），
@@ -2594,6 +2597,25 @@
       if (!node) return;
       node.textContent = text ? " · " + text : "";   // 「 · 」与状态头内部的分隔同款
       node.classList.toggle("zu-feedback-error", !!error);
+    }
+    /* v631：写动作的成功回执带 applied（主进程返回的写入后全量配置，实测 v613 起的旧主进程也带）。
+     * 把 enabled / cfg 立即种进本实例缓存的额度视图，面板状态头、参数锁与说明不再等下一班数据帧
+     * （低频源 TTL 下滞后可达分钟级；12-05 用户实测拨开开关后「已关闭」挂了几秒）。
+     * 形状不对（缺键、非数、enabled 非布尔）返回 false 不种——宁可不种，不种半个视图；调用点保持原行为。 */
+    function arcSeedApplied(applied, paramSave) {
+      if (!applied || typeof applied !== "object" || Array.isArray(applied) || typeof applied.enabled !== "boolean") return false;
+      var cfg = {};
+      for (var k in ARC_RANGES) {
+        var v = applied[k];
+        if (typeof v !== "number" || !Number.isFinite(v)) return false;
+        cfg[k] = v;
+      }
+      var base = lastQuotaAll && typeof lastQuotaAll === "object" ? lastQuotaAll : {};
+      var prev = base.autoReset && typeof base.autoReset === "object" ? base.autoReset : {};
+      var seeded = Object.assign({}, prev, { enabled: applied.enabled, cfg: cfg });   // frozen / 冷却 / 记录等引擎侧字段原样保留
+      if (paramSave) seeded.configError = "";   // 参数保存五键全量写且过校验：阈值 / 试运行两类 configError 已消除；只拨开关保留（v625 语义）
+      lastQuotaAll = Object.assign({}, base, { autoReset: seeded });   // 不可变替换：绝不原地改共享帧对象
+      return true;
     }
     function saveAutoResetPrefs() {
       var ranges = ARC_RANGES;   // v621：与说明文案越界提示同源
@@ -2614,6 +2636,7 @@
         if (inactive()) return;
         if (result && result.ok === true) {
           state.arcDirty = null;
+          if (arcSeedApplied(result.applied, true)) syncAutoResetBlock();   // v631：种入成功才重画；旧回执（无 applied）保持原行为
           arcFeedback(L("已保存", "Saved"));
           return;
         }
@@ -3946,7 +3969,11 @@
         arcFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));   // v626：反馈内联在状态头之后，不走底部全局反馈行
         pluginRequest("auto-reset-card", { patch: { enabled: requestedArc } }, function (result) {
           if (inactive()) return;
-          if (result && result.ok === true) { arcFeedback(L("已保存", "Saved")); return; }
+          if (result && result.ok === true) {
+            if (arcSeedApplied(result.applied, false)) syncAutoResetBlock();   // v631：种入成功才重画；旧回执（无 applied）保持原行为
+            arcFeedback(L("已保存", "Saved"));
+            return;
+          }
           t2.checked = !requestedArc;
           if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
           syncAutoResetBlock();

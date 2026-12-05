@@ -66,7 +66,7 @@ test("params card carries five numeric inputs, save and status", () => {
   assert.ok(frag.includes('class="zu-arc-logempty" hidden'), "空态提示在场");
   assert.ok(frag.includes('class="zu-arc-logfoot"'), "口径脚注在场");
   /* v621（用户拍板）：五键下限 1、快查间隔下限 30——输入框 min 属性与校验表同步，防「界面放行、后端拒绝」 */
-  for (const m of [['min_used_percent', 10], ['min_reset_remain_min', 1], ['max_card_expire_min', 1], ['cooldown_min', 1], ['high_water_poll_sec', 30]]) {
+  for (const m of [['min_used_percent', 1], ['min_reset_remain_min', 1], ['max_card_expire_min', 1], ['cooldown_min', 1], ['high_water_poll_sec', 30]]) {
     const at = frag.indexOf('data-arc-key="' + m[0] + '"');
     assert.ok(at >= 0, m[0] + " 在场");
     assert.ok(frag.slice(at, at + 90).indexOf('min="' + m[1] + '"') >= 0, m[0] + " 输入框 min=" + m[1]);
@@ -140,7 +140,7 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 0, "空值非法：不发请求");
-  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 10~100 的整数", "v617 提示带字段与合法范围——v626 起写在状态头后的反馈位");   // v617 提示带字段与合法范围
+  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 1~100 的整数", "v617 提示带字段与合法范围（v632 起下限 1）——v626 起写在状态头后的反馈位");
   assert.equal(ctx.fb.err, true, "校验失败：错误态");
   assert.equal(footer, 0, "不写设置底部的全局反馈行");
 
@@ -259,7 +259,7 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   assert.equal(en.ctx.fb.err, true);
   en.ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "0";
   en.ctx.saveAutoResetPrefs();
-  assert.equal(en.ctx.fb.textContent, " · Used threshold must be a whole number from 10~100", "英文校验提示");
+  assert.equal(en.ctx.fb.textContent, " · Used threshold must be a whole number from 1~100", "英文校验提示");
   assert.equal(en.ctx.fb.err, true);
   // ⑥ 迟到回执：实例已停用（inactive）后到达的回执不再动反馈与脏标记（既有守卫，此前从未被 true 的桩走过）
   let doneL;
@@ -275,6 +275,99 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   doneL({ ok: false, error: "late" });
   assert.equal(late.ctx.t2.checked, true, "停用后迟到的失败回执不回滚开关");
   assert.equal(late.ctx.fb.textContent, PENDING, "停用后迟到的失败回执不写反馈");
+});
+
+test("v631 receipt seeds the cached view: status flips on the receipt, engine fields preserved, old receipts keep today's behavior", () => {
+  // 12-05 用户实测：拨开开关后「已关闭」挂了几秒、参数卡锁着——状态头读的是上一班数据帧。
+  // 回执带 applied（主进程返回的写入后全量配置）时立即种进缓存视图；旧回执（无 applied）保持原行为。
+  const APPLIED_ON = { enabled: true, min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 };
+  const HANDLER = "(function () {\n" + sliceOverlay('if (t2.classList.contains("zu-auto-reset-card")) {', 'if (t2.classList.contains("zu-task-bg-badge")) {') + "\n})()";
+  const boot = (lastQuotaAll) => {
+    const foot = { n: 0 };
+    const ctx = Object.assign(fakePanel({ nums: ARC_VALID, status: { textContent: "· 旧" } }), {
+      L: (z) => z, state: { arcDirty: {} },
+      showSettingsFeedback: () => { foot.n++; },
+      pluginRequest: () => {}, inactive: () => false, document: { activeElement: null },
+      lastQuotaAll, setTimeout, clearTimeout,
+    });
+    runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 真实 arcSeedApplied / syncAutoResetBlock / syncArcDesc
+    return { ctx, foot };
+  };
+  // ① 开关开：无视图时种出新视图，状态头立即「待命中」、参数卡解锁
+  let doneT;
+  const a = boot(null);
+  a.ctx.pluginRequest = (action, extra, d) => { doneT = d; };
+  a.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, a.ctx);
+  doneT({ ok: true, applied: APPLIED_ON });
+  assert.equal(a.ctx.lastQuotaAll.autoReset.enabled, true, "回执 ok 即种入 enabled");
+  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.lastQuotaAll.autoReset.cfg)), { min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 }, "cfg 来自 applied");
+  assert.equal(a.ctx.status.textContent, "· 待命中", "状态头不等下一班数据帧");
+  assert.equal(a.ctx.params.off, false, "参数卡解锁");
+  assert.equal(a.ctx.box.checked, true);
+  assert.equal(a.ctx.fb.textContent, " · 已保存");
+  assert.equal(a.foot.n, 0);
+  // ② 引擎侧字段保留、prev 与其它帧字段不被原地改
+  const prev = { enabled: false, frozen: true, frozenReason: "consecutive failures", cooldownSec: 42, configError: "", cfg: { min_used_percent: 50, min_reset_remain_min: 60, max_card_expire_min: 60, cooldown_min: 5, high_water_poll_sec: 60 }, log: [{ at: 1, k: "ok" }] };
+  const prevSnapshot = JSON.parse(JSON.stringify(prev));
+  const frame = { autoReset: prev, other: 1 };
+  const b = boot(frame);
+  b.ctx.pluginRequest = (action, extra, d) => { doneT = d; };
+  b.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, b.ctx);
+  doneT({ ok: true, applied: APPLIED_ON });
+  const seeded = b.ctx.lastQuotaAll.autoReset;
+  assert.equal(seeded.frozen, true, "frozen 等引擎侧字段原样保留");
+  assert.equal(seeded.frozenReason, "consecutive failures");
+  assert.equal(seeded.cooldownSec, 42);
+  assert.equal(seeded.log.length, 1, "记录保留");
+  assert.deepEqual(JSON.parse(JSON.stringify(prev)), prevSnapshot, "prev 对象未被原地改");
+  assert.equal(frame.other, 1, "帧上其它字段保留");
+  assert.equal(b.ctx.lastQuotaAll.other, 1);
+  assert.notEqual(b.ctx.lastQuotaAll, frame, "lastQuotaAll 换成新对象（不可变替换）");
+  assert.match(b.ctx.status.textContent, /已暂停：consecutive failures/, "冻结态不被回执掩盖（解冻仍归引擎）");
+  // ③ 开关关：种入 enabled=false，状态头立即「已关闭」
+  const c = boot(null);
+  c.ctx.pluginRequest = (action, extra, d) => { doneT = d; };
+  c.ctx.t2 = { checked: false, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, c.ctx);
+  doneT({ ok: true, applied: Object.assign({}, APPLIED_ON, { enabled: false }) });
+  assert.equal(c.ctx.lastQuotaAll.autoReset.enabled, false);
+  assert.equal(c.ctx.status.textContent, "· 已关闭", "关：状态头同样立即翻转");
+  assert.equal(c.ctx.params.off, true, "关：参数卡照常锁上");
+  // ④ 参数保存清 configError；只拨开关保留（v625 语义不变）
+  const d = boot({ autoReset: { enabled: true, configError: "dry_run removed", cfg: ARC_VALID } });
+  const desc = { textContent: "" };   // 说明行桩（syncArcDesc 只认 .zu-arc-desc）
+  d.ctx.panel.querySelector = ((orig) => (sel) => (sel === ".zu-arc-desc" ? desc : orig(sel)))(d.ctx.panel.querySelector);
+  d.ctx.panel.querySelectorAll = (sel) => (sel === ".zu-arc-num[data-arc-key]" ? Object.values(d.ctx.inputs) : []);
+  let doneS;
+  d.ctx.pluginRequest = (action, extra, cd) => { doneS = cd; };
+  d.ctx.saveAutoResetPrefs();
+  doneS({ ok: true, applied: APPLIED_ON });
+  assert.equal(d.ctx.state.arcCfgError, "", "参数保存后试运行损坏已消除");
+  assert.match(desc.textContent, /自动用掉/, "说明回到正常触发条件");
+  assert.equal(d.ctx.status.textContent, "· 待命中", "不再显「已暂停：点「保存」恢复」");
+  const e = boot({ autoReset: { enabled: false, configError: "threshold invalid", cfg: ARC_VALID } });
+  e.ctx.pluginRequest = (action, extra, cd) => { doneT = cd; };
+  e.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, e.ctx);
+  doneT({ ok: true, applied: APPLIED_ON });
+  assert.equal(e.ctx.lastQuotaAll.autoReset.configError, "threshold invalid", "只拨开关不动 configError");
+  assert.match(e.ctx.status.textContent, /配置无效/, "阈值损坏仍显暂停（等真实帧复核）");
+  // ⑤ 旧回执（无 applied）与形状不对的 applied：不种、不重画，行为与此前完全相同
+  const f = boot(null);
+  f.ctx.pluginRequest = (action, extra, cd) => { doneS = cd; };
+  f.ctx.saveAutoResetPrefs();
+  doneS({ ok: true });
+  assert.equal(f.ctx.lastQuotaAll, null, "无 applied：不种");
+  assert.equal(f.ctx.status.textContent, "· 旧", "无 applied：不重画（旧主进程行为不变）");
+  assert.equal(f.ctx.fb.textContent, " · 已保存", "反馈照常");
+  const g = boot(null);
+  g.ctx.pluginRequest = (action, extra, cd) => { doneS = cd; };
+  g.ctx.saveAutoResetPrefs();
+  doneS({ ok: true, applied: { enabled: true, min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10 } });   // 缺 high_water_poll_sec
+  assert.equal(g.ctx.lastQuotaAll, null, "缺键不种半个视图");
+  assert.equal(g.ctx.status.textContent, "· 旧");
 });
 
 test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29 rejected with range hint, 1 / 1 / 30 submitted", () => {
@@ -295,8 +388,9 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
   }
   for (const [k, v, hint] of [["min_reset_remain_min", 0, /距重置超过 需为 1~300 的整数/],
     ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/],
-    ["min_used_percent", 98.5, /已用阈值 需为 10~100 的整数/],   // 变异审查（M01）：整数判定
-    ["min_used_percent", 101, /已用阈值 需为 10~100 的整数/]]) {   // 变异审查（M03）：上边界
+    ["min_used_percent", 98.5, /已用阈值 需为 1~100 的整数/],   // 变异审查（M01）：整数判定
+    ["min_used_percent", 101, /已用阈值 需为 1~100 的整数/],   // 变异审查（M03）：上边界
+    ["min_used_percent", 0, /已用阈值 需为 1~100 的整数/]]) {   // v632：下限 1，0 仍属损坏拦下
 
     const r = run({ [k]: v });
     assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
