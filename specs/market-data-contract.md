@@ -20,7 +20,7 @@
 |---|---|---|---|
 | `instrument.search` | A（本地） | `keyword?:string[1,64]`、`market?:enum`、`limit?:int[1,50]` | A 阶段只查本地资产目录，不出网；无 provider 声明。`keyword` 省略或为空 = 不按关键字过滤，列出目录（仍受 `market` 与 `limit` 约束，`limit` 缺省 20）；自选页的「添加资产」目录与 MCP `market_list_instruments` 都靠这一条 |
 | `quote.latest` | A | 无附加参数 | 单资产 |
-| `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项 |
+| `quote.batch` | A | `instrumentIds:string[1,32]` | ≤ 32 个/次；由声明批量的源单请求完成；结果按 id 逐项：`data` 是**逐项信封** `{instrumentId, quote\|null, error\|null}`（单项失败只失败该项，`quote` 为 null）；`quote.latest` 的 `data` 是报价对象本身（形状见下表）。消费方（挂载层投影）要拆开信封，不能把信封当报价用（2026-12-05 实机：没拆，总览六张卡价格全是「—」；MC-EXT-15 / MC-VIEW-23 锁定） |
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 见下行 `chart.ohlc` |
 | `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09）；缓存与 last-good 里存完整的分时点，降采样只在出口 |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |

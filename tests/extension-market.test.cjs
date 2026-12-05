@@ -16,7 +16,7 @@ const requirePlugin = createRequire(__filename);
 const { createMarketMount, normalizeMarketConfig, buildChipText, buildDraftText, validateSnapshotInput } =
   requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
 const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
-const { createCtx, createFakeEngine, flush, wait, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
+const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
 
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
@@ -858,4 +858,140 @@ test("[MC-EXT-13] 设置里把金十 Token 换成另一个值（仍是「已设�
   } finally {
     h.cleanup();
   }
+});
+
+test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyConfig，设置快照如实回显（与 MC-VIEW-20 的写入同构）", async () => {
+  const h = createCtx({});
+  const fake = createFakeEngine();
+  try {
+    const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+    await mount.activate();
+    await flush();
+    await h.ctx.settings.update({ values: { market_enabled: true,
+      market_providers: '{"sina":{"enabled":false},"tencent":{"enabled":true},"eastmoney":{"enabled":false},"jin10":{"enabled":true}}' } });
+    await flush();
+    await wait(20);
+    await flush();
+    const cfg = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
+    assert.deepEqual(cfg.providers,
+      { sina: { enabled: false }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: true } },
+      "嵌套结构逐源读取；金十的 enabled 原样下发，准入由引擎登记门把关（用户不能覆盖）");
+    const settingsProj = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+    assert.equal(settingsProj.data.values.market_providers, undefined, "设置快照的 values 不带 market_providers（视图只认 providers）");
+    assert.deepEqual(settingsProj.data.providers, [
+      { id: "sina", enabled: false, admission: "APPROVED" },
+      { id: "tencent", enabled: true, admission: "APPROVED" },
+      { id: "eastmoney", enabled: false, admission: "APPROVED" },
+      { id: "jin10", enabled: true, admission: "BLOCKED" },
+    ], "设置快照按归一后的逐源 enabled 回显");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-15] overview / watchlist projections unwrap the engine's quote.batch envelope (per-item {instrumentId, quote, error})", async () => {
+  // 12-05 实机：挂载层把整个信封当报价塞给页面，六张资产卡的价格全是「—」（假引擎当时返回的是扁平报价，没测出来）。
+  const base = createFakeEngine();
+  const failing = "index:SSE:000001";
+  const fake = createFakeEngine({ respond: (q) => q.capability !== "quote.batch" ? base.module.createMarketLifecycle().query(q)
+    : RESULT(q.params.instrumentIds.map((id) => (id === failing
+      ? { instrumentId: id, quote: null, error: { code: "unavailable", message: "no data" } }   // 真引擎单项失败的错误对象（facade）
+      : { instrumentId: id, quote: QUOTE(id, 2391.5), error: null }))) });
+  const h = createCtx({ settings: { market_enabled: true,
+    market_watchlist: JSON.stringify({ version: 1, items: [XAU, failing], highFreq: [], groups: {} }) } });
+  try {
+    const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+    await mount.activate();
+    await flush();
+    await wait(20);
+    await flush();
+    const ov = await h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    assert.ok(ov.data.assets.length >= 5, "总览资产卡");
+    for (const a of ov.data.assets) {
+      if (a.instrumentId === failing) {
+        assert.equal(a.quote, null, "单项失败：quote 为 null，不伪造报价");
+        assert.deepEqual(a.error, { code: "unavailable", message: "no data" }, "单项错误透传到资产卡");
+        continue;
+      }
+      assert.equal(a.quote.price, 2391.5, a.instrumentId + "：quote 是报价对象本身");
+      assert.equal(a.quote.quote, undefined, "没有把整个信封塞进 quote");
+      assert.equal(a.error, null);
+    }
+    const wl = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    assert.equal(wl.data.items.length, 2);
+    assert.equal(wl.data.items.find((i) => i.instrumentId === XAU).quote.price, 2391.5, "自选页同样拆信封");
+    assert.deepEqual(wl.data.items.find((i) => i.instrumentId === failing).error, { code: "unavailable", message: "no data" });
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-16] 整批失败：自选的每个品种带上整批的错误码（与总览对称，不再一律「暂无可用数据」）", async () => {
+  const base = createFakeEngine();
+  const fake = createFakeEngine({ respond: (q) => (q.capability === "quote.batch"
+    ? RESULT(null, { error: { code: "circuit-open" } }) : base.module.createMarketLifecycle().query(q)) });
+  const h = createCtx({ settings: { market_enabled: true,
+    market_watchlist: JSON.stringify({ version: 1, items: [XAU, "index:SSE:000001"], highFreq: [], groups: {} }) } });
+  try {
+    const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+    await mount.activate();
+    await flush();
+    await wait(20);
+    await flush();
+    const wl = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    assert.equal(wl.data.items.length, 2);
+    for (const it of wl.data.items) {
+      assert.equal(it.quote, null);
+      assert.deepEqual(it.error, { code: "circuit-open" }, it.instrumentId + "：整批错误码透传");
+    }
+    const ov = await h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    assert.deepEqual(ov.error, { code: "circuit-open" }, "总览整批失败：整节带错误码");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-17] 自选超过 32 个分两批查询：每个品种的 quality / source / 整批错误取自己所在的那一批", async () => {
+  // 自选上限 50 > 单批上限 32：第二批的品种不能借第一批的质量 / 来源，第二批整批失败的错误码也要落到它的品种上
+  const run = async (secondChunkFails) => {
+    const base = createFakeEngine();
+    const fake = createFakeEngine({ respond: (q) => {
+      if (q.capability !== "quote.batch") return base.module.createMarketLifecycle().query(q);
+      const first = q.params.instrumentIds.length > 1;
+      if (secondChunkFails && !first) return RESULT(null, { error: { code: "budget-exhausted" }, quality: null, source: null });
+      return RESULT(q.params.instrumentIds.map((id) => ({ instrumentId: id, quote: QUOTE(id, first ? 2391.5 : 46.3), error: null })),
+        { quality: { status: "ok", freshness: first ? "delayed-15" : "live" }, source: { providerId: first ? "tencent" : "sina" } });
+    } });
+    const ids = [XAU].concat(Array.from({ length: 32 }, (_, i) => "test:W" + i));
+    const h = createCtx({ settings: { market_enabled: true,
+      market_watchlist: JSON.stringify({ version: 1, items: ids, highFreq: [], groups: {} }) } });
+    try {
+      const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+      await mount.activate();
+      await flush();
+      await wait(20);
+      await flush();
+      return await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    } finally {
+      h.cleanup();
+    }
+  };
+  const ok = await run(false);
+  assert.equal(ok.data.items.length, 33);
+  assert.equal(ok.data.items[0].quote.price, 2391.5);
+  assert.equal(ok.data.items[0].quality.freshness, "delayed-15", "第一批的质量");
+  assert.equal(ok.data.items[0].source.providerId, "tencent", "第一批的来源");
+  assert.equal(ok.data.items[32].quote.price, 46.3, "第二批的报价");
+  assert.equal(ok.data.items[32].quality.freshness, "live", "第二批的质量：不借第一批的");
+  assert.equal(ok.data.items[32].source.providerId, "sina", "第二批的来源");
+  assert.equal(ok.data.items[32].error, null);
+  const bad = await run(true);
+  assert.equal(bad.data.items[0].quote.price, 2391.5, "第一批不受影响");
+  assert.equal(bad.data.items[32].quote, null);
+  assert.deepEqual(bad.data.items[32].error, { code: "budget-exhausted" }, "第二批整批失败的错误码落在第二批的品种上");
+  assert.equal(bad.data.items[32].quality, null);
+  assert.equal(bad.data.items[32].source, null);
 });
