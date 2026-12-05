@@ -52,7 +52,7 @@ const PC4_CHAT_TASKS_MAX = 2;              // 全局在途 ≤2；每 pet/窗 �
 const PC4_CHAT_ACTIONS = ["chat-history", "chat-send", "chat-cancel", "chat-delete", "chat-models"];
 
 /* V2 冻结宠物身份键（08-companion-config 的 pc4PetKeyValid 同款；拼接缺 08 分片时用本地同款正则） */
-const PC4_CHAT_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+const PC4_CHAT_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 
 function pc4ChatKeyValid(s) {
   if (typeof s !== "string") return false;

@@ -606,16 +606,17 @@ test('client: PC4 V2 包装器 action 名逐字走 pet-lib-pc4-*；pc4Get/pc4Pat
         assert.equal(req.extra.expectedRevision, 5);
         assert.deepEqual(req.extra.patch, { 'companion.workMode': 'quiet' });
       }
-      if (req.action === 'pet-lib-pc4-state') req.done({ ok: true, protocol: 2, revision: 7, caps: { task: true }, bootGreetDone: true, view: { companion: { workMode: 'chatty' } } });
-      else req.done({ ok: true, protocol: 2, revision: 8, view: { companion: { workMode: 'quiet' } } });
+      if (req.action === 'pet-lib-pc4-state') req.done({ ok: true, protocol: 2, revision: 7, caps: { task: true }, bootGreetDone: true });
+      else req.done({ ok: true, protocol: 2, revision: 8, doc: { companion: { workMode: 'quiet' } } });   // 生产契约：get/patch 回执字段=doc（rendererView）
     },
   });
   const st = state.client.get();
   st.supported = true; st.probed = true;
   const wrap = (fn, ...args) => new Promise((res) => fn(...args, res));
   const hs = await wrap(state.client.pc4Handshake);
-  assert.deepEqual([hs.ok, hs.protocol, hs.bootGreetDone, hs.revision], [true, 2, true, 7]);
-  assert.deepEqual(seen, ['pet-lib-pc4-state'], '握手走 pet-lib-pc4-state');
+  /* R1-2 根因链：握手后链一次 pc4-get 吸收权威视图（state 回执无视图）——hs.revision 取 get 的权威 revision */
+  assert.deepEqual([hs.ok, hs.protocol, hs.bootGreetDone, hs.revision], [true, 2, true, 8]);
+  assert.deepEqual(seen, ['pet-lib-pc4-state', 'pet-lib-pc4-get'], '握手走 state + 链 get 吸收视图');
   const round = await wrap(state.client.pc4Get);
   assert.equal(round.ok, true);
   await wrap(state.client.pc4Patch, 5, { 'companion.workMode': 'quiet' });
@@ -634,7 +635,7 @@ test('client: PC4 V2 包装器 action 名逐字走 pet-lib-pc4-*；pc4Get/pc4Pat
   await wrap(state.client.pc4ChatCancel, {});
   await wrap(state.client.pc4ChatDelete, {});
   await wrap(state.client.pc4ChatModels, {});
-  assert.deepEqual(seen.slice(1), [
+  assert.deepEqual(seen.slice(2), [
     'pet-lib-pc4-get', 'pet-lib-pc4-patch', 'pet-lib-pc4-sleep', 'pet-lib-pc4-grant', 'pet-lib-pc4-ack',
     'pet-lib-pc4-event', 'pet-lib-pc4-state', 'pet-lib-pc4-weather-get', 'pet-lib-pc4-weather-search',
     'pet-lib-pc4-weather-select', 'pet-lib-pc4-weather-refresh', 'pet-lib-pc4-weather-cancel',

@@ -33,6 +33,6 @@
 ## 4. 构建与分发
 
 - 渲染端分片字典序依赖：`companion-core < companion-runtime < companion-stage < corpus-data < dialogue < semantics < env-core < env-fx < env-ui`；主进程 `08-companion-config < 09-companion-store < 10-companion-coordinator < 11-notify < 12-env < 13-chat < 14/15-anim < 16-corpus-data`。
-- 分片计数（切换后）：overlay 81、pet 17（tests/test_plugin_package.py 硬钉）。
+- 分片计数（切换后）：overlay 82、pet 17（tests/test_plugin_package.py 硬钉）。
 - 生成物：`overlay.js` / `pet-library.cjs`（build_overlay.py / build_pet.py 拼接）+ 插件镜像（sync_plugin.py）；语料唯一源 `docs/pc4/corpus.json` → `scripts/build_corpus.py --check` 生成双端数据片（05-pet-corpus-data.js / src/pet/16-corpus-data.cjs），逐字节防漂移。
 - 部署纪律：pet-library.cjs 属热换模块；inject-main.cjs 属冷文件（需完全重启）。**首次 V2 启动会触发一次性迁移与重置**，更新说明必须写明「Beta 设置已重置；城市与权限需重新设置；聊天历史重启后清空」。

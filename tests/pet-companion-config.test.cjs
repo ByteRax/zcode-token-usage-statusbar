@@ -62,7 +62,7 @@ test('pc4 cfg: 默认值与冻结契约逐字段深度相等（工作包 JSON �
 });
 
 test('pc4 cfg: petKey 冻结正则（native 六宠 + mini 三只精确枚举；V1 旧键 native:gg/native:a 拒）', () => {
-  const ok = ['native:g', 'native:c', 'native:k', 'native:d', 'native:w', 'native:m0', 'native:m1', 'native:m2', 'acp-cutepet', 'petdex-a.b_c-d', 'cxp-x1', 'local-pika'];
+  const ok = ['native:g', 'native:c', 'native:k', 'native:d', 'native:w', 'native:m0', 'native:m1', 'native:m2', 'native:m', 'acp-cutepet', 'petdex-a.b_c-d', 'cxp-x1', 'local-pika'];   // native:m=迷你小蟹角（V1 即有的真实身份键，GOAL 最小裁决扩 m[012]?）
   const bad = ['native:G', 'native:a', 'native:m3', 'native:gg', 'native:', 'acp-', 'acp-ABC', 'local-pika!', 'pet-config', 'constructor', '', undefined, null, 42];
   for (const k of ok) assert.equal(pet.pc4PetKeyValid(k), true, '合法: ' + k);
   for (const k of bad) assert.equal(pet.pc4PetKeyValid(k), false, '非法: ' + String(k));

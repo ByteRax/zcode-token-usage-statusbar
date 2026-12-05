@@ -86,7 +86,7 @@ var PC4_CFG_PROFILES = {
 var PC4_CFG_PROFILE_ORDER = ["daily", "focus", "fun", "silent"];
 
 /* V2 冻结身份键正则（主进程 08-companion-config 同款）与 HH:MM。 */
-var PC4_CFG_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+var PC4_CFG_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 var PC4_CFG_HM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 function pc4CfgPetKeyValid(key) {
   return typeof key === "string" && PC4_CFG_PET_KEY_RE.test(key);

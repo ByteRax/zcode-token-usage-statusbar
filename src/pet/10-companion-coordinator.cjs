@@ -234,6 +234,7 @@ function pc4CreateCoordinator(deps) {
   /* ---------- grant / ack ---------- */
 
   function denyGrant(reply, reason) {
+    try { FATAL.pc4Deny = String(reason + "@" + Math.floor(now())); } catch (eD) { }   // P8 诊断：末次 grant 拒因
     reply(pc4Rep({ ok: false, reason: reason }));
   }
 

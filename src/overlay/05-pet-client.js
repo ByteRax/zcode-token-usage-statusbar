@@ -553,8 +553,14 @@ var zuPetClient = (function () {
         st.pc4HandshakeOk = true;
         if (res.caps && typeof res.caps === "object") st.pc4Caps = res.caps;
         st.pc4BootGreetDone = res.bootGreetDone === true;
-        pc4Absorb(res);
-        if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        /* R1-2 根因链收口：state 回执不含视图——握手后跟一次 pc4Get 吸收 rendererView，
+         * 否则 pc4View() 恒 null、引擎 cfgView 全空（work/idle/care 门全哑）。 */
+        pc4Get(function (getRes) {
+          if (getRes && getRes.ok !== true) {
+            /* get 失败（corrupt 等）：视图保持空，runtime 仍激活（无配置=默认全哑，fail-closed）。 */
+          }
+          if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        });
         return;
       }
       /* protocol!==2（V1 主进程 / unknown action / unavailable）→ 停用态判定；protocol:2 的业务
@@ -565,13 +571,15 @@ var zuPetClient = (function () {
   }
   function pc4Get(done) {
     pc4Request("pet-lib-pc4-get", {}, function (res) {
-      if (res && res.ok === true) pc4Absorb(res);
+      /* 协调器回执字段是 doc（rendererView）；client 缓存键名是 view——适配吸收（R1-2 根因链：
+       * 此前 state/get 回执无 view 键 → pc4View() 恒 null → 引擎配置全空，work/idle/care 门全哑）。 */
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
       if (done) done(res);
     });
   }
   function pc4Patch(expectedRevision, patch, done) {
     pc4Request("pet-lib-pc4-patch", { expectedRevision: typeof expectedRevision === "number" ? expectedRevision : st.pc4Revision, patch: patch || {} }, function (res) {
-      if (res && res.ok === true) pc4Absorb(res);
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
       if (done) done(res);
     });
   }

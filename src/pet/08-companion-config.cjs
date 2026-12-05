@@ -16,7 +16,7 @@
 const PC4_SCHEMA_VERSION = 2;
 
 /* V2 冻结宠物身份键（schema propertyNames 同款正则；主进程与渲染端同款） */
-const PC4_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+const PC4_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 const PC4_HM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 function pc4PetKeyValid(key) {

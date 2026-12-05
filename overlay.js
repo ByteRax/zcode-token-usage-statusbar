@@ -21636,8 +21636,14 @@ var zuPetClient = (function () {
         st.pc4HandshakeOk = true;
         if (res.caps && typeof res.caps === "object") st.pc4Caps = res.caps;
         st.pc4BootGreetDone = res.bootGreetDone === true;
-        pc4Absorb(res);
-        if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        /* R1-2 根因链收口：state 回执不含视图——握手后跟一次 pc4Get 吸收 rendererView，
+         * 否则 pc4View() 恒 null、引擎 cfgView 全空（work/idle/care 门全哑）。 */
+        pc4Get(function (getRes) {
+          if (getRes && getRes.ok !== true) {
+            /* get 失败（corrupt 等）：视图保持空，runtime 仍激活（无配置=默认全哑，fail-closed）。 */
+          }
+          if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        });
         return;
       }
       /* protocol!==2（V1 主进程 / unknown action / unavailable）→ 停用态判定；protocol:2 的业务
@@ -21648,13 +21654,15 @@ var zuPetClient = (function () {
   }
   function pc4Get(done) {
     pc4Request("pet-lib-pc4-get", {}, function (res) {
-      if (res && res.ok === true) pc4Absorb(res);
+      /* 协调器回执字段是 doc（rendererView）；client 缓存键名是 view——适配吸收（R1-2 根因链：
+       * 此前 state/get 回执无 view 键 → pc4View() 恒 null → 引擎配置全空，work/idle/care 门全哑）。 */
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
       if (done) done(res);
     });
   }
   function pc4Patch(expectedRevision, patch, done) {
     pc4Request("pet-lib-pc4-patch", { expectedRevision: typeof expectedRevision === "number" ? expectedRevision : st.pc4Revision, patch: patch || {} }, function (res) {
-      if (res && res.ok === true) pc4Absorb(res);
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
       if (done) done(res);
     });
   }
@@ -22179,6 +22187,7 @@ var zuPetClient = (function () {
 
       // ---- 事件归约 ----
       function onTaskSnapshot(evt, t, cv, fx) {
+        try { FATAL.pc4Eng = String((evt && evt.sid || "?") + "|" + (evt && evt.phase || "?") + "@" + Math.floor(t)); } catch (eE0) { }
         var sid = typeof evt.sid === "string" ? evt.sid : "";
         if (!sid) return;
         var rec = s.tasks[sid];
@@ -22242,6 +22251,7 @@ var zuPetClient = (function () {
         }
         // 首个合格工作状态排一次窗；其后由 displayed ack 重采样（D2 §2 Work flavor）
         var w = zuPc4WorkWindow(cv.companion.workMode);
+        try { FATAL.pc4Arm = String("busy:" + (busyAfter ? 1 : 0) + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|aw:" + (s.work.awaiting ? 1 : 0) + "|w:" + (w ? w.join("-") : "0") + "|mode:" + (cv.companion.workMode || "?") + "@" + Math.floor(t)); } catch (eA0) { }
         if (busyAfter && s.work.nextAt === null && s.work.awaiting === null && w) {
           s.work.nextAt = t + sampleInt(w[0], w[1]);
         }
@@ -22685,15 +22695,16 @@ var zuPetClient = (function () {
         }
       }
       function evalWorkWindow(t, cv, fx) {
-        if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) return;
+        var dbg = function (why) { try { FATAL.pc4Work = why + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|mode:" + (cv.companion.workMode || "?") + "|ph:" + (primaryTask() ? primaryTask().phase : "-") + "|act:" + (pickActor(false, true) || "0") + "|dnd:" + (isDndNow(cv) ? 1 : 0) + "|night:" + (inNightNow() ? 1 : 0) + "|foc:" + (s.presence.focused ? 1 : 0) + "@" + Math.floor(t); } catch (eW) { } };
+        if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) { dbg("wait"); return; }
         var mode = cv.companion.workMode;
-        if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; return; }
-        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }   // R1-3：冻结夜窗
-        if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; return; }
+        if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; dbg("mode"); return; }
+        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; dbg("gate1"); return; }   // R1-3：冻结夜窗
+        if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; dbg("gate2"); return; }
         var rec = primaryTask();
-        if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; return; }   // 门禁不过丢弃（不补播）
+        if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; dbg("phase"); return; }   // 门禁不过丢弃（不补播）
         var actor = pickActor(false, true);
-        if (!actor) { s.work.nextAt = null; return; }
+        if (!actor) { s.work.nextAt = null; dbg("actor"); return; }
         if (!autoGapOk(t) || !lockOk("work", t)) return;   // 等 gap/锁过（deadline 保留，延后不重采样）
         var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
         fx.push(req);
@@ -23007,6 +23018,7 @@ var zuPetClient = (function () {
     }
     // speak-request → grant（greeting 已由主进程记账时引擎外直接不 grant：租约由核心 sweep 收口）
     function doSpeakRequest(e) {
+      try { FATAL.pc4Speak = String(e.kind + "@" + Math.floor(rt.now())); } catch (eS0) { }
       var kind = str(e.kind);
       var rid = e.meta && e.meta.requestId;
       if (!rt.client) return;
@@ -23072,7 +23084,8 @@ var zuPetClient = (function () {
 
     // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
     function onBridgeTaskSnapshot(d) {
-      if (evt && typeof evt.sid === "string" && evt.sid) { rt.lastSid = evt.sid; rt.lastTurnId = str(evt.turnId) || rt.lastTurnId; }
+      try { FATAL.pc4Snap = String((d && d.sid || "?") + "|" + (d && d.phase || "?") + "@" + Math.floor(rt.now())); } catch (eSn) { }
+      if (d && typeof d.sid === "string" && d.sid) { rt.lastSid = d.sid; rt.lastTurnId = str(d.turnId) || rt.lastTurnId; }
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
       var sid = str(d.sid);
@@ -23916,7 +23929,7 @@ var PC4_CFG_PROFILES = {
 var PC4_CFG_PROFILE_ORDER = ["daily", "focus", "fun", "silent"];
 
 /* V2 冻结身份键正则（主进程 08-companion-config 同款）与 HH:MM。 */
-var PC4_CFG_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012])|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+var PC4_CFG_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 var PC4_CFG_HM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 function pc4CfgPetKeyValid(key) {
   return typeof key === "string" && PC4_CFG_PET_KEY_RE.test(key);
@@ -61080,6 +61093,7 @@ function zuRcTopMenuKey(e) {
      * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
      * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
     var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    var pc4WasActive = false;   /* R1-2 激活沿：runtime 激活瞬间强制重喂一次名册 */
     /* R1-2：grant 身份计数（windowKey=实例键；focus/stage 代际在沿上递增，经 runtime 镜像主进程对账）。 */
     var pc4WinKey = "wk-" + pid;
     var pc4FocusGen = 1, pc4StageGen = 1;
@@ -61091,7 +61105,9 @@ function zuRcTopMenuKey(e) {
     }
     function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
-      var sid = pc4PaneReports(); if (!sid) return;
+      var sid = pc4PaneReports();
+      try { FATAL.pc4Feed = String((sid || "nosid") + "|" + (ZU_PC4_RUNTIME.phaseOfStats(stats) || "?") + "@" + Date.now()); } catch (eF0) { }
+      if (!sid) return;
       if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
       pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
       if (phase !== pc4LastPhase) {
@@ -61101,6 +61117,12 @@ function zuRcTopMenuKey(e) {
       var now = Date.now(), hidden = false, focused = true;
       if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
       pc4SenseAt = now;
+      /* 激活沿强制重喂名册：runtime 激活前的 roster 喂入被 ready 门丢弃，而桥侧签名已消费——
+       * 不重喂则引擎 roster 恒空、pickActor 恒 null（P8 真机定位：自动表现为哑的根因之一）。 */
+      var pc4ActiveNow = false;
+      try { pc4ActiveNow = ZU_PC4_RUNTIME.engineSnapshot().active === true; } catch (eAn) { }
+      if (pc4ActiveNow && !pc4WasActive) pc4RosterSig = "";
+      pc4WasActive = pc4ActiveNow;
       pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
       try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
       if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }

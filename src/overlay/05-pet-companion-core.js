@@ -374,6 +374,7 @@
 
       // ---- 事件归约 ----
       function onTaskSnapshot(evt, t, cv, fx) {
+        try { FATAL.pc4Eng = String((evt && evt.sid || "?") + "|" + (evt && evt.phase || "?") + "@" + Math.floor(t)); } catch (eE0) { }
         var sid = typeof evt.sid === "string" ? evt.sid : "";
         if (!sid) return;
         var rec = s.tasks[sid];
@@ -437,6 +438,7 @@
         }
         // 首个合格工作状态排一次窗；其后由 displayed ack 重采样（D2 §2 Work flavor）
         var w = zuPc4WorkWindow(cv.companion.workMode);
+        try { FATAL.pc4Arm = String("busy:" + (busyAfter ? 1 : 0) + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|aw:" + (s.work.awaiting ? 1 : 0) + "|w:" + (w ? w.join("-") : "0") + "|mode:" + (cv.companion.workMode || "?") + "@" + Math.floor(t)); } catch (eA0) { }
         if (busyAfter && s.work.nextAt === null && s.work.awaiting === null && w) {
           s.work.nextAt = t + sampleInt(w[0], w[1]);
         }
@@ -880,15 +882,16 @@
         }
       }
       function evalWorkWindow(t, cv, fx) {
-        if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) return;
+        var dbg = function (why) { try { FATAL.pc4Work = why + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|mode:" + (cv.companion.workMode || "?") + "|ph:" + (primaryTask() ? primaryTask().phase : "-") + "|act:" + (pickActor(false, true) || "0") + "|dnd:" + (isDndNow(cv) ? 1 : 0) + "|night:" + (inNightNow() ? 1 : 0) + "|foc:" + (s.presence.focused ? 1 : 0) + "@" + Math.floor(t); } catch (eW) { } };
+        if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) { dbg("wait"); return; }
         var mode = cv.companion.workMode;
-        if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; return; }
-        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }   // R1-3：冻结夜窗
-        if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; return; }
+        if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; dbg("mode"); return; }
+        if (s.paused || isDndNow(cv) || inNightNow() || s.presence.composing || s.presence.modal) { s.work.nextAt = null; dbg("gate1"); return; }   // R1-3：冻结夜窗
+        if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; dbg("gate2"); return; }
         var rec = primaryTask();
-        if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; return; }   // 门禁不过丢弃（不补播）
+        if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; dbg("phase"); return; }   // 门禁不过丢弃（不补播）
         var actor = pickActor(false, true);
-        if (!actor) { s.work.nextAt = null; return; }
+        if (!actor) { s.work.nextAt = null; dbg("actor"); return; }
         if (!autoGapOk(t) || !lockOk("work", t)) return;   // 等 gap/锁过（deadline 保留，延后不重采样）
         var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
         fx.push(req);

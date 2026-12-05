@@ -122,6 +122,7 @@
     }
     // speak-request → grant（greeting 已由主进程记账时引擎外直接不 grant：租约由核心 sweep 收口）
     function doSpeakRequest(e) {
+      try { FATAL.pc4Speak = String(e.kind + "@" + Math.floor(rt.now())); } catch (eS0) { }
       var kind = str(e.kind);
       var rid = e.meta && e.meta.requestId;
       if (!rt.client) return;
@@ -187,7 +188,8 @@
 
     // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
     function onBridgeTaskSnapshot(d) {
-      if (evt && typeof evt.sid === "string" && evt.sid) { rt.lastSid = evt.sid; rt.lastTurnId = str(evt.turnId) || rt.lastTurnId; }
+      try { FATAL.pc4Snap = String((d && d.sid || "?") + "|" + (d && d.phase || "?") + "@" + Math.floor(rt.now())); } catch (eSn) { }
+      if (d && typeof d.sid === "string" && d.sid) { rt.lastSid = d.sid; rt.lastTurnId = str(d.turnId) || rt.lastTurnId; }
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
       var sid = str(d.sid);

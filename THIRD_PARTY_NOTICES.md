@@ -206,10 +206,10 @@ Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [
 
 ## PC2005-cloud/dsh-pet（智能伙伴 3.0 的纯逻辑与交互概念参考，MIT）
 
-「智能伙伴 3.0」（`specs/smart-pet-*.md`）在 2026-12-03 参考了用户本地只读副本中的 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（来源提交 `bea9f734`，MIT）：
+「智能伙伴」（现智能伙伴 PC4，契约见 `specs/pc4-*.md` 与 [.zcode/rules/smart-pet.md](.zcode/rules/smart-pet.md)）在 2026-12-03 参考了用户本地只读副本中的 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（来源提交 `bea9f734`，MIT）：
 
-- 统一物理（`src/overlay/05-pet-physics-core.js`，规格 specs/smart-pet-physics.md）：弹簧跟随、甩抛、弹弓、伙伴碰撞与挤压缩放的**概念与量纲**；
-- 行为状态机（`src/overlay/05-pet-behavior-core.js`，规格 specs/smart-pet-behavior.md）与环境/聊天服务的同意门与预算思路（`src/pet/12-env-service.cjs`、`src/pet/13-chat-service.cjs`，规格 specs/smart-pet-env-chat.md）：纯逻辑基线。
+- 统一物理（`src/overlay/05-pet-physics-core.js`）：弹簧跟随、甩抛、弹弓、伙伴碰撞与挤压缩放的**概念与量纲**；
+- 行为状态机（PC4 起为 `src/overlay/05-pet-companion-core.js`，V1 时代的行为分片已重建）与环境/聊天服务的同意门与预算思路（`src/pet/12-env-service.cjs`、`src/pet/13-chat-service.cjs`）：纯逻辑基线。
 
 上述内容在本项目中均为独立编写的代码，不是上游源码的拷贝；物理参数按本项目舞台实测量纲重新标定。**未移植、也未随本项目分发**：该项目的任何 WebM、音频与品牌美术素材、独立桌宠窗口与第二套 Electron 进程链、明文 HTTP 定位与第三方接口首选等做法。上游许可文本（MIT）：
 

@@ -1176,6 +1176,7 @@
      * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
      * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
     var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    var pc4WasActive = false;   /* R1-2 激活沿：runtime 激活瞬间强制重喂一次名册 */
     /* R1-2：grant 身份计数（windowKey=实例键；focus/stage 代际在沿上递增，经 runtime 镜像主进程对账）。 */
     var pc4WinKey = "wk-" + pid;
     var pc4FocusGen = 1, pc4StageGen = 1;
@@ -1187,7 +1188,9 @@
     }
     function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
-      var sid = pc4PaneReports(); if (!sid) return;
+      var sid = pc4PaneReports();
+      try { FATAL.pc4Feed = String((sid || "nosid") + "|" + (ZU_PC4_RUNTIME.phaseOfStats(stats) || "?") + "@" + Date.now()); } catch (eF0) { }
+      if (!sid) return;
       if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
       pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
       if (phase !== pc4LastPhase) {
@@ -1197,6 +1200,12 @@
       var now = Date.now(), hidden = false, focused = true;
       if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
       pc4SenseAt = now;
+      /* 激活沿强制重喂名册：runtime 激活前的 roster 喂入被 ready 门丢弃，而桥侧签名已消费——
+       * 不重喂则引擎 roster 恒空、pickActor 恒 null（P8 真机定位：自动表现为哑的根因之一）。 */
+      var pc4ActiveNow = false;
+      try { pc4ActiveNow = ZU_PC4_RUNTIME.engineSnapshot().active === true; } catch (eAn) { }
+      if (pc4ActiveNow && !pc4WasActive) pc4RosterSig = "";
+      pc4WasActive = pc4ActiveNow;
       pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
       try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
       if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
