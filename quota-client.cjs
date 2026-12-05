@@ -2688,7 +2688,7 @@ function normalizeAutoResetCfg(raw) {
     (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < lo || v > hi);
   /* v621：五键下限统一为 1（「卡到期少于」原 0=不限 的语义随用户拍板移除）。存量配置里的 0 属阈值损坏，
    * 走 fail-closed 暂停并在状态行提示——绝不静默钳成 1 分钟（那会让卡只剩 <1 分钟才触发、功能悄悄失灵）。 */
-  if (bad(raw.min_used_percent, 10, 100) || bad(raw.min_reset_remain_min, 1, 300) ||
+  if (bad(raw.min_used_percent, 1, 100) || bad(raw.min_reset_remain_min, 1, 300) ||
       bad(raw.max_card_expire_min, 1, 43200)) {
     out.thresholdsValid = false;
     out.configError = "threshold invalid";
@@ -2701,7 +2701,7 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "dry_run removed";
   }
-  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 10, 100, 98);
+  out.minUsedPercent = clampAutoInt(raw.min_used_percent, 1, 100, 98);
   out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 120);
   out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 120);
   out.cooldownMin = clampAutoInt(raw.cooldown_min, 1, 300, 10);

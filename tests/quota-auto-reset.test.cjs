@@ -58,7 +58,13 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   const floor10 = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 10 });   // v617 下限 50 放宽到 10
   assert.equal(floor10.thresholdsValid, true);
   assert.equal(floor10.minUsedPercent, 10);
-  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // 阈值损坏 fail-closed（7 低于新下限 10 仍拒绝）
+  const seven = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 });   // v628：下限 10 改 1，7 合法
+  assert.equal(seven.thresholdsValid, true);
+  assert.equal(seven.minUsedPercent, 7, "合法值原样保留（不钳位）");
+  const onePct = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 1 });   // v628：1 是合法下限
+  assert.equal(onePct.thresholdsValid, true);
+  assert.equal(onePct.minUsedPercent, 1);
+  const broken = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 0 });   // 阈值损坏 fail-closed（0 低于下限 1，绝不静默钳成 1%）
   assert.equal(broken.thresholdsValid, false);
   assert.ok(broken.configError);
   const nonObj = Q.normalizeAutoResetCfg("junk");
@@ -71,7 +77,7 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: false }).configError, "");
   assert.equal(Q.normalizeAutoResetCfg({ enabled: false, dry_run: true }).configError, "", "开关关着不判（拨开那一刻才拦）");
   assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: "yes" }).configError, "", "仅 === true（与 enabled 同款严格）");
-  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 7 }).configError, "threshold invalid");
+  assert.equal(Q.normalizeAutoResetCfg({ enabled: true, dry_run: true, min_used_percent: 0 }).configError, "threshold invalid");
   // 暂停期间不提频（thresholdsValid=false 是提频函数的同一道门）
   assert.equal(Q.autoHighWaterPollMs(legacyDry, T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false), 0, "dry_run 暂停期间不提频");
   assert.ok(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 98, [{ expireAt: T0 + 60 * 60 * 1000 }], false, false) > 0, "CONTROL: 同条件去掉 dry_run 才提频");
@@ -143,7 +149,7 @@ test("auto-reset evaluate: gates, cred source, staleness, cooldowns, frozen/busy
   const used = fire(evalInput({ reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true,
     cards: [{ expireAt: T0 + 90 * 60000 }], lastUsedAt: T0 - 60000 } }));   // 服务端 1 分钟前刚核销：冷却内
   assert.equal(used.reason, "cooldown");
-  assert.equal(fire(evalInput({ cfg: Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 7 }) })).reason, "config_error");
+  assert.equal(fire(evalInput({ cfg: Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 0 }) })).reason, "config_error");
 });
 
 /* ---------- 纯函数：失败分级 / 提频 / lastUsedAt 解析 ---------- */
