@@ -94,6 +94,8 @@
 - `generation` 是模块代际（`applyConfig` 等配置应用时递增的那一个）；消费方只用于判断状态新旧，
   不与选举代际比较。
 - **关闭模块时也写一次**（面板才能显示「已关闭」而不是「扩展未运行」）。
+- **Zero-Patch 模式（运行目录里没有 `inject-main.cjs`，状态条桥不在位）不写状态文件**：没有面板要看它，
+  运行目录在激活后必须只有目录本身（`tests/extension-zero-patch.test.cjs` 守着这条零足迹契约）。
 - 写失败静默：只记诊断计数，不拖累扩展主流程。
 
 ### 2.4 凭据文件 `<扩展数据目录>/market/credential.json`
@@ -106,9 +108,14 @@
 
 ### 2.5 扩展侧消费
 
-行情扩展监听运行目录，`market-config.json` 变化即重读并 `applyConfig`；监听方式沿用 `ext-open-request.json`
-的既有模式（`fs.watch(目录)` + 10 秒轮询兜底，Windows 漏事件靠轮询追平）。本进程写入（视图设置页）仍
-即时生效，不等文件事件。
+行情扩展监听运行目录，`market-config.json` 变化即重读并 `applyConfig`；Windows 漏事件靠 10 秒轮询追平。
+本进程写入（视图设置页）仍即时生效，不等文件事件。
+
+- **复用扩展宿主既有的那一套**：经 `extension-main.cjs` 激活时，不另建 `fs.watch` 与周期定时器，而是订阅
+  扩展宿主为 `ext-open-request.json` 已建的运行目录监听与 10 秒轮询（`onRuntimeDirEvent`）。扩展宿主全程
+  **只有一个周期定时器、一个目录监听**——`tests/extension-phase1.test.cjs` 守着这条，行情设置不得把它变成两个。
+- **单独创建挂载时才自建一套作为回退**（`createMarketMount(ctx, { runtimeDir })`，测试与跨层用例用这种直起方式）。
+- **桥不在位时不监听、不轮询**（与上一节的状态文件同一判定：运行目录里有没有 `inject-main.cjs`）。
 
 ## 3. 主进程桥（`inject-main.cjs`）
 
