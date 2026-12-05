@@ -9,7 +9,10 @@ const { readOverlaySource, sliceOverlay, getNamedSlice, readOverlayPart } = requ
 const source = readOverlaySource();
 // v350：html() 引用 00 分片模块级助手（zuBarSortItems/ZU_BAR_KEYS/ZU_BAR_TITLES），
 // VM 切片须前置拼入定义区，否则 ReferenceError（62 例回归根因的统一修法）
+// v642（#720）：statExtGroups 的「累计请求耗时」行改经 secLong（定义在 fmtStart 之前的区段，不在下面两段切片里），
+// 一并拼入，否则 html() 抛 ReferenceError: secLong is not defined（每日巡检 WDA-111）
 const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrderHelpers') +
+  sliceOverlay('    function secLong(ms) {', '    /* 超限判定：') +
   sliceOverlay('    function fmtStart(', '    function ioc(') +
   sliceOverlay('    function ttEsc(', '    function stubFor(');
 const bandHelpers = getNamedSlice('tpsBandsTable');

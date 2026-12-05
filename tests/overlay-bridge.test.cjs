@@ -284,9 +284,12 @@ function turnRequests(h) {
 /* ⚙ 面板关闭态不在文档（specs/settings-center-v2.md §4）：change 委托挂在面板上，先经统一打开入口把面板挂回 body 再派发。
  * 本夹具的 querySelector 对未建树的子节点惰性返回合成节点（_lazy），状态条的宿主与齿轮都在这类合成节点下、不在
  * children 树里——沿 children 与 _lazy 两条边递归找齿轮，再调它挂的 __zuOpenSettings（齿轮 click 处理器转调的同一函数；
- * toggle:false 恒为「打开」）。面板在本夹具里不带 class 名，按它独有的 change 委托认领；已打开则直接复用（幂等）。 */
+ * toggle:false 恒为「打开」）。面板在本夹具里不带 class 名，按它的 change 委托认领；已打开则直接复用（幂等）。
+ * v642（#720）起提示框也挂了 change 委托（图表「更多指标」下拉）且排在 body 子节点更前：按「change 委托里含
+ * 设置项分支」认领，否则 KMB / 万亿开关的 change 会被派发到提示框、开关根本没切换（每日巡检 WDA-112）。 */
 function openSettingsViaGear(h) {
-  const opened = () => h.body.children.find(el => el.listeners && el.listeners.has('change'));
+  const opened = () => h.body.children.find(el => el.listeners && el.listeners.has('change') &&
+    el.listeners.get('change').some(fn => String(fn).includes('zu-force-kmb')));
   if (opened()) return opened();
   const seen = new Set();
   let gear = null;
