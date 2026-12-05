@@ -773,6 +773,9 @@
       handle.off = off;
       bridge.handle = handle;
       bridge.rebinds = (bridge.rebinds || 0) + 1;   // 诊断：本 pane 实例绑定/重绑次数
+      if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+        ZUsageEventReducerWire.ensure(store);   // S05：每 store 一条事件 wire（幂等），opt-in 消费见 liveRateFor
+      }
       updateLive();   // subscribeStore 首次同步回调已 ingest 初始快照，这里补挂实时段
     }
     if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
@@ -847,6 +850,16 @@
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
+      /* RaxBox S05（specs/raxbox-foundation.md §3.4）：zusage3.evSpeed opt-in 时，生成中
+       * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器
+       * 无此轮实时速率（未 opt-in/未流式/终态）时 evRate 为 null，stats 逐字节走 legacy
+       * tracker 直读路径——legacy 语义零改动，消费切换只发生在 opt-in 用户的真实格面上。 */
+      if (stats && !stats.complete && typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+        var evRate = ZUsageEventReducerWire.liveRateFor(bridge.turnId);
+        if (evRate != null) {
+          stats = Object.assign({}, stats, { characterRate: evRate });
+        }
+      }
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
        * 快照，只供格面，specs/speed-chip-stable-slot.md） */

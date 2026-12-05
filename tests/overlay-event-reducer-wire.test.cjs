@@ -1,0 +1,220 @@
+/* RaxBox Foundation Phase II S05：事件归约器生产接线契约（specs/raxbox-foundation.md §3.4）。
+ * E11 生产证明（真实链路）：真实 store 快照流 → 真实 turn-stats tracker（旁路 tap）→
+ * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片 opt-in 覆盖同款）。
+ * 锁定：opt-in 关闭时零挂载（消费走 legacy 逐字节）、开启时消费读归约器（绕开=本测试红）、
+ * epoch 换代清态、终态后速率消失、wire 幂等 + detachAll 释放、wire 为旁路（不改变
+ * tracker 输入输出）。全部同步派生（裸订阅，无定时器）；localStorage 桩注入 opt-in。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const TURN_STATS = require('../turn-stats.js');
+require('../src/overlay/05-event-reducer-core.js');
+require('../src/overlay/05-event-reducer-wire.js');
+// 测试环境桥接：overlay 注入页里 turn-stats 的 UMD 走 globalThis 分支；Node 下
+// UMD 走 module.exports，wire 按页面形态读 globalThis，此处显式镜像。
+globalThis.ZUsageTurnStats = TURN_STATS;
+const Wire = globalThis.ZUsageEventReducerWire;
+
+function makeStore(frames) {
+  const subs = new Set();
+  let i = 0;
+  return {
+    // 宿主 store 的 state 形态：{ snapshot }（wire 读 st.snapshot）
+    getState() { return { snapshot: frames[Math.min(i, frames.length - 1)] }; },
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    notify() { for (const fn of subs) fn(); },            // 重派当前帧
+    push() { if (i < frames.length - 1) i++; for (const fn of subs) fn(); },
+  };
+}
+function frame(seq, rows, logEpoch = 'e1') {
+  return { seq, sessionId: 's', logEpoch, rows: { window: rows } };
+}
+function header(state = 'running') {
+  return { rowId: 1, turnId: 't', kind: 'turnHeader', state };
+}
+function text(value, rowId = 2) {
+  return { rowId, turnId: 't', kind: 'assistantText', text: value };
+}
+function setOptIn(on) {
+  globalThis.localStorage = {
+    getItem: (k) => (k === 'zusage3' ? JSON.stringify({ evSpeed: on }) : null),
+  };
+}
+
+/* 08 分片 opt-in 覆盖表达式同款（消费侧镜像，供 E11 断言） */
+function consumerRate(trackerStats, charsPerToken) {
+  if (trackerStats && !trackerStats.complete &&
+      typeof globalThis.ZUsageEventReducerWire !== 'undefined' && globalThis.ZUsageEventReducerWire) {
+    const evRate = globalThis.ZUsageEventReducerWire.liveRateFor('t');
+    if (evRate != null) return { rate: evRate / (charsPerToken || 2), source: 'reducer' };
+  }
+  if (trackerStats && trackerStats.characterRate != null) {
+    return { rate: trackerStats.characterRate / (charsPerToken || 2), source: 'legacy' };
+  }
+  return { rate: null, source: 'legacy' };
+}
+
+test('E11-static: 08 分片真实接线静态钉（覆盖块与 ensure 挂载在场，防静默移除）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'overlay', '08-instance-bridge-and-subrate.js'), 'utf8');
+  assert.match(src, /ZUsageEventReducerWire\.ensure\(store\)/,
+    '08 绑定 store 后必须挂 wire（删除即红）');
+  assert.match(src, /ZUsageEventReducerWire\.liveRateFor\(bridge\.turnId\)/,
+    '08 主 chip 消费点必须读归约器（删除即红）');
+  assert.match(src, /characterRate: evRate/,
+    'opt-in 覆盖必须落到 characterRate（删除即红）');
+});
+
+test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（opt-in）', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const store = makeStore([
+    frame(1, [header(), text('abcd')]),
+    frame(2, [header(), text('abcd'), text('efghij', 3)]),
+  ]);
+  const tracker = TURN_STATS.createTracker({ now: () => 1000 });
+  tracker.ingest(store.getState().snapshot, true);
+  const record = Wire.ensure(store);
+  assert.ok(record != null, 'opt-in 下 wire 挂载成功');
+  store.notify();   // 帧 1（4 字符）
+  store.push();     // 帧 2（+6 字符，派生 delta 后跨度 ≥200ms 由 reducer 时钟判）
+  // 受控时钟：Date.now 每读推进 300ms（finally 还原）——两帧派生样本跨度 ≥200ms，
+  // 归约器必须给出实时速率（R1-A：原断言 live==null||live>0 是恒真式，已修）
+  const origNow = Date.now;
+  let clock = 0;
+  Date.now = () => (clock += 300);
+  let live, consumed;
+  try {
+    Wire.detachAll();   // 丢弃真实时钟 wire：受控时钟下从零建第二条（样本窗自洽）
+    const store2 = makeStore([
+      frame(1, [header(), text('abcd')]),
+      frame(2, [header(), text('abcd'), text('efghij', 3)]),
+    ]);
+    const record2 = Wire.ensure(store2);
+    store2.notify();
+    store2.push();
+    live = record2.liveRateFor('t');
+    consumed = consumerRate(tracker.get('t'), 2);
+  } finally {
+    Date.now = origNow;
+    Wire.detachAll();
+  }
+  assert.ok(live != null && live > 0, '受控时钟下归约器必须给出实时速率');
+  assert.equal(consumed.source, 'reducer', 'opt-in 消费读归约器（E11 真实功能状态）');
+  assert.ok(Math.abs(consumed.rate - live / 2) < 1e-9);
+});
+
+test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy → 本测试红）', () => {
+  setOptIn(true);
+  // 直连归约器构造 200ms+ 跨度的实时速率（受控时钟推进 ≥200ms），验证消费表达式真读归约器
+  let clock = 0;
+  const RD = globalThis.ZUsageEventReducer.createReducer({ now: () => (clock += 300) });
+  RD.ingest({ schema_version: '1.0', kind: 'stream.epoch', eventId: 'ep',
+              streamId: '*', epoch: 'e1' });
+  try {
+    RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
+                eventId: 'd1', streamId: 't', epoch: 'e1', sequence: 1,
+                metadata: { charsDelta: 100 } });
+    RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
+                eventId: 'd2', streamId: 't', epoch: 'e1', sequence: 2,
+                metadata: { charsDelta: 50 } });
+    const live = RD.getLiveRate('t');
+    assert.ok(live != null && live.rate > 0, '受控时钟下速率窗达成（跨度 300ms）');
+    // 消费表达式（08 同款）在归约器有速率时必须 source=reducer
+    const saved = globalThis.ZUsageEventReducerWire.liveRateFor;
+    globalThis.ZUsageEventReducerWire.liveRateFor = () => live.rate;
+    const consumed = consumerRate({ complete: false, characterRate: 999 }, 2);
+    globalThis.ZUsageEventReducerWire.liveRateFor = saved;
+    assert.equal(consumed.source, 'reducer', '归约器速率优先于 tracker 直读');
+    assert.ok(Math.abs(consumed.rate - live.rate / 2) < 1e-9);
+    // bypass 形态：liveRateFor 被旁路成 null → 退 legacy（测试对绕开必红的机制）
+    globalThis.ZUsageEventReducerWire.liveRateFor = () => null;
+    const bypassed = consumerRate({ complete: false, characterRate: 999 }, 2);
+    assert.equal(bypassed.source, 'legacy');
+  } finally {
+    // Date.now 未被改动（受控时钟在 reducer 注入），无需恢复
+  }
+});
+
+test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
+  setOptIn(false);
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.equal(Wire.ensure(store), null, '未 opt-in：wire 零挂载（F06 零额外成本）');
+  const tracker = TURN_STATS.createTracker({ now: () => 1000 });
+  tracker.ingest(store.getState().snapshot, true);
+  const consumed = consumerRate(tracker.get('t'), 2);
+  assert.equal(consumed.source, 'legacy');
+  Wire.detachAll();
+});
+
+test('E13: epoch 换代（宿主 logEpoch 变化）→ 归约器清态，旧流速率消失', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const rows = [header(), text('abcdef')];
+  const store = makeStore([frame(1, rows, 'e1'), frame(2, rows, 'e2')]);
+  const record = Wire.ensure(store);
+  store.notify();            // e1：首帧派生
+  store.push();              // e2：换代
+  const st = record.reducer.stats();
+  assert.equal(st.epoch, 'e2', 'wire 以宿主 logEpoch 激活 epoch');
+  assert.equal(st.epochSwitches, 2, 'e1 激活 + e2 换代各计一次');
+  assert.equal(record.reducer.getLiveRate('t'), null, '换代清态');
+  Wire.detachAll();
+});
+
+test('E13: 终态粘滞传导（complete 帧 → terminal 事件 → 速率消失）', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const store = makeStore([
+    frame(1, [header('running'), text('abcdef')]),
+    frame(2, [header('completedSuccess'), text('abcdef')]),
+  ]);
+  const record = Wire.ensure(store);
+  store.notify();
+  const mid = record.reducer.getTurnState('t');
+  assert.equal(mid.terminal, null);
+  store.push();
+  assert.equal(record.reducer.getTurnState('t').terminal, 'complete');
+  assert.equal(record.reducer.getLiveRate('t'), null, '终态后无实时速率');
+  Wire.detachAll();
+});
+
+test('E15: wire 幂等（每 store 一条）且 detachAll 释放（后续帧不再喂归约器）', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('a')]), frame(2, [header(), text('ab')])]);
+  const first = Wire.ensure(store);
+  const second = Wire.ensure(store);
+  assert.ok(first != null && second == null, '同 store 二次 ensure 幂等返回 null');
+  assert.equal(Wire.stats().length, 1);
+  store.notify();
+  const accepted = first.reducer.stats().accepted;
+  assert.ok(accepted >= 1, 'notify 后 wire 真实派生事件（防夹具空转假绿）');
+  Wire.detachAll();
+  assert.equal(Wire.stats().length, 0);
+  store.push();
+  assert.equal(first.reducer.stats().accepted, accepted, 'detach 后订阅已释放');
+});
+
+test('E16: wire 是旁路——同帧下 legacy tracker 输出与有 wire 时逐字节一致', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const frames = [frame(1, [header(), text('abcdef')]),
+                  frame(2, [header(), text('abcdef'), text('gh', 3)])];
+  const base = TURN_STATS.createTracker({ now: () => 1000 });
+  for (const f of frames) base.ingest(f, true);
+  const store = makeStore(frames);
+  const withWire = TURN_STATS.createTracker({ now: () => 1000 });
+  withWire.ingest(store.getState().snapshot, true);
+  Wire.ensure(store);
+  store.push();   // wire 派生自身 tapTracker；withWire 由测试直接 ingest 同帧
+  withWire.ingest(frames[1], true);
+  const a = base.get('t');
+  const b = withWire.get('t');
+  assert.equal(a.totalCharacters, b.totalCharacters);
+  assert.equal(a.characterRate, b.characterRate, 'wire 不改变 tracker 输入输出（旁路）');
+  assert.equal(a.complete, b.complete);
+  Wire.detachAll();
+});
