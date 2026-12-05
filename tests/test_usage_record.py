@@ -71,7 +71,7 @@ def row(rid="req-1", window=10_000, output=100, ttft=1):
             "time_to_first_token_ms": ttft,
             "input_tokens": 10, "output_tokens": output, "reasoning_tokens": 0,
             "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
-            "computed_total_tokens": output + 10, "tool_call_count": 0,
+            "computed_total_tokens": (output or 0) + 10, "tool_call_count": 0,
             "retry_count": 0, "context_exceeded": 0}
 
 
@@ -108,7 +108,7 @@ class QualityInvariantTests(unittest.TestCase):
     def test_identity_and_tps(self):
         rec = zusage.usage_record_v1(row(rid="req-9", window=1_000, output=100),
                                      "zcode", 1)
-        self.assertEqual(rec["identity"]["record_key"], "zc:req-9")
+        self.assertEqual(rec["identity"]["record_key"], "zcode:req-9")
         self.assertEqual(rec["schema_version"], "1")
         self.assertAlmostEqual(rec["metrics"]["output_tps"]["value"], 100.0)
 
@@ -128,6 +128,18 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(s["rated_requests"], 2)
         self.assertTrue(s["coverage"]["rated"])
         self.assertEqual(s["coverage"]["duplicates"], 0)
+
+    def test_zero_or_missing_output_is_unrated(self):
+        # S04 R1 MAJOR 修复锁：rated 集合要求 output>0（与 legacy noOutput 规则一致）
+        zero = zusage.usage_record_v1(row(rid="z0", output=0), "zcode", 1)
+        self.assertFalse(zero["rate_sample"]["eligible"])
+        self.assertIsNone(zero["metrics"]["output_tps"]["value"])
+        missing = zusage.usage_record_v1(row(rid="z1", output=None), "zcode", 1)
+        self.assertFalse(missing["rate_sample"]["eligible"])
+        legacy_zero = usage_stats.aggregate_requests(
+            [usage_stats.request_stats(row(rid="z0", output=0), frozenset())])
+        self.assertEqual(legacy_zero["tokPerSec"], None,
+                         "legacy 同类行 unrated，两口径一致")
 
     def test_unavailable_not_counted_as_zero(self):
         wb = zusage.usage_record_v1({"session_id": "s", "updated_at": 1,
@@ -231,8 +243,8 @@ class SummaryCliTests(unittest.TestCase):
             ["output_total"], 1, "夹具前置：缺失 output 必须先被如实分层")
         original = zusage.usage_record_v1
 
-        def poisoned(row_dict, host_id, observed_at_ms=None):
-            rec = original(row_dict, host_id, observed_at_ms)
+        def poisoned(row_dict, host_id, observed_at_ms=None, covers=frozenset()):
+            rec = original(row_dict, host_id, observed_at_ms, covers)
             for metric in rec["metrics"].values():
                 if metric["value"] is None:
                     metric["value"] = 0   # 模拟「unavailable 造 0」旧病
@@ -260,6 +272,25 @@ class SummaryCliTests(unittest.TestCase):
              NOW - 20_000, 10_000, 1_000, 10, None, 0, 0, 0, 10, 0, 0, 0))
         con.commit()
         con.close()
+
+    def test_mutation_window_threshold_breaks_real_entry(self):
+        # 断路变异（规格 §3.3 三件套之三）：破坏窗口半开界判定 → 真实 CLI 链的
+        # summary 必须改变（rated 归零 / aggregate_tps 变 None）
+        baseline = io.StringIO()
+        with redirect_stdout(baseline):
+            zusage.main(["usage-v1", "--summary"])
+        self.addCleanup(zusage.set_host, None)
+        base = json.loads(baseline.getvalue())["summary"]
+        self.assertTrue(base["coverage"]["rated"], "夹具前置：基线应有 rated 样本")
+        patch = mock.patch.object(zusage, "_RECORD_MIN_GEN_MS", 10 ** 9)
+        patch.start()
+        self.addCleanup(patch.stop)
+        mutated = io.StringIO()
+        with redirect_stdout(mutated):
+            zusage.main(["usage-v1", "--summary"])
+        mut = json.loads(mutated.getvalue())["summary"]
+        self.assertNotEqual(base, mut)
+        self.assertFalse(mut["coverage"]["rated"])
 
 
 if __name__ == "__main__":

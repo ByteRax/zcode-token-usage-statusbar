@@ -267,16 +267,18 @@ UsageRecord v1（纯逻辑层，无宿主依赖）：
 
 - `USAGE_RECORD_VERSION = "1"`；`usage_record_v1(row, host_id, observed_at_ms=None)`
   把 adapter 行（`ReadSession.get_usage` 的行 dict）投影为 v1 记录：
-  - `identity`：`record_key`（host_id + 稳定源键：zcode=`model_usage.id`、
+  - `identity`：`record_key`（`<host_id>:<稳定源键>`：zcode=`model_usage.id`、
     wb=`session_id@updated_at` 派生 opaque，不泄漏路径）、`data_host_id`、
     `session_id`/`turn_id`（wb 会话行 turn 维度 unavailable）；
   - `metrics`（每项 `{value, quality, source, method, observed_at_ms, stale}`）：
     zcode 行 input/output/cache_read/cache_write/reasoning=reported（源列缺失/None →
     value=null + `unavailable`，绝不造 0）；`generation_window_ms`=derived
-    （raw duration）+ `window_eligible`（按 `MIN_GEN_MS ≤ window < MAX_GEN_MS`
-    半开界判定，越界如实标 flag，阈值常量与 usage_stats 同源）；`ttft_ms` reported
-    （>0 才有效）；`output_tps`=derived（仅 eligible 窗口，`rate_sample` 携带
-    eligible tokens/ms）；wb 会话行 input/output 分项、窗口、ttft、tps 一律
+    （**经 usage_stats.row_gen_ms 单点实现**——zusage `_row_gen_ms` 内委，covers 规则
+    由 adapter 层经 `_provider_first_token_cover_rules(con)` 传入；可选伴随缺席时用
+    zusage 内联兜底，不再退 raw duration）；rated 资格=窗口落 `MIN_GEN_MS ≤ w <
+    MAX_GEN_MS` 半开界 **且 output>0**（与 legacy request_stats 的 noOutput 规则
+    一致），承载于 `rate_sample.eligible`；`ttft_ms` reported（>0 才有效）；
+    `output_tps`=derived（仅 eligible 样本，`rate_sample` 携带 eligible tokens/ms）；wb 会话行 input/output 分项、窗口、ttft、tps 一律
     `unavailable`（value=null）——wb 逐请求分项在正文 JSONL（S06 接线），
     本阶段绝不以会话聚合冒充请求分项；
   - quality 不变式：`unavailable ⇒ value=null`；其余 quality ⇒ 非负有限数

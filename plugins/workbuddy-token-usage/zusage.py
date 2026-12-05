@@ -888,12 +888,21 @@ def usage_v1_query(context, query=None):
     rows/records/coverage/query）；summary 由 usage-v1 --summary 消费（U07）。"""
     caps = adapter_capabilities(context.data_host_id)
     session = open_context(context)
+    covers = frozenset()
     try:
+        # covers 规则与 legacy 生产路径同源（_provider_first_token_cover_rules，
+        # 严格连接上计算；可选伴随缺席/规则查询失败 → 空集=无 provider 覆盖）——
+        # 思考/Claude 行窗口与 legacy 评分一致（S04 R1 MAJOR 修复）
+        if _query_first_token_cover_rules is not None:
+            try:
+                covers = _provider_first_token_cover_rules(session._con)
+            except sqlite3.Error:
+                covers = frozenset()
         page = session.get_usage(query)
     finally:
         session.close()
     observed = int(time.time() * 1000)
-    records = [usage_record_v1(row, context.data_host_id, observed)
+    records = [usage_record_v1(row, context.data_host_id, observed, covers)
                for row in page["rows"]]
     return {"ok": True, "host": context.data_host_id,
             "capability": {"data_read": caps["data_read"], "reason": caps["reason"]},
@@ -908,11 +917,10 @@ def usage_v1_query(context, query=None):
 # 其余 ⇒ 非负有限）由投影自身 fail-closed 保证；legacy 出口零改动。
 
 USAGE_RECORD_VERSION = "1"
-# v1 评分窗口半开界：与 usage_stats 的 MIN_GEN_MS/MAX_GEN_MS 同值同语义
-# （S03 起经 usage_stats 单一实现共享；此处只做窗口 eligible 判定，不做 provider
-# 斜率细化——那仍是 legacy 评分路径的口径）。
-_RECORD_MIN_GEN_MS = 200
-_RECORD_MAX_GEN_MS = 3_600_000
+# v1 评分窗口半开界：直接复用 usage_stats 阈值别名（同模块已导入），单一事实源
+# 不复制字面量（S04 R1 审查修复）。
+_RECORD_MIN_GEN_MS = _TPS_MIN_GEN_MS
+_RECORD_MAX_GEN_MS = _TPS_MAX_GEN_MS
 
 
 def _v1_metric(value, quality, source, method, observed):
@@ -945,7 +953,8 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
     observed = int(observed_at_ms) if observed_at_ms is not None \
         else int(time.time() * 1000)
     if host_id == HOST_WORKBUDDY:
-        record_key = "wb:%s@%s" % (row.get("session_id"), row.get("updated_at"))
+        record_key = "%s:%s@%s" % (host_id, row.get("session_id"),
+                                   row.get("updated_at"))
         metrics = {
             "input_total": _v1_unavailable("session_usage", observed),
             "output_total": _v1_unavailable("session_usage", observed),
@@ -958,22 +967,21 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
         }
         rate_sample = {"output_tokens": None, "window_ms": None, "eligible": False}
     else:
-        record_key = "zc:%s" % row.get("id")
-        # 生成窗口与 legacy 评分同一实现（usage_stats.row_gen_ms；可选伴随缺席时
-        # 退回 raw duration 的 MIN/MAX 判定并降级 method——单文件部署仍可用）
-        if _shared_row_gen_ms is not None:
-            window = _shared_row_gen_ms(row, covers,
-                                        hides_reasoning_fn=_shared_hides_reasoning)
-            window_method = "row_gen_ms(first-token-covers-aware)"
-        else:
-            window = row.get("duration_ms")
-            window_method = "duration_ms-raw-fallback"
-        eligible = bool(isinstance(window, int) and not isinstance(window, bool)
-                        and _RECORD_MIN_GEN_MS <= window < _RECORD_MAX_GEN_MS)
+        record_key = "%s:%s" % (host_id, row.get("id"))
+        # 生成窗口与 legacy 评分同一实现单点：_row_gen_ms（内委 usage_stats.row_gen_ms，
+        # 可选伴随缺席时用 zusage 内联兜底——与 legacy 自有降级同款，不再退 raw duration）
+        window = _row_gen_ms(row, covers)
+        window_method = "row_gen_ms(first-token-covers-aware)"
         ttft = row.get("time_to_first_token_ms")
         output = row.get("output_tokens")
+        # rated 集合与 legacy request_stats 同口径：窗口有效落半开界 **且 output>0**
+        # （0/缺失输出=unrated，与 usage_stats noOutput 规则一致——S04 R1 双审 MAJOR）
+        eligible = bool(window is not None
+                        and _RECORD_MIN_GEN_MS <= window < _RECORD_MAX_GEN_MS
+                        and isinstance(output, (int, float))
+                        and not isinstance(output, bool) and output > 0)
         tps_value = None
-        if eligible and output is not None and window:
+        if eligible and window:
             tps_value = output * 1000.0 / window
         metrics = {
             "input_total": (_v1_unavailable("model_usage", observed)
@@ -1003,7 +1011,7 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
                                                      "model_usage",
                                                      window_method, observed)),
             "ttft_ms": (_v1_unavailable("model_usage", observed)
-                        if not ttft
+                        if not ttft or ttft <= 0
                         else _v1_metric(ttft, "reported", "model_usage",
                                         "time_to_first_token_ms", observed)),
             "output_tps": (_v1_unavailable("model_usage", observed)
