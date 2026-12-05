@@ -190,6 +190,7 @@
         locale: null, active: "overview", page: "main",   // main | settings | diagnostics
         snaps: {}, module: null, sources: null, colorMode: "cn",
         inflight: false, pendingNotify: false, seq: 0,
+        providerToggles: {},   // 数据源开关：已点出去、设置快照还没回来的 {id: 目标 enabled}
         quotesInstrument: CHIP_DEFAULT_INSTRUMENT, quotesRange: "1h",
         calRange: "today", calImportance: 0, calKeyword: "",
         newsExtra: [], newsCursor: null, newsHasMore: false, newsFilter: "",
@@ -574,6 +575,15 @@
             document.documentElement.dataset.colormode = S.colorMode;
           }
         }
+        // 数据源开关：快照追上已点的那个开关后就不再叠加（以宿主为准）；没追上的继续留着
+        if (section === "settings" && d && d.data && Array.isArray(d.data.providers)) {
+          Object.keys(S.providerToggles).forEach(function (id) {
+            for (var k = 0; k < d.data.providers.length; k++) {
+              var row = d.data.providers[k];
+              if (row && row.id === id && !!row.enabled === !!S.providerToggles[id]) { delete S.providerToggles[id]; break; }
+            }
+          });
+        }
         if (d && d.locale) S.locale = d.locale;
         // 快讯翻页在本地累积；整节快照一到就以快照页为准（更早页由 news.more 追加，见 S.newsExtra）
         if (section === "news" && d && d.data) {
@@ -612,6 +622,23 @@
         } catch (e) {
           return { ok: false, error: { code: "network" } };
         }
+      }
+
+      /* 数据源开关的下一份配置：写全量嵌套 {id:{enabled}}（挂载层只认逐源 enabled；扁平的 {id:true} 会被当成
+       * 结构不符而整键忽略——12-05 实机：点了不生效）。底数 = 设置快照 providers 的逐源状态，叠加已点出去、
+       * 快照还没回来的开关（连点两个源不会把前一个冲掉）。 */
+      function providerEnabled(providers, toggles, id) {
+        for (var i = 0; i < providers.length; i++) {
+          if (providers[i].id === id) {
+            return Object.prototype.hasOwnProperty.call(toggles, id) ? !!toggles[id] : !!providers[i].enabled;
+          }
+        }
+        return false;
+      }
+      function providersValue(providers, toggles) {
+        var next = {};
+        providers.forEach(function (q) { next[q.id] = { enabled: providerEnabled(providers, toggles, q.id) }; });
+        return JSON.stringify(next);
       }
 
       function showToast(msg) {
@@ -1220,11 +1247,9 @@
         }));
         // 数据源（准入状态恒显；BLOCKED 的开关禁用并写原因）
         card.appendChild(setChipRow(t("setProviders"), null, function (ctl) {
-          var cur = {};
-          try { cur = JSON.parse(vals.market_providers || "{}") || {}; } catch (e) { cur = {}; }
-          var list = providers.length ? providers : Object.keys(cur).map(function (id) { return { id: id, enabled: !!cur[id], admission: "BLOCKED" }; });
-          if (!list.length) ctl.appendChild(el("span", "mkt-num", "—"));
-          list.forEach(function (p) {
+          // 开关状态只认快照里的 providers（挂载层归一后的逐源 enabled）；设置快照的 values 不带 market_providers
+          if (!providers.length) ctl.appendChild(el("span", "mkt-num", "—"));
+          providers.forEach(function (p) {
             var wrap = el("span", "mkt-set-ctl");
             var label = SOURCE_NAMES[p.id] || p.id;
             var b = el("button", "mkt-btn" + (p.enabled ? " on" : ""), label + (p.enabled ? " · " + t("provOn") : ""));
@@ -1233,10 +1258,8 @@
               wrap.appendChild(el("span", "mini-pill mkt-q-err", t("admissionBlocked")));
             } else {
               b.onclick = function () {
-                var next = {};
-                Object.keys(cur).forEach(function (k2) { next[k2] = !!cur[k2]; });
-                next[p.id] = !p.enabled;
-                void doAction("settings.update", { values: { market_providers: JSON.stringify(next) } });
+                S.providerToggles[p.id] = !providerEnabled(providers, S.providerToggles, p.id);
+                void doAction("settings.update", { values: { market_providers: providersValue(providers, S.providerToggles) } });
               };
               wrap.appendChild(el("span", "mini-pill mkt-q-ok", t("admissionApproved")));
             }

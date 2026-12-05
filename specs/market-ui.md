@@ -87,7 +87,7 @@
 | 设置 芯片模式/品种 | 设置页 | `chip.set {mode, instrumentId?}`；`events/rotate` 在 A 会被引擎回 `unsupported`，选项照实标注（A 降级为 fixed） | 品种未选时禁用：`先选择品种` / `Pick an instrument first` |
 | 设置 涨跌色 | 设置页 | `settings.update {values:{market_color_mode}}`（cn/intl），即时反映到页面根 `data-colormode` | — |
 | 设置 刷新间隔 | 设置页 | `settings.update {values:{market_refresh_base_seconds}}`（30–120，输入即时 clamp） | — |
-| 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`（JSON 键，逐源 enabled）；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
+| 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`：JSON 文本 `{"<源 id>":{"enabled":布尔}}`，四源全量（与 `userConfig` 默认值同构）。底数 = 设置快照 `providers` 的逐源 `enabled`（`values` 不带这个键），叠加已点出去、快照还没回来的开关，只翻当前这一个——连点两个源不会把前一个冲掉。**不写扁平的 `{"<源 id>":true}`**：挂载层只认逐源 `enabled`，扁平结构会被当成结构不符而整键忽略（2026-12-05 实机：点了不生效；MC-VIEW-20 / MC-VIEW-21 / MC-EXT-14 锁定）；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
 | 设置 MCP 开关 | 设置页 | `mcp.set_enabled {enabled}`；旁注：还需按发布说明手动启用 `.mcp.json` 并重启 | — |
 | 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}` | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
 | 恢复默认 | 设置页 | `settings.reset {confirm:true}`；**先勾选确认框**，未勾选时按钮禁用：`确认后才会清除行情配置（不含凭据）` | 未确认 |

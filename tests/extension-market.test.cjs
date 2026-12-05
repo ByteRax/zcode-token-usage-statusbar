@@ -859,3 +859,33 @@ test("[MC-EXT-13] 设置里把金十 Token 换成另一个值（仍是「已设�
     h.cleanup();
   }
 });
+
+test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyConfig，设置快照如实回显（与 MC-VIEW-20 的写入同构）", async () => {
+  const h = createCtx({});
+  const fake = createFakeEngine();
+  try {
+    const mount = createMarketMount(h.ctx, { marketEngine: fake.module });
+    await mount.activate();
+    await flush();
+    await h.ctx.settings.update({ values: { market_enabled: true,
+      market_providers: '{"sina":{"enabled":false},"tencent":{"enabled":true},"eastmoney":{"enabled":false},"jin10":{"enabled":true}}' } });
+    await flush();
+    await wait(20);
+    await flush();
+    const cfg = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
+    assert.deepEqual(cfg.providers,
+      { sina: { enabled: false }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: true } },
+      "嵌套结构逐源读取；金十的 enabled 原样下发，准入由引擎登记门把关（用户不能覆盖）");
+    const settingsProj = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+    assert.equal(settingsProj.data.values.market_providers, undefined, "设置快照的 values 不带 market_providers（视图只认 providers）");
+    assert.deepEqual(settingsProj.data.providers, [
+      { id: "sina", enabled: false, admission: "APPROVED" },
+      { id: "tencent", enabled: true, admission: "APPROVED" },
+      { id: "eastmoney", enabled: false, admission: "APPROVED" },
+      { id: "jin10", enabled: true, admission: "BLOCKED" },
+    ], "设置快照按归一后的逐源 enabled 回显");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});

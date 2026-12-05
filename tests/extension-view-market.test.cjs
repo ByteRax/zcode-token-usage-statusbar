@@ -49,7 +49,7 @@ const quotesData = (points, rangesList) => ({
 });
 const settingsData = () => ({
   values: { market_enabled: false, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
-    market_color_mode: "cn", market_refresh_base_seconds: 30, market_providers: '{"sina":true}', market_mcp_enabled: false },
+    market_color_mode: "cn", market_refresh_base_seconds: 30, market_mcp_enabled: false },   // values 不带 market_providers：真实挂载层只经 providers 给逐源状态
   credential: { hasKey: false },
   providers: [{ id: "sina", enabled: true, admission: "BLOCKED" }, { id: "jin10", enabled: false, admission: "BLOCKED" }],
 });
@@ -699,4 +699,86 @@ test("[MC-VIEW-19] draft confirm edges: double click submits once (disabled acro
   assert.ok(go4() && go4().disabled === false, "失败回执同样不抹掉第二条的提示行");
   assert.notStrictEqual(v4.get("mktToast").textContent, "草稿创建失败，文本已备好可复制", "行里是另一条的文本：不说「文本已备好」");
   assert.ok(v4.get("mktToast").textContent.length > 0, "仍给出失败提示");
+});
+
+/* ---------- [MC-VIEW-20] 数据源开关：写全量嵌套结构、以快照为底、挂载层读得懂 ---------- */
+/* 12-05 实机（准入三源后第一次走完整路径）：旧写法写扁平的 {"id":true}，挂载层只认 {"id":{"enabled":…}}，
+ * 整键被忽略——点开关不生效；且底数取自 values.market_providers（快照根本不带）→ 每点一个源就把前一个冲掉。 */
+const provSettings = (state) => proj("settings", {
+  values: { market_enabled: true, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
+    market_color_mode: "cn", market_refresh_base_seconds: 30, market_mcp_enabled: false },
+  credential: { hasKey: false },
+  providers: [
+    { id: "sina", enabled: state.sina, admission: "APPROVED" },
+    { id: "tencent", enabled: state.tencent, admission: "APPROVED" },
+    { id: "eastmoney", enabled: state.eastmoney, admission: "APPROVED" },
+    { id: "jin10", enabled: false, admission: "BLOCKED" },
+  ],
+}, { module: { enabled: true, state: "active" }, sources: { approved: 3, total: 4, blocked: ["jin10"] } });
+const provBtn = (v, label) => v.content().all("button").find((b) => b.textContent.indexOf(label) === 0);
+const lastProvidersJson = (v) => JSON.parse(v.callsOf("market_action").pop().input.values.market_providers);
+
+test("[MC-VIEW-20] provider switch writes the full nested shape from the snapshot and keeps already-enabled sources", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    settings: () => provSettings({ sina: false, tencent: true, eastmoney: false }), market_action: () => ({ ok: true }),
+  }));
+  await v.flush();
+  v.get("mktSettings").click();   // 打开设置页（次级）
+  await v.flush();
+  provBtn(v, "新浪财经").click();
+  await v.flush();
+  const input = v.callsOf("market_action").pop().input;
+  assert.deepEqual(input, { action: "settings.update", values: { market_providers:
+    '{"sina":{"enabled":true},"tencent":{"enabled":true},"eastmoney":{"enabled":false},"jin10":{"enabled":false}}' } },
+    "翻当前这一个（新浪）；快照里已启用的腾讯保留；四源全量、嵌套结构");
+  // 跨层：挂载层真的读得懂这份配置
+  process.env.ZUSAGE_PLUGIN_RUNTIME = process.env.ZUSAGE_PLUGIN_RUNTIME || require("node:os").tmpdir() + "/zusage-ext-view-test";
+  const { normalizeMarketConfig } = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  const norm = normalizeMarketConfig(Object.assign({ market_enabled: true }, input.values));
+  assert.deepEqual(norm.cfg.market_providers,
+    { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } });
+  // 对照：旧写法（扁平）挂载层读不进来——实机踩到的正是这个
+  assert.equal(normalizeMarketConfig({ market_enabled: true, market_providers: '{"sina":true}' }).cfg.market_providers.sina.enabled, false);
+  // 未准入的金十：开关禁用，点不出更新
+  const jin = provBtn(v, "金十数据");
+  assert.equal(jin.disabled, true, "BLOCKED 源开关禁用");
+  jin.click();
+  await v.flush();
+  assert.equal(v.callsOf("market_action").length, 1, "未准入的源点了也不发更新");
+});
+
+test("[MC-VIEW-21] two provider clicks before the snapshot catches up keep both; the overlay clears once it does", { timeout: 10000 }, async () => {
+  const state = { sina: false, tencent: false, eastmoney: false };
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    settings: () => provSettings(state), market_action: () => ({ ok: true }),
+  }));
+  await v.flush();
+  v.get("mktSettings").click();
+  await v.flush();
+  // 快照还没变（宿主没回来）：连点两个源
+  provBtn(v, "腾讯财经").click();
+  await v.flush();
+  provBtn(v, "新浪财经").click();
+  await v.flush();
+  assert.deepEqual(lastProvidersJson(v),
+    { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } },
+    "连点两个源：前一个不被冲掉");
+  // 宿主追上：快照回显两个都已启用
+  state.tencent = true; state.sina = true;
+  v.fireResource();
+  await v.flush(); await v.flush();
+  // 别处（例如宿主插件设置页）把腾讯关了，快照如实回显；叠加必须已经清掉，下一击以宿主为准
+  state.tencent = false;
+  v.fireResource();
+  await v.flush(); await v.flush();
+  provBtn(v, "东方财富").click();
+  await v.flush();
+  assert.deepEqual(lastProvidersJson(v),
+    { sina: { enabled: true }, tencent: { enabled: false }, eastmoney: { enabled: true }, jin10: { enabled: false } },
+    "快照追上后不再叠加旧的点击意图：腾讯按宿主现状是关的");
+  // 关掉新浪：其余保持
+  provBtn(v, "新浪财经").click();
+  await v.flush();
+  assert.deepEqual(lastProvidersJson(v),
+    { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: true }, jin10: { enabled: false } });
 });
