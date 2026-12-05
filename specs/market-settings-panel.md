@@ -33,8 +33,9 @@
 ## 2. 文件与互斥
 
 运行目录定位沿用扩展现有逻辑：`process.env.ZUSAGE_PLUGIN_RUNTIME || ~/.zcode/zcode-token-usage-statusbar`
-（`extension-main.cjs` 顶层已按此定位运行目录，消费 `ext-open-request.json` 的同一条链）。扩展数据目录是
-`ctx.extension.dataPath`（行情引擎的 `owner.json`、`auth` 已在那里）。
+（`extension-main.cjs` 顶层已按此定位运行目录，消费 `ext-open-request.json` 的同一条链）；主进程侧用写
+`ext-open-request.json` 的同一目录，两侧才落在同一处。扩展数据目录是 `ctx.extension.dataPath`（行情引擎的
+`owner.json`、`auth` 已在那里）。
 
 ### 2.1 配置文件 `market-config.json`
 
@@ -58,9 +59,11 @@
 - 读取与归一（fail-closed，沿用扩展 `normalizeMarketConfig` 现有规则）：
   - 文件不存在、或解析出来不是对象 → 全默认（等价 `{"version":1}`）；
   - 缺键、类型或取值非法 → 该键回默认并记诊断，其余键不受影响；`market_enabled` 非法按关闭；
-  - 读取方对 `market_providers` / `market_routes` / `market_watchlist` **同时容忍 JSON 字符串形态**（兼容期）。
-- **文件损坏（JSON 解析失败）不能被默默重建**：写入方发现坏文件，先把它改名为
-  `market-config.json.corrupt-<时间戳>` 留证，再写新文件，并向界面提示（面板与视图各按自己的文案）。
+  - 读取方对 `market_providers` / `market_routes` / `market_watchlist` **同时容忍 JSON 字符串形态**（兼容期）；
+  - `version` 缺失或不是 `1` → 整份按默认处理并记诊断；读取方不认识的键不回显、不从文件里删。
+- **文件损坏（JSON 解析失败）不能被默默重建**：只读的一方（面板的 `market-config-get`）回 `corrupt:true`
+  并提示；写入方发现坏文件，先把它改名为 `market-config.json.corrupt-<时间戳>` 留证，再写新文件（面板与
+  视图各按自己的文案提示）。
 
 ### 2.2 互斥锁 `market-config.json.lock`
 
@@ -114,15 +117,18 @@
 
 | 动作 | 入参 | 行为与回执 |
 |---|---|---|
-| `market-config-get` | — | 读配置与状态 → `{ok:true, config, exists, status, statusAt}`；`status` 为状态文件内容或 `null`；`statusAt` 为状态文件时间戳（缺失为 `null`） |
+| `market-config-get` | — | 读配置与状态 → `{ok:true, config, exists, corrupt, status, statusAt, statusAlive}`；`status` 为状态文件内容或 `null`；`statusAt` 为状态文件时间戳（缺失为 `null`）；`corrupt` = 文件存在但 JSON 解析失败；`statusAlive` = 状态文件里的 pid 是否还活着（主进程 `process.kill(pid, 0)`：`ESRCH` 算没活着，`EPERM` 算活着；无状态文件为 `null`） |
 | `market-config-set` | `{patch}` | ① 校验 patch（见下）② 取锁 → 读 → 合并 → 原子写 → 放锁 → `{ok:true, config}` |
 | `market-config-reset` | — | 取锁 → 写 `{"version":1}` → 放锁 → `{ok:true, config}`；**不动凭据** |
 
-- patch 校验（扩展归一化的子集；深度校验仍以扩展为准）：
+- 回执里的 `config` 是「文件里的值叠在默认值上」的结果（缺键、非法键回默认；三个对象键的 JSON 字符串
+  形态解析成对象；深度校验仍以扩展为准）。
+- patch 校验（扩展归一化的子集）：
   - 未知键 → 列入 `invalidKeys` 并**整体拒绝**（不部分应用）；
   - 布尔键必须布尔；枚举键必须在集合内；数字键必须有限且 30–120，否则回 `invalid-input` 并指出键；
   - `market_providers` 必须是对象，键只能是 `sina / tencent / eastmoney / jin10`，值必须是 `{enabled: 布尔}`；
-  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准）。
+    **不要求四源齐全**——补丁按源合并，面板只带被点的那一个源，不会把别处刚改的源冲掉；
+  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准），整键替换。
 - 推送：主进程监听运行目录，`market-config.json` 或 `market-status.json` 变化时读文件，向浮层推
   `{marketSettings:{config, status, statusAt, at}}`（走现有推送通道）。面板靠它跟进别处（视图设置页）的
   改动，不需要自己轮询。
@@ -132,11 +138,14 @@
 新浮层分片 `src/overlay/05-market-settings.js`：
 
 - 分区 id `market`，分组 `data`，排在「资源与性能中心」之后；标题「市场行情」/"Market quotes"；
-- 事件经 09 分片的面板级委托转交本分片（沿用 `09-account-hub-settings.js` 的既有接线）；文案全过 `L()`；
-  样式走设计 Token；**移动端远控页面不显示**。
+- 事件经 09 分片的面板级委托转交本分片，做法同资源与性能中心分区：09 分片在分区激活、点击、change、
+  回填处调用 05 分片的函数并把面板节点传进去（如 `zuRcSettingsSync(panel)`）。`09-account-hub-settings.js`
+  是实例级分区（代码在实例闭包里），位置不同，不要照它放。文案全过 `L()`；样式走设计 Token；
+  **移动端远控页面不显示**；不新增挂 body 的浮层根（恢复默认用行内确认）。
 
-**顶部状态行**：模块开 / 关、引擎状态、各源是否已准入。状态文件缺失 → 「行情扩展未运行」；主进程不认识
-`market-config-*`（旧主进程）→ 「需要重启 ZCode 后才能在这里改行情设置」。
+**顶部状态行**：模块开 / 关、引擎状态、各源是否已准入、金十 Token 已设置 / 未设置。状态文件缺失或
+`statusAlive === false` → 「行情扩展未运行」；主进程不认识 `market-config-*`（旧主进程）→
+「需要重启 ZCode 后才能在这里改行情设置」；`corrupt === true` → 提示配置文件损坏、下次保存时自动重建。
 
 **控件**：
 
