@@ -611,9 +611,11 @@ def registry_describe():
 # 加载时已播种）；open_registered 是新代码的严格入口——精确 id、无别名/env/默认回退。
 
 def registry_register(host_id, reader):
-    """注册缝（测试注入/显式扩展）：宿主 id 非空字符串、reader 可调用、不得与已注册
-    id（含内置两宿主）重复，违规一律 ValueError fail-closed。返回归一后的 id。"""
-    key = str(host_id or "").strip()
+    """注册缝（测试注入/显式扩展）：host_id 必须 str 且去首尾空白后非空、reader 可调用、
+    不得与已注册 id（含内置两宿主）重复，违规一律 ValueError fail-closed。返回归一后的 id。"""
+    if not isinstance(host_id, str):
+        raise ValueError("registry_register: host id must be a string")
+    key = host_id.strip()
     if not key:
         raise ValueError("registry_register: host id must be a non-empty string")
     if not callable(reader):
@@ -626,7 +628,8 @@ def registry_register(host_id, reader):
 
 def open_registered(host_id):
     """严格新入口（S02）：按精确 id 走注册表分派——不做别名归一、不读 env/config/
-    _HOST_OVERRIDE、不回退默认宿主；未注册/空 id 一律 ValueError fail-closed。连接同样
+    _HOST_OVERRIDE、不回退默认宿主；仅做与 registry_register 同款的去首尾空白对称归一
+    （非别名解析）；未注册/空 id 一律 ValueError fail-closed。连接同样
     打 zusage_host = 精确 id 标记（新宿主标记自身 id，host_of 原样返回）。"""
     key = str(host_id or "").strip()
     if not key:

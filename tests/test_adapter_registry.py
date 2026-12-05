@@ -128,8 +128,6 @@ class AdapterRegistryBase(unittest.TestCase):
         self.wb_db = Path(self.tmp.name) / "workbuddy.db"
         _seed_zcode_db(self.zcode_db)
         _seed_wb_db(self.wb_db)
-        for target, path in ((zusage, "zcode_db_path"), ):
-            pass
         self._patch(zusage, "zcode_db_path", lambda cfg=None: self.zcode_db)
         self._patch(zusage, "workbuddy_db_path", lambda cfg=None: self.wb_db)
         self._patch(zusage, "_effective_host_cfg",
@@ -271,9 +269,13 @@ class McpEntryMutationTests(AdapterRegistryBase):
         env = dict(CLEAN_ENV)
         env["ZCODE_SESSION_DB_PATH"] = str(self.zcode_db)
         env["PYTHONIOENCODING"] = "utf-8"
+        # HOME 指向临时目录：隔离真实运行目录 config.json（hosts.zcode.db_path 覆盖
+        # 优先于 env 注入，不隔离会在配了覆盖的机器上假红；Path.home 跟随 HOME）
+        for home_key in ("HOME", "USERPROFILE"):
+            env[home_key] = str(self.tmp.name)
         proc = subprocess.run([sys.executable, "-B", "-c", code],
-                              capture_output=True, text=True, cwd=str(solo),
-                              env=env, timeout=60)
+                              capture_output=True, encoding="utf-8", errors="replace",
+                              cwd=str(solo), env=env, timeout=60)
         return proc
 
     def test_mcp_entry_baseline_and_sentinel(self):
@@ -340,6 +342,8 @@ class OpenRegisteredTests(AdapterRegistryBase):
             zusage.registry_register(zusage.HOST_ZCODE, lambda: None)  # 覆盖内置
         with self.assertRaises(ValueError):
             zusage.registry_register("   ", lambda: None)  # 空 id
+        with self.assertRaises(ValueError):
+            zusage.registry_register(123, lambda: None)  # 非 str id fail-closed
         with self.assertRaises(ValueError):
             zusage.registry_register("x-host", "not-callable")  # reader 不可调用
         self.assertNotIn("x-host", zusage._ADAPTERS, "失败的注册不得留下半条目")

@@ -107,18 +107,20 @@ Phase II 的 S02 把 P03 的「内省层」升级为**可调用的 reader 路由
 
 事实表与注册表：
 
-- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述含
-  `reader`（零参工厂，打开该宿主的只读连接）与 `builtin=True`。zcode 工厂 =
+- `_BUILTIN_ADAPTERS`：模块级静态表，`host_id → adapter 描述`。adapter 描述只含
+  `reader`（零参工厂，打开该宿主的只读连接）一个键；「builtin」不存储——由
+  `registry_adapters()` 以 `host in _BUILTIN_ADAPTERS` 动态派生。zcode 工厂 =
   `_open_ro(zcode_db_path(), "select 1 from model_usage limit 1")`；workbuddy 工厂 =
   `_open_ro(workbuddy_db_path(), "select 1 from session_usage limit 1")`——即现
   `connect()` 内部两行原样搬入工厂，探测 SQL、fallback、timeout 全部不变。
   路径/别名/caps 等事实仍只此一份（`zcode_db_path`/`workbuddy_db_path`/`_HOST_ALIASES`/
   `HOST_CAPS`），注册表不复制事实，只绑定 reader。
-- `_ADAPTERS`：运行时分派表，import 时从 `_BUILTIN_ADAPTERS` 播种（浅拷贝，`builtin` 标记
-  保留）。`registry_register(host_id, reader, describe=None)` 是唯一注册缝：宿主 id 必须
-  非空字符串、reader 可调用、不得与已注册 id 重复（ValueError，fail-closed）。生产代码
+- `_ADAPTERS`：运行时分派表，import 时从 `_BUILTIN_ADAPTERS` 逐条目浅拷贝播种（条目
+  形状 `{"reader": fn}`）。`registry_register(host_id, reader)` 是唯一注册缝：host_id
+  必须是 str 且去首尾空白后非空、reader 可调用、不得与已注册 id（含内置两宿主）重复
+  （ValueError，fail-closed）。生产代码
   （zusage.py / usage_mcp.py / 其余分发文件）**从不调用** `registry_register`——它只服务
-  测试注入与后续阶段的显式扩展点；`builtin=True` 的条目不可被 `registry_register` 覆盖。
+  测试注入与后续阶段的显式扩展点；内置条目不可被 `registry_register` 覆盖。
 - registry 内省扩展走**新函数** `registry_adapters()`：返回当前注册表全部条目
   （`[{"host_id", "builtin"}…]`，稳定排序），含测试注入的 id。既有 `registry_host()`
   条目（host/label/caps 三键）与 `registry_describe()` 顶层键集
@@ -138,15 +140,18 @@ Phase II 的 S02 把 P03 的「内省层」升级为**可调用的 reader 路由
   造成）抛 `RuntimeError("adapter not registered: ...")` fail-closed，绝不回退 if/else——
   这是分派权移交注册表的语义保证。
 - `open_registered(host_id)`：新严格入口（S02 起供新代码与测试使用）。精确 id 查
-  `_ADAPTERS`——不做别名归一、不读 env/config/`_HOST_OVERRIDE`、不回退默认宿主；空 id /
+  `_ADAPTERS`——不做别名归一、不读 env/config/`_HOST_OVERRIDE`、不回退默认宿主；仅对
+  id 做去首尾空白的对称归一（register 与 open 两侧同款 strip，非别名解析）；空 id /
   未注册 → `ValueError`（消息含合法 id 列表）；成功连接同样打 `zusage_host = host_id`
   标记（fake 等新宿主标记自身 id，`host_of()` 原样返回）。旧 `connect()` 不改签名不改
   语义；新调用方一律走 `open_registered` 或（S03 起）`HostContext`。
 
 Fake Host（扩展性证明，R04）：
 
-- `tests/hosts/fake_host.py` 增加**真实 in-memory reader**：`sqlite3` 内存库（`mode=memory`
-  + 共享 schema 子集），工厂经 `registry_register("fake-contract", reader)` 注册。
+- **真实 in-memory reader 落独立夹具 `tests/hosts/fake_contract_reader.py`**（新文件）：
+  `sqlite3` 内存库（`:memory:` + schema 子集），工厂经 `registry_register("fake-contract",
+  reader)` 注册。声明式模板 `tests/hosts/fake_host.py` **一字不动**——门 2 白名单禁模板
+  import sqlite3，可执行 reader 与模板分离正是为保住该白名单。
   生产注册表不包含 fake——注册只发生在测试进程内。
 - 证明口径：fake 与 zcode/workbuddy 走**同一个** `_adapter_open` 分派（无任何
   `if host_id == "fake-contract"` 特判分支）；渲染层按 `host_of(con)` 的等值判断分派，

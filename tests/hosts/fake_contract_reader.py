@@ -76,7 +76,12 @@ class FakeContractReader:
 
 def register(reader=None):
     """把 fake-contract 注册进当前进程的 zusage 注册表（测试注入；返回 host id）。
-    生产内置表不含此条目——注册只发生在显式调用本函数的测试进程里。"""
+    生产内置表不含此条目——注册只发生在显式调用本函数的测试进程里。
+
+    **警告**：本模块自带一份私有 zusage 加载（模块名 fake_contract_zusage），
+    register() 只作用于**本模块那份**的注册表。同一测试进程里若还 importlib 直载了
+    另一份 zusage，两份 `_ADAPTERS` 互不相通——请对准目标模块直接调
+    `目标模块.registry_register(FAKE_HOST_ID, FakeContractReader(...))`。"""
     return zusage.registry_register(FAKE_HOST_ID, reader or FakeContractReader())
 
 
