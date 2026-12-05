@@ -395,7 +395,7 @@ class CrossProjectionTests(unittest.TestCase):
                          "turn2 只有不可评分行：本轮速率为 0，不冒充有效读数")
 
 
-# ---------- P06 升格项（RaxBox Foundation §6 门 3 棘轮的契约面） ----------
+# ---------- P06 升格项（RaxBox Foundation §4.1 门 3 棘轮的契约面） ----------
 # wb 帧 today 内层键集精确冻结：WB 快照的 today 是跨宿主消费端按名读值的承载面，
 # 新增键必须显式登记字面量（依赖门禁同款棘轮见 tests/test_dependency_gate.py 门 3）。
 # 夹具手法同 tests/test_hosts_workbuddy.py 的 WorkBuddyFixture：临时库 +
@@ -414,7 +414,7 @@ WB_TODAY_FREEZE_KEYS = frozenset({
 
 
 class WorkBuddyTodayFreezeTests(unittest.TestCase):
-    """wb 帧 today 内层键集冻结（specs/raxbox-foundation.md §1/§6，P06 升格项）。
+    """wb 帧 today 内层键集冻结（specs/raxbox-foundation.md §4.1，P06 升格项）。
 
     today 各键无条件构造（wb_snapshot 内联 dict，无聚合也无缺键），键集是结构
     契约：消费端（状态条/tooltip/详情中心）按名读值，缺键即坏帧、新增键须登记。"""
@@ -477,7 +477,7 @@ class WorkBuddyTodayFreezeTests(unittest.TestCase):
         self.assertEqual(snap["host"], "workbuddy")
         self.assertEqual(set(snap["today"]), WB_TODAY_FREEZE_KEYS,
                          "wb today 内层键集漂移：新增键须显式登记 WB_TODAY_FREEZE_KEYS"
-                         "（P06 升格项棘轮，specs/raxbox-foundation.md §6）")
+                         "（P06 升格项棘轮，specs/raxbox-foundation.md §4.1）")
         # 无正文 → 聚合空：cost_usd 如实 None（不写 0 假值），models 空列表
         self.assertIsNone(snap["today"]["cost_usd"])
         self.assertEqual(snap["today"]["models"], [])

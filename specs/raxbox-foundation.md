@@ -126,8 +126,9 @@ P04 契约测试（tests/test_data_contract.py、tests/turn-stats-contract.test.
    保留在 request_stats 输出（标 `generationWindowOutOfRange`、rated 归 0），非钳制值。
 
 P05 引入真实消费者时，以上各点须逐条决策（改产品 or 候选让步），不允许静默带过。
-快照内层键集（wb today/session、zcode today）由 tests/test_dependency_gate.py 门 3 与
-tests/test_data_contract.py 双棘轮精确冻结：新增/删减键须显式登记对账语义，不允许静默漂移。
+快照内层键集由棘轮精确冻结：wb today 为双锁（tests/test_dependency_gate.py 门 3 与
+tests/test_data_contract.py，两夹具形态互补），wb session 与 zcode today 由门 3 单锁；
+新增/删减键须显式登记对账语义，不允许静默漂移。
 
 ## 5. P01 审计结论与基线
 
@@ -157,4 +158,30 @@ tests/test_data_contract.py 双棘轮精确冻结：新增/删减键须显式登
 | P05 | 两宿主贯通与解耦 | §3、§4 |
 | P06 | 功能、配置与 UI 边界 | §1、§3.3 |
 | P07 | 跨宿主质量、分发与安全基础设施 | §1.4–1.5；含 Python 3.8 依赖门禁增强（现状无静态检查，CI 仅 3.13） |
-| P08 | 新宿主预研与最小适配验证 | §0 非目标边界；无证据不标支持 |
+| P08 | 新宿主预研与最小适配验证 | §0 非目标边界、§7；无证据不标支持 |
+
+## 7. 预研宿主能力矩阵与接入 blocker（P08 调查快照，2026-12-05）
+
+三候选宿主均为**条件接入**判定，本仓库截至本提交**零产品注册、零支持声明**：
+`tests/hosts/` 下的解析器是 synthetic 契约（投影/降级/口径换算的纯函数证明），
+不是适配。逐宿主官方版本、许可、端点、迭代节奏等易变事实记外部台账
+（evidence/P08/*.md，含来源 URL 与访问日期），此处只登记影响架构决策的结构性
+事实与 blocker；接入前须按台账「实机复核」列逐条清障。
+
+| 宿主 | 数据面形态 | 用量口径差异 | 主要 blocker（接入前置） |
+|---|---|---|---|
+| MiniMax Code（首选） | 本地 SQLite（v2 runtime，WAL；usage 行按请求完成入库，rowid 水位）与现 `model_usage` 近乎同构 | input **不含** cache_read（投影时合并，`tests/hosts/minimax_dataface.py`）；reasoning 与 output 可能重叠；无 TTFT → 逐字速度口径不可用 | 开源 repo 落后 npm 若干 minor：接入前须对实机 DB 逐列复核；`coding_plan/remains` 额度端点为客户端内部接口、无文档承诺 |
+| Kimi Code | `~/.kimi-code` 会话目录 + JSONL 事件流（带协议版本头，官方明示演进中）；另有官方 hooks（Stop 事件带 turn 用量）与额度查询端点（源码实锤、未文档化） | 逐请求 usage 齐备（含 cache read/creation 显式分列）；无 first_token_at 字段，速度需自行推导 | 会话格式两代命名并存（snake/camel），解析器须按版本头自适应；credentials 文件结构未核实 |
+| DeepSeek Harness | `~/.dsh/sessions` JSONL + 公开版本化 schema（事件 fingerprint 纪律）；实机 desktop 会话文件为 **zstd 压缩**（与「uncompressed」文档不符，实测 2026-12-05） | `TokenUsage` 字段齐备但 usage 为 optional；assistant 记录不带 model，归属靠 model/selection 事件 latest-wins 关联 | **Python 3.8 标准库无 zstd 解压**（硬 blocker，宿主运行要求 3.8+）；usage 提取链未在真实会话验证（本机样本无对话轮次）；宿主自述破坏性变更期 |
+
+共同纪律（P08 起生效）：
+1. **synthetic ≠ 适配**：`tests/test_future_host_dataface.py` 锁的是投影契约
+   （NULL 不造 0、schema 漂移容忍、未知事件跳过、blocker 结构化），任何宿主
+   在产品 `HOSTS` 注册前不进入用户可见面。
+2. **口径换算在解析器显式完成**并保留原始值审计键（如 `source_input_tokens`），
+   不静默改语义。
+3. **实机复核前置**：三宿主接入 PR 必须附实机 DB/事件流逐列/逐事件核对证据
+   （隔离环境、只读），调查快照不作为接入依据。
+4. 下一阶段拆解（供排期，非本规格承诺）：MiniMax 实机 DB 复核 → 产品 `HOSTS`
+   注册 + 读链 + quota 适配（remains 端点仅 Bearer 形态）→ Kimi 数据面适配
+   （版本头自适应）→ dsh 待 zstd 决策（第三方依赖或等待宿主回归未压缩形态）。
