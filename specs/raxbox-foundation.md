@@ -166,13 +166,13 @@ tests/test_data_contract.py，两夹具形态互补），wb session 与 zcode to
 `tests/hosts/` 下的解析器是 synthetic 契约（投影/降级/口径换算的纯函数证明），
 不是适配。逐宿主官方版本、许可、端点、迭代节奏等易变事实记外部台账
 （evidence/P08/*.md，含来源 URL 与访问日期），此处只登记影响架构决策的结构性
-事实与 blocker；接入前须按台账「实机复核」列逐条清障。
+事实与 blocker；接入前须按台账各宿主「风险清单 + 接入前置条件」逐条清障。
 
 | 宿主 | 数据面形态 | 用量口径差异 | 主要 blocker（接入前置） |
 |---|---|---|---|
 | MiniMax Code（首选） | 本地 SQLite（v2 runtime，WAL；usage 行按请求完成入库，rowid 水位）与现 `model_usage` 近乎同构 | input **不含** cache_read（投影时合并，`tests/hosts/minimax_dataface.py`）；reasoning 与 output 可能重叠；无 TTFT → 逐字速度口径不可用 | 开源 repo 落后 npm 若干 minor：接入前须对实机 DB 逐列复核；`coding_plan/remains` 额度端点为客户端内部接口、无文档承诺 |
 | Kimi Code | `~/.kimi-code` 会话目录 + JSONL 事件流（带协议版本头，官方明示演进中）；另有官方 hooks（Stop 事件带 turn 用量）与额度查询端点（源码实锤、未文档化） | 逐请求 usage 齐备（含 cache read/creation 显式分列）；无 first_token_at 字段，速度需自行推导 | 会话格式两代命名并存（snake/camel），解析器须按版本头自适应；credentials 文件结构未核实 |
-| DeepSeek Harness | `~/.dsh/sessions` JSONL + 公开版本化 schema（事件 fingerprint 纪律）；实机 desktop 会话文件为 **zstd 压缩**（与「uncompressed」文档不符，实测 2026-12-05） | `TokenUsage` 字段齐备但 usage 为 optional；assistant 记录不带 model，归属靠 model/selection 事件 latest-wins 关联 | **Python 3.8 标准库无 zstd 解压**（硬 blocker，宿主运行要求 3.8+）；usage 提取链未在真实会话验证（本机样本无对话轮次）；宿主自述破坏性变更期 |
+| DeepSeek Harness | `~/.dsh/sessions` JSONL + 公开版本化 schema（事件 fingerprint 纪律）；实机 desktop 会话文件为 **zstd 压缩**（与「uncompressed」文档不符，实测 2026-12-05） | `TokenUsage` 字段齐备但 usage 为 optional；input/output 是否已含 cache **文档未明示**（接入时须实测，可能需与 MiniMax 行对称的换算与审计键）；assistant 记录不带 model，归属靠 model/selection 事件 latest-wins 关联 | **Python 3.8 标准库无 zstd 解压**（硬 blocker，宿主运行要求 3.8+）；usage 提取链未在真实会话验证（本机样本无对话轮次）；宿主自述破坏性变更期 |
 
 共同纪律（P08 起生效）：
 1. **synthetic ≠ 适配**：`tests/test_future_host_dataface.py` 锁的是投影契约

@@ -115,6 +115,75 @@ class DshProjectionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(meta["unparsable"], 1)
 
+    def test_latest_wins_rebinds_after_new_selection(self):
+        # 契约：第二个 model/selection 出现后，其后 usage 绑新归属
+        # （latest-wins）——first-wins 变异在此必红。
+        lines = [
+            _dsh_event("session", version="V4"),
+            _dsh_event("model/selection", model="m-old", provider="p1", seq=2),
+            _dsh_event("usage", usage={"inputTokens": 1, "outputTokens": 1},
+                       time=1767500001000, seq=3),
+            _dsh_event("model/selection", model="m-new", provider="p2", seq=4),
+            _dsh_event("usage", usage={"inputTokens": 2, "outputTokens": 2},
+                       time=1767500002000, seq=5),
+        ]
+        rows, _ = dsh.parse_dsh_session_events(lines)
+        self.assertEqual(rows[0]["model"], "m-old")
+        self.assertEqual(rows[0]["provider_id"], "p1")
+        self.assertEqual(rows[1]["model"], "m-new")
+        self.assertEqual(rows[1]["provider_id"], "p2")
+
+    def test_out_of_order_seq_is_sorted_and_none_seq_sinks(self):
+        # 契约：输出按 seq 升序（乱序输入真重排）；None seq 落尾且多个
+        # None 互不比较（不抛 TypeError）。
+        lines = [
+            _dsh_event("usage", usage={"inputTokens": 2, "outputTokens": 1}, seq=4),
+            _dsh_event("usage", usage={"inputTokens": 1, "outputTokens": 1}, seq=3),
+            # 显式 None：验证 None seq 落尾且多行互不比较（_dsh_event 缺省
+            # seq=1，不能代表缺席形态）
+            _dsh_event("usage", usage={"inputTokens": 3, "outputTokens": 1},
+                       seq=None),
+        ]
+        rows, _ = dsh.parse_dsh_session_events(lines)
+        self.assertEqual([r["seq"] for r in rows], [3, 4, None])
+        self.assertEqual(rows[0]["input_tokens"], 1)
+
+    def test_usage_non_dict_shape_skips_like_missing(self):
+        # usage 字段存在但形态损坏（非 dict）→ 与缺 usage 同语义：跳过、
+        # 不产行、不抛。
+        lines = [
+            _dsh_event("usage", usage="corrupted", seq=2),
+            _dsh_event("assistant/message", message={"usage": 42}, seq=3),
+        ]
+        rows, meta = dsh.parse_dsh_session_events(lines)
+        self.assertEqual(rows, [])
+        self.assertEqual(meta["skipped_no_usage"], 2)
+
+    def test_known_event_types_ratchet_is_exact_set(self):
+        # 登记表精确冻结：缩编（删已知类型）或扩编（加未实证类型）都须
+        # 显式更新本断言——防夹具/登记表静默漂移出证据面。
+        self.assertEqual(
+            dsh.KNOWN_DSH_EVENT_TYPES,
+            {"session", "assistant/message", "usage", "model/selection",
+             "tool/call", "tool/result", "compaction/summary",
+             "permission/preset", "sandbox/mode", "approval/policy"},
+        )
+
+    def test_detector_accepts_raw_bytes_header(self):
+        # 字节头形态：zstd magic 嗅探 → 结构化 blocker（真实文件首字节路径）
+        ok, info = dsh.detect_dsh_session_file(b"\x28\xb5\x2f\xfd" + b"\x00" * 4)
+        self.assertFalse(ok)
+        self.assertIn("zstd", info["blocker"])
+        # 非 zstd 字节头按 UTF-8 JSON 解析取版本
+        ok, info = dsh.detect_dsh_session_file(
+            json.dumps({"version": "V4"}).encode("utf-8")
+        )
+        self.assertTrue(ok)
+        self.assertEqual(info["version"], "V4")
+        # 损坏字节头 fail-closed 不抛
+        ok, info = dsh.detect_dsh_session_file(b"\xff\xfe not json")
+        self.assertFalse(ok)
+
     def test_session_file_detector_zstd_blocker_is_structured(self):
         ok, info = dsh.detect_dsh_session_file({"zstd": True, "format": "v4"})
         self.assertFalse(ok)
@@ -194,6 +263,20 @@ class MinimaxProjectionTests(unittest.TestCase):
         ok, info = minimax.detect_minimax_usage_schema(cols - {"cache_read_tokens"})
         self.assertFalse(ok)
         self.assertEqual(info["missing"], ["cache_read_tokens"])
+
+    def test_schema_detect_on_full_snapshot_columns(self):
+        # 调查快照的完整列集（含 DDL 全列）：核心列齐 → ok；framework_type/
+        # raw 是「已知未投影」，不得混入 additive_columns（把已调查列误报
+        # 为漂移会稀释 detect 的信号）。
+        snapshot_cols = (set(minimax.MINIMAX_USAGE_REQUIRED_COLUMNS)
+                         | set(minimax.MINIMAX_USAGE_OPTIONAL_COLUMNS)
+                         | set(minimax.MINIMAX_USAGE_KNOWN_UNPROJECTED))
+        ok, info = minimax.detect_minimax_usage_schema(snapshot_cols)
+        self.assertTrue(ok)
+        self.assertEqual(info["additive_columns"], [])
+        self.assertEqual(sorted(info["known_unprojected"]),
+                         ["framework_type", "raw"])
+        self.assertEqual(info["optional_missing"], [])
 
     def test_projection_merges_cache_read_into_input(self):
         # 口径换算核心：MiniMax input 不含 cache_read → 本插件口径相加，

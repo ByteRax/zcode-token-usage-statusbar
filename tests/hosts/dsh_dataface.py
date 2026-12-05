@@ -17,6 +17,10 @@ specs/raxbox-foundation.md 预研节与外部台账 evidence/P08/）。
   本机样本未含任何 usage/assistant 记录，**usage 提取链未在真实会话上验证**。
 - ``assistant/message`` 本身不带 model/provider；逐请求归属需 ``model/selection``
   事件 latest-wins 关联（实机已见该事件类型，字段名按调查快照，未逐字验证）。
+- **口径未定项**：dsh 文档未明示 ``inputTokens``/``outputTokens`` 是否已含
+  cache——本投影原样透传（不做 MiniMax 式合并）；接入前实机实测口径后，
+  若与 MiniMax 同为「input 不含 cache」，须引入与 :mod:`minimax_dataface`
+  对称的换算与 ``source_input_tokens`` 审计键。
 
 降级纪律（对齐仓库「取不到的指标按不可用降级、不返回 0 假值」）：
 - 事件缺 usage → 不产出行（绝不造 0）；
@@ -65,9 +69,21 @@ PROJECTION_KEYS = (
 def detect_dsh_session_file(header):
     """识别 dsh 会话文件头，返回 (ok, info)。
 
-    ``header`` 为文件首行解析出的 dict（zstd 解压前的调用方只传 {"zstd": True}
-    形态的占位）。返回的 info 携带结构化 blocker/版本信息，绝不抛异常。
+    ``header`` 支持两种形态：文件首行原始字节（bytes——先按 zstd magic 嗅探，
+    未命中再按 JSON 对象解析）；或已解析的 dict（zstd 解压前的调用方只传
+    {"zstd": True} 形态的占位）。返回的 info 携带结构化 blocker/版本信息，
+    绝不抛异常。
     """
+    if isinstance(header, (bytes, bytearray)):
+        if bytes(header[:4]) == ZSTD_MAGIC:
+            return False, {
+                "blocker": "session payload is zstd-compressed; "
+                           "python 3.8 stdlib has no zstd reader (3.14+ only)",
+            }
+        try:
+            header = json.loads(bytes(header).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return False, {"blocker": "session header not valid utf-8 json"}
     if not isinstance(header, dict):
         return False, {"blocker": "session header not a json object"}
     if header.get("zstd"):
@@ -141,7 +157,9 @@ def parse_dsh_session_events(lines):
             usage = msg.get("usage") if isinstance(msg, dict) else None
         elif etype == "usage":
             usage = ev.get("usage")
-        if usage is None:
+        # usage 缺席或形态损坏（非 dict）一律按「无 usage」跳过：不产行、
+        # 不造 0、不抛——与降级纪律一致。
+        if not isinstance(usage, dict):
             if etype in KNOWN_DSH_EVENT_TYPES:
                 counts["known"] += 1
             else:
@@ -152,13 +170,17 @@ def parse_dsh_session_events(lines):
         row.update(_token_usage_fields(usage))
         row["model"] = model_state["model"]
         row["provider_id"] = model_state["provider_id"]
+        # 单一时刻投影：envelope 只有一个 time，started/completed 同值——
+        # 生成窗口不可从该行推导（0 ms 差值是投影语义，不是真实耗时）。
         row["started_at"] = ev.get("time")
         row["completed_at"] = ev.get("time")
         row["turn_id"] = ev.get("turn")
         row["seq"] = ev.get("seq")
         rows.append(row)
         counts["known"] += 1
-    rows.sort(key=lambda r: (r["seq"] is None, r["seq"]))
+    # seq 升序；None seq 落尾且互不比较（兜 None & None 的 TypeError）
+    rows.sort(key=lambda r: (r["seq"] is None,
+                             r["seq"] if r["seq"] is not None else 0))
     meta = {"version": version, "rows": len(rows)}
     meta.update(counts)
     return rows, meta

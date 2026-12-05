@@ -42,11 +42,17 @@ MINIMAX_USAGE_REQUIRED_COLUMNS = frozenset({
     "cache_read_tokens", "cache_write_tokens",
 })
 
-# 可选列：缺失时对应投影键为 None（官方 ``turn_id``/``model``/``reasoning_tokens``
-# 本身可空，``cost_usd`` 仅 provider 上报时存在）。
+# 可选列：缺失时对应投影键为 None（调查快照中 ``turn_id``/``model``/
+# ``cost_usd`` 登记 NULL；``reasoning_tokens`` 的可空性台账与防御形态取
+# 中性——按 NULL 容忍处理，实机复核后收敛）。
 MINIMAX_USAGE_OPTIONAL_COLUMNS = frozenset({
     "turn_id", "model", "reasoning_tokens", "cost_usd",
 })
+
+# 调查快照中存在、本投影**有意不消费**的列（``model_usage`` 消费面无对应
+# 物）：与未知的未来增列区分开，避免 detect 把「已知未投影」误报为
+# additive 漂移。
+MINIMAX_USAGE_KNOWN_UNPROJECTED = frozenset({"framework_type", "raw"})
 
 # 投影行键：与 tests/hosts/dsh_dataface.py 的 PROJECTION_KEYS 语义对齐（两
 # 模块各自登记、由 tests/test_future_host_dataface.py 断言键集一致，模块间
@@ -86,8 +92,10 @@ def detect_minimax_usage_schema(columns):
         }
     return True, {
         "optional_missing": sorted(MINIMAX_USAGE_OPTIONAL_COLUMNS - cols),
+        "known_unprojected": sorted(cols & MINIMAX_USAGE_KNOWN_UNPROJECTED),
         "additive_columns": sorted(cols - MINIMAX_USAGE_REQUIRED_COLUMNS
-                                   - MINIMAX_USAGE_OPTIONAL_COLUMNS),
+                                   - MINIMAX_USAGE_OPTIONAL_COLUMNS
+                                   - MINIMAX_USAGE_KNOWN_UNPROJECTED),
     }
 
 
@@ -124,6 +132,8 @@ def project_minimax_usage_row(row):
         "cache_write_tokens": val("cache_write_tokens"),
         "reasoning_tokens": val("reasoning_tokens"),
         "cost_usd": val("cost_usd"),
+        # 单一时刻投影：宿主行只有一个 ts——started/completed 同值，生成
+        # 窗口不可从该行推导（0 ms 差值是投影语义，不是真实耗时）。
         "started_at": val("ts"),
         "completed_at": val("ts"),
         "first_token_at": None,
