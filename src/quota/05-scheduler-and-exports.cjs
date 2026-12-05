@@ -803,7 +803,7 @@ function createQuotaClient(opts) {
   function arcLog(kind, percent, detail, extra) {
     const e = { at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
       x: String(detail || "").slice(0, 80) };
-    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v629：目标卡到期时间 ce / 额度窗口 w
+    if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v633：目标卡到期时间 ce / 额度窗口 w
     autoSt.log.push(e);
     if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
     return e;
@@ -897,7 +897,7 @@ function createQuotaClient(opts) {
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
-    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v629：附目标卡到期与窗口
+    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,

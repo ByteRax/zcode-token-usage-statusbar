@@ -140,7 +140,7 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 0, "空值非法：不发请求");
-  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 1~100 的整数", "v617 提示带字段与合法范围（v628 起下限 1）——v626 起写在状态头后的反馈位");
+  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 1~100 的整数", "v617 提示带字段与合法范围（v632 起下限 1）——v626 起写在状态头后的反馈位");
   assert.equal(ctx.fb.err, true, "校验失败：错误态");
   assert.equal(footer, 0, "不写设置底部的全局反馈行");
 
@@ -277,7 +277,7 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   assert.equal(late.ctx.fb.textContent, PENDING, "停用后迟到的失败回执不写反馈");
 });
 
-test("v627 receipt seeds the cached view: status flips on the receipt, engine fields preserved, old receipts keep today's behavior", () => {
+test("v631 receipt seeds the cached view: status flips on the receipt, engine fields preserved, old receipts keep today's behavior", () => {
   // 12-05 用户实测：拨开开关后「已关闭」挂了几秒、参数卡锁着——状态头读的是上一班数据帧。
   // 回执带 applied（主进程返回的写入后全量配置）时立即种进缓存视图；旧回执（无 applied）保持原行为。
   const APPLIED_ON = { enabled: true, min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 };
@@ -390,7 +390,7 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
     ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/],
     ["min_used_percent", 98.5, /已用阈值 需为 1~100 的整数/],   // 变异审查（M01）：整数判定
     ["min_used_percent", 101, /已用阈值 需为 1~100 的整数/],   // 变异审查（M03）：上边界
-    ["min_used_percent", 0, /已用阈值 需为 1~100 的整数/]]) {   // v628：下限 1，0 仍属损坏拦下
+    ["min_used_percent", 0, /已用阈值 需为 1~100 的整数/]]) {   // v632：下限 1，0 仍属损坏拦下
 
     const r = run({ [k]: v });
     assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
