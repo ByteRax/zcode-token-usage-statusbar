@@ -9,12 +9,15 @@
 - **准入 fail-closed**：数据源能否使用只看 `providers/01-admission.cjs` 的登记表。`BLOCKED` 的源不注册、不路由、
   不发请求，用户配置不能覆盖。没有已登记的源时（未准入，或已准入但用户没在设置里启用）任何查询都是
   `unavailable`——这是预期，不是缺陷。
-- **准入状态写在三处，改准入必须一起改**：登记表 `providers/01-admission.cjs`、三个适配器 manifest 里的
-  `admission` 自述、挂载层的镜像 `ADMISSION`（`extension-market.cjs`——模块关闭、引擎没加载时设置页靠它）。
-  只改登记表的话，设置页会把已放开的源仍标成「未准入」、开关仍然禁用。证据条目的 `kind` 没有校验，如实写；
+- **准入状态写在多处，改准入要按这张清单逐处核对**：① 登记表 `providers/01-admission.cjs`；② 适配器 manifest 里的
+  `admission` 自述；③ 挂载层的镜像 `ADMISSION`（`extension-market.cjs`——模块关闭、引擎没加载时设置页靠它）；
+  ④ 两份 `plugin.json` 里 `market_*` 配置项的说明；⑤ 用户指南的行情章节；⑥ 视图里会随登记表失真的文案——审查
+  抓到过：模块关闭屏的 `offDesc2` 无条件写着「目前没有已准入的数据源」（现在只在 `sources.approved === 0` 时显示）。
+  只改登记表的话，设置页会把已放开的源仍标成「未准入」。文案一律写成不随登记表变化的说法，或按 `sources.approved`
+  条件化；搜索时别只搜 `BLOCKED`，还要搜「未准入 / 没有已准入 / not admitted」。证据条目的 `kind` 没有校验，如实写；
   批准不是供应方许可时，证据与规格都要照实写「维护者决定」，别写成「已授权」。产物用例（MC-PROD）一律不启用
   数据源——产物自建真实传输层，启用后会真的联网。改完重建产物并跑
-  `MC-PROV-36` / `MC-PROD-01` / `MC-PROD-05`。
+  `MC-PROV-36` / `MC-PROD-01` / `MC-PROD-05` / `MC-VIEW-03`。
 - **产物只在插件目录**：`market-engine.cjs` 由 `scripts/build_market.py` 从六个层目录（`core`、`transport`、
   `providers`、`services`、`gateway`、`lifecycle`）按固定顺序拼接，登记在 `sync_plugin.py` 的 `PLUGIN_ONLY_FILES`；
   不进 `FILES`、不进运行目录、不走 `deploy_hot.py`（原生扩展宿主从插件目录直跑）。改分片后必须重建再跑测试，
@@ -89,8 +92,8 @@
   直接 `String()` 会把 `1796379357725` 这种原始毫秒数写给模型看（真机实测）。
 - **`instrument.search` 的 `keyword` 可省略**：省略 = 列出本地目录（`limit` 缺省 20）。自选页「添加资产」的目录
   和 MCP `market_list_instruments` 都依赖这一条；别把校验改回必填。
-- **README 与 marketplace 描述有意不提行情功能**：默认关闭、未发版。新浪 / 腾讯 / 东财虽已准入（2026-12-05，维护者决定），
-  宣传文案等发版时再补，别当遗漏补写。
+- **README 与 marketplace 描述有意不提行情功能**：默认关闭、未发版，宣传文案等发版时再补，别当遗漏补写。
+  规则里不抄准入现状（哪几个源已准入、什么时候批的），以登记表为准，免得下次改准入时这里先漂移。
 - **投影的 512KB 上限按 UTF-8 字节比**：别拿 `s.length` 比（中文一个字 3 字节，真超限时旧写法会去截断 JSON 文本而解析失败）。
   裁剪每段至少留 1 条；单条就超限走显式的「本节不可用」，别把有数据裁成「没有」。
 - **sparkline 的降采样只在出口**：它与分时图共用 L2 键和 last-good，里面必须是完整的分时点。

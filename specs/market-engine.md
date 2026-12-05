@@ -46,7 +46,7 @@
   week/关键字组合）、快讯（≤4 页，每页 ≤200 条，最新在前）。上限值来自总纲 §6，改动须三处同步。
 - 命中判定：`now - fetchedAt < ttlMs`；TTL 按场景取总纲 §6 表（芯片=base 秒、自选 120s、选中分时 30s、
   迷你图随分时、日历 6h、快讯 5min、快讯搜索 10min 按关键词键）。场景由 demand 的 capabilities +
-  `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值（已准入的三源都没有条款，按这里的默认值执行）。
+  `priority`/`visibility` 推导：`background` → TTL×4；`hidden` → 不采集。数据源准入条款更严时从其值；没有条款的源按这里的默认值执行。
 - LRU：读命中与写入都触达；驱逐按最久未触达（区别旧草案的「最旧 at」）。
 - 字节记账：写入时按 `Buffer.byteLength(JSON.stringify(entry))` 记入桶账本（异步分片计算，避免 >50ms
   同步块，总纲 D15）；L2 + last-good 合计 > 5MB 时先驱 L2（最久未触达），仍超限再驱 last-good（最久未触达），直至回限——保底数据比可再取的新鲜缓存更该留。

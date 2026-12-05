@@ -66,7 +66,7 @@ const MKT_LIMITS = {
   newsCursorMax: 64,
 };
 
-/* TTL 默认值（总纲 §6；数据源准入条款更严时从其值——已准入的三源都没有条款，按默认值执行）。
+/* TTL 默认值（总纲 §6；数据源准入条款更严时从其值；没有条款的源按默认值执行）。
  * 芯片 = refreshBaseSeconds（配置，30–120s，默认 30）；后台（background）TTL × 4。 */
 const MKT_TTL = {
   chipMs: 30 * 1000,

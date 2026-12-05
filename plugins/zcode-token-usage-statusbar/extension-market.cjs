@@ -1,5 +1,5 @@
 "use strict";
-/* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；新浪 / 腾讯 / 东财已准入——维护者决定、没有供应方书面许可，金十未准入）。
+/* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；数据源能不能用以准入登记表为准）。
  * 职责：视图 market 的注册与视图桥（2 工具 + 1 资源 + 18 动作）、open-market 命令、
  * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、12 个 userConfig 键的归一、
  * 金十凭据接缝（只经 ctx.settings 读写，一切出口只出 hasKey）、芯片文案、AI 解读草稿组装、
@@ -686,7 +686,7 @@ function createMarketMount(ctx, deps) {
 
   /* ---- 分节投影（specs/market-ui.md §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
    * 每个投影都带 module / sources / prefs / locale 全局字段：页面据 module.enabled 决定渲染启用入口，
-   * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖；三源已准入后不会触发）。 */
+   * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖）。 */
   function capProjection(obj) {
     let s;
     try { s = JSON.stringify(obj); } catch { s = "{}"; }

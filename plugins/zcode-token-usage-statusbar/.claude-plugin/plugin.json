@@ -175,7 +175,7 @@
       "type": "string",
       "default": "{\"sina\":{\"enabled\":false},\"tencent\":{\"enabled\":false},\"eastmoney\":{\"enabled\":false},\"jin10\":{\"enabled\":false}}",
       "title": "数据源启用开关",
-      "description": "JSON 文本：每个候选数据源 {\"enabled\":布尔}。这只是启用开关；数据源能否使用还取决于准入登记（当前四个数据源全部未获准入，用户不能覆盖）。"
+      "description": "JSON 文本：每个候选数据源 {\"enabled\":布尔}。这只是启用开关；只有已准入、且在这里打开的数据源才会联网；准入以插件的准入登记表为准，用户不能覆盖，未准入的源开关无效。"
     },
     "market_routes": {
       "type": "string",
