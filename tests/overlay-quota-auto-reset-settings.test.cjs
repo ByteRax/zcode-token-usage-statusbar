@@ -172,6 +172,10 @@ test("saveAutoResetPrefs: unknown action error marks stale and re-syncs", () => 
   assert.equal(ctx.state.autoResetActionStale, true, "旧主进程动作未知 → 置陈旧标记");
   assert.equal(ctx.fb.textContent, " · 保存失败，请重试", "失败回执：内联错误（v626）");
   assert.equal(ctx.fb.err, true);
+  /* 变异审查（M05）：删掉失败路径里的 syncAutoResetBlock() 后此前没有用例变红——用例名写着 re-syncs 却只断言了标记。
+   * 这里断言 sync 的两个效果：动作过期后开关置灰、状态头换成重启提示 */
+  assert.equal(ctx.box.disabled, true, "动作未知：重新同步后开关置灰");
+  assert.match(ctx.status.textContent, /完全重启/, "动作未知：状态头提示需完全重启");
 });
 
 test("v626 inline feedback: pending until the receipt, saved / failed inline; editing a value clears it; the toggle shares the slot", () => {
@@ -196,6 +200,12 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   assert.equal(a.ctx.fb.textContent, PENDING, "回执前：操作已发出，等待确认");
   assert.equal(a.ctx.fb.err, false, "等待中不标红");
   assert.equal(a.ctx.status.textContent, "· 待命中", "反馈不写状态头（状态头只归额度视图刷新）");
+  /* 变异审查（M11）：规格「两个节点互不覆盖」此前没有用例锁——额度视图每帧刷新状态头，不得顺手抹掉等待中的反馈
+   * （真机失焦窗口的请求通道 5 秒一拍，等待态会跨多帧） */
+  a.ctx.lastQuotaAll = { autoReset: { enabled: true, cooldownSec: 42, cfg: ARC_VALID } };
+  a.ctx.syncAutoResetBlock();
+  assert.equal(a.ctx.fb.textContent, PENDING, "额度视图刷新不清等待中的反馈");
+  assert.equal(a.ctx.status.textContent, "· 待命中 · 冷却 42s", "状态头照常由视图刷新（这一帧确实写过状态头，反馈位却没被动）");
   done({ ok: true });
   assert.equal(a.ctx.fb.textContent, " · 已保存", "回执成功：内联已保存");
   assert.equal(a.ctx.state.arcDirty, null, "成功后清脏标记");
@@ -219,6 +229,7 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   runFn(HANDLER, a.ctx);
   assert.deepEqual(JSON.parse(JSON.stringify(lastExtra.patch)), { enabled: true }, "开关补丁只有 enabled");
   assert.equal(a.ctx.fb.textContent, PENDING, "拨开关：反馈同样内联");
+  assert.equal(a.ctx.fb.err, false, "开关等待中不标红");
   doneT({ ok: true });
   assert.equal(a.ctx.fb.textContent, " · 已保存", "开关回执成功：内联已保存（变异批 M4 存活暴露：此前只测了开关的失败路径）");
   assert.equal(a.foot.n, 0, "开关成功回执不写底部反馈行");
@@ -230,10 +241,40 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   assert.equal(a.ctx.fb.textContent, " · 保存失败，请重试");
   assert.equal(a.ctx.fb.err, true, "开关失败态标红");
   assert.equal(a.foot.n, 0, "开关全程不写底部全局反馈行");
-  // ⑤ 英文界面同款
-  const en = boot((action, extra, d) => d({ ok: true }), { L: (z, e) => e });
+  /* 变异审查（M06）：开关失败路径里的 syncAutoResetBlock() 同样要有断言咬住——动作过期后开关置灰、状态头换成重启提示
+   * （① 里已给 a 一份额度视图，这里的置灰只可能来自 stale 标记） */
+  assert.equal(a.ctx.box.disabled, true, "动作未知：重新同步后开关置灰");
+  assert.match(a.ctx.status.textContent, /完全重启/, "动作未知：状态头提示需完全重启");
+  // ⑤ 英文界面同款：等待、已保存、失败、校验提示（变异审查 M15：英文失败文案此前无锁）
+  let doneE;
+  const en = boot((action, extra, d) => { doneE = d; }, { L: (z, e) => e });
   en.ctx.saveAutoResetPrefs();
+  assert.equal(en.ctx.fb.textContent, " · Sent; awaiting confirmation…", "英文等待态");
+  assert.equal(en.ctx.fb.err, false);
+  doneE({ ok: true });
   assert.equal(en.ctx.fb.textContent, " · Saved");
+  en.ctx.pluginRequest = (action, extra, d) => d({ ok: false, error: "boom" });
+  en.ctx.saveAutoResetPrefs();
+  assert.equal(en.ctx.fb.textContent, " · Save failed; try again", "英文失败态");
+  assert.equal(en.ctx.fb.err, true);
+  en.ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "0";
+  en.ctx.saveAutoResetPrefs();
+  assert.equal(en.ctx.fb.textContent, " · Used threshold must be a whole number from 10~100", "英文校验提示");
+  assert.equal(en.ctx.fb.err, true);
+  // ⑥ 迟到回执：实例已停用（inactive）后到达的回执不再动反馈与脏标记（既有守卫，此前从未被 true 的桩走过）
+  let doneL;
+  const late = boot((action, extra, d) => { doneL = d; }, { inactive: () => true });
+  late.ctx.saveAutoResetPrefs();
+  assert.equal(late.ctx.fb.textContent, PENDING, "停用前已发出的等待提示");
+  doneL({ ok: true });
+  assert.equal(late.ctx.fb.textContent, PENDING, "停用后迟到的回执不写反馈");
+  assert.notEqual(late.ctx.state.arcDirty, null, "停用后迟到的回执不清脏标记");
+  late.ctx.pluginRequest = (action, extra, d) => { doneL = d; };
+  late.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, late.ctx);
+  doneL({ ok: false, error: "late" });
+  assert.equal(late.ctx.t2.checked, true, "停用后迟到的失败回执不回滚开关");
+  assert.equal(late.ctx.fb.textContent, PENDING, "停用后迟到的失败回执不写反馈");
 });
 
 test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29 rejected with range hint, 1 / 1 / 30 submitted", () => {
@@ -253,7 +294,10 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
     return { reqs, fb: ctx.fb.textContent, foot: foot.n };
   }
   for (const [k, v, hint] of [["min_reset_remain_min", 0, /距重置超过 需为 1~300 的整数/],
-    ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/]]) {
+    ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/],
+    ["min_used_percent", 98.5, /已用阈值 需为 10~100 的整数/],   // 变异审查（M01）：整数判定
+    ["min_used_percent", 101, /已用阈值 需为 10~100 的整数/]]) {   // 变异审查（M03）：上边界
+
     const r = run({ [k]: v });
     assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
     assert.match(r.fb, hint);
@@ -263,6 +307,8 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
   assert.equal(ok.reqs.length, 1, "下限边界值放行提交");
   assert.deepEqual(JSON.parse(JSON.stringify(ok.reqs[0][1].patch)),
     { min_used_percent: 98, min_reset_remain_min: 1, max_card_expire_min: 1, cooldown_min: 10, high_water_poll_sec: 30 });
+  const hi = run({ min_used_percent: 100, max_card_expire_min: 43200, cooldown_min: 300, high_water_poll_sec: 600 });
+  assert.equal(hi.reqs.length, 1, "上限边界值放行提交（上界含端点）");
 });
 
 test("v620 arcDescText: plain words that follow the current inputs", () => {
