@@ -174,6 +174,9 @@ class ImpactRulesContractTests(unittest.TestCase):
             "skill/zcode-statusbar-install/SKILL.md",
             "docs/SKILL-INSTALL.md",
             "specs/ui-design-system.md",
+            "specs/session-assets.md",
+            "specs/session-assets-data.md",
+            "specs/session-assets-host-facts.md",
         )
         for path in must_not_be_docs_only:
             self.assertFalse(

@@ -126,7 +126,8 @@
   `text` 与 `file`，没有 `tool`）。工具产出的图片不是 FilePart，留在工具输出的 artifact 引用里。file part 归为七类签名：
   artifact 图片（无 `filename` / `source`，即粘贴的图片）、artifact 附件（带 `filename`、`source{type:"file",path,text}`、
   `metadata.sha256`、`originalUrl`，即文件选择上传）、inline 文本引用、`local_ref`（仅元数据，`recoverability:"metadata_only"`）、
-  inline 截断引用（`preview_only`、`truncatedByTokenCap`）、相对路径 inline、带 `source` 的 artifact 图片。粘贴的图片与
+  inline 截断引用（`preview_only`、`truncatedByTokenCap`）、小文本全文内嵌（没有 `source`；`url` 是宿主的占位符，用户给
+  相对路径时它就是相对路径——真库样本即此形态）、带 `source` 的 artifact 图片。粘贴的图片与
   上传的图片在 `metadata.image` 里带 `width` / `height` / `originalWidth` / `originalHeight`（`resized` 位真假都有：
   被宿主缩放过的保存副本尺寸小于原尺寸）；最后那类带 `source` 的 artifact 图片
   `metadata.image` 只有 `maxDimension` / `resized` / `transformedSizeBytes`，**没有宽高**。artifact URI 形如
@@ -147,16 +148,36 @@
     `read.revision?.hash`，是**原文件**的哈希；`sizeBytes` 是原文件大小。
   - `attachment-image.ts` 的 `prepareImageDataUrl`：图片先经图像处理器准备（可能缩放），保存的是准备后的数据；
     `metadata.image` 带 `resized`、`width` / `height` 与 `originalWidth` / `originalHeight`、`transformedSizeBytes`。
-  - `attachment-path-reference.ts` 的 `resolvedInlineTextAttachment`（小文本全文内嵌，无 `source`）与
-    `resolvedPathReferenceAttachment`（`local_ref`，降级原因：二进制、图片 / PDF / 文本 / 视频过大等；现行源码在
-    `metadata.pathReferenceText` 里留一份说明，`asar:` 真库样本里**没有**这个键——数据层不得依赖它）。
+  - `attachment-path-reference.ts` 的 `resolvedInlineTextAttachment`（小文本全文内嵌）：没有 `source`；`url` 是占位符
+    `attachment.path ?? attachment-<n>`；`filename` 是 basename；`mime` 是 `text/plain`；`metadata` 带 `originalUrl`、
+    `preview{text, truncated: false, originalBytes}`、`recoverability: "provider_ready"`、`sizeBytes`（全文 UTF-8 长度）、
+    `storageKind: "inline"`。调用点在 `attachments.ts` 的 `resolveTurnAttachment`：非图片、非 PDF 且内容不是
+    data URL / artifact URI 的附件走这一支。
+  - `attachment-path-reference.ts` 的 `resolvedPathReferenceAttachment`（`local_ref`，降级原因：二进制、图片 / PDF / 文本 /
+    视频过大等）：`recoverability: "metadata_only"`，`source` 由调用方决定、可有可无；现行源码在 `metadata.pathReferenceText`
+    里留一份说明，`asar:` 真库样本里**没有**这个键——数据层不得依赖它。`attachments.ts` 里还有一种没有 `source` 的
+    `local_ref`：`topic-history` / `clipboard-text` 的文本材料先写成 `toolCallId` 为 `text-attachment-<n>` 的 artifact
+    （`toolName: "prompt-attachment:text"`、`extension: "txt"`、`retention: "session"`），再按落盘后的本地路径引用。
+  - `attachment-placeholder.ts` 的 `resolvedPlaceholderAttachment`（附件没读成）：`metadata.errorCode`、
+    `recoverability: "metadata_only"`、`storageKind` 为 `local_ref`（有 `attachment.path`）或 `metadata_only`（没有）。
+    `errorCode` 的取值见 `attachments.ts` 与 `attachment-media-resolver.ts` 的调用点：`attachment_read_failed`（读取失败；
+    宿主的 `isFailedTextAttachmentPlaceholder` 也只认这一个，`agent/message-history.ts`）、`attachment_not_file`、
+    `attachment_pdf_invalid`、`attachment_image_invalid`、`attachment_image_resize_failed`、`attachment_video_invalid`。
+  - `attachments.ts` 的 `resolveTurnAttachment`：URL 附件（`attachment.type === "url"`）落成 `storageKind: "remote_ref"`、
+    `mime: "text/uri-list"`、`recoverability: "metadata_only"`，没有内容。
+- `pub:` FilePart 元数据的类型在 `apps/zcode-cli/packages/contracts/src/interfaces/session-store.port.ts`：
+  `storageKind?: "inline" | "artifact" | "local_ref" | "remote_ref" | "metadata_only"`；
+  `recoverability?: "provider_ready" | "rebuildable" | "preview_only" | "metadata_only" | "missing"`；
+  `FilePartSource.type` 是 `file` / `symbol` / `resource`；`MessageSemanticsOrigin` 是
+  `"real_user" | "agent_runtime" | "system" | "migration" | "import"`（`asar:` 真库里带 FilePart 的消息只有 `real_user`）。
 - `pub:` `apps/zcode-cli/packages/core/src/agent/file-part-hydration.ts`：`source.type` 还有 `symbol`、`resource`；
   `mime` 可能是泛型 `image/*`，具体类型以 data URL 头为准。
 - `pub:` artifact 存储在 `apps/zcode-cli/packages/adapters/src/storage/index.ts`：
   `<root>/<sanitizePathSegment(sessionId)>/<sanitizePathSegment(toolCallId)>-<artifactId>.<ext>`，`artifactId` 恒为
   `tool-result-<uuid>`；写入时 URI 的两个组件各做 `encodeURIComponent`，`sanitizePathSegment` 把 `[a-zA-Z0-9._-]`
-  以外的字符替换为 `_` 并截断；读取时 `parseArtifactUri` 对两个组件各做一次 `decodeURIComponent`、只查非空，
-  再对会话目录 `readdir`，取**第一个**名字包含 artifact id 的条目；data-URL 头部读取有上限（`DATA_URL_HEADER_MAX_BYTES`）。
+  以外的字符替换为 `_` 并截断；读取时 `parseArtifactUri` 对两个组件各做一次 `decodeURIComponent`、只查非空（不限长度、
+  不拒绝多段路径、不校验形状），再对会话目录 `readdir`，取**第一个**名字包含 artifact id 的条目；data-URL 头部读取有上限
+  （`DATA_URL_HEADER_MAX_BYTES`）。
   artifact 根由宿主配置 `storage.dir` 派生（`create-app.ts`：`<storageRoot>/cli/artifacts`），CLI 库路径则由
   `storage.sessionDbPath` 单独配置（`session-store.ts` 的 `getSessionDbPath`）：默认布局下两者同级，但来源不同，
   数据层不得从库路径反推 artifact 根。

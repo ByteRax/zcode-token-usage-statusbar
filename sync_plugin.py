@@ -74,6 +74,7 @@ PLUGIN_ONLY_FILES = (
     "extension-view-market.js",
     "market-engine.cjs",
     "market_mcp.py",
+    "assets_query.py",
     "skills/zcode-token-usage/SKILL.md",
 )
 

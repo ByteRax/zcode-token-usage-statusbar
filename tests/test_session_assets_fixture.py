@@ -450,6 +450,21 @@ class SessionAssetsFixtureTests(unittest.TestCase):
         self.assertFalse(inline_text["metadata"]["preview"]["truncated"])
         self.assertEqual(inline_text["metadata"]["preview"]["text"], "small text attachment\n")
 
+    def test_small_text_attachments_embed_the_full_text_without_a_source(self):
+        """小文本附件：`resolvedInlineTextAttachment` 的形态——没有 `source`、`preview.truncated` 为假、
+        `recoverability: provider_ready`、字节数等于全文的 UTF-8 长度；`url` 是宿主的占位符 `attachment.path`，
+        用户给相对路径时它就是相对路径（宿主事实 §7 的第 6 类签名）。"""
+        small = next(p for _, p in self._file_parts("alpha-main") if p["url"] == self.mod.ALPHA_DIR + "/small.txt")
+        relative = next(p for _, p in self._file_parts("alpha-main") if p["url"] == "docs/readme.md")
+        self.assertEqual((relative["filename"], relative["mime"]), ("readme.md", "text/plain"))
+        for part in (small, relative):
+            meta = part["metadata"]
+            self.assertEqual((meta["storageKind"], meta["recoverability"]), ("inline", "provider_ready"))
+            self.assertIs(meta["preview"]["truncated"], False)
+            self.assertNotIn("source", part)
+            self.assertEqual(meta["sizeBytes"], len(meta["preview"]["text"].encode("utf-8")))
+            self.assertEqual(meta["preview"]["originalBytes"], meta["sizeBytes"])
+
     def test_local_ref_is_metadata_only_like_the_real_rows(self):
         """`local_ref` 只有元数据：没有内嵌内容、没有原文件哈希。真库样本也没有 `pathReferenceText`
         （现行宿主生产者才写），数据层不能依赖它。"""
