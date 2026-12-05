@@ -30,6 +30,7 @@
 
 插件专有入口位于包内：`overlay_install.py` 管理浮层安装；`token_rate.py` 查询逐问速率；`hooks/session-start.py` 处理会话启动；`hooks/prompt-submit.py` 记录提问并注入上一轮速率背景行。
 
+历史规格目录 `specs/` 已整体删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码注释、测试说明与事件记录类文档里残留的 `specs/…` 提法指的是历史文件，不对应工作树里的任何路径；现行行为契约以源码、测试与 `scripts/check_*.py` 为准，规则层的判断类残句在 [docs/rules/](rules/)。
 
 ## 为什么插件仍需要客户端注入
 

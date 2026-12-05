@@ -715,11 +715,9 @@ test("v623 log dialog root is registered everywhere a body-level plugin layer mu
   assert.ok(s10.includes('el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,'), "#6 isOwnOverlay 名单");
   assert.ok(s10.includes('var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,'), "#7 OWN_LAYER_SEL");
   assert.ok(rd("05-perf-observe.js").includes('var ZU_PERF_OWN_UI_SEL = ".zu-arc-logdlg,.zusage-root,'), "#8 性能观测自有 UI 归属");
-  const spec = fs.readFileSync(path.join(__dirname, "..", "specs", "ui-design-system.md"), "utf8");
-  assert.ok(spec.includes("自动核销记录弹框（`.zu-arc-logdlg`") && spec.includes("桌面浮层共 36 个"), "#9 设计系统 §11 浮层表与总数");
   const s01 = rd("01-git-and-doc-tooltips.js");
   assert.ok(s01.includes('var ZU_SET_CHILD_MODAL_SEL = ".zu-arc-logdlg,') && s01.includes('var ZU_SET_OWN_DIALOG_SEL = ".zu-arc-logdlg,'),
-    "#10 设置面板子模态白名单（点弹框背板不连带关面板、不被当成宿主弹窗）");
+    "#9 设置面板子模态白名单（点弹框背板不连带关面板、不被当成宿主弹窗）");
   assert.ok(fs.readFileSync(path.join(__dirname, "..", "overlay.js"), "utf8").includes("body>.zu-arc-logdlg"), "构建产物含弹框根规则");
 });
 
