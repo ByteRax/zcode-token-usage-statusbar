@@ -637,7 +637,7 @@ test("[MC-SVC-18] 全局 4 / 单源 2 并发闸；手动 refresh 同样受限", 
   svc2.dispose();
 });
 
-test("[MC-SVC-19] 32 品种一轮 batch 打包，在并发闸下排队完成、不超总 deadline", { timeout: 10000 }, async () => {
+test("[MC-SVC-19] 32 品种按源×市场分组打包（D20），在并发闸下排队完成、不超总 deadline", { timeout: 10000 }, async () => {
   let clock = T0;
   const slow = makeProvider("slow", {
     priority: 1,
@@ -3021,3 +3021,35 @@ test("[MC-SVC-82] 旧代 stale 快讯交付携带可用 cursor（D17/D24 结算�
     svc.dispose();
   }
 });
+
+test("[MC-SVC-83] quote.batch 交付按本请求输入序回映射（Round-2 N1）：缓存命中与飞行合并两条路径都不把首请求者的存储序带给后续请求", { timeout: 10000 }, async () => {
+  const sina = makeProvider("sina", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, CNH] }],
+    async execute(request) {
+      return { quotes: (request.instrumentIds || []).map((id) => ({ instrumentId: id, price: 1, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: T0 })), providerTimestamp: T0 };
+    },
+  });
+  const tencent = makeProvider("tencent", {
+    priority: 2,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, SPX] }],
+    async execute(request) {
+      return { quotes: (request.instrumentIds || []).map((id) => ({ instrumentId: id, price: 2, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: T0 })), providerTimestamp: T0 };
+    },
+  });
+  const { svc } = batchFixture([sina, tencent]);
+  try {
+    const r1 = await svc.query({ capability: "quote.batch", params: { instrumentIds: [SPX, XAU, CNH] }, requestId: "o1" });
+    assert.deepEqual(r1.data.map((e) => e.instrumentId), [SPX, XAU, CNH], "首次交付按输入序（非字母序输入）");
+    const r2 = await svc.query({ capability: "quote.batch", params: { instrumentIds: [CNH, XAU, SPX] }, requestId: "o2" });
+    assert.deepEqual(r2.data.map((e) => e.instrumentId), [CNH, XAU, SPX], "缓存命中路径：交付序=本请求序（非存储序）");
+    const p3 = svc.query({ capability: "quote.batch", params: { instrumentIds: [XAU, CNH, SPX] }, requestId: "o3" });
+    const p4 = svc.query({ capability: "quote.batch", params: { instrumentIds: [SPX, CNH, XAU] }, requestId: "o4" });
+    const [r3, r4] = await Promise.all([p3, p4]);
+    assert.deepEqual(r3.data.map((e) => e.instrumentId), [XAU, CNH, SPX], "并发合并路径：r3 得自己的序");
+    assert.deepEqual(r4.data.map((e) => e.instrumentId), [SPX, CNH, XAU], "并发合并路径：r4 得自己的序");
+    assert.deepEqual(r3.data.map((e) => e.quote.price), r4.data.map((e) => e.quote.price).slice().reverse(), "交付内容一致，仅顺序按各自请求");
+    svc.dispose();
+  } catch (e) { svc.dispose(); throw e; }
+});
+

@@ -792,6 +792,16 @@ function mktCreateService(deps) {
       sparkBuckets = q.params.buckets != null ? q.params.buckets : 24;
     }
 
+    /* quote.batch 的缓存/合并交付按「本请求」的输入序回映射（Round-2 复审 N1，契约分册 §1：
+     * 结果按输入首次出现顺序——存储序只属于首请求者，键稳定靠排序副本，出口逐请求重排）。 */
+    const orderBatchToRequest = (data) => {
+      if (capability !== "quote.batch" || !Array.isArray(data) || !Array.isArray(q.instrumentIds) || data.length === 0) return data;
+      const byId = new Map();
+      for (const e of data) if (e && e.instrumentId != null) byId.set(e.instrumentId, e);
+      const out = [];
+      for (const id of q.instrumentIds) { const e = byId.get(id); if (e) out.push(e); }
+      return out.length === data.length ? out : data;   // 形状不符（防御）原样交付
+    };
     const ck = cacheKeyOf(capability, q);
     const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
     if (!opts.bypassTtl) {
@@ -806,7 +816,8 @@ function mktCreateService(deps) {
           (storedFreshness === "live" && mktFreshnessOf(hv.timing.providerTimestamp, now()) === "live");
         if (freshOk) {
           metrics.counters.cacheHits++;
-          return mktMakeResult(sparkView(sparkBuckets, hv.data), {
+          const hitData = capability === "quote.batch" ? orderBatchToRequest(hv.data) : sparkView(sparkBuckets, hv.data);
+          return mktMakeResult(hitData, {
             source: { providerId: hv.providerId || null, fallbackFrom: [] },
             timing: hv.timing,                        // fetchedAt 保留原始抓取时间
             quality: {
@@ -835,7 +846,10 @@ function mktCreateService(deps) {
       signal: opts.signal || null,
       deadlineAt: now() + MKT_LIMITS.queryTotalMs,
       priority: opts.priority === 1 ? 1 : 0,
-    }));
+    })).then((r) => {
+      if (r && capability === "quote.batch") return { ...r, data: orderBatchToRequest(r.data) };
+      return r;
+    });
   }
 
   /* ---------- 手动刷新：绕过 L2 TTL，不绕过熔断/预算/并发 ----------
