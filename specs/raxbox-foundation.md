@@ -334,9 +334,14 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
   coverage.gap（有界，不忙对账）。
 - 终态粘滞：turn.terminal（complete/cancel/fail）首见定格；终态后 model.output.delta
   丢弃计数（retry=新 streamId 自然独立）。
+- wire 以 totalCharacters 作 sequence 水位：同代内文本收缩后未过旧水位的回涨按
+  水位拒收——该轮 opt-in 速率静默退 legacy（消费端兜底，已披露降级）；wire 终态
+  折叠（tracker 三态一律派 outcome:"complete" 粘滞标记）。
 - 速率窗：样本窗与 tracker windowRate 同门径（跨度 ≥200ms、末样本 ≤2s 新；分母
-  冻结在末样本、不随查询时刻衰减——与 legacy 的查询时刻分母是**已披露差异**）；回填
-  （replay=true）样本计入 chars 但不进速率窗——不产尖峰、不发通知。
+  冻结在末样本、不随查询时刻衰减——与 legacy 的查询时刻分母是**已披露差异**）；
+  「不发通知」指消费端通知（生产无订阅者、消费为轮询；模块内 publish 对 replay
+  事件同样触发，S06+ 引入订阅者时不得把 replay 当实时事件）；回填
+  （replay=true）样本计入 chars 但不进速率窗——不产尖峰。
 - 有界：活跃 turn 1024 LRU（逐出计数 evicted）、样本 64/流；订阅退订、dispose
   幂等；统计计数器暴露 stats()。
 
@@ -348,6 +353,9 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
   complete 翻转来自 tracker 终态（completedSuccess/Interrupted/failed 一律派
   outcome:"complete" 作粘滞标记，不做结果细分）。未 opt-in 零挂载零成本（F06）；开关变更在
   下一次 store 绑定（切会话/重绑）生效；每 store 至多一条（幂等）；detachAll 释放。
+- 自回收：derive 首行读 store.getState() 为 null（wrap 层 inactive 信号）即 detach
+  （退订 + tapTracker/reducer 双 dispose + 摘 allWires + WeakSet 删，可再挂载）；
+  detachAll 同款全量释放（含 tapTracker——行对象持正文引用）。
 - 消费（真实功能状态）：08 分片主 chip 生成中速率在 opt-in 且归约器有该轮实时速率
   时改读 `liveRateFor(turnId)`（characterRate 覆盖，展示链路与档位渲染不变）；无速率
   （未流式/终态/未 opt-in）时 stats 逐字节走 legacy tracker 直读——legacy 语义零改动。
@@ -356,6 +364,35 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
   表达式同款镜像断言 opt-in 消费 source=reducer、bypass（liveRateFor 旁路为 null）
   退 legacy 且该形态下测试必红；旁路一致性断言（有 wire 与无 wire 的 tracker 输出
   逐字节一致）；真实 DOM/隔离 Electron 链路随 S06/S07 真机验收补强。
+
+### 3.5 S06（Phase II）：双宿主生产贯通与 v1 对账
+
+S06 把 WB 逐请求分项接进 v1 记录（zcode 侧 S04 已通），两宿主同一契约、同一聚合、
+legacy 出口零改动。
+
+WB 逐请求接线（I02/I12）：
+
+- `_wb_v1_request_rows(session_limit=20, home=None)`：经生产 JSONL 解析器
+  （`wb_usage.transcript_paths` + `parse_transcript`——providerData.rawUsage、
+  conversationRequestId+stepSeq 去重，与 legacy 同一实现）枚举最近 N 份正文，
+  产请求级行（`_grain="wb_request"`）。`usage_v1_query` 对 WB 宿主用它产 records；
+  wb_usage 缺席 → 维持会话行 unavailable 降级（绝不冒充请求分项）。解析失败单份
+  跳过、整批不拖垮。
+- 投影口径：token 分项 reported（prompt/completion/reasoning/cached/cache_creation
+  原始分项）；窗口=响应−触发者（WB 近似口径，**estimated**——绝不冒充纯输出精确
+  速度）；ttft unavailable（WB 无该维度）；tps estimated 仅窗口落界且 output>0。
+  record_key=`<host>:<req>:<stepSeq>`。
+- 有界：只读最近 20 份正文；无全量扫描。
+
+对账与 mutation（I13）：
+
+- 同一合成 WB 夹具：v1 summary 合计 == legacy `wb_usage.summarize` 聚合
+  （input/output/requests 逐值相等）；zcode 侧 S04 互证（与
+  usage_stats.aggregate_requests 同值）继续锁定。
+- 断路变异：`_wb_v1_request_rows` 破坏（恒空）→ `usage-v1 --host workbuddy
+  --summary` 真实入口输出必变（requests 归零）；恢复回绿；legacy 出口零改动。
+- legacy 并存：`--host workbuddy now`（legacy 渲染链）与 usage-v1 同进程共存，
+  双出口互不影响。
 
 ## 4. 数据、事件与统计契约（P04 实施）
 

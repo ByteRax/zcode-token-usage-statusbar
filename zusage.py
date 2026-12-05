@@ -904,6 +904,17 @@ def usage_v1_query(context, query=None):
     observed = int(time.time() * 1000)
     records = [usage_record_v1(row, context.data_host_id, observed, covers)
                for row in page["rows"]]
+    # S06 I02：WB 逐请求分项接线——正文 JSONL（providerData.rawUsage）经生产解析器
+    # 产请求级 v1 记录（_grain="wb_request"）；wb_usage 缺席时维持会话行 unavailable
+    # 降级。有界（最近 20 份正文）；legacy 出口零改动。
+    if context.data_host_id == HOST_WORKBUDDY and _wb_usage is not None:
+        records = [usage_record_v1(row, context.data_host_id, observed)
+                   for row in _wb_v1_request_rows()]
+        page["rows"] = [
+            {"_grain": "wb_request", "req": r["identity"]["turn_id"],
+             "step": (r["identity"]["record_key"].rsplit(":", 1)[-1]),
+             "session_id": r["identity"]["session_id"]}
+            for r in records]
     return {"ok": True, "host": context.data_host_id,
             "capability": {"data_read": caps["data_read"], "reason": caps["reason"]},
             "profile": context.profile_id,
@@ -952,6 +963,64 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
     分项在正文 JSONL，S06 接线——绝不以会话聚合冒充请求分项）。"""
     observed = int(observed_at_ms) if observed_at_ms is not None \
         else int(time.time() * 1000)
+    if host_id == HOST_WORKBUDDY and row.get("_grain") == "wb_request":
+        # S06 I02：WB 逐请求粒度——token 分项来自正文 providerData.rawUsage（生产
+        # JSONL 解析器 wb_usage.parse_transcript，reported）；窗口=响应−触发者
+        # （WB 近似口径，estimated——绝不冒充纯输出精确速度）；ttft 无该维度
+        # （unavailable）。record_key=<host>:<conversationRequestId>:<stepSeq>。
+        record_key = "%s:%s:%s" % (host_id, row.get("req") or "",
+                                   row.get("step") or 0)
+        window = row.get("gen_ms")
+        eligible = bool(isinstance(window, int) and not isinstance(window, bool)
+                        and _RECORD_MIN_GEN_MS <= window < _RECORD_MAX_GEN_MS
+                        and isinstance(row.get("output"), int)
+                        and row["output"] > 0)
+        tps_value = (row["output"] * 1000.0 / window) if eligible and window else None
+        metrics = {
+            "input_total": (_v1_unavailable("transcript.rawUsage", observed)
+                            if row.get("prompt") is None
+                            else _v1_metric(row["prompt"], "reported",
+                                            "transcript.rawUsage", "prompt_tokens",
+                                            observed)),
+            "output_total": (_v1_unavailable("transcript.rawUsage", observed)
+                             if row.get("output") is None
+                             else _v1_metric(row["output"], "reported",
+                                             "transcript.rawUsage", "completion_tokens",
+                                             observed)),
+            "cache_read": (_v1_unavailable("transcript.rawUsage", observed)
+                           if row.get("cache_read") is None
+                           else _v1_metric(row["cache_read"], "reported",
+                                           "transcript.rawUsage", "cached_tokens",
+                                           observed)),
+            "cache_write": (_v1_unavailable("transcript.rawUsage", observed)
+                            if row.get("cache_write") is None
+                            else _v1_metric(row["cache_write"], "reported",
+                                            "transcript.rawUsage", "cache_creation",
+                                            observed)),
+            "reasoning": (_v1_unavailable("transcript.rawUsage", observed)
+                          if row.get("reasoning") is None
+                          else _v1_metric(row["reasoning"], "reported",
+                                          "transcript.rawUsage", "reasoning_tokens",
+                                          observed)),
+            "generation_window_ms": (_v1_unavailable("transcript", observed)
+                                     if not window
+                                     else _v1_metric(window, "estimated",
+                                                     "transcript", "response-minus-trigger",
+                                                     observed)),
+            "ttft_ms": _v1_unavailable("transcript", observed),
+            "output_tps": (_v1_unavailable("transcript", observed)
+                           if tps_value is None
+                           else _v1_metric(tps_value, "estimated", "transcript",
+                                           "output-over-response-window", observed)),
+        }
+        rate_sample = {"output_tokens": row.get("output") if eligible else None,
+                       "window_ms": window if eligible else None,
+                       "eligible": eligible}
+        return {"schema_version": USAGE_RECORD_VERSION,
+                "identity": {"record_key": record_key, "data_host_id": host_id,
+                             "session_id": row.get("session_id"),
+                             "turn_id": row.get("req")},
+                "metrics": metrics, "rate_sample": rate_sample}
     if host_id == HOST_WORKBUDDY:
         record_key = "%s:%s@%s" % (host_id, row.get("session_id"),
                                    row.get("updated_at"))
@@ -1075,6 +1144,45 @@ def usage_stats_summary(records):
             "rated_requests": rated_count,
             "coverage": {"duplicates": duplicates, "unavailable": unavailable,
                          "rated": rate_ms > 0}}
+
+
+def _wb_v1_request_rows(session_limit=20, home=None):
+    """S06 I02：WB 逐请求行——经生产 JSONL 解析器（wb_usage.transcript_paths +
+    parse_transcript，providerData.rawUsage、req+step 去重）枚举最近 session_limit
+    份正文，产出 usage_record_v1（_grain="wb_request"）可直接投影的行。
+    wb_usage 缺席/解析失败 → 空列表（调用方按 unavailable 降级，绝不冒充）。
+    有界：只读最近 N 份正文；单份解析异常跳过不拖垮整批。"""
+    if _wb_usage is None:
+        return []
+    try:
+        paths = _wb_usage.transcript_paths(home)[:max(1, int(session_limit))]
+    except Exception:
+        return []
+    out = []
+    for path in paths:
+        try:
+            parsed = _wb_usage.parse_transcript(path)
+        except Exception:
+            continue
+        sid = Path(str(path)).stem
+        for rq in parsed.get("requests") or []:
+            if not isinstance(rq, dict):
+                continue
+            out.append({
+                "_grain": "wb_request",
+                "req": rq.get("req") or "",
+                "step": rq.get("step") or 0,
+                "session_id": sid,
+                "model_id": rq.get("model") or None,
+                "prompt": rq.get("prompt"),
+                "output": rq.get("output"),
+                "reasoning": rq.get("reasoning"),
+                "cache_read": rq.get("cache_read"),
+                "cache_write": rq.get("cache_write"),
+                "gen_ms": rq.get("gen_ms") or 0,
+                "ts": rq.get("ts") or 0,
+            })
+    return out
 
 
 def _usage_v1_fail(code, message):
