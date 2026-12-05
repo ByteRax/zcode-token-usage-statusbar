@@ -1,0 +1,136 @@
+/* RaxBox Foundation Phase II S05：事件归约器生产接线（specs/raxbox-foundation.md §3.4）。
+ * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
+ * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
+ * 状态条主 chip 的生成中速率（08 分片 zusage3.evSpeed opt-in 时读 liveRateFor）。
+ * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
+ * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
+(function () {
+  var reducerApi = null;   // 延迟解析：本分片先于 05-event-reducer-core 加载时也无碍
+  var wired = typeof WeakSet === "function" ? new WeakSet() : null;
+  var allWires = [];
+  var eventSeq = 0;
+
+  function api() {
+    if (reducerApi == null) {
+      try { reducerApi = globalThis.ZUsageEventReducer || null; } catch (e) { reducerApi = null; }
+    }
+    return reducerApi;
+  }
+
+  function optIn() {
+    try {
+      var raw = globalThis.localStorage && localStorage.getItem("zusage3");
+      if (!raw) return false;
+      var prefs = JSON.parse(raw);
+      return !!(prefs && prefs.evSpeed === true);
+    } catch (e) { return false; }
+  }
+
+  function turnKeyOf(row) {
+    if (!row) return null;
+    return (typeof row.productTurnId === "string" && row.productTurnId) ||
+      (typeof row.turnId === "string" ? row.turnId : null);
+  }
+
+  /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅（不经
+   * subscribeStore 的合并批定时器——派生是同步轻量差分；显示路径的批处理归
+   * legacy tracker 自有管线，互不影响）。仅 opt-in 时挂载：未开启用户零额外
+   * 成本（F06），开关变更在下一次 store 绑定（切会话/重绑）时生效。 */
+  function attachStore(store) {
+    if (!store || typeof store.getState !== "function" ||
+        typeof store.subscribe !== "function") return null;
+    if (wired && wired.has(store)) return null;
+    if (!optIn()) return null;
+    var T = api();
+    var TS = globalThis.ZUsageTurnStats || null;
+    if (!T || !TS || typeof TS.createTracker !== "function") return null;
+    var reducer = T.createReducer();
+    var tapTracker = TS.createTracker();
+    var lastEpoch = null;
+    var lastChars = Object.create(null);   // streamId → 上帧 totalCharacters
+    var lastComplete = Object.create(null);
+    var derive = function () {
+      var st = store.getState();
+      var snap = st && st.snapshot;
+      if (!snap) return;
+      var epoch = snap.logEpoch != null ? String(snap.logEpoch) : null;
+      var now = Date.now();
+      if (epoch !== lastEpoch) {
+        reducer.ingest({ schema_version: "1.0", kind: "stream.epoch",
+                         eventId: "epoch:" + epoch + ":" + (++eventSeq),
+                         streamId: "*", epoch: epoch, occurredAtMs: now });
+        lastEpoch = epoch;
+        lastChars = Object.create(null);
+        lastComplete = Object.create(null);
+      }
+      if (epoch == null) return;
+      try { tapTracker.ingest(snap, true); } catch (e) { return; }
+      var rows = snap.rows && Array.isArray(snap.rows.window) ? snap.rows.window : [];
+      for (var i = 0; i < rows.length; i++) {
+        var key = turnKeyOf(rows[i]);
+        if (!key) continue;
+        var view = tapTracker.get(key);
+        if (!view) continue;
+        var total = typeof view.totalCharacters === "number" ? view.totalCharacters : 0;
+        var prev = typeof lastChars[key] === "number" ? lastChars[key] : 0;
+        var completeNow = view.complete === true;
+        var wasComplete = lastComplete[key] === true;
+        if (total > prev) {
+          reducer.ingest({ schema_version: "1.0", kind: "model.output.delta",
+                           eventId: "d:" + key + ":" + total,
+                           streamId: key, epoch: epoch,
+                           sequence: total, occurredAtMs: now,
+                           replay: view.observedLive === false,
+                           metadata: { charsDelta: total - prev } });
+        }
+        if (completeNow && !wasComplete) {
+          reducer.ingest({ schema_version: "1.0", kind: "turn.terminal",
+                           eventId: "t:" + key + ":complete:" + total,
+                           streamId: key, epoch: epoch,
+                           outcome: "complete", occurredAtMs: now });
+        }
+        lastChars[key] = total;
+        lastComplete[key] = completeNow;
+      }
+    };
+    var off = store.subscribe(derive);
+    if (typeof off !== "function") return null;
+    var record = { store: store, reducer: reducer, off: off,
+                   tapTracker: tapTracker,
+                   liveRateFor: function (turnKey) {
+                     var r = reducer.getLiveRate(turnKey);
+                     return r ? r.rate : null;
+                   } };
+    if (wired) wired.add(store);
+    allWires.push(record);
+    return record;
+  }
+
+  try {
+    globalThis.ZUsageEventReducerWire = {
+      /* 实例桥绑 store 后调用（08 分片一处，幂等）；返回 record 或 null */
+      ensure: function (store) { return attachStore(store); },
+      /* 主 chip opt-in 消费点：返回归约器速率（t/s 字符速率）或 null——
+       * null=未 opt-in/无实时速率，消费方逐字节走 legacy 路径 */
+      liveRateFor: function (turnKey) {
+        for (var i = 0; i < allWires.length; i++) {
+          var rate = allWires[i].liveRateFor(turnKey);
+          if (rate != null) return rate;
+        }
+        return null;
+      },
+      stats: function () {
+        return allWires.map(function (w) { return w.reducer.stats(); });
+      },
+      detachAll: function () {
+        for (var i = 0; i < allWires.length; i++) {
+          try { allWires[i].off(); } catch (e) { }
+          try { allWires[i].reducer.dispose(); } catch (e) { }
+        }
+        allWires = [];
+        wired = typeof WeakSet === "function" ? new WeakSet() : null;
+      },
+      optIn: optIn,
+    };
+  } catch (e) { /* 非浏览器环境（VM 测试）由测试侧显式取用内部 */ }
+})();
