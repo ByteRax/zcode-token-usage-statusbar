@@ -490,3 +490,22 @@ test('09 分片的面板级委托确实接在面板的 click / change 处理器�
   assert.ok(src.indexOf('state.settingsSec === "market" && typeof zuMktSecActive === "function"') >= 0, '分区激活时拉取');
   assert.ok(src.indexOf('zuMktSettingsSync(panel)') >= 0, '面板回填');
 });
+
+test('推送带来的状态文件 pid 变了（扩展进程死而复生）：旧的「已死」判定作废，不再显示「行情扩展未运行」', { timeout: 5000 }, () => {
+  const P = mkPanel();
+  const st = defaultStatus();
+  const { ctx } = mkctx({ docSections: P.docSections, marketSettings: { config: defaultConfig(), status: Object.assign({}, st, { pid: 1111 }), statusAt: 1, at: 1 } });
+  ctx.zuMktAlive = false;   // 上一次 get：pid 1111 已死
+  ctx.zuMktSettingsSync(P.panel);
+  assert.match(P.els.status.textContent, /行情扩展未运行/, '前置：旧进程已死时显示未运行');
+  // 推送：新进程 pid 2222 写出的状态
+  ctx.state.marketSettings = { config: defaultConfig(), status: Object.assign({}, st, { pid: 2222 }), statusAt: 2, at: 2 };
+  ctx.zuMktOnPush();
+  assert.doesNotMatch(P.els.status.textContent, /行情扩展未运行/, '进程换了：判定回到未知，按状态文件内容显示');
+  assert.match(P.els.status.textContent, /模块开 · 引擎 运行中/);
+  // 同一进程的后续推送不改动判定
+  ctx.zuMktAlive = true;
+  ctx.state.marketSettings = { config: defaultConfig(), status: Object.assign({}, st, { pid: 2222, generation: 5 }), statusAt: 3, at: 3 };
+  ctx.zuMktOnPush();
+  assert.equal(ctx.zuMktAlive, true, 'pid 没变：保留判定');
+});

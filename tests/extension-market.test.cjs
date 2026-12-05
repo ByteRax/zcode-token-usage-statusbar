@@ -1320,3 +1320,43 @@ test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0
     h.cleanup();
   }
 });
+
+test("[MC-EXT-25] 停用后仍在途的写配置回执不再应用、不再写状态文件", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true, market_color_mode: "cn" } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const lockPath = path.join(h.runtimeDir, "market-config.json.lock");
+    const statusPath = path.join(h.runtimeDir, "market-status.json");
+    // 对照组先证明：正常情况下一次 settings.update 会应用到引擎并写状态
+    const applied0 = fake.calls.applyConfig.length;
+    const st0 = fs.statSync(statusPath).mtimeMs;
+    await wait(1100);   // 让开状态文件的节流窗口
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
+    await flush();
+    await wait(120);   // 等文件监听把这次写入重读一遍（30ms 去抖）：同内容不得重复应用
+    assert.equal(fake.calls.applyConfig.length, applied0 + 1, "对照组：停用前写入会应用到引擎");
+    assert.ok(fs.statSync(statusPath).mtimeMs > st0, "对照组：停用前写入会写状态文件");
+    // 占住锁：下一次 settings.update 卡在取锁处
+    fs.writeFileSync(lockPath, "999999");
+    const applied1 = fake.calls.applyConfig.length;
+    const pending = act({ action: "settings.update", values: { market_color_mode: "cn" } });
+    await flush();
+    await wait(40);
+    mount.deactivate();
+    await wait(1100);   // 等停用收尾的状态写与节流窗口都走完
+    const st1 = fs.statSync(statusPath).mtimeMs;
+    fs.unlinkSync(lockPath);   // 放锁：在途动作继续
+    const r = await pending;
+    await flush();
+    await wait(1200);
+    assert.equal(r.ok, true, "文件写入本身完成（文件系统层面不丢这次写入）");
+    assert.equal(fake.calls.applyConfig.length, applied1, "停用后到达的回执不再应用到引擎");
+    assert.equal(fs.statSync(statusPath).mtimeMs, st1, "停用后也不再写状态文件");
+  } finally {
+    try { if (mount) mount.deactivate(); } catch (e) { /* 已停用 */ }
+    h.cleanup();
+  }
+});

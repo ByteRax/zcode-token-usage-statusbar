@@ -49,7 +49,7 @@ function defaultConfig() {
 }
 
 /* 区块切片直跑：真 fs / 真 path，推送与回执用捕获桩。 */
-function makeEnv({ dir, mainState = true, localPage = true } = {}) {
+function makeEnv({ dir, mainState = true, localPage = true, extra = {} } = {}) {
   const deliveries = [], frames = [];
   const sandbox = {
     JSON, Object, Array, String, Number, Math, Promise, Date,
@@ -62,6 +62,7 @@ function makeEnv({ dir, mainState = true, localPage = true } = {}) {
     webContents: { getAllWebContents: () => [{ id: 1, isDestroyed: () => false }] },
     isMainWindowState: () => mainState,
     isLocalHostPage: () => localPage,
+    ...extra,
   };
   vm.createContext(sandbox);
   vm.runInContext(BLOCK, sandbox);
@@ -451,6 +452,60 @@ test("statusAlive：无权限向它发信号的进程（EPERM）算活着", { ti
   const env = makeEnv({ dir });
   await env.call({ action: "market-config-get" });
   assert.equal(resultOf(env).statusAlive, true);
+});
+
+test("监听出错后的 5 秒慢重试随 stop 一并停掉：stop 之后不会再重建监听（假定时器）", { timeout: 5000 }, () => {
+  const timers = new Map();
+  let seq = 1;
+  const fakeFs = Object.create(fs);   // 继承真 fs，只换 watch
+  let watcher = null;
+  let closed = 0;
+  fakeFs.watch = () => {
+    watcher = { handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, close() { closed += 1; } };
+    return watcher;
+  };
+  const env = makeEnv({
+    dir: tmp(),
+    extra: {
+      fs: fakeFs,
+      setTimeout: (fn, ms) => { const id = seq++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+    },
+  });
+  env.sandbox.zuMarketWatchStart();   // 区块切片到 end 标记为止：启动那一行在切片之外，这里显式起监听
+  assert.ok(watcher && typeof watcher.handlers.error === "function", "监听已建、error 处理器已挂");
+  watcher.handlers.error(new Error("boom"));   // 监听报错：关掉并排一次 5 秒后的慢重试
+  assert.equal(closed, 1);
+  assert.deepEqual([...timers.values()].map((t) => t.ms), [5000], "排了一个 5 秒的慢重试");
+  env.sandbox.zuMarketWatchStop();
+  assert.equal(timers.size, 0, "stop 之后慢重试也清掉：退出后不会重建监听");
+});
+
+test("对照组：不调 stop，慢重试到点会重建监听", { timeout: 5000 }, () => {
+  const timers = new Map();
+  let seq = 1;
+  const fakeFs = Object.create(fs);
+  let watchers = [];
+  fakeFs.watch = () => {
+    const w = { handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, close() { } };
+    watchers.push(w);
+    return w;
+  };
+  const env = makeEnv({
+    dir: tmp(),
+    extra: {
+      fs: fakeFs,
+      setTimeout: (fn, ms) => { const id = seq++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+    },
+  });
+  env.sandbox.zuMarketWatchStart();
+  assert.equal(watchers.length, 1);
+  watchers[0].handlers.error(new Error("boom"));
+  const retry = [...timers.values()].find((t) => t.ms === 5000);
+  assert.ok(retry, "排了慢重试");
+  retry.fn();   // 假定时器到点
+  assert.equal(watchers.length, 2, "慢重试到点确实重建了监听（证明上一条断言的 stop 不是空转）");
 });
 
 /* 配置锁共享用例契约（§2.2）：主进程桥侧实现与行情扩展共用同一组用例描述。

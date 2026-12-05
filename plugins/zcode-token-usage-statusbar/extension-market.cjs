@@ -183,6 +183,15 @@ function readRawMarketConfigFile(dir) {
   }
 }
 
+/* 键序无关的序列化，只用于「配置内容变没变」的比较：写回的配置是「文件原有键序在前、version 在后」，
+ * 重读归一的结果是「version 在前」，内容相同而 JSON.stringify 不同——直接比字符串会把每次写后的监听重读
+ * 都当成内容变了，重复应用一遍（2026-12-05 保留未知键之后引入，MC-EXT-25 抓到）。 */
+function stableKeyStringify(v) {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(stableKeyStringify).join(",") + "]";
+  return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + stableKeyStringify(v[k])).join(",") + "}";
+}
+
 /* 文件原始值 → 归一化配置。version 缺失或不是 1 → 整份默认 + 诊断（规格 §2.1）；
  * 对象键的 JSON 字符串形态由 normalizeMarketConfig 兼容读取。cfg 带 version:1（写回时原样落盘）。 */
 function marketConfigFromRaw(raw) {
@@ -740,7 +749,7 @@ function createMarketMount(ctx, deps) {
     if (deactivated) return;   // 停用后仍在途的视图动作回执：不再应用，也不排状态文件的尾随写
     const prev = cfg;
     cfg = next;
-    appliedCfgKey = JSON.stringify(next);
+    appliedCfgKey = stableKeyStringify(next);
     mountGen += 1;
     applySlotVisibility();
     if (cfg.market_enabled && !engine.failed) void startEngineIfNeeded("config");
@@ -780,7 +789,7 @@ function createMarketMount(ctx, deps) {
    * boot 触发器（与旧 settings.get 路径同款，避免与 boot 并发把 L.activate() 调两次）；文件变化才走 applyConfigObject。 */
   function loadInitialConfig() {
     cfg = loadConfigFromDisk();
-    appliedCfgKey = JSON.stringify(cfg);
+    appliedCfgKey = stableKeyStringify(cfg);
     mountGen += 1;
     applySlotVisibility();
     writeStatusFile(false);
@@ -795,7 +804,7 @@ function createMarketMount(ctx, deps) {
       const file = readRawMarketConfigFile(runtimeDir);
       if (!file.exists) return;
       const norm = marketConfigFromRaw(file.corrupt ? null : file.raw);
-      if (JSON.stringify(norm.cfg) === appliedCfgKey) return;   // 内容没变（含重放事件）
+      if (stableKeyStringify(norm.cfg) === appliedCfgKey) return;   // 内容没变（含重放事件；键序不同不算变）
       for (const d of norm.diagnostics) diag("cfg:" + d.key + ":" + d.issue);
       if (file.corrupt) diag("config_corrupt");
       applyConfigObject(norm.cfg);
