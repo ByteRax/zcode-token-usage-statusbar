@@ -59,6 +59,8 @@ GATE2_ALLOWED_ZUSAGE_ATTRS = {"registry_host", "HOSTS"}
 
 # ---------- 门 3 常量（P06 升格项：帧内层键集冻结字面量；新增键须显式登记） ----------
 # wb today（zusage.py wb_snapshot 内联构造，无条件 21 键，本文件运行时实证）
+# 双棘轮登记（R08AA MINOR-1）：本字面量与 tests/test_data_contract.py 的
+# WB_TODAY_FREEZE_KEYS 为同一生产面的 fail-safe 双锁，新增键须两处同步登记。
 WB_TODAY_KEYS = frozenset({
     "requests", "input", "output", "cache_read", "cache_write", "total", "reasoning",
     "retries", "started", "sessions", "new_sessions", "credits", "first_at", "last_at",
@@ -128,6 +130,15 @@ class Gate1RegistryPurityTests(unittest.TestCase):
         self.tree = ast.parse(source, "zusage.py")
         self.funcs = _module_functions(self.tree)
 
+    def test_gate1_registry_block_registration_ratchet(self):
+        """R08AA MINOR-2：registry 块内 registr* 命名的顶层函数集合恰等于 GATE1_FUNCS——
+        新增函数必须显式登记进门 1 纯度检查（「增」也纳入棘轮）。"""
+        registr_funcs = {node.name for node in self.tree.body
+                         if isinstance(node, ast.FunctionDef)
+                         and (node.name.startswith("registr") or node.name.startswith("_registry"))}
+        self.assertEqual(registr_funcs, set(GATE1_FUNCS),
+                         "registry 块出现新函数：请同步登记进 GATE1_FUNCS 纯度门")
+
     def test_gate1_registry_functions_exist(self):
         missing = [name for name in GATE1_FUNCS if name not in self.funcs]
         self.assertEqual(missing, [], "registry 块函数被改名/删除，门 1 失去对象")
@@ -182,11 +193,18 @@ class Gate2TemplateDependencyTests(unittest.TestCase):
 
     def test_gate2_no_dynamic_import_or_fileside_calls(self):
         names = set()
+        attr_calls = set()
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 names.add(node.func.id)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                attr_calls.add(node.func.attr)
         self.assertNotIn("__import__", names, "模板不得动态 import")
         self.assertNotIn("open", names, "模板不得直接 open 文件（读 zusage 走 spec loader）")
+        # R09M 第一轮：read_text 是 Attribute 调用不在 Name 黑名单的已声明边界——显式补钉
+        for attr in ("read_text", "read_bytes", "write_text", "write_bytes"):
+            self.assertNotIn(attr, attr_calls,
+                             f"模板不得经 pathlib 属性调用 {attr}（文件面禁出）")
 
     def test_gate2_zusage_surface_is_registry_only(self):
         """模板对 zusage 的全部访问恰为 registry_host 与 HOSTS（防呆自校验面）。"""
@@ -397,6 +415,9 @@ class Gate3FrameRatchetTests(_Gate3Base):
         """两宿主 today 的公共键集 = 已对齐核心；差异集保持已知（P01 对齐补齐的延续）。"""
         wb = self.wb_snapshot()["today"]
         zc = self.zcode_snapshot()["today"]
+        # 实际核对真实帧（非字面量自证）：公共核心逐键在两宿主帧内
+        self.assertTrue(set(wb).issuperset(WB_TODAY_KEYS))
+        self.assertTrue(set(zc).issuperset(ZCODE_TODAY_KEYS))
         shared = WB_TODAY_KEYS & ZCODE_TODAY_KEYS
         self.assertTrue(shared.issuperset({"requests", "input", "output", "cache_read",
                                            "total", "reasoning", "retries", "sessions",

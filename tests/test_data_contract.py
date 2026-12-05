@@ -404,6 +404,7 @@ import json  # noqa: E402  — P06 追加段自带上文没有的依赖
 import time  # noqa: E402
 from unittest import mock  # noqa: E402
 
+# 双棘轮登记（R08AA MINOR-1）：与 tests/test_dependency_gate.py 的 WB_TODAY_KEYS 同一生产面。
 WB_TODAY_FREEZE_KEYS = frozenset({
     "requests", "input", "output", "cache_read", "cache_write", "total", "reasoning",
     "retries", "started", "sessions", "new_sessions", "credits", "first_at", "last_at",
