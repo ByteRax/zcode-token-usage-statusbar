@@ -223,16 +223,17 @@ class Gate2TemplateDependencyTests(unittest.TestCase):
 GATE4_CORE = REPO / "src" / "overlay" / "05-event-reducer-core.js"
 GATE4_WIRE = REPO / "src" / "overlay" / "05-event-reducer-wire.js"
 GATE4_FORBIDDEN_CORE = ("sqlite3", "localStorage", "document", "setTimeout",
-                        "setInterval", "fetch", "XMLHttpRequest", "require(")
+                        "setInterval", "fetch", "XMLHttpRequest", "require(",
+                        "import(", "requestAnimationFrame", "sendBeacon", "Worker")
 GATE4_FORBIDDEN_WIRE = ("sqlite3", "document", "setTimeout", "setInterval",
-                        "fetch", "XMLHttpRequest", "require(")
+                        "fetch", "XMLHttpRequest", "require(", "import(",
+                        "requestAnimationFrame", "sendBeacon", "Worker")
 
 
 class Gate4EventReducerDependencyTests(unittest.TestCase):
     """门 4：事件归约器区域依赖棘轮（S07 Q13）。core=纯逻辑（无存储/DOM/定时器/网络）；
     wire=只允许 localStorage（optIn 读取）与注入式订阅（store.subscribe），禁止
-    sqlite/定时器/DOM 写/网络。负用例（沙箱变异插入违禁调用）由
-    tests/overlay-ev-speed-setting.test.cjs 的静态钉与该门的负例共同承担。"""
+    sqlite/定时器/DOM 写/网络。负用例：assertNotIn 固有性质即变异必红（禁区词出现即红；R1 沙箱实证 core 注入 setTimeout / wire 注入 fetch 均红）。"""
 
     def _source(self, path):
         return path.read_text(encoding="utf-8")
