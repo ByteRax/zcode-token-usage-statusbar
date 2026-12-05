@@ -978,6 +978,8 @@ test("[MC-PROV-36] 生产登记表如实记录：新浪 / 腾讯 / 东财 APPROV
     const r = byId[id];
     assert.equal(r.admission, "APPROVED", id);
     assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, id + "：批准带日期");
+    // 日期是事实性记录，测试验证不了对错；只钉住弱约束：更新日期不早于批准日期（审查建议，防手滑）
+    assert.ok(String(r.updatedAt) >= String(r.approvedAt), id + "：更新日期不早于批准日期");
     const decision = r.evidence.filter((e) => e && e.kind === "maintainer-decision");
     assert.equal(decision.length, 1, id + "：恰有一条「维护者决定」的证据");
     assert.equal(decision[0].date, r.approvedAt, id + "：证据日期与批准日期一致");
