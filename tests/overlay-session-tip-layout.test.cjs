@@ -3,10 +3,11 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v300「会话累计」tooltip 450 自适应紧凑布局（参考本轮 v299 同款三行 KPI）：
- * 行一 总用量|输入(缓存徽标随标签)|输出(含思考)；行二 会话级耗时（zusage 聚合，
- * >0 门控）；行三 平均输出速度(会话均 avg_tps 档色)|预估费用；规模行/模型表/时间行。
- * 样式 :has(.zu-stat-tip--session) 作用域隔离。 */
+/* v638「会话累计」tooltip Inspector 3.0 结构回归（specs/stat-inspector-3.md §2/§3）：
+ * 核心摘要（zu-ins-core 总量+输入/输出/均速/估价键值+构成条）→ 元信息行（zu-ins-meta
+ * 缓存/思考/请求·对话轮·模型规模段/所属项目范围说明+更多统计）→ 扩展区（zu-ins-ext
+ * 用量/性能/费用/请求四组，含会话卡专属代码变更行）→ 分析壳（zu-ana，首开仅明细）→
+ * 页脚。v300 旧三行 KPI 卡退役；「缺失显 — 不伪造 0」与费用门控契约原样保留。 */
 
 // v350：html() 引用 00 分片模块级助手（zuBarSortItems/ZU_BAR_KEYS/ZU_BAR_TITLES），
 // VM 切片须前置拼入定义区，否则 ReferenceError（62 例回归根因的统一修法）
@@ -15,9 +16,9 @@ const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrd
   sliceOverlay('    function ttEsc(', '    function stubFor(');
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
 
-function render(data, lang = 'zh', cost = 1) {
+function renderCard(kind, data, lang = 'zh', cost = 1, density = '') {
   const context = vm.createContext({
-    state: { lang, cost, show: { turn: true, win: true, today: true } },
+    state: { lang, cost, density, show: { turn: true, win: true, today: true } },
     L: (zh, en) => lang === 'en' ? en : zh,
     fmt: value => String(value || 0), countFmt: value => String(value || 0), sec: value => String(value || 0), secLong: value => String(value || 0),
     cachePct: () => '', shrink: false, liveStatsCur: null, bridge: { handle: null },
@@ -29,10 +30,11 @@ function render(data, lang = 'zh', cost = 1) {
   });
   vm.runInContext(bandHelpers, context);
   vm.runInContext(helpers, context);
-  return context.html(data).tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--session"'));
+  return context.html(data).tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--' + kind + '"'));
 }
+const render = (data, lang, cost, density) => renderCard('session', data, lang, cost, density);
 
-function sessionFixture(over) {
+function sessionFixture(over, dataOver) {
   const start = new Date(2026, 10, 8, 20, 42, 28).getTime();
   const end = new Date(2026, 10, 8, 20, 46, 14).getTime();
   const entry = {
@@ -46,17 +48,23 @@ function sessionFixture(over) {
   };
   if (over) Object.assign(entry, over);
   /* 生产视图：view.session = p = recent[0] 整个会话快照——富字段必须在 session 对象上 */
-  /* v534 §2：project 为对象时范围说明可读 sessions（原字符串占位不携带） */
-  return {
+  /* v534 §2：project 为对象时范围说明可读 sessions（原字符串占位不携带）
+   * dataOver：顶层帧级键（如 d.code，会话卡专属代码变更行） */
+  return Object.assign({
     session: Object.assign({ project: { name: 'Demo 项目', sessions: 3 } }, entry),
     last: { tps: 156.1, startedAt: start, endedAt: end },
     recent: [entry],
     today: { started: start, last_at: end },
-  };
+  }, dataOver || {});
 }
 const noStyle = s => s.replace(/<style>[\s\S]*?<\/style>/g, '');
 const stripAll = s => noStyle(s).replace(/<[^>]+>/g, '');
 const ruleBodies = style => style.replace(/^<style>/, '').replace(/<\/style>$/, '').split('}');
+/* v638 分段切片：核心摘要 / 元信息行 / 扩展区（style 块含 zu-ins-* 选择器文本，须先剥） */
+const seg = (s, a, b) => { const i = s.indexOf(a); const j = i >= 0 ? s.indexOf(b) : -1; return s.slice(i, j >= 0 ? j : undefined); };
+const coreOf = s => seg(s, '<div class="zu-ins-core"', '<div class="zu-ins-meta"');
+const metaOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ins-ext"');
+const extOf = s => seg(s, '<div class="zu-ins-ext"', '<div class="zu-ana"');
 
 test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', () => {
   const style = (render(sessionFixture()).match(/<style>[\s\S]*?<\/style>/) || [''])[0];
@@ -74,80 +82,120 @@ test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', ()
   }
 });
 
-test('v534 session tip: three KPI rows in fixed order with session metrics', () => {
-  const text = stripAll(render(sessionFixture()));
-  const idx = ['总用量', '输入', '输出', '请求次数', '对话轮数', '模型数',
-    '平均耗时', '平均首字延迟', '累计请求耗时', '平均输出速度', '预估费用']
-    .map(k => text.indexOf(k));
-  for (let i = 0; i < idx.length - 1; i++) assert.ok(idx[i] >= 0 && idx[i] < idx[i + 1], '行序错: ' + i);
-  assert.match(noStyle(render(sessionFixture())), /zu-turn-kpis--mid/, '耗时行容器');
-  assert.match(noStyle(render(sessionFixture())), /zu-turn-kpis--duo/, '速度行容器（v302 两列）');
-  assert.match(text, /426000000/, '会话级数值（VM 桩 fmt 直出）');
-  // v534 行二数值（§2）：请求次数=17、对话轮数=628（本会话真值）、模型数=models 长度；
-  // 所属项目会话数（被替换的跨范围值）由范围说明承载，project 缺失时片段省略
-  const raw2 = noStyle(render(sessionFixture()));
-  assert.match(raw2, /请求次数<\/div><div class="zu-stat-v"[^>]*>17<\/div>/);
-  assert.match(raw2, /对话轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/);
-  assert.match(raw2, /模型数<\/div><div class="zu-stat-v"[^>]*>1<\/div>/);
-  assert.match(raw2, /所属项目 3 个会话/, '范围说明=所属项目会话数');
-});
-
-test('v534 session tip: 11 KPI label icons aligned with turn card', () => {
-  const raw = render(sessionFixture());
-  assert.equal((noStyle(raw).match(/zu-kpi-ico/g) || []).length, 11, '会话卡图标恰 11 枚（3+3+3+2）');
-  // 规模行（v534 §2）：请求=纸飞机、对话轮数=气泡、模型数=四格；耗时行沙漏沿用
-  assert.match(raw, /zu-kpi-ico[^]*?<\/svg>对话轮数</);
-  assert.ok(raw.includes('M7.9 20A9 9 0 1 0 4 16.1L2 22Z'), '轮数气泡路径');
-  assert.ok(raw.includes('m22 2-7 20-4-9-9-4Z'), '请求纸飞机路径');
-  assert.ok(raw.includes('M4 4h6v6H4z'), '模型数四格路径');
-  assert.ok(raw.includes('M5 22h14'), '累计请求耗时沙漏路径');
-});
-
-test('v300 session tip: cache badge on input label row (short label)', () => {
+test('v638 session tip: core summary order and session-level values with meta scale trio', () => {
   const raw = noStyle(render(sessionFixture()));
-  assert.match(raw, /<span class="hit zu-turn-hit">缓存98%<\/span>/);
-  assert.ok(raw.indexOf('class="zu-kpi-label">输入</span><span class="hit') >= 0, '徽标紧跟不可拆分的输入标签');
+  const core = coreOf(raw);
+  // 渲染顺序：输入 → 输出 → 均速 → 估价（旧三行 KPI 卡退役，同行键值组承接）
+  const order = ['>输入<', '>输出<', 'title="平均输出速度"', 'title="预估费用"'].map(k => core.indexOf(k));
+  for (let i = 0; i < order.length - 1; i++) assert.ok(order[i] >= 0 && order[i] < order[i + 1], '核心键值序错: ' + i);
+  assert.match(core, /<div class="zu-ins-tval">426000000<\/div>/, '会话级数值（VM 桩 fmt 直出）');
+  assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="425000000">425000000<\/span>/);
+  assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="590000">590000<\/span>/);
+  assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="144\.1 t\/s"><b class="ok">144\.1<\/b>/, '会话均 avg_tps 档色');
+  // 构成条门控不变：缓存 98%、思考 20%（120000/590000）
+  assert.match(core, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:98%"><\/div>/);
+  assert.match(core, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:20%"><\/div>/);
+  // 元信息规模段（§2 会话=请求·对话轮·模型）且按序
+  const meta = metaOf(raw);
+  const seq = ['17 次请求', '628 轮对话', '1 个模型'].map(k => meta.indexOf(k));
+  for (let i = 0; i < seq.length - 1; i++) assert.ok(seq[i] >= 0 && seq[i] < seq[i + 1], '规模段序错: ' + i);
+  assert.match(meta, /<span class="zu-ins-mp">17 次请求<\/span>/);
+  assert.match(meta, /<span class="zu-ins-mp">628 轮对话<\/span>/, '对话轮数（distinct turn_id）进元信息段');
+  assert.match(meta, /<span class="zu-ins-mp">1 个模型<\/span>/);
+  // 所属项目会话数（被替换的跨范围值）由元信息行次级段承载
+  assert.match(meta, /<span class="zu-ins-scope">所属项目 3 个会话<\/span>/);
+});
+
+test('v638 session tip: shortened labels keep full names in title; ext groups carry full labels', () => {
+  const raw = noStyle(render(sessionFixture()));
+  const core = coreOf(raw);
+  // 11 枚 KPI 图标契约退役：核心摘要零图标；缩短标签（均速/估价）经 title 承载完整名
+  assert.equal((core.match(/zu-kpi-ico/g) || []).length, 0, '核心摘要不再带 KPI 图标');
+  assert.match(core, /<span title="平均输出速度">均速<\/span>/);
+  assert.match(core, /<span title="预估费用">估价<\/span>/);
+  const ext = extOf(raw);
+  assert.match(ext, /<span class="zu-ins-k">缓存读取<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="416500000">416500000<\/span>/, '缓存命中原值进用量组');
+  assert.match(ext, /<span class="zu-ins-k">已上报思考<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="120000">120000<\/span>/);
+  assert.match(ext, /非思考输出（按上报）<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="470000">470000<\/span>/, 'output>=reasoning 才显（590000-120000）');
+  assert.match(ext, /平均 Token\/请求<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="25058824">25058824<\/span>/, '426000000/17 取整');
+  assert.match(ext, /百分位与分布/, '性能组带「在详情查看」指引行（重查询不在卡内）');
+  assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时<\/span>/, '累计耗时口径 title 沿用');
+});
+
+test('v638 session tip: cache pct moves to meta hit segment, reasoning to meta + ext', () => {
+  const raw = noStyle(render(sessionFixture()));
+  const meta = metaOf(raw);
+  // 缓存命中改元信息段（输入标签行内联徽标退役）
+  assert.match(meta, /<span class="zu-ins-mp zu-ins-hit">缓存98%<\/span>/);
+  assert.match(meta, /<span class="zu-ins-mp">含思考 120000<\/span>/);
+  // 核心键值不再带徽标；命中原值进扩展区用量组
+  assert.doesNotMatch(coreOf(raw), /zu-ins-hit|class="hit"/, '核心键值无徽标');
+  assert.match(extOf(raw), /<span class="zu-ins-k">缓存读取</);
 });
 
 test('v300 session tip: avg output speed banded (session avg, not last turn)', () => {
-  const raw = render(sessionFixture());
-  assert.match(raw, /平均输出速度/);
-  assert.match(raw, /<b class="ok">144\.1<\/b> <small>t\/s<\/small>/);
+  const raw = noStyle(render(sessionFixture()));
+  assert.match(coreOf(raw), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="144\.1 t\/s"><b class="ok">144\.1<\/b> <small>t\/s<\/small><\/span>/);
 });
 
-test('v300 session tip: scale row kept, models honest, timing degradation', () => {
-  const tip = noStyle(render(sessionFixture()));
-  // v534：对话轮数（distinct turn_id）行二第二列独立 KPI
-  assert.match(tip, /<\/svg>对话轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/, '对话轮数=行二独立格');
-  assert.doesNotMatch(tip, /zu-stat-scale|轮对话/, '旧轮对话标签与规模行已删');
-  const duoIdx = tip.indexOf('对话轮数'), spIdx = tip.indexOf('>平均输出速度<');
-  assert.ok(duoIdx >= 0 && duoIdx < spIdx, '对话轮数列在平均输出速度列之前');
-  assert.match(tip, /工具调用 16 次[\s\S]*?重试 1 次/, '工具调用/重试并入模型明细标题行右侧（同本轮）');
-  assert.match(tip, /zu-turn-models/, '模型表在独立滚动区');
+test('v638 session tip: request group rows (tools/retries/code changes), models honest, timing degradation', () => {
+  const raw = noStyle(render(sessionFixture()));
+  const ext = extOf(raw);
+  // 工具调用/重试迁扩展区请求组（>0 才显）；错误缺键不渲染
+  assert.match(ext, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="16">16<\/span>/);
+  assert.match(ext, /<span class="zu-ins-k">重试<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="1">1<\/span>/);
+  assert.doesNotMatch(ext, /<span class="zu-ins-k">错误<\/span>/, '缺键不渲染错误行');
+  // 代码变更行（会话卡专属）：d.code 有值才进请求组，无值整行省略
+  assert.doesNotMatch(ext, /代码变更/, '无 d.code 不渲染');
+  const withCode = noStyle(render(sessionFixture({}, { code: { add: 120, del: 30, files: 4 } })));
+  assert.match(extOf(withCode), /<span class="zu-ins-k">代码变更<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="\+120 \/ -30（4 文件）">\+120 \/ -30（4 文件）<\/span>/);
+  assert.match(raw, /zu-turn-models/, '模型表在独立滚动区');
   const noModels = noStyle(render(sessionFixture({ models: [] })));
-  assert.doesNotMatch(noModels, /模型明细|zu-pj-mhead|zu-turn-models/, '无模型不渲染空表');
+  assert.doesNotMatch(noModels, /zu-pj-mhead|zu-turn-models|zu-stat-table/, '无模型不渲染空表');
+  assert.match(noModels, /暂无模型明细/, '空态由分析壳占位说明承载');
+  assert.doesNotMatch(metaOf(noModels), /个模型/, '空数组不当 0（价表失败降级形态）');
+  // 旧快照耗时字段缺失：性能组只剩重查询指引行（不伪造 0s），速度仍显 —
   const oldSnap = noStyle(render(sessionFixture({
     avg_duration_ms: undefined, avg_ttft_ms: undefined, duration_ms: undefined, avg_tps: undefined,
   })));
-  assert.doesNotMatch(oldSnap, /zu-turn-kpis--mid/, '耗时字段缺失=行二收起');
-  assert.match(oldSnap, /平均输出速度<\/div><div class="zu-stat-v"[^>]*>—</);
-  assert.match(tip, /2026-11-08 20:42:28 — 2026-11-08 20:46:14/, '秒级时间范围');
+  const perf = extOf(oldSnap);
+  assert.doesNotMatch(perf, /<span class="zu-ins-k">平均耗时<\/span>|<span class="zu-ins-k">平均首字延迟<\/span>|累计请求耗时/, '耗时字段缺失=行不渲染');
+  assert.match(perf, /百分位与分布/, '重查询字段给「在详情查看」指引');
+  assert.match(coreOf(oldSnap), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="—">—<\/span>/);
+  assert.match(raw, /2026-11-08 20:42:28 — 2026-11-08 20:46:14/, '秒级时间范围');
+});
+
+test('v638 session tip: first open is detail-only analysis with zero chart DOM (T22)', () => {
+  const body = noStyle(render(sessionFixture()));
+  assert.doesNotMatch(body, /<canvas/, 'T22: 首次打开零 canvas');
+  assert.doesNotMatch(body, /zu-chart-section/, 'rank/trend 未选时不挂 chart 分片');
+  assert.match(body, /<span class="zu-ana-title">模型分析<\/span>/);
+  assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 1, '夹具无图表能力时仅明细一个 tab');
 });
 
 test('v300 session tip: cost gating collapses fee everywhere; locale stable', () => {
-  const off = stripAll(render(sessionFixture(), 'zh', 0));
-  assert.doesNotMatch(off, /预估费用/);
-  assert.match(off, /平均输出速度/, '速度格仍在');
-  const en = stripAll(render(sessionFixture(), 'en'));
+  const off = noStyle(render(sessionFixture(), 'zh', 0));
+  assert.doesNotMatch(off, /预估费用|估价|每请求均价|计价覆盖/, '费用关：估价项/费用组/费用列一并消失');
+  assert.doesNotMatch(off, /<div class="zu-ins-ghead">费用<\/div>/, '费用组整组隐藏');
+  assert.doesNotMatch(off, /tip-fxq/);
+  assert.match(coreOf(off), /title="平均输出速度">均速</, '速度格仍在');
+  // 开关开（默认夹具）：费用组含每请求均价 + 计价覆盖指引（非 turn 卡）
+  const on = extOf(noStyle(render(sessionFixture())));
+  assert.match(on, /<div class="zu-ins-ghead">费用<\/div>[\s\S]*?<span class="zu-ins-k">每请求均价<\/span>/);
+  assert.match(on, /计价覆盖/);
+  const en = noStyle(render(sessionFixture(), 'en'));
   assert.match(en, /Session total/);
-  assert.match(en, /Avg output rate/);
-  assert.match(en, /cache\s*98%/);   // en 文案带尾随空格
+  assert.match(en, /<span title="Avg output rate">Rate<\/span>/, '缩短标签 title 承载完整名');
+  assert.match(en, /<span title="Estimated cost">Est\.<\/span>/);
+  assert.match(en, /cache 98%/, 'en 文案带尾随空格');
 });
 
-test('review fix: explicit zeros degrade honestly (session avg_tps 0 → —, duration 0 → mid row collapses)', () => {
+test('review fix: explicit zeros degrade honestly (session avg_tps 0 → —, duration 0 → perf rows collapse)', () => {
   const zeroTps = noStyle(render(sessionFixture({ avg_tps: 0 })));
-  assert.match(zeroTps, /平均输出速度<\/div><div class="zu-stat-v"[^>]*>—</, 'avg_tps 0 renders — (real zusage zero-rated-segments shape)');
+  assert.match(coreOf(zeroTps), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="—">—<\/span>/, 'avg_tps 0 renders — (real zusage zero-rated-segments shape)');
   assert.doesNotMatch(zeroTps, />0(\.0)?<\/b> <small>t\/s</, 'no fake 0 t/s reading');
   const zeroDur = noStyle(render(sessionFixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 })));
-  assert.doesNotMatch(zeroDur, /zu-turn-kpis--mid/, 'all-zero durations collapse the mid row (undefined-only coverage before)');
+  const perf = extOf(zeroDur);
+  assert.doesNotMatch(perf, /平均耗时|平均首字延迟|累计请求耗时/, 'all-zero durations collapse the perf rows (undefined-only coverage before)');
+  assert.match(perf, /百分位与分布/, 'session 性能组保留指引行');
 });

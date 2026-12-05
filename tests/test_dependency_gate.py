@@ -46,8 +46,12 @@ def load(name, path):
 zusage = load("dependency_gate_zusage", REPO / "zusage.py")
 
 # ---------- 门 1 常量 ----------
+# S02 增量（specs/raxbox-foundation.md §3.1）：reader 注册缝 registry_register、内省
+# registry_adapters 登记进同一纯度门——原五函数断言逐项保留（映射：集合扩两员，
+# 既有五员约束不变；两者同为纯函数体，门 1 禁 import/open/Path/quota 语义照常适用）。
 GATE1_FUNCS = ("registry_host", "registry_agents", "registry_aliases",
-               "registry_describe", "_registry_agent_domains")
+               "registry_describe", "_registry_agent_domains",
+               "registry_register", "registry_adapters")
 GATE1_FORBIDDEN_CALLS = {"open", "Path"}
 GATE1_FORBIDDEN_WORDS = ("quota", "credentials")
 

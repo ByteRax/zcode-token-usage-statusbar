@@ -224,13 +224,13 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 
 ## 状态轮播扩展词包维护
 
-内置词包瘦身（specs/perf-lag-reduction.md 规则 30）后，其余 15 个退役包与瘦身前完整版 `coding` 经「默认远程下载 + ⚙ 手动导入」装载（[specs/rotator-extra-packs.md](../specs/rotator-extra-packs.md)）。这批数据**独立于插件发版**：改一个 JSON、推上去，用户端最迟 7 天自动跟进。
+内置词包瘦身（specs/perf-lag-reduction.md 规则 30）后，其余 15 个退役包与瘦身前完整版 `coding` 经「默认远程下载 + ⚙ 手动导入」装载（[specs/rotator-extra-packs.md](../specs/rotator-extra-packs.md)）。这批数据**独立于插件发版**：改一个 JSON、推上去，用户端最迟 1 天自动跟进。
 
 ### 数据源与生效链
 
 - 唯一数据源：仓库 [docs/rotator-packs/extra-packs.json](rotator-packs/extra-packs.json)。`git push fork` 双推 GitHub 与 GitCode 镜像，两条源一次同时更新。
 - 客户端下载链五源串行（任一成功即止）：GitCode Gitee 兼容 raw API → jsDelivr（cdn/gcore/fastly）→ GitHub raw。GitCode/GitHub raw 实时；jsDelivr 对 `@main` 有约半天到一天的缓存，落在那几条源上的用户晚一天拿到。
-- 用户端仅在注入/导航时惰性查新，TTL 7 天；无定时器。下载成功写 `zusage3.rotatorExtra`，手动导入标记 import 来源、永不被远程覆盖。
+- 用户端仅在注入/导航时惰性查新，TTL 1 天（24 小时）；无定时器。下载成功写 `zusage3.rotatorExtra`，手动导入标记 import 来源、永不被远程覆盖。
 
 ### 更新流程
 
@@ -242,5 +242,5 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 
 - **加新包**：一律追加到 `packs` 数组末尾（`coding-full` 之后）——前 15 个退役包的哈希锁不用动，需更新全量哈希锁，并把包序断言（`RETIRED_PACK_IDS.concat('coding-full')`）补上新包 id。
 - **改/删现有包**：同步更新对应哈希锁；删包平滑——客户端下次拉到新数据后该包自动消失，用户残留勾选由既有 `enabledPacks` 清洗安全丢弃。
-- **急用不等 7 天**：⚙「导入词包 JSON」装最新文件立即生效且不被远程覆盖。若嫌 TTL 慢，可调短 `ZU_ROTATOR_EXTRA_TTL_MS` 或加「重新下载」按钮（须新起一批次）。
+- **急用不等 1 天**：⚙「导入词包 JSON」装最新文件立即生效且不被远程覆盖。若嫌 TTL 慢，可再调短 `ZU_ROTATOR_EXTRA_TTL_MS` 或加「重新下载」按钮（须新起一批次；TTL 已于 2026-12-06 由 7 天调到 1 天）。
 - GitCode 匿名 raw API 走共享匿名额度，用光返回 429——客户端会快速落到下一源，无需处理。

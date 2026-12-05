@@ -773,6 +773,9 @@
       handle.off = off;
       bridge.handle = handle;
       bridge.rebinds = (bridge.rebinds || 0) + 1;   // 诊断：本 pane 实例绑定/重绑次数
+      if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+        ZUsageEventReducerWire.ensure(store);   // S05：每 store 一条事件 wire（幂等），opt-in 消费见 liveRateFor
+      }
       updateLive();   // subscribeStore 首次同步回调已 ingest 初始快照，这里补挂实时段
     }
     if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
@@ -847,6 +850,16 @@
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
+      /* RaxBox S05（specs/raxbox-foundation.md §3.4）：zusage3.evSpeed opt-in 时，生成中
+       * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器
+       * 无此轮实时速率（未 opt-in/未流式/终态）时 evRate 为 null，stats 逐字节走 legacy
+       * tracker 直读路径——legacy 语义零改动，消费切换只发生在 opt-in 用户的真实格面上。 */
+      if (stats && !stats.complete && typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+        var evRate = ZUsageEventReducerWire.liveRateFor(bridge.turnId);
+        if (evRate != null) {
+          stats = Object.assign({}, stats, { characterRate: evRate });
+        }
+      }
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
        * 快照，只供格面，specs/speed-chip-stable-slot.md） */
@@ -1407,6 +1420,10 @@
         var nu = tipFor === moreButton ? moreButton : null;
         if (tipFor === main) nu = main;
         else if (tipFor.__n === els.length) nu = els[tipFor.__idx];
+        var chartScopeReset = typeof statChartNeedsReset === "function" && statChartNeedsReset();
+        var oldTipKey = tipFor && tipFor.getAttribute && tipFor.getAttribute("data-zu-key");
+        var newTipKey = nu && nu.getAttribute && nu.getAttribute("data-zu-key");
+        if (tip.querySelector(".zu-chart-section") && oldTipKey && newTipKey && oldTipKey !== newTipKey) chartScopeReset = true;
         if (nu && nu.__tip) {
           tipFor = nu;
           if (nu !== main) { nu.__idx = Array.prototype.indexOf.call(els, nu); nu.__n = els.length; }
@@ -1424,9 +1441,11 @@
             nu.__tip.indexOf("zu-sv3-root") > 0)) && !focusInTip;   /* v384：V3 根类识别 */
           /* v242:pill 主题同样受「焦点在 tip 内跳过重绘」守卫——此前无条件 drawTip,
            * 键盘聚焦柱体时一次快照推送就把焦点打回 body(v224 修的是悬停链,此处补齐焦点链) */
-          if (!focusInTip && (state.theme === "pill" || document.activeElement === nu || speedFollow)) drawTip(nu, true);
+          if (chartScopeReset) drawTip(nu, true, true);
+          else if (!focusInTip && (state.theme === "pill" || document.activeElement === nu || speedFollow)) drawTip(nu, true);
           else positionTip(nu, true);
-        } else if (lastPt.x >= 0 && (function () {
+        } else if (chartScopeReset) hideTip(true, "chart-scope-invalid");
+        else if (lastPt.x >= 0 && (function () {
           /* v265：接管失败（条目结构随 phase 切换变化）但指针仍悬停在 tooltip 覆盖
            * 区内——保留旧内容原地显示，指针一动即由 mousemove 重新判定该显示什么；
            * 此前直接收掉，生成中 phase 切换（思考↔工具↔正文每次整条重建条面）会让
@@ -1438,6 +1457,8 @@
         /* 接管失败（条目结构变化）也受总闸保护：鼠标仍在条上时保持旧 tooltip，
          * 下一次 mousemove 会重新判定该显示哪一项 */
       }
+      /* 统计图随快照对账；焦点留在图表时由图表层暂存回包，不重建控件。 */
+      if (typeof statChartMount === "function" && tip.style.display === "block") statChartMount();
       subPopFollowPush(view);   // v217：统一浮层开着时随推送刷新（会话切换即关，入口重建即重绑）
       enhanceCtxButton();   // v92：数据点 reapply（React 数据更新重写 dasharray 后兜回）
       enhanceQuotaChip();   // v96：额度 chip 数据点 reapply
@@ -1476,7 +1497,7 @@
        * focus-leave/render-orphan……）都在此统一拦截——比逐个调用点守卫可靠
        * （第一版漏了 win-leave/focus-leave 两条路径，用户实测「移出仍会关」）。
        * typeof 守卫兼容切片沙箱。 */
-      if (state.devKeepTip && cause !== "escape" && cause !== "gear-open" && cause !== "re-click") {
+      if (state.devKeepTip && cause !== "escape" && cause !== "gear-open" && cause !== "re-click" && cause !== "chart-scope-invalid") {
         tipStats.lastHide = "dev-keep:" + (cause || "?");
         return;
       }
@@ -1488,13 +1509,14 @@
       if (cause !== "win-leave" && cause !== "escape" && cause !== "outside" &&
           (cause || "").indexOf("win-leave") !== 0 &&
           cause !== "gear-open" && cause !== "re-click" &&
-          cause !== "bar-hidden" && cause !== "compact-theme" && cause !== "sub-pop" &&
+          cause !== "bar-hidden" && cause !== "compact-theme" && cause !== "sub-pop" && cause !== "chart-scope-invalid" &&
           typeof lastTipDownAt !== "undefined" && lastTipDownAt &&
           Date.now() - lastTipDownAt < 1200) {
         tipStats.lastHide = "blocked:" + (cause || "?");
         return;
       }
       if (!force && mouseInBar) { tipStats.lastHide = "blocked:" + (cause || "?"); return; }
+      if (typeof statChartClose === "function") statChartClose();
       spdHoverPortalHide();   /* v281：Portal 随 tooltip 收起，不留孤儿浮层 */
       spdLegendTipHide();     /* v282：档位说明浮层同链收起 */
       if (tipGraceTimer) { clearTimeout(tipGraceTimer); tipGraceTimer = 0; }
@@ -1577,18 +1599,26 @@
       }
     }
     function drawTip(el, keepTop) {
+      var force = arguments[2] === true;
       if (el && el.__zuTipStale) liveTipRefresh(el);
       var t = el && el.__tip;
-      if (!t) { tip.style.display = "none"; tipFor = null; return; }
+      if (!t) { if (typeof statChartClose === "function") statChartClose(); tip.style.display = "none"; tipFor = null; return; }
       /* 幂等：内容没变就只调位置，不重建 innerHTML（重建=悬停中每 1.5s 闪烁） */
-      if (t === tipSig && tip.style.display === "block") {
+      if (!force && t === tipSig && tip.style.display === "block") {
+        if (typeof statChartMount === "function") statChartMount();
         positionTip(el, true);
         return;
       }
-      var selection = null;
-      try { selection = window.getSelection && window.getSelection(); } catch (e) { }
-      if (keepTop && selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
-          tip.contains(selection.anchorNode) && tip.contains(selection.focusNode)) { positionTip(el, true); return; }
+      var selectionInTip = false;
+      try {
+        var selection = window.getSelection && window.getSelection();
+        if (selection && !selection.isCollapsed) {
+          selectionInTip = !!((selection.anchorNode && tip.contains(selection.anchorNode)) ||
+            (selection.focusNode && tip.contains(selection.focusNode)) ||
+            (selection.rangeCount && selection.getRangeAt(0).intersectsNode(tip)));
+        }
+      } catch (e) { }
+      if (!force && keepTop && selectionInTip) { positionTip(el, true); return; }
       var oldBody = tip.querySelector ? tip.querySelector(".tbody") : null, oldScroll = keepTop && oldBody ? oldBody.scrollTop : 0;
       var oldTipScroll = keepTop ? tip.scrollTop : 0;
       /* v232：速度图表横滚位置跨重建保留；v280 扩展——重开路径（keepTop=false，用户
@@ -1607,7 +1637,13 @@
       }
       tipSig = t;
       hideFxTip();   // innerHTML 重建会换掉 ? 图标节点，旧气泡悬挂无依附——先收
-      tip.innerHTML = '<div class="tbody"></div>';
+      var chartRebuilding = force && typeof statChartState !== "undefined" && statChartState;
+      if (chartRebuilding) chartRebuilding.rebuilding = true;
+      /* v637：拆卸窗门禁——innerHTML 拆卸移除聚焦节点时其 blur/focusout 同步派发（节点
+       * 此刻尚未脱离 tip），消费方（zuSpeedChartPick 的 v637 门禁）据此丢弃拆卸中的重入重建 */
+      tip.__zuInnerSwap = true;
+      try { tip.innerHTML = '<div class="tbody"></div>'; }
+      finally { tip.__zuInnerSwap = false; if (chartRebuilding) chartRebuilding.rebuilding = false; }
       if (t.charCodeAt(0) === 1) tip.firstChild.innerHTML = t.slice(1);   // \x01 前缀 = 结构化 HTML（v67.1）
       else tip.firstChild.textContent = t;
       tip.firstChild.scrollTop = oldScroll;
@@ -1638,6 +1674,7 @@
         nc.scrollLeft = nc.scrollWidth;
       }
       tip.style.display = "block";
+      if (typeof statChartMount === "function") statChartMount();
       spdFitTip(tip, !keepTop);
       fitModelNames(tip);
       if (nc && oldChartL !== null) {
@@ -1889,7 +1926,9 @@
       mouseInBar = false;
       if (tipFor) hideTip(true, "win-leave:" + (src || "?"));
     }
-    listenGlobal(window, "blur", function () { tipBoundaryHide("blur"); }, true);
+    listenGlobal(window, "blur", function (e) {
+      if (e.target === window) tipBoundaryHide("blur");
+    }, true);
     function tipLeaveAt(x, y) {
       if (inactive()) return;
       /* 伪边界过滤（v99）：Chrome 在悬停链收缩/重算时会补发 DOM 内部的 mouseleave

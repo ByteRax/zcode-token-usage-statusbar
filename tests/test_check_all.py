@@ -1250,10 +1250,23 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_profile_reports_quick_step_and_slow_test_rankings(self):
         slow = ("# Subtest: slow one\nok 1 - slow one\n  ---\n  duration_ms: 4321\n  type: 'test'\n  ...\n"
                 "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n")
-        code, out, calls, _, _ = self._run(["--profile"], test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
+        code, out, calls, _, _ = self._run(["--profile", "--report-json", str(Path(self._scratch.name) / "profile.json")],
+                                           test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
         self.assertEqual(code, 0)
         self.assertIn("[耗时·预检]", out)
-        self.assertIn("sync_plugin.py --check", out)
+        # 预检耗时榜只打印最慢的 10 步，而 16 步在替身下耗时同为亚毫秒级、名次随调度噪声变：某一步在不在
+        # 打印的 10 行里本是概率事件（2026-12-06 满载全量实证偶发红）。成员断言看未截断的报告——榜收录全部
+        # 预检步骤；打印的行数不超过 10。
+        report = json.loads((Path(self._scratch.name) / "profile.json").read_text(encoding="utf-8"))
+        ranked = [item["id"] for item in report["profile"]["quick"]]
+        self.assertEqual(sorted(ranked), sorted(step["id"] for step in report["steps"]), "耗时榜收录全部预检步骤")
+        self.assertIn("sync_plugin", ranked, "一致性检查在耗时榜里")
+        printed = []
+        for line in out.split("[耗时·预检]", 1)[1].splitlines()[1:]:
+            if not re.match(r"\s+\d+\.\d{3}s  ", line):
+                break
+            printed.append(line)
+        self.assertEqual(len(printed), min(10, len(ranked)), "耗时榜只打印最慢的 10 步")
         self.assertIn("[耗时·最慢测试]", out)
         self.assertIn("4.32s  node    slow one", out)
         # 全量 + --profile 的 Python 也走计时运行器：discover 不写 python-profile.json，慢测排行会整个落空
