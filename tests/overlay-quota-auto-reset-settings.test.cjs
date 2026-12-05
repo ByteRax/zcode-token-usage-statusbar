@@ -22,6 +22,21 @@ test("auto-reset row sits third in ZCode 增强 (after qresume and q-autorun)", 
   assert.ok(at('class="zu-q-autorun"') < at('class="zu-auto-reset-card"'), "自动核销卡在队列自动执行之后");
   assert.ok(at('class="zu-auto-reset-card"') < at('class="zu-auto-reset-params'), "参数卡紧随开关行");
   assert.ok(frag.includes('class="zu-arc-status-head" role="status"'), "状态文字内联在标题后");
+  /* v626（12-05 用户要求：不要放设置底部——底部反馈行所有分区共用）：保存 / 开关的反馈位紧跟状态头、同在开关行标题里
+   * （源码里 settingRow 的标题实参；说明 <em> 是 settingRow 运行时拼的），字符序锁住位置；样式与状态头同一条规则 */
+  const rowAt = frag.indexOf('settingRow(\'<input type="checkbox" class="zu-auto-reset-card">');
+  const headAt = frag.indexOf('<span class="zu-arc-status-head" role="status"></span><span class="zu-arc-feedback" role="status"></span>');
+  assert.ok(rowAt > 0 && headAt > rowAt && headAt < frag.indexOf('<span class="zu-arc-desc"></span>'),
+    "反馈位紧跟状态头（同在开关行标题里、在触发说明之前）");
+  const s06 = readOverlayPart("06-instance-dom-and-styles.js");
+  assert.ok(s06.includes('.zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback{font-size:var(--zu-ui-fs-xs,'),
+    "反馈位与状态头同一条样式规则");
+  /* 失败态要红：弱化色那条必须带 :not(.zu-feedback-error)——通用错误色规则 .zu-feedback-error 只有一个类，
+   * 优先级压不过这里的两个类（真机实测：不带 :not 时失败态挂上了错误类却仍是灰的） */
+  assert.ok(s06.includes('.zu-settings .zu-arc-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,'),
+    "弱化色带 :not(.zu-feedback-error)：失败态让位给通用红色规则");
+  assert.ok(!/\.zu-arc-feedback\{[^}]*(color|margin-left):/.test(s06), "反馈位不带 :not 的规则里不得声明颜色或外边距（颜色会盖住错误色；外边距会让「 · 」分隔比状态头内部宽）");
+  assert.ok(s06.includes('.zu-settings .zu-arc-status-head{margin-left:8px}'), "8px 间距只留给状态头（它与标题之间）");
   assert.ok(frag.includes('class="zu-arc-lbl"'), "标签定宽成列");
 });
 
@@ -81,6 +96,12 @@ test("arcStatusText branches: missing / configError / frozen / off / armed", () 
   assert.match(en.arcStatusText({ configError: "threshold invalid" }), /Invalid config/);
 });
 
+/* v626 内联反馈位桩（.zu-arc-feedback）：记文案与错误态（zu-feedback-error） */
+function mkFb() {
+  const n = { textContent: "", err: false, classList: { toggle: (cls, force) => { if (cls === "zu-feedback-error") n.err = !!force; } } };
+  return n;
+}
+const ARC_VALID = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
 function fakePanel(opts) {
   const inputs = {};
   for (const [k, v] of Object.entries(opts.nums || {})) {
@@ -88,6 +109,7 @@ function fakePanel(opts) {
   }
   const box = { checked: false, disabled: false };
   const dry = { checked: !!opts.dry };
+  const fb = mkFb();
   const params = {
     off: null,
     classList: { toggle: (cls, force) => { if (cls === "zu-arc-off") params.off = force; } },
@@ -96,19 +118,19 @@ function fakePanel(opts) {
   const dlg = opts.dialog || null;   // v613 记录弹框桩（sync 尾部会刷新可见的弹框）
   const panel = {
     querySelector: (sel) => (sel === ".zu-auto-reset-card" ? box : sel === ".zu-auto-reset-params" ? params
-      : sel === ".zu-arc-logdlg" ? dlg : inputs[sel] || (sel === ".zu-arc-dry" ? dry : sel === ".zu-arc-status-head" ? opts.status : null)),
+      : sel === ".zu-arc-logdlg" ? dlg : sel === ".zu-arc-feedback" ? fb : inputs[sel] || (sel === ".zu-arc-dry" ? dry : sel === ".zu-arc-status-head" ? opts.status : null)),
   };
-  return { panel, box, dry, params, status: opts.status, inputs };
+  return { panel, box, dry, params, status: opts.status, inputs, fb };
 }
 
 test("saveAutoResetPrefs: invalid value rejected without request, valid patch submitted and clears dirty", () => {
   const reqs = [];
-  const feedback = [];
+  let footer = 0;
   const status = { textContent: "" };
   const ctx = Object.assign(fakePanel({ nums: { min_used_percent: "", min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status }), {
     L: (z) => z,
     state: { arcDirty: { min_used_percent: true } },
-    showSettingsFeedback: (err, pending, detail) => feedback.push([!!err, !!pending, detail || ""]),
+    showSettingsFeedback: () => { footer++; },   // 底部全局反馈行：本分区不该再写它（v626）
     pluginRequest: (action, extra, done) => { reqs.push([action, extra]); done({ ok: true }); },
     inactive: () => false,
     document: { activeElement: null },
@@ -118,9 +140,9 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 0, "空值非法：不发请求");
-  assert.equal(feedback[0][0], true, "错误反馈");
-  assert.equal(feedback[0][1], false, "非 pending");
-  assert.match(feedback[0][2], /已用阈值 需为 10~100 的整数/);   // v617 提示带字段与合法范围
+  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 10~100 的整数", "v617 提示带字段与合法范围——v626 起写在状态头后的反馈位");   // v617 提示带字段与合法范围
+  assert.equal(ctx.fb.err, true, "校验失败：错误态");
+  assert.equal(footer, 0, "不写设置底部的全局反馈行");
 
   ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "10";   // v617 新下限边界值
   ctx.saveAutoResetPrefs();
@@ -128,6 +150,9 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   assert.equal(reqs[0][0], "auto-reset-card");
   assert.deepEqual(JSON.parse(JSON.stringify(reqs[0][1].patch)), { min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 });
   assert.equal(ctx.state.arcDirty, null, "成功后清脏标记");
+  assert.equal(ctx.fb.textContent, " · 已保存", "回执成功：内联显已保存");
+  assert.equal(ctx.fb.err, false, "成功态不标红");
+  assert.equal(footer, 0, "全程不写底部反馈行");
 });
 
 test("saveAutoResetPrefs: unknown action error marks stale and re-syncs", () => {
@@ -145,6 +170,70 @@ test("saveAutoResetPrefs: unknown action error marks stale and re-syncs", () => 
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(ctx.state.autoResetActionStale, true, "旧主进程动作未知 → 置陈旧标记");
+  assert.equal(ctx.fb.textContent, " · 保存失败，请重试", "失败回执：内联错误（v626）");
+  assert.equal(ctx.fb.err, true);
+});
+
+test("v626 inline feedback: pending until the receipt, saved / failed inline; editing a value clears it; the toggle shares the slot", () => {
+  // 12-05 用户要求：保存 / 开关的反馈放状态头之后，不放设置底部（底部那条反馈行所有分区共用）。
+  const PENDING = " · 操作已发出，等待确认…";
+  const boot = (pluginRequest, extra) => {
+    const foot = { n: 0 };
+    const ctx = Object.assign(fakePanel({ nums: ARC_VALID, status: { textContent: "· 待命中" } }), Object.assign({
+      L: (z) => z, state: { arcDirty: {} },
+      showSettingsFeedback: () => { foot.n++; },   // 底部全局反馈行：一次都不该被写
+      pluginRequest, inactive: () => false, document: { activeElement: null }, lastQuotaAll: null, setTimeout, clearTimeout,
+    }, extra || {}));
+    runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 真实 arcFeedback / syncAutoResetBlock / syncArcDesc
+    return { ctx, foot };
+  };
+  // change 委托里「开关 + 参数输入」两支（含顶层 return，包一层函数再跑）
+  const HANDLER = "(function () {\n" + sliceOverlay('if (t2.classList.contains("zu-auto-reset-card")) {', 'if (t2.classList.contains("zu-task-bg-badge")) {') + "\n})()";
+  // ① 保存：回执前「操作已发出」，回执后「已保存」；状态头不被反馈覆盖
+  let done;
+  const a = boot((action, extra, d) => { done = d; });
+  a.ctx.saveAutoResetPrefs();
+  assert.equal(a.ctx.fb.textContent, PENDING, "回执前：操作已发出，等待确认");
+  assert.equal(a.ctx.fb.err, false, "等待中不标红");
+  assert.equal(a.ctx.status.textContent, "· 待命中", "反馈不写状态头（状态头只归额度视图刷新）");
+  done({ ok: true });
+  assert.equal(a.ctx.fb.textContent, " · 已保存", "回执成功：内联已保存");
+  assert.equal(a.ctx.state.arcDirty, null, "成功后清脏标记");
+  assert.equal(a.foot.n, 0, "保存全程不写底部全局反馈行");
+  // ② 回执失败：红色「保存失败」
+  const b = boot((action, extra, d) => d({ ok: false, error: "config write failed" }), { lastQuotaAll: { autoReset: { enabled: true, cfg: ARC_VALID } } });
+  b.ctx.saveAutoResetPrefs();
+  assert.equal(b.ctx.fb.textContent, " · 保存失败，请重试");
+  assert.equal(b.ctx.fb.err, true, "失败态标红");
+  assert.equal(b.foot.n, 0);
+  // ③ 编辑任一参数即清（「已保存」不能挂在一堆未保存的改动旁边）
+  a.ctx.t2 = { value: "50", classList: { contains: (c) => c === "zu-arc-num" }, getAttribute: (n) => (n === "data-arc-key" ? "min_used_percent" : null) };
+  runFn(HANDLER, a.ctx);
+  assert.equal(a.ctx.fb.textContent, "", "一动参数就清掉上一次的反馈");
+  assert.equal(a.ctx.fb.err, false);
+  assert.equal(a.ctx.state.arcDirty.min_used_percent, true, "编辑标记照常记下");
+  // ④ 开关走同一个反馈位：回执前「操作已发出」、成功「已保存」；失败回滚开关并标红
+  let doneT, lastExtra;
+  a.ctx.pluginRequest = (action, extra, d) => { doneT = d; lastExtra = extra; };
+  a.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, a.ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(lastExtra.patch)), { enabled: true }, "开关补丁只有 enabled");
+  assert.equal(a.ctx.fb.textContent, PENDING, "拨开关：反馈同样内联");
+  doneT({ ok: true });
+  assert.equal(a.ctx.fb.textContent, " · 已保存", "开关回执成功：内联已保存（变异批 M4 存活暴露：此前只测了开关的失败路径）");
+  assert.equal(a.foot.n, 0, "开关成功回执不写底部反馈行");
+  a.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, a.ctx);
+  doneT({ ok: false, error: "unknown action: auto-reset-card" });
+  assert.equal(a.ctx.t2.checked, false, "失败回滚开关");
+  assert.equal(a.ctx.state.autoResetActionStale, true, "动作未知的回执照样置陈旧标记");
+  assert.equal(a.ctx.fb.textContent, " · 保存失败，请重试");
+  assert.equal(a.ctx.fb.err, true, "开关失败态标红");
+  assert.equal(a.foot.n, 0, "开关全程不写底部全局反馈行");
+  // ⑤ 英文界面同款
+  const en = boot((action, extra, d) => d({ ok: true }), { L: (z, e) => e });
+  en.ctx.saveAutoResetPrefs();
+  assert.equal(en.ctx.fb.textContent, " · Saved");
 });
 
 test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29 rejected with range hint, 1 / 1 / 30 submitted", () => {
@@ -152,22 +241,23 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
   // 渲染端对新下限的拦截此前没有被锁住（主进程白名单另有 inject 用例）。
   const base = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
   function run(nums) {
-    const reqs = []; const feedback = []; const status = { textContent: "" };
-    const ctx = Object.assign(fakePanel({ nums: Object.assign({}, base, nums), status }), {
+    const reqs = []; const foot = { n: 0 };
+    const ctx = Object.assign(fakePanel({ nums: Object.assign({}, base, nums) }), {
       L: (z) => z, state: { arcDirty: {} },
-      showSettingsFeedback: (err, pending, detail) => feedback.push([!!err, !!pending, detail || ""]),
+      showSettingsFeedback: () => { foot.n++; },   // v626：校验提示写内联反馈位，不写底部
       pluginRequest: (action, extra) => { reqs.push([action, extra]); },
       inactive: () => false, document: { activeElement: null }, lastQuotaAll: null, setTimeout, clearTimeout,
     });
     runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);
     ctx.saveAutoResetPrefs();
-    return { reqs, feedback };
+    return { reqs, fb: ctx.fb.textContent, foot: foot.n };
   }
   for (const [k, v, hint] of [["min_reset_remain_min", 0, /距重置超过 需为 1~300 的整数/],
     ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/]]) {
     const r = run({ [k]: v });
     assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
-    assert.match(r.feedback[0][2], hint);
+    assert.match(r.fb, hint);
+    assert.equal(r.foot, 0, "校验提示不写底部反馈行");
   }
   const ok = run({ min_reset_remain_min: 1, max_card_expire_min: 1, high_water_poll_sec: 30 });
   assert.equal(ok.reqs.length, 1, "下限边界值放行提交");

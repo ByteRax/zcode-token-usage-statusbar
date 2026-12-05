@@ -2586,6 +2586,15 @@
         return "<tr><td>" + arcFmtClock(e2.at, true) + "</td><td>" + arcEventLabel(e2.k, e2.x) + "</td><td>" + det + "</td></tr>";
       }).join("");
     }
+    /* v626：分区自己的反馈位——「保存」与开关的操作反馈内联在状态头之后（读作「· 待命中 · 判定 62% · 已保存」），
+     * 不写设置底部那条全局反馈行（所有分区共用；12-05 用户要求）。文案与底部同款；只描述最近一次点击的结果，
+     * 编辑任一参数即清（「已保存」不能挂在未保存的改动旁）；状态头由额度视图每帧刷新，两个节点互不覆盖 */
+    function arcFeedback(text, error) {
+      var node = panel.querySelector(".zu-arc-feedback");
+      if (!node) return;
+      node.textContent = text ? " · " + text : "";   // 「 · 」与状态头内部的分隔同款
+      node.classList.toggle("zu-feedback-error", !!error);
+    }
     function saveAutoResetPrefs() {
       var ranges = ARC_RANGES;   // v621：与说明文案越界提示同源
       var patch = {};
@@ -2595,22 +2604,22 @@
         var v = Number(el.value);
         if (el.value === "" || !Number.isFinite(v) || Math.round(v) !== v || v < ranges[k][0] || v > ranges[k][1]) {
           /* v617：失败提示带字段与合法范围（用户实报填 10 只见笼统「保存失败」看不出原因） */
-          showSettingsFeedback(true, false, L(ARC_NAMES[k][0], ARC_NAMES[k][1]) + L(" 需为 ", " must be a whole number from ") + ranges[k][0] + "~" + ranges[k][1] + L(" 的整数", ""));
+          arcFeedback(L(ARC_NAMES[k][0], ARC_NAMES[k][1]) + L(" 需为 ", " must be a whole number from ") + ranges[k][0] + "~" + ranges[k][1] + L(" 的整数", ""), true);
           return;
         }
         patch[k] = v;
       }
-      showSettingsFeedback(false, true);
+      arcFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));
       pluginRequest("auto-reset-card", { patch: patch }, function (result) {
         if (inactive()) return;
         if (result && result.ok === true) {
           state.arcDirty = null;
-          showSettingsFeedback(false, false);
+          arcFeedback(L("已保存", "Saved"));
           return;
         }
         if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
         syncAutoResetBlock();
-        showSettingsFeedback(true);
+        arcFeedback(L("保存失败，请重试", "Save failed; try again"), true);
       });
     }
     function syncPanel() {
@@ -3922,14 +3931,14 @@
         /* v613：乐观翻转，真值以主进程写 config.json 后推送的 quota.autoReset.enabled 为准；
          * 置灰态（旧 quota-client/动作过期）不会进这里——disabled 控件不发 change */
         var requestedArc = t2.checked;
-        showSettingsFeedback(false, true);
+        arcFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));   // v626：反馈内联在状态头之后，不走底部全局反馈行
         pluginRequest("auto-reset-card", { patch: { enabled: requestedArc } }, function (result) {
           if (inactive()) return;
-          if (result && result.ok === true) { showSettingsFeedback(false, false); return; }
+          if (result && result.ok === true) { arcFeedback(L("已保存", "Saved")); return; }
           t2.checked = !requestedArc;
           if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
           syncAutoResetBlock();
-          showSettingsFeedback(true);
+          arcFeedback(L("保存失败，请重试", "Save failed; try again"), true);
         });
         return;
       }
@@ -3937,6 +3946,7 @@
         if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {};
         state.arcDirty[t2.getAttribute("data-arc-key")] = true;   // 编辑中不回填（syncAutoResetBlock 跳过）
         syncArcDesc();   // v620：说明随输入实时变
+        arcFeedback("");   // v626：一动参数就清掉上一次的反馈
         return;
       }
       if (t2.classList.contains("zu-task-bg-badge")) {

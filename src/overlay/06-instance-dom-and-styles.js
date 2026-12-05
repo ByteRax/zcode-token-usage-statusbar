@@ -488,8 +488,9 @@
      * → v623 审查修复批（review-fix-merge 四处）：①记录弹框节点带实例令牌 __zuArcOwner（取设置面板的 settingsOwnerId），查找/关面板收起/dispose 摘除只认本实例节点——多窗格多实例共享 body 时，B 实例曾删掉 A 的节点，A 的「查看记录」此后永久失灵；②「开关重开解冻」的边沿挪到保活入口 autoKeepAliveBigmodel（activeSet 路径，tick 与 view 每拍必经），观察到关闭记一笔、再观察到开启即解冻，不再依赖关闭期间恰有一次成功结算；③配置损坏的判定排在退避早退之前，退避窗内「最近决策」不再停在上一拍，并删掉与结算后常规推帧重复的翻转推帧分支（此前引入，任何调用点之后都紧跟一次常规推帧）；④弹框未显式打开（hidden !== false）时同步为空操作——不渲染行、不补图标、不迁挂，迁挂与图标克隆都发生在真正打开那一步：此前实例启动即克隆图标，图标源缺失时抛错会让整个浮层实例起不来（全量回归 512 例红灯、overlay-bridge 76 例的根因）；关闭靠节点自绑 click（背板或 × 收起，监听只绑一次）与打开期间挂 document 捕获阶段的 Escape 监听（关闭/关面板/dispose 摘除：弹框登记为子模态后面板自身的 Esc 处理会整体让位），原生配色 color-scheme 随 html.dark；⑤弹框根 .zu-arc-logdlg 按文档级约定登记（ZU_UI_ROOTS、启动自清、no-drag 自有规则、tip 外点豁免、inModal 豁免、isOwnOverlay 与 OWN_LAYER_SEL、性能观测自有 UI、设置面板子模态白名单、设计系统 §11 浮层表），颜色改走宿主变量透传并删掉节点上手写的 6 个 Token 声明（真机实测主题类在 html 上、body 作用域继承深色值；手写声明既多余，又被 Token 包装棘轮判为裸出现）。测试补：弹框归属/关闭/空操作/十处登记四条、渲染端新下限校验（0/0/29 拦下、1/1/30 放行）、开关边沿与退避窗各一条集成用例；⑥主进程写动作 auto-reset-card 白名单只认自有键（constructor / __proto__ 这类原型链名字曾可绕过「未知键静默丢弃」）；⑦触发说明措辞：「距离自动恢复」改为「距离5 小时窗口」（12-05 用户要求）。新增断言逐条做过变异验证，全部被杀
      * → v624 悬停查看即拉新扩到额度链全集（原编 v616，与自动核销设置线撞号按合入顺序顺延）（用户规格：悬停额度 chip 或重置卡徽标出现 tooltip 时立即更新一次，1 分钟防抖）：01 分片 showQuotaTip/showRstTip 发 quota-poke 带 reason:"hover"（浮窗悬停同链；徽标自 v361 的裸 poke 升级），额度/徽标两 tooltip 文案同步；主桥（inject-main.cjs quota-poke 段，冷文件需完全重启）按 reason 分流到调度器新 pokeHover——HOVER_POKE_GAP_MS=60s 事件节流（与数据龄无关、节流先行）+ 唤醒 activeSet 内 ok 态适配器源与 ok 态重置族置 nextAt=0 立即 tick(false)，失败/冻结/在途/disabled 不唤醒（pokeReset 纪律同款），旧调度器无 pokeHover 时降级 reset 族 poke；visibilitychange 的裸 poke（v361 语义）不变
      * → v625 自动核销对已移除的 dry_run 做 fail-closed（12-05 用户「全做」拍板）：dry_run（试运行模式）v617 起整键移除、引擎不再读取，此前存量配置里留着 dry_run:true 会被无视——以为还在试运行的用户会真实烧卡。现在开关开着且 dry_run:true 时归一化判 configError:"dry_run removed"，与阈值损坏走同一套暂停（判定 config_error、不提频、视图可见）；dry_run:false 与开关关着不拦，阈值同时损坏时先报 threshold invalid。出口只有一个：设置里点「保存」——主进程写动作 auto-reset-card 在参数保存（补丁含数值键）时删掉这个存量键，只拨开关（补丁只有 enabled）不删，拨关再拨开仍是暂停。渲染端：状态头只放短句「已暂停：点「保存」恢复」（开关行只有一行宽），原因与出口放触发说明那一行、此时不拼触发说明。inject-main.cjs 属冷文件需完全重启
+     * → v626 自动核销设置的保存 / 开关反馈内联到状态头之后（12-05 用户要求：不要放设置底部——底部那条反馈行所有分区共用）：「保存」与开关此前借用面板底部的全局反馈行（操作已发出，等待确认… / 已保存 / 校验失败原因 / 保存失败），现在写在开关行状态头之后的 .zu-arc-feedback（读作「· 待命中 · 判定 62% · 已保存」），与状态头并列、互不覆盖（状态头由额度视图每帧刷新）；文案不变，只描述最近一次点击，编辑任一参数即清
      */
-    var VERSION = "v625";
+    var VERSION = "v626";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1781,7 +1782,12 @@
       ".zu-settings .zu-arc-actions{display:flex;gap:8px;align-items:center;margin-left:auto}" +
       ".zu-settings .zu-arc-save,.zu-settings .zu-arc-logbtn{padding:3px 12px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
       ".zu-settings .zu-arc-save:hover,.zu-settings .zu-arc-logbtn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
-      ".zu-settings .zu-arc-status-head{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin-left:8px;font-weight:400}" +
+      ".zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));font-weight:400}" +
+      ".zu-settings .zu-arc-status-head{margin-left:8px}" +
+      /* v626：反馈位的弱化色那条带 :not(.zu-feedback-error)——通用错误色规则 .zu-feedback-error 只有一个类，优先级压不过这里的两个类
+         （真机实测：不带 :not 时失败态挂上了错误类却仍是灰的，颜色要让位给红色规则）。反馈位不带 margin-left：
+         它的文案自带「 · 」前缀，与状态头内部的分隔同宽（真机截图：带 8px 间距时比「待命中 · 判定」宽一截，不齐） */
+      ".zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       /* v618 记录弹框重做为统计详情同款模态卡：背板 fixed 居中、图标+标题头、粘性表头表格、口径脚注。
          节点由 09 挂 body——设置面板容器带 transform（fixed 的 containing block）且 overflow:hidden，
          留在面板内会被困在面板盒并被裁掉（2026-12-05 用户实拍左半被导航遮住）；故容器规则双前缀、
@@ -3306,7 +3312,7 @@
          quota.autoReset（cfg 数值摘要回填）；写入走主进程动作 auto-reset-card（键白名单+范围校验，非法整包
          拒绝，updateConfig 整键替换）；旧 quota-client（视图无 autoReset）与旧 inject-main（动作 unknown）
          由 09 分片置灰降级，这里只出静态骨架 */
-      settingRow('<input type="checkbox" class="zu-auto-reset-card">', L("自动使用 5 小时重置卡", "Auto-use 5-hour reset cards") + '<span class="zu-arc-status-head" role="status"></span>', '<span class="zu-arc-desc"></span>') +
+      settingRow('<input type="checkbox" class="zu-auto-reset-card">', L("自动使用 5 小时重置卡", "Auto-use 5-hour reset cards") + '<span class="zu-arc-status-head" role="status"></span><span class="zu-arc-feedback" role="status"></span>', '<span class="zu-arc-desc"></span>') +
       '<div class="zu-auto-reset-params zu-arc-off"><div class="zu-arc-grid">' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("已用阈值", "Used threshold") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_used_percent" min="10" max="100" step="1" aria-label="' + L("已用阈值百分比", "Used percent threshold") + '"><span class="zu-arc-unit">%</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("距重置超过", "Reset farther than") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_reset_remain_min" min="1" max="300" step="5" aria-label="' + L("距自然重置分钟下限", "Minutes before natural reset") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
