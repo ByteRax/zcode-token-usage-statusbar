@@ -98,6 +98,26 @@ test("v621: floor-1 thresholds and 30s poll are accepted", async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].merge.auto_reset_card)), { min_reset_remain_min: 1, max_card_expire_min: 1, high_water_poll_sec: 30 });
 });
 
+test("v625: a parameter save strips a legacy dry_run key; an enabled-only toggle keeps it", async () => {
+  // dry_run 自 v617 整键移除；引擎对「开关开着 + dry_run:true」判配置损坏，出口是设置里保存一次（specs/auto-reset-card.md §2）
+  const save = run({ min_used_percent: 95 }, { enabled: true, dry_run: true });
+  await save.done();
+  assert.equal(save.calls.replies[0].ok, true);
+  assert.equal("dry_run" in save.calls.updates[0].merge.auto_reset_card, false, "参数保存清掉存量 dry_run");
+  assert.deepEqual(Object.keys(save.calls.updates[0].merge.auto_reset_card).sort(), ["enabled", "min_used_percent"], "其余键原样保留");
+  assert.equal("dry_run" in save.calls.replies[0].applied, false, "回执里的 applied 也不带它");
+  const mixed = run({ enabled: false, cooldown_min: 20 }, { enabled: true, dry_run: true });
+  await mixed.done();
+  assert.equal("dry_run" in mixed.calls.updates[0].merge.auto_reset_card, false, "开关键与数值键同在的补丁也算参数保存");
+  const toggle = run({ enabled: false }, { enabled: true, dry_run: true });
+  await toggle.done();
+  assert.equal(toggle.calls.replies[0].ok, true);
+  assert.equal(toggle.calls.updates[0].merge.auto_reset_card.dry_run, true, "只拨开关不清：拨关再拨开仍是暂停");
+  const clean = run({ min_used_percent: 95 }, { enabled: true });
+  await clean.done();
+  assert.equal("dry_run" in clean.calls.updates[0].merge.auto_reset_card, false, "delete 对不存在的键无副作用");
+});
+
 test("dispatch chain wires the action (whitelist contract)", () => {
   const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
   const dispatch = getInjectSlice("pollPluginRequests");

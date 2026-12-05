@@ -73,6 +73,12 @@ test("arcStatusText branches: missing / configError / frozen / off / armed", () 
   const last = f({ enabled: true, lastResult: { ok: true, at: new Date(2026, 11, 4, 18, 47).getTime() } });
   assert.match(last, /待命中/);
   assert.match(last, /上次核销 12-04 18:47/);
+  /* v625：存量 dry_run 暂停——开关行只有一行宽，状态头只放短句（原因在触发说明那一行，见 syncArcDesc 用例） */
+  assert.equal(f({ configError: "dry_run removed", enabled: true }), "已暂停：点「保存」恢复");
+  const en = { L: (z, e) => e, state: {} };
+  runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), en);
+  assert.equal(en.arcStatusText({ configError: "dry_run removed", enabled: true }), "Paused: click Save to resume");
+  assert.match(en.arcStatusText({ configError: "threshold invalid" }), /Invalid config/);
 });
 
 function fakePanel(opts) {
@@ -314,6 +320,41 @@ test("v620 syncArcDesc: reads draft inputs, flags incomplete values", () => {
     assert.match(c.desc.textContent, re);
     assert.ok(!/自动用掉/.test(c.desc.textContent), "越界时不得出现「自动用掉」这类像会触发的措辞");
   }
+});
+
+test("v625 dry_run pause: syncAutoResetBlock records the error code, status stays short, the reason sits on the desc line", () => {
+  const status = { textContent: "" };
+  const desc = { textContent: "" };
+  const cfg = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
+  const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? { innerHTML: "" } : sel === ".zu-arc-logempty" ? { hidden: true } : null) };
+  const ctx = Object.assign(fakePanel({ nums: cfg, status, dialog: dlg }), {
+    L: (z) => z, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
+    document: { activeElement: null }, lastQuotaAll: { autoReset: { enabled: true, configError: "dry_run removed", cfg } },
+  });
+  ctx.panel.querySelector = ((orig) => (sel) => (sel === ".zu-arc-desc" ? desc : orig(sel)))(ctx.panel.querySelector);
+  ctx.panel.querySelectorAll = (sel) => (sel === ".zu-arc-num[data-arc-key]" ? Object.values(ctx.inputs) : []);
+  runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), ctx);
+  ctx.syncAutoResetBlock();
+  assert.equal(ctx.state.arcCfgError, "dry_run removed", "原因码从额度视图记进 state");
+  assert.equal(status.textContent, "· 已暂停：点「保存」恢复", "开关行只有一行宽：状态头只放短句");
+  assert.match(desc.textContent, /试运行开关（dry_run）.*点「保存」/, "原因与出口在触发说明那一行");
+  assert.ok(!/自动用掉/.test(desc.textContent), "暂停时不拼像会触发的说明");
+  assert.equal(ctx.params.off, false, "开关开着：参数卡不置灰（要能点到保存）");
+  // 英文界面同款
+  const en = Object.assign(fakePanel({ nums: cfg, status: { textContent: "" }, dialog: dlg }), {
+    L: (z, e) => e, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
+    document: { activeElement: null }, lastQuotaAll: { autoReset: { enabled: true, configError: "dry_run removed", cfg } },
+  });
+  en.panel.querySelector = ((orig) => (sel) => (sel === ".zu-arc-desc" ? desc : orig(sel)))(en.panel.querySelector);
+  en.panel.querySelectorAll = (sel) => (sel === ".zu-arc-num[data-arc-key]" ? Object.values(en.inputs) : []);
+  runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), en);
+  en.syncAutoResetBlock();
+  assert.match(desc.textContent, /dry_run.*Click Save/, "英文原因句");
+  // 视图恢复健康：原因行让位给正常触发说明
+  ctx.lastQuotaAll = { autoReset: { enabled: true, configError: "", cfg } };
+  ctx.syncAutoResetBlock();
+  assert.equal(ctx.state.arcCfgError, "");
+  assert.match(desc.textContent, /自动用掉/, "恢复后回到正常的触发说明");
 });
 
 test("arc log dialog renderer: rows reversed, escaped, empty state toggled", () => {

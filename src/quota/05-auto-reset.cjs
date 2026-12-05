@@ -36,6 +36,14 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "threshold invalid";
   }
+  /* v625：dry_run（试运行模式）v617 已整键移除、引擎不再读取。存量配置里留着 dry_run:true 且开关开着时
+   * 同样按配置损坏 fail-closed——只是无视它，会让以为还在试运行的用户真实烧卡（specs/auto-reset-card.md §2）。
+   * dry_run:false 不拦（本意就是真实模式）；开关关着时不判（功能本就没开，拨开那一刻才拦）；
+   * 阈值同时损坏时保留 threshold invalid（先修阈值，保存动作会一并清掉 dry_run）。 */
+  if (raw.dry_run === true && out.enabled && !out.configError) {
+    out.thresholdsValid = false;
+    out.configError = "dry_run removed";
+  }
   out.minUsedPercent = clampAutoInt(raw.min_used_percent, 10, 100, 98);
   out.minResetRemainMin = clampAutoInt(raw.min_reset_remain_min, 1, 300, 120);
   out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 120);

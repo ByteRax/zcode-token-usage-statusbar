@@ -37,6 +37,7 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 
 - 阈值三键（`min_used_percent`/`min_reset_remain_min`/`max_card_expire_min`）非法时 **fail-closed 暂停触发**并在状态标 `configError`，绝不静默回退默认值替用户按非预期阈值烧卡；`cooldown_min`/`high_water_poll_sec` 越界钳位到范围。
 - **配置损坏必须可观测（v621，存量 `max_card_expire_min=0` 真机实证）**：损坏只改判定结果不推视图时，面板会停在旧帧、仍显「待命中」+ 旧值，用户不知道功能已停。契约：`maybeAutoReset` 把配置损坏当作一次判定照常落 `lastDecision`（`reason=config_error`），并排在退避早退**之前**——B/C 类退避窗（最长 10 分钟）内配置变坏时也走得到（v623；此前早退在前，退避窗内「最近决策」停在上一拍的结果）。帧不在这里另推：两个调用点结算后各有一次常规推帧（`settleOk` / `tickReset` 的 finally），视图字段都是现算的；损坏期间 `view().autoReset.cfg` 下发 5 个数值键的**原始配置值**（`autoRawCfg` 白名单，无其它字段）而非归一钳位值——钳位值（0 被钳成 1）会显一个「看起来合法」的数掩盖真实配置，原值配状态行「配置无效已暂停：在下方修正后保存。」才让用户一眼知道错在哪。
+- **已移除的 `dry_run` 同样按配置损坏处理（v625）**：`dry_run`（试运行模式）自 v617 起整键移除、引擎不再读取。存量配置里留着 `dry_run: true` 且开关开着时，如果只是无视它，以为还在试运行的用户会真实烧卡——归一化判 `configError: "dry_run removed"`，与阈值损坏走同一套 fail-closed（判定 `config_error`、不提频、视图可见）。`dry_run: false` 不拦（本意就是真实模式）；开关关着时不判（功能本就没开，拨开那一刻才拦）；阈值同时损坏时先报 `threshold invalid`。出口只有一个：在设置里点「保存」——参数保存经主进程写动作时删掉这个存量键；只拨动开关不删，拨关再拨开仍是暂停，「恢复真实核销」只认显式的保存动作。
 
 ## 3. 触发决策（纯函数 `evaluateAutoReset`，全部可单测）
 
@@ -83,9 +84,9 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 ## 6b. 设置 UI（⚙「ZCode 增强」分区第三项）
 
 - **位置**：⚙「ZCode 增强」分区，顺序=限额恢复自动续跑（v606 锁首位）→ 队列卡住自动执行 → **自动使用 5 小时重置卡（v613，本节）**——额度类自动化聚在 ZCode 增强，不放套餐额度分区（同 v606 迁区理由：不受 planQuota 特性门连带隐藏）。
-- **控件**：开关行（`zu-auto-reset-card`）+ 参数卡（5 个数值输入：已用阈值%/距重置下限/卡到期上限/冷却分钟/提频秒 + 保存按钮）+ 状态行（待命/已关闭/已冻结:原因/冷却中 Ns + 最近决策或核销摘要）。开关关闭时参数卡置灰。
+- **控件**：开关行（`zu-auto-reset-card`）+ 参数卡（5 个数值输入：已用阈值%/距重置下限/卡到期上限/冷却分钟/提频秒 + 保存按钮）+ 状态行（待命/已关闭/已冻结:原因/冷却中 Ns + 最近决策或核销摘要）。开关关闭时参数卡置灰。配置因存量 `dry_run` 暂停时（v625，见 §2）：状态头只放短句「已暂停：点「保存」恢复」（开关行只有一行宽），原因与出口放在触发说明那一行——「配置里还留着已停用的试运行开关（dry_run），自动核销已暂停。点「保存」会清除它并恢复。」，此时不拼触发说明。
 - **触发条件说明（v620，随参数实时变化）**：标题行说明不是固定文案，而是 `arcDescText` 按 5 个输入框的**当前值**（含未保存草稿）拼成的人话——「当 5 小时额度已用 X% 以上、距离5 小时窗口还超过 Y 分钟、且手头有 Z 分钟内要过期的重置卡时，自动用掉最早到期的那一张（三条都满足才会触发）。用完后 C 分钟内不再重复用；连续出错会自动暂停。」。刷新点两处：`syncAutoResetBlock` 尾部（回填后）与 `.zu-arc-num` change 委托（编辑中）；输入不完整（空/非数）显「请填写完整的触发条件」。
-- **真值源与写入**：回填与状态行读**额度视图** `quota.autoReset`（随快照推送，含 `cfg` 数值摘要——v613 起视图追加 `{min_used_percent, min_reset_remain_min, max_card_expire_min, cooldown_min, high_water_poll_sec}` 加法字段（键与配置/输入属性同名，回填零映射））；写入走主进程动作 `auto-reset-card`（payload `{patch}`）：inject-main 按键白名单（仅 6 个配置键，未知键静默丢弃防渲染端先行加键被旧主进程卡死；只认白名单的自有键，`constructor` / `__proto__` 这类原型链名字不算——v623）+ 类型/范围校验（非法值**整包拒绝**、不部分落盘），与现有 `auto_reset_card` 深合并后经 `updateConfig` 事务整键替换，`cfgCache` 失效、广播、`quotaClient.tick()` 立即重评。读路径不变（quota-client 自读 config.json，updateConfig 原子替换即 mtime 失效——读写零耦合，不注入回调）。
+- **真值源与写入**：回填与状态行读**额度视图** `quota.autoReset`（随快照推送，含 `cfg` 数值摘要——v613 起视图追加 `{min_used_percent, min_reset_remain_min, max_card_expire_min, cooldown_min, high_water_poll_sec}` 加法字段（键与配置/输入属性同名，回填零映射））；写入走主进程动作 `auto-reset-card`（payload `{patch}`）：inject-main 按键白名单（仅 6 个配置键，未知键静默丢弃防渲染端先行加键被旧主进程卡死；只认白名单的自有键，`constructor` / `__proto__` 这类原型链名字不算——v623）+ 类型/范围校验（非法值**整包拒绝**、不部分落盘），与现有 `auto_reset_card` 深合并后经 `updateConfig` 事务整键替换，`cfgCache` 失效、广播、`quotaClient.tick()` 立即重评。参数保存（补丁含数值键）时顺带删掉存量 `dry_run` 键（v625，见 §2）；只含 `enabled` 的开关补丁不删。读路径不变（quota-client 自读 config.json，updateConfig 原子替换即 mtime 失效——读写零耦合，不注入回调）。
 - **开关行交互**：乐观翻转 + 失败回滚（同 `quota-reset` 模式），真值以推送的 `autoReset.enabled` 为准；参数保存整包提交，成功后推送刷新回填。
 - **降级**：额度视图无 `autoReset` 字段（quota-client 未热换/太旧）→ 整块置灰「需更新插件」；视图有字段但动作返回 unknown（inject-main 冷文件未重启）→ 保存时置灰并提示「需完全重启 ZCode 后生效」（同 insights-entry 模式）。
 - **冷文件**：inject-main.cjs 改动需完全重启；仅重启后写入动作可用，读/显示在热换后即工作。
@@ -107,3 +108,4 @@ quota-client 自读 `runtimeDir/config.json`（只读；mtime+size 缓存，同�
 4. 执行器：缓存命中但实时复核已归零/卡已消失 → 不发 POST；成功路径 POST body 形状（idempotency_key 长度/两字段）、成功后 force 刷新两条链；信封 `{code:0,data:{used:true}}` 才算成功；`used:false`、code 400 业务错误按 B 类；401 冻结；超时同键重试一次后放弃。
 5. 提频：高水位条件进出时 bigmodel nextAt 在 30s（`AUTO_POLL_FLOOR_MS`）与 TTL_MS 间切换，其他源 nextAt 不变。
 6. 开关边沿与退避窗（v623）：先关后开且中间没有任何结算也解冻；B 类退避窗内配置变坏，强制结算后推到渲染端的帧带 `configError` 与 `config_error` 决策。
+7. 已移除的 `dry_run`（v625）：开关开着且 `dry_run: true` 判配置损坏（视图 `configError` 为 `dry_run removed`、判定 `config_error`、不提频、绝不核销）；`dry_run: false` 与开关关着不拦；去掉该键即恢复。主进程写动作：参数保存清掉该键，只拨开关不清。渲染端：该原因下状态头为短句、触发说明位置显原因。

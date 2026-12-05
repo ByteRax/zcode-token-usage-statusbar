@@ -2406,8 +2406,12 @@
       function p2(x) { return x < 10 ? "0" + x : "" + x; }
       return p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + (sec ? ":" + p2(d.getSeconds()) : "");
     }
+    var ARC_ERR_DRY_RUN = "dry_run removed";   // v625：引擎对存量 dry_run:true 的 configError 原因码（src/quota/05-auto-reset.cjs）
     function arcStatusText(v) {
       if (!v) return L("需更新插件后可用。", "Requires a plugin update.");
+      /* v625：存量 dry_run（v617 已移除的试运行键）让引擎判配置损坏。开关行只有一行宽，这里只放短状态；
+       * 原因与出口放触发说明那一行（syncArcDesc）。 */
+      if (v.configError === ARC_ERR_DRY_RUN) return L("已暂停：点「保存」恢复", "Paused: click Save to resume");
       if (v.configError) return L("配置无效已暂停：在下方修正后保存。", "Invalid config paused it: fix values below and save.");
       if (v.frozen) return L("已暂停：", "Paused: ") + (v.frozenReason || L("未知原因", "unknown"));
       if (v.enabled !== true) return L("已关闭", "Off");
@@ -2438,6 +2442,12 @@
     function syncArcDesc() {
       var node = panel.querySelector(".zu-arc-desc");
       if (!node) return;
+      /* v625：存量 dry_run 让引擎判配置损坏时，这一行显原因与出口（状态头只有一行宽，只放短句）；
+       * 不拼触发说明——功能此刻是暂停的，像会触发的句子会误导。原因码由 syncAutoResetBlock 从额度视图记到 state。 */
+      if (state.arcCfgError === ARC_ERR_DRY_RUN) {
+        node.textContent = L("配置里还留着已停用的试运行开关（dry_run），自动核销已暂停。点「保存」会清除它并恢复。", "Your config still has the retired dry-run switch (dry_run), so automatic use is paused. Click Save to clear it and resume.");
+        return;
+      }
       var inputs = panel.querySelectorAll(".zu-arc-num[data-arc-key]");
       var cfg = {};
       for (var i = 0; i < inputs.length; i++) {
@@ -2480,6 +2490,7 @@
         ast.textContent = stale ? "· " + L("设置需完全重启 ZCode 后生效", "Takes effect after ZCode fully restarts.")
           : "· " + (view ? arcStatusText(view) : L("需更新插件后可用", "Requires a plugin update"));
       }
+      state.arcCfgError = view && view.configError ? String(view.configError) : "";   // v625：syncArcDesc 据此决定是否显 dry_run 暂停原因
       syncArcDesc();
       syncArcLogDlg();
     }
