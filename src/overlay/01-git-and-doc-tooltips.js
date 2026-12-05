@@ -59,6 +59,14 @@
     state.mobileRelayEnabled = mobileEnabled;
     state.mobileRelaySupported = mobileSupported;
     if (state.mobileRelayPending) state.mobileRelayPending.confirmed = true;
+    /* v635 市场行情设置（specs/market-settings-panel.md §3）：主进程随 market-config/status.json 变化
+     * 推送的 {config,status,statusAt,at} 落进 state.marketSettings，05-market-settings 分区经
+     * zuMktOnPush 跟进回填打开中的分区。放在整帧去重早退之前：即使其余字段与缓存相等，
+     * 行情文件的变化也要让分区看到。 */
+    if (s && s.marketSettings && typeof s.marketSettings === "object") {
+      state.marketSettings = s.marketSettings;
+      if (typeof zuMktOnPush === "function") { try { zuMktOnPush(); } catch (eMktPush) { } }
+    }
     var projectedState = typeof zuStripHiddenPluginState === "function" ? zuStripHiddenPluginState(s)
       : (typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s);
     if (JSON.stringify(state.pluginUpdate) === JSON.stringify(projectedState)) {

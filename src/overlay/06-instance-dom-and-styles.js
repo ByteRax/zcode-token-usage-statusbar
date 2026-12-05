@@ -495,8 +495,9 @@
      * → v632 自动核销已用阈值下限 10 改 1（12-05 用户拍板）：四层同值同步——界面校验 ARC_RANGES、输入框 min、主进程白名单 AUTO_RESET_CARD_KEYS（属冷文件 inject-main.cjs，完全退出重启前主进程仍按 10 拒绝 1~9）、引擎归一化 bad / clamp（quota-client 热换即生效）；0 仍属阈值损坏 fail-closed，绝不静默钳成 1%，默认 98 不变；规格 §2 范围行与用户指南同步
      * → v633 自动核销记录弹框三处可读性（12-05 用户要求）：时间含年（2026-12-05 17:49:44）；判定命中与核销成功的事件附目标卡——卡片数据无卡号，按到期时间指认（引擎日志条目新增 ce=选卡到期毫秒，hit 与 ok 都带）；说明标注额度窗口（引擎日志新增 w，恒 "5h"：本功能 reset_type 只用 FIVE_HOUR、周卡是非目标；渲染端 w 缺省按 5 小时额度、week 显周额度）；
      * → v634 自动核销三键默认值改为其实验配置（12-05 用户拍板）：已用阈值 98 改 1、距重置超过 120 改 20、卡到期少于 120 改 2（冷却 10 分与快查 60 秒不变）；只影响未写过配置的新用户与缺键回退，已保存的 config.json 不动；规格 §2 默认列同步
+     * → v635 市场行情设置分区（specs/market-settings-panel.md §3/§4）：行情设置从宿主 userConfig 搬到运行目录 market-config.json 后，⚙ 面板新增「市场行情」分区（data 组、资源与性能中心之后；远控页按 mobileMode 隐藏）；新进程级分片 05-market-settings.js（顶层零副作用、无定时器无监听）提供分区 HTML 与点击、change 委托及回填，09 分片面板级委托按 .zu-mkt 根认领（同资源中心模式）；配置与状态的事实源是运行目录 market-config.json 与 market-status.json，渲染端经主进程 market-config-get、set、reset 动作读写（动作名拼法走 pluginRequest 通道，requestHostAction 是 open-ext-view 专用白名单壳不经它；旧主进程动作不存在回 {ok:false,error:"unknown action: …"} → 「需要重启 ZCode 后才能在这里改行情设置」，写入同样给出该提示不静默失败）；控件与写入映射=总开关 market_enabled、侧栏入口 market_nav_enabled、芯片开关 market_chip_enabled、样式 market_chip_mode（fixed 或 compact 或 hidden）、涨跌配色 market_color_mode（cn 或 intl）、刷新间隔 market_refresh_base_seconds（30–120，非法回退不写）、四源逐源 market_providers 单源补丁（未准入 admission !== "APPROVED" 禁用并标「未准入」，绝不写准入字段）、MCP 第二道门 market_mcp_enabled、高级路由顺序 JSON 文本框 market_routes（渲染端先验 JSON 对象，主进程再校验）、恢复默认 market-config-reset（行内二次确认，不动凭据）；金十 Token 无输入框，状态行只显示已设置或未设置（凭据只由行情扩展读写）；数据链=分区激活与面板打开时 get 一次（2s 节流）+ 主进程文件变化推 {marketSettings}（00 分片 state 初值认 __zusagePluginState 缓存、01 分片 __zusagePluginUpdate 消费入 state.marketSettings 后调 05 分片 zuMktOnPush 跟进），操作反馈内联显示在本分区（成功 4s 后由下一次同步清掉、失败保留到下一次操作），状态行三种专提示=状态文件缺失或 statusAlive 为 false → 行情扩展未运行、动作不存在 → 需重启、corrupt → 配置损坏下次保存自动重建
      */
-    var VERSION = "v634";
+    var VERSION = "v635";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2833,6 +2834,8 @@
         icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
       { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
         icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
+      { id: "market", group: "data", zh: "市场行情", en: "Market quotes",
+        icon: '<path d="M3 17l5-5 4 4 8-8"/>' },
       { id: "accountHub", group: "data", zh: "账号管家", en: "Account hub",
         icon: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/><path d="M16 3.5a4 4 0 0 1 0 7"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
@@ -2850,12 +2853,12 @@
     /* v497 分区可见性（specs/statusbar-cross-platform-architecture.md B 阶段）：分区按本端
      * supportsFeature 收缩，全部子项隐藏的分区不进导航；记住的选中分区被隐藏时回退首个
      * 可见分区。mobile 分区的脚本链接是独立功能项（两端都支持），推送管理隐藏后仍有内容。
-     * resmon / accountHub / mascot 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
-     * 依赖桌面输入卡——三者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。
+     * resmon / accountHub / mascot / market 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
+     * 依赖桌面输入卡，行情分区依赖运行目录 market-config.json 主进程动作——四者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。
      * zcode-enhance 同此口径（v582，specs/zcode-enhance-queue-autorun.md）：功能依赖桌面
      * 宿主的 v4 队列面板与渲染端 fiber，远控页没有这些宿主结构。 */
     function zuSectionMobileOnly(id) {
-      return (id === "resmon" || id === "accountHub" || id === "mascot" || id === "zcode-enhance") && typeof mobileMode !== "undefined" && mobileMode;
+      return (id === "resmon" || id === "accountHub" || id === "mascot" || id === "zcode-enhance" || id === "market") && typeof mobileMode !== "undefined" && mobileMode;
     }
     function zuSectionVisible(id) {
       if (zuSectionMobileOnly(id)) return false;
@@ -3385,6 +3388,11 @@
       '<div class="pnote">' + L("每个数据源独立启用、独立刷新；凭据只保存在本机 quota-secrets.json（0600），不进日志与诊断。标 * 的厂商为源码转写适配，未经真实账号实测。", "Each source has its own toggle and refresh; credentials stay in the local quota-secrets.json (0600), never in logs or diagnostics. Vendors marked * are ported from reference projects without live verification.") + '</div></div></section>' : "") +
       '<section class="zu-settings-section" data-sec="resmon"' + secHiddenAttr("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
       (zuSectionVisible("resmon") && typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
+      '</section>' +
+      /* v635 市场行情设置分区（specs/market-settings-panel.md §4）：内容由 05-market-settings 分片提供
+         （typeof 守卫兼容切片沙箱）；配置真值在运行目录 market-config.json，经主进程 market-config-* 动作读写 */
+      '<section class="zu-settings-section" data-sec="market"' + secHiddenAttr("market") + '><div class="cap">' + L("市场行情", "Market quotes") + '</div>' +
+      (zuSectionVisible("market") && typeof zuMktSettingsHtml === "function" ? zuMktSettingsHtml() : "") +
       '</section>' +
       '<section class="zu-settings-section" data-sec="update"' + secHiddenAttr("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-auto-update">', L("自动更新", "Automatic updates"), L("每 1 小时检查并安装新版，默认开启", "Check and install every hour; on by default")) +
