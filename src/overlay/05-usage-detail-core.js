@@ -1,4 +1,4 @@
-  /* ---------- 统计详情中心 · 纯逻辑分片（specs/usage-detail-query.md §1.1/§3/§6/§7、usage-detail-center.md §1.2/§2.3） ----------
+  /* ---------- 统计详情中心 · 纯逻辑分片（usage-detail-query.md（git 历史） §1.1/§3/§6/§7、usage-detail-center.md §1.2/§2.3） ----------
    * 顶层零副作用：只定义常量与纯函数，不触 DOM、不挂监听、不调用其它分片（resource-center 接口规格 §B.1 同款纪律）。
    * DOM / 生命周期在 05-usage-detail-dialog.js（UI 路），四卡入口在 07 分片；函数名与签名是 UI 路的固定契约。
    * 不变量：校验不过一律返回 null / bad_output（fail-closed），不修正、不猜测；缺失与真实 0 严格区分交给消费端。 */

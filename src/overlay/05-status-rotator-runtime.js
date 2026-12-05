@@ -5,11 +5,11 @@
        * 显式开/关过的存量配置经 loadRotatorConfig 的布尔覆盖原样保留） */
       enabled: false,
       labelSource: "phrases", // "phrases" | "host"
-      /* 2026-11-14 用户规格（specs/status-rotator-work-duration.md）：轮播接管 label 时在其后
+      /* 2026-11-14 用户规格：轮播接管 label 时在其后
        * 追加宿主同款「工作中 X 分 X 秒」时长文案；默认开启（显式 false 过的存量配置经布尔守卫
        * 原样保留）。悬停 tooltip（data-tip）独立于此开关恒随轮播。 */
       appendWorkDuration: true,
-      /* 2026-11-23 用户规格（specs/status-rotator-work-duration.md 实时速度段）：phrases 接管
+      /* 2026-11-23 用户规格（status-rotator-work-duration.md（git 历史） 实时速度段）：phrases 接管
        * label 时在时长后追加「X t/s」（与 {tps} 占位符同源取值链）；无有效速率整段缺席不伪造 0 */
       appendLiveSpeed: true,
       intervalMs: 3500,
@@ -179,7 +179,7 @@
     return base;
   }
 
-  /* ---------- 扩展词包装载：远程下载（默认）+ ⚙ 导入（v524，specs/rotator-extra-packs.md） ----------
+  /* ---------- 扩展词包装载：远程下载（默认）+ ⚙ 导入（v524） ----------
    * 每代求值装载一次：window.__zusageExtraPacksSticky 跨代际复用（热重载不重下、不重登记）；
    * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（1 天，2026-12-06 由 7 天调短）
    * 只在注入/导航时惰性检查；全部源失败静默留旧缓存，下次注入重试；import 来源的缓存不被远程
@@ -826,7 +826,7 @@
     return m + "m " + s + "s";
   }
 
-  /* 宿主同款「工作中 X 分 X 秒」时长格式（specs/status-rotator-work-duration.md）：与
+  /* 宿主同款「工作中 X 分 X 秒」时长格式：与
    * packages/ui/src/v4/conversationWorkDuration.ts formatConversationWorkDuration 逐句对齐
    * （3.18.2 app.asar 实测同款）——totalSeconds = max(1, round(ms/1000))，天/时/分/秒非零
    * 单位入列、秒为 0 且已有高位单位时不入列、至多取前两段；中文值与单位间插空格，英文不插。
@@ -848,7 +848,7 @@
     return parts.slice(0, 2).join(" ");
   }
 
-  /* 附加时长全文（前缀 + duration）按整型秒 + 语言门控缓存（specs/perf-lag-reduction.md 规则
+  /* 附加时长全文（前缀 + duration）按整型秒 + 语言门控缓存（perf-lag-reduction.md（git 历史） 规则
    * 17 ③）：同一秒内的重复调用（每 tick 每 loading 行一次）不重格式化字符串，仅整型比较；
    * 文案同时供追加 span 与 label data-tip 消费。 */
   function workDurationFullText(elapsedMs) {
@@ -943,7 +943,7 @@
       (rotatorCfg.whaleTailRainbow
         ? ".zu-whale-tail path{fill:url(#zu-whale-tail-grad)!important}"
         : ".zu-whale-tail path{fill:currentColor!important}") +
-      /* 2026-11-14 附加工作时长 span 与轮播行悬停 tooltip（specs/status-rotator-work-duration.md；
+      /* 2026-11-14 附加工作时长 span 与轮播行悬停 tooltip（status-rotator-work-duration.md（git 历史）；
        * 性能规则 17：气泡静态无动画、pointer-events:none 防气泡偷 hover 造成闪烁/额外命中测试；
        * 新建 zu-rot-livetip 不复用 zu-rot-tipt，避免 position:relative 与 cap 翻下变体耦合；
        * v349 起类挂行容器 [data-testid="chat-loading"]——脱离宿主 label 的 filter drop-shadow
@@ -1136,7 +1136,7 @@
       }
       if (label) {
         label.removeAttribute("data-zu-last-text");
-        /* 附加时长与悬停提示随还原一并摘除（specs/status-rotator-work-duration.md §4）：
+        /* 附加时长与悬停提示随还原一并摘除：
          * 前置判断避免关闭态每 tick 的无效 removeAttribute/classList 调用；
          * label 侧为 v348 旧代际残留清理（v349 起气泡挂行） */
         if (label.hasAttribute("data-tip")) label.removeAttribute("data-tip");
@@ -1161,8 +1161,8 @@
     } catch (e) { }
   }
 
-  /* 附加时长 span（label 后）+ 悬停 tooltip（data-tip 挂行）的每行对账（specs/status-rotator-work-duration.md；
-   * 性能预算 specs/perf-lag-reduction.md 规则 17）：span 判位 nextElementSibling O(1)——零文档级
+  /* 附加时长 span（label 后）+ 悬停 tooltip（data-tip 挂行）的每行对账（status-rotator-work-duration.md（git 历史）；
+   * 性能预算 perf-lag-reduction.md（git 历史） 规则 17）：span 判位 nextElementSibling O(1)——零文档级
    * 查询、不缓存节点引用（宿主重建行内节点时下一拍自愈，同鲸鱼尾先例）；textContent/data-tip/
    * classList 全部带比较前置判断，同一秒内重复调用零 DOM 写。
    * v349：气泡从 label 改挂行容器——3.18 宿主 gradient label 自带 filter:drop-shadow(255,0,85
@@ -1193,7 +1193,7 @@
     }
   }
 
-  /* 实时速度段（specs/status-rotator-work-duration.md 实时速度段）：**逐行绑定窗格会话**——
+  /* 实时速度段（status-rotator-work-duration.md（git 历史） 实时速度段）：**逐行绑定窗格会话**——
    * 行祖先 [data-session-id]（子代理窗格=子会话 sid，行身份不随 tick 变化，expando 缓存
    * 一次）；速率取本行会话的 subRate 槽位实时估算（3s 新鲜度，与速度格「估 X t/s」同源），
    * 主会话行回退 activeStats 字符流估算；**没有会话均值回退**（静态 avg 曾让全部行恒显
@@ -1618,7 +1618,7 @@
        * 上 offsetParent 恒为 null，会把每一拍都拦掉（实机 diag rotPrevGate 实证）。改用
        * getClientRects 空列表判 display:none；VM 桩无此方法时视为可见。 */
       var hiddenNow = !!(pv.secEl && pv.secEl.hidden);
-      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 摘 .open 且整树脱离文档，关闭判据沿用 .open（specs/settings-center-v2.md §4） */
+      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 摘 .open 且整树脱离文档，关闭判据沿用 .open */
       if (!hiddenNow && el.getClientRects) hiddenNow = el.getClientRects().length === 0;
       FATAL.rotPrevGate = [!!el, el && el.isConnected, hiddenNow].join(",");
       if (hiddenNow) return;   // 面板收起/切走分区时静默跳过
@@ -2258,7 +2258,7 @@
       return true;
     },
     nextPhrase: function () { return forceNextRotatorPhrase(); },
-    /* 扩展词包测试/诊断入口（specs/rotator-extra-packs.md）：apply=登记+启用+刷新（导入同路径），
+    /* 扩展词包测试/诊断入口：apply=登记+启用+刷新（导入同路径），
      * fetch=立即走一遍下载链（TTL 已满足时由调用方自行决定），read=读当前缓存存储。 */
     applyExtraPacks: function (src, packs) { return zuRotApplyExtraPacks(src, packs); },
     fetchExtraPacks: function () { zuRotFetchExtraPacks(); },
@@ -2358,7 +2358,7 @@
       }
       return true;
     }
-    /* v349（issue #342，specs/perf-lag-reduction.md 规则 18b）：单拍同步 ≥16ms（一帧预算）时
+    /* v349（issue #342 规则 18b）：单拍同步 ≥16ms（一帧预算）时
      * 跳拍降频（600ms→最长 2.4s），只在宿主主线程已被 guest 长帧/GC 占满时降低对账频率；
      * <16ms 立即回 600ms，健康机器逐字不变。定时器拓扑与 dispose 不变。 */
     var coordLvl = 0, coordRunAt = 0;

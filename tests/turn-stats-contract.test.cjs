@@ -1,4 +1,4 @@
-/* P04 数据/事件契约锁定（specs/raxbox-foundation.md §4 + data-events.md 候选契约）：
+/* P04 数据/事件契约锁定（raxbox-foundation.md（git 历史） §4 + data-events.md 候选契约）：
  * 只锁 turn-stats.js 的既有语义，不发明期望。E01 事件身份/去重，E02 乱序/epoch/终态，
  * E03 回填/长文本防尖峰，E04 取消/清理。
  *

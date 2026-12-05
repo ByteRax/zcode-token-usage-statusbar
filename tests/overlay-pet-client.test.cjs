@@ -1,5 +1,5 @@
 'use strict';
-/* 渲染端宠物库客户端单例回归（specs/pet-library.md，实现合同 §10.1，E）：
+/* 渲染端宠物库客户端单例回归（pet-library.md（git 历史），实现合同 §10.1，E）：
  * 仿 tests/overlay-project-icons-store.test.cjs 的 VM 夹具——探测单飞与 unknown-action
  * 降级、能力旗标零请求、推送 revision 去重、config CAS 冲突上抛、分块重组与 sha256 复核、
  * dispose/旧代（stale）后迟到回执丢弃、progress 续命与 tasks 记账。不联网、不触真实宿主。 */
@@ -511,7 +511,7 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
   assert.equal(dead.error, 'timeout');
 });
 
-/* Pet 3.0 集成接缝（主 Agent；specs/smart-pet-config.md / specs/smart-pet-behavior.md / specs/smart-pet-quota-notify.md）：
+/* Pet 3.0 集成接缝（主 Agent；smart-pet-config.md（git 历史） / smart-pet-behavior.md（git 历史） / smart-pet-quota-notify.md（git 历史））：
  * 行为/通知帧只透传给订阅者（帧字段平铺在订阅消息顶层，与本客户端其它推送同约定；zuPetBhv / zuPetNotify
  * 按顶层字段读），客户端不解析、不改自身库/配置状态；其它未知 kind 与无 protocol:1 的帧仍静默丢弃；
  * 公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */

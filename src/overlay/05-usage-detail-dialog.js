@@ -1,4 +1,4 @@
-  /* ---------- 统计详情中心 · 弹框门面（specs/usage-detail-center.md §1–§4、usage-detail-query.md §6/§7；v2 修订） ----------
+  /* ---------- 统计详情中心 · 弹框门面（usage-detail-center.md（git 历史） §1–§4、usage-detail-query.md §6/§7；v2 修订） ----------
    * 文档级单例弹框 .zu-ud-dlg 挂 body（不在宿主 hover-card 子树里）。入口按钮在 07 分片四卡（另一分片），
    * 经 window.__zusageUsageDetail.open(scopeKind, scope, triggerEl) 打开（close / isOpen 同面）。
    * 纯逻辑（ZU_UD_VIEWS / ZU_UD_SCOPES / 请求构造 / 信封校验 / seq 会话 / 页缓存 / reason、warnings 枚举文案）
@@ -96,7 +96,7 @@
   }
   function zuUdIcon(name, size) {
     var wrap = zuUdEl("span");
-    /* 统一图标工厂（specs/ui-design-system.md §5）：本分片不新增 inline-svg 指纹；
+    /* 统一图标工厂：本分片不新增 inline-svg 指纹；
      * 切片沙箱里工厂缺席时留空占位（真机与拼接产物里工厂恒在） */
     wrap.innerHTML = typeof zuIcon === "function" ? zuIcon(name, size) : "";
     return wrap.firstChild || wrap;
@@ -1911,7 +1911,7 @@
     zuUdScopeKey = zuUdExpectedScopeKey();                     /* 预期键本地重算，逐回包严格校验 */
     zuUdIdxNoteShown = false;
     zuUdTabsReset();
-    /* v535（specs/usage-detail-export-density.md §3.2 ③）直跳：只认两个值：trend（合法页签；turn 范围不支持则回默认）与 percentiles（非页签：落总览并自动触发一次分布查询）；
+    /* v535直跳：只认两个值：trend（合法页签；turn 范围不支持则回默认）与 percentiles（非页签：落总览并自动触发一次分布查询）；
      * cost / turns / 非法值一律回默认——按全量视图枚举放行会让费用关仍发费用查询、turn×trend 照发、非页签视图跌进费用表 */
     var dv = opts && typeof opts.view === "string" ? opts.view : "";
     var jumpPct = false;

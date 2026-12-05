@@ -1,5 +1,5 @@
 /* src/overlay/05-resmon-topbar.js —— 资源中心顶部组件：宿主顶栏锚点对账挂载、三皮肤渲染、密度/自动折叠、范围菜单与 +N 菜单。
- * 接口（specs/resource-center-interfaces.md §B.7）：zuRcTopSync / zuRcTopMounted / zuRcTopWants / zuRcTopDispose。
+ * 接口：zuRcTopSync / zuRcTopMounted / zuRcTopWants / zuRcTopDispose。
  * 数据全部来自 zuRcStoreView(id, scope, ctx)；锚点 = header[data-testid="workspace-header"] > div > div:last-child
  * 首子节点之前（margin-right:8px、自身 no-drag），React 会挤位/清除 → 周期对账（600ms heavy 拍 + 本模块一个
  * ResizeObserver 与一个 MutationObserver，不新增 window resize/scroll）。宿主顶栏内容盒只有 32px：皮肤 A 高 30px。 */
@@ -266,7 +266,7 @@ function zuRcTopRun() {
   }
   var need = zuRcTopDirty || zuRcTopDecidedAt < 0 || availMoved;
   if (!need) {
-    /* 原地写值；刚写过值（内容可能变宽）才复核溢出——复核延到下一帧（specs/resource-center-interfaces.md §B.7）：
+    /* 原地写值；刚写过值（内容可能变宽）才复核溢出——复核延到下一帧：
      * 写后同步 getBoundingClientRect 是强制回流；tabular-nums 数值等宽，正常复核为空转，仍超宽才置脏重判 */
     if (zuRcTopWriteValues(cfg)) zuRcTopArmOverflowCheck();
   }
@@ -385,7 +385,7 @@ function zuRcTopEnsureMounted(anc) {
   if (typeof MutationObserver === "function") {
     if (!zuRcTopMO) {
       try {
-        /* 自身写值 / 写 title / 写样式的批次（target 全在组件内）不回环进对账（specs/resource-center-interfaces.md §B.7）；
+        /* 自身写值 / 写 title / 写样式的批次（target 全在组件内）不回环进对账；
          * 宿主 React 重写、锚点换节点、根被摘除等外部变更 target 在组件外，照旧触发 */
         zuRcTopMO = new MutationObserver(function (muts) {
           if (!zuRcTopAlive()) return;

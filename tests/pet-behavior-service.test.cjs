@@ -1,6 +1,6 @@
 'use strict';
 /* pet-behavior-service.test.cjs（G）——行为 sidecar 存储 + 行为服务 + 扩展分发器回归
- * （specs/smart-pet-config.md §3–§6；G09/R07/R14）：v1 旧 config.json 不受影响、sidecar 首建/读回、
+ * ：v1 旧 config.json 不受影响、sidecar 首建/读回、
  * CAS 两窗冲突、独立字段快速操作不丢、同字段新值胜出、全员休息 barrier 不复活、移除/重载、
  * 损坏备份不覆盖、未知 schemaVersion 不写不降级、断电三态、bhv 帧广播、睡眠 epoch 迟到拒绝、
  * 旧 loader caps 降级、扩展键集精确校验、pet-lib-bhv-* 在旧 PET_LIB_REQ_KEYS 之外路由、

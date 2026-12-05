@@ -349,7 +349,7 @@ test('双语：en 标题/范围/按钮走 L() 同链；Escape keydown 委托已�
   withProjectModels(h, Array.from({ length: 8 }, (_, i) => ({ model: 'm' + i, requests: 1, total: 50 - i, cost_usd: 0 })));
   const html = h.drawProjectTip();
   assert.match(html, /zu-pj-title zu-tt-name">Project total</);
-  /* v331：范围胶囊已由右上双范围 Tab 替代（specs/all-projects-usage.md） */
+  /* v331：范围胶囊已由右上双范围 Tab 替代 */
   assert.match(html, /zu-pj-tab[^>]*aria-selected="true"[^>]*>Current</);
   assert.match(html, /zu-pj-tab[^>]*aria-selected="false"[^>]*>All projects</);
   assert.doesNotMatch(html, /zu-pj-scope/, 'v331 范围胶囊已删除');
@@ -437,7 +437,7 @@ test('v329: 按住超过 400ms 再松开，click 仍被一次性吞掉，不二�
   } finally { Date.now = realNow; }
 });
 
-/* ---------- v331 全部项目模式（specs/all-projects-usage.md）---------- */
+/* ---------- v331 全部项目模式---------- */
 
 function allProjectsFixture(over) {
   return Object.assign({

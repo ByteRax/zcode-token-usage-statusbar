@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-quota-runtime.js —— 额度情绪门面 zuPetQuota（Pet 3.0 · 角色 E，specs/smart-pet-quota-notify.md §2）。
+/* src/overlay/05-pet-quota-runtime.js —— 额度情绪门面 zuPetQuota（Pet 3.0 · 角色 E）。
  * 文档级单例（仿 05-pet-client.js 形态；顶层零副作用：IIFE 只初始化纯数据）。只消费主 Agent
  * 挂钩传入的 __zusageUpdate 额度帧（onFrame(quota, frame)——08 分片 updateLive 内 zuMascotNotify
  * 调用点旁，见 roles/E-integration.md §1），零新增定时器零轮询：冷却/磁滞/纪元判定全部在
@@ -161,7 +161,7 @@ var zuPetQuota = (function () {
       if (st.previewPct !== null) return previewView(st.previewPct);
       return st.view;
     },
-    /* 手动查询（specs/smart-pet-quota-notify.md §2）：睡眠中禁用；复用既有 quota-refresh 动作（缓存优先、
+    /* 手动查询：睡眠中禁用；复用既有 quota-refresh 动作（缓存优先、
      * 显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次同档冷却。
      * v600：点了就要看得到——以前只发刷新、不出泡（只有档位刚好变差才说话），用户侧就是「点了没反应」。
      * 缓存里有可用明细就立刻出泡（actor = 点击的宠物）；没有就说「暂时查不到」并挂 pending 等刷新后的那一帧。 */

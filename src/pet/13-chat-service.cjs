@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天服务（specs/smart-pet-env-chat.md §3，F）
+ * ZCode Pet 3.0 · 聊天服务
  *
  * 主进程受限服务：独立历史（<root>/chat/<safePetKey>.json，原子写 0600，每宠 ≤200 轮/2MiB、
  * 全局 ≤20MiB）、每日 AI 预算（<root>/chat-budget.json，当地日期原子预留、发起即计入含

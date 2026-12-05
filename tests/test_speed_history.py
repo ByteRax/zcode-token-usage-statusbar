@@ -382,7 +382,7 @@ class SpeedHistoryFrameTests(unittest.TestCase):
 
 
 class SpeedModelDetailTests(unittest.TestCase):
-    """v384（specs/speed-tooltip-v3.md §1.1）：msl 扩为 [mIdx, out, ms, n] 四元组 +
+    """v384：msl 扩为 [mIdx, out, ms, n] 四元组 +
     mkeys 身份表。旧渲染器只读 [0]/[1] 不受影响；渲染端 spdUnpack 的旧帧兼容是
     渲染侧契约，这里锁定 Python 产出的形状与身份正确性。"""
 
@@ -445,7 +445,7 @@ class SpeedModelDetailTests(unittest.TestCase):
         self.assertEqual(t1["msl"][0][1:], [100, 1000, 1])
 
     def test_turn_tk_per_model_token_totals(self):
-        """v457（specs/speed-tooltip-v3.md §25.1）：轮级 tk=与 msl 顺序对齐的每模型 Token
+        """v457：轮级 tk=与 msl 顺序对齐的每模型 Token
         总消耗（输入+输出，含无效窗口行）。只在多模型轮、或有未入列模型 token 时携带；
         单模型轮且无未入列 token 的轮不带（渲染端取轮级 i+o）。"""
         self.con.execute("insert into session values ('s1','一',null,0,'proj','/w/a')")
@@ -479,7 +479,7 @@ class SpeedModelDetailTests(unittest.TestCase):
         self.assertNotEqual(t3["i"] + t3["o"], 1200, "此时轮级合计含未入列 token，不可当该模型 token")
 
     def test_turn_tk_cap_alignment_nine_models(self):
-        """v457 合并前审查补锁（specs/speed-tooltip-v3.md §25.1）：入列帽 8 条时 tk 与 msl 同帽、
+        """v457 合并前审查补锁：入列帽 8 条时 tk 与 msl 同帽、
         逐条对齐；第 9 个模型的 token 只进轮级 i+o、不进 tk（渲染端按 tk[j] 对 msl[j] 读）。"""
         self.con.execute("insert into session values ('s1','一',null,0,'proj','/w/a')")
         for k in range(9):   # out 递增 → msl 为 out 降序，入列的是 m1..m8
@@ -495,7 +495,7 @@ class SpeedModelDetailTests(unittest.TestCase):
 
 
 class SpeedDaysTests(unittest.TestCase):
-    """v384（specs/speed-tooltip-v3.md §1.2）：全历史按本地自然日聚合。锁定跨日/空日、
+    """v384：全历史按本地自然日聚合。锁定跨日/空日、
     月末与跨年日界、日级 out/ms/n/turns、每模型 tn、msl 打平五元组（仅 out>0 入列）、
     >8 模型截断 capFlag、truncated 探针与 550 日上限。固定日期用例把
     _SPEED_DAYS_MAX_DAYS 临时放大到 4000，避免 550 日窗口随运行日期推移把 2025 年
@@ -584,7 +584,7 @@ class SpeedDaysTests(unittest.TestCase):
         self.assertEqual(msl_glm[4], 3, "tn=当日含该模型已完成行的 distinct 轮数")
 
     def test_day_tk_totals_and_per_model_window(self):
-        """v457（specs/speed-tooltip-v3.md §25.1/§8）：日桶第 7 位 tk=[tin, tout, 每模型 token]。
+        """v457：日桶第 7 位 tk=[tin, tout, 每模型 token]。
         合计恒带（含无效窗口行）；每模型段受帧体积预算约束——恰一个入列模型的日只带
         合计，多模型日只带最近 _SPEED_DAYS_TK_DAYS 天。空日仍 6 个 0，msl 步长不变。"""
         today = datetime.now().date()
@@ -718,7 +718,7 @@ class SpeedDaysTests(unittest.TestCase):
 
 
 class SpeedDaysFrameTests(unittest.TestCase):
-    """v384 门控矩阵（specs/speed-tooltip-v3.md §1.2）：serve 帧与桌面一次性 json 带
+    """v384 门控矩阵：serve 帧与桌面一次性 json 带
     speed_days；远端子查询（ZUSAGE_REMOTE_CHILD=1）与手机 lean 请求不带——开关点与
     include_speed_history 完全一致。夹具沿 SpeedHistoryFrameTests（完整表集防既有异常
     分支掩盖门控）。"""
@@ -881,7 +881,7 @@ class SpeedDaysCacheTests(unittest.TestCase):
 
 
 class SpeedHistoryRevTests(unittest.TestCase):
-    """规则 27（specs/perf-lag-reduction.md）：桌面快照帧带 speed_history_rev——同一常驻进程内
+    """规则 27：桌面快照帧带 speed_history_rev——同一常驻进程内
     「值被重算才变、命中缓存不变」，降级省略时一并省略；CLI 报表 / MCP / 远端子查询不带。
     文件库才有缓存（内存库逐帧真算），这里用临时文件库 + 完整夹具表结构。"""
 

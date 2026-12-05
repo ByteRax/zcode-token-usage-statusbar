@@ -1,4 +1,4 @@
-/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威，specs/smart-pet-quota-notify.md §4）。
+/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威）。
  * 自包含分片：零 require、零 06-service 内部引用；顶层只有 const/function 声明，module.exports
  * 仍只在 06 末尾——G 的扩展分发器经 petNotifyCreate(ctx) 装配，inject-main 只注入 deps
  * （windowActivity/Notification/runPython/zusagePy/dbFile/quotaView/focusTrustedWindow/lang/now，

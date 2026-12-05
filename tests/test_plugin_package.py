@@ -120,35 +120,35 @@ class PluginPackageTests(unittest.TestCase):
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "overlay")
         # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21；
         # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
-        # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）；
+        # store/tooltip/topbar/zz-boot 共 10 个进程级分片）；
         # v509 设计系统底座增至 32（00-design-tokens 图标工厂分片）；v510 项目图标批增至 36
-        # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）；
-        # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running，specs/task-background-running-badge.md）；
-        # v513 设计系统 Phase 2 增至 39（00-ui-b-primitives 浮层原语、00-ui-c-formatters 格式化纯函数层，specs/ui-design-system.md）；
-        # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog，specs/quota-usage-details.md）
-        # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
-        # 平滑打字光标增至 44（05-z-smooth-caret.js，specs/smooth-caret.md）
-        # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）
-        # 47 = 46 + 05-usage-detail-core.js（specs/usage-detail-query.md §1.2，Issue #574 P3）
-        # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
-        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
-        # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
-        # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
-        # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
-        # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈，specs/project-row-running-spinner.md）
-        # 58 = 57 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心，specs/smart-pet-config.md）
-        # 61 = 58 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui，specs/smart-pet-quota-notify.md）
-        # 62 = 61 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心，specs/smart-pet-physics.md）
+        # （05-project-icons-{glyph,registry,store,ui}）；
+        # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running）；
+        # v513 设计系统 Phase 2 增至 39（00-ui-b-primitives 浮层原语、00-ui-c-formatters 格式化纯函数层）；
+        # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog）
+        # v521 会话上下文批增至 43（05-enhance-context-{collect,core}「会话上下文」）
+        # 平滑打字光标增至 44（05-z-smooth-caret.js）
+        # 46 = 45 + 05-pixel-mascot.js
+        # 47 = 46 + 05-usage-detail-core.js（usage-detail-query.md（git 历史） §1.2，Issue #574 P3）
+        # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面）
+        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，Issue #574 P4.4）
+        # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区）
+        # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite） + 05-resmon-fastfetch.js（Fastfetch 传感器卡）
+        # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮）
+        # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈）
+        # 58 = 57 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心）
+        # 61 = 58 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui）
+        # 62 = 61 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心）
         # 64 = 62 + 05-pet-behavior-core.js / 05-pet-behavior-runtime.js（智能伙伴 3.0 行为状态机纯逻辑与渲染端门面，
-        # specs/smart-pet-behavior.md）
-        # 66 = 64 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件，specs/smart-pet-center-ui.md）
-        # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时，specs/smart-pet-animations.md）
+        # smart-pet-behavior.md（git 历史））
+        # 66 = 64 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件）
+        # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时）
         # 72 = 68 + 05-pet-env-core.js / 05-pet-env-ui.js / 05-pet-chat-core.js / 05-pet-chat-ui.js
-        #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗，specs/smart-pet-env-chat.md）
+        #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗）
         
-        # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
-        # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
-        # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区，specs/market-settings-panel.md）
+        # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑）
+        # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试）
+        # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区）
         self.assertEqual(len(parts), 75)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
@@ -159,7 +159,7 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "quota")
-        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs，specs/auto-reset-card.md）
+        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs）
         self.assertEqual(len(parts), 8)
         self.assertEqual(assembled, (ROOT / "quota-client.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "quota-client.cjs").read_bytes())
@@ -188,21 +188,21 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
     def test_modular_pet_sources_assemble_byte_identically(self):
-        # 宠物素材库：pet-library.cjs 分片化（src/pet/ → scripts/build_pet.py，specs/pet-library.md），
+        # 宠物素材库：pet-library.cjs 分片化（src/pet/ → scripts/build_pet.py），
         # 拼接产物与根文件、插件副本逐字节一致。
         build_spec = importlib.util.spec_from_file_location("build_pet_test", ROOT / "scripts" / "build_pet.py")
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
         # 11 = 8 + 智能伙伴 3.0 三分片（08-behavior-config / 09-behavior-store / 10-behavior-service，
-        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」，specs/smart-pet-config.md）
-        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务，specs/smart-pet-quota-notify.md）
+        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」）
+        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务）
         # 14 = 12 + 14-anim-ext.cjs（受信动画扩展校验与分发）/ 15-anim-ext-asset.cjs（构建期常量：智谱娘专属扩展
-        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成）
         # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
-        # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
+        # 独立历史/每日预算/净化）
         self.assertEqual(len(parts), 16)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展
-        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

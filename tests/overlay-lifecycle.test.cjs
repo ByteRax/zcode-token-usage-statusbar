@@ -389,9 +389,9 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   // 四个桌面 interval：coordinator/heavy(600ms)、rate/deterministic 回退扫描(500ms)，全部经可见性门控；
   // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）；
   // v512 任务侧栏「后台运行中」标识加一条进程级 setTimeout 自续约对账拍（1200ms，隐藏窗口只续约不干活，
-  // specs/task-background-running-badge.md）——不加 interval，上面的区间定时器清单不变。
+  // task-background-running-badge.md（git 历史））——不加 interval，上面的区间定时器清单不变。
   assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
-  assert.equal(h.timers.size, 9); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms，specs/sidebar-archive-button.md）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms，specs/project-row-running-spinner.md）
+  assert.equal(h.timers.size, 9); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms）
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');
@@ -639,7 +639,7 @@ test('v174: unknown pane-less candidates are still dropped next to real panes (g
   h.window.__zusageDispose();
 });
 
-/* ---------- issue #342（specs/perf-lag-reduction.md 规则 18b）：heavy/coordinator 600ms 对账
+/* ---------- issue #342（perf-lag-reduction.md（git 历史） 规则 18b）：heavy/coordinator 600ms 对账
  * 自适应降频——单拍同步 ≥16ms（perfMs 差值，含界）时跳拍（600ms→封顶 600×3），<16ms 立即回
  * 600ms。耗时经 context 内假 performance/Date.now 注入（heavy 记 appendChild 条、coordinator
  * 记 SEL 查询，各恰好 +16ms/实跑），恰值边界与封顶阶梯全部确定性判定，不依赖计时。 */
@@ -735,7 +735,7 @@ test('issue #342: coordinator tick skips instance reconciliation while over budg
   h.window.__zusageDispose();
 });
 
-/* ---------- issue #452（specs/perf-lag-reduction.md 规则 19）：卡片内嵌形态 track 空闲门 ----------
+/* ---------- issue #452（perf-lag-reduction.md（git 历史） 规则 19）：卡片内嵌形态 track 空闲门 ----------
  * 宿主每帧改 DOM 时逐帧读几何，会把本帧的样式重算与布局强制进 track 回调（本机实测占主线程
  * 7.8%）。内嵌形态下几何段只在「脏标 / cardMode 翻转 / 视口变化 / 面板打开 / 100ms 兜底」时
  * 执行；帧级补挂对账仍每帧。几何段执行与否用 composer（textarea）的 getBoundingClientRect
@@ -1295,7 +1295,7 @@ test('editing the status-bar System status card keeps the resource center V2 key
   h.window.__zusageDispose();
 });
 
-/* MINOR 3（specs/perf-observe.md §F）：track 插桩只计实跑帧——空闲门早退帧不进样本。
+/* MINOR 3：track 插桩只计实跑帧——空闲门早退帧不进样本。
  * 观测开启后：1 个实跑帧（越过空闲门）+ 8 个空闲帧（时钟不动、门内早退）→ plugin 样本
  * 里 track.count === 1；旧的「整函数外壳包装」会把 9 帧全记进来（变异在此变红）。 */
 test('perf-observe track mark counts only real-run frames, idle-gated frames are not sampled', () => {

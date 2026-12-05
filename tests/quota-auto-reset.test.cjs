@@ -1,4 +1,4 @@
-/* 自动使用 5 小时重置卡回归（specs/auto-reset-card.md）：
+/* 自动使用 5 小时重置卡回归：
  * 纯函数边界（决策/配置/分级/提频/lastUsedAt 解析）+ 集成链路（实弹成功形状、
  * 复核否决、B/A 类止损、服务端冷却）。全程替身网络，零真实请求。 */
 const test = require("node:test");
@@ -444,7 +444,7 @@ test("auto-reset v621: config broken mid-run halts an otherwise-armed setup", as
   fs.rmSync(g.dir, { recursive: true, force: true });
 });
 
-/* ---------- v625：已移除的 dry_run fail-closed（specs/auto-reset-card.md §2） ----------
+/* ---------- v625：已移除的 dry_run fail-closed ----------
  * dry_run 自 v617 整键移除、引擎不再读取——此前存量 dry_run:true 被无视，以为还在试运行的用户会真实烧卡。
  * 锁四件事：①开关开着 + dry_run:true 体现在视图且绝不核销；②对照组证明同配置只是去掉 dry_run 就真的核销；
  * ③dry_run:false 不拦；④去掉该键（对应设置里点「保存」）即恢复并真的核销。 */

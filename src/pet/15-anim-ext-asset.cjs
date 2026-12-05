@@ -1,4 +1,4 @@
-/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节（specs/smart-pet-animations.md §8）。
+/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节。
  * 由 scripts/build_pet_anim_ext.py 从 07-builtin-asset 内嵌图集程序化派生（同一角色、同锚点、
  * 原创逐像素道具）；授权：维护者本人的二创并确认衍生分发授权，见 THIRD_PARTY_NOTICES.md
  * 「智谱娘 · 小谱」节 2026-12-03 追加说明。产物提交入库，脚本只按需重跑（不做构建期重生成）。

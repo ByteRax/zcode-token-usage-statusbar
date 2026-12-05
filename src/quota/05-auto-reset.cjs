@@ -1,5 +1,5 @@
 /* ---------- 自动使用 5 小时重置卡：配置规范化 + 触发决策纯函数层 ----------
- * 规格 specs/auto-reset-card.md。本分片无 I/O、无定时器、无网络；状态与执行器在
+ * 规格 auto-reset-card.md（git 历史）。本分片无 I/O、无定时器、无网络；状态与执行器在
  * 05-scheduler-and-exports.cjs（两段新鲜复核、单飞、幂等键、A/B/C 分级止损）。
  * 端点为宿主同族 POST zcode.z.ai /api/v1/coding-plan/reset/use（body 只有 idempotency_key
  * + reset_type，服务端自选卡；与宿主 BigModelUsageQuotaProvider.useCodingPlanReset 同款），
@@ -37,7 +37,7 @@ function normalizeAutoResetCfg(raw) {
     out.configError = "threshold invalid";
   }
   /* v625：dry_run（试运行模式）v617 已整键移除、引擎不再读取。存量配置里留着 dry_run:true 且开关开着时
-   * 同样按配置损坏 fail-closed——只是无视它，会让以为还在试运行的用户真实烧卡（specs/auto-reset-card.md §2）。
+   * 同样按配置损坏 fail-closed——只是无视它，会让以为还在试运行的用户真实烧卡。
    * dry_run:false 不拦（本意就是真实模式）；开关关着时不判（功能本就没开，拨开那一刻才拦）；
    * 阈值同时损坏时保留 threshold invalid（先修阈值，保存动作会一并清掉 dry_run）。 */
   if (raw.dry_run === true && out.enabled && !out.configError) {
@@ -53,7 +53,7 @@ function normalizeAutoResetCfg(raw) {
 }
 
 /* 运行目录 config.json 自读（只读 + mtime:size 缓存）：quota-client 热换即可生效，
- * 不经 inject-main 冷文件（v1 形态；设置 UI 落地时再迁注入回调，specs/auto-reset-card.md §2）。 */
+ * 不经 inject-main 冷文件（v1 形态；设置 UI 落地时再迁注入回调）。 */
 function createAutoResetConfigReader(runtimeDirOf, readFile) {
   let stamp = null, value = null;
   return function readAutoResetConfig() {

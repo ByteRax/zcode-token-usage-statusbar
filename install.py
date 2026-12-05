@@ -84,7 +84,7 @@ COMMANDS_DIR = real_home() / ".zcode" / "commands"
 MCP_NAME = "zcode-token-usage-statusbar"   # MCP server 注册名（与仓库名一致；老安装叫 token-usage/zusage，自动迁移）
 MCP_NAME_OLD = ("token-usage", "zusage")   # 历史注册名
 # 用户级 mcp.servers 条目的 isolation 字段自宿主 3.17.1 起进配置 schema；更旧的宿主按 strict
-# 校验丢弃带未知键的整条注册。规格见 specs/standalone-mcp-workspace-isolation.md
+# 校验丢弃带未知键的整条注册。规格见 standalone-mcp-workspace-isolation.md（git 历史）
 MCP_ISOLATION_MIN_HOST = (3, 17, 1)
 # Linux 兜底扫描前缀（目录名含 zcode 的候选仍须过 is_zcode_app 身份门）
 LINUX_FALLBACK_BASES = ("/opt", "/usr/lib", "/usr/local/lib")
@@ -335,7 +335,7 @@ def prepare_config(dry, dev):
         return True
     # 新配置优先记录稳定托管入口（bin/zcode-python，跨资源版本存活）；不在托管上下文时
     # 仍是执行安装的解释器。来源标记 auto 供 reconcile_python_path 后续自愈判定
-    # （specs/managed-python-runtime.md §2–§3）。独立 MCP 登记沿用 sys.executable 不变。
+    # 。独立 MCP 登记沿用 sys.executable 不变。
     initial_python = stable_managed_python() or sys.executable
     vals = {
         "python_path": initial_python,

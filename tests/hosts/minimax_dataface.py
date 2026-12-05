@@ -6,7 +6,7 @@ RaxBox Foundation P08 预研交付（N02/N03/N04）：把 MiniMax Code 官方客
 行投影为与本插件 ``model_usage`` 消费面同构的行，用于**契约证明**，不是产品
 适配——产品侧 ``HOSTS`` 注册未发生，真实接入须先在实机 0.8.x DB 上逐列复核
 （开源 repo 落后 npm 约 2 个 minor，schema 以实机为准；见外部台账
-evidence/P08/minimax-code-research.md 与 specs/raxbox-foundation.md 预研节）。
+evidence/P08/minimax-code-research.md 与 raxbox-foundation.md（git 历史） 预研节）。
 
 表形态依据（2026-12-05 调查快照，源 ``packages/local-runtime-v2/.../schema/usage.ts``）：
 - 列：``id``(rowid 水位)/``session_id``/``agent_name``/``framework_type``/

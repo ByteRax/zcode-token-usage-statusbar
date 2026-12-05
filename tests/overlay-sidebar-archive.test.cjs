@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 侧栏「归档管理」快捷按钮（specs/sidebar-archive-button.md；v563）：
+/* 侧栏「归档管理」快捷按钮（sidebar-archive-button.md（git 历史）；v563）：
  * 05 分片的注入位置（搜索按钮左侧、fail-closed）、幂等、位置漂移自愈、上一代残留摘除、
  * 三条打开链（已开设置=window 事件不落存储 / 未开=写意图键+点宿主齿轮 / 兜底=官方快捷键合成键）、
  * 语言跟随、dispose 代际隔离、自续约对账拍（隐藏窗口只续约不干活、stale 停链、不用 setInterval）、

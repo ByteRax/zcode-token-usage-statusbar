@@ -1,4 +1,4 @@
-/* ZCode Pet v2 · 渲染端库客户端单例（specs/pet-library.md，实现合同 §10.1，E）
+/* ZCode Pet v2 · 渲染端库客户端单例（pet-library.md（git 历史），实现合同 §10.1，E）
  * 仿 05-project-icons-store.js：主进程是唯一真值，本单例经 pluginRequest 只做探测与受限动作，
  * 快照经 window.__zusagePetLib 推送更新（12 分片挂载；revision 单调去重，旧代丢弃）。
  * 能力判定：pushPluginState 缺 petLibrary 旗标、unknown action 回执或 kind:"unavailable"
@@ -12,7 +12,7 @@
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
  * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
  * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
- * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
+ * 顶层、与本客户端其它推送同约定（smart-pet-config.md（git 历史） §3、smart-pet-quota-notify.md（git 历史） §3）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -314,7 +314,7 @@ var zuPetClient = (function () {
     request("pet-lib-cancel", { taskId: taskId }, function (res) { applyReply(res, done); });
   }
 
-  /* v613：撤回仍排在渲染端发送队列里的弹框请求（specs/pet-library.md「中止在途任务」）。
+  /* v613：撤回仍排在渲染端发送队列里的弹框请求（pet-library.md（git 历史）「中止在途任务」）。
    * 弹框关闭/取消时调用：失焦窗口的请求泵可能数秒才取一拍，不撤回会出现「Esc 关了弹窗、
    * 安装仍装完」。只按 action 精确匹配本窗口队列（quota-providers 同款先例，01 分片）；
    * 已被泵取走的请求撤不回，由 taskId 的 pet-lib-cancel 兜底。 */
@@ -516,7 +516,7 @@ var zuPetClient = (function () {
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
-    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——帧的字段平铺在
+    /* Pet 3.0（smart-pet-config.md（git 历史）、smart-pet-behavior.md（git 历史））：行为/通知帧只做透传——帧的字段平铺在
      * 订阅消息顶层（{kind, protocol, bhvRevision, sleep, primarySpeaker} / {kind, protocol, event, at}），与本客户端
      * 其它推送同一约定；字段解析与信任判定在各门面（zuPetBhv / zuPetNotify 按顶层字段读，包 {kind,data} 外壳
      * 它们会整帧丢弃——集成期回路测试实证）。其它未知 kind 仍静默丢弃。 */

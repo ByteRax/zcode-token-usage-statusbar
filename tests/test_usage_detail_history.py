@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """usage-detail P4 视图（trend / percentiles）与费用派生键的隔离回归
-（specs/usage-detail-history.md，DEC-13）。全部合成内存库，绝不读真实库；
+（usage-detail-history.md（git 历史），DEC-13）。全部合成内存库，绝不读真实库；
 DST 用例经 TZ 环境变量 + time.tzset 注入 America/New_York。"""
 import json
 import os

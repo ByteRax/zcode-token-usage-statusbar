@@ -4,7 +4,7 @@
 按固定顺序 core→transport→providers→services→gateway→lifecycle 拼接为
 plugins/zcode-token-usage-statusbar/market-engine.cjs（每目录内按文件名字典序）。
 
-规格：specs/market-center.md §3/D03、specs/market-engine.md 分册。
+规格：market-center.md（git 历史） §3/D03、market-engine.md（git 历史） 分册。
 - 某个子目录不存在就跳过（分阶段交付：gateway / lifecycle 后行）。
 - 任一存在的层目录里出现不匹配 `^\\d\\d-[A-Za-z0-9_-]+\\.cjs$` 的 .cjs 文件要报错（防静默丢片）。
 - 逐文件检查：非空、UTF-8、末尾换行、无 CRLF。

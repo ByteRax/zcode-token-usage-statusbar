@@ -70,7 +70,7 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for name in source_tool.SYNC_FILES:
             (self.root / name).write_bytes(self.source_bytes[source_tool.PREFIX + name])
         (self.root / "release_tool.py").write_bytes((ROOT / "release_tool.py").read_bytes())
-        # 油猴脚本不入库、publish 时按发布源码现建（specs/mobile-userscript-build.md）：夹具带真实构建输入
+        # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
         for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py"):

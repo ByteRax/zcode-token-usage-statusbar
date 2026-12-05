@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""速度格实机量宽探针的判定函数回归（specs/speed-chip-stable-slot.md）。
+"""速度格实机量宽探针的判定函数回归。
 
 tests/speed-slot-live-probe.py 是实机工具，这里不连调试口，只用构造的结果锁定：
 - 默认模式 report()：全部状态面同宽且等于固定宽 6.6em × 格字号（极窄档 2.75em；v459）、无越界，任何界面字号都核对；

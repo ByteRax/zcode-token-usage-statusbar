@@ -1,5 +1,5 @@
 'use strict';
-// 调度预算与几何缓存验收（specs/pixel-mascot.md「调度预算与几何缓存（v587）」）：
+// 调度预算与几何缓存验收（pixel-mascot.md（git 历史）「调度预算与几何缓存（v587）」）：
 // 物理 rAF 环按需拉起 + 30 步/秒预算、舞台几何缓存（RO/1s 兜底）、外层节拍对隐藏舞台降频、dispose 归零。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -254,7 +254,7 @@ test('state changes, external forces and visibility resume re-arm the physics lo
   h.ctx.zuMascotDispose();
 });
 
-test('Pet 3.0 运动态也过静止门：弹簧拖拽 / 挤压 / 残余速度都应拉起物理环（合并主线 v587 的 pending 门时的并集，specs/smart-pet-physics.md）', () => {
+test('Pet 3.0 运动态也过静止门：弹簧拖拽 / 挤压 / 残余速度都应拉起物理环（合并主线 v587 的 pending 门时的并集）', () => {
   const cases = [
     ['弹簧拖拽', { dragging: true, springMode: true, vx: 0, vy: 0 }],
     ['挤压', { dragging: false, flying: false, squashAt: 1, vx: 0, vy: 0 }],

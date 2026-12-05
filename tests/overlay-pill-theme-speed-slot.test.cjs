@@ -98,7 +98,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     assert.equal(g.naked.aria, '生成速度 读取中', `${label}: full text is unchanged by the face wording`);
     if (g.naked.labelRect[2] > 0) assert.equal(g.naked.labelClipped, false, `${label}: the four-character label is shown in full`);
     for (const snap of all) assert.equal(snap.tier, g.think.tier, `${label}: layout tier unchanged across the sequence (${snap.label}|${snap.value})`);
-    /* v459 全部格面固定宽（specs/speed-chip-stable-slot.md「占位」）：思考/工具/估算/完成态同一宽度，
+    /* v459 全部格面固定宽（speed-chip-stable-slot.md（git 历史）「占位」）：思考/工具/估算/完成态同一宽度，
      * 图标盒不变形且贴左、数值不越格（v454 起估算与完成态/回退同为无标签面）。 */
     const rel = (snap) => [snap.icon[1], snap.icon[2], snap.icon[3], Math.round((snap.icon[0] - snap.cell[0]) * 100) / 100];   // 图标盒：高宽与相对格子左缘的位置
     for (const snap of all) {
@@ -237,7 +237,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     assert.ok(sawNarrowWithTools, 'a compact tier with the tools cell still on the bar was exercised');
   });
 
-  /* 窄档真实空位（specs/speed-chip-stable-slot.md「窄档按真实空位」）：v455 起宽度随内容，roomy 只管窄档下带状态词面的
+  /* 窄档真实空位（speed-chip-stable-slot.md（git 历史）「窄档按真实空位」）：v455 起宽度随内容，roomy 只管窄档下带状态词面的
    * 标签显示/隐藏——整条进了窄档但仍有大量空位时，带状态词的速度面显示状态词（条上 zu-sp-roomy，空位 = 容器宽 − 其它格
    * 未折叠时的窄面宽）；空位不够立即收成「图标 + 数值」；完成态（无状态词）始终无标签并带单位；回升要多出 FOLD_HYS（24px）
    * 空位（迟滞）。宽度在两种 roomy 状态下都落在下限/上限之间。 */

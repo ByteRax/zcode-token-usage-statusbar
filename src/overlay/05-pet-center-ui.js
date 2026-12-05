@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-center-ui.js —— 像素伙伴「三 Tab 紧凑设置中心」zuPetCenter（Pet 3.0 角色 B，specs/smart-pet-center-ui.md）。
+/* src/overlay/05-pet-center-ui.js —— 像素伙伴「三 Tab 紧凑设置中心」zuPetCenter（Pet 3.0 角色 B）。
  * 门面（冻结接口 §5）：mount(sectionEl) / sync(sectionEl) / setTab("manage"|"preview"|"settings") / getTab() /
  * stopPreview() / dispose()。分区静态骨架在 06 分片（Tab 条、管理 pane 的「我的宠物」卡与经典伙伴卡、
  * 预览 pane 的舞台与姿态按钮）；本分片提供互动设置 pane 的 HTML（zuPetCenterSettingsHtml，06 经 typeof
@@ -32,7 +32,7 @@ var zuPetCenterModels = { list: null, at: 0, loading: false, serial: 0, failed: 
 var ZU_PET_CENTER_MODELS_TTL_MS = 5 * 60 * 1000;
 var ZU_PET_CENTER_MODELS_RETRY_MS = 30 * 1000;
 var ZU_PET_CENTER_PER_PAGE = 6;
-/* 依赖关闭即禁用子控件（值保留，specs/smart-pet-center-ui.md §5）：子路径 → 依赖父路径 */
+/* 依赖关闭即禁用子控件（值保留）：子路径 → 依赖父路径 */
 var ZU_PET_CENTER_DEPS = {
   "work.bubble": "work.enabled", "work.showTaskDetails": "work.enabled",
   "balance.lowThreshold": "balance.enabled", "balance.cooldownMin": "balance.enabled",
@@ -191,7 +191,7 @@ function petCenterBhvRow(path, kind, title, note, dft) {
   var ttl = kind === "range" ? '<span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(title) + '</span>' : petCenterEscHtml(title);
   return '<label class="zu-pet3-row">' + ctl + '<span>' + ttl + n + '</span></label>';
 }
-/* 「聊天模型」一个下拉（v593，specs/smart-pet-center-ui.md §5）：第一项跟随当前模型，其后按供应商分组列出主进程
+/* 「聊天模型」一个下拉（v593）：第一项跟随当前模型，其后按供应商分组列出主进程
  * 白名单里的全部可用模型。不带 data-bcfg——选项异步到达，回填与写回都是 chat.mode / providerId / modelId
  * 三键联动，不走通用 sel 的单路径回填。提示行 .zu-pet3-modelsel-note 随状态换文案（petCenterSyncModelSel）。 */
 function petCenterModelRow() {
@@ -240,7 +240,7 @@ function zuPetCenterStopPreview() {
   zuPetCenterPeekEnd(false);
 }
 
-/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（specs/smart-pet-center-ui.md §5，v591） ---------- */
+/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位 ---------- */
 /* 测试通知是主进程直发的系统通知（屏幕右上角）；设置页这侧要让用户「看得见、知道结果」。 */
 var ZU_PET_CENTER_NOTIFY_SAMPLE = {   // 类别 → 与真实事件同款的气泡种类 / 文案 / 语义动作
   goal: { kind: "success", zh: "搞定！", en: "Done!", anim: "success", animKind: "success", ttlMs: 10000 },

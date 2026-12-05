@@ -12,7 +12,7 @@
      加载时 SHA-256 钉死）；产物提交入库，本脚本只按需重跑（不做构建期重生成，避免编码器差异）；
   3. --evidence DIR 时导出逐动作联系表 PNG 与 preview.html（视觉 QA 用）。
 
-QA 契约（specs/smart-pet-animations.md §5）：相邻帧不重复到无法区分、逐帧非空白、不触透明边界、
+QA 契约：相邻帧不重复到无法区分、逐帧非空白、不触透明边界、
 动作内主色一致（身份）。授权：维护者本人的二创并确认衍生分发授权（THIRD_PARTY_NOTICES.md
 「智谱娘 · 小谱」节 2026-12-03 追加说明）。
 
@@ -584,7 +584,7 @@ def emit_cjs(png_bytes, sidecar, zip_sha):
     b64 = base64.b64encode(png_bytes).decode("ascii")
     sc_json = json.dumps(sidecar, ensure_ascii=True, separators=(",", ":"))
     header = (
-        "/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节（specs/smart-pet-animations.md §8）。\n"
+        "/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节。\n"
         " * 由 scripts/build_pet_anim_ext.py 从 07-builtin-asset 内嵌图集程序化派生（同一角色、同锚点、\n"
         " * 原创逐像素道具）；授权：维护者本人的二创并确认衍生分发授权，见 THIRD_PARTY_NOTICES.md\n"
         " * 「智谱娘 · 小谱」节 2026-12-03 追加说明。产物提交入库，脚本只按需重跑（不做构建期重生成）。\n"

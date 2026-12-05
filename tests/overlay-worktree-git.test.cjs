@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
-/* v406 受管 worktree 会话的 Git chip 路径覆写（specs/worktree-branch.md）。
+/* v406 受管 worktree 会话的 Git chip 路径覆写。
  * 切片评估 01 分片的 worktreeFor/gitViewFor/publishGitPaths 与 gitTipHTML（VM 桩），
  * gitChipView/onGitClick 覆写为源码契约断言（整链 DOM 集成由 overlay-git-chip 系列承载）。 */
 
@@ -230,6 +230,6 @@ test('gitChipView/onGitClick 覆写为锚定源码契约（与行为断言双保
    * 写反式变异无法再用他处同字面量顶替） */
   assert.match(src, /var gp = wt \? wt\.cwd : scope\.workspacePath;\s*var v = gitViewFor\(gp\);/, 'gitChipView 覆写+取数相邻在场');
   assert.match(src, /wt: wt \} : null;/, 'view 携带 wt 供 tooltip');
-  assert.match(src, /var wt = scope \? worktreeFor\(scope\.sid\) : null;   \/\/ specs\/worktree-branch\.md：刷新请求同样按覆写路径/, 'onGitClick 刷新路径覆写在场');
+  assert.match(src, /var wt = scope \? worktreeFor\(scope\.sid\) : null;   \/\/ [^\n：]+：刷新请求同样按覆写路径/, 'onGitClick 刷新路径覆写在场');
   assert.match(src, /if \(d\.worktrees && typeof d\.worktrees === "object"\)/, 'zuDesktopPrepareFrame 捕获 worktrees 帧字段');
 });

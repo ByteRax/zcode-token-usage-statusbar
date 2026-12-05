@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""python_path 来源标记与过期路径自愈（specs/managed-python-runtime.md §2–§3，WP02）。
+"""python_path 来源标记与过期路径自愈。
 
 根因（evidence/WP01/repro-stale-path.py 已复现）：save_runtime_config 把解释器写进
 defaults（setdefault 只填缺失）——托管资源 r1→r2 切换/清理后 config 里残留死路径，

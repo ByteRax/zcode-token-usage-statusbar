@@ -1051,7 +1051,7 @@ class TestTurnLineV376(unittest.TestCase):
 
 
 class TestTurnLineLanguage(unittest.TestCase):
-    """issue #607（specs/turn-text-cost-and-format.md 语言节）：回答末尾统计行跟随 ⚙ 语言。
+    """issue #607（turn-text-cost-and-format.md（git 历史） 语言节）：回答末尾统计行跟随 ⚙ 语言。
     lang="en" 时界面文案取英文；缺省与其余取值逐字保持中文；数字格式仍只由 cn / force_kmb 决定。"""
 
     @classmethod
@@ -1210,7 +1210,7 @@ class _RateCliMixin:
 
 
 class SubagentLatestTurnTests(_RateCliMixin, unittest.TestCase):
-    """v458（specs/subagent-turn-stats-line.md）：子代理会话不带 --current 的查询形状（命令行直接
+    """v458：子代理会话不带 --current 的查询形状（命令行直接
     查子会话时可用）。latestTurn = started_at 最新的那一轮——它不判轮是否结束，是否可信由调用方
     保证；渲染端的子代理窗格统计行因此不走这条路径，走 --turn-ref（见 SubagentTurnRefTests）。
     scope_for 对无 main_turn 的会话回退全量行：会话均/累计来自 subagent 行本身，非 0。
@@ -1634,7 +1634,7 @@ class SubagentTurnRefTests(_RateCliMixin, unittest.TestCase):
 
 
 class ScopeTotalsSinglePassTests(unittest.TestCase):
-    """WP5 单趟累计（specs/perf-token-rate-aggregation.md）：长会话会话级聚合不再
+    """WP5 单趟累计：长会话会话级聚合不再
     「SUM 查询 + 逐行 to_item 物化」两趟走，公式仍单源 usage_stats。
     - scope_totals 与「SQL SUM + request_stats→aggregate_requests」参考组合逐字段一致，
       覆盖全部评分分支（正常/思考前置/首块落章/Claude 隐藏思考/缺首字/窗口越界/

@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * 09-behavior-store.cjs（G）——行为配置 sidecar 存储（specs/smart-pet-config.md §3，
+ * 09-behavior-store.cjs（G）——行为配置 sidecar 存储（smart-pet-config.md（git 历史） §3，
  * 冻结接口 §4）：文件 <库根>/behavior-config.json（与 05-config 的 config.json 同根不同文件、
  * 不同锁 behavior-config.json.lock、不同事务域）。锁/原子替换/库根复用 05-config 既有同作用域
  * helper（petCfgAcquireLock/petCfgReleaseLock/petCfgReplaceFile/petCfgEnsureRoot/petCfgDefaultRoot）；
@@ -22,7 +22,7 @@ function petBhvStoreCreate(opts) {
   const filePath = petCfgPath.join(root, PET_BHV_FILE);
   let lastBackupKey = null;   // 同内容的损坏态只备份一次（重复 get 不刷备份文件）
   /* 读缓存（集成裁决）：键 = (mtimeMs, size, ino)。sidecar 只经 set() 的原子替换或外部编辑改变，键不变即内容
-   * 不变。通知服务在每次 DB 写入事件都读一次 notification 开关（specs/smart-pet-quota-notify.md 的 onDbEvent），
+   * 不变。通知服务在每次 DB 写入事件都读一次 notification 开关（smart-pet-quota-notify.md（git 历史） 的 onDbEvent），
    * 有此缓存时「通知关闭」= 每事件一次 statSync，不再整读 + 严格校验。缺文件/读失败/损坏不缓存；
    * 注入的假 fs 缺这些数值字段时不缓存（键为空）。 */
   let cacheKey = "", cacheVal = null;
@@ -139,7 +139,7 @@ function petBhvStoreCreate(opts) {
   function dispose() { }
 
   /* 只读窥视（集成裁决）：不建根、不建文件、不拿锁——缺文件返回默认值（revision 0）。通知/环境/聊天服务
-   * 在每次 DB 写入事件读一次开关（specs/smart-pet-quota-notify.md），不能让「用户从未打开过宠物设置」的
+   * 在每次 DB 写入事件读一次开关，不能让「用户从未打开过宠物设置」的
    * 机器凭空长出一个 sidecar；损坏/未知 schema 与 get 同样抛错，由调用方按能力不可用处理。 */
   function peek() {
     const cur = readDoc();

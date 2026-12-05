@@ -1,4 +1,4 @@
-  /* ---------- v486 项目菜单「在 Finder 中打开」（specs/project-open-folder-menu.md） ----------
+  /* ---------- v486 项目菜单「在 Finder 中打开」 ----------
    * 宿主项目侧栏两类 Radix 菜单（项目行右键 contextmenu、行内「…」dropdown）弹出时注入一枚
    * 「在 Finder 中打开」（文案跟随宿主 appHeader.openInFinder / openInFileExplorer /
    * openInFileManager 三平台措辞）：右键菜单逐个跟随 virtual-project-context-files-N

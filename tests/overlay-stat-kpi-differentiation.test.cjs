@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v534 统计卡差异化 KPI 与轻量分析（specs/stat-kpi-differentiation.md §2–§4、§7）：
+/* v534 统计卡差异化 KPI 与轻量分析：
  * 规模行按范围差异化（未知显 —）、范围说明行、耗时行新标签与口径 title、
  * 工具注记与模型明细块解耦、构成条四条门控、Token 格占比条（分母=卡总量）、
  * fxTip 三行（估算非账单 / 匹配层级 / 多供应商）。 */

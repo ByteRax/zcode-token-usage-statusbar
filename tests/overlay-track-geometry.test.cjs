@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
-/* specs/perf-lag-reduction.md 规则 19（信号驱动批）验收夹具：与 overlay-lifecycle 同源的
+/* perf-lag-reduction.md（git 历史） 规则 19（信号驱动批）验收夹具：与 overlay-lifecycle 同源的
  * fakeClock/Element/runFrame 形态，另注入 ResizeObserver 桩走信号路径（lifecycle 夹具不注入 RO、
  * 锁无 RO 环境的 TRACK_IDLE_MS 降级路径）。显隐/溢出的读取计数全部确定性：composer 矩形、
  * elementFromPoint、探针克隆（cloneNode）、溢出段入口（.zu-main 的 zu-clip toggle 成对出现）。 */

@@ -1,5 +1,5 @@
 "use strict";
-/* sysmon-system 单元回归（specs/resource-center-interfaces.md §A + phase0/03-system-capabilities.md）：
+/* sysmon-system 单元回归（resource-center-interfaces.md（git 历史） §A + phase0/03-system-capabilities.md）：
  * 全部走「mod._internals.rcSysCmd 注入命令/文件输出 → createSysmonClient 跑 03 分片真采集器 → 断言
  * 样本」这一条路，不执行任何真实系统命令。macOS fixture 裁剪自真机输出（Mac16,7 / macOS 27.0.1），
  * Linux / Windows fixture 按文档口径手写（两平台分支未实机验证，见分片头注释）。真实命令冒烟单独

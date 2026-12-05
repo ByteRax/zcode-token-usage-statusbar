@@ -1,4 +1,4 @@
-/* ZCode Pet v2 宠物素材库 · 解析分片（specs/pet-library.md；冻结合同 §2/§4/§5/§9）。
+/* ZCode Pet v2 宠物素材库 · 解析分片（pet-library.md（git 历史）；冻结合同 §2/§4/§5/§9）。
  *
  * 职责：安装命令 / 详情页链接 / 裸 slug 的纯解析、petdex 安装脚本的惰性资源对提取、
  * 严格 JSON 解析与 pet.json manifest 校验。零依赖、零副作用、零网络、零磁盘：

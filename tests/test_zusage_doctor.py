@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""/zusage-doctor 只读体检的隔离测试（specs/zusage-doctor.md）：临时归档、临时运行目录、
+"""/zusage-doctor 只读体检的隔离测试：临时归档、临时运行目录、
 临时宿主存储，不读真机安装、不写用户目录。"""
 import contextlib
 import importlib.util
@@ -119,7 +119,7 @@ class DoctorTests(unittest.TestCase):
     def actions(report):
         return [line.strip() for line in report.splitlines() if re.match(r"^\d+\. ", line.strip())]
 
-    # ---------- WP05：Python 运行时分级诊断（specs/managed-python-runtime.md §7）----------
+    # ---------- WP05：Python 运行时分级诊断----------
 
     def doctor_lines(self, **overrides):
         report, _ = self.run_doctor()
@@ -208,7 +208,7 @@ class DoctorTests(unittest.TestCase):
     def test_probe_target_follows_resolver_candidate_order(self):
         """探针目标 = 主桥将使用的解释器，顺序与解析器候选链一致：config 存活值 > 托管入口 > 执行端。"""
         managed = "/managed/bin/zcode-python"
-        # ① 配置存活值在位时优先于托管入口（specs/managed-python-runtime.md §4）
+        # ① 配置存活值在位时优先于托管入口
         (self.runtime / "config.json").write_text(json.dumps({"python_path": sys.executable}), encoding="utf-8")
         with mock.patch.object(INSTALLER, "stable_managed_python", return_value=managed), \
                 mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")) as probe:
@@ -531,7 +531,7 @@ class DoctorTests(unittest.TestCase):
         tool = load_module("doctor_release_tool", ROOT / "release_tool.py")
         self.assertIn("plugins/zcode-token-usage-statusbar/commands/zusage-doctor.md", tool.NAMES)
 
-    # ---------- 开发部署备份积压提示（specs/zusage-doctor.md 检查项「开发部署备份」）----------
+    # ---------- 开发部署备份积压提示（zusage-doctor.md（git 历史） 检查项「开发部署备份」）----------
 
     def _mk_backup(self, name, size=1024):
         path = self.runtime / name
@@ -576,7 +576,7 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "INFO", "开发部署备份", "1 个")
 
     def test_backup_hint_thresholds_are_pinned_to_the_spec(self):
-        # specs/zusage-doctor.md「开发部署备份」：数量 ≤ 30 且合计 ≤ 32 MiB 时不出这一行。
+        # zusage-doctor.md（git 历史）「开发部署备份」：数量 ≤ 30 且合计 ≤ 32 MiB 时不出这一行。
         # 上面几条夹具都按常量推导阈值（常量被改小或改大它们照样绿）——这里钉住常量本身。
         self.assertEqual(INSTALLER.DOCTOR_BACKUP_COUNT_HINT, 30)
         self.assertEqual(INSTALLER.DOCTOR_BACKUP_BYTES_HINT, 32 * 1024 * 1024)

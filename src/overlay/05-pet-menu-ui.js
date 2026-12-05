@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7）。
+/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B）。
  * 文档级单例：open({anchorRect,title,subtitle,items,onSelect,opener}) → {close()}；close(restoreFocus)；isOpen()。
  * items：{id,label,disabled,reason,danger,sep,children:[{id,label,disabled,reason}]}；disabled 条目
  * aria-disabled + title=reason，选中忽略；children 为二级子菜单（播放动画分类）。

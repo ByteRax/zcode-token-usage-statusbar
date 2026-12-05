@@ -1,11 +1,11 @@
-  // ---------- Pet 3.0 行为状态机 · 纯逻辑层（specs/smart-pet-behavior.md；interfaces.md §1/§2/§7，v1） ----------
+  // ---------- Pet 3.0 行为状态机 · 纯逻辑层（smart-pet-behavior.md（git 历史）；interfaces.md §1/§2/§7，v1） ----------
   // 职责：身份校验、相位基底与终态策略、事件归约（LRU 去重）、气泡仲裁、主伙伴选择、
   // 台词库与间隔表、意图合并、一次性动画有效性。终态/气泡/主伙伴/合并语义照工作包
   // contracts/reference-logic.cjs 基线（spec 自带 fixture，非上游拷贝；dsh-pet 规则启发见 interfaces.md §0.9）。
   // 顶层零副作用：只声明 var/function 与纯数据；跨分片名字（zuMascotActorPetKey 等）只在调用时经 typeof 守卫解析。
   var ZU_PET_BHV_PHASES = ["idle", "thinking", "typing", "building", "subagent", "compacting",
     "result", "waiting", "success", "error", "interrupted", "unknown"];
-  // 气泡优先级（小者优先；weather 按 02-STATE「主动查询同类」插在 manual 之后，specs/smart-pet-behavior.md §4）。
+  // 气泡优先级（小者优先；weather 按 02-STATE「主动查询同类」插在 manual 之后）。
   // dream/wake 只在睡眠期参与，rank 与 waiting/error 对齐（参考实现的 dream:0、wake:1）。
   var ZU_PET_BHV_BUBBLE_RANK = {
     waiting: 0, error: 1, success: 2, manual: 3, weather: 4, lowQuota: 5, work: 6, whisper: 7, click: 8,
@@ -16,7 +16,7 @@
     work: null, waiting: null, error: 10000, success: 10000, manual: 10000, weather: 10000,
     lowQuota: 8000, whisper: 5000, click: 3000, dream: 6000, wake: 3000
   };
-  // 一次性动画优先级（specs/smart-pet-behavior.md §8；同类取新）。
+  // 一次性动画优先级。
   var ZU_PET_BHV_ANIM_RANK = { error: 0, success: 1, waiting: 2, manual: 3, click: 4, lowQuota: 5 };
   // LRU 有界（02-STATE §1）：会话 32/窗口、终态键 256/窗口；终态恢复窗 ≤10s。
   var ZU_PET_BHV_SESSION_MAX = 32;
@@ -289,7 +289,7 @@
     return pool[s % pool.length];
   }
 
-  // ---------- 原创台词库（specs/smart-pet-behavior.md §7；zh/en 双语同源，无营销/催付费/过度拟人） ----------
+  // ---------- 原创台词库（smart-pet-behavior.md（git 历史） §7；zh/en 双语同源，无营销/催付费/过度拟人） ----------
   var ZU_PET_BHV_LINES = {
     idle: {
       zh: [

@@ -863,7 +863,7 @@ test("review m-6：采集超时把 AbortController abort 到在途工作（ctx.s
   } finally { client.dispose(); }
 });
 
-/* ======================= ZCode 进程树（specs/app-scope-process-tree.md，2026-11-30）=======================
+/* ======================= ZCode 进程树（app-scope-process-tree.md（git 历史），2026-11-30）=======================
  * 进程表 / nettop / Python 助手 / ioreg 全部经 EL.ps 替身注入（同一签名 (cmd,args,timeoutMs) => {error,stdout}），
  * 进程树走真实实现（treeProbe 置 null）；平台经 EL.platform 强制。绝不触真实系统命令——除了最后一条真跑
  * 内嵌 Python 助手的用例（只读本测试进程自己的计数器，没有 python3 就跳过）。 */
@@ -1480,7 +1480,7 @@ test("内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静�
 });
 function clientCaps(c) { return c.capabilities(); }
 
-/* ---------- 2026-11-30 常驻磁盘 I/O 助手 worker（specs/app-scope-process-tree.md §3）---------- */
+/* ---------- 2026-11-30 常驻磁盘 I/O 助手 worker---------- */
 /* 假 child：mode="rows" 时按 stdin 写入的 pid 行回「pid 读 写」行 + END 哨兵；mode=数字时进程以该码退出。
  * 生命周期用例经 RC_EL.rusageSpawn 注入，绝不触真实进程；真跑用例（macOS）经透传 seam 记录真实 child。 */
 function fakeWorkerChild(mode) {

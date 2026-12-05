@@ -1,6 +1,6 @@
 // ===== gateway/00-wire.cjs · 网关线上协议：常量与纯函数 =====
-// 依据：总纲 specs/market-center.md §4.2（帧上限、握手/请求/应答形状、角色权限）、
-// 架构分册 specs/market-architecture.md §6（帧与校验、权限矩阵、限流计数）。
+// 依据：总纲 market-center.md（git 历史） §4.2（帧上限、握手/请求/应答形状、角色权限）、
+// 架构分册 market-architecture.md（git 历史） §6（帧与校验、权限矩阵、限流计数）。
 // 本片只引用 core 层符号（MKT_PROTOCOL_VERSION / mktErr / mktScrubText / mktIsOwn），
 // 不做任何 I/O；由 10-server 与 20-client 消费。拼接作用域内声明，勿在本片启动任何定时器。
 

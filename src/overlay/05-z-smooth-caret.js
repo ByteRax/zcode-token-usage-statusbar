@@ -1,4 +1,4 @@
-  /* ---------- 平滑打字光标（specs/smooth-caret.md） ----------
+  /* ---------- 平滑打字光标 ----------
    * FastDOM 测量与 DOM 变更分离：先批量测量选区与编辑器矩形，再统一写入 translate3d 与高度；
    * 仅作用于 ZCode 会话输入框（[data-testid="v4-composer-input"]，兼容 [data-testid="agent-input-box"] [contenteditable="true"]）。
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuCaretBoot() 启动，

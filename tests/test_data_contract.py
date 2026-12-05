@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""P04 数据契约锁定（specs/raxbox-foundation.md §4 + data-events.md 候选契约）。
+"""P04 数据契约锁定（raxbox-foundation.md（git 历史） §4 + data-events.md 候选契约）。
 
 只锁 usage_stats.py / token_rate.py（插件副本）/ zusage._session_snapshot 的既有语义，
 不发明期望、不改产品代码。D01 真实 0 vs 缺失，D02 cache/reasoning 语义，D04 去重，
@@ -414,7 +414,7 @@ WB_TODAY_FREEZE_KEYS = frozenset({
 
 
 class WorkBuddyTodayFreezeTests(unittest.TestCase):
-    """wb 帧 today 内层键集冻结（specs/raxbox-foundation.md §4.1，P06 升格项）。
+    """wb 帧 today 内层键集冻结。
 
     today 各键无条件构造（wb_snapshot 内联 dict，无聚合也无缺键），键集是结构
     契约：消费端（状态条/tooltip/详情中心）按名读值，缺键即坏帧、新增键须登记。"""
@@ -477,7 +477,7 @@ class WorkBuddyTodayFreezeTests(unittest.TestCase):
         self.assertEqual(snap["host"], "workbuddy")
         self.assertEqual(set(snap["today"]), WB_TODAY_FREEZE_KEYS,
                          "wb today 内层键集漂移：新增键须显式登记 WB_TODAY_FREEZE_KEYS"
-                         "（P06 升格项棘轮，specs/raxbox-foundation.md §4.1）")
+                         "（P06 升格项棘轮）")
         # 无正文 → 聚合空：cost_usd 如实 None（不写 0 假值），models 空列表
         self.assertIsNone(snap["today"]["cost_usd"])
         self.assertEqual(snap["today"]["models"], [])

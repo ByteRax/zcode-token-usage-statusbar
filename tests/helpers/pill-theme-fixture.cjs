@@ -294,7 +294,7 @@ function liveGeo() {
     iconAriaHidden: ico ? ico.getAttribute('aria-hidden') : null, focusable: cell.tabIndex };   // 图标是装饰（aria-hidden），含义由 aria-label 承载
 }
 
-/* 面板关闭态不在文档（specs/settings-center-v2.md §4 挂载契约）：夹具一律经公开路径取面板，不读实例闭包、
+/* 面板关闭态不在文档：夹具一律经公开路径取面板，不读实例闭包、
  * 不手改挂载关系——齿轮打开（面板挂回 body；单活协调器保证同时只有一片在档）→ 操作/读取（此时
  * document.querySelector('.zu-settings') 就是被打开的这一片）→ ✕ 关闭（面板整树重新脱离文档）。收尾态与旧夹具
  * 「关闭态面板常驻文档」等价：已构建、未打开；compact 档条隐藏时齿轮的程序化 click 照常打开面板（实测）。
@@ -344,7 +344,7 @@ async function compareSurface(browser, barIndex, selector) {
   })()`);
 }
 
-/* 速度格稳定占位的真实布局探针（specs/speed-chip-stable-slot.md；在夹具页面里执行，自包含）：对真实
+/* 速度格稳定占位的真实布局探针（speed-chip-stable-slot.md（git 历史）；在夹具页面里执行，自包含）：对真实
    overlay 建出来的状态条，逐档（默认四档 + 药丸三档）逐状态面写入格面并量矩形。状态面与
    zuSpeedFaceHtml 同构、不经数据链（展示时机由 overlay-speed-slot 锁）。越界判据=最后一个可见项
    右缘超过速度格内容区右缘（亚像素）——scrollWidth/clientWidth 是取整整数，会掩盖 1~3px 的越界
@@ -450,7 +450,7 @@ function speedSlotProbe() {
 }
 
 
-/* ---------- 精简主题工具栏速率 chip（.zu-tsb）走完整数据链（specs/speed-chip-stable-slot.md） ----------
+/* ---------- 精简主题工具栏速率 chip（.zu-tsb）走完整数据链 ----------
  * 宿主工具行同构（packages/ui/src/prompt-editor/ChatPromptEditor.tsx + useComposerToolbarFit.ts）：前导区可用宽度 =
  * flex:1 的 [data-composer-leading-actions]；前导内容 = 宿主按钮（可压缩的 Plan、cua）+ 本插件 chip，不收缩；尾随区在右。
  * 宿主压缩只模拟第一级：完整布局放不下时把 Plan 的文字收成图标（data-composer-compact），从完整布局量、状态粘滞，

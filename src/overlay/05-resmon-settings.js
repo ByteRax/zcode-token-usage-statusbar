@@ -728,7 +728,7 @@ function zuRcSetPatchDepReason(pid, patches, obs, modeOff, confOff) {
   if (pid === "quiet" && !zuRcSetOn(patches.paneHold)) return L("依赖面板常开保护", "Needs panel hold");
   return "";
 }
-/* 补丁只读适用性探测（specs/perf-patches.md §D；zuPatchProbe 实现在补丁分片，注册表分片缺席
+/* 补丁只读适用性探测（perf-patches.md（git 历史） §D；zuPatchProbe 实现在补丁分片，注册表分片缺席
  * 或单项抛错 → 该项无探测结果，行内不写探测文案）。只在补丁分区渲染（本函数被
  * zuRcSetOptimizeHtml 调用）时触发，不进同步拍。 */
 function zuRcSetPatchProbes() {

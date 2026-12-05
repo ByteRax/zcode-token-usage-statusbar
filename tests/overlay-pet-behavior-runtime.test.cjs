@@ -1,5 +1,5 @@
 'use strict';
-/* tests/overlay-pet-behavior-runtime.test.cjs —— zuPetBhv 门面 vm 夹具（specs/smart-pet-behavior.md §6/§7/§9/§10/§11）。
+/* tests/overlay-pet-behavior-runtime.test.cjs —— zuPetBhv 门面 vm 夹具。
  * core + runtime 两分片拼进同一 vm context；假 Date、假 zuPetClient、桩 DOM；一切时间经 tick(now)/假时钟推进，
  * 断言零遗留定时器（沙箱 setTimeout 只计数，任何调用即失败）。跨 realm 数组先展开再断言。 */
 const { test } = require('node:test');
@@ -731,7 +731,7 @@ test('integration: first bhv-get is watchdog-free (ms=0); lost reply re-issued b
   assert.equal(client.pending.length, 0, '已加载后不再读');
 });
 
-/* ---------- 气泡贴可见头顶（v590，specs/smart-pet-behavior.md §4） ---------- */
+/* ---------- 气泡贴可见头顶（v590） ---------- */
 /* 真机几何（2026-12-04，1490×958）：停靠舞台 [381,340,1043,56] 与伙伴盒子同高，待机精灵只占盒子下半段 */
 const DOCK_STAGE = { left: 381, top: 340, width: 1043, height: 56 };
 const DOCK_ACTOR = { left: 814, top: 341, width: 72, height: 56, bottom: 397, right: 886 };

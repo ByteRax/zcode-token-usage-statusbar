@@ -1,6 +1,6 @@
 'use strict';
 /* 扩展两页（extension-view-context / extension-view-insights）ZU 设计 Token 别名契约
- * （specs/ui-design-system.md §2/§6，Phase 2 W1a）。静态解析页面 <style> 里的 --zu-ui-c-* 别名，
+ * 。静态解析页面 <style> 里的 --zu-ui-c-* 别名，
  * 并从 <script> 切出格式化函数核对审计黄金样本（run uigoal-20261130-a7f3 表 1/表 2/表 5）。 */
 process.env.TZ = 'Asia/Shanghai';
 

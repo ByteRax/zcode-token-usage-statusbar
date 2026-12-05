@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * 10-behavior-service.cjs（G）——行为服务与扩展分发器（specs/smart-pet-config.md §4–§6，
+ * 10-behavior-service.cjs（G）——行为服务与扩展分发器（smart-pet-config.md（git 历史） §4–§6，
  * 冻结接口 §2/§3/§11.2 + 主 Agent addendum）：
  * - 行为服务 petBhvServiceCreate(ctx)：pet-lib-bhv-get/-set、pet-lib-sleep-set、pet-lib-anim-list。
  *   睡眠权威表内存态（重启全醒、epoch 防迟到、不持久）；bhv 帧经 ctx.broadcast 广播全部可信窗口，

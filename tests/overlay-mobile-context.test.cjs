@@ -296,7 +296,7 @@ test('mounted mobile empty bar keeps its original gear/settings and restores com
 });
 
 test('mounted TTL boundary delivers the unavailable empty frame through __zusageUpdate and recovers on a fresh frame', () => {
-  /* 复审修复（specs/statusbar-cross-platform-architecture.md prepareFrame 手机行）：交付复检
+  /* 复审修复（statusbar-cross-platform-architecture.md（git 历史） prepareFrame 手机行）：交付复检
    * 发现有效窗口已过时不再丢帧——按本帧 mobile 三元组交付 unavailable 空帧，__zusageUpdate
    * 换键清上一目标缓存、render 走既有 scopeKey 清理，上一 binding 的数字与已打开明细立即
    * 退场；窗口恢复后的新鲜 ready 帧正常放行。过期归约走 __zusageUpdate 全链（非直调
@@ -394,7 +394,7 @@ test('current source fragments parse together without generating build artifacts
 });
 
 test('mobile prepareFrame re-validates frames; the demand and speed entries stay no-ops', () => {
-  /* C 阶段（specs/statusbar-cross-platform-architecture.md）：zuMobilePrepareFrame 只放行
+  /* C 阶段：zuMobilePrepareFrame 只放行
    * 已验收且仍有效的帧（畸形结构拒绝、ready 帧须携带唯一目标投影、交付时已过有效窗口的
    * 帧按 unavailable 空帧交付）；有效帧原样返回，历史明细缺失时保持缺失（本函数不做任何
    * 粘性回填）。 */

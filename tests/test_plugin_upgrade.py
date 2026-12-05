@@ -203,7 +203,7 @@ class PluginUpgradeTests(unittest.TestCase):
     def test_first_install_creates_only_python_and_actual_target_configuration(self):
         os.environ["ZCODE_ASAR"] = str(self.asar)
         self.assertEqual(self.main("install")[0], 0)
-        # 新配置同时带来源标记（specs/managed-python-runtime.md §2）：auto 供 reconcile 自愈判定
+        # 新配置同时带来源标记：auto 供 reconcile 自愈判定
         self.assertEqual(self.config(), {"python_path": sys.executable, "python_path_source": "auto",
                                          "asar_path": str(self.asar)})
         self.assertTrue(self.installer.injected_status(self.pi))
@@ -745,7 +745,7 @@ print(json.dumps(operations))
         os.environ["ZCODE_ASAR"] = str(self.asar)
         result, _ = self.hook()
         self.assertEqual(result, {"suppressOutput": True})   # v172 已注入无会话文字提醒
-        # 新配置同时带来源标记（specs/managed-python-runtime.md §2）：auto 供 reconcile 自愈判定
+        # 新配置同时带来源标记：auto 供 reconcile 自愈判定
         self.assertEqual(self.config(), {"python_path": sys.executable, "python_path_source": "auto",
                                          "asar_path": str(self.asar)})
         self.pi.launch_monitor.assert_not_called()

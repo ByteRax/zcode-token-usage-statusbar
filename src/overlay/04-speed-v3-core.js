@@ -1,5 +1,5 @@
   /* ---------- v384 生成速度 Tooltip V3：模型级速度统计核心（spd3 纯函数，无 DOM） ----------
-   * 数据契约 = specs/speed-tooltip-v3.md §1：轮表 msl 条目扩为 [mIdx,out,ms,n] 四元组
+   * 数据契约 = speed-tooltip-v3.md（git 历史） §1：轮表 msl 条目扩为 [mIdx,out,ms,n] 四元组
    * （旧二元组兼容）+ 帧级 mkeys 身份表；新顶层 speed_days 全历史按日聚合（生产端
    * 本地日界、550 天上限）。v457（spec §25）起轮级可选键 tk / 日桶第 7 位 tk 携带每模型
    * Token 总消耗，解包为行 tok 与模型分量 tt（未知为 null，筛选重算据此保持精确）。

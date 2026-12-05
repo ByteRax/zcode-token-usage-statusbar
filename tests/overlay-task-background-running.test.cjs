@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md；v512 首版、v515 位置调整）：
+/* 任务侧栏「后台运行中」动态标识（task-background-running-badge.md（git 历史）；v512 首版、v515 位置调整）：
  * 05 分片的点亮判定（fiber 上溯取任务对象、hasBackgroundWork 严格 true、本体运行中 / 行首已有宿主指示时
  * 不叠加、fail-closed）、挂进行首状态槽（与宿主默认 loading 同位置同尺寸）、按标题归属记录复用、
  * 孤儿摘除、幂等、自续约对账拍（不占补拍登记表）、代际归属、dispose、顶层零副作用、移动远控模式不启动，

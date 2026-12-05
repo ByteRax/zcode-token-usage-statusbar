@@ -1,4 +1,4 @@
-/* src/overlay/05-resmon-tooltip.js —— 资源中心六 Tab Tooltip：壳与定位、Tab 状态机、六 Tab 渲染、趋势图与交互保活（specs/resource-center-interfaces.md §B.7） */
+/* src/overlay/05-resmon-tooltip.js —— 资源中心六 Tab Tooltip：壳与定位、Tab 状态机、六 Tab 渲染、趋势图与交互保活 */
   /* ---------- 资源中心 Tooltip（进程级窗口单例）。
    * 悬停打开由顶栏模块负责（它调 zuRcTipShow）；本模块负责：进入浮层保活、离开约 260ms 关
    * （pin 时不关）、点击外部/Esc/销毁关闭、键盘可达、数据刷新保留 Tab / 趋势选择 / 筛选 /
@@ -664,7 +664,7 @@
     return cards + cpuMem + diskSec + netIo + devSys + zuRcTipTrendBlock("cpu", "system", false);
   }
 
-  /* ---------- 应用 Tab（键名沿用 electron；范围 = ZCode 进程树，specs/app-scope-process-tree.md）：三蓝卡 + 网络/IO/GPU/运行 + 事件循环 + Heap/DOM + 进程表 + 窗口性能 ---------- */
+  /* ---------- 应用 Tab（键名沿用 electron；范围 = ZCode 进程树）：三蓝卡 + 网络/IO/GPU/运行 + 事件循环 + Heap/DOM + 进程表 + 窗口性能 ---------- */
   function zuRcTipElectron() {
     var cpu = zuRcTipView("cpu", "electron", true), mem = zuRcTipView("memory", "electron", true), sto = zuRcTipView("storage", "electron", true);
     var cards = '<div class="zu-rc-statgrid">' +
@@ -1120,7 +1120,7 @@
     ZU_RC_TIP_AGE_T = setTimeout(function () {
       ZU_RC_TIP_AGE_T = 0;
       if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
-      /* 规则 21（specs/perf-lag-reduction.md）：文档隐藏时不重渲染——「最后样本 Ns 前」每秒都变，签名幂等挡不住，
+      /* 规则 21：文档隐藏时不重渲染——「最后样本 Ns 前」每秒都变，签名幂等挡不住，
        * 固定打开的详情卡在窗口隐藏后会一直写 DOM；隐藏期只续约（定时器拓扑不变），切回可见后下一拍照常渲染 */
       if (!zuRcTipDocHidden()) { try { zuRcTipRender(false); } catch (e) { return; } }
       zuRcTipAgeStart();

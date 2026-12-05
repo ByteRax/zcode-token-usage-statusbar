@@ -1,5 +1,5 @@
 "use strict";
-// 行情配置锁（specs/market-settings-panel.md §2.2）的共享用例契约。
+// 行情配置锁的共享用例契约。
 // 主进程桥（inject-main.cjs）与行情扩展（extension-market.cjs）各持一份实现；两侧的测试文件各调用一次
 // registerLockContract()，用同一组用例描述同一份行为——先有这份契约，再各侧实现。跨层用例再调用
 // registerLostUpdateContract() 把两侧实现放到同一把锁上对撞。

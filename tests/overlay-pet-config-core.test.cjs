@@ -1,6 +1,6 @@
 'use strict';
 /* overlay-pet-config-core.test.cjs（G）——src/overlay/05-pet-config-core.js 渲染端纯核心回归
- * （specs/smart-pet-config.md §7，R07 意图合并）：默认值镜像、克隆、点路径读、意图合并
+ * ：默认值镜像、克隆、点路径读、意图合并
  * （不同路径保留、同路径最新值胜出、危险键丢弃）、DropPath 前缀清理、petKey 冻结正则。
  * 分片顶层零副作用：vm 直载源码，不进 overlay 构建夹具。 */
 const test = require('node:test');

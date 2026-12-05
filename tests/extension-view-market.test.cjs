@@ -1,6 +1,6 @@
 "use strict";
 // 市场行情中心原生视图（extension-view-market.js）离线回归：假 DOM + 假 window.zcode 驱动页面里的真实脚本。
-// 规格 specs/market-ui.md；门禁映射 G12（六页状态与操作）/ G13（不可信文本渲染、零假按钮）。
+// 规格 market-ui.md（git 历史）；门禁映射 G12（六页状态与操作）/ G13（不可信文本渲染、零假按钮）。
 // 页面动态数据一律 createElement + textContent（不用 innerHTML），本套件按真实 DOM 语义断言。
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -12,7 +12,7 @@ const SRC = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar",
 const T0 = 1764800000000;
 const MIN = 60 * 1000;
 
-/* ---------- 投影构造（形状与 specs/market-ui.md §8 对齐；数据是测试夹具，不是生产行情） ---------- */
+/* ---------- 投影构造（形状与 market-ui.md（git 历史） §8 对齐；数据是测试夹具，不是生产行情） ---------- */
 const quote = (price, pct) => ({ price, change: +(price * pct / 100).toFixed(4), changePercent: pct,
   open: price * 0.99, high: price * 1.01, low: price * 0.98, previousClose: price * (1 - pct / 100),
   volume: null, currency: "USD", quoteUnit: "USD/oz" });

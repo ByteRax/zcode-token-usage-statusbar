@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-/* 视觉回归（specs/ui-design-system.md §13；docs/ui/DESIGN.md）：在无头 Chrome 里把同一页面前后两版 overlay.js 各渲染一遍并比对。
+/* 视觉回归（ui-design-system.md（git 历史） §13；docs/ui/DESIGN.md）：在无头 Chrome 里把同一页面前后两版 overlay.js 各渲染一遍并比对。
  *
  * 被测页面 = QA 宿主复刻页 tests/speed-tooltip-host/host.html?ov=<绝对 file URL>（与 UI Lab 舞台同源），数据帧来自
  * docs/ui/ui-lab.html 内嵌的合成帧（scripts/ui_lab_build.py 生成）。零依赖：Node ≥22 内置 WebSocket 直连 CDP，自带 PNG 解码 / 差异图编码。

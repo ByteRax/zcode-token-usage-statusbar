@@ -421,7 +421,7 @@ const PAGE_SCRIPT = `(function(){
     + '#' + ID + '.fallback{position:fixed;right:14px;bottom:96px;z-index:2147483000;width:auto;'
     + 'border-radius:12px;background:rgba(24,24,28,.94);border:1px solid rgba(127,127,127,.28);'
     + 'padding:5px 10px;box-shadow:0 2px 10px rgba(0,0,0,.24)}'
-    /* ZU 设计 Token（specs/ui-design-system.md §6）：深色常量定义在四个浮层根上，值取本页现行字面量。
+    /* ZU 设计 Token：深色常量定义在四个浮层根上，值取本页现行字面量。
        WorkBuddy 页面没有宿主 CSS 变量，这里就是 Token 的值本身，不套 var() 回退；既有声明不动，
        状态档位色与模型分类色不进 Token。这六条颜色字面量由静态棘轮 v2 的「Token 声明值」例外豁免（名字须是注册表登记过的 Token）。 */
     + '#zusage-wb-bar,#zusage-wb-tip,#zusage-wb-bar-pop,#zusage-wb-bar-set{'

@@ -1,5 +1,5 @@
 "use strict";
-// 市场行情设置（specs/market-settings-panel.md）的跨层用例：主进程桥（inject-main.cjs 的 market settings 区块）、
+// 市场行情设置的跨层用例：主进程桥（inject-main.cjs 的 market settings 区块）、
 // 行情扩展（plugins/…/extension-market.cjs）与浮层分区（05-market-settings.js + 01 分片的推送消费段）三方
 // 对真实产物互咬。每条都是「真生产方 → 真消费方」，不用手写回包：主进程写的文件扩展读、扩展写的文件主进程读、
 // 主进程真实推出的那一帧喂浮层真实的消费段（2026-12-05：两层各自单测全绿，推送通道却对不上）。

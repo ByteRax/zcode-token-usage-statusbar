@@ -8,7 +8,7 @@
    *    差分编码压缩至 ~76KB（严格 <100KB）。动画由 rotatorTimer（65ms setInterval，stale 自清 +
    *    dispose 清除）驱动——早期移植版 rotatorFrameStep 未接线，打字机与摆尾双双静止
    *    （症状=loading 行只显示首字「长」）。
-   * 3. 内置词包只留 1 个默认双语包 coding（specs/perf-lag-reduction.md 规则 30 瘦身：原 16 包的
+   * 3. 内置词包只留 1 个默认双语包 coding（perf-lag-reduction.md（git 历史） 规则 30 瘦身：原 16 包的
    *    其余 15 包原样归档到 docs/rotator-packs/extra-packs.json，不随插件分发），数组 +
    *    pack.phrases[loc] 结构，消费端一律经 ZU_ROTATOR_PACK_BY_ID 查找——早期按 pack[id] 直索
    *    数组是「词包只是开关」的断链根因；默认开启 META 全集；2026-11-07 起词包纯数据拆分至
@@ -28,7 +28,7 @@
   /* 内置词包纯数据已拆分至 04-rotator-builtin-packs.js（拼接按文件名字典序，
    * 该分片在本分片之前定义，数组先于下方 ZU_ROTATOR_PACK_BY_ID 索引构建可用）。 */
   /* 默认词包 = META 全集（规则 30 瘦身后仅 coding；原「全部 16 包」的用户规格 2026-11-06 由
-   * specs/perf-lag-reduction.md 规则 30 取代）；「恢复默认词包」「全选词包」按钮同款。 */
+   * perf-lag-reduction.md（git 历史） 规则 30 取代）；「恢复默认词包」「全选词包」按钮同款。 */
   /* 词包按 id 查找的唯一入口：ZU_ROTATOR_BUILTIN_PACKS 是数组，pack[id] 直索恒 undefined
    * （v268 移植版四处断链根因：词池合并、面板计数、loadRotatorConfig 过滤、预览全部落空）。 */
   var ZU_ROTATOR_PACK_BY_ID = {};
@@ -308,7 +308,7 @@
     return Math.max(0.1, Math.min(4.0, hz));
   }
 
-  /* ---------- 扩展词包：下载源、校验与登记（v524，specs/rotator-extra-packs.md） ----------
+  /* ---------- 扩展词包：下载源、校验与登记（v524） ----------
    * 规则 30 瘦身后内置只留 coding 一包；其余 15 个退役包 + 瘦身前完整版 coding（归档 id
    * coding-full）经「默认远程下载 + ⚙ 手动导入」装载，数据不入 bundle。装载后登记进
    * ZU_ROTATOR_PACK_BY_ID / ZU_ROTATOR_PACK_META（尾部追加、ext 标记），与内置包同权：

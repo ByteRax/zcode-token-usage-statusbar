@@ -1,7 +1,7 @@
-    /* ---------- v480 模型选择器峰谷倍率徽标（specs/model-peak-factor-badge.md）----------
+    /* ---------- v480 模型选择器峰谷倍率徽标----------
      * BigModel/GLM Coding Plan 套餐的模型行右缘显示当前时段额度消耗倍率（单值，title 带
-     * 双档）。口径单一来源=桌面快照 peak.glm_plan 段（token_pricing 现算，specs/
-     * peak-valley-time.md），本段零时段规则；段缺失（旧 Python/非桌面链/中继 lean/远端）
+     * 双档）。口径单一来源=桌面快照 peak.glm_plan 段（token_pricing 现算；引用的
+     * peak-valley-time.md 在 git 历史），本段零时段规则；段缺失（旧 Python/非桌面链/中继 lean/远端）
      * 整体静默。弹层每次打开全新挂载、行由 React 管理且会复用（title 整套换）——DOM 存在
      * 性幂等 + 每趟原位更新文本/title，复用 body hcObserver（即时）与 heavy（600ms 兜底）
      * 双触发，不新增监听器；弹层关闭徽标随宿主 DOM 销毁，dispose 零新增。
@@ -100,7 +100,7 @@
              (pid.indexOf("bigmodel") !== -1 || pid.indexOf("zai") !== -1);
     }
     function zuPeakOffPeakSuppressed(row) {
-      /* v575 闲时任务弹窗静默（specs/model-peak-factor-badge.md「闲时任务弹窗静默」）：
+      /* v575 闲时任务弹窗静默（model-peak-factor-badge.md（git 历史）「闲时任务弹窗静默」）：
        * offPeak 建/编弹窗的模型选择器复用同一批行 testid，但任务在闲时才运行，建/编时刻的
        * 高峰横幅与当期倍率不成立——行所在弹层（role=menu）经 Radix aria-labelledby 回查
        * 触发器节点，触发器落在弹窗根 [data-testid="offpeak-edit-view"] 内则整行跳过（不挂
@@ -186,7 +186,7 @@
     var ZU_PEAK_TITLE_NO_TIME = "当前为高峰期 · 倒计时时间暂不可用（高峰时段：周一至五 14:00–18:00 北京时间）";
     var zuPeakBannerShown = false;   // 本实例建过/接手过横条：缺段降级路径只在 true 时查 DOM（旧页零查询）
     function zuPeakCountdown(nextChangeAtSec, nowMs) {
-      /* 横条倒计时投影（specs/model-peak-factor-badge.md「横条倒计时状态机」）：只消费快照
+      /* 横条倒计时投影（model-peak-factor-badge.md（git 历史）「横条倒计时状态机」）：只消费快照
        * next_change_at（epoch 秒）与调用方墙钟，按绝对目标时刻重算、不做 remaining-- 递减。
        * 非法 / 数量级异常（如误传毫秒）一律 unavailable——宁可隐藏数字，也不伪造「已进入
        * 非高峰」或渲染 NaN / 负值。返回值只喂展示层，不改 is_peak、不改倍率。

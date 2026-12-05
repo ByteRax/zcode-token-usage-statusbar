@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-/* 统计查询失败徽标（specs/stats-query-failure-visibility.md §3，issue #547 加固）：整份 overlay.js 求值，
+/* 统计查询失败徽标：整份 overlay.js 求值，
  * 喂带 stats_error 的帧后条面置顶出现「用量查询失败」系统徽标、悬停说明是纯文本并带原因；
  * 成功帧不带该字段即消失。夹具与 overlay-cost-tip 同款（DOM 桩 + 源码接缝取 tips 与条面 HTML）。 */
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
@@ -165,7 +165,7 @@ test('a failed frame shows the system badge with a plain-text explanation carryi
   assert.ok(b.tip.includes('原因：' + REASON));                   // 原因原样、不转义成 HTML
   assert.match(b.tip, /\/zusage-doctor/);
   assert.match(b.html, /^<span tabindex="0" class="it" data-zu-key="system"><svg[^]*?<\/svg><span class="dim">用量查询失败<\/span><\/span>/);   // 置顶系统徽标
-  // 图标 body 取自公共图标注册表（specs/ui-design-system.md §5），不新增内联图标字面量
+  // 图标 body 取自公共图标注册表，不新增内联图标字面量
   assert.ok(b.html.indexOf('<svg class="ico" viewBox="0 0 24 24"') === '<span tabindex="0" class="it" data-zu-key="system">'.length
     && b.html.includes('>' + ZU_ICONS_WARNING + '</svg>'), 'badge icon must come from the ZU_ICONS.warning registry entry');
 });

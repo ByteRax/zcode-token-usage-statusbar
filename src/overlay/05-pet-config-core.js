@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * 05-pet-config-core.js（G）——行为配置渲染端纯核心（specs/smart-pet-config.md §7，冻结接口
+ * 05-pet-config-core.js（G）——行为配置渲染端纯核心（smart-pet-config.md（git 历史） §7，冻结接口
  * §4/§5）。ZU_PET_CFG_DEFAULTS 是主进程 behavior-config.json（src/pet/08-behavior-config.cjs）
  * 冻结默认值的镜像；意图合并解决 petLibCfgPending 单槽「最后一个覆盖此前」丢字段问题
  * （REVIEW R07）：不同路径保留、同路径最新值胜出，C 的 zuPetBhv.setCfg 据此排队。

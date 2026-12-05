@@ -1,5 +1,5 @@
 'use strict';
-/* 统计详情中心 · 弹框门面测试（specs/usage-detail-center.md §1–§4、usage-detail-query.md §6/§7，含 v2 修订）
+/* 统计详情中心 · 弹框门面测试（usage-detail-center.md（git 历史） §1–§4、usage-detail-query.md §6/§7，含 v2 修订）
  * VM 切片 + fake core（按固定 API 契约注入假实现，05-usage-detail-core.js 由另一路并行实现）+
  * 假 pluginRequest（全部请求 hold，测试手动回包，可构造迟到回包与游标续页）+ 最小 DOM 桩。
  * 覆盖：六态渲染与 partial 不冒充 ready（含 ready+展示质量注记条、未知 warnings 不渲染）；
@@ -1016,7 +1016,7 @@ test('对比度：次级文字用 tooltip-tag-foreground（宿主实值深 #adad
   assert.ok(css.includes('var(--zu-ui-c-danger,var(--color-destructive,#ef4444))'), 'errline 独立 danger 规则');
 });
 
-/* ---------- P4 趋势（specs/usage-detail-history.md §1） ---------- */
+/* ---------- P4 趋势 ---------- */
 test('P4 趋势：turn 无入口；today 按需发一次查询（sort=time_desc、无 cursor）；桶行/细条/昨日对比/missing 不画 0；重访缓存零查询', async () => {
   const { ctx, doc, body } = load();
   openDlg(ctx, doc, { kind: 'turn', scope: { sessionId: 'sess_t' } });
@@ -1079,7 +1079,7 @@ test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- P4 百分位（specs/usage-detail-history.md §2，规格裁决②按需触发） ---------- */
+/* ---------- P4 百分位 ---------- */
 test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样本不足」、unavailable 显原因与候选行、再次点击发新查询', async () => {
   const { ctx, doc, body, req } = load();
   openDlg(ctx, doc, { kind: 'today' });
@@ -2245,7 +2245,7 @@ test('U1 搜索词输入后 300ms 内（查询还没发出）切页签再切回�
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- v550 真机验收回写（specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：
+/* ---------- v550 真机验收回写（usage-detail-center.md（git 历史） §8.3、usage-detail-history.md §1.4）：
  * 注记条分隔符 / 表格不拆行不溢出 / 费用分项 / 趋势对比列。假 DOM 量不了几何——几何证据是无头 Chrome 几何探针
  * 与真机截图；这里锁的是结构与样式串：撤掉对应修复必须变红。 ---------- */
 test('v550 注记条：分隔符是行内元素，两条注记之间不夹块级节点', async () => {

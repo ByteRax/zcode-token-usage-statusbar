@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""market_mcp.py 的 stdio 契约回归（MC-MCP 域，specs/market-center.md §8 / G14）。
+"""market_mcp.py 的 stdio 契约回归（MC-MCP 域）。
 
 假网关线程实现总纲 §4.2 的线上协议（AF_UNIX，一次握手一次请求），market_mcp.py 以
 子进程运行（ZCODE_PLUGIN_DATA 指向含 market/owner.json 与 market/auth 的临时目录），
@@ -187,7 +187,7 @@ class McpProc(object):
             self.p.kill()
 
 
-@unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）；"
+@unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行；"
                    "假网关用的 AF_UNIX 套接字在 Windows 标准库里也没有")
 class MarketMcpContract(unittest.TestCase):
     """每例起一套独立的假网关 + 临时数据目录 + MCP 子进程。"""

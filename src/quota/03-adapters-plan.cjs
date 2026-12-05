@@ -4,7 +4,7 @@
  *   resolveCred(j, ctx) → {token|cookie|ak|sk|none, fingerprint, source} | null | {decryptFailed}
  *   fetchOne(j, ctx, cred, ctl) → value | {noPlan:true}   （抛 qErr 分类错误）}
  * j = {env, now, fetchImpl, readFile, secrets, customCfgPath, customProviderOf, log, http} */
-/* tier = 证据等级（specs/quota-tier-circuit-breaker.md，依据见 docs/quota-support-audit.md）：
+/* tier = 证据等级（quota-tier-circuit-breaker.md（git 历史），依据见 docs/quota-support-audit.md）：
  *   "verified" = Tier 1，真账号实测；"experimental" = Tier 2，仅夹具/源码证据、未真账号实测。
  * tier 不是功能开关：Tier 2 适配器照常解析、照常展示，只在 ⚙ 面板带一枚中性徽标；它与既有
  * unverified 标记并存，tier 是面向调度与展示的唯一等级字段。改等级先补证据再改表。
