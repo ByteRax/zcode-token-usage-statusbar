@@ -745,7 +745,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 4 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 3 条 + 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 5 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab，S07）+ 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
