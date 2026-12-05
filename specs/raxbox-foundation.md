@@ -382,7 +382,12 @@ WB 逐请求接线（I02/I12）：
   原始分项）；窗口=响应−触发者（WB 近似口径，**estimated**——绝不冒充纯输出精确
   速度）；ttft unavailable（WB 无该维度）；tps estimated 仅窗口落界且 output>0。
   record_key=`<host>:<req>:<stepSeq>`。
-- 有界：只读最近 20 份正文；无全量扫描。
+- 有界：只读最近 20 份正文（`coverage.transcripts_scanned` 如实回报实际读取份数，
+  截断可见）；**同一 scoped query 契约**：since/until 按请求 ts 半开过滤、limit 钳
+  records、coverage 反映请求行集（`grain:"wb_request"` 标记粒度切换）；空 req 请求
+  以首见 ts 合成匿名子键（镜像解析器 `("", ts)` 去重键）。两种空形态披露：解析器
+  缺席（_wb_usage=None）→ 会话行 unavailable 记录；解析器在场但请求行为空 →
+  records 空列表 + 零值 summary（真实空，与错误可区分）。
 
 对账与 mutation（I13）：
 
