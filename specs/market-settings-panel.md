@@ -1,0 +1,206 @@
+# 市场行情设置 · 状态条设置面板分区（D07′ 分册）
+
+> **状态：规格先行（2026-12-05 起草，未实现）。** 本文件记录决定 **D07′（取代 D07）** 与「状态条设置面板
+> 行情分区」的完整契约：市场行情的设置不再走宿主 `userConfig`，改落插件运行目录文件；状态条设置面板
+> （浮层 ⚙）新增「市场行情」分区，与行情视图里的设置页读写同一份文件。上位契约：`specs/market-center.md`
+> §4.4 / §4.5 / §5 与 `specs/market-architecture.md` §7；D07′ 范围内与本文件冲突时以本文件为准，其余仍以
+> 总纲为准。先按本规格评审，再动代码。
+
+## 1. 目标与决定
+
+**背景**：维护者 2026-12-05 19:25 原话：「不要把设置放到那里面，帮我将设置改为放到 状态栏设置里面，类似
+资源与性能中心」。起因是在插件自己的「状态条设置」面板里找不到「市场行情总开关」——它当时在宿主的
+插件设置页里。
+
+**决定 D07′（取代 D07）**：行情配置不再走宿主 `userConfig`（`ctx.settings.get / update / onDidChange`），
+改走三个文件：
+
+- 配置：`<运行目录>/market-config.json`（写入方：主进程桥 + 行情扩展，两个）；
+- 状态：`<运行目录>/market-status.json`（写入方：行情扩展）；
+- 凭据：`<扩展数据目录>/market/credential.json`（只由行情扩展读写）。
+
+**为什么反转**：设置面板是渲染端浮层，与行情扩展（扩展宿主进程）不在同一进程——
+
+- 扩展读不到渲染端 localStorage（「资源与性能中心」的设置能放 localStorage，是因为它的逻辑都在渲染端
+  与主进程里；行情引擎与设置页动作都在扩展进程）；
+- 宿主 `userConfig` 的 `onDidChange` 只在扩展进程内触发，浮层订阅不到，也没有「扩展在跑、引擎什么状态」
+  的回传通道；
+- 两个进程要看到同一份数据与彼此的状态，唯一落点是双方都能读写的运行目录文件。
+
+**升级口径**：未发版、不做旧值迁移。此前在宿主插件设置里保存过的行情值不再读取（留在宿主配置里无害，
+宿主按既有策略处理）；主进程是冷文件，升级后要完全退出并重启 ZCode。
+
+## 2. 文件与互斥
+
+运行目录定位沿用扩展现有逻辑：`process.env.ZUSAGE_PLUGIN_RUNTIME || ~/.zcode/zcode-token-usage-statusbar`
+（`extension-main.cjs` 顶层已按此定位运行目录，消费 `ext-open-request.json` 的同一条链）。扩展数据目录是
+`ctx.extension.dataPath`（行情引擎的 `owner.json`、`auth` 已在那里）。
+
+### 2.1 配置文件 `market-config.json`
+
+- UTF-8；写入一律「同目录临时文件 + rename」原子替换；**不含凭据**；顶层 `"version": 1`。
+- 键与默认值（原生 JSON 类型，不再是 JSON 字符串）：
+
+| 键 | 类型 / 默认 | 说明 |
+|---|---|---|
+| `market_enabled` | boolean / `false` | 总开关；关闭时引擎同步停止、取消全部在途、排程与订阅，保留自选与偏好 |
+| `market_nav_enabled` | boolean / `true` | 侧栏启动页「市场行情」入口 |
+| `market_chip_enabled` | boolean / `true` | 输入框行情芯片 |
+| `market_chip_instrument` | string / `"commodity:spot:XAUUSD"` | 芯片品种（须在资产目录内） |
+| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `hidden` |
+| `market_color_mode` | string / `"cn"` | `cn` 红涨绿跌，`intl` 绿涨红跌 |
+| `market_refresh_base_seconds` | number / `30` | 芯片刷新间隔，30–120 |
+| `market_providers` | object / 四源全 `{"enabled":false}` | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |
+| `market_routes` | object / `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
+| `market_watchlist` | object / `{"version":1,"items":[],"highFreq":[],"groups":{}}` | 最多 50 条，高频最多 12 条；只含偏好 |
+| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
+
+- 读取与归一（fail-closed，沿用扩展 `normalizeMarketConfig` 现有规则）：
+  - 文件不存在、或解析出来不是对象 → 全默认（等价 `{"version":1}`）；
+  - 缺键、类型或取值非法 → 该键回默认并记诊断，其余键不受影响；`market_enabled` 非法按关闭；
+  - 读取方对 `market_providers` / `market_routes` / `market_watchlist` **同时容忍 JSON 字符串形态**（兼容期）。
+- **文件损坏（JSON 解析失败）不能被默默重建**：写入方发现坏文件，先把它改名为
+  `market-config.json.corrupt-<时间戳>` 留证，再写新文件，并向界面提示（面板与视图各按自己的文案）。
+
+### 2.2 互斥锁 `market-config.json.lock`
+
+- 两个写入方（主进程桥、行情扩展）写配置前必须取锁：独占创建（`wx`），内容写 pid；
+- 取锁间隔 25 毫秒，最多等 2 秒；锁文件 mtime 超过 10 秒视为残留，删除后重试；
+- 取不到 → 本次写入失败，返回 `{ok:false,error:{code:"busy"}}`；用完（成功或失败）立即删除；
+- 两个写入方各持一份**行为一致**的实现，由同一组用例描述（先写共享用例契约，再各侧实现）。
+
+### 2.3 状态文件 `market-status.json`
+
+行情扩展写；原子替换；节流 ≥1 秒；**不含凭据**（凭据只反映为 `credentialSet` 布尔）：
+
+```json
+{
+  "version": 1,
+  "updatedAt": 0,
+  "pid": 0,
+  "generation": 0,
+  "module": { "enabled": false, "state": "" },
+  "engine": { "state": "", "reason": null, "platform": "" },
+  "providers": [{ "id": "sina", "admission": "APPROVED", "enabled": false }],
+  "credentialSet": false
+}
+```
+
+- `module.state`、`engine.state / reason` 沿用扩展现有 `moduleBrief()` 与 health 的口径；`platform` 照引擎
+  平台判定结论（Windows 引擎不启动即 `platform-unsupported`）。
+- `generation` 是模块代际（`applyConfig` 等配置应用时递增的那一个）；消费方只用于判断状态新旧，
+  不与选举代际比较。
+- **关闭模块时也写一次**（面板才能显示「已关闭」而不是「扩展未运行」）。
+- 写失败静默：只记诊断计数，不拖累扩展主流程。
+
+### 2.4 凭据文件 `<扩展数据目录>/market/credential.json`
+
+- 权限 0600，内容 `{"jin10_token":"…"}`；**只由行情扩展读写**：
+  - 视图动作 `credential.set`（长度 8–256）写入；`credential.clear` 删除；
+  - 不进任何快照、状态文件、日志、诊断、投影与导出。
+- 状态条设置面板**不提供 Token 输入框**：只显示「已设置 / 未设置」（读状态文件 `credentialSet`），
+  并说明在行情视图的设置页里填写。
+
+### 2.5 扩展侧消费
+
+行情扩展监听运行目录，`market-config.json` 变化即重读并 `applyConfig`；监听方式沿用 `ext-open-request.json`
+的既有模式（`fs.watch(目录)` + 10 秒轮询兜底，Windows 漏事件靠轮询追平）。本进程写入（视图设置页）仍
+即时生效，不等文件事件。
+
+## 3. 主进程桥（`inject-main.cjs`）
+
+动作前缀 `market-`，沿用现有「主窗 + 本地页」信任门。主进程是冷文件：本节动作随升级完全重启后才存在，
+旧主进程上动作不存在（面板据此显示需重启提示）。
+
+| 动作 | 入参 | 行为与回执 |
+|---|---|---|
+| `market-config-get` | — | 读配置与状态 → `{ok:true, config, exists, status, statusAt}`；`status` 为状态文件内容或 `null`；`statusAt` 为状态文件时间戳（缺失为 `null`） |
+| `market-config-set` | `{patch}` | ① 校验 patch（见下）② 取锁 → 读 → 合并 → 原子写 → 放锁 → `{ok:true, config}` |
+| `market-config-reset` | — | 取锁 → 写 `{"version":1}` → 放锁 → `{ok:true, config}`；**不动凭据** |
+
+- patch 校验（扩展归一化的子集；深度校验仍以扩展为准）：
+  - 未知键 → 列入 `invalidKeys` 并**整体拒绝**（不部分应用）；
+  - 布尔键必须布尔；枚举键必须在集合内；数字键必须有限且 30–120，否则回 `invalid-input` 并指出键；
+  - `market_providers` 必须是对象，键只能是 `sina / tencent / eastmoney / jin10`，值必须是 `{enabled: 布尔}`；
+  - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准）。
+- 推送：主进程监听运行目录，`market-config.json` 或 `market-status.json` 变化时读文件，向浮层推
+  `{marketSettings:{config, status, statusAt, at}}`（走现有推送通道）。面板靠它跟进别处（视图设置页）的
+  改动，不需要自己轮询。
+
+## 4. 状态条设置面板的「市场行情」分区
+
+新浮层分片 `src/overlay/05-market-settings.js`：
+
+- 分区 id `market`，分组 `data`，排在「资源与性能中心」之后；标题「市场行情」/"Market quotes"；
+- 事件经 09 分片的面板级委托转交本分片（沿用 `09-account-hub-settings.js` 的既有接线）；文案全过 `L()`；
+  样式走设计 Token；**移动端远控页面不显示**。
+
+**顶部状态行**：模块开 / 关、引擎状态、各源是否已准入。状态文件缺失 → 「行情扩展未运行」；主进程不认识
+`market-config-*`（旧主进程）→ 「需要重启 ZCode 后才能在这里改行情设置」。
+
+**控件**：
+
+| 控件 | 写入 |
+|---|---|
+| 总开关（旁注「开启并启用数据源后才会联网」） | `market_enabled` |
+| 侧栏入口开关 | `market_nav_enabled` |
+| 输入框行情芯片开关 + 样式（固定 / 紧凑 / 隐藏） | `market_chip_enabled` + `market_chip_mode` |
+| 涨跌配色：红涨绿跌（中）/ 绿涨红跌（国际） | `market_color_mode` |
+| 芯片刷新间隔（秒，30–120） | `market_refresh_base_seconds` |
+| 四个数据源开关（未准入的禁用并标「未准入」） | `market_providers`（逐源 `enabled`，见 market-ui 分册 §3 的合并规则） |
+| AI 查行情（只读 MCP）第二道门开关 | `market_mcp_enabled` |
+| 「高级」折叠：路由顺序 JSON 文本框（保存时由主进程校验为对象） | `market_routes` |
+| 「恢复默认（行情设置）」带确认 | `market-config-reset` |
+
+**说明行**：芯片品种、自选品种在行情视图里改；金十 Token 在行情视图的设置页里填（本分区只显示
+已设置 / 未设置）。
+
+**数据获取**：面板打开 / 分区激活时请求一次 `market-config-get`，之后靠 §3 推送跟进；热重载后不依赖
+内存里的旧值（重新 get）。
+
+## 5. 行情视图里的设置页（保留）
+
+- 动作名与参数不变（`settings.update` / `settings.reset` / `chip.set` / `credential.set|clear` /
+  `mcp.set_enabled`，仍按 `values` 传补丁），由扩展落到 `market-config.json`；
+- 凭据提示文案改为「存在插件自己的私密文件里」；
+- Zero-Patch 模式（没有状态条，asar 未注入）下，它仍是行情设置的唯一入口——扩展与视图不依赖注入链。
+
+## 6. 清单与升级注意
+
+- 两份 `plugins/zcode-token-usage-statusbar/.zcode-plugin/plugin.json` 与 `.claude-plugin/plugin.json`
+  **去掉 `userConfig`**（原 12 个 `market_*` 键整体删除）；文字里凡叫人去「插件设置」改行情的说法同步改
+  （用户指南、清单内说明）。
+- 宿主对未声明键的 `ctx.settings.update` 会抛 `invalid-input`；清单去掉 `userConfig` 后旧值的行为未知——
+  **不做迁移、不读旧值**（未发版，无存量负担；旧值留在宿主配置里无害）。
+- 升级后：此前在 ZCode 插件设置里保存过的行情开关不再生效，要在新面板重新打开；主进程是冷文件，
+  必须完全退出并重启 ZCode。
+- `market-config.json` / `market-status.json` / 锁文件是运行时生成物，**不进任何分发清单**
+  （`FILES`、`PLUGIN_ONLY_FILES`、`packageLayout.files` 均不登记）。
+
+## 7. 验收场景
+
+1. 面板里开总开关 → 侧栏入口出现。
+2. 面板里连点两个数据源 → 两个都保持（逐源合并，不互相冲掉）。
+3. 视图设置页改芯片样式 → 面板显示同步（文件为事实源 + 推送）。
+4. 两处同时写 → 后写者等锁、不丢更新（锁内完成读改写）。
+5. 主进程是旧版 → 面板显示需重启且写入被拒（动作不存在 → 明确提示，不静默失败）。
+6. 配置文件损坏 → 被改名保留（`market-config.json.corrupt-<时间戳>`）并提示，新文件从默认重建。
+7. Windows 上文件监听漏事件 → 轮询兜底能追上（≤10 秒 + 写路径主动推送）。
+8. Zero-Patch 模式下视图设置页照常可用（唯一入口）。
+9. 凭据不出现在任何快照、状态文件、日志与诊断（`credentialSet` 只有布尔）。
+
+## 8. 测试面清单
+
+| 文件 | 新增 / 修改 | 要锁的行为 |
+|---|---|---|
+| `tests/overlay-market-settings.test.cjs` | 新 | 分区渲染与排序（`data` 组、资源与性能中心之后）；控件 → patch 映射（含逐源 `market_providers`、枚举与范围）；旧主进程提示；推送消费与热重载后重取；文案全过 `L()`；无凭据输入框；移动端不显示 |
+| `tests/inject-market-settings.test.cjs` | 新 | `market-config-get / set / reset` 三动作；未知键 `invalidKeys` 整体拒绝；类型 / 枚举 / 范围校验指名键；锁取不到回 `busy`；原子写与 corrupt 改名；`reset` 不动凭据；文件变化推 `marketSettings` |
+| `tests/market-settings-roundtrip.test.cjs` | 新（跨层） | 主进程写 → 扩展读全链：两侧锁互斥下并发写不丢更新；三个对象键的 JSON 字符串形态兼容读；损坏文件改名后两侧都能继续 |
+| `tests/extension-market.test.cjs` | 改 | 配置源从 `ctx.settings.*` 换成 `market-config.json`（读 + `fs.watch` 目录 + 轮询兜底）；`market-status.json` 写入（节流 ≥1 秒、关闭模块时也写、`credentialSet`、写失败不拖累）；`credential.set / clear` 落 0600 文件；`normalizeMarketConfig` 对原生类型与字符串形态双容忍 |
+| `tests/extension-view-market.test.cjs` | 改 | 设置页动作名与参数不变；凭据提示文案「存在插件自己的私密文件里」 |
+| 插件清单契约（`tests/test_plugin_contract.py`、`tests/test_plugin_package.py`） | 改 | 两份 `plugin.json` 无 `userConfig`；`market-config.json` / `market-status.json` 不进任何分发清单 |
+| `tests/test_test_file_layout.py` | 跑 | 新增测试文件的布局登记（新增测试文件后必跑） |
+
+主进程是冷文件：「旧主进程」分支用动作缺失桩描述，不要求实机重启验证。面板分片与扩展监听新增的
+定时器、`fs.watch`、监听器要有明确归属与停用验证（导航 / 热重载 / 窗口关闭后不残留，按 AGENTS §4
+维护要求与既有计时器棘轮思路）。
