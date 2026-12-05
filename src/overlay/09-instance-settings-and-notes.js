@@ -2708,6 +2708,10 @@
       var qAutorunBox = panel.querySelector(".zu-q-autorun");
       if (qAutorunBox) qAutorunBox.checked = !!state.qAutorun;   // v582：ZCode 增强·队列卡住自动执行
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
+      var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
+      if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
+      var errMinsSel = panel.querySelector(".zu-err-mins");
+      if (errMinsSel) errMinsSel.value = String(typeof zuCerMins === "function" ? zuCerMins() : 1);
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
       if (smoothCaretBox) smoothCaretBox.checked = !!state.smoothCaret;
       var mr = state.mascotRoster || { c: 1, k: 1, d: 1, w: 1, m: 1 };
@@ -3711,6 +3715,14 @@
       }
       if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好（specs/quota-auto-resume.md）
         if (typeof zuQarSetPref === "function") zuQarSetPref(!!t2.checked);
+        return;
+      }
+      if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好（specs/chat-error-auto-retry.md）
+        if (typeof zuCerSetPref === "function") zuCerSetPref(!!t2.checked);
+        return;
+      }
+      if (t2.classList.contains("zu-err-mins")) {   // v628：自动重试间隔（分钟）
+        if (typeof zuCerSetMins === "function") zuCerSetMins(t2.value);
         return;
       }
       if (t2.classList.contains("zu-quota-enable")) {
