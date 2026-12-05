@@ -131,7 +131,10 @@
   - `market_routes`、`market_watchlist` 必须是对象（内容深度以扩展校验为准），整键替换。
 - 推送：主进程监听运行目录，`market-config.json` 或 `market-status.json` 变化时读文件，向浮层推
   `{marketSettings:{config, status, statusAt, at}}`（走现有推送通道）。面板靠它跟进别处（视图设置页）的
-  改动，不需要自己轮询。
+  改动，不需要自己轮询。通道固定为 `pushPluginState`（`__zusagePluginUpdate` 插件状态通道，与 `quotaDetail` /
+  `enginePatch` 同款），浮层在 `__zusagePluginUpdate` 里消费 `s.marketSettings`；**不走** `pushOnce`（那是用量
+  快照通道 `__zusageUpdate`）。两侧的用例要各咬住这一端：主进程侧断言推给 `pushPluginState`，浮层侧用主进程
+  真实推出的那一帧喂 `__zusagePluginUpdate`。
 
 ## 4. 状态条设置面板的「市场行情」分区
 
