@@ -1,8 +1,9 @@
-/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的每一次 execute，失败也计；数据源内部翻页算一次）；
- * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
- * 金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误不外显为失败）。
- * 换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，不落盘）。
- * 不查询服务端余额。 */
+/* services/02-budget.cjs —— 本地日预算：按真实出网 HTTP 计（ADR D22，2026-12-06 修订——
+ * 每次真实 HTTP 发起前经 charge() 检查+占用，含重定向跳与数据源内部翻页；count() 保留供
+ * 快照恢复与测试灌数）。键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点
+ * （旧实现语义保留；金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误
+ * 不外显为失败）。换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，
+ * 不落盘）。不查询服务端余额。 */
 "use strict";
 
 function mktCreateBudget(opts) {
@@ -60,6 +61,15 @@ function mktCreateBudget(opts) {
     return { day: d };
   }
 
+  /* 检查+占用同一段同步代码（ADR D22 §2.8）：每次真实 HTTP 发起前调用；
+   * 有余量才计数并返回 true，无余量不计数返回 false（该 HTTP 不发起）。
+   * 与「先看余量、发起才计数」的两段式不同，这里没有跨 await 的窗口，无并发超发。 */
+  function charge(providerId, capability) {
+    if (!hasHeadroom(providerId, capability)) return false;
+    count(providerId, capability);
+    return true;
+  }
+
   function usageOf(providerId) {
     const d = day();
     const out = {};
@@ -115,5 +125,5 @@ function mktCreateBudget(opts) {
     } catch (e) { /* 自吞 */ }
   }
 
-  return { limitOf, hasHeadroom, count, usageOf, totalUsed, load, snapshot };
+  return { limitOf, hasHeadroom, charge, count, usageOf, totalUsed, load, snapshot };
 }

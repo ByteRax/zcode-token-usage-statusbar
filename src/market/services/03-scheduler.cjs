@@ -9,15 +9,39 @@
  * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */
 "use strict";
 
-/* 并发闸（全局 4 / 单源 2）：acquire 返回 Promise；release 唤醒下一个等待者。
- * 优先级：前台优先，但每两次放行至少让一次给后台（避免饥饿）。 */
-function mktCreateGates() {
+/* 并发闸（全局 4 / 单源 2）：acquire 返回 Promise<{ok:true} | {ok:false, reason}>；
+ * release 唤醒下一个等待者。优先级：前台优先，但每两次放行至少让一次给后台（避免饥饿）。
+ * ADR D22（2026-12-06）：
+ * - 队列硬上限 MKT_LIMITS.queueMax（64）：满时新请求即时 {ok:false, reason:"queue-full"}，不入队无限等；
+ * - waiter 可取消、有绝对到期：携带 deadlineAt 与 AbortSignal，等待期间取消/到点即从队列移除并
+ *   即时结算（reason "cancelled" / "deadline"），不得等闸位腾出才结算；
+ * - 到期定时器结算后一律清理并 unref，不留挂起句柄。 */
+function mktCreateGates(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
   const globalLimit = MKT_LIMITS.concurrency.global;
   const perProviderLimit = MKT_LIMITS.concurrency.perProvider;
   let globalUsed = 0;
   const perProvider = new Map();
   const waiters = [];
   let lastWakeWasForeground = false;
+
+  /* 从队列移除一个 waiter：清到期定时器与取消监听；返回 false 表示已不在队列（已结算/已放行）。 */
+  function dropWaiter(w) {
+    const i = waiters.indexOf(w);
+    if (i < 0) return false;
+    waiters.splice(i, 1);
+    if (w.timer) { clearTimeout(w.timer); w.timer = null; }
+    if (w.signal && w.onAbort) {
+      try { w.signal.removeEventListener("abort", w.onAbort); } catch (e) { /* 旧宿主 signal */ }
+      w.onAbort = null;
+    }
+    return true;
+  }
+
+  function settleWaiter(w, result) {
+    if (!dropWaiter(w)) return;
+    try { w.resolve(result); } catch (e) { /* 自吞 */ }
+  }
 
   function pump() {
     while (globalUsed < globalLimit && waiters.length) {
@@ -35,15 +59,35 @@ function mktCreateGates() {
       else idx = bgList[0];
       lastWakeWasForeground = waiters[idx].priority === 0;
       const w = waiters.splice(idx, 1)[0];
+      if (w.timer) { clearTimeout(w.timer); w.timer = null; }
+      if (w.signal && w.onAbort) {
+        try { w.signal.removeEventListener("abort", w.onAbort); } catch (e) { /* 旧宿主 signal */ }
+        w.onAbort = null;
+      }
       globalUsed++;
       perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
-      w.resolve();
+      try { w.resolve({ ok: true }); } catch (e) { /* 自吞 */ }
     }
   }
 
-  function acquire(providerId, priority) {
+  function acquire(providerId, priority, waiterOpts) {
+    const wo = waiterOpts == null ? {} : waiterOpts;
     return new Promise((resolve) => {
-      waiters.push({ providerId, priority: priority === 1 ? 1 : 0, resolve });
+      /* 已取消的 signal：不入队，立即结算。 */
+      if (wo.signal && wo.signal.aborted) { resolve({ ok: false, reason: "cancelled" }); return; }
+      /* 队列硬上限（ADR D22）：满即拒，不计诊断以外的代价。 */
+      if (waiters.length >= MKT_LIMITS.queueMax) { resolve({ ok: false, reason: "queue-full" }); return; }
+      const w = { providerId, priority: priority === 1 ? 1 : 0, resolve, signal: wo.signal || null, deadlineAt: wo.deadlineAt != null ? wo.deadlineAt : null, timer: null, onAbort: null };
+      waiters.push(w);
+      if (wo.signal) {
+        w.onAbort = () => settleWaiter(w, { ok: false, reason: "cancelled" });
+        wo.signal.addEventListener("abort", w.onAbort, { once: true });
+      }
+      if (w.deadlineAt != null) {
+        /* 绝对到期：到点即从队列移除并结算，不等闸位；结算后定时器清理。 */
+        w.timer = setTimeout(() => settleWaiter(w, { ok: false, reason: "deadline" }), Math.max(0, w.deadlineAt - now()));
+        if (w.timer && typeof w.timer.unref === "function") w.timer.unref();
+      }
       pump();
     });
   }
@@ -59,11 +103,21 @@ function mktCreateGates() {
   function cancelAll() {
     const list = waiters.splice(0, waiters.length);
     for (const w of list) {
-      globalUsed++;
-      perProvider.set(w.providerId, (perProvider.get(w.providerId) || 0) + 1);
-      try { w.resolve(); } catch (e) { /* 自吞 */ }
+      if (w.timer) { clearTimeout(w.timer); w.timer = null; }
+      if (w.signal && w.onAbort) {
+        try { w.signal.removeEventListener("abort", w.onAbort); } catch (e) { /* 旧宿主 signal */ }
+        w.onAbort = null;
+      }
+      try { w.resolve({ ok: false, reason: "cancelled" }); } catch (e) { /* 自吞 */ }
     }
     lastWakeWasForeground = false;
+  }
+
+  /* 单源中止（ADR D24）：移除该源的全部排队 waiter 并按 cancelled 结算（其它源不动）。 */
+  function cancelProvider(providerId) {
+    for (const w of waiters.slice()) {
+      if (w.providerId === providerId) settleWaiter(w, { ok: false, reason: "cancelled" });
+    }
   }
 
   function stats() {
@@ -73,7 +127,7 @@ function mktCreateGates() {
   }
   function waiting() { return waiters.length; }
 
-  return { acquire, release, cancelAll, stats, waiting };
+  return { acquire, release, cancelAll, cancelProvider, stats, waiting };
 }
 
 function mktCreateScheduler(opts) {

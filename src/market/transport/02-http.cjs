@@ -174,7 +174,10 @@ function mktParseRetryAfterMs(value, nowMs) {
 }
 
 /* 有界请求：mktFetchBounded(url, {method?, headers?, body?, limitBytes?, maxHops?, idleMs?}, call)。
- * call = {signal?, deadlineMs?}；单请求总时限 = min(MKT_LIMITS.requestMs, call.deadlineMs)。
+ * call = {signal?, deadlineMs?, beforeHttp?}；单请求总时限 = min(MKT_LIMITS.requestMs, call.deadlineMs)。
+ * beforeHttp（ADR D22，2026-12-06）：每次真实 HTTP（含重定向跳、数据源内部翻页、协议握手请求）
+ * 发起前调用一次；返回 false 则该 HTTP 不发起，按 budget 拒绝——本地日预算在 transport 层逐
+ * HTTP 计数（检查+占用同一段同步代码，无跨 await 窗口）。
  * 401/403 → auth；429 → rate_limit（带 retryAfterMs/retryAt）；其余非 2xx → http。
  * 策略拒绝（白名单外/私网/重定向被拒/超限）→ network + 脱敏 detail。 */
 function mktFetchBounded(urlStr, opts, call) {
@@ -221,6 +224,10 @@ function mktFetchBounded(urlStr, opts, call) {
           if (call_.signal && call_.signal.aborted) throw mktErr("cancelled");
           const u = mktAssertAllowedUrl(current, hop > 0);
           if (hop > maxHops) throw mktErr("network", "too many redirects", { detail: "redirect-rejected:hops" });
+          /* 逐 HTTP 预算闸（ADR D22）：URL 校验通过、即将发起前检查+占用；被拒则本跳不发。 */
+          if (typeof call_.beforeHttp === "function" && !call_.beforeHttp()) {
+            throw mktErr("budget", "local daily budget reached");
+          }
           bumpIdle();
           let res;
           try {
