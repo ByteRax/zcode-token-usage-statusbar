@@ -23142,6 +23142,1060 @@ var zuPetClient = (function () {
     },
   };
 })();
+  // ---------- Pet 4.0 陪伴行为纯核心（PC4 Beta · D2 行为状态机；contracts/state-machine.json 冻结常量全盘采纳） ----------
+  // 职责（PC4 CONTRACT_LOCK §9 A04）：task/presence/sleep/policy 正交状态归约、工作/闲聊/关怀/梗/梦话
+  // 候选排期与门禁、优先级仲裁、冷却与丢 ack 保守锁、DND（本地墙钟静默窗）、grant 租约簿记与上限。
+  // 纯度铁律：不触 document/window/Date.now/Math.random、无定时器、无 IPC——一切时间经注入
+  // now()（单调毫秒，持续时长一律用它）/ wall()（Date 毫秒，只用于本地墙钟 DND/夜段），一切随机经注入 rng()∈[0,1)。
+  // 事件词表（engine.onEvent）：
+  //   task.snapshot{sid,turnId,goalId?,phase,subagentCount?,seq,progressMarker?,progressSupported?}
+  //   task.progress{sid,turnId,progressMarker,progressSupported} / task.terminal{sid,turnId,kind,verified,isWholeGoal}
+  //   goal.state{goalId,status} / user.activity{kind:input|focus|composing|modal, at?} / window.focus{focused,visible}
+  //   roster.changed{keys,primaryKey,stageGeneration} / sleep.intent{petKey,intent:manual|auto,on} / sleep.phase{petKey,phase}
+  //   submitted.meta{topicId?,memeId?,messageId} / grant.granted{grantId,kind,candidateId,expiresAt} /
+  //   grant.denied{kind,reason} / grant.ack.result{grantId,result:displayed|dropped} / config.changed / pause{on} /
+  //   lifecycle{kind:boot|resume|suspend|navigation}
+  // 效果词表（返回 {effects}，运行时消费者执行）：
+  //   {effect:"speak-request", kind, actorKey, semanticId, meta{requestId,...}}   发 grant 用
+  //   {effect:"bubble", op:"show"|"clear", actorKey, lines, semanticId?, ttlMs?, priority, requestId?}
+  //     show 的 lines 留空：文本由运行时按 semanticId 经语料选择器填充（核心不持语料）；
+  //     clear 携带 lines{flavor:1} 只清附加短句，缺 lines 清整颗气泡。
+  //   {effect:"status", actorKey, phase}   真实标签投影（事实通道，独立于装饰冷却）
+  //   {effect:"anim", actorKey, reqId, animId} / {effect:"cancel", scope:"candidate:<id>"|"grant:<requestId>"}
+  // 注入接口：ZU_PC4_CORE.createEngine({now, wall, rng, cfg, lang})；cfg() 返回 V2 行为配置视图
+  //   （companion/care/quietHours/sleep 字段，contracts/config.schema.json）。
+  // 语义裁决（对 D2 的实现解释，均由测试锁定）：
+  //   1) 深夜窗 = 冻结常量 23:00–06:00（本地墙钟），与 quietHours 配置窗（DND 拦截）解耦，默认两者重合。
+  //   2) verified=false 的终态只发 status 展示投影：不清 flavor、不庆祝、不记事实去重以外的副作用。
+  //   3) 后台 Goal 活跃除抑制 idle 外保守抑制 dream（同属自动装饰性发言）。
+  //   4) pendingCandidates=8 上限覆盖 care/meme 候选池；work/idle/dream 走窗口与 deadline 直发 + grant 租约。
+  //   5) grant denied 与丢 ack 同按「grantTtl + 该类最短冷却」保守锁；候选保留至自身 TTL，不立即重发。
+  //   6) resume 全清未决候选（过期失效）并重钳各窗；navigation 清任务投影。
+  //   7) workMode 五档：chatty/quiet 有台词窗，status 只真实标签，animation 加相位动画，off 全关。
+  var ZU_PC4_CONSTANTS = {
+    workChattyMs: [15000, 40000],
+    workQuietMs: [90000, 240000],
+    idleNormalMs: [300000, 480000],
+    idleLivelyMs: [180000, 420000],
+    idleCustomMinFloor: 2,
+    idleCustomMinCeil: 120,
+    dozeAfterMs: 120000,
+    returnAfterMs: 180000,
+    sedentaryMs: 1500000,
+    stallMs: 480000,
+    nightActiveMs: 600000,
+    careCooldownMs: 900000,
+    memeCooldownMs: 30000,
+    globalAutoGapMs: 8000,
+    dreamNormalMs: [900000, 1800000],
+    dreamLowMs: [1800000, 3600000],
+    grantTtlMs: 2000,
+    careTtlMs: { sedentary: 120000, lateNight: 120000, stalled: 60000, return: 60000, attach: 6000 },
+    memeTtlMs: 3000,
+    nightStart: "23:00",
+    nightEnd: "06:00",
+    maxima: { autoGrantPerApp: 1, bubblePerStage: 1, fxLayerPerWindow: 1, pendingCandidates: 8, bubbleQueue: 6, animationQueue: 8, recentDialogueIds: 20 },
+    lru: { activeTasks: 256, terminalDedup: 1024 },
+    priorityRank: { fact: 0, manual: 1, terminal: 2, care: 3, work: 4, meme: 5, idle: 6, greeting: 6, weather: 6, dream: 7 }
+  };
+  // 活跃/忙碌/可判卡相位（V2 词表：success/error/cancelled 只经 task.terminal 事件表达）。
+  var ZU_PC4_ACTIVE_PHASES = ["thinking", "typing", "tool", "subagent", "compacting"];
+  var ZU_PC4_BUSY_PHASES = ["thinking", "typing", "tool", "subagent", "compacting", "waiting"];
+  var ZU_PC4_CARE_KINDS = ["sedentary", "stalled", "return", "lateNight"];
+  var ZU_PC4_SLEEP_PHASES = ["awake", "doze", "enter", "loop", "exit"];
+  // 相位 → 一次性动画（仅 workMode=animation 档随状态变化发出）。
+  var ZU_PC4_PHASE_ANIM = { thinking: "think", typing: "type", tool: "tool", subagent: "subagent", compacting: "compact", waiting: "wait" };
+
+  // 确定性 RNG：mulberry32（32 位种子，输出 [0,1)）；hashSeed：FNV-1a 32 位字符串种子。
+  function zuPc4Mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function zuPc4HashSeed(str) {
+    var h = 0x811c9dc5;
+    var s = String(str == null ? "" : str);
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  // 本地墙钟静默窗（半开 [start,end)，跨午夜）：quietHours={enabled,start:"HH:MM",end:"HH:MM"}。
+  // 只用注入的 wallMs 构造 Date；起止相同视为空窗（配置校验同款拒绝语义），解析失败一律 false。
+  function zuPc4DndActive(wallMs, quietHours) {
+    if (!quietHours || quietHours.enabled !== true) return false;
+    if (typeof wallMs !== "number" || !isFinite(wallMs)) return false;
+    var startM = zuPc4ParseHm(quietHours.start), endM = zuPc4ParseHm(quietHours.end);
+    if (startM === null || endM === null || startM === endM) return false;
+    var d = new Date(wallMs);
+    var m = d.getHours() * 60 + d.getMinutes();
+    if (startM < endM) return m >= startM && m < endM;
+    return m >= startM || m < endM;   // 跨午夜：[23:00,06:00)
+  }
+  function zuPc4ParseHm(v) {
+    if (typeof v !== "string") return null;
+    var m = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(v);
+    return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : null;
+  }
+
+  // 窗口表（返回副本；off/未知档一律 null = 不排，fail-closed）。
+  function zuPc4WorkWindow(mode) {
+    var C = ZU_PC4_CONSTANTS;
+    if (mode === "chatty") return C.workChattyMs.slice();
+    if (mode === "quiet") return C.workQuietMs.slice();
+    return null;   // status/animation/off：无台词窗
+  }
+  function zuPc4IdleWindow(mode, customMin) {
+    var C = ZU_PC4_CONSTANTS, MIN = 60000;
+    if (mode === "normal") return C.idleNormalMs.slice();
+    if (mode === "lively") return C.idleLivelyMs.slice();
+    if (mode === "custom") {
+      var n = typeof customMin === "number" && isFinite(customMin) ? Math.floor(customMin) : 8;
+      if (n < C.idleCustomMinFloor) n = C.idleCustomMinFloor;
+      if (n > C.idleCustomMinCeil) n = C.idleCustomMinCeil;
+      return [n * MIN, (n + 3) * MIN];
+    }
+    return null;
+  }
+  function zuPc4DreamWindow(mode) {
+    var C = ZU_PC4_CONSTANTS;
+    if (mode === "normal") return C.dreamNormalMs.slice();
+    if (mode === "low") return C.dreamLowMs.slice();
+    return null;
+  }
+  // 该类发言的最短冷却（丢 ack / denied 保守锁用：grantTtl + 最短冷却）。
+  function zuPc4MinCooldownMs(kind) {
+    var C = ZU_PC4_CONSTANTS;
+    if (kind === "work" || kind === "terminal") return C.workChattyMs[0];
+    if (kind === "idle" || kind === "greeting") return C.idleLivelyMs[0];
+    if (kind === "meme") return C.memeCooldownMs;
+    if (kind === "dream") return C.dreamNormalMs[0];
+    if (ZU_PC4_CARE_KINDS.indexOf(kind) >= 0) return C.careCooldownMs;
+    return 0;
+  }
+
+  var ZU_PC4_CORE = (function () {
+    var C = ZU_PC4_CONSTANTS;
+
+    // 有界 LRU（键数组 + seen 表，满则逐最旧）：任务投影 / 终态去重 / meme messageId / 动画去重共用。
+    function newLru(max) { return { keys: [], seen: {}, max: max }; }
+    function lruHas(l, k) { return l.seen[k] === 1; }
+    function lruAdd(l, k) {
+      var at = l.keys.indexOf(k);
+      if (at >= 0) l.keys.splice(at, 1);
+      l.keys.push(k);
+      l.seen[k] = 1;
+      while (l.keys.length > l.max) { var old = l.keys.shift(); delete l.seen[old]; }
+    }
+
+    function createEngine(opts) {
+      var o = opts || {};
+      var nowF = typeof o.now === "function" ? o.now : function () { return 0; };
+      var wallF = typeof o.wall === "function" ? o.wall : function () { return 0; };
+      var rngF = typeof o.rng === "function" ? o.rng : zuPc4Mulberry32(1);
+      var cfgF = typeof o.cfg === "function" ? o.cfg : function () { return {}; };
+
+      // ---- 引擎状态（全部单调毫秒；无任何宿主环境引用） ----
+      var s = {
+        seq: 0,               // 引擎内请求序号：requestId/reqId 生成
+        lang: o.lang === "en" ? "en" : "zh",
+        paused: false,
+        primarySid: null,
+        tasks: {}, taskKeys: [],
+        goals: {}, goalActive: false,
+        presence: { hadSignal: false, focused: false, visible: false, lastActivityAt: 0, composing: false, modal: false, awaySince: null },
+        work: { lastAckAt: null, nextAt: null, awaiting: null },
+        idle: { deadline: null, kind: null, awaiting: null },
+        bootGreetPending: true,
+        sedentaryStartAt: null, sedentaryFired: false,
+        night: { startAt: null, currentKey: null, firedKey: null },
+        candidates: [],        // care/meme 候选池（≤ maxima.pendingCandidates）
+        leases: {},            // requestId → {kind, candidate, expiresAt, done}
+        locks: {},             // kind → 保守锁到期（单调 ms）
+        careUntil: null, memeUntil: null, lastAutoDisplayAt: null,
+        memeSeen: newLru(C.lru.terminalDedup),
+        termSeen: newLru(C.lru.terminalDedup),
+        animSeen: newLru(C.maxima.animationQueue),
+        sleepPets: {}, roster: { keys: [], primaryKey: null, generation: null },
+        dream: { deadline: null, fired: false, awaiting: null }
+      };
+
+      // ---- 基础视图 ----
+      function cfgView() {
+        var c = cfgF() || {};
+        return { companion: c.companion || {}, care: c.care || {}, quiet: c.quietHours || {}, sleep: c.sleep || {} };
+      }
+      function isDndNow(cv) { return zuPc4DndActive(wallF(), cv.quiet); }
+      function inNightNow() {
+        return zuPc4DndActive(wallF(), { enabled: true, start: C.nightStart, end: C.nightEnd });
+      }
+      function nightKeyNow() {
+        var d = new Date(wallF());
+        var h = d.getHours();
+        if (h >= 23) return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+        if (h < 6) {
+          var midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - 86400000;
+          var pd = new Date(midnight);
+          return pd.getFullYear() + "-" + pd.getMonth() + "-" + pd.getDate();
+        }
+        return null;   // 夜段 key = 23:00 所在日期
+      }
+      function sampleInt(lo, hi) {
+        if (!(hi >= lo)) return lo;
+        return lo + Math.floor(rngF() * (hi - lo + 1));
+      }
+      function presenceState(t) {
+        var p = s.presence;
+        if (!p.hadSignal) return "unknown";
+        if (!p.focused || !p.visible) return "away";
+        return (t - p.lastActivityAt) <= C.dozeAfterMs ? "active" : "idle";
+      }
+      function busyCount() {
+        var n = 0;
+        for (var i = 0; i < s.taskKeys.length; i++) {
+          var rec = s.tasks[s.taskKeys[i]];
+          if (rec && ZU_PC4_BUSY_PHASES.indexOf(rec.phase) >= 0) n++;
+        }
+        return n;
+      }
+      function hasUnknownTask() {
+        for (var i = 0; i < s.taskKeys.length; i++) {
+          var rec = s.tasks[s.taskKeys[i]];
+          if (rec && rec.phase === "unknown") return true;
+        }
+        return false;
+      }
+      function hasWaitingTask() {
+        for (var i = 0; i < s.taskKeys.length; i++) {
+          var rec = s.tasks[s.taskKeys[i]];
+          if (rec && rec.phase === "waiting") return true;
+        }
+        return false;
+      }
+      function primaryTask() { return s.primarySid ? (s.tasks[s.primarySid] || null) : null; }
+      function isManualAsleep(rec) {
+        return !!(rec && rec.intent === "manual" && (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit"));
+      }
+      function petKeysAll() {
+        var keys = s.roster.keys.slice();
+        if (!keys.length) {
+          for (var k in s.sleepPets) if (Object.prototype.hasOwnProperty.call(s.sleepPets, k)) keys.push(k);
+        }
+        return keys;
+      }
+      // 发言目标选择：primaryKey 优先、roster 顺序兜底；可要求清醒（awake）并排除手动睡眠者
+      //（睡宠只接受 dream/显式唤醒表现，绝不把醒宠气泡归到睡宠）。
+      function pickActor(awakeOnly, excludeManual) {
+        var keys = petKeysAll();
+        var ordered = [];
+        var pref = s.roster.primaryKey;
+        if (pref && keys.indexOf(pref) >= 0) ordered.push(pref);
+        for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
+        for (var j = 0; j < ordered.length; j++) {
+          var rec = s.sleepPets[ordered[j]];
+          if (excludeManual && isManualAsleep(rec)) continue;
+          if (awakeOnly && rec && rec.phase !== "awake") continue;
+          return ordered[j];
+        }
+        return null;
+      }
+      function pickSleepActor() {
+        var loop = [];
+        var keys = petKeysAll();
+        for (var i = 0; i < keys.length; i++) {
+          var rec = s.sleepPets[keys[i]];
+          if (rec && rec.phase === "loop") loop.push(keys[i]);
+        }
+        var pref = s.roster.primaryKey;
+        if (pref && loop.indexOf(pref) >= 0) return pref;
+        return loop.length ? loop[0] : null;
+      }
+      function autoGapOk(t) { return s.lastAutoDisplayAt === null || (t - s.lastAutoDisplayAt) >= C.globalAutoGapMs; }
+      function lockOk(kind, t) { return !(s.locks[kind] && t < s.locks[kind]); }
+
+      // ---- 效果与租约 ----
+      function newReq() { return "r" + (++s.seq); }
+      function pushAnim(fx, actorKey, animId, dedupeKey) {
+        if (!animId || !actorKey) return;
+        if (dedupeKey) {
+          if (lruHas(s.animSeen, dedupeKey)) return;
+          lruAdd(s.animSeen, dedupeKey);
+        }
+        fx.push({ effect: "anim", actorKey: actorKey, reqId: "a" + (++s.seq), animId: animId });
+      }
+      function speakReq(kind, actorKey, semanticId, meta) {
+        var m = { requestId: newReq() };
+        for (var k in meta) if (Object.prototype.hasOwnProperty.call(meta, k)) m[k] = meta[k];
+        return { effect: "speak-request", kind: kind, actorKey: actorKey || null, semanticId: semanticId || kind, meta: m };
+      }
+      function issueLease(rid, kind, candidate, t) {
+        s.leases[rid] = { kind: kind, candidate: candidate || null, expiresAt: t + C.grantTtlMs, done: false };
+        if (candidate) candidate.lease = rid;
+      }
+      function clearAwaiting(rid) {
+        if (s.work.awaiting === rid) s.work.awaiting = null;
+        if (s.idle.awaiting === rid) s.idle.awaiting = null;
+        if (s.dream.awaiting === rid) s.dream.awaiting = null;
+      }
+      // 丢 ack / denied 保守锁：grantTtl + 该类最短冷却（自租约到期/拒绝时刻起）。
+      function applyConservativeLock(kind, fromT) {
+        var until = fromT + C.grantTtlMs + zuPc4MinCooldownMs(kind);
+        if (!s.locks[kind] || s.locks[kind] < until) s.locks[kind] = until;
+        return until;
+      }
+      function ttlOfKind(kind) {
+        if (kind === "meme") return C.memeTtlMs;
+        if (kind === "dream") return C.careTtlMs.attach;
+        if (ZU_PC4_CARE_KINDS.indexOf(kind) >= 0) return C.careTtlMs.attach;
+        if (kind === "terminal") return 10000;   // 实现选择（V1 终态气泡同款），下一终态/状态切换提前清
+        return null;                             // work/idle/greeting：常驻至清理或替换
+      }
+
+      // ---- 候选池（care/meme；每类仅最新 1 个，全局 ≤8，满时逐低保高） ----
+      function candidateById(id) {
+        for (var i = 0; i < s.candidates.length; i++) if (s.candidates[i].id === id) return s.candidates[i];
+        return null;
+      }
+      function removeCandidate(c, fx) {
+        var at = s.candidates.indexOf(c);
+        if (at < 0) return;
+        s.candidates.splice(at, 1);
+        if (fx) fx.push({ effect: "cancel", scope: "candidate:" + c.id });
+        if (c.lease && s.leases[c.lease] && !s.leases[c.lease].done) {
+          if (fx) fx.push({ effect: "cancel", scope: "grant:" + c.lease });
+        }
+        for (var i = 0; i < s.taskKeys.length; i++) {
+          var rec = s.tasks[s.taskKeys[i]];
+          if (rec && rec.stallCandidateId === c.id) rec.stallCandidateId = null;
+        }
+      }
+      function createCandidate(kind, ttl, meta, t) {
+        var rank = C.priorityRank[kind] != null ? C.priorityRank[kind] : 9;
+        if (s.candidates.length >= C.maxima.pendingCandidates) {
+          var worst = null;
+          for (var i = 0; i < s.candidates.length; i++) {
+            var c0 = s.candidates[i];
+            var r0 = C.priorityRank[c0.kind] != null ? C.priorityRank[c0.kind] : 9;
+            if (!worst || r0 > (C.priorityRank[worst.kind] != null ? C.priorityRank[worst.kind] : 9)) worst = c0;
+          }
+          if (worst && rank < (C.priorityRank[worst.kind] != null ? C.priorityRank[worst.kind] : 9)) removeCandidate(worst, null);
+          else return null;   // 满且新候选优先级不更高：丢弃新候选
+        }
+        for (var j = s.candidates.length - 1; j >= 0; j--) {
+          if (s.candidates[j].kind === kind) removeCandidate(s.candidates[j], null);   // 每类候选仅最新 1 个
+        }
+        var c = { id: "c" + (++s.seq), kind: kind, createdAt: t, expiresAt: t + ttl, meta: meta || {}, lease: null, noRetryUntil: 0 };
+        s.candidates.push(c);
+        return c;
+      }
+
+      // ---- 睡眠 ----
+      function petRec(key) {
+        if (!s.sleepPets[key]) s.sleepPets[key] = { intent: "auto", phase: "awake" };
+        return s.sleepPets[key];
+      }
+      function wakeDozePets() {
+        for (var k in s.sleepPets) {
+          if (!Object.prototype.hasOwnProperty.call(s.sleepPets, k)) continue;
+          var rec = s.sleepPets[k];
+          if (rec.intent === "auto" && rec.phase === "doze") rec.phase = "awake";   // auto doze 被活动/新任务唤醒
+        }
+      }
+
+      // ---- 事件归约 ----
+      function onTaskSnapshot(evt, t, cv, fx) {
+        var sid = typeof evt.sid === "string" ? evt.sid : "";
+        if (!sid) return;
+        var rec = s.tasks[sid];
+        var hasSeq = typeof evt.seq === "number" && isFinite(evt.seq);
+        if (rec && hasSeq && rec.seq !== null && evt.seq <= rec.seq) return;   // 迟到/重复快照不改状态
+        var busyBefore = busyCount() > 0;
+        if (!rec) {
+          rec = { sid: sid, turnId: null, goalId: null, phase: "unknown", subagentCount: 0,
+            progressSupported: false, progressMarker: undefined, stallSince: null, stallFired: false, stallCandidateId: null, seq: null };
+          s.tasks[sid] = rec;
+          s.taskKeys.push(sid);
+          while (s.taskKeys.length > C.lru.activeTasks) {
+            var old = s.taskKeys.shift();
+            if (old !== sid) delete s.tasks[old];
+          }
+        }
+        s.primarySid = sid;
+        if (hasSeq) rec.seq = evt.seq;
+        var turnChanged = typeof evt.turnId === "string" && !!evt.turnId && rec.turnId !== null && rec.turnId !== evt.turnId;
+        if (typeof evt.turnId === "string" && evt.turnId) rec.turnId = evt.turnId;
+        if (typeof evt.goalId === "string" && evt.goalId) rec.goalId = evt.goalId;
+        var prevPhase = rec.phase;
+        rec.phase = typeof evt.phase === "string" ? evt.phase : "unknown";
+        if (typeof evt.subagentCount === "number" && isFinite(evt.subagentCount)) rec.subagentCount = evt.subagentCount;
+        if (evt.progressSupported === true) rec.progressSupported = true;
+        if (evt.progressMarker !== undefined && evt.progressMarker !== rec.progressMarker) {
+          rec.progressMarker = evt.progressMarker;
+          rec.stallSince = t;
+          rec.stallFired = false;
+          cancelStallCandidate(rec, fx);
+        }
+        if (turnChanged) {
+          rec.stallSince = t;
+          rec.stallFired = false;
+          cancelStallCandidate(rec, fx);
+        }
+        // 真实标签投影：off 档关掉整个工作气泡；status/animation/chatty/quiet 都投影且不受装饰冷却限制
+        var mode = cv.companion.workMode;
+        if (mode !== "off" && rec.phase !== prevPhase) {
+          fx.push({ effect: "status", actorKey: pickActor(false, true), phase: rec.phase });
+          if (mode === "animation") pushAnim(fx, pickActor(false, true), ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
+        }
+        // 离开可判相位（waiting/终态间/空闲）即取消该任务的卡住 episode
+        if (ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) {
+          cancelStallCandidate(rec, fx);
+          rec.stallSince = null;
+          rec.stallFired = false;
+        }
+        var busyAfter = busyCount() > 0;
+        if (busyAfter && !busyBefore) {
+          wakeDozePets();
+          s.idle.deadline = null;
+          s.dream.deadline = null;
+        }
+        if (!busyAfter && busyBefore) {
+          for (var i = 0; i < s.taskKeys.length; i++) {
+            var r2 = s.tasks[s.taskKeys[i]];
+            if (r2) { cancelStallCandidate(r2, fx); r2.stallSince = null; r2.stallFired = false; }
+          }
+          s.night.startAt = null;
+        }
+        // 首个合格工作状态排一次窗；其后由 displayed ack 重采样（D2 §2 Work flavor）
+        var w = zuPc4WorkWindow(cv.companion.workMode);
+        if (busyAfter && s.work.nextAt === null && s.work.awaiting === null && w) {
+          s.work.nextAt = t + sampleInt(w[0], w[1]);
+        }
+      }
+
+      function cancelStallCandidate(rec, fx) {
+        if (!rec.stallCandidateId) return;
+        var c = candidateById(rec.stallCandidateId);
+        if (c) removeCandidate(c, fx);
+        rec.stallCandidateId = null;
+      }
+
+      function onTaskProgress(evt, t, cv, fx) {
+        var rec = typeof evt.sid === "string" ? s.tasks[evt.sid] : null;
+        if (!rec || evt.sid !== s.primarySid) return;   // 卡住只判前台当前任务
+        if (typeof evt.turnId === "string" && evt.turnId && rec.turnId && evt.turnId !== rec.turnId) {
+          rec.turnId = evt.turnId;
+          rec.stallSince = t;
+          rec.stallFired = false;
+          cancelStallCandidate(rec, fx);
+        }
+        rec.progressSupported = evt.progressSupported === true;
+        if (evt.progressMarker !== undefined && evt.progressMarker !== rec.progressMarker) {
+          rec.progressMarker = evt.progressMarker;
+          rec.stallSince = t;          // 进展恢复：时钟重置 + 立即取消候选
+          rec.stallFired = false;
+          cancelStallCandidate(rec, fx);
+        } else if (rec.stallSince === null && ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) >= 0) {
+          rec.stallSince = t;
+        }
+      }
+
+      function onTaskTerminal(evt, t, cv, fx) {
+        var kind = evt.kind;
+        if (kind !== "success" && kind !== "error" && kind !== "cancelled") return;
+        var sid = typeof evt.sid === "string" ? evt.sid : "";
+        var turnId = typeof evt.turnId === "string" ? evt.turnId : "";
+        if (!sid || !turnId) return;
+        var dkey = sid + ":" + turnId + ":" + kind;
+        if (lruHas(s.termSeen, dkey)) return;   // 同终态一次（LRU 有界）
+        lruAdd(s.termSeen, dkey);
+        var verified = evt.verified === true;
+        var mode = cv.companion.workMode;
+        var actor = pickActor(false, true);
+        if (mode !== "off") {
+          // 展示投影（含未验证终态）：真实标签通道，独立于装饰冷却
+          fx.push({ effect: "status", actorKey: actor, phase: kind });
+          if (verified && (kind === "success" || kind === "error")) {
+            pushAnim(fx, actor, kind === "success" ? "cheer" : "error", dkey + ":anim");
+          }
+        }
+        if (!verified) return;   // 裁决 2：未验证终态只投影，不作事实
+        // 事实：清不兼容旧 flavor（成功后不残留庆祝句/工作碎碎念）
+        fx.push({ effect: "bubble", op: "clear", actorKey: actor, lines: { flavor: 1 } });
+        var rec = s.tasks[sid];
+        if (rec && rec.turnId === turnId) {
+          rec.phase = "idle";    // 该轮结束，等下一快照修正；busy 判定随之回落
+          rec.stallSince = null;
+          rec.stallFired = false;
+          cancelStallCandidate(rec, fx);
+        }
+        // verified terminal 表现（优先级 2）：仅 wholeGoal 且工作通道空闲；人格仍受 work 冷却（D2 §2）
+        if (evt.isWholeGoal === true && (kind === "success" || kind === "error") && workChannelFree(t, cv)) {
+          var req = speakReq("terminal", actor, "terminal:" + kind, { terminalKind: kind, sid: sid, turnId: turnId });
+          fx.push(req);
+          issueLease(req.meta.requestId, "terminal", null, t);
+          s.work.awaiting = req.meta.requestId;
+          s.work.nextAt = null;
+        }
+      }
+
+      function workChannelFree(t, cv) {
+        var w = zuPc4WorkWindow(cv.companion.workMode);
+        if (!w || s.work.awaiting) return false;
+        if (s.work.nextAt !== null && t < s.work.nextAt) return false;   // 冷却窗未到（含 sampled 窗口）
+        if (s.work.lastAckAt !== null && t < s.work.lastAckAt + w[0]) return false;
+        return lockOk("work", t);
+      }
+
+      function onGoalState(evt) {
+        var gid = typeof evt.goalId === "string" ? evt.goalId : "";
+        if (!gid) return;
+        s.goals[gid] = evt.status;
+        var active = false;
+        for (var k in s.goals) {
+          if (Object.prototype.hasOwnProperty.call(s.goals, k) && s.goals[k] === "active") { active = true; break; }
+        }
+        s.goalActive = active;   // 后台 Goal 活跃 → 保守抑制 idle/dream（裁决 3）
+      }
+
+      function onActivity(evt, t, cv, fx) {
+        var at = typeof evt.at === "number" && isFinite(evt.at) ? evt.at : t;
+        s.presence.hadSignal = true;
+        if (evt.kind === "composing") s.presence.composing = true;
+        else if (evt.kind === "input") { s.presence.composing = false; s.presence.modal = false; }
+        else if (evt.kind === "modal") s.presence.modal = true;
+        wakeDozePets();   // 任何受信活动唤醒 auto doze（手动睡眠不受影响）
+        if (at - s.presence.lastActivityAt > C.dozeAfterMs) s.sedentaryStartAt = null;   // 真实休息重置久坐段
+        if (at >= s.presence.lastActivityAt) s.presence.lastActivityAt = at;
+      }
+
+      function onFocus(evt, t, cv, fx) {
+        s.presence.hadSignal = true;
+        var wasPresent = s.presence.focused && s.presence.visible;
+        s.presence.focused = evt.focused === true;
+        s.presence.visible = evt.visible !== false;
+        var present = s.presence.focused && s.presence.visible;
+        if (wasPresent && !present) {
+          s.presence.awaySince = t;          // 离开 epoch 开始
+          s.idle.deadline = null;
+          s.dream.deadline = null;
+        } else if (!wasPresent && present) {
+          var awayDur = s.presence.awaySince === null ? 0 : t - s.presence.awaySince;
+          s.presence.awaySince = null;       // 每 epoch 只评估一次
+          s.presence.lastActivityAt = t;     // 焦点回归计入受信焦点活动
+          s.sedentaryStartAt = null;         // 离开重置久坐段
+          wakeDozePets();
+          if (awayDur > C.returnAfterMs) {   // 严格 > 180s（S05 边界）
+            var care = cv.care;
+            if (care.enabled === true && care.returnGreeting === true && !s.paused && !isDndNow(cv)) {
+              createCandidate("return", C.careTtlMs.return, { awayMs: awayDur }, t);
+            }
+          }
+        }
+      }
+
+      function onSleepIntent(evt, t, cv, fx) {
+        var key = typeof evt.petKey === "string" ? evt.petKey : "";
+        if (!key) return;
+        var rec = petRec(key);
+        var manual = evt.intent === "manual";
+        var on = evt.on === true;
+        if (manual) {
+          rec.intent = "manual";
+          if (on) {
+            if (rec.phase === "awake" || rec.phase === "doze") {
+              rec.phase = "enter";
+              pushAnim(fx, key, "sleep-enter", null);
+            }
+          } else if (rec.phase === "enter" || rec.phase === "loop" || rec.phase === "exit") {
+            rec.phase = "exit";            // 显式唤醒（manual 只认显式 wake/下场）
+            pushAnim(fx, key, "sleep-exit", null);
+          }
+        } else {
+          rec.intent = "auto";
+          if (!on && rec.phase === "doze") rec.phase = "awake";
+        }
+      }
+
+      function onSleepPhase(evt) {
+        var key = typeof evt.petKey === "string" ? evt.petKey : "";
+        if (!key) return;
+        var phase = evt.phase;
+        if (ZU_PC4_SLEEP_PHASES.indexOf(phase) < 0) return;
+        petRec(key).phase = phase;   // 运行时上报动画里程碑（enter→loop / exit→awake）
+      }
+
+      function onSubmittedMeta(evt, t, cv, fx) {
+        var memeId = typeof evt.memeId === "string" ? evt.memeId : "";
+        if (!memeId || cv.companion.memeMode !== "enabled") return;   // manual/off：自动梗不出
+        var dkey = "msg:" + (typeof evt.messageId === "string" && evt.messageId ? evt.messageId : memeId);
+        if (lruHas(s.memeSeen, dkey)) return;   // 同 messageId 一次
+        lruAdd(s.memeSeen, dkey);
+        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal || hasWaitingTask()) return;
+        createCandidate("meme", C.memeTtlMs, { memeId: memeId, topicId: typeof evt.topicId === "string" ? evt.topicId : null }, t);
+      }
+
+      function onGrantGranted(evt, t, cv, fx) {
+        var rid = typeof evt.candidateId === "string" ? evt.candidateId : evt.grantId;
+        var lease = (typeof rid === "string" && s.leases[rid]) || null;
+        if (!lease || lease.done) return;   // 未知/过期租约：stale，一律忽略（S09 stale ack 同款）
+        var kind = lease.kind;
+        if (grantedQueue.length >= C.maxima.bubbleQueue) {
+          // 展示队列有界（≤6）：溢出按拒收处理 + 保守锁，不静默排队
+          lease.done = true;
+          if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = applyConservativeLock(kind, t); }
+          clearAwaiting(rid);
+          fx.push({ effect: "cancel", scope: "grant:" + rid });
+          return;
+        }
+        grantedQueue.push({ grantId: evt.grantId, kind: kind, requestId: rid });
+        var actor = (lease.candidate && lease.candidate.actorKey) || pickActor(kind === "dream", kind !== "dream") || null;
+        if (kind === "dream") actor = pickSleepActor() || actor;
+        var cand = lease.candidate;
+        var semanticId = cand && cand.semanticId ? cand.semanticId : kind;
+        fx.push({
+          effect: "bubble", op: "show", actorKey: actor,
+          lines: {}, semanticId: semanticId,
+          ttlMs: ttlOfKind(kind), priority: C.priorityRank[kind] != null ? C.priorityRank[kind] : 9,
+          requestId: rid
+        });
+        if (kind === "meme" && cand && cand.meta && cand.meta.attach) {
+          pushAnim(fx, actor, "meme-prop", "meme:" + cand.meta.memeId);   // 工作中只头顶附加道具，不抢姿态
+        }
+      }
+
+      var grantedQueue = [];   // granted 未 ack 的展示队列（≤ maxima.bubbleQueue）
+
+      function onAckResult(evt, t, cv, fx) {
+        var gid = evt.grantId;
+        var at = -1;
+        for (var i = 0; i < grantedQueue.length; i++) if (grantedQueue[i].grantId === gid) { at = i; break; }
+        if (at < 0) return;   // 未知/重复/迟到 ack：幂等忽略，不重放
+        var entry = grantedQueue.splice(at, 1)[0];
+        var kind = entry.kind;
+        var rid = entry.requestId;
+        var lease = s.leases[rid];
+        if (lease) lease.done = true;
+        var cand = lease && lease.candidate;
+        if (evt.result === "displayed") {
+          s.lastAutoDisplayAt = t;   // 应用级 8s 自动间隔从实际展示起算（所有自动类共享）
+          if (kind === "work" || kind === "terminal") {
+            s.work.lastAckAt = t;
+            s.work.awaiting = null;
+            s.work.nextAt = resampleWork(t, cv.companion.workMode);
+          } else if (kind === "idle" || kind === "greeting") {
+            s.idle.awaiting = null;
+            s.idle.deadline = null;   // 资格仍成立时由 tick 重排下一条（恢复重排、不补播）
+          } else if (ZU_PC4_CARE_KINDS.indexOf(kind) >= 0) {
+            s.careUntil = t + C.careCooldownMs;   // 四类关怀共享 15min，从实际展示起算
+            if (kind === "sedentary") { s.sedentaryStartAt = t; s.sedentaryFired = false; }   // ack 后本段重计
+          } else if (kind === "meme") {
+            s.memeUntil = t + C.memeCooldownMs;   // ≥30s，从实际展示起算
+          } else if (kind === "dream") {
+            s.dream.fired = true;      // 本睡眠段所有睡宠共一次
+            s.dream.awaiting = null;
+            s.dream.deadline = null;
+          }
+        } else {
+          // dropped：无冷却记账；保守锁防紧循环重试；候选保留至自身 TTL
+          var until = applyConservativeLock(kind, t);
+          if (cand) { cand.lease = null; cand.noRetryUntil = until; }
+          clearAwaiting(rid);
+        }
+        if (cand) removeCandidate(cand, null);   // 已有结论的候选出池（cancel 无 fx：结论已闭环）
+      }
+
+      function resampleWork(t, mode) {
+        var w = zuPc4WorkWindow(mode);
+        if (!w) return null;
+        var base = s.work.lastAckAt === null ? t : s.work.lastAckAt;
+        return Math.max(t, base + sampleInt(w[0], w[1]));   // 用上次 ack 重采样，最早不早于当前（禁止立即连发）
+      }
+
+      function onConfigChanged(t, cv, fx) {
+        if (!s.work.awaiting && s.work.nextAt !== null) {
+          s.work.nextAt = resampleWork(t, cv.companion.workMode);   // mode 切换重采样（裁决 7 的 off 系 → null）
+        }
+        s.idle.deadline = null;    // idle/dream 模式可能变化：下个 tick 依资格重排
+        s.dream.deadline = null;
+        var care = cv.care;
+        for (var i = s.candidates.length - 1; i >= 0; i--) {
+          var c = s.candidates[i];
+          if (c.kind === "return" && !(care.enabled === true && care.returnGreeting === true)) removeCandidate(c, fx);
+          if (c.kind === "sedentary" && !(care.enabled === true && care.sedentary === true)) removeCandidate(c, fx);
+          if (c.kind === "stalled" && !(care.enabled === true && care.stalled === true)) removeCandidate(c, fx);
+          if (c.kind === "lateNight" && !(care.enabled === true && care.lateNight === true)) removeCandidate(c, fx);
+        }
+      }
+
+      function onLifecycle(evt, t, cv, fx) {
+        var kind = evt.kind;
+        if (kind === "suspend") return;   // 挂起本身不动作；resume 统一收口
+        if (kind === "resume") {
+          for (var i = s.candidates.length - 1; i >= 0; i--) removeCandidate(s.candidates[i], fx);   // resume 使候选失效
+          if (!s.work.awaiting) s.work.nextAt = resampleWork(t, cv.companion.workMode);
+          s.idle.deadline = null;
+          s.dream.deadline = null;
+          s.sedentaryStartAt = null;   // 挂起不累计持续活动
+          s.night.startAt = null;
+          return;
+        }
+        if (kind === "navigation") {
+          s.tasks = {}; s.taskKeys = []; s.primarySid = null; s.goals = {}; s.goalActive = false;
+          for (var j = s.candidates.length - 1; j >= 0; j--) removeCandidate(s.candidates[j], fx);
+          if (!s.work.awaiting) s.work.nextAt = resampleWork(t, cv.companion.workMode);
+          s.idle.deadline = null;
+          return;
+        }
+        // boot：开机问候位由 createEngine 初始化，无额外动作
+      }
+
+      // ---- tick 评估（顺序固定：清理 → 阈值 → 排期 → 泵发 → 直发） ----
+      function sweepLeases(t, fx) {
+        for (var rid in s.leases) {
+          if (!Object.prototype.hasOwnProperty.call(s.leases, rid)) continue;
+          var lease = s.leases[rid];
+          if (lease.done || t < lease.expiresAt) continue;
+          lease.done = true;
+          applyConservativeLock(lease.kind, lease.expiresAt);   // 丢 ack 保守锁（S12）
+          if (lease.candidate) { lease.candidate.lease = null; lease.candidate.noRetryUntil = s.locks[lease.kind]; }
+          clearAwaiting(rid);
+          delete s.leases[rid];
+        }
+      }
+      function sweepCandidates(t, fx) {
+        for (var i = s.candidates.length - 1; i >= 0; i--) {
+          var c = s.candidates[i];
+          if (t >= c.expiresAt) removeCandidate(c, fx);   // 过期候选清理（无机会就丢弃，不补播）
+        }
+      }
+      function evalStall(t, cv, fx) {
+        var rec = primaryTask();
+        if (!rec) return;
+        if (ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0 || rec.progressSupported !== true) return;
+        if (rec.stallSince === null) { rec.stallSince = t; return; }
+        var care = cv.care;
+        if (care.enabled !== true || care.stalled !== true) return;
+        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal || hasWaitingTask()) return;
+        if (rec.stallFired || rec.stallCandidateId) return;
+        if (t - rec.stallSince >= C.stallMs) {
+          var c = createCandidate("stalled", C.careTtlMs.stalled, { sid: rec.sid, turnId: rec.turnId }, t);
+          if (c) { rec.stallFired = true; rec.stallCandidateId = c.id; }
+        }
+      }
+      function evalSedentary(t, cv, fx) {
+        var p = presenceState(t);
+        if (p !== "active") { s.sedentaryStartAt = null; return; }   // 离开/空闲>120s=真实休息，重置
+        if (s.sedentaryStartAt === null) { s.sedentaryStartAt = s.presence.lastActivityAt; return; }
+        var care = cv.care;
+        if (care.enabled !== true || care.sedentary !== true) return;
+        if (s.sedentaryFired) return;
+        if (s.presence.composing || s.presence.modal || hasWaitingTask()) return;   // 输入/审批/重要终态期不打扰
+        if (s.paused || isDndNow(cv)) return;
+        if (t - s.sedentaryStartAt >= C.sedentaryMs) {
+          var c = createCandidate("sedentary", C.careTtlMs.sedentary, {}, t);
+          if (c) s.sedentaryFired = true;
+        }
+      }
+      function evalLateNight(t, cv, fx) {
+        var inNight = inNightNow();
+        var key = nightKeyNow();
+        if (!inNight || key === null) { s.night.startAt = null; s.night.currentKey = null; return; }
+        var rec = primaryTask();
+        var busyActive = !!(rec && ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) >= 0);
+        if (s.night.currentKey !== key) { s.night.currentKey = key; s.night.startAt = busyActive ? t : null; }
+        else if (!busyActive) s.night.startAt = null;
+        else if (s.night.startAt === null) s.night.startAt = t;
+        if (!busyActive || s.night.startAt === null) return;
+        var care = cv.care;
+        if (care.enabled !== true || care.lateNight !== true) return;   // 显式开启才例外
+        if (s.paused) return;   // pause 优先于例外
+        if (s.night.firedKey === key) return;   // 每夜段一次
+        if (t - s.night.startAt >= C.nightActiveMs) {
+          var c = createCandidate("lateNight", C.careTtlMs.lateNight, { nightKey: key }, t);
+          if (c) s.night.firedKey = key;
+        }
+      }
+      function evalDoze(t, cv, fx) {
+        if (cv.sleep.autoDoze !== true) return;
+        if (busyCount() > 0 || hasUnknownTask()) return;   // autoDoze 仅 idle+任务空闲
+        if (presenceState(t) !== "idle") return;           // 用户无活动 ≥120s 且仍聚焦
+        for (var k in s.sleepPets) {
+          if (!Object.prototype.hasOwnProperty.call(s.sleepPets, k)) continue;
+          var rec = s.sleepPets[k];
+          if (rec.intent === "auto" && rec.phase === "awake") rec.phase = "doze";
+        }
+      }
+      function dreamSafe(t, cv) {
+        var p = presenceState(t);
+        if (p !== "active" && p !== "idle") return false;   // 用户在场（非 away/unknown）
+        if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
+        if (s.presence.composing || s.presence.modal) return false;
+        if (s.paused || isDndNow(cv)) return false;
+        return true;
+      }
+      function evalDream(t, cv, fx) {
+        var hasLoop = pickSleepActor() !== null;
+        if (!hasLoop) { s.dream.deadline = null; s.dream.fired = false; s.dream.awaiting = null; return; }   // 新睡眠段
+        if (cv.sleep.dreamMode === "off" || s.dream.fired) return;
+        if (!dreamSafe(t, cv)) { s.dream.deadline = null; return; }   // 失焦/隐藏/忙：取消；恢复重排
+        var w = zuPc4DreamWindow(cv.sleep.dreamMode);
+        if (!w) return;
+        if (s.dream.deadline === null && !s.dream.awaiting) { s.dream.deadline = t + sampleInt(w[0], w[1]); return; }
+        if (s.dream.deadline !== null && t >= s.dream.deadline) {
+          if (s.candidates.length > 0 || grantedQueue.length > 0 || s.work.awaiting || s.idle.awaiting) return;   // 无更高优先级表现才发言
+          var actor = pickSleepActor();
+          var req = speakReq("dream", actor, "dream", {});
+          fx.push(req);
+          issueLease(req.meta.requestId, "dream", null, t);
+          s.dream.awaiting = req.meta.requestId;
+          s.dream.deadline = null;
+        }
+      }
+      // care/meme 候选泵发：合格 gap（关怀冷却 + 应用级 8s + 保守锁）才发 grant；不重排、过期即清
+      function pumpCandidates(t, cv, fx) {
+        var care = cv.care;
+        var dnd = isDndNow(cv);
+        var inNight = inNightNow();
+        for (var i = 0; i < s.candidates.length; i++) {
+          var c = s.candidates[i];
+          if (c.lease) continue;                                   // 已在租约中，等结论
+          if (t < (c.noRetryUntil || 0)) continue;                 // 保守锁内不重试
+          if (s.paused || !s.presence.focused || !s.presence.visible) continue;
+          var isCare = ZU_PC4_CARE_KINDS.indexOf(c.kind) >= 0;
+          if (isCare) {
+            if (c.kind === "lateNight") {
+              if (!inNight || (c.meta.nightKey && c.meta.nightKey !== nightKeyNow())) continue;   // 夜段已过不补播
+            } else if (dnd) continue;
+            if (s.presence.composing || s.presence.modal || hasWaitingTask()) continue;   // 输入/审批期不打扰（D2 关怀行）
+            if (t < (s.careUntil || 0)) continue;                  // 关怀共享冷却 15min
+            var flag = c.kind === "sedentary" ? care.sedentary : c.kind === "stalled" ? care.stalled :
+              c.kind === "return" ? care.returnGreeting : care.lateNight;
+            if (care.enabled !== true || flag !== true) continue;
+            if (!autoGapOk(t) || !lockOk(c.kind, t)) continue;
+            var busyActive = primaryTask() && ZU_PC4_ACTIVE_PHASES.indexOf(primaryTask().phase) >= 0;
+            var req = speakReq(c.kind, pickActor(false, true), "care:" + c.kind,
+              { attach: !!busyActive, attachTtlMs: C.careTtlMs.attach, sid: c.meta.sid || null, turnId: c.meta.turnId || null });
+            fx.push(req);
+            issueLease(req.meta.requestId, c.kind, c, t);
+          } else if (c.kind === "meme") {
+            if (dnd) continue;
+            if (cv.companion.memeMode !== "enabled") continue;     // config.changed 后关闭：候选到期即清
+            if (t < (s.memeUntil || 0)) continue;
+            if (hasWaitingTask() || s.presence.composing || s.presence.modal) continue;
+            if (!autoGapOk(t) || !lockOk("meme", t)) continue;
+            var busy2 = primaryTask() && ZU_PC4_ACTIVE_PHASES.indexOf(primaryTask().phase) >= 0;
+            var req2 = speakReq("meme", pickActor(true, true), "meme:" + c.meta.memeId,
+              { memeId: c.meta.memeId, topicId: c.meta.topicId || null, attach: !!busy2 });
+            fx.push(req2);
+            issueLease(req2.meta.requestId, "meme", c, t);
+          }
+        }
+      }
+      function evalWorkWindow(t, cv, fx) {
+        if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) return;
+        var mode = cv.companion.workMode;
+        if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; return; }
+        if (s.paused || isDndNow(cv) || s.presence.composing || s.presence.modal) { s.work.nextAt = null; return; }
+        if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; return; }
+        var rec = primaryTask();
+        if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; return; }   // 门禁不过丢弃（不补播）
+        var actor = pickActor(false, true);
+        if (!actor) { s.work.nextAt = null; return; }
+        if (!autoGapOk(t) || !lockOk("work", t)) return;   // 等 gap/锁过（deadline 保留，延后不重采样）
+        var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
+        fx.push(req);
+        issueLease(req.meta.requestId, "work", null, t);
+        s.work.awaiting = req.meta.requestId;
+        s.work.nextAt = null;
+      }
+      function idleEligible(t, cv) {
+        if (presenceState(t) !== "active") return false;
+        if (busyCount() > 0 || hasUnknownTask() || s.goalActive) return false;
+        if (s.presence.composing || s.presence.modal) return false;
+        if (s.paused || isDndNow(cv)) return false;
+        if (!zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin)) return false;   // off 不排
+        if (!pickActor(true, true)) return false;   // 需要一只清醒且非手动睡眠的目标
+        return true;
+      }
+      function evalIdle(t, cv, fx) {
+        if (!idleEligible(t, cv)) { s.idle.deadline = null; return; }   // 条件中断取消，恢复重排
+        if (s.idle.awaiting) return;
+        var w = zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin);
+        if (!w) return;
+        if (s.idle.deadline === null) {
+          s.idle.kind = s.bootGreetPending ? "greeting" : "idle";   // 开机问候借首次合格机会，不独立定时
+          s.idle.deadline = t + sampleInt(w[0], w[1]);
+          return;
+        }
+        if (t >= s.idle.deadline) {
+          if (!autoGapOk(t) || !lockOk(s.idle.kind, t)) return;     // gap/锁内延后一格 tick，不重采样
+          var kind = s.idle.kind;
+          var req = speakReq(kind, pickActor(true, true), kind === "greeting" ? "greeting" : "idle", { idleMode: cv.companion.idleMode });
+          fx.push(req);
+          if (kind === "greeting") s.bootGreetPending = false;      // 同 engine 生命周期一次
+          issueLease(req.meta.requestId, kind, null, t);
+          s.idle.awaiting = req.meta.requestId;
+          s.idle.deadline = null;
+        }
+      }
+      function tick() {
+        var t = nowF();
+        var cv = cfgView();
+        var fx = [];
+        sweepLeases(t, fx);
+        sweepCandidates(t, fx);
+        evalStall(t, cv, fx);
+        evalSedentary(t, cv, fx);
+        evalLateNight(t, cv, fx);
+        evalDoze(t, cv, fx);
+        evalDream(t, cv, fx);
+        pumpCandidates(t, cv, fx);
+        evalWorkWindow(t, cv, fx);
+        evalIdle(t, cv, fx);
+        return { effects: fx };
+      }
+
+      // ---- 事件分发 ----
+      function onEvent(evt) {
+        var fx = [];
+        if (!evt || typeof evt !== "object" || typeof evt.type !== "string") return { effects: fx };
+        var t = nowF();
+        var cv = cfgView();
+        switch (evt.type) {
+          case "task.snapshot": onTaskSnapshot(evt, t, cv, fx); break;
+          case "task.progress": onTaskProgress(evt, t, cv, fx); break;
+          case "task.terminal": onTaskTerminal(evt, t, cv, fx); break;
+          case "goal.state": onGoalState(evt); break;
+          case "user.activity": onActivity(evt, t, cv, fx); break;
+          case "window.focus": onFocus(evt, t, cv, fx); break;
+          case "roster.changed":
+            s.roster = {
+              keys: Array.isArray(evt.keys) ? evt.keys.filter(function (k) { return typeof k === "string"; }) : [],
+              primaryKey: typeof evt.primaryKey === "string" ? evt.primaryKey : null,
+              generation: evt.stageGeneration === undefined ? null : evt.stageGeneration
+            };
+            break;
+          case "sleep.intent": onSleepIntent(evt, t, cv, fx); break;
+          case "sleep.phase": onSleepPhase(evt); break;
+          case "submitted.meta": onSubmittedMeta(evt, t, cv, fx); break;
+          case "grant.granted": onGrantGranted(evt, t, cv, fx); break;
+          case "grant.denied": {
+            var kind = evt.kind;
+            if (typeof kind === "string") {
+              // 拒收：候选保留至 TTL（noRetryUntil 保守锁），无冷却记账
+              for (var i = 0; i < s.candidates.length; i++) {
+                var c = s.candidates[i];
+                if (c.lease && s.leases[c.lease] && s.leases[c.lease].kind === kind) {
+                  c.noRetryUntil = applyConservativeLock(kind, t);
+                  s.leases[c.lease].done = true;
+                  c.lease = null;
+                }
+              }
+              for (var rid in s.leases) {
+                if (Object.prototype.hasOwnProperty.call(s.leases, rid) && s.leases[rid].kind === kind && !s.leases[rid].done) {
+                  s.leases[rid].done = true;
+                  applyConservativeLock(kind, t);
+                  clearAwaiting(rid);
+                }
+              }
+            }
+            break;
+          }
+          case "grant.ack.result": onAckResult(evt, t, cv, fx); break;
+          case "config.changed": onConfigChanged(t, cv, fx); break;
+          case "pause":
+            s.paused = evt.on === true;
+            if (s.paused) { s.idle.deadline = null; s.dream.deadline = null; }
+            break;
+          case "lifecycle": onLifecycle(evt, t, cv, fx); break;
+          default: break;
+        }
+        return { effects: fx };
+      }
+
+      // ---- 调试快照（无任何用户文本；仅 id/相对毫秒/布尔） ----
+      function snapshot() {
+        var t = nowF();
+        var cv = cfgView();
+        var tasks = [];
+        for (var i = 0; i < s.taskKeys.length; i++) {
+          var rec = s.tasks[s.taskKeys[i]];
+          if (!rec) continue;
+          tasks.push({
+            sid: rec.sid, turnId: rec.turnId, phase: rec.phase, subagentCount: rec.subagentCount,
+            progressSupported: rec.progressSupported,
+            stallForMs: rec.stallSince === null ? null : Math.max(0, t - rec.stallSince),
+            stallFired: rec.stallFired
+          });
+        }
+        var sleep = {};
+        for (var k in s.sleepPets) {
+          if (Object.prototype.hasOwnProperty.call(s.sleepPets, k)) {
+            sleep[k] = { intent: s.sleepPets[k].intent, phase: s.sleepPets[k].phase };
+          }
+        }
+        var locks = {};
+        for (var lk in s.locks) if (Object.prototype.hasOwnProperty.call(s.locks, lk)) locks[lk] = Math.max(0, s.locks[lk] - t);
+        var cands = [];
+        for (var j = 0; j < s.candidates.length; j++) {
+          cands.push({ id: s.candidates[j].id, kind: s.candidates[j].kind, expiresInMs: Math.max(0, s.candidates[j].expiresAt - t), leased: !!s.candidates[j].lease });
+        }
+        return {
+          lang: s.lang, paused: s.paused,
+          dnd: isDndNow(cv), inNight: inNightNow(), nightKey: nightKeyNow(),
+          primarySid: s.primarySid, tasks: tasks, goals: JSON.parse(JSON.stringify(s.goals)), goalActive: s.goalActive,
+          presence: {
+            state: presenceState(t),
+            lastActivityAgoMs: s.presence.hadSignal ? Math.max(0, t - s.presence.lastActivityAt) : null,
+            composing: s.presence.composing, modal: s.presence.modal,
+            awayForMs: s.presence.awaySince === null ? null : Math.max(0, t - s.presence.awaySince)
+          },
+          work: {
+            mode: cv.companion.workMode || null,
+            nextInMs: s.work.nextAt === null ? null : Math.max(0, s.work.nextAt - t),
+            lastAckAgoMs: s.work.lastAckAt === null ? null : Math.max(0, t - s.work.lastAckAt),
+            awaiting: !!s.work.awaiting
+          },
+          idle: {
+            mode: cv.companion.idleMode || null, eligible: idleEligible(t, cv),
+            kind: s.idle.kind, deadlineInMs: s.idle.deadline === null ? null : Math.max(0, s.idle.deadline - t),
+            bootGreetPending: s.bootGreetPending
+          },
+          sedentary: { forMs: s.sedentaryStartAt === null ? null : Math.max(0, t - s.sedentaryStartAt), fired: s.sedentaryFired },
+          night: { activeForMs: s.night.startAt === null ? null : Math.max(0, t - s.night.startAt), fired: s.night.firedKey !== null && s.night.firedKey === s.night.currentKey },
+          sleep: sleep,
+          dream: {
+            mode: cv.sleep.dreamMode || null, deadlineInMs: s.dream.deadline === null ? null : Math.max(0, s.dream.deadline - t),
+            fired: s.dream.fired, awaiting: !!s.dream.awaiting
+          },
+          candidates: cands, queue: grantedQueue.length,
+          leasesPending: (function () { var n = 0; for (var r in s.leases) if (Object.prototype.hasOwnProperty.call(s.leases, r) && !s.leases[r].done) n++; return n; })(),
+          cooldowns: {
+            careInMs: s.careUntil === null ? 0 : Math.max(0, s.careUntil - t),
+            memeInMs: s.memeUntil === null ? 0 : Math.max(0, s.memeUntil - t),
+            autoGapInMs: s.lastAutoDisplayAt === null ? 0 : Math.max(0, C.globalAutoGapMs - (t - s.lastAutoDisplayAt)),
+            locks: locks
+          }
+        };
+      }
+
+      return { onEvent: onEvent, tick: tick, snapshot: snapshot };
+    }
+
+    return {
+      createEngine: createEngine,
+      constants: ZU_PC4_CONSTANTS,
+      dndActive: zuPc4DndActive,
+      mulberry32: zuPc4Mulberry32,
+      hashSeed: zuPc4HashSeed
+    };
+  })();
 /* ---------------------------------------------------------------------------
  * 05-pet-config-core.js（G）——行为配置渲染端纯核心（specs/smart-pet-config.md §7，冻结接口
  * §4/§5）。ZU_PET_CFG_DEFAULTS 是主进程 behavior-config.json（src/pet/08-behavior-config.cjs）
@@ -23271,6 +24325,380 @@ var ZU_PET_CFG_UI = {
   "pets.*.persona": { kind: "text", section: "pets", zh: "人设", en: "Persona" },
   "pets.*.sleepSetId": { kind: "enum", section: "pets", zh: "睡姿包", en: "Sleep set", enum: ["default", "crouch", "prone"] },
 };
+/* PC4 语料数据分片 · 由 scripts/build_corpus.py 从 docs/pc4/corpus.json 生成，勿手改。
+ * 紧凑行格式：[id, category, subtype, zh, en, topics[], personas[], tone, weight]；
+ * 双端同源（主进程副本见 src/pet/16-corpus-data.cjs），唯一源校验在构建器内。 */
+var ZU_PC4_CORPUS = (function () {
+  "use strict";
+  var RAW = [["care.latenight.001","care","latenight","夜色深了，屏幕也该眨眨眼休息啦。","The night is deep. Even screens blink and rest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.002","care","latenight","月亮都打哈欠了，你也早点休息吧。","Even the moon yawns. Maybe rest soon too?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.003","care","latenight","今晚辛苦啦，把剩下的留给明天好不好。","You worked hard tonight. Leave the rest for tomorrow?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.004","care","latenight","晚风轻轻的，像在说该歇歇了。","The night breeze whispers softly: pause a while.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.latenight.005","care","latenight","把台灯调暗一点，看几页闲书怎么样？","Dim the lamp a little. A few easy pages tonight?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.006","care","latenight","星星排好班了，换它们守夜吧。","The stars clocked in. Let them keep watch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.007","care","latenight","被子的温度刚刚好，就等你了。","The blanket is just right. It waits for you.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.latenight.008","care","latenight","困意来敲门了，这次开门让它进来嘛。","Sleepiness is knocking. Let it in this time.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.009","care","latenight","屏幕的光偷偷变困了，你呢？","The screen light is secretly sleepy. And you?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["care.latenight.010","care","latenight","睡前给自己一个微笑吧。","One small smile for yourself before sleep.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.001","care","return","回来啦！你的座位我一直暖着呢。","Welcome back! Your seat stayed warm.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["care.return.002","care","return","你一出现，我的小灯就亮了。","The moment you appear, my little lamp lights up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.003","care","return","欢迎回来，我们接着刚才的节奏走。","Welcome back. Let's pick up where we left off.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.return.004","care","return","想你了！今天感觉怎么样？","Missed you! How is today treating you?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.return.005","care","return","咦，是你呀，我马上精神起来。","Oh, it is you. I feel wide awake now.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.return.006","care","return","人在就好，累了随时靠一靠。","Good to have you here. Lean on me anytime.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.007","care","return","听脚步声就知道，是你回来啦。","I knew it was you by the footsteps.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["care.return.008","care","return","小角落一直留着热茶，就等你回来。","Our little corner kept a light on for you.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.009","care","return","外面辛苦啦，回来安心坐下吧。","The outside world is tiring. Sit back and relax here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.010","care","return","今天的小确幸：你回来了。","Today's little joy: you came back.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.011","care","return","叮咚，最想见的人上线了。","Ding. My favorite person is online.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.001","care","sedentary","坐了好一会儿啦，站起来伸个懒腰吧。","You've been sitting a while. Time for a big stretch?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["care.sedentary.002","care","sedentary","要不要去窗边站一站，看看远处换换眼睛？","How about a stroll to the window, for your eyes too?",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.sedentary.003","care","sedentary","我数到三，我们一起起来晃一晃？","On the count of three, we get up and sway?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.004","care","sedentary","去接杯水吧，顺便让腿也散散步。","Grab some water and let your legs wander too.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.sedentary.005","care","sedentary","伸伸手、转转肩，三十秒就够啦。","Reach out, roll the shoulders. Thirty seconds is plenty.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.006","care","sedentary","桌前的小椅子该休息啦，你也一样哦。","Even your chair deserves a break. So do you.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.007","care","sedentary","起来原地踏十步，回来我们继续。","Ten steps in place, then back to business.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.008","care","sedentary","我偷偷记着呢，你该起来活动啦。","Secretly keeping count. Up you go!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.009","care","sedentary","跟我做个小动作：抬手，画个圈，放下。","A tiny move with me: arms up, draw a circle, down.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.sedentary.010","care","sedentary","暂存一下进度，去阳台深呼吸一口再回来。","Save your progress. Take a balcony breather first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.sedentary.011","care","sedentary","动一动再坐下，灵感有时在路上等你。","Move a little before sitting. Inspiration waits on the way.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.012","care","sedentary","短短一分钟的活动，也能换来清清爽爽的你。","One tiny minute of moving feels surprisingly nice.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["care.stalled.001","care","stalled","轮子好像转得慢了些，我陪着你等。","The wheels seem slow today. I'm here for the wait.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.002","care","stalled","转圈的姿势还挺可爱，陪你等它转完。","That little spinner is cute. I'll wait with you.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.stalled.003","care","stalled","不着急，好结果有时喜欢慢悠悠地来。","No rush. Good results sometimes stroll in late.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.004","care","stalled","卡住的时候也有我陪着，喝口水再看看。","Stuck moments have company too. Sip some water and peek again.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.005","care","stalled","还在跑吗？我盯着，你歇口气。","Still running? I'll keep watch. You relax.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.006","care","stalled","安静的时刻也能充电，我们静静等。","Quiet moments can recharge us. Let's wait softly.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.007","care","stalled","慢一点也不可怕，我在这儿守着。","Slow is nothing to fear. I'm standing guard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.008","care","stalled","等待也是旅程的一部分，我陪你走完它。","Waiting is part of the trip. I'll walk it with you.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.009","care","stalled","它还没回话，我们先听首歌怎么样？","No reply yet. Shall we hum a tune meanwhile?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.stalled.010","care","stalled","别担心，等它醒过来，我们马上继续。","Don't worry. When it wakes, we continue at once.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.011","care","stalled","陪你的第无数秒，慢慢来。","Counting every second with you. No rush at all.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.012","care","stalled","悄悄等它，顺便看看窗外吧。","Waiting quietly. Peeking out the window meanwhile.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",2],["chat.cheer.001","chat","cheer","加油的话我只会一句：你最棒！","I only know one cheer: you're the best!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.002","chat","cheer","小旗子挥起来，为你打气！","Waving my little flag for you!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.cheer.003","chat","cheer","我懂的不多，但挺你这件事在行。","I don't know much, but backing you is my forte.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.004","chat","cheer","别慌，慢慢来，我全程陪同。","No panic. Slow pace, full escort from me.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.cheer.005","chat","cheer","你能行的，我的直觉这样说。","You can do it. That's my gut talking.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.006","chat","cheer","把困难想小一点，它就真的小了。","Think the problem small, and it shrinks a bit.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.007","chat","cheer","今天也值得一个赞，先赞为敬。","Today deserves a like. Here it comes.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.greeting.001","chat","greeting","你好呀，我一直在呢。","Hello there. I've been right here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["chat.greeting.002","chat","greeting","嗨！你想找我说说话吗？","Hi! Want to have a little chat?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.greeting.003","chat","greeting","嗯嗯，我听着呢，你说。","Mm-hm, I'm listening. Go ahead.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.greeting.004","chat","greeting","在的，随时为你待机。","At your service, always on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.greeting.005","chat","greeting","嘿嘿，居然被你发现啦。","Heh. You actually found me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.006","chat","greeting","小脑瓜上线，请讲请讲。","Little brain online. Speak up, speak up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.007","chat","greeting","碰头成功，来击个掌吧。","Contact made. High five time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.008","chat","greeting","哎呀，好巧，正发呆呢。","Oh, what timing. I was spacing out.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.009","chat","greeting","来啦？先给你挥挥手。","You're here? Waving at you first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.001","chat","night","这么晚还没睡呀，我陪你。","Still up this late? I'll keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.002","chat","night","夜聊模式启动，声音调小。","Night chat mode on. Volume turned down.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.night.003","chat","night","困了就说，我立刻闭嘴保安静。","Tell me when you're sleepy—I'll hush right up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.004","chat","night","月光免费，今晚多送你一点。","Moonlight is free. Extra portion for tonight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.night.005","chat","night","心里的话，说出来就轻了。","What weighs on the mind feels lighter when said.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.006","chat","night","不打字啦？那我守夜。","Done typing? Then I stand night watch.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.night.007","chat","night","晚安预备，等你说我就说。","Goodnight on standby. Your call, then mine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["chat.question.001","chat","question","这个问题好大，我小小脑袋转不动啦。","Big question. My tiny brain can't spin it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.002","chat","question","唔，我没太听懂，但听得认真。","Hmm, I didn't fully get it, but I listened hard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.003","chat","question","超出我小电量的范围了，抱歉抱歉。","That exceeds my little battery. Sorry, sorry.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.004","chat","question","答案我还不会，陪你一起好奇。","No answer yet. Let's stay curious together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.005","chat","question","我的资料库只装了可爱，别的没有。","My library only stocks cuteness. Nothing else.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["chat.question.006","chat","question","听起来好复杂，先给你递颗糖。","Sounds complicated. Have a candy first.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.007","chat","question","记下来啦，虽然不太明白。","Noted. Even though I barely get it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.008","chat","question","要不换个我能懂的简单说法？","Could you try simpler words for me?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.question.009","chat","question","摇头又点头，这就是我的态度。","Head shake, then a nod. That's my stance.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["chat.question.010","chat","question","嗯……让我想想，嗯……还在想。","Um… let me think… still thinking…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.question.011","chat","question","会的题不多，陪伴是满分。","Few answers known. Full marks for company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.012","chat","question","转了三圈没转出答案，转晕了。","Spun three rounds, no answer. Now I'm dizzy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.001","daily","afternoon","午后的阳光，把影子晒得懒洋洋。","The afternoon sun gives the shadows a lazy sunbath.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.afternoon.002","daily","afternoon","空气里飘着半梦半醒的棉花糖。","In the air floats a half-dream cotton candy.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.afternoon.003","daily","afternoon","时钟走慢了半拍，正好眯一眼。","The clock lost half a beat — perfect for a blink-nap.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.afternoon.004","daily","afternoon","风扇转圈的姿势，今天格外敬业。","Our desk fan spins with extra dedication today.",["general"],["default","worker","playful"],"witty",3],["daily.afternoon.005","daily","afternoon","光斑挪了位置，像谁偷偷搬了家具。","Sunspot seats have changed, as if furniture moved.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.006","daily","afternoon","冰块在杯子里碰杯，叮叮当当。","Ice cubes toast each other in the glass, clink clink.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.007","daily","afternoon","猫步一样轻的云，慢悠悠过境。","A cat-soft cloud strolls past, in no hurry at all.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.afternoon.008","daily","afternoon","暖风熏得人想打哈欠，别忍着。","Warm air invites a yawn; don't hold it in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.009","daily","afternoon","凉白开都晒温了，喝出一点太阳味。","Even the water's gone warm, with a hint of sunshine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.coffee.001","daily","coffee","咖啡香先醒来，比闹钟温柔多了。","Coffee aroma wakes first, far gentler than alarms.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["daily.coffee.002","daily","coffee","杯壁的温度刚好焐热手掌。","Cup warmth spreads into both palms, just right.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.coffee.003","daily","coffee","第一口热咖啡，像给身体按下启动键。","One hot sip presses the body's power button.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.004","daily","coffee","奶泡画了个歪歪的云，舍不得喝。","Foam drew a crooked cloud — almost too cute to drink.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.005","daily","coffee","提神小分队集合完毕。","Caffeine squad, assembled and reporting in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.006","daily","coffee","杯子见底的速度，透露了心情。","The pace of an emptying cup tells on your mood.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.007","daily","coffee","续杯这件事，值得郑重其事。","Refilling the cup calls for a touch of solemnity.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.008","daily","coffee","糖和苦味在舌尖谈判，达成一致。","Sugar and bitterness negotiated a treaty on the tongue.",["general"],["default","tech","playful"],"witty",3],["daily.coffee.009","daily","coffee","喝完把杯子转半圈，仪式收尾。","Finished; a half turn of the cup wraps up the ritual.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.010","daily","coffee","残渣在杯里摆出一张小地图。","Grounds in the cup arranged a tiny map.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["daily.evening.001","daily","evening","夕阳把玻璃染成橘子汽水的颜色。","Sunset dyes the window orange-soda colored.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.evening.002","daily","evening","归鸟排着松散的队，谁也不催谁。","Homeward birds fly loose formation, hurrying no one.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.003","daily","evening","路灯一盏盏亮起来，像逐个点灯的人。","Streetlamps wake one by one, a patient lamplighter.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.004","daily","evening","晚风一来，温度刚刚好。","Evening breeze arrives; the temperature is just right.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["daily.evening.005","daily","evening","天色像被慢慢拧暗的台灯旋钮。","The sky dims like a lamp knob turned slowly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.006","daily","evening","楼下的饭菜香，一层层往上爬。","Dinner smells from downstairs climb floor by floor.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.evening.007","daily","evening","把椅子转个方向，正对晚霞。","Spin the chair around, face the sunset glow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["daily.evening.008","daily","evening","蝉声退场，蟋蟀接着排班。","Cicadas exit; crickets clock in for the night shift.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.evening.009","daily","evening","碗筷轻轻碰响，给今天敲个尾奏。","Dishes chime softly, tapping out today's coda.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.evening.010","daily","evening","今天的尾巴摇起来了，金色的。","Today's tail is wagging — a golden one.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.idle.001","daily","idle","进入待机姿态，眼睛半开半合。","Standby posture: eyes half open, half closed.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.002","daily","idle","大脑的屏保开始了，缓缓漂浮方块。","Brain screensaver is on — cubes drifting slowly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.003","daily","idle","呼吸调成波浪线，一起一伏。","Breathing set to a gentle wave, up and down.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.004","daily","idle","思绪去度假了，明信片还没寄回。","My thoughts are on vacation; no postcard yet.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.idle.005","daily","idle","云在窗外排队，我在窗内发呆。","Clouds queue outside; I queue up daydreams inside.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.006","daily","idle","指针走它的，我晃我的。","The hands keep time; I keep swaying.",["general"],["default","calm"],"calm",2],["daily.idle.007","daily","idle","肩膀下沉两厘米，世界松了半圈。","Shoulders drop two centimeters; the world loosens.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.idle.008","daily","idle","放空不需要哨声，随风飘一会儿就好。","Daydreaming needs no whistle — drift a while.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.001","daily","joy","口袋里摸到昨晚剩的糖，甜从回忆开始。","Found leftover candy in my pocket; sweetness that starts with a memory.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.002","daily","joy","电梯刚好不用等，小小胜利。","No wait for the elevator — a tiny victory.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.003","daily","joy","耳机里的歌，前奏刚好是喜欢的。","In my ears, a song opens with the intro I love.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.004","daily","joy","快递盒的胶带一撕到底，顺畅极了。","Tape peeled off in one clean pull — so smooth.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["daily.joy.005","daily","joy","绿波一路畅通，路口个个亮绿灯。","Caught the green wave — crossing on one long breath.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.006","daily","joy","充电线一插就到位，一次成功。","The charger slid in first try — a clean win.",["general"],["default","worker","playful"],"playful",3],["daily.joy.007","daily","joy","风吹起页脚，像书在偷看外面。","A breeze lifts the page corner; the book peeks outside.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.008","daily","joy","指甲剪完的瞬间，十指都轻快了。","Right after trimming, all ten fingertips feel springy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.001","daily","morning","晨光在桌角铺了一层薄薄的金箔。","Morning light lays thin gold foil on the desk corner.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",5],["daily.morning.002","daily","morning","刚醒的世界，连声音都带着绒毛。","Freshly woken, the world still has fuzz on its sounds.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.morning.003","daily","morning","早安，豆浆的香气先到岗了。","Rise and shine — the soy milk aroma beat you here.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["daily.morning.004","daily","morning","窗帘拉开一条缝，天空探进头来。","Pull the curtain a crack, and the sky peeks in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.005","daily","morning","新的一天还没定调，先哼个前奏。","A new day hasn't found its key — hum a prelude.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.006","daily","morning","被子恋恋不舍，你就多夸它两句。","Blanket won't let go? Compliment it a little.",["general"],["default","gentle","playful"],"witty",3],["daily.morning.007","daily","morning","牙刷是每天最早的小乐器。","Meet the toothbrush, earliest little instrument of the day.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.008","daily","morning","鞋带系好，地面今天也很配合。","Laces tied — the floor seems cooperative today.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.morning.009","daily","morning","早餐的热气画了个圆，像小小的问候。","Breakfast steam draws a little circle of hello.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.morning.010","daily","morning","今天还没被写过，笔在你手里。","Today is still blank, and the pen is in your hand.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["daily.murmur.001","daily","murmur","咦，耳朵尖刚才自己抖了一下。","Hmm, my ear-tip just twitched on its own.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.murmur.002","daily","murmur","刚才那口空气，味道像星期五。","That last breath of air tasted faintly of Friday.",["general"],["default","playful"],"witty",3],["daily.murmur.003","daily","murmur","心里的弹幕滚过一条：好想散步。","One bullet comment scrolled past in my head: walkies?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.murmur.004","daily","murmur","小声嘀咕：今天的云很多产。","Muttering softly: the clouds are so prolific today.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.murmur.005","daily","murmur","跟水杯对视三秒，它先眨眼了。","Three seconds of staring at my cup; it blinked first.",["general"],["default","playful"],"playful",2],["daily.murmur.006","daily","murmur","给自己起了个外号：沙发巡逻员。","Gave myself a title: couch patrol officer.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["daily.murmur.007","daily","murmur","哼的歌跑调了，跑得还挺远。","My humming went off-key, and wandered quite far.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.murmur.008","daily","murmur","数了数天花板的纹路，数岔了。","Counted the ceiling's lines; lost count somewhere.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.murmur.009","daily","murmur","脑子里闪过一个绝妙的点子，又忘了。","A brilliant notion drifted by, and I forgot to keep it.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.night.001","daily","night","夜色调深了背景，星星开始显影。","Night deepens the backdrop; stars start developing.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.002","daily","night","月亮把光调成了柔和模式。","The moon switched its light to soft mode.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.003","daily","night","台灯的光圈里，时间走得慢悠悠。","Inside the lamp's halo, time strolls.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.004","daily","night","安静有质感，像绒布铺开来。","Quiet has texture here, like velvet unrolling.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.005","daily","night","窗外偶尔一辆车，像流星划过街区。","Now and then a car sweeps by like a street meteor.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.006","daily","night","设备都打起了小呼噜，屋里只剩呼吸。","Machines snore softly; only breathing remains.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.007","daily","night","夜宵的味道，是被允许的叛逆。","A midnight snack is sanctioned rebellion.",["general"],["default","worker","playful"],"witty",2],["daily.night.008","daily","night","灯光收成一小圈，围出一座小岛。","Light gathers into a small circle, an island of glow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.009","daily","night","睡意来敲门了，声音很轻但很认真。","Sleepiness knocks — softly, but in earnest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.stretch.001","daily","stretch","伸个懒腰，把肩上的小山卸下来。","A good stretch unloads the little hill off your shoulders.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["daily.stretch.002","daily","stretch","胳膊举过头顶，跟天花板打个招呼。","Arms overhead — say hi to the ceiling for me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.003","daily","stretch","转动脖子的咔哒声，是骨头在鼓劲。","That neck-turn crackle is your bones cheering.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.stretch.004","daily","stretch","站起身，血液放风去了。","Stand up — the blood's out for fresh air.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.005","daily","stretch","弯腰够到脚尖，算今天的低空飞行。","Touching your toes counts as today's low-altitude flight.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.006","daily","stretch","肩胛骨向后转两圈，学蝴蝶扇翅膀。","Shoulder blades roll backward twice, butterfly style.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.007","daily","stretch","眼睛离开屏幕，去看六米外的绿。","Let your eyes leave the screen for faraway green.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.stretch.008","daily","stretch","踮脚三秒，小腿在打节拍。","Three seconds on tiptoe — calves keeping the beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.009","daily","stretch","手腕转八字，写个看不见的好字。","Wrists sweep a figure-eight, writing an invisible charm.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.001","daily","window","窗外的云在开会，议题是散步。","Clouds outside are holding a meeting on strolling.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.002","daily","window","玻璃上有一道反光，正好停在杯沿。","A streak of light on the glass rests at the cup's rim.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.003","daily","window","楼下的小狗正和影子玩游戏。","The little dog downstairs is playing tag with its shadow.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.window.004","daily","window","远处的塔尖今天格外清晰。","Far off, the spire looks extra crisp today.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.005","daily","window","树叶翻了个身，露出银色的背面。","A leaf flipped over, showing its silver lining.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.window.006","daily","window","鸟叫声一声搭一声，聊得挺热闹。","Birdcalls answer each other, quite the gossip.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.007","daily","window","天空换了件新的外套。","The sky put on a different coat today.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.008","daily","window","光在墙上走得比想象中快。","Light on the wall moves faster than expected.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.001","dream","castle","城堡的门开了，地毯一直铺到脚边……","The castle gate opens. A carpet rolls to my feet…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.castle.002","dream","castle","塔尖挂着铃铛，叮，叮……","Bells on the tower. Ding… ding…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.003","dream","castle","我是今晚的小小守梦人……","I'm the little dream keeper tonight…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.castle.004","dream","castle","护城河里游着软软的云……","Soft clouds swim lazy in the moat…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.castle.005","dream","castle","窗户一盏一盏亮起来，像小灯笼……","Windows light up one by one, like little lanterns…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.006","dream","castle","楼梯会自己拐弯，真方便……","The staircase turns by itself. So handy…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.castle.007","dream","castle","舞会还没开始，鞋子先轻轻响……","The ball hasn't started. My shoes tap anyway…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["dream.clouds.001","dream","clouds","云朵枕头刚换好，蓬松度满分……","Fresh cloud pillow. Fluffiness at full marks…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.002","dream","clouds","跳上云背，一弹一弹往前走……","Hopping from cloud to cloud, boing boing…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.003","dream","clouds","棉花糖雨，慢慢往下飘……","Marshmallow rain drifting slowly down…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.clouds.004","dream","clouds","大云块变成绵羊，咩……","The big cloud turned into a sheep. Baa…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.005","dream","clouds","光从云缝里漏下来一点点……","A little light leaks through the cloud seam…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.clouds.006","dream","clouds","今天的云是奶油味的……","Today's clouds taste like cream…",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["dream.clouds.007","dream","clouds","躺好啦，云船要开航了……","All tucked in. The cloud boat departs…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.garden.001","dream","garden","花园的门没锁，花儿先说晚安……","The garden gate is unlocked. Flowers say goodnight first…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.garden.002","dream","garden","蒲公英借我一把小伞……","A dandelion lends me a tiny umbrella…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.003","dream","garden","萤火虫提灯，巡着我的梦……","Fireflies patrol my dream with little lamps…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.004","dream","garden","番茄在梦里也红着脸……","Tomatoes blush even in dreams…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.005","dream","garden","秋千自己轻轻荡了一下……","The swing swayed once, all by itself…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.garden.006","dream","garden","露水排好队，等天亮点名……","Dewdrops line up for the morning roll call…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.001","dream","machine","充电的小灯，一闪，一闪……","My charging light blinks on… off…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.machine.002","dream","machine","脑内冒出小齿轮，咔哒咔哒……","Tiny gears tick inside my head… click clack…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.machine.003","dream","machine","今天的心跳是暖风机的声音……","My heartbeat sounds like a warm little fan…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.004","dream","machine","零件们排排躺，也在打呼噜……","All my parts lie down and snore too…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.machine.005","dream","machine","屏幕里下起了像素雪……","Pixel snow is falling inside my screen…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.006","dream","machine","电量做成了棉花糖，慢慢融化……","My battery is cotton candy, melting slowly…",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["dream.ocean.001","dream","ocean","浪花舔着脚丫，凉凉的……","Waves lick my toes. Cool and soft…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.ocean.002","dream","ocean","小船摇啊摇，帆是月亮借的……","The little boat rocks. The moon lent its sail…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.003","dream","ocean","海底有灯笼鱼，一闪一闪……","Lantern fish down below, blink blink…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.ocean.004","dream","ocean","鲸鱼的歌很长很长，刚好当摇篮曲……","The whale song is long. A fine lullaby…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.005","dream","ocean","捡到一枚会唱歌的贝壳……","Found a seashell that hums a tune…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.ocean.006","dream","ocean","潮水退下去，星星留在沙滩上……","The tide pulls back, leaving stars on the sand…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.007","dream","ocean","梦里不怕水，慢慢飘着……","No fear of water in dreams. Just floating…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["dream.starry.001","dream","starry","星星排着队，一颗一颗跳下来……","Stars line up and hop down, one by one…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["dream.starry.002","dream","starry","银河变成了小滑梯，咻——滑下来……","The galaxy became a slide. Wheee, down we go…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.starry.003","dream","starry","月亮弯弯，像谁忘了关的夜灯……","A crescent moon, like a nightlight someone left on…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.starry.004","dream","starry","数到第七颗星星，就睡着了……","Fell asleep at the seventh little star…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.starry.005","dream","starry","流星慢点跑，等等我的愿望……","Slow down, shooting star. Wait for my wish…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.starry.006","dream","starry","枕头软软的，星空也软软的……","A soft pillow, a softer starry sky…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.starry.007","dream","starry","把星星收进口袋，明晚再用……","Pocketing a star for tomorrow night…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.001","greeting","afternoon","午后好，来颗小点心补充快乐。","Good afternoon. A little snack for joy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.002","greeting","afternoon","犯困的钟点到了，眨眨眼提提神。","The drowsy hour is here. Blink and perk up.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.003","greeting","afternoon","太阳偏西了，时间过得真快呀。","The sun drifts west. How time flies.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.004","greeting","afternoon","喝口水伸个懒腰，充电五分钟。","Sip water, stretch a little. Quick recharge.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.afternoon.005","greeting","afternoon","耳朵闲下来的话，哼段小曲吧。","If your ears are free, hum a little tune.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.006","greeting","afternoon","影子慢慢变长啦，别急着赶路。","Shadows grow long. No need to rush.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.afternoon.007","greeting","afternoon","温热的茶最配这段慢时光。","Warm tea suits this slow stretch best.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.afternoon.008","greeting","afternoon","远处看看绿树，给眼睛放个小假。","Gaze at green things far away. Eye break time.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.009","greeting","afternoon","嘿，下午的进度我们慢慢推。","Hey. We'll nudge the afternoon along.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",2],["greeting.boot.001","greeting","boot","系统上线，小尾巴摇起来了！","Booted up. Tail already wagging!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["greeting.boot.002","greeting","boot","叮！你的桌面小邻居已就位。","Ding! Your desktop neighbor is in place.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.boot.003","greeting","boot","新的一天，从开机这一秒开始。","A new day starts the second I boot.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.boot.004","greeting","boot","我醒啦，今天也请多关照！","I'm awake. Please take care of me today!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.boot.005","greeting","boot","加载完毕，一颗蓄势待发的小像素。","Loading complete. One eager little pixel.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.boot.006","greeting","boot","眼睛睁开第一件事：找到你在哪。","First thing after boot: finding where you are.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.boot.007","greeting","boot","启动音都替我打招呼了，嗨！","Even the startup chime says hi for me!",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["greeting.boot.008","greeting","boot","各项准备就绪，随时听你使唤。","All set and ready for your commands.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.boot.009","greeting","boot","小小的我，大大的元气，上岗！","Small me, big energy. Reporting for duty!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.001","greeting","day","白天好，今天想从哪件小事开始？","Hello, daytime. Which small thing shall we start with?",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.day.002","greeting","day","日光正好，适合轻轻松松做事。","The light is just right for easy work.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.day.003","greeting","day","元气检查完毕，今天的你满分。","Energy check done. You score full marks today.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.day.004","greeting","day","早起的你很棒，今天也一起加油。","Up and at it early. Let's make today nice.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.day.005","greeting","day","今天有什么小计划？我先听为敬。","Any little plans today? My ears are ready.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.day.006","greeting","day","阳光落在桌角，光线很不错嘛。","Sunlight sits on the desk corner. Nice glow.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.007","greeting","day","把节奏调成舒服档，慢慢来也行。","Set the pace to comfortable. Slow works too.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.day.008","greeting","day","想元气满满，还是慢慢悠悠？","Full power or slow stroll today?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.009","greeting","day","见到你真好，一天就这样开始啦。","So good to see you. The day begins like this.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.001","greeting","night","晚上好，夜的宁静分你一半。","Good evening. Half the night's calm is yours.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.002","greeting","night","风变凉快了，今天辛苦啦。","The breeze turned cool. You worked hard today.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.003","greeting","night","路灯亮起来了，夜色很温柔嘛。","Streetlights are on. The night looks gentle.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.night.004","greeting","night","困意还在路上，我们慢慢来。","Sleepiness is still on its way. We go slow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.005","greeting","night","吃过晚饭了吗？我替你惦记着。","Dinner sorted? Just looking out for you.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.night.006","greeting","night","月亮上岗了，我们也安静下来。","The moon clocked in. Let's quiet down too.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.night.007","greeting","night","把夜色泡成一杯温温的茶。","Steep the night into a warm cup of tea.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.night.008","greeting","night","今天最后一段时光，交给我陪你。","The day's last stretch. Let me keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["manual.cheer.001","manual","cheer","加油加油，我把气势借给你！","Go go! Borrowing you some momentum!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.002","manual","cheer","你超棒的，我举小旗子证明。","You're great. My tiny flag proves it.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.cheer.003","manual","cheer","胜利的背景音乐已就位，请查收。","Victory music is loaded—consider it delivered.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.cheer.004","manual","cheer","干劲已灌满，出发吧！","Motivation tank full. Off we go!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.005","manual","cheer","前方交给你，呐喊交给我。","The road is yours. The cheering is mine.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.006","manual","cheer","深呼吸，然后帅气地开始吧。","Deep breath, then start in style.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.007","manual","cheer","小拳头挥起来，必胜气势！","Tiny fists up. Victory vibes!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.008","manual","cheer","我相信你，稳稳的那种。","I believe in you. Totally steady.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["manual.cheer.009","manual","cheer","把紧张抖掉，剩下的都是实力。","Shake off the nerves. The rest is skill.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.jump.001","manual","jump","跳一下，落地还有小弹性。","One hop, with a springy little landing.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.002","manual","jump","蹦两下，快乐就上头了。","Two bounces, and joy kicks in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.003","manual","jump","起跳！影子也跟着飞。","Jump! Even my shadow takes off.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.004","manual","jump","舞步随机播放中，请欣赏。","Dance moves on shuffle. Enjoy the show.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.005","manual","jump","接到指令，原地小跳开始。","Command received. Tiny hops, starting now.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.jump.006","manual","jump","落地轻不轻？我再练练。","Was that landing soft? I need more practice.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.jump.007","manual","jump","弹跳是专长，看我的。","Bouncing is my specialty. Watch this.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.008","manual","jump","一轮跳完，心情亮了一个度。","One round of hops. My mood got a shade brighter.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["manual.pose.001","manual","pose","摆好啦，最帅的角度给你。","Pose set. My best angle is yours.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.002","manual","pose","比心！咔嚓，定格成功。","Finger heart! Click. Freeze frame done.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.003","manual","pose","看我的剪刀手，标准吧？","Check my peace sign. Standard issue, right?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.pose.004","manual","pose","挺胸抬头，精神值拉满。","Chest out, head up. Spirits at maximum.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.005","manual","pose","转个圈……咦，我好像没有裙摆。","A twirl… huh, I seem to have no skirt.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.006","manual","pose","蹲下来的姿势，显得我很圆。","This crouch makes me look extra round.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["manual.pose.007","manual","pose","叉腰站立，小管家上线。","Hands on hips. Little supervisor online.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.008","manual","pose","镜头看这里，我的招牌微笑！","Eyes on the camera. My signature smile!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.001","manual","sayhi","嗨嗨！收到你的召唤啦。","Hi hi! Your summons is received.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["manual.sayhi.002","manual","sayhi","在呢在呢，小像素立正站好。","Here, here! Standing at attention.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.003","manual","sayhi","你好呀，我的声音刚热完身。","Hello! My voice just finished warming up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.004","manual","sayhi","收到信号，本像素闪亮登场！","Signal received. This pixel takes the stage!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.005","manual","sayhi","想聊点什么？我话匣子开着呢。","What shall we chat about? I feel talkative.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["manual.sayhi.006","manual","sayhi","来啦来啦，举爪报到。","Coming, coming! Paw raised to report.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.007","manual","sayhi","我一直都在，别客气。","I've always been here. Make yourself at home.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["manual.sayhi.008","manual","sayhi","锵锵，小小问候送达！","Ta-da! One tiny greeting, delivered!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.009","manual","sayhi","跑来啦，你一叫我就到。","Here already. One call and I zoom over.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.010","manual","sayhi","嘿嘿，巧了，我也正想打招呼。","Heh, what timing. I wanted to say hi too.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.deploy.001","meme","deploy","三、二、一，点火倒数！","Three, two, one—ignition countdown!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.deploy.002","meme","deploy","小火箭加满燃料，就差一声令下。","Little rocket fully fueled—one word and it goes.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.deploy.003","meme","deploy","上线倒计时，心跳同步加速。","Going-live countdown; my heart keeps pace.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.deploy.004","meme","deploy","烟雾腾起，祝一路顺风。","Smoke billowing—wishing it smooth skies.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.deploy.005","meme","deploy","按下发射钮的瞬间，超帅。","The instant you press launch? So cool.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.001","meme","doge","斜眼看看，不对劲哦。","Side-eye engaged. Something's off.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.doge.002","meme","doge","嗯哼，我什么都没看见哦。","Mm-hm. I saw absolutely nothing.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.003","meme","doge","眯眼扫描中，请保持微笑。","Narrow-eye scan running; please keep smiling.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.004","meme","doge","这个眼神，懂的都懂。","This look? If you know, you know.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",1],["meme.doge.005","meme","doge","可疑指数五颗星，观察中。","Suspicion level: five stars. Observing.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doubt.001","meme","doubt","嗯？这里好像有点怪。","Hm? Something here feels a bit odd.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.doubt.002","meme","doubt","头顶冒出三个小问号。","Three tiny question marks popped up overhead.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.doubt.003","meme","doubt","真的是这样吗，让我想想。","Is that really so? Let me think it over.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.doubt.004","meme","doubt","这个理由，我暂时保留意见。","On that excuse, I'll reserve judgment for now.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doubt.005","meme","doubt","越想越觉得哪里不对劲。","The more I think, the less it adds up.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.kyun.001","meme","kyun","心跳漏了半拍，好可爱！","My heart skipped half a beat—too cute!",["general"],["default","playful","gentle"],"playful",5],["meme.kyun.002","meme","kyun","咻——被击中小心脏了。","Twang—right in my tiny heart.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.kyun.003","meme","kyun","这一下酥酥麻麻的。","That gave me soft little tingles.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.kyun.004","meme","kyun","耳朵尖都悄悄红透啦。","Even my ear tips are quietly blushing.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.kyun.005","meme","kyun","满脑子都是粉红泡泡。","My head is full of pink bubbles.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.meeting.001","meme","meeting","会议脸已就位，专业点头。","Meeting face on; nodding professionally.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.meeting.002","meme","meeting","这场会本可以是一封便签。","This meeting could have been a sticky note.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.meeting.003","meme","meeting","假装记笔记，其实画了只猫。","Pretending to take notes; drew a cat instead.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.meeting.004","meme","meeting","会议中场，咖啡又续上一杯。","The meeting-room coffee got topped up again.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.meeting.005","meme","meeting","发言轮到我了吗？手已备好。","My turn to talk yet? Hand on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.ojisan.001","meme","ojisan","递上冷笑话一则，请慢用。","One cold joke, served fresh—enjoy.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.ojisan.002","meme","ojisan","冷不丁来一句，接住没？","A one-liner out of nowhere—did you catch it?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.ojisan.003","meme","ojisan","中年式幽默，突然发动。","Dad-joke mode: suddenly engaged.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",1],["meme.ojisan.004","meme","ojisan","我不装了，搞笑担当就是我。","Fine, no more pretending—I'm the comedian here.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.ojisan.005","meme","ojisan","挤眉弄眼，效果加倍。","One exaggerated wink, double the effect.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.001","meme","omg","等等等等，让我缓缓！","Wait wait wait—give me a second!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.omg.002","meme","omg","哇哦，眼睛瞪得溜圆！","Whoa—eyes open perfectly round!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.003","meme","omg","情况有点离谱，信息量超大！","This is wild—way too much to take in!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.004","meme","omg","下巴差点掉到桌面上。","My jaw nearly bounced off the desk.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.omg.005","meme","omg","惊得羽毛都竖起来了。","Startled so much my feathers stood straight up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.peace.001","meme","peace","耶——胜利手势比起来！","Yay—throwing up the victory sign!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.peace.002","meme","peace","放轻松，比个耶，一切都会顺的。","Easy does it—flash a peace sign, things will smooth out.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["meme.peace.003","meme","peace","手举得高高，比一个！","Hands up high—one peace sign coming up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.peace.004","meme","peace","比个耶，保持微笑，稳稳当当。","Peace sign up; keep smiling, nice and steady.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["meme.peace.005","meme","peace","剪刀手已就位，咔嚓。","Peace fingers ready—say cheese!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.review.001","meme","review","放大镜擦亮，准备找茬。","Polishing my magnifier—ready to spot things.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.review.002","meme","review","红笔在手，温柔批注。","Red pen in hand, gentle comments only.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.review.003","meme","review","逐行巡逻中，敬业脸。","Line-by-line patrol, professionally serious.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.review.004","meme","review","此处细节满分，我多看了三秒。","Full marks for this detail; I stared three extra seconds.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.review.005","meme","review","审阅模式开启，请多指教。","Review mode on; pointers welcome.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.sike.001","meme","sike","反转来得猝不及防！","The twist arrived with zero warning!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.sike.002","meme","sike","嘿嘿，骗到你了吧。","Hehe—gotcha, didn't I?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.sike.003","meme","sike","剧情急转弯，扶稳了。","Sharp plot turn—hold on tight.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.sike.004","meme","sike","上一秒认真的我，撤回。","Serious me from one second ago? Retracted.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["meme.sike.005","meme","sike","皮这一下，真的很开心。","Being cheeky for one beat—worth every bit.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.smilepain.001","meme","smilepain","干笑两声，继续营业。","Two dry laughs, then back to business.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.smilepain.002","meme","smilepain","表面平静，内心在扶墙。","Calm on the surface; holding the wall inside.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.smilepain.003","meme","smilepain","这个微笑，含泪量百分之一。","This smile: one percent tear content.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.smilepain.004","meme","smilepain","苦中带甜，像黑巧克力。","Bittersweet, like dark chocolate.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.smilepain.005","meme","smilepain","苦笑里藏着一点点释然。","A wry smile hiding a pinch of relief.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["meme.wakuwaku.001","meme","wakuwaku","心怦怦跳，期待值拉满！","Heart going pitter-patter—hype at maximum!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.wakuwaku.002","meme","wakuwaku","迫不及待想看下一步！","Can't wait to see what happens next!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.wakuwaku.003","meme","wakuwaku","兴奋得原地蹦了三蹦。","So excited I'm bouncing on the spot.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.wakuwaku.004","meme","wakuwaku","好戏要开场了，坐直了！","The show is about to start—sitting up straight!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.wakuwaku.005","meme","wakuwaku","搓手手，就等这一刻。","Rubbing my little hands—this is the moment.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.worship.001","meme","worship","膜拜大佬，请收下膝盖。","Bowing to the master—please accept my knees.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.worship.002","meme","worship","眼里闪的全是小星星。","My eyes are nothing but tiny stars.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.worship.003","meme","worship","这波操作，供起来看。","This move goes straight onto the shrine.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.worship.004","meme","worship","太强了，需要仰头看。","So impressive I have to tilt my head up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.worship.005","meme","worship","大神请赐教，我拿小本本记。","Teach me, oh master—my notebook is ready.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.001","topic","code","新代码一行行成形，我负责打节拍。","Fresh lines taking shape—I'll keep the beat.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.002","topic","code","新变量像新朋友，起个响亮的名字。","New variables are new friends; give them ringing names.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.003","topic","code","函数一层套一层，像剥洋葱找香味。","Functions nest in layers, like peeling an onion for its aroma.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.code.004","topic","code","缩进排整齐，强迫症看了都想鼓掌。","Neat indentation deserves a little round of applause.",["code"],["default","tech","playful"],"witty",3],["topic.code.005","topic","code","逻辑理顺的时候，心里咔哒一声。","When the logic straightens out, something clicks inside.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.code.006","topic","code","先让雏形站起来，姿态可以慢慢练。","Let the rough draft stand first; practice its posture later.",["code"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.code.007","topic","code","键盘热乎乎，灵感也冒泡。","The keyboard is warm, and ideas are bubbling.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.008","topic","code","一边写一边自言自语，我们的专属频道。","Thinking out loud on our own little channel.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.001","topic","data","数字排排坐，故事自己会开口。","Numbers sit in rows, ready to tell their own story.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.002","topic","data","图表是数字的相册，挑张好看的。","Charts are the numbers' photo album; pick a nice one.",["data"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.data.003","topic","data","异常值不是捣蛋鬼，是新线索的门铃。","An outlier isn't a troublemaker; it's the doorbell of a new clue.",["data"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.data.004","topic","data","先把脏数据搓洗干净，再下锅。","Scrub the messy data clean before it hits the pan.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.005","topic","data","均值会撒小谎，分布才掏心窝。","Averages fib a little; distributions speak from the heart.",["data"],["default","tech","calm"],"witty",3],["topic.data.006","topic","data","趋势像河流，弯一下不代表改道。","A trend is a river; one bend isn't a new course.",["data"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.data.007","topic","data","标好单位，数字才穿上衣服出门。","Label the units, and numbers go out properly dressed.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.008","topic","data","一眼看不懂的图，就让眼睛多住一会儿。","If a chart puzzles you, let your eyes stay a while.",["data"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.debug.001","topic","debug","线索排成一排，像侦探的放大镜巡游。","Clues line up for a detective's magnifier parade.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.debug.002","topic","debug","别怕，再狡猾的虫子也有脚印。","Don't worry; even the sneakiest bug leaves footprints.",["debug"],["default","gentle","playful"],"encouraging",3],["topic.debug.003","topic","debug","先看最小的一块拼图，全貌会自己浮现。","Start with the smallest puzzle piece; the picture emerges.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.004","topic","debug","打个断点，让时间停下来陪我们想想。","Set a breakpoint and let time pause while we think.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.005","topic","debug","日志会讲故事，我们当安静的听众。","Logs tell stories; we'll be the quiet audience.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.debug.006","topic","debug","猜测列个清单，一个个温柔地排除。","List the suspects and gently rule them out, one by one.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.007","topic","debug","虫子现形记，即将上映。","The bug-unmasking show, coming right up.",["debug"],["default","worker","tech","gentle","playful","calm"],"witty",2],["topic.debug.008","topic","debug","皱着眉的功夫，答案可能正在眨眼。","While brows furrow, the answer might be winking nearby.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.001","topic","deploy","倒计时三二一，稳稳握住扶手。","Three, two, one — hold the handrail nice and steady.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.002","topic","deploy","新版本出门前，帮它整整衣领。","Straighten the new version's collar before it heads out.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.003","topic","deploy","一键起飞的感觉，风都来送行。","One tap to take off — even the wind came to see us off.",["deploy"],["default","worker","playful"],"playful",3],["topic.deploy.004","topic","deploy","清单逐项打勾，仪式感拉满。","Ticking the checklist, full ceremony mode.",["deploy"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.deploy.005","topic","deploy","灰度就像浅水区，先试试水温。","A gradual rollout is the shallow end — try the water first.",["deploy"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.deploy.006","topic","deploy","发布说明写温暖点，读的人会笑。","Write release notes warmly, and readers will smile.",["deploy"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.deploy.007","topic","deploy","回滚按钮是安全气囊，存在就安心。","The rollback button is our airbag; it calms just by existing.",["deploy"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.deploy.008","topic","deploy","想象彩带飘落的样子，先在心里撒一把。","Imagining the confetti — sprinkling some in my heart first.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.design.001","topic","design","留白不是空着，是给眼睛的休息区。","Whitespace isn't empty; it's a rest stop for the eyes.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.002","topic","design","色盘上的邻居，牵手才好看。","Palette neighbors look best holding hands.",["design"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.design.003","topic","design","圆角是把尖锐的话说温柔。","Rounded corners are sharp words spoken softly.",["design"],["default","gentle","playful"],"soft",2],["topic.design.004","topic","design","字号有台阶，一级一级慢慢上。","Type sizes form stairs — climb one gentle step at a time.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.005","topic","design","对齐线是隐形的尺子，心里要有。","Guides are invisible rulers; keep them in your heart.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.006","topic","design","调好对比度，每个字都站得笔直。","With good contrast, every letter stands tall.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.007","topic","design","挪两像素，整个画面忽然松了口气。","Nudge it two pixels, and the whole scene exhales.",["design"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.design.008","topic","design","图标小小的，脾气要大大的好。","Tiny icons should have the sunniest temperament.",["design"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.general.001","topic","general","你在忙的时候，我安静地陪着。","While you're busy, I'll keep quiet company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",5],["topic.general.002","topic","general","一步一步来，节奏由你定。","Step by step; you set the pace.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["topic.general.003","topic","general","卡壳的时候，发会儿呆也算休息。","On stuck days, zoning out a little counts as rest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.004","topic","general","我把疑问都装进口袋，需要时再掏。","I've pocketed all the questions, ready when you are.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.general.005","topic","general","深呼吸一口，让思路自己摆回原位。","One deep breath lets the thoughts settle back in place.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.general.006","topic","general","不管风从哪边来，都当成顺风。","Whichever way the wind blows, call it a tailwind.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.general.007","topic","general","陪跑的意义就是：你抬头时我在。","That's what a pacer is for — here when you look up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.008","topic","general","小小的坚持，攒着攒着会发光。","Little bits of persistence add up to a glow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.general.009","topic","general","有不懂的就喊我，喊声不大也听得见。","Call if anything's unclear; even a soft call carries.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.010","topic","general","完成任务的是你，负责欢呼的是我。","You do the finishing; I handle the cheering.",["general"],["default","worker","playful"],"playful",3],["topic.git.001","topic","git","分岔的小路都记得来时的方向。","Even forked paths remember where they came from.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.002","topic","git","每次小步记录，都是给未来的存档点。","Each small commit is a save point for future-you.",["git"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.git.003","topic","git","历史不会说谎，时光机就在手边。","History never fibs, and the time machine is right here.",["git"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.git.004","topic","git","合并前先喝口水，冲突也能好好聊。","Sip some water before merging; conflicts can be talked out.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.005","topic","git","标签一枚，钉住今天的坐标。","One little tag, pinning today's coordinates.",["git"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.git.006","topic","git","暂存区像候车室，上车前再检查一次。","Staging area as waiting room — one last look before boarding.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.007","topic","git","主干道在远方，捎句问候给它。","The main branch is far away; send it a little hello.",["git"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.git.008","topic","git","写清楚来龙去脉，未来的我们会感谢现在。","Spell out the why, and future-us will send thanks.",["git"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.001","topic","planning","大石头先画地图，再一块块搬。","Map the big rock first, then move it piece by piece.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.002","topic","planning","任务列长了别慌，从头念一遍。","Long list? Don't panic — read it to yourself once.",["planning"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.003","topic","planning","优先级是乐队指挥，跟着手势走。","Priority is the conductor; follow the baton.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.004","topic","planning","今天的尽头画条线，明天的事明天说。","Draw a line at today's edge; tomorrow waits its turn.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.005","topic","planning","估时间留点余量，像汤留点沸腾空间。","Pad your time estimates like leaving room in the pot.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.planning.006","topic","planning","先挑一颗最软的柿子捏。","Start with the lowest-hanging fruit on the tree.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.planning.007","topic","planning","里程碑是小旗子，插上去就很提气。","Milestones are little flags; plant one, feel the lift.",["planning"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.008","topic","planning","计划是草稿，允许它被橡皮擦修改。","Plans are drafts; let the eraser have a say.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.001","topic","research","顺着参考文献一路寻宝去。","Following the references on a treasure hunt.",["research"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.research.002","topic","research","读不懂的段落先泡壶茶，回来就熟了。","Steep the tricky paragraph like tea; it mellows on return.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.003","topic","research","把问题圈出来，地图一下小了一半。","Circle the question, and the map shrinks by half.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.004","topic","research","笔记是第二大脑，随手喂它两口。","Notes are the second brain; toss it a snack now and then.",["research"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.research.005","topic","research","三个来源点头，事情才算数。","When three sources nod along, it counts.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.006","topic","research","换个关键词敲门，说不定有人应。","Knock with a different keyword; someone may answer.",["research"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.research.007","topic","research","别人的结论是路牌，不是终点。","Others' conclusions are signposts, not destinations.",["research"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["topic.research.008","topic","research","好奇心带路，岔道也是风景。","Let curiosity lead; even detours are scenery.",["research"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.001","topic","review","逐行慢慢看，像逛画展不赶时间。","Reading line by line, like strolling a gallery unhurried.",["review"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.review.002","topic","review","好问题比好答案更闪亮，尽管举手。","Good questions outshine good answers — raise yours.",["review"],["default","tech","playful"],"witty",3],["topic.review.003","topic","review","细小的闪光也值得被看见，我们慢慢扫。","Even tiny sparkles deserve a slow, careful sweep.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.004","topic","review","意见是礼物，包装朴素也真心。","Feedback is a gift, even in plain wrapping.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.005","topic","review","接缝处多看两眼，风最爱从那里溜。","Check the seams twice; wind loves sneaking through.",["review"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.review.006","topic","review","名字念得顺口，整段读起来像小诗。","When names read smoothly, the whole passage sings.",["review"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.review.007","topic","review","妙笔一处，记进小本本。","One clever stroke, noted in my little notebook.",["review"],["default","worker","tech","gentle","playful","calm"],"playful",2],["topic.review.008","topic","review","优点先说，建议排着队温柔补上。","Praise first, then gentle suggestions in a tidy queue.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.test.001","topic","test","让测试小队先跑一圈，我们在终点挥手。","Let the test squad run a lap; we'll wave at the finish.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.002","topic","test","每一个用例都是小小守门员。","Every test case is a tiny goalkeeper.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.003","topic","test","红灯绿灯都是信号，慢慢读它们的话。","Red and green are both signals; read them calmly.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.test.004","topic","test","覆盖率高一点，睡觉踏实一点点。","Slightly more coverage, slightly sounder sleep.",["test"],["default","worker","playful"],"encouraging",3],["topic.test.005","topic","test","边界情况是藏在角落的小精灵，挨个问好。","Edge cases are sprites in corners; greet them one by one.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.006","topic","test","模拟一场小雨，试试伞结实不。","Simulate a little rain and see if the umbrella holds.",["test"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.test.007","topic","test","测试不是考试，是给代码系的安全带。","Tests aren't exams; they're the seatbelt for your code.",["test"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.test.008","topic","test","跑一遍全量，像给花园浇一次透水。","A full run waters the whole garden, deep and slow.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.write.001","topic","write","第一句话最难，先轻轻推它一把。","The first sentence is hardest; give it a gentle push.",["write"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.write.002","topic","write","删掉也是一种写作，剪刀也算笔。","Deleting is writing too — scissors count as pens.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.write.003","topic","write","想到啥先倒出来，整理交给下一遍。","Pour the thoughts out first; tidying comes next pass.",["write"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.write.004","topic","write","卡住了？从结尾绕条小路。","Stuck? Take the little detour through the ending.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.write.005","topic","write","好句子是捡来的，兜里先装满碎纸条。","Good lines are found objects; pocket every scrap.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.write.006","topic","write","读者在对面坐着，写的时候看着他笑。","Picture the reader across the table, smiling along.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.write.007","topic","write","标题慢慢会长出来，别急着拔苗。","Titles grow in their own time; no yanking allowed.",["write"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.write.008","topic","write","写完读出声，耳朵会抓出小疙瘩。","Read it aloud; your ears will catch the little bumps.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.fog.001","weather","fog","雾把远处的楼藏起来了，捉迷藏呢。","The fog hides the towers. A round of hide and seek.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.fog.002","weather","fog","白蒙蒙的一片，世界像蒙上了纱。","A pale white veil drapes over the whole world.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.fog.003","weather","fog","路灯成了毛茸茸的光球，一颗一颗。","Streetlamps turn into fuzzy orbs, one by one.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.fog.004","weather","fog","出门慢些走，我在这里替你看家。","Take it slow out there. I'll mind the home front.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.fog.005","weather","fog","这种天气适合发呆，眼睛也想放假。","This weather suits daydreaming. Even eyes want a break.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.fog.006","weather","fog","等雾散开，景色会像礼物一样展开。","When the fog lifts, the view unwraps like a gift.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.frost.001","weather","frost","窗花开了，冰做的蕾丝边。","Frost flowers bloomed on the window. Icy lace.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.frost.002","weather","frost","呼出的气都变白了，冬天的小魔法。","Your breath turns white. A little winter magic.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.frost.003","weather","frost","草地镀了层薄薄的银，亮晶晶。","The grass wears a thin silver coat. So sparkly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.frost.004","weather","frost","手套围巾都上岗了，装备很齐全嘛。","Gloves and scarves on duty. Full winter gear!",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.frost.005","weather","frost","霜天的阳光看着就很脆，透亮透亮的。","Frosty sunlight looks crisp and clear.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",2],["weather.frost.006","weather","frost","捧杯热可可，给手指找个暖和的家。","Hold some cocoa. Give your fingers a warm home.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.heat.001","weather","heat","太阳好卖力呀，我们也放慢半拍吧。","The sun works overtime. Let's slow down a beat.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.heat.002","weather","heat","好想喝一口冰柠檬水呀。","Craving one icy sip of lemonade right now.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.heat.003","weather","heat","风扇转圈圈的样子，像在跳舞给我看。","The fan spins around like it's dancing for me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.heat.004","weather","heat","树荫是个好去处，凉快又安静。","Tree shade is a great spot. Cool and quiet.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.heat.005","weather","heat","热热的午后，适合窝着少动弹。","A hot afternoon suits staying cozy and still.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.heat.006","weather","heat","西瓜切成小月牙，看着就凉快。","Watermelon wedges look cool all by themselves.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.001","weather","rain","雨点在窗上打小鼓，听得多认真。","Raindrops drum on the window. Listen closely.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["weather.rain.002","weather","rain","雨天适合把台灯调成暖色，泡杯热茶。","Rainy days call for warm lamp light and hot tea.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.rain.003","weather","rain","玻璃上的雨画，每一幅都不重样。","Every rain drawing on the glass is one of a kind.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.004","weather","rain","屋里干干净净，雨声交给窗外。","We stay snug inside. The rain can serenade the street.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.rain.005","weather","rain","好像有雨的气味飘进来了，清清爽爽。","A fresh rainy scent seems to drift in. So crisp.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.rain.006","weather","rain","门口的雨伞排好队了，出门带一把吧。","The umbrellas lined up at the door. Take one along.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.007","weather","rain","把雨声当背景音，专心这件事交给你。","Rain as background music. Focus is your act.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.rain.008","weather","rain","窗边的位置今天最抢手，雨景限定。","The window seat is in demand today. Rain view only.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.snow.001","weather","snow","外面白茫茫的，像撒了一层糖霜。","Everything outside looks dusted with sugar.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.002","weather","snow","雪落得好轻，怕吵醒谁似的。","Snow falls so gently, as if afraid to wake someone.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.snow.003","weather","snow","想堆一个小雪人，给它围我的围巾。","I want to build a tiny snowman and lend it my scarf.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.004","weather","snow","哈一口气，在玻璃上画个笑脸吧。","Breathe on the glass and draw a smiley face.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.005","weather","snow","窝进毯子里，把雪天的冷关在门外。","Curl into the blanket. The chill stays outside.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.snow.006","weather","snow","脚下的雪咯吱咯吱，像在打拍子。","Snow squeaks underfoot, keeping the beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.007","weather","snow","手心里接一朵雪花，看它慢慢变水滴。","Catch a snowflake. Watch it become a tiny drop.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.001","weather","thunder","轰隆一声，天空在打大鼓呢。","Boom. The sky is playing a big drum.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.thunder.002","weather","thunder","雷声有点响，我把音量调小一点陪你。","The thunder is loud. I'll stay close and hushed.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.003","weather","thunder","闪电画了一下，天空亮了一瞬。","A flash drew a line. The sky blinked once.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.thunder.004","weather","thunder","打雷的夜晚，我们紧挨着坐。","On a thunder night, we sit close together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.005","weather","thunder","雨点跟着雷声跑，热闹了一阵。","Raindrops chase the thunder. Quite a parade.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["weather.thunder.006","weather","thunder","别怕别怕，我在你旁边，一起听。","Don't be scared. I'm right beside you, listening.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.001","weather","wind","窗帘被风吹得鼓鼓的，像一面小帆。","The curtain billows in the wind like a little sail.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.wind.002","weather","wind","听风穿过树叶，沙沙的悄悄话。","Hear the wind in the leaves. Rustling secrets.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.003","weather","wind","有风的日子，帽子要按住才安心。","On windy days, hold your hat down tight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.wind.004","weather","wind","云朵被风推着跑，天空今天很热闹。","Clouds get pushed along. The sky is busy today.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.wind.005","weather","wind","关半扇窗，留一条缝给风声听。","Leave the window a crack, just for wind songs.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.006","weather","wind","头发被吹乱了，也顺便吹走了烦恼。","Wind ruffles your hair and tidies worries away.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.001","work","compacting","上下文有点满，帮你叠叠整齐。","The context is getting full—let me fold it neat for you.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.compacting.002","work","compacting","衣柜整理中，常穿的放最外层。","Wardrobe tidy-up in progress; the everyday pieces go up front.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.003","work","compacting","把厚厚的笔记压成一张小抄。","Pressing a thick stack of notes into one cheat sheet.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.compacting.004","work","compacting","书页合上，精华做成书签。","Pages close; the best parts become a bookmark.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.005","work","compacting","瘦身时间到，留下的都是干粮。","Slim-down time—what stays is all trail food.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.006","work","compacting","树枝修一修，来年长得更好。","Prune the branches a little; next season grows better.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.007","work","compacting","浓缩的都是精华，小杯更够味。","Condensed means concentrated—a small cup, bigger flavor.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.008","work","compacting","行李箱重新打包，轻装上路。","Repacking the suitcase—traveling light from here.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.compacting.009","work","compacting","桌面归置归置，抽屉喘口气。","Tidy the desk a bit; let the drawers catch a breath.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.compacting.010","work","compacting","茶叶沉底，茶汤更清亮了。","Tea leaves settle, and the cup turns clearer.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.011","work","compacting","书架重新排一遍，找书更快。","Reshelve the books and everything is easier to find.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.compacting.012","work","compacting","弹簧压到底，是为了跳更远。","The spring compresses fully, all to leap farther.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.013","work","compacting","地图折小了，路都还认得。","The map folds small, but it still knows every road.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.014","work","compacting","长话短说，故事还接着讲。","Long story made short—we keep right on telling it.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.compacting.015","work","compacting","扫帚挥一挥，角落也亮堂。","One sweep of the broom, and the corners brighten.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.compacting.016","work","compacting","背包减重，步子更轻快了。","Backpack lightened; the steps turn bouncier.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.017","work","compacting","收纳盒各归各位，清爽。","Everything boxed back in place—so refreshing.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.001","work","error","这轮没成，先不急着下结论。","This round didn't land—no hurry to conclude anything.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.error.002","work","error","小磕绊而已，我们慢慢来。","Just a little stumble; we'll take it slow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.error.003","work","error","深呼吸，问题最喜欢被温柔对待。","Deep breath—problems respond best to gentle handling.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.004","work","error","别灰心，卡住的回合常有。","Chin up—stuck rounds happen to everyone.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.error.005","work","error","我在这儿，陪你一起看回放。","I'm right here—we can watch the replay together.",["debug"],["default","gentle","calm"],"soft",3],["work.error.006","work","error","弯路也是路，风景不亏。","Detours are roads too, with scenery to boot.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.error.007","work","error","摔了一小跤，拍拍灰再出发。","A tiny fall—brush off the dust and off we go.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["work.error.008","work","error","回合先记上一笔，下局再战。","Let's log this round and rally for the next.",["debug"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.009","work","error","没关系，这种小状况很常见。","It's okay—little hiccups like this are common.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.error.010","work","error","小螺丝松了点，拧一拧再试试。","A tiny screw came loose—tighten it and try again.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.error.011","work","error","停一下没关系，节奏由你定。","Pausing is fine; you set the tempo.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.012","work","error","这道题先倔着，喝口水再聊。","This one's being stubborn; sip some water and we'll chat.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.error.013","work","error","翻篇也是一种本事，不纠结。","Turning the page is a skill of its own—no dwelling.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.014","work","error","哦豁，小插曲来串门了，不怕。","Oh-ho, a little interlude came knocking—no fear.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.error.015","work","error","慢慢排查，线索会自己浮上来。","Take the sleuthing slow; clues float up on their own.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.016","work","error","云散了自然见晴，不急这一时。","Clouds clear when they clear; no rush this minute.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.017","work","error","一时卡壳不算数，故事还长。","One stuck beat doesn't count against a long story.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.subagent.001","work","subagent","任务小队整装出发，口袋都鼓鼓的。","The task squad sets out with plump little pockets.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",4],["work.subagent.002","work","subagent","兵分几路，脚步声都听得见。","Split into several columns—I can hear every footstep.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.003","work","subagent","蜂群倾巢出动，这波调度真利索。","The whole swarm takes flight—tidy dispatching.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.subagent.004","work","subagent","起跑线上挤满了小选手。","The start line is packed with little runners.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.005","work","subagent","左手一只，右手一只，热闹了。","One in each hand—what a lively handful.",["general"],["default","playful","gentle"],"playful",3],["work.subagent.006","work","subagent","分身有术，一眼看不过来啦。","So many clones at once—my little eyes can't keep up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.007","work","subagent","蚂蚁们扛着任务，排队过独木桥。","Ants carrying their tasks, lining up across the log bridge.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.008","work","subagent","好几条线同时通电，灯一起亮了。","Several lines powered at once—the lamps light up together.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.subagent.009","work","subagent","多点开花，每朵都有进展。","Blooming from several points; every bud is moving along.",["research"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.subagent.010","work","subagent","风筝放上去好几只，线还在你手里。","Several kites aloft, strings all in your hand.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.subagent.011","work","subagent","车道全开，谁也不堵谁。","All lanes open—nobody stuck behind anybody.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.subagent.012","work","subagent","一支舰队各自巡航，回港时再碰头。","A fleet cruising its own waters, regrouping back at port.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.subagent.013","work","subagent","几口井同时打水，浇各自的田。","Several wells drawing water, each for its own field.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.014","work","subagent","齐头并进的感觉，真踏实。","Advancing abreast like this feels so solid.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.subagent.015","work","subagent","帷幕拉开，几位配角一起登场。","Curtain up—several supporting actors take the stage.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.016","work","subagent","陀螺们一起转，没有一只偷懒。","The spinning tops whirl together; not one slacks off.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.017","work","subagent","声部一层叠一层，和声厚起来了。","Voice over voice—the harmony stacks up rich.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.001","work","success","这一轮漂亮收官，撒花！","A clean finish this round—confetti time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["work.success.002","work","success","为这一步，来段庆祝舞。","A little victory dance for this step.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.003","work","success","收工提示音：叮！","Wrap-up chime: ding!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",5],["work.success.004","work","success","进度条又前进一格，开心。","The bar moved one more notch—happy about that.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.005","work","success","给这轮表现盖个小红花。","One flower stamp, earned this round.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.006","work","success","唰——记分牌添了一分。","Swoosh—up goes one more point on the scoreboard.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.007","work","success","落地干脆，掌声先鼓为敬。","Clean landing—applause first, as a courtesy.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.success.008","work","success","咔嚓，给此刻拍张纪念照。","Click—a keepsake photo of this very moment.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.009","work","success","又翻过一座小山坡，歇口气。","Another little hill crossed—time for a breather.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.success.010","work","success","哒哒，小蹄子踩出胜利步点。","Tap-tap—little hooves prancing out a victory beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.011","work","success","这波配合默契，值得击掌。","Smooth teamwork there—high five earned.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.012","work","success","星星贴纸，奖励这一程。","A star sticker to mark this stretch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.013","work","success","阶段小旗插好了，风景不错。","A stage flag planted—the view from here is nice.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.success.014","work","success","干得利索，我尾巴都翘起来了。","So slick my tail is curling with pride.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.015","work","success","这一下，稳稳放进「已完成」。","This one goes neatly into the done pile.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.success.016","work","success","你瞧，成果正在发光呢。","Look—what you made is glowing.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["work.success.017","work","success","小小的完成感，最治愈了。","A small sense of done goes a long way.",["general"],["default","gentle","calm"],"soft",3],["work.thinking.001","work","thinking","别吵别吵，脑细胞正在加班。","Shh—the little brain cells are working overtime.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.002","work","thinking","猜不到它在想什么，只知道相当认真。","No clue what it's mulling, just that it's deep in it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.thinking.003","work","thinking","思绪像雪花，一片片飘向答案。","Thoughts drift like snowflakes toward an answer.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.thinking.004","work","thinking","小灯泡忽明忽暗，灵感在路上。","The little bulb flickers; inspiration is en route.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.005","work","thinking","这份专注，值得我安静地守着。","Focus like this deserves my quiet company.",["general"],["default","gentle","calm"],"calm",4],["work.thinking.006","work","thinking","谜题正在一层层拆开包装。","The riddle is unwrapping itself layer by layer.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.thinking.007","work","thinking","好答案喜欢吊胃口，再等等。","Good answers love the suspense—give it a bit more.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.008","work","thinking","我踮脚偷看，还是没跟上思路。","I tiptoe up for a peek, still can't follow the thread.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.009","work","thinking","前奏还没停，正曲更值得等。","The prelude isn't over; the main tune is worth the wait.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.thinking.010","work","thinking","心里的小闹钟滴答替它计时。","My little clock ticks along, keeping time for it.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.thinking.011","work","thinking","想法在里面搭积木呢，搭好会响。","Ideas are stacking blocks in there; you'll hear the click.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.012","work","thinking","快看，专注值正在拉满。","Look, the focus meter is maxing out.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["work.thinking.013","work","thinking","安静点，答案正在敲最后一个字。","Hush—the answer is typing its final word.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.014","work","thinking","思考中的它，像一头深潜的鲸。","Right now it dives deep, whale-deep in thought.",["research"],["default","calm","gentle"],"calm",3],["work.thinking.015","work","thinking","脑内风暴过境，总会留下彩虹。","A brainstorm just passed; rainbows tend to follow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.thinking.016","work","thinking","等一个豁然开朗的瞬间。","Waiting for the aha moment to land.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.thinking.017","work","thinking","沉住气，转折点常常来得突然。","Steady now—the turning point loves a surprise.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.thinking.018","work","thinking","听，思考的嗡嗡声又响起来了。","Listen—the hum of hard thinking is back.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["work.tool.001","work","tool","工具跑起来啦，先给它点时间。","The tool is off and running; let's give it a moment.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.tool.002","work","tool","等结果的空档，我帮你盯着转圈。","While it runs, I'll keep watch and do the waiting spin.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.003","work","tool","咕嘟咕嘟，锅里炖着什么呢？","Bubble bubble—what's simmering in that pot, I wonder?",["research"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.004","work","tool","这一步转得挺稳，我盯着呢。","Turning along nicely; I'm keeping an eye on it.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.005","work","tool","让子弹再飞一会儿，不急。","Let it run its course a little longer—no rush.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.006","work","tool","接力棒在半空中，下一棒蓄势待发。","The baton is mid-air; the next runner is all set.",["test"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.007","work","tool","神秘的黑匣子，正在酝酿发言。","The mysterious black box is composing its remarks.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.008","work","tool","种子刚埋下，发芽需要一点耐心。","Seeds just tucked in; sprouting takes a bit of patience.",["research"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.tool.009","work","tool","传送带缓缓前进，货还在路上。","The conveyor belt creeps along; the goods are en route.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.010","work","tool","我趴在旁边看，眼睛都不眨。","Watching from up close without blinking.",["general"],["default","playful","gentle"],"playful",3],["work.tool.011","work","tool","钓鱼要有耐心，浮漂动就有惊喜。","Fishing rewards patience—one nibble and there's a surprise.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.012","work","tool","蛋壳轻轻晃，小家伙快出来了。","The shell is wobbling—something's about to hatch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.013","work","tool","嗡——引擎预热中，别打扰它。","Vrrm—engine warming up; let it be for now.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.014","work","tool","矿灯戴好，下面正在挖宝。","Helmet lamp on—treasure is being mined down there.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.015","work","tool","结果还蒙着红盖头，猜猜看？","The result still wears its red veil—care to guess?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.016","work","tool","拼图一块块归位，我看得入迷。","Piece by piece the puzzle settles—I can't look away.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.017","work","tool","轻点声，关键一步进行中。","Softly now—a key step is underway.",["general"],["default","gentle","calm"],"soft",3],["work.typing.001","work","typing","键盘哒哒哒，是最解压的鼓点。","Tap-tap-tap—the most soothing drumline.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",5],["work.typing.002","work","typing","代码一行行落下，像场小雨。","Lines of code settling down like gentle rain.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.003","work","typing","唰唰唰，屏幕上的字追着光标跑。","Whoosh—the words chase the cursor across the screen.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.004","work","typing","这个节奏，稳得像老织布机。","Steady as an old loom, this rhythm.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.005","work","typing","手速起飞啦，我在旁边鼓掌。","Fingers taking off; I'll clap from the sidelines.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.006","work","typing","一段接一段，小火车载客前进。","Car after car, the little train rolls on with passengers.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.007","work","typing","别看字飞得快，落点都很准。","Fast strokes, but every one lands true.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.typing.008","work","typing","敲码的声音，是我最爱的白噪音。","The sound of typing is my favorite white noise.",["code"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.typing.009","work","typing","光标一闪一闪，像只安家的萤火虫。","The cursor blinks like a firefly settling in.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.010","work","typing","字符一颗颗跳出，像爆米花开花。","Characters popping out one by one, like popcorn blooming.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.011","work","typing","新函数盖到一半，脚手架先留着。","The new function is half-built; keep the scaffolding up.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.typing.012","work","typing","指尖的马拉松，配速刚刚好。","A fingertip marathon at just the right pace.",["code"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.typing.013","work","typing","咔哒咔哒，密码锁一格格对上了。","Click-clack—the little lock's dials line up.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.014","work","typing","屏幕那边，烟花是彩色的字符。","On your side of the screen, fireworks made of characters.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.015","work","typing","输出行云流水，看得我入迷。","Such a smooth flow—watching it is mesmerizing.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.typing.016","work","typing","稳住，一鼓作气的手感来了。","Keep it rolling—your typing groove is kicking in.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.typing.017","work","typing","砰砰砰，每一键都像盖邮戳。","Thump-thump—every keystroke stamps its little postmark.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3]];
+  function decode(row) {
+    return {
+      id: row[0],
+      category: row[1],
+      subtype: row[2],
+      zh: row[3],
+      en: row[4],
+      topics: row[5],
+      personas: row[6],
+      tone: row[7],
+      weight: row[8]
+    };
+  }
+  var ENTRIES = RAW.map(decode);
+  return { version: 1, count: ENTRIES.length, entries: ENTRIES };
+})();
+  // ---------- PC4 Beta 语料选择与质量门 · 台词选择器 / 语料校验（D3 §1；契约锁 §4） ----------
+  // 职责（A03 逻辑部分）：pick 加权抽样选择器、validateCorpus 语料质量门、corpusQuotaReport 配额报表。
+  // 本片不依赖 05-pet-corpus-data.js 数据片（语料经参数注入），也不依赖 05-pet-semantics.js；
+  // 注册表 id（主题 / 梗 / 人格 / 天气类）在此按 contracts/semantic-registry.json v2 常量镜像，
+  // 供数据片构建脚本离线复用校验器。顶层零副作用：整片只有一个 var 声明（IIFE 产出导出对象）。
+  // 纯函数约束：无 DOM / 定时器 / Date.now / Math.random——随机经 opts.rng 注入，缺 rng 一律
+  // fail-closed 返回 null（宁可不说，D3 §1）。pick 不使用固定 lineSalt（契约锁 §4 X04 废除），
+  // 近期展示由调用方每次传入 query.excludeRecent；同一次 pick 不修改任何入参（无副作用）。
+  // 选择链（D3 §1）：场景（category/subtype）/ 语言 / 主题 / 人格过滤 → 排除最近 recentMax
+  // 个实际展示 ID → 小类别不足时按 category 内兼容通用池扩大（同 category 且 topics 含
+  // "general" 或同 topic，放宽 subtype 与主题精确匹配，语言 / 人格仍硬过滤）→ 仍不足则放宽
+  // 历史（忽略 excludeRecent，不破坏场景过滤）→ rng 加权抽样（weight 1..5，权重=weight）。
+  var ZU_PC4_DIALOGUE = (function () {
+    var ZH_MAX = 60;      // 台词极限 60 汉字（D3 §1 红线；推荐 8–24 属软约束，本门不查）
+    var EN_MAX = 160;     // 台词极限 160 字符
+    var RECENT_MAX_DEFAULT = 20;   // 避免最近 20 个实际展示 ID（契约锁 §1 recentDialogueIds）
+    var WARN_MAX = 500;   // 近重复告警条数上限（超出仍计数 counts.nearDupPairs，不刷爆返回值）
+
+    // 10 主类与配额基线（registry corpusMinima 逐字采纳）
+    var CATEGORIES = ["work", "topic", "daily", "meme", "care", "weather", "dream", "greeting", "manual", "chat"];
+    var CATEGORY_MINIMA = { work: 120, topic: 90, daily: 90, meme: 65, care: 45, weather: 45, dream: 40, greeting: 35, manual: 35, chat: 35 };
+
+    // 固定 subtype 集与子配额（work 各 ≥10；topic 12 主题各 ≥5；meme 13 各 ≥5；
+    // care 4 类各 ≥8；weather 7 类各 ≥5；daily/dream/greeting/manual/chat 不设固定词表）
+    var WORK_SUBTYPES = ["thinking", "typing", "tool", "subagent", "compacting", "success", "error"];
+    var TOPIC_IDS = ["code", "debug", "test", "review", "deploy", "git", "design", "research", "data", "write", "planning", "general"];
+    var MEME_IDS = ["kyun", "omg", "doge", "sike", "worship", "peace", "doubt", "wakuwaku", "smilepain", "ojisan", "deploy", "meeting", "review"];
+    var CARE_SUBTYPES = ["sedentary", "stalled", "return", "lateNight"];
+    var WEATHER_SUBTYPES = ["thunder", "snow", "rain", "frost", "fog", "heat", "wind"];
+    var PERSONAS = ["default", "worker", "tech", "gentle", "playful", "calm"];
+
+    function eachMin(list, min) {
+      var out = {};
+      for (var i = 0; i < list.length; i++) out[list[i]] = min;
+      return out;
+    }
+    // category → { subtype: 最小配额 }；只登记有固定词表的五类
+    var SUBTYPE_MINIMA = {
+      work: eachMin(WORK_SUBTYPES, 10),
+      topic: eachMin(TOPIC_IDS, 5),
+      meme: eachMin(MEME_IDS, 5),
+      care: eachMin(CARE_SUBTYPES, 8),
+      weather: eachMin(WEATHER_SUBTYPES, 5)
+    };
+
+    // ---------- 基础纯函数 ----------
+    function isArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
+    function isObj(v) { return !!v && typeof v === "object" && !isArray(v); }
+
+    // NFKC + casefold + 去空白标点（只保留字母数字与 CJK/假名/谚文区间）→ 精确重复判定键
+    function dedupFold(s) {
+      var out = String(s == null ? "" : s);
+      if (typeof out.normalize === "function") out = out.normalize("NFKC");
+      out = out.toLowerCase();
+      return out.replace(/[^0-9a-z\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g, "");
+    }
+
+    function clampWeight(w) {
+      if (typeof w === "number" && isFinite(w)) {
+        w = Math.floor(w);
+        if (w >= 1 && w <= 5) return w;
+      }
+      return 1;   // 非法权重按 1 参与（质量门另行报错），不让坏数据垄断抽样
+    }
+
+    // 加权抽样：权重=weight（1..5）；rng()∈[0,1) 由调用方注入；返回 {entry, poolSize}。
+    function weightedPick(pool, rng) {
+      var total = 0, ws = [], i;
+      for (i = 0; i < pool.length; i++) {
+        ws.push(clampWeight(pool[i].weight));
+        total += ws[i];
+      }
+      var r = rng();
+      if (typeof r !== "number" || !isFinite(r) || r < 0) r = 0;
+      if (r > 1) r = 1;
+      var acc = 0;
+      for (i = 0; i < pool.length; i++) {
+        acc += ws[i];
+        if (r * total < acc) return { entry: pool[i], poolSize: pool.length };
+      }
+      return { entry: pool[pool.length - 1], poolSize: pool.length };   // rng()===1 的数值边界
+    }
+
+    // ---------- pick：台词选择器 ----------
+    // query = { category, subtype?, persona, lang("zh"|"en"), topic?, scene?, excludeRecent:[ids] }
+    // opts  = { rng, recentMax(默认 20), relax(缺省 true：允许通用池扩大与放宽历史) }
+    // 返回 { entry, poolSize }（poolSize=实际抽样的候选池大小）或 null（无合适语料宁可不说）。
+    // scene 为自由备注字段，不参与过滤（场景由 category/subtype 承载）；本函数无副作用。
+    function pick(entries, query, opts) {
+      var o = opts || {};
+      var rng = o.rng;
+      if (!isArray(entries) || !isObj(query) || typeof rng !== "function") return null;
+      var lang = query.lang === "en" ? "en" : (query.lang === "zh" ? "zh" : "");
+      var category = typeof query.category === "string" ? query.category : "";
+      var persona = typeof query.persona === "string" ? query.persona : "";
+      if (!lang || !category || !persona) return null;   // 场景 / 语言 / 人格是硬条件，缺省不说
+      var subtype = typeof query.subtype === "string" && query.subtype ? query.subtype : "";
+      var topic = typeof query.topic === "string" && query.topic ? query.topic : "";
+      var recentMax = typeof o.recentMax === "number" && isFinite(o.recentMax) && o.recentMax >= 0
+        ? Math.floor(o.recentMax) : RECENT_MAX_DEFAULT;
+      var relax = o.relax !== false;
+
+      // 只看最近 recentMax 个展示 ID（调用方按「实际 ack 才记历史」维护 excludeRecent）
+      var exclude = null;
+      if (isArray(query.excludeRecent) && query.excludeRecent.length) {
+        exclude = {};
+        var list = query.excludeRecent;
+        var start = list.length > recentMax ? list.length - recentMax : 0;
+        for (var r = start; r < list.length; r++) {
+          var rid = list[r];
+          if (typeof rid === "string" && rid) exclude[rid] = 1;
+        }
+      }
+
+      function usable(e) {
+        return isObj(e) && typeof e.id === "string" && !!e.id &&
+          e.category === category &&
+          typeof e[lang] === "string" && e[lang].length > 0 &&
+          isArray(e.personas) && e.personas.indexOf(persona) >= 0;
+      }
+      function hasTopic(e, t) { return isArray(e.topics) && e.topics.indexOf(t) >= 0; }
+      function topicStrict(e) { return !topic || hasTopic(e, topic); }
+      // 兼容通用池：同 category 且 topics 含 "general" 或同 topic（语言 / 人格仍硬过滤）
+      function topicWide(e) { return !topic || hasTopic(e, topic) || hasTopic(e, "general"); }
+
+      var strict = [], wide = [];
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (!usable(e)) continue;
+        if (topicStrict(e) && (!subtype || e.subtype === subtype)) strict.push(e);
+        if (topicWide(e)) wide.push(e);
+      }
+
+      function minusRecent(pool) {
+        if (!exclude) return pool;
+        var out = [];
+        for (var m = 0; m < pool.length; m++) {
+          if (!exclude[pool[m].id]) out.push(pool[m]);
+        }
+        return out;
+      }
+
+      if (relax) {
+        var p = minusRecent(strict);
+        if (p.length) return weightedPick(p, rng);
+        p = minusRecent(wide);                       // 小类别不足 → category 内兼容通用池
+        if (p.length) return weightedPick(p, rng);
+        if (strict.length) return weightedPick(strict, rng);   // 放宽历史（不破坏场景过滤）
+        if (wide.length) return weightedPick(wide, rng);
+        return null;                                 // 全空：宁可不说
+      }
+      var q = minusRecent(strict);
+      if (q.length) return weightedPick(q, rng);
+      return null;                                   // relax=false：只用严格池，空即不说
+    }
+
+    // ---------- 计数核（validateCorpus 与 corpusQuotaReport 共用） ----------
+    // 只统计对象条目；category 非法的不进 byCategory/matrix（质量门另行报错）。
+    function countEntries(data) {
+      var out = { total: 0, byCategory: {}, matrix: {} };
+      var entries = data && isArray(data.entries) ? data.entries : null;
+      if (!entries) return out;
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (!isObj(e)) continue;
+        out.total++;
+        var cat = e.category;
+        if (typeof cat !== "string" || CATEGORIES.indexOf(cat) < 0) continue;
+        out.byCategory[cat] = (out.byCategory[cat] || 0) + 1;
+        var sub = typeof e.subtype === "string" && e.subtype ? e.subtype : "";
+        if (!sub) continue;
+        if (!out.matrix[cat]) out.matrix[cat] = {};
+        out.matrix[cat][sub] = (out.matrix[cat][sub] || 0) + 1;
+      }
+      return out;
+    }
+
+    // zh 3-gram / en 词 4-gram 集合（近重复检测；返回 null 表示不足长、跳过该语言）。
+    // en 的 4-gram 按词计算：保留空格的轻折叠（NFKC+lowercase+去标点）后切词，与精确重复键分开。
+    function gramSet(tokens, n) {
+      var out = {};
+      for (var i = 0; i + n <= tokens.length; i++) {
+        var key = tokens.slice(i, i + n).join(" ");
+        out[key] = 1;
+      }
+      return out;
+    }
+    function zhGramSet(foldedKey) {
+      return foldedKey.length >= 3 ? gramSet(foldedKey.split(""), 3) : null;
+    }
+    function enWords(s) {
+      var t = String(s == null ? "" : s);
+      if (typeof t.normalize === "function") t = t.normalize("NFKC");
+      t = t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").replace(/^ | $/g, "");
+      return t ? t.split(" ") : [];
+    }
+    function enGramSet(rawEn) {
+      var words = enWords(rawEn);
+      if (words.length < 4) return null;
+      return gramSet(words, 4);
+    }
+    function jaccard(a, b) {
+      var small = a, big = b, inter = 0;
+      if (Object.keys(b).length < Object.keys(a).length) { small = b; big = a; }
+      for (var k in small) {
+        if (Object.prototype.hasOwnProperty.call(small, k) && Object.prototype.hasOwnProperty.call(big, k)) inter++;
+      }
+      var ua = 0, ub = 0;
+      for (var ka in a) { if (Object.prototype.hasOwnProperty.call(a, ka)) ua++; }
+      for (var kb in b) { if (Object.prototype.hasOwnProperty.call(b, kb)) ub++; }
+      return (ua + ub - inter) > 0 ? inter / (ua + ub - inter) : 0;
+    }
+
+    // ---------- validateCorpus：语料质量门 ----------
+    // data = { entries:[...] }（字段与 dialogue.seed.json 同形）。返回
+    // { ok, errors[], warnings[], counts{ total, byCategory, matrix, nearDupPairs } }。
+    // 硬错误：id 重复 / 字段缺失非法 / 长度红线 / 精确重复 / 主类与子类配额不足；
+    // 警告（不算失败）：zh 3-gram 或 en 词 4-gram Jaccard > 0.6 的近重复对（人工复核线索）。
+    function validateCorpus(data) {
+      var errors = [], warnings = [];
+      var counts = countEntries(data);
+      counts.nearDupPairs = 0;
+      var entries = data && isArray(data.entries) ? data.entries : null;
+      if (!entries) {
+        errors.push("entries: not an array");
+        return { ok: false, errors: errors, warnings: warnings, counts: counts };
+      }
+      var seenId = {}, seenZh = {}, seenEn = {};
+      var zhKeys = [], enKeys = [], zhGrams = [], enGrams = [], ids = [];
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        var at = "entries[" + i + "]";
+        if (!isObj(e)) {
+          errors.push(at + ": entry is not an object");
+          ids.push(""); zhKeys.push(""); enKeys.push(""); zhGrams.push(null); enGrams.push(null);
+          continue;
+        }
+        // id 全局唯一
+        var id = typeof e.id === "string" ? e.id : "";
+        ids.push(id);
+        if (!id) errors.push(at + ": id missing or not a string");
+        else if (seenId[id]) errors.push(at + ": duplicate id " + id);
+        else seenId[id] = 1;
+        // category / subtype
+        var cat = e.category;
+        if (typeof cat !== "string" || CATEGORIES.indexOf(cat) < 0) {
+          errors.push(at + ": unknown category " + JSON.stringify(cat));
+        }
+        var fixed = cat && Object.prototype.hasOwnProperty.call(SUBTYPE_MINIMA, cat) ? SUBTYPE_MINIMA[cat] : null;
+        var sub = typeof e.subtype === "string" ? e.subtype : "";
+        if (!sub) errors.push(at + ": subtype missing or not a string");
+        else if (fixed && !fixed[sub]) errors.push(at + ": unknown subtype " + JSON.stringify(sub) + " for " + cat);
+        // zh / en 与长度红线
+        var zh = typeof e.zh === "string" ? e.zh : "";
+        var en = typeof e.en === "string" ? e.en : "";
+        if (!zh) errors.push(at + ": zh missing or not a string");
+        else if (zh.length > ZH_MAX) errors.push(at + ": zh too long (" + zh.length + " > " + ZH_MAX + ")");
+        if (!en) errors.push(at + ": en missing or not a string");
+        else if (en.length > EN_MAX) errors.push(at + ": en too long (" + en.length + " > " + EN_MAX + ")");
+        // topics（12 主题 id，含 general）/ personas（6 人格）
+        if (!isArray(e.topics) || !e.topics.length) {
+          errors.push(at + ": topics missing or empty");
+        } else {
+          for (var t = 0; t < e.topics.length; t++) {
+            if (TOPIC_IDS.indexOf(e.topics[t]) < 0) errors.push(at + ": unknown topic " + JSON.stringify(e.topics[t]));
+          }
+        }
+        if (!isArray(e.personas) || !e.personas.length) {
+          errors.push(at + ": personas missing or empty");
+        } else {
+          for (var p = 0; p < e.personas.length; p++) {
+            if (PERSONAS.indexOf(e.personas[p]) < 0) errors.push(at + ": unknown persona " + JSON.stringify(e.personas[p]));
+          }
+        }
+        // tone / weight
+        if (typeof e.tone !== "string" || !e.tone) errors.push(at + ": tone missing or not a string");
+        var w = e.weight;
+        if (typeof w !== "number" || !isFinite(w) || Math.floor(w) !== w || w < 1 || w > 5) {
+          errors.push(at + ": weight must be an integer 1..5");
+        }
+        // 精确重复键（zh / en 各自全库无重复）
+        var zk = zh ? dedupFold(zh) : "";
+        var ek = en ? dedupFold(en) : "";
+        zhKeys.push(zk); enKeys.push(ek);
+        if (zk && seenZh[zk]) errors.push(at + ": duplicate zh text (same as " + seenZh[zk] + ")");
+        else if (zk) seenZh[zk] = id || at;
+        if (ek && seenEn[ek]) errors.push(at + ": duplicate en text (same as " + seenEn[ek] + ")");
+        else if (ek) seenEn[ek] = id || at;
+        zhGrams.push(zk ? zhGramSet(zk) : null);
+        enGrams.push(ek ? enGramSet(en) : null);
+      }
+      // 近重复（warning，不算失败；精确同键的对已作为 duplicate 报错，跳过）
+      var n = entries.length;
+      for (var a = 0; a < n; a++) {
+        for (var b = a + 1; b < n; b++) {
+          if (zhGrams[a] && zhGrams[b] && zhKeys[a] !== zhKeys[b]) {
+            var jz = jaccard(zhGrams[a], zhGrams[b]);
+            if (jz > 0.6) {
+              counts.nearDupPairs++;
+              if (warnings.length < WARN_MAX) {
+                warnings.push("near-dup zh: " + (ids[a] || a) + " ~ " + (ids[b] || b) + " (jaccard=" + jz.toFixed(2) + ")");
+              }
+            }
+          }
+          if (enGrams[a] && enGrams[b] && enKeys[a] !== enKeys[b]) {
+            var je = jaccard(enGrams[a], enGrams[b]);
+            if (je > 0.6) {
+              counts.nearDupPairs++;
+              if (warnings.length < WARN_MAX) {
+                warnings.push("near-dup en: " + (ids[a] || a) + " ~ " + (ids[b] || b) + " (jaccard=" + je.toFixed(2) + ")");
+              }
+            }
+          }
+        }
+      }
+      // 主类配额
+      for (var c = 0; c < CATEGORIES.length; c++) {
+        var name = CATEGORIES[c];
+        var have = counts.byCategory[name] || 0;
+        if (have < CATEGORY_MINIMA[name]) {
+          errors.push("quota category " + name + ": " + have + " < " + CATEGORY_MINIMA[name]);
+        }
+      }
+      // 子类配额（work/topic/meme/care/weather 固定词表）
+      for (var catName in SUBTYPE_MINIMA) {
+        if (!Object.prototype.hasOwnProperty.call(SUBTYPE_MINIMA, catName)) continue;
+        var minima = SUBTYPE_MINIMA[catName];
+        for (var subName in minima) {
+          if (!Object.prototype.hasOwnProperty.call(minima, subName)) continue;
+          var got = (counts.matrix[catName] && counts.matrix[catName][subName]) || 0;
+          if (got < minima[subName]) {
+            errors.push("quota " + catName + "." + subName + ": " + got + " < " + minima[subName]);
+          }
+        }
+      }
+      return { ok: errors.length === 0, errors: errors, warnings: warnings, counts: counts };
+    }
+
+    // ---------- corpusQuotaReport：配额明细报表（category × subtype 矩阵） ----------
+    // 宽容计数：非数组 entries / 非对象条目直接跳过，不报错。返回 { total, byCategory, matrix }。
+    // total 只计对象条目（含非法 category 的对象；垃圾槽位不入总数）。
+    function corpusQuotaReport(data) {
+      var counts = countEntries(data);
+      return { total: counts.total, byCategory: counts.byCategory, matrix: counts.matrix };
+    }
+
+    return {
+      pick: pick,
+      validateCorpus: validateCorpus,
+      corpusQuotaReport: corpusQuotaReport
+    };
+  })();
 /* ---------------------------------------------------------------------------
  * ZCode Pet 3.0 · 环境纯逻辑（specs/smart-pet-env-chat.md §5.1，F）
  * 顶层零副作用：只允许 var/function 声明与纯数据。跨分片引用只在调用时解析。
@@ -26207,6 +27635,296 @@ var zuPetQuota = (function () {
     },
   };
 })();
+  // ---------- PC4 Beta 语义层 · 话题分类 / 梗匹配 / 安全清洗（D3 §3/§4；contracts/semantic-registry.json v2 基线） ----------
+  // 职责（A05）：TOPICS 12 主题注册表 + classifyTopic 文本话题分类；MEMES 13 梗注册表 +
+  // matchMeme 梗匹配；filterSafeText 共享安全清洗（classify/match 与运行时共用）。
+  // 顶层零副作用：整片只有一个 var 声明（IIFE 产出导出对象），内部只做纯计算与表构建。
+  // 纯函数约束：无 DOM / 定时器 / Date.now / Math.random；随机与时间由调用方注入，本层不消费。
+  // 语义基线（契约锁 §3 逐字采纳）：NFKC + casefold；英文别名 \b 词边界（"doge" 不命中
+  // "dogecoin"、"sike" 不命中 "sikes"）；中文按明确短语包含、长词优先；否定 / 引号 /
+  // 代码内提及过滤（代码 / URL / 路径 / secret 由 filterSafeText 先行剥离）；同消息至多 1 梗，
+  // 多梗并存按「显式触发 > 最长别名 > registry priority（数值大者优先）」取一。
+  // deploy / meeting / review 三梗默认仅显式口语触发：别名表只收口语短语，绝不匹配裸英文单词
+  // （"deploy the service" 不触发梗），也不把编译 / 审查事件当梗（事件侧由调用方保证）。
+  // TOPICS / MEMES 的 id、zh 与别名基线逐字保留 semantic-registry.json；keywords / aliases
+  // 在基线上按「功能性常见词（含中英文开发缩写）」适度扩充。话题分类的弱信号（仅 1 个短词）
+  // 回落 general；同分按 TOPICS 表序固定 tie-break。
+  // 本片不依赖 05-pet-corpus-data.js 数据片（语料经参数注入），可独立加载与测试。
+  var ZU_PC4_SEMANTICS = (function () {
+    var MAX_TEXT_LEN = 2048;        // 订阅自然语言的最大 Unicode 码点（D3 §3）
+    var NEG_WINDOW = 8;             // 否定上下文窗口：匹配点前 8 个字符
+    var NEG_MARKERS = ["不", "没", "别", "not ", "never "];
+
+    // ---------- 12 主题注册表（表序即固定 tie-break 序；general 恒为兜底，keywords 恒空） ----------
+    var TOPICS = [
+      { id: "code", zh: "编程开发", keywords: [
+        "编写", "实现", "重构", "编码", "开发", "编程", "脚本", "代码", "函数", "算法", "接口",
+        "function", "implement", "refactor", "coding", "script", "code", "api", "sdk", "algorithm"] },
+      { id: "debug", zh: "问题排查", keywords: [
+        "报错", "修复", "排查", "异常", "崩溃", "错误", "断点", "堆栈",
+        "debug", "bug", "exception", "crash", "stack", "trace", "breakpoint", "stacktrace",
+        "error", "debugger", "debugging"] },
+      { id: "test", zh: "测试验证", keywords: [
+        "测试", "验收", "单测", "用例", "断言", "覆盖率", "回归",
+        "test", "tests", "testing", "assert", "regression", "e2e", "tdd", "unittest", "pytest"] },
+      { id: "review", zh: "代码审查", keywords: [
+        "审查", "评审", "检视", "代码审查", "对抗审查", "复审",
+        "review", "audit", "code review", "pr review"] },
+      { id: "deploy", zh: "部署构建", keywords: [
+        "构建", "部署", "上线", "发布", "打包", "发版", "编译",
+        "build", "deploy", "release", "pipeline", "bundle", "ci"] },
+      { id: "git", zh: "版本管理", keywords: [
+        "提交", "合并", "分支", "冲突", "仓库", "回滚", "版本管理",
+        "git", "commit", "merge", "rebase", "revert", "branch", "tag", "push", "pull request"] },
+      { id: "design", zh: "界面设计", keywords: [
+        "界面", "设计", "交互", "样式", "配色", "原型", "视觉", "布局", "像素",
+        "ui", "ux", "layout", "css", "figma"] },
+      { id: "research", zh: "资料研究", keywords: [
+        "调研", "搜索", "检索", "查资料", "调查", "文献", "参考资料", "搜集",
+        "research", "search"] },
+      { id: "data", zh: "数据分析", keywords: [
+        "数据", "统计", "报表", "图表", "指标", "聚合", "数据分析", "数据库",
+        "dataset", "query", "analytics", "sql", "chart"] },
+      { id: "write", zh: "文档写作", keywords: [
+        "文档", "润色", "写作", "撰写", "翻译", "总结", "纪要", "文案", "改稿",
+        "document", "readme", "write", "docs", "blog", "changelog"] },
+      { id: "planning", zh: "任务规划", keywords: [
+        "规划", "计划", "拆分", "排期", "里程碑", "优先级", "待办", "拆解", "安排",
+        "plan", "roadmap", "schedule", "milestone", "todo", "backlog"] },
+      { id: "general", zh: "通用任务", keywords: [] }
+    ];
+
+    // ---------- 13 梗注册表（priority 用 registry 原值，数值越大越优先） ----------
+    // deploy/meeting/review 的别名全部是显式口语短语（≥3 字中文短语或含梗词本身的全串），
+    // 不存在裸 "deploy"/"meeting"/"review" 词条。
+    var MEMES = [
+      { id: "kyun", zh: "心动", aliases: ["kyun", "心动", "啾咪", "aww"], priority: 13 },
+      { id: "omg", zh: "震惊", aliases: ["OMG", "天哪", "震惊", "我的天", "oh my god", "妈呀"], priority: 12 },
+      { id: "doge", zh: "狗头", aliases: ["doge", "狗头", "神评"], priority: 11 },
+      { id: "sike", zh: "反转", aliases: ["sike", "开玩笑啦", "骗你的", "逗你的"], priority: 10 },
+      { id: "worship", zh: "膜拜", aliases: ["膜拜", "大佬受我一拜", "worship", "大佬"], priority: 9 },
+      { id: "peace", zh: "和平", aliases: ["peace", "比耶", "耶 ✌", "✌", "赢了"], priority: 8 },
+      { id: "doubt", zh: "怀疑人生", aliases: ["怀疑人生", "questioning life", "问号脸"], priority: 7 },
+      { id: "wakuwaku", zh: "期待", aliases: ["waku waku", "wakuwaku", "哇库哇库", "搓手手"], priority: 6 },
+      { id: "smilepain", zh: "苦笑", aliases: ["笑中带泪", "苦笑", "smilepain"], priority: 5 },
+      { id: "ojisan", zh: "搞怪", aliases: ["ojisan", "大叔梗", "大叔笑了"], priority: 4 },
+      { id: "deploy", zh: "部署梗", aliases: ["部署成功啦", "deploy 梗", "起飞！", "起飞", "上线啦"], priority: 3 },
+      { id: "meeting", zh: "开会梗", aliases: ["开会摸鱼", "会议梗", "meeting meme", "摸鱼开会"], priority: 2 },
+      { id: "review", zh: "审查梗", aliases: ["审查一下.jpg", "review meme", "放大镜审查", "放大镜"], priority: 1 }
+    ];
+
+    // ---------- 基础纯函数 ----------
+    function isArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
+    function isObj(v) { return !!v && typeof v === "object" && !isArray(v); }
+
+    // 纯 ASCII 词（字母/数字/空格/连字符）→ \b 词边界匹配；其余（含 CJK/全角标点）→ 包含匹配
+    function isLatinToken(folded) { return /^[a-z0-9][a-z0-9 -]*$/.test(folded); }
+
+    function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+    function normMaxLen(v) {
+      return typeof v === "number" && isFinite(v) && v >= 1 ? Math.floor(v) : MAX_TEXT_LEN;
+    }
+
+    // 按 Unicode 码点截断（D3 §3「最多 2048 码点」；先按 UTF-16 长度快路径放行）
+    function truncateCp(text, maxLen) {
+      if (text.length <= maxLen) return text;
+      var cps = Array.from(text);
+      if (cps.length <= maxLen) return text;
+      return cps.slice(0, maxLen).join("");
+    }
+
+    // NFKC + casefold（JS 侧 casefold 近似为 toLowerCase；全角标点/字母随 NFKC 折叠为半角）
+    function foldText(s) {
+      var out = String(s == null ? "" : s);
+      if (typeof out.normalize === "function") out = out.normalize("NFKC");
+      return out.toLowerCase();
+    }
+
+    // 证据权重：CJK 字符计 2、其余计 1（长词权重高；空格计 1）
+    function weightOf(folded) {
+      var w = 0;
+      for (var i = 0; i < folded.length; i++) w += folded.charCodeAt(i) >= 0x2e80 ? 2 : 1;
+      return w;
+    }
+
+    // ---------- filterSafeText：共享安全清洗 ----------
+    // 依次剥离 fenced code、inline code、URL、路径样 token（含 / 或 \ 的连续段）、
+    // secret-like（≥32 位 hex / ≥40 位 base64 样串），并把空白折叠为单空格。
+    // 返回 { text, stripped }；代码 / 链接 / 路径 / 密钥样片段里的关键词与梗词由此天然失效。
+    function filterSafeText(text) {
+      var raw = String(text == null ? "" : text);
+      var s = raw
+        .replace(/```[\s\S]*?```/g, " ")          // fenced code 块整体剔除
+        .replace(/`[^`\n]*`/g, " ")               // inline code 片段剔除
+        .replace(/https?:\/\/\S+/gi, " ")         // URL
+        .replace(/www\.\S+/gi, " ")               // 裸 www 链接
+        .replace(/\S*[/\\]\S*/g, " ")             // 路径样 token
+        .replace(/\b[0-9a-f]{32,}\b/gi, " ")      // hex ≥32（secret-like）
+        .replace(/[A-Za-z0-9+/]{40,}={0,2}/g, " ") // base64 样长串
+        .replace(/\s+/g, " ")
+        .replace(/^\s+|\s+$/g, "");
+      return { text: s, stripped: s !== raw };
+    }
+
+    // ---------- 话题索引（装载期一次性纯构建；正则按词边界预编译） ----------
+    var TOPIC_INDEX = TOPICS.map(function (t) {
+      var kws = (t.keywords || []).map(function (kw) {
+        var f = foldText(kw);
+        var latin = isLatinToken(f);
+        return { f: f, latin: latin, re: latin ? new RegExp("\\b" + escapeRe(f) + "\\b", "g") : null, w: weightOf(f) };
+      });
+      return { id: t.id, zh: t.zh, kws: kws };
+    });
+
+    // 文本话题分类（D3 §3）：清洗 → 折叠 → 关键词证据（命中关键词数 × 长度）→
+    // 固定 tie-break（TOPICS 表序）；同分保持先表序。置信度：≥2 词或权重 ≥5 → strong；
+    // 单词权重 ≥3 → medium；仅 1 个短词（权重 <3）→ 弱信号回落 general。
+    function classifyTopic(text, opts) {
+      var o = opts || {};
+      if (typeof text !== "string" || !text.length) return { topicId: "general", confidence: "weak" };
+      var cleaned = filterSafeText(truncateCp(text, normMaxLen(o.maxLen))).text;
+      var folded = foldText(cleaned);
+      if (!folded) return { topicId: "general", confidence: "weak" };
+      var bestId = "", bestW = 0, bestN = 0;
+      for (var ti = 0; ti < TOPIC_INDEX.length; ti++) {
+        var t = TOPIC_INDEX[ti], w = 0, n = 0;
+        for (var ki = 0; ki < t.kws.length; ki++) {
+          var kw = t.kws[ki], hit = false;
+          if (kw.latin) {
+            kw.re.lastIndex = 0;
+            hit = kw.re.test(folded);
+          } else {
+            hit = folded.indexOf(kw.f) >= 0;
+          }
+          if (hit) { w += kw.w; n++; }   // 同一关键词去重计一次（证据=命中的关键词集合）
+        }
+        if (w > bestW) { bestW = w; bestN = n; bestId = t.id; }   // 严格更大才替换 → 表序 tie-break
+      }
+      if (bestW === 0) return { topicId: "general", confidence: "weak" };
+      if (bestN >= 2 || bestW >= 5) return { topicId: bestId, confidence: "strong" };
+      if (bestW >= 3) return { topicId: bestId, confidence: "medium" };
+      return { topicId: "general", confidence: "weak" };          // 弱信号：仅 1 个短词
+    }
+
+    // ---------- 梗索引（装载期一次性纯构建） ----------
+    // explicit：调用式别名（含「梗」/「meme」/「.jpg」标记，即直接点名玩梗的写法）。
+    var MEME_INDEX = MEMES.map(function (m) {
+      return {
+        id: m.id, zh: m.zh, priority: m.priority,
+        aliases: (m.aliases || []).map(function (a) {
+          var f = foldText(a);
+          var latin = isLatinToken(f);
+          return {
+            raw: a, f: f, latin: latin,
+            re: latin ? new RegExp("\\b" + escapeRe(f) + "\\b", "g") : null,
+            len: f.length,
+            explicit: f.indexOf("梗") >= 0 || f.indexOf("meme") >= 0 || f.indexOf(".jpg") >= 0
+          };
+        })
+      };
+    });
+
+    // 引号跨度（折叠文本上计算）：匹配点落在任意引号内 → 视为「引号内提及」弃用
+    var QUOTE_RE = /("[^"\n]*")|('[^'\n]*')|(“[^”\n]*”)|(‘[^’\n]*’)|(「[^「」\n]*」)|(『[^『』\n]*』)|(《[^《》\n]*》)/g;
+
+    function quoteRangesOf(folded) {
+      var ranges = [], m;
+      QUOTE_RE.lastIndex = 0;
+      while ((m = QUOTE_RE.exec(folded)) !== null) {
+        ranges.push([m.index, m.index + m[0].length]);
+        if (m.index === QUOTE_RE.lastIndex) QUOTE_RE.lastIndex++;
+      }
+      return ranges;
+    }
+
+    function inRanges(ranges, pos) {
+      for (var i = 0; i < ranges.length; i++) {
+        if (pos >= ranges[i][0] && pos < ranges[i][1]) return true;
+      }
+      return false;
+    }
+
+    // 单别名在折叠文本上找第一个「未否定、不在引号内」的命中下标；无则 -1。
+    function matchAliasAt(alias, folded, ranges, explicit) {
+      var positions = [], m, idx;
+      if (alias.latin) {
+        alias.re.lastIndex = 0;
+        while ((m = alias.re.exec(folded)) !== null) {
+          positions.push(m.index);
+          if (m.index === alias.re.lastIndex) alias.re.lastIndex++;   // 零宽保护
+        }
+      } else {
+        idx = folded.indexOf(alias.f);
+        while (idx >= 0) {
+          positions.push(idx);
+          idx = folded.indexOf(alias.f, idx + 1);
+        }
+      }
+      for (var i = 0; i < positions.length; i++) {
+        var pos = positions[i];
+        if (!explicit && inRanges(ranges, pos)) continue;             // 引号内提及弃
+        if (!explicit) {                                              // 否定上下文过滤（前 8 字符窗口）
+          var from = pos - NEG_WINDOW;
+          if (from < 0) from = 0;
+          var win = folded.slice(from, pos);
+          var negated = false;
+          for (var k = 0; k < NEG_MARKERS.length; k++) {
+            if (win.indexOf(NEG_MARKERS[k]) >= 0) { negated = true; break; }
+          }
+          if (negated) continue;
+        }
+        return pos;
+      }
+      return -1;
+    }
+
+    // 多梗并存取一：显式别名 > 最长别名 > registry priority（数值大者优先）> 表序稳定。
+    function candidateBetter(a, b) {
+      if (a.explicit !== b.explicit) return a.explicit;
+      if (a.len !== b.len) return a.len > b.len;
+      return a.priority > b.priority;
+    }
+
+    // 梗匹配（D3 §4）：enabled:false 直接关闭（授权宿主文本感知才可自动监听，由调用方把关）；
+    // opts.explicit:true 表示调用方声明本次为显式玩梗上下文（实验室 / 显式聊天入口），
+    // 此时跳过否定 / 引号过滤（代码清洗仍生效——代码内提及任何模式都不算）。
+    // 返回 { memeId, matched, pos }；pos 为「清洗 + NFKC 折叠后」文本中的下标。无匹配 → null。
+    function matchMeme(text, opts) {
+      var o = opts || {};
+      if (o.enabled === false) return null;
+      if (typeof text !== "string" || !text.length) return null;
+      var explicit = o.explicit === true;
+      var folded = foldText(filterSafeText(truncateCp(text, normMaxLen(o.maxLen))).text);
+      if (!folded) return null;
+      var ranges = explicit ? [] : quoteRangesOf(folded);
+      var best = null;
+      for (var mi = 0; mi < MEME_INDEX.length; mi++) {
+        var meme = MEME_INDEX[mi], mBest = null;
+        for (var ai = 0; ai < meme.aliases.length; ai++) {
+          var alias = meme.aliases[ai];
+          var pos = matchAliasAt(alias, folded, ranges, explicit);
+          if (pos < 0) continue;
+          if (!mBest || alias.len > mBest.alias.len) mBest = { alias: alias, pos: pos };   // 同梗取最长别名
+        }
+        if (!mBest) continue;
+        var cand = {
+          memeId: meme.id, matched: mBest.alias.raw, pos: mBest.pos,
+          priority: meme.priority, explicit: mBest.alias.explicit, len: mBest.alias.len
+        };
+        if (!best || candidateBetter(cand, best)) best = cand;
+      }
+      return best ? { memeId: best.memeId, matched: best.matched, pos: best.pos } : null;
+    }
+
+    return {
+      TOPICS: TOPICS,
+      MEMES: MEMES,
+      classifyTopic: classifyTopic,
+      matchMeme: matchMeme,
+      filterSafeText: filterSafeText
+    };
+  })();
   // ---------- 宠物精灵 adapter（specs/pet-library.md；合同 §10.2，v554） ----------
   // 帧表与 16 向环视公式迁移自 kimi-code-monitor src/pet/sprites.js（MIT, Copyright (c) 2026 十叶）。
   // 职责：图集帧调度（Animator）、几何换算、解码缓存（引用计数）、共享 document 级环视指针追踪。

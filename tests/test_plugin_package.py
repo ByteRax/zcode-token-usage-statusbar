@@ -146,7 +146,10 @@ class PluginPackageTests(unittest.TestCase):
         # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
         # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
         # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区，specs/market-settings-panel.md）
-        self.assertEqual(len(parts), 75)
+        # 79 = 75 + PC4 Beta 四分片（05-pet-corpus-data 生成数据 / 05-pet-dialogue 选择器与质量门 /
+        # 05-pet-semantics 语义分类器 / 05-pet-companion-core 行为纯核心；docs/pc4/corpus.json
+        # 唯一源经 scripts/build_corpus.py 生成双端数据）
+        self.assertEqual(len(parts), 79)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -198,7 +201,7 @@ class PluginPackageTests(unittest.TestCase):
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
         # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
         # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
-        self.assertEqual(len(parts), 16)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展
+        self.assertEqual(len(parts), 17)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展 / 08-companion-config（PC4 V2 配置纯逻辑）与 16-corpus-data（PC4 语料生成数据）
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
