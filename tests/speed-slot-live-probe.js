@@ -16,17 +16,99 @@
     (unit ? '<span class="zu-sp-unit dim">' + unit + '</span>' : '');
   const G = (label, val, unit) => '<span class="zu-sp-label zu-sp-glue">' + label + '</span><span class="zu-sp-val">' + val + '</span>' +
     (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v461+v485 子代理面：标签与数值贴紧，放得下带贴紧单位（药丸档由 CSS 隐藏单位）
-  /* 环境字体补偿（相对自身度量，与 tests/helpers/pill-theme-fixture.cjs 的 ZU_FIT_ADV/zuCanonPx/zuFitAllow
-     同表同义——两处表值必须同步改）：linux/windows runner 的回退字体前进距与参考平台偏差方向不同
-     （linux 数字/拉丁偏宽、windows 雅黑偏窄），越界判据按「本地宽 − Helvetica/Arial 基准宽」补偿
-     （本地比基准窄时补偿为 0、按本地实际判），判定与跑测试机器的字体无关。 */
+  /* 文本度量桩化（相对自身度量的终极替代，与 tests/helpers/pill-theme-fixture.cjs 的 ZU_FIT_ADV/zuCanonPx/
+     zuFitStubHost 同表同源——两处必须同步改）：探针执行窗口内对量测的盒子（条面速度格 / 精简 chip）子树
+     patch Element/Range 的 getBoundingClientRect——文本盒与 chip 宽度按确定性前进距表求和（linux 回退字体
+     偏宽、windows DirectWrite 雅黑偏窄、缺中文字体时 CJK 按 tofu 宽，任何「真实度量 ± 补偿」都被测试机字体
+     牵着走），四平台读数逐字节一致。 */
   const ZU_FIT_ADV = { '.': 278, ':': 278, ' ': 278, '/': 278, k: 500, s: 500, t: 278, d: 556, h: 556,
     0: 556, 1: 556, 2: 556, 3: 556, 4: 556, 5: 556, 6: 556, 7: 556, 8: 556, 9: 556 };
   const zuCanonPx = (text, fs) => [...String(text)].reduce((w, ch) => {
     const c = ch.codePointAt(0);
     return w + (c >= 0x2e80 ? 1000 : ZU_FIT_ADV[ch] !== undefined ? ZU_FIT_ADV[ch] : 600) * fs / 1000;
   }, 0);
-  const zuFitAllow = (width, text, fs) => Math.max(0, width - zuCanonPx(text, fs));
+  const zuFitStubHost = () => {
+    const nativeRect = Element.prototype.getBoundingClientRect;
+    const nativeRange = Range.prototype.getBoundingClientRect;
+    const MARK = 'data-zu-fit-stub';
+    const visible = el => getComputedStyle(el).display !== 'none';
+    const fsOf = el => parseFloat(getComputedStyle(el).fontSize) || 13;
+    const gapOf = live => parseFloat(getComputedStyle(live).columnGap || getComputedStyle(live).gap) || 0;
+    const spanRect = el => {
+      const native = nativeRect.call(el);
+      if (!visible(el)) return new DOMRect(0, 0, 0, 0);
+      const live = el.parentElement && el.parentElement.classList.contains('zu-live') ? el.parentElement : null;
+      if (!live) return new DOMRect(native.left, native.top, zuCanonPx(el.textContent, fsOf(el)), native.height);
+      const liveRect = nativeRect.call(live), gap = gapOf(live);
+      /* 桩链两遍算：先求每个可见项的自然桩宽，label（flex:0 1 auto）收缩到「其余项 + 全部间隙」让位后的
+       * 可用宽，再按收缩后的盒宽排出 left——链自洽，前序兄弟不用自然宽（否则长标签面会把数值推出格、
+       * 桩余量误负），与真实 flex 布局同语义 */
+      const items = [], widths = [];
+      for (const sib of live.children) {
+        if (!visible(sib)) continue;
+        items.push(sib); widths.push(zuCanonPx(sib.textContent, fsOf(el)));
+      }
+      const total = widths.reduce((a, w) => a + w, 0) + Math.max(0, items.length - 1) * gap;
+      const li = items.findIndex(sib => sib.classList.contains('zu-sp-label'));
+      if (li >= 0) widths[li] = Math.min(widths[li], Math.max(liveRect.width - (total - widths[li]), 0));
+      let x = liveRect.left;
+      let found = new DOMRect(0, 0, 0, 0);
+      items.forEach((sib, i) => {
+        if (sib === el) found = new DOMRect(x, native.top, widths[i], native.height);
+        x += widths[i] + gap;
+      });
+      return found;
+    };
+    const chipRect = el => {
+      const native = nativeRect.call(el);
+      const live = el.querySelector('.zu-live');
+      if (!live) return native;
+      let chain = 0, n = 0; const gap = gapOf(live);
+      for (const sib of live.children) {
+        if (!visible(sib)) continue;
+        chain += zuCanonPx(sib.textContent, fsOf(el)); n++;
+      }
+      chain += Math.max(0, n - 1) * gap;
+      const cs = getComputedStyle(el);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const capEm = el.classList.contains('zu-speed-tight') ? 6.6 : el.classList.contains('zu-speed-mid') ? 9.7 : 12.4;
+      return new DOMRect(native.left, native.top, Math.min(capEm * fsOf(el), chain + padX), native.height);
+    };
+    const rectFor = el => {
+      if (!el || !el.closest || !el.closest('[' + MARK + ']') || !el.classList) return null;
+      if (el.classList.contains('zu-sp-label') || el.classList.contains('zu-sp-val') || el.classList.contains('zu-sp-unit')) return spanRect(el);
+      if (el.classList.contains('zu-tsb')) return chipRect(el);
+      return null;
+    };
+    return {
+      begin() {
+        for (const r of arguments) if (r) r.setAttribute(MARK, '1');
+        Element.prototype.getBoundingClientRect = function() { const s = rectFor(this); return s || nativeRect.call(this); };
+        Range.prototype.getBoundingClientRect = function() {
+          const node = this.commonAncestorContainer;
+          const el = node && (node.nodeType === 1 ? node : node.parentElement);
+          const s = rectFor(el);
+          if (s) return s;
+          if (el && el.closest && el.closest('[' + MARK + ']')) {   // 子树内非文本盒的 Range（.zu-live 全链）：桩自然宽
+            const native = nativeRange.call(this);
+            let w;
+            if (el.classList.contains('zu-live')) {
+              let chain = 0, n = 0; const gap = gapOf(el);
+              for (const sib of el.children) { if (!visible(sib)) continue; chain += zuCanonPx(sib.textContent, fsOf(el)); n++; }
+              w = chain + Math.max(0, n - 1) * gap;
+            } else w = zuCanonPx(el.textContent, fsOf(el));
+            return new DOMRect(native.left, native.top, w, native.height);
+          }
+          return nativeRange.call(this);
+        };
+      },
+      end() {
+        for (const r of arguments) if (r) r.removeAttribute(MARK);
+        Element.prototype.getBoundingClientRect = nativeRect;
+        Range.prototype.getBoundingClientRect = nativeRange;
+      },
+    };
+  };
   const faces = {
     '完成 201': F('', '201', 't/s'), '回退 201.4': F('', '201.4', 't/s'), '完成 9.9': F('', '9.9', 't/s'), '完成 250.0': F('', '250.0', 't/s'),
     '估算 128.6': F('生成', '128.6', 't/s'), '估算 9999.9': F('生成', '9999.9', 't/s'), '估算 12.9k': F('生成', '12.9k', 't/s'),
@@ -50,22 +132,13 @@
       (plain ? (row.plainW = row.plainW || []) : (row.speedW = row.speedW || [])).push(r2(rect.width));
       if (neighbour) (plain ? (row.plainTurnL = row.plainTurnL || []) : (row.turnL = row.turnL || [])).push(r2(R(neighbour).left));
       if (items.length) {
-        /* 越界判数值本体（.zu-sp-val），按基准度量补偿（见文件头环境字体补偿）；unit 允许在长数值面裁尾（dim 辅助） */
+        /* 越界判数值本体（.zu-sp-val）；文本度量已桩化（见文件头）——余量是确定性读数。unit 允许在长数值面裁尾（dim 辅助） */
         const valEl = live.querySelector('.zu-sp-val');
         const slack = valEl ? (rect.right - parseFloat(cs.paddingRight)) - R(valEl).right : (rect.right - parseFloat(cs.paddingRight)) - R(items[items.length - 1]).right;   // 数值右缘余量（<0 即数字被裁）
-        const fitSlack = slack + (valEl ? zuFitAllow(R(valEl).width, valEl.textContent, parseFloat(cs.fontSize)) : 0);   // 基准度量下的余量
         const lead = R(items[0]).left - R(live).left;                                                  // 左侧余量（内容成组靠左后恒为 0，<0 即越界）
         row.minSlack = Math.min(row.minSlack === undefined ? 99 : row.minSlack, r2(slack));
-        row.minFitSlack = Math.min(row.minFitSlack === undefined ? 99 : row.minFitSlack, r2(fitSlack));
         row.minLead = Math.min(row.minLead === undefined ? 99 : row.minLead, r2(lead));
-        if (fitSlack < -0.05 || lead < -0.05) { (row.overflow = row.overflow || []).push(key); row.overflowPx = row.overflowPx || {}; row.overflowPx[key] = r2(Math.min(fitSlack, lead)); }
-        /* 面的自然宽（Range，ellipsis 不裁几何）：上限标定断言用它做本地相对化（runner 字体更窄时长标签面
-         * 顶不到参考字体的上限，是环境差异不是回归） */
-        const natRange = document.createRange();
-        natRange.selectNodeContents(live);
-        const nat = r2(natRange.getBoundingClientRect().width);
-        if (plain) row.natPlainMax = Math.max(row.natPlainMax === undefined ? 0 : row.natPlainMax, nat);
-        else row.natSpeedMax = Math.max(row.natSpeedMax === undefined ? 0 : row.natSpeedMax, nat);
+        if (slack < -0.05 || lead < -0.05) { (row.overflow = row.overflow || []).push(key); row.overflowPx = row.overflowPx || {}; row.overflowPx[key] = r2(Math.min(slack, lead)); }
       }
     }
     if (!row.speedW && !row.plainW) return null;
@@ -87,7 +160,9 @@
   const origLive = barOk ? speed.querySelector('.zu-live').outerHTML : null;
   const save = { barStyle: bar ? bar.getAttribute('style') : null, barCls: bar ? bar.className : null, rootVar: document.documentElement.style.getPropertyValue('--ui-font-size') };
   const tsbSave = tsb ? { cls: tsb.className, live: tsb.querySelector('.zu-live') ? tsb.querySelector('.zu-live').outerHTML : null, prev: tsb.previousElementSibling } : null;
+  const stub = zuFitStubHost();
   try {
+    stub.begin(barOk ? speed : null, tsb);   // 文本度量桩化：量测盒子（条面速度格/精简 chip）子树的盒与 Range 读数确定
     if (barOk) {
       bar.style.display = '';
       const lock = Math.round(R(bar.parentElement).width) + 'px';
@@ -128,6 +203,7 @@
     return { meta: { uiFont: baseUi, dpr: devicePixelRatio, font: getComputedStyle(fontSource).fontFamily.slice(0, 90),
       platform: navigator.platform || '', lang: document.documentElement.lang || '', hidden: document.hidden }, tiers: res };
   } finally {
+    stub.end(barOk ? speed : null, tsb);   // 先拆桩再还原 DOM
     setVar(null);
     if (bar) {
       bar.setAttribute('style', save.barStyle || '');

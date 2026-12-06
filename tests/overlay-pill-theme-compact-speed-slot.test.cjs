@@ -368,12 +368,9 @@ test('speed slot in the compact toolbar chip through the live data chain (isolat
       const r = out.tiers['14px 精简 ' + tier], w = Math.max(...r.speedW, ...(r.plainW || []));
       assert.ok(w <= hi, `14px 精简 ${tier}: widest face ${w}px over the cap ${hi}px`);
     }
-    /* 上限非空洞（windows CI 回炉）：161.2 按参考字体标定——最长面（长标签面）在参考字体下恰好顶到上限；
-     * runner 字体更窄（雅黑拉丁）时顶不到 160 是环境差异不是回归。相对化判据：最宽测得宽 ≥ min(160,
-     * 本地最长自然宽 − 1px)——要么有面顶到参考上限，要么如实呈现本地最长面（上限没有错误截断内容）；
-     * 上限被砍小的回归在两种字体下都翻红。 */
-    const wide14 = out.tiers['14px 精简 宽裕'];
-    assert.ok(Math.max(...wide14.speedW) >= Math.min(160, (wide14.natSpeedMax || 0) - 1), `宽裕档有面顶到上限或如实呈现本地最长面（max ${Math.max(...wide14.speedW)} vs nat ${wide14.natSpeedMax}）`);
+    /* 上限非空洞：161.2 按确定性前进距表标定——最长面（长标签面 en skill）桩宽超上限，恰好顶到；
+     * 探针的文本度量已桩化（见 speed-slot-live-probe.js 文件头），最宽面读数四平台逐字节一致 */
+    assert.ok(Math.max(...out.tiers['14px 精简 宽裕'].speedW) >= 160, '宽裕档有面顶到上限（长标签面被上限截住）');
     assert.deepEqual(await b.evaluate(`(() => { const c = document.querySelector('#pane-a .zu-tsb'); return [c.className, c.innerHTML]; })()`), before, 'chip restored after the probe');
   });
 

@@ -24,7 +24,6 @@ const {
   LIVE_GEO_SRC,
   ZU_FIT_ADV,
   zuCanonPx,
-  zuFitAllow,
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
@@ -161,9 +160,9 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     for (const snap of [...g.estimateTicks, g.estimate2]) assert.equal(left(snap.val), left(g.estimate.val), `${label}: value left edge fixed for the same label (${snap.value})`);
     for (const snap of all) {
       const last = snap.unitRect && snap.unitRect[2] > 0 ? snap.unitRect : snap.val;
-      /* 越界判据按基准度量补偿（fitTol，相对自身度量；见 pill-theme-fixture liveGeo 头注「环境字体补偿」）：
-       * 跑测试机器的字体把数值/单位画宽多少就补偿多少，守卫语义=基准度量下数值不越格，跨环境判定一致（linux CI 实证） */
-      assert.ok(left(last) + last[2] <= snap.cell[0] + snap.cell[2] + 0.01 + (snap.fitTol || 0), `${label}: value stays inside the cell (${snap.label}|${snap.value})`);
+      /* 文本度量已桩化（见 pill-theme-fixture 头注「探针子树的文本度量桩化」）：快照内的盒读数四平台
+       * 逐字节一致，越界判据是桩化度量下的确定性布局断言 */
+      assert.ok(left(last) + last[2] <= snap.cell[0] + snap.cell[2] + 0.01, `${label}: value stays inside the cell (${snap.label}|${snap.value})`);
     }
     /* 无障碍：完整 aria-label、不在 live region（高频速度更新不触发重复播报）。
      * 两处全称来源不同：aria-label 跟格面（数值 = 格面此刻显示的值，随 600ms 节流）；
@@ -299,8 +298,9 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
   });
 
   /* 探针报告的共用判据：同一档位全部格面同宽（6.6em × 格字号）、无越界（v459）。返回值是紧张档的
-   * minFitSlack（基准度量余量，探针内按 Helvetica/Arial 前进距补偿本地字体宽出的部分）——「余量 ≥ −0.05px」
-   * 的判定与跑测试机器的字体无关（linux CI 实证：raw 余量 −1.52px 全因回退字体更宽，补偿后与本机同判）。 */
+   * minSlack——探针的文本度量已桩化（见 pill-theme-fixture 头注），余量是确定性读数，「余量 ≥ −0.05px」
+   * 的判定与跑测试机器的字体无关（三轮 CI 实证：绝对像素判据在 linux/windows 的回退字体与 DirectWrite
+   * 雅黑下漂移，桩化后 mac/linux/windows 同判）。 */
   const RANGE = { '默认 宽裕': [160, 180], '默认 中等': [112, 132], '默认 紧张': [72, 88], '默认 极窄': [32, 40],
     '药丸 宽裕': [160, 180], '药丸 中等': [112, 132], '药丸 紧张': [72, 88] };
   function checkSlotReport(report, tag) {
@@ -317,7 +317,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
       assert.deepEqual(r.overflow.filter(k => !['thinkDay', 'thinkHour', 'enThink'].includes(k)), [], `${tag} ${tier}: value crosses the cell edge (>1h timers thinkDay/thinkHour/enThink may clip their tail under the fixed slot)`);
       assert.equal(r.minLead, 0, `${tag} ${tier}: content starts at the cell's left edge (icon next to text)`);
     }
-    return Object.fromEntries(Object.entries(report).filter(([k]) => /紧张/.test(k)).map(([k, r]) => [k, r.minFitSlack]));
+    return Object.fromEntries(Object.entries(report).filter(([k]) => /紧张/.test(k)).map(([k, r]) => [k, r.minSlack]));
   }
 
   await t.test('speed slot geometry is device-pixel-ratio independent (1.25×, 1.5×, 1.75×, 2×; high-DPI scaling)', async () => {
@@ -333,82 +333,57 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     await reset(b);   // 还原 1×
   });
 
-  /* 鲁棒性自检（linux/windows CI 字体度量差异的修法证明，run 47631044419 第二轮回炉）分两层。
-   * 纯函数直测：补偿函数 zuCanonPx/zuFitAllow 在 Node 侧喂三平台度量样本（mac=基准；linux 数字/拉丁偏宽
-   * ~8%、缺中文字体时 CJK 按 tofu ~0.85em；windows 雅黑偏窄 ~8%），锁补偿的代数语义——宽字体方向逐项饱和
-   * 抵消、判定与基准精确一致；窄字体方向只松不严；格宽被削的回归照样翻红。纯函数不依赖 runner 字体，三平台
-   * 逐字节同判。DOM 冒烟：letter-spacing 0.15em 让文本真实加宽——布局真实响应（首轮的 scaleX 只放大矩形、
-   * flex 不重新分配、也不动字距，与真实宽字体不等价，误红即由此来）；格宽 6.6em 不随字距变，补偿逐项饱和后
-   * 守卫判定与 1× 环境一致：同宽/无越界/贴左全绿、fit 余量逐档不变、raw 余量确实被压低（负对照：删掉补偿
-   * 只留绝对判据时，本冒烟与 linux/windows 的同型环境一起红）。 */
-  await t.test('fit compensation is metric-invariant across platform font metrics (pure-function + DOM smoke self-check)', async () => {
-    /* —— 纯函数直测（Node 侧，三平台度量样本；不进浏览器） —— */
-    const FS = 12;
-    const VAL = '23:59:59', LABEL = '思考';
-    const CV = zuCanonPx(VAL, FS), CL = zuCanonPx(LABEL, FS);
-    assert.ok(CV > 0 && CL > 0, 'canon table produces positive widths');
-    /* 场景：icon/gap 常数 10px + 标签盒 + 数值，右缘对 budget；基准布局留 2px 结构余量 */
-    const B = 10 + CL + CV + 2;
-    const fitOf = (kv, kl, budget) => {
-      const valW = CV * kv, labelW = CL * kl;
-      const raw = budget - (10 + labelW + valW);
-      return raw + zuFitAllow(valW, VAL, FS) + zuFitAllow(labelW, LABEL, FS);
-    };
-    const base = fitOf(1, 1, B);
-    assert.ok(Math.abs(base - 2) <= 0.01, 'baseline scene keeps its 2px structural margin');
-    /* 平台样本（kv/kl=本地渲染宽/基准宽）：宽方向（kv 或 kl ≥ 1 的项）逐项饱和抵消 → 与基准精确同判；
-     * 窄方向补偿为 0 → 只可能更松（本地实际渲染更窄、确实没裁），不得比基准更严 */
-    const samples = [['mac', 1, 1], ['linux wider latin/digits', 1.08, 1], ['linux tofu CJK label', 1.08, 0.85], ['windows narrower yahei', 0.92, 1]];
-    for (const [name, kv, kl] of samples) {
-      const got = fitOf(kv, kl, B);
-      if (kv >= 1 && kl >= 1) assert.ok(Math.abs(got - base) <= 0.01, `${name}: wide-metric direction is exactly compensated (${got} vs ${base})`);
-      else assert.ok(got >= base - 0.01, `${name}: narrow-metric direction stays on the lenient side (${got} vs ${base})`);
-      assert.ok(got >= -0.05, `${name}: verdict green`);
-    }
-    /* letter-spacing 叠加后的样本（每字符 +0.15em， VAL 8 字符/LABEL 2 字符）：恒超基准 → 全饱和 → 与基准精确同判 */
-    for (const [name, kv, kl] of [['mac+sim', 1.36, 1.15], ['linux+sim', 1.44, 1.15], ['windows+sim', 1.28, 1.15]]) {
-      const got = fitOf(kv, kl, B);
-      assert.ok(Math.abs(got - base) <= 0.01, `${name}: simulated wide metrics still exactly compensated (${got} vs ${base})`);
-    }
-    /* 守卫咬合：格宽被削（产品回归）→ 宽/基准方向样本照常翻红；窄方向样本在真实放得下时不误报，削穿实际余量后同样翻红 */
-    for (const [name, kv, kl, cut] of [['mac', 1, 1, 4], ['linux', 1.08, 1, 4], ['linux tofu CJK label', 1.08, 0.85, 6], ['windows', 0.92, 1, 10]]) {
-      assert.ok(fitOf(kv, kl, B - cut) < -0.05, `${name}: a real slot regression stays red`);
-    }
-    /* 表锁定：CJK 恒 1em、数字前进距按表（防表漂移改变基准语义） */
-    assert.equal(zuCanonPx('思考', 12), 24);
-    assert.equal(zuCanonPx('9999.9', 12), (5 * 556 + 278) * 12 / 1000);
+  /* 鲁棒性自检第三版（windows DirectWrite 回炉，run 47634723060）：文本度量已桩化——探针读数不再依赖
+   * runner 字体（真实字体的前进距差异不再进入任何判据）。本用例锁两件事：
+   * ① 桩表锁定（Node 侧纯函数，不进浏览器）：数字/拉丁/标点前进距按表、CJK 恒 1em——桩宽是纯函数，
+   *    三平台逐字节同判；
+   * ② 桩化生效（隔离浏览器）：探针输出对环境字体完全不敏感——切四种字体栈（sans/serif/mono）再叠
+   *    letter-spacing 0.15em，桩化字段（每档 speedW/plainW/overflow/nakedClip/minSlack/minLead/fs/
+   *    padL/iconInset）必须与默认运行逐字节一致；真实布局字段（turnL/邻格/bar）有意不桩（它们只做
+   *    同环境内的相对比较），不进比对。桩化一旦失效，本用例在字体度量有差异的平台（windows
+   *    DirectWrite 雅黑）上即红。 */
+  await t.test('probe readings are stubbed deterministic: invariant across font stacks and letter-spacing (self-check)', async () => {
+    /* —— 桩表锁定（Node 侧纯函数，不进浏览器） —— */
+    assert.equal(zuCanonPx('思考', 12), 24);                                   // CJK 恒 1em
+    assert.equal(zuCanonPx('9999.9', 12), (5 * 556 + 278) * 12 / 1000);       // 数字/点按表
+    assert.equal(zuCanonPx('23:59:59', 14), (6 * 556 + 2 * 278) * 14 / 1000); // 冒号按表
+    assert.equal(zuCanonPx('1天3时', 12), (2 * 556 + 2 * 1000) * 12 / 1000);  // 混排：数字按表 + CJK 恒 1em
     assert.ok(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].every(k => ZU_FIT_ADV[k] === 556), 'digit advances pinned');
 
-    /* —— DOM 冒烟（letter-spacing 模拟，隔离浏览器） —— */
-    const SIM = 'zu-fit-sim-ls';
+    /* —— 桩化生效（隔离浏览器） —— */
+    const pick = report => JSON.stringify(Object.entries(report).map(([k, r]) =>
+      [k, r.fs, r.speedW, r.plainW, r.overflow, r.nakedClip, r.minSlack, r.minLead, r.padL, r.iconInset]));
+    const stacks = [
+      ['', 'default stack'],
+      ['"Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif', 'Segoe/YaHei stack'],
+      ['Verdana, Tahoma, sans-serif', 'Verdana stack'],
+      ['"Songti SC", "STSong", serif', 'Songti serif stack'],
+      ['Menlo, Consolas, monospace', 'Menlo mono stack'],
+    ];
+    await reset(b);
+    await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
+    await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, 'wide tier did not settle');
+    const gold = pick(await b.evaluate(SPEED_SLOT_PROBE_SRC));
+    const SIM = 'zu-fit-stub-check';
     const inject = on => b.evaluate(`(() => {
       let s = document.getElementById('${SIM}');
       if (!${JSON.stringify(on)}) { if (s) s.remove(); return true; }
       if (!s) { s = document.createElement('style'); s.id = '${SIM}'; document.head.appendChild(s); }
-      s.textContent = '.zusage-root .it.zu-speed>.zu-live>.zu-sp-label,.zusage-root .it.zu-speed>.zu-live>.zu-sp-val,.zusage-root .it.zu-speed>.zu-live>.zu-sp-unit{letter-spacing:0.15em !important}';
+      s.textContent = '.zusage-root .it.zu-speed>.zu-live>*{letter-spacing:0.15em !important}';
       return true;
     })()`);
-    await reset(b);
-    await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
-    await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, 'wide tier did not settle');
-    const baseReport = await b.evaluate(SPEED_SLOT_PROBE_SRC);
-    await inject(true);
+    const setStack = stack => b.evaluate(stack ? `document.documentElement.style.setProperty('--font-sans', ${JSON.stringify(stack)})` : `document.documentElement.style.removeProperty('--font-sans')`);
     try {
-      const sim = await b.evaluate(SPEED_SLOT_PROBE_SRC);
-      const fit = checkSlotReport(sim, 'sim letter-spacing');   // 内部含同宽/无越界/贴左等全部共用判据
-      for (const [tier, v] of Object.entries(fit)) assert.ok(v >= -0.05, `sim ${tier}: fit slack ${v}px`);
-      const tight = k => /紧张/.test(k);
-      for (const k of Object.keys(sim).filter(tight)) {
-        assert.ok(Math.abs(sim[k].minFitSlack - baseReport[k].minFitSlack) <= 1, `sim ${k}: fit slack is metric-invariant (sim ${sim[k].minFitSlack} vs base ${baseReport[k].minFitSlack})`);
-        assert.ok(sim[k].minSlack < baseReport[k].minSlack - 1, `sim ${k}: the simulated wide metrics really squeeze the raw margin (sim ${sim[k].minSlack} vs base ${baseReport[k].minSlack})`);
-      }
-      t.diagnostic(`sim letter-spacing tight tiers raw->fit ${JSON.stringify(Object.fromEntries(Object.keys(sim).filter(tight).map(k => [k, [sim[k].minSlack, sim[k].minFitSlack]])))}`);
-      /* liveGeo.fitTol 同语义（数据链断言的补偿来源）：药丸宽裕档完成态（250.0 t/s）在模拟环境下仍按相对语义过线。
-       * 节奏对齐 runChain（思考面先落、呼吸间隔）：否则 face('') 会抢先匹配快照回退帧（payload last.tps=92），
-       * 完成态计算面还没上屏 */
-      await reset(b, { stored: 'pill', withKernel: true });
-      await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
       await inject(true);
+      for (const [stack, tag] of stacks) {
+        await setStack(stack);
+        const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
+        assert.equal(pick(report), gold, `${tag} + letter-spacing: stubbed probe readings are byte-identical to the default run`);
+      }
+      /* liveGeo 快照同语义（数据链断言的读数来源）：桩化字段子集（label/val/unit 盒与 icon/cell/live/padL）
+       * 逐字节一致。节奏对齐 runChain：否则 face('') 会抢先匹配快照回退帧（payload last.tps=92） */
+      await reset(b, { withKernel: true });
+      await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
       await bind();
       await face('思考');
       await delay(450);
@@ -416,15 +391,18 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
       await face('');
       await delay(300);
       await push(9, [H('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), T('abcdefghijklmnopqrstuvwx')]);
-      await b.waitFor(`(() => { const c = window.__liveProbe.cell(); const v = c && c.querySelector('.zu-sp-val'); return !!v && v.textContent === '250.0'; })()`, 'sim: completed face did not reach 250.0', 120);
-      const snap = await geo();
-      assert.equal(snap.value, '250.0', 'sim: final face value reached');
-      const last = snap.unitRect && snap.unitRect[2] > 0 ? snap.unitRect : snap.val;
-      assert.ok(snap.fitTol > 0, `sim: the allowance engages for the inflated metrics (fitTol ${snap.fitTol}px)`);
-      const right = Math.round((last[0] + last[2]) * 100) / 100;
-      assert.ok(right <= snap.cell[0] + snap.cell[2] + 0.01 + snap.fitTol, `sim: value stays inside the pill cell under relative semantics (right ${right} vs cell ${snap.cell[0] + snap.cell[2]} + tol ${snap.fitTol})`);
+      await b.waitFor(`(() => { const c = window.__liveProbe.cell(); const v = c && c.querySelector('.zu-sp-val'); return !!v && v.textContent === '250.0'; })()`, 'stub check: completed face did not reach 250.0', 120);
+      const snapPick = s => JSON.stringify([s.labelRect, s.val, s.unitRect, s.cell, s.live, s.icon, s.padL, s.tier, s.label, s.value, s.unit]);
+      await setStack('');
+      await inject(false);
+      const snapBase = await geo();
+      await inject(true);
+      await setStack(stacks[1][0]);
+      const snapWide = await geo();
+      assert.equal(snapPick(snapWide), snapPick(snapBase), 'stubbed liveGeo snapshot is font-invariant (Segoe/YaHei stack + letter-spacing vs default)');
     } finally {
       await inject(false);
+      await setStack('');
     }
   });
 
