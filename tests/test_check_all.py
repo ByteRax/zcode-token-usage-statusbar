@@ -607,7 +607,10 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.live = mock.patch.object(check_all, "live_window_listening", return_value=False)
         self.live.start()
         self.addCleanup(self.live.stop)
-        self._snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
+        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测、真机几何探针
+        self.lock = _FakeLock()
+        self.lock_mock = self._patch("_acquire_heavy_lock", return_value=self.lock)
+        self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
 

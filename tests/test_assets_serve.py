@@ -479,6 +479,11 @@ class SubprocessTests(unittest.TestCase):
         cls._pricing_refresh = mock.patch.object(_pricing, "start_refresh", return_value=None)
         cls._pricing_refresh.start()
 
+    @classmethod
+    def tearDownClass(cls):
+        cls._pricing_refresh.stop()
+        super().tearDownClass()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="zusage-assets-serve-")
         self.addCleanup(self.tmp.cleanup)
