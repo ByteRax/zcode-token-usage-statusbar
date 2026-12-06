@@ -33,8 +33,9 @@
    50 MiB；取消发生在写盘之前；「是否覆盖」完全交给对话框。本分册在它之上加严：目标已存在时自己再确认一次，写入走
    「同目录临时文件 + 改名」（§5.4）。
 3. **宿主自己的打开**：先取真实路径，按**平台**查可执行 / 脚本后缀表（ darwin / win32 / linux 各一张），命中则弹确认框
-   （默认按钮与 Esc 都是取消），再 `shell.openPath`；没有路径拒绝清单。本分册的后缀表逐字取自同一份源码，但命中即拒绝、
-   不给确认（安全规格：可执行文件禁直接运行）。
+   （默认按钮与 Esc 都是取消），再 `shell.openPath`；没有路径拒绝清单；不看可执行位，网页类文件也不问。本分册的后缀表
+   逐字取自同一份源码（Windows 另加 `py` / `pyw`），但命中即拒绝、不给确认（安全规格：可执行文件禁直接运行）；
+   此外带可执行位的文件直接拒绝、网页类文件打开前先问一次（§5.3）。
 4. **宿主的「定位」**在 darwin 上走 `open`，不是 `shell.showItemInFolder`（待真机确认新版本是否已改）。本分册直接用
    `shell.showItemInFolder`，不依赖宿主的实现。
 5. **聊天附件芯片没有打开 / 定位 / 另存为**：附件芯片点击只做应用内预览；这三个动作只在助手消息的文件链接菜单与工作流
@@ -140,12 +141,19 @@
 
 ### 5.3 执行
 
-执行前取真实路径，对「路径本身」与「真实路径」各查一次后缀：
+执行前取真实路径。`open` 在交给系统之前有两道门（都只在主进程；扩展进程只按后缀先拒一次）：
+
+1. **可执行的一律拒绝** → `denied/executable_file`。两种命中：「路径本身」或「真实路径」的后缀落在本平台的
+   可执行 / 脚本表里（§5.6）；或者 POSIX 上 `lstat` 的权限位里带任一可执行位（`mode & 0111`）——没有扩展名的二进制与
+   脚本，后缀表看不到，系统会把它们交给终端运行。带 shebang 但没有可执行位的文本文件不算，照常交给编辑器。
+2. **网页类文件先问一次**（§5.6 的网页类后缀：HTML / SVG 等）。交给系统默认应用就是执行其中的脚本，工作包约束
+   「无确认不得执行 HTML / 脚本」：`dialog.showMessageBox`（警示、按钮「取消 / 打开」、默认与 Esc 都是取消），不选
+   「打开」→ `cancelled`；对话框抛错也按 `cancelled`，不打开。其余动作（定位、另存为、复制路径）不执行内容，不问。
 
 | 动作 | 做法 | 结果 |
 |---|---|---|
 | `ping` | 不碰文件 | `succeeded` |
-| `open` | 后缀命中本平台的可执行 / 脚本表（§5.6）→ `denied/executable_file`；否则 `shell.openPath(真实路径)` | 返回空串为 `succeeded`；否则 `unavailable/open_failed` |
+| `open` | 过上面两道门之后 `shell.openPath(真实路径)` | 返回空串为 `succeeded`；否则 `unavailable/open_failed` |
 | `reveal` | 只接受 `source: "reference"`（附件类没有原文件可定位：`denied/no_original_file`）；`shell.showItemInFolder(真实路径)` | 调用返回即 `succeeded`（接口不返回结果，不谎报失败） |
 | `export` | §5.4 | |
 | `copy-path` | 只接受 `source: "reference"`；`clipboard.writeText(真实路径)` | `succeeded` |
@@ -170,7 +178,7 @@
 | `state` | `error` | `reason` | 页面怎么说 |
 |---|---|---|---|
 | `succeeded` | | | 各动作的成功提示 |
-| `cancelled` | | | 「已取消」 |
+| `cancelled` | | | 「已取消」（另存为面板取消、覆盖确认取消、网页类文件确认取消） |
 | `failed` | `invalid_input` | `bad_ticket` | 操作没有完成 |
 | `failed` | `expired` | `ticket_ttl` / `replayed` | 主桥没有响应 |
 | `failed` | `multi_window` | | 多个主窗口 |
@@ -186,15 +194,21 @@
 
 ### 5.6 可执行 / 脚本后缀表
 
-逐字取自宿主的同名清单（§2 第 3 条），按平台各一张，只在对应平台生效；比较前做 NFKC 归一并转小写（宿主同款）。
+逐字取自宿主的同名清单（§2 第 3 条），按平台各一张，只在对应平台生效；Windows 另加 `py` / `pyw`（装了 Python 的
+机器上双击就是运行，宿主清单里没有）。比较前基本文件名先做 NFKC 归一、去掉结尾的点与空格、转小写（宿主只做首尾
+两步；不去掉结尾的点与空格，`x.command.` 交不出扩展名）。
 
 - darwin：`app command tool terminal scpt scptd applescript workflow action pkg mpkg fileloc inetloc webloc mobileconfig
   jar osax prefpane`
 - win32：`exe com bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta lnk url scr pif msi msp reg cpl inf appref-ms
-  settingcontent-ms jar`
+  settingcontent-ms jar py pyw`
 - linux：`desktop sh run appimage jar`
 
-扩展进程留同一张表（在写票据之前就拒绝，页面能立刻得到原因），主进程再查一遍；契约用例核对两处逐字相同。
+扩展进程留同一张表（在写票据之前就拒绝，页面能立刻得到原因），主进程再查一遍；契约用例核对两处逐字相同，并等于
+上面三张。
+
+**网页类后缀**（打开之前先问一次，§5.3；只在主进程用，取法同上）：`html htm xhtml xht shtml svg svgz mht mhtml webarchive`。
+与可执行表不相交：命中可执行表的是直接拒绝，不问。
 
 ### 5.7 日志纪律
 
@@ -325,7 +339,8 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 
 1. 页面不提供、也拿不到任何路径：工具入参只有 `assetId` / `generation` / `viewCurrent` / `actionRef`；应答与通知里没有路径。
 2. 主进程**只信自己校验过的文件**：票据里的路径要过 §5.2 全表；暂存文件必须在暂存根内；引用文件必须是常规文件、不在拒绝清单。
-3. 打开永不执行：本平台的可执行 / 脚本后缀直接拒绝（两道：扩展进程、主进程；路径与真实路径各查一次）。
+3. 打开永不执行、不经确认不跑脚本：本平台的可执行 / 脚本后缀直接拒绝（两道：扩展进程、主进程；路径与真实路径各查
+   一次）；POSIX 上带可执行位的文件直接拒绝（主进程）；网页类文件必须经用户在主进程的确认框里选「打开」（默认取消）。
 4. 另存为永不静默覆盖：目标已存在必须经主进程自己的确认框；写入是临时文件加改名；取消不留任何文件。
 5. 只读：不改原附件、不改引用文件的内容与修改时间（读用只读打开；源与目标相同直接拒绝）。
 6. 零足迹：开关关闭时没有监听、没有暂存目录、不写任何文件；启用态只有 1 个目录监听、0 定时器、0 周期扫描。
@@ -349,8 +364,10 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
   票据文件名与形状；暂存目录的建立与清理；`ping` 探测的三态。
 - 主进程：`assetsActionsSupported`、`assetsTicketWatchSync`、`assetsTicketWatchClose`、`assetsTicketValid`、
   `assetsPathCheck`、`assetsDestCheck`、`assetsDenyCheck`、`assetsFileCheck`、`assetsIsExecutablePath`、`assetsRedeemTicket`、
-  `assetsRunAction`、`assetsExportFile`、`assetsWriteResult`；常量 `ASSETS_EXEC_EXTENSIONS`、`ASSETS_DENY_*`。
-- 契约用例：两处可执行后缀表逐字相同；主进程的拒绝清单镜像与数据层常量逐字相同；结果码与原因标记都在本分册的表内。
+  `assetsRunAction`、`assetsExportFile`、`assetsWriteResult`、`assetsPathExt`；常量 `ASSETS_EXEC_EXTENSIONS`、
+  `ASSETS_ACTIVE_EXTENSIONS`、`ASSETS_DENY_*`。
+- 契约用例：两处可执行后缀表逐字相同并等于 §5.6；网页类后缀等于 §5.6 且与可执行表不相交；主进程的拒绝清单镜像与
+  数据层常量逐字相同；结果码与原因标记都在本分册的表内。
 
 ## 13. 验收映射
 
@@ -359,7 +376,7 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 | Q13 文件夹 / 复制 / 另存为、取消 | 单测（含取消零残留、不覆盖无确认）+ 隔离实例真机（系统对话框由测试桩替答，见 §14） |
 | Q15 任意路径、符号链接 / junction / UNC / 设备 / 编码、跨 scope 猜 ID | 单测：主进程校验表的正反例；票据被篡改与重放；`assetId` 不属于本实例 → `stale_generation`；暂存与赎回之间换文件 → `changed` |
 | Q16 旧扩展 / 零补丁 | 单测：三态探测；零补丁不写任何文件 |
-| 无执行 / 无上传 | 单测：可执行后缀两道拒绝；没有任何网络调用（静态守卫） |
+| 无执行 / 无上传 | 单测：可执行后缀两道拒绝、可执行位拒绝、网页类文件先问且默认取消；没有任何网络调用（静态守卫） |
 | Windows / macOS A/B | 同一张路径用例表在 POSIX 与 win32 两套规则下各跑一遍；真机只有 macOS（§14） |
 
 ## 14. 已知取舍与待确认
@@ -373,5 +390,7 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 4. **打开用的暂存文件会留在插件运行目录**（至多 8 份、60 分钟，下次有动作或下次启动时清），比宿主自己的派生缓存
    （没有清理）保守，但不是零。
 5. **附件类资源没有「定位」**：它们在磁盘上只有宿主的内部容器，给用户看只会误导。需要原文件时走另存为。
-6. **`.html` / `.svg` 等能带脚本的文档照常交给系统默认应用**：与宿主自己打开工作区文件的行为一致，后缀表与宿主相同；
-   本分册没有扩大也没有收窄。
+6. **`.html` / `.svg` 等能带脚本的文档：打开之前问一次**（宿主自己不问）——工作包约束「无确认不得执行 HTML / 脚本」。
+   默认取消；用户选「打开」之后交给系统默认应用，脚本在那个应用（通常是浏览器）里运行。清单只收「网页」这一类格式，
+   XML / XSL 等没有收：它们多数由编辑器打开，宿主也不拦。
+7. **与宿主清单的两处出入**：Windows 另加 `py` / `pyw`；比较前多去掉结尾的点与空格。两处都只收紧。

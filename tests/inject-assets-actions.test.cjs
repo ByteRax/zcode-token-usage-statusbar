@@ -3,6 +3,7 @@
 // assets 区块（P2 受理段＋P4 赎回段）真实函数切片直跑：手动时钟、真 fs 临时目录、shell / dialog / clipboard 三个桩。
 // 覆盖：监听的启停与冷却、读出即删与重放、票据形状与时效矩阵、开关、窗口数、路径规则（POSIX 与 win32 各一张表）、
 // 暂存越界、拒绝清单镜像、真实文件（符号链接 / 目录 / 管道 / 大小）、赎回前的换文件、四个动作的执行与结果形状、
+// 打开的两道门（可执行的一律拒绝：后缀表或可执行位；网页类文件先问一次）、
 // 另存为全链（取消零残留、不覆盖无确认、不写穿符号链接、同文件拒绝、失败清临时文件）、串行与排队过期、日志与结果不含路径。
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -617,6 +618,69 @@ test("打开：可执行 / 脚本后缀 → denied/executable_file，不调 shel
   const r2 = await redeem(env, ticketBody("export", Object.assign({}, file, { ticket: TICKET_B })));
   assert.equal(r2.state, "succeeded");
   assert.equal(fs.readFileSync(dest, "utf8"), "PK");
+});
+
+test("打开：没有扩展名但带可执行位的文件 → denied/executable_file，不调 shell.openPath；去掉可执行位的脚本文本照常打开；定位不受限", { skip: IS_WIN ? "Windows 没有可执行位：跳过" : false }, async () => {
+  const env = makeEnv();
+  const file = refFile(env, "build-bin", "#!/bin/sh\necho hi\n");
+  fs.chmodSync(file.path, 0o755);
+  const r1 = await redeem(env, ticketBody("open", file));
+  assert.deepEqual([r1.state, r1.error, r1.reason], ["failed", "denied", "executable_file"]);
+  assert.equal(env.state.calls.openPath.length, 0);
+  assert.equal((await redeem(env, ticketBody("reveal", Object.assign({}, file, { ticket: TICKET_B })))).state, "succeeded");
+  const b = makeEnv();
+  const text = refFile(b, "notes.txt", "#!/bin/sh\necho hi\n");
+  assert.equal((await redeem(b, ticketBody("open", text))).state, "succeeded", "带 shebang 但没有可执行位的文本文件照常打开（交给编辑器）");
+  assert.equal(b.state.calls.messageBox.length, 0);
+});
+
+test("打开：HTML / SVG 这类网页文件先问一次——默认与 Esc 都是取消（不调 shell.openPath、结果 cancelled），选打开才交给系统；其余动作不问", async () => {
+  const a = makeEnv();
+  const page = refFile(a, "report.html", "<p>hi</p>");
+  a.state.replaceAnswer = 0;
+  const r1 = await redeem(a, ticketBody("open", page));
+  assert.equal(r1.state, "cancelled");
+  assert.equal(a.state.calls.openPath.length, 0);
+  assert.equal(a.state.calls.messageBox.length, 1);
+  const box = a.state.calls.messageBox[0];
+  assert.equal(box.type, "warning");
+  assert.deepEqual(Array.from(box.buttons), ["Cancel", "Open"]);
+  assert.equal(box.defaultId, 0);
+  assert.equal(box.cancelId, 0);
+  assert.equal(JSON.stringify(box).includes(page.path), false, "确认框的文字里不出现路径");
+  a.state.replaceAnswer = 1;
+  const r2 = await redeem(a, ticketBody("open", Object.assign({}, page, { ticket: TICKET_B })));
+  assert.equal(r2.state, "succeeded");
+  assert.deepEqual(a.state.calls.openPath, [page.path]);
+  const names = ["a.svg", "b.SVG", "c.htm", "d.xhtml", "e.mhtml", "f.webarchive", "g.svgz", "h.ＨＴＭＬ"];
+  if (!IS_WIN) names.push("i.html ", "j.html.");   // 结尾的空格与点：系统不替我们吞掉，判断时要自己去掉
+  for (const name of names) {
+    const env = makeEnv();
+    env.state.replaceAnswer = 0;
+    const r = await redeem(env, ticketBody("open", refFile(env, name, "x")));
+    assert.equal(r.state, "cancelled", name);
+    assert.equal(env.state.calls.messageBox.length, 1, name);
+    assert.equal(env.state.calls.openPath.length, 0, name);
+  }
+  const staged = makeEnv();
+  staged.state.replaceAnswer = 0;
+  const shot = stagedFile(staged, TICKET_A, "preview.svg", "<svg/>");
+  assert.equal((await redeem(staged, ticketBody("open", shot))).state, "cancelled", "附件（暂存来源）同样先问");
+  assert.equal(staged.state.calls.messageBox.length, 1);
+  const b = makeEnv();
+  const page2 = refFile(b, "report.html", "<p>hi</p>");
+  assert.equal((await redeem(b, ticketBody("reveal", page2))).state, "succeeded");
+  assert.equal((await redeem(b, ticketBody("copy-path", Object.assign({}, page2, { ticket: TICKET_B })))).state, "succeeded");
+  assert.equal(b.state.calls.messageBox.length, 0, "定位与复制路径不执行内容，不问");
+  const plain = makeEnv();
+  assert.equal((await redeem(plain, ticketBody("open", refFile(plain, "notes.txt", "x")))).state, "succeeded");
+  assert.equal(plain.state.calls.messageBox.length, 0, "普通文件不问");
+  const c = makeEnv();
+  c.sandbox.dialog.showMessageBox = async () => { throw new Error("no window " + page.path); };
+  const r3 = await redeem(c, ticketBody("open", refFile(c, "r.html", "x")));
+  assert.equal(r3.state, "cancelled", "问不成就不打开");
+  assert.equal(c.state.calls.openPath.length, 0);
+  assert.equal(c.state.logs.join("\n").includes("no window"), false, "确认框的错误串不进日志");
 });
 
 test("定位：文件引用 → shell.showItemInFolder(真实路径) 一次并记成功；暂存来源 → denied/no_original_file", async () => {

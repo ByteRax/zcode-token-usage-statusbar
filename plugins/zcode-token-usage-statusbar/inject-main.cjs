@@ -5457,13 +5457,16 @@ const ASSETS_REDEEM_REMEMBER_MAX = 128;
 const ASSETS_ACTIONS = ["ping", "open", "reveal", "export", "copy-path"];
 const ASSETS_PING_KEYS = "action,createdAt,ticket,ttlMs,v";                                   // Object.keys 排序后的键形状
 const ASSETS_TICKET_KEYS = "action,createdAt,path,sizeBytes,source,suggestedName,ticket,ttlMs,v";
-/* 可执行 / 脚本后缀：逐字取自宿主的同名清单（按平台分表；文件动作分册 §5.6）。与宿主不同，命中即拒绝、不弹确认。
- * 扩展进程留同一张表（写票据之前就拒），契约用例核对两处逐字相同。 */
+/* 可执行 / 脚本后缀（按平台分表；文件动作分册 §5.6）：宿主同名清单逐字照搬，Windows 另加 py / pyw（装了 Python 的机器上
+ * 双击就是运行，宿主清单里没有）。与宿主不同，命中即拒绝、不弹确认。扩展进程留同一张表（写票据之前就拒），
+ * 契约用例核对两处逐字相同。 */
 const ASSETS_EXEC_EXTENSIONS = Object.freeze({
   darwin: Object.freeze(["app", "command", "tool", "terminal", "scpt", "scptd", "applescript", "workflow", "action", "pkg", "mpkg", "fileloc", "inetloc", "webloc", "mobileconfig", "jar", "osax", "prefpane"]),
-  win32: Object.freeze(["exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar"]),
+  win32: Object.freeze(["exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar", "py", "pyw"]),
   linux: Object.freeze(["desktop", "sh", "run", "appimage", "jar"]),
 });
+/* 网页类文件：交给系统默认应用（通常是浏览器）就是执行其中的脚本，「打开」之前先问用户一次（分册 §5.3） */
+const ASSETS_ACTIVE_EXTENSIONS = Object.freeze(["html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "mht", "mhtml", "webarchive"]);
 /* 引用路径的拒绝清单：数据层路径策略（数据分册 §7.3）的镜像——数据层先判一次，这里对文件引用再判一次；
  * 契约用例核对它与数据层的常量逐字相同。比较一律小写；Windows 的每一段先去掉尾部的点与空格（系统会吞掉它们）。 */
 const ASSETS_DENY_HOME_DIRS = Object.freeze([".zcode", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", "Library/Keychains", ".local/share/keyrings"]);
@@ -5577,17 +5580,19 @@ function assetsFileCheck(filePath, sizeBytes, opts) {
   }
   if (st.size !== sizeBytes) return { error: "changed", reason: "size_mismatch" };
   if (st.size > ASSETS_FILE_MAX_BYTES) return { error: "too_large" };
-  return { ok: true, real, size: st.size, ino: st.ino, dev: st.dev };
+  return { ok: true, real, size: st.size, ino: st.ino, dev: st.dev, mode: st.mode };
 }
 /* 后缀取法比宿主多两步收紧：基本文件名先按 NFKC 归一（全角的「．ＥＸＥ」等于 .EXE，宿主同款），再去掉尾部的点与空格
  * （「x.command 」「x.command.」交不出扩展名，不能让它们绕过判断）。只查本平台的表。 */
-function assetsIsExecutablePath(p, pathImpl) {
-  const table = ASSETS_EXEC_EXTENSIONS[process.platform];
-  if (!table) return false;
+function assetsPathExt(p, pathImpl) {
   const base = pathImpl.basename(p).normalize("NFKC").replace(/[. ]+$/, "").toLowerCase();
   const dot = base.lastIndexOf(".");
-  const ext = dot < 0 ? "" : base.slice(dot + 1);
-  return ext.length > 0 && table.indexOf(ext) >= 0;
+  return dot < 0 ? "" : base.slice(dot + 1);
+}
+function assetsIsExecutablePath(p, pathImpl) {
+  const table = ASSETS_EXEC_EXTENSIONS[process.platform];
+  const ext = assetsPathExt(p, pathImpl);
+  return !!table && ext.length > 0 && table.indexOf(ext) >= 0;
 }
 /* 票据形状（文件动作分册 §4）：键集逐动作精确、类型与取值、时效。ping 只有五个键；其余四种九个键。
  * 形状不对回 invalid_input/bad_ticket；过期或来自未来回 expired/ticket_ttl；通过回 {ok: true}。 */
@@ -5749,7 +5754,23 @@ async function assetsRunAction(body) {
     : null);
   if (file.error) return done("failed", file.error, file.reason);
   if (body.action === "open") {
-    if (assetsIsExecutablePath(body.path, pathImpl) || assetsIsExecutablePath(file.real, pathImpl)) return done("failed", "denied", "executable_file");
+    /* 可执行的一律不碰：后缀命中（路径本身与真实路径各查一次），或 POSIX 上带可执行位的文件——没有扩展名的二进制与脚本
+     * 后缀表看不到，「打开」会把它们交给终端运行。扩展进程按后缀先拒过一次，这里是最后一道。 */
+    if (assetsIsExecutablePath(body.path, pathImpl) || assetsIsExecutablePath(file.real, pathImpl)
+      || (process.platform !== "win32" && (file.mode & 0o111) !== 0)) return done("failed", "denied", "executable_file");
+    /* 网页类文件交给默认应用就是执行其中的脚本：先在宿主窗口上问一次，默认按钮与 Esc 都是取消 */
+    if (ASSETS_ACTIVE_EXTENSIONS.indexOf(assetsPathExt(body.path, pathImpl)) >= 0
+      || ASSETS_ACTIVE_EXTENSIONS.indexOf(assetsPathExt(file.real, pathImpl)) >= 0) {
+      let answer = null;
+      try {
+        const confirm = { type: "warning", buttons: ["Cancel", "Open"], defaultId: 0, cancelId: 0, noLink: true,
+          message: "Open this web page file with the default app?",
+          detail: "It is an HTML or SVG file. Its scripts run in the app that opens it (usually a browser)." };
+        const owner = assetsDialogOwner(wc);
+        answer = owner ? await dialog.showMessageBox(owner, confirm) : await dialog.showMessageBox(confirm);
+      } catch (e) { return done("cancelled"); }
+      if (!answer || answer.response !== 1) return done("cancelled");
+    }
     let result = "";
     try { result = await shell.openPath(file.real); } catch (e) { result = "error"; }   // 接口是异步的：成功回空串，失败回错误串
     return result === "" ? done("succeeded") : done("failed", "unavailable", "open_failed");
