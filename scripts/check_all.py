@@ -159,6 +159,9 @@ def consistency_commands():
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
+        # WorkBuddy 插件副本一致性（RaxBox S06 R2-B：内容漂移曾逃过全量检查——sync_plugin
+        # 只核对 ZCode 插件副本与六清单，WB 副本由独立脚本核对；S07 纳入预检链）
+        ("一致性", "sync_workbuddy_plugin.py --check", [py, "-B", "scripts/sync_workbuddy_plugin.py", "--check"], "sync_workbuddy_plugin"),
         # UI 一致性静态棘轮（specs/ui-design-system.md §7）：只读，对照 scripts/ui_consistency_baseline.json
         ("一致性", "check_ui_consistency.py --check", [py, "-B", "scripts/check_ui_consistency.py", "--check"], "check_ui_consistency"),
         # UI Lab 同源校验（specs/ui-design-system.md §13）：重新生成 docs/ui/ui-lab.html 并与仓库里的逐字节比较
