@@ -430,7 +430,15 @@ class MarketMcpContract(unittest.TestCase):
         self.proc.p.stdin.write(deep.encode("utf-8"))
         self.proc.p.stdin.flush()
         r2 = json.loads(self.proc.lines.get(timeout=5).decode("utf-8"))
-        self.assertEqual(r2["error"]["code"], -32700)
+        # 深 JSON 是合法数组：json.loads 迭代解析不炸 → 非对象 → 批次拒绝 -32600（JSON-RPC 2.0 数组=batch）
+        self.assertEqual(r2["error"]["code"], -32600)
+
+        # 真·解析失败（残缺帧）才走 -32700 parse error：截断的深数组
+        broken = "[" * 1500 + "[1," + "\n"
+        self.proc.p.stdin.write(broken.encode("utf-8"))
+        self.proc.p.stdin.flush()
+        r2b = json.loads(self.proc.lines.get(timeout=5).decode("utf-8"))
+        self.assertEqual(r2b["error"]["code"], -32700)
 
         # 确认进程仍活着可正常响应 ping
         r3 = self.proc.request("ping", {}, req_id=93)
