@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { sliceOverlay, readOverlayPart, getNamedSlice, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 /* v638 统计卡密度（specs/stat-inspector-3.md §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
  * 枚举不变 compact|standard|detail，非法/缺键回 standard；切片数 compact 3 / standard 基准（项目模型 6、
@@ -257,4 +257,14 @@ test('估价键值与扩展区费用组随 state.cost 门控（费用关同款�
   const standardOn = tipOf(mkCtx('standard'), baseData(), 'turn');
   assert.match(standardOn, /title="预估费用"/, 'standard 费用开：估价键值在');
   assert.match(standardOn, /zu-ins-ghead">费用</, 'standard 费用开：扩展区费用组在');
+});
+
+test('v668 更多统计展开/收起重定位（v331 底边固定模式）：翻 DOM 前采旧底边、翻后向上生长', () => {
+  /* 回归锁：此前开关原地翻 ext.hidden 不重算位置，顶边不动、盒形向下生长盖过状态条直至出屏（用户实报）。
+   * 锁接线顺序：hasAttribute 分支内先 projTipPrevBottom 采旧底边，翻 hidden 后 projTipPositionGrowUp
+   * 重定位（底边固定顶边升降；无基线由其内部 positionTip 的 v214 钳底边兜底）。 */
+  const src = readOverlaySource();
+  assert.match(src,
+    /hasAttribute\("data-zu-ins-more"\)[\s\S]{0,600}projTipPrevBottom\(\)[\s\S]{0,600}ext\.hidden = !open[\s\S]{0,300}projTipPositionGrowUp\(tipFor, prevBottom\)/,
+    '「更多统计」开关分支=采旧底边→翻 hidden→projTipPositionGrowUp 重定位');
 });

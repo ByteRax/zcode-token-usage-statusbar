@@ -18,8 +18,11 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
  * 以后确需改动时同步更新此指纹并在台账写明。 */
 const RESPONSIVE_CORE_SHA256 = 'e58a78bea618fbad2d6977cf76156a2e40f466b423ac7869126f3ae3a346bcfc';
 /* tools 变体（statCompactStyle("tools")）整段 <style> 的 sha256，v533 实测等于 v530 基线同一夹具的渲染结果
- * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。 */
-const TOOLS_STYLE_SHA256 = '1c857bee2abb9294b3970fd2cddb2a31d84b1c925eb61dc3be2c2a93a8e44184';
+ * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。
+ * v668 重钉（6010→6044 字节）：共享 .tbody 规则加 max-height:calc(100vh - 36px)——
+ * v331 项目卡 36px 帽推广到全部统计卡变体（12-07 用户规格「不超过窗口高度不出滚动条」），
+ * tools 卡与四卡同帽，样式结构（选择器/作用域/不含响应式核心）未变。 */
+const TOOLS_STYLE_SHA256 = '69e4323fca2fe4dab9391bf89b01067098b1c8f1790ed1c8d8da08fbb5ef585f';
 const SHARD = '07-instance-render-and-tips.js';
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');

@@ -1044,10 +1044,16 @@
       if (el.hasAttribute("data-zu-ins-more")) {
         var kind = el.getAttribute("data-zu-ins-more");
         var open = !statExtOpen[kind];
+        /* v668：展开/收起接 v331 项目卡同款底边固定模式——先采旧底边再翻 DOM。此前
+         * 原地翻 hidden 不重算位置，顶边不动、盒形向下生长盖过状态条直至出屏（用户
+         * 实报）。projTipPositionGrowUp 先 positionTip（无基线时 v214 钳底边兜底）
+         * 再按旧底边反推顶边：展开向上长、收起向下回落，各 Inspector 卡同路径受益。 */
+        var prevBottom = projTipPrevBottom();
         statExtOpen[kind] = open;
         var ext = tip.querySelector("#zu-ins-ext-" + (kind === "all_projects" ? "all_projects" : kind));
         if (ext) ext.hidden = !open;
         el.setAttribute("aria-expanded", open ? "true" : "false");
+        if (tipFor) projTipPositionGrowUp(tipFor, prevBottom);
         return true;
       }
       var view = el.getAttribute("data-zu-ana-view");
@@ -1952,7 +1958,12 @@
           '.zusage-tip-root:has(.zu-stat-tip--' + variant + '){width:min(' + w + 'px,calc(100vw - 16px))!important;max-width:min(' + w + 'px,calc(100vw - 16px))!important;max-height:calc(100vh - 24px)!important;box-sizing:border-box!important;overflow:hidden!important}' +
           /* v303.1 五卡 padding 统一：内容边距只吃根 .tip 的 10px 13px（与速度卡一致），
            * .tbody 不再叠第二层（此前 9px 12px 叠加成 19/25 双层，与速度卡不一致） */
-          '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody{box-sizing:border-box!important;overflow-y:auto!important;scrollbar-gutter:auto!important;scrollbar-width:thin!important;padding:0!important}' +
+          /* v668：.tbody 内滚帽=calc(100vh - 36px)——v331 项目卡特例推广到全部统计卡变体
+           * （12-07 用户规格「不超过窗口高度不出滚动条」）：压过 06 基础规则的 60vh 帽，
+           * 上限=根帽 100vh-24 扣根纵向可达 chrome（上边框1+上内距10+下边框1 → 36px；
+           * 下内距10 在 overflow 裁切窗 padding box 内不占预算），内容不超窗完整展示
+           * （无内滚）、页脚可达；超窗仍由根 max-height 封顶转表体内滚 */
+          '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody{box-sizing:border-box!important;max-height:calc(100vh - 36px)!important;overflow-y:auto!important;scrollbar-gutter:auto!important;scrollbar-width:thin!important;padding:0!important}' +
       '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody::-webkit-scrollbar{width:8px!important;height:8px!important}' +
       '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)))!important;border-radius:4px!important}' +
           '' + '.zu-stat-tip--' + variant + '{box-sizing:border-box!important;display:flex!important;flex-direction:column!important;gap:3px!important;min-height:0!important}' +
@@ -2029,12 +2040,7 @@
                * 拖低 ~1.7px（CDP 量测，同 v372 会话名根因），用户规格统一要求标题+名称居中；
                * ellipsis/shrink 链不变，仅改对齐方式 */
               '.zu-stat-tip--project .zu-pj-title{display:flex!important;align-items:center!important;white-space:nowrap!important;min-width:0!important}' +
-              '.zu-stat-tip--project .zu-pj-pname{overflow:hidden!important;text-overflow:ellipsis!important;flex:0 1 auto!important;min-width:0!important}' +
-              /* v331 用户规格：表体不受共享 60vh 帽（06 基础 .tbody 规则）限制——
-               * 上限=视口帽扣根纵向可达 chrome（上边框1+上内距10+下边框1 → calc(100vh-36px)；
-               * 下内距10 在 overflow 裁切窗 padding box 内不占预算），实际内容不超窗时
-               * 完整展示（无内滚）、页脚可达；超窗仍由根 max-height 封顶转表体内滚 */
-              '.zusage-tip-root:has(.zu-stat-tip--project) .tbody{max-height:calc(100vh - 36px)!important}'
+              '.zu-stat-tip--project .zu-pj-pname{overflow:hidden!important;text-overflow:ellipsis!important;flex:0 1 auto!important;min-width:0!important}'
             : "") +
           '</style>';
     }

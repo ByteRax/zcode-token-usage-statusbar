@@ -293,5 +293,5 @@ test('source contracts: substat wiring (style, delegation, call sites, union fee
   assert.match(source, /stats = synthesizeBackgroundStats\(stats\);/, 'updateLive 接线');
   assert.match(source, /if \(stats && !stats\.complete\) return stats;/, '主会话实时轮优先不合成');
   assert.equal((source.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
-assert.match(source, /var VERSION = "v660";/);   // 只锁代际顺延（v650=PC4 Beta 台账行，#727 S07 v650 让位顺延；会话资源中心 P2（specs/session-assets-invoke.md）占 v649，聊天报错重试 chip 点击语义占 v653，#730 每日巡检批顺延 v654–v655，自动核销三条件规则顺延 v656、重置卡核销后早发顺延 v657）；台账内容合法性由 ReleaseLedgerTests 守护
+assert.match(source, /var VERSION = "v668";/);   // 只锁代际顺延（v650=PC4 Beta 台账行，#727 S07 v650 让位顺延；会话资源中心 P2（specs/session-assets-invoke.md）占 v649，聊天报错重试 chip 点击语义占 v653，#730 每日巡检批顺延 v654–v655，自动核销三条件规则顺延 v656、重置卡核销后早发顺延 v657，夜间合并批占 v658–v660，行情芯片浮层自绘批顺延 v661；Inspector「更多统计」展开向上生长顺延 v668（v659/v662～v667 并行运行目录手术件未上树留空））；台账内容合法性由 ReleaseLedgerTests 守护
 });
