@@ -11,6 +11,7 @@
     var saItems = {
       inited: false,
       unsubs: [],
+      resizeObserver: null,
       rows: [],
       total: 0,
       mounted: {},
@@ -26,10 +27,17 @@
         saItems.inited = true;
         saItems.unsubs.push(saStore.subscribe(saItems.onStore));
         saItems.unsubs.push(saUtil.on(saSkeleton.el("sa-scroll"), "scroll", saItems.onScroll, { passive: true }));
+        /* 滚动容器的宽度变化（窗格拉伸、宽屏详情开合）不改状态分档也要重排网格 */
+        if (typeof ResizeObserver === "function") {
+          saItems.resizeObserver = new ResizeObserver(function () { saItems.onResize(); });
+          saItems.resizeObserver.observe(saSkeleton.el("sa-scroll"));
+        }
         saItems.rebuild();
       },
       dispose: function () {
         saItems.unsubs.splice(0).forEach(function (off) { off(); });
+        if (saItems.resizeObserver && typeof saItems.resizeObserver.disconnect === "function") saItems.resizeObserver.disconnect();
+        saItems.resizeObserver = null;
         saItems.unmountAll();
         saItems.rows = [];
         saItems.byId = {};
@@ -43,6 +51,7 @@
       },
       onStore: function (state, changed) {
         var rebuild = !!(changed.items || changed.layout || changed.width || changed.groupsCollapsed || changed.locale);
+        if (changed.locale) saItems.unmountAll();   // 行元素按键复用：换语言先把挂载的行全部卸下再重建
         if (rebuild) saItems.rebuild();
         if (rebuild || changed.selectedId) saItems.syncSelection();
         if (changed.moreLoading) saItems.updateMore();
@@ -52,7 +61,8 @@
       /* ---------- 摊平成行 ---------- */
       measure: function (scroll) {
         var width = (scroll && scroll.clientWidth) || (typeof window !== "undefined" && window.innerWidth) || 0;
-        var avail = Math.max(0, width - (width && width < 600 ? 20 : 24));   // 滚动容器的左右内边距
+        var pad = saStore.state && saStore.state.width === "narrow" ? 20 : 24;   // 滚动容器的左右内边距（与样式分片的断点一致）
+        var avail = Math.max(0, width - pad);
         /* 列数：先按最大卡片宽取最少的列数，再受「不小于最小卡片宽」约束——宽屏得到少而大的卡片，窄屏不会挤出小于 140 的列 */
         var per = Math.max(1, Math.ceil((avail + SA_GRID_GAP) / (SA_GRID_MAX + SA_GRID_GAP)));
         var most = Math.max(1, Math.floor((avail + SA_GRID_GAP) / (SA_GRID_MIN + SA_GRID_GAP)));
@@ -106,19 +116,22 @@
         saItems.byId = byId;
         if (s.layout === "grid") {
           for (var g = 0; g < items.length; g += saItems.perRow) {
-            rows.push({ kind: "grid", key: "g" + items[g].assetId, h: saItems.rowH, items: items.slice(g, g + saItems.perRow) });
+            /* 键里带几何：卡片宽变了（窗格拉伸、宽屏详情开合）同一行才会重建，卡片的内联宽度不会停留旧值 */
+            rows.push({ kind: "grid", key: "g" + saItems.perRow + ":" + saItems.cardW + ":" + items[g].assetId, h: saItems.rowH, items: items.slice(g, g + saItems.perRow) });
           }
         } else if (s.layout === "list") {
           rows.push({ kind: "head", key: "head", h: SA_ROW_H.head });
           items.forEach(function (asset, i) {
-            rows.push({ kind: "row", key: "r" + asset.assetId, h: SA_ROW_H.list, asset: asset, last: i === items.length - 1 });
+            rows.push({ kind: "row", key: "r" + (i === items.length - 1 ? "!" : "") + asset.assetId, h: SA_ROW_H.list, asset: asset, last: i === items.length - 1 });
           });
         } else {
           saItems.group(items, s.scope.kind).forEach(function (group) {
-            rows.push({ kind: "tlhead", key: "t" + group.key, h: SA_ROW_H.tlHead + SA_ROW_H.tlGap, group: group, collapsed: !!s.groupsCollapsed[group.key] });
+            /* 分组头的键带折叠标记：折叠状态变化时重建头部（aria-expanded 与箭头类才跟着换） */
+            rows.push({ kind: "tlhead", key: "t" + group.key + (s.groupsCollapsed[group.key] ? "!" : ""), h: SA_ROW_H.tlHead + SA_ROW_H.tlGap, group: group, collapsed: !!s.groupsCollapsed[group.key] });
             if (s.groupsCollapsed[group.key]) return;
             group.items.forEach(function (asset, i) {
-              rows.push({ kind: "row", key: "r" + asset.assetId, h: SA_ROW_H.list, asset: asset, timeline: true, last: i === group.items.length - 1 });
+              /* 键带布局前缀与末行标记：布局切换、末行换位时旧行元素不复用（外层类名与内层结构不同） */
+              rows.push({ kind: "row", key: "w" + (i === group.items.length - 1 ? "!" : "") + asset.assetId, h: SA_ROW_H.list, asset: asset, timeline: true, last: i === group.items.length - 1 });
             });
           });
         }
@@ -216,11 +229,11 @@
           return more;
         }
         if (row.kind === "tlhead") {
-          var headOuter = saUtil.el("div", "sa-row sa-tlrow sa-tl-head");
+          var headOuter = saUtil.el("div", "sa-row sa-tlrow sa-tl-head" + (row.collapsed ? " sa-collapsed" : ""));
           var headCell = saUtil.el("div", "sa-tlcell");
           var headInner = saUtil.el("div", "sa-tlhead", { attrs: { "data-sa-group": row.group.key, tabindex: "0", role: "button" } });
           headInner.setAttribute("aria-expanded", row.collapsed ? "false" : "true");
-          headInner.setAttribute("aria-label", saI18n.t("items.timeline.toggle"));
+          /* 可访问名称不另设：内容里的分组名与计数比一句通用的「折叠或展开分组」更有信息量 */
           saUtil.add(headInner,
             saUtil.icon("down", "sa-chevron"),
             saUtil.el("span", "sa-tltitle sa-ellipsis", { text: row.group.label, title: row.group.label }),
@@ -231,7 +244,7 @@
           return headOuter;
         }
         var outer = saUtil.el("div", "sa-row sa-row-item" + (row.timeline ? " sa-tlrow sa-tl-item" + (row.last ? " sa-tl-last" : "") : "") + (row.last ? " sa-row-last" : ""));
-        var inner = saItems.listRow(row.asset, !!row.timeline);
+        var inner = saItems.listRow(row.asset);
         if (row.timeline) {
           var cell = saUtil.el("div", "sa-tlcell");
           cell.appendChild(inner);
@@ -281,7 +294,7 @@
         saUtil.add(box, saUtil.icon(art.icon, "sa-icon-lg"),
           saUtil.el("span", note ? "sa-fileart-note" : "sa-fileart-caption", { text: note || art.ext || "" }));
       },
-      listRow: function (asset, timeline) {
+      listRow: function (asset) {
         var unavailable = asset.availability !== "available";
         var art = saUtil.fileArt(asset);
         var row = saUtil.el("div", "sa-listrow", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
@@ -297,9 +310,8 @@
           saUtil.el("span", "sa-col sa-col-session sa-ellipsis", { text: asset.sessionTitle || "", title: asset.sessionTitle || "" }),
           saUtil.el("span", "sa-col sa-col-size sa-num", { text: saUtil.fmtSize(asset.sizeBytes) }),
           saUtil.el("span", "sa-col sa-col-date sa-num", { text: saUtil.fmtDate(asset.lastSeenAt, saI18n.lang) }));
-        if (!timeline) {
-          saUtil.add(row, saUtil.el("span", "sa-col sa-col-status" + (unavailable ? " sa-warn-text" : ""), { text: saItems.availabilityLabel(asset) }));
-        }
+        /* 状态列两种行都带：时间线行在中屏、窄屏由样式分片收起，宽屏保留（缺失资源在时间线里也看得到状态） */
+        saUtil.add(row, saUtil.el("span", "sa-col sa-col-status" + (unavailable ? " sa-warn-text" : ""), { text: saItems.availabilityLabel(asset) }));
         return row;
       },
       updateMore: function () {
@@ -322,6 +334,15 @@
       },
 
       /* ---------- 滚动、焦点与键盘 ---------- */
+      /* 容器尺寸变化（窗格拉伸、宽屏详情开合）：几何没变就不重排 */
+      onResize: function () {
+        if (!saItems.inited || !saStore.state) return;
+        var per = saItems.perRow;
+        var card = saItems.cardW;
+        saItems.measure(saSkeleton.el("sa-scroll"));
+        if (saItems.perRow === per && saItems.cardW === card) return;
+        saItems.rebuild();
+      },
       onScroll: function () {
         saItems.render();
         var s = saStore.state;
