@@ -656,10 +656,6 @@ class DeployHotReparsePointSkipTests(unittest.TestCase):
         self.assertEqual(doomed, [], "符号链接跳过不跟随")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeployHotUniverseTests(DeployHotMainTests):
     """v661 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
 
@@ -859,3 +855,7 @@ class DeployHotUniverseTests(DeployHotMainTests):
             self._main(["--audit", "--prune-backups"])
         with self.assertRaises(SystemExit):
             self._main(["--audit", "--dry-run"])   # 四轮 MINOR-2：互斥臂随实现同步补全
+
+
+if __name__ == "__main__":
+    unittest.main()
