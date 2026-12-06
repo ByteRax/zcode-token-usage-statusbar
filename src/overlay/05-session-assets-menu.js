@@ -59,6 +59,7 @@
   var zuSaRecheckT = 0;          // DOM 复核自续约定时器（结算即清、dispose 摘除）
   var zuSaToastEl = null, zuSaToastT = 0;
   var zuSaWrapped = null, zuSaOrigPush = null;   // 状态帧包装的还原对
+  var zuSaBooted = false;         // 本代已启动过（首次启动才清上一代的残留）
   function zuSaFails() {
     var f = FATAL.sessionAssetsErr || (FATAL.sessionAssetsErr = { n: 0 });
     f.n++;
@@ -542,6 +543,7 @@
     try { zuSaScan(); } catch (e5) { zuSaFails(); }   // 开启与热重载重注入后立即补一次扫描（跨代际存活的已开菜单）
   }
   function zuSaDetach() {
+    var wasOn = zuSaOn;
     if (zuSaObserver) { try { zuSaObserver.disconnect(); } catch (e) { } }
     zuSaObserver = null;
     if (zuSaRaf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(zuSaRaf); } catch (e2) { } }
@@ -554,6 +556,7 @@
     zuSaRec = null;
     zuSaInflight = null;
     zuSaOn = false;
+    if (wasOn) zuSaRemoveItems();   // 已打开的菜单里不留入口
   }
   /* 能力门变化即挂/摘（状态帧包装回调）；关闭时零足迹：不挂监听与观察器、不扫描、不发请求 */
   function zuSaApply() {
@@ -578,6 +581,17 @@
       zuSaWrapped = wrapped;
     } catch (e) { }
   }
+  /* 清掉文档里本功能的注入项：能力门关闭时不让已打开的菜单留入口（§2.2）；新代首次启动时上一代
+   * 留下的项的监听属于旧闭包（点了没反应），先清再补扫（§3.8）。一次性查询，无常驻 */
+  function zuSaRemoveItems() {
+    try {
+      var nodes = document.querySelectorAll("[" + ZU_SA_ATTR + "]");
+      for (var i = 0; i < nodes.length; i++) {
+        var p = nodes[i].parentNode;
+        if (p && typeof p.removeChild === "function") p.removeChild(nodes[i]);
+      }
+    } catch (e) { }
+  }
   /* 上一代异常残留的提示节点兜底清理（一次性查询，无常驻） */
   function zuSaSweepToast() {
     try {
@@ -590,7 +604,11 @@
     } catch (e) { }
   }
   function zuSessionAssetsBoot() {
-    zuSaSweepToast();
+    if (!zuSaBooted) {
+      zuSaBooted = true;
+      zuSaSweepToast();
+      zuSaRemoveItems();   // 上一代留下的注入项先清，下面的补扫按本代的身份重新注入
+    }
     zuSaWrapPush();
     zuSaApply();
   }

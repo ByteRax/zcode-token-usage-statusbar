@@ -325,6 +325,12 @@ test('gate off: boot leaves zero footprint (no listeners, no observer, no inject
   assert.equal(ctx.observers.length, 0, '关闭时不挂观察器');
   runScan(ctx);
   assert.equal(ourItemOf(menu), null, '关闭时不注入');
+  // 关闭状态下的代际释放不做注入项清除查询（只有挂过的代才需要清）
+  const queries = [];
+  const realQsa = ctx.document.querySelectorAll.bind(ctx.document);
+  ctx.document.querySelectorAll = (sel) => { queries.push(sel); return realQsa(sel); };
+  ctx.zuSessionAssetsDispose();
+  assert.equal(queries.filter((s) => s.indexOf('data-zusage-session-assets') >= 0).length, 0, '未挂过的代释放时不查注入项');
 });
 
 for (const broken of [
@@ -1039,6 +1045,56 @@ test('hot reload: boot re-scans already-open menus immediately (dropdown needs n
   boot(ctx);   // 无任何事件：启动即补一次扫描
   assert.ok(ourItemOf(menu), '跨代际存活的已开菜单被补注入');
   void sec;
+});
+
+test('turning the capability off removes the entry from already-open menus', () => {
+  const trig = new FakeEl('button');
+  trig.attrs.id = 'trig-off';
+  const { row } = makeProjSection('proj-abc');
+  row.appendChild(trig);
+  const { menu } = makeProjDropMenu('trig-off');   // 菜单挂在 body 下：移除走 document 的查询路径
+  const ctx = makeCtx({ menus: [menu], byId: { 'trig-off': trig }, pluginState: CAPS_ON });
+  ctx.document.body.appendChild(menu);
+  boot(ctx);
+  runScan(ctx);
+  const injected = ourItemOf(menu);
+  assert.ok(injected, '开启时注入');
+  ctx.window.__zusagePluginState = { sessionAssets: { enabled: false, bridge: true, extension: true } };
+  ctx.window.__zusagePluginUpdate(ctx.window.__zusagePluginState);
+  assert.equal(ourItemOf(menu), null, '能力门关闭后已打开菜单里的入口被移除');
+  assert.equal(menu.children.indexOf(injected), -1, '旧节点确实离开了菜单');
+  // 重新开启：菜单还开着就重新注入
+  ctx.window.__zusagePluginState = CAPS_ON;
+  ctx.window.__zusagePluginUpdate(CAPS_ON);
+  runScan(ctx);
+  assert.ok(ourItemOf(menu), '重新开启后补回');
+});
+
+test('boot removes leftover injected items of a previous generation; only what the new generation can vouch for comes back', () => {
+  const trig = new FakeEl('button');
+  trig.attrs.id = 'trig-gen';
+  const { row } = makeProjSection('proj-abc');
+  row.appendChild(trig);
+  const drop = makeProjDropMenu('trig-gen').menu;       // 「…」下拉：身份取自触发器行，新代能重新担保
+  const ctxMenu = makeProjCtxMenu().menu;                // 右键菜单：没有捕获记录，新代不补
+  const stale = () => { const s = menuItem('gone', '旧项'); s.attrs['data-zusage-session-assets'] = '1'; return s; };
+  const staleDrop = stale();
+  const staleCtx = stale();
+  drop.appendChild(staleDrop);
+  ctxMenu.appendChild(staleCtx);
+  const ctx = makeCtx({ menus: [drop, ctxMenu], byId: { 'trig-gen': trig }, pluginState: CAPS_ON });
+  ctx.document.body.appendChild(drop);
+  ctx.document.body.appendChild(ctxMenu);
+  boot(ctx);
+  assert.equal(drop.children.indexOf(staleDrop), -1, '下拉里的旧项已清');
+  assert.equal(drop.querySelectorAll('[data-zusage-session-assets]').length, 1, '下拉：本代重新注入恰好一枚');
+  const fresh = ourItemOf(drop);
+  assert.equal(fresh.children[fresh.children.length - 1].text, '查看项目资源', '新项是本代建的');
+  assert.equal(ctxMenu.children.indexOf(staleCtx), -1, '右键菜单里的旧项已清');
+  assert.equal(ourItemOf(ctxMenu), null, '右键菜单：没有捕获记录不补（fail-closed）');
+  // 同一代重复启动不再清（幂等：已注入的入口不因再次启动而消失）
+  boot(ctx);
+  assert.equal(ourItemOf(drop), fresh, '同代再次启动不动已注入的项');
 });
 
 test('boot sweeps leftover toast nodes from a crashed previous generation', () => {
