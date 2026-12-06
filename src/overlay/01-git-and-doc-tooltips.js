@@ -2790,6 +2790,8 @@
     enhanceTip.remove();   // v344：增强按钮 tooltip 同链清理（dispose 不留 body 孤儿浮层）
     hideUpdNoteTip();
     updNoteTip.remove();   // v413：齿轮悬停更新日志卡同链清理（dispose/热更不留 body 孤儿浮层）
+    hideMktTip();
+    mktTip.remove();   // v663：行情芯片详情卡同链清理（v661 建卡时漏了这一环，dispose 后留 1 个 body 孤儿浮层）
     spdHoverPortalHide();
     spdHoverPortal.remove();   // v280：柱 hover Portal 同链清理（dispose/热更不留孤儿浮层）
     spdLegendTipHide();
