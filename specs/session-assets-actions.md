@@ -248,7 +248,7 @@
 | 工具 | 入参 | 成功 | 失败（`error: {code, reason?}`） |
 |---|---|---|---|
 | `assets_open` / `assets_reveal` / `assets_export` / `assets_copy_path` | `{assetId, generation, viewCurrent?}` | `{ok: true, actionRef, action, generation}` | 见下表 |
-| `assets_action_status` | `{actionRef}` | `{ok: true, actionRef, action, status, error?, generation}`，`status` ∈ `pending` / `succeeded` / `cancelled` / `failed` | 未知、过期或不属于本实例：`expired` |
+| `assets_action_status` | `{actionRef}` | `{ok: true, actionRef, action, status, error?, generation}`，`status` ∈ `pending` / `succeeded` / `cancelled` / `failed`；`error` 是 `{code, reason?}` 对象（与动作工具的失败同形），`cancelled/scope_changed` 只带 `reason` | 未知、过期或不属于本实例：`expired` |
 
 `assets_copy_path` 是新增工具；工作包架构稿里的 `confirmedAction?` 在本文落地为 `viewCurrent`。
 
@@ -261,7 +261,8 @@
 | 实例未绑定、代际不符 | `scope_unbound`、`stale_generation` |
 | 定位符：附件没了 | `artifact_missing` |
 | 定位符：引用文件不在了 | `local_missing` |
-| 定位符：被路径策略拒绝 | `denied`（带数据分册 §7.3 的标记） |
+| 定位符：被路径策略拒绝 | `denied`（带数据分册 §7.3 的 `deny_*` 标记） |
+| 定位符：相对路径 / UNC / 设备命名空间（数据层的内部码 `unsupported` 带数据分册 §7.3 的形态标记，不出 worker） | `unavailable` 带同一个标记（`relative_path` / `unc_path` / `device_path`） |
 | 定位符：非常规文件 | `unavailable` / `not_regular_file` |
 | `file.changed` 为真且没有 `viewCurrent` | `changed` / `view_current_required` |
 | 打开：后缀命中可执行 / 脚本表 | `denied` / `executable_file` |
@@ -271,8 +272,9 @@
 | 在途动作已达上限（每个实例 4 个） | `busy` |
 
 **动作账本**：`actionRef` 是 128 位随机句柄，登记在进程内句柄表（类型 `action`，只读不消费）。条目记票据号、动作、所属实例、
-代际、状态与结果。待定动作超过 65 秒没有结果：另存为以外的按 `failed/timeout` 结算（另存为的对话框可以开很久，等主进程的
-结果）；账本条目在定稿 10 分钟后或待定 10 分钟后删除。
+代际、状态与结果。待定动作超过 65 秒没有结果：另存为以外的按 `failed` 结算，`error.code` 为 `timeout`、不带原因标记
+（另存为的对话框可以开很久，等主进程的结果）；账本条目在定稿 10 分钟后或待定 10 分钟后删除。实例释放（页面关掉）不在
+下面的作废清单里：已被读走的动作照常入账，只是不再有页面来取，账本过期兜底。
 
 **换绑、解绑、拒绝态、关闭开关**：这些实例上还没被赎回的待定动作（票据文件还在）立即作废——删票据与暂存、结算
 `cancelled/scope_changed`；已被主进程读走的留给主进程收尾（另存为可能正开着对话框，暂存不能删），结果到达后照常入账，
@@ -286,16 +288,19 @@
 
 | 条件 | 打开 | 定位 | 另存为 | 复制路径 |
 |---|---|---|---|---|
-| `capabilities.actions` 为假 | 禁用，提示见 `actionsReason` | 同左 | 同左 | 同左 |
+| `capabilities.actions` 为假 | **不渲染**动作按钮，详情栏的说明行按 `actionsReason` 写原因（浮层里整组不显示） | 同左 | 同左 | 同左 |
 | 已知不可用（`missing` / `denied` / `changed` / `unsupported` 四种里除 `changed` 外） | 禁用并写原因 | 同左 | 同左 | 同左 |
 | 资源 `integrity` 不是 `mutable`（附件类） | 启用 | **禁用**：「保存在会话记录里，没有原文件」 | 启用 | **禁用**，同定位 |
 | 资源 `integrity` 为 `mutable`（文件引用） | 启用 | 启用 | 启用 | 启用 |
 | 同一资源有在途动作 | 禁用并显示「正在处理…」 | 同左 | 同左 | 同左 |
 
-不摆假按钮：条件不满足时按钮要么禁用并说明原因，要么不渲染——两者都算，但同一版本内保持一致。
+不摆假按钮：条件不满足时按钮要么禁用并说明原因，要么不渲染——本分册取「能力位为假不渲染、其余禁用并写原因」。
+动作工具不进页面侧的并发上限表：页面按资源串行（同一资源一次只放一个动作），实例级的 4 个上限由扩展进程兜底回 `busy`。
 
-**已变动的文件**：工具回 `changed` 时页面在详情栏里问一次「文件在磁盘上已经改变，要打开的是现在的文件」，用户确认后带
-`viewCurrent: true` 重发；取消则什么都不做。
+**已变动的文件**：工具回 `changed` 时页面在详情栏的动作区里内联问一次「文件在磁盘上已经改变。要打开的是现在的文件。」，
+用户确认后带 `viewCurrent: true` 重发；取消则什么都不做。提问期间同一资源的四个按钮都禁用。问题必须看得见：从预览浮层的
+工具栏发起时先收起浮层（它是模态的，会盖住详情栏）；那份资源不在详情栏里时（浮层里前后切换过）先选进去；焦点落到
+「打开现在的文件」。
 
 **等待与结果**（页面不长轮询）：
 
@@ -314,7 +319,9 @@ manager；`ok.export` 已保存 / Saved；`ok.copyPath` 路径已复制 / Path c
 `changed.question` 文件在磁盘上已经改变。要打开的是现在的文件。/ The file on disk has changed. This opens the
 file as it is now.；`changed.confirm` 打开现在的文件 / Open current file；`fail` 操作没有完成 / The action didn't complete。
 
-原因文案（`reason.<标记>`；同义的标记共用一句；表外的标记按 `fail` 兜底）：
+原因文案按**句子**建键（`actions.reason.<句子>`；同义的标记共用一句），标记到句子的映射在 `saActions` 的
+`SA_ACTION_REASON`；表外的标记按 `fail` 兜底，`code` 为 `denied` 而标记未知时落安全文案。`assets_action_status` 回
+`expired`（条目已清理）按 `fail` 收口：那一刻分不清「没完成」与「完成了但结果拿不到」，不悬着、不谎报成功。
 
 | 标记 | 中文 | 英文 |
 |---|---|---|
@@ -322,7 +329,7 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 | `bridge_probing` | 正在确认文件操作是否可用，请稍后再试。 | Still checking whether file actions are available — try again shortly. |
 | `bridge_unavailable`、`timeout`、`ticket_ttl`、`replayed` | 主桥没有响应。更新插件后请完全退出，再重新打开 ZCode。 | The main bridge isn't responding. Fully quit and reopen ZCode after updating. |
 | `multi_window` | 开着多个主窗口时不能操作文件。 | File actions aren't available while multiple main windows are open. |
-| `invalid_path`、`outside_staging`、`deny_list`、`unsafe_destination`、`same_file`、数据分册 §7.3 的拒绝标记 | 出于安全，这个位置不能从这里操作。 | For safety, this location can't be used from here. |
+| `invalid_path`、`outside_staging`、`deny_list`、`unsafe_destination`、`same_file`、`relative_path`、`unc_path`、`device_path`、数据分册 §7.3 的 `deny_*` 标记 | 出于安全，这个位置不能从这里操作。 | For safety, this location can't be used from here. |
 | `local_missing` | 原文件已经不在磁盘上了。 | The original file is no longer on disk. |
 | `not_regular_file` | 这不是普通文件，不能打开。 | This isn't a regular file, so it can't be opened. |
 | `size_mismatch`、`view_current_required` | 文件在磁盘上已经改变。 | The file on disk has changed. |
@@ -398,3 +405,6 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
    默认取消；用户选「打开」之后交给系统默认应用，脚本在那个应用（通常是浏览器）里运行。清单只收「网页」这一类格式，
    XML / XSL 等没有收：它们多数由编辑器打开，宿主也不拦。
 7. **与宿主清单的两处出入**：Windows 另加 `py` / `pyw`；比较前多去掉结尾的点与空格。两处都只收紧。
+8. **超过 20 MiB 的内嵌附件四个动作都禁用**：扫描期它的可用性是「不支持 / 超限」（内嵌数据 20 MiB 上限），页面按
+   「已知不可用」整行禁用；`file` 模式的 32 MiB 上限虽然够得着，也不为它破例——列表里的警示与动作区必须同一口径。
+9. **还没探测过主桥时（`unknown`）按「主桥够不着」给原因**：三值枚举里没有「未探测」，就近归类；下一次快照就会探。

@@ -266,7 +266,8 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 - 语言只看 `hostContext.locale`：`"en-US"` 为英文，其余（含缺省）为中文，与浮层一致。切换即时：订阅回调里重渲染全部
   文案，不重取数据。
 - 字典分片各自 `Object.assign` 进 `SA_I18N.zh` / `SA_I18N.en`；`saI18n.t(key, params)` 做 `{name}` 占位替换，缺键回退英文、
-  再回退键名，不抛错。键按模块分段：`core.*`、`items.*`、`preview.*`。
+  再回退键名，不抛错。键按模块分段：`core.*`、`items.*`、`preview.*`、`actions.*`（文件动作：按钮、在途、成功 / 取消、
+  「文件变了」的三句、失败与原因句；同义的原因标记共用一句，标记到句子的映射在 `saActions`，细则见[文件动作分册](session-assets-actions.md) §9）。
 - 文件名可截断，但 `title` 与 `aria-label` 给全文。数字一律 tabular。时间格式：中文「MM-DD HH:mm」（当年省略年份，
   今天只给时刻）；英文「Dec 5, 22:36」。
 - 标签文案：类型（图片 / 文档 / 表格 / 压缩包 / 代码 / 媒体 / 网页 / 演示 / 其他）、来源（用户上传 / 用户粘贴 /
@@ -392,7 +393,10 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 #sa-lightbox.sa-lightbox[hidden][role=dialog][aria-modal=true] > div#sa-lb-dialog.sa-dialog
   （div.sa-dialoghead：div.sa-dialoghead-text > (div#sa-lb-name , div#sa-lb-sub) , button#sa-lb-close[data-sa-action="lb-close"]；
    div#sa-lb-body.sa-lb-body[tabindex=0]；div.sa-dialogfoot：button#sa-lb-prev、#sa-lb-next、#sa-lb-zoom-out、
-   span#sa-lb-zoom.sa-num、#sa-lb-zoom-in、#sa-lb-fit[data-sa-action="lb-fit"]、#sa-lb-copy[data-sa-action="lb-copy"]）
+   span#sa-lb-zoom.sa-num、#sa-lb-zoom-in、#sa-lb-fit[data-sa-action="lb-fit"]、
+   div#sa-lb-fileactions.sa-dialogfoot-group[hidden]（文件动作组：button#sa-lb-open[data-sa-action="file-open"]、
+   #sa-lb-reveal[file-reveal]、#sa-lb-export[file-export]、#sa-lb-copypath[file-copypath]，各含一个 span.sa-btn-label，
+   id 为 `<按钮 id>-label`）、#sa-lb-copy[data-sa-action="lb-copy"]）
 #sa-toast.sa-toast[hidden][role=status]
 ```
 
@@ -418,13 +422,15 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 | `refs-more` | 详情 | 引用列表取下一页 |
 | `picker-back` / `picker-close` / `picker-more` / `picker-whole` | 范围选择器 | 返回上一级 / 关闭 / 取下一页 / 选中整个项目（§17） |
 | `lb-close` / `lb-prev` / `lb-next` / `lb-zoom-in` / `lb-zoom-out` / `lb-fit` / `lb-copy` / `lb-retry` | 预览浮层 | §15 |
+| `file-open` / `file-reveal` / `file-export` / `file-copypath` | 详情栏动作行、预览浮层工具栏 | 发起对应的文件动作（[文件动作分册](session-assets-actions.md) §8、§9） |
+| `file-confirm` / `file-cancel` | 详情栏动作区 | 「文件变了」内联提问的确认 / 取消 |
 
 条目行的选中、双击打开与时间线分组头的折叠不走 `data-sa-action`：选中与打开按 `data-sa-id` 分发，分组头按
 `data-sa-group` 分发，布局切换按 `data-sa-set-layout` 分发，类型导航按 `data-sa-type` 分发；「取下一页」由滚动
 接近末尾触发（§13），不是按钮。
 
 帮助弹层四行：范围从哪来（右键行或手动选择）、只读（不修改原附件）、索引是本机的（不联网、不上传）、
-文件操作在后续版本提供。Esc 或点击外部关闭，关闭后焦点回到帮助按钮。
+文件操作（打开、定位、另存为、复制路径）在本机执行，不联网、不上传。Esc 或点击外部关闭，关闭后焦点回到帮助按钮。
 
 ## 12. 筛选、搜索、排序与分页
 
@@ -545,6 +551,10 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 - **复制文件名**：`navigator.clipboard.writeText`，失败时退回临时 `textarea` + `execCommand("copy")`，都失败给提示
   「剪贴板不可用」；成功给「已复制文件名」。不展示假成功。
 - 不可用资源不能打开预览（按钮置灰并给原因）。
+- **文件动作工具栏**（P4）：浮层脚部的动作组（打开 / 定位 / 另存为 / 复制路径）随 `capabilities.actions` 与当前资源
+  显隐、启用，判定与详情栏同源（`saActions.fileGate`）；另存为待定期间该按钮的 label 与 title 显示「另存为对话框
+  已打开，请选择保存位置」。复制文件名保持在工具栏末项——Tab 循环与焦点落点按它写。动作结果的提示与详情栏走同一条
+  通道。从这里发起的动作被问「文件变了」时浮层先收起，问题在详情栏里（§16）。
 
 ## 16. 详情栏、引用与动作
 
@@ -553,9 +563,16 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 
 - **引用列表**：`assets_references` 每页 60，末尾「加载更多」；每行是会话标题、时间与标记（已归档 / 子代理 /
   继承自父会话）。只显示当前范围内的引用。
-- **动作**（P3 只渲染能用的）：快速预览（主按钮；`capabilities.preview` 且可用）、复制文件名、
-  「查看该会话的资源」（项目范围；项目里该会话须是成员）或「查看所属项目」（会话范围）。
-  `capabilities.actions` 为假时动作区下方给一行说明「文件操作（打开、定位、另存为）将在后续版本提供」。
+- **动作**：快速预览（主按钮；`capabilities.preview` 且可用）、复制文件名、「查看该会话的资源」（项目范围；项目里
+  该会话须是成员）或「查看所属项目」（会话范围），以及文件动作行（P4）：打开 / 定位 / 另存为 / 复制路径四个按钮，
+  只有 `capabilities.actions` 为真才渲染；禁用与原因按[文件动作分册](session-assets-actions.md) §9 的启用矩阵
+  （`saActions.fileGate`）：已知不可用（缺失 / 无权限 / 不支持）禁用并写原因；附件类（完整性不是「当前引用」）没有
+  「定位」与「复制路径」，标题「保存在会话记录里，没有原文件」；同一资源有在途动作时四按钮全禁用，并在动作区下方
+  显示在途文案（另存为在途显示「另存为对话框已打开，请选择保存位置」）。工具回 `changed` 时在动作区内联问一次
+  （`.sa-ask`：问题句 + 「打开现在的文件」+「取消」），确认带 `viewCurrent: true` 重发，取消什么都不做；提问期间
+  四按钮禁用；这个问题要看得见——浮层开着先收起，资源不在详情栏里先选进去，焦点落到「打开现在的文件」。
+  `capabilities.actions` 为假时不渲染动作按钮，说明行按 `capabilities.actionsReason` 写原因（零补丁 / 探测中 /
+  主桥够不着）；快照没给这个字段时（旧扩展进程）沿用「文件操作将在后续版本提供」。
 - 关闭详情：关闭按钮（各形态）；抽屉形态另有 Esc 与点遮罩。焦点回到触发条目——开着详情换选中项时，回到最后
   选中的那个。
 - 抽屉形态打开后焦点进入关闭按钮：详情先于框架区渲染，焦点要等框架区把抽屉显示出来之后才移（§2 第 6 条）。
@@ -624,7 +641,9 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
   代际回显与过期丢弃（切范围时晚到的旧回包不渲染）；通知驱动的重取与节流；筛选 → 工具参数映射与游标重置；
   虚拟化只挂载窗口内的行、布局切换不重取、折叠记忆按代际隔离；详情与引用分页；缩略图的并发上限、失败原因、
   LRU 与对象地址回收；预览的缩放边界、前后切换、焦点陷阱与归还；恶意文件名渲染后 DOM 里没有新元素、没有属性注入；
-  换绑后零残留；抽屉打开后焦点进入、Tab 在内循环、预览关闭后的焦点落点，以及 DOM 桩 `focus()` 语义的自检。
+  换绑后零残留；抽屉打开后焦点进入、Tab 在内循环、预览关闭后的焦点落点，以及 DOM 桩 `focus()` 语义的自检；
+  文件动作（`tests/extension-view-assets-actions.test.cjs`）：启用矩阵、工具入参形状、「文件变了」的内联提问（含从
+  浮层发起）、终态提示与原因句、查询调度与清零、浮层工具栏、窄屏规则、语言与主题、恶意文件名不进提示。
 - 静态守卫：产物页不出现 §18 的禁用 API 与 `<svg` 文本；分片顶层只有声明；UI 一致性棘轮对产物页零命中；
   `build_assets_view.py --check` 与分发登记一致。
 - 工具层：`tests/extension-assets*.test.cjs` 覆盖新增与改动的工具和快照未绑定应答（令牌查表、过期与重用、
