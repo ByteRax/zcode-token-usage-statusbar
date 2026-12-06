@@ -180,7 +180,9 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
       assert.equal(new Set(all).size, 1, `${tier}: one width for every face class (${[...new Set(all)]})`);
       assert.ok(r.turnL.length > 0, `${tier}: neighbour cells present`);
       assert.deepEqual([...new Set(r.turnL)], [...new Set(r.plainTurnL)], `${tier}: neighbour cell does not move between labelled and labelless faces`);
-      /* v459 固定宽下 >1h 长计时（thinkDay 23:59:59 / thinkHour 1:05:00 / enThink）数值尾可能被裁（14px 系统字体 ≤2px；11px 界面字号 + 宽字体最多约 11px），其余面数值必须完整 */
+      /* v459 固定宽下 >1h 长计时（thinkDay 23:59:59 / thinkHour 1:05:00 / enThink）数值尾可能被裁（14px 系统字体 ≤2px；11px 界面字号 + 宽字体最多约 11px），其余面数值必须完整。
+       * overflow/nakedClip 的判据在探针内按 Helvetica/Arial 基准前进距补偿本地字体宽出的部分（fitSlack/fitAllow，相对自身度量）——
+       * linux CI 的回退字体更宽也不会改判，守卫咬的是「基准度量下数值越格」这类产品回归 */
       assert.deepEqual(r.overflow.filter(k => !['thinkDay', 'thinkHour', 'enThink'].includes(k)), [], `${tier}: value crosses the cell edge`);
       assert.equal(r.minLead, 0, `${tier}: content starts at the cell's left edge (icon next to text)`);
       assert.deepEqual(r.nakedClip, [], `${tier}: untimed four-character labels are never clipped`);

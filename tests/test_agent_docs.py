@@ -7,6 +7,7 @@
 """
 import io
 import json
+import ntpath
 import os
 import shutil
 import sys
@@ -369,6 +370,19 @@ class PathTokenTests(_FixtureMixin, unittest.TestCase):
             # 没有 .git 时首段在仓库里不存在，整条按外部路径跳过；有 .git 而没被忽略的状态文件仍要报
             self.assertEqual(["path_token_missing"], self._paths("`.zcode/state.json`", extra))
             self.assertEqual([], self._paths("`.git/worktrees`"))
+
+    def test_windows_path_form_still_reaches_ignored_and_glob_checks(self):
+        """Windows 形态等价验证（mac 可跑的形状级）：runner 上 `os.path.normpath` 产出反斜杠、`os.sep='\\'`，
+        norm 归一必须把仓库相对路径换回 `/` 再交给 is_ignored 与 fnmatch，否则被忽略的状态文件误报缺失、
+        通配路径全部匹配为空。这里在 POSIX 进程里替换 normpath/sep 模拟 Windows 的字符串形态（文件系统
+        判断仍走 POSIX，missing/命中方向与 Windows 一致）；全语义验证在 CI windows runner。"""
+        extra = {".git/HEAD": "ref: refs/heads/main\n", ".gitignore": ".zcode/state.json\n"}
+        with mock.patch.object(cad, "is_ignored", side_effect=lambda root, path: path == ".zcode/state.json"), \
+                mock.patch.object(cad.os.path, "normpath", ntpath.normpath), \
+                mock.patch.object(cad.os, "sep", "\\"):
+            self.assertEqual([], self._paths("`.git/worktrees` 与 `.zcode/state.json`", extra))
+            self.assertEqual(["path_token_missing"], self._paths("`.git/worktrees` 与 `.zcode/other.json`", extra))
+            self.assertEqual([], self._paths("`src/overlay/05-*.js` 与 `tests/t.py::Case::test_x`"))
 
 
 class ReachabilityTests(_FixtureMixin, unittest.TestCase):

@@ -1581,7 +1581,9 @@ test('tooltip：其它会话待续跑报数量与最早到点时刻（不带标�
 
 /* ---------- 独立审查后的加固（2026-12-05）：横幅为准、冷却先于顶替、同一时刻只切一条 ---------- */
 test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对账不改口，横幅不在场后才按库值改口', () => {
-  const sess = buildSession({ sid: 'session_goal' });
+  /* 动态过去时刻横幅（2h 前重置）：写死日期的 BANNER_TEXT 会让 later=resetAt+48h 在 2026-12-06 15:00 后
+   * 跨入过去，改口后的条目立即到点、到点路径合法烧掉一次尝试（attempts=1），用例前提「改口后不到点」腐烂。 */
+  const sess = buildSession({ sid: 'session_goal', bannerText: futureBannerText(-120) });
   const sb = makeSandbox(sess);
   sb.localStorage.setItem('zusage3.autoResume', '1');
   sb.zuQarBoot();
@@ -1592,6 +1594,7 @@ test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对�
   sb.zuQarProcess(Date.now());
   assert.equal(e.db, true);
   const later = e.resetAt + 48 * 3600000;   // 新中断：重置时刻在未来，改口后不到点
+  assert.ok(later > Date.now() + 3600000, '夹具防腐：改口后的重置时刻须仍在未来');
   sb.state.data = dbListOf('session_goal', later);
   sb.zuQarProcess(Date.now());
   assert.equal(e.resetAt, later - 48 * 3600000, '横幅还显示着重置时刻：库值（滞后）不覆盖');
@@ -1601,7 +1604,7 @@ test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对�
   assert.equal(sb.zuQarEntries[0], e);
   sb.zuQarProcess(Date.now());
   assert.equal(e.resetAt, later, '横幅不在场：按库值改口');
-  assert.equal(e.attempts, 0);
+  assert.equal(e.attempts, 0, '改口清零尝试预算，且因未到点不被到点路径回填');
 });
 
 test('冷却先于顶替：冷却期内同会话的新中断既不武装也不抹掉已终结条目，冷却期满才顶替', () => {

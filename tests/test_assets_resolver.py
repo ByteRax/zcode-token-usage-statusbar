@@ -79,6 +79,20 @@ def assert_error(self, callable_body, code, reason):
     self.assertEqual(caught.exception.reason, reason, "reason 不符: %r" % (caught.exception.reason,))
 
 
+def link_target_for_compare(value, nt=None):
+    """符号链接目标的比较形态：Windows 的 os.readlink 对绝对目标返回 `\\?\\`（UNC 是 `\\?\\UNC\\`）扩展前缀
+    形态，剥掉前缀再按平台 normcase/normpath 比较；POSIX 上读到的就是创建时存入的字符串，原值 normpath
+    行为不变。全语义验证在 CI windows runner。"""
+    if nt is None:
+        nt = os.name == "nt"
+    if nt:
+        if value.startswith("\\\\?\\UNC\\"):
+            value = "\\\\" + value[len("\\\\?\\UNC\\"):]
+        elif value.startswith("\\\\?\\"):
+            value = value[len("\\\\?\\"):]
+    return os.path.normcase(os.path.normpath(value))
+
+
 class ParseArtifactUriTests(unittest.TestCase):
     """`parse_artifact_uri` 的 URI 拒绝矩阵（分册 §7.2 第 1～3 步，总纲 §9 加严一/二）。"""
 
@@ -1034,26 +1048,34 @@ class OpenRegularFileAndContainerTests(unittest.TestCase):
 
     def test_open_rechecks_the_real_path_after_opening(self):
         """打开之后、交出 fd 之前再核对一次真实路径：这期间条目被换成指向根外的符号链接即 denied/outside_root。
-        在 `os.fstat` 入口动手脚（模块打开后的第一次 fstat 就是交出前的核对）。"""
-        if not self.fx.caps["symlink"]:
-            self.skipTest("此平台不允许创建符号链接（fx.caps.symlink=False）")
-        outside = self.base / "after-outside.txt"
-        outside.write_bytes(b"outside")
-        target = Path(self.root) / "after-swap.txt"
-        target.write_bytes(b"inside")
-        link = self.base / "after-link.txt"
-        os.symlink(str(outside), str(link))
+        在 `os.fstat` 入口动手脚（模块打开后的第一次 fstat 就是交出前的核对）。换指方式不能对目标文件本身
+        `os.replace` 换名：Windows 上 os.open 的句柄不带 FILE_SHARE_DELETE，对还开着的文件换名是 WinError 5
+        （POSIX 语义下才允许换名未关闭文件）——改换父目录符号链接的指向：文件本体与 fd 全程不动，硬链接保证
+        换指后路径解析出的 inode 仍与打开时一致，拒绝只能来自真实路径核对这一道。全语义验证在 CI windows runner。"""
+        if not (self.fx.caps["symlink"] and self.fx.caps["hardlink"]):
+            self.skipTest("此平台不支持符号链接或硬链接（fx.caps.symlink / fx.caps.hardlink 为 False）")
+        inside_dir = Path(self.root) / "after-inside"
+        inside_dir.mkdir()
+        original = inside_dir / "after-swap.txt"
+        original.write_bytes(b"inside")
+        outside_dir = self.base / "after-outside-dir"
+        outside_dir.mkdir()
+        os.link(str(original), str(outside_dir / "after-swap.txt"))
+        link_dir = Path(self.root) / "after-dir"
+        os.symlink(str(inside_dir), str(link_dir))
+        path = str(link_dir / "after-swap.txt")
         real_fstat = os.fstat
         swaps = []
 
         def swapping_fstat(fd):
             if not swaps:
                 swaps.append(fd)
-                os.replace(str(link), str(target))
+                os.unlink(str(link_dir))
+                os.symlink(str(outside_dir), str(link_dir))
             return real_fstat(fd)
 
         with mock.patch.object(os, "fstat", swapping_fstat), mock.patch.object(os, "close", wraps=os.close) as closes:
-            assert_error(self, lambda: AQ.open_regular_file(str(target), root=self.root), "denied", "outside_root")
+            assert_error(self, lambda: AQ.open_regular_file(path, root=self.root), "denied", "outside_root")
         self.assertEqual(len(swaps), 1, "窗口确实走到了打开后的核对")
         self.assertEqual(closes.call_count, 1, "被拒绝的 fd 必须被关闭且只关一次")
 
@@ -1079,7 +1101,19 @@ class OpenRegularFileAndContainerTests(unittest.TestCase):
         self.assertEqual(attempts, [], "检查时就在根外：不该走到打开这一步")
         self.assertEqual(opened, [])
         self.assertEqual(closes.call_count, 0)
-        self.assertEqual(os.readlink(str(link_dir)), str(outside_dir), "符号链接没被动过")
+        self.assertEqual(link_target_for_compare(os.readlink(str(link_dir))),
+                         link_target_for_compare(str(outside_dir)), "符号链接没被动过")
+
+    def test_link_target_compare_norms_windows_extended_prefix(self):
+        """Windows 形态等价验证（mac 可跑的形状级）：os.readlink 对绝对目标返回的 `\\?\\` / `\\?\\UNC\\` 扩展
+        前缀形态，剥前缀后必须与创建时的普通盘符路径 / `\\\\server\\share` 判等。全语义验证在 CI windows runner。"""
+        self.assertEqual(link_target_for_compare("\\\\?\\D:\\a\\_temp\\x\\outside-dir", nt=True),
+                         link_target_for_compare("D:\\a\\_temp\\x\\outside-dir", nt=True))
+        self.assertEqual(link_target_for_compare("\\\\?\\UNC\\server\\share\\outside", nt=True),
+                         link_target_for_compare("\\\\server\\share\\outside", nt=True))
+        # POSIX 侧不做前缀剥离（行为保持原样），不同形态不判等
+        self.assertNotEqual(link_target_for_compare("\\\\?\\D:\\x", nt=False),
+                            link_target_for_compare("D:\\x", nt=False))
 
     def test_open_rejects_real_path_outside_root(self):
         """会话目录本身是指向根外的符号链接：解析后的真实路径必须仍在根内（denied/outside_root）；
