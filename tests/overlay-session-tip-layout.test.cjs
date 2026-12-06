@@ -64,7 +64,7 @@ const ruleBodies = style => style.replace(/^<style>/, '').replace(/<\/style>$/, 
 const seg = (s, a, b) => { const i = s.indexOf(a); const j = i >= 0 ? s.indexOf(b) : -1; return s.slice(i, j >= 0 ? j : undefined); };
 const coreOf = s => seg(s, '<div class="zu-ins-core"', '<div class="zu-ins-meta"');
 const metaOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ins-ext"');
-/* v661.3 扩展区移除：extOf 退化为 meta→ana 区间（仅供 doesNotMatch 断言） */
+/* extOf：meta→ana 区间（v662 常驻瓦片语义，含瓦片在场与门控缺席断言） */
 const extOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ana"');
 
 test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', () => {
