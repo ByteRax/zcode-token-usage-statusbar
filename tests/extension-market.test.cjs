@@ -1275,7 +1275,7 @@ test("[MC-EXT-22] Zero-Patch 且总开关开着：激活除既有配置文件外
   }
 });
 
-test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同口径）；真写失败包成结构化错误而不是抛出", { timeout: 10000 }, async () => {
+test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同口径）；真写失败（建不出锁 / rename 被拒 / 临时文件写失败）包成结构化错误而不是抛出，且不留临时文件与锁文件", { timeout: 10000 }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: false, market_color_mode: "cn" } });
   const cfgFile = path.join(h.runtimeDir, "market-config.json");
   // 在文件里塞一个本版本不认识的顶层键
@@ -1305,6 +1305,31 @@ test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同�
     assert.deepEqual(fs.readdirSync(h.runtimeDir).filter((n) => /\.(?:tmp\..*|lock)$/.test(n)), [], "失败的写入不留临时文件与锁文件");
     // 对照组：目录恢复可写后同一动作成功
     assert.equal((await act({ action: "settings.update", values: { market_color_mode: "cn" } })).ok, true);
+    // 临时文件本身写失败（磁盘满：半片已经落盘后抛 ENOSPC）。上面两种注入都在写临时文件之前就失败，这一条
+    // 两平台走同一路径——锁已取到、半片已落盘：半片要清掉、锁照放
+    const realWrite = fs.writeFileSync;
+    let partialWrites = 0;
+    fs.writeFileSync = function (p, data, enc) {
+      if (typeof p === "string" && /[\\/]\.market-config\.json\.tmp\./.test(p)) {
+        partialWrites += 1;
+        realWrite(p, String(data).slice(0, 7), enc);
+        const e = new Error("ENOSPC: no space left on device, write"); e.code = "ENOSPC"; throw e;
+      }
+      return realWrite(p, data, enc);
+    };
+    let w = null;
+    try {
+      w = await act({ action: "settings.update", values: { market_color_mode: "intl" } });
+    } finally {
+      fs.writeFileSync = realWrite;
+    }
+    assert.equal(partialWrites, 1, "走到了临时文件写入");
+    assert.equal(w && w.ok, false, "写失败回结构化错误");
+    assert.equal(w.error, "config_write_failed");
+    assert.equal(JSON.parse(fs.readFileSync(cfgFile, "utf8")).market_color_mode, "cn", "失败的写入没有落盘");
+    assert.deepEqual(fs.readdirSync(h.runtimeDir).filter((n) => /\.(?:tmp\..*|lock)$/.test(n)), [], "写失败的半片临时文件被清掉，锁照放");
+    // 对照组：写入恢复后同一动作成功
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
   } finally {
     try { fs.chmodSync(h.runtimeDir, 0o700); } catch (e) { /* ignore */ }
     if (mount) mount.deactivate();
