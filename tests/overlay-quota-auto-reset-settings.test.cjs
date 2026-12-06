@@ -619,6 +619,26 @@ test("arc log dialog renderer: rows reversed, escaped, empty state toggled", () 
   assert.equal(tb.innerHTML, "");
 });
 
+test("v633 事件附目标卡：中英文各自的括号写法，英文界面不出现全角括号（每日巡检 D-01）", () => {
+  const mk = (Lfn) => {
+    const tb = { innerHTML: "" };
+    const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? tb : sel === ".zu-arc-logempty" ? { hidden: true } : null) };
+    const at = new Date(2026, 11, 4, 18, 46).getTime();
+    const ctx = Object.assign(fakePanel({ nums: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status: { textContent: "" }, dry: false, dialog: dlg }), {
+      L: Lfn, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
+      document: { activeElement: null },
+      lastQuotaAll: { autoReset: { enabled: true, log: [{ at, k: "hit", p: 98, ce: at + 60000 }] } },
+    });
+    runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), ctx);
+    ctx.syncArcLogDlg();
+    return tb.innerHTML;
+  };
+  const zh = mk((z) => z), en = mk((z, e) => e);
+  assert.match(zh, /判定命中（2026-12-04 18:47 到期的卡）/, "中文：全角括号与「到期的卡」");
+  assert.match(en, /Hit \(card expiring 2026-12-04 18:47\)/, "英文：半角括号");
+  assert.ok(!/[（）]/.test(en), "英文界面不出现全角括号：" + en);
+});
+
 test("v623 syncArcLogDlg is a no-op for a never-opened dialog: no icon clone, no body migration, no throw", () => {
   // 全量 512 例红灯的根因（overlay-bridge 76 例）：面板在实例启动时就会同步一次，假 DOM 对未建树的查询惰性造桩，
   // 弹框桩没有 hidden 属性（undefined）——曾被当成「打开」去克隆图标，图标源桩没有 cloneNode → 抛错 →

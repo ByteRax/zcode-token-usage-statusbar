@@ -478,6 +478,18 @@ test('写入失败的文案说人话：锁被占、取值不合法各有专句�
   }
 });
 
+test('英文界面的动态拼接文案用半角括号与分隔符：取值不合法的键名清单、引擎原因（每日巡检 D-01）', () => {
+  const { ctx } = mkctx({ state: { lang: 'en' } });
+  assert.equal(ctx.zuMktFailText({ ok: false, status: 'invalid-input', keys: ['market_routes', 'nope'] }), 'Save failed: invalid value (market_routes, nope)');
+  assert.equal(ctx.zuMktFailText({ ok: false, status: 'invalid-input', keys: [] }), 'Save failed: invalid value');
+  assert.equal(ctx.zuMktReasonText({ engine: { reason: 'booting' }, module: { reason: 'booting' } }), ' (booting)');
+  assert.equal(ctx.zuMktReasonText({ engine: {}, module: {} }), '');
+  // 中文界面照旧全角
+  ctx.state.lang = 'zh';
+  assert.equal(ctx.zuMktFailText({ ok: false, status: 'invalid-input', keys: ['market_routes', 'nope'] }), '保存失败：取值不合法（market_routes、nope）');
+  assert.equal(ctx.zuMktReasonText({ engine: { reason: 'booting' } }), '（booting）');
+});
+
 test('09 分片的面板级委托确实接在面板的 click / change 处理器里（删掉接线面板就失灵，直接调函数的用例测不出）', () => {
   const src = readOverlayPart('09-instance-settings-and-notes.js');
   const clickAt = src.indexOf('panel.addEventListener("click", function (e) {');
