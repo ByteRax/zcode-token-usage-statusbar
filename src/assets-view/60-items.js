@@ -218,7 +218,9 @@
           var head = saUtil.el("div", "sa-row sa-row-head");
           var headRow = saUtil.el("div", "sa-listhead");
           ["name", "source", "session", "size", "time", "status"].forEach(function (name) {
-            headRow.appendChild(saUtil.el("span", "sa-col sa-col-" + name + (name === "size" || name === "time" || name === "status" ? " sa-num" : ""), { text: saI18n.t("items.col." + name) }));
+            /* 类名与条目行的列一一对应（「时间」列两边都是 sa-col-date）：窄屏 / 中屏按类名隐藏列，表头必须跟着行同进同退
+               （真机取证：表头单独叫 sa-col-time 时窄屏下「时间」留在表头、「状态」被挤成零宽） */
+            headRow.appendChild(saUtil.el("span", "sa-col sa-col-" + (name === "time" ? "date" : name) + (name === "size" || name === "time" || name === "status" ? " sa-num" : ""), { text: saI18n.t("items.col." + name) }));
           });
           head.appendChild(headRow);
           return head;

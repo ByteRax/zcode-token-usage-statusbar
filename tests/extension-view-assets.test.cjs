@@ -1388,6 +1388,63 @@ test('窄屏列表的轨道数等于可见列数：名称 / 大小 / 状态三�
   assert.ok(list.length === 3, '窄屏列表三条轨道，实际：' + tracks[1].trim());
 });
 
+test('框架区不参与纵向收缩：类型导航不收缩、主区的 flex 基准是 0（条目超过一屏时导航条不被压扁）', () => {
+  // 真机取证（2026-12-06，102 个资源）：.sa-tabs 是横向滚动容器，自动最小高度为 0；主区 flex-basis 取内容高度时，
+  // 整列出现负空间，框架区里唯一压得动的导航条被挤到约 10 像素，标签胶囊上下被裁、可点区域只剩一条缝。
+  // 离线夹具没有布局引擎，只能把这两条规则钉住；真实几何由实验室页与真机截图把关。
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  const tabs = /\.sa-tabs \{([^}]*)\}/.exec(css);
+  const main = /\.sa-main \{([^}]*)\}/.exec(css);
+  assert.ok(tabs !== null && main !== null, '有导航与主区的规则');
+  assert.ok(/\bflex:\s*0 0 auto;/.test(tabs[1]), '导航条不收缩：' + tabs[1]);
+  assert.ok(/\bflex:\s*1 1 0;/.test(main[1]), '主区基准为 0，只吃剩余空间：' + main[1]);
+  assert.ok(/\bmin-height:\s*0;/.test(main[1]), '主区仍可在极矮的窗格里缩到 0（内部自己滚动）');
+});
+
+test('列表表头与条目行的列类名一一对应：样式按类名隐藏列，表头要跟着行同进同退', async () => {
+  // 真机取证（2026-12-06）：表头的时间列叫 sa-col-time、行里叫 sa-col-date，窄屏隐藏 .sa-col-date 只藏了行——
+  // 表头留着「时间」、「状态」被挤进零宽的隐式列。离线夹具没有 CSS，只能靠结构与样式两头对账来锁。
+  const view = await boot(readyTools());
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const head = Array.from(view.doc.querySelectorAll('.sa-listhead .sa-col'));
+  const row = view.doc.querySelectorAll('.sa-listrow[data-sa-id]')[0];
+  const colOf = (node) => ((node.getAttribute('class') || '').split(/\s+/).filter((c) => /^sa-col-/.test(c))[0]) || '';
+  const headCols = head.map(colOf);
+  const rowCols = Array.from(row.querySelectorAll('.sa-col')).map(colOf);
+  assert.ok(headCols.join(',') === 'sa-col-name,sa-col-source,sa-col-session,sa-col-size,sa-col-date,sa-col-status', '表头的列：' + headCols.join(','));
+  assert.ok(rowCols.join(',') === 'sa-col-source,sa-col-session,sa-col-size,sa-col-date,sa-col-status', '行的列：' + rowCols.join(','));
+  assert.ok(headCols.slice(1).join(',') === rowCols.join(','), '表头除「名称」外与行逐列同名');
+  assert.ok(head[4].textContent === '时间' && head[5].textContent === '状态', '表头文案不随类名改变');
+  // 样式里按宽度隐藏的每一个列类名，表头与行都得有
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  const hidden = [];
+  const rule = /\.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+(?:, \.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+)* \{ display: none; \}/g;
+  let m = null;
+  while ((m = rule.exec(css))) (m[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hidden.push(sel.slice(1)));
+  assert.ok(hidden.length >= 4, '样式里有按宽度隐藏的列：' + hidden.join(','));
+  for (const col of hidden) {
+    assert.ok(headCols.indexOf(col) >= 0 && rowCols.indexOf(col) >= 0, col + ' 在表头与行里都有，隐藏才对两边同时生效');
+  }
+  // 每个宽度档：行里没被隐藏的格子数 = 该档的轨道数（名称格不是 .sa-col，要加上）；表头同理
+  const tracksAt = {};
+  const trackRule = /\.sa-app\[data-sa-width="(narrow|mid)"\] \.sa-listrow, \.sa-app\[data-sa-width="\1"\] \.sa-listhead \{[^}]*grid-template-columns:\s*([^;]*);/g;
+  let t = null;
+  while ((t = trackRule.exec(css))) tracksAt[t[1]] = t[2].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
+  tracksAt.wide = /\.sa-listrow, \.sa-listhead \{[^}]*grid-template-columns:\s*([^;]*);/.exec(css)[1].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
+  const hiddenAt = { narrow: [], mid: [], wide: [] };
+  const hideRule = /\.sa-app\[data-sa-width="(narrow|mid)"\] \.sa-col-[\w-]+(?:, \.sa-app\[data-sa-width="\1"\] \.sa-col-[\w-]+)* \{ display: none; \}/g;
+  let h = null;
+  while ((h = hideRule.exec(css))) (h[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hiddenAt[h[1]].push(sel.slice(1)));
+  assert.ok(tracksAt.narrow === 3 && tracksAt.mid === 4 && tracksAt.wide === 6, '各档轨道数：' + JSON.stringify(tracksAt));
+  for (const width of ['narrow', 'mid', 'wide']) {
+    const rowVisible = rowCols.filter((col) => hiddenAt[width].indexOf(col) < 0).length + 1;
+    const headVisible = headCols.filter((col) => hiddenAt[width].indexOf(col) < 0).length;
+    assert.ok(rowVisible === tracksAt[width], width + '：行里可见格子 ' + rowVisible + ' 应等于轨道数 ' + tracksAt[width]);
+    assert.ok(headVisible === tracksAt[width], width + '：表头可见格子 ' + headVisible + ' 应等于轨道数 ' + tracksAt[width]);
+  }
+});
+
 /* ======================================================================
  * 焦点（2026-12-06 真机取证后补）：抽屉打开时焦点要真的进入、Tab 在内循环
  * 详情分片先于框架区订阅状态：它渲染时抽屉还是 hidden 的，那一刻 focus() 在真浏览器里无效。

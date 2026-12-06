@@ -38,7 +38,8 @@
     .sa-kpi-num { font-size: 1.75em; font-weight: 650; line-height: 1.2; }
     .sa-kpi-sub { color: var(--sa-muted); font-size: .83em; min-width: 0; }
 
-    .sa-tabs { display: flex; align-items: center; gap: 3px; margin: 0 12px 8px; padding: 3px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
+    /* 横向滚动容器的自动最小高度是 0：整列出现负空间时它第一个被压扁（真机取证：资源超过一屏时导航被压到 10 像素）。不许收缩 */
+    .sa-tabs { display: flex; align-items: center; gap: 3px; margin: 0 12px 8px; padding: 3px; flex: 0 0 auto; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
     .sa-tabs::-webkit-scrollbar { display: none; }
     .sa-tab { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 9px; border: 1px solid transparent; border-radius: var(--sa-r-md); background: transparent; color: var(--sa-muted); white-space: nowrap; }
     .sa-tab:hover { background: var(--sa-hover); }
@@ -67,7 +68,8 @@
     .sa-banner-warn { color: var(--sa-warning); }
     .sa-banner-warn .sa-icon { color: var(--sa-warning); }
 
-    .sa-main { position: relative; flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    /* 基准取 0：主区按内容高度参与分配的话，条目一多整列就是负空间，框架区会被一起压缩；这里只让它吃掉剩余空间 */
+    .sa-main { position: relative; flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
     .sa-app[data-sa-detail="side"] .sa-main { grid-template-columns: minmax(0, 1fr) 312px; }
     .sa-scroll { grid-column: 1; grid-row: 1; position: relative; min-width: 0; min-height: 0; padding: 0 12px 12px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--sa-border-strong) transparent; outline: none; }
     .sa-canvas { position: relative; min-height: 100%; }
