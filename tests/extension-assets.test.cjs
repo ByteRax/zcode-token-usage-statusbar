@@ -459,7 +459,7 @@ test("会话范围：成功绑定后 open_scope 恰好一条成员且等于 scop
   h.cleanup();
 });
 
-test("门面 not-granted → failed/permission-denied；不打开视图、不启动 worker；授权恢复后下一次请求照常绑定", async () => {
+test("门面 not-granted → failed/denied（§8 错误码；permission-denied 只是页面状态名）；不打开视图、不启动 worker；授权恢复后下一次请求照常绑定", async () => {
   const h = H.createCtx({
     config: { session_assets_enabled: true },
     facade: { stickyError: { code: "not-granted" }, sessionsByProject: {}, summaries: {} },
@@ -469,11 +469,11 @@ test("门面 not-granted → failed/permission-denied；不打开视图、不启
   const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
   await mount.activate();
   const id1 = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
-  assert.strictEqual(H.readAck(h.runtimeDir, id1).error, "permission-denied");
+  assert.strictEqual(H.readAck(h.runtimeDir, id1).error, "denied");
   assert.ok(h.facade.calls.listProjects.length >= 1, "第一次确实调了门面");
   // 授权仍未恢复：每条请求都再问一次门面（不读 CLI 库、不启动 worker），结论不变
   const id2 = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w2" });
-  assert.strictEqual(H.readAck(h.runtimeDir, id2).error, "permission-denied");
+  assert.strictEqual(H.readAck(h.runtimeDir, id2).error, "denied");
   assert.strictEqual(h.facade.calls.listProjects.length, 2, "不因上次被拒而短路：门面是授权的唯一权威");
   assert.strictEqual(h.openedViews.length, 0, "被拒时不打开视图");
   assert.strictEqual(spawnWorker.calls.length, 0, "被拒时不读 CLI 库");
@@ -524,7 +524,7 @@ test("已绑定的实例：门面转 not-granted 后进入 permission-denied（�
   // 用户在宿主侧撤销授权：下一次右键发起时门面回 not-granted
   h.facade.state.stickyError = { code: "not-granted" };
   const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
-  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "permission-denied");
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "denied");
   await H.flush();
   const snap2 = await tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
   assert.strictEqual(snap2.status, "permission-denied", "已打开的页面照实显示");
@@ -533,10 +533,10 @@ test("已绑定的实例：门面转 not-granted 后进入 permission-denied（�
   assert.ok(snap2.generation > bound.generation, "代际自增（旧 ID 失效）");
   assert.strictEqual(mount.debugState().instances[0].workerAlive, false, "worker 已停");
   assert.ok(spawnWorker.last().state.killed >= 1);
-  // 拒绝态优先于代际校验：带旧代际与当前代际的调用一律 permission-denied，不漏任何数据
+  // 拒绝态优先于代际校验：带旧代际与当前代际的调用一律 denied（§8 错误码），不漏任何数据
   for (const g of [bound.generation, snap2.generation]) {
     const refused = await tools.assets_list.run({ generation: g, limit: 5 }, { view: { id: bound.instanceId } });
-    assert.strictEqual(refused.error.code, "permission-denied", "generation=" + g);
+    assert.strictEqual(refused.error.code, "denied", "generation=" + g);
   }
   mount.deactivate();
   h.cleanup();
@@ -825,7 +825,7 @@ test("授权撤销（isSessionsGranted=false）→ permission-denied、清空、
   assert.strictEqual(snap1.status, "ready");
   granted = false;
   const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
-  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "permission-denied");
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "denied");
   await H.flush();
   const snap2 = await tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
   assert.strictEqual(snap2.status, "permission-denied", "permission-denied 照实返回");
@@ -1159,4 +1159,37 @@ test("真实子进程：候选链启动 assets_query.py serve，走 open_scope �
     h.cleanup();
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+});
+
+
+test("failed 应答的 error 与工具错误只用总纲 §8 的错误码：授权被拒是 denied，表外的码降为 unavailable", async () => {
+  const M = H.loadMount();
+  const { h, mount, spawnWorker } = await setup({}, { isSessionsGranted: () => false });
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "denied", "应答写 §8 的错误码：主桥的白名单认它");
+  assert.strictEqual(M.ACK_ERROR_CODES.has(ack.error), true);
+  assert.strictEqual(spawnWorker.calls.length, 0);
+  for (const bad of ["permission-denied", "not-granted", "", undefined, null, 42, "__proto__"]) {
+    assert.strictEqual(M.ackErrorCode(bad), "unavailable", "表外降为 unavailable：" + String(bad));
+  }
+  assert.strictEqual(M.ackErrorCode("denied"), "denied");
+  assert.strictEqual(M.facadeErrorCode({ code: "not-granted" }), "denied");
+  assert.strictEqual(M.facadeErrorCode({ code: "permission-denied" }), "denied", "宿主门面的同名错误也映射到 §8");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* 跨层回归（真机抓到过）：模块写出的错误码主桥必须认——主桥 assetsAckNormalize 按自己的表拒绝应答，表外的码
+ * 会被当成「没有应答」，浮层等到超时才看到一条不相干的提示。两张表逐项一致。 */
+test("模块与主桥的错误码表逐项一致（任何一侧改表都必须同步另一侧）", () => {
+  const M = H.loadMount();
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
+  const m = /const ASSETS_ERROR_CODES = \[([\s\S]*?)\];/.exec(bridgeSrc);
+  assert.ok(m, "主桥的 ASSETS_ERROR_CODES 还在");
+  const bridge = [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]).sort();
+  assert.deepStrictEqual([...M.ACK_ERROR_CODES].sort(), bridge);
+  assert.ok(bridge.includes("denied"), "授权未授予或被拒的错误码在表内");
+  assert.ok(!bridge.includes("permission-denied"), "视图状态名不是错误码");
 });

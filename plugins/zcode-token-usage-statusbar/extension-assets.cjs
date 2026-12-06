@@ -64,6 +64,13 @@ const PING_TIMEOUT_MS = 5000;
 const WORKER_CONCURRENCY = 2;
 const GEN_MAX = 2147483647;      // worker 协议的代际上限（数据分册 §3）
 const PROCESSED_MAX = 256;       // 已处理 requestId 的有界集合
+/* failed 应答的 error 只取总纲 §8 的错误码全集——主桥按同一张表校验应答，表外的码一律当「没有应答」：等满
+ * 有界等待才回 timeout，提示跟着错、应答文件也没被读走（把视图状态名 permission-denied 写进应答就会这样，
+ * 真机 4.1.2 实测）。授权未授予或被拒在 §8 里是 denied；permission-denied 只是 §8 的视图状态名。 */
+const ACK_ERROR_CODES = new Set(["scope_unbound", "scope_mismatch", "stale_generation", "denied", "remote_unsupported",
+  "schema_unsupported", "artifact_missing", "local_missing", "changed", "unsupported_mime", "too_large", "busy",
+  "timeout", "cancelled", "unavailable", "navigation_unsupported", "ambiguous_instance", "binding_unverified",
+  "multi_window", "expired", "invalid_input"]);
 
 const NOTIFY_DEBOUNCE_MS = 30;
 const CAPABILITIES = Object.freeze({ actions: false, preview: false, manualScope: false });
@@ -87,6 +94,11 @@ function errCode(code, reason) {
   e.code = code;
   if (reason) e.reason = reason;
   return e;
+}
+
+/* 应答里的错误码：表外的（含 undefined）一律降为 unavailable——宁可提示不可用，也不写一份主桥不认的应答 */
+function ackErrorCode(code) {
+  return typeof code === "string" && ACK_ERROR_CODES.has(code) ? code : "unavailable";
 }
 
 /* 同目录临时文件 + rename 原子替换（行情挂载同款）；临时文件名以 "." 开头，
@@ -173,7 +185,7 @@ function isLocalAppRef(ref) {
 /* ---------- 门面错误 → 错误码（分册 §5.5） ---------- */
 function facadeErrorCode(err) {
   const code = err && err.code;
-  if (code === "not-granted" || code === "permission-denied") return "permission-denied";
+  if (code === "not-granted" || code === "permission-denied") return "denied";
   if (code === "forbidden" || code === "invalid-input") return "scope_mismatch";
   return "unavailable";   // host-unavailable 与其它一律 unavailable
 }
@@ -363,7 +375,7 @@ function createAssetsMount(ctx, deps) {
     }
     const payload = { v: 1, requestId: req.requestId, state: stateName, at: t };
     if (instanceId) payload.instanceId = instanceId;
-    if (error) payload.error = error;
+    if (error) payload.error = ackErrorCode(error);
     try {
       atomicWriteText(runtimeDir, ACK_PREFIX + req.requestId + ".json", JSON.stringify(payload));
       return true;
@@ -620,7 +632,7 @@ function createAssetsMount(ctx, deps) {
   /* 惰性启动（分册 §5.9）：没有活着的 worker 才启动；意外退出 / 空闲退出后的重启按换绑处理
    * （代际自增 + 通知，页面整页重取）。 */
   async function ensureWorker(rec) {
-    if (rec.denied) throw errCode("permission-denied");
+    if (rec.denied) throw errCode("denied");
     if (!rec.worker) {
       rec.worker = createWorkerProxy(rec);
       workerProxies.add(rec.worker);
@@ -765,7 +777,7 @@ function createAssetsMount(ctx, deps) {
     // 不因上次被拒就短路：用户重新授权后，下一次门面读必须能重新成功（分册 §5.7「门面读成功即授权仍在」）
     if (isSessionsGranted && isSessionsGranted() === false) {
       applyDenyAll();
-      return { ok: false, error: "permission-denied" };
+      return { ok: false, error: "denied" };
     }
     try {
       let result;
@@ -778,7 +790,7 @@ function createAssetsMount(ctx, deps) {
       return result;
     } catch (e) {
       const code = facadeErrorCode(e);
-      if (code === "permission-denied") applyDenyAll();
+      if (code === "denied") applyDenyAll();
       return { ok: false, error: code };
     }
   }
@@ -1036,7 +1048,7 @@ function createAssetsMount(ctx, deps) {
 
   function checkGeneration(rec, input) {
     if (!rec || !rec.bound) return "scope_unbound";
-    if (rec.denied) return "permission-denied";
+    if (rec.denied) return "denied";
     const g = input ? input.generation : undefined;
     if (!Number.isInteger(g) || g < 1 || g > GEN_MAX || g !== rec.generation) return "stale_generation";
     return null;
@@ -1575,6 +1587,8 @@ module.exports = {
   validateRequestEnvelope,
   facadeErrorCode,
   workerErrorCode,
+  ackErrorCode,
+  ACK_ERROR_CODES,
   interpreterVersionOk,
   isLocalAppRef,
   sanitizeText,

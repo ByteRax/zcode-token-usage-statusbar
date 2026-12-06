@@ -195,7 +195,7 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 
 | 原因 | 文案 |
 |---|---|
-| `permission-denied` | 需要会话读取授权后才能查看资源 / Session access is required to view assets |
+| `denied`（授权未授予或被拒） | 需要会话读取授权后才能查看资源 / Session access is required to view assets |
 | `scope_mismatch` | 该对象已不在当前归属内，请刷新侧栏后重试 / This item no longer belongs here; refresh the sidebar and retry |
 | `remote_unsupported` | 远程会话的资源暂不支持 / Assets of remote sessions are not supported yet |
 | `ambiguous_instance` / `binding_unverified` | 未能确认打开的范围，请从启动器手动打开 / Could not confirm which scope opened; open it from the launcher |
@@ -347,7 +347,8 @@ readSession`、`ctx.views.register / open`、`ctx.slots.update`、`deps.onRuntim
    （`{session:{kind, workspacePath, sessionId, project, …}, title, status, updatedAt, archived, …}`，[宿主事实](session-assets-host-facts.md) §5）。
    回执里 `session.workspacePath` 必须逐字等于请求的 `workspaceKey`，否则 `scope_mismatch`；`session` 必须是本机 `app`
    会话，否则 `remote_unsupported`。`workspaceKey` 不参与任何路径解析。
-5. **错误映射**：门面抛错时按 `err.code` 映射——`not-granted` / `permission-denied` → `permission-denied`；
+5. **错误映射**：门面抛错时按 `err.code` 映射——`not-granted` / `permission-denied` → `denied`（总纲 §8 的错误码；
+   `permission-denied` 只是 §8 的视图状态名，不作为错误码出现在应答与工具错误里）；
    `forbidden`（宿主对未知会话的回复）→ `scope_mismatch`；`invalid-input` → `scope_mismatch`；
    `host-unavailable` → `unavailable`；其它 → `unavailable`。任何一步失败都不打开视图、不启动 worker。
 
@@ -390,6 +391,11 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 `assets-ack-<requestId>.json`：`{v:1, requestId, state, instanceId?, error?, at}`，一次性最终记录，写出后不改写。
 `bound` 带 `instanceId`；`failed` 带 `error`。写出前先确认该请求没有过期（过期不写）。
 
+`error` 只取总纲 §8 的错误码全集，模块与主桥各持一张同样的表（跨层回归逐项核对）：主桥按它校验应答，表外的码
+一律当「没有应答」——等满有界等待才回 `timeout`，提示跟着错、应答文件也没被读走；模块侧表外的码落盘前降为
+`unavailable`。授权未授予或被拒写 `denied`；不要把视图状态名 `permission-denied` 当错误码写进应答（主桥不认，
+浮层会等到超时才弹「资源中心正忙」）。
+
 ### 5.9 worker 生命周期（总纲 SA-10）
 
 - worker 是 `assets_query.py serve` 子进程（stdio JSON 行，数据分册 §3），**按绑定实例一对一**：绑定落定时若该实例没有
@@ -419,7 +425,8 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 | `assets_open_session` | P2 回 `unavailable/unsupported` |
 | `assets_action_status` | 未知 `actionRef` → `unavailable/unknown_action`；P2 不产生动作 |
 
-- 入参 `generation` 与实例当前代际不等 → `stale_generation`；实例未绑定 → `scope_unbound`；授权失效 → `permission-denied`。
+- 入参 `generation` 与实例当前代际不等 → `stale_generation`；实例未绑定 → `scope_unbound`；授权失效 → `denied`
+  （`assets_snapshot` 不抛错，改为返回状态 `permission-denied`）。
 - `capabilities`：`{actions:false, preview:false, manualScope:false}`（P3 打开后两项里的手动选择与预览，P4 打开动作）。
 - 通知：状态变化（绑定、换绑、进度、授权失效、扫描推进）时 `view.notify("ui://zusage/session-assets/state")`，页面经
   `window.zcode.subscribeResource` + `onResourceUpdated` 重取，不自行轮询。去抖 30 毫秒（与行情挂载同款）。
@@ -470,7 +477,7 @@ P3 以完整界面替换本页，工具接口与通知不变。
 | 扩展进程不支持（宿主缺 `ctx.sessions` / `ctx.views.register` / `ctx.slots`） | `ext-status.json` 没有 `sessionAssets` → 不注入入口；视图不注册；启动器能隐藏就隐藏 |
 | 旧版扩展进程（插件未更新到含本模块的版本） | 同上 |
 | 零补丁模式 | 无浮层无主桥：只有启动器入口，未绑定态；不读请求文件、不写任何文件 |
-| 授权被拒或撤销 | 入口照常；请求回 `failed/permission-denied`，页面 `permission-denied` 并清空数据 |
+| 授权被拒或撤销 | 入口照常；请求回 `failed/denied`，浮层提示需要会话读取授权；页面状态 `permission-denied` 并清空数据 |
 | 远程 Host 的项目行 | 不记录、不注入；远程任务行经权威校验回 `remote_unsupported` |
 | 多窗口 | 主进程两道窗口计数，`multi_window`；提示改用启动器 |
 | 扩展进程换代（插件更新 / 重载） | 旧实例全部失效（宿主行为）；磁盘上残留的请求不重放 |
@@ -495,7 +502,7 @@ P3 以完整界面替换本页，工具接口与通知不变。
 | TTL / 容量：过期删除、满了回 `busy`、只逐出过期的 | 离线回归 |
 | 关闭标签：`onDidClose` 释放绑定、停 worker | 离线回归 + 真机 |
 | 键盘：上下键走到入口、Enter 打开、Escape 关闭、焦点回到触发行 | 真机（可见窗口）+ 离线回归（桥的分支） |
-| 授权：未授权 `permission-denied`，不读 CLI 库；撤销后清空 | 离线回归 + 真机 |
+| 授权：未授权回 `failed/denied`、页面 `permission-denied`，不读 CLI 库；撤销后清空 | 离线回归 + 真机 |
 | 同 cwd 两个项目互不可见（门面成员级区分） | 离线回归 + 隔离实例真机（P0 对抗用例复跑） |
 | 多窗口 | **阻塞**：宿主单主窗口，无法实机构造；窗口计数守卫 + 离线回归，如实标注 |
 | 开关关闭零足迹、旧 loader、零补丁模式 | 离线回归 |

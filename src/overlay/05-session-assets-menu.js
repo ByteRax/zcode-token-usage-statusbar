@@ -41,7 +41,7 @@
   var ZU_SA_HINT_UNAVAIL = ["资源中心不可用（需要较新的插件与主桥）", "Asset center is unavailable (newer plugin and bridge required)"];
   var ZU_SA_HINT_AMB = ["未能确认打开的范围，请从启动器手动打开", "Could not confirm which scope opened; open it from the launcher"];
   var ZU_SA_HINTS = {
-    "permission-denied": ["需要会话读取授权后才能查看资源", "Session access is required to view assets"],
+    "denied": ["需要会话读取授权后才能查看资源", "Session access is required to view assets"],   // 授权未授予或被拒（总纲 §8 的错误码；permission-denied 是页面状态名）
     "scope_mismatch": ["该对象已不在当前归属内，请刷新侧栏后重试", "This item no longer belongs here; refresh the sidebar and retry"],
     "remote_unsupported": ["远程会话的资源暂不支持", "Assets of remote sessions are not supported yet"],
     "ambiguous_instance": ZU_SA_HINT_AMB,
