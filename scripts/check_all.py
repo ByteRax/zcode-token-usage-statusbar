@@ -4,7 +4,8 @@
 
 对应 AGENTS.md §6 的基础命令。默认（以及 --full）跑完整预检 + 全部 Node + 全部 Python；同一棵树、同一环境、30 分钟内
 已有全量通过的结果时直接复用（--fresh 强制真实执行）。迭代期间可用 --changed [--base <ref>] 自动保守选测
-（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。--baseline 对照失败名单、--rerun-failed 复跑失败文件，
+（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。--changed 没给 --base 时以最近一次仍适用的全量通过提交
+为基线（由新到旧逐条试，都覆盖不了现在这棵树就退回 fork/main）。--baseline 对照失败名单、--rerun-failed 复跑失败文件，
 都只帮助定责、不改结论；新增失败与既有环境红灯的判断仍归人（见 docs/rules/tests.md §3）。
 
 
@@ -12,7 +13,8 @@
 只有完整检查的 FULL_PASS 是全量通过——--quick 与 --changed 的 NO_CHANGES／DOCS_ONLY／CHANGED PASS 都不是，机器可读的结论以
 --report-json 的 verdict 为准。完整与选测检查前后各取一次工作树指纹，两次不一致即判失败（检查期间工作树被改过，结果不能当凭证）。
 同一 Git common-dir 下的全部 worktree 共用一把重型检查互斥锁（--lock-timeout，默认 600 秒；没有绕过锁的环境变量），
---quick／--plan／--list／--guard 不拿锁。
+--quick／--plan／--list／--guard 不拿锁。预检（语法/一致性/油猴脚本构建）在拿锁之前跑：注定失败的运行不用排队；
+锁前已命中可复用结果时什么都不跑。
 
 油猴脚本产物不入库：这里按当前源码构建到临时目录，对构建结果
 做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
@@ -78,6 +80,8 @@ NODE_CMDLINE_SOFT_LIMIT = 20000  # Node 测试文件清单超过这个命令行�
 REUSE_TTL_S = 1800.0          # 全量通过结果的可复用时限（30 分钟）：本机环境变化不会让记录失效，靠时限兜底
 REUSE_KEEP = 8                # 结果目录最多保留的记录数，按存入时间淘汰
 REUSE_SCHEMA = "zusage-check-reuse/1"   # 执行语义变了就升它，旧记录全部自然失效
+GREEN_BASE_MAX_AGE_S = 24 * 3600   # 绿基线候选的年龄上限：比复用时限长得多——「那棵树被完整验证过」隔天仍成立
+GREEN_BASE_CHECK_MAX = 5      # --changed 缺省基线至多向前核对这么多条绿记录，避免在坏库里翻箱倒柜
 TIMINGS_PATH = Path(__file__).resolve().with_name("check_timings.json")   # Python 分片用的耗时表
 TIMINGS_RELPATH = "scripts/check_timings.json"
 _JUNIT_PROBE = "require('node:test')('probe', () => {});\n"   # 探测目标 Node 是否支持 junit 报告器的空用例
@@ -1374,8 +1378,101 @@ def suite_complete(stems, parts):
     return bool(stems) and len(parts) == len(stems)
 
 
+def _uncommitted_paths(head_sha):
+    """工作树里相对 head_sha 的全部改动路径（已暂存、未暂存、未跟踪），全量通过入库时记下。
+    Git 调用失败返回 None：不知道那次全量还覆盖了哪些未提交改动，这条记录就只用于复用、不作选测基线。"""
+    if not head_sha:
+        return None
+    changes = _impact.collect_changes(ROOT, head_sha)
+    if not changes["ok"]:
+        return None
+    return [item["path"] for item in changes["files"]]
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _green_records():
+    """结果目录里仍可作选测缺省基线的全量通过记录，由新到旧。
+
+    与 _load_reusable 不同：不要求 30 分钟内——基线要的是「那棵树被完整验证过」这个事实，
+    隔天仍然成立，所以年龄上限放宽到 GREEN_BASE_MAX_AGE_S；入库时没记下 dirty_paths 的
+    （旧版本写的记录）不作候选。任何读不了、字段不对的记录一律跳过。"""
+    try:
+        paths = sorted(_runtime.results_dir_path(ROOT).glob("*.json"))
+    except OSError:
+        return []
+    now = time.time()
+    items = []
+    for item in paths:
+        try:
+            record = json.loads(item.read_text(encoding="utf-8"))
+            report = record["report"]
+            stored_at = float(record["stored_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if record.get("schema") != REUSE_SCHEMA or not isinstance(report, dict):
+            continue
+        if report.get("verdict") != "FULL_PASS" or report.get("complete") is not True:
+            continue
+        sha = report.get("head_sha")
+        if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+            continue
+        dirty = report.get("dirty_paths")
+        if not isinstance(dirty, list) or not all(isinstance(path, str) for path in dirty):
+            continue
+        age = now - stored_at
+        if not (0 <= age <= GREEN_BASE_MAX_AGE_S):   # 负数与 NaN 一并挡掉：坏时刻的记录不作候选
+            continue
+        items.append((stored_at, sha, dirty))
+    items.sort(key=lambda entry: entry[0], reverse=True)
+    return [{"head_sha": sha, "dirty_paths": dirty} for _, sha, dirty in items]
+
+
+def _green_bases():
+    """绿基线候选里提交仍是当前 HEAD 祖先的那部分，由新到旧（被变基掉的不算）。
+    至多核对 GREEN_BASE_CHECK_MAX 个不同的提交：同一提交多条记录只问 git 一次。"""
+    bases, ancestors = [], {}
+    for record in _green_records():
+        sha = record["head_sha"]
+        if sha not in ancestors:
+            if len(ancestors) >= GREEN_BASE_CHECK_MAX:
+                break
+            code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", sha, "HEAD"])
+            ancestors[sha] = code == 0
+        if ancestors[sha]:
+            bases.append(record)
+    return bases
+
+
+def _green_base_covers_tree(plan, dirty_paths):
+    """那次绿全量验证的是「基线提交 + 当时的未提交改动」。这些路径只要有一个已经不在当前相对该提交的改动里
+    （改动被还原或丢弃），全量覆盖的就不是现在这棵树，不能再拿它当基线。基线本身没解析出来同样不算。"""
+    if plan["merge_base"] is None:
+        return False
+    changed = {item["path"] for item in plan["changed_files"]}
+    return all(path in changed for path in dirty_paths)
+
+
 def _plan(base_ref):
+    """选测计划。没给 --base 时先以「最近一次绿全量」的提交为基线：只选它之后的改动，长命分支不必每次都背上
+    上次全量之前的旧改动。由新到旧逐条试，覆盖不了现在这棵树的那条不作数、顺延下一条；一条都没有时退回
+    fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。"""
+    if base_ref is None:
+        for green in _green_bases():
+            plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"])
+            if _green_base_covers_tree(plan, green["dirty_paths"]):
+                plan["base_source"] = "last_green_full"
+                return plan
     return _impact.plan_impact(ROOT, base_ref=base_ref)
+
+
+def _plan_summary(plan):
+    lines = [_impact.format_plan_summary(plan)]
+    if plan.get("base_source") == "last_green_full":
+        lines.append(f"[基线] 取自最近一次仍适用的 FULL_PASS 的提交 {(plan.get('base_sha') or '')[:8]}"
+                     "（--base 可指定别的基线）")
+    return "\n".join(lines)
 
 
 def _snapshot():
@@ -1489,7 +1586,7 @@ def main(argv=None, popen=subprocess.Popen):
 
     if args.plan:   # 纯只读：不建临时目录、不起构建/测试、不拿锁
         plan = _plan(args.base)
-        print(_impact.format_plan_summary(plan))
+        print(_plan_summary(plan))
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, {"schema_version": 1, "run_id": run_id, "mode": "plan",
@@ -1526,6 +1623,7 @@ def main(argv=None, popen=subprocess.Popen):
         "worktree": ROOT.name,
         "head_sha": None,
         "base_sha": None,
+        "dirty_paths": None,
         "selection": None,
         "skipped_live_suites": [],
         "discovered": {"node": 0, "python": 0},
@@ -1572,6 +1670,8 @@ def main(argv=None, popen=subprocess.Popen):
         if report["verdict"] == "FULL_PASS" and effective == "full" and report["fingerprint_post"]:
             # 全量通过入库（只对完整检查；失败、被终止、作废的不入），供同一棵树在时限内复用。放在收尾之后：
             # 总用时与看门狗能力这时才写进报告，入库的才是完整的一份
+            # 顺带记下当时工作树的未提交改动路径：--changed 缺省基线靠它判断那次全量是否覆盖现在这棵树
+            report["dirty_paths"] = _uncommitted_paths(report["head_sha"])
             _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), report)
         if report_path is not None:
             try:
@@ -1588,10 +1688,12 @@ def main(argv=None, popen=subprocess.Popen):
         report["selection"] = {**{key: plan[key] for key in (
             "decision", "fallback_reason", "base_ref", "base_sha", "merge_base", "head_sha",
             "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")},
-            # 浮层族细化（scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
+            # 基线取自绿全量时记录来源（plan 原生没有这个键，只在命中时存在）；浮层族细化
+            # （scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
+            **({"base_source": plan["base_source"]} if plan.get("base_source") else {}),
             "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
         report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
-        print(_impact.format_plan_summary(plan))
+        print(_plan_summary(plan))
         if plan["decision"] == "NO_CHANGES":
             report.update(effective_mode="no_changes", complete=True, verdict="NO_CHANGES")
             print("[结果] NO_CHANGES（工作树与基线之间没有差异，未运行任何测试；这不是通过）")
@@ -1651,42 +1753,18 @@ def main(argv=None, popen=subprocess.Popen):
         if reused is not None:
             return finish_reused(reused)
 
+    # 预检在拿互斥锁之前：注定失败的运行（语法错误、构建不一致、副本漂了）不再排队，直接死在锁前。
+    # 预检自己受 args.run_timeout 约束；其后测试的执行时限仍从拿到锁之后起算，等锁时间不计入。
+    quick_deadline = _monotonic() + args.run_timeout if args.run_timeout else 0
     heavies = []
-    if effective in ("full", "changed"):
-        try:
-            heavies = _acquire_heavy_lock(effective, args.lock_timeout)
-            report["resources"]["lock_waited_seconds"] = round(sum(lock.waited_seconds for lock in heavies), 3)
-            report["resources"]["lock_file"] = heavies[-1].lock_path.name
-            report["resources"]["machine_lock_file"] = heavies[0].lock_path.name
-        except _runtime.LockError as exc:
-            print(f"[阻塞] 拿不到跨 worktree 重型检查互斥锁：{exc}", file=sys.stderr)
-            report.update(effective_mode="blocked", verdict="BLOCKED")
-            print(f"[结果] BLOCKED（互斥锁：{exc}）")
-            return finish(BLOCKED_EXIT)
-    # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
-    exec_began = _monotonic()
-    deadline = exec_began + args.run_timeout if args.run_timeout else 0
     work_dir = Path(_mkdtemp_bounded("zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
     keep_logs = False
     try:
-        if effective in ("full", "changed"):
-            before = _snapshot()
-            report["fingerprint_pre"] = before.get("digest")
-            report["head_sha"] = report["head_sha"] or before.get("head_sha")
-            if not before.get("ok"):
-                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
-                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
-                print(f"[注意] {snapshot_notes[-1]}")
-            # 等锁期间别的检查可能已经把同一棵树跑绿并入库：拿到锁后再看一次
-            reused = try_reuse(before.get("digest")) if before.get("ok") else None
-            if reused is not None:
-                return finish_reused(reused)
-
         # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
         stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR, args.base)
         quick_records = []
         for stage in stages:
-            got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, deadline, stop_on_fail=True)
+            got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, quick_deadline, stop_on_fail=True)
             fresh = [record for record in got if record is not None]
             quick_records.extend(fresh)
             all_records.extend(fresh)
@@ -1727,6 +1805,34 @@ def main(argv=None, popen=subprocess.Popen):
                 print("[结果] DOCS_ONLY（纯文档改动，只跑了预检；不是全量通过）")
             print(f"全部通过，用时 {_minutes(_monotonic() - exec_began)}")
             return finish(0)
+
+        if effective in ("full", "changed"):
+            try:
+                heavies = _acquire_heavy_lock(effective, args.lock_timeout)
+                report["resources"]["lock_waited_seconds"] = round(sum(lock.waited_seconds for lock in heavies), 3)
+                report["resources"]["lock_file"] = heavies[-1].lock_path.name
+                report["resources"]["machine_lock_file"] = heavies[0].lock_path.name
+            except _runtime.LockError as exc:
+                print(f"[阻塞] 拿不到跨 worktree 重型检查互斥锁：{exc}", file=sys.stderr)
+                report.update(effective_mode="blocked", verdict="BLOCKED")
+                print(f"[结果] BLOCKED（互斥锁：{exc}）")
+                return finish(BLOCKED_EXIT)
+        # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
+        exec_began = _monotonic()
+        deadline = exec_began + args.run_timeout if args.run_timeout else 0
+        if effective in ("full", "changed"):
+            before = _snapshot()
+            report["fingerprint_pre"] = before.get("digest")
+            report["head_sha"] = report["head_sha"] or before.get("head_sha")
+            if not before.get("ok"):
+                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
+                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
+                print(f"[注意] {snapshot_notes[-1]}")
+            # 预检与排队期间别的检查可能已经把同一棵树跑绿并入库：拿到锁后再看一次
+            reused = try_reuse(before.get("digest")) if before.get("ok") else None
+            if reused is not None:
+                return finish_reused(reused)
+
 
         # 测试范围：全量 = 与旧版完全相同的发现集合；选测 = 计划选中的文件
         discovered_python = _impact.discover_test_files(ROOT)[1]

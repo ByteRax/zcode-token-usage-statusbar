@@ -1021,30 +1021,6 @@
       "python_patterns": [],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
-    },
-    {
-      "id": "fam_agent_docs",
-      "dependency_group": "agent_docs",
-      "source_globs": [
-        "AGENTS.md",
-        "docs/rules/*.md",
-        ".zcode/skills/**",
-        ".zcode/agents/**",
-        "scripts/check_agent_docs.py",
-        "scripts/agent_docs_baseline.json",
-        "scripts/check_conventions.py"
-      ],
-      "required_quick": [
-        "agent_docs",
-        "check_conventions"
-      ],
-      "node_patterns": [],
-      "python_patterns": [
-        "tests/test_agent_docs.py",
-        "tests/test_check_conventions.py"
-      ],
-      "allow_empty_patterns": [],
-      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     }
   ]
 }
