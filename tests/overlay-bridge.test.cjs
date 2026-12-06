@@ -1041,7 +1041,7 @@ test('⑪ heartbeat tick alone (no new store push) still advances the observed-s
   assert.equal(store.subscribers(), 1);   // 心跳没有误判成"店铺换代"而重新订阅/脱离
 });
 
-/* ---------- issue #309：100ms 心跳不得对桥包装 getState()（perf-lag-reduction.md（git 历史） 规则 10–12） ----------
+/* ---------- issue #309：100ms 心跳不得对桥包装 getState()（specs/perf-lag-reduction.md 规则 10–12） ----------
  * 桥 v2 的 getState() 每次都是整窗深拷贝（本机 374 行 ≈1ms，报告者 6868 行 ≈86ms）。症状路径是
  * 「心跳每拍读 store」，所以这里用读取计数桩复现——读取次数是确定的，不依赖计时。 */
 function countReads(store) {
@@ -1081,7 +1081,7 @@ test('issue #309: a stale snapshot record is refreshed with exactly one read, wh
   assert.equal(instanceOf(h).statsFor('pt1'), null, 'tracker 已 dispose');
 });
 
-/* ---------- issue #342（perf-lag-reduction.md（git 历史） 规则 18a）：回源实测 ≥8ms（含界）时新鲜窗退避
+/* ---------- issue #342（specs/perf-lag-reduction.md 规则 18a）：回源实测 ≥8ms（含界）时新鲜窗退避
  * 2s→4s→8s 封顶。拷贝成本经假 performance 时钟注入（h.clock.now 在 getState 桩内恰 +8ms），
  * 新鲜度窗口仍按 Date.now 偏移（advanceDate）推进，两者独立、判定确定。 ---------- */
 test('issue #342: an expensive re-read (>= 8ms) backs the fresh window off, capped at 8s; a cheap one restores 2s', () => {

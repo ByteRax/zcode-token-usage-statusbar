@@ -997,7 +997,7 @@
       if (morePanel.classList.contains("open")) moreEntriesRefresh();
       barMorePosition();
     }
-    /* 溢出对账段（perf-lag-reduction.md（git 历史） 规则 19 信号驱动批）：窄宽三档探针、zu-clip 渐隐标注与
+    /* 溢出对账段（specs/perf-lag-reduction.md 规则 19 信号驱动批）：窄宽三档探针、zu-clip 渐隐标注与
      * v352 折叠对账合并为每趟唯一的一个读-写对账段。内嵌形态由 track 的 TRACK_OV_MS 门节流（至多
      * 250ms 一次，错过的信号经 trackOvPending 由轻量帧补账）；悬浮/药丸形态每帧调用（内层 250ms
      * narrowCheckAt 只节流探针重测，窄宽状态机判定照旧逐帧）。显隐判定不在此段——它随几何段信号走。 */
@@ -1010,7 +1010,7 @@
        * 两道 250ms 门共用本帧的同一个时刻：narrowCheckAt 与上面的 trackOvAt 都记 trackNow，不另取
        * Date.now()——几何段走到这里之前先花掉 1~15ms，两个时间戳一旦相差 δ，届满补账帧恰落在
        * [trackOvAt+250, narrowCheckAt+250) 窗口时会被对账门放行、又被这道探针门判未到期而跳过档位
-       * 状态机，欠账却已销，这次尺寸信号就此丢失（perf-lag-reduction.md（git 历史） 规则 19）。 */
+       * 状态机，欠账却已销，这次尺寸信号就此丢失（specs/perf-lag-reduction.md 规则 19）。 */
       if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250) {
         narrowCheckAt = trackNow;
         var mainStyle = getComputedStyle(main);
@@ -1179,7 +1179,7 @@
     listenGlobal(document, "pointerdown", function (e) {
       if (!morePanel.contains(e.target) && !moreButton.contains(e.target)) closeMore(false);
     }, true);
-    /* F-01（perf-lag-reduction.md（git 历史） 规则 26）：「每 5 秒同步全量 mount 诊断到 __zusageDiag.mount」只在
+    /* F-01（specs/perf-lag-reduction.md 规则 26）：「每 5 秒同步全量 mount 诊断到 __zusageDiag.mount」只在
      * 插件状态 diag === true（主进程随 pushPluginState 推来的布尔，旧主进程缺失按 false）时执行；
      * 首帧与挂载形态切换后的首帧仍写一次——主进程首个推送帧恒写 diag 文件，mount 字段要完整。
      * 记账先于构建（与原 lastMountDiagAt 先记后建同款）：构建抛错不会变成逐帧重试。FATAL.* 计数字段不受影响。 */
@@ -1265,7 +1265,7 @@
           ensureCardPad();   // 流式期间 React 重置内联边距时立刻补回（仅 below-card 兜底形态）
         }
         trackObserveGeo();   // ResizeObserver 目标随 composer/卡片宿主重挂重绑（引用未变时仅两次比较）
-        /* v444（issue #452）+ 信号驱动批（perf-lag-reduction.md（git 历史） 规则 19）：内嵌形态的条随输入卡片
+        /* v444（issue #452）+ 信号驱动批（specs/perf-lag-reduction.md 规则 19）：内嵌形态的条随输入卡片
          * 排版，几何读取只服务于显隐与溢出对账；宿主每帧改 DOM（流式输出/打字/虚拟列表滚动）时，这些
          * 读取会把本帧的样式重算与布局强制进本回调（真机实测 track 占渲染主线程 5.7–6.2%，93% 是读
          * 几何时被强制的样式重算与布局）。

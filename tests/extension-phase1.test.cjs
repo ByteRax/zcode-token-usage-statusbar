@@ -1,6 +1,6 @@
 "use strict";
 // 用 CommonJS 写这个测试文件：全量脚本 scripts/check_all.py 只收 tests/*.test.cjs，.mjs 测试不会被执行。
-// 入口是 CommonJS（顶层 extension-main.cjs，见 context-insights-extension.md（git 历史） §5）：经 createRequire 加载。
+// 入口是 CommonJS（顶层 extension-main.cjs，见 specs/context-insights-extension.md §5）：经 createRequire 加载。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

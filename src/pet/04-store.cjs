@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet v2 · 长期库存储（pet-library.md（git 历史）「存储层」，实现合同 §6，E）
+ * ZCode Pet v2 · 长期库存储（specs/pet-library.md「存储层」，实现合同 §6，E）
  *
  * 库根 ~/.zcode/zusage-pets/（env ZUSAGE_PETS_DIR 覆盖，ZCODE_DESKTOP_HOME_DIR 定 home）：
  * 不写运行目录（install.py --remove 会 rmtree）、不写插件缓存、不写 asar。

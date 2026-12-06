@@ -116,7 +116,7 @@ function zuMktSettingsHtml() {
   h += '</div>';
   return h;
 }
-/* ---------- 主进程桥（动作名与回执形状见 market-settings-panel.md（git 历史） §3；pluginRequest 即主桥动作通道，
+/* ---------- 主进程桥（动作名与回执形状见 specs/market-settings-panel.md §3；pluginRequest 即主桥动作通道，
  * requestHostAction 是 open-ext-view 专用的白名单壳，行情动作不经它） ---------- */
 function zuMktIsRestartErr(res) {
   return !!res && res.ok === false && typeof res.error === "string" && res.error.indexOf("unknown action") === 0;

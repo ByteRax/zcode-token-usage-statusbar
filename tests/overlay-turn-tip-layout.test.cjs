@@ -210,7 +210,7 @@ test('v299 turn tip: honest degradation without fake zeros', () => {
 });
 
 test('v638 turn tip: full value preserved in title fallback (per-value shrink buckets retired)', () => {
-  /* SOURCE_ISSUE（仅记录，不改源码）：stat-inspector-3.md（git 历史） §4「长度分桶 turnVBkt 沿用」
+  /* SOURCE_ISSUE（仅记录，不改源码）：specs/stat-inspector-3.md §4「长度分桶 turnVBkt 沿用」
    * 未在 zu-ins-core 值节点落实——insKvItem 无长度分桶形参，turnVBkt 现仅剩工具卡消费
    * （07-instance-render-and-tips.js:2779）。长值当前只靠 title 兜底，本用例钉住该兜底契约。 */
   const raw = noStyle(render(fixture({ total: 123456789012, input: 123456789012 })));

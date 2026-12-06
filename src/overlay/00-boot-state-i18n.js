@@ -60,7 +60,7 @@
   function perfMs() {
     return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
   }
-  /* ---------- F-01 渲染端可见性门控（perf-lag-reduction.md（git 历史） 规则 21、22；issue #518） ----------
+  /* ---------- F-01 渲染端可见性门控（specs/perf-lag-reduction.md 规则 21、22；issue #518） ----------
    * 隐藏窗口里仍在跑的渲染定时器与 rAF 是后台波峰的一部分，Chromium 的后台节流并不覆盖全部路径
    * （主进程完全不受约束）——这里显式门控，行为不依赖宿主的节流策略。三个工具是跨分片契约，
    * 名字不得改；登记表、监听与补拍定时器全归模块级，随代际清理。
@@ -180,7 +180,7 @@
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v536：账号管家旧代节点自清（顶栏胶囊、轻面板、全局样式；外层单例正常热更新先走 zuAhDispose，这里是兜底） */
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
-  /* v509：设计 Token 样式表旧代自清（ui-design-system.md（git 历史） §3；另起新语句，不改写上方既有清理行） */
+  /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {

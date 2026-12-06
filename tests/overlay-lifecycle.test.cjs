@@ -639,7 +639,7 @@ test('v174: unknown pane-less candidates are still dropped next to real panes (g
   h.window.__zusageDispose();
 });
 
-/* ---------- issue #342（perf-lag-reduction.md（git 历史） 规则 18b）：heavy/coordinator 600ms 对账
+/* ---------- issue #342（specs/perf-lag-reduction.md 规则 18b）：heavy/coordinator 600ms 对账
  * 自适应降频——单拍同步 ≥16ms（perfMs 差值，含界）时跳拍（600ms→封顶 600×3），<16ms 立即回
  * 600ms。耗时经 context 内假 performance/Date.now 注入（heavy 记 appendChild 条、coordinator
  * 记 SEL 查询，各恰好 +16ms/实跑），恰值边界与封顶阶梯全部确定性判定，不依赖计时。 */
@@ -735,7 +735,7 @@ test('issue #342: coordinator tick skips instance reconciliation while over budg
   h.window.__zusageDispose();
 });
 
-/* ---------- issue #452（perf-lag-reduction.md（git 历史） 规则 19）：卡片内嵌形态 track 空闲门 ----------
+/* ---------- issue #452（specs/perf-lag-reduction.md 规则 19）：卡片内嵌形态 track 空闲门 ----------
  * 宿主每帧改 DOM 时逐帧读几何，会把本帧的样式重算与布局强制进 track 回调（本机实测占主线程
  * 7.8%）。内嵌形态下几何段只在「脏标 / cardMode 翻转 / 视口变化 / 面板打开 / 100ms 兜底」时
  * 执行；帧级补挂对账仍每帧。几何段执行与否用 composer（textarea）的 getBoundingClientRect

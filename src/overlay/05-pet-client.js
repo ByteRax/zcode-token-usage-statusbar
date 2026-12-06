@@ -1,4 +1,4 @@
-/* ZCode Pet v2 · 渲染端库客户端单例（pet-library.md（git 历史），实现合同 §10.1，E）
+/* ZCode Pet v2 · 渲染端库客户端单例（specs/pet-library.md，实现合同 §10.1，E）
  * 仿 05-project-icons-store.js：主进程是唯一真值，本单例经 pluginRequest 只做探测与受限动作，
  * 快照经 window.__zusagePetLib 推送更新（12 分片挂载；revision 单调去重，旧代丢弃）。
  * 能力判定：pushPluginState 缺 petLibrary 旗标、unknown action 回执或 kind:"unavailable"
@@ -331,7 +331,7 @@ var zuPetClient = (function () {
     request("pet-lib-cancel", { taskId: taskId }, function (res) { applyReply(res, done); });
   }
 
-  /* v613：撤回仍排在渲染端发送队列里的弹框请求（pet-library.md（git 历史）「中止在途任务」）。
+  /* v613：撤回仍排在渲染端发送队列里的弹框请求（specs/pet-library.md「中止在途任务」）。
    * 弹框关闭/取消时调用：失焦窗口的请求泵可能数秒才取一拍，不撤回会出现「Esc 关了弹窗、
    * 安装仍装完」。只按 action 精确匹配本窗口队列（quota-providers 同款先例，01 分片）；
    * 已被泵取走的请求撤不回，由 taskId 的 pet-lib-cancel 兜底。 */

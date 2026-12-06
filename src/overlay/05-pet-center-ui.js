@@ -255,7 +255,7 @@ function zuPetCenterHubHtml() {
  * 06 分片不归本代理改：这里按「菜单 JS 侧先带内联 no-drag 兜底」的既有先例，在挂载时注入一次
  * <style>，dispose（旧代收尾）摘除；复用 .zu-settings-card/.zu-pet3-* 既有规则，只补布局与选择态。） ---------- */
 var zuPetCenterStyleEl = null;
-/* 颜色一律既有注册形态（ui-design-system.md（git 历史） §7 快照 GOLD_FORMS；不新增内层写法） */
+/* 颜色一律既有注册形态（specs/ui-design-system.md §7 快照 GOLD_FORMS；不新增内层写法） */
 var ZU_PET_CENTER_HUB_CSS =
   ".zu-pet4-hub{display:block}" +
   ".zu-settings .zu-hub-status .zu-pet3-sec{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}" +

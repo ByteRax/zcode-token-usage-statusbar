@@ -28,7 +28,7 @@ var petLibCfgInFlight = null;    /* 当前在途的 pet-config-set 条目（同�
 var petLibCfgPending = null;     /* 在途期间到来的最后一个待发意图（在途结算后按当时最新 st.config 求值并发送） */
 var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗口挂起的中性提示 */
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // v557 起 maxVisible 16（原 8）
-var PET_LIB_BUILTIN_KEY = "local-glm-girl";            /* v558 内置素材包（服务端 seedBuiltinPackage 落库；pet-library.md（git 历史）「内置素材包」） */
+var PET_LIB_BUILTIN_KEY = "local-glm-girl";            /* v558 内置素材包（服务端 seedBuiltinPackage 落库；specs/pet-library.md「内置素材包」） */
 var PET_LIB_BUILTIN_HINT_LS = "zusage3.petBuiltinHint";   /* 横幅关闭标记：纯展示偏好，存 localStorage */
 function petLibLsGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }
 function petLibLsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
@@ -854,7 +854,7 @@ function petLibUnbindKey() {
 function petLibCancelTask() {
   var m = petLibM;
   if (!m) return;
-  /* v613：先撤回仍排在渲染端发送队列里的弹框请求（pet-library.md（git 历史）「中止在途任务」）。
+  /* v613：先撤回仍排在渲染端发送队列里的弹框请求（specs/pet-library.md「中止在途任务」）。
    * 失焦窗口的请求泵可能数秒才取一拍；不撤回会出现「Esc 关了弹窗、安装仍装完」（G01 取消验收）。
    * 已被泵取走的请求撤不回，由下方 taskId 的 pet-lib-cancel 兜底；taskId 未知的在途任务
    * 如实放行——在线任务靠分段超时自终止（每次抓取 20s 总限/30s 空闲，解码每轮 15s）；

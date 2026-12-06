@@ -1,5 +1,5 @@
 'use strict';
-/* 渲染端宠物库客户端单例回归（pet-library.md（git 历史），实现合同 §10.1，E）：
+/* 渲染端宠物库客户端单例回归（specs/pet-library.md，实现合同 §10.1，E）：
  * 仿 tests/overlay-project-icons-store.test.cjs 的 VM 夹具——探测单飞与 unknown-action
  * 降级、能力旗标零请求、推送 revision 去重、config CAS 冲突上抛、分块重组与 sha256 复核、
  * dispose/旧代（stale）后迟到回执丢弃、progress 续命与 tasks 记账。不联网、不触真实宿主。 */

@@ -590,7 +590,7 @@
     try { document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); }); } catch (e) { }
   }
 
-  /* ===== F-01（perf-lag-reduction.md（git 历史） 规则 22、23）：两个 500ms 全文档扫描改消息流观察 =====
+  /* ===== F-01（specs/perf-lag-reduction.md 规则 22、23）：两个 500ms 全文档扫描改消息流观察 =====
    * zuScanModeSync() 三态：
    *   off      answer_rate_line 关闭：不建观察器、不保留周期扫描（原每拍一次的轻量全文档查询一并去掉）；
    *            同步调用（开关切换、主进程状态推送、引导）与四个有界补扫触发点仍可为插件提醒着色。

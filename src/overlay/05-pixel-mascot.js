@@ -2348,7 +2348,7 @@
   var zuMascotPhysLastTs = 0;
   var zuMascotPhysLastStepTs = 0;   // 上次实际步进的 rAF 时间戳：30 步/秒预算的间隔基准
 
-  // 是否有演员仍在运动（pixel-mascot.md（git 历史）「调度预算与几何缓存」）：flying（抛掷/互跳空中）、
+  // 是否有演员仍在运动（specs/pixel-mascot.md「调度预算与几何缓存」）：flying（抛掷/互跳空中）、
   // floorJump（跨区跳跃）或 thinkingMove（长思考位移）；Pet 3.0 物理另有弹簧拖拽、挤压与
   // 残余速度三种运动态，一并计入——否则 ArmPhys 的静止门会把它们挡在环外。keep 返回语义与其一致：全静止时 StepPhysics 返回 false。
   function zuMascotPhysPending() {
@@ -2811,7 +2811,7 @@
     state.mascotRoster[rk] = 0;
     state.mascotEnabled = (typeof zuMascotMasterOf === "function" && zuMascotMasterOf()) ? 1 : 0;
     var mr1 = state.mascotRoster;
-    /* 与 09 阵容卡同一推导式（pet-library.md（git 历史） §5.1 master 唯一派生入口） */
+    /* 与 09 阵容卡同一推导式（specs/pet-library.md §5.1 master 唯一派生入口） */
     state.mascotMode = !state.mascotEnabled ? "off" : (mr1.g && mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "five_crabs" : mr1.g ? "custom" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
     if (typeof persist === "function") { try { persist(); } catch (ePe) { } }
     if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
@@ -3713,7 +3713,7 @@
           zuMascotDiagActors();
           return;
         }
-        // 不可见舞台不做整帧渲染（pixel-mascot.md（git 历史）「外层节拍降频」）：可见舞台逐拍整帧不跳拍
+        // 不可见舞台不做整帧渲染（specs/pixel-mascot.md「外层节拍降频」）：可见舞台逐拍整帧不跳拍
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {
           var gq = rec.geo;
@@ -3985,7 +3985,7 @@
     return slot;
   }
 
-  // phase 省略表示只挂载，null 表示输入卡已切换会话；meta = {sid, turnId}（pet-library.md（git 历史） §9.3，
+  // phase 省略表示只挂载，null 表示输入卡已切换会话；meta = {sid, turnId}（specs/pet-library.md §9.3，
   // 08 分片由主 Agent 传入）——缺 turnId 的成功对 sprite 宠不庆祝，原生宠保持既有过渡语义。
   function zuMascotNotify(composer, phase, meta) {
     if (stale() || !zuMascotIsEnabled() || typeof document === "undefined") return;

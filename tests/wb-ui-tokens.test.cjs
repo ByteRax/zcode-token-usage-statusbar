@@ -1,6 +1,6 @@
 'use strict';
 /* WorkBuddy（wb-overlay.cjs）ZU 设计 Token 定义契约与格式化黄金样本
- * （ui-design-system.md（git 历史） §6，Phase 2 W1a；审计 run uigoal-20261130-a7f3 表 1/表 2）。 */
+ * （specs/ui-design-system.md §6，Phase 2 W1a；审计 run uigoal-20261130-a7f3 表 1/表 2）。 */
 process.env.TZ = 'Asia/Shanghai';
 
 const test = require('node:test');

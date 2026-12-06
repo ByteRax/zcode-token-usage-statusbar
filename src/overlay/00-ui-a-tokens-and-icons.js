@@ -1,6 +1,6 @@
 /* src/overlay/00-ui-a-tokens-and-icons.js —— 设计 Token 注册表（ZU_TOKENS）、插件自有根节点清单（ZU_UI_ROOTS）、
  * Token 样式表生成（zuUiDecl、zuUiTokensCss、zuUiEnsureStyle、zuUiRemoveStyle）、公共线性图标注册表（ZU_ICONS）
- * 与工厂（zuIcon、zuIconBody）、层级 Token 取值（zuZ）。契约见 ui-design-system.md（git 历史）（Phase 1）。
+ * 与工厂（zuIcon、zuIconBody）、层级 Token 取值（zuZ）。契约见 specs/ui-design-system.md（Phase 1）。
  * 加载位置：文件名字典序排在 00-boot-state-i18n.js 之后、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部。
  * 顶层零副作用：本分片顶层只有 var 与 function 声明，不读 document 与 window、不起任何定时器、不注册监听；
  * Token 样式表的注入由既有启动链显式调用 zuUiEnsureStyle 完成（12 分片 spawnInstance 末尾，每实例调用一次、函数幂等），
@@ -9,7 +9,7 @@
  * 图标为 24×24 viewBox 线性片段：currentColor、线宽 1.7；缺失名回退 dot；不注入任意 SVG。 */
 var ZU_TOKENS = {
   /* 颜色族：键 = 去掉 --zu-ui- 前缀后的后缀；host = 宿主变量名或 null；fallback = 宿主深色主题权威值
-   * （host-asar-theme-vars.json 的 theme-zai-dark；宿主值为嵌套 var 引用的项取解析值，见 ui-design-system.md（git 历史） §2.2），
+   * （host-asar-theme-vars.json 的 theme-zai-dark；宿主值为嵌套 var 引用的项取解析值，见 specs/ui-design-system.md §2.2），
    * 只作跨端适配与文档的参考值——桌面 Token 样式表**不**把它写进声明（见 zuUiDecl）。
    * 宿主只有 usage-chart-1..6（asar 与 monorepo styles.css 双源核实，7..11 不存在），故注册到 chart-6 为止。 */
   color: {

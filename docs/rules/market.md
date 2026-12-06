@@ -1,5 +1,5 @@
 # 市场行情中心（Market Center）
-本文件只写长期约束与陷阱；完整行为契约以 `src/market/` 源码与 `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs` 为准，总纲与分册见 `market-center.md（git 历史）`（架构/数据/引擎/界面分册同目录）。
+本文件只写长期约束与陷阱；完整行为契约以 `src/market/` 源码与 `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs` 为准，总纲与分册见 `specs/market-center.md`（架构/数据/引擎/界面分册同目录）。
 
 ## 1. 不变的边界
 - **准入 fail-closed**：数据源能否使用只看 `src/market/providers/01-admission.cjs` 的登记表；`BLOCKED` 的源不注册、不路由、不发请求，用户配置不能覆盖。没有已登记的源时任何查询都是 `unavailable`——这是预期，不是缺陷。

@@ -265,7 +265,7 @@
      * 悬停 tooltip 复用 subTip 浮层与 01 的委托监听（判定含 .zu-wfrun，不加新监听）；
      * 签名幂等、不持有 chip 引用，React 重建由 render 与 heavy（600ms）两处对账兜回。
      * 调用点=render 尾部与 compact 短路尾部（数据点）+ heavy（DOM 对账点），不上 100ms
-     * 心跳（perf-lag-reduction.md（git 历史） 热路径预算；状态点延迟 ≤600ms 属预期）。 */
+     * 心跳（specs/perf-lag-reduction.md 热路径预算；状态点延迟 ≤600ms 属预期）。 */
     var WF_CARD_TID = "workflow-card";
     /* 按「已知 runId 集合」前缀匹配分组，不从 sid 反推 runId——runId 自身含 `-`
      * （dwfrun-<uuid>），取首个 `-` 会错切成 "dwfrun"；runId 以 DOM 卡的
@@ -793,7 +793,7 @@
        * "思考中"，turnHeader 到位后自然切换为真实统计。v116 条件按宿主源码收紧：
        * control.phase==="running"（verifier/长轮 header 滑出，轮真的在跑）。宿主 wire/hydrate
        * 快照的 rows.window 截为全序尾 60 行（PROTOCOL_V4_LIMITS.snapshotTailWindowRows；渲染端
-       * reducer 之后增量只增不截，窗口可达数千行，见 perf-lag-reduction.md（git 历史）），
+       * reducer 之后增量只增不截，窗口可达数千行，见 specs/perf-lag-reduction.md），
        * 末轮行数超窗口的闲置会话整窗没有 turnHeader——旧条件「行非空」会让这类会话
        * 永久合成"思考中"（用户停了任务还亮着、切走切回每次重绑重新计时）。
        * v381：撤掉 v116 的「draft 且窗口为空」析取项。宿主源码复核（3.18.x product-projection.ts
@@ -1061,7 +1061,7 @@
       return view;
     }
     var liveTipBuiltAt = -Infinity, idleRenderData = null, idleRenderAt = -Infinity;   // 实例级节流状态（updateLive 切片内声明，VM 夹具同源；初值 -Infinity：首拍恒构建/渲染，不依赖时钟绝对值）
-    /* F-01（perf-lag-reduction.md（git 历史） 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
+    /* F-01（specs/perf-lag-reduction.md 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
      * setInterval 改为自适应 setTimeout 链。距上一次桥状态变化（store 通知 zuBridgeEvent、快照帧 render 换帧、
      * 绑定变化）不足 ZU_HB_IDLE_MS 时 ZU_HB_FAST_MS 一拍，静止满 ZU_HB_IDLE_MS 退避到 ZU_HB_SLOW_MS；tooltip
      * 打开期间（条面或 tip 内悬停与聚焦）视为活动保持快档（规则 1 的悬停跟手不变）。隐藏暂停（规则 21：

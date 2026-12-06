@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """RaxBox Foundation Phase II S04：UsageRecord v1 与公共统计
-（raxbox-foundation.md（git 历史） §3.3；验收矩阵 U01-U08 中纯逻辑与真实消费者面）。
+（specs/raxbox-foundation.md §3.3；验收矩阵 U01-U08 中纯逻辑与真实消费者面）。
 
 锁定：
 - v1 quality 不变式：unavailable ⇒ value=null；reported/derived ⇒ 非负有限

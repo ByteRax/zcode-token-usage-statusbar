@@ -213,7 +213,7 @@ class DelegationTests(AdapterRegistryBase):
         original = zusage._ADAPTERS[host_id]["reader"]
         self._replace_reader(host_id, _sentinel_reader("zcode"))
         # S04 起 main 的失败映射含 RuntimeError（注册表 fail-closed 同走可行动提示，
-        # raxbox-foundation.md（git 历史） §3.3 收口）：断路观测从「裸抛」改为「exit 1 +
+        # specs/raxbox-foundation.md §3.3 收口）：断路观测从「裸抛」改为「exit 1 +
         # 查询失败提示 + 无正常统计」，变异杀伤等价。
         out = io.StringIO()
         with redirect_stdout(out):

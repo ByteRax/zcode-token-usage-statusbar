@@ -126,7 +126,7 @@ test('unavailable interfaces are rejected', () => {
   assert.equal(subscribeStore({}, createTracker(), () => {}), null);
 });
 
-/* ---------- issue #309：通知路径的读取次数与处理预算（perf-lag-reduction.md（git 历史） 规则 11/12） ----------
+/* ---------- issue #309：通知路径的读取次数与处理预算（specs/perf-lag-reduction.md 规则 11/12） ----------
  * 桥 v2 的 getState() 每次都是整窗深拷贝（O(window)），所以 subscribeStore 必须只读一次并把读到的
  * state 交给回调；窗口大到单次处理很贵时，连发通知按成本合并，CPU 占比封顶。 */
 test('subscribeStore reads once per notification and hands that very state to changed()', () => {

@@ -1,5 +1,5 @@
 "use strict";
-/* F-01 主进程侧回归（perf-lag-reduction.md（git 历史） 规则 26、27、28；规则 27 的 Python 侧见
+/* F-01 主进程侧回归（specs/perf-lag-reduction.md 规则 26、27、28；规则 27 的 Python 侧见
  * tests/test_speed_history.py / tests/test_all_projects_usage.py / tests/test_serve_stdio.py）。
  * 整文件 vm 加载 inject-main.cjs（夹具写法同 inject-main-lifecycle / inject-remote-recovery）：
  * 窗口 URL 与 process.resourcesPath 同盘带盘符（win32 的 fileURLToPath 拒绝无盘符 URL，宿主页门

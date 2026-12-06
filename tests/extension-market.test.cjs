@@ -1,5 +1,5 @@
 "use strict";
-// 市场挂载模块回归（market-center.md（git 历史） §8 MC-EXT 域 / G01 G04 G11 G14 G15 + D07′ market-settings-panel.md（git 历史））：
+// 市场挂载模块回归（specs/market-center.md §8 MC-EXT 域 / G01 G04 G11 G14 G15 + D07′ specs/market-settings-panel.md）：
 // 默认关闭零足迹、配置归一（market-config.json 为唯一事实源，不再读宿主 userConfig）、芯片 40/200、
 // 凭据不回显（落 <dataPath>/market/credential.json 0600）、18 动作白名单、事件单飞、
 // 引擎加载失败不连累 insights/context、草稿只调一次 startDraft、配置锁与主进程桥同一组用例、
@@ -1181,7 +1181,7 @@ test("[MC-EXT-17] 自选超过 32 个分两批查询：每个品种的 quality /
   assert.equal(bad.data.items[32].source, null);
 });
 
-/* 共享事件源（market-settings-panel.md（git 历史） §2.5 + zero-footprint 收口）：经 extension-main.cjs 的
+/* 共享事件源（specs/market-settings-panel.md §2.5 + zero-footprint 收口）：经 extension-main.cjs 的
  * 激活事务且桥在位（运行目录有 inject-main.cjs）时，行情模块订阅宿主既有的 ext-open-request 目录
  * 监听与 10 秒轮询——周期定时器与 fs.watch 句柄数与不装行情模块时相同，配置变化经共享轮询拍生效。 */
 test("[MC-EXT-21] 桥在位经激活事务：复用共享事件源，不新增周期定时器与 fs.watch，配置经轮询拍应用", { timeout: 15000 }, async () => {
@@ -1466,7 +1466,7 @@ test("[MC-EXT-28] 引擎启动在途时停用、随后启动失败：失败分�
   }
 });
 
-/* ---------- V3.1 A1（market-architecture.md（git 历史） §4.1 + ADR D17/D18/D19；market-data-contract.md（git 历史） §3 NewsPage）---------- */
+/* ---------- V3.1 A1（specs/market-architecture.md §4.1 + ADR D17/D18/D19；specs/market-data-contract.md §3 NewsPage）---------- */
 
 const SNAP_T0 = 1700000000000;
 const STALE_Q = { status: "ok", freshness: "stale", marketStatus: "unknown", missingFields: [], warnings: ["rate-limited"] };

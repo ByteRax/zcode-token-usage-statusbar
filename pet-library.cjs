@@ -1,4 +1,4 @@
-/* ZCode Pet v2 宠物素材库 · 解析分片（pet-library.md（git 历史）；冻结合同 §2/§4/§5/§9）。
+/* ZCode Pet v2 宠物素材库 · 解析分片（specs/pet-library.md；冻结合同 §2/§4/§5/§9）。
  *
  * 职责：安装命令 / 详情页链接 / 裸 slug 的纯解析、petdex 安装脚本的惰性资源对提取、
  * 严格 JSON 解析与 pet.json manifest 校验。零依赖、零副作用、零网络、零磁盘：
@@ -1371,7 +1371,7 @@ function petFetchBounded(urlStr, opts) {
   });
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet v2 · 长期库存储（pet-library.md（git 历史）「存储层」，实现合同 §6，E）
+ * ZCode Pet v2 · 长期库存储（specs/pet-library.md「存储层」，实现合同 §6，E）
  *
  * 库根 ~/.zcode/zusage-pets/（env ZUSAGE_PETS_DIR 覆盖，ZCODE_DESKTOP_HOME_DIR 定 home）：
  * 不写运行目录（install.py --remove 会 rmtree）、不写插件缓存、不写 asar。
@@ -1969,7 +1969,7 @@ function createPetStore(opts) {
   return { view: view, install: install, remove: remove, readAsset: readAsset, recover: recover, dispose: dispose };
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet v2 · 宠物配置（pet-library.md（git 历史）「配置」，实现合同 §5/§6，E）
+ * ZCode Pet v2 · 宠物配置（specs/pet-library.md「配置」，实现合同 §5/§6，E）
  *
  * config.json（库根）= 跨窗口共享的活跃配置，主进程权威 + revision CAS：
  *   {schemaVersion:1, revision, enabledCustomIds:[], placement, lookEnabled, hoverEnabled,
@@ -3073,7 +3073,7 @@ function createPetLibrary(deps) {
     return deliverOk(wc, req.requestId, { ok: true, cancelled: true });
   }
 
-  /* ---------- v558 内置素材包（pet-library.md（git 历史）「内置素材包」） ----------
+  /* ---------- v558 内置素材包（specs/pet-library.md「内置素材包」） ----------
    * 随插件分发的素材包在服务创建时幂等落库，默认不启用（用户经「我的宠物」一键启用）。
    * 校验按内容指纹钉死（manifest/atlas 的 sha256 与字节数常量，随发布审计）；不做渲染端真实
    * 解码——内置字节随发布链走、开发期已过全链验收，指纹对上即视为通过。用户主动移除后记入
@@ -3481,7 +3481,7 @@ function createPetLibraryDefault(opts) {
     broadcast: broadcast,
     log: log,
     now: o.now,
-    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（pet-library.md（git 历史）「内置素材包」）
+    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
     extHandle: ext.handle,
     extDispose: ext.dispose,
     extCancelByWc: ext.cancelByWc,
@@ -3585,7 +3585,7 @@ const PET_LIB_INTERNALS = {
 };
 
 module.exports = { createPetLibrary: createPetLibrary, createPetLibraryDefault: createPetLibraryDefault, PET_PROTOCOL: 1, _internals: PET_LIB_INTERNALS };
-/* 07-builtin-asset.cjs（v558）——内置素材包字节（pet-library.md（git 历史）「内置素材包」）。
+/* 07-builtin-asset.cjs（v558）——内置素材包字节（specs/pet-library.md「内置素材包」）。
  * 智谱娘 · 小谱 V2 包（pet.json + spritesheet.webp 的 zip）以 base64 原样内嵌：旧版解包器只放行
  * .py/.cjs/.js 顶层文件，.zip 不能进插件包，内嵌是唯一不放宽契约的分发形态。字节完整性由
  * 06-service seedBuiltinPackage 的 SHA-256 钉死（解码后应等于下方源 zip 的 sha256）。

@@ -2601,7 +2601,7 @@
     });
     zuNoticeScanIn(document);
   }
-  /* F-01（perf-lag-reduction.md（git 历史） 规则 23）：插件提醒着色的限界入口——root=消息流容器、末 5 轮单元或
+  /* F-01（specs/perf-lag-reduction.md 规则 23）：插件提醒着色的限界入口——root=消息流容器、末 5 轮单元或
    * 新增节点；全文档（root=document）只在同步调用（开关切换、主进程状态推送、引导）与回退态周期扫描里发生。 */
   function zuNoticeScanIn(root) {
     root.querySelectorAll("blockquote strong").forEach(function (el) {

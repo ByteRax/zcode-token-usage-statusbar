@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 /* F-01 渲染端可见性门控、观察器收窄、诊断门控与推送去重消费
- * （perf-lag-reduction.md（git 历史） 规则 21、22、24、26、27；验收 15、16、17、18 的渲染端部分）。
+ * （specs/perf-lag-reduction.md 规则 21、22、24、26、27；验收 15、16、17、18 的渲染端部分）。
  *
  * 整源 VM 夹具（思路同 overlay-lifecycle.test.cjs）：假定时器表记录每个 interval/timeout 的创建、
  * 类型与周期；假 rAF 队列按浏览器语义「取走即出队」，runFrame 返回本帧执行的回调数；MutationObserver

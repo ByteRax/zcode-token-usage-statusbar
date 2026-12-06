@@ -558,7 +558,7 @@ test("resident timeout is widened for slow frames but stays 15s for fast ones", 
   assert.equal(fast.procs[0].killed, true, "快帧场景仍保持 15s 硬超时");
 });
 /* 以下 5 例守护冷却门的边角（变异审查补全）：失败结算同样冷却、远端帧同样冷却、放行不早不晚、快帧后冷却归零、
- * 15s 封顶与超时比例。超时被硬杀的帧同样按实耗记入冷却是有意取舍（见 perf-lag-reduction.md（git 历史） 规则 16）。 */
+ * 15s 封顶与超时比例。超时被硬杀的帧同样按实耗记入冷却是有意取舍（见 specs/perf-lag-reduction.md 规则 16）。 */
 test("error/null settle also starts cooldown (not only success)", async () => {
   for (const payload of [{ error: "x" }, null]) {
     const f = loadPump({ activity_min_ms: 1500 });

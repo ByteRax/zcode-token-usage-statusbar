@@ -1,5 +1,5 @@
 'use strict';
-// 统计详情导出纯逻辑分片（usage-detail-export-density.md（git 历史） §1–§2 + DEC-13，修复轮 F-A/F-B/F-C）：
+// 统计详情导出纯逻辑分片（specs/usage-detail-export-density.md §1–§2 + DEC-13，修复轮 F-A/F-B/F-C）：
 // 05-usage-detail-export.js 全文进 VM，纯函数行为级验证（仿 tests/overlay-usage-detail-core.test.cjs）。
 // API 是弹框路的固定契约，不得改名。列 key 以 zusage.py usage-detail 合成库实跑信封为准（见分片头部对照表）。
 const assert = require('node:assert/strict');

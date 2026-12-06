@@ -1502,7 +1502,7 @@ test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 17 只�
   assert.deepEqual(h2.getServerCfg().enabledCustomIds, ['petdex-a']);
 });
 
-/* ---------- v613 取消接线：先撤回渲染端发送队列，再走 taskId 兜底（pet-library.md（git 历史）「中止在途任务」） ---------- */
+/* ---------- v613 取消接线：先撤回渲染端发送队列，再走 taskId 兜底（specs/pet-library.md「中止在途任务」） ---------- */
 test('v613 取消接线 1：parsing 阶段按 Esc 关闭 → 撤回发送队列 1 次、不误发 cancel、弹框已关不再撤回', () => {
   const ctx = mkCtx();
   ctx.__client.tasks = {

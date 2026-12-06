@@ -1422,7 +1422,7 @@ test('phrases 模式直接关闭（不经 host 模式中转）：耗时格恢复
 });
 
 /* ---------- v347 附加工作时长与悬停提示（status-rotator-work-duration.md（git 历史）；
- * 性能预算 perf-lag-reduction.md（git 历史） 规则 17）---------- */
+ * 性能预算 specs/perf-lag-reduction.md 规则 17）---------- */
 
 test('v347 defaults: appendWorkDuration defaults on; explicit false survives; dirty value falls back', () => {
   const fresh = makeRotatorEnv('zh');
@@ -1764,7 +1764,7 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(!/\.zu-rot-livetip:hover::after\{[^}]*box-shadow/.test(css), 'no shadow on the bubble (native TooltipContent has none)');
 });
 
-/* ---------- 规则 30（perf-lag-reduction.md（git 历史），验收 19）：轮播关闭态零挂载 + 内置词包瘦身 ----------
+/* ---------- 规则 30（specs/perf-lag-reduction.md，验收 19）：轮播关闭态零挂载 + 内置词包瘦身 ----------
  * 口径：关闭（缺省）时轮播运行时不建 rotatorTimer、不建 MutationObserver、不做任何轮播选择器的
  * querySelector(All)（文档级与元素级都算）；遗留 DOM 还原只剩本代启动时的一次性引导清理。 */
 

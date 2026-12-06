@@ -1133,7 +1133,7 @@
     var projTipKey = "", projTipExpanded = false, projTipList = null;
     /* v331 双范围 Tab：projTipScope="cur"|"all"（归属键变化时重置回 cur）；projTipProjExpanded
      * 是项目明细独立展开态（与模型明细 projTipExpanded 互不联动）；projTipPj=Tab 同步
-     * 重编的数据源快照（下一帧 render 以新数据覆盖）。all-projects-usage.md（git 历史） */
+     * 重编的数据源快照（下一帧 render 以新数据覆盖）。specs/all-projects-usage.md */
     var projTipScope = "cur", projTipProjExpanded = false, projTipPj = null;
     /* ---------- v534 明细表交互排序与占比----------
      * 排序态按「实例闭包 × 数据源 × 范围键」隔离：statSortSt 以数据源 id（turn/sess/today、
@@ -1608,7 +1608,7 @@
       if (tipFor) projTipPositionGrowUp(tipFor, prevBottom);
       return true;
     }
-    /* v412 统计卡理想宽度（stat-tooltip-responsive.md（git 历史） §1 / stat-inspector-3.md §4）：
+    /* v412 统计卡理想宽度（specs/stat-tooltip-responsive.md §1 / stat-inspector-3.md §4）：
      * v638 起按分析面状态取值——概览（明细/项目/模型）用概览理想宽；rank/trend/
      * modelrank 视图用趋势宽档。不再「有图表能力一律 900」。tools 卡不在响应式范围。 */
     var STAT_TIP_W = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
@@ -2117,7 +2117,7 @@
       return '<div class="zu-ins-extgroup"><div class="zu-ins-ghead">' + ttEsc(title) + '</div>' +
         '<div class="zu-ins-gkv">' + rowsHtml + '</div></div>';
     }
-    /* 「在详情查看」指引行（重查询字段不在卡内查询——stat-inspector-3.md（git 历史） §3.4） */
+    /* 「在详情查看」指引行（重查询字段不在卡内查询——specs/stat-inspector-3.md §3.4） */
     function insDetailRow(kind, label, view) {
       if (typeof mobileMode !== "undefined" && mobileMode) return "";
       var dis = statDetailRemoteNow() ? ' aria-disabled="true"' : "";
@@ -2995,7 +2995,7 @@
      * 泵把它传给 zusage.py 强制纳入快照——刚开的新会话/超出 6+6 池的会话也能显示自己的数据。
      * 注意：会话标题不在可扫描的 DOM 文本节点里（顶栏标题扫描方案实测永远失败，勿回退）。 */
     var pickedSid = "", wsPrev = null, lastHtml = "";
-    /* v503（perf-lag-reduction.md（git 历史） 规则 32）：额度选择观察器的精确预过滤。观察范围不变，但回调只对
+    /* v503（specs/perf-lag-reduction.md 规则 32）：额度选择观察器的精确预过滤。观察范围不变，但回调只对
      * 「可能改变 readQuotaSelection() 读数」的变更读选择——此前 pane 子树（含流式输出的聊天区）任何节点
      * 插入都同步扫一遍整棵会话子树再比两次 JSON.stringify，流式期每拍一次全子树扫描。预过滤与读数的输入
      * 一一对应：属性只认 pane 自身与标记节点；增删只认「元素是标记本体或其子树含标记」；有元素增删而未命中时，

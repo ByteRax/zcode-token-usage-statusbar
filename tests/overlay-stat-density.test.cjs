@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v638 统计卡密度（stat-inspector-3.md（git 历史） §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
+/* v638 统计卡密度（specs/stat-inspector-3.md §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
  * 枚举不变 compact|standard|detail，非法/缺键回 standard；切片数 compact 3 / standard 基准（项目模型 6、
  * 项目表 5）/ detail 8。compact=元信息只规模段（无缓存/思考段、无范围说明段）+ 构成条与占比收起 +
  * 扩展区 hidden + 分析区恒明细；standard=元信息全段、扩展区默认收起；detail=扩展区默认展开

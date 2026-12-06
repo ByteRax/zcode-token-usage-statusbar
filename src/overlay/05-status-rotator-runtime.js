@@ -848,7 +848,7 @@
     return parts.slice(0, 2).join(" ");
   }
 
-  /* 附加时长全文（前缀 + duration）按整型秒 + 语言门控缓存（perf-lag-reduction.md（git 历史） 规则
+  /* 附加时长全文（前缀 + duration）按整型秒 + 语言门控缓存（specs/perf-lag-reduction.md 规则
    * 17 ③）：同一秒内的重复调用（每 tick 每 loading 行一次）不重格式化字符串，仅整型比较；
    * 文案同时供追加 span 与 label data-tip 消费。 */
   function workDurationFullText(elapsedMs) {
@@ -1162,7 +1162,7 @@
   }
 
   /* 附加时长 span（label 后）+ 悬停 tooltip（data-tip 挂行）的每行对账（status-rotator-work-duration.md（git 历史）；
-   * 性能预算 perf-lag-reduction.md（git 历史） 规则 17）：span 判位 nextElementSibling O(1)——零文档级
+   * 性能预算 specs/perf-lag-reduction.md 规则 17）：span 判位 nextElementSibling O(1)——零文档级
    * 查询、不缓存节点引用（宿主重建行内节点时下一拍自愈，同鲸鱼尾先例）；textContent/data-tip/
    * classList 全部带比较前置判断，同一秒内重复调用零 DOM 写。
    * v349：气泡从 label 改挂行容器——3.18 宿主 gradient label 自带 filter:drop-shadow(255,0,85

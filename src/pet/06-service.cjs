@@ -808,7 +808,7 @@ function createPetLibrary(deps) {
     return deliverOk(wc, req.requestId, { ok: true, cancelled: true });
   }
 
-  /* ---------- v558 内置素材包（pet-library.md（git 历史）「内置素材包」） ----------
+  /* ---------- v558 内置素材包（specs/pet-library.md「内置素材包」） ----------
    * 随插件分发的素材包在服务创建时幂等落库，默认不启用（用户经「我的宠物」一键启用）。
    * 校验按内容指纹钉死（manifest/atlas 的 sha256 与字节数常量，随发布审计）；不做渲染端真实
    * 解码——内置字节随发布链走、开发期已过全链验收，指纹对上即视为通过。用户主动移除后记入
@@ -1216,7 +1216,7 @@ function createPetLibraryDefault(opts) {
     broadcast: broadcast,
     log: log,
     now: o.now,
-    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（pet-library.md（git 历史）「内置素材包」）
+    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
     extHandle: ext.handle,
     extDispose: ext.dispose,
     extCancelByWc: ext.cancelByWc,

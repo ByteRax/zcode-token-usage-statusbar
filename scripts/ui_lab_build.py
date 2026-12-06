@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UI Lab 生成器（ui-design-system.md（git 历史） §13；docs/ui/DESIGN.md）：产出 docs/ui/ui-lab.html。
+"""UI Lab 生成器（specs/ui-design-system.md §13；docs/ui/DESIGN.md）：产出 docs/ui/ui-lab.html。
 
 同源原则：Lab 页面不手抄任何生产实现——Token / 图标 / 原语由 Lab 页面用 <script src> 直接加载生产分片，
 状态条与各浮层是把仓库根的 overlay.js 注入 QA 宿主复刻页（tests/speed-tooltip-host/host.html）后真实渲染的。

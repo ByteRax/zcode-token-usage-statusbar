@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""P04 数据契约锁定（raxbox-foundation.md（git 历史） §4 + data-events.md 候选契约）。
+"""P04 数据契约锁定（specs/raxbox-foundation.md §4 + data-events.md 候选契约）。
 
 只锁 usage_stats.py / token_rate.py（插件副本）/ zusage._session_snapshot 的既有语义，
 不发明期望、不改产品代码。D01 真实 0 vs 缺失，D02 cache/reasoning 语义，D04 去重，

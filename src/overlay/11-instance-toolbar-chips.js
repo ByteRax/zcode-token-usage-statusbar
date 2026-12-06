@@ -672,7 +672,7 @@
     var QUOTA_SAFE_GAP = 8;   // 与 leading 内容保持的最小安全间距
     var quotaMeasureOverride = null;   // 测试注入点（VM 无真实布局）；生产恒 null
     var quotaAvailSig = "", quotaAvailVal = 0;   // avail 测量签名缓存：render+heavy 双调用点同几何零强制 layout
-    /* 结果级签名缓存（quota-chip-responsive.md（git 历史）「quotaApplyLevel 结果级签名缓存」）：
+    /* 结果级签名缓存（specs/quota-chip-responsive.md「quotaApplyLevel 结果级签名缓存」）：
      * 内容签名（形态 kind + 面串 html + chip 在显）与 chip 节点身份不变、且上次 avail 为有效
      * 数值时，quotaApplyLevel 直接复用上次选级，全程零布局读取（每帧重复测量曾占渲染进程
      * 主线程 2.26%）；容器尺寸变化由实测锚上的 ResizeObserver（quotaWatchTargets）失效并即时

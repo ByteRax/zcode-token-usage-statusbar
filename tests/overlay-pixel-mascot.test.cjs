@@ -759,7 +759,7 @@ test('dispose clears the pending mascot tick timer (mutation d guard)', () => {
 });
 
 test('hidden document stops the tick; becoming visible resumes it (F-01 background budget)', () => {
-  // pixel-mascot.md（git 历史）: "document.hidden 时立即停拍，切回可见后自然恢复"
+  // specs/pixel-mascot.md: "document.hidden 时立即停拍，切回可见后自然恢复"
   const live = new Set();
   let hidden = false;
   const h = createHarness();

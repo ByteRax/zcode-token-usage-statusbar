@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet v2 · 宠物配置（pet-library.md（git 历史）「配置」，实现合同 §5/§6，E）
+ * ZCode Pet v2 · 宠物配置（specs/pet-library.md「配置」，实现合同 §5/§6，E）
  *
  * config.json（库根）= 跨窗口共享的活跃配置，主进程权威 + revision CAS：
  *   {schemaVersion:1, revision, enabledCustomIds:[], placement, lookEnabled, hoverEnabled,

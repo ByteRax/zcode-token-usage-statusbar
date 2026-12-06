@@ -1397,7 +1397,7 @@ function createMarketMount(ctx, deps) {
     return id.length > 64 ? id.slice(0, 64) : id;
   }
 
-  /* ---- 分节投影（market-ui.md（git 历史） §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
+  /* ---- 分节投影（specs/market-ui.md §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
    * 每个投影都带 module / sources / prefs / locale 全局字段：页面据 module.enabled 决定渲染启用入口，
    * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖）。 */
   function capProjection(obj) {

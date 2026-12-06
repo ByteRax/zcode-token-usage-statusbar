@@ -3,7 +3,7 @@
 
 扩展进程在首次绑定查询时惰性启动 `python assets_query.py serve`，经 stdin / stdout 的 JSON 行对话：扩展进程给出
 **已授权成员会话清单**（权威校验在扩展进程），本模块只读本地 CLI 库里 `type = "file"` 的 part 行，归类、去重、分页，
-并按预算解码 artifact 容器与内嵌附件。契约见 session-assets.md（git 历史）（总纲）与 session-assets-data.md（git 历史）（数据分册）。
+并按预算解码 artifact 容器与内嵌附件。契约见 specs/session-assets.md（总纲）与 specs/session-assets-data.md（数据分册）。
 
 - 库路径与只读连接复用 `zusage.zcode_db_path` / `zusage._open_ro_strict`（恒 zcode 的特性专用读：不经 connect() 分派、
   不建 HostContext，也不为此改 zusage.py）；每个请求各开一条短连接，请求之间不持读事务。

@@ -16,7 +16,7 @@ const CPU_DEFAULT_MS = 5000, DISK_DEFAULT_MS = 60000;
 const CPU_MIN_MS = 2000, CPU_MAX_MS = 60000, DISK_MIN_MS = 30000, DISK_MAX_MS = 600000;
 const MAX_VOLS = 8;               // 系统卷/项目卷恒保留，其余本地卷裁到此上限
 const STATFS_TIMEOUT_MS = 3000;   // 断连网络盘/慢卷不拖垮采样链
-/* 规则 29（perf-lag-reduction.md（git 历史），issue #518 后台波峰）——与 fork/main 的单文件采样器逐字一致 */
+/* 规则 29（specs/perf-lag-reduction.md，issue #518 后台波峰）——与 fork/main 的单文件采样器逐字一致 */
 const HIDDEN_MIN_MS = 30000;      // 全部窗口隐藏时采样间隔下限：max(intervalMs, 30000)
 const SWAP_CACHE_MS = 60000;      // macOS `sysctl -n vm.swapusage` 结果缓存：子进程派生，60s 内不重复 spawn
 const MEM_SUBPROCESS = process.platform === "darwin";   // 内存口径是否子进程派生（vm_stat / sysctl）

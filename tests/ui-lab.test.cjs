@@ -1,5 +1,5 @@
 'use strict';
-/* UI Lab 生成物与 QA 复刻页的同源锁（ui-design-system.md（git 历史） §13；docs/ui/DESIGN.md）。
+/* UI Lab 生成物与 QA 复刻页的同源锁（specs/ui-design-system.md §13；docs/ui/DESIGN.md）。
  * 生成物 docs/ui/ui-lab.html 由 scripts/ui_lab_build.py 拼出；这里核对它没有和生产文件脱节：
  * 内嵌的生产文件指纹必须等于磁盘上的现值（任何一份被 Lab 加载的文件改了而没重新生成，这里就红），
  * 内联脚本必须能解析，数据帧只能来自合成会话，复刻页的浮层加载器在 harness 替换前后两条路径都要成立。 */

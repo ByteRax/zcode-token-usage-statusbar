@@ -249,7 +249,7 @@ test('instance bridge object: identity gate, prefs fallback, request promise sem
 });
 
 test('dialog class is registered in every whitelist, the no-drag rule and the hot-reload cleanup chain (U02/U08)', () => {
-  /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（usage-detail-center.md（git 历史）、ui-design-system.md §3），下列各列表同步
+  /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（specs/usage-detail-center.md、ui-design-system.md §3），下列各列表同步
    * v554：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记，三处列表尾部同步 */
   /* Pet 3.0：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 同组登记，
    * 紧随 .zu-pet-lib-dlg（启动自清另含挂菜单根内的子菜单 flyout .zu-pet3-sub；聊天浮窗根 .zu-pet3-chat 与其样式表

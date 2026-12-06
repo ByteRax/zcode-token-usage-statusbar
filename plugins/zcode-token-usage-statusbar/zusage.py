@@ -554,7 +554,7 @@ def overlay_entrypoint():
 
 
 # ---------- RaxBox Foundation P03：host registry（进程内显式注册表）----------
-# raxbox-foundation.md（git 历史） §3 / ADR-0002：把上面的宿主/agent 事实收敛为一份可内省的注册表。
+# specs/raxbox-foundation.md §3 / ADR-0002：把上面的宿主/agent 事实收敛为一份可内省的注册表。
 # 所有字段从既有常量与函数派生（无第二事实源）；既有入口（resolve_host/host_caps/
 # normalize_host/…）不改写为委托，行为与优先级逐字保持。新代码用 registry_* 做显式路由
 # 与能力域查询；未知宿主 fail-closed（registry_host 返回 None，绝不回退 zcode）。
@@ -662,7 +662,7 @@ def registry_adapters():
 
 
 # ---------- S03：HostContext、五态能力与严格只读查询 ----------
-# raxbox-foundation.md（git 历史） §3.2：显式 HostContext（不可变、opaque 隔离键）+ 五态
+# specs/raxbox-foundation.md §3.2：显式 HostContext（不可变、opaque 隔离键）+ 五态
 # capability gate + strict ro（query_only、无 fallback）+ usage-v1 严格查询。
 # 全部派生自既有事实（注册表/host_caps/detect_agent）；legacy 出口零改动。
 
@@ -1474,7 +1474,7 @@ def _cached_project(dbkey, key, fn, con=None):
     return val
 
 
-# ---------- 推送指纹（perf-lag-reduction.md（git 历史） 规则 27） ----------
+# ---------- 推送指纹（specs/perf-lag-reduction.md 规则 27） ----------
 # speed_history（~160KB）与 all_projects（~6KB）是桌面快照帧里最大的两个可选字段，常驻进程
 # 命中 _SPEED_CACHE / _PROJ_CACHE 时逐帧把同一对象原样重发。这里给值对象配一个不透明 rev：
 # 同一常驻进程内「值被重算才变、命中缓存不变」——缓存命中返回同一对象 → 同一 rev；真算产出
@@ -2491,7 +2491,7 @@ def _incr_get(con):
 
 
 def _cached_session(con, sid, kind, fn):
-    """会话级聚合缓存（perf-lag-reduction.md（git 历史） 规则 13）：键 (库身份, sid, kind)。
+    """会话级聚合缓存（specs/perf-lag-reduction.md 规则 13）：键 (库身份, sid, kind)。
     长会话的 session_usage / 会话均速（全会话 fetchall + Python 逐行）/ 耗时均值原先
     每帧对每份完整快照全量重算（8,237 条消息的会话即每帧数万次逐行运算），是活跃期
     占空比主因。与 _cached_project 同款 2s TTL + 水位续用；取不到库身份时每次真算。"""
@@ -3735,7 +3735,7 @@ def _sub_agent_tasks(con, sid):
 
 
 def _sub_agent_tasks_hot(con, sid):
-    """快照热路径包装（perf-lag-reduction.md（git 历史） 规则 15）：part 在流式期间持续新增，
+    """快照热路径包装（specs/perf-lag-reduction.md 规则 15）：part 在流式期间持续新增，
     _sub_agent_tasks 的失效键每帧失配，正文 LIKE 扫描随帧重复。距上次计算不足
     _TASK_RESCAN_MS 时直接复用上次结果（任务名最长陈旧 3s）；无缓存时才走精确路径。
     CLI 文本报表仍用 _sub_agent_tasks，不受此节流影响。"""
@@ -6039,7 +6039,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     include_speed_history：桌面快照链（serve 常驻 + legacySpawn 一次性 json）显式开启，
     产出 v254 速度 Tooltip 统一轮表；CLI 报表 / MCP / 远端子查询 / zusage json 默认不带
     这份 ~200KB 增强字段，保持各自 stdout 契约。
-    include_all_projects（v331）：同门控产出全部项目聚合（all-projects-usage.md（git 历史），
+    include_all_projects（v331）：同门控产出全部项目聚合（specs/all-projects-usage.md，
     挂顶层 all_projects，~6KB 量级）；任何 sqlite3.Error/列漂移省略字段不拖垮整帧。
     include_speed_days（v384）：同门控产出全历史按日聚合
     日桶帧（挂顶层 speed_days，≤550 日；帧体积预算与满帧实测见规格 §8，含 v457 第 7 位 tk）；开关点与 include_speed_history
@@ -7077,7 +7077,7 @@ def serve():
             except (sqlite3.Error, RuntimeError):
                 # RuntimeError：S02 起注册表缺内置条目（生产不可达、测试变异可达）
                 # 的 fail-closed——常驻泵必须降级重建而非裸栈杀进程（S02 R3 前瞻加固，
-                # S04 收口；raxbox-foundation.md（git 历史） §3.3）。
+                # S04 收口；specs/raxbox-foundation.md §3.3）。
                 con = None
         try:
             force_sid, routes = _parse_query(line.strip())

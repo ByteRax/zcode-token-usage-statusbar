@@ -733,7 +733,7 @@ function quotaEnabled() { return readCfgCached().quota_enabled !== false; }
 function resetBadgeEnabled() { return readCfgCached().reset_badge_enabled !== false; }
 /* 侧边栏「上下文洞察」入口开关（⚙ 面板，issue #541）：config.json 的 insights_entry_enabled（缺省开，显式
  * false 才关）。本进程只读写这一份真值——条目的隐藏由扩展进程按同一份配置执行，见
- * context-insights-extension.md（git 历史） §12。 */
+ * specs/context-insights-extension.md §12。 */
 function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled !== false; }
 /* v344 增强提示词开关：config.json 的 enhance_enabled（缺省开，显式 false 才关）。
  * 关闭即停按钮渲染与 prompt-enhance 动作入口（动作入口 fail-closed 双保险）；
@@ -1423,7 +1423,7 @@ function noteStatsError(payload) {
   for (const wc of webContents.getAllWebContents()) pushOnce(wc, notice);
 }
 let quotaClient = null;
-/* 宠物素材库（pet-library.md（git 历史），v554）：主进程热模块 pet-library.cjs 的模块级实例。
+/* 宠物素材库（specs/pet-library.md，v554）：主进程热模块 pet-library.cjs 的模块级实例。
  * 模块缺席/加载失败 = 能力不可用：插件状态旗标 petLibrary 为 false，渲染端据此不渲染入口、不发
  * pet-* 请求；pet-* 请求回 kind:"unavailable"，不静默降级。声明放在 pushPluginState 之前：
  * 那里读它组旗标（let 不提升初始值）。 */
@@ -6934,7 +6934,7 @@ if (typeof module === "object" && module && module.exports) {
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
     fastfetchState: () => ({ manager: typeof fastfetchManager !== "undefined" ? fastfetchManager : null, sysmon: sysmonClient }),
     createSysmonClientInstance, initFastfetchManager, disposePluginOnQuit,
-    /* F-01（perf-lag-reduction.md（git 历史） 规则 26–28）主进程侧测试入口 */
+    /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
     pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
     windowActivity, syncMainCadence, pluginPollDue,
     perfState: () => ({ sentRevByWc, wantsCache, sent: (id) => ({ ...(sentRevByWc.get(id) || {}) }),

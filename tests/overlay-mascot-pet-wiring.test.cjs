@@ -6,7 +6,7 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const turnStats = require('../turn-stats.js');
 
 // G 的接线测试：05-pet-sprite.js + 05-pixel-mascot.js 载入同一沙箱，zuPetClient 用注入替身
-//（pet-library.md（git 历史） §9/§11；zuMascotMasterOf/CapCheck/ActiveList/Notify meta/EndDrag/自由停放）。
+//（specs/pet-library.md §9/§11；zuMascotMasterOf/CapCheck/ActiveList/Notify meta/EndDrag/自由停放）。
 const SPRITE = readOverlayPart('05-pet-sprite.js');
 // Pet 3.0：物理纯函数层在生产 overlay.js 里按字典序拼在 sprite/mascot 之间，沙箱按同序载入。
 const PHYS = readOverlayPart('05-pet-physics-core.js');
@@ -1030,7 +1030,7 @@ test('R2-06: 全状态实时预览在原生阵容之后追加已启用的第三�
   h.setNow(5000);
   sprites[0].adapter.frameAt(5000);
   assert.equal(sprites[0].adapter.animator.name, 'idle', 'preview sprites idle by default');
-  // v557 巡逻对预览舞台排除（pixel-mascot.md（git 历史）「预览舞台」）：时钟推过 nextAt 也不得起走
+  // v557 巡逻对预览舞台排除（specs/pixel-mascot.md「预览舞台」）：时钟推过 nextAt 也不得起走
   h.setNow(20000);
   h.ctx.zuMascotRenderPreview();
   sprites[0].adapter.frameAt(20000);

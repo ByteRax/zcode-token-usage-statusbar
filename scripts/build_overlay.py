@@ -14,7 +14,7 @@
   │  00-boot-state-i18n.js              防重入守卫、进程级共享状态 state、双语 L() 与基础格式化
   │  00-ui-a-tokens-and-icons.js        设计 Token 注册表 / 插件根清单 / 图标工厂 / 层级 Token
   │  00-ui-b-primitives.js              浮层公共原语：行式 tooltip 行 / 行式 CSS / 额度分段（收已转义 HTML）
-  │  00-ui-c-formatters.js              格式化纯函数层（不读 state；各端既有差异见 ui-design-system.md（git 历史） §12）
+  │  00-ui-c-formatters.js              格式化纯函数层（不读 state；各端既有差异见 specs/ui-design-system.md §12）
   │  01-git-and-doc-tooltips.js         Git 状态 chip/Tooltip、文档气泡与通用 DOM 辅助
   │  02-store-bridge-and-speed-v2.js    渲染桥 ZUsageTurnStats 对接与速度 20 组合筛选引擎
   │  03-deterministic-turns-and-verbs.js 回答末尾确定性统计行、富文本回填与状态动词库
