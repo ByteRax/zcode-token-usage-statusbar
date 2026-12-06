@@ -166,7 +166,9 @@ test("v656: the save reaches disk as a whole-key replacement — through the rea
   // 而 runtime_lock.update_config 的 merge 是一层合并（磁盘上已有的子键全部保留）——旧键永远删不掉，
   // 存量 dry_run:true 的用户点多少次「保存」都恢复不了。上面的用例只记录传参（updateConfig 是桩），
   // 这里不桩：经真实 `runtime_lock.py --update-config` 写临时目录，再读回磁盘核对。
-  const PY = process.env.ZUSAGE_TEST_PYTHON || "python3";
+  // 解释器跟随环境（同 tests/plugin-updater.test.cjs 先例）：Windows 上没有 python3 别名，写死会让这条真实落盘回归在
+  // Windows 开发机与 CI 的 windows 腿上静默跳过（每日巡检 W4-3）
+  const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
   const probe = spawnSync(PY, ["-c", "import sys; sys.exit(0)"], { encoding: "utf8", windowsHide: true });
   if (probe.error || probe.status !== 0) { t.skip("本机没有可用的 " + PY + "，真实落盘用例跳过"); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-prefs-"));
