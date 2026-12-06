@@ -1024,7 +1024,9 @@ test("J2 暂存清理时机：新建暂存时清超 60 分钟的、至多保留 
   assert.ok(r1.ok === true);
   let names = fs.readdirSync(stagingRoot(h));
   assert.strictEqual(names.length, 4, "只删超时的（2 份旧 + 3 份新 + 1 份刚建 = 4），实际 " + names.length);
-  assert.ok(!names.some((n) => n.startsWith("a")), "超过 60 分钟的整份删除");
+  // 按完整目录名核对，别用前缀：刚建的暂存目录名是随机票据的 32 位十六进制，有 1/16 的概率同样以 "a" 开头，
+  // 前缀判断会把它当成没删掉的旧目录而假红（2026-12-07 巡检 WDA-124，未改动的基线上多轮 whole-file 复现）
+  assert.ok(oldDirs.every((d) => !names.includes(path.basename(d))), "超过 60 分钟的整份删除");
   const ticket1 = readSingleTicket(h.runtimeDir).payload;
   assert.ok(names.includes(ticket1.ticket), "刚建的这份保留");
   fs.unlinkSync(path.join(h.runtimeDir, "assets-ticket-" + ticket1.ticket + ".json"));   // 按已赎回清场
