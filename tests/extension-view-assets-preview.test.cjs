@@ -192,6 +192,7 @@ test('图片预览：回包变对象地址进 img；切换与关闭都只保留�
   await flush();
   assert.equal(view.el('sa-lightbox').hidden, true);
   assert.equal(view.urls.live.size, 0, '关闭即回收');
+  assert.ok(view.mods.saLightbox.data === null, '关闭后不保留回包内容（零残留）');
   assert.ok(view.doc.activeElement === cardOf(view, 'a0'), '焦点回到打开时的触发条目');
 });
 
@@ -235,7 +236,9 @@ test('大于 1 倍时按住拖拽平移并走指针捕获；1 倍与文本模式
   const img = view.q(LB_BODY + ' .sa-preview-img');
   const body = view.el('sa-lb-body');
   body.fire('pointerdown', { clientX: 100, clientY: 100, pointerId: 7 });
+  body.fire('pointermove', { clientX: 40, clientY: 80 });
   assert.equal(body.scrollLeft, 0, '1 倍不进入拖拽');
+  assert.equal(body.scrollTop, 0);
   view.click('#sa-lb-zoom-in');
   img.fire('pointerdown', { clientX: 100, clientY: 100, pointerId: 7 });
   assert.equal(img.captured, 7, '指针捕获');
@@ -270,7 +273,8 @@ test('文本预览只经 textContent：100 行 / 200 列 / 64 KB 三种截断各
 
 test('CSV 按字段截到 20 列并有说明；不足时不出列说明', async () => {
   const wideRow = Array.from({ length: 30 }, (_, i) => 'v' + i).join(',');
-  const raw = 'a,b,c\n' + wideRow;
+  const longField = 'single-field-longer-than-twenty-chars';
+  const raw = 'a,b,c\n' + wideRow + '\n' + longField;
   const view = await boot(listTools([asset(0, { type: 'spreadsheet', mime: 'text/csv', name: 'table.csv' })], {
     assets_preview: () => previewOk('text', { text: raw, truncated: false, sizeBytes: raw.length }),
   }));
@@ -279,9 +283,17 @@ test('CSV 按字段截到 20 列并有说明；不足时不出列说明', async 
   const rows = pre.textContent.split('\n');
   assert.equal(rows[1].split(',').length, 20, 'CSV 行截到前 20 个字段');
   assert.equal(rows[0], 'a,b,c', '字段不足的行原样保留');
+  assert.equal(rows[2], longField, '字段不足的整行不被按字符截断');
   const note = view.q(LB_BODY + ' .sa-lb-note');
   assert.ok(note.textContent.indexOf('每行只显示前 20 列') >= 0);
   assert.ok(note.textContent.indexOf('64 KB') < 0, '没有截字节就不说明');
+  // 没有任何一行超过 20 个字段时，不得谎报「截断了列」
+  const quiet = await boot(listTools([asset(0, { type: 'spreadsheet', mime: 'text/csv', name: 'table.csv' })], {
+    assets_preview: () => previewOk('text', { text: raw.replace(wideRow + '\n', ''), truncated: false, sizeBytes: raw.length }),
+  }));
+  await openBy(quiet, 'a0');
+  assert.ok(quiet.q(LB_BODY + ' .sa-lb-note') === null, '列数都没超限就没有列截断说明');
+  assert.equal(quiet.q(LB_BODY + ' .sa-preview-text').textContent.split('\n')[1], longField);
 });
 
 test('预览失败按 state 给原因并给「重试」；重试恢复展示', async () => {
@@ -441,6 +453,17 @@ test('详情栏结构：缩略图、名称、类型与来源、属性表、动�
   await flush();
   assert.equal(view.el('sa-lightbox').hidden, false, '详情缩略图打开预览');
   view.mods.saLightbox.close();
+  // capabilities.preview 为假（宿主不支持预览）时主按钮也要禁用，且不误标「原文件不可用」
+  const capped = await boot(refTools([asset(0, { type: 'document', mime: 'text/markdown' })], {
+    assets_snapshot: () => snap({ capabilities: { actions: false, preview: false, manualScope: true } }),
+    assets_list: () => page([asset(0, { type: 'document', mime: 'text/markdown' })]),
+  }));
+  setViewport(capped, 1280);
+  capped.click('[data-sa-id="a0"]');
+  await flush();
+  const cappedBtn = capped.q('.sa-detail-actions [data-sa-action="preview"]');
+  assert.equal(cappedBtn.disabled, true, '能力位为假时预览按钮禁用');
+  assert.equal(cappedBtn.title, '快速预览', '禁用原因不指向资源本身');
 });
 
 test('详情栏：不可用资源预览按钮置灰给原因、缩略图给警示占位；会话范围给「所属项目」', async () => {
