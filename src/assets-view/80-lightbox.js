@@ -9,6 +9,8 @@
     var SA_LB_CSV_COLS = 20;
     var SA_LB_REASON = { artifact_missing: 1, local_missing: 1, denied: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1,
       timeout: 1, stale_generation: 1, scope_mismatch: 1, schema_unsupported: 1 };
+    /* 浮层工具栏的文件动作（动作分册 §9）：钩子名 → 动作键 */
+    var SA_LB_FILE = { "file-open": "open", "file-reveal": "reveal", "file-export": "export", "file-copypath": "copyPath" };
     var saLightbox = {
       inited: false,
       shown: false,
@@ -46,6 +48,8 @@
         saLightbox.inited = false;
       },
       onStore: function (state, changed) {
+        /* 文件动作的在途状态 / 能力位变化：工具栏的显隐与启用跟着走（动作分册 §9） */
+        if (changed.fileActions || changed.capabilities) saLightbox.actionBar();
         if (!changed.locale) return;
         saLightbox.texts();
         /* 语言切换即时重渲染浮层里的文案：文本与属性视图按已拿到的回包重画，不重新调工具 */
@@ -66,6 +70,29 @@
         saShell.text("sa-lb-fit-label", t("preview.fit"));
         saShell.text("sa-lb-copy-label", t("preview.copyName"));
         if (saLightbox.shown) saLightbox.header();
+        saLightbox.actionBar();
+      },
+      /* 文件动作工具栏（动作分册 §9）：能力位为真且浮层里有资源时才显示，不摆假按钮；
+         启用矩阵与详情栏同源（saActions.fileGate）；另存为待定期间该按钮位置显示专属文案 */
+      actionBar: function () {
+        var bar = saSkeleton.el("sa-lb-fileactions");
+        var asset = saLightbox.asset;
+        var s = saStore.state;
+        var show = !!(bar && s && s.capabilities.actions && asset && saLightbox.shown);
+        saShell.hidden(bar, !show);
+        if (!show) return;
+        [["sa-lb-open", "open"], ["sa-lb-reveal", "reveal"], ["sa-lb-export", "export"], ["sa-lb-copypath", "copyPath"]]
+          .forEach(function (row) {
+            var btn = saSkeleton.el(row[0]);
+            if (!btn) return;
+            var gate = saActions.fileGate(asset, row[1]);
+            var label = saI18n.t(row[1] === "copyPath" ? "actions.copyPath" : "actions." + row[1]);
+            btn.disabled = gate.disabled;
+            saShell.attr(btn, "title", gate.disabled ? gate.title : label);
+            saShell.labeled(btn.id, label, gate.disabled ? gate.title : label);
+          });
+        var pend = s.fileActions.pending[asset.assetId];
+        saShell.text("sa-lb-export-label", saI18n.t(pend && pend.action === "export" ? "actions.pendingExport" : "actions.export"));
       },
       isOpen: function () { return saLightbox.shown; },
 
@@ -76,6 +103,7 @@
         saSkeleton.el("sa-lightbox").hidden = false;
         saStore.set({ helpOpen: false });
         saLightbox.show(asset);
+        saLightbox.actionBar();
         var close = saSkeleton.el("sa-lb-close");
         if (close) close.focus();
       },
@@ -373,6 +401,9 @@
         else if (action === "lb-fit") saLightbox.setZoom(1);
         else if (action === "lb-copy" && saLightbox.asset) saShell.copyName(saLightbox.asset.name);
         else if (action === "lb-retry" && saLightbox.asset) saLightbox.show(saLightbox.asset);
+        else if (SA_LB_FILE[action]) {   // 文件动作工具栏：同一启用矩阵，置灰的按钮不响应
+          if (!node.disabled) saActions.runFile(SA_LB_FILE[action], saLightbox.asset);
+        }
       },
       onWheel: function (ev) {
         if (saLightbox.mode !== "image" || !saLightbox.url) return;

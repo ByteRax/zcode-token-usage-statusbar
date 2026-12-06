@@ -367,6 +367,10 @@
     .sa-detail-actions .sa-btn { min-height: 30px; }
     .sa-detail-actions .sa-btn-span { grid-column: 1 / -1; }
     .sa-detail-note { color: var(--sa-faint); font-size: .92em; text-align: center; }
+    /* 已变动文件的内联确认（动作分册 §9）：占满动作区一整行，问题加确认 / 取消 */
+    .sa-ask { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: var(--sa-line) solid var(--sa-border-strong); border-radius: var(--sa-r-md); background: var(--sa-soft); }
+    .sa-ask-text { color: var(--sa-fg); overflow-wrap: anywhere; }
+    .sa-ask-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .sa-refs { display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: var(--sa-line) solid var(--sa-border); }
     .sa-refs-title { margin-bottom: 4px; font-weight: 600; }
     .sa-refrow { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 4px; border-radius: var(--sa-r-sm); cursor: pointer; background: transparent; border: 0; text-align: left; }
@@ -486,7 +490,7 @@
         "core.help.1": "范围来自右键打开它的项目或任务行，也可以在这里手动选择。",
         "core.help.2": "只读：不修改、不移动任何原附件。",
         "core.help.3": "索引只在本机建立，不联网、不上传。",
-        "core.help.4": "文件操作（打开、定位、另存为）将在后续版本提供。",
+        "core.help.4": "文件操作（打开、定位、另存为、复制路径）在本机执行，不联网、不上传。",
         "core.help.close": "关闭",
         "core.scope.project": "项目",
         "core.scope.session": "会话",
@@ -629,7 +633,39 @@
         "core.detail.ref.archived": "已归档",
         "core.detail.ref.agent": "子代理",
         "core.detail.ref.inherited": "继承自父会话",
-        "core.detail.ref.open": "查看该会话的资源"
+        "core.detail.ref.open": "查看该会话的资源",
+        "actions.open": "打开",
+        "actions.reveal": "在文件管理器中显示",
+        "actions.export": "另存为…",
+        "actions.copyPath": "复制路径",
+        "actions.pending": "正在处理…",
+        "actions.pendingExport": "另存为对话框已打开，请选择保存位置",
+        "actions.ok.open": "已用默认应用打开",
+        "actions.ok.reveal": "已在文件管理器中显示",
+        "actions.ok.export": "已保存",
+        "actions.ok.copyPath": "路径已复制",
+        "actions.cancelled": "已取消",
+        "actions.changed.question": "文件在磁盘上已经改变。要打开的是现在的文件。",
+        "actions.changed.confirm": "打开现在的文件",
+        "actions.changed.cancel": "取消",
+        "actions.fail": "操作没有完成。",
+        "actions.reason.zero_patch": "当前是零补丁安装，不能操作文件。完整安装后可用。",
+        "actions.reason.bridge_probing": "正在确认文件操作是否可用，请稍后再试。",
+        "actions.reason.bridge": "主桥没有响应。更新插件后请完全退出，再重新打开 ZCode。",
+        "actions.reason.multi_window": "开着多个主窗口时不能操作文件。",
+        "actions.reason.deny": "出于安全，这个位置不能从这里操作。",
+        "actions.reason.local_missing": "原文件已经不在磁盘上了。",
+        "actions.reason.not_regular_file": "这不是普通文件，不能打开。",
+        "actions.reason.changed_file": "文件在磁盘上已经改变。",
+        "actions.reason.too_large": "文件超过可处理的大小上限。",
+        "actions.reason.executable_file": "出于安全，可执行文件和脚本不从这里直接打开。可以另存为，或在文件管理器里打开。",
+        "actions.reason.no_file": "保存在会话记录里，没有原文件",
+        "actions.reason.no_original_file": "这个附件保存在会话记录里，没有对应的原文件。可以另存为。",
+        "actions.reason.artifact_missing": "附件内容已经不在了。",
+        "actions.reason.write_failed": "没能写入所选位置。",
+        "actions.reason.open_failed": "系统没能打开它。",
+        "actions.reason.busy": "正在处理其它操作，请稍后再试。",
+        "actions.reason.scope_changed": "范围已经切换，这次操作已取消。"
       },
       en: {
         "core.title": "Session Assets",
@@ -641,7 +677,7 @@
         "core.help.1": "The scope comes from the project or task row you opened it from, or you can pick one here.",
         "core.help.2": "Read-only: original attachments are never modified or moved.",
         "core.help.3": "The index is built on this machine. Nothing is uploaded.",
-        "core.help.4": "File actions (open, reveal, save as) arrive in a later version.",
+        "core.help.4": "File actions (open, reveal, save as, copy path) run on this machine. Nothing is uploaded.",
         "core.help.close": "Close",
         "core.scope.project": "Project",
         "core.scope.session": "Session",
@@ -784,7 +820,39 @@
         "core.detail.ref.archived": "Archived",
         "core.detail.ref.agent": "Subagent",
         "core.detail.ref.inherited": "Inherited from parent",
-        "core.detail.ref.open": "View this session's assets"
+        "core.detail.ref.open": "View this session's assets",
+        "actions.open": "Open",
+        "actions.reveal": "Reveal in File Manager",
+        "actions.export": "Save As…",
+        "actions.copyPath": "Copy Path",
+        "actions.pending": "Working…",
+        "actions.pendingExport": "The save dialog is open — choose where to save",
+        "actions.ok.open": "Opened with the default app",
+        "actions.ok.reveal": "Revealed in the file manager",
+        "actions.ok.export": "Saved",
+        "actions.ok.copyPath": "Path copied",
+        "actions.cancelled": "Cancelled",
+        "actions.changed.question": "The file on disk has changed. This opens the file as it is now.",
+        "actions.changed.confirm": "Open current file",
+        "actions.changed.cancel": "Cancel",
+        "actions.fail": "The action didn't complete.",
+        "actions.reason.zero_patch": "File actions need the full install — zero-patch mode can't touch files.",
+        "actions.reason.bridge_probing": "Still checking whether file actions are available — try again shortly.",
+        "actions.reason.bridge": "The main bridge isn't responding. Fully quit and reopen ZCode after updating.",
+        "actions.reason.multi_window": "File actions aren't available while multiple main windows are open.",
+        "actions.reason.deny": "For safety, this location can't be used from here.",
+        "actions.reason.local_missing": "The original file is no longer on disk.",
+        "actions.reason.not_regular_file": "This isn't a regular file, so it can't be opened.",
+        "actions.reason.changed_file": "The file on disk has changed.",
+        "actions.reason.too_large": "The file is over the size limit.",
+        "actions.reason.executable_file": "For safety, executables and scripts aren't opened from here. Save a copy, or open it from the file manager.",
+        "actions.reason.no_file": "Saved in the session record — there's no original file",
+        "actions.reason.no_original_file": "This attachment lives in the session record — there's no original file. Use Save As instead.",
+        "actions.reason.artifact_missing": "The attachment content is gone.",
+        "actions.reason.write_failed": "Couldn't write to the chosen location.",
+        "actions.reason.open_failed": "The system couldn't open it.",
+        "actions.reason.busy": "Another action is still running — try again shortly.",
+        "actions.reason.scope_changed": "The scope changed, so the action was cancelled."
       }
     };
     /* ---------- 条目区文案：卡片与列表行、缩略图占位原因、时间线 ---------- */
@@ -956,6 +1024,8 @@
       lock: [["rect", { x: 5, y: 11, width: 14, height: 10, rx: 2 }], ["path", { d: "M8 11V7a4 4 0 0 1 8 0v4" }]],
       switch: [["path", { d: "M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3" }]],
       fit: [["path", { d: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" }]],
+      open: [["path", { d: "M14 4h6v6M20 4l-8 8" }], ["path", { d: "M19 13v6H5V5h6" }]],
+      save: [["path", { d: "M12 4v10M8 10l4 4 4-4" }], ["path", { d: "M5 19h14" }]],
       info: [["circle", { cx: 12, cy: 12, r: 9 }], ["path", { d: "M12 11v5M12 8v.01" }]]
     };
     var SA_TYPES = ["image", "document", "spreadsheet", "archive", "code", "media", "web", "presentation", "other"];
@@ -1165,10 +1235,14 @@
        异常、畸形应答、宿主的 isError 一律归一成 unavailable；超时归 timeout；过期（代际或 epoch 变了）归 cancelled。
        在途的调用无法中止（宿主没有中止接口），「取消」= 丢弃回包。这里只计数、不记内容。 */
     var SA_TOOL_LIMITS = { assets_list: 1, assets_snapshot: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 3, assets_preview: 1, assets_refresh: 1 };
-    var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1 };
+    /* 动作工具不做这里的上限（页面对同一资源一次只放一个动作，超出由扩展进程回 busy）；
+       action_status 不带代际（入参只有 actionRef），回包的 generation 也不查——换绑时页面已把待定动作清零 */
+    var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1,
+      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1 };
     var SA_ERROR_CODES = { scope_unbound: 1, scope_mismatch: 1, stale_generation: 1, denied: 1, remote_unsupported: 1, schema_unsupported: 1,
       artifact_missing: 1, local_missing: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1, timeout: 1, cancelled: 1, unavailable: 1,
-      navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1 };
+      navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1,
+      zero_patch: 1, bridge_probing: 1, bridge_unavailable: 1, actions_unsupported: 1, no_target: 1, no_original_file: 1, executable_file: 1 };
     var saApi = {
       STATE_URI: "ui://zusage/session-assets/state",
       TIMEOUT_MS: 15000,
@@ -1285,7 +1359,16 @@
       thumbnail: function (assetId) { return saApi.call("assets_thumbnail", { assetId: assetId }); },
       preview: function (assetId, mode) { return saApi.call("assets_preview", { assetId: assetId, mode: mode }); },
       refresh: function () { return saApi.call("assets_refresh", {}); },
-      requestGrant: function () { return saApi.call("assets_request_grant", {}); }
+      requestGrant: function () { return saApi.call("assets_request_grant", {}); },
+      /* 文件动作（动作分册 §8）：入参只有 assetId、generation（这里补）与 viewCurrent；没有路径、没有别的键。
+         viewCurrent 只在用户对「文件已变动」的 inline 确认后为真。应答 {actionRef, action, generation} 只说明
+         票据已经写好，动作结果靠 assets_action_status 取 */
+      fileAction: function (name, assetId, viewCurrent) {
+        var input = { assetId: assetId };
+        if (viewCurrent === true) input.viewCurrent = true;
+        return saApi.call(name, input);
+      },
+      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); }
     };
     /* ---------- 页面状态与订阅（界面分册 §8、§9）----------
        状态是一棵普通的对象树，改写一律经 set(补丁)：补丁里的键逐个与现值比较，变了的记进 changedKeys，
@@ -1316,6 +1399,7 @@
         listLoading: false,
         moreLoading: false,
         selectedId: "",
+        fileActions: { pending: {}, ask: null },
         references: { items: [], nextCursor: null, loading: false, error: "" },
         groupsCollapsed: {},
         filterRowOpen: false,
@@ -1522,6 +1606,15 @@
         var zoomIn = iconBtn("sa-lb-zoom-in", "lb-zoom-in", "plus");
         var fitBtn = el("button", "sa-btn", { id: "sa-lb-fit", attrs: { type: "button", "data-sa-action": "lb-fit" } });
         add(fitBtn, saUtil.icon("fit"), el("span", "sa-btn-label", { id: "sa-lb-fit-label" }));
+        /* 文件动作工具栏（动作分册 §9）：能力位为真才显示（saLightbox.actionBar 控制显隐与启用）。
+           复制文件名保持在最后——预览浮层的 Tab 循环与焦点落点都按「复制文件名是末项」写 */
+        var fileBar = el("div", "sa-dialogfoot-group", { id: "sa-lb-fileactions", props: { hidden: true } });
+        [["sa-lb-open", "file-open", "open"], ["sa-lb-reveal", "file-reveal", "folder"],
+          ["sa-lb-export", "file-export", "save"], ["sa-lb-copypath", "file-copypath", "copy"]].forEach(function (row) {
+          var node = el("button", "sa-btn", { id: row[0], attrs: { type: "button", "data-sa-action": row[1] } });
+          add(node, saUtil.icon(row[2]), el("span", "sa-btn-label", { id: row[0] + "-label" }));
+          fileBar.appendChild(node);
+        });
         var copyBtn = el("button", "sa-btn", { id: "sa-lb-copy", attrs: { type: "button", "data-sa-action": "lb-copy" } });
         add(copyBtn, saUtil.icon("copy"), el("span", "sa-btn-label", { id: "sa-lb-copy-label" }));
         add(lightbox,
@@ -1536,6 +1629,7 @@
               add(el("div", "sa-dialogfoot-group"),
                 iconBtn("sa-lb-prev", "lb-prev", "left"), iconBtn("sa-lb-next", "lb-next", "right"),
                 zoomOut, el("span", "sa-lb-zoom sa-num", { id: "sa-lb-zoom" }), zoomIn, fitBtn),
+              fileBar,
               add(el("div", "sa-dialogfoot-group"), copyBtn))));
 
         var toast = el("div", "sa-toast", { id: "sa-toast", attrs: { role: "status" }, props: { hidden: true } });
@@ -1621,6 +1715,28 @@
     var SA_FILTER_INPUTS = { "sa-f-session": "session", "sa-f-source": "source", "sa-f-time": "time", "sa-f-status": "status",
       "sa-f-archived": "archived", "sa-f-agent": "agent", "sa-f-refs": "refs" };
     var SA_SESSIONS_MAX = 300;
+    /* ---------- 文件动作（动作分册 §8、§9）----------
+       页面只拿不透明句柄：入参只有 assetId / generation / viewCurrent，应答与通知里没有路径。
+       结果靠视图通知到达；兜底是重新获得焦点 / 重新可见、至多 6 次翻倍短查询（250ms 起）与 65 秒处一次长查询。
+       所有查询定时器在动作定稿（fileDrop）、换绑（clearData）、关闭（dispose）时清零。不长轮询。 */
+    var SA_ACTION_TOOLS = { open: "assets_open", reveal: "assets_reveal", export: "assets_export", copyPath: "assets_copy_path" };
+    /* 结果原因 → 文案键（动作分册 §5.5 与 §9 的原因表；同义的标记共用一句，表外的按 actions.fail 兜底） */
+    var SA_ACTION_REASON = {
+      zero_patch: "actions.reason.zero_patch", bridge_probing: "actions.reason.bridge_probing",
+      bridge_unavailable: "actions.reason.bridge", timeout: "actions.reason.bridge", ticket_ttl: "actions.reason.bridge", replayed: "actions.reason.bridge",
+      multi_window: "actions.reason.multi_window",
+      invalid_path: "actions.reason.deny", outside_staging: "actions.reason.deny", deny_list: "actions.reason.deny",
+      unsafe_destination: "actions.reason.deny", same_file: "actions.reason.deny",
+      local_missing: "actions.reason.local_missing", not_regular_file: "actions.reason.not_regular_file",
+      size_mismatch: "actions.reason.changed_file", view_current_required: "actions.reason.changed_file",
+      too_large: "actions.reason.too_large", executable_file: "actions.reason.executable_file",
+      no_original_file: "actions.reason.no_original_file", artifact_missing: "actions.reason.artifact_missing",
+      write_failed: "actions.reason.write_failed", open_failed: "actions.reason.open_failed",
+      busy: "actions.reason.busy", scope_changed: "actions.reason.scope_changed"
+    };
+    var SA_POLL_FIRST = 250;
+    var SA_POLL_MAX = 6;
+    var SA_POLL_LONG = 65000;
     var saActions = {
       inited: false,
       started: false,
@@ -1632,6 +1748,7 @@
       notifyTimer: null,
       refreshTimer: null,
       searchDebounce: null,
+      file: { byRef: {} },
 
       init: function () {
         if (saActions.inited) return;
@@ -1643,6 +1760,9 @@
         saActions.unsubs.push(saUtil.on(app, "input", saActions.onInput));
         saActions.unsubs.push(saUtil.on(app, "change", saActions.onChange));
         saActions.unsubs.push(saUtil.on(app, "dblclick", saActions.onDblClick));
+        /* 等待动作结果的兜底触发（动作分册 §9）：从系统对话框回来时窗口重新获得焦点 / 重新可见 */
+        saActions.unsubs.push(saUtil.on(window, "focus", saActions.onWake));
+        saActions.unsubs.push(saUtil.on(document, "visibilitychange", saActions.onWake));
         saActions.unsubs.push(saStore.subscribe(saActions.onStore));
         if (typeof ResizeObserver === "function") {
           saActions.observer = new ResizeObserver(function () { saActions.updateWidth(); });
@@ -1661,6 +1781,7 @@
         saActions.observer = null;
         if (saActions.searchDebounce) saActions.searchDebounce.cancel();
         saActions.finishRefresh();
+        saActions.fileStopTimers();
         if (saActions.notifyTimer != null) { clearTimeout(saActions.notifyTimer); saActions.notifyTimer = null; }
         saActions.inited = false;
         saActions.started = false;
@@ -1724,6 +1845,12 @@
             return true;
           case "scope-project": saActions.pickParentScope(); return true;
           case "refs-more": saDetail.loadMoreRefs(); return true;
+          case "file-open": saActions.runFile("open", asset); return true;
+          case "file-reveal": saActions.runFile("reveal", asset); return true;
+          case "file-export": saActions.runFile("export", asset); return true;
+          case "file-copypath": saActions.runFile("copyPath", asset); return true;
+          case "file-confirm": saActions.confirmChanged(); return true;
+          case "file-cancel": saActions.dismissChanged(); return true;
           default: return false;
         }
       },
@@ -1823,7 +1950,8 @@
             sessions: typeof scope.sessions === "number" ? scope.sessions : 0,
             membersComplete: scope.membersComplete !== false
           },
-          capabilities: { actions: caps.actions === true, preview: caps.preview === true, manualScope: caps.manualScope === true },
+          capabilities: { actions: caps.actions === true, preview: caps.preview === true, manualScope: caps.manualScope === true,
+            actionsReason: typeof caps.actionsReason === "string" ? caps.actionsReason : "" },
           entry: { contextMenu: entry.contextMenu === true },
           progress: data.progress && typeof data.progress === "object" ? data.progress : null,
           snapshotCounts: data.counts && typeof data.counts === "object" ? data.counts : null,
@@ -1837,9 +1965,10 @@
         saActions.listSeq += 1;
         saThumbs.reset();
         saLightbox.close();
+        saActions.fileStopTimers();   // 换绑 / 重置：待定动作的查询定时器一并清零（动作分册 §9）
         saStore.set(Object.assign({
           items: [], nextCursor: null, filteredCount: 0, listLoaded: false, listLoading: false, moreLoading: false,
-          selectedId: "", stale: false,
+          selectedId: "", stale: false, fileActions: { pending: {}, ask: null },
           references: { items: [], nextCursor: null, loading: false, error: "" }, groupsCollapsed: {}
         }, extra || {}));
       },
@@ -1887,6 +2016,7 @@
       sync: function () {
         saActions.notifyTimer = null;
         saActions.finishRefresh();
+        saActions.pollFileActions();   // 通知到达：待定动作先查一次状态（动作分册 §9 的主通道）
         var wasGeneration = saStore.state.generation;
         var wasScanning = saActions.isScanning();
         return saActions.refreshSnapshot().then(function (data) {
@@ -2128,6 +2258,155 @@
         var first = data && Array.isArray(data.items) ? data.items[0] : null;
         if (first && typeof first.token === "string" && first.token) saActions.pickScope(first.token);
         else saShell.toast(saI18n.t(failKey));
+      },
+
+      /* ---------- 文件动作（动作分册 §8、§9）---------- */
+      /* 启用矩阵：能力位为假 → 全部禁用（按 actionsReason 给原因）；已知不可用（missing / denied / unsupported）
+         → 禁用并写原因；附件类（integrity 不是 mutable）→ 定位与复制路径禁用；同一资源有在途动作 → 禁用并显示在途文案 */
+      fileGate: function (asset, which) {
+        var s = saStore.state;
+        var pend = s.fileActions.pending[asset.assetId];
+        if (pend) return { disabled: true, title: saI18n.t(pend.action === "export" ? "actions.pendingExport" : "actions.pending") };
+        if (asset.availability === "missing") return { disabled: true, title: saI18n.t("actions.reason.local_missing") };
+        if (asset.availability === "denied") return { disabled: true, title: saI18n.t("actions.reason.deny") };
+        if (asset.availability === "unsupported") return { disabled: true, title: saI18n.t("actions.reason.not_regular_file") };
+        if ((which === "reveal" || which === "copyPath") && asset.integrity !== "mutable") {
+          return { disabled: true, title: saI18n.t("actions.reason.no_file") };
+        }
+        return { disabled: false, title: "" };
+      },
+      /* 入口只有详情栏动作行与预览浮层工具栏（卡片与列表行不加入口）；同一资源一次只放一个动作 */
+      runFile: function (action, asset) {
+        if (!asset || !SA_ACTION_TOOLS[action]) return;
+        var s = saStore.state;
+        if (!s.capabilities.actions || s.fileActions.pending[asset.assetId]) return;
+        var ask = s.fileActions.ask;
+        if (ask && ask.assetId === asset.assetId) {   // 旧的问题还没答又起了别的动作：问题按被搁置处理
+          saStore.set({ fileActions: Object.assign({}, s.fileActions, { ask: null }) });
+        }
+        saApi.fileAction(SA_ACTION_TOOLS[action], asset.assetId, false).then(function (r) {
+          saActions.fileReply(action, asset.assetId, false, r);
+        });
+      },
+      /* 票据写好（{actionRef, action}）→ 挂在途与查询调度；同步失败 → changed 问一次，其余按原因提示 */
+      fileReply: function (action, assetId, viewCurrent, r) {
+        if (r.ok) {
+          var ref = r.data && typeof r.data.actionRef === "string" ? r.data.actionRef : "";
+          if (!ref) { saShell.toast(saI18n.t("actions.fail")); return; }
+          saActions.fileTrack(ref, action, assetId);
+          return;
+        }
+        if (r.code === "cancelled") return;
+        if (r.code === "changed") {
+          if (!viewCurrent) {
+            saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { ask: { assetId: assetId, action: action } }) });
+            return;
+          }
+          saActions.fileFail(r);
+          return;
+        }
+        if (r.code === "stale_generation" || r.code === "scope_unbound" || r.code === "scope_mismatch") { saActions.sync(); return; }
+        saActions.fileFail(r);
+      },
+      failText: function (reason, code) {
+        var key = reason && SA_ACTION_REASON[reason] ? SA_ACTION_REASON[reason]
+          : code === "denied" ? "actions.reason.deny"
+          : code && SA_ACTION_REASON[code] ? SA_ACTION_REASON[code]
+          : "actions.fail";
+        return saI18n.t(key);
+      },
+      fileFail: function (r) { saShell.toast(saActions.failText(r.reason, r.code)); },
+      /* 在途登记：状态以 assets_action_status 为准；期间按钮由启用矩阵禁用（fileGate） */
+      fileTrack: function (actionRef, action, assetId) {
+        var entry = { action: action, assetId: assetId, polls: 0, timer: null, longTimer: null };
+        saActions.file.byRef[actionRef] = entry;
+        var pend = Object.assign({}, saStore.state.fileActions.pending);
+        pend[assetId] = { actionRef: actionRef, action: action };
+        saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
+        entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST);
+        entry.longTimer = saUtil.arm(function () { entry.longTimer = null; saActions.filePoll(actionRef); }, SA_POLL_LONG);
+      },
+      /* 短查询步进：间隔 250ms 起翻倍，至多 6 次（250 / 500 / 1000 / 2000 / 4000 / 8000）；65 秒的长查询单独一拍 */
+      fileStep: function (actionRef) {
+        var entry = saActions.file.byRef[actionRef];
+        if (!entry) return;
+        entry.polls += 1;
+        saActions.filePoll(actionRef);
+        if (!saActions.file.byRef[actionRef]) return;   // 这一拍里定稿了：不再排下一拍
+        if (entry.polls < SA_POLL_MAX) {
+          entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST * Math.pow(2, entry.polls));
+        }
+      },
+      filePoll: function (actionRef) {
+        if (!saActions.file.byRef[actionRef]) return;
+        return saApi.actionStatus(actionRef).then(function (r) {
+          var entry = saActions.file.byRef[actionRef];
+          if (!entry) return;   // 定稿 / 换绑 / 关闭后迟到的应答：丢弃
+          if (!r.ok) {
+            if (r.code === "cancelled") return;
+            /* 句柄不在了（扩展进程换代或条目已清理，动作分册 §8）：结果拿不到，按失败收口，不悬着也不谎报成功 */
+            saActions.fileSettle(actionRef, "failed", r.reason || "", r.code);
+            return;
+          }
+          var d = r.data;
+          var status = d && typeof d.status === "string" ? d.status : "";
+          if (status === "succeeded" || status === "cancelled" || status === "failed") {
+            saActions.fileSettle(actionRef, status,
+              d.error && typeof d.error.reason === "string" ? d.error.reason : "",
+              d.error && typeof d.error.code === "string" ? d.error.code : "");
+          }
+        });
+      },
+      /* 终态：提示只用常量文案（没有路径与文件名）；成功在定稿之后才说，pending 从不提示 */
+      fileSettle: function (actionRef, status, reason, code) {
+        var entry = saActions.file.byRef[actionRef];
+        if (!entry) return;
+        saActions.fileDrop(actionRef);
+        if (status === "succeeded") saShell.toast(saI18n.t(SA_ACTION_TOOLS[entry.action] ? "actions.ok." + entry.action : "actions.fail"));
+        else if (status === "cancelled") saShell.toast(saI18n.t("actions.cancelled"));
+        else saShell.toast(saActions.failText(reason, code));
+      },
+      fileDrop: function (actionRef) {
+        var entry = saActions.file.byRef[actionRef];
+        if (!entry) return;
+        delete saActions.file.byRef[actionRef];
+        if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
+        if (entry.longTimer != null) { clearTimeout(entry.longTimer); entry.longTimer = null; }
+        var pend = Object.assign({}, saStore.state.fileActions.pending);
+        if (pend[entry.assetId] && pend[entry.assetId].actionRef === actionRef) delete pend[entry.assetId];
+        saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
+      },
+      /* 兜底触发共用：通知（sync）、重新获得焦点 / 重新可见；都不动短查询的预算 */
+      pollFileActions: function () {
+        Object.keys(saActions.file.byRef).forEach(function (actionRef) { saActions.filePoll(actionRef); });
+      },
+      onWake: function () {
+        if (document.visibilityState === "hidden") return;
+        saActions.pollFileActions();
+      },
+      /* 换绑 / 关闭：查询定时器清零、在途清空（回包到达后按 epoch 丢弃）。store 的清空走 clearData 的补丁 */
+      fileStopTimers: function () {
+        var entries = saActions.file.byRef;
+        saActions.file.byRef = {};
+        Object.keys(entries).forEach(function (actionRef) {
+          var entry = entries[actionRef];
+          if (entry.timer != null) clearTimeout(entry.timer);
+          if (entry.longTimer != null) clearTimeout(entry.longTimer);
+        });
+      },
+      /* 已变动的文件：在详情栏里内联问一次（不用 confirm）。确认后带 viewCurrent: true 重发同一动作；取消什么都不做 */
+      confirmChanged: function () {
+        var ask = saStore.state.fileActions.ask;
+        if (!ask || !SA_ACTION_TOOLS[ask.action]) return;
+        saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { ask: null }) });
+        saApi.fileAction(SA_ACTION_TOOLS[ask.action], ask.assetId, true).then(function (r) {
+          saActions.fileReply(ask.action, ask.assetId, true, r);
+        });
+      },
+      dismissChanged: function () {
+        var s = saStore.state;
+        if (!s.fileActions.ask) return;
+        saStore.set({ fileActions: Object.assign({}, s.fileActions, { ask: null }) });
       }
     };
     /* ---------- 框架区渲染、状态层、帮助弹层、范围选择器、提示（界面分册 §8、§10、§11、§17）----------
@@ -3213,7 +3492,7 @@
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
-        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale) saDetail.render();
+        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale || changed.fileActions) saDetail.render();
         else if (changed.references) saDetail.renderRefs();
       },
 
@@ -3225,7 +3504,10 @@
         var asset = saItems.find(s.selectedId);
         saShell.labeled("sa-detail", t("core.detail.title"));
         saShell.labeled("sa-detail-close", t("core.detail.close"), t("core.detail.close"));
-        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope].join("|") : "";
+        var pend = asset && s.fileActions.pending[asset.assetId] ? s.fileActions.pending[asset.assetId].action : "";
+        var ask = asset && s.fileActions.ask && s.fileActions.ask.assetId === asset.assetId ? s.fileActions.ask.action : "";
+        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope,
+          s.capabilities.actionsReason, pend, ask].join("|") : "";
         if (sig === saDetail.sig) { saDetail.renderRefs(); return; }
         saDetail.sig = sig;
         /* 只有选中的资源或代际变了才重取引用；语言、能力位变化只重画，已有的引用不重复调工具 */
@@ -3277,7 +3559,33 @@
           projectBtn.disabled = !s.capabilities.manualScope;
           actions.appendChild(projectBtn);
         }
-        if (!s.capabilities.actions) actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t("core.detail.actionsNote") }));
+        /* 文件动作行（动作分册 §9）：能力位为真才渲染四个按钮（启用矩阵在 fileGate），不摆假按钮；
+           能力位为假时只给一行说明，按 actionsReason 写具体原因。在途显示在途文案；changed 的内联确认也在这里 */
+        if (s.capabilities.actions) {
+          [["open", "open", "file-open"], ["reveal", "folder", "file-reveal"], ["export", "save", "file-export"], ["copyPath", "copy", "file-copypath"]]
+            .forEach(function (row) {
+              var gate = saActions.fileGate(asset, row[0]);
+              var label = t(row[0] === "copyPath" ? "actions.copyPath" : "actions." + row[0]);
+              var btn = saUtil.btn(row[2], row[1], label, { title: gate.title || label });
+              if (gate.disabled || pend || ask) btn.disabled = true;
+              if (ask) btn.setAttribute("title", t("actions.changed.question"));
+              actions.appendChild(btn);
+            });
+          if (pend) {
+            actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t(pend === "export" ? "actions.pendingExport" : "actions.pending") }));
+          }
+          if (ask) {
+            var askBox = saUtil.el("div", "sa-ask");
+            askBox.appendChild(saUtil.el("div", "sa-ask-text", { text: t("actions.changed.question") }));
+            var askRow = saUtil.el("div", "sa-ask-actions");
+            askRow.appendChild(saUtil.btn("file-confirm", "check", t("actions.changed.confirm"), { cls: "sa-btn sa-btn-primary" }));
+            askRow.appendChild(saUtil.btn("file-cancel", "", t("actions.changed.cancel")));
+            askBox.appendChild(askRow);
+            actions.appendChild(askBox);
+          }
+        } else {
+          actions.appendChild(saUtil.el("div", "sa-detail-note", { text: saDetail.capNote(s) }));
+        }
 
         var refs = saUtil.el("div", "sa-refs", { id: "sa-detail-refs" });
         saUtil.add(refs, saUtil.el("div", "sa-refs-title", { text: t("core.detail.refs") }), saUtil.el("div", "", { id: "sa-detail-reflist" }));
@@ -3312,6 +3620,15 @@
       },
       typeLabel: function (asset) {
         return saI18n.t("core.type." + (SA_TYPES.indexOf(asset.type) >= 0 ? asset.type : "other"));
+      },
+      /* 能力位为假时动作区下方的说明：快照给了 actionsReason（零补丁 / 探测中 / 主桥够不着）就写具体原因，
+         没给（旧扩展进程）才用「将在后续版本提供」这句 */
+      capNote: function (s) {
+        var reason = s.capabilities.actionsReason;
+        var key = reason === "zero_patch" ? "actions.reason.zero_patch"
+          : reason === "bridge_probing" ? "actions.reason.bridge_probing"
+          : reason === "bridge_unavailable" ? "actions.reason.bridge" : "";
+        return saI18n.t(key || "core.detail.actionsNote");
       },
       /* 引用列表首页：换选中项时重取（详情与引用各只有一条在途，后来的顶掉先来的） */
       loadRefs: function () {
@@ -3628,6 +3945,8 @@
     var SA_LB_CSV_COLS = 20;
     var SA_LB_REASON = { artifact_missing: 1, local_missing: 1, denied: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1,
       timeout: 1, stale_generation: 1, scope_mismatch: 1, schema_unsupported: 1 };
+    /* 浮层工具栏的文件动作（动作分册 §9）：钩子名 → 动作键 */
+    var SA_LB_FILE = { "file-open": "open", "file-reveal": "reveal", "file-export": "export", "file-copypath": "copyPath" };
     var saLightbox = {
       inited: false,
       shown: false,
@@ -3665,6 +3984,8 @@
         saLightbox.inited = false;
       },
       onStore: function (state, changed) {
+        /* 文件动作的在途状态 / 能力位变化：工具栏的显隐与启用跟着走（动作分册 §9） */
+        if (changed.fileActions || changed.capabilities) saLightbox.actionBar();
         if (!changed.locale) return;
         saLightbox.texts();
         /* 语言切换即时重渲染浮层里的文案：文本与属性视图按已拿到的回包重画，不重新调工具 */
@@ -3685,6 +4006,29 @@
         saShell.text("sa-lb-fit-label", t("preview.fit"));
         saShell.text("sa-lb-copy-label", t("preview.copyName"));
         if (saLightbox.shown) saLightbox.header();
+        saLightbox.actionBar();
+      },
+      /* 文件动作工具栏（动作分册 §9）：能力位为真且浮层里有资源时才显示，不摆假按钮；
+         启用矩阵与详情栏同源（saActions.fileGate）；另存为待定期间该按钮位置显示专属文案 */
+      actionBar: function () {
+        var bar = saSkeleton.el("sa-lb-fileactions");
+        var asset = saLightbox.asset;
+        var s = saStore.state;
+        var show = !!(bar && s && s.capabilities.actions && asset && saLightbox.shown);
+        saShell.hidden(bar, !show);
+        if (!show) return;
+        [["sa-lb-open", "open"], ["sa-lb-reveal", "reveal"], ["sa-lb-export", "export"], ["sa-lb-copypath", "copyPath"]]
+          .forEach(function (row) {
+            var btn = saSkeleton.el(row[0]);
+            if (!btn) return;
+            var gate = saActions.fileGate(asset, row[1]);
+            var label = saI18n.t(row[1] === "copyPath" ? "actions.copyPath" : "actions." + row[1]);
+            btn.disabled = gate.disabled;
+            saShell.attr(btn, "title", gate.disabled ? gate.title : label);
+            saShell.labeled(btn.id, label, gate.disabled ? gate.title : label);
+          });
+        var pend = s.fileActions.pending[asset.assetId];
+        saShell.text("sa-lb-export-label", saI18n.t(pend && pend.action === "export" ? "actions.pendingExport" : "actions.export"));
       },
       isOpen: function () { return saLightbox.shown; },
 
@@ -3695,6 +4039,7 @@
         saSkeleton.el("sa-lightbox").hidden = false;
         saStore.set({ helpOpen: false });
         saLightbox.show(asset);
+        saLightbox.actionBar();
         var close = saSkeleton.el("sa-lb-close");
         if (close) close.focus();
       },
@@ -3992,6 +4337,9 @@
         else if (action === "lb-fit") saLightbox.setZoom(1);
         else if (action === "lb-copy" && saLightbox.asset) saShell.copyName(saLightbox.asset.name);
         else if (action === "lb-retry" && saLightbox.asset) saLightbox.show(saLightbox.asset);
+        else if (SA_LB_FILE[action]) {   // 文件动作工具栏：同一启用矩阵，置灰的按钮不响应
+          if (!node.disabled) saActions.runFile(SA_LB_FILE[action], saLightbox.asset);
+        }
       },
       onWheel: function (ev) {
         if (saLightbox.mode !== "image" || !saLightbox.url) return;

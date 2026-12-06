@@ -27,6 +27,7 @@
         listLoading: false,
         moreLoading: false,
         selectedId: "",
+        fileActions: { pending: {}, ask: null },
         references: { items: [], nextCursor: null, loading: false, error: "" },
         groupsCollapsed: {},
         filterRowOpen: false,

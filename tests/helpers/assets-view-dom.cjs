@@ -252,6 +252,7 @@ function makeDocument() {
   doc.execCommand = () => { doc.execCommandCalls = (doc.execCommandCalls || 0) + 1; return doc.execCommandResult !== false; };
   doc.focused = true;                      // document.hasFocus()：用例可以把它置假，模拟焦点去了别的文档 / 窗口
   doc.hasFocus = () => doc.focused;
+  doc.visibilityState = 'visible';         // 用例改写成 'hidden' / 'visible' 模拟窗口的可见性变化
   /* 被移除的节点（或它的后代）正聚焦：焦点落到 body，并对它派发 focusout（relatedTarget 为空）。
    * 2026-12-06 引擎实测：点「重试」后按钮被移除，focusout 照样派发，派发时 activeElement 已是 BODY */
   doc.loseFocus = (node) => {

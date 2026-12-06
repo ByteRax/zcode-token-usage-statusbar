@@ -27,7 +27,7 @@
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
-        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale) saDetail.render();
+        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale || changed.fileActions) saDetail.render();
         else if (changed.references) saDetail.renderRefs();
       },
 
@@ -39,7 +39,10 @@
         var asset = saItems.find(s.selectedId);
         saShell.labeled("sa-detail", t("core.detail.title"));
         saShell.labeled("sa-detail-close", t("core.detail.close"), t("core.detail.close"));
-        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope].join("|") : "";
+        var pend = asset && s.fileActions.pending[asset.assetId] ? s.fileActions.pending[asset.assetId].action : "";
+        var ask = asset && s.fileActions.ask && s.fileActions.ask.assetId === asset.assetId ? s.fileActions.ask.action : "";
+        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope,
+          s.capabilities.actionsReason, pend, ask].join("|") : "";
         if (sig === saDetail.sig) { saDetail.renderRefs(); return; }
         saDetail.sig = sig;
         /* 只有选中的资源或代际变了才重取引用；语言、能力位变化只重画，已有的引用不重复调工具 */
@@ -91,7 +94,33 @@
           projectBtn.disabled = !s.capabilities.manualScope;
           actions.appendChild(projectBtn);
         }
-        if (!s.capabilities.actions) actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t("core.detail.actionsNote") }));
+        /* 文件动作行（动作分册 §9）：能力位为真才渲染四个按钮（启用矩阵在 fileGate），不摆假按钮；
+           能力位为假时只给一行说明，按 actionsReason 写具体原因。在途显示在途文案；changed 的内联确认也在这里 */
+        if (s.capabilities.actions) {
+          [["open", "open", "file-open"], ["reveal", "folder", "file-reveal"], ["export", "save", "file-export"], ["copyPath", "copy", "file-copypath"]]
+            .forEach(function (row) {
+              var gate = saActions.fileGate(asset, row[0]);
+              var label = t(row[0] === "copyPath" ? "actions.copyPath" : "actions." + row[0]);
+              var btn = saUtil.btn(row[2], row[1], label, { title: gate.title || label });
+              if (gate.disabled || pend || ask) btn.disabled = true;
+              if (ask) btn.setAttribute("title", t("actions.changed.question"));
+              actions.appendChild(btn);
+            });
+          if (pend) {
+            actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t(pend === "export" ? "actions.pendingExport" : "actions.pending") }));
+          }
+          if (ask) {
+            var askBox = saUtil.el("div", "sa-ask");
+            askBox.appendChild(saUtil.el("div", "sa-ask-text", { text: t("actions.changed.question") }));
+            var askRow = saUtil.el("div", "sa-ask-actions");
+            askRow.appendChild(saUtil.btn("file-confirm", "check", t("actions.changed.confirm"), { cls: "sa-btn sa-btn-primary" }));
+            askRow.appendChild(saUtil.btn("file-cancel", "", t("actions.changed.cancel")));
+            askBox.appendChild(askRow);
+            actions.appendChild(askBox);
+          }
+        } else {
+          actions.appendChild(saUtil.el("div", "sa-detail-note", { text: saDetail.capNote(s) }));
+        }
 
         var refs = saUtil.el("div", "sa-refs", { id: "sa-detail-refs" });
         saUtil.add(refs, saUtil.el("div", "sa-refs-title", { text: t("core.detail.refs") }), saUtil.el("div", "", { id: "sa-detail-reflist" }));
@@ -126,6 +155,15 @@
       },
       typeLabel: function (asset) {
         return saI18n.t("core.type." + (SA_TYPES.indexOf(asset.type) >= 0 ? asset.type : "other"));
+      },
+      /* 能力位为假时动作区下方的说明：快照给了 actionsReason（零补丁 / 探测中 / 主桥够不着）就写具体原因，
+         没给（旧扩展进程）才用「将在后续版本提供」这句 */
+      capNote: function (s) {
+        var reason = s.capabilities.actionsReason;
+        var key = reason === "zero_patch" ? "actions.reason.zero_patch"
+          : reason === "bridge_probing" ? "actions.reason.bridge_probing"
+          : reason === "bridge_unavailable" ? "actions.reason.bridge" : "";
+        return saI18n.t(key || "core.detail.actionsNote");
       },
       /* 引用列表首页：换选中项时重取（详情与引用各只有一条在途，后来的顶掉先来的） */
       loadRefs: function () {

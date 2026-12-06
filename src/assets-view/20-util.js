@@ -33,6 +33,8 @@
       lock: [["rect", { x: 5, y: 11, width: 14, height: 10, rx: 2 }], ["path", { d: "M8 11V7a4 4 0 0 1 8 0v4" }]],
       switch: [["path", { d: "M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3" }]],
       fit: [["path", { d: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" }]],
+      open: [["path", { d: "M14 4h6v6M20 4l-8 8" }], ["path", { d: "M19 13v6H5V5h6" }]],
+      save: [["path", { d: "M12 4v10M8 10l4 4 4-4" }], ["path", { d: "M5 19h14" }]],
       info: [["circle", { cx: 12, cy: 12, r: 9 }], ["path", { d: "M12 11v5M12 8v.01" }]]
     };
     var SA_TYPES = ["image", "document", "spreadsheet", "archive", "code", "media", "web", "presentation", "other"];
