@@ -804,13 +804,27 @@ class DeployHotUniverseTests(DeployHotMainTests):
                                baselines={rel: [b"console.log('old hub');\n"]})
         self.assertEqual(code, 0, out)
 
+    def test_dry_run_hub_with_missing_dep_together_passes(self):
+        """审查二轮 MAJOR-1：hub＋挂载件同批部署、依赖件缺席于盘——overrides 豁免按裸名命中，预演放行。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(plugin_dir, "extension-market.cjs", b"module.exports = 1;\n")
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 依赖件不在运行目录
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs", "extension-market.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
     def test_required_py_imports_guard_scope(self):
-        """审查 m-2：守卫只算 try 的 body/handlers；orelse/finally 的导入会向外传播＝未守卫；except* 算守卫。"""
+        """审查 m-2：守卫只算 try 的 body/handlers；orelse/finally 与 handler 体均未守卫。
+        except*（3.11+ TryStar）由实现分支守卫，低版本 ast 无法表达、不在本夹具。"""
         src = (
             "import os\n"
             "try:\n"
             "    import aa_guarded\n"
             "except ImportError:\n"
+            "    import dd_handler\n"   # handler 体不守卫：异常路径里的 ImportError 照样外传
             "    pass\n"
             "else:\n"
             "    import bb_else\n"
@@ -820,6 +834,7 @@ class DeployHotUniverseTests(DeployHotMainTests):
         names = deploy_hot.required_py_imports(src)
         self.assertIn("os", names)
         self.assertNotIn("aa_guarded", names)
+        self.assertIn("dd_handler", names)
         self.assertIn("bb_else", names)
         self.assertIn("cc_fin", names)
 

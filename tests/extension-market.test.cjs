@@ -412,6 +412,28 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   } finally {
     h.cleanup();
   }
+  // hidden 档：buildChipText 回 null → 清一次载荷即止、无 chip_query_failed 误报；
+  // 切回 fixed 后一次拉取回现（审查 MAJOR-1：原实现对 null 解引用，每拍 TypeError）
+  const hHid = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mountHid = await mountEnabled(hHid, createFakeEngine());
+    await mountHid.refreshChipNow();   // fixed 先建 lastChipBuilt
+    const actH = (input) => hHid.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "hidden" } })).ok, true);
+    const d0 = Date.now();
+    while ((hHid.readStatusFile() || {}).chip !== null && Date.now() - d0 < 4000) await wait(50);
+    assert.equal((hHid.readStatusFile() || {}).chip, null, "hidden 档载荷清空");
+    await mountHid.refreshChipNow();   // hidden 下再拉：原实现此处 TypeError
+    assert.equal((mountHid.exportDiagnostics().counts.chip_query_failed || 0), 0, "hidden 拉取不再误报查询失败");
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "fixed" } })).ok, true);
+    await mountHid.refreshChipNow();
+    const dlH = Date.now() + 4000;
+    while (!(hHid.readStatusFile() || {}).chip && Date.now() - dlH < 4000) await wait(50);
+    assert.ok((hHid.readStatusFile() || {}).chip, "切回 fixed 载荷回现");
+    mountHid.deactivate();
+  } finally {
+    hHid.cleanup();
+  }
   // 芯片开关关闭：载荷缺席（插槽同样零写入）
   const hOff = createCtx({ marketConfig: { market_enabled: true, market_chip_enabled: false } });
   try {

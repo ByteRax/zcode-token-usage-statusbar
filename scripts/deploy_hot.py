@@ -185,7 +185,8 @@ def scan_unregistered(plugin_dir):
     return sorted(found)
 
 
-_CLOSURE_REF_RE = re.compile(r'(?:require\s*\(\s*|entry\s*:\s*)[\'"](./[A-Za-z0-9._\-/]+)[\'"]')
+_CLOSURE_REF_RE = re.compile(r'(?:require\s*\(\s*|entry\s*:\s*)[\'"](\./[A-Za-z0-9._\-/]+)[\'"]')   # m-C：. 转义
+_TRY_TYPES = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())   # M-B：except* 3.11+ 才有，低版本不构造不崩
 _LEDGER_PY_MODULES = frozenset(n[:-3] for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_ONLY) if n.endswith(".py") and "/" not in n)
 
 
@@ -210,11 +211,11 @@ def required_py_imports(source):
                         names.add(root)
             return
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.Try, ast.TryStar)) and child.handlers:
+            if isinstance(child, _TRY_TYPES) and child.handlers:
                 for stmt in child.body:   # try 体：被守卫
                     visit(stmt, True)
-                for handler in child.handlers:   # except 体：被守卫
-                    visit(handler, True)
+                for handler in child.handlers:   # except 体：不守卫（handler 里的 ImportError 照样外传）
+                    visit(handler, guarded)
                 for stmt in child.orelse:   # else：body 成功才执行，ImportError 仍外传＝未守卫
                     visit(stmt, guarded)
                 for stmt in child.finalbody:   # finally：无论成败都执行＝未守卫
@@ -251,7 +252,10 @@ def audit_runtime_closure(run_dir, overrides=None):
             continue
         if name.endswith((".cjs", ".js")) and name not in view_files:
             for ref in sorted(set(_CLOSURE_REF_RE.findall(data.decode("utf-8", "replace")))):
-                if ref not in overrides and not (run_dir / ref).is_file():
+                # overrides 键是裸文件名，ref 带 ./ 前缀——先归一再查（审查二轮 MAJOR-1：
+                # 不归一则豁免恒不命中，「hub＋挂载件一次补齐」的合法部署会被误拦）
+                key = ref[2:] if ref.startswith("./") else ref
+                if key not in overrides and not (run_dir / ref).is_file():
                     missing.append((name, ref, "require/entry 引用的同目录文件缺失"))
         elif name.endswith(".py"):
             for mod in sorted(required_py_imports(data.decode("utf-8", "replace"))):
@@ -526,8 +530,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，只做闭包自检用 --audit")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
-    if args.audit and (args.reason or args.prune_backups or args.files):
-        parser.error("--audit 是纯只读自检，不能与 --reason/--prune-backups/--files 同传")
+    if args.audit and (args.reason or args.prune_backups or args.files or args.dry_run):
+        parser.error("--audit 是纯只读自检，不能与 --reason/--prune-backups/--files/--dry-run 同传")
     if args.wait < 0:
         parser.error("--wait 不能是负数")
     names = args.files or list(HOT_FILES)
@@ -542,9 +546,7 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     target_dir = Path(os.path.abspath(os.fspath(target_dir)))
 
     if args.prune_backups and not args.reason:
-        if args.audit:
-            parser.error("--audit 与 --prune-backups 互斥（纯清理模式不跑闭包自检）")
-        # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份
+        # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份（--audit 互斥已在参数校验拦截）
         _deleted, failed, _kept = run_backup_prune(target_dir, dry_run=args.dry_run)
         return 1 if failed else 0
 
