@@ -46,7 +46,7 @@ HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage
              "quota-client.cjs", "model-puller.cjs", "plugin-updater.cjs", "plugin-release.cjs",
              "plugin-storage.cjs", "engine-patch.cjs", "sysmon-client.cjs", "mobile-relay.cjs",
              "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
-COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # 后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
+COLD_FILES = ("inject-main.cjs", "main-supervisor.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # main-supervisor 是主进程监督核；后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
 # 台账里属于稳定运行目录、但由整包可信同步负责的选择性部署范围外文件（install-release.md §8.3）；
 # 由 FILES 自动派生（根正本天然属可信同步面）。注意：PLUGIN_ONLY 的新文件不吃这条自动派生，
 # 必须在 PLUGIN_COLD/PLUGIN_VIEW/NONDEPLOY 里显式表态，未表态即落「未归类」受阻。

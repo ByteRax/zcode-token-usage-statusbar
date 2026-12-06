@@ -33,7 +33,7 @@ USER_DOCS = ["README*.md", "docs/**/*.md", "plugins/**/README*.md", "plugins/**/
 PROMO_DOCS = ["README*.md", "docs/features.md", "docs/promo/**"]
 TOOL_CONFIGS = ["package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".eslintrc*", "eslint.config.*",
                 ".prettierrc*", "biome.json", "tsconfig.json", "pyproject.toml", "setup.cfg", ".flake8", "tox.ini"]
-COLD_FILES = ["inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs"]
+COLD_FILES = ["inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs"]
 
 # 正则规则。pattern 命中即违规；strip_comments 先剥 JS 注释；except 是豁免文件的 glob；limit 只配合 max_total。
 RULES = [

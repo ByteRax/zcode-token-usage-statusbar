@@ -472,6 +472,32 @@
       "reason": "账号管家冷文件数据面/额度面/远控身份桥及关联主进程/浮层测试"
     },
     {
+      "id": "fam_main_domain",
+      "dependency_group": "main_domain",
+      "source_globs": [
+        "main-supervisor.cjs",
+        "plugins/zcode-token-usage-statusbar/main-supervisor.cjs",
+        "domain-*.cjs",
+        "plugins/zcode-token-usage-statusbar/domain-*.cjs",
+        "tests/helpers/main-runtime-fixture.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/main-supervisor.test.cjs",
+        "tests/inject-main-runtime.test.cjs",
+        "tests/inject-git-*.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "主进程监督核、业务域文件与域夹具：监督核单测、内核级热换集成测试、域消费者与分发清单"
+    },
+    {
       "id": "fam_workbuddy",
       "dependency_group": "workbuddy",
       "source_globs": [

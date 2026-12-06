@@ -55,7 +55,7 @@
    - `overlay.js`、`turn-stats.js`：部署后由主桥按 mtime 轮询检查（缺省 5 秒；`hot_reload` 显式 `true` 为 2 秒、显式 `false` 关闭），任一变化即整体重注入；不刷新页面或重启客户端冒充热重载。
    - `zusage.py`：同一轮询发现变化后自动重启常驻 Python。只改被它导入的 `usage_stats.py` 或 `token_pricing.py` 时主桥不会察觉，须连带更新运行目录 `zusage.py` 的 mtime。
    - 主进程热换子模块（`quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs`）：部署后由 loader 的 `hotReloadMainModules` 热换，零重启生效；旧版 loader 上仍需完全重启。
-   - 冷文件 `inject-main.cjs`、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs`，以及首次注入、加载路径、asar 桥补丁变化：不能热重载，只报告待完全重启，不自行退出或重启 ZCode。
+   - 冷文件 `inject-main.cjs`、`main-supervisor.cjs`、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs`，以及首次注入、加载路径、asar 桥补丁变化：不能热重载，只报告待完全重启，不自行退出或重启 ZCode。
    - 其它 Python 工具在下一次相关调用或新进程生效；MCP 已导入的模块要重启对应 MCP 进程，文件同步不等于重新载入。
 5. 验证确实生效：部署前记录基线，部署后至少留出一个轮询周期再查运行证据——同一 renderer 未导航、未刷新时 `window.__zusageGen` 递增；Python 看常驻子进程更替与启动日志；主进程子模块看 sync 链写入的 `.plugin-restart-required` 在一个热 tick 内被自动销账。轮询可能被宿主窗口后台节流无限期延迟（客户端被遮挡时部署可数十分钟不重注入）：可 `touch` 运行目录热文件强制重触发。文件 hash 一致或单条触发日志不能单独证明成功；客户端未运行、通道不可用或受保护而未部署时，如实标记「未触发／未验证」。随后验证本次目标行为，桌面 UI 优先用真机 CDP，并检查新增错误。
 
