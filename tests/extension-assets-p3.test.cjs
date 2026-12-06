@@ -575,11 +575,14 @@ test("D 反例：授权被拒后 select 回 denied 且令牌不复活；未绑�
 /* ---------- E assets_thumbnail / assets_preview ---------- */
 
 function contentRespond(map) {
-  // 只特判 content；其余 op 返回 undefined 走桩的默认处理（open_scope / snapshot / list）
+  // 只特判 content；其余 op 返回 undefined 走桩的默认处理（open_scope / snapshot / list）。
+  // 没写 ok 的条目是「内容层失败」的真实形态：worker 只在整帧抛错时才 ok:false，读不出内容是 ok:true + state:"<错误码>"
+  // （assets_query.py handle() 把 content 的结果原样摊在应答上）。桩若把它写成 ok:false，就测不到工具层认不认这一支。
   return (msg) => {
     if (msg.op !== "content") return undefined;
     const r = map[msg.mode + ":" + msg.assetId];
-    return r !== undefined ? r : { ok: false, error: { code: "unavailable", reason: "no_fixture" } };
+    return r !== undefined ? (Object.hasOwn(r, "ok") ? r : Object.assign({ ok: true }, r))
+      : { ok: false, error: { code: "unavailable", reason: "no_fixture" } };
   };
 }
 
@@ -643,15 +646,16 @@ test("E 正例：thumbnail / preview 转 worker content——mode 映射与透�
   h.cleanup();
 });
 
-test("E 正例：失败归一——§7 之外的错误码收口 unavailable、白名单外的 reason 剔除、白名单内原样透传", async () => {
+test("E 正例：内容层失败（worker 回 ok:true + state）归一——§7 之外的错误码收口 unavailable、白名单外的 reason 剔除、白名单内原样透传", async () => {
   const { h, mount } = await setup({
     worker: {
       respond: contentRespond({
-        "thumbnail:a1": { ok: false, error: { code: "local_missing", reason: "local_missing" } },
-        "thumbnail:a2": { ok: false, error: { code: "denied", reason: "deny_sensitive_file" } },
-        "thumbnail:a3": { ok: false, error: { code: "unsupported_mime", reason: "made_up_marker" } },
-        "thumbnail:a4": { ok: false, error: { code: "too_large", reason: "too_large" } },
-        "text:a5": { ok: false, error: { code: "unavailable", reason: "reference_only" } },
+        "thumbnail:a1": { state: "local_missing", reason: "local_missing", mode: "thumbnail" },
+        "thumbnail:a2": { state: "denied", reason: "deny_sensitive_file", mode: "thumbnail" },
+        "thumbnail:a3": { state: "unsupported_mime", reason: "made_up_marker", mode: "thumbnail" },
+        "thumbnail:a4": { state: "too_large", reason: "too_large", mode: "thumbnail" },
+        "thumbnail:a6": { state: "artifact_missing", reason: "artifact_missing", mode: "thumbnail" },
+        "text:a5": { state: "unavailable", reason: "reference_only", mode: "text" },
       }),
     },
   });
@@ -668,6 +672,28 @@ test("E 正例：失败归一——§7 之外的错误码收口 unavailable、�
   assert.deepStrictEqual(r4, { generation: bound.generation, state: "too_large", reason: "too_large" });
   const r5 = await tools.assets_preview.run({ assetId: "a5", generation: bound.generation, mode: "text" }, viewArg);
   assert.deepStrictEqual(r5, { generation: bound.generation, state: "unavailable", reason: "reference_only" });
+  const r6 = await tools.assets_thumbnail.run({ assetId: "a6", generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r6, { generation: bound.generation, state: "artifact_missing", reason: "artifact_missing" });
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("E 正例：整帧抛错的 worker 应答（ok:false + error）同样归一——内部码不外露", async () => {
+  const { h, mount } = await setup({
+    worker: {
+      respond: contentRespond({
+        "thumbnail:a1": { ok: false, error: { code: "stale_generation", reason: "generation_mismatch" } },
+        "image:a2": { ok: false, error: { code: "denied", reason: "outside_root" } },
+      }),
+    },
+  });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  const r1 = await tools.assets_thumbnail.run({ assetId: "a1", generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r1, { generation: bound.generation, state: "unavailable" }, "stale_generation 不是内容错误码 → unavailable");
+  const r2 = await tools.assets_preview.run({ assetId: "a2", generation: bound.generation, mode: "image" }, viewArg);
+  assert.deepStrictEqual(r2, { generation: bound.generation, state: "denied", reason: "outside_root" });
   mount.deactivate();
   h.cleanup();
 });

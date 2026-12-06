@@ -172,6 +172,10 @@ HTML 解析接口（§18）。
   `data`（base64）/ `mime` / `sizeBytes` / `width` / `height`；`text` 带 `text` / `truncated` / `sizeBytes`；`metadata` 带
   `mime` / `sizeBytes` 与可选尺寸）；失败 `{generation, state: "<错误码>", reason?}`。`state` 与 `reason` 只能是数据分册 §7
   列出的，其余（含 worker 的 `stale_generation`、`timeout`、超限行）一律归一成 `unavailable`。
+- worker 的应答有两种失败形态，工具层都要当失败转出：整帧抛错是 `ok: false` + `error: {code, reason}`；**内容层读不出来
+  是 `ok: true` + `state: "<错误码>"`**（数据层把 `content` 的结果原样摊在应答上，不抛错）。只认前者等于把内容失败当成功
+  回给页面——页面拿不到字节，只能按解码失败兜底（2026-12-06 真机取证：SVG 的缩略图位写着解码失败而不是「暂不支持这种
+  图片格式」；当时离线用例的桩把内容失败写成了 `ok: false`，所以一直是绿的）。真实子进程用例钉住这一契约。
 - worker 重启换代后，带着旧代际来的调用回 `{generation: <新代际>, state: "unavailable"}`：页面的代际回显照例发现
   代际不等，丢弃并整页重取（§9）。
 - 每个实例同一时刻最多 3 个 `thumbnail` 在途、1 个 `preview` 在途；超出回 `busy`（页面自己也会限流，这是兜底）。

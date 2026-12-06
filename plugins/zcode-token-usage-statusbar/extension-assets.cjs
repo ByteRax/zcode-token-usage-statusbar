@@ -1628,6 +1628,10 @@ function createAssetsMount(ctx, deps) {
             const e = resp && resp.error ? resp.error : {};
             return contentFailure(rec.generation, e.code, e.reason);
           }
+          /* 内容层的失败不走 error 通道：worker 只在整帧抛错时才 ok:false，读不出内容是 ok:true + state:"<错误码>"
+           * （数据层把 content 的结果原样摊在应答上）。漏掉这一支等于把失败当成功回给页面——页面拿不到字节，
+           * 只能按解码失败兜底（2026-12-06 真机取证：SVG 的缩略图位写着解码失败，而不是「暂不支持这种图片格式」） */
+          if (resp.state !== "ok") return contentFailure(rec.generation, resp.state, resp.reason);
           return contentSuccess(rec.generation, resp);
         } catch (e) {
           // 超时 / worker 没了：state 只用数据分册 §7 的集合，一律收口为 unavailable

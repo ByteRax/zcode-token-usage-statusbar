@@ -1242,6 +1242,18 @@ test("真实子进程：候选链启动 assets_query.py serve，走 open_scope �
     const list = await tools.assets_list.run({ generation: snap.generation }, viewArg);
     assert.ok(Array.isArray(list.items) && list.items.length > 0, "list 透传真 worker 的条目");
     assert.strictEqual(list.generation, snap.generation);
+    // 内容层的两种应答都经真实 worker 走一遍：成功是 ok:true + state:"ok" + 字节；读不出内容是 ok:true + state:"<错误码>"
+    // （不是 ok:false + error——那是整帧抛错才有的形态）。工具层曾只认 ok:false，把内容失败当成功回给页面，
+    // 页面拿不到字节只能按解码失败兜底（2026-12-06 真机取证）。桩写成 ok:false 时这一支在离线用例里永远是绿的
+    const image = list.items.find((it) => it.type === "image" && it.availability === "available" && it.hasContent);
+    assert.ok(image, "合成夹具里有可用的图片");
+    const thumb = await tools.assets_thumbnail.run({ assetId: image.assetId, generation: snap.generation }, viewArg);
+    assert.strictEqual(thumb.state, "ok", "可用图片的缩略图字节");
+    assert.ok(typeof thumb.data === "string" && thumb.data.length > 0 && typeof thumb.mime === "string", "成功应答带字节与类型");
+    const asText = await tools.assets_preview.run(
+      { assetId: image.assetId, generation: snap.generation, mode: "text" }, viewArg);
+    assert.deepStrictEqual(asText, { generation: snap.generation, state: "unsupported_mime", reason: "not_text" },
+      "内容层失败原样转出（图片按文本模式取），不冒充成功");
   } finally {
     mount.deactivate();   // 终止真实子进程
     if (prevDb === undefined) delete process.env.ZCODE_SESSION_DB_PATH; else process.env.ZCODE_SESSION_DB_PATH = prevDb;
