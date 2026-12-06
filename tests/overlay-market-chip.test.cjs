@@ -42,6 +42,8 @@ test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market'
 test('[MKT-CHIP-3] 浮层芯片：挂载/兜回/摘除与点击通道', () => {
   assert.match(S11, /function syncMarketChip\(\)/, 'syncMarketChip 存在');
   assert.match(S11, /function restoreMarketChip\(\)/, 'restoreMarketChip 存在');
+  assert.match(S11, /if \(!chip \|\| !host\) \{ restoreMarketChip\(\); return; \}/, '摘除路径：无载荷/无锚点 → restoreMarketChip');
+  assert.match(S11, /if \(inactive\(\)\) \{ restoreMarketChip\(\); return; \}/, '摘除路径：实例停用 → restoreMarketChip');
   assert.match(S11, /state\.marketSettings && state\.marketSettings\.status/, '载荷读 marketSettings.status.chip 链');
   assert.match(S11, /st\.chip && typeof st\.chip === "object"/, 'chip 形状门');
   assert.match(S11, /'\[data-testid="chat-model-select-trigger"\]'/, '锚点=模型选择触发按钮（trailing 容器）');

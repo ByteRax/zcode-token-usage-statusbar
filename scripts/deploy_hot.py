@@ -48,7 +48,8 @@ HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage
              "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
 COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # 后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
 # 台账里属于稳定运行目录、但由整包可信同步负责的选择性部署范围外文件（install-release.md §8.3）；
-# 显式列出而不是默默排除——台账新增这类文件时必须在这里表态，否则落入「未归类」受阻
+# 由 FILES 自动派生（根正本天然属可信同步面）。注意：PLUGIN_ONLY 的新文件不吃这条自动派生，
+# 必须在 PLUGIN_COLD/PLUGIN_VIEW/NONDEPLOY 里显式表态，未表态即落「未归类」受阻。
 SYNC_ONLY_FILES = tuple(n for n in _LEDGER_FILES if n not in HOT_FILES and n not in COLD_FILES)
 # 插件缓存面（extension host 从插件目录加载）：激活期 require / 惰性 require / Python worker，
 # 部署后需完全重启（扩展宿主重新激活）才生效
@@ -76,6 +77,13 @@ BACKUP_KEEP_PER_TARGET = 10
 BACKUP_MIN_AGE_S = 24 * 3600
 _BACKUP_NAME_RE = re.compile(r"\.pre-([A-Za-z0-9._-]{1,40})-(\d{8}-\d{6})$")
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：父进程没有控制台时子进程不闪黑框
+
+
+def _umask():
+    """取当前 umask（os.umask 会改值，只能设回探测；单线程调用点无竞争）。"""
+    current = os.umask(0o022)
+    os.umask(current)
+    return current
 _WINDOWS_POWERSHELL = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "WindowsPowerShell",
                                    "v1.0", "powershell.exe")
 # 常驻进程的命令行形如 …python.exe "…\zusage.py" serve；PowerShell 单引号串里的 ' 写成 ''
@@ -177,13 +185,15 @@ def scan_unregistered(plugin_dir):
     return sorted(found)
 
 
-_CLOSURE_REF_RE = re.compile(r'(?:require\s*\(\s*|entry\s*:\s*)"(\./[A-Za-z0-9._\-/]+)"')
+_CLOSURE_REF_RE = re.compile(r'(?:require\s*\(\s*|entry\s*:\s*)[\'"](./[A-Za-z0-9._\-/]+)[\'"]')
 _LEDGER_PY_MODULES = frozenset(n[:-3] for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_ONLY) if n.endswith(".py") and "/" not in n)
 
 
 def required_py_imports(source):
     """ast 解析出「未被 try/except 守卫」的本地模块导入名——守卫过的可选导入（降级路径）按可缺省处理，
-    未守卫的导入缺模块会在 import 时崩（1.5.20 token_rate/runtime_lock 半更新事故类）。"""
+    未守卫的导入缺模块会在 import 时崩（1.5.20 token_rate/runtime_lock 半更新事故类）。
+    守卫范围只算 try 的 body 与 handlers 体：orelse/finally 在 except 之后/无论成败都会执行，
+    其中的 ImportError 仍向外传播，属未守卫；except*（ast.TryStar）同算守卫。"""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -191,44 +201,61 @@ def required_py_imports(source):
     names = set()
 
     def visit(node, guarded):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.Import, ast.ImportFrom)) and not guarded:
-                for alias in child.names:
-                    if isinstance(child, ast.ImportFrom) and child.module:
-                        root = child.module.split(".")[0]
-                    else:
-                        root = alias.name.split(".")[0]
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if not guarded:
+                for alias in node.names:
+                    root = (node.module.split(".")[0] if isinstance(node, ast.ImportFrom) and node.module
+                            else alias.name.split(".")[0])
                     if root:
                         names.add(root)
-            visit(child, guarded or (isinstance(child, ast.Try) and bool(child.handlers)))
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Try, ast.TryStar)) and child.handlers:
+                for stmt in child.body:   # try 体：被守卫
+                    visit(stmt, True)
+                for handler in child.handlers:   # except 体：被守卫
+                    visit(handler, True)
+                for stmt in child.orelse:   # else：body 成功才执行，ImportError 仍外传＝未守卫
+                    visit(stmt, guarded)
+                for stmt in child.finalbody:   # finally：无论成败都执行＝未守卫
+                    visit(stmt, guarded)
+                continue
+            visit(child, guarded)
 
     visit(tree, False)
     return names
 
 
-def audit_runtime_closure(run_dir):
+def audit_runtime_closure(run_dir, overrides=None):
     """运行目录依赖闭包自检（只读）：目标目录里每个 .cjs/.js（沙箱视图页除外）以 require("./…")
     或视图 entry:"./…" 引用的同目录文件、每个 .py 引用的台账本地模块，都必须能在同一目录就位。
-    返回 [(所在文件, 缺失目标, 说明), …]；选择性部署漏带挂载件这类事故在此现形。"""
+    overrides={文件名: 字节}：部署预演用——查「计划部署后」的闭包而不是盘上旧字节（审查修复 M2：
+    否则旧 hub 不含新 require 时 dry-run 假绿灯）。跳过点前缀名（.pre-* 备份是留证不是部署面，
+    旧备份引用已删模块不该把目录染红）。返回 [(所在文件, 缺失目标, 说明), …]。"""
     run_dir = Path(run_dir)
+    overrides = overrides or {}
     missing = []
     try:
         names = sorted(e.name for e in os.scandir(os.fspath(run_dir)) if e.is_file())
     except OSError:
-        return missing
-    have = set(names)
+        names = []
+    scan = sorted((set(names) | set(overrides)) - {n for n in overrides if n.startswith(".")})
+    scan = [n for n in scan if not n.startswith(".")]
+    have = set(names) | set(overrides)
     view_files = set(PLUGIN_VIEW_FILES)
-    for name in names:
-        data = read_bytes(run_dir / name)
+    for name in scan:
+        data = overrides.get(name)
+        if data is None:
+            data = read_bytes(run_dir / name)
         if data is None:
             continue
         if name.endswith((".cjs", ".js")) and name not in view_files:
             for ref in sorted(set(_CLOSURE_REF_RE.findall(data.decode("utf-8", "replace")))):
-                if not (run_dir / ref).is_file():
+                if ref not in overrides and not (run_dir / ref).is_file():
                     missing.append((name, ref, "require/entry 引用的同目录文件缺失"))
         elif name.endswith(".py"):
             for mod in sorted(required_py_imports(data.decode("utf-8", "replace"))):
-                if mod in _LEDGER_PY_MODULES and (mod + ".py") not in have:
+                if mod in _LEDGER_PY_MODULES and (mod + ".py") not in have and (mod + ".py") not in overrides:
                     missing.append((name, mod + ".py", "台账本地模块在运行目录缺失"))
     return missing
 
@@ -268,6 +295,8 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
             if created_backups is not None:
                 created_backups.append(backup.name)
             os.chmod(tmp, stat.S_IMODE(old_stat.st_mode))
+        else:
+            os.chmod(tmp, 0o644 & ~_umask())   # 新建文件（mkstemp 是 0600）：与分发副本 0644 对齐
         try:
             _replace_retrying(tmp, target)   # 目标被瞬时句柄占住（Windows 上常见）时有界重试
         except OSError as exc:
@@ -497,6 +526,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，只做闭包自检用 --audit")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
+    if args.audit and (args.reason or args.prune_backups or args.files):
+        parser.error("--audit 是纯只读自检，不能与 --reason/--prune-backups/--files 同传")
     if args.wait < 0:
         parser.error("--wait 不能是负数")
     names = args.files or list(HOT_FILES)
@@ -511,6 +542,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     target_dir = Path(os.path.abspath(os.fspath(target_dir)))
 
     if args.prune_backups and not args.reason:
+        if args.audit:
+            parser.error("--audit 与 --prune-backups 互斥（纯清理模式不跑闭包自检）")
         # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份
         _deleted, failed, _kept = run_backup_prune(target_dir, dry_run=args.dry_run)
         return 1 if failed else 0
@@ -530,6 +563,9 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             for where, what, why in gaps:
                 print(f"  缺失  {where} → {what}（{why}）")
             return 1
+        if blocked:
+            print("闭包自检：通过；但存在未登记文件（见上），退出码 1")
+            return 1
         print("闭包自检：通过（require/entry 同目录引用与台账本地模块全部就位）")
         return 0
 
@@ -541,7 +577,10 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     blocked.extend(step["name"] for step in plan if step["action"] in ("protected", "cold", "synced"))
     if args.dry_run or not todo:
         prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
-        closure_missing = audit_runtime_closure(target_dir)
+        # 闭包预演（审查修复 M2）：把「计划部署后的字节」代入审计——盘上旧 hub 不含新 require 时
+        # 只查盘上字节会假绿灯，正是 2026-12-07 漏带挂载件事故的 dry-run 形态
+        overrides = {step["name"]: step["work"] for step in todo if step.get("work") is not None}
+        closure_missing = audit_runtime_closure(target_dir, overrides=overrides)
         for where, what, why in closure_missing:
             print(f"闭包缺失  {where} → {what}：{why}")
         return 1 if blocked or prune_failed or closure_missing else 0
@@ -555,6 +594,15 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     failed = []
     states = {}
     created_backups = []   # 本次运行留下的备份：同轮 --prune-backups 永不删它们
+    # 写入前闭包预演（审查修复 M2）：把待部署字节代入审计，缺挂载件在这里拦下——
+    # 运行目录未被改动，dry-run 的绿灯承诺在真部署前同样成立
+    pre_missing = audit_runtime_closure(target_dir,
+                                        overrides={step["name"]: step["work"] for step in todo if step.get("work") is not None})
+    if pre_missing:
+        for where, what, why in pre_missing:
+            print(f"闭包缺失  {where} → {what}：{why}")
+        print("闭包预演不通过：没有写入任何文件，先补齐依赖再部署")
+        return 1
     # 语法预检与取证用同一个 Node：--node 只接到默认的 syntax_check 上，注入的替身保持原样
     def check_file(path, name):
         if name in PLUGIN_VIEW_FILES:

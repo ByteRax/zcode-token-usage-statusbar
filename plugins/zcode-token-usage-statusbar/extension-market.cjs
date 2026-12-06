@@ -1360,6 +1360,12 @@ function createMarketMount(ctx, deps) {
     lastProjections.chipResult = result;   // 只留最近一份（供过期标记与重绘）
     const stale = Boolean(result.error);
     const built = buildChipText({ mode: cfg.market_chip_mode, locale, instrumentId: cfg.market_chip_instrument, result, stale });
+    /* hidden 档 buildChipText 回 null：清载荷落盘一次即止（审查修复：原实现对 null 解引用，
+     * 每个拉取拍抛 TypeError 被 catch 吃成 chip_query_failed，且事件路连带跳过 scheduleNotify） */
+    if (!built) {
+      if (lastChipBuilt) { lastChipBuilt = null; writeStatusFile(false); }
+      return;
+    }
     /* 同内容不重写状态文件（tick 之间价格/时间未变时零写放大） */
     if (lastChipBuilt && lastChipBuilt.text === built.text && lastChipBuilt.tooltip === built.tooltip) return;
     lastChipBuilt = built;

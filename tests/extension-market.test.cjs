@@ -313,6 +313,7 @@ test("[MC-EXT-20] market-status.json：形状、credentialSet 只有布尔、节
     const dl2 = d0 + 4000;
     while (statusFileOf(h).module.enabled !== false && Date.now() < dl2) await wait(50);
     assert.equal(statusFileOf(h).module.enabled, false, "关闭状态落进状态文件");
+    assert.equal(statusFileOf(h).chip, null, "总开关关闭 → chip 载荷一并清空（stopEngineSoft 置空链）");
     assert.ok(Date.now() - d0 < 3500, "关闭写入在节流窗口内完成，不无限拖延");
     mount.deactivate();
   } finally {
@@ -397,8 +398,10 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   try {
     const mount = await mountEnabled(h, fake);
     await mount.refreshChipNow();   // pullChipOnce → updateChipFromResult → writeStatusFile
-    await wait(1100);               // 状态文件 ≥1s 节流：等尾随写把 chip 载荷落盘
-    const st = h.readStatusFile();
+    /* 状态文件 ≥1s 节流：有界轮询等尾随写把 chip 载荷落盘（固定 sleep 满载余量不足，tests.md 惯例） */
+    const dlA = Date.now() + 4000;
+    let st = h.readStatusFile();
+    while ((!st || !st.chip) && Date.now() < dlA) { await wait(50); st = h.readStatusFile(); }
     assert.ok(st && st.chip && typeof st.chip.text === "string" && st.chip.text.length <= 40, "chip 载荷随状态文件落盘且 text ≤40");
     assert.ok(typeof st.chip.tooltip === "string" && st.chip.tooltip.length <= 200, "tooltip ≤200");
     assert.equal(st.chip.mode, "fixed");
@@ -414,8 +417,10 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   try {
     const mountOff = await mountEnabled(hOff, createFakeEngine());
     await mountOff.refreshChipNow();
-    await wait(1100);
-    const stOff = hOff.readStatusFile();
+    const dlB = Date.now() + 4000;
+    let stOff = hOff.readStatusFile();
+    while (Date.now() < dlB && (!stOff || stOff.updatedAt === undefined)) { await wait(50); stOff = hOff.readStatusFile(); }   // 等关开关后的首次状态写
+    stOff = hOff.readStatusFile();
     assert.ok(!stOff || stOff.chip == null, "关芯片开关 → chip 载荷缺席");
     assert.equal(hOff.slotUpdates.filter((u) => u.itemId === "market-chip").length, 0, "关芯片开关也不写插槽");
     mountOff.deactivate();

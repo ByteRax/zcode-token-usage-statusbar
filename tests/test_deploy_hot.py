@@ -671,6 +671,12 @@ class DeployHotUniverseTests(DeployHotMainTests):
                    | set(deploy_hot.PLUGIN_COLD_FILES) | set(deploy_hot.PLUGIN_VIEW_FILES) | set(deploy_hot.NONDEPLOY_FILES))
         top_level_code = {n for n in ledger if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
         self.assertTrue(top_level_code <= buckets, "未分类的台账文件: " + ", ".join(sorted(top_level_code - buckets)))
+        # 关键成员落位抽查（⊆ 断言因 NONDEPLOY 为余集而对「有无分类」恒真，此处钉实质归类）
+        self.assertIn("overlay.js", deploy_hot.HOT_FILES)
+        self.assertIn("inject-main.cjs", deploy_hot.COLD_FILES)
+        self.assertIn("runtime_lock.py", deploy_hot.SYNC_ONLY_FILES)
+        self.assertIn("README.md", deploy_hot.NONDEPLOY_FILES)
+        self.assertIn(".zcode-plugin/plugin.json", deploy_hot.NONDEPLOY_FILES)
         # 类别互斥：一个文件只属于一个类别
         overlap = ((set(deploy_hot.HOT_FILES) & set(deploy_hot.COLD_FILES))
                    | (set(deploy_hot.HOT_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
@@ -772,3 +778,67 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual(code, 1, out)
         self.assertIn("可信同步", out)
         self.assertEqual((self.run / name).read_bytes(), BASE, "可信同步类文件不写")
+
+    def test_audit_skips_dot_prefixed_backups(self):
+        """审查 M1：.pre-* 备份是留证不是部署面——旧备份引用已删模块不得把目录染红。"""
+        _write(self.run, "quota-client.cjs", b'require("./model-puller.cjs");\n')
+        _write(self.run, "model-puller.cjs", b"module.exports = 1;\n")
+        _write(self.run, ".pre-issue-1-20261101-120000-model-puller.cjs", b'require("./market-client.cjs");\n')
+        self.assertEqual(deploy_hot.audit_runtime_closure(self.run), [])
+
+    def test_dry_run_closure_preview_uses_planned_bytes(self):
+        """审查 M2：dry-run 把「计划部署后的字节」代入审计——运行目录旧 hub 不含新 require、
+        依赖件缺席时，盘上字节查不出来（假绿灯），预演字节才现形；且不写入任何文件。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 旧字节无该 require
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("extension-market.cjs", out)
+        self.assertEqual((self.run / "extension-main.cjs").read_bytes(), b"console.log('old hub');\n", "dry-run 不写盘")
+        _write(self.run, "extension-market.cjs", b"module.exports = 1;\n")   # 对照：依赖补齐后转绿
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
+    def test_required_py_imports_guard_scope(self):
+        """审查 m-2：守卫只算 try 的 body/handlers；orelse/finally 的导入会向外传播＝未守卫；except* 算守卫。"""
+        src = (
+            "import os\n"
+            "try:\n"
+            "    import aa_guarded\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "else:\n"
+            "    import bb_else\n"
+            "finally:\n"
+            "    import cc_fin\n"
+        )
+        names = deploy_hot.required_py_imports(src)
+        self.assertIn("os", names)
+        self.assertNotIn("aa_guarded", names)
+        self.assertIn("bb_else", names)
+        self.assertIn("cc_fin", names)
+
+    def test_new_file_deploy_gets_world_readable_mode(self):
+        """审查 m-5：新建文件走 mkstemp（0600），落盘应对齐分发副本的 0644（按当前 umask 修）。"""
+        view_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        view_dir.mkdir(parents=True, exist_ok=True)
+        _write(view_dir, "extension-view-market.js", b"view body\n")
+        code, out = self._main(["--reason", "mkt", "--wait", "0", "--files", "extension-view-market.js"],
+                               baselines={})
+        self.assertEqual(code, 0, out)
+        probe = os.umask(0o022)
+        os.umask(probe)
+        self.assertEqual((self.run / "extension-view-market.js").stat().st_mode & 0o777, 0o644 & ~probe)
+
+    def test_audit_flag_conflicts_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--reason", "x"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--files", "overlay.js"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--prune-backups"])

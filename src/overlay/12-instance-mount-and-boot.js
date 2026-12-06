@@ -1553,6 +1553,7 @@
       }
       restoreEnhanceBtn(true);   // v344：摘除增强按钮（清相位与定时器，不留孤儿节点）；v344.3：dispose 中断在途增强请求
       restoreTpsChip();   // v146：摘除精简模式速率 chip（含在显 tooltip）
+      restoreMarketChip();   // v661：摘掉行情芯片（含在显详情卡；pane 回收时防卡悬挂）
       restoreGitChip();   // v96：摘掉本 pane 的 Git chip（含在显 tooltip）
       restoreSysmonChip();   // v356：摘掉本 pane 的系统状态 chip（含在显 tooltip）
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356 review：dispose 后 chip 早退分支不触发重算，须无条件补发（末实例销毁即停采样）
