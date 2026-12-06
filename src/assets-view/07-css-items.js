@@ -10,7 +10,8 @@
     .sa-card.sa-selected:focus-visible { outline-offset: 3px; }
     .sa-thumb { position: relative; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--sa-thumb); border-bottom: var(--sa-line) solid var(--sa-thumb-line); }
     .sa-thumb-media { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 100%; min-width: 0; }
-    .sa-thumb-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    /* 等比完整显示、不裁切（产品规格：缩略图 16:10、contain）；比例不是 16:10 的图在缩略图底色上留边 */
+    .sa-thumb-img { display: block; width: 100%; height: 100%; object-fit: contain; }
     .sa-fileart { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-width: 0; max-width: 100%; padding: 4px; }
     .sa-fileart .sa-icon { color: var(--sa-tone, var(--sa-tone-other)); }
     .sa-fileart-caption { max-width: 100%; color: var(--sa-muted); font-size: .92em; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }

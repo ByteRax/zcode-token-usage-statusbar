@@ -31,7 +31,9 @@
 1. **宿主不向沙箱页注入任何 CSS 变量**。仓库现有三个视图页引用的 `--color-background` 这类名字在沙箱里取不到值，
    实际靠 `data-theme` 对应的字面量回退值显示颜色。宿主真正下发的是 **MCP Apps 标准样式变量**，放在
    `hostContext.styles.variables`（七十余个键），要由页面自己写到根元素上。
-2. **主题变化即时推送**：宿主根元素的类或样式一变，就推一次 host-context-changed，页面在订阅回调里重写变量即可。
+2. **主题变化即时推送**：宿主根元素的类或样式一变，就推一次 host-context-changed；但**订阅回调不带参数**
+   （`window.zcode.subscribe` 的回调对工具输入、主题变化等事件都一样是空参调用），`window.zcode.hostContext` 是
+   活的取值器——页面在回调里从桥上现读再重写变量（§6）。
    zai 主题（深 `#161616` 底、浅 `#f8f8f8` 底）**没有品牌色**：下发的「info / ring」都是黑白。
 3. **图片能力齐全**：沙箱 CSP 的 `img-src` 放行 `data:` 与 `blob:`（PNG 与 SVG 作为图片源都实测可显示）；
    Canvas 2D、`createImageBitmap`、IntersectionObserver、ResizeObserver 都可用。SVG 只作为 `<img>` 的源，不作为文档。
@@ -207,9 +209,10 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 
 ## 6. 主题、字号与字族
 
-- **应用宿主变量**：启动时与每次 host-context-changed，把 `hostContext.styles.variables` 里 `--` 开头的字符串键
-  （至多 200 个）逐个 `setProperty` 到 `document.documentElement`；同时把 `data-theme` 设为 `theme`
-  （只认 `dark`，其余按浅色）。`--font-sans` / `--font-mono` 是宿主的同名键，直接落下即生效。
+- **应用宿主变量**：启动时、就绪后与每次宿主通知（`window.zcode.subscribe` 的回调**不带参数**，与主题无关的事件
+  也走它；回调入参一律不采信），从 `window.zcode.hostContext` 现读上下文，把 `styles.variables` 里 `--` 开头的
+  字符串键（至多 200 个）逐个 `setProperty` 到 `document.documentElement`；同时把 `data-theme` 设为 `theme`
+  （只认 `dark`，其余按浅色）。拿不到上下文时主题与语言保持现状（缺省深色、中文），不猜。`--font-sans` / `--font-mono` 是宿主的同名键，直接落下即生效。
 - **字号**：页面声明 `--ui-font-size: var(--font-text-sm-size);`（宿主的界面字号设置随之变化），正文
   `font-size: var(--ui-font-size, 12px)`；其余一律相对单位。
 - **别名**：`--sa-*` 每个别名都是 `var(<宿主标准变量>, <字面量>)`；字面量取本机实测值。深色是缺省一套
@@ -430,7 +433,8 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
   不能按标题分组；没有 `sessionId` 时退回按标题），组间按组内最新时间降序；会话范围按**日期**
   分组（数据契约里没有轮次序号，按日期是规格允许的回退），最新的一天在最前。组内沿用当前排序。分组可折叠。
 - **卡片**（`.sa-card[data-sa-id][tabindex=0][role=button][aria-selected]`）：`.sa-thumb`（图片且可用时有
-  `img.sa-thumb-img`，否则是 `.sa-fileart` 占位：类型图标 + 扩展名）、左下角 `.sa-tag`（「N 次引用」，不可用时是
+  `img.sa-thumb-img`——等比完整显示（`contain`），比例不是 16:10 的图在缩略图底色上留边、不裁切，
+  否则是 `.sa-fileart` 占位：类型图标 + 扩展名）、左下角 `.sa-tag`（「N 次引用」，不可用时是
   「不可用」警示色）、`.sa-meta`（`.sa-fname`、「大小 · 来源」、项目范围多一行会话标题、末行时间与「缺失」）。
 - **列表行**（`.sa-listrow[data-sa-id]`）：`.sa-listfile`（类型图标 + `.sa-fname` + `.sa-sub`「N 次引用」）与五列
   （`.sa-col-source / -session / -size / -date / -status`）。窄屏隐藏来源、会话、时间三列，中屏隐藏会话与状态。

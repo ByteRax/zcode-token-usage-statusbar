@@ -1277,3 +1277,54 @@ test('页脚：加载中只有前半与「—」，失败带状态点，stale �
   assert.ok(view.el('sa-foot-left').textContent.indexOf('刷新失败') >= 0, 'stale 时页脚标刷新失败');
   assert.ok(view.q('.sa-dot-err'), 'stale 也有状态点');
 });
+
+/* ======================================================================
+ * 宿主桥的真机契约（隔离实例 2026-12-06 实证：设置页切主题后页面主题错乱）
+ * ====================================================================== */
+test('订阅回调不带参数：主题、语言与样式变量从桥上现读；拿不到上下文时主题保持现状', async () => {
+  const view = await boot(readyTools(), { theme: 'dark', styles: { '--color-background-primary': '#161616' } });
+  const html = view.doc.documentElement;
+  assert.ok(html.getAttribute('data-theme') === 'dark');
+  assert.ok(html.style.getPropertyValue('--color-background-primary') === '#161616');
+  // 宿主切到浅色：桥上的上下文变了，回调被调用但不带入参
+  Object.assign(view.hostContext, { theme: 'light', locale: 'en-US',
+    styles: { variables: { '--color-background-primary': '#f8f8f8' } } });
+  view.subs.context.slice().forEach((fn) => fn());
+  await flush();
+  assert.ok(html.getAttribute('data-theme') === 'light');
+  assert.ok(html.style.getPropertyValue('--color-background-primary') === '#f8f8f8');
+  assert.ok(view.el('sa-title').textContent === 'Session Assets');
+  // 回调入参一律不采信：入参说是深色中文，桥上仍是浅色英文
+  view.subs.context.slice().forEach((fn) => fn({ theme: 'dark', locale: 'zh-CN' }));
+  await flush();
+  assert.ok(html.getAttribute('data-theme') === 'light');
+  assert.ok(view.el('sa-title').textContent === 'Session Assets');
+  // 与主题无关的通知走同一个回调：什么都不变
+  view.poke();
+  await flush();
+  assert.ok(html.getAttribute('data-theme') === 'light');
+  assert.ok(view.state().phase === 'ready');
+  // 桥上暂时没有上下文：保持现状，不回落到浅色
+  view.dropContext();
+  view.poke();
+  await flush();
+  assert.ok(html.getAttribute('data-theme') === 'light');
+  assert.ok(view.state().theme === 'light');
+  // 从头就没有宿主桥：不猜主题（样式缺省就是深色），语言落到中文
+  const bare = await boot(readyTools(), { bridge: false });
+  assert.ok(bare.doc.documentElement.getAttribute('data-theme') === null);
+  assert.ok(bare.state().theme === 'dark');
+  assert.ok(bare.doc.documentElement.getAttribute('lang') === 'zh-CN');
+});
+
+/* ======================================================================
+ * 卡片缩略图的适配方式（产品规格：16:10、contain，非裁切关键图）
+ * ====================================================================== */
+test('卡片缩略图等比完整显示：产物样式里 .sa-thumb-img 是 contain，没有任何裁切式适配', () => {
+  // 样式段取原文（stripComments 是给脚本段用的：它按 JavaScript 的引号规则扫描）
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  const rule = /\.sa-thumb-img\s*\{([^}]*)\}/.exec(css);
+  assert.ok(rule !== null, '产物里有 .sa-thumb-img 规则');
+  assert.ok(/object-fit\s*:\s*contain/.test(rule[1]) === true);
+  assert.ok(/object-fit\s*:\s*cover/.test(css) === false);
+});

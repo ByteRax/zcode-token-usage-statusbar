@@ -146,7 +146,7 @@ function loadView(opts = {}) {
   const subs = { context: [], resource: [], resourceSubs: [] };
   const observers = [];
   const tools = Object.assign({}, opts.tools || {});
-  const hostContext = Object.assign({ theme: opts.theme === undefined ? 'dark' : opts.theme, locale: opts.locale === undefined ? 'zh-CN' : opts.locale },
+  let hostContext = Object.assign({ theme: opts.theme === undefined ? 'dark' : opts.theme, locale: opts.locale === undefined ? 'zh-CN' : opts.locale },
     opts.styles ? { styles: { variables: opts.styles } } : {});
   let ready = opts.ready === undefined ? Promise.resolve() : opts.ready;
 
@@ -158,7 +158,8 @@ function loadView(opts = {}) {
     removeEventListener(type, fn) { const a = this.listeners[type] || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); },
   };
   const zcode = {
-    hostContext,
+    // 真机的桥上这是活的取值器，订阅回调不带参数（宿主 aliasRuntime 的 notify 只逐个调用 listener）
+    get hostContext() { return hostContext; },
     ready: () => ready,
     subscribe(fn) { subs.context.push(fn); return () => { const i = subs.context.indexOf(fn); if (i >= 0) subs.context.splice(i, 1); }; },
     onResourceUpdated(fn) { subs.resource.push(fn); return () => { const i = subs.resource.indexOf(fn); if (i >= 0) subs.resource.splice(i, 1); }; },
@@ -230,7 +231,8 @@ function loadView(opts = {}) {
   const mods = window.__sa;
   const scroll = () => doc.getElementById('sa-scroll');
   const view = {
-    doc, window, mods, calls, logs, urls, subs, observers, canvas, created, zcode, hostContext, clock,
+    doc, window, mods, calls, logs, urls, subs, observers, canvas, created, zcode, clock,
+    get hostContext() { return hostContext; },
     plain, flush,
     el: (id) => doc.getElementById(id),
     q: (sel) => doc.body.querySelector(sel),
@@ -251,7 +253,9 @@ function loadView(opts = {}) {
     change: (target, value) => { const node = view.node(target); if (node.type === 'checkbox') node.checked = !!value; else node.value = value; return node.fire('change', {}); },
     /* 宿主侧动作 */
     notify: (uri) => { subs.resource.slice().forEach((fn) => fn(uri === undefined ? STATE_URI : uri)); },
-    setContext: (ctx) => { Object.assign(hostContext, ctx); subs.context.slice().forEach((fn) => fn(plain(hostContext))); },
+    setContext: (ctx) => { Object.assign(hostContext, ctx); subs.context.slice().forEach((fn) => fn()); },
+    poke: () => { subs.context.slice().forEach((fn) => fn()); },   // 宿主对与主题无关的事件也走同一个回调
+    dropContext: () => { hostContext = null; },                    // 握手前 / 上下文暂时拿不到
     advance: (ms) => clock.advance(ms),
     mounted: () => Object.keys(mods.saItems.mounted).map((k) => mods.saItems.mounted[k]),
     dispose: () => mods.saBoot.dispose(),

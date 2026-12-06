@@ -271,6 +271,11 @@
 - `pub:` 主题切换是推送：`extensionViewPage.ts` 用 MutationObserver 盯宿主根元素的 `class` / `style` / `data-theme`，
   一变就 `setHostContext`。`theme` 取根元素是否带 `dark` 类；主题色来自 `theme-zai-dark` / `theme-zai-light` 这类主题类
   （只增删 `dark` 类不会换色）。
+- `pub:` **页面侧的订阅回调不带参数**（`aliasRuntime.ts`：`const notify = () => { for (const listener of listeners)
+  listener(); … }`；`app.onhostcontextchanged = () => notify()`，工具输入 / 结果 / 取消、`setWidgetState` 后也调
+  `notify()`），`window.zcode.hostContext` 是活的取值器（`get hostContext() { return app.getHostContext() ?? null }`）。
+  页面必须在回调里从桥上现读，不能用回调入参。`asar:` 隔离实例 4.1.2 经设置页切主题实证：回调入参为 `undefined`，
+  桥上的值随之更新——按入参写的页面切一次主题就落到「浅色 + 旧变量」的混色态（界面分册 §2、§6）。
 - `asar:` 推送实测（zai 主题，界面字号 14）：深色底 `#161616`、次级面 `#202020`、正文 `oklch(97% 0 0)`、分隔线
   `#ffffff1a`；浅色底 `#f8f8f8`、次级面 `#ffffff`、正文 `oklch(20.5% 0 0)`、分隔线 `#0d0d0d1a`。两套里
   `--color-text-info`、`--color-border-info`、`--color-ring-*` 都是纯黑或纯白：**这套主题没有品牌色**。界面字号随根元素的
