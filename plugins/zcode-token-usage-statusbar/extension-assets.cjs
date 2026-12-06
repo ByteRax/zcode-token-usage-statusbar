@@ -311,8 +311,8 @@ function tightenName(raw) {
  * 校验）。数据层 locator 给的 win 形态是跨平台规范形——盘符 + 正斜杠（数据分册 §7.3）；Windows 主进程用
  * path.win32 规范化会把正斜杠折成反斜杠，与自身不等即 invalid_path，引用类的打开 / 定位 / 复制路径整类被拒
  * （每日巡检 WDA-119）。扩展进程是票据的生产方，由它把这种形态换成本平台的原生分隔符：只认「盘符 + 正斜杠」、
- * 只动分隔符——别的字符一个不碰，其余形态（POSIX 绝对路径、UNC、设备命名空间、备用数据流）原样交给主进程的
- * 形状规则去拒。 */
+ * 只动分隔符——别的字符一个不碰（备用数据流的冒号原样留着，照样过不了主进程的形状门），不是这种形态的输入
+ * （POSIX 绝对路径、UNC、设备命名空间、盘符相对）一个字符都不动，交给主进程的形状规则去拒。 */
 function ticketPathForm(p) {
   if (process.platform !== "win32" || typeof p !== "string" || !/^[A-Za-z]:\//.test(p)) return p;
   return p.replace(/\//g, "\\");

@@ -198,7 +198,7 @@ test("W8 ticketPathForm 的平台形态：win32 把正斜杠换成反斜杠，�
     assert.strictEqual(M.ticketPathForm("C:\\Users\\w\\notes.txt"), "C:\\Users\\w\\notes.txt", "已是原生形态：原样");
     assert.strictEqual(M.ticketPathForm("C:/Users/w/a b/中文.md"), "C:\\Users\\w\\a b\\中文.md", "空格与中文原样");
     assert.strictEqual(M.ticketPathForm("c:/users/w/notes.txt"), "c:\\users\\w\\notes.txt", "不做大小写归一（留给主进程）");
-    // 只认「盘符 + 正斜杠」、只动分隔符：备用数据流语法原样留给主进程去拒；不是盘符形态的输入一个字符都不碰
+    // 只认「盘符 + 正斜杠」、只动分隔符：备用数据流的冒号原样留给主进程去拒（分隔符照换）；不是盘符形态的输入一个字符都不碰
     assert.strictEqual(M.ticketPathForm("C:/Users/w/notes.txt:hidden"), "C:\\Users\\w\\notes.txt:hidden");
     assert.strictEqual(M.ticketPathForm("//server/share/x.txt"), "//server/share/x.txt", "UNC：原样（主进程照拒）");
     assert.strictEqual(M.ticketPathForm("//?/C:/data/x.txt"), "//?/C:/data/x.txt", "设备命名空间：原样（主进程照拒）");
