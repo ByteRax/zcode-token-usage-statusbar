@@ -929,6 +929,26 @@ async function activate(ctx, deps = {}) {
     marketMount = null;
   }
 
+  /* 会话资源中心挂载模块（specs/session-assets-invoke.md §5.1）：与行情挂载同款——同一激活事务内惰性 require
+   * 并激活，失败吞掉只记原因；该模块任何异常都不得影响 insights / context / usage 与行情模块的注册与停用。
+   * 开关 session_assets_enabled 缺省关：关闭时它不注册视图、不读请求文件、不写任何文件（只把启动器条目藏起来）。
+   * 解释器候选链与本文件的 CLI 调用同一条（worker 由它启动）。 */
+  let assetsMount = null;
+  try {
+    const { createAssetsMount } = require("./extension-assets.cjs");
+    assetsMount = createAssetsMount(ctx, { ...deps, onRuntimeDirEvent, runtimeDir: RUNTIME_DIR, pythonCandidates, interpreterUnusable });
+    await assetsMount.activate();
+  } catch (e) {
+    try { ctx.log.error("assets mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
+    assetsMount = null;
+  }
+  function assetsMountReady() {
+    try {
+      const status = assetsMount && typeof assetsMount.status === "function" ? assetsMount.status() : null;
+      return !!(status && status.state === "active");
+    } catch { return false; }
+  }
+
   function writeRuntimeJsonAtomic(fileName, data) {
     try {
       const dst = path.join(OPEN_REQ_DIR, fileName);
@@ -953,6 +973,9 @@ async function activate(ctx, deps = {}) {
       openSession: !!(ctx.sessions && typeof ctx.sessions.openSession === "function"),
       grantRequest: !!(ctx.grants && typeof ctx.grants.request === "function"),
       sessionsGranted,
+      /* 会话资源中心：挂载模块处于启用态（视图已注册）才为 true——主桥据此决定要不要给浮层下发入口能力
+       *（specs/session-assets-invoke.md §2.3）；模块缺席、停用或宿主不支持一律 false。 */
+      sessionAssets: assetsMountReady(),
       ts: Date.now(),
     });
   }
@@ -1104,7 +1127,12 @@ async function activate(ctx, deps = {}) {
 
   return {
     dispose() {
-      /* 停用路径先收市场挂载模块（同步、≤300ms、自身吞错），再走原有清理。 */
+      /* 停用路径先收会话资源中心挂载模块（终止它的 worker、退订运行目录事件），再收市场挂载模块
+       *（同步、≤300ms、自身吞错），再走原有清理。两个模块都自身吞错。 */
+      if (assetsMount) {
+        try { assetsMount.deactivate(); } catch { /* ignore */ }
+        assetsMount = null;
+      }
       if (marketMount) {
         try { marketMount.deactivate(); } catch { /* ignore */ }
         marketMount = null;
