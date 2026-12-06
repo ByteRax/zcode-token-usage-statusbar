@@ -896,6 +896,10 @@ class ResolveArtifactEntryTests(unittest.TestCase):
         self.assertEqual(segment, "sess_..")
         directory = os.path.join(self.root, segment)
         os.makedirs(directory)
+        if segment not in os.listdir(self.root):
+            # 按实际建出来的目录名判断能不能继续（不按平台猜）：Windows 的 Win32 路径规范化会吃掉末尾组件的
+            # 尾部点号，`sess_..` 实际建成 `sess_`，再往里写文件直接找不到——这个字面目录在这种平台上造不出来
+            self.skipTest("此平台建不出字面目录 `sess_..`（末尾组件的尾部点号被路径规范化吃掉），命中用例缺席")
         with open(os.path.join(directory, AID_OK), "wb") as handle:
             handle.write(b"data:image/png;base64,AAAA")
         result = AQ.resolve_artifact_entry(self.root, "sess_..", AID_OK)

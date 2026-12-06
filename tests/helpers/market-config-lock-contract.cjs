@@ -43,6 +43,11 @@ function deadPid() {
   return deadPidPromise;
 }
 
+/* 「恒存在但普通用户无权向它发信号」的进程（判「pid 活、EPERM 算活」的用例用）：POSIX 是 pid 1；Windows 上
+ * pid 1 不存在（ESRCH，会被判成死持有者），等价物是 System 进程 pid 4（OpenProcess 被拒 → EPERM）——
+ * 与 inject-market-settings.test.cjs 的 statusAlive 用例同款取值。 */
+const PROTECTED_PID = process.platform === "win32" ? 4 : 1;
+
 /* 伪造一把外部锁：JSON {pid, token, createdAt} + 可选回拨 mtime/createdAt。 */
 async function forgeLock(dir, { pid, token, ageMs, createdAgoMs } = {}) {
   const now = Date.now();
@@ -107,7 +112,12 @@ function registerLockContract({ name, withLock, tmp }) {
 
   test(`${name}：pid 活（EPERM 算活）且租约未超：mtime 超过 staleMs 也不回收 → busy，慢事务 60 秒内不被活进程抢`, { timeout: 10000 }, async () => {
     const dir = tmp();
-    await forgeLock(dir, { pid: 1, ageMs: 5000, createdAgoMs: 3000 });   // mtime 5s 前、createdAt 3s 前：双 stat 已超 stale，但持有者活着、租约远未到
+    // 前提自检：这个 pid 在本机必须判「活」（信号 0 成功或 EPERM）；被判死的话本条测的就不是「活持有者」，
+    // 红在前提上而不是红在实现上，报错能直接区分两者
+    let probeErr = null;
+    try { process.kill(PROTECTED_PID, 0); } catch (e) { probeErr = e && e.code; }
+    assert.notEqual(probeErr, "ESRCH", `受保护 pid ${PROTECTED_PID} 在本机被判死，用例前提不成立`);
+    await forgeLock(dir, { pid: PROTECTED_PID, ageMs: 5000, createdAgoMs: 3000 });   // mtime 5s 前、createdAt 3s 前：双 stat 已超 stale，但持有者活着、租约远未到
     const r = await withLock(dir, () => assert.fail("不该进 fn"), { waitMs: 150, retryMs: 20, staleMs: 1000 });
     assert.deepStrictEqual(r, { ok: false, error: { code: "busy" } });
     const raw = JSON.parse(fs.readFileSync(lockPath(dir), "utf8"));

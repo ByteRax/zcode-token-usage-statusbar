@@ -460,8 +460,9 @@ class BadRowTests(_ScopeCase):
         for index in range(6):
             fx.upload("alpha-main", "bulk-%d" % index, "bulk-%d.png" % index, self.fxm.tiny_png(2, 2 + index), mime="image/png")
         fx._con.commit()
+        # 片预算 0 = 每片恰好扫一个成员（0.05 毫秒在 Windows 上切不出片：time.monotonic 约 15.6 毫秒才走一格）
         self.worker = self.aq.Worker(db_path=lambda: self.db_path, artifact_root=str(fx.artifacts_dir),
-                                     home=str(fx.home), env={}, open_slice_ms=0.05, slice_ms=0.05)
+                                     home=str(fx.home), env={}, open_slice_ms=0, slice_ms=0)
         first = self.ok(self.open(1, self.members("alpha-main", "alpha-formats", "alpha-workflow")))
         self.assertIn(first["status"], ("loading", "partial"))
         self.assertLess(first["progress"]["doneSessions"], 3)

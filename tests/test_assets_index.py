@@ -735,8 +735,10 @@ class ListAndCursorTests(_IndexCase):
 
     def test_cursor_survives_index_growth(self):
         fx = self.fx
+        # 片预算 0 = 每片恰好扫一个成员（advance 在每个成员扫完后判 now >= now + 预算，恒成立）。原先写 0.05 毫秒，
+        # 在 Windows 上切不出片：time.monotonic 是 GetTickCount64，约 15.6 毫秒才走一格，同一刻度里到不了截止时刻
         self.worker = self.aq.Worker(db_path=lambda: self.db_path, artifact_root=str(fx.artifacts_dir),
-                                     home=str(fx.home), env={}, open_slice_ms=0.05, slice_ms=0.05)
+                                     home=str(fx.home), env={}, open_slice_ms=0, slice_ms=0)
         self.reopen(2, "alpha-main", "alpha-formats", "alpha-workflow")
         page = self.ok(self.call("list", 2, sort="name", limit=3))
         self.assertFalse(page["complete"])
@@ -818,10 +820,10 @@ class ListAndCursorTests(_IndexCase):
 
     def test_sort_cache_is_dropped_when_a_later_slice_adds_entities(self):
         """排序缓存绑定修订号：扫描没跑完时查过的筛选，后面几片又扫出实体之后再查必须反映新实体，
-            不能回早先那份（不全的）列表。每片只扫一个成员（片预算压到 0.05 毫秒）。"""
+            不能回早先那份（不全的）列表。每片只扫一个成员（片预算压到 0，理由见 test_cursor_survives_index_growth）。"""
         fx = self.fx
         self.worker = self.aq.Worker(db_path=lambda: self.db_path, artifact_root=str(fx.artifacts_dir),
-                                     home=str(fx.home), env={}, open_slice_ms=0.05, slice_ms=0.05)
+                                     home=str(fx.home), env={}, open_slice_ms=0, slice_ms=0)
         self.reopen(2, "alpha-main", "alpha-formats", "alpha-workflow")
         partial = self.ok(self.call("list", 2, sort="name"))
         for _attempt in range(50):                        # 推进到扫描结束（期间索引在增长）
@@ -1138,7 +1140,9 @@ class ReferenceActionTests(_IndexCase):
         self.assertTrue(inline["partId"].startswith("part_"))
         notes, _ref = self.reference("notes.txt")
         reference = self.payload(self.ok(self.call("locator", 1, assetId=notes["assetId"])))
-        self.assertEqual((reference["kind"], reference["path"]), ("reference", fx.files["alpha-notes"]))
+        # 按 Path 比位置而不比字面串：引用类路径是 §7.3 的规范化路径，Windows 上折成正斜杠（盘符大写），
+        # 夹具路径是系统原生分隔符（与上一段 artifact 路径的比法一致）
+        self.assertEqual((reference["kind"], Path(reference["path"])), ("reference", Path(fx.files["alpha-notes"])))
         missing = one(self.items(1), lambda item: item["availability"] == "missing", "缺失的 artifact")
         self.assertError(self.call("locator", 1, assetId=missing["assetId"]), "artifact_missing", "artifact_missing")
         self.assertError(self.call("locator", 1, assetId="a" + "0" * 32), "stale_generation", "unknown_asset")
