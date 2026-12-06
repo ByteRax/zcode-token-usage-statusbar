@@ -658,3 +658,117 @@ class DeployHotReparsePointSkipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeployHotUniverseTests(DeployHotMainTests):
+    """v658 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
+
+    def test_ledger_code_files_all_classified(self):
+        """sync_plugin 台账里每个顶层代码文件必须恰好落入一个部署类别或 NONDEPLOY——
+        新文件进了台账却没分类时，本用例红（逼出分类决定，杜绝「清单知道、部署不知道」）。"""
+        ledger = set(deploy_hot._LEDGER_FILES) | set(deploy_hot._LEDGER_PLUGIN_ONLY)
+        buckets = (set(deploy_hot.HOT_FILES) | set(deploy_hot.COLD_FILES) | set(deploy_hot.SYNC_ONLY_FILES)
+                   | set(deploy_hot.PLUGIN_COLD_FILES) | set(deploy_hot.PLUGIN_VIEW_FILES) | set(deploy_hot.NONDEPLOY_FILES))
+        top_level_code = {n for n in ledger if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
+        self.assertTrue(top_level_code <= buckets, "未分类的台账文件: " + ", ".join(sorted(top_level_code - buckets)))
+        # 类别互斥：一个文件只属于一个类别
+        overlap = ((set(deploy_hot.HOT_FILES) & set(deploy_hot.COLD_FILES))
+                   | (set(deploy_hot.HOT_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
+                   | (set(deploy_hot.COLD_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
+                   | (set(deploy_hot.HOT_FILES) & set(deploy_hot.PLUGIN_COLD_FILES))
+                   | (set(deploy_hot.COLD_FILES) & set(deploy_hot.PLUGIN_COLD_FILES))
+                   | (set(deploy_hot.PLUGIN_COLD_FILES) & set(deploy_hot.PLUGIN_VIEW_FILES)))
+        self.assertEqual(overlap, set())
+        # 台账里的行情三件与扩展宿主必须落在插件面类别（本事故的根治锚点）
+        for name in ("extension-main.cjs", "extension-market.cjs", "market-engine.cjs"):
+            self.assertIn(name, deploy_hot.PLUGIN_COLD_FILES)
+        self.assertIn("extension-view-market.js", deploy_hot.PLUGIN_VIEW_FILES)
+
+    def test_source_rel_maps_plugin_only_names(self):
+        self.assertEqual(deploy_hot.source_rel("overlay.js"), "overlay.js")
+        self.assertEqual(deploy_hot.source_rel("extension-market.cjs"),
+                         deploy_hot.PLUGIN_PREFIX + "extension-market.cjs")
+
+    def test_scan_unregistered_flags_stray_code_files_only(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        plugin_dir = Path(tmp.name)
+        _write(plugin_dir, "extension-market.cjs", b"x\n")          # 台账内：不告警
+        _write(plugin_dir, "stray-module.cjs", b"x\n")              # 台账外代码：告警
+        _write(plugin_dir, "notes.md", b"x\n")                      # 非代码扩展名：不管
+        (plugin_dir / "__pycache__").mkdir()
+        _write(plugin_dir, "__pycache__/x.py", b"x\n")              # 目录：不管
+        self.assertEqual(deploy_hot.scan_unregistered(plugin_dir), ["stray-module.cjs"])
+
+    def test_audit_reports_missing_require_and_entry_targets(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        _write(run, "a.cjs", b'const m = require("./b.cjs"); const v = { entry: "./missing-view.js" };\n')
+        _write(run, "b.cjs", b"module.exports = 1;\n")
+        _write(run, "extension-view-market.js", b"<html>view</html>\n")   # 视图页不作为扫描源
+        gaps = deploy_hot.audit_runtime_closure(run)
+        self.assertEqual([(w, r) for w, r, _ in gaps], [("a.cjs", "./missing-view.js")])
+
+    def test_audit_py_unguarded_import_missing_but_guarded_optional_ok(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        _write(run, "hard.py", b"import overlay_install\nimport os\n")
+        _write(run, "soft.py", b"try:\n    from overlay_install import resolve_paths\nexcept Exception:\n    pass\n")
+        _write(run, "runtime_lock.py", b"X = 1\n")
+        gaps = deploy_hot.audit_runtime_closure(run)
+        self.assertEqual([(w, r) for w, r, _ in gaps], [("hard.py", "overlay_install.py")],
+                         "未守卫的台账本地模块缺失要报；try/except 守卫的可选导入不报")
+
+    def test_main_audit_mode_exit_codes(self):
+        _write(self.run, "a.cjs", b'require("./nope.cjs");\n')
+        code, out = self._main(["--audit"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("nope.cjs", out)
+        _write(self.run, "nope.cjs", b"module.exports = 1;\n")
+        code, out = self._main(["--audit"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("闭包自检：通过", out)
+
+    def test_main_blocks_unregistered_plugin_file(self):
+        stray = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        stray.mkdir(parents=True, exist_ok=True)
+        _write(stray, "stray-hot.cjs", b"x\n")
+        _write(stray, "extension-view-market.js", b"v\n")   # 台账内文件不触发告警
+        _write(self.run, "overlay.js", BASE)
+        _write(self.work, "overlay.js", NEW)
+        code, out = self._main(["--reason", "issue-1", "--wait", "0", "--files", "overlay.js"],
+                               baselines={"overlay.js": [BASE]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("未登记", out)
+        self.assertIn("stray-hot.cjs", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), NEW,
+                         "未登记同 protected 语义：拦退出码，不拦其它文件的部署")
+
+    def test_plugin_view_file_deploys_without_syntax_check(self):
+        """沙箱视图页（node --check 不适用的纯文本页面）可部署且不走过失语法预检。"""
+        view_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        view_dir.mkdir(parents=True, exist_ok=True)
+        _write(view_dir, "extension-view-market.js", b"view body\n")
+        calls = []
+
+        def broken_check(path, name, node="node"):
+            calls.append(name)
+            return False, "boom"
+
+        code, out = self._main(["--reason", "mkt", "--wait", "0", "--files", "extension-view-market.js"],
+                               check=broken_check, baselines={})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls, [], "视图页不做语法预检")
+        self.assertEqual((self.run / "extension-view-market.js").read_bytes(), b"view body\n")
+
+    def test_sync_only_files_report_but_do_not_deploy(self):
+        name = deploy_hot.SYNC_ONLY_FILES[0]
+        _write(self.work, name, NEW)
+        _write(self.run, name, BASE)
+        code, out = self._main(["--reason", "issue-1", "--wait", "0", "--files", name],
+                               baselines={name: [BASE]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("可信同步", out)
+        self.assertEqual((self.run / name).read_bytes(), BASE, "可信同步类文件不写")

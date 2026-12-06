@@ -5,13 +5,21 @@
 把 docs/rules/install-release.md §2 的「热修纪律」固化成一条命令：逐文件甄别（运行目录里的字节必须
 等于某个基线版本，否则视为领先或被热修、不动）、同目录临时文件过语法检查、写前比对、备份、原子替换
 （目标被瞬时句柄占住时有界重试）并让 mtime 前进、写后回读；随后经本机调试端口比对部署前后的浮层代际，并看常驻 zusage 进程是否更替。
-范围只含热文件（HOT_FILES）：inject-main.cjs 等冷文件拒绝部署、提示走可信同步；运行目录里的字节不等于任何基线版本
-（HEAD、fork/main 或两者 merge-base 里的同一文件）的文件判为领先或被热修，原样报告、不部署。没有强制覆盖，被保护的文件由人按规则处理。
+范围按分发台账（sync_plugin.py 的 FILES ∪ PLUGIN_ONLY_FILES）分类：热文件部署取证、冷文件与可信同步
+文件报告不动、插件缓存面文件（extension host 激活期加载，含沙箱视图页）可点名部署、完全重启生效；
+台账之外的插件目录新代码文件一律「未登记」受阻（install-release.md §1 的部署侧对账）。
+运行目录里的字节不等于任何基线版本（HEAD、fork/main 或两者 merge-base 里的同一文件）的文件判为领先
+或被热修，原样报告、不部署。没有强制覆盖，被保护的文件由人按规则处理。
+每次运行（含 --dry-run 与 --audit）都做依赖闭包自检：目标运行目录里 require("./…") / 视图 entry:"./…"
+引用的文件与 .py 引用的台账本地模块必须同目录就位，缺失即红——选择性部署漏带挂载件在此现形。
 
 用法：
   python3 -B scripts/deploy_hot.py --dry-run                        # 只甄别并打印计划，不写任何文件
   python3 -B scripts/deploy_hot.py --reason issue-483               # 部署全部有差异的热文件
   python3 -B scripts/deploy_hot.py --reason issue-483 --files overlay.js zusage.py
+  python3 -B scripts/deploy_hot.py --reason mktfix --files extension-market.cjs market-engine.cjs \
+      --runtime ~/.zcode/cli/plugins/cache/zusage-marketplace/zcode-token-usage-statusbar/<版本>/
+  python3 -B scripts/deploy_hot.py --audit                          # 只做运行目录闭包自检，不部署
   python3 -B scripts/deploy_hot.py --prune-backups --dry-run   # 备份保留策略：只打印将删清单
   python3 -B scripts/deploy_hot.py --prune-backups             # 单独清理旧备份（不部署）
 """
@@ -31,12 +39,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime_lock import _discard_tmp, _replace_retrying, bounded_mkstemp   # 运行目录内的临时文件统一走受限创建（install-release.md §2）
+from sync_plugin import FILES as _LEDGER_FILES, PLUGIN_ONLY_FILES as _LEDGER_PLUGIN_ONLY, PLUGIN_NAME   # 分发台账单一事实源（install-release.md §1），本工具只做分类不再手抄文件名
 
+PLUGIN_PREFIX = f"plugins/{PLUGIN_NAME}/"
 HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage_stats.py", "token_pricing.py",
              "quota-client.cjs", "model-puller.cjs", "plugin-updater.cjs", "plugin-release.cjs",
              "plugin-storage.cjs", "engine-patch.cjs", "sysmon-client.cjs", "mobile-relay.cjs",
              "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
 COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # 后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
+# 台账里属于稳定运行目录、但由整包可信同步负责的选择性部署范围外文件（install-release.md §8.3）；
+# 显式列出而不是默默排除——台账新增这类文件时必须在这里表态，否则落入「未归类」受阻
+SYNC_ONLY_FILES = tuple(n for n in _LEDGER_FILES if n not in HOT_FILES and n not in COLD_FILES)
+# 插件缓存面（extension host 从插件目录加载）：激活期 require / 惰性 require / Python worker，
+# 部署后需完全重启（扩展宿主重新激活）才生效
+PLUGIN_COLD_FILES = ("extension-main.cjs", "extension-assets.cjs", "extension-market.cjs", "market-engine.cjs",
+                     "assets_query.py", "market_mcp.py")
+# 插件沙箱视图页：宿主按纯文本读取本文件作为页面内容，node --check 不适用
+PLUGIN_VIEW_FILES = ("extension-view-assets.js", "extension-view-context.js", "extension-view-insights.js",
+                     "extension-view-market.js")
+# 台账里明确不参与任何运行目录部署的分发件（打包说明、hooks、commands、skills、插件清单等）
+NONDEPLOY_FILES = tuple(sorted((set(_LEDGER_FILES) | set(_LEDGER_PLUGIN_ONLY))
+                               - set(HOT_FILES) - set(COLD_FILES) - set(SYNC_ONLY_FILES)
+                               - set(PLUGIN_COLD_FILES) - set(PLUGIN_VIEW_FILES)))
+# 可用 --files 点名的全集（SYNC_ONLY 与 cold 同款：可点名，但只报告不动）
+DEPLOYABLE_FILES = tuple(sorted(set(HOT_FILES) | set(COLD_FILES) | set(SYNC_ONLY_FILES)
+                                | set(PLUGIN_COLD_FILES) | set(PLUGIN_VIEW_FILES)))
 RENDERER_FILES = ("overlay.js", "turn-stats.js")
 PYTHON_DAEMON = "zusage.py"
 DEFAULT_RUNTIME = "~/.zcode/zcode-token-usage-statusbar"
@@ -78,15 +105,23 @@ def classify(work, run, baselines):
     return "protected"
 
 
+def source_rel(name):
+    """文件在仓库内的相对路径：正本文件在仓库根，插件面文件在 plugins/<插件名>/ 子树。"""
+    return name if name in _LEDGER_FILES else PLUGIN_PREFIX + name
+
+
 def make_plan(names, work_dir, run_dir, baseline_of):
     steps = []
     for name in names:
         if name in COLD_FILES:
             steps.append({"name": name, "action": "cold"})
             continue
-        work = read_bytes(Path(work_dir) / name)
+        if name in SYNC_ONLY_FILES:
+            steps.append({"name": name, "action": "synced"})
+            continue
+        work = read_bytes(Path(work_dir) / source_rel(name))
         run = read_bytes(Path(run_dir) / name)
-        action = "missing" if work is None else classify(work, run, baseline_of(name))
+        action = "missing" if work is None else classify(work, run, baseline_of(source_rel(name)))
         steps.append({"name": name, "action": action, "work": work, "run": run})
     return steps
 
@@ -96,6 +131,7 @@ _DESCRIBE = {
     "deploy": "待部署  {name}",
     "protected": "受保护  {name}：运行目录里的字节不等于 HEAD、fork/main 或 merge-base 的版本，视为领先或被热修，不动",
     "cold": "冷文件  {name}：完全重启才生效，走可信同步，不在本脚本范围",
+    "synced": "可信同步 {name}：整包同步负责的文件，不在选择性部署范围",
     "missing": "工作树里没有 {name}，跳过",
 }
 
@@ -119,6 +155,82 @@ def syntax_check(path, name, node="node"):
         except (SyntaxError, ValueError) as exc:
             return False, str(exc)
     return True, ""
+
+
+def scan_unregistered(plugin_dir):
+    """插件目录顶层的 .cjs/.js/.py 代码文件若不在分发台账（sync_plugin 的 FILES ∪ PLUGIN_ONLY_FILES）
+    里，返回文件名列表——新增分发文件漏登记的机械告警（install-release.md §1 的部署侧对账）。"""
+    known = {n for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_ONLY) if "/" not in n}
+    found = []
+    try:
+        entries = list(os.scandir(os.fspath(plugin_dir)))
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        if entry.name.endswith((".cjs", ".js", ".py")) and entry.name not in known:
+            found.append(entry.name)
+    return sorted(found)
+
+
+_CLOSURE_REF_RE = re.compile(r'(?:require\s*\(\s*|entry\s*:\s*)"(\./[A-Za-z0-9._\-/]+)"')
+_LEDGER_PY_MODULES = frozenset(n[:-3] for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_ONLY) if n.endswith(".py") and "/" not in n)
+
+
+def required_py_imports(source):
+    """ast 解析出「未被 try/except 守卫」的本地模块导入名——守卫过的可选导入（降级路径）按可缺省处理，
+    未守卫的导入缺模块会在 import 时崩（1.5.20 token_rate/runtime_lock 半更新事故类）。"""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    names = set()
+
+    def visit(node, guarded):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)) and not guarded:
+                for alias in child.names:
+                    if isinstance(child, ast.ImportFrom) and child.module:
+                        root = child.module.split(".")[0]
+                    else:
+                        root = alias.name.split(".")[0]
+                    if root:
+                        names.add(root)
+            visit(child, guarded or (isinstance(child, ast.Try) and bool(child.handlers)))
+
+    visit(tree, False)
+    return names
+
+
+def audit_runtime_closure(run_dir):
+    """运行目录依赖闭包自检（只读）：目标目录里每个 .cjs/.js（沙箱视图页除外）以 require("./…")
+    或视图 entry:"./…" 引用的同目录文件、每个 .py 引用的台账本地模块，都必须能在同一目录就位。
+    返回 [(所在文件, 缺失目标, 说明), …]；选择性部署漏带挂载件这类事故在此现形。"""
+    run_dir = Path(run_dir)
+    missing = []
+    try:
+        names = sorted(e.name for e in os.scandir(os.fspath(run_dir)) if e.is_file())
+    except OSError:
+        return missing
+    have = set(names)
+    view_files = set(PLUGIN_VIEW_FILES)
+    for name in names:
+        data = read_bytes(run_dir / name)
+        if data is None:
+            continue
+        if name.endswith((".cjs", ".js")) and name not in view_files:
+            for ref in sorted(set(_CLOSURE_REF_RE.findall(data.decode("utf-8", "replace")))):
+                if not (run_dir / ref).is_file():
+                    missing.append((name, ref, "require/entry 引用的同目录文件缺失"))
+        elif name.endswith(".py"):
+            for mod in sorted(required_py_imports(data.decode("utf-8", "replace"))):
+                if mod in _LEDGER_PY_MODULES and (mod + ".py") not in have:
+                    missing.append((name, mod + ".py", "台账本地模块在运行目录缺失"))
+    return missing
 
 
 def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backups=None):
@@ -179,9 +291,9 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
 
 
 def backup_targets():
-    """本工具备份名的文件名段全集：可部署热文件 + 冷文件（install-release.md §2 模板的 <文件名>）。
+    """本工具备份名的文件名段全集：可部署热文件 + 冷文件 + 插件面文件（install-release.md §2 模板的 <文件名>）。
     长度降序排列，优先匹配长文件名，避免前缀文件名互相遮挡。"""
-    return sorted(set(HOT_FILES) | set(COLD_FILES), key=len, reverse=True)
+    return sorted(set(HOT_FILES) | set(COLD_FILES) | set(PLUGIN_COLD_FILES) | set(PLUGIN_VIEW_FILES), key=len, reverse=True)
 
 
 def parse_backup_name(name, universe=None):
@@ -375,20 +487,22 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--prune-backups", action="store_true",
                         help="按保留规则清理本工具留下的 .pre-<原因>-<时间戳>-<文件名> 备份"
                              "（每目标最新 10 个 + 24 小时地板）；可与部署同跑作收尾步，也可单独使用")
+    parser.add_argument("--audit", action="store_true",
+                        help="只读运行目录依赖闭包自检（require/entry 同目录引用与台账本地模块），不部署")
     parser.add_argument("--wait", type=int, default=90, help="等热重载证据的秒数，默认 90，0 表示不等")
     parser.add_argument("--node", default="node", help="Node 可执行文件，默认 node")
     parser.add_argument("--port", type=int, default=9229, help="本机调试端口，默认 9229")
     args = parser.parse_args(argv)
-    if not args.dry_run and not args.reason and not args.prune_backups:
-        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups")
+    if not args.dry_run and not args.reason and not args.prune_backups and not args.audit:
+        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，只做闭包自检用 --audit")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
     if args.wait < 0:
         parser.error("--wait 不能是负数")
     names = args.files or list(HOT_FILES)
-    unknown = [name for name in names if name not in HOT_FILES and name not in COLD_FILES]
+    unknown = [name for name in names if name not in DEPLOYABLE_FILES]
     if unknown:
-        parser.error(f"不是可部署的热文件：{' '.join(unknown)}")
+        parser.error(f"不是可部署的文件：{' '.join(unknown)}")
     target_dir = Path(run_dir or args.runtime).expanduser()
     if not target_dir.is_dir():
         print(f"运行目录不存在：{target_dir}", file=sys.stderr)
@@ -401,15 +515,36 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         _deleted, failed, _kept = run_backup_prune(target_dir, dry_run=args.dry_run)
         return 1 if failed else 0
 
+    # 未登记告警（install-release.md §1 的部署侧对账）：插件目录顶层出现台账之外的代码文件即受阻，
+    # 防止「新文件没登记 → 任何部署清单都不知道它 → 选择性部署漏带挂载件」这条事故链
+    unregistered = scan_unregistered(ROOT / "plugins" / PLUGIN_NAME)
+    blocked = [f"未登记  {n}：插件目录新代码文件不在分发台账（sync_plugin.py），先登记分类或移除"
+               for n in unregistered]
+    for line in blocked:
+        print(line)
+
+    if args.audit:
+        gaps = audit_runtime_closure(target_dir)
+        if gaps:
+            print(f"闭包自检：{len(gaps)} 处缺失")
+            for where, what, why in gaps:
+                print(f"  缺失  {where} → {what}（{why}）")
+            return 1
+        print("闭包自检：通过（require/entry 同目录引用与台账本地模块全部就位）")
+        return 0
+
     plan = make_plan(names, ROOT, target_dir, baseline_of or git_baselines)
     for step in plan:
         print(describe(step))
     todo = [step for step in plan if step["action"] == "deploy"]
     # 工作树里没有的文件只是跳过（旧检出可能缺某个模块），不算受阻
-    blocked = [step for step in plan if step["action"] in ("protected", "cold")]
+    blocked.extend(step["name"] for step in plan if step["action"] in ("protected", "cold", "synced"))
     if args.dry_run or not todo:
         prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
-        return 1 if blocked or prune_failed else 0
+        closure_missing = audit_runtime_closure(target_dir)
+        for where, what, why in closure_missing:
+            print(f"闭包缺失  {where} → {what}：{why}")
+        return 1 if blocked or prune_failed or closure_missing else 0
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     verify_renderer = any(step["name"] in RENDERER_FILES for step in todo)
@@ -421,7 +556,10 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     states = {}
     created_backups = []   # 本次运行留下的备份：同轮 --prune-backups 永不删它们
     # 语法预检与取证用同一个 Node：--node 只接到默认的 syntax_check 上，注入的替身保持原样
-    check_file = check if check is not syntax_check else (lambda path, name: syntax_check(path, name, node=args.node))
+    def check_file(path, name):
+        if name in PLUGIN_VIEW_FILES:
+            return True, ""   # 沙箱视图页是宿主按纯文本读取的页面内容，node --check 不适用
+        return check(path, name) if check is not syntax_check else syntax_check(path, name, node=args.node)
     for step in todo:
         try:
             state, detail = install_file(step, target_dir, args.reason, stamp, check_file,
@@ -459,12 +597,20 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             print(f"常驻 zusage 进程：没有看到更替，{pending}")
     others = [step["name"] for step in todo if states[step["name"]] == "ok"
               and step["name"] not in RENDERER_FILES and step["name"] != PYTHON_DAEMON]
-    if others:
-        print(f"主进程模块 {' '.join(others)}：已部署，由 loader 按 mtime 轮询热换，没有通用的取证手段，按模块行为验证")
+    hot_others = [n for n in others if n in HOT_FILES]
+    plugin_others = [n for n in others if n in PLUGIN_COLD_FILES or n in PLUGIN_VIEW_FILES]
+    if hot_others:
+        print(f"主进程模块 {' '.join(hot_others)}：已部署，由 loader 按 mtime 轮询热换，没有通用的取证手段，按模块行为验证")
+    if plugin_others:
+        print(f"插件面文件 {' '.join(plugin_others)}：已部署，扩展宿主激活期加载，完全重启 ZCode 后生效")
     prune_failed = []
     if args.prune_backups:
         # 收尾步：只清严格属于本工具的旧备份；删失败不推翻已成功的部署，摘要里如实点名
         prune_failed = run_backup_prune(target_dir, protected=set(created_backups))[1]
+    closure_missing = audit_runtime_closure(target_dir)
+    for where, what, why in closure_missing:
+        print(f"闭包缺失  {where} → {what}：{why}")
+        failed.append(where)
     if not failed and not blocked:
         extra = f"（备份清理未完成：{len(prune_failed)} 个没删掉）" if prune_failed else ""
         print(f"收尾：全部完成{extra}")
