@@ -6451,7 +6451,7 @@ function zuMarketReadStatus(dir) {
   if (!st || typeof st !== "object" || Array.isArray(st)) return { status: null, statusAt: null, statusAlive: null };
   return { status: st, statusAt: mtime, statusAlive: zuMarketPidAlive(st.pid) };
 }
-/* 挂载失败原因（v658 三态自诊断）：扩展宿主激活事务把行情挂载的 require/激活异常写进
+/* 挂载失败原因（v661 三态自诊断）：扩展宿主激活事务把行情挂载的 require/激活异常写进
  * ext-status.json（marketMountError），主桥读出后随 get 回执与推帧下发——面板才能区分
  * 「文件缺失 / 启动失败 / 未运行」。文件缺失或形状不对按 null（旧扩展没有该键，行为同旧）。 */
 function zuMarketReadMountError() {

@@ -544,7 +544,7 @@
       enhanceQuotaChip();   // v96：额度 chip DOM 对账点（按钮重建/前插节点被挤走后兜回）
       enhanceModelPuller();   // v132：宿主设置页按钮 DOM 对账点（进设置页/React 重建后兜回，幂等）
       enhanceGitChip();     // v96：同点对账（React 重建工具行后重挂/位置兜回/紧凑态切换）
-      syncMarketChip();     // v658：行情芯片 DOM 对账点（工具行 React 重建后兜回，幂等）
+      syncMarketChip();     // v661：行情芯片 DOM 对账点（工具行 React 重建后兜回，幂等）
       enhancePromptBtn();   // v344：增强按钮 DOM 对账点（React 重建工具行/位置挤走后兜回）
       syncTpsChip();        // v146：速率 chip DOM 对账点（React 重建工具行/位置挤走后兜回；非精简主题内部门控摘除）
       if (typeof zuRcTick === "function") zuRcTick();     // v500：资源中心顶栏对账拍（内部 250ms 节流 + 24px 迟滞；typeof 守卫兼容切片沙箱）

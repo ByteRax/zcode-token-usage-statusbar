@@ -1,5 +1,5 @@
 'use strict';
-/* v658 行情芯片浮层自绘：接线契约锁 ——
+/* v661 行情芯片浮层自绘：接线契约锁 ——
  * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即全局关闭，流式输出期间聊天时间线 ~120ms
  * 连续自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 探针定案，详见 specs/market-architecture.md
  * §4.5.1）。芯片通道改为：扩展把 buildChipText 产物随 market-status.json 的 chip 字段落盘 →
@@ -71,6 +71,6 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
-  assert.match(S06, /var VERSION = "v658";/, 'VERSION 随批次顺延');
+  assert.match(S06, /var VERSION = "v661";/, 'VERSION 随批次顺延');
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
 });

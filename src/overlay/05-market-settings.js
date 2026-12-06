@@ -16,7 +16,7 @@ var ZU_MKT_SOURCES = [
   ["jin10", "金十数据", "Jin10"],
 ];
 var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
-var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "hidden"];   // v658：detail 档（标准文案＋当日高低，放不下自动回落标准）
+var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "hidden"];   // v661：detail 档（标准文案＋当日高低，放不下自动回落标准）
 var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
 var zuMktNeedRestart = false;  /* market-config-* 回执是「动作不存在」= 旧主进程（冷文件未重启） */
 var zuMktAlive = null;     /* get 回执 statusAlive（null=未知；false=状态文件里的 pid 已死） */
@@ -173,7 +173,7 @@ function zuMktGet() {
           config: (res.config && typeof res.config === "object") ? res.config : null,
           status: (res.status && typeof res.status === "object") ? res.status : null,
           statusAt: (typeof res.statusAt === "number") ? res.statusAt : null,
-          /* v658 三态自诊断：挂载失败原因（旧主进程回执无此键 → null，走「未运行」旧文案） */
+          /* v661 三态自诊断：挂载失败原因（旧主进程回执无此键 → null，走「未运行」旧文案） */
           mountError: (res.mountError && typeof res.mountError === "object" && res.mountError.message) ? res.mountError : null,
           at: Date.now(),
         };
@@ -258,7 +258,7 @@ function zuMktStatusLine() {
   if (!st) return L("正在读取行情设置…", "Loading market quotes settings…");
   var s = st.status;
   if (!s || typeof s !== "object" || zuMktAlive === false) {
-    /* v658 三态自诊断：挂载失败原因随帧到达（mountError）——文件缺失 / 启动失败分开说，
+    /* v661 三态自诊断：挂载失败原因随帧到达（mountError）——文件缺失 / 启动失败分开说，
      * 别让「部署不完整」和「引擎没起」共用一句「未运行」（用户第一反应会去查开关而不是安装完整性）。 */
     var me = st.mountError;
     if (me && typeof me === "object" && me.message) {
