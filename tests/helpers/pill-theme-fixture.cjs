@@ -30,6 +30,27 @@ const overlay = fs.readFileSync(path.join(__dirname, '..', '..', 'overlay.js'), 
 const turnStats = fs.readFileSync(path.join(__dirname, '..', '..', 'turn-stats.js'), 'utf8');   // 统计内核（线上注入序：先于 overlay.js）
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/* ---------- 环境字体补偿（相对自身度量）的单一源码 ----------
+ * linux CI 实证（run 47631044419 首轮回炉）：runner 回退字体对数字/冒号/斜杠/拉丁的前进距与参考平台方向不
+ * 一致（linux 偏宽、windows 雅黑偏窄），缺中文字体时 CJK 按 .notdef tofu 宽渲染——「数值不裁尾」的绝对像素
+ * 余量判定被测试机字体牵着走。基准=Helvetica/Arial 前进距表（数字 556、点/冒号/空格/斜杠 278、k/s 500、
+ * d/h 556、CJK 恒 1em、其余拉丁 600），本地文本比基准宽出的部分逐项计入补偿 allow = max(0, 本地宽 − 基准宽)：
+ * 代数上恰等于「基准宽度的内容对同一名额」，守卫语义=「基准度量下数值完整」。数值/单位/标签占位三项各自
+ * 独立补偿（任何一项本地超基准就按其超出补偿）；本地比基准窄（windows）时该项补偿为 0、按本地实际判，
+ * 保守侧不放水。探针只放宽「文本合身」这半边——格宽/内边距/邻格等非文本几何仍是绝对断言，产品侧回归照旧红。
+ * zuCanonPx/zuFitAllow 是纯函数，Node 侧可直测（自检用例喂三平台度量样本）；探针/liveGeo 函数体引用它们作
+ * 自由变量，经 inFitEnv 注入同一份源码进页面执行——单一源码，页面与 Node 永不漂移。 */
+const ZU_FIT_ADV = { '.': 278, ':': 278, ' ': 278, '/': 278, k: 500, s: 500, t: 278, d: 556, h: 556,
+  0: 556, 1: 556, 2: 556, 3: 556, 4: 556, 5: 556, 6: 556, 7: 556, 8: 556, 9: 556 };
+const zuCanonPx = (text, fs) => [...String(text)].reduce((w, ch) => {
+  const c = ch.codePointAt(0);
+  return w + (c >= 0x2e80 ? 1000 : ZU_FIT_ADV[ch] !== undefined ? ZU_FIT_ADV[ch] : 600) * fs / 1000;
+}, 0);
+const zuFitAllow = (width, text, fs) => Math.max(0, width - zuCanonPx(text, fs));
+const ZU_FIT_PRELUDE = 'const ZU_FIT_ADV=' + JSON.stringify(ZU_FIT_ADV) + ';const zuCanonPx=' + zuCanonPx.toString() + ';const zuFitAllow=' + zuFitAllow.toString() + ';';
+/* 页面侧自包含执行形式：包一层 IIFE 给探针/liveGeo 提供 zuCanonPx/zuFitAllow 自由变量 */
+const inFitEnv = fn => '(() => { ' + ZU_FIT_PRELUDE + ' return (' + fn.toString() + ')(); })()';
+
 function getJson(port, url) {
   return new Promise((resolve, reject) => {
     http.get({ hostname: '127.0.0.1', port, path: url }, res => {
@@ -280,13 +301,22 @@ function liveGeo() {
   const iconKind = !ico ? null : ico.classList.contains('zu-think') ? 'think' : /M14\.5 2\.5a6 6/.test(ico.innerHTML) ? 'tool' : 'bolt';
   const cells = [...main.querySelectorAll(':scope > .it')].filter(e => e.dataset.zuFolded !== '1').map(e => [e.dataset.zuKey, r(e)]);
   const c = card.getBoundingClientRect(), br = bar.getBoundingClientRect();
+  /* 环境字体补偿（相对自身度量）：数值/单位/可见标签三项各自按「本地宽 − Helvetica/Arial 基准宽」补偿
+   * （zuCanonPx/zuFitAllow 由 inFitEnv 注入，见文件头「环境字体补偿的单一源码」）。「数值不越格」断言按基准
+   * 度量判定——跑测试机器的字体差异不改变守卫松紧，格宽/内边距/邻格等非文本几何不受影响 */
+  const fontPx = parseFloat(getComputedStyle(cell).fontSize);
+  const valR = r(val), unitR = r(unit), labR = r(lab);
+  const unitShown = !!unit && getComputedStyle(unit).display !== 'none';
+  const fitTol = Math.round((zuFitAllow(valR ? valR[2] : 0, val ? val.textContent : '', fontPx)
+    + (unitShown && unitR ? zuFitAllow(unitR[2], unit.textContent, fontPx) : 0)
+    + zuFitAllow(labR ? labR[2] : 0, lab ? lab.textContent : '', fontPx)) * 100) / 100;
   return { label: lab ? lab.textContent : null, value: val ? val.textContent : null, unit: unit ? unit.textContent : null,
     cls: live.className, iconKind, cell: r(cell), icon: r(ico), live: r(live), labelRect: r(lab), val: r(val), unitRect: r(unit),
     labelClipped: lab && getComputedStyle(lab).display !== 'none' ? lab.scrollWidth > lab.clientWidth + 0.5 : null,   // v460：两字状态词在固定宽里必须完整
     pill: bar.classList.contains('zu-pill'), iconOnly: cell.dataset.zuSpeedMin === '1',
     padL: Math.round(parseFloat(getComputedStyle(cell).paddingLeft) * 100) / 100,   // v462：默认条左内边距 0（图标贴格左缘），药丸保留
     cells, scrollLeft: main.scrollLeft, bar: r(bar), barCenter: br.left + br.width / 2, cardCenter: c.left + c.width / 2,
-    roomy: bar.classList.contains('zu-sp-roomy'), fontPx: parseFloat(getComputedStyle(cell).fontSize),
+    roomy: bar.classList.contains('zu-sp-roomy'), fontPx, fitTol,
     barCls: bar.className, tier: bar.classList.contains('zu-narrow') ? 'narrow' : bar.classList.contains('zu-tight') ? 'tight'
       : bar.classList.contains('zu-speed-tight') ? 'pill-tight' : bar.classList.contains('zu-speed-mid') ? 'pill-mid' : 'wide',
     aria: cell.getAttribute('aria-label'), full: cell.dataset.zuFull,
@@ -378,6 +408,12 @@ function speedSlotProbe() {
   const origLive = first && first.outerHTML;
   const save = { barStyle: bar.getAttribute('style'), barCls: bar.className, rootVar: document.documentElement.style.getPropertyValue('--ui-font-size') };
   const R = e => e.getBoundingClientRect();
+  /* 环境字体补偿（相对自身度量）：数值/可见标签占位两项各自按「本地宽 − Helvetica/Arial 基准宽」补偿
+   * （zuCanonPx/zuFitAllow 由 inFitEnv 注入同一份单一源码，见文件头「环境字体补偿的单一源码」）。
+   * fitSlack = slack + Σallow —— 代数上恰等于「基准宽度的内容对同一名额」，即守卫语义=「基准度量下数值完整」：
+   * 参考平台（本机≈基准）补偿≈0、松紧与绝对判据一致；宽字体环境按自身实测宽放宽，只放宽「文本合身」这半边
+   * ——格宽/内边距/邻格等非文本几何仍是绝对断言，产品侧回归照旧红。标签占位也在补偿内（slack 的 valLeft
+   * 之前是标签盒，本地超基准会把数值推出格，首轮 CI 的 thinkOver/skill 误红正是这笔没补）。 */
   const setFace = html => {
     const cur = speed.querySelector('.zu-live'), next = '<span class="zu-live zu-sky">' + html + '</span>';
     if (cur) cur.outerHTML = next; else speed.insertAdjacentHTML('beforeend', next);
@@ -394,7 +430,7 @@ function speedSlotProbe() {
         bar.style.minWidth = lock; bar.style.maxWidth = lock;
         if (min) speed.dataset.zuSpeedMin = min; else delete speed.dataset.zuSpeedMin;
         const turn = main.querySelector('.it[data-zu-key="turn"]');
-        const row = { fs: getComputedStyle(speed).fontSize, speedW: [], plainW: [], turnL: [], plainTurnL: [], overflow: [], minSlack: Infinity, minLead: Infinity, nakedClip: [] , glueVis: [] };
+        const row = { fs: getComputedStyle(speed).fontSize, speedW: [], plainW: [], turnL: [], plainTurnL: [], overflow: [], minSlack: Infinity, minFitSlack: Infinity, minLead: Infinity, nakedClip: [] , glueVis: [] };
         res[(ui || 'default') + ' ' + name] = row;
         row.padL = Math.round(parseFloat(getComputedStyle(speed).paddingLeft) * 100) / 100;   // v462：默认条非仅图标档为 0（图标贴格左缘），药丸与仅图标档保留
         row.iconInset = speed.querySelector('.ico') ? Math.round((R(speed.querySelector('.ico')).left - R(speed).left) * 100) / 100 : null;
@@ -408,22 +444,29 @@ function speedSlotProbe() {
           if (turn) (plain ? row.plainTurnL : row.turnL).push(Math.round(R(turn).left * 100) / 100);
           if (!items.length) continue;
           /* v456 上限=速度态宽：数值本体（.zu-sp-val，flex 不收缩）必须完整；unit「t/s」是 dim 辅助，
-           * 在 9999.9/子代理长数值面允许随钳制裁尾几像素，不算越界 */
+           * 在 9999.9/子代理长数值面允许随钳制裁尾几像素，不算越界。余量按基准度量判定（fitSlack，见函数头
+           * 「环境字体补偿」）：数值与标签占位两项独立补偿；minSlack 留原始值作诊断，越界判据只用 fitSlack */
           const valEl = speed.querySelector('.zu-live > .zu-sp-val');
+          const labEl = speed.querySelector('.zu-live > .zu-sp-label');
+          const vfs = parseFloat(cs.fontSize);
           const slack = (box.right - parseFloat(cs.paddingRight)) - R(valEl).right;   // 数值右缘余量（<0 即数字被裁）
+          const fitSlack = slack + zuFitAllow(R(valEl).width, valEl.textContent, vfs)
+            + zuFitAllow(labEl ? R(labEl).width : 0, labEl ? labEl.textContent : '', vfs);
           const lead = R(items[0]).left - R(speed.querySelector('.zu-live')).left;    // 左侧余量：内容成组靠左，恒为 0（v448）
           row.minSlack = Math.min(row.minSlack, Math.round(slack * 100) / 100);
+          row.minFitSlack = Math.min(row.minFitSlack, Math.round(fitSlack * 100) / 100);
           row.minLead = Math.min(row.minLead, Math.round(lead * 100) / 100);
           /* v463：无计时面的四字说法在标签可见的档位里不得被省略。v477 起固定宽速度格里空数值位 display:none，
            * 标签可用宽就是 .zu-live 宽。判溢出用文本自然宽（Range 矩形，亚像素）对标签盒宽：scrollWidth /
-           * clientWidth 是取整值，半像素级的省略看不出来（zh-CN 雅黑下 Sending / Reading 各超盒约 0.55px，旧判据放过）。 */
+           * clientWidth 是取整值，半像素级的省略看不出来（zh-CN 雅黑下 Sending / Reading 各超盒约 0.55px，旧判据放过）。
+           * 判据同样按基准度量补偿（同函数头）：环境字体只放宽「文本合身」，标签盒/档位占位不变。 */
           const nakedLab = key.startsWith('naked') && speed.querySelector('.zu-live > .zu-sp-label');
           if (nakedLab) {
             const range = document.createRange();
             range.selectNodeContents(nakedLab);
-            if (range.getBoundingClientRect().width > nakedLab.getBoundingClientRect().width + 0.25) row.nakedClip.push(key);
+            if (range.getBoundingClientRect().width > nakedLab.getBoundingClientRect().width + 0.25 + zuFitAllow(R(nakedLab).width, nakedLab.textContent, vfs)) row.nakedClip.push(key);
           }
-          if (slack < -0.05) row.overflow.push(key);
+          if (fitSlack < -0.05) row.overflow.push(key);
           /* v485：子代理贴紧单位在默认条可见、药丸三档（宽裕/中等/紧张）由 .zu-pill 规则隐藏；
            * 行为级断言（审查 MINOR：仅有源码串锁时，删除/降级药丸规则只靠精确串兜底） */
           if (html.includes('zu-sp-unit-glue')) {
@@ -507,6 +550,12 @@ function tsbFaceProbe(faces) {
 }
 
 
+/* 探针/liveGeo 的页面侧执行形式（注入环境字体补偿的单一源码后自包含执行）。
+ * 消费方一律用这两个常量 b.evaluate(SPEED_SLOT_PROBE_SRC)——直接 toString() 探针函数会缺 zuCanonPx/zuFitAllow
+ * 自由变量。纯函数同时导出，供自检用例在 Node 侧喂三平台度量样本直测（不依赖 runner 字体）。 */
+const SPEED_SLOT_PROBE_SRC = inFitEnv(speedSlotProbe);
+const LIVE_GEO_SRC = inFitEnv(liveGeo);
+
 module.exports = {
   skipReason,
   overlay,
@@ -528,6 +577,11 @@ module.exports = {
   ZU_SLOT_PX,
   ZU_SPEED_GAP_PX,
   speedSlotProbe,
+  SPEED_SLOT_PROBE_SRC,
+  LIVE_GEO_SRC,
+  ZU_FIT_ADV,
+  zuCanonPx,
+  zuFitAllow,
   tsbGeo,
   tsbFaceProbe,
 };

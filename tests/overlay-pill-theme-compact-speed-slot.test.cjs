@@ -276,18 +276,33 @@ test('speed slot in the compact toolbar chip through the live data chain (isolat
     }
   });
 
-  /* v469 起芯片按内容定宽：空位 130 远大于实际内容宽，宿主自己的按钮变宽后宿主根本不必压缩——比 v459 的
-   * 「宿主压缩 → chip 让一档 → 宿主展开」更好；档位仍按上限判定降到中等（空位 130 < 宽裕上限 161.2），
-   * 且静默期后不回升。 */
+  /* v469 起芯片按内容定宽：空位远大于实际内容宽时宿主自己的按钮变宽后宿主根本不必压缩——比 v459 的
+   * 「宿主压缩 → chip 让一档 → 宿主展开」更好；档位仍按上限判定降到中等，且静默期后不回升。
+   * 变宽量动态换算（windows CI 回炉）：Git chip 的实宽随平台字体变（mac 137px、雅黑下更宽），固定
+   * 「+40px」在窄空位平台上会把空位压穿中等档上限（126.1）让 chip 一次跳到紧张档、waitFor(mid) 永远
+   * 等不到。改为 pin-git 后实测空位，把 Plan 加宽到空位恰好落在中等档带内（126.1 < 140 < 161.2，
+   * 13px chip 字号）——任何字体下 chip 都是「让一档」。 */
   await t.test('host compaction not caused by the chip: chip yields one tier, host never compacts, chip does not climb back (no tug-of-war)', async () => {
     await setup(170);   // 宽裕档 161.2 装得下
-    assert.equal((await geo()).tier, 'wide');
+    const g0 = await geo();
+    assert.equal(g0.tier, 'wide');
+    assert.equal(g0.hostCompact, false, 'host controls not compacted before the widen step');
     /* 钉住 Git chip 的宽度（否则它也按自己的档位收缩，三方一起动就看不清「宿主 ↔ 速率 chip」这一条链） */
     await b.evaluate(`(() => {
       const s = document.createElement('style'); s.id = 'pin-git'; s.textContent = '#pane-a .zu-git{width:137px!important;min-width:137px!important}'; document.head.appendChild(s);
-      const p = document.querySelector('#pane-a .hplan'); p.dataset.full = '150'; p.classList.add('wide');   // 宿主自己的按钮变宽 40px：空位 130，宽裕档放不下
       return true;
     })()`);
+    await settle();
+    const planFull = await b.evaluate(`(() => {
+      const c = document.querySelector('#pane-a .zu-tsb');
+      const lead = c.closest('[data-composer-leading-actions]'), content = c.closest('[data-composer-leading-content]');
+      const room = lead.getBoundingClientRect().width - (content.getBoundingClientRect().width - c.getBoundingClientRect().width);
+      const plan = document.querySelector('#pane-a .hplan');
+      const full = Math.max(110, Math.round(plan.getBoundingClientRect().width + room - 140));   // 变宽后空位=140（中等档带内）
+      plan.dataset.full = String(full); plan.style.width = full + 'px';
+      return full;
+    })()`);
+    assert.ok(planFull >= 110, `plan widen width computed from the live room (${planFull}px)`);
     await b.waitFor(`document.querySelector('#pane-a .zu-tsb').classList.contains('zu-speed-mid')`, 'chip did not yield to the mid tier', 80);
     assert.equal(await b.evaluate(`!!window.__hostEverCompact`), false, 'content-sized chip leaves the host room: host controls never compacted');
     const seen = [];
@@ -353,7 +368,12 @@ test('speed slot in the compact toolbar chip through the live data chain (isolat
       const r = out.tiers['14px 精简 ' + tier], w = Math.max(...r.speedW, ...(r.plainW || []));
       assert.ok(w <= hi, `14px 精简 ${tier}: widest face ${w}px over the cap ${hi}px`);
     }
-    assert.ok(Math.max(...out.tiers['14px 精简 宽裕'].speedW) >= 160, '宽裕档有面顶到上限（长标签面被上限截住）');
+    /* 上限非空洞（windows CI 回炉）：161.2 按参考字体标定——最长面（长标签面）在参考字体下恰好顶到上限；
+     * runner 字体更窄（雅黑拉丁）时顶不到 160 是环境差异不是回归。相对化判据：最宽测得宽 ≥ min(160,
+     * 本地最长自然宽 − 1px)——要么有面顶到参考上限，要么如实呈现本地最长面（上限没有错误截断内容）；
+     * 上限被砍小的回归在两种字体下都翻红。 */
+    const wide14 = out.tiers['14px 精简 宽裕'];
+    assert.ok(Math.max(...wide14.speedW) >= Math.min(160, (wide14.natSpeedMax || 0) - 1), `宽裕档有面顶到上限或如实呈现本地最长面（max ${Math.max(...wide14.speedW)} vs nat ${wide14.natSpeedMax}）`);
     assert.deepEqual(await b.evaluate(`(() => { const c = document.querySelector('#pane-a .zu-tsb'); return [c.className, c.innerHTML]; })()`), before, 'chip restored after the probe');
   });
 
