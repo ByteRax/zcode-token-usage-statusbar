@@ -53,21 +53,21 @@
 
 | 分片 | 内容 |
 |---|---|
-| `00-head.js` | 文件头注释、`<!doctype html>`、`<head>`、`<style>` 起始 |
-| `05-css-tokens.js` | Token 别名与设计色板（§6） |
-| `06-css-shell.js` | 应用壳、头部、范围条、KPI、类型导航、筛选条、视图栏、横幅、页脚、状态层 |
-| `07-css-items.js` | 条目区：卡片、列表行、时间线分组、虚拟化定位 |
-| `08-css-detail.js` | 详情栏与抽屉、引用列表、范围选择器 |
-| `09-css-lightbox.js` | 预览浮层、提示 |
-| `10-open.js` | `</style></head><body>`、`<script>` 与 IIFE 起始 |
-| `12-i18n-core.js`、`14-i18n-items.js`、`16-i18n-preview.js` | 各模块自己的文案表（`SA_I18N_CORE` / `SA_I18N_ITEMS` / `SA_I18N_PREVIEW`，键互不相交） |
-| `20-util.js` | 元素、图标、格式化、文件占位图、剪贴板等工具（`saUtil`） |
+| `00-head.js` | `<!doctype html>`（文档第一行，保证标准模式）、文件头注释（说明产物不是 JavaScript、只读、不联网、图标由脚本生成）、`<head>`、`<style>` 起始 |
+| `05-css-tokens.js` | Token 别名、深色缺省与浅色覆盖的设计色板（§6）、基础重置、图标与数字等原子类 |
+| `06-css-shell.js` | 应用壳、头部、范围条、KPI、类型导航、筛选条、视图栏、横幅、主区、骨架屏、页脚、遮罩、帮助、提示、窄屏规则 |
+| `07-css-items.js` | 条目区：卡片、列表行、时间线分组、虚拟化定位、文件占位图、类型色调 |
+| `08-css-detail.js` | 详情栏（侧栏与抽屉两种形态）、引用列表、范围选择器 |
+| `09-css-lightbox.js` | 预览浮层；其后是固定的页面尾：`</style></head><body><script>` 与 IIFE 起始 |
+| `10-i18n-base.js` | 取词器（`saI18n`）：语言选择、三张文案表的惰性合并、缺键回退、占位替换、单复数 |
+| `12-i18n-core.js`、`14-i18n-items.js`、`16-i18n-preview.js` | 各模块自己的文案表（`SA_I18N_CORE` / `SA_I18N_ITEMS` / `SA_I18N_PREVIEW`，键互不相交，中英键集相同） |
+| `20-util.js` | 元素、图标、格式化、文件占位图、剪贴板、定时器等工具（`saUtil`） |
 | `30-api.js` | 工具调用封装（`saApi`）：超时、归一、代际回显、过期丢弃、并发上限 |
 | `35-store.js` | 页面状态与订阅（`saStore`） |
-| `36-skeleton.js` | 骨架构建（`saShell.build`）：§11 的整棵结构一次建好 |
+| `36-skeleton.js` | 骨架构建（`saSkeleton`）：§11 的整棵结构一次建好 |
 | `40-filters.js` | 筛选模型与工具参数互转（`saFilters`） |
 | `45-actions.js` | 页面动作与数据流（`saActions`） |
-| `50-shell.js` | 框架区渲染、状态层、帮助弹层、范围选择器（`saShell` 的其余部分） |
+| `50-shell.js` | 框架区渲染、骨架屏、遮罩、页脚、帮助弹层、范围选择器（`saShell`） |
 | `60-items.js` | 条目区三种布局、虚拟化、选择与键盘（`saItems`） |
 | `65-detail.js` | 详情栏、引用列表、动作（`saDetail`） |
 | `70-thumbs.js` | 缩略图管线（`saThumbs`） |
@@ -75,34 +75,38 @@
 | `90-boot.js` | 启动、宿主接线、生命周期收尾；IIFE 结束、`</script></body></html>` |
 
 纪律（与 `src/overlay/` 同款）：全部脚本在**同一个 IIFE 作用域**里；分片顶层只允许 `var` / `function` 声明，且初始化
-表达式只能是字面量——不产生任何副作用，副作用只出现在 `90-boot.js` 对各模块 `init` 的调用里。跨分片访问一律在
-函数体内。模块对象以 `sa` 开头（`saI18n`、`saUtil`、`saApi`、`saStore`、`saFilters`、`saActions`、`saShell`、`saItems`、
-`saDetail`、`saThumbs`、`saLightbox`）；类名一律 `sa-` 前缀；行为钩子一律 `data-sa-*` 属性。文件里**任何位置**都不得
-出现 `<svg` 这段文本（含注释）——图标一律用 `createElementNS` 程序生成（§18、§21 的静态守卫）。
+表达式只能是字面量——不产生任何副作用，副作用只出现在 `90-boot.js` 末尾那一次 `saBoot.start()` 里。跨分片访问一律在
+函数体内。模块对象以 `sa` 开头（`saI18n`、`saUtil`、`saApi`、`saStore`、`saFilters`、`saActions`、`saShell`、`saSkeleton`、
+`saItems`、`saDetail`、`saThumbs`、`saLightbox`、`saBoot`）；常量以 `SA_` 开头；类名一律 `sa-` 前缀；行为钩子一律
+`data-sa-*` 属性。文件里**任何位置**都不得出现 `<svg` 这段文本（含注释）——图标一律用 `createElementNS` 程序生成
+（§18、§21 的静态守卫）。产物不暴露任何全局调试钩子。
 
-**共享分片**（`00`、`05`、`10`、`20`、`30`、`35`、`36`、`90`）与五个样式分片由负责人维护；其余分片归各自模块，互不相交。
-文案表是顶层字面量（`var SA_I18N_CORE = { zh: {...}, en: {...} };`），`saI18n.t` 第一次取词时把它们并进总表——
-分片加载期没有任何登记调用。
+**共享分片**（`00`、`05`–`09` 五个样式分片、`10`、`20`、`30`、`35`、`36`、`90`）由负责人维护；其余分片归各自模块，
+互不相交。文案表是顶层字面量（`var SA_I18N_CORE = { zh: {...}, en: {...} };`），`saI18n.row` 第一次取词时把它们并进
+总表——分片加载期没有任何登记调用。
 
 **模块入口**（启动分片只认这些名字；新增入口要写进这里）：
 
 | 入口 | 归属 | 职责 |
 |---|---|---|
-| `saShell.build(doc)` | `36-skeleton.js` | 建 §11 的骨架并挂到 `doc.body`；幂等 |
-| `saActions.init()` / `saItems.init()` / `saDetail.init()` / `saThumbs.init()` / `saLightbox.init()` | 各模块 | 各自挂监听、订阅状态；幂等，关闭后由 `dispose()` 全部解绑 |
+| `saSkeleton.build(doc)` / `saSkeleton.el(id)` / `saSkeleton.dispose()` | `36-skeleton.js` | 建 §11 的骨架并挂到 `doc.body`（幂等）、按 id 取节点、卸载 |
+| `saActions.init()` / `saItems.init()` / `saDetail.init()` / `saThumbs.init()` / `saLightbox.init()` / `saShell.init()` | 各模块 | 各自挂监听、订阅状态；关闭时由同名 `dispose()` 全部解绑 |
 | `saActions.start()` | `45-actions.js` | 取快照与首页；只在宿主就绪后调一次 |
 | `saActions.onNotify(uri)` | `45-actions.js` | 状态通知的合并与重取（§9） |
-| `saStore.subscribe(fn)` | `35-store.js` | `fn(state, changedKeys)`，同步通知 |
-| `saApi.*` | `30-api.js` | 工具调用；`saApi.bump()` 让在途回包全部作废 |
+| `saStore.subscribe(fn)` | `35-store.js` | `fn(state, changedKeys)`，同步通知；返回取消函数 |
+| `saApi.*` | `30-api.js` | 工具调用；`saApi.abort()` 让在途回包全部作废并清掉超时定时器 |
+| `saBoot.start()` / `saBoot.dispose()` | `90-boot.js` | 启动与关闭的唯一入口（§3 开头的顺序） |
 
-页面脚本只使用下列 DOM 接口（离线夹具的 DOM 桩照此实现，新增接口先补桩）：`createElement` / `createTextNode` /
-`createElementNS` / `createDocumentFragment`、`documentElement` / `body` / `activeElement` / `title`、
-`getElementById` / `querySelector(All)`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
-`closest` / `parentElement` / `firstChild` / `textContent` / `classList` / `dataset` / `hidden` / `disabled` / `value` /
-`checked` / `setAttribute` / `getAttribute` / `removeAttribute` / `hasAttribute` / `addEventListener` /
-`removeEventListener` / `focus` / `blur` / `getBoundingClientRect` / `clientWidth` / `clientHeight` / `scrollTop` /
-`scrollHeight` / `offsetHeight` / `style.setProperty`；全局的 `setTimeout` / `clearTimeout` / `requestAnimationFrame` /
-`ResizeObserver` / `IntersectionObserver` / `URL.createObjectURL` / `revokeObjectURL` / `atob` / `navigator.clipboard`。
+页面脚本只使用下列浏览器接口（离线夹具照此实现，新增接口先补桩）：`document` 的 `createElement` / `createTextNode` /
+`createElementNS` / `createDocumentFragment` / `getElementById` / `querySelector(All)` / `documentElement` / `body` /
+`activeElement` / `title` / `execCommand`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
+`closest` / `querySelector(All)` / `parentElement` / `firstChild` / `lastChild` / `textContent` / `classList` / `hidden` /
+`disabled` / `value` / `checked` / `type` / `title` / `id` / `className` / `setAttribute` / `getAttribute` / `removeAttribute` /
+`hasAttribute` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `select` / `getBoundingClientRect` /
+`clientWidth` / `clientHeight` / `scrollHeight` / `scrollTop` / `style.setProperty`；全局的 `setTimeout` / `clearTimeout` /
+`ResizeObserver` / `URL.createObjectURL` / `revokeObjectURL` / `atob` / `Blob` / `Image` / `createImageBitmap` /
+`navigator.clipboard.writeText` / `window.zcode` / `window.addEventListener` / `window.innerWidth`。不使用 `innerHTML` 一类的
+HTML 解析接口（§18）。
 
 ## 4. 工具层增量（扩展进程）
 
@@ -283,86 +287,102 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 
 - 窄屏的框架区要矮（真机侧栏只有七百多像素高）：头部、范围条各一行，KPI 2×2 紧凑，类型导航单行横向滚动，
   筛选条只留搜索框、「筛选」开关与布局切换（其余筛选项折叠在开关后面）。目标是框架区不超过 330 像素。
-- KPI 四项：全部资源（小字：唯一资源数或「已发现 N」）、图片、其他附件、关联会话（成员未取全时显示「N+」）。
+- KPI 四项：全部资源（小字：唯一资源数或「已发现 N」）、图片、其他附件、关联会话。前三项的数字取当前集合的全范围
+  分类计数（快照里的 `counts`，筛选后取列表应答里的 `counts`）；关联会话取快照 `scope.sessions`，`scope.membersComplete`
+  为假时显示「N+」。
 - 类型导航：全部 / 图片 / 文档 / 表格 / 压缩包 / 代码 / 媒体 / 网页 / 演示 / 其他，数字是**当前集合**的全范围分类计数；
   筛选结果数另在视图栏给出。较窄时在导航内部横向滚动。
 - 视图栏：「显示 N / M 个资源 · 布局 · K 个不可用」与「清除筛选」（没有生效筛选时不显示）。
-- 页脚：左侧「本地资源索引 · 完整 / 仍在扫描 / 刷新失败」，右侧「更新于 HH:mm · 只读，不修改原文件」。
-- 详情：宽屏为右侧 300–320 像素栏；中屏为右侧滑出的抽屉（带遮罩，焦点进入，Esc 关闭）；窄屏为全屏抽屉。
+- 页脚单行、超出省略：左侧「本地资源索引 · 完整 / 部分会话未纳入 / 仍在扫描 / 刷新失败 / 暂时读不到」（加载中只有前半；
+  扫描中与失败时文字前有一个状态点），右侧「更新于 HH:mm · 只读，不修改原文件」，没有可显示的更新时间时是「—」。
+- 详情：宽屏为右侧 312 像素栏；中屏为右侧滑出的抽屉（宽至多 380 像素，带遮罩，焦点进入，Esc 关闭）；窄屏为全屏抽屉。
   根节点 `data-sa-detail="none | side | drawer"`。
 - 浮层层级（都小于 1000）：抽屉遮罩 20、抽屉 21、范围选择器 30、预览浮层 40、提示 50。
 
 ## 11. 组件与 DOM 契约
 
-骨架由 `saShell.build()` 用 `createElement` 一次性建好（不解析 HTML）。结构、类名与钩子如下，样式分片与条目区
-分片都按它写；改这里要同时改三处。
-
 ```
-#sa-app.sa-app[data-sa-layout][data-sa-width][data-sa-phase][data-sa-detail]
+#sa-app.sa-app[data-sa-layout][data-sa-width][data-sa-phase][data-sa-detail]（遮罩显示时另带 data-sa-masked）
   header.sa-header
-    div.sa-heading > span.sa-logo（图标）+ div( div#sa-title.sa-title , div#sa-sub.sa-sub )
+    div.sa-heading（span.sa-logo 图标 + div.sa-heading-text > div#sa-title.sa-title , div#sa-sub.sa-sub）
     div.sa-actions
-      button#sa-scope-btn.sa-btn[data-sa-action="scope-pick"]
+      button#sa-scope-btn.sa-btn.sa-btn-ghost[data-sa-action="scope-pick"]（图标 + span#sa-scope-btn-label.sa-btn-label）
       button#sa-refresh-btn.sa-btn.sa-btn-icon[data-sa-action="refresh"]
       button#sa-help-btn.sa-btn.sa-btn-icon[data-sa-action="help"]
-  section.sa-scopebar
-    span#sa-scope-kind.sa-pill , span#sa-scope-icon.sa-scope-icon , span#sa-scope-name.sa-scope-name ,
-    span#sa-scope-hint.sa-pill.sa-pill-muted
-  section#sa-kpis.sa-kpis > div.sa-kpi ×4（span.sa-kpi-label、strong.sa-kpi-num、small.sa-kpi-sub）
-  nav#sa-tabs.sa-tabs > button.sa-tab[data-sa-type][aria-pressed]（图标 + 文本 + span.sa-tab-count）
+  section.sa-scopebar（span.sa-scope-icon , span#sa-scope-kind.sa-pill.sa-pill-accent , span#sa-scope-name.sa-scope-name ,
+    span#sa-scope-hint.sa-pill.sa-pill-muted）
+  section#sa-kpis.sa-kpis > div.sa-kpi[data-sa-kpi=all|image|other|sessions] ×4
+    （span.sa-kpi-label > span.sa-kpi-label-text , strong.sa-kpi-num.sa-num , span.sa-kpi-sub）
+  nav#sa-tabs.sa-tabs > button.sa-tab[data-sa-type][aria-pressed] ×10（图标 + span.sa-tab-label + span.sa-tab-count.sa-num）
   section.sa-filterbar
     label.sa-search（图标 + input#sa-search.sa-search-input[type=search]）
     button#sa-filter-toggle.sa-btn[data-sa-action="filter-toggle"][aria-expanded][aria-controls="sa-filter-row"]
-      （图标 + 文本 + span#sa-filter-count.sa-badge）
-    div#sa-layout-seg.sa-seg[role=group] > button.sa-seg-btn[data-sa-set-layout][aria-pressed] ×3
-    div#sa-filter-row.sa-filter-row[hidden]
-      select#sa-f-session、#sa-f-source、#sa-f-time、#sa-f-status、#sa-f-archived、#sa-f-sort
-      label.sa-check ×2（input[type=checkbox]#sa-f-agent、#sa-f-refs）
-  div.sa-viewbar > span#sa-result.sa-result , button#sa-clear.sa-btn.sa-btn-ghost[data-sa-action="clear-filters"]
-  div#sa-banner.sa-banner[hidden][role=status]（可含 button[data-sa-action="retry"]）
+      （图标 + span#sa-filter-toggle-label.sa-btn-label + span#sa-filter-count.sa-badge.sa-num[hidden]）
+    div#sa-layout-seg.sa-seg[role=group] > button.sa-seg-btn[data-sa-set-layout][aria-pressed] ×3（图标 + span.sa-seg-label）
+  div#sa-filter-row.sa-filter-row[hidden]
+    select#sa-f-session、#sa-f-source、#sa-f-time、#sa-f-status、#sa-f-archived、#sa-f-sort（.sa-select）
+    label.sa-check ×2（input[type=checkbox]#sa-f-agent、#sa-f-refs + span.sa-check-label）
+  div.sa-viewbar > span#sa-result.sa-result , button#sa-clear.sa-btn.sa-btn-ghost[data-sa-action="clear-filters"][hidden]
+  div#sa-banner.sa-banner[hidden][role=status]
+    （span.sa-banner-icon , span#sa-banner-text , button#sa-banner-retry.sa-btn[data-sa-action="retry"][hidden]）
   main#sa-main.sa-main
     section#sa-scroll.sa-scroll[tabindex=0]（滚动容器）
       div#sa-canvas.sa-canvas（虚拟化的行都挂在这里）
-      div#sa-overlay.sa-overlay[hidden]（状态层，覆盖在滚动区上）
+    div#sa-overlay.sa-overlay[hidden]（骨架屏 / 空态 / 出错；与滚动区同格叠放）
     aside#sa-detail.sa-detail[hidden][aria-label]
-      div.sa-detail-head（标题 + button[data-sa-action="detail-close"]）, div.sa-detail-body
-  footer.sa-footer > span#sa-foot-left , span#sa-foot-right
-#sa-mask.sa-mask[hidden]（未绑定 / 无权限 / 不支持：覆盖 #sa-main 的全页遮罩）
-#sa-help.sa-help[hidden]
+      div.sa-detail-head（div#sa-detail-title , button#sa-detail-close.sa-btn.sa-btn-icon[data-sa-action="detail-close"]）
+      div#sa-detail-body.sa-detail-body
+  footer.sa-footer > span#sa-foot-left.sa-foot , span#sa-foot-right.sa-foot
+  #sa-mask.sa-mask[hidden]（未绑定 / 无权限 / 不支持 / 远程；显示时除头部与遮罩外的直接子节点都不渲染）
+    div.sa-mask-card（span.sa-mask-icon , div#sa-mask-title , div#sa-mask-text , div#sa-mask-actions）
+  #sa-drawer-mask.sa-drawer-mask[hidden]（抽屉形态详情的遮罩，点击关闭）
+#sa-help.sa-help[hidden][role=dialog]（div#sa-help-title , div#sa-help-lines , button#sa-help-close[data-sa-action="help-close"]）
 #sa-picker.sa-picker[hidden][role=dialog][aria-modal=true] > div.sa-picker-dialog
-#sa-lightbox.sa-lightbox[hidden][role=dialog][aria-modal=true] > div.sa-dialog
+  （div.sa-picker-head：button#sa-picker-back[data-sa-action="picker-back"]、div#sa-picker-title、div#sa-picker-sub、
+   button#sa-picker-close[data-sa-action="picker-close"]；label.sa-search.sa-picker-search > input#sa-picker-query；
+   div#sa-picker-list.sa-picker-list；div.sa-picker-foot：div#sa-picker-error、button#sa-picker-grant[data-sa-action="grant"]、
+   button#sa-picker-more[data-sa-action="picker-more"]）
+#sa-lightbox.sa-lightbox[hidden][role=dialog][aria-modal=true] > div#sa-lb-dialog.sa-dialog
+  （div.sa-dialoghead：div.sa-dialoghead-text > (div#sa-lb-name , div#sa-lb-sub) , button#sa-lb-close[data-sa-action="lb-close"]；
+   div#sa-lb-body.sa-lb-body[tabindex=0]；div.sa-dialogfoot：button#sa-lb-prev、#sa-lb-next、#sa-lb-zoom-out、
+   span#sa-lb-zoom.sa-num、#sa-lb-zoom-in、#sa-lb-fit[data-sa-action="lb-fit"]、#sa-lb-copy[data-sa-action="lb-copy"]）
 #sa-toast.sa-toast[hidden][role=status]
 ```
 
-事件一律委托在 `#sa-app`（以及两个弹层各自的根）上，按 `data-sa-action` / `data-sa-id` / `data-sa-type` /
-`data-sa-set-layout` / `data-sa-token` 分发；行上的选择、键盘同理。动作名固定如下，新增要写进本节：
+骨架由 `saSkeleton.build()` 用 `createElement` 一次性建好（不解析 HTML）。结构、类名与钩子如下，样式分片与条目区
+分片都按它写；改这里要同时改三处。
+
+事件一律委托在 `#sa-app`（以及弹层各自的根）上，按 `data-sa-action` / `data-sa-id` / `data-sa-type` /
+`data-sa-set-layout` / `data-sa-group` / `data-sa-token` 分发；行上的选择、键盘同理。动作名固定如下，新增要写进本节：
 
 | 动作 | 位置 | 行为 |
 |---|---|---|
-| `scope-pick` | 头部按钮、遮罩、详情 | 打开范围选择器（§17） |
+| `scope-pick` | 头部按钮、遮罩 | 打开范围选择器（§17）；宿主不支持手动选择时不动 |
 | `refresh` | 头部 | `assets_refresh`；转圈到通知到达或超时 |
-| `help` | 头部 | 开关帮助弹层 |
-| `filter-toggle` | 筛选条 | 展开或折叠筛选行 |
-| `clear-filters` | 视图栏、空态 | 清筛选（保留布局）并重取首页 |
+| `help` / `help-close` | 头部、帮助弹层 | 开关帮助弹层 / 关闭 |
+| `filter-toggle` | 筛选条 | 展开或折叠筛选行（首次展开时取会话选项） |
+| `clear-filters` | 视图栏、空态 | 清筛选与搜索（保留布局）并重取首页 |
 | `retry` | 空态、横幅、遮罩 | 重取快照与首页 |
 | `grant` | 遮罩、选择器 | `assets_request_grant` 后重取 |
-| `item-select` / `item-open` | 条目 | 选中 / 打开预览 |
-| `group-toggle` | 时间线分组头 | 折叠或展开（记忆只在本次页面生命周期内、按代际隔离） |
-| `more` | 末尾哨兵行 | 取下一页 |
-| `detail-close` | 详情 | 关闭详情 |
-| `preview` | 详情、条目 | 打开预览浮层（§15） |
-| `copy-name` | 详情、预览 | 复制文件名（§16） |
+| `detail-close` | 详情、抽屉遮罩 | 关闭详情 |
+| `preview` | 详情缩略图、详情按钮、条目 | 打开预览浮层（§15） |
+| `copy-name` | 详情 | 复制文件名（§16） |
 | `scope-session` / `scope-project` | 详情、引用行 | 切到该会话 / 该项目的范围（§17） |
 | `refs-more` | 详情 | 引用列表取下一页 |
-| `picker-back` / `picker-close` / `picker-pick` / `picker-more` | 范围选择器 | §17 |
-| `lb-*` | 预览浮层 | §15 |
+| `picker-back` / `picker-close` / `picker-more` / `picker-whole` | 范围选择器 | 返回上一级 / 关闭 / 取下一页 / 选中整个项目（§17） |
+| `lb-close` / `lb-prev` / `lb-next` / `lb-zoom-in` / `lb-zoom-out` / `lb-fit` / `lb-copy` / `lb-retry` | 预览浮层 | §15 |
+
+条目行的选中、双击打开与时间线分组头的折叠不走 `data-sa-action`：选中与打开按 `data-sa-id` 分发，分组头按
+`data-sa-group` 分发，布局切换按 `data-sa-set-layout` 分发，类型导航按 `data-sa-type` 分发；「取下一页」由滚动
+接近末尾触发（§13），不是按钮。
 
 帮助弹层四行：范围从哪来（右键行或手动选择）、只读（不修改原附件）、索引是本机的（不联网、不上传）、
 文件操作在后续版本提供。Esc 或点击外部关闭，关闭后焦点回到帮助按钮。
 
 ## 12. 筛选、搜索、排序与分页
 
-筛选状态是页面状态的 `filters` 一项；`saFilters.fromState()` 把它变成 `assets_list` 的 `filter`，缺省值不传。
+筛选状态是页面状态的 `filters` 一项；`saFilters.toParams(filters, sort, now)` 把它变成 `assets_list` 的入参
+（`sort`、`limit` 与可选的 `filter`），缺省值不传。
 
 | 控件 | 取值 | 映射 |
 |---|---|---|
@@ -509,8 +529,8 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
   换绑后零残留。
 - 静态守卫：产物页不出现 §18 的禁用 API 与 `<svg` 文本；分片顶层只有声明；UI 一致性棘轮对产物页零命中；
   `build_assets_view.py --check` 与分发登记一致。
-- 工具层：`tests/extension-assets.test.cjs` 补四个工具与快照未绑定应答（令牌验签与过期、权威校验被复用、
-  并发上限、错误码归一、授权重试后恢复）。
+- 工具层：`tests/extension-assets*.test.cjs` 覆盖新增与改动的工具和快照未绑定应答（令牌查表、过期与重用、
+  权威校验被复用、工作区键不外泄、并发上限、读行上限、错误码归一、授权重试后恢复、扫描推进泵的启停与清理）。
 - 数据层：三个筛选取值与两个投影字段的用例，游标绑定新键。
 
 **真机**（隔离实例、合成数据；细则与证据在仓库外）
