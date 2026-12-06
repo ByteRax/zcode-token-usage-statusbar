@@ -347,12 +347,16 @@ test('预览图解不开（img 触发 error）写「无法解码这张图片」�
   await openBy(view, 'a0');
   const img = view.q(LB_BODY + ' .sa-preview-img');
   assert.ok(img !== null && view.urls.live.size === 1, '先建出一个对象地址');
+  assert.equal(view.el('sa-lb-zoom-in').disabled, false, '图还在时缩放可用（前置）');
   img.fire('error');
   const shown = view.q(LB_BODY).textContent;
   assert.ok(shown.indexOf('无法解码这张图片') >= 0, '状态提示写解码失败：' + shown);
   assert.ok(shown.indexOf('原文件不可用') < 0, '不冒充原文件不可用：' + shown);
   assert.equal(view.urls.live.size, 0, '解不开的图的对象地址立刻回收');
   assert.equal(view.q(LB_BODY + ' .sa-preview-img'), null, '失败的图片不留节点');
+  assert.equal(view.el('sa-lb-zoom-in').disabled, true, '图没了，缩放按钮置灰');
+  assert.equal(view.el('sa-lb-zoom-out').disabled, true);
+  assert.equal(view.el('sa-lb-fit').disabled, true);
   const retry = view.q(LB_BODY + ' [data-sa-action="lb-retry"]');
   assert.ok(retry, '解码失败也留重试');
   retry.fire('click', {});
@@ -369,6 +373,7 @@ test('文件头完好、数据坏的图片：<img> 照样派发 load（真机行
   await openBy(blank, 'a0');
   const img = blank.q(LB_BODY + ' .sa-preview-img');
   assert.ok(img !== null && blank.urls.live.size === 1, '先建出图片节点与一个对象地址');
+  assert.equal(blank.el('sa-lb-zoom-in').disabled, false, '图还在时缩放可用（前置）');
   img.setGeometry({ naturalWidth: 400, naturalHeight: 100 });
   img.fire('load');
   await flush();
@@ -378,6 +383,10 @@ test('文件头完好、数据坏的图片：<img> 照样派发 load（真机行
   assert.equal(blank.urls.live.size, 0, '解不开的图的对象地址立刻回收');
   assert.equal(blank.q(LB_BODY + ' .sa-preview-img'), null, '失败的图片不留节点');
   assert.equal(blank.q(LB_BODY + ' [data-sa-action="lb-retry"]') !== null, true, '留重试');
+  // 工具栏跟着内容走：探针拒绝之前图「已加载」、缩放可用，拒绝之后地址回收，三个按钮都置灰
+  assert.equal(blank.el('sa-lb-zoom-in').disabled, true, '探针拒绝之后缩放按钮置灰');
+  assert.equal(blank.el('sa-lb-zoom-out').disabled, true);
+  assert.equal(blank.el('sa-lb-fit').disabled, true, '「适应」置灰');
   // 解得开的图：load 之前不探、load 之后探一次，探的就是这张 <img>（不把字节重新解码）；铸出的位图随手关掉，预览照常
   const bitmaps = [];
   const fine = await boot(listTools([imageAsset(0)], { assets_preview: okImage }), {

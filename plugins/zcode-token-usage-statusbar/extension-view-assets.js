@@ -3802,6 +3802,7 @@
         if (cls === "error") saUtil.add(node, saUtil.btn("lb-retry", "", saI18n.t("preview.retry")));
         saUtil.clear(saSkeleton.el("sa-lb-body"));
         saSkeleton.el("sa-lb-body").appendChild(node);
+        saLightbox.controls();   // 没有图就没有缩放：解码失败时地址已回收，工具栏跟着置灰（2026-12-06 真机取证：按钮看着能点，点了没反应）
       },
       note: function (text) {
         if (!text) return null;
