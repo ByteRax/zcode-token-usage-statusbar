@@ -46,6 +46,21 @@ function exited(child) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once("close", resolve));
 }
+async function readJsonSettled(p, budgetMs = 5000) {
+  /* 跨进程写可见性：子进程的 writeFileSync = open(O_CREAT|O_TRUNC) → write → close，open 与 write
+   * 之间存在空窗——existsSync 轮询可能在「文件已创建、数据未写」时命中（慢 runner 上子进程随时被
+   * 抢占），readFileSync 读到 0 字节，JSON.parse('') 即 Unexpected end of JSON input（CI run
+   * 47646377882 macos-x64 :93 实证）。等写入方真正写完（JSON 可解析）再读，断言本身不变。 */
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    try {
+      return JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch (e) {
+      if (Date.now() >= deadline) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
 async function hold(f) {
   const child = f.start(python, [helper, "--hold", f.lock]);
   const data = JSON.parse(await line(child));
@@ -80,7 +95,7 @@ test("orphaned official installer keeps recovery waiting until actual child exit
     else if(args[0]==='list') process.stdout.write(JSON.stringify({installed:[{id:${JSON.stringify(PLUGIN_ID)},version:'1.0.0'}],available:[{id:${JSON.stringify(PLUGIN_ID)},version:'1.1.0'}]}));
     else {
       const data=JSON.parse(fs.readFileSync(inventory)); data.plugins[0].version='1.1.0'; fs.writeFileSync(inventory,JSON.stringify(data));
-      fs.writeFileSync(${JSON.stringify(ready)},JSON.stringify({pid:process.pid}));
+      const readyTmp=${JSON.stringify(ready + ".tmp")}; fs.writeFileSync(readyTmp,JSON.stringify({pid:process.pid})); fs.renameSync(readyTmp,${JSON.stringify(ready)});
       const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(gate)})){clearInterval(timer); process.stdout.write(JSON.stringify({ok:true}));}},25);
     }
   `);
@@ -90,9 +105,9 @@ test("orphaned official installer keeps recovery waiting until actual child exit
   `]);
   for (let attempt = 0; attempt < 200 && !fs.existsSync(ready); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(fs.existsSync(ready), true);
-  const pid = JSON.parse(fs.readFileSync(ready)).pid;
+  const pid = (await readJsonSettled(ready)).pid;
   t.after(() => { try { process.kill(pid, "SIGKILL"); } catch (e) {} });
-  const persisted = JSON.parse(fs.readFileSync(path.join(f.runtime, "plugin-update.json")));
+  const persisted = await readJsonSettled(path.join(f.runtime, "plugin-update.json"));
   assert.equal(persisted.pendingPid, pid); assert.equal(persisted.pendingVersion, "1.0.0");
   parent.kill("SIGKILL"); await exited(parent);
   const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };

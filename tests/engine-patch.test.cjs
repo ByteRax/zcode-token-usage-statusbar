@@ -605,10 +605,23 @@ function captureEnv() {
   fs.mkdirSync(cfgDir, { recursive: true });
   const capDir = path.join(cfgDir, "req-capture");
   const jsonl = path.join(capDir, "requests.jsonl");
+  /* Windows 的 mtime 取自系统时钟（粒度 ~15.6ms，负载下更粗）：毫秒内连续两次写会拿到相同 mtime，
+   * 产品的 mtime 变更门便把这次翻转漏到下一个 5s 窗（CI windows-x64 run 47644677144 实证：翻转用例
+   * 5 个 post 挤在 ~5ms，第 4 步重开的写与第 2 步的写同时钟刻，窗过期后 statSync 仍报旧值 → 不重读
+   * → 第 3 行缺失；第 3 步的翻转跨了时钟刻所以只有最后一拍红）。测试给每次写钉一个严格递增的合成
+   * mtime（整秒步进，粒度无关），翻转检测与平台时钟解耦；节流语义（5s 窗 + mtime 变更才重读）仍走
+   * 产品代码原样。 */
+  let cfgSeq = 0;
+  const cfgMtimeBase = 1700000000;   // 秒；utimesSync 数值参数按秒计
   return {
     root, capDir, jsonl,
     cfg: path.join(cfgDir, "req-capture.json"),
-    setConfig: (obj) => fs.writeFileSync(path.join(cfgDir, "req-capture.json"), JSON.stringify(obj)),
+    setConfig: (obj) => {
+      const cfgPath = path.join(cfgDir, "req-capture.json");
+      fs.writeFileSync(cfgPath, JSON.stringify(obj));
+      cfgSeq += 1;
+      fs.utimesSync(cfgPath, cfgMtimeBase + cfgSeq, cfgMtimeBase + cfgSeq);
+    },
     lines: () => (fs.existsSync(jsonl) ? fs.readFileSync(jsonl, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []),
     blobs: () => { const d = path.join(capDir, "blobs"); return fs.existsSync(d) ? fs.readdirSync(d).sort() : []; },
     blobText: (h) => fs.readFileSync(path.join(capDir, "blobs", h + ".json"), "utf8"),

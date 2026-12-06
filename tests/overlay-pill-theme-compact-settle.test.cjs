@@ -36,7 +36,19 @@ test('repeated layout changes (pane width, host button width) always settle: no 
       await b.evaluate(`(() => { document.getElementById('pane-a').style.width = '${width}px';
         const p = document.querySelector('#pane-a .hplan'); p.classList.toggle('wide', ${wide}); if (${wide}) p.dataset.full = '150'; else delete p.dataset.full; return true; })()`);
       const seen = [];
-      for (let i = 0; i < 12; i++) { await delay(250); const g = await geo(); seen.push([g.tier, g.hostCompact, Math.round(g.git[2]), Math.round(g.room), g.chip[2]]); }
+      for (let i = 0; i < 12; i++) {
+        await delay(250);
+        /* 翻转过渡期里 chip 与 git chip 会被整行重建短暂卸载/换邻位（tsbGeo 对缺 git 邻位返 null、
+         * 缺前导区 room 为 null；CI run 47648321645 linux :39 实证 reading '2' of null）——按本文件
+         * 既有 waitFor 模式先等探针可读（chip 与 git 邻位、前导区都在场）再采样：采的是同一几何，
+         * 12 拍与「后 6 拍一致」的断言原样，等不到照红。 */
+        await b.waitFor(`(() => { const c = document.querySelector('#pane-a .zu-tsb');
+          return !!c && !!c.nextElementSibling && c.nextElementSibling.classList.contains('zu-git')
+            && !!c.closest('[data-composer-leading-actions]'); })()`,
+          'chip/git chip pair did not stay mounted during the layout flip', 600);
+        const g = await geo();
+        seen.push([g.tier, g.hostCompact, Math.round(g.git[2]), Math.round(g.room), g.chip[2]]);
+      }
       const tail = JSON.stringify(seen.slice(-6));
       assert.equal(new Set(seen.slice(-6).map(x => JSON.stringify(x))).size, 1, `width ${width}, host button ${wide ? 'wide' : 'normal'}: settled for the last 1.5s (${JSON.stringify(seen)})`);
       const [tier, compact, , room] = seen[seen.length - 1];
