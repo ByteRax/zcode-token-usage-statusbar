@@ -232,23 +232,30 @@
         saLightbox.zoom = next;
         saLightbox.applyZoom();
       },
-      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（表格类 20 列），截了哪一样就说明哪一样 */
+      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（CSV 是逗号分隔字段，另截到 20 列），
+         截了哪一样就说明哪一样 */
       textView: function (data, asset) {
         var raw = typeof data.text === "string" ? data.text : "";
-        var cols = asset && asset.type === "spreadsheet" ? SA_LB_CSV_COLS : SA_LB_COLS;
+        var csv = !!asset && asset.type === "spreadsheet";
         var lines = raw.split("\n");
         var cutLines = lines.length > SA_LB_LINES;
         var cutCols = false;
-        var shown = lines.slice(0, SA_LB_LINES).map(function (line) {
-          if (line.length > cols) { cutCols = true; return line.slice(0, cols); }
+        function cut(line) {
+          if (csv) {
+            var fields = line.split(",");
+            if (fields.length > SA_LB_CSV_COLS) { cutCols = true; return fields.slice(0, SA_LB_CSV_COLS).join(","); }
+            return line;
+          }
+          if (line.length > SA_LB_COLS) { cutCols = true; return line.slice(0, SA_LB_COLS); }
           return line;
-        });
+        }
+        var shown = lines.slice(0, SA_LB_LINES).map(cut);
         var body = saUtil.clear(saSkeleton.el("sa-lb-body"));
         var pre = saUtil.el("pre", "sa-preview-text");
         pre.textContent = shown.join("\n");   // 纯文本：HTML / Markdown / SVG 源码绝不渲染
         var notes = [];
         if (cutLines) notes.push(saI18n.t("preview.text.lines"));
-        if (cutCols) notes.push(saI18n.t("preview.text.cols", { n: cols }));
+        if (cutCols) notes.push(saI18n.t("preview.text.cols", { n: csv ? SA_LB_CSV_COLS : SA_LB_COLS }));
         if (data.truncated === true) notes.push(saI18n.t("preview.text.bytes"));
         saUtil.add(body, notes.length ? saLightbox.note(notes.join(" · ")) : null, pre);
       },
