@@ -67,9 +67,13 @@ const PC4_REQ_KEYS = {
   "pet-lib-pc4-sleep": ["action", "requestId", "protocol", "petKey", "intent", "on", "epoch"],
   "pet-lib-pc4-grant": ["action", "requestId", "protocol", "candidateId", "kind", "windowKey",
     "focusGeneration", "stageGeneration", "configRevision", "actorKey", "sid", "turnId",
-    "semanticId", "generation", "expiresAt"],
+    "semanticId", "generation", "expiresAt", "meta"],   // meta：runtime 生产载荷自带（e.meta||{}）
   "pet-lib-pc4-ack": ["action", "requestId", "protocol", "grantId", "result", "focusGeneration", "stageGeneration"],
-  "pet-lib-pc4-event": ["action", "requestId", "protocol", "event"],
+  /* pc4-event 键集 = 两种 wire 形状的并集：包裹形只多 event 键；平铺形（runtime :184/:232/:249
+   * 生产现状，client 原样透传）多 type + 三载荷全部键（boot-greet-done/window.focus/roster.changed）；
+   * 键门后由 handleEvent 归一（fail-closed 不变：类型表仍精确）。 */
+  "pet-lib-pc4-event": ["action", "requestId", "protocol", "event", "type", "windowKey",
+    "focusGeneration", "focused", "visible", "keys", "primaryKey", "stageGeneration"],
   "pet-lib-pc4-state": ["action", "requestId", "protocol"],
 };
 
@@ -124,10 +128,14 @@ function pc4CreateCoordinator(deps) {
     kindCd[PC4_CD_BASE[PC4_GRANT_KINDS[i]]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
   }
 
+  /* 最短冷却按 PC4_CD_BASE 基类映射取（terminal→work 档、greeting→idle 档、care 子类→care 档）；
+   * meme / dream：契约未冻结 dream 独立最短冷却值，维持既有 30s 档（引擎侧 dream 窗
+   * [15,30]min+ 远高于此 floor，数值行为不变）。 */
   function kindMinCooldown(kind) {
-    if (kind === "work") return PC4_WORK_COOLDOWN_MIN_MS;
-    if (kind === "idle") return PC4_IDLE_COOLDOWN_MIN_MS;
-    if (kind === "care") return PC4_CARE_COOLDOWN_MS;
+    const base = PC4_CD_BASE[kind] || "meme";
+    if (base === "work") return PC4_WORK_COOLDOWN_MIN_MS;
+    if (base === "idle") return PC4_IDLE_COOLDOWN_MIN_MS;
+    if (base === "care") return PC4_CARE_COOLDOWN_MS;
     return PC4_MEME_COOLDOWN_MS;
   }
 
@@ -234,7 +242,6 @@ function pc4CreateCoordinator(deps) {
   /* ---------- grant / ack ---------- */
 
   function denyGrant(reply, reason) {
-    try { FATAL.pc4Deny = String(reason + "@" + Math.floor(now())); } catch (eD) { }   // P8 诊断：末次 grant 拒因
     reply(pc4Rep({ ok: false, reason: reason }));
   }
 
@@ -384,7 +391,12 @@ function pc4CreateCoordinator(deps) {
   function handleEvent(req, wc, reply) {
     const t = now();
     sweep(t);
-    const ev = req.event;
+    /* 形状归一：包裹形 {event:{type,…}}（seam/测试与后续接线）与平铺形 {type,…}（runtime
+     * :184/:232/:249 生产现状，client pc4Request 原样透传）都收——req 无 event 键但有 type
+     * 键时按 {event:req} 处理；两种形状都必须先过上面键集并集白名单，事件类型仍走
+     * PC4_EVENT_TYPES 精确表（fail-closed 不变）。 */
+    const ev = pc4IsPlainObject(req.event) ? req.event
+      : (!Object.prototype.hasOwnProperty.call(req, "event") && typeof req.type === "string" ? req : null);
     if (!pc4IsPlainObject(ev) || PC4_EVENT_TYPES.indexOf(ev.type) < 0) {
       reply(pc4Rep({ ok: false, error: "invalid" }));
       return;

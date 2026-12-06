@@ -59,7 +59,9 @@
 
     // ---------- 13 梗注册表（priority 用 registry 原值，数值越大越优先） ----------
     // deploy/meeting/review 的别名全部是显式口语短语（≥3 字中文短语或含梗词本身的全串），
-    // 不存在裸 "deploy"/"meeting"/"review" 词条。
+    // 不存在裸 "deploy"/"meeting"/"review" 词条；也不收易与日常语混撞的裸口语词
+    // （裸「起飞」「放大镜」会误伤「飞机马上起飞了」「帮我找个放大镜」，只留「起飞！」/
+    // 「放大镜审查」等显式形）。
     var MEMES = [
       { id: "kyun", zh: "心动", aliases: ["kyun", "心动", "啾咪", "aww"], priority: 13 },
       { id: "omg", zh: "震惊", aliases: ["OMG", "天哪", "震惊", "我的天", "oh my god", "妈呀"], priority: 12 },
@@ -71,9 +73,9 @@
       { id: "wakuwaku", zh: "期待", aliases: ["waku waku", "wakuwaku", "哇库哇库", "搓手手"], priority: 6 },
       { id: "smilepain", zh: "苦笑", aliases: ["笑中带泪", "苦笑", "smilepain"], priority: 5 },
       { id: "ojisan", zh: "搞怪", aliases: ["ojisan", "大叔梗", "大叔笑了"], priority: 4 },
-      { id: "deploy", zh: "部署梗", aliases: ["部署成功啦", "deploy 梗", "起飞！", "起飞", "上线啦"], priority: 3 },
+      { id: "deploy", zh: "部署梗", aliases: ["部署成功啦", "deploy 梗", "起飞！", "上线啦"], priority: 3 },
       { id: "meeting", zh: "开会梗", aliases: ["开会摸鱼", "会议梗", "meeting meme", "摸鱼开会"], priority: 2 },
-      { id: "review", zh: "审查梗", aliases: ["审查一下.jpg", "review meme", "放大镜审查", "放大镜"], priority: 1 }
+      { id: "review", zh: "审查梗", aliases: ["审查一下.jpg", "review meme", "放大镜审查"], priority: 1 }
     ];
 
     // ---------- 基础纯函数 ----------
