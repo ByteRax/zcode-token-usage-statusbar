@@ -655,7 +655,11 @@ test("G2c suggestedName 的冒号收紧成下划线：暂存名与票据名都�
   const ticket = readSingleTicket(h.runtimeDir);
   assert.ok(ticket.payload.suggestedName.indexOf(":") < 0, "票据名没有冒号");
   assert.equal(ticket.payload.suggestedName, "C_evil.txt", "冒号与控制字符同等替换成下划线（收紧不做大小写归一）");
-  assert.ok(ticket.payload.path.indexOf(":") < 0, "暂存路径没有冒号");
+  /* 暂存路径是绝对路径：Windows 的盘符自带一个冒号（C:\…），这里防的是文件名里的备用数据流语法——
+   * 去掉盘符之后不得再有冒号；暂存件的基本文件名就是收紧后的名字（两个平台都成立） */
+  const pathNoDrive = process.platform === "win32" ? ticket.payload.path.replace(/^[A-Za-z]:/, "") : ticket.payload.path;
+  assert.ok(pathNoDrive.indexOf(":") < 0, "暂存路径除盘符外没有冒号");
+  assert.equal(path.basename(ticket.payload.path), "C_evil.txt", "暂存件用收紧后的名字落盘");
   mount.deactivate();
   h.cleanup();
 });

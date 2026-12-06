@@ -656,10 +656,6 @@ class DeployHotReparsePointSkipTests(unittest.TestCase):
         self.assertEqual(doomed, [], "符号链接跳过不跟随")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeployHotUniverseTests(DeployHotMainTests):
     """v661 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
 
@@ -689,6 +685,19 @@ class DeployHotUniverseTests(DeployHotMainTests):
         for name in ("extension-main.cjs", "extension-market.cjs", "market-engine.cjs"):
             self.assertIn(name, deploy_hot.PLUGIN_COLD_FILES)
         self.assertIn("extension-view-market.js", deploy_hot.PLUGIN_VIEW_FILES)
+        # 插件面独有的代码文件必须显式表态：进部署面（PLUGIN_COLD / PLUGIN_VIEW），或进下面这份「有意只留在
+        # 插件目录、不部署」的名单。NONDEPLOY 是余集——没表态的新文件会静默落进去，既不告警也不进任何部署计划，
+        # 按路径拉起的 worker 型文件更没有闭包审计兜底；上面几条成员抽查只钉已知成员，拦不住下一个新文件
+        # （每日巡检 W2-1：本用例的 docstring 承诺「没分类就红」，此前对未表态的新文件并不成立）
+        intentional_nondeploy_code = {"overlay_install.py", "plugin_auto_update.py", "restart_notice.py"}
+        plugin_only_code = {n for n in set(deploy_hot._LEDGER_PLUGIN_ONLY)
+                            if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
+        unspoken = (plugin_only_code - set(deploy_hot.PLUGIN_COLD_FILES) - set(deploy_hot.PLUGIN_VIEW_FILES)
+                    - intentional_nondeploy_code)
+        self.assertEqual(unspoken, set(),
+                         "插件面独有代码文件没有显式表态（部署面 / 有意不部署）: " + ", ".join(sorted(unspoken)))
+        self.assertEqual(intentional_nondeploy_code - plugin_only_code, set(),
+                         "「有意不部署」名单里有文件已不在台账，从名单删掉它")
 
     def test_source_rel_maps_plugin_only_names(self):
         self.assertEqual(deploy_hot.source_rel("overlay.js"), "overlay.js")
@@ -839,16 +848,24 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertIn("cc_fin", names)
 
     def test_new_file_deploy_gets_world_readable_mode(self):
-        """审查 m-5：新建文件走 mkstemp（0600），落盘应对齐分发副本的 0644（按当前 umask 修）。"""
+        """审查 m-5：新建文件走 mkstemp（0600），落盘应对齐分发副本的 0644（按当前 umask 修）。
+        Windows 没有 POSIX 权限位：mode 只跟随只读属性，0600 与 0644 落盘同为「可写」——那里能钉的是
+        部署件不带只读属性（os.chmod(0o644) 的全部效果），精确位只在 POSIX 上断言。"""
         view_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
         view_dir.mkdir(parents=True, exist_ok=True)
         _write(view_dir, "extension-view-market.js", b"view body\n")
         code, out = self._main(["--reason", "mkt", "--wait", "0", "--files", "extension-view-market.js"],
                                baselines={})
         self.assertEqual(code, 0, out)
+        target = self.run / "extension-view-market.js"
+        if os.name == "nt":
+            st = target.stat()
+            self.assertTrue(st.st_mode & stat.S_IWRITE, "Windows：部署件须可写")
+            self.assertFalse(st.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, "Windows：部署件不带只读属性")
+            return
         probe = os.umask(0o022)
         os.umask(probe)
-        self.assertEqual((self.run / "extension-view-market.js").stat().st_mode & 0o777, 0o644 & ~probe)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644 & ~probe)
 
     def test_audit_flag_conflicts_are_rejected(self):
         with self.assertRaises(SystemExit):
@@ -859,3 +876,7 @@ class DeployHotUniverseTests(DeployHotMainTests):
             self._main(["--audit", "--prune-backups"])
         with self.assertRaises(SystemExit):
             self._main(["--audit", "--dry-run"])   # 四轮 MINOR-2：互斥臂随实现同步补全
+
+
+if __name__ == "__main__":
+    unittest.main()
