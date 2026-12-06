@@ -340,6 +340,9 @@ class MarketMcpLocal(unittest.TestCase):
             '{"jsonrpc":"2.0","id":7,"method":[["ping"]]}',
             '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":["bad"],"arguments":{}}}',
             '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"' + "x" * 500 + '"}}',
+            '{"jsonrpc":"2.0","id":NaN,"method":"ping"}',
+            '{"jsonrpc":"2.0","id":Infinity,"method":"ping"}',
+            '{"jsonrpc":"2.0","id":11,"method":"' + "m" * 500 + '"}',
             '{"jsonrpc":"2.0","id":"abc","method":"ping"}',
             '{"jsonrpc":"2.0","id":1.5,"method":"ping"}',
             '{"jsonrpc":"2.0","id":null,"method":"ping"}',
@@ -359,6 +362,9 @@ class MarketMcpLocal(unittest.TestCase):
             (None, -32600),     # method 不是字符串
             (8, -32602),        # 不可哈希的 name：unknown tool
             (9, -32602),        # 超长 name：消息只回显前 64 个字符
+            (None, -32600),     # json.loads 默认放行的 NaN / Infinity 不是 JSON 数字，不能回显
+            (None, -32600),
+            (11, -32601),       # 未知方法：消息只回显前 64 个字符
             ("abc", "ok"),      # id 是字符串
             (1.5, "ok"),        # 数字（含小数）
             (None, "ok"),       # 显式 id:null 是请求，照常应答
@@ -367,6 +373,8 @@ class MarketMcpLocal(unittest.TestCase):
         tools = [r for r in replies if isinstance(r.get("id"), int) and r["id"] in (8, 9)]
         self.assertEqual([r["error"]["message"] for r in tools],
                          ["unknown tool: 'list'", "unknown tool: '" + "x" * 64 + "'"])
+        self.assertEqual([r["error"]["message"] for r in replies if r.get("id") == 11],
+                         ["unknown method " + "m" * 64])
 
 
 @unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行；"

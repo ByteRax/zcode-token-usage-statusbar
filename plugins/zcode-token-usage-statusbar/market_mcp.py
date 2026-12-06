@@ -14,6 +14,7 @@ stdout 只有 JSON-RPC 协议帧，诊断走 stderr；新闻与快讯文本是�
 协议仅实现 initialize / ping / tools/list / tools/call。
 """
 import json
+import math
 import os
 import re
 import socket
@@ -477,9 +478,12 @@ def reply_error(req_id, code, message):
 
 
 def _valid_id(value):
-    """JSON-RPC 2.0 的 id 只能是字符串、数字或 null（JSON 的 true / false 不是数字）。"""
+    """JSON-RPC 2.0 的 id 只能是字符串、数字或 null（JSON 的 true / false 不是数字）。
+    json.loads 默认放行 NaN / Infinity，回显它们会往 stdout 写出不是合法 JSON 的帧，同样拒掉。"""
+    if isinstance(value, float):
+        return math.isfinite(value)
     return value is None or isinstance(value, str) or (
-        isinstance(value, (int, float)) and not isinstance(value, bool))
+        isinstance(value, int) and not isinstance(value, bool))
 
 
 def main():
@@ -550,7 +554,8 @@ def main():
                                 "isError": True})
         else:
             if req_id is not _NOTIFY:
-                reply_error(req_id, -32601, "unknown method %s" % method)
+                # 同 unknown tool：消息只回显前 64 个字符，不把任意长的入参原样带回
+                reply_error(req_id, -32601, "unknown method %s" % method[:64])
 
 
 if __name__ == "__main__":
