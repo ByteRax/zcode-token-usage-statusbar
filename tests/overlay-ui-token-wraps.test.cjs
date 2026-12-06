@@ -118,8 +118,8 @@ const GOLD_FORMS = {
     'var(--color-usage-chart-6,#42c8c8)',
   ],
   'c-accent': [
-    'var(--color-brand,#fff)',
-
+    /* P7/X14：唯一 `var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）已随摆件交互件
+     * 删除——按「只许有意增删」从快照收敛，无新增。 */
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',

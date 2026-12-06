@@ -146,7 +146,12 @@ class PluginPackageTests(unittest.TestCase):
         # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
         # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
         # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区，specs/market-settings-panel.md）
-        self.assertEqual(len(parts), 79)   # 75 基线 + 05-usage-chart-{core,view}（#710/v636 图表线）+ 05-event-reducer-{core,wire}（S05）——两条并行线各自漏更/撞号后合并实测
+        # 86 = 75 基线 + 05-usage-chart-{core,view}（#710/v636 图表线）+ 05-event-reducer-{core,wire}（S05，
+        # 原 v636 撞号顺延 v644）+ PC4 Beta 九分片（05-pet-{corpus-data,dialogue,semantics,companion-core,
+        # companion-runtime,companion-stage,env-fx,ui-companion,lab-ui}；docs/pc4/corpus.json 唯一源经
+        # scripts/build_corpus.py 生成双端数据）− P7 删除 V1 行为双分片（05-pet-behavior-{core,runtime}，X14，
+        # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
+        self.assertEqual(len(parts), 86)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -198,7 +203,10 @@ class PluginPackageTests(unittest.TestCase):
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
         # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
         # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
-        self.assertEqual(len(parts), 16)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展
+        # 20 = 17 + 09-companion-store（PC4 V2 存储）/ 10-companion-coordinator（PC4 协调器）
+        # 17 = 20 − P7 删除 V1 行为三分片（08-behavior-config / 09-behavior-store / 10-behavior-service；
+        # X03/X14，替代覆盖 = pet-companion-{config,store,coordinator} 测试系列）
+        self.assertEqual(len(parts), 17)
         # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
@@ -597,6 +605,27 @@ class ColdFileDocTests(unittest.TestCase):
         commands = re.findall(r"(?m)^git diff --name-only PREV_TAG\.\.TARGET -- (.+)$", section)
         self.assertEqual(len(commands), 1, "「重启要求」必须有且只有一条冷文件 diff 命令")
         self.assertEqual(set(commands[0].split()), expected)
+
+
+class TestPC4ParityGates(unittest.TestCase):
+    """PC4 Beta 防漂移门（R3-3/R2 流程性复发收口）：corpus 唯一源与 ui-lab 生成物的字节一致
+    门挂进 CI 可达的测试面（check_all 全量必经本文件）。"""
+
+    def test_corpus_unique_source_check(self):
+        # docs/pc4/corpus.json ↔ 05-pet-corpus-data.js / src/pet/16-corpus-data.cjs 逐字节一致
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "build_corpus.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
+
+    def test_ui_lab_generated_parity(self):
+        # docs/ui/ui-lab.html 与 overlay 分片同步（R2/R3 三次流程性红：动 overlay 必须重生成）
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 
 
 if __name__ == "__main__":

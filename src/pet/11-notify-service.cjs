@@ -313,9 +313,12 @@ function petNotifyCreate(ctx) {
       st.goalStatus[sid] = { status: status, timeUpdated: ts };
       if (prev && prevStatus === status) continue;        // 同状态重放不重发
       if (ts <= st.focusHintAt) continue;                 // 聚焦期发生：只记录不补发
-      if (status === "verified") emit("goal", sid + ":goal:verified:" + ts);
-      else if (status === "failed") emit("error", sid + ":goal:failed:" + ts, "goalFailed");
-      /* 其余状态（active/paused/verifying/notSatisfied/complete/未知值）一律只记录不通知。 */
+      /* DB session_target.status 实际只有 active/paused/budget_limited/complete（CHECK 约束，
+       * audit-host-signals 口径）：complete→verified 发 goal 庆祝；budget_limited→paused 只记录
+       * 不通知（额度暂停不是任务失败，额度耗尽另有 exhausted 类别经 quotaView 发声）——旧
+       * 「verified/failed」过滤在 DB CHECK 下永不成立（specs/smart-pet-quota-notify.md §口径修正，
+       * P7/X11 不继承死分支）；其余（active/paused/未知值）一律只记录不通知。 */
+      if (status === "complete") emit("goal", sid + ":goal:verified:" + ts);
     }
     st.goalTs = newGoalTs;
     trimGoalSids();
@@ -476,5 +479,11 @@ function petNotifyCreate(ctx) {
     onDbEvent: onDbEvent,
     dispose: dispose,
     caps: caps,
+    /* PC4 只读镜像：goal 终态最新值（absorb 表，trimGoalSids 有界）。协调器的 pc4NotifySource
+     * 复核链消费（complete→verified 映射在 10-companion-coordinator，audit-host-signals 口径）。 */
+    goalStatusOf: function (sid) {
+      var g = sid && st.goalStatus ? st.goalStatus[sid] : null;
+      return g ? { status: g.status, timeUpdated: g.timeUpdated } : null;
+    },
   };
 }

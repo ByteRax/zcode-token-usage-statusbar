@@ -206,7 +206,7 @@ test('迁移锁定：topbar 七处、rotator 气泡五处改为带内层回退�
 
 /* ---------- 主控补锁（Phase 1 独立审查：颜色回退值无黄金、启动链接线无断言、.zu-mp-host 遗漏） ---------- */
 
-test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起回退值只作跨端参考，桌面样式表不下发）', () => {
+test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起回退值只作跨端参考，桌面样式表不下发；PC4 环境场景装饰色在独立 scene 族，见下方用例）', () => {
   const golden = {
     'c-bg': ['--color-background', '#161616'], 'c-surface': ['--color-card', '#2b2b2b'],
     'c-surface-alt': ['--color-popover', '#2b2b2b'], 'c-surface-hover': ['--color-hover', '#ffffff0d'],

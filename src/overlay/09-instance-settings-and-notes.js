@@ -76,9 +76,10 @@
         rotPreview.timer = null;
       }
       if (cur === "mascot") {
-        /* v574 Pet 3.0 三 Tab（specs/smart-pet-center-ui.md）：每次进入分区回「宠物管理」；预览只在
-         * 活动 Tab，切入/切出都不借道预览（样式表归还仍归 zuMascotStopPreview）。typeof 守卫兼容切片沙箱。 */
-        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcTab) { } }
+        /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：进入分区不再强制回管理页——Tab 与滚动位置存
+         * UI session，关闭重开保留（X12：旧「动画预览」「互动设置」页入口已随 hub 骨架移除；
+         * 右键直达的强制落页由 12 分片 openMascotSettings 的 setTab("manage")→roster 别名承担）。
+         * 预览样式表归还仍归 zuMascotStopPreview。typeof 守卫兼容切片沙箱。 */
         if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       } else if (typeof zuMascotStopPreview === "function") {
         zuMascotStopPreview();
@@ -3388,7 +3389,7 @@
       if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
-      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcOpen) { } }   // v574：关闭再开回「宠物管理」（specs/smart-pet-center-ui.md §2）
+      /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：关闭再开保留 UI session 的 Tab 与滚动位置，不再强制回管理页（X12） */
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -3396,7 +3397,7 @@
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      else if (activeSettingsSec() === "mascot" && typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcSec) { } }   // v574：直达 mascot 分区落管理 Tab，预览不自动启动（specs/smart-pet-center-ui.md）
+      /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动（specs/05-ui-ux.md §1；X12） */
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");

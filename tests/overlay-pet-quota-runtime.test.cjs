@@ -1,7 +1,10 @@
 'use strict';
-/* 额度情绪运行时门面回归（specs/smart-pet-quota-notify.md §2，interfaces §5/§8）：
+/* 额度情绪运行时门面回归（specs/smart-pet-quota-notify.md §2；PC4 Beta P7/X14 出口改版）：
  * 帧驱动（start/stop）、零新增定时器/轮询、睡眠禁自动泡/动画、多窗不重复、previewSet、
- * manualQuery（quota-refresh 复用 + 冷却解除一次）、切源丢弃、zuPetBhv 缺席不报错。 */
+ * manualQuery（quota-refresh 复用 + 冷却解除一次）、切源丢弃、mascot 通道缺席不报错。
+ * 出口契约（P7 后）：say 经 zuMascotPc4FactSay（mascot 最小事实气泡，V1 zuPetBhv.say 已删）、
+ * anim 经 ZU_MASCOT_PC4_API.playAnim、配置读 zuPetClient.pc4View（balance + workMode off 静音）、
+ * 睡眠自查经 ZU_MASCOT_PC4_API.getSleepState（manual × 非 awake）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -18,6 +21,8 @@ function makeHarness(opts) {
     requests: [], says: [], anims: [], timers: 0, intervals: 0,
     sleeping: opts.sleeping === true, started: false,
     now: opts.now === undefined ? null : opts.now,   // 传了就是假时钟（只用到 Date.now）
+    actors: [{ petKey: 'native:g', visible: true, generation: 'G1' }],
+    viewDoc: opts.cfg || null,   // pc4View 权威视图（V1 zuPetBhv.cfg 已删，X14）
   };
   const sandbox = {
     JSON, Object, Array, Number, String, Boolean, Date: st.now === null ? Date : { now: () => st.now }, Math, RegExp, Error, Promise, isNaN,
@@ -28,13 +33,15 @@ function makeHarness(opts) {
     clearInterval: () => { },
   };
   sandbox.isFinite = isFinite;
+  sandbox.zuPetClient = { pc4View: () => st.viewDoc };
   if (opts.withBhv) {
-    sandbox.zuPetBhv = {
-      cfg: opts.cfg ? () => opts.cfg : () => null,
-      isManualAsleep: (rec) => st.sleeping === true,
-      say: (rec, actor, kind, text, sayOpts) => { st.says.push({ kind, text, opts: sayOpts, rec: rec === undefined ? 'undef' : rec, actor: actor === undefined ? 'undef' : actor }); return {}; },
-      requestAnim: (rec, petKey, animId, ttlMs) => { st.anims.push({ animId, ttlMs }); return { cancel() { } }; },
+    /* V2 表现通道桩（P7 后唯一出口；withBhv 语义改为「通道在场」） */
+    sandbox.ZU_MASCOT_PC4_API = {
+      listActors: () => st.actors,
+      getSleepState: () => (st.sleeping ? { intent: 'manual', phase: 'loop' } : { intent: 'auto', phase: 'awake' }),
+      playAnim: (petKey, reqId, animId) => { st.anims.push({ petKey, animId }); return true; },
     };
+    sandbox.zuMascotPc4FactSay = (petKey, text, ttlMs) => { st.says.push({ petKey, text, ttlMs }); return true; };
   }
   if (opts.lang) sandbox.L = (zh, en) => (opts.lang === 'en' ? en : zh);
   vm.createContext(sandbox);
@@ -56,6 +63,11 @@ function quotaFrame(pct, opts) {
   };
 }
 const FRAME = { sourceId: 'bigmodel', provider: 'account:bigmodel' };
+/* V2 事实通道（zuMascotPc4FactSay）无 kind：手动明细 ttl=10000（sayManual）、自动跨档 ttl=8000（emit）——
+ * 按 TTL 区分两条出口（文案会按档位换词，不可作判别）。 */
+const isManualDetail = (x) => x && x.ttlMs === 10000;
+const manualSays = (s) => s.says.filter(isManualDetail).map((x) => x.text);
+const autoSays = (s) => s.says.filter((x) => !isManualDetail(x));
 
 test('runtime: 未 start 不消费帧；start 后 view 就绪；stop 停止', () => {
   const st = makeHarness({});
@@ -82,16 +94,15 @@ test('runtime: 零新增定时器/轮询（无 setTimeout/setInterval 调用）'
   assert.equal(st.intervals, 0);
 });
 
-test('runtime: 跨档事件经 zuPetBhv.say/requestAnim（animHint 非 idle 才 requestAnim）', () => {
+test('runtime: 跨档事件经事实气泡/playAnim（事实通道独立于 V2 冷却；animHint 非 idle 才 playAnim）', () => {
   const st = makeHarness({ withBhv: true });
   st.q.start();
   st.onFrame(quotaFrame(50), FRAME);           // 基线档 2
   st.says.length = 0; st.anims.length = 0;
   st.onFrame(quotaFrame(85), FRAME);           // 2→4 跨档
   assert.equal(st.says.length, 1);
-  assert.equal(st.says[0].kind, 'lowQuota');
   assert.equal(st.says[0].text, '袋空如洗');
-  assert.equal(st.says[0].opts.windowKey, 'fiveHour');
+  assert.equal(st.says[0].petKey, 'native:g', '事实气泡出在在场主伙伴头上');
   assert.equal(st.anims.length, 1);
   assert.equal(st.anims[0].animId, 'waiting');
   // 4→5 耗尽：say 文案「分文不剩」+ failed
@@ -105,11 +116,11 @@ test('runtime: 跨档事件经 zuPetBhv.say/requestAnim（animHint 非 idle 才 
   assert.deepEqual(st.says, []);
 });
 
-test('runtime: zuPetBhv 缺席不报错；档位 idle 不发 requestAnim', () => {
+test('runtime: mascot 通道缺席不报错；档位 idle 不发 playAnim', () => {
   const st = makeHarness({});
   st.q.start();
   st.onFrame(quotaFrame(10), FRAME);   // 基线 0
-  st.onFrame(quotaFrame(25), FRAME);   // 0→1 跨档：无 bhv，静默吞掉
+  st.onFrame(quotaFrame(25), FRAME);   // 0→1 跨档：无 mascot 通道，静默吞掉
   assert.equal(st.q.view().windows[0].usedPct, 25);
   const st2 = makeHarness({ withBhv: true, lang: 'en' });
   st2.q.start();
@@ -131,7 +142,7 @@ test('runtime: 睡眠禁自动泡/动画（isManualAsleep → 不 say 不 reques
   assert.deepEqual(st.anims, []);
 });
 
-test('runtime: 主显源 follow（frame.sourceId）→ active 兜底；fixed 模式读 zuPetBhv.cfg', () => {
+test('runtime: 主显源 follow（frame.sourceId）→ active 兜底；fixed 模式读 pc4View.balance', () => {
   const st = makeHarness({ withBhv: true });
   st.q.start();
   st.onFrame(quotaFrame(50), { sourceId: '', provider: '' });
@@ -213,22 +224,21 @@ test('runtime: manualQuery 睡眠禁用；醒着经 quota-refresh 复用既有�
   assert.equal(st.requests[0].action, 'quota-refresh');
   assert.equal(st.requests[0].extra.sourceId, 'bigmodel');
   // 冷却解除一次：50→85（档4 事件）→30（回落）→85（冷却内自动抑制 / manual 放行）
-  //（v600 起 manualQuery 自己会出一条 manual 类明细泡，这里只数 lowQuota 类的自动事件）
-  const lowSays = (s) => s.says.filter((x) => x.kind === 'lowQuota').length;
+  //（v600 起 manualQuery 自己会出一条明细泡，这里只数自动跨档事件）
   const st2 = makeHarness({ withBhv: true });
   st2.q.start();
   st2.onFrame(quotaFrame(50), FRAME);
   st2.onFrame(quotaFrame(85), FRAME);   // 事件#1
   st2.onFrame(quotaFrame(30), FRAME);   // 回落基线 1
   st2.onFrame(quotaFrame(85), FRAME);   // 冷却内自动抑制
-  assert.equal(lowSays(st2), 1);
+  assert.equal(autoSays(st2).length, 1);
   st2.q.manualQuery(null);
   assert.equal(st2.requests.length, 1);
   st2.onFrame(quotaFrame(85), FRAME);   // manual 标记被该帧消费
-  assert.equal(lowSays(st2), 2, '手动解除一次');
+  assert.equal(autoSays(st2).length, 2, '手动解除一次');
   st2.onFrame(quotaFrame(30), FRAME);
   st2.onFrame(quotaFrame(85), FRAME);   // manual 已消费 → 再次抑制
-  assert.equal(lowSays(st2), 2);
+  assert.equal(autoSays(st2).length, 2);
 });
 
 test('runtime: manualQuery（v600）缓存可用 → 立刻出明细泡（manual 类，带点击的舞台与宠物）并照发刷新；后续帧不重复出', () => {
@@ -241,10 +251,8 @@ test('runtime: manualQuery（v600）缓存可用 → 立刻出明细泡（manual
   assert.equal(st.requests.length, 1, '刷新照发');
   assert.equal(st.requests[0].action, 'quota-refresh');
   assert.equal(st.says.length, 1, '点了就要看得到');
-  assert.equal(st.says[0].kind, 'manual');
   assert.equal(st.says[0].text, '金袋叮当：5 小时窗已用 23%。');
-  assert.equal(st.says[0].rec, rec);
-  assert.equal(st.says[0].actor, actor, '泡出在点击的宠物头上');
+  assert.equal(st.says[0].petKey, 'native:g', '事实气泡出在在场宠物头上（V2 petKey 锚定）');
   st.onFrame(quotaFrame(25), FRAME);
   assert.equal(st.says.length, 1, '刷新后的帧不重复出明细（tier 没变也不出自动泡）');
 });
@@ -263,7 +271,6 @@ test('runtime: manualQuery（v600）缓存不可用 → 立刻说「暂时查不
   assert.equal(st.says.length, 1, 'fetchedAt 早于点击的帧不消费 pending');
   st.onFrame(quotaFrame(23, { sources: { bigmodel: src('ok', T0 + 800, 23) } }), FRAME);     // 刷新成功的那一帧
   assert.equal(st.says.length, 2, '刷新成功后补一次明细');
-  assert.equal(st.says[1].kind, 'manual');
   assert.equal(st.says[1].text, '金袋叮当：5 小时窗已用 23%。');
   st.onFrame(quotaFrame(24, { sources: { bigmodel: src('ok', T0 + 2000, 24) } }), FRAME);
   assert.equal(st.says.length, 2, 'pending 只消费一次');
@@ -274,7 +281,6 @@ test('runtime: manualQuery（v600）pending 的作废——刷新后仍不可用
   const src = (status, fetchedAt, pct) => ({ status, stale: status !== 'ok', fetchedAt, windows: { fiveHour: { percent: pct, resetsAt: T0 + 3600000 } } });
   const bad = () => quotaFrame(50, { sources: { bigmodel: src('network_error', T0 - 60000, 50) } });
   const freshOk = (t) => quotaFrame(23, { sources: { bigmodel: src('ok', t, 23) } });
-  const manualSays = (s) => s.says.filter((x) => x.kind === 'manual').map((x) => x.text);
   // 刷新后仍不可用：不再叠第二条
   let st = makeHarness({ withBhv: true, now: T0 });
   st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);

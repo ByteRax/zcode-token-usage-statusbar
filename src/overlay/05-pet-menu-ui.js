@@ -1,4 +1,5 @@
-/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7）。
+/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7；
+ * PC4 Beta 追加 D5 菜单清单 zuPetMenuD5Items 与快捷键门 zuPetMenuKeyGate，见下方专属小节）。
  * 文档级单例：open({anchorRect,title,subtitle,items,onSelect,opener}) → {close()}；close(restoreFocus)；isOpen()。
  * items：{id,label,disabled,reason,danger,sep,children:[{id,label,disabled,reason}]}；disabled 条目
  * aria-disabled + title=reason，选中忽略；children 为二级子菜单（播放动画分类）。
@@ -355,6 +356,59 @@ function petMenuOutside(e) {
 function petMenuOnResize() {
   if (!zuPetMenuState) return;
   zuPetMenuClose(true);
+}
+
+/* ---------- D5 右键菜单清单（PC4 Beta，specs/05-ui-ux.md §交互细节） ----------
+ * zuPetMenuD5Items(opts)：D5 逐项清单——聊天(T)、说句话、播放动画（二级：日常/工作/梗/睡眠等）、
+ * 额度、查询天气、睡觉/醒来(S)、暂停/恢复陪伴、设置、设为主伙伴、下场；删除 IP 定位、独立梗
+ * 一级菜单、碎碎念入口（「说句话」取代 V1 的「碎碎念」）。睡眠时禁用非唤醒/管理项并解释；
+ * 暂停是临时运行态；下场不等同睡觉（不禁用，但保持可用）。
+ * opts：{ asleep, paused, isPrimary, langEn, sleepingText, canChat, animChildren, pauseSupported }
+ * ——全可缺省（缺省按清醒/未暂停/非主伙伴处理）；animChildren 由调用方（mascot 接线）按
+ * zuPetAnim.categories 组装（id 形如 "anim:<动作>"，与 V1 契约一致）。 */
+var ZU_PET_MENU_D5_IDS = ["chat", "say", "anim", "quota", "weather", "sleep", "pause", "settings", "primary", "exit"];
+function zuPetMenuD5Items(opts) {
+  var o = opts && typeof opts === "object" ? opts : {};
+  var en = o.langEn === true;
+  var asleep = o.asleep === true;
+  var sleepTxt = o.sleepingText != null ? String(o.sleepingText) : (en ? "I'm sleeping" : "我在睡觉");
+  var dis = function () { return { disabled: true, reason: sleepTxt }; };
+  var items = [
+    { id: "chat", label: en ? "Chat with me (T)" : "和我聊天(T)", disabled: asleep || o.canChat === false, reason: asleep ? sleepTxt : (o.canChat === false ? (en ? "Chat needs a newer main process" : "聊天需更新主进程后可用") : "") },
+    { id: "say", label: en ? "Say a line" : "说句话", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    {
+      id: "anim", label: en ? "Play animation ▸" : "播放动画 ▸",
+      disabled: asleep || !o.animChildren, reason: asleep ? sleepTxt : (o.animChildren ? "" : (en ? "No playable animations" : "暂无可播放的动画")),
+      children: o.animChildren || undefined
+    },
+    { id: "quota", label: en ? "Quota details" : "查看额度", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    { id: "weather", label: en ? "Check weather" : "查询天气", disabled: asleep, reason: asleep ? sleepTxt : "" },
+    { id: "sleep", label: asleep ? (en ? "Wake up (S)" : "醒来(S)") : (en ? "Sleep (S)" : "睡觉(S)") },
+    { id: "pause", label: (o.paused === true) ? (en ? "Resume companion" : "恢复陪伴") : (en ? "Pause companion" : "暂停陪伴"), disabled: o.pauseSupported === false, reason: o.pauseSupported === false ? (en ? "Pause needs a newer main process" : "暂停需更新主进程后可用") : "" },
+    { sep: true },
+    { id: "settings", label: en ? "Pet settings" : "设置" },
+    { id: "primary", label: en ? "Set as primary" : "设为主伙伴", disabled: asleep || o.isPrimary === true, reason: asleep ? sleepTxt : (o.isPrimary === true ? (en ? "Already the primary pet" : "已经是主伙伴") : "") },
+    { id: "exit", label: en ? "Send off" : "下场" },
+  ];
+  return items;
+}
+/* 快捷键门（T/S / 右键键开菜单共用；D5：只在合法焦点/悬停且无输入/IME/模态时触发，绝不吞宿主按键）。
+ * 与 V1 判定模式一致（05-pixel-mascot 的 T/S 门同款）：非文本输入目标、无修饰键、非 IME 组合中、
+ * 无模态（调用方经 opts.modalOpen 注入判定；本组件自己的菜单开着也算模态）。
+ * 返回 true = 本组件要消费这个按键（调用方再 preventDefault/stopPropagation；本门自己不动事件），
+ * false = 放行给宿主。hoverOk：宠物悬停态由调用方判定传入（组件不知道舞台）。 */
+function zuPetMenuKeyGate(ev, opts) {
+  if (!ev || typeof ev !== "object") return false;
+  var o = opts && typeof opts === "object" ? opts : {};
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+  if (o.allowShift !== true && ev.shiftKey) return false;
+  if (ev.isComposing === true) return false;
+  var target = ev.target;
+  if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return false;
+  if (typeof o.modalOpen === "function" && o.modalOpen()) return false;
+  if (zuPetMenu.isOpen()) return false;   /* 菜单开着：按键归菜单导航，不作快捷键 */
+  if (o.hoverOk === false) return false;  /* 未悬停宠物：不消费 */
+  return true;
 }
 
 /* ---------- 门面（冻结接口 §5） ---------- */

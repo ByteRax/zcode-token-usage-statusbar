@@ -1,18 +1,14 @@
-/* src/overlay/05-pet-quota-runtime.js —— 额度情绪门面 zuPetQuota（Pet 3.0 · 角色 E，specs/smart-pet-quota-notify.md §2）。
+/* src/overlay/05-pet-quota-runtime.js —— 额度情绪门面 zuPetQuota（PC4 Beta · 角色 E，specs/smart-pet-quota-notify.md §2）。
  * 文档级单例（仿 05-pet-client.js 形态；顶层零副作用：IIFE 只初始化纯数据）。只消费主 Agent
  * 挂钩传入的 __zusageUpdate 额度帧（onFrame(quota, frame)——08 分片 updateLive 内 zuMascotNotify
- * 调用点旁，见 roles/E-integration.md §1），零新增定时器零轮询：冷却/磁滞/纪元判定全部在
- * onFrame 内对 Date.now() 完成。主显源跟随 chip 同款 frame.sourceId 或行为配置 balance.fixedSourceKey
- * （zuPetBhv.cfg() 守卫，缺席用冻结默认 follow），不替用户切账号。事件经 zuPetBhv.say/requestAnim
- * 守卫外发（对方分片未合并时静默）；睡眠禁自动泡/动画的最终裁决在 C 的 say/requestAnim gating
- * （睡眠期间只 dream/wake，interfaces §7），本分片在 isManualAsleep 可确认时再自查一道。
- * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；v600 起点了就看得到——明细泡从缓存
+ * 调用点旁），零新增定时器零轮询：冷却/磁滞/纪元判定全部在 onFrame 内对 Date.now() 完成。
+ * 配置读 V2 权威视图 zuPetClient.pc4View()（balance 段 + companion.workMode 总静音门；缺席按冻结
+ * 默认 follow 语义），不替用户切账号。事件出口是 V2 事实通道：zuMascotPc4FactSay（mascot 最小事实
+ * 气泡；X14 后 V1 门面 zuPetBhv 已删）+ ZU_MASCOT_PC4_API.playAnim；额度事实不进 V2 冷却/租约
+ * （D2 真实类别独立），睡眠中禁自动泡/动画（ZU_MASCOT_PC4_API.getSleepState 自查，缺席=false）。
+ * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；v600 起了就看得到——明细泡从缓存
  * 立刻出，缓存不可用则说「暂时查不到」并等刷新后的那一帧补一次（明细文案是 core 的 zuPetQuotaDetailText）；
- * previewSet 供预览 Tab 合成档位视图，事件不外发（预览 scope 隔离，interfaces §0/§2）。 */
-/* 主舞台解析钩子：由 05-pixel-mascot 的 zuMascotBoot 登记为 zuMascotQuotaStageOfImpl、dispose 归还 null。
- * 必须在这里声明——Boot 的登记条件带 typeof 守卫（变量得先存在），以前没人声明，真机上永远登记不上：
- * 余额气泡与「发送测试通知」的伙伴演出都找不到舞台（单测夹具预置了 null，所以一直是绿的；v591 实机发现）。 */
-var zuPetQuotaStageOf = null;
+ * previewSet 供预览 Tab 合成档位视图，事件不外发（预览 scope 隔离）。 */
 var zuPetQuota = (function () {
   var st = {
     started: false,
@@ -30,14 +26,56 @@ var zuPetQuota = (function () {
 
   function nowMs() { try { return Date.now(); } catch (e) { return 0; } }
 
-  function cfgBalance() {
+  /* V2 权威配置：pc4View().balance（enabled/sourceMode/fixedSourceKey/cooldownMin/lowThreshold）。
+   * companion.workMode==="off" 视为陪伴总静音（额度事实也闭嘴）；其余 workMode 不拦事实通道。 */
+  function cfgView() {
     try {
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function") {
-        var doc = zuPetBhv.cfg();
-        if (doc && doc.balance && typeof doc.balance === "object") return doc.balance;
+      if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") {
+        var doc = zuPetClient.pc4View();
+        if (doc && typeof doc === "object") return doc;
       }
     } catch (e) { }
     return null;
+  }
+
+  function cfgBalance() {
+    var doc = cfgView();
+    return doc && doc.balance && typeof doc.balance === "object" ? doc.balance : null;
+  }
+
+  function companionMuted() {
+    var doc = cfgView();
+    return !!(doc && doc.companion && doc.companion.workMode === "off");
+  }
+
+  /* 发言目标 petKey：主伙伴在场优先，否则第一只在场者；再回退 V2 roster（与引擎目标一致）。 */
+  function stagePetKey() {
+    var prim = "";
+    try {
+      var doc = cfgView();
+      prim = doc && doc.roster && typeof doc.roster.primaryPetKey === "string" ? doc.roster.primaryPetKey : "";
+    } catch (e0) { }
+    try {
+      if (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.listActors === "function") {
+        var acts = ZU_MASCOT_PC4_API.listActors();
+        for (var i = 0; i < acts.length; i++) {
+          if (acts[i] && acts[i].petKey && acts[i].petKey === prim) return prim;
+        }
+        if (acts.length && acts[0] && acts[0].petKey) return acts[0].petKey;
+      }
+    } catch (e1) { }
+    return prim;
+  }
+
+  /* PC4 睡眠自查（缺席=false）：manual 意图 × 非 awake 相位才算睡着。 */
+  function petManualAsleep(petKey) {
+    try {
+      if (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.getSleepState === "function") {
+        var s = ZU_MASCOT_PC4_API.getSleepState(petKey);
+        return !!(s && s.intent === "manual" && s.phase !== "awake");
+      }
+    } catch (e) { }
+    return false;
   }
 
   function cooldownMs() {
@@ -47,48 +85,36 @@ var zuPetQuota = (function () {
     return DEFAULT_COOLDOWN_MS;
   }
 
-  /* E 拥有的可选钩子（var，缺省不存在即 null）：主 Agent/C2 接线可赋
-   * zuPetQuotaStageOf = function () { return <主舞台 rec>; }；解析不到传 null，
-   * C 的 say/requestAnim 对 null rec 的容忍是 C 侧契约（roles/E-integration.md §4）。 */
-  function stageRec() {
-    try { if (typeof zuPetQuotaStageOf === "function") return zuPetQuotaStageOf(); } catch (e) { }
-    return null;
-  }
-
-  function sleeping(rec) {
-    try {
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.isManualAsleep === "function") {
-        return zuPetBhv.isManualAsleep(rec || null) === true;
-      }
-    } catch (e) { }
-    return false;
+  function sleeping() {
+    var pk = stagePetKey();
+    return !!pk && petManualAsleep(pk);
   }
 
   function emit(events) {
-    if (!events || !events.length) return;
-    var rec = stageRec();
-    if (sleeping(rec)) return;   // 睡眠禁自动泡/动画（醒后不补播：事件已随基线消费）
+    if (!events || !events.length || companionMuted()) return;   // workMode off：陪伴总静音
+    var pk = stagePetKey();
+    if (!pk || petManualAsleep(pk)) return;   // 睡眠禁自动泡/动画（醒后不补播：事件已随基线消费）
     for (var i = 0; i < events.length; i++) {
       var ev = events[i];
       var text = typeof L === "function" ? L(ev.text.zh, ev.text.en) : ev.text.zh;
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv) {
-        try {
-          if (typeof zuPetBhv.say === "function") {
-            zuPetBhv.say(rec, null, "lowQuota", text, { ttlMs: 8000, windowKey: ev.windowKey, tier: ev.tier });
-          }
-          if (ev.anim && ev.anim !== "idle" && typeof zuPetBhv.requestAnim === "function") {
-            zuPetBhv.requestAnim(rec, null, ev.anim, 4000);
-          }
-        } catch (e) { }
-      }
+      try {
+        // V2 事实通道直发（不进 V2 冷却/租约——D2 真实类别独立；mascot 缺席=静默降级）
+        if (typeof zuMascotPc4FactSay === "function") zuMascotPc4FactSay(pk, text, 8000);
+        if (ev.anim && ev.anim !== "idle" && typeof ZU_MASCOT_PC4_API !== "undefined" &&
+            ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.playAnim === "function") {
+          ZU_MASCOT_PC4_API.playAnim(pk, "q" + (st.evSeq = (st.evSeq || 0) + 1), ev.anim);
+        }
+      } catch (e) { }
     }
   }
 
-  /* 「查看额度」的明细泡（v600）：manual 类（C 侧默认 10 秒、睡眠 gating 照常）；点在谁头上就出在谁头上 */
+  /* 「查看额度」的明细泡（v600）：manual 事实气泡；点在谁头上就出在谁头上（petKey 可解析时）。 */
   function sayManual(rec, actor, text) {
-    if (!text || typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return;
+    if (!text || typeof zuMascotPc4FactSay !== "function") return;
+    var pk = (actor && typeof zuMascotActorPetKey === "function") ? zuMascotActorPetKey(actor) : "";
+    if (!pk) pk = stagePetKey();
     var s = typeof L === "function" ? L(text.zh, text.en) : text.zh;
-    try { zuPetBhv.say(rec || null, actor || null, "manual", s, {}); } catch (e) { }
+    try { zuMascotPc4FactSay(pk, s, 10000); } catch (e) { }
   }
 
   /* 点击时缓存不可用 → 挂 pending：等刷新之后的那一帧（fetchedAt ≥ 点击时刻）补一次明细；刷新后仍不可用
@@ -99,7 +125,7 @@ var zuPetQuota = (function () {
     if (sid !== st.manualSource || now - st.manualPendingAt > MANUAL_PENDING_MS) return;
     var fetchedAt = view && typeof view.fetchedAt === "number" && isFinite(view.fetchedAt) ? view.fetchedAt : null;
     if (fetchedAt === null || fetchedAt < st.manualPendingAt) { st.manualPending = true; return; }   // 还没刷新到：继续等
-    sayManual(stageRec(), null, zuPetQuotaDetailText(view));
+    sayManual(null, null, zuPetQuotaDetailText(view));
   }
 
   function pickSource(quota, frame) {
@@ -167,7 +193,8 @@ var zuPetQuota = (function () {
      * 缓存里有可用明细就立刻出泡（actor = 点击的宠物）；没有就说「暂时查不到」并挂 pending 等刷新后的那一帧。 */
     manualQuery: function (rec, actor) {
       // 回执：true = 已发出刷新（明细泡已出或已挂 pending）；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）
-      if (sleeping(rec)) return false;
+      var mqPk = (actor && typeof zuMascotActorPetKey === "function") ? zuMascotActorPetKey(actor) : stagePetKey();
+      if (mqPk && petManualAsleep(mqPk)) return false;
       var sid = st.sourceKey;
       if (!sid) return false;
       try {
