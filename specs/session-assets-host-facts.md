@@ -253,3 +253,42 @@
 - 视图页与宿主页之间没有消息通道（宿主设计，见 §4）：页面 → 浮层的任何回传都必须改走扩展进程与文件（总纲 §5）。
 - 休眠工作区不索引新会话，直到其 runtime 启动。
 - 项目编辑器的「添加文件夹」走系统目录选择器，无法自动化；多根与同 cwd 夹具只能直写隔离实例的索引。
+
+## 11. 视图页沙箱：样式变量、主题推送、内容安全策略
+
+宿主版本与取证方式同 §4（固定版本的宿主源码加隔离实例实测；界面分册 §2 引用）。
+
+- `pub:` 扩展视图页复用 MCP App 的页面层（`packages/ui/src/extension-slots/adapters/extensionViewPage.ts` 的注释与
+  `createExtensionViewPage`）：沙箱 webview、端口 transport、官方 AppBridge。页面地址形如
+  `zcode-sandbox://plugin-<摘要>/instance/<沙箱 id>/index.html`，`window.parent` 是它自己。
+- `pub:` 宿主**不向页面注入 CSS 变量**。`buildPluginUiHostContext` 把宿主根元素上的主题 token 换算成 MCP Apps 标准样式
+  变量（映射表在 `packages/ui/src/plugin-ui/domain/pluginUiStyleVariables.ts`：`--color-background-primary`、
+  `--color-text-primary`、`--color-border-primary`、`--font-sans`、`--font-text-sm-size`、`--border-radius-*` 等七十余个键），
+  随 `hostContext.styles.variables` 下发；页面要自己写到根元素上才会生效。
+- `asar:` 沙箱页里 `--color-background`、`--color-card`、`--color-foreground`、`--color-border`、`--color-primary`、
+  `--ui-font-size`、`--font-sans` 的计算值全为空——仓库现有三个视图页写的 `var(--color-background, #141417)` 实际一直
+  取回退值，主题只靠 `data-theme` 切换字面量。
+- `pub:` 主题切换是推送：`extensionViewPage.ts` 用 MutationObserver 盯宿主根元素的 `class` / `style` / `data-theme`，
+  一变就 `setHostContext`。`theme` 取根元素是否带 `dark` 类；主题色来自 `theme-zai-dark` / `theme-zai-light` 这类主题类
+  （只增删 `dark` 类不会换色）。
+- `asar:` 推送实测（zai 主题，界面字号 14）：深色底 `#161616`、次级面 `#202020`、正文 `oklch(97% 0 0)`、分隔线
+  `#ffffff1a`；浅色底 `#f8f8f8`、次级面 `#ffffff`、正文 `oklch(20.5% 0 0)`、分隔线 `#0d0d0d1a`。两套里
+  `--color-text-info`、`--color-border-info`、`--color-ring-*` 都是纯黑或纯白：**这套主题没有品牌色**。界面字号随根元素的
+  `--ui-font-size` 设置变（`--font-text-sm-size` = `calc(14px - 2px)`）。
+- `pub:` 沙箱 CSP（`packages/desktop/src/main/pluginSandbox/csp.ts` 的 `buildPluginSandboxCsp`）：`default-src 'none'`；
+  `script-src 'self' 'unsafe-inline' blob: data:`；`style-src 'self' 'unsafe-inline'`；`img-src 'self' data: blob:`；
+  `media-src 'self' data: blob:`；`font-src 'self' data:`；`connect-src` 与 `frame-src` 缺省 `'none'`；
+  `worker-src 'self' blob:`；`object-src 'none'`；`form-action 'none'`。权限策略关掉摄像头、麦克风、定位、屏幕捕获、
+  支付、USB 与剪贴板读取。
+- `asar:` `data:` 与 `blob:` 的 PNG、SVG 作为 `<img>` 的源都能显示；Canvas 2D（含 `toDataURL` / `toBlob`）、
+  `createImageBitmap`、IntersectionObserver、ResizeObserver、`matchMedia` 都在；`navigator.clipboard.writeText` 存在
+  （是否可写未测）。页面上没有 CSP 的 meta 标签，策略由自定义协议的响应头下发。
+- `pub:` 页面发起的 `tools/call` 走 `viewHost.ts` 的 `request()` → MCP 客户端的 `callTool`，结果原样回传，这一段没有
+  额外的尺寸校验。页面发起的 `resources/read` 另有上限（`MCP_APPS_UI_READ_RESOURCE_MAX_BYTES`，8 MiB）与 MIME 白名单
+  （`packages/shared/src/mcp-apps/resourceMime.ts`）。MCP Apps 规范里 App 工具结果的上限（10 MiB）约束的是反方向
+  （模型调用页面提供的工具），不约束本功能的视图工具。真机上大回包（原图上限 20 MiB）的通过情况在 P3 实机验收里量。
+- `pub:` `window.zcode` 的完整形状见 `packages/desktop/src/renderer/src/plugin-sandbox/aliasApi.ts`（`ZcodeAliasApi`）：
+  除既有视图用到的几个成员外，还有 `readResource`、`openExternal`（只放行 http(s)）、`downloadFile`（宿主代存文件，
+  沙箱里 `<a download>` 被阻止）等；P3 都不使用。
+- `asar:` 视图页视口就是侧栏窗格：缺省约 415 × 743（设备像素比 2）；`hostContext.displayMode` 为 `fullscreen`，
+  `containerDimensions.width` 实测为 0，不能当宽度用，布局以页面自身的 `innerWidth` 与媒体 / 容器尺寸为准。

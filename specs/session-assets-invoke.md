@@ -423,20 +423,20 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 
 工具只对本页面可调用（宿主按实例路由），不注册成模型工具。入参除列出的字段外一律拒绝；`generation` 由页面回显。
 
-| 工具 | P2 行为 |
+| 工具 | 行为 |
 |---|---|
-| `assets_snapshot` | 未绑定 → `scope_unbound`；`permission-denied` 状态照实返回；否则确保 worker 与范围就绪（`open_scope`，成员清单来自绑定记录）并返回 `status / scope{kind,label} / generation / capabilities / progress / counts` |
+| `assets_snapshot` | 未绑定 → `status: "unbound"` 的正常应答（带 `capabilities` 与 `entry`；P2 曾回 `scope_unbound`，界面分册 §4.1）；`permission-denied` 状态照实返回；否则确保 worker 与范围就绪（`open_scope`，成员清单来自绑定记录）并返回 `status / scope{kind,label} / generation / capabilities / progress / counts` |
 | `assets_list`、`assets_sessions` | 透传 worker 的 `list` / `sessions`，带代际校验 |
-| `assets_targets`、`assets_select_scope` | P2 回 `unavailable/unsupported`；手动选择范围随 P3 的选择界面接入（令牌是不透明串、只在内存里保留、随换绑与授权失效清空；`select_scope` 重新走 §5.5 的权威校验，不接任意路径或 id） |
+| `assets_targets`、`assets_select_scope`、`assets_request_grant` | 手动选择范围与授权重试；令牌是不透明串、只在内存里保留；`select_scope` 重新走 §5.5 的权威校验，不接任意路径或 id。细则见界面分册 §4.2、§4.3、§4.5 |
 | `assets_refresh` | 同代际同范围的 `open_scope`（数据分册 §4 的刷新语义），返回进度与修订号 |
 | `assets_detail`、`assets_references` | 透传 |
-| `assets_thumbnail`、`assets_preview`、`assets_open`、`assets_reveal`、`assets_export` | P2 一律回 `unavailable/unsupported`（`capabilities.actions` 与 `capabilities.preview` 为假）；P3 / P4 接入 |
-| `assets_open_session` | P2 回 `unavailable/unsupported` |
-| `assets_action_status` | 未知 `actionRef` → `unavailable/unknown_action`；P2 不产生动作 |
+| `assets_thumbnail`、`assets_preview` | 转 worker 的 `content`，回包去掉内部字段并带 `generation`；每实例在途上限见界面分册 §4.4 |
+| `assets_open`、`assets_reveal`、`assets_export`、`assets_open_session` | 回 `unavailable/unsupported`（`capabilities.actions` 为假）；P4 接入 |
+| `assets_action_status` | 未知 `actionRef` → `unavailable/unknown_action`；P3 不产生动作 |
 
-- 入参 `generation` 与实例当前代际不等 → `stale_generation`；实例未绑定 → `scope_unbound`；授权失效 → `denied`
-  （`assets_snapshot` 不抛错，改为返回状态 `permission-denied`）。
-- `capabilities`：`{actions:false, preview:false, manualScope:false}`（P3 打开后两项里的手动选择与预览，P4 打开动作）。
+- 入参 `generation` 与实例当前代际不等 → `stale_generation`；实例未绑定 → `scope_unbound`（`assets_snapshot` 除外）；
+  授权失效 → `denied`（`assets_snapshot` 不抛错，改为返回状态 `permission-denied`）。
+- `capabilities`：P3 起为 `{actions:false, preview:true, manualScope:true}`（P4 打开动作）。
 - 通知：状态变化（绑定、换绑、进度、授权失效、扫描推进）时 `view.notify("ui://zusage/session-assets/state")`，页面经
   `window.zcode.subscribeResource` + `onResourceUpdated` 重取，不自行轮询。去抖 30 毫秒（与行情挂载同款）。
 
@@ -452,19 +452,16 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 `deactivate()`：置停用标志 → 逐实例取消在途查询、终止 worker → 给仍在 `pending` 的请求写 `failed/unavailable` →
 退订运行目录事件 → 释放视图注册与启动器可见性（恢复清单默认值）→ 清定时器。之后到达的请求文件不处理（主进程回 `timeout`）。
 
-## 6. 视图页面（P2 最小页）
+## 6. 视图页面
 
-`extension-view-assets.js` 的内容是自包含 HTML（文件名 `.js` 只为兼容旧版解包器的放行规则）。P2 只用于验证绑定协议：
+`extension-view-assets.js` 的内容是自包含 HTML（文件名 `.js` 只为兼容旧版解包器的放行规则）。P2 只放了一页用于验证
+绑定协议的最小页；**P3 起换成完整界面，结构、状态机、组件与数据流见[界面分册](session-assets-ui.md)**，工具接口与
+通知不变。页面侧不变的两条约束从 P2 延续：
 
-- 未绑定遮罩：说明「从项目或任务右键菜单打开」；手动选择范围由 P3 的完整界面提供。
-- 绑定后：scope 标签、`generation`、状态与计数（`assets_snapshot`），订阅通知后重取。状态为 `permission-denied` /
-  `unsupported-version` 时如实显示。
-- 全部动态文本经 `textContent` 写入；无外链、无 `innerHTML` 拼接、不加载外部资源；跟随 `hostContext` 的主题与语言。
-- 页面样式过 UI 一致性棘轮（`scripts/check_ui_consistency.py` 会扫 `extension-view-*.js`，新文件从零计数）：颜色字面量只在
-  `var(--x, 回退)` 的回退位、字号只引用 `--ui-font-size` 或相对单位、字族以 `var(--font-sans` / `var(--font-mono` 开头，
-  写法与 `extension-view-market.js` 同款；不靠基线 `exceptions` 登记放行。P3 换成完整界面时沿用这一条。
-
-P3 以完整界面替换本页，工具接口与通知不变。
+- 全部动态文本经 `textContent` 写入；无外链、不加载外部资源；跟随 `hostContext` 的主题与语言。
+- 页面样式过 UI 一致性棘轮（`scripts/check_ui_consistency.py` 会扫 `extension-view-*.js`，本文件从零计数）：颜色字面量
+  只在 `var(--x, 回退)` 的回退位、字号只引用 `--ui-font-size` 或相对单位、字族以 `var(--font-sans` / `var(--font-mono`
+  开头，写法与 `extension-view-market.js` 同款；不靠基线 `exceptions` 登记放行。
 
 ## 7. 清单与分发登记
 

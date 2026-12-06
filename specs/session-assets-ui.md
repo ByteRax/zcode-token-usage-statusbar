@@ -1,0 +1,540 @@
+# 会话资源中心 · 界面分册（Phase 3）
+
+阶段范围：把 P2 的临时最小视图页换成完整界面（全部状态、类型导航、筛选、网格 / 列表 / 时间线、缩略图与预览、
+手动选择范围），并补上界面依赖的工具层与数据层增量。参考是工作包的 UI 规格、交互原型与九张设计图：对照的是
+**状态与布局**，不是像素硬编码；宿主主题以真机为准（见 §2）。
+
+上位契约：[总纲](session-assets.md)（范围、身份、协议、工具接口、错误码、安全不变量）与
+[数据分册](session-assets-data.md)（worker 协议、筛选、投影、内容读取）。本分册只定「页面怎么做、工具怎么补」；
+与总纲冲突时以总纲为准。唤起与绑定链路见[唤起分册](session-assets-invoke.md)，本阶段不改它。
+
+## 1. 职责与边界
+
+**本阶段交付**
+
+- 视图页 `plugins/zcode-token-usage-statusbar/extension-view-assets.js` 的完整界面（分片源码在 `src/assets-view/`，见 §3）。
+- 工具层增量（`plugins/zcode-token-usage-statusbar/extension-assets.cjs`）：`assets_targets` / `assets_select_scope` /
+  `assets_thumbnail` / `assets_preview` 从占位改为实现，新增 `assets_request_grant`，快照补未绑定应答与能力位（§4）。
+- 数据层加性扩展（`plugins/zcode-token-usage-statusbar/assets_query.py`）：三个筛选取值与两个投影字段（§5）。
+
+**不在本阶段**：文件动作（打开 / 定位 / 另存为 / 导出元数据）与一次性票据、宿主内的会话跳转
+（`assets_open_session`）、磁盘缓存、与基线的性能 A/B 对账（P4）；用户文档与配置示例（P5）。`capabilities.actions`
+在 P3 恒为假，页面不渲染任何文件动作按钮（不摆假按钮）。
+
+**不变的东西**：插件身份、命令、运行目录、更新链、解包白名单；右键入口与绑定协议；工具入参的严格形状
+（除列出的字段外一律拒绝）；「只读、不上传、不交给模型」。
+
+## 2. 宿主事实（本阶段实证）
+
+细则与证据入口见[宿主事实分册](session-assets-host-facts.md) §11。对界面有决定性的四条：
+
+1. **宿主不向沙箱页注入任何 CSS 变量**。仓库现有三个视图页引用的 `--color-background` 这类名字在沙箱里取不到值，
+   实际靠 `data-theme` 对应的字面量回退值显示颜色。宿主真正下发的是 **MCP Apps 标准样式变量**，放在
+   `hostContext.styles.variables`（七十余个键），要由页面自己写到根元素上。
+2. **主题变化即时推送**：宿主根元素的类或样式一变，就推一次 host-context-changed，页面在订阅回调里重写变量即可。
+   zai 主题（深 `#161616` 底、浅 `#f8f8f8` 底）**没有品牌色**：下发的「info / ring」都是黑白。
+3. **图片能力齐全**：沙箱 CSP 的 `img-src` 放行 `data:` 与 `blob:`（PNG 与 SVG 作为图片源都实测可显示）；
+   Canvas 2D、`createImageBitmap`、IntersectionObserver、ResizeObserver 都可用。SVG 只作为 `<img>` 的源，不作为文档。
+4. **页面发起的资源读取另有上限**（单次八 MiB 加 MIME 白名单）。本功能不用那条路径：字节经视图工具结果回页面，
+   这条路径没有额外上限，上限由总纲 §7 自定。
+
+5. **工具结果的形状**：页面调视图工具拿到的是 MCP 的调用结果——处理函数返回的对象在 `structuredContent` 里；
+   处理函数抛异常时宿主回 `isError: true` 加一段文字（不带错误码）。所以工具层的处理函数一律不抛、只回
+   `{error: {code, reason?}}`，页面把 `isError`、畸形应答与异常一律归一成 `unavailable`，不把那段文字显示给用户。
+
+另：视图页的视口就是侧栏窗格（真机缺省约 415 × 743），布局必须先按这个尺寸成立（§10）。
+
+## 3. 页面源码结构与构建
+
+`src/assets-view/[0-9][0-9]-*.js` 按文件名序拼接为 `plugins/zcode-token-usage-statusbar/extension-view-assets.js`
+（`scripts/build_assets_view.py`，`--check` 防漂移，由 `sync_plugin.py` 串联调用）。产物仍是宿主按纯文本读取的
+单文件沙箱页面；`.js` 后缀只为在野旧版解包器的放行规则，它不是 JavaScript，不要对它做语法检查。
+分片源码不进分发清单。
+
+| 分片 | 内容 |
+|---|---|
+| `00-head.js` | 文件头注释、`<!doctype html>`、`<head>`、`<style>` 起始 |
+| `05-css-tokens.js` | Token 别名与设计色板（§6） |
+| `06-css-shell.js` | 应用壳、头部、范围条、KPI、类型导航、筛选条、视图栏、横幅、页脚、状态层 |
+| `07-css-items.js` | 条目区：卡片、列表行、时间线分组、虚拟化定位 |
+| `08-css-detail.js` | 详情栏与抽屉、引用列表、范围选择器 |
+| `09-css-lightbox.js` | 预览浮层、提示 |
+| `10-open.js` | `</style></head><body>`、`<script>` 与 IIFE 起始 |
+| `12-i18n-core.js`、`14-i18n-items.js`、`16-i18n-preview.js` | 各模块自己的文案表（`SA_I18N_CORE` / `SA_I18N_ITEMS` / `SA_I18N_PREVIEW`，键互不相交） |
+| `20-util.js` | 元素、图标、格式化、文件占位图、剪贴板等工具（`saUtil`） |
+| `30-api.js` | 工具调用封装（`saApi`）：超时、归一、代际回显、过期丢弃、并发上限 |
+| `35-store.js` | 页面状态与订阅（`saStore`） |
+| `36-skeleton.js` | 骨架构建（`saShell.build`）：§11 的整棵结构一次建好 |
+| `40-filters.js` | 筛选模型与工具参数互转（`saFilters`） |
+| `45-actions.js` | 页面动作与数据流（`saActions`） |
+| `50-shell.js` | 框架区渲染、状态层、帮助弹层、范围选择器（`saShell` 的其余部分） |
+| `60-items.js` | 条目区三种布局、虚拟化、选择与键盘（`saItems`） |
+| `65-detail.js` | 详情栏、引用列表、动作（`saDetail`） |
+| `70-thumbs.js` | 缩略图管线（`saThumbs`） |
+| `80-lightbox.js` | 预览浮层（`saLightbox`） |
+| `90-boot.js` | 启动、宿主接线、生命周期收尾；IIFE 结束、`</script></body></html>` |
+
+纪律（与 `src/overlay/` 同款）：全部脚本在**同一个 IIFE 作用域**里；分片顶层只允许 `var` / `function` 声明，且初始化
+表达式只能是字面量——不产生任何副作用，副作用只出现在 `90-boot.js` 对各模块 `init` 的调用里。跨分片访问一律在
+函数体内。模块对象以 `sa` 开头（`saI18n`、`saUtil`、`saApi`、`saStore`、`saFilters`、`saActions`、`saShell`、`saItems`、
+`saDetail`、`saThumbs`、`saLightbox`）；类名一律 `sa-` 前缀；行为钩子一律 `data-sa-*` 属性。文件里**任何位置**都不得
+出现 `<svg` 这段文本（含注释）——图标一律用 `createElementNS` 程序生成（§18、§21 的静态守卫）。
+
+**共享分片**（`00`、`05`、`10`、`20`、`30`、`35`、`36`、`90`）与五个样式分片由负责人维护；其余分片归各自模块，互不相交。
+文案表是顶层字面量（`var SA_I18N_CORE = { zh: {...}, en: {...} };`），`saI18n.t` 第一次取词时把它们并进总表——
+分片加载期没有任何登记调用。
+
+**模块入口**（启动分片只认这些名字；新增入口要写进这里）：
+
+| 入口 | 归属 | 职责 |
+|---|---|---|
+| `saShell.build(doc)` | `36-skeleton.js` | 建 §11 的骨架并挂到 `doc.body`；幂等 |
+| `saActions.init()` / `saItems.init()` / `saDetail.init()` / `saThumbs.init()` / `saLightbox.init()` | 各模块 | 各自挂监听、订阅状态；幂等，关闭后由 `dispose()` 全部解绑 |
+| `saActions.start()` | `45-actions.js` | 取快照与首页；只在宿主就绪后调一次 |
+| `saActions.onNotify(uri)` | `45-actions.js` | 状态通知的合并与重取（§9） |
+| `saStore.subscribe(fn)` | `35-store.js` | `fn(state, changedKeys)`，同步通知 |
+| `saApi.*` | `30-api.js` | 工具调用；`saApi.bump()` 让在途回包全部作废 |
+
+页面脚本只使用下列 DOM 接口（离线夹具的 DOM 桩照此实现，新增接口先补桩）：`createElement` / `createTextNode` /
+`createElementNS` / `createDocumentFragment`、`documentElement` / `body` / `activeElement` / `title`、
+`getElementById` / `querySelector(All)`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
+`closest` / `parentElement` / `firstChild` / `textContent` / `classList` / `dataset` / `hidden` / `disabled` / `value` /
+`checked` / `setAttribute` / `getAttribute` / `removeAttribute` / `hasAttribute` / `addEventListener` /
+`removeEventListener` / `focus` / `blur` / `getBoundingClientRect` / `clientWidth` / `clientHeight` / `scrollTop` /
+`scrollHeight` / `offsetHeight` / `style.setProperty`；全局的 `setTimeout` / `clearTimeout` / `requestAnimationFrame` /
+`ResizeObserver` / `IntersectionObserver` / `URL.createObjectURL` / `revokeObjectURL` / `atob` / `navigator.clipboard`。
+
+## 4. 工具层增量（扩展进程）
+
+入参形状沿用总纲 §7；实现都在 `extension-assets.cjs` 的工具层。错误码只用总纲 §8 的集合，协议层的 `invalid_input`
+不到页面（畸形入参一律回 `unavailable`，与既有工具同口径）。
+
+### 4.1 快照的未绑定应答与能力位
+
+- 未绑定的实例调 `assets_snapshot` **不再回错误**，改回 `{status: "unbound", scope: {kind: "", label: "", sessions: 0,
+  membersComplete: true}, generation: 0, capabilities, entry, progress: null, counts: null}`。`entry.contextMenu` 为真表示运行目录里有主桥（不是零补丁模式）、
+  右键入口可用；零补丁模式为假。页面据此决定未绑定遮罩写不写「也可以从右键菜单打开」。
+- `capabilities.preview` 与 `capabilities.manualScope` 改为真；`actions` 在 P3 仍为假。
+- 其余状态（含 `permission-denied`）的形状不变，只给 `scope` 加两个**加性**字段：`sessions`（成员会话数，整数；
+  会话范围为 1，未绑定为 0）与 `membersComplete`（布尔；权威会话清单没取全——宿主列表中途失败或超过上限——时为假）。
+  页面用前者显示「关联会话」指标，用后者显示「N+」与不完整提示；旧页面不读这两个键，不受影响。
+
+### 4.2 `assets_targets`
+
+入参 `{cursor?, project?, session?, parent?}`，后四个键互斥。不返回路径、工作区键或项目 id。
+
+| 入参 | 行为 | 出参 |
+|---|---|---|
+| 无（或只带 `cursor`） | 项目列表，按宿主顺序 | `items: [{token, kind: "project", label, remote}]`、`nextCursor?` |
+| `project: <项目令牌>` | 该项目的会话（含归档） | `items: [{token, kind: "session", label, archived}]`、`nextCursor?` |
+| `session: <成员会话 id>` | 当前范围是项目范围且该会话是其成员时，为它铸一枚会话令牌 | `items: [会话令牌]` |
+| `parent: true` | 当前范围是会话范围且它有所属项目时，为该项目铸一枚项目令牌 | `items: [项目令牌]` |
+
+- 每页至多 60 条；游标与令牌都是**进程内句柄表**的随机 id（128 位随机数的十六进制），句柄表里才存页位置、项目 id、
+  会话 id 与工作区键。令牌与游标本身不含任何标识——不编码、不签名、不可还原；页面拿到手的只是一个不透明字符串。
+- **句柄表**只在扩展进程内存里：每条带到期时间（令牌十分钟、游标十分钟），表满（一千条）时先清过期项、仍满则淘汰
+  最旧的；扩展进程换代即全部失效。页面伪造或改写一个 id 只会得到 `expired`。
+- 远程项目照列，标 `remote: true`（页面置灰并说明原因；真去选它是 `remote_unsupported`）。
+- 成员会话的 `workspaceKey` 取宿主列表行的 `workspacePath`（本机会话的工作区键就是它，总纲 §4）。它只进句柄表，
+  不进给 worker 的成员清单（数据分册的成员校验拒绝路径类字段），也不进任何应答。
+- 门面缺授权 → `denied`（门面调用本身会触发宿主的授权弹窗）；宿主能力缺失 → `unavailable/unsupported`；
+  `session` / `parent` 的前提不成立 → `scope_mismatch`；游标不存在或过期 → `expired`。
+
+### 4.3 `assets_select_scope {scopeToken}`
+
+查句柄表、验到期 → 取回 Scope → **走与右键完全相同的权威校验**（唤起分册 §5.5）→ 绑定发起调用的那个实例：
+代际自增、清空旧状态与旧 ID、`view.notify`。令牌用后即删（一次有效）。不写应答文件（没有等待方）。
+成功回 `{generation, status, scope}`。
+失败码：`expired`（句柄不存在或已过期）、`scope_mismatch`、`remote_unsupported`、`denied`、`unavailable`。
+手动选择在多窗口下照常允许（它本来就是多窗口下的退路），不做窗口计数。
+
+### 4.4 `assets_thumbnail {assetId, generation}` 与 `assets_preview {assetId, generation, mode, page?}`
+
+- 都转 worker 的 `content`：`thumbnail` → `mode: "thumbnail"`；`preview` 的 `mode` ∈ `image / text / metadata`
+  原样透传，`page` 接受但不落地（数据分册 §7 不分页）。
+- 回包 = worker 应答去掉内部字段，加 `generation`：成功 `{generation, state: "ok", …}`（`data` 为 base64；`text` 模式带
+  `text` / `truncated` / `sizeBytes`；`metadata` 模式带 `mime` / `sizeBytes` 与可选尺寸）；失败 `{generation, state: "<错误码>",
+  reason?}`。错误码与 reason 只能是数据分册 §7 列出的，其余一律归一成 `unavailable`。
+- 每个实例同一时刻最多 3 个 `thumbnail` 在途、1 个 `preview` 在途；超出回 `busy`（页面自己也会限流，这是兜底）。
+- worker 应答一行可达约 28 MiB（原图上限 20 MiB 的 base64）：读取侧按上限 + 1 字节有界读取，超限按
+  `unavailable` 收口，不无限缓冲。
+
+### 4.5 `assets_request_grant {}`（新增）
+
+只做一件事：发起一次最小的门面读取（`listProjects({})`）。未授权时宿主弹出授权框，由用户决定。回 `{granted: true}`
+或 `{granted: false}`（被拒 / 取消）；宿主能力缺失 → `unavailable/unsupported`。为真且该实例已绑定过范围时，对原范围
+重新做一次权威校验并按换绑处理（代际自增、`view.notify`），页面随后重取即可恢复。模块不自己做授权界面、不写授权文件。
+
+### 4.6 能力帧与状态通知
+
+`ext-status.json` 的 `sessionAssets` 键形状不变；授权被拒的既有处理（`revokeGrant()`）不变。
+
+### 4.7 扫描推进（扩展进程自己做，页面不轮询）
+
+worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5）；没人调用，扫描就停在那里。页面只在收到通知时取数，
+所以推进必须是扩展进程的责任：
+
+- 工具层每次拿到带 `progress` 的应答（快照、列表、会话清单）后，若 `progress.state` 不是 `complete`，就为该 worker
+  代理排一次推进：间隔约 40 毫秒后调用一次快照（只为推进扫描，结果丢弃），直到 `progress.state` 成为 `complete`、
+  worker 出错或被取消。同一时刻每个 worker 代理至多一条推进链。
+- 扫描完成时 `view.notify`（唤醒页面重取）；推进期间「已发现资源数」变化时也通知，但至多每秒一次。页面收到通知后
+  按既有合并窗口重取，不自己起定时器。
+- 推进链的定时器不阻塞进程退出；解绑、换代、授权被撤、实例停用、进程释放时立即清掉；用后的应答不再触发新的推进。
+- 页面侧不变：扫描中显示已发现的内容与横幅，不转圈挡住列表（§8、§13）。
+
+## 5. 数据层加性扩展（worker 的 `list`）
+
+- `filter.timeFrom`：非负整数（毫秒时间戳）。匹配实体最近一次被引用的时间不早于它的资源。
+- `filter.agent`：`"any"`（缺省）或 `"only"`（任一引用带 `agentRole`）。
+- `filter.availability` 增加取值 `"unavailable"`：实体的可用性不是 `available`（其余取值不变）。
+- Asset 投影增加两个可选字段 `sessionId` / `sessionTitle`：**选中引用**所属的根成员（界面上的「主会话」：
+  卡片的会话行、列表的会话列、时间线按会话分组的依据）。同一条资源被多个会话引用时，其余会话只在引用列表里出现。
+- 新键进入游标的筛选哈希；取值不合形状一律 `invalid_input`。排序不新增取值。
+
+## 6. 主题、字号与字族
+
+- **应用宿主变量**：启动时与每次 host-context-changed，把 `hostContext.styles.variables` 里 `--` 开头的字符串键
+  （至多 200 个）逐个 `setProperty` 到 `document.documentElement`；同时把 `data-theme` 设为 `theme`
+  （只认 `dark`，其余按浅色）。`--font-sans` / `--font-mono` 是宿主的同名键，直接落下即生效。
+- **字号**：页面声明 `--ui-font-size: var(--font-text-sm-size);`（宿主的界面字号设置随之变化），正文
+  `font-size: var(--ui-font-size, 12px)`；其余一律相对单位。
+- **别名**：`--sa-*` 每个别名都是 `var(<宿主标准变量>, <字面量>)`；字面量取本机实测值。深色是缺省一套
+  （写在 `:root` 上——脚本执行前页面不闪白），`html[data-theme="light"]` 下另给一套。宿主给了变量就以宿主为准，
+  没给（测试、旧宿主）才落到字面量。`color-scheme` 跟随 `data-theme`，下拉菜单与滚动条才与主题同色。
+
+| 别名 | 宿主变量 | 深色回退 | 浅色回退 |
+|---|---|---|---|
+| `--sa-bg` | `--color-background-primary` | `#161616` | `#f8f8f8` |
+| `--sa-card` | `--color-background-secondary` | `#202020` | `#ffffff` |
+| `--sa-soft` | `--color-background-tertiary` | `#ffffff0d` | `#0d0d0d08` |
+| `--sa-fg` | `--color-text-primary` | `#f3f3f3` | `#2d2d2d` |
+| `--sa-muted` | `--color-text-secondary` | `#ffffff99` | `#2d2d2db3` |
+| `--sa-faint` | `--color-text-tertiary` | `#ffffff66` | `#2d2d2d66` |
+| `--sa-border` | `--color-border-primary` | `#ffffff1a` | `#0d0d0d1a` |
+| `--sa-border-strong` | `--color-border-secondary` | `#ffffff26` | `#0d0d0d26` |
+| `--sa-danger` | `--color-text-danger` | `#ff5c5c` | `#e03131` |
+| `--sa-success` | `--color-text-success` | `#46bf72` | `#1e8a3e` |
+| `--sa-warning` | `--color-text-warning` | `#ff8a30` | `#e07b00` |
+| `--sa-thumb` | （无宿主变量）缩略图底 | `#252730` | `#eff1f5` |
+| `--sa-scrim` | （无宿主变量）浮层遮罩 | `#08090cc9` | `#00000066` |
+
+- **设计色板**（宿主不下发对应 token，取自原型与设计图）：写法与现有视图页的 `--mkt-accent: var(--color-primary, #4c6ef5)`
+  同款——`var(<可覆盖的变量名>, <设计字面量>)`。强调色 `--sa-accent` 深色 `#80b4ff`、浅色 `#377de4`；强调底
+  `--sa-accent-soft` 深色 `#263549`、浅色 `#edf4ff`；九类文件图标的色调 `--sa-tone-<type>` 取原型的色值。
+- **UI 一致性棘轮**（`scripts/check_ui_consistency.py`，产物文件零基线）：颜色字面量只在 `var()` 回退位；
+  `font-size` 只引用 `var(--ui-font-size` 或相对单位；`font-family` 以 `var(--font-sans` / `var(--font-mono` 开头；
+  `z-index` 小于 1000；不出现内联 SVG 文本。
+
+## 7. 文案与语言
+
+- 语言只看 `hostContext.locale`：`"en-US"` 为英文，其余（含缺省）为中文，与浮层一致。切换即时：订阅回调里重渲染全部
+  文案，不重取数据。
+- 字典分片各自 `Object.assign` 进 `SA_I18N.zh` / `SA_I18N.en`；`saI18n.t(key, params)` 做 `{name}` 占位替换，缺键回退英文、
+  再回退键名，不抛错。键按模块分段：`core.*`、`items.*`、`preview.*`。
+- 文件名可截断，但 `title` 与 `aria-label` 给全文。数字一律 tabular。时间格式：中文「MM-DD HH:mm」（当年省略年份，
+  今天只给时刻）；英文「Dec 5, 22:36」。
+- 标签文案：类型（图片 / 文档 / 表格 / 压缩包 / 代码 / 媒体 / 网页 / 演示 / 其他）、来源（用户上传 / 用户粘贴 /
+  文件引用 / 来源未知）、可用性（可用 / 缺失 / 无权限 / 已变动 / 未知 / 不支持）、完整性（历史快照 / 当前引用）。
+
+## 8. 页面状态机
+
+状态取自 `assets_snapshot` 的 `status` 与页面自身推导（`filtered-empty`、`stale`）。打开与切范围时**立即**上遮罩并清空
+旧数据、选择、详情、缩略图与在途请求（§9 的 `epoch`）。
+
+| 状态 | 进入条件 | 条目区 | 可用操作 |
+|---|---|---|---|
+| `unbound` | 快照 `status` 为 `unbound` | 遮罩：「选择要查看的范围」 | 选择范围；`entry.contextMenu` 为真时附「也可以从项目或任务行的右键菜单打开」 |
+| `loading` | 扫描中且还没有任何条目 | 骨架 + 「已发现 N」 | 选择范围 |
+| `partial` | 扫描中已有条目，或绑定本身不完整 | 数据 + 顶部横幅「仍在扫描，已发现 N」 | 全部 |
+| `ready` | 扫描完成、有条目 | 数据 | 全部 |
+| `empty` | 扫描完成、全范围为 0、没有生效筛选 | 空态「此范围内没有资源」 | 选择范围、刷新 |
+| `filtered-empty` | 扫描完成、筛选结果为 0、有生效筛选 | 空态「没有匹配的资源」+ 清除筛选 | 全部 |
+| `permission-denied` | 快照 `status` | 遮罩「需要会话读取授权」 | 去授权（§4.5）、选择范围 |
+| `unsupported-version` | 快照 `status` | 遮罩「当前宿主版本不支持资源中心」 | 无 |
+| `remote-unavailable` | 快照 `status` | 遮罩「远程会话的资源暂不支持查看」 | 选择范围 |
+| `error` | 快照失败且没有可显示的旧数据 | 空态「加载失败」+ 原因 | 重试 |
+| `stale`（标志） | 列表或快照刷新失败，但仍有**同一代际**的旧数据 | 保留数据 + 横幅「刷新失败，显示的是上次结果」 | 重试 |
+
+权限失效、换绑、代际变化、`stale_generation` 回包：一律立即清空，不保留旧数据。刷新（同代际）保留滚动位置与仍然
+存在的选中项。
+
+## 9. 数据流与取消
+
+- 页面只经 `saApi` 调工具。返回统一形状：成功 `{ok: true, data}`，失败 `{ok: false, code, reason}`；调用异常、超时
+  （页面侧每次 15 秒兜底，计时器结算即清）都归一成 `{ok: false, code: "timeout" | "unavailable"}`。
+- **代际回显**：每次调用带 `state.generation`；回包的 `generation` 不等就丢弃并整页重取快照。
+- **过期丢弃**：`saApi.epoch` 在代际变化、切范围、重置时自增；发起调用时记下当时的值，回包时不同即丢弃——不渲染、
+  不入缓存。在途的调用本身无法中止（宿主没有中止接口），所以「取消」= 丢弃回包 + 不再为它做任何后续工作
+  （缩略图不解码、不建对象地址）。
+- **通知驱动**：`onResourceUpdated(STATE_URI)` → 至多 500 ms 合并一次 → 重取快照。代际变了：重置后取首页；没变：
+  更新状态与计数，并且当状态从扫描中变为完成时静默重取首页（保留滚动与选中）。页面不自行轮询。
+- **分页**：首页 60 条；滚到距末尾两屏以内取下一页；`cursor_mismatch` 时回到首页重取。筛选、排序、集合变化即清游标
+  重取首页；布局切换不重取。
+- **并发**：同一时刻在途上限——`assets_list` 1、`assets_snapshot` 1、`assets_detail` / `assets_references` 各 1、
+  `assets_thumbnail` 3、`assets_preview` 1。上限为 1 的工具后来的调用顶掉先来的（先来的按 `cancelled` 结算，回包丢弃）；
+  缩略图与预览对同一资源的重复请求合并成一次。
+- 换绑、关闭、停用后：在途回包全部丢弃，缩略图队列清空，对象地址全部回收，观察器与监听器全部解绑。
+
+## 10. 布局与响应式
+
+应用壳占满视口（纵向 flex，`body` 不滚动）：框架区固定在上，**条目区独立滚动**（`#sa-scroll`），页脚固定在下。
+断点按窗格宽度：宽 ≥ 1000、中 600–999、窄 < 600；落在根节点的 `data-sa-width` 上，CSS 只认它。验收宽度
+320 / 450 / 760 / 1280 都不得出现整页横向滚动。
+
+- 窄屏的框架区要矮（真机侧栏只有七百多像素高）：头部、范围条各一行，KPI 2×2 紧凑，类型导航单行横向滚动，
+  筛选条只留搜索框、「筛选」开关与布局切换（其余筛选项折叠在开关后面）。目标是框架区不超过 330 像素。
+- KPI 四项：全部资源（小字：唯一资源数或「已发现 N」）、图片、其他附件、关联会话（成员未取全时显示「N+」）。
+- 类型导航：全部 / 图片 / 文档 / 表格 / 压缩包 / 代码 / 媒体 / 网页 / 演示 / 其他，数字是**当前集合**的全范围分类计数；
+  筛选结果数另在视图栏给出。较窄时在导航内部横向滚动。
+- 视图栏：「显示 N / M 个资源 · 布局 · K 个不可用」与「清除筛选」（没有生效筛选时不显示）。
+- 页脚：左侧「本地资源索引 · 完整 / 仍在扫描 / 刷新失败」，右侧「更新于 HH:mm · 只读，不修改原文件」。
+- 详情：宽屏为右侧 300–320 像素栏；中屏为右侧滑出的抽屉（带遮罩，焦点进入，Esc 关闭）；窄屏为全屏抽屉。
+  根节点 `data-sa-detail="none | side | drawer"`。
+- 浮层层级（都小于 1000）：抽屉遮罩 20、抽屉 21、范围选择器 30、预览浮层 40、提示 50。
+
+## 11. 组件与 DOM 契约
+
+骨架由 `saShell.build()` 用 `createElement` 一次性建好（不解析 HTML）。结构、类名与钩子如下，样式分片与条目区
+分片都按它写；改这里要同时改三处。
+
+```
+#sa-app.sa-app[data-sa-layout][data-sa-width][data-sa-phase][data-sa-detail]
+  header.sa-header
+    div.sa-heading > span.sa-logo（图标）+ div( div#sa-title.sa-title , div#sa-sub.sa-sub )
+    div.sa-actions
+      button#sa-scope-btn.sa-btn[data-sa-action="scope-pick"]
+      button#sa-refresh-btn.sa-btn.sa-btn-icon[data-sa-action="refresh"]
+      button#sa-help-btn.sa-btn.sa-btn-icon[data-sa-action="help"]
+  section.sa-scopebar
+    span#sa-scope-kind.sa-pill , span#sa-scope-icon.sa-scope-icon , span#sa-scope-name.sa-scope-name ,
+    span#sa-scope-hint.sa-pill.sa-pill-muted
+  section#sa-kpis.sa-kpis > div.sa-kpi ×4（span.sa-kpi-label、strong.sa-kpi-num、small.sa-kpi-sub）
+  nav#sa-tabs.sa-tabs > button.sa-tab[data-sa-type][aria-pressed]（图标 + 文本 + span.sa-tab-count）
+  section.sa-filterbar
+    label.sa-search（图标 + input#sa-search.sa-search-input[type=search]）
+    button#sa-filter-toggle.sa-btn[data-sa-action="filter-toggle"][aria-expanded][aria-controls="sa-filter-row"]
+      （图标 + 文本 + span#sa-filter-count.sa-badge）
+    div#sa-layout-seg.sa-seg[role=group] > button.sa-seg-btn[data-sa-set-layout][aria-pressed] ×3
+    div#sa-filter-row.sa-filter-row[hidden]
+      select#sa-f-session、#sa-f-source、#sa-f-time、#sa-f-status、#sa-f-archived、#sa-f-sort
+      label.sa-check ×2（input[type=checkbox]#sa-f-agent、#sa-f-refs）
+  div.sa-viewbar > span#sa-result.sa-result , button#sa-clear.sa-btn.sa-btn-ghost[data-sa-action="clear-filters"]
+  div#sa-banner.sa-banner[hidden][role=status]（可含 button[data-sa-action="retry"]）
+  main#sa-main.sa-main
+    section#sa-scroll.sa-scroll[tabindex=0]（滚动容器）
+      div#sa-canvas.sa-canvas（虚拟化的行都挂在这里）
+      div#sa-overlay.sa-overlay[hidden]（状态层，覆盖在滚动区上）
+    aside#sa-detail.sa-detail[hidden][aria-label]
+      div.sa-detail-head（标题 + button[data-sa-action="detail-close"]）, div.sa-detail-body
+  footer.sa-footer > span#sa-foot-left , span#sa-foot-right
+#sa-mask.sa-mask[hidden]（未绑定 / 无权限 / 不支持：覆盖 #sa-main 的全页遮罩）
+#sa-help.sa-help[hidden]
+#sa-picker.sa-picker[hidden][role=dialog][aria-modal=true] > div.sa-picker-dialog
+#sa-lightbox.sa-lightbox[hidden][role=dialog][aria-modal=true] > div.sa-dialog
+#sa-toast.sa-toast[hidden][role=status]
+```
+
+事件一律委托在 `#sa-app`（以及两个弹层各自的根）上，按 `data-sa-action` / `data-sa-id` / `data-sa-type` /
+`data-sa-set-layout` / `data-sa-token` 分发；行上的选择、键盘同理。动作名固定如下，新增要写进本节：
+
+| 动作 | 位置 | 行为 |
+|---|---|---|
+| `scope-pick` | 头部按钮、遮罩、详情 | 打开范围选择器（§17） |
+| `refresh` | 头部 | `assets_refresh`；转圈到通知到达或超时 |
+| `help` | 头部 | 开关帮助弹层 |
+| `filter-toggle` | 筛选条 | 展开或折叠筛选行 |
+| `clear-filters` | 视图栏、空态 | 清筛选（保留布局）并重取首页 |
+| `retry` | 空态、横幅、遮罩 | 重取快照与首页 |
+| `grant` | 遮罩、选择器 | `assets_request_grant` 后重取 |
+| `item-select` / `item-open` | 条目 | 选中 / 打开预览 |
+| `group-toggle` | 时间线分组头 | 折叠或展开（记忆只在本次页面生命周期内、按代际隔离） |
+| `more` | 末尾哨兵行 | 取下一页 |
+| `detail-close` | 详情 | 关闭详情 |
+| `preview` | 详情、条目 | 打开预览浮层（§15） |
+| `copy-name` | 详情、预览 | 复制文件名（§16） |
+| `scope-session` / `scope-project` | 详情、引用行 | 切到该会话 / 该项目的范围（§17） |
+| `refs-more` | 详情 | 引用列表取下一页 |
+| `picker-back` / `picker-close` / `picker-pick` / `picker-more` | 范围选择器 | §17 |
+| `lb-*` | 预览浮层 | §15 |
+
+帮助弹层四行：范围从哪来（右键行或手动选择）、只读（不修改原附件）、索引是本机的（不联网、不上传）、
+文件操作在后续版本提供。Esc 或点击外部关闭，关闭后焦点回到帮助按钮。
+
+## 12. 筛选、搜索、排序与分页
+
+筛选状态是页面状态的 `filters` 一项；`saFilters.fromState()` 把它变成 `assets_list` 的 `filter`，缺省值不传。
+
+| 控件 | 取值 | 映射 |
+|---|---|---|
+| 类型导航 | 全部或九类之一 | `filter.type` |
+| 搜索 | 文件名子串 | `filter.query`（去首尾空白；超过 200 字符不发请求，提示过长）；输入后 250 ms 防抖 |
+| 会话 | 全部或某个成员（只在项目范围出现） | `filter.session` |
+| 来源 | 全部 / 上传 / 粘贴 / 引用 / 未知 | `filter.source` |
+| 时间 | 全部 / 今天 / 近 7 天 | `filter.timeFrom`（本地零点 / 当前时刻减七天） |
+| 状态 | 全部 / 可用 / 不可用 / 缺失 / 无权限 / 已变动 / 不支持 / 未知 | `filter.availability` |
+| 归档 | 全部（含归档）/ 仅未归档 / 仅已归档 | `filter.archived` = `include / exclude / only` |
+| 仅子代理来源 | 开关，缺省关 | `filter.agent` = `only` |
+| 显示文件引用 | 开关，缺省关 | `filter.collection` = `references` |
+| 排序 | 最新优先 / 文件名称 / 大小 / 类型 | `sort` = `recent / name / size / type` |
+
+- 「筛选」开关上的徽标是生效的筛选项数（类型、搜索、两个开关都算）。折叠筛选行不改变已生效的筛选。
+- 任一筛选或排序变化：清游标、取首页、回到滚动顶部；选中项不在新结果里就取消选中。
+- 空结果时视图栏的「清除筛选」与空态里的按钮做同一件事。
+- 会话下拉的选项来自 `assets_sessions`：筛选行第一次展开时取，至多取到 300 个成员；没取全时末项是一条例外的
+  「其余成员未列出」说明项（不可选）。会话范围不出现这个下拉。
+
+## 13. 条目区：网格 / 列表 / 时间线与虚拟化
+
+三种布局都先摊平成**等高的行**，再只挂载滚动窗口附近的行（上下各过扫 600 像素）。行用绝对定位加
+`transform: translateY()`，行高是 JS 常量（同时写进行内联的 `height`），CSS 不另记一套。
+
+| 布局 | 行 | 行高 |
+|---|---|---|
+| 网格 | 每行 `perRow` 张卡片；`perRow` 由容器宽算出（卡片最小 140、最大 220 像素，间距 10） | 缩略图高（卡片宽 × 10 / 16）+ 86 |
+| 列表 | 第 0 行是表头 `.sa-listhead`（名称 / 来源 / 会话 / 大小 / 时间 / 状态），之后每条一行 | 48（表头 32） |
+| 时间线 | 分组头 + 组内每条一行 | 分组头 36，条目行 48 |
+
+- **时间线分组**：项目范围按「主会话」（Asset 的 `sessionTitle`）分组，组间按组内最新时间降序；会话范围按**日期**
+  分组（数据契约里没有轮次序号，按日期是规格允许的回退），最新的一天在最前。组内沿用当前排序。分组可折叠。
+- **卡片**（`.sa-card[data-sa-id][tabindex=0][role=button][aria-selected]`）：`.sa-thumb`（图片且可用时有
+  `img.sa-thumb-img`，否则是 `.sa-fileart` 占位：类型图标 + 扩展名）、左下角 `.sa-tag`（「N 次引用」，不可用时是
+  「不可用」警示色）、`.sa-meta`（`.sa-fname`、「大小 · 来源」、项目范围多一行会话标题、末行时间与「缺失」）。
+- **列表行**（`.sa-listrow[data-sa-id]`）：`.sa-listfile`（类型图标 + `.sa-fname` + `.sa-sub`「N 次引用」）与五列
+  （`.sa-col-source / -session / -size / -date / -status`）。窄屏隐藏来源、会话、时间三列，中屏隐藏会话与状态。
+- **加载骨架**：`partial` / `loading` 且尚无条目时，状态层里放 12 个 `.sa-skel` 占位。
+- **末尾哨兵**：还有下一页时最后是一行 `.sa-more`（「加载中…」或「已全部加载」不显示）。
+- **选择**：单击或空格选中（同步到详情）；已选中时回车、双击或 `.sa-thumb` 上的回车打开预览；上下左右在条目间移动
+  焦点（列表与时间线上下，网格四向）。选中项用 `--sa-accent` 描边；`.sa-selected`。
+- 筛选、搜索、排序变化后滚动回顶部；同代际刷新保持滚动位置；选中项因滚动出窗而被卸载后，重新挂载时状态要对。
+
+## 14. 缩略图
+
+- **谁有缩略图**：`type` 为图片、可用、`hasContent` 的资源；其余一律占位。数据层只发 PNG / JPEG / GIF / WebP 的字节
+  （SVG、BMP、AVIF、HEIC 等回 `unsupported_mime`），页面照实显示原因，不假装有图。动图只显示第一帧。
+- **管线**：条目行挂载时 `saThumbs.attach(box, asset)` 登记；调度器同一时刻最多 3 个在途，可见优先（后挂载的先）；
+  `assets_thumbnail` → base64 解码 → `createImageBitmap`（不可用时退回 `Image` 加临时对象地址）→ Canvas 缩到长边
+  320 → `toBlob`（先 WebP 0.85；超过 128 KiB 降到 0.6，再超就把长边降到 200；仍超则占位「缩略图过大」）→ 对象地址 →
+  写进卡片的 `img`。行卸载时 `detach`：排队中的取消，在途的回包只进缓存不落到任何卡片。
+- **缓存**：按资源 id 记成功结果的对象地址，LRU 至多 240 张；淘汰、`reset()` 时立刻 `revokeObjectURL`。
+  失败结果也短记（同一页面生命周期内不重试），记原因。
+- **占位与原因**：不可用资源「原文件不可用」；`unsupported_mime`「暂不支持这种图片格式」；`too_large`「图片过大」；
+  `denied`「无权限」；`timeout` / `unavailable` / `busy`「缩略图暂不可用」。
+- 换绑、清空、关闭后队列与缓存全清。页面侧缩略图只在内存里，P3 不落盘。
+
+## 15. 预览浮层
+
+从详情或条目打开；打开时记下触发元素，关闭后焦点回去。浮层打开期间背景不可滚动。
+
+- **图片**（`mode: "image"`）：`assets_preview` → base64 → Blob → 对象地址 → `img.sa-preview-img`。缩放 0.5–3 倍
+  （按钮步进 0.25，滚轮步进 0.1，「适应」回到 1 倍 = 适应窗口）；大于 1 倍时容器可滚动，按住拖拽平移
+  （指针捕获）。同一时刻只保留一个对象地址，切换或关闭即回收。
+- **文本**（`mode: "text"`）：`<pre class="sa-preview-text">` 只经 `textContent` 写入；显示截到前 100 行、每行前 200 列，
+  超出时顶部说明「仅显示前 100 行」；回包 `truncated` 为真时说明「内容较长，只显示前 64 KB」。CSV 类（表格类型）
+  另截到 20 列。HTML / Markdown / SVG 源码只作纯文本显示，绝不渲染。
+- **其余类型**（`mode: "metadata"`）：「文件属性预览」状态——类型、大小、尺寸（有则给）与一句
+  「此类文件暂不支持在线预览」。
+- **前后切换**：在当前已加载条目里**可预览**的（图片可用，或文本类可用）之间移动；到头按钮置灰。
+- **键盘**：Esc 关闭；← / → 切换；`+` / `-` 缩放；`0` 适应；Tab 在浮层内循环（焦点陷阱）。
+- **复制文件名**：`navigator.clipboard.writeText`，失败时退回临时 `textarea` + `execCommand("copy")`，都失败给提示
+  「剪贴板不可用」；成功给「已复制文件名」。不展示假成功。
+- 不可用资源不能打开预览（按钮置灰并给原因）。
+
+## 16. 详情栏、引用与动作
+
+选中条目后在详情栏显示：缩略图（点击打开预览）、文件名、类型与来源、属性表（大小、状态、完整性、时间、引用数）、
+动作区、引用列表。
+
+- **引用列表**：`assets_references` 每页 60，末尾「加载更多」；每行是会话标题、时间与标记（已归档 / 子代理 /
+  继承自父会话）。只显示当前范围内的引用。
+- **动作**（P3 只渲染能用的）：快速预览（主按钮；`capabilities.preview` 且可用）、复制文件名、
+  「查看该会话的资源」（项目范围；项目里该会话须是成员）或「查看所属项目」（会话范围）。
+  `capabilities.actions` 为假时动作区下方给一行说明「文件操作（打开、定位、另存为）将在后续版本提供」。
+- 关闭详情：Esc 或关闭按钮，焦点回到触发条目。
+
+## 17. 手动选择范围
+
+- 入口：头部「切换范围」按钮、未绑定遮罩、详情里的两个切换动作。
+- **选择器**两层：先列项目（`assets_targets`），点某一行进入它的会话列表（`assets_targets {project}`）；项目行上另有
+  「查看整个项目」直接把项目选为范围。已加载的条目可按标题即时过滤（纯前端）。每层都有「加载更多」。
+- **选定**：`assets_select_scope {scopeToken}` → 成功后页面重置到新代际与新范围（与被右键打开完全同一条路径）；
+  失败按码给提示：`expired`「选择已过期，请重新选择」、`remote_unsupported`「远程项目暂不支持」、`denied`
+  「需要会话读取授权」（并给「去授权」）、其余「无法切换到该范围」。
+- **详情里的切换**：项目范围里 `assets_targets {session}` 直接拿到会话令牌后选定（不开选择器）；会话范围里
+  `assets_targets {parent: true}` 拿项目令牌，前提不成立时提示「该会话未归属项目」。
+- 远程项目行置灰并标「远程」，不可点。
+- 未绑定遮罩：`entry.contextMenu` 为假（零补丁模式）时不写右键那句。
+
+## 18. 安全与 XSS
+
+- 动态文本只经 `textContent` / `createTextNode`。页面脚本**禁止**出现：`innerHTML`、`outerHTML`、`insertAdjacentHTML`、
+  `document.write`、`srcdoc`、`eval`、`new Function`、字符串形式的 `setTimeout` / `setInterval`、`import()`、
+  `<iframe>` / `<object>` / `<embed>` / `<base>` / `<link>` 的创建。
+- 属性只经 `setAttribute` 写，值要么是程序常量或枚举，要么是不可透明的资源 id；用户数据只进 `title` / `aria-label`。
+- 图片的 `src` 只可能是本页用工具回包字节建出的 `blob:` 对象地址；页面不接受任何来自数据的 URL，不设置 `href`，
+  P3 不打开外链。
+- 不用 `postMessage`、不联网、不写 `localStorage` / IndexedDB / Cookie；折叠记忆等只留在内存。
+- 不把资源内容写进控制台或日志。
+- 必测的恶意输入（§21）：含 `"><img src=x onerror=…>` 的文件名、`<script>` 文本、`javascript:` 伪协议、`data:` 文本、
+  HTML / SVG / Markdown 源码、控制字符与双向覆盖字符、超长名（255 字符）、同形字。
+
+## 19. 键盘与无障碍
+
+- 焦点环：`:focus-visible` 两像素 `--sa-accent` 外描边，所有可操作元素可达。
+- 条目区自身可聚焦（`tabindex=0`），内部条目按 Tab 顺序到达；方向键只在条目区内有焦点时接管。
+- 弹层（详情抽屉、范围选择器、预览）打开时焦点进入、Tab 在内循环、Esc 关闭、关闭后焦点归还。
+- 图标一律 `aria-hidden`；纯图标按钮给 `aria-label`；状态变化经 `role=status` 的区域播报（横幅、提示）。
+
+## 20. 性能预算与量测（目标值，未实测不填数）
+
+| 项 | 目标 |
+|---|---|
+| 首屏 | 两次调用（快照 + 首页）；扫描中给骨架与「已发现 N」 |
+| 条目区挂载 | 视口加过扫范围内的行；滚动、筛选、折叠不产生超过 50 ms 的长任务 |
+| 缩略图 | 并发 3、LRU 240 张、单张不超过 128 KiB |
+| 预览 | 同时只有 1 个原图对象地址；关闭即回收 |
+| 生命周期 | 换绑、关闭后 0 定时器、0 观察器、0 对象地址残留 |
+
+量测方法：开发侧用本地浏览器打开「实验室页」（把产物页放进 iframe、配一个假的 `window.zcode` 与合成数据；不入库、
+不是守卫测试），在 10k 资源夹具下记首屏、滚动与筛选的耗时与长任务；真机以隔离实例为准。与基线的 A/B 对账在 P4。
+
+## 21. 测试与验收映射
+
+**离线回归**（进全量检查，三平台都跑）
+
+- 页面：产物页的 `<script>` 段放进 vm，配专用的极小 DOM 桩与假的 `window.zcode`
+  （`tests/helpers/assets-view-dom.cjs`、`tests/helpers/assets-view-harness.cjs`）。覆盖：状态机逐态的表现；
+  代际回显与过期丢弃（切范围时晚到的旧回包不渲染）；通知驱动的重取与节流；筛选 → 工具参数映射与游标重置；
+  虚拟化只挂载窗口内的行、布局切换不重取、折叠记忆按代际隔离；详情与引用分页；缩略图的并发上限、失败原因、
+  LRU 与对象地址回收；预览的缩放边界、前后切换、焦点陷阱与归还；恶意文件名渲染后 DOM 里没有新元素、没有属性注入；
+  换绑后零残留。
+- 静态守卫：产物页不出现 §18 的禁用 API 与 `<svg` 文本；分片顶层只有声明；UI 一致性棘轮对产物页零命中；
+  `build_assets_view.py --check` 与分发登记一致。
+- 工具层：`tests/extension-assets.test.cjs` 补四个工具与快照未绑定应答（令牌验签与过期、权威校验被复用、
+  并发上限、错误码归一、授权重试后恢复）。
+- 数据层：三个筛选取值与两个投影字段的用例，游标绑定新键。
+
+**真机**（隔离实例、合成数据；细则与证据在仓库外）
+
+| 门禁 | 场景 | 证据 |
+|---|---|---|
+| 深浅主题 / 窄屏 | 深色与浅色各一套；宽 320 / 450 / 760 / 1280；中文与英文 | 截图 + 关键几何断言（无横向滚动、框架区高度） |
+| 交互原型比对 | 项目网格 + 详情、项目列表、会话列表、会话时间线、图片预览、窄屏图片分类、搜索无匹配、原文件缺失，逐一与原型同名状态对照 | 对照表 + 截图 |
+| 实际数据 | 真实宿主里上传的图片与文档（含缺失、不可用、恶意文件名） | 截图 + 计数 |
+| 分页 / 搜索 / 空态 / 缺失 | 超过一页的资源翻页、搜索、各类空态、缺失占位 | 日志 + 截图 |
+| 无 XSS | 恶意文件名与恶意文本附件在页面里只是文本 | 截图 + DOM 断言 |
+| 取消 | 切范围时在途的列表 / 缩略图 / 预览不落地；关闭后无残留 | 日志 + 资源计数 |
+| 宿主样式变量 | 页面根元素上出现宿主变量且随主题切换即时变化 | 探针输出 |
+
+验收矩阵里落在本阶段的条目：Q10（筛选 / 排序 / 分页）、Q11（主题 / 语言 / 宽度）、Q12 的预览部分、Q14 的页面侧；
+Q12 的文件打开与 Q13 在 P4，Q17 的 A/B 在 P4。
+
+## 22. 已知取舍
+
+- 时间筛选、「仅子代理」、复合的「不可用」与「主会话」字段是本阶段对数据层的加性扩展；总纲 §6 的 Asset 形状
+  相应补两个可选字段。
+- 会话标题不在搜索范围内（数据层的关键词只匹配文件名）；会话下拉至多列 300 个成员。
+- 会话范围的时间线按日期分组而不是按轮次：轮次序号不在数据契约里，补它要读消息结构，超出「只读 file part 行」
+  的白名单。
+- SVG / BMP / AVIF / HEIC 没有缩略图，动图只有第一帧（数据层不发这些字节，页面不绕过）。
+- 文件动作、宿主内会话跳转、磁盘缓存、性能 A/B 在 P4。
+- 现有三个视图页不消费宿主样式变量（只靠回退值显示颜色），不在本阶段范围，已单独报告。

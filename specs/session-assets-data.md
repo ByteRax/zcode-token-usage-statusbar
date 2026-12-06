@@ -262,7 +262,8 @@ artifact id；inline 的读取方式）、声明的元数据（mime、字节数�
 - **Asset**（总纲 §6 的字段，不含路径）。取值来自实体的「选中引用」（可用性最好的一个，并列取最新）：
   `type`、`name`、`mime?`、`sizeBytes?`、`storageKind`、`source`、`integrity` 来自它；`contentHash?` 只在实体键是内容哈希时
   给出；`firstSeenAt` / `lastSeenAt` / `referenceCount` / `hasContent`（有任一引用可用）按实体的全部引用算；
-  `availability` / `availabilityReason?` 按 §5.7。
+  `availability` / `availabilityReason?` 按 §5.7；`sessionId` / `sessionTitle` 同样取自选中引用（它所属根成员的 id 与
+  标题），只供界面展示与分组（界面分册 §5），不是归属权威。
 - `type` 先按 mime、再按扩展名表（§7.4），都不中为 `other`。`name` 取 `filename` 或 `url` 的安全 basename：去掉路径分隔符与
   控制 / 格式字符、折叠空白、截到 255 字符；缺失时用 `image-<part id 末 8 位>.<按 mime 推的扩展名>`，
   推不出扩展名用 `file-<part id 末 8 位>`。`sizeBytes` 只在 `metadata.sizeBytes` 是非负整数时给出（inline 附件没有声明时
@@ -279,9 +280,11 @@ artifact id；inline 的读取方式）、声明的元数据（mime、字节数�
 ### 5.9 列表、筛选、排序与游标
 
 - `filter`：`collection`（`default` / `references`，缺省 `default`）、`type`、`source`、`storage`、`session`（必须是本范围的
-  成员，形状不对或不是成员都拒绝）、`archived`（`include` / `exclude` / `only`，缺省 `include`）、`availability`、
-  `query`（名称的子串匹配，大小写不敏感，≤ 200 字符，超出拒绝而不截断）。取值一律枚举校验，未知值 → `invalid_input`。
-  `source` / `storage` / `session` / `archived` 按「实体的任一引用满足」匹配。筛选先于分页。
+  成员，形状不对或不是成员都拒绝）、`archived`（`include` / `exclude` / `only`，缺省 `include`）、`availability`
+  （单个取值，另有 `unavailable` 表示「不是 available」）、`timeFrom`（非负整数毫秒时间戳：实体最近一次被引用的时间
+  不早于它）、`agent`（`any` 缺省 / `only`：任一引用带 `agentRole`）、`query`（名称的子串匹配，大小写不敏感，
+  ≤ 200 字符，超出拒绝而不截断）。取值一律枚举校验，未知值 → `invalid_input`。
+  `source` / `storage` / `session` / `archived` / `agent` 按「实体的任一引用满足」匹配。筛选先于分页。
 - `sort`：`recent`（最近引用时间降序，缺省）、`name`（大小写折叠后升序）、`size`（字节数降序，未知在最后）、`type`。
 - `limit`：1 ～ 60，缺省 60。**全序** = （排序键, `assetId`）；keyset 游标是「上一页最后一项的全序位置」。
 - 游标是 base64url 的 JSON 加进程密钥的 HMAC 签名（签名不对或不合法 → `invalid_input/bad_cursor`——签名先验，
