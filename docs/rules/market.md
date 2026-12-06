@@ -14,6 +14,10 @@
 - market 六层分片共享拼接作用域，语法检查只对拼接产物跑。
 - **生产无 mock、不读环境变量**：假数据源只在 `tests/`；凭据只经行情扩展的 `credential.set` 进引擎内存（落 `<dataPath>/market/credential.json`，0600），不出现在快照、日志、诊断与命令行输出。
 
+## 3. 验证
+- **宿主运行时复跑**：扩展宿主用宿主自带 Node（版本低于开发机），macOS 上用 `ELECTRON_RUN_AS_NODE=1 <ZCode.app>/Contents/MacOS/ZCode --test <文件>` 再跑一遍市场相关用例。
+- **真机只用隔离实例**（独立 HOME 与数据目录）验激活零外网、视图渲染与 owner 选举；不连正在使用的客户端调试端口，不往个人 `<home>/.zcode` 装带实验代码的插件。隔离实例配方见 [tests.md](tests.md) §4。
+- **隔离实例的 HOME 要短**：套接字路径按字节计且有上限，HOME 落在长路径下时网关直接不启动（诊断记 `endpoint-too-long`），真机取证用 `/private/tmp/` 下的短 HOME。
 ## 4. 设置面板与配置文件
 - 行情配置的唯一事实源是运行目录 `market-config.json`（原生 JSON 类型）；主进程桥 `market-config-*` 与行情扩展两个写入方走同一把锁 `market-config.json.lock`，两侧实现行为一致、由同一组用例描述，绕过锁直接读写改名都会丢更新。
 - 配置与状态文件不得出现凭据：金十 Token 只在 `<dataPath>/market/credential.json`（0600，只由行情扩展读写）；状态文件只反映 `credentialSet` 布尔。快照、投影、日志、诊断同理。
@@ -21,7 +25,3 @@
 - 文件监听要落在**目录**上，不能盯文件本身：原子替换是同目录 rename，盯旧文件描述符的 `fs.watch` 在替换后再也等不到事件（macOS 尤其明显）；rename 事件还可能合并或迟到，轮询兜底是正确性的一部分。文件损坏走「改名 `market-config.json.corrupt-<时间戳>` 留证再重建」，不默默覆盖。
 - **扩展宿主全程只有一个周期定时器、一个目录监听**：行情扩展要感知运行目录变化就订阅进程内 `onRuntimeDirEvent(listener)`（停用时退订），不自建 `setInterval` 或 `fs.watch`——`tests/extension-phase1.test.cjs` 会红。运行目录没有 `inject-main.cjs`（Zero-Patch，状态条桥不在位）时不写 `market-status.json`、不监听、不轮询，激活后运行目录必须只有目录本身。
 
-## 3. 验证
-- **宿主运行时复跑**：扩展宿主用宿主自带 Node（版本低于开发机），macOS 上用 `ELECTRON_RUN_AS_NODE=1 <ZCode.app>/Contents/MacOS/ZCode --test <文件>` 再跑一遍市场相关用例。
-- **真机只用隔离实例**（独立 HOME 与数据目录）验激活零外网、视图渲染与 owner 选举；不连正在使用的客户端调试端口，不往个人 `<home>/.zcode` 装带实验代码的插件。隔离实例配方见 [tests.md](tests.md) §4。
-- **隔离实例的 HOME 要短**：套接字路径按字节计且有上限，HOME 落在长路径下时网关直接不启动（诊断记 `endpoint-too-long`），真机取证用 `/private/tmp/` 下的短 HOME。
