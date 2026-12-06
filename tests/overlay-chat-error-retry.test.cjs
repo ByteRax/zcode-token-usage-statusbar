@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 聊天报错自动重试分片（specs/chat-error-auto-retry.md）：
+/* 聊天报错自动重试分片：
  * 1302 横幅识别与武装身份门、非 1302 不武装、倒计时 chip 注入位与取消表、
  * 原文读回（epilogueStart 截断/附件与引用 fail-closed/guided/歧义/远端）、
  * 发送门控（草稿非空/生成中/桥未就绪/发送键缺席）、v625 两阶段发送（异步提交、

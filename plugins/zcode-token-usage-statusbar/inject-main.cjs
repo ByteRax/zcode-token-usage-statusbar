@@ -80,7 +80,7 @@ for (const name of LOADER_TRACKED) {
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
-/* ---------- 统一 Python 运行时解析（python-runtime.cjs 热模块，specs/managed-python-runtime.md）----------
+/* ---------- 统一 Python 运行时解析（python-runtime.cjs 热模块）----------
  * config python_path 过期/托管资源轮换后，旧口径（只读这一个值）会 ENOENT 永久卡死；解析器按
  * config → 托管稳定入口 → 平台默认 候选链探测并缓存，冷启动窗/解析器缺席时回退旧口径不变。 */
 let pyRuntime = null;
@@ -274,7 +274,7 @@ function isMainWindowState(wc) {
   try { return wc.getType() === "window"; } catch (e) { return false; }
 }
 
-/* 规则 27（specs/perf-lag-reduction.md）：speed_history / all_projects / speed_days 推送指纹去重。
+/* 规则 27：speed_history / all_projects / speed_days 推送指纹去重。
  * zusage.py 给这些字段各带一个不透明 rev（同一常驻进程内值被重算才变）；sentRevByWc 记每个
  * 窗口「上一次实际发出的」rev（webContents.id → {字段: rev}）。本次载荷的 rev 与之相同 → 把该
  * 字段换成 {_ref:"unchanged", rev}，渲染端复用本代缓存的对象引用；rev 不同或缺失（旧 zusage.py /
@@ -306,7 +306,7 @@ function applyRevDedup(wcId, obj) {
   else sentRevByWc.delete(wcId);
 }
 
-/* 快照按修订下发（specs/snapshot-revision-delta.md）：常驻 serve 请求带 since（各块已知
+/* 快照按修订下发：常驻 serve 请求带 since（各块已知
  * rev），zusage.py 对 rev 未变的块只回 {field_rev} 省略块体；revCache 记「请求集合 →
  * 上一帧块缓存」，响应处理时先回填再存 lastGoodPayload / 推送——渲染端收到的每帧仍是
  * 语义完整的全量帧，规则 27 的按窗口 _ref 去重与 need-full-snapshot 补推照常工作，渲染
@@ -376,7 +376,7 @@ function requestStatsWake() {
   return true;
 }
 
-/* 规则 28（specs/perf-lag-reduction.md）：主进程后台节奏按宿主窗口状态分档。判定只读宿主窗口状态
+/* 规则 28：主进程后台节奏按宿主窗口状态分档。判定只读宿主窗口状态
  * （BrowserWindow 的可见 / 最小化 / 焦点），不落盘。取不到窗口句柄的窗口（极简桩、非 BrowserWindow
  * 载体）按「可见且聚焦」计：判不出来时退回旧版最勤的档位，绝不因为判不出而把插件请求通道冻住；
  * 只有明确「全部隐藏」才暂停。 */
@@ -477,7 +477,7 @@ const windowQuotaSelections = new Map();   // webContents.id → {panes, fixedSo
 const sysmonSubs = new Map();   // v356 系统状态订阅：webContents.id → true（want）；声明前置——maybeSpawn 启动首拉（:866 附近）早于模块尾部声明会踩 TDZ
 const sysmonConfigs = new Map();
 const sysmonPaths = new Map();
-/* 资源中心 V2（specs/resource-performance-center.md §4.2）按窗协商记录：webContents.id → 1|2。
+/* 资源中心 V2 按窗协商记录：webContents.id → 1|2。
  * proto!==2 的窗口只收剥掉 v2 成员的 V1 信封；退订与窗口销毁同步清理（sweep/destroy 钩子处的
  * typeof 守卫仅为兼容只含 sysmon 段的切片单测沙箱，生产恒已声明）。本文件是冷文件：需完全重启生效。 */
 const sysmonRcProto = new Map();
@@ -741,7 +741,7 @@ function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled 
 function enhanceEnabled() { return readCfgCached().enhance_enabled !== false; }
 function suggestEnabled() { return readCfgCached().suggest_enabled !== false; }
 function quotaDataEnabled() { return quotaEnabled() || resetBadgeEnabled(); }
-/* 套餐额度消耗明细（specs/quota-usage-details.md）：config.json 的五个偏好键 + 保留天数 + 缓存时长。
+/* 套餐额度消耗明细：config.json 的五个偏好键 + 保留天数 + 缓存时长。
    入口 / 本机统计 / 对照三个布尔键缺省开（显式 false 才关）；quota_detail_snapshot 缺省关——
    记录官方 MCP 额度快照属于新增联网采集，由用户显式开启；quota_detail_retention_days 只认
    30 / 90 / 180，其余回落 90。主进程与渲染端都读本函数的下发值，渲染端不自判缺省。 */
@@ -816,7 +816,7 @@ function handlePayload(payload) {
   if (!payload || typeof payload !== "object" || payload.error) return;
   lastGoodPayload = payload;
   if (quotaClient && quotaDataEnabled()) {
-    /* 额度三步与统计推送隔离（specs/stats-query-failure-visibility.md §2）：任一步抛错只记日志，本帧按
+    /* 额度三步与统计推送隔离：任一步抛错只记日志，本帧按
      * 不含 quota 的原快照继续推送——额度模块异常不得让状态条停在零值。 */
     try {
       if (payload.scnet_estimate !== undefined) quotaClient.noteSnapshotExtras({ scnet: payload.scnet_estimate });
@@ -852,7 +852,7 @@ function handlePayload(payload) {
   else lastHadRemote = keys.some((key) => isRemoteSid(key) || pendingSids.has(key));
   for (const wc of webContents.getAllWebContents()) pushOnce(wc, payload);
   /* 定位诊断：收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json（多窗口互不覆盖）。
-   * 规则 26（specs/perf-lag-reduction.md）诊断落盘门控：首个推送帧（pushCount === 1）恒写——
+   * 规则 26诊断落盘门控：首个推送帧（pushCount === 1）恒写——
    * install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入链路已加载；此后仅 config.diag === true
    * （显式开启）时按原节奏（每 15 次推送）收集，diag 缺省 / false / 非布尔一律关闭（缺省由开改关，
    * 省掉常驻 executeJavaScript + 同步写盘）。
@@ -919,14 +919,14 @@ function stopResident(restart = false) {
   state.intentional = true;
   state.restart = restart;
   /* 有意停掉常驻进程（热更重启 / 升级 / 配置 / 退出）时，在途请求在同一调用栈里被作废结算：
-   * statsStopIntentional 只在这段同步窗口内为真，runQuery 据此不作失败通告（specs/stats-query-failure-visibility.md §1）。 */
+   * statsStopIntentional 只在这段同步窗口内为真，runQuery 据此不作失败通告。 */
   statsStopIntentional = true;
   try {
     try { state.proc.kill(); } catch (e) { }
     state.finish();
   } finally { statsStopIntentional = false; }
 }
-/* 空闲回收阈值（specs/snapshot-revision-delta.md §2）：冷启动实测 ~2.1s（解释器 26ms +
+/* 空闲回收阈值：冷启动实测 ~2.1s（解释器 26ms +
  * import zusage 552ms + 一次性 json 首帧 1.49–1.61s 大库），30s 短于一次「读回答 + 思考」
  * 的典型间隙，几乎每个新轮次都在重付冷启动；120s 覆盖绝大多数间隙，同时把常驻生命
  * 周期上界钉在 2 分钟（空闲零 CPU；serve 侧 _SERVE_IDLE_S=60s 先行重建连接）。不设配置键。 */
@@ -945,7 +945,7 @@ function startResident() {
   const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch };
   pyRes = state;
   LOG("resident python starting");
-  /* 资源中心（specs/resource-center-interfaces.md §A.3）：登记自有常驻子进程——只记 pid 与出生
+  /* 资源中心：登记自有常驻子进程——只记 pid 与出生
    * 时刻，不记命令行；中继由 sysmon-client.cjs 提供，采样器未部署时 undefined 零开销直通。 */
   const resmonRelay = globalThis.__zusageResmon;
   if (resmonRelay && typeof resmonRelay.track === "function") { try { resmonRelay.track(proc, { id: "serve" }); } catch (e) { } }
@@ -1013,7 +1013,7 @@ function runQuery(request) {
   busy = true;
   const startedAt = Date.now();
   let settled = false;
-  /* 按修订下发（specs/snapshot-revision-delta.md）：先算本请求可带的 since；响应到达先
+  /* 按修订下发：先算本请求可带的 since；响应到达先
    * 回填省略块再进 lastGoodPayload / 推送，两处拿到的都是完整帧。 */
   const reqKey = revReqKey(request);
   const sinceSent = revSinceFor(request);
@@ -1022,7 +1022,7 @@ function runQuery(request) {
     settled = true;
     busy = false;
     if (payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
-    /* 规则 16（specs/perf-lag-reduction.md）：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
+    /* 规则 16：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
      * 大库/长会话单帧可能远慢于 activity_min_ms：限频若只从「发起」起算，慢帧结算瞬间间隔
      * 已满，下一帧零间隔紧接着发出，serve 连续执行把单核占满（占空比 ≈100%）。上限 15s
      * 防异常值把刷新频率永久拖死。 */
@@ -1038,7 +1038,7 @@ function runQuery(request) {
       if (payload && typeof payload === "object") lastGoodPayload = payload;
       if (!shuttingDown && hasWindows()) handlePayload(payload);
     } else {
-      /* 统计查询失败通告（specs/stats-query-failure-visibility.md §1）：只负责可见性，下面的远端重试链照旧。
+      /* 统计查询失败通告：只负责可见性，下面的远端重试链照旧。
        * cancelled：在途请求被有意停掉常驻进程作废（热更重启 / 升级 / 退出），不是查询失败，不通告。 */
       if (!cancelled) noteStatsError(payload);
       if (remoteDisabled()) {
@@ -1051,7 +1051,7 @@ function runQuery(request) {
     if (!shuttingDown && lastHadRemote && hasWindows()) scheduleRetry(remotePollMs());
     armResidentIdle();
   };
-  /* since 只附在常驻请求行上（specs/snapshot-revision-delta.md）；legacySpawn 一次性
+  /* since 只附在常驻请求行上；legacySpawn 一次性
    * json 的请求行保持原样（新进程 rev 必不重复，附了永远落空），无 since 行逐字节同旧。 */
   const line = JSON.stringify(request);
   const residentLine = sinceSent ? JSON.stringify(Object.assign({}, request, { since: sinceSent })) : line;
@@ -1293,7 +1293,7 @@ function maybeSpawn() {
 }
 
 /* 监听 db 目录：WAL/主库一有写入就触发拉取；完全空闲时零进程零轮询。
- * 规则 28（specs/perf-lag-reduction.md）：事件触发的对账间隔按上一帧实耗动态退避——
+ * 规则 28：事件触发的对账间隔按上一帧实耗动态退避——
  * lastQueryMs < 300 → 300ms，< 800 → 800ms，否则 1500ms（慢帧用户不再被每次写入立刻拖进下一帧）。
  * 实现是「突发首事件起一个档位时长内必对账、后到事件不顺延」的节流，不是尾随去抖：去抖间隔拉长后，
  * 流式期持续写入（事件间隔恒小于去抖）会把定时器无限重置、泵被饿死；节流保证任一写入之后 ≤ 一个
@@ -1311,7 +1311,7 @@ function fireDbEvent() {
   /* v348：远控页面用量与桌面用量采用相同的刷新触发条件——DB 写入（每次请求落库）即对账推送，
    * 不再由 mobile-relay 自己 1.5s 轮询；查询节流在其内部（MIN_PUSH_INTERVAL_MS）。 */
   try { if (mobileRelay) mobileRelay.pump(); } catch (e) { }
-  /* Pet 3.0（specs/smart-pet-quota-notify.md）：系统通知服务复用同一 DB 事件——fs.watch 是主进程 OS 级监听，
+  /* Pet 3.0：系统通知服务复用同一 DB 事件——fs.watch 是主进程 OS 级监听，
    * 不受窗口可见性影响，是全部窗口隐藏时仍能拿到真实终态的唯一通路。服务未开启通知时立即返回，零额外工作。 */
   try { if (typeof petLibrary !== "undefined" && petLibrary && typeof petLibrary.onDbEvent === "function") petLibrary.onDbEvent(); } catch (e) { }   // typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定
 }
@@ -1392,7 +1392,7 @@ let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
 let lastGoodPayload = null;   // 补推基帧：最近一次成功的统计快照（原始载荷，不含 quota），补推时再合并当时的额度视图
-/* 补推基帧（specs/quota-independent-of-stats.md）：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
+/* 补推基帧：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
  * 额度由主进程独立查询，不随统计查询失败一起消失——此前各补推入口都以 lastGoodPayload 非空为前提，统计持续失败时
  * 已查成功的额度永远到不了界面（chip 被摘除，⚙ 面板却显示「查询成功」）。空壳只含四个空统计字段：不带 error
  * （渲染端对带 error 的帧整帧丢弃）、不带 rev 字段（触发不了 need-full-snapshot）。四处额度补推入口与统计失败
@@ -1400,7 +1400,7 @@ let lastGoodPayload = null;   // 补推基帧：最近一次成功的统计快�
 function quotaPushBase() {
   return lastGoodPayload || { recent: [], session: {}, last_turn: {}, today: {} };
 }
-/* 统计查询失败记录（specs/stats-query-failure-visibility.md §1）：{ message, at }，成功帧清空、不落盘。
+/* 统计查询失败记录：{ message, at }，成功帧清空、不落盘。
  * 通告载荷并入 lastGoodPayload（数据部分是 quotaPushBase()：上一次成功快照或空壳），额度重推 / 补推 / 重注入暖推自然带上。 */
 let statsError = null;
 /* stopResident 的同步调用栈内为真：在途请求被有意作废（热更重启 / 升级 / 配置 / 退出），不算查询失败。 */
@@ -1410,7 +1410,7 @@ function noteStatsError(payload) {
   const message = String((payload && payload.error) || "no response").slice(0, 160);
   if (statsError && statsError.message === message) return;   // 同一条失败不重推（远端重试链约 3 秒一次）
   statsError = { message, at: Date.now() };
-  /* 通告帧同时带上额度（specs/quota-independent-of-stats.md）：统计一帧未成功时，界面上的额度 chip 只靠额度补推帧
+  /* 通告帧同时带上额度：统计一帧未成功时，界面上的额度 chip 只靠额度补推帧
    * 维持，通告若不带 quota，渲染端会按「帧无 quota 即隐藏」把 chip 摘掉，直到下一次额度结算。开关口径与 handlePayload
    * 相同；额度视图取不到只记日志、通告照发（同 handlePayload 的额度隔离）。 */
   const extra = {};
@@ -1446,7 +1446,7 @@ function pushPluginState(wc, state) {
     relaunchSupported: true,
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
-    usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    usageDetail: true,   // 统计详情中心能力标记：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
     usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
     /* 会话资源中心能力帧（specs/session-assets-invoke.md §2.3）：enabled=主进程读到的开关（严格 true）、
      * bridge 恒 true——字段存在本身说明主桥版本含 assets-open；extension=ext-status.json 的 sessionAssets
@@ -1458,10 +1458,11 @@ function pushPluginState(wc, state) {
       extension: typeof assetsExtensionCaps === "function" ? assetsExtensionCaps() : false,
     },
     /* v554 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
+
      * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
     /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
     petLibrary: typeof petLibrary !== "undefined" && !!petLibrary,
-    fastfetch: 1 };   // Fastfetch 硬件传感器组件接口能力标记（specs/fastfetch-sensor-enhancement.md §9）
+    fastfetch: 1 };   // Fastfetch 硬件传感器组件接口能力标记
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -1622,7 +1623,7 @@ function initMobileRelay() {
 }
 initMobileRelay();
 initPythonRuntime();
-/* v554 宠物素材库装配（specs/pet-library.md）：pet-library.cjs 由 src/pet/*.cjs 拼接，是热模块——
+/* v554 宠物素材库装配：pet-library.cjs 由 src/pet/*.cjs 拼接，是热模块——
  * 首装与热换规则同 sysmon-client.cjs（v356）：inject-main.cjs 是冷文件，旧 loader 上没有本段，
  * 需完全重启一次才有本能力；此后 pet-library.cjs 随 mtime 轮询热换（见 hotReloadMainModulesOnce）。
  * 推送与回执只经 petPush / deliverPluginRequest，二者都过 isLocalHostPage 门：外部页面与移动远控页
@@ -1633,7 +1634,7 @@ function petPush(wc, msg) {
   const js = "window.__zusagePetLib && window.__zusagePetLib(" + JSON.stringify(msg).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029") + ")";
   return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
 }
-/* Pet 3.0（specs/smart-pet-quota-notify.md）：宠物通知服务的受限 Python 调用——只跑 zusage.py 的只读子命令
+/* Pet 3.0：宠物通知服务的受限 Python 调用——只跑 zusage.py 的只读子命令
  * pet-events。解释器解析与超时杀进程沿用 queryTurnText 的惯例；stdout 上限 256KiB；超时/失败/非零退出
  * 一律 reject 且不重试（重试节流在服务侧）。本函数是冷文件的一部分：旧 loader 没有它，宠物子系统据此
  * 把通知能力标为「需完全重启」。 */
@@ -1672,7 +1673,7 @@ function petRunPython(args, timeoutMs) {
     });
   });
 }
-/* Pet 3.0：通知点击只恢复可信主窗口——宿主没有经核实的「按会话导航」接口，不做任何跳转（specs/smart-pet-quota-notify.md）。 */
+/* Pet 3.0：通知点击只恢复可信主窗口——宿主没有经核实的「按会话导航」接口，不做任何跳转。 */
 /* 通知点击只恢复**第一个**可信主窗口（还原/显示/置前即返回）：多主窗口时逐个置前会把用户正在用的
  * 其它窗口也抢到前台（roles/E-integration.md §2）。无会话导航接口，不做跳转。 */
 function petFocusTrustedWindow() {
@@ -1693,7 +1694,7 @@ function initPetLibrary() {
       /* webContents 交给模块做库/配置变更帧的扇出，每个目标仍各自经 petPush 的可信主窗口门（J-R1-MAIN-03） */
       electron: { nativeImage, dialog, BrowserWindow, webContents },
       push: petPush, deliver: deliverPluginRequest, log: LOG,
-      /* Pet 3.0（specs/smart-pet-config.md §11）：只有本冷文件才拿得到的宿主能力，全部可选——缺任一项时
+      /* Pet 3.0：只有本冷文件才拿得到的宿主能力，全部可选——缺任一项时
        * pet-library.cjs 把对应能力标 supported:false（reason:"restart-required"），不静默降级。
        * 通知/隐藏事件源/聊天模型通道走这里；行为配置、睡眠同步、额度情绪、天气不依赖它们（热换即用）。
        * Notification/zusagePy 单独 try 赋值：VM 切片沙箱（tests/inject-pet-library.test.cjs）没有这两个绑定，
@@ -1710,7 +1711,7 @@ function initPetLibrary() {
           quotaView: () => { try { return quotaClient ? quotaClient.view() : null; } catch (e) { return null; } },
           chatComplete: (providerId, modelId, messages, opts) => (modelPuller && typeof modelPuller.chatComplete === "function"
             ? modelPuller.chatComplete(providerId, modelId, messages, opts) : Promise.reject(new Error("unavailable"))),
-          /* 宠物聊天的可用模型白名单（同步、零联网，specs/smart-pet-env-chat.md §4）：聊天服务对每次 follow/fixed 请求
+          /* 宠物聊天的可用模型白名单（同步、零联网）：聊天服务对每次 follow/fixed 请求
            * 都查它；缺 → 一律 model_unavailable（不猜模型、不给任意模型外发的口子） */
           chatModels: () => { try { return modelPuller && typeof modelPuller.chatModelCandidates === "function" ? modelPuller.chatModelCandidates() : []; } catch (e) { return []; } },
           focusTrustedWindow: () => petFocusTrustedWindow(),
@@ -2033,7 +2034,7 @@ function cleanupPendingZip() {
   }
 }
 
-/* ---------- v356 系统状态采样（issue #338 / specs/statusbar-system-status.md）：主进程单例
+/* ---------- v356 系统状态采样（issue #338 / statusbar-system-status.md（git 历史））：主进程单例
  * 采样器（sysmon-client.cjs 热模块），订阅制轮询——渲染端经 pluginRequest sysmon-sub 声明兴趣
  * {want, cfg, projectPath}，want>0 才轮询；帧经 pushOnce 同款信任门推 window.__zusageSysmon。
  * 只推订阅窗口：未订阅窗口不收帧，收帧的信任边界与 pushOnce/isLocalHostPage 同口径。 */
@@ -2091,7 +2092,7 @@ function createSysmonClientInstance() {
        * 镜像 resolveHostDbDir——inject-db-dir 与 token_rate 覆盖用例锁定），采样器不另抄一份。只走镜像会绕过用户配置的
        * db_path：那一行 stat 的是默认库，报出的大小是错的（2026-11-30 最终审查） */
       hostDbFile: () => dbFile(),
-      /* Fastfetch 硬件传感器增强（specs/fastfetch-sensor-enhancement.md §10）：经动态 getter 注入受控 facade，
+      /* Fastfetch 硬件传感器增强：经动态 getter 注入受控 facade，
        * 绝不在 sysmon-client.cjs 内静态 require("./fastfetch-manager.cjs")，热换后自动切向新实例。 */
       fastfetch: {
         getRuntime: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.getRuntime === "function"
@@ -2194,7 +2195,7 @@ function handleSysmonRequest(req, wc) {
   deliverPluginRequest(wc, req.requestId, { ok: true });
 }
 
-/* ---------- 资源中心诊断日志 / 报告 / 外部 lagfix 只读检测（冷文件接线；specs/resource-performance-center.md §11、
+/* ---------- 资源中心诊断日志 / 报告 / 外部 lagfix 只读检测（冷文件接线；resource-performance-center.md（git 历史） §11、
  * phase0/10-compat-security-ledger.md §4 日志安全六条纪律与 §7 授权边界）。
  * 只经 pollPluginRequests 可信入口（isMainWindowState + 宿主本地 file: 页 + resourcesPath 内）进入，
  * 入参逐字段校验，非法即 ok:false 且不落任何副作用；目录与文件名全部固定，绝不接受页面提供的路径。
@@ -2592,7 +2593,7 @@ function resmonProbeCancel(srcKey) {
   cur.finish({ ok: false, error: "cancelled" });   // 立即结算，不等子进程退出回调
   return { ok: true, cancelled: true };
 }
-/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配（specs/fastfetch-sensor-enhancement.md §9）----------
+/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配----------
  * 全部 resmon-fastfetch-* 动作复用 handleResmonRequest 首行信任门；入参严格白名单（零额外键、禁原型键、
  * operationId/candidateId 128 位十六进制）；交互动作在调用 manager 前不做任何 await，保持 manager 内同步闸门；
  * 日志统一脱敏路径与 URL query，IPC 回复仅含枚举 errorCode，绝不回传 e.message/路径/URL/stderr。 */
@@ -2996,7 +2997,7 @@ function initReleaseNotes() {
 }
 initReleaseNotes();
 
-/* ---------- Fastfetch 硬件传感器组件管理器（fastfetch-manager.cjs 热模块，specs/fastfetch-sensor-enhancement.md）----------
+/* ---------- Fastfetch 硬件传感器组件管理器（fastfetch-manager.cjs 热模块）----------
  * 启动期零网络、零外部执行、零周期定时器；缺失模块或加载失败只停用该组件管理面，不拖垮主链。 */
 let fastfetchManager = null;
 function initFastfetchManager() {
@@ -4854,7 +4855,7 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
-/* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI，specs/auto-reset-card.md §6b）：渲染端提交
+/* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI）：渲染端提交
  * auto_reset_card 增量补丁。键白名单 6 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
  * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后
  * updateConfig 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
@@ -4886,7 +4887,7 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
     }
     if (!touched) throw new Error("no valid keys");
     /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
-     * specs/auto-reset-card.md §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
+     * auto-reset-card.md（git 历史） §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
      * 「恢复真实核销」只认显式的保存动作。 */
     if (paramSave) delete next.dry_run;
     const { updateConfig } = require("./plugin-updater.cjs");
@@ -4914,7 +4915,7 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
-/* 套餐额度消耗明细（specs/quota-usage-details.md）：quota-detail-* 前缀动作的唯一冷接线。
+/* 套餐额度消耗明细：quota-detail-* 前缀动作的唯一冷接线。
    - prefs：配置事务写 config.json（只合并传入的键）；
    - local：本机调用记录——这里直接起一次性只读 Python（zusage.py tool-usage），额度客户端受
      结构锁约束不得自带子进程 / 网络模块；请求体只挑白名单键、单个 JSON 位置参数（无 shell）、
@@ -4929,7 +4930,7 @@ const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "categor
    * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
 const QUOTA_DETAIL_LOCAL_MAX = 6;
 const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
-/* 统计详情中心（specs/usage-detail-query.md §1.2，Issue #574 P3）：usage-detail-<view> 前缀动作的冷接线
+/* 统计详情中心（usage-detail-query.md（git 历史） §1.2，Issue #574 P3）：usage-detail-<view> 前缀动作的冷接线
  * 常量——视图后缀（含 turns 历史轮次）精确白名单、scope/filters 内部键逐键校验、每窗并发上限 2。
  * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
  * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
@@ -5416,6 +5417,7 @@ async function handleAssetsOpenRequest(req, wc) {
   return deliverPluginRequest(wc, req.requestId, result);
 }
 /* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
+
  * 与 quota-detail-local 同构：单 JSON 位置参数（无 shell）、上限 4KB（按 UTF-8 字节）、每窗并发 USAGE_DETAIL_MAX=2
  * （超限终止最早一条并回 busy，__zuUdSuperseded 防二次回包）、20s kill timer + unref、stdout 上限 4MB、
  * stderr 只排空、信封必须 v===1 且 ok 为布尔否则 bad_output。
@@ -5535,7 +5537,7 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
   let inflight = usageDetailInflight.get(wc.id);
   if (!inflight) { inflight = new Map(); usageDetailInflight.set(wc.id, inflight); }
   while (inflight.size >= USAGE_DETAIL_MAX) {   // 到上限：终止最早的一条，同步清 20s kill 定时器并如实回 busy（不留永久加载）；busy 是可重试错误 → status:"error"（§7，与 quota 先例「全 unavailable」刻意不同）
-    /* v639 调度优先级（specs/stat-inspector-3.md §5）：显式详情/筛选/翻页 > 图表（趋势/排行）。
+    /* v639 调度优先级：显式详情/筛选/翻页 > 图表（趋势/排行）。
      * 受害者优先取在途的 chart 档（Inspector 3.0 起图表只在用户显式打开趋势/排行时查询，
      * 同窗在途若有 chart 档，新请求挤杀它而不动显式查询；全显式或全 chart 时维持最早优先），
      * 修复旧「最早任务终止」策略让后台图表抢占显式查询的竞争面。 */
@@ -5624,7 +5626,7 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
 async function setMobileRelayEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, {}, pythonArgv(), undefined, { mobile_relay: { enabled } });   // 与其余 updateConfig 调用点同走统一解析器（specs/managed-python-runtime.md §6）
+    await updateConfig(HERE, {}, pythonArgv(), undefined, { mobile_relay: { enabled } });   // 与其余 updateConfig 调用点同走统一解析器
     cfgCache = null;
     const saved = readCfgCached().mobile_relay;
     if (!saved || typeof saved !== "object" || Array.isArray(saved) || saved.enabled !== enabled) {
@@ -5668,7 +5670,7 @@ function handleAutoCompactConfig(req, wc) {
     respond({ ok: false, error: e.message });
   }
 }
-/* ---------- market settings (D07′，specs/market-settings-panel.md §2/§3)：行情配置的主进程桥 ----------
+/* ---------- market settings (D07′)：行情配置的主进程桥 ----------
  * 配置与状态落在运行目录 market-config.json / market-status.json（与 ext-open-request.json 同一 HERE），
  * 与行情扩展共一把锁 market-config.json.lock（§2.2：独占创建写 pid，异步重试等待，残留按 mtime 判）。
  * 深度校验归行情扩展；这里只做浅校验与「文件里的值叠在默认值上」的回显，不认识的键不回显也不删。 */
@@ -6095,7 +6097,7 @@ function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef
        --lang en：issue #607 渲染端 ⚙ 语言（localStorage zusage3.lang，主进程无真值）为英文时才传；
        缺省（含旧渲染端不带 lang 字段）与其余取值都不传，token_rate.py 侧缺省中文——本文件是冷文件，
        旧主进程会忽略 lang 字段，富文本行要到完全重启后才跟随语言。
-       v458（specs/subagent-turn-stats-line.md）：子代理窗格按页面轮号精确定位。prompt-submit
+       v458：子代理窗格按页面轮号精确定位。prompt-submit
        hook 只给用户提问记提问时刻，子会话带 --current 必然空输出；而按会话取「最新一轮」
        又会把别的轮的富文本挂到窗格里这一轮下面（该轮还在进行或库还没追上时，最新一轮
        是上一轮），进行中的轮还会取到半截统计。所以子代理 sid 且渲染端传来 turnRef
@@ -6487,7 +6489,7 @@ async function gitTick(fromRefresh, requestId, requestWc, requestPath) {
     }
   }
 }
-/* ---------- v420 fs watch 刷新链（对齐宿主原生 Git 胶囊 useGitAutoRefresh，specs/git-chip-host-sync.md）----------
+/* ---------- v420 fs watch 刷新链（对齐宿主原生 Git 胶囊 useGitAutoRefresh）----------
  * 监听面：工作区目录（非 Linux 递归；Linux 宿主明确禁递归防慢挂载阻塞）+ 仓库 .git 元数据目录
  * （git rev-parse --absolute-git-dir / --git-common-dir 每路径一次性解析，恒递归——linked worktree
  * 的元数据在主仓库 .git 下，切分支/提交也能被看见；相对 commonDir 按工作区 resolve，重复目录去重）。
@@ -6670,7 +6672,7 @@ async function pollPluginRequests() {
           handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，九视图子动作在 handleUsageDetailRequest 内逐个校验
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
-        } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线，specs/market-settings-panel.md §3）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
+        } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
           handleMarketSettingsRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
         } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
           handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
@@ -6969,7 +6971,7 @@ function disposePluginOnQuit() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
-  if (typeof zuMarketWatchStop === "function") zuMarketWatchStop();   // 行情设置目录监听随退出释放（specs/market-settings-panel.md §3）；切片测试只求值本函数，按沙箱惯例做存在性判断
+  if (typeof zuMarketWatchStop === "function") zuMarketWatchStop();   // 行情设置目录监听随退出释放；切片测试只求值本函数，按沙箱惯例做存在性判断
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
   clearTimeout(gitWatchTimer);   // v433：git watch 链与其它监听器同款归属清理（进程将退，防御性对称）
   for (const list of gitWatchers.values()) for (const w of list) { try { w.close(); } catch (e) { } }

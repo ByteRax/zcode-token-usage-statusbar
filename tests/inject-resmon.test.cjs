@@ -8,7 +8,7 @@ const realSysmon = require("../sysmon-client.cjs");
 const { sliceInject } = require("./helpers/overlay-extract.cjs");
 const nodeFs = require("node:fs");
 
-/* 资源中心主进程冷文件接线单测（specs/resource-performance-center.md §4.2/§7/§11）：
+/* 资源中心主进程冷文件接线单测：
  *  - V2 多窗需求合并（unionRc 并集覆盖「最后加入窗口」残留）与按窗协商下发（proto!==2 剥 v2）；
  *  - resmon-* pluginRequest 动作：入参逐字段校验（非法零副作用）、诊断日志（脱敏/轮转/预算与保留
  *    清理六条纪律）、报告落盘固定文件名、外部 lagfix 只读检测（未知项 null）、lagfix settings 只读迁移；
@@ -1217,7 +1217,7 @@ test("symlinked log root: the budget/retention sweep skips entirely", async () =
   assert.equal(fs.mutations.filter((m) => m[0] === "unlink").length, 0, "零删除");
 });
 
-/* ---------- 2026-11-30 主进程零同步 FS（specs/perf-patches.md §E）：resmon-lagfix-scan 的存在性核对与
+/* ---------- 2026-11-30 主进程零同步 FS：resmon-lagfix-scan 的存在性核对与
  * 登记文件读取走 fs.promises——渲染端每 30 秒随冲突检测拍请求一次，慢盘 / 杀软扫描下不得阻塞主进程
  * 事件循环。四信号（installed/pending/optout/asarMarked）取值与同步版逐项一致。 */
 test("resmon-lagfix-scan：全程零同步 fs 调用，检测结果与同步版逐字段一致", async () => {

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v486 项目菜单「在 Finder 中打开」（specs/project-open-folder-menu.md）：05 分片的菜单扫描、
+/* v486 项目菜单「在 Finder 中打开」：05 分片的菜单扫描、
  * 路径解析（files 项文本 / 行 fiber）、本地项目甄别（data-project-host）、注入幂等、
  * window.zcode.openInFileManager 直调与 dispose。纯渲染端，inject-main 零改动。 */
 

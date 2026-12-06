@@ -4,7 +4,7 @@ const path = require("path");
 
 const Q = require(path.join(__dirname, "..", "quota-client.cjs"));
 
-/* 额度分级与单源熔断（specs/quota-tier-circuit-breaker.md）：调度器行为级回归。
+/* 额度分级与单源熔断：调度器行为级回归。
  * 夹具与 quota-client.test.cjs 的 adapterClient 同款：注入 now / fetchImpl / readFile，不联网。 */
 const T0 = Date.parse("2026-11-29T10:00:00Z");
 const MIN = 60 * 1000;

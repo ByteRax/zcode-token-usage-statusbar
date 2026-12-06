@@ -1,5 +1,5 @@
 'use strict';
-/* 额度情绪运行时门面回归（specs/smart-pet-quota-notify.md §2；PC4 Beta P7/X14 出口改版）：
+/* 额度情绪运行时门面回归（smart-pet-quota-notify.md（git 历史） §2；PC4 Beta P7/X14 出口改版）：
  * 帧驱动（start/stop）、零新增定时器/轮询、睡眠禁自动泡/动画、多窗不重复、previewSet、
  * manualQuery（quota-refresh 复用 + 冷却解除一次）、切源丢弃、mascot 通道缺席不报错。
  * 出口契约（P7 后）：say 经 zuMascotPc4FactSay（mascot 最小事实气泡，V1 zuPetBhv.say 已删）、

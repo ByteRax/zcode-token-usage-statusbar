@@ -197,7 +197,7 @@ def client_running():
 
 
 def _win_asar_in_use(path):
-    """Windows 零写入共享占用探测（specs/hooks-startup-perf.md）：以 DELETE 权限与全共享
+    """Windows 零写入共享占用探测：以 DELETE 权限与全共享
     打开目标，仅在内核返回 ERROR_SHARING_VIOLATION (32) 时确认被运行中进程锁定
     （os.replace 必然失败）。打开成功立即关闭句柄返回 False；非 Windows、其它错误码或
     任何异常一律保守返回 False，交回原有 _replace_pending 路径。"""
@@ -1935,7 +1935,7 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
             # SHA-256（数百 MB 约数秒）再碰壁。CreateFileW(DELETE) 已物理确认占用，跳过注定
             # 失败的替换尝试；sidecar 有效性已由 _reusable_pending_install 核对，仍保活收尾
             # 监控。凡真正进入 os.replace 的路径（客户端退出后、未被占用、非 Windows）照旧
-            # 完整验包（specs/asar-single-transaction.md、specs/hooks-startup-perf.md）。
+            # 完整验包（asar-single-transaction.md（git 历史）、hooks-startup-perf.md（git 历史））。
             tool = RUNTIME / "patch_install.py"
             print(L("\n客户端运行中正占用 app.asar，复用已排定的待收尾包。监控会在完全退出 ZCode 后自动完成替换，",
                     "\napp.asar is held by the running ZCode; reusing the staged pending package. A monitor finishes the replacement once ZCode quits completely,"))

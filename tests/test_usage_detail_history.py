@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """usage-detail P4 视图（trend / percentiles）与费用派生键的隔离回归
-（specs/usage-detail-history.md，DEC-13）。全部合成内存库，绝不读真实库；
+（usage-detail-history.md（git 历史），DEC-13）。全部合成内存库，绝不读真实库；
 DST 用例经 TZ 环境变量 + time.tzset 注入 America/New_York。"""
 import json
 import os
@@ -754,7 +754,7 @@ class AdditiveKeysTests(HistoryBase):
         allowed_meta = {"turnId", "userMessageId", "projectKey", "perTurnAvgCostUsd",
                         "rangeTotal", "pricingCoverage", "candidateRows", "bucket",
                         "tzName", "compare", "clamped", "rateCoverage", "coversApplied",
-                        # A4 条件指标（specs/stat-inspector-3.md §6/§7）：仅 percentiles 视图
+                        # A4 条件指标：仅 percentiles 视图
                         "ratedSamples", "ttftSamples", "durationSamples",
                         "rateRequestCoverage", "ttftCoverage", "durationCoverage",
                         "intervalStats", "calendarStats"}

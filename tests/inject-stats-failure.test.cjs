@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
-/* 统计查询失败通告与额度隔离（specs/stats-query-failure-visibility.md，issue #547 加固）：
+/* 统计查询失败通告与额度隔离（stats-query-failure-visibility.md（git 历史），issue #547 加固）：
  * 整份装载 inject-main.cjs，常驻子进程用替身回帧。 */
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
 const FIXTURE = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
@@ -70,7 +70,7 @@ function harness() {
   return { timers, procs, wc, wc2, windows, app, quota, logs, pushes, pushesOf, injected, evalCode, runLastTimer };
 }
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
-/* 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳（specs/quota-independent-of-stats.md），
+/* 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳，
  * 这里只验统计失败通告。各用例以启动后的帧数为基线。 */
 async function booted(setup) {
   const h = harness();

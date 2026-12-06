@@ -2452,7 +2452,7 @@ function createPetLibrary(deps) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
   }
 
-  /* H 受信动画扩展（specs/smart-pet-animations.md；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
+  /* H 受信动画扩展（smart-pet-animations.md（git 历史）；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
    * 复用与 handleGetAsset 逐字节同款的回执 + chunk/chunk-end 协议送内置扩展图集。分片缺席（子集夹具）时
    * typeof 守卫跳过；14 分片自带 io 不全 → 置空的降级（RoutePre 恒 false，落回原 get-asset 流程）。 */
   if (typeof petAnimExtSetIo === "function") {
@@ -5037,7 +5037,7 @@ function pc4CreateCoordinator(deps) {
     },
   };
 }
-/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威，specs/smart-pet-quota-notify.md §4）。
+/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威）。
  * 自包含分片：零 require、零 06-service 内部引用；顶层只有 const/function 声明，module.exports
  * 仍只在 06 末尾——G 的扩展分发器经 petNotifyCreate(ctx) 装配，inject-main 只注入 deps
  * （windowActivity/Notification/runPython/zusagePy/dbFile/quotaView/focusTrustedWindow/lang/now，
@@ -5355,7 +5355,7 @@ function petNotifyCreate(ctx) {
       /* DB session_target.status 实际只有 active/paused/budget_limited/complete（CHECK 约束，
        * audit-host-signals 口径）：complete→verified 发 goal 庆祝；budget_limited→paused 只记录
        * 不通知（额度暂停不是任务失败，额度耗尽另有 exhausted 类别经 quotaView 发声）——旧
-       * 「verified/failed」过滤在 DB CHECK 下永不成立（specs/smart-pet-quota-notify.md §口径修正，
+       * 「verified/failed」过滤在 DB CHECK 下永不成立（smart-pet-quota-notify.md（git 历史） §口径修正，
        * P7/X11 不继承死分支）；其余（active/paused/未知值）一律只记录不通知。 */
       if (status === "complete") emit("goal", sid + ":goal:verified:" + ts);
     }
@@ -5527,7 +5527,7 @@ function petNotifyCreate(ctx) {
   };
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet 4.0 Beta · 天气服务（D4 specs/04-weather-environment.md，PC4 Beta 重建）
+ * ZCode Pet 4.0 Beta · 天气服务（D4 04-weather-environment（PC4 Beta 工作包文档，未入库），PC4 Beta 重建）
  *
  * 仅城市选择（旧 IP 定位、ipwho.is 端点、IP 同意字段与 IP 缓存全部删除）。只与两个白名单
  * 端点通信（HTTPS GET 固定路径+固定参数）：
@@ -6350,7 +6350,7 @@ const PC4_WEATHER_INTERNALS = {
  * 按 action 委托（P1 冻结接缝）。 */
 var pc4WeatherService = pc4CreateWeatherService({});
 /* ---------------------------------------------------------------------------
- * PC4 Beta · 聊天服务（specs/03-dialogue-topic-meme.md §5，CONTRACT_LOCK §5，X01/X07 重写）
+ * PC4 Beta · 聊天服务（03-dialogue-topic-meme（PC4 Beta 工作包文档，未入库） §5，CONTRACT_LOCK §5，X01/X07 重写）
  *
  * 只有显式用户发送才进本服务；任何自动行为（行为核心 / 梦话 / 碎碎念）都没有 chatComplete
  * 可达路径——V1 的 reserveAuto() 与 whisper.autoAI 配置读取已整体删除，本文件不再提供任何
@@ -6982,7 +6982,7 @@ function pc4CreateChatService(deps) {
     sync: function () { abortSends(undefined); },
   };
 }
-/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
+/* ZCode Pet v2 · 受信动画扩展分片。
  *
  * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、
  * `pet-lib-anim-list` 分发回执（extensions + caps）与 `pet-lib-get-asset` 扩展图集前置路由
@@ -7256,7 +7256,7 @@ function petAnimList() {
       actions: sc.ext.actionsList,
       actionFrames: framesMap,
       sleepSets: sc.ext.sleepSets,
-      /* animations 映射（specs/smart-pet-animations.md §8.2：events 九相位 / balance 六档 / sleep 两套 /
+      /* animations 映射（smart-pet-animations.md（git 历史） §8.2：events 九相位 / balance 六档 / sleep 两套 /
        * click·impact·whisper·weather 池）随列表下发——渲染端 resolve 据此把语义动作翻译成专属动作 id。
        * 不下发则 23 个专属动作只有睡姿段可达（语义 id 永远对不上 actions 表，集成期实证）。 */
       animations: sc.ext.animations,
@@ -7359,7 +7359,7 @@ function petAnimExtHandle(req) {
  * 未来扩展引入在途资源时在此释放，不改变调用契约。 */
 function petAnimExtDisposeAll() {
 }
-/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节（specs/smart-pet-animations.md §8）。
+/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节。
  * 由 scripts/build_pet_anim_ext.py 从 07-builtin-asset 内嵌图集程序化派生（同一角色、同锚点、
  * 原创逐像素道具）；授权：维护者本人的二创并确认衍生分发授权，见 THIRD_PARTY_NOTICES.md
  * 「智谱娘 · 小谱」节 2026-12-03 追加说明。产物提交入库，脚本只按需重跑（不做构建期重生成）。

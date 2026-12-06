@@ -74,7 +74,7 @@
     /* ---------- v135 重置卡徽标（.zu-ctxrst，工具行内额度组左侧） ----------
      * 数据：快照 quota.resets（独立 reset 链，账号族级，与额度 chip 开关无关）。
      * 内容：单族「重置 · N」，多族各账号张数 + 连接（重置 · 2+3）；两族未到期卡逐张相同即同一账号
-     * 的镜像族，只计一次、只展示一组（issue #658，specs/reset-card-mirror-families.md）；剩余 < 阈值
+     * 的镜像族，只计一次、只展示一组（issue #658）；剩余 < 阈值
      * （state.resetCdh 小时，默认 24）追加倒计时（取全局最早到期卡）。三档色按剩余时间：
      * >3h 绿 / 3h–30min 黄 / <30min 红+呼吸。挂载点随用户规格两次迁移：按钮内 → wrapper 内
      * 按钮右侧 → 工具行内、wrapper（额度 chip+上下文按钮组）左侧（2026-10-28 定稿）。
@@ -389,7 +389,7 @@
         if (chip.__zuOpen) chip.__zuOpen();
       });
     }
-    /* 精简速率 chip 的布局档位（specs/speed-chip-stable-slot.md）：三档是宽度上限，外宽随内容变、不超过当前档位（v469 起不再固定宽）；档位只由宿主
+    /* 精简速率 chip 的布局档位：三档是宽度上限，外宽随内容变、不超过当前档位（v469 起不再固定宽）；档位只由宿主
      * 工具行的真实空间决定，与本 chip 自身宽度无关——空位 = 前导区可用宽度（宿主 flex:1 的
      * [data-composer-leading-actions]）− 同区其它内容（宿主按钮 + 本插件其它 chip）。宿主放不下时会逐级压缩
      * 它自己的按钮（useComposerToolbarFit），所以本 chip 先让位：放不下就在同一次判定里降到装得下的那一档
@@ -490,7 +490,7 @@
       else misplaced = (afterNode ? afterNode.nextElementSibling !== chip : host.lastElementChild !== chip);   // 锚位语义同 git 兜回（下一元素已是自己=就位，不得自插）
       if (misplaced) host.insertBefore(chip, insBefore ? insBefore : (afterNode ? afterNode.nextElementSibling : null));
       /* v298（用户拍板）：chip=最后一轮真实速度（去「均」前缀与会话均）。格面走展示模型
-       * （标签+数值+单位，specs/speed-chip-stable-slot.md）：实时态的数值与档位色取同一展示快照；
+       * （标签+数值+单位）：实时态的数值与档位色取同一展示快照；
        * 回退态档位色按面上数字（最后一轮）分档——v.band 是会话均的档，只供 tooltip 左卡。
        * v476（用户裁定）：有会话均而没有最近一段速度时不再留空（chip 无图标，留空即空壳）——面=「均 X t/s」，
        * 标签「均」与最后一轮真实速度区分，档位色按会话均；有最近一段速度时仍是 v298 的面。 */
@@ -550,7 +550,7 @@
      * 是账号共享额度池本身（额度口径金额，请求按各模型月度额度折算计入同一池），窗口的
      * total、used、percent 一律原样展示。官方各模型「月度额度」只是整月单用该模型时的标价
      * 用量覆盖，不是独立池；按它放大总额会把官方已用比例改坏（issue #453：月窗已用 40.33%
-     * 曾被显示成 24.2%）。规格 specs/opencode-model-allowance.md。 */
+     * 曾被显示成 24.2%）。规格 opencode-model-allowance.md（git 历史）。 */
     /* chip 分段：每个窗口一段（5时/7天/月；2026-11-17 用户规格：5小时→5时、本月→月，
      * 全档统一短标签，tooltip 保留「5小时窗口/本月窗口」全称），各自按已用 % 上档位色；余额类型一段（阶段 3 数据源接入即用） */
     function quotaSegs(q) {
@@ -565,7 +565,7 @@
       return out;
     }
 
-    /* ---------- v382 套餐额度 chip 工具栏四级响应式（specs/quota-chip-responsive.md）----------
+    /* ---------- v382 套餐额度 chip 工具栏四级响应式----------
      * 以下纯函数只读数据、不触 DOM，供 VM 单测；模块级 seam 暴露给测试夹具。
      * 显示形态（L0 完整 / L1 紧凑 / L2 摘要 / L3 最小）不是固定屏幕宽度，由真实工具栏
      * 可用宽度选。档位色、quotaRemain 口径、Tooltip 数据一律沿用旧链，不在本层重算。 */
@@ -1212,7 +1212,7 @@
     var enhanceSid = "";         // v344.3：发起时的会话身份（instSid/pickedSid）——回填前校验，防止结果写进切走后的新会话
     var enhanceCurSid = function () { return instSid || pickedSid || ""; };
     var enhanceScopeKey = "", enhanceOriginalState = "";
-    /* v521 会话上下文（specs/prompt-enhance.md「会话上下文」，issue #553）：能力视图 ready 且开启时，
+    /* v521 会话上下文（prompt-enhance.md（git 历史）「会话上下文」，issue #553）：能力视图 ready 且开启时，
      * 点击先异步查目标（授权/容量），必要时弹授权确认，再同步采集近期会话并立即发送（中间零 await）。
      * enhanceStep 是 enhancing 的子态（collecting|consent|sending）；enhanceNoteText 是结算后的中性提示
      * （4s 自愈，星形图标，aria-label 跟随）；enhanceCtxGen 是上下文流程代际——取消/新点击/代际变化
@@ -1343,7 +1343,7 @@
       }
       enhanceSetPhase(enhancePhase);
     }
-    /* v499 含引用草稿的安全增强（specs/prompt-enhance.md「含引用草稿」条）。宿主 setText 即 replaceEditorText：
+    /* v499 含引用草稿的安全增强（prompt-enhance.md（git 历史）「含引用草稿」条）。宿主 setText 即 replaceEditorText：
      * 清空根节点后按 \n\n 重建纯 TextNode、不解析引用语法（4.0.0 安装包与 3.18.2 源码镜像核对），整体文本回填会把
      * prompt-mention chip 降级成普通文字——此前含引用一律拒绝。现改走占位符通道：快照里的引用节点按文档序换成
      * 占位符 ⟦n:显示文字⟧ 发给模型（路径、URI、插件身份、data 不外发），回包校验通过后用原序列化对象逐字节回填，
@@ -1433,7 +1433,7 @@
       plan.state.root.children = lines;   // 快照是本请求 JSON.parse 所得、独有，就地改写（不用 for…in 拷贝：会丢 __proto__ 同名自有键）
       return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { var n = parseInt(id, 10); if (mdUsed[n]) return plan.labels[n - 1]; mdUsed[n] = true; return String(plan.mentions[n - 1].markdown); }) };
     }
-    /* ---------- v521 会话上下文：能力判定、文案与目标查询（specs/prompt-enhance.md「会话上下文」） ---------- */
+    /* ---------- v521 会话上下文：能力判定、文案与目标查询（prompt-enhance.md（git 历史）「会话上下文」） ---------- */
     function enhanceCtxView() { var u = state.pluginUpdate; return u && u.enhanceContext; }
     function enhanceCtxReady() {   // 桥缺失不算「不支持」：zuEcBridgePresent 为 false 按点击时 unavailable 处理（合同 §6）
       var ctx = enhanceCtxView();
@@ -2437,7 +2437,7 @@
       if (!state.show.git) return null;
       var scope = readPaneScope(wantedEl, pickedSid, pid);
       if (!scope || scope.identity || !scope.workspacePath) return null;
-      var wt = worktreeFor(scope.sid);   // specs/worktree-branch.md：受管 worktree 会话按 cwd 查询/显示（workspacePath 是项目主目录）
+      var wt = worktreeFor(scope.sid);   // worktree-branch.md（git 历史）：受管 worktree 会话按 cwd 查询/显示（workspacePath 是项目主目录）
       var gp = wt ? wt.cwd : scope.workspacePath;
       var v = gitViewFor(gp);
       return v ? { path: gp, st: v.st, stale: v.stale, wt: wt } : null;
@@ -2457,7 +2457,7 @@
         if (stale) parts.push('<span class="zu-git-warn">' + L("过期", "stale") + "</span>");   // 过期用文字提示，不降透明度
         return ZU_GIT_MULTI_ICON + parts.join('<span class="zu-git-sep">·</span>');
       }
-      var name = gitBranchToken(st, view);   // v409：worktree 游离检出显 worktree（v410 改小写；specs/worktree-branch.md）
+      var name = gitBranchToken(st, view);   // v409：worktree 游离检出显 worktree（v410 改小写；worktree-branch.md（git 历史））
       var shown = name.length > 18 ? name.slice(0, 16) + "…" : name;   // 全名进 tooltip
       var h = ZU_GIT_ICON + '<span class="zu-git-name">' + gitEsc(shown) + "</span>";
       var ab = (st.ahead > 0 ? "↑" + gitNum(st.ahead) : "") + (st.behind > 0 ? (st.ahead > 0 ? " " : "") + "↓" + gitNum(st.behind) : "");
@@ -2493,7 +2493,7 @@
       if (stale) s += L("，数据已过期", ", data stale");
       return s;
     }
-    /* ---------- v383 Git chip 工具栏四级响应式（specs/git-chip-responsive.md）----------
+    /* ---------- v383 Git chip 工具栏四级响应式----------
      * 候选/测量/选级只读数据与几何，不重查 Git、不动 Tooltip；L0/L1 复用 gitChipHtml 同串
      * （L1 靠既有 zu-compact CSS 收起分支名与 ↑↓）。绝不拼接 ins/del 之类假汇总数字；
      * 风险（冲突/操作中/过期）在摘要以下以短标与状态点保留，aria 恒全量。 */
@@ -2636,7 +2636,7 @@
       return null;
     }
     function onGitEnter() { showGitTip(this); }
-    /* v420：点击优先唤起宿主原生 Git 胶囊弹层（specs/git-chip-host-sync.md §2）。胶囊只在同 pane
+    /* v420：点击优先唤起宿主原生 Git 胶囊弹层。胶囊只在同 pane
      * 的 composer 里找：wantedEl 可能是编辑器等 pane 内节点（真实宿主实测 wantedEl.querySelector
      * 查不到 composer 状态区），沿 readPaneScope 同款上溯到 data-session-id 的 pane 根、校验 sid
      * 后再查——干净仓库宿主不渲染胶囊、旧宿主无该结构、胶囊不可见时一律回退原有立即刷新链；
@@ -2668,7 +2668,7 @@
         scheduleCapsuleReanchor();   // v422：等 Radix 挂载后把弹层迁到 chip 正上方
       } catch (e) { }
     }
-    /* v422 弹层定位迁移（specs/git-chip-host-sync.md §2）：Radix 把弹层锚在原生胶囊、位置写
+    /* v422 弹层定位迁移：Radix 把弹层锚在原生胶囊、位置写
      * wrapper 内联 transform（强改会被其定位引擎覆盖回）；改用独立 translate 属性——与
      * transform 叠乘、Radix 从不写它、无拉锯——水平居中于 chip、底缘距 chip 顶 8px、视口
      * 钳边 8px。Radix 挂载是异步 React 渲染，0 起步五档重试；令牌去重防连点竞争；胶囊
@@ -2713,7 +2713,7 @@
       if (capsule) { openNativeGitCapsule(capsule); return; }
       if (gitRefreshRequestId) return;
       var scope = readPaneScope(wantedEl, pickedSid, pid);
-      var wt = scope ? worktreeFor(scope.sid) : null;   // specs/worktree-branch.md：刷新请求同样按覆写路径
+      var wt = scope ? worktreeFor(scope.sid) : null;   // worktree-branch.md（git 历史）：刷新请求同样按覆写路径
       var targetPath = scope ? (wt ? wt.cwd : scope.workspacePath) : "";
       if (!targetPath) return;
       this.classList.add("zu-gbusy");
@@ -3251,7 +3251,7 @@
       if (cw > 0) return L("自动压缩 ~" + Math.round(v / cw * 100) + "%（" + fmt(v) + " token）", "Auto-compact at ~" + Math.round(v / cw * 100) + "% (" + fmt(v) + " tokens)");
       return L("自动压缩阈值 " + fmt(v) + " token", "Auto-compact threshold " + fmt(v) + " tokens");
     }
-    /* v487 上下文容量弹层分项构成增强（specs/context-breakdown-enhance.md）：
+    /* v487 上下文容量弹层分项构成增强：
      * 从就近上下文触发器 aria-label 读已用总量 used，按每项百分比折算估算 Token 数
      * （fmt(round(used*pct/100)) + " · "）插在百分比节点前；给各分项行打 data-zusage-bkd
      * 并在 body 容器委托 mouseover/mouseout 弹出大白话说明气泡。开关关闭即还原。 */
@@ -3506,7 +3506,7 @@
         showCtxBkdTip(ctxBkdTipFor);
       }
     }
-    /* ---------- 套餐额度消耗明细（specs/quota-usage-details.md）：实例 → 弹框的桥接对象 ----------
+    /* ---------- 套餐额度消耗明细：实例 → 弹框的桥接对象 ----------
      * 惰性建一次（入口对账与设置共用）。身份闸与逐问富文本同源（zuRichIdentity）：只认已验证的本地
      * scope，远端 / 带工作区身份 / 侧聊无 scope / 移动端一律不挂入口、不出本机明细。 */
     var zuQdIoObj = null;

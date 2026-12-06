@@ -1,5 +1,5 @@
 'use strict';
-/* Phase 3 全量 Token 包装的规则锁（specs/ui-design-system.md §9 Phase 3）。
+/* Phase 3 全量 Token 包装的规则锁。
  * 桌面分片里的宿主颜色引用一律经语义 Token 取值：`var(--zu-ui-c-<T>,var(--color-<host>,…原回退…))`——
  * 宿主变量存在时取值与迁移前逐字节相同，Token 层只提供「换语义不翻全仓」的改写位。
  * 本文件锁包装的形态与完整性（host 一致、无双重包装、回退位内不包装、可映射候选清零、内层写法集合），

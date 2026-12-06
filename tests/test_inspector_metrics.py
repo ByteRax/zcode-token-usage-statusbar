@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Usage Inspector 3.0 A3 数据面指标扩展（specs/stat-inspector-3.md §6）。
+"""Usage Inspector 3.0 A3 数据面指标扩展。
 
 覆盖四项交付的隔离回归（合成内存库，绝不读真实用量库）：
 - A：overview 扩展键（cacheHit/reasoningShare/avgTokens·Input·OutputPerRequest/

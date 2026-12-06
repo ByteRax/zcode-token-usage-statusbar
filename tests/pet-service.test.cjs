@@ -687,7 +687,7 @@ test("broadcast fallback and default fan-out: push-only pushes the initiating wi
   } finally { lib.disposeAll(); fs.rmSync(tmp1, { recursive: true, force: true }); }
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "pet-bcast-"));
   const lib2 = pet.createPetLibraryDefault({
-    // builtinSeed:false 关闭种子：本测试只关心广播扇出序列（种子行为有专测，specs/pet-library.md「内置素材包」）
+    // builtinSeed:false 关闭种子：本测试只关心广播扇出序列（种子行为有专测「内置素材包」）
     root: tmp2, builtinSeed: false, electron: { webContents: { getAllWebContents: () => [wcA, wcB] } }, push, deliver,
   });
   try {

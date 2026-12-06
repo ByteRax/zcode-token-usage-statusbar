@@ -63,7 +63,7 @@ test('tooltip surfaces (exc card/rateTip inline fallback and stat/project/sub/sp
 
 test('speed number/unit spacing: gap:5px mechanism + zero-space faces (v326 → 稳定占位三 item)', () => {
   // v326 定稿：数字与 t/s 间距唯一机制 = gap（.zu-live inline-flex+gap:5px+baseline）。速度格稳定
-  // 占位后（specs/speed-chip-stable-slot.md）包装层在速度格内改 flex 容器，间距仍只由 gap 提供：
+  // 占位后包装层在速度格内改 flex 容器，间距仍只由 gap 提供：
   // 数值与单位是相邻两个 item、无空格字符。word-spacing 全链移除（对无空格结构无视觉效果），不得回加。
   const liveAt = source.indexOf('.zu-live{');
   assert.ok(liveAt >= 0, '.zu-live missing');

@@ -1,5 +1,5 @@
 'use strict';
-/* 资源中心共享 store（specs/resource-center-interfaces.md §B.4）：V2 帧校验入库、代际序号、
+/* 资源中心共享 store：V2 帧校验入库、代际序号、
  * 视图模型（文案 / 派生态 / 颜色 / 严重度）、系统存储按窗裁剪、历史 ring、本地发布、事件时间线、
  * 监听通知与销毁的 VM 行为锁。注册表的行为锁在 tests/overlay-resmon-registry.test.cjs（不重复）。 */
 const test = require('node:test');
@@ -340,7 +340,7 @@ test('监听通知：入库 / 本地发布分别通知；抛异常的监听者�
   assert.equal(b.length, 2, '监听者已清空');
 });
 
-/* ---------- v500 帧门（specs/resource-performance-center.md §4.4，review/05 M-1 / M-2） ---------- */
+/* ---------- v500 帧门（resource-performance-center.md（git 历史） §4.4，review/05 M-1 / M-2） ---------- */
 test('帧门：gen / seq 缺失或非有限数按坏帧丢弃，不污染已入库数据', () => {
   const { api, ctx } = load();
   ctx.state.sysmonCfg = allOn(api);

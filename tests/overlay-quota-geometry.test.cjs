@@ -5,7 +5,7 @@ const { withLiveWindowLock } = require('./helpers/live-window-lock.cjs');
 
 /* v382 真实 ZCode CDP 几何验收：证明响应式测量目标（额度 chip 所在的宿主 trailing 行）
  * 的真实 geometry 前提成立——overflow:hidden + clientWidth 随窗口宽度变化 + chip 贴按钮左侧。
- * 这是 VM 测试无法覆盖的宿主 DOM 事实（specs/quota-chip-responsive.md §验收）。
+ * 这是 VM 测试无法覆盖的宿主 DOM 事实。
  * 需要本机 ZCode 运行且 9229 调试端口在听；否则 skip（隔离单测仍覆盖纯函数/算术）。 */
 function cdpTargets() {
   try { return JSON.parse(execFileSync('curl', ['-s', '--max-time', '3', 'http://127.0.0.1:9229/json/list'], { encoding: 'utf8' })); }

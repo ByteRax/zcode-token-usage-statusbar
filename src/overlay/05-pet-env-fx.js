@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 4.0 Beta · 环境 Canvas 渲染器（D4 specs/04-weather-environment.md「环境渲染器」）
+ * ZCode Pet 4.0 Beta · 环境 Canvas 渲染器（D4 04-weather-environment（PC4 Beta 工作包文档，未入库）「环境渲染器」）
  * 进程级分片，顶层零副作用（只 var/function 声明）；由持有方（05-pet-env-ui / mascot 接线）
  * 创建并驱动：pc4CreateEnvFx(opts) → {mount, update, dispose, status}。
  *

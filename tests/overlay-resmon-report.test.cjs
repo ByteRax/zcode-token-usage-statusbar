@@ -1,5 +1,5 @@
 'use strict';
-/* 05-resmon-report 分片行为锁（specs/resource-center-interfaces.md §B.7）：
+/* 05-resmon-report 分片行为锁：
  * 报告段落齐全与「未采集」降级、不可用指标不写假 0、事件只陈述时间相关、脱敏（路径/URL/密钥），
  * A/B 模板「待测」标注与空表、lagfix 迁移逐字段映射（退役 / 未知 / 类型非法 / 补丁一律关）、
  * apply 只写白名单且永不写 lagfix.settings.v1、外部信号检测与 fail-closed、冲突视图文案、日志行脱敏。 */
@@ -114,7 +114,7 @@ function fullWorld(over) {
       { k: 'older', t: BASE - 5000, mt: 181000, w: 'win123', v: { ms: 1262, ok: true, rowsBefore: 3120, rowsAfter: 3180 }, q: 'measured', ctx: { trigger: 'scroll', mode: 'wrapped' } },
       { k: 'older', t: BASE - 9000, mt: 177000, w: 'win123', v: { prepend: 1, px: 240 }, q: 'estimated' },
     ],
-    /* 形状照抄 05-perf-observe.js zuPerfSnapshot() 的真实输出（specs/resource-center-interfaces.md §B.7）：
+    /* 形状照抄 05-perf-observe.js zuPerfSnapshot() 的真实输出：
      * dom 是对象、laf 上下文计数在 ctxCounts、补页在 older.events、1/0 三态数字、longTask/laf 带 sinceStart 累计。 */
     perf: {
       frame: { p50: 16, p95: 18, mean: 17.5, max: 72, n: 1800, allTimeMax: 337, paused: 0 },

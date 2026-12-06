@@ -613,6 +613,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
+        self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
         """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
@@ -660,6 +661,36 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue(all("<临时目录>" in line for line in userscript), userscript)
         self.assertTrue(any(line.startswith("node --check <临时目录>") for line in lines), lines)
         self.assertNotIn(str(self._tmp.name), out.getvalue(), "--list 不建临时目录")
+
+    def test_live_suites_are_dropped_while_the_debug_port_is_listening(self):
+        # 真机几何套件发现 9229 在听就会接管正在运行的 ZCode 窗口：缺省摘掉、点名说明；--allow-live 才照跑
+        self.live.return_value = True
+        green = {"node-test": (0, TAP.replace("not ok", "ok").replace("# fail 4", "# fail 0")),
+                 "python-test": (0, "Ran 3 tests in 0.001s\n\nOK (skipped=1)\n")}
+        code, out, calls, started, _ = self._run([], test_outputs=green)
+        self.assertEqual(code, 0, out)
+        self.assertIn("已从本次检查摘掉 2 个真机几何套件", out)
+        self.assertIn("--allow-live", out)
+        node_cmd = next(cmd for cmd in calls if "--test" in cmd)
+        self.assertEqual(set(check_all.LIVE_SUITES) & set(node_cmd), set(), node_cmd[-6:])
+        self.assertGreater(len(node_cmd), 10, "摘掉两个套件后其余测试照跑")
+        code, out, calls, started, _ = self._run(["--allow-live"], test_outputs=green)
+        self.assertEqual(code, 0, out)
+        node_cmd = next(cmd for cmd in calls if "--test" in cmd)
+        self.assertTrue(set(check_all.LIVE_SUITES) <= set(node_cmd), node_cmd[-6:])
+        self.assertNotIn("已从本次检查摘掉", out)
+
+    def test_live_suites_stay_in_when_nothing_listens_or_nothing_is_selected(self):
+        self.assertFalse(check_all.live_window_listening(("127.0.0.1", 1)))   # 保留端口 1：本机不该有服务在听
+        self.assertEqual(check_all.without_live_suites(None, False), (None, ()))
+        files = check_all.relative_test_paths(check_all.node_test_files())
+        self.assertTrue(set(check_all.LIVE_SUITES) <= set(files), "两个真机套件应当在发现集合里")
+        with mock.patch.object(check_all, "live_window_listening", return_value=True):
+            kept, dropped = check_all.without_live_suites(files, False)
+            self.assertEqual(dropped, check_all.LIVE_SUITES)
+            self.assertEqual(kept, [name for name in files if name not in check_all.LIVE_SUITES])
+            self.assertEqual(check_all.without_live_suites(files, True), (files, ()))
+            self.assertEqual(check_all.without_live_suites(["tests/a.test.cjs"], False), (["tests/a.test.cjs"], ()))
 
     def test_quick_list_only_lists_precheck_commands(self):
         out = io.StringIO()
@@ -768,6 +799,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
                          ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
 
+
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
         # sync_plugin 的真实输出（构建校验失败 / 缺构建脚本两种标记）
@@ -828,7 +860,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue((Path(self._tmp.name) / "python-test.log").is_file())
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
-        # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab）通过后，下一条油猴脚本构建失败
+        # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab / 源码约定）通过后，下一条油猴脚本构建失败
         prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)

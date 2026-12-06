@@ -1,4 +1,4 @@
-/* RaxBox Foundation Phase II S05：事件归约器核心（specs/raxbox-foundation.md §3.4）。
+/* RaxBox Foundation Phase II S05：事件归约器核心。
  * 纯逻辑层：envelope 校验 fail-closed、epoch 生命周期、同事件去重、终态粘滞、gap 标记、
  * 有界状态与退订清理。无 DOM/store/定时器依赖（VM 直测）；速率窗口口径与 turn-stats
  * tracker 同款（≥200ms 跨度、末样本 ≤2s 新），但状态只来自本归约器消费的事件流。

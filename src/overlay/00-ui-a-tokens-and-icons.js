@@ -4,7 +4,7 @@
  * 加载位置：文件名字典序排在 00-boot-state-i18n.js 之后、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部。
  * 顶层零副作用：本分片顶层只有 var 与 function 声明，不读 document 与 window、不起任何定时器、不注册监听；
  * Token 样式表的注入由既有启动链显式调用 zuUiEnsureStyle 完成（12 分片 spawnInstance 末尾，每实例调用一次、函数幂等），
- * 旧代清理由 00 分片启动自清语句按 .zu-ui-style 类移除（specs/ui-design-system.md §3）。ZU_UI_ROOTS 与 06 分片的
+ * 旧代清理由 00 分片启动自清语句按 .zu-ui-style 类移除。ZU_UI_ROOTS 与 06 分片的
  * no-drag 联合规则、00 分片的启动自清选择器三处同步维护。
  * 图标为 24×24 viewBox 线性片段：currentColor、线宽 1.7；缺失名回退 dot；不注入任意 SVG。 */
 var ZU_TOKENS = {
@@ -100,7 +100,7 @@ var ZU_TOKENS = {
     "dur-slow": "240ms",
     "ease": "cubic-bezier(.2,0,0,1)"
   },
-  /* 层级族：七级语义现值（specs/ui-design-system.md §4），只命名不调值。 */
+  /* 层级族：七级语义现值，只命名不调值。 */
   z: {
     "z-base": "1",
     "z-sticky": "20",
@@ -219,7 +219,7 @@ var ZU_ICONS = {
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   detail: '<circle cx="11" cy="11" r="7"/><path d="M8.5 9.5h5M8.5 12.5h3.5"/><path d="m16.5 16.5 4 4"/>',
-  /* v554：宠物库界面用（specs/pet-library.md）——本仓库自绘的线性图标，不取自任何第三方图标数据 */
+  /* v554：宠物库界面用——本仓库自绘的线性图标，不取自任何第三方图标数据 */
   plus: '<path d="M12 5v14M5 12h14"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',

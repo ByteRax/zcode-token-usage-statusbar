@@ -2,7 +2,7 @@
 """会话资源中心的匿名合成夹具（零第三方依赖，兼容 Python 3.8+）。
 
 镜像宿主 CLI 用量库的 session / message / part / session_purge 四张表与它们的触发器，以及 artifact 目录布局
-（specs/session-assets-host-facts.md §7）：用户附件的 artifact 是 `<会话目录>/<toolCallId>-tool-result-<uuid>.txt`
+：用户附件的 artifact 是 `<会话目录>/<toolCallId>-tool-result-<uuid>.txt`
 的 data-URL 文本容器，粘贴图片的 toolCallId 是 `prompt-*`，文件选择上传是 `attachment-<n>`。
 
 全部内容为合成数据：id 由固定命名空间的 uuid5 派生（同一次 build 内确定、跨进程可复现）、路径只落在夹具根目录或
@@ -246,7 +246,7 @@ def data_url(mime, payload):
 
 
 def sanitize_path_segment(value):
-    """宿主 artifact 目录的段清洗规则（specs/session-assets-host-facts.md §7）：与 JS 的
+    """宿主 artifact 目录的段清洗规则：与 JS 的
     `value.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "unknown"` 逐 UTF-16 码元等值——
     正则与 `slice` 都按码元计，增补平面字符占两个码元、各替换一次。"""
     encoded = value.encode("utf-16-be", "surrogatepass")

@@ -1234,7 +1234,7 @@ test('对比度：次级文字用 tooltip-tag-foreground（宿主实值深 #adad
   assert.ok(css.includes('var(--zu-ui-c-danger,var(--color-destructive,#ef4444))'), 'errline 独立 danger 规则');
 });
 
-/* ---------- P4 趋势（specs/usage-detail-history.md §1） ---------- */
+/* ---------- P4 趋势 ---------- */
 test('P4 趋势：turn 无入口；today 按需发一次查询（sort=time_desc、无 cursor）；桶行/细条/昨日对比/missing 不画 0；重访缓存零查询', async () => {
   const { ctx, doc, body } = load();
   openDlg(ctx, doc, { kind: 'turn', scope: { sessionId: 'sess_t' } });
@@ -1298,7 +1298,7 @@ test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- P4 百分位（specs/usage-detail-history.md §2，规格裁决②按需触发） ---------- */
+/* ---------- P4 百分位 ---------- */
 test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样本不足」、unavailable 显原因与候选行、再次点击发新查询', async () => {
   const { ctx, doc, body, req } = load({}, { realCore: true });
   openDlg(ctx, doc, { kind: 'today' });

@@ -1,5 +1,5 @@
 'use strict';
-/* 额度情绪适配纯函数回归（specs/smart-pet-quota-notify.md §1，工作包 04-SERVICES §1，G05/R12）：
+/* 额度情绪适配纯函数回归（smart-pet-quota-notify.md（git 历史） §1，工作包 04-SERVICES §1，G05/R12）：
  * 六档边界、remaining 方向、余额/unknown 形态、事件基线（首次不误报/跨档/磁滞/冷却/耗尽突破/
  * 重置换源/并发窗口）。VM 直载分片，零 DOM、零定时器。 */
 const test = require('node:test');

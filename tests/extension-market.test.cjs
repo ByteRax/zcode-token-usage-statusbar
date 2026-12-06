@@ -31,7 +31,7 @@ const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugi
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
 
-/* 配置锁契约（specs/market-settings-panel.md §2.2）：扩展侧实现与主进程桥由同一组用例描述。 */
+/* 配置锁契约：扩展侧实现与主进程桥由同一组用例描述。 */
 const lockRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-lock-"));
 after(() => { try { fs.rmSync(lockRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
 registerLockContract({ name: "行情扩展", withLock: withMarketConfigLock, tmp: () => fs.mkdtempSync(path.join(lockRoot, "d-")) });
@@ -431,7 +431,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     } finally {
       hOff.cleanup();
     }
-    // 合法 settings 分节：凭据只出 hasKey（specs/market-ui.md §8 的 data 形状）
+    // 合法 settings 分节：凭据只出 hasKey
     const settings = await run({ section: "settings" });
     assert.equal(settings.data.credential.hasKey, true);
     assert.equal(settings.module.enabled, true, "投影携带 module 全局字段");
@@ -1676,7 +1676,7 @@ test("[MC-EXT-34] D19/E03 消费侧：applyConfig 补丁下发 market_watchlist 
   }
 });
 
-/* ---------- V3.1 A5：ADR D25 自选 revision（乐观并发控制，specs/market-settings-panel.md §2.2） ---------- */
+/* ---------- V3.1 A5：ADR D25 自选 revision（乐观并发控制） ---------- */
 
 test("[MC-EXT-35] D25 自选 revision：归一化缺省 0、容忍缺失/非法；每次自选变更在锁内 +1 落盘", async () => {
   const norm = normalizeMarketConfig({ market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } });
@@ -2238,7 +2238,7 @@ test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名占�
   }
 });
 
-/* ---------- V3.1 A5：D28 / P1-08 E 层需求供给（specs/market-engine.md §2.5）：可排程能力子集、有界租约与续约、chip 合并 ---------- */
+/* ---------- V3.1 A5：D28 / P1-08 E 层需求供给：可排程能力子集、有界租约与续约、chip 合并 ---------- */
 
 function mountWithLease(h, fake, leaseMs, renewMs) {
   return createMarketMount(h.ctx, {

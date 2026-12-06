@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""scripts/check_ui_consistency.py 的静态棘轮反绕过回归（specs/ui-design-system.md §7、§8）。
+"""scripts/check_ui_consistency.py 的静态棘轮反绕过回归。
 
 覆盖：基线生成与通过、新违规定位、跨文件抵消、路径重命名迁移不带来额度、移端不豁免、
 注释不计数、var 回退豁免、ZU_TOKENS 区间豁免、extension 的 root-selector 豁免、

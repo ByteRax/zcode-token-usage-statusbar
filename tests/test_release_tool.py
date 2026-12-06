@@ -144,7 +144,7 @@ class ReleaseToolTests(unittest.TestCase):
         script = (ROOT / "release_tool.py").read_bytes()
         (troot / "release_tool.py").write_bytes(script)
         (troot / "sync_plugin.py").write_text("# fixture\n")
-        # 油猴脚本不入库、publish 时现建（specs/mobile-userscript-build.md）：夹具带真实构建脚本与 mobile
+        # 油猴脚本不入库、publish 时现建：夹具带真实构建脚本与 mobile
         # 分片，桌面分片用一份最小夹具，免得每个用例都拼接并转义 1.1MB 的 overlay。
         for name in ("build_overlay.py", "build_mobile_userscript.py"):
             (troot / "scripts").mkdir(exist_ok=True)
@@ -863,7 +863,7 @@ print("bounded unclosed notes completed")
         self.assertIn("/contents/marketplace.json", calls[-1][1])
         self.assertFalse(any("--clobber" in c or "--force" in c for c in calls))
 
-    # ---- 油猴脚本随 Release 分发（specs/mobile-userscript-build.md）：publish 现建、四份资产、缺一不转正 ----
+    # ---- 油猴脚本随 Release 分发：publish 现建、四份资产、缺一不转正 ----
 
     def userscript_header(self, text):
         header = text.partition("// ==/UserScript==")[0]
@@ -1342,7 +1342,7 @@ print("bounded unclosed notes completed")
         self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
         self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
 
-    # ---- GitCode Release 镜像的接口鉴权（specs/gitcode-mirror-auth.md）----
+    # ---- GitCode Release 镜像的接口鉴权----
 
     def test_gitcode_mirror_lookup_carries_token_when_anonymous_pool_is_limited(self):
         # The release lookups used to go out anonymously and drew on GitCode's shared
@@ -1399,7 +1399,7 @@ print("bounded unclosed notes completed")
             self.run_gitcode_publish(fail=fail)
         self.assertNotIn(sentinel, str(caught.exception))
 
-    # ---- 渠道分支精简与重建对账（specs/release-channel-slim.md）----
+    # ---- 渠道分支精简与重建对账----
 
     def published(self):
         out = self.base / "out"

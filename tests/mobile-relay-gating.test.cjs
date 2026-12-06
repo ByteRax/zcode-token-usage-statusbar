@@ -159,7 +159,7 @@ test("gen 幂等：旧 gen 的配置帧不覆盖新配置", async (t) => {
   assert.equal(relay.status().clientCfgGen, 5, "旧 gen 忽略");
 });
 
-/* F-01 规则 29（specs/perf-lag-reduction.md）：mobile_relay.enabled 不是显式 true（缺省关）时
+/* F-01 规则 29：mobile_relay.enabled 不是显式 true（缺省关）时
  * mobile-relay.cjs 不注册任何定时器/心跳、不派生常驻 Python；启用边沿才登记四个节拍，关闭即全部
  * 注销。关闭态仍同步装一次上行安全拦截（zuUp 帧被拦截并吞掉，属安全门，不属节拍）。 */
 test("门控：关闭态零定时器零派生；启用边沿登记节拍、关闭即全部注销", async (t) => {

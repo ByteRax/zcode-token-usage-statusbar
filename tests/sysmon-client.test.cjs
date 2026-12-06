@@ -634,7 +634,7 @@ test("apfsContainerOf/markDarwinContainer：同 diskN 前缀标共享、容量�
   assert.ok(!("container" in f[0]));
 });
 
-/* ---------- F-01 规则 29（specs/perf-lag-reduction.md）：隐藏档、swap 缓存、隔拍 ---------- */
+/* ---------- F-01 规则 29：隐藏档、swap 缓存、隔拍 ---------- */
 const settleMicrotasks = () => new Promise((r) => setImmediate(r));
 const memStub = (counter) => async () => { counter.n++; return { state: "ok", total: 1, used: 0, avail: 1, pct: 0 }; };
 
@@ -971,7 +971,7 @@ test("review G3：连续失败退避封顶 300000ms（小间隔组指数封 128s
   } finally { client.dispose(); }
 });
 
-test("pnet 组（specs/app-scope-process-tree.md）：应用范围的进程级网络独立成组，10 秒一拍，不拖慢 net 组；多窗并集取最小", async (t) => {
+test("pnet 组：应用范围的进程级网络独立成组，10 秒一拍，不拖慢 net 组；多窗并集取最小", async (t) => {
   let net = 0, pnet = 0;
   const collectors = [
     { key: "network:system", group: "net", timeoutMs: 1000, run: async () => { net++; return { state: "ok", unit: "bytes/s", values: { rx: 1, tx: 1 } }; } },
@@ -1023,7 +1023,7 @@ test("review G4：cfg.rc 缺席时帧不带 v2 键（旧渲染端兼容前提）
 
 /* ---------- rcDelta 双时钟差分门（D02/D09）：伪 clock 序列纯函数注入，不碰真实系统时钟。
  * 返回值即速率分母（单调毫秒）；任何异常一律 null，调用方重建基线记 loading——不填 0、
- * 不出负数、不产假尖峰（规格见 specs/resource-metrics.md）。 ---------- */
+ * 不出负数、不产假尖峰（规格见 resource-metrics.md（git 历史））。 ---------- */
 test("rcDelta 双时钟差分门：正常差分、缺基线、零窗、单调倒退与 NaN 时钟", () => {
   const clk = (mono, wall) => ({ monoMs: mono, wallMs: wall });
   /* 正常：两钟同步前进 → 返回单调差分本身 */

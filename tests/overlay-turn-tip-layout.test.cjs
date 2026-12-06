@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v638「本轮」tooltip Inspector 3.0 结构回归（specs/stat-inspector-3.md §2/§3）：
+/* v638「本轮」tooltip Inspector 3.0 结构回归：
  * 卡内六段——statHead 标题行 → zu-ins-core 核心摘要（总量主数值+输入/输出/均速/估价
  * 键值组+构成条）→ zu-ins-meta 元信息行（缓存/思考/规模段/范围说明+更多统计）→
  * zu-ins-ext 扩展区（用量/性能/费用/请求四组，默认收起）→ zu-ana 分析壳（首开仅明细，

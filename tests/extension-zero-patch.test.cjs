@@ -1,5 +1,5 @@
 "use strict";
-// Zero-Patch 纯原生降级模式下的扩展独立激活（specs/zero-patch-mode.md §2、§3、§6）。
+// Zero-Patch 纯原生降级模式下的扩展独立激活。
 // 场景：隔离 HOME，运行目录根本不存在——没有 config.json、ext-open-request.json、inject-main.cjs，
 // 也不带 ZUSAGE_PLUGIN_RUNTIME：扩展必须按标准位置 <HOME>/.zcode/zcode-token-usage-statusbar 自己定位。
 // CommonJS 文件才会被 scripts/check_all.py 收进 tests/*.test.cjs（与 extension-phase1 同理）。
@@ -241,7 +241,7 @@ test("Zero-Patch: the open-request fallback polls every 10000ms, is unref'ed, an
     await sleep(150);
     assert.equal(intervals.intervals.length, 1, "只有一个周期定时器：没有额外的快轮询档");
     const poll = intervals.intervals[0];
-    assert.equal(poll.ms, 10000, "轮询周期 10000ms（specs/zero-patch-mode.md §3）");
+    assert.equal(poll.ms, 10000, "轮询周期 10000ms");
     assert.equal(poll.unrefs, 1, "定时器 unref：不拖住扩展进程");
     assert.equal(poll.cleared, false);
     assert.equal(statCalls.length, 1, "激活即取一次种子：之后每个周期只做一次异步 stat");

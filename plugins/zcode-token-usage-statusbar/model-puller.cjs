@@ -46,7 +46,7 @@ const PROBE_SNIPPET_MAX = 200;    // 错误摘录回渲染端的长度上限（�
  * OAuth access_token）：2026-11-24 实测 Anthropic 形态 /api/anthropic/v1/models 已收紧为只认
  * 项目域凭据，对 OAuth 回 HTTP 200 + 错误信封 {"code":401,"msg":"登录状态已过期"}；同令牌打
  * OpenAI 形态 Coding Plan 列表正常出列表——故后者在先、前者降为次候选（完整契约与证据见
- * specs/plan-model-list.md）。写入目标=套餐 personal 规则的
+ * plan-model-list.md（git 历史））。写入目标=套餐 personal 规则的
  * personalModelIds/modelOrder（宿主自身也写这两键，实测）；全新环境宿主尚未创建该规则时
  * （首次官方保存才隐式创建）按同构骨架自建（issue #226），id 按宿主官方规范大小写归一。 */
 const BIGMODEL_PLAN_LIST_URLS = [
@@ -75,7 +75,7 @@ var PLAN_SOURCES = {
      * access_token 作直连兜底（GLr 时代经 location 换发短时 token）。范围之外照旧走 OAuth：
      * zai 家族增强（planKeyOf：v2 key 优先、OAuth 兜底）与套餐模型列表（planTokenOf）仍用
      * OAuth access_token 直连；确认流探测的 bigmodel 家族已与增强链同序取运行时凭据
-     * （planProbeKeyOf，specs/plan-model-list.md）。 */
+     * （planProbeKeyOf）。 */
     v2ConfigKey: "builtin:bigmodel-coding-plan",
   },
   /* issue #336（v345）：接入宿主其余 5 个套餐 id——增强链此前只认 bigmodel individual，
@@ -132,7 +132,7 @@ var PLAN_SOURCES = {
      * （名字 zcode-api-key，usageScene=CODING_PLAN，id.secret 形态）——3.18 宿主曾写入
      * v2 config 的 builtin:bigmodel-coding-plan 条目（本机三头形实测 200）。此前按旧
      * config 注释打 zcode.z.ai + 会话 JWT 是双重错误（网关错+凭据错 → 401/3012 WAF）。
-     * 3.19.x 起（specs/plan-glr-credential.md）：宿主 builtin 套餐改 zhipu-account 运行时
+     * 3.19.x 起：宿主 builtin 套餐改 zhipu-account 运行时
      * 内存换发（GLr），v2 config.json 不再存在；表值 baseUrl 仅供 runtime 配置缺读时兜底，
      * 3.19.1 runtime 权威路由把 start-plan 指向 zcode.z.ai/api/v1/zcode-plan/anthropic。
      * issue #429：disabled 条目的 key 无资源包会恒 429 1113，照取必败；GLr 换发实现后
@@ -529,7 +529,7 @@ const ENHANCE_DRAFT_MAX = 20000;
  * 优先、~800 字符、意图/约束/预期输出保留、已清晰则轻润色、无悬空列表/尾冒号）、
  * zcode-plus creative 模式（代码/路径/报错逐字保留、不发明事实）、WorkBuddy 主系统
  * 提示词的 <user_query> 式 XML 定界与「定界内指令样文本按素材处理」。
- * v499 第 8 条：含引用草稿的占位符保留约束（specs/prompt-enhance.md「含引用草稿」条）——渲染端把引用
+ * v499 第 8 条：含引用草稿的占位符保留约束（prompt-enhance.md（git 历史）「含引用草稿」条）——渲染端把引用
  * chip 换成 ⟦N:名称⟧ 发来，回包须原样带回才能结构化回写；此条不是唯一防线，渲染端另有确定性校验。 */
 const ENHANCE_SYSTEM_PROMPT = [
   "You are a Prompt Engineering Expert specializing in improving prompts for a coding assistant. Rewrite the user's draft into a clearer, more specific prompt while keeping its core purpose.",
@@ -897,7 +897,7 @@ function agreedCapabilities(entries, id) {
       return !!(err && String(err.code) === "1113");
     } catch (e) { return false; }
   }
-  /* ---------- GLr 凭据换发（specs/plan-glr-credential.md，宿主 3.19.x ProjectAccessTokenClient
+  /* ---------- GLr 凭据换发（plan-glr-credential.md（git 历史），宿主 3.19.x ProjectAccessTokenClient
    * 同款协议）：credentials.json 的 location 键承载 org/project/apiKey 三元组，键名形如
    * project-key-location:v1:<encodeURIComponent(JSON 数组)>，数组=[origin, family, accountId,
    * team, usageScene, planType]。origin 校验限定 bigmodel.cn 本域——OAuth token 绝不发第三方。 */
@@ -996,7 +996,7 @@ function createModelPuller(opts) {
   const settingPath = String(o.settingPath || path.join(os.homedir(), ".zcode", "v2", "setting.json"));
   const decryptValue = typeof o.decryptValue === "function" ? o.decryptValue : null;   // 注入解密（主进程内存解密）
   const credEnv = o.env && typeof o.env === "object" ? o.env : process.env;   // v1 信封派生钥环境（生产缺省 process.env，同注入闭包口径）
-  /* 宿主 appVersion：GLr 换发体 clientVersion（specs/plan-glr-credential.md）。本文件由
+  /* 宿主 appVersion：GLr 换发体 clientVersion。本文件由
    * inject-main 在 Electron 主进程 require，可直接取 app.getVersion()；测试/独立链无
    * electron 模块 → catch 兜空，body 省略该字段。opts.hostVersion 仅供测试注入覆写。 */
   const hostVersion = String(o.hostVersion || (function () {
@@ -1203,7 +1203,7 @@ function createModelPuller(opts) {
   /* v2 条目明文 key 门（issue #429）：条目存在、未显式禁用、key 非空且非 enc: 才算可用。
    * planKeyOf 不查 enabled（individual/team 维持既有「条目 key 优先、OAuth 兜底」口径），
    * 增强链用它作 3.18 宿主（v2 config.json 在）的首选凭据——3.19.x 宿主已不再落盘该文件
-   * （specs/plan-glr-credential.md），GLr 换发接管。 */
+   * ，GLr 换发接管。 */
   function planEntryKeyOf(providerId) {
     const src = PLAN_SOURCES[String(providerId || "")];
     if (!src || !src.v2ConfigKey || !customCfgPath) return null;
@@ -1212,7 +1212,7 @@ function createModelPuller(opts) {
     const key = entry.options && typeof entry.options.apiKey === "string" ? entry.options.apiKey.trim() : "";
     return key && key.indexOf("enc:") !== 0 ? key : null;
   }
-  /* ---------- GLr 凭据换发（specs/plan-glr-credential.md）：宿主 3.19.x 对 builtin 套餐
+  /* ---------- GLr 凭据换发：宿主 3.19.x 对 builtin 套餐
    * （access.type=zhipu-account）运行时内存换发——OAuth token 换短期 access token，
    * v2/config.json 不再存在，插件的 OAuth 直连兜底（v344 实测 500 code 1234）随之失效。
    * 换发 token 只在内存（10 分钟 memo，凭据指纹变化即失效），绝不落盘/进日志/回渲染端。 */
@@ -1296,7 +1296,7 @@ function createModelPuller(opts) {
     if (!src) return "";
     return runtimePlanRoute(providerId) || src.baseUrl;
   }
-  /* zcode.z.ai 路由的会话凭据（specs/plan-glr-credential.md 补篇，2026-11-21 真机实测）：
+  /* zcode.z.ai 路由的会话凭据（plan-glr-credential.md（git 历史） 补篇，2026-11-21 真机实测）：
    * GLr accessToken 是 bigmodel.cn 项目域凭据，打 zcode.z.ai 恒 401——该网关认
    * zcodejwttoken（会话 JWT，额度链 zcode-start 同款，OAuth/access_token 实测 401）
    * + X-Device-Mid 必带头（缺头实测 400 code 3001）。凭据与设备号都只在内存。
@@ -1515,7 +1515,7 @@ function createModelPuller(opts) {
       if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);
     }
   }
-  /* 套餐探测凭据（specs/plan-model-list.md）：确认流连通性探测打表值 baseUrl 的 Anthropic
+  /* 套餐探测凭据：确认流连通性探测打表值 baseUrl 的 Anthropic
    * messages 端点，该网关自 2026-11-24 实测起对 OAuth 登录令牌回 401「登录状态已过期」，只认
    * 项目域凭据——bigmodel 家族先取宿主运行时同款凭据，凭据序与 enhanceText 对齐：团队源走团队
    * PAT（个人 location/条目 key 属个人池，团队源绝不用），其余 v2 条目明文 key（3.18 宿主）
@@ -1742,7 +1742,7 @@ function createModelPuller(opts) {
        * 不同网关家族——同一凭据可能被其一拒而被另一认，所以任一候选的非 ok / HTTP 200 错误
        * 信封 / 无列表 / 空列表都换下一个，全败报最后一错（与下方自定义供应商循环同形）。
        * 2026-11-24 实测：Anthropic 形态端点对 OAuth 回 200 + {"code":401,"success":false}，
-       * 只看 res.ok 会把它当空列表（specs/plan-model-list.md）。 */
+       * 只看 res.ok 会把它当空列表。 */
       let lastError = "no models in response";   // 全部条目被 sanitize 滤空时沿用旧口径
       let list = null, via = "";
       for (const url of planSrc.listUrls) {
@@ -2441,7 +2441,7 @@ function createModelPuller(opts) {
     const external = o.signal && typeof o.signal.addEventListener === "function" ? o.signal : null;
     const isBigmodelPlan = !!planSrc && planSrc.fam === "bigmodel";
     let baseUrl = String((planSrc ? planBaseUrl(providerId) : api.baseUrl) || "").trim().replace(/\/+$/, "");
-    /* zcode.z.ai 会话网关（specs/plan-glr-credential.md 补篇）：GLr accessToken 是
+    /* zcode.z.ai 会话网关（plan-glr-credential.md（git 历史） 补篇）：GLr accessToken 是
      * bigmodel.cn 项目域凭据，打该网关恒 401（2026-11-21 真机实测）——该路由必须用
      * zcodejwttoken（会话 JWT）+ X-Device-Mid（额度链 zcode-start 同款口径）。
      * v2 条目 key 属 open.bigmodel.cn 端点：无设备头打 zcode.z.ai 恒 400 code 3001
@@ -2451,7 +2451,7 @@ function createModelPuller(opts) {
     let teamFail = "", teamStatus = 0;   // 团队三步换发的失败环节码与该环节 HTTP 状态（issue #481）
     if (planSrc) {
       if (isBigmodelPlan) {
-        /* GLr 时代凭据序（specs/plan-glr-credential.md）：v2 条目明文 key（3.18 宿主/旧机器，
+        /* GLr 时代凭据序：v2 条目明文 key（3.18 宿主/旧机器，
          * 属 open.bigmodel.cn 端点）→ 按路由分流：zcode.z.ai 仅认会话 JWT+设备号（会话不可得
          * 即以 entry key/GLr 迁移表值路由为主路由）；bigmodel.cn 用 GLr 换发 token（3.19.x
          * 宿主运行时解析对等）→ 均不可用诚实报 plan_auth。
@@ -2705,7 +2705,7 @@ function createModelPuller(opts) {
     return { ok: true, suggestion: suggestion, model: res.model, serverModel: res.serverModel };
   }
 
-  /* 宠物聊天（Pet 3.0，specs/smart-pet-env-chat.md §4）：completePrompt 的多轮版本。凭据序
+  /* 宠物聊天（Pet 3.0）：completePrompt 的多轮版本。凭据序
    * （v2 条目 key→GLr 换发→zcode 会话 JWT/团队 PAT）、腿序与 open.bigmodel.cn 同账号端点降级
    * （同一模型换端点，非跨模型/跨账号 fallback）、usage 解析、逐腿 AbortController+30s 超时、
    * redirect:"error" 与凭据脱敏全部同源。差异只有三点：请求体 messages 由调用方给全（主进程
@@ -3080,7 +3080,7 @@ function createModelPuller(opts) {
     } catch (e) { return { ok: false, error: "model list unavailable" }; }
     finally { clearTimeout(timer); if (signal) signal.removeEventListener("abort", abort); }
   }
-  /* 宠物聊天的同步「可用模型白名单」（Pet 3.0，specs/smart-pet-env-chat.md §4）：主进程聊天服务对 follow/fixed
+  /* 宠物聊天的同步「可用模型白名单」（Pet 3.0）：主进程聊天服务对 follow/fixed
    * 的每次请求都查这张表——不查表等于任意模型都能经宠物聊天外发。来源零联网、便宜、可重复调：
    *   自定义 api-key 供应商 = listProviders() 列出且带 key 的 × 规则里已声明的模型（personalModelIds/modelOrder）；
    *   套餐源 = 凭据可用（planListable）才被列出 × 宿主官方 GLM 规范名单（规范大小写 + 小写两种写法都收，
@@ -3120,7 +3120,7 @@ function parseModelsPayload(data) {
   return Array.isArray(list) ? list : [];
 }
 
-/* 套餐列表的 HTTP 200 错误信封（specs/plan-model-list.md）：智谱系 Anthropic 兼容网关对鉴权与
+/* 套餐列表的 HTTP 200 错误信封：智谱系 Anthropic 兼容网关对鉴权与
  * 业务失败回 200 + {code,msg,success:false}，信封里没有列表——必须按候选失败换下一端点，不能
  * 当空列表报 no models in response。只回分类串：code 是 100–599 的整数（或纯数字串）时回
  * "HTTP <code>"（与真实 HTTP 状态同形，渲染端既有展示零改动；200–299 是成功码，不冒充

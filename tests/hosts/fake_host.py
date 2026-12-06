@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""RaxBox Foundation Q08：最小宿主 adapter 开发模板（specs/raxbox-foundation.md §3）。
+"""RaxBox Foundation Q08：最小宿主 adapter 开发模板。
 
 新宿主适配从复制本模板开始：声明 host_id / label / caps，describe() 调
 zusage.registry_host(host_id) 自校验——声明的 caps 必须与 registry 派生逐键一致

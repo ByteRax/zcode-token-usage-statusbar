@@ -2,7 +2,7 @@
 /* tests/overlay-pet-companion-core.test.cjs —— PC4 Beta D2 行为状态机纯核心（05-pet-companion-core.js）确定性回归。
  *
  * 依据：
- *   - D2 规格 specs/02-behavior-state-machine.md（工作包 pixel-companion-4.0-beta-rebuild）
+ *   - D2 规格 02-behavior-state-machine（PC4 Beta 工作包文档，未入库）（工作包 pixel-companion-4.0-beta-rebuild）
  *   - 冻结常量 contracts/state-machine.json + CONTRACT_LOCK §1（全值锁定见「冻结常量」用例）
  *   - scenarios.json 12 序列逐一转测，映射：
  *       S01-work-shared      → 「S01 工作话痨窗…」（display.ack@0 用负单调时间预演一次完整 speak→grant→ack 落得）

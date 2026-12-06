@@ -1,5 +1,5 @@
 "use strict";
-// 统计详情中心（specs/usage-detail-query.md §1.2/§6/§7 + 规格修订 v2，Issue #574 P3）：主桥冷接线回归。
+// 统计详情中心（usage-detail-query.md（git 历史） §1.2/§6/§7 + 规格修订 v2，Issue #574 P3）：主桥冷接线回归。
 // handleUsageDetailRequest / usageDetailLocal 真实函数切片直跑（仿 tests/inject-quota-detail.test.cjs 的
 // stub env 夹具）：后缀精确白名单、view 同步校验、键白名单、逐键校验、远端 fail-closed、4KB/4MB 上限、
 // 每窗并发 2（busy + 不二次回包）、20s kill timer + unref、信封校验与 requestId/scopeKey 回显、

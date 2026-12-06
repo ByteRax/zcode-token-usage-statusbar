@@ -15,6 +15,24 @@ const pet = loadPetLibrary();
 const ENV = pet.PC4_WEATHER_INTERNALS;
 const T0 = 1700000000000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* 宽限/等待两用：条件成立立即 true（快速失败），到点仍不成立 false（供断言原状） */
+async function pollFlip(fn, ms) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (fn()) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(2);
+  }
+}
+/* 宽限/等待两用：条件成立立即 true（快速失败），到点仍不成立 false（断言原状） */
+async function pollFlip(fn, ms) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (fn()) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(2);
+  }
+}
 
 /* ---------- 夹具 ---------- */
 
@@ -493,14 +511,14 @@ test("自动刷新：只在 城市已选+consent+auto+可见 时武装唯一 dea
   /* 未到期触发（快照新鲜）：零网络，重排同一次 */
   h.advance(select.snapshot.expiresAt - T0 - 1000);
   assert.equal(h.timers.fire(), true);
-  await sleep(10);
-  assert.equal(wxCalls, 1, "快照新鲜：不重发");
+  assert.equal(await pollFlip(() => wxCalls !== 1, 10), false, "快照新鲜：不重发");   // 宽限窗口：重发一现形即快速失败
   assert.equal(h.timers.scheduled.length, 1, "重排一次");
   /* 到期触发：恰好一次合格刷新 */
   h.advance(2000);
   assert.equal(h.timers.fire(), true);
   for (let t = 0; t < 50 && wxCalls < 2; t++) { await sleep(5); }
   assert.equal(wxCalls, 2, "到点一次刷新");
+
   assert.equal(h.timers.scheduled.length, 1, "无补发风暴：仍只有一个定时器");
   /* 全窗隐藏：立即取消 */
   const off = await handle(h.svc, "weather-refresh", { consent: true, mode: "auto", auto: true, visible: false });

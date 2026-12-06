@@ -89,7 +89,7 @@ const PLAN_CFG = {
     },
   },
 };
-/* 套餐模型列表候选端点（specs/plan-model-list.md）：首选 OpenAI 形态 Coding Plan 列表，
+/* 套餐模型列表候选端点：首选 OpenAI 形态 Coding Plan 列表，
  * Anthropic 形态降为次候选——后者对 OAuth 回 HTTP 200 + 错误信封（2026-11-24 实测）。 */
 const PLAN_CODING_LIST_URL = "https://open.bigmodel.cn/api/coding/paas/v4/models";
 const PLAN_ANTHROPIC_LIST_URL = "https://open.bigmodel.cn/api/anthropic/v1/models";
@@ -342,7 +342,7 @@ test("plan source: fetches the coding-plan models endpoint with oauth bearer and
   assert.ok(!rule.personalModelIds.includes("glm-5.4"));
 });
 
-/* ---------- 套餐模型列表候选链（specs/plan-model-list.md）----------
+/* ---------- 套餐模型列表候选链----------
  * 2026-11-24 实测：Anthropic 形态列表端点对 OAuth 登录令牌回 HTTP 200 + 错误信封
  * {"code":401,"msg":"登录状态已过期","success":false}；旧实现单端点且只看 res.ok，把信封当
  * 空列表报「no models in response」。同令牌打 OpenAI 形态 Coding Plan 列表正常出列表。 */
@@ -517,7 +517,7 @@ test("planEnvelopeError: classifies HTTP 200 error envelopes without echoing ser
   assert.equal(M.planEnvelopeError("string"), "");
 });
 
-/* ---------- 套餐探测凭据序（specs/plan-model-list.md）----------
+/* ---------- 套餐探测凭据序----------
  * 2026-11-24 实测：/api/anthropic/v1/messages 对 OAuth 登录令牌回 HTTP 401「登录状态已过期」，
  * GLr 项目令牌 200。探测凭据与增强链同序：bigmodel 家族先取运行时同款凭据，拿不到才回 OAuth。 */
 const PROBE_LOC_KEY = "project-key-location:v1:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", "acct-1", null, 1, "non-team"]));

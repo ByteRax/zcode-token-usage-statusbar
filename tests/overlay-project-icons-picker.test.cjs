@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 统一 picker（specs/project-custom-icons.md §5.5/§5.7）：
+/* issue #549 统一 picker：
  * 未支持不开、草稿=当前值、选中只改预览、Apply 携带 entry.rev 期望、成功关闭、冲突保留
  * 草稿并强制重探、恢复默认走 reset、Escape 只关本层并还焦点、搜索空态。 */
 

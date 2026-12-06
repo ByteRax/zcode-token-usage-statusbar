@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """RaxBox Foundation Phase II S02：adapter registry 分派契约与断路变异
-（specs/raxbox-foundation.md §3.1；验收矩阵 R01-R06）。
+。
 
 锁定：
 - R03 旧 connect() 行为逐字不变：优先级/别名/未知宿主回落 zcode/连接标记/缺库报错不新建。

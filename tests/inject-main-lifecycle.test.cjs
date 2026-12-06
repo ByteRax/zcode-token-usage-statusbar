@@ -183,7 +183,7 @@ test('idle/config-off/no-window/quit stop resident and never schedule unconditio
   for (const mode of ['idle', 'config', 'window', 'quit', 'armed-quit']) {
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
-    if (mode === 'idle') h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));   // 120s 空闲阈值（specs/snapshot-revision-delta.md）
+    if (mode === 'idle') h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));   // 120s 空闲阈值
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
     if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.evalCode('lastStamp'), 0); }
     if (mode === 'quit' || mode === 'armed-quit') {
@@ -442,7 +442,7 @@ test('turn-text multibyte output split across stdout chunks is decoded intact', 
  * maybeSpawn 的去重在 wants/db mtime 均未变化时直接短路——新窗口/整页重载后若无新写入
  * 就没有下一次推送，条只能停在零值；注入成功后必须立刻喂上一帧 lastGoodPayload。
  * 无快照时（首启）不得推空数据，等启动查询接管。 */
-/* v14 收编回归 → F-01 规则 26（specs/perf-lag-reduction.md）诊断落盘门控：缺省由开改关。
+/* v14 收编回归 → F-01 规则 26诊断落盘门控：缺省由开改关。
  * 首个推送帧（pushCount === 1）恒收集——install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入
  * 链路已加载；此后仅 config.diag === true 时按原节奏（每 15 次拉取）收集，缺省 / false / 非布尔
  * 一律不再执行那次 executeJavaScript。首帧渲染端尚无 __zusageDiag 时沿原节奏续探到首次成功落盘
@@ -495,7 +495,7 @@ test('hot tick interval defaults to 5s; explicit hot_reload keeps the 2s dev cad
 });
 
 /* v14 收编回归：首个主窗出现即预热常驻 python（与其后 ≤1s 的 wants-eval 重叠），无查询时
- * 由 120s 空闲自停回收（specs/snapshot-revision-delta.md §2：30s→120s，冷启动 ~2.1s 不该
+ * 由 120s 空闲自停回收（snapshot-revision-delta.md（git 历史） §2：30s→120s，冷启动 ~2.1s 不该
  * 落在每个读回答间隙后）——空闲零进程契约不变。 */
 test('first main window warm-starts resident python and idle reclaims it', async () => {
   const h = harness();
@@ -506,7 +506,7 @@ test('first main window warm-starts resident python and idle reclaims it', async
   assert.equal(h.procs[0].kills, 1, 'warm-up resident reclaimed by the 120s idle guard');
 });
 
-/* ---------- 快照按修订下发（specs/snapshot-revision-delta.md）：since 附着 / 回填 / 降级 / 新旧组合 ---------- */
+/* ---------- 快照按修订下发：since 附着 / 回填 / 降级 / 新旧组合 ---------- */
 
 /* pushOnce 注入串里的 __zusageUpdate(...) 载荷（mine/scope_bindings/remote_evidence 合并后） */
 const pushedFrames = (h) => h.injected

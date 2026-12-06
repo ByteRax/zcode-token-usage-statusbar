@@ -1,8 +1,8 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 4.0 Beta · 环境纯逻辑（D4 specs/04-weather-environment.md，PC4 Beta 重建）
+ * ZCode Pet 4.0 Beta · 环境纯逻辑（D4 04-weather-environment（PC4 Beta 工作包文档，未入库），PC4 Beta 重建）
  * 顶层零副作用：只允许 var/function 声明与纯数据。跨分片引用只在调用时解析。
  *
- * 与 V1（specs/smart-pet-env-chat.md）的差异：IP 定位视图/字段全部删除（渲染端不再解析
+ * 与 V1的差异：IP 定位视图/字段全部删除（渲染端不再解析
  * Open-Meteo forecast/geocode 原始响应——归一化唯一归主进程 12-env-service，本文件只做
  * 「服务快照 → 展示/判定」的纯函数）；新增 placeEpoch 比对、快照新鲜度（now<expiresAt 且
  * 非 stale 才算 fresh；过期是「历史天气/已过期」语义标志）、七类 FX 只读映射表（逐字镜像

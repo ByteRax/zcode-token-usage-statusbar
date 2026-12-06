@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
-/* 套餐限额恢复自动续跑分片（specs/quota-auto-resume.md）：
+/* 套餐限额恢复自动续跑分片：
  * 横幅文案解析、region/sid 归属、记录与去重/改口、冷却、sid 缺失 fail-closed、
  * 开关关零足迹、恢复确认三态（恢复放行/未恢复重试+强刷/无数据按宿主时间放行）、
  * 发送链与各拒绝分支（草稿/流式/发送键/桥未就绪/会话切换）、3 次放弃、
@@ -1109,7 +1109,7 @@ test('01 分片接缝（源码锁）：quotaTipHTML 双参与 showQuotaTip 传 e
   assert.ok(/\bel && typeof zuQarTipStatus === "function"\) \? zuQarTipStatus\(el\)/.test(s01), '状态行 typeof 守卫');
 });
 
-/* ---------- v627 跨会话识别 / 到点即办 / 自动切会话（specs/quota-auto-resume.md §2.1、§3.1） ----------
+/* ---------- v627 跨会话识别 / 到点即办 / 自动切会话 ----------
  * 2026-12-05 真机：两阶段发送修好后，用户三次点开中断会话各只停留 3～6 秒，30 秒对账拍没等到就已切走；
  * 中断会话不在前台时插件更是无从动作。 */
 const PAST = () => Date.now() - 2 * 3600000;   // 早已过重置时刻的中断

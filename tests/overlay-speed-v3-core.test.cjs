@@ -8,7 +8,7 @@ const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs
 
 // v384 速度 Tooltip V3 统计核心：04-speed-v3-core.js 全文进 VM，纯函数行为级验证。
 // 依赖的存活符号切片取自 overlay.js（V3 集成前的旧构建产物；这些函数按
-// specs/speed-tooltip-v3.md §0 在 V3 集成后保留：TPS_BANDS/tpsBand/tpsBandText +
+// speed-tooltip-v3.md（git 历史） §0 在 V3 集成后保留：TPS_BANDS/tpsBand/tpsBandText +
 // spd* 基础助手。切片边界对齐 overlay-speed-v2.test.cjs 的手写锚点纪律）。
 const core = readOverlayPart('04-speed-v3-core.js');
 const bands = sliceOverlay('  var TPS_BANDS = [', '  /* tooltip 颜色对照图例');

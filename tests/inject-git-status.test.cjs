@@ -461,7 +461,7 @@ test("pollPluginRequests routes git-refresh to an immediate tick", async () => {
   assert.equal(wc.requests.length, 0, "请求已被 splice 消费");
 });
 
-/* ---------- v420 fs watch 刷新链（specs/git-chip-host-sync.md）---------- */
+/* ---------- v420 fs watch 刷新链---------- */
 
 test("debounce tick colliding with an in-flight tick re-runs after it settles (v433)", async () => {
   let releaseFirst;

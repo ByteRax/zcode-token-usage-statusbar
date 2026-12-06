@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const vm = require("vm");
 const { sliceOverlay } = require("./helpers/overlay-extract.cjs");
 
-/* v582 ZCode 增强·队列卡住自动执行（specs/zcode-enhance-queue-autorun.md）：
+/* v582 ZCode 增强·队列卡住自动执行：
  * 分区注册/可见性/开关行为 + zuQueueAutorunTick 触发门与代点动作的切片行为测试。 */
 
 test("ZCode 增强 section sits in basics right after enhance-provider", () => {
@@ -107,7 +107,7 @@ test("settings change handler flips state and persists; backfill mirrors state",
 
 /* ---------- zuQueueAutorunTick 行为 ---------- */
 
-const tickSrc = sliceOverlay("/* ---------- v582 ZCode 增强：队列卡住自动执行", "/* v349（issue #342，specs/perf-lag-reduction.md 规则 18b）");
+const tickSrc = sliceOverlay("/* ---------- v582 ZCode 增强：队列卡住自动执行", "/* v349（issue #342 规则 18b）");
 
 function makeTickCtx(opts = {}) {
   const ctx = { __now: 1000000, __fiber: [], __clicks: [], __clickThrows: opts.clickThrows === true };

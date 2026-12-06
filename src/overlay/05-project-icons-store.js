@@ -1,4 +1,4 @@
-  /* ---------- issue #549 项目自定义图标 · 文档级 store 单例（specs/project-custom-icons.md §4/§5.1） ----------
+  /* ---------- issue #549 项目自定义图标 · 文档级 store 单例 ----------
    * 主进程是唯一真值：本单例经 pluginRequest 只读探测与动作提交，快照经 __zusageProjectIcons
    * 推送更新（gen=revision 去重，旧代丢弃）。旧主进程对未知动作统一回 ok:false（unknown
    * action），据此进入「主进程不支持」降级：入口隐藏、设置页提示，无重复探测风暴（单飞+缓存，

@@ -1,9 +1,9 @@
-  /* ---------- 像素伙伴（specs/pixel-mascot.md） ----------
+  /* ---------- 像素伙伴 ----------
    * 统一 Canvas 像素栅格渲染（对齐 obsidian-prism 像素风 + 参考 0DNANCY/agy-claude-style 互动与礼貌避让）：
    * 支持自由单宠配置（Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）与 4 快捷预设，
    * 支持 5 层叠叠乐（含抽底补位与塔顶摇晃）、抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
    * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
-   * PC4 Beta（specs/pixel-companion-4.0-beta）：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
+   * PC4 Beta：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
    * 投影，X06 删除 60s 自动打盹）；手动睡眠意图经 requestSleepIntent 上报（拖拽=显式唤醒并标注）；总拍经
    * setPump 注入 V2 runtime 泵；昼夜摆件/环境层由 env-scene 统一渲染（X09，pc4CreateEnvFx
    * {mount,update,dispose}，本地自绘摆件与交互件已随 V1 链删除）；气泡锚点/演员清单/一次性动画经
@@ -16,7 +16,7 @@
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 5;
   var ZU_MASCOT_TICK_MS = 100;
-  var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v587 调度预算，specs/pixel-mascot.md）
+  var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v587 调度预算）
   var ZU_MASCOT_PHYS_MIN_STEP_MS = 33;   // 物理步进预算：运动中至多 30 步/秒（拖拽中豁免保持每帧）
   var ZU_MASCOT_SPECIES = ["glm", "clawd", "cat", "dragon", "whale", "minicrab"];
   var ZU_MASCOT_MODES = {
@@ -61,7 +61,7 @@
     ".zu-mascot-canvas{position:absolute;left:0;bottom:0;width:72px;height:56px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-actor.is-mini .zu-mascot-canvas{width:40px;height:36px}" +
     ".zu-mascot-fx{position:absolute;left:0;bottom:0;width:100%;height:72px;pointer-events:none;image-rendering:pixelated;z-index:10}" +
-    // 自由停放窗口级舞台（specs/pet-library.md §9.5）：覆盖同名单类的基础定位，全窗 fixed、不拦截指针；
+    // 自由停放窗口级舞台：覆盖同名单类的基础定位，全窗 fixed、不拦截指针；
     // 层级低于 dropdown/popover/modal（--zu-ui-z-sticky=20），菜单/问答卡避让沿用 data-polite 机制
     ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:var(--zu-ui-z-sticky,20)}";
 
@@ -266,7 +266,7 @@
       var id = miniIds[i], b = out.m[id];
       out.ma[id].walkB = { ox: b.ox, oy: b.oy, rows: b.rows.slice(0, -1).concat(["..s#.#....#.#s.."]) };
       out.ma[id].blink = zuMascotRecolor(b, { o: "s" });
-      // 趴睡压平帧（specs/smart-pet-animations.md §4）：去帽顶/收腿/闭眼，保留身份元素
+      // 趴睡压平帧：去帽顶/收腿/闭眼，保留身份元素
       // （牛仔帽檐 H、墨镜 Gg、巫师帽 MM），比站姿矮 1-4 行，配 blink 蹲睡可区分。
       out.ma[id].sleepProne = id === "cowboy"
         ? { ox: 0, oy: 0, rows: ["...HHHHHHHHHH...", "..RRRRRRRRRRRR..", "..############..", "..##s######s##..", "################", "..############..", "..ssssssssssss.."] }
@@ -308,7 +308,7 @@
         mSym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
       } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
                  pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
-        // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose）：蹲睡=闭眼下蹲（blink 下沉）、
+        // Pet 3.0 睡姿三段（smart-pet-animations.md（git 历史） §4，姿态名来自 zuPetAnim.sleepPose）：蹲睡=闭眼下蹲（blink 下沉）、
         // 趴睡=压平帧 sleepProne；start 入睡无 Zzz、loop 熟睡 Zzz（同 sleeping 节拍）、end 醒转抬起
         var slpPh = pose.indexOf("Start") > 0 ? "start" : (pose.indexOf("End") > 0 ? "end" : "loop");
         var proneM = pose.indexOf("Prone") > 0;
@@ -410,7 +410,7 @@
       s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
     } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
                pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
-      // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose；C2 接线时传入）：
+      // Pet 3.0 睡姿三段（smart-pet-animations.md（git 历史） §4，姿态名来自 zuPetAnim.sleepPose；C2 接线时传入）：
       // 蹲睡=蹲坐闭眼（stand+crouch 腿、眼 shut、尾卷、身体下沉）；趴睡=压平伏地（loaf/squash、
       // 耳伏 airplane、前爪收拢 tuck、下沉）；start 入睡眼半闭无 Zzz、loop 熟睡闭眼 + Zzz（同 sleeping
       // 的 floor(tickIdx/5) 节拍）、end 醒转眼半开 + 前爪伸展、不再下沉。
@@ -561,7 +561,7 @@
   var zuMascotStages = typeof Map === "function" ? new Map() : null;
   var zuMascotGlobalListeners = [];
   var zuMascotPreviewRec = null;
-  // ---------- 第三方宠物接线（specs/pet-library.md §5.1/§9/§11） ----------
+  // ---------- 第三方宠物接线 ----------
   // 配置唯一真值在主进程（经 zuPetClient），渲染端不写第二真值；zusage3.mascot* 旧四键语义不变。
   var zuMascotPetWatchOn = false;      // 能力门内才会开启的配置订阅（幂等）
   var zuMascotPetUnsub = null;
@@ -632,7 +632,7 @@
   }
 
   function zuMascotMasterOf() {
-    // master = 原生阵容任一在场 || 第三方宠物任一启用（specs/pet-library.md §5.1，全仓唯一派生入口）。
+    // master = 原生阵容任一在场 || 第三方宠物任一启用。
     var r = typeof state === "object" && state && state.mascotRoster ? state.mascotRoster : null;
     if (r && (r.g || r.c || r.k || r.d || r.w || r.m)) return true;
     return zuMascotCustomAny();
@@ -641,7 +641,7 @@
   function zuMascotCapCheck(delta) {
     // 可见 actor 上限：原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方宠物数（上限 16，v557 起原 8）。
     // delta = 本次写入即将新增的宠物数（默认 0）：调用方在切换阵容/启用前预检（如第三方启用传 +1），
-    // 现状已满 16 时也按 count+delta 拒绝，杜绝 off-by-one 放行第 17 只（specs/pet-library.md §5.2）。
+    // 现状已满 16 时也按 count+delta 拒绝，杜绝 off-by-one 放行第 17 只。
     var count = 0, r = typeof state === "object" && state && state.mascotRoster ? state.mascotRoster : null;
     if (r) count = (r.g ? 1 : 0) + (r.c ? 1 : 0) + (r.k ? 1 : 0) + (r.d ? 1 : 0) + (r.w ? 1 : 0) + (r.m ? 3 : 0);
     count += zuMascotEnabledCustom().length;
@@ -692,14 +692,14 @@
   }
 
   function zuMascotTurnKeyOf(meta) {
-    // 缺 turnId 的成功一律不庆祝（specs/pet-library.md §9.3）。
+    // 缺 turnId 的成功一律不庆祝。
     if (!meta || !meta.turnId) return null;
     return (meta.sid || "") + ":" + meta.turnId;
   }
 
   function zuMascotActiveList() {
     // 原阵容在前、第三方以 sprite 条目追加在后；mode 字符串不受条目形状影响。
-    // 跨窗/异步合流兜底上限 16（v557 起原 8）：优先保留原生阵容，超出时截断尾部第三方宠物（specs/pet-library.md §5.1）。
+    // 跨窗/异步合流兜底上限 16（v557 起原 8）：优先保留原生阵容，超出时截断尾部第三方宠物。
     var out = zuMascotNativeList().slice();
     var keys = zuMascotEnabledCustom();
     if (!keys.length) return out;
@@ -839,7 +839,7 @@
   }
 
   function zuMascotFindStackTarget(actors, actor, rec) {
-    // 自由停放不做叠塔物理（specs/pet-library.md §9.5）：free actor 既不找塔也不当塔。
+    // 自由停放不做叠塔物理：free actor 既不找塔也不当塔。
     if (actor && actor.placement === "free") return null;
     var cx = actor.x + actor.w / 2, groundY = zuMascotGroundY(rec, actor);
     var best = null, bestDist = 38;
@@ -950,7 +950,7 @@
     } catch (e) { return composer.parentElement || null; }
   }
 
-  // ---------- 舞台几何缓存（v587 调度预算，specs/pixel-mascot.md「调度预算与几何缓存」） ----------
+  // ---------- 舞台几何缓存（v587 调度预算「调度预算与几何缓存」） ----------
   // 每舞台一份 rec.geo：host/queue/row/按钮的矩形与计算样式只在缓存失效时重读。
   // 失效源：ResizeObserver（舞台/宿主/composer scope 尺寸变化——队列与状态行的出现消失改变 scope 高度）
   // 或 ≥ZU_MASCOT_GEO_RECHECK_MS 兜底对账。RO 回调只置 dirty 并提前唤醒节拍，绝不在回调里读布局。
@@ -1118,7 +1118,7 @@
     else stage.removeAttribute("data-polite");
   }
 
-  // ---------- 拖拽统一出口（specs/pet-library.md §9.4）：pointerup / pointercancel /
+  // ---------- 拖拽统一出口：pointerup / pointercancel /
   // lostpointercapture / window blur / 页面 hidden / dispose / 舞台销毁全部经此结束并释放 capture ----------
   function zuMascotEndDrag(rec, actor, opts) {
     if (!actor || !actor.dragging) return;
@@ -1178,7 +1178,7 @@
       actor.userPlaced = true;
       var thrown = false;
       var zphys = zuMascotPhysCfg();
-      // 新物理甩抛/弹弓（specs/smart-pet-physics.md §5/§6）：速度一律轨迹模型 px/s，边界换算 px/tick
+      // 新物理甩抛/弹弓：速度一律轨迹模型 px/s，边界换算 px/tick
       if (!cancelled && zuMascotPhysOn(rec) && zphys.enabled !== false && !zuMascotReducedMotion()) {
         var vel = null;
         if (slingWas) {
@@ -1262,7 +1262,7 @@
 
   function zuMascotCancelAllDrags(cancelled) {
     // window blur / 页面 hidden / dispose / 菜单打开 的全量收口：逐舞台结束在拖拽的 actor，
-    // 并把飞行中的 actor 一律安全落定（不落盘）、拆弹弓 UI、清弹弓候选（specs/smart-pet-physics.md §10）。
+    // 并把飞行中的 actor 一律安全落定（不落盘）、拆弹弓 UI、清弹弓候选。
     var sweep = function (rec) {
       if (!rec || !rec.actors) return;
       for (var i = rec.actors.length - 1; i >= 0; i--) {
@@ -1355,7 +1355,7 @@
     if (typeof window === "undefined" || !window || typeof window.addEventListener !== "function") return;
     var onBlue = function () {
       zuMascotCancelAllDrags(true);
-      // 失焦同样退出悬停与环视：blur 后不挥手、环视帧清零（specs/pixel-mascot.md §9.4）
+      // 失焦同样退出悬停与环视：blur 后不挥手、环视帧清零
       var nowB = Date.now();
       var walkB = function (rec) {
         if (!rec || !rec.actors) return;
@@ -1430,7 +1430,7 @@
           onError: function () { if (!actor.torndown && !stale()) zuMascotSpriteFail(rec, actor); }
         });
         actor.adapter = adapter;
-        // 受信扩展动画位图挂载（specs/smart-pet-animations.md §8）：按 petKey 惰性取 pet-lib-anim-list
+        // 受信扩展动画位图挂载：按 petKey 惰性取 pet-lib-anim-list
         // → loadAsset 扩展图集 → adapter.attachExt；引用计数归 runtime，dispose 经 extHandle 释放
         if (typeof zuPetAnimExtRuntimeAttach === "function") {
           try { adapter.extHandle = zuPetAnimExtRuntimeAttach(adapter); } catch (eE) { }
@@ -1440,7 +1440,7 @@
           zuPetLookSubscribe(adapter);
         }
         // 在途挂载补同步当前姿态（success 不补庆祝：重挂不补，§9.3）；旧 adapter 已庆祝过的轮记入
-        // 新 adapter 的账本，乱序重推的同 turn success 不再补播（specs/pixel-mascot.md §9.3）
+        // 新 adapter 的账本，乱序重推的同 turn success 不再补播
         try {
           var ph0 = rec.sentSpritePhase || rec.taskPose || "";
           if (ph0 === "success") ph0 = "";
@@ -1487,7 +1487,7 @@
     }
   }
 
-  // v557 第三方宠物空闲自主巡逻（specs/pixel-mascot.md）：会话空闲时随机沿输入框舞台走动（图集 1/2 行），
+  // v557 第三方宠物空闲自主巡逻：会话空闲时随机沿输入框舞台走动（图集 1/2 行），
   // 会话相位/拖拽/悬停/环视/reduced/polite 任一存在即让位；自由停放位与预览舞台不巡逻（自由位是用户摆放的、预览要静态看姿态）。
   function zuMascotSpritePatrol(rec, actor, now, reduced, polite) {
     var an = actor.adapter ? actor.adapter.animator : null;
@@ -1570,7 +1570,7 @@
     }
   }
 
-  // ---------- 自由停放（specs/pet-library.md §9.5）：placement:"free" 时唯一窗口级舞台 ----------
+  // ---------- 自由停放：placement:"free" 时唯一窗口级舞台 ----------
   function zuMascotFreeTitleSafe() {
     return 48;   // 宿主标题栏 -webkit-app-region:drag 拖拽区高度
   }
@@ -1606,7 +1606,7 @@
     };
   }
 
-  // 输入矩形避让（specs/pet-library.md §9.5）：目标点与活动输入卡相交时优先上移到卡顶之上，
+  // 输入矩形避让：目标点与活动输入卡相交时优先上移到卡顶之上，
   // 放不下再贴卡底；纯函数，拖拽 onMove 与初始布局/缩放重钳位（FreeApplyPos）共用同一口径。
   function zuMascotFreeAvoidInput(b, x, y, w, boxH) {
     if (!b || !b.hr || !(b.hr.width > 0)) return y;
@@ -1624,7 +1624,7 @@
     var maxY = Math.max(topSafe, sz.h - (actor.boxH || 56));
     var x = Math.round(Math.max(0, Math.min(1, actor.fx == null ? 0 : actor.fx)) * maxX);
     var y = Math.round(topSafe + Math.max(0, Math.min(1, actor.fy == null ? 0.85 : actor.fy)) * Math.max(1, maxY - topSafe));
-    // 初始布局/缩放重钳位与拖拽同一避让口径：不遮活动输入卡、不进标题栏拖拽区（specs/pet-library.md §9.5）
+    // 初始布局/缩放重钳位与拖拽同一避让口径：不遮活动输入卡、不进标题栏拖拽区
     var fb = zuMascotFreeBounds(rec, actor);
     y = zuMascotFreeAvoidInput(fb, x, y, actor.w || 72, actor.boxH || 56);
     x = Math.max(fb.x0, Math.min(fb.x1, x));
@@ -1662,7 +1662,7 @@
     return n;
   }
 
-  // 自由停放重置位置（specs/pet-library.md §9.5）：调用后下一拍把自由停放舞台全部 actor（含原生与第三方）
+  // 自由停放重置位置：调用后下一拍把自由停放舞台全部 actor（含原生与第三方）
   // 铺回默认位置（第三方按当前配置里的 freePositions 取不到就用默认槽位）。
   function zuMascotFreeReset() {
     if (stale() || zuMascotPlacement() !== "free" || !zuMascotIsEnabled()) return;
@@ -1882,7 +1882,7 @@
       nextExtraAt: Date.now() + (isMini ? 2000 : 2600 + idx * 1800),
       asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false,
       dragStartX: 0, dragStartY: 0, dragBaseX: 0, dragBaseY: 0, moveSamples: [], sym: "", clicks: [],
-      // sprite 接线字段（specs/pet-library.md §9）：adapter 就绪前不绘制
+      // sprite 接线字段：adapter 就绪前不绘制
       adapter: null, slotState: "", spriteDirty: true, lastDrawKey: "", lastRectKey: "",
       spriteFeet: 0, spriteW: 0, spriteH: 0, boxH: isMini ? 36 : 56,
       captureId: null, dragLastCX: null, dragLastCY: null, fx: null, fy: null,
@@ -1898,7 +1898,7 @@
     var onDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.preventDefault();
-      // 手动睡眠：单击/拖拽只唤醒，不计数不拖拽不弹弓（specs/smart-pet-physics.md §4；PC4 X06：
+      // 手动睡眠：单击/拖拽只唤醒，不计数不拖拽不弹弓（smart-pet-physics.md（git 历史） §4；PC4 X06：
       // 唤醒意图经 requestSleepIntent 上报，drag 来源标注「显式唤醒」；V2 表无记录时回落 V1 setSleep 链）
       if (zuMascotPhysManualAsleep(actor)) {
         var pkSleep = zuMascotActorPetKey(actor);
@@ -1980,7 +1980,7 @@
       }
       var nx, ny;
       if (rec.isFree) {
-        // 自由停放：只在窗口安全边界内移动，并避开活动输入矩形（specs/pet-library.md §9.5）
+        // 自由停放：只在窗口安全边界内移动，并避开活动输入矩形
         var fb = zuMascotFreeBounds(rec, actor);
         var fx2 = Math.max(fb.x0, Math.min(fb.x1, actor.dragBaseX + dx));
         var fy2 = Math.max(fb.y0, Math.min(fb.y1, actor.dragBaseY + dy));
@@ -2009,7 +2009,7 @@
       }
       zuPetPhysTrailPush(actor.moveSamples, { t: pnowM, x: nx, y: ny }, pnowM);
       if (actor.adapter) {
-        // 12px 方向磁滞在 animator 内部按事件增量累积（specs/pet-library.md §9.2）
+        // 12px 方向磁滞在 animator 内部按事件增量累积
         var ndx = (ev.clientX || 0) - (actor.dragLastCX == null ? (ev.clientX || 0) : actor.dragLastCX);
         var ndy = (ev.clientY || 0) - (actor.dragLastCY == null ? (ev.clientY || 0) : actor.dragLastCY);
         actor.dragLastCX = ev.clientX || 0;
@@ -2026,7 +2026,7 @@
     var onDragCancel = function () { zuMascotEndDrag(rec, actor, { cancel: true }); };
     var onHoverEnter = function () { zuMascotActorHover(actor, true); };
     var onHoverLeave = function () { zuMascotActorHover(actor, false); };
-    /* Pet 3.0 右键菜单（C-integration §5，specs/smart-pet-center-ui.md §7 全集）：正式舞台换 zuPetMenu，
+    /* Pet 3.0 右键菜单（C-integration §5）：正式舞台换 zuPetMenu，
      * 预览舞台保持只吞事件。打开即让位（menuYield + CancelAllDrags + bhv.menuOpen），关闭还原由
      * handle.close 包装与 zuMascotMenuYieldSync 每拍对账双保险（B 的内部关闭不经 handle）。 */
     var zuPetMenuOpenThis = function (openerEl) {
@@ -2061,7 +2061,7 @@
             var bhvSup = bhvCaps && bhvCaps.support ? bhvCaps.support[bhvAid] : "";
             var bhvBad = bhvSup === "static";
             bhvAnimChildren.push({
-              id: "anim:" + bhvAid, label: zuPetAnim.name(bhvAid, bhvLangEn),   // 动作显示名（specs/smart-pet-animations.md §9），不再显示内部 id
+              id: "anim:" + bhvAid, label: zuPetAnim.name(bhvAid, bhvLangEn),   // 动作显示名，不再显示内部 id
               disabled: bhvBad,
               reason: bhvBad ? (bhvLangEn ? "Unavailable for this pet" : "该伙伴当前素材不可用") : ""
             });
@@ -2349,7 +2349,7 @@
   var zuMascotPhysLastStepTs = 0;   // 上次实际步进的 rAF 时间戳：30 步/秒预算的间隔基准
 
   // 是否有演员仍在运动（specs/pixel-mascot.md「调度预算与几何缓存」）：flying（抛掷/互跳空中）、
-  // floorJump（跨区跳跃）或 thinkingMove（长思考位移）；Pet 3.0 物理（specs/smart-pet-physics.md）另有弹簧拖拽、挤压与
+  // floorJump（跨区跳跃）或 thinkingMove（长思考位移）；Pet 3.0 物理另有弹簧拖拽、挤压与
   // 残余速度三种运动态，一并计入——否则 ArmPhys 的静止门会把它们挡在环外。keep 返回语义与其一致：全静止时 StepPhysics 返回 false。
   function zuMascotPhysPending() {
     var pending = false;
@@ -2381,7 +2381,7 @@
     return drag;
   }
 
-  var zuMascotPhysSeq = 0;   // 稳定 actor ID（碰撞 pair 去重，specs/smart-pet-physics.md §7）
+  var zuMascotPhysSeq = 0;   // 稳定 actor ID（碰撞 pair 去重）
 
   /* 物理/轨迹时钟：perfMs/performance.now 优先，回退 Date.now（夹具可控）。
      轨迹样本必须全程同一时钟，不得与 Date.now 混用（两套纪元会破坏释放窗口过滤）。 */
@@ -3651,7 +3651,7 @@
 
   function zuMascotSetAllHidden(hidden) {
     // hidden/blur 收口：全部 sprite adapter 统一冻结（吞悬停 dwell、待播庆祝与环视帧），
-    // 收尾对账环视监听（不合格即摘 document pointermove / window resize，specs/pixel-mascot.md §9.4）。
+    // 收尾对账环视监听（不合格即摘 document pointermove / window resize）。
     var now = Date.now();
     var walk = function (rec) {
       if (!rec || !rec.actors) return;
@@ -3675,12 +3675,12 @@
     try {
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
     if (zuDocHidden()) {
-      // 页面隐藏也是拖拽出口（specs/pet-library.md §9.4）：先收口再停拍。
+      // 页面隐藏也是拖拽出口：先收口再停拍。
       // 隐藏期间全部 sprite adapter 冻结（吞悬停与待播庆祝），环视对账摘除 document pointermove
-      // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
+      // 与 window resize 监听；恢复可见由 RenderStage 重设 setHidden。
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
-      zuMascotPhysDiag(0, 0);   // 隐藏停全部物理：raf/physActive 归零（specs/smart-pet-physics.md §11）
+      zuMascotPhysDiag(0, 0);   // 隐藏停全部物理：raf/physActive 归零
       zuMascotQuietNext = false;   // 恢复可见由 OnVisible 重新按可见度调度，不沿用隐藏前的静默长拍
       zuMascotTickDebt = 0;        // 在途长拍的欠账一并作废：OnVisible 补拍从基拍起算，首拍不得一次 +10 跳相位
       return;
@@ -3803,7 +3803,7 @@
     p.actors = [];
     p.stage.innerHTML = "";
     p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(",");   // 启用集变化也触发预览重建（v557）
-    // v557 起预览舞台 = 原生阵容 + 已启用第三方宠物（sprite 条目，specs/pixel-mascot.md「预览舞台」）：
+    // v557 起预览舞台 = 原生阵容 + 已启用第三方宠物（sprite 条目「预览舞台」）：
     // 素材接线与逐帧渲染复用正式舞台的 AttachSprite / RenderSpriteActor；会话任务姿态不属于预览。
     var list = zuMascotNativeList();
     if (!list.length) list = ZU_MASCOT_MODES.quad_crabs;
@@ -3938,7 +3938,7 @@
     return "thinking";
   }
 
-  // 宿主原始相位里只取第三方（sprite）宠物需要的两个串（specs/pet-library.md §9.3）：取消 → completedInterrupted
+  // 宿主原始相位里只取第三方（sprite）宠物需要的两个串：取消 → completedInterrupted
   // （中性：不庆祝、不借失败姿态）；等待确认 → 最后一个活动工具行 pendingApproval（近似投影，多工具并行可能漏）。
   // 08 分片把它放进 meta.rawPhase；其余情况一律空串，原生宠物不读它。
   function zuMascotRawPhaseOf(stats) {
@@ -4036,7 +4036,7 @@
     var isAnchor = !rec.isFree || projectToStage !== false;
     var sidKey = rec.isFree ? ((meta && meta.sid) ? String(meta.sid) : "") : "";
     var slot = rec.isFree ? zuMascotFreeSlot(rec, sidKey) : rec;
-    // sprite 宠的相位：宿主原始相位里的取消/等待优先，否则同原生宠的 taskPose（specs/pet-library.md §9.3）
+    // sprite 宠的相位：宿主原始相位里的取消/等待优先，否则同原生宠的 taskPose
     var spritePhase = (meta && (meta.rawPhase === "completedInterrupted" || meta.rawPhase === "pendingApproval")) ? meta.rawPhase : phase;
     var slotChanged = !(phase === slot.taskPose && turnKey === slot.sentTurnKey);
     var spriteChanged = spritePhase !== slot.sentSpritePhase;

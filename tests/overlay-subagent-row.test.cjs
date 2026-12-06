@@ -98,7 +98,7 @@ function extractRender(lang) {
     console,
   });
   const fn = vm.runInContext(
-    // subRowTipHTML 的 CSS 段经 zuRtCss 引用 00-ui-b 原语（specs/ui-design-system.md §11.1）：
+    // subRowTipHTML 的 CSS 段经 zuRtCss 引用 00-ui-b 原语：
     // 预拼进同一求值体（同 overlay-resmon-registry.test.cjs 预拼 00-ui-a 的做法）。
     '(function(){' + readOverlayPart('00-ui-b-primitives.js') + getNamedSlice('subAgentRows') +
     '\nreturn { render: renderSubAgentRows, tip: subRowTipHTML, dur: subRowDurText, root: subRowPaneRoot };})();', ctx);

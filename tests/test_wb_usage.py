@@ -213,7 +213,7 @@ class ParseTests(unittest.TestCase):
 
 
 class CacheAndListingTests(unittest.TestCase):
-    """有界读盘缓存与目录清单哨兵（specs/workbuddy-transcript-cache.md）。
+    """有界读盘缓存与目录清单哨兵。
 
     锁口径：未变热帧零正文打开；变更帧只重读必要文件；超限走 LRU 淘汰而不是整表
     清空；同 size 同 mtime_ns 的换文件替换靠 inode 识别；缓存命中与冷解析逐字段一致。"""

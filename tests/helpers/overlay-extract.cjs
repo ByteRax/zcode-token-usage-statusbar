@@ -92,10 +92,10 @@ const NAMED_SLICES = {
    * tip-layout/tooltip-span/speed-chart 家族只切 07 分片进 VM，html() 新引用模块级助手
    * 时必须把这个切片前置拼进 helpers（zuBarSortItems is not defined 断链，62 例回归根因）。 */
   barOrderHelpers: ['  var ZU_BAR_KEYS =', '  var state = {'],
-  /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：展示协调器（08，updateLive 尾部到 liveTipBuiltAt
+  /* 速度格稳定占位：展示协调器（08，updateLive 尾部到 liveTipBuiltAt
    * 声明之前的全部实例级状态）与折叠段的折叠/回展循环（12，候选计算到 speedMinOn 回写）。
    * 行为测试见 overlay-speed-slot.test.cjs（协调器时间戳显式注入；折叠循环用可控 scrollWidth 桩）。 */
-  speedDisp: ['    /* ---------- 展示协调器（specs/speed-chip-stable-slot.md）', '    var liveTipBuiltAt = -Infinity'],
+  speedDisp: ['    /* ---------- 展示协调器', '    var liveTipBuiltAt = -Infinity'],
   speedFoldLoop: ['      var candidates = zuBarFoldOrder(rows.map(', '      syncSeparators();\n      var hidden = rows.filter('],
   /* 精简主题速率 chip 的面/档位色/全称取值段（11 分片 syncTpsChip；v476 起首行是会话均兜底面判定 avgFace） */
   tpsChipFace: ['      var avgFace = v.kind !== "live" && !(v.dbTps > 0) && v.sessAvg > 0;', '      var prevT = chip.__zuT;'],
@@ -126,10 +126,10 @@ const INJECT_SLICES = {
   /* v497 sysmon 三 Map 的两处窗口销毁清理（变异 S6）：maybeSpawn 兜底清扫 + destroyed hook */
   sysmonPruneBlock: ['let sysmonPruned = false;', 'if (sysmonPruned) sysmonSyncSubscribed();', { includeEnd: true }],
   sysmonDestroyBlock: ['windowQuotaSelections.delete(wc.id);', 'if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();', { includeEnd: true }],
-  /* Fastfetch 硬件传感器增强（specs/fastfetch-sensor-enhancement.md §9）：IPC/推送/对话适配 + 管理器初始化 */
+  /* Fastfetch 硬件传感器增强：IPC/推送/对话适配 + 管理器初始化 */
   fastfetchBlock: ['/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配', 'async function handleResmonRequest(req, wc) {'],
   fastfetchInitBlock: ['/* ---------- Fastfetch 硬件传感器组件管理器', '/* ---------- v258 主进程子模块热替换'],
-  /* 市场行情设置（D07′，specs/market-settings-panel.md §2/§3）：主进程桥的锁/校验/读写/目录监听区块 */
+  /* 市场行情设置（D07′）：主进程桥的锁/校验/读写/目录监听区块 */
   marketSettings: ['/* ---------- market settings (D07′', '/* end market settings */', { includeEnd: true }],
 };
 
@@ -145,7 +145,7 @@ function getInjectSlice(name, opts = {}) {
   return sliceInject(pair[0], pair[1], { ...(pair[2] || {}), ...opts });
 }
 
-/* 设计 Token 包装规范化（specs/ui-design-system.md）：把 `var(--zu-ui-<name>,X)` 还原成 X（只剥最外层、括号配对）。
+/* 设计 Token 包装规范化：把 `var(--zu-ui-<name>,X)` 还原成 X（只剥最外层、括号配对）。
  * 供既有源码串断言继续按「迁移前的原文」匹配：Phase 3 起桌面分片里的宿主颜色引用统一包了一层语义 Token，
  * 取值不变；包装本身的正确性（host 一致、内层原文不变、候选清零）由 tests/overlay-ui-token-wraps.test.cjs 接管。 */
 function unwrapTokens(src) {

@@ -1,5 +1,5 @@
 "use strict";
-// 套餐额度消耗明细（specs/quota-usage-details.md §6）：主桥冷接线回归。
+// 套餐额度消耗明细：主桥冷接线回归。
 // pollPluginRequests 的前缀转发 + handleQuotaDetailRequest / quotaDetailLocal / setQuotaDetailPrefs
 // / quotaDetailPrefs 四个真实函数切片直跑：信封校验、白名单键、只读 Python 起停、偏好事务、能力标记。
 const test = require("node:test");

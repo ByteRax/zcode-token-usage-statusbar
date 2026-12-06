@@ -5,7 +5,7 @@
 不读取可能滞后的根 overlay.js；通过 build_overlay.assemble_bytes 取得含 VERSION
 台账折叠的桌面完整输出。运行时不下载代码，也不提取/复制 CSS、图标或设置子集。
 
-产物不入库（specs/mobile-userscript-build.md）：默认写到仓库根 dist/（已忽略），
+产物不入库：默认写到仓库根 dist/（已忽略），
 --out-dir 指定其它目录；正式发版由 release_tool.py publish 调用 build() 现建并上传。
 
 用法：

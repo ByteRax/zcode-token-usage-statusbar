@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * PC4 Beta · 聊天服务（specs/03-dialogue-topic-meme.md §5，CONTRACT_LOCK §5，X01/X07 重写）
+ * PC4 Beta · 聊天服务（03-dialogue-topic-meme（PC4 Beta 工作包文档，未入库） §5，CONTRACT_LOCK §5，X01/X07 重写）
  *
  * 只有显式用户发送才进本服务；任何自动行为（行为核心 / 梦话 / 碎碎念）都没有 chatComplete
  * 可达路径——V1 的 reserveAuto() 与 whisper.autoAI 配置读取已整体删除，本文件不再提供任何

@@ -60,7 +60,7 @@
     var curDisplay = "none", lastPos = [-1, -1], hideSince = 0;
     /* v80：true=条挂在输入卡片内部（group/toolbar 工具行之后）；false=旧 below-card 悬浮兜底 */
     var cardMode = false;
-    /* v444（issue #452，specs/perf-lag-reduction.md 规则 19）：track 几何段信号驱动。trackAt=上次几何段时刻；
+    /* v444（issue #452 规则 19）：track 几何段信号驱动。trackAt=上次几何段时刻；
      * trackCard=上次几何段时的 cardMode（翻转后的首帧必读）；trackDirty=脏标（条面重建、条面滚动、解除让位
      * 抑制、ResizeObserver 尺寸信号与视口变化时置位）；trackVw/trackVh=上一帧视口（无 window 尺寸的环境恒 0，
      * 永不误判变化）；trackFastUntil=视口变化后的逐帧保持期截止；trackFrames/trackPasses=走到门的帧数/执行
@@ -394,7 +394,7 @@
       }
       if (bar.classList.contains("zu-in")) mountBelowCard();   // 换卡先回落兜底形态，heavy 同 tick 重判挂载
     }
-    /* ---------- v582 ZCode 增强：队列卡住自动执行（specs/zcode-enhance-queue-autorun.md） ----------
+    /* ---------- v582 ZCode 增强：队列卡住自动执行 ----------
      * 宿主 v4 队列的唯一自动提升闸门要求 goal target 落为 complete，而验证器可能永远不被
      * 执行（运行时命令队列滞留让续跑循环静默退出，2026-12-04 实测），排队项就此卡死。
      * 这里在 heavy 拍上按窄口径代点队首「立即」：宿主自己想自动执行（面板 autoDrain=true）
@@ -464,7 +464,7 @@
         FATAL.qAutorunLastId = id;
       }
     }
-    /* v349（issue #342，specs/perf-lag-reduction.md 规则 18b）：单拍同步 ≥16ms（一帧预算）时
+    /* v349（issue #342 规则 18b）：单拍同步 ≥16ms（一帧预算）时
      * 跳拍降频（600ms→最长 2.4s），只在宿主主线程已被 guest 长帧/GC 占满时降低对账频率；
      * <16ms 立即回 600ms，健康机器逐字不变。setInterval 拓扑与 dispose 不变。 */
     var heavyLvl = 0, heavyRunAt = 0;
@@ -564,7 +564,7 @@
         }
         if (pSid !== pickedSid) render(state.data);   // 切换了会话：立即按缓存 payload 重渲染
       }
-      zuQueueAutorunTick();   // v582：队列卡住自动执行对账点（开关关/条件失配时内部即清零计时，specs/zcode-enhance-queue-autorun.md）
+      zuQueueAutorunTick();   // v582：队列卡住自动执行对账点（开关关/条件失配时内部即清零计时）
       var heavyCost = perfMs() - heavyT0;
       FATAL.heavyCost = Math.round(heavyCost);
       heavyLvl = heavyCost >= 16 ? Math.min(3, heavyLvl + 1) : 0;
@@ -764,11 +764,11 @@
     var foldDirty = true, foldWidth = -1, foldMainW = -1, foldFont = "", foldPrioritySig = "", foldedKeys = "";
     var speedRoomOthers = 0;   // 窄档下其它格未折叠的自然宽（整条档位探针第三档量得；窄档真实空位判定用）
     var foldTrigger = true;
-    var speedMinOn = false;   // 速度格「极窄」档（data-zu-speed-min，仅图标）是否在用：离开折叠态时的清理判据（specs/speed-chip-stable-slot.md）
+    var speedMinOn = false;   // 速度格「极窄」档（data-zu-speed-min，仅图标）是否在用：离开折叠态时的清理判据
     var FOLD_HYS = 24;   // 迟滞带（px）：进入折叠 ov>1；折叠态需 slack≥FOLD_HYS 才尝试回展
     var ZU_SPEED_FACE_KEY_RE = /(<span class="zu-live[^"]*">)[\s\S]*?<\/span><\/span><\/span>/;   // 窄宽探针测量签名剔除速度格面内容（见 track 内注释）
     var ZU_SPEED_FULL_ATTRS_RE = / aria-label="[^"]*" data-zu-full="[^"]*"/;   // 同上：剔除速度格全称属性（随状态/计时变化，不影响布局）
-    /* 药丸速度格档位（specs/speed-chip-stable-slot.md）：药丸条按内容定宽、没有窄宽状态机——速度格
+    /* 药丸速度格档位：药丸条按内容定宽、没有窄宽状态机——速度格
      * 档位随卡片可用宽度升降：条宽触顶（被 max-width 钳住）即降一档（同帧量到不再触顶为止，最多
      * 两步），升一档所需的宽度增量加 24px 迟滞带装得下才升。档宽差按 em 计：宽裕→中等 3.4em（上界
      * 3.38em 在界面字号 13px）、中等→紧张 3.8em（上界 3.7em 在 11px）——中等/紧张档缩字号、宽裕档
@@ -813,7 +813,7 @@
       moreButton.setAttribute("aria-expanded", "false");
       if (restoreFocus && moreButton.focus) moreButton.focus();
     }
-    /* 菜单项实时值：速度格面是精简文案（标签+数值），完整状态词在 data-zu-full（specs/speed-chip-stable-slot.md）；
+    /* 菜单项实时值：速度格面是精简文案（标签+数值），完整状态词在 data-zu-full；
      * 其余格无该属性回退 textContent。两处同步点内联同一表达式（切片夹具按函数锚点提取，勿抽成外部助手）。 */
     function moreEntriesSync() {
       var list = Array.prototype.filter.call(main.querySelectorAll(":scope > .it"), function (el) {
@@ -867,7 +867,7 @@
         if (b.__tip !== el.__tip) b.__tip = el.__tip;
       });
     }
-    /* 条面内容宽（specs/statusbar-layout.md「真实布局测量」的补充，specs/speed-chip-stable-slot.md 定案）：
+    /* 条面内容宽（statusbar-layout.md（git 历史）「真实布局测量」的补充 定案）：
      * .zu-main 用 space-between 摊开子项，scrollWidth 以 clientWidth 为下限——非溢出态恒等于
      * clientWidth（宿主实测：内容 151px 装进 300px 容器 scrollWidth=300），「富余 ≥FOLD_HYS 才回展」
      * 的判据因此从未成立：折叠循环每轮多折一格，折叠态的逐帧回展触发器是死分支。这里按可见子项
@@ -946,7 +946,7 @@
       if (zuBarContentWidth() > main.clientWidth + 1) {
         moreButton.dataset.zuVisible = "1";
         for (; fi < candidates.length && zuBarContentWidth() > main.clientWidth + 1; fi++) {
-          /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：轮到速度格先降「极窄」（仅图标）
+          /* 速度格稳定占位：轮到速度格先降「极窄」（仅图标）
            * 再判溢出——装得下就停在这一步，仍溢出才折叠。固定语义的最后一步保留。 */
           var foldEl = candidates[fi].el;
           if (foldEl.dataset.zuKey === "speed" && foldEl.dataset.zuSpeedMin !== "1") {
@@ -1014,7 +1014,7 @@
       if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250) {
         narrowCheckAt = trackNow;
         var mainStyle = getComputedStyle(main);
-        /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：速度格外宽固定、其面文字不影响自然宽，
+        /* 速度格稳定占位：速度格外宽固定、其面文字不影响自然宽，
          * 测量签名把 .zu-live 内容与格上的全称属性（aria-label / data-zu-full，随状态与计时变化）
          * 剔除——计时/速度走字不再触发整条克隆重测（此前每 250ms 一次）。面结构恒为「.zu-live
          * 包装层 + 2~3 个无嵌套子 span + 格收尾」，包装层收尾唯一可辨；两属性由 zuSpeedCellAttrs
@@ -1041,7 +1041,7 @@
             /* 同理剥速度格极窄档：折叠段内写入的 data-zu-speed-min 若被探针量到，自然宽会随
              * 档位反转（极窄装得下→离开折叠→恢复全宽→又溢出），与 v357 同款震荡环 */
             probeMain.querySelectorAll("[data-zu-speed-min]").forEach(function (el) { el.removeAttribute("data-zu-speed-min"); });
-            /* 完成态紧凑占位（specs/speed-chip-stable-slot.md）：完成态的空标签会让速度格按 7.2em 下限量，整条会随
+            /* 完成态紧凑占位：完成态的空标签会让速度格按 7.2em 下限量，整条会随
              * 「当前是不是完成态」升降档（一轮对话里反复切）。副本里给空标签填占位文字，恒按有状态词的档位占位量。 */
             var probeSpLabel = probeMain.querySelector(".it.zu-speed>.zu-live>.zu-sp-label");
             if (probeSpLabel && !probeSpLabel.textContent) probeSpLabel.textContent = "占位";
@@ -1087,7 +1087,7 @@
           foldDirty = true;   // 档位切换即重算折叠（折叠仅在 shrink===2 生效）
           try { sysmonApplyFace(); } catch (e) { }   // v356：format:"auto" 的系统状态面随档位切换（探针节流与迟滞沿用窄宽状态机，无新探针）
         }
-        /* 窄档真实空位（specs/speed-chip-stable-slot.md「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
+        /* 窄档真实空位（speed-chip-stable-slot.md（git 历史）「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
          * 空间，带状态词的速度面不必跟着收成「图标+数值」。空位 = 容器宽 − 其它格未折叠时在窄档下要占的宽
          * （speedRoomOthers，上面探针的第三档量得）——与折叠状态、速度格自身宽度都无关，不构成反馈环；装得下速度格
          * 固定宽（6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
@@ -1198,7 +1198,7 @@
     }
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
-      var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计（specs/perf-observe.md §F）
+      var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计
       var trackOvOnly = false;  // 轻量帧：只补溢出对账欠账（显隐状态未变，跳过全部显隐读取）
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
@@ -1585,7 +1585,7 @@
       ownsComposer: function (el) { return !inactive() && composer === el; },
       openMascotSettings: function (host) {
         if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;
-        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcM) { } }   // v574：右键直达落「宠物管理」Tab（specs/smart-pet-center-ui.md）
+        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcM) { } }   // v574：右键直达落「宠物管理」Tab
         if (typeof openSettings === "function") {
           openSettings({ section: "mascot", focusOrigin: document.activeElement });
           return true;
@@ -1674,7 +1674,7 @@
         return info;
       },
       rotatorStats: function () { return inactive() ? null : { stats: liveStatsCur, model: quotaModel, provider: quotaProvider, session: lastView && lastView.session }; },
-      /* 轮播实时速度段（specs/status-rotator-work-duration.md）：把子代理速率槽位（08 分片
+      /* 轮播实时速度段：把子代理速率槽位（08 分片
        * subRate.slots，键=子会话 sid）原引用交给轮播按 loading 行所属窗格逐行取数——
        * 只读引用零拷贝，槽位值由既有 store 通知链原地更新。 */
       subRateSlots: function () { return inactive() ? null : subRate.slots; },
@@ -1729,37 +1729,38 @@
       },
     };
     instances.push(api);
-    /* v509：设计 Token 样式表每 document 每代一份（specs/ui-design-system.md §3）；00-ui-a 分片缺席的切片沙箱直接跳过 */
+    /* v509：设计 Token 样式表每 document 每代一份；00-ui-a 分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
-    /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/task-background-running-badge.md）；分片缺席的切片沙箱直接跳过 */
+    /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuTbrBoot === "function") zuTbrBoot(); } catch (e) { }
-    /* v578：项目行「运行中」转圈是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/project-row-running-spinner.md）；分片缺席的切片沙箱直接跳过 */
+    /* v578：项目行「运行中」转圈是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuProjRunBoot === "function") zuProjRunBoot(); } catch (e) { }
-    /* v563：侧栏「归档管理」快捷按钮是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/sidebar-archive-button.md）；分片缺席的切片沙箱直接跳过 */
+    /* v563：侧栏「归档管理」快捷按钮是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
-    /* v603：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/quota-auto-resume.md）；
+    /* v603：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 默认关（zusage3.autoResume 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }
-    /* v628：聊天报错自动重试是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/chat-error-auto-retry.md）；
+    /* v628：聊天报错自动重试是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 默认关（zusage3.errRetry 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuCerBoot === "function") zuCerBoot(); } catch (e) { }
     /* 会话资源中心右键入口（specs/session-assets-invoke.md §3）：进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 只认插件状态帧 sessionAssets 三个能力值（任一缺失或非 true 即关闭、零足迹），分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuSessionAssetsBoot === "function") zuSessionAssetsBoot(); } catch (e) { }
     /* 平滑打字光标：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/smooth-caret.md） */
+
     try { if (typeof zuCaretBoot === "function") zuCaretBoot(); } catch (e) { }
-    /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/prompt-suggester.md） */
+    /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动 */
     try { if (typeof zuSuggestBoot === "function") zuSuggestBoot(); } catch (e) { }
-    /* 像素伙伴：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pixel-mascot.md） */
+    /* 像素伙伴：进程级分片，顶层零副作用——随首个实例创建在此幂等启动 */
     try { if (typeof zuMascotBoot === "function") zuMascotBoot(); } catch (e) { }
-    /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
+    /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
     /* 智能伙伴 3.0 额度情绪：进程级分片，顶层零副作用——未 start 时 onFrame 自吞，故随首个实例创建在此幂等启动
-     *（specs/smart-pet-quota-notify.md；只置位、无定时器无监听器，热重载后由新代重新置位） */
+     *（smart-pet-quota-notify.md（git 历史）；只置位、无定时器无监听器，热重载后由新代重新置位） */
     try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.start === "function") zuPetQuota.start(); } catch (e) { }
     /* 宠物三 Tab 设置中心与推送重 sync：进程级分片，顶层零副作用——随首个实例创建在此幂等启动
-     * （specs/smart-pet-center-ui.md；右键菜单 zuPetMenu 无需 boot，按需打开） */
+     * （smart-pet-center-ui.md（git 历史）；右键菜单 zuPetMenu 无需 boot，按需打开） */
     try { if (typeof zuPetCenterBoot === "function") zuPetCenterBoot(); } catch (e) { }
     /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
      * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
@@ -1777,7 +1778,7 @@
     publishPaneDemand();
     return api;
   }
-  /* F-01 规则 22（specs/perf-lag-reduction.md）：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多
+  /* F-01 规则 22：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多
    * 一次，多实例/多分栏共享（防惊群）。0ms 槽：重启全部实例的 track rAF 循环；300ms 槽：主进程补拉——
    * 经既有插件请求通道发 stats-wake，主进程立即发起一帧泵查询并推送（旧主进程回 unknown action，无副作用）。
    * requestId 只作身份、不登记回执回调（补拉无需回包；登记会在主进程不回执时占满回调表）。

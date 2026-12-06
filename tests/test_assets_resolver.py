@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""artifact 解析器与文件引用路径策略的对抗式回归矩阵（specs/session-assets-data.md §7 / §10 / §11，
-specs/session-assets.md §9「安全不变量」）。
+"""artifact 解析器与文件引用路径策略的对抗式回归矩阵。
 
 覆盖对象是 `plugins/zcode-token-usage-statusbar/assets_query.py` 的纯函数层：`parse_artifact_uri`、
 `sanitize_path_segment`、`resolve_artifact_root`、`classify_reference_path`、`normalize_mime`、
@@ -470,7 +469,7 @@ class ClassifyReferencePathTests(unittest.TestCase):
         self.assertEqual(self.classify(HOME_POSIX + "/notes.txt ")["state"], "ok")
 
     def test_windows_trailing_dots_and_spaces_in_every_segment(self):
-        """Windows 吞的是每一个路径段的末尾，不只是文件名：`.ssh.\known_hosts` 就是 `.ssh\known_hosts`，
+        r"""Windows 吞的是每一个路径段的末尾，不只是文件名：`.ssh.\known_hosts` 就是 `.ssh\known_hosts`，
         `.zcode.\cli\db\db.sqlite` 就是宿主数据库，凭据目录同理；文件名规则按去掉尾点后的形态比对。"""
         win_env = {"APPDATA": r"C:\Users\w\AppData\Roaming", "LOCALAPPDATA": r"C:\Users\w\AppData\Local"}
         for path, reason in (

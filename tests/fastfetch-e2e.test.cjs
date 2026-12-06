@@ -12,7 +12,7 @@ const https = require("node:https");
 
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
 
-/* Fastfetch 端到端集成（主控补，specs/fastfetch-sensor-enhancement.md §10/§15）：
+/* Fastfetch 端到端集成（主控补）：
  *  真实 fastfetch-manager.cjs（官方资产夹具 importZip、真实 runtime_lock.py 跨进程锁、真实二进制执行）
  *  → 真实 sysmon-client.cjs（inject-main.cjs 的 sysmonBlock / fastfetchBlock / fastfetchInitBlock 切片装配，
  *  与生产同一套 facade 与 invalidateGroup 接线）→ 真实 V2 帧 → 真实 IPC 回执形状。

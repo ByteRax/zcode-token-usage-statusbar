@@ -254,7 +254,7 @@ test('state changes, external forces and visibility resume re-arm the physics lo
   h.ctx.zuMascotDispose();
 });
 
-test('Pet 3.0 运动态也过静止门：弹簧拖拽 / 挤压 / 残余速度都应拉起物理环（合并主线 v587 的 pending 门时的并集，specs/smart-pet-physics.md）', () => {
+test('Pet 3.0 运动态也过静止门：弹簧拖拽 / 挤压 / 残余速度都应拉起物理环（合并主线 v587 的 pending 门时的并集）', () => {
   const cases = [
     ['弹簧拖拽', { dragging: true, springMode: true, vx: 0, vy: 0 }],
     ['挤压', { dragging: false, flying: false, squashAt: 1, vx: 0, vy: 0 }],

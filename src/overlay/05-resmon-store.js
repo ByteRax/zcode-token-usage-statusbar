@@ -1,4 +1,4 @@
-/* src/overlay/05-resmon-store.js —— 资源中心共享 store：V2 帧校验入库、15 分钟历史 ring、渲染端本地样本、视图模型、事件时间线（specs/resource-center-interfaces.md §B.4） */
+/* src/overlay/05-resmon-store.js —— 资源中心共享 store：V2 帧校验入库、15 分钟历史 ring、渲染端本地样本、视图模型、事件时间线 */
   /* ---------- 资源中心共享 store（进程级）：主进程 V2 帧与渲染端本地样本的唯一落点。
    * 顶层只声明 var 与 function；跨模块调用（zuRcCfg / zuRcSevSmoothed / sysVolPick…）都在函数体内。
    * 帧在校验前按不可信输入处理：版本、代际序号、注册键、有限数逐一过门；旧主进程只推 V1 帧时
@@ -378,7 +378,7 @@
     out.stale = stale;
     if (stale) out.ageSec = Math.max(0, Math.round((now - stamp) / 1000));
     out.text = out.full = Math.round(usedPct) + "%";
-    out.sub = zuRcFmtBytes(vol.used, true) + " / " + zuRcFmtBytes(vol.total, true);   // 十进制 GB（对齐 macOS 设置，specs/statusbar-system-status.md 磁盘条）
+    out.sub = zuRcFmtBytes(vol.used, true) + " / " + zuRcFmtBytes(vol.total, true);   // 十进制 GB（对齐 macOS 设置 磁盘条）
     out.pct = usedPct;
     var sev = stale ? "normal" : zuRcSevSmoothed("storage", "system", pseudo, cfg, now, { freePct: vol.free_pct, key: ctx.projectPath || "system" });
     out.sev = sev;

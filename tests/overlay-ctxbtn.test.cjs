@@ -106,7 +106,7 @@ function harness({ clock, ls } = {}) {
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.ctxBtnTest = { instances: function() { return instances; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   let settingsPanel = null;
-  function firePanelChange(target) {   // ⚙ 面板 change 委托真实路径（面板经齿轮公开路径打开后摘回关闭态基线，specs/settings-center-v2.md §4）
+  function firePanelChange(target) {   // ⚙ 面板 change 委托真实路径（面板经齿轮公开路径打开后摘回关闭态基线）
     if (!settingsPanel) {
       const bars = [];
       (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(body);
@@ -455,7 +455,7 @@ test('both families contribute to the badge and countdown', () => {
   assert.match(rst(ui.btn).innerHTML, /<\/svg>2$/);
 });
 
-/* ---------- issue #658 重置卡镜像族去重（specs/reset-card-mirror-families.md） ----------
+/* ---------- issue #658 重置卡镜像族去重 ----------
  * 同一账号在 bigmodel.cn 与 z.ai 两处都有登录态时，两族查到同一份卡：徽标与悬停明细只算一份。
  * 条目一律用冻结时钟构造——rstEntry 取真实 Date.now，两次调用跨毫秒会让「相同」的卡不相等。 */
 const RST_NOW = 1800000000000;

@@ -8,7 +8,7 @@ function openQuotaSettings(prefs = {}) {
   h.inject();
   h.boot();
   h.tick();
-  /* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板——真实打开带 .open 且已回填控件，
+  /* 面板关闭态不在文档：经齿轮公开打开路径拿到面板——真实打开带 .open 且已回填控件，
    * 不再手工给一个关闭态面板加类 */
   const bars = [];
   (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);

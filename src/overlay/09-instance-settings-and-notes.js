@@ -76,7 +76,7 @@
         rotPreview.timer = null;
       }
       if (cur === "mascot") {
-        /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：进入分区不再强制回管理页——Tab 与滚动位置存
+        /* PC4 Beta 四区 hub：进入分区不再强制回管理页——Tab 与滚动位置存
          * UI session，关闭重开保留（X12：旧「动画预览」「互动设置」页入口已随 hub 骨架移除；
          * 右键直达的强制落页由 12 分片 openMascotSettings 的 setTab("manage")→roster 别名承担）。
          * 预览样式表归还仍归 zuMascotStopPreview。typeof 守卫兼容切片沙箱。 */
@@ -133,7 +133,7 @@
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
     }
-    /* ---------- v521 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
+    /* ---------- v521 会话上下文设置卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
      * 失败/超时回最近确认值。旧主进程无 enhanceContext 视图或能力不足 → 整卡禁用（视为关闭，不发请求）；
      * 主增强开关关闭时整卡 disabled 但保留值。跨切片引用一律 typeof 守卫（enhanceCtx* 在 11 分片）。 */
@@ -373,7 +373,7 @@
       /* 套餐额度消耗明细：六个偏好随主进程真值回填（旧主进程缺能力标记时全部禁用并提示重启） */
       syncQuotaDetailPrefs(panel);
       /* v497 远控页面按 supportsFeature 隐藏管理行后，本块只剩桌面语义；旧的 mobile 只读
-       * 分支已随「禁用复选框+页面只读提示」形态退役（specs/mobile-relay.md），不再保留。 */
+       * 分支已随「禁用复选框+页面只读提示」形态退役，不再保留。 */
       var mobileBox = panel.querySelector(".zu-mobile-relay");
       if (mobileBox) {
         mobileBox.checked = state.mobileRelaySupported === true && (state.mobileRelayPending
@@ -1926,7 +1926,7 @@
       if (mpHostBtn && mpHostBtn.isConnected) mpHostBtn.remove();
       mpHostBtn = null;
     }
-    /* 套餐额度行序（specs/quota-tier-circuit-breaker.md §3「排序」）：rank = 活动（active === true，即已配凭据、
+    /* 套餐额度行序：rank = 活动（active === true，即已配凭据、
      * 在活动集合里）记 2 + 勾选（enabled，面板复选框同款）记 1，降序后序号兜底（不依赖排序稳定性），实际四档：
      * 勾选且活动 > 仅活动（内置 BigModel/Z.ai 行靠宿主登录态在用时开关可以是关的）> 勾选但未进活动集合
      * （默认开启未配密钥）> 其余，同档保持既有相对顺序。只按 active 排，关闭的行会按原序号插在勾选的行之间
@@ -2545,7 +2545,7 @@
         else if (sec.insertAdjacentHTML) sec.insertAdjacentHTML("afterbegin", block);
       } catch (e) { }
     }
-    /* v613 自动使用 5 小时重置卡（specs/auto-reset-card.md §6b）：真值源=额度视图 quota.autoReset；
+    /* v613 自动使用 5 小时重置卡：真值源=额度视图 quota.autoReset；
      * 写入走主进程动作 auto-reset-card（键白名单+范围校验非法整包拒绝）；dirty 输入不回填防打字被覆盖 */
     function arcFmtClock(ts, sec, withYear) {
       var d = new Date(ts);
@@ -2908,14 +2908,14 @@
       var mPreset = (mr.g && mr.c && mr.k && mr.d && mr.w && mr.m) ? "five_crabs" : mr.g ? "custom" : (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
         : (mr.c && mr.k && mr.d && mr.w && !mr.m) ? "quad"
           : (mr.c && mr.k && !mr.d && !mr.w && !mr.m) ? "duo"
-            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v554：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生，specs/pet-library.md §5.1）
+            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v554：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生）
       panel.querySelectorAll(".zu-mascot-preset-btn").forEach(function (btn) {
         btn.setAttribute("aria-pressed", btn.getAttribute("data-mpreset") === mPreset ? "true" : "false");
       });
       var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
       if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
       if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v554：「我的宠物」卡回填（05-pet-library-ui）
-      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui，specs/smart-pet-center-ui.md）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui）
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -3238,7 +3238,7 @@
         var rk = rosterCard.getAttribute("data-roster");
         if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
         if (rk) state.mascotRoster[rk] = state.mascotRoster[rk] ? 0 : 1;
-        /* v554：可见 actor 上限按「原生 + 已启用的第三方宠物」合计（specs/pet-library.md §5.1）——超限撤回本次
+        /* v554：可见 actor 上限按「原生 + 已启用的第三方宠物」合计——超限撤回本次
          * 启用并在「我的宠物」卡提示，不静默让其它宠物休息。旧调用链（无宠物库分片的 VM 夹具）没有这两个函数，照旧放行。 */
         var capRes = typeof zuMascotCapCheck === "function" ? zuMascotCapCheck() : null;
         if (capRes && !capRes.ok) {
@@ -3280,7 +3280,7 @@
         }
         state.mascotMode = mp;
         /* v554：「全员休息」同时清掉第三方宠物的启用选择（主进程配置 CAS 写入，回执后 master 重算；失败会在
-         * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物（specs/pet-library.md §5.1）。 */
+         * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物。 */
         var restSent = false;
         if (mp === "off" && typeof zuPetLibRestAll === "function") { try { restSent = !!zuPetLibRestAll(); } catch (e2) { } }
         state.mascotEnabled = mp === "off" ? (restSent && typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? 1 : 0) : 1;
@@ -3507,7 +3507,7 @@
       e.stopPropagation();
       openSettings({ toggle: true, focusOrigin: document.activeElement });
     });
-    /* v566 统一设置打开入口（specs/settings-center-v2.md）：全部 8 处入口收编于此，
+    /* v566 统一设置打开入口：全部 8 处入口收编于此，
      * 负责 document 级单活切换、先 .open 后 syncPanel 与失败全量回滚、桌面模态遮罩与
      * 焦点初始化，以及移动模式非模态兼容。 */
     function openSettings(opts) {
@@ -3529,10 +3529,10 @@
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
-      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
+      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body，高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
-      /* PC4 Beta 四区 hub（specs/05-ui-ux.md §1）：关闭再开保留 UI session 的 Tab 与滚动位置，不再强制回管理页（X12） */
+      /* PC4 Beta 四区 hub：关闭再开保留 UI session 的 Tab 与滚动位置，不再强制回管理页（X12） */
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -3540,7 +3540,7 @@
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动（specs/05-ui-ux.md §1；X12） */
+      /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动 */
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
@@ -3823,7 +3823,7 @@
       if (t2.classList.contains("zu-mobile-relay")) {
         /* pending 跨 pane 共享；只改变待确认勾选，采集仍以已确认配置为准。
          * 来源 pane 被摘除后回执仍须释放共享 pending，旧代际回执由 stale 拒收。
-         * v497/v545 功能门（specs/statusbar-cross-platform-architecture.md）：本端不支持管理时
+         * v497/v545 功能门：本端不支持管理时
          * 回填即返回，不进 pending、不排队桌面配置请求；恢复支持后勾选开启先清本地专属关闭键。
          * typeof 守卫兼容无 00 分片适配接线的切片沙箱（缺函数按旧契约回退 mobileMode）。 */
         var relayBlocked = typeof supportsFeature === "function" ? !supportsFeature("manageRelayPush") : (typeof mobileMode !== "undefined" && mobileMode);
@@ -3893,15 +3893,15 @@
         }
         return;
       }
-      if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好（specs/quota-auto-resume.md）
+      if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好
         if (typeof zuQarSetPref === "function") zuQarSetPref(!!t2.checked);
         return;
       }
-      if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好（specs/chat-error-auto-retry.md）
+      if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好
         if (typeof zuCerSetPref === "function") zuCerSetPref(!!t2.checked);
         return;
       }
-      if (t2.classList.contains("zu-ev-speed")) {   // S07：事件归约器实时速度（纯渲染端偏好，specs/raxbox-foundation.md §3.6）
+      if (t2.classList.contains("zu-ev-speed")) {   // S07：事件归约器实时速度（纯渲染端偏好）
         try {
           var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
           var _evPrefs = _evRaw ? JSON.parse(_evRaw) : {};
@@ -4131,7 +4131,7 @@
       }
       if (t2.classList.contains("zu-q-autorun")) {
         /* v582：队列卡住自动执行——纯渲染偏好；heavy 对账拍（600ms）按 8s 滞留门驱动
-         * zuQueueAutorunTick，关掉即停（specs/zcode-enhance-queue-autorun.md） */
+         * zuQueueAutorunTick，关掉即停 */
         state.qAutorun = t2.checked ? 1 : 0;
         persist();
         return;

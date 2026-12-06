@@ -960,7 +960,7 @@ test('T1：包装语义不变（参数/返回 id/异常传播/clear）、≥50ms
   assert.equal(env.sb.window.setInterval, origInterval, 'setInterval 还原为原引用');
 });
 
-/* v503（specs/perf-patches.md T1 采样）：短定时的调度栈按回调函数采样。沙箱与测试同属一个 Error 构造器
+/* v503（perf-patches.md（git 历史） T1 采样）：短定时的调度栈按回调函数采样。沙箱与测试同属一个 Error 构造器
  * （makeEnv 直接透传），包住 captureStackTrace 计数即抓栈次数。 */
 test('T1 v503：同一 handler 的高频短定时按 1/10 复采调度栈，长定时每次都抓', () => {
   const env = makeEnv({});
@@ -2549,7 +2549,7 @@ test('stormGuard（v0.4.6 实验）：依赖 throttle + laf 观测；生效时�
   assert.equal(statusOf(env, 'stormGuard').reason, 'needs-laf');
 });
 
-/* ---------- H 线：只读适用性探测（specs/perf-patches.md §D；不安装、不包装、不写属性） ---------- */
+/* ---------- H 线：只读适用性探测 ---------- */
 
 test('probe 全量矩阵：结构在场时各项 applicable=true；全量形状 {patchId, applicable, detail}', () => {
   const store = makeStore({ rows: [] });
@@ -2671,7 +2671,7 @@ test('mask 自停用判定与 hint 联动：无遮罩 → hint self-noop；遮�
   assert.equal(env.doc._attrs['data-zu-patch-mask'], '1', '遮罩在场：属性按原逻辑生效');
 });
 
-test('hint 优先级按 specs/perf-patches.md §D（self-noop → self-disabled）：mask 同时处于 selfDisabled 与「无遮罩自检」时 hint 仍是 self-noop', () => {
+test('hint 优先级按 perf-patches.md（git 历史） §D（self-noop → self-disabled）：mask 同时处于 selfDisabled 与「无遮罩自检」时 hint 仍是 self-noop', () => {
   const store = makeStore({ rows: [] });
   const env = makeEnv({ store, pane: makePane(store), hooks: true });
   env.msgLayer = { __maskImage: 'none', isConnected: true };

@@ -773,6 +773,7 @@ test('八处登记点：.zu-pet-lib-dlg 进 ZU_UI_ROOTS/自清/no-drag/isOwnOver
   const perf = rd('src/overlay/05-perf-observe.js');
   assert.ok(perf.includes('.zu-pet-lib-dlg'), '#8 性能观测自有 UI');
   /* Pet 3.0（specs/smart-pet-center-ui.md）：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 是新的 body 级根，
+
    * 与 .zu-pet-lib-dlg 八处同权登记（子菜单 flyout .zu-pet3-sub 挂菜单根内，自清选择器一并兜底）。 */
   assert.ok(uiA.includes('".zu-pet3-menu"') && uiA.includes('".zu-pet3-dlg"'), 'pet3 #1 ZU_UI_ROOTS');
   assert.ok(bootSrc.includes('.zu-pet3-menu') && bootSrc.includes('.zu-pet3-sub') && bootSrc.includes('.zu-pet3-dlg'), 'pet3 #2 启动自清');
@@ -783,7 +784,7 @@ test('八处登记点：.zu-pet-lib-dlg 进 ZU_UI_ROOTS/自清/no-drag/isOwnOver
   assert.ok(perf.includes('.zu-pet3-menu') && perf.includes('.zu-pet3-dlg'), 'pet3 #8 性能观测自有 UI');
   const s01 = rd('src/overlay/01-git-and-doc-tooltips.js');
   assert.ok(/ZU_SET_CHILD_MODAL_SEL = "[^"]*zu-pet3-menu/.test(s01) && /ZU_SET_OWN_DIALOG_SEL = "[^"]*zu-pet3-dlg/.test(s01), 'pet3 设置面板子弹窗白名单');
-  /* 聊天浮窗根 .zu-pet3-chat（specs/smart-pet-env-chat.md）与样式表 style.zu-pet3-chat-style：同权登记 */
+  /* 聊天浮窗根 .zu-pet3-chat与样式表 style.zu-pet3-chat-style：同权登记 */
   assert.ok(uiA.includes('".zu-pet3-chat"'), 'chat #1 ZU_UI_ROOTS');
   assert.ok(bootSrc.includes('.zu-pet3-chat,style.zu-pet3-chat-style'), 'chat #2 启动自清（含样式表）');
   assert.ok(/\.zu-pet3-chat[^{]*\{[^}]*no-drag/.test(s06), 'chat #3 no-drag');

@@ -308,7 +308,7 @@
     return Math.max(0.1, Math.min(4.0, hz));
   }
 
-  /* ---------- 扩展词包：下载源、校验与登记（v524，specs/rotator-extra-packs.md） ----------
+  /* ---------- 扩展词包：下载源、校验与登记（v524） ----------
    * 规则 30 瘦身后内置只留 coding 一包；其余 15 个退役包 + 瘦身前完整版 coding（归档 id
    * coding-full）经「默认远程下载 + ⚙ 手动导入」装载，数据不入 bundle。装载后登记进
    * ZU_ROTATOR_PACK_BY_ID / ZU_ROTATOR_PACK_META（尾部追加、ext 标记），与内置包同权：

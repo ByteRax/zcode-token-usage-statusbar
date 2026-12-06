@@ -107,7 +107,7 @@
           p.hasAttribute && p.hasAttribute("data-session-id")) side = fiberSideIdOf(p);   // v258：宿主 testid 也缺失的表外版本兜底
       if (side) return owner && owner.pid === side && best === p ? owner : null;
     }
-    /* v458 子代理窗格（specs/subagent-turn-stats-line.md）：无实例认领的 box 回退观察器
+    /* v458 子代理窗格：无实例认领的 box 回退观察器
      * （发现即建、按 sid 幂等；窗格根=最近 sess_subagent_ 会话根，与实例 root 天然不嵌套）。 */
     if (!owner) {
       var sub = zuSubDetEnsure(box);
@@ -126,7 +126,7 @@
     var owner = detOwnerOf(box);
     return owner ? owner.statsFor(tid) : null;
   }
-  /* ===== v458 子代理窗格统计行（specs/subagent-turn-stats-line.md）：伪 owner 观察器 =====
+  /* ===== v458 子代理窗格统计行：伪 owner 观察器 =====
    * 子代理窗格（sess_subagent_* 只读分栏）没有 overlay 实例，det 链的实例归属/请求门/
    * 投递门三处都进不去。观察器以 sid 为键实现 owner 接口（getSid/getScope/detRoot/
    * statsFor/isCurrentTurn/bridgeInfo），detOwnerOf 与实例同规则认领——扫描、占位行、
@@ -1006,7 +1006,7 @@
     if (typeof zuSuggestDispose === "function") zuSuggestDispose();   // 建议下一条提示词：取消在途、事件监听与幽灵覆层随代际清理
     if (typeof zuMascotDispose === "function") zuMascotDispose();   // 像素伙伴：定时节拍、舞台 DOM、事件监听与样式表随代际清理
     if (typeof zuPetLibClose === "function") zuPetLibClose(true);   // 宠物库弹框随代际关闭
-    /* Pet 3.0（specs/smart-pet-env-chat.md / smart-pet-center-ui.md）：右键菜单、聊天浮窗、天气设置面板、伙伴中心
+    /* Pet 3.0（smart-pet-env-chat.md（git 历史） / smart-pet-center-ui.md）：右键菜单、聊天浮窗、天气设置面板、伙伴中心
      * 随代际清理（DOM、cfg 订阅、观察器、样式表）；分片缺席（旧构建）时跳过 */
     if (typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.close === "function") { try { zuPetMenu.close(); } catch (eP3a) { } }
     if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.dispose === "function") { try { zuPetChat.dispose(); } catch (eP3b) { } }

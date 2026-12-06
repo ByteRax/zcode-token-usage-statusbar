@@ -125,7 +125,7 @@ function extractSrc(src, startNeedle, endNeedle) {
 
 /* statGroupCore 的 v638 Inspector 块（specs/stat-inspector-3.md §3/§4 注释锚 → 块尾 @media 兜底） */
 const V638_BLOCK = extractSrc(shardSrc,
-  '/* ---------- v638 Inspector 3.0（specs/stat-inspector-3.md §3/§4）',
+  '/* ---------- v638 Inspector 3.0',
   "row-gap:4px!important}}';");
 
 const VARIANTS = ['turn', 'session', 'today', 'project'];

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 渲染端 store（specs/project-custom-icons.md §4/§5.1）：
+/* issue #549 渲染端 store：
  * 探测单飞与 unknown-action 降级、推送吸收（revision 单调去重）、订阅通知、动作封装、
  * dispose 清订阅；旧主进程降级后 picker/设置不误写（ready=false）。 */
 
