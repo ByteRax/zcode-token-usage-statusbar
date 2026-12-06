@@ -792,6 +792,101 @@ def ack_restart(runtime, loaded):
     return {"ok": True, "cleared": True}
 
 
+# ---------- 主进程业务域的代际协议（main-supervisor.cjs 头注释）----------
+# 业务域文件（domain-<组>.cjs）由引导层里的监督核按代际装配。部署方把一组文件全部写完后，最后原子发布
+# <运行目录>/.main-gen/ready/<组>.json；监督核在下一拍核对清单摘要与规范路径字节、验证候选、排水、
+# 切换、验证、提交，提交之后才销重启标记。没有清单的覆盖不热加载（如实记「待重启」）。
+GEN_DIR_NAME = ".main-gen"
+GEN_GROUP_RE = re.compile(r"[a-z][a-z0-9-]*")
+GEN_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.cjs")
+GEN_TX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+GEN_SOURCES = ("deploy", "rollback", "dev")
+_GEN_ENTRY_RE = re.compile(r'\{\s*id:\s*"([a-z][a-z0-9-]*)"\s*,\s*files:\s*\[([^\]]*)\]')
+
+
+def domain_groups(runtime):
+    """运行目录引导层（inject-main.cjs 的 MAIN_DOMAINS）登记的主进程业务域：{组: [文件, …]}。
+    引导层没有主进程监督核（H1 之前的版本，或读不到源码）返回 None：此时域文件只是惰性文件。"""
+    try:
+        source = (Path(runtime) / "inject-main.cjs").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    start = source.find("const MAIN_DOMAINS = [")
+    if start < 0:
+        return None
+    end = source.find("\n];", start)
+    if end < 0:
+        return None
+    groups = {}
+    for group, body in _GEN_ENTRY_RE.findall(source[start:end]):
+        files = [name for name in re.findall(r'"([^"]+)"', body) if GEN_FILE_RE.fullmatch(name)]
+        if files:
+            groups[group] = files
+    return groups or None
+
+
+def read_gen_evidence(runtime):
+    """监督核落盘的代际证据（.main-gen/evidence.json）；文件缺失或不是 JSON 对象返回 None。"""
+    try:
+        data = json.loads((Path(runtime) / GEN_DIR_NAME / "evidence.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _gen_epoch(evidence, group):
+    try:
+        epoch = evidence["groups"][group]["epoch"]
+    except (TypeError, KeyError):
+        return None
+    return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) and epoch > 0 else None
+
+
+def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=None, source="deploy"):
+    """把一组业务域文件作为一次事务发布：原子写 <运行目录>/.main-gen/ready/<组>.json，返回清单。
+    调用方保证组内文件此刻已全部写完——清单列的是运行目录现有字节的摘要，监督核据此拒绝半组。
+    epoch 必须严格大于该组已生效的值：缺省取「现在（毫秒）」与「证据里的值 + 1」里较大的那个。"""
+    runtime = Path(runtime)
+    if not GEN_GROUP_RE.fullmatch(group or ""):
+        raise ValueError("domain group name is invalid")
+    names = list(files)
+    if not names or len(set(names)) != len(names) or not all(GEN_FILE_RE.fullmatch(n) for n in names):
+        raise ValueError("domain file list is invalid")
+    if source not in GEN_SOURCES:
+        raise ValueError("domain manifest source is unsupported")
+    entries = []
+    for name in names:
+        target = runtime / name
+        if target.is_symlink() or not target.is_file():
+            raise FileNotFoundError(errno.ENOENT, "domain file is not a regular file", str(target))
+        entries.append({"name": name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
+    if epoch is None:
+        epoch = max(int(time.time() * 1000), (_gen_epoch(read_gen_evidence(runtime), group) or 0) + 1)
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1:
+        raise ValueError("domain manifest epoch must be a positive integer")
+    if transaction_id is None:
+        transaction_id = "gen-" + time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    if not GEN_TX_RE.fullmatch(transaction_id):
+        raise ValueError("domain transaction id is invalid")
+    manifest = {"schema": 1, "group": group, "transactionId": transaction_id, "epoch": epoch,
+                "source": source, "files": entries}
+    ready = runtime / GEN_DIR_NAME / "ready"
+    ready.mkdir(parents=True, exist_ok=True)
+    target = ready / (group + ".json")
+    fd, name = bounded_mkstemp(prefix=group + ".", suffix=".tmp", dir=ready)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
+            json.dump(manifest, stream, ensure_ascii=False)
+            stream.write("\n")
+        _replace_retrying(name, target)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        _discard_tmp(name)
+    return manifest
+
+
 def main():
     parser = argparse.ArgumentParser()
     operation = parser.add_mutually_exclusive_group(required=True)

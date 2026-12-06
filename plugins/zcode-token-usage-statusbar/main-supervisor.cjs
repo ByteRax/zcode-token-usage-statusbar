@@ -806,6 +806,28 @@ function createMainRuntime(env) {
     }
     if (dirty) writeEvidence();
   }
+  /* 等在途的换代事务结束（没有在途事务立即结束）：调用方刚 tick 过、要等各组的结论再决定后续动作时用。
+   * （名字不叫 settle：上面记结论的 settle(rec, state, tx, reason) 与它同在一个函数作用域，同名会互相遮蔽。） */
+  function awaitTransactions() {
+    const running = recs.filter((rec) => rec.tx).map((rec) => rec.tx);
+    return running.length ? Promise.all(running) : Promise.resolve([]);   // 没有在途事务：空结论表
+  }
+  /* 启动时清掉不属于任何登记组的就绪清单（上次运行的引导层登记过、这一版已移除的组；否则它永远不会被
+   * 读取，一直躺在盘上）。只动文件名是组名形态、内容是本协议清单的文件，别的文件一律不碰。 */
+  function sweepReady() {
+    if (typeof fs.readdirSync !== "function") return;
+    const dir = nodePath.join(genRoot, "ready");
+    let names;
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const name of names) {
+      if (!/^[a-z][a-z0-9-]*\.json$/.test(name) || byId.has(name.slice(0, -5))) continue;
+      const abs = nodePath.join(dir, name);
+      try {
+        const m = JSON.parse(fs.readFileSync(abs, "utf8"));
+        if (m && typeof m === "object" && m.schema === 1 && typeof m.group === "string") fs.unlinkSync(abs);
+      } catch (e) { }
+    }
+  }
   const unavailable = (rec, id, method) => "主进程域 " + id + "." + method + " 不可用：" +
     (rec ? (rtState === TERMINAL ? "宿主正在退出" : (rec.state === "DEGRADED" ? rec.disabledReason : rec.state === "DISABLED" ? rec.disabledReason : "无在用代际")) : "组未登记");
   /* 把一次调用交给此刻的在用代。经路由进来的调用一律记为在用代的在途操作：域的 quiesce 返回
@@ -842,10 +864,11 @@ function createMainRuntime(env) {
     abi: ABI,
     runtimeInstanceId,
     boot() {
-      if (!booted) { booted = true; for (const rec of recs) bootOne(rec); writeEvidence(); }
+      if (!booted) { booted = true; for (const rec of recs) bootOne(rec); sweepReady(); writeEvidence(); }
       return evidence();
     },
     tick: scan,
+    settleAll: awaitTransactions,
     shutdown() {
       if (rtState === TERMINAL) return;
       rtState = TERMINAL;

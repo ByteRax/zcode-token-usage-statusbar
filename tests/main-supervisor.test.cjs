@@ -1058,6 +1058,53 @@ test("[H22] re-publishing an already processed transaction does not reload", asy
   assert.equal(f.rt.status("demo").transactionId, m.transactionId);
 });
 
+test("settleAll waits for the in-flight transactions of every group and resolves at once when none is running", async (t) => {
+  const f = fixture(t, { drainMs: 5000 });
+  f.write(demoSource({ version: "v1", quiesce: GATED_QUIESCE }));
+  f.rt.boot();
+  let early = null;
+  f.rt.settleAll().then((r) => { early = r; });
+  await turns(5);
+  assert.deepEqual(early, [], "没有在途事务立即结束");
+  const v2 = demoSource({ version: "v2" });
+  f.write(v2); f.ready(v2);
+  f.rt.tick();
+  assert.equal(f.ev().state, "DRAINING");
+  let result = null;
+  f.rt.settleAll().then((r) => { result = r; });
+  await turns(20);
+  assert.equal(result, null, "排水未结束：等待者不结算");
+  f.ctl.gate();
+  await turns(50);
+  assert.deepEqual(result, ["ACTIVE"], "各组结论按登记顺序返回");
+  assert.equal(f.ev().generation, 2);
+  assert.equal(f.ev().lastOutcome.state, "ACTIVE", "记结论的 settle(rec, …) 没有被同名函数遮蔽");
+  assert.equal(f.rt.callSync("demo", "version"), "v2");
+});
+
+test("boot sweeps the ready manifests of groups this bootstrap no longer registers and leaves everything else alone", (t) => {
+  const f = fixture(t);
+  const dir = path.join(f.dir, ".main-gen", "ready");
+  fs.mkdirSync(dir, { recursive: true });
+  const ghost = JSON.stringify({ schema: 1, group: "ghost", transactionId: "tx-gone", epoch: 3, source: "deploy",
+    files: [{ name: "domain-ghost.cjs", sha256: "0".repeat(64) }] });
+  fs.writeFileSync(path.join(dir, "ghost.json"), ghost);
+  fs.writeFileSync(path.join(dir, "notes.txt"), ghost);                                        // 文件名不是组名形态：不碰
+  fs.writeFileSync(path.join(dir, "legacy.json"), JSON.stringify({ schema: 2, group: "legacy" }));  // 不是本协议的清单：不碰
+  fs.writeFileSync(path.join(dir, "broken.json"), "{ not json");                               // 解析不了：不碰
+  fs.writeFileSync(path.join(dir, "demo.json"), JSON.stringify({ schema: 1, group: "demo", transactionId: "tx-keep", epoch: 2,
+    source: "deploy", files: [{ name: FILE, sha256: sha(demoSource({ version: "v2" })) }] }));     // 登记组的清单：留给 tick 处理
+  f.rt.boot();
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["broken.json", "demo.json", "legacy.json", "notes.txt"]);
+  assert.equal(f.ev().generation, 1, "启动不读取就绪清单");
+  const ro = fixture(t, { fs: readOnlyFs() });
+  const roDir = path.join(ro.dir, ".main-gen", "ready");
+  fs.mkdirSync(roDir, { recursive: true });
+  fs.writeFileSync(path.join(roDir, "ghost.json"), ghost);
+  assert.doesNotThrow(() => ro.rt.boot(), "只读运行目录：没有可删的能力时静默跳过");
+  assert.equal(fs.existsSync(path.join(roDir, "ghost.json")), true);
+});
+
 test("registry validation refuses malformed groups before anything loads", () => {
   const base = { here: "/fixture/runtime", fs: readOnlyFs(), compile: compileDomain, services: { LOG() {} } };
   const g = (extra) => Object.assign({ id: "demo", files: [FILE], services: ["LOG"], deps: {} }, extra);

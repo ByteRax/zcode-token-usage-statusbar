@@ -1490,7 +1490,7 @@ function initPluginUpdater() {
       notify: (state) => webContents.getAllWebContents().forEach((wc) => pushPluginState(wc, state)),
       /* v258：安装同步落盘且 busy 释放后先把变更模块热换进内存并销账 marker，再让更新器
        * 发布终态——已热加载的模块不再要求重启，⚙ 红点零闪烁（G3）。 */
-      onRuntimeSynced: async () => { await hotReloadMainModules(); },
+      onRuntimeSynced: async () => { await hotReloadMainModules({ domains: true }); },
     });
     return pluginUpdater;
   } catch (e) {
@@ -3061,7 +3061,7 @@ for (const name of HOT_MAIN_MODULES) {
   try { hotModuleMtimes[name] = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { }
 }
 let hotMainBusy = false;
-function hotReloadMainModules() {
+function hotReloadMainModules(opts) {
   if (hotMainBusy) return Promise.resolve(false);   // 与在途热替换/销账互斥：顺延下一 tick
   if (shuttingDown) return Promise.resolve(false);   // 应用已开始退出：退出链拆掉的模块不再重建（轮询定时器可能还在跳）
   if (readCfgCached().hot_reload === false) return Promise.resolve(false);
@@ -3069,9 +3069,20 @@ function hotReloadMainModules() {
   hotMainBusy = true;
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
+  /* 可信同步的 onRuntimeSynced 路径（opts.domains）先处理已发布的业务域清单并等各组结论：域换代提交后
+   * 自带销账（onCommitted），排在下面的主模块销账之前，只改了域文件的那次同步 ⚙ 红点不会先亮后灭。
+   * 热更节拍不传 opts：它在调用前一刻已经 tick 过（见 hotTickBody），同一拍不核对两次。 */
+  let domains = Promise.resolve(false);
+  if (opts && opts.domains && typeof mainRuntime !== "undefined" && mainRuntime) {
+    try {
+      mainRuntime.tick();   // 先核对：在途事务由此登记，settleAll 才等得到它们
+      domains = mainRuntime.settleAll().then((outcomes) => outcomes.includes("ACTIVE"));
+    } catch (e) { LOG("main runtime tick failed:", e && e.message); domains = Promise.resolve(false); }
+  }
   // hotReloadMainModulesOnce 是 async 函数：同步段的抛错同样落进 rejection 分支，没有同步抛出这条路。
   // 先放互斥再结算：调用方 await 恢复时互斥已经释放，可以立刻发起下一轮
-  hotReloadMainModulesOnce().then(
+  const modules = (domainsSwapped) => hotReloadMainModulesOnce().then((swapped) => swapped || domainsSwapped === true);
+  domains.then(modules, () => modules(false)).then(
     (v) => { hotMainBusy = false; done(v); },
     (e) => { try { LOG("hot reload failed:", (e && e.message) || e); } catch { } hotMainBusy = false; done(false); },
   );

@@ -702,6 +702,58 @@ test("[release-notes] hot-swapping plugin-release.cjs re-initialises the service
   assert.ok(d.logs.some((l) => l.includes("hot reloaded main modules: plugin-release.cjs")), "域停用时热换成败只看模块本身能否加载");
 });
 
+test("[H47/H53] the trusted sync hook processes published domain manifests before the module pass and acknowledges once: a domain-only sync leaves no restart flag", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  const bootAcks = h.acks.length, bootNoted = h.notedAcks();
+  const instance = h.ev().runtimeInstanceId;
+  // 可信同步的形态：更新器写完规范路径并发布了就绪清单，随后（更新器已空闲）调用宿主钩子
+  const manifest = h.deployGroup("release-notes", { "domain-release-notes.cjs": NOTES2 });
+  assert.equal(h.group("release-notes").generation, 1, "发布清单本身不触发换代：等核对");
+  assert.equal(await h.api.hotReloadMainModules({ domains: true }), true, "钩子报告有热加载发生");
+  const after = h.group("release-notes");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.api.hotModuleState().hashes["domain-release-notes.cjs"], sha(NOTES2), "重启契约只认在用代持有的字节");
+  assert.equal(h.acks.length, bootAcks + 1, "域换代提交后销账一次；没有模块可换时主模块一遍不再销账");
+  assert.equal(h.acks[bootAcks]["domain-release-notes.cjs"], sha(NOTES2), "销账带的是新代持有的字节摘要");
+  assert.equal(h.notedAcks(), bootNoted + 1, "更新器的红点同步撤下一次");
+  assert.equal(h.notesBuilt(), 2, "新代重建服务");
+  wc.requests.push({ action: "release-notes", version: "y".repeat(40), requestId: "notes-sync" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(parseReply(noteReplies(wc, "notes-sync")[0]).version.length, 16, "钩子返回时新代已在服务");
+
+  // 同一次同步既换了域又换了既有热主模块：域先换代销账，模块随后热换销账，各一次、次序固定
+  const k = harness(t);
+  k.state.mtimes[path.join(RT, "plugin-release.cjs")] = 2;
+  k.deployGroup("release-notes", { "domain-release-notes.cjs": NOTES2 });
+  assert.equal(await k.api.hotReloadMainModules({ domains: true }), true);
+  assert.equal(k.group("release-notes").generation, 2);
+  assert.ok(k.logs.some((l) => l.includes("hot reloaded main modules: plugin-release.cjs")), "模块一遍照常热换");
+  const domainAt = k.logs.findIndex((l) => l.includes("域 release-notes 已热加载为第 2 代"));
+  const moduleAt = k.logs.findIndex((l) => l.includes("hot reloaded main modules: plugin-release.cjs"));
+  assert.ok(domainAt >= 0 && moduleAt > domainAt, "域换代（含销账）排在主模块热换之前");
+  assert.equal(k.acks.length, 3, "启动一次 + 域换代一次 + 模块热换一次");
+
+  // 热更节拍（不传 opts）不在这里核对清单：它自己 tick 过，同一拍不多扫一遍
+  const b = harness(t);
+  b.deployGroup("release-notes", { "domain-release-notes.cjs": NOTES2 });
+  assert.equal(await b.api.hotReloadMainModules(), false, "没有域换代也没有模块热换");
+  assert.equal(b.group("release-notes").generation, 1);
+  assert.equal(b.acks.length, 1);
+
+  // 关闭热更：清单原样保留，钩子不动任何东西
+  const off = harness(t);
+  off.setConfig(JSON.stringify({ hot_reload: false }));
+  off.deployGroup("release-notes", { "domain-release-notes.cjs": NOTES2 });
+  assert.equal(await off.api.hotReloadMainModules({ domains: true }), false);
+  assert.equal(off.group("release-notes").generation, 1);
+  assert.equal(off.files.has(path.join(RT, ".main-gen", "ready", "release-notes.json")), true);
+});
+
 /* ---------- usage-detail 域：统计详情中心的一次性只读查询（每窗在途表；排水等查询跑完，超时推迟） ---------- */
 const UD = mainRuntime.readRuntimeModule("domain-usage-detail.cjs");
 const UD_LIMITS = "const USAGE_DETAIL_LIMITS = [20, 50, 100];";
