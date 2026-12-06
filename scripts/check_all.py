@@ -1540,7 +1540,7 @@ def _acquire_heavy_lock(mode, wait_s):
 
 
 def _builder_failure_name(step_id, output):
-    """sync_plugin.py --check 在进程内跑六个构建器：把失败归到具体构建器名下，诊断不混在一条里。"""
+    """sync_plugin.py --check 在进程内跑全部构建器：把失败归到具体构建器名下，诊断不混在一条里。"""
     if step_id != "sync_plugin":
         return None
     found = _SYNC_BUILDER_FAILED.search(output or "")

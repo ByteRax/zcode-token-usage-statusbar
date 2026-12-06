@@ -15,7 +15,6 @@
     "docs/fastfetch/**",
     "docs/performance/**",
     "docs/promo/**",
-
     "tests/README.md",
     ".github/SECURITY.md"
   ],
@@ -29,9 +28,10 @@
     "specs/session-assets.md",
     "specs/session-assets-data.md",
     "specs/session-assets-host-facts.md",
+    "specs/session-assets-invoke.md",
+    "specs/session-assets-ui.md",
     "specs/ui-design-system.md",
     "docs/rules/**"
-
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -91,7 +91,6 @@
     "scripts/check_conventions.py",
     "scripts/check_agent_docs.py",
     "scripts/agent_docs_baseline.json",
-
     "scripts/check_overlay_version.py"
   ],
   "single_test_specials": {
@@ -144,7 +143,6 @@
         "ui_lab_build",
         "check_overlay_version",
         "build_mobile_userscript"
-
       ],
       "node_patterns": [
         "tests/overlay-*.test.cjs",
@@ -1006,7 +1004,6 @@
       "dependency_group": "session_assets_invoke",
       "source_globs": [
         "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
-        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
         "specs/session-assets-invoke.md"
       ],
       "required_quick": [
@@ -1015,12 +1012,36 @@
       "node_patterns": [
         "tests/extension-assets.test.cjs",
         "tests/extension-assets-hook.test.cjs",
-        "tests/extension-assets-seam.test.cjs",
-        "tests/extension-view-assets.test.cjs"
+        "tests/extension-assets-seam.test.cjs"
       ],
       "python_patterns": [],
       "allow_empty_patterns": [],
-      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
+      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、唤起分册与锁定它们的离线回归；扩展文件是插件专有分发文件（视图页归 fam_session_assets_ui）"
+    },
+    {
+      "id": "fam_session_assets_ui",
+      "dependency_group": "session_assets_ui",
+      "source_globs": [
+        "src/assets-view/**",
+        "scripts/build_assets_view.py",
+        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+        "specs/session-assets-ui.md",
+        "tests/helpers/assets-view-dom.cjs",
+        "tests/helpers/assets-view-harness.cjs"
+      ],
+      "required_quick": [
+        "check_ui_consistency",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-view-assets*.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的视图页：页面源码分片、拼接构建器、插件目录内的生成物、界面分册与离线夹具（DOM 桩与假宿主桥）；受 UI 棘轮约束，改页面必须过逐字节一致与构建器登记"
     }
   ]
 }
