@@ -12,9 +12,13 @@ const cp = require("node:child_process");
 const { pathToFileURL, fileURLToPath } = require("node:url");
 
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
+const { createScope } = require("../main-supervisor.cjs");
 const { registerLockContract, registerLockWriteFailureContract } = require("./helpers/market-config-lock-contract.cjs");
 
+/* 实现在 domain-market-settings.cjs（主进程业务域）：整段切片直跑，目录监听与监听器经真实作用域登记 */
 const BLOCK = getInjectSlice("marketSettings");
+/* 已放行的作用域（真实监督核实现）：域在 activate 里登记的 watcher / 监听 / 定时器都归它 */
+const openedScope = (sandboxFs) => { const scope = createScope(1, { fs: sandboxFs, timers: { setTimeout, clearTimeout, setInterval, clearInterval } }); scope._open(); return scope; };
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "zu-market-test-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -65,7 +69,8 @@ function makeEnv({ dir, mainState = true, localPage = true, extra = {} } = {}) {
     JSON, Object, Array, String, Number, Math, Promise, Date,
     fs, path, process,
     randomBytes: (n) => require("node:crypto").randomBytes(n),   // 锁 token（ADR D25）与主进程同款
-    setTimeout, clearTimeout,
+    setTimeout, clearTimeout, opTimeout: setTimeout,
+    scope: openedScope(extra.fs || fs),
     HERE: dir || tmp(),
     LOG: () => { },
     deliverPluginRequest: (_wc, requestId, result) => { deliveries.push({ requestId, result: JSON.parse(JSON.stringify(result)) }); return Promise.resolve(true); },
@@ -685,7 +690,7 @@ test("对照组：不调 stop，慢重试到点会重建监听", { timeout: 5000
  * 回执对象在 VM 域里创建、原型与宿主不同，deepStrictEqual 过不去——按既有切片测试的做法
  * 在适配器里原样重建到宿主域（value 是宿主 fn 的返回值，本就来自宿主域）。 */
 {
-  const sandbox = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout,
+  const sandbox = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout, opTimeout: setTimeout,
     randomBytes: (n) => require("node:crypto").randomBytes(n) };
   vm.createContext(sandbox);
   vm.runInContext(BLOCK, sandbox);

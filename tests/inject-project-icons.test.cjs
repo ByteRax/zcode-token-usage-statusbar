@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 主进程存储：
+/* issue #549 主进程存储（实现在 domain-project-icons.cjs，主进程业务域；这里整段切片直跑）：
  * 缺文件=空配置不落盘；条件写 revision/entry.rev（ABA 防线）；损坏/未来 schema fail-closed
  * 且保留原文件字节；上限拒绝新增；锁文件互斥（陈旧接管、所有权释放）；载荷严格校验；
  * 回执经 deliverPluginRequest；推送经 executeJavaScript 广播。 */
@@ -36,7 +36,7 @@ function makeSandbox(tmp) {
     webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     isLocalHostPage: () => true,
-    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => { },
+    setTimeout, clearTimeout, opTimeout: setTimeout, setInterval: () => 0, clearInterval: () => { },
     __receipts: receipts,
     __pushes: pushes,
     __deliver: (wcArg, requestId, result) => {
@@ -49,8 +49,8 @@ function makeSandbox(tmp) {
 }
 
 function loadModule(tmp) {
-  // 切片：从 ZUPICO_FILE 常量起，到 handleProjectIconsRequest 结束（阶段 3 注释之前）
-  const src = sliceInject('const ZUPICO_FILE = "project-icons.json";', '/* 阶段 3 源配置：quota-secrets.json', { inclusiveEnd: false });
+  // 切片：从 ZUPICO_FILE 常量起，到域文件的模块导出之前（等锁等待用操作定时器 opTimeout，沙箱里给真实定时器）
+  const src = sliceInject('const ZUPICO_FILE = "project-icons.json";', '\nmodule.exports = {', { file: 'domain-project-icons.cjs' });
   const { sandbox, receipts, pushes, wc } = makeSandbox(tmp);
   sandbox.window = undefined;
   vm.createContext(sandbox);

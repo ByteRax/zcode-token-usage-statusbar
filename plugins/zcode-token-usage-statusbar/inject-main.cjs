@@ -72,7 +72,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -1957,7 +1957,10 @@ initModelPuller();
  * 旧版改写留有运行目录 pending-zip-patch.json 账本，这里只在「账本有记录且 zip 仍在
  * pending」时触发 pending_zip_patch.py 按 sha256 对账删除（宿主自动重下官方字节），
  * 无记录的 zip（含官方包）绝不触碰。清理是纠错自愈，恒开；没有候选时零 spawn。
- * Windows 走 NSIS 安装器，本就无 pending zip 链。 */
+ * Windows 走 NSIS 安装器，本就无 pending zip 链。
+ * 主进程业务域取舍（main-hot 迁移）：本段保持冷、不迁 domain-*.cjs——它是更新/安装链的文件删除事务
+ * （按 sha256 对账删宿主 pending 包，与 updater 共用忙态），近 30 天只有 3 个提交，热换收益低而误删面大；
+ * 与更新/安装、账号切换、核销同列敏感事务（H3c）。 */
 let pendingZipWatcher = null;
 let pendingZipTimer = null;
 let pendingZipDebounce = 0;
@@ -2980,23 +2983,16 @@ async function handleResmonRequest(req, wc) {
   reply({ ok: false, error: "unknown resmon action" });
 }
 
-/* ---------- v202 更新日志：⚙ 更新页按需拉取当前 Release 渠道的发布说明。独立 try：
- * 拉取/缓存失败只少日志卡片，不拖垮更新链。渲染进程只传 version/force，flavor 与
- * repository 一律取自主进程读到的注册渠道，绝不接收页面提供的地址。缓存落运行目录
- * plugin-notes-cache.json（身份键 flavor|repo|version，TTL 1h，非发布素材不进分发链）。 */
-let releaseNotes = null;
-function initReleaseNotes() {
-  try {
-    const { createNotesService, createNotesCache } = require("./plugin-release.cjs");
-    releaseNotes = createNotesService({ cache: createNotesCache({ file: path.join(HERE, "plugin-notes-cache.json") }) });
-    return releaseNotes;
-  } catch (e) {
-    releaseNotes = null;
-    LOG("release notes unavailable:", e.message);
-    return null;
+/* ---------- v202 更新日志：⚙ 更新页按需拉取当前 Release 渠道的发布说明 ----------
+ * 实现已迁至 domain-release-notes.cjs（主进程业务域，由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启）。
+ * 这里只留稳定路由：热换 plugin-release.cjs 后内核经 initReleaseNotes 重建服务；请求分发恒转发给域的在用代。
+ * 设计说明见域文件头部。 */
+function initReleaseNotes() {   // 稳定路由：热换 plugin-release.cjs 后内核经此同步重建更新日志服务
+  try { return domainSync("release-notes", "reinit"); }
+  catch (e) {   // 域停用（残缺安装、候选装不起来）：热换成败只看模块本身能否加载，不牵连更新器组的销账
+    try { return typeof require("./plugin-release.cjs").createNotesService === "function" ? { moduleOnly: true } : null; } catch (e2) { return null; }
   }
 }
-initReleaseNotes();
 
 /* ---------- Fastfetch 硬件传感器组件管理器（fastfetch-manager.cjs 热模块）----------
  * 启动期零网络、零外部执行、零周期定时器；缺失模块或加载失败只停用该组件管理面，不拖垮主链。 */
@@ -3875,32 +3871,12 @@ async function handlePromptSuggestRequest(req, wc) {
     .catch(() => respond({ ok: false, kind: "network", error: "suggest failed" }));
 }
 
-/* 渠道门控：Release 渠道取本渠道 Release；market（源码）渠道取注册仓库的同号 Release，
- * 响应带 verified:false 由浮层标注「参考/未核实」；local 无仓库身份回 unsupported-channel。 */
-async function handleReleaseNotesRequest(req, wc) {
-  const respond = (result) => deliverPluginRequest(wc, req.requestId, result);
-  try {
-    if (!releaseNotes) { respond({ ok: false, reason: "unsupported" }); return; }
-    let channel = null;
-    try { channel = require("./plugin-release.cjs").readChannel(app.getPath("home")); } catch (e) { channel = null; }
-    // release 渠道取本渠道 Release；market（源码）渠道取注册仓库的**同号 Release** 作参考正文
-    // （响应带 verified:false，浮层据此标注「未核实与本渠道一致」）；local 无仓库身份仍拒绝。
-    if (!channel || channel.kind === "local" || !channel.repository) { respond({ ok: false, reason: "unsupported-channel" }); return; }
-    const flavor = channel.flavor === "gitcode" ? "gitcode" : "github";
-    const repository = channel.repository || "";
-    const verified = channel.kind === "release";
-    if (req.action === "release-notes-list") {
-      const result = await releaseNotes.getList({ flavor, repository, force: req.force === true });
-      respond(result.ok ? { ...result, verified } : result);
-      return;
-    }
-    const version = typeof req.version === "string" ? req.version.slice(0, 32) : "";
-    const result = await releaseNotes.getNotes({ flavor, repository, version, force: req.force === true });
-    respond(result.ok ? { ...result, verified } : result);
-  } catch (e) {
-    LOG("release notes request failed:", e.message);
-    respond({ ok: false, reason: "error", message: String((e && e.message) || e).slice(0, 300) });
-  }
+/* 渠道门控、发布说明拉取与缓存已随实现迁入 domain-release-notes.cjs（主进程业务域，由 main-supervisor.cjs
+ * 按代际装配、经 ready 清单热换，不必重启）；这里只留请求的稳定路由：恒转发给 release-notes 域的在用代。
+ * （注释前缀「渠道门控」是其前方增强区测试切片的结束锚，保持不变。） */
+function handleReleaseNotesRequest(req, wc) {   // 稳定路由：恒转发给 release-notes 域当前在用代
+  return domainInvoke("release-notes", "handleReleaseNotesRequest", [req, wc])
+    .catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, reason: "unsupported" }));
 }
 
 /* 逐问速率行开关（⚙ 面板）：原子写运行时 config.json 的 answer_rate_line（缺省=开启）。
@@ -3943,236 +3919,13 @@ async function setRestartNotice(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
-/* 项目自定义图标（issue #549）：运行目录 project-icons.json 的权威存储与受限动作。
- * 渲染端只经本段 4 个 action 读写；文件损坏/未来 schema 一律 fail-closed（保留原文件字节，
- * 写动作报 corrupt/unsupported-schema），绝不按空配置覆盖。身份=(host,id) 复合键（host 取
- * 宿主 data-project-host 原值，本地恒 "local"）；revision 全局单调递增，条件写按 entry.rev
- * 校验期望（防删除再创建 ABA：条目 rev 恒等于最近一次触碰时的全局 revision）。
- * 写路径：单进程队列串行 + 锁文件互斥（O_EXCL；锁 mtime 超时视为崩溃残留，核对后接管；
- * 只释放内容核对本进程的锁，绝不误删他人新鲜锁）。校验集是渲染分片登记库的紧凑副本
- * （lucide key 全集 + emoji 原串全集，无 path/文案），两处集合由登记库一致性测试逐键锁定。 */
-const ZUPICO_FILE = "project-icons.json";
-const ZUPICO_LIMIT = { entries: 4096, field: 256, bytes: 1024 * 1024, lockWaitMs: 4000, lockStaleMs: 30000 };
-const ZUPICO_ICON_KEYS = new Set(["activity", "alarm-clock", "app-window", "apple", "archive", "at-sign", "atom", "bell", "bike", "binary", "blend", "blocks", "book", "bookmark", "bot", "box", "braces", "brain", "brain-circuit", "brain-cog", "briefcase", "brush", "bug", "bus", "cable", "calculator", "calendar-clock", "calendar-days", "camera", "car", "chart-bar", "chart-column", "chart-line", "chart-network", "chart-pie", "chart-scatter", "chart-spline", "check", "check-circle", "circle-help", "circuit-board", "clipboard-check", "clock", "cloud", "cloud-lightning", "cloud-rain", "code", "coffee", "compass", "contrast", "copy", "cpu", "crop", "crown", "database", "database-backup", "dna", "download", "eraser", "external-link", "file-code", "file-text", "film", "flag", "flame", "flask-conical", "flower-2", "folder", "folder-git", "folder-open", "folders", "frame", "gamepad-2", "gauge", "git-branch", "git-commit", "git-compare", "git-fork", "git-merge", "git-pull-request", "grid-2x2", "hammer", "hard-drive", "hash", "headphones", "heart", "highlighter", "history", "hourglass", "house", "image", "images", "inbox", "info", "key-round", "keyboard", "layers", "layout-grid", "leaf", "library", "lightbulb", "list-checks", "list-todo", "list-tree", "locate-fixed", "lock", "mail", "map", "megaphone", "message-square", "messages-square", "mic", "microscope", "monitor", "moon", "music", "notepad-text", "orbit", "package", "paint-bucket", "paintbrush", "palette", "panel-right", "paperclip", "pen", "pen-tool", "pencil", "percent", "pin", "pipette", "pizza", "plane", "plug", "plus", "power", "puzzle", "rabbit", "radar", "refresh-cw", "rocket", "ruler", "save", "scan", "scissors", "search", "send", "server", "settings", "shapes", "shield-alert", "shield-check", "ship", "sigma", "sliders-horizontal", "smartphone", "snowflake", "sparkle", "sparkles", "square-code", "square-function", "square-terminal", "stamp", "star", "sticky-note", "store", "sun", "swatch-book", "table", "target", "telescope", "terminal", "thumbs-up", "tree-pine", "trees", "trending-down", "trending-up", "triangle-alert", "type", "umbrella", "upload", "upload-cloud", "usb", "user-round", "utensils", "video", "wand-sparkles", "webhook", "wind", "workflow", "wrench", "x", "x-circle", "zap"]); /* ZUPICO-KEYS-GENERATED —— 登记库紧凑校验集（整行由生成脚本替换，勿手改） */
-const ZUPICO_EMOJI_VALUES = new Set(["#️⃣", "*️⃣", "0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "‼️", "⌨️", "⏰", "⏱️", "⏸️", "▶️", "☎️", "☑️", "♟️", "♾️", "⚖️", "⚙️", "⚛️", "⚠️", "⚽", "⛏️", "⛔", "⛰️", "⛵", "⛺", "✂️", "✅", "✈️", "✉️", "✏️", "✔️", "✨", "❌", "❓", "❗", "❤️", "❤️‍🔥", "❤️‍🩹", "➕", "⭐", "⭕", "🀄", "🆕", "🆗", "🇦🇺", "🇧🇷", "🇨🇦", "🇨🇳", "🇩🇪", "🇫🇷", "🇬🇧", "🇮🇳", "🇯🇵", "🇰🇷", "🇲🇽", "🇷🇺", "🇸🇬", "🇺🇸", "🌃", "🌅", "🌋", "🎁", "🎉", "🎙️", "🎚️", "🎛️", "🎞️", "🎤", "🎥", "🎧", "🎨", "🎬", "🎲", "🎵", "🎶", "🎼", "🏀", "🏃", "🏆", "🏍️", "🏎️", "🏔️", "🏕️", "🏖️", "🏗️", "🏝️", "🏠", "🏡", "🏢", "🏭", "🏰", "🏷️", "👁️", "👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "👨‍👩‍👧‍👦", "👩‍💻", "👮‍♀️", "👾", "💎", "💔", "💖", "💙", "💚", "💡", "💯", "💰", "💱", "💳", "💴", "💵", "💶", "💷", "💹", "💻", "💼", "💾", "📁", "📂", "📄", "📅", "📈", "📉", "📊", "📋", "📍", "📎", "📏", "📐", "📑", "📒", "📓", "📕", "📖", "📗", "📘", "📙", "📚", "📝", "📞", "📟", "📡", "📤", "📥", "📦", "📧", "📨", "📩", "📭", "📮", "📱", "📷", "📸", "📹", "📻", "📼", "🔁", "🔋", "🔌", "🔐", "🔑", "🔒", "🔔", "🔖", "🔗", "🔢", "🔧", "🔨", "🔩", "🔬", "🔭", "🔮", "🕵️‍♂️", "🕹️", "🖇️", "🖊️", "🖋️", "🖌️", "🖥️", "🖨️", "🖱️", "🖼️", "🗂️", "🗃️", "🗄️", "🗑️", "🗒️", "🗜️", "🗣️", "🗺️", "🗻", "🚀", "🚁", "🚂", "🚆", "🚇", "🚌", "🚑", "🚒", "🚕", "🚗", "🚚", "🚜", "🚢", "🚨", "🚫", "🚲", "🛠️", "🛡️", "🛫", "🛬", "🛰️", "🛵", "🛸", "🤖", "🥇", "🦾", "🧑‍⚕️", "🧑‍⚖️", "🧑‍🎨", "🧑‍🏫", "🧑‍💻", "🧑‍🔬", "🧑‍🚀", "🧑‍🤝‍🧑", "🧘", "🧠", "🧪", "🧬", "🧭", "🧮", "🧰", "🧲", "🧵", "🧶", "🧷", "🧾", "🪄", "🪙", "🪛", "🪞", "🪟", "🪡"]); /* ZUPICO-EMOJI-GENERATED —— 同上 */
-function zupicoValidHostId(s) {
-  return typeof s === "string" && s.length > 0 && s.length <= ZUPICO_LIMIT.field && !/[\u0000-\u001f\u007f]/.test(s);
-}
-function zupicoValidIcon(v) {
-  if (typeof v !== "string" || v.length === 0 || v.length > ZUPICO_LIMIT.field) return false;
-  if (ZUPICO_EMOJI_VALUES.has(v)) return true;
-  return /^lucide:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v) && ZUPICO_ICON_KEYS.has(v.slice(7));
-}
-/* 读 + 结构校验。缺文件=空配置（enabled=true、零条目，不强制创建）；条目形状非法=corrupt；
- * schemaVersion≠1 或根出现未知键=unsupported-schema（可能来自更新版本，保留原件不降级覆写）。
- * 重复 (host,id) 条目取最后一条；条目键必须恰为白名单四键（防污染键/未来键混入）。 */
-function zupicoReadState() {
-  const bad = (state) => ({ state, enabled: false, revision: 0, entries: [] });
-  let text = null;
-  try {
-    text = fs.readFileSync(path.join(HERE, ZUPICO_FILE), "utf8");
-  } catch (e) {
-    /* 仅 ENOENT=「文件不存在」按空配置；其余读失败（Windows EBUSY/杀软占用、EACCES…）
-     * 一律 fail-closed 按 corrupt——若当空配置继续，锁内写会用 rename 覆盖真实文件清掉
-     * 全部既有条目（R1 审查 B-MAJOR2）。 */
-    if (e && e.code === "ENOENT") return { state: "ok", enabled: true, revision: 0, entries: [] };
-    LOG("project icons read failed:", e && e.message);
-    return bad("corrupt");
-  }
-  if (text == null) return { state: "ok", enabled: true, revision: 0, entries: [] };
-  if (text.length > ZUPICO_LIMIT.bytes) return bad("corrupt");
-  let raw;
-  try { raw = JSON.parse(text); } catch (e) { return bad("corrupt"); }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("corrupt");
-  if (raw.schemaVersion !== 1) return bad("unsupported-schema");
-  const rootKeys = Object.keys(raw);
-  if (rootKeys.length !== 4 || !rootKeys.includes("schemaVersion") || !rootKeys.includes("revision")
-    || !rootKeys.includes("enabled") || !rootKeys.includes("entries")) return bad("unsupported-schema");
-  if (typeof raw.enabled !== "boolean" || !Number.isInteger(raw.revision) || raw.revision < 0
-    || !Array.isArray(raw.entries)) return bad("corrupt");
-  const seen = new Map();
-  for (const e of raw.entries) {
-    if (!e || typeof e !== "object" || Array.isArray(e)) return bad("corrupt");
-    const ks = Object.keys(e);
-    if (ks.length !== 4 || !ks.includes("host") || !ks.includes("id") || !ks.includes("icon") || !ks.includes("rev")) return bad("corrupt");
-    if (!zupicoValidHostId(e.host) || !zupicoValidHostId(e.id) || !zupicoValidIcon(e.icon)
-      || !Number.isInteger(e.rev) || e.rev < 0 || e.rev > raw.revision) return bad("corrupt");
-    seen.set(JSON.stringify([e.host, e.id]), { host: e.host, id: e.id, icon: e.icon, rev: e.rev });
-  }
-  return { state: "ok", enabled: raw.enabled, revision: raw.revision, entries: Array.from(seen.values()) };
-}
-function zupicoView() {
-  const st = zupicoReadState();
-  return { gen: st.revision, state: st.state, enabled: st.enabled, revision: st.revision, entries: st.entries };
-}
-function zupicoSerialize(enabled, revision, entries) {
-  return JSON.stringify({ schemaVersion: 1, revision, enabled, entries: entries.map((e) => ({ host: e.host, id: e.id, icon: e.icon, rev: e.rev })) }, null, 2) + "\n";
-}
-function zupicoWriteFile(enabled, revision, entries) {
-  const file = path.join(HERE, ZUPICO_FILE);
-  const text = zupicoSerialize(enabled, revision, entries);
-  if (Buffer.byteLength(text, "utf8") > ZUPICO_LIMIT.bytes) return false;
-  try {   // 清理崩溃残留的临时文件（仅限本文件前缀，best effort）
-    for (const name of fs.readdirSync(HERE)) {
-      if (name.indexOf(ZUPICO_FILE + ".tmp.") === 0) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e) { } }
-    }
-  } catch (e) { }
-  const tmp = file + ".tmp." + process.pid;
-  try {
-    fs.writeFileSync(tmp, text, "utf8");
-    fs.renameSync(tmp, file);
-    return true;
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch (_) { }
-    return false;
-  }
-}
-const zupicoSleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); if (t && typeof t.unref === "function") t.unref(); });
-/* 条件写：单进程队列串行 + 锁内重读最新文件再判定（不信任锁外读到的状态）。 */
-let zupicoQueue = Promise.resolve();
-function zupicoEnqueue(op) {
-  const run = zupicoQueue.then(() => zupicoApply(op));
-  zupicoQueue = run.then(() => { }, () => { });
-  return run;
-}
-async function zupicoApply(op) {
-  const lockPath = path.join(HERE, ZUPICO_FILE + ".lock");
-  const marker = JSON.stringify({ pid: process.pid, ts: Date.now() });
-  let locked = false;
-  for (let i = 0; i < 40 && !locked; i++) {   // 有界等待 ≈4s；仍拿不到按 busy 返回，由调用方提示重试
-    try {
-      const fd = fs.openSync(lockPath, "wx");
-      try { fs.writeFileSync(fd, marker); } finally { fs.closeSync(fd); }
-      locked = true;
-    } catch (e) {
-      if (e.code !== "EEXIST") { LOG("project icons lock failed:", e.message); return { error: "io_error" }; }
-      /* 接管判据=锁主人已死（kill(pid,0) ESRCH）或锁龄超 30s 天花板。只有年龄判据会把
-       * 活写者的锁在有界等待里「等老」误接管（等待 4s > 阈值 3s 实测复现），pid 存活
-       * 检查是主判据、年龄只兜进程清单不可得的场景。 */
-      let stale = false;
-      try {
-        const owner = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-        const age = Date.now() - fs.statSync(lockPath).mtimeMs;
-        let alive = true;
-        if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
-          try { process.kill(owner.pid, 0); alive = true; } catch (e4) { alive = e4 && e4.code === "EPERM"; }
-        }
-        stale = !alive || age > ZUPICO_LIMIT.lockStaleMs;
-      } catch (e2) { }
-      if (stale) {   // 崩溃残留接管：rename 原子覆盖死主锁；活主锁与 30s 内锁绝不覆盖
-        try {
-          const tmp = lockPath + ".tmp." + process.pid;
-          fs.writeFileSync(tmp, marker);
-          fs.renameSync(tmp, lockPath);
-          /* 获取后核验（R1 审查 B-MAJOR3）：两个竞争等待者可先后 rename 同一把死锁，
-           * 后写者覆盖前者的标记——锁内容不是自己的标记说明已被他人接管，回退继续重试，
-           * 不进临界区（否则双持锁并发读改写，最后落盘者胜，丢对方的更新）。 */
-          if (fs.readFileSync(lockPath, "utf8") === marker) locked = true;
-        } catch (e3) { /* 覆盖失败再走普通重试 */ }
-      }
-    }
-    if (!locked) await zupicoSleep(100);
-  }
-  if (!locked) return { error: "busy" };
-  try {
-    const st = zupicoReadState();
-    if (st.state !== "ok") return { error: st.state === "unsupported-schema" ? "unsupported-schema" : "corrupt" };
-    /* 禁用态写门（R1 审查 A-MIN3/B-MAJOR1，规格 §3.2）：set/reset 一律 disabled 拒绝，
-     * 只有 enable 动作自身不受门控（否则关不掉也开不了）。锁内读取的 enabled 是提交
-     * 时刻真值，防「渲染端拿到旧快照、关闭窗口里残留的写」竞态。 */
-    if (op.kind !== "enable" && !st.enabled) return { error: "disabled" };
-    if (op.kind === "enable") {
-      if (op.expectedRevision !== st.revision) return { error: "conflict" };
-      if (op.enabled === st.enabled) return { ok: true, revision: st.revision, noop: true };
-      if (!zupicoWriteFile(op.enabled, st.revision + 1, st.entries)) return { error: "io_error" };
-      return { ok: true, revision: st.revision + 1 };
-    }
-    const key = JSON.stringify([op.host, op.id]);
-    const idx = st.entries.findIndex((e) => JSON.stringify([e.host, e.id]) === key);
-    if (op.kind === "reset" && idx < 0) {
-      if (op.expectedRev !== null) return { error: "conflict" };
-      return { ok: true, revision: st.revision, noop: true };   // 复位不存在的映射=no-op，不因此落盘
-    }
-    if (op.kind === "set" && idx < 0 && op.expectedRev !== null) return { error: "conflict" };
-    if (idx >= 0 && st.entries[idx].rev !== op.expectedRev) return { error: "conflict" };
-    const entries = st.entries.slice();
-    let entryOut = null;
-    if (op.kind === "reset") entries.splice(idx, 1);
-    else {
-      if (idx < 0 && entries.length >= ZUPICO_LIMIT.entries) return { error: "limit" };
-      entryOut = { host: op.host, id: op.id, icon: op.icon, rev: st.revision + 1 };
-      if (idx >= 0) entries[idx] = entryOut; else entries.push(entryOut);
-    }
-    if (!zupicoWriteFile(st.enabled, st.revision + 1, entries)) return { error: "io_error" };
-    return { ok: true, revision: st.revision + 1, entry: entryOut };
-  } finally {
-    try {   // 所有权核对后释放：锁内容是本进程标记才 unlink；崩溃残留留给下次接管
-      if (fs.readFileSync(lockPath, "utf8") === marker) fs.unlinkSync(lockPath);
-    } catch (e) { }
-  }
-}
-function zupicoBroadcast() {
-  const js = "window.__zusageProjectIcons && window.__zusageProjectIcons(" + JSON.stringify(zupicoView()) + ")";
-  for (const wc of webContents.getAllWebContents()) {
-    if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) continue;
-    wc.executeJavaScript(js, true).catch(() => { });
-  }
-}
-const ZUPICO_REQ_KEYS = {
-  "project-icons-read": new Set(["action", "requestId"]),
-  "project-icon-set": new Set(["action", "requestId", "host", "id", "icon", "expectedRev"]),
-  "project-icon-reset": new Set(["action", "requestId", "host", "id", "expectedRev"]),
-  "project-icons-enable": new Set(["action", "requestId", "enabled", "expectedRevision"]),
-};
-async function handleProjectIconsRequest(req, wc) {
+/* 项目自定义图标（issue #549）：权威存储、锁协议与载荷校验在 domain-project-icons.cjs（主进程业务域，
+ * 由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启）。这里只留稳定路由：请求恒转发给
+ * project-icons 域的在用代，域不可用时按原处理器的失败形状回 io_error。设计说明与规格注释见域文件头部。 */
+function handleProjectIconsRequest(req, wc) {   // 稳定路由：恒转发给 project-icons 域当前在用代
   const requestId = typeof req.requestId === "string" ? req.requestId : "";
-  const respond = (result) => deliverPluginRequest(wc, requestId, result);
-  const fail = (error) => respond({ ok: false, error });
-  try {
-    /* 载荷键集严格白名单（规格 §4「无多余键」；action/requestId 是泵传输层字段）：未知键
-     * 按 invalid 拒绝，防未来字段静默漂移与拼凑载荷。 */
-    const allowed = ZUPICO_REQ_KEYS[req.action];
-    if (!allowed) { fail("invalid"); return; }
-    const rk = Object.keys(req);
-    for (let i = 0; i < rk.length; i++) {
-      if (!allowed.has(rk[i])) { fail("invalid"); return; }
-    }
-    if (req.action === "project-icons-read") {
-      const st = zupicoReadState();
-      respond({ ok: true, protocol: 1, enabled: st.enabled, revision: st.revision, entries: st.entries, state: st.state });
-      return;
-    }
-    if (req.action === "project-icons-enable") {
-      if (typeof req.enabled !== "boolean" || !Number.isInteger(req.expectedRevision) || req.expectedRevision < 0) { fail("invalid"); return; }
-      const r = await zupicoEnqueue({ kind: "enable", enabled: req.enabled, expectedRevision: req.expectedRevision });
-      if (r.error) { fail(r.error); return; }
-      zupicoBroadcast();
-      respond({ ok: true, revision: r.revision, enabled: req.enabled });
-      return;
-    }
-    if (!zupicoValidHostId(req.host) || !zupicoValidHostId(req.id)) { fail("invalid"); return; }
-    const expectedRev = req.expectedRev == null ? null : req.expectedRev;   // 仅 null/undefined 视为「期望无条目」
-    if (expectedRev !== null && (!Number.isInteger(expectedRev) || expectedRev < 0)) { fail("invalid"); return; }
-    if (req.action === "project-icon-set") {
-      if (!zupicoValidIcon(req.icon)) { fail("invalid"); return; }
-      const r = await zupicoEnqueue({ kind: "set", host: req.host, id: req.id, icon: req.icon, expectedRev });
-      if (r.error) { fail(r.error); return; }
-      zupicoBroadcast();
-      respond({ ok: true, revision: r.revision, entry: r.entry || null });
-      return;
-    }
-    if (req.action === "project-icon-reset") {
-      const r = await zupicoEnqueue({ kind: "reset", host: req.host, id: req.id, expectedRev });
-      if (r.error) { fail(r.error); return; }
-      zupicoBroadcast();
-      respond({ ok: true, revision: r.revision });
-      return;
-    }
-    fail("invalid");
-  } catch (e) {
-    LOG("project icons request failed:", e && e.message);
-    fail("io_error");
-  }
+  return domainInvoke("project-icons", "handleProjectIconsRequest", [req, wc])
+    .catch(() => deliverPluginRequest(wc, requestId, { ok: false, error: "io_error" }));
 }
 /* 阶段 3 源配置：quota-secrets.json（运行目录 0600，凭据只进此文件，不进 config.json/日志/诊断）。
  * 同目录原子替换（tmp+rename），字段白名单防任意键；写入后 credentialsChanged 解冻重读。 */
@@ -4956,17 +4709,6 @@ const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "categor
    * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
 const QUOTA_DETAIL_LOCAL_MAX = 6;
 const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
-/* 统计详情中心（usage-detail-query.md（git 历史） §1.2，Issue #574 P3）：usage-detail-<view> 前缀动作的冷接线
- * 常量——视图后缀（含 turns 历史轮次）精确白名单、scope/filters 内部键逐键校验、每窗并发上限 2。
- * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
- * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
-const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
-const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles", "chart"];
-const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
-const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [], chart: [] };
-const USAGE_DETAIL_LIMITS = [20, 50, 100];
-const USAGE_DETAIL_MAX = 2;
-const usageDetailInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
 const QUOTA_DETAIL_BOOT_AT = Date.now();
 function quotaDetailLocateCaps() {
   try {
@@ -5880,211 +5622,13 @@ async function assetsExportFile(body, file, wc, pathImpl) {
     if (!renamed) { try { fs.unlinkSync(tmp); } catch (e10) { } }
   }
 }
-/* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
-
- * 与 quota-detail-local 同构：单 JSON 位置参数（无 shell）、上限 4KB（按 UTF-8 字节）、每窗并发 USAGE_DETAIL_MAX=2
- * （超限终止最早一条并回 busy，__zuUdSuperseded 防二次回包）、20s kill timer + unref、stdout 上限 4MB、
- * stderr 只排空、信封必须 v===1 且 ok 为布尔否则 bad_output。
- * 合成回执的 status 归属按规格 §7（与 quota 先例「全 unavailable」刻意不同，P3-A09-F2）：
- * timeout/too_large/spawn_failed/bad_output/busy/internal → status:"error"（UI 可重试）；
- * remote_scope/bad_request → status:"unavailable"（bad_request 回执保持 {ok:false,status:"bad_request"} 形态）。
- * 主进程不推导 pane 归属（窗级信任门 + 格式校验 + 远端拒，§1.2 已知边界）；不附账号 epoch
- * （本地统计不随账号走，上方 :3866 同款论证），旧回包由渲染端会话令牌（MY_GEN+seq）拒（DEC-10/DEC-12）。
- * 回执盖主进程规范化的 scopeKey（local:<kind>:<sid 或 directory>），渲染端不匹配即丢弃。 */
-const USAGE_DETAIL_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
-const USAGE_DETAIL_CTRL_RE = /[\u0000-\u001f\u007f]/g;
-function usageDetailCleanText(v) {   // null/undefined → ""；字符串 → 去控制字符 + 去首尾空白；其余类型 → null（调用方回 bad_request）
-  if (v == null) return "";
-  if (typeof v !== "string") return null;
-  return v.replace(USAGE_DETAIL_CTRL_RE, "").trim();
-}
-function usageDetailScopeKey(kind, sid, dir) {
-  return "local:" + kind + ":" + (sid || dir || "");
-}
-async function handleUsageDetailRequest(req, wc) {
-  const view = String(req.action).slice("usage-detail-".length);
-  /* 后缀必须精确命中视图枚举；未命中按未知动作忽略（不 spawn、不回执，与其它未知动作一致），不做前缀 / 长度式弱判定 */
-  if (USAGE_DETAIL_VIEWS.indexOf(view) < 0) return;
-  const bad = () => deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
-  const narrow = {};
-  for (const key of USAGE_DETAIL_KEYS) if (req[key] !== undefined) narrow[key] = req[key];   // 未知顶层键丢弃（收窄不拒绝）
-  /* 视图由渲染端放进请求体，必须与 action 后缀精确相等；缺失 / 不一致 → bad_request（规格修订 v2） */
-  if (narrow.view !== view) return bad();
-  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-  if (narrow.scope != null && !isObj(narrow.scope)) return bad();   // 字段类型错一律 bad_request（规格修订 v2）；null 等同缺席
-  if (narrow.filters != null && !isObj(narrow.filters)) return bad();
-  const scopeIn = isObj(narrow.scope) ? narrow.scope : {};
-  const filtersIn = isObj(narrow.filters) ? narrow.filters : {};
-  const kind = typeof scopeIn.kind === "string" ? scopeIn.kind : "";
-  if (USAGE_DETAIL_SCOPES.indexOf(kind) < 0) return bad();
-  const sid = usageDetailCleanText(scopeIn.sessionId);
-  if (sid === null) return bad();
-  /* 远端 fail-closed：只对 turn / session 是双层防线（这里是主进程正则层，Python 侧另有归属校验）；
-   * today / all_projects / project（sessionId 恒空）只靠渲染端 UI 态单层拦截（远端窗格不渲染入口，
-   * usage-detail-center.md §1.2），勿宣称双保险。远端身份带「:」本就过不了 SID 正则，但要回专用枚举 remote_scope（§7），不 spawn。 */
-  if (sid && REMOTE_IDENTITY_RE.test(sid)) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "remote_scope" });
-  if ((kind === "turn" || kind === "session") ? !USAGE_DETAIL_SID_RE.test(sid) : sid !== "") return bad();
-  const chartProjectExact = scopeIn.chartProjectExact === true;
-  if (Object.prototype.hasOwnProperty.call(scopeIn, "chartProjectExact") && (!chartProjectExact || kind !== "project")) return bad();
-  const exactDir = kind === "project" && (view === "chart" || filtersIn.chartRange === true || chartProjectExact);
-  const dir = exactDir
-    ? (typeof scopeIn.directory === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(scopeIn.directory) ? scopeIn.directory : null)
-    : usageDetailCleanText(scopeIn.directory);
-  if (dir === null) return bad();
-  if (dir ? kind !== "project" || Buffer.byteLength(dir, "utf8") > 1024 : kind === "project") return bad();
-  if (exactDir) { try { encodeURIComponent(dir); } catch (e) { return bad(); } }   // 拒绝孤立代理字符，合法代理对保留
-  const pid = usageDetailCleanText(scopeIn.projectId);
-  if (pid === null) return bad();
-  if (pid && (kind !== "project" || !USAGE_DETAIL_SID_RE.test(pid))) return bad();
-  if (chartProjectExact && !pid) return bad();
-  const scope = { kind };
-  if (sid) scope.sessionId = sid;
-  if (dir) scope.directory = dir;
-  if (pid) scope.projectId = pid;
-  if (chartProjectExact) scope.chartProjectExact = true;
-  const tem = scopeIn.turnEndedMs;
-  if (tem != null) {   // null 等同缺席；仅 turn 允许非空且必须为安全正整数，类型 / scope / 上界错一律 bad_request
-    if (kind !== "turn" || !Number.isSafeInteger(tem) || tem <= 0) return bad();
-    scope.turnEndedMs = tem;
-  }
-  const filters = {};
-  const fromMs = filtersIn.fromMs, toMs = filtersIn.toMs;
-  const badMs = (v) => v != null && (!Number.isSafeInteger(v) || v <= 0);
-  if (badMs(fromMs)) return bad();
-  if (badMs(toMs)) return bad();
-  if (fromMs != null && toMs != null && fromMs >= toMs) return bad();
-  if (fromMs != null) filters.fromMs = fromMs;
-  if (toMs != null) filters.toMs = toMs;
-  if (filtersIn.chartRange != null) {
-    if (typeof filtersIn.chartRange !== "boolean" || (filtersIn.chartRange && view !== "requests")) return bad();
-    if (filtersIn.chartRange) filters.chartRange = true;
-  }
-  if (scopeIn.chartTurnId != null) {
-    if (kind !== "turn" || !(view === "chart" || (view === "requests" && filters.chartRange)) ||
-        typeof scopeIn.chartTurnId !== "string" || !USAGE_DETAIL_SID_RE.test(scopeIn.chartTurnId)) return bad();
-    scope.chartTurnId = scopeIn.chartTurnId;
-  }
-  if (view === "chart" && kind === "turn" && !scope.chartTurnId) return bad();
-  /* 跨度 ≤366 天不是主进程硬门：Python clamp 到 366 天并回 warnings:["range_clamped"]（§4.2，不报错） */
-  const q = usageDetailCleanText(filtersIn.q);
-  if (q === null || q.length > 120) return bad();
-  if (q) filters.q = q;
-  const model = usageDetailCleanText(filtersIn.model);
-  if (model === null || model.length > 120) return bad();
-  if (model) filters.model = model;
-  for (const key of ["provider", "agent", "source"]) {   // v642.2（review F-R2-02）：来源筛选与 Python _ud_parse 白名单同链
-    const value = usageDetailCleanText(filtersIn[key]);
-    if (value === null || value.length > 120 || (value && view !== "requests")) return bad();
-    if (value) filters[key] = value;
-  }
-  const sort = filtersIn.sort;
-  if (sort != null && sort !== "") {
-    if (typeof sort !== "string" || USAGE_DETAIL_SORTS[view].indexOf(sort) < 0) return bad();
-    filters.sort = sort;
-  }
-  const payload = { view, scope, filters };   // spawn body 按顶层白名单窄化：不带 v / action / requestId
-  if (narrow.limit != null) {
-    if (USAGE_DETAIL_LIMITS.indexOf(narrow.limit) < 0) return bad();
-    payload.limit = narrow.limit;
-  }
-  if (narrow.cursor != null) {   // 游标 {tv,key,f,endMs,turnId} 由 Python 解析，主进程只查类型与长度（§4.3）；null/undefined/"" 归一为缺席，非字符串（含 false/0）一律 bad_request
-    if (typeof narrow.cursor !== "string" || narrow.cursor.length > 256) return bad();
-    if (narrow.cursor) payload.cursor = narrow.cursor;
-  }
-  let arg = "";
-  try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
-  if (!arg || Buffer.byteLength(arg, "utf8") > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });   // 上限 4KB 按 UTF-8 字节计（规格 §1.2；A09-F1：arg.length 是 UTF-16 码元数，多字节目录可字符数≤4096 而字节超限）
-  return usageDetailLocal(req, wc, arg, usageDetailScopeKey(kind, sid, dir));
-}
-async function usageDetailLocal(req, wc, arg, scopeKey) {
-  if (!arg || Buffer.byteLength(arg, "utf8") > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });   // 上限 4KB 按 UTF-8 字节（同上；handler 全字段字节帽合计 <2.8KB，此检查只在直调兜底路径可达，属纵深防御）
-  let inflight = usageDetailInflight.get(wc.id);
-  if (!inflight) { inflight = new Map(); usageDetailInflight.set(wc.id, inflight); }
-  while (inflight.size >= USAGE_DETAIL_MAX) {   // 到上限：终止最早的一条，同步清 20s kill 定时器并如实回 busy（不留永久加载）；busy 是可重试错误 → status:"error"（§7，与 quota 先例「全 unavailable」刻意不同）
-    /* v639 调度优先级：显式详情/筛选/翻页 > 图表（趋势/排行）。
-     * 受害者优先取在途的 chart 档（Inspector 3.0 起图表只在用户显式打开趋势/排行时查询，
-     * 同窗在途若有 chart 档，新请求挤杀它而不动显式查询；全显式或全 chart 时维持最早优先），
-     * 修复旧「最早任务终止」策略让后台图表抢占显式查询的竞争面。 */
-    let victimId = null;
-    for (const id of inflight.keys()) {
-      if (inflight.get(id).__zuUdChart) { victimId = id; break; }
-    }
-    if (victimId == null) victimId = inflight.keys().next().value;
-    const oldest = inflight.get(victimId);
-    inflight.delete(victimId);
-    oldest.__zuUdSuperseded = true;
-    if (typeof oldest.__zuUdAbandon === "function") oldest.__zuUdAbandon(true);
-    try { oldest.kill(); } catch (e) { }
-    deliverPluginRequest(wc, victimId, { ok: false, status: "error", reason: "busy" });
-  }
-  const key = req.requestId;
-  /* requestId 重复（渲染端 seq 恒增、同窗唯一，正常不可达）：按「最新取代」处理——先挤杀旧条目（kill + 置位 +
-   * 同步清 20s kill 定时器 + 只回一次 busy）再登记新进程，避免 set 覆盖让旧子进程脱离监管、kill 兜底对同 id 多投回包（A09-F6）。
-   * 渲染端回调按 id 一次性消费：旧 busy 先到消费回调，随后同 id 的真实结果被静默丢弃，无二次回调面。 */
-  if (inflight.has(key)) {
-    const stale = inflight.get(key);
-    inflight.delete(key);
-    stale.__zuUdSuperseded = true;
-    if (typeof stale.__zuUdAbandon === "function") stale.__zuUdAbandon(true);
-    try { stale.kill(); } catch (e) { }
-    deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "busy" });
-  }
-  let py;
-  const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "usage-detail", arg]), { windowsHide: true }); }
-  catch (e) {
-    if (!inflight.size) usageDetailInflight.delete(wc.id);
-    return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
-  }
-  inflight.set(key, py);
-  py.__zuUdChart = req && req.view === "chart";   // v639 优先级标记：图表档可被新请求挤杀，显式查询保护
-  let finished = false;
-  const chunks = []; let size = 0;
-  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
-    if (inflight.get(key) === py) inflight.delete(key);
-    if (!inflight.size && usageDetailInflight.get(wc.id) === inflight) usageDetailInflight.delete(wc.id);
-  };
-  const finish = (result) => {
-    if (finished) return;
-    if (py.__zuUdSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回
-    finished = true;
-    clearTimeout(killTimer);
-    release();
-    deliverPluginRequest(wc, key, result);
-  };
-  const abandon = (keepBucket) => {   // 只收尾不回包：窗口已销毁；或因超限/同 id 被终止（终止时已经回过 busy）；keepBucket 保留当前窗桶供新进程复用
-    if (finished) return;
-    finished = true;
-    clearTimeout(killTimer);
-    if (keepBucket) {
-      if (inflight.get(key) === py) inflight.delete(key);
-    } else {
-      release();
-    }
-  };
-  const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "error", reason: "timeout" }); }, 20000);
-  if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
-  py.__zuUdAbandon = abandon;
-  py.stdout.on("data", (d) => { size += d.length; if (size <= 4 * 1024 * 1024) chunks.push(d); });
-  py.stderr.on("data", () => { });   // 只排空：诊断信息不进回包
-  py.on("error", () => finish({ ok: false, status: "error", reason: "spawn_failed" }));
-  py.on("close", (code) => {
-    if (py.__zuUdSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon();
-    if (size > 4 * 1024 * 1024) return finish({ ok: false, status: "error", reason: "too_large" });
-    let parsed = null;
-    try {
-      const text = Buffer.concat(chunks).toString("utf8");
-      const nl = text.indexOf("\n");
-      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);
-    } catch (e) { parsed = null; }
-    if (code !== 0 || !parsed || typeof parsed !== "object" || parsed.v !== 1 || typeof parsed.ok !== "boolean") {
-      return finish({ ok: false, status: "error", reason: "bad_output" });
-    }
-    /* requestId / scopeKey 由主进程回显（Python 不感知二者）；无 epoch 键——本地统计不随账号走 */
-    parsed.requestId = key;
-    parsed.scopeKey = scopeKey;
-    finish(parsed);
-  });
+/* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的请求分发 ----------
+ * 实现已迁至 domain-usage-detail.cjs（主进程业务域，由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启）。
+ * 这里只留稳定路由：请求分发恒转发给 usage-detail 域的在用代；窗口销毁时的在途清理见 hook（同一域的 forgetWindow）。
+ * 设计说明见域文件头部。 */
+function handleUsageDetailRequest(req, wc) {   // 稳定路由：恒转发给 usage-detail 域当前在用代
+  return domainInvoke("usage-detail", "handleUsageDetailRequest", [req, wc])
+    .catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
 }
 /* 移动端推送开关：锁内只合并 enabled；关闭时撤销代际、回收中继查询，不干预宿主远控。 */
 async function setMobileRelayEnabled(enabled, wc, requestId) {
@@ -6135,492 +5679,18 @@ function handleAutoCompactConfig(req, wc) {
   }
 }
 /* ---------- market settings (D07′)：行情配置的主进程桥 ----------
- * 配置与状态落在运行目录 market-config.json / market-status.json（与 ext-open-request.json 同一 HERE），
- * 与行情扩展共一把锁 market-config.json.lock（§2.2：独占创建写 pid，异步重试等待，残留按 mtime 判）。
- * 深度校验归行情扩展；这里只做浅校验与「文件里的值叠在默认值上」的回显，不认识的键不回显也不删。 */
-const MARKET_CFG_NAME = "market-config.json";
-const MARKET_STATUS_NAME = "market-status.json";
-const MARKET_LOCK_NAME = "market-config.json.lock";
-const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
-/* 登记状态镜像（ADR D27）：与行情扩展挂载层的 ADMISSION / 引擎 PROVIDER_ADMISSION 同源（一致性由 MC-PROD-05 锁定）。
- * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
-const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" };
-const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
-const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "hidden"], market_color_mode: ["cn", "intl"] };
-const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
-const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
-function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
-function zuMarketPidAlive(pid) {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
+ * 实现已迁至 domain-market-settings.cjs（主进程业务域，由 main-supervisor.cjs 按代际装配、经 ready 清单热换，
+ * 不必重启）。这里只留稳定路由：market-config-get/set/reset 恒转发给 market-settings 域的在用代，
+ * 域不可用时路由拒绝、由请求分发处按原失败形状回执。目录监听随域的 activate 建立、随代际作用域释放。
+ * 设计说明见域文件头部。 */
+function handleMarketSettingsRequest(req, wc) {   // 稳定路由：恒转发给 market-settings 域当前在用代
+  return domainInvoke("market-settings", "handleMarketSettingsRequest", [req, wc]);
 }
-/* 读锁内容：JSON {pid, token, createdAt}；旧格式（纯 pid 十进制文本）按 pid 兼容读取（ADR D25）。 */
-function zuMarketReadLockOwner(lockPath) {
-  let v;
-  try { v = JSON.parse(fs.readFileSync(lockPath, "utf8")); } catch (e) { return null; }
-  if (typeof v === "number") return { pid: v };
-  return v && typeof v === "object" ? { pid: v.pid, token: v.token, createdAt: v.createdAt } : null;
-}
-async function zuMarketAcquireLock(opts) {
-  const waitMs = opts && opts.waitMs !== undefined ? opts.waitMs : 2000;
-  const staleMs = opts && opts.staleMs !== undefined ? opts.staleMs : 10000;
-  const leaseMs = opts && opts.leaseMs !== undefined ? opts.leaseMs : 60000;
-  const retryMs = opts && opts.retryMs !== undefined ? opts.retryMs : 25;
-  const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
-  fs.mkdirSync(opts.dir, { recursive: true });   // 运行目录可能还没建（全新安装）：取锁前先建，与写入侧同口径
-  const deadline = Date.now() + waitMs;
-  const token = randomBytes(8).toString("hex");
-  for (;;) {
-    let fd;
-    try {
-      fd = fs.openSync(lockPath, "wx");   // 独占创建
-    } catch (e) {
-      if (!e || e.code !== "EEXIST") throw e;   // 目录缺失等真错误不当竞争吞掉
-      /* 残留回收（ADR D25，取代「mtime 超时即删」）：mtime 超过 staleMs 且（锁内 pid 已死——ESRCH 算死、
-       * EPERM 算活；或租约超 leaseMs——有 createdAt 按 createdAt 算，旧格式退回 mtime 年龄）才删重试；
-       * pid 活且租约未超 → 继续等（慢事务不被活持有者抢）。stat 与 unlink 之间可能被换新，删前双 stat 核 inode。 */
-      try {
-        const st = fs.statSync(lockPath);
-        const age = Date.now() - st.mtimeMs;
-        if (age > staleMs) {
-          const owner = zuMarketReadLockOwner(lockPath);
-          const pid = owner && typeof owner.pid === "number" && Number.isSafeInteger(owner.pid) ? owner.pid : null;
-          const holderDead = pid !== null && !zuMarketPidAlive(pid);
-          const leaseAge = owner && typeof owner.createdAt === "number" && Number.isFinite(owner.createdAt) ? Date.now() - owner.createdAt : age;
-          if (holderDead || leaseAge > leaseMs) {
-            try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
-          }
-        }
-      } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
-      if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
-      await zuMarketSleep(retryMs);
-      continue;
-    }
-    try {
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));   // 内容 {pid, token, createdAt}
-      return { ok: true, token };
-    } catch (e) {
-      try { fs.unlinkSync(lockPath); } catch (e2) { /* ignore */ }   // 建好了却写不进：撤掉自己这把再抛
-      throw e;
-    } finally {
-      try { fs.closeSync(fd); } catch (e2) { /* ignore */ }
-    }
-  }
-}
-/* 只放自己创建的那把锁（ADR D25）：读回 token 与自己一致才 unlink；不一致说明锁已被别人持有，不动它。 */
-function zuMarketReleaseLock(dir, got) {
-  const lockPath = path.join(dir, MARKET_LOCK_NAME);
-  let owner = null;
-  try {
-    owner = zuMarketReadLockOwner(lockPath);
-  } catch (e) {
-    return;   // 已经不在了
-  }
-  if (!owner || !got || owner.token !== got.token) return;   // 外来锁（换内容 / 换文件）不删
-  try { fs.unlinkSync(lockPath); } catch (e) { }
-}
-async function zuMarketWithLock(dir, fn, opts) {
-  const got = await zuMarketAcquireLock(Object.assign({ dir: dir }, opts || {}));
-  if (!got.ok) return got;
-  try {
-    return { ok: true, value: await fn() };
-  } finally {
-    zuMarketReleaseLock(dir, got);
-  }
-}
-/* patch 浅校验（扩展归一化的子集，§3）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。 */
-function zuMarketValidatePatch(patch) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, status: "invalid-input", error: "patch must be an object" };
-  const known = MARKET_BOOL_KEYS.concat(["market_chip_instrument", "market_chip_mode", "market_color_mode",
-    "market_refresh_base_seconds", "market_providers", "market_routes", "market_watchlist"]);
-  const invalidKeys = Object.keys(patch).filter((k) => known.indexOf(k) < 0);
-  if (invalidKeys.length) return { ok: false, status: "invalid-input", error: "unknown market config keys", invalidKeys: invalidKeys };
-  const bad = [];
-  for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined && typeof patch[k] !== "boolean") bad.push(k);
-  for (const k of Object.keys(MARKET_ENUM_KEYS)) {
-    if (patch[k] !== undefined && (typeof patch[k] !== "string" || MARKET_ENUM_KEYS[k].indexOf(patch[k]) < 0)) bad.push(k);
-  }
-  if (patch.market_refresh_base_seconds !== undefined &&
-      (typeof patch.market_refresh_base_seconds !== "number" || !Number.isFinite(patch.market_refresh_base_seconds) ||
-       patch.market_refresh_base_seconds < 30 || patch.market_refresh_base_seconds > 120)) bad.push("market_refresh_base_seconds");
-  if (patch.market_chip_instrument !== undefined && typeof patch.market_chip_instrument !== "string") bad.push("market_chip_instrument");
-  if (patch.market_providers !== undefined) {
-    const prov = patch.market_providers;
-    let badProv = !prov || typeof prov !== "object" || Array.isArray(prov);
-    if (!badProv) {
-      for (const id of Object.keys(prov)) {
-        const v = prov[id];
-        if (MARKET_PROVIDER_IDS.indexOf(id) < 0 || !v || typeof v !== "object" || Array.isArray(v) || typeof v.enabled !== "boolean") { badProv = true; break; }
-      }
-    }
-    if (badProv) bad.push("market_providers");
-  }
-  for (const k of ["market_routes", "market_watchlist"]) {
-    if (patch[k] !== undefined && (!patch[k] || typeof patch[k] !== "object" || Array.isArray(patch[k]))) bad.push(k);
-    else if (patch[k] !== undefined) {
-      let size = MARKET_OBJ_MAX_CHARS + 1;
-      try { size = JSON.stringify(patch[k]).length; } catch (e) { /* 超深嵌套序列化会抛：按超限处理 */ }
-      if (size > MARKET_OBJ_MAX_CHARS) bad.push(k);
-    }
-  }
-  if (bad.length) return { ok: false, status: "invalid-input", error: "invalid market config keys: " + bad.join(","), keys: bad };
-  return null;
-}
-/* 回显归一（§3「文件里的值叠在默认值上」，口径随扩展 normalizeMarketConfig）：缺键/非法回默认；
- * market_providers / market_routes / market_watchlist 容忍 JSON 字符串形态（兼容期）。 */
-function zuMarketNormalizeConfig(raw) {
-  const src = raw && typeof raw === "object" && !Array.isArray(raw) && raw.version === 1 ? raw : {};   // version 不是 1（含缺失）→ 整份按默认（§2.1）
-  const boolKey = (k, dflt) => (typeof src[k] === "boolean" ? src[k] : dflt);
-  const strKey = (k, dflt) => (typeof src[k] === "string" && src[k] ? src[k] : dflt);
-  const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
-  const objKey = (k, dflt) => {
-    let v = src[k];
-    if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { return dflt; } }
-    return v && typeof v === "object" && !Array.isArray(v) ? v : dflt;
-  };
-  const providers = {};
-  for (const id of MARKET_PROVIDER_IDS) providers[id] = { enabled: false };   // 四源默认全关（准入用户不可改，归扩展）
-  const provRaw = objKey("market_providers", null);
-  if (provRaw) {
-    for (const id of MARKET_PROVIDER_IDS) {
-      const v = provRaw[id];
-      if (v && typeof v === "object" && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
-    }
-  }
-  /* 逐源同意记录（ADR D27，2026-12-06 新增）：{"<源id>":{admission,at}}，写入方维护、页面不能直写；
-   * 归一口径与扩展 normalizeMarketConfig 同款：对象、源 id 白名单、值 {admission:非空 string ≤16, at:正有限数}，
-   * 非法键忽略。 */
-  const consents = {};
-  const consentsRaw = objKey("market_provider_consents", null);
-  if (consentsRaw) {
-    for (const id of Object.keys(consentsRaw)) {
-      if (MARKET_PROVIDER_IDS.indexOf(id) < 0) continue;
-      const rec = consentsRaw[id];
-      if (rec && typeof rec === "object" && !Array.isArray(rec) && typeof rec.admission === "string" &&
-          rec.admission.length >= 1 && rec.admission.length <= 16 &&
-          typeof rec.at === "number" && Number.isFinite(rec.at) && rec.at > 0) {
-        consents[id] = { admission: rec.admission, at: rec.at };
-      }
-    }
-  }
-  const refresh = (() => {
-    let v = src.market_refresh_base_seconds;
-    if (v === undefined || v === null || v === "") return 30;
-    v = typeof v === "number" ? v : Number(v);
-    if (!Number.isFinite(v)) return 30;
-    return Math.min(120, Math.max(30, v));   // 范围与扩展侧同款钳 [30,120]
-  })();
-  /* 自选（D25）：对象整键透传（内容深度归扩展校验），只有 revision 由归一口径补齐——
-   * 整数 ≥0 保留，缺失/非法容忍 → 0（与扩展 normalizeMarketConfig 同口径，两侧一致）。 */
-  const watchlist = (() => {
-    const dflt = { version: 1, items: [], highFreq: [], groups: {}, revision: 0 };
-    const v = objKey("market_watchlist", null);
-    if (!v) return dflt;
-    const out = Object.assign({}, v);
-    out.revision = typeof v.revision === "number" && Number.isInteger(v.revision) && v.revision >= 0 ? v.revision : 0;
-    return out;
-  })();
-  return {
-    market_enabled: boolKey("market_enabled", false),
-    market_nav_enabled: boolKey("market_nav_enabled", true),
-    market_chip_enabled: boolKey("market_chip_enabled", true),
-    market_chip_instrument: strKey("market_chip_instrument", "commodity:spot:XAUUSD"),
-    market_chip_mode: enumKey("market_chip_mode", "fixed"),
-    market_color_mode: enumKey("market_color_mode", "cn"),
-    market_refresh_base_seconds: refresh,
-    market_providers: providers,
-    market_provider_consents: consents,
-    market_routes: objKey("market_routes", {}),
-    market_watchlist: watchlist,
-    market_mcp_enabled: boolKey("market_mcp_enabled", false),
-  };
-}
-function zuMarketLoadRaw(dir) {
-  let text;
-  try { text = fs.readFileSync(zuMarketCfgPath(dir), "utf8"); } catch (e) { return { exists: false, corrupt: false, raw: null }; }
-  try {
-    const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
-    return { exists: true, corrupt: false, raw: raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null };
-  } catch (e) {
-    return { exists: true, corrupt: true, raw: null };
-  }
-}
-function zuMarketRenameCorrupt(dir) {
-  try {
-    /* 目标名已占用就往后挪 1 毫秒：rename 会静默覆盖，同一毫秒的两份留证不能丢掉前一份 */
-    let ts = Date.now();
-    while (fs.existsSync(path.join(dir, MARKET_CFG_NAME + ".corrupt-" + ts))) ts += 1;
-    fs.renameSync(zuMarketCfgPath(dir), path.join(dir, MARKET_CFG_NAME + ".corrupt-" + ts));
-  } catch (e) { }   // 留证失败也要继续重建
-}
-function zuMarketWriteAtomic(dir, obj) {
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, ".market-config.tmp." + process.pid + "." + Date.now());
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(obj), "utf8");
-    fs.renameSync(tmpPath, zuMarketCfgPath(dir));
-  } catch (e) {
-    /* 写失败清掉自己那份临时文件再原样抛（与行情扩展侧 atomicWriteText 同款）：rename 会被杀软 / 索引器的
-     * 瞬时占用或 Windows 只读属性拒掉，不清就在运行目录留一片带完整配置的残片。 */
-    try { fs.unlinkSync(tmpPath); } catch (e2) { }
-    throw e;
-  }
-}
-function zuMarketReadConfig(dir) {
-  const loaded = zuMarketLoadRaw(dir);
-  return { config: zuMarketNormalizeConfig(loaded.raw), exists: loaded.exists, corrupt: loaded.corrupt };
-}
-/* 写入（§3）：锁内 读 → 合并 → 原子替换；坏文件先改名留证（§2.1）；文件里不认识的键原样保留。 */
-function zuMarketApplyPatch(dir, patch) {
-  return zuMarketWithLock(dir, () => {
-    const loaded = zuMarketLoadRaw(dir);
-    if (loaded.corrupt) zuMarketRenameCorrupt(dir);
-    /* 用展开而不是 Object.assign：文件里的 __proto__ 只会落成自有数据键，不会改掉 out 的原型；
-     * version 不对的旧键不沿用（与读取口径一致，整份按默认）。 */
-    const out = { ...(loaded.raw && loaded.raw.version === 1 ? loaded.raw : {}) };
-    for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined) out[k] = patch[k];
-    if (patch.market_chip_instrument !== undefined) out.market_chip_instrument = patch.market_chip_instrument;
-    if (patch.market_chip_mode !== undefined) out.market_chip_mode = patch.market_chip_mode;
-    if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
-    if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
-    if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
-    if (patch.market_watchlist !== undefined) {
-      /* 自选整键写面与 watch 动作同款纪律（ADR D25，2026-12-06）：结构归一 + 丢弃客户端携带的 revision——
-       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；非法结构按既有键级归一回默认，
-       * revision 同样 current+1。id 形状/条数上限的深度校验仍归行情扩展的归一层，这里只做浅结构投影。 */
-      const wp = patch.market_watchlist;
-      const curRev = zuMarketNormalizeConfig(loaded.raw).market_watchlist.revision;
-      const items = Array.isArray(wp.items) ? wp.items.filter((x) => typeof x === "string") : [];
-      const highFreq = Array.isArray(wp.highFreq) ? wp.highFreq.filter((x) => typeof x === "string") : [];
-      let wlGroups = {};
-      if (wp.groups && typeof wp.groups === "object" && !Array.isArray(wp.groups)) {
-        for (const gk of Object.keys(wp.groups)) {
-          if (typeof wp.groups[gk] === "string" && wp.groups[gk] && items.indexOf(gk) >= 0) wlGroups[gk] = wp.groups[gk];
-        }
-      }
-      out.market_watchlist = { version: 1, items, highFreq, groups: wlGroups, revision: curRev + 1 };
-    }
-    if (patch.market_providers) {
-      let prov = out.market_providers;
-      if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
-      prov = prov && typeof prov === "object" && !Array.isArray(prov) ? { ...prov } : {};
-      /* 同意记录（ADR D27）：某个源 enabled:false→true 落盘的同一次写事务内，把 consent 记录写成
-       * 该源当前登记状态（登记镜像）；关到 false 不删记录（保留历史），重新开启覆盖刷新。 */
-      let consents = out.market_provider_consents;
-      if (typeof consents === "string") { try { consents = JSON.parse(consents); } catch (e) { consents = null; } }
-      consents = consents && typeof consents === "object" && !Array.isArray(consents) ? { ...consents } : {};
-      const prior = zuMarketNormalizeConfig(loaded.raw).market_providers;   // 文件现值的逐源启用（锁内读）
-      for (const id of Object.keys(patch.market_providers)) {
-        const enabled = patch.market_providers[id].enabled;
-        const wasEnabled = !!(prior[id] && prior[id].enabled === true);
-        prov[id] = { enabled };   // 补丁按源合并（§3）
-        if (!wasEnabled && enabled === true) {
-          consents[id] = { admission: MARKET_PROVIDER_ADMISSION_MIRROR[id] || "BLOCKED", at: Date.now() };
-        }
-      }
-      out.market_providers = prov;
-      out.market_provider_consents = consents;
-    }
-    out.version = 1;
-    zuMarketWriteAtomic(dir, out);
-    return { config: zuMarketNormalizeConfig(out) };
-  });
-}
-function zuMarketResetConfig(dir) {
-  return zuMarketWithLock(dir, () => {
-    const loaded = zuMarketLoadRaw(dir);
-    if (loaded.corrupt) zuMarketRenameCorrupt(dir);
-    const out = { version: 1 };
-    zuMarketWriteAtomic(dir, out);
-    return { config: zuMarketNormalizeConfig(out) };
-  });
-}
-/* 状态文件（§2.3）只读：statusAt 取文件 mtime；pid 存活按 process.kill(pid,0)（ESRCH 死 / EPERM 活）；
- * 文件缺失或解析失败三值全 null，不当 0 假值。 */
-function zuMarketPidAlive(pid) {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
-}
-function zuMarketReadStatus(dir) {
-  let st = null, mtime = null;
-  try {
-    const fp = path.join(dir, MARKET_STATUS_NAME);
-    mtime = fs.statSync(fp).mtimeMs;
-    st = JSON.parse(fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, ""));
-  } catch (e) { return { status: null, statusAt: null, statusAlive: null }; }
-  if (!st || typeof st !== "object" || Array.isArray(st)) return { status: null, statusAt: null, statusAlive: null };
-  return { status: st, statusAt: mtime, statusAlive: zuMarketPidAlive(st.pid) };
-}
-/* 挂载失败原因（v661 三态自诊断）：扩展宿主激活事务把行情挂载的 require/激活异常写进
- * ext-status.json（marketMountError），主桥读出后随 get 回执与推帧下发——面板才能区分
- * 「文件缺失 / 启动失败 / 未运行」。文件缺失或形状不对按 null（旧扩展没有该键，行为同旧）。 */
-function zuMarketReadMountError() {
-  try {
-    const es = JSON.parse(fs.readFileSync(path.join(HERE, "ext-status.json"), "utf8").replace(/^\uFEFF/, ""));
-    if (es && typeof es === "object" && es.marketMountError && typeof es.marketMountError === "object") {
-      return { missing: es.marketMountError.missing === true, message: String(es.marketMountError.message || "") };
-    }
-  } catch { /* ext-status.json 缺席（零补丁 / 旧扩展）＝无失败原因 */ }
-  return null;
-}
-/* 三个动作（§3）：信任门与 resmon 同款（主窗 + 本地页）。主进程是冷文件：旧主进程上这些动作
- * 落到 pollPluginRequests 末尾的未知动作兜底回执 {ok:false,error:"unknown action: …"}。 */
-async function handleMarketSettingsRequest(req, wc) {
-  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
-  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;
-  const a = req.action;
-  if (a === "market-config-get") {
-    const cfg = zuMarketReadConfig(HERE);
-    const st = zuMarketReadStatus(HERE);
-    reply({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive, mountError: zuMarketReadMountError() });
-    return;
-  }
-  if (a === "market-config-set") {
-    const invalid = zuMarketValidatePatch(req.patch);
-    if (invalid) { reply(invalid); return; }
-    try {
-      const r = await zuMarketApplyPatch(HERE, req.patch);
-      if (!r.ok) { reply(r); return; }   // 锁被占：{ok:false,error:{code:"busy"}} 原样回
-      reply({ ok: true, config: r.value.config });
-      zuMarketPushFrame();   // 写路径主动推送（§7 场景 7）：别处打开的面板不用等文件事件
-    } catch (e) {
-      LOG("market-config-set failed:", e.message);
-      reply({ ok: false, error: (e && e.message) || "market config write failed" });
-    }
-    return;
-  }
-  if (a === "market-config-reset") {
-    try {
-      const r = await zuMarketResetConfig(HERE);
-      if (!r.ok) { reply(r); return; }
-      reply({ ok: true, config: r.value.config });
-      zuMarketPushFrame();
-    } catch (e) {
-      LOG("market-config-reset failed:", e.message);
-      reply({ ok: false, error: (e && e.message) || "market config write failed" });
-    }
-    return;
-  }
-  reply({ ok: false, error: "unknown market action" });
-}
-/* 目录监听 → 推送（§3）：market-config.json / market-status.json 变化去抖一帧，推给全部受信窗口。
- * 监听目录本身（原子替换是同目录 rename，盯文件描述符会漏事件）；错误关掉慢重试，监听器只建一份。 */
-let zuMarketWatcher = null;
-let zuMarketWatchTimer = null;
-let zuMarketWatchRetryTimer = null;
-function zuMarketPushFrame() {
-  if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }   // 主动推送取代在途去抖
-  const cfg = zuMarketReadConfig(HERE);
-  const st = zuMarketReadStatus(HERE);
-  const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, mountError: zuMarketReadMountError(), at: Date.now() } };
-  /* 走插件状态通道（__zusagePluginUpdate，浮层 01 分片消费 s.marketSettings，与 quotaDetail / enginePatch 同款）；
-   * 不用 pushOnce——那是用量快照通道（__zusageUpdate），浮层不在那里消费本键。 */
-  for (const wc of webContents.getAllWebContents()) pushPluginState(wc, frame);
-}
-function zuMarketWatchStart() {
-  if (zuMarketWatcher) return;
-  try {
-    zuMarketWatcher = fs.watch(HERE, (_ev, name) => {
-      /* 原子替换的 rename 事件在有的平台只报临时文件名，一并放行（那正是配置写入本身） */
-      if (name && name !== MARKET_CFG_NAME && name !== MARKET_STATUS_NAME && String(name).indexOf(".market-config.tmp.") !== 0) return;
-      if (zuMarketWatchTimer) return;   // 去抖窗口内的后续事件合并成一帧
-      zuMarketWatchTimer = setTimeout(zuMarketPushFrame, MARKET_WATCH_MS);
-      if (zuMarketWatchTimer && typeof zuMarketWatchTimer.unref === "function") zuMarketWatchTimer.unref();
-    });
-    zuMarketWatcher.on("error", () => { zuMarketWatchStop(); zuMarketWatchRetry(); });   // 目录暂删/EMFILE 等一律关掉慢重试
-  } catch (e) {
-    zuMarketWatcher = null;
-    zuMarketWatchRetry();
-  }
-}
-function zuMarketWatchRetry() {
-  if (zuMarketWatchRetryTimer) return;
-  zuMarketWatchRetryTimer = setTimeout(() => { zuMarketWatchRetryTimer = null; zuMarketWatchStart(); }, 5000);
-  if (zuMarketWatchRetryTimer && typeof zuMarketWatchRetryTimer.unref === "function") zuMarketWatchRetryTimer.unref();
-}
-function zuMarketWatchStop() {
-  if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }
-  if (zuMarketWatchRetryTimer) { clearTimeout(zuMarketWatchRetryTimer); zuMarketWatchRetryTimer = null; }   // 出错后的慢重试一并停掉：退出后不再重建监听
-  if (zuMarketWatcher) { try { zuMarketWatcher.close(); } catch (e) { } zuMarketWatcher = null; }
-}
-/* end market settings */
-zuMarketWatchStart();   // 随主进程启动建一次；退出由 disposePluginOnQuit 释放
-/* 确定性历史行的数据库富文本（v75）：渲染端只从 turn 容器拿到 DOM turn id，
- * 桥接数据里没有首字延迟/分段/峰值/累计等字段，拼不出模型时代那行统计；这里按
- * turn 身份一次性查库（token_rate.py --turn --session --turn-id，纯文本），把结果
- * 推回请求它的那个渲染进程。用一次性 spawn 而非常驻泵：这是低频（每个完成的轮次
- * 至多几次重试）、与主数据泵完全并行的旁路查询，不能占用泵的 stdin 行协议。
- * 查不到（数据库还没追上）时回推空串，渲染端据此限流重试。 */
-/* 确定性历史行的富文本旁路查询：桥接数据里没有首字延迟/分段/峰值/累计等字段，拼不出
- * 模型时代那行统计；数据库的 turn_id（turn_<uuid>）和渲染器投影的 turnId/productTurnId
- * （msg_<uuid>，DOM data-turn-id 同源）是两套互不相通的标识，前端没有、也查不到后者
- * 对应的数据库主键——不能按显式 turn-id 查库。改为复用 Hook 原本依赖的 --current 时间戳
- * 推断路径（token_rate.py 按 session 记录的"提问时刻"反查最新一轮，session 级映射，
- * 并行会话不串台），这正是模型以前实际在跑的同一条查询，口径已被验证过。
- * 用一次性 spawn 而非常驻泵：低频（每个完成的轮次至多几次重试）、与主数据泵完全并行
- * 的旁路查询，不占用泵的 stdin 行协议。查不到（数据库还没追上/没有有效提问时刻/
- * 这一轮已被新提问越过）时回推空串，不是错误，渲染端据此限流重试。
- * v343（issue #321）：空交付带原因标签（第 4 参："spawn"=解释器拉不起、"timeout"=15s
- * 超时、"pyerr"=Python 非零退出、"empty"=exit 0 空输出即「库没追上」），渲染端据此把
- * 失败层细分进 diag（旧渲染端忽略第 4 参，双向兼容）。 */
-function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {
-  const deliver = (text, reason) => {
-    if (!wc || wc.isDestroyed() || !isLocalHostPage(wc)) return;
-    wc.executeJavaScript("window.__zusageDeliverTurnText && window.__zusageDeliverTurnText(" +
-      JSON.stringify(sid) + "," + JSON.stringify(text || "") + "," + JSON.stringify(typeof unitEpoch === "string" && /^\d{1,15}:\d{1,15}$/.test(unitEpoch) ? unitEpoch : null) + "," + JSON.stringify(reason || null) + ")", true).catch(() => { });
-  };
-  if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(sid)) return;
-  let py;
-  try {
-    /* --no-cn-units：渲染端万/亿开关（localStorage，主进程无真值）显式关闭时才传；
-       缺省（含旧渲染端不带 cn 字段）与产品默认一致，Python 侧自行用万/亿。
-       --no-cost：v376 预估费用开关（localStorage zusage3.cost）显式关闭时才传；
-       缺省（含旧渲染端不带 cost 字段）保持产品默认开启，统计行带费用段。
-       --lang en：issue #607 渲染端 ⚙ 语言（localStorage zusage3.lang，主进程无真值）为英文时才传；
-       缺省（含旧渲染端不带 lang 字段）与其余取值都不传，token_rate.py 侧缺省中文——本文件是冷文件，
-       旧主进程会忽略 lang 字段，富文本行要到完全重启后才跟随语言。
-       v458：子代理窗格按页面轮号精确定位。prompt-submit
-       hook 只给用户提问记提问时刻，子会话带 --current 必然空输出；而按会话取「最新一轮」
-       又会把别的轮的富文本挂到窗格里这一轮下面（该轮还在进行或库还没追上时，最新一轮
-       是上一轮），进行中的轮还会取到半截统计。所以子代理 sid 且渲染端传来 turnRef
-       （窗格里这一轮的 data-turn-id，即用量行上的 parent_user_message_id）时改走 --turn-ref：
-       token_rate 只认该会话内该轮号对应的唯一一轮，且该轮已结束（turn_usage 有行：完成、
-       取消或出错都算结束）才出数，否则空输出、渲染端按既有节奏重试。轮号缺席或不合法的子代理
-       sid（旧渲染端不发子代理请求，所以没有轮号）与 sess_dwf-* 等其余 sid 一律维持 --current。
-       轮号首字符不许 -：命令行按「--名字 值」解析，以 - 开头的值会被当成另一个开关（--json
-       还会同时被当成输出开关）。后缀上界 72 与渲染端 zuSubDetEnsure 是同一条形状规则；主桥另加外层 80 字符总长门，所以后缀实际
-       不超过 66——更长的 sid 渲染端照发请求，主桥整单拒绝、不回推，该轮不出行。 */
-    const subAgentTurn = /^sess_subagent_[A-Za-z0-9_-]{1,72}$/.test(sid);
-    const ref = subAgentTurn && typeof turnRef === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$/.test(turnRef) ? turnRef : "";
-    const pa = pythonArgv();
-    py = spawn(pa.exe, pa.pre.concat(
-      [TOKEN_RATE, "--turn"].concat(ref ? ["--turn-ref", ref] : ["--current"], ["--session", sid],
-        plainUnits ? ["--no-cn-units"] : [], forceKmb ? ["--force-kmb"] : [], noCost ? ["--no-cost"] : [],
-        lang === "en" ? ["--lang", "en"] : [])), { windowsHide: true });
-  } catch (e) { LOG("turn text spawn failed:", e.message); deliver("", "spawn"); return; }
-  let finished = false;
-  const finish = (text, reason) => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(killTimer);
-    deliver(text, reason);
-  };
-  const killTimer = setTimeout(() => {
-    LOG("turn text query timeout, killing");
-    try { py.kill(); } catch (e) { }
-    finish("", "timeout");
-  }, 15000);
-  const chunks = [];
-  py.stdout.on("data", (d) => { chunks.push(d); });   // Buffer 收集、close 时一次性解码：多字节字符跨 chunk 不截断
-  py.stderr.on("data", () => { });
-  py.on("error", (e) => { LOG("turn text spawn failed:", e.message); finish("", "spawn"); });
-  py.on("close", (code) => {
-    const text = Buffer.concat(chunks).toString("utf8").trim();
-    // #321：空交付区分 Python 失败与「库没追上」；code 仅在正常退出时为 0，信号杀死
-    //（外部 kill/OOM，非本方 timeout——那条路已先行 finish("timeout")）为 null，归 pyerr
-    finish(text, text ? null : (code === 0 ? "empty" : "pyerr"));
-  });   // 空串 = 库里还没这一轮，不是错误
+/* ---------- 确定性历史行的富文本旁路查询（v75/v343/v458）：实现已迁至 domain-turn-text.cjs ----------
+ * 主进程业务域，由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启。这里只留稳定路由：请求分发
+ * 恒转发给 turn-text 域的在用代，换代不改本文件。设计说明见域文件头部。 */
+function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {   // 稳定路由：恒转发给 turn-text 域当前在用代
+  return domainInvoke("turn-text", "queryTurnText", [sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang]).catch((e) => LOG("turn text query unavailable:", e.message));
 }
 
 /* ---------- Git 状态旁路查询（v96）：工具行 Git chip 的数据源 ----------
@@ -6896,6 +5966,16 @@ function compileDomainSource(text, name) {
 const MAIN_DOMAINS = [
   { id: "git", files: ["domain-git.cjs"], services: ["LOG", "fs", "path", "execFile"], drainMs: 800, drainTimeout: "fence",   // 只读域：排水超时不等在途 git 子进程
     deps: { isMainWindowState, isLocalHostPage, hasWindows, webContents } },
+  { id: "turn-text", files: ["domain-turn-text.cjs"], services: ["LOG", "spawn"], drainMs: 1500, drainTimeout: "fence",   // 只读旁路查询：排水等在途查询回完（悬停富文本是短查询）；超时仍在途的随旧代回收，渲染端限流重试
+    deps: { TOKEN_RATE, pythonArgv, isLocalHostPage } },
+  { id: "release-notes", files: ["domain-release-notes.cjs"], services: ["LOG", "path"],   // 无定时器无子进程：换代即重建服务
+    deps: { HERE, app, deliverPluginRequest, pluginRelease: () => require("./plugin-release.cjs") } },
+  { id: "usage-detail", files: ["domain-usage-detail.cjs"], services: ["spawn"], drainMs: 3000,   // 一次性只读查询：排水等它跑完，超时则推迟换代
+    deps: { ZUSAGE, REMOTE_IDENTITY_RE, pythonArgv, deliverPluginRequest } },
+  { id: "project-icons", files: ["domain-project-icons.cjs"], services: ["LOG", "fs", "path"], drainMs: 4500,   // 条件写：排水等已受理的写走完（含 ≤4s 等锁），超时推迟换代
+    deps: { HERE, webContents, isMainWindowState, isLocalHostPage, deliverPluginRequest } },
+  { id: "market-settings", files: ["domain-market-settings.cjs"], services: ["LOG", "fs", "path"], drainMs: 3000,   // 配置写：排水等已受理的写走完（含 ≤2s 等锁），超时推迟换代；监听面随代际重建
+    deps: { randomBytes, HERE, webContents, isMainWindowState, isLocalHostPage, deliverPluginRequest, pushPluginState } },
 ];
 let mainRuntime = null;
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）
@@ -6905,6 +5985,10 @@ function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺�
 function domainSync(groupId, method, args) {
   if (!mainRuntime) throw new Error("主进程监督核未加载：" + groupId + "." + method);
   return mainRuntime.callSync(groupId, method, args);
+}
+function domainInvokeNow(groupId, method, args) {   // 清理类路由（窗口销毁）：不等在途的换代事务，立即交给在用代
+  return mainRuntime ? mainRuntime.invokeNow(groupId, method, args)
+    : Promise.reject(new Error("主进程监督核未加载：" + groupId + "." + method));
 }
 function syncDomainHashes(ev) {   // 重启契约只认各域在用代真正持有的字节：没有在用代就不持有摘要（不许销账）
   const hotAt = Date.now();
@@ -7012,14 +6096,7 @@ const hook = (wc) => {
         quotaDetailLocalInflight.delete(wc.id);
       }
     }
-    if (typeof usageDetailInflight !== "undefined") {   // 统计详情（Issue #574）：本窗全部在途的只读查询随窗终止并同步清 20s 定时器，同上
-      const udInflight = usageDetailInflight.get(wc.id);
-      if (udInflight) {
-        for (const udChild of udInflight.values()) { udChild.__zuUdSuperseded = true; if (typeof udChild.__zuUdAbandon === "function") udChild.__zuUdAbandon(); try { udChild.kill(); } catch (e) { } }
-        udInflight.clear();
-        usageDetailInflight.delete(wc.id);
-      }
-    }
+    if (typeof domainInvokeNow === "function") domainInvokeNow("usage-detail", "forgetWindow", [wc.id]).catch(() => { });   // 统计详情（Issue #574）：本窗在途的只读查询随窗终止，实现在 usage-detail 域；清理不等换代事务
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);
     if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随窗清理
@@ -7123,7 +6200,6 @@ function disposePluginOnQuit() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
-  if (typeof zuMarketWatchStop === "function") zuMarketWatchStop();   // 行情设置目录监听随退出释放；切片测试只求值本函数，按沙箱惯例做存在性判断
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
   if (typeof mainRuntime !== "undefined" && mainRuntime) mainRuntime.shutdown();   // 主进程业务域（git 等）：定时器、watcher、子进程随代际作用域一并释放
 }

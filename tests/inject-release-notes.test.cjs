@@ -8,7 +8,7 @@ const vm = require("vm");
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
 
 /* handleReleaseNotesRequest 单测：渠道门控、参数收敛与回执形状。
- * releaseNotes / readChannel / electron app 全部经沙箱注入。 */
+ * releaseNotes / readChannel / electron app 全部经沙箱注入；切片取自 domain-release-notes.cjs。 */
 const handlerSource = getInjectSlice("handleReleaseNotesRequest");
 function runHandler(req, { channel = null, service = null, noService = false } = {}) {
   const deliveries = [];
@@ -18,7 +18,7 @@ function runHandler(req, { channel = null, service = null, noService = false } =
     deliverPluginRequest: (w, requestId, result) => deliveries.push({ requestId, result: { ...result } }),   // 展开：把 VM 域对象拷回测试域，便于 deepEqual
     releaseNotes: noService ? null : (service || { getNotes: async (p) => ({ ok: true, tag: "v1.5.7", body: "b", flavor: p.flavor, repository: p.repository, version: p.version, force: p.force }),
       getList: async (p) => ({ ok: true, releases: [{ tag: "v1.5.7" }], flavor: p.flavor, repository: p.repository, force: p.force }) }),
-    require: (id) => (id === "./plugin-release.cjs" ? { readChannel: () => channel } : {}),
+    pluginRelease: () => ({ readChannel: () => channel }),   // 域经内核访问器取当前 plugin-release 模块
     app: { getPath: () => "/home" },
     LOG: () => {},
   };

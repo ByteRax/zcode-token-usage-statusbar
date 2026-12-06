@@ -46,8 +46,10 @@ function sliceOverlay(startAnchor, endAnchor, opts = {}) {
   return src.slice(a, opts.includeEnd ? b + endAnchor.length : b);
 }
 
+/* 目标文件缺省是 inject-main.cjs；实现迁进主进程业务域（domain-<组>.cjs）的区段，切片改从域文件取，
+ * 调用方的装载方式与沙箱不变。具名切片在登记项第三个元素里写 file，自由切片经 opts.file 传。 */
 function sliceInject(startAnchor, endAnchor, opts = {}) {
-  return sliceOverlay(startAnchor, endAnchor, { ...opts, file: 'inject-main.cjs' });
+  return sliceOverlay(startAnchor, endAnchor, { ...opts, file: opts.file || 'inject-main.cjs' });
 }
 
 /**
@@ -118,10 +120,12 @@ const INJECT_SLICES = {
   deliverPluginRequest: ['function deliverPluginRequest(wc, requestId, result) {', 'async function setAnswerRateLine('],
   /* v458 子代理统计行：主桥逐问富文本查询段（--current 门与 sess_subagent_ 前缀分支）；
      v543（issue #607）签名追加第八参 lang，锚点随签名同步 */
-  turnTextQuery: ['function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {', '/* ---------- Git 状态旁路查询（v96）'],
+  /* 实现在 domain-turn-text.cjs（主进程业务域）：切片尾是域文件的模块导出 */
+  turnTextQuery: ['function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {', '\nmodule.exports = { id:', { file: 'domain-turn-text.cjs' }],
   cdpSwitchBlock: ['/* CDP 调试口', 'catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }', { includeEnd: true }],
   pendingZipBlock: ['/* ---------- v339 pending 更新包清理自愈', '/* ---------- v202 更新日志'],
-  handleReleaseNotesRequest: ['async function handleReleaseNotesRequest(req, wc) {', '\n/* 逐问速率行开关'],
+  /* 实现在 domain-release-notes.cjs（主进程业务域）：切片尾是域文件的模块导出 */
+  handleReleaseNotesRequest: ['async function handleReleaseNotesRequest(req, wc) {', '\nmodule.exports = { id:', { file: 'domain-release-notes.cjs' }],
   sysmonBlock: ['function pushSysmonTo(wc, frame) {', '\n/* ---------- v202 更新日志'],
   /* v497 sysmon 三 Map 的两处窗口销毁清理（变异 S6）：maybeSpawn 兜底清扫 + destroyed hook */
   sysmonPruneBlock: ['let sysmonPruned = false;', 'if (sysmonPruned) sysmonSyncSubscribed();', { includeEnd: true }],
@@ -130,7 +134,8 @@ const INJECT_SLICES = {
   fastfetchBlock: ['/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配', 'async function handleResmonRequest(req, wc) {'],
   fastfetchInitBlock: ['/* ---------- Fastfetch 硬件传感器组件管理器', '/* ---------- v258 主进程子模块热替换'],
   /* 市场行情设置（D07′）：主进程桥的锁/校验/读写/目录监听区块 */
-  marketSettings: ['/* ---------- market settings (D07′', '/* end market settings */', { includeEnd: true }],
+  /* 实现在 domain-market-settings.cjs（主进程业务域） */
+  marketSettings: ['/* ---------- market settings (D07′', '/* end market settings */', { includeEnd: true, file: 'domain-market-settings.cjs' }],
 };
 
 function getNamedSlice(name, opts = {}) {

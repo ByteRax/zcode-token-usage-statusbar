@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { after } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+const mainRuntime = require('./helpers/main-runtime-fixture.cjs');   // 主进程业务域夹具：turn-text 等域经真实监督核装配
 /* 夹具真实加载账号管家引擎（见 harness 的 require 桩），引擎在加载期按环境变量缓存 HOME 与数据目录：
  * 指到临时目录，测试不碰开发者真实的 ~/.zcode——退出接线会写 last-switch.json，启用态的加载期对账
  * 会读 setting.json、建数据目录。必须在第一个 harness 建立之前设置，整个文件共用。
@@ -66,13 +67,15 @@ function harness(initialCfg, { primary = true } = {}) {
     clearInterval: n => { const i = intervals.findIndex(t => t.id === n); if (i >= 0) intervals.splice(i, 1); },
     require(name) {
       if (name === 'fs') return {
-        readFileSync: p => p.endsWith('config.json') ? JSON.stringify(cfg) : p.endsWith('overlay.js') ? (reads++, overlay) : '',
+        readFileSync: p => p.endsWith('config.json') ? JSON.stringify(cfg) : p.endsWith('overlay.js') ? (reads++, overlay)
+          : mainRuntime.isRuntimeModule(p) ? mainRuntime.readRuntimeModule(p) : '',
         statSync: p => ({ mtimeMs: p.endsWith('overlay.js') ? mtime : 1 }), existsSync: () => false,
         watch: () => ({ on() {}, close() {} }), writeFileSync() {},
       };
       if (name === 'child_process') return { spawn: spawnRecording, execFile() {} };
       if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+      if (name === './main-supervisor.cjs') return mainRuntime.supervisor();   // 主进程代际监督核（真实模块，只依赖 node 内建）
       if (name === './account-core.cjs' || name === './account-quota.cjs') return require(path.join(__dirname, '..', name));   // 账号管家引擎（真实加载：顶层无 Electron 依赖、keychain 读取惰性）
       if (name === './account-remote.cjs') { remoteLoads++; return require(path.join(__dirname, '..', name)); }   // 远控桥懒加载计数（issue #638 主实例门）
       return require(name);
