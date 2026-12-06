@@ -1,6 +1,6 @@
 # 市场行情引擎 · 内部细则与测试计划（分册）
 
-> **状态：Draft（S1 冻结，未合并、未部署）。** 上位契约：`specs/market-center.md`（总纲）；数据契约与
+> **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D20–D24/D28）。** 上位契约：`specs/market-center.md`（总纲）；数据契约与
 > 准入见 `specs/market-data-contract.md`（下称契约分册）。本文冻结 `services` 层算法、产物形状、
 > 迁移清单与 `MC-CORE` / `MC-XPORT` / `MC-PROV` / `MC-SVC` 测试计划。改冻结接口须三处同步（总纲、
 > 分册、测试），不一致以总纲为准。
@@ -26,7 +26,7 @@
 `deps` 注入与门面签名以总纲 §4.1 为准（`now` / `transport` / `lookupImpl` / `registry` / `budgetStore` /
 `jitter` / `log` / `onEvent`，另有 `config` / `admission`），测试全部用 fake clock / 假传输 / 假登记表。
 **登记表归服务所有**：生产链上 lifecycle 不注入 `registry`，只把当前配置与准入表交给服务，服务按
-「准入 × 启用」装配登记表，`applyConfig` 改了 `routes` 或任一源的启用状态就重建（MC-SVC-46）；注入了
+「准入 × 启用 × 同意记录匹配（ADR D27：`market_provider_consents` 的 `admission` 字段等于该源当前登记状态）」装配登记表，`applyConfig` 改了 `routes` 或任一源的启用状态就重建（MC-SVC-46）；注入了
 `registry` 的夹具不重建。此前 lifecycle 自建登记表注入、不交配置——服务不知道哪些源启用，候选链恒为空，
 运行期改配置也到不了登记表（登记表为空时看不出来，MC-LC-29 用真实服务锁住这处接缝）。
 
@@ -36,6 +36,9 @@
 
 - 合并键 `flightKey = [generation, credentialProfile, capability, instrumentId|assetList, 规范化params,
   qualityRequirement].join("|")`；`params` 规范化 = 白名单字段按字典序拼接（数量、range、keyword 等）。
+  **分时/迷你图的 `points`（与日K的 `limit`）必须进键**（2026-12-06 补，ADR D23）：`chart.intraday` 的键含
+  `range|points`——`points=60` 的请求不得命中 `points=480` 的缓存（三源都按 points 切片，键漏 points 会把
+  480 点序列当 60 点请求的结果返回且出口无裁剪）。
 - 键内含 generation 与 credentialProfile：换凭据 / 停用后旧代在途 Promise **不服务新请求**，也不删除
   新代的键（旧草案 M17g 语义，保留）；结算路径只清理「`inflight.get(key) === p`」的自己。
 - `quote.batch` 的键含排序去重后的 id 列表；单资产 query 与覆盖同一资产的 batch **不互相合并**（形状不同）。
@@ -53,7 +56,13 @@
 - `refresh(scope)` 绕过 L2 TTL 但仍写回；命中结果 `timing.fetchedAt` 保留**原始抓取时间**，不刷新；
   `quality.status` 与 `missingFields` 回放入缓存时的值（partial 报价不会在 TTL 内变成 ok）。
 - 键的组成必须覆盖所有「装配时的本地过滤」参数：`calendar.economic` 的键是 `range|keyword|minImportance`
-  （过滤后的结果才进缓存，键里漏掉 `minImportance` 时不同重要性的查询互串结果集）。
+  （过滤后的结果才进缓存，键里漏掉 `minImportance` 时不同重要性的查询互串结果集）；分时键是
+  `instrumentId|range|points`（同上，ADR D23）。
+- **`qualityRequirement=fresh` 的命中判定（2026-12-06 补，ADR D23）**：L2 命中路径必须读 `qualityRequirement`
+  ——`fresh` 查询只接受命中结果 `freshness="live"` 且未过 live 阈值；`delayed/stale/unknown` 的缓存对 fresh
+  查询视同未命中（走候选链取新数据），候选全不满足时按既有 fresh 规则回 `stale`/`unavailable`，**不得把
+  过期/延迟缓存标成 fresh 交付**。不带 fresh 的查询行为不变。命中结果的 `timing.fetchedAt` 始终保留原始
+  抓取时间（既有规则）。
 
 ### 2.3 last-good
 
@@ -74,6 +83,10 @@
   --再 **1** 次有效结果（稳定期共 **2** 次）--> CLOSED；探针或 PROBING 任何失败/超时/取消 --> OPEN（冷却重启）。
   「瞬时失败」= `timeout/network/http/parse/invalid_data`（契约分册 §7）；`unsupported/unconfigured/
   budget/cancelled` 不计；`auth`/`quota`/`rate_limit` 走各自冻结，不进本计数。
+  **CLOSED 态的真实上游超时按瞬败计数**（2026-12-06 澄清，ADR D21；连续 3 次 → OPEN，与「瞬时失败」清单
+  一致）——`recordInconclusive` 只用于两类本地语义：半开/PROBING 态的超时与取消（转回 OPEN），以及排队
+  未发、用户取消、`deadline-exhausted` 这类「没到上游」的结算；到达上游的真实 timeout 在 CLOSED 态绝不能
+  漏计（否则连续超时永不熔断）。
 - 冷却：60s 起，每次失败后 ×2，上限 30min，加有界抖动 `jitter() × 0.1 × cooldown`（`deps.jitter` 注入，
   测试注 0 复现）。OPEN 期间该键直接 `unavailable`（`detail="circuit-open"`），不发请求。
 - HALF_OPEN **只放行一个探针**；其余请求在该键上排队或回退下一候选，不得并发探测（半开竞争由 MC-SVC
@@ -104,8 +117,25 @@
 - **自续约定时器**：所有周期行为在任务结算后 `setTimeout` 续约；禁止 per-pane / per-subscriber
   `setInterval`（总纲 §6、D15）。`disable()`/`dispose()` 同步清空全部待触发定时器。
 - 需求租约：`demand.expiresAt` 过期即回收，不再为其排程；`unsubscribe` 立即回收；订阅数 ≤64。
+  **视图需求的供给语义（2026-12-06 补，ADR D28，V3.1 P1-08/E01）**：
+  - `subscribe(demand)` 遇 `SVC_SCHEDULABLE` 之外的能力（如本地 `instrument.search`）**过滤后接受**，不再
+    整体返回 `null`——挂载层实发七能力 demand 会被整体拒掉，视图需求从未成功；过滤后为空才返回 `null`；
+  - 调度展开时 `quote.batch` 的查询参数带 `params.instrumentIds`（**数组**），不是逐 id 的单资产查询——
+    `collectDue` 只发单 `instrumentId` 会让路由器按「batch 无 ids」整批 `unavailable` 并触发停滞降频；
+  - 挂载层（E）发需求用**有界租约**：`expiresAt = now+60s`，视图存续期间每 30s 续约一次，`onDidClose`
+    停止续约与退订；宿主没有视图可见性事件（架构分册 §3.2 只有 `onDidClose`），「hidden 停排」暂不可达，
+    如实记为宿主能力缺口，不伪造可见性；
+  - chip 与 view 的重叠需求在挂载层合并为一个 subscriber（capabilities 并集、ids 并集），调度层
+    `cap|id` 键去重保持不变。
 - 优先级：`priority=0`（前台）先于 `1`（后台）；并发闸内 FIFO，避免饥饿（每轮至少让 1 个名额给后台）。
 - 并发闸：全局 4、单源 2，计数覆盖 UI / MCP / 手动刷新；手动 `refresh()` 不绕过（总纲 §6）。
+  **排队队列硬上限 64**（2026-12-06 补，ADR D22；复用 `MKT_LIMITS` 登记新上限，改动须三处同步）：队列满时
+  新请求即时回 `unavailable`（`detail="queue-full"`）并计入诊断，不入队无限等。
+  **waiter 可取消、有绝对到期**（同 ADR D22）：入队 waiter 携带 `deadlineAt` 与 `AbortSignal`；等待期间取消
+  或到点（总 deadline 含排队）即从队列**移除**并即时结算（`cancelled` / `unavailable`+`deadline-exhausted`），
+  不得等闸位腾出才结算；出队取得闸位后先复查取消再计算 remaining（既有 MC-SVC-17 语义保持）。
+  **reserve 与计数同临界区**：并发闸的占位（reserve）与预算/指标计数落在同一段同步代码内完成，不跨 `await`
+  ——「先看余量、发起才计数」的两段式允许最多并发数级别的小幅超发，改为取得闸位的同步段内一并计数。
 - deadline 传递：`query` 入队即起 10s 总预算；出队时计算 `remaining`；单请求超时 = `min(5000, remaining)`，
   传给 transport（MC-XPORT 锁定）。剩余预算不足以完成一个最小请求时直接回 `unavailable`
   （`detail="deadline-exhausted"`），不发起注定超时的请求。
@@ -117,6 +147,15 @@
 
 - 候选链 = registry 中 `admission="APPROVED"` ∧ 声明该 capability ∧ 覆盖该资产（market×capability 精确
   匹配，契约分册 §4）∧ 未被熔断/冻结 ∧ 预算未超 ∧ 并发闸有位；截断到前 **3** 个。
+- **BatchPlanner（`quote.batch` 的核心扩展点，2026-12-06 新增，ADR D20，取代「要求单源覆盖全部 ids」的
+  旧链路）**：输入 `instrumentIds`（1..32）+ 总 deadline；规划器按「声明 `quote.batch` ∧ 覆盖该资产 ∧
+  已准入已启用」把 ids **按源分组**，每组 ≤ 该源 manifest 上限（≤32）发起一次批量请求；组间在并发预算内
+  并行，组内失败只让**该组**走下一候选（候选上限 3 按组独立计），成功项保留。熔断仍按
+  `(provider, capability, market, credentialProfile)` 逐市场记分。输出按输入**首次出现顺序**逐项信封；
+  逐项独立 `source/timing/quality/error`（**批量质量逐项算，不用「批内最新时间」代表全体**，ADR D23：
+  每项的 `freshness` 按该项自己的 `providerTimestamp` 与阈值判定，批次信封只汇总最差状态用于整批展示，
+  消费方要逐项读）；未知 id 只让该项 `unsupported`，不影响其它合法 id；整批输入 schema 非法才整批拒绝。
+  合成夹具断言请求次数（混合三资产 = 2 次 HTTP）与原序。
 - 逐个尝试：成功 → 归一化（校验/清洗/`null` 化）→ 写 L2 + last-good → 返回；瞬时失败 → 记 breaker、
   试下一候选；`budget` → 静默下一候选；`auth`/`quota`/`rate_limit` → 冻结后下一候选。
 - 链尾：有 last-good 回 last-good；无 → `unavailable`（`detail` 记最后一个上游错误码）。
@@ -124,6 +163,13 @@
   等距降采样（取每桶最后一点），同一数据源，跨源禁止。两者共用 L2 键与 last-good，里面**始终存完整的分时点**，
   降采样只在三个出口做（缓存命中、新鲜结果、回 last-good）：降采样后的点一旦写进共享键，分时图在 TTL 内
   就只拿到十几二十个点。
+- **逐候选 epoch fence（2026-12-06 新增，ADR D24，取代「按链级坍缩凭据档记录 fence 快照」的旧口径）**：
+  每个候选在发起前记录**实际源 + 实际凭据档**的 epoch 快照（混档候选链逐候选记录，不再把链上多档坍缩成
+  `anon` 一个键）；结算（缓存写、last-good、熔断记分、事件投递、返回给调用方）前逐一校验「该源该档」的
+  epoch 与发起时一致，不一致按旧代丢弃——旧成功/旧失败都不写任何状态。`applyConfig` 禁用单个源时：该源
+  epoch bump **并中止该源的在途与排队请求**（其它源不受影响；全量 `disable()` 仍中止全部）。换凭据 /
+  `setCredential` 的 fence 语义不变（该档代际 fence），但因快照逐候选记录，混档链下的 jin10 在途候选同样
+  被覆盖。
 
 ### 2.7 质量计算
 
@@ -135,8 +181,12 @@
 
 ### 2.8 本地日预算
 
-- 计数口径：**发起即计**（进入候选链的每一次 `execute`，失败也计；数据源内部翻页算一次）；
-  键 =（provider × capability × UTC+8 日）。换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的
+- 计数口径：**按真实出网 HTTP 计**（2026-12-06 修订，ADR D22，取代「每次 execute 算一次、数据源内部翻页算
+  一次」的旧口径——工作包 V31-06 要求重定向与二次请求也扣，翻页/重定向漏计会让限额被低估 2–3 倍）：
+  transport 层逐 HTTP 计数（`httpAttempts`，含重定向跳、数据源翻页、协议握手请求），预算在每次真实 HTTP
+  发起前检查并占用；`providerExecutions`（adapter execute 次数）单独计数只进诊断，不参与限额。同步临界区
+  内「检查+占用」一次完成（§2.5 同款纪律）。
+- 键 =（provider × capability × UTC+8 日）。换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的
   那一天计数，否则当日预算会被清零重计。
 - 上限（总纲 §6）：全局 5000/日；jin10 quote 50 / intraday 30 / search 30；免费源每能力 3000。
 - 超限：抛 `budget` 内部码 → 路由静默让位；链尾并入 `unavailable`。预算不是服务端余额，仅本地让位。
@@ -281,6 +331,7 @@ module.exports = {
 | XPORT-07 | GBK 解码失败不抛未捕获（降级 latin1 / `invalid_data`） | G10 | 否 |
 | XPORT-08 | 边界补测（独立审查变异清单）：跳间剥离 `Proxy-Authorization` / `Proxy-Cookie`；307/308 保持 POST 与 body；Retry-After 五位秒数（`86400` → 86400000ms）；CGNAT 上界 `100.127.255.255` 拒、`100.128.0.1` 不在这段 | G10 | 否 |
 | XPORT-09 | 真 socket（只连 127.0.0.1 上用例自起的临时 TLS 服务端与假代理）：自签证书在直连与 CONNECT 隧道两条路径上都被拒，并断言握手字节真的经过了隧道（`https.request` 在 `agent:false` 时不认 `options.createConnection`，此前这一跳绕开代理直连、隧道 socket 被晾到超时）；两条路径各有一条关掉校验的对照组 | G10 | 否 |
+| XPORT-10 | 逐 HTTP 计数闸（D22）：`call.beforeHttp` 在每次 transport() 调用（含重定向跳/翻页）前回调，预算被拒不发起该 HTTP 并按 `budget` 结算 | G09 G10 | 否 |
 
 ### MC-PROV（解析语义、游标、manifest 精确能力；G07 G08）
 
@@ -417,6 +468,17 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | SVC-45 | 熔断键的 `market` 维：一个市场连败开闸不牵连同一数据源的其它市场；健康快照跨市场取最差 | G09 | 否 |
 | SVC-46 | `applyConfig` 的 `routes` / 启用状态即刻生效（重建登记表）；不带 `routes` 的补丁保持现状；只能重排已登记的源；真实适配器下 `query()` 的候选顺序跟着变（启动后才启用的源进入候选链，停用后退出） | G06 | 否 |
 | SVC-47 | `news.search` 的 `range` 是本地过滤：24h / week 只留窗口内的条目，没有发布时间的条目保留；不带 range 不过滤 | G06 | 否 |
+| SVC-48/49 | （既有）chart.ohlc 引擎可答基线与日期语义 | G08 | 是 |
+| SVC-50–54 | （既有）日K校验/独立桶/tradingDate/命中回放新鲜度/准入入参 fail-closed | G08 G09 | 否 |
+| SVC-55 | 手动刷新完整 spec 透传（D19）：watchlist ids 入 params、空自选 `[]`、quote 缺 id `invalid_data` 零请求 | G08 G09 | 否 |
+| SVC-56/57 | 快讯游标句柄化（D17）：三页句柄、末页 null、句柄不含上游 token、陌生句柄回首屏+`reset:true`；注册表 129 条 LRU 挤出、31 分钟 TTL、clearCache 同步清、换代际失效 | G08 G09 | 是 |
+| SVC-58 | 分时出口逐点有限性校验（P1-01）：非有限 price 丢点、全非法 `invalid_data` | G07 G08 | 否 |
+| SVC-59 | CLOSED 态真实超时计瞬败（D21）：3 次 timeout → OPEN 零请求；排队取消/deadline-exhausted 不推进 | G09 | 是 |
+| SVC-60–64 | 队列与预算（D22）：排队取消即时结算；上限 64 满即 `queue-full`；一次 execute 翻页 2 次 HTTP 计 2 次；闸位+计数同临界区 hammer；gates 绝对到期单元 | G09 | 是 |
+| SVC-65–67 | BatchPlanner（D20）：混合三资产 2 次 HTTP+原序+逐项信封；单项失败仅该项回退；未知 id 单项 unsupported、>32 整批拒 | G07 G09 | 否 |
+| SVC-68–70 | 逐候选 fence（D24）：混档链换 jin10 凭据旧结果不写不发不记；旧代失败不推进熔断；单源禁用只中止该源在途 | G06 G09 | 是 |
+| SVC-71–73 | 缓存键与 fresh（D23）：分时键含 points 双向不互串；delayed 缓存对 fresh 查询视同未命中；批量逐项时效、批次汇总最差 | G08 G09 | 否 |
+| SVC-74 | subscribe 过滤不可排程能力后接受（D28）：七能力 demand 返回有效句柄+filtered；排程 quote.batch 带 `params.instrumentIds` 真出数 | G06 | 否 |
 
 故障注入覆盖核对（qa/TEST_PLAN 要求的逐项落点）：429/Retry-After→SVC-13/XPORT-06；401/403→PROV-14/
 SVC-12；500→SVC-08（http 瞬败）；超时→XPORT-05；合法空→PROV-17/SVC-07；无效 JSON→PROV-12；schema

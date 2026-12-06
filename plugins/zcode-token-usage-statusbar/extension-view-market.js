@@ -191,7 +191,8 @@
         snaps: {}, module: null, sources: null, colorMode: "cn",
         inflight: false, pendingNotify: false, seq: 0,
         providerToggles: {},   // 数据源开关：已点出去、设置快照还没回来的 {id: 目标 enabled}
-        quotesInstrument: CHIP_DEFAULT_INSTRUMENT, quotesRange: "1h",
+        quotesInstrument: CHIP_DEFAULT_INSTRUMENT, quotesRange: "1h", quotesOhlc: false,   // 日K切换（V31-14）：true 时快照带 ohlc:true
+
         calRange: "today", calImportance: 0, calKeyword: "",
         newsExtra: [], newsCursor: null, newsHasMore: false, newsFilter: "",
         watchSearch: "", confirmReset: false, confirmCacheKeepGood: false, credDraft: "",
@@ -226,7 +227,7 @@
         zh: {
           title: "市场行情", refresh: "刷新", settings: "设置", diag: "诊断", back: "← 返回",
           boot: "正在连接行情引擎…", loading: "正在读取…", ok: "正常", partial: "部分字段缺失",
-          stale: "已过期", delayed: "延迟", live: "实时", unknown: "未知",
+          stale: "已过期", staleKept: "已过期（显示保底数据）", delayed: "延迟", live: "实时", unknown: "未知",
           modOff: "行情模块未启用", noSource: "无已准入数据源", errPrefix: "",
           tab_overview: "总览", tab_watchlist: "自选", tab_quotes: "行情", tab_calendar: "日历", tab_news: "快讯",
           offTitle: "行情模块未启用",
@@ -242,7 +243,13 @@
           noWatch: "自选为空。在上方目录里搜索并添加，或等数据源准入后再试。",
           watchLimit: "自选最多 50 条", noCatalog: "本地资产目录不可用",
           intraday: "分时", rangeUnavailable: "当前数据源不支持该周期", rangeWhy: "原因",
+          ohlcTab: "日K", noOhlc: "暂无日K数据",
+          "reason_no-intraday-source": "该资产没有已启用的分时数据源（等数据源准入并在设置里启用后可用）",
+          "reason_no-range-source": "已启用的分时源不覆盖该周期（4h 深度窗仅腾讯的 A 股指数）",
+          "reason_ohlc-unsupported": "当前数据源不支持日K（指数日线仅腾讯 / 新浪覆盖，黄金与外汇没有日线源）",
           sumHead: "文字摘要：", sumFirst: "首", sumLast: "末", sumHigh: "最高", sumLow: "最低",
+          sumClose: "收", sumVol: "量", barsUnit: "根", kOpen: "开", kHigh: "高", kLow: "低", kClose: "收", kVol: "量",
+          reorderConflict: "排序有变化，已刷新，请重试",
           noChart: "暂无分时数据", chartMiniEmpty: "暂无分时数据",
           range: "范围", today: "今天", tomorrow: "明天", week: "本周", importance: "重要性", all: "全部",
           keyword: "关键词", keywordPh: "筛选关键词…", calEmpty: "所选范围内暂无事件（这是数据，不是错误）",
@@ -250,6 +257,7 @@
           status_released: "已公布", status_revised: "已修订",
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
           more: "加载更多", noMore: "没有更多了", remoteSearchOff: "远程搜索未开放，当前只在已加载内容里过滤",
+          newsReset: "游标已失效，已回到最新一页",
           draft: "AI 解读", draftCopy: "复制解读文本", copied: "已复制", draftFail: "草稿创建失败，文本已备好可复制",
           draftWarn: "新建草稿会替换输入框里尚未发送的内容", draftGo: "仍然新建草稿", draftDone: "草稿已放入输入框，编辑后再发送",
           srcPrefix: "来源", origLink: "原文", filterBtn: "过滤", rangeHint: "引擎当前返回的是 @R 窗口",
@@ -278,6 +286,7 @@
           err_engine_load_failed: "行情引擎加载失败（market-engine.cjs 缺失或损坏），其它功能不受影响",
           err_auth: "凭据无效或已过期", err_quota: "数据源额度不足", err_rate_limit: "已限流，稍后自动恢复",
           err_timeout: "请求超时", err_network: "网络异常", err_http: "服务返回错误", err_parse: "响应解析失败",
+          errKept: "网络异常，已保留上次数据",
           err_invalid_data: "数据校验未通过", err_stale: "仅有过期数据", err_budget: "本地日预算已用尽",
           err_cancelled: "已取消", err_unavailable: "暂无可用数据", err_invalid_input: "请求参数无效",
           err_confirm_required: "需要先确认：新建草稿会替换输入框里尚未发送的内容",
@@ -288,7 +297,7 @@
         en: {
           title: "Market", refresh: "Refresh", settings: "Settings", diag: "Diagnostics", back: "← Back",
           boot: "Connecting to market engine…", loading: "Loading…", ok: "OK", partial: "Partial data",
-          stale: "Stale", delayed: "Delayed", live: "Live", unknown: "Unknown",
+          stale: "Stale", staleKept: "Stale (showing last good data)", delayed: "Delayed", live: "Live", unknown: "Unknown",
           modOff: "Market module is off", noSource: "No approved data source", errPrefix: "",
           tab_overview: "Overview", tab_watchlist: "Watchlist", tab_quotes: "Quotes", tab_calendar: "Calendar", tab_news: "News",
           offTitle: "Market module is off",
@@ -304,7 +313,13 @@
           noWatch: "Watchlist is empty. Search the catalog above and add, or wait until a source is admitted.",
           watchLimit: "Watchlist limit is 50", noCatalog: "Local catalog unavailable",
           intraday: "Intraday", rangeUnavailable: "Not supported by current sources", rangeWhy: "Reason",
+          ohlcTab: "Daily K", noOhlc: "No daily-K data",
+          "reason_no-intraday-source": "No enabled source provides intraday for this instrument (available once a source is admitted and enabled in Settings)",
+          "reason_no-range-source": "Enabled intraday sources do not cover this range (the 4h depth window is Tencent, A-share indices only)",
+          "reason_ohlc-unsupported": "Daily K is not available from current sources (index daily bars via Tencent/Sina only; none for metals or FX)",
           sumHead: "Text summary: ", sumFirst: "first", sumLast: "last", sumHigh: "high", sumLow: "low",
+          sumClose: "close", sumVol: "vol", barsUnit: "bars", kOpen: "O", kHigh: "H", kLow: "L", kClose: "C", kVol: "vol",
+          reorderConflict: "The order changed elsewhere; refreshed — please try again",
           noChart: "No intraday data", chartMiniEmpty: "No intraday data",
           range: "Range", today: "Today", tomorrow: "Tomorrow", week: "Week", importance: "Importance", all: "All",
           keyword: "Keyword", keywordPh: "Filter keyword…", calEmpty: "No events in range (this is data, not an error)",
@@ -312,6 +327,7 @@
           status_released: "Released", status_revised: "Revised",
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
           more: "Load more", noMore: "No more items", remoteSearchOff: "Remote search unavailable; filtering loaded items only",
+          newsReset: "Cursor expired; back to the latest page",
           draft: "AI note", draftCopy: "Copy draft text", copied: "Copied", draftFail: "Draft failed; text ready to copy",
           draftWarn: "Creating the draft replaces the unsent text in the composer", draftGo: "Create draft anyway",
           draftDone: "Draft placed in the composer — edit, then send",
@@ -341,6 +357,7 @@
           err_engine_load_failed: "Market engine failed to load (market-engine.cjs missing or damaged); other features are unaffected",
           err_auth: "Credential invalid or expired", err_quota: "Source quota exhausted", err_rate_limit: "Rate limited; will retry later",
           err_timeout: "Timed out", err_network: "Network problem", err_http: "Server error", err_parse: "Parse failed",
+          errKept: "Network problem; last good data kept",
           err_invalid_data: "Data validation failed", err_stale: "Only stale data available", err_budget: "Local daily budget used up",
           err_cancelled: "Cancelled", err_unavailable: "No data available", err_invalid_input: "Invalid input",
           err_confirm_required: "Needs confirmation: creating the draft replaces unsent text in the composer",
@@ -388,6 +405,14 @@
         var label = t(key);
         if (label !== key) return label;
         return code; // 未知码按原文展示，不美化
+      }
+      // 投影 reason 码 → 双语文案（specs/market-ui.md §3 禁用原因）：挂载层的码（如 no-intraday-source /
+      // ohlc-unsupported）走 reason_* 表；透传的引擎错误码（network 等）落错误码文案表；都没有就按原文展示
+      function reasonText(code) {
+        var key = "reason_" + code;
+        var label = t(key);
+        if (label !== key) return label;
+        return errText({ code: code });
       }
 
       /* ---------- 禁用控件必须带原因（title + aria-describedby） ---------- */
@@ -550,9 +575,130 @@
         return card;
       }
 
+      /* ---------- 日K（V31-14，ADR D29）：OHLC 蜡烛/柱，与分时同一图表策略 ----------
+       * 无数据不画假图（bars 空 → 空态文字）；volume 缺失显示 —；hover/键盘读文字摘要
+       * （首末根交易日、区间高低收）。坐标/取色走宿主语义变量（UI 棘轮零新增指纹）。 */
+      function validBars(bars) {
+        return (bars || []).filter(function (b) {
+          return b && typeof b.timestamp === "number" && isFinite(b.timestamp) &&
+            ["open", "high", "low", "close"].every(function (k) {
+              return typeof b[k] === "number" && isFinite(b[k]);
+            });
+        });
+      }
+      function barVolume(b) { return typeof b.volume === "number" && isFinite(b.volume) ? b.volume : null; }
+      /* 日K交易日按 UTC 取日（V3.1 修订）：真引擎 bars 无 per-bar tradingDate（信封 timing 才有），
+       * timestamp 恰是交易日 UTC 零点——本地 getter 会在 UTC 以西时区把日期倒退一天，一律用 UTC getters。 */
+      function fmtDate(ts) {
+        if (typeof ts !== "number" || !isFinite(ts)) return "—";
+        var d = new Date(ts);
+        return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+      }
+      function barDate(b) {
+        return fmtDate(b.timestamp);
+      }
+      function drawOhlcChart(canvas, bars) {
+        var ctx = canvas && canvas.getContext ? canvas.getContext("2d") : null;
+        if (!ctx || !canvas || !bars.length) return;
+        var w = canvas.clientWidth || 320;
+        var h = canvas.clientHeight || 150;
+        var dpr = (typeof devicePixelRatio === "number" && devicePixelRatio > 0) ? devicePixelRatio : 1;
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (typeof ctx.clearRect === "function") ctx.clearRect(0, 0, w, h);
+        var lo = Infinity, hi = -Infinity;
+        bars.forEach(function (b) { if (b.low < lo) lo = b.low; if (b.high > hi) hi = b.high; });
+        if (hi === lo) { hi += 1; lo -= 1; }
+        var padX = 4, padY = 6;
+        var step = (w - 2 * padX) / bars.length;
+        function X(i) { return padX + step * (i + 0.5); }
+        function Y(v) { return padY + (1 - (v - lo) / (hi - lo)) * (h - 2 * padY); }
+        var rise = cssVar("--mkt-rise"), fall = cssVar("--mkt-fall"), neutral = cssVar("--mkt-accent");
+        var bodyW = Math.max(1, Math.min(10, step * 0.6));
+        for (var i = 0; i < bars.length; i++) {
+          var b = bars[i];
+          var col = b.close > b.open ? rise : b.close < b.open ? fall : neutral;
+          if (col) ctx.strokeStyle = col;
+          var top = Math.min(Y(b.open), Y(b.close)), bot = Math.max(Y(b.open), Y(b.close));
+          if (bot - top < 1) bot = top + 1;
+          if (ctx.beginPath) ctx.beginPath();
+          if (ctx.moveTo) ctx.moveTo(X(i), Y(b.high));          // 影线
+          if (ctx.lineTo) ctx.lineTo(X(i), Y(b.low));
+          if (ctx.moveTo) ctx.moveTo(X(i) - bodyW / 2, top);    // 实体（矩形描边）
+          if (ctx.lineTo) ctx.lineTo(X(i) + bodyW / 2, top);
+          if (ctx.lineTo) ctx.lineTo(X(i) + bodyW / 2, bot);
+          if (ctx.lineTo) ctx.lineTo(X(i) - bodyW / 2, bot);
+          if (ctx.lineTo) ctx.lineTo(X(i) - bodyW / 2, top);
+          if (ctx.stroke) ctx.stroke();
+        }
+      }
+      // 日K卡片：结构复用分时卡（mkt-chartbox / 十字线 / 文字摘要），蜡烛只画真实 bar
+      function ohlcCard(bars, ohlc) {
+        var card = el("div", "card");
+        var head = el("div", "card-h");
+        head.appendChild(el("span", null, t("ohlcTab") + " · " + (ohlc && ohlc.interval ? ohlc.interval : "1d")));
+        if (ohlc && ohlc.source && ohlc.source.providerId) head.appendChild(el("span", "mkt-num", t("srcPrefix") + " " + ohlc.source.providerId));
+        card.appendChild(head);
+        if (!bars.length) {
+          card.appendChild(el("div", "empty", t("noOhlc")));
+          return card;
+        }
+        var box = el("div", "mkt-chartbox");
+        var canvas = el("canvas");
+        canvas.setAttribute("role", "img");
+        box.appendChild(canvas);
+        var xhair = el("div", "mkt-xhair");
+        var xlabel = el("div", "mkt-xlabel");
+        box.appendChild(xhair); box.appendChild(xlabel);
+        card.appendChild(box);
+        drawOhlcChart(canvas, bars);
+        if (typeof box.addEventListener === "function") {
+          box.addEventListener("mousemove", function (ev) {
+            var rect = null;
+            try { rect = box.getBoundingClientRect(); } catch (e) { return; }
+            if (!rect || !rect.width) return;
+            var x = ((ev.clientX - rect.left) / rect.width) * bars.length;
+            var i = Math.max(0, Math.min(bars.length - 1, Math.floor(x)));
+            var b = bars[i];
+            xhair.style.left = (100 * (i + 0.5) / bars.length) + "%";
+            xhair.style.display = "block";
+            xlabel.style.left = (100 * (i + 0.5) / bars.length) + "%";
+            xlabel.style.display = "block";
+            clear(xlabel);
+            xlabel.appendChild(el("span", null, barDate(b) + " " +
+              t("kOpen") + " " + fmtNum(b.open) + " " + t("kHigh") + " " + fmtNum(b.high) +
+              " " + t("kLow") + " " + fmtNum(b.low) + " " + t("kClose") + " " + fmtNum(b.close) +
+              " " + t("kVol") + " " + (barVolume(b) === null ? "—" : fmtNum(barVolume(b), 0))));
+          });
+          box.addEventListener("mouseleave", function () {
+            xhair.style.display = "none";
+            xlabel.style.display = "none";
+          });
+        }
+        // 键盘用户的等价文字摘要：首末根交易日（收盘）+ 区间高低 + 量（缺失 —）
+        var first = bars[0], last = bars[bars.length - 1];
+        var hi = bars[0], lo = bars[0];
+        bars.forEach(function (b) { if (b.high > hi.high) hi = b; if (b.low < lo.low) lo = b; });
+        var sum = el("div", "mkt-sum", t("sumHead") +
+          t("sumFirst") + " " + barDate(first) + " " + t("sumClose") + " " + fmtNum(first.close) +
+          " · " + t("sumLast") + " " + barDate(last) + " " + t("sumClose") + " " + fmtNum(last.close) +
+          " · " + t("sumHigh") + " " + fmtNum(hi.high) +
+          " · " + t("sumLow") + " " + fmtNum(lo.low) +
+          " · " + t("sumVol") + " " + (barVolume(last) === null ? "—" : fmtNum(barVolume(last), 0)) +
+          " (" + bars.length + " " + t("barsUnit") + ")");
+        card.appendChild(sum);
+        return card;
+      }
+
       /* ---------- 数据访问 ---------- */
       function sectionParams(section) {
-        if (section === "quotes") return { instrumentId: S.quotesInstrument, range: S.quotesRange };
+        if (section === "quotes") {
+          var p = { instrumentId: S.quotesInstrument, range: S.quotesRange };
+          if (S.quotesOhlc) p.ohlc = true;   // V31-14：日K视图才带 ohlc:true（投影按需拉 chart.ohlc）
+          
+          return p;
+        }
         if (section === "calendar") {
           var p = { range: S.calRange };
           if (S.calImportance > 0) p.minImportance = S.calImportance;
@@ -590,6 +736,12 @@
           S.newsExtra = [];
           S.newsCursor = d.data.cursor || null;
           S.newsHasMore = !!d.data.hasMore;
+        }
+        // V31-14：日K能力缺失（ohlcReason 且没有可用 bars）→ 落回分时视图；入口的禁用态承载原因，
+        // 不把用户困在 OHLC 空态里。瞬时失败（无 ohlcReason）保持日K视图的空态 + 入口可点。
+        if (section === "quotes" && S.quotesOhlc && d && d.data && d.data.ohlcReason &&
+            !(d.data.ohlc && Array.isArray(d.data.ohlc.bars) && d.data.ohlc.bars.length)) {
+          S.quotesOhlc = false;
         }
         render();
       }
@@ -702,6 +854,36 @@
         c.appendChild(el("div", "empty", errText(err)));
         return c;
       }
+      /* D18 双态（架构分册 §4.1 投影降级规则）：引擎回包 error 与非空 data 并存（last-good 降级）时，
+       * 数据照常渲染、节首加一条降级横幅（specs/market-ui.md §2 状态表既有条目），不再整节 errorCard 盖掉保底数据。 */
+      function sectionHasData(sec, d) {
+        if (!d || typeof d !== "object") return false;
+        if (sec === "overview") {
+          return (Array.isArray(d.assets) && d.assets.some(function (a) { return a && a.quote; }))
+            || !!d.chart
+            || (Array.isArray(d.events) && d.events.length > 0)
+            || (Array.isArray(d.news) && d.news.length > 0);
+        }
+        if (sec === "watchlist") return Array.isArray(d.items) && d.items.length > 0;
+        if (sec === "quotes") {
+          return !!d.quote
+            || !!(d.intraday && Array.isArray(d.intraday.points) && d.intraday.points.length > 0)
+            || !!(d.ohlc && Array.isArray(d.ohlc.bars) && d.ohlc.bars.length > 0);   // V31-14：日K bars 也算分节数据
+        }
+        if (sec === "calendar") return Array.isArray(d.events) && d.events.length > 0;
+        if (sec === "news") return Array.isArray(d.items) && d.items.length > 0;
+        return false;
+      }
+      function degradeBanner(err, s) {
+        var b = el("div", "mkt-banner");
+        b.setAttribute("role", "note");
+        var q = (s && s.quality) || (s && s.data && s.data.quality) || null;
+        var netErr = err && (err.code === "network" || err.code === "timeout" || err.code === "http"
+          || err.code === "parse" || err.code === "invalid_data");
+        b.appendChild(el("div", "mkt-banner-t", netErr ? t("errKept") : errText(err)));
+        if (q && q.freshness === "stale") b.appendChild(el("div", "mkt-note-line", t("staleKept")));
+        return b;
+      }
 
       function renderDisabled(root) {
         var c = el("div", "card");
@@ -734,7 +916,11 @@
         var err = snapError(s);
         if (err && err.code === "disabled") { renderDisabled(root); return; }
         if (S.sources && S.sources.approved === 0) root.appendChild(noSourceBanner());
-        if (err) { root.appendChild(errorCard(err)); return; }
+        if (err) {
+          // D18：error 与非空 data 并存（last-good 降级）→ 数据 + 降级横幅；data 为空/无数据维持既有 errorCard
+          if (!sectionHasData(sec, s && s.data)) { root.appendChild(errorCard(err)); return; }
+          root.appendChild(degradeBanner(err, s));
+        }
         if (!s || !s.data) { root.appendChild(loadingCard()); return; }
         if (sec === "overview") renderOverview(root, s.data);
         else if (sec === "watchlist") renderWatchlist(root, s.data);
@@ -893,7 +1079,16 @@
               if (i === 0) return;
               var ids = items.map(function (x) { return x.instrumentId; });
               var tmp = ids[i - 1]; ids[i - 1] = ids[i]; ids[i] = tmp;
-              void doAction("watch.reorder", { order: ids });
+              // D25/E05 乐观并发控制：回传快照里的 revision（缺失按 0，与挂载层缺省一致）；
+              // conflict → 双语 toast + 单飞重拉快照，不自动重发（不自动重试覆盖）
+              var rev = S.snaps.watchlist && S.snaps.watchlist.data && S.snaps.watchlist.data.revision;
+              void doAction("watch.reorder", { order: ids, expectedRevision: typeof rev === "number" ? rev : 0 })
+                .then(function (res) {
+                  if (res && !res.ok && res.error && res.error.code === "conflict") {
+                    showToast(t("reorderConflict"));
+                    void refresh();
+                  }
+                });
             }; })(idx), idx === 0 ? t("first") : null));
             op.appendChild(mkOp(it.pinned ? "☆" : t("pin"), function () {
               void doAction("watch.pin", { instrumentId: it.instrumentId, pinned: !it.pinned });
@@ -937,16 +1132,29 @@
         var rr = el("div", "mkt-ranges");
         rr.style.marginTop = "8px";
         ranges.forEach(function (r) {
-          var b = el("button", "mkt-btn" + (r.range === S.quotesRange ? " on" : ""), r.range);
+          var b = el("button", "mkt-btn" + (r.range === S.quotesRange && !S.quotesOhlc ? " on" : ""), r.range);
           if (r.supported === false) {
-            disableWithReason(b, t("rangeUnavailable") + (r.reason ? " (" + r.reason + ")" : ""));
+            disableWithReason(b, t("rangeUnavailable") + (r.reason ? " (" + reasonText(r.reason) + ")" : ""));
           } else {
-            b.onclick = function () { S.quotesRange = r.range; void refresh(); };
+            b.onclick = function () { S.quotesRange = r.range; S.quotesOhlc = false; void refresh(); };
           }
           rr.appendChild(b);
         });
+        // 日K切换（V31-14）：紧随周期 Tab 组。ohlcReason（能力缺失/不可路由）→ 禁用并带
+        // 「为什么 + 怎样才能可用」的原因（title + aria-describedby，锚点在 #mktNotes）
+        var okb = el("button", "mkt-btn" + (S.quotesOhlc ? " on" : ""), t("ohlcTab"));
+        if (data.ohlcReason) disableWithReason(okb, reasonText(String(data.ohlcReason)));
+        else okb.onclick = function () { S.quotesOhlc = !S.quotesOhlc; void refresh(); };
+        rr.appendChild(okb);
         card.appendChild(rr);
         root.appendChild(card);
+        if (S.quotesOhlc) {
+          // 日K视图：渲染 OHLC（bars 防御式消费，字段缺失按未知/空处理）；无数据空态，不画假图
+          var ohlc = data.ohlc && typeof data.ohlc === "object" && !Array.isArray(data.ohlc) ? data.ohlc : null;
+          var bars = validBars(ohlc && ohlc.bars);
+          root.appendChild(ohlcCard(bars, ohlc));
+          return;
+        }
         var intr = data.intraday;
         var pts = intr && Array.isArray(intr.points) ? intr.points : [];
         var ch = chartCard(pts, {
@@ -1145,7 +1353,15 @@
           more.disabled = true;
           var res = await doActionRaw("news.more", { cursor: S.newsCursor });
           if (res && res.ok && res.data && Array.isArray(res.data.items)) {
-            S.newsExtra = S.newsExtra.concat(res.data.items);
+            if (res.data.reset === true) {
+              // D17：游标陌生/过期 → 引擎回新首屏（reset:true）。旧列表（快照页 + 本地追加页）整体替换为这一页，不追加
+              var snapData = S.snaps.news && S.snaps.news.data ? S.snaps.news.data : null;
+              if (snapData) snapData.items = res.data.items.slice();
+              S.newsExtra = [];
+              showToast(t("newsReset"));
+            } else {
+              S.newsExtra = S.newsExtra.concat(res.data.items);
+            }
             S.newsCursor = res.data.cursor || null;
             S.newsHasMore = !!res.data.hasMore;
           }

@@ -809,6 +809,50 @@ test("[MC-VIEW-22] a successful settings.reset drops pending provider toggles", 
     "恢复默认后残留的点击意图被清掉");
 });
 
+/* ---------- [MC-VIEW-24] news.more 回 reset:true（D17 陌生/过期游标 → 新首屏）：列表整体替换而非追加 ---------- */
+test("[MC-VIEW-24] news.more with reset:true replaces the whole list with the fresh first page and shows a hint; without reset it appends", { timeout: 10000 }, async () => {
+  const mk = (id, title) => ({ id, providerId: "eastmoney", publishedAt: T0, title, summary: "", url: "", importance: null, tags: [] });
+  const p1 = [mk("a1", "旧页甲"), mk("a2", "旧页乙")];
+  const fresh = [mk("f1", "新首屏一")];
+  const appended = [mk("p2", "追加页")];
+  let mode = "append";
+  const tools = allSectionTools({ news: () => proj("news", { items: p1, cursor: "cur-1", hasMore: true }) });
+  tools.market_action = (input) => {
+    if (input.action !== "news.more") return { ok: true };
+    return mode === "reset"
+      ? { ok: true, data: { items: fresh, hasMore: true, cursor: "cur-2", reset: true } }
+      : { ok: true, data: { items: appended, hasMore: true, cursor: "cur-1b" } };
+  };
+  const v = loadMarketView("extension-view-market.js", tools);
+  await v.flush();
+  v.tabs[4].click();   // 快讯
+  await v.flush();
+  assert.ok(v.htmlText().includes("旧页甲"), "首屏已渲染");
+  const moreBtn = () => v.content().all("button").find((b) => b.textContent === "加载更多");
+  // (1) 普通翻页：追加，旧内容保留（现状行为，钉住不回归）
+  moreBtn().click();
+  await v.flush();
+  assert.ok(v.htmlText().includes("追加页") && v.htmlText().includes("旧页甲"), "无 reset：追加，旧页保留");
+  // (2) reset:true：整列表替换为引擎回的新首屏，不残留旧页、不追加
+  mode = "reset";
+  moreBtn().click();
+  await v.flush();
+  const txt = v.htmlText();
+  assert.ok(txt.includes("新首屏一"), "reset 回包的新首屏已渲染");
+  assert.ok(!txt.includes("旧页甲") && !txt.includes("旧页乙") && !txt.includes("追加页"), "旧列表整体替换，不残留不追加");
+  assert.ok(v.get("mktToast").text().includes("已回到最新一页"), "重置提示（中文）");
+  // (3) 英文同款文案
+  const toolsEn = allSectionTools({ news: () => proj("news", { items: p1, cursor: "cur-1", hasMore: true }, { locale: "en-US" }) });
+  toolsEn.market_action = () => ({ ok: true, data: { items: fresh, hasMore: false, cursor: null, reset: true } });
+  const ve = loadMarketView("extension-view-market.js", toolsEn, { locale: "en-US" });
+  await ve.flush();
+  ve.tabs[4].click();
+  await ve.flush();
+  ve.content().all("button").find((b) => b.textContent === "Load more").click();
+  await ve.flush();
+  assert.ok(ve.get("mktToast").text().includes("back to the latest page"), "重置提示（英文）");
+});
+
 /* ---------- [MC-VIEW-23] 跨层：挂载层的总览投影 → 页面渲染出价格 ---------- */
 /* 12-05 实机：引擎的 quote.batch 逐项是信封 {instrumentId, quote, error}，挂载层把整个信封当报价塞给页面，
  * 六张资产卡的价格全是「—」。这条用例让真挂载层 + 与真引擎同形的假引擎产出投影，再交给真页面脚本渲染。 */
@@ -832,4 +876,256 @@ test("[MC-VIEW-23] the mount's overview projection renders prices in the view (e
     mount.deactivate();
     h.cleanup();
   }
+});
+
+/* ---------- [MC-VIEW-25] D18 双态渲染：分节 error+data 并存时渲染数据 + 降级横幅，不再整节 errorCard ---------- */
+/* 12-06 链路：投影层已按 D18 保留 last-good 数据（error + quality 并存，MC-EXT-30），
+ * 页面把 section 级 error 短路成 errorCard，保底数据被错误卡盖住、stale 徽标链路卡死。
+ * specs/market-architecture.md §4.1 投影降级规则 / specs/market-ui.md §2 状态表既有条目。 */
+test("[MC-VIEW-25] section error with non-empty data renders data rows plus a degraded banner, not a full error card", { timeout: 10000 }, async () => {
+  const DUAL = { error: { code: "network" }, quality: { status: "ok", freshness: "stale" } };
+  // (1) 总览：报价 / 图表 / 事件 / 快讯四区块照常出，节首降级横幅（网络家族文案 + stale 说明行）
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", overviewData(), DUAL),
+  }));
+  await v.flush();
+  let txt = v.htmlText();
+  assert.ok(/2[,\s]?391\.5/.test(txt), "资产卡价格照常渲染（数据行在）");
+  assert.ok(txt.includes("美国非农就业人口"), "事件区块不被错误连坐清空");
+  assert.ok(txt.includes("已保留上次数据"), "网络家族错误 → 「已保留上次数据」横幅（§2 状态表既有条目）");
+  assert.ok(txt.includes("已过期（显示保底数据）"), "stale 质量 → 「已过期（显示保底数据）」说明行");
+  // (2) quotes / calendar / news 同款双态
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({
+    quotes: () => proj("quotes", quotesData(gapPoints()), DUAL),
+    calendar: () => proj("calendar", { range: "today", events: [{ id: "e1", sourceId: "jin10",
+      scheduledAt: T0, timezone: "UTC+8", title: "美国CPI", importance: 3, actual: null,
+      forecast: "170K", previous: "175K", unit: null, status: "scheduled", updatedAt: T0 }] }, DUAL),
+    news: () => proj("news", { items: [{ id: "n1", providerId: "eastmoney", publishedAt: T0,
+      title: "降级保底快讯", summary: "", url: "", importance: null, tags: [] }], cursor: null, hasMore: false }, DUAL),
+  }));
+  await v2.flush();
+  v2.tabs[2].click(); await v2.flush();   // 行情
+  txt = v2.htmlText();
+  assert.ok(/2[,\s]?391\.5/.test(txt), "行情页报价数据行照常渲染");
+  assert.ok(txt.includes("已保留上次数据"), "行情页同样出降级横幅");
+  v2.tabs[3].click(); await v2.flush();   // 日历
+  txt = v2.htmlText();
+  assert.ok(txt.includes("美国CPI"), "日历事件行照常渲染");
+  assert.ok(txt.includes("已过期（显示保底数据）"), "日历同样出横幅");
+  v2.tabs[4].click(); await v2.flush();   // 快讯
+  txt = v2.htmlText();
+  assert.ok(txt.includes("降级保底快讯"), "快讯行照常渲染");
+  assert.ok(txt.includes("已保留上次数据"), "快讯同样出横幅");
+  // (3) 对照：error + 空数据 → 维持既有 errorCard 行为，不出双态横幅
+  const v3 = loadMarketView("extension-view-market.js", allSectionTools({
+    news: () => proj("news", null, { error: { code: "network" } }),
+  }));
+  await v3.flush();
+  v3.tabs[4].click(); await v3.flush();
+  txt = v3.htmlText();
+  assert.ok(txt.includes("网络异常"), "无数据时错误文案仍在（errorCard 行为保持不变）");
+  assert.ok(!txt.includes("已保留上次数据"), "无数据时不出「已保留上次数据」双态横幅");
+});
+
+/* ---------- [MC-VIEW-26] 日K切换：带 ohlc:true 重拉、渲染蜡烛与首末根文字摘要；再点回分时（V31-14） ----------
+ * 夹具 = 真引擎形状：bars 无 per-bar tradingDate（信封 timing 才有），timestamp 恰是交易日 UTC 零点。 */
+const ohlcBars = () => ([
+  { timestamp: Date.UTC(2026, 10, 25), open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 51219271400 },
+  { timestamp: Date.UTC(2026, 10, 26), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: 49352629600 },
+  { timestamp: Date.UTC(2026, 10, 27), open: 3548.4, high: 3600, low: 3520, close: 3590.2, volume: null },
+]);
+const quotesOhlcTools = (overrides) => {
+  const ov = overrides || {};
+  return {
+    market_snapshot: (input) => {
+      if (ov.quotes) return ov.quotes(input);
+      if (input.section !== "quotes") return allSectionTools()(input);
+      if (input.params && input.params.ohlc === true) {
+        return proj("quotes", Object.assign(quotesData(gapPoints()), { ohlc: { interval: "1d", bars: ohlcBars(),
+          quality: { status: "ok", freshness: "live" }, source: { providerId: "tencent" } } }));
+      }
+      return proj("quotes", quotesData(gapPoints()));
+    },
+  };
+};
+test("[MC-VIEW-26] daily-K toggle refetches with ohlc:true, renders candles plus first/last trading-date summary, and toggles back without ohlc", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", quotesOhlcTools());
+  await v.flush();
+  v.tabs[2].click();          // 行情页
+  await v.flush();
+  assert.ok(!v.htmlText().includes("日K · 1d"), "初始是分时视图");
+  const daily = findBtn(v.content(), "日K");
+  assert.ok(daily && typeof daily.onclick === "function", "日K切换存在且可点（紧随周期 Tab 组）");
+  daily.click();
+  await v.flush();
+  const ohlcCall = v.callsOf("market_snapshot").pop();
+  assert.equal(ohlcCall.input.params.ohlc, true, "点日K → 快照参数带 ohlc:true");
+  const txt = v.htmlText();
+  assert.ok(txt.includes("日K · 1d"), "日K图区出现");
+  assert.ok(txt.includes("2026-11-25") && txt.includes("2026-11-27"), "文字摘要带首末根交易日");
+  assert.ok(txt.includes("3,600.00") && txt.includes("3,476.70"), "区间最高/最低");
+  assert.ok(txt.includes("量 —"), "volume 缺失显示 — 不伪造");
+  const canvases = v.content().all("canvas");
+  assert.ok(canvases.length === 1 && canvases[0].ctxOps.some((op) => op[0] === "moveTo"), "蜡烛画在画布上");
+  assert.ok(!txt.includes("分时 ·"), "日K视图不并排画分时卡");
+  daily.click();              // 再点回分时
+  await v.flush();
+  const back = v.callsOf("market_snapshot").pop();
+  assert.equal(back.input.params.ohlc, undefined, "点回分时 → 不带 ohlc 重拉");
+  assert.ok(v.htmlText().includes("分时 ·"), "分时图回来");
+});
+
+/* ---------- [MC-VIEW-29] 日K交易日按 UTC 取日（V3.1 修订）：无 per-bar tradingDate，页面按 UTC 取日 ----------
+ * 真引擎 bars 无 per-bar tradingDate（只有信封 timing 有），旧实现的 barDate 首选 tradingDate、回退
+ * fmtDate 用**本地时区** getter 格式化「交易日 UTC 零点」→ UTC 以西时区日期倒退一天；VIEW-26 夹具伪造
+ * per-bar tradingDate 掩盖了这条路径。 */
+const utcDayLabel = (ts) => {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate());
+};
+const localDayLabel = (ts) => {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+};
+test("[MC-VIEW-29] daily-K dates are UTC-based: legacy per-bar tradingDate is ignored, and a bar whose UTC date differs from the local date still renders the trading day", { timeout: 10000 }, async (t) => {
+  // 兼容变体：bar 带旧 per-bar tradingDate 字段（伪值 1999）→ 页面不理会，按 UTC 取日（字段已从形状里删除）
+  const legacyBars = [
+    { timestamp: Date.UTC(2026, 10, 25), tradingDate: "1999-01-01", open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 1 },
+    { timestamp: Date.UTC(2026, 10, 27), tradingDate: "1999-01-02", open: 3548.4, high: 3600, low: 3520, close: 3590.2, volume: null },
+  ];
+  const ohlcTools = (bars) => quotesOhlcTools({
+    quotes: (input) => {
+      if (input.params && input.params.ohlc === true) {
+        return proj("quotes", Object.assign(quotesData(gapPoints()), { ohlc: { interval: "1d", bars, quality: { status: "ok", freshness: "live" }, source: { providerId: "tencent" } } }));
+      }
+      return proj("quotes", quotesData(gapPoints()));
+    },
+  });
+  const v = loadMarketView("extension-view-market.js", ohlcTools(legacyBars));
+  await v.flush();
+  v.tabs[2].click();
+  await v.flush();
+  findBtn(v.content(), "日K").click();
+  await v.flush();
+  let txt = v.htmlText();
+  assert.ok(txt.includes("2026-11-25") && txt.includes("2026-11-27"), "UTC 零点时间戳按 UTC 日期渲染");
+  assert.ok(!txt.includes("1999"), "per-bar tradingDate（兼容期字段）不再优先");
+  // 跨时区正确性：找「本地日期 ≠ UTC 日期」的时间戳（UTC 零点恰落在本地日期边界另一侧）。
+  // UTC 时区本地取日与 UTC 恒一致，旧实现也不会倒退——无从构造差异夹具，跳过。
+  let divergent = null;
+  for (let h = 0; h < 24 && !divergent; h++) {
+    const ts = Date.UTC(2026, 10, 27, h);
+    if (localDayLabel(ts) !== "2026-11-27") divergent = { ts, local: localDayLabel(ts) };
+  }
+  if (!divergent) { t.skip("UTC 时区：本地日期恒等于 UTC 日期，无法构造倒退夹具"); return; }
+  const tzBars = [
+    { timestamp: divergent.ts, open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 1 },
+    { timestamp: Date.UTC(2026, 11, 1), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: 1 },
+  ];
+  const v2 = loadMarketView("extension-view-market.js", ohlcTools(tzBars));
+  await v2.flush();
+  v2.tabs[2].click();
+  await v2.flush();
+  findBtn(v2.content(), "日K").click();
+  await v2.flush();
+  txt = v2.htmlText();
+  assert.ok(txt.includes("2026-11-27"), "首根交易日按 UTC 取日（本地 " + divergent.local + " 会显示成别的日子）");
+  assert.ok(!txt.includes(divergent.local), "不按本地时区取日（UTC 以西时区曾把日期倒退一天）");
+});
+
+/* ---------- [MC-VIEW-27] ohlcReason → 日K按钮禁用并带原因（title + aria-describedby）；视图落回分时不把用户困在空态 ---------- */
+test("[MC-VIEW-27] ohlcReason disables the daily-K entry with the reason and the view falls back to intraday", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", quotesOhlcTools({
+    quotes: (input) => {
+      if (input.params && input.params.ohlc === true) {
+        return proj("quotes", Object.assign(quotesData(gapPoints()), { ohlc: null, ohlcReason: "ohlc-unsupported" }));
+      }
+      return proj("quotes", quotesData(gapPoints()));
+    },
+  }));
+  await v.flush();
+  v.tabs[2].click();
+  await v.flush();
+  const daily = findBtn(v.content(), "日K");
+  assert.ok(daily && daily.disabled === false, "未知能力前入口可用");
+  daily.click();
+  await v.flush();
+  const after = findBtn(v.content(), "日K");
+  assert.equal(after.disabled, true, "ohlcReason 在 → 原生禁用");
+  assert.ok((after.title || "").includes("当前数据源不支持日K"), "title 写明为什么");
+  assert.ok(after.getAttribute("aria-describedby"), "aria-describedby 指向原因锚点");
+  const notes = v.get("mktNotes");
+  assert.ok(notes.text().includes("当前数据源不支持日K"), "锚点文本在 #mktNotes");
+  assert.ok(v.htmlText().includes("分时 ·"), "视图落回分时（不困在空态）");
+  // 瞬时失败（无 ohlcReason）→ 空态 + 保持可点，不画假图
+  const v2 = loadMarketView("extension-view-market.js", quotesOhlcTools({
+    quotes: (input) => {
+      if (input.params && input.params.ohlc === true) {
+        return proj("quotes", Object.assign(quotesData(null), { ohlc: { interval: "1d", bars: [], quality: null, source: null } }));
+      }
+      return proj("quotes", quotesData(null));
+    },
+  }));
+  await v2.flush();
+  v2.tabs[2].click();
+  await v2.flush();
+  findBtn(v2.content(), "日K").click();
+  await v2.flush();
+  assert.ok(v2.htmlText().includes("暂无日K数据"), "bars 空 → 空态文字");
+  assert.equal(v2.content().all("canvas").length, 0, "无数据不画假图");
+  assert.equal(findBtn(v2.content(), "日K").disabled, false, "瞬时失败不禁用入口");
+});
+
+/* ---------- [MC-VIEW-28] 自选排序回传 expectedRevision；conflict → 双语 toast + 单飞重拉，不自动重试覆盖 ---------- */
+const watchTwo = () => proj("watchlist", {
+  items: [
+    { instrumentId: "commodity:spot:XAUUSD", name: "现货黄金", symbol: "XAUUSD", quote: quote(2391.5, 0.42),
+      pinned: true, group: null, quality: { status: "ok", freshness: "live" }, source: { providerId: "sina" }, error: null },
+    { instrumentId: "fx:USD:JPY", name: "美元/日元", symbol: "USDJPY", quote: quote(151.2, -0.31),
+      pinned: false, group: null, quality: { status: "ok", freshness: "live" }, source: { providerId: "sina" }, error: null },
+  ],
+  catalog: [],
+  limits: { max: 50, highFreq: 12 },
+  revision: 7,
+});
+const watchActionTools = (receipts) => Object.assign(allSectionTools({ watchlist: () => watchTwo() }), {
+  market_action: (input) => {
+    receipts.push(input);
+    return receipts.conflict ? { ok: false, error: { code: "conflict" }, revision: 8, watchlist: {} } : { ok: true, data: {} };
+  },
+});
+test("[MC-VIEW-28] watch.reorder carries expectedRevision from the snapshot; a conflict receipt toasts and refetches once, without auto-retrying", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = loadMarketView("extension-view-market.js", watchActionTools(receipts));
+  await v.flush();
+  v.tabs[1].click();          // 自选页
+  await v.flush();
+  const up = findBtn(v.content(), "上移");
+  assert.ok(up, "第二行的上移按钮存在");
+  const snapsBefore = v.callsOf("market_snapshot").length;
+  up.click();
+  await v.flush();
+  const reorder = receipts.filter((r) => r.action === "watch.reorder")[0];
+  assert.ok(reorder, "watch.reorder 已提交");
+  assert.equal(reorder.expectedRevision, 7, "expectedRevision = 当前快照 revision");
+  assert.deepEqual(reorder.order, ["fx:USD:JPY", "commodity:spot:XAUUSD"], "order 是交换后的新顺序");
+  assert.ok(v.callsOf("market_snapshot").length > snapsBefore, "成功回执照旧触发刷新");
+
+  // conflict 回执：双语 toast + 单飞重拉快照；不自动重发 reorder（不自动重试覆盖）
+  const receipts2 = [];
+  receipts2.conflict = true;
+  const v2 = loadMarketView("extension-view-market.js", watchActionTools(receipts2));
+  await v2.flush();
+  v2.tabs[1].click();
+  await v2.flush();
+  const snaps2 = v2.callsOf("market_snapshot").length;
+  findBtn(v2.content(), "上移").click();
+  await v2.flush();
+  assert.equal(receipts2.filter((r) => r.action === "watch.reorder").length, 1, "conflict 后不自动重试（只发过一次）");
+  const toast = v2.get("mktToast");
+  assert.ok(String(toast.textContent).includes("排序有变化"), "toast 双语提示出现");
+  assert.ok(String(toast.className).indexOf("show") >= 0, "toast 可见");
+  assert.ok(v2.callsOf("market_snapshot").length > snaps2, "conflict → 单飞重拉快照");
 });

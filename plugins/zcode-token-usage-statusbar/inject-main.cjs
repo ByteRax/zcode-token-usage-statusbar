@@ -19,7 +19,7 @@
 const path = require("path");
 const fs = require("fs");
 const { spawn, execFile } = require("child_process");
-const { createHash } = require("crypto");
+const { createHash, randomBytes } = require("crypto");
 const { app, BrowserWindow, webContents, dialog, nativeImage, Notification, systemPreferences } = require("electron");
 const { fileURLToPath } = require("url");
 /* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
@@ -5392,30 +5392,55 @@ const MARKET_CFG_NAME = "market-config.json";
 const MARKET_STATUS_NAME = "market-status.json";
 const MARKET_LOCK_NAME = "market-config.json.lock";
 const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
+/* 登记状态镜像（ADR D27）：与行情扩展挂载层的 ADMISSION / 引擎 PROVIDER_ADMISSION 同源（一致性由 MC-PROD-05 锁定）。
+ * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
+const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" };
 const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
 const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "hidden"], market_color_mode: ["cn", "intl"] };
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
+function zuMarketPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
+}
+/* 读锁内容：JSON {pid, token, createdAt}；旧格式（纯 pid 十进制文本）按 pid 兼容读取（ADR D25）。 */
+function zuMarketReadLockOwner(lockPath) {
+  let v;
+  try { v = JSON.parse(fs.readFileSync(lockPath, "utf8")); } catch (e) { return null; }
+  if (typeof v === "number") return { pid: v };
+  return v && typeof v === "object" ? { pid: v.pid, token: v.token, createdAt: v.createdAt } : null;
+}
 async function zuMarketAcquireLock(opts) {
   const waitMs = opts && opts.waitMs !== undefined ? opts.waitMs : 2000;
   const staleMs = opts && opts.staleMs !== undefined ? opts.staleMs : 10000;
+  const leaseMs = opts && opts.leaseMs !== undefined ? opts.leaseMs : 60000;
   const retryMs = opts && opts.retryMs !== undefined ? opts.retryMs : 25;
   const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
   fs.mkdirSync(opts.dir, { recursive: true });   // 运行目录可能还没建（全新安装）：取锁前先建，与写入侧同口径
   const deadline = Date.now() + waitMs;
+  const token = randomBytes(8).toString("hex");
   for (;;) {
     let fd;
     try {
       fd = fs.openSync(lockPath, "wx");   // 独占创建
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;   // 目录缺失等真错误不当竞争吞掉
-      /* 残留锁：stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
+      /* 残留回收（ADR D25，取代「mtime 超时即删」）：mtime 超过 staleMs 且（锁内 pid 已死——ESRCH 算死、
+       * EPERM 算活；或租约超 leaseMs——有 createdAt 按 createdAt 算，旧格式退回 mtime 年龄）才删重试；
+       * pid 活且租约未超 → 继续等（慢事务不被活持有者抢）。stat 与 unlink 之间可能被换新，删前双 stat 核 inode。 */
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > staleMs) {
-          try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
+        const age = Date.now() - st.mtimeMs;
+        if (age > staleMs) {
+          const owner = zuMarketReadLockOwner(lockPath);
+          const pid = owner && typeof owner.pid === "number" && Number.isSafeInteger(owner.pid) ? owner.pid : null;
+          const holderDead = pid !== null && !zuMarketPidAlive(pid);
+          const leaseAge = owner && typeof owner.createdAt === "number" && Number.isFinite(owner.createdAt) ? Date.now() - owner.createdAt : age;
+          if (holderDead || leaseAge > leaseMs) {
+            try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
+          }
         }
       } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
       if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
@@ -5423,9 +5448,8 @@ async function zuMarketAcquireLock(opts) {
       continue;
     }
     try {
-      const own = fs.fstatSync(fd);   // 记下自己这把锁的 inode：放锁时只删自己创建的那一把
-      fs.writeSync(fd, String(process.pid));   // 内容恰是本进程 pid
-      return { ok: true, ino: own.ino, dev: own.dev };
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));   // 内容 {pid, token, createdAt}
+      return { ok: true, token };
     } catch (e) {
       try { fs.unlinkSync(lockPath); } catch (e2) { /* ignore */ }   // 建好了却写不进：撤掉自己这把再抛
       throw e;
@@ -5434,15 +5458,16 @@ async function zuMarketAcquireLock(opts) {
     }
   }
 }
-/* 只放自己创建的那一把锁：持锁期间锁文件被别人换过（被误判残留、后继者接手）就不动它。 */
+/* 只放自己创建的那把锁（ADR D25）：读回 token 与自己一致才 unlink；不一致说明锁已被别人持有，不动它。 */
 function zuMarketReleaseLock(dir, got) {
   const lockPath = path.join(dir, MARKET_LOCK_NAME);
+  let owner = null;
   try {
-    const cur = fs.statSync(lockPath);
-    if (got && typeof got.ino === "number" && (cur.ino !== got.ino || cur.dev !== got.dev)) return;   // 不是自己的锁
+    owner = zuMarketReadLockOwner(lockPath);
   } catch (e) {
     return;   // 已经不在了
   }
+  if (!owner || !got || owner.token !== got.token) return;   // 外来锁（换内容 / 换文件）不删
   try { fs.unlinkSync(lockPath); } catch (e) { }
 }
 async function zuMarketWithLock(dir, fn, opts) {
@@ -5513,12 +5538,38 @@ function zuMarketNormalizeConfig(raw) {
       if (v && typeof v === "object" && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
     }
   }
+  /* 逐源同意记录（ADR D27，2026-12-06 新增）：{"<源id>":{admission,at}}，写入方维护、页面不能直写；
+   * 归一口径与扩展 normalizeMarketConfig 同款：对象、源 id 白名单、值 {admission:非空 string ≤16, at:正有限数}，
+   * 非法键忽略。 */
+  const consents = {};
+  const consentsRaw = objKey("market_provider_consents", null);
+  if (consentsRaw) {
+    for (const id of Object.keys(consentsRaw)) {
+      if (MARKET_PROVIDER_IDS.indexOf(id) < 0) continue;
+      const rec = consentsRaw[id];
+      if (rec && typeof rec === "object" && !Array.isArray(rec) && typeof rec.admission === "string" &&
+          rec.admission.length >= 1 && rec.admission.length <= 16 &&
+          typeof rec.at === "number" && Number.isFinite(rec.at) && rec.at > 0) {
+        consents[id] = { admission: rec.admission, at: rec.at };
+      }
+    }
+  }
   const refresh = (() => {
     let v = src.market_refresh_base_seconds;
     if (v === undefined || v === null || v === "") return 30;
     v = typeof v === "number" ? v : Number(v);
     if (!Number.isFinite(v)) return 30;
     return Math.min(120, Math.max(30, v));   // 范围与扩展侧同款钳 [30,120]
+  })();
+  /* 自选（D25）：对象整键透传（内容深度归扩展校验），只有 revision 由归一口径补齐——
+   * 整数 ≥0 保留，缺失/非法容忍 → 0（与扩展 normalizeMarketConfig 同口径，两侧一致）。 */
+  const watchlist = (() => {
+    const dflt = { version: 1, items: [], highFreq: [], groups: {}, revision: 0 };
+    const v = objKey("market_watchlist", null);
+    if (!v) return dflt;
+    const out = Object.assign({}, v);
+    out.revision = typeof v.revision === "number" && Number.isInteger(v.revision) && v.revision >= 0 ? v.revision : 0;
+    return out;
   })();
   return {
     market_enabled: boolKey("market_enabled", false),
@@ -5529,8 +5580,9 @@ function zuMarketNormalizeConfig(raw) {
     market_color_mode: enumKey("market_color_mode", "cn"),
     market_refresh_base_seconds: refresh,
     market_providers: providers,
+    market_provider_consents: consents,
     market_routes: objKey("market_routes", {}),
-    market_watchlist: objKey("market_watchlist", { version: 1, items: [], highFreq: [], groups: {} }),
+    market_watchlist: watchlist,
     market_mcp_enabled: boolKey("market_mcp_enabled", false),
   };
 }
@@ -5576,13 +5628,42 @@ function zuMarketApplyPatch(dir, patch) {
     if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
     if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
     if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
-    if (patch.market_watchlist !== undefined) out.market_watchlist = patch.market_watchlist;
+    if (patch.market_watchlist !== undefined) {
+      /* 自选整键写面与 watch 动作同款纪律（ADR D25，2026-12-06）：结构归一 + 丢弃客户端携带的 revision——
+       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；非法结构按既有键级归一回默认，
+       * revision 同样 current+1。id 形状/条数上限的深度校验仍归行情扩展的归一层，这里只做浅结构投影。 */
+      const wp = patch.market_watchlist;
+      const curRev = zuMarketNormalizeConfig(loaded.raw).market_watchlist.revision;
+      const items = Array.isArray(wp.items) ? wp.items.filter((x) => typeof x === "string") : [];
+      const highFreq = Array.isArray(wp.highFreq) ? wp.highFreq.filter((x) => typeof x === "string") : [];
+      let wlGroups = {};
+      if (wp.groups && typeof wp.groups === "object" && !Array.isArray(wp.groups)) {
+        for (const gk of Object.keys(wp.groups)) {
+          if (typeof wp.groups[gk] === "string" && wp.groups[gk] && items.indexOf(gk) >= 0) wlGroups[gk] = wp.groups[gk];
+        }
+      }
+      out.market_watchlist = { version: 1, items, highFreq, groups: wlGroups, revision: curRev + 1 };
+    }
     if (patch.market_providers) {
       let prov = out.market_providers;
       if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
       prov = prov && typeof prov === "object" && !Array.isArray(prov) ? { ...prov } : {};
-      for (const id of Object.keys(patch.market_providers)) prov[id] = { enabled: patch.market_providers[id].enabled };   // 补丁按源合并（§3）
+      /* 同意记录（ADR D27）：某个源 enabled:false→true 落盘的同一次写事务内，把 consent 记录写成
+       * 该源当前登记状态（登记镜像）；关到 false 不删记录（保留历史），重新开启覆盖刷新。 */
+      let consents = out.market_provider_consents;
+      if (typeof consents === "string") { try { consents = JSON.parse(consents); } catch (e) { consents = null; } }
+      consents = consents && typeof consents === "object" && !Array.isArray(consents) ? { ...consents } : {};
+      const prior = zuMarketNormalizeConfig(loaded.raw).market_providers;   // 文件现值的逐源启用（锁内读）
+      for (const id of Object.keys(patch.market_providers)) {
+        const enabled = patch.market_providers[id].enabled;
+        const wasEnabled = !!(prior[id] && prior[id].enabled === true);
+        prov[id] = { enabled };   // 补丁按源合并（§3）
+        if (!wasEnabled && enabled === true) {
+          consents[id] = { admission: MARKET_PROVIDER_ADMISSION_MIRROR[id] || "BLOCKED", at: Date.now() };
+        }
+      }
       out.market_providers = prov;
+      out.market_provider_consents = consents;
     }
     out.version = 1;
     zuMarketWriteAtomic(dir, out);
