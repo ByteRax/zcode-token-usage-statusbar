@@ -1,6 +1,7 @@
 'use strict';
 /**
  * 状态条设置中心 V2（settings-center-v2.md（git 历史），v566）整源 IIFE 行为回归。
+>>>>>>> origin/main
  * 走完整生产 overlay.js VM 路径（夹具纪律见 docs/rules/tests.md §2：
  * Element 暴露、performance.now 冻结为 0、回链不可枚举防差分炸弹），验证：
  * - I05：齿轮打开→单例遮罩就位、aria-modal=true；hideBar 临时隐藏不关设置；default/pill/compact 切档不关设置

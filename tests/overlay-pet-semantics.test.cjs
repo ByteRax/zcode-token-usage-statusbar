@@ -207,13 +207,13 @@ const memePositives = [
   ['ojisan', '大叔笑了', '大叔笑了'],
   ['deploy', '部署成功啦', '部署成功啦'],
   ['deploy', '部署成功啦，起飞！', '部署成功啦'],
+  ['deploy', '起飞！', '起飞！'],
   ['deploy', '上线啦', '上线啦'],
   ['meeting', '开会摸鱼中', '开会摸鱼'],
   ['meeting', '会议梗预定', '会议梗'],
   ['meeting', 'meeting meme time', 'meeting meme'],
   ['review', '审查一下.jpg', '审查一下.jpg'],
   ['review', '放大镜审查', '放大镜审查'],
-  ['review', '放大镜', '放大镜'],
   ['review', 'review meme here', 'review meme']
 ];
 for (const [meme, text, alias] of memePositives) {
@@ -251,9 +251,21 @@ test('matchMeme: strict three never fire on bare english words', () => {
   assert.equal(matchMeme('schedule the meeting tomorrow'), null);
   assert.equal(matchMeme('start the code review please'), null);
 });
+test('matchMeme: bare colloquial nouns removed from deploy/review (daily speech negatives)', () => {
+  // 裸「起飞」「放大镜」已从别名表移除：日常语（航空/实物）不得触发梗；显式形仍在
+  const byId = {};
+  for (const m of MEMES) byId[m.id] = m;
+  assert.ok(!byId.deploy.aliases.includes('起飞'), '裸「起飞」不得回潮（保留「起飞！」）');
+  assert.ok(!byId.review.aliases.includes('放大镜'), '裸「放大镜」不得回潮（保留「放大镜审查」）');
+  assert.equal(matchMeme('飞机马上起飞了'), null);
+  assert.equal(matchMeme('帮我找个放大镜看小字'), null);
+  assert.equal(matchMeme('飞机马上起飞了！快看'), null, '带感叹号的航空语仍不触发（「起飞！」要求紧邻）');
+  assert.equal(matchMeme('起飞！').memeId, 'deploy', '显式口语形「起飞！」保留');
+  assert.equal(matchMeme('放大镜审查').memeId, 'review', '显式口语形「放大镜审查」保留');
+});
 test('matchMeme: explicit:true bypasses negation and quote filters (not code stripping)', () => {
   assert.deepEqual(snap(matchMeme('我才不心动呢', { explicit: true })), { memeId: 'kyun', matched: '心动', pos: 3 });
-  assert.equal(matchMeme('她说「放大镜」', { explicit: true }).memeId, 'review');
+  assert.equal(matchMeme('她说「放大镜审查」', { explicit: true }).memeId, 'review');
   assert.equal(matchMeme('```\n狗头\n```', { explicit: true }), null, '代码内提及任何模式都不算');
 });
 test('matchMeme: enabled:false disables matching', () => {

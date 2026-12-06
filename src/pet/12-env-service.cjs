@@ -63,7 +63,7 @@ const PC4_WEATHER_REQ_KEYS = {
   "weather-search": ["action", "requestId", "consent", "query"],
   "weather-select": ["action", "requestId", "consent", "placeId"],
   "weather-refresh": ["action", "requestId", "consent", "mode", "auto", "visible"],
-  "weather-cancel": ["action", "requestId"],
+  "weather-cancel": ["action", "requestId", "consent"],
 };
 const PC4_WEATHER_ACTIONS = ["weather-get", "weather-search", "weather-select", "weather-refresh", "weather-cancel"];
 
@@ -720,7 +720,10 @@ function pc4CreateWeatherService(deps) {
     return serveOrFetch(reqId);
   }
 
-  function actionCancel(reqId) {
+  function actionCancel(reqId, req) {
+    /* R2-04：weather-cancel 同接撤权链——req.consent 显式 false 与四读动作一样走 syncAuth
+     * （revoke 清数据并复位授权位），不只在途中止；consent 缺席/true 不动授权态。 */
+    syncAuth(req);
     let n = 0;
     inflight.forEach(function () { n++; });
     abortAll();
@@ -746,7 +749,7 @@ function pc4CreateWeatherService(deps) {
       if (action === "weather-search") return actionSearch(reqId, r);
       if (action === "weather-select") return actionSelect(reqId, r);
       if (action === "weather-refresh") return actionRefresh(reqId, r);
-      return actionCancel(reqId);
+      return actionCancel(reqId, r);
     }).catch(function (e) {
       /* 兜底：同步抛出的 petErr（如全局任务上限 busy）按归类落码，不让异常冒泡成 unhandled。 */
       const cls = pc4WeatherClassify(e);

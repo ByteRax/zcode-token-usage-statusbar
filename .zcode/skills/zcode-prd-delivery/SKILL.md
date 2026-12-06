@@ -123,7 +123,7 @@ description: "面向 zcode-token-usage-statusbar，将功能需求或健康巡�
    - 同步前确认工作树无并行会话半成品改动。
    - 保持 Python 3.8+ / Node / Electron 兼容目标并说明实际验证版本；开发机较新解释器通过不等于已验证所有平台或 Python 最低版本。
 4. **检查版本台账、文档与宣传图**：
-   - 按 `docs/rules/overlay-ui.md` 在 `src/overlay/06-instance-dom-and-styles.js` 维护 `overlay.js` 的 `VERSION` 代际台账：随提交递增、注释与声明同步、号段不要求连续，并行撞号按合入顺序顺延改号；未获授权不为涨号自行提交。
+   - 按 `docs/rules/overlay-ui.md` 在 `src/overlay/06-instance-dom-and-styles.js` 维护 `overlay.js` 的 `VERSION` 代际台账：随提交递增、注释与声明同步、号段不要求连续，并行撞号按合入顺序顺延改号（漏涨由 `scripts/check_overlay_version.py` 抓）；未获授权不为涨号自行提交。
    - 配置、默认值、协议或可见行为变化时同步 `config.example.json`、三语 `README`、`docs/user-guide.md` 及插件文档；文档中不写死会漂移的用例数或清单长度。
 5. **对抗审查实现，再安全同步副本**：
    - 定向检查后、共享文件同步或部署前，按 [对抗审查方法](../zcode-health-review/references/adversarial-review.md) 对照原问题、验收清单、当前 diff 和测试审查；同步生成的新产物在部署前复核受影响差异，不能用源码审查替代产物核对。

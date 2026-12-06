@@ -57,7 +57,7 @@ def _init_mini_repo(base_dir):
     # 写入规则依赖的最小骨架文件，保证规则展开非空
     files = {
         "README.md": "# readme\n",
-        "specs/sample.md": "# spec\n",
+        "docs/sample.md": "# doc\n",
         "docs/guide.md": "# guide\n",
         "docs/ui/ui-lab.html": "<html></html>\n",
         "docs/rotator-packs/extra-packs.json": "{}\n",
@@ -88,10 +88,13 @@ def _init_mini_repo(base_dir):
         "tests/test_ui_lab_build.py": "# t\n",
         "tests/test_statusbar_rate.py": "# t\n",
         "tests/test_deploy_hot.py": "# t\n",
-        # fam_skill（docs/SKILL-INSTALL.md）与 fam_ui_design_spec（specs/ui-design-system.md）的消费者桩：
+        # fam_skill（docs/SKILL-INSTALL.md）与 fam_docs_ui（docs/ui/ui-lab.html）的消费者桩：
         # 这两个文档在 denylist，规则展开在这些迷你仓库用例里必须非空
         "tests/test_skill_asset.py": "# t\n",
         "tests/test_skill_bootstrap.py": "# t\n",
+        # fam_agent_docs（AGENTS.md、docs/rules|.zcode/skills|agents 与两个静态契约检查器）的消费者桩
+        "tests/test_agent_docs.py": "# t\n",
+        "tests/test_check_conventions.py": "# t\n",
         # test_statusbar_rate.py 的 SCHEMA 下游消费者桩
         "tests/test_all_projects_usage.py": "# t\n",
         "tests/test_remote_targets.py": "# t\n",
@@ -173,13 +176,13 @@ class ImpactRulesContractTests(unittest.TestCase):
             "marketplace.json",
             "skill/zcode-statusbar-install/SKILL.md",
             "docs/SKILL-INSTALL.md",
-            "specs/ui-design-system.md",
-            "specs/session-assets.md",
-            "specs/session-assets-data.md",
-            "specs/session-assets-host-facts.md",
+            # 代理面向文本有两个静态契约检查器与各自的回归：改它不是「纯文档」
             "AGENTS.md",
             "docs/rules/tests.md",
+            ".zcode/skills/zcode-health-review/SKILL.md",
             ".zcode/agents/review-runner.md",
+
+
         )
         for path in must_not_be_docs_only:
             self.assertFalse(
@@ -187,16 +190,18 @@ class ImpactRulesContractTests(unittest.TestCase):
                 f"{path} 存在测试消费者，绝不能进入 docs_only 白名单",
             )
         must_be_docs_only = (
-            "specs/dev-loop-speed.md",
+            "docs/sample.md",
             "docs/user-guide.md",
             "tests/README.md",
+
+
         )
         for path in must_be_docs_only:
             self.assertTrue(check_impact._is_docs_only_path(path, rules), f"{path} 应属于纯文档白名单")
 
     def test_match_glob_handles_double_star_and_brackets(self):
-        self.assertTrue(check_impact.match_glob("specs/a/b/c.md", "specs/**/*.md"))
-        self.assertTrue(check_impact.match_glob("specs/top.md", "specs/**/*.md"))
+        self.assertTrue(check_impact.match_glob("docs/a/b/c.md", "docs/**/*.md"))
+        self.assertTrue(check_impact.match_glob("docs/top.md", "docs/**/*.md"))
         self.assertFalse(check_impact.match_glob("docs/ui/a.md", "docs/*.md"))
         self.assertTrue(check_impact.match_glob("docs/guide.md", "docs/*.md"))
         self.assertTrue(check_impact.match_glob("src/pet/00-a.cjs", "src/pet/**"))
@@ -262,7 +267,7 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         (self.repo / "scripts/deploy_hot.py").write_text("# staged\n", encoding="utf-8")
         _git(self.repo, "add", "scripts/deploy_hot.py")
         (self.repo / "README.md").write_text("# unstaged\n", encoding="utf-8")
-        (self.repo / "specs/new-note.md").write_text("# untracked spec\n", encoding="utf-8")
+        (self.repo / "docs/new-note.md").write_text("# untracked doc\n", encoding="utf-8")
         plan = check_impact.plan_impact(self.repo)
         self.assertEqual(plan["decision"], "CHANGED")
         self.assertIn("tests/test_deploy_hot.py", plan["selected_python_files"])
@@ -270,7 +275,7 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertIn("tests/overlay-settings.test.cjs", plan["selected_node_files"])
 
     def test_docs_only_change_returns_docs_only_not_full(self):
-        (self.repo / "specs/sample.md").write_text("# updated\n", encoding="utf-8")
+        (self.repo / "docs/sample.md").write_text("# updated\n", encoding="utf-8")
         plan = check_impact.plan_impact(self.repo)
         self.assertEqual(plan["decision"], "DOCS_ONLY")
         self.assertEqual(plan["selected_node_files"], [])
@@ -334,17 +339,48 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertIn("fam_skill", plan["matched_rules"])
         self.assertIn("tests/test_skill_asset.py", plan["selected_python_files"])
 
-    def test_ui_design_spec_change_selects_its_contract_tests(self):
-        # specs/ui-design-system.md 的 §9/§11 登记表被多个契约测试源码级断言：改坏登记同样不是纯文档改动
-        (self.repo / "specs/ui-design-system.md").write_text("# broken registry\n", encoding="utf-8")
+    def test_agent_facing_text_change_selects_the_doc_contract_tests(self):
+        # AGENTS.md、分层规则、技能与子代理定义受 check_agent_docs.py（预检）和两份回归守护：
+        # 写进死路径、把文本写长、新增易变事实都要被 --changed 抓到，不能判成 DOCS_ONLY 假通过
+        for rel in ("AGENTS.md", "docs/rules/quality.md", ".zcode/skills/skill-x/SKILL.md", ".zcode/agents/helper.md"):
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_text("# edited\n", encoding="utf-8")
         plan = check_impact.plan_impact(self.repo)
         self.assertEqual(plan["decision"], "CHANGED")
-        self.assertIn("fam_ui_design_spec", plan["matched_rules"])
-        for name in ("tests/overlay-pet-library-ui.test.cjs", "tests/overlay-usage-detail-dialog.test.cjs"):
-            self.assertIn(name, plan["selected_node_files"])
-        for name in ("tests/test_ui_consistency.py", "tests/test_ui_lab_build.py"):
+        self.assertIn("fam_agent_docs", plan["matched_rules"])
+        for name in ("tests/test_agent_docs.py", "tests/test_check_conventions.py"):
             self.assertIn(name, plan["selected_python_files"])
-        self.assertIn("check_ui_consistency", plan["required_quick_ids"])
+        for name in ("agent_docs", "check_conventions"):
+            self.assertIn(name, plan["required_quick_ids"])
+        # 改基线等于改棘轮本身：与其它检查器配置一样走高风险路径的全量回退
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        (self.repo / "scripts" / "agent_docs_baseline.json").write_text("{}\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn("high_risk_path:scripts/agent_docs_baseline.json", plan["fallback_reason"])
+
+    def test_shard_change_selects_the_version_check_and_the_checker_is_high_risk(self):
+        # 规则表层面：改分片带上 VERSION 顺延检查，且这个步骤确实登记在预检里。迷你仓库没有铺全 fam_overlay 的模式
+        # （模式落空按设计回退全量），所以计划的展开不在这里验，验的是登记本身与两处的一致
+        rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+        fam_overlay = next(rule for rule in rules["rules"] if rule["id"] == "fam_overlay")
+        self.assertIn("check_overlay_version", fam_overlay["required_quick"])
+        check_all = load_module("check_all_for_version_rule", ROOT / "scripts" / "check_all.py")
+        self.assertIn("check_overlay_version", [step[3] for step in check_all.consistency_commands()])
+        # 改检查器本身与其它检查器一样走高风险路径的全量回退
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        (self.repo / "scripts" / "check_overlay_version.py").write_text("# edited\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn("high_risk_path:scripts/check_overlay_version.py", plan["fallback_reason"])
+
+    def test_overlay_shard_change_selects_every_overlay_test(self):
+        # 按源码切片计数断言的用例（overlay-port-patches 等）散落在 tests/overlay-*.test.cjs 里：
+        # 改任一分片就整族全选。迷你仓库铺不满这组模式，这里锁登记本身——规则表被收窄即红
+        rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+        fam_overlay = next(rule for rule in rules["rules"] if rule["id"] == "fam_overlay")
+        self.assertIn("src/overlay/**", fam_overlay["source_globs"])
+        self.assertIn("tests/overlay-*.test.cjs", fam_overlay["node_patterns"])
 
     def test_new_untracked_python_test_also_carries_the_portability_sentinel(self):
         # 与 Node 侧同款：新增 Python 测试也要带上可移植性哨兵（test_fixture_portability 扫全部测试文件）
@@ -379,11 +415,11 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
     def test_unmerged_conflict_falls_back(self):
         # 构造真实合并冲突
         _git(self.repo, "checkout", "--quiet", "-b", "branch-a")
-        (self.repo / "specs/sample.md").write_text("from a\n", encoding="utf-8")
+        (self.repo / "docs/sample.md").write_text("from a\n", encoding="utf-8")
         _git(self.repo, "commit", "--quiet", "-am", "a")
         _git(self.repo, "checkout", "--quiet", self.base_sha)
         _git(self.repo, "checkout", "--quiet", "-b", "branch-b")
-        (self.repo / "specs/sample.md").write_text("from b\n", encoding="utf-8")
+        (self.repo / "docs/sample.md").write_text("from b\n", encoding="utf-8")
         _git(self.repo, "commit", "--quiet", "-am", "b")
         proc = subprocess.run(
             ["git", "-C", str(self.repo), "merge", "branch-a"],
@@ -399,7 +435,7 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         fp1 = check_impact.snapshot_fingerprint(self.repo)
         self.assertTrue(fp1["ok"])
         self.assertFalse(fp1["dirty"])
-        (self.repo / "specs/sample.md").write_text("# modified mid-run\n", encoding="utf-8")
+        (self.repo / "docs/sample.md").write_text("# modified mid-run\n", encoding="utf-8")
         fp2 = check_impact.snapshot_fingerprint(self.repo)
         self.assertTrue(fp2["ok"])
         self.assertTrue(fp2["dirty"])

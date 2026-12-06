@@ -30,7 +30,8 @@
 
 插件专有入口位于包内：`overlay_install.py` 管理浮层安装；`token_rate.py` 查询逐问速率；`hooks/session-start.py` 处理会话启动；`hooks/prompt-submit.py` 记录提问并注入上一轮速率背景行。
 
-历史规格目录 `specs/` 已整体删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码与测试注释里指向历史规格的提法已改写为「`xxx.md（git 历史）`」标记（指向的文件不对应工作树里的任何路径）；事件记录类文档（docs/performance/ 等）保留原始提法；现行行为契约以源码、测试与 `scripts/check_*.py` 为准，规则层的判断类残句在 [docs/rules/](rules/)。
+`specs/` 里栈基（#712 系列分叉点）之后仍活跃维护的规格保留（市场、PC4、会话资源、统计中心等 35 份），其余历史规格已删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码注释、测试说明与文档里残留的 `specs/…` 提法如指向已删文件，不对应工作树里的任何路径；现行行为契约以源码与测试为准，规则层在 [docs/rules/](rules/)。
+
 
 ## 为什么插件仍需要客户端注入
 

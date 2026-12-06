@@ -772,7 +772,8 @@ test('八处登记点：.zu-pet-lib-dlg 进 ZU_UI_ROOTS/自清/no-drag/isOwnOver
   assert.ok(s10.includes('.zu-pet-lib-dlg') && /OWN_LAYER_SEL = "[^"]*zu-pet-lib-dlg/.test(s10), '#6/#7 isOwnOverlay + OWN_LAYER_SEL');
   const perf = rd('src/overlay/05-perf-observe.js');
   assert.ok(perf.includes('.zu-pet-lib-dlg'), '#8 性能观测自有 UI');
-  /* Pet 3.0：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 是新的 body 级根，
+  /* Pet 3.0（specs/smart-pet-center-ui.md）：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 是新的 body 级根，
+
    * 与 .zu-pet-lib-dlg 八处同权登记（子菜单 flyout .zu-pet3-sub 挂菜单根内，自清选择器一并兜底）。 */
   assert.ok(uiA.includes('".zu-pet3-menu"') && uiA.includes('".zu-pet3-dlg"'), 'pet3 #1 ZU_UI_ROOTS');
   assert.ok(bootSrc.includes('.zu-pet3-menu') && bootSrc.includes('.zu-pet3-sub') && bootSrc.includes('.zu-pet3-dlg'), 'pet3 #2 启动自清');

@@ -588,7 +588,9 @@ function pc4CreateChatService(deps) {
     return Promise.resolve(okResult({ models: models }));
   }
 
-  /* I-P2a：每 action 键集白名单（fail-closed；action/requestId 是传输层字段，由协调器/分发器把关）。 */
+  /* I-P2a：每 action 键集白名单（fail-closed）。action/requestId/protocol 是传输键，生产链泵
+   * 会烙进 req 整包转发（R7 probe7 实证），handle() 入口统一剥除（见下），键表只收载荷键，
+   * 未知载荷键仍 invalid。 */
   const PC4_CHAT_REQ_KEYS = {
     "chat-history": ["petKey"],
     "chat-send": ["petKey", "text", "mode", "model", "outputLimit", "historyRounds", "dailyLimit", "persona", "personaPreset", "lang"],
@@ -597,7 +599,13 @@ function pc4CreateChatService(deps) {
     "chat-models": [],
   };
   function handle(action, req, wc) {
-    const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    /* I-P2a：入口先浅拷贝剥传输键（action/requestId/protocol）再走键表——原 req 不动，
+     * 回执路由归调用方闭包（协调器 delegateSvc 持原始 req，本服务从不回显 requestId）。 */
+    const raw = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const r = Object.assign({}, raw);
+    delete r.action;
+    delete r.requestId;
+    delete r.protocol;
     const allowed = Object.prototype.hasOwnProperty.call(PC4_CHAT_REQ_KEYS, action) ? PC4_CHAT_REQ_KEYS[action] : null;
     if (!allowed) return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
     const keys = Object.keys(r);

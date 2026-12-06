@@ -753,9 +753,8 @@ class MagicDimensionsAndDataUrlHeaderTests(unittest.TestCase):
         png = FIXTURE.tiny_png(8, 6)
         self.assertEqual(AQ.image_dimensions(png), (8, 6))
         self.assertIsNone(AQ.image_dimensions(png[:20]))          # 截断的 IHDR
-        corrupted = bytearray(png)
-        corrupted[12:16] = b"XXXX"                                 # 首块不是 IHDR
-        self.assertIsNone(AQ.image_dimensions(bytes(corrupted)))
+        corrupted = png[:12] + b"XXXX" + png[16:]                  # 首块不是 IHDR（不手写 asar 头部切片，CV-76）
+        self.assertIsNone(AQ.image_dimensions(corrupted))
 
     def test_jpeg_dimensions_sof_variants(self):
         """SOF0（夹具的最小合法 JPEG）、SOF2 渐进式、DHT 段先行都不误读；无 SOF / 截断返回 None。"""

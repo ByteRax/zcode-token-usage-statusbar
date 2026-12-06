@@ -1443,7 +1443,8 @@ ZERO_PATCH_CONTEXT = (
     + ZERO_PATCH_NOTICE + "\n告知之后继续回答用户当前问题。")
 NATIVE_TITLES = (("extension", "上下文扩展"), ("mcp", "MCP"), ("commands", "命令"))
 # 视图页面由 extension-main.cjs 的 ctx.views.register 登记为 entry（manifest 的 contributes.views 只有 id）
-NATIVE_VIEW_ENTRIES = ("extension-view-insights.js", "extension-view-context.js", "extension-view-market.js")
+NATIVE_VIEW_ENTRIES = ("extension-view-insights.js", "extension-view-context.js", "extension-view-market.js",
+                         "extension-view-assets.js")
 NATIVE_COMMANDS = ("usage.md", "context.md", "zusage-doctor.md")
 NATIVE_MCP_SCRIPT = "usage_mcp.py"
 NATIVE_MCP_TOOL = "token_usage"

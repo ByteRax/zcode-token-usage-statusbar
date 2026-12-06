@@ -350,6 +350,17 @@ test("client: 401 freezes; credential refresh (ciphertext change) unfreezes; sta
   assert.equal(client.view().stale, true);
 });
 
+test("hostCredDecrypt: zcodejwttoken / oauth:active_provider 不是额度端点认的业务 token，绝不作回退源（实测 401）", () => {
+  let decrypted = [];
+  const dec = (enc) => { decrypted.push(enc); return "PLAIN." + enc; };
+  for (const fam of ["bigmodel", "zai"]) {
+    const raw = { zcodejwttoken: "enc:v1:session.jwt", "oauth:active_provider": fam };
+    assert.equal(Q.hostCredDecrypt(raw, fam, "oauth:" + fam + ":access_token", ENV, dec), null, fam + "：只剩会话 JWT 与 active_provider 时按未配置处理");
+  }
+  assert.deepEqual(decrypted, [], "会话 JWT 与 active_provider 不被解密，更不会被当成 Bearer 外发");
+  assert.equal(Q.hostCredDecrypt({ "oauth:zai_cn:access_token": "Z" }, "zai", "oauth:zai:access_token", ENV, dec).token, "PLAIN.Z", "对照组：回退白名单里的新式键照常解出");
+});
+
 test("client: 宿主 3.18+ 新式登录态键回退（issue #391）——旧键缺席改读 linked_bigmodel/zai_cn，旧键在场行为不变", async () => {
   const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
   /* ① 旧平铺键缺席：回退 oauth:linked_bigmodel 信封（解 JSON 取 accessToken），裸头命中 */

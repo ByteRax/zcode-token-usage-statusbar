@@ -164,9 +164,10 @@ test("Zero-Patch: activate() succeeds with no runtime directory at all; views, t
     // 首次使用：主导航亮未读蓝点（已读标记落在 ctx.extension.dataPath，不在运行目录）
     assert.deepEqual(state.slotUpdates.filter((u) => u.itemId === "insights"),
       [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }]);
-    // 行情模块缺省关闭：侧栏入口与输入框芯片两条目都隐藏（visible:false），不设 text
+    // 行情模块缺省关闭：侧栏入口与输入框芯片两条目都隐藏（visible:false），不设 text；
+    // 会话资源中心缺省关闭：启动器条目同样隐藏（它不注册视图、不查宿主能力、不写文件）
     assert.deepEqual(state.slotUpdates.filter((u) => u.itemId !== "insights").map((u) => [u.itemId, u.patch, u.scope]),
-      [["market", { visible: false }, "app"], ["market-chip", { visible: false }, "app"]]);
+      [["market", { visible: false }, "app"], ["market-chip", { visible: false }, "app"], ["session-assets", { visible: false }, "app"]]);
     // 运行目录不存在时允许为监听而创建目录，不得因此写入其它文件
     assert.equal(fs.statSync(RUNTIME).isDirectory(), true, "为监听建了运行目录");
     assert.deepEqual(fs.readdirSync(RUNTIME), [], "运行目录里只有目录本身：没有 config.json / ext-open-request.json / inject-main.cjs");

@@ -516,7 +516,9 @@ test("自动刷新：只在 城市已选+consent+auto+可见 时武装唯一 dea
   /* 到期触发：恰好一次合格刷新 */
   h.advance(2000);
   assert.equal(h.timers.fire(), true);
-  assert.equal(await pollFlip(() => wxCalls >= 2, 1000), true, "到点一次刷新");
+  for (let t = 0; t < 50 && wxCalls < 2; t++) { await sleep(5); }
+  assert.equal(wxCalls, 2, "到点一次刷新");
+
   assert.equal(h.timers.scheduled.length, 1, "无补发风暴：仍只有一个定时器");
   /* 全窗隐藏：立即取消 */
   const off = await handle(h.svc, "weather-refresh", { consent: true, mode: "auto", auto: true, visible: false });
@@ -656,4 +658,36 @@ test("weather-cancel：中止在途回 cancelled；dispose 清定时器/缓存/�
   assert.equal(h2.svc.epoch(), 0, "状态归零");
   const g = await handle(h2.svc, "weather-get", { consent: true });
   assert.equal(g.snapshot, null, "dispose 后无快照");
+});
+
+test("weather-cancel 撤权链（R2-04）：{consent:false} 受理且授权态清零（bump epoch/停自动/清城市）；consent 缺席或 true 不撤权", async () => {
+  const h = makeSvc({ https: geoAndWx(function () { return beijingGeo(); }, function () { return bytesOf(forecastJson()); }) });
+  const { select } = await searchAndSelect(h);
+  assert.equal(select.ok, true, JSON.stringify(select));
+  await handle(h.svc, "weather-refresh", { consent: true, mode: "auto", auto: true, visible: true });
+  assert.equal(h.timers.scheduled.length, 1, "自动刷新武装中（前置成立）");
+  const ep = h.svc.epoch();
+  /* 探针 [W1] 场景：生产泵烙键形状（action/requestId 在 req 整包）+ consent:false 打 weather-cancel。 */
+  const c = await handle(h.svc, "weather-cancel", { action: "weather-cancel", consent: false });
+  assert.deepEqual([c.ok, c.placeEpoch], [true, ep + 1], "受理且回执带撤权后的代际");
+  assert.equal(h.svc.epoch(), ep + 1, "授权态清零：revoke bump epoch");
+  assert.equal(h.svc.selected(), null, "已选城市随撤权清空");
+  assert.equal(h.timers.scheduled.length, 0, "自动刷新已停");
+  h.state.urls.length = 0;
+  const s = await handle(h.svc, "weather-search", { query: "北京" });
+  assert.deepEqual([s.ok, s.error], [false, "consent_required"], "撤权后缺省请求仍零网络");
+  assert.equal(h.state.urls.length, 0, "零网络");
+  /* consent 缺席：只中止在途，授权态与城市不动。 */
+  const h2 = makeSvc({ https: geoAndWx(function () { return beijingGeo(); }, function () { return bytesOf(forecastJson()); }) });
+  await searchAndSelect(h2);
+  const ep2 = h2.svc.epoch();
+  const c2 = await handle(h2.svc, "weather-cancel", {});
+  assert.deepEqual([c2.ok, c2.cancelled], [true, false]);
+  assert.equal(h2.svc.epoch(), ep2, "consent 缺席不撤权");
+  assert.ok(h2.svc.selected(), "已选城市保持");
+  /* consent:true 同样不撤权。 */
+  const c3 = await handle(h2.svc, "weather-cancel", { consent: true });
+  assert.equal(c3.ok, true);
+  assert.equal(h2.svc.epoch(), ep2, "consent:true 不触发撤权");
+  assert.ok(h2.svc.selected());
 });

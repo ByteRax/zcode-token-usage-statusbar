@@ -591,6 +591,9 @@
   var zuMascotEnvFx = null;            // A06 env-scene 实例（pc4CreateEnvFx → {mount,update,dispose}，单窗口单层）
   var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
   var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
+  var zuMascotEnvFxWx = null;          // F-P1-1：最近一次 weather-get 快照（env-fx 的 view 喂入源；D4 snapshot 形状）
+  var zuMascotEnvFxWxCity = null;      // 快照对应城市（换城/撤权即弃，防旧城天气入画）
+  var zuMascotEnvFxWxAttemptAt = 0;    // 上次 weather-get 发起时刻（到期前 60s 内或失败后 60s 节流）
   var zuMascotFact = { };              // petKey → { el, until }（事实气泡；每 petKey 至多一颗，拍内到期摘除）
   var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
 
@@ -3550,6 +3553,44 @@
     zuMascotEnvFxHost = null;
   }
 
+  /* F-P1-1：env-fx 的 view/scope 喂入源。scope=V2 配置 effectScope（pc4View 的 environment 段；
+   * 视图只有配置不含快照——快照只存在于主进程 weatherCache 与 weather-get/refresh 回执里，
+   * 渲染端无推送通道），view=这里低频 weather-get 维护的快照缓存：
+   * 仅 scope∈{local,window} 且 consent===true 且有城市时发起（D4「consent!==true 全程零网络」；
+   * scope=off 不发不喂）；weather-get 命中主进程新鲜缓存时零网络，否则按快照到期前 60s、失败后
+   * 60s 节流重试——开 effectScope 即同意为特效维持一份到期前刷新的授权读。换城/撤权即弃缓存；
+   * 过期快照如实喂 null，资格判定（weatherEligible）归 env-fx。 */
+  function zuMascotEnvFxFeed() {
+    var envWx = null;
+    try {
+      var envV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
+      envWx = envV && envV.environment && envV.environment.weather ? envV.environment.weather : null;
+    } catch (eWv) { envWx = null; }
+    var scope = envWx && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
+    var feedable = !!(scope !== "off" && envWx && envWx.consent === true && envWx.city);
+    var n = Date.now();
+    if (!feedable || envWx.city !== zuMascotEnvFxWxCity) {
+      zuMascotEnvFxWx = null;            // 撤权/清城/换城：缓存即弃（重新可喂时按节流窗重取）
+      zuMascotEnvFxWxCity = null;
+    }
+    if (feedable && typeof zuPetClient !== "undefined" && zuPetClient &&
+        typeof zuPetClient.pc4WeatherGet === "function" &&
+        (!zuMascotEnvFxWx || n >= (zuMascotEnvFxWx.expiresAt || 0) - 60000) &&
+        n - zuMascotEnvFxWxAttemptAt >= 60000) {
+      zuMascotEnvFxWxAttemptAt = n;
+      try {
+        zuPetClient.pc4WeatherGet({ consent: true, city: envWx.city }, function (r) {
+          var s = r && r.ok === true && r.snapshot && typeof r.snapshot === "object" ? r.snapshot : null;
+          if (s) { zuMascotEnvFxWx = s; zuMascotEnvFxWxCity = envWx.city; }   // 失败保留旧值到自然过期，60s 后由下一拍重试
+        });
+      } catch (eWg) { }
+    }
+    var fresh = !!(zuMascotEnvFxWx && typeof zuMascotEnvFxWx === "object" &&
+      typeof zuMascotEnvFxWx.expiresAt === "number" && n < zuMascotEnvFxWx.expiresAt &&
+      zuMascotEnvFxWx.stale !== true);
+    return { view: feedable && fresh ? zuMascotEnvFxWx : null, scope: scope };
+  }
+
   function zuMascotEnvFxSync(rec, reduced, hiddenStage) {
     if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return;
@@ -3563,8 +3604,11 @@
       if (!mres || mres.ok === false) { zuMascotEnvFxDispose(); zuMascotEnvFxRetryAt = Date.now() + 1000; return; }
       zuMascotEnvFxHost = rec.stage;
     }
+    var feed = zuMascotEnvFxFeed();   // F-P1-1：view/scope 与既有四维一起喂入（资格判定归 env-fx）
     try {
       zuMascotEnvFx.update({
+        view: feed.view,
+        scope: feed.scope,
         dayNight: zuMascotHabitatEnabled() && !!(rec.actors && rec.actors.length > 0),
         busy: !!(rec.taskPose && rec.taskPose !== "success" && rec.taskPose !== "error"),
         reduceMotion: !!reduced,

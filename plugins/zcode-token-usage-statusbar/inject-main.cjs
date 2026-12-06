@@ -1352,6 +1352,7 @@ function hotTickBody() {
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
   syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
+  if (cfg && typeof assetsFrameRefresh === "function") assetsFrameRefresh(cfg);   // 会话资源中心能力帧刷新点（specs/session-assets-invoke.md §2.3）：早于下面的热更门控，不受其暂停
   /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
    * 显式 false 仍是每次 tick 现读、即时禁用。 */
   if (cfg.hot_reload === false || mainPaused(cfg)) return;
@@ -1447,7 +1448,17 @@ function pushPluginState(wc, state) {
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
     usageDetail: true,   // 统计详情中心能力标记：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
     usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
-    /* v554 宠物素材库能力标记：仅 pet-library.cjs 已加载为 true；渲染端只认
+    /* 会话资源中心能力帧（specs/session-assets-invoke.md §2.3）：enabled=主进程读到的开关（严格 true）、
+     * bridge 恒 true——字段存在本身说明主桥版本含 assets-open；extension=ext-status.json 的 sessionAssets
+     * 且文件新鲜。渲染端三者全真才注入菜单入口；旧 loader 缺整个字段，含义不变（不注入入口）。
+     * typeof 守卫：切片测试只取本函数求值，沙箱里没有模块级 assetsExtensionCaps。 */
+    sessionAssets: {
+      enabled: typeof readCfgCached === "function" ? readCfgCached().session_assets_enabled === true : false,
+      bridge: true,
+      extension: typeof assetsExtensionCaps === "function" ? assetsExtensionCaps() : false,
+    },
+    /* v554 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
+
      * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
     /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
     petLibrary: typeof petLibrary !== "undefined" && !!petLibrary,
@@ -5131,7 +5142,282 @@ async function quotaDetailLocal(req, wc) {
     finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
   });
 }
-/* ---------- 统计详情中心：usage-detail-<view> 的唯一冷接线 ----------
+/* ---------- 会话资源中心 P2：assets-open 动作（specs/session-assets-invoke.md §4，冷文件接线） ----------
+ * 主进程只做受理：scope 形状校验（不解释含义，归属权威只在扩展进程）、受信主窗口计数（SA-09 两道，
+ * 多于 1 个 fail-closed）、同窗在途归并、容量清理、原子落盘、有界等待应答并回执。文件名与内容形状是
+ * 渲染端 / 主桥 / 扩展进程三方契约，逐字照规格（assets-req-<seq 12 位>-<requestId 32 位十六进制>.json，
+ * 应答 assets-ack-<requestId>.json）。P2 不写票据、不建票据目录监听；日志只记 requestId 与状态码，
+ * 不记 scope 字段（workspaceKey 在本机就是工作目录路径）与窗口标题。 */
+const ASSETS_REQ_TTL_MS = 15000;           // 请求有效期（分册 §1）
+const ASSETS_ACK_TTL_MS = 60000;           // 应答有效期；未读走的由本进程处理 assets-open 时顺带清理
+const ASSETS_REQ_MAX = 32;                 // 运行目录里请求文件容量
+const ASSETS_ACK_WAIT_MS = 5000;           // 有界等待应答上限
+const ASSETS_ACK_POLL_MS = 50;             // 应答短轮询节拍
+const ASSETS_SCOPE_MAX_BYTES = 2048;       // scope 序列化上限（2 KiB）
+const ASSETS_EXT_STATUS_FRESH_MS = 60000;  // ext-status.json 新鲜度（quotaDetailLocateCaps 同款）
+const ASSETS_SESSION_ID_RE = /^(?:sess|session)_[A-Za-z0-9._-]{1,120}$/;
+const ASSETS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ASSETS_REQ_FILE_RE = /^assets-req-(\d{12})-([0-9a-f]{32})\.json$/;
+/* 四族瞬态文件（分册 §1；票据 / 结果 P4 才写，形状一并登记供启动清理） */
+const ASSETS_STARTUP_FILE_RES = [/^assets-req-(\d{12})-([0-9a-f]{32})\.json$/, /^assets-ack-([0-9a-f]{32})\.json$/,
+  /^assets-ticket-([0-9a-f]{32})\.json$/, /^assets-result-([0-9a-f]{32})\.json$/];
+/* 总纲 §8 错误码全集：failed 应答的 error 必须在集合内，否则按没有应答处理 */
+const ASSETS_ERROR_CODES = ["scope_unbound", "scope_mismatch", "stale_generation", "denied", "remote_unsupported",
+  "schema_unsupported", "artifact_missing", "local_missing", "changed", "unsupported_mime", "too_large", "busy",
+  "timeout", "cancelled", "unavailable", "navigation_unsupported", "ambiguous_instance", "binding_unverified",
+  "multi_window", "expired", "invalid_input"];
+const ASSETS_SCOPE_KEYS = ["kind", "host", "hostId", "projectId", "sessionId", "workspaceKey"];
+const ASSETS_CTRL_RE = /[\u0000-\u001f\u007f\ud800-\udfff]/;   // 控制字符与代理项（分册 §4.2）
+const ASSETS_BOOT_AT = Date.now();     // 模块级启动时刻：上一代四族文件一律视为过期
+let assetsSeqCounter = 0;              // 主进程内存单调序号（从 1 起，生命周期内不回绕）
+const assetsInflightByWindow = new Map();   // wc.id → 在途登记 { requestId, cancelled }（同窗归并）
+/* 启动清理（分册 §4.5）：删除上一代留下的请求 / 应答 / 票据 / 结果四族文件——都早于本次启动、一律视为过期。
+ * 不匹配四族正则的文件（含其它功能的瞬态文件）一律不碰；读目录失败静默（fail-safe，零足迹启动）。 */
+(function assetsStartupSweep() {
+  try {
+    for (const name of fs.readdirSync(HERE)) {
+      if (!ASSETS_STARTUP_FILE_RES.some((re) => re.test(name))) continue;
+      try { fs.unlinkSync(path.join(HERE, name)); } catch (e) { }
+    }
+  } catch (e) { }
+})();
+function assetsScopeValid(scope) {
+  if (!scope || typeof scope !== "object" || Array.isArray(scope)) return false;
+  for (const key of Object.keys(scope)) {
+    if (ASSETS_SCOPE_KEYS.indexOf(key) < 0) return false;
+    if (typeof scope[key] !== "string" || ASSETS_CTRL_RE.test(scope[key])) return false;
+  }
+  if ((scope.kind !== "project" && scope.kind !== "session") || scope.host !== "zcode" || scope.hostId !== "local") return false;
+  if (scope.kind === "project") {
+    if (typeof scope.projectId !== "string" || scope.projectId.length < 1 || scope.projectId.length > 200) return false;
+    if (scope.sessionId !== undefined || scope.workspaceKey !== undefined) return false;
+  } else {
+    if (typeof scope.sessionId !== "string" || !ASSETS_SESSION_ID_RE.test(scope.sessionId)) return false;
+    if (typeof scope.workspaceKey !== "string" || scope.workspaceKey.length < 1 || scope.workspaceKey.length > 4096) return false;
+    if (scope.projectId !== undefined) return false;
+  }
+  try { if (Buffer.byteLength(JSON.stringify(scope), "utf8") > ASSETS_SCOPE_MAX_BYTES) return false; } catch (e) { return false; }   // 2 KiB 按 UTF-8 字节
+  return true;
+}
+function assetsRequestValid(req) {   // 请求对象除 action / requestId / scope 外不带其它键（分册 §4.2）
+  if (!req || typeof req !== "object" || Array.isArray(req)) return false;
+  for (const key of Object.keys(req)) {
+    if (key !== "action" && key !== "requestId" && key !== "scope") return false;
+  }
+  return assetsScopeValid(req.scope);
+}
+function assetsTrustedWindowCount() {   // SA-09：受信主窗口数（主窗口状态 + 未销毁 + 宿主本地页）
+  let n = 0;
+  for (const target of webContents.getAllWebContents()) {
+    if (isMainWindowState(target) && !target.isDestroyed() && isLocalHostPage(target)) n++;
+  }
+  return n;
+}
+/* 原子写一个请求族文件：同目录临时文件以 "." 开头（不匹配请求文件名正则）+ 改名（分册 §1） */
+function assetsWriteRequestFile(body) {
+  fs.mkdirSync(HERE, { recursive: true });
+  const reqPath = path.join(HERE, "assets-req-" + body.seq + "-" + body.requestId + ".json");
+  const tmpPath = path.join(HERE, ".assets-req.tmp." + process.pid + "." + Date.now() + "." + Math.random().toString(36).slice(2));
+  fs.writeFileSync(tmpPath, JSON.stringify(body), "utf8");
+  fs.renameSync(tmpPath, reqPath);
+}
+/* 处理 assets-open 时顺带清理已过期的应答与票据（60 秒，按 mtime），不新增定时器（分册 §4.5） */
+function assetsSweepStaleAcks() {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(HERE)) {
+      if (name.indexOf("assets-ack-") !== 0 && name.indexOf("assets-ticket-") !== 0) continue;
+      let mtime = 0;
+      try { mtime = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { continue; }
+      if (now - mtime > ASSETS_ACK_TTL_MS) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e2) { } }
+    }
+  } catch (e) { }
+}
+/* 容量（分册 §4.3 第 4 步）：请求文件已达上限 → 只逐出已过期（createdAt+ttlMs）或已有应答的；
+ * 仍满则调用方回 busy。返回逐出后的剩余个数。 */
+function assetsPruneRequestFiles() {
+  let names;
+  try { names = fs.readdirSync(HERE).filter((n) => ASSETS_REQ_FILE_RE.test(n)); } catch (e) { return 0; }
+  if (names.length < ASSETS_REQ_MAX) return names.length;
+  const now = Date.now();
+  const kept = [];
+  for (const name of names) {
+    let evict = false;
+    const m = ASSETS_REQ_FILE_RE.exec(name);
+    if (m) {
+      try {
+        const body = JSON.parse(fs.readFileSync(path.join(HERE, name), "utf8").replace(/^\uFEFF/, ""));
+        if (body && typeof body.createdAt === "number" && typeof body.ttlMs === "number" && body.createdAt + body.ttlMs < now) evict = true;
+      } catch (e) { }
+      if (!evict) {   // 已有应答 = 该请求已有结果，请求文件可逐出
+        try { fs.statSync(path.join(HERE, "assets-ack-" + m[2] + ".json")); evict = true; } catch (e2) { }
+      }
+    }
+    if (evict) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e3) { kept.push(name); continue; } }
+    else kept.push(name);
+  }
+  return kept.length;
+}
+/* 应答校验（分册 §4.3 末段）：v===1、requestId 逐字相等、state ∈ {bound, failed, superseded}；bound 必带
+ * UUID 形状 instanceId、failed 必带 §8 错误码。不合规按没有应答处理，不把畸形内容回给渲染端。 */
+function assetsAckNormalize(ack, requestId) {
+  if (!ack || typeof ack !== "object" || Array.isArray(ack)) return null;
+  if (ack.v !== 1 || ack.requestId !== requestId) return null;
+  if (ack.state === "bound" && typeof ack.instanceId === "string" && ASSETS_UUID_RE.test(ack.instanceId)) {
+    return { state: "bound", instanceId: ack.instanceId };
+  }
+  if (ack.state === "failed" && typeof ack.error === "string" && ASSETS_ERROR_CODES.indexOf(ack.error) >= 0) {
+    return { state: "failed", error: ack.error };
+  }
+  if (ack.state === "superseded") return { state: "superseded" };
+  return null;
+}
+/* 有界等待应答（分册 §4.3 第 6 步）：≤5 秒、50 毫秒节拍短轮询（定时器 unref、finally 清理），读到即删；
+ * 到期判定前的每拍都先做一次同步读取兜底。reg.cancelled（同窗被新请求归并）时立即结束返回 null，
+ * 回执由归并方发出。 */
+function assetsWaitForAck(requestId, reg, timeoutMs) {
+  const ackPath = path.join(HERE, "assets-ack-" + requestId + ".json");
+  const deadline = Date.now() + timeoutMs;
+  let timer = null;
+  return new Promise((resolve) => {
+    const check = () => {
+      timer = null;
+      if (reg.cancelled) return resolve(null);
+      let ack = null;
+      try { ack = assetsAckNormalize(JSON.parse(fs.readFileSync(ackPath, "utf8").replace(/^\uFEFF/, "")), requestId); } catch (e) { }
+      if (ack) {
+        try { fs.unlinkSync(ackPath); } catch (e2) { }
+        return resolve(ack);
+      }
+      if (Date.now() >= deadline) return resolve(null);
+      timer = setTimeout(check, ASSETS_ACK_POLL_MS);
+      if (timer && typeof timer.unref === "function") timer.unref();
+    };
+    timer = setTimeout(check, ASSETS_ACK_POLL_MS);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }).finally(() => {
+    if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+  });
+}
+/* 插件状态帧的 extension 位（分册 §2.3）：ext-status.json 的 sessionAssets === true 且文件新鲜
+ * （quotaDetailLocateCaps 同款判定）；文件缺失 / 过期 / 扩展进程不支持时为 false。 */
+function assetsExtensionCaps() {
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(HERE, "ext-status.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (st && typeof st === "object" && typeof st.ts === "number" && st.ts >= ASSETS_BOOT_AT - ASSETS_EXT_STATUS_FRESH_MS) {
+      return st.sessionAssets === true;
+    }
+  } catch (e) { }
+  return false;
+}
+/* 能力帧刷新点（分册 §2.3）：插件状态只在事件发生时推送，而 extension 位取自扩展进程写的 ext-status.json——
+ * 浮层先注入、扩展后激活是常态，那一帧里 extension 必然为假，此后没有事件再推，入口就永远不出现。
+ * 由热更节拍 hotTickBody 每拍调用（不新增定时器、不受 hot_reload 与窗口隐藏门控）：开关开着时每拍 stat 一次
+ * ext-status.json（mtime + size），文件变了、或开关刚打开 / 刚关闭，才向全部受信窗口补推一帧；开关关闭且
+ * 上一帧也是关时不 stat、不推（零足迹）。帧本身仍只是「是否值得显示入口」的提示，校验不因这里的推送而放宽。 */
+let assetsExtStatusStamp = null;   // 上次看到的 ext-status.json 的 "mtime:size"；缺席记 ""
+let assetsFrameOn = false;         // 上一次经本函数推帧（或登记）时的开关值
+function assetsFrameRefresh(cfg) {
+  const on = !!(cfg && cfg.session_assets_enabled === true);
+  if (!on && !assetsFrameOn) return;
+  let stamp = "";
+  try { const st = fs.statSync(path.join(HERE, "ext-status.json")); stamp = st.mtimeMs + ":" + st.size; } catch (e) { }
+  if (on === assetsFrameOn && stamp === assetsExtStatusStamp) return;
+  assetsExtStatusStamp = stamp;
+  assetsFrameOn = on;
+  broadcastPluginState();
+}
+/* 同批归并（分册 §4.3 第 3 步）：泵一批取走的请求里若有多条 assets-open，只有最后一条进入分发，
+ * 其余立即回 superseded 并置 null（各分发分支与未知动作兜底都跳过 null）。 */
+function assetsMergeBatchRequests(wc, requests) {
+  let last = -1;
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const r = requests[i];
+    if (r && r.action === "assets-open" && typeof r.requestId === "string") {
+      if (last < 0) { last = i; continue; }
+      deliverPluginRequest(wc, r.requestId, { ok: false, status: "superseded" });
+      requests[i] = null;
+    }
+  }
+}
+async function handleAssetsOpenRequest(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;
+  /* 入参校验最先（分册 §4.2）：形状不对回 bad_request 且不落盘 */
+  if (!assetsRequestValid(req)) {
+    LOG("assets-open", typeof req.requestId === "string" ? req.requestId : "?", "-> bad_request");
+    return reply({ ok: false, status: "bad_request", reason: "invalid_input" });
+  }
+  /* 开关未开 → unavailable/disabled：直接返回，不读运行目录（关闭时的足迹见分册 §2.2） */
+  if (readCfgCached().session_assets_enabled !== true) {
+    LOG("assets-open", req.requestId, "-> unavailable");
+    return reply({ ok: false, status: "unavailable", reason: "disabled" });
+  }
+  assetsSweepStaleAcks();   // 过期的应答与票据：开关开着才顺带清理（分册 §4.5），不新增定时器
+  /* 窗口计数（SA-09 第一道）多于 1 → multi_window，不落盘 */
+  if (assetsTrustedWindowCount() > 1) {
+    LOG("assets-open", req.requestId, "-> multi_window");
+    return reply({ ok: false, status: "multi_window" });
+  }
+  /* 同窗在途归并：旧的立即回 superseded 并结束等待（等待循环按 cancelled 退出，不再回执）。
+   * 回执用登记里保存的渲染端 requestId（prior.deliveryId），不是主进程生成的文件 requestId。 */
+  const prior = assetsInflightByWindow.get(wc.id);
+  if (prior) {
+    prior.cancelled = true;
+    assetsInflightByWindow.delete(wc.id);
+    deliverPluginRequest(wc, prior.deliveryId, { ok: false, status: "superseded" });
+    LOG("assets-open", prior.requestId, "-> superseded");
+  }
+  /* 容量：满 32 先逐出已过期或已有应答的，仍满回 busy（不落盘） */
+  if (assetsPruneRequestFiles() >= ASSETS_REQ_MAX) {
+    LOG("assets-open", req.requestId, "-> busy");
+    return reply({ ok: false, status: "busy" });
+  }
+  /* 落盘（分册 §4.3 第 5 步）：requestId 高熵随机、seq 主进程单调零填充 12 位、windowKey 只用于扩展侧同窗归并 */
+  const requestId = randomBytes(16).toString("hex");
+  const seq = String(++assetsSeqCounter).padStart(12, "0");
+  try {
+    assetsWriteRequestFile({ v: 1, requestId, seq, createdAt: Date.now(), ttlMs: ASSETS_REQ_TTL_MS, windowKey: String(wc.id), scope: req.scope });
+  } catch (e) {
+    LOG("assets-open", requestId, "-> unavailable");
+    return reply({ ok: false, status: "unavailable", reason: "internal" });
+  }
+  const reg = { requestId, deliveryId: req.requestId, cancelled: false };
+  assetsInflightByWindow.set(wc.id, reg);
+  let result;
+  try {
+    const ack = await assetsWaitForAck(requestId, reg, ASSETS_ACK_WAIT_MS);
+    if (reg.cancelled) return;   // 已被同窗新请求归并：superseded 回执由归并方发出
+    if (ack && ack.state === "bound" && assetsTrustedWindowCount() > 1) {
+      /* SA-09 第二道（投递前再数窗口）：多于 1 个不投递 bound，改回 multi_window，并为该窗口补写撤销请求
+       * （新 requestId 与 seq、scope:null、revokeOf=本次 requestId），让扩展进程释放这次绑定 */
+      const revokeId = randomBytes(16).toString("hex");
+      try {
+        assetsWriteRequestFile({ v: 1, requestId: revokeId, seq: String(++assetsSeqCounter).padStart(12, "0"),
+          createdAt: Date.now(), ttlMs: ASSETS_REQ_TTL_MS, windowKey: String(wc.id), scope: null, revokeOf: requestId });
+      } catch (e) { LOG("assets-open revoke write failed:", requestId); }
+      LOG("assets-open", requestId, "-> multi_window");
+      result = { ok: false, status: "multi_window" };
+    } else if (ack && ack.state === "bound") {
+      LOG("assets-open", requestId, "-> bound");
+      result = { ok: true, status: "bound", instanceId: ack.instanceId };
+    } else if (ack && ack.state === "failed") {
+      LOG("assets-open", requestId, "-> failed");
+      result = { ok: false, status: "failed", reason: ack.error };
+    } else if (ack && ack.state === "superseded") {
+      LOG("assets-open", requestId, "-> superseded");
+      result = { ok: false, status: "superseded" };
+    } else {
+      LOG("assets-open", requestId, "-> timeout");
+      result = { ok: false, status: "timeout" };
+    }
+  } finally {
+    if (assetsInflightByWindow.get(wc.id) === reg) assetsInflightByWindow.delete(wc.id);
+  }
+  return deliverPluginRequest(wc, req.requestId, result);
+}
+/* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
+
  * 与 quota-detail-local 同构：单 JSON 位置参数（无 shell）、上限 4KB（按 UTF-8 字节）、每窗并发 USAGE_DETAIL_MAX=2
  * （超限终止最早一条并回 busy，__zuUdSuperseded 防二次回包）、20s kill timer + unref、stdout 上限 4MB、
  * stderr 只排空、信封必须 v===1 且 ok 为布尔否则 bad_output。
@@ -6299,6 +6585,9 @@ async function pollPluginRequests() {
         new Promise((resolve) => { reqTimer = setTimeout(() => resolve([]), 1000); }),
       ]).finally(() => { if (typeof clearTimeout === "function") clearTimeout(reqTimer); });
       if (!Array.isArray(requests)) continue;
+      /* 会话资源中心同批归并（specs/session-assets-invoke.md §4.3 第 3 步）：一批取走的请求里若有多条
+       * assets-open，只有最后一条进入下方分发，其余就地回 superseded。typeof 守卫：切片测试只装载本函数体。 */
+      if (typeof assetsMergeBatchRequests === "function") assetsMergeBatchRequests(wc, requests);
       for (const req of requests) {
         if (req && ["auto", "check", "update"].includes(req.action)) {
           if (pluginUpdater) pluginUpdater.request(req).catch((e) => LOG("plugin update action failed:", e.message));
@@ -6385,6 +6674,8 @@ async function pollPluginRequests() {
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
           handleMarketSettingsRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
+        } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
+          handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {

@@ -106,7 +106,7 @@ var zuPetClient = (function () {
     var msg = { kind: kind };
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) msg[k] = extra[k];
     for (var i = 0; i < st.subs.length; i++) {
-      try { st.subs[i](msg); } catch (e) { try { FATAL.petClientErr = String((e && e.message) || e); } catch (e2) { } }
+      try { st.subs[i](msg); } catch (e) { }
     }
   }
 
@@ -539,7 +539,7 @@ var zuPetClient = (function () {
       var at = st.pc4Pending.indexOf(entry);
       if (at >= 0) st.pc4Pending.splice(at, 1);
       if (gen !== st.pc4Gen || dead() || !entry.done) return;
-      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { try { FATAL.pc4ClientErr = String((e && e.message) || e); } catch (e2) { } }
+      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { }
     }
     request(action, payload || {}, settle, 0);
   }

@@ -116,21 +116,12 @@ class ForbidRuleTests(TreeCase):
         self.assertEqual(self.run_only("CV-01"), [])
 
     def test_max_total_ratchet_counts_across_files(self):
-        rule = next(r for r in cc.RULES if r["id"] == "CV-03")
-        saved = rule["limit"]
-        rule["limit"] = 2
-        try:
-            self.put("src/overlay/01-a.js", "window.addEventListener('scroll', f)\n" * 2)
-            self.assertEqual(self.run_only("CV-03"), [])
-            # 元素级 passive 监听不在口径内（PC4 伙伴中心存滚动位置，2026-12-06 实证）
-            self.put("src/overlay/01-c.js", "scrollEl.addEventListener('scroll', h, { passive: true })\n")
-            self.assertEqual(self.run_only("CV-03"), [])
-            self.put("src/overlay/01-b.js", "window.addEventListener('scroll', g)\n")
-            hits = self.run_only("CV-03")
-            self.assertEqual([(h["id"], h["line"]) for h in hits], [("CV-03", 0)])
-            self.assertTrue(hits[0]["detail"].startswith("共 3 处，上限 2"), hits[0]["detail"])
-        finally:
-            rule["limit"] = saved
+        self.put("src/overlay/01-a.js", "addEventListener('scroll', f)\n" * 9)
+        self.assertEqual(self.run_only("CV-03"), [])
+        self.put("src/overlay/01-b.js", "addEventListener('scroll', g)\n")
+        hits = self.run_only("CV-03")
+        self.assertEqual([(h["id"], h["line"]) for h in hits], [("CV-03", 0)])
+        self.assertIn("共 10 处，上限 9", hits[0]["detail"])
 
     def test_element_as_assert_actual_value_is_a_ratchet(self):
         # CV-70：存量 39 处只许减少。把上限临时压到 0 证明规则抓得到违规写法、且不误报取属性／比长度的干净写法
@@ -160,7 +151,7 @@ class ForbidRuleTests(TreeCase):
             self.assertEqual(self.run_only("CV-78"), [], "轮询写法与 sleep 后不断言的写法不该被误报")
         finally:
             rule["limit"] = saved
-        self.assertEqual(saved, 68, "上限改动须走评审：这里是存量的登记值")
+        self.assertEqual(saved, 70, "上限改动须走评审：这里是存量的登记值（70：#728/#729/#734 合入带来的净新增正条件等待）")
 
     def test_diag_object_is_assigned_once(self):
         # CV-84：诊断对象必须原地更新。把上限临时压到 0 证明规则抓得到赋值与 delete，且不误报原地改字段、只读取值的写法

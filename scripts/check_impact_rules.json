@@ -15,9 +15,7 @@
     "docs/fastfetch/**",
     "docs/performance/**",
     "docs/promo/**",
-    "docs/rules/*.md",
-    ".zcode/skills/**",
-    ".zcode/agents/**",
+
     "tests/README.md",
     ".github/SECURITY.md"
   ],
@@ -28,14 +26,12 @@
     "docs/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
     "docs/SKILL-INSTALL.md",
-    "session-assets.md（git 历史）",
-    "session-assets-data.md（git 历史）",
-    "session-assets-host-facts.md（git 历史）",
-    "ui-design-system.md（git 历史）",
-    "AGENTS.md",
-    "docs/rules/tests.md",
-    ".zcode/skills/zcode-health-review/SKILL.md",
-    ".zcode/agents/review-runner.md"
+    "specs/session-assets.md",
+    "specs/session-assets-data.md",
+    "specs/session-assets-host-facts.md",
+    "specs/ui-design-system.md",
+    "docs/rules/**"
+
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -91,9 +87,10 @@
     "tests/helpers/py_test_support.py",
     "tests/symlink_support.py",
     ".github/workflows/**",
-    "scripts/agent_docs_baseline.json",
     "scripts/check_conventions.py",
     "scripts/check_agent_docs.py",
+    "scripts/agent_docs_baseline.json",
+
     "scripts/check_overlay_version.py"
   ],
   "single_test_specials": {
@@ -144,8 +141,9 @@
         "sync_plugin",
         "check_ui_consistency",
         "ui_lab_build",
-        "build_mobile_userscript",
-        "check_overlay_version"
+        "check_overlay_version",
+        "build_mobile_userscript"
+
       ],
       "node_patterns": [
         "tests/overlay-*.test.cjs",
@@ -1003,6 +1001,51 @@
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
+    },
+    {
+      "id": "fam_session_assets_invoke",
+      "dependency_group": "session_assets_invoke",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+        "specs/session-assets-invoke.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-assets.test.cjs",
+        "tests/extension-assets-hook.test.cjs",
+        "tests/extension-assets-seam.test.cjs",
+        "tests/extension-view-assets.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
+    },
+    {
+      "id": "fam_agent_docs",
+      "dependency_group": "agent_docs",
+      "source_globs": [
+        "AGENTS.md",
+        "docs/rules/*.md",
+        ".zcode/skills/**",
+        ".zcode/agents/**",
+        "scripts/check_agent_docs.py",
+        "scripts/agent_docs_baseline.json",
+        "scripts/check_conventions.py"
+      ],
+      "required_quick": [
+        "agent_docs",
+        "check_conventions"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_agent_docs.py",
+        "tests/test_check_conventions.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     }
   ]
 }

@@ -1202,7 +1202,6 @@
     function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
       if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
       var sid = pc4PaneReports();
-      try { FATAL.pc4Feed = String((sid || "nosid") + "|" + (ZU_PC4_RUNTIME.phaseOfStats(stats) || "?") + "@" + Date.now()); } catch (eF0) { }
       if (!sid) return;
       if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
       pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
@@ -1311,7 +1310,7 @@
             }
           });
         }
-      } catch (eBoot) { try { FATAL.pc4BootErr = String((eBoot && eBoot.message) || eBoot); } catch (e2) { } }
+      } catch (eBoot) { }
     }
     pc4RuntimeBoot();
     /* PC4 用户活动上报（keydown 捕获；≥1s 节流与 isComposing 门在门面内；绝不取键值，随实例 dispose 归零） */

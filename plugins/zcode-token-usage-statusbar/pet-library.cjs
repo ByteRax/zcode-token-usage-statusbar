@@ -3600,7 +3600,7 @@ const PET_BUILTIN_ZIP_B64 =
  * pets≤512 / freePositions≤16 / enabledKeys≤16）、PC4_PATCH_PATHS（叶子路径白名单；
  * environment.weather.city 由天气服务独占写，不进 patch 白名单）、pc4NormalizePatch
  * （扁平 {"a.b.c": v} 与 ≤3 层嵌套归一到规范扁平路径；pets 裸路径 null 删整项、对象视为
- * 嵌套容器归一到叶子；未知路径/危险段/重复目标/值域违规一律拒）、
+ * 嵌套容器归一到叶子；未知路径/危险段/重复目标/pets 父子混写/值域违规一律拒）、
  * pc4ApplyPatch（纯函数，假定已归一）、pc4SanitizeForRenderer（天气城市坐标只留主进程，渲染端
  * view 永不见 latitude/longitude）。
  * 与 V1 的 08-behavior-config 共存期（P7 才删）符号互不冲突：本分片一律 pc4* / PC4_* 前缀，
@@ -3963,20 +3963,23 @@ function pc4NormalizePatch(patch) {
     return { ok: false, error: "invalid", path: invalid[0], invalidKeys: invalid, reason: invalid.reason || undefined };
   }
   /* K1：pets 父子互斥——裸删（pets.<key>:null）与同键叶子写混写时净结果取决于 apply 的键序，
-   * 一律拒绝（同一目标一次 patch 只许一个意图）。 */
+   * 一律拒绝（同一目标一次 patch 只许一个意图）。裸删/叶子写按 pc4ResolvePath 同款解析归类：
+   * 宠物键自身可含「.」（PC4_PET_KEY_RE 允许 petdex-a.b 形态），按「键里有没有第二个点」的
+   * 字符串启发式会把点号键的裸删误判成叶子写而漏判冲突。到 flat 为止的裸删值恒为 null
+   * （非 null 对象已在 walk 下行到叶子，非对象标量已判 bad）。 */
   const delPets = {};
+  const delPaths = {};
   const leafPets = [];
   const fk = Object.keys(flat);
   for (let i = 0; i < fk.length; i++) {
-    const m = fk[i].match(/^pets\.(.+)$/);
-    if (!m) continue;
-    if (flat[fk[i]] === null && fk[i].indexOf(".", 5) < 0) delPets[m[1]] = true;
-    else leafPets.push(fk[i]);
+    const r = pc4ResolvePath(fk[i]);
+    if (!r || r.zone !== "pets") continue;
+    if (r.del) { delPets[r.petKey] = true; delPaths[r.petKey] = fk[i]; }
+    else leafPets.push({ petKey: r.petKey, path: fk[i] });
   }
   for (let j = 0; j < leafPets.length; j++) {
-    const m2 = leafPets[j].match(/^pets\.(.+?)\.(?:personaPreset|personaText|sleepPose)$/);
-    if (m2 && delPets[m2[1]]) {
-      return { ok: false, error: "invalid", path: leafPets[j], invalidKeys: invalid, reason: "pets_delete_and_write" };
+    if (delPets[leafPets[j].petKey]) {
+      return { ok: false, error: "invalid", path: leafPets[j].path, invalidKeys: [delPaths[leafPets[j].petKey], leafPets[j].path], reason: "conflicting-pets-path" };
     }
   }
   const keys = Object.keys(flat);
@@ -4459,9 +4462,13 @@ const PC4_REQ_KEYS = {
   "pet-lib-pc4-sleep": ["action", "requestId", "protocol", "petKey", "intent", "on", "epoch"],
   "pet-lib-pc4-grant": ["action", "requestId", "protocol", "candidateId", "kind", "windowKey",
     "focusGeneration", "stageGeneration", "configRevision", "actorKey", "sid", "turnId",
-    "semanticId", "generation", "expiresAt"],
+    "semanticId", "generation", "expiresAt", "meta"],   // meta：runtime 生产载荷自带（e.meta||{}）
   "pet-lib-pc4-ack": ["action", "requestId", "protocol", "grantId", "result", "focusGeneration", "stageGeneration"],
-  "pet-lib-pc4-event": ["action", "requestId", "protocol", "event"],
+  /* pc4-event 键集 = 两种 wire 形状的并集：包裹形只多 event 键；平铺形（runtime :184/:232/:249
+   * 生产现状，client 原样透传）多 type + 三载荷全部键（boot-greet-done/window.focus/roster.changed）；
+   * 键门后由 handleEvent 归一（fail-closed 不变：类型表仍精确）。 */
+  "pet-lib-pc4-event": ["action", "requestId", "protocol", "event", "type", "windowKey",
+    "focusGeneration", "focused", "visible", "keys", "primaryKey", "stageGeneration"],
   "pet-lib-pc4-state": ["action", "requestId", "protocol"],
 };
 
@@ -4516,10 +4523,14 @@ function pc4CreateCoordinator(deps) {
     kindCd[PC4_CD_BASE[PC4_GRANT_KINDS[i]]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
   }
 
+  /* 最短冷却按 PC4_CD_BASE 基类映射取（terminal→work 档、greeting→idle 档、care 子类→care 档）；
+   * meme / dream：契约未冻结 dream 独立最短冷却值，维持既有 30s 档（引擎侧 dream 窗
+   * [15,30]min+ 远高于此 floor，数值行为不变）。 */
   function kindMinCooldown(kind) {
-    if (kind === "work") return PC4_WORK_COOLDOWN_MIN_MS;
-    if (kind === "idle") return PC4_IDLE_COOLDOWN_MIN_MS;
-    if (kind === "care") return PC4_CARE_COOLDOWN_MS;
+    const base = PC4_CD_BASE[kind] || "meme";
+    if (base === "work") return PC4_WORK_COOLDOWN_MIN_MS;
+    if (base === "idle") return PC4_IDLE_COOLDOWN_MIN_MS;
+    if (base === "care") return PC4_CARE_COOLDOWN_MS;
     return PC4_MEME_COOLDOWN_MS;
   }
 
@@ -4626,7 +4637,6 @@ function pc4CreateCoordinator(deps) {
   /* ---------- grant / ack ---------- */
 
   function denyGrant(reply, reason) {
-    try { FATAL.pc4Deny = String(reason + "@" + Math.floor(now())); } catch (eD) { }   // P8 诊断：末次 grant 拒因
     reply(pc4Rep({ ok: false, reason: reason }));
   }
 
@@ -4776,7 +4786,12 @@ function pc4CreateCoordinator(deps) {
   function handleEvent(req, wc, reply) {
     const t = now();
     sweep(t);
-    const ev = req.event;
+    /* 形状归一：包裹形 {event:{type,…}}（seam/测试与后续接线）与平铺形 {type,…}（runtime
+     * :184/:232/:249 生产现状，client pc4Request 原样透传）都收——req 无 event 键但有 type
+     * 键时按 {event:req} 处理；两种形状都必须先过上面键集并集白名单，事件类型仍走
+     * PC4_EVENT_TYPES 精确表（fail-closed 不变）。 */
+    const ev = pc4IsPlainObject(req.event) ? req.event
+      : (!Object.prototype.hasOwnProperty.call(req, "event") && typeof req.type === "string" ? req : null);
     if (!pc4IsPlainObject(ev) || PC4_EVENT_TYPES.indexOf(ev.type) < 0) {
       reply(pc4Rep({ ok: false, error: "invalid" }));
       return;
@@ -5576,7 +5591,7 @@ const PC4_WEATHER_REQ_KEYS = {
   "weather-search": ["action", "requestId", "consent", "query"],
   "weather-select": ["action", "requestId", "consent", "placeId"],
   "weather-refresh": ["action", "requestId", "consent", "mode", "auto", "visible"],
-  "weather-cancel": ["action", "requestId"],
+  "weather-cancel": ["action", "requestId", "consent"],
 };
 const PC4_WEATHER_ACTIONS = ["weather-get", "weather-search", "weather-select", "weather-refresh", "weather-cancel"];
 
@@ -6233,7 +6248,10 @@ function pc4CreateWeatherService(deps) {
     return serveOrFetch(reqId);
   }
 
-  function actionCancel(reqId) {
+  function actionCancel(reqId, req) {
+    /* R2-04：weather-cancel 同接撤权链——req.consent 显式 false 与四读动作一样走 syncAuth
+     * （revoke 清数据并复位授权位），不只在途中止；consent 缺席/true 不动授权态。 */
+    syncAuth(req);
     let n = 0;
     inflight.forEach(function () { n++; });
     abortAll();
@@ -6259,7 +6277,7 @@ function pc4CreateWeatherService(deps) {
       if (action === "weather-search") return actionSearch(reqId, r);
       if (action === "weather-select") return actionSelect(reqId, r);
       if (action === "weather-refresh") return actionRefresh(reqId, r);
-      return actionCancel(reqId);
+      return actionCancel(reqId, r);
     }).catch(function (e) {
       /* 兜底：同步抛出的 petErr（如全局任务上限 busy）按归类落码，不让异常冒泡成 unhandled。 */
       const cls = pc4WeatherClassify(e);
@@ -6921,7 +6939,9 @@ function pc4CreateChatService(deps) {
     return Promise.resolve(okResult({ models: models }));
   }
 
-  /* I-P2a：每 action 键集白名单（fail-closed；action/requestId 是传输层字段，由协调器/分发器把关）。 */
+  /* I-P2a：每 action 键集白名单（fail-closed）。action/requestId/protocol 是传输键，生产链泵
+   * 会烙进 req 整包转发（R7 probe7 实证），handle() 入口统一剥除（见下），键表只收载荷键，
+   * 未知载荷键仍 invalid。 */
   const PC4_CHAT_REQ_KEYS = {
     "chat-history": ["petKey"],
     "chat-send": ["petKey", "text", "mode", "model", "outputLimit", "historyRounds", "dailyLimit", "persona", "personaPreset", "lang"],
@@ -6930,7 +6950,13 @@ function pc4CreateChatService(deps) {
     "chat-models": [],
   };
   function handle(action, req, wc) {
-    const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    /* I-P2a：入口先浅拷贝剥传输键（action/requestId/protocol）再走键表——原 req 不动，
+     * 回执路由归调用方闭包（协调器 delegateSvc 持原始 req，本服务从不回显 requestId）。 */
+    const raw = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const r = Object.assign({}, raw);
+    delete r.action;
+    delete r.requestId;
+    delete r.protocol;
     const allowed = Object.prototype.hasOwnProperty.call(PC4_CHAT_REQ_KEYS, action) ? PC4_CHAT_REQ_KEYS[action] : null;
     if (!allowed) return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
     const keys = Object.keys(r);

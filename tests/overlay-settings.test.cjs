@@ -3541,3 +3541,11 @@ test('insights entry wiring stays three-way bound and the main-process contract 
   assert.ok(im.includes('req.action === "insights-entry" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
   assert.ok(im.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));                // 写入键名与扩展进程读取的一致
 });
+
+test('close button keeps an ::after hit area larger than its own box (reworking the head must not drop it)', () => {
+  // 20×24 的原矩形点不出：命中与 hover 反馈靠 ::after 外扩。数值可调，规则本身不能被重排裁掉
+  const m = source.match(/\.zu-settings \.zu-settings-close::after\{([^}]*)\}/);
+  assert.ok(m, '.zu-settings-close::after 外扩命中区规则缺失');
+  assert.match(m[1], /position:absolute/);
+  assert.match(m[1], /inset:-\d+(?:\.\d+)?px/);
+});
