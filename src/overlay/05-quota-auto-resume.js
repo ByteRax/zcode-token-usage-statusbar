@@ -26,7 +26,12 @@
  * v637 已发送标记落盘（每日巡检 WDA-107）：lastFire 另存 localStorage zusage3.autoResumeFire，zuQarBoot 读回——
  * 冷却与 tooltip「已发送」行跨热重载 / 重注入 / 客户端重启成立。重注入是每次部署浮层都会发生的常规动作：
  * 只在进程内记的话，同一张已到点的横幅（或库里仍列出的中断）会在新代以 attempts=0 立即重新武装，额度数据
- * 缺席 / 全 stale 时按宿主横幅时刻放行，每次重载多发一条「继续」，§4「同一重置时刻至多每 30 分钟一条」被打破。 */
+ * 缺席 / 全 stale 时按宿主横幅时刻放行，每次重载多发一条「继续」，§4「同一重置时刻至多每 30 分钟一条」被打破。
+ * v657 重置卡核销后的早发（窗口见证）：核销后额度源的 fiveHour 窗口不再带记录的重置时刻——刚核销
+ * {percent:0, resetsAt:null}，恢复使用后换成约 5 小时后的新窗——按重置时刻匹配窗口的早发确认恒「无匹配」，
+ * 中断会话干等到原始重置时刻（2026-12-06 真机：核销成功、四个中断会话无一续跑）。开关开着时每拍把各源
+ * 当前的窗口记进见证表 zuQarSeen（落 localStorage，重注入后读回），早发确认对「见证过同窗窗口」的源认
+ * 「窗口被撤 / 整窗前移且已用 ≤90%」；没见证过的源照旧不计。 */
   var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"]';
   var ZU_QR_INPUT_SEL = '[data-testid="v4-composer-input"]';
   var ZU_QR_STOP_SEL = '[data-testid="v4-stop"]';
@@ -57,11 +62,14 @@
   var ZU_QR_LS_PEND = "zusage3.autoResumePend";
   var ZU_QR_LS_CLAIM = "zusage3.autoResumeClaim";
   var ZU_QR_LS_FIRE = "zusage3.autoResumeFire";   // 已发送标记 {sid: 发送时刻}（v637，跨热重载 / 重启）
+  var ZU_QR_LS_SEEN = "zusage3.autoResumeSeen";   // 见证表：各额度源见过的 fiveHour 窗口（v657）
+  var ZU_QR_SEEN_MS = 21600000;      // 见证保留时长：窗口最长 5 小时 + 匹配带 + 到点后的重试余量
   var zuQarTimer = 0, zuQarDeb = 0, zuQarObs = null;
   var zuQarWakeT = 0, zuQarBackT = 0, zuQarBackObs = null;   // 到点即办唤醒 / 切回兜底定时器 / 切回接纳观察器（各一）
   var zuQarBackFrom = "", zuQarBackAt = 0;   // 切回点击已发出、主窗格还没换离被切回的会话：其间不切下一条
   var zuQarLastInput = 0, zuQarInputOn = false;   // 最近一次用户输入的时刻（开关开启时挂监听）
   var zuQarDropped = {};              // "sid|resetAt" → 挂起条目被静默丢弃的时刻（REARM_MS 内不再武装）
+  var zuQarSeen = {};                 // "src:<源id>" → [{r, at}]（旧→新）该源见过的 fiveHour 窗口重置时刻与首见时刻（v657：核销后窗口对不上重置时刻，早发只认见证过的源）
   var zuQarMirror = [];               // 读回时因会话不在场未被采纳的镜像条目：留给对账武装 db 条目时读回预算（一次性）
   var zuQarWho = String(Math.random());   // 本页面标识：认领互斥据此区分窗口
   var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region, earlyAttempts, earlyNext, earlyDone}（early 三字段进程内，不落镜像；v627 另有 db 与 nav* 进程内字段）
@@ -452,18 +460,98 @@
   function zuQarConfirmActive() {
     try { return typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota") !== false; } catch (e) { return true; }
   }
+  /* fiveHour 窗口的重置时刻（毫秒；秒/毫秒自适应，同 05-quota-detail-core）；不是有效数字返回 0。 */
+  function zuQarWinAt(win) {
+    var r = win && typeof win.resetsAt === "number" && isFinite(win.resetsAt) ? (win.resetsAt < 1e12 ? win.resetsAt * 1000 : win.resetsAt) : 0;
+    return r > 0 ? r : 0;
+  }
+  /* ---------- v657 窗口见证 ---------- */
+  function zuQarSeenHas(list, r) {
+    for (var i = 0; i < list.length; i++) if (list[i].r === r) return true;
+    return false;
+  }
+  /* 见证表并入（读回与落盘前共用）：raw 是 localStorage 里的 JSON，逐项校验，只并入内存里没有的窗口；
+   * 异形项、过期项一律丢弃。多窗口共用同一份 localStorage，整表覆盖会抹掉别的窗口刚记下的窗口，所以写前先并回。
+   * 读-并-写不是原子操作：别窗的写恰好落在本窗的读与写之间时仍会被覆盖，那份见证要到别窗下次落盘才回来，
+   * 期间别窗若重注入则早发退化到点兜底（方向安全，不加锁）。 */
+  function zuQarSeenUnion(raw, now) {
+    var obj = null, k, i, it, list, n = 0;
+    try { obj = raw ? JSON.parse(raw) : null; } catch (e) { obj = null; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+    for (k in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k) || k.indexOf("src:") !== 0 || !Array.isArray(obj[k]) || ++n > 32) continue;
+      for (i = 0; i < obj[k].length && i < 8; i++) {
+        it = obj[k][i];
+        if (!it || typeof it.r !== "number" || !isFinite(it.r) || it.r <= 0 || typeof it.at !== "number" || !isFinite(it.at) || now - it.at > ZU_QR_SEEN_MS) continue;
+        list = zuQarSeen[k] || (zuQarSeen[k] = []);
+        if (!zuQarSeenHas(list, it.r)) list.push({ r: it.r, at: it.at });
+      }
+      list = zuQarSeen[k];
+      if (!list) continue;
+      list.sort(function (a, b) { return a.at - b.at; });
+      if (list.length > 4) list.splice(0, list.length - 4);   // 每个源只留最近 4 个不同窗口
+    }
+  }
+  function zuQarSeenSave(now) {
+    try {
+      if (typeof localStorage !== "object" || !localStorage) return;
+      zuQarSeenUnion(localStorage.getItem(ZU_QR_LS_SEEN), now);
+      localStorage.setItem(ZU_QR_LS_SEEN, JSON.stringify(zuQarSeen));
+    } catch (e) { }
+  }
+  /* 每拍记下各额度源当前的 fiveHour 窗口（同一窗口只记一次；不看源新鲜度——这是「这个源有过这个窗口」的
+   * 身份证据，不是恢复证据，恢复与否仍由 zuQarQuotaRecovered 按 fresh 且 ok 判）。开关开着就持续记、不等
+   * 中断会话武装：自动核销可能在会话撞限额后十几秒内用掉重置卡，等条目武装再记就赶不上旧窗口。
+   * 陈旧读数里的同带窗口同样入表：它日后若转 fresh 且未恢复，会作为 AND 里的一票压住早发（方向保守，不另过滤）。
+   * 见证表有增删才落盘。 */
+  function zuQarSee(now) {
+    var sources = null, id, k, i, list, changed = false;
+    try { sources = state && state.data && state.data.quota ? state.data.quota.sources : null; } catch (e) { return; }
+    if (!sources || typeof sources !== "object") return;
+    for (id in sources) {
+      if (!Object.prototype.hasOwnProperty.call(sources, id)) continue;
+      var rAt = zuQarWinAt(sources[id] && sources[id].windows ? sources[id].windows.fiveHour : null);
+      if (!rAt) continue;
+      list = zuQarSeen["src:" + id] || (zuQarSeen["src:" + id] = []);
+      if (!zuQarSeenHas(list, rAt)) { list.push({ r: rAt, at: now }); changed = true; }
+    }
+    for (k in zuQarSeen) {
+      if (!Object.prototype.hasOwnProperty.call(zuQarSeen, k)) continue;
+      list = zuQarSeen[k];
+      for (i = list.length - 1; i >= 0; i--) if (now - list[i].at > ZU_QR_SEEN_MS) { list.splice(i, 1); changed = true; }
+      if (!list.length) { delete zuQarSeen[k]; changed = true; }
+    }
+    if (changed) zuQarSeenSave(now);
+  }
+  /* 源绑定查询（v657）：见证过与该重置时刻同窗（±匹配带）的窗口的源 → { "src:<源id>": 1 }，没有返回 null。 */
+  function zuQarBoundFor(resetAt) {
+    var out = null, k, i, list;
+    for (k in zuQarSeen) {
+      if (!Object.prototype.hasOwnProperty.call(zuQarSeen, k)) continue;
+      list = zuQarSeen[k];
+      for (i = 0; i < list.length; i++) {
+        if (Math.abs(list[i].r - resetAt) > ZU_QR_WIN_MATCH_MS) continue;
+        (out || (out = {}))[k] = 1;
+        break;
+      }
+    }
+    return out;
+  }
   /* 恢复确认：true=可发送。扫描 fiveHour 窗口与记录重置时刻匹配的源；forEarly=false（到点路径）
    * 无任何匹配（未配置/不支持/数据缺席/全 stale）→ true（宿主横幅时刻为权威，放行）；
    * forEarly=true（提前路径）要求「明确显示已恢复」：matched>0 且全部恢复——无匹配不构成提前依据，
-   * 否则 stale 数据会变成假阳性早发。 */
-  function zuQarQuotaRecovered(resetAt, forEarly) {
+   * 否则 stale 数据会变成假阳性早发。v657：早发路径另认见证过同窗窗口的源（bound，zuQarBoundFor）——窗口
+   * 已不在匹配带内（重置卡核销后被撤或换成新窗）时，已用 ≤90% 同样算恢复；到点路径与没见证过的源照旧不计。
+   * 带外分支只看窗口形状、不核对被限原因：会话若被别种限额打断而其重置时刻恰与某源见证过的窗口同带，
+   * 可能提前发一条注定失败的「继续」（到点路径照常兜底）。 */
+  function zuQarQuotaRecovered(resetAt, forEarly, bound) {
     try {
       /* 数据整体缺席（quota_enabled 关 / 无任何源）：到点路径按宿主时刻放行；早发路径 fail-closed——
        * 「零证据」不构成「明确显示已恢复」（第 4 轮审查 MAJOR-1 实证复现）。 */
       if (typeof state !== "object" || !state || !state.data) return forEarly ? false : true;
       var quota = state.data.quota;
       if (!quota || typeof quota !== "object" || !quota.sources || typeof quota.sources !== "object") return forEarly ? false : true;
-      var matched = 0, recovered = 0, sid;
+      var matched = 0, recovered = 0, sid, spare;
       for (sid in quota.sources) {
         if (!Object.prototype.hasOwnProperty.call(quota.sources, sid)) continue;
         var sv = quota.sources[sid];
@@ -472,12 +560,18 @@
         if (sv && sv.status && sv.status !== "ok") continue;
         if (sv && sv.stale) continue;
         var win = sv && sv.windows && sv.windows.fiveHour;
-        if (!win || typeof win.resetsAt !== "number" || !isFinite(win.resetsAt)) continue;
-        var rAt = win.resetsAt < 1e12 ? win.resetsAt * 1000 : win.resetsAt;   // 秒/毫秒自适应（同 05-quota-detail-core）
-        if (Math.abs(rAt - resetAt) > ZU_QR_WIN_MATCH_MS) continue;
+        if (!win) continue;
+        var rAt = zuQarWinAt(win);
+        spare = typeof win.percent === "number" && isFinite(win.percent) && win.percent <= 90;
+        if (Math.abs(rAt - resetAt) > ZU_QR_WIN_MATCH_MS) {
+          if (!forEarly || !bound || !bound["src:" + sid]) continue;   // 带外窗口：只认早发路径里见证过同窗的源
+          matched++;
+          if (spare) recovered++;
+          continue;
+        }
         matched++;
-        if (rAt > resetAt + ZU_QR_WIN_AHEAD_MS) recovered++;
-        else if (typeof win.percent === "number" && isFinite(win.percent) && win.percent <= 90) recovered++;
+        if (rAt > resetAt + ZU_QR_WIN_AHEAD_MS) recovered++;   // 窗口重置时刻前移超过该值也算恢复
+        else if (spare) recovered++;
       }
       return forEarly ? (matched > 0 && recovered === matched) : (!matched || recovered === matched);   // AND：别家账号先恢复不代表本会话套餐已恢复
     } catch (e) { return true; }
@@ -509,7 +603,7 @@
     var draft = "";
     try { draft = String(api.getText() || ""); } catch (e) { zuQarDefer(entry, now, canRetry, forEarly); return; }
     if (draft.replace(/\s+/g, "")) { zuQarFinish(entry, ""); return; }   // 草稿非空：绝不覆盖
-    if (zuQarConfirmActive() && !zuQarQuotaRecovered(entry.resetAt, forEarly)) {
+    if (zuQarConfirmActive() && !zuQarQuotaRecovered(entry.resetAt, forEarly, zuQarBoundFor(entry.resetAt))) {
       try { if (typeof pluginRequest === "function") pluginRequest("quota-refresh"); } catch (e) { zuQarFail(); }
       zuQarDefer(entry, now, canRetry, forEarly);
       return;
@@ -618,6 +712,7 @@
   function zuQarProcess(now) {
     var i, entry, dk;
     try { zuQarSyncDb(now); } catch (e) { zuQarFail(); }
+    try { if (zuQarEnabled()) zuQarSee(now); } catch (e) { zuQarFail(); }   // 记窗口见证：每拍都记，不依赖中断会话是否已武装（v657）
     for (dk in zuQarDropped) if (now - zuQarDropped[dk] > 3600000) delete zuQarDropped[dk];
     for (i = zuQarEntries.length - 1; i >= 0; i--) {
       entry = zuQarEntries[i];
@@ -637,7 +732,7 @@
          * 才早发。数据整体缺席/无匹配/全 stale 都不早发（fail-closed，与到点路径「无匹配按宿主
          * 时刻放行」有意不同——v600 的 quota-poke 实不触达适配器源，已撤）。早发预算独立（3 次，
          * 进程内）：耗尽只停早发，到点路径预算重新计。 */
-        if (zuQarConfirmActive() && zuQarQuotaRecovered(entry.resetAt, true)) {
+        if (zuQarConfirmActive() && zuQarQuotaRecovered(entry.resetAt, true, zuQarBoundFor(entry.resetAt))) {
           if (zuQarReach(entry, now, true)) zuQarAttempt(entry, now, true);   // 不在前台的中断会话同样先切过去（v627）
         }
       }
@@ -808,6 +903,7 @@
       zuQarObs.observe(document.body, { childList: true, subtree: true });
     } catch (e) { zuQarObs = null; zuQarFail(); return; }
     try { zuQarRestoreFire(); } catch (e) { zuQarFail(); }   // 先于首扫与对账：冷却判定读的是它（v637）
+    try { zuQarSeenUnion(localStorage.getItem(ZU_QR_LS_SEEN), Date.now()); } catch (e) { zuQarFail(); }   // 读回窗口见证（v657）
     try { zuQarRestore(); } catch (e) { zuQarFail(); }
     try { zuQarScan(); } catch (e) { zuQarFail(); }
     zuQarArm();
