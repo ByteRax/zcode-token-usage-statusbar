@@ -1,5 +1,5 @@
 # 智能伙伴 PC4（Pixel Companion 4.0）规则
-适用路径：`src/pet/08-companion-config.cjs`..`13-chat-service.cjs`、`16-corpus-data.cjs`、`src/overlay/05-pet-*.js`、`src/overlay/05-pixel-mascot.js` 的行为/舞台接线、`inject-main.cjs` 的 pet 依赖段、`src/puller/03` 的 `chatComplete`。**V2 是单一权威**：V1 行为链已整体删除（`pet-lib-bhv-*`/`pet-lib-env-*`/`pet-lib-chat-*` 旧 action、旧行为三分片、渲染分片与 `zuPetBhv` 门面），不要从旧工作树或历史提交补回；与源码、测试冲突时以源码与测试为准。
+适用路径：`src/pet/08-companion-config.cjs`..`13-chat-service.cjs`、`16-corpus-data.cjs`、`src/overlay/05-pet-*.js`、`src/overlay/05-pixel-mascot.js` 的行为/舞台接线、`inject-main.cjs` 的 pet 依赖段、`src/puller/03-prompt-enhance-and-exports.cjs` 的 `chatComplete`。**V2 是单一权威**：V1 行为链已整体删除（`pet-lib-bhv-*`/`pet-lib-env-*`/`pet-lib-chat-*` 旧 action、旧行为三分片、渲染分片与 `zuPetBhv` 门面），不要从旧工作树或历史提交补回；与源码、测试冲突时以源码与测试为准。
 
 ## 1. 配置与协议
 - petKey 两套：接口键 `native:g|c|k|d|w|m0|m1|m2`（迷你三只为 m0/m1/m2）与库包键 `<acp|petdex|cxp|local>-id`。冻结正则两端同款：主进程 `pc4PetKeyValid`、渲染端 `pc4CfgPetKeyValid`，改一处同改另一处；库键 `isPetKey` 不含 `native:*`，不要拿它校验接口键。绝不造 `native:<物种名>`——过不了校验，睡眠/唤醒/菜单静默失效。

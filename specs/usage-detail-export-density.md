@@ -1,6 +1,6 @@
 # 统计详情中心（P4）——本地导出与密度设置
 
-状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；已实现（v535），代际号见 06 分片台账）。上游契约：[usage-detail-query.md](usage-detail-query.md) / [usage-detail-center.md](usage-detail-center.md)（P3，下称「查询规格」「中心规格」）、[stat-kpi-differentiation.md](stat-kpi-differentiation.md)（P2，下称「P2 规格」）、[stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)（P1 视觉层级）；开发包 02 §6、03 P4.4/P4.5、05 G2 P4 行（「P4 真实图表、导出、密度设置与旧配置」）。中心规格 §5 不做清单中 P4.4/P4.5 两条随本规格生效解除。
+状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；已实现（v535），代际号见 06 分片台账）。上游契约：usage-detail-query.md（历史规格 `usage-detail-query.md`，已随历史规格清理删除） / [usage-detail-center.md](usage-detail-center.md)（P3，下称「查询规格」「中心规格」）、[stat-kpi-differentiation.md](stat-kpi-differentiation.md)（P2，下称「P2 规格」）、[stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)（P1 视觉层级）；开发包 02 §6、03 P4.4/P4.5、05 G2 P4 行（「P4 真实图表、导出、密度设置与旧配置」）。中心规格 §5 不做清单中 P4.4/P4.5 两条随本规格生效解除。
 
 ## 0. 不变量
 

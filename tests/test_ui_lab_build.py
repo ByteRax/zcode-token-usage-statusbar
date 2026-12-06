@@ -41,14 +41,14 @@ def manifest_entries():
 class UiLabBuildTests(unittest.TestCase):
     def test_generated_page_is_in_sync(self):
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
-                           capture_output=True, text=True, cwd=str(ROOT), timeout=240, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                           capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=240, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-400:])
         self.assertIn("ui_lab_build: 生成文件与源码同步", r.stdout)
 
     def test_check_ignores_developer_timezone(self):
         env = dict(os.environ, TZ="Asia/Shanghai", PYTHONDONTWRITEBYTECODE="1")
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
-                           capture_output=True, text=True, cwd=str(ROOT), timeout=240, env=env)
+                           capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=240, env=env)
         self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-400:])
 
     def test_frame_gate_rejects_anything_not_synthetic(self):
