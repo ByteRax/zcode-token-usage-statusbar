@@ -34,7 +34,6 @@ function makeDeps(h, extra = {}) {
     runtimeDir: h.runtimeDir,
     onRuntimeDirEvent: h.onRuntimeDirEvent,
     pythonCandidates: [["py-candidate-bin"]],
-    interpreterUnusable: () => true,
     spawnWorker: h.spawnWorker,
     idleExitMs: 10 * 60 * 1000,
     callTimeoutMs: 5000,
@@ -357,6 +356,37 @@ test("成员级反向校验：混入的其它项目成员被剔除并标 partial
   assert.strictEqual(snap.status, "partial", "有剔除即 partial");
   mount.deactivate();
   h.cleanup();
+});
+
+test("deps.pythonCandidates 传函数（入口导出的同款）也认：每次启动 worker 时调用，候选按数组消费", async () => {
+  // 真机首验回归：入口传的是函数，模块曾按数组直接遍历 → TypeError 把 worker 启动整个卡死
+  const seen = [];
+  const { h, mount, spawnWorker } = await setup({}, {
+    pythonCandidates: (rt) => { seen.push(rt); return [["py-from-function", "--flag"]]; },
+  });
+  const first = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: first.instanceId } });
+  assert.strictEqual(spawnWorker.calls.length, 1, "worker 用函数给出的候选起来了");
+  assert.strictEqual(spawnWorker.calls[0].cmd, "py-from-function");
+  assert.deepStrictEqual(spawnWorker.calls[0].args.slice(0, 2), ["--flag", "-B"]);
+  assert.deepStrictEqual(seen, [h.runtimeDir], "函数在启动 worker 时才调用，入参是运行目录");
+  assert.strictEqual(snap.status, "ready");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("deps.pythonCandidates 形状不对（函数返回字符串 / 抛错）时回落平台缺省链，不抛 TypeError", async () => {
+  const expected = process.platform === "win32" ? "zcode-python" : "zcode-python";
+  // （字符串条目是候选链本来就认的形态：tryCandidate 对数组和字符串都处理，不在「形状不对」之列）
+  for (const bad of [() => "python3", () => { throw new Error("boom"); }, 42, {}]) {
+    const { h, mount, spawnWorker } = await setup({}, { pythonCandidates: bad });
+    const first = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: first.instanceId } });
+    assert.strictEqual(snap.status, "ready", "候选链形状 %j 不影响取数", bad);
+    assert.strictEqual(spawnWorker.calls[0].cmd, expected, "回落平台缺省链的首个候选");
+    mount.deactivate();
+    h.cleanup();
+  }
 });
 
 test("同 cwd 两个项目互不可见：各自绑定只带自己的成员", async () => {

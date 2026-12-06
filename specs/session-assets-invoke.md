@@ -175,13 +175,17 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 | `timeout` / `multi_window` / `busy` / `unavailable` | 中性提示 |
 
 **DOM 复核**：收到 `bound` 后，在 ≤2 秒的有界窗口内每 50 毫秒核对一次（定时器 `unref`、结算即清理；不用 `rAF`，
-后台窗口会被节流）：`[data-extension-view-id="extension-view:<插件 id>@<市场>/<viewId>"]` **本视图**恰好一个窗格
-（按 `data-extension-view-id` 的后缀 `/session-assets` 与前缀 `extension-view:zcode-token-usage-statusbar@` 定位，前缀与
-后缀都是常量），且它的 `data-extension-view-instance` 逐字等于回执的 `instanceId`。
+后台窗口会被节流）：`[data-extension-view-id="<插件 id>@<市场>/<viewId>"]` **本视图**恰好一个窗格。属性值是宿主的
+`tab.viewId`（`<插件 id>@<市场>/<viewId>`），**不带**标签 id 的 `extension-view:` 前缀——前缀与后缀都是常量（前缀
+`zcode-token-usage-statusbar@`、后缀 `/session-assets`），市场名不写死。窗格刚入 DOM 时（宿主 `preparing` 阶段）
+`data-extension-view-instance` 是空串，`mounted` 才写入；它逐字等于回执的 `instanceId` 才算数。
 
 - 相等 → 绑定确认，浮层不再做任何事（视图已由扩展进程打开）。
 - 超时仍不等 → `binding_unverified`：中性提示「未能确认打开的范围，请从启动器手动打开」，并计一次失败。浮层**不**自行
   打开视图、不补发请求。
+- 时序（宿主 4.1.2 真机）：点击到请求落盘之间隔着主桥取插件请求的节拍（聚焦窗口每秒一拍、失焦但可见 5 秒一拍、
+  全隐藏不取——`inject-main.cjs` 的 `pluginPollDue`，既有规则）；请求落盘到窗格入 DOM 约 0.1～0.35 秒。复核窗口从
+  收到回执起算，与这个节拍无关。
 
 ### 3.6 提示文案
 
@@ -284,8 +288,11 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 并 `await activate()`；任何异常吞在模块内（「模块禁用 + 原因」，只记原因码），不得影响 `insights / context / usage`
 与行情模块的注册与停用。`deactivate()` 同步、幂等、≤300 毫秒。
 
-`deps`：`onRuntimeDirEvent`（运行目录事件源）、`onStatusChange`（状态变化回调，见 §2.3 刷新点）、`pythonCandidates`、
-`runtimeDir`、`interpreterUnusable`。
+`deps`：`onRuntimeDirEvent`（运行目录事件源）、`onStatusChange`（状态变化回调，见 §2.3 刷新点）、`runtimeDir`、
+`pythonCandidates`——入口把它自己 CLI 调用的候选链**函数**（`(runtimeDir) => string[][]`）原样传入，模块在每次启动
+worker 时调用（之后改了 `python_path` 也读得到）；测试可以直接给数组。模块对形状归一：函数就调用、数组就用，拿不到
+「数组的数组」就用平台缺省链，候选链永不成为抛出点（没有 deps 时才取入口导出）。两侧形状由真接缝回归锁定：
+真实的入口 + 真实的模块、只替换 `child_process.spawn`。
 
 与行情挂载同款的**清单声明门**：两份 `plugin.json` 都没有声明 `session-assets` 视图或启动器条目时模块完全静默
 （`inactive`，零注册、零订阅）。开关关闭时激活只做两件事：隐藏启动器条目、订阅运行目录事件；宿主能力检测、清理上一代

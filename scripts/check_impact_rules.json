@@ -985,6 +985,8 @@
       ],
       "node_patterns": [
         "tests/extension-assets.test.cjs",
+        "tests/extension-assets-hook.test.cjs",
+        "tests/extension-assets-seam.test.cjs",
         "tests/extension-view-assets.test.cjs"
       ],
       "python_patterns": [],

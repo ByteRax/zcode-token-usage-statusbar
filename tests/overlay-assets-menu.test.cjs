@@ -118,7 +118,8 @@ class FakeEl {
 const GO = ['前往配置', 'Go to config', '構成へ移動', '구성으로 이동', 'К конфигурации'];
 const TRAJ = ['查看调用轨迹', 'View model trajectory', 'モデルの軌跡を表示', '모델 호출 기록 보기', 'Траектория модели'];
 const FEEDBACK = ['反馈问题', 'Report issue', '問題を報告', '문제 신고', 'Сообщить о проблеме'];
-const VIEW_ID = 'extension-view:zcode-token-usage-statusbar@market-x/session-assets';
+/* 真机 4.1.2 的锚点形状：属性值 = tab.viewId（<插件 id>@<市场>/<viewId>），不带标签 id 的 extension-view: 前缀 */
+const VIEW_ID = 'zcode-token-usage-statusbar@market-x/session-assets';
 const CAPS_ON = { sessionAssets: { enabled: true, bridge: true, extension: true } };
 
 function menuItem(testid, text) {
@@ -307,9 +308,9 @@ function runScan(ctx) { ctx.observers.forEach(o => o.cb()); runRaf(ctx); }
 function fireTimers(ctx) { ctx.timers.splice(0).forEach(t => t.fn()); }
 function toastOf(ctx) { return ctx.document.body.children.find(c => (c.attrs.class || '').indexOf('zu-sa-tip') >= 0) || null; }
 function ourItemOf(menu) { return menu.querySelector('[data-zusage-session-assets]'); }
-function paneOf(instanceId) {
+function paneOf(instanceId, viewId) {
   const p = new FakeEl('div');
-  p.attrs['data-extension-view-id'] = VIEW_ID;
+  p.attrs['data-extension-view-id'] = viewId === undefined ? VIEW_ID : viewId;
   p.attrs['data-extension-view-instance'] = instanceId;
   return p;
 }
@@ -844,6 +845,54 @@ test('bound ack verifies immediately when the pane instance matches', () => {
   ctx.requests[0].done({ id: 'zu-sa-rid-1', ok: true, status: 'bound', instanceId: 'inst-7' });
   assert.equal(toastOf(ctx), null, '复核通过无提示');
   assert.equal(ctx.timers.length, 0, '不留下定时器');
+});
+
+/* 真机首验回归：P0 把标签 id 的形状（extension-view:<插件 id>@…）当成了锚点属性值，浮层按它找窗格永远找不到，
+   每次成功打开都在 2 秒后误报「未能确认打开的范围」。锚点刚入 DOM（宿主 preparing 阶段）时实例属性是空串，
+   mounted 才写入，所以复核要等到宿主写完。 */
+test('real-host anchor shape (tab.viewId, no tab-id prefix): empty instance attr waits until the host writes it', () => {
+  const { menu } = makeProjCtxMenu();
+  const { row } = makeProjSection('proj-abc');
+  const clock = { value: 500000 };
+  const pane = paneOf('', 'zcode-token-usage-statusbar@zusage-dev2/session-assets');
+  const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON, clock, panes: [pane] });
+  boot(ctx);
+  fireCtxMenu(ctx, row);
+  runScan(ctx);
+  ourItemOf(menu).click();
+  ctx.requests[0].done({ id: 'zu-sa-rid-1', ok: true, status: 'bound', instanceId: '689949d1-e067-41c4-8e69-f50e4d629cf6' });
+  assert.equal(ctx.timers.length, 1, '实例属性还是空串：在 50ms 节拍上等宿主写入');
+  clock.value += 50;
+  fireTimers(ctx);
+  assert.equal(ctx.timers.length, 1, '有界窗口内继续等');
+  assert.equal(toastOf(ctx), null);
+  pane.attrs['data-extension-view-instance'] = '689949d1-e067-41c4-8e69-f50e4d629cf6';
+  fireTimers(ctx);
+  assert.equal(ctx.timers.length, 0, '宿主写入后当场复核通过、不留定时器');
+  assert.equal(toastOf(ctx), null, '成功打开不弹任何提示');
+  assert.equal(ctx.FATAL.sessionAssetsErr, undefined, '不计失败');
+});
+
+test('tab-id-shaped ids, other plugins, other views and longer suffixes are not pane anchors', () => {
+  for (const id of ['extension-view:zcode-token-usage-statusbar@market-x/session-assets',
+    'other-plugin@market-x/session-assets',
+    'zcode-token-usage-statusbar@market-x/context',
+    'zcode-token-usage-statusbar@market-x/session-assets-extra',
+    'x-zcode-token-usage-statusbar@market-x/session-assets']) {
+    const { menu } = makeProjCtxMenu();
+    const { row } = makeProjSection('proj-abc');
+    const clock = { value: 500000 };
+    const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON, clock, panes: [paneOf('inst-7', id)] });
+    boot(ctx);
+    fireCtxMenu(ctx, row);
+    runScan(ctx);
+    ourItemOf(menu).click();
+    ctx.requests[0].done({ id: 'zu-sa-rid-1', ok: true, status: 'bound', instanceId: 'inst-7' });
+    assert.equal(ctx.timers.length, 1, id + ' 不算本视图窗格');
+    clock.value += 2001;
+    fireTimers(ctx);
+    assert.ok(toastOf(ctx), id + ' → binding_unverified');
+  }
 });
 
 test('bound ack with mismatching pane ends in binding_unverified after the bounded window', () => {

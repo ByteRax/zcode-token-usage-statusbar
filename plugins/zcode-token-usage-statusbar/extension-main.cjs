@@ -942,7 +942,7 @@ async function activate(ctx, deps = {}) {
   try {
     const { createAssetsMount } = require("./extension-assets.cjs");
     assetsMount = createAssetsMount(ctx, { ...deps, onRuntimeDirEvent, onStatusChange: assetsStatusChanged,
-      runtimeDir: RUNTIME_DIR, pythonCandidates, interpreterUnusable });
+      runtimeDir: RUNTIME_DIR, pythonCandidates });   // 候选链是函数：模块每次启动 worker 时调用
     await assetsMount.activate();
   } catch (e) {
     try { ctx.log.error("assets mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }

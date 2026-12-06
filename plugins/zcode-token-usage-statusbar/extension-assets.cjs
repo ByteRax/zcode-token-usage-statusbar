@@ -195,18 +195,18 @@ function interpreterVersionOk(py) {
 }
 
 /* ---------- createAssetsMount(ctx, deps) ----------
- * deps（全部可选，测试注入面）：runtimeDir、onRuntimeDirEvent、pythonCandidates、interpreterUnusable、
- * spawnWorker、isSessionsGranted、idleExitMs、callTimeoutMs。生产路径只传 onRuntimeDirEvent（宿主共享
- * 事件源）与 runtimeDir；候选链缺省从 ./extension-main.cjs 的导出取（激活时才 require：extension-main
- * 挂载本模块在 activate 内惰性 require，此刻它已完整加载；测试直起本模块时同样安全——它顶层只有定义）。 */
+ * deps（全部可选，测试注入面）：runtimeDir、onRuntimeDirEvent、onStatusChange、pythonCandidates、
+ * spawnWorker、isSessionsGranted、idleExitMs、callTimeoutMs。生产路径由入口传入 onRuntimeDirEvent（宿主共享
+ * 事件源）、onStatusChange、runtimeDir 与 pythonCandidates（入口导出的候选链函数，见 candidateChain）；
+ * 没传候选链时才从 ./extension-main.cjs 的导出取（激活时才 require：extension-main 挂载本模块在 activate
+ * 内惰性 require，此刻它已完整加载；测试直起本模块时同样安全——它顶层只有定义）。 */
 function createAssetsMount(ctx, deps) {
   const d = deps || {};
   const runtimeDir = d.runtimeDir || defaultRuntimeDir();
   const pluginPath = (ctx.extension && ctx.extension.path) || "";
   const log = ctx.log || { info() {}, warn() {}, error() {} };
   const now = () => Date.now();
-  let pythonCandidates = d.pythonCandidates || null;
-  let interpreterUnusable = d.interpreterUnusable || null;
+  let pythonCandidates = d.pythonCandidates || null;   // 入口导出的同款函数，或测试直接给的数组
   const spawnFn = d.spawnWorker || spawn;
   const idleExitMs = Number.isFinite(d.idleExitMs) ? d.idleExitMs : IDLE_EXIT_MS;
   const callTimeoutMs = Number.isFinite(d.callTimeoutMs) ? d.callTimeoutMs : CALL_TIMEOUT_MS;
@@ -245,19 +245,27 @@ function createAssetsMount(ctx, deps) {
     diagCounts[key] = (diagCounts[key] || 0) + 1;
   }
 
-  /* 候选链缺省从 extension-main 的导出取（惰性 require 避免顶层环） */
+  /* 候选链：入口把它自己 CLI 调用的那条候选链函数原样传入——每次启动 worker 时才调用（之后改了 python_path
+   * 也读得到），入参是运行目录；测试可以直接给数组。都没给时才从 extension-main 的导出取（惰性 require
+   * 避免顶层环）。真机首验抓到过两侧形状对不上：入口传函数、这里按数组遍历，启动 worker 时抛
+   * TypeError: cands is not iterable（未处理拒绝），视图页永远停在加载态，而两侧各自的测试都是绿的。
+   * 所以这里对形状归一：函数就调用、数组就用，拿不到「数组的数组」就用平台缺省链，永不抛出。 */
   function candidateChain() {
-    if (pythonCandidates) return pythonCandidates;
+    let chain = null;
     try {
-      const main = require("./extension-main.cjs");
-      if (!pythonCandidates) pythonCandidates = main.pythonCandidates(runtimeDir);
-      if (!interpreterUnusable) interpreterUnusable = main.interpreterUnusable;
-    } catch {
-      pythonCandidates = process.platform === "win32"
+      if (pythonCandidates === null || pythonCandidates === undefined) {
+        const main = require("./extension-main.cjs");
+        chain = typeof main.pythonCandidates === "function" ? main.pythonCandidates(runtimeDir) : main.pythonCandidates;
+      } else {
+        chain = typeof pythonCandidates === "function" ? pythonCandidates(runtimeDir) : pythonCandidates;
+      }
+    } catch { chain = null; }
+    if (!Array.isArray(chain)) {
+      chain = process.platform === "win32"
         ? [["zcode-python"], ["python"], ["python3"], ["py", "-3"]]
         : [["zcode-python"], ["python3"], ["python"]];
     }
-    return pythonCandidates;
+    return chain;
   }
 
   /* ---------- 通知合并（30ms 去抖，行情挂载同款） ---------- */

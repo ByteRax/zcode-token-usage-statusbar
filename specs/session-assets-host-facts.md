@@ -75,6 +75,9 @@
   `request.viewId` 打开标签，scope 仅写日志。`asar:` 安装版 bundle 同样（R01 成立）。
 - `pub:` `packages/ui/src/extension-slots/adapters/extensionViewPage.ts`：页面请求一律带 `instanceId`（由 adapter 闭包注入，
   页面参数不能覆盖）；页面只能调 `tools/*` 与 `resources/*`；`ui/open-link` 只放行 http(s)；页面能力 `canDownloadFile: false`。
+- `pub:` `ExtensionViewPane.tsx` 写进锚点的 `data-extension-view-id` 是 `tab.viewId`（`<pluginId>@<mkt>/<viewId>`），**不带**
+  标签 id 的 `extension-view:` 前缀；`data-extension-view-instance` 没有快照时是空串。`asar:` 宿主 4.1.2 同
+  （`zcode-token-usage-statusbar@<市场>/session-assets`）。陷阱：把标签 id 的形状当成锚点属性值，浮层会永远找不到窗格。
 - `asar:` 标签 id 按 viewId 固定（`extension-view:<pluginId>@<mkt>/<viewId>`）。标签已开时再次 `ctx.views.open` **不触发
   `onDidOpen`**、实例不变；关闭后重开产生新实例。扩展进程的 `onDidOpen(view.id)`、页面每次 `call.view.id`、渲染端
   `data-extension-view-instance` 三者逐字相同。`ctx` 与 `view` 对象是冻结的，不能被替换或补丁。
@@ -91,6 +94,9 @@
 - `asar:` 打开时序：请求文件落盘 → 扩展取到 42～119 ms → `views.open` 2～4 ms 后 resolve → 再过 18～36 ms 触发
   `onDidOpen` → 再过 6～21 ms 锚点的 `data-extension-view-instance` 才出现在 DOM 里；标签已开时 `views.open` 照常
   resolve，但没有 `onDidOpen`、实例 id 不变。
+- `asar:` 宿主 4.1.2 的 `session-assets` 视图（侧边面板收起时由右键打开）另测：请求落盘 → 锚点以 `preparing` 入 DOM
+  约 90～350 ms → 约 16 ms 后 `mounted` 并写入实例 id → 再过约 140 ms `running`；应答里的实例 id 与锚点逐字相同。
+  浮层点击到请求落盘之间另有主桥取插件请求的节拍（聚焦每秒、失焦可见 5 秒、全隐藏不取），不属于绑定链耗时。
 - 含义：新视图必须是 app 作用域，目标只能靠实例绑定（SA-01、SA-06）；多窗口无法定向（SA-09），窗口计数复用既有判定；
   绑定结果只能经「扩展 → 应答文件 → 主进程 → 请求回执 → 浮层」回到浮层，页面不参与回传（总纲 §5）。
 

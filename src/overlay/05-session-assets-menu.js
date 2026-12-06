@@ -24,7 +24,9 @@
   var ZU_SA_WT_SEL = '[data-testid="virtual-project-worktrees"]';
   var ZU_SA_EDIT_SEL = '[data-testid="virtual-project-edit"]';
   var ZU_SA_TMPL_SEL = '[data-testid^="virtual-project-"]';
-  var ZU_SA_VIEW_PREFIX = "extension-view:zcode-token-usage-statusbar@";
+  /* 锚点属性值 = 宿主的 tab.viewId（<插件 id>@<市场>/<viewId>），不带标签 id 的 extension-view: 前缀；
+   * 市场名不写死，所以只钉插件 id 前缀与视图 id 后缀（真机 4.1.2 实测，宿主事实分册 §4） */
+  var ZU_SA_VIEW_PREFIX = "zcode-token-usage-statusbar@";
   var ZU_SA_VIEW_SUFFIX = "/session-assets";
   var ZU_SA_REC_MS = 8000;      // 来源行记录有效期（与「在 Finder 中打开」同窗口）
   var ZU_SA_RECHECK_MS = 2000;  // DOM 实例复核的有界窗口（收到 bound 起算）

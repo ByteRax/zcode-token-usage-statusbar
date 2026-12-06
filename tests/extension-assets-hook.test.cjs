@@ -131,8 +131,8 @@ test("hook: the mount is created inside the activation with the shared deps, awa
     assert.equal(typeof deps.onRuntimeDirEvent, "function", "运行目录事件源：请求文件的到达靠它");
     assert.equal(typeof deps.onStatusChange, "function", "状态变化回调：模块启用后要有人重写 ext-status.json");
     assert.equal(deps.runtimeDir, extension.runtimeDir, "运行目录与本入口的常量是同一个");
-    assert.equal(typeof deps.pythonCandidates, "function", "解释器候选链与本入口的 CLI 调用同一条");
-    assert.equal(typeof deps.interpreterUnusable, "function");
+    assert.equal(typeof deps.pythonCandidates, "function", "解释器候选链函数与本入口的 CLI 调用同一条（模块每次启动 worker 时调用）");
+    assert.equal(deps.interpreterUnusable, undefined, "模块按「任何启动失败都让位下一个候选」处理，不需要这个判定");
     assert.deepEqual(mount.calls, ["activate"], "activate() 在扩展激活返回之前已经走完");
     const status = readExtStatus();
     assert.equal(status.v, 1, "既有字段原样保留");
