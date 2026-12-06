@@ -254,7 +254,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* ---------- 工作流 run 卡 chip（v332，specs/workflow-support.md）：会话流的宿主动态
+    /* ---------- 工作流 run 卡 chip（v332）：会话流的宿主动态
      * 工作流卡片（[data-testid="workflow-card"]，data-workflow-run-id 携带 runId）注入
      * 运行汇总。数据双源：
      * ① 泵快照 sub.list 的 sess_dwf-<runId> 前缀行（完成态，每 ask 落库后随推送刷新）——
@@ -410,7 +410,7 @@
           chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         /* tooltip 包每拍重写（v334）：requests/actor 名只进包不进 sig——ask 空结算或
-         * 任务名后补时保持「打开瞬间内容最新」（specs/perf-lag-reduction.md §1）。 */
+         * 任务名后补时保持「打开瞬间内容最新」。 */
         var actors = [];
         for (var ai = 0; ai < g.actors.length; ai++) {
           var a0 = g.actors[ai];
@@ -424,7 +424,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* 心跳读快照（issue #309，specs/perf-lag-reduction.md 规则 10）：100ms 心跳不得对桥包装
+    /* 心跳读快照（issue #309 规则 10）：100ms 心跳不得对桥包装
      * getState()——桥 v2 每次读都是整窗深拷贝（O(window)：本机 374 行 ≈1ms，报告者 6868 行 ≈86ms；
      * 心跳每拍读两次就把主线程占满）。通知回调已把最新快照记在 handle 上（snap/snapAt），心跳路径的
      * 消费方（bridgeTick 健康检查、subRunningList、「思考中」合成）都读这份记录。记录超过
@@ -441,7 +441,7 @@
       }
       var snap = null, t0 = perfMs();
       try { var st = h.store.getState(); snap = (st && st.snapshot) || null; } catch (e) { snap = null; }
-      /* v349（issue #342，specs/perf-lag-reduction.md 规则 18a）：回源即整窗深拷贝，长窗口
+      /* v349（issue #342 规则 18a）：回源即整窗深拷贝，长窗口
        * 会话单次可达几十 ms（报告者 6868 行 ≈86ms）——实测 ≥8ms 时把本 handle 的新鲜窗
        * 逐档退避 2s→4s→8s，<8ms 立即回 1 档（小窗口/新会话自动恢复 2s）。影响面只有
        * 静默期「思考中已观察 Xs」走字粒度与探活延迟（≤8s）；活跃期快照由通知回调写入，
@@ -453,7 +453,7 @@
       h.snapAt = now;
       return snap;
     }
-    /* ---------- 运行中子代理集合补给（v333，specs/agent-background-support.md）：
+    /* ---------- 运行中子代理集合补给（v333）：
      * rows 行（turn-stats 透传，父会话尾部 60 行窗口内）∪ 桥快照 backgroundWorks 的
      * 后台智能体条目——后台运行中用户继续对话会把启动行滚出窗口，backgroundWorks
      * 是事件驱动 state 键、窗口无关（kind 闭集 bash|subagent|workflow，status 闭集
@@ -482,7 +482,7 @@
       return list;
     }
     if (typeof zuRcMarked === "function") subRunningList = zuRcMarked("subRunningList", subRunningList);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
-    /* ---------- 状态面板 Agents 行速率 chip（v333，specs/agent-background-support.md）：
+    /* ---------- 状态面板 Agents 行速率 chip（v333）：
      * 宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id，
      * e2e 锁定）是后台智能体的主要运行态 UI，宿主只有 elapsed 计时无用量。行内注入
      * .zu-substat（独立类名：不被 subRate 门的摘净选择器误伤，但同受 state.show.subRate
@@ -557,7 +557,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* ---------- 主格子代理运行态合成（v336，specs/agent-background-support.md §3）：
+    /* ---------- 主格子代理运行态合成（v336）：
      * 后台智能体经 backgroundWorks 补给进槽位后，主会话自身无实时轮（空闲/上一轮已
      * 完成）时速度格仍静态显示会话均——合成 runningTool=Agent 态让 zuBarSpeedView 走
      * 既有子代理分支（「子代理运行中 · 估 X t/s」×N，槽位有估算时；绑定中/思考期
@@ -739,7 +739,7 @@
       var tracker = TURN_STATS.createTracker();
       var initModelKey = paneLiveModelKey(sid);
       var initC2t = typeof zuC2tRead === "function" ? zuC2tRead(initModelKey, sid) : null;
-      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null };
+      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null, pc4SubSeen: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
         if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
@@ -758,6 +758,7 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        try { pc4SubmittedScan(handle, rows); } catch (ePc4s) { }   // PC4 提交行就地分类（consent 门；runtime 缺席零开销）
         if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
         try { updateLive(); } catch (e) { FATAL.bridgeLiveErr = String((e && e.stack) || e); }
@@ -849,8 +850,9 @@
       try { subRateTick(subRunningList(stats)); }   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
+      try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
-      /* RaxBox S05（specs/raxbox-foundation.md §3.4）：zusage3.evSpeed opt-in 时，生成中
+      /* RaxBox S05：zusage3.evSpeed opt-in 时，生成中
        * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器
        * 无此轮实时速率（未 opt-in/未流式/终态）时 evRate 为 null，stats 逐字节走 legacy
        * tracker 直读路径——legacy 语义零改动，消费切换只发生在 opt-in 用户的真实格面上。 */
@@ -862,7 +864,7 @@
       }
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
-       * 快照，只供格面，specs/speed-chip-stable-slot.md） */
+       * 快照，只供格面） */
       var rview = stats ? zuBarSpeedView(stats, h && h.charsPerToken, subRate.sum,
         /* 本 pane 会话行（render 缓存），不取 payload 顶层 session——那是全局最近活跃
          * 会话，多窗/分栏下会把别的会话的会话均串进本格（v181 补修）。 */
@@ -870,13 +872,13 @@
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
       if (typeof zuMascotNotify === "function" && typeof wantedEl !== "undefined" && wantedEl) {
         try {
-          /* v554：第三参带会话与轮身份（specs/pet-library.md §9.3）——第三方宠物的成功庆祝按 sid+turnId 去重，
+          /* v554：第三参带会话与轮身份——第三方宠物的成功庆祝按 sid+turnId 去重，
            * 缺 turnId 不庆祝；旧实现不读第三参，行为不变 */
           zuMascotNotify(wantedEl, zuMascotTaskPose(stats), { sid: h ? h.sid : "", turnId: bridge.turnId || "",
             rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
-      /* Pet 3.0 额度情绪（specs/smart-pet-quota-notify.md §2）：只消费本实例闭包刚解析好的额度快照与 chip 主显源
+      /* Pet 3.0 额度情绪：只消费本实例闭包刚解析好的额度快照与 chip 主显源
        * （quotaSourceId / effectiveQuotaProvider），零新增轮询、零新增请求；未 start（分片缺席/移动端）或旧构建
        * 时 onFrame 自吞，不改变帧分发与各实例渲染。只挂这一处（00 分片分发处不重复挂，避免同帧双发事件）。 */
       if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") {
@@ -884,7 +886,7 @@
           zuPetQuota.onFrame(lastQuotaAll, { sourceId: quotaSourceId, provider: effectiveQuotaProvider() });
         } catch (eQ) { }
       }
-      /* Pet 3.0 等待确认上报（specs/smart-pet-quota-notify.md §3）：同一 sid:turnId 只在出现/解除沿上报一次；
+      /* Pet 3.0 等待确认上报：同一 sid:turnId 只在出现/解除沿上报一次；
        * 缺 sid/turnId 不上报（无身份不建键）。主进程再过焦点门与类别开关，渲染端 fire-and-forget。 */
       if (typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.report === "function") {
         try {
@@ -957,7 +959,7 @@
         if (liveEl.className !== cls) liveEl.className = cls;
         /* v97：子代理速率是渲染端实时状态（不在泵快照里），tooltip 里的逐子代理
          * 行随原地改字一起刷新——内容签名没变时 drawTip 幂等只调位置，不闪烁。
-         * 性能治理（specs/perf-lag-reduction.md §4）：未悬停本格时不再每拍白建整张 V2 速度卡
+         * 性能治理：未悬停本格时不再每拍白建整张 V2 速度卡
          * （心跳 10Hz + store 通知，6000 轮历史时 ~5ms/次）——只记最新 view 并标失鲜，
          * drawTip 打开瞬间经 liveTipRefresh 补建，兜底每 1s 保鲜一次；悬停本格仍每拍构建。
          * tooltip 一律读真实视图 rview（不受格面防抖/节流影响）。 */
@@ -1000,7 +1002,7 @@
         return;
       }
       liveTextCur = view ? view.text : "";
-      /* 性能治理（specs/perf-lag-reduction.md §6）：非 live（view 为 null，历史/空闲会话）且数据帧引用
+      /* 性能治理：非 live（view 为 null，历史/空闲会话）且数据帧引用
        * 未变时，100ms 心跳不重复整条 render——html() 急切构建全部 tooltip 串 + 五个 enhance* 全文档查询，
        * 单次约 8~20ms，v90「空转无性能顾虑」的前提（只比较不写 DOM）并不成立。数据帧变化、live↔非 live
        * 切换、设置/主题变化（直调 render）仍即时；500ms 兜底与 heavy(600ms) 同量级。 */
@@ -1011,7 +1013,7 @@
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
     }
     if (typeof zuRcMarked === "function") updateLive = zuRcMarked("updateLive", updateLive);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
-    /* ---------- 展示协调器（specs/speed-chip-stable-slot.md）：真实视图 → 展示视图 ----------
+    /* ---------- 展示协调器：真实视图 → 展示视图 ----------
      * 无定时器：每次 updateLive / html() 到达时按时间戳裁决，实例闭包状态随实例销毁，按
      * 「会话 sid + 轮 id」隔离。硬边界立即上屏（身份变化、数据源切换、最终态 avg/real 进出）；
      * 运行态之间的切换需候选连续保持 debounce 毫秒，且 thinking/estimate 这类非关键中间态至少
@@ -1162,7 +1164,7 @@
       streamSid = sid; streamRoot = root; streamTl = root ? zuStreamContainer(root) : null;
       zuStreamAttach(api, sid, root, streamTl);
     }
-    /* 速度入口（specs/statusbar-cross-platform-architecture.md）：桌面由现有心跳按需绑定
+    /* 速度入口：桌面由现有心跳按需绑定
      * store/tracker，手机从普通快照显示中继投影的速度，由平台交付空清理函数。 */
     function startLiveSpeed(pane) {
       if (typeof mobileMode !== "undefined" && mobileMode) {
@@ -1178,8 +1180,154 @@
     }
     var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
 
+
+    /* ---------- PC4 Beta 陪伴运行时桥接钩子（定点扩展，CONTRACT_LOCK §5/§7；不动本文件其余逻辑）----------
+     * phase 快照 / 活动焦点沿 / 提交行就地分类 / runtime 启动 / 睡眠意图转发 / 名册上报（V1 zuPetBhv
+     * 宿主信号入口已随 V1 行为分片整体删除，X14——本桥是 V2 唯一宿主信号入口）。经 ZU_PC4_RUNTIME
+     * 门面（缺席/未 start 零开销短路）；只有「泵确认的当前会话」的本 pane 才上报
+     * （primarySid 只跟当前会话；辅助对话窗格与 sess_subagent_ 只读分栏不认领）。submitted.meta 经 scanSubmitted
+     * 就地分类（注入 ZU_PC4_SEMANTICS）：原文只活在闭包内存，出门面只传 {topicId?,memeId?,messageId}
+     * （consent=false 连行文本都不读，永不过 IPC/日志）。 */
+    var pc4Seq = 0, pc4LastSid = null, pc4LastPhase = "", pc4SenseAt = 0, pc4HiddenSeen = null, pc4ModalSeen = null;
+    var pc4WasActive = false;   /* R1-2 激活沿：runtime 激活瞬间强制重喂一次名册 */
+    /* R1-2：grant 身份计数（windowKey=实例键；focus/stage 代际在沿上递增，经 runtime 镜像主进程对账）。 */
+    var pc4WinKey = "wk-" + pid;
+    var pc4FocusGen = 1, pc4StageGen = 1;
+    function pc4PaneReports() {   // 泵确认的焦点会话才喂；返回可上报 sid 或空串
+      var sid = instSid || pickedSid || "";
+      if (!sid || String(pid).indexOf("selection-side-chat:") === 0 || String(sid).indexOf("sess_subagent_") === 0) return "";
+      var want = typeof window !== "undefined" && window ? window.__zusageWantSid : undefined;
+      return typeof want === "string" && want !== sid ? "" : sid;
+    }
+    function pc4BridgeFeed(stats) {   // 相位变化才发快照；同拍带焦点/自家弹窗/挂起沿与兜底喂拍（≥1s 一报）
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeTaskSnapshot !== "function") return;
+      var sid = pc4PaneReports();
+      if (!sid) return;
+      if (pc4LastSid !== null && pc4LastSid !== sid) ZU_PC4_RUNTIME.onBridgeNavigation();   // 原地切会话：清任务投影
+      pc4LastSid = sid; var phase = ZU_PC4_RUNTIME.phaseOfStats(stats);
+      if (phase !== pc4LastPhase) {
+        pc4LastPhase = phase;
+        ZU_PC4_RUNTIME.onBridgeTaskSnapshot({ sid: sid, turnId: bridge.turnId || "", phase: phase, seq: ++pc4Seq, subagentCount: stats && Array.isArray(stats.runningSubagents) ? stats.runningSubagents.length : 0, progressSupported: false });   // 渲染端无可信进展标记：卡住判定由主进程侧补
+      }
+      var now = Date.now(), hidden = false, focused = true;
+      if (now - pc4SenseAt < 1000) return;   // 焦点/弹窗/挂起沿 ≥1s 一报
+      pc4SenseAt = now;
+      /* 激活沿强制重喂名册：runtime 激活前的 roster 喂入被 ready 门丢弃，而桥侧签名已消费——
+       * 不重喂则引擎 roster 恒空、pickActor 恒 null（P8 真机定位：自动表现为哑的根因之一）。 */
+      var pc4ActiveNow = false;
+      try { pc4ActiveNow = ZU_PC4_RUNTIME.engineSnapshot().active === true; } catch (eAn) { }
+      if (pc4ActiveNow && !pc4WasActive) pc4RosterSig = "";
+      pc4WasActive = pc4ActiveNow;
+      pc4RosterFeed();   // 名册签名比对（变化才发 roster.changed；与焦点沿同拍）
+      try { hidden = document.hidden === true; focused = typeof document.hasFocus === "function" ? document.hasFocus() : true; } catch (e) { }
+      if (hidden !== pc4HiddenSeen) { var was = pc4HiddenSeen; pc4HiddenSeen = hidden; if (was !== null) ZU_PC4_RUNTIME.onBridgeLifecycle(hidden ? "suspend" : "resume"); }
+      if (!hidden) {
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
+        ZU_PC4_RUNTIME.onBridgeFocus({ focused: focused, visible: !hidden });
+      }
+      var modal = panel.classList.contains("open") || morePanel.classList.contains("open") || (typeof subPopOpen === "function" && subPopOpen());
+      if (modal !== pc4ModalSeen) { ZU_PC4_RUNTIME.onBridgeActivity({ kind: modal ? "modal" : "input" }); pc4ModalSeen = modal; }   // 关自家浮层视同一次活动
+      ZU_PC4_RUNTIME.pumpTick();   // 兜底喂拍（表现层总拍缺席时生效；pump 已挂时零操作）
+    }
+    var pc4RecentLines = [];   /* 应用级「最近实际展示」台词 ID 环（stage 推入并截断 ≤20，契约锁 §1） */
+    var pc4RosterSig = "";
+    /* 名册上报（PC4 P7 接线）：mascot 演员集 → 引擎 roster.changed。角色集或主伙伴在场性变化才发
+     * （引擎 pickActor 依赖 roster；主伙伴不在场不猜——按在场首位兜底，全空照发让引擎静默）。 */
+    function pc4RosterFeed() {
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.onBridgeRoster !== "function" ||
+          typeof ZU_MASCOT_PC4_API === "undefined" || !ZU_MASCOT_PC4_API || typeof ZU_MASCOT_PC4_API.listActors !== "function") return;
+      var acts = [];
+      try { acts = ZU_MASCOT_PC4_API.listActors() || []; } catch (eLA) { return; }
+      var keys = [];
+      for (var ai = 0; ai < acts.length; ai++) {
+        var ak = acts[ai] && acts[ai].petKey;
+        if (ak && keys.indexOf(ak) < 0) keys.push(ak);
+      }
+      var prim = "";
+      try {
+        var vR = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+        prim = vR && vR.roster && typeof vR.roster.primaryPetKey === "string" ? vR.roster.primaryPetKey : "";
+      } catch (eV) { }
+      if (prim && keys.indexOf(prim) < 0) prim = "";
+      if (!prim && keys.length) prim = keys[0];
+      var sig = keys.join(",") + "|" + prim;
+      if (sig === pc4RosterSig) return;
+      pc4RosterSig = sig;
+      pc4StageGen += 1;   // R1-2：舞台代际真值（协调器 roster.stageGeneration>0 才放 grant）
+      if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ stageGeneration: pc4StageGen });
+      ZU_PC4_RUNTIME.onBridgeRoster({ keys: keys, primaryKey: prim || null, stageGeneration: pc4StageGen });
+    }
+    function pc4RuntimeBoot() {   /* 进程级单例启动（幂等，已有代在跑不换引擎；停用态由后续实例再 start 恢复） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.autoStart !== "function" || typeof ZU_PC4_CORE === "undefined" || !ZU_PC4_CORE || typeof zuPetClient === "undefined" || !zuPetClient) return;
+      if (ZU_PC4_RUNTIME.engineSnapshot().active) return;   // 已有代在跑不换引擎
+      var lang = "zh"; try { lang = state.lang === "en" ? "en" : "zh"; } catch (eL) { }
+      try {
+        /* 表现层组装（PC4 Beta）：stage 工厂 + mascot API + 唯一语料/选择器/语义注册表；任一缺席则
+         * 无表现启动（效果按 dropped 结案，runtime 排期照常——A04'' 语义）。 */
+        var pres = null;
+        if (typeof ZU_PC4_STAGE !== "undefined" && ZU_PC4_STAGE && typeof ZU_PC4_STAGE.create === "function" &&
+            typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API &&
+            typeof ZU_PC4_DIALOGUE !== "undefined" && ZU_PC4_DIALOGUE &&
+            typeof ZU_PC4_CORPUS !== "undefined" && ZU_PC4_CORPUS) {
+          pres = ZU_PC4_STAGE.create({
+            doc: document,
+            mascotApi: ZU_MASCOT_PC4_API,
+            dialogue: ZU_PC4_DIALOGUE,
+            corpus: ZU_PC4_CORPUS,
+            semantics: typeof ZU_PC4_SEMANTICS !== "undefined" ? ZU_PC4_SEMANTICS : undefined,
+            rng: Math.random,
+            lang: lang,
+            personaOf: function (petKey) {
+              var v = typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null;
+              var e = v && v.pets ? v.pets[petKey] : null;
+              return e && typeof e.personaPreset === "string" ? e.personaPreset : "default";
+            },
+            recentRing: pc4RecentLines,
+            now: function () { return perfMs(); }
+          });
+        }
+        if (typeof ZU_PC4_RUNTIME.setFocusIdentity === "function") ZU_PC4_RUNTIME.setFocusIdentity({ windowKey: pc4WinKey, focusGeneration: pc4FocusGen, stageGeneration: pc4StageGen });
+        ZU_PC4_RUNTIME.autoStart({ core: ZU_PC4_CORE, client: zuPetClient, lang: lang,
+          now: function () { return perfMs(); }, wall: function () { return Date.now(); },
+          presentation: pres || undefined,
+          /* 泵装配：mascot 总拍同时驱动引擎 tick 与 presentation.pump（气泡结算/TTL/退场摘除靠它）。 */
+          pump: (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.setPump === "function")
+            ? function (fn) {
+              return ZU_MASCOT_PC4_API.setPump(function (nowMs) {
+                try { fn(nowMs); } catch (eTick) { }
+                if (pres && typeof pres.pump === "function") { try { pres.pump(nowMs); } catch (ePres) { } }
+              });
+            }
+            : undefined,
+          cfgProvider: function () { return typeof zuPetClient.pc4View === "function" ? zuPetClient.pc4View() : null; } });
+        /* 睡眠意图转发（PC4 P7 接线，X06 替代面收口）：mascot requestSleepIntent 的乐观本地投影之后，
+         * 意图经本钩子进 runtime → engine sleep.intent（引擎是权威，后续 setSleepPhase 校正）。
+         * V1 setSleep 兜底已删，本登记是菜单/键盘 S/拖拽唤醒的唯一转发路径。 */
+        if (typeof ZU_MASCOT_PC4_API !== "undefined" && ZU_MASCOT_PC4_API && typeof ZU_MASCOT_PC4_API.setSleepIntentHook === "function") {
+          ZU_MASCOT_PC4_API.setSleepIntentHook(function (petKey, intent, on) {
+            if (typeof ZU_PC4_RUNTIME !== "undefined" && ZU_PC4_RUNTIME && typeof ZU_PC4_RUNTIME.onBridgeSleepIntent === "function") {
+              ZU_PC4_RUNTIME.onBridgeSleepIntent({ petKey: petKey, intent: intent, on: on });
+            }
+          });
+        }
+      } catch (eBoot) { }
+    }
+    pc4RuntimeBoot();
+    /* PC4 用户活动上报（keydown 捕获；≥1s 节流与 isComposing 门在门面内；绝不取键值，随实例 dispose 归零） */
+    listenGlobal(document, "keydown", function (e) {
+      if (inactive() || typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || !pc4PaneReports()) return;
+      ZU_PC4_RUNTIME.onBridgeActivity({ kind: e && e.isComposing ? "composing" : "input" });   // 只报「有输入/IME 组合」事实
+    }, true);
+    function pc4SubmittedScan(handle, rows) {   /* PC4 submitted.meta 就地分类（consent 门 + v521 只读纪律；记账与白名单收口在 scanSubmitted） */
+      if (typeof ZU_PC4_RUNTIME === "undefined" || !ZU_PC4_RUNTIME || typeof ZU_PC4_RUNTIME.scanSubmitted !== "function" || typeof ZU_PC4_SEMANTICS === "undefined" || !ZU_PC4_SEMANTICS) return;
+      ZU_PC4_RUNTIME.scanSubmitted(handle, rows, bridge.turnId || "", function (text) {
+        var topic = ZU_PC4_SEMANTICS.classifyTopic(text), meme = ZU_PC4_SEMANTICS.matchMeme(text, { enabled: true });
+        return { topicId: topic && topic.confidence !== "weak" && topic.topicId !== "general" ? topic.topicId : "", memeId: meme && meme.memeId ? meme.memeId : "" };
+      });
+    }
+
     var mobileViewKey = "";
-    /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：实例选数收敛到平台
+    /* v498 C 阶段：实例选数收敛到平台
      * selectView（每次某个分栏渲染时）。桌面实现在本实例闭包（sessionFor 匹配本分栏 +
      * pickCurrent 启发式 + stub 空态 + 从所属主机选今日量）；手机实现由 loader 交付
      * （mobileContext 复核页面当前聊天与唯一目标行）。返回 {state, scopeKey, session,
@@ -1291,7 +1439,7 @@
       reportQuotaSelections();
       quotaSourceId = "";
       lastQuotaAll = d.quota && typeof d.quota === "object" ? d.quota : null;
-      /* Pet 3.0 聊天 follow 模式的会话模型候选（specs/smart-pet-env-chat.md §4；roles/F-integration.md §4）：取本实例
+      /* Pet 3.0 聊天 follow 模式的会话模型候选（smart-pet-env-chat.md（git 历史） §4；roles/F-integration.md §4）：取本实例
        * 当前会话最近一次请求的 provider/model（同一行，配对一致）。zuPetChat 是文档级单例，多分栏时以最近更新的
        * 分栏为准；主进程聊天服务仍按「可用模型白名单」复核，这里只是提供候选。 */
       if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.setSessionModel === "function") {
@@ -1338,7 +1486,7 @@
         /* v62（issue #14 / #10）：该会话不在本地库且没命中远端 → 条面给一次配置指引，
          * 把"各项全 0 = 插件坏了"的误判转成可执行的下一步；远端命中的会话由 ☁ 徽标那套说明。 */
         not_local: (d.not_local || []).indexOf(p.sid) >= 0 && !p.remote,
-        stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告（specs/stats-query-failure-visibility.md §3）
+        stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告
         remote_enabled: !!d.remote_enabled,
         remote_stale: !!p.remote_stale,
         /* v615（issue #670）：查询未成功过，徽标升「远端未同步」态的依据（整行注释：行尾
@@ -1543,7 +1691,7 @@
       if (tip.__zuSpeedSize && (tip.__zuSpeedSize.vw !== innerWidth || tip.__zuSpeedSize.vh !== innerHeight)) spdFitTip(tip, true);
       if (tip.__zuModelFitWidth !== innerWidth) { fitModelNames(tip); tip.__zuModelFitWidth = innerWidth; }
       /* v412 统计卡响应式模式：按卡根实测内容宽写 data-zu-mode（full=距理想宽 <32px/
-       * compact=已偏离理想宽未降列/narrow≥360/tiny<360，specs/stat-tooltip-responsive.md
+       * compact=已偏离理想宽未降列/narrow≥360/tiny<360
        * §2）。阈值相对每卡 data-zu-w——540 理想宽的本轮卡在宽窗口恒 full，760 的项目卡
        * 684 时是 compact。容差取 32px：卡根外层 .tip 自带 padding 10px 13px + border
        * 1px（box-sizing:border-box）= 28px chrome，原值 24px 使 full 档在真实 DOM 恒

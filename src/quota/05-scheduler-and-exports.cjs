@@ -1,5 +1,5 @@
 /* ---------- 多源调度器 ---------- */
-/* 单源熔断（specs/quota-tier-circuit-breaker.md）：同一源连续 CIRCUIT_THRESHOLD 次 network_error /
+/* 单源熔断：同一源连续 CIRCUIT_THRESHOLD 次 network_error /
  * parse_error 即熔断，按 CIRCUIT_MS 升档（15 分 → 1 小时 → 6 小时封顶）只暂停该源的自动查询，
  * 不拖慢、不阻塞其它源；限流、鉴权、无订阅与成功都清零计数。状态只在内存，随主进程生灭，不落盘。 */
 const CIRCUIT_THRESHOLD = 3;
@@ -61,7 +61,7 @@ function createQuotaClient(opts) {
     return qErr("network_error", "HTTP " + status, { httpStatus: status });
   }
   async function rawFetch(url, headers, ctl, method, body) {
-    /* 资源中心自有请求字节计量（specs/resource-center-interfaces.md §A.3 rcRelay）：采样器未部署时
+    /* 资源中心自有请求字节计量：采样器未部署时
      * globalThis.__zusageResmon 为 undefined，守卫直通零开销；只记方向与字节数，不记 URL/头/内容。
      * 钩子自吞异常：额度链路不依赖 relay 实现恒不抛。 */
     const resmon = globalThis.__zusageResmon;
@@ -153,7 +153,7 @@ function createQuotaClient(opts) {
   let primaryProvider = "";  // 最近一次 noteProvider 的原始 provider 串
   let seq = 0;
   let isolatedSettled = false;   // activeSet 里发生过未通知的隔离结算：tick 循环后补一次通知
-  /* 套餐额度消耗明细（specs/quota-usage-details.md）：控制器在本函数作用域内装配，
+  /* 套餐额度消耗明细：控制器在本函数作用域内装配，
      偏好与运行目录由注入侧传入（缺省=功能开、快照记录关、不落盘）。 */
   const qd = createQuotaDetailController({
     j, states, now, quotaOn,
@@ -242,7 +242,7 @@ function createQuotaClient(opts) {
     st.circuitUntil = 0;   // 成功即闭合熔断
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
-    if (st.id === "bigmodel") {   // 自动核销：评估 + 高水位提频（specs/auto-reset-card.md §3/§5）
+    if (st.id === "bigmodel") {   // 自动核销：评估 + 高水位提频
       autoRestoreFill(value);
       const hw = autoHighWaterCall();
       if (hw > 0) st.nextAt = Math.min(st.nextAt, now() + hw);
@@ -370,7 +370,7 @@ function createQuotaClient(opts) {
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
     const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
     for (const id of fixedContextIds) wantedIds.add(id);
-    const keepAlive = autoKeepAliveBigmodel();   // 自动核销保活（specs/auto-reset-card.md §5）
+    const keepAlive = autoKeepAliveBigmodel();   // 自动核销保活
     if (keepAlive) wantedIds.add("bigmodel");
     for (const id of wantedIds) {
       if (id === "team") {
@@ -555,7 +555,7 @@ function createQuotaClient(opts) {
    * stale（同额度链口径），绝不构造假数据。 */
   const RESET_ORIGIN = "https://zcode.z.ai";
   const RESET_LIST_ORIGIN = "https://bigmodel.cn";
-  const RESET_USE_PATH = "/api/v1/coding-plan/reset/use";   // 宿主 useCodingPlanReset 同族核销端点（specs/auto-reset-card.md §1）
+  const RESET_USE_PATH = "/api/v1/coding-plan/reset/use";   // 宿主 useCodingPlanReset 同族核销端点
   const AUTO_QUOTA_ORIGIN = "https://bigmodel.cn";          // 两段复核的实时额度来源（与 bigmodel 适配器同源同头）
   const RESET_FAMILIES = [
     { fam: "bigmodel", credKey: "oauth:bigmodel:access_token", listPath: "/api/biz/customer-package-reset/list?targetType=PERSONAL" },
@@ -673,7 +673,7 @@ function createQuotaClient(opts) {
             (force || t - st.listFetchedAt >= RESET_LIST_TTL_MS)) {
           /* 网页控制台列表端点：补充近 7 天过期卡与上次重置时间（status 无过期历史）。
            * 与 subscription 同款可选并行——失败/形状变化静默降级，不影响 status 主链。
-           * 列表与 status 同节奏（RESET_LIST_TTL_MS = RESET_TTL_MS，specs/reset-card-refresh.md）：
+           * 列表与 status 同节奏（RESET_LIST_TTL_MS = RESET_TTL_MS）：
            * 徽标张数读 status、tooltip 明细读 list，status 到期重查的同一轮必打列表，两边同轮落库；
            * TTL 内的 poke 轮只刷 status，force 仍必打；团队分支不走这里（团队 list 就是主链）。 */
           listAttempted = true;
@@ -711,7 +711,7 @@ function createQuotaClient(opts) {
         st.backoffIdx = 0;
         st.nextAt = doneAt + RESET_TTL_MS;
         if (listAttempted) st.listFetchedAt = doneAt;
-        if (famConf.fam === "bigmodel") maybeAutoReset("reset_settle");   // 自动核销评估（specs/auto-reset-card.md）
+        if (famConf.fam === "bigmodel") maybeAutoReset("reset_settle");   // 自动核销评估
       }).catch((e) => {
         if (!resetGateOpen() || resetStates.get(famConf.fam) !== st || ep !== st.epoch) return;
         if (syncResetCredential(st, resolveResetCred(famConf))) { if (onUpdate) onUpdate(); return; }
@@ -783,7 +783,7 @@ function createQuotaClient(opts) {
     return poked;
   }
 
-  /* ---------- 自动使用 5 小时重置卡（specs/auto-reset-card.md，显式 opt-in，默认关） ----------
+  /* ---------- 自动使用 5 小时重置卡（auto-reset-card.md（git 历史），显式 opt-in，默认关） ----------
    * 决策纯函数与配置规范化在 05-auto-reset.cjs；本节持状态与执行器。端点为宿主同族
    * POST /api/v1/coding-plan/reset/use（body 只有 idempotency_key + reset_type，服务端
    * 自选卡），鉴权与 reset/status 完全同款（resolveResetCred 产物）。配置自读
@@ -850,7 +850,7 @@ function createQuotaClient(opts) {
       lastUsedAt: st && st.value && st.value.lastUsedAt ? st.value.lastUsedAt : 0,
     };
   }
-  /* 自动核销保活（specs/auto-reset-card.md §5）：auto_reset_card 开启、两开关都开、且本机有
+  /* 自动核销保活：auto_reset_card 开启、两开关都开、且本机有
    * BigModel 个人 OAuth + zcodejwttoken 时，即使焦点 pane 已切到别的模型也继续轮询 bigmodel
    * 额度源——否则「卡快到期就烧掉」在换模型时静默失效（2026-12-04 真机实证：切到 MiniMax 后
    * bigmodel 源被 deactivateSource 撤销，判定恒 stale_data）。⚙ 显式禁用（enabled:false）与
@@ -1264,7 +1264,7 @@ module.exports = {
   decryptValue,
   deriveCipherKey,
   hostCredDecrypt,   // issue #393：model-puller 套餐 token 目录同走键名代际回退单一实现
-  evaluateAutoReset,       // 自动核销纯函数（specs/auto-reset-card.md，测试直接驱动）
+  evaluateAutoReset,       // 自动核销纯函数（auto-reset-card.md（git 历史），测试直接驱动）
   normalizeAutoResetCfg,
   classifyAutoUseFailure,
   autoHighWaterPollMs,
@@ -1275,7 +1275,7 @@ module.exports = {
   v2KeyRetryNow,
   jwtExpMs,
   normalizeQuotaBody,
-  normalizeMcpUsageBody,       // 套餐额度消耗明细（specs/quota-usage-details.md）
+  normalizeMcpUsageBody,       // 套餐额度消耗明细
   normalizeCreditUsageDetail,
   qdSelectToolLimit,
   qdToolSummary,

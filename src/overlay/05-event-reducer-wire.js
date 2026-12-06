@@ -1,4 +1,4 @@
-/* RaxBox Foundation Phase II S05：事件归约器生产接线（specs/raxbox-foundation.md §3.4）。
+/* RaxBox Foundation Phase II S05：事件归约器生产接线。
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
  * 状态条主 chip 的生成中速率（08 分片 zusage3.evSpeed opt-in 时读 liveRateFor）。

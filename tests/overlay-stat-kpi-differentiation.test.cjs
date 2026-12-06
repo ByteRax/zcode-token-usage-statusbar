@@ -3,10 +3,10 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v534 统计卡差异化 KPI 与轻量分析（specs/stat-kpi-differentiation.md §2–§4、§7）：
+/* v534 统计卡差异化 KPI 与轻量分析：
  * 构成条四条门控、Token 格占比提示（分母=卡总量）、fxTip 三行（估算非账单 / 匹配层级 /
  * 多供应商）继续生效。
- * v638 Usage Inspector 3.0（specs/stat-inspector-3.md §3 显式取代旧 §2/§3 布局）：
+ * v638 Usage Inspector 3.0：
  * 规模行三格/范围说明/耗时行/工具注记分别迁元信息行规模段、zu-ins-scope 次级段、
  * 扩展区性能组与请求组；估价迁核心摘要键值（fxqIcon 随行）；趋势/分布直跳迁分析壳
  * 趋势入口与扩展区百分位链接。字段集合、口径、门控、缺失显 — 不伪造 0 不变。 */

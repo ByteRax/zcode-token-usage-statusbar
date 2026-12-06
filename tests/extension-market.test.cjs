@@ -21,16 +21,17 @@ process.env.ZUSAGE_PLUGIN_RUNTIME = process.env.ZUSAGE_PLUGIN_RUNTIME || require
 const { createRequire } = require("node:module");
 const requirePlugin = createRequire(__filename);
 const { createMarketMount, normalizeMarketConfig, buildChipText, buildDraftText, validateSnapshotInput,
-  withMarketConfigLock, readMarketConfigFile, writeMarketConfigFile } =
+  withMarketConfigLock, readMarketConfigFile, writeMarketConfigFile, OVERVIEW_IDS,
+  INTRADAY_MIRROR, quoteRangesFor } =
   requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
-const { registerLockContract } = requirePlugin("./helpers/market-config-lock-contract.cjs");
+const { registerLockContract, registerLockWriteFailureContract } = requirePlugin("./helpers/market-config-lock-contract.cjs");
 const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
 const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugin("./helpers/extension-market-harness.cjs");
 
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
 
-/* 配置锁契约（specs/market-settings-panel.md §2.2）：扩展侧实现与主进程桥由同一组用例描述。 */
+/* 配置锁契约：扩展侧实现与主进程桥由同一组用例描述。 */
 const lockRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-lock-"));
 after(() => { try { fs.rmSync(lockRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
 registerLockContract({ name: "行情扩展", withLock: withMarketConfigLock, tmp: () => fs.mkdtempSync(path.join(lockRoot, "d-")) });
@@ -172,7 +173,7 @@ test("[MC-EXT-03] 配置归一：未知键忽略、坏 JSON 回默认并记诊�
   assert.equal(c.market_enabled, false);
   assert.equal(c.market_chip_mode, "fixed");
   assert.equal(c.market_color_mode, "cn");
-  assert.deepEqual(c.market_watchlist, { version: 1, items: [], highFreq: [], groups: {} });
+  assert.deepEqual(c.market_watchlist, { version: 1, items: [], highFreq: [], groups: {}, revision: 0 });
   assert.equal(c.market_providers.sina.enabled, false);
   assert.deepEqual(c.market_routes, { "quote.latest": ["sina"] }, "未知能力键忽略、值非法的能力丢弃");
   assert.equal(c.market_refresh_base_seconds, 30);
@@ -430,7 +431,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     } finally {
       hOff.cleanup();
     }
-    // 合法 settings 分节：凭据只出 hasKey（specs/market-ui.md §8 的 data 形状）
+    // 合法 settings 分节：凭据只出 hasKey
     const settings = await run({ section: "settings" });
     assert.equal(settings.data.credential.hasKey, true);
     assert.equal(settings.module.enabled, true, "投影携带 module 全局字段");
@@ -479,7 +480,8 @@ test("[MC-EXT-06] 18 个动作：白名单校验与正常路径", async () => {
     assert.equal((await act({ action: "watch.remove", instrumentId: "fx:NOPE:NOPE" })).error.code, "invalid-input", "不在自选");
     assert.equal((await act({ action: "watch.pin", instrumentId: XAU, pinned: true })).ok, true);
     assert.equal((await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU] })).error.code, "invalid-input", "集合不等");
-    assert.equal((await act({ action: "watch.reorder", order: [XAU] })).ok, true);
+    // D25 CAS：add+pin 已把 revision 抬到 2，reorder 必须带当前 expectedRevision（缺省 0 会 conflict）
+    assert.equal((await act({ action: "watch.reorder", order: [XAU], expectedRevision: 2 })).ok, true);
     assert.equal((await act({ action: "watch.group", instrumentId: XAU, group: "金属" })).ok, true);
     assert.equal((await act({ action: "watch.group", instrumentId: "fx:NOPE:NOPE" })).error.code, "invalid-input");
     // 超过 50 条 limit-exceeded（先种满；writeConfigFile 是整文件替换，启用键要一起带）
@@ -882,7 +884,7 @@ test("[MC-EXT-06d] 自选分组持久化：watch.group 写进配置文件的 gro
     const r = await act({ action: "watch.group", instrumentId: XAU, group: "  金属  " });
     assert.equal(r.ok, true);
     assert.equal(r.data.groups, 1);
-    assert.deepEqual(h.readConfigFile().market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: { [XAU]: "金属" } });
+    assert.deepEqual(h.readConfigFile().market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: { [XAU]: "金属" }, revision: 2 }, "add+group 各抬一次 revision（D25）");
     assert.equal(await groupOf(), "金属", "投影带出分组（此前投影恒空、输入被静默丢弃）");
     // 重读：新的挂载实例用同一份配置 → 分组还在
     const h2 = createCtx({ marketConfig: h.readConfigFile() });
@@ -906,12 +908,12 @@ test("[MC-EXT-06d] 自选分组持久化：watch.group 写进配置文件的 gro
     assert.deepEqual(h.readConfigFile().market_watchlist.groups, {}, "空白即清除");
     await act({ action: "watch.group", instrumentId: XAU, group: "金属" });
     await act({ action: "watch.remove", instrumentId: XAU });
-    assert.deepEqual(h.readConfigFile().market_watchlist, { version: 1, items: [], highFreq: [], groups: {} }, "删自选项带掉分组");
+    assert.deepEqual(h.readConfigFile().market_watchlist, { version: 1, items: [], highFreq: [], groups: {}, revision: 7 }, "删自选项带掉分组");
     // 归一：groups 里不在自选里的键、空串、非字符串一律丢弃；类型不符记诊断但 items 不受影响
     const c = normalizeMarketConfig({ market_watchlist: JSON.stringify({ version: 1, items: [XAU], highFreq: [], groups: { [XAU]: " 贵金属 ", "fx:NOPE:NOPE": "x", "fx:T:T": "", n: 5 } }) });
-    assert.deepEqual(c.cfg.market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: { [XAU]: "贵金属" } });
+    assert.deepEqual(c.cfg.market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: { [XAU]: "贵金属" }, revision: 0 });
     const c2 = normalizeMarketConfig({ market_watchlist: JSON.stringify({ version: 1, items: [XAU], highFreq: [], groups: [] }) });
-    assert.deepEqual(c2.cfg.market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: {} });
+    assert.deepEqual(c2.cfg.market_watchlist, { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 0 });
     assert.ok((c2.diagnostics || []).some((d) => d.key === "market_watchlist" && d.issue === "groups"), "groups 类型不符记诊断");
     mount.deactivate();
   } finally {
@@ -1335,7 +1337,7 @@ test("[MC-EXT-23] 写配置保留文件里不认识的键（与主进程桥同�
   }
 });
 
-test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0600", { timeout: 10000, skip: process.platform === "win32" && "Windows 无 POSIX 权限位：mode 只跟随只读属性（带写位的 chmod 一律显示 0o666），没有可放宽再收回的 0600" }, async () => {
+test("[MC-EXT-24] D26 读路径校验：凭据文件被外部放宽权限后按未设置处理（不读内容、记诊断）；随后的写入按「先删旧再原子写」重建 0600", { timeout: 15000, skip: process.platform === "win32" && "Windows 无 POSIX 权限位：mode 只跟随只读属性（带写位的 chmod 一律显示 0o666），没有可放宽再收回的 0600" }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   h.writeCredentialFile(TOKEN);
   fs.chmodSync(h.credentialPath, 0o644);
@@ -1344,7 +1346,12 @@ test("[MC-EXT-24] 凭据文件被外部放宽权限后，读取时幂等收回 0
   let mount = null;
   try {
     mount = await mountEnabled(h, fake);
-    assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "激活读回凭据后权限收回");
+    const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+    assert.equal(snap.data.credential.hasKey, false, "读路径：弱权限按未设置，不读内容");
+    assert.ok(mount.exportDiagnostics().counts.credential_unsafe_file >= 1, "记诊断计数");
+    const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "rebuild-token-55667788" });
+    assert.equal(r.ok, true, "写入走先删旧再原子写");
+    assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "重建后权限收回 0600");
   } finally {
     if (mount) mount.deactivate();
     h.cleanup();
@@ -1482,4 +1489,1026 @@ test("[MC-EXT-28] 引擎启动在途时停用、随后启动失败：失败分�
     mount.deactivate();
     h.cleanup();
   }
+});
+
+/* ---------- V3.1 A1（specs/market-architecture.md §4.1 + ADR D17/D18/D19；specs/market-data-contract.md §3 NewsPage）---------- */
+
+const SNAP_T0 = 1700000000000;
+const STALE_Q = { status: "ok", freshness: "stale", marketStatus: "unknown", missingFields: [], warnings: ["rate-limited"] };
+const snapNewsItem = (id) => ({ id, providerId: "eastmoney", publishedAt: SNAP_T0,
+  title: "快讯标题" + id, summary: "摘要", url: "https://www.eastmoney.com/a/" + id, importance: null, tags: [] });
+const withBase = (respond) => {
+  const base = createFakeEngine();
+  return createFakeEngine({ respond: (q) => (respond(q) || base.module.createMarketLifecycle().query(q)) });
+};
+
+test("[MC-EXT-29] P1-01 图表投影解包：chart.intraday 的 data 是 {instrumentId,range,points} 对象，逐点校验（非法点丢弃、全非法视为无图表）", async () => {
+  const pts = [
+    { timestamp: SNAP_T0, price: 2390.5, volume: 12 },
+    { timestamp: SNAP_T0 + 60000, price: 2391.5 },                       // volume 缺省合法
+    { timestamp: SNAP_T0 + 120000, price: 2392.0, volume: null },
+  ];
+  const fake = withBase((q) => (q.capability === "chart.intraday"
+    ? RESULT({ instrumentId: q.instrumentId, range: q.params.range, points: pts }) : null));
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
+    const ov = await run({ section: "overview" });
+    assert.ok(ov.data.chart && Array.isArray(ov.data.chart.points), "总览分时：对象形状解包成点数组（旧口径 Array.isArray(data) 恒假 → null）");
+    assert.equal(ov.data.chart.points.length, 3);
+    assert.equal(ov.data.chart.instrumentId, XAU, "解包对象里的品种 = 总览首资产");
+    assert.equal(ov.data.chart.range, "1d");
+    assert.equal(ov.data.chart.points[0].price, 2390.5);
+    const qt = await run({ section: "quotes", params: { instrumentId: XAU, range: "4h" } });
+    assert.ok(qt.data.intraday && Array.isArray(qt.data.intraday.points) && qt.data.intraday.points.length === 3, "行情页分时同样解包");
+    assert.equal(qt.data.intraday.range, "4h", "range 用解包对象里的值");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+  // 非法点：timestamp 非正有限数 / price 非有限数 / 非对象条目一律丢弃；有合法点就只留合法点
+  const mixed = withBase((q) => (q.capability === "chart.intraday"
+    ? RESULT({ instrumentId: q.instrumentId, range: "1d", points: [
+        { timestamp: -5, price: 1 }, { timestamp: 2, price: "x" }, { timestamp: 3 },
+        { price: 4 }, "junk", null, { timestamp: SNAP_T0, price: 2391.5, volume: 1 },
+      ] }) : null));
+  const h2 = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount2 = await mountEnabled(h2, mixed);
+    const ov2 = await h2.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    assert.deepEqual(ov2.data.chart.points, [{ timestamp: SNAP_T0, price: 2391.5, volume: 1 }], "非法点丢弃，合法点保留");
+    mount2.deactivate();
+  } finally {
+    h2.cleanup();
+  }
+  // 全非法 / 空数组 → 无图表（不交付空壳序列冒充成功）
+  const empty = withBase((q) => (q.capability === "chart.intraday"
+    ? RESULT({ instrumentId: q.instrumentId, range: "1d", points: [{ timestamp: 0, price: 1 }, { timestamp: 5, price: NaN }] }) : null));
+  const h3 = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount3 = await mountEnabled(h3, empty);
+    const run3 = (input) => h3.registeredViews.market.tools.market_snapshot.run(input);
+    const ov3 = await run3({ section: "overview" });
+    assert.equal(ov3.data.chart, null, "全非法点 → 总览无图表");
+    const qt3 = await run3({ section: "quotes", params: { instrumentId: XAU } });
+    assert.equal(qt3.data.intraday, null, "行情页同口径");
+    mount3.deactivate();
+  } finally {
+    h3.cleanup();
+  }
+});
+
+test("[MC-EXT-30] D18 降级保留：分节 error+data 并存时保留数据并带 stale 质量；报价整批失败不连坐 overview 的图表/事件/快讯", async () => {
+  const fake = withBase((q) => {
+    if (q.capability === "news.feed") {
+      return RESULT({ items: [snapNewsItem("n1")], hasMore: false },
+        { error: { code: "rate_limit" }, quality: STALE_Q });
+    }
+    if (q.capability === "calendar.economic") {
+      return RESULT([{ id: "ev1", title: "CPI", importance: 3, scheduledAt: SNAP_T0, status: "scheduled" }],
+        { error: { code: "rate_limit" }, quality: STALE_Q });
+    }
+    return null;
+  });
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
+    const news = await run({ section: "news" });
+    assert.equal(news.data.items.length, 1, "last-good 数据保留（旧口径 !res.error 连 data 一起丢）");
+    assert.deepEqual(news.error, { code: "rate_limit" }, "错误与数据并存");
+    assert.equal(news.quality.freshness, "stale", "stale 标记随投影透出（页面 stale 徽标链路）");
+    assert.deepEqual(news.data.items[0].id, "n1");
+    const cal = await run({ section: "calendar" });
+    assert.equal(cal.data.events.length, 1, "日历同样保留数据");
+    assert.deepEqual(cal.error, { code: "rate_limit" });
+    assert.equal(cal.quality.freshness, "stale");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+  // 报价整批失败：只落到每张卡（MC-EXT-16/17 的逐项信封拆开保留），图表/事件/快讯区块独立存活
+  const bfail = withBase((q) => (q.capability === "quote.batch"
+    ? RESULT(null, { error: { code: "circuit-open" } }) : null));
+  const h2 = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount2 = await mountEnabled(h2, bfail);
+    const ov = await h2.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    assert.deepEqual(ov.error, { code: "circuit-open" }, "整节错误保留（不再 data:null 连坐）");
+    assert.ok(Array.isArray(ov.data.assets) && ov.data.assets.length === OVERVIEW_IDS.length);
+    for (const a of ov.data.assets) {
+      assert.equal(a.quote, null, a.instrumentId + "：无报价");
+      assert.deepEqual(a.error, { code: "circuit-open" }, a.instrumentId + "：整批错误落到卡上");
+    }
+    assert.ok(ov.data.chart && ov.data.chart.points.length === 2, "图表区块独立存活");
+    assert.ok(Array.isArray(ov.data.events) && ov.data.events.length === 1, "事件区块独立存活");
+    assert.ok(Array.isArray(ov.data.news) && ov.data.news.length === 1, "快讯区块独立存活");
+    mount2.deactivate();
+  } finally {
+    h2.cleanup();
+  }
+});
+
+test("[MC-EXT-31] D17 快讯游标贯通：cursor 句柄与 reset 透传给页面；snapshot news 入参只剩 cursor（keyword → invalid-input 且不触引擎）", async () => {
+  const fake = withBase((q) => {
+    if (q.capability === "news.feed") {
+      const page = { items: [snapNewsItem("n1")], hasMore: true, cursor: "em-1700000000000-abcdef" };
+      if (!q.params || !q.params.cursor) page.reset = true;   // 首屏带 reset；合法续页不带
+      return RESULT(page);
+    }
+    return null;
+  });
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
+    const first = await run({ section: "news" });
+    assert.equal(first.data.cursor, "em-1700000000000-abcdef", "不透明句柄字符串透传（不是会被 CURSOR_RE 拒掉的结构对象）");
+    assert.equal(first.data.hasMore, true);
+    assert.equal(first.data.reset, true, "reset 信号透传（页面据此清旧列表）");
+    const q0 = fake.calls.query.length;
+    const second = await run({ section: "news", params: { cursor: "em-1700000000000-abcdef" } });
+    assert.equal(fake.calls.query.length, q0 + 1, "续页查询发出一次");
+    const q = fake.calls.query[fake.calls.query.length - 1];
+    assert.equal(q.capability, "news.feed");
+    assert.equal(q.params.cursor, "em-1700000000000-abcdef", "续页句柄进引擎查询参数");
+    assert.equal(second.data.reset, undefined, "合法续页不带 reset");
+    // E02 残留：修订后的架构分册 §4.1 news snapshot 入参只剩 cursor；关键词只在页面本地过滤（news.search），不进 snapshot
+    assert.deepEqual((await run({ section: "news", params: { keyword: "黄金" } })).error, { code: "invalid-input" });
+    assert.equal(fake.calls.query.length, q0 + 1, "非法入参不触引擎（不再转发给必败的 news.feed）");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-32] M09 镜像：挂载层 OVERVIEW_IDS 与引擎资产目录的 defaultWatch 项按目录顺序一致", () => {
+  const { loadMarket } = requirePlugin("./helpers/market-slices.cjs");
+  const core = loadMarket({ layers: ["core"], expose: ["MKT_INSTRUMENTS"] });
+  const watch = core.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id);
+  assert.deepEqual(OVERVIEW_IDS, watch, "总览固定资产 = 目录 defaultWatch 项，顺序同目录");
+});
+
+test("[MC-EXT-33] D19 refresh 完整 spec 透传：instrumentId / range 原样进引擎；空数组回包 ok:true data:0", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine({ refreshResults: [] });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await act({ action: "refresh", scope: "quote", instrumentId: XAU, range: "4h" })).ok, true);
+    assert.deepEqual(fake.calls.refresh[fake.calls.refresh.length - 1],
+      { scope: "quote", instrumentId: XAU, range: "4h" }, "完整 spec 原样透传（instrumentId 不再被丢在顶层之外）");
+    const empty = await act({ action: "refresh", scope: "watchlist" });
+    assert.equal(empty.ok, true);
+    assert.equal(empty.data, 0, "空数组路径：0 个任务");
+    assert.equal((await act({ action: "refresh", scope: "quote", instrumentId: XAU, range: "1w" })).error.code,
+      "invalid-input", "range 超白名单拒绝");
+    assert.equal((await act({ action: "refresh", scope: "chip", range: "1h" })).ok, true);
+    assert.deepEqual(fake.calls.refresh[fake.calls.refresh.length - 1], { scope: "chip", range: "1h" });
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-34] D19/E03 消费侧：applyConfig 补丁下发 market_watchlist 与 market_chip_instrument（值来自归一化配置）", async () => {
+  // 不接线时引擎 cfg.market_watchlist 恒 {items:[]}（自选手动刷新空转）、market_chip_instrument 恒 null（chip 刷新恒默认黄金）
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_watchlist: { version: 1, items: [XAU, "$bogus$", "fx:USD:JPY"], highFreq: [XAU], groups: { [XAU]: "贵金属" } },
+    market_chip_instrument: "fx:USD:JPY",
+  } });
+  const fake = createFakeEngine();
+  try {
+    const mount = await mountEnabled(h, fake);
+    assert.ok(fake.calls.applyConfig.length >= 1, "引擎启动路径应用过配置");
+    const cfg = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
+    assert.deepEqual(cfg.market_watchlist.items, [XAU, "fx:USD:JPY"],
+      "自选 items 随补丁下发（watchlist 手动刷新的数据源）；非法条目已被归一化层滤掉，不是原样透传");
+    assert.equal(cfg.market_chip_instrument, "fx:USD:JPY", "芯片品种随补丁下发（chip 刷新品种）");
+    // 动作写配置路径（锁内写盘 → applyConfigObject）同样带两键
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await act({ action: "watch.pin", instrumentId: "fx:USD:JPY", pinned: true })).ok, true);
+    await flush();
+    const cfg2 = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
+    assert.deepEqual(cfg2.market_watchlist.items, [XAU, "fx:USD:JPY"], "动作写配置后的补丁仍带两键");
+    assert.ok(cfg2.market_watchlist.highFreq.includes("fx:USD:JPY"), "highFreq 同步更新（同一归一化对象）");
+    assert.equal(cfg2.market_chip_instrument, "fx:USD:JPY");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ---------- V3.1 A5：ADR D25 自选 revision（乐观并发控制） ---------- */
+
+test("[MC-EXT-35] D25 自选 revision：归一化缺省 0、容忍缺失/非法；每次自选变更在锁内 +1 落盘", async () => {
+  const norm = normalizeMarketConfig({ market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } });
+  assert.equal(norm.cfg.market_watchlist.revision, 0, "缺 revision → 0");
+  const norm2 = normalizeMarketConfig({ market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 7 } });
+  assert.equal(norm2.cfg.market_watchlist.revision, 7, "合法 revision 保留");
+  const norm3 = normalizeMarketConfig({ market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: "x" } });
+  assert.equal(norm3.cfg.market_watchlist.revision, 0, "非法 revision → 0");
+  assert.ok(norm3.diagnostics.some((d) => d.key === "market_watchlist" && d.issue === "revision"), "非法 revision 记诊断");
+
+  const h = createCtx({ marketConfig: { market_enabled: true, market_watchlist: { version: 1, items: ["fx:USD:JPY"], highFreq: [], groups: {} } } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const revOf = () => JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist.revision;
+    assert.equal(revOf(), undefined, "前置：文件里还没有 revision 键（现网旧文件）");
+    assert.equal((await act({ action: "watch.add", instrumentId: XAU })).ok, true, "前置：加一个假引擎认识的自选");
+    assert.equal(revOf(), 1, "add：revision 0→1（旧文件缺省 0 起算）");
+    assert.equal((await act({ action: "watch.pin", instrumentId: XAU, pinned: true })).ok, true);
+    assert.equal(revOf(), 2, "pin：+1");
+    assert.equal((await act({ action: "watch.group", instrumentId: XAU, group: "贵金属" })).ok, true);
+    assert.equal(revOf(), 3, "group：+1");
+    assert.equal((await act({ action: "watch.remove", instrumentId: XAU })).ok, true);
+    assert.equal(revOf(), 4, "remove：+1");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-36] D25 reorder CAS：expectedRevision 与当前不一致 → conflict、不落盘；回执带当前 revision 与当前自选", async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_watchlist: { version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: {}, revision: 5 },
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    // 缺省 expectedRevision 视为 0：与当前 5 不一致 → conflict（现网兼容：旧文件无 revision（0）时缺省 0 正常放行）
+    const r0 = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU] });
+    assert.equal(r0.ok, false);
+    assert.equal(r0.error.code, "conflict");
+    assert.equal(r0.revision, 5, "回执带当前 revision");
+    assert.deepEqual(r0.watchlist.items, [XAU, "fx:USD:JPY"], "回执带当前自选");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist.revision, 5, "冲突不落盘");
+    // stale expectedRevision：先按正确 revision 排一次 → 文件 revision+1；再用旧值排第二次 → conflict 且文件未变
+    const r1 = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU], expectedRevision: 5 });
+    assert.equal(r1.ok, true, "按当前 revision 5 排序成功");
+    const saved = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist;
+    assert.equal(saved.revision, 6, "锁内 revision+1 落盘");
+    assert.deepEqual(saved.items, ["fx:USD:JPY", XAU]);
+    const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "watchlist" });
+    assert.equal(snap.data.revision, 6, "投影带出当前 revision（页面回传 expectedRevision 的数据来源）");
+    const r2 = await act({ action: "watch.reorder", order: [XAU, "fx:USD:JPY"], expectedRevision: 5 });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.error.code, "conflict", "stale expectedRevision → conflict");
+    assert.equal(r2.revision, 6);
+    const saved2 = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist;
+    assert.equal(saved2.revision, 6, "第二个 reorder 未落盘");
+    assert.deepEqual(saved2.items, ["fx:USD:JPY", XAU], "顺序保持第一次的结果");
+    // 非法 expectedRevision → invalid-input
+    assert.equal((await act({ action: "watch.reorder", order: [XAU, "fx:USD:JPY"], expectedRevision: -1 })).error.code, "invalid-input");
+    assert.equal((await act({ action: "watch.reorder", order: [XAU, "fx:USD:JPY"], expectedRevision: "6" })).error.code, "invalid-input");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-51] D25 revision 写入方维护：settings.update 通用键写面不旁路——整键替换同样结构归一、丢弃客户端 revision、锁内 current+1（只增不清）", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 7 },
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const onDisk = () => JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist;
+    const reseed = () => { h.writeConfigFile({ market_enabled: true, market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {}, revision: 7 } }); mount.debugReloadConfig(); };
+    // 对象形态仍被 settings.update 的原始类型门拒绝（只有旧 JSON 字符串形态是兼容写面）
+    assert.equal((await act({ action: "settings.update", values: { market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } } })).error.code, "invalid-input");
+    // a) 无 revision 的自选（旧 JSON 字符串形态）：落盘 revision 7→8，内容与 watch 动作同款键级归一
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU, "$bogus$", "fx:USD:JPY"], highFreq: [], groups: { [XAU]: " 贵金属 " } }),
+    } })).ok, true);
+    assert.deepEqual(onDisk(), { version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: { [XAU]: "贵金属" }, revision: 8 },
+      "结构归一（id 白名单、分组清洗）+ 写入方 revision 7→8");
+    // b) 客户端伪造 revision=9999 → 丢弃，落盘 current+1
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU], highFreq: [], groups: {}, revision: 9999 }),
+    } })).ok, true);
+    assert.equal(onDisk().revision, 8, "伪造 9999 不落盘：写入方维护 7→8");
+    // c) 非法结构按既有键级归一回默认（items 空），revision 同样 current+1
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: { market_watchlist: "{bad json" } })).ok, true);
+    assert.deepEqual(onDisk(), { version: 1, items: [], highFreq: [], groups: {}, revision: 8 }, "坏 JSON 回默认 + current+1");
+    // d) 归一后持旧投影 7 的 reorder 得 conflict=8（不被伪造的 9999 骗过）
+    reseed();
+    assert.equal((await act({ action: "settings.update", values: {
+      market_watchlist: JSON.stringify({ version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: {}, revision: 9999 }),
+    } })).ok, true);
+    assert.equal(onDisk().revision, 8, "先按写入方纪律落到 8");
+    const r = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU], expectedRevision: 7 });
+    assert.equal(r.ok, false);
+    assert.equal(r.error.code, "conflict");
+    assert.equal(r.revision, 8, "回执给真实 revision 8（不是被伪造抬高的 9999）");
+    assert.equal(onDisk().revision, 8, "冲突不落盘");
+    // 对照：持当前投影 8 的 reorder 正常放行并 +1
+    const r2 = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU], expectedRevision: 8 });
+    assert.equal(r2.ok, true);
+    assert.equal(onDisk().revision, 9);
+    // settings.update 改别的键不碰自选：revision 原样保留（不清零、不 +1）
+    assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl" } })).ok, true);
+    assert.equal(onDisk().revision, 9, "无关键写入不动 revision");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-37] D25 reorder 兼容现网：无 revision 的旧文件 + 缺省 expectedRevision(0) 正常排序；另一写入方抬高 revision 后 stale 冲突", async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_watchlist: { version: 1, items: [XAU, "fx:USD:JPY"], highFreq: [], groups: {} },   // 旧文件：无 revision
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const r = await act({ action: "watch.reorder", order: ["fx:USD:JPY", XAU] });   // 缺省 0 == 文件缺省 0
+    assert.equal(r.ok, true, "旧文件（revision 视为 0）+ 缺省 expectedRevision 正常放行");
+    const saved = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8")).market_watchlist;
+    assert.equal(saved.revision, 1, "落盘带 revision 1");
+    // 模拟另一写入方（面板 JSON 文本框整键替换）把 revision 抬到 9
+    const cfgFile = path.join(h.runtimeDir, "market-config.json");
+    const raw = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    raw.market_watchlist = { version: 1, items: saved.items, highFreq: [], groups: {}, revision: 9 };
+    fs.writeFileSync(cfgFile, JSON.stringify(raw));
+    const r2 = await act({ action: "watch.reorder", order: [XAU, "fx:USD:JPY"], expectedRevision: 1 });
+    assert.equal(r2.ok, false, "外部抬高 revision 后旧 expectedRevision 冲突");
+    assert.equal(r2.error.code, "conflict");
+    assert.equal(r2.revision, 9);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ---------- V3.1 A5：D27 consent（E06，设置面板分册 §3）：启用即写同意记录 + 补丁下发 + 「需重新确认」投影 ---------- */
+
+test("[MC-EXT-38] D27 E 侧：归一化 market_provider_consents（白名单源、值形状、非法键忽略记诊断）；engineConfig() 补丁下发；settings.update 开关 false→true 同事务写 consent（BLOCKED 镜像不写例外照规则）", async () => {
+  // 归一化：合法记录保留、未知源丢弃、形状非法丢弃记诊断
+  const norm = normalizeMarketConfig({ market_provider_consents: {
+    sina: { admission: "APPROVED", at: 1700000000000 },
+    ghost: { admission: "APPROVED", at: 1 },
+    tencent: { admission: 7, at: 1 },
+    eastmoney: { admission: "APPROVED" },
+    jin10: "yes",
+  } });
+  assert.deepEqual(norm.cfg.market_provider_consents, { sina: { admission: "APPROVED", at: 1700000000000 } },
+    "只留白名单源且值形状合法的记录");
+  assert.ok(norm.diagnostics.some((d) => d.key === "market_provider_consents"), "非法记录记诊断");
+  const normEmpty = normalizeMarketConfig({});
+  assert.deepEqual(normEmpty.cfg.market_provider_consents, {}, "缺省 {}");
+
+  // 动作路径：settings.update 把 sina false→true → 同一次写事务里 consent 记录取挂载层镜像的当前登记状态
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+    const provJson = (sina, tencent) => JSON.stringify({ sina: { enabled: sina }, tencent: { enabled: tencent }, eastmoney: { enabled: false }, jin10: { enabled: false } });
+    assert.equal((await act({ action: "settings.update", values: { market_providers: provJson(true, false) } })).ok, true, "页面同款：JSON 字符串形态");
+    const onDisk = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8"));
+    assert.equal(onDisk.market_provider_consents.sina.admission, "APPROVED", "启用即写同意记录（同一事务落盘）");
+    assert.equal(typeof onDisk.market_provider_consents.sina.at, "number");
+    assert.equal(onDisk.market_provider_consents.tencent, undefined, "没开的源不写记录");
+    // applyConfig 补丁含两键：market_providers + market_provider_consents（引擎第三道门的数据来源）
+    await flush();
+    const cfg = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
+    assert.equal(cfg.market_provider_consents.sina.admission, "APPROVED", "engineConfig 补丁下发 consent 记录");
+    assert.equal(cfg.providers.sina.enabled, true);
+    // 关到 false 不删记录（保留历史）
+    assert.equal((await act({ action: "settings.update", values: { market_providers: provJson(false, false) } })).ok, true);
+    const after = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-config.json"), "utf8"));
+    assert.equal(after.market_provider_consents.sina.admission, "APPROVED", "关到 false 记录保留");
+    assert.equal(after.market_providers.sina.enabled, false);
+    // 重新开启覆盖刷新 at；consent 键不是 settings.update 可直接写的键（白名单外整体拒绝）
+    assert.equal((await act({ action: "settings.update", values: { market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } } })).error.code, "invalid-input",
+      "consent 是写入方维护的元数据，页面不能直写");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-39] D27 E 侧：settings 投影 providers[] 带 consent 复核状态（记录缺失/不匹配 → reconfirm），写入方之外不可伪造", async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: false,
+    market_providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } },
+    market_provider_consents: { tencent: { admission: "BLOCKED", at: 1 } },   // tencent 有记录但不匹配 APPROVED；sina 升级后无记录
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+    const byId = {};
+    for (const p of snap.data.providers) byId[p.id] = p;
+    assert.equal(byId.sina.enabled, true);
+    assert.equal(byId.sina.reconfirm, true, "enabled 但无 consent 记录 → 需重新确认");
+    assert.equal(byId.tencent.reconfirm, true, "记录 admission 不匹配当前登记 → 需重新确认");
+    assert.equal(byId.eastmoney.reconfirm, undefined, "未启用的源不需要复核");
+    assert.equal(byId.eastmoney.admission, "APPROVED");
+    assert.equal(byId.jin10.admission, "BLOCKED", "准入镜像照常显示（BLOCKED 的开关本来就禁用）");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ---------- V3.1 A5：D26 凭据落盘事务 fail-closed（M13，设置面板分册 §2.4） ---------- */
+
+/* fs 替身：只拦 chmodSync（其余委托真 fs），换掉模块缓存后重新加载挂载模块。 */
+function loadMountWithChmodThrow() {
+  const real = require("node:fs");
+  const fake = Object.create(real);
+  fake.chmodSync = () => { throw Object.assign(new Error("chmod denied"), { code: "EPERM" }); };
+  const orig = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:fs") return fake;
+    return orig.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+    return require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("[MC-EXT-40] D26 凭据写事务：chmod 失败 → 删除已写文件、回 credential-store-failed、内存 session-only 值保留（不降级写明文）", { timeout: 15000 }, async () => {
+  const extFs = loadMountWithChmodThrow();
+  try {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    h.writeCredentialFile("session-token-0001");   // 既有合法凭据：激活时读入内存
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = extFs.createMarketMount(h.ctx, { marketEngine: fake.module, runtimeDir: h.runtimeDir });
+      await mount.activate();
+      await flush();
+      const snap0 = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.equal(snap0.data.credential.hasKey, true, "前置：既有凭据已读入内存");
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "new-token-22345678" });
+      assert.equal(r.ok, false, "chmod 注入失败 → 写入回执失败");
+      assert.equal(r.error.code, "credential-store-failed", "回执带 credential-store-failed（不再静默忽略）");
+      assert.equal(fs.existsSync(h.credentialPath), false, "已写的文件被删除（不留明文）");
+      const snap1 = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.equal(snap1.data.credential.hasKey, true, "内存 session-only 值保留：不因失败清空，也不降级写明文");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  } finally {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+  }
+});
+
+/* fs 替身：writeFileSync 落在「已打开的锁 fd」（首参为数字）时抛 ENOSPC，其余委托真 fs——
+ * 只让「锁文件建出后的内容写入」失败，不影响配置/凭据的正常文件写。 */
+function loadMountWithLockWriteThrow() {
+  const real = require("node:fs");
+  const fake = Object.create(real);
+  fake.writeFileSync = (target, ...rest) => {
+    if (typeof target === "number") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return real.writeFileSync(target, ...rest);
+  };
+  const orig = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:fs") return fake;
+    return orig.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+    return require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("[MC-EXT-50] D25 锁写失败：锁文件建出但写内容抛错 → 撤掉自己刚建出的锁，0 字节空锁不残留（镜像主进程桥 catch-unlink）", { timeout: 15000 }, async () => {
+  const extFs = loadMountWithLockWriteThrow();
+  try {
+    const h = createCtx({});
+    try {
+      await assert.rejects(
+        extFs.withMarketConfigLock(h.runtimeDir, () => "done", { waitMs: 300 }),
+        /ENOSPC/,
+        "写锁内容的原错误原样抛出",
+      );
+      assert.equal(fs.existsSync(path.join(h.runtimeDir, "market-config.json.lock")), false,
+        "空锁不残留：0 字节锁读不出 pid 与租约，不撤要等满 60 秒 leaseMs 才可回收");
+      const r = await withMarketConfigLock(h.runtimeDir, () => "again", { waitMs: 1000 });
+      assert.deepEqual(r, { ok: true, value: "again" }, "清场后正常实现立即可重新取锁");
+    } finally {
+      h.cleanup();
+    }
+  } finally {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+  }
+});
+
+/* 锁写失败清场的共享契约（helpers/market-config-lock-contract.cjs）：provoke 用注入写失败的实现，
+ * withLock 用正常实现（验证清场后立即可取）。provoke 在测试执行时才换装假 fs、用完即清缓存，
+ * 不让注入版挂载经 require.cache 污染其它用例（MC-EXT-40 同款纪律）。 */
+registerLockWriteFailureContract({
+  name: "行情扩展",
+  withLock: withMarketConfigLock,
+  provoke: (dir) => {
+    const extFs = loadMountWithLockWriteThrow();
+    try { return extFs.withMarketConfigLock(dir, () => "x", { waitMs: 300 }); }
+    finally { delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")]; }
+  },
+  tmp: () => fs.mkdtempSync(path.join(lockRoot, "wf-")),
+});
+
+/* 文件符号链接建不建得了（D26 凭据路径的 symlink 用例共用）：按真实能力探测，不按平台猜——Windows 上建文件符号链接
+ * 要开发者模式或 SeCreateSymbolicLinkPrivilege，普通用户得到 EPERM（不是「Windows 一律不行」：开了开发者模式照常跑）。
+ * 建不了的机器上整条用例跳过并写明原因，不让它带着建不出来的夹具红着。 */
+let symlinkFileAvailable_;
+function symlinkFileAvailable() {
+  if (symlinkFileAvailable_ === undefined) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-symlink-probe-"));
+    try {
+      const target = path.join(dir, "target.json");
+      const link = path.join(dir, "link.json");
+      fs.writeFileSync(target, "{}");
+      fs.symlinkSync(target, link);
+      symlinkFileAvailable_ = fs.lstatSync(link).isSymbolicLink();
+    } catch (e) {
+      // 只有「没权限建」（EPERM / EACCES）才算没这个能力；别的错误（磁盘、临时目录之类的瞬时故障）直接抛出来，
+      // 不悄悄把符号链接用例跳过成假绿
+      if (!(e && (e.code === "EPERM" || e.code === "EACCES"))) throw e;
+      symlinkFileAvailable_ = false;
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+  return symlinkFileAvailable_;
+}
+const needSymlink = () => !symlinkFileAvailable() && "本机建不了文件符号链接（Windows 未开开发者模式 / 无 SeCreateSymbolicLinkPrivilege 时 symlinkSync 报 EPERM）";
+const { credentialModeOk } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+
+test("[MC-EXT-41] D26 凭据读路径校验：symlink → 拒写按未设置（不删不穿透）", { timeout: 15000, skip: needSymlink() }, async () => {
+  // symlink：写入拒绝（fail-closed，不删不穿透）
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    fs.mkdirSync(path.join(h.dataPath, "market"), { recursive: true });
+    const target = path.join(h.dataPath, "target-secret.json");
+    fs.writeFileSync(target, '{"jin10_token":"elsewhere"}');
+    fs.symlinkSync(target, h.credentialPath);
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+      const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.equal(snap.data.credential.hasKey, false, "读路径：symlink 按未设置（不读内容）");
+      const r = await act({ action: "credential.set", token: "symlink-token-1" });
+      assert.equal(r.ok, false);
+      assert.equal(r.error.code, "credential-store-failed", "symlink 存在 → 拒写");
+      assert.equal(fs.existsSync(target), true, "符号链接目标原样保留（不穿透不删除）");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+});
+
+test("[MC-EXT-41b] D26 凭据读路径校验：弱权限（0644）存量 → 读按未设置、写走先删旧再原子写", { timeout: 15000, skip: process.platform === "win32" && "Windows 无 POSIX 权限位：chmod 0o644 之后 mode 仍是 0o666，造不出「弱权限存量」（同 MC-EXT-24）" }, async () => {
+  // 弱权限存量：读按未设置 + 记诊断；写走「先删旧再原子写」，落盘 0600
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    h.writeCredentialFile("legacy-weak-token");
+    fs.chmodSync(h.credentialPath, 0o644);
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+      const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.equal(snap.data.credential.hasKey, false, "读路径：弱权限按未设置（不读内容）");
+      const r = await act({ action: "credential.set", token: "fresh-token-99887766" });
+      assert.equal(r.ok, true, "弱权限存量 → 先删旧再原子写");
+      assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "落盘 0600");
+      assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).jin10_token, "fresh-token-99887766", "新值落盘");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+});
+
+test("[MC-EXT-42] D26 凭据写后校验：0600 临时文件 + rename 原子替换，最终文件 0600 且内容完整（既有 0600 断言保持）；mount/ 目录被换成 symlink → 拒写", { timeout: 15000 }, async () => {
+  // 正常路径仍 0600（原 MC-EXT-07 断言同款，行为不变）
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      const act = (input) => h.registeredViews.market.tools.market_action.run(input);
+      assert.equal((await act({ action: "credential.set", token: "normal-token-11223344" })).ok, true);
+      // 落盘权限：POSIX 保持 0600 相等；Windows 的 chmod 只影响写位、可写文件 mode≈0o666，按产品的 win32 分支（只看写位）判
+      const credMode = fs.statSync(h.credentialPath).mode & 0o777;
+      if (process.platform === "win32") assert.equal(credentialModeOk(credMode, true), true, "win32：可写文件（mode≈0o666）即合规");
+      else assert.equal(credMode, 0o600);
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { jin10_token: "normal-token-11223344" });
+      assert.equal(fs.readdirSync(path.join(h.dataPath, "market")).filter((n) => n.includes(".tmp")).length, 0, "不留临时文件");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+  // market/ 目录是 symlink → 写前校验失败
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-cred-real-"));
+    fs.mkdirSync(h.dataPath, { recursive: true });
+    // Windows 上建目录符号链接同样要特权：有特权用真符号链接，没有就退到不要特权的目录联接（junction）——
+    // lstat 对两者都报符号链接（isDirectory() 为假、isSymbolicLink() 为真），走产品同一条「mount 目录是链接 → 拒写」判定
+    fs.symlinkSync(realDir, path.join(h.dataPath, "market"), process.platform === "win32" && !symlinkFileAvailable() ? "junction" : "dir");
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "dirlink-token-1" });
+      assert.equal(r.ok, false);
+      assert.equal(r.error.code, "credential-store-failed", "目录 symlink → 拒写");
+    } finally {
+      if (mount) mount.deactivate();
+      // 先拆链接再清场：递归删除对目录联接的处理各 Node 版本不一，不让它有机会顺着链接进 realDir
+      try { fs.unlinkSync(path.join(h.dataPath, "market")); } catch { /* ignore */ }
+      h.cleanup();
+      try { fs.rmSync(realDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+});
+
+test("[MC-EXT-52] D26 win32 mode 平台分支：credentialModeOk(mode, isWin) 纯函数两分支——POSIX 保持 0600 相等，win32 只看写位（旧恒失败回归）", () => {
+  const { credentialModeOk } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  // POSIX：0600 相等断言原样（弱权限 0644 / 放宽 0666 都是 weak）
+  assert.equal(credentialModeOk(0o600, false), true);
+  assert.equal(credentialModeOk(0o644, false), false);
+  assert.equal(credentialModeOk(0o666, false), false);
+  // win32：Node chmod 只影响写位、可写文件 st.mode≈0o666——「(mode&0o777)===0o600」恒失败，曾让 Windows 上 credential.set 必败
+  assert.equal(credentialModeOk(0o666, true), true, "win32 可写文件（≈0666）视为权限合规");
+  assert.equal(credentialModeOk(0o600, true), true);
+  assert.equal(credentialModeOk(0o444, true), false, "只读文件（无写位）在 win32 也不合规");
+  assert.equal(credentialModeOk(undefined, true), false, "取不到 mode 不当作合规（不返回 0/假合规）");
+});
+
+/* fs 替身：chmodSync 恒抛 + unlinkSync 对凭据路径恒抛（其余委托真 fs）——写后清场连明文都删不掉。 */
+function loadMountWithCleanupThrow() {
+  const real = require("node:fs");
+  const fake = Object.create(real);
+  fake.chmodSync = () => { throw Object.assign(new Error("chmod denied"), { code: "EPERM" }); };
+  fake.unlinkSync = (p) => {
+    if (typeof p === "string" && p.includes("credential")) throw Object.assign(new Error("unlink denied"), { code: "EPERM" });
+    return real.unlinkSync(p);
+  };
+  const orig = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "node:fs") return fake;
+    return orig.apply(this, arguments);
+  };
+  try {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+    return require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("[MC-EXT-53] D26 清场删除失败不静默：chmod 失败后 unlink 也失败 → 诊断计数 credential_cleanup_failed + 回执 detail=cleanup-unlink-failed（明文残留可见），不抛出破坏主流程", { timeout: 15000 }, async () => {
+  const extFs = loadMountWithCleanupThrow();
+  try {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = extFs.createMarketMount(h.ctx, { marketEngine: fake.module, runtimeDir: h.runtimeDir });
+      await mount.activate();
+      await flush();
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "cleanup-token-12345678" });
+      assert.equal(r.ok, false, "写入回执失败");
+      assert.equal(r.error.code, "credential-store-failed");
+      assert.equal(r.error.detail, "cleanup-unlink-failed", "回执 detail 带删除失败标记（明文可能残留）");
+      const counts = mount.exportDiagnostics().counts;
+      assert.ok(counts.credential_cleanup_failed >= 1, "诊断计数 credential_cleanup_failed ≥1");
+      assert.ok(counts.credential_store_failed >= 1, "既有 credential_store_failed 计数仍在");
+      // 主流程不受破坏：随后的设置投影照常回执（失败被吞在本模块内）
+      const snap = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
+      assert.ok(snap && snap.data && typeof snap.data.credential.hasKey === "boolean", "设置投影照常回执");
+      mount.deactivate();
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  } finally {
+    delete require.cache[require.resolve("../plugins/zcode-token-usage-statusbar/extension-market.cjs")];
+  }
+});
+
+test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名占位（symlink；建不了符号链接的机器用普通文件）→ EEXIST 换名重试，绝不穿透（预置目标内容原样保留）", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  let mount = null;
+  const sentinelPath = path.join(h.dataPath, "market", "sentinel-target.json");
+  const SENTINEL = '{"keep":"me"}';
+  const origNow = Date.now;
+  try {
+    fs.mkdirSync(path.join(h.dataPath, "market"), { recursive: true });
+    fs.writeFileSync(sentinelPath, SENTINEL);
+    mount = await mountEnabled(h, fake);
+    const T0 = origNow();   // 钉住时钟：tmp 名可预测（.credential.tmp.<pid>.<T0>）
+    Date.now = () => T0;
+    // 占位优先用符号链接（旧 writeFileSync 会跟随它把明文写进别的文件）；建不了符号链接的机器（Windows 未开开发者模式等）
+    // 退到同名普通文件占位——占位文件自己没被打开也没被挪走（非独占创建会就地截断写、再被 rename 带走）；
+    // 只有「跟随链接写进别的文件」这一层在这些机器上测不到
+    const placeholder = path.join(h.dataPath, "market", ".credential.tmp." + process.pid + "." + T0);
+    const useLink = symlinkFileAvailable();
+    if (useLink) fs.symlinkSync(sentinelPath, placeholder);
+    else fs.writeFileSync(placeholder, SENTINEL);
+    try {
+      const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "wx-token-12345678" });
+      assert.equal(r.ok, true, "同名占位已在 → EEXIST 换名重试成功（不拒写）");
+      if (useLink) assert.equal(fs.readFileSync(sentinelPath, "utf8"), SENTINEL, "预置目标不被穿透（旧 writeFileSync 会跟随 symlink 覆盖它）");
+      else assert.equal(fs.readFileSync(placeholder, "utf8"), SENTINEL, "预置占位文件原样保留（非独占创建会就地截断写、再被 rename 带走）");
+      assert.equal(fs.lstatSync(h.credentialPath).isSymbolicLink(), false, "凭据文件本体不是链接");
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { jin10_token: "wx-token-12345678" }, "新值照常落盘");
+    } finally {
+      Date.now = origNow;
+    }
+    mount.deactivate();
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+/* ---------- V3.1 A5：D28 / P1-08 E 层需求供给：可排程能力子集、有界租约与续约、chip 合并 ---------- */
+
+function mountWithLease(h, fake, leaseMs, renewMs) {
+  return createMarketMount(h.ctx, {
+    marketEngine: fake.module, runtimeDir: h.runtimeDir,
+    viewLeaseMs: leaseMs, viewRenewMs: renewMs,   // 测试注入：真机 60s/30s
+  });
+}
+
+test("[MC-EXT-43] D28 需求供给：视图打开 → 单一合并 subscriber（能力只发引擎可排程子集、ids 并集、expiresAt 有界租约）；芯片需求随合并退订", { timeout: 15000 }, async () => {
+  const h = createCtx({
+    marketConfig: { market_enabled: true, market_chip_instrument: "fx:USD:JPY",
+      market_watchlist: { version: 1, items: [XAU, "index:HKEX:HSI"], highFreq: [], groups: {} } },
+  });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const chip0 = fake.calls.subscribe.find((d) => d.subscriberId === "market:chip");
+    assert.ok(chip0, "前提：芯片需求已订阅（无视图时 chip 独立 subscriber）");
+    assert.equal(chip0.expiresAt, null, "芯片需求无租约（模块生命周期）");
+    assert.equal(fake.calls.subscribe.some((d) => d.subscriberId === "market:view"), false, "前置：无视图不订 view 需求");
+    const t0 = Date.now();
+    h.registeredViews.market.onDidOpen(makeViewStub("v1"));
+    await flush(); await wait(30); await flush();
+    assert.equal(
+      fake.calls.unsubscribe.filter((id) => id === "market:chip").length,
+      fake.calls.subscribe.filter((d) => d.subscriberId === "market:chip").length,
+      "合并完成：每个芯片需求订阅都已被退订（chip 并入 view demand，无并存的独立 chip 订阅）");
+    const views = fake.calls.subscribe.filter((d) => d.subscriberId === "market:view");
+    assert.equal(views.length, 1, "打开登记一次 view 需求");
+    const d = views[0];
+    assert.deepEqual(d.capabilities, ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"],
+      "只发引擎可排程能力（无 instrument.search；与 facade SVC_SCHEDULABLE 同表）");
+    assert.deepEqual(d.ids.slice().sort(), ["commodity:spot:XAUUSD", "fx:USD:JPY", "index:HKEX:HSI"].sort(),
+      "ids 并集：自选 ∪ 芯片品种（合并去重）");
+    assert.equal(typeof d.expiresAt, "number");
+    assert.ok(d.expiresAt > t0 && d.expiresAt <= t0 + 60000 + 50, "有界租约 now+60s（不再恒 null）");
+    assert.ok(fake.calls.unsubscribe.includes("market:chip"), "chip 与 view 合并为单 subscriber：芯片需求退订");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-44] D28 续约与退订：视图存续期间按周期续约（短周期注入）；视图关闭 → unsubscribe、之后不再续约、芯片需求恢复", { timeout: 20000 }, async () => {
+  const h = createCtx({
+    marketConfig: { market_enabled: true, market_chip_instrument: "fx:USD:JPY",
+      market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } },
+  });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = mountWithLease(h, fake, 400, 80);
+    await mount.activate();
+    await flush(); await wait(30); await flush();
+    const view = makeViewStub("v1");
+    h.registeredViews.market.onDidOpen(view);
+    await flush();
+    await wait(300);   // 覆盖 ≥3 个续约周期（80ms 一拍）
+    const views = () => fake.calls.subscribe.filter((d) => d.subscriberId === "market:view");
+    assert.ok(views().length >= 3, `视图存续期间持续续约（实际 ${views().length} 拍）`);
+    const countAtClose = views().length;
+    view.closeFns.forEach((fn) => fn());   // 视图关闭（挂载层登记的 onDidClose）
+    await flush();
+    assert.ok(fake.calls.unsubscribe.includes("market:view"), "关闭即退订");
+    const afterCloseSubs = fake.calls.subscribe.length;
+    await wait(300);   // 再过 ≥3 个续约周期：不得再续约
+    assert.equal(fake.calls.subscribe.filter((d) => d.subscriberId === "market:view").length, countAtClose,
+      "视图关闭后不再续约");
+    assert.equal(fake.calls.subscribe.length, afterCloseSubs, "关闭后订阅动作完全停止");
+    assert.ok(fake.calls.subscribe.slice().some((d, i, a) => d.subscriberId === "market:chip" &&
+      a.indexOf(d) >= 0), "芯片需求恢复存在");
+    mount.deactivate();
+  } finally {
+    try { if (mount) mount.deactivate(); } catch { /* ignore */ }
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-45] D28 停用清场：deactivate 后续约定时器清空、不再续约（续约计数冻结）、debugTimers 归零", { timeout: 20000 }, async () => {
+  const h = createCtx({
+    marketConfig: { market_enabled: true, market_chip_instrument: "fx:USD:JPY",
+      market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } },
+  });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = mountWithLease(h, fake, 400, 80);
+    await mount.activate();
+    await flush(); await wait(30); await flush();
+    h.registeredViews.market.onDidOpen(makeViewStub("v1"));
+    await flush();
+    await wait(300);
+    const views = () => fake.calls.subscribe.filter((d) => d.subscriberId === "market:view");
+    assert.ok(views().length >= 3, "前置：续约已在跑");
+    mount.deactivate();
+    const countAtStop = views().length;
+    await wait(300);
+    assert.equal(views().length, countAtStop, "停用后不再续约（计数冻结）");
+    assert.equal(mount.debugTimers(), 0, "停用后无任何挂载定时器（含续约定时器）");
+  } finally {
+    try { if (mount) mount.deactivate(); } catch { /* ignore */ }
+    h.cleanup();
+  }
+});
+
+/* ---------- V3.1 A6：ADR D29 能力感知 ranges 推导 + V31-14 日K投影 ---------- */
+
+test("[MC-EXT-46] D29 能力感知 ranges：supported 由「已准入 ∧ 已启用 ∧ 声明 chart.intraday ∧ 覆盖该资产（4h 另看 m5 深度）」推导，不再恒 true；镜像与引擎 manifest 同源", () => {
+  // 假登记表：黄金在 sina 声明分时（enabled ∧ APPROVED）→ 三枚全 supported
+  const rows = [
+    { id: "sina", admission: "APPROVED", enabled: true, ranges: ["1h", "4h", "1d"], ids: [XAU], deep4hIds: null },
+    { id: "tencent", admission: "APPROVED", enabled: true, ranges: ["1h", "4h", "1d"],
+      ids: ["index:HKEX:HSI", "index:SSE:000001"], deep4hIds: ["index:SSE:000001"] },
+  ];
+  const gold = quoteRangesFor(XAU, rows);
+  assert.deepEqual(gold.map((r) => r.supported), [true, true, true], "黄金三 range 全 supported");
+  // 恒指（对照用例）：腾讯有分时但 m5 深度仅 sh/sz → 4h 禁用带原因；1h/1d 不受影响
+  const hsi = quoteRangesFor("index:HKEX:HSI", rows);
+  assert.deepEqual(hsi.map((r) => r.supported), [true, false, true]);
+  assert.equal(hsi[1].reason, "no-range-source");
+  const sh = quoteRangesFor("index:SSE:000001", rows);
+  assert.deepEqual(sh.map((r) => r.supported), [true, true, true], "A 股 4h 在腾讯 deep4h 覆盖内");
+  // 某资产无任何分时源（未启用 / BLOCKED / 未覆盖）→ 三枚全禁用带原因
+  const none = quoteRangesFor(XAU, [
+    { id: "sina", admission: "APPROVED", enabled: false, ranges: ["1h", "4h", "1d"], ids: [XAU], deep4hIds: null },
+    { id: "jin10", admission: "BLOCKED", enabled: true, ranges: ["1h", "4h", "1d"], ids: [XAU], deep4hIds: null },
+  ]);
+  assert.deepEqual(none.map((r) => r.supported), [false, false, false]);
+  assert.ok(none.every((r) => r.reason === "no-intraday-source"), "BLOCKED / 未启用的源不算可用分时源");
+  // 生产镜像与引擎 manifest 同源（镜像两处同步的棘轮）
+  const { loadMarket } = requirePlugin("./helpers/market-slices.cjs");
+  const mk = loadMarket({ layers: ["core", "providers"], expose: ["MKT_INSTRUMENTS", "mktSinaCreate", "mktTencentCreate"] });
+  const cat = mk.MKT_INSTRUMENTS;
+  for (const [create, id] of [[mk.mktSinaCreate, "sina"], [mk.mktTencentCreate, "tencent"]]) {
+    const cap = create(cat).manifest.capabilities.find((c) => c.capability === "chart.intraday");
+    const mirror = INTRADAY_MIRROR[id];
+    assert.deepEqual(mirror.ids.slice().sort(), cap.instrumentIds.slice().sort(), id + " 镜像 ids 与 manifest 声明一致");
+    assert.deepEqual(mirror.ranges.slice().sort(), cap.limits.ranges.slice().sort(), id + " 镜像 ranges 与 manifest 一致");
+    if (mirror.deep4hIds) {
+      assert.deepEqual(mirror.deep4hIds.slice().sort(), (cap.limits.deep4hInstrumentIds || []).slice().sort(), id + " 4h 深度清单与 manifest 一致");
+    } else {
+      assert.equal(cap.limits.deep4hInstrumentIds, undefined, id + " 无 4h 深度清单");
+    }
+  }
+});
+
+test("[MC-EXT-47] D29 E 侧接线：quotes 投影 ranges 按配置启用的源推导（默认全关 → 三枚全禁用带原因；只启用 sina → 黄金全 true、恒指全 false 对照）", async () => {
+  const fake = withBase(null);
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
+    const off = await run({ section: "quotes", params: { instrumentId: XAU } });
+    assert.deepEqual(off.data.ranges.map((r) => r.supported), [false, false, false], "四源默认全关：没有已启用的分时源");
+    assert.ok(off.data.ranges.every((r) => r.reason === "no-intraday-source"));
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+  const h2 = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: true } } } });
+  try {
+    const mount2 = await mountEnabled(h2, fake);
+    const run2 = (input) => h2.registeredViews.market.tools.market_snapshot.run(input);
+    const on = await run2({ section: "quotes", params: { instrumentId: XAU } });
+    assert.deepEqual(on.data.ranges.map((r) => r.supported), [true, true, true], "启用 sina：黄金三枚 supported（sina hf_ 有分时）");
+    const hsi = await run2({ section: "quotes", params: { instrumentId: "index:HKEX:HSI" } });
+    assert.deepEqual(hsi.data.ranges.map((r) => r.supported), [false, false, false], "恒指分时新浪没有（只启用 sina）→ 全禁用（对照）");
+    assert.ok(hsi.data.ranges.every((r) => r.reason === "no-intraday-source"));
+    mount2.deactivate();
+  } finally {
+    h2.cleanup();
+  }
+});
+
+test("[MC-EXT-48] D29/V31-14 日K投影：snapshot 入参 ohlc:true → 引擎 chart.ohlc（按需查询，params 不带 limit）；bars 投影 ohlc 块；unavailable → ohlc:null + ohlcReason；其它错误码透传；不带 ohlc → 无该键", async () => {
+  const bars = [
+    { timestamp: Date.UTC(2026, 10, 25), open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 51219271400, adjustment: "none", interval: "1d", session: "regular" },
+    { timestamp: Date.UTC(2026, 10, 26), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: null, adjustment: "none", interval: "1d", session: "regular" },
+    { timestamp: 0, open: 1, high: 2, low: 0.5, close: 1, volume: 1 },   // 非法行：投影丢弃
+  ];
+  const fake = withBase((q) => {
+    if (q.capability === "chart.ohlc") {
+      assert.deepEqual(q.params, {}, "按需查询不带 limit（缺省 120 由引擎侧定）");
+      // 与真引擎同形：黄金/外汇等两家都不给 → unavailable 零请求（只有指数资产有日线）
+      if (q.instrumentId !== "index:SSE:000001") return RESULT(null, { error: { code: "unavailable" } });
+      return RESULT({ instrumentId: q.instrumentId, interval: "1d", bars });
+    }
+    return null;
+  });
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount = await mountEnabled(h, fake);
+    const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
+    const ok = await run({ section: "quotes", params: { instrumentId: "index:SSE:000001", ohlc: true } });
+    assert.ok(ok.data.ohlc, "带 ohlc:true → 投影附 ohlc 块");
+    assert.equal(ok.data.ohlc.interval, "1d");
+    assert.deepEqual(ok.data.ohlc.bars, [
+      { timestamp: Date.UTC(2026, 10, 25), open: 3503.5, high: 3544.6, low: 3476.7, close: 3538.9, volume: 51219271400 },
+      { timestamp: Date.UTC(2026, 10, 26), open: 3567.8, high: 3585.2, low: 3539.0, close: 3548.4, volume: null },
+    ], "bars 逐行校验（非法行丢弃、成交量缺失为 null 不伪造）");
+    assert.equal(ok.data.ohlcReason, undefined, "成功不带原因");
+    assert.equal(ok.data.ohlc.quality.status, "ok");
+    assert.equal(ok.data.ohlc.source.providerId, "sina");
+    // 引擎 unavailable（两家都不给的品种，零请求）→ ohlc:null + 原因码；其它错误码透传脱敏码
+    const no = await run({ section: "quotes", params: { instrumentId: XAU, ohlc: true } });
+    assert.equal(no.data.ohlc, null);
+    assert.equal(no.data.ohlcReason, "ohlc-unsupported");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+  const net = withBase((q) => (q.capability === "chart.ohlc" ? RESULT(null, { error: { code: "network" } }) : null));
+  const h2 = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount2 = await mountEnabled(h2, net);
+    const bad = await h2.registeredViews.market.tools.market_snapshot.run({ section: "quotes", params: { instrumentId: "index:SSE:000001", ohlc: true } });
+    assert.equal(bad.data.ohlc, null);
+    assert.equal(bad.data.ohlcReason, "network", "其它错误码透传（页面按错误码文案表渲染）");
+    mount2.deactivate();
+  } finally {
+    h2.cleanup();
+  }
+  // 不带 ohlc → 投影无该键（兼容）
+  const h3 = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mount3 = await mountEnabled(h3, fake);
+    const plain = await h3.registeredViews.market.tools.market_snapshot.run({ section: "quotes", params: { instrumentId: "index:SSE:000001" } });
+    assert.equal(Object.prototype.hasOwnProperty.call(plain.data, "ohlc"), false, "不带 ohlc 入参 → 无 ohlc 键");
+    assert.equal(Object.prototype.hasOwnProperty.call(plain.data, "ohlcReason"), false);
+    mount3.deactivate();
+  } finally {
+    h3.cleanup();
+  }
+  // 入参校验：ohlc 布尔合法、非布尔拒绝
+  assert.equal(validateSnapshotInput("quotes", { instrumentId: XAU, ohlc: true }), null);
+  assert.equal(validateSnapshotInput("quotes", { instrumentId: XAU, ohlc: "yes" }), "invalid-input");
+});
+
+test("[MC-EXT-49] 镜像棘轮：harness 假引擎 subscribe 的可排程清单 === 真引擎 05-facade 的 SVC_SCHEDULABLE（手工复制漂移面）", () => {
+  const facadeSrc = fs.readFileSync(path.join(__dirname, "..", "src", "market", "services", "05-facade.cjs"), "utf8");
+  const m = /const SVC_SCHEDULABLE = (\[[^\]]*\]);/.exec(facadeSrc);
+  assert.ok(m, "src/market/services/05-facade.cjs 里有 SVC_SCHEDULABLE 常量字面量（改常量形状时同步修这条提取）");
+  const real = JSON.parse(m[1]);
+  const harness = requirePlugin("./helpers/extension-market-harness.cjs");
+  assert.deepEqual(harness.SVC_SCHEDULABLE, real,
+    "harness 假引擎清单漂移：与 src/market/services/05-facade.cjs 的 SVC_SCHEDULABLE 两处同步（ADR D28 镜像纪律）");
 });

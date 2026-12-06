@@ -1,5 +1,5 @@
 'use strict';
-/* Phase 3 全量 Token 包装的规则锁（specs/ui-design-system.md §9 Phase 3）。
+/* Phase 3 全量 Token 包装的规则锁。
  * 桌面分片里的宿主颜色引用一律经语义 Token 取值：`var(--zu-ui-c-<T>,var(--color-<host>,…原回退…))`——
  * 宿主变量存在时取值与迁移前逐字节相同，Token 层只提供「换语义不翻全仓」的改写位。
  * 本文件锁包装的形态与完整性（host 一致、无双重包装、回退位内不包装、可映射候选清零、内层写法集合），
@@ -30,11 +30,14 @@ const result = scan.map((f) => ({ name: f.name, ...scanColorRefs(f.src, tokenHos
 const allWrapped = result.flatMap((r) => r.wrapped.map((w) => ({ ...w, file: r.name })));
 const where = (x) => x.file + ':' + x.line;
 
-test('注册表：颜色 Token 名合法、宿主变量以 --color- 开头且不重复（同一宿主变量只对应一个 Token，包装才无歧义）', () => {
+test('注册表：颜色 Token 名合法、宿主变量以 --color- 开头或显式 null 且不重复（同一宿主变量只对应一个 Token，包装才无歧义）', () => {
   assert.ok(colorTokens.length >= 20);
   for (const k of colorTokens) {
     assert.match(k, /^c-[a-z0-9-]+$/, k);
-    assert.match(ZU_TOKENS.color[k].host, /^--color-[A-Za-z0-9-]+$/, k);
+    /* host 变量要么 --color- 开头、要么显式 null（host:null = 样式表按 fallback 字面量下发，
+     * 如 2ada73ae 的 c-env-* 场景色形态；现结构场景色在独立 scene 族，此分支留作该形态的合法性口） */
+    const host = ZU_TOKENS.color[k].host;
+    assert.ok(host === null || /^--color-[A-Za-z0-9-]+$/.test(host), k + ' host 须为 --color-* 或显式 null：' + host);
   }
   assert.equal(new Set(colorTokens.map((k) => ZU_TOKENS.color[k].host)).size, colorTokens.length);
 });
@@ -118,8 +121,8 @@ const GOLD_FORMS = {
     'var(--color-usage-chart-6,#42c8c8)',
   ],
   'c-accent': [
-    'var(--color-brand,#fff)',
-
+    /* P7/X14：唯一 `var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）已随摆件交互件
+     * 删除——按「只许有意增删」从快照收敛，无新增。 */
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',
@@ -222,6 +225,7 @@ const GOLD_FORMS = {
   'c-success': [
     'var(--color-success,#40bd83)',
     'var(--color-success,#4ade80)',
+    'var(--color-success,#3ccf9a)',   // 联系与支持弹窗（06 v652）：联系卡图标强调色 = 主题绿（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
     'var(--color-success,inherit)',
   ],
   'c-surface': [
@@ -340,6 +344,7 @@ const GOLD_FORMS = {
     'var(--color-warning,#d3a84c)',
     'var(--color-warning,#d97706)',
     'var(--color-warning,#e5b94e)',
+    'var(--color-warning,#e0ae76)',   // 联系与支持弹窗（06 v652）：打赏卡图标强调色 = 主题暖金（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
   ],
 };
 

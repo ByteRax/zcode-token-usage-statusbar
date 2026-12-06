@@ -370,7 +370,7 @@ class SessionStartChannelTests(unittest.TestCase):
     def test_successful_auto_install_stays_silent(self):
         # v172：自动安装成功同样不注入文字（红点由 marker → restartRequired 推送驱动）。
         def install(before_publish, extra_modify):
-            # 真实 patch_install 模块带并入能力：hook 链会把桥钩子交给安装器（specs/asar-single-transaction.md）
+            # 真实 patch_install 模块带并入能力：hook 链会把桥钩子交给安装器
             self.assertTrue(callable(extra_modify), "支持并入能力的模块应收到桥钩子")
             import runtime_lock
             installation = {"asar": str(self.asar), "entryHash": "a" * 64}
@@ -417,7 +417,7 @@ class SessionStartChannelTests(unittest.TestCase):
     def test_optout_suppresses_normal_and_failed_selfcheck_without_config_changes(self):
         optout = self.runtime / ".plugin-overlay-optout"
         optout.write_text("1", encoding="utf-8")
-        # Zero-Patch 纯原生模式的一次性运行模式说明（specs/zero-patch-mode.md §4）是 optout 下唯一允许的
+        # Zero-Patch 纯原生模式的一次性运行模式说明是 optout 下唯一允许的
         # 会话提示，每个插件版本发一次，专门用例在 tests/test_zero_patch_mode.py；这里预置「本版本已
         # 提示过」的记账，只看静默出口本身。
         nudge = self.runtime / ".plugin-overlay-nudge"

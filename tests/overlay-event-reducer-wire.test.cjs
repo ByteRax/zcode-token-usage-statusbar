@@ -1,4 +1,4 @@
-/* RaxBox Foundation Phase II S05：事件归约器生产接线契约（specs/raxbox-foundation.md §3.4）。
+/* RaxBox Foundation Phase II S05：事件归约器生产接线契约。
  * E11 生产证明（真实链路）：真实 store 快照流 → 真实 turn-stats tracker（旁路 tap）→
  * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片 opt-in 覆盖同款）。
  * 锁定：opt-in 关闭时零挂载（消费走 legacy 逐字节）、开启时消费读归约器（绕开=本测试红）、

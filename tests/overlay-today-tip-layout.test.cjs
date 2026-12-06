@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v638「今日合计」tooltip Inspector 3.0 结构回归（specs/stat-inspector-3.md §2/§3）：
+/* v638「今日合计」tooltip Inspector 3.0 结构回归：
  * 核心摘要（zu-ins-core 总量+输入/输出/均速/估价键值+构成条）→ 元信息行（zu-ins-meta
  * 缓存命中率/思考/请求·轮请求·活跃会话规模段+更多统计）→ 扩展区（zu-ins-ext 用量/性能/
  * 费用/请求四组）→ 分析壳（zu-ana--today 趋势入口强调，首开仅明细零图表 DOM）→ 页脚。

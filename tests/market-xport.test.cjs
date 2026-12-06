@@ -234,6 +234,41 @@ test("[MC-XPORT-08] 跳间剥离 Proxy-Authorization / Proxy-Cookie；307/308 �
   assert.equal(x.mktIsPublicIp("100.128.0.1"), true);
 });
 
+test("[MC-XPORT-10] 逐 HTTP 预算回调（D22）：每次真实 HTTP 发起前检查+占用——重定向两跳计 2 次；预算耗尽该跳不发起（budget）", { timeout: 10000 }, async () => {
+  // 重定向 302 → 第二跳：beforeHttp 逐跳调用，两跳各占一次预算
+  {
+    let attempts = 0;
+    const t = fakeTransport(() => {
+      if (t.state.calls === 1) return { statusCode: 302, headers: { location: "https://qt.gtimg.cn/hop2" }, stream: bodyStream(""), abort() {} };
+      return { statusCode: 200, headers: {}, stream: bodyStream("ok"), abort() {} };
+    });
+    const res = await x.mktFetchBounded("https://hq.sinajs.cn/list=XAUUSD", { transport: t }, {
+      beforeHttp() { attempts++; return true; },
+    });
+    assert.equal(res.bytes.toString("utf8"), "ok");
+    assert.equal(t.state.calls, 2, "两跳都发起");
+    assert.equal(attempts, 2, "每次真实 HTTP 发起前各过一次预算回调（此前按 execute 只算 1 次）");
+  }
+  // 预算耗尽：第二次 HTTP 不发起（transport 只被调用 1 次），按 budget 拒绝
+  {
+    const t = fakeTransport(() => {
+      if (t.state.calls === 1) return { statusCode: 302, headers: { location: "https://qt.gtimg.cn/hop2" }, stream: bodyStream(""), abort() {} };
+      return { statusCode: 200, headers: {}, stream: bodyStream("should-not-happen"), abort() {} };
+    });
+    let allowedAttempts = 0;
+    await assert.rejects(() => x.mktFetchBounded("https://hq.sinajs.cn/list=XAUUSD", { transport: t }, {
+      beforeHttp() { allowedAttempts++; return allowedAttempts <= 1; },   // 第一跳放行，第二跳拒绝
+    }), (e) => e.code === "budget");
+    assert.equal(t.state.calls, 1, "预算耗尽的 HTTP 不发起");
+  }
+  // 对照：不传 beforeHttp 的调用方行为不变
+  {
+    const t = fakeTransport(() => ({ statusCode: 200, headers: {}, stream: bodyStream("plain"), abort() {} }));
+    const res = await x.mktFetchBounded("https://qt.gtimg.cn/q=x", { transport: t }, {});
+    assert.equal(res.bytes.toString("utf8"), "plain");
+  }
+});
+
 test("[MC-XPORT-09] 真 socket：自签证书在直连与 CONNECT 隧道两条路径上都被拒；两条路径都真的走了各自的路；对照组证明被拒是因为校验", { timeout: 15000 }, async () => {
   const https = require("node:https");
   const net = require("node:net");

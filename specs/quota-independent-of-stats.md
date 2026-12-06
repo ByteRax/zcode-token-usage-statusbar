@@ -6,7 +6,7 @@
 
 本规格规定：**额度的补推不以「存在成功的统计快照」为前提**。统计链因任何原因失败（查询异常、解释器缺失、数据库路径错、常驻进程崩溃或超时）都不再连带吞掉额度。
 
-- 只改主进程 `inject-main.cjs` 里补推基帧的选择：四处额度补推入口，以及统计失败通告 `noteStatsError`（[统计查询失败可见与额度隔离](stats-query-failure-visibility.md)）。不改额度客户端、渲染端 chip 的显示门控、统计查询链与失败判定。
+- 只改主进程 `inject-main.cjs` 里补推基帧的选择：四处额度补推入口，以及统计失败通告 `noteStatsError`（统计查询失败可见与额度隔离（历史规格 `stats-query-failure-visibility.md`，已随历史规格清理删除））。不改额度客户端、渲染端 chip 的显示门控、统计查询链与失败判定。
 - 不新增通道、不改协议形状：补推帧仍是「快照形状 + `quota`」，只是统计字段可以是空壳。
 - 存在成功统计快照时行为完全不变（仍以最近一次成功快照为基帧）。
 
@@ -15,7 +15,7 @@
 1. 主进程 `handlePayload` 只在统计帧不带 `error` 时才保存 `lastGoodPayload` 并合并额度；统计失败帧不走这条路径。
 2. 额度补推的四个入口都以 `lastGoodPayload` 非空为前提：额度结算回调 `onUpdate`、渲染端上报供应商选择 `handleQuotaProviders`、写入额度凭据 `writeQuotaSecrets`、注入与重注入暖推 `injectOverlay`。统计一帧未成功，四处全部短路。
 3. 统计失败通告落地后仍有**时序缺口**：通告帧会成为 `lastGoodPayload`，之后的额度重推能带上额度；但额度若先于第一次失败通告结算，那次 `onUpdate` 照旧被拦下，而通告帧自身不带 `quota`——chip 要等下一次额度结算（套餐源 TTL 为 5 分钟）才出现。此后每条新的失败通告也都会把已经在界面上的 chip 摘掉，直到下一次额度结算。
-4. 渲染端 `render` 读不到帧的 `quota` 字段时 `lastQuotaAll` 为空，`quotaChipMode()` 返回 null，`enhanceQuotaChip()` 摘除 chip。「帧无 `quota` 字段即隐藏」是既有显示门控（[quota.md](../.zcode/rules/quota.md) §5），本规格不改它。
+4. 渲染端 `render` 读不到帧的 `quota` 字段时 `lastQuotaAll` 为空，`quotaChipMode()` 返回 null，`enhanceQuotaChip()` 摘除 chip。「帧无 `quota` 字段即隐藏」是既有显示门控（[quota.md](../docs/rules/quota.md) §5），本规格不改它。
 5. ⚙ 面板的源状态走插件状态通道（`quotaSources`），与统计快照无关，所以仍显示「查询成功」。
 
 夹具复现（`tests/helpers/quota-chip-harness.cjs`）：统计空壳帧不带 `quota` 时 chip 缺席；同一空壳帧带 `quota` 时 chip 正常渲染出窗口分段。

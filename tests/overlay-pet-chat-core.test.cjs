@@ -1,21 +1,26 @@
-/* overlay-pet-chat-core.test.cjs（F）——05-pet-chat-core.js 纯逻辑：输入校验边界、模型来源
- * 选择（无隐式 fallback）、本地台词（原创 zh/en，确定性，source local）、净化规则与主进程
- * petChatSanitizeReply 输出对齐、硬危险形态、错误文案覆盖、轮数档、能力守卫。 */
+/* overlay-pet-chat-core.test.cjs（A03'）——05-pet-chat-core.js（PC4 Beta 收敛重写）纯逻辑：
+ * 本地选句走唯一语料 ZU_PC4_CORPUS（vm 加载 05-pet-corpus-data.js + 05-pet-chat-core.js）、
+ * 无内嵌词库残留（对源码字符串断言旧词库文本不在）、意图关键词表与主进程输出一致、
+ * AI 请求构造（载荷钳制 / 无隐式 fallback）、输入校验边界、模型来源选择、净化规则与主进程
+ * pc4ChatSanitizeReply 输出对齐、硬危险形态、错误文案、能力守卫、浮窗几何。 */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
+const fs = require("fs");
 const path = require("path");
 const { readOverlayPart } = require("./helpers/overlay-extract.cjs");
-const { loadPetLibrary } = require("./helpers/pet_load.cjs");
+const { loadPetLibrary, ROOT } = require("./helpers/pet_load.cjs");
 
 const SRC = readOverlayPart("05-pet-chat-core.js");
+const CORPUS_SRC = fs.readFileSync(path.join(ROOT, "src", "overlay", "05-pet-corpus-data.js"), "utf8");
 const sandbox = { console, Date, JSON, Math, Number, Object, Array, String, RegExp, isNaN, isFinite };
+vm.runInNewContext(CORPUS_SRC, sandbox, { filename: "05-pet-corpus-data.js" });
 vm.runInNewContext(SRC, sandbox, { filename: "05-pet-chat-core.js" });
 const {
-  zuPetChatValidateText, zuPetChatPickModel, zuPetChatLocalReply, ZU_PET_CHAT_LOCAL_LINES,
+  zuPetChatValidateText, zuPetChatPickModel, zuPetChatLocalPick, zuPetChatPickFrom, zuPetChatIntentOf,
   zuPetChatSanitizeReply, zuPetChatReplyDanger, zuPetChatErrorText, zuPetChatRoundsOptions,
-  zuPetChatSupportedOf,
+  zuPetChatSupportedOf, zuPetChatBuildSendReq, zuPetChatClampInt, ZU_PC4_CORPUS,
 } = sandbox;
 
 const host = (v) => (v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v);
@@ -25,6 +30,108 @@ const pet = loadPetLibrary({ slices: ["13-chat-service.cjs"] });
 
 test("顶层零副作用", () => {
   assert.ok(!/\b(document|window|setTimeout|setInterval|addEventListener)\s*[.(]/.test(SRC));
+});
+
+test("X01：无内嵌词库残留（旧词库文本与 LOCAL_LINES 定义均已删除，唯一语料是 ZU_PC4_CORPUS）", () => {
+  assert.ok(SRC.indexOf("我一直在这儿") < 0, "V1 内嵌台词文本已删");
+  assert.ok(!/ZU_PET_CHAT_LOCAL_LINES\s*=/.test(SRC), "V1 词库定义已删（头注释的删除说明不在此列）");
+  assert.ok(!/function zuPetChatLocalReply/.test(SRC), "V1 本地回复函数已删");
+  assert.ok(/ZU_PC4_CORPUS/.test(SRC), "选句走唯一语料");
+  assert.ok(typeof sandbox.ZU_PET_CHAT_LOCAL_LINES === "undefined");
+});
+
+test("唯一语料可达：chat 类 35 条在渲染端数据片中（与主进程 16 分片同源）", () => {
+  const chats = ZU_PC4_CORPUS.entries.filter((e) => e.category === "chat");
+  assert.equal(chats.length, 35);
+  const petMain = loadPetLibrary({ slices: ["16-corpus-data.cjs"] });
+  const mainChats = petMain.PC4_CORPUS_DATA.entries.filter((e) => e.category === "chat");
+  assert.deepEqual(
+    chats.map((e) => e.id).join(","),
+    mainChats.map((e) => e.id).join(","),
+    "两端 chat id 集合一致（同源数据）"
+  );
+});
+
+test("本地选句来自 ZU_PC4_CORPUS：意图子型 / 语言 / 语种缺省按 CJK 判", () => {
+  const night = zuPetChatLocalPick({ text: "晚安" });
+  assert.ok(night && night.id.indexOf("chat.") === 0, JSON.stringify(night));
+  assert.equal(night.subtype, "night");
+  assert.ok(ZU_PC4_CORPUS.entries.some((e) => e.id === night.id));
+  assert.equal(night.text, ZU_PC4_CORPUS.entries.find((e) => e.id === night.id).zh, "缺省 CJK → zh 文本");
+  const en = zuPetChatLocalPick({ text: "你好呀", lang: "en" });
+  assert.equal(en.lang, "en");
+  assert.equal(en.text, ZU_PC4_CORPUS.entries.find((e) => e.id === en.id).en);
+  const neutral = zuPetChatLocalPick({ text: "嗯。" });
+  assert.ok(neutral && ZU_PC4_CORPUS.entries.some((e) => e.id === neutral.id && e.category === "chat"));
+});
+
+test("本地选句：excludeIds 避开最近已展示；persona 过滤命中内选；语料缺席 null", () => {
+  const seen = [];
+  for (let i = 0; i < 6; i++) {
+    const hit = zuPetChatLocalPick({ text: "这个为什么？", excludeIds: seen, seedText: "s" });
+    assert.ok(hit, "第 " + (i + 1) + " 次有结果");
+    assert.ok(seen.indexOf(hit.id) < 0, "避开已展示：" + hit.id);
+    seen.push(hit.id);
+  }
+  /* persona 过滤：自建池验证命中内选与无命中放宽（真实 chat 语料的 personas 当前全覆盖，
+   * 子集语义用可控池锁）。 */
+  const pool = [
+    { id: "chat.question.001", category: "chat", subtype: "question", zh: "甲", en: "a", personas: ["worker"], weight: 5 },
+    { id: "chat.question.002", category: "chat", subtype: "question", zh: "乙", en: "b", personas: ["calm"], weight: 1 },
+    { id: "chat.greeting.001", category: "chat", subtype: "greeting", zh: "丙", en: "c", personas: ["calm"], weight: 1 },
+  ];
+  const hitWorker = zuPetChatPickFrom(pool, { lang: "zh", subtype: "question", persona: "worker", excludeIds: [], seedText: "x" });
+  assert.equal(hitWorker.id, "chat.question.001", "worker 只命中第一条");
+  const hitCalm = zuPetChatPickFrom(pool, { lang: "zh", subtype: "question", persona: "calm", excludeIds: [], seedText: "x" });
+  assert.equal(hitCalm.id, "chat.question.002");
+  const hitNone = zuPetChatPickFrom(pool, { lang: "zh", subtype: "question", persona: "playful", excludeIds: [], seedText: "x" });
+  assert.ok(hitNone && hitNone.id.indexOf("chat.question.") === 0, "人格无命中放宽 subtype 池");
+  const hitExcluded = zuPetChatPickFrom(pool, { lang: "zh", subtype: "question", persona: "", excludeIds: ["chat.question.001", "chat.question.002"], seedText: "x" });
+  assert.equal(hitExcluded.id, "chat.greeting.001", "question 池被排除尽 → 放宽到仅语言层（场景逐级放宽）");
+  /* 语料片缺席：无 ZU_PC4_CORPUS 的独立沙箱里 fail-closed 回 null（宁可不说）。 */
+  const bare = { console, Date, JSON, Math, Number, Object, Array, String, RegExp, isNaN, isFinite };
+  vm.runInNewContext(SRC, bare, { filename: "05-pet-chat-core.js (bare)" });
+  assert.equal(bare.zuPetChatLocalPick({ text: "晚安" }), null);
+});
+
+test("意图关键词表与主进程 pc4ChatIntentOf 输出一致（两端同表各自实现）", () => {
+  const samples = ["晚安", "你好呀", "hello there", "加油，你可以的", "这个怎么用？", "为什么呀", "嗯。", "困了", "干得好！", "在吗", ""];
+  for (const s of samples) assert.equal(zuPetChatIntentOf(s), pet.pc4ChatIntentOf(s), JSON.stringify(s));
+});
+
+test("AI 请求构造：钳制与形状；无隐式 fallback（模型解析不出拒绝，不落本地）", () => {
+  const base = { petKey: "native:g", text: "你好", mode: "follow", cfg: {}, sessModel: { providerId: "sp", modelId: "sm" } };
+  const r = zuPetChatBuildSendReq(base);
+  assert.equal(r.ok, true);
+  assert.deepEqual(host(r.payload.model), { providerId: "sp", modelId: "sm" });
+  assert.equal(r.payload.outputLimit, 512, "缺省 512");
+  assert.equal(r.payload.historyRounds, 6);
+  assert.equal(r.payload.dailyLimit, 20);
+  assert.equal(r.payload.mode, "follow");
+  const clamped = zuPetChatBuildSendReq(Object.assign({}, base, { outputLimit: 9999, historyRounds: 99, dailyLimit: -5, mode: "fixed", cfg: { providerId: "p", modelId: "m" } }));
+  assert.equal(clamped.ok, true);
+  assert.deepEqual([clamped.payload.outputLimit, clamped.payload.historyRounds, clamped.payload.dailyLimit, clamped.payload.mode], [1024, 20, 0, "fixed"]);
+  const local = zuPetChatBuildSendReq({ petKey: "native:g", text: "你好", mode: "local", cfg: {}, sessModel: null });
+  assert.deepEqual(host(local.payload.model), { providerId: "local" }, "local 哨兵");
+  assert.equal(local.payload.mode, "local");
+  const noModel = zuPetChatBuildSendReq({ petKey: "native:g", text: "你好", mode: "follow", cfg: {}, sessModel: null });
+  assert.deepEqual(host(noModel), { ok: false, error: "model_unavailable" }, "follow 无会话模型明确不可用，不隐式换本地");
+  const fixedHalf = zuPetChatBuildSendReq({ petKey: "native:g", text: "你好", mode: "fixed", cfg: { providerId: "p" }, sessModel: null });
+  assert.equal(fixedHalf.ok, false);
+  const persona = zuPetChatBuildSendReq(Object.assign({}, base, { persona: "元气", personaPreset: "worker" }));
+  assert.equal(persona.payload.persona, "元气");
+  assert.equal(persona.payload.personaPreset, "worker");
+  const bad = zuPetChatBuildSendReq({ petKey: "native:g", text: "", mode: "local", cfg: {} });
+  assert.deepEqual(host(bad), { ok: false, error: "invalid" });
+});
+
+test("整数钳制纯函数：非整数回默认、越界收边界", () => {
+  assert.equal(zuPetChatClampInt(7, 0, 20, 6), 7);
+  assert.equal(zuPetChatClampInt("7", 0, 20, 6), 6);
+  assert.equal(zuPetChatClampInt(7.5, 0, 20, 6), 6);
+  assert.equal(zuPetChatClampInt(-1, 0, 20, 6), 0);
+  assert.equal(zuPetChatClampInt(99, 0, 20, 6), 20);
+  assert.equal(zuPetChatClampInt(NaN, 64, 1024, 512), 512);
 });
 
 test("输入校验：1–4000 码点、无控制字符、非字符串拒绝", () => {
@@ -53,26 +160,7 @@ test("模型来源选择：local 哨兵 / fixed / follow，不可用返回 null�
   assert.deepEqual(host(zuPetChatPickModel(undefined, {}, null)), null);
 });
 
-test("本地台词：原创池 zh/en 对、确定性、CJK 判语种、source local", () => {
-  assert.ok(ZU_PET_CHAT_LOCAL_LINES.length >= 6, "至少 6 组");
-  for (const line of ZU_PET_CHAT_LOCAL_LINES) {
-    assert.ok(line.zh && line.en);
-    assert.ok(!/付费|购买|订阅|升级|优惠|buy|subscribe|upgrade|price/i.test(line.zh + line.en), "无营销/催付费");
-  }
-  const a = zuPetChatLocalReply("你好呀今天怎么样");
-  const b = zuPetChatLocalReply("你好呀今天怎么样");
-  assert.equal(a.text, b.text, "同文本确定性");
-  assert.equal(a.source, "local");
-  assert.equal(a.lang, "zh");
-  assert.ok(ZU_PET_CHAT_LOCAL_LINES.some((l) => l.zh === a.text), "zh 文案出自原创池");
-  const en = zuPetChatLocalReply("hello there my friend");
-  assert.equal(en.lang, "en");
-  assert.ok(ZU_PET_CHAT_LOCAL_LINES.some((l) => l.en === en.text));
-  const forced = zuPetChatLocalReply("hello there my friend", "zh");
-  assert.equal(forced.lang, "zh", "显式 lang 覆盖");
-});
-
-test("净化规则与主进程 petChatSanitizeReply 输出逐字节一致", () => {
+test("净化规则与主进程 pc4ChatSanitizeReply 输出逐字节一致", () => {
   const samples = [
     "```js\ncode\n```\n看[这个](https://x.com) [动作:wave] <b>加粗</b> https://y.com **OK** `done`",
     "<think>思考</think>正文",
@@ -82,7 +170,7 @@ test("净化规则与主进程 petChatSanitizeReply 输出逐字节一致", () =
     "多行\n\n保留\n换行",
   ];
   for (const s of samples) {
-    assert.equal(zuPetChatSanitizeReply(s), pet.petChatSanitizeReply(s), JSON.stringify(s.slice(0, 30)));
+    assert.equal(zuPetChatSanitizeReply(s), pet.pc4ChatSanitizeReply(s), JSON.stringify(s.slice(0, 30)));
   }
   assert.ok(zuPetChatSanitizeReply(samples[0]).indexOf("看这个") >= 0);
   assert.ok(zuPetChatSanitizeReply(samples[0]).indexOf("http") < 0);
@@ -101,8 +189,8 @@ test("硬危险形态：script/javascript:/控制字符拒绝；普通文本放�
   assert.equal(zuPetChatReplyDanger(""), false);
 });
 
-test("错误文案：枚举全覆盖、双语、未知回退 unavailable", () => {
-  const codes = ["invalid", "busy", "consent_required", "unauthorized", "model_unavailable", "budget_exhausted", "cancelled", "timeout", "network", "unsafe_reply", "unavailable", "io_error"];
+test("错误文案：枚举全覆盖、双语、未知回退 unavailable；无 consent_required（V2 无自动 AI）", () => {
+  const codes = ["invalid", "busy", "unauthorized", "model_unavailable", "budget_exhausted", "cancelled", "timeout", "network", "unsafe_reply", "unavailable", "io_error"];
   for (const c of codes) {
     const hit = zuPetChatErrorText(c, "zh");
     assert.ok(hit.text.length > 0 && hit.code, c);
@@ -111,6 +199,7 @@ test("错误文案：枚举全覆盖、双语、未知回退 unavailable", () =>
   assert.ok(zuPetChatErrorText("model_unavailable", "zh").text.indexOf("不自动换模型") >= 0, "明确无 fallback 文案");
   assert.ok(zuPetChatErrorText("timeout", "zh").text.indexOf("计入") >= 0, "超时计入预算如实告知");
   assert.equal(zuPetChatErrorText("nope", "zh").code, "unavailable");
+  assert.equal(zuPetChatErrorText("consent_required", "zh").code, "unavailable", "V2 已无同意门错误码");
 });
 
 test("轮数档与能力守卫", () => {
@@ -163,4 +252,17 @@ test("消息时间标签（v595）：毫秒数与可解析字符串给 HH:MM；0
   assert.equal(zuPetChatTimeLabel(d.toISOString()), "08:05", "ISO 字符串按本地时区显示同一时刻");
   assert.equal(zuPetChatTimeLabel(new Date(2026, 0, 1, 23, 59).getTime()), "23:59");
   for (const bad of [0, -1, NaN, null, undefined, "", "not a date", {}, []]) assert.equal(zuPetChatTimeLabel(bad), "", String(bad));
+});
+
+/* zuPetChatPickFrom 直接覆盖：非 chat 条目不可达（与主进程同放宽链语义） */
+test("选句池过滤：只收 category==='chat' 且语言文本非空的条目", () => {
+  const pool = [
+    { id: "daily.a.001", category: "daily", subtype: "a", zh: "日常", en: "daily", personas: ["default"], weight: 5 },
+    { id: "chat.question.001", category: "chat", subtype: "question", zh: "", en: "empty zh", personas: ["default"], weight: 5 },
+    { id: "chat.greeting.001", category: "chat", subtype: "greeting", zh: "你好", en: "hi", personas: ["default"], weight: 5 },
+  ];
+  const hit = zuPetChatPickFrom(pool, { lang: "zh", subtype: "", persona: "", excludeIds: [], seedText: "x" });
+  assert.ok(hit);
+  assert.equal(hit.id, "chat.greeting.001");
+  assert.equal(zuPetChatPickFrom([], { lang: "zh", subtype: "", persona: "" }), null);
 });

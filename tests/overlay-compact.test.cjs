@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
-/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用，
+/* 面板关闭态不在文档：经齿轮公开打开路径拿到面板引用，
  * 再摘回关闭态基线（与既有用例「创建即在文档」时代等价：已挂载、无 .open）。 */
 function panelViaGear(h) {
   const bars = [];

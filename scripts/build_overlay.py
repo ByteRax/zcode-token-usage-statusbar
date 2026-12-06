@@ -5,30 +5,30 @@
 设计目标：
 - 保持分发产物形态不变：根目录 overlay.js 与 plugins/.../overlay.js 仍为单文件 IIFE，
   无需打包器或第三方依赖，也不改变 Release ZIP 的文件清单契约。
-- 降低维护粒度：2MB 的 overlay.js 拆分为职责清晰的源码模块（src/overlay/，`04-` 前缀七文件：词包纯数据、速度 V3 五分片（04-speed-v3-*）与 `04-status-rotator-data.js`；`11-model-peak-factor-badge.js` 峰谷倍率徽标（specs/model-peak-factor-badge.md）与 v486 项目菜单分片 `05-project-open-folder.js`（specs/project-open-folder-menu.md），按字典序加载）。
+- 降低维护粒度：2MB 的 overlay.js 拆分为职责清晰的源码模块（src/overlay/，`04-` 前缀七文件：词包纯数据、速度 V3 五分片（04-speed-v3-*）与 `04-status-rotator-data.js`；`11-model-peak-factor-badge.js` 峰谷倍率徽标与 v486 项目菜单分片 `05-project-open-folder.js`，按字典序加载）。
 - 防漂移门禁：`--check` 校验 src/overlay/ 拼接结果与根 overlay.js 逐字节一致，
   并由 `sync_plugin.py` 自动串联调用。
 
 分片闭包架构与作用域边界图（Onboarding 速查）：
   ┌─ 外层 IIFE 闭包 `(function () {`（00 开 → 12 闭）────────────────────────────────┐
   │  00-boot-state-i18n.js              防重入守卫、进程级共享状态 state、双语 L() 与基础格式化
-  │  00-ui-a-tokens-and-icons.js        设计 Token 注册表 / 插件根清单 / 图标工厂 / 层级 Token（specs/ui-design-system.md）
+  │  00-ui-a-tokens-and-icons.js        设计 Token 注册表 / 插件根清单 / 图标工厂 / 层级 Token
   │  00-ui-b-primitives.js              浮层公共原语：行式 tooltip 行 / 行式 CSS / 额度分段（收已转义 HTML）
   │  00-ui-c-formatters.js              格式化纯函数层（不读 state；各端既有差异见 specs/ui-design-system.md §12）
   │  01-git-and-doc-tooltips.js         Git 状态 chip/Tooltip、文档气泡与通用 DOM 辅助
   │  02-store-bridge-and-speed-v2.js    渲染桥 ZUsageTurnStats 对接与速度 20 组合筛选引擎
   │  03-deterministic-turns-and-verbs.js 回答末尾确定性统计行、富文本回填与状态动词库
   │  04-rotator-builtin-packs.js        内置状态词包纯数据表（builtinPacks）
-  │  04-speed-v3-charts.js              v384 速度 V3：最近/今天/近7天图表与悬停卡（specs/speed-tooltip-v3.md）
+  │  04-speed-v3-charts.js              v384 速度 V3：最近/今天/近7天图表与悬停卡
   │  04-speed-v3-core.js                v384 速度 V3：解包/模型身份配色/筛选状态机/聚合管线
   │  04-speed-v3-heat.js                v384 速度 V3：本月日历与全部历史热力图
   │  04-speed-v3-view.js                v384 速度 V3：920×480 外壳/头部双 Tab/模型筛选/左右卡
   │  04-speed-v3-wire.js                v384 速度 V3：spd3RebuildOr 装配桥（图表分发+状态烘入）
   │  04-status-rotator-data.js          内置语录库、在线热更缓存、自动轮换引擎与通知音效
-  │  05-project-open-folder.js          v486 项目菜单「在 Finder 中打开」：宿主两类项目菜单注入项（specs/project-open-folder-menu.md）
-  │  05-sidebar-archive-button.js      v563 侧栏「归档管理」快捷按钮：宿主搜索按钮左侧注入与设置分区直达（specs/sidebar-archive-button.md）
+  │  05-project-open-folder.js          v486 项目菜单「在 Finder 中打开」：宿主两类项目菜单注入项
+  │  05-sidebar-archive-button.js      v563 侧栏「归档管理」快捷按钮：宿主搜索按钮左侧注入与设置分区直达
   │  05-status-rotator-runtime.js       词包编辑器弹窗、多 pane 协调器与几何可见性判定
-  │  05-task-background-running.js      v512 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md）
+  │  05-task-background-running.js      v512 任务侧栏「后台运行中」动态标识
   │  ┌─ 实例级闭包 `function spawnInstance(pid)`（06 开 → 12 闭）──────────────────┐ │
   │  │ 06-instance-dom-and-styles.js     VERSION 台账、实例级状态、内联 CSS 与条面根 DOM
   │  │ 07-instance-render-and-tips.js    状态条主渲染 render()、各格 Tooltip 与复制菜单
@@ -36,7 +36,7 @@
   │  │ 09-instance-settings-and-notes.js ⚙ 设置面板构建、更新日志卡片与提示词增强历史/配置
   │  │ 10-instance-subpanel-and-composer.js 子代理任务抽屉浮层、工作流卡片与输入框查找定位
   │  │ 11-instance-toolbar-chips.js      输入框工具行 chip（上下文/额度/Git/速率/系统/增强）与模型拉取弹窗
-  │  │ 11-model-peak-factor-badge.js    v482 模型选择器峰谷倍率徽标（specs/model-peak-factor-badge.md）
+  │  │ 11-model-peak-factor-badge.js    v482 模型选择器峰谷倍率徽标
   │  │ 12-instance-mount-and-boot.js     in-card/pill/compact 挂载、窄宽三档收缩、折叠与实例 dispose()
   │  └─────────────────────────────────────────────────────────────────────────────┘ │
   └──────────────────────────────────────────────────────────────────────────────────┘

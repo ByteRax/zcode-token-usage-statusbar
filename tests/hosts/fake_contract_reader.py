@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""RaxBox Foundation S02：Fake Host 真实 in-memory reader（specs/raxbox-foundation.md §3.1）。
+"""RaxBox Foundation S02：Fake Host 真实 in-memory reader。
 
 与 tests/hosts/fake_host.py（声明式模板，门 2 禁 sqlite3）分工：本文件是**可执行**的
 测试夹具——内存 SQLite + model_usage schema 子集，经 zusage.registry_register 注入

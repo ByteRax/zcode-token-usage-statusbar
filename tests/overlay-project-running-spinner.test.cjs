@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v578 项目行「运行中」转圈（specs/project-row-running-spinner.md）：05 分片的点亮判定
+/* v578 项目行「运行中」转圈：05 分片的点亮判定
  * （fiber 上溯取项目 props、isOpen === false 门、__zcodeSessionActivity.phase ∈ running/prewarming、
  * fail-closed）、注入位置（名称容器之前、图标槽之后）、WeakMap 归属复用、孤儿摘除、幂等、
  * 自续约对账拍（隐藏窗口只续约不干活、stale 断链）、代际归属、dispose、顶层零副作用、

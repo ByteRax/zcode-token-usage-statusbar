@@ -2,7 +2,7 @@
 /* pet-anim-ext.test.cjs（H）——受信动画扩展校验器/加载器/分发器：
  * 合法夹具通过；重复键、未知 actionId、越界格、时长越界、>32 帧、预算超限、恶意路径、
  * JS/SVG/外链、原型污染键、schemaVersion、sidecar 哈希、同键换包 → 全部拒绝。
- * 规格 specs/smart-pet-animations.md §2；加载走 tests/helpers/pet_load.cjs 分片子集。 */
+ * 规格 smart-pet-animations.md（git 历史） §2；加载走 tests/helpers/pet_load.cjs 分片子集。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

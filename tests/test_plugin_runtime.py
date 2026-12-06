@@ -449,7 +449,7 @@ class PluginRuntimeTests(unittest.TestCase):
                    "m._sync_verifier=lambda runtime, target_asar=None: contextlib.nullcontext(lambda: None); "
                    "m.PLUGIN_ROOT=Path({!r}); m.main()".format(str(INSTALLER_PATH), str(self.plugin)))
         result = subprocess.run([sys.executable, "-c", command, "sync"], env=environment,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["skipped"], ["patch_install.py"])
         self.assertEqual(len(result.stdout.splitlines()), 1)
@@ -1240,7 +1240,7 @@ print(json.dumps(m.sync_runtime(runtime)), flush=True)
         markers = list(map(str, (entered, attempted, baseline_read, release)))
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         new = subprocess.Popen(common + [str(newer), str(self.runtime), "new"] + markers,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment)
         old = None
         try:
             deadline = time.monotonic() + 5
@@ -1248,7 +1248,7 @@ print(json.dumps(m.sync_runtime(runtime)), flush=True)
                 time.sleep(.01)
             self.assertTrue(entered.exists(), "new process did not reach baseline read")
             old = subprocess.Popen(common + [str(older), str(self.runtime), "old"] + markers,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment)
             while not attempted.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
             self.assertTrue(attempted.exists())
@@ -1300,7 +1300,7 @@ const hot = intervals.find(i => i.ms === 5000); assert.ok(hot);
 windows.push({ getType: () => "window", isDestroyed: () => false,
   getURL: () => "file://" + runtime + "/index.html",   // 数据面门控要求宿主本地 file: 页（isLocalHostPage）
   executeJavaScript: async src => { injected.push(src); }, on() {}, isLoading: () => false });
-hot.fn();   // 先挂窗口再跑第一拍：规则 28（specs/perf-lag-reduction.md）下没有可见窗口的热更拍整体暂停，
+hot.fn();   // 先挂窗口再跑第一拍：规则 28下没有可见窗口的热更拍整体暂停，
             // 不会记 zusage.py 的 mtime 基线；常驻 Python 只在有窗口时才会启动，无窗口先跑一拍不是真实状态
 vm.runInContext("pyRes = {proc: {kill: onKill}, finish: function(){pyRes = null}}", sandbox);
 process.stdout.write("ready\n");
@@ -1316,7 +1316,7 @@ process.stdin.once("data", async () => {
 '''
         loader = INSTALLER_PATH.parents[2] / "inject-main.cjs"
         process = subprocess.Popen(["node", "-e", script, str(self.runtime), str(loader)],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         try:
             self.assertEqual(process.stdout.readline().strip(), "ready")
             before = {name: (self.runtime / name).stat().st_mtime_ns for name in ("overlay.js", "zusage.py")}

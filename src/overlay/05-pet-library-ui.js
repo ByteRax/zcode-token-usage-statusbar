@@ -669,7 +669,7 @@ function zuPetLibSyncPanel(panel) {
   petLibWireCard(card);
   return true;
 }
-/* 「全员休息」清第三方启用选择（合同 §10.4 增补，specs/pet-library.md §5.1）：CAS 写空；
+/* 「全员休息」清第三方启用选择（合同 §10.4 增补）：CAS 写空；
  * 无已启用项直接返回不发请求；失败（conflict/不支持等）提示并按实际配置回填。其它旧预设不清。 */
 function zuPetLibRestAll() {
   var c = petLibClient();

@@ -127,7 +127,7 @@ function harness(t, options = {}, setup = {}) {
   });
   let relay = createRelay();
   t.after(() => relay.dispose());
-  /* 规则 29（specs/perf-lag-reduction.md）起节拍只在启用边沿登记、关闭即注销：关闭态没有可驱动的
+  /* 规则 29起节拍只在启用边沿登记、关闭即注销：关闭态没有可驱动的
    * 节拍——这正是规则要保证的，驱动函数对缺席节拍静默返回（用例随后断言「什么都没发」）；
    * 启用态取最近一个未注销的定时器（reload 后旧实例的已由 clearInterval 标记 cleared）。
    * 生产里启用边沿由 inject-main 的目标发现 push / db 事件 pump 观察到之后节拍才存在，这里同样

@@ -1,5 +1,5 @@
 /* src/overlay/05-resmon-report.js —— 资源与性能中心：本地诊断报告 / A·B 验收模板 / lagfix 配置迁移与外部冲突视图 / 持久日志行脱敏 */
-/* 接口契约：specs/resource-center-interfaces.md §B.7；报告段落：plans/03 §6；迁移表：plans/03 §5 + phase0/01 §3。
+/* 接口契约：resource-center-interfaces.md（git 历史） §B.7；报告段落：plans/03 §6；迁移表：plans/03 §5 + phase0/01 §3。
  * 本分片是纯同步视图与纯函数：无定时器、无监听、无 observer、无浮层根、不发 pluginRequest，
  * 因此没有需要登记的 dispose 句柄；渲染入口由 05-resmon-settings / 05-resmon-tooltip 既有面板调用。
  * 依赖（均在其余 05-perf / 05-resmon 分片实现，此处只在函数体内按冻结接口调用）：

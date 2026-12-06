@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""速度格实机量宽探针（specs/speed-chip-stable-slot.md）。
+"""速度格实机量宽探针。
 
 在装了本插件的 ZCode 桌面端所在机器上运行，量出速度格在真实布局里各档的实际宽度：
     python3 tests/speed-slot-live-probe.py                  # 默认模式：逐档量全部状态面，连 127.0.0.1:9229
@@ -33,7 +33,7 @@ import urllib.request
 # 精简 chip v469 起按内容定宽（12.4/9.7/6.6em 只是上限），slot_px 返回 None 只查越界。
 ICON_EM = 2.75
 SLOT_EM = 6.6
-# >1h 长计时在固定宽里放不下时数值尾被裁（specs/speed-chip-stable-slot.md 已知名单）：只提示、不算异常，但裁切不得超过上限
+# >1h 长计时在固定宽里放不下时数值尾被裁（speed-chip-stable-slot.md（git 历史） 已知名单）：只提示、不算异常，但裁切不得超过上限
 KNOWN_CLIP_FACES = {"思考 1:05:00", "思考 1天3时", "思考 23:59:59", "en Think"}
 KNOWN_CLIP_PX = 12   # 实测最大约 11px（11px 界面字号 + Verdana）；14px 系统字体 ≤2px
 

@@ -1,5 +1,5 @@
 /* src/overlay/05-perf-patches.js —— 13 项宿主性能保护补丁 + T1 定时器观测的包装工厂与同步装卸。
- * 常量与算法的分域规格见 specs/perf-patches.md
+ * 常量与算法的分域规格见 perf-patches.md（git 历史）
  * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 关键不变量：
  *   ① 合成统一下限：通知合并类补丁（throttle/adaptive/switchGuard/hidden/paneHold/quiet/refocus）
@@ -204,7 +204,7 @@ function zuPatchFindRawStore(paneNode) {
   return null;
 }
 
-/* ---- 外部包装指纹信号（M1 fail-closed；specs/perf-patches.md §E 方法包装指纹）----
+/* ---- 外部包装指纹信号（M1 fail-closed；perf-patches.md（git 历史） §E 方法包装指纹）----
  * 上游 lagfix 的包装带固定自有属性标记（store 三方法 /__lagfix/ 前缀）；window 定时器被非原生
  * 且非本插件 T1 的函数替换同理。zuRcLagfixDetect 并入本结果（typeof 守卫）；安装层另有注册表
  * ③b 硬门在每次包装前自检，不依赖本探测先行。探测全程 try/catch，抛错按 {kind:"probe-error"}
@@ -1226,7 +1226,7 @@ function zuPatchTimerRecord(probe, startPerf, startedAt, delayMs, kind, handler,
   } catch (e) { zuPatchFault("timerRecord"); }
 }
 
-/* v503（specs/perf-patches.md T1 采样）：调度栈抓取占本包装开销的九成以上（Node 实测 1.22µs/次里约 1.13µs），
+/* v503（perf-patches.md（git 历史） T1 采样）：调度栈抓取占本包装开销的九成以上（Node 实测 1.22µs/次里约 1.13µs），
  * 探针开启时等于放大它要观测的卡顿。短定时（delay < ZU_PATCH_TIMER_MIN_MS）按回调函数采样：同一个 handler
  * 首次调度必抓（自任务判定与调用点归因都靠它），之后每 ZU_PATCH_TIMER_SAMPLE 次复采一次；其余调度复用该
  * handler 最近一次抓到的结构化栈（解析仍推迟到回调确认 ≥ 阈值）。长定时不采样。WeakMap 不可用的极简沙箱
@@ -1486,7 +1486,7 @@ function zuPatchDirectGate(id) {
   return false;
 }
 
-/* ---- 只读适用性探测（specs/perf-patches.md §D）----
+/* ---- 只读适用性探测----
  * zuPatchProbe(patchId) 只做目标发现与身份判断：绝不调用安装、不包装任何方法、不写目标属性、
  * 不改配置、不挂 observer/定时器/监听。返回 { patchId, applicable, detail }：
  *   true  = 目标结构在本宿主存在、身份校验会通过（装上即生效）；

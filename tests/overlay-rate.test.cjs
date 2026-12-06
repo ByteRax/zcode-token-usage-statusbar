@@ -220,7 +220,7 @@ test('R10: disabled startup and virtual-list recycling do not retain hover liste
   assert.equal(h.line.style.cursor, 'text');
 });
 
-/* issue #607（specs/turn-text-cost-and-format.md 规则 11）：英文模式的统计行标记是「token/s(this turn)」，
+/* issue #607（turn-text-cost-and-format.md（git 历史） 规则 11）：英文模式的统计行标记是「token/s(this turn)」，
    isRateLine 必须与中文标记「token/s(本轮)」、v85 前的旧标记「tok/s(…)」同等识别，悬停说明卡才弹得出来。 */
 test('issue #607: the English turn marker is recognized as a rate line; legacy markers still are; look-alikes are not', () => {
   const h = harness('en');

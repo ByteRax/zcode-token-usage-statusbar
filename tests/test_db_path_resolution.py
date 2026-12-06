@@ -12,7 +12,7 @@ HOME 不随迁）→ 默认 ~/.zcode/cli/db/db.sqlite。3.17.x 实测迁移用�
 第 3 级做存在性兼容；但「该位置有库必为真实写入位」被 issue #294 证伪（陈旧
 迁移库 + HOME 活跃库并存），两库并存时按写入新鲜度仲裁（db.sqlite/-wal 最新
 mtime，-shm 不算；候选不落后才采纳，HOME 库未建仍采纳）。规格见
-specs/db-path-stale-arbitration.md。zusage.py 与 token_rate.py 各自内联同源
+db-path-stale-arbitration.md（git 历史）。zusage.py 与 token_rate.py 各自内联同源
 实现，本文件锁定解析顺序、容错、新鲜度仲裁与两份实现的一致性。
 
 运行：python3 -B -m unittest discover -s tests -p 'test_*.py'

@@ -1234,7 +1234,7 @@ ASSET_BYTES = b"original renderer asset"
 
 
 class SingleTransactionTests(unittest.TestCase):
-    """归档单事务（specs/asar-single-transaction.md）：写入期摘要、进程内校验复用与旁路改写并入。"""
+    """归档单事务：写入期摘要、进程内校验复用与旁路改写并入。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -518,7 +518,7 @@ app.whenReady().then(async () => {
   /* 链 SYS（v356 issue #338）：系统状态格真实 Electron 场景（ZU_SYS_ONLY 门独立跑）。
    * 生产 overlay 原文注入后走真实数据链：localStorage 预写 → reload 启用 →
    * __zusageSysmon 夹具帧 → 真实 focusin tooltip /「···」菜单 / ⚙ 设置页 / 工具行 chip。
-   * 场景编号对齐 specs/statusbar-system-status.md 验收清单与设计稿五场景。 */
+   * 场景编号对齐 statusbar-system-status.md（git 历史） 验收清单与设计稿五场景。 */
   if (process.env.ZU_SYS_ONLY) {
     await runChain(wc, win, [
       /* 场景 A：宽屏完整显示（full 面：CPU% | MEM 已用/总量 | DISK 可用） */

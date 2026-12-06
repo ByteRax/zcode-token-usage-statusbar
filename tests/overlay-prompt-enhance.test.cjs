@@ -1638,7 +1638,7 @@ test('cancelled enhance leaves no pending enhance request and never touches the 
   assert.equal(ui.editor.__zuDraft, '草稿');
   assert.equal(ui.editor.setTextCalls || 0, 0);
 });
-/* ---------- v499 含引用草稿：占位符通道 + 结构化回写（specs/prompt-enhance.md 验收 13–20） ---------- */
+/* ---------- v499 含引用草稿：占位符通道 + 结构化回写（prompt-enhance.md（git 历史） 验收 13–20） ---------- */
 const txt = text => ({ detail: 0, format: 0, mode: 'normal', style: '', text, type: 'text', version: 1 });
 const para = (children, extra) => Object.assign({ children, direction: null, format: '', indent: 0, type: 'paragraph', version: 1, textFormat: 0, textStyle: '' }, extra);
 const doc = (...blocks) => ({ root: { children: blocks, direction: null, format: '', indent: 0, type: 'root', version: 1 } });

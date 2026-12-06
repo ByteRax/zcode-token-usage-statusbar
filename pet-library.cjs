@@ -2286,6 +2286,26 @@ const PET_LIB_TASKS_PER_WC = 1;
 const PET_LIB_TOKENS_PER_WC = 4;     /* 计划令牌每窗/全局上限：令牌可携带本地导入缓冲（≤16MiB），不能无限囤积 */
 const PET_LIB_TOKENS_MAX = 16;
 const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex", "codex-pet-share"];
+/* PC4 V2 共享单例（P7 换挂）：pc4ChatService 由 10-companion-coordinator 按 typeof 探测委托
+ * chat-*（13 分片工厂在装配期经 deps 适配注入，见 createPetLibraryDefault）；pc4StoreShared 是
+ * 协调器与通知服务 V2 配置视图共用的唯一 store 实例（装配期创建，零 I/O；读在 peek/get）。 */
+var pc4ChatService = null;
+var pc4StoreShared = null;
+/* G 扩展动作键表（P7 换挂后的最终键集 = 素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单；V1 bhv 键
+ * 已随 10-behavior-service 删除，env/weather/chat 走 pc4-* 直路由不在本表）。惰性合并：11/14
+ * 分片声明各自的 PET_*_REQ_KEYS（const，拼接序在本分片之后），只有调用期 typeof 探测才安全。 */
+let PET_EXT_REQ_KEYS = null;
+function petExtReqKeys() {
+  if (PET_EXT_REQ_KEYS === null) {
+    PET_EXT_REQ_KEYS = Object.assign({},
+      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
+      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
+  }
+  return PET_EXT_REQ_KEYS;
+}
+function petExtHasAction(action) {
+  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petExtReqKeys(), action);
+}
 const PET_LIB_ACP_API_HOST = "api.github.com";
 const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -2432,7 +2452,7 @@ function createPetLibrary(deps) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
   }
 
-  /* H 受信动画扩展（specs/smart-pet-animations.md；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
+  /* H 受信动画扩展（smart-pet-animations.md（git 历史）；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
    * 复用与 handleGetAsset 逐字节同款的回执 + chunk/chunk-end 协议送内置扩展图集。分片缺席（子集夹具）时
    * typeof 守卫跳过；14 分片自带 io 不全 → 置空的降级（RoutePre 恒 false，落回原 get-asset 流程）。 */
   if (typeof petAnimExtSetIo === "function") {
@@ -3208,8 +3228,8 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
-    if (extHandle && petBhvExtHasAction(action)) {
-      return extHandle(action, req, wc);   // G 扩展动作（bhv/sleep/anim/notify/env/chat）：键集校验在分发器内（接口 §11.2）
+    if (extHandle && petExtHasAction(action)) {
+      return extHandle(action, req, wc);   // G 扩展动作（notify/anim-list）：键集校验在分发器内；V1 bhv/env/chat 已随 V1 分片删除（X14，env/chat 走 pc4-* 直路由）
     }
     const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
@@ -3239,7 +3259,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
-    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }   // 扩展子服务（notify 在途无窗任务；pc4 聊天由装配方 cancelByWc 包装承接）
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -3266,7 +3286,7 @@ function createPetLibrary(deps) {
     tasks.clear();
     tokens.clear();
     if (extDispose) {
-      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
+      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（notify）统一回收
     }
     if (typeof petAnimExtDisposeAll === "function") { try { petAnimExtDisposeAll(); } catch (e) { } }   // H 动画扩展（本期无在途资源，保契约）
   }
@@ -3342,22 +3362,114 @@ function createPetLibraryDefault(opts) {
     ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
-  /* G 扩展上下文（specs/smart-pet-config.md §5/§6）：bhv/sleep/anim 本分片处理，notify/env/chat
-   * 由各自分片的工厂惰性创建；o.deps 是 inject-main 注入的宿主能力（全部可选，旧 loader 缺失
-   * → caps supported:false + reason:"restart-required"）。子服务装配期零 I/O。 */
-  const ext = petBhvExtAssemble({
-    root: root,
-    store: null,   // 行为 sidecar 存储由分发器惰性建（与素材库 store 是两个事务域）
-    config: config,
-    push: push,
-    deliver: o.deliver,
-    broadcast: broadcast,
-    log: log,
-    now: o.now,
-    electron: electron,
-    deps: o.deps,
-  });
-  return Object.assign(createPetLibrary({
+  /* PC4 V2 共享 store（装配期即建，零 I/O）：协调器与通知服务的 V2 配置视图共用同一实例。 */
+  pc4StoreShared = (typeof pc4CreateStore === "function") ? pc4CreateStore({ root: root, now: o.now, log: log }) : null;
+  /* G 扩展上下文（PC4 Beta P7 换挂）：V1 行为分发器（10-behavior-service petBhvExtAssemble）已随
+   * V1 分片删除（X14）。保留路径只剩 notify（11 分片惰性装配）与 anim-list（14 分片只读清单）；
+   * env/weather/chat 走 pet-lib-pc4-* 前缀直路由协调器（见下方 PC4 接线）。通知配置读 V2 store 的
+   * notifications 段（只读视图映射到 11 分片期望的 doc.notification 形状）；运行态睡眠表缺席
+   * （V2 睡眠权威在渲染端投影/协调器，缺席不猜睡 = 不抑制，11 分片既有语义）。装配期零 I/O。 */
+  const ext = (function () {
+    const ctx = {
+      root: root,
+      push: push,
+      deliver: o.deliver,
+      broadcast: broadcast || null,
+      log: log,
+      now: o.now,
+      electron: electron,
+      deps: o.deps || {},
+      services: {},
+      disposed: false,
+    };
+    /* 通知服务的只读配置视图：V2 doc.notifications → 11 分片的 doc.notification（字段名差映射）；
+     * store 缺席/损坏抛错按「冻结默认开关 + store:false」降级（11 分片 storeGet 的既有吞错语义）。 */
+    ctx.bhvStore = {
+      get: function () {
+        const st2 = pc4StoreShared && typeof pc4StoreShared.peek === "function" ? pc4StoreShared.peek() : null;
+        const doc = st2 && st2.doc && typeof st2.doc === "object" ? st2.doc : null;
+        return { doc: { notification: doc && doc.notifications && typeof doc.notifications === "object" ? doc.notifications : null }, sleep: null };
+      },
+    };
+    function deliver2(wc, requestId, result) {
+      const d2 = ctx.deliver || function () { return Promise.resolve(false); };
+      return Promise.resolve().then(function () { return d2(wc, requestId, result); }).catch(function () { });
+    }
+    function unsupported(wc, requestId) {
+      return deliver2(wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    }
+    function ensureNotify() {
+      if (ctx.disposed) return null;
+      if (!ctx.services.notify && typeof petNotifyCreate === "function") {
+        ctx.services.notify = petNotifyCreate(ctx);
+      }
+      return ctx.services.notify || null;
+    }
+    function handle(action, req, wc) {
+      try {
+        if (ctx.disposed || !req || typeof req !== "object") return unsupported(wc, req && req.requestId);
+        const allowed = petExtReqKeys()[action];
+        if (!allowed) return unsupported(wc, req.requestId);
+        const keys = Object.keys(req);
+        for (let i = 0; i < keys.length; i++) {
+          if (allowed.indexOf(keys[i]) < 0) return deliver2(wc, req.requestId, { ok: false, error: "invalid" });
+        }
+        if (action.indexOf("pet-lib-notify-") === 0) {
+          const svc = ensureNotify();
+          if (!svc || typeof svc.handle !== "function") return unsupported(wc, req.requestId);
+          const requestId = req.requestId;
+          return svc.handle(action, req, wc, function (result) { return deliver2(wc, requestId, result); });
+        }
+        if (action === "pet-lib-anim-list") {
+          const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
+          return deliver2(wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
+        }
+        return unsupported(wc, req.requestId);
+      } catch (e) {
+        if (typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
+        return deliver2(wc, req && req.requestId, petLibEnvelope(e));
+      }
+    }
+    return {
+      ctx: ctx,
+      handle: handle,
+      cancelByWc: function () { },   // notify 无按窗在途任务（report 状态按 sid/turn 记账，不需要窗口取消）
+      dispose: function () {
+        ctx.disposed = true;
+        const keys2 = Object.keys(ctx.services);
+        for (let i = keys2.length - 1; i >= 0; i--) {
+          const svc = ctx.services[keys2[i]];
+          try { if (svc && typeof svc.dispose === "function") svc.dispose(); } catch (e) {
+            if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
+          }
+        }
+        ctx.services = {};
+      },
+      /* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（缺席 no-op）、
+       * dispose 后 no-op、异常吞掉只记日志（事件不得拖垮 watchDb）。 */
+      onDbEvent: function () {
+        if (ctx.disposed) return;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
+          return;
+        }
+        if (!svc || typeof svc.onDbEvent !== "function") return;
+        try { svc.onDbEvent(); } catch (e) {
+          if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
+        }
+      },
+      /* PC4 goal 终态只读镜像（pet-events 水位吸收表；complete→verified 映射在协调器）。
+       * 惰性创建 notify（DB 事件未到过时镜像为空 → 协调器按 unconfirmed fail-closed）。 */
+      goalStatusOf: function (sid) {
+        if (ctx.disposed) return null;
+        let svc = null;
+        try { svc = ensureNotify(); } catch (e) { return null; }
+        return svc && typeof svc.goalStatusOf === "function" ? svc.goalStatusOf(sid) : null;
+      },
+    };
+  })();
+  const lib = Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
     config: config,
@@ -3374,6 +3486,81 @@ function createPetLibraryDefault(opts) {
     extDispose: ext.dispose,
     extCancelByWc: ext.cancelByWc,
   }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
+  /* PC4 V2 协调器接线（P1/A02'）：pet-lib-pc4-* 前缀直路由 10 分片协调器（后置于 06，分发期
+   * typeof 惰性探测工厂符号；分片缺席/旧构建 → unavailable fail-closed，restartRequired:false；
+   * deps 全注入、10 分片零 Electron require；V1 行为路径零改动）。 */
+  let pc4Coord = null;
+  const pc4Deliver = o.deliver || function () { return Promise.resolve(false); };
+  const pc4Reply = function (wc, requestId, result) { return Promise.resolve().then(function () { return pc4Deliver(wc, requestId, result); }).catch(function () { }); };
+  const pc4EnsureCoord = function () {
+    if (pc4Coord) return pc4Coord;
+    if (typeof pc4CreateCoordinator !== "function" || !pc4StoreShared) return null;
+    const d = o.deps || {};
+    pc4Coord = pc4CreateCoordinator({
+      store: pc4StoreShared, now: o.now, log: log,
+      focusWindow: typeof d.windowActivity === "function" ? d.windowActivity : null,
+      /* goal 终态复核源（audit-host-signals 口径；complete→verified 映射在协调器）：缺省接
+       * 11 分片 notify 的 goalStatusOf 只读镜像（pet-events 水位查询吸收表）——不动冷文件。
+       * 镜像为空（DB 事件未到过/notify 未建）→ 协调器按 unconfirmed fail-closed。 */
+      notifySource: (typeof d.pc4NotifySource === "function" ? d.pc4NotifySource
+        : (ext && typeof ext.goalStatusOf === "function"
+          ? function (q) {
+            const g = ext.goalStatusOf(q && q.sid);
+            return Promise.resolve(g ? { status: g.status } : null);
+          }
+          : null)),
+      petPush: broadcast,
+    });
+    /* PC4 聊天服务单例挂表（A03 工厂 × P7 接线）：10 协调器按 typeof 探测 pc4ChatService 委托
+     * chat-*。puller 通道按调用期解析（deps 函数转发注入主进程的 modelPuller，热换即生效）；
+     * 语料缺省回共享作用域 PC4_CORPUS_DATA（16 分片），root 供 V1 历史只读播种与预算文件。 */
+    if (pc4ChatService === null && typeof pc4CreateChatService === "function") {
+      try {
+        pc4ChatService = pc4CreateChatService({
+          now: o.now, log: log, root: root,
+          puller: {
+            chatComplete: typeof d.chatComplete === "function" ? d.chatComplete : null,
+            chatModelCandidates: typeof d.chatModels === "function" ? d.chatModels : null,
+          },
+        });
+      } catch (eCh) {
+        pc4ChatService = null;
+        log("pet pc4 chat service create failed:", eCh && eCh.message);
+      }
+    }
+    /* 天气城市落盘（PC4 Beta D4）：候选坐标只有 env 服务持有，经 store 特权写通道进 V2 doc
+     * （渲染端 patch 白名单不含 city，rendererView 永无坐标）。12 分片单例后置，分发期探测。 */
+    if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
+      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4StoreShared.setWeatherCity(cityOrNull); });
+    }
+    return pc4Coord;
+  };
+  const pc4RawHandle = lib.handle;
+  lib.handle = function (req, wc) {
+    const action = req && typeof req.action === "string" ? req.action : "";
+    if (action.indexOf("pet-lib-pc4-") !== 0) return pc4RawHandle(req, wc);
+    const coord = pc4EnsureCoord();
+    if (!coord || typeof coord.pc4Handle !== "function") {
+      if (typeof req.requestId === "string" && req.requestId && req.requestId.length <= 120) pc4Reply(wc, req.requestId, { ok: false, error: "unavailable", restartRequired: false });
+      return;
+    }
+    return coord.pc4Handle(action, req, wc, function (result) { return pc4Reply(wc, req.requestId, result); });
+  };
+  const pc4RawDispose = lib.disposeAll;
+  lib.disposeAll = function () {
+    if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
+    pc4Coord = null;
+    if (pc4ChatService && typeof pc4ChatService.dispose === "function") { try { pc4ChatService.dispose(); } catch (e) { } }
+    pc4ChatService = null;
+    return pc4RawDispose();
+  };
+  /* 窗口销毁/主帧导航：pc4 聊天在途按窗取消（V1 extCancelByWc 链的 V2 对应面）。 */
+  const pc4RawCancelByWc = lib.cancelByWc;
+  lib.cancelByWc = function (wcId) {
+    if (pc4ChatService && typeof pc4ChatService.cancelByWc === "function") { try { pc4ChatService.cancelByWc(wcId); } catch (e) { } }
+    return pc4RawCancelByWc(wcId);
+  };
+  return lib;
 }
 
 const PET_LIB_INTERNALS = {
@@ -3406,45 +3593,85 @@ module.exports = { createPetLibrary: createPetLibrary, createPetLibraryDefault: 
 const PET_BUILTIN_ZIP_B64 =
   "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";
 /* ---------------------------------------------------------------------------
- * 08-behavior-config.cjs（G）——行为配置 sidecar 纯逻辑（specs/smart-pet-config.md §1/§2，
- * 冻结接口 §4）：默认值（冻结值一字不差）、允许路径表 PET_BHV_PATHS（扁平点路径→类型/枚举/范围）、
- * petBhvValidateDoc（严格存量校验）、petBhvNormalizePatch（点路径逐键校验，pets.<key>:null 删整项）、
- * petBhvApplyPatch（纯函数，返回新 doc）、petBhvPetKeyValid（接口 §1 冻结正则，含 native:*，
- * 与库键 isPetKey 是两套）、petBhvCaps（能力表，缺依赖一律 supported:false + restart-required）。
- * 与 05-config 的 config.json 是两个事务域：不同文件、不同锁、不同键白名单，绝不互写。
- * 顶层只声明（const/function），零副作用；错误一律 throw petErr(code, detail?)（00-parse）。
+ * 08-companion-config.cjs（PC4 V2）——陪伴配置 V2 纯逻辑（PC4 Beta 重构，CONTRACT_LOCK §2）：
+ * contracts/config.schema.json + config.defaults.json 逐字采纳。PC4_SCHEMA_VERSION=2、
+ * pc4Defaults()（冻结默认一字不差）、pc4PetKeyValid（V2 冻结正则）、pc4ValidateDoc（全层
+ * additionalProperties:false 严格校验 + 跨字段：chat/balance fixed 模式身份、DND 起止不同、
+ * pets≤512 / freePositions≤16 / enabledKeys≤16）、PC4_PATCH_PATHS（叶子路径白名单；
+ * environment.weather.city 由天气服务独占写，不进 patch 白名单）、pc4NormalizePatch
+ * （扁平 {"a.b.c": v} 与 ≤3 层嵌套归一到规范扁平路径；pets 裸路径 null 删整项、对象视为
+ * 嵌套容器归一到叶子；未知路径/危险段/重复目标/pets 父子混写/值域违规一律拒）、
+ * pc4ApplyPatch（纯函数，假定已归一）、pc4SanitizeForRenderer（天气城市坐标只留主进程，渲染端
+ * view 永不见 latitude/longitude）。
+ * 与 V1 的 08-behavior-config 共存期（P7 才删）符号互不冲突：本分片一律 pc4* / PC4_* 前缀，
+ * 仅复用保留分片 00-parse 的 petErr（非 V1 符号）。顶层只声明，零副作用。
  * ------------------------------------------------------------------------- */
 
-function petBhvDefaults() {
-  return {
-    schemaVersion: 1, revision: 0,
-    primaryPetKey: null,
-    work: { enabled: true, bubble: true, showTaskDetails: false },
-    balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
-    notification: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
-    whisper: { mode: "normal", customMin: 8, autoAI: false, dailyMax: 20, aiDream: false },
-    weather: { mode: "manual", city: null, lookupConsent: false, ipConsent: false, chatContextConsent: false },
-    physics: { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false },
-    sleep: { dreamEnabled: true, dreamMin: 15, dreamMax: 30, poseSet: "random" },
-    chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512 },
-    pets: {},
-  };
+const PC4_SCHEMA_VERSION = 2;
+
+/* V2 冻结宠物身份键（schema propertyNames 同款正则；主进程与渲染端同款） */
+const PC4_PET_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+const PC4_HM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+function pc4PetKeyValid(key) {
+  return typeof key === "string" && PC4_PET_KEY_RE.test(key);
 }
 
-/* 宠物身份键（接口 §1 冻结正则，主进程与渲染端同款）：原生六宠 + mini 三只 + 库包键。 */
-const PET_BHV_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
-
-function petBhvPetKeyValid(key) {
-  return typeof key === "string" && PET_BHV_KEY_RE.test(key);
-}
-
-function petBhvDangerKey(k) {
+function pc4DangerKey(k) {
   return k === "__proto__" || k === "constructor" || k === "prototype";
 }
 
-/* 字符串形状：码点长度（s.length 是码点数上界，超出才展开精算）、无控制字符、
- * 拒 URL/路径形态（://、前导 / \、盘符、../ ..\）——人格/城市/来源键是数据边界，不是路径。 */
-function petBhvStrOk(s, max, allowEmpty) {
+function pc4IsPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/* 冻结默认（contracts/config.defaults.json 逐字采纳）。 */
+function pc4Defaults() {
+  return {
+    schemaVersion: 2,
+    revision: 0,
+    companion: { idleMode: "normal", customMin: 8, workMode: "chatty", memeMode: "enabled" },
+    privacy: { localTaskText: false },
+    care: { enabled: true, sedentary: true, stalled: true, returnGreeting: true, lateNight: false },
+    quietHours: { enabled: true, start: "23:00", end: "06:00" },
+    sleep: { autoDoze: true, dreamMode: "normal", defaultPose: "random" },
+    appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
+    environment: {
+      dayNight: true,
+      weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
+    },
+    interaction: {
+      hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: "bouncy",
+      slingshot: true, collide: true, freeThrow: false, freeGravity: false,
+    },
+    chat: { mode: "follow", providerId: null, modelId: null, historyRounds: 6, outputLimit: 512, dailyLimit: 20 },
+    roster: { primaryPetKey: null, enabledKeys: ["native:g"] },
+    pets: {},
+    balance: { enabled: true, sourceMode: "follow", fixedSourceKey: null, lowThreshold: 20, cooldownMin: 30 },
+    notifications: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
+  };
+}
+
+/* ---------- 值规格 ---------- */
+
+const PC4_T_BOOL = { type: "bool" };
+function pc4TInt(min, max) { return { type: "int", min: min, max: max }; }
+function pc4TEnum(list) { return { type: "enum", list: list }; }
+function pc4TStrNull(max) { return { type: "str_or_null", max: max }; }
+function pc4TPattern(re) { return { type: "pattern", re: re }; }
+const PC4_T_TEXT = { type: "text", max: 2000 };
+const PC4_T_PETKEY_OR_NULL = { type: "petkey_or_null" };
+const PC4_T_PETKEY_ARRAY = { type: "petkey_array", max: 16 };
+const PC4_T_POSITION_OR_NULL = { type: "position_or_null" };
+const PC4_T_POSITIONS = { type: "positions", max: 16 };
+const PC4_T_WEATHER_CITY = { type: "weather_city" };
+const PC4_T_PRESET_ENUM = pc4TEnum(["default", "worker", "tech", "gentle", "playful", "calm"]);
+const PC4_T_SLEEP_POSE_ENUM = pc4TEnum(["inherit", "crouch", "prone"]);
+const PC4_PETS_FIELDS = { personaPreset: PC4_T_PRESET_ENUM, personaText: PC4_T_TEXT, sleepPose: PC4_T_SLEEP_POSE_ENUM };
+
+/* 边界字符串（providerId/modelId/fixedSourceKey/placeId 等身份/来源键）：无控制字符、码点
+ * 长度受限、拒 URL/路径形态（://、前导 / \、盘符、../ ..\）——数据边界，不是路径。 */
+function pc4StrOk(s, max, allowEmpty) {
   if (typeof s !== "string") return false;
   if (!allowEmpty && !s.length) return false;
   if (s.length > max && Array.from(s).length > max) return false;
@@ -3459,256 +3686,428 @@ function petBhvStrOk(s, max, allowEmpty) {
   return true;
 }
 
-const PET_BHV_T_BOOL = { type: "bool" };
-function petBhvTInt(min, max) { return { type: "int", min: min, max: max }; }
-function petBhvTEnum(list) { return { type: "enum", list: list }; }
-function petBhvTStrNull(max) { return { type: "string_or_null", max: max }; }
-const PET_BHV_T_PERSONA = { type: "persona" };
-const PET_BHV_T_SLEEPSET = petBhvTEnum(["default", "crouch", "prone"]);
+/* 散文文本（personaText）：无控制字符 + 码点长度；不拒 URL 形态（是用户写的 prose）。 */
+function pc4TextOk(s, max) {
+  if (typeof s !== "string") return false;
+  if (s.length > max && Array.from(s).length > max) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return false;
+  }
+  return true;
+}
 
-/* 允许路径表：固定路径精确命中；pets.<petKey>.persona|.sleepSetId 动态；
- * pets.<petKey> 裸路径只接受 null（删整项）。冻结接口 §4 键集，不含 schemaVersion/revision。 */
-const PET_BHV_PATHS = {
-  "primaryPetKey": { type: "petkey_or_null" },
-  "work.enabled": PET_BHV_T_BOOL, "work.bubble": PET_BHV_T_BOOL, "work.showTaskDetails": PET_BHV_T_BOOL,
-  "balance.enabled": PET_BHV_T_BOOL, "balance.sourceMode": petBhvTEnum(["follow", "fixed"]),
-  "balance.fixedSourceKey": petBhvTStrNull(120),
-  "balance.lowThreshold": petBhvTInt(1, 95), "balance.cooldownMin": petBhvTInt(5, 240),
-  "notification.enabled": PET_BHV_T_BOOL, "notification.whenFocused": PET_BHV_T_BOOL,
-  "notification.completion": PET_BHV_T_BOOL, "notification.goal": PET_BHV_T_BOOL,
-  "notification.waiting": PET_BHV_T_BOOL, "notification.error": PET_BHV_T_BOOL, "notification.exhausted": PET_BHV_T_BOOL,
-  "whisper.mode": petBhvTEnum(["quiet", "normal", "lively", "custom"]), "whisper.customMin": petBhvTInt(2, 120),
-  "whisper.autoAI": PET_BHV_T_BOOL, "whisper.dailyMax": petBhvTInt(0, 500), "whisper.aiDream": PET_BHV_T_BOOL,
-  "weather.mode": petBhvTEnum(["manual", "ip"]), "weather.city": petBhvTStrNull(80),
-  "weather.lookupConsent": PET_BHV_T_BOOL, "weather.ipConsent": PET_BHV_T_BOOL, "weather.chatContextConsent": PET_BHV_T_BOOL,
-  "physics.preset": petBhvTEnum(["steady", "bouncy", "playful"]),
-  "physics.enabled": PET_BHV_T_BOOL, "physics.slingshot": PET_BHV_T_BOOL, "physics.collide": PET_BHV_T_BOOL,
-  "physics.freeThrow": PET_BHV_T_BOOL, "physics.freeGravity": PET_BHV_T_BOOL,
-  "sleep.dreamEnabled": PET_BHV_T_BOOL, "sleep.dreamMin": petBhvTInt(5, 120), "sleep.dreamMax": petBhvTInt(10, 180),
-  "sleep.poseSet": petBhvTEnum(["random", "crouch", "prone"]),
-  "chat.mode": petBhvTEnum(["follow", "fixed"]), "chat.providerId": petBhvTStrNull(120),
-  "chat.modelId": petBhvTStrNull(200), "chat.historyRounds": petBhvTInt(0, 20), "chat.outputLimit": petBhvTInt(64, 1024),
-};
-const PET_BHV_PETS_FIELDS = { persona: PET_BHV_T_PERSONA, sleepSetId: PET_BHV_T_SLEEPSET };
+function pc4PositionOk(v) {
+  if (!pc4IsPlainObject(v)) return false;
+  const ks = Object.keys(v);
+  if (ks.length !== 2 || ks.indexOf("x") < 0 || ks.indexOf("y") < 0) return false;
+  return typeof v.x === "number" && isFinite(v.x) && v.x >= 0 && v.x <= 1 &&
+    typeof v.y === "number" && isFinite(v.y) && v.y >= 0 && v.y <= 1;
+}
 
-/* 单值按类型校验（枚举严格、布尔严格、整数 Number.isInteger、string_or_null 拒空串）。 */
-function petBhvCheckValue(spec, v) {
+/* 单值按类型校验（布尔/整数严格、枚举精确、null 联合显式、位置恰 {x,y} 有限数）。 */
+function pc4CheckValue(spec, v) {
   if (!spec) return false;
   if (spec.type === "bool") return typeof v === "boolean";
   if (spec.type === "int") return typeof v === "number" && Number.isInteger(v) && v >= spec.min && v <= spec.max;
   if (spec.type === "enum") return typeof v === "string" && spec.list.indexOf(v) >= 0;
-  if (spec.type === "string_or_null") return v === null || petBhvStrOk(v, spec.max, true);
-  if (spec.type === "petkey_or_null") return v === null || petBhvPetKeyValid(v);
-  if (spec.type === "persona") return petBhvStrOk(v, 2000, true);
+  if (spec.type === "pattern") return typeof v === "string" && spec.re.test(v);
+  if (spec.type === "str_or_null") return v === null || pc4StrOk(v, spec.max, false);
+  if (spec.type === "petkey_or_null") return v === null || (pc4PetKeyValid(v) && !pc4DangerKey(v));
+  if (spec.type === "petkey_array") {
+    if (!Array.isArray(v) || v.length > spec.max) return false;
+    const seen = new Set();
+    for (let i = 0; i < v.length; i++) {
+      const k = v[i];
+      if (!pc4PetKeyValid(k) || pc4DangerKey(k) || seen.has(k)) return false;
+      seen.add(k);
+    }
+    return true;
+  }
+  if (spec.type === "text") return pc4TextOk(v, spec.max);
+  if (spec.type === "position_or_null") return v === null || pc4PositionOk(v);
+  if (spec.type === "positions") {
+    if (!pc4IsPlainObject(v)) return false;
+    const ks = Object.keys(v);
+    if (ks.length > spec.max) return false;
+    for (let i = 0; i < ks.length; i++) {
+      const k = ks[i];
+      if (pc4DangerKey(k) || !pc4PetKeyValid(k) || !pc4PositionOk(v[k])) return false;
+    }
+    return true;
+  }
+  if (spec.type === "weather_city") {
+    if (v === null) return true;
+    if (!pc4IsPlainObject(v)) return false;
+    const ks = Object.keys(v);
+    if (ks.length !== 6) return false;
+    const want = ["placeId", "city", "admin1", "countryCode", "latitude", "longitude"];
+    for (let i = 0; i < want.length; i++) if (ks.indexOf(want[i]) < 0) return false;
+    if (!pc4StrOk(v.placeId, 120, false) || !pc4StrOk(v.city, 80, false) || !pc4StrOk(v.admin1, 100, true)) return false;
+    if (typeof v.countryCode !== "string" || !/^[A-Z]{2}$/.test(v.countryCode)) return false;
+    if (typeof v.latitude !== "number" || !isFinite(v.latitude) || v.latitude < -90 || v.latitude > 90) return false;
+    if (typeof v.longitude !== "number" || !isFinite(v.longitude) || v.longitude < -180 || v.longitude > 180) return false;
+    return true;
+  }
   return false;
 }
 
-/* patch 键 → 路由：固定表 / pets.<key>.field（贪婪匹配支持含点库键）/ pets.<key>（删除）。 */
-function petBhvResolvePath(key) {
+/* ---------- 文档校验 ---------- */
+
+const PC4_TOP_KEYS = ["schemaVersion", "revision", "companion", "privacy", "care", "quietHours", "sleep",
+  "appearance", "environment", "interaction", "chat", "roster", "pets", "balance", "notifications"];
+
+const PC4_DOC_SECTIONS = {
+  companion: {
+    idleMode: pc4TEnum(["off", "normal", "lively", "custom"]),
+    customMin: pc4TInt(2, 120),
+    workMode: pc4TEnum(["chatty", "quiet", "status", "animation", "off"]),
+    memeMode: pc4TEnum(["enabled", "manual", "off"]),
+  },
+  privacy: { localTaskText: PC4_T_BOOL },
+  care: { enabled: PC4_T_BOOL, sedentary: PC4_T_BOOL, stalled: PC4_T_BOOL, returnGreeting: PC4_T_BOOL, lateNight: PC4_T_BOOL },
+  quietHours: { enabled: PC4_T_BOOL, start: pc4TPattern(PC4_HM_RE), end: pc4TPattern(PC4_HM_RE) },
+  sleep: { autoDoze: PC4_T_BOOL, dreamMode: pc4TEnum(["off", "normal", "low"]), defaultPose: pc4TEnum(["random", "crouch", "prone"]) },
+  appearance: { placement: pc4TEnum(["composer", "free"]), scalePercent: pc4TInt(50, 150), freePositions: PC4_T_POSITIONS },
+  interaction: {
+    hoverFeedback: PC4_T_BOOL, lookAround: PC4_T_BOOL, lookRadius: pc4TInt(100, 500),
+    physicsPreset: pc4TEnum(["off", "steady", "bouncy", "playful"]),
+    slingshot: PC4_T_BOOL, collide: PC4_T_BOOL, freeThrow: PC4_T_BOOL, freeGravity: PC4_T_BOOL,
+  },
+  chat: {
+    mode: pc4TEnum(["local", "follow", "fixed"]), providerId: pc4TStrNull(120), modelId: pc4TStrNull(200),
+    historyRounds: pc4TInt(0, 20), outputLimit: pc4TInt(64, 1024), dailyLimit: pc4TInt(0, 500),
+  },
+  roster: { primaryPetKey: PC4_T_PETKEY_OR_NULL, enabledKeys: PC4_T_PETKEY_ARRAY },
+  balance: {
+    enabled: PC4_T_BOOL, sourceMode: pc4TEnum(["follow", "fixed"]), fixedSourceKey: pc4TStrNull(120),
+    lowThreshold: pc4TInt(1, 95), cooldownMin: pc4TInt(5, 240),
+  },
+  notifications: {
+    enabled: PC4_T_BOOL, whenFocused: PC4_T_BOOL, completion: PC4_T_BOOL, goal: PC4_T_BOOL,
+    waiting: PC4_T_BOOL, error: PC4_T_BOOL, exhausted: PC4_T_BOOL,
+  },
+};
+
+/* 分区键集与值全检（键恰为 spec 子键、无危险键、值全过 pc4CheckValue）。 */
+function pc4SectionOk(sec, spec) {
+  if (!pc4IsPlainObject(sec)) return false;
+  const keys = Object.keys(sec);
+  const want = Object.keys(spec);
+  if (keys.length !== want.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (pc4DangerKey(k) || !Object.prototype.hasOwnProperty.call(spec, k)) return false;
+    if (!pc4CheckValue(spec[k], sec[k])) return false;
+  }
+  return true;
+}
+
+function pc4DocBad(path) {
+  return { ok: false, error: "invalid", path: path };
+}
+
+/* 严格存量校验（fail-closed，不做前向兼容宽容读）：顶层键集恰为 15 键、每分区键恰为其
+ * spec 子键、pets≤512 且键全过 V2 冻结正则、跨字段 fixed 模式身份 / DND 起止不同。 */
+function pc4ValidateDoc(doc) {
+  if (!pc4IsPlainObject(doc)) return pc4DocBad("doc");
+  if (doc.schemaVersion !== PC4_SCHEMA_VERSION) return pc4DocBad("schemaVersion");
+  if (typeof doc.revision !== "number" || !Number.isInteger(doc.revision) || doc.revision < 0) return pc4DocBad("revision");
+  const top = Object.keys(doc);
+  if (top.length !== PC4_TOP_KEYS.length) return pc4DocBad("top");
+  for (let i = 0; i < top.length; i++) {
+    if (pc4DangerKey(top[i]) || PC4_TOP_KEYS.indexOf(top[i]) < 0) return pc4DocBad(top[i]);
+  }
+  for (const sec in PC4_DOC_SECTIONS) {
+    if (!Object.prototype.hasOwnProperty.call(PC4_DOC_SECTIONS, sec)) continue;
+    if (!pc4SectionOk(doc[sec], PC4_DOC_SECTIONS[sec])) return pc4DocBad(sec);
+  }
+  if (!pc4IsPlainObject(doc.environment)) return pc4DocBad("environment");
+  const envKeys = Object.keys(doc.environment);
+  if (envKeys.length !== 2 || envKeys.indexOf("dayNight") < 0 || envKeys.indexOf("weather") < 0) return pc4DocBad("environment");
+  if (typeof doc.environment.dayNight !== "boolean") return pc4DocBad("environment.dayNight");
+  const w = doc.environment.weather;
+  if (!pc4IsPlainObject(w)) return pc4DocBad("environment.weather");
+  const wKeys = Object.keys(w);
+  if (wKeys.length !== 5 || wKeys.indexOf("city") < 0 || wKeys.indexOf("consent") < 0 ||
+      wKeys.indexOf("refreshMode") < 0 || wKeys.indexOf("effectScope") < 0 || wKeys.indexOf("chatContextConsent") < 0) {
+    return pc4DocBad("environment.weather");
+  }
+  if (!pc4CheckValue(PC4_T_WEATHER_CITY, w.city)) return pc4DocBad("environment.weather.city");
+  if (typeof w.consent !== "boolean" || typeof w.chatContextConsent !== "boolean") return pc4DocBad("environment.weather");
+  if (w.refreshMode !== "manual" && w.refreshMode !== "auto") return pc4DocBad("environment.weather.refreshMode");
+  if (w.effectScope !== "off" && w.effectScope !== "local" && w.effectScope !== "window") return pc4DocBad("environment.weather.effectScope");
+  /* 跨字段：fixed 模式必须给出身份；DND 起止相同无效（schema 语义由主进程补）。 */
+  if (doc.chat.mode === "fixed" && (doc.chat.providerId === null || doc.chat.modelId === null)) return pc4DocBad("chat");
+  if (doc.balance.sourceMode === "fixed" && doc.balance.fixedSourceKey === null) return pc4DocBad("balance");
+  if (doc.quietHours.start === doc.quietHours.end) return pc4DocBad("quietHours");
+  if (!pc4IsPlainObject(doc.pets)) return pc4DocBad("pets");
+  const petKeys = Object.keys(doc.pets);
+  if (petKeys.length > 512) return pc4DocBad("pets");
+  for (let i = 0; i < petKeys.length; i++) {
+    const k = petKeys[i];
+    if (pc4DangerKey(k) || !pc4PetKeyValid(k)) return pc4DocBad("pets");
+    if (!pc4SectionOk(doc.pets[k], PC4_PETS_FIELDS)) return pc4DocBad("pets." + k);
+  }
+  return { ok: true };
+}
+
+/* ---------- patch 白名单与归一 ---------- */
+
+const PC4_PATCH_PATHS = {
+  "companion.idleMode": pc4TEnum(["off", "normal", "lively", "custom"]),
+  "companion.customMin": pc4TInt(2, 120),
+  "companion.workMode": pc4TEnum(["chatty", "quiet", "status", "animation", "off"]),
+  "companion.memeMode": pc4TEnum(["enabled", "manual", "off"]),
+  "privacy.localTaskText": PC4_T_BOOL,
+  "care.enabled": PC4_T_BOOL, "care.sedentary": PC4_T_BOOL, "care.stalled": PC4_T_BOOL,
+  "care.returnGreeting": PC4_T_BOOL, "care.lateNight": PC4_T_BOOL,
+  "quietHours.enabled": PC4_T_BOOL, "quietHours.start": pc4TPattern(PC4_HM_RE), "quietHours.end": pc4TPattern(PC4_HM_RE),
+  "sleep.autoDoze": PC4_T_BOOL, "sleep.dreamMode": pc4TEnum(["off", "normal", "low"]), "sleep.defaultPose": pc4TEnum(["random", "crouch", "prone"]),
+  "appearance.placement": pc4TEnum(["composer", "free"]), "appearance.scalePercent": pc4TInt(50, 150),
+  "environment.dayNight": PC4_T_BOOL,
+  "environment.weather.consent": PC4_T_BOOL,
+  "environment.weather.refreshMode": pc4TEnum(["manual", "auto"]),
+  "environment.weather.effectScope": pc4TEnum(["off", "local", "window"]),
+  "environment.weather.chatContextConsent": PC4_T_BOOL,
+  "interaction.hoverFeedback": PC4_T_BOOL, "interaction.lookAround": PC4_T_BOOL,
+  "interaction.lookRadius": pc4TInt(100, 500), "interaction.physicsPreset": pc4TEnum(["off", "steady", "bouncy", "playful"]),
+  "interaction.slingshot": PC4_T_BOOL, "interaction.collide": PC4_T_BOOL,
+  "interaction.freeThrow": PC4_T_BOOL, "interaction.freeGravity": PC4_T_BOOL,
+  "chat.mode": pc4TEnum(["local", "follow", "fixed"]),
+  "chat.providerId": pc4TStrNull(120), "chat.modelId": pc4TStrNull(200),
+  "chat.historyRounds": pc4TInt(0, 20), "chat.outputLimit": pc4TInt(64, 1024), "chat.dailyLimit": pc4TInt(0, 500),
+  "roster.primaryPetKey": PC4_T_PETKEY_OR_NULL, "roster.enabledKeys": PC4_T_PETKEY_ARRAY,
+  "balance.enabled": PC4_T_BOOL, "balance.sourceMode": pc4TEnum(["follow", "fixed"]),
+  "balance.fixedSourceKey": pc4TStrNull(120), "balance.lowThreshold": pc4TInt(1, 95), "balance.cooldownMin": pc4TInt(5, 240),
+  "notifications.enabled": PC4_T_BOOL, "notifications.whenFocused": PC4_T_BOOL,
+  "notifications.completion": PC4_T_BOOL, "notifications.goal": PC4_T_BOOL, "notifications.waiting": PC4_T_BOOL,
+  "notifications.error": PC4_T_BOOL, "notifications.exhausted": PC4_T_BOOL,
+};
+
+/* patch 键 → 路由：固定表精确命中；动态段——自由位置 appearance.freePositions.<petKey>（值
+ * {x,y} 或 null 删）、pets.<petKey>.<field>（三叶子）、pets.<petKey> 裸路径（null 删整项）。 */
+function pc4ResolvePath(key) {
   if (typeof key !== "string" || !key.length) return null;
-  if (Object.prototype.hasOwnProperty.call(PET_BHV_PATHS, key)) return { path: key, spec: PET_BHV_PATHS[key], petKey: null, del: false };
-  let m = key.match(/^pets\.(.+)\.(persona|sleepSetId)$/);
+  if (Object.prototype.hasOwnProperty.call(PC4_PATCH_PATHS, key)) {
+    return { path: key, spec: PC4_PATCH_PATHS[key], zone: null, petKey: null, del: false };
+  }
+  let m = key.match(/^appearance\.freePositions\.(.+)$/);
   if (m) {
     const pk = m[1];
-    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
-    return { path: key, spec: PET_BHV_PETS_FIELDS[m[2]], petKey: pk, del: false };
+    if (!pc4PetKeyValid(pk) || pc4DangerKey(pk)) return null;
+    return { path: key, spec: PC4_T_POSITION_OR_NULL, zone: "positions", petKey: pk, del: false };
+  }
+  m = key.match(/^pets\.(.+)\.(personaPreset|personaText|sleepPose)$/);
+  if (m) {
+    const pk = m[1];
+    if (!pc4PetKeyValid(pk) || pc4DangerKey(pk)) return null;
+    return { path: key, spec: PC4_PETS_FIELDS[m[2]], zone: "pets", petKey: pk, field: m[2], del: false };
   }
   m = key.match(/^pets\.(.+)$/);
   if (m) {
     const pk = m[1];
-    if (!petBhvPetKeyValid(pk) || petBhvDangerKey(pk)) return null;
-    return { path: key, spec: null, petKey: pk, del: true };
+    if (!pc4PetKeyValid(pk) || pc4DangerKey(pk)) return null;
+    return { path: key, spec: null, zone: "pets", petKey: pk, del: true };
   }
   return null;
 }
 
-/* patch 归一：返回 {ok:true, ops:[…]} 或 {ok:false, invalidKeys:[…]}。只校验，不碰磁盘。 */
-function petBhvNormalizePatch(patch) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, invalidKeys: ["patch"] };
-  const keys = Object.keys(patch);
-  const ops = [];
+/* patch 归一：入参可为扁平 {"a.b.c": v}，也接受 ≤3 层嵌套容器（位置条目 {x,y} 视为叶子），
+ * 统一归一到规范扁平路径；同一目标出现两次（嵌套与扁平混写撞路径）拒绝。返回
+ * {ok:true, patch}（规范扁平对象）或 {ok:false, error:"invalid", path, invalidKeys}。 */
+function pc4NormalizePatch(patch) {
+  if (!pc4IsPlainObject(patch)) return { ok: false, error: "invalid", path: "patch", invalidKeys: ["patch"] };
+  const flat = {};
+  const seen = new Map();
   const invalid = [];
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    const seg = k.split(".");
-    let dangerous = false;
-    for (let j = 0; j < seg.length; j++) {
-      if (petBhvDangerKey(seg[j])) { dangerous = true; break; }
-    }
-    const r = dangerous ? null : petBhvResolvePath(k);
-    const v = patch[k];
-    if (!r || (r.del ? v !== null : !petBhvCheckValue(r.spec, v))) { invalid.push(k); continue; }
-    ops.push({ path: k, petKey: r.petKey, del: r.del, value: v });
+  function bad(path, reason) {
+    invalid.push(path);
+    if (reason && invalid.reason !== reason) invalid.reason = reason;
   }
-  if (invalid.length) return { ok: false, invalidKeys: invalid };
-  return { ok: true, ops: ops };
+  function leaf(path, res, v) {
+    if (seen.has(path)) { bad(path, "duplicate"); return; }
+    seen.set(path, true);
+    flat[path] = v;
+  }
+  function walk(obj, prefix, depth) {
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const seg = keys[i];
+      const path = prefix ? prefix + "." + seg : seg;
+      const segs = path.split(".");
+      let danger = false;
+      for (let j = 0; j < segs.length; j++) {
+        if (pc4DangerKey(segs[j])) { danger = true; break; }
+      }
+      if (danger) { bad(path); continue; }
+      const v = obj[seg];
+      const res = pc4ResolvePath(path);
+      if (res && res.del) {
+        if (v === null) { leaf(path, res, v); continue; }
+        /* pets 裸路径给对象 = 嵌套容器，继续下行到叶子（与 environment 三层嵌套同规）。 */
+        if (pc4IsPlainObject(v) && depth < 3) { walk(v, path, depth + 1); continue; }
+        bad(path); continue;
+      }
+      if (res) {
+        if (!pc4CheckValue(res.spec, v)) { bad(path); continue; }
+        leaf(path, res, v);
+        continue;
+      }
+      if (pc4IsPlainObject(v) && depth < 3) { walk(v, path, depth + 1); continue; }
+      bad(path);
+    }
+  }
+  walk(patch, "", 0);
+  if (invalid.length) {
+    return { ok: false, error: "invalid", path: invalid[0], invalidKeys: invalid, reason: invalid.reason || undefined };
+  }
+  /* K1：pets 父子互斥——裸删（pets.<key>:null）与同键叶子写混写时净结果取决于 apply 的键序，
+   * 一律拒绝（同一目标一次 patch 只许一个意图）。裸删/叶子写按 pc4ResolvePath 同款解析归类：
+   * 宠物键自身可含「.」（PC4_PET_KEY_RE 允许 petdex-a.b 形态），按「键里有没有第二个点」的
+   * 字符串启发式会把点号键的裸删误判成叶子写而漏判冲突。到 flat 为止的裸删值恒为 null
+   * （非 null 对象已在 walk 下行到叶子，非对象标量已判 bad）。 */
+  const delPets = {};
+  const delPaths = {};
+  const leafPets = [];
+  const fk = Object.keys(flat);
+  for (let i = 0; i < fk.length; i++) {
+    const r = pc4ResolvePath(fk[i]);
+    if (!r || r.zone !== "pets") continue;
+    if (r.del) { delPets[r.petKey] = true; delPaths[r.petKey] = fk[i]; }
+    else leafPets.push({ petKey: r.petKey, path: fk[i] });
+  }
+  for (let j = 0; j < leafPets.length; j++) {
+    if (delPets[leafPets[j].petKey]) {
+      return { ok: false, error: "invalid", path: leafPets[j].path, invalidKeys: [delPaths[leafPets[j].petKey], leafPets[j].path], reason: "conflicting-pets-path" };
+    }
+  }
+  const keys = Object.keys(flat);
+  if (!keys.length) return { ok: false, error: "invalid", path: "patch", invalidKeys: ["patch"] };
+  return { ok: true, patch: flat };
 }
 
-/* 应用 patch（假定已经 petBhvNormalizePatch 校验；未校验的非法键抛 invalid）。
- * 纯函数：深拷贝入参后改写，返回新 doc；revision/schemaVersion 不在这里碰（归存储层）。 */
-function petBhvApplyPatch(doc, patch) {
-  const norm = petBhvNormalizePatch(patch);
-  if (!norm.ok) throw petErr("invalid", norm.invalidKeys.join(","));
+/* 应用已归一的扁平 patch（假定已过 pc4NormalizePatch；未归一的非法键抛 invalid）。
+ * 纯函数：深拷贝入参后改写，返回新 doc；revision/schemaVersion 归存储层。
+ * pets 叶子补默认条目 {personaPreset:"default", personaText:"", sleepPose:"inherit"}（V1 同款）。 */
+function pc4ApplyPatch(doc, patch) {
+  if (!pc4IsPlainObject(patch)) throw petErr("invalid", "patch");
   const out = JSON.parse(JSON.stringify(doc === undefined ? null : doc));
-  if (!out || typeof out !== "object" || Array.isArray(out)) throw petErr("invalid", "doc");
-  if (!out.pets || typeof out.pets !== "object" || Array.isArray(out.pets)) out.pets = {};
-  for (let i = 0; i < norm.ops.length; i++) {
-    const op = norm.ops[i];
-    if (op.del) {
-      delete out.pets[op.petKey];
-    } else if (op.petKey !== null) {
-      let entry = out.pets[op.petKey];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) { entry = { persona: "", sleepSetId: "default" }; out.pets[op.petKey] = entry; }
-      if (op.path.slice(-8) === ".persona") entry.persona = op.value;
-      else entry.sleepSetId = op.value;
-    } else if (op.path === "primaryPetKey") {
-      out.primaryPetKey = op.value;
+  if (!pc4IsPlainObject(out)) throw petErr("invalid", "doc");
+  const keys = Object.keys(patch);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const r = pc4ResolvePath(key);
+    if (!r) throw petErr("invalid", key);
+    const v = patch[key];
+    if (r.zone === "pets") {
+      if (!pc4IsPlainObject(out.pets)) out.pets = {};
+      if (r.del) {
+        if (v !== null) throw petErr("invalid", key);
+        delete out.pets[r.petKey];
+      } else {
+        let entry = out.pets[r.petKey];
+        if (!pc4IsPlainObject(entry)) { entry = { personaPreset: "default", personaText: "", sleepPose: "inherit" }; out.pets[r.petKey] = entry; }
+        entry[r.field] = v;
+      }
+    } else if (r.zone === "positions") {
+      if (!pc4IsPlainObject(out.appearance)) out.appearance = {};
+      if (!pc4IsPlainObject(out.appearance.freePositions)) out.appearance.freePositions = {};
+      if (v === null) delete out.appearance.freePositions[r.petKey];
+      else out.appearance.freePositions[r.petKey] = { x: v.x, y: v.y };
     } else {
-      const dot = op.path.indexOf(".");
-      out[op.path.slice(0, dot)][op.path.slice(dot + 1)] = op.value;
+      /* 按段逐层下行（environment.weather.* 是三层路径，不能只回退一层取分区）。 */
+      const segs = key.split(".");
+      let sec = out;
+      for (let s = 0; s < segs.length - 1; s++) {
+        sec = sec ? sec[segs[s]] : undefined;
+        if (!pc4IsPlainObject(sec)) throw petErr("invalid", key);
+      }
+      sec[segs[segs.length - 1]] = v;
     }
   }
   return out;
 }
 
-/* 分区键集与值全检（键恰为 spec 子键、无危险键、值过 petBhvCheckValue）。 */
-function petBhvSectionOk(sec, spec) {
-  if (!sec || typeof sec !== "object" || Array.isArray(sec)) return false;
-  const keys = Object.keys(sec);
-  if (keys.length !== Object.keys(spec).length) return false;
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (petBhvDangerKey(k) || !Object.prototype.hasOwnProperty.call(spec, k)) return false;
-    if (!petBhvCheckValue(spec[k], sec[k])) return false;
+/* 渲染端视图：深拷贝 + 天气城市坐标置除（坐标只存主进程，CONTRACT_LOCK §2 实现裁决）。 */
+function pc4SanitizeForRenderer(doc) {
+  const out = JSON.parse(JSON.stringify(doc === undefined ? null : doc));
+  if (pc4IsPlainObject(out) && pc4IsPlainObject(out.environment) &&
+      pc4IsPlainObject(out.environment.weather) && pc4IsPlainObject(out.environment.weather.city)) {
+    delete out.environment.weather.city.latitude;
+    delete out.environment.weather.city.longitude;
   }
-  return true;
+  return out;
 }
 
-/* 严格存量校验（fail-closed，不做前向兼容的宽容读）：顶层键集恰为 12 键、
- * 分区键集恰为其子键、pets ≤64 键且键全过冻结正则、跨字段 dreamMax > dreamMin。 */
-function petBhvValidateDoc(doc) {
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
-  if (doc.schemaVersion !== 1) return false;
-  if (typeof doc.revision !== "number" || !Number.isInteger(doc.revision) || doc.revision < 0) return false;
-  if (!(doc.primaryPetKey === null || petBhvPetKeyValid(doc.primaryPetKey))) return false;
-  const top = Object.keys(doc);
-  const want = ["schemaVersion", "revision", "primaryPetKey", "work", "balance", "notification",
-    "whisper", "weather", "physics", "sleep", "chat", "pets"];
-  if (top.length !== want.length) return false;
-  for (let i = 0; i < top.length; i++) {
-    if (petBhvDangerKey(top[i]) || want.indexOf(top[i]) < 0) return false;
-  }
-  for (let i = 0; i < want.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(doc, want[i])) return false;
-  }
-  if (!petBhvSectionOk(doc.work, { enabled: PET_BHV_T_BOOL, bubble: PET_BHV_T_BOOL, showTaskDetails: PET_BHV_T_BOOL })) return false;
-  if (!petBhvSectionOk(doc.balance, {
-    enabled: PET_BHV_T_BOOL, sourceMode: petBhvTEnum(["follow", "fixed"]), fixedSourceKey: petBhvTStrNull(120),
-    lowThreshold: petBhvTInt(1, 95), cooldownMin: petBhvTInt(5, 240),
-  })) return false;
-  if (!petBhvSectionOk(doc.notification, {
-    enabled: PET_BHV_T_BOOL, whenFocused: PET_BHV_T_BOOL, completion: PET_BHV_T_BOOL, goal: PET_BHV_T_BOOL,
-    waiting: PET_BHV_T_BOOL, error: PET_BHV_T_BOOL, exhausted: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.whisper, {
-    mode: petBhvTEnum(["quiet", "normal", "lively", "custom"]), customMin: petBhvTInt(2, 120),
-    autoAI: PET_BHV_T_BOOL, dailyMax: petBhvTInt(0, 500), aiDream: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.weather, {
-    mode: petBhvTEnum(["manual", "ip"]), city: petBhvTStrNull(80),
-    lookupConsent: PET_BHV_T_BOOL, ipConsent: PET_BHV_T_BOOL, chatContextConsent: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.physics, {
-    preset: petBhvTEnum(["steady", "bouncy", "playful"]), enabled: PET_BHV_T_BOOL, slingshot: PET_BHV_T_BOOL,
-    collide: PET_BHV_T_BOOL, freeThrow: PET_BHV_T_BOOL, freeGravity: PET_BHV_T_BOOL,
-  })) return false;
-  if (!petBhvSectionOk(doc.sleep, {
-    dreamEnabled: PET_BHV_T_BOOL, dreamMin: petBhvTInt(5, 120), dreamMax: petBhvTInt(10, 180),
-    poseSet: petBhvTEnum(["random", "crouch", "prone"]),
-  })) return false;
-  if (doc.sleep.dreamMax <= doc.sleep.dreamMin) return false;
-  if (!petBhvSectionOk(doc.chat, {
-    mode: petBhvTEnum(["follow", "fixed"]), providerId: petBhvTStrNull(120), modelId: petBhvTStrNull(200),
-    historyRounds: petBhvTInt(0, 20), outputLimit: petBhvTInt(64, 1024),
-  })) return false;
-  if (!doc.pets || typeof doc.pets !== "object" || Array.isArray(doc.pets)) return false;
-  const petKeys = Object.keys(doc.pets);
-  if (petKeys.length > 64) return false;
-  for (let i = 0; i < petKeys.length; i++) {
-    const k = petKeys[i];
-    if (petBhvDangerKey(k) || !petBhvPetKeyValid(k)) return false;
-    const entry = doc.pets[k];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-    const ek = Object.keys(entry);
-    if (ek.length !== 2) return false;
-    for (let j = 0; j < ek.length; j++) {
-      const f = ek[j];
-      if (petBhvDangerKey(f) || !Object.prototype.hasOwnProperty.call(PET_BHV_PETS_FIELDS, f)) return false;
-      if (!petBhvCheckValue(PET_BHV_PETS_FIELDS[f], entry[f])) return false;
-    }
-  }
-  return true;
-}
-
-/* 能力表构造（接口 §2）。parts 缺席的依赖一律 supported:false + reason:"restart-required"，
- * UI 据此显示「需完全重启后可用」。env/sleepSync 是本模块自足能力，恒 true。 */
-function petBhvCaps(parts) {
+/* V2 能力表（pc4-get 回执用）：依赖缺席一律显式 false，不静默假真。 */
+function pc4Caps(parts) {
   const p = parts || {};
-  const caps = {
-    protocol: 1,
-    notify: { supported: !!p.notifySupported },
-    env: { supported: true },
-    chat: { supported: !!p.chatSupported },
-    chatModels: !!p.chatModels,
+  return {
+    protocol: 2,
+    schemaVersion: PC4_SCHEMA_VERSION,
+    focusTracked: !!p.focusTracked,
+    grants: !!p.focusTracked,
     sleepSync: true,
-    extensions: !!p.extensions,
-    eventSource: p.eventSource === "db-observer" ? "db-observer" : "none",
+    eventIngest: true,
   };
-  if (!caps.notify.supported) caps.notify.reason = "restart-required";
-  if (!caps.chat.supported) caps.chat.reason = "restart-required";
-  return caps;
 }
 /* ---------------------------------------------------------------------------
- * 09-behavior-store.cjs（G）——行为配置 sidecar 存储（specs/smart-pet-config.md §3，
- * 冻结接口 §4）：文件 <库根>/behavior-config.json（与 05-config 的 config.json 同根不同文件、
- * 不同锁 behavior-config.json.lock、不同事务域）。锁/原子替换/库根复用 05-config 既有同作用域
- * helper（petCfgAcquireLock/petCfgReleaseLock/petCfgReplaceFile/petCfgEnsureRoot/petCfgDefaultRoot）；
- * JSON 解析复用 00-parse 的 parsePetJson（重复键/原型键/NaN·Infinity 文法级拒绝）。
- * 纪律：缺文件 = 默认值锁内首建（幂等）；损坏/未知 schemaVersion = 显式报错 + 安全备份
- * .corrupt-<时间戳>（同内容只备一次），绝不按默认值覆盖；读侧 0600 自愈；写入恒 0600。
- * set 恒返回 Promise（resolve {ok,…}，不 reject）。dispose 无定时器/监听器，幂等占位。
+ * 09-companion-store.cjs（PC4 V2 · Beta 重构 P1/A02'）——companion-config-v2.json 存储分片。
+ * 契约：CONTRACT_LOCK §2（V2 唯一权威、不双读双写）+ FILE_MAP §A（本分片职责表）+ A02' brief
+ * 冻结接口：pc4CreateStore({now, fs, log, root}) → {get, peek, set(expectedRevision, patch),
+ * rendererView}。复用既有同作用域 helper（本分片自身仅 require crypto，命名 pc4Crypto 防撞）：
+ *   05-config：petCfgFs/petCfgPath/petCfgAcquireLock/petCfgReleaseLock/petCfgReplaceFile/
+ *              petCfgEnsureRoot/petCfgDefaultRoot（O_EXCL 锁、同目录 tmp+rename 原子替换、0600）
+ *   00-parse：parsePetJson（重复键/原型键/NaN·Infinity 文法级拒绝）、petErr
+ *   08-companion-config：pc4Defaults/pc4ValidateDoc/pc4NormalizePatch/pc4ApplyPatch/
+ *              pc4SanitizeForRenderer/pc4CheckValue/pc4DangerKey/pc4PetKeyValid/pc4IsPlainObject/
+ *              PC4_SCHEMA_VERSION/PC4_DOC_SECTIONS/PC4_PETS_FIELDS
+ * 纪律（与 V1 09-behavior-store 同款）：缺文件 = 锁内首建 pc4Defaults()（幂等）；损坏或
+ * schemaVersion≠2 = 显式报错 + 安全备份 .corrupt-<ts>-<pid>（同内容只备一次），绝不按默认覆盖；
+ * 读侧 0600 自愈、写侧恒 0600；set 恒 resolve 不 reject（CAS revision_conflict 附权威 doc）。
+ * 一次性 V1 迁移（marker .pc4-migrated.json 幂等：中断重启不重复迁移、不重复备份；V1 缺席
+ * 不建 marker 不迁移）：仅当 V1 behavior-config.json 存在且文法合法时读一次，逐字段防御式
+ * 映射（映射表见 pc4MigrateDocFromV1 注释；天气城市/授权/通知/AI 自动参数/运行态一律不迁）；
+ * 产物须过 pc4ValidateDoc，不过则放弃迁移（走默认首建）并在 marker 记 reason；迁移成功写
+ * marker（源 sha256 前 16 位）→ 备份 V1 原文件一次（.pre-pc4-migration-<ts>）——marker 先于
+ * 备份，崩溃窗口至多丢备份不产生双备份（V1 原文件从不改写，备份只是双保险）。
+ * 顶层只声明+工厂，零副作用、零定时器、零加载期文件 I/O（首建/迁移都发生在首次 get/set）。
  * ------------------------------------------------------------------------- */
 
-const PET_BHV_FILE = "behavior-config.json";
-const PET_BHV_NS = "pet-behavior";
-const PET_BHV_FILE_MAX_BYTES = 262144;
+const pc4Crypto = require("crypto");
 
-function petBhvStoreCreate(opts) {
+const PC4_STORE_FILE = "companion-config-v2.json";
+const PC4_V1_FILE = "behavior-config.json";
+const PC4_MARKER_FILE = ".pc4-migrated.json";
+const PC4_STORE_NS = "pet-companion";
+/* 体量上界按最坏合法文档估算：pets ≤512 × personaText ≤2000 字符（全星形区字符 JSON 转义最坏
+ * 每字符 12 字节）≈ 12MB，取 16MiB 留余量；超界不读入内存（V1 sidecar 256KiB 同纪律按 V2 放大）。 */
+const PC4_STORE_MAX_BYTES = 16 * 1024 * 1024;
+
+/* marker 迁移记账用的源指纹：sha256 前 16 位（足够识别「同一份 V1」防重复迁移）。 */
+function pc4Sha16(text) {
+  return pc4Crypto.createHash("sha256").update(Buffer.from(String(text), "utf8")).digest("hex").slice(0, 16);
+}
+
+function pc4CreateStore(opts) {
   const o = opts || {};
   const fsMod = o.fs || petCfgFs;
   const now = o.now || Date.now;
   const log = o.log || function () { };
   const root = o.root ? petCfgPath.resolve(o.root) : petCfgDefaultRoot(process.env);
-  const filePath = petCfgPath.join(root, PET_BHV_FILE);
+  const filePath = petCfgPath.join(root, PC4_STORE_FILE);
+  const v1Path = petCfgPath.join(root, PC4_V1_FILE);
+  const markerPath = petCfgPath.join(root, PC4_MARKER_FILE);
   let lastBackupKey = null;   // 同内容的损坏态只备份一次（重复 get 不刷备份文件）
-  /* 读缓存（集成裁决）：键 = (mtimeMs, size, ino)。sidecar 只经 set() 的原子替换或外部编辑改变，键不变即内容
-   * 不变。通知服务在每次 DB 写入事件都读一次 notification 开关（specs/smart-pet-quota-notify.md 的 onDbEvent），
-   * 有此缓存时「通知关闭」= 每事件一次 statSync，不再整读 + 严格校验。缺文件/读失败/损坏不缓存；
-   * 注入的假 fs 缺这些数值字段时不缓存（键为空）。 */
-  let cacheKey = "", cacheVal = null;
-  function statKeyOf(st) {
-    const a = st.mtimeMs, b = st.size, c = st.ino;
-    if (typeof a !== "number" || !Number.isFinite(a) || typeof b !== "number" || typeof c !== "number") return "";
-    return a + ":" + b + ":" + c;
-  }
+  let v1BackupDone = false;   // 进程内 V1 迁移备份只做一次（跨进程幂等由 marker 守护）
 
   function fail(code, detail) { throw petErr(code, detail); }
-
   function storeErr(e) {
     return { ok: false, error: e && typeof e.code === "string" ? e.code : "io_error" };
   }
 
-  /* 损坏内容取证备份：behavior-config.json.corrupt-<时间戳>-<pid>，内容 = 原字节；
+  /* 损坏内容取证备份：companion-config-v2.json.corrupt-<时间戳>-<pid>，内容 = 原字节；
    * 备份失败只记日志——绝不因备份失败改报其它错或改写原文件。 */
   function backupCorrupt(text) {
     if (text === lastBackupKey) return;
@@ -3716,450 +4115,929 @@ function petBhvStoreCreate(opts) {
     try {
       const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-") + "-" + process.pid;
       fsMod.writeFileSync(filePath + ".corrupt-" + stamp, text, { encoding: "utf8", mode: 0o600 });
-    } catch (e) { log("pet behavior sidecar backup failed:", e && e.message); }
+    } catch (e) { log("pet companion sidecar backup failed:", e && e.message); }
   }
 
-  /* 内部读（不建根、不拿锁）：缺文件 = null；空/半写/截断/重复键/坏形状 = corrupt；
-   * schemaVersion 在场但 !== 1 = unsupported_schema（接口 §4：显式报错 + 备份，不降级写）。 */
+  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
+  function writeAtomic(file, text) {
+    const tmp = file + ".tmp." + process.pid + "." + now();
+    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    petCfgReplaceFile(fsMod, tmp, file);
+  }
+
+  /* 内部读（不建根、不拿锁）：缺文件 = null；空/半写/截断/重复键/危险键/坏形状 = corrupt；
+   * schemaVersion 在场但 !== 2 = unsupported_schema——都先取证备份再抛（fail-closed，绝不
+   * 按默认覆盖未知数据，matrix T009/T010）。 */
   function readDoc() {
     let st;
     try { st = fsMod.statSync(filePath); } catch (e) {
       if (e && e.code === "ENOENT") return null;
-      fail("io_error", (e && e.message) || "stat behavior sidecar");
+      fail("io_error", (e && e.message) || "stat companion sidecar");
     }
     if (!st.isFile()) fail("corrupt", "not a regular file");
-    if (st.size > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");   // 超界不读入内存；原字节本就不动
-    const key = statKeyOf(st);
-    if (key && key === cacheKey && cacheVal) return cacheVal;
+    if (st.size > PC4_STORE_MAX_BYTES) fail("corrupt", "sidecar too large");
     let text;
-    try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read behavior sidecar"); }
-    if (text.length > PET_BHV_FILE_MAX_BYTES) fail("corrupt", "sidecar too large");
-    if (process.platform !== "win32" && (st.mode & 0o077)) {
+    try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read companion sidecar"); }
+    if (process.platform !== "win32" && typeof st.mode === "number" && (st.mode & 0o077)) {
       try { fsMod.chmodSync(filePath, 0o600); } catch (e2) { /* 权限自愈失败不阻塞读 */ }
     }
     let doc;
     try { doc = parsePetJson(text); } catch (e) { backupCorrupt(text); fail("corrupt", "parse"); }
-    if (!doc || typeof doc !== "object" || Array.isArray(doc)) { backupCorrupt(text); fail("corrupt", "not an object"); }
+    if (!pc4IsPlainObject(doc)) { backupCorrupt(text); fail("corrupt", "not an object"); }
     if (!Object.prototype.hasOwnProperty.call(doc, "schemaVersion")) { backupCorrupt(text); fail("corrupt", "no schemaVersion"); }
-    if (doc.schemaVersion !== 1) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
-    if (!petBhvValidateDoc(doc)) { backupCorrupt(text); fail("corrupt", "strict validation"); }
-    const out = { revision: doc.revision, doc: doc };
-    if (key) { cacheKey = key; cacheVal = out; }
-    return out;
+    if (doc.schemaVersion !== PC4_SCHEMA_VERSION) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
+    if (!pc4ValidateDoc(doc).ok) { backupCorrupt(text); fail("corrupt", "strict validation"); }
+    return { revision: doc.revision, doc: doc };
   }
 
-  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
-  function writeDoc(doc) {
-    const body = JSON.stringify(doc, null, 2) + "\n";
-    const tmp = filePath + ".tmp." + process.pid + "." + now();
-    fsMod.writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, filePath);
+  /* ---------- 一次性 V1 迁移 ---------- */
+
+  function markerRead() {
+    try {
+      const j = parsePetJson(fsMod.readFileSync(markerPath, "utf8"));
+      return pc4IsPlainObject(j) ? j : null;
+    } catch (e) { return null; }
   }
 
-  /* 读：缺文件 = 默认值锁内首建（与 05-config 同款防并发覆盖：无锁 tmp+rename 会把并发
-   * set() 刚写出的 revision:1 盖回默认值）。损坏/未知 schema 抛 petErr，由服务层映射回执。 */
+  function markerWrite(obj) {
+    writeAtomic(markerPath, JSON.stringify(obj, null, 2) + "\n");
+  }
+
+  function backupV1Once(text) {
+    if (v1BackupDone) return;
+    v1BackupDone = true;
+    try {
+      const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-") + "-" + process.pid;
+      fsMod.writeFileSync(v1Path + ".pre-pc4-migration-" + stamp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) { log("pet companion v1 backup failed:", e && e.message); }
+  }
+
+  /* V1 → V2 逐字段防御式映射（brief 冻结表；每字段独立过 V2 值规格，非法值静默弃用保持默认）：
+   *   whisper.customMin → companion.customMin
+   *   whisper.mode === "off" → companion.idleMode = "off"（其余值一律不迁，保持默认 normal）
+   *   physics.preset → interaction.physicsPreset；physics.slingshot/collide → 同名
+   *   pets.<key>.persona → pets.<key>.personaText；pets.<key>.sleepSetId → sleepPose
+   *     （crouch/prone 同名迁，default/未知 → "inherit"）
+   *   chat.mode/providerId/modelId/historyRounds/outputLimit 同名迁移（dailyLimit V1 无来源，
+   *     保持默认）；balance.enabled/sourceMode/fixedSourceKey/lowThreshold/cooldownMin 同名迁移
+   *   天气城市/授权、任务文本、通知、AI 自动参数（autoAI/dailyMax/aiDream）、work.*、sleep.*、
+   *     运行态一律不迁移（重置冻结默认）。
+   * pets 身份键须过 V2 冻结正则（V1 native:gg 这类旧键被剥除）；整表超 512 防御性放弃。 */
+  function pc4MigrateDocFromV1(v1) {
+    const doc = pc4Defaults();
+    const whisper = pc4IsPlainObject(v1.whisper) ? v1.whisper : null;
+    if (whisper) {
+      if (pc4CheckValue(PC4_DOC_SECTIONS.companion.customMin, whisper.customMin)) doc.companion.customMin = whisper.customMin;
+      if (whisper.mode === "off") doc.companion.idleMode = "off";
+    }
+    const phys = pc4IsPlainObject(v1.physics) ? v1.physics : null;
+    if (phys) {
+      if (pc4CheckValue(PC4_DOC_SECTIONS.interaction.physicsPreset, phys.preset)) doc.interaction.physicsPreset = phys.preset;
+      if (typeof phys.slingshot === "boolean") doc.interaction.slingshot = phys.slingshot;
+      if (typeof phys.collide === "boolean") doc.interaction.collide = phys.collide;
+    }
+    if (pc4IsPlainObject(v1.pets)) {
+      const keys = Object.keys(v1.pets);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (pc4DangerKey(k) || !pc4PetKeyValid(k)) continue;
+        const e = v1.pets[k];
+        if (!pc4IsPlainObject(e)) continue;
+        const entry = { personaPreset: "default", personaText: "", sleepPose: "inherit" };
+        if (pc4CheckValue(PC4_PETS_FIELDS.personaText, e.persona)) entry.personaText = e.persona;
+        if (e.sleepSetId === "crouch" || e.sleepSetId === "prone") entry.sleepPose = e.sleepSetId;
+        doc.pets[k] = entry;
+      }
+      if (Object.keys(doc.pets).length > 512) doc.pets = {};
+    }
+    const ch = pc4IsPlainObject(v1.chat) ? v1.chat : null;
+    if (ch) {
+      if (pc4CheckValue(PC4_DOC_SECTIONS.chat.mode, ch.mode)) doc.chat.mode = ch.mode;
+      if (ch.providerId === null || pc4CheckValue(PC4_DOC_SECTIONS.chat.providerId, ch.providerId)) doc.chat.providerId = ch.providerId;
+      if (ch.modelId === null || pc4CheckValue(PC4_DOC_SECTIONS.chat.modelId, ch.modelId)) doc.chat.modelId = ch.modelId;
+      if (pc4CheckValue(PC4_DOC_SECTIONS.chat.historyRounds, ch.historyRounds)) doc.chat.historyRounds = ch.historyRounds;
+      if (pc4CheckValue(PC4_DOC_SECTIONS.chat.outputLimit, ch.outputLimit)) doc.chat.outputLimit = ch.outputLimit;
+    }
+    const bal = pc4IsPlainObject(v1.balance) ? v1.balance : null;
+    if (bal) {
+      if (typeof bal.enabled === "boolean") doc.balance.enabled = bal.enabled;
+      if (pc4CheckValue(PC4_DOC_SECTIONS.balance.sourceMode, bal.sourceMode)) doc.balance.sourceMode = bal.sourceMode;
+      if (bal.fixedSourceKey === null || pc4CheckValue(PC4_DOC_SECTIONS.balance.fixedSourceKey, bal.fixedSourceKey)) doc.balance.fixedSourceKey = bal.fixedSourceKey;
+      if (pc4CheckValue(PC4_DOC_SECTIONS.balance.lowThreshold, bal.lowThreshold)) doc.balance.lowThreshold = bal.lowThreshold;
+      if (pc4CheckValue(PC4_DOC_SECTIONS.balance.cooldownMin, bal.cooldownMin)) doc.balance.cooldownMin = bal.cooldownMin;
+    }
+    return doc;
+  }
+
+  /* 首建路径内调用（锁内）：返回迁移产物 doc（已落盘，revision 0）或 null（走默认首建）。
+   * marker 在场 = 迁移已定账：既不迁移也不备份（幂等）。V1 缺席/暂不可读：不建 marker
+   * 不迁移（可读后下次首建再迁）。 */
+  function migrateIfNeededLocked() {
+    if (markerRead()) return null;
+    let text;
+    try { text = fsMod.readFileSync(v1Path, "utf8"); } catch (e) { return null; }
+    if (text.length > PC4_STORE_MAX_BYTES) {
+      markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "v1_too_large", ts: now() });
+      return null;
+    }
+    let v1;
+    try { v1 = parsePetJson(text); } catch (e) {
+      markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "v1_invalid", sourceSha256: pc4Sha16(text), ts: now() });
+      return null;
+    }
+    if (!pc4IsPlainObject(v1)) {
+      markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "v1_invalid", sourceSha256: pc4Sha16(text), ts: now() });
+      return null;
+    }
+    const mapped = pc4MigrateDocFromV1(v1);
+    const chk = pc4ValidateDoc(mapped);
+    const sha = pc4Sha16(text);
+    if (!chk.ok) {
+      /* 产物不过严格校验 = 放弃迁移走默认首建；marker 记 reason（T005/T006：幂等不重试）。 */
+      markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "migration_invalid", path: chk.path, sourceSha256: sha, ts: now() });
+      backupV1Once(text);
+      return null;
+    }
+    writeAtomic(filePath, JSON.stringify(mapped, null, 2) + "\n");
+    markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: true, sourceSha256: sha, ts: now() });
+    backupV1Once(text);
+    return mapped;
+  }
+
+  /* 读：缺文件 = 锁内首建（先试一次性 V1 迁移，再退默认；与 05-config 同款防并发覆盖：
+   * 无锁 tmp+rename 会把并发 set() 刚写出的 revision:1 盖回默认值）。损坏/未知 schema 抛
+   * petErr，由服务层映射回执。 */
   function get() {
     petCfgEnsureRoot(fsMod, root);
     const cur = readDoc();
     if (cur !== null) return cur;
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
     const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
     try {
       const fresh = readDoc();
       if (fresh !== null) return fresh;   // 等锁期间别的写者已经落盘
-      const cfg = petBhvDefaults();
-      writeDoc(cfg);
+      const migrated = migrateIfNeededLocked();
+      if (migrated) return { revision: 0, doc: migrated };
+      const cfg = pc4Defaults();
+      writeAtomic(filePath, JSON.stringify(cfg, null, 2) + "\n");
       return { revision: 0, doc: cfg };
     } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
   }
 
-  /* CAS 写：验参（不碰磁盘）→ 锁内重读 → revision 比对（conflict 附当前权威）→ 应用 →
-   * 跨字段与整文档严格校验 → revision+1 原子写（0600）。schemaVersion!==1 / 损坏：报错不写。 */
+  /* CAS 写：验参（不碰磁盘）→ 归一 → 锁内重读（缺文件先迁移）→ revision 比对（conflict 附
+   * 权威 doc）→ 应用 → 整文档严格校验 → revision+1 原子写（0600）。schemaVersion/revision 不在
+   * patch 白名单（08 分片），恒由本层钉 2 / baseRev+1。set 恒 resolve，绝不 reject。 */
   function set(expectedRevision, patch) {
     return new Promise(function (resolve) {
       try {
-        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) fail("invalid", "expectedRevision");
-        const norm = petBhvNormalizePatch(patch);
-        if (!norm.ok) { resolve({ ok: false, error: "invalid", invalidKeys: norm.invalidKeys }); return; }
+        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
+          resolve({ ok: false, error: "invalid", path: "expectedRevision" });
+          return;
+        }
+        const norm = pc4NormalizePatch(patch);
+        if (!norm.ok) {
+          resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
+          return;
+        }
         petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_BHV_NS });
+        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
         const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
         try {
           let cur;
           try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          const base = cur !== null ? cur.doc : petBhvDefaults();
-          const baseRev = cur !== null ? cur.revision : 0;
-          if (baseRev !== expectedRevision) { resolve({ ok: false, error: "conflict", revision: baseRev, doc: base }); return; }
-          const merged = petBhvApplyPatch(base, patch);
-          merged.schemaVersion = 1;
-          merged.revision = baseRev + 1;
-          if (!(merged.sleep && typeof merged.sleep === "object" && merged.sleep.dreamMax > merged.sleep.dreamMin)) {
-            resolve({ ok: false, error: "invalid", invalidKeys: ["sleep.dreamMax"] }); return;
+          let base, baseRev;
+          if (cur !== null) {
+            base = cur.doc;
+            baseRev = cur.revision;
+          } else {
+            const migrated = migrateIfNeededLocked();
+            base = migrated || pc4Defaults();
+            baseRev = 0;
           }
-          if (!petBhvValidateDoc(merged)) { resolve({ ok: false, error: "invalid", invalidKeys: ["doc"] }); return; }
-          writeDoc(merged);
-          cacheKey = ""; cacheVal = null;   // 刚写过：下次 get 按 新 mtime 重读（不猜新键）
+          if (baseRev !== expectedRevision) {
+            resolve({ ok: false, error: "revision_conflict", revision: baseRev, doc: base });
+            return;
+          }
+          const merged = pc4ApplyPatch(base, norm.patch);
+          merged.schemaVersion = PC4_SCHEMA_VERSION;
+          merged.revision = baseRev + 1;
+          const chk = pc4ValidateDoc(merged);
+          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
+          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
           resolve({ ok: true, revision: merged.revision, doc: merged });
         } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
       } catch (e) { resolve(storeErr(e)); }
     });
   }
 
-  /* 本存储无定时器/无监听器/无句柄：dispose 幂等占位（disposed 语义归服务层）。 */
-  function dispose() { }
-
-  /* 只读窥视（集成裁决）：不建根、不建文件、不拿锁——缺文件返回默认值（revision 0）。通知/环境/聊天服务
-   * 在每次 DB 写入事件读一次开关（specs/smart-pet-quota-notify.md），不能让「用户从未打开过宠物设置」的
-   * 机器凭空长出一个 sidecar；损坏/未知 schema 与 get 同样抛错，由调用方按能力不可用处理。 */
+  /* 只读窥视（不建根、不建文件、不拿锁、不迁移）：缺文件回冻结默认（revision 0）；损坏/未知
+   * schema 与 get 同样抛错（fail-closed），由调用方按能力不可用处理。 */
   function peek() {
     const cur = readDoc();
-    return cur !== null ? cur : { revision: 0, doc: petBhvDefaults() };
+    return cur !== null ? cur : { revision: 0, doc: pc4Defaults() };
   }
 
-  return { get: get, peek: peek, set: set, dispose: dispose };
+  /* 特权写（主进程内部通道）：天气城市落盘。渲染端 patch 白名单不含 environment.weather.city
+   * （坐标只存主进程，08 分片裁决）；城市由天气服务在 select/清空/冷恢复认领成功时经本通道
+   * 写入——city 过 PC4_T_WEATHER_CITY 值规格（恰 6 键含坐标，来自 08 分片共享作用域），
+   * null 即清空。与 set() 同款：锁内重读（缺文件先迁移）→ revision+1 → 整文档严格校验 →
+   * 原子写（0600）；恒 resolve，绝不 reject。 */
+  function setWeatherCity(city) {
+    return new Promise(function (resolve) {
+      try {
+        if (city !== null && !pc4CheckValue(PC4_T_WEATHER_CITY, city)) {
+          resolve({ ok: false, error: "invalid", path: "environment.weather.city" });
+          return;
+        }
+        petCfgEnsureRoot(fsMod, root);
+        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
+        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
+        try {
+          let cur;
+          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
+          let base, baseRev;
+          if (cur !== null) {
+            base = cur.doc;
+            baseRev = cur.revision;
+          } else {
+            const migrated = migrateIfNeededLocked();
+            base = migrated || pc4Defaults();
+            baseRev = 0;
+          }
+          if (!pc4IsPlainObject(base.environment) || !pc4IsPlainObject(base.environment.weather)) {
+            resolve({ ok: false, error: "invalid", path: "environment.weather" });
+            return;
+          }
+          const merged = JSON.parse(JSON.stringify(base));
+          merged.environment.weather.city = city === null ? null : JSON.parse(JSON.stringify(city));
+          merged.schemaVersion = PC4_SCHEMA_VERSION;
+          merged.revision = baseRev + 1;
+          const chk = pc4ValidateDoc(merged);
+          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
+          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
+          resolve({ ok: true, revision: merged.revision, doc: merged });
+        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
+      } catch (e) { resolve(storeErr(e)); }
+    });
+  }
+
+  /* 渲染端视图：pc4SanitizeForRenderer(权威文档)——天气城市坐标（latitude/longitude）只存
+   * 主进程，任何渲染端回执都经这里裁剪（CONTRACT_LOCK §2 实现裁决）。内部 get() 允许首建。 */
+  function rendererView() {
+    const cur = get();
+    return pc4SanitizeForRenderer(cur.doc);
+  }
+
+  /* 本存储无定时器/无监听器/无句柄：dispose 幂等占位（bookkeeping 归协调器）。 */
+  function dispose() { }
+
+  return { get: get, peek: peek, set: set, setWeatherCity: setWeatherCity, rendererView: rendererView, dispose: dispose };
 }
 /* ---------------------------------------------------------------------------
- * 10-behavior-service.cjs（G）——行为服务与扩展分发器（specs/smart-pet-config.md §4–§6，
- * 冻结接口 §2/§3/§11.2 + 主 Agent addendum）：
- * - 行为服务 petBhvServiceCreate(ctx)：pet-lib-bhv-get/-set、pet-lib-sleep-set、pet-lib-anim-list。
- *   睡眠权威表内存态（重启全醒、epoch 防迟到、不持久）；bhv 帧经 ctx.broadcast 广播全部可信窗口，
- *   缺则退化只推发起窗；primarySpeaker 主进程只按「偏好键是否醒着」判定（不做花名册推断，
- *   同舞台稳定顺序兜底归渲染端 zuPetBhv.primarySpeaker）。
- * - 扩展分发器：PET_EXT_REQ_KEYS 惰性合并各角色自声明的键表（E/F/H 分片在本分片之后拼接，
- *   顶层即时 typeof 会踩 const TDZ，必须延到调用期）；petExtHandle/petExtDisposeAll/petExtOnDbEvent
- *   由 06-service 的最小挂钩调用（deps.extHandle/extDispose 绑定 per-instance ctx）。
- * - onDbEvent：inject-main fireDbEvent（watchDb 去抖回调）→ petLibrary.onDbEvent → 通知服务转发；
- *   服务缺席 no-op、dispose 后 no-op。
- * 顶层只声明，零副作用；回执错误一律 petLibEnvelope 风格，不泄内部细节。
+ * 10-companion-coordinator.cjs（PC4 V2 · Beta 重构 P1/A02'）——应用级权威协调器。
+ * 契约：CONTRACT_LOCK §1/§5/§7 + contracts/host-events.json、state-machine.json（协议 2）
+ * + A02' brief 冻结接口：pc4CreateCoordinator(deps) → {pc4Handle(action, req, wc, reply),
+ * dispose, …}；deps 注入 {store, now, log, focusWindow, notifySource, petPush, rng}——
+ * 不 require Electron，宿主访问全部经注入（可测试性第一）；rng 只喂 appSessionId/grantId
+ * 生成（缺省 Math.random，测试注入固定序列）。
+ * V2 action 分发（06-service 按 pet-lib-pc4- 前缀路由到这里）：
+ *   get / patch / sleep / grant / ack / event / state + weather-* / chat-*。
+ *   weather-* / chat-* 是 fail-closed 桩：typeof 探测后置分片单例 pc4WeatherService /
+ *   pc4ChatService（P4 已落 12-env-service、P5 待落），委托时剥掉 pc4- 前缀（P1 冻结接缝：
+ *   svc.handle("weather-get"…, req, wc) → Promise<result>；兼容旧回调式 handle 第四参），
+ *   缺席 → {ok:false,error:"unavailable",restartRequired:false}；本分片零网络逻辑。
+ * 协议握手（D17）：所有回执带 protocol:2；req.protocol !== 2 一律
+ *   {ok:false,error:"protocol_mismatch",restartRequired:true}，不半兼容。
+ * 单权威 grant（autoGrantPerApp=1）：任一在途租约未结 → 拒新 grant；租约表 ≤8 防御帽；
+ *   每类候选仅最新 1；冷却按 kind 固定键（work=chatty 窗下限 15s、idle=lively 下限 180s、
+ *   care 四类共享 900s、meme 30s）+ 应用级 globalAutoGap 8s，全部以渲染端 ack/displayed
+ *   时间戳记账；DND 夜段 [23:00,06:00)（读权威文档 quietHours，缺/坏回退冻结值；夜段 key =
+ *   起点 23:00 所在日期；care.lateNight 显式例外每夜 key 一次、pause 优先）；sender scope
+ *   复查（req.windowKey/focusGeneration/stageGeneration/configRevision 与记账一致，fail-closed）；
+ *   dropped / 丢 ack（租约过期无人 ack，惰性 sweep）→ 保守锁 grantTtl+该类最短冷却；
+ *   ack 幂等（ackedIds 有界 64，重复 ack 不二次记账）。
+ * task.terminal(goal) verified 复核：notifySource 注入的 DB 管道回调（P7 接 zusage pet-events
+ *   链）按 audit-host-signals 口径映射 session_target.status——complete→verified、
+ *   budget_limited→paused（DB CHECK 死分支 status=="verified"/"failed" 口径不继承）；渲染端
+ *   声称的 verified 不作为事实，复核确认后才经 pc4-event 回执/petPush 下发 verified。
+ *   其余事件（task.snapshot/progress、goal.state、user.activity、window.focus、roster.changed、
+ *   submitted.meta、pause、lifecycle）只做镜像记账，不做台词决策（决策在渲染端纯核心）。
+ * 簿记有界（租约 ≤8 / acked 64 / 镜像表固定帽）且零定时器：过期清理在下次 grant/ack/event/
+ *   state 调用时惰性 sweep。
+ * appSessionId：进程内一次性生成（rng 12 字符 + 首次 now base36），挂 globalThis 固定键使
+ *   热换（pet-library.cjs 模块重载）保留同一值——取舍：字符串不可弱引用，常驻至进程完全
+ *   退出，泄漏面一个字符串，可接受；不用模块级缓存（热换即丢，违背 D17 稳定标识）。
+ * 扩展键表（P7 收口记录）：06-service 自带最终键表（素材库 PET_LIB_REQ_KEYS + 通知 + anim 清单，
+ *   V1 bhv 键已删；env/weather/chat 走 pc4-* 直路由，键校验在 pc4Handle 内）——A02' 预留的
+ *   pc4ExtReqKeys 合并表未被选用，已随 P7 删除。
+ * 顶层只声明+工厂，零副作用、零定时器、零文件 I/O、零网络。
  * ------------------------------------------------------------------------- */
 
-const PET_BHV_REQ_KEYS = {
-  "pet-lib-bhv-get": ["action", "requestId"],
-  "pet-lib-bhv-set": ["action", "requestId", "expectedRevision", "patch"],
-  "pet-lib-sleep-set": ["action", "requestId", "petKey", "state", "epoch"],
-  "pet-lib-anim-list": ["action", "requestId"],
+const PC4_PROTOCOL = 2;
+const PC4_GRANT_TTL_MS = 2000;            // state-machine.json grantTtlMs
+const PC4_GLOBAL_AUTO_GAP_MS = 8000;      // globalAutoGapMs（应用级自动发言最小间隔）
+const PC4_CARE_COOLDOWN_MS = 900000;      // careCooldownMs（四类关怀共享）
+const PC4_MEME_COOLDOWN_MS = 30000;       // memeCooldownMs（从实际展示计）
+const PC4_WORK_COOLDOWN_MIN_MS = 15000;   // workChattyMs[0]（work 类最短冷却，brief 冻结口径）
+const PC4_IDLE_COOLDOWN_MIN_MS = 180000;  // idleLivelyMs[0]（idle 类最短冷却，brief 冻结口径）
+const PC4_LEASES_MAX = 8;                 // maxima.pendingCandidates（防御帽）
+const PC4_ACKED_MAX = 64;                 // ack 幂等记账上限（FIFO 驱逐）
+const PC4_MIRROR_MAX = 256;               // 逐 sid 镜像表（task/goal 相位）上限
+const PC4_RECENT_MAX = 1024;              // 终态/提交去重表上限（CONTRACT_LOCK §1 终态去重 1024）
+/* R1-2(c)：kind 词表对齐引擎细粒度（05-pet-companion-core 效果词表）；冷却按基类共享
+ * （care 四子类共享 900s；greeting→idle；terminal→work；dream 独立）。 */
+const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
+  "return", "lateNight", "meme", "dream"];
+const PC4_CD_BASE = { work: "work", terminal: "work", idle: "idle", greeting: "idle",
+  care: "care", sedentary: "care", stalled: "care", return: "care", lateNight: "care",
+  meme: "meme", dream: "dream" };
+const PC4_DND_DEF_START = "23:00";        // state-machine.json nightStart/End（quietHours 坏值时回退）
+const PC4_DND_DEF_END = "06:00";
+
+/* 核心七动作的键集精确白名单（多余键 = invalid；weather-* / chat-* 键契约归 P4/P5 分片，
+ * 本层只门 protocol 后整包透传）。 */
+const PC4_REQ_KEYS = {
+  "pet-lib-pc4-get": ["action", "requestId", "protocol"],
+  "pet-lib-pc4-patch": ["action", "requestId", "protocol", "expectedRevision", "patch"],
+  "pet-lib-pc4-sleep": ["action", "requestId", "protocol", "petKey", "intent", "on", "epoch"],
+  "pet-lib-pc4-grant": ["action", "requestId", "protocol", "candidateId", "kind", "windowKey",
+    "focusGeneration", "stageGeneration", "configRevision", "actorKey", "sid", "turnId",
+    "semanticId", "generation", "expiresAt", "meta"],   // meta：runtime 生产载荷自带（e.meta||{}）
+  "pet-lib-pc4-ack": ["action", "requestId", "protocol", "grantId", "result", "focusGeneration", "stageGeneration"],
+  /* pc4-event 键集 = 两种 wire 形状的并集：包裹形只多 event 键；平铺形（runtime :184/:232/:249
+   * 生产现状，client 原样透传）多 type + 三载荷全部键（boot-greet-done/window.focus/roster.changed）；
+   * 键门后由 handleEvent 归一（fail-closed 不变：类型表仍精确）。 */
+  "pet-lib-pc4-event": ["action", "requestId", "protocol", "event", "type", "windowKey",
+    "focusGeneration", "focused", "visible", "keys", "primaryKey", "stageGeneration"],
+  "pet-lib-pc4-state": ["action", "requestId", "protocol"],
 };
 
-/* 扩展键表惰性合并：E/F/H 分片声明各自的 PET_*_REQ_KEYS（const，且拼接序在本分片之后），
- * 只有在本函数被调用时（请求期，模块求值早已结束）typeof 探测才是安全的。 */
-let PET_EXT_REQ_KEYS = null;
-function petBhvExtReqKeys() {
-  if (PET_EXT_REQ_KEYS === null) {
-    PET_EXT_REQ_KEYS = Object.assign({},
-      PET_BHV_REQ_KEYS,
-      typeof PET_NOTIFY_REQ_KEYS !== "undefined" ? PET_NOTIFY_REQ_KEYS : {},
-      typeof PET_ENV_REQ_KEYS !== "undefined" ? PET_ENV_REQ_KEYS : {},
-      typeof PET_CHAT_REQ_KEYS !== "undefined" ? PET_CHAT_REQ_KEYS : {},
-      typeof PET_ANIM_REQ_KEYS !== "undefined" ? PET_ANIM_REQ_KEYS : {});
+/* pc4-event 接受的结构化事件类型（host-events.json 事件表 + pause；未知类型 invalid）。 */
+const PC4_EVENT_TYPES = ["task.snapshot", "task.progress", "task.terminal", "goal.state",
+  "user.activity", "window.focus", "roster.changed", "submitted.meta", "pause", "lifecycle"];
+
+/* appSessionId 的 globalThis 固定键（热换保留；完全重启自然清零）。 */
+const PC4_APP_SESSION_GKEY = "__zuPc4AppSessionId";
+
+/* 回执统一补 protocol（不覆盖子服务已带的 protocol）。 */
+function pc4Rep(base) {
+  const out = Object.assign({}, base);
+  if (out.protocol === undefined) out.protocol = PC4_PROTOCOL;
+  return out;
+}
+
+/* HH:MM → 当日分钟；非法回 null。 */
+function pc4HmMinutes(s) {
+  if (typeof s !== "string" || !PC4_HM_RE.test(s)) return null;
+  return parseInt(s.slice(0, 2), 10) * 60 + parseInt(s.slice(3, 5), 10);
+}
+
+function pc4CreateCoordinator(deps) {
+  const d = deps || {};
+  const store = d.store || null;
+  const now = d.now || Date.now;
+  const log = d.log || function () { };
+  const focusWindow = typeof d.focusWindow === "function" ? d.focusWindow : null;
+  const notifySource = typeof d.notifySource === "function" ? d.notifySource : null;
+  const petPush = typeof d.petPush === "function" ? d.petPush : null;
+  const rng = typeof d.rng === "function" ? d.rng : Math.random;
+
+  /* ---- 有界簿记（全部零定时器，惰性 sweep） ---- */
+  const leases = new Map();        // grantId → 在途租约（≤8；displayed/dropped/过期后移出）
+  const acked = new Map();         // grantId → {kind, result, at}（幂等记账，FIFO ≤64）
+  const kindCd = {};               // 冷却基类 → {cooldownUntil, lockUntil, lastDisplayAt}（子类共享基类账本）
+  let lastGlobalDisplayAt = 0;     // displayed ack 起算的应用级 globalAutoGap 锚点
+  let paused = false;              // policy paused（pause 事件；优先于 lateNight 例外）
+  const lastFocus = { windowKey: null, focusGeneration: 0, focused: false, visible: false, at: 0 };
+  const roster = { keys: [], primaryKey: null, stageGeneration: 0, at: 0 };
+  let lastActivity = null;         // user.activity 镜像（最近一次；无独立持久）
+  let lastLifecycle = null;        // lifecycle 镜像（最近一次）
+  const sleepIntents = new Map();  // petKey → {intent, on, epoch, at}
+  const taskPhase = new Map();     // sid → {phase, turnId, at}（渲染端相位镜像，仅排期输入）
+  const goalMirror = new Map();    // sid → {status, at}（goal.state 镜像）
+  const recentKeys = new Map();    // 终态/提交去重 key → at（FIFO ≤1024）
+  let nightUsedKey = null;         // care.lateNight 本夜段 key（每夜一次）
+  let disposed = false;
+
+  for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
+    kindCd[PC4_CD_BASE[PC4_GRANT_KINDS[i]]] = { cooldownUntil: 0, lockUntil: 0, lastDisplayAt: 0 };
   }
-  return PET_EXT_REQ_KEYS;
-}
 
-function petBhvExtHasAction(action) {
-  return typeof action === "string" && Object.prototype.hasOwnProperty.call(petBhvExtReqKeys(), action);
-}
-
-function petBhvDeliver(ctx, wc, requestId, result) {
-  const d = ctx && ctx.deliver ? ctx.deliver : function () { return Promise.resolve(false); };
-  return Promise.resolve().then(function () { return d(wc, requestId, result); }).catch(function () { });
-}
-
-function petBhvUnsupported(ctx, wc, requestId) {
-  return petBhvDeliver(ctx, wc, requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-}
-
-/* 惰性子服务（缓存进 ctx.services；工厂缺席返回 null → 调用方回 unsupported）。 */
-function petBhvExtEnsure(ctx, key, create) {
-  if (!ctx || ctx.disposed) return null;
-  if (!ctx.services[key]) {
-    const svc = create();
-    if (!svc) return null;
-    ctx.services[key] = svc;
+  /* 最短冷却按 PC4_CD_BASE 基类映射取（terminal→work 档、greeting→idle 档、care 子类→care 档）；
+   * meme / dream：契约未冻结 dream 独立最短冷却值，维持既有 30s 档（引擎侧 dream 窗
+   * [15,30]min+ 远高于此 floor，数值行为不变）。 */
+  function kindMinCooldown(kind) {
+    const base = PC4_CD_BASE[kind] || "meme";
+    if (base === "work") return PC4_WORK_COOLDOWN_MIN_MS;
+    if (base === "idle") return PC4_IDLE_COOLDOWN_MIN_MS;
+    if (base === "care") return PC4_CARE_COOLDOWN_MS;
+    return PC4_MEME_COOLDOWN_MS;
   }
-  return ctx.services[key];
-}
 
-/* 子服务调用约定（集成裁决）：E/F 分片的 handle(action, req, wc, reply) 需要回执函数，reply(result) 单参、
- * 回执一律经本 ctx.deliver 送达发起窗（同一可信窗口门与失败吞没）；它们以 ctx.bhvStore.get() 读行为配置——
- * 惰性 store（首次需要即建）以只读视图暴露给子服务，两边不各存一份缓存。 */
-function petBhvExtStore(ctx) {
-  if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
-  return ctx.store;
-}
-
-function petBhvExtSubCall(ctx, svc, action, req, wc) {
-  petBhvExtStore(ctx);
-  ctx.bhvStore = petBhvExtStoreView(ctx);
-  const requestId = req ? req.requestId : undefined;
-  return svc.handle(action, req, wc, function (result) { return petBhvDeliver(ctx, wc, requestId, result); });
-}
-
-/* 子服务看到的行为存储是**只读视图**（peek：缺文件回默认值、不凭空建 sidecar）；写只经 bhv-set。 */
-function petBhvExtStoreView(ctx) {
-  if (!ctx.storeView || ctx.storeViewOf !== ctx.store) {
-    const store = ctx.store;
-    ctx.storeView = { get: function () { return store.peek(); } };
-    ctx.storeViewOf = store;
-  }
-  return ctx.storeView;
-}
-
-/* F 子服务 ctx 契约（roles/F-integration.md §2）：环境/聊天服务以 cfg() 读 sidecar 文档（缺文件 = 默认值 =
- * 全部未授权）、以 deps.chatComplete/chatModels 取聊天通道、聊天经 envSnapshot() 拿天气行。G 的 ctx 没有这些
- * 字段——不适配的话两个服务永远读到 null，用户在设置里给出的同意、人设与模型选择从不生效（集成期实证）。 */
-function petBhvExtSubCtx(ctx, key) {
-  return {
-    cfg: function () {
-      try { const snap = petBhvExtStore(ctx).peek(); return snap && snap.doc ? snap.doc : null; }
-      catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
-    },
-    root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
-    /* 零联网测试注入位（v594）：生产 deps 不设 petEnvFetchJson，环境服务恒走真实 petFetchBounded；
-     * 回路测试（tests/pet3-loop.test.cjs）靠它经真实分发器跑通候选点选，不触碰网络 */
-    fetchJson: key === "env" && ctx.deps && typeof ctx.deps.petEnvFetchJson === "function" ? ctx.deps.petEnvFetchJson : null,
-    envSnapshot: key === "chat" ? function () {
-      const env = ctx.services.env;
-      try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }
-    } : null,
-  };
-}
-
-/* sidecar 写入成功后让 F 服务重读同意/配置：撤销同意立即清缓存并中止在途（epoch），模型/人设变更中止在途聊天
- * （roles/F-integration.md §3.3——不触发的话撤销要到下一次请求入口才生效）。未创建的服务无缓存无在途，跳过。 */
-function petBhvExtSync(ctx) {
-  const keys = ["env", "chat"];
-  for (let i = 0; i < keys.length; i++) {
-    const svc = ctx.services[keys[i]];
-    if (svc && typeof svc.sync === "function") {
-      try { svc.sync(); } catch (e) { if (typeof ctx.log === "function") ctx.log("pet ext sync failed:", e && e.message); }
+  function mapTrim(m, max) {
+    while (m.size > max) {
+      let first = null;
+      m.forEach(function (v, k) { if (first === null) first = k; });
+      if (first === null) break;
+      m.delete(first);
     }
   }
-}
 
-/* 窗口销毁 / 主帧导航（06 的 cancelByWc 链转发）：中止该窗在途聊天。 */
-function petExtCancelByWc(ctx, wcId) {
-  if (!ctx || ctx.disposed) return;
-  const svc = ctx.services.chat;
-  if (svc && typeof svc.cancelByWc === "function") { try { svc.cancelByWc(wcId); } catch (e) { } }
-}
+  /* 惰性 sweep：过期未 ack 租约 → 该类保守锁（grantTtl+最短冷却，锁到 sweep 时点起算）并移出；
+   * 有界表顺手裁剪。绝无定时器。 */
+  function sweep(t) {
+    leases.forEach(function (lease, gid) {
+      if (lease.expiresAt < t) {
+        const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
+        if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
+        leases.delete(gid);
+        if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
+      }
+    });
+    mapTrim(acked, PC4_ACKED_MAX);
+    mapTrim(recentKeys, PC4_RECENT_MAX);
+    mapTrim(taskPhase, PC4_MIRROR_MAX);
+    mapTrim(goalMirror, PC4_MIRROR_MAX);
+    mapTrim(sleepIntents, 64);
+  }
 
-/* ---------- 行为服务 ---------- */
+  function readDocSafe() {
+    if (!store || typeof store.peek !== "function") return null;
+    try {
+      const snap = store.peek();
+      return snap && snap.doc ? snap : null;
+    } catch (e) { return null; }   // sidecar 损坏：DND/config 门回退冻结值，不在事件路径抛错
+  }
 
-function petBhvServiceCreate(ctx) {
-  const store = ctx.store;
-  const push = ctx.push || function () { return Promise.resolve(false); };
-  const broadcast = ctx.broadcast || null;
-  const now = ctx.now || Date.now;
-  const deps = ctx.deps || {};
-  /* caps 装配期算一次：依赖只来自装配方注入（接口 §2），旧 loader 缺依赖 → restart-required。 */
-  const caps = petBhvCaps({
-    notifySupported: typeof deps.windowActivity === "function" && !!deps.Notification && typeof deps.notificationPermission === "function",
-    chatSupported: typeof deps.chatComplete === "function",
-    chatModels: typeof deps.chatModels === "function",
-    extensions: typeof petAnimList === "function",
-    eventSource: typeof deps.dbFile === "function" ? "db-observer" : "none",
-  });
-  const sleep = new Map();   // petKey → {state:"awake"|"asleep", epoch, at}；内存权威，重启全醒
-  let cached = null;         // 最近一次 store 读/写的 {revision, doc}（sleep-set 不触发磁盘读）
+  function pushFrame(frame) {
+    if (typeof petPush !== "function") return;
+    try { Promise.resolve(petPush(frame)).catch(function () { }); } catch (e) { }
+  }
 
-  function sleepFrame() {
-    const out = {};
-    sleep.forEach(function (v, k) { out[k] = { state: v.state, epoch: v.epoch, at: v.at }; });
+  let idSeq = 0;   // 进程内单调序号：grantId 唯一性不依赖 rng 质量（固定序列桩/弱熵源也不碰撞）
+
+  function newId(prefix) {
+    let s = "";
+    for (let i = 0; i < 8; i++) s += Math.floor(rng() * 36).toString(36);
+    return prefix + "-" + s + "-" + (++idSeq).toString(36);
+  }
+
+  function appSessionId() {
+    let cached = null;
+    try { cached = typeof globalThis !== "undefined" ? globalThis[PC4_APP_SESSION_GKEY] : null; } catch (e) { }
+    if (typeof cached === "string" && cached) return cached;
+    let s = "";
+    for (let i = 0; i < 12; i++) s += Math.floor(rng() * 36).toString(36);
+    const id = s + "-" + Math.floor(now()).toString(36);
+    try { if (typeof globalThis !== "undefined") globalThis[PC4_APP_SESSION_GKEY] = id; } catch (e) { }
+    return id;
+  }
+
+  /* DND 夜段（本地墙钟）：读权威文档 quietHours（缺/坏回退冻结 23:00/06:00；enabled=false
+   * = 关闭）；夜段 key = 窗口起点所在日期（凌晨半段属前一夜段）。返回 null = 不在夜段。 */
+  function nightAt(t) {
+    const snap = readDocSafe();
+    const qh = snap && snap.doc && pc4IsPlainObject(snap.doc.quietHours) ? snap.doc.quietHours : null;
+    if (qh && qh.enabled === false) return null;
+    let startMin = qh ? pc4HmMinutes(qh.start) : null;
+    let endMin = qh ? pc4HmMinutes(qh.end) : null;
+    if (startMin === null) startMin = pc4HmMinutes(PC4_DND_DEF_START);
+    if (endMin === null) endMin = pc4HmMinutes(PC4_DND_DEF_END);
+    if (startMin === endMin) { startMin = pc4HmMinutes(PC4_DND_DEF_START); endMin = pc4HmMinutes(PC4_DND_DEF_END); }
+    const dt = new Date(t);
+    const m = dt.getHours() * 60 + dt.getMinutes();
+    const inNight = startMin > endMin ? (m >= startMin || m < endMin) : (m >= startMin && m < endMin);
+    if (!inNight) return null;
+    const anchor = startMin > endMin && m < endMin ? new Date(t - 86400000) : dt;
+    return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate() };
+  }
+
+  /* R1-3：冻结夜窗（state-machine.json 23:00/06:00，恒生效不随 quietHours.enabled）。
+   * 与配置窗取并集由调用方（nightAt(t) || frozenNightAt(t)）完成；夜段 key=23:00 所在日期。 */
+  function frozenNightAt(t) {
+    const startMin = pc4HmMinutes(PC4_DND_DEF_START);
+    const endMin = pc4HmMinutes(PC4_DND_DEF_END);
+    const dt = new Date(t);
+    const m = dt.getHours() * 60 + dt.getMinutes();
+    const inNight = m >= startMin || m < endMin;   // 跨午夜半开 [23:00,06:00)
+    if (!inNight) return null;
+    const anchor = m < endMin ? new Date(t - 86400000) : dt;
+    return { key: anchor.getFullYear() + "-" + (anchor.getMonth() + 1) + "-" + anchor.getDate(), frozen: true };
+  }
+
+  function safeStrOk(s, max) {
+    if (typeof s !== "string" || !s.length || s.length > max) return false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x20 || c === 0x7f) return false;
+    }
+    return true;
+  }
+
+  /* ---------- grant / ack ---------- */
+
+  function denyGrant(reply, reason) {
+    reply(pc4Rep({ ok: false, reason: reason }));
+  }
+
+  function handleGrant(req, wc, reply) {
+    const t = now();
+    sweep(t);
+    const kind = req.kind;
+    if (PC4_GRANT_KINDS.indexOf(kind) < 0) return denyGrant(reply, "kind");
+    /* 能力门：焦点探测缺席 = grants 能力 false（pc4Caps 同口径），fail-closed。 */
+    if (!focusWindow) return denyGrant(reply, "caps");
+    if (paused) return denyGrant(reply, "paused");
+    if (leases.size >= PC4_LEASES_MAX) return denyGrant(reply, "lease_full");
+    /* 单权威：任一在途租约（任何 kind）未结 → 拒新 grant；同类候选另有在途同款拒。 */
+    if (leases.size > 0) {
+      let sameKind = false;
+      leases.forEach(function (l) { if (l.kind === kind) sameKind = true; });
+      return denyGrant(reply, sameKind ? "candidate_pending" : "grant_pending");
+    }
+    /* sender scope 复查（06 层已保证可信窗口；这里对记账）：windowKey/焦点代际/舞台代际/配置代际。 */
+    if (lastFocus.windowKey === null) return denyGrant(reply, "no_focus");
+    if (req.windowKey !== lastFocus.windowKey || req.focusGeneration !== lastFocus.focusGeneration) return denyGrant(reply, "focus_stale");
+    if (!lastFocus.focused) return denyGrant(reply, "not_focused");
+    try { if (focusWindow() !== "focused") return denyGrant(reply, "not_focused"); } catch (e) { return denyGrant(reply, "not_focused"); }
+    if (!(roster.stageGeneration > 0)) return denyGrant(reply, "no_stage");
+    if (req.stageGeneration !== roster.stageGeneration) return denyGrant(reply, "stage_stale");
+    const snap = readDocSafe();
+    if (!snap || typeof snap.revision !== "number" || req.configRevision !== snap.revision) return denyGrant(reply, "config_stale");
+    if (!safeStrOk(req.windowKey, 120) || !safeStrOk(req.actorKey, 120)) return denyGrant(reply, "scope");
+    /* DND 夜段（R1-3）：冻结夜窗 23:00-06:00 恒生效（D2 §4「深夜只允许显式 lateNight」，
+     * 与用户 quietHours 配置窗取并集）；care.lateNight 显式例外每夜 key 一次（pause 优先已拦截）。 */
+    const night = nightAt(t) || frozenNightAt(t);
+    if (night) {
+      const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
+      if (!lateOk) return denyGrant(reply, "dnd");
+      if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
+      nightUsedKey = night.key;   // 例外消费记账：本夜段（起点日期）只此一次
+    }
+    /* 冷却（displayed 起算）与保守锁取较大者；再过应用级 globalAutoGap。 */
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
+    const blockUntil = Math.max(cd.cooldownUntil, cd.lockUntil);
+    if (t < blockUntil) return denyGrant(reply, "cooldown");
+    if (lastGlobalDisplayAt > 0 && t - lastGlobalDisplayAt < PC4_GLOBAL_AUTO_GAP_MS) return denyGrant(reply, "gap");
+    const grantId = newId("g");
+    const lease = {
+      grantId: grantId, candidateId: typeof req.candidateId === "string" && req.candidateId ? req.candidateId : req.requestId,
+      kind: kind, windowKey: req.windowKey, focusGeneration: req.focusGeneration,
+      actorKey: req.actorKey, sid: typeof req.sid === "string" ? req.sid : null,
+      turnId: typeof req.turnId === "string" ? req.turnId : null,
+      expiresAt: t + PC4_GRANT_TTL_MS,
+    };
+    leases.set(grantId, lease);
+    reply(pc4Rep({ ok: true, grantId: grantId, candidateId: lease.candidateId, kind: kind, expiresAt: lease.expiresAt }));
+  }
+
+  function bookDisplay(kind, t) {
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
+    cd.cooldownUntil = t + kindMinCooldown(kind);
+    cd.lastDisplayAt = t;
+    lastGlobalDisplayAt = t;
+  }
+
+  function bookConservativeLock(kind, t) {
+    const cd = kindCd[PC4_CD_BASE[kind]] || null;
+    if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(kind);
+  }
+
+  function handleAck(req, wc, reply) {
+    const t = now();
+    sweep(t);
+    const gid = req.grantId;
+    if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
+    if (acked.has(gid)) { reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
+    const lease = leases.get(gid);
+    if (!lease) { reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (lease.expiresAt < t) {
+      /* 迟到 ack：按丢 ack 同款保守锁后拒绝（渲染端以 expiresAt 判定重试无效）。 */
+      bookConservativeLock(lease.kind, t);
+      leases.delete(gid);
+      reply(pc4Rep({ ok: false, error: "expired" }));
+      return;
+    }
+    if (req.result === "displayed") {
+      /* 焦点代际不符 = 旧窗 ack 无效（T139）：按撤下处理（保守锁），不记 displayed 冷却。 */
+      if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
+        bookConservativeLock(lease.kind, t);
+        leases.delete(gid);
+        reply(pc4Rep({ ok: false, error: "focus_stale" }));
+        return;
+      }
+      bookDisplay(lease.kind, t);
+    } else if (req.result === "dropped") {
+      bookConservativeLock(lease.kind, t);
+    } else {
+      reply(pc4Rep({ ok: false, error: "invalid" }));
+      return;
+    }
+    leases.delete(gid);
+    acked.set(gid, { kind: lease.kind, result: req.result, at: t });
+    mapTrim(acked, PC4_ACKED_MAX);
+    reply(pc4Rep({ ok: true, duplicate: false, kind: lease.kind, result: req.result }));
+  }
+
+  /* ---------- sleep 意图（广播记账，运行态不持久） ---------- */
+
+  function handleSleep(req, wc, reply) {
+    const t = now();
+    const pk = req.petKey;
+    if (!pc4PetKeyValid(pk) || pc4DangerKey(pk)) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
+    if (!safeStrOk(req.intent, 32) || typeof req.on !== "boolean" ||
+        typeof req.epoch !== "number" || !Number.isInteger(req.epoch) || req.epoch < 0) {
+      reply(pc4Rep({ ok: false, error: "invalid" }));
+      return;
+    }
+    const cur = sleepIntents.get(pk);
+    if (cur && req.epoch < cur.epoch) {
+      reply(pc4Rep({ ok: false, error: "stale_epoch", sleep: sleepMirror() }));
+      return;
+    }
+    sleepIntents.set(pk, { intent: req.intent, on: req.on, epoch: req.epoch, at: t });
+    pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-sleep", intents: sleepList() });
+    reply(pc4Rep({ ok: true, sleep: sleepMirror() }));
+  }
+
+  function sleepList() {
+    const out = [];
+    sleepIntents.forEach(function (v, k) { out.push({ petKey: k, intent: v.intent, on: v.on, epoch: v.epoch }); });
     return out;
   }
 
-  /* 主进程口径（addendum 裁决）：偏好键醒着（不在表 = awake）→ 偏好；否则 null。 */
-  function primarySpeakerOf(sl) {
-    const doc = cached ? cached.doc : null;
-    const pref = doc ? doc.primaryPetKey : null;
-    if (!petBhvPetKeyValid(pref)) return null;
-    const e = sl[pref];
-    return !e || e.state === "awake" ? pref : null;
+  function sleepMirror() {
+    const out = {};
+    sleepIntents.forEach(function (v, k) { out[k] = { intent: v.intent, on: v.on, epoch: v.epoch, at: v.at }; });
+    return out;
   }
 
-  function sendFrame(wc) {
-    const frame = { protocol: 1, kind: "bhv", bhvRevision: cached ? cached.revision : 0, sleep: sleepFrame(), primarySpeaker: primarySpeakerOf(sleepFrame()) };
-    if (typeof broadcast === "function") {
-      return Promise.resolve().then(function () { return broadcast(frame); }).catch(function () { });
+  /* ---------- 结构化事件（验证终态复核 + 镜像记账，无台词决策） ---------- */
+
+  /* notifySource 回执 → verified 裁决：complete→verified、budget_limited/paused→paused；
+   * 其余（active/未知/缺席/异常）= 未确认（verified:null，绝不信渲染端声称值）。 */
+  function verdictOf(src) {
+    const status = src && typeof src.status === "string" ? src.status : "";
+    if (status === "complete") return { verified: true, goalState: "verified" };
+    if (status === "budget_limited" || status === "paused") return { verified: false, goalState: "paused" };
+    return { verified: null, goalState: null };
+  }
+
+  function handleEvent(req, wc, reply) {
+    const t = now();
+    sweep(t);
+    /* 形状归一：包裹形 {event:{type,…}}（seam/测试与后续接线）与平铺形 {type,…}（runtime
+     * :184/:232/:249 生产现状，client pc4Request 原样透传）都收——req 无 event 键但有 type
+     * 键时按 {event:req} 处理；两种形状都必须先过上面键集并集白名单，事件类型仍走
+     * PC4_EVENT_TYPES 精确表（fail-closed 不变）。 */
+    const ev = pc4IsPlainObject(req.event) ? req.event
+      : (!Object.prototype.hasOwnProperty.call(req, "event") && typeof req.type === "string" ? req : null);
+    if (!pc4IsPlainObject(ev) || PC4_EVENT_TYPES.indexOf(ev.type) < 0) {
+      reply(pc4Rep({ ok: false, error: "invalid" }));
+      return;
     }
-    return wc ? Promise.resolve().then(function () { return push(wc, frame); }).catch(function () { }) : Promise.resolve();
-  }
-
-  function ensureDoc() {
-    if (!cached) cached = store.get();   // 损坏/未知 schema 抛 petErr → 上层映射
-    return cached;
-  }
-  function ensureDocSoft() {
-    try { return ensureDoc(); } catch (e) { return null; }   // sidecar 损坏不阻塞睡眠运行态
-  }
-
-  function handleBhvGet(req, wc) {
-    let c;
-    try { c = ensureDoc(); } catch (e) { return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e)); }
-    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: c.revision, doc: c.doc, caps: caps });
-  }
-
-  function handleBhvSet(req, wc) {
-    const er = req.expectedRevision;
-    if (typeof er !== "number" || !Number.isInteger(er) || er < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    if (!req.patch || typeof req.patch !== "object" || Array.isArray(req.patch)) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    return store.set(er, req.patch).then(function (out) {
-      if (!out.ok) return petBhvDeliver(ctx, wc, req.requestId, out);   // conflict(+revision,doc)/invalid(+invalidKeys)/corrupt/…
-      cached = { revision: out.revision, doc: out.doc };
-      if (typeof ctx.onBhvSet === "function") { try { ctx.onBhvSet(); } catch (e) { } }   // F：同意撤销/配置变更即时生效
-      return sendFrame(wc).then(function () {
-        return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: out.revision, doc: out.doc });
-      });
-    }, function (e) {
-      return petBhvDeliver(ctx, wc, req.requestId, petLibEnvelope(e));
+    if (ev.type === "window.focus") {
+      if (!safeStrOk(ev.windowKey, 120) || typeof ev.focusGeneration !== "number" || !Number.isInteger(ev.focusGeneration) || ev.focusGeneration < 0) {
+        reply(pc4Rep({ ok: false, error: "invalid" }));
+        return;
+      }
+      lastFocus.windowKey = ev.windowKey;
+      lastFocus.focusGeneration = ev.focusGeneration;
+      lastFocus.focused = ev.focused === true;
+      lastFocus.visible = ev.visible === true;
+      lastFocus.at = t;
+      reply(pc4Rep({ ok: true, focusGeneration: lastFocus.focusGeneration }));
+      return;
+    }
+    if (ev.type === "roster.changed") {
+      const keys = Array.isArray(ev.keys) ? ev.keys.filter(function (k) { return pc4PetKeyValid(k) && !pc4DangerKey(k); }) : [];
+      if (keys.length > 16) keys.length = 16;
+      roster.keys = keys;
+      roster.primaryKey = ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null);
+      roster.stageGeneration = typeof ev.stageGeneration === "number" && Number.isInteger(ev.stageGeneration) && ev.stageGeneration > 0 ? ev.stageGeneration : roster.stageGeneration + 1;
+      roster.at = t;
+      reply(pc4Rep({ ok: true, roster: { keys: roster.keys, primaryKey: roster.primaryKey, stageGeneration: roster.stageGeneration } }));
+      return;
+    }
+    if (ev.type === "pause") {
+      paused = ev.paused === true;
+      reply(pc4Rep({ ok: true, paused: paused }));
+      return;
+    }
+    if (ev.type === "user.activity") {
+      lastActivity = { windowKey: typeof ev.windowKey === "string" ? ev.windowKey : null, composing: ev.composing === true, modal: ev.modal === true, activeAt: t };
+      reply(pc4Rep({ ok: true }));
+      return;
+    }
+    if (ev.type === "lifecycle") {
+      lastLifecycle = { kind: typeof ev.kind === "string" ? ev.kind.slice(0, 32) : "", at: t };
+      reply(pc4Rep({ ok: true }));
+      return;
+    }
+    if (ev.type === "task.snapshot" || ev.type === "task.progress" || ev.type === "goal.state") {
+      const sid = typeof ev.sid === "string" ? ev.sid.slice(0, 160) : "";
+      if (!sid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
+      if (ev.type === "task.snapshot") taskPhase.set(sid, { phase: typeof ev.phase === "string" ? ev.phase.slice(0, 32) : "", turnId: typeof ev.turnId === "string" ? ev.turnId.slice(0, 160) : "", at: t });
+      if (ev.type === "task.progress") taskPhase.set(sid, { phase: typeof ev.progressMarker === "string" ? "progress" : "", turnId: typeof ev.turnId === "string" ? ev.turnId.slice(0, 160) : "", marker: typeof ev.progressMarker === "string" ? ev.progressMarker.slice(0, 160) : "", at: t });
+      if (ev.type === "goal.state") goalMirror.set(sid, { status: typeof ev.status === "string" ? ev.status.slice(0, 32) : "", at: t });
+      mapTrim(taskPhase, PC4_MIRROR_MAX);
+      mapTrim(goalMirror, PC4_MIRROR_MAX);
+      reply(pc4Rep({ ok: true }));
+      return;
+    }
+    if (ev.type === "submitted.meta") {
+      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId : "");
+      if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
+      recentKeys.set(key, t);
+      reply(pc4Rep({ ok: true }));
+      return;
+    }
+    /* task.terminal：goal 范围走主进程复核（notifySource DB 管道），turn 范围只记账去重。 */
+    const tid = typeof ev.terminalKind === "string" ? ev.terminalKind.slice(0, 32) : "";
+    const key = "term:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + tid + (ev.goalId ? ":" + ev.goalId : "");
+    if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
+    recentKeys.set(key, t);
+    if (ev.isWholeGoal !== true) {
+      reply(pc4Rep({ ok: true, event: { type: "task.terminal", sid: ev.sid || null, turnId: ev.turnId || null, terminalKind: tid, verified: null }, confirmed: false }));
+      return;
+    }
+    const goalId = typeof ev.goalId === "string" ? ev.goalId.slice(0, 160) : null;
+    const frame = function (v, gs) {
+      return { type: "task.terminal", sid: typeof ev.sid === "string" ? ev.sid : null, turnId: typeof ev.turnId === "string" ? ev.turnId : null, goalId: goalId, terminalKind: tid, verified: v, goalState: gs };
+    };
+    if (!notifySource) {
+      reply(pc4Rep({ ok: true, event: frame(null, null), confirmed: false }));
+      return;
+    }
+    let src;
+    try { src = notifySource({ sid: typeof ev.sid === "string" ? ev.sid : null, goalId: goalId, turnId: typeof ev.turnId === "string" ? ev.turnId : null }); } catch (e) { src = null; }
+    return Promise.resolve(src).then(function (row) {
+      const v = verdictOf(row);
+      const f = frame(v.verified, v.goalState);
+      if (v.verified !== null) pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-evt", event: f });
+      reply(pc4Rep({ ok: true, event: f, confirmed: v.verified !== null }));
+    }).catch(function () {
+      reply(pc4Rep({ ok: true, event: frame(null, null), confirmed: false }));
     });
   }
 
-  function handleSleepSet(req, wc) {
-    const pk = req.petKey;
-    const state = req.state;
-    const epoch = req.epoch;
-    if (!petBhvPetKeyValid(pk) || (state !== "awake" && state !== "asleep") ||
-        typeof epoch !== "number" || !Number.isInteger(epoch) || epoch < 0) {
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    const cur = sleep.get(pk);
-    const curEpoch = cur ? cur.epoch : 0;
-    if (epoch < curEpoch) {
-      ensureDocSoft();   // 尽力刷新 revision 供重基，失败不阻塞
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "stale_epoch", revision: cached ? cached.revision : 0, sleep: sleepFrame() });
-    }
-    sleep.set(pk, { state: state, epoch: epoch, at: now() });   // epoch >= 已存：接受并覆盖（同 epoch 后到者赢，帧收敛各窗）
-    ensureDocSoft();
-    const sl = sleepFrame();
-    const speaker = primarySpeakerOf(sl);
-    return sendFrame(wc).then(function () {
-      return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: cached ? cached.revision : 0, sleep: sl, primarySpeaker: speaker });
-    });
-  }
+  /* ---------- 只读/配置 action ---------- */
 
-  function handleAnimList(req, wc) {
-    const out = typeof petAnimList === "function" ? petAnimList() : { extensions: [], caps: { supported: false } };
-    return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, extensions: out.extensions || [], caps: out.caps || { supported: false } });
-  }
-
-  function dispatch(action, req, wc) {
-    const allowed = Object.prototype.hasOwnProperty.call(PET_BHV_REQ_KEYS, action) ? PET_BHV_REQ_KEYS[action] : null;
-    if (!allowed) return petBhvDeliver(ctx, wc, req && req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-    const keys = Object.keys(req);
-    for (let i = 0; i < keys.length; i++) {
-      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    if (action === "pet-lib-bhv-get") return handleBhvGet(req, wc);
-    if (action === "pet-lib-bhv-set") return handleBhvSet(req, wc);
-    if (action === "pet-lib-sleep-set") return handleSleepSet(req, wc);
-    return handleAnimList(req, wc);
-  }
-
-  return {
-    handle: dispatch,
-    dispose: function () { sleep.clear(); },   // 权威表清空 = 重启全醒语义
-  };
-}
-
-/* ---------- 扩展分发器（06-service 最小挂钩的落点） ---------- */
-
-function petExtHandle(ctx, action, req, wc) {
-  try {
-    if (!ctx || ctx.disposed || !req || typeof req !== "object") return petBhvUnsupported(ctx, wc, req && req.requestId);
-    if (!petBhvExtHasAction(action)) return petBhvUnsupported(ctx, wc, req.requestId);
-    const allowed = petBhvExtReqKeys()[action];
-    const keys = Object.keys(req);
-    for (let i = 0; i < keys.length; i++) {
-      if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
-    }
-    if (action === "pet-lib-bhv-get" || action === "pet-lib-bhv-set" || action === "pet-lib-sleep-set" || action === "pet-lib-anim-list") {
-      petBhvExtStore(ctx);
-      const svc = petBhvExtEnsure(ctx, "bhv", function () { return petBhvServiceCreate(ctx); });
-      return svc ? svc.handle(action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-notify-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-env-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(petBhvExtSubCtx(ctx, "env")) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    if (action.indexOf("pet-lib-chat-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(petBhvExtSubCtx(ctx, "chat")) : null; });
-      return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
-    }
-    return petBhvUnsupported(ctx, wc, req.requestId);
-  } catch (e) {
-    if (ctx && typeof ctx.log === "function") ctx.log("pet ext handle failed:", e && e.message);
-    return petBhvDeliver(ctx, wc, req && req.requestId, petLibEnvelope(e));
-  }
-}
-
-function petExtDisposeAll(ctx) {
-  if (!ctx || ctx.disposed) return;
-  ctx.disposed = true;
-  const keys = Object.keys(ctx.services);
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const svc = ctx.services[keys[i]];
+  function handleGet(req, wc, reply) {
     try {
-      if (svc && typeof svc.dispose === "function") svc.dispose();
+      const cur = store.get();
+      reply(pc4Rep({
+        ok: true, revision: cur.revision, appSessionId: appSessionId(),
+        doc: store.rendererView(),   // 坐标只留主进程（渲染端视图）
+        caps: pc4Caps({ focusTracked: !!focusWindow }),
+      }));
     } catch (e) {
-      if (typeof ctx.log === "function") ctx.log("pet ext dispose failed:", e && e.message);
+      /* 损坏/未知 schema：显式错误码回执（corrupt/unsupported_schema），绝不按默认假成功。 */
+      reply(pc4Rep({ ok: false, error: e && typeof e.code === "string" ? e.code : "io_error" }));
     }
   }
-  ctx.services = {};
-}
 
-/* inject-main fireDbEvent → petLibrary.onDbEvent 的转发管道：惰性创建通知服务（E 分片缺席
- * no-op）、dispose 后 no-op、转发与惰性创建的异常都吞掉只记日志（事件不得拖垮 watchDb）。 */
-function petExtOnDbEvent(ctx, ev) {
-  if (!ctx || ctx.disposed) return;
-  let svc = null;
-  try {
-    svc = petBhvExtEnsure(ctx, "notify", function () { return typeof petNotifyCreate === "function" ? petNotifyCreate(ctx) : null; });
-  } catch (e) {
-    if (typeof ctx.log === "function") ctx.log("pet notify lazy create failed:", e && e.message);
-    return;
+  function handlePatch(req, wc, reply) {
+    const er = req.expectedRevision;
+    if (typeof er !== "number" || !Number.isInteger(er) || er < 0) { reply(pc4Rep({ ok: false, error: "invalid", path: "expectedRevision" })); return; }
+    if (!pc4IsPlainObject(req.patch)) { reply(pc4Rep({ ok: false, error: "invalid", path: "patch" })); return; }
+    return store.set(er, req.patch).then(function (out) {
+      if (!out.ok) {
+        /* conflict 附权威 doc 同样要裁坐标：渲染端永不见 latitude/longitude。 */
+        const safe = Object.assign({}, out);
+        if (safe.doc) safe.doc = pc4SanitizeForRenderer(safe.doc);
+        reply(pc4Rep(safe));
+        return;
+      }
+      pushFrame({ protocol: PC4_PROTOCOL, kind: "pc4-evt", event: { type: "config.changed", revision: out.revision, changedPaths: Object.keys(req.patch) } });
+      /* 回执只带渲染端视图：权威 doc（含坐标）不出主进程。 */
+      reply(pc4Rep({ ok: true, revision: out.revision, doc: pc4SanitizeForRenderer(out.doc) }));
+    }).catch(function () {
+      reply(pc4Rep({ ok: false, error: "io_error" }));
+    });
   }
-  if (!svc || typeof svc.onDbEvent !== "function") return;
-  try {
-    petBhvExtStore(ctx);
-    ctx.bhvStore = petBhvExtStoreView(ctx);   // 通知服务据此读 notification 开关：只读视图 + store 的 mtime 读缓存（关闭时每事件仅一次 statSync）
-  } catch (e) { }
-  try { svc.onDbEvent(ev); } catch (e) {
-    if (typeof ctx.log === "function") ctx.log("pet notify onDbEvent failed:", e && e.message);
-  }
-}
 
-/* createPetLibraryDefault 装配入口：ctx 显式返回（测试可预置 ctx.services 模拟 E 服务）。 */
-function petBhvExtAssemble(opts) {
-  const o = opts || {};
-  const ctx = {
-    root: o.root,
-    store: o.store || null,          // 行为 sidecar 存储（惰性建，区别于 06 的素材库 store）
-    config: o.config || null,        // 旧 config.json 门面（供 E/F 子服务按需消费，本分片不读）
-    push: o.push,
-    deliver: o.deliver,
-    broadcast: o.broadcast || null,
-    log: o.log || function () { },
-    now: o.now,
-    electron: o.electron || null,
-    deps: o.deps || {},              // inject-main 注入（windowActivity/Notification/…全部可选）
-    services: {},
-    disposed: false,
-    onBhvSet: function () { petBhvExtSync(ctx); },
-  };
+  function handleState(req, wc, reply) {
+    const t = now();
+    sweep(t);
+    let configRevision = -1;
+    try {
+      const snap = store.peek();
+      configRevision = typeof snap.revision === "number" ? snap.revision : -1;
+    } catch (e) { configRevision = -1; }
+    reply(pc4Rep({
+      ok: true, appSessionId: appSessionId(), configRevision: configRevision,
+      focusGeneration: lastFocus.focusGeneration,
+      roster: { keys: roster.keys, primaryKey: roster.primaryKey, stageGeneration: roster.stageGeneration },
+      primary: roster.primaryKey,
+      paused: paused,
+    }));
+  }
+
+  /* ---------- weather / chat fail-closed 桩（P1 冻结接缝） ---------- */
+
+  /* 委托：剥 pc4- 前缀（"pet-lib-pc4-weather-get" → "weather-get"，A06 12-env 冻结接缝）；
+   * protocol 是本协调器的传输门（pc4Handle 已校验），转发前剥除——后置服务的键白名单
+   * （A06 12-env / A03 13-chat）不含它。兼容两种子服务形态——Promise 式 handle(action, req, wc)
+   * （P4 已落）与旧回调式 handle(action, req, wc, reply)；once 守卫保证只回执一次。 */
+  function delegateSvc(svc, action, req, wc, reply) {
+    if (!svc || typeof svc.handle !== "function") {
+      reply(pc4Rep({ ok: false, error: "unavailable", restartRequired: false }));
+      return;
+    }
+    let done = false;
+    const once = function (r) {
+      if (done) return;
+      done = true;
+      reply(pc4Rep(r && typeof r === "object" ? r : { ok: false, error: "io_error" }));
+    };
+    const fwd = {};
+    const keys = Object.keys(req);
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] !== "protocol") fwd[keys[i]] = req[keys[i]];
+    }
+    let out;
+    try { out = svc.handle(action.slice("pet-lib-pc4-".length), fwd, wc, once); } catch (e) {
+      if (typeof log === "function") log("pet pc4 delegate failed:", e && e.message);
+      once({ ok: false, error: "io_error" });
+      return;
+    }
+    return Promise.resolve(out).then(function (r) {
+      if (r && typeof r === "object") once(r);
+    }, function () { once({ ok: false, error: "io_error" }); });
+  }
+
+  /* ---------- 分发 ---------- */
+
+  function pc4Handle(action, req, wc, reply) {
+    if (disposed) { reply(pc4Rep({ ok: false, error: "unavailable", restartRequired: true })); return; }
+    if (!req || typeof req !== "object" || Array.isArray(req) || req.protocol !== PC4_PROTOCOL) {
+      /* D17：协议不一致不半兼容——停用 4.0 表现，提示完整重启。 */
+      reply(pc4Rep({ ok: false, error: "protocol_mismatch", restartRequired: true }));
+      return;
+    }
+    if (typeof action !== "string" || action.indexOf("pet-lib-pc4-") !== 0) {
+      reply(pc4Rep({ ok: false, kind: "unsupported", error: "unsupported" }));
+      return;
+    }
+    /* weather-* / chat-*：键契约归后置分片，本层只门 protocol 后透传（缺席 fail-closed 桩）。 */
+    if (action.indexOf("pet-lib-pc4-weather-") === 0) {
+      delegateSvc(typeof pc4WeatherService === "undefined" ? null : pc4WeatherService, action, req, wc, reply);
+      return;
+    }
+    if (action.indexOf("pet-lib-pc4-chat-") === 0) {
+      delegateSvc(typeof pc4ChatService === "undefined" ? null : pc4ChatService, action, req, wc, reply);
+      return;
+    }
+    const allowed = Object.prototype.hasOwnProperty.call(PC4_REQ_KEYS, action) ? PC4_REQ_KEYS[action] : null;
+    if (!allowed) { reply(pc4Rep({ ok: false, kind: "unsupported", error: "unsupported" })); return; }
+    const keys = Object.keys(req);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
+    }
+    if (action === "pet-lib-pc4-get") return handleGet(req, wc, reply);
+    if (action === "pet-lib-pc4-patch") return handlePatch(req, wc, reply);
+    if (action === "pet-lib-pc4-sleep") return handleSleep(req, wc, reply);
+    if (action === "pet-lib-pc4-grant") return handleGrant(req, wc, reply);
+    if (action === "pet-lib-pc4-ack") return handleAck(req, wc, reply);
+    if (action === "pet-lib-pc4-event") return handleEvent(req, wc, reply);
+    return handleState(req, wc, reply);
+  }
+
+  /* dispose：簿记全清（热换/窗口销毁路径）；appSessionId 不清（globalThis 保留跨热换）。 */
+  function dispose() {
+    disposed = true;
+    leases.clear();
+    acked.clear();
+    sleepIntents.clear();
+    taskPhase.clear();
+    goalMirror.clear();
+    recentKeys.clear();
+    paused = false;
+  }
+
   return {
-    ctx: ctx,
-    handle: function (action, req, wc) { return petExtHandle(ctx, action, req, wc); },
-    cancelByWc: function (wcId) { petExtCancelByWc(ctx, wcId); },
-    dispose: function () { petExtDisposeAll(ctx); },
-    onDbEvent: function (ev) { return petExtOnDbEvent(ctx, ev); },
+    pc4Handle: pc4Handle,
+    dispose: dispose,
+    /* 测试/集成观察面（只读；非契约）：租约/冷却/镜像簿记。 */
+    _internals: {
+      leases: leases,
+      acked: acked,
+      kindCd: kindCd,
+      state: function () {
+        return {
+          appSessionId: appSessionId(), paused: paused, lastGlobalDisplayAt: lastGlobalDisplayAt,
+          lastFocus: Object.assign({}, lastFocus), roster: Object.assign({}, roster),
+          nightUsedKey: nightUsedKey, lastActivity: lastActivity, lastLifecycle: lastLifecycle,
+        };
+      },
+      /* 白盒注入位（租约防御帽测试）：直接登记一条在途租约。 */
+      _addLease: function (lease) { leases.set(lease.grantId, lease); },
+      _markNightUsed: function (key) { nightUsedKey = key; },
+    },
   };
 }
-/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威，specs/smart-pet-quota-notify.md §4）。
+/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威）。
  * 自包含分片：零 require、零 06-service 内部引用；顶层只有 const/function 声明，module.exports
  * 仍只在 06 末尾——G 的扩展分发器经 petNotifyCreate(ctx) 装配，inject-main 只注入 deps
  * （windowActivity/Notification/runPython/zusagePy/dbFile/quotaView/focusTrustedWindow/lang/now，
@@ -4474,9 +5352,12 @@ function petNotifyCreate(ctx) {
       st.goalStatus[sid] = { status: status, timeUpdated: ts };
       if (prev && prevStatus === status) continue;        // 同状态重放不重发
       if (ts <= st.focusHintAt) continue;                 // 聚焦期发生：只记录不补发
-      if (status === "verified") emit("goal", sid + ":goal:verified:" + ts);
-      else if (status === "failed") emit("error", sid + ":goal:failed:" + ts, "goalFailed");
-      /* 其余状态（active/paused/verifying/notSatisfied/complete/未知值）一律只记录不通知。 */
+      /* DB session_target.status 实际只有 active/paused/budget_limited/complete（CHECK 约束，
+       * audit-host-signals 口径）：complete→verified 发 goal 庆祝；budget_limited→paused 只记录
+       * 不通知（额度暂停不是任务失败，额度耗尽另有 exhausted 类别经 quotaView 发声）——旧
+       * 「verified/failed」过滤在 DB CHECK 下永不成立（smart-pet-quota-notify.md（git 历史） §口径修正，
+       * P7/X11 不继承死分支）；其余（active/paused/未知值）一律只记录不通知。 */
+      if (status === "complete") emit("goal", sid + ":goal:verified:" + ts);
     }
     st.goalTs = newGoalTs;
     trimGoalSids();
@@ -4637,57 +5518,98 @@ function petNotifyCreate(ctx) {
     onDbEvent: onDbEvent,
     dispose: dispose,
     caps: caps,
+    /* PC4 只读镜像：goal 终态最新值（absorb 表，trimGoalSids 有界）。协调器的 pc4NotifySource
+     * 复核链消费（complete→verified 映射在 10-companion-coordinator，audit-host-signals 口径）。 */
+    goalStatusOf: function (sid) {
+      var g = sid && st.goalStatus ? st.goalStatus[sid] : null;
+      return g ? { status: g.status, timeUpdated: g.timeUpdated } : null;
+    },
   };
 }
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境服务（specs/smart-pet-env-chat.md §2，F）
+ * ZCode Pet 4.0 Beta · 天气服务（D4 04-weather-environment（PC4 Beta 工作包文档，未入库），PC4 Beta 重建）
  *
- * Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位。全部请求经既有 petFetchBounded
- * （03-fetch：HTTPS 强制/host 精确白名单/DNS 防重绑定/手动重定向逐跳重验/体积上限/总时限），
- * 本分片只做：同意门（sidecar weather.*，ctx.cfg() 现读）、内存缓存（IP 城市 6h、地名 7d/32、
- * 天气 1h/32）、同 key 单飞、全局 ≤2 任务、手动刷新最短 60s、瞬态退避重试至多 1 次、
- * 429 按限流处理（petFetchBounded 不透出响应头，Retry-After 读不到时用保守默认 60s，
- * 见 specs「已知差异」）、撤销同意清缓存并取消在途（epoch）。缓存只在内存；不持久化
- * 原始 IP/精确坐标；日志不含 IP/坐标/城市外正文。顶层只声明，零副作用；跨分片调用
- * petErr（00-parse）与 petFetchBounded（03-fetch）。
- * 参考移植：dsh-pet weather.ts/ip-city.ts 的缓存与归一化思路（MIT, Copyright (c) 2026
- * PC2005-cloud, pin bea9f734），实现为独立编写代码；其明文 HTTP 定位、无 429/体积/
- * 重定向/同意模型的形态一律未移植。
+ * 仅城市选择（旧 IP 定位、ipwho.is 端点、IP 同意字段与 IP 缓存全部删除）。只与两个白名单
+ * 端点通信（HTTPS GET 固定路径+固定参数）：
+ *   https://geocoding-api.open-meteo.com/v1/search   （地名候选，≤10 条）
+ *   https://api.open-meteo.com/v1/forecast           （当前天气，缓存 1h）
+ * 安全网络骨架沿用 03-fetch 的 petFetchBounded（HTTPS 强制 / host+路径白名单 / DNS 防重绑定 /
+ * 非预期 redirect 逐跳重验 / 256KiB 体积上限 / 10s 总时限 / AbortController 取消）。
+ *
+ * 注入式工厂 pc4CreateWeatherService(deps)：deps={now,https,log,root}（可测试性第一，缺省
+ * 真实实现；root 暂无落盘需求，仅保留；另注 setTimeout/clearTimeout 供定时器打桩）。测试注入
+ * 假 https/假钟即零联网。应用级单例 pc4WeatherService 在本分片末尾创建（创建期零定时器零网络
+ * 零文件 I/O）；10-companion-coordinator 以 typeof 探测 pc4WeatherService 后委托，action 名
+ * 不带 pc4- 前缀（weather-get|weather-search|weather-select|weather-refresh|weather-cancel，
+ * P1 冻结接缝）。handle(action, req, wc) → Promise<result>（回调式 reply 已废除，wc 仅留接缝
+ * 兼容）。
+ *
+ * 授权语义（D4）：req.consent !== true 一律零网络（含预览/聊天/启动/配置回填）；显式
+ * req.consent === false 视为撤权：bump placeEpoch、中止在途、清快照/缓存/候选、停自动刷新。
+ * 单一城市：select 只认本会话 search 返回的 placeId（候选注册表精确匹配，不按城市名偷换
+ * 同名地点）；select/清空/撤权 bump placeEpoch，先清旧快照、取消在途，旧回包即使成功也按
+ * 代际丢弃（不采用 newest-any-city）。天气缓存键 = placeId + epoch，1h（now<expiresAt 才
+ * 新鲜）；地名缓存 ≤7d（LRU 有界）；失败退避 60s/5m/15m/30m→cap 1h（按端点+placeId）；
+ * 全应用单飞（同地同 epoch 合并在途）；手动刷新同走缓存/退避。自动刷新只在 城市已选+
+ * consent+auto+应用可见 时由唯一的应用级 deadline 定时器驱动（停用/全窗隐藏/休眠取消，
+ * 恢复至多一次合格刷新，无补发风暴）。
+ *
+ * 快照严格有限数校验：null/undefined 不转 0，缺值不推断；坐标只在主进程内存（候选注册表
+ * 与 forecast URL 拼接），给渲染端的 view/candidates 永不含 latitude/longitude。主进程重启
+ * 后的恢复：weather-get 带入 store rendererView 的已选身份（placeId，坐标已被剥除），按
+ * placeId 在重新 search 的候选里精确认领，认领不到即失败，绝不按城市名换地点。七类 FX 映射
+ * 逐字镜像 contracts/semantic-registry.json 的 weatherPriority（数组顺序=优先级）。许可归属
+ * 常量 PC4_WEATHER_ATTRIBUTION 供 UI 常驻展示。日志不含坐标/城市外正文。
  * ------------------------------------------------------------------------- */
 
-const PET_ENV_PROTOCOL = 1;
-const PET_ENV_LIMIT_BYTES = 256 * 1024;
-const PET_ENV_TOTAL_MS = 10000;
-const PET_ENV_GEO_TTL_MS = 7 * 24 * 3600 * 1000;
-const PET_ENV_GEO_MAX = 32;
-const PET_ENV_WEATHER_TTL_MS = 3600 * 1000;
-const PET_ENV_WEATHER_MAX = 32;
-const PET_ENV_IP_TTL_MS = 6 * 3600 * 1000;
-const PET_ENV_TASKS_MAX = 2;
-const PET_ENV_REFRESH_MIN_MS = 60000;
-const PET_ENV_RETRY_BACKOFF_MS = 400;
-const PET_ENV_RATE_LIMIT_DEFAULT_SEC = 60;
+const PC4_WEATHER_PROTOCOL = 2;
+const PC4_WEATHER_LIMIT_BYTES = 256 * 1024;
+const PC4_WEATHER_TOTAL_MS = 10000;
+const PC4_WEATHER_SNAP_TTL_MS = 3600 * 1000;              // 天气缓存 1h（now < expiresAt 才新鲜）
+const PC4_WEATHER_GEO_TTL_MS = 7 * 24 * 3600 * 1000;      // 地名缓存 ≤7d
+const PC4_WEATHER_OBS_MAX_AGE_MS = 7 * 24 * 3600 * 1000;  // observedAt 合理性窗口（±7d）
+const PC4_WEATHER_GEO_CACHE_MAX = 32;
+const PC4_WEATHER_WX_CACHE_MAX = 8;
+const PC4_WEATHER_CANDIDATES_MAX = 10;
+const PC4_WEATHER_REGISTRY_MAX = 64;                      // 本会话候选注册表（含坐标，私有）
+const PC4_WEATHER_TASKS_MAX = 2;
+const PC4_WEATHER_AUTO_FIRST_MS = 5000;                   // 有选中城市但无新鲜快照时的自动刷新时延
+const PC4_WEATHER_QUERY_MAX_CP = 80;
+const PC4_WEATHER_BACKOFF_STEPS_MS = [60000, 300000, 900000, 1800000];
+const PC4_WEATHER_BACKOFF_CAP_MS = 3600000;
 
-const PET_ENV_REQ_KEYS = {
-  "pet-lib-env-get": ["action", "requestId"],
-  /* v594：latitude/longitude 成对可选，仅 city 模式点选候选时带（候选来自本服务自己的 ambiguous 回执） */
-  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country", "latitude", "longitude"],
-  "pet-lib-env-cancel": ["action", "requestId"],
+const PC4_WEATHER_ATTRIBUTION = { text: "Weather data by Open-Meteo.com", url: "https://open-meteo.com/" };
+
+const PC4_WEATHER_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
+const PC4_WEATHER_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
+const PC4_WEATHER_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
+const PC4_WEATHER_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
+const PC4_WEATHER_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
+
+const PC4_WEATHER_REQ_KEYS = {
+  "weather-get": ["action", "requestId", "consent", "city"],
+  "weather-search": ["action", "requestId", "consent", "query"],
+  "weather-select": ["action", "requestId", "consent", "placeId"],
+  "weather-refresh": ["action", "requestId", "consent", "mode", "auto", "visible"],
+  "weather-cancel": ["action", "requestId", "consent"],
 };
-const PET_ENV_ACTIONS = ["pet-lib-env-get", "pet-lib-env-query", "pet-lib-env-cancel"];
+const PC4_WEATHER_ACTIONS = ["weather-get", "weather-search", "weather-select", "weather-refresh", "weather-cancel"];
 
-const PET_ENV_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
-const PET_ENV_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
-const PET_ENV_IP_ROUTE = { hosts: ["ipwho.is"], pathRe: /^\/$/ };
-const PET_ENV_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
-const PET_ENV_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
-const PET_ENV_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
-/* success 必须列进 fields：带 fields 时 ipwho.is 只返回列出的字段，不列就没有 success，下面的采信规则会把成功判成 unavailable（v594 真机实证） */
-const PET_ENV_IP_URL = "https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude,timezone.id";
+/* 七类 FX（contracts/semantic-registry.json weatherPriority 逐字镜像；数组顺序=优先级，
+ * heat/wind 无高优先级：仅当前面各类都不命中且字段为有效有限数时才判定）。 */
+const PC4_WEATHER_FX_CLASSES = [
+  { id: "thunder", codes: [95, 96, 99] },
+  { id: "snow", codes: [71, 73, 75, 77, 85, 86] },
+  { id: "rain", codes: [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82] },
+  { id: "frost", codes: [48] },
+  { id: "fog", codes: [45] },
+  { id: "heat", codes: [], minTempC: 35 },
+  { id: "wind", codes: [], minWindKph: 40 },
+];
 
-/* 服务侧错误：复用 petErr 的 code 集；consent_required / ambiguous / not_found / busy /
- * rate_limited 不在 00-parse 表里，petErr 会原样带 code（envelope 由 G 的分发器整形）。 */
-function petEnvFail(code, extra) {
+/* ---------- 纯函数 ---------- */
+
+function pc4WeatherFail(code, extra) {
   const e = petErr(code, code);
   if (extra && typeof extra === "object") {
     const ks = Object.keys(extra);
@@ -4696,205 +5618,194 @@ function petEnvFail(code, extra) {
   return e;
 }
 
-function petEnvNumIn(v, lo, hi) {
+function pc4WeatherNumIn(v, lo, hi) {
   if (typeof v !== "number" || !isFinite(v) || v < lo || v > hi) return null;
   return v;
 }
 
-/* 城市名归一：小写、去空白、去一个「市/县/区/旗」后缀（去后不足 2 码点则保留原名）。
- * 参考 dsh weather.ts 的备选名思路，独立实现。 */
-function petEnvNormCity(s) {
+/* 城市名归一（与渲染端 zuPetEnvNormCity 同规则）：小写、去空白、去一个「市/县/区/旗」后缀
+ * （去后不足 2 码点则保留原名）。只作缓存键/查询归一，不作地点身份（身份=placeId）。 */
+function pc4WeatherNormCity(s) {
   let t = String(s || "").trim().toLowerCase().replace(/\s+/g, "");
   const stripped = t.replace(/(市|县|区|旗)$/, "");
   if (stripped.length >= 2) t = stripped;
   return t;
 }
 
-function petEnvClassify(e) {
-  const code = e && typeof e.code === "string" ? e.code : "";
-  if (code === "cancelled") return { error: "cancelled" };
-  if (code === "timeout") return { error: "timeout" };
-  if (code === "rate_limited") return { error: "rate_limited", retryAfterSec: e.retryAfterSec || PET_ENV_RATE_LIMIT_DEFAULT_SEC };
-  if (code === "http_error" && e.httpStatus === 429) return { error: "rate_limited", retryAfterSec: PET_ENV_RATE_LIMIT_DEFAULT_SEC };
-  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
-    code === "redirect_rejected" || code === "too_large" || code === "bad_json" || code === "manifest_bad_field") {
-    return { error: "unavailable" };
-  }
-  return { error: "network" };
+function pc4WeatherPlaceLabel(name, admin1, country) {
+  const parts = [];
+  if (typeof name === "string" && name) parts.push(name);
+  if (typeof admin1 === "string" && admin1) parts.push(admin1);
+  if (typeof country === "string" && country) parts.push(country);
+  return parts.join(" · ");
 }
 
-function petEnvEnvFailFrom(e) {
-  const cls = petEnvClassify(e);
-  const err = petEnvFail(cls.error);
-  if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
-  return err;
-}
-
-/* 地名候选过滤：形状与范围逐项校验，非法候选剔除；最多 5 条。 */
-function petEnvCandidates(json) {
+/* Open-Meteo geocoding 响应 → 校验后的候选（含坐标，私有；≤10 条）。缺 id/名字/坐标的剔除：
+ * placeId 必须来自服务端稳定 id，不合成——身份不合成才能保证 select 不被同名偷换。 */
+function pc4WeatherCandidatesFromGeo(json) {
   const raw = json && typeof json === "object" && Array.isArray(json.results) ? json.results : [];
   const out = [];
-  for (let i = 0; i < raw.length && out.length < 5; i++) {
+  for (let i = 0; i < raw.length && out.length < PC4_WEATHER_CANDIDATES_MAX; i++) {
     const r = raw[i];
     if (!r || typeof r !== "object") continue;
+    if (!Number.isInteger(r.id) || r.id <= 0) continue;
     const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : null;
-    const lat = petEnvNumIn(r.latitude, -90, 90);
-    const lon = petEnvNumIn(r.longitude, -180, 180);
+    const lat = pc4WeatherNumIn(r.latitude, -90, 90);
+    const lon = pc4WeatherNumIn(r.longitude, -180, 180);
     if (!name || lat === null || lon === null) continue;
+    const admin1 = typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null;
+    const country = typeof r.country === "string" ? r.country : null;
+    const cc = typeof r.country_code === "string" ? r.country_code.toUpperCase() : null;
     out.push({
+      placeId: String(r.id),
       name: name,
-      admin1: typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null,
-      country: typeof r.country === "string" ? r.country : null,
-      countryCode: typeof r.country_code === "string" ? r.country_code.toUpperCase() : null,
-      latitude: lat, longitude: lon,
+      admin1: admin1,
+      country: country,
+      countryCode: cc,
+      label: pc4WeatherPlaceLabel(name, admin1, country),
+      latitude: lat,
+      longitude: lon,
     });
   }
   return out;
 }
 
-/* 严格同名 + 国家匹配：恰一条命中才采用；否则返回 null（调用方给 ambiguous/not_found）。 */
-function petEnvPickCandidate(cands, city, country) {
-  const norm = petEnvNormCity(city);
-  const wantCountry = typeof country === "string" && country ? country.toUpperCase() : null;
-  let hit = null;
-  let hits = 0;
-  for (let i = 0; i < cands.length; i++) {
-    const c = cands[i];
-    if (petEnvNormCity(c.name) !== norm) continue;
-    if (wantCountry && c.countryCode !== wantCountry) continue;
-    hit = c;
-    hits++;
-  }
-  return hits === 1 ? hit : null;
+/* 候选 → 渲染端形状：剥坐标（坐标只在主进程内存+持久化私有）。 */
+function pc4WeatherCandidateView(c) {
+  return {
+    placeId: c.placeId,
+    name: c.name,
+    admin1: c.admin1,
+    country: c.country,
+    countryCode: c.countryCode,
+    label: c.label,
+  };
 }
 
-/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方照旧回 ambiguous 并重列候选，不替用户改选）。
-   坐标来自本服务自己发出的 ambiguous 回执，渲染端原样带回；只用来在候选里认人，不拼进任何 URL。 */
-function petEnvPickByCoords(cands, city, pick) {
-  const norm = petEnvNormCity(city);
-  let hit = null;
-  let hits = 0;
-  for (let i = 0; i < cands.length; i++) {
-    const c = cands[i];
-    if (petEnvNormCity(c.name) !== norm) continue;
-    if (c.latitude !== pick.latitude || c.longitude !== pick.longitude) continue;
-    hit = c;
-    hits++;
-  }
-  return hits === 1 ? hit : null;
-}
-
-function petEnvCoordIn(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
-
-/* Open-Meteo forecast → 视图。缺字段 = null（不用 0 冒充）；整块缺失返回 null。 */
-function petEnvViewFromForecast(json, place, fetchedAt) {
+/* Open-Meteo forecast → 快照（严格校验；缺字段=null 不转 0；current 整块缺失=null）。
+ * observedAt 须可解析且与抓取时刻相差 ≤7d（「合理」），否则按缺失。 */
+function pc4WeatherSnapshotFromForecast(json, place, placeEpoch, fetchedAt) {
   const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
   const cur = o && o.current && typeof o.current === "object" && !Array.isArray(o.current) ? o.current : null;
   if (!cur) return null;
-  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) && cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
-  const oa = typeof cur.time === "string" && cur.time && !isNaN(Date.parse(cur.time)) ? cur.time : null;
+  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) &&
+    cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
+  let oa = null;
+  if (typeof cur.time === "string" && cur.time) {
+    const t = Date.parse(cur.time);
+    if (!isNaN(t) && Math.abs(fetchedAt - t) <= PC4_WEATHER_OBS_MAX_AGE_MS) oa = cur.time;
+  }
   return {
-    city: place.city || null,
-    admin1: place.admin1 || null,
-    country: place.country || null,
-    countryCode: place.countryCode || null,
-    temperatureC: petEnvNumIn(cur.temperature_2m, -90, 60),
-    apparentC: petEnvNumIn(cur.apparent_temperature, -90, 60),
-    humidityPercent: petEnvNumIn(cur.relative_humidity_2m, 0, 100),
-    windKph: petEnvNumIn(cur.wind_speed_10m, 0, 500),
+    placeId: place.placeId,
+    label: place.label,
+    city: place.city,
+    admin1: place.admin1,
+    country: typeof place.country === "string" ? place.country : null,
+    countryCode: place.countryCode,
     weatherCode: wc,
+    temperatureC: pc4WeatherNumIn(cur.temperature_2m, -90, 60),
+    apparentC: pc4WeatherNumIn(cur.apparent_temperature, -90, 60),
+    windKph: pc4WeatherNumIn(cur.wind_speed_10m, 0, 500),
+    humidityPercent: pc4WeatherNumIn(cur.relative_humidity_2m, 0, 100),
     observedAt: oa,
-    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
     fetchedAt: fetchedAt,
+    expiresAt: fetchedAt + PC4_WEATHER_SNAP_TTL_MS,
     stale: false,
+    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
+    placeEpoch: placeEpoch,
   };
 }
 
-/* ipwho.is → 城市级定位（不保留 IP；坐标只在内存缓存与 weather cache key 里）。 */
-function petEnvIpCityFrom(json, at) {
-  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
-  if (!o || o.success !== true) return null;
-  const city = typeof o.city === "string" && o.city.trim() ? o.city.trim() : null;
-  const lat = petEnvNumIn(o.latitude, -90, 90);
-  const lon = petEnvNumIn(o.longitude, -180, 180);
-  if (!city || lat === null || lon === null) return null;
-  return {
-    city: city,
-    region: typeof o.region === "string" && o.region ? o.region : null,
-    country: typeof o.country === "string" && o.country ? o.country : null,
-    countryCode: typeof o.country_code === "string" ? o.country_code.toUpperCase() : null,
-    latitude: lat, longitude: lon, at: at,
-  };
+/* 七类判定（只按 PC4_WEATHER_FX_CLASSES 表；缺值不推断，其余代码→null 氛围类）。 */
+function pc4WeatherFxCategory(snap) {
+  if (!snap || typeof snap !== "object") return null;
+  const code = typeof snap.weatherCode === "number" && Number.isInteger(snap.weatherCode) &&
+    snap.weatherCode >= 0 && snap.weatherCode <= 99 ? snap.weatherCode : null;
+  for (let i = 0; i < PC4_WEATHER_FX_CLASSES.length; i++) {
+    const c = PC4_WEATHER_FX_CLASSES[i];
+    if (c.codes.length) {
+      if (code !== null && c.codes.indexOf(code) >= 0) return c.id;
+    } else if (c.id === "heat") {
+      const t = typeof snap.temperatureC === "number" && isFinite(snap.temperatureC) ? snap.temperatureC : null;
+      const a = typeof snap.apparentC === "number" && isFinite(snap.apparentC) ? snap.apparentC : null;
+      if ((t !== null && t >= c.minTempC) || (a !== null && a >= c.minTempC)) return c.id;
+    } else if (c.id === "wind") {
+      const w = typeof snap.windKph === "number" && isFinite(snap.windKph) ? snap.windKph : null;
+      if (w !== null && w >= c.minWindKph) return c.id;
+    }
+  }
+  return null;
 }
 
-function petEnvDelay(ms) {
-  return new Promise(function (resolve) {
-    const t = setTimeout(function () { resolve(); }, ms);
-    if (t && typeof t.unref === "function") t.unref();
+/* 传输层错误归类（复用 petErr code 集）：
+ * cancelled/timeout/rate_limited 原样；429 → rate_limited；http_error/白名单外/重定向拒绝/
+ * 超限/坏 JSON → unavailable；其余 → network。cancelled 与确定性 not_found 不进退避。 */
+function pc4WeatherClassify(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (code === "cancelled") return { error: "cancelled" };
+  if (code === "timeout") return { error: "timeout" };
+  if (code === "busy") return { error: "busy" };
+  if (code === "rate_limited") return { error: "rate_limited" };
+  if (code === "http_error" && e && e.httpStatus === 429) return { error: "rate_limited" };
+  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
+    code === "redirect_rejected" || code === "too_large" || code === "bad_json") {
+    return { error: "unavailable" };
+  }
+  return { error: "network" };
+}
+
+function pc4WeatherGeoUrl(query) {
+  return PC4_WEATHER_GEO_URL + encodeURIComponent(query) + "&count=" + PC4_WEATHER_CANDIDATES_MAX + "&language=zh&format=json";
+}
+
+function pc4WeatherForecastUrl(lat, lon) {
+  return PC4_WEATHER_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) +
+    "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PC4_WEATHER_FORECAST_QUERY;
+}
+
+/* 缺省传输：petFetchBounded（03-fetch）。route 白名单在此传入，URL 一律由本服务按模板拼装。 */
+function pc4WeatherDefaultHttps(url, opts) {
+  return petFetchBounded(url, {
+    route: opts && opts.route,
+    limitBytes: PC4_WEATHER_LIMIT_BYTES,
+    totalMs: PC4_WEATHER_TOTAL_MS,
+    signal: opts && opts.signal,
   });
 }
 
 /* ---------- 服务实例 ---------- */
 
-function petEnvCreate(ctx) {
-  const c = ctx || {};
-  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
-  const fetchJson = typeof c.fetchJson === "function" ? c.fetchJson : null;
-  const fetchBounded = typeof c.fetchBounded === "function" ? c.fetchBounded : petFetchBounded;
-  const now = typeof c.now === "function" ? c.now : Date.now;
-  const log = c.log || function () { };
+function pc4CreateWeatherService(deps) {
+  const d = deps || {};
+  const now = typeof d.now === "function" ? d.now : Date.now;
+  const log = typeof d.log === "function" ? d.log : function () { };
+  const httpsFetch = typeof d.https === "function" ? d.https : pc4WeatherDefaultHttps;
+  const root = typeof d.root === "string" && d.root ? d.root : null;   // 保留：当前无落盘需求
+  let persistCityFn = typeof d.persistCity === "function" ? d.persistCity : null;   // 城市落盘钩子（06 接线注入 store 特权写；可后置 setPersistCity）
+  const setTimer = typeof d.setTimeout === "function" ? d.setTimeout : function (fn, ms) {
+    const t = setTimeout(fn, ms);
+    if (t && typeof t.unref === "function") t.unref();
+    return t;
+  };
+  const clearTimer = typeof d.clearTimeout === "function" ? d.clearTimeout : function (t) { clearTimeout(t); };
+
   let seq = 0;
+  let epoch = 0;                 // placeEpoch：select/清空/撤权 bump；快照带此戳，渲染端比对
+  let authorized = false;        // 上一次收到的授权态（显式 false 触发撤权清理）
+  let selected = null;           // {placeId,city,admin1,country,countryCode,label,latitude,longitude}
+  let autoOn = false;            // 配置 refreshMode === "auto"
+  let autoVisible = false;       // 应用可见（全窗隐藏/休眠时 false）
+  let armed = false;             // 自动刷新武装（唯一 deadline 定时器的驱动条件）
+  let timer = null;
+  let dueAt = null;
 
-  const geoCache = new Map();      // key → { place, at }
-  const candCache = new Map();     // geoKey → { cands, at }：发 ambiguous 时列过的候选，点选重查时零联网认人（v594）
-  const weatherCache = new Map();  // "lat,lon" → { view, at }
-  let ipCity = null;               // {city,region,country,countryCode,latitude,longitude,at} | null
-  const inflight = new Map();      // key → promise（同 key 单飞）
-  const tasks = new Map();         // id → { wcId, controller, key, epoch }
-  const lastFetchAt = new Map();   // 网络 key → 上次网络拉取时刻（60s 地板）
-  let epoch = 0;
-  let consentSig = null;
+  const geoCache = new Map();    // normQuery → { candidates(含坐标), at }，TTL 7d，LRU
+  const weatherCache = new Map();// placeId|epoch → { snapshot, at }，LRU；新鲜度看 expiresAt
+  const registry = new Map();    // placeId → 候选（本会话 search 结果，含坐标，私有）
+  const backoff = new Map();     // "geo:<q>" | "wx:<placeId>" → { stage, until }
+  const inflight = new Map();    // key → { promise, controller, epoch }
 
-  function weatherCfg() {
-    const d = cfgOf();
-    const w = d && typeof d === "object" && d.weather && typeof d.weather === "object" && !Array.isArray(d.weather) ? d.weather : {};
-    return {
-      mode: w.mode === "ip" ? "ip" : "manual",
-      city: typeof w.city === "string" && w.city ? w.city : null,
-      lookupConsent: w.lookupConsent === true,
-      ipConsent: w.ipConsent === true,
-      chatContextConsent: w.chatContextConsent === true,
-    };
-  }
-
-  /* 同意撤销检测：任一键 true→false → epoch+1、中止在途、清全部缓存（升位不清）。 */
-  function syncConsent() {
-    const w = weatherCfg();
-    const sig = (w.lookupConsent ? "1" : "0") + (w.ipConsent ? "1" : "0") + (w.chatContextConsent ? "1" : "0");
-    if (consentSig !== null && sig !== consentSig) {
-      let dropped = false;
-      for (let i = 0; i < 3; i++) if (sig.charAt(i) === "0" && consentSig.charAt(i) === "1") dropped = true;
-      if (dropped) {
-        epoch++;
-        abortAll();
-        geoCache.clear();
-        candCache.clear();
-        weatherCache.clear();
-        ipCity = null;
-        lastFetchAt.clear();
-        log("pet env consent revoked: caches cleared, in-flight cancelled, epoch", epoch);
-      }
-    }
-    consentSig = sig;
-  }
-
-  function abortAll() {
-    tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
-    tasks.clear();
-    inflight.clear();
-  }
-
-  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+  /* ---------- 基础设施 ---------- */
 
   function cachePut(map, key, value, max) {
     map.set(key, value);
@@ -4905,379 +5816,635 @@ function petEnvCreate(ctx) {
     }
   }
 
-  /* 有界 JSON GET：测试注入 ctx.fetchJson（零联网）；生产走 petFetchBounded。 */
-  function jsonFetch(url, route, signal) {
-    if (fetchJson) return Promise.resolve().then(function () { return fetchJson(url, { route: route, signal: signal }); });
-    return fetchBounded(url, { route: route, limitBytes: PET_ENV_LIMIT_BYTES, totalMs: PET_ENV_TOTAL_MS, signal: signal })
-      .then(function (res) {
-        let obj;
-        try { obj = JSON.parse(res.bytes.toString("utf8")); } catch (e) { throw petErr("bad_json", "env"); }
-        return obj;
-      });
+  function abortAll() {
+    inflight.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
+    inflight.clear();
   }
 
-  /* 瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流/确定性失败不重试。 */
-  function jsonFetchRetry(url, route, signal) {
-    return jsonFetch(url, route, signal).catch(function (e) {
-      const cls = petEnvClassify(e);
-      if ((cls.error === "network" || cls.error === "timeout") && !(signal && signal.aborted)) {
-        return petEnvDelay(PET_ENV_RETRY_BACKOFF_MS).then(function () {
-          if (signal && signal.aborted) throw petErr("cancelled", "env");
-          return jsonFetch(url, route, signal);
-        });
-      }
-      throw e;
-    });
-  }
-
-  /* 全局 ≤2 任务 + 同 key 单飞。任务控制器是唯一取消源：fn 接收任务自己的 signal，
-   * cancel/撤销/dispose 中止任务即中止 fetch（单飞共享的任务被任一窗取消对全体生效）。 */
-  function runTask(key, wcId, fn) {
+  /* 全应用单飞：同 key 合并在途；任务捕获启动时代际（随 fn 第二参传入），旧代际回包在
+   * 任务体内按代际丢弃。 */
+  function runTask(key, fn) {
     const ex = inflight.get(key);
-    if (ex) return ex;
-    if (tasks.size >= PET_ENV_TASKS_MAX) throw petEnvFail("busy", { detail: "global" });
-    const id = "t" + (++seq);
+    if (ex) return ex.promise;
+    if (inflight.size >= PC4_WEATHER_TASKS_MAX) throw pc4WeatherFail("busy", { detail: "global" });
     const controller = new AbortController();
-    const task = { wcId: wcId, controller: controller, key: key, epoch: epoch };
-    tasks.set(id, task);
-    let p;
-    p = Promise.resolve().then(function () { return fn(controller.signal); }).then(
-      function (v) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); return v; },
-      function (e) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); throw e; }
+    const taskEpoch = epoch;
+    const task = { controller: controller, epoch: taskEpoch, promise: null };
+    const p = Promise.resolve().then(function () { return fn(controller.signal, taskEpoch); }).then(
+      function (v) { if (inflight.get(key) === task) inflight.delete(key); return v; },
+      function (e) { if (inflight.get(key) === task) inflight.delete(key); throw e; }
     );
-    inflight.set(key, p);
+    task.promise = p;
+    inflight.set(key, task);
     return p;
   }
 
-  function floorBlock(key) {
-    const t = lastFetchAt.get(key);
-    return t !== undefined && now() - t < PET_ENV_REFRESH_MIN_MS;
-  }
-
-  function geoUrl(city) { return PET_ENV_GEO_URL + encodeURIComponent(city) + "&count=5&language=zh&format=json"; }
-
-  function resolvePlace(mode, city, country, wcId, pick) {
-    if (mode === "ip") {
-      if (ipCity && now() - ipCity.at <= PET_ENV_IP_TTL_MS) return Promise.resolve(ipCity);
-      const key = "ip";
-      return runTask(key, wcId, function (signal) {
-        lastFetchAt.set(key, now());
-        return jsonFetchRetry(PET_ENV_IP_URL, PET_ENV_IP_ROUTE, signal).then(function (json) {
-          const got = petEnvIpCityFrom(json, now());
-          if (!got) throw petEnvFail("unavailable", { detail: "ip locate" });
-          ipCity = got;
-          return got;
-        });
-      });
-    }
-    const geoKey = petEnvNormCity(city) + "|" + (country || "");
-    const hit = geoCache.get(geoKey);
-    const remembered = hit && now() - hit.at <= PET_ENV_GEO_TTL_MS ? hit.place : null;
-    /* 没点选、或点选的就是记住的那个地点：直接用；带了别的坐标：按这次的点选重新认（不拿旧选择顶替） */
-    if (remembered && (!pick || (remembered.latitude === pick.latitude && remembered.longitude === pick.longitude))) {
-      return Promise.resolve(remembered);
-    }
-    const placeOf = function (c) {
-      return { city: c.name, admin1: c.admin1, country: c.country, countryCode: c.countryCode, latitude: c.latitude, longitude: c.longitude };
-    };
-    /* 选定地点记进地名缓存：之后只带城市名的查询（右键菜单）直接用它，不再回落 ambiguous */
-    const remember = function (c) {
-      const place = placeOf(c);
-      cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
-      return place;
-    };
-    /* 点选候选且当时的候选还在缓存里：零联网直接采用 */
-    if (pick) {
-      const cc = candCache.get(geoKey);
-      if (cc && now() - cc.at <= PET_ENV_GEO_TTL_MS) {
-        const chosen = petEnvPickByCoords(cc.cands, city, pick);
-        if (chosen) return Promise.resolve(remember(chosen));
-      }
-    }
-    return runTask("geo:" + geoKey, wcId, function (signal) {
-      lastFetchAt.set("geo:" + geoKey, now());
-      return jsonFetchRetry(geoUrl(city), PET_ENV_GEO_ROUTE, signal).then(function (json) {
-        const cands = petEnvCandidates(json);
-        if (!cands.length) throw petEnvFail("not_found", { detail: "geocode" });
-        const picked = pick ? petEnvPickByCoords(cands, city, pick) : petEnvPickCandidate(cands, city, country);
-        if (!picked) {
-          cachePut(candCache, geoKey, { cands: cands, at: now() }, PET_ENV_GEO_MAX);
-          const e = petEnvFail("ambiguous");
-          e.candidates = cands;
-          throw e;
-        }
-        return remember(picked);
-      });
+  /* JSON 有界取回：注入 https 返回 {bytes}；体积上限双保险（petFetchBounded 流式断 + 本处
+   * 复核，后者保证注入替身同样受 256KiB 约束）。 */
+  function jsonFetch(url, route, signal) {
+    return Promise.resolve().then(function () {
+      return httpsFetch(url, { route: route, signal: signal });
+    }).then(function (res) {
+      const bytes = res && res.bytes;
+      if (!bytes || typeof bytes.length !== "number") throw pc4WeatherFail("network", "no body");
+      if (bytes.length > PC4_WEATHER_LIMIT_BYTES) throw pc4WeatherFail("too_large", "body");
+      let obj;
+      try { obj = JSON.parse(bytes.toString("utf8")); } catch (e) { throw pc4WeatherFail("bad_json", "env"); }
+      return obj;
     });
   }
 
-  function forecastUrlFor(lat, lon) {
-    return PET_ENV_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) + "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PET_ENV_FORECAST_QUERY;
+  /* ---------- 退避（按端点+placeId；60s/5m/15m/30m → cap 1h） ---------- */
+
+  function backoffCheck(key) {
+    const b = backoff.get(key);
+    if (!b) return null;
+    const n = now();
+    if (n < b.until) return { retryAfterSec: Math.max(1, Math.ceil((b.until - n) / 1000)) };
+    return null;
   }
 
-  function viewWithMeta(view, cached, source) {
-    const age = now() - view.fetchedAt;
-    const stale = age > PET_ENV_WEATHER_TTL_MS;
+  function backoffRecord(key) {
+    const b = backoff.get(key) || { stage: 0, until: 0 };
+    const step = b.stage < PC4_WEATHER_BACKOFF_STEPS_MS.length
+      ? PC4_WEATHER_BACKOFF_STEPS_MS[b.stage]
+      : PC4_WEATHER_BACKOFF_CAP_MS;
+    b.stage = Math.min(b.stage + 1, PC4_WEATHER_BACKOFF_STEPS_MS.length);
+    b.until = now() + step;
+    backoff.set(key, b);
+    return Math.round(step / 1000);
+  }
+
+  function backoffClear(key) { backoff.delete(key); }
+
+  /* 网络类失败才晋级退避；cancelled / not_found / invalid / busy 不进。 */
+  function backoffAdvanceOn(cls, key) {
+    if (cls.error === "rate_limited" || cls.error === "timeout" ||
+      cls.error === "network" || cls.error === "unavailable") {
+      return backoffRecord(key);
+    }
+    return null;
+  }
+
+  /* ---------- 状态机 ---------- */
+
+  function stopTimer() {
+    if (timer) { try { clearTimer(timer); } catch (e) { } timer = null; }
+  }
+
+  function stopAuto() {
+    armed = false;
+    autoOn = false;
+    autoVisible = false;
+    dueAt = null;
+    stopTimer();
+  }
+
+  function revoke() {
+    epoch++;
+    stopAuto();
+    selected = null;
+    abortAll();
+    geoCache.clear();
+    weatherCache.clear();
+    registry.clear();
+    backoff.clear();
+    log("pc4 weather: consent revoked, epoch", epoch);
+  }
+
+  /* 城市落盘钩子（特权通道由 06 接线注入 store.setWeatherCity）：selected 含坐标，渲染端 view
+   * 永不含（D4）。钩子缺席（隔离测试/未接线）静默跳过；异步失败只记日志，不参与回执语义。 */
+  function persistCitySafe(cityOrNull) {
+    if (typeof persistCityFn !== "function") return;
+    try {
+      const r = persistCityFn(cityOrNull);
+      if (r && typeof r.catch === "function") r.catch(function (e) { log("pc4 weather: persist city failed:", e && e.message); });
+    } catch (e) { log("pc4 weather: persist city failed:", e && e.message); }
+  }
+
+  /* selected → V2 doc 城市对象（schema 恰 6 键：placeId/city/admin1/countryCode/latitude/longitude）。 */
+  function pc4WeatherCityDoc() {
+    return selected ? {
+      placeId: selected.placeId, city: selected.city, admin1: selected.admin1,
+      countryCode: selected.countryCode, latitude: selected.latitude, longitude: selected.longitude,
+    } : null;
+  }
+
+  function clearCity() {
+    epoch++;
+    stopAuto();
+    selected = null;
+    abortAll();
+    geoCache.clear();
+    weatherCache.clear();
+    registry.clear();
+    backoff.clear();
+    log("pc4 weather: city cleared, epoch", epoch);
+  }
+
+  /* 授权位（R1-1 修复）：显式 consent === false 触发清理并复位 authorized（撤权后能力位归零，
+   * 旧实现只清数据不清位 → 撤权后缺省请求仍可联网，D4「req.consent !== true 一律零网络」被绕过）。
+   * 各 action 的网络门一律按「当次 req.consent === true」判定（见 613/659/668/712 四门）。 */
+  function syncAuth(req) {
+    if (req.consent === false) {
+      if (authorized) revoke();
+      authorized = false;
+    } else if (req.consent === true) {
+      authorized = true;
+    }
+  }
+
+  /* 自动刷新武装条件（D4）：城市已选 + consent + auto + 应用可见。 */
+  function rearm() {
+    stopTimer();
+    armed = !!(authorized && selected && autoOn && autoVisible);
+    if (!armed) { dueAt = null; return; }
+    const n = now();
+    const hit = weatherCache.get(selected.placeId + "|" + epoch);
+    let due;
+    if (hit && n < hit.snapshot.expiresAt) due = hit.snapshot.expiresAt;
+    else {
+      const bo = backoff.get("wx:" + selected.placeId);
+      if (bo && bo.until > n) due = bo.until;
+      else due = n + PC4_WEATHER_AUTO_FIRST_MS;
+    }
+    dueAt = due;
+    timer = setTimer(function () {
+      timer = null;
+      autoPass();
+    }, Math.max(0, due - n));
+  }
+
+  function autoPass() {
+    if (!armed || !authorized || !selected) return;
+    serveOrFetch(null).then(function () { rearm(); }, function () { rearm(); });
+  }
+
+  /* ---------- 结果形状 ---------- */
+
+  function snapshotOut(raw) {
+    const out = Object.assign({}, raw);
+    out.stale = !(now() < raw.expiresAt);   // 过期 =「历史天气/已过期」语义，保留展示
+    return out;
+  }
+
+  function okSnapshot(reqId, raw, cached) {
     return {
-      ok: true, protocol: PET_ENV_PROTOCOL,
-      view: stale ? Object.assign({}, view, { stale: true }) : view,
-      fetchedAt: view.fetchedAt,
-      stale: stale,
+      ok: true,
+      protocol: PC4_WEATHER_PROTOCOL,
+      requestId: reqId || null,
+      snapshot: snapshotOut(raw),
       cached: cached === true,
-      source: source,
-      approximate: source === "ip",
+      placeEpoch: epoch,
+      attribution: PC4_WEATHER_ATTRIBUTION,
     };
   }
 
-  function fetchWeather(place, source, wcId) {
-    const wkey = place.latitude.toFixed(4) + "," + place.longitude.toFixed(4);
-    const hit = weatherCache.get(wkey);
-    if (hit && now() - hit.view.fetchedAt <= PET_ENV_WEATHER_TTL_MS) return Promise.resolve(viewWithMeta(hit.view, true, source));
-    /* 60s 地板：同地点两次真实网络拉取的最短间隔（缓存新鲜时不触达；过期/逐出后立即重查被拦） */
-    if (floorBlock(wkey)) throw petEnvFail("busy", { retryAfterSec: Math.ceil((PET_ENV_REFRESH_MIN_MS - (now() - (lastFetchAt.get(wkey) || now()))) / 1000) });
-    return runTask("wx:" + wkey, wcId, function (signal) {
-      lastFetchAt.set(wkey, now());
-      return jsonFetchRetry(forecastUrlFor(place.latitude, place.longitude), PET_ENV_FORECAST_ROUTE, signal).then(function (json) {
-        const view = petEnvViewFromForecast(json, place, now());
-        if (!view) throw petEnvFail("unavailable", { detail: "forecast" });
-        cachePut(weatherCache, wkey, { view: view, at: now(), source: source }, PET_ENV_WEATHER_MAX);   // 记下来源：env-get 回执要带，渲染端重开后才知道要不要标「按 IP 粗估」
-        return viewWithMeta(view, false, source);
+  function errResult(reqId, code, retryAfterSec, fallbackSnap) {
+    const r = {
+      ok: false,
+      error: code,
+      requestId: reqId || null,
+      placeEpoch: epoch,
+      attribution: PC4_WEATHER_ATTRIBUTION,
+      snapshot: fallbackSnap || null,
+    };
+    if (retryAfterSec != null) r.retryAfterSec = retryAfterSec;
+    return r;
+  }
+
+  /* ---------- 读取与拉取（weather-get / manual refresh / 自动刷新共用） ---------- */
+
+  /* 新鲜缓存直出（零网络）→ 退避期内拒绝（附过期旧快照）→ 单飞拉取（旧代际丢弃）。 */
+  function serveOrFetch(reqId) {
+    const sel = selected;
+    if (!sel) {
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        snapshot: null, reason: "no_place", placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
+    }
+    const n = now();
+    const ck = sel.placeId + "|" + epoch;
+    const hit = weatherCache.get(ck);
+    if (hit && n < hit.snapshot.expiresAt) return Promise.resolve(okSnapshot(reqId, hit.snapshot, true));
+    const fallback = hit ? snapshotOut(hit.snapshot) : null;
+    const boKey = "wx:" + sel.placeId;
+    const bo = backoffCheck(boKey);
+    if (bo) return Promise.resolve(errResult(reqId, "backoff", bo.retryAfterSec, fallback));
+    const taskKey = "wx:" + ck;
+    return runTask(taskKey, function (signal, taskEpoch) {
+      return jsonFetch(pc4WeatherForecastUrl(sel.latitude, sel.longitude), PC4_WEATHER_FORECAST_ROUTE, signal)
+        .then(function (json) {
+          if (epoch !== taskEpoch) throw pc4WeatherFail("cancelled", "stale epoch");
+          const snap = pc4WeatherSnapshotFromForecast(json, sel, taskEpoch, now());
+          if (!snap) throw pc4WeatherFail("unavailable", { detail: "forecast" });
+          cachePut(weatherCache, ck, { snapshot: snap, at: now() }, PC4_WEATHER_WX_CACHE_MAX);
+          backoffClear(boKey);
+          return snap;
+        });
+    }).then(function (snap) {
+      return okSnapshot(reqId, snap, false);
+    }, function (e) {
+      const cls = pc4WeatherClassify(e);
+      const retry = backoffAdvanceOn(cls, boKey);
+      return errResult(reqId, cls.error, retry, fallback);
     });
   }
 
-  function newestWeather() {
-    let best = null;
-    weatherCache.forEach(function (v) { if (!best || v.view.fetchedAt > best.view.fetchedAt) best = v; });
-    if (!best) return null;
-    const stale = now() - best.view.fetchedAt > PET_ENV_WEATHER_TTL_MS;
-    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale, source: best.source === "ip" ? "ip" : "city" };
+  /* ---------- 地名搜索 ---------- */
+
+  function registerCandidates(cands) {
+    for (let i = 0; i < cands.length; i++) registry.set(cands[i].placeId, cands[i]);
+    while (registry.size > PC4_WEATHER_REGISTRY_MAX) {
+      let oldest = null;
+      registry.forEach(function (v, k) { if (!oldest || v.at < oldest.at) oldest = { k: k, at: v.at }; });
+      if (oldest) registry.delete(oldest.k); else break;
+    }
+  }
+
+  function doSearch(reqId, query) {
+    const norm = pc4WeatherNormCity(query);
+    const geoKey = "geo:" + norm;
+    const hit = geoCache.get(norm);
+    if (hit && now() - hit.at <= PC4_WEATHER_GEO_TTL_MS) {
+      registerCandidates(hit.candidates);
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        query: query, candidates: hit.candidates.map(pc4WeatherCandidateView),
+        cached: true, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    const bo = backoffCheck(geoKey);
+    if (bo) return Promise.resolve(errResult(reqId, "backoff", bo.retryAfterSec, null));
+    return runTask(geoKey, function (signal, taskEpoch) {
+      return jsonFetch(pc4WeatherGeoUrl(norm), PC4_WEATHER_GEO_ROUTE, signal)
+        .then(function (json) {
+          if (epoch !== taskEpoch) throw pc4WeatherFail("cancelled", "stale epoch");
+          const cands = pc4WeatherCandidatesFromGeo(json);
+          if (!cands.length) throw pc4WeatherFail("not_found", { detail: "geocode" });
+          const at = now();
+          for (let i = 0; i < cands.length; i++) cands[i].at = at;
+          cachePut(geoCache, norm, { candidates: cands, at: at }, PC4_WEATHER_GEO_CACHE_MAX);
+          registerCandidates(cands);
+          backoffClear(geoKey);
+          return cands;
+        });
+    }).then(function (cands) {
+      return {
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        query: query, candidates: cands.map(pc4WeatherCandidateView),
+        cached: false, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      };
+    }, function (e) {
+      if (e && e.code === "not_found") return errResult(reqId, "not_found", null, null);
+      const cls = pc4WeatherClassify(e);
+      const retry = backoffAdvanceOn(cls, geoKey);
+      return errResult(reqId, cls.error, retry, null);
+    });
+  }
+
+  /* ---------- 地点采用与恢复 ---------- */
+
+  function adoptPlace(c) {
+    selected = {
+      placeId: c.placeId,
+      city: c.name,
+      admin1: c.admin1,
+      country: c.country,
+      countryCode: c.countryCode,
+      label: c.label,
+      latitude: c.latitude,
+      longitude: c.longitude,
+    };
+  }
+
+  /* req.city 是 V2 store rendererView 的 environment.weather.city（坐标已被 pc4SanitizeForRenderer
+   * 剥除）：{placeId, city, admin1, countryCode} | null。形状非法按无城市处理（零网络）。
+   * 注册表命中（本会话搜过且同名）→ 直接恢复；否则返回待认领标记，由调用方重新 search 后按
+   * placeId 精确认领（认领不到即失败，绝不按城市名偷换同名地点）。 */
+  function restoreFromCity(cityObj) {
+    if (!cityObj || typeof cityObj !== "object" || Array.isArray(cityObj)) return null;
+    if (typeof cityObj.placeId !== "string" || !cityObj.placeId) return null;
+    if (typeof cityObj.city !== "string" || !cityObj.city) return null;
+    if (cityObj.admin1 != null && typeof cityObj.admin1 !== "string") return null;
+    if (typeof cityObj.countryCode !== "string" || !/^[A-Z]{2}$/.test(cityObj.countryCode)) return null;
+    const known = registry.get(cityObj.placeId);
+    if (known && pc4WeatherNormCity(known.name) === pc4WeatherNormCity(cityObj.city)) return known;
+    return { pending: cityObj };
+  }
+
+  function claimPending(pending) {
+    const known = registry.get(pending.placeId);
+    if (known && pc4WeatherNormCity(known.name) === pc4WeatherNormCity(pending.city)) return known;
+    return null;
   }
 
   /* ---------- 动作 ---------- */
 
-  function handleEnvGet(req, wc, reply) {
-    syncConsent();
-    const w = weatherCfg();
-    const fresh = newestWeather();
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_ENV_PROTOCOL,
-      view: fresh ? fresh.view : null,
-      fetchedAt: fresh ? fresh.view.fetchedAt : null,
-      stale: fresh ? fresh.stale : false,
-      source: fresh ? fresh.source : null,
-      approximate: fresh ? fresh.source === "ip" : false,
-      consent: { lookup: w.lookupConsent, ip: w.ipConsent, chatContext: w.chatContextConsent },
-    })).catch(function () { });
-  }
-
-  function handleEnvQuery(req, wc, reply) {
-    syncConsent();
-    const w = weatherCfg();
-    if (!w.lookupConsent) return failReply(reply, petEnvFail("consent_required"));
-    const mode = req.mode;
-    if (mode !== "ip" && mode !== "city") return failReply(reply, petEnvFail("invalid"));
-    let city = null, country = null, pick = null;
-    const hasCoords = req.latitude !== undefined || req.longitude !== undefined;
-    if (mode === "city") {
-      if (typeof req.city !== "string") return failReply(reply, petEnvFail("invalid"));
-      city = req.city;
-      const cps = Array.from(city).length;
-      if (cps < 1 || cps > 80) return failReply(reply, petEnvFail("invalid"));
-      if (req.country != null) {
-        if (typeof req.country !== "string" || !/^[A-Za-z]{2}$/.test(req.country)) return failReply(reply, petEnvFail("invalid"));
-        country = req.country.toUpperCase();
-      }
-      /* 点选候选：坐标成对且在范围内才受理；只给一边按非法请求拒绝 */
-      if (hasCoords) {
-        if (!petEnvCoordIn(req.latitude, -90, 90) || !petEnvCoordIn(req.longitude, -180, 180)) return failReply(reply, petEnvFail("invalid"));
-        pick = { latitude: req.latitude, longitude: req.longitude };
-      }
-    } else {
-      if (hasCoords) return failReply(reply, petEnvFail("invalid"));   /* ip 模式不接受坐标：地点只来自出口 IP 粗定位 */
-      if (!w.ipConsent) return failReply(reply, petEnvFail("consent_required"));
-    }
-    const wcId = wcIdOf(wc);
-    let p;
-    p = Promise.resolve().then(function () {
-      return resolvePlace(mode, city, country, wcId, pick).then(function (place) {
-        return fetchWeather(place, mode, wcId);
+  function actionGet(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) {   // R1-1：授权门按当次请求判定（非「曾授权过」）
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        authorized: false, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
-    }).then(function (out) {
-      return Promise.resolve(reply(out)).catch(function () { });
-    }, function (e) {
-      return failReply(reply, e);
-    });
-    return p;
-  }
-
-  function failReply(reply, e) {
-    const code = e && typeof e.code === "string" ? e.code : "";
-    /* 协议级错误码原样透传（busy/invalid/not_found/ambiguous/consent_required/unavailable）；
-     * 传输层错误经 petEnvClassify 归类。 */
-    if (code === "busy" || code === "invalid" || code === "not_found" || code === "ambiguous" ||
-      code === "consent_required" || code === "unavailable" || code === "rate_limited" || code === "cancelled" || code === "timeout") {
-      const err = { ok: false, error: code };
-      if (code === "ambiguous" && Array.isArray(e.candidates)) err.candidates = e.candidates;
-      if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
-      return Promise.resolve(reply(err)).catch(function () { });
     }
-    const cls = petEnvClassify(e);
-    const err = { ok: false, error: cls.error };
-    if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
-    return Promise.resolve(reply(err)).catch(function () { });
+    const cityReq = req.city;
+    /* store 明确回 city:null（用户已清空）：同步作废服务侧选择（bump 代际，渲染端据此丢弃
+     * 旧城市视觉）；破坏性清理（清缓存/候选/定时器）仍只归 weather-select(null)。 */
+    if ("city" in req && cityReq === null && selected) {
+      epoch++;
+      selected = null;
+      abortAll();
+    }
+    const needRestore = !selected || (cityReq && typeof cityReq === "object" && !Array.isArray(cityReq) &&
+      typeof cityReq.placeId === "string" && cityReq.placeId !== selected.placeId);
+    if (needRestore) {
+      const rest = restoreFromCity(cityReq);
+      if (!rest) {
+        return Promise.resolve({
+          ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+          authorized: true, snapshot: null, reason: "no_place",
+          placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+        });
+      }
+      if (rest.pending) {
+        /* 冷恢复 / 身份切换：按 placeId 重新 search 认领（带授权+已选城市的显式读取路径；
+         * 缓存/退避/单飞全程生效）。认领不到 → place_gone，绝不按城市名换地点。 */
+        return doSearch(reqId, rest.pending.city).then(function (res) {
+          if (!res.ok) return res;
+          const picked = claimPending(rest.pending);
+          if (!picked) return errResult(reqId, "place_gone", null, null);
+          if (selected && picked.placeId !== selected.placeId) epoch++;   // 换了地点=新代际
+          adoptPlace(picked);
+          persistCitySafe(pc4WeatherCityDoc());   // 冷恢复认领成功：坐标补落盘（迁移/首建后首次）
+          return serveOrFetch(reqId);
+        });
+      }
+      if (selected && rest.placeId !== selected.placeId) epoch++;
+      adoptPlace(rest);
+    }
+    return serveOrFetch(reqId);
   }
 
-  function handleEnvCancel(req, wc, reply) {
-    const wcId = wcIdOf(wc);
-    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
-    if (wcId === null || wcId === "") return failReply(reply, petEnvFail("invalid"));
-    let cancelled = false;
-    tasks.forEach(function (t) {
-      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+  function actionSearch(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (typeof req.query !== "string") return Promise.resolve(errResult(reqId, "invalid", null, null));
+    const q = req.query.trim();
+    if (!q || Array.from(q).length > PC4_WEATHER_QUERY_MAX_CP) return Promise.resolve(errResult(reqId, "invalid", null, null));
+    return doSearch(reqId, q);
+  }
+
+  function actionSelect(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.placeId === null) {
+      clearCity();
+      persistCitySafe(null);   // 清空城市真实写 null（V2 doc 同步）
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        cleared: true, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    if (typeof req.placeId !== "string" || !registry.has(req.placeId)) {
+      return Promise.resolve(errResult(reqId, "unknown_place", null, null));
+    }
+    const c = registry.get(req.placeId);
+    epoch++;                       // 选择变更：先 bump 代际，旧在途/旧快照全部作废
+    stopTimer();
+    armed = false;
+    dueAt = null;
+    selected = null;
+    abortAll();
+    backoffClear("wx:" + c.placeId);   // 显式用户选择覆盖既有退避（下次失败从 60s 重新晋级）
+    adoptPlace(c);
+    persistCitySafe(pc4WeatherCityDoc());   // 选择落盘（含坐标，主进程私有）
+    log("pc4 weather: selected", c.placeId, "epoch", epoch);
+    return serveOrFetch(reqId).then(function (res) {
+      rearm();                     // 若此前 auto+visible 仍成立，按新城市重排下次刷新
+      return res;
+    }, function (e) {
+      rearm();
+      throw e;
     });
-    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
   }
 
-  function handle(action, req, wc, reply) {
-    syncConsent();
-    if (action === "pet-lib-env-get") return handleEnvGet(req, wc, reply);
-    if (action === "pet-lib-env-query") return handleEnvQuery(req, wc, reply);
-    if (action === "pet-lib-env-cancel") return handleEnvCancel(req, wc, reply);
-    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  function actionRefresh(reqId, req) {
+    syncAuth(req);
+    if (req.mode === "auto") {
+      autoOn = req.auto === true;
+      autoVisible = req.visible === true;
+      rearm();
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        armed: armed, nextRefreshAt: armed ? dueAt : null,
+        placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (!selected) return Promise.resolve(errResult(reqId, "no_place", null, null));
+    return serveOrFetch(reqId);
+  }
+
+  function actionCancel(reqId, req) {
+    /* R2-04：weather-cancel 同接撤权链——req.consent 显式 false 与四读动作一样走 syncAuth
+     * （revoke 清数据并复位授权位），不只在途中止；consent 缺席/true 不动授权态。 */
+    syncAuth(req);
+    let n = 0;
+    inflight.forEach(function () { n++; });
+    abortAll();
+    return Promise.resolve({
+      ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+      cancelled: n > 0, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+    });
+  }
+
+  function handle(action, req, wc) {
+    const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const reqId = typeof r.requestId === "string" ? r.requestId : null;
+    const allowed = PC4_WEATHER_REQ_KEYS[action];
+    return Promise.resolve().then(function () {
+      if (!allowed) {
+        return { ok: false, error: "unsupported", requestId: reqId || null, attribution: PC4_WEATHER_ATTRIBUTION };
+      }
+      const keys = Object.keys(r);
+      for (let i = 0; i < keys.length; i++) {
+        if (allowed.indexOf(keys[i]) < 0) return errResult(reqId, "invalid", null, null);
+      }
+      if (action === "weather-get") return actionGet(reqId, r);
+      if (action === "weather-search") return actionSearch(reqId, r);
+      if (action === "weather-select") return actionSelect(reqId, r);
+      if (action === "weather-refresh") return actionRefresh(reqId, r);
+      return actionCancel(reqId, r);
+    }).catch(function (e) {
+      /* 兜底：同步抛出的 petErr（如全局任务上限 busy）按归类落码，不让异常冒泡成 unhandled。 */
+      const cls = pc4WeatherClassify(e);
+      return errResult(reqId, cls.error, null, null);
+    });
   }
 
   function dispose() {
+    stopAuto();
+    authorized = false;
+    selected = null;
+    epoch = 0;
     abortAll();
     geoCache.clear();
-    candCache.clear();
     weatherCache.clear();
-    ipCity = null;
-    lastFetchAt.clear();
-    consentSig = null;
-  }
-
-  /* 聊天上下文快照：仅在 chatContextConsent 且快照新鲜（≤1h、非 stale）时给出。 */
-  function chatContextSnapshot() {
-    syncConsent();
-    const w = weatherCfg();
-    if (!w.chatContextConsent) return null;
-    const fresh = newestWeather();
-    if (!fresh || fresh.stale) return null;
-    const v = fresh.view;
-    return {
-      approxCity: v.city || null,
-      temperatureC: v.temperatureC,
-      apparentC: v.apparentC,
-      humidityPercent: v.humidityPercent,
-      windKph: v.windKph,
-      weatherCode: v.weatherCode,
-      observedAt: v.observedAt,
-      approximate: true,
-    };
+    registry.clear();
+    backoff.clear();
   }
 
   return {
     handle: handle,
     dispose: dispose,
-    caps: function () { return { supported: true }; },
-    sync: syncConsent,
-    chatContextSnapshot: chatContextSnapshot,
+    caps: function () { return { supported: true, protocol: PC4_WEATHER_PROTOCOL }; },
+    /* 城市落盘钩子注入（06 接线：store.setWeatherCity 特权写；传 null/非函数即摘除）。 */
+    setPersistCity: function (fn) { persistCityFn = typeof fn === "function" ? fn : null; },
+    attribution: PC4_WEATHER_ATTRIBUTION,
+    fxCategory: pc4WeatherFxCategory,
+    epoch: function () { return epoch; },
+    /* 诊断视图：坐标永不出服务。 */
+    selected: function () {
+      return selected
+        ? { placeId: selected.placeId, city: selected.city, admin1: selected.admin1, countryCode: selected.countryCode, label: selected.label }
+        : null;
+    },
   };
 }
 
-const PET_ENV_INTERNALS = {
-  REQ_KEYS: PET_ENV_REQ_KEYS,
-  ACTIONS: PET_ENV_ACTIONS,
-  GEO_ROUTE: PET_ENV_GEO_ROUTE,
-  FORECAST_ROUTE: PET_ENV_FORECAST_ROUTE,
-  IP_ROUTE: PET_ENV_IP_ROUTE,
-  GEO_URL: PET_ENV_GEO_URL,
-  FORECAST_URL: PET_ENV_FORECAST_URL,
-  IP_URL: PET_ENV_IP_URL,
-  LIMIT_BYTES: PET_ENV_LIMIT_BYTES,
-  TOTAL_MS: PET_ENV_TOTAL_MS,
-  normCity: petEnvNormCity,
-  candidates: petEnvCandidates,
-  pickCandidate: petEnvPickCandidate,
-  pickByCoords: petEnvPickByCoords,
-  coordIn: petEnvCoordIn,
-  viewFromForecast: petEnvViewFromForecast,
-  ipCityFrom: petEnvIpCityFrom,
-  classify: petEnvClassify,
+/* ---------- 测试/诊断内部件导出 ---------- */
+
+const PC4_WEATHER_INTERNALS = {
+  PROTOCOL: PC4_WEATHER_PROTOCOL,
+  REQ_KEYS: PC4_WEATHER_REQ_KEYS,
+  ACTIONS: PC4_WEATHER_ACTIONS,
+  GEO_ROUTE: PC4_WEATHER_GEO_ROUTE,
+  FORECAST_ROUTE: PC4_WEATHER_FORECAST_ROUTE,
+  GEO_URL: PC4_WEATHER_GEO_URL,
+  FORECAST_URL: PC4_WEATHER_FORECAST_URL,
+  FORECAST_QUERY: PC4_WEATHER_FORECAST_QUERY,
+  LIMIT_BYTES: PC4_WEATHER_LIMIT_BYTES,
+  TOTAL_MS: PC4_WEATHER_TOTAL_MS,
+  SNAP_TTL_MS: PC4_WEATHER_SNAP_TTL_MS,
+  GEO_TTL_MS: PC4_WEATHER_GEO_TTL_MS,
+  BACKOFF_STEPS_MS: PC4_WEATHER_BACKOFF_STEPS_MS,
+  BACKOFF_CAP_MS: PC4_WEATHER_BACKOFF_CAP_MS,
+  CANDIDATES_MAX: PC4_WEATHER_CANDIDATES_MAX,
+  FX_CLASSES: PC4_WEATHER_FX_CLASSES,
+  normCity: pc4WeatherNormCity,
+  placeLabel: pc4WeatherPlaceLabel,
+  candidatesFromGeo: pc4WeatherCandidatesFromGeo,
+  candidateView: pc4WeatherCandidateView,
+  snapshotFromForecast: pc4WeatherSnapshotFromForecast,
+  classify: pc4WeatherClassify,
+  fxCategory: pc4WeatherFxCategory,
+  geoUrl: pc4WeatherGeoUrl,
+  forecastUrl: pc4WeatherForecastUrl,
+  defaultHttps: pc4WeatherDefaultHttps,
 };
+
+/* 应用级单例：创建期零副作用（无定时器/无网络/无文件 I/O）；coordinator 以 typeof 探测后
+ * 按 action 委托（P1 冻结接缝）。 */
+var pc4WeatherService = pc4CreateWeatherService({});
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天服务（specs/smart-pet-env-chat.md §3，F）
+ * PC4 Beta · 聊天服务（03-dialogue-topic-meme（PC4 Beta 工作包文档，未入库） §5，CONTRACT_LOCK §5，X01/X07 重写）
  *
- * 主进程受限服务：独立历史（<root>/chat/<safePetKey>.json，原子写 0600，每宠 ≤200 轮/2MiB、
- * 全局 ≤20MiB）、每日 AI 预算（<root>/chat-budget.json，当地日期原子预留、发起即计入含
- * 超时/取消）、模型请求经 ctx.deps.chatComplete（src/puller/03 新增；缺 → caps
- * supported:false + reason:"restart-required"）、超时 60s、并发全局 ≤2、每 pet/窗 1、
- * 失败不自动重试、无隐式 fallback（模型不可用明确报 model_unavailable）、回复净化为纯文本
- * （硬危险形态 unsafe_reply 拒绝）、迟到回执不落历史不回执。本地台词为独立来源（原创
- * zh/en，source:"local"），只在用户显式选「本地」（哨兵 providerId:"local"）或 AI 不可用时
- * 使用。统计隔离：直连 HTTPS，不经宿主 agent，不写宿主库。锁/原子替换复用 05-config 的
- * petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。顶层只声明，零副作用。
- * 参考移植：dsh-pet chat.ts 的历史打点/动作剥离思路（MIT, Copyright (c) 2026 PC2005-cloud,
- * pin bea9f734），实现为独立编写代码；其非原子写盘、无预算/并发上限/净化边界等未移植。
+ * 只有显式用户发送才进本服务；任何自动行为（行为核心 / 梦话 / 碎碎念）都没有 chatComplete
+ * 可达路径——V1 的 reserveAuto() 与 whisper.autoAI 配置读取已整体删除，本文件不再提供任何
+ * 自动预留口。两条路径：
+ *   本地聊天（mode==="local" 或 model.providerId==="local" 哨兵）：零模型调用、零预算、
+ *     零写盘——从唯一语料 PC4_CORPUS_DATA（16-corpus-data.cjs 生成，禁止第二份词库）取
+ *     category==="chat" 条目，按意图子型（轻量关键词表 → greeting/question/cheer/night，
+ *     由 subtype 承载）+ req.lang + persona 过滤、避开本轮已展示（内存环，池尽重开）、
+ *     固定种子加权抽 1 条；回复 {ok, kind:"local", line:{id,text,lang,subtype}}。
+ *   AI 聊天：仅 req 显式 mode!=="local" 且 providerId/modelId 过白名单
+ *     （deps.puller.chatModelCandidates，即 chatModelCandidates 名单）才发起；先解析模型
+ *     （失败不烧预算），再原子预留每日预算（0–500，默认 20；发起请求即计一次，取消/失败
+ *     不退回，记账如实返回 {budget:{used,limit}}），再经 deps.puller.chatComplete 发请求；
+ *     输出限长 req.outputLimit（64–1024）；回复净化为纯文本（硬危险形态 unsafe_reply 拒绝）；
+ *     模型不可用显示真实原因（model_unavailable / unavailable），绝不隐式换模型或隐式
+ *     fallback 到本地——用户可手动切本地。
+ * 历史：按 petKey 隔离、只存 {role,text}（无时间/来源/usage 元数据）、内存上限 20 轮、
+ *   显式 delete。用户文本只在本服务内存中存在，不落日志、不进诊断、不写盘；V1 历史文件
+ *   （<root>/chat/<safePetKey>.json）若已有，只读播种一次、保持既有 0600 与路径、绝不扩大，
+ *   显式 delete 时按同一路径移除。预算文件（chat-budget.json）不含用户文本，原子预留复用
+ *   05-config 的 petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。
+ * 取消/迟到回包：AbortController + 代际（sends 表移除即失效）；chat-cancel / cancelByWc /
+ *   sync / dispose 一律移除在途任务并 abort，迟到的 chatComplete 回包只按 cancelled 结束，
+ *   不落历史、不改预算。零定时器（超时由 puller chatComplete 的逐腿超时兜底）；顶层只声明，
+ *   零副作用；加载期零 I/O。
+ * 接口：pc4CreateChatService(deps) 工厂，deps 注入 {now, log, puller, root, fs, corpus}；
+ *   实例 pc4ChatService.handle(action, req, wc) → Promise<result>，action ∈
+ *   "chat-history"|"chat-send"|"chat-cancel"|"chat-delete"|"chat-models"（不带 pc4- 前缀，
+ *   10-companion-coordinator 以 typeof 探测本分片后委托）。测试可经 deps.corpus 注入语料桩，
+ *   缺省回共享作用域 PC4_CORPUS_DATA。
  * ------------------------------------------------------------------------- */
 
 const petChatFs = require("fs");
 const petChatPath = require("path");
 
-const PET_CHAT_PROTOCOL = 1;
-const PET_CHAT_TEXT_MAX = 4000;
-const PET_CHAT_PERSONA_MAX = 2000;
-const PET_CHAT_CONTEXT_MAX_CHARS = 24000;
-const PET_CHAT_ROUNDS_STORE_MAX = 200;
-const PET_CHAT_FILE_MAX_BYTES = 2 * 1024 * 1024;
-const PET_CHAT_GLOBAL_MAX_BYTES = 20 * 1024 * 1024;
-const PET_CHAT_ROUNDS_DEFAULT = 6;
-const PET_CHAT_OUTPUT_MIN = 64;
-const PET_CHAT_OUTPUT_MAX = 1024;
-const PET_CHAT_OUTPUT_DEFAULT = 512;
-const PET_CHAT_TIMEOUT_MS = 60000;
-const PET_CHAT_TASKS_MAX = 2;
-const PET_CHAT_HISTORY_MSG_MAX = 400;   // 200 轮 × 2
-const PET_CHAT_LOCAL_LINES = [
-  { zh: "我一直在这儿，有什么想聊的吗？", en: "I'm right here — anything you'd like to chat about?" },
-  { zh: "今天也要慢慢来，不着急。", en: "Take it slow today, no rush." },
-  { zh: "累了就歇一会儿，我陪着你。", en: "Rest a bit if you're tired; I'll keep you company." },
-  { zh: "嗯嗯，我在听，继续说吧。", en: "Mm-hm, I'm listening, go on." },
-  { zh: "喝水了吗？记得照顾好自己。", en: "Had some water? Remember to take care of yourself." },
-  { zh: "小事别憋着，说出来会轻松一点。", en: "Don't bottle up small things; saying them helps." },
-  { zh: "深呼吸一下，我们一起再看看。", en: "Take a deep breath, let's look again together." },
-  { zh: "陪你盯屏幕是我的本职工作。", en: "Watching the screen with you is my job." },
-];
+const PC4_CHAT_PROTOCOL = 2;
+const PC4_CHAT_TEXT_MAX = 4000;
+const PC4_CHAT_PERSONA_MAX = 2000;
+const PC4_CHAT_CONTEXT_MAX_CHARS = 24000;
+const PC4_CHAT_ROUNDS_STORE_MAX = 20;      // 内存历史上限（轮）；historyRounds 设置同为 0–20
+const PC4_CHAT_ROUNDS_DEFAULT = 6;
+const PC4_CHAT_OUTPUT_MIN = 64;
+const PC4_CHAT_OUTPUT_MAX = 1024;
+const PC4_CHAT_OUTPUT_DEFAULT = 512;
+const PC4_CHAT_DAILY_MAX = 500;
+const PC4_CHAT_DAILY_DEFAULT = 20;
+const PC4_CHAT_LEGACY_FILE_MAX_BYTES = 2 * 1024 * 1024;   // V1 历史文件只读播种的尺寸上限
+const PC4_CHAT_TASKS_MAX = 2;              // 全局在途 ≤2；每 pet/窗 ≤1
 
-const PET_CHAT_REQ_KEYS = {
-  "pet-lib-chat-history": ["action", "requestId", "petKey"],
-  "pet-lib-chat-send": ["action", "requestId", "petKey", "text", "model"],
-  "pet-lib-chat-cancel": ["action", "requestId"],
-  "pet-lib-chat-delete": ["action", "requestId", "petKey", "mode"],
-  "pet-lib-chat-models": ["action", "requestId"],   // v593：只读，可用模型白名单透出（设置页「聊天模型」下拉）
-};
-const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete", "pet-lib-chat-models"];
+const PC4_CHAT_ACTIONS = ["chat-history", "chat-send", "chat-cancel", "chat-delete", "chat-models"];
 
-/* interfaces.md §1 冻结键正则（含 native: 原生键；00-parse 的 isPetKey 只认库包键，是另一套） */
-const PET_CHAT_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+/* V2 冻结宠物身份键（08-companion-config 的 pc4PetKeyValid 同款；拼接缺 08 分片时用本地同款正则） */
+const PC4_CHAT_KEY_RE = /^(native:(g|c|k|d|w|m[012]?)|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
 
-function petChatValidKey(s) { return typeof s === "string" && PET_CHAT_KEY_RE.test(s); }
+function pc4ChatKeyValid(s) {
+  if (typeof s !== "string") return false;
+  if (typeof pc4PetKeyValid === "function") { try { return pc4PetKeyValid(s) === true; } catch (e) { } }
+  return PC4_CHAT_KEY_RE.test(s);
+}
 
-function petChatSafeKey(petKey) {
+function pc4ChatSafeKey(petKey) {
   const safe = String(petKey).replace(/[^a-z0-9._-]/g, "_");
-  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw petErr("invalid", "petKey");
+  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw pc4ChatFail("invalid", "petKey");
   return safe;
 }
 
-function petChatCodePoints(s) { return Array.from(s).length; }
+function pc4ChatCodePoints(s) { return Array.from(s).length; }
 
-const PET_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const PC4_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
-/* 回复净化：剔除 Markdown 围栏/链接/图片/HTML 标签/动作图标记/裸 URL/强调标记后按纯文本保存。
- * 与渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则（文档为单一规则源，两侧各自
- * 实现并各自测试）。硬危险形态（<script / javascript: / 控制字符）由 petChatReplyDanger 判定。 */
-function petChatSanitizeReply(text) {
+function pc4ChatFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+function pc4ChatClampInt(v, lo, hi, dflt) {
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.floor(v) !== v) return dflt;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function pc4ChatLocalDate(ms) {
+  const d = new Date(ms);
+  const p = function (n) { return n < 10 ? "0" + n : String(n); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/* ---------- 回复净化（渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则：
+ * 文档为单一规则源，两侧各自实现并各自测试输出一致）---------- */
+
+function pc4ChatSanitizeReply(text) {
   let t = String(text || "");
   t = t.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
   t = t.replace(/```[^\n]*\n?/g, "");
@@ -5293,39 +6460,116 @@ function petChatSanitizeReply(text) {
   return t;
 }
 
-function petChatReplyDanger(text) {
+function pc4ChatReplyDanger(text) {
   const t = String(text || "");
   if (/<script/i.test(t) || /javascript:/i.test(t)) return true;
-  if (PET_CHAT_CONTROL_RE.test(t)) return true;
+  if (PC4_CHAT_CONTROL_RE.test(t)) return true;
   return false;
 }
 
-/* 本地台词：确定性挑选（文本哈希），按用户文本是否含 CJK 选 zh/en。原创文案。 */
-function petChatLocalLine(text) {
+/* ---------- 本地选句（唯一语料 PC4_CORPUS_DATA；选择逻辑为轻量自实现——渲染端
+ * 05-pet-chat-core.js 对 ZU_PC4_CORPUS 另有同源轻实现，两端数据同源）---------- */
+
+/* 意图关键词表（轻量启发，顺序即优先级）：night / greeting / cheer 命中显式意图词，
+ * question 兜底问句形态，都未命中回 ""（不过滤子型，全 chat 池选）。 */
+const PC4_CHAT_INTENT_RE = [
+  ["night", /晚安|该睡了|去睡了|睡觉了|困了|好困|打瞌睡|夜深了|深夜|good ?night|bedtime|go to bed|sleepy/i],
+  ["greeting", /你好|您好|哈喽|哈罗|嗨[呀啊，,。！!]|在吗|在么|早上好|中午好|下午好|晚上好|(^|[^\w])(hi|hello|hey|yo|good ?(morning|afternoon|evening))([^\w]|$)/i],
+  ["cheer", /加油|辛苦了|干得好|做得好|真棒|好厉害|坚持住|别灰心|好样的|你可以的|重新来过|good ?job|well done|keep going|hang in there|you got this|cheer up/i],
+  ["question", /[?？]|是什么|为什么|怎么办|怎么样|怎么看|怎么办呀|能不能|会不会|是不是|^(what|how|why|when|where|who|which|can|could|do|does|did|is|are|should)\b/i],
+];
+
+function pc4ChatIntentOf(text) {
   const s = String(text || "");
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  const line = PET_CHAT_LOCAL_LINES[h % PET_CHAT_LOCAL_LINES.length];
-  return /[\u4e00-\u9fff]/.test(s) ? line.zh : line.en;
-}
-
-function petChatLocalDate(ms) {
-  const d = new Date(ms);
-  const p = function (n) { return n < 10 ? "0" + n : String(n); };
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
-}
-
-function petChatFail(code, extra) {
-  const e = petErr(code, code);
-  if (extra && typeof extra === "object") {
-    const ks = Object.keys(extra);
-    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  for (let i = 0; i < PC4_CHAT_INTENT_RE.length; i++) {
+    if (PC4_CHAT_INTENT_RE[i][1].test(s)) return PC4_CHAT_INTENT_RE[i][0];
   }
-  return e;
+  return "";
 }
 
-/* chatComplete 结果 kind → 协议 error 枚举（specs §3.2）。 */
-function petChatErrorFromKind(kind) {
+/* FNV-1a 32 位字符串种子 + mulberry32（与渲染端 ZU_PC4_CORE 的 hashSeed/mulberry32 同款算法，
+ * 本地轻实现以避免对后置分片的加载期依赖；只用于固定种子抽样，无 Math.random）。 */
+function pc4ChatHash32(str) {
+  let h = 0x811c9dc5;
+  const s = String(str == null ? "" : str);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function pc4ChatMulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pc4ChatClampWeight(w) {
+  if (typeof w === "number" && Number.isFinite(w)) {
+    w = Math.floor(w);
+    if (w >= 1 && w <= 5) return w;
+  }
+  return 1;
+}
+
+function pc4ChatWeightedPick(pool, rng) {
+  const ws = [];
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) { ws.push(pc4ChatClampWeight(pool[i].weight)); total += ws[i]; }
+  let r = rng();
+  if (typeof r !== "number" || !Number.isFinite(r) || r < 0) r = 0;
+  if (r > 1) r = 1;
+  let acc = 0;
+  for (let i = 0; i < pool.length; i++) {
+    acc += ws[i];
+    if (r * total < acc) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
+
+/* 从 chat 条目池选 1 条（q = {lang, persona, subtype, excludeIds}）。放宽链（场景不放，逐级放宽
+ * 人格 / 子型）：subtype+persona → 仅 subtype → 仅 persona → 仅语言；每级先避开 excludeIds，
+ * 全部为空回 null（调用方决定是否重开展示环）。纯函数，无副作用。 */
+function pc4ChatPickFrom(entries, q) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const lang = q.lang === "en" ? "en" : "zh";
+  const subtype = typeof q.subtype === "string" && q.subtype ? q.subtype : "";
+  const persona = typeof q.persona === "string" && q.persona ? q.persona : "";
+  const exclude = {};
+  if (q.excludeIds) {
+    const list = q.excludeIds;
+    for (let i = 0; i < list.length; i++) if (typeof list[i] === "string" && list[i]) exclude[list[i]] = 1;
+  }
+  const tiers = [
+    function (e) { return (!subtype || e.subtype === subtype) && (!persona || e.personas.indexOf(persona) >= 0); },
+    function (e) { return !subtype || e.subtype === subtype; },
+    function (e) { return !persona || e.personas.indexOf(persona) >= 0; },
+    function () { return true; },
+  ];
+  for (let t = 0; t < tiers.length; t++) {
+    const fresh = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || e.category !== "chat" || typeof e[lang] !== "string" || !e[lang] || !Array.isArray(e.personas)) continue;
+      if (!tiers[t](e) || exclude[e.id]) continue;
+      fresh.push(e);
+    }
+    if (fresh.length) {
+      const rng = pc4ChatMulberry32(pc4ChatHash32("pc4-chat-local\u241f" + (q.seedText || "") + "\u241f" + t));
+      return pc4ChatWeightedPick(fresh, rng);
+    }
+  }
+  return null;
+}
+
+/* ---------- chatComplete 结果 kind → 协议 error 枚举 ---------- */
+
+function pc4ChatErrorFromKind(kind) {
   if (kind === "timeout") return "timeout";
   if (kind === "cancelled") return "cancelled";
   if (kind === "network") return "network";
@@ -5335,274 +6579,133 @@ function petChatErrorFromKind(kind) {
 
 /* ---------- 服务实例 ---------- */
 
-function petChatCreate(ctx) {
-  const c = ctx || {};
-  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
-  const root = c.root ? petChatPath.resolve(c.root) : null;
-  const now = typeof c.now === "function" ? c.now : Date.now;
-  const log = c.log || function () { };
-  const deps = c.deps && typeof c.deps === "object" ? c.deps : {};
-  const chatCompleteFn = typeof deps.chatComplete === "function" ? deps.chatComplete : null;
-  const chatModelsFn = typeof deps.chatModels === "function" ? deps.chatModels : null;
-  const envSnapshotFn = typeof c.envSnapshot === "function" ? c.envSnapshot : null;
-  let seq = 0;
+function pc4CreateChatService(deps) {
+  const d = deps && typeof deps === "object" ? deps : {};
+  const now = typeof d.now === "function" ? d.now : Date.now;
+  const log = typeof d.log === "function" ? d.log : function () { };
+  const fsMod = typeof d.fs === "object" && d.fs !== null ? d.fs : petChatFs;
+  const root = d.root ? petChatPath.resolve(d.root) : null;
+  const puller = d.puller && typeof d.puller === "object" ? d.puller : null;
+  /* puller 通道按调用期解析（model-puller 热换 / 测试替换 puller 对象成员后立即生效）。 */
+  function chatCompleteFn() {
+    return puller && typeof puller.chatComplete === "function" ? puller.chatComplete : null;
+  }
+  function chatModelsList() {
+    if (!puller) return undefined;
+    /* 白名单函数名：model-puller 模块导出为 chatModelCandidates（V1 ctx 适配器名 chatModels 兼容）。 */
+    const fn = typeof puller.chatModelCandidates === "function" ? puller.chatModelCandidates
+      : typeof puller.chatModels === "function" ? puller.chatModels : null;
+    if (!fn) return undefined;
+    try { const list = fn(); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+  }
+  /* 唯一语料：deps.corpus 桩优先（测试），缺省用共享作用域 PC4_CORPUS_DATA（16 分片，加载在后，
+   * 调用时已就绪）；两者都缺席 → 空池（本地路径 fail-closed 报 unavailable，宁可不说）。 */
+  const corpusData = d.corpus && Array.isArray(d.corpus.entries) ? d.corpus
+    : (typeof PC4_CORPUS_DATA !== "undefined" && PC4_CORPUS_DATA && Array.isArray(PC4_CORPUS_DATA.entries) ? PC4_CORPUS_DATA : { entries: [] });
 
-  const sends = new Map();   // id → { requestId, wcId, petKey, controller, timer }
+  let seq = 0;
+  const sends = new Map();        // id → { wcId, petKey, controller }
+  const hists = new Map();        // petKey → [{role,text}]（内存历史，只存 role/text，≤20 轮）
+  const histSeeded = new Set();   // 已做过 V1 历史文件只读播种的 petKey
+  const shownLocal = new Map();   // petKey → Set(已展示本地台词 id，本轮去重；池尽重开)
 
   function chatDir() {
     const r = root || petCfgDefaultRoot(process.env);
     return petChatPath.join(r, "chat");
   }
 
-  function chatCfg() {
-    const d = cfgOf();
-    const ch = d && typeof d === "object" && d.chat && typeof d.chat === "object" && !Array.isArray(d.chat) ? d.chat : {};
-    const wh = d && typeof d === "object" && d.whisper && typeof d.whisper === "object" && !Array.isArray(d.whisper) ? d.whisper : {};
-    const pets = d && typeof d === "object" && d.pets && typeof d.pets === "object" && !Array.isArray(d.pets) ? d.pets : {};
-    return {
-      mode: ch.mode === "fixed" ? "fixed" : "follow",
-      providerId: typeof ch.providerId === "string" && ch.providerId ? ch.providerId : null,
-      modelId: typeof ch.modelId === "string" && ch.modelId ? ch.modelId : null,
-      historyRounds: typeof ch.historyRounds === "number" && Number.isInteger(ch.historyRounds) && ch.historyRounds >= 0 && ch.historyRounds <= 20 ? ch.historyRounds : PET_CHAT_ROUNDS_DEFAULT,
-      outputLimit: typeof ch.outputLimit === "number" && Number.isInteger(ch.outputLimit) && ch.outputLimit >= PET_CHAT_OUTPUT_MIN && ch.outputLimit <= PET_CHAT_OUTPUT_MAX ? ch.outputLimit : PET_CHAT_OUTPUT_DEFAULT,
-      autoAI: wh.autoAI === true,
-      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 500 ? wh.dailyMax : 20,
-      pets: pets,
-    };
+  /* ---------- 内存历史（V1 文件只读播种；此后绝不写盘） ---------- */
+
+  function legacyHistFile(petKey) {
+    return petChatPath.join(chatDir(), pc4ChatSafeKey(petKey) + ".json");
   }
 
-  function personaOf(cfgC, petKey) {
-    let persona = null;
-    try {
-      const p = cfgC.pets ? cfgC.pets[petKey] : null;
-      if (p && typeof p === "object" && typeof p.persona === "string" && p.persona) persona = p.persona;
-    } catch (e) { persona = null; }
-    if (!persona) return "";
-    const noCtrl = persona.replace(PET_CHAT_CONTROL_RE, "");
-    const cps = Array.from(noCtrl);
-    return cps.length > PET_CHAT_PERSONA_MAX ? cps.slice(0, PET_CHAT_PERSONA_MAX).join("") : noCtrl;
-  }
-
-  /* ---------- 存储 ---------- */
-
-  function histFile(petKey) {
-    return petChatPath.join(chatDir(), petChatSafeKey(petKey) + ".json");
-  }
-
-  function readHistDoc(file) {
-    /* 读前限界：写侧恒按 PET_CHAT_FILE_MAX_BYTES 截断，磁盘上更大的文件只可能是异常遗留——
-     * 不整读进内存，按损坏处理（备份留证、从空开始） */
-    let st;
-    try { st = petChatFs.statSync(file); } catch (e0) {
-      if (e0 && e0.code === "ENOENT") return null;
-      throw petChatFail("io_error", "chat read");
-    }
-    if (!st.isFile()) throw petChatFail("io_error", "chat read");
-    if (st.size > PET_CHAT_FILE_MAX_BYTES) {
-      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e1) { }
-      log("pet chat history oversized; backed up, starting fresh");
-      return null;
-    }
-    let text;
-    try { text = petChatFs.readFileSync(file, "utf8"); } catch (e) {
-      if (e && e.code === "ENOENT") return null;
-      throw petChatFail("io_error", "chat read");
-    }
+  /* V1 历史文件只读播种：同路径、不改字节、不建目录；损坏 / 超限 / 非法形状一律按空处理。 */
+  function seedFromLegacy(petKey) {
+    histSeeded.add(petKey);
+    const file = legacyHistFile(petKey);
+    let st = null;
+    try { st = fsMod.statSync(file); } catch (e) { return; }
+    if (!st || !st.isFile() || st.size > PC4_CHAT_LEGACY_FILE_MAX_BYTES) return;
+    let text = "";
+    try { text = fsMod.readFileSync(file, "utf8"); } catch (e) { return; }
     let doc = null;
-    try { doc = JSON.parse(text); } catch (e) { doc = null; }
-    const okShape = doc && typeof doc === "object" && !Array.isArray(doc) && doc.schemaVersion === 1 && Array.isArray(doc.messages);
-    if (!okShape) {
-      /* 损坏：安全备份留证，从空开始（不静默覆盖原字节；specs §3.1） */
-      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e2) { }
-      log("pet chat history corrupt; backed up, starting fresh");
-      return null;
-    }
+    try { doc = JSON.parse(text); } catch (e2) { return; }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc) || !Array.isArray(doc.messages)) return;
     const msgs = [];
-    for (let i = 0; i < doc.messages.length && msgs.length < PET_CHAT_HISTORY_MSG_MAX; i++) {
+    for (let i = 0; i < doc.messages.length; i++) {
       const m = doc.messages[i];
       if (!m || typeof m !== "object" || Array.isArray(m)) continue;
       if ((m.role !== "user" && m.role !== "assistant") || typeof m.text !== "string" || !m.text) continue;
-      msgs.push({ role: m.role, text: m.text, at: typeof m.at === "number" ? m.at : 0, source: m.source === "local" ? "local" : m.source === "model" ? "model" : undefined, usage: validUsage(m.usage), model: typeof m.model === "string" ? m.model : undefined });
+      msgs.push({ role: m.role, text: m.text });
     }
-    return { schemaVersion: 1, petKey: typeof doc.petKey === "string" ? doc.petKey : "", messages: msgs, rounds: countRounds(msgs), updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : 0 };
+    /* 只取最近 20 轮（40 条），从最旧整轮丢弃。 */
+    while (msgs.length > PC4_CHAT_ROUNDS_STORE_MAX * 2) msgs.shift();
+    if (msgs.length) hists.set(petKey, msgs);
   }
 
-  function validUsage(u) {
-    if (!u || typeof u !== "object" || Array.isArray(u)) return undefined;
-    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
-    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return undefined;
-    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  function histOf(petKey) {
+    if (!histSeeded.has(petKey)) seedFromLegacy(petKey);
+    let msgs = hists.get(petKey);
+    if (!msgs) { msgs = []; hists.set(petKey, msgs); }
+    return msgs;
   }
 
-  function countRounds(msgs) {
-    let r = 0;
-    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") r++;
-    return r;
+  function appendPair(petKey, userText, assistantText) {
+    const msgs = histOf(petKey);
+    msgs.push({ role: "user", text: userText });
+    msgs.push({ role: "assistant", text: assistantText });
+    while (msgs.length > PC4_CHAT_ROUNDS_STORE_MAX * 2) msgs.splice(0, 2);
   }
 
-  function writeHistDoc(dir, file, doc) {
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = file + ".tmp." + process.pid + "." + now();
-    petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(petChatFs, tmp, file);
-    try {
-      const st = petChatFs.statSync(file);
-      if (process.platform !== "win32" && (st.mode & 0o777) !== 0o600) petChatFs.chmodSync(file, 0o600);
-    } catch (e) { }
-  }
-
-  /* 写盘前截轮：轮数 ≤200、字节 ≤2MiB（从最旧整轮丢弃）。 */
-  function trimDoc(doc) {
-    const msgs = doc.messages.slice();
-    while (countRounds(msgs) > PET_CHAT_ROUNDS_STORE_MAX) {
-      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
-      if (idx < 0) break;
-      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
-    }
-    while (Buffer.byteLength(JSON.stringify(Object.assign({}, doc, { messages: msgs })), "utf8") > PET_CHAT_FILE_MAX_BYTES) {
-      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
-      if (idx < 0) break;
-      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
-    }
-    doc.messages = msgs;
-    doc.rounds = countRounds(msgs);
-    return doc;
-  }
-
-  /* 全局 ≤20MiB：写完当前文件后，从最旧的非当前文件开始成对裁轮直至放下（容量淘汰，
-   * specs §3.1 写明；绝不触碰当前文件与其余更新文件）。 */
-  function enforceGlobalCap(dir, currentFile) {
-    let names;
-    try { names = petChatFs.readdirSync(dir); } catch (e) { return; }
-    const files = [];
-    let total = 0;
-    for (let i = 0; i < names.length; i++) {
-      const n = names[i];
-      if (!/^[a-z0-9._][a-z0-9._-]{0,119}\.json$/.test(n) || n === "chat-budget.json" || n.indexOf(".corrupt-") >= 0) continue;
-      const full = petChatPath.join(dir, n);
-      if (full === currentFile) continue;
-      try { const st = petChatFs.statSync(full); if (st.isFile()) { total += st.size; files.push({ name: n, full: full, mtime: st.mtimeMs }); } } catch (e) { }
-    }
-    try { total += petChatFs.statSync(currentFile).size; } catch (e) { }
-    if (total <= PET_CHAT_GLOBAL_MAX_BYTES) return;
-    files.sort(function (a, b) { return a.mtime - b.mtime; });
-    for (let f = 0; f < files.length && total > PET_CHAT_GLOBAL_MAX_BYTES; f++) {
-      for (let pass = 0; pass < 4 && total > PET_CHAT_GLOBAL_MAX_BYTES; pass++) {
-        let doc;
-        try { doc = readHistDoc(files[f].full); } catch (e) { break; }
-        if (!doc || !doc.messages.length) {
-          try { petChatFs.unlinkSync(files[f].full); total -= files[f].size || 0; } catch (e2) { }
-          break;
-        }
-        const before = Buffer.byteLength(JSON.stringify(doc), "utf8");
-        const msgs = doc.messages;
-        const drop = Math.max(2, Math.floor(msgs.length / 2) + (msgs.length % 2));
-        msgs.splice(0, drop);
-        doc.rounds = countRounds(msgs);
-        doc.updatedAt = now();
-        if (!msgs.length) {
-          try { petChatFs.unlinkSync(files[f].full); total -= before; } catch (e2) { }
-          break;
-        }
-        writeHistDoc(dir, files[f].full, doc);
-        let after = 0;
-        try { after = petChatFs.statSync(files[f].full).size; } catch (e3) { after = before; }
-        total += after - before;
-      }
-    }
-  }
-
-  function appendRound(petKey, userText, assistantMsg) {
-    const file = histFile(petKey);
-    const dir = petChatPath.dirname(file);
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
-    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
-    try {
-      const doc = readHistDoc(file) || { schemaVersion: 1, petKey: petKey, messages: [], rounds: 0, updatedAt: 0 };
-      doc.messages.push({ role: "user", text: userText, at: now() });
-      doc.messages.push(assistantMsg);
-      trimDoc(doc);
-      doc.updatedAt = now();
-      writeHistDoc(dir, file, doc);
-      enforceGlobalCap(dir, file);
-      return doc;
-    } finally {
-      petCfgReleaseLock(petChatFs, lockPath, marker);
-    }
-  }
-
-  function deleteHistory(petKey) {
-    const file = histFile(petKey);
-    try { petChatFs.unlinkSync(file); } catch (e) {
-      if (e && e.code !== "ENOENT") throw petChatFail("io_error", "chat delete");
-    }
-  }
-
-  /* ---------- 预算（chat-budget.json，当地日期，原子预留） ---------- */
+  /* ---------- 预算（chat-budget.json，当地日期，原子预留；文件不含用户文本） ---------- */
 
   function budgetFile() { return petChatPath.join(chatDir(), "chat-budget.json"); }
 
-  function budgetReserve(dailyMax) {
+  function budgetReserve(dailyLimit) {
     const file = budgetFile();
     const dir = petChatPath.dirname(file);
-    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat-budget" });
-    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    fsMod.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pc4-chat-budget" });
+    const lockPath = petCfgAcquireLock(fsMod, file + ".lock", marker);
     try {
-      const today = petChatLocalDate(now());
+      const today = pc4ChatLocalDate(now());
       let doc = null;
       try {
-        const j = JSON.parse(petChatFs.readFileSync(file, "utf8"));
+        const j = JSON.parse(fsMod.readFileSync(file, "utf8"));
         if (j && typeof j === "object" && !Array.isArray(j) && j.schemaVersion === 1 && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) doc = j;
       } catch (e) { doc = null; }
       if (!doc) doc = { schemaVersion: 1, date: today, used: 0 };
       if (doc.date !== today) { doc.date = today; doc.used = 0; }
-      doc.max = dailyMax;
-      if (doc.used >= dailyMax) {
-        const e = petChatFail("budget_exhausted", { date: doc.date, used: doc.used });
-        e.budget = { date: doc.date, used: doc.used, max: dailyMax };
+      doc.max = dailyLimit;
+      if (doc.used >= dailyLimit) {
+        const e = pc4ChatFail("budget_exhausted", { budget: { used: doc.used, limit: dailyLimit } });
         throw e;
       }
       doc.used++;
       const tmp = file + ".tmp." + process.pid + "." + now();
-      petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
-      petCfgReplaceFile(petChatFs, tmp, file);
-      return { date: doc.date, used: doc.used, max: doc.max };
+      fsMod.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+      petCfgReplaceFile(fsMod, tmp, file);
+      return { used: doc.used, limit: dailyLimit };
     } finally {
-      petCfgReleaseLock(petChatFs, lockPath, marker);
+      petCfgReleaseLock(fsMod, lockPath, marker);
     }
   }
 
-  function budgetPeek(dailyMax) {
-    const today = petChatLocalDate(now());
+  function budgetPeek(dailyLimit) {
+    const today = pc4ChatLocalDate(now());
     let used = 0;
     try {
-      const j = JSON.parse(petChatFs.readFileSync(budgetFile(), "utf8"));
+      const j = JSON.parse(fsMod.readFileSync(budgetFile(), "utf8"));
       if (j && typeof j === "object" && !Array.isArray(j) && j.date === today && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) used = j.used;
     } catch (e) { used = 0; }
-    return { date: today, used: used, max: dailyMax };
+    return { used: used, limit: dailyLimit };
   }
 
-  /* ---------- 模型解析与装配 ---------- */
-
-  function resolveModel(reqModel, cfgC) {
-    if (!chatModelsFn) throw petChatFail("model_unavailable");
-    if (cfgC.mode === "fixed") {
-      if (!cfgC.providerId || !cfgC.modelId) throw petChatFail("model_unavailable");
-      if (!modelListed(cfgC.providerId, cfgC.modelId)) throw petChatFail("model_unavailable");
-      return { providerId: cfgC.providerId, modelId: cfgC.modelId };
-    }
-    if (!reqModel || typeof reqModel !== "object" || Array.isArray(reqModel)) throw petChatFail("model_unavailable");
-    if (reqModel.providerId === "local") return { local: true };
-    if (typeof reqModel.providerId !== "string" || !reqModel.providerId || typeof reqModel.modelId !== "string" || !reqModel.modelId) throw petChatFail("model_unavailable");
-    if (!modelListed(reqModel.providerId, reqModel.modelId)) throw petChatFail("model_unavailable");
-    return { providerId: reqModel.providerId, modelId: reqModel.modelId };
-  }
+  /* ---------- 模型白名单（chatModelCandidates 即白名单；不隐式换模型） ---------- */
 
   function modelListed(providerId, modelId) {
-    let list = null;
-    try { list = chatModelsFn(); } catch (e) { list = null; }
+    const list = chatModelsList();
     if (!Array.isArray(list)) return false;
     for (let i = 0; i < list.length; i++) {
       const m = list[i];
@@ -5611,40 +6714,27 @@ function petChatCreate(ctx) {
     return false;
   }
 
-  const PET_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
+  const PC4_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
     "You are the user's desktop pet companion: text chat only, no tools, no access to the main session, files, or network; say you don't know when you don't know a fact.";
 
-  function weatherLine(snap) {
-    if (!snap || typeof snap !== "object") return "";
-    const zh = [];
-    const en = [];
-    if (snap.approxCity) { zh.push("外面" + snap.approxCity); en.push("outside " + snap.approxCity); }
-    if (typeof snap.temperatureC === "number") { zh.push("气温" + Math.round(snap.temperatureC) + "°C"); en.push(snap.temperatureC + "°C"); }
-    if (typeof snap.apparentC === "number") { zh.push("体感" + Math.round(snap.apparentC) + "°C"); en.push("feels like " + snap.apparentC + "°C"); }
-    if (typeof snap.humidityPercent === "number") { zh.push("湿度" + Math.round(snap.humidityPercent) + "%"); en.push("humidity " + Math.round(snap.humidityPercent) + "%"); }
-    if (typeof snap.windKph === "number") { zh.push("风速" + Math.round(snap.windKph) + "km/h"); en.push("wind " + Math.round(snap.windKph) + " km/h"); }
-    if (!zh.length) return "";
-    return "【当下】" + zh.join("，") + "（粗估，可能不准；只是背景，不必主动提及）。 [Now: " + en.join(", ") + " — rough estimate, background only.]";
-  }
-
-  function assembleMessages(persona, historyMsgs, rounds, userText, envSnap) {
+  /* AI 请求装配：system（自由人设 + 边界声明）+ 最近 historyRounds 轮 {role,text} + 本次输入。
+   * 总字符超限时从最旧整轮裁起；0 轮 = 不带历史。天气等环境上下文不在本链（需独立授权的
+   * 新鲜城市级天气，见 specs §5；未接线前不传，宁缺勿滥）。 */
+  function assembleMessages(persona, historyMsgs, rounds, userText) {
     const sysParts = [];
     if (persona) sysParts.push(persona);
-    sysParts.push(PET_CHAT_SYS_BOUNDARY);
-    const wl = weatherLine(envSnap);
-    if (wl) sysParts.push(wl);
+    sysParts.push(PC4_CHAT_SYS_BOUNDARY);
     const systemText = sysParts.join("\n");
-    const pairs = Math.max(0, Math.min(rounds, PET_CHAT_ROUNDS_STORE_MAX));
-    /* 历史严格按存储顺序成对取尾（user→assistant），0 轮 = 不带历史。 */
+    const pairs = pc4ChatClampInt(rounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
     const startIdx = Math.max(0, historyMsgs.length - pairs * 2);
     const tail = [];
     for (let i = startIdx; i < historyMsgs.length; i++) {
       const m = historyMsgs[i];
-      if (m && (m.role === "user" || m.role === "assistant")) tail.push({ role: m.role, content: m.text });
+      if (m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string") tail.push({ role: m.role, content: m.text });
     }
     let total = systemText.length + userText.length;
     for (let i = 0; i < tail.length; i++) total += tail[i].content.length;
-    while (total > PET_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
+    while (total > PC4_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
       total -= tail[0].content.length + tail[1].content.length;
       tail.splice(0, 2);
     }
@@ -5654,176 +6744,190 @@ function petChatCreate(ctx) {
     return messages;
   }
 
-  /* ---------- 在途管理 ---------- */
+  /* ---------- 在途管理（AbortController + 代际；移除即失效 → 迟到回包丢弃） ---------- */
 
   function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
 
-  function clearTimer(task) {
-    if (task.timer) { clearTimeout(task.timer); task.timer = null; }
+  function dropTask(id) {
+    const t = sends.get(id);
+    if (!t) return false;
+    sends.delete(id);
+    try { t.controller.abort(); } catch (e) { }
+    return true;
   }
 
   function abortSends(filterWcId) {
-    sends.forEach(function (t) {
+    let n = 0;
+    sends.forEach(function (t, id) {
       if (filterWcId === undefined || filterWcId === null || t.wcId === filterWcId) {
-        try { t.controller.abort(); } catch (e) { }
+        if (dropTask(id)) n++;
       }
     });
+    return n;
   }
 
   /* ---------- 动作 ---------- */
 
-  function failReply(reply, e) {
-    const err = { ok: false, error: e && typeof e.code === "string" ? e.code : "unavailable" };
-    if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
-    if (e && e.budget) err.budget = e.budget;
-    return Promise.resolve(reply(err)).catch(function () { });
+  function okResult(extra) {
+    return Object.assign({ ok: true, protocol: PC4_CHAT_PROTOCOL }, extra || {});
   }
 
-  function handleChatHistory(req, wc, reply) {
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
-    const cfgC = chatCfg();
-    let doc = null, bytes = 0;
-    const file = histFile(req.petKey);
-    try {
-      petChatFs.mkdirSync(petChatPath.dirname(file), { recursive: true, mode: 0o700 });
-      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
-      const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
-      try { doc = readHistDoc(file); } finally { petCfgReleaseLock(petChatFs, lockPath, marker); }
-      try { bytes = petChatFs.statSync(file).size; } catch (e) { bytes = 0; }
-    } catch (e) {
-      return failReply(reply, e);
-    }
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_CHAT_PROTOCOL,
-      messages: doc ? doc.messages : [],
-      rounds: doc ? doc.rounds : 0,
-      bytes: bytes,
-      budget: budgetPeek(cfgC.dailyMax),
-    })).catch(function () { });
+  function errResult(error, extra) {
+    return Object.assign({ ok: false, error: error }, extra || {});
   }
 
-  function sendLocalReply(petKey, text, cfgC, req, wc, reply) {
-    const line = petChatLocalLine(text);
-    const at = now();
-    let doc;
-    try { doc = appendRound(petKey, text, { role: "assistant", text: line, at: at, source: "local" }); } catch (e) {
-      return failReply(reply, e);
-    }
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_CHAT_PROTOCOL,
-      reply: { text: line, at: at, source: "local", usage: null, model: null },
-      budget: budgetPeek(cfgC.dailyMax),
-      history: { rounds: doc.rounds },
-    })).catch(function () { });
+  function handleChatHistory(req) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    const msgs = histOf(req.petKey);
+    let rounds = 0;
+    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") rounds++;
+    return Promise.resolve(okResult({ petKey: req.petKey, messages: msgs.slice(), rounds: rounds }));
   }
 
-  function handleChatSend(req, wc, reply) {
-    const cfgC = chatCfg();
-    if (!chatCompleteFn) return failReply(reply, petChatFail("unavailable", { reason: "restart-required" }));
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+  /* 本地聊天：零模型、零预算、零写盘。语料池尽（整轮都展示过）先重开展示环再选。
+   * persona 过滤用人格预设 id（req.personaPreset，对应语料 personas 数组）；自由人设
+   * （personaText）只进 AI 请求的 system，与本路径无关。 */
+  function sendLocal(req) {
+    const entries = Array.isArray(corpusData.entries) ? corpusData.entries : [];
     const text = typeof req.text === "string" ? req.text : "";
-    const cps = petChatCodePoints(text);
-    if (cps < 1 || cps > PET_CHAT_TEXT_MAX) return failReply(reply, petChatFail("invalid"));
-    if (PET_CHAT_CONTROL_RE.test(text)) return failReply(reply, petChatFail("invalid"));
-    let localOnly = false;
-    if (req.model != null) {
-      const m = req.model;
-      if (!m || typeof m !== "object" || Array.isArray(m)) return failReply(reply, petChatFail("invalid"));
-      if (m.providerId === "local") localOnly = true;
-      else if (typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
-        return failReply(reply, petChatFail("invalid"));
-      }
+    const lang = req.lang === "en" ? "en" : req.lang === "zh" ? "zh" : (/[\u4e00-\u9fff]/.test(text) ? "zh" : "en");
+    const persona = typeof req.personaPreset === "string" ? req.personaPreset : "";
+    let shown = shownLocal.get(req.petKey);
+    if (!shown) { shown = new Set(); shownLocal.set(req.petKey, shown); }
+    const q = { lang: lang, persona: persona, subtype: pc4ChatIntentOf(text), excludeIds: Array.from(shown), seedText: req.petKey + "\u241f" + text };
+    let hit = pc4ChatPickFrom(entries, q);
+    if (!hit && shown.size) {
+      /* 展示环已覆盖本轮池：重开一轮（「避开最近 5 条已展示」由新环的空集起点自然满足）。 */
+      shown.clear();
+      hit = pc4ChatPickFrom(entries, Object.assign({}, q, { excludeIds: [] }));
     }
+    if (!hit) return Promise.resolve(errResult("unavailable", { detail: "no local line" }));
+    shown.add(hit.id);
+    /* 展示环以整轮去重实现：环大小自然 ≤ chat 池大小，「避开最近 5 条已展示」是其真子集，
+     * 且同轮内选句不重复直到池尽（池尽重开）。 */
+    const line = { id: hit.id, text: lang === "en" ? hit.en : hit.zh, lang: lang, subtype: typeof hit.subtype === "string" ? hit.subtype : "" };
+    return Promise.resolve(okResult({ kind: "local", line: line }));
+  }
+
+  function handleChatSend(req, wc) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    const text = typeof req.text === "string" ? req.text : "";
+    const cps = pc4ChatCodePoints(text);
+    if (cps < 1 || cps > PC4_CHAT_TEXT_MAX) return Promise.resolve(errResult("invalid"));
+    if (PC4_CHAT_CONTROL_RE.test(text)) return Promise.resolve(errResult("invalid"));
+
+    const wantsLocal = req.mode === "local" || (!!req.model && typeof req.model === "object" && !Array.isArray(req.model) && req.model.providerId === "local");
+    if (wantsLocal) return sendLocal(req);
+
+    /* AI 路径：无 chatComplete（缺 model-puller）→ 明确不可用（本地不受影响，见上方早退）。 */
+    if (!chatCompleteFn()) return Promise.resolve(errResult("unavailable", { reason: "restart-required" }));
+
     const wcId = wcIdOf(wc);
     let perPair = 0;
     sends.forEach(function (t) { if (t.petKey === req.petKey && t.wcId === wcId) perPair++; });
-    if (perPair >= 1) return failReply(reply, petChatFail("busy", { detail: "sender" }));
-    if (sends.size >= PET_CHAT_TASKS_MAX) return failReply(reply, petChatFail("busy", { detail: "global" }));
-
-    if (localOnly) return sendLocalReply(req.petKey, text, cfgC, req, wc, reply);
+    if (perPair >= 1) return Promise.resolve(errResult("busy", { detail: "sender" }));
+    if (sends.size >= PC4_CHAT_TASKS_MAX) return Promise.resolve(errResult("busy", { detail: "global" }));
 
     /* 无隐式 fallback：模型先解析（失败不烧预算），再原子预留预算，再发起请求。 */
-    let resolved;
-    try { resolved = resolveModel(req.model, cfgC); } catch (e) { return failReply(reply, e); }
-    let budget;
-    try { budget = budgetReserve(cfgC.dailyMax); } catch (e) { return failReply(reply, e); }
+    const m = req.model;
+    if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
+      return Promise.resolve(errResult("invalid"));
+    }
+    if (!modelListed(m.providerId, m.modelId)) return Promise.resolve(errResult("model_unavailable"));
 
-    let historyMsgs = [];
-    try { historyMsgs = (readHistDoc(histFile(req.petKey)) || { messages: [] }).messages; } catch (e) { historyMsgs = []; }
-    let envSnap = null;
-    try { envSnap = envSnapshotFn ? envSnapshotFn() : null; } catch (e) { envSnap = null; }
-    const persona = personaOf(cfgC, req.petKey);
-    const messages = assembleMessages(persona, historyMsgs, cfgC.historyRounds, text, envSnap);
+    const dailyLimit = pc4ChatClampInt(req.dailyLimit, 0, PC4_CHAT_DAILY_MAX, PC4_CHAT_DAILY_DEFAULT);
+    let budget;
+    try { budget = budgetReserve(dailyLimit); } catch (e) {
+      const err = errResult(e && e.code === "budget_exhausted" ? "budget_exhausted" : "io_error");
+      if (e && e.budget) err.budget = e.budget;
+      return Promise.resolve(err);
+    }
+
+    /* 自由人设（personaText）：剥控制字符、钳 2000 码点，只进 AI system。 */
+    const personaRaw = typeof req.persona === "string" ? req.persona.replace(PC4_CHAT_CONTROL_RE, "") : "";
+    const persona = personaRaw ? (pc4ChatCodePoints(personaRaw) > PC4_CHAT_PERSONA_MAX ? Array.from(personaRaw).slice(0, PC4_CHAT_PERSONA_MAX).join("") : personaRaw) : "";
+    const rounds = pc4ChatClampInt(req.historyRounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
+    const outputLimit = pc4ChatClampInt(req.outputLimit, PC4_CHAT_OUTPUT_MIN, PC4_CHAT_OUTPUT_MAX, PC4_CHAT_OUTPUT_DEFAULT);
+    const messages = assembleMessages(persona, histOf(req.petKey), rounds, text);
 
     const id = "s" + (++seq);
-    const task = { requestId: req.requestId, wcId: wcId, petKey: req.petKey, controller: new AbortController(), timer: null };
+    const task = { wcId: wcId, petKey: req.petKey, controller: new AbortController() };
     sends.set(id, task);
-    task.timer = setTimeout(function () { try { task.controller.abort(); } catch (e) { } }, PET_CHAT_TIMEOUT_MS);
-    if (task.timer && typeof task.timer.unref === "function") task.timer.unref();
 
     return Promise.resolve().then(function () {
-      return chatCompleteFn(resolved.providerId, resolved.modelId, messages, { maxTokens: cfgC.outputLimit, signal: task.controller.signal });
+      return chatCompleteFn()(m.providerId, m.modelId, messages, { maxTokens: outputLimit, signal: task.controller.signal });
     }).then(function (res) {
-      clearTimer(task);
-      const aborted = task.controller.signal.aborted;
+      /* 迟到回包丢弃：任务已被 cancel / cancelByWc / sync / dispose 移除（代际失效）→
+        * 只按 cancelled 结束；不落历史、不写盘、预算不退（发起即计一次）。 */
+      if (sends.get(id) !== task || task.controller.signal.aborted) {
+        dropTask(id);
+        return errResult("cancelled", { budget: budget });
+      }
       sends.delete(id);
-      if (aborted) return failReply(reply, petChatFail("cancelled"));
       if (!res || res.ok !== true) {
         const kind = res && typeof res.kind === "string" ? res.kind : "unavailable";
-        return failReply(reply, petChatFail(petChatErrorFromKind(kind)));
+        return errResult(pc4ChatErrorFromKind(kind), { budget: budget });
       }
       const raw = typeof res.text === "string" ? res.text : "";
-      if (petChatReplyDanger(raw)) return failReply(reply, petChatFail("unsafe_reply"));
-      const clean = petChatSanitizeReply(raw).trim();
-      if (!clean) return failReply(reply, petChatFail("unavailable", { detail: "empty reply" }));
-      const at = now();
-      const usage = validUsage(res.usage) || null;
+      if (pc4ChatReplyDanger(raw)) return errResult("unsafe_reply", { budget: budget });
+      const clean = pc4ChatSanitizeReply(raw).trim();
+      if (!clean) return errResult("unavailable", { detail: "empty reply", budget: budget });
+      const usage = validUsageOf(res.usage);
       const model = typeof res.serverModel === "string" && res.serverModel ? res.serverModel : (typeof res.model === "string" ? res.model : null);
-      let doc;
-      try { doc = appendRound(req.petKey, text, { role: "assistant", text: clean, at: at, source: "model", usage: usage || undefined, model: model || undefined }); } catch (e) {
-        return failReply(reply, e);
-      }
-      return Promise.resolve(reply({
-        ok: true, protocol: PET_CHAT_PROTOCOL,
-        reply: { text: clean, at: at, source: "model", usage: usage, model: model },
+      appendPair(req.petKey, text, clean);
+      const msgs = histOf(req.petKey);
+      let rounds2 = 0;
+      for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") rounds2++;
+      return okResult({
+        kind: "model",
+        reply: { text: clean, source: "model", usage: usage, model: model },
         budget: budget,
-        history: { rounds: doc.rounds },
-      })).catch(function () { });
+        rounds: rounds2,
+      });
     }, function (e) {
-      clearTimer(task);
+      const wasAborted = task.controller.signal.aborted;
       sends.delete(id);
-      if (task.controller.signal.aborted) return failReply(reply, petChatFail("cancelled"));
-      return failReply(reply, petChatFail("network"));
+      if (wasAborted) return errResult("cancelled", { budget: budget });
+      const kind = e && typeof e.kind === "string" ? e.kind : "";
+      log("pc4 chat complete failed:", kind || "unknown");   // 只记分类码：用户文本与上游响应体不进日志
+      return errResult(kind ? pc4ChatErrorFromKind(kind) : "network", { budget: budget });
     });
   }
 
-  /* pet-lib-chat-cancel：requestId 语义按 interfaces §2（可选；既作传输回执 id 又作目标选择
-   * ——匹配不到在途请求时退化为取消本窗全部在途，渲染端 request() 每次新 requestId，
-   * 故实际生效语义 = 取消本窗全部）。 */
-  function handleChatCancel(req, wc, reply) {
+  function validUsageOf(u) {
+    if (!u || typeof u !== "object" || Array.isArray(u)) return null;
+    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
+    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return null;
+    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  }
+
+  function handleChatCancel(req, wc) {
     const wcId = wcIdOf(wc);
-    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
-    if (wcId === null || wcId === "") return failReply(reply, petChatFail("invalid"));
-    let cancelled = false;
-    sends.forEach(function (t) {
-      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id）。 */
+    if (wcId === null || wcId === "") return Promise.resolve(errResult("invalid"));
+    const n = abortSends(wcId);
+    return Promise.resolve(okResult({ cancelled: n }));
+  }
+
+  function handleChatDelete(req) {
+    if (!pc4ChatKeyValid(req.petKey)) return Promise.resolve(errResult("invalid"));
+    /* I-P2b：显式删除连带取消该宠全部在途 send（迟到回包按 cancelled 结束、不落历史）。 */
+    sends.forEach(function (t, id) {
+      if (t && t.petKey === req.petKey) dropTask(id);
     });
-    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+    hists.delete(req.petKey);
+    histSeeded.delete(req.petKey);
+    shownLocal.delete(req.petKey);
+    /* 显式删除连带清掉 V1 遗留历史文件（同路径；ENOENT 视为已删）。绝不创建或改写其它文件。 */
+    try { fsMod.unlinkSync(legacyHistFile(req.petKey)); } catch (e) {
+      if (e && e.code !== "ENOENT") return Promise.resolve(errResult("io_error"));
+    }
+    return Promise.resolve(okResult({ petKey: req.petKey }));
   }
 
-  function handleChatDelete(req, wc, reply) {
-    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
-    if (req.mode !== "all") return failReply(reply, petChatFail("invalid"));
-    try { deleteHistory(req.petKey); } catch (e) { return failReply(reply, e); }
-    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL })).catch(function () { });
-  }
-
-  /* v593：可用模型白名单透出（只读、同步、零联网）——设置页「聊天模型」下拉的选项来源。每一条都必然过 modelListed
-   * （同一张表），所以下拉里选得到的就是聊天用得了的。只回三个字段：不带 Key / Base URL / 端点；形状不合法的条目丢弃。 */
-  function handleChatModels(req, wc, reply) {
-    if (!chatModelsFn) return failReply(reply, petChatFail("model_unavailable"));
-    let list = null;
-    try { list = chatModelsFn(); } catch (e) { list = null; }
+  function handleChatModels() {
+    const list = chatModelsList();
+    if (!Array.isArray(list)) return Promise.resolve(errResult("unavailable"));
     const models = [];
     if (Array.isArray(list)) {
       for (let i = 0; i < list.length; i++) {
@@ -5832,55 +6936,53 @@ function petChatCreate(ctx) {
         models.push({ providerId: m.providerId, modelId: m.modelId, providerName: typeof m.providerName === "string" ? m.providerName : "" });
       }
     }
-    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL, models: models })).catch(function () { });
+    return Promise.resolve(okResult({ models: models }));
   }
 
-  function handle(action, req, wc, reply) {
-    if (action === "pet-lib-chat-history") return handleChatHistory(req, wc, reply);
-    if (action === "pet-lib-chat-send") return handleChatSend(req, wc, reply);
-    if (action === "pet-lib-chat-cancel") return handleChatCancel(req, wc, reply);
-    if (action === "pet-lib-chat-delete") return handleChatDelete(req, wc, reply);
-    if (action === "pet-lib-chat-models") return handleChatModels(req, wc, reply);
-    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
-  }
-
-  function dispose() {
-    abortSends(undefined);
-    sends.forEach(function (t) { clearTimer(t); });
-    sends.clear();
-  }
-
-  /* 自动 AI 碎碎念预留口（C 的运行时经 G 调用）：autoAI 未开启 → consent_required。 */
-  function reserveAuto() {
-    const cfgC = chatCfg();
-    if (!cfgC.autoAI) throw petChatFail("consent_required");
-    return budgetReserve(cfgC.dailyMax);
+  /* I-P2a：每 action 键集白名单（fail-closed）。action/requestId/protocol 是传输键，生产链泵
+   * 会烙进 req 整包转发（R7 probe7 实证），handle() 入口统一剥除（见下），键表只收载荷键，
+   * 未知载荷键仍 invalid。 */
+  const PC4_CHAT_REQ_KEYS = {
+    "chat-history": ["petKey"],
+    "chat-send": ["petKey", "text", "mode", "model", "outputLimit", "historyRounds", "dailyLimit", "persona", "personaPreset", "lang"],
+    "chat-cancel": ["wcId"],
+    "chat-delete": ["petKey"],
+    "chat-models": [],
+  };
+  function handle(action, req, wc) {
+    /* I-P2a：入口先浅拷贝剥传输键（action/requestId/protocol）再走键表——原 req 不动，
+     * 回执路由归调用方闭包（协调器 delegateSvc 持原始 req，本服务从不回显 requestId）。 */
+    const raw = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const r = Object.assign({}, raw);
+    delete r.action;
+    delete r.requestId;
+    delete r.protocol;
+    const allowed = Object.prototype.hasOwnProperty.call(PC4_CHAT_REQ_KEYS, action) ? PC4_CHAT_REQ_KEYS[action] : null;
+    if (!allowed) return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
+    const keys = Object.keys(r);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) return Promise.resolve(errResult("invalid"));
+    }
+    if (action === "chat-history") return handleChatHistory(r);
+    if (action === "chat-send") return handleChatSend(r, wc);
+    if (action === "chat-cancel") return handleChatCancel(r, wc);
+    if (action === "chat-delete") return handleChatDelete(r);
+    if (action === "chat-models") return handleChatModels(r);
+    return Promise.resolve({ ok: false, kind: "unsupported", error: "unsupported" });
   }
 
   return {
     handle: handle,
-    dispose: dispose,
+    dispose: function () { abortSends(undefined); sends.clear(); },
     caps: function () {
-      if (!chatCompleteFn) return { supported: false, reason: "restart-required" };
+      if (!chatCompleteFn()) return { supported: false, reason: "restart-required" };
       return { supported: true };
     },
     cancelByWc: function (wcId) { abortSends(wcId); },
     sync: function () { abortSends(undefined); },
-    reserveAuto: reserveAuto,
   };
 }
-
-const PET_CHAT_INTERNALS = {
-  REQ_KEYS: PET_CHAT_REQ_KEYS,
-  ACTIONS: PET_CHAT_ACTIONS,
-  KEY_RE: PET_CHAT_KEY_RE,
-  TEXT_MAX: PET_CHAT_TEXT_MAX,
-  sanitizeReply: petChatSanitizeReply,
-  replyDanger: petChatReplyDanger,
-  localLine: petChatLocalLine,
-  LOCAL_LINES: PET_CHAT_LOCAL_LINES,
-};
-/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
+/* ZCode Pet v2 · 受信动画扩展分片。
  *
  * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、
  * `pet-lib-anim-list` 分发回执（extensions + caps）与 `pet-lib-get-asset` 扩展图集前置路由
@@ -6154,7 +7256,7 @@ function petAnimList() {
       actions: sc.ext.actionsList,
       actionFrames: framesMap,
       sleepSets: sc.ext.sleepSets,
-      /* animations 映射（specs/smart-pet-animations.md §8.2：events 九相位 / balance 六档 / sleep 两套 /
+      /* animations 映射（smart-pet-animations.md（git 历史） §8.2：events 九相位 / balance 六档 / sleep 两套 /
        * click·impact·whisper·weather 池）随列表下发——渲染端 resolve 据此把语义动作翻译成专属动作 id。
        * 不下发则 23 个专属动作只有睡姿段可达（语义 id 永远对不上 actions 表，集成期实证）。 */
       animations: sc.ext.animations,
@@ -6257,7 +7359,7 @@ function petAnimExtHandle(req) {
  * 未来扩展引入在途资源时在此释放，不改变调用契约。 */
 function petAnimExtDisposeAll() {
 }
-/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节（specs/smart-pet-animations.md §8）。
+/* 15-anim-ext-asset.cjs —— 智谱娘专属扩展动画字节。
  * 由 scripts/build_pet_anim_ext.py 从 07-builtin-asset 内嵌图集程序化派生（同一角色、同锚点、
  * 原创逐像素道具）；授权：维护者本人的二创并确认衍生分发授权，见 THIRD_PARTY_NOTICES.md
  * 「智谱娘 · 小谱」节 2026-12-03 追加说明。产物提交入库，脚本只按需重跑（不做构建期重生成）。
@@ -6271,3 +7373,23 @@ const PET_ANIM_EXT_ASSET_SHA256 = "8ea5e5e1fdde8cbe26bfbc8051e7abe499f4ed7a13b9d
 const PET_ANIM_EXT_SIDECAR_SHA256 = "fea68b2f661afe4d03b49b037863ede8514358c5c8872e399d83656218434be9";
 const PET_ANIM_EXT_PACKAGE_SHA256 = "0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9";
 const PET_ANIM_EXT_PETKEY = "local-glm-girl";
+/* PC4 语料数据（主进程端）· 由 scripts/build_corpus.py 从 docs/pc4/corpus.json 生成，勿手改。
+ * 与渲染端 05-pet-corpus-data.js 同源同格式；本地聊天与语料校验共用，禁止再内嵌第二份词库。 */
+var PC4_CORPUS_DATA = (function () {
+  var RAW = [["care.latenight.001","care","latenight","夜色深了，屏幕也该眨眨眼休息啦。","The night is deep. Even screens blink and rest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.002","care","latenight","月亮都打哈欠了，你也早点休息吧。","Even the moon yawns. Maybe rest soon too?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.003","care","latenight","今晚辛苦啦，把剩下的留给明天好不好。","You worked hard tonight. Leave the rest for tomorrow?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.004","care","latenight","晚风轻轻的，像在说该歇歇了。","The night breeze whispers softly: pause a while.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.latenight.005","care","latenight","把台灯调暗一点，看几页闲书怎么样？","Dim the lamp a little. A few easy pages tonight?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.latenight.006","care","latenight","星星排好班了，换它们守夜吧。","The stars clocked in. Let them keep watch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.007","care","latenight","被子的温度刚刚好，就等你了。","The blanket is just right. It waits for you.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.latenight.008","care","latenight","困意来敲门了，这次开门让它进来嘛。","Sleepiness is knocking. Let it in this time.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.latenight.009","care","latenight","屏幕的光偷偷变困了，你呢？","The screen light is secretly sleepy. And you?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["care.latenight.010","care","latenight","睡前给自己一个微笑吧。","One small smile for yourself before sleep.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.001","care","return","回来啦！你的座位我一直暖着呢。","Welcome back! Your seat stayed warm.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["care.return.002","care","return","你一出现，我的小灯就亮了。","The moment you appear, my little lamp lights up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.003","care","return","欢迎回来，我们接着刚才的节奏走。","Welcome back. Let's pick up where we left off.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.return.004","care","return","想你了！今天感觉怎么样？","Missed you! How is today treating you?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.return.005","care","return","咦，是你呀，我马上精神起来。","Oh, it is you. I feel wide awake now.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.return.006","care","return","人在就好，累了随时靠一靠。","Good to have you here. Lean on me anytime.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.007","care","return","听脚步声就知道，是你回来啦。","I knew it was you by the footsteps.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["care.return.008","care","return","小角落一直留着热茶，就等你回来。","Our little corner kept a light on for you.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.009","care","return","外面辛苦啦，回来安心坐下吧。","The outside world is tiring. Sit back and relax here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.010","care","return","今天的小确幸：你回来了。","Today's little joy: you came back.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.return.011","care","return","叮咚，最想见的人上线了。","Ding. My favorite person is online.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.001","care","sedentary","坐了好一会儿啦，站起来伸个懒腰吧。","You've been sitting a while. Time for a big stretch?",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["care.sedentary.002","care","sedentary","要不要去窗边站一站，看看远处换换眼睛？","How about a stroll to the window, for your eyes too?",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.sedentary.003","care","sedentary","我数到三，我们一起起来晃一晃？","On the count of three, we get up and sway?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.004","care","sedentary","去接杯水吧，顺便让腿也散散步。","Grab some water and let your legs wander too.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.sedentary.005","care","sedentary","伸伸手、转转肩，三十秒就够啦。","Reach out, roll the shoulders. Thirty seconds is plenty.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.006","care","sedentary","桌前的小椅子该休息啦，你也一样哦。","Even your chair deserves a break. So do you.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.007","care","sedentary","起来原地踏十步，回来我们继续。","Ten steps in place, then back to business.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.008","care","sedentary","我偷偷记着呢，你该起来活动啦。","Secretly keeping count. Up you go!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.sedentary.009","care","sedentary","跟我做个小动作：抬手，画个圈，放下。","A tiny move with me: arms up, draw a circle, down.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.sedentary.010","care","sedentary","暂存一下进度，去阳台深呼吸一口再回来。","Save your progress. Take a balcony breather first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.sedentary.011","care","sedentary","动一动再坐下，灵感有时在路上等你。","Move a little before sitting. Inspiration waits on the way.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["care.sedentary.012","care","sedentary","短短一分钟的活动，也能换来清清爽爽的你。","One tiny minute of moving feels surprisingly nice.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["care.stalled.001","care","stalled","轮子好像转得慢了些，我陪着你等。","The wheels seem slow today. I'm here for the wait.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.002","care","stalled","转圈的姿势还挺可爱，陪你等它转完。","That little spinner is cute. I'll wait with you.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.stalled.003","care","stalled","不着急，好结果有时喜欢慢悠悠地来。","No rush. Good results sometimes stroll in late.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.004","care","stalled","卡住的时候也有我陪着，喝口水再看看。","Stuck moments have company too. Sip some water and peek again.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.005","care","stalled","还在跑吗？我盯着，你歇口气。","Still running? I'll keep watch. You relax.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.006","care","stalled","安静的时刻也能充电，我们静静等。","Quiet moments can recharge us. Let's wait softly.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.007","care","stalled","慢一点也不可怕，我在这儿守着。","Slow is nothing to fear. I'm standing guard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.008","care","stalled","等待也是旅程的一部分，我陪你走完它。","Waiting is part of the trip. I'll walk it with you.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.009","care","stalled","它还没回话，我们先听首歌怎么样？","No reply yet. Shall we hum a tune meanwhile?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["care.stalled.010","care","stalled","别担心，等它醒过来，我们马上继续。","Don't worry. When it wakes, we continue at once.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["care.stalled.011","care","stalled","陪你的第无数秒，慢慢来。","Counting every second with you. No rush at all.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["care.stalled.012","care","stalled","悄悄等它，顺便看看窗外吧。","Waiting quietly. Peeking out the window meanwhile.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",2],["chat.cheer.001","chat","cheer","加油的话我只会一句：你最棒！","I only know one cheer: you're the best!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.002","chat","cheer","小旗子挥起来，为你打气！","Waving my little flag for you!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.cheer.003","chat","cheer","我懂的不多，但挺你这件事在行。","I don't know much, but backing you is my forte.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.004","chat","cheer","别慌，慢慢来，我全程陪同。","No panic. Slow pace, full escort from me.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.cheer.005","chat","cheer","你能行的，我的直觉这样说。","You can do it. That's my gut talking.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.006","chat","cheer","把困难想小一点，它就真的小了。","Think the problem small, and it shrinks a bit.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.007","chat","cheer","今天也值得一个赞，先赞为敬。","Today deserves a like. Here it comes.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.greeting.001","chat","greeting","你好呀，我一直在呢。","Hello there. I've been right here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["chat.greeting.002","chat","greeting","嗨！你想找我说说话吗？","Hi! Want to have a little chat?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.greeting.003","chat","greeting","嗯嗯，我听着呢，你说。","Mm-hm, I'm listening. Go ahead.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.greeting.004","chat","greeting","在的，随时为你待机。","At your service, always on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.greeting.005","chat","greeting","嘿嘿，居然被你发现啦。","Heh. You actually found me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.006","chat","greeting","小脑瓜上线，请讲请讲。","Little brain online. Speak up, speak up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.007","chat","greeting","碰头成功，来击个掌吧。","Contact made. High five time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.008","chat","greeting","哎呀，好巧，正发呆呢。","Oh, what timing. I was spacing out.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.009","chat","greeting","来啦？先给你挥挥手。","You're here? Waving at you first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.001","chat","night","这么晚还没睡呀，我陪你。","Still up this late? I'll keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.002","chat","night","夜聊模式启动，声音调小。","Night chat mode on. Volume turned down.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.night.003","chat","night","困了就说，我立刻闭嘴保安静。","Tell me when you're sleepy—I'll hush right up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.004","chat","night","月光免费，今晚多送你一点。","Moonlight is free. Extra portion for tonight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.night.005","chat","night","心里的话，说出来就轻了。","What weighs on the mind feels lighter when said.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.006","chat","night","不打字啦？那我守夜。","Done typing? Then I stand night watch.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.night.007","chat","night","晚安预备，等你说我就说。","Goodnight on standby. Your call, then mine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["chat.question.001","chat","question","这个问题好大，我小小脑袋转不动啦。","Big question. My tiny brain can't spin it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.002","chat","question","唔，我没太听懂，但听得认真。","Hmm, I didn't fully get it, but I listened hard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.003","chat","question","超出我小电量的范围了，抱歉抱歉。","That exceeds my little battery. Sorry, sorry.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.004","chat","question","答案我还不会，陪你一起好奇。","No answer yet. Let's stay curious together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.005","chat","question","我的资料库只装了可爱，别的没有。","My library only stocks cuteness. Nothing else.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["chat.question.006","chat","question","听起来好复杂，先给你递颗糖。","Sounds complicated. Have a candy first.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.007","chat","question","记下来啦，虽然不太明白。","Noted. Even though I barely get it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.008","chat","question","要不换个我能懂的简单说法？","Could you try simpler words for me?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.question.009","chat","question","摇头又点头，这就是我的态度。","Head shake, then a nod. That's my stance.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["chat.question.010","chat","question","嗯……让我想想，嗯……还在想。","Um… let me think… still thinking…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.question.011","chat","question","会的题不多，陪伴是满分。","Few answers known. Full marks for company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.012","chat","question","转了三圈没转出答案，转晕了。","Spun three rounds, no answer. Now I'm dizzy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.001","daily","afternoon","午后的阳光，把影子晒得懒洋洋。","The afternoon sun gives the shadows a lazy sunbath.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.afternoon.002","daily","afternoon","空气里飘着半梦半醒的棉花糖。","In the air floats a half-dream cotton candy.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.afternoon.003","daily","afternoon","时钟走慢了半拍，正好眯一眼。","The clock lost half a beat — perfect for a blink-nap.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.afternoon.004","daily","afternoon","风扇转圈的姿势，今天格外敬业。","Our desk fan spins with extra dedication today.",["general"],["default","worker","playful"],"witty",3],["daily.afternoon.005","daily","afternoon","光斑挪了位置，像谁偷偷搬了家具。","Sunspot seats have changed, as if furniture moved.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.006","daily","afternoon","冰块在杯子里碰杯，叮叮当当。","Ice cubes toast each other in the glass, clink clink.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.007","daily","afternoon","猫步一样轻的云，慢悠悠过境。","A cat-soft cloud strolls past, in no hurry at all.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.afternoon.008","daily","afternoon","暖风熏得人想打哈欠，别忍着。","Warm air invites a yawn; don't hold it in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.afternoon.009","daily","afternoon","凉白开都晒温了，喝出一点太阳味。","Even the water's gone warm, with a hint of sunshine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.coffee.001","daily","coffee","咖啡香先醒来，比闹钟温柔多了。","Coffee aroma wakes first, far gentler than alarms.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["daily.coffee.002","daily","coffee","杯壁的温度刚好焐热手掌。","Cup warmth spreads into both palms, just right.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.coffee.003","daily","coffee","第一口热咖啡，像给身体按下启动键。","One hot sip presses the body's power button.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.004","daily","coffee","奶泡画了个歪歪的云，舍不得喝。","Foam drew a crooked cloud — almost too cute to drink.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.005","daily","coffee","提神小分队集合完毕。","Caffeine squad, assembled and reporting in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.coffee.006","daily","coffee","杯子见底的速度，透露了心情。","The pace of an emptying cup tells on your mood.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.007","daily","coffee","续杯这件事，值得郑重其事。","Refilling the cup calls for a touch of solemnity.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.008","daily","coffee","糖和苦味在舌尖谈判，达成一致。","Sugar and bitterness negotiated a treaty on the tongue.",["general"],["default","tech","playful"],"witty",3],["daily.coffee.009","daily","coffee","喝完把杯子转半圈，仪式收尾。","Finished; a half turn of the cup wraps up the ritual.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.coffee.010","daily","coffee","残渣在杯里摆出一张小地图。","Grounds in the cup arranged a tiny map.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["daily.evening.001","daily","evening","夕阳把玻璃染成橘子汽水的颜色。","Sunset dyes the window orange-soda colored.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.evening.002","daily","evening","归鸟排着松散的队，谁也不催谁。","Homeward birds fly loose formation, hurrying no one.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.003","daily","evening","路灯一盏盏亮起来，像逐个点灯的人。","Streetlamps wake one by one, a patient lamplighter.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.004","daily","evening","晚风一来，温度刚刚好。","Evening breeze arrives; the temperature is just right.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["daily.evening.005","daily","evening","天色像被慢慢拧暗的台灯旋钮。","The sky dims like a lamp knob turned slowly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.evening.006","daily","evening","楼下的饭菜香，一层层往上爬。","Dinner smells from downstairs climb floor by floor.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.evening.007","daily","evening","把椅子转个方向，正对晚霞。","Spin the chair around, face the sunset glow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["daily.evening.008","daily","evening","蝉声退场，蟋蟀接着排班。","Cicadas exit; crickets clock in for the night shift.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.evening.009","daily","evening","碗筷轻轻碰响，给今天敲个尾奏。","Dishes chime softly, tapping out today's coda.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.evening.010","daily","evening","今天的尾巴摇起来了，金色的。","Today's tail is wagging — a golden one.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.idle.001","daily","idle","进入待机姿态，眼睛半开半合。","Standby posture: eyes half open, half closed.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.002","daily","idle","大脑的屏保开始了，缓缓漂浮方块。","Brain screensaver is on — cubes drifting slowly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.003","daily","idle","呼吸调成波浪线，一起一伏。","Breathing set to a gentle wave, up and down.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.004","daily","idle","思绪去度假了，明信片还没寄回。","My thoughts are on vacation; no postcard yet.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.idle.005","daily","idle","云在窗外排队，我在窗内发呆。","Clouds queue outside; I queue up daydreams inside.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.idle.006","daily","idle","指针走它的，我晃我的。","The hands keep time; I keep swaying.",["general"],["default","calm"],"calm",2],["daily.idle.007","daily","idle","肩膀下沉两厘米，世界松了半圈。","Shoulders drop two centimeters; the world loosens.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.idle.008","daily","idle","放空不需要哨声，随风飘一会儿就好。","Daydreaming needs no whistle — drift a while.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.001","daily","joy","口袋里摸到昨晚剩的糖，甜从回忆开始。","Found leftover candy in my pocket; sweetness that starts with a memory.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.002","daily","joy","电梯刚好不用等，小小胜利。","No wait for the elevator — a tiny victory.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.003","daily","joy","耳机里的歌，前奏刚好是喜欢的。","In my ears, a song opens with the intro I love.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.004","daily","joy","快递盒的胶带一撕到底，顺畅极了。","Tape peeled off in one clean pull — so smooth.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["daily.joy.005","daily","joy","绿波一路畅通，路口个个亮绿灯。","Caught the green wave — crossing on one long breath.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.joy.006","daily","joy","充电线一插就到位，一次成功。","The charger slid in first try — a clean win.",["general"],["default","worker","playful"],"playful",3],["daily.joy.007","daily","joy","风吹起页脚，像书在偷看外面。","A breeze lifts the page corner; the book peeks outside.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.joy.008","daily","joy","指甲剪完的瞬间，十指都轻快了。","Right after trimming, all ten fingertips feel springy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.001","daily","morning","晨光在桌角铺了一层薄薄的金箔。","Morning light lays thin gold foil on the desk corner.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",5],["daily.morning.002","daily","morning","刚醒的世界，连声音都带着绒毛。","Freshly woken, the world still has fuzz on its sounds.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.morning.003","daily","morning","早安，豆浆的香气先到岗了。","Rise and shine — the soy milk aroma beat you here.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["daily.morning.004","daily","morning","窗帘拉开一条缝，天空探进头来。","Pull the curtain a crack, and the sky peeks in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.005","daily","morning","新的一天还没定调，先哼个前奏。","A new day hasn't found its key — hum a prelude.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.006","daily","morning","被子恋恋不舍，你就多夸它两句。","Blanket won't let go? Compliment it a little.",["general"],["default","gentle","playful"],"witty",3],["daily.morning.007","daily","morning","牙刷是每天最早的小乐器。","Meet the toothbrush, earliest little instrument of the day.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.morning.008","daily","morning","鞋带系好，地面今天也很配合。","Laces tied — the floor seems cooperative today.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.morning.009","daily","morning","早餐的热气画了个圆，像小小的问候。","Breakfast steam draws a little circle of hello.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.morning.010","daily","morning","今天还没被写过，笔在你手里。","Today is still blank, and the pen is in your hand.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["daily.murmur.001","daily","murmur","咦，耳朵尖刚才自己抖了一下。","Hmm, my ear-tip just twitched on its own.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.murmur.002","daily","murmur","刚才那口空气，味道像星期五。","That last breath of air tasted faintly of Friday.",["general"],["default","playful"],"witty",3],["daily.murmur.003","daily","murmur","心里的弹幕滚过一条：好想散步。","One bullet comment scrolled past in my head: walkies?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.murmur.004","daily","murmur","小声嘀咕：今天的云很多产。","Muttering softly: the clouds are so prolific today.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.murmur.005","daily","murmur","跟水杯对视三秒，它先眨眼了。","Three seconds of staring at my cup; it blinked first.",["general"],["default","playful"],"playful",2],["daily.murmur.006","daily","murmur","给自己起了个外号：沙发巡逻员。","Gave myself a title: couch patrol officer.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["daily.murmur.007","daily","murmur","哼的歌跑调了，跑得还挺远。","My humming went off-key, and wandered quite far.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.murmur.008","daily","murmur","数了数天花板的纹路，数岔了。","Counted the ceiling's lines; lost count somewhere.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.murmur.009","daily","murmur","脑子里闪过一个绝妙的点子，又忘了。","A brilliant notion drifted by, and I forgot to keep it.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.night.001","daily","night","夜色调深了背景，星星开始显影。","Night deepens the backdrop; stars start developing.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.002","daily","night","月亮把光调成了柔和模式。","The moon switched its light to soft mode.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.003","daily","night","台灯的光圈里，时间走得慢悠悠。","Inside the lamp's halo, time strolls.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.004","daily","night","安静有质感，像绒布铺开来。","Quiet has texture here, like velvet unrolling.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.005","daily","night","窗外偶尔一辆车，像流星划过街区。","Now and then a car sweeps by like a street meteor.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.night.006","daily","night","设备都打起了小呼噜，屋里只剩呼吸。","Machines snore softly; only breathing remains.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.007","daily","night","夜宵的味道，是被允许的叛逆。","A midnight snack is sanctioned rebellion.",["general"],["default","worker","playful"],"witty",2],["daily.night.008","daily","night","灯光收成一小圈，围出一座小岛。","Light gathers into a small circle, an island of glow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.night.009","daily","night","睡意来敲门了，声音很轻但很认真。","Sleepiness knocks — softly, but in earnest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["daily.stretch.001","daily","stretch","伸个懒腰，把肩上的小山卸下来。","A good stretch unloads the little hill off your shoulders.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["daily.stretch.002","daily","stretch","胳膊举过头顶，跟天花板打个招呼。","Arms overhead — say hi to the ceiling for me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.003","daily","stretch","转动脖子的咔哒声，是骨头在鼓劲。","That neck-turn crackle is your bones cheering.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.stretch.004","daily","stretch","站起身，血液放风去了。","Stand up — the blood's out for fresh air.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.005","daily","stretch","弯腰够到脚尖，算今天的低空飞行。","Touching your toes counts as today's low-altitude flight.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.006","daily","stretch","肩胛骨向后转两圈，学蝴蝶扇翅膀。","Shoulder blades roll backward twice, butterfly style.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.007","daily","stretch","眼睛离开屏幕，去看六米外的绿。","Let your eyes leave the screen for faraway green.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.stretch.008","daily","stretch","踮脚三秒，小腿在打节拍。","Three seconds on tiptoe — calves keeping the beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.stretch.009","daily","stretch","手腕转八字，写个看不见的好字。","Wrists sweep a figure-eight, writing an invisible charm.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.001","daily","window","窗外的云在开会，议题是散步。","Clouds outside are holding a meeting on strolling.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.002","daily","window","玻璃上有一道反光，正好停在杯沿。","A streak of light on the glass rests at the cup's rim.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.003","daily","window","楼下的小狗正和影子玩游戏。","The little dog downstairs is playing tag with its shadow.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.window.004","daily","window","远处的塔尖今天格外清晰。","Far off, the spire looks extra crisp today.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.005","daily","window","树叶翻了个身，露出银色的背面。","A leaf flipped over, showing its silver lining.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["daily.window.006","daily","window","鸟叫声一声搭一声，聊得挺热闹。","Birdcalls answer each other, quite the gossip.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["daily.window.007","daily","window","天空换了件新的外套。","The sky put on a different coat today.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["daily.window.008","daily","window","光在墙上走得比想象中快。","Light on the wall moves faster than expected.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.001","dream","castle","城堡的门开了，地毯一直铺到脚边……","The castle gate opens. A carpet rolls to my feet…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.castle.002","dream","castle","塔尖挂着铃铛，叮，叮……","Bells on the tower. Ding… ding…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.003","dream","castle","我是今晚的小小守梦人……","I'm the little dream keeper tonight…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.castle.004","dream","castle","护城河里游着软软的云……","Soft clouds swim lazy in the moat…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.castle.005","dream","castle","窗户一盏一盏亮起来，像小灯笼……","Windows light up one by one, like little lanterns…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.castle.006","dream","castle","楼梯会自己拐弯，真方便……","The staircase turns by itself. So handy…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.castle.007","dream","castle","舞会还没开始，鞋子先轻轻响……","The ball hasn't started. My shoes tap anyway…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["dream.clouds.001","dream","clouds","云朵枕头刚换好，蓬松度满分……","Fresh cloud pillow. Fluffiness at full marks…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.002","dream","clouds","跳上云背，一弹一弹往前走……","Hopping from cloud to cloud, boing boing…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.003","dream","clouds","棉花糖雨，慢慢往下飘……","Marshmallow rain drifting slowly down…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.clouds.004","dream","clouds","大云块变成绵羊，咩……","The big cloud turned into a sheep. Baa…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.clouds.005","dream","clouds","光从云缝里漏下来一点点……","A little light leaks through the cloud seam…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.clouds.006","dream","clouds","今天的云是奶油味的……","Today's clouds taste like cream…",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["dream.clouds.007","dream","clouds","躺好啦，云船要开航了……","All tucked in. The cloud boat departs…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.garden.001","dream","garden","花园的门没锁，花儿先说晚安……","The garden gate is unlocked. Flowers say goodnight first…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.garden.002","dream","garden","蒲公英借我一把小伞……","A dandelion lends me a tiny umbrella…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.003","dream","garden","萤火虫提灯，巡着我的梦……","Fireflies patrol my dream with little lamps…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.004","dream","garden","番茄在梦里也红着脸……","Tomatoes blush even in dreams…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.garden.005","dream","garden","秋千自己轻轻荡了一下……","The swing swayed once, all by itself…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.garden.006","dream","garden","露水排好队，等天亮点名……","Dewdrops line up for the morning roll call…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.001","dream","machine","充电的小灯，一闪，一闪……","My charging light blinks on… off…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.machine.002","dream","machine","脑内冒出小齿轮，咔哒咔哒……","Tiny gears tick inside my head… click clack…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.machine.003","dream","machine","今天的心跳是暖风机的声音……","My heartbeat sounds like a warm little fan…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.004","dream","machine","零件们排排躺，也在打呼噜……","All my parts lie down and snore too…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.machine.005","dream","machine","屏幕里下起了像素雪……","Pixel snow is falling inside my screen…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.machine.006","dream","machine","电量做成了棉花糖，慢慢融化……","My battery is cotton candy, melting slowly…",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["dream.ocean.001","dream","ocean","浪花舔着脚丫，凉凉的……","Waves lick my toes. Cool and soft…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.ocean.002","dream","ocean","小船摇啊摇，帆是月亮借的……","The little boat rocks. The moon lent its sail…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.003","dream","ocean","海底有灯笼鱼，一闪一闪……","Lantern fish down below, blink blink…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.ocean.004","dream","ocean","鲸鱼的歌很长很长，刚好当摇篮曲……","The whale song is long. A fine lullaby…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.005","dream","ocean","捡到一枚会唱歌的贝壳……","Found a seashell that hums a tune…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.ocean.006","dream","ocean","潮水退下去，星星留在沙滩上……","The tide pulls back, leaving stars on the sand…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.ocean.007","dream","ocean","梦里不怕水，慢慢飘着……","No fear of water in dreams. Just floating…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["dream.starry.001","dream","starry","星星排着队，一颗一颗跳下来……","Stars line up and hop down, one by one…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["dream.starry.002","dream","starry","银河变成了小滑梯，咻——滑下来……","The galaxy became a slide. Wheee, down we go…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["dream.starry.003","dream","starry","月亮弯弯，像谁忘了关的夜灯……","A crescent moon, like a nightlight someone left on…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.starry.004","dream","starry","数到第七颗星星，就睡着了……","Fell asleep at the seventh little star…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.starry.005","dream","starry","流星慢点跑，等等我的愿望……","Slow down, shooting star. Wait for my wish…",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["dream.starry.006","dream","starry","枕头软软的，星空也软软的……","A soft pillow, a softer starry sky…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["dream.starry.007","dream","starry","把星星收进口袋，明晚再用……","Pocketing a star for tomorrow night…",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.001","greeting","afternoon","午后好，来颗小点心补充快乐。","Good afternoon. A little snack for joy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.002","greeting","afternoon","犯困的钟点到了，眨眨眼提提神。","The drowsy hour is here. Blink and perk up.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.003","greeting","afternoon","太阳偏西了，时间过得真快呀。","The sun drifts west. How time flies.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.004","greeting","afternoon","喝口水伸个懒腰，充电五分钟。","Sip water, stretch a little. Quick recharge.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.afternoon.005","greeting","afternoon","耳朵闲下来的话，哼段小曲吧。","If your ears are free, hum a little tune.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.afternoon.006","greeting","afternoon","影子慢慢变长啦，别急着赶路。","Shadows grow long. No need to rush.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.afternoon.007","greeting","afternoon","温热的茶最配这段慢时光。","Warm tea suits this slow stretch best.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.afternoon.008","greeting","afternoon","远处看看绿树，给眼睛放个小假。","Gaze at green things far away. Eye break time.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.afternoon.009","greeting","afternoon","嘿，下午的进度我们慢慢推。","Hey. We'll nudge the afternoon along.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",2],["greeting.boot.001","greeting","boot","系统上线，小尾巴摇起来了！","Booted up. Tail already wagging!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["greeting.boot.002","greeting","boot","叮！你的桌面小邻居已就位。","Ding! Your desktop neighbor is in place.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.boot.003","greeting","boot","新的一天，从开机这一秒开始。","A new day starts the second I boot.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.boot.004","greeting","boot","我醒啦，今天也请多关照！","I'm awake. Please take care of me today!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.boot.005","greeting","boot","加载完毕，一颗蓄势待发的小像素。","Loading complete. One eager little pixel.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.boot.006","greeting","boot","眼睛睁开第一件事：找到你在哪。","First thing after boot: finding where you are.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.boot.007","greeting","boot","启动音都替我打招呼了，嗨！","Even the startup chime says hi for me!",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["greeting.boot.008","greeting","boot","各项准备就绪，随时听你使唤。","All set and ready for your commands.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.boot.009","greeting","boot","小小的我，大大的元气，上岗！","Small me, big energy. Reporting for duty!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.001","greeting","day","白天好，今天想从哪件小事开始？","Hello, daytime. Which small thing shall we start with?",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.day.002","greeting","day","日光正好，适合轻轻松松做事。","The light is just right for easy work.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.day.003","greeting","day","元气检查完毕，今天的你满分。","Energy check done. You score full marks today.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.day.004","greeting","day","早起的你很棒，今天也一起加油。","Up and at it early. Let's make today nice.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["greeting.day.005","greeting","day","今天有什么小计划？我先听为敬。","Any little plans today? My ears are ready.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.day.006","greeting","day","阳光落在桌角，光线很不错嘛。","Sunlight sits on the desk corner. Nice glow.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.007","greeting","day","把节奏调成舒服档，慢慢来也行。","Set the pace to comfortable. Slow works too.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.day.008","greeting","day","想元气满满，还是慢慢悠悠？","Full power or slow stroll today?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.day.009","greeting","day","见到你真好，一天就这样开始啦。","So good to see you. The day begins like this.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.001","greeting","night","晚上好，夜的宁静分你一半。","Good evening. Half the night's calm is yours.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.002","greeting","night","风变凉快了，今天辛苦啦。","The breeze turned cool. You worked hard today.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.003","greeting","night","路灯亮起来了，夜色很温柔嘛。","Streetlights are on. The night looks gentle.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.night.004","greeting","night","困意还在路上，我们慢慢来。","Sleepiness is still on its way. We go slow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["greeting.night.005","greeting","night","吃过晚饭了吗？我替你惦记着。","Dinner sorted? Just looking out for you.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["greeting.night.006","greeting","night","月亮上岗了，我们也安静下来。","The moon clocked in. Let's quiet down too.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["greeting.night.007","greeting","night","把夜色泡成一杯温温的茶。","Steep the night into a warm cup of tea.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["greeting.night.008","greeting","night","今天最后一段时光，交给我陪你。","The day's last stretch. Let me keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["manual.cheer.001","manual","cheer","加油加油，我把气势借给你！","Go go! Borrowing you some momentum!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.002","manual","cheer","你超棒的，我举小旗子证明。","You're great. My tiny flag proves it.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.cheer.003","manual","cheer","胜利的背景音乐已就位，请查收。","Victory music is loaded—consider it delivered.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.cheer.004","manual","cheer","干劲已灌满，出发吧！","Motivation tank full. Off we go!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.005","manual","cheer","前方交给你，呐喊交给我。","The road is yours. The cheering is mine.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.006","manual","cheer","深呼吸，然后帅气地开始吧。","Deep breath, then start in style.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.007","manual","cheer","小拳头挥起来，必胜气势！","Tiny fists up. Victory vibes!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.cheer.008","manual","cheer","我相信你，稳稳的那种。","I believe in you. Totally steady.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["manual.cheer.009","manual","cheer","把紧张抖掉，剩下的都是实力。","Shake off the nerves. The rest is skill.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.jump.001","manual","jump","跳一下，落地还有小弹性。","One hop, with a springy little landing.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.002","manual","jump","蹦两下，快乐就上头了。","Two bounces, and joy kicks in.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.003","manual","jump","起跳！影子也跟着飞。","Jump! Even my shadow takes off.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.004","manual","jump","舞步随机播放中，请欣赏。","Dance moves on shuffle. Enjoy the show.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.005","manual","jump","接到指令，原地小跳开始。","Command received. Tiny hops, starting now.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["manual.jump.006","manual","jump","落地轻不轻？我再练练。","Was that landing soft? I need more practice.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.jump.007","manual","jump","弹跳是专长，看我的。","Bouncing is my specialty. Watch this.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.jump.008","manual","jump","一轮跳完，心情亮了一个度。","One round of hops. My mood got a shade brighter.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["manual.pose.001","manual","pose","摆好啦，最帅的角度给你。","Pose set. My best angle is yours.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.002","manual","pose","比心！咔嚓，定格成功。","Finger heart! Click. Freeze frame done.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.003","manual","pose","看我的剪刀手，标准吧？","Check my peace sign. Standard issue, right?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["manual.pose.004","manual","pose","挺胸抬头，精神值拉满。","Chest out, head up. Spirits at maximum.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.005","manual","pose","转个圈……咦，我好像没有裙摆。","A twirl… huh, I seem to have no skirt.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.006","manual","pose","蹲下来的姿势，显得我很圆。","This crouch makes me look extra round.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["manual.pose.007","manual","pose","叉腰站立，小管家上线。","Hands on hips. Little supervisor online.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.pose.008","manual","pose","镜头看这里，我的招牌微笑！","Eyes on the camera. My signature smile!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.001","manual","sayhi","嗨嗨！收到你的召唤啦。","Hi hi! Your summons is received.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["manual.sayhi.002","manual","sayhi","在呢在呢，小像素立正站好。","Here, here! Standing at attention.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.003","manual","sayhi","你好呀，我的声音刚热完身。","Hello! My voice just finished warming up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.004","manual","sayhi","收到信号，本像素闪亮登场！","Signal received. This pixel takes the stage!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.005","manual","sayhi","想聊点什么？我话匣子开着呢。","What shall we chat about? I feel talkative.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["manual.sayhi.006","manual","sayhi","来啦来啦，举爪报到。","Coming, coming! Paw raised to report.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.007","manual","sayhi","我一直都在，别客气。","I've always been here. Make yourself at home.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["manual.sayhi.008","manual","sayhi","锵锵，小小问候送达！","Ta-da! One tiny greeting, delivered!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.009","manual","sayhi","跑来啦，你一叫我就到。","Here already. One call and I zoom over.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["manual.sayhi.010","manual","sayhi","嘿嘿，巧了，我也正想打招呼。","Heh, what timing. I wanted to say hi too.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.deploy.001","meme","deploy","三、二、一，点火倒数！","Three, two, one—ignition countdown!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.deploy.002","meme","deploy","小火箭加满燃料，就差一声令下。","Little rocket fully fueled—one word and it goes.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.deploy.003","meme","deploy","上线倒计时，心跳同步加速。","Going-live countdown; my heart keeps pace.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.deploy.004","meme","deploy","烟雾腾起，祝一路顺风。","Smoke billowing—wishing it smooth skies.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.deploy.005","meme","deploy","按下发射钮的瞬间，超帅。","The instant you press launch? So cool.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.001","meme","doge","斜眼看看，不对劲哦。","Side-eye engaged. Something's off.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.doge.002","meme","doge","嗯哼，我什么都没看见哦。","Mm-hm. I saw absolutely nothing.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.003","meme","doge","眯眼扫描中，请保持微笑。","Narrow-eye scan running; please keep smiling.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doge.004","meme","doge","这个眼神，懂的都懂。","This look? If you know, you know.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",1],["meme.doge.005","meme","doge","可疑指数五颗星，观察中。","Suspicion level: five stars. Observing.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doubt.001","meme","doubt","嗯？这里好像有点怪。","Hm? Something here feels a bit odd.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.doubt.002","meme","doubt","头顶冒出三个小问号。","Three tiny question marks popped up overhead.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.doubt.003","meme","doubt","真的是这样吗，让我想想。","Is that really so? Let me think it over.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.doubt.004","meme","doubt","这个理由，我暂时保留意见。","On that excuse, I'll reserve judgment for now.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.doubt.005","meme","doubt","越想越觉得哪里不对劲。","The more I think, the less it adds up.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.kyun.001","meme","kyun","心跳漏了半拍，好可爱！","My heart skipped half a beat—too cute!",["general"],["default","playful","gentle"],"playful",5],["meme.kyun.002","meme","kyun","咻——被击中小心脏了。","Twang—right in my tiny heart.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.kyun.003","meme","kyun","这一下酥酥麻麻的。","That gave me soft little tingles.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.kyun.004","meme","kyun","耳朵尖都悄悄红透啦。","Even my ear tips are quietly blushing.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.kyun.005","meme","kyun","满脑子都是粉红泡泡。","My head is full of pink bubbles.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.meeting.001","meme","meeting","会议脸已就位，专业点头。","Meeting face on; nodding professionally.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.meeting.002","meme","meeting","这场会本可以是一封便签。","This meeting could have been a sticky note.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.meeting.003","meme","meeting","假装记笔记，其实画了只猫。","Pretending to take notes; drew a cat instead.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.meeting.004","meme","meeting","会议中场，咖啡又续上一杯。","The meeting-room coffee got topped up again.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.meeting.005","meme","meeting","发言轮到我了吗？手已备好。","My turn to talk yet? Hand on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.ojisan.001","meme","ojisan","递上冷笑话一则，请慢用。","One cold joke, served fresh—enjoy.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.ojisan.002","meme","ojisan","冷不丁来一句，接住没？","A one-liner out of nowhere—did you catch it?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.ojisan.003","meme","ojisan","中年式幽默，突然发动。","Dad-joke mode: suddenly engaged.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",1],["meme.ojisan.004","meme","ojisan","我不装了，搞笑担当就是我。","Fine, no more pretending—I'm the comedian here.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.ojisan.005","meme","ojisan","挤眉弄眼，效果加倍。","One exaggerated wink, double the effect.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.001","meme","omg","等等等等，让我缓缓！","Wait wait wait—give me a second!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.omg.002","meme","omg","哇哦，眼睛瞪得溜圆！","Whoa—eyes open perfectly round!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.003","meme","omg","情况有点离谱，信息量超大！","This is wild—way too much to take in!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.omg.004","meme","omg","下巴差点掉到桌面上。","My jaw nearly bounced off the desk.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.omg.005","meme","omg","惊得羽毛都竖起来了。","Startled so much my feathers stood straight up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.peace.001","meme","peace","耶——胜利手势比起来！","Yay—throwing up the victory sign!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.peace.002","meme","peace","放轻松，比个耶，一切都会顺的。","Easy does it—flash a peace sign, things will smooth out.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["meme.peace.003","meme","peace","手举得高高，比一个！","Hands up high—one peace sign coming up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.peace.004","meme","peace","比个耶，保持微笑，稳稳当当。","Peace sign up; keep smiling, nice and steady.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["meme.peace.005","meme","peace","剪刀手已就位，咔嚓。","Peace fingers ready—say cheese!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.review.001","meme","review","放大镜擦亮，准备找茬。","Polishing my magnifier—ready to spot things.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.review.002","meme","review","红笔在手，温柔批注。","Red pen in hand, gentle comments only.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.review.003","meme","review","逐行巡逻中，敬业脸。","Line-by-line patrol, professionally serious.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.review.004","meme","review","此处细节满分，我多看了三秒。","Full marks for this detail; I stared three extra seconds.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.review.005","meme","review","审阅模式开启，请多指教。","Review mode on; pointers welcome.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["meme.sike.001","meme","sike","反转来得猝不及防！","The twist arrived with zero warning!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.sike.002","meme","sike","嘿嘿，骗到你了吧。","Hehe—gotcha, didn't I?",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.sike.003","meme","sike","剧情急转弯，扶稳了。","Sharp plot turn—hold on tight.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.sike.004","meme","sike","上一秒认真的我，撤回。","Serious me from one second ago? Retracted.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["meme.sike.005","meme","sike","皮这一下，真的很开心。","Being cheeky for one beat—worth every bit.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.smilepain.001","meme","smilepain","干笑两声，继续营业。","Two dry laughs, then back to business.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["meme.smilepain.002","meme","smilepain","表面平静，内心在扶墙。","Calm on the surface; holding the wall inside.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.smilepain.003","meme","smilepain","这个微笑，含泪量百分之一。","This smile: one percent tear content.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.smilepain.004","meme","smilepain","苦中带甜，像黑巧克力。","Bittersweet, like dark chocolate.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.smilepain.005","meme","smilepain","苦笑里藏着一点点释然。","A wry smile hiding a pinch of relief.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["meme.wakuwaku.001","meme","wakuwaku","心怦怦跳，期待值拉满！","Heart going pitter-patter—hype at maximum!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.wakuwaku.002","meme","wakuwaku","迫不及待想看下一步！","Can't wait to see what happens next!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.wakuwaku.003","meme","wakuwaku","兴奋得原地蹦了三蹦。","So excited I'm bouncing on the spot.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["meme.wakuwaku.004","meme","wakuwaku","好戏要开场了，坐直了！","The show is about to start—sitting up straight!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.wakuwaku.005","meme","wakuwaku","搓手手，就等这一刻。","Rubbing my little hands—this is the moment.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["meme.worship.001","meme","worship","膜拜大佬，请收下膝盖。","Bowing to the master—please accept my knees.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["meme.worship.002","meme","worship","眼里闪的全是小星星。","My eyes are nothing but tiny stars.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.worship.003","meme","worship","这波操作，供起来看。","This move goes straight onto the shrine.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["meme.worship.004","meme","worship","太强了，需要仰头看。","So impressive I have to tilt my head up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["meme.worship.005","meme","worship","大神请赐教，我拿小本本记。","Teach me, oh master—my notebook is ready.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.001","topic","code","新代码一行行成形，我负责打节拍。","Fresh lines taking shape—I'll keep the beat.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.002","topic","code","新变量像新朋友，起个响亮的名字。","New variables are new friends; give them ringing names.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.003","topic","code","函数一层套一层，像剥洋葱找香味。","Functions nest in layers, like peeling an onion for its aroma.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.code.004","topic","code","缩进排整齐，强迫症看了都想鼓掌。","Neat indentation deserves a little round of applause.",["code"],["default","tech","playful"],"witty",3],["topic.code.005","topic","code","逻辑理顺的时候，心里咔哒一声。","When the logic straightens out, something clicks inside.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.code.006","topic","code","先让雏形站起来，姿态可以慢慢练。","Let the rough draft stand first; practice its posture later.",["code"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.code.007","topic","code","键盘热乎乎，灵感也冒泡。","The keyboard is warm, and ideas are bubbling.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.code.008","topic","code","一边写一边自言自语，我们的专属频道。","Thinking out loud on our own little channel.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.001","topic","data","数字排排坐，故事自己会开口。","Numbers sit in rows, ready to tell their own story.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.002","topic","data","图表是数字的相册，挑张好看的。","Charts are the numbers' photo album; pick a nice one.",["data"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.data.003","topic","data","异常值不是捣蛋鬼，是新线索的门铃。","An outlier isn't a troublemaker; it's the doorbell of a new clue.",["data"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.data.004","topic","data","先把脏数据搓洗干净，再下锅。","Scrub the messy data clean before it hits the pan.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.005","topic","data","均值会撒小谎，分布才掏心窝。","Averages fib a little; distributions speak from the heart.",["data"],["default","tech","calm"],"witty",3],["topic.data.006","topic","data","趋势像河流，弯一下不代表改道。","A trend is a river; one bend isn't a new course.",["data"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.data.007","topic","data","标好单位，数字才穿上衣服出门。","Label the units, and numbers go out properly dressed.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.data.008","topic","data","一眼看不懂的图，就让眼睛多住一会儿。","If a chart puzzles you, let your eyes stay a while.",["data"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.debug.001","topic","debug","线索排成一排，像侦探的放大镜巡游。","Clues line up for a detective's magnifier parade.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.debug.002","topic","debug","别怕，再狡猾的虫子也有脚印。","Don't worry; even the sneakiest bug leaves footprints.",["debug"],["default","gentle","playful"],"encouraging",3],["topic.debug.003","topic","debug","先看最小的一块拼图，全貌会自己浮现。","Start with the smallest puzzle piece; the picture emerges.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.004","topic","debug","打个断点，让时间停下来陪我们想想。","Set a breakpoint and let time pause while we think.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.005","topic","debug","日志会讲故事，我们当安静的听众。","Logs tell stories; we'll be the quiet audience.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.debug.006","topic","debug","猜测列个清单，一个个温柔地排除。","List the suspects and gently rule them out, one by one.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.debug.007","topic","debug","虫子现形记，即将上映。","The bug-unmasking show, coming right up.",["debug"],["default","worker","tech","gentle","playful","calm"],"witty",2],["topic.debug.008","topic","debug","皱着眉的功夫，答案可能正在眨眼。","While brows furrow, the answer might be winking nearby.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.001","topic","deploy","倒计时三二一，稳稳握住扶手。","Three, two, one — hold the handrail nice and steady.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.002","topic","deploy","新版本出门前，帮它整整衣领。","Straighten the new version's collar before it heads out.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.deploy.003","topic","deploy","一键起飞的感觉，风都来送行。","One tap to take off — even the wind came to see us off.",["deploy"],["default","worker","playful"],"playful",3],["topic.deploy.004","topic","deploy","清单逐项打勾，仪式感拉满。","Ticking the checklist, full ceremony mode.",["deploy"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.deploy.005","topic","deploy","灰度就像浅水区，先试试水温。","A gradual rollout is the shallow end — try the water first.",["deploy"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.deploy.006","topic","deploy","发布说明写温暖点，读的人会笑。","Write release notes warmly, and readers will smile.",["deploy"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.deploy.007","topic","deploy","回滚按钮是安全气囊，存在就安心。","The rollback button is our airbag; it calms just by existing.",["deploy"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.deploy.008","topic","deploy","想象彩带飘落的样子，先在心里撒一把。","Imagining the confetti — sprinkling some in my heart first.",["deploy"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.design.001","topic","design","留白不是空着，是给眼睛的休息区。","Whitespace isn't empty; it's a rest stop for the eyes.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.002","topic","design","色盘上的邻居，牵手才好看。","Palette neighbors look best holding hands.",["design"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.design.003","topic","design","圆角是把尖锐的话说温柔。","Rounded corners are sharp words spoken softly.",["design"],["default","gentle","playful"],"soft",2],["topic.design.004","topic","design","字号有台阶，一级一级慢慢上。","Type sizes form stairs — climb one gentle step at a time.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.005","topic","design","对齐线是隐形的尺子，心里要有。","Guides are invisible rulers; keep them in your heart.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.006","topic","design","调好对比度，每个字都站得笔直。","With good contrast, every letter stands tall.",["design"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.design.007","topic","design","挪两像素，整个画面忽然松了口气。","Nudge it two pixels, and the whole scene exhales.",["design"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.design.008","topic","design","图标小小的，脾气要大大的好。","Tiny icons should have the sunniest temperament.",["design"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.general.001","topic","general","你在忙的时候，我安静地陪着。","While you're busy, I'll keep quiet company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",5],["topic.general.002","topic","general","一步一步来，节奏由你定。","Step by step; you set the pace.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["topic.general.003","topic","general","卡壳的时候，发会儿呆也算休息。","On stuck days, zoning out a little counts as rest.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.004","topic","general","我把疑问都装进口袋，需要时再掏。","I've pocketed all the questions, ready when you are.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.general.005","topic","general","深呼吸一口，让思路自己摆回原位。","One deep breath lets the thoughts settle back in place.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.general.006","topic","general","不管风从哪边来，都当成顺风。","Whichever way the wind blows, call it a tailwind.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.general.007","topic","general","陪跑的意义就是：你抬头时我在。","That's what a pacer is for — here when you look up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.008","topic","general","小小的坚持，攒着攒着会发光。","Little bits of persistence add up to a glow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.general.009","topic","general","有不懂的就喊我，喊声不大也听得见。","Call if anything's unclear; even a soft call carries.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.general.010","topic","general","完成任务的是你，负责欢呼的是我。","You do the finishing; I handle the cheering.",["general"],["default","worker","playful"],"playful",3],["topic.git.001","topic","git","分岔的小路都记得来时的方向。","Even forked paths remember where they came from.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.002","topic","git","每次小步记录，都是给未来的存档点。","Each small commit is a save point for future-you.",["git"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.git.003","topic","git","历史不会说谎，时光机就在手边。","History never fibs, and the time machine is right here.",["git"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.git.004","topic","git","合并前先喝口水，冲突也能好好聊。","Sip some water before merging; conflicts can be talked out.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.005","topic","git","标签一枚，钉住今天的坐标。","One little tag, pinning today's coordinates.",["git"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.git.006","topic","git","暂存区像候车室，上车前再检查一次。","Staging area as waiting room — one last look before boarding.",["git"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.git.007","topic","git","主干道在远方，捎句问候给它。","The main branch is far away; send it a little hello.",["git"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.git.008","topic","git","写清楚来龙去脉，未来的我们会感谢现在。","Spell out the why, and future-us will send thanks.",["git"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.001","topic","planning","大石头先画地图，再一块块搬。","Map the big rock first, then move it piece by piece.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.002","topic","planning","任务列长了别慌，从头念一遍。","Long list? Don't panic — read it to yourself once.",["planning"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.003","topic","planning","优先级是乐队指挥，跟着手势走。","Priority is the conductor; follow the baton.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.004","topic","planning","今天的尽头画条线，明天的事明天说。","Draw a line at today's edge; tomorrow waits its turn.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.planning.005","topic","planning","估时间留点余量，像汤留点沸腾空间。","Pad your time estimates like leaving room in the pot.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.planning.006","topic","planning","先挑一颗最软的柿子捏。","Start with the lowest-hanging fruit on the tree.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.planning.007","topic","planning","里程碑是小旗子，插上去就很提气。","Milestones are little flags; plant one, feel the lift.",["planning"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.planning.008","topic","planning","计划是草稿，允许它被橡皮擦修改。","Plans are drafts; let the eraser have a say.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.001","topic","research","顺着参考文献一路寻宝去。","Following the references on a treasure hunt.",["research"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.research.002","topic","research","读不懂的段落先泡壶茶，回来就熟了。","Steep the tricky paragraph like tea; it mellows on return.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.003","topic","research","把问题圈出来，地图一下小了一半。","Circle the question, and the map shrinks by half.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.004","topic","research","笔记是第二大脑，随手喂它两口。","Notes are the second brain; toss it a snack now and then.",["research"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.research.005","topic","research","三个来源点头，事情才算数。","When three sources nod along, it counts.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.research.006","topic","research","换个关键词敲门，说不定有人应。","Knock with a different keyword; someone may answer.",["research"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.research.007","topic","research","别人的结论是路牌，不是终点。","Others' conclusions are signposts, not destinations.",["research"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["topic.research.008","topic","research","好奇心带路，岔道也是风景。","Let curiosity lead; even detours are scenery.",["research"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.001","topic","review","逐行慢慢看，像逛画展不赶时间。","Reading line by line, like strolling a gallery unhurried.",["review"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.review.002","topic","review","好问题比好答案更闪亮，尽管举手。","Good questions outshine good answers — raise yours.",["review"],["default","tech","playful"],"witty",3],["topic.review.003","topic","review","细小的闪光也值得被看见，我们慢慢扫。","Even tiny sparkles deserve a slow, careful sweep.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.004","topic","review","意见是礼物，包装朴素也真心。","Feedback is a gift, even in plain wrapping.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.review.005","topic","review","接缝处多看两眼，风最爱从那里溜。","Check the seams twice; wind loves sneaking through.",["review"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.review.006","topic","review","名字念得顺口，整段读起来像小诗。","When names read smoothly, the whole passage sings.",["review"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.review.007","topic","review","妙笔一处，记进小本本。","One clever stroke, noted in my little notebook.",["review"],["default","worker","tech","gentle","playful","calm"],"playful",2],["topic.review.008","topic","review","优点先说，建议排着队温柔补上。","Praise first, then gentle suggestions in a tidy queue.",["review"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.test.001","topic","test","让测试小队先跑一圈，我们在终点挥手。","Let the test squad run a lap; we'll wave at the finish.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.002","topic","test","每一个用例都是小小守门员。","Every test case is a tiny goalkeeper.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.003","topic","test","红灯绿灯都是信号，慢慢读它们的话。","Red and green are both signals; read them calmly.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.test.004","topic","test","覆盖率高一点，睡觉踏实一点点。","Slightly more coverage, slightly sounder sleep.",["test"],["default","worker","playful"],"encouraging",3],["topic.test.005","topic","test","边界情况是藏在角落的小精灵，挨个问好。","Edge cases are sprites in corners; greet them one by one.",["test"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.test.006","topic","test","模拟一场小雨，试试伞结实不。","Simulate a little rain and see if the umbrella holds.",["test"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.test.007","topic","test","测试不是考试，是给代码系的安全带。","Tests aren't exams; they're the seatbelt for your code.",["test"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.test.008","topic","test","跑一遍全量，像给花园浇一次透水。","A full run waters the whole garden, deep and slow.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.write.001","topic","write","第一句话最难，先轻轻推它一把。","The first sentence is hardest; give it a gentle push.",["write"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.write.002","topic","write","删掉也是一种写作，剪刀也算笔。","Deleting is writing too — scissors count as pens.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["topic.write.003","topic","write","想到啥先倒出来，整理交给下一遍。","Pour the thoughts out first; tidying comes next pass.",["write"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["topic.write.004","topic","write","卡住了？从结尾绕条小路。","Stuck? Take the little detour through the ending.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.write.005","topic","write","好句子是捡来的，兜里先装满碎纸条。","Good lines are found objects; pocket every scrap.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["topic.write.006","topic","write","读者在对面坐着，写的时候看着他笑。","Picture the reader across the table, smiling along.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",3],["topic.write.007","topic","write","标题慢慢会长出来，别急着拔苗。","Titles grow in their own time; no yanking allowed.",["write"],["default","worker","tech","gentle","playful","calm"],"calm",3],["topic.write.008","topic","write","写完读出声，耳朵会抓出小疙瘩。","Read it aloud; your ears will catch the little bumps.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.fog.001","weather","fog","雾把远处的楼藏起来了，捉迷藏呢。","The fog hides the towers. A round of hide and seek.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.fog.002","weather","fog","白蒙蒙的一片，世界像蒙上了纱。","A pale white veil drapes over the whole world.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.fog.003","weather","fog","路灯成了毛茸茸的光球，一颗一颗。","Streetlamps turn into fuzzy orbs, one by one.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.fog.004","weather","fog","出门慢些走，我在这里替你看家。","Take it slow out there. I'll mind the home front.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.fog.005","weather","fog","这种天气适合发呆，眼睛也想放假。","This weather suits daydreaming. Even eyes want a break.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.fog.006","weather","fog","等雾散开，景色会像礼物一样展开。","When the fog lifts, the view unwraps like a gift.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.frost.001","weather","frost","窗花开了，冰做的蕾丝边。","Frost flowers bloomed on the window. Icy lace.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.frost.002","weather","frost","呼出的气都变白了，冬天的小魔法。","Your breath turns white. A little winter magic.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.frost.003","weather","frost","草地镀了层薄薄的银，亮晶晶。","The grass wears a thin silver coat. So sparkly.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.frost.004","weather","frost","手套围巾都上岗了，装备很齐全嘛。","Gloves and scarves on duty. Full winter gear!",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.frost.005","weather","frost","霜天的阳光看着就很脆，透亮透亮的。","Frosty sunlight looks crisp and clear.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",2],["weather.frost.006","weather","frost","捧杯热可可，给手指找个暖和的家。","Hold some cocoa. Give your fingers a warm home.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.heat.001","weather","heat","太阳好卖力呀，我们也放慢半拍吧。","The sun works overtime. Let's slow down a beat.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.heat.002","weather","heat","好想喝一口冰柠檬水呀。","Craving one icy sip of lemonade right now.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.heat.003","weather","heat","风扇转圈圈的样子，像在跳舞给我看。","The fan spins around like it's dancing for me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.heat.004","weather","heat","树荫是个好去处，凉快又安静。","Tree shade is a great spot. Cool and quiet.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.heat.005","weather","heat","热热的午后，适合窝着少动弹。","A hot afternoon suits staying cozy and still.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.heat.006","weather","heat","西瓜切成小月牙，看着就凉快。","Watermelon wedges look cool all by themselves.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.001","weather","rain","雨点在窗上打小鼓，听得多认真。","Raindrops drum on the window. Listen closely.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["weather.rain.002","weather","rain","雨天适合把台灯调成暖色，泡杯热茶。","Rainy days call for warm lamp light and hot tea.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.rain.003","weather","rain","玻璃上的雨画，每一幅都不重样。","Every rain drawing on the glass is one of a kind.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.004","weather","rain","屋里干干净净，雨声交给窗外。","We stay snug inside. The rain can serenade the street.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.rain.005","weather","rain","好像有雨的气味飘进来了，清清爽爽。","A fresh rainy scent seems to drift in. So crisp.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.rain.006","weather","rain","门口的雨伞排好队了，出门带一把吧。","The umbrellas lined up at the door. Take one along.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.rain.007","weather","rain","把雨声当背景音，专心这件事交给你。","Rain as background music. Focus is your act.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.rain.008","weather","rain","窗边的位置今天最抢手，雨景限定。","The window seat is in demand today. Rain view only.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["weather.snow.001","weather","snow","外面白茫茫的，像撒了一层糖霜。","Everything outside looks dusted with sugar.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.002","weather","snow","雪落得好轻，怕吵醒谁似的。","Snow falls so gently, as if afraid to wake someone.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.snow.003","weather","snow","想堆一个小雪人，给它围我的围巾。","I want to build a tiny snowman and lend it my scarf.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.004","weather","snow","哈一口气，在玻璃上画个笑脸吧。","Breathe on the glass and draw a smiley face.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.005","weather","snow","窝进毯子里，把雪天的冷关在门外。","Curl into the blanket. The chill stays outside.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.snow.006","weather","snow","脚下的雪咯吱咯吱，像在打拍子。","Snow squeaks underfoot, keeping the beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.snow.007","weather","snow","手心里接一朵雪花，看它慢慢变水滴。","Catch a snowflake. Watch it become a tiny drop.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.001","weather","thunder","轰隆一声，天空在打大鼓呢。","Boom. The sky is playing a big drum.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.thunder.002","weather","thunder","雷声有点响，我把音量调小一点陪你。","The thunder is loud. I'll stay close and hushed.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.003","weather","thunder","闪电画了一下，天空亮了一瞬。","A flash drew a line. The sky blinked once.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.thunder.004","weather","thunder","打雷的夜晚，我们紧挨着坐。","On a thunder night, we sit close together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.thunder.005","weather","thunder","雨点跟着雷声跑，热闹了一阵。","Raindrops chase the thunder. Quite a parade.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["weather.thunder.006","weather","thunder","别怕别怕，我在你旁边，一起听。","Don't be scared. I'm right beside you, listening.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.001","weather","wind","窗帘被风吹得鼓鼓的，像一面小帆。","The curtain billows in the wind like a little sail.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.wind.002","weather","wind","听风穿过树叶，沙沙的悄悄话。","Hear the wind in the leaves. Rustling secrets.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.003","weather","wind","有风的日子，帽子要按住才安心。","On windy days, hold your hat down tight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["weather.wind.004","weather","wind","云朵被风推着跑，天空今天很热闹。","Clouds get pushed along. The sky is busy today.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["weather.wind.005","weather","wind","关半扇窗，留一条缝给风声听。","Leave the window a crack, just for wind songs.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["weather.wind.006","weather","wind","头发被吹乱了，也顺便吹走了烦恼。","Wind ruffles your hair and tidies worries away.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.001","work","compacting","上下文有点满，帮你叠叠整齐。","The context is getting full—let me fold it neat for you.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.compacting.002","work","compacting","衣柜整理中，常穿的放最外层。","Wardrobe tidy-up in progress; the everyday pieces go up front.",["write"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.003","work","compacting","把厚厚的笔记压成一张小抄。","Pressing a thick stack of notes into one cheat sheet.",["write"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.compacting.004","work","compacting","书页合上，精华做成书签。","Pages close; the best parts become a bookmark.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.005","work","compacting","瘦身时间到，留下的都是干粮。","Slim-down time—what stays is all trail food.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.006","work","compacting","树枝修一修，来年长得更好。","Prune the branches a little; next season grows better.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.007","work","compacting","浓缩的都是精华，小杯更够味。","Condensed means concentrated—a small cup, bigger flavor.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.compacting.008","work","compacting","行李箱重新打包，轻装上路。","Repacking the suitcase—traveling light from here.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.compacting.009","work","compacting","桌面归置归置，抽屉喘口气。","Tidy the desk a bit; let the drawers catch a breath.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.compacting.010","work","compacting","茶叶沉底，茶汤更清亮了。","Tea leaves settle, and the cup turns clearer.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.011","work","compacting","书架重新排一遍，找书更快。","Reshelve the books and everything is easier to find.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.compacting.012","work","compacting","弹簧压到底，是为了跳更远。","The spring compresses fully, all to leap farther.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.013","work","compacting","地图折小了，路都还认得。","The map folds small, but it still knows every road.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.compacting.014","work","compacting","长话短说，故事还接着讲。","Long story made short—we keep right on telling it.",["write"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.compacting.015","work","compacting","扫帚挥一挥，角落也亮堂。","One sweep of the broom, and the corners brighten.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.compacting.016","work","compacting","背包减重，步子更轻快了。","Backpack lightened; the steps turn bouncier.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.compacting.017","work","compacting","收纳盒各归各位，清爽。","Everything boxed back in place—so refreshing.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.001","work","error","这轮没成，先不急着下结论。","This round didn't land—no hurry to conclude anything.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.error.002","work","error","小磕绊而已，我们慢慢来。","Just a little stumble; we'll take it slow.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.error.003","work","error","深呼吸，问题最喜欢被温柔对待。","Deep breath—problems respond best to gentle handling.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.004","work","error","别灰心，卡住的回合常有。","Chin up—stuck rounds happen to everyone.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.error.005","work","error","我在这儿，陪你一起看回放。","I'm right here—we can watch the replay together.",["debug"],["default","gentle","calm"],"soft",3],["work.error.006","work","error","弯路也是路，风景不亏。","Detours are roads too, with scenery to boot.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.error.007","work","error","摔了一小跤，拍拍灰再出发。","A tiny fall—brush off the dust and off we go.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["work.error.008","work","error","回合先记上一笔，下局再战。","Let's log this round and rally for the next.",["debug"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.009","work","error","没关系，这种小状况很常见。","It's okay—little hiccups like this are common.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.error.010","work","error","小螺丝松了点，拧一拧再试试。","A tiny screw came loose—tighten it and try again.",["debug"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.error.011","work","error","停一下没关系，节奏由你定。","Pausing is fine; you set the tempo.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.012","work","error","这道题先倔着，喝口水再聊。","This one's being stubborn; sip some water and we'll chat.",["debug"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.error.013","work","error","翻篇也是一种本事，不纠结。","Turning the page is a skill of its own—no dwelling.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.error.014","work","error","哦豁，小插曲来串门了，不怕。","Oh-ho, a little interlude came knocking—no fear.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.error.015","work","error","慢慢排查，线索会自己浮上来。","Take the sleuthing slow; clues float up on their own.",["debug"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.016","work","error","云散了自然见晴，不急这一时。","Clouds clear when they clear; no rush this minute.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.error.017","work","error","一时卡壳不算数，故事还长。","One stuck beat doesn't count against a long story.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.subagent.001","work","subagent","任务小队整装出发，口袋都鼓鼓的。","The task squad sets out with plump little pockets.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",4],["work.subagent.002","work","subagent","兵分几路，脚步声都听得见。","Split into several columns—I can hear every footstep.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.003","work","subagent","蜂群倾巢出动，这波调度真利索。","The whole swarm takes flight—tidy dispatching.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.subagent.004","work","subagent","起跑线上挤满了小选手。","The start line is packed with little runners.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.005","work","subagent","左手一只，右手一只，热闹了。","One in each hand—what a lively handful.",["general"],["default","playful","gentle"],"playful",3],["work.subagent.006","work","subagent","分身有术，一眼看不过来啦。","So many clones at once—my little eyes can't keep up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.007","work","subagent","蚂蚁们扛着任务，排队过独木桥。","Ants carrying their tasks, lining up across the log bridge.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.008","work","subagent","好几条线同时通电，灯一起亮了。","Several lines powered at once—the lamps light up together.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.subagent.009","work","subagent","多点开花，每朵都有进展。","Blooming from several points; every bud is moving along.",["research"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.subagent.010","work","subagent","风筝放上去好几只，线还在你手里。","Several kites aloft, strings all in your hand.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.subagent.011","work","subagent","车道全开，谁也不堵谁。","All lanes open—nobody stuck behind anybody.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.subagent.012","work","subagent","一支舰队各自巡航，回港时再碰头。","A fleet cruising its own waters, regrouping back at port.",["planning"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.subagent.013","work","subagent","几口井同时打水，浇各自的田。","Several wells drawing water, each for its own field.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.014","work","subagent","齐头并进的感觉，真踏实。","Advancing abreast like this feels so solid.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.subagent.015","work","subagent","帷幕拉开，几位配角一起登场。","Curtain up—several supporting actors take the stage.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.016","work","subagent","陀螺们一起转，没有一只偷懒。","The spinning tops whirl together; not one slacks off.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.subagent.017","work","subagent","声部一层叠一层，和声厚起来了。","Voice over voice—the harmony stacks up rich.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.001","work","success","这一轮漂亮收官，撒花！","A clean finish this round—confetti time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",4],["work.success.002","work","success","为这一步，来段庆祝舞。","A little victory dance for this step.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.003","work","success","收工提示音：叮！","Wrap-up chime: ding!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",5],["work.success.004","work","success","进度条又前进一格，开心。","The bar moved one more notch—happy about that.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.005","work","success","给这轮表现盖个小红花。","One flower stamp, earned this round.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.006","work","success","唰——记分牌添了一分。","Swoosh—up goes one more point on the scoreboard.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.007","work","success","落地干脆，掌声先鼓为敬。","Clean landing—applause first, as a courtesy.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.success.008","work","success","咔嚓，给此刻拍张纪念照。","Click—a keepsake photo of this very moment.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.009","work","success","又翻过一座小山坡，歇口气。","Another little hill crossed—time for a breather.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.success.010","work","success","哒哒，小蹄子踩出胜利步点。","Tap-tap—little hooves prancing out a victory beat.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.011","work","success","这波配合默契，值得击掌。","Smooth teamwork there—high five earned.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.success.012","work","success","星星贴纸，奖励这一程。","A star sticker to mark this stretch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.013","work","success","阶段小旗插好了，风景不错。","A stage flag planted—the view from here is nice.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.success.014","work","success","干得利索，我尾巴都翘起来了。","So slick my tail is curling with pride.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.success.015","work","success","这一下，稳稳放进「已完成」。","This one goes neatly into the done pile.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.success.016","work","success","你瞧，成果正在发光呢。","Look—what you made is glowing.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",4],["work.success.017","work","success","小小的完成感，最治愈了。","A small sense of done goes a long way.",["general"],["default","gentle","calm"],"soft",3],["work.thinking.001","work","thinking","别吵别吵，脑细胞正在加班。","Shh—the little brain cells are working overtime.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.002","work","thinking","猜不到它在想什么，只知道相当认真。","No clue what it's mulling, just that it's deep in it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.thinking.003","work","thinking","思绪像雪花，一片片飘向答案。","Thoughts drift like snowflakes toward an answer.",["research"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.thinking.004","work","thinking","小灯泡忽明忽暗，灵感在路上。","The little bulb flickers; inspiration is en route.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.005","work","thinking","这份专注，值得我安静地守着。","Focus like this deserves my quiet company.",["general"],["default","gentle","calm"],"calm",4],["work.thinking.006","work","thinking","谜题正在一层层拆开包装。","The riddle is unwrapping itself layer by layer.",["planning"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.thinking.007","work","thinking","好答案喜欢吊胃口，再等等。","Good answers love the suspense—give it a bit more.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.008","work","thinking","我踮脚偷看，还是没跟上思路。","I tiptoe up for a peek, still can't follow the thread.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.009","work","thinking","前奏还没停，正曲更值得等。","The prelude isn't over; the main tune is worth the wait.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.thinking.010","work","thinking","心里的小闹钟滴答替它计时。","My little clock ticks along, keeping time for it.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.thinking.011","work","thinking","想法在里面搭积木呢，搭好会响。","Ideas are stacking blocks in there; you'll hear the click.",["planning"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.012","work","thinking","快看，专注值正在拉满。","Look, the focus meter is maxing out.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",4],["work.thinking.013","work","thinking","安静点，答案正在敲最后一个字。","Hush—the answer is typing its final word.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.thinking.014","work","thinking","思考中的它，像一头深潜的鲸。","Right now it dives deep, whale-deep in thought.",["research"],["default","calm","gentle"],"calm",3],["work.thinking.015","work","thinking","脑内风暴过境，总会留下彩虹。","A brainstorm just passed; rainbows tend to follow.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.thinking.016","work","thinking","等一个豁然开朗的瞬间。","Waiting for the aha moment to land.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.thinking.017","work","thinking","沉住气，转折点常常来得突然。","Steady now—the turning point loves a surprise.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.thinking.018","work","thinking","听，思考的嗡嗡声又响起来了。","Listen—the hum of hard thinking is back.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",2],["work.tool.001","work","tool","工具跑起来啦，先给它点时间。","The tool is off and running; let's give it a moment.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.tool.002","work","tool","等结果的空档，我帮你盯着转圈。","While it runs, I'll keep watch and do the waiting spin.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.003","work","tool","咕嘟咕嘟，锅里炖着什么呢？","Bubble bubble—what's simmering in that pot, I wonder?",["research"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.004","work","tool","这一步转得挺稳，我盯着呢。","Turning along nicely; I'm keeping an eye on it.",["test"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.005","work","tool","让子弹再飞一会儿，不急。","Let it run its course a little longer—no rush.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.006","work","tool","接力棒在半空中，下一棒蓄势待发。","The baton is mid-air; the next runner is all set.",["test"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.007","work","tool","神秘的黑匣子，正在酝酿发言。","The mysterious black box is composing its remarks.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.008","work","tool","种子刚埋下，发芽需要一点耐心。","Seeds just tucked in; sprouting takes a bit of patience.",["research"],["default","worker","tech","gentle","playful","calm"],"soft",3],["work.tool.009","work","tool","传送带缓缓前进，货还在路上。","The conveyor belt creeps along; the goods are en route.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.010","work","tool","我趴在旁边看，眼睛都不眨。","Watching from up close without blinking.",["general"],["default","playful","gentle"],"playful",3],["work.tool.011","work","tool","钓鱼要有耐心，浮漂动就有惊喜。","Fishing rewards patience—one nibble and there's a surprise.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.012","work","tool","蛋壳轻轻晃，小家伙快出来了。","The shell is wobbling—something's about to hatch.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.013","work","tool","嗡——引擎预热中，别打扰它。","Vrrm—engine warming up; let it be for now.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["work.tool.014","work","tool","矿灯戴好，下面正在挖宝。","Helmet lamp on—treasure is being mined down there.",["data"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.tool.015","work","tool","结果还蒙着红盖头，猜猜看？","The result still wears its red veil—care to guess?",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.tool.016","work","tool","拼图一块块归位，我看得入迷。","Piece by piece the puzzle settles—I can't look away.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.tool.017","work","tool","轻点声，关键一步进行中。","Softly now—a key step is underway.",["general"],["default","gentle","calm"],"soft",3],["work.typing.001","work","typing","键盘哒哒哒，是最解压的鼓点。","Tap-tap-tap—the most soothing drumline.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",5],["work.typing.002","work","typing","代码一行行落下，像场小雨。","Lines of code settling down like gentle rain.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.003","work","typing","唰唰唰，屏幕上的字追着光标跑。","Whoosh—the words chase the cursor across the screen.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.004","work","typing","这个节奏，稳得像老织布机。","Steady as an old loom, this rhythm.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.005","work","typing","手速起飞啦，我在旁边鼓掌。","Fingers taking off; I'll clap from the sidelines.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.006","work","typing","一段接一段，小火车载客前进。","Car after car, the little train rolls on with passengers.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.007","work","typing","别看字飞得快，落点都很准。","Fast strokes, but every one lands true.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.typing.008","work","typing","敲码的声音，是我最爱的白噪音。","The sound of typing is my favorite white noise.",["code"],["default","worker","tech","gentle","playful","calm"],"soft",4],["work.typing.009","work","typing","光标一闪一闪，像只安家的萤火虫。","The cursor blinks like a firefly settling in.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",3],["work.typing.010","work","typing","字符一颗颗跳出，像爆米花开花。","Characters popping out one by one, like popcorn blooming.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.011","work","typing","新函数盖到一半，脚手架先留着。","The new function is half-built; keep the scaffolding up.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3],["work.typing.012","work","typing","指尖的马拉松，配速刚刚好。","A fingertip marathon at just the right pace.",["code"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.typing.013","work","typing","咔哒咔哒，密码锁一格格对上了。","Click-clack—the little lock's dials line up.",["code"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.014","work","typing","屏幕那边，烟花是彩色的字符。","On your side of the screen, fireworks made of characters.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["work.typing.015","work","typing","输出行云流水，看得我入迷。","Such a smooth flow—watching it is mesmerizing.",["code"],["default","worker","tech","gentle","playful","calm"],"calm",4],["work.typing.016","work","typing","稳住，一鼓作气的手感来了。","Keep it rolling—your typing groove is kicking in.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["work.typing.017","work","typing","砰砰砰，每一键都像盖邮戳。","Thump-thump—every keystroke stamps its little postmark.",["code"],["default","worker","tech","gentle","playful","calm"],"witty",3]];
+  function decode(row) {
+    return {
+      id: row[0],
+      category: row[1],
+      subtype: row[2],
+      zh: row[3],
+      en: row[4],
+      topics: row[5],
+      personas: row[6],
+      tone: row[7],
+      weight: row[8]
+    };
+  }
+  var ENTRIES = RAW.map(decode);
+  return { version: 1, count: ENTRIES.length, entries: ENTRIES };
+})();

@@ -477,7 +477,7 @@ test("one-shot uses JSON protocol and retries after error/close once", async () 
   f.procs[0].emit("error", new Error("ENOENT")); f.procs[0].emit("close");
   await f.advance(1000); assert.equal(f.procs.length, 2);
 });
-/* 规则 16（specs/perf-lag-reduction.md）：大库慢帧冷却。纯本地会话 + db 戳变化才会越过去重短路。
+/* 规则 16：大库慢帧冷却。纯本地会话 + db 戳变化才会越过去重短路。
  * 旧门只从「发起」起算：帧耗时 ≥ 间隔时结算瞬间已满、下一帧零间隔紧接（占空比 ≈100%）——
  * 冷却从「结算」起算后，慢帧结算起须再等 ≥ 上帧实耗。 */
 test("slow frame cools down for its own duration after settling (duty cycle capped)", async () => {

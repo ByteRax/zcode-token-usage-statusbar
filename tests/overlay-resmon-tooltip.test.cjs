@@ -1,5 +1,5 @@
 'use strict';
-/* 资源中心六 Tab Tooltip（specs/resource-center-interfaces.md §B.7）：壳与定位、Tab 显隐、
+/* 资源中心六 Tab Tooltip：壳与定位、Tab 显隐、
  * 六 Tab 区块、状态呈现（— / 不适用 / 过期 / partial / 估算 / 重试）、签名幂等与滚动/焦点保留、
  * pin 与 Esc/外点关闭、趋势缺口、事件筛选与展开、dispose 无残留、动态文本转义。
  * 联动用例加载真实 registry + store 分片（冻结接口 §B.3/§B.4）；其余并行分片按接口签名写桩。 */
@@ -453,7 +453,7 @@ test('状态呈现：— / 不适用 / 共享进程 / 过期灰显 / ≈估算 /
   assert.ok(h.indexOf('共享进程') >= 1, '插件 CPU = — + 共享进程');
   assert.ok(h.indexOf('≈54%') >= 0, '估算前缀 ≈（视图 text/full 已带）');
   assert.ok(h.indexOf('2d 5h') >= 0 && h.indexOf('zu-rc-dim') >= 0, '过期样本保留最后有效值');
-  assert.ok(h.indexOf('过期 2m 0s 前') >= 0, '过期子行带时长');
+  assert.ok(/过期 2m \d+s 前/.test(h), '过期子行带时长（时长随夹具到渲染的真实间隔取整，容 runner 秒级时差）');
   /* 系统 Tab：错误短原因 + 重试入口（pluginRequest sysmon-refresh） */
   ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'system', '', true);
   h = body(ctx).innerHTML;
@@ -1284,7 +1284,7 @@ test('U06 英文文案（Tooltip）：标题/六 Tab/页脚/按钮 en 快照（�
   ctx.zuRcTipDispose();
 });
 
-test('应用 Tab = ZCode 进程树：GPU 时间占比行、进程 I/O 物理读写标注、进程表首列「进程」与其余进程的可执行名（specs/app-scope-process-tree.md）', () => {
+test('应用 Tab = ZCode 进程树：GPU 时间占比行、进程 I/O 物理读写标注、进程表首列「进程」与其余进程的可执行名', () => {
   const mk = (lang) => load((c) => {
     if (lang) c.state.lang = lang;
     const s = v2Samples();
@@ -1342,7 +1342,7 @@ test('转义：视图主值（text / full）含 HTML 时同样转义', () => {
   assert.equal(h.indexOf('<img src=x'), -1, '主值不出现原始 HTML');
   assert.ok(h.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0, '主值按 HTML 转义');
 });
-/* ---------- 规则 21（specs/perf-lag-reduction.md）：年龄心跳隐藏门控（2026-11-30 最终审查） ---------- */
+/* ---------- 规则 21：年龄心跳隐藏门控（2026-11-30 最终审查） ---------- */
 test('年龄心跳按规则 21 门控：文档隐藏时只续约不重渲染，切回可见后下一拍照常渲染', () => {
   let now = NOW + 60000;   // 样本已过期：脚注显示「最后样本 Ns 前」，随假时钟每拍走 1 秒
   const ctx = load((c) => { feed(c); });
@@ -1417,7 +1417,7 @@ test('zuRcTipActiveTab 与切页签 force 重发：打开返回当前 Tab、关�
   assert.equal(ctx.zuRcTipActiveTab(), 'overview', '关闭回到总览口径');
 });
 
-/* ---------- v559 Fastfetch 硬件传感器 Tooltip 契约（specs/fastfetch-sensor-enhancement.md §11） ---------- */
+/* ---------- v559 Fastfetch 硬件传感器 Tooltip 契约 ---------- */
 test('v559 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
   const pushV2 = (c, seq, s) => {
     c.sysFrame = v1Frame();

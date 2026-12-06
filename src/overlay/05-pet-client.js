@@ -9,10 +9,16 @@
  * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
  * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
- * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
+ * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend"|"pc4-config"|…, ...})。
  * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
  * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
- * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
+ * 顶层、与本客户端其它推送同约定（smart-pet-config.md（git 历史） §3、smart-pet-quota-notify.md（git 历史） §3）。
+ * PC4 V2 追加（CONTRACT_LOCK §5，协议握手 D17）：pc4{Handshake,Get,Patch,Sleep,Grant,Ack,Event,State,
+ * Weather*,Chat*} 包装器全部走 pet-lib-pc4-* action 名（复用 inject-main 既有 pet-lib 前缀路由）；握手回执
+ * protocol!==2 / ok=false 归一成 {ok:false,error:"protocol_mismatch"}（业务错误原样透传）给 runtime 判定
+ * 停用态；pc4Get/pc4Patch 成功回执与 protocol:2 "pc4-config" 推送统一吸收进 V2 视图缓存（pc4View()）；
+ * 其余 protocol:2 pc4-* 帧原样透传给订阅者；在途回执按 pc4Gen 防重生（dispose 换代后旧回执一律丢弃，
+ * 等待者按 disposed 结算）。V1 行为 action（pet-lib-bhv-*）的消费者已随 V1 行为分片删除（X14）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -27,6 +33,9 @@ var zuPetClient = (function () {
     pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready, paused}
     assetCache: {},         // "key:sha256" -> {blob, at}
     disposed: false, readyNotified: false, suspended: false,
+    /* PC4 V2：握手/视图缓存与在途回执记账（pc4Gen 换代防重生；dispose 全清） */
+    pc4Gen: 0, pc4Pending: [],
+    pc4View: null, pc4Revision: -1, pc4Caps: null, pc4HandshakeOk: false, pc4BootGreetDone: false,
   };
   var ASSET_CACHE_MAX = 3;
   var TASKS_MAX = 16;
@@ -97,7 +106,7 @@ var zuPetClient = (function () {
     var msg = { kind: kind };
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) msg[k] = extra[k];
     for (var i = 0; i < st.subs.length; i++) {
-      try { st.subs[i](msg); } catch (e) { try { FATAL.petClientErr = String((e && e.message) || e); } catch (e2) { } }
+      try { st.subs[i](msg); } catch (e) { }
     }
   }
 
@@ -158,10 +167,18 @@ var zuPetClient = (function () {
     /* ms === 0：无看门——给「开机即发、无人等回执」的被动读/上报用（行为配置首读、通知状态首查、等待确认上报）。
      * 带看门的请求会在浮层 dispose 后留下最长 30s 的定时器，违反「dispose 后零残留」的生命周期契约
      * （v554 开机探测同款先例）；代价是主进程不回时不下结论，由各门面按自己的拍判定重发。 */
-    if (ms === 0) { requestNoWait(action, payload, done); return; }
+    /* PC4 V2 协议门（D17）：pet-lib-pc4-* 一律由本客户端盖 protocol:2（协调器对缺失/不一致的帧
+     * 回 protocol_mismatch 并停用表现；V1 动作不带此字段，键白名单也不含它）。调用方显式带
+     * protocol 时不覆盖（聊天载荷构造层已盖的以它为准）。 */
+    var reqBody = payload;
+    if (typeof action === "string" && action.indexOf("pet-lib-pc4-") === 0 &&
+        !(reqBody && reqBody.protocol !== undefined)) {
+      reqBody = Object.assign({ protocol: 2 }, reqBody || {});
+    }
+    if (ms === 0) { requestNoWait(action, reqBody, done); return; }
     var w = startWait(done, ms || 30000);
     try {
-      pluginRequest(action, payload, function (res) {
+      pluginRequest(action, reqBody, function (res) {
         if (!w.settle()) return;   // 已超时/已结算/旧代/dispose：迟到回执丢弃
         if (dead()) return;
         done(res || { ok: false, error: "bad-reply" });
@@ -507,20 +524,109 @@ var zuPetClient = (function () {
     }
   }
 
+  /* ---------- PC4 V2（协议 2）：握手 + pet-lib-pc4-* 包装器（CONTRACT_LOCK §5，握手 D17） ----------
+   * V2 动作一律 ms=0 无看门（开机即发的被动读/上报同款先例）：回执丢失不下结论，由 runtime 门面
+   * 按自己的拍/重启恢复，不留在途定时器。在途回执带 pc4Gen：dispose 换代后旧回执不结算新回调，
+   * 等待者按 {ok:false,error:"disposed"} 收口；视图（rendererView）经 pc4Get/pc4Patch 成功回执与
+   * "pc4-config" 推送统一吸收，runtime 经 pc4View() 读，主进程已裁掉天气坐标等私有字段。 */
+  function pc4Request(action, payload, done) {
+    var gen = st.pc4Gen;
+    var entry = { gen: gen, settled: false, done: typeof done === "function" ? done : null };
+    st.pc4Pending.push(entry);
+    function settle(res) {
+      if (entry.settled) return;
+      entry.settled = true;
+      var at = st.pc4Pending.indexOf(entry);
+      if (at >= 0) st.pc4Pending.splice(at, 1);
+      if (gen !== st.pc4Gen || dead() || !entry.done) return;
+      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { }
+    }
+    request(action, payload || {}, settle, 0);
+  }
+  function pc4Absorb(d) {
+    if (typeof d.revision === "number") st.pc4Revision = d.revision;
+    if (d.view && typeof d.view === "object") st.pc4View = d.view;
+  }
+  function pc4Handshake(done) {
+    pc4Request("pet-lib-pc4-state", {}, function (res) {
+      if (res && res.ok === true && res.protocol === 2) {
+        st.pc4HandshakeOk = true;
+        if (res.caps && typeof res.caps === "object") st.pc4Caps = res.caps;
+        st.pc4BootGreetDone = res.bootGreetDone === true;
+        /* R1-2 根因链收口：state 回执不含视图——握手后跟一次 pc4Get 吸收 rendererView，
+         * 否则 pc4View() 恒 null、引擎 cfgView 全空（work/idle/care 门全哑）。 */
+        pc4Get(function (getRes) {
+          if (getRes && getRes.ok !== true) {
+            /* get 失败（corrupt 等）：视图保持空，runtime 仍激活（无配置=默认全哑，fail-closed）。 */
+          }
+          if (done) done({ ok: true, protocol: 2, caps: st.pc4Caps, bootGreetDone: st.pc4BootGreetDone, revision: st.pc4Revision, view: st.pc4View });
+        });
+        return;
+      }
+      /* protocol!==2（V1 主进程 / unknown action / unavailable）→ 停用态判定；protocol:2 的业务
+       * 错误（io_error 等）原样透传，runtime 只认 error==="protocol_mismatch" 为握手失败。 */
+      var err = res && typeof res.error === "string" ? res.error : "bad-reply";
+      if (done) done({ ok: false, error: (res && res.protocol === 2) ? err : "protocol_mismatch" });
+    });
+  }
+  function pc4Get(done) {
+    pc4Request("pet-lib-pc4-get", {}, function (res) {
+      /* 协调器回执字段是 doc（rendererView）；client 缓存键名是 view——适配吸收（R1-2 根因链：
+       * 此前 state/get 回执无 view 键 → pc4View() 恒 null → 引擎配置全空，work/idle/care 门全哑）。 */
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
+      if (done) done(res);
+    });
+  }
+  function pc4Patch(expectedRevision, patch, done) {
+    pc4Request("pet-lib-pc4-patch", { expectedRevision: typeof expectedRevision === "number" ? expectedRevision : st.pc4Revision, patch: patch || {} }, function (res) {
+      if (res && res.ok === true) pc4Absorb({ revision: res.revision, view: res.doc });
+      if (done) done(res);
+    });
+  }
+  function pc4Sleep(payload, done) { pc4Request("pet-lib-pc4-sleep", payload, done); }
+  function pc4Grant(payload, done) { pc4Request("pet-lib-pc4-grant", payload, done); }
+  function pc4Ack(payload, done) { pc4Request("pet-lib-pc4-ack", payload, done); }
+  function pc4Event(payload, done) { pc4Request("pet-lib-pc4-event", payload, done); }
+  function pc4State(payload, done) { pc4Request("pet-lib-pc4-state", payload, done); }
+  function pc4WeatherGet(payload, done) { pc4Request("pet-lib-pc4-weather-get", payload, done); }
+  function pc4WeatherSearch(payload, done) { pc4Request("pet-lib-pc4-weather-search", payload, done); }
+  function pc4WeatherSelect(payload, done) { pc4Request("pet-lib-pc4-weather-select", payload, done); }
+  function pc4WeatherRefresh(payload, done) { pc4Request("pet-lib-pc4-weather-refresh", payload, done); }
+  function pc4WeatherCancel(payload, done) { pc4Request("pet-lib-pc4-weather-cancel", payload, done); }
+  function pc4ChatHistory(payload, done) { pc4Request("pet-lib-pc4-chat-history", payload, done); }
+  function pc4ChatSend(payload, done) { pc4Request("pet-lib-pc4-chat-send", payload, done); }
+  function pc4ChatCancel(payload, done) { pc4Request("pet-lib-pc4-chat-cancel", payload, done); }
+  function pc4ChatDelete(payload, done) { pc4Request("pet-lib-pc4-chat-delete", payload, done); }
+  function pc4ChatModels(payload, done) { pc4Request("pet-lib-pc4-chat-models", payload, done); }
+  function pc4ViewData() { return st.pc4View; }
+
+  /* protocol:2 帧分发：pc4-config 吸收视图缓存并通知（runtime 收到即刷引擎窗）；其余 pc4-* 帧
+   * 原样透传给订阅者；非 pc4-* 的 V2 帧静默丢弃（不把未知帧解释成新语义）。 */
+  function absorbPc4Push(msg) {
+    if (msg.kind === "pc4-config") {
+      pc4Absorb(msg);
+      notify("pc4-config", { revision: st.pc4Revision });
+      return;
+    }
+    if (typeof msg.kind === "string" && msg.kind.indexOf("pc4-") === 0) { notify(msg.kind, msg); return; }
+  }
+
   /* 主进程推送入口（12 分片挂 window.__zusagePetLib = zuPetClient.onPush）。 */
   function onPush(msg) {
-    if (dead() || !msg || typeof msg !== "object" || msg.protocol !== 1) return;
+    if (dead() || !msg || typeof msg !== "object") return;
+    if (msg.protocol === 2) { absorbPc4Push(msg); return; }
+    if (msg.protocol !== 1) return;
     if (st.supported !== true) { st.supported = true; st.probed = true; }   // 推送即能力证据
     if (msg.kind === "view") { absorbView(msg); return; }
     if (msg.kind === "config") { absorbConfig(msg); return; }
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
-    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——帧的字段平铺在
-     * 订阅消息顶层（{kind, protocol, bhvRevision, sleep, primarySpeaker} / {kind, protocol, event, at}），与本客户端
-     * 其它推送同一约定；字段解析与信任判定在各门面（zuPetBhv / zuPetNotify 按顶层字段读，包 {kind,data} 外壳
-     * 它们会整帧丢弃——集成期回路测试实证）。其它未知 kind 仍静默丢弃。 */
-    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, msg); return; }
+    /* Pet 3.0（PC4 Beta）：通知帧只做透传——帧的字段平铺在订阅消息顶层（{kind, protocol, event, at}），
+     * 与本客户端其它推送同一约定；字段解析与信任判定在订阅门面（zuPetNotify 按顶层字段读，包
+     * {kind,data} 外壳它会整帧丢弃）。V1 行为帧（kind:"bhv"）的生产者已随 V1 行为分片删除（X14），
+     * 不再透传；其它未知 kind 仍静默丢弃。 */
+    if (msg.kind === "notify") { notify(msg.kind, msg); return; }
   }
 
   return {
@@ -559,11 +665,43 @@ var zuPetClient = (function () {
      * 迟到回执规则）。动作名与键集白名单在主进程 pet-library.cjs 的扩展分发器，这里不做语义解析；
      * 调用方是闭包内的其它分片，不暴露到 window。 */
     request: request,
+    /* PC4 V2 包装器（ZU_PC4_RUNTIME 消费；动作名与回执契约见文件头注释） */
+    pc4Handshake: pc4Handshake,
+    pc4Get: pc4Get,
+    pc4Patch: pc4Patch,
+    pc4Sleep: pc4Sleep,
+    pc4Grant: pc4Grant,
+    pc4Ack: pc4Ack,
+    pc4Event: pc4Event,
+    pc4State: pc4State,
+    pc4WeatherGet: pc4WeatherGet,
+    pc4WeatherSearch: pc4WeatherSearch,
+    pc4WeatherSelect: pc4WeatherSelect,
+    pc4WeatherRefresh: pc4WeatherRefresh,
+    pc4WeatherCancel: pc4WeatherCancel,
+    pc4ChatHistory: pc4ChatHistory,
+    pc4ChatSend: pc4ChatSend,
+    pc4ChatCancel: pc4ChatCancel,
+    pc4ChatDelete: pc4ChatDelete,
+    pc4ChatModels: pc4ChatModels,
+    pc4View: pc4ViewData,
     /* 内部卫生方法（合同 §10.1 之外的唯一额外方法，H/G 不调用）：窗口关闭/热重载旧代
      * 由 12 分片或 GC 触发；清订阅、看门与在途分块，已发请求的回执按 dead() 丢弃。 */
     dispose: function () {
       st.disposed = true;
       st.subs.length = 0;
+      /* PC4 V2 在途请求：换代（pc4Gen++）后旧回执一律丢弃，等待者按 disposed 收口、视图缓存清空 */
+      st.pc4Gen++;
+      var pc4Waiters = st.pc4Pending;
+      st.pc4Pending = [];
+      for (var pi = 0; pi < pc4Waiters.length; pi++) {
+        var w4 = pc4Waiters[pi];
+        if (w4.settled || !w4.done) continue;
+        w4.settled = true;
+        try { w4.done({ ok: false, error: "disposed" }); } catch (e) { }
+      }
+      st.pc4View = null; st.pc4Caps = null;
+      st.pc4HandshakeOk = false; st.pc4BootGreetDone = false;
       while (st.waits.length) {
         var curW = st.waits[0];
         try { curW.settle(); } catch (e) { }

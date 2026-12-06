@@ -384,7 +384,7 @@ def compute_safe_jobs(requested=None, is_ci=None):
     """Compute a safe parallel-job budget for heavy check runs.
 
     ram_cap = max(1, ram_available_mb // 1536) when RAM is known (never
-    invented when unknown). Local default: min(4, max(1, cpu//2 - 1),
+    invented when unknown). Local default: min(6, max(1, cpu//2 - 1),
     ram_cap). CI default: min(4, max(1, cpu-1), ram_cap), forced to 1 when
     available RAM < 3072 MB. hard_cap = min(8, max(1, cpu-1), ram_cap).
     An explicit positive `requested` is clamped to hard_cap; anything else
@@ -419,7 +419,10 @@ def compute_safe_jobs(requested=None, is_ci=None):
             rec = 1
             ram_forced_one = True
     else:
-        rec = _cap_by_ram(min(4, max(1, cpu_avail // 2 - 1)))
+        # 本地缺省上限 6（2026-12-06 起由 4 提上来）：14 核为 6、12 核为 5、10 核及以下不变；CI 不变。
+        # 这只是 Node 运行器自己的并发：Python 分片（compute_python_jobs）另算，两套并行期间
+        # 忙进程可到 10 个（14 核机器上约一分半）。嫌机器卡就用 --jobs / --python-jobs 调低
+        rec = _cap_by_ram(min(6, max(1, cpu_avail // 2 - 1)))
 
     hard_cap = _cap_by_ram(min(8, max(1, cpu_avail - 1)))
 
@@ -434,11 +437,11 @@ def compute_safe_jobs(requested=None, is_ci=None):
         jobs = rec
         clamped = False
         if ram_cap is not None:
-            reason = "%s default: min(4, cpu-derived, ram_cap=%d)" % (
-                "ci" if is_ci else "local", ram_cap)
+            reason = "%s default: min(%d, cpu-derived, ram_cap=%d)" % (
+                "ci" if is_ci else "local", 4 if is_ci else 6, ram_cap)
         else:
-            reason = "%s default: min(4, cpu-derived) [ram unknown]" % (
-                "ci" if is_ci else "local")
+            reason = "%s default: min(%d, cpu-derived) [ram unknown]" % (
+                "ci" if is_ci else "local", 4 if is_ci else 6)
         if ram_forced_one:
             reason += "; ram<3072MB forced jobs=1"
 
@@ -450,6 +453,52 @@ def compute_safe_jobs(requested=None, is_ci=None):
         "cpu_source": cpu_source,
         "ram_available_mb": ram_mb,
         "ram_source": ram_source,
+        "clamped": bool(clamped),
+        "reason": reason,
+    }
+
+
+PYTHON_JOBS_MAX = 4
+
+
+def compute_python_jobs(cpu_available, ram_available_mb, node_jobs, requested=None):
+    # type: (int, Optional[int], int, Optional[int]) -> Dict[str, Any]
+    """Budget for Python test shards (one process per shard, run alongside the
+    Node runner).
+
+    Default: clamp(cpu_available - node_jobs - 2, 1, PYTHON_JOBS_MAX) — two
+    cores stay free for interactive use, and more than 4 shards buys nothing
+    because the slowest single file bounds a shard. When RAM is known the
+    default is also capped by max(1, ram_available_mb // 1024). An explicit
+    positive `requested` is clamped to PYTHON_JOBS_MAX; anything else raises
+    ValueError.
+    """
+    if requested is not None:
+        if isinstance(requested, bool) or not isinstance(requested, int) or requested < 1:
+            raise ValueError(
+                "requested must be a positive integer or None, got %r" % (requested,)
+            )
+    cpu_avail = int(cpu_available)
+    node_jobs = int(node_jobs)
+    ram_cap = None
+    if ram_available_mb is not None:
+        ram_cap = max(1, int(ram_available_mb) // 1024)
+    rec = min(PYTHON_JOBS_MAX, max(1, cpu_avail - node_jobs - 2))
+    if ram_cap is not None:
+        rec = min(rec, ram_cap)
+    if requested is not None:
+        jobs = min(requested, PYTHON_JOBS_MAX)
+        clamped = requested > PYTHON_JOBS_MAX
+        reason = "requested %d %s PYTHON_JOBS_MAX %d" % (
+            requested, "clamped to" if clamped else "within", PYTHON_JOBS_MAX)
+    else:
+        jobs, clamped = rec, False
+        reason = "default: clamp(cpu %d - node_jobs %d - 2, 1, %d)" % (cpu_avail, node_jobs, PYTHON_JOBS_MAX)
+        if ram_cap is not None:
+            reason += ", ram_cap=%d" % ram_cap
+    return {
+        "jobs": int(jobs),
+        "recommended": int(rec),
         "clamped": bool(clamped),
         "reason": reason,
     }
@@ -554,6 +603,68 @@ def default_lock_path(root):
     if not parent.is_dir():
         raise LockUnavailableError("lock fallback directory missing: %s" % str(parent))
     return candidate
+
+
+_REPO_IDENTITY_MARKER = ("plugins", "zcode-token-usage-statusbar", ".zcode-plugin", "plugin.json")
+
+
+def repo_identity(root):
+    # type: (Any) -> str
+    """Stable identity of the repository under `root`, independent of where it
+    is checked out.
+
+    Primary: the plugin name from the plugin manifest — every clone and every
+    worktree of this repository carries the same file. Fallback: the realpath
+    of the git common dir, then the realpath of `root`. Only the manifest is
+    read; nothing is executed and no user config is touched.
+    """
+    marker = Path(root).joinpath(*_REPO_IDENTITY_MARKER)
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    name = data.get("name") if isinstance(data, dict) else None
+    if isinstance(name, str) and name.strip():
+        return "plugin:" + name.strip()
+    common = resolve_git_common_dir(root)
+    if common is not None:
+        return "common:" + os.path.normcase(str(common))
+    return "root:" + os.path.normcase(os.path.realpath(str(root)))
+
+
+def _per_user_repo_name(root, kind):
+    # type: (Any, str) -> Tuple[Path, str]
+    parent = Path(tempfile.gettempdir())
+    if not parent.is_dir():
+        raise LockUnavailableError("fallback directory missing: %s" % str(parent))
+    digest = hashlib.sha1(repo_identity(root).encode("utf-8", "replace")).hexdigest()[:16]
+    try:
+        uid = os.getuid()
+    except AttributeError:  # Windows has no os.getuid()
+        uid = 0
+    return parent, "zusage-check-%s-%s-%s" % (kind, uid, digest)
+
+
+def machine_lock_path(root):
+    # type: (Any) -> Path
+    """Machine-level lock file for heavy runs of the repository under `root`.
+
+    Clones made with `git clone --no-hardlinks` (review copies, the marketplace
+    clone) have their own git common dir, so `default_lock_path` never saw
+    them and several full runs could pile up on one machine. This lock is
+    shared by every checkout of the same repository on this machine and lives
+    in the per-user temp directory, never in the source tree.
+    """
+    parent, name = _per_user_repo_name(root, "heavy")
+    return parent / (name + ".lock")
+
+
+def results_dir_path(root):
+    # type: (Any) -> Path
+    """Directory holding reusable FULL_PASS records for the repository under
+    `root`; same identity key as `machine_lock_path`."""
+    parent, name = _per_user_repo_name(root, "results")
+    return parent / name
 
 
 def resume_suspended_process(h_process, pid):

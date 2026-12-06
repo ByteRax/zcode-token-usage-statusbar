@@ -129,7 +129,7 @@
       return '<option value="' + b.startMs + '">' + text(zuChartTimeLabel(b.startMs, options.bucket, true) +
         (b.clipped ? label("（起点受限）", " (limited start)") : "")) + '</option>';
     }).join("") + '</select></label><button type="button" data-zu-chart-bucket' + (zuChartBucketDrillable(validBins[0]) ? '' : ' disabled') + '>' + text(label("查看该时段请求", "View requests")) + '</button></div><div class="zu-chart-bucket-detail" role="status" hidden></div>' : '';
-    /* v641 选中态（specs/stat-inspector-3.md §5，D04）：点击图表先选桶、点击排行先选组，
+    /* v641 选中态：点击图表先选桶、点击排行先选组，
      * 选中 chips + 显式「查看请求」才下钻；重复点击同组/同桶取消。多选对比≠下钻过滤，
      * 「其他」不可选为身份。 */
     var picked = options.picked || {};
@@ -172,7 +172,7 @@
   }
 
   /* 使用画布绘制时间序列，不在 HTML 模板中内联 SVG。 */
-  /* v640 DPR 与宿主字体（specs/stat-inspector-3.md §5）：backing store = CSS rect ×
+  /* v640 DPR 与宿主字体：backing store = CSS rect ×
    * devicePixelRatio（上限 2），ctx.setTransform 后全部绘制走 CSS 逻辑像素（命中测试
    * 同坐标系）；轴线/刻度字体取宿主计算样式（canvas 的 font-size 由 CSS 挂
    * calc(var(--ui-font-size,14px) - 3px)，字族继承宿主 --font-mono/UI 字体栈），

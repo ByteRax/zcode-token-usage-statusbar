@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const { sliceOverlay } = require("./helpers/overlay-extract.cjs");
+const { sliceOverlay, readOverlaySource } = require("./helpers/overlay-extract.cjs");
 // v258：静态桥缺席（HOST_TARGETS 表外客户端）时 readPaneScope/detOwnerOf/sidePaneKeyOf 的
 // React fiber 兜底。切片与 overlay-remote-scope.test.cjs 同源（433→520 行 eval 区间），
 // 新增函数必须落在该切片内且不引用切片外符号——本文件就是对这条约束的守护。
@@ -198,4 +198,22 @@ test("sidePaneKeyOf falls back to fiber only when both host testid and bridge at
   midRoot["__reactFiber$1"] = frame({ tabId });
   const midChild = Object.assign(attrNode({}), { parentElement: midRoot });
   assert.equal(ctx.sidePaneKeyOf(midChild), "");
+});
+
+test("fiberSideIdOfPane is a verbatim local copy of fiberSideIdOf (two eval regions cannot share the symbol)", () => {
+  // coordinator 局部副本与模块级版本分属两个不相交的 eval 区间：改一处必须同步另一处。空白归一后逐字比较
+  const src = readOverlaySource();
+  const grab = (name) => {
+    const at = src.indexOf("function " + name + "(");
+    assert.ok(at >= 0, "未找到 " + name);
+    const open = src.indexOf("{", at);
+    let depth = 0;
+    for (let i = open; i < src.length; i++) {
+      if (src[i] === "{") depth++;
+      else if (src[i] === "}" && --depth === 0) return src.slice(at, i + 1);
+    }
+    assert.fail("括号不平衡：" + name);
+  };
+  const norm = (text) => text.replace(/^function fiberSideIdOf(?:Pane)?\(/, "function X(").replace(/\s+/g, " ");
+  assert.equal(norm(grab("fiberSideIdOfPane")), norm(grab("fiberSideIdOf")));
 });

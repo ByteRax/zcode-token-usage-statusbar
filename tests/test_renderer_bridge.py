@@ -318,7 +318,7 @@ assert.equal(next['data-zusage-pane-id'],'pane-2');
                 script = self.root / f'{target["version"]}-props.cjs'
                 script.write_text('const vm=require("node:vm");vm.runInNewContext(' +
                                   json.dumps(fixture) + ',{assert:require("node:assert/strict")});')
-                result = subprocess.run(['node', str(script)], capture_output=True, text=True)
+                result = subprocess.run(['node', str(script)], capture_output=True, text=True, encoding="utf-8")
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def skip_unless_host_is_newest(self):
@@ -386,7 +386,7 @@ assert.equal(next['data-zusage-pane-id'],'pane-2');
         script.write_text('const vm = require("node:vm");\nvm.runInNewContext(' +
                           json.dumps(fixture + VM_ASSERTIONS) +
                           ', {assert: require("node:assert/strict"), console});\n')
-        result = subprocess.run(['node', str(script)], capture_output=True, text=True)
+        result = subprocess.run(['node', str(script)], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('VM contract passed', result.stdout)
 
@@ -616,14 +616,14 @@ class DeriveTests(unittest.TestCase):
     def test_cli_derive_prints_pasteable_entry(self):
         command = [sys.executable, '-B', str(Path(bridge.__file__).resolve()),
                    'derive', str(self.target)]
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("'version': '9.9.9'", result.stdout)
         self.assertIn("'registry': 'hf'", result.stdout)
         self.assertIn("b'\"data-testid\":hb(WRe,e),\"data-session-id\":t??`draft`,'", result.stdout)
         # 已自动补过桥的归档也能推导（按标记还原）
         self.assertEqual(bridge.ensure_deployed(self.target)['status'], 'patched')
-        after = subprocess.run(command, capture_output=True, text=True)
+        after = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(after.returncode, 0, after.stderr)
         self.assertIn("'registry': 'hf'", after.stdout)
 
@@ -1038,7 +1038,7 @@ VM_ASSERTIONS = r'''
 
 
 class PlanDeployTests(unittest.TestCase):
-    """并入钩子 renderer_bridge.plan_deploy（specs/asar-single-transaction.md）：loader 与桥
+    """并入钩子 renderer_bridge.plan_deploy：loader 与桥
     落进同一次重打包，桥在任何不利情形下都只是不并入。"""
 
     def setUp(self):
@@ -1150,7 +1150,7 @@ class PlanDeployTests(unittest.TestCase):
 
 
 class BridgeApplicableTests(unittest.TestCase):
-    """只读预判 renderer_bridge.bridge_applicable（specs/host-compat-notice.md）：
+    """只读预判 renderer_bridge.bridge_applicable：
     与安装链打桥同一套判定，不算整包摘要、不写盘、不取锁。"""
 
     def setUp(self):

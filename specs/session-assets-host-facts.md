@@ -14,12 +14,21 @@
   最近更新 / 按未读视图与「已置顶」分组里的行是 `li`，键原样是 `<workspaceKey>:<taskId>`；按分组视图分组内的行是 `div`，
   同时带 `data-grouped-task-key`（与 `data-task-item-key` 值相同），值是百分号编码的
   `encodeURIComponent(<workspaceKey> + "\u0000" + <taskId>)`——不含裸冒号，直接读 DOM 属性得到的是编码后的原文。
+- `asar:` 任务右键菜单有两种形态。按项目 / 最近更新 / 按未读视图与置顶行（Phase 0 实测）：
+  `task-group-move-menu` → 置顶 / 重命名 / 归档 / 标记为未读 → … → 复制会话 ID → 前往配置 → ─ → 查看调用轨迹 → ─ → 反馈问题；
+  按分组视图**分组内的行**（Phase 2 实测，Phase 0 只采过置顶行）：
+  `task-group-move-menu` → 移动到顶部 → ─ → 重命名 / 归档 / 标记为未读 → ─ → … → 前往配置 → ─ → 反馈问题，**没有「查看调用轨迹」**。
+  `pub:` 与之一致：`TaskActionMenuContent.tsx` 有「查看调用轨迹」，`project-sidebar/grouped/task-context-menu-content.tsx` 没有。
+  任务行不在 `[data-testid="virtual-project-row"]` 内部（项目行里任务行数为 0，Phase 2 实测）。
 - `pub:` `packages/ui/src/TaskListItem.tsx` 的 `taskItemKey` =
   `buildTaskWorkspaceKey(workspacePath, workspaceIdentity) + ":" + taskId`；`packages/ui/src/project-sidebar/grouped/ids.ts`
   的 `taskKey` = `buildTaskWorkspaceKey(…) + "\u0000" + taskId`，由 `TaskGroupedView.tsx` 作为 `dragId` 传给
   `grouped/task-row.tsx`，其 `groupedTaskDomKey = encodeURIComponent(dragId)` 同时赋给两个属性。
   `packages/ui/src/lib/taskQueryCache.ts` 的 `buildTaskWorkspaceKey` 即
-  `packages/ui/src/store/zcodeSessionStoreSelectors.ts` 的 `resolveWorkspaceStateKey`：工作区身份非空取身份，否则取工作目录。
+  `packages/ui/src/store/zcodeSessionStoreSelectors.ts` 的 `resolveWorkspaceStateKey`：工作区身份非空取身份，否则取工作目录——
+  两者都是**原样**字符串、不经编码。Windows 盘符（`C:\…`）或带冒号的远端身份会让普通行的工作区键自身含冒号，而会话 id 的
+  形状里没有冒号，所以普通行的分隔符必须取最后一个冒号。**含冒号的键是按 `pub:` 源码推出的结论**：`asar:` 只在 macOS 上
+  实测过不含冒号的路径，Windows 实机未验。
 - `asar:` 置顶行容器 `div[data-testid="project-pinned-tasks"]`、最近更新 `project-timeline-tasks`、未读
   `project-unread-tasks` 都**不在项目 section 内**——会话行的项目归属不能从 DOM 祖先推断。
 - `pub:` + `asar:` 项目 section 的属性在 `packages/ui/src/project-sidebar/ProjectNode.tsx`：
@@ -66,6 +75,9 @@
   `request.viewId` 打开标签，scope 仅写日志。`asar:` 安装版 bundle 同样（R01 成立）。
 - `pub:` `packages/ui/src/extension-slots/adapters/extensionViewPage.ts`：页面请求一律带 `instanceId`（由 adapter 闭包注入，
   页面参数不能覆盖）；页面只能调 `tools/*` 与 `resources/*`；`ui/open-link` 只放行 http(s)；页面能力 `canDownloadFile: false`。
+- `pub:` `ExtensionViewPane.tsx` 写进锚点的 `data-extension-view-id` 是 `tab.viewId`（`<pluginId>@<mkt>/<viewId>`），**不带**
+  标签 id 的 `extension-view:` 前缀；`data-extension-view-instance` 没有快照时是空串。`asar:` 宿主 4.1.2 同
+  （`zcode-token-usage-statusbar@<市场>/session-assets`）。陷阱：把标签 id 的形状当成锚点属性值，浮层会永远找不到窗格。
 - `asar:` 标签 id 按 viewId 固定（`extension-view:<pluginId>@<mkt>/<viewId>`）。标签已开时再次 `ctx.views.open` **不触发
   `onDidOpen`**、实例不变；关闭后重开产生新实例。扩展进程的 `onDidOpen(view.id)`、页面每次 `call.view.id`、渲染端
   `data-extension-view-instance` 三者逐字相同。`ctx` 与 `view` 对象是冻结的，不能被替换或补丁。
@@ -82,6 +94,9 @@
 - `asar:` 打开时序：请求文件落盘 → 扩展取到 42～119 ms → `views.open` 2～4 ms 后 resolve → 再过 18～36 ms 触发
   `onDidOpen` → 再过 6～21 ms 锚点的 `data-extension-view-instance` 才出现在 DOM 里；标签已开时 `views.open` 照常
   resolve，但没有 `onDidOpen`、实例 id 不变。
+- `asar:` 宿主 4.1.2 的 `session-assets` 视图（侧边面板收起时由右键打开）另测：请求落盘 → 锚点以 `preparing` 入 DOM
+  约 90～350 ms → 约 16 ms 后 `mounted` 并写入实例 id → 再过约 140 ms `running`；应答里的实例 id 与锚点逐字相同。
+  浮层点击到请求落盘之间另有主桥取插件请求的节拍（聚焦每秒、失焦可见 5 秒、全隐藏不取），不属于绑定链耗时。
 - 含义：新视图必须是 app 作用域，目标只能靠实例绑定（SA-01、SA-06）；多窗口无法定向（SA-09），窗口计数复用既有判定；
   绑定结果只能经「扩展 → 应答文件 → 主进程 → 请求回执 → 浮层」回到浮层，页面不参与回传（总纲 §5）。
 
@@ -126,7 +141,8 @@
   `text` 与 `file`，没有 `tool`）。工具产出的图片不是 FilePart，留在工具输出的 artifact 引用里。file part 归为七类签名：
   artifact 图片（无 `filename` / `source`，即粘贴的图片）、artifact 附件（带 `filename`、`source{type:"file",path,text}`、
   `metadata.sha256`、`originalUrl`，即文件选择上传）、inline 文本引用、`local_ref`（仅元数据，`recoverability:"metadata_only"`）、
-  inline 截断引用（`preview_only`、`truncatedByTokenCap`）、相对路径 inline、带 `source` 的 artifact 图片。粘贴的图片与
+  inline 截断引用（`preview_only`、`truncatedByTokenCap`）、小文本全文内嵌（没有 `source`；`url` 是宿主的占位符，用户给
+  相对路径时它就是相对路径——真库样本即此形态）、带 `source` 的 artifact 图片。粘贴的图片与
   上传的图片在 `metadata.image` 里带 `width` / `height` / `originalWidth` / `originalHeight`（`resized` 位真假都有：
   被宿主缩放过的保存副本尺寸小于原尺寸）；最后那类带 `source` 的 artifact 图片
   `metadata.image` 只有 `maxDimension` / `resized` / `transformedSizeBytes`，**没有宽高**。artifact URI 形如
@@ -147,16 +163,36 @@
     `read.revision?.hash`，是**原文件**的哈希；`sizeBytes` 是原文件大小。
   - `attachment-image.ts` 的 `prepareImageDataUrl`：图片先经图像处理器准备（可能缩放），保存的是准备后的数据；
     `metadata.image` 带 `resized`、`width` / `height` 与 `originalWidth` / `originalHeight`、`transformedSizeBytes`。
-  - `attachment-path-reference.ts` 的 `resolvedInlineTextAttachment`（小文本全文内嵌，无 `source`）与
-    `resolvedPathReferenceAttachment`（`local_ref`，降级原因：二进制、图片 / PDF / 文本 / 视频过大等；现行源码在
-    `metadata.pathReferenceText` 里留一份说明，`asar:` 真库样本里**没有**这个键——数据层不得依赖它）。
+  - `attachment-path-reference.ts` 的 `resolvedInlineTextAttachment`（小文本全文内嵌）：没有 `source`；`url` 是占位符
+    `attachment.path ?? attachment-<n>`；`filename` 是 basename；`mime` 是 `text/plain`；`metadata` 带 `originalUrl`、
+    `preview{text, truncated: false, originalBytes}`、`recoverability: "provider_ready"`、`sizeBytes`（全文 UTF-8 长度）、
+    `storageKind: "inline"`。调用点在 `attachments.ts` 的 `resolveTurnAttachment`：非图片、非 PDF 且内容不是
+    data URL / artifact URI 的附件走这一支。
+  - `attachment-path-reference.ts` 的 `resolvedPathReferenceAttachment`（`local_ref`，降级原因：二进制、图片 / PDF / 文本 /
+    视频过大等）：`recoverability: "metadata_only"`，`source` 由调用方决定、可有可无；现行源码在 `metadata.pathReferenceText`
+    里留一份说明，`asar:` 真库样本里**没有**这个键——数据层不得依赖它。`attachments.ts` 里还有一种没有 `source` 的
+    `local_ref`：`topic-history` / `clipboard-text` 的文本材料先写成 `toolCallId` 为 `text-attachment-<n>` 的 artifact
+    （`toolName: "prompt-attachment:text"`、`extension: "txt"`、`retention: "session"`），再按落盘后的本地路径引用。
+  - `attachment-placeholder.ts` 的 `resolvedPlaceholderAttachment`（附件没读成）：`metadata.errorCode`、
+    `recoverability: "metadata_only"`、`storageKind` 为 `local_ref`（有 `attachment.path`）或 `metadata_only`（没有）。
+    `errorCode` 的取值见 `attachments.ts` 与 `attachment-media-resolver.ts` 的调用点：`attachment_read_failed`（读取失败；
+    宿主的 `isFailedTextAttachmentPlaceholder` 也只认这一个，`agent/message-history.ts`）、`attachment_not_file`、
+    `attachment_pdf_invalid`、`attachment_image_invalid`、`attachment_image_resize_failed`、`attachment_video_invalid`。
+  - `attachments.ts` 的 `resolveTurnAttachment`：URL 附件（`attachment.type === "url"`）落成 `storageKind: "remote_ref"`、
+    `mime: "text/uri-list"`、`recoverability: "metadata_only"`，没有内容。
+- `pub:` FilePart 元数据的类型在 `apps/zcode-cli/packages/contracts/src/interfaces/session-store.port.ts`：
+  `storageKind?: "inline" | "artifact" | "local_ref" | "remote_ref" | "metadata_only"`；
+  `recoverability?: "provider_ready" | "rebuildable" | "preview_only" | "metadata_only" | "missing"`；
+  `FilePartSource.type` 是 `file` / `symbol` / `resource`；`MessageSemanticsOrigin` 是
+  `"real_user" | "agent_runtime" | "system" | "migration" | "import"`（`asar:` 真库里带 FilePart 的消息只有 `real_user`）。
 - `pub:` `apps/zcode-cli/packages/core/src/agent/file-part-hydration.ts`：`source.type` 还有 `symbol`、`resource`；
   `mime` 可能是泛型 `image/*`，具体类型以 data URL 头为准。
 - `pub:` artifact 存储在 `apps/zcode-cli/packages/adapters/src/storage/index.ts`：
   `<root>/<sanitizePathSegment(sessionId)>/<sanitizePathSegment(toolCallId)>-<artifactId>.<ext>`，`artifactId` 恒为
   `tool-result-<uuid>`；写入时 URI 的两个组件各做 `encodeURIComponent`，`sanitizePathSegment` 把 `[a-zA-Z0-9._-]`
-  以外的字符替换为 `_` 并截断；读取时 `parseArtifactUri` 对两个组件各做一次 `decodeURIComponent`、只查非空，
-  再对会话目录 `readdir`，取**第一个**名字包含 artifact id 的条目；data-URL 头部读取有上限（`DATA_URL_HEADER_MAX_BYTES`）。
+  以外的字符替换为 `_` 并截断；读取时 `parseArtifactUri` 对两个组件各做一次 `decodeURIComponent`、只查非空（不限长度、
+  不拒绝多段路径、不校验形状），再对会话目录 `readdir`，取**第一个**名字包含 artifact id 的条目；data-URL 头部读取有上限
+  （`DATA_URL_HEADER_MAX_BYTES`）。
   artifact 根由宿主配置 `storage.dir` 派生（`create-app.ts`：`<storageRoot>/cli/artifacts`），CLI 库路径则由
   `storage.sessionDbPath` 单独配置（`session-store.ts` 的 `getSessionDbPath`）：默认布局下两者同级，但来源不同，
   数据层不得从库路径反推 artifact 根。

@@ -1,5 +1,5 @@
 /* src/sysmon/03-sysmon-system.cjs —— 系统范围采集器：网络 / 磁盘 I/O / GPU / 温度 / 电池 / 进程数 / 运行时长（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* macOS 分支按真机实测口径（规格见 specs/resource-metrics.md）：
+/* macOS 分支按真机实测口径（规格见 resource-metrics.md（git 历史））：
  * netstat -ibn 只取 <Link#N> 行且仅 ^en\d+$（lo/utun/awdl/llw/bridge/ap/anpi/nan 不进主值）、
  * ioreg IOBlockStorageDriver 排除磁盘镜像实例、IOAccelerator 逐设备分列不相加、AppleSmartBattery 的
  * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Windows 分支 2026-11-30 于 Windows 11 实机核验：
@@ -347,7 +347,7 @@ async function rcSampleGpuSystem(ctx) {
 
 /* ---------- temperature:system（组 temp）。Linux hwmon 原样：milli-℃ ÷1000，优先 coretemp/
  * k10temp/zenpower 的 Tctl/Tdie/Package。其它平台经可选组件 Fastfetch 采集 CPU/GPU 温度
- * （specs/fastfetch-sensor-enhancement.md §10）：进程执行、凭据与单飞全部归 fastfetch-manager.cjs
+ * ：进程执行、凭据与单飞全部归 fastfetch-manager.cjs
  * （A05），本分片只做纯解析（rcFastfetchParse，导出进 _internals 供 manager 的 test() 复用）与
  * 样本构造；无 facade / 无运行时一律纯内存返回（不扫磁盘、不 spawn）。 */
 async function rcHwmonSensors(io) {
@@ -378,7 +378,7 @@ async function rcHwmonSensors(io) {
   }
   return out;
 }
-/* ---------- Fastfetch 解析层（specs/fastfetch-sensor-enhancement.md §10，冻结签名）。 ---------- */
+/* ---------- Fastfetch 解析层。 ---------- */
 const RC_FF_PROBE_TIMEOUT_MS = 3000;   // 严格小于 temp 组外层 4000ms：预留 ≥1s 终止与收尾余量（规格 §8）
 
 /* facade 解析：单测注入缝（_internals.rcFastfetchFacade，默认 undefined）→ 实例选项（runOne 经

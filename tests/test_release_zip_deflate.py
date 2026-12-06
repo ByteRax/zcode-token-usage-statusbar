@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""发布包压缩（specs/release-channel-slim.md）：build 的 ZIP 成员一律 DEFLATE-9，
+"""发布包压缩：build 的 ZIP 成员一律 DEFLATE-9，
 旧版解包器的宽松分支照常接受，同机重建逐字节可复现，按内容对账能认出「压缩方式不同、内容相同」。
 用真实检出做完整构建（每个用例一次到两次，不碰任何已安装目录）。"""
 import hashlib

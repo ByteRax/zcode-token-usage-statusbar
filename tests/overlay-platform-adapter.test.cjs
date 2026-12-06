@@ -1,4 +1,4 @@
-/* 平台适配接线集成回归（specs/statusbar-cross-platform-architecture.md A 阶段）：
+/* 平台适配接线集成回归（statusbar-cross-platform-architecture.md（git 历史） A 阶段）：
  * 用本次源码现场组装两端脚本——桌面 overlay 由 src/overlay 分片拼接，手机脚本由 src/mobile
  * 分片拼接并内嵌同一份桌面源码；不读根目录构建产物。夹具的脚本节点在执行内嵌代码期间
  * 挂 document.currentScript（模拟合规脚本管理器）；真实远控页面的函数传递方式仍按待验证

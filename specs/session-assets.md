@@ -1,6 +1,7 @@
 # 会话资源中心（Session Assets V1）· 总纲与冻结接口
 
-> **状态：Phase 0 实证完成，规格冻结，尚未实现。** 宿主事实与证据记号见
+> **状态：Phase 0 实证完成，规格冻结；数据层已实现，唤起与绑定按[唤起分册](session-assets-invoke.md)落地，
+> 界面、安全与性能分册随后续阶段补充。** 宿主事实与证据记号见
 > [specs/session-assets-host-facts.md](session-assets-host-facts.md)；阶段原始证据（命令、行号、原始输出、计数）按
 > `specs/raxbox-foundation.md` ADR-0003 留在仓库外，不入库。**右键入口在 P2 真机复验通过之前不得对用户启用。**
 >
@@ -69,7 +70,8 @@
   - 项目行：来源必须在 `section[data-project-id][data-project-host="local"]` 内；非本机 Host 不注入。
   - 任务行：`[data-testid="task-item-<taskId>"][data-task-item-key]`，标签名不限（按分组视图里分组内的行是 `div`，
     其余视图是 `li`）。`taskId` 取 testid 后缀并必须符合会话 id 形状。工作区键只是**声明**，取自
-    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`；按分组视图分组内的行同时带
+    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`（分隔符取**最后一个冒号**：工作区键是原样的
+    工作目录或远端身份、自身可以含冒号，而会话 id 的形状里没有冒号）；按分组视图分组内的行同时带
     `data-grouped-task-key`，两个属性值相同，且是 `encodeURIComponent(<workspaceKey> + "\u0000" + <taskId>)`——
     先核对两属性相等，再用 `decodeURIComponent` 解码一次（解码失败即拒），解码值必须以 `"\u0000<taskId>"` 结尾且
     不含第二个 NUL。两种形态得到的 `workspaceKey` 都要经权威校验。置顶 / 最近更新 / 未读列表里的行不在项目
@@ -78,8 +80,8 @@
   1. 项目范围：`listProjects` 中必须存在同一 `projectId` 的本机项目；成员 = `listSessions({project, archived:"include"})`
      翻完所有游标页，得到显式会话集合（`sessionId`、`workspacePath`、`archived`、`title`、`status`、`updatedAt`）。
      **成员级反向校验**：每个成员自带的 `session.project.projectId` 必须等于请求的 `projectId`、`session.kind` 必须是
-     本机 `app`，否则剔除该成员并把范围标 `partial`——同一目录下的两个项目不得看到对方的会话。成员数超过上限时截断并标
-     `partial`。
+     本机 `app`，否则剔除该成员并把范围标 `partial`——同一目录下的两个项目不得看到对方的会话。成员数或成帧字节数超过
+     数据层的上限（[数据分册](session-assets-data.md) §4）时截断并标 `partial`。
   2. 会话范围：`readSession({sessionId, view:"summary"})` 必须成功（未知会话宿主回 `forbidden`）；其
      `summary.session.workspacePath`（经同一工作区键规则）必须等于行捕获的 `workspaceKey`，否则 `scope_mismatch`。
      门面的 `summary.session` 只有 `workspacePath`、没有工作区身份字段：V1 只支持本机 Host，本机会话的工作区键
@@ -94,7 +96,8 @@
 
 ## 5. 唤起与绑定协议（冻结）
 
-参与方：渲染端浮层 → 主进程主桥 → 扩展进程 → 视图页面。
+参与方：渲染端浮层 → 主进程主桥 → 扩展进程 → 视图页面。渲染端入口、主桥动作与扩展进程挂载模块的细则见
+[唤起分册](session-assets-invoke.md)；与本文冲突时以本文为准。
 
 **载体**（全部是既有机制，锚点见宿主事实 §9；不新增任何跨进程通道）：
 
@@ -190,9 +193,10 @@
 | 文件引用（inline 带 `source`、local_ref） | 规范化绝对路径的哈希；预览文本只是附带信息，不参与合并 | `mutable`，不冒充历史原件 |
 
 同名不同哈希不合并；同哈希不同路径合并为一个实体、保留全部引用与可用副本；不同 scope 之间永不合并，也看不到彼此的引用。
+归类的判定顺序、实体键的精确形状与可用性判定见[数据分册](session-assets-data.md) §5.4、§5.7。
 
 **Asset**（页面可见投影，不含任何路径）：
-`{assetId, type, name, mime?, sizeBytes?, contentHash?, storageKind, integrity, availability, availabilityReason?,
+`{assetId, type, name, mime?, sizeBytes?, contentHash?, storageKind, source, integrity, availability, availabilityReason?,
 dimensions?, originalDimensions?, resized?, firstSeenAt, lastSeenAt, referenceCount, hasContent}`。
 
 - `type` 互斥：`image / document / spreadsheet / archive / code / media / web / presentation / other`（先按 mime，再按扩展名表，
@@ -201,14 +205,17 @@ dimensions?, originalDimensions?, resized?, firstSeenAt, lastSeenAt, referenceCo
 - `sizeBytes` 未知时缺省，不写 0；`availability` 见 §8。声明 mime 是 `image/*` 这类泛型时，以 data URL 头与魔数定出的具体类型为准。
 
 **AssetReference**：`{refId, assetId, sessionId, sessionTitle, archived, source, agentRole?, inherited?, messageId?, partId,
-time, evidenceKind: captured | reference, availability}`。`source`：`upload / paste / reference / unknown`。
+time, evidenceKind: captured | reference, availability, availabilityReason?}`。`source`：`upload / paste / reference / unknown`；
+Asset 的 `source` 与其它展示字段取自实体「可用性最好的那个引用」，`hasContent` 按全部引用算。
 
 **定位符**（路径、artifact URI）只存在于 worker 与扩展进程内存，不进任何列表、详情或页面；`assetId` / `refId` 是
 以进程随机密钥对「代际 + 实体键」做 HMAC 得到的不透明 ID。不变量：代际全局单调递增，一个代际只属于一个绑定——
 所以换绑后旧 ID 必然失效，跨范围或跨代际猜测得到 `stale_generation`。
 
-**分页与增量**：后端产生稳定游标，绑定筛选、排序、代际与修订号；排序键末尾附实体键保证全序；筛选先于分页；筛选结果计数
-与全范围计数分开。扫描中的集合报 `partial` 与「已发现 N」，不报 0；刷新经 `view.notify` 通知，页面不自行轮询。
+**分页与增量**：后端产生稳定游标——列表与引用页是 keyset（全序位置），绑定筛选、排序与代际并被 worker 进程密钥签名；
+不绑修订号（修订号在扫描期间每片都变，绑了游标就翻不下去），成员页的游标另绑定成员清单的指纹。排序键末尾附实体键保证
+全序；筛选先于分页；筛选结果计数与全范围计数分开。扫描中的集合报 `partial` 与「已发现 N」，不报 0；刷新经 `view.notify`
+通知，页面不自行轮询。worker 与扩展进程之间的协议、归类矩阵、内容读取口径见[数据分册](session-assets-data.md)。
 
 ## 7. 视图工具接口（冻结）
 
@@ -248,7 +255,8 @@ time, evidenceKind: captured | reference, availability}`。`source`：`upload / 
   不可用不计零字节；「没权限」不显示成「无资源」。
 - 错误码：`scope_unbound, scope_mismatch, stale_generation, denied, remote_unsupported, schema_unsupported,
   artifact_missing, local_missing, changed, unsupported_mime, too_large, busy, timeout, cancelled, unavailable,
-  navigation_unsupported, ambiguous_instance, binding_unverified, multi_window, expired`。任何错误都不得转换成 `ready` 加 0。
+  navigation_unsupported, ambiguous_instance, binding_unverified, multi_window, expired, invalid_input`。任何错误都不得转换成
+  `ready` 加 0。`invalid_input` 只出现在扩展进程 ↔ worker 的协议层（畸形请求，数据分册 §3），不到页面。
 - 切换范围或换绑时立即遮罩并清空旧数据、选择、图片对象与在途请求；同范围刷新保留滚动与有效选中；权限失效必须清空。
 
 ## 9. 安全不变量
@@ -258,10 +266,10 @@ time, evidenceKind: captured | reference, availability}`。`source`：`upload / 
 - **artifact 解析管线**（镜像宿主 reader 并在四处加严）：
   1. 按 URL 语法分解 `zcode-artifact:` URI，对会话 id 与 artifact id 两个组件各做一次 `decodeURIComponent`（宿主写入时
      逐组件 `encodeURIComponent`，读取时先解码再匹配）；解码失败即拒绝。
-  2. 会话 id 必须符合 `^(sess|session)_[A-Za-z0-9._-]{1,120}$`（**加严一**：宿主只查非空；字符类与宿主的
+  2. 会话 id 必须符合 `^(sess|session)_[A-Za-z0-9._-]{1,120}\Z`（**加严一**：宿主只查非空；字符类与宿主的
      `SESSION_ID_PATTERN` 相同，另加长度上限）。真库并存三种 id：`sess_<uuid>`、子代理会话 `sess_subagent_<agentId>`
      （如 `sess_subagent_agent_<uuid>`）与旧版 CLI 的 `session_<32 位十六进制>`；只认第一种会让旧形态会话的附件整体消失。
-  3. artifact id 必须符合 `^tool-result-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+  3. artifact id 必须符合 `^tool-result-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`
      （**加严二**：宿主不校验；宿主用 `crypto.randomUUID()` 生成，恒为小写带连字符）。
   4. 目录名经宿主同款清洗规则（非 `[a-zA-Z0-9._-]` 替换为 `_`、截断）后枚举目录，取名字包含 artifact id 的条目；
      **恰好一个**才继续，零个或多个都拒绝（**加严三**：宿主取第一个命中）。
@@ -294,7 +302,7 @@ time, evidenceKind: captured | reference, availability}`。`source`：`upload / 
 | 热首屏 / 冷首屏 | p95 ≤500 ms / 首批 ≤1.5 s 或明确进度，不等待全量 |
 | 规模夹具 | 10k 资源、100k 消息 part、多根 |
 | 分页 | 缺省 60、最大 60，keyset |
-| 查询 | 只读短事务，busy timeout 初始 ≤500 ms，单批总超时 ≤5 s |
+| 查询 | 只读短事务；预算不含等待宿主写锁的时间（busy timeout 取只读连接工厂的既有值，不为此缩短——缩短会把宿主的并发写锁变成用户可见的错误），单批总超时 ≤5 s |
 | worker | 全局查询并发 ≤2、缩略图 ≤3，可见优先 |
 | 图片 | 输入缺省 ≤20 MiB，像素 ≤40 MP；data-URL 容器随字节上限按比例有界；超限占位 |
 | 文本 | ≤64 KiB；CSV ≤100 行 / 20 列 |

@@ -620,7 +620,7 @@ test("plan alias covers probe/fetch/apply and unknown ids stay rejected (issue #
   const mp = M.createModelPuller({ customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "", credentialsPath: creds, decryptValue: () => "tok" });
   const fetchRes = await mp.fetchModels("builtin:bigmodel-team-coding-plan");
   assert.equal(fetchRes.ok, true);
-  assert.deepEqual(seen, ["https://open.bigmodel.cn/api/coding/paas/v4/models"], "套餐列表走首选 Coding Plan 候选，成功即止（specs/plan-model-list.md）");
+  assert.deepEqual(seen, ["https://open.bigmodel.cn/api/coding/paas/v4/models"], "套餐列表走首选 Coding Plan 候选，成功即止");
   const probeRes = await mp.probeModel("builtin:bigmodel-coding-plan", "GLM-5.3-Flash");
   assert.equal(probeRes.model, "GLM-5.3-Flash");
   assert.equal(seen[seen.length - 1], "https://open.bigmodel.cn/api/anthropic/v1/messages");
@@ -663,7 +663,7 @@ test("planListable gating: host disable hides, shared v2 entry dedupes, credKey 
   rows = (await mp.listProviders()).providers;
   assert.deepEqual(rows.map((r) => r.id), ["account:bigmodel-individual-coding-plan", "account:zai-individual-coding-plan"]);
   // 4) 增强宿主列表同样包含凭据可用的套餐源；Start Plan 与个人档分列（计费池不同），team 去重。
-  //    GLr 时代（specs/plan-glr-credential.md）：无 v2 config 时 bigmodel 家族需换发 memo 才列
+  //    GLr 时代：无 v2 config 时 bigmodel 家族需换发 memo 才列
   //    （同步列表门不发起网络），本夹具未换发 → bigmodel 两条都不列；zai 维持 OAuth 诚实尝试照列。
   const hosts = mp.listEnhanceHosts();
   const planHosts = hosts.filter((h) => h.id.startsWith('account:'));
@@ -847,7 +847,7 @@ test("zai start-plan without a v2 entry still attempts with oauth (endpoint unte
   assert.equal(seen[0].headers.Authorization, "Bearer zai-oauth-tok");
 });
 
-/* ---------- GLr 凭据换发（specs/plan-glr-credential.md）：3.19.1 宿主运行时解析对等 ----------
+/* ---------- GLr 凭据换发：3.19.1 宿主运行时解析对等 ----------
  * 宿主 3.19.x 把 builtin 套餐 access 改为 zhipu-account 运行时换发（POST access_tokens，
  * Bearer OAuth），v2/config.json 不再存在——插件的「条目 key → OAuth 兜底」双路全灭。
  * 本组用例锁：location 扫描/解密、换发、runtime 权威路由、memo、fail-closed。 */

@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-notify-ui.js —— 系统通知数据门面 zuPetNotify（Pet 3.0 · 角色 E，specs/smart-pet-quota-notify.md §3）。
+/* src/overlay/05-pet-notify-ui.js —— 系统通知数据门面 zuPetNotify（Pet 3.0 · 角色 E）。
  * 冻结门面 { status, refresh, test, report }（interfaces §5）：全部经 zuPetClient.request 守卫发
  * pet-lib-notify-status/-test/-report（30s 看门内建，多余键/未知动作由主进程白名单拒绝）；
  * 客户端缺席/非函数时静默降级为 {ok:false,error:"unavailable"}，不报错。主进程 kind:"notify"

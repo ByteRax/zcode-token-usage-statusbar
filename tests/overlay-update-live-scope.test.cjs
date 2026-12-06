@@ -75,7 +75,7 @@ function runFastPath({ tipForOnCell = true, sameTip = false } = {}) {
     renderRunningSubagentItems: () => {},   // v333（本切片外定义）
     subRate: { sum: null },
     zuBarSpeedView: () => view,
-    /* 稳定占位后 updateLive 经 zuSpeedFaceHtml 写「标签+数值+单位」item（specs/speed-chip-stable-slot.md）——
+    /* 稳定占位后 updateLive 经 zuSpeedFaceHtml 写「标签+数值+单位」item——
      * 切片环境提供同款等价实现；全称同步（aria/data-zu-full，07 分片）在本切片外，给空桩 */
     zuSpeedFaceHtml: (v) => (typeof v.text === 'string' && / t\/s$/.test(v.text) ? v.text.slice(0, -4) + '<span class="zu-sp-unit dim">t/s</span>' : v.text),
     zuSpeedCellSync: () => {},
@@ -106,7 +106,7 @@ test('updateLive 快速路径未悬停本格：首拍仍构建并写入 __tip �
   assert.deepEqual(runFastPath({ sameTip: true }).calls.draw, []);
 });
 
-/* ---- 性能治理（specs/perf-lag-reduction.md §4/§6）：未悬停不白建 tooltip、空闲整条重渲染降频 ---- */
+/* ---- 性能治理：未悬停不白建 tooltip、空闲整条重渲染降频 ---- */
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 function makeLiveEnv({ tipForOnCell = false, tipForOther = false, withView = true, kind = 'live', freshViews = false, nullData = false } = {}) {

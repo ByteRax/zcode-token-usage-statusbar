@@ -61,7 +61,7 @@
 
   /* 统计图纯计算：按身份重组同一批时间桶，保留速度和延迟的分子分母。 */
   function zuChartGroup(items, split, metric) {
-    /* v642（specs/stat-inspector-3.md §6）：拆分加 source（后端 sourceKey，NULL=unknown）；
+    /* v642：拆分加 source（后端 sourceKey，NULL=unknown）；
      * 指标加 input/output/cache_read/cache_write/reasoning/bare_input（独立 known 标志，
      * 不复用 tokensKnown/costKnown）与 cache_hit（比率，非可加）。输出列后端暂无独立
      * 已知标志，沿用 total 语义（tokensKnown）。 */

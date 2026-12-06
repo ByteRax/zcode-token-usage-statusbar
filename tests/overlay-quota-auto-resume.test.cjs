@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
-/* 套餐限额恢复自动续跑分片（specs/quota-auto-resume.md）：
+/* 套餐限额恢复自动续跑分片：
  * 横幅文案解析、region/sid 归属、记录与去重/改口、冷却、sid 缺失 fail-closed、
  * 开关关零足迹、恢复确认三态（恢复放行/未恢复重试+强刷/无数据按宿主时间放行）、
  * 发送链与各拒绝分支（草稿/流式/发送键/桥未就绪/会话切换）、3 次放弃、
@@ -900,8 +900,8 @@ test('宿主异步提交（定时器时延）同样由属性变更驱动点击�
   assert.equal(sess.send._clicked, 0);
   const dl = deadlineOf(sb);
   assert.equal(dl.length, 1, '挂了 deadline 兜底');
-  await sleep(80);
-  assert.equal(sess.send._clicked, 1, '宿主提交后自动点击');
+  assert.ok(await until(() => sess.send._clicked === 1 && sb.__cleared.includes(dl[0].id) && lastObs().disconnected, 1000),
+    '宿主提交后自动点击，deadline 结算与观察器断开随后到位');
   assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT], '已发送不清草稿（宿主自行清空）');
   assert.equal(sb.zuQarEntries.length, 0);
   assert.ok(sb.__cleared.includes(dl[0].id), 'deadline 定时器已清');
@@ -917,8 +917,8 @@ test('宿主始终不启用发送键：每次超时后清回空、+2min 重试�
     assert.equal(sess.input.api.setCalls.length, 2 * n - 1, '第 ' + n + ' 次：已写入文案');
     assert.equal(sess.input.api.text, RESUME_TEXT);
     assert.equal(e.sending, true);
-    await sleep(45);
-    assert.equal(sess.input.api.setCalls.length, 2 * n, '第 ' + n + ' 次：超时后清回空，不留残迹');
+    assert.ok(await until(() => sess.input.api.setCalls.length === 2 * n && e.sending === false && e.attempts === n, 1000),
+      '第 ' + n + ' 次：超时后清回空、等待结算并计一次尝试');
     assert.equal(sess.input.api.text, '');
     assert.equal(e.sending, false, '第 ' + n + ' 次：等待已结算');
     assert.equal(sess.send._clicked, 0);
@@ -1109,7 +1109,7 @@ test('01 分片接缝（源码锁）：quotaTipHTML 双参与 showQuotaTip 传 e
   assert.ok(/\bel && typeof zuQarTipStatus === "function"\) \? zuQarTipStatus\(el\)/.test(s01), '状态行 typeof 守卫');
 });
 
-/* ---------- v627 跨会话识别 / 到点即办 / 自动切会话（specs/quota-auto-resume.md §2.1、§3.1） ----------
+/* ---------- v627 跨会话识别 / 到点即办 / 自动切会话 ----------
  * 2026-12-05 真机：两阶段发送修好后，用户三次点开中断会话各只停留 3～6 秒，30 秒对账拍没等到就已切走；
  * 中断会话不在前台时插件更是无从动作。 */
 const PAST = () => Date.now() - 2 * 3600000;   // 早已过重置时刻的中断
@@ -1149,8 +1149,10 @@ test('自动切会话：空闲后点侧栏项，会话区挂出即走发送链�
   assert.equal(e.attempts, 0, '切换本身不计尝试');
   assert.equal(wakes(sb).length, 1, '点完挂唤醒，不等 30 秒拍');
   assert.deepEqual(w.goal.input.api.setCalls, [], '会话区挂出前不写');
-  await sleep(150);
-  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  assert.ok(await until(() => w.goal.input.api.setCalls.length === 1 && w.goal.input.api.setCalls[0] === RESUME_TEXT
+    && w.goal.send._clicked === 1 && sb.zuQarEntries.length === 0
+    && w.switched.length === 2 && w.switched[1] === 'session_cur', 1000),
+    '挂出「继续」，发完切回原会话');
   assert.equal(w.goal.send._clicked, 1);
   assert.ok(sb.zuQarLastFire.session_goal > 0);
   assert.equal(sb.zuQarEntries.length, 0, '已发送：条目移除');
@@ -1220,8 +1222,8 @@ test('用户自己点开了中断会话（横幅已被点掉、只停留一两�
   w.items.session_goal.click();   // 用户点的
   sb.zuQarScan();                 // DOM 变更 → 去抖扫描
   assert.equal(wakes(sb).length, 1, '会话区一在场就挂唤醒（按窗格找，不依赖横幅）');
-  await sleep(150);
-  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  assert.ok(await until(() => w.goal.input.api.setCalls.length === 1 && w.goal.input.api.setCalls[0] === RESUME_TEXT
+    && w.goal.send._clicked === 1, 1000), '挂出「继续」并由宿主发出');
   assert.equal(w.goal.send._clicked, 1);
   assert.deepEqual(w.switched, ['session_goal'], '不是插件切过去的：不切回');
 });
@@ -1466,8 +1468,9 @@ test('到点即办：扫描到已到点的横幅即挂唤醒，唤醒后当场�
   sb.zuQarBoot();
   assert.deepEqual(sess.input.api.setCalls, [], '唤醒前不动');
   assert.equal(wakes(sb).length, 1, '启动扫描见已到点条目：挂唤醒');
-  await sleep(100);
-  assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT]);
+  assert.ok(await until(() => sess.input.api.setCalls.length === 1 && sess.input.api.setCalls[0] === RESUME_TEXT
+    && sess.send._clicked === 1 && sb.zuQarEntries.length === 0 && sb.zuQarWakeT === 0, 1000),
+    '启动扫描挂出「继续」并发送收尾');
   assert.equal(sess.send._clicked, 1);
   assert.equal(sb.zuQarEntries.length, 0);
   assert.equal(sb.zuQarWakeT, 0, '唤醒结算后清');
@@ -1578,7 +1581,9 @@ test('tooltip：其它会话待续跑报数量与最早到点时刻（不带标�
 
 /* ---------- 独立审查后的加固（2026-12-05）：横幅为准、冷却先于顶替、同一时刻只切一条 ---------- */
 test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对账不改口，横幅不在场后才按库值改口', () => {
-  const sess = buildSession({ sid: 'session_goal' });
+  /* 动态过去时刻横幅（2h 前重置）：写死日期的 BANNER_TEXT 会让 later=resetAt+48h 在 2026-12-06 15:00 后
+   * 跨入过去，改口后的条目立即到点、到点路径合法烧掉一次尝试（attempts=1），用例前提「改口后不到点」腐烂。 */
+  const sess = buildSession({ sid: 'session_goal', bannerText: futureBannerText(-120) });
   const sb = makeSandbox(sess);
   sb.localStorage.setItem('zusage3.autoResume', '1');
   sb.zuQarBoot();
@@ -1589,6 +1594,7 @@ test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对�
   sb.zuQarProcess(Date.now());
   assert.equal(e.db, true);
   const later = e.resetAt + 48 * 3600000;   // 新中断：重置时刻在未来，改口后不到点
+  assert.ok(later > Date.now() + 3600000, '夹具防腐：改口后的重置时刻须仍在未来');
   sb.state.data = dbListOf('session_goal', later);
   sb.zuQarProcess(Date.now());
   assert.equal(e.resetAt, later - 48 * 3600000, '横幅还显示着重置时刻：库值（滞后）不覆盖');
@@ -1598,7 +1604,7 @@ test('横幅在场时横幅为准：库值与横幅重置时刻不一致时对�
   assert.equal(sb.zuQarEntries[0], e);
   sb.zuQarProcess(Date.now());
   assert.equal(e.resetAt, later, '横幅不在场：按库值改口');
-  assert.equal(e.attempts, 0);
+  assert.equal(e.attempts, 0, '改口清零尝试预算，且因未到点不被到点路径回填');
 });
 
 test('冷却先于顶替：冷却期内同会话的新中断既不武装也不抹掉已终结条目，冷却期满才顶替', () => {
@@ -1794,7 +1800,7 @@ test('宿主没接纳（草稿一直在）：会话区里的其它变更不触�
   assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
   assert.deepEqual(w.switched, ['session_goal'], '没接纳：还没切回');
   w.goal.card.appendChild(makeEl('row'));   // DOM 有变更（如时间线追加），但草稿没清
-  await sleep(30);
+  await until(() => w.switched.length !== 1, 30);   // 宽限期内错误行为一现形就快速失败
   assert.deepEqual(w.switched, ['session_goal'], '草稿没清不切回');
   assert.ok(await until(() => w.switched.length >= 2, 1500), '兜底上限到点照常切回');
   assert.deepEqual(w.switched, ['session_goal', 'session_cur']);
@@ -1941,7 +1947,7 @@ test('接纳等待期间宿主换掉输入节点：不拿旧桥判空，新桥�
   Object.defineProperty(fresh, '__zcodeLexicalInputE2E', { value: fresh.api, enumerable: false, configurable: true });
   w.goal.input.remove();
   w.goal.card.appendChild(fresh);
-  await sleep(40);
+  await until(() => w.switched.length !== 1, 40);
   assert.deepEqual(w.switched, ['session_goal'], '新桥里草稿还在：旧桥读成空也不切回');
   fresh.api.text = '';                    // 新桥被宿主清空
   w.goal.card.appendChild(makeEl('row'));
@@ -1959,7 +1965,7 @@ test('接纳等待期间读草稿抛错：不当成已清空，交给兜底上�
   assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
   w.goal.input.api.getText = () => { throw new Error('detached'); };
   w.goal.card.appendChild(makeEl('row'));
-  await sleep(40);
+  await until(() => w.switched.length !== 1, 40);
   assert.deepEqual(w.switched, ['session_goal'], '读不到草稿不切回');
 });
 
@@ -2013,7 +2019,7 @@ test('切回时原会话项已不在侧栏：不切回也不报错（视图停�
   sb.zuQarProcess(Date.now());   // 唤醒拍：发送成功，10ms 后切回
   assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
   w.items.session_cur.remove();   // 原会话项被宿主移除（会话关闭 / 侧栏折叠）
-  await sleep(60);
+  await until(() => w.switched.length !== 1, 60);
   assert.deepEqual(w.switched, ['session_goal'], '没有可点的原会话项：不切回');
   assert.equal(sb.FATAL.qrErr, undefined, '静默让过，不算异常');
 });

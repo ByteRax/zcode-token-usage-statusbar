@@ -2,10 +2,10 @@
 /* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；数据源能不能用以准入登记表为准）。
  * 职责：视图 market 的注册与视图桥（2 工具 + 1 资源 + 18 动作）、open-market 命令、
  * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、运行目录 market-config.json 的
- * 读写与监听（D07′，specs/market-settings-panel.md：唯一事实源，不碰宿主 userConfig）、
+ * 读写与监听（D07′：唯一事实源，不碰宿主 userConfig）、
  * market-status.json 状态文件、金十凭据接缝（落 <dataPath>/market/credential.json，0600，
  * 一切出口只出 hasKey / credentialSet 布尔）、芯片文案、AI 解读草稿组装、
- * 引擎 market-engine.cjs 的惰性加载与生命周期（specs/market-center.md §4.1b 是引擎唯一依赖面）。
+ * 引擎 market-engine.cjs 的惰性加载与生命周期。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
  * （总纲 §5.2）；激活零外网、零引擎 require（分册 §7.2 步骤 6），引擎启动在激活事务之外异步进行。
  * 凭据纪律：token 只存在本模块内存与凭据文件，不进配置、状态文件、日志、投影、错误与诊断导出。 */
@@ -13,6 +13,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { randomBytes } = require("node:crypto");
 
 const MARKET_STATE_URI = "ui://market/state";
 const CHIP_ITEM_ID = "market-chip";
@@ -32,6 +33,27 @@ const PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 const ADMISSION = Object.freeze({ sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" });
 const ROUTE_CAPABILITIES = ["quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "instrument.search"];
+/* 视图 demand 只发引擎可排程能力（ADR D28，2026-12-06）：与 src/market/services/05-facade.cjs 的
+ * SVC_SCHEDULABLE 同表镜像（改动须两处同步，对不上时 facade 回执 filtered 会带出，挂载层记诊断）。
+ * instrument.search 是本地目录查找，不进需求。 */
+const VIEW_SCHEDULABLE_CAPS = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+/* chart.intraday 覆盖镜像（ADR D29，2026-12-06）：与 src/market/providers/02-sina.cjs / 03-tencent.cjs 的
+ * manifest 声明同源（引擎只导出 PROVIDER_ADMISSION，manifest 读不到——与 ADMISSION / SVC_SCHEDULABLE
+ * 镜像同款纪律，改动须两处同步，一致性由 MC-EXT-46 锁定）。ranges = 该源全部覆盖资产可用的周期；
+ * deep4hIds = 4h 深度窗（m5 320 根）额外受限的资产（腾讯仅 sh/sz；sina 无此限制）。 */
+const INTRADAY_MIRROR = {
+  sina: {
+    ids: ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "commodity:spot:XPTUSD", "commodity:spot:XPDUSD",
+      "futures:NYMEX:CL:continuous", "futures:ICE:BRN:continuous", "futures:NYMEX:NG:continuous", "futures:COMEX:HG:continuous"],
+    ranges: ["1h", "4h", "1d"], deep4hIds: null,
+  },
+  tencent: {
+    ids: ["index:SSE:000001", "index:CSI:000300", "index:CSI:000905", "index:SSE:000688", "index:SZSE:399001", "index:SZSE:399006",
+      "index:HKEX:HSI", "index:HKEX:HSTECH", "index:HKEX:HSCEI", "index:US:DJI", "index:US:SPX", "index:US:NDX"],
+    ranges: ["1h", "4h", "1d"],
+    deep4hIds: ["index:SSE:000001", "index:CSI:000300", "index:CSI:000905", "index:SSE:000688", "index:SZSE:399001", "index:SZSE:399006"],
+  },
+};
 const PROBE_COOLDOWN_MS = 60000;   // probe 用户显式冷却（总纲 §4.2 只说「冷却内 rate_limit」，值取 60s）
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // instrumentId / providerId 形状（≤128）
 const CURSOR_RE = /^[0-9A-Za-z ._,:+-]{1,64}$/;        // 快讯游标白名单（数据契约 §6.3 eastmoney 同款）
@@ -87,7 +109,7 @@ function instrumentName(entry, locale) {
   return assetLabel(entry && entry.instrumentId).zh;
 }
 
-/* ---------- 运行目录配置 / 状态文件（D07′，specs/market-settings-panel.md §2） ----------
+/* ---------- 运行目录配置 / 状态文件（D07′） ----------
  * 配置的唯一事实源是 <运行目录>/market-config.json；主进程桥（market-config-* 动作）与本模块是两个
  * 写入方，写前必须取同一把锁 market-config.json.lock，锁内完成「读 → 改 → 原子写」，后写者不丢更新。
  * 监听要落在目录上：原子替换是同目录 rename，盯旧文件描述符的 fs.watch 在替换后等不到事件。 */
@@ -125,30 +147,51 @@ function atomicWriteText(dir, name, text) {
   }
 }
 
-/* ---------- 配置锁（规格 §2.2；与主进程桥的行为由 tests/helpers/market-config-lock-contract.cjs
- * 的同一组用例描述）：独占创建（wx）、内容恰是本进程 pid、不可重入；取不到回 busy，fn 抛错也放锁。 */
+/* ---------- 配置锁（规格 §2.2 + ADR D25；与主进程桥的行为由 tests/helpers/market-config-lock-contract.cjs
+ * 的同一组用例描述）：独占创建（wx）、内容 JSON {pid, token, createdAt}（token=8 字节随机 hex）、不可重入；
+ * 取不到回 busy，fn 抛错也放锁。残留回收要证明无活动持有者：mtime 超 staleMs **且**（锁内 pid 已死——
+ * ESRCH 算死、EPERM 算活；或租约超 leaseMs——有 createdAt 按 createdAt 算，旧格式退回 mtime 年龄）
+ * 才删除重试；pid 活且租约未超 → 继续等（慢事务不被活持有者抢）；删除前仍双 stat 核 inode。
+ * 释放只删自己的锁：读回 token 与自己一致才 unlink。旧格式锁（纯 pid 十进制文本）按 pid 判死活保持可回收。 */
+function marketPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e && e.code === "EPERM"); }
+}
+function readMarketLockOwner(lockPath) {
+  let v;
+  try { v = JSON.parse(fs.readFileSync(lockPath, "utf8")); } catch { return null; }
+  if (typeof v === "number") return { pid: v };   // 旧格式：内容恰是 pid 十进制文本
+  return v && typeof v === "object" ? { pid: v.pid, token: v.token, createdAt: v.createdAt } : null;
+}
 async function withMarketConfigLock(dir, fn, opts) {
   const o = opts || {};
   const waitMs = o.waitMs === undefined ? 2000 : o.waitMs;
   const staleMs = o.staleMs === undefined ? 10000 : o.staleMs;
+  const leaseMs = o.leaseMs === undefined ? 60000 : o.leaseMs;
   const retryMs = o.retryMs === undefined ? 25 : o.retryMs;
   const lockPath = path.join(dir, MARKET_LOCK_FILE);
   fs.mkdirSync(dir, { recursive: true });   // 运行目录可能还没建（全新安装）：与主进程侧 zuMarketWriteAtomic 同口径
   const deadline = Date.now() + waitMs;
+  const token = randomBytes(8).toString("hex");
   let fd = null;
-  let own = null;
   for (;;) {
     try {
       fd = fs.openSync(lockPath, "wx");
-      own = fs.fstatSync(fd);   // 记下自己这把锁的 inode：放锁时只删自己创建的那一把
       break;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;   // 目录不存在等真实错误原样抛
-      /* 残留锁：stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > staleMs) {
-          try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch { /* 对方刚删或换新：继续重试 */ }
+        const age = Date.now() - st.mtimeMs;
+        if (age > staleMs) {
+          const owner = readMarketLockOwner(lockPath);
+          const pid = owner && Number.isSafeInteger(owner.pid) ? owner.pid : null;
+          const holderDead = pid !== null && !marketPidAlive(pid);
+          const leaseAge = owner && Number.isFinite(owner.createdAt) ? Date.now() - owner.createdAt : age;
+          if (holderDead || leaseAge > leaseMs) {
+            /* stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
+            try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch { /* 对方刚删或换新：继续重试 */ }
+          }
         }
       } catch { /* 锁刚被删：继续重试 */ }
       if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
@@ -156,14 +199,21 @@ async function withMarketConfigLock(dir, fn, opts) {
     }
   }
   try {
-    fs.writeFileSync(fd, String(process.pid), "utf8");
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), "utf8");
+  } catch (e) {
+    /* 建好了却写不进（ENOSPC 等）：先关句柄再撤掉自己刚 wx 建出的这把再原样抛——0 字节空锁
+     * 读不出 pid 与租约，残留要等满 leaseMs 才能回收，期间所有写入方全 busy（镜像主进程桥的 catch-unlink）。 */
+    try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
+    try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    throw e;
+  }
+  try {
     return { ok: true, value: await fn() };
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }   // 先关再删：Windows 上打开的句柄会挡删除
     try {
-      const cur = fs.statSync(lockPath);
-      const mine = !own || (cur.ino === own.ino && cur.dev === own.dev);
-      if (mine) fs.unlinkSync(lockPath);   // 只放自己创建的那一把：持锁期间被别人换过就不动它
+      const owner = readMarketLockOwner(lockPath);
+      if (owner && owner.token === token) fs.unlinkSync(lockPath);   // 只放自己的锁：token 不一致说明锁已易主
     } catch { /* 外部已删：放锁不抛 */ }
   }
 }
@@ -316,7 +366,7 @@ function normalizeMarketConfig(values) {
 
   // 结构化 JSON 键：解析失败或顶层结构不符 → 该键默认且该功能关闭，其余键不受影响
   const watchlist = (() => {
-    const dflt = { version: 1, items: [], highFreq: [], groups: {} };
+    const dflt = { version: 1, items: [], highFreq: [], groups: {}, revision: 0 };
     const v = raw.market_watchlist;
     if (v === undefined || v === null || v === "") return dflt;
     try {
@@ -339,7 +389,13 @@ function normalizeMarketConfig(values) {
           }
         }
       }
-      return { version: 1, items, highFreq, groups };
+      // revision（ADR D25 乐观并发控制）：整数 ≥0，缺省 0、只增不清；缺失/非法容忍 → 0（非法记诊断）
+      let revision = 0;
+      if (o.revision !== undefined && o.revision !== null) {
+        if (Number.isInteger(o.revision) && o.revision >= 0) revision = o.revision;
+        else diag("market_watchlist", "revision");
+      }
+      return { version: 1, items, highFreq, groups, revision };
     } catch {
       diag("market_watchlist", "json");
       return dflt;
@@ -389,6 +445,34 @@ function normalizeMarketConfig(values) {
 
   const mcpEnabled = boolKey("market_mcp_enabled", false);
 
+  // market_provider_consents（ADR D27，2026-12-06 新增）：逐源同意记录 {"<源id>":{admission,at}}，只记录
+  // 「用户在哪个准入状态下显式开启了该源」；不是授权本身（授权仍是受审登记表），由两个写入方在启用源的
+  // 同一次写事务里维护，页面不能直写（settings.update 白名单外）。归一：对象、源 id 白名单、值形状
+  // {admission:非空 string ≤16, at:正有限数}；非法键忽略并记诊断。
+  const consents = (() => {
+    const dflt = {};
+    const v = raw.market_provider_consents;
+    if (v === undefined || v === null || v === "") return dflt;
+    try {
+      const o = typeof v === "string" ? JSON.parse(v) : v;
+      if (!o || typeof o !== "object" || Array.isArray(o)) throw new Error("shape");
+      const out = {};
+      for (const id of Object.keys(o)) {
+        if (!PROVIDER_IDS.includes(id)) continue;   // 未知源忽略（不记诊断：与 providers 同口径）
+        const rec = o[id];
+        const ok = rec && typeof rec === "object" && !Array.isArray(rec)
+          && typeof rec.admission === "string" && rec.admission.length >= 1 && rec.admission.length <= 16
+          && typeof rec.at === "number" && Number.isFinite(rec.at) && rec.at > 0;
+        if (!ok) { diag("market_provider_consents", "value:" + id); continue; }
+        out[id] = { admission: rec.admission, at: rec.at };
+      }
+      return out;
+    } catch {
+      diag("market_provider_consents", "json");
+      return dflt;
+    }
+  })();
+
   return {
     cfg: {
       market_enabled: enabled,
@@ -398,6 +482,7 @@ function normalizeMarketConfig(values) {
       market_chip_mode: chipMode,
       market_watchlist: watchlist,
       market_providers: providers,
+      market_provider_consents: consents,
       market_routes: routes,
       market_refresh_base_seconds: refreshBase,
       market_color_mode: colorMode,
@@ -405,6 +490,24 @@ function normalizeMarketConfig(values) {
     },
     diagnostics,
   };
+}
+
+/* settings.update 通用键写面的 market_watchlist 与 watch 动作同款纪律（ADR D25）：结构归一（对象/JSON
+ * 字符串形态都容忍，非法结构按既有键级归一回默认）+ 丢弃客户端携带的 revision——revision 由写入方在锁内
+ * 维护：文件当前值（非法按 0）+1，只增不清。 */
+function normalizeWatchlistForWrite(currentRevision, rawValue) {
+  const norm = normalizeMarketConfig({ market_watchlist: rawValue }).cfg.market_watchlist;
+  const curRev = Number.isInteger(currentRevision) && currentRevision >= 0 ? currentRevision : 0;
+  return { version: 1, items: norm.items, highFreq: norm.highFreq, groups: norm.groups, revision: curRev + 1 };
+}
+
+/* D26 权限判定的平台分支（纯函数，导出供两分支直测）：Node 的 win32 chmod 只影响写位、可写文件
+ * st.mode ≈ 0o666，「(mode & 0o777) === 0o600」在 Windows 恒不成立 → 曾让 credential.set 在 Windows 必败。
+ * POSIX 保持 0600 相等断言；win32 只要求写位（视为可读），0600 的创建意图仍在写路径保留。 */
+const CRED_WIN = process.platform === "win32";
+function credentialModeOk(mode, isWin) {
+  if (typeof mode !== "number") return false;
+  return isWin ? (mode & 0o200) !== 0 : (mode & 0o777) === 0o600;
 }
 
 /* ---------- 芯片 / 草稿纯函数 ---------- */
@@ -578,20 +681,23 @@ function buildDraftText(opts) {
 }
 
 /* ---------- market_snapshot 入参校验（分册 §4.1，纯函数） ----------
- * 返回 null（合法）或错误码字符串。未知字段一律拒绝。 */
+ * 返回 null（合法）或错误码字符串。未知字段一律拒绝。
+ * news 入参只剩 cursor（2026-12-06 修订：keyword 不进 snapshot 入参——旧白名单把它转发给必败的
+ * news.feed；快讯关键词只在页面本地过滤已加载内容与 news.search 动作）。 */
 function validateSnapshotInput(section, params) {
   if (!SNAPSHOT_SECTIONS.includes(section)) return "invalid-input";
   const p = params === undefined || params === null ? {} : params;
   if (typeof p !== "object" || Array.isArray(p)) return "invalid-input";
   const keys = Object.keys(p);
   const unknown = keys.filter((k) => !({
-    overview: [], watchlist: [], quotes: ["instrumentId", "range"], calendar: ["range", "minImportance", "keyword"],
-    news: ["cursor", "keyword"], settings: [], diagnostics: [],
+    overview: [], watchlist: [], quotes: ["instrumentId", "range", "ohlc"], calendar: ["range", "minImportance", "keyword"],
+    news: ["cursor"], settings: [], diagnostics: [],
   }[section].includes(k)));
   if (unknown.length) return "invalid-input";
   if (section === "quotes") {
     if (typeof p.instrumentId !== "string" || !ID_RE.test(p.instrumentId)) return "invalid-input";
     if (p.range !== undefined && !["1h", "4h", "1d"].includes(p.range)) return "invalid-input";
+    if (p.ohlc !== undefined && typeof p.ohlc !== "boolean") return "invalid-input";   // D29/V31-14：带 ohlc:true 才投影日K块
   }
   if (section === "calendar") {
     if (p.range !== undefined && !["today", "tomorrow", "week"].includes(p.range)) return "invalid-input";
@@ -600,9 +706,84 @@ function validateSnapshotInput(section, params) {
   }
   if (section === "news") {
     if (p.cursor !== undefined && (typeof p.cursor !== "string" || !CURSOR_RE.test(p.cursor))) return "invalid-input";
-    if (p.keyword !== undefined && (typeof p.keyword !== "string" || p.keyword.length > 32)) return "invalid-input";
   }
   return null;
+}
+
+/* chart.intraday / chart.sparkline 的 MarketResult.data 本就是 {instrumentId, range, points} 对象
+ * （数据契约 §3；旧口径 Array.isArray(data) 把对象当点数组 → 恒假，总览/行情页分时永远 null）。
+ * 这里解包并逐点校验：timestamp 正有限数、price 有限数（volume 有限数或缺省/null）；
+ * 非法点丢弃，全非法视为无图表（返回 null，不交付空壳序列冒充成功）。 */
+function unwrapChartResult(chartData) {
+  if (!chartData || typeof chartData !== "object" || Array.isArray(chartData)) return null;
+  const raw = Array.isArray(chartData.points) ? chartData.points : [];
+  const points = [];
+  for (const p of raw) {
+    if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+    const ts = p.timestamp;
+    const price = p.price;
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) continue;
+    if (typeof price !== "number" || !Number.isFinite(price)) continue;
+    const vol = p.volume;
+    points.push({ timestamp: ts, price, volume: typeof vol === "number" && Number.isFinite(vol) ? vol : null });
+  }
+  if (!points.length) return null;
+  return {
+    instrumentId: typeof chartData.instrumentId === "string" ? chartData.instrumentId : "",
+    range: typeof chartData.range === "string" ? chartData.range : "",
+    points,
+  };
+}
+
+/* ---------- quotes 投影的能力推导（ADR D29，纯函数，MC-EXT-46 锁定） ----------
+ * 某 range 可用 = 至少一个「已准入 ∧ 已启用 ∧ 声明 chart.intraday ∧ 覆盖该资产」的源；
+ * 4h 另看 deep4hIds（腾讯 m5 深度窗仅 sh/sz）。不可用给原因码：该资产无任何分时源
+ * （no-intraday-source）或该周期无源覆盖（no-range-source）——页面按码出双语文案。 */
+function intradayCovers(row, instrumentId, range) {
+  if (!row || row.enabled !== true || row.admission !== "APPROVED") return false;
+  if (!Array.isArray(row.ids) || row.ids.indexOf(instrumentId) < 0) return false;
+  if (!Array.isArray(row.ranges) || row.ranges.indexOf(range) < 0) return false;
+  if (range === "4h" && Array.isArray(row.deep4hIds) && row.deep4hIds.indexOf(instrumentId) < 0) return false;
+  return true;
+}
+function intradayReasonFor(rows, instrumentId) {
+  const anySource = (Array.isArray(rows) ? rows : []).some((row) => row && row.enabled === true
+    && row.admission === "APPROVED" && Array.isArray(row.ids) && row.ids.indexOf(instrumentId) >= 0
+    && Array.isArray(row.ranges) && row.ranges.length > 0);
+  return anySource ? "no-range-source" : "no-intraday-source";
+}
+function quoteRangesFor(instrumentId, rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  return ["1h", "4h", "1d"].map((range) => (
+    list.some((row) => intradayCovers(row, instrumentId, range))
+      ? { range, supported: true }
+      : { range, supported: false, reason: intradayReasonFor(list, instrumentId) }
+  ));
+}
+/* chart.ohlc 的 MarketResult.data（{instrumentId, interval:"1d", bars}）→ 页面 bars（V31-14）。
+ * 逐行防御式校验：timestamp 正有限数、开高低收有限数；成交量有限数或 null（缺失不伪造 0）。
+ * 非法行丢弃，全非法视为无日K（不交付空壳冒充成功）。 */
+function unwrapOhlcBars(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+  const raw = Array.isArray(data.bars) ? data.bars : [];
+  const bars = [];
+  for (const b of raw) {
+    if (!b || typeof b !== "object" || Array.isArray(b)) continue;
+    const ts = b.timestamp;
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) continue;
+    const o = b.open, h = b.high, l = b.low, c = b.close;
+    if (![o, h, l, c].every((v) => typeof v === "number" && Number.isFinite(v))) continue;
+    const vol = b.volume;
+    bars.push({ timestamp: ts, open: o, high: h, low: l, close: c,
+      volume: typeof vol === "number" && Number.isFinite(vol) ? vol : null });
+  }
+  return bars;
+}
+/* 日K失败的原因码：引擎 unavailable / unsupported（两家都不给的品种、零请求）→ ohlc-unsupported
+ * （页面出「当前数据源不支持日K」类双语禁用原因）；其它错误码透传脱敏码（页面按错误码文案表渲染）。 */
+function ohlcReasonFor(res) {
+  const code = res && res.error && res.error.code ? String(res.error.code) : "unavailable";
+  return code === "unsupported" || code === "unavailable" ? "ohlc-unsupported" : code;
 }
 
 /* ---------- 挂载模块 ---------- */
@@ -611,6 +792,9 @@ function createMarketMount(ctx, deps) {
   const dataPath = ctx.extension && ctx.extension.dataPath ? ctx.extension.dataPath : "";
   // 运行目录沿用 extension-main.cjs 顶层同一条 env 接缝；deps.runtimeDir 供测试注入隔离目录
   const runtimeDir = deps.runtimeDir || defaultRuntimeDir();
+  // 视图需求租约（ADR D28）：expiresAt = now+60s，30s 续约一拍；deps 注入只供测试缩短周期
+  const viewLeaseMs = Number.isFinite(deps.viewLeaseMs) && deps.viewLeaseMs > 0 ? deps.viewLeaseMs : 60000;
+  const viewRenewMs = Number.isFinite(deps.viewRenewMs) && deps.viewRenewMs > 0 ? deps.viewRenewMs : 30000;
   const configPath = path.join(runtimeDir, MARKET_CONFIG_FILE);
   const statusPath = path.join(runtimeDir, MARKET_STATUS_FILE);
   const credPath = dataPath ? path.join(dataPath, "market", "credential.json") : "";
@@ -623,7 +807,7 @@ function createMarketMount(ctx, deps) {
   let mountGen = 0;                // 模块代际：每次配置应用递增（状态文件的 generation）
   let deactivated = false;
   let lastProbeAt = 0;
-  /* 共享事件源（specs/market-settings-panel.md §2.5）：经 extension-main.cjs 激活时由宿主注入，
+  /* 共享事件源：经 extension-main.cjs 激活时由宿主注入，
    * 把它既有的 ext-open-request.json 目录监听与 10 秒轮询转发进来——扩展宿主全程只有一个周期定时器
    * 与一个 fs.watch 句柄，本模块不再自建。自建监听 + 轮询只保留为「单独创建挂载、没有共享事件源」
    * （跨层回归用例直起本模块）时的回退，Windows 漏事件仍靠轮询兜底。 */
@@ -657,7 +841,7 @@ function createMarketMount(ctx, deps) {
   let viewDemand = null;           // 视图需求订阅句柄（ensureViewDemand / releaseViewDemand 维护）
   const engine = {
     L: null, loaded: false, failed: false, reason: "", active: false,
-    unsub: null, chipDemand: null, viewDemand: null, chipTimer: null, notifyTimer: null,
+    unsub: null, chipDemand: null, viewDemand: null, chipTimer: null, notifyTimer: null, renewTimer: null,
     notifyPending: false, startTriggers: new Set(), reqSeq: 0, generation: 0, role: "none",
   };
 
@@ -690,6 +874,32 @@ function createMarketMount(ctx, deps) {
     const hit = list ? list.find((e) => e && e.id === id) : null;
     return hit && (hit.admission === "APPROVED" || hit.admission === "BLOCKED") ? hit.admission : (ADMISSION[id] || "BLOCKED");
   }
+  /* D29：行情页 ranges[].supported 的源登记行（镜像覆盖 × 当前配置启用 × 当前准入状态），喂给 quoteRangesFor。 */
+  function intradayRows() {
+    return Object.keys(INTRADAY_MIRROR).map((id) => ({
+      id,
+      admission: admissionOf(id),
+      enabled: !!(cfg.market_providers[id] && cfg.market_providers[id].enabled === true),
+      ranges: INTRADAY_MIRROR[id].ranges,
+      ids: INTRADAY_MIRROR[id].ids,
+      deep4hIds: INTRADAY_MIRROR[id].deep4hIds,
+    }));
+  }
+  /* D27（E06）：某个源 enabled:false→true 的同一次写事务里，把 consent 记录写成该源**当前登记状态**
+   * （挂载层 ADMISSION 镜像，引擎已加载以引擎导出为准）。关到 false 不删记录（保留历史），重新开启覆盖刷新。
+   * 页面传来的 market_providers 兼容 JSON 字符串形态；enabled 非 true 的键不触发（归一层本来也不认）。 */
+  function writeConsentsOnEnable(c, prior, nextRaw) {
+    let next = nextRaw;
+    if (typeof next === "string") { try { next = JSON.parse(next); } catch { return; } }
+    if (!next || typeof next !== "object" || Array.isArray(next)) return;
+    for (const id of PROVIDER_IDS) {
+      const was = !!(prior && prior[id] && prior[id].enabled === true);
+      const now = !!(next[id] && typeof next[id] === "object" && next[id].enabled === true);
+      if (was || !now) continue;
+      c.market_provider_consents = Object.assign({}, c.market_provider_consents,
+        { [id]: { admission: admissionOf(id), at: Date.now() } });
+    }
+  }
   function engineConfig() {
     return {
       enabled: cfg.market_enabled,
@@ -697,6 +907,12 @@ function createMarketMount(ctx, deps) {
       routes: cfg.market_routes,
       refreshBaseSeconds: cfg.market_refresh_base_seconds,
       mcpEnabled: cfg.market_mcp_enabled,
+      // D19（架构分册 §4.2 refresh 行）：自选与芯片品种随完整配置下发——不接线则 watchlist 手动刷新
+      // 恒空转 []、chip 刷新恒默认黄金（服务层不读配置文件，由 lifecycle 携带）
+      market_watchlist: cfg.market_watchlist,
+      market_chip_instrument: cfg.market_chip_instrument,
+      // D27（E06）：同意记录随补丁下发——引擎登记装配的第三道门按它判「记录存在且 admission 匹配当前登记状态」
+      market_provider_consents: cfg.market_provider_consents,
     };
   }
   function attachEngineEvents(L) {
@@ -718,26 +934,104 @@ function createMarketMount(ctx, deps) {
     return { module: engine.active ? "active" : "loading" };
   }
 
-  /* ---- 金十凭据文件 <dataPath>/market/credential.json（0600，只由本模块读写；规格 §2.4）。
-   * 一切出口只出 hasKey / credentialSet 布尔；token 不进配置、状态文件、日志、投影与诊断。 ---- */
+  /* ---- 金十凭据文件 <dataPath>/market/credential.json（0600，只由本模块读写；规格 §2.4 + ADR D26 落盘事务）。
+   * 一切出口只出 hasKey / credentialSet 布尔；token 不进配置、状态文件、日志、投影与诊断。
+   * 写：同目录 0600 临时文件（"wx" 独占创建，EEXIST 换名重试——不跟随同名 symlink）+ rename 原子替换；
+   * 写前 lstat 校验（market/ 目录与已存在的 credential.json：本用户所有、普通目录/文件、非 symlink，
+   * 已存在文件权限按 credentialModeOk 判定——POSIX 0600 相等、win32 只看写位，弱权限存量按「先删旧再原子写」重建）；
+   * 写后 chmod 钉 0600（失败删已写文件回 credential-store-failed）+ 回读校验（mode 同上 + 字节数）；
+   * 清场删除失败不静默：诊断计数 credential_cleanup_failed + 回执 detail=cleanup-unlink-failed；
+   * 读：同校验——链接 / 非普通文件 / 非本用户 / 弱权限按未设置处理并记诊断，不读内容。 ---- */
+  function credUidOk(st) {
+    return typeof process.getuid !== "function" || st.uid === process.getuid();
+  }
+  function credLstatSafe(p) {
+    try { return fs.lstatSync(p); } catch { return null; }
+  }
+  function credentialDirUnsafe() {
+    const st = credLstatSafe(path.dirname(credPath));
+    return !st || !st.isDirectory() || st.isSymbolicLink() || !credUidOk(st);
+  }
+  /* 已存在凭据文件的 lstat 校验：null=安全；"hard"=链接/非普通文件/非本用户（拒写不删）；"weak"=权限放宽（先删旧重建） */
+  function credentialFileState(st) {
+    if (st.isSymbolicLink() || !st.isFile() || !credUidOk(st)) return "hard";
+    return credentialModeOk(st.mode, CRED_WIN) ? null : "weak";
+  }
   function loadCredentialFromDisk() {
     if (!credPath) return null;
+    if (credentialDirUnsafe()) { diag("credential_unsafe_dir"); return null; }
+    const st = credLstatSafe(credPath);
+    if (!st) return null;   // 不存在：未设置
+    if (credentialFileState(st)) { diag("credential_unsafe_file"); return null; }
     try {
       const o = JSON.parse(fs.readFileSync(credPath, "utf8"));
-      if (o && typeof o === "object" && typeof o.jin10_token === "string" && o.jin10_token) {
-        try { fs.chmodSync(credPath, 0o600); } catch { /* ignore */ }   // 被外部放宽过就收回（幂等）
-        return o.jin10_token;
-      }
+      if (o && typeof o === "object" && typeof o.jin10_token === "string" && o.jin10_token) return o.jin10_token;
       diag("credential_format");
     } catch (e) {
       if (e && e.code !== "ENOENT") diag("credential_read_failed");
     }
     return null;
   }
+  function credentialStoreError(diagKey, cleanupFailed) {
+    if (diagKey) diag(diagKey);
+    if (cleanupFailed) diag("credential_cleanup_failed");   // 清场删除失败：明文可能残留，诊断计数可见
+    const e = new Error("credential-store-failed");
+    e.code = "credential-store-failed";
+    if (cleanupFailed) e.detail = "cleanup-unlink-failed";   // 回执 detail 带删除失败标记（credential.set 透传）
+    return e;
+  }
+  /* 清场删除：删不掉不抛（不破坏主流程），由调用方带 cleanupFailed 标记把残留亮出来 */
+  function unlinkQuietly(p) {
+    try { fs.unlinkSync(p); return true; } catch { return false; }
+  }
   function writeCredentialToDisk(token) {
-    fs.mkdirSync(path.dirname(credPath), { recursive: true });
-    fs.writeFileSync(credPath, JSON.stringify({ jin10_token: token }), { encoding: "utf8", mode: 0o600 });
-    try { fs.chmodSync(credPath, 0o600); } catch { /* ignore */ }   // 已存在的旧文件也钉回 0600
+    const dir = path.dirname(credPath);
+    fs.mkdirSync(dir, { recursive: true });
+    if (credentialDirUnsafe()) throw credentialStoreError("credential_unsafe_dir");
+    const st = credLstatSafe(credPath);
+    if (st) {
+      const state = credentialFileState(st);
+      if (state === "hard") throw credentialStoreError("credential_unsafe_file");   // symlink/非普通文件/非本用户：拒写不删
+      try { fs.unlinkSync(credPath); } catch { throw credentialStoreError("credential_store_failed"); }   // 弱权限存量：先删旧再原子写
+    }
+    const text = JSON.stringify({ jin10_token: token });
+    /* 临时文件独占创建（"wx" + 0600）：writeFileSync 会跟随同名符号链接，可预测的 tmp 名被预置 symlink
+     * 就能把明文写进别的文件；EEXIST 换名有界重试。 */
+    let tmpFd = null, tmp = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = path.join(dir, ".credential.tmp." + process.pid + "." + Date.now() + (attempt ? "-" + attempt : ""));
+      try {
+        tmpFd = fs.openSync(candidate, "wx", 0o600);
+        tmp = candidate;
+        break;
+      } catch (e) {
+        if (e && e.code === "EEXIST") continue;   // 同名文件/链接已占：换名重试（独占创建绝不穿透）
+        throw credentialStoreError("credential_store_failed");
+      }
+    }
+    if (tmpFd === null) throw credentialStoreError("credential_store_failed");
+    try {
+      fs.writeFileSync(tmpFd, text, "utf8");
+    } finally {
+      try { fs.closeSync(tmpFd); } catch { /* ignore */ }
+    }
+    try {
+      fs.renameSync(tmp, credPath);
+    } catch (e) {
+      const gone = unlinkQuietly(tmp);
+      throw credentialStoreError("credential_store_failed", !gone);
+    }
+    try {
+      fs.chmodSync(credPath, 0o600);   // 钉 0600：失败即删已写文件（fail-closed，不留明文）
+    } catch (e) {
+      const gone = unlinkQuietly(credPath);
+      throw credentialStoreError("credential_store_failed", !gone);
+    }
+    const after = credLstatSafe(credPath);
+    if (!after || !credentialModeOk(after.mode, CRED_WIN) || after.size !== Buffer.byteLength(text, "utf8")) {
+      const gone = unlinkQuietly(credPath);
+      throw credentialStoreError("credential_store_failed", !gone);
+    }
   }
   function clearCredentialFromDisk() {
     try { fs.unlinkSync(credPath); } catch (e) { if (e && e.code !== "ENOENT") throw e; }
@@ -778,6 +1072,7 @@ function createMarketMount(ctx, deps) {
     try {
       r = await writeMarketConfigFile(runtimeDir, mutator);
     } catch (e) {
+      if (e && e.marketRevisionConflict) throw e;   // reorder CAS 冲突哨兵：由调用方转结构化回执，不吞成写失败
       // 锁与原子写的真错误（目录缺失、EACCES、ENOSPC）：包成结构化错误回给视图，不把异常抛进动作处理器
       diag("config_write_failed");
       return { ok: false, error: "config_write_failed" };
@@ -969,6 +1264,7 @@ function createMarketMount(ctx, deps) {
     if (engine.chipDemand) { try { engine.chipDemand.unsubscribe(); } catch { /* ignore */ } engine.chipDemand = null; }
     engine.role = "none";
     if (engine.chipTimer) { clearTimeout(engine.chipTimer); engine.chipTimer = null; }
+    releaseViewDemand();   // 含续约定时器（ADR D28：停引擎不留视图租约定时器）
     if (engine.active && engine.L && typeof engine.L.deactivate === "function") {
       try { engine.L.deactivate(); } catch (e) { diag("engine_deactivate_failed"); }
     }
@@ -988,22 +1284,50 @@ function createMarketMount(ctx, deps) {
     } catch (e) { diag("chip_subscribe_failed"); }
   }
 
-  /* ---- 视图需求（分册 §7.4）：打开登记 demand、全部关闭退订；不 disable 模块 ---- */
+  /* ---- 视图需求（分册 §7.4 + ADR D28 / P1-08）：打开登记、全部关闭退订。
+   * ① 能力只发引擎可排程子集（VIEW_SCHEDULABLE_CAPS，instrument.search 不进需求）；
+   * ② 有界租约 expiresAt = now+60s + 30s 续约一拍（setTimeout 自续约、unref；宿主没有视图可见性事件，
+   *    「hidden 停排」如实记为宿主能力缺口，不伪造可见性）；
+   * ③ chip 与 view 合并为同一实例单 subscriber（capabilities 并集、ids 并集），视图全关时拆回芯片单订。 ---- */
   function ensureViewDemand() {
     if (!engine.active || !engine.L || !marketViews.size || typeof engine.L.subscribe !== "function") return;
     releaseViewDemand();
+    // 合并去重：视图在场时芯片需求并入 view demand（quote.latest 已在能力并集里），单独的 chip 订阅退掉
+    try { if (engine.chipDemand) { engine.chipDemand.unsubscribe(); engine.chipDemand = null; } } catch { /* ignore */ }
+    const ids = cfg.market_watchlist.items.slice();
+    const chipLive = cfg.market_chip_enabled && cfg.market_chip_mode !== "hidden";
+    if (chipLive && ids.indexOf(cfg.market_chip_instrument) < 0) ids.push(cfg.market_chip_instrument);
     try {
       viewDemand = engine.L.subscribe({
         subscriberId: "market:view", generation: engine.generation, visibility: "visible",
-        capabilities: ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic",
-          "news.feed", "news.search", "instrument.search"],
-        ids: cfg.market_watchlist.items, priority: 0, expiresAt: null,
+        capabilities: VIEW_SCHEDULABLE_CAPS.slice(),
+        ids, priority: 0,
+        expiresAt: Date.now() + viewLeaseMs,   // 有界租约：到期由续约定时器重订，不再恒 null
       });
+      if (viewDemand && Array.isArray(viewDemand.filtered) && viewDemand.filtered.length) {
+        diag("demand_filtered_caps");   // E 侧镜像与引擎 SVC_SCHEDULABLE 漂移：记诊断（仍接受，过滤语义在引擎侧）
+      }
     } catch (e) { diag("view_subscribe_failed"); }
+    scheduleViewRenew();
+  }
+  function scheduleViewRenew() {
+    if (engine.renewTimer) { clearTimeout(engine.renewTimer); engine.renewTimer = null; }
+    if (!viewDemand || !marketViews.size || deactivated) return;
+    engine.renewTimer = setTimeout(() => {
+      engine.renewTimer = null;
+      // 续约 = 按新租约重订（引擎需求表以 expiresAt 回收，无独立 renew 通道）；任何一个前置不成立就不再排
+      if (!deactivated && engine.active && marketViews.size) ensureViewDemand();
+    }, viewRenewMs);
+    if (typeof engine.renewTimer.unref === "function") engine.renewTimer.unref();
   }
   function releaseViewDemand() {
     try { if (viewDemand && typeof viewDemand.unsubscribe === "function") viewDemand.unsubscribe(); } catch { /* ignore */ }
     viewDemand = null;
+    if (engine.renewTimer) { clearTimeout(engine.renewTimer); engine.renewTimer = null; }   // 定时器归属：随 view demand 生命周期
+  }
+  function stopViewDemand() {
+    releaseViewDemand();
+    if (engine.active && !deactivated) subscribeChipDemand();   // 拆回芯片单订（合并只在视图存续期间）
   }
 
   /* ---- 芯片：自续约定时拉取（peer / 兜底；owner 推送走 onEvent）+ 插槽写入 ---- */
@@ -1156,7 +1480,15 @@ function createMarketMount(ctx, deps) {
             market_color_mode: cfg.market_color_mode, market_mcp_enabled: cfg.market_mcp_enabled,
           },
           credential: { hasKey: credentialHas },   // 凭据只出 hasKey（总纲 §5.4）
-          providers: PROVIDER_IDS.map((id) => ({ id, enabled: cfg.market_providers[id].enabled, admission: admissionOf(id) })),
+          providers: PROVIDER_IDS.map((id) => {
+            const enabled = cfg.market_providers[id].enabled;
+            const admission = admissionOf(id);
+            // D27：已启用但 consent 记录缺失/与当前登记不符 → 引擎不登记（fail-closed），标「需重新确认」，
+            // 用户重新开启一次即刷新记录恢复；BLOCKED 源的「未准入」由 admission 字段承载，不重复标
+            const rec = cfg.market_provider_consents[id];
+            const reconfirm = enabled && admission === "APPROVED" && (!rec || rec.admission !== admission) ? true : undefined;
+            return { id, enabled, admission, ...(reconfirm ? { reconfirm: true } : {}) };
+          }),
           limits: { watchMax: WATCH_MAX, highFreqMax: HIGH_FREQ_MAX, draftMaxChars: DRAFT_MAX_CHARS },
         },
         error: null,
@@ -1185,38 +1517,42 @@ function createMarketMount(ctx, deps) {
     if (!cfg.market_enabled) return wrapProjection(section, { data: null, error: { code: "disabled" } });
     if (engine.failed) return wrapProjection(section, { data: null, error: { code: "unsupported", message: "load_failed" } });
     if (section === "overview") {
-      // 固定 4–6 资产报价 + 首资产分时 + 今日日历 + 最新快讯（并行，各块失败置空不拖垮整节）
+      // 固定 4–6 资产报价 + 首资产分时 + 今日日历 + 最新快讯（并行）。
+      // D18（分册 §4.1）：四区块独立降级不连坐——报价整批失败只落到每张资产卡（MC-EXT-16/17 的逐项信封
+      // 拆开保留），error+data 并存时保留数据；不再「整节返回 error 连坐清空事件/快讯」。
       const [batchRes, chartRes, calRes, newsRes] = await Promise.all([
         queryEngine({ capability: "quote.batch", params: { instrumentIds: OVERVIEW_IDS } }),
         queryEngine({ capability: "chart.intraday", instrumentId: OVERVIEW_IDS[0], params: { range: "1d" } }),
         queryEngine({ capability: "calendar.economic", params: { range: "today" } }),
         queryEngine({ capability: "news.feed", params: { limit: 20 } }),
       ]);
-      const batchFailed = !batchRes || batchRes.error || !Array.isArray(batchRes.data);
-      if (batchFailed) {
-        return wrapProjection("overview", { data: null, error: (batchRes && batchRes.error) || { code: "unavailable" } });
-      }
-      const proj = wrapProjection("overview", {
-        error: null,
+      const batchOk = Boolean(batchRes && Array.isArray(batchRes.data));
+      const chart = unwrapChartResult(chartRes && chartRes.data);   // P1-01：解包 {instrumentId, range, points}
+      const calEvents = calRes && Array.isArray(calRes.data) ? calRes.data : [];
+      const newsItems = newsRes && newsRes.data && Array.isArray(newsRes.data.items) ? newsRes.data.items : [];
+      const proj = wrapProjection("overview", Object.assign({
+        error: (batchRes && batchRes.error) || null,
         data: {
           assets: OVERVIEW_IDS.map((id) => {
             // 引擎的 quote.batch 逐项是信封 {instrumentId, quote, error}（单项失败只失败该项）；页面要的是信封里的报价对象。
             // 12-05 实机：这里曾把整个信封当报价塞给页面，六张资产卡的价格全是「—」。
-            const item = batchRes.data.find((x) => x && x.instrumentId === id) || null;
+            const item = batchOk ? (batchRes.data.find((x) => x && x.instrumentId === id) || null) : null;
             const q = item ? item.quote : null;
             const label = assetLabel(id);
             return { instrumentId: id, name: label.zh, symbol: label.symbol,
               quote: q, quality: q ? batchRes.quality : null, source: q ? batchRes.source : null,
-              error: q ? null : ((item && item.error) || batchRes.error || { code: "unavailable" }) };
+              error: q ? null : ((item && item.error) || (batchRes && batchRes.error) || { code: "unavailable" }) };
           }),
-          chart: chartRes && Array.isArray(chartRes.data) && !chartRes.error
-            ? { instrumentId: OVERVIEW_IDS[0], name: assetLabel(OVERVIEW_IDS[0]).zh, points: chartRes.data,
-                range: "1d", quality: chartRes.quality, source: chartRes.source }
-            : null,
-          events: calRes && Array.isArray(calRes.data) && !calRes.error ? calRes.data : [],
-          news: newsRes && newsRes.data && Array.isArray(newsRes.data.items) && !newsRes.error ? newsRes.data.items : [],
+          chart: chart ? {
+            instrumentId: OVERVIEW_IDS[0], name: assetLabel(OVERVIEW_IDS[0]).zh,
+            points: chart.points, range: chart.range || "1d",
+            quality: chartRes.quality, source: chartRes.source,
+            ...(chartRes && chartRes.error ? { error: chartRes.error } : {}),
+          } : null,
+          events: calEvents,
+          news: newsItems,
         },
-      });
+      }, batchRes && batchRes.error && batchRes.quality ? { quality: batchRes.quality } : {}));
       lastProjections.overview = proj;
       return proj;
     }
@@ -1228,7 +1564,8 @@ function createMarketMount(ctx, deps) {
       ]);
       const quotes = [];
       for (const res of batchResults) {
-        if (res && Array.isArray(res.data) && !res.error) quotes.push(...res.data);
+        // D18：error 与数组 data 并存（批量降级）时保留数据；逐项 / 整批错误已落到每个品种的 error
+        if (res && Array.isArray(res.data)) quotes.push(...res.data);
       }
       const proj = wrapProjection("watchlist", {
         error: null,
@@ -1244,41 +1581,64 @@ function createMarketMount(ctx, deps) {
               source: q ? (chunkRes && chunkRes.source) : null,
               error: q ? null : ((item && item.error) || (chunkRes && chunkRes.error) || { code: "unavailable" }) };
           }),
-          catalog: catRes && Array.isArray(catRes.data) && !catRes.error
+          catalog: catRes && Array.isArray(catRes.data)
             ? catRes.data.map((x) => ({ instrumentId: x.instrumentId, name: instrumentName(x, locale), symbol: x.symbol || assetLabel(x.instrumentId).symbol }))
             : [],
           limits: { max: WATCH_MAX, highFreq: HIGH_FREQ_MAX },
+          // D25：当前 revision 随投影带出，页面 reorder 时作 expectedRevision 回传（冲突按 conflict 回执刷新重试）
+          revision: cfg.market_watchlist.revision,
         },
       });
       lastProjections.watchlist = proj;
       return proj;
     }
     if (section === "quotes") {
-      // 行情页：报价 + 分时（range 由页面周期 Tab 传入，缺省 1d）；目录名称本地查
+      // 行情页：报价 + 分时（range 由页面周期 Tab 传入，缺省 1d）；目录名称本地查。
+      // D29/V31-14：入参带 ohlc:true 时并行拉一次 chart.ohlc（按需查询、不排程；limit 缺省 120 由引擎侧定）。
       const range = params.range || "1d";
-      const [instRes, quoteRes, chartRes] = await Promise.all([
+      const wantOhlc = params.ohlc === true;
+      const tasks = [
         queryEngine({ capability: "instrument.search", params: { keyword: params.instrumentId.split(":").pop() || params.instrumentId, limit: 50 } }),
         queryEngine({ capability: "quote.latest", instrumentId: params.instrumentId, params: {} }),
         queryEngine({ capability: "chart.intraday", instrumentId: params.instrumentId, params: { range } }),
-      ]);
+      ];
+      if (wantOhlc) tasks.push(queryEngine({ capability: "chart.ohlc", instrumentId: params.instrumentId, params: {} }));
+      const [instRes, quoteRes, chartRes, ohlcRes] = await Promise.all(tasks);
       const instHit = instRes && Array.isArray(instRes.data)
         ? instRes.data.find((x) => x && x.instrumentId === params.instrumentId) : null;
       const label = assetLabel(params.instrumentId);
-      const quoteFailed = !quoteRes || quoteRes.error || quoteRes.data === null || quoteRes.data === undefined;
-      const proj = wrapProjection("quotes", quoteFailed
-        ? { data: null, error: (quoteRes && quoteRes.error) || { code: "unavailable" } }
-        : {
-            error: null,
-            data: {
-              instrument: { instrumentId: params.instrumentId,
-                name: (instHit && instHit.name) || label.zh, symbol: (instHit && instHit.symbol) || label.symbol },
-              quote: quoteRes.data, quality: quoteRes.quality, source: quoteRes.source,
-              ranges: ["1h", "4h", "1d"].map((r) => ({ range: r, supported: true })),
-              intraday: chartRes && Array.isArray(chartRes.data) && !chartRes.error
-                ? { range, points: chartRes.data, quality: chartRes.quality, source: chartRes.source }
-                : null,
-            },
-          });
+      // D18：报价失败不再清掉整节——品种与图表区块照常给出，报价位空并与错误并存（旧口径无 data 即整节 data:null）
+      const quoteData = quoteRes && !quoteRes.error && quoteRes.data !== null && quoteRes.data !== undefined
+        ? quoteRes.data : null;
+      const quoteError = quoteRes && quoteRes.error ? quoteRes.error : { code: "unavailable" };
+      const chart = unwrapChartResult(chartRes && chartRes.data);   // P1-01：解包 {instrumentId, range, points}
+      // V31-14：bars 非空才交付 ohlc 块；否则 ohlc:null + ohlcReason（unavailable/unsupported 归一为
+      // ohlc-unsupported，其它错误码透传脱敏码）。不带 ohlc 入参 → 投影无该两键（兼容）。
+      const ohlcBars = wantOhlc ? unwrapOhlcBars(ohlcRes && ohlcRes.data) : null;
+      const ohlcReason = wantOhlc && !ohlcBars.length ? ohlcReasonFor(ohlcRes) : undefined;
+      const proj = wrapProjection("quotes", {
+        error: quoteData ? null : quoteError,
+        data: {
+          instrument: { instrumentId: params.instrumentId,
+            name: (instHit && instHit.name) || label.zh, symbol: (instHit && instHit.symbol) || label.symbol },
+          quote: quoteData, quality: quoteData ? quoteRes.quality : null, source: quoteData ? quoteRes.source : null,
+          // D29：supported 由能力矩阵推导（镜像覆盖 × 配置启用 × 准入状态），不再恒 true
+          ranges: quoteRangesFor(params.instrumentId, intradayRows()),
+          intraday: chart ? {
+            range: chart.range || range, points: chart.points,
+            quality: chartRes.quality, source: chartRes.source,
+            ...(chartRes && chartRes.error ? { error: chartRes.error } : {}),
+          } : null,
+          ...(wantOhlc ? {
+            ohlc: ohlcBars.length ? {
+              interval: "1d", bars: ohlcBars,
+              quality: ohlcRes && ohlcRes.quality ? ohlcRes.quality : null,
+              source: ohlcRes && ohlcRes.source ? ohlcRes.source : null,
+            } : null,
+            ...(ohlcReason !== undefined ? { ohlcReason } : {}),
+          } : {}),
+        },
+      });
       if (!lastProjections.quotes) lastProjections.quotes = {};
       lastProjections.quotes[params.instrumentId] = quoteRes || null;   // 草稿用 MarketResult
       return proj;
@@ -1287,21 +1647,29 @@ function createMarketMount(ctx, deps) {
       const p = params || {};
       const res = await queryEngine({ capability: "calendar.economic",
         params: { range: p.range || "today", ...(p.minImportance !== undefined ? { minImportance: p.minImportance } : {}), ...(p.keyword !== undefined ? { keyword: p.keyword } : {}) } });
-      const okData = res && Array.isArray(res.data) && !res.error;
+      // D18：last-good 数据与 error 并存时保留数据并带 error + quality（页面 stale 徽标链路）
+      const okData = res && Array.isArray(res.data);
       const proj = wrapProjection("calendar", okData
-        ? { data: { range: p.range || "today", events: res.data }, error: null, quality: res.quality, source: res.source }
-        : { data: null, error: (res && res.error) || { code: "unavailable" } });
+        ? { data: { range: p.range || "today", events: res.data }, error: res.error || null, quality: res.quality, source: res.source }
+        : { data: null, error: (res && res.error) || { code: "unavailable" }, quality: res.quality, source: res.source });
       lastProjections.calendar = proj;
       return proj;
     }
     if (section === "news") {
       const p = params || {};
+      // news.snapshot 入参只剩 cursor（修订后的架构分册 §4.1）：keyword 不再转发给必败的 news.feed
       const res = await queryEngine({ capability: "news.feed",
-        params: { limit: 50, ...(p.cursor !== undefined ? { cursor: p.cursor } : {}), ...(p.keyword !== undefined ? { keyword: p.keyword } : {}) } });
-      const okData = res && res.data && Array.isArray(res.data.items) && !res.error;
-      const proj = wrapProjection("news", okData
-        ? { data: { items: res.data.items, cursor: res.data.cursor || null, hasMore: Boolean(res.data.hasMore) }, error: null, quality: res.quality, source: res.source }
-        : { data: null, error: (res && res.error) || { code: "unavailable" } });
+        params: { limit: 50, ...(p.cursor !== undefined ? { cursor: p.cursor } : {}) } });
+      const okPage = res && res.data && Array.isArray(res.data.items);
+      const proj = wrapProjection("news", okPage
+        ? { data: {
+            items: res.data.items,
+            // D17：cursor 是服务层铸造的 ≤64 字符不透明句柄，字符串才透传给页面；reset（陌生/过期游标回新首屏）原样透传
+            cursor: typeof res.data.cursor === "string" && res.data.cursor ? res.data.cursor : null,
+            hasMore: Boolean(res.data.hasMore),
+            ...(res.data.reset === true ? { reset: true } : {}),
+          }, error: res.error || null, quality: res.quality, source: res.source }
+        : { data: null, error: (res && res.error) || { code: "unavailable" }, quality: res.quality, source: res.source });
       lastProjections.news = proj;
       return proj;
     }
@@ -1344,10 +1712,21 @@ function createMarketMount(ctx, deps) {
       }
       case "watch.reorder": {
         if (!Array.isArray(a.order) || a.order.length > WATCH_MAX) return { ok: false, error: { code: "invalid-input" } };
+        // ADR D25：reorder 必须带乐观并发控制——expectedRevision 缺省视为 0（与现网无 revision 文件兼容），
+        // 与锁内文件当前 revision 不一致 → 不落盘，回 conflict + 当前 revision + 当前自选（页面刷新后重试）
+        const expectedRevision = a.expectedRevision === undefined ? 0 : a.expectedRevision;
+        if (!Number.isInteger(expectedRevision) || expectedRevision < 0) return { ok: false, error: { code: "invalid-input" } };
         const cur = cfg.market_watchlist.items;
         const same = cur.length === a.order.length && a.order.every((x) => typeof x === "string") && cur.every((x) => a.order.includes(x));
         if (!same) return { ok: false, error: { code: "invalid-input" } };
-        return persistWatchlist(a.order, cfg.market_watchlist.highFreq, cfg.market_watchlist.groups);
+        try {
+          return await persistWatchlist(a.order, cfg.market_watchlist.highFreq, cfg.market_watchlist.groups, expectedRevision);
+        } catch (e) {
+          if (e && e.marketRevisionConflict) {
+            return { ok: false, error: { code: "conflict" }, revision: e.marketRevisionConflict.revision, watchlist: e.marketRevisionConflict.watchlist };
+          }
+          throw e;
+        }
       }
       case "watch.group": {
         if (typeof a.instrumentId !== "string" || !cfg.market_watchlist.items.includes(a.instrumentId)) {
@@ -1381,10 +1760,15 @@ function createMarketMount(ctx, deps) {
         if (a.scope === "quote" && (typeof a.instrumentId !== "string" || !ID_RE.test(a.instrumentId))) {
           return { ok: false, error: { code: "invalid-input" } };
         }
+        if (a.range !== undefined && !["1h", "4h", "1d"].includes(a.range)) return { ok: false, error: { code: "invalid-input" } };
         if (!engine.active || !engine.L) return { ok: false, error: engineAbsentError() };
         if (typeof engine.L.refresh !== "function") return { ok: false, error: { code: "unsupported" } };
         try {
-          const results = await engine.L.refresh({ scope: a.scope, ...(a.instrumentId !== undefined ? { instrumentId: a.instrumentId } : {}) });
+          // D19：完整 spec {scope, instrumentId?, range?} 原样透传给引擎 L.refresh（service.refresh(spec)）——
+          // watchlist 刷新配置自选、quote 带品种与当前周期；instrumentIds 一律在 spec 里，不再只传字符串 scope
+          const results = await engine.L.refresh(Object.assign({ scope: a.scope },
+            a.instrumentId !== undefined ? { instrumentId: a.instrumentId } : {},
+            a.range !== undefined ? { range: a.range } : {}));
           return { ok: true, data: Array.isArray(results) ? results.length : 0 };
         } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
       }
@@ -1397,10 +1781,21 @@ function createMarketMount(ctx, deps) {
           const v = values[k];
           const t = typeof v;
           if (t !== "string" && t !== "number" && t !== "boolean") return { ok: false, error: { code: "invalid-input" } };
-          // 只放行已知行情键：凭据键 market_jin10_token 不在白名单（凭据走 credential.set，绝不进配置文件）
+          // 只放行已知行情键：凭据键 market_jin10_token 不在白名单（凭据走 credential.set，绝不进配置文件），
+          // market_provider_consents 也不在（写入方维护的元数据，页面不能直写伪造确认）
           if (!MARKET_CONFIG_KEYS.includes(k)) return { ok: false, error: { code: "invalid-input" } };
         }
-        const r = await updateConfigFromAction((c) => { Object.assign(c, values); });
+        const r = await updateConfigFromAction((c) => {
+          const prior = c.market_providers;
+          const rest = Object.assign({}, values);
+          if (rest.market_watchlist !== undefined) {
+            // 通用键写面不走整键替换：与 watch 动作同款——结构归一、丢弃客户端 revision、写入方锁内 current+1（ADR D25）
+            c.market_watchlist = normalizeWatchlistForWrite(c.market_watchlist.revision, rest.market_watchlist);
+            delete rest.market_watchlist;
+          }
+          Object.assign(c, rest);
+          if (values.market_providers !== undefined) writeConsentsOnEnable(c, prior, values.market_providers);
+        });
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "credential.set": {
@@ -1409,7 +1804,11 @@ function createMarketMount(ctx, deps) {
         }
         if (!credPath) return { ok: false, error: { code: "unavailable" } };
         try { writeCredentialToDisk(a.token); }   // 落插件自己的私密文件（0600），不进配置
-        catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
+        catch (e) {
+          const err = { code: e && e.code ? e.code : "unavailable" };
+          if (e && e.detail) err.detail = e.detail;   // 清场删除失败（明文可能残留）：回执可见，不静默
+          return { ok: false, error: err };
+        }
         credentialValue = a.token;
         credentialHas = true;
         syncCredentialToEngine();
@@ -1553,12 +1952,24 @@ function createMarketMount(ctx, deps) {
       return rows.some((r) => r && r.instrumentId === instrumentId);
     } catch { return false; }
   }
-  async function persistWatchlist(items, highFreq, groups) {
-    // 分组只保留仍在自选里的资产（删除自选项时分组随之删除）；写进配置文件的 market_watchlist（锁内读改写）
+  async function persistWatchlist(items, highFreq, groups, expectedRevision) {
+    // 分组只保留仍在自选里的资产（删除自选项时分组随之删除）；写进配置文件的 market_watchlist（锁内读改写）。
+    // revision（ADR D25）：每次自选变更在锁内 revision+1；expectedRevision 非 undefined（watch.reorder）时
+    // 先做 CAS——与文件当前 revision 不一致抛冲突哨兵（updateConfigFromAction 原样上抛，调用方转结构化回执），
+    // 不落盘、不覆盖其他窗口刚写的自选。
     const kept = Object.create(null);
     const src = groups && typeof groups === "object" ? groups : {};
     for (const key of Object.keys(src)) if (items.indexOf(key) >= 0) kept[key] = src[key];
-    const r = await updateConfigFromAction((c) => { c.market_watchlist = { version: 1, items, highFreq, groups: kept }; });
+    const r = await updateConfigFromAction((c) => {
+      const curRev = Number.isInteger(c.market_watchlist.revision) && c.market_watchlist.revision >= 0
+        ? c.market_watchlist.revision : 0;
+      if (expectedRevision !== undefined && curRev !== expectedRevision) {
+        const e = new Error("watchlist revision conflict");
+        e.marketRevisionConflict = { revision: curRev, watchlist: JSON.parse(JSON.stringify(c.market_watchlist)) };
+        throw e;
+      }
+      c.market_watchlist = { version: 1, items, highFreq, groups: kept, revision: curRev + 1 };
+    });
     if (!r.ok) return { ok: false, error: r.error };
     return { ok: true, data: { items: items.length, highFreq: highFreq.length, groups: Object.keys(kept).length } };
   }
@@ -1613,12 +2024,13 @@ function createMarketMount(ctx, deps) {
             if (typeof view.onDidClose === "function") {
               view.onDidClose(() => {
                 marketViews.delete(view.id);
-                if (!marketViews.size) releaseViewDemand();   // 无其它实例 → 退订需求（保留缓存）
+                if (!marketViews.size) stopViewDemand();   // 无其它实例 → 退订并停续约，拆回芯片单订（保留缓存）
               });
             }
           } catch { /* ignore */ }
-          // 视图打开是引擎启动触发器之一；需求随打开登记、关闭退订（分册 §7.4）
-          void startEngineIfNeeded("view").then(() => { ensureViewDemand(); scheduleNotify(); });
+          // 视图打开是引擎启动触发器之一；需求登记在 startEngineIfNeeded 的收尾（含合并与租约，ADR D28），
+          // 不在这里重复登记（引擎已活跃时 startEngineIfNeeded 即到 ensureViewDemand）
+          void startEngineIfNeeded("view").then(() => { scheduleNotify(); });
         },
         tools: {
           market_snapshot: {
@@ -1757,7 +2169,7 @@ function createMarketMount(ctx, deps) {
     }),
     exportDiagnostics: () => ({ counts: Object.assign({}, diagCounts) }),
     refreshChipNow: pullChipOnce,
-    debugTimers: () => (engine.notifyTimer ? 1 : 0) + (engine.chipTimer ? 1 : 0),
+    debugTimers: () => (engine.notifyTimer ? 1 : 0) + (engine.chipTimer ? 1 : 0) + (engine.renewTimer ? 1 : 0),
     debugReloadConfig: reloadConfigFromDisk,   // 测试接缝：手动跑一次「读盘 → 内容比对 → 应用」
   };
 }
@@ -1768,9 +2180,13 @@ module.exports = {
   buildChipText,
   buildDraftText,
   validateSnapshotInput,
+  unwrapChartResult,
   withMarketConfigLock,
   readMarketConfigFile,
   writeMarketConfigFile,
+  credentialModeOk,
   MARKET_STATE_URI,
   OVERVIEW_IDS,
+  INTRADAY_MIRROR,
+  quoteRangesFor,
 };

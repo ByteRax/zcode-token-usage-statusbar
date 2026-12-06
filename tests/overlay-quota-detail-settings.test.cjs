@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { SRC_DIR, readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
-// 套餐额度消耗明细（specs/quota-usage-details.md）在既有分片里的接线：状态镜像、设置分区回填与写回、
+// 套餐额度消耗明细在既有分片里的接线：状态镜像、设置分区回填与写回、
 // 实例桥接对象（身份闸 / 请求语义）、白名单与清理链。直接验证分片源码（不依赖生成的 overlay.js）。
 const parts = fs.readdirSync(SRC_DIR).filter((name) => /^\d\d-.*\.js$/.test(name)).sort();
 const source = parts.map(readOverlayPart).join('');
@@ -250,11 +250,11 @@ test('instance bridge object: identity gate, prefs fallback, request promise sem
 
 test('dialog class is registered in every whitelist, the no-drag rule and the hot-reload cleanup chain (U02/U08)', () => {
   /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（specs/usage-detail-center.md、ui-design-system.md §3），下列各列表同步
-   * v554：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记（specs/pet-library.md），三处列表尾部同步 */
-  /* Pet 3.0（specs/smart-pet-center-ui.md）：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 同组登记，
+   * v554：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记，三处列表尾部同步 */
+  /* Pet 3.0：右键菜单根 .zu-pet3-menu 与轻对话框根 .zu-pet3-dlg 同组登记，
    * 紧随 .zu-pet-lib-dlg（启动自清另含挂菜单根内的子菜单 flyout .zu-pet3-sub；聊天浮窗根 .zu-pet3-chat 与其样式表
-   * style.zu-pet3-chat-style 同组登记，specs/smart-pet-env-chat.md） */
-  /* v623：自动核销记录弹框根 .zu-arc-logdlg 同组登记（specs/auto-reset-card.md §6b）——no-drag 走自有规则
+   * style.zu-pet3-chat-style 同组登记） */
+  /* v623：自动核销记录弹框根 .zu-arc-logdlg 同组登记——no-drag 走自有规则
    * （联合规则不动），其余四个列表各加一项。 */
   assert.match(source, /\.zusage-panel,\.zu-more-panel,\.tip,\.zu-mp-ov,\.zu-compact-dlg,\.zu-rot-pk-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg\{-webkit-app-region:no-drag\}/);
   assert.match(source, /var OWN_LAYER_SEL = "\.zu-arc-logdlg,\.zusage-panel,#zu-ah-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-pet3-menu,\.zu-pet3-dlg,\.zu-pet3-chat,\.zu-settings-backdrop";/);

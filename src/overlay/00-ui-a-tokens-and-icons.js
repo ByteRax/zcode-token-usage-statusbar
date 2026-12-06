@@ -4,7 +4,7 @@
  * 加载位置：文件名字典序排在 00-boot-state-i18n.js 之后、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部。
  * 顶层零副作用：本分片顶层只有 var 与 function 声明，不读 document 与 window、不起任何定时器、不注册监听；
  * Token 样式表的注入由既有启动链显式调用 zuUiEnsureStyle 完成（12 分片 spawnInstance 末尾，每实例调用一次、函数幂等），
- * 旧代清理由 00 分片启动自清语句按 .zu-ui-style 类移除（specs/ui-design-system.md §3）。ZU_UI_ROOTS 与 06 分片的
+ * 旧代清理由 00 分片启动自清语句按 .zu-ui-style 类移除。ZU_UI_ROOTS 与 06 分片的
  * no-drag 联合规则、00 分片的启动自清选择器三处同步维护。
  * 图标为 24×24 viewBox 线性片段：currentColor、线宽 1.7；缺失名回退 dot；不注入任意 SVG。 */
 var ZU_TOKENS = {
@@ -42,6 +42,23 @@ var ZU_TOKENS = {
     "c-chart-4": { host: "--color-usage-chart-4", fallback: "#ff5c5c" },
     "c-chart-5": { host: "--color-usage-chart-5", fallback: "#ff8a30" },
     "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" }
+  },
+  /* PC4 环境场景装饰色（05-pet-env-fx 画布调色板）：纯常量表，不是宿主变量映射（color 族不变量：
+   * host 必须是 --color-* 且唯一——本族刻意不进 zuUiDecl 的 fams，不产 CSS 声明）；画布不经 CSS
+   * var 消费，05-pet-env-fx 直接读 ZU_TOKENS.scene[...]。场景色值只允许登记在本注册表，
+   * 分片内零散落色（UI 一致性棘轮）。 */
+  scene: {
+    "env-sun": "#f6b73c",
+    "env-moon": "#c8ccd4",
+    "env-moon-crater": "rgba(0,0,0,0.35)",
+    "env-rain": "#7aa7d9",
+    "env-bolt": "#e8c34a",
+    "env-snow": "#dfe7ef",
+    "env-frost": "#bcd8e8",
+    "env-fog": "#aeb6bf",
+    "env-heat": "#e2a23c",
+    "env-wind": "#9db8a2",
+    "env-leaf": "#8fae7e"
   },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
@@ -83,7 +100,7 @@ var ZU_TOKENS = {
     "dur-slow": "240ms",
     "ease": "cubic-bezier(.2,0,0,1)"
   },
-  /* 层级族：七级语义现值（specs/ui-design-system.md §4），只命名不调值。 */
+  /* 层级族：七级语义现值，只命名不调值。 */
   z: {
     "z-base": "1",
     "z-sticky": "20",
@@ -202,14 +219,17 @@ var ZU_ICONS = {
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   detail: '<circle cx="11" cy="11" r="7"/><path d="M8.5 9.5h5M8.5 12.5h3.5"/><path d="m16.5 16.5 4 4"/>',
-  /* v554：宠物库界面用（specs/pet-library.md）——本仓库自绘的线性图标，不取自任何第三方图标数据 */
+  /* v554：宠物库界面用——本仓库自绘的线性图标，不取自任何第三方图标数据 */
   plus: '<path d="M12 5v14M5 12h14"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
   archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   swap: '<path d="M4 8h13m0 0-3-3m3 3-3 3M20 16H7m0 0 3-3m-3 3 3 3"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
-  pet: '<circle cx="7" cy="9" r="1.6"/><circle cx="12" cy="6.5" r="1.6"/><circle cx="17" cy="9" r="1.6"/><circle cx="4.5" cy="14" r="1.4"/><circle cx="19.5" cy="14" r="1.4"/><path d="M12 11c-2.8 0-5.5 2.6-5.5 5.4 0 1.5 1.2 2.6 2.7 2.6 1 0 1.8-.4 2.8-.4s1.8.4 2.8.4c1.5 0 2.7-1.1 2.7-2.6C17.5 13.6 14.8 11 12 11z"/>'
+  pet: '<circle cx="7" cy="9" r="1.6"/><circle cx="12" cy="6.5" r="1.6"/><circle cx="17" cy="9" r="1.6"/><circle cx="4.5" cy="14" r="1.4"/><circle cx="19.5" cy="14" r="1.4"/><path d="M12 11c-2.8 0-5.5 2.6-5.5 5.4 0 1.5 1.2 2.6 2.7 2.6 1 0 1.8-.4 2.8-.4s1.8.4 2.8.4c1.5 0 2.7-1.1 2.7-2.6C17.5 13.6 14.8 11 12 11z"/>',
+  /* v652：联系与支持弹窗（specs/contact-support.md）——对话气泡 / 咖啡杯，取自设计原型线性稿 */
+  chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.7-3.4A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9 12h.01M15 12h.01" stroke-width="2.5"/>',
+  coffee: '<path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 9h2a3 3 0 0 1 0 6h-2M3 23h17M8 4c-2-2 2-2 0-4M13 4c-2-2 2-2 0-4"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;

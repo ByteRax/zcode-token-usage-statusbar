@@ -125,7 +125,7 @@
    * acqFn=桥是否已提供 acquire 访问器（0=桥还是 v1，运行期估算必然缺席）。 */
   var SUBRATE_DIAG = FATAL.subRate = { want: 0, bound: 0, rate: 0, think: 0, calib: 0, noStore: 0, acqFn: 0, t: 0 };
 
-  /* ---------- v497 平台适配接线（specs/statusbar-cross-platform-architecture.md A 阶段） ----------
+  /* ---------- v497 平台适配接线（statusbar-cross-platform-architecture.md（git 历史） A 阶段） ----------
    * 桌面与远控页运行同一份 overlay：平台函数由各端编号分片定义同名实现，启动时绑定一次。
    * 桌面只绑定本地实现；移动 loader（src/mobile/20 分片 loadOverlay）在脚本节点上临时挂
    * {apiVersion, functions}，appendChild 同步执行 overlay 时经 document.currentScript 取走
@@ -255,7 +255,7 @@
     }).sort(function (a, b) { return b.rank - a.rank || b.i - a.i; });
   }
 
-  /* ---------- v356 系统状态（issue #338 / specs/statusbar-system-status.md）：纯展示层。
+  /* ---------- v356 系统状态（issue #338 / statusbar-system-status.md（git 历史））：纯展示层。
    * 数据链=主进程 sysmon-client.cjs 采样 → __zusageSysmon 帧 → sysFrame 共享帧；本段只做
    * 配置归一、阈值判定、格式化与 chip 面/排序注册。阈值边界含等号（CPU/内存 ≥warn、
    * 磁盘可用 ≤warn），与主进程 sysmon-client.normalizeSysmonConfig 语义对齐。 */
@@ -828,14 +828,14 @@
   }
 
   var state = {
-    show: { win: 1, turn: 1, today: 1, sub: 1, tools: 1, git: 1, proj: 1, subRate: 1, wfChip: 1, sysmon: 0 },   // git：工具行 Git 状态 chip（v96，默认开）；proj：项目累计格（v159，默认开；与 zusage3.projPath 弹窗路径开关无关）；subRate：Agent 行内子代理速率 chip（v178，默认开；只门控行内展示，槽位估算与主 chip 合计不受影响）；wfChip：工作流 run 卡汇总 chip（v332，默认开；specs/workflow-support.md）；sysmon：系统状态格（v356，issue #338，默认关——保持状态栏精简，排序卡里打开）
+    show: { win: 1, turn: 1, today: 1, sub: 1, tools: 1, git: 1, proj: 1, subRate: 1, wfChip: 1, sysmon: 0 },   // git：工具行 Git 状态 chip（v96，默认开）；proj：项目累计格（v159，默认开；与 zusage3.projPath 弹窗路径开关无关）；subRate：Agent 行内子代理速率 chip（v178，默认开；只门控行内展示，槽位估算与主 chip 合计不受影响）；wfChip：工作流 run 卡汇总 chip（v332，默认开；workflow-support.md（git 历史））；sysmon：系统状态格（v356，issue #338，默认关——保持状态栏精简，排序卡里打开）
     ctxOv: "", data: null,
     lang: "zh", theme: "default", pluginUpdate: window.__zusagePluginState || null,
     /* v226 默认样式水平对齐：between|start|end（均分/居左/居右），仅默认档生效；药丸恒 flex-start */
     barJust: "between",
     barOrder: ZU_BAR_KEYS.slice(),
     barPriority: zuBarPriorityNormalize(null),
-    /* v535（specs/usage-detail-export-density.md §3）：统计卡密度 compact|standard|detail，
+    /* v535：统计卡密度 compact|standard|detail，
      * 缺省/非法回 standard=现状零差异 */
     density: "standard",
     /* v356 系统状态配置（刷新/格式/磁盘目标/阈值）：独立可校验模型，定向持久化
@@ -848,7 +848,7 @@
     /* v156 原生上下文按钮增强开关（环填充/档位色/百分比）：缺省开启，仅显式 "0" 关闭；
        纯渲染端展示偏好存 localStorage，不涉及主进程查询；重置卡徽标不受此开关影响 */
     ctxEnh: 1,
-    /* v487 「上下文容量」弹层分项构成增强开关（specs/context-breakdown-enhance.md）：
+    /* v487 「上下文容量」弹层分项构成增强开关：
        在各构成项右侧补充估算 Token 数（24.3万 · 74.7%），悬停显示大白话说明与减负建议；
        缺省开启，仅显式 "0" 关闭；纯渲染端展示偏好存 localStorage */
     ctxBkd: 1,
@@ -937,7 +937,7 @@
     /* 阶段 3 多源配置列表（id/label/enabled/keyConfigured/status...，主进程 sourcesConfig 推送） */
     quotaSources: (window.__zusagePluginState && Array.isArray(window.__zusagePluginState.quotaSources)
       ? window.__zusagePluginState.quotaSources : []),
-    /* v635 市场行情设置（specs/market-settings-panel.md §3）：主进程随 market-config/status.json 变化推送的
+    /* v635 市场行情设置：主进程随 market-config/status.json 变化推送的
        {config,status,statusAt,at}，05-market-settings 分区消费；分区激活时另有 market-config-get 拉取。
        热重载后先认 __zusagePluginState 上的缓存（与 quotaDetail 同做法），缺省 null = 主进程还没推过 */
     marketSettings: (window.__zusagePluginState && window.__zusagePluginState.marketSettings && typeof window.__zusagePluginState.marketSettings === "object") ? window.__zusagePluginState.marketSettings : null,
@@ -1066,7 +1066,7 @@
     if (ls(LS.projPath, "") === "0") state.projPath = 0;
     if (ls(LS.ctxEnh, "") === "0") state.ctxEnh = 0;
     if (ls(LS.ctxBkd, "") === "0") state.ctxBkd = 0;
-    if (ls(LS.qAutorun, "") === "1") state.qAutorun = 1;   // v582：队列卡住自动执行，缺省关仅显式开（specs/zcode-enhance-queue-autorun.md）
+    if (ls(LS.qAutorun, "") === "1") state.qAutorun = 1;   // v582：队列卡住自动执行，缺省关仅显式开
     if (ls(LS.smoothCaret, "") === "0") state.smoothCaret = 0;
     if (ls(LS.mascotEnabled, "") === "1") state.mascotEnabled = 1;
     if (ls(LS.mascotHabitat, "") === "0") state.mascotHabitat = 0;
@@ -1165,7 +1165,7 @@
   function persistBarOrder() { lsSet(LS.barOrder, JSON.stringify(state.barOrder)); }
   function persistBarPriority() { lsSet(LS.barPriority, JSON.stringify(state.barPriority)); }
 
-  /* ---------- v535 统计卡密度（specs/usage-detail-export-density.md §3）----------
+  /* ---------- v535 统计卡密度 ----------
    * 唯一枚举 compact|standard|detail；缺键/非法/旧残留值回 standard（=现状零差异）。
    * 定向持久化（不搭全量 persist，跨窗互覆防线同 barOrder/barPriority）；不监听 storage
    * 事件（不新增监听器纪律）——多窗不实时同步，重开浮层后生效。 */
@@ -1182,7 +1182,7 @@
   /* ---------- 多实例注册表（v61.1）：每个分屏 pane 一个条实例 ---------- */
   var instances = [];   // spawnInstance 返回的 api：{pid, attach, render, ...}
   var nextSlot = 0;     // 实例序号；0 号保留兼容 id（#zusage-bar，泵热更新按它清理）
-  /* ---------- v497 功能隐藏归一化（specs/statusbar-cross-platform-architecture.md B 阶段） ----------
+  /* ---------- v497 功能隐藏归一化（statusbar-cross-platform-architecture.md（git 历史） B 阶段） ----------
    * 启动与重读配置时先处理隐藏项，再初始化功能（实例由 12 分片协调器之后才 spawn）。
    * 原则：先关内存，再按既有格式写本地——已有开关键（state.show.*）的功能在 C/D 阶段
    * 迁移时逐项接入原编码写回；桌面 config.json 才有的开关（如 manageRelayPush）另用本端
@@ -1379,7 +1379,7 @@
    * 捕获/回填（M3/S10：不挂在缺轮表分支，否则正常帧永不更新）。 */
   var lastSpeedDays = (typeof window !== "undefined" && window.__zusageSpdDaysSticky) || null;
   if (mobileMode) lastSpeedDays = null;
-  /* 受管 worktree 会话事实（specs/worktree-branch.md）：sid → {cwd, root, bucket, name, ref, sha}。
+  /* 受管 worktree 会话事实：sid → {cwd, root, bucket, name, ref, sha}。
    * 快照桌面链字段，进程生命周期内不可变（cwd 创建后固定、ref/sha 落库后不变），不粘性回填——
    * 缺帧沿用自己的上一份；publishGitPaths/gitChipView 用 cwd 覆写 Git chip 的查询与显示路径。 */
   var lastWorktrees = (typeof window !== "undefined" && window.__zusageWorktrees) || null;
@@ -1525,7 +1525,7 @@
     });
     return found || { sid: sid, workspace_identity: identity, remote: true, remote_missing: true };
   }
-  /* v498 C 阶段：桌面帧级预处理（specs/statusbar-cross-platform-architecture.md）——
+  /* v498 C 阶段：桌面帧级预处理——
    * speed_days/speed_history 粘性复用、按远端目标保存今日量、受管 worktree 与压缩边界表
    * 捕获。每次收到快照、分发给各实例之前执行一次（__zusageUpdate 唯一调用点），返回同一
    * 帧对象（原地增强，不复制）。手机实现由 loader 交付（20 分片 zuMobilePrepareFrame），
@@ -1567,7 +1567,7 @@
         if (tks.length > 64) delete remoteTodayCache[tks[0]];
       }
     }
-    /* 受管 worktree 事实（specs/worktree-branch.md）：先于尾部 render 循环捕获，同帧
+    /* 受管 worktree 事实：先于尾部 render 循环捕获，同帧
      * refreshWants → publishGitPaths 即可用新映射覆写 Git chip 查询路径；缺帧沿用上一份。 */
     if (d.worktrees && typeof d.worktrees === "object") {
       lastWorktrees = d.worktrees;
@@ -1636,7 +1636,7 @@
     }
   }
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
-  /* v536：账号管家的回调用独立的代际内回调表（specs/account-hub.md §7）——胶囊在外层 IIFE、设置页在实例闭包，
+  /* v536：账号管家的回调用独立的代际内回调表——胶囊在外层 IIFE、设置页在实例闭包，
    * 同一序号空间取号所以两边 ID 不会撞；表随代销毁，上一代在途的 account-hub-* 请求不带入新代重发
    * （旧回调引用的是已销毁代的界面，回执到了只会去动已摘掉的节点）。新代自己重新取帧。 */
   var accountHubCallbacks = {};

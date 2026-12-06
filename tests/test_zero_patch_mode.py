@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Zero-Patch 纯原生降级模式（specs/zero-patch-mode.md）：SessionStart 一次性运行模式说明、体检的
+"""Zero-Patch 纯原生降级模式：SessionStart 一次性运行模式说明、体检的
 「原生链路」一组检查与 [INFO] 运行模式结论行、无运行目录配置时 usage_mcp.py 的 stdio 契约。
 HOME、运行目录、归档与宿主存储全部是临时夹具，不读真机安装、不写用户目录。"""
 import contextlib
@@ -23,9 +23,10 @@ PLUGIN = ROOT / "plugins" / "zcode-token-usage-statusbar"
 HOOK = PLUGIN / "hooks" / "session-start.py"
 NOTICE = "Zero-Patch 纯原生模式"
 INFO_LINE = "  [INFO] 运行模式：Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）"
-# 原生链路的全部文件：上下文扩展（manifest 声明 + 入口 + 三个视图页面，含市场行情）、MCP、三份命令
+# 原生链路的全部文件：上下文扩展（manifest 声明 + 入口 + 四个视图页面，含市场行情与会话资源中心）、MCP、三份命令
 NATIVE_FILES = (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", ".mcp.json", "extension-main.cjs",
-                "extension-view-insights.js", "extension-view-context.js", "extension-view-market.js", "usage_mcp.py",
+                "extension-view-insights.js", "extension-view-context.js", "extension-view-market.js",
+                "extension-view-assets.js", "usage_mcp.py",
                 "commands/usage.md", "commands/context.md", "commands/zusage-doctor.md")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -62,7 +63,7 @@ class IsolatedTestCase(unittest.TestCase):
 
 
 class ZeroPatchHintTests(IsolatedTestCase):
-    """SessionStart 一次性运行模式说明（specs/zero-patch-mode.md §4）。"""
+    """SessionStart 一次性运行模式说明。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="zusage-zero-patch-")
@@ -353,7 +354,7 @@ class ZeroPatchHintTests(IsolatedTestCase):
 
 
 class ZeroPatchDoctorTests(IsolatedTestCase):
-    """/zusage-doctor 的「原生链路」一组检查与 [INFO] 运行模式结论行（specs/zero-patch-mode.md §5）。"""
+    """/zusage-doctor 的「原生链路」一组检查与 [INFO] 运行模式结论行。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="zusage-zero-doctor-")
@@ -432,7 +433,7 @@ class ZeroPatchDoctorTests(IsolatedTestCase):
         self.assertEqual(after, before, "体检只读：前后盘面一致")
         self.assertEqual(self.info_lines(report), [INFO_LINE])
         self.assertRegex(report, r"(?m)^原生链路$")
-        for item, detail in (("上下文扩展", "入口与 3 个视图文件在位"), ("MCP", "已声明 token_usage"),
+        for item, detail in (("上下文扩展", "入口与 4 个视图文件在位"), ("MCP", "已声明 token_usage"),
                              ("命令", "三份命令文件在位")):
             self.assertRegex(report, r"(?m)^  \[OK\] " + item + r": .*" + detail)
         # [INFO] 是中性行：三类计数就是报告里三类行的条数，汇总行不带它

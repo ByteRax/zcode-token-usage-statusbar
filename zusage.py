@@ -399,7 +399,7 @@ def _open_ro(path, probe):
 
 def connect(host=None):
     """按宿主打开只读连接；连接上带 zusage_host 标记供上层分派。
-    读取分派委托 adapter 注册表（RaxBox Foundation S02，specs/raxbox-foundation.md §3.1）：
+    读取分派委托 adapter 注册表（RaxBox Foundation S02）：
     resolve_host 的优先级/别名/auto 语义不动，选中宿主后由注册表里的 reader 工厂打开
     连接（内置工厂体 = 旧实现的两行原样）。注册表缺内置条目（只能由测试变异造成）
     fail-closed 抛 RuntimeError，绝不回退 if/else——分派权在注册表，不在分支。"""
@@ -615,7 +615,7 @@ def registry_describe():
     }
 
 
-# ---------- S02：reader 注册缝与严格新入口（specs/raxbox-foundation.md §3.1） ----------
+# ---------- S02：reader 注册缝与严格新入口 ----------
 # registry_host()/registry_describe() 的形状被 Phase I 棘轮与模板逐键契约
 # 钉死（tests/test_host_registry.py test_registry_shape_stable），reader 绑定的内省
 # 走下面的新函数，不动旧形状。registry_register 生产链路从不调用（内置两宿主在模块
@@ -935,7 +935,7 @@ def usage_v1_query(context, query=None):
             **page, "records": records}
 
 
-# ---------- S04：UsageRecord v1 与公共统计（specs/raxbox-foundation.md §3.3） ----------
+# ---------- S04：UsageRecord v1 与公共统计 ----------
 # 纯逻辑层：无宿主 DB/路径/DOM/凭据依赖；quality 不变式（unavailable ⇒ null，
 # 其余 ⇒ 非负有限）由投影自身 fail-closed 保证；legacy 出口零改动。
 
@@ -967,7 +967,7 @@ def _v1_unavailable(source, observed):
 
 
 def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
-    """adapter 行 → UsageRecord v1（specs/raxbox-foundation.md §3.3）。
+    """adapter 行 → UsageRecord v1。
     zcode（model_usage 行）：token 分项/窗口/TTFT/tps 如实投影；生成窗口经
     usage_stats.row_gen_ms 同源计算（首块即落章 covers 规则由 adapter 层传规则，
     缺省空集=无 provider 覆盖），与 legacy 评分口径逐字节同源（D03 对账）；
@@ -1342,7 +1342,7 @@ _SPEED_HISTORY_TTL_MS = 2000      # 2s 短缓存（常驻泵 1.5s 拉一次，�
 _SPEED_HISTORY_STALE_MS = 10 * 60 * 1000
 _SPEED_CACHE = {}                 # 独立缓存：不与 _cached_agg 的 scan/today 共用上限 8 的 _AGG_CACHE
 _SPEED_WM = {}                    # 轮表缓存的 model_usage 水位（TTL 过期后水位未变续用，见 _WM_MAX_AGE_MS）
-# v384（specs/speed-tooltip-v3.md §1.2）：全历史按本地自然日聚合，解决 6000 轮截断。
+# v384：全历史按本地自然日聚合，解决 6000 轮截断。
 _SPEED_DAYS_MAX_DAYS = 550        # 覆盖窗口：截至今天（含）往前 N 个本地日；truncated 时渲染端明示
 _SPEED_DAYS_MAX_MODELS = 8        # 日桶 msl 每模型条目上限（超出 capFlag=1，日级总量仍精确）
 _SPEED_DAYS_TK_DAYS = 90          # v457：日桶 tk 每模型 token 只带最近 N 个本地日（spec §8 帧体积预算）
@@ -1353,7 +1353,7 @@ _DAYS_WM = {}                     # speed_days 缓存的 model_usage 水位（�
 _AGG_TTL_MS = 2000   # 聚合短缓存：今日合计/会话池是慢变量，2s 陈旧无感；泵 1.5s 拉一次省约一半全表聚合
 _AGG_CACHE = {}
 
-# 卡顿治理（specs/perf-lag-reduction.md §8）：model_usage 水位延长聚合缓存。
+# 卡顿治理：model_usage 水位延长聚合缓存。
 # 宿主请求完成才一次性 INSERT、运行中无行（实测零 running 行），流式生成期间 model_usage 恒定不变，
 # 但纯 TTL(2s) 仍每 ~3s 全量重算项目累计/速度轮表/今日合计（大库未命中帧 0.7~1.1s，占 25~45% 单核）。
 # 现在 TTL 过期后若水位 (库身份, max(rowid)) 未变且距上次计算 <_WM_MAX_AGE_MS，继续复用；一旦有新请求
@@ -1524,7 +1524,7 @@ def _rev_of(field, val):
 
 def _with_rev(field, val, since_rev=None):
     """{field: val[, field_rev: rev}]；val 为 None（降级省略）时返回空映射，省略语义不变。
-    since_rev（specs/snapshot-revision-delta.md，仅 serve 常驻链传入）：与当前 rev 相等时只返回
+    since_rev（snapshot-revision-delta.md（git 历史），仅 serve 常驻链传入）：与当前 rev 相等时只返回
     {field_rev: rev} 省略块体，主进程用上一帧缓存回填后再推送。判定成本=取值本身（块是
     缓存对象，命中即查表）：rev 未变必然走的是缓存命中路径，不存在「为算修订先整块重算」。
     since_rev=None（CLI/一次性 json/远端/旧请求）行为与旧实现逐字节一致。"""
@@ -1542,7 +1542,7 @@ _SESS_CACHE = {}
 _SESS_WM = {}
 
 
-# ---------- 进程内增量聚合引擎（specs/perf-lag-reduction.md §20） ----------
+# ---------- 进程内增量聚合引擎 ----------
 # 针对 GB 级大库无 completed_at 索引导致水位变化后 7 项全表扫描冷帧 ~1s 的问题：
 # 常驻进程按 dbkey 维护增量累加器，仅拉取 model_usage WHERE rowid > last_rowid 的新行。
 # 发生 DELETE / 重建 / 跨日 / covers 变化 / 超期时自动全量重建；内存库或桩连接自动退回原全量路径。
@@ -2773,7 +2773,7 @@ _ALLPROJ_MAX_PROJECTS = 500   # 项目明细条目上限（totals 恒为全量�
 
 
 def _all_projects_usage(con):
-    """全部项目聚合（v331，specs/all-projects-usage.md）：本地统计数据源所有项目的
+    """全部项目聚合（v331）：本地统计数据源所有项目的
     completed 请求累计——全局 KPI + 按项目明细 + 按模型全局明细，供项目累计 Tooltip
     「全部项目」Tab。归属单元=会话：派生会话沿 parent_id 链上行取根会话的项目身份
     （环守卫、父缺失按自身）；项目键=(project_id, 归一化目录) 与 _project_usage 的
@@ -2998,7 +2998,7 @@ def _all_projects_usage_safe(con):
         return None
 
 
-# ---------- 受管 worktree（specs/worktree-branch.md）----------
+# ---------- 受管 worktree----------
 # ZCode 受管 worktree 只是会话 cwd，布局固定 <数据根>/.zcode/worktrees/<4位hex bucket>/<源仓库名>
 # （宿主 managed-worktree/layout.ts 同规则）。根候选见 _managed_worktree_roots：当前数据根优先，
 # 其次主目录根。快照只给路径与创建记录（cwd/root/bucket/name/ref/sha），分支名由主进程既有 git
@@ -3296,7 +3296,7 @@ def model_usage(con, days=7):
 def render_current(con):
     """当前会话 = _scan_session_ids 最近活跃的会话（普通子代理会话也在候选内；
     工作流 actor 会话 sess_dwf-* 除外——run 进行中多个 actor 轮流活跃且标题是
-    run 视角，成为「当前会话」属误报，specs/workflow-support.md）。"""
+    run 视角，成为「当前会话」属误报）。"""
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_current(con)
     rows = [r for r in _scan_session_ids(con) if not _is_sub_kind_workflow(r[0])]
@@ -3390,7 +3390,7 @@ def render_models(con, days=7):
 
 _SUB_PREFIX_LEN = 13   # len("sess_subagent")
 # 工作流子代理会话（宿主动态工作流 dwfrun-* 派生，task_type='workflow_child'，
-# 规格见 specs/workflow-support.md）：与 sess_subagent 同属子代理类——不进主会话池、
+# 规格见 workflow-support.md（git 历史））：与 sess_subagent 同属子代理类——不进主会话池、
 # is_sub=true；runId 段可直接前缀匹配（dwfrun-<uuid> 无 `_`，宿主 sanitize 折叠恒等）。
 _WF_PREFIX = "sess_dwf-"
 
@@ -3599,7 +3599,7 @@ def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None, c
             "input": r[5], "output": r[6], "cache_read": r[7], "reasoning": r[8],
             "cache_write": r[9], "last": (r[10] or 0), "started": (r[12] or 0),
             "tps_avg": _rated_tps(*sub_gen.get(r[0], [0, 0])),
-            # 工作流支持（specs/workflow-support.md）：速率聚合分量原样下发，渲染端对
+            # 工作流支持：速率聚合分量原样下发，渲染端对
             # run 内多 actor 求 Σout ÷ Σgen 加权（不能对各 tps_avg 平均）；旧快照缺字段
             # 消费端按缺失降级为不显速率。
             "tps_out": sub_gen.get(r[0], [0, 0])[0],
@@ -3634,7 +3634,7 @@ _SUB_COST_BATCH = 500
 
 
 def _sub_models_cost_rows(con, sids):
-    """sub.list 逐任务模型/费用的批取（WP5.2，specs/perf-token-rate-aggregation.md）：
+    """sub.list 逐任务模型/费用的批取（WP5.2）：
     N 条单会话 GROUP BY 合并为 ⌈N/_SUB_COST_BATCH⌉ 条 IN 查询。过滤条件与原单任务
     路径逐字一致（status='completed' and session_id in (…)，不过滤 query_source——
     与父级汇总的 query_source in ('subagent','workflow_child') 条件差异属既有口径，
@@ -3715,7 +3715,7 @@ def _sub_agent_tasks(con, sid):
         if len(cands) == 1:
             tasks[cands[0]] = desc
             used.add(cands[0])
-    # 工作流 actor 显示名（specs/workflow-support.md）：dwf_actor.name 是 agent() 创建时的
+    # 工作流 actor 显示名：dwf_actor.name 是 agent() 创建时的
     # 用户可见名，session_id 直连子会话。dwf_* 表随 3.18+ 宿主建，旧库/WorkBuddy 无表时
     # sqlite3.Error fail-closed 跳过；键前缀与 sess_subagent_ 不相交，不会覆盖回执映射。
     try:
@@ -3894,7 +3894,7 @@ def _session_models_cost(con, sid, per_model=None):
 
 def _model_rates(model_id, provider_id):
     """当前模型牌价（预估费用说明气泡展示）：价目表命中条目四价 + 命中键 + 命中层级
-    tier（exact/fuzzy/default，Issue #574 附加元数据，specs/stat-kpi-differentiation.md §6）。
+    tier（exact/fuzzy/default，Issue #574 附加元数据）。
     可选增强字段：模块缺失/查询任何失败返回 {}（字段省略，消费端隐藏该行）。"""
     if _pricing is None:
         return {}
@@ -3909,7 +3909,7 @@ def _model_rates(model_id, provider_id):
 
 def _provider_counts(groups):
     """同名模型在本范围内的去重 provider 数（模型行 providers 附加键，>1 才下发，
-    供费用说明「显示价为首个供应商的牌价」提示，specs/stat-kpi-differentiation.md §6）。
+    供费用说明「显示价为首个供应商的牌价」提示）。
     groups: (归一化模型名, provider, ...) 迭代——沿用各链已取回的 (model, provider)
     分组行派生，不新增 SQL。"""
     provs = {}
@@ -3919,7 +3919,7 @@ def _provider_counts(groups):
 
 
 def _models_cost_from_rows(rows, per_model=None):
-    """_scope_models_cost 的纯后处理半（WP5.2 拆分，specs/perf-token-rate-aggregation.md）：
+    """_scope_models_cost 的纯后处理半（WP5.2 拆分）：
     输入已取回的分组行 (model_id, provider_id, count, Σtotal, Σin, Σout, Σcache_read,
     Σcache_creation)，产出 (models 明细, 费用总额)。行序即模型明细插入序（models.sort
     稳定，同 total 平局保持行序）——批查询按分组键升序给行，与原单会话 GROUP BY 的
@@ -4027,7 +4027,7 @@ def _light_snapshot(con, sid, cfg):
             "select max(completed_at) from model_usage where session_id=? and status='completed'", (sid,),
         ).fetchone()[0] or 0,
         "is_sub": _is_sub_sid(sid),
-        "sub_kind": _sub_kind_of(sid),   # 工作流支持（specs/workflow-support.md）：agent/workflow/空串，消费端按缺省容错
+        "sub_kind": _sub_kind_of(sid),   # 工作流支持：agent/workflow/空串，消费端按缺省容错
         "parent": (srow["parent_id"] if srow is not None else None),
     }
 
@@ -4310,7 +4310,7 @@ def _speed_turns(con, session_ids, covers):
     ms=该模型通过窗口过滤行的 Σ窗口毫秒、n=该模型本轮已完成行数含无效窗口行，仅 out>0
     入列；_speed_history 转索引时按 (model, provider) 建身份表并剥掉末位 provider）、
     c=轮预估费用 USD（价表可能含兜底均价，展示层恒标「含兜底估价」，不冒充完整牌价）。
-    tk（v457，specs/speed-tooltip-v3.md §25）=与 msl 顺序对齐的每模型 Token 总消耗
+    tk（v457）=与 msl 顺序对齐的每模型 Token 总消耗
     （输入+输出，含无效窗口行）；仅多模型轮、或存在未入列模型（out=0 / 超出 8 条帽）
     的 token 时携带——缺席即「恰一个入列模型且其 token 恰等于轮的 i+o」，渲染端直接
     取轮级合计（单模型轮占多数，省帧体积）。
@@ -4592,7 +4592,7 @@ def _peak_plan_version_cfg(cfg):
 
 
 def _peak_segment_safe(version_override=""):
-    """peak 段（specs/model-peak-factor-badge.md）：纯函数现算，任何异常返回 None
+    """peak 段：纯函数现算，任何异常返回 None
     （渲染端判空静默），不拖垮整帧快照；价表模块缺失（旧运行目录）同 None。
     version_override：配置钉套餐代际（pricing.peak_plan_version），透传纯函数归一。"""
     if _pricing is None:
@@ -4607,7 +4607,7 @@ def _speed_days(con):
     st = _incr_get(con)
     if st is not None:
         return st.get_speed_days(con)
-    """v384（specs/speed-tooltip-v3.md §1.2）：全历史按**本地自然日**聚合的日桶帧——
+    """v384：全历史按**本地自然日**聚合的日桶帧——
     解决轮表 6000 轮上限对「全部」视图的截断。聚合口径与 _speed_turns 完全同源：已完成
     main_turn 行、_row_gen_ms 生成窗口 + 200ms–1h 有效段过滤、covers 特例，辅助
     query_source 与子代理行不计。日界一律 datetime.fromtimestamp 本地日历推导（DST/
@@ -4945,7 +4945,7 @@ def _session_snapshot(con, sid, cfg):
                   "cache_write": t[8], "total": t[9], "duration_ms": t[10], "ttft_ms": t[11],
                   "started": turn_started, "ended": turn_ended,
                   # 附加元数据（Issue #574）：工具/重试计数来源=轮表行；回退路径这些列恒 0，
-                  # 消费端按缺失=未知降级（specs/stat-kpi-differentiation.md §6）
+                  # 消费端按缺失=未知降级
                   "tools_source": "turn_usage"}
         else:
             # 轮进行中 turn_usage 还没落 completed 行：回退 model_usage 现场聚合，保持实时显示
@@ -5196,7 +5196,7 @@ def _session_snapshot(con, sid, cfg):
             "select max(completed_at) from model_usage where session_id=? and status='completed'", (sid,),
         ).fetchone()[0] or 0,
         "is_sub": _is_sub_sid(sid),
-        "sub_kind": _sub_kind_of(sid),   # 工作流支持（specs/workflow-support.md）：agent/workflow/空串，消费端按缺省容错
+        "sub_kind": _sub_kind_of(sid),   # 工作流支持：agent/workflow/空串，消费端按缺省容错
         "parent": (srow["parent_id"] if srow is not None else None),
     }
 
@@ -5728,7 +5728,7 @@ def _query_lean(line):
 
 
 def _query_since(line):
-    """请求内 since 修订表（specs/snapshot-revision-delta.md，仅 serve 常驻链消费）：
+    """请求内 since 修订表（snapshot-revision-delta.md（git 历史），仅 serve 常驻链消费）：
     主进程对请求集合未变的后续帧带上各块已知 rev，rev 未变的块只回 {field_rev} 省略块体。
     只认三个已知 rev 字段的非空字符串值，其余形状（缺键/非对象/空表）一律按无 since 处理
     ——一次性 json 子命令与旧版调用方不解析该键，行为不变（硬边界：无 since 输出逐字节同旧）。
@@ -5954,7 +5954,7 @@ def _provider_fallback_uncached(con):
     return (row or ("",))[0] or ""
 
 
-# v627 跨会话识别（specs/quota-auto-resume.md §2.1）：只认 5 小时上限的 1308；48 小时外的陈旧中断不收
+# v627 跨会话识别：只认 5 小时上限的 1308；48 小时外的陈旧中断不收
 # （维护者决定 2026-12-05，初版 24 小时）。只在 ZCode 宿主上跑：snapshot() 入口对 WorkBuddy 提前返回。
 _QUOTA_LIMIT_CODE = "1308"
 _QUOTA_INTERRUPTED_MAX_AGE_MS = 48 * 60 * 60 * 1000
@@ -5968,7 +5968,7 @@ def _dict_value(obj, key):
 def _quota_interrupted(con, now_ms=None):
     """v627：因 5 小时套餐限额中断、其后无任何活动的主会话（快照顶层 quota_interrupted）——
     [{"sid", "reset_at", "at"}]，按中断时刻升序，≤8 条。限额恢复自动续跑在没有横幅可看时
-    靠它认出该续跑哪个会话（specs/quota-auto-resume.md §2.1）。
+    靠它认出该续跑哪个会话。
     判据：会话最后一条消息（按 sequence 倒序——宿主的显示顺序，后台通知补插的旧时间戳不挤占）
     是带 1308（model_rate_limited / rate_limited）错误的助手消息；重置时刻从错误正文解析
     （与宿主限额横幅同一句「限额将在 … 重置」，本地时区）。只收 parent_id 为空、未删除未归档、
@@ -6041,22 +6041,22 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     这份 ~200KB 增强字段，保持各自 stdout 契约。
     include_all_projects（v331）：同门控产出全部项目聚合（specs/all-projects-usage.md，
     挂顶层 all_projects，~6KB 量级）；任何 sqlite3.Error/列漂移省略字段不拖垮整帧。
-    include_speed_days（v384，specs/speed-tooltip-v3.md §1.2）：同门控产出全历史按日聚合
+    include_speed_days（v384）：同门控产出全历史按日聚合
     日桶帧（挂顶层 speed_days，≤550 日；帧体积预算与满帧实测见规格 §8，含 v457 第 7 位 tk）；开关点与 include_speed_history
     完全一致，失败降级 None 不拖垮整帧。
-    include_worktree（specs/worktree-branch.md）：同门控产出 force_sid 中受管 worktree 会话的
+    include_worktree：同门控产出 force_sid 中受管 worktree 会话的
     路径与创建记录（挂顶层 worktrees，~百字节级）；分支名不在此读，主进程 git 轮询按覆写路径实时给出。
     include_compactions（v421）：同门控产出最新会话与 force_sid 各会话的压缩边界表
     （挂顶层 compactions，{sid: [{ts,b,a,cr,cw}]}，~百字节级，无 compact 行的会话省略）；
     宿主「上下文已压缩」分隔线统计标注的数据源，语义见 _session_compactions。
-    include_peak（v480，specs/model-peak-factor-badge.md）：同门控产出峰谷时段段
+    include_peak（v480）：同门控产出峰谷时段段
     （挂顶层 peak，{glm_plan: {is_peak,next_change_at,factors}}，纯函数现算）；价表模块
     缺失/异常省略，模型选择器倍率徽标的数据源，口径单一来源 token_pricing。
-    include_quota_interrupted（v627，specs/quota-auto-resume.md §2.1）：与 include_all_projects
+    include_quota_interrupted（v627）：与 include_all_projects
     同门控产出「被 5 小时上限中断、其后无活动」的主会话清单（挂顶层 quota_interrupted，
     ≤8 条、百字节级，无 rev 去重）；无连接 / 缺列 / 查询失败按无字段降级，渲染端只认横幅。
     只在 ZCode 宿主产出——WorkBuddy 不支持自动续跑（上面的宿主分流已提前 return）。
-    since（specs/snapshot-revision-delta.md，仅 serve 常驻链传入）：{field: 已知 rev} 表，
+    since（snapshot-revision-delta.md（git 历史），仅 serve 常驻链传入）：{field: 已知 rev} 表，
     三个 rev 字段修订未变时省略块体只回 field_rev，主进程回填后再推送；None（CLI/一次性
     json/远端子查询）时输出与旧实现逐字节一致。
     连接所有权归调用方：serve 模式下查询期出错会就地 close（调用方下次探活重建），
@@ -6172,7 +6172,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
 
         # 工作流 actor 会话（sess_dwf-*）不进 latest 候选：run 进行中多个 actor 轮流活跃，
         # 全库 max(completed_at) 几乎恒被它们占据，顶层 session/CLI current 会被顶成 run
-        # 视角（specs/workflow-support.md）。普通子代理（sess_subagent_*）保持既有候选语义。
+        # 视角。普通子代理（sess_subagent_*）保持既有候选语义。
         ranked = sorted((r for r in rows if not _is_sub_kind_workflow(r[0])),
                         key=lambda r: -r[1])
         latest_sid = ranked[0][0] if ranked else None
@@ -6236,7 +6236,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             for sid, ident in scopes:
                 if not ident.startswith("remote:"):
                     rec.insert(0, {**local_rows.get(sid, _empty_snapshot(sid, cfg)), "workspace_identity": ident})
-        # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链显式开启；
+        # v331 全部项目聚合：桌面快照链显式开启；
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
         qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
@@ -6298,7 +6298,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # v202 预估费用汇率视图（USD→CNY，供展示层换算 ¥）：None=无有效汇率，
             # 展示层诚实降级 USD 原值，不编造汇率。与额度/SCNet 链互不推导。
             "fx": (_pricing.fx_view() if _pricing is not None else None),
-            # v642.2（review F-R2-06，specs/stat-inspector-3.md §5）：价表修订戳（牌价表
+            # v642.2（review F-R2-06）：价表修订戳（牌价表
             # synced_at + 汇率取数时刻）——渲染端并入图表失效指纹，价表 12h 运行时同步后
             # 已打开的费用趋势图据此标「更新中/取数于」并限频重取。旧主桥/旧帧缺键时渲染端
             # 按缺省处理（指纹退化为旧行为，不报错）。
@@ -6312,28 +6312,28 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # 把 rev 未变的后续帧改发 {_ref:"unchanged"}；降级省略时 rev 一并省略。
             **(_with_rev("speed_history", _speed_history_safe(con, latest_sid),
                          (since or {}).get("speed_history")) if include_speed_history else {}),
-            # v384 全历史按日聚合（specs/speed-tooltip-v3.md §1.2）：与 speed_history 同款
+            # v384 全历史按日聚合：与 speed_history 同款
             # 门控/降级（None=失败，渲染端判空）；CLI / MCP / 远端子查询 stdout 不夹带
             # 规则 27（WP6 扩展）：同时带 speed_days_rev（与 speed_history_rev 同款，值对象
             # 身份绑定；_DAYS_CACHE 命中/水位续用返回同一对象即同一 rev，重算即换代；
             # 降级省略时 rev 一并省略，主进程按字段缺失作废记录，安全方向）
             **(_with_rev("speed_days", _speed_days_safe(con),
                          (since or {}).get("speed_days")) if include_speed_days else {}),
-            # v480 模型选择器峰谷倍率（specs/model-peak-factor-badge.md）：与 speed_history
+            # v480 模型选择器峰谷倍率：与 speed_history
             # 同门控；价表模块缺失/异常省略（None），渲染端判空静默。CLI/MCP 不走本函数，
             # 手机中继 lean 链与远端子查询不带，纯函数现算无缓存
             **({"peak": _peak_segment_safe(version_override=_peak_plan_version_cfg(cfg))} if include_peak else {}),
-            # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链顶层可选字段；
+            # v331 全部项目聚合：桌面快照链顶层可选字段；
             # 无连接/缺列降级时省略，渲染端判空显「暂不可用」，不借当前项目数据冒充
             # 规则 27：同时带 all_projects_rev（与 speed_history_rev 同款；降级省略时 rev 一并省略）
             **_with_rev("all_projects", all_proj, (since or {}).get("all_projects")),
-            # v627 跨会话识别（specs/quota-auto-resume.md §2.1）：桌面快照链顶层可选字段；
+            # v627 跨会话识别：桌面快照链顶层可选字段；
             # 降级省略（不是 null），渲染端按「来源不可用」处理
             **({"quota_interrupted": qi_list} if qi_list is not None else {}),
-            # 受管 worktree 会话路径与创建记录（specs/worktree-branch.md）：桌面链顶层可选
+            # 受管 worktree 会话路径与创建记录：桌面链顶层可选
             # 字段；无命中/降级省略（不是 null），渲染端判空回退现状
             **({"worktrees": wt_facts} if wt_facts is not None else {}),
-            # v421 压缩边界表（specs/… 无独立规格，语义注释见 _session_compactions）：
+            # v421 压缩边界表（历史 specs，无独立规格，语义注释见 _session_compactions）：
             # 桌面快照链顶层可选字段；无命中/降级省略（不是 null），渲染端判空不标注
             **({"compactions": cmp_map} if cmp_map else {}),
             "remote_enabled": bool(setup),        # 是否存在可用远端目标（区分"没配"与"配了没查到"）
@@ -7084,7 +7084,7 @@ def serve():
             # 手机中继请求体显式 lean:true：跳过两个桌面增强字段（手机 projection 不消费），
             # 其余 CLI/MCP/桌面调用不带该键，行为不变。
             lean = _query_lean(line)
-            # 主进程 rev 缓存（specs/snapshot-revision-delta.md）：请求集合未变的后续帧带
+            # 主进程 rev 缓存：请求集合未变的后续帧带
             # since，rev 未变的三个桌面块只回 field_rev，省 ~105KB 的序列化/管道/解析；
             # 不带 since 的请求（CLI/MCP/旧主进程）与旧实现逐字节一致。
             since = _query_since(line)
@@ -7356,7 +7356,7 @@ def _mask_export_path(path):
 
 
 # =========================================================================
-# 智能伙伴 3.0 通知事件源（specs/smart-pet-quota-notify.md §5）：只读子命令
+# 智能伙伴 3.0 通知事件源：只读子命令
 # `python3 zusage.py pet-events --db <path> --since-turn-rowid <n> --since-target-ts <t>`。
 # stdout 恒一个 JSON 对象（UTF-8、紧凑、ensure_ascii=False；不夹任何日志/提示）；坏参数走
 # stderr + 退出码 2 且不产契约。库缺文件/被锁/schema 不符 → {"unsupported": "<原因>"}
@@ -7493,7 +7493,7 @@ def main(argv):
     except Exception:
         pass
     if argv and argv[0] == "usage-v1":
-        # S03 严格查询（specs/raxbox-foundation.md §3.2）：首参数形态在全局 --host
+        # S03 严格查询：首参数形态在全局 --host
         # 摘除之前接手——usage-v1 自有参数解析构造 HostContext，不写 _HOST_OVERRIDE；
         # `--host X usage-v1` 形态仍走下方全局路径（与其他子命令同款语义）。
         return _usage_v1_cli(argv[1:])
@@ -7539,7 +7539,7 @@ def main(argv):
         if cmd == "export":
             return export_cli(argv[1:])
         elif cmd == "tool-usage":
-            # 本机工具/MCP 调用记录账本（specs/quota-usage-details.md §5）：自带只读连接
+            # 本机工具/MCP 调用记录账本：自带只读连接
             # 与失败映射，必须在 connect() 之前接手——库缺失/被锁要走 ok:false 契约而非报错。
             code, line, err = tool_usage_cli(argv[1] if len(argv) > 1 else None)
             if err:
@@ -7548,7 +7548,7 @@ def main(argv):
                 print(line)
             return code
         elif cmd == "usage-detail":
-            # 统计详情中心查询面（specs/usage-detail-query.md，修订 v2）：自带只读
+            # 统计详情中心查询面（usage-detail-query.md（git 历史），修订 v2）：自带只读
             # 连接与失败映射，必须在 connect() 之前接手——库缺失要走 ok:false 契约而非报错。
             code, line, err = usage_detail_cli(argv[1] if len(argv) > 1 else None)
             if err:
@@ -7557,7 +7557,7 @@ def main(argv):
                 print(line)
             return code
         elif cmd == "pet-events":
-            # 智能伙伴 3.0 通知事件源（specs/smart-pet-quota-notify.md §5）：自带只读
+            # 智能伙伴 3.0 通知事件源：自带只读
             # 连接与失败映射，必须在 connect() 之前接手——库缺失/被锁走 unsupported
             # 契约而非报错；坏参数走 stderr + 退出码 2（无 stdout 契约）。
             code, line, err = pet_events_cli(argv[1:])
@@ -7567,7 +7567,7 @@ def main(argv):
                 print(line)
             return code
         elif cmd == "usage-v1":
-            # S03 严格查询（specs/raxbox-foundation.md §3.2）：HostContext + capability
+            # S03 严格查询：HostContext + capability
             # gate + strict ro，机器可读 JSON；自带参数解析与失败映射，必须在通用
             # connect() 之前接手（不经 legacy 连接）。此分支只接「--host X usage-v1」
             # 全局形态——X 已由上方 _extract_host_flag/set_host 写入 _HOST_OVERRIDE
@@ -9007,7 +9007,7 @@ def render_today(con):
     return head + "\n" + row
 
 
-# ---------- 本机工具 / MCP 调用记录账本（specs/quota-usage-details.md §5） ----------
+# ---------- 本机工具 / MCP 调用记录账本 ----------
 #
 # 「工具调用」「ZCode MCP」详情弹框的本机账本数据层：只读直查宿主 tool_usage /
 # session / turn_usage，与套餐额度链互不推导；billing 恒 unverified，本机次数绝不
@@ -9919,7 +9919,7 @@ def _tool_usage_json_inner(req):
 
 
 def tool_usage_json(req):
-    """本机工具 / MCP 调用记录账本（specs/quota-usage-details.md §5）。恒返回契约
+    """本机工具 / MCP 调用记录账本。恒返回契约
     dict，绝不抛异常、绝不把异常文本/路径/行内容带进 reason（reason 只是枚举码）。"""
     try:
         return _tool_usage_json_inner(req)
@@ -9948,7 +9948,7 @@ def tool_usage_cli(raw):
 
 # =========================================================================
 # 统计详情中心（P3）查询面：子命令 `python3 zusage.py usage-detail '<json>'`
-# （specs/usage-detail-query.md，P3 规格修订 v2）。stdout 恒一行契约 JSON
+# （usage-detail-query.md（git 历史），P3 规格修订 v2）。stdout 恒一行契约 JSON
 # （UTF-8、紧凑、ensure_ascii=False）；退出码 0 表示已输出契约（含 ok:false），
 # 仅参数缺失/不可解析才非 0——与 tool-usage 同契约。只读连接（mode=ro +
 # query_only，失败不回落普通连接）、参数化 SQL、每视图固定 SQL 条数（无 N+1）、
@@ -12161,7 +12161,7 @@ def _ud_json_inner(req):
 
 
 def usage_detail_json(req):
-    """统计详情中心查询（specs/usage-detail-query.md，修订 v2）。恒返回契约
+    """统计详情中心查询（usage-detail-query.md（git 历史），修订 v2）。恒返回契约
     dict，绝不抛异常、绝不把异常文本/SQL/路径带进 reason（reason 只是枚举码）。"""
     try:
         return _ud_json_inner(req)
@@ -12187,7 +12187,7 @@ def usage_detail_cli(raw):
 
 
 # =========================================================================
-# P4 历史趋势 / 百分位 / 费用覆盖（specs/usage-detail-history.md，DEC-13）。
+# P4 历史趋势 / 百分位 / 费用覆盖（usage-detail-history.md（git 历史），DEC-13）。
 # 视图 trend / percentiles 挂进 usage-detail 同一契约（信封/白名单/半开区间沿用
 # 查询规格）；零新分发文件、不进常驻协议、不接水位缓存。trend 桶不带费用列；
 # 百分位复用 _percentile 单一实现与 usage_stats 窗口口径；费用覆盖/每轮平均费
@@ -12422,7 +12422,7 @@ def _ud_local_day_key(ms):
 
 
 def _ud_interval_stats(rows, candidate):
-    """A4 条件指标·区间并集与并发（specs/stat-inspector-3.md §6）：同完成请求集合的
+    """A4 条件指标·区间并集与并发：同完成请求集合的
     合法 [started_at, completed_at) 毫秒区间（started<completed 才有效，无效剔除并
     计数 invalidIntervals）。并集/跨度扫线合并；峰值并发扫线为「同刻结束先于开始」
     的半开语义（[0,10)+[10,20) 峰值 1）；gapMs=span−active（并集⊆[min start,max end)，
@@ -12485,7 +12485,7 @@ def _ud_interval_stats(rows, candidate):
 
 
 def _ud_calendar_stats(rows, now_ms):
-    """A4 条件指标·日历统计（specs/stat-inspector-3.md §7 长期分析有界条款）：数据
+    """A4 条件指标·日历统计：数据
     首日到最后数据日按本地日去重（含 DST；_ud_local_day_key）。activeDayAvg=
     totalTokens/activeDays；calendarDayAvg 分母=完整日历日数（今天未过完不计入分母，
     今天已完成量单列 partialTodayTokens），完整日数超 _UD_CALENDAR_DAY_CAP 时分母截到
@@ -12531,7 +12531,7 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
     ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
     nearest-rank 复用 _percentile；门控 5/10/20 不足省键（不写 0）。
-    A4 条件指标（specs/stat-inspector-3.md §6）：P10 键、请求覆盖键与样本数、
+    A4 条件指标：P10 键、请求覆盖键与样本数、
     intervalStats（区间并集/并发）、calendarStats（本地活跃日/日均/峰值日）——
     两组仅在显式打开 percentiles 视图时计算（overview 无这些键，零默认查询）。"""
     wf, wp = _ud_window_frag(win)

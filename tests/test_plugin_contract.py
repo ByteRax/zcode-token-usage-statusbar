@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import difflib
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -7,6 +9,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "zcode-token-usage-statusbar"
+# /usage 命令两份正文的差异块摘要：只许有渠道本身要求的三处（MCP 工具名、CLI 路径、--host 写法）
+USAGE_DOC_DIVERGENCES = ("5aee7109e38d8b67",
+                         "d596bc8f6ba4bf53",
+                         "d611a1c1e5abb7f9",)
 
 
 def prompt_hook():
@@ -18,7 +24,7 @@ def prompt_hook():
 
 class PluginContractTests(unittest.TestCase):
     def test_marketplace_entry_name_is_frozen_technical_identity(self):
-        # RaxBox Foundation P01（specs/raxbox-foundation.md §1.1）：市场条目 name 是官方
+        # RaxBox Foundation P01：市场条目 name 是官方
         # 收录与旧升级器按名查找的主键（release_tool 只认单插件市场，间接锁噪音大），
         # 属冻结技术身份——显示品牌可演进，这条只能显式改，不许静默漂移。
         market = json.loads((ROOT / "marketplace.json").read_text(encoding="utf-8"))
@@ -94,7 +100,7 @@ class PluginContractTests(unittest.TestCase):
             chain = ("zcode-python", "python3", "python", "py -3")
             self.assertTrue(hook["command"].startswith(
                 f'{chain[0]} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'), event)
-            # 全链次序一并钉死：候选顺序是文档化的契约（specs/hook-interpreter-guard.md），只锁成员会让中段互换存活。
+            # 全链次序一并钉死：候选顺序是文档化的契约，只锁成员会让中段互换存活。
             # 非首候选用 " || " 锚定查找：`python "…"` 本身是 `zcode-python "…"` 的子串，裸 index 会命中链首内部
             positions = []
             for i, interpreter in enumerate(chain):
@@ -107,7 +113,7 @@ class PluginContractTests(unittest.TestCase):
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(list(servers), ["zusage", "market"])
-        # 市场行情 MCP（7 个只读工具，specs/market-center.md）：宿主侧第一道门默认关闭，引擎侧另有第二道门
+        # 市场行情 MCP（7 个只读工具）：宿主侧第一道门默认关闭，引擎侧另有第二道门
         self.assertEqual(
             servers["market"],
             {"type": "stdio", "command": "zcode-python", "args": ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"], "enabled": False},
@@ -126,7 +132,7 @@ class PluginContractTests(unittest.TestCase):
         self.assertIs(servers["zusage"]["enabled"], True)
 
     def test_market_config_lives_outside_user_config_and_distribution_lists(self):
-        # D07′（specs/market-settings-panel.md §2/§6）：行情配置的唯一事实源是运行目录 market-config.json，
+        # D07′：行情配置的唯一事实源是运行目录 market-config.json，
         # 不再走宿主 userConfig（清单去掉声明后，ctx.settings.update 对未声明键会抛 invalid-input，
         # 别把 ctx.settings.* 当行情配置通道）。两份清单都不许再加回 userConfig；
         # market-config.json / market-status.json / 配置锁文件是运行时生成物，不进任何分发清单。
@@ -165,6 +171,18 @@ class PluginContractTests(unittest.TestCase):
             self.assertIn(required, source, required)
         self.assertTrue(hasattr(module, "rate_line_enabled"))
         self.assertTrue(hasattr(module, "emit"))
+
+    def test_usage_command_docs_only_differ_where_the_channel_requires(self):
+        """根 usage.command.md 与插件 commands/usage.md 讲的是同一条 CLI。任何一处单边改动都会让这里变红：
+        要么把另一份同步，要么带着理由更新差异块摘要。"""
+        root = (ROOT / "usage.command.md").read_text(encoding="utf-8").split("\n")
+        plugin = (PLUGIN / "commands" / "usage.md").read_text(encoding="utf-8").split("\n")
+        hunks = [(root[i1:i2], plugin[j1:j2]) for tag, i1, i2, j1, j2 in
+                 difflib.SequenceMatcher(None, root, plugin, autojunk=False).get_opcodes() if tag != "equal"]
+        found = tuple(hashlib.sha256(("\n".join(a) + "\x00" + "\n".join(b)).encode("utf-8")).hexdigest()[:16]
+                       for a, b in hunks)
+        self.assertEqual([], [k for k in found if k not in USAGE_DOC_DIVERGENCES], "两份 /usage 正文出现了未登记的差异")
+        self.assertEqual([], [k for k in USAGE_DOC_DIVERGENCES if k not in found], "已登记的差异块消失了：同步后把摘要从登记表删掉")
 
 
 if __name__ == "__main__":

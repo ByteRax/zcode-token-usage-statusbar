@@ -5,7 +5,7 @@ const test = require('node:test');
 const { readOverlayPart, sliceOverlay, readOverlaySource, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 // v384 速度 Tooltip V3 视图层：04-speed-v3-view.js 全文 + 04-speed-v3-core.js 全文进 VM，
-// 存活符号切片取自 worktree 根 overlay.js（specs/speed-tooltip-v3.md §0：这些函数在 V3
+// 存活符号切片取自 worktree 根 overlay.js（speed-tooltip-v3.md（git 历史） §0：这些函数在 V3
 // 集成后保留——TPS_BANDS/tpsBand/tpsBandText + spd* 基础助手）。切片边界对齐
 // overlay-speed-v3-core.test.cjs 的手写锚点纪律。
 const core = readOverlayPart('04-speed-v3-core.js');

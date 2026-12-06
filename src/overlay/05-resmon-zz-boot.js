@@ -1,5 +1,5 @@
 /* src/overlay/05-resmon-zz-boot.js —— 资源中心门面：既有分片只调用这里（帧入口、对账拍、采样意愿、设置钩子、统一销毁）；文件名的 zz 保证排在其余 05-resmon-* 分片之后 */
-  /* ---------- 资源中心门面（specs/resource-center-interfaces.md §B.2）。
+  /* ---------- 资源中心门面。
    * 00/06/07/09/11/12 分片里的钩子一律 typeof 守卫后调用本文件的函数；本文件再分派到各模块，
    * 每一步自带 try/catch——资源中心任何异常都不得外溢到既有统计链。 */
   var zuRcBootSig = "";
@@ -73,7 +73,7 @@
     } catch (eQ) { }
     return parts.join("|");
   }
-  /* 主进程静态安装痕迹（specs/perf-patches.md §E 静态信号；复审 11 m-1）：30 秒检测拍随行发一次
+  /* 主进程静态安装痕迹：30 秒检测拍随行发一次
    * resmon-lagfix-scan（插件登记 zcode-lagfix@、app.asar 注入行、运行目录运行件、.lagfix-optout/
    * pending/锁；settings.json 镜像在渲染端 localStorage 信号里已覆盖）。单在途；8 秒未回清在途标记
    * （定时器结算即清 + unref）；整包失败/超时/旧主进程不认识该动作 → 本拍不计静态证据，下一拍重试，
@@ -180,7 +180,7 @@
   }
   /* 对账拍（12 分片 heavy() 末尾，600ms）：顶栏内部自带 250ms 节流 + 24px 迟滞。
    * 模块同步排在顶栏对账之前：关总开关后已经没有帧，观测 / 补丁的停用只能靠这一拍；顶栏那一步出什么错都不该挡住它。 */
-  var zuRcBootTipOn = false;   /* Tooltip 开态缓存：翻转沿才付一次 kick（空载退避的 ≤600ms 恢复出口，specs/perf-observe.md §B） */
+  var zuRcBootTipOn = false;   /* Tooltip 开态缓存：翻转沿才付一次 kick（空载退避的 ≤600ms 恢复出口） */
   function zuRcTick() {
     if (stale() || zuRcMobile()) return;
     try {
@@ -192,7 +192,7 @@
     } catch (e) { FATAL.rcTickErr = String((e && e.stack) || e); }
   }
   function nowMs() { return typeof perfMs === "function" ? perfMs() : Date.now(); }
-  /* 插件自身任务插桩（specs/perf-observe.md，plans/03 §1「插件内部任务」）：包一层只计墙钟耗时的壳，
+  /* 插件自身任务插桩（perf-observe.md（git 历史），plans/03 §1「插件内部任务」）：包一层只计墙钟耗时的壳，
    * 原函数体一字不改；观测模块缺席时原样返回。墙钟耗时不是 CPU 时间。 */
   function zuRcMarked(name, fn) {
     if (typeof fn !== "function" || typeof zuPerfMark !== "function" || typeof perfMs !== "function") return fn;
@@ -242,7 +242,7 @@
         topSync: function () { zuRcTopSync(); },
         mounted: function () { return zuRcMounted(); },
         patches: function () { return typeof zuPatchStatus === "function" ? zuPatchStatus() : null; },
-        /* 只读适用性探测（specs/perf-patches.md §D）：按需调用，绝不安装/包装/写属性/改配置；
+        /* 只读适用性探测：按需调用，绝不安装/包装/写属性/改配置；
          * 主会话真机验收前经 Runtime.evaluate 调它取全部补丁的 {patchId, applicable, detail}。 */
         patchProbes: function () { try { return typeof zuPatchProbesAll === "function" ? zuPatchProbesAll() : null; } catch (ePr) { return null; } },
         conflict: function () { return typeof zuPatchConflict === "function" ? zuPatchConflict() : null; },

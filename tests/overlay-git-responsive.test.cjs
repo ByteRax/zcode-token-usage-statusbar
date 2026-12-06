@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
-/* v383 Git chip 工具栏四级响应式（specs/git-chip-responsive.md）：
+/* v383 Git chip 工具栏四级响应式：
  * 候选生成/风险优先/⋯折叠语义/选级迟滞/hidden 回展/宿主 compact 封顶/反自指测量/fail-safe。
  * 夹具沿用 overlay-git-chip.test.cjs 的整 IIFE + instances/state 接缝模式。 */
 let chipRectFn = null;   // v383：.zu-git 系元素宽度解析器（按 className 调用时求值；覆盖 chip/重建 chip/探针）

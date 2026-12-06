@@ -1,5 +1,5 @@
 'use strict';
-/* 主进程通知服务回归（specs/smart-pet-quota-notify.md §4，interfaces §2/§3/§8，G06/R01/R02）：
+/* 主进程通知服务回归（smart-pet-quota-notify.md（git 历史） §4，interfaces §2/§3/§8，G06/R01/R02）：
  * 前台/失焦/全隐藏、普通回复/Goal 终态/等待/失败/额度耗尽、无 ID/重复（24h 内一次）、
  * 权限与依赖缺失降级、睡眠/全下场抑制、点击只唤窗、聚焦零查询、节流 ≥2s、去重表有界、
  * dispose 零残留、键集精确白名单。分片自包含，经 pet_load 单片加载。零联网、零真实库。 */
@@ -196,10 +196,12 @@ test('svc: R01 goal 中间轮——活跃 goal 会话的 completed 不发 comple
   assert.equal(h.st.toasts[0].opts.title, '回复已完成');
 });
 
-test('svc: goal verified → goal 类别一次；failed → error 类别一次；未知状态忽略', async () => {
+test('svc: goal complete → goal 类别一次（DB 口径）；budget_limited/paused 只记录；未知状态忽略', async () => {
+  // DB session_target.status 实际只有 active/paused/budget_limited/complete（audit-host-signals；
+  // 旧 verified/failed 断言在 DB CHECK 下永不成立，P7 修正为真实口径——complete 映射 verified 庆祝）
   const h = makeCtx({
     notif: { enabled: true },
-    query: { turns: [], goals: [goalRow('g1', 'active', T - 3000), goalRow('g1', 'verified', T - 2000), goalRow('g2', 'frobnicated', T - 1000)] },
+    query: { turns: [], goals: [goalRow('g1', 'active', T - 4000), goalRow('g1', 'complete', T - 3000), goalRow('g2', 'budget_limited', T - 2000), goalRow('g3', 'frobnicated', T - 1000)] },
   });
   const inst = svc.petNotifyCreate(h.ctx);
   await inst.onDbEvent();
@@ -207,15 +209,16 @@ test('svc: goal verified → goal 类别一次；failed → error 类别一次�
   assert.equal(h.st.toasts[0].opts.title, 'Goal 已完成');
   assert.equal(h.st.frames[0].event.category, 'goal');
   // 同状态重放不重发
-  const h2 = makeCtx({ notif: { enabled: true }, query: { turns: [], goals: [goalRow('g1', 'verified', T - 2000)] } });
+  const h2 = makeCtx({ notif: { enabled: true }, query: { turns: [], goals: [goalRow('g1', 'complete', T - 3000)] } });
   await svc.petNotifyCreate(h2.ctx).onDbEvent();
   assert.equal(h2.st.toasts.length, 1);   // 首次进程内首见照发（水位从 0 起是重启语义）
-  // failed → error 类别
-  const h3 = makeCtx({ notif: { enabled: true }, query: { turns: [], goals: [goalRow('g3', 'failed', T - 100)] } });
-  const inst3 = svc.petNotifyCreate(h3.ctx);
-  await inst3.onDbEvent();
-  assert.equal(h3.st.toasts[0].opts.title, '任务失败');
-  assert.equal(h3.st.frames[0].event.category, 'error');
+  // budget_limited / paused：只记录不通知（额度暂停不是任务失败）
+  const h3 = makeCtx({ notif: { enabled: true }, query: { turns: [], goals: [goalRow('g4', 'budget_limited', T - 100)] } });
+  await svc.petNotifyCreate(h3.ctx).onDbEvent();
+  assert.equal(h3.st.toasts.length, 0);
+  const h4 = makeCtx({ notif: { enabled: true }, query: { turns: [], goals: [goalRow('g5', 'paused', T - 100)] } });
+  await svc.petNotifyCreate(h4.ctx).onDbEvent();
+  assert.equal(h4.st.toasts.length, 0);
 });
 
 test('svc: focused → 零查询只记 focusHint；聚焦期终态在失焦后被时间过滤', async () => {

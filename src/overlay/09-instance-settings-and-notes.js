@@ -76,9 +76,10 @@
         rotPreview.timer = null;
       }
       if (cur === "mascot") {
-        /* v574 Pet 3.0 三 Tab（specs/smart-pet-center-ui.md）：每次进入分区回「宠物管理」；预览只在
-         * 活动 Tab，切入/切出都不借道预览（样式表归还仍归 zuMascotStopPreview）。typeof 守卫兼容切片沙箱。 */
-        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcTab) { } }
+        /* PC4 Beta 四区 hub：进入分区不再强制回管理页——Tab 与滚动位置存
+         * UI session，关闭重开保留（X12：旧「动画预览」「互动设置」页入口已随 hub 骨架移除；
+         * 右键直达的强制落页由 12 分片 openMascotSettings 的 setTab("manage")→roster 别名承担）。
+         * 预览样式表归还仍归 zuMascotStopPreview。typeof 守卫兼容切片沙箱。 */
         if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       } else if (typeof zuMascotStopPreview === "function") {
         zuMascotStopPreview();
@@ -132,7 +133,7 @@
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
     }
-    /* ---------- v521 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
+    /* ---------- v521 会话上下文设置卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
      * 失败/超时回最近确认值。旧主进程无 enhanceContext 视图或能力不足 → 整卡禁用（视为关闭，不发请求）；
      * 主增强开关关闭时整卡 disabled 但保留值。跨切片引用一律 typeof 守卫（enhanceCtx* 在 11 分片）。 */
@@ -372,7 +373,7 @@
       /* 套餐额度消耗明细：六个偏好随主进程真值回填（旧主进程缺能力标记时全部禁用并提示重启） */
       syncQuotaDetailPrefs(panel);
       /* v497 远控页面按 supportsFeature 隐藏管理行后，本块只剩桌面语义；旧的 mobile 只读
-       * 分支已随「禁用复选框+页面只读提示」形态退役（specs/mobile-relay.md），不再保留。 */
+       * 分支已随「禁用复选框+页面只读提示」形态退役，不再保留。 */
       var mobileBox = panel.querySelector(".zu-mobile-relay");
       if (mobileBox) {
         mobileBox.checked = state.mobileRelaySupported === true && (state.mobileRelayPending
@@ -1306,19 +1307,162 @@
       ov.__zuMpEsc = onEsc;
       return ov;
     }
-    /* v342 联系我弹窗：设置底栏入口，展示维护者微信二维码（远程直链，加载失败给文字兜底） */
-    function openContactModal() {
-      var ov = openMpShell(L("联系我", "Contact me"),
-        '<img class="zu-ct-img" src="http://qiniu.tanranran.cn/wechat.webp" width="600" height="600" alt="' + L("微信二维码", "WeChat QR code") + '">' +
-        '<div class="zu-ct-note" hidden>' + L("图片加载失败，请检查网络后重试。", "Failed to load the image; check your network and retry.") + '</div>');
-      ov.classList.add("zu-ct-ov");   // openMpShell 写死 className，收窄卡宽覆写靠此后加类生效
-      var img = ov.querySelector(".zu-ct-img");
-      var note = ov.querySelector(".zu-ct-note");
-      img.addEventListener("error", function () {
-        if (!img.isConnected) return;   // 弹窗已关（外壳移除）就不必再改 DOM
-        img.hidden = true;
-        note.hidden = false;
-      });
+    /* v652 联系与支持弹窗：设置底栏入口（specs/contact-support.md），同一弹窗并排展示「联系我」与
+     * 「打赏我」两张透明底艺术二维码（内嵌资源按宿主主题取深/浅版，纯本地零联网；单视图无放大态，
+     * 196px 普通态即可扫）。艺术码加载失败自动降级同类型标准码一次，标准码再失败给占位与重试
+     * （不循环、不跨卡替换，live region 播报）。生命周期令牌 = gen（弹窗代际：关闭/主题换装递增）×
+     * cardAttempt（每卡尝试序号）× img.isConnected，所有异步 load/error 回调先核验再动 DOM；
+     * 焦点打开落关闭钮、Tab 循环、关闭经 mpWaiters 还焦入口；状态不持久化、不写任何配置。 */
+    function openContactSupportModal() {
+      /* 重复打开：no-op，聚焦当前弹窗 */
+      if (mpModal && mpModal.classList && mpModal.classList.contains("zu-cs-ov")) {
+        var againBtn = mpModal.querySelector(".zu-mp-close");
+        if (againBtn && againBtn.focus) againBtn.focus();
+        return mpModal;
+      }
+      var triggerEl = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (panel.querySelector(".zu-settings-contact") || null);
+      var ZU_CS_META = [
+        { type: "contact", icon: "chat", accent: "zu-cs-ico-contact", title: L("联系我", "Contact me"),
+          hint: L("微信扫码 · 交流与建议", "Scan with WeChat · Feedback & discussion") },
+        { type: "support", icon: "coffee", accent: "zu-cs-ico-support", title: L("打赏我", "Support me"),
+          hint: L("微信扫码 · 请作者喝杯咖啡", "Scan with WeChat · Buy the author a coffee") }
+      ];
+      var OVERVIEW_TITLE = L("联系与支持", "Contact & Support");
+      var bodyHtml = '<div class="zu-cs-overview"><p class="zu-cs-sub">' +
+        L("欢迎交流使用体验，感谢每一份对开源项目的支持。", "Feedback and discussion are welcome. Thank you for every bit of support for this open-source project.") + '</p><div class="zu-cs-cards">';
+      for (var mi = 0; mi < ZU_CS_META.length; mi++) {
+        var mm = ZU_CS_META[mi];
+        bodyHtml += '<article class="zu-cs-card zu-cs-card-' + mm.type + '"><h3 class="zu-cs-card-title"><span class="zu-cs-ico ' + mm.accent + '" aria-hidden="true">' + zuIcon(mm.icon, 17) + '</span>' + mm.title + '</h3>' +
+          '<div class="zu-cs-qrbox" data-zu-cs-box="' + mm.type + '"></div>' +
+          '<p class="zu-cs-hint">' + mm.hint + '</p></article>';
+      }
+      bodyHtml += '</div></div>' +
+        '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>';
+
+      var gen = 0;                                  /* 弹窗代际：主题换装/清理时递增，旧回调一律丢弃 */
+      var cardStyle = { contact: "art", support: "art" };   /* 当前生效样式；主题切换保持标准码选择 */
+      var cardFailed = { contact: false, support: false };  /* 该卡 art→standard 链耗尽，等待重试 */
+      var cardAttempt = { contact: 0, support: 0 };
+
+      function metaOf(type) {
+        for (var i = 0; i < ZU_CS_META.length; i++) if (ZU_CS_META[i].type === type) return ZU_CS_META[i];
+        return ZU_CS_META[0];
+      }
+      function assetOf(type, style) {
+        var a = typeof ZU_CS_QR_ASSETS === "undefined" ? null : ZU_CS_QR_ASSETS[type];
+        if (!a) return "";
+        if (style === "standard") return a.standard || "";
+        return themeDark ? (a.artDark || "") : (a.artLight || "");
+      }
+      function setLive(text) {
+        var live = ov.querySelector(".zu-cs-live");
+        if (live && live.textContent !== undefined) live.textContent = text || "";
+      }
+      function failBox(type) {
+        var box = document.createElement("div");
+        box.className = "zu-cs-qr zu-cs-qr-fail";
+        var t = document.createElement("span");
+        t.className = "zu-cs-failtext";
+        t.textContent = L("二维码暂不可用", "QR code temporarily unavailable");
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "zu-cs-retry zu-cs-btn";
+        btn.textContent = L("重试", "Retry");
+        btn.addEventListener("click", function () {
+          if (!ov.isConnected) return;
+          cardFailed[type] = false;          /* 状态机 Retry：同卡新尝试，重置为艺术码加载 */
+          cardStyle[type] = "art";
+          cardAttempt[type]++;
+          renderQr(ov.querySelector('[data-zu-cs-box="' + type + '"]'), type);
+        });
+        box.appendChild(t);
+        box.appendChild(btn);
+        return box;
+      }
+      /* 渲染一张二维码：按当前 cardStyle 装载；同一次尝试内 art 失败自动降级 standard 一次，
+       * standard 再失败置 cardFailed 并给占位（状态机 LoadingArt/LoadingStandard/Failed）。 */
+      function renderQr(container, type) {
+        if (!container) return;
+        container.innerHTML = "";
+        if (cardFailed[type] || !assetOf(type, cardStyle[type]) || !assetOf(type, "standard")) {
+          cardFailed[type] = true;
+          container.appendChild(failBox(type));
+          return;
+        }
+        var meta = metaOf(type);
+        var img = document.createElement("img");
+        img.className = "zu-cs-img";
+        img.alt = meta.title + L("微信二维码", " WeChat QR code");
+        img.draggable = false;
+        var myGen = gen, myAttempt = ++cardAttempt[type], seq = 0;
+        function alive() { return myGen === gen && myAttempt === cardAttempt[type] && ov.isConnected && img.isConnected; }
+        function assign(src) { seq++; img.__zuCsSeq = seq; img.src = src; }
+        img.addEventListener("load", function () {
+          if (!alive() || img.__zuCsSeq !== seq) return;
+          setLive("");
+        });
+        img.addEventListener("error", function () {
+          if (!alive() || img.__zuCsSeq !== seq) return;
+          if (cardStyle[type] === "art") {
+            cardStyle[type] = "standard";    /* 同一尝试内自动降级同类型标准码一次，绝不跨卡替换 */
+            assign(assetOf(type, "standard"));
+            return;
+          }
+          cardFailed[type] = true;
+          container.innerHTML = "";
+          container.appendChild(failBox(type));
+          setLive(meta.title + L("二维码加载失败", " QR code failed to load"));
+        });
+        container.appendChild(img);
+        assign(cardStyle[type] === "standard" ? assetOf(type, "standard") : assetOf(type, "art"));
+      }
+      var ov = openMpShell(OVERVIEW_TITLE, bodyHtml);
+      ov.classList.add("zu-cs-ov");   /* openMpShell 写死 className，弹窗专属样式靠此后加类生效（v342 同款） */
+      /* Tab 焦点循环（捕获相，随弹窗清理摘除） */
+      var tabTrap = function (e) {
+        if (e.key !== "Tab") return;
+        var nodes = ov.querySelectorAll("button");
+        var els = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el.hidden) continue;
+          if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) continue;
+          els.push(el);
+        }
+        if (!els.length) return;
+        var active = document.activeElement;
+        var inside = active && ov.contains ? ov.contains(active) : false;
+        if (e.shiftKey && (active === els[0] || !inside)) { e.preventDefault(); els[els.length - 1].focus(); }
+        else if (!e.shiftKey && (active === els[els.length - 1] || !inside)) { e.preventDefault(); els[0].focus(); }
+      };
+      document.addEventListener("keydown", tabTrap, true);
+      /* 清理：走 mpWaiters（cleanupMpModal 关壳时统一回调），还焦仅在入口仍存在时执行（状态机 Dispose） */
+      function csCleanup() {
+        var idx = mpWaiters.indexOf(csCleanup);
+        if (idx >= 0) mpWaiters.splice(idx, 1);
+        gen++;
+        document.removeEventListener("keydown", tabTrap, true);
+        if (triggerEl && triggerEl.focus && triggerEl.isConnected !== false) { try { triggerEl.focus(); } catch (e) { } }
+      }
+      mpWaiters.push(csCleanup);
+      /* 主题换装：包装 mpModalThemeSync（壳自带 zu-light 同步之后追加）——艺术码重取当前主题资源并
+       * 递增 gen 作废旧回调；保持标准码选择（状态机 Theme changed）。 */
+      var prevThemeSync = mpModalThemeSync;
+      mpModalThemeSync = function (lite) {
+        if (prevThemeSync) prevThemeSync(lite);
+        if (!ov.isConnected) return;
+        gen++;
+        for (var i = 0; i < ZU_CS_META.length; i++) {
+          var type = ZU_CS_META[i].type;
+          if (cardFailed[type]) continue;
+          /* 艺术码重取新主题资源；标准码卡（含降级在途）也照常重渲染以保持选择——
+           * 否则在途标准码回调被 gen 作废后无人重建，后续 error 会被吞掉（R2 MINOR-1） */
+          renderQr(ov.querySelector('[data-zu-cs-box="' + type + '"]'), type);
+        }
+      };
+      for (var ri = 0; ri < ZU_CS_META.length; ri++) renderQr(ov.querySelector('[data-zu-cs-box="' + ZU_CS_META[ri].type + '"]'), ZU_CS_META[ri].type);
+      var closeBtn = ov.querySelector(".zu-mp-close");
+      if (closeBtn && closeBtn.focus) closeBtn.focus();   /* 打开时聚焦可见关闭按钮 */
       return ov;
     }
     /* 模型选择弹窗：勾选（已添加默认不选/新模型默认全选）、搜索、快捷批选，确认后
@@ -1782,7 +1926,7 @@
       if (mpHostBtn && mpHostBtn.isConnected) mpHostBtn.remove();
       mpHostBtn = null;
     }
-    /* 套餐额度行序（specs/quota-tier-circuit-breaker.md §3「排序」）：rank = 活动（active === true，即已配凭据、
+    /* 套餐额度行序：rank = 活动（active === true，即已配凭据、
      * 在活动集合里）记 2 + 勾选（enabled，面板复选框同款）记 1，降序后序号兜底（不依赖排序稳定性），实际四档：
      * 勾选且活动 > 仅活动（内置 BigModel/Z.ai 行靠宿主登录态在用时开关可以是关的）> 勾选但未进活动集合
      * （默认开启未配密钥）> 其余，同档保持既有相对顺序。只按 active 排，关闭的行会按原序号插在勾选的行之间
@@ -2401,7 +2545,7 @@
         else if (sec.insertAdjacentHTML) sec.insertAdjacentHTML("afterbegin", block);
       } catch (e) { }
     }
-    /* v613 自动使用 5 小时重置卡（specs/auto-reset-card.md §6b）：真值源=额度视图 quota.autoReset；
+    /* v613 自动使用 5 小时重置卡：真值源=额度视图 quota.autoReset；
      * 写入走主进程动作 auto-reset-card（键白名单+范围校验非法整包拒绝）；dirty 输入不回填防打字被覆盖 */
     function arcFmtClock(ts, sec, withYear) {
       var d = new Date(ts);
@@ -2735,6 +2879,14 @@
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
       var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
+      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：ZCode 增强·事件归约器实时速度（真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析）
+      if (evSpeedBox) {
+        try {
+          var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
+          var _evPrefs = _evRaw ? JSON.parse(_evRaw) : null;
+          evSpeedBox.checked = !!( _evPrefs && _evPrefs.evSpeed === true);
+        } catch (e) { evSpeedBox.checked = false; }
+      }
       var errMinsSel = panel.querySelector(".zu-err-mins");
       if (errMinsSel) errMinsSel.value = String(typeof zuCerMins === "function" ? zuCerMins() : 1);
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
@@ -2756,14 +2908,14 @@
       var mPreset = (mr.g && mr.c && mr.k && mr.d && mr.w && mr.m) ? "five_crabs" : mr.g ? "custom" : (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
         : (mr.c && mr.k && mr.d && mr.w && !mr.m) ? "quad"
           : (mr.c && mr.k && !mr.d && !mr.w && !mr.m) ? "duo"
-            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v554：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生，specs/pet-library.md §5.1）
+            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v554：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生）
       panel.querySelectorAll(".zu-mascot-preset-btn").forEach(function (btn) {
         btn.setAttribute("aria-pressed", btn.getAttribute("data-mpreset") === mPreset ? "true" : "false");
       });
       var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
       if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
       if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v554：「我的宠物」卡回填（05-pet-library-ui）
-      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui，specs/smart-pet-center-ui.md）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui）
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -3086,7 +3238,7 @@
         var rk = rosterCard.getAttribute("data-roster");
         if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
         if (rk) state.mascotRoster[rk] = state.mascotRoster[rk] ? 0 : 1;
-        /* v554：可见 actor 上限按「原生 + 已启用的第三方宠物」合计（specs/pet-library.md §5.1）——超限撤回本次
+        /* v554：可见 actor 上限按「原生 + 已启用的第三方宠物」合计——超限撤回本次
          * 启用并在「我的宠物」卡提示，不静默让其它宠物休息。旧调用链（无宠物库分片的 VM 夹具）没有这两个函数，照旧放行。 */
         var capRes = typeof zuMascotCapCheck === "function" ? zuMascotCapCheck() : null;
         if (capRes && !capRes.ok) {
@@ -3128,7 +3280,7 @@
         }
         state.mascotMode = mp;
         /* v554：「全员休息」同时清掉第三方宠物的启用选择（主进程配置 CAS 写入，回执后 master 重算；失败会在
-         * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物（specs/pet-library.md §5.1）。 */
+         * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物。 */
         var restSent = false;
         if (mp === "off" && typeof zuPetLibRestAll === "function") { try { restSent = !!zuPetLibRestAll(); } catch (e2) { } }
         state.mascotEnabled = mp === "off" ? (restSent && typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? 1 : 0) : 1;
@@ -3172,7 +3324,7 @@
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-contact")) {
-        openContactModal();
+        openContactSupportModal();
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-feedback")) {
@@ -3355,7 +3507,7 @@
       e.stopPropagation();
       openSettings({ toggle: true, focusOrigin: document.activeElement });
     });
-    /* v566 统一设置打开入口（specs/settings-center-v2.md）：全部 8 处入口收编于此，
+    /* v566 统一设置打开入口：全部 8 处入口收编于此，
      * 负责 document 级单活切换、先 .open 后 syncPanel 与失败全量回滚、桌面模态遮罩与
      * 焦点初始化，以及移动模式非模态兼容。 */
     function openSettings(opts) {
@@ -3377,10 +3529,10 @@
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
-      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
+      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body，高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
-      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcOpen) { } }   // v574：关闭再开回「宠物管理」（specs/smart-pet-center-ui.md §2）
+      /* PC4 Beta 四区 hub：关闭再开保留 UI session 的 Tab 与滚动位置，不再强制回管理页（X12） */
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -3388,7 +3540,7 @@
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      else if (activeSettingsSec() === "mascot" && typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcSec) { } }   // v574：直达 mascot 分区落管理 Tab，预览不自动启动（specs/smart-pet-center-ui.md）
+      /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动 */
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
@@ -3671,7 +3823,7 @@
       if (t2.classList.contains("zu-mobile-relay")) {
         /* pending 跨 pane 共享；只改变待确认勾选，采集仍以已确认配置为准。
          * 来源 pane 被摘除后回执仍须释放共享 pending，旧代际回执由 stale 拒收。
-         * v497/v545 功能门（specs/statusbar-cross-platform-architecture.md）：本端不支持管理时
+         * v497/v545 功能门：本端不支持管理时
          * 回填即返回，不进 pending、不排队桌面配置请求；恢复支持后勾选开启先清本地专属关闭键。
          * typeof 守卫兼容无 00 分片适配接线的切片沙箱（缺函数按旧契约回退 mobileMode）。 */
         var relayBlocked = typeof supportsFeature === "function" ? !supportsFeature("manageRelayPush") : (typeof mobileMode !== "undefined" && mobileMode);
@@ -3741,12 +3893,29 @@
         }
         return;
       }
-      if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好（specs/quota-auto-resume.md）
+      if (t2.classList.contains("zu-qresume")) {   // v603：限额恢复自动续跑，纯渲染端偏好
         if (typeof zuQarSetPref === "function") zuQarSetPref(!!t2.checked);
         return;
       }
-      if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好（specs/chat-error-auto-retry.md）
+      if (t2.classList.contains("zu-err-retry")) {   // v628：聊天报错自动重试，纯渲染端偏好
         if (typeof zuCerSetPref === "function") zuCerSetPref(!!t2.checked);
+        return;
+      }
+      if (t2.classList.contains("zu-ev-speed")) {   // S07：事件归约器实时速度（纯渲染端偏好）
+        try {
+          var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
+          var _evPrefs = _evRaw ? JSON.parse(_evRaw) : {};
+          if (!_evPrefs || typeof _evPrefs !== "object" || Array.isArray(_evPrefs)) _evPrefs = {};
+          if (t2.checked) _evPrefs.evSpeed = true;
+          else delete _evPrefs.evSpeed;
+          if (globalThis.localStorage) localStorage.setItem("zusage3", JSON.stringify(_evPrefs));
+        } catch (e) { return; }   // 存储不可写：开关回弹由下次 syncPanel 回填
+        // 生命周期即刻生效：关闭 → 全量 detach（未 opt-in 零挂载语义）；开启 → 下次
+        // store 绑定（切会话/重绑）自动挂载，与 wire 的生效模型一致。
+        if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
+          if (t2.checked) { /* 挂载由重绑触发，无需主动 */ }
+          else ZUsageEventReducerWire.detachAll();
+        }
         return;
       }
       if (t2.classList.contains("zu-err-mins")) {   // v628：自动重试间隔（分钟）
@@ -3962,7 +4131,7 @@
       }
       if (t2.classList.contains("zu-q-autorun")) {
         /* v582：队列卡住自动执行——纯渲染偏好；heavy 对账拍（600ms）按 8s 滞留门驱动
-         * zuQueueAutorunTick，关掉即停（specs/zcode-enhance-queue-autorun.md） */
+         * zuQueueAutorunTick，关掉即停 */
         state.qAutorun = t2.checked ? 1 : 0;
         persist();
         return;

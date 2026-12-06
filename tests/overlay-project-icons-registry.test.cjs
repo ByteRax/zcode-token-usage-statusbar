@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readOverlayPart, readInjectSource } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 登记库（specs/project-custom-icons.md §5.1/§8/D008）：
+/* issue #549 登记库：
  * - 分片数据卫生：key kebab 唯一、emoji 无控制符、tag/属性白名单、P0 必备键在库；
  * - 渲染端与主进程校验集逐键一致（D008：不复制漂移白名单，一致性测试锁定）；
  * - 查找/搜索/校验/字形构建行为（emoji textContent、lucide createElementNS、非法值 null）。 */

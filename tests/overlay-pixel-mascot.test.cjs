@@ -214,16 +214,13 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
   assert.equal(h.ctx.zuMascotDisplayName('whale'), 'DeepSeek 蓝鲸');
   assert.equal(h.ctx.zuMascotDisplayName('minicrab'), '迷你小蟹角');
 
-  // 11 habitat props & toggleable disable
-  assert.equal(h.ctx.ZU_MASCOT_HABITATS.length, 11, 'all 11 day/night habitat props should be defined');
-  const habEl = stage.children.find((ch) => ch.className === 'zu-mascot-hab-wrap');
-  assert.ok(habEl, 'habitat prop wrap should mount on stage');
+  // X09 收口（P7/X14）：habWrap 摆件交互件已随 V1 自绘链删除；昼夜开关只由 env-fx 的 dayNight 维度承接
+  assert.equal(h.ctx.ZU_MASCOT_HABITATS, undefined, 'V1 摆件模式表已删（自绘与点击切换链整体退场）');
   h.ctx.state.mascotHabitat = 0;
   h.ctx.zuMascotSyncEnabled();
-  assert.ok(!stage.children.find((ch) => ch.className === 'zu-mascot-hab-wrap'), 'disabling habitat removes prop wrap');
+  assert.ok(!stage.children.find((ch) => ch.className === 'zu-mascot-hab-wrap'), 'no hab-wrap mounts anymore (visual moved to env-fx)');
   h.ctx.state.mascotHabitat = 1;
   h.ctx.zuMascotSyncEnabled();
-  assert.ok(stage.children.find((ch) => ch.className === 'zu-mascot-hab-wrap'), 're-enabling habitat restores prop wrap');
 
   const actors = stage.children.filter((ch) => ch.className.includes('zu-mascot-actor'));
   assert.equal(actors.length, 7);
@@ -941,24 +938,8 @@ test('a preview whose first frame throws leaves no published record behind (no e
   assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
 });
 
-test('a preview that fails while building the habitat prop removes the prop node too', () => {
-  // zuMascotCreateHabitatEl appends its wrapper to the preview stage and only then asks the canvas for a context.
-  // A failure there must not leave a clickable prop behind in the panel.
-  const h = createHarness();
-  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
-  h.head.appendChild(previewStage);
-  const realCreate = h.ctx.document.createElement;
-  let canvases = 0;
-  h.ctx.document.createElement = (tag) => {   // the 7 actor canvases come first; the 8th canvas is the habitat prop
-    if (tag === 'canvas' && ++canvases === 8) return Object.assign(realCreate(tag), { getContext() { throw new Error('habitat exploded'); } });
-    return realCreate(tag);
-  };
-  assert.throws(() => h.ctx.zuMascotMountPreview(previewStage, 'idle'), /habitat exploded/);
-  assert.equal(h.winListeners.length, 0, 'the seven actors built before the failure are released');
-  assert.equal(previewStage.children.length, 0, 'the prop wrapper is removed from the preview stage');
-  assert.equal(h.ctx.zuMascotPreviewRec, null, 'no preview record was published');
-  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
-});
+/* P7/X14：预览舞台的摆件交互件（第 8 块画布）已随 habWrap 删除——
+ * 「摆件画布失败不残留可点击节点」的场景不复存在；预览失败的回收语义由上一条用例覆盖。 */
 
 test('R2-03: same-session success(T1) -> success(T2) does not re-trigger native happy celebration', (t) => {
   const { ctx, composer } = createHarness({ mascotRoster: { g: 1 } });
@@ -975,42 +956,8 @@ test('R2-03: same-session success(T1) -> success(T2) does not re-trigger native 
   assert.equal(glm.happyUntil, 0, 'direct success(T2) after success(T1) must not trigger native happy');
 });
 
-test('R2-08: habitat drag machinery is present in the built slice (merge-loss guard, v565)', () => {
-  // v563 摆件拖拽曾被并行会话的构建覆盖后静默丢失（2026-12-03 实证）——按源码原文钉住三段关键实现。
-  assert.ok(SRC.includes('state.habDragX') && SRC.includes('state.habDragY'),
-    'drag offset is persisted on the mascot state');
-  assert.ok(SRC.includes('habOff.x = state.habDragX'),
-    'persisted horizontal offset is restored on load (y stays on the floor since v568)');
-  assert.ok(SRC.includes('setPointerCapture'), 'drag uses pointer capture for move tracking');
-  assert.ok(SRC.includes("[contenteditable='true'],textarea,input[type='text']"),
-    'drag constraint walks up to the host input element');
-  assert.ok(SRC.includes("Math.min(pL, pR, pU, pD)") || (SRC.includes('pL') && SRC.includes('pU')),
-    'push-out resolves along the axis of least penetration');
-  assert.ok(SRC.includes('var habClamp =') && SRC.includes('habClampRestore'),
-    'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
-  assert.ok(SRC.includes('dragSt.bx = r0.left - habOff.x') && SRC.includes('habClamp(nx, ny, dragSt.bx, dragSt.by)'),
-    'clamp derives from the base captured at pointerdown, not a mid-drag polluted rect');
-  assert.ok(SRC.includes('habOff.y = habGroundY();') && SRC.includes('var habGroundY = function () {'),
-    'release lands via the dedicated ground formula with the same easing as pets (v570/v571)');
-  assert.ok(SRC.includes('rec.lift ? rec.lift - (rec.queueLift || 0) : 0'),
-    'ground formula is lift-based, independent of targetLeft readiness (v571)');
-  assert.ok(SRC.includes('var liftChanged = rec.lift !== lift;') && SRC.includes('if (liftChanged && rec.habSyncGround) rec.habSyncGround();'),
-    'sync runs after targetLeft is assigned, after data is ready (v571)');
-  assert.ok(SRC.includes('if (typeof state.habDragY === "number") habOff.y = state.habDragY'),
-    'restore applies the stored ground-aligned y (re-synced whenever stage lift changes)');
-  assert.ok(SRC.includes('pointercancel') && SRC.includes('habWinBlur') && SRC.includes('habFinish'),
-    'pointerup/pointercancel/window blur all funnel into one landing exit (v569)');
-  const bootSrc = readOverlayPart('00-boot-state-i18n.js');
-  assert.ok(bootSrc.includes('mascotHabDrag: "zusage3.mascotHabDrag"'),
-    'drag offset has a registered localStorage key');
-  assert.ok(bootSrc.includes('lsSet(LS.mascotHabDrag,') && bootSrc.includes('state.habDragX = mhd0.x'),
-    'persist() writes the offset and boot restores it (position memory across re-injection)');
-  const habRules = SRC.match(/\.zu-mascot-hab-wrap\{[^}]*\}/g) || [];
-  assert.ok(habRules.some((r) => r.includes('bottom:0')),
-    'habitat wrap sits at bottom:0 (overflow fix); native actors keep their own -1px');
-  assert.ok(habRules.every((r) => !r.includes('bottom:-1px')),
-    'no hab-wrap rule regresses to bottom:-1px');
-});
+/* P7/X14：R2-08「摆件拖拽机器合并丢失守卫」已删——habWrap 交互件（拖拽/点击切换/光晕）随 V1
+ * 自绘链整体退场（X09 收口），守卫对象不复存在；昼夜视觉归 env-fx（上方 X09 用例锁定）。 */
 
 test('v566: elicitation dialog lifts the stage above the question card and restores on close', () => {
   const h = createHarness();
@@ -1104,13 +1051,19 @@ test('zuMascotDraw returns the topmost painted row and zuMascotHeadTop feeds the
   assert.ok(actor.drawnTop > 0 && actor.drawnTop < 40, 'the idle sprite starts below the box top (the bubble must not float): ' + actor.drawnTop);
   assert.equal(h.ctx.zuMascotHeadTop(actor), actor.drawnTop, 'native pet: head top = last painted top');
 
-  // 换一帧（睡姿）：记录跟着本帧走，而不是停在上一帧
+  // 换一帧（睡姿）：PC4 X06 起睡眠由 ZU_MASCOT_PC4_API.setSleepPhase 驱动（60s 自动打盹已删），
+  // 记录跟着本帧走，而不是停在上一帧
   const before = actor.cv._drawCalls.length;
+  h.ctx.ZU_MASCOT_PC4_API.setSleepPhase('native:g', 'loop');
   h.ctx.zuMascotRenderActor(rec, actor, '', now + 61000, 1, false);
   const sleepTop = Math.min(...actor.cv._drawCalls.slice(before).map(c => c.y));
   assert.ok(actor.cv._drawCalls.length > before, 'the sleeping frame paints');
   assert.equal(actor.drawnTop, sleepTop, 'drawnTop tracks the latest frame');
   assert.ok(actor.drawnTop !== idleTop, 'sleeping frame has its own top: ' + actor.drawnTop + ' vs idle ' + idleTop);
+  assert.equal(JSON.stringify(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g')), JSON.stringify({ intent: 'auto', phase: 'loop' }), 'V2 sleep projection records the phase');
+  h.ctx.ZU_MASCOT_PC4_API.setSleepPhase('native:g', 'awake');
+  h.ctx.zuMascotRenderActor(rec, actor, '', now + 61500, 1, false);
+  assert.equal(JSON.stringify(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g')), JSON.stringify({ intent: 'auto', phase: 'awake' }), 'awake phase clears the pose gate');
 
   // 直接调用：回传值 = 本帧最上行；没有 ctx 回 -1
   const calls = [];
@@ -1130,4 +1083,154 @@ test('zuMascotDraw returns the topmost painted row and zuMascotHeadTop feeds the
   assert.equal(head({ adapter: { geo: () => ({ collisionOffsetY: NaN }) } }), 0);
   assert.equal(head({ adapter: { geo: () => ({}) }, drawnTop: 9 }), 0, 'an adapter without bounds does not fall back to drawnTop');
   assert.equal(head({ adapter: { geo() { throw new Error('boom'); } } }), 0);
+});
+
+/* ---------- PC4 Beta（A07）：X06 睡眠驱动迁移 / X09 环境层并入 / V2 API 面 ---------- */
+
+test('PC4 X06: the 60s idle nap branch is gone — sleep is only the V2 setSleepPhase projection', () => {
+  // 源码断言：旧打盹分支不得回来（06 spec X06 REPLACE：统一意图与状态，不唤醒 manual）
+  assert.ok(!SRC.includes('lastActiveAt > 60000'), 'the lastActiveAt 60s nap branch must stay deleted');
+  assert.ok(SRC.includes('ZU_MASCOT_PC4_API'), 'the V2 mascot API surface must be present');
+
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0], actor = rec.actors[0];
+  const now = Date.now();
+  let pose = '';
+  const realDraw = h.ctx.zuMascotDraw;
+  h.ctx.zuMascotDraw = function (c, k, p) { pose = p; return realDraw.apply(this, arguments); };
+  Object.assign(actor, { x: 100, y: 0, walkSteps: 0, lastActiveAt: now - 120000, nextExtraAt: now + 60000 });
+
+  // 长时间闲置不再自动入睡（旧路径删除后的行为面）
+  h.ctx.zuMascotRenderActor(rec, actor, '', now + 120000, 1, false);
+  assert.notEqual(pose, 'sleeping', 'long idle must not nap by itself');
+
+  // V2 手动睡眠：任务/悬停都不唤醒（manual intent 不被 busy 唤醒）
+  h.ctx.ZU_MASCOT_PC4_API.setSleepIntentHook(() => {});
+  h.ctx.ZU_MASCOT_PC4_API.requestSleepIntent('native:g', 'manual', true, 'menu');
+  h.ctx.ZU_MASCOT_PC4_API.setSleepPhase('native:g', 'loop');
+  h.ctx.zuMascotNotify(h.composer, 'thinking');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g').intent, 'manual');
+  assert.equal(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g').phase, 'loop');
+  assert.match(pose, /^sleep/, 'manual sleep keeps the sleep pose under a busy task pose');
+  h.ctx.zuMascotActorHover(actor, true);   // 纯 hover 不唤醒
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g').phase, 'loop', 'pure hover never wakes manual sleep');
+
+  // 非法 phase 忽略；显式显式唤醒走 exit
+  h.ctx.ZU_MASCOT_PC4_API.setSleepPhase('native:g', 'snoring');
+  assert.equal(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g').phase, 'loop', 'invalid phase is ignored');
+  h.ctx.ZU_MASCOT_PC4_API.requestSleepIntent('native:g', 'manual', false, 'key');
+  assert.equal(h.ctx.ZU_MASCOT_PC4_API.getSleepState('native:g').phase, 'exit', 'explicit wake moves to exit');
+  h.ctx.zuMascotDispose();
+});
+
+test('PC4 X09 (P7 收口): habitat drawing delegates to the env-scene; local self-drawing and habWrap are gone', () => {
+  // 源码断言：zuMascotDrawHabitat/habCycle/habWrap 全部退场（X09 收口 + X14）
+  const calls = SRC.match(/zuMascotDrawHabitat\(/g) || [];
+  assert.equal(calls.length, 0, 'habitat self-drawing fully removed: ' + calls.length);
+  assert.ok(!SRC.includes('habWrap'), 'the hab-wrap interactive prop is removed from the built slice');
+  assert.ok(!SRC.includes('habCycle'), 'the click-to-cycle ornament path is removed');
+  assert.ok(SRC.includes('pc4CreateEnvFx'), 'the env-scene typeof probe is present');
+  assert.ok(SRC.includes('zuMascotEnvFxDispose'), 'env layer dispose points are registered');
+
+  // 行为：env-fx 在场 → mount/update 驱动；缺席 → 空转守卫不抛错
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  const env = { created: 0, mounts: [], updates: [], disposed: 0 };
+  h.ctx.pc4CreateEnvFx = () => {
+    env.created++;
+    return {
+      mount(host) { env.mounts.push(host); return { ok: true }; },
+      update(s) { env.updates.push(s); },
+      dispose() { env.disposed++; },
+    };
+  };
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, 'thinking');
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.created, 1, 'env-scene instance created once');
+  assert.equal(env.mounts.length, 1, 'env layer mounts on the stage');
+  assert.equal(env.mounts[0], rec.stage, 'mount host is the mascot stage');
+  assert.ok(env.updates.length >= 1, 'update drives the scene');
+  assert.equal(env.updates[env.updates.length - 1].dayNight, true, 'dayNight dimension is on with habitat enabled');
+  assert.equal(env.updates[env.updates.length - 1].busy, true, 'active task pose reports busy for the work tier');
+  h.ctx.zuMascotNotify(h.composer, null);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].busy, false, 'idle pose reports the idle tier');
+  h.ctx.zuMascotDispose();
+  assert.ok(env.disposed >= 1, 'dispose returns the env layer slot');
+
+  const h2 = createHarness({ mascotRoster: { g: 1 } });
+  h2.ctx.zuMascotBoot();
+  h2.ctx.zuMascotNotify(h2.composer);
+  h2.ctx.zuMascotRenderStage([...h2.ctx.zuMascotStages.values()][0]);
+  h2.ctx.zuMascotDispose();
+  assert.ok(true, 'env-fx absent: the guard no-ops without throwing');
+});
+
+test('PC4 API: getStageAnchor / listActors / playAnim expose the stage to the presentation layer', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  vm.runInContext(readOverlayPart('05-pet-anim-core.js'), h.ctx);   // playAnim 的 resolve 需要 anim 核
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const api = h.ctx.ZU_MASCOT_PC4_API;
+
+  assert.equal(api.getStageAnchor('native:none'), null, 'unknown petKey has no anchor');
+  actor.el.getBoundingClientRect = () => ({ left: 100, top: 200, right: 172, bottom: 256, width: 72, height: 56 });
+  rec.stage.getBoundingClientRect = () => ({ left: 60, top: 160, right: 532, bottom: 216, width: 472, height: 56 });
+  actor.drawnTop = 15;
+  const anchor = api.getStageAnchor('native:g');
+  assert.ok(anchor && anchor.element === actor.el && anchor.stage === rec.stage, 'anchor points at the live actor and its stage');
+  assert.equal(anchor.placed, true);
+  assert.equal(anchor.x, 76, 'center x in stage coords');
+  assert.equal(anchor.y, 55, 'head-top line (box top + drawnTop) in stage coords');
+  assert.equal(anchor.bottomY, 96, 'foot line in stage coords');
+  assert.equal(anchor.headTop, 15);
+
+  const roster = api.listActors();
+  assert.equal(roster.length, 1);
+  assert.equal(JSON.stringify(roster[0]), JSON.stringify({ petKey: 'native:g', visible: true, generation: String(h.ctx.MY_GEN) }), 'roster view shape (跨 realm 先展开再比)');
+
+  assert.equal(api.playAnim('native:g', 'r1', 'happy'), true, 'zuPetAnim id resolves to the native pose directly');
+  assert.equal(actor.extraPose, 'happy');
+  assert.ok(actor.extraUntil > Date.now());
+  assert.equal(api.playAnim('native:g', 'r2', 'cheer'), false, 'PC4 语义 id（cheer/think）由 stage 降级链 remap，mascot 侧未命中回 false');
+  assert.equal(api.playAnim('', 'r3', 'happy'), false, 'empty actorKey is a no-op');
+  h.ctx.zuMascotDispose();
+});
+
+test('PC4 API: setPump drives the beat and short-circuits the V1 loop; requestSleepIntent routes V2/V1', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  const api = h.ctx.ZU_MASCOT_PC4_API;
+
+  let pumps = 0;
+  api.setPump(() => { pumps++; });
+  h.ctx.zuMascotTick();
+  h.ctx.zuMascotTick();
+  assert.equal(pumps, 2, 'the registered pump runs inside the 100ms beat');
+
+  // V2 钩子在：requestSleepIntent 乐观投影 + 转发（V1 setSleep 兜底已删，X14——钩子是唯一转发路径）
+  const hooked = [];
+  api.setSleepIntentHook((pk, intent, on, source) => hooked.push([pk, intent, on, source]));
+  api.requestSleepIntent('native:g', 'manual', true, 'menu');
+  assert.deepEqual(hooked, [['native:g', 'manual', true, 'menu']], 'V2 intent forwards to the bridge hook with its source');
+  assert.equal(JSON.stringify(api.getSleepState('native:g')), JSON.stringify({ intent: 'manual', phase: 'enter' }), 'optimistic local projection');
+
+  // 注销钩子（旧桥/未接线）：只做本地投影，不抛错不崩溃（钩子缺=无引擎记账的降级语义）
+  api.setSleepIntentHook(null);
+  api.requestSleepIntent('native:g', 'manual', false, 'drag');
+  assert.deepEqual(hooked, [['native:g', 'manual', true, 'menu']], 'hook absent: nothing forwarded');
+  assert.equal(api.getSleepState('native:g').phase, 'exit', 'optimistic wake projection still applied');
+  api.setSleepIntentHook(null);
+  api.setPump(null);
+  pumps = 0;
+  h.ctx.zuMascotTick();
+  assert.equal(pumps, 0, 'a null pump restores the plain beat');
+  h.ctx.zuMascotDispose();
 });

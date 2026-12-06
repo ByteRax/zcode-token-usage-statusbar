@@ -14,18 +14,17 @@ mobile-relay-diag.json
 !.zcode/skills/zcode-github-release/
 !.zcode/skills/zcode-issue-pr-resolver/
 !.zcode/skills/zcode-review-fix-merge/
-!.zcode/skills/zcode-prd-to-spec/
+!.zcode/skills/zcode-prd-delivery/
 !.zcode/skills/zcode-health-review/
 !.zcode/skills/source-feature-adaptation/
 !.zcode/skills/distill-project-memory/
-!.zcode/rules/
 !.zcode/agents/
 config.json
 enhance-provider.json
 enhance-provider.lock
 .enhance-provider-*.tmp
 .update-baseline.json
-# 油猴脚本产物不入库（specs/mobile-userscript-build.md）：发版时由 release_tool.py publish 现建并上传
+# 油猴脚本产物不入库：发版时由 release_tool.py publish 现建并上传
 dist/
 zusage-mobile.user.js
 zusage-mobile.debug.user.js

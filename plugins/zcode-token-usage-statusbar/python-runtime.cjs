@@ -1,5 +1,5 @@
 "use strict";
-/* python-runtime.cjs —— 统一 Python 运行时解析与健康探测（主进程热模块 v1，specs/managed-python-runtime.md）。
+/* python-runtime.cjs —— 统一 Python 运行时解析与健康探测（主进程热模块 v1）。
  *
  * 背景：config.json 的 python_path 是安装期写下的绝对路径；托管资源升级/清理（versions/<id> 被退役）
  * 后它变成死路径，旧实现只读这一个值，主桥/更新器 spawn ENOENT 永久卡死、SessionStart 无修复路径

@@ -1,5 +1,5 @@
 "use strict";
-// 市场行情设置（specs/market-settings-panel.md）的跨层用例：主进程桥（inject-main.cjs 的 market settings 区块）、
+// 市场行情设置的跨层用例：主进程桥（inject-main.cjs 的 market settings 区块）、
 // 行情扩展（plugins/…/extension-market.cjs）与浮层分区（05-market-settings.js + 01 分片的推送消费段）三方
 // 对真实产物互咬。每条都是「真生产方 → 真消费方」，不用手写回包：主进程写的文件扩展读、扩展写的文件主进程读、
 // 主进程真实推出的那一帧喂浮层真实的消费段（2026-12-05：两层各自单测全绿，推送通道却对不上）。
@@ -11,7 +11,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { getInjectSlice, readOverlayPart } = require("./helpers/overlay-extract.cjs");
-const { registerLostUpdateContract } = require("./helpers/market-config-lock-contract.cjs");
+const { registerLostUpdateContract, registerRevisionContract, registerRevisionOnlyIncrementsContract } = require("./helpers/market-config-lock-contract.cjs");
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "zu-market-rt-"));
 const cfgPath = (dir) => path.join(dir, "market-config.json");
@@ -25,6 +25,7 @@ const ext = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs
 function makeMain(dir, stubs = {}) {
   const sandbox = Object.assign({
     JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout,
+    randomBytes: (n) => require("node:crypto").randomBytes(n),   // 配置锁 token（ADR D25）与主进程同款
     HERE: dir, LOG: () => { },
     pushPluginState: () => { },
     webContents: { getAllWebContents: () => [{ id: 1, isDestroyed: () => false }] },
@@ -270,6 +271,103 @@ test("market_routes / market_watchlist 有大小上限：超过 64KB 的对象�
   const main = makeMain(tmp());
   const rehome = (r) => (r.ok ? { ok: true, value: r.value } : { ok: false, error: { code: r.error && r.error.code } });
   registerLostUpdateContract({
+    a: async (dir, fn, opts) => rehome(await main.zuMarketWithLock(dir, fn, opts)),
+    b: ext.withMarketConfigLock,
+    tmp,
+  });
+  /* revision 递增契约（D25 / §2.2）：两侧在同一把锁下并发 revision+1 一次不丢 */
+  registerRevisionContract({
+    a: async (dir, fn, opts) => rehome(await main.zuMarketWithLock(dir, fn, opts)),
+    b: ext.withMarketConfigLock,
+    tmp,
+  });
+}
+
+/* ---------- V3.1 A5：D27 consent 三道门（引擎登记装配的单一执行点在 facade，E06 / 设置面板分册 §3） ----------
+ * facade 纯函数层用例放这里（跨层文件）：cfg 带 consents → 三道门（记录存在且 admission 匹配当前登记状态才登记）；
+ * cfg 不带 consents 键 → 旧行为（登记 × 启用两道门，旧调用方/测试兼容）。 */
+test("D27 consent 门：consent.admission 与登记状态不符 → 不登记（候选链空）；匹配 → 登记；cfg 不带 consents 键 → 现行为", { timeout: 10000 }, () => {
+  const { loadMarket } = require("./helpers/market-slices.cjs");
+  const m = loadMarket({ layers: ["core", "transport", "providers", "services"], expose: ["mktCreateService"] });
+  const enabledSina = { providers: { sina: { enabled: true } } };
+  const regIds = (cfg) => {
+    const svc = m.mktCreateService({ config: cfg });
+    svc.enable();
+    const ids = svc.__internals().registry.providers.map((p) => p.id);
+    svc.dispose();
+    return ids;
+  };
+  // 三道门：记录存在但 admission 不匹配（伪造 BLOCKED 记录）→ fail-closed 不登记
+  assert.deepEqual(regIds({ ...enabledSina, market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } }), [],
+    "consent.admission ≠ 当前登记状态 → 不登记");
+  // 记录缺失（consents 键存在但无 sina）→ 同样不登记
+  assert.deepEqual(regIds({ ...enabledSina, market_provider_consents: {} }), [], "记录缺失 → 不登记");
+  // 记录匹配 → 登记（三条链正常：sina 在登记表里，路由有 quote.latest）
+  const ok = regIds({ ...enabledSina, market_provider_consents: { sina: { admission: "APPROVED", at: 1 } } });
+  assert.deepEqual(ok, ["sina"], "consent 匹配 → 登记");
+  // cfg 不带 consents 键 → 现行为（两道门）：sina enabled 即登记（旧调用方 / 既有测试兼容）
+  assert.deepEqual(regIds(enabledSina), ["sina"], "无 consents 键 → 两道门旧行为");
+  // health：被 consent 拦下的已启用源有 consentOk:false 条目；登记的源 consentOk:true
+  const blocked = m.mktCreateService({ config: { ...enabledSina, market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } } });
+  blocked.enable();
+  const h = blocked.health();
+  const hit = h.providers.find((p) => p.id === "sina");
+  assert.ok(hit, "health 带 sina 条目（consent 拦下也要可见，脱敏）");
+  assert.equal(hit.consentOk, false, "consent 拦下的源条目 consentOk:false");
+  assert.equal(hit.enabled, true);
+  const okSvc = m.mktCreateService({ config: { ...enabledSina, market_provider_consents: { sina: { admission: "APPROVED", at: 1 } } } });
+  okSvc.enable();
+  assert.equal(okSvc.health().providers.find((p) => p.id === "sina").consentOk, true, "登记源 consentOk:true");
+  okSvc.dispose();
+  blocked.dispose();
+  // 运行期 applyConfig 改 consent → 登记表随配置重建（与 routes / 启用状态同款，MC-SVC-46 前例）
+  const svc = m.mktCreateService({ config: { ...enabledSina, market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } } });
+  svc.enable();
+  assert.deepEqual(svc.__internals().registry.providers.map((p) => p.id), [], "初始不登记");
+  svc.applyConfig({ ...enabledSina, market_provider_consents: { sina: { admission: "APPROVED", at: 2 } } });
+  assert.deepEqual(svc.__internals().registry.providers.map((p) => p.id), ["sina"], "applyConfig 补上匹配的 consent → 重建后登记");
+  svc.dispose();
+});
+
+/* ---------- V3.1 A5：revision 两侧行为一致（D25，§2.2「两个写入方的行为一致并由共享用例契约锁定」） ---------- */
+
+test("revision 两侧一致（写入方维护）：主进程整键替换丢弃伪造 revision、落盘 current+1；扩展 reorder 的 stale expectedRevision 立即冲突；两侧对同一文件读出同一 revision", { timeout: 10000 }, async () => {
+  const dir = tmp();
+  const main = makeMain(dir);
+  // 缺失/非法 revision：两侧归一都回 0
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: "bogus" } }));
+  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 0, "主进程归一：非法 → 0");
+  assert.equal(ext.readMarketConfigFile(dir).config.market_watchlist.revision, 0, "扩展归一：非法 → 0");
+  // 主进程整键替换（面板 JSON 文本框路径）：伪造 revision 9 丢弃，写入方从非法现值 0 起算 +1 → 1
+  const m = await main.zuMarketApplyPatch(dir, {
+    market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD", "fx:USD:JPY"], highFreq: [], groups: {}, revision: 9 },
+  });
+  assert.equal(m.ok, true);
+  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 1, "主进程写入方维护 0→1（伪造 9 丢弃）");
+  assert.equal(ext.readMarketConfigFile(dir).config.market_watchlist.revision, 1, "扩展读到同一 revision");
+  // 扩展侧 reorder 带旧投影 0 → conflict，回执给当前值；文件未被触碰
+  const w = await ext.writeMarketConfigFile(dir, (c) => {
+    if (c.market_watchlist.revision !== 1) {
+      const e = new Error("conflict");
+      e.marketRevisionConflict = { revision: c.market_watchlist.revision, watchlist: c.market_watchlist };
+      throw e;
+    }
+    c.market_watchlist = { version: 1, items: ["fx:USD:JPY", "commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 2 };
+  });
+  assert.equal(w.ok, true, "expectedRevision 匹配时扩展在锁内递增落盘");
+  const saved = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist;
+  assert.equal(saved.revision, 2);
+  assert.deepEqual(saved.items, ["fx:USD:JPY", "commodity:spot:XAUUSD"]);
+  // 主进程归一读到同一份递增后的值
+  assert.equal(main.zuMarketReadConfig(dir).config.market_watchlist.revision, 2, "两侧对同一份文件读出同一 revision");
+});
+
+/* revision 只增不清（写入方纪律）的共享契约：两个写入方在各自锁实现下做「整键替换写」（不带 revision，
+ * 写入方自己读当前值 +1 落盘），预置 5 起并发 16 次一次不丢——整键替换不把 revision 清掉或写回客户端值。 */
+{
+  const main = makeMain(tmp());
+  const rehome = (r) => (r.ok ? { ok: true, value: r.value } : { ok: false, error: { code: r.error && r.error.code } });
+  registerRevisionOnlyIncrementsContract({
     a: async (dir, fn, opts) => rehome(await main.zuMarketWithLock(dir, fn, opts)),
     b: ext.withMarketConfigLock,
     tmp,

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 状态条设置中心 V2（specs/settings-center-v2.md，v563）专项回归与性能计数套件。
+ * 状态条设置中心 V2（settings-center-v2.md（git 历史），v563）专项回归与性能计数套件。
  * 覆盖：
  * - 九处自有层登记点对称（.zu-settings-backdrop）与零裸 z-index / 零 backdrop-filter blur
  * - zuSettingsCoord 文档级单活协调器：跨 pane 单活、单例遮罩、桌面模态 Tab 焦点陷阱与 Escape 不穿透、
@@ -12,7 +12,6 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -274,7 +273,7 @@ function loadCoordSandbox(opts = {}) {
   };
 }
 
-test('九处自有层登记点对称：.zu-settings-backdrop 完整登记且设置中心无 backdrop-filter blur 与裸高 z-index', () => {
+test('八处自有层登记点对称：.zu-settings-backdrop 完整登记且设置中心无 backdrop-filter blur 与裸高 z-index', () => {
   const uiA = readOverlayPart('00-ui-a-tokens-and-icons.js');
   const boot = readOverlayPart('00-boot-state-i18n.js');
   const s03 = readOverlayPart('03-deterministic-turns-and-verbs.js');
@@ -284,7 +283,6 @@ test('九处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   const s09 = readOverlayPart('09-instance-settings-and-notes.js');
   const s10 = readOverlayPart('10-instance-subpanel-and-composer.js');
   const s12 = readOverlayPart('12-instance-mount-and-boot.js');
-  const spec = fs.readFileSync(path.join(ROOT, 'specs', 'settings-center-v2.md'), 'utf8');
 
   assert.ok(uiA.includes('".zu-settings-backdrop"'), '#1 ZU_UI_ROOTS 登记');
   assert.ok(boot.includes(',.zu-settings-backdrop").forEach'), '#2 00 启动自清登记');
@@ -296,7 +294,6 @@ test('九处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   assert.ok(perf.includes(',.zu-settings-backdrop,'), '#8 05-perf-observe 自有 UI 登记');
   assert.ok(s03.includes('zuSettingsCoord.disposeAll()'), '#9 disposeOverlay 清理协调器');
   assert.ok(s12.includes('closeSettings(false)'), '#9 实例 dispose 幂等关设置');
-  assert.ok(spec.includes('.zu-settings-backdrop'), '#9 规格文档登记');
 
   // CSS 契约：无模糊背景、使用语义层级 z-popover（低于 z-modal 子弹窗）、含响应式媒体查询与 reduced-motion
   assert.match(s06, /\.panel\.zu-settings\{[^}]*backdrop-filter:none;-webkit-backdrop-filter:none/);

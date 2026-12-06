@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v534 明细表交互排序（specs/stat-kpi-differentiation.md §5）：原始精度比较、稳定次键、
+/* v534 明细表交互排序：原始精度比较、稳定次键、
  * 缺失置末（升/降）、费用关无费用排序、全量先排序再切片、截断说明、aria-sort 三态、
  * 键盘与点击幂等、按「实例 × 数据源 × 范围键」隔离与复位、快照数组只读、
  * 排序结果按「数组引用+排序键」缓存（同帧重复渲染不重复排序）。 */

@@ -2,7 +2,7 @@
 """会话资源中心的匿名合成夹具（零第三方依赖，兼容 Python 3.8+）。
 
 镜像宿主 CLI 用量库的 session / message / part / session_purge 四张表与它们的触发器，以及 artifact 目录布局
-（specs/session-assets-host-facts.md §7）：用户附件的 artifact 是 `<会话目录>/<toolCallId>-tool-result-<uuid>.txt`
+：用户附件的 artifact 是 `<会话目录>/<toolCallId>-tool-result-<uuid>.txt`
 的 data-URL 文本容器，粘贴图片的 toolCallId 是 `prompt-*`，文件选择上传是 `attachment-<n>`。
 
 全部内容为合成数据：id 由固定命名空间的 uuid5 派生（同一次 build 内确定、跨进程可复现）、路径只落在夹具根目录或
@@ -246,7 +246,7 @@ def data_url(mime, payload):
 
 
 def sanitize_path_segment(value):
-    """宿主 artifact 目录的段清洗规则（specs/session-assets-host-facts.md §7）：与 JS 的
+    """宿主 artifact 目录的段清洗规则：与 JS 的
     `value.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "unknown"` 逐 UTF-16 码元等值——
     正则与 `slice` 都按码元计，增补平面字符占两个码元、各替换一次。"""
     encoded = value.encode("utf-16-be", "surrogatepass")
@@ -528,10 +528,13 @@ class Fixture(object):
         return mid, uri
 
     def mention(self, session_name, path, text, start_line=1, total_lines=None, truncated=False, relative=False):
-        """签名 3 / 5 / 6：提示词里的文件引用（inline，预览文本在内）。返回 (message_id, url)。"""
-        url = path if not relative else os.path.basename(path)
+        """签名 3 / 5：提示词里的文件引用（inline + `source`，预览文本在内）。`relative=True` 是签名 6：
+        小文本全文内嵌（`resolvedInlineTextAttachment`，没有 `source`）。返回 (message_id, url)。"""
+        url = path
         metadata = {"originalUrl": path, "sizeBytes": len(text.encode("utf-8")), "storageKind": "inline"}
         if relative:
+            # `url` 是宿主的占位符 `attachment.path`：用户给的是相对路径时它就是相对路径
+            metadata["recoverability"] = "provider_ready"
             metadata["preview"] = {"text": text, "truncated": truncated, "originalBytes": len(text.encode("utf-8"))}
             body = {"type": "file", "mime": "text/plain", "filename": os.path.basename(path), "url": url, "metadata": metadata}
         else:
@@ -653,7 +656,7 @@ def build_default(root, legacy=False):
     fx.mention("alpha-main", fx.real_file("alpha-notes", "alpha/notes.txt", "line one\nline two\n"), "line one\nline two\n", total_lines=2)
     fx.mention("alpha-main", fx.real_file("alpha-big", "alpha/big.py", "x = 1\n" * 50), "x = 1\n" * 10, total_lines=50, truncated=True)
     fx.local_ref("alpha-main", fx.real_file("alpha-archive", "alpha/archive.zip", b"PK\x03\x04synthetic"), 18)
-    fx.mention("alpha-main", "docs/readme.md", "# synthetic readme\n", relative=True)   # 签名 6：相对路径 inline
+    fx.mention("alpha-main", "docs/readme.md", "# synthetic readme\n", relative=True)   # 签名 6：全文内嵌，url 是相对路径
     fx.tool_image_with_source("alpha-main", "diagram", "diagram.png", tiny_png(4, 4))
     fx.session("alpha-fork", task_type="fork", parent=fx.sessions["alpha-main"])
     parent_msg = fx._con.execute("select id from message where session_id = ? order by sequence limit 1",

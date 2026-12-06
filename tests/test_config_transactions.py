@@ -96,7 +96,7 @@ class EnhanceProviderCliExitCodeTests(unittest.TestCase):
             done = subprocess.run(
                 [sys.executable, str(ROOT / "runtime_lock.py"), "--update-enhance-provider", str(runtime)],
                 input=json.dumps({"revision": 999999, "changes": {"keyAction": "keep"}}),
-                capture_output=True, text=True, timeout=15)
+                capture_output=True, text=True, encoding="utf-8", timeout=15)
             self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
             self.assertFalse(json.loads(done.stdout)["ok"])
             self.assertEqual(json.loads(config.read_text())["revision"], 0)
@@ -273,7 +273,7 @@ class ConfigTransactionTests(unittest.TestCase):
                             "sys.argv = [sys.argv[0], '--update-config', sys.argv[2]]; runtime_lock.main()")
                     child = children.enter_context(subprocess.Popen(
                         [sys.executable, "-B", "-c", code, str(ROOT), str(runtime)], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"))
                     children.callback(lambda child=child: child.kill() if child.poll() is None else None)
                     child.stdin.write(json.dumps({"changes": {}, "merge": merge}))
                     child.stdin.close()
@@ -304,7 +304,7 @@ class ConfigTransactionTests(unittest.TestCase):
                 for changes in ({"asar_path": "fixture.asar"}, {"answer_rate_line": False}):
                     child = subprocess.Popen([sys.executable, str(ROOT / "runtime_lock.py"),
                                               "--update-config", str(runtime)], stdin=subprocess.PIPE,
-                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
                     child.stdin.write(json.dumps({"changes": changes}))
                     child.stdin.close()
                     child.stdin = None

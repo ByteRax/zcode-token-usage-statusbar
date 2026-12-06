@@ -1,6 +1,6 @@
 # 市场行情中心 · 原生视图界面（分册）
 
-> **状态：Draft（Release A，未合并、未部署）。** 上位契约：`specs/market-center.md`（总纲，§4.3 视图桥、
+> **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D29/D30）。** 上位契约：`specs/market-center.md`（总纲，§4.3 视图桥、
 > §4.4 配置键、§5 安全不变量、§6 限额、§7 错误码）与 `specs/market-architecture.md` §3.2/§4、
 > `specs/market-data-contract.md` §3（归一化字段）。本文冻结**页面结构、状态口径、控件行为与验收矩阵**；
 > 冲突时以总纲为准。实现：`plugins/zcode-token-usage-statusbar/extension-view-market.js`（一个自包含文件，
@@ -80,7 +80,8 @@
 | 启用模块 | 禁用态内容区 | `settings.update {values:{market_enabled:true}}`；按钮旁固定说明：启用即允许联网并按所选数据源条款查询 | 无（这是唯一显式开门按钮，不自动执行） |
 | 自选 添加 | 自选页 | 本地目录搜索（`instrument.search` 只查本地，A 不出网）→ `watch.add` | 模块关闭或目录为空：`没有可添加的资产` / `No instrument available`；超过 50 条：`自选最多 50 条` / `Watchlist limit is 50` |
 | 自选 删除/置顶/分组 | 自选行 | `watch.remove` / `watch.pin` / `watch.group {instrumentId, group≤32}`；分组存进自选 JSON 的 `groups`（`{资产id: 名称}`），随配置持久化，投影按 `items[i].group` 带出，删除自选项时一并删除（独立审查 C-02：此前回执成功但不落盘） | 数据缺行时整行不渲染（不放假按钮）；不在自选 / 非字符串：`invalid-input` |
-| 行情 周期 Tab 1h/4h/1d | 行情页 | 切换 `range` 重拉分时 | 该范围 `ranges[i].supported=false`：`当前数据源不支持该周期（原因）` / `Not supported by current sources (reason)`；整体能力缺失同因禁用三枚 |
+| 行情 周期 Tab 1h/4h/1d | 行情页 | 切换 `range` 重拉分时 | 该范围 `ranges[i].supported=false`：`当前数据源不支持该周期（原因）` / `Not supported by current sources (reason)`；整体能力缺失同因禁用三枚。**supported 由能力矩阵推导**（2026-12-06 V3.1，ADR D29：投影按 provider 声明与资产覆盖算，不再恒 true） |
+| 行情 日K | 行情页 | 「日K」切换：带 `ohlc:true` 重拉快照，渲染 OHLC 蜡烛/柱（canvas，与分时同一图表策略：缺口断线、无数据空态不画假图、hover/键盘读文字摘要 开高低收量）；再点回分时 | `ohlcReason` 存在（能力缺失/不可路由）：`当前数据源不支持日K（原因）` 禁用入口（2026-12-06 V3.1，V31-14：数据侧 2026-12-05 已答，此处为视图消费；volume 缺失显示 `—` 不伪造） |
 | 图表 canvas | 行情页 + 总览迷你图 | 只画真实 `IntradayPoint`；相邻点间隔 > 该序列常规间隔 3 倍即**断线**；悬停十字线与价格/时间；键盘用户读文字摘要（首/末/最高/最低） | 无数据：空态文字，不画坐标轴不画假点 |
 | 日历 范围/重要性/关键词 | 日历页 | `calendar.filter {range, minImportance, keyword}` 后重拉 | 模块关闭：`行情模块未启用` |
 | 日历 星级/前值/预期/公布值 | 事件行 | 只展示；缺失显示 `—` | — |
@@ -176,7 +177,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 
 - `overview.data`：`{ assets:[{instrumentId,name,symbol,quote|null,quality,source|null,error|null}]（`quote` 是报价对象本身：挂载层已拆开引擎 `quote.batch` 的逐项信封，单项失败进 `error`；`watchlist.data.items[]` 同）, chart:{instrumentId,name,points,range,quality,source}|null, events:[CalendarEvent], news:[NewsItem] }`。自选超过 32 个时分批查询，每个品种的 `quality` / `source` / 整批错误取自己所在的那一批；整批失败时该批的每个品种都带整批的错误码，不再一律「暂无可用数据」（MC-EXT-16 / MC-EXT-17）。
 - `watchlist.data`：`{ items:[{…asset, pinned, group}], catalog:[{instrumentId,name,symbol}], limits:{max,highFreq} }`
-- `quotes.data`：`{ instrument, quote|null, ranges:[{range:"1h"|"4h"|"1d", supported, reason?}], intraday:{range,points,quality,source}|null }`
+- `quotes.data`：`{ instrument, quote|null, ranges:[{range:"1h"|"4h"|"1d", supported, reason?}], intraday:{range,points,quality,source}|null, ohlc:{interval:"1d",bars:[{timestamp,tradingDate?,open,high,low,close,volume}],quality,source}|null, ohlcReason?:string }`（2026-12-06 V3.1 增补，ADR D29：`ranges[].supported` 由引擎能力矩阵推导——挂载层不再恒 `supported:true`；`ohlc` 仅在快照入参带 `ohlc:true` 时返回，`bars` 为空且能力缺失时 `ohlc:null` + `ohlcReason`（「当前数据源不支持日K」类原因），页面据此禁用「日K」入口并给原因；`volume` 缺失为 `null` 不伪造；日线 `timestamp` 是交易日 UTC 零点。**bar 不带 per-bar `tradingDate` 字段**（2026-12-06 Round-1 审查 P1 修订：旧增补行宣称 `tradingDate?` 是规格漂移——引擎只在信封 `timing.tradingDate` 提供，引擎与投影都不逐根填充）；页面显示日期一律按 timestamp 的 **UTC 日历日**取（UTC 零点所属 UTC 日期 = 交易日，与本地时区无关——用本地时区 getter 会在 UTC 以西时区倒退一天））
 - `calendar.data`：`{ range, events:[CalendarEvent] }`；`news.data`：`{ items, cursor|null, hasMore }`
 - `settings.data`：`{ values, credential:{hasKey}, providers:[{id,enabled,admission}] }`
 - `diagnostics.data`：`{ health:HealthSnapshot|null, notes:[string] }`（`latency.p50Ms/p95Ms` 为 null 时显示

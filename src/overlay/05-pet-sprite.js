@@ -123,7 +123,7 @@
     this.hidden = false;
     this.successKeys = [];
     this.successMap = { };
-    // 受信扩展动作（specs/smart-pet-animations.md §8）：extActions 由 adapter.attachExt 注入；
+    // 受信扩展动作：extActions 由 adapter.attachExt 注入；
     // ext 非空表示正在播扩展帧（frameAt 返回 {row,col,ext:true}，adapter 从扩展位图取格）
     this.extActions = null;
     this.ext = null;
@@ -558,7 +558,7 @@
       disposed: false,
       scalePercent: scalePercent,
       pixelated: pixelated,
-      // 受信扩展位图（specs/smart-pet-animations.md §8）：位图归 zuPetAnimExtRuntime 引用计数所有，
+      // 受信扩展位图：位图归 zuPetAnimExtRuntime 引用计数所有，
       // dispose 只经 extHandle.release 归零释放；帧格几何与标准图集同款（192×208，锚点 (100,182)）
       extBitmap: null,
       extW: 0,

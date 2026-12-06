@@ -85,7 +85,7 @@ class Element {
     // 且每次查询都从 innerHTML 回放 class/text——整条重渲染（换图标/换文案）后替身
     // 也要反映新状态，否则只有原地改字路径可见（v77 相位切换引入了更多整条重渲染）。
     if (selector === '.zu-live') {
-      /* .zu-live 内是「标签 + 数值 + 单位」三个无嵌套 span（specs/speed-chip-stable-slot.md；
+      /* .zu-live 内是「标签 + 数值 + 单位」三个无嵌套 span（speed-chip-stable-slot.md（git 历史）；
        * v326 起是数字+dim 两 item），textContent = 全部后代文本拼接。包装层收尾后紧跟格收尾，
        * 懒匹配到连续三个 </span> 即包装层内容结束。 */
       const m = this.innerHTML.match(/class="(zu-live[^"]*)"[^>]*>([\s\S]*?)<\/span><\/span><\/span>/);
@@ -281,7 +281,7 @@ function instanceOf(h) { return h.window.bridgeTest.instances()[0]; }
 function turnRequests(h) {
   return (h.window.__zusagePluginRequests || []).filter(r => r && r.action === 'turn-text');
 }
-/* ⚙ 面板关闭态不在文档（specs/settings-center-v2.md §4）：change 委托挂在面板上，先经统一打开入口把面板挂回 body 再派发。
+/* ⚙ 面板关闭态不在文档：change 委托挂在面板上，先经统一打开入口把面板挂回 body 再派发。
  * 本夹具的 querySelector 对未建树的子节点惰性返回合成节点（_lazy），状态条的宿主与齿轮都在这类合成节点下、不在
  * children 树里——沿 children 与 _lazy 两条边递归找齿轮，再调它挂的 __zuOpenSettings（齿轮 click 处理器转调的同一函数；
  * toggle:false 恒为「打开」）。面板在本夹具里不带 class 名，按它的 change 委托认领；已打开则直接复用（幂等）。
@@ -389,7 +389,7 @@ for (const initial of [false, true]) {
   });
 }
 
-/* issue #607（specs/turn-text-cost-and-format.md 语言节）：⚙ 语言 = 英文时，逐问统计行的占位形态、
+/* issue #607（turn-text-cost-and-format.md（git 历史） 语言节）：⚙ 语言 = 英文时，逐问统计行的占位形态、
    「(this turn)」标记与 turn-text 请求的语言分量都跟随 state.lang；中文缺省逐字不变。 */
 const RICH_EN = '⚡ GLM-5.3-FlashX 256.9 token/s(this turn) · TTFT 3.9s · Output 129,200 token / Gen 7m 44.8s · 2 segs / Peak 300 token/s · Session total 129k token · ⏱ Oct 23, 2026 11:20:28';
 
@@ -834,7 +834,7 @@ test('issue #483: c2t calibration survives a rebind to the same session instead 
   h.clock.now = 2000;
   // pt1 完成（v540 门控 ≥40 token 且 ≥40 字符）：150 字符 ÷ 50 tokens = 3 字符/token（区别于默认值 2）
   store.set(snap(3, [header('completedSuccess', { outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 }), text('a'.repeat(150))]));
-  // 切走再切回：store 换代触发重绑（⑤ 同款）。新 handle 须沿用 3，不回默认 2（specs/live-rate-estimate-robustness.md 规则 4）
+  // 切走再切回：store 换代触发重绑（⑤ 同款）。新 handle 须沿用 3，不回默认 2（live-rate-estimate-robustness.md（git 历史） 规则 4）
   store.set(snap(5, [header('running')], 'sid_other'));
   const next = [
     { rowId: 3, turnId: 't2', productTurnId: 'pt2', kind: 'turnHeader', state: 'running' },
@@ -2007,7 +2007,7 @@ test('v174 deterministic lines scope by owner: same turn id in main and side cha
   assert.ok(sideLine[0].querySelector('p').textContent.includes('输出 5,000 token'), sideLine[0].querySelector('p').textContent);
 });
 
-/* ---------- 速度格展示协调器的防抖边界（specs/speed-chip-stable-slot.md；目标 §7.3） ----------
+/* ---------- 速度格展示协调器的防抖边界（speed-chip-stable-slot.md（git 历史）；目标 §7.3） ----------
  * 以下用例走生产阈值（harness 第三参 keepDisp=true：防抖 180 / 最短显示 400 / 数值 600 / 颜色 400 /
  * 计时 1000），完整跑 turn-stats.js + overlay.js。协调器按 Date.now() 裁决，用 advanceDate 推进；
  * 统计内核的样本陈旧窗口按 performance 时钟（h.clock.now），两者独立。 */

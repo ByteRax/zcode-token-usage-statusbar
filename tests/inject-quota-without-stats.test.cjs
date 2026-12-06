@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
-/* 额度补推不以统计快照为前提（specs/quota-independent-of-stats.md）：整份装载 inject-main.cjs，
+/* 额度补推不以统计快照为前提：整份装载 inject-main.cjs，
  * 常驻子进程用替身回帧，额度模块用可控替身。统计链一帧都没成功时，四处额度补推入口与统计失败通告
- * （specs/stats-query-failure-visibility.md）都改用空壳基帧，并且通告帧自身带上额度。 */
+ * 都改用空壳基帧，并且通告帧自身带上额度。 */
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
 const FIXTURE = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
 /* 页面 URL 必须与 resourcesPath（FIXTURE）同盘：宿主页门按 path.relative 判内外。win32 下 FIXTURE 取的是当前盘

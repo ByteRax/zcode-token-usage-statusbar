@@ -29,7 +29,7 @@
 
 ### 2.3 固定头尾、内容滚动与溢出渐隐
 - 标题栏（`.zu-settings-head`）与底栏（`.zu-settings-foot`）标准高度 `48px`（`min-height: 48px`，极矮窗口允许紧凑），保持固定不随内容滚动；关闭按钮 `.zu-settings-close` 最小命中区 `36×36px`，保持 `-webkit-app-region: no-drag`。
-- 底栏保留左侧「重启 ZCode」（`.zu-settings-relaunch`）与右侧状态文本、「联系我」（`.zu-settings-contact`）、「反馈问题」（`.zu-settings-feedback`）；**移除常驻滚动文字按钮 `.zu-settings-scroll`** 及其点击处理与文案。
+- 底栏保留左侧「重启 ZCode」（`.zu-settings-relaunch`）与右侧状态文本、「联系与支持」（`.zu-settings-contact`，v650 起打开双码弹窗，见 specs/contact-support.md）、「反馈问题」（`.zu-settings-feedback`）；**移除常驻滚动文字按钮 `.zu-settings-scroll`** 及其点击处理与文案。
 - 右侧内容区（`.zu-settings-body`）为唯一常用纵向滚动容器，左侧导航仅在溢出时独立滚动；关键 flex 子节点均带 `min-height: 0; min-width: 0`。
 - 仅当内容区存在真实剩余可滚动高度（`scrollHeight > clientHeight + 2` 且 `scrollHeight - clientHeight - scrollTop > 2`）时，在 `panel` 上挂 `.zu-settings-more` 以在下缘显示 `pointer-events: none` 的弱渐隐（`mask-image`），滚到底部或无溢出时自动移除，不遮挡最后一项或键盘焦点。
 

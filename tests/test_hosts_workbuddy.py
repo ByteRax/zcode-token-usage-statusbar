@@ -266,7 +266,7 @@ class WorkBuddySnapshotTests(unittest.TestCase):
         self.assertTrue(snap["caps"]["tokens"])   # 正文解析提供逐请求用量
         for key in ("session", "last_turn", "last", "today", "recent", "context_window",
                     "code", "tools", "known_sids", "local_error", "not_local",
-                    # Foundation P01 冻结键集（specs/raxbox-foundation.md §1/§5）：WB 帧与
+                    # Foundation P01 冻结键集：WB 帧与
                     # ZCode 帧对齐的补齐键也属既有契约，消费端按它们判「无数据」而非缺帧。
                     "project", "remote_today", "remote_error", "remote_errors",
                     "remote_targets", "provider_fallback", "scnet_estimate", "db_path",

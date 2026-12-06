@@ -46,7 +46,7 @@ const PROBE_SNIPPET_MAX = 200;    // 错误摘录回渲染端的长度上限（�
  * OAuth access_token）：2026-11-24 实测 Anthropic 形态 /api/anthropic/v1/models 已收紧为只认
  * 项目域凭据，对 OAuth 回 HTTP 200 + 错误信封 {"code":401,"msg":"登录状态已过期"}；同令牌打
  * OpenAI 形态 Coding Plan 列表正常出列表——故后者在先、前者降为次候选（完整契约与证据见
- * specs/plan-model-list.md）。写入目标=套餐 personal 规则的
+ * plan-model-list.md（git 历史））。写入目标=套餐 personal 规则的
  * personalModelIds/modelOrder（宿主自身也写这两键，实测）；全新环境宿主尚未创建该规则时
  * （首次官方保存才隐式创建）按同构骨架自建（issue #226），id 按宿主官方规范大小写归一。 */
 const BIGMODEL_PLAN_LIST_URLS = [
@@ -75,7 +75,7 @@ var PLAN_SOURCES = {
      * access_token 作直连兜底（GLr 时代经 location 换发短时 token）。范围之外照旧走 OAuth：
      * zai 家族增强（planKeyOf：v2 key 优先、OAuth 兜底）与套餐模型列表（planTokenOf）仍用
      * OAuth access_token 直连；确认流探测的 bigmodel 家族已与增强链同序取运行时凭据
-     * （planProbeKeyOf，specs/plan-model-list.md）。 */
+     * （planProbeKeyOf）。 */
     v2ConfigKey: "builtin:bigmodel-coding-plan",
   },
   /* issue #336（v345）：接入宿主其余 5 个套餐 id——增强链此前只认 bigmodel individual，
@@ -132,7 +132,7 @@ var PLAN_SOURCES = {
      * （名字 zcode-api-key，usageScene=CODING_PLAN，id.secret 形态）——3.18 宿主曾写入
      * v2 config 的 builtin:bigmodel-coding-plan 条目（本机三头形实测 200）。此前按旧
      * config 注释打 zcode.z.ai + 会话 JWT 是双重错误（网关错+凭据错 → 401/3012 WAF）。
-     * 3.19.x 起（specs/plan-glr-credential.md）：宿主 builtin 套餐改 zhipu-account 运行时
+     * 3.19.x 起：宿主 builtin 套餐改 zhipu-account 运行时
      * 内存换发（GLr），v2 config.json 不再存在；表值 baseUrl 仅供 runtime 配置缺读时兜底，
      * 3.19.1 runtime 权威路由把 start-plan 指向 zcode.z.ai/api/v1/zcode-plan/anthropic。
      * issue #429：disabled 条目的 key 无资源包会恒 429 1113，照取必败；GLr 换发实现后

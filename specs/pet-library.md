@@ -4,7 +4,7 @@
 
 ## 0. 相关规格
 
-宠物库之上的新增能力（行为配置 sidecar、额度情绪与系统通知、环境与聊天、受信动画扩展、三 Tab 设置中心）分别见 [smart-pet-config.md](smart-pet-config.md)、[smart-pet-quota-notify.md](smart-pet-quota-notify.md)、[smart-pet-env-chat.md](smart-pet-env-chat.md)、[smart-pet-animations.md](smart-pet-animations.md)、[smart-pet-center-ui.md](smart-pet-center-ui.md)；长期约束见 [.zcode/rules/smart-pet.md](../.zcode/rules/smart-pet.md)。本文的宠物库、第三方宠物接入与旧 `config.json` 合同不因 3.0 改变（新键一律进 sidecar）。
+宠物库之上的新增能力（PC4 陪伴行为与 grant 排期、四区设置、额度情绪与系统通知、天气与聊天、受信动画扩展）见 [pc4-architecture.md](pc4-architecture.md) 及其行为/语料/天气/UI 分册（pc4-behavior / pc4-dialogue / pc4-weather / pc4-ui）；长期约束见 [.zcode/rules/smart-pet.md](../docs/rules/smart-pet.md)。本文的宠物库、第三方宠物接入与库级 `config.json` 合同不因 PC4 改变（行为配置在 V2 sidecar `companion-config-v2.json`）。
 
 ## 1. 范围
 

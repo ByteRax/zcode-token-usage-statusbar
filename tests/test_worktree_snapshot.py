@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""受管 worktree 快照事实（specs/worktree-branch.md）：布局判定、起点记录、门控与降级。
+"""受管 worktree 快照事实：布局判定、起点记录、门控与降级。
 
 纯隔离：临时目录 + 内存库，不触碰真实 HOME 或宿主数据库。
 """

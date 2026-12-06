@@ -350,6 +350,17 @@ test("client: 401 freezes; credential refresh (ciphertext change) unfreezes; sta
   assert.equal(client.view().stale, true);
 });
 
+test("hostCredDecrypt: zcodejwttoken / oauth:active_provider 不是额度端点认的业务 token，绝不作回退源（实测 401）", () => {
+  let decrypted = [];
+  const dec = (enc) => { decrypted.push(enc); return "PLAIN." + enc; };
+  for (const fam of ["bigmodel", "zai"]) {
+    const raw = { zcodejwttoken: "enc:v1:session.jwt", "oauth:active_provider": fam };
+    assert.equal(Q.hostCredDecrypt(raw, fam, "oauth:" + fam + ":access_token", ENV, dec), null, fam + "：只剩会话 JWT 与 active_provider 时按未配置处理");
+  }
+  assert.deepEqual(decrypted, [], "会话 JWT 与 active_provider 不被解密，更不会被当成 Bearer 外发");
+  assert.equal(Q.hostCredDecrypt({ "oauth:zai_cn:access_token": "Z" }, "zai", "oauth:zai:access_token", ENV, dec).token, "PLAIN.Z", "对照组：回退白名单里的新式键照常解出");
+});
+
 test("client: 宿主 3.18+ 新式登录态键回退（issue #391）——旧键缺席改读 linked_bigmodel/zai_cn，旧键在场行为不变", async () => {
   const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
   /* ① 旧平铺键缺席：回退 oauth:linked_bigmodel 信封（解 JSON 取 accessToken），裸头命中 */
@@ -1466,7 +1477,7 @@ test('env-only credentials activate enabled vendor adapters, explicit per-source
     assert.equal(x.calls.length, 1, id + ' env credential reaches fetch');
     x.client.dispose();
   }
-  // 额度分级（specs/quota-tier-circuit-breaker.md）：minimax/kimi/commandcode 改为 Tier 2 且 defaultOn:false——
+  // 额度分级：minimax/kimi/commandcode 改为 Tier 2 且 defaultOn:false——
   // 仅凭 env key 不再自动激活，须在 ⚙ 面板显式打开（sources.<id>.enabled === true）才发请求
   for (const [env, id] of [
     [{ MINIMAX_API_KEY: 'mm' }, 'minimax'], [{ KIMI_CODING_API_KEY: 'kimi' }, 'kimi'],
@@ -2535,7 +2546,7 @@ test("reset list enrichment: a newly issued card reaches status and list in the 
   client.pokeReset();
   await flush();
   assert.deepEqual(badgeVsRows(), { badge: 3, rows: 2 },
-    "TTL 内 poke 只刷 status：徽标先于明细（已知残余，specs/reset-card-refresh.md）");
+    "TTL 内 poke 只刷 status：徽标先于明细（已知残余）");
   clock.t += Q.RESET_TTL_MS;   // 下一次 status 刷新：列表若还按更长的独立周期，这一轮就对不上
   client.tick();
   await flush();
