@@ -875,12 +875,8 @@ function createAssetsMount(ctx, deps) {
     }
   }
 
-  /* 处理一条已合并的请求：撤销 → 释放绑定；其余 → 权威校验 → 打开或重绑 */
+  /* 处理一条已合并的请求：权威校验 → 打开或重绑（撤销请求在归并之前就已逐条处理完） */
   async function handleRequest(req) {
-    if (req.scope === null) {
-      releaseByRevoke(req.revokeOf);
-      return;
-    }
     const validated = await validateScope(req.scope);
     if (!validated.ok) {
       writeAck(req, "failed", null, validated.error);
@@ -944,13 +940,25 @@ function createAssetsMount(ctx, deps) {
       }
       valid.push({ req, name });
     }
+    /* 撤销请求（scope 为 null）不参与同窗归并，也不写应答（总纲 §5 第 3 步）：它先于本批的其它请求逐条执行。
+     * 主进程在投递前发现多窗口时补写的撤销，可能与同一窗口后来的请求落在同一批里——按 seq 归并会把它挤掉，
+     * 被撤销的绑定就一直留着；先撤销再处理后来的请求，顺序才是「释放旧的 → 绑定新的」。 */
+    for (const item of valid) {
+      if (item.req.scope !== null) continue;
+      if (deactivated) return;
+      try { releaseByRevoke(item.req.revokeOf); } catch { diag("req_handle_failed"); }
+      try { fs.unlinkSync(path.join(runtimeDir, item.name)); } catch { /* ignore */ }
+      rememberProcessed(item.req.requestId);
+    }
     // 同窗归并：每组只有 seq 最大的那条进入处理，其余删除并写 superseded
     const bestByWindow = new Map();
     for (const item of valid) {
+      if (item.req.scope === null) continue;
       const prev = bestByWindow.get(item.req.windowKey);
       if (!prev || prev.req.seq < item.req.seq) bestByWindow.set(item.req.windowKey, item);
     }
     for (const item of valid) {
+      if (item.req.scope === null) continue;
       if (bestByWindow.get(item.req.windowKey) !== item) {
         try { fs.unlinkSync(path.join(runtimeDir, item.name)); } catch { /* ignore */ }
         writeAck(item.req, "superseded");

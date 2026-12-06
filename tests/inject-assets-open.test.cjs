@@ -150,8 +150,21 @@ test("开关未开 → unavailable/disabled 且不落盘；严格 true 才放行
     assert.deepEqual(brief(env), [{ requestId: "d1", result: { ok: false, status: "unavailable", reason: "disabled" } }], note);
     assert.equal(reqFiles(env.state.dir).length, 0, note + "：不落盘");
   }
+  /* 关闭态不清理运行目录（§2.2）：比手动时钟早 61 秒的过期应答，开关关着处理 assets-open 后原样留着，
+   * 开关开着才在处理时顺带清掉（§4.5） */
+  const old = new Date(1700000000000 - 61000);
+  const off = makeEnv({ cfg: { session_assets_enabled: false } });
+  const offAck = path.join(off.state.dir, "assets-ack-" + hex32(41) + ".json");
+  fs.writeFileSync(offAck, "{}");
+  fs.utimesSync(offAck, old, old);
+  await off.call(reqOf("d1b", scopeProject()));
+  assert.equal(fs.existsSync(offAck), true, "开关未开：不清理运行目录");
   const ok = makeEnv({ cfg: { session_assets_enabled: true } });
+  const onAck = path.join(ok.state.dir, "assets-ack-" + hex32(42) + ".json");
+  fs.writeFileSync(onAck, "{}");
+  fs.utimesSync(onAck, old, old);
   const pending = ok.call(reqOf("d2", scopeProject()));
+  assert.equal(fs.existsSync(onAck), false, "开关开着：处理 assets-open 时顺带清掉过期应答");
   await ok.tick();
   assert.equal(reqFiles(ok.state.dir).length, 1, "严格 true 放行并落盘");
   const [name] = reqFiles(ok.state.dir);

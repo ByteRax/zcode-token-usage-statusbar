@@ -737,6 +737,87 @@ test("撤销请求没有匹配的绑定则忽略", async () => {
   h.cleanup();
 });
 
+/* 撤销请求不参与同窗归并：主进程在投递前发现多窗口而补写的撤销（§4.3 第 7 步），可能与同一窗口后来的请求
+   落在同一批里。按 seq 归并会把撤销挤掉——绑定不释放，撤销还收到一个不该写的应答（总纲 §5 第 3 步）。 */
+test("撤销请求与更高 seq 的同窗请求同批：撤销仍先执行（释放绑定）、不写应答，后来的请求照常处理", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const revokeId = rid();
+  H.writeReq(h.runtimeDir, { requestId: revokeId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: bound.requestId });
+  const laterId = rid();
+  H.writeReq(h.runtimeDir, { requestId: laterId, seq: ++seqCounter, windowKey: "w1",
+    scope: { kind: "project", host: "zcode", hostId: "local", projectId: "proj-99" } });   // 权威校验必失败
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  const inst = mount.debugState().instances[0];
+  assert.strictEqual(inst.bound, false, "撤销没有被后来的请求挤掉：绑定已释放");
+  assert.strictEqual(inst.requestId, null, "实例不再指向被撤销的那条请求");
+  assert.strictEqual(inst.generation, bound.generation + 1, "释放时代际自增（旧 ID 失效）");
+  assert.strictEqual(H.readAck(h.runtimeDir, revokeId), null, "撤销不写应答");
+  const laterAck = H.readAck(h.runtimeDir, laterId);
+  assert.ok(laterAck && laterAck.state === "failed" && laterAck.error === "scope_mismatch", "后来的请求照常处理并应答");
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0, "两个请求文件都已删除");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("撤销请求与更高 seq 的同窗有效请求同批：先释放，再绑定到后来的请求", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  H.writeReq(h.runtimeDir, { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: bound.requestId });
+  const laterId = rid();
+  H.writeReq(h.runtimeDir, { requestId: laterId, seq: ++seqCounter, windowKey: "w1", scope: PROJ2_SCOPE });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  const inst = mount.debugState().instances[0];
+  assert.strictEqual(inst.bound, true);
+  assert.strictEqual(inst.requestId, laterId, "绑定到后来的请求");
+  assert.strictEqual(inst.generation, bound.generation + 2, "先释放（+1）再绑定（+1）");
+  assert.strictEqual(H.readAck(h.runtimeDir, laterId).state, "bound");
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0, "两个请求文件都已删除");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("同批的多条撤销请求各自执行、互不归并（后到的撤销不会让先到的失效）", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const firstId = rid();
+  H.writeReq(h.runtimeDir, { requestId: firstId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: bound.requestId });
+  const secondId = rid();
+  H.writeReq(h.runtimeDir, { requestId: secondId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: rid() });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(mount.debugState().instances[0].bound, false, "先到的撤销（匹配绑定）已执行");
+  assert.strictEqual(H.readAck(h.runtimeDir, firstId), null, "先到的撤销不写应答");
+  assert.strictEqual(H.readAck(h.runtimeDir, secondId), null, "后到的撤销不写应答");
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("撤销的 seq 比同窗请求高：那条请求不被它挤掉，照常处理并应答", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const earlierId = rid();
+  H.writeReq(h.runtimeDir, { requestId: earlierId, seq: ++seqCounter, windowKey: "w1", scope: PROJ2_SCOPE });
+  const revokeId = rid();
+  H.writeReq(h.runtimeDir, { requestId: revokeId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: rid() });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  const ack = H.readAck(h.runtimeDir, earlierId);
+  assert.ok(ack && ack.state === "bound", "seq 较小的那条请求照常绑定（撤销不占同窗归并的名额）");
+  assert.strictEqual(mount.debugState().instances[0].requestId, earlierId);
+  assert.strictEqual(H.readAck(h.runtimeDir, revokeId), null, "撤销不写应答");
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
 /* ---------- 应答文件 ---------- */
 
 test("应答一次性：已写出的应答不改写", async () => {

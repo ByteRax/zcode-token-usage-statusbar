@@ -5347,12 +5347,13 @@ async function handleAssetsOpenRequest(req, wc) {
     LOG("assets-open", typeof req.requestId === "string" ? req.requestId : "?", "-> bad_request");
     return reply({ ok: false, status: "bad_request", reason: "invalid_input" });
   }
-  assetsSweepStaleAcks();
-  /* 开关未开 → unavailable/disabled；窗口计数（SA-09 第一道）多于 1 → multi_window。两者都不落盘 */
+  /* 开关未开 → unavailable/disabled：直接返回，不读运行目录（关闭时的足迹见分册 §2.2） */
   if (readCfgCached().session_assets_enabled !== true) {
     LOG("assets-open", req.requestId, "-> unavailable");
     return reply({ ok: false, status: "unavailable", reason: "disabled" });
   }
+  assetsSweepStaleAcks();   // 过期的应答与票据：开关开着才顺带清理（分册 §4.5），不新增定时器
+  /* 窗口计数（SA-09 第一道）多于 1 → multi_window，不落盘 */
   if (assetsTrustedWindowCount() > 1) {
     LOG("assets-open", req.requestId, "-> multi_window");
     return reply({ ok: false, status: "multi_window" });
