@@ -14,7 +14,7 @@
 
 ### 1.1 入口与机制
 
-- 详情弹框页脚在除总览外的页签（`view` ∈ `{requests, models, sessions, projects, cost, trend}`；`overview`、行内展开的 `turns` 与 3 行汇总的 `percentiles` 不提供文件导出）且存在已加载行时显示「导出 CSV」「导出 JSON」按钮（费用关闭时按钮仍在，列集变化见 §2.4）。
+- 详情弹框页脚在除总览外的页签（`view` ∈ `{requests, models, sessions, projects, cost, trend}`；`overview`、行内展开的 `turns` 与 3 行汇总的 `percentiles` 不提供文件导出入口（列定义存在，见 §2.2 表））且存在已加载行时显示「导出 CSV」「导出 JSON」按钮（费用关闭时按钮仍在，列集变化见 §2.4）。
 - **纯渲染端导出，无独立 IPC action**：点击按钮后直接在渲染端（`05-usage-detail-export.js`）序列化当前页签**已加载**的行，经 `Blob` + `<a download>` 本地下载，零新增 IPC、零后端查询、零主进程写盘。
 - `trend` 导出桶点表（无游标、行少）；`cost` 导出分组表。
 
@@ -30,12 +30,14 @@
 
 | view | 列 |
 |---|---|
-| requests | `completed_at_local, completed_at_ms, id, session_id, turn_id, model_id, provider_id, query_source, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
+| requests | `completed_at_local, completed_at_ms, id, session_id, turn_id, model_id, provider_id, query_source, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*`（agent 行级键有意不导出，身份由会话页 `subagent` 承载） |
 | models | `model_id, total_tokens, requests, turns, sessions, avg_tps*, providers*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | sessions | `name, session_id, parent_id*, subagent*, total_tokens, requests, turns, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | projects | `name, project_id, unattributed*, total_tokens, requests, turns, sessions, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（不导路径原文） |
 | cost | `model_id, provider_id, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, pure_output_tokens, total_tokens, bare_input_tokens, cost_bare_input_usd, cost_output_usd, cost_cache_read_usd, cost_cache_write_usd, cost_est_total_usd, price_tier, price_version, last_at_local, last_at_ms` |
 | trend | `bucket_start_ms, bucket_end_ms, bucket_label, bucket_state, requests, input_tokens, output_tokens, total_tokens` |
+| overview | `requests, input_tokens, output_tokens, total_tokens, bare_input_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, pure_output_tokens, turns, sessions, rated_requests, unrated_requests, rate_coverage, rate_tps, avg_ttft_ms, avg_duration_ms, cache_hit, reasoning_share, avg_tokens_per_request, avg_input_per_request, avg_output_per_request, cost_per_request*, cost_per_million*, cost_est_usd*`（单 KPI 对象一行；列定义仅为 §2.5 F-A 键↔列对账存在，UI 导出入口仍按 §1 六视图） |
+| percentiles | `metric, p10_tps, p50_tps, p95_tps, p10_ttft_ms, p50_ms, p95_ms, p10_dur_ms, sample_count, candidate_count`（3 行汇总；同上仅对账用，UI 不提供导出入口；p10=n≥20 慢端/长尾，缺样本空串与 p50/p95 同语义） |
 
 - 时间列双格式：`*_local` = ISO 8601 本地时间含 UTC 偏移（`2026-12-02T10:30:00.123+08:00`），`*_ms` = epoch 毫秒（DST/跨午夜可复核）；单位：token=个、时长/延迟=毫秒、金额=USD 原值（不折汇率，`price_version`/`fx` 放 JSON 信封）。
 - 数值列原始精度（不做千分位/四舍五入以外的加工；速率 1 位小数与 UI 同源）。
