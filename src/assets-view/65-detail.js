@@ -6,6 +6,7 @@
       unsubs: [],
       refsSeq: 0,
       sig: "",
+      assetSig: "",
       refsSig: "",
       thumbBox: null,
       trigger: null,
@@ -19,7 +20,7 @@
         saDetail.unsubs.splice(0).forEach(function (off) { off(); });
         if (saDetail.thumbBox) saThumbs.detach(saDetail.thumbBox);
         saDetail.thumbBox = null;
-        saDetail.sig = saDetail.refsSig = "";
+        saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
         saDetail.inited = false;
       },
@@ -39,6 +40,10 @@
         var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope].join("|") : "";
         if (sig === saDetail.sig) { saDetail.renderRefs(); return; }
         saDetail.sig = sig;
+        /* 只有选中的资源或代际变了才重取引用；语言、能力位变化只重画，已有的引用不重复调工具 */
+        var assetSig = asset ? [asset.assetId, s.generation].join("|") : "";
+        var refsChanged = assetSig !== saDetail.assetSig;
+        saDetail.assetSig = assetSig;
         if (saDetail.thumbBox) { saThumbs.detach(saDetail.thumbBox); saDetail.thumbBox = null; }
         saUtil.clear(body);
         if (!asset) {
@@ -72,7 +77,7 @@
         var previewBtn = saUtil.btn("preview", "eye", t("core.detail.preview"), { cls: "sa-btn sa-btn-primary sa-btn-span" });
         var canPreview = s.capabilities.preview && !!mode;
         previewBtn.disabled = !canPreview;
-        previewBtn.title = canPreview ? t("core.detail.preview") : t("items.thumb.unavailable");
+        previewBtn.title = mode ? t("core.detail.preview") : t("items.thumb.unavailable");   // 置灰的原因只与资源本身有关
         actions.appendChild(previewBtn);
         actions.appendChild(saUtil.btn("copy-name", "copy", t("core.detail.copyName")));
         if (s.scope.kind === "project") {
@@ -95,7 +100,8 @@
           var closeBtn = saSkeleton.el("sa-detail-close");
           if (closeBtn) closeBtn.focus();   // 抽屉形态：焦点进入
         }
-        saDetail.loadRefs();
+        if (refsChanged) saDetail.loadRefs();
+        else saDetail.renderRefs();
       },
       /* 记下触发元素（选中前的焦点），关闭后焦点回去 */
       noteTrigger: function () {

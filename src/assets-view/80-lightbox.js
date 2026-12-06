@@ -17,6 +17,7 @@
       trigger: null,
       seq: 0,
       url: null,
+      data: null,
       mode: "",
       zoom: 1,
       fit: 1,
@@ -43,7 +44,14 @@
         saLightbox.unsubs.splice(0).forEach(function (off) { off(); });
         saLightbox.inited = false;
       },
-      onStore: function (state, changed) { if (changed.locale) saLightbox.texts(); },
+      onStore: function (state, changed) {
+        if (!changed.locale) return;
+        saLightbox.texts();
+        /* 语言切换即时重渲染浮层里的文案：文本与属性视图按已拿到的回包重画，不重新调工具 */
+        if (!saLightbox.shown || !saLightbox.asset) return;
+        if (saLightbox.mode === "text" && saLightbox.data) saLightbox.textView(saLightbox.data, saLightbox.asset);
+        else if (saLightbox.mode === "metadata") saLightbox.metaView(saLightbox.asset);
+      },
       texts: function () {
         var t = saI18n.t;
         saShell.labeled("sa-lightbox", t("preview.title"));
@@ -61,7 +69,7 @@
       isOpen: function () { return saLightbox.shown; },
 
       open: function (asset, trigger) {
-        if (!asset) return;
+        if (!asset || !saUtil.previewMode(asset)) return;   // 不可用的资源不能打开预览（入口已给原因，这里兜底）
         saLightbox.trigger = trigger && trigger.focus ? trigger : null;
         saLightbox.shown = true;
         saSkeleton.el("sa-lightbox").hidden = false;
@@ -75,6 +83,7 @@
         saLightbox.shown = false;
         saLightbox.seq += 1;
         saLightbox.release();
+        saLightbox.data = null;
         saLightbox.drag = null;
         var root = saSkeleton.el("sa-lightbox");
         if (root) root.hidden = true;
@@ -94,6 +103,7 @@
         var seq = ++saLightbox.seq;
         saLightbox.asset = asset;
         saLightbox.release();
+        saLightbox.data = null;
         saLightbox.mode = saUtil.previewMode(asset);
         saLightbox.zoom = 1;
         saLightbox.drag = null;
@@ -112,8 +122,15 @@
             saLightbox.status("error", "preview.reason." + (SA_LB_REASON[r.code] ? r.code : "default"));
             return;
           }
-          if (saLightbox.mode === "image") saLightbox.imageView(r.data);
-          else saLightbox.textView(r.data, asset);
+          /* 失败应答不走 error 通道而是 {state: "<错误码>"}：不查 state 会拿 undefined 当内容展示 */
+          var d = r.data;
+          if (!d || d.state !== "ok") {
+            saLightbox.status("error", "preview.reason." + (d && typeof d.state === "string" && SA_LB_REASON[d.state] ? d.state : "default"));
+            return;
+          }
+          saLightbox.data = d;
+          if (saLightbox.mode === "image") saLightbox.imageView(d);
+          else saLightbox.textView(d, asset);
         });
       },
       header: function () {
@@ -147,6 +164,7 @@
       },
       /* 状态提示（加载中 / 失败）：icon 为空时是转圈 */
       status: function (cls, key) {
+        saLightbox.data = null;
         var node = saUtil.el("div", "sa-lb-status" + (cls ? " " + cls : ""));
         var icon = saUtil.icon(cls === "error" ? "alert" : "refresh");
         if (cls !== "error") icon.classList.add("sa-lb-spin");
@@ -214,19 +232,24 @@
         saLightbox.zoom = next;
         saLightbox.applyZoom();
       },
-      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（表格类 20 列） */
+      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（表格类 20 列），截了哪一样就说明哪一样 */
       textView: function (data, asset) {
         var raw = typeof data.text === "string" ? data.text : "";
-        var cols = asset.type === "spreadsheet" ? SA_LB_CSV_COLS : SA_LB_COLS;
+        var cols = asset && asset.type === "spreadsheet" ? SA_LB_CSV_COLS : SA_LB_COLS;
         var lines = raw.split("\n");
         var cutLines = lines.length > SA_LB_LINES;
-        var shown = lines.slice(0, SA_LB_LINES).map(function (line) { return line.length > cols ? line.slice(0, cols) : line; });
+        var cutCols = false;
+        var shown = lines.slice(0, SA_LB_LINES).map(function (line) {
+          if (line.length > cols) { cutCols = true; return line.slice(0, cols); }
+          return line;
+        });
         var body = saUtil.clear(saSkeleton.el("sa-lb-body"));
         var pre = saUtil.el("pre", "sa-preview-text");
         pre.textContent = shown.join("\n");   // 纯文本：HTML / Markdown / SVG 源码绝不渲染
         var notes = [];
-        if (data.truncated === true) notes.push(saI18n.t("preview.text.bytes"));
         if (cutLines) notes.push(saI18n.t("preview.text.lines"));
+        if (cutCols) notes.push(saI18n.t("preview.text.cols", { n: cols }));
+        if (data.truncated === true) notes.push(saI18n.t("preview.text.bytes"));
         saUtil.add(body, notes.length ? saLightbox.note(notes.join(" · ")) : null, pre);
       },
       metaView: function (asset) {
@@ -282,11 +305,13 @@
       onPointerDown: function (ev) {
         if (saLightbox.mode !== "image" || saLightbox.zoom <= 1) return;
         var target = ev.target;
-        if (!target || !target.classList || !target.classList.contains("sa-preview-img")) return;
         var body = saSkeleton.el("sa-lb-body");
+        if (!target || !body || !body.contains(target)) return;
+        var img = body.querySelector(".sa-preview-img");
+        if (!img) return;
         saLightbox.drag = { x: ev.clientX, y: ev.clientY, left: body.scrollLeft, top: body.scrollTop };
-        target.classList.add("sa-dragging");
-        if (target.setPointerCapture) { try { target.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ } }   // 指针捕获
+        img.classList.add("sa-dragging");
+        if (img.setPointerCapture) { try { img.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ } }   // 指针捕获
         if (ev.preventDefault) ev.preventDefault();
       },
       onPointerMove: function (ev) {

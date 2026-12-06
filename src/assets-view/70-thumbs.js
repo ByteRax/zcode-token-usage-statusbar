@@ -25,7 +25,10 @@
         saThumbs.reset();
         saThumbs.inited = false;
       },
-      eligible: function (asset) { return saUtil.previewMode(asset) === "image"; },
+      /* 谁有缩略图：type 图片、可用、有内容（mime 不设限——SVG 等由数据层回 unsupported_mime，页面照实给原因） */
+      eligible: function (asset) {
+        return !!asset && asset.type === "image" && asset.availability === "available" && !!asset.hasContent;
+      },
       /* 登记一个缩略图位；同一个位重复登记先解绑旧的 */
       attach: function (box, asset) {
         saThumbs.detach(box);
@@ -41,6 +44,7 @@
       },
       show: function (entry) {
         var id = entry.asset.assetId;
+        if (!entry.asset || entry.asset.availability !== "available") { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }
         if (Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.paint(entry, saThumbs.cache[id]);
         else if (Object.prototype.hasOwnProperty.call(saThumbs.failed, id)) saThumbs.placeholder(entry, saThumbs.failed[id]);
         else if (!saThumbs.eligible(entry.asset)) saThumbs.placeholder(entry, "");
@@ -75,8 +79,14 @@
             saThumbs.fail(id, r.code);
             return;
           }
+          /* 失败应答不走 error 通道而是 {state: "<错误码>"}：这里不查 state 就会拿 undefined 去解码 */
+          var d = r.data;
+          if (!d || d.state !== "ok") {
+            if (token === saThumbs.token) saThumbs.fail(id, d && typeof d.state === "string" && d.state ? d.state : "unavailable");
+            return;
+          }
           if (token !== saThumbs.token) return;
-          saThumbs.decode(r.data).then(function (url) {
+          saThumbs.decode(d).then(function (url) {
             if (token !== saThumbs.token) { URL.revokeObjectURL(url); return; }
             saThumbs.remember(id, url);
             saThumbs.repaint(id);
@@ -86,7 +96,7 @@
           });
         });
       },
-      /* base64 → 位图 → Canvas 缩到长边 320 → WebP（超 128 KiB 降质量，再超缩到长边 200；仍超判过大）→ 对象地址 */
+      /* base64 → 位图 → Canvas 缩到长边 320 → WebP 0.85（超 128 KiB 降 0.6，仍超缩到长边 200；再超判过大）→ 对象地址 */
       decode: function (data) {
         var bytes = saUtil.b64ToBytes(data.data);
         return saThumbs.bitmap(saUtil.bytesToBlob(bytes, data.mime)).then(function (source) {
@@ -100,9 +110,9 @@
             context.drawImage(source.image || source, 0, 0, canvas.width, canvas.height);
             return canvas;
           }
-          function encode(canvas) {
-            return saThumbs.toBlob(canvas, "image/webp", 0.85).then(function (blob) {
-              if (blob && blob.size > SA_THUMB_BYTES) return saThumbs.toBlob(canvas, "image/webp", 0.6);
+          function encode(canvas, quality) {
+            return saThumbs.toBlob(canvas, "image/webp", quality).then(function (blob) {
+              if (blob && blob.size > SA_THUMB_BYTES && quality > 0.6) return saThumbs.toBlob(canvas, "image/webp", 0.6);
               return blob;
             });
           }
@@ -112,8 +122,8 @@
             if (blob.size > SA_THUMB_BYTES) throw "too_large";
             return URL.createObjectURL(blob);
           }
-          return encode(scaled(SA_THUMB_EDGE)).then(function (blob) {
-            return blob && blob.size > SA_THUMB_BYTES ? encode(scaled(SA_THUMB_SMALL_EDGE)) : blob;
+          return encode(scaled(SA_THUMB_EDGE), 0.85).then(function (blob) {
+            return blob && blob.size > SA_THUMB_BYTES ? encode(scaled(SA_THUMB_SMALL_EDGE), 0.6) : blob;
           }).then(finish, function () { if (source.close) { try { source.close(); } catch (e) { /* ignore */ } } throw "unavailable"; });
         });
       },
@@ -135,7 +145,10 @@
         });
       },
       remember: function (id, url) {
-        if (!Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.order.push(id);
+        var at = saThumbs.order.indexOf(id);
+        if (at >= 0) saThumbs.order.splice(at, 1);   // 重新命中就挪到队尾（LRU 而不是 FIFO）
+        else if (saThumbs.cache[id] && saThumbs.cache[id] !== url) saThumbs.revoke(id);
+        saThumbs.order.push(id);
         saThumbs.cache[id] = url;
         saThumbs.evict();
       },
@@ -179,9 +192,16 @@
         img.setAttribute("src", url);   // 只可能是本页用工具回包字节建出的 blob: 对象地址
         box.appendChild(img);
       },
-      /* 占位：类型图标 + 扩展名；有原因时改写成原因 */
+      /* 占位：没有原因时是类型图标 + 扩展名；有原因（不可用、失败）时是警示图标 + 原因文字 */
       placeholder: function (entry, reasonKey) {
-        saItems.fileArt(entry.box, saUtil.fileArt(entry.asset), reasonKey ? saI18n.t(reasonKey) : "");
+        var box = entry.box;
+        var note = reasonKey ? saI18n.t(reasonKey) : "";
+        if (!note) { saItems.fileArt(box, saUtil.fileArt(entry.asset)); return; }
+        saUtil.clear(box);
+        box.className = "sa-thumb-media sa-fileart";
+        var warn = saUtil.icon("alert", "sa-icon-lg");
+        warn.style.setProperty("color", "var(--sa-warning)");
+        saUtil.add(box, warn, saUtil.el("span", "sa-fileart-note", { text: note }));
       },
       /* 换绑、清空、关闭：队列与缓存全清，在途结果一律丢弃 */
       reset: function () {
