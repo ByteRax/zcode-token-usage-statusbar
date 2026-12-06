@@ -866,11 +866,15 @@ class PerfAndPlanTests(unittest.TestCase):
             self.assertIn(env["status"], ("ready", "partial"), (name, env.get("reason")))
             if best >= 0.5:
                 load1 = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
-                if load1 > 2.0 * (os.cpu_count() or 1):
+                # 与 JS 侧同族门（!process.env.CI，check_runtime._env_says_ci 同语义）对齐：CI 共享
+                # runner 上饱和也照红，不给「真劣化被转成 skip」留通道；仅本机饱和才声明不可测跳过。
+                is_ci = any(os.environ.get(k, "").strip().lower() not in ("", "0", "false")
+                            for k in ("CI", "GITHUB_ACTIONS"))
+                if load1 > 2.0 * (os.cpu_count() or 1) and not is_ci:
                     # 饱和可辨识性边界：500ms 视图门在饱和环境下无法区分「真劣化」与「健康视图跑在
                     # 饱和机器上」——显式声明跳过而非放宽；Windows 无 getloadavg 恒不跳（基线余量大）。
                     self.skipTest("机器饱和（1 分钟 loadavg %.0f > 2×%d 核）：500ms 视图门在饱和环境下"
-                                  "不可测（无法区分真劣化与外部占载），跳过本次计时断言；CI 常规载荷下门保持有效"
+                                  "不可测（无法区分真劣化与外部占载），跳过本次计时断言；CI 上饱和照红"
                                   % (load1, os.cpu_count() or 1))
             self.assertLess(best, 0.5, "%s took %.3fs" % (name, best))
         print("\n[tool-usage perf, %dk rows, seconds]" % (self.ROWS // 1000))
