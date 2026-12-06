@@ -933,10 +933,16 @@ async function activate(ctx, deps = {}) {
    * 并激活，失败吞掉只记原因；该模块任何异常都不得影响 insights / context / usage 与行情模块的注册与停用。
    * 开关 session_assets_enabled 缺省关：关闭时它不注册视图、不读请求文件、不写任何文件（只把启动器条目藏起来）。
    * 解释器候选链与本文件的 CLI 调用同一条（worker 由它启动）。 */
+  function assetsStatusChanged() {
+    /* 模块状态在激活之后又变了（开关在运行期切换等）：重写 ext-status.json，主桥才读得到新的 sessionAssets。
+     * writeExtStatus 自己在运行目录没有主桥（零补丁）时拒绝落盘，这里的纪律与激活时一致。模块回调里的异常不得外溢。 */
+    try { writeExtStatus(); } catch { /* ignore */ }
+  }
   let assetsMount = null;
   try {
     const { createAssetsMount } = require("./extension-assets.cjs");
-    assetsMount = createAssetsMount(ctx, { ...deps, onRuntimeDirEvent, runtimeDir: RUNTIME_DIR, pythonCandidates, interpreterUnusable });
+    assetsMount = createAssetsMount(ctx, { ...deps, onRuntimeDirEvent, onStatusChange: assetsStatusChanged,
+      runtimeDir: RUNTIME_DIR, pythonCandidates, interpreterUnusable });
     await assetsMount.activate();
   } catch (e) {
     try { ctx.log.error("assets mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
@@ -982,6 +988,9 @@ async function activate(ctx, deps = {}) {
   function updateSessionsGranted(val) {
     if (typeof val !== "boolean") return;
     sessionsGranted = val;
+    if (!val && assetsMount && typeof assetsMount.revokeGrant === "function") {
+      try { assetsMount.revokeGrant(); } catch { /* ignore */ }   // 授权被拒：已绑定的实例立即进入 permission-denied（specs/session-assets-invoke.md §5.7）
+    }
     uiState = { ...uiState, sessionsGranted: val };
     try { writeJsonAtomic(uiStatePath, uiState); } catch { /* 持久化失败不影响本会话状态 */ }
     if (wroteExtStatus) writeExtStatus();

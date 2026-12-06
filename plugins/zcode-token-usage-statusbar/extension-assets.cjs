@@ -44,8 +44,11 @@ const PROJECT_ID_MAX = 200;
 const WORKSPACE_KEY_MAX = 4096;
 const SCOPE_SERIALIZED_MAX = 2 * 1024;
 const SCOPE_KEYS = ["kind", "host", "hostId", "projectId", "sessionId", "workspaceKey"];
-/* 控制字符（保留 \t\n\r 的对手会把它写进 JSON 串里，这里按 JSON 串口径统一剥）与代理项 */
+/* 展示标签清洗时剥掉的字符：控制字符、零宽 / 双向标记、行 / 段分隔符与代理项。只用于 sanitizeText */
 const BAD_CHARS_RE = /[\u0000-\u001f\u007f\u200b\u200e\u200f\u2028\u2029\ud800-\udfff]/g;
+/* scope 字符串的拒收字符：控制字符与代理项，与主桥 assets-open、渲染端行身份同一口径（分册 §4.2）。
+ * 不带 g 标志：带 g 的正则用 test() 会记住 lastIndex，交替调用会漏判 */
+const SCOPE_BAD_CHARS_RE = /[\u0000-\u001f\u007f\ud800-\udfff]/;
 
 /* ---------- 门面翻页与成员上限（数据分册 §4：成员 ≤20000；单页 200 → 翻页上限由此派生） ---------- */
 const LIST_SESSIONS_LIMIT = 200;
@@ -106,7 +109,7 @@ function sanitizeText(raw, max) {
 }
 
 function hasBadChars(s) {
-  return BAD_CHARS_RE.test(s);
+  return SCOPE_BAD_CHARS_RE.test(s);
 }
 
 /* ---------- 开关（分册 §2.1）：严格等于 true 才启用，缺省 / false / 非布尔一律关闭 ---------- */
@@ -120,7 +123,10 @@ function validateRequestEnvelope(req, seq, requestId) {
   if (!req || typeof req !== "object" || Array.isArray(req)) return "malformed";
   if (req.v !== 1) return "malformed";
   if (req.requestId !== requestId) return "malformed";
-  if (!Number.isInteger(req.seq) || req.seq !== seq) return "malformed";
+  // seq 在线上是主桥写的 12 位零填充串（分册 §4.3）；给整数的写入方也认：数值必须等于文件名那一段
+  const seqOk = (Number.isInteger(req.seq) && req.seq === seq) ||
+    (typeof req.seq === "string" && /^\d{12}$/.test(req.seq) && parseInt(req.seq, 10) === seq);
+  if (!seqOk) return "malformed";
   if (typeof req.createdAt !== "number" || !Number.isFinite(req.createdAt)) return "malformed";
   if (req.createdAt > Date.now() + CREATED_AT_SLACK_MS) return "malformed";
   if (!Number.isInteger(req.ttlMs) || req.ttlMs < 1 || req.ttlMs > 60000) return "malformed";
@@ -748,7 +754,7 @@ function createAssetsMount(ctx, deps) {
   }
 
   async function validateScope(scope) {
-    if (grantDenied) return { ok: false, error: "permission-denied" };
+    // 不因上次被拒就短路：用户重新授权后，下一次门面读必须能重新成功（分册 §5.7「门面读成功即授权仍在」）
     if (isSessionsGranted && isSessionsGranted() === false) {
       applyDenyAll();
       return { ok: false, error: "permission-denied" };
@@ -836,6 +842,7 @@ function createAssetsMount(ctx, deps) {
       diag("req_malformed");
       return null;
     }
+    req.seq = seq;   // 统一成数值：同窗归并按数值比较
     return req;
   }
 
@@ -883,7 +890,7 @@ function createAssetsMount(ctx, deps) {
   }
 
   async function runProcessRequests() {
-    if (deactivated || !enabled || zeroPatch) return;
+    if (deactivated || !enabled || zeroPatch || state === "unsupported") return;
     sweepTransientFiles();
     let names;
     try { names = fs.readdirSync(runtimeDir); } catch { return; }
@@ -908,7 +915,10 @@ function createAssetsMount(ctx, deps) {
         continue;   // 过期：删除，不写应答
       }
       if (req.scope !== null && !validateScopeShape(req.scope)) {
+        // 包络合规但 scope 形状不对：回 failed 让主进程与用户立刻得到结论（静默删除只会让对端等到超时）
         try { fs.unlinkSync(path.join(runtimeDir, name)); } catch { /* ignore */ }
+        writeAck(req, "failed", null, "scope_mismatch");
+        rememberProcessed(req.requestId);
         diag("req_bad_scope");
         continue;
       }
@@ -1309,10 +1319,9 @@ function createAssetsMount(ctx, deps) {
     enabled = readEnabled();
     if (enabled === was) return;
     if (enabled) {
-      ensureRegistered();
-      applyLauncherVisibility();
-      state = viewRegistered ? "active" : "disabled";
+      enableNow();
       scheduleNotify();
+      notifyStatusChange();
     } else {
       // 关闭：零足迹——不处理请求文件、不写任何文件；已注册的视图保持注册但不再做任何工具工作；
       // 实例全部解绑（代际自增 + 通知）、worker 终止、pending 丢弃（不写应答）
@@ -1333,6 +1342,7 @@ function createAssetsMount(ctx, deps) {
       applyLauncherVisibility();
       state = viewRegistered ? "disabled" : "inactive";
       scheduleNotify();
+      notifyStatusChange();
     }
   }
 
@@ -1417,6 +1427,45 @@ function createAssetsMount(ctx, deps) {
   }
 
   /* ---------- activate / deactivate（分册 §5.1 / §5.12） ---------- */
+  /* 状态变化通知入口：extension-main 据此重写 ext-status.json，主桥才读得到新的 sessionAssets（分册 §2.3） */
+  function notifyStatusChange() {
+    if (typeof d.onStatusChange === "function") {
+      try { d.onStatusChange(); } catch { /* ignore */ }
+    }
+  }
+  /* 订阅运行目录事件（共享事件源优先；没有就自建监听 + 轮询，行情挂载同款）。开关关闭时也保留这一份订阅：
+   * 它是感知「开关在运行期打开」的唯一来源——关闭状态下轮询拍每 10 秒读一次 config.json，此外没有任何动作 */
+  function subscribeRuntimeEvents() {
+    if (unsubRuntimeEvents || ownWatcher || deactivated) return;
+    if (d.onRuntimeDirEvent) {
+      unsubRuntimeEvents = d.onRuntimeDirEvent(onSharedRuntimeEvent);
+    } else {
+      ensureOwnWatch();
+      ownPollTimer = setInterval(() => onSharedRuntimeEvent(""), ACK_POLL_MS);
+      if (typeof ownPollTimer.unref === "function") ownPollTimer.unref();
+    }
+  }
+  /* 开关打开（激活时或运行期）：查宿主能力 → 清上一代文件 → 注册视图与启动器。可重复调用 */
+  function enableNow() {
+    const missing = capabilityMissing();
+    if (missing) {
+      state = "unsupported";
+      unsupportedReason = "unsupported-version";
+      diag("unsupported:" + missing);
+      try { ctx.slots.update(LAUNCHER_ITEM_ID, { visible: false }, "app"); } catch { /* 能隐藏就隐藏，失败吞掉 */ }
+      // 只有用户开着开关才记这一条：旧宿主缺门面是预期情形，缺省关闭的用户不该在日志里看到它
+      try { log.warn("assets mount disabled: unsupported-version"); } catch { /* ignore */ }
+      return;
+    }
+    // Zero-Patch（运行目录没有主桥）下仍可原生激活：只有启动器入口、页面未绑定态、不读请求文件
+    zeroPatch = (() => {
+      try { return !fs.existsSync(path.join(runtimeDir, HOST_BRIDGE_MARKER)); } catch { return true; }
+    })();
+    cleanupAllFamilies();   // 上一代四族文件都早于本次启用，一律视为过期，不重放
+    ensureRegistered();
+    applyLauncherVisibility();
+    state = viewRegistered ? "active" : "inactive";
+  }
   async function activate() {
     if (activated || deactivated) return;
     activated = true;
@@ -1426,37 +1475,22 @@ function createAssetsMount(ctx, deps) {
         state = "inactive";
         return;
       }
-      const missing = capabilityMissing();
-      if (missing) {
-        state = "unsupported";
-        unsupportedReason = "unsupported-version";
-        diag("unsupported:" + missing);
-        try { ctx.slots.update(LAUNCHER_ITEM_ID, { visible: false }, "app"); } catch { /* 能隐藏就隐藏，失败吞掉 */ }
-        try { log.warn("assets mount disabled: unsupported-version"); } catch { /* ignore */ }
-        return;
-      }
-      cleanupAllFamilies();
-      // Zero-Patch（运行目录没有主桥）下仍可原生激活：只有启动器入口、页面未绑定态、不读请求文件
-      zeroPatch = (() => {
-        try { return !fs.existsSync(path.join(runtimeDir, HOST_BRIDGE_MARKER)); } catch { return true; }
-      })();
       enabled = readEnabled();
-      if (enabled) ensureRegistered();
-      applyLauncherVisibility();
-      if (d.onRuntimeDirEvent) {
-        unsubRuntimeEvents = d.onRuntimeDirEvent(onSharedRuntimeEvent);
+      if (enabled) {
+        enableNow();
       } else {
-        ensureOwnWatch();
-        ownPollTimer = setInterval(() => onSharedRuntimeEvent(""), ACK_POLL_MS);
-        if (typeof ownPollTimer.unref === "function") ownPollTimer.unref();
+        // 关闭（缺省）：零足迹——不查宿主能力、不清文件、不注册、不写任何文件；只把启动器条目藏起来
+        state = "disabled";
+        try { ctx.slots.update(LAUNCHER_ITEM_ID, { visible: false }, "app"); } catch { /* 能隐藏就隐藏，失败吞掉 */ }
       }
-      state = enabled && viewRegistered ? "active" : (enabled ? "inactive" : "disabled");
+      subscribeRuntimeEvents();
     } catch (e) {
       // 任何失败吞在模块内：「模块禁用 + 原因」，activate 绝不抛；日志只记错误码，不记异常文本
       state = "inactive";
       diag("activate_failed");
       try { log.error("assets mount disabled:", e && e.code ? e.code : "activate_failed"); } catch { /* ignore */ }
     }
+    notifyStatusChange();
   }
 
   /* 同步、幂等、≤300ms（分册 §5.12） */
@@ -1519,6 +1553,8 @@ function createAssetsMount(ctx, deps) {
     }),
     debugReloadConfig: applyConfigChange,   // 测试接缝：手动跑一次「读盘 → 应用」
     debugProcessRequests: () => { processingChain = processingChain.then(runProcessRequests, runProcessRequests); return processingChain; },
+    /* extension-main 在授权被拒（not-granted）时调用：全部实例进入 permission-denied（分册 §5.7） */
+    revokeGrant: () => { if (!deactivated && enabled) applyDenyAll(); },
     STATE_URI,
   };
 }

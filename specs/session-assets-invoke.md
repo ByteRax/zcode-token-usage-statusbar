@@ -58,7 +58,7 @@
 |---|---|
 | 渲染端 | 不挂行捕获与键盘监听、不扫描菜单、不发起请求；已打开的菜单里不出现入口（能力门在运行中关闭时，已注入的入口一并移除） |
 | 主进程 | `assets-open` 一律回 `unavailable/disabled`，不落盘、不等待；状态帧照常带 `sessionAssets`（`enabled:false`），刷新点不 stat、不推帧（§2.3） |
-| 扩展进程 | 视图不注册（已注册的保持零工具调用）、启动器条目隐藏（能隐藏时）、不处理请求文件、不启动 worker、不写任何文件 |
+| 扩展进程 | 视图不注册（已注册的保持零工具调用）、启动器条目隐藏（能隐藏时）、不查宿主能力、不清文件、不处理请求文件、不启动 worker、不写任何文件、不记日志；只保留运行目录事件订阅（感知开关在运行期打开——轮询拍每 10 秒读一次 `config.json`，此外没有任何动作） |
 
 零补丁模式（运行目录没有主桥）下扩展进程仍可原生激活：此时只有启动器入口，页面以未绑定态打开，不读请求文件
 （运行目录可能不存在）。授权被拒或撤销不影响入口是否出现，只影响绑定与页面状态（§5.5、§5.10）。
@@ -284,7 +284,12 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 并 `await activate()`；任何异常吞在模块内（「模块禁用 + 原因」，只记原因码），不得影响 `insights / context / usage`
 与行情模块的注册与停用。`deactivate()` 同步、幂等、≤300 毫秒。
 
-`deps` 共享：`onRuntimeDirEvent`（运行目录事件源）、`pythonCandidates`、`runtimeDir`、`log`。
+`deps`：`onRuntimeDirEvent`（运行目录事件源）、`onStatusChange`（状态变化回调，见 §2.3 刷新点）、`pythonCandidates`、
+`runtimeDir`、`interpreterUnusable`。
+
+与行情挂载同款的**清单声明门**：两份 `plugin.json` 都没有声明 `session-assets` 视图或启动器条目时模块完全静默
+（`inactive`，零注册、零订阅）。开关关闭时激活只做两件事：隐藏启动器条目、订阅运行目录事件；宿主能力检测、清理上一代
+文件、注册视图都留到开关打开时（激活时或运行期，`enableNow`）。
 
 ### 5.2 宿主能力检测
 
@@ -298,6 +303,7 @@ readSession`、`ctx.views.register / open`、`ctx.slots.update`、`deps.onRuntim
   清单声明 `scope:"app"`。
 - 启动器：清单的 `slots["sidePane.launcher"]` 有一条 `session-assets`；模块按开关设置它的可见性
   （开 → `visible:null` 恢复默认，关 → `visible:false`），并在运行目录事件里 `config.json` 变化时重算。不加 `nav.primary`。
+  开关在运行期切换后模块调用 `deps.onStatusChange()`（激活结束时也调一次）。
 - `onDidOpen(view)`：`view.id` 即实例 id。登记实例，订阅 `view.onDidClose`。此时按 §5.7 决定是否绑定。
 
 ### 5.4 请求接收
@@ -306,8 +312,10 @@ readSession`、`ctx.views.register / open`、`ctx.slots.update`、`deps.onRuntim
 兜底）同样触发处理。处理是同步的、幂等的：
 
 1. 列出运行目录里匹配 `^assets-req-(\d{12})-([0-9a-f]{32})\.json$` 的文件，按文件名里的 `seq` 数值升序。
-2. 逐个读取并校验（`v === 1`；`requestId` 等于文件名里的那一段；`seq` 等于文件名里的那一段；`createdAt` 是数字且
-   不晚于当前时刻 5 秒以上；`ttlMs` 是 1～60000；`windowKey` 是 1～64 字符的串）。畸形文件直接删除。
+2. 逐个读取并校验（`v === 1`；`requestId` 等于文件名里的那一段；`seq` 的数值等于文件名里那一段的数值——线上是主桥
+   写的 12 位零填充串，整数也认；`createdAt` 是数字且不晚于当前时刻 5 秒以上；`ttlMs` 是 1～60000；`windowKey` 是
+   1～64 字符的串）。畸形文件直接删除。包络合规但 `scope` 形状不对（与 §4.2 同一道门，控制字符与代理项口径一致）的请求
+   删除并回 `failed/scope_mismatch`——不让对端等到超时。
 3. `createdAt + ttlMs < now` 的请求已过期：删除，不写应答。
 4. **同窗归并**：按 `windowKey` 分组，每组只有 `seq` 最大的那条进入处理，其余删除并写 `superseded` 应答。
 5. 处理完（含写出应答）即删除请求文件；已处理过的 `requestId` 记在有界集合里（同一条被事件重放时不再处理）。
@@ -326,8 +334,10 @@ readSession`、`ctx.views.register / open`、`ctx.slots.update`、`deps.onRuntim
 3. **项目范围**：`projects` 里必须有 `kind === "app"`、`projectId` 相等且本机的项目；请求的项目 id 存在但不是本机 →
    `remote_unsupported`，不存在 → `scope_mismatch`。成员 = 翻页得到的全部会话；逐个核对成员自带的
    `session.project.projectId` 等于请求的 `projectId`、`session` 是本机 `app` 会话，不满足的剔除；有剔除即 `partial`。
-4. **会话范围**：`readSession` 必须成功；`summary.session.workspacePath` 必须逐字等于请求的 `workspaceKey`，否则
-   `scope_mismatch`；`summary.session` 必须是本机 `app` 会话，否则 `remote_unsupported`。`workspaceKey` 不参与任何路径解析。
+4. **会话范围**：`readSession({sessionId, view:"summary"})` 必须成功；`summary` 视图的回执与列表行同形
+   （`{session:{kind, workspacePath, sessionId, project, …}, title, status, updatedAt, archived, …}`，[宿主事实](session-assets-host-facts.md) §5）。
+   回执里 `session.workspacePath` 必须逐字等于请求的 `workspaceKey`，否则 `scope_mismatch`；`session` 必须是本机 `app`
+   会话，否则 `remote_unsupported`。`workspaceKey` 不参与任何路径解析。
 5. **错误映射**：门面抛错时按 `err.code` 映射——`not-granted` / `permission-denied` → `permission-denied`；
    `forbidden`（宿主对未知会话的回复）→ `scope_mismatch`；`invalid-input` → `scope_mismatch`；
    `host-unavailable` → `unavailable`；其它 → `unavailable`。任何一步失败都不打开视图、不启动 worker。
@@ -361,8 +371,10 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 
 - 页面每次工具调用由宿主带上 `call.view`，扩展进程只用 `call.view.id` 查实例——**页面无法指定或覆盖 scope**。
 - 换绑：先取消该实例的全部在途查询、清空旧对象与旧 ID、终止旧 worker（§5.9），再代际自增；只接受带当前代际的调用。
-- 授权撤销：`sessionsGranted` 变为假，或任一门面调用回 `not-granted` 时，全部实例进入 `permission-denied`：清空绑定
-  数据与成员清单、停 worker、代际自增、`view.notify`。不读 CLI 库，不以本机数据充数。
+- 授权撤销：`sessionsGranted` 变为假（`extension-main` 在会话跳转被拒时调用模块的 `revokeGrant()`），或任一门面调用回
+  `not-granted` 时，全部实例进入 `permission-denied`：清空绑定数据与成员清单、停 worker、代际自增、`view.notify`。
+  不读 CLI 库，不以本机数据充数。**不做「被拒过就一直拒」的短路**：门面是授权的唯一权威，用户重新授权后下一次请求
+  照常校验并绑定，不需要重启扩展。
 
 ### 5.8 应答
 
