@@ -245,7 +245,7 @@ test("D 正例：项目令牌下钻到会话列表（含归档）；workspaceKey
   h.cleanup();
 });
 
-test("D 正例：session:<成员会话 id> 为当前项目成员铸会话令牌，select 后绑定会话范围；非成员与会话范围前提 → scope_mismatch", async () => {
+test("D 正例：session:<成员会话 id> 为当前项目成员铸会话令牌，select 后绑定会话范围；非成员与会话范围前提 → scope_mismatch；值类型不对 → unavailable", async () => {
   const { h, mount } = await setup();
   const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
   const tools = h.registeredViews["session-assets"].tools;
@@ -260,6 +260,9 @@ test("D 正例：session:<成员会话 id> 为当前项目成员铸会话令牌�
   assert.deepStrictEqual(stranger.error, { code: "scope_mismatch" });
   const ghost = await tools.assets_targets.run({ session: "sess_ghost" }, viewArg);
   assert.deepStrictEqual(ghost.error, { code: "scope_mismatch" });
+  // 值类型不对是畸形入参，不是前提不成立
+  const mistyped = await tools.assets_targets.run({ session: 42 }, viewArg);
+  assert.deepStrictEqual(mistyped.error, { code: "unavailable" });
   // select：走与右键相同的权威校验后绑定会话范围
   const sel = await tools.assets_select_scope.run({ scopeToken: out.items[0].token }, viewArg);
   assert.ok(sel.error === undefined);

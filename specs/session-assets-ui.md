@@ -134,21 +134,27 @@ HTML 解析接口（§18）。
 | `session: <成员会话 id>` | 当前范围是项目范围且该会话是其成员时，为它铸一枚会话令牌 | `items: [会话令牌]` |
 | `parent: true` | 当前范围是会话范围且它有所属项目时，为该项目铸一枚项目令牌 | `items: [项目令牌]` |
 
-- 每页至多 60 条；游标与令牌都是**进程内句柄表**的随机 id（128 位随机数的十六进制），句柄表里才存页位置、项目 id、
-  会话 id 与工作区键。令牌与游标本身不含任何标识——不编码、不签名、不可还原；页面拿到手的只是一个不透明字符串。
-- **句柄表**只在扩展进程内存里：每条带到期时间（令牌十分钟、游标十分钟），表满（一千条）时先清过期项、仍满则淘汰
-  最旧的；扩展进程换代即全部失效。页面伪造或改写一个 id 只会得到 `expired`。
+- 每页至多 60 条；游标与令牌都是**进程内句柄表**的随机 id（128 位随机数的十六进制，32 位小写），句柄表里才存页位置、
+  项目 id、会话 id 与工作区键。令牌与游标本身不含任何标识——不编码、不签名、不可还原；页面拿到手的只是一个不透明字符串。
+- **句柄表**只在扩展进程内存里：每条带到期时间（令牌十分钟、游标十分钟，按墙钟计，**不因使用续期**——反复浏览
+  同一项目会重复铸造令牌），表满（一千条）时先清过期项、仍满则淘汰最旧的；扩展进程换代即全部失效。页面伪造、改写、
+  把令牌当游标用（或反之）都只会得到 `expired`。
 - 远程项目照列，标 `remote: true`（页面置灰并说明原因；真去选它是 `remote_unsupported`）。
-- 成员会话的 `workspaceKey` 取宿主列表行的 `workspacePath`（本机会话的工作区键就是它，总纲 §4）。它只进句柄表，
-  不进给 worker 的成员清单（数据分册的成员校验拒绝路径类字段），也不进任何应答。
-- 门面缺授权 → `denied`（门面调用本身会触发宿主的授权弹窗）；宿主能力缺失 → `unavailable/unsupported`；
-  `session` / `parent` 的前提不成立 → `scope_mismatch`；游标不存在或过期 → `expired`。
+- `session` 的成员资格按**绑定记录里的权威成员清单**判定，不从会话摘要反推（清单没取全时宁可 `scope_mismatch`）；
+  通过后做一次权威读取——`readSession({view: "summary"})`——取 `workspacePath` 当工作区键（本机会话的工作区键
+  就是它，总纲 §4），并双向核对该会话仍是本机 app 会话、仍归属当前项目。工作区键只进句柄表，不进给 worker 的
+  成员清单（数据分册的成员校验拒绝路径类字段），也不进任何应答。
+- 错误口径：**值不合形状**（类型不对、互斥键同给、`parent` 不是 `true`）→ `unavailable`；门面缺授权 → `denied`
+  （门面调用本身会触发宿主的授权弹窗）；门面不可用 → `unavailable`；形状合法但前提不成立——`session` 不是成员、
+  当前范围不是项目范围、`parent` 时当前范围不是会话范围或没有所属项目——→ `scope_mismatch`；句柄不存在、过期或
+  类别不符 → `expired`。
 
 ### 4.3 `assets_select_scope {scopeToken}`
 
 查句柄表、验到期 → 取回 Scope → **走与右键完全相同的权威校验**（唤起分册 §5.5）→ 绑定发起调用的那个实例：
-代际自增、清空旧状态与旧 ID、`view.notify`。令牌用后即删（一次有效）。不写应答文件（没有等待方）。
-成功回 `{generation, status, scope}`。
+代际自增、清空旧状态与旧 ID、`view.notify`。令牌用后即删（一次有效；校验没过同样作废）。不写应答文件（没有等待方）。
+成功回 `{generation, status: "loading", scope}`——`loading` 是新范围的扫描还没开始时的诚实状态；页面不消费它，
+以回包的 `generation` 为准重置并重取。
 失败码：`expired`（句柄不存在或已过期）、`scope_mismatch`、`remote_unsupported`、`denied`、`unavailable`。
 手动选择在多窗口下照常允许（它本来就是多窗口下的退路），不做窗口计数。
 
@@ -156,9 +162,12 @@ HTML 解析接口（§18）。
 
 - 都转 worker 的 `content`：`thumbnail` → `mode: "thumbnail"`；`preview` 的 `mode` ∈ `image / text / metadata`
   原样透传，`page` 接受但不落地（数据分册 §7 不分页）。
-- 回包 = worker 应答去掉内部字段，加 `generation`：成功 `{generation, state: "ok", …}`（`data` 为 base64；`text` 模式带
-  `text` / `truncated` / `sizeBytes`；`metadata` 模式带 `mime` / `sizeBytes` 与可选尺寸）；失败 `{generation, state: "<错误码>",
-  reason?}`。错误码与 reason 只能是数据分册 §7 列出的，其余一律归一成 `unavailable`。
+- 回包 = worker 应答去掉内部字段，加 `generation`：成功 `{generation, state: "ok", mode, …}`（`thumbnail` / `image` 带
+  `data`（base64）/ `mime` / `sizeBytes` / `width` / `height`；`text` 带 `text` / `truncated` / `sizeBytes`；`metadata` 带
+  `mime` / `sizeBytes` 与可选尺寸）；失败 `{generation, state: "<错误码>", reason?}`。`state` 与 `reason` 只能是数据分册 §7
+  列出的，其余（含 worker 的 `stale_generation`、`timeout`、超限行）一律归一成 `unavailable`。
+- worker 重启换代后，带着旧代际来的调用回 `{generation: <新代际>, state: "unavailable"}`：页面的代际回显照例发现
+  代际不等，丢弃并整页重取（§9）。
 - 每个实例同一时刻最多 3 个 `thumbnail` 在途、1 个 `preview` 在途；超出回 `busy`（页面自己也会限流，这是兜底）。
 - worker 应答一行可达约 28 MiB（原图上限 20 MiB 的 base64）：读取侧按上限 + 1 字节有界读取，超限按
   `unavailable` 收口，不无限缓冲。
@@ -359,7 +368,7 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 | 动作 | 位置 | 行为 |
 |---|---|---|
 | `scope-pick` | 头部按钮、遮罩 | 打开范围选择器（§17）；宿主不支持手动选择时不动 |
-| `refresh` | 头部 | `assets_refresh`；转圈到通知到达或超时 |
+| `refresh` | 头部 | `assets_refresh`；转圈到通知到达或超时；遮罩显示时（未绑定 / 无权限 / 不支持 / 远程）按钮隐藏——没有可刷新的范围 |
 | `help` / `help-close` | 头部、帮助弹层 | 开关帮助弹层 / 关闭 |
 | `filter-toggle` | 筛选条 | 展开或折叠筛选行（首次展开时取会话选项） |
 | `clear-filters` | 视图栏、空态 | 清筛选与搜索（保留布局）并重取首页 |

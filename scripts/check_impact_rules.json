@@ -1012,7 +1012,8 @@
       "node_patterns": [
         "tests/extension-assets.test.cjs",
         "tests/extension-assets-hook.test.cjs",
-        "tests/extension-assets-seam.test.cjs"
+        "tests/extension-assets-seam.test.cjs",
+        "tests/extension-assets-p3.test.cjs"
       ],
       "python_patterns": [],
       "allow_empty_patterns": [],

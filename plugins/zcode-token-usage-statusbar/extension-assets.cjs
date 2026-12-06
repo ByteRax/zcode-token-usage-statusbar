@@ -1539,7 +1539,10 @@ function createAssetsMount(ctx, deps) {
         if (!entry || entry.type !== "token-project") return { error: { code: "expired" } };
         return await targetsSessionPage(entry.ref, null);
       }
-      if (input.session !== undefined) return await targetsForMemberSession(rec, input.session);
+      if (input.session !== undefined) {
+        if (typeof input.session !== "string") return { error: { code: "unavailable" } };
+        return await targetsForMemberSession(rec, input.session);
+      }
       if (input.parent !== undefined) {
         if (input.parent !== true) return { error: { code: "unavailable" } };
         return await targetsForParentProject(rec);

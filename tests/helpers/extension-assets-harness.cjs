@@ -7,7 +7,6 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 
@@ -426,100 +425,11 @@ function createSpawnRecorder(opts = {}) {
   return spawnWorker;
 }
 
-/* ---------- 视图页夹具（extension-view-assets.test.cjs 用）：极小 DOM + 假 window.zcode ---------- */
-class FakeEl {
-  constructor(doc, tag) {
-    this.tagName = String(tag || "div").toUpperCase();
-    this.children = [];
-    this.attributes = {};
-    this.className = "";
-    this.textContent = "";
-    Object.defineProperty(this, "doc", { value: doc, enumerable: false });
-    Object.defineProperty(this, "parentElement", { value: null, writable: true, configurable: true, enumerable: false });
-  }
-  get classList() {
-    const self = this;
-    return {
-      add(...cs) { cs.forEach((c) => { if (!self.className.includes(c)) self.className = (self.className + " " + c).trim(); }); },
-      remove(...cs) { self.className = self.className.split(/\s+/).filter((x) => x && !cs.includes(x)).join(" "); },
-      toggle(c, on) { if (on) self.classList.add(c); else self.classList.remove(c); },
-    };
-  }
-  setAttribute(k, v) { this.attributes[k] = String(v); }
-  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
-  appendChild(child) {
-    if (!child || typeof child !== "object") return child;
-    this.children.push(child);
-    try { Object.defineProperty(child, "parentElement", { value: this, configurable: true, enumerable: false }); } catch { /* ignore */ }
-    return child;
-  }
-  addEventListener(ev, fn) { this.handlers = this.handlers || {}; this.handlers[ev] = fn; }
-  text() { return this.textContent + this.children.map((c) => c.text ? c.text() : "").join(" "); }
-  all(sel) {
-    const out = [];
-    const walk = (n) => n.children.forEach((c) => { if (c.tagName && (!sel || c.tagName === sel.toUpperCase())) out.push(c); walk(c); });
-    walk(this);
-    return out;
-  }
-}
-
-function mkDoc() {
-  const doc = {
-    createdTags: [],
-    documentElement: { dataset: {} },
-  };
-  doc.createElement = (tag) => {
-    doc.createdTags.push(String(tag).toLowerCase());
-    return new FakeEl(doc, tag);
-  };
-  doc.getElementById = (id) => doc.registry[id] || null;
-  doc.registry = {};
-  return doc;
-}
-
-/* 载入视图页（内容是 HTML，取 <script> 段在 vm 里跑）。tools 是 assets_snapshot 等的桩。 */
-function loadAssetsView(file, tools, opts = {}) {
-  const src = fs.readFileSync(path.join(__dirname, "..", "..", "plugins", "zcode-token-usage-statusbar", file), "utf8");
-  const script = src.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const doc = mkDoc();
-  ["tTitle", "tBadge", "content"].forEach((id) => { doc.registry[id] = new FakeEl(doc, "div"); });
-  const window = {
-    zcode: {
-      ready: () => Promise.resolve(),
-      hostContext: { theme: opts.theme || "dark", locale: opts.locale || "zh-CN" },
-      subscribe(fn) { window.zcode.__ctxSub = fn; },
-      onResourceUpdated(fn) { window.zcode.__resUpdated = fn; },
-      subscribeResource() {},
-      callTool: async (name, input) => {
-        window.__calls.push({ name, input: JSON.parse(JSON.stringify(input)) });
-        const fn = tools[name];
-        if (!fn) return { error: { code: "unavailable" } };
-        return fn(input);
-      },
-    },
-  };
-  window.__calls = [];
-  const sandbox = { window, document: doc, setTimeout, clearTimeout, console, URL };
-  vm.createContext(sandbox);
-  vm.runInContext(script, sandbox, { filename: file });
-  const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
-  return {
-    doc, window,
-    calls: () => window.__calls,
-    get: (id) => doc.registry[id],
-    fireResource: (uri) => window.zcode.__resUpdated && window.zcode.__resUpdated(uri || "ui://zusage/session-assets/state"),
-    content: () => doc.registry.content,
-    badge: () => doc.registry.tBadge,
-    htmlText: () => doc.registry.content.text(),
-    flush,
-  };
-}
-
 const loadMount = () => require(MOD_PATH);
 
 module.exports = {
   loadMount, createCtx, createFacade, sessionRow, makeView,
   writeReq, readAck, listRuntimeFiles, reqFileName, writeManifest, writeConfigFile,
   createStubWorker, createSpawnRecorder,
-  loadAssetsView, errCode, flush, wait,
+  errCode, flush, wait,
 };
