@@ -282,7 +282,8 @@ artifact id；inline 的读取方式）、声明的元数据（mime、字节数�
 
 - `filter`：`collection`（`default` / `references`，缺省 `default`）、`type`、`source`、`storage`、`session`（必须是本范围的
   成员，形状不对或不是成员都拒绝）、`archived`（`include` / `exclude` / `only`，缺省 `include`）、`availability`
-  （单个取值，另有 `unavailable` 表示「不是 available」）、`timeFrom`（非负整数毫秒时间戳：实体最近一次被引用的时间
+  （单个取值，另有 `unavailable` 表示已知不可用：`missing` / `denied` / `changed` / `unsupported`——`unknown` 是文件引用
+  核对前的常态（§5.7、§8），不算不可用）、`timeFrom`（非负整数毫秒时间戳：实体最近一次被引用的时间
   不早于它）、`agent`（`any` 缺省 / `only`：任一引用带 `agentRole`）、`query`（名称的子串匹配，大小写不敏感，
   ≤ 200 字符，超出拒绝而不截断）。取值一律枚举校验，未知值 → `invalid_input`。
   `source` / `storage` / `session` / `archived` / `agent` 按「实体的任一引用满足」匹配。筛选先于分页。

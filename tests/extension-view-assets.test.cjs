@@ -1259,6 +1259,55 @@ test('KPI 与类型导航取当前集合的全范围计数；未取全时关联�
   assert.equal(session.qa('[data-sa-kpi="sessions"] .sa-kpi-num')[0].textContent, '1', '会话范围的关联会话是 1');
 });
 
+test('未知不算不可用：引用核对前的常态不挂警示、不进「不可用」计数', async () => {
+  // 真机取证（2026-12-06）：alpha 项目勾上「显示文件引用」后四条全是「不可用」、视图栏「4 个不可用」，文件其实都在——
+  // 文件引用核对前恒为 unknown（数据分册 §5.7、§8：核对后没变也回到 unknown）。「不可用」只数已知不可用的四种。
+  const items = [
+    asset(0),
+    asset(1, { availability: 'unknown', source: 'reference', name: 'README.md' }),
+    asset(2, { availability: 'missing', name: 'gone.png' }),
+    asset(3, { availability: 'denied', name: 'secret.pem' }),
+  ];
+  const counts = { assets: 4, byType: { document: 4 }, byAvailability: { available: 1, unknown: 1, missing: 1, denied: 1 } };
+  const tools = {
+    assets_snapshot: () => snap({ counts }),
+    assets_list: () => page(items, null, { counts }),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  const result = view.el('sa-result').textContent;
+  assert.ok(result.indexOf('2 个不可用') >= 0, '视图栏只数已知不可用：' + result);
+  const tagOf = (id) => { const node = cardOf(view, id).querySelector('.sa-tag'); return node.textContent; };
+  assert.equal(tagOf('a0'), '1 次引用');
+  assert.equal(tagOf('a1'), '1 次引用', '未知的卡片挂引用数，不挂「不可用」');
+  assert.equal(tagOf('a2'), '不可用');
+  assert.equal(tagOf('a3'), '不可用');
+  assert.ok(cardOf(view, 'a1').querySelector('.sa-warn-text') === null, '未知的卡片没有警示行');
+  assert.ok(cardOf(view, 'a2').querySelector('.sa-warn-text') !== null, '缺失的卡片有警示行');
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const statusOf = (id) => { const node = view.doc.querySelectorAll('.sa-listrow[data-sa-id="' + id + '"] .sa-col-status')[0]; return { text: node.textContent, warn: node.classList.contains('sa-warn-text') }; };
+  assert.deepEqual(statusOf('a1'), { text: '未知', warn: false }, '未知的状态列照实写「未知」，不用警示色');
+  assert.deepEqual(statusOf('a2'), { text: '缺失', warn: true });
+  assert.deepEqual(statusOf('a3'), { text: '无权限', warn: true });
+  // 缩略图位同理：未知的图是常规占位，不写「原文件不可用」；缺失的图才写
+  const images = await boot({
+    assets_snapshot: () => snap(),
+    assets_list: () => page([asset(4, { type: 'image', mime: 'image/png', availability: 'unknown', hasContent: false, name: 'ref.png' }),
+                             asset(5, { type: 'image', mime: 'image/png', availability: 'missing', hasContent: false, name: 'lost.png' })]),
+    assets_sessions: () => NO_SESSIONS,
+  });
+  const thumbNote = (id) => { const media = cardOf(images, id).querySelector('.sa-thumb-media'); const note = media.querySelector('.sa-fileart-note'); return note ? note.textContent : ''; };
+  assert.equal(thumbNote('a4'), '', '未知的图不写「原文件不可用」');
+  assert.equal(thumbNote('a5'), '原文件不可用');
+  // 「不可用」筛选项照旧下发 unavailable：口径由数据层统一成「已知不可用」，页面计数与它一致
+  view.click('#sa-filter-toggle');
+  await flush();
+  view.change('#sa-f-status', 'unavailable');
+  await flush();
+  assert.equal(lastCall(view, 'assets_list').input.filter.availability, 'unavailable');
+});
+
 test('页脚：加载中只有前半与「—」，失败带状态点，stale 标刷新失败', async () => {
   const pendingView = H.loadView({ tools: { assets_snapshot: () => new Promise(() => {}) } });
   await flush();

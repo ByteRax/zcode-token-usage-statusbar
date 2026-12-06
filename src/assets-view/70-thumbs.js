@@ -44,7 +44,8 @@
       },
       show: function (entry) {
         var id = entry.asset.assetId;
-        if (!entry.asset || entry.asset.availability !== "available") { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }
+        if (!entry.asset) return;
+        if (saItems.isUnavailable(entry.asset)) { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }   // 未知（引用核对前）走下面的常规占位
         if (Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.paint(entry, saThumbs.cache[id]);
         else if (Object.prototype.hasOwnProperty.call(saThumbs.failed, id)) saThumbs.placeholder(entry, saThumbs.failed[id]);
         else if (!saThumbs.eligible(entry.asset)) saThumbs.placeholder(entry, "");

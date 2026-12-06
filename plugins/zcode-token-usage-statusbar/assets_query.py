@@ -918,6 +918,9 @@ def _reference_outcome(out, path, part_id, session_id, home, env):
 _AVAIL_RANK = {"available": 0, "unknown": 1, "changed": 2, "unsupported": 3, "missing": 4, "denied": 5}
 # 界面分册 §5：availability 筛选在六个投影取值之外另有 `unavailable`（实体的可用性不是 available 的归并）
 _AVAILABILITY_FILTERS = tuple(_AVAIL_RANK) + ("unavailable",)
+# 「不可用」= 已知不可用：缺失 / 无权限 / 已变动 / 不支持。`unknown` 是文件引用核对前的常态（§5.7、§8：核对后没变也回到
+# unknown），算进去等于把全部引用显示成不可用（2026-12-06 真机取证：alpha 项目勾上文件引用后四条全是「不可用」）
+_UNAVAILABLE_SET = frozenset(("missing", "denied", "changed", "unsupported"))
 _AGENT_FILTERS = ("any", "only")
 _SOURCES = ("upload", "paste", "reference", "unknown")
 _STORAGES = ("artifact", "inline", "local-ref", "unknown")
@@ -1429,8 +1432,8 @@ class ScopeIndex(object):
         if flt["archived"] == "only" and not any(ref.archived for ref in entity.refs):
             return False
         if flt["availability"]:
-            if flt["availability"] == "unavailable":     # 界面分册 §5：不可用 = 可用性不是 available 的全部取值
-                if entity.availability == "available":
+            if flt["availability"] == "unavailable":     # 界面分册 §5：不可用 = 已知不可用（见 _UNAVAILABLE_SET）
+                if entity.availability not in _UNAVAILABLE_SET:     # 未知不算不可用：它是引用核对前的常态
                     return False
             elif entity.availability != flt["availability"]:
                 return False

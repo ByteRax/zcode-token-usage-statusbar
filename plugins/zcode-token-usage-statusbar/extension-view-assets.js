@@ -2274,7 +2274,8 @@
         /* 视图栏 */
         var byAvailability = s.collectionCounts && s.collectionCounts.byAvailability ? s.collectionCounts.byAvailability : {};
         var unavailable = 0;
-        Object.keys(byAvailability).forEach(function (key) { if (key !== "available") unavailable += byAvailability[key]; });
+        /* 与「不可用」筛选同一口径：已知不可用才算，`unknown`（引用核对前的常态）不算 */
+        Object.keys(byAvailability).forEach(function (key) { if (key !== "available" && key !== "unknown") unavailable += byAvailability[key]; });
         var result = s.listLoaded || s.items.length
           ? t("core.result", { shown: s.items.length, total: s.filteredCount, layout: t("core.layout." + s.layout) })
           : "";
@@ -2877,6 +2878,11 @@
         var value = asset.availability;
         return saI18n.t("core.avail." + (SA_AVAIL_LABELS.indexOf(value) >= 0 ? value : "unknown"));
       },
+      /* 「不可用」= 已知不可用。`unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），
+         按不可用处置会让全部引用挂警示（真机取证：alpha 项目勾上文件引用后四条全是「不可用」，文件其实都在） */
+      isUnavailable: function (asset) {
+        return asset.availability !== "available" && asset.availability !== "unknown";
+      },
       buildRow: function (row, index) {
         var s = saStore.state;
         if (row.kind === "grid") {
@@ -2930,7 +2936,7 @@
          缩略图管线交接的 box 是 .sa-thumb 里面的 .sa-thumb-media 子层（管线会整体改写该层的 className，
          详情栏的缩略图同款）——.sa-tag 与定位它的 .sa-thumb 不能交出去。 */
       card: function (asset) {
-        var unavailable = asset.availability !== "available";
+        var unavailable = saItems.isUnavailable(asset);
         var art = saUtil.fileArt(asset);
         var card = saUtil.el("div", "sa-card", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
         card.setAttribute("aria-label", asset.name);
@@ -2970,7 +2976,7 @@
           saUtil.el("span", note ? "sa-fileart-note" : "sa-fileart-caption", { text: note || art.ext || "" }));
       },
       listRow: function (asset) {
-        var unavailable = asset.availability !== "available";
+        var unavailable = saItems.isUnavailable(asset);
         var art = saUtil.fileArt(asset);
         var row = saUtil.el("div", "sa-listrow", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
         row.setAttribute("aria-label", asset.name);
@@ -3371,7 +3377,8 @@
       },
       show: function (entry) {
         var id = entry.asset.assetId;
-        if (!entry.asset || entry.asset.availability !== "available") { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }
+        if (!entry.asset) return;
+        if (saItems.isUnavailable(entry.asset)) { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }   // 未知（引用核对前）走下面的常规占位
         if (Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.paint(entry, saThumbs.cache[id]);
         else if (Object.prototype.hasOwnProperty.call(saThumbs.failed, id)) saThumbs.placeholder(entry, saThumbs.failed[id]);
         else if (!saThumbs.eligible(entry.asset)) saThumbs.placeholder(entry, "");

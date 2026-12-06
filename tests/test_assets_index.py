@@ -913,20 +913,28 @@ class P3FilterTests(_IndexCase):
                 self.assertError(self.call("list", 1, filter={"agent": bad}), "invalid_input")
         self.assertEqual(len(self.items(1, filter={"agent": None})), len(self.items(1)))    # null 同缺省
 
-    def test_availability_unavailable_is_the_exact_complement_of_available(self):
+    def test_availability_unavailable_means_known_bad_and_excludes_unknown(self):
+        # 「不可用」= 已知不可用（缺失 / 无权限 / 已变动 / 不支持）。`unknown` 是文件引用核对前的常态（§5.7、§8：核对后没变
+        # 也回到 unknown），不算不可用——算进去等于把全部引用显示成不可用（2026-12-06 真机取证）
+        known_bad = set(self.aq._UNAVAILABLE_SET)
+        self.assertEqual(known_bad, {"missing", "denied", "changed", "unsupported"})
+        self.assertNotIn("unknown", known_bad)
+        self.assertNotIn("available", known_bad)
         everything = self.items(1)
         available = self.ok(self.call("list", 1, filter={"availability": "available"}))
         unavailable = self.ok(self.call("list", 1, filter={"availability": "unavailable"}))
+        unknown = self.ok(self.call("list", 1, filter={"availability": "unknown"}))
         self.assertTrue(all(item["availability"] == "available" for item in available["items"]))
-        self.assertTrue(all(item["availability"] != "available" for item in unavailable["items"]))
-        available_ids = {item["assetId"] for item in available["items"]}
-        unavailable_ids = {item["assetId"] for item in unavailable["items"]}
-        self.assertEqual(available_ids & unavailable_ids, set())                        # 互斥
-        self.assertEqual(available_ids | unavailable_ids, {item["assetId"] for item in everything})   # 并集完整
-        self.assertEqual(available["filteredCount"] + unavailable["filteredCount"], len(everything))
+        self.assertTrue(all(item["availability"] in known_bad for item in unavailable["items"]))
+        self.assertTrue(all(item["availability"] == "unknown" for item in unknown["items"]))
+        ids_of = lambda response: {item["assetId"] for item in response["items"]}
+        self.assertFalse(ids_of(available) & ids_of(unavailable) or ids_of(available) & ids_of(unknown)
+                         or ids_of(unavailable) & ids_of(unknown))                       # 两两互斥
+        self.assertEqual(ids_of(available) | ids_of(unavailable) | ids_of(unknown), {item["assetId"] for item in everything})   # 合起来是全部
+        self.assertEqual(available["filteredCount"] + unavailable["filteredCount"] + unknown["filteredCount"], len(everything))
         self.assertEqual({item["availability"] for item in unavailable["items"]},
-                         {item["availability"] for item in everything} - {"available"})
-        # 引用集合：unknown 与 denied 都是「不可用」
+                         {item["availability"] for item in everything} - {"available", "unknown"})
+        # 引用集合：核对前恒为 unknown（不是不可用）；落在拒绝清单的才是不可用
         self.fx.mention("alpha-main", str(self.fx.home / ".ssh" / "id_rsa"), "-----BEGIN-----")
         self.fx._con.commit()
         self.reopen(2, "alpha-main")
@@ -934,8 +942,12 @@ class P3FilterTests(_IndexCase):
         self.assertGreaterEqual(len(refs), 3)
         refs_unavailable = self.ok(self.call("list", 2, filter={"collection": "references",
                                                                 "availability": "unavailable"}))
-        self.assertEqual({item["availability"] for item in refs_unavailable["items"]}, {"unknown", "denied"})
-        self.assertEqual(refs_unavailable["filteredCount"], len(refs))
+        refs_unknown = self.ok(self.call("list", 2, filter={"collection": "references",
+                                                            "availability": "unknown"}))
+        self.assertEqual({item["availability"] for item in refs_unavailable["items"]}, {"denied"})
+        self.assertEqual({item["availability"] for item in refs_unknown["items"]}, {"unknown"})
+        self.assertEqual(refs_unavailable["filteredCount"] + refs_unknown["filteredCount"], len(refs))
+        self.assertLess(refs_unavailable["filteredCount"], len(refs), "核对前的引用不算不可用")
         self.assertEqual(len(self.items(2, filter={"collection": "references", "availability": "available"})), 0)
         # 词表完整性：unavailable 与既有六个投影取值构成完整的筛选词表，未知值仍拒绝
         self.assertEqual(set(self.aq._AVAILABILITY_FILTERS), set(self.aq._AVAIL_RANK) | {"unavailable"})
