@@ -453,7 +453,7 @@ test('状态呈现：— / 不适用 / 共享进程 / 过期灰显 / ≈估算 /
   assert.ok(h.indexOf('共享进程') >= 1, '插件 CPU = — + 共享进程');
   assert.ok(h.indexOf('≈54%') >= 0, '估算前缀 ≈（视图 text/full 已带）');
   assert.ok(h.indexOf('2d 5h') >= 0 && h.indexOf('zu-rc-dim') >= 0, '过期样本保留最后有效值');
-  assert.ok(h.indexOf('过期 2m 0s 前') >= 0, '过期子行带时长');
+  assert.ok(/过期 2m \d+s 前/.test(h), '过期子行带时长（时长随夹具到渲染的真实间隔取整，容 runner 秒级时差）');
   /* 系统 Tab：错误短原因 + 重试入口（pluginRequest sysmon-refresh） */
   ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'system', '', true);
   h = body(ctx).innerHTML;
