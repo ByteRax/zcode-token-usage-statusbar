@@ -302,6 +302,34 @@ test("ping：不需要窗口也不碰文件 → succeeded；开关关着 → 不
   assert.equal(noResult(b, TICKET_B), true, "关闭态不写任何文件");
 });
 
+test("重放记忆满员逐出最旧：128 条容量是 DoS 防护，洪峰下最近 128 张票据仍在重放保护内，最早超出容量的失去保护", async () => {
+  const env = makeEnv();
+  for (let i = 1; i <= 130; i += 1) {
+    env.state.clock = T0 + i;
+    const id = hex32(i);
+    env.sandbox.assetsRedeemTicket(writeTicket(env, pingBody(id), undefined, id));
+  }
+  await env.sandbox.assetsActionIdle();
+  // 刚超出容量的最早两张（1、2）已被逐出：60 秒内重写按新票据赎回（容量取舍，分册 §5.2 记录）
+  env.state.clock = T0 + 200;
+  assert.equal((await redeem(env, pingBody(TICKET_A, { createdAt: T0 + 1 }), undefined, TICKET_A)).state, "succeeded", "被逐出的最旧票据不再有重放保护");
+  // 容量内的票据照旧有保护：第 129、130 张（TICKET_B/C 没用上，直接用 hex32(129/130)）
+  for (const i of [129, 130]) {
+    const id = hex32(i);
+    const r = await redeem(env, pingBody(id, { createdAt: T0 + i }), undefined, id);
+    assert.deepEqual([r.state, r.error, r.reason], ["failed", "expired", "replayed"], "第 " + i + " 张");
+  }
+});
+
+test("票据的 suggestedName 带冒号 → invalid_input/bad_ticket（Windows 的盘符 / 备用数据流语法，不进暂存）", async () => {
+  const env = makeEnv();
+  const file = refFile(env, "note.txt", "hello");
+  for (const name of ["C:evil.txt", "a:b.png", ":x"]) {
+    const r = await redeem(env, ticketBody("export", Object.assign({}, file, { name, ticket: undefined }), { ticket: hex32(70 + name.length) }));
+    assert.deepEqual([r.state, r.error, r.reason], ["failed", "invalid_input", "bad_ticket"], name);
+  }
+});
+
 test("票据不是普通文件或超过 4 KiB：不读、不写结果、不执行；超限的直接删除", async () => {
   const env = makeEnv();
   const name = writeTicket(env, { ticket: TICKET_A }, JSON.stringify(pingBody(TICKET_A)).padEnd(4097, " "));

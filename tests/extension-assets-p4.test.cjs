@@ -230,7 +230,7 @@ test("A2 非零补丁：首次快照写出 ping 票据（五个键）转探测�
   h.cleanup();
 });
 
-test("A3 探测中连续三次快照没有结果 → stale（bridge_unavailable），动作工具同步拒绝；失败的 ping 结果不翻真", async () => {
+test("A3 探测中连续三次快照都没有等到结果 → stale（bridge_unavailable），动作工具同步拒绝", async () => {
   const { h, mount } = await setup({
     worker: { respond: (msg) => (msg.op === "locator" ? { ok: false, error: { code: "artifact_missing" } } : undefined) },
   });
@@ -239,15 +239,10 @@ test("A3 探测中连续三次快照没有结果 → stale（bridge_unavailable�
   const tools = h.registeredViews["session-assets"].tools;
   const snap1 = await tools.assets_snapshot.run({}, viewArg);
   assert.strictEqual(snap1.capabilities.actionsReason, "bridge_probing", "首拍写票据转探测中");
-  // 写一张 failed 的 ping 结果：主桥应了但 ping 没成，不算探测成功
-  writeResult(h.runtimeDir, readSingleTicket(h.runtimeDir).payload.ticket, "failed", { error: "multi_window" });
-  h.emitRuntimeEvent("assets-result-x");
-  await mount.debugProcessRequests();
-  await H.flush();
   const snap2 = await tools.assets_snapshot.run({}, viewArg);
-  assert.strictEqual(snap2.capabilities.actionsReason, "bridge_probing", "failed 的 ping 结果不翻真");
+  assert.strictEqual(snap2.capabilities.actionsReason, "bridge_probing", "第二拍没等到结果");
   const snap3 = await tools.assets_snapshot.run({}, viewArg);
-  assert.strictEqual(snap3.capabilities.actionsReason, "bridge_probing", "第二拍没等到结果");
+  assert.strictEqual(snap3.capabilities.actionsReason, "bridge_probing", "第三拍没等到结果");
   const snap4 = await tools.assets_snapshot.run({}, viewArg);
   assert.deepStrictEqual(snap4.capabilities,
     { actions: false, actionsReason: "bridge_unavailable", preview: true, manualScope: true },
@@ -592,6 +587,85 @@ test("F open 命中本平台表 → denied/executable_file、不写票据；expo
   assert.strictEqual(M.isExecName(winPath), true, "反斜杠路径取基本文件名再查表");
   assert.strictEqual(M.isExecName("/x/payload." + localExt + "."), true, "结尾带点：系统会吞掉它，判断前先去掉（与主进程同一套取法）");
   assert.strictEqual(M.isExecName("/x/payload." + localExt + "  "), true, "结尾带空格同理");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- G2 审查修复回归（R1：待定过期、探测翻真、名字收紧、异常原因白名单） ---------- */
+
+test("G2a 另存为的对话框开 11 分钟后保存：账本仍在（待定 60 分钟）、结果照常入账、暂存删除", async () => {
+  const { h, mount } = await setup({ worker: { respond: respondFactory(stdLocatorMap(), stdContentMap()) } });
+  const env = await bindAndProbe(h, mount);
+  const tools = env.tools;
+  const g = env.bound.generation;
+  const reply = await tools.assets_export.run({ assetId: "att", generation: g }, env.viewArg);
+  assert.ok(reply.ok === true, "另存为票据已写");
+  const ticket = readSingleTicket(h.runtimeDir).payload.ticket;
+  const realNow = Date.now;
+  Date.now = () => realNow() + 11 * 60 * 1000;   // 对话框开 11 分钟（超过原 10 分钟待定上限）
+  try {
+    writeResult(h.runtimeDir, ticket, "succeeded");
+    h.emitRuntimeEvent("assets-result-x");
+    await mount.debugProcessRequests();
+    await H.flush();
+    const st = await tools.assets_action_status.run({ actionRef: reply.actionRef }, env.viewArg);
+    assert.equal(st.status, "succeeded", "待定 60 分钟内结果照常入账");
+    const staging = path.join(h.runtimeDir, "assets-staging");
+    assert.deepEqual(fs.existsSync(staging) ? fs.readdirSync(staging) : [], [], "暂存随结果删除");
+  } finally {
+    Date.now = realNow;
+  }
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("G2b ping 的 failed 结果同样证明桥在：probing 转 ok（R1：排队过期 / 被拒也是赎回链活着的证据）", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  const snap1 = await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(snap1.capabilities.actionsReason, "bridge_probing", "首拍写票据转探测中");
+  writeResult(h.runtimeDir, readSingleTicket(h.runtimeDir).payload.ticket, "failed", { error: "expired", reason: "ticket_ttl" });
+  h.emitRuntimeEvent("assets-result-x");
+  await mount.debugProcessRequests();
+  await H.flush();
+  const snap2 = await tools.assets_snapshot.run({}, viewArg);
+  assert.deepStrictEqual(snap2.capabilities, { actions: true, preview: true, manualScope: true },
+    "收到 failed 的 ping 结果也转 ok");
+  assert.strictEqual(mount.debugState().bridge, "ok");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("G2c suggestedName 的冒号收紧成下划线：暂存名与票据名都用收紧后的（R1：Windows 盘符 / ADS 语法）", async () => {
+  const { h, mount } = await setup({ worker: { respond: respondFactory(
+    { colon: { ok: true, kind: "artifact", suggestedName: "C:evil.txt", mime: "text/plain", sizeBytes: 5, collection: "default" } },
+    { colon: { state: "ok", data: Buffer.from("hello").toString("base64"), mime: "text/plain", sizeBytes: 5 } }) } });
+  const env = await bindAndProbe(h, mount);
+  const tools = env.tools;
+  const reply = await tools.assets_open.run({ assetId: "colon", generation: env.bound.generation }, env.viewArg);
+  assert.ok(reply.ok === true, "附件类走暂存打开");
+  const ticket = readSingleTicket(h.runtimeDir);
+  assert.ok(ticket.payload.suggestedName.indexOf(":") < 0, "票据名没有冒号");
+  assert.equal(ticket.payload.suggestedName, "C_evil.txt", "冒号与控制字符同等替换成下划线（收紧不做大小写归一）");
+  assert.ok(ticket.payload.path.indexOf(":") < 0, "暂存路径没有冒号");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("G2d 工具执行链异常的 reason 过白名单：worker 抛错带的陌生 reason 不外传（R1：与 locator 路径同一纪律）", async () => {
+  const base = respondFactory(stdLocatorMap(), stdContentMap());
+  const { h, mount } = await setup({ worker: { respond: (msg) => {
+    if (msg.op === "locator" && msg.assetId === "any") throw Object.assign(new Error("boom"), { reason: "leak_marker" });
+    return base(msg);
+  } } });
+  const env = await bindAndProbe(h, mount);
+  const tools = env.tools;
+  const r = await tools.assets_open.run({ assetId: "any", generation: env.bound.generation }, env.viewArg);
+  assert.equal(r.ok, undefined);
+  assert.equal(r.error.code, "unavailable");
+  assert.equal(JSON.stringify(r).includes("leak_marker"), false, "陌生 reason 不进应答");
   mount.deactivate();
   h.cleanup();
 });

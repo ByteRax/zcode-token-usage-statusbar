@@ -133,7 +133,9 @@ test("W5 tightenName 按规格放行的 win32 形态（钉现状，防无声变�
   assert.strictEqual(M.tightenName("report."), "report.", "结尾点原样保留");
   assert.strictEqual(M.tightenName("report. "), "report. ", "结尾点与空格原样保留");
   assert.strictEqual(M.tightenName(" x.txt"), " x.txt", "前导空格不是规格里的收紧项");
-  assert.strictEqual(M.tightenName("C:"), "C:", "裸盘符段没有分隔符，按基本名放行（赎回侧按 ADS / 盘符相对拒）");
+  // R1 审查 P3-4 收紧：冒号（Windows 盘符 / ADS 语法）在收紧一环替换成下划线（2026-12-06 修复，有意更新此钉）
+  assert.strictEqual(M.tightenName("C:"), "C_", "裸盘符段的冒号替换成下划线");
+  assert.strictEqual(M.tightenName("C:evil.txt"), "C_evil.txt", "盘符相对形态的冒号同样替换");
 });
 
 test("W6 win32 词法下的文件名拼接不变量：票据 / 结果名过 path.win32.join 后基本名仍精确匹配族正则；点开头的临时文件名永不进任何族", () => {

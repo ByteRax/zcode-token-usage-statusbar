@@ -302,7 +302,7 @@ function isExecName(p) {
 function tightenName(raw) {
   if (typeof raw !== "string") return null;
   let name = raw.replace(/[\\/]/g, "/").split("/").pop() || "";
-  name = name.replace(BAD_CHARS_RE, "_").slice(0, SUGGESTED_NAME_MAX);
+  name = name.replace(BAD_CHARS_RE, "_").replace(/:/g, "_").slice(0, SUGGESTED_NAME_MAX);   // 冒号：Windows 盘符 / ADS 语法，与控制字符同等处理
   if (!name || name === "." || name === "..") return null;
   return name;
 }
@@ -1948,8 +1948,8 @@ function createAssetsMount(ctx, deps) {
       if (e.status === "pending") {
         if (e.action !== "export" && t - e.createdAt > ACTION_SETTLE_MS) {
           settleAction(id, e, "failed", "timeout");
-        } else if (e.expiresAt < t) {
-          handleTable.delete(id);   // 待定 10 分钟后删除
+        } else if (t - e.createdAt > (e.action === "export" ? STAGING_OPEN_TTL_MS : HANDLE_TTL_MS)) {
+          handleTable.delete(id);   // 待定过期删除：另存为的对话框可以开很久，等 60 分钟（与暂存 TTL 对齐），其余 10 分钟
           decInflight(e.instanceId);
         }
         continue;
@@ -2016,12 +2016,11 @@ function createAssetsMount(ctx, deps) {
   /* ---------- 结果处理（动作分册 §4）：运行目录事件管线里优先处理 assets-result-*.json（读出即删） ---------- */
   function applyResult(payload) {
     if (payload.ticket === probeTicket && (bridgeState === "probing" || bridgeState === "stale")) {
-      // ping 的结果驱动能力状态（动作分册 §7）：succeeded 才算 ok 并通知视图重取；其余按没等到结果继续计数
-      if (payload.state === "succeeded") {
-        probeTicket = null;
-        bridgeState = "ok";
-        scheduleNotify();
-      }
+      // ping 的结果驱动能力状态（动作分册 §7）：结果文件只出自主进程的赎回链（先校验后原子写），所以任何
+      // 合形结果都证明桥在——succeeded 是直接应答，failed（排队过期、multi_window 被拒）同样是活着的证据
+      probeTicket = null;
+      bridgeState = "ok";
+      scheduleNotify();
       return;
     }
     let entryId = null;
@@ -2190,7 +2189,9 @@ function createAssetsMount(ctx, deps) {
           sweepExpiredActions();   // 新动作登记时顺带惰性结算与清理
           return { ok: true, actionRef, action, generation: rec.generation };
         } catch (e) {
-          return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
+          const knownReason = e && typeof e.reason === "string"
+            && (ACTION_LOCATOR_REASONS.has(e.reason) || e.reason === "call_timeout") ? e.reason : null;
+          return { error: { code: workerErrorCode(e), ...(knownReason ? { reason: knownReason } : {}) } };
         } finally {
           if (!claimReleased) rec.actionInflight = Math.max(0, rec.actionInflight - 1);
         }

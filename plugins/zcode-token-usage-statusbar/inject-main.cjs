@@ -5500,6 +5500,7 @@ function assetsNameBad(name) {
   if (typeof name !== "string" || name.length < 1 || name.length > ASSETS_NAME_MAX) return true;
   if (name === "." || name === "..") return true;
   if (name.indexOf("/") >= 0 || name.indexOf("\\") >= 0) return true;
+  if (name.indexOf(":") >= 0) return true;   // 冒号：Windows 的盘符 / 备用数据流语法，票据名要跨平台落暂存
   return ASSETS_CTRL_RE.test(name);
 }
 /* 路径字符串的形状（两套平台规则；pathImpl 作为入参，同一张用例表在 POSIX 与 win32 下各跑一遍）：绝对、规范化后与自身
@@ -5729,10 +5730,11 @@ function assetsRedeemTicket(name) {
   const verdict = body ? assetsTicketValid(body, ticket, now) : { error: "invalid_input", reason: "bad_ticket" };
   const replayed = assetsRedeemedTickets.has(ticket);
   assetsRedeemedTickets.set(ticket, now);
-  if (assetsRedeemedTickets.size > ASSETS_REDEEM_REMEMBER_MAX) {
-    for (const [key, at] of assetsRedeemedTickets) {
-      if (now - at > ASSETS_REDEEM_REMEMBER_MS || assetsRedeemedTickets.size > ASSETS_REDEEM_REMEMBER_MAX) assetsRedeemedTickets.delete(key);
-    }
+  for (const [key, at] of assetsRedeemedTickets) {
+    if (now - at > ASSETS_REDEEM_REMEMBER_MS) assetsRedeemedTickets.delete(key);
+  }
+  while (assetsRedeemedTickets.size > ASSETS_REDEEM_REMEMBER_MAX) {
+    assetsRedeemedTickets.delete(assetsRedeemedTickets.keys().next().value);   // 满员逐出最旧（Map 保插入序）：容量是 DoS 防护，洪峰下最早超出容量的票据失去重放保护
   }
   const rejected = replayed ? { error: "expired", reason: "replayed" } : verdict;
   assetsActionChain = assetsActionChain
