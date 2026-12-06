@@ -207,6 +207,8 @@
     .sa-mask-icon .sa-icon { width: 3em; height: 3em; stroke-width: 1.2; }
     .sa-mask-title { color: var(--sa-fg); font-size: 1.17em; font-weight: 600; }
     .sa-mask-text { max-width: 34em; overflow-wrap: anywhere; }
+    .sa-mask-text p + p { margin-top: 4px; }
+    .sa-mask-hint { color: var(--sa-faint); font-size: .92em; }   /* 附注（如右键入口提示）比正文弱一档 */
     .sa-mask-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 
     .sa-help { position: fixed; z-index: 30; top: 52px; right: 12px; width: min(360px, calc(100vw - 24px)); padding: 12px 14px; border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); background: var(--sa-card); box-shadow: var(--sa-shadow); }
@@ -473,6 +475,7 @@
         "core.kpi.sessions": "关联会话",
         "core.kpi.sessions.sub": "当前范围",
         "core.type.all": "全部",
+        "core.type.nav": "按类型筛选",
         "core.type.image": "图片",
         "core.type.document": "文档",
         "core.type.spreadsheet": "表格",
@@ -515,6 +518,7 @@
         "core.sort.size": "大小",
         "core.sort.type": "类型",
         "core.layout.grid": "网格",
+        "core.layout.nav": "切换布局",
         "core.layout.list": "列表",
         "core.layout.timeline": "时间线",
         "core.result": "显示 {shown} / {total} 个资源 · {layout}",
@@ -624,6 +628,7 @@
         "core.kpi.sessions": "Sessions",
         "core.kpi.sessions.sub": "In this scope",
         "core.type.all": "All",
+        "core.type.nav": "Filter by type",
         "core.type.image": "Images",
         "core.type.document": "Documents",
         "core.type.spreadsheet": "Spreadsheets",
@@ -666,6 +671,7 @@
         "core.sort.size": "Size",
         "core.sort.type": "Type",
         "core.layout.grid": "Grid",
+        "core.layout.nav": "Switch layout",
         "core.layout.list": "List",
         "core.layout.timeline": "Timeline",
         "core.result": "Showing {shown} / {total} · {layout}",
@@ -1689,7 +1695,11 @@
         var value = typeof ev.target.value === "string" ? ev.target.value : "";
         saStore.set({ searchDraft: value });
         var query = value.trim();
-        if (query.length > 200) { saShell.toast(saI18n.t("core.toast.queryTooLong")); return; }
+        if (query.length > 200) {
+          saActions.searchDebounce.cancel();   // 输入框里已经是超长词：此前在途的防抖一并撤掉，不发请求
+          saShell.toast(saI18n.t("core.toast.queryTooLong"));
+          return;
+        }
         saActions.searchDebounce.call(query);
       },
       onChange: function (ev) {
@@ -1786,16 +1796,21 @@
             saStore.set({ phase: "error", error: r.code === "timeout" ? "timeout" : r.code === "denied" ? "denied" : "unavailable", listLoaded: true });
             return null;
           }
-          if (r.data.status === "unbound") saActions.clearData();
+          if (SA_MASK_PHASES.indexOf(r.data.status) >= 0) saActions.clearData();   // 未绑定 / 权限失效：旧数据一律不留（§8）
           saActions.applySnapshot(r.data);
           return r.data;
         });
       },
-      /* 整页重置后重取：打开、选定新范围、加载失败后的重试 */
+      /* 整页重置后重取：打开、选定新范围、加载失败后的重试。
+         筛选与搜索词一并回到缺省（与被右键打开同一条路径）：旧范围的会话筛选对
+         新范围没有意义，留着只会得到一个解释不了的空结果。布局与排序保留。 */
       reload: function (extra) {
         saActions.finishRefresh();
         saItems.resetScroll();
-        saActions.clearData(Object.assign({ snapshotCounts: null, collectionCounts: null, sessionOptions: [], sessionsComplete: true,
+        var input = saSkeleton.el("sa-search");
+        if (input) input.value = "";
+        saActions.clearData(Object.assign({ filters: saFilters.defaults(), searchDraft: "",
+          snapshotCounts: null, collectionCounts: null, sessionOptions: [], sessionsComplete: true,
           sessionsLoading: false, phase: "loading" }, extra || {}));
         saActions.sessionsSeq += 1;
         return saActions.refreshSnapshot().then(function (data) {
@@ -1944,7 +1959,9 @@
             });
             var next = typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null;
             if (next && options.length < SA_SESSIONS_MAX) return page(next, retried);
-            saStore.set({ sessionOptions: options, sessionsComplete: !next, sessionsLoading: false });
+            var capped = options.length > SA_SESSIONS_MAX;   // 整页并入后可能越过 300：截到 300 并按未取全处理
+            if (capped) options.length = SA_SESSIONS_MAX;
+            saStore.set({ sessionOptions: options, sessionsComplete: !next && !capped, sessionsLoading: false });
           });
         }
         return page(null, false);
@@ -1966,10 +1983,10 @@
         saActions.select(id);
         saLightbox.open(asset, trigger || null);
       },
-      /* 任一筛选或排序变化：清游标、取首页、回到滚动顶部；选中项不在新结果里就取消选中 */
+      /* 任一筛选或排序变化：清游标、取首页、回到滚动顶部；选中项不在新结果里就取消选中
+         （取消与否由首页回包按结果判定，不提前清：仍在结果里的选中项保留） */
       reloadList: function () {
         saItems.resetScroll();
-        saStore.set({ selectedId: "" });
         return saActions.loadFirst();
       },
       setFilter: function (key, value) {
@@ -2179,7 +2196,7 @@
         /* 类型导航：数字是当前集合的全范围分类计数 */
         var tabCounts = s.collectionCounts || counts;
         var tabs = saSkeleton.el("sa-tabs");
-        saShell.attr(tabs, "aria-label", t("core.type.all"));
+        saShell.attr(tabs, "aria-label", t("core.type.nav"));
         var tabList = tabs.querySelectorAll("[data-sa-type]");
         for (var i = 0; i < tabList.length; i += 1) {
           var tab = tabList[i];
@@ -2204,7 +2221,7 @@
         saShell.text("sa-filter-count", String(active));
         saShell.hidden(saSkeleton.el("sa-filter-count"), active === 0);
         var seg = saSkeleton.el("sa-layout-seg");
-        saShell.attr(seg, "aria-label", t("core.layout.grid"));
+        saShell.attr(seg, "aria-label", t("core.layout.nav"));
         var segList = seg.querySelectorAll("[data-sa-set-layout]");
         for (var j = 0; j < segList.length; j += 1) {
           var layout = segList[j].getAttribute("data-sa-set-layout");
@@ -2494,6 +2511,14 @@
         var value = typeof ev.target.value === "string" ? ev.target.value : "";
         saStore.set({ picker: Object.assign({}, saStore.state.picker, { query: value }) });
       },
+      /* 下钻用的项目名按令牌从已加载的条目里取（标签是用户数据，只进文本，不进属性——§18） */
+      pickerLabel: function (token) {
+        var items = saStore.state.picker.items;
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i] && items[i].token === token && typeof items[i].label === "string") return items[i].label;
+        }
+        return "";
+      },
       onPickerClick: function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== "function") return;
@@ -2509,7 +2534,7 @@
         var token = row.getAttribute("data-sa-token");
         if (action === "picker-whole") { saActions.pickScope(token); return; }   // 项目行上的「查看整个项目」
         if (row.getAttribute("data-sa-kind") === "session") { saActions.pickScope(token); return; }
-        saShell.drill(token, row.getAttribute("data-sa-label") || "");
+        saShell.drill(token, saShell.pickerLabel(token));
       },
       onPickerKey: function (ev) {
         var picker = saSkeleton.el("sa-picker");
@@ -2553,7 +2578,8 @@
         saShell.text("sa-picker-grant", t("core.grant"));
         saShell.hidden(grant, p.code !== "denied");
         saShell.text("sa-picker-error", p.error);
-        var sig = [p.items.length, p.query, saI18n.lang, p.loading, sessionsLevel].join("|") + "#" + p.items.map(function (item) { return item.token; }).join(",");
+        var sig = [p.items.length, p.query, saI18n.lang, p.loading, sessionsLevel].join("|") + "#" +
+          p.items.map(function (item) { return item && typeof item.token === "string" ? item.token : ""; }).join(",");
         if (sig === saShell.pickerSig) return;
         saShell.pickerSig = sig;
         var list = saUtil.clear(saSkeleton.el("sa-picker-list"));
@@ -2567,7 +2593,7 @@
           var project = item.kind !== "session";
           var disabled = project && item.remote === true;
           var row = saUtil.el("div", "sa-pickrow", { attrs: {
-            "data-sa-token": item.token, "data-sa-kind": project ? "project" : "session", "data-sa-label": label,
+            "data-sa-token": item.token, "data-sa-kind": project ? "project" : "session",
             role: "button", tabindex: "0" } });
           saShell.attr(row, "aria-disabled", disabled ? "true" : null);
           saShell.attr(row, "aria-label", label + (disabled ? " (" + t("core.picker.remote") + ")" : ""));

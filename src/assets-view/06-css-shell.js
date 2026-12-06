@@ -96,6 +96,8 @@
     .sa-mask-icon .sa-icon { width: 3em; height: 3em; stroke-width: 1.2; }
     .sa-mask-title { color: var(--sa-fg); font-size: 1.17em; font-weight: 600; }
     .sa-mask-text { max-width: 34em; overflow-wrap: anywhere; }
+    .sa-mask-text p + p { margin-top: 4px; }
+    .sa-mask-hint { color: var(--sa-faint); font-size: .92em; }   /* 附注（如右键入口提示）比正文弱一档 */
     .sa-mask-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 
     .sa-help { position: fixed; z-index: 30; top: 52px; right: 12px; width: min(360px, calc(100vw - 24px)); padding: 12px 14px; border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); background: var(--sa-card); box-shadow: var(--sa-shadow); }
