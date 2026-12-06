@@ -1,4 +1,4 @@
-/* src/overlay/00-ui-b-primitives.js —— 行式 tooltip 原语。
+/* src/overlay/00-ui-b-primitives.js —— 行式 tooltip 原语（specs/ui-design-system.md §11.1，Phase 2 W1b）。
  * 职责：行式 tooltip 行（zuRtRow）、行式行的 CSS 文本（zuRtCss）、额度分段轨道的分段
  * （zuQuotaSegHtml）三份纯字符串拼接原语。加载位置：文件名字典序在 00-ui-a-tokens-and-icons.js
  * 与 00-ui-c-formatters.js 之间、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部；三个原语

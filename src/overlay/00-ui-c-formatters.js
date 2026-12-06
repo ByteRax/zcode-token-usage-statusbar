@@ -1,4 +1,4 @@
-/* src/overlay/00-ui-c-formatters.js —— 跨端格式化公共纯函数层。
+/* src/overlay/00-ui-c-formatters.js —— 跨端格式化公共纯函数层（specs/ui-design-system.md §6，Phase 2 W1a）。
  * 职责：数字缩写、金额、转义、完整时间戳、百分比的同源纯函数。桌面分片以薄 wrapper 委托到这里
  * （07 分片 cnUnit/fmtMoney/fmtStartS、01 分片 unit2/fxTip money），扩展两页与 WorkBuddy 保留各自实现、
  * 由契约测试锁同源（tests/overlay-formatters-golden.test.cjs、tests/extension-ui-tokens.test.cjs、
