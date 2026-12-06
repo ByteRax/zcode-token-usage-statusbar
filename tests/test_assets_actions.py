@@ -366,5 +366,100 @@ class FileActionStaticTests(unittest.TestCase):
         self.assertIn("file", self.aq._MODES)
 
 
+HOME_WIN = r"C:\Users\w"
+
+
+class WinabClassifyPathTests(unittest.TestCase):
+    """`classify_reference_path` 的 win32 形态标记（数据分册 §7.3；动作分册 §5.2 引用同一份策略）。
+
+    纯字符串判断：home 与被测路径用同族字面量，在哪个平台上跑结果都一致；APPDATA / LOCALAPPDATA
+    隔离掉，Windows 凭据目录规则只对显式注入的 env 生效（写法照 tests/test_assets_resolver.py）。
+    相对 / UNC / 设备 / 备用数据流的对抗矩阵在 tests/test_assets_resolver.py 已有；这里从文件动作链的
+    视角钉 win32 补充形态：正斜杠写法的设备命名空间、盘符相对路径、盘符正斜杠形态的规范化、保留设备名
+    的现状（策略没有保留名标记：命中敏感清单照拒、其余放行）、逐段尾点尾空格归一。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.aq, _fixture = load_modules("actions-winab-static")
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"APPDATA": "", "LOCALAPPDATA": ""}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def classify(self, path, home=HOME_WIN, env=None):
+        return self.aq.classify_reference_path(path, home=home, env=env if env is not None else {})
+
+    def test_win32_unsupported_form_markers(self):
+        """反斜杠相对、盘符相对、UNC、设备命名空间（含正斜杠写法）→ unsupported 带静态标记，不出路径。"""
+        for path, reason in (
+                ("docs\\rel-notes.txt", "relative_path"),
+                ("C:notes.txt", "relative_path"),           # 盘符后没有分隔符：盘符相对，不是 win 绝对形态
+                (r"\\server\share\x.txt", "unc_path"),
+                ("//server/share/x.txt", "unc_path"),
+                (r"\\?\C:\data\x.txt", "device_path"),
+                (r"\\.\C:\data\x.txt", "device_path"),
+                ("//?/C:/data/x.txt", "device_path"),       # 正斜杠写法的设备命名空间同样要认出
+                ("//./C:/data/x.txt", "device_path"),
+        ):
+            with self.subTest(path=path):
+                result = self.classify(path)
+                self.assertEqual(result["state"], "unsupported")
+                self.assertEqual(result["reason"], reason)
+                self.assertIsNone(result["path"])
+
+    def test_alternate_data_stream_marker(self):
+        """盘符之后还带冒号只会是备用数据流：读到的是流不是那个文件 → unsupported/invalid_path。"""
+        for path in (r"C:\data\notes.txt:hidden", "C:/data/key.pem::$DATA"):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path),
+                                 {"state": "unsupported", "path": None, "reason": "invalid_path"})
+
+    def test_forward_slash_drive_form_is_win_absolute_and_normalized(self):
+        """正斜杠的盘符路径同样是 win 绝对形态：反斜杠折成正斜杠、盘符大写、其余大小写保留。"""
+        self.assertEqual(self.classify("c:/users/w/notes.txt"),
+                         {"state": "ok", "path": "C:/users/w/notes.txt", "reason": None})
+
+    def test_reserved_device_names_have_no_dedicated_marker(self):
+        """保留设备名在数据层策略里没有专用标记（数据分册 §7.3 的清单没有这一条；主进程赎回侧的
+        win32 规则才拒它）：命中敏感清单照拒，其余按 ok 放行——真去读时文件系统自己会失败。
+        钉现状防无声变化：将来若给策略加保留名标记，这些断言就是要有意更新的事实。"""
+        self.assertEqual(self.classify(r"C:\Users\w\con.pem")["reason"], "deny_sensitive_file")
+        for path in (r"C:\Users\w\con.txt", r"C:\Users\w\nul", r"C:\data\com1.db"):
+            self.assertEqual(self.classify(path)["state"], "ok", path)
+
+    def test_trailing_dots_and_spaces_are_stripped_per_segment(self):
+        """Windows 会吞掉每段末尾的点与空格：比对键逐段归一，`.env.` 就是 `.env`、`.ssh. ` 就是 `.ssh`。"""
+        self.assertEqual(self.classify(r"C:\Users\w\.env.")["reason"], "deny_sensitive_file")
+        self.assertEqual(self.classify(r"C:\Users\w\.ssh. \id_rsa. ")["reason"], "deny_sensitive_dir")
+
+
+class WinabLocatorWinFormTests(ActionsCase):
+    """locator 视角的 win32 形态标记（动作分册 §3.1：形态不支持带数据分册 §7.3 的静态标记）。
+
+    在既有「相对 / UNC / 设备」用例（`LocatorFileFieldTests`）之外，补备用数据流、正斜杠设备命名空间
+    与跨族路径三条；路径是纯字符串，夹具不要求它们真实存在。宿主 home 是 POSIX 形态（合成库的临时目录），
+    带盘符的 Windows 引用路径按跨族拒绝——这正是 POSIX 宿主上的 A/B 事实。
+    """
+
+    TAG = "actions-winab-locator"
+
+    def test_ads_device_and_cross_family_markers_through_locator(self):
+        fx = self.fx
+        fx.mention("alpha-main", "C:/data/ads-notes.txt:hidden", "ads")
+        fx.mention("alpha-main", "//?/C:/data/dev2-notes.txt", "device")
+        fx.mention("alpha-main", "C:/data/winref-notes.txt", "cross-family")
+        fx._con.commit()
+        self.reopen_main()
+        for name, reason in (("ads-notes.txt:hidden", "invalid_path"),
+                             ("dev2-notes.txt", "device_path"),
+                             ("winref-notes.txt", "cross_family_path")):
+            with self.subTest(name=name):
+                item, ref = self.reference(name, 2)
+                self.assertEqual((ref["availability"], ref["availabilityReason"]), ("unsupported", reason))
+                self.locator_error(item["assetId"], "unsupported", reason, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
