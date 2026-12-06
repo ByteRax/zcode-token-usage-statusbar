@@ -56563,7 +56563,7 @@ function zuRcTopMenuKey(e) {
       ".zu-src-status{flex:1 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-src-feedback:empty{display:none}.zu-src-feedback{flex-basis:100%;min-height:1.35em;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
       ".zu-feedback-error{color:var(--zu-ui-c-danger,var(--color-destructive,#d8482f))}" +
-      ".zu-src-refresh{background:none;border:none;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px}" +
+      ".zu-src-refresh{background:none;border:none;color:inherit;cursor:pointer;font-size:var(--ui-font-size,14px);line-height:1;padding:2px 4px}" +
       ".zu-src-refresh:disabled{opacity:.4;cursor:default}" +
       ".zu-src-refresh[aria-busy=true]{animation:zupulse 1s ease-in-out infinite;cursor:progress}" +
       ".zu-src-refresh:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa))}" +
