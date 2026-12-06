@@ -70,7 +70,8 @@
   - 项目行：来源必须在 `section[data-project-id][data-project-host="local"]` 内；非本机 Host 不注入。
   - 任务行：`[data-testid="task-item-<taskId>"][data-task-item-key]`，标签名不限（按分组视图里分组内的行是 `div`，
     其余视图是 `li`）。`taskId` 取 testid 后缀并必须符合会话 id 形状。工作区键只是**声明**，取自
-    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`；按分组视图分组内的行同时带
+    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`（分隔符取**最后一个冒号**：工作区键是原样的
+    工作目录或远端身份、自身可以含冒号，而会话 id 的形状里没有冒号）；按分组视图分组内的行同时带
     `data-grouped-task-key`，两个属性值相同，且是 `encodeURIComponent(<workspaceKey> + "\u0000" + <taskId>)`——
     先核对两属性相等，再用 `decodeURIComponent` 解码一次（解码失败即拒），解码值必须以 `"\u0000<taskId>"` 结尾且
     不含第二个 NUL。两种形态得到的 `workspaceKey` 都要经权威校验。置顶 / 最近更新 / 未读列表里的行不在项目

@@ -454,6 +454,51 @@ test('capture: grouped view rows (percent-encoded key + data-grouped-task-key) d
   assert.equal(ctx.requests[0].extra.scope.sessionId, taskId);
 });
 
+test('capture: plain keys whose workspaceKey itself contains colons split at the LAST colon', () => {
+  // 宿主把键拼成 `${工作区键}:${taskId}`，工作区键是原样的工作目录或远端身份（resolveWorkspaceStateKey）：
+  // Windows 盘符、带冒号的远端身份都会让冒号出现在分隔符之前；会话 id 的形状里没有冒号
+  const cases = [
+    ['C:\\Users\\me\\proj-a', 'sess_win-1'],
+    ['ssh://host:2222/ws', 'sess_idn-1'],
+    ['/a/b:c/d', 'sess_colon-1'],
+  ];
+  for (const [wsKey, taskId] of cases) {
+    const { menu } = makeTaskMenu(0);
+    const { row } = makeTaskRow(wsKey, taskId);
+    const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON });
+    boot(ctx);
+    fireCtxMenu(ctx, row);
+    runScan(ctx);
+    ourItemOf(menu).click();
+    assert.equal(ctx.requests[0].extra.scope.workspaceKey, wsKey, '工作区键取到最后一个冒号之前：' + wsKey);
+    assert.equal(ctx.requests[0].extra.scope.sessionId, taskId);
+  }
+});
+
+test('scope over 2 KiB in UTF-8 bytes is refused even when its code-unit length is under the limit', () => {
+  const { menu } = makeTaskMenu(0);
+  const wsKey = '/' + '水'.repeat(700);   // 701 个码元、2101 个 UTF-8 字节
+  const { row } = makeTaskRow(wsKey, 'sess_cjk');
+  const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON });
+  boot(ctx);
+  fireCtxMenu(ctx, row);
+  runScan(ctx);
+  assert.ok(ourItemOf(menu), '行本身有效，入口照常注入');
+  ourItemOf(menu).click();
+  assert.deepEqual(ctx.requests, [], '按 UTF-8 字节超 2 KiB 的 scope 不发请求（与主桥同口径）');
+  assert.equal(ctx.FATAL.sessionAssetsErr.n, 1, '计一次失败');
+  // 对照：同样码元数的 ASCII 路径在限内，照常发出
+  const okKey = '/' + 'x'.repeat(700);
+  const { row: okRow } = makeTaskRow(okKey, 'sess_ascii');
+  const ctx2 = makeCtx({ menus: [makeTaskMenu(0).menu], pluginState: CAPS_ON });
+  boot(ctx2);
+  fireCtxMenu(ctx2, okRow);
+  runScan(ctx2);
+  ourItemOf(ctx2.menus[0]).click();
+  assert.equal(ctx2.requests.length, 1, '701 字节的 ASCII 路径在 2 KiB 内');
+  assert.equal(ctx2.requests[0].extra.scope.workspaceKey, okKey);
+});
+
 for (const bad of [
   ['two attrs unequal', (ws, id) => ({ key: ws + ':' + id, grouped: encTaskKey(ws, id) + 'x' })],
   ['decode failure', () => ({ key: '%zzbad', grouped: '%zzbad' })],

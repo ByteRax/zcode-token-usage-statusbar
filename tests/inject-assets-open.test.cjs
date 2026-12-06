@@ -3,7 +3,7 @@
 // assets 区块真实函数切片直跑（手动时钟 + 手动定时器 + 真 fs 临时目录）：入参校验矩阵、开关严格 true、
 // SA-09 两道窗口计数（含投递前窗口变化补写撤销请求）、同批归并、同窗在途归并、容量只逐出已过期/已应答、
 // 请求文件形状与原子写、应答校验（畸形忽略直到超时）与回执形状、定时器不泄漏、日志不记 scope、
-// 启动清理四族文件、状态帧 sessionAssets、pollPluginRequests 分发分支（含 .catch 兜底）。
+// 启动清理四族文件、状态帧 sessionAssets、能力帧刷新点（hotTickBody 每拍调用）、pollPluginRequests 分发分支（含 .catch 兜底）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -19,6 +19,7 @@ const SOURCE = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "u
 const BLOCK = sliceInject("/* ---------- 会话资源中心", "\n/* ---------- 统计详情中心");
 const POLL = sliceInject("async function pollPluginRequests() {", "setInterval(pollPluginRequests, 1000);");
 const PUSH = getInjectSlice("pushPluginState");
+const HOT = sliceInject("function hotTickBody() {", "setInterval(hotTickBody, hotTickMs);");
 
 const UUID = "c3ee9b24-8c1d-4a72-9a49-1f0ea9c11d02";
 const REQ_RE = /^assets-req-(\d{12})-([0-9a-f]{32})\.json$/;
@@ -531,6 +532,112 @@ test("assetsExtensionCaps 真函数：sessionAssets 严格 true 且 ext-status.j
   assert.equal(env.sandbox.assetsExtensionCaps(), false, "缺 sessionAssets 键");
   fs.writeFileSync(stPath(), JSON.stringify({ ts: env.state.clock0, sessionAssets: "yes" }));
   assert.equal(env.sandbox.assetsExtensionCaps(), false, "非严格 true");
+});
+
+/* ---------- 能力帧刷新点（分册 §2.3） ---------- */
+
+/* hotTickBody + assets 区块真函数切片：手动节拍；ext-status.json 落在真临时目录；stat 与推帧记数 */
+function makeHotEnv(cfg) {
+  const dir = tmp();
+  const state = { pushes: 0, stats: 0, hotCalls: 0, cfg };
+  const realStat = fs.statSync;
+  const sandbox = {
+    fs: Object.assign({}, fs, {
+      statSync: (p, ...rest) => { if (String(p).endsWith("ext-status.json")) state.stats += 1; return realStat(p, ...rest); },
+    }),
+    path,
+    HERE: dir, ZUSAGE: path.join(dir, "zusage.py"),
+    readCfgCached: () => state.cfg,
+    residentAllowed: () => true, stopResident: () => {}, syncMainCadence: () => {}, mainPaused: () => false,
+    hotReloadIfChanged: () => { state.hotCalls += 1; }, hotReloadMainModules: () => {},
+    overlayMtimeKnown: false, zusageMtime: 0, pricingMtime: 0, pyRes: null,
+    LOG: () => {},
+    broadcastPluginState: () => { state.pushes += 1; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(BLOCK + "\n" + HOT, sandbox);
+  return {
+    state, sandbox, dir,
+    tick: () => sandbox.hotTickBody(),
+    setStatus: (body) => fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify(body)),
+  };
+}
+
+test("能力帧刷新点：开关关着零足迹；打开即推一帧；ext-status.json 变化才再推；关闭再推一帧后归零", () => {
+  const env = makeHotEnv({});
+  for (let i = 0; i < 5; i++) env.tick();
+  assert.equal(env.state.stats, 0, "开关关闭且从未打开：不 stat ext-status.json");
+  assert.equal(env.state.pushes, 0, "也不推帧");
+  // 运行期打开开关：下一拍即推一帧（此刻扩展进程可能还没写状态文件）
+  env.state.cfg = { session_assets_enabled: true };
+  env.tick();
+  assert.equal(env.state.pushes, 1, "开关打开 → 补推一帧");
+  env.tick();
+  env.tick();
+  assert.equal(env.state.pushes, 1, "没有变化不重复推");
+  assert.equal(env.state.stats, 3, "开着的每一拍 stat 一次");
+  env.setStatus({ v: 1, sessionAssets: false, ts: 1 });
+  env.tick();
+  assert.equal(env.state.pushes, 2, "扩展进程写出状态文件 → 推一帧");
+  env.tick();
+  assert.equal(env.state.pushes, 2);
+  env.setStatus({ v: 1, sessionAssets: true, ts: 2, openSession: true });   // mtime 与大小都变
+  env.tick();
+  assert.equal(env.state.pushes, 3, "扩展激活（sessionAssets 变真）→ 推一帧，渲染端据此注入入口");
+  env.tick();
+  assert.equal(env.state.pushes, 3);
+  // 运行期关闭：补推一帧让渲染端摘掉入口，此后不再 stat
+  env.state.cfg = { session_assets_enabled: false };
+  const statsBefore = env.state.stats;
+  env.tick();
+  assert.equal(env.state.pushes, 4, "开关关闭 → 推一帧");
+  env.tick();
+  env.tick();
+  assert.equal(env.state.pushes, 4);
+  assert.equal(env.state.stats, statsBefore + 1, "关闭后只再 stat 这一次，随后零足迹");
+  // 再打开：文件没变也推（开关本身变了）
+  env.state.cfg = { session_assets_enabled: true };
+  env.tick();
+  assert.equal(env.state.pushes, 5, "再次打开 → 推一帧");
+  // 状态文件被删（例如换了运行目录）再出现：各推一帧
+  fs.unlinkSync(path.join(env.dir, "ext-status.json"));
+  env.tick();
+  assert.equal(env.state.pushes, 6, "状态文件消失 → 推一帧");
+  env.setStatus({ v: 1, sessionAssets: true, ts: 3 });
+  env.tick();
+  assert.equal(env.state.pushes, 7, "状态文件重新出现 → 推一帧");
+});
+
+test("能力帧刷新点：hot_reload:false 或全部窗口隐藏时照样刷新；非布尔真值与缺席 cfg 都不算打开", () => {
+  const env = makeHotEnv({ session_assets_enabled: true, hot_reload: false });
+  env.tick();
+  assert.equal(env.state.pushes, 1, "hot_reload:false 不影响刷新点");
+  assert.equal(env.state.hotCalls, 0, "热更本身仍被门控");
+  env.sandbox.mainPaused = () => true;
+  env.setStatus({ v: 1, sessionAssets: true, ts: 9 });
+  env.tick();
+  assert.equal(env.state.pushes, 2, "窗口全部隐藏时照样刷新（变化才推）");
+  const truthy = makeHotEnv({ session_assets_enabled: "yes" });
+  truthy.tick();
+  truthy.tick();
+  assert.equal(truthy.state.pushes, 0, "非布尔真值按关闭");
+  assert.equal(truthy.state.stats, 0);
+  // readCfgCached() 在真实代码里恒返回对象（缺文件给默认壳），hotTickBody 不会拿到 null；
+  // 刷新点自身对缺席 / 非对象 cfg 也按关闭处理（不 stat、不推、不抛）
+  const none = makeHotEnv({});
+  assert.doesNotThrow(() => none.sandbox.assetsFrameRefresh(null));
+  assert.doesNotThrow(() => none.sandbox.assetsFrameRefresh("yes"));
+  assert.equal(none.state.pushes, 0, "cfg 缺席按关闭");
+  assert.equal(none.state.stats, 0);
+});
+
+test("冷接线静态守卫：刷新点挂在 hotTickBody 里、带 typeof 守卫、早于热更门控；assets 区块不新增定时器", () => {
+  const at = HOT.indexOf("assetsFrameRefresh(cfg)");
+  assert.ok(at > 0, "hotTickBody 调用刷新点");
+  assert.ok(HOT.indexOf('typeof assetsFrameRefresh === "function"') > 0, "typeof 守卫（切片测试沙箱里没有它）");
+  assert.ok(at < HOT.indexOf("cfg.hot_reload === false || mainPaused(cfg)"), "早于热更 / 隐藏门控");
+  assert.equal(/setInterval\(/.test(BLOCK), false, "assets 区块不新增定时器");
+  assert.ok(BLOCK.indexOf("function assetsFrameRefresh(cfg) {") > 0);
 });
 
 /* ---------- 静态结构守卫 ---------- */

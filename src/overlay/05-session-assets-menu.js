@@ -6,7 +6,8 @@
    * 观察器只挂 body 直属子节点（Radix portal 进出才触发，不进热路径）。
    * 身份模型（总纲 §4 冻结）：项目行取 section[data-project-id][data-project-host="local"] 的
    * data-project-id；任务行取 [data-testid="task-item-<taskId>"] 的后缀与 data-task-item-key
-   * （普通行按首个冒号切、按分组视图行带 data-grouped-task-key 且是百分号编码的
+   * （普通行按最后一个冒号切——工作区键是原样的路径或远端身份、自身可含冒号；按分组视图行带
+   * data-grouped-task-key 且是百分号编码的
    * encodeURIComponent(workspaceKey + NUL + taskId)）——workspaceKey 只是声明，权威在扩展进程。
    * 任务菜单宿主项没有稳定 testid，锚点是五种语言文案表（appHeader.goToProviderConfig、
    * taskList.viewModelTrajectory）加结构签名（无 aria-labelledby、首项 task-group-move-menu、
@@ -74,6 +75,18 @@
     if (/[\u0000-\u001f\u007f]/.test(v) || /[\ud800-\udfff]/.test(v)) return null;
     return v;
   }
+  /* UTF-8 字节数（主桥的 2 KiB 门按字节计：按码元数会把中文路径少算三倍，放行的请求到主桥才被拒） */
+  function zuSaUtf8Len(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c < 0xdc00) { n += 4; i++; }   // 代理对（行身份的字符串门已拒孤立代理项）
+      else n += 3;
+    }
+    return n;
+  }
   function zuSaIsSection(el) {
     try {
       var tag = el.tagName || el.tag || "";
@@ -120,7 +133,10 @@
       if (parts.length !== 2 || parts[1] !== taskId) return null;   // 须以 NUL+taskId 结尾且不含第二个 NUL
       wsKey = parts[0];
     } else {
-      var at = key.indexOf(":");
+      /* 分隔符是最后一个冒号：宿主把键拼成 `${工作区键}:${taskId}`（TaskListItem.tsx），工作区键是原样的工作
+       * 目录或远端身份（resolveWorkspaceStateKey），自身可以含冒号——Windows 盘符 `C:\…`、带冒号的远端身份；
+       * 会话 id 的形状里没有冒号，按首个冒号切会把 `C` 当成工作区键。 */
+      var at = key.lastIndexOf(":");
       if (at < 0) return null;
       wsKey = key.slice(0, at);
       if (key.slice(at + 1) !== taskId) return null;   // 尾部必须等于 taskId
@@ -418,7 +434,7 @@
       : { kind: "session", host: "zcode", hostId: "local", sessionId: rec.taskId, workspaceKey: rec.workspaceKey };
     var s = "";
     try { s = JSON.stringify(scope); } catch (eJ) { zuSaFails(); return; }
-    if (!s || s.length > ZU_SA_SCOPE_MAX) { zuSaFails(); return; }   // 组装后超 2 KiB 即不发
+    if (!s || zuSaUtf8Len(s) > ZU_SA_SCOPE_MAX) { zuSaFails(); return; }   // 组装后超 2 KiB（UTF-8 字节，与主桥同口径）即不发
     zuSaInflight = null;   // 同窗口只认最新一次发起：更早的在途请求本地作废
     var rid = "";
     try {

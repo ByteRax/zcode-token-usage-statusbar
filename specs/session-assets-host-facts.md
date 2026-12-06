@@ -19,7 +19,10 @@
   的 `taskKey` = `buildTaskWorkspaceKey(…) + "\u0000" + taskId`，由 `TaskGroupedView.tsx` 作为 `dragId` 传给
   `grouped/task-row.tsx`，其 `groupedTaskDomKey = encodeURIComponent(dragId)` 同时赋给两个属性。
   `packages/ui/src/lib/taskQueryCache.ts` 的 `buildTaskWorkspaceKey` 即
-  `packages/ui/src/store/zcodeSessionStoreSelectors.ts` 的 `resolveWorkspaceStateKey`：工作区身份非空取身份，否则取工作目录。
+  `packages/ui/src/store/zcodeSessionStoreSelectors.ts` 的 `resolveWorkspaceStateKey`：工作区身份非空取身份，否则取工作目录——
+  两者都是**原样**字符串、不经编码。Windows 盘符（`C:\…`）或带冒号的远端身份会让普通行的工作区键自身含冒号，而会话 id 的
+  形状里没有冒号，所以普通行的分隔符必须取最后一个冒号。**含冒号的键是按 `pub:` 源码推出的结论**：`asar:` 只在 macOS 上
+  实测过不含冒号的路径，Windows 实机未验。
 - `asar:` 置顶行容器 `div[data-testid="project-pinned-tasks"]`、最近更新 `project-timeline-tasks`、未读
   `project-unread-tasks` 都**不在项目 section 内**——会话行的项目归属不能从 DOM 祖先推断。
 - `pub:` + `asar:` 项目 section 的属性在 `packages/ui/src/project-sidebar/ProjectNode.tsx`：

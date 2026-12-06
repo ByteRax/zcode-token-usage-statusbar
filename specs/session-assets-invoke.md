@@ -57,7 +57,7 @@
 | 方 | 关闭时 |
 |---|---|
 | 渲染端 | 不挂行捕获与键盘监听、不扫描菜单、不发起请求；已打开的菜单里不出现入口 |
-| 主进程 | `assets-open` 一律回 `unavailable/disabled`，不落盘、不等待；不下发 `bridge` |
+| 主进程 | `assets-open` 一律回 `unavailable/disabled`，不落盘、不等待；状态帧照常带 `sessionAssets`（`enabled:false`），刷新点不 stat、不推帧（§2.3） |
 | 扩展进程 | 视图不注册（已注册的保持零工具调用）、启动器条目隐藏（能隐藏时）、不处理请求文件、不启动 worker、不写任何文件 |
 
 零补丁模式（运行目录没有主桥）下扩展进程仍可原生激活：此时只有启动器入口，页面以未绑定态打开，不读请求文件
@@ -79,12 +79,21 @@
 渲染端注入菜单的条件是三个都为 `true`；任一缺失或为 `false` 即不注入（fail-closed）。这三个值只是「是否值得显示入口」
 的提示，不是信任锚：真正的校验在主进程（发送方、窗口计数）与扩展进程（权威校验）。
 
+**刷新点**：插件状态帧只在事件发生时推送（注入、更新器状态变化、设置切换），而 `extension` 取自扩展进程写的
+`ext-status.json`——浮层先注入、扩展后激活是常态，那一帧里 `extension` 必然为假。主进程在既有的热更节拍
+（`hotTickBody`，2～5 秒；不新增定时器，不受 `hot_reload:false` 与窗口隐藏门控）里做刷新（`assetsFrameRefresh`）：
+开关开着时每拍 stat 一次 `ext-status.json`（mtime + size），文件变了、或开关刚打开 / 刚关闭，才向全部受信窗口补推一帧；
+开关关闭且上一帧也是关时不 stat、不推。运行期改 `config.json` 的开关由此在 2～5 秒内生效（扩展进程一侧靠运行目录
+事件重读，§5.3；模块状态变化后它重写 `ext-status.json`，§5.1）。
+
 ## 3. 渲染端入口（`src/overlay/05-session-assets-menu.js`）
 
 ### 3.1 模块形态
 
 进程级分片，字典序落在 `05-quota-*` 之后、`05-status-rotator-data.js` 之前，在实例闭包开启之前加载：顶层零副作用，
-监听器与观察器由 12 分片 `spawnInstance` 末尾幂等启动（`zuSessionAssetsStart()`），随代际释放（`zuSessionAssetsDispose()`）。
+监听器与观察器由 12 分片 `spawnInstance` 末尾幂等启动（`zuSessionAssetsBoot()`），随代际释放（`zuSessionAssetsDispose()`）。
+状态帧的变化由本分片启动时对 `window.__zusagePluginUpdate` 做一次性包装来感知（01 分片每代重写该入口；`dispose` 按引用
+还原，入口已被新代接管时不碰），每次推帧后按能力门挂 / 摘监听与观察器。
 与「在 Finder 中打开」同款：观察器只挂 `document.body` 的直属子节点（菜单 portal 进出才触发），不进热路径；
 错误只计数到 `FATAL.sessionAssets*`，不弹错误界面。
 
@@ -99,7 +108,8 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
   不含控制字符与代理项。项目归属**只取 section 属性**，不从 React fiber、路径或标题推断。
 - **任务行**：`target.closest('[data-task-item-key]')`，其 `data-testid` 必须匹配 `^task-item-(.+)$`，捕获的 `taskId` 是
   testid 后缀并符合 `^(sess|session)_[A-Za-z0-9._-]{1,120}$`。`workspaceKey` 取自 `data-task-item-key`，两种形态
-  （总纲 §4）：普通行按首个冒号切成 `<workspaceKey>:<taskId>` 且尾部必须等于 `taskId`；带 `data-grouped-task-key` 的行
+  （总纲 §4）：普通行按**最后一个冒号**切成 `<workspaceKey>:<taskId>` 且尾部必须等于 `taskId`（工作区键是原样的工作目录
+  或远端身份，自身可以含冒号——Windows 盘符、带冒号的远端身份；会话 id 的形状里没有冒号）；带 `data-grouped-task-key` 的行
   两个属性值必须相等，解码一次 `decodeURIComponent`（失败即拒）后必须以 `"\u0000<taskId>"` 结尾且不含第二个 NUL。
   得到的 `workspaceKey` 是 1～4096 字符的串，不含控制字符与代理项——它只是**声明**，权威在扩展进程。
 - 行在 `section[data-project-host]` 内且宿主不是 `"local"` 时不记录。置顶 / 最近更新 / 未读列表里的行不在项目 section 内，
@@ -143,9 +153,10 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 点击注入项（鼠标或键盘桥的 Enter / 空格）：
 
 1. 重新确认 §2.3 的三个能力值仍为 `true`、浮层未失效（`stale()`）；任一不成立即无动作。
-2. **消费**捕获记录（用一次即清），按行种类组装 Scope：项目 `{kind:"project", host:"zcode", hostId:"local", projectId}`；
-   任务 `{kind:"session", host:"zcode", hostId:"local", sessionId: taskId, workspaceKey}`。组装后 `JSON.stringify` 不超过
-   2 KiB。
+2. **消费行身份**（用一次即清）：右键菜单的身份来自捕获记录；「…」下拉没有捕获记录，身份在**注入时**从触发器所在的
+   项目行取出并定格到注入项上（宿主重建菜单项后由下一次扫描重新定格）。按行种类组装 Scope：项目
+   `{kind:"project", host:"zcode", hostId:"local", projectId}`；任务 `{kind:"session", host:"zcode", hostId:"local", sessionId: taskId,
+   workspaceKey}`。组装后 `JSON.stringify` 不超过 2 KiB（按 UTF-8 字节计，与 §4.2 同口径）。
 3. `pluginRequest("assets-open", {scope}, onAck)`，回执序号是浮层自己的 `requestId`（带本代际前缀的单调序号）。
    同一窗口只认最新一次发起：发起时把更早的在途请求在本地作废，迟到的旧回执一律忽略。
 4. 向菜单派发 `Escape`（与「在 Finder 中打开」同款），宿主收菜单并把焦点还给触发行。

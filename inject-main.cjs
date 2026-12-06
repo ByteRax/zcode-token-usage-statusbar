@@ -1352,6 +1352,7 @@ function hotTickBody() {
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
   syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
+  if (cfg && typeof assetsFrameRefresh === "function") assetsFrameRefresh(cfg);   // 会话资源中心能力帧刷新点（specs/session-assets-invoke.md §2.3）：早于下面的热更门控，不受其暂停
   /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
    * 显式 false 仍是每次 tick 现读、即时禁用。 */
   if (cfg.hot_reload === false || mainPaused(cfg)) return;
@@ -5307,6 +5308,23 @@ function assetsExtensionCaps() {
     }
   } catch (e) { }
   return false;
+}
+/* 能力帧刷新点（分册 §2.3）：插件状态只在事件发生时推送，而 extension 位取自扩展进程写的 ext-status.json——
+ * 浮层先注入、扩展后激活是常态，那一帧里 extension 必然为假，此后没有事件再推，入口就永远不出现。
+ * 由热更节拍 hotTickBody 每拍调用（不新增定时器、不受 hot_reload 与窗口隐藏门控）：开关开着时每拍 stat 一次
+ * ext-status.json（mtime + size），文件变了、或开关刚打开 / 刚关闭，才向全部受信窗口补推一帧；开关关闭且
+ * 上一帧也是关时不 stat、不推（零足迹）。帧本身仍只是「是否值得显示入口」的提示，校验不因这里的推送而放宽。 */
+let assetsExtStatusStamp = null;   // 上次看到的 ext-status.json 的 "mtime:size"；缺席记 ""
+let assetsFrameOn = false;         // 上一次经本函数推帧（或登记）时的开关值
+function assetsFrameRefresh(cfg) {
+  const on = !!(cfg && cfg.session_assets_enabled === true);
+  if (!on && !assetsFrameOn) return;
+  let stamp = "";
+  try { const st = fs.statSync(path.join(HERE, "ext-status.json")); stamp = st.mtimeMs + ":" + st.size; } catch (e) { }
+  if (on === assetsFrameOn && stamp === assetsExtStatusStamp) return;
+  assetsExtStatusStamp = stamp;
+  assetsFrameOn = on;
+  broadcastPluginState();
 }
 /* 同批归并（分册 §4.3 第 3 步）：泵一批取走的请求里若有多条 assets-open，只有最后一条进入分发，
  * 其余立即回 superseded 并置 null（各分发分支与未知动作兜底都跳过 null）。 */
