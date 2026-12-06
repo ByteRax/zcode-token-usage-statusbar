@@ -4856,13 +4856,17 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
   }
 }
 /* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI）：渲染端提交
- * auto_reset_card 增量补丁。键白名单 6 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
- * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后
- * updateConfig 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
+ * auto_reset_card 增量补丁。键白名单 5 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
+ * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后经
+ * updateConfig 顶层 changes 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
  * updateConfig 原子替换即 mtime 失效）。 */
+/* min_reset_remain_min（「距重置超过」）已整键移除（引擎不再读取），白名单收窄为 5 键。
+ * min_used_percent 是「主动核销」门槛（已用达到即核销，不看卡到期），下限 50 与界面校验、
+ * 输入框 min、引擎归一化四层同值；本文件属冷文件——完全重启前旧主进程仍按 1~100 放行，
+ * 届时由引擎归一化 fail-closed 兜底（面板显「配置无效已暂停」）。 */
 const AUTO_RESET_CARD_KEYS = {
   enabled: "bool",
-  min_used_percent: [1, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200],
+  min_used_percent: [50, 100], max_card_expire_min: [1, 43200],
   cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
 };
 async function setAutoResetCardPrefs(patch, wc, requestId) {
@@ -4889,9 +4893,18 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
     /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
      * auto-reset-card.md（git 历史） §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
      * 「恢复真实核销」只认显式的保存动作。 */
-    if (paramSave) delete next.dry_run;
+    /* 已移除键的存量残留随参数保存清掉（同 dry_run 先例；只拨开关的补丁不动）。 */
+    if (paramSave) { delete next.dry_run; delete next.min_reset_remain_min; }
+    /* 落盘必须走顶层 changes（auto_reset_card 整键替换），不能走 merge：runtime_lock.update_config 的 merge
+     * 是一层合并（磁盘上已有的子键全部保留），上面 delete 掉的旧键经 merge 永远到不了磁盘——存量
+     * dry_run:true 的用户点多少次「保存」都恢复不了（12-06 实测：保存后 min_reset_remain_min 仍在文件里；
+     * 此前用例把 updateConfig 换成记录桩，只断言了传参，没碰过磁盘）。
+     * 已知取舍：next 取自配置缓存，整键替换会盖掉「读缓存到锁内写入之间」别的写方对 auto_reset_card 的
+     * 改动（毫秒级窗口；仓内没有别的子键写方，盖掉的也只是刚保存的合法值）。解释器走统一解析器
+     * pythonArgv()（与其余 updateConfig 调用点同款）：此前只读 config 的 python_path，该值过期或托管
+     * 资源轮换后这条保存路径会 ENOENT 一直「保存失败」。 */
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, {}, curCfg.python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { auto_reset_card: next });
+    await updateConfig(HERE, { auto_reset_card: next }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     if (quotaClient) quotaClient.tick();

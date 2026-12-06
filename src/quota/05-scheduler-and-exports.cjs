@@ -825,7 +825,7 @@ function createQuotaClient(opts) {
       const raw = obj && typeof obj === "object" ? obj.auto_reset_card : null;
       if (!raw || typeof raw !== "object") return null;
       const out = {};
-      for (const k of ["min_used_percent", "min_reset_remain_min", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {
+      for (const k of ["min_used_percent", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {   // min_reset_remain_min 随参数移除
         if (raw[k] !== undefined) out[k] = raw[k];
       }
       return out;
@@ -897,7 +897,7 @@ function createQuotaClient(opts) {
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
-    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h" });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口
+    if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h", via: d.decision.via });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口；via=命中的那条规则
     autoSt.lastDecision = { at: t, trigger: trigger || "", ok: d.ok === true, reason: d.reason || "",
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
@@ -979,7 +979,7 @@ function createQuotaClient(opts) {
       if (rs) rs.nextAt = 0;
       tick();
       log("quota auto-reset: 5h reset card used");
-        autoSt.pendingOk = arcLog("ok", decision && decision.percent, "", { ce: now() + ((decision && decision.cardRemainMs) || 0), w: "5h" });
+        autoSt.pendingOk = arcLog("ok", decision && decision.percent, "", { ce: now() + ((decision && decision.cardRemainMs) || 0), w: "5h", via: decision && decision.via });
         if (autoSt.pendingOk && decision && typeof decision.percent === "number") autoSt.pendingOk.bf = 100 - decision.percent;   // 重置前剩余
     } catch (e) {
       if (autoSt.disposed) return;
@@ -1030,7 +1030,8 @@ function createQuotaClient(opts) {
     const cooldownActive = t < autoSt.cooldownUntil ||
       (rs.lastUsedAt > 0 && t - rs.lastUsedAt < Math.max(1, cfg.cooldownMin) * 60000);
     return autoHighWaterPollMs(cfg, t, q && q.fiveHour ? q.fiveHour.percent : null, rs.cards,
-      autoSt.frozen || !!autoSt.inFlight || t < autoSt.nextRetryAt || !rs.hasOauthJwt || rs.isTeam, cooldownActive);
+      autoSt.frozen || !!autoSt.inFlight || t < autoSt.nextRetryAt || !rs.hasOauthJwt || rs.isTeam, cooldownActive,
+      q && q.fiveHour ? q.fiveHour.resetsAt : null);
   }
   function autoResetView() {
     const cfg = autoCfgRead();
@@ -1041,7 +1042,7 @@ function createQuotaClient(opts) {
        * v621：配置损坏时改为下发**原始**配置值（autoRawCfg）——钳位后的值（如存量 max=0 被钳成 1）
        * 会让面板显示一个「看起来合法」的数、掩盖真实配置；原值（那个 0）配 configError 提示，
        * 用户一眼知道错在哪、改成合法值保存即可。 */
-      cfg: cfg.configError ? autoRawCfg() : { min_used_percent: cfg.minUsedPercent, min_reset_remain_min: cfg.minResetRemainMin,
+      cfg: cfg.configError ? autoRawCfg() : { min_used_percent: cfg.minUsedPercent,
         max_card_expire_min: cfg.maxCardExpireMin, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
       lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult, log: autoSt.log.slice() };
   }
