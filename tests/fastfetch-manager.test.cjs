@@ -1709,8 +1709,11 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       });
       const imp = await mgr.importZip();
       assert.equal(imp.ok, true);
-      // 等待进入 testing 并卡在 --version-raw
-      for (let i = 0; i < 50 && !releaseTesting; i++) await new Promise((r) => setTimeout(r, 10));
+      // 等待进入 testing 并卡在 --version-raw：按截止时间有界等真实落地（5s）——固定 50×10ms
+      // 迭代窗在慢 runner/负载下会先于 mock spawn 异步链到期（围猎 r3 实证 2 绿 1 红）；
+      // 等不到照红，不吞真失败。
+      const testingDeadline = Date.now() + 5000;
+      while (!releaseTesting && Date.now() < testingDeadline) await new Promise((r) => setTimeout(r, 10));
       assert.ok(releaseTesting, "should reach testing phase");
       probeDuringTesting = await mgr.probe();
       assert.equal(probeDuringTesting.ok, false);
