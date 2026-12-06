@@ -331,7 +331,8 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 - 类型导航：全部 / 图片 / 文档 / 表格 / 压缩包 / 代码 / 媒体 / 网页 / 演示 / 其他，数字是**当前集合**的全范围分类计数；
   筛选结果数另在视图栏给出。较窄时在导航内部横向滚动。
 - 视图栏：「显示 N / M 个资源 · 布局 · K 个不可用」（K 与「不可用」筛选同口径：已知不可用，不含未知；§12）与「清除筛选」
-  （没有生效筛选时不显示）。
+  （没有生效筛选时不显示）。这句分两段，各自不折行、只在段间的「·」处换行：窗格拖到最窄时原先在任意字间折行，
+  「不可用」被拆成「… · 1 个不可」加一个「用」（2026-12-06 真机取证）。
 - 页脚单行、超出省略：左侧「本地资源索引 · 完整 / 部分会话未纳入 / 仍在扫描 / 刷新失败 / 暂时读不到」（加载中只有前半；
   扫描中与失败时文字前有一个状态点），右侧「更新于 HH:mm · 只读，不修改原文件」，没有可显示的更新时间时是「—」。
 - 详情：宽屏为右侧 312 像素栏；中屏为右侧滑出的抽屉（宽至多 380 像素，带遮罩，焦点进入，Esc 关闭）；窄屏为全屏抽屉。
@@ -365,7 +366,7 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
   div#sa-filter-row.sa-filter-row[hidden]
     select#sa-f-session、#sa-f-source、#sa-f-time、#sa-f-status、#sa-f-archived、#sa-f-sort（.sa-select）
     label.sa-check ×2（input[type=checkbox]#sa-f-agent、#sa-f-refs + span.sa-check-label）
-  div.sa-viewbar > span#sa-result.sa-result , button#sa-clear.sa-btn.sa-btn-ghost[data-sa-action="clear-filters"][hidden]
+  div.sa-viewbar > span#sa-result.sa-result（span.sa-nowrap × 1–2，段间是文本节点「 · 」）, button#sa-clear.sa-btn.sa-btn-ghost[data-sa-action="clear-filters"][hidden]
   div#sa-banner.sa-banner[hidden][role=status]
     （span.sa-banner-icon , span#sa-banner-text , button#sa-banner-retry.sa-btn[data-sa-action="retry"][hidden]）
   main#sa-main.sa-main

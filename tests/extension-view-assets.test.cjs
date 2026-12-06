@@ -1595,6 +1595,38 @@ test('极窄时指标卡改上下排：指标区是尺寸容器，内容宽不�
   assert.ok(narrowAt >= 0 && narrowAt < start, '容器查询写在窄屏的横排规则之后：同特异度，靠先后盖过');
 });
 
+test('视图栏那句分段不折行：有不可用资源时是两段，段内不折、只在「·」处换行（最窄窗格不把「不可用」拆出孤字）', async () => {
+  // 真机取证（2026-12-06，窗格拖到最小 239 像素，时间线布局）：整句在任意字间折行，末尾成了「… · 1 个不可」加一个「用」。
+  // 离线夹具没有排版引擎，钉结构与样式规则；真实折行由真机 239 宽截图把关。
+  const counts = { assets: 3, byType: { image: 3 }, byAvailability: { available: 2, missing: 1 } };
+  const tools = { assets_snapshot: () => snap({ counts }), assets_list: () => page(assets(3), null, { counts }), assets_sessions: () => NO_SESSIONS };
+  const view = await boot(tools);
+  const segsOf = (v) => Array.from(v.el('sa-result').children).filter((node) => node.tag === 'span');
+  const segs = segsOf(view);
+  assert.equal(segs.length, 2, '有不可用资源时是两段');
+  const cls = segs.map((node) => node.className);
+  assert.ok(cls.length === 2 && cls[0] === 'sa-nowrap' && cls[1] === 'sa-nowrap', '每段自带不折行：' + cls.join(' | '));
+  const first = segs[0].textContent;
+  const second = segs[1].textContent;
+  assert.ok(first.indexOf('3 / 3') >= 0, '前段是显示数与布局：' + first);
+  assert.equal(second, '1 个不可用', '后段只数已知不可用');
+  const whole = view.el('sa-result').textContent;
+  assert.equal(whole, first + ' · ' + second, '段间是「 · 」，连起来与原先整句一致：' + whole);
+  // 文本没变就不重建节点：开关筛选行会重画框架区，这句的字一个没变
+  const before = segsOf(view);
+  view.click('#sa-filter-toggle');
+  await flush();
+  assert.equal(view.el('sa-filter-row').hidden, false, '筛选行已展开（框架区确实重画过）');
+  const after = segsOf(view);
+  assert.ok(after.length === 2 && after[0] === before[0] && after[1] === before[1], '文本没变时保留原来的段节点');
+  const plain = await boot({ assets_snapshot: () => snap(), assets_list: () => page(assets(3)), assets_sessions: () => NO_SESSIONS });
+  const one = segsOf(plain);
+  const oneText = one.length === 1 ? one[0].textContent : '';
+  assert.ok(one.length === 1 && oneText.indexOf('3 / 3') >= 0, '没有不可用资源时只有一段：' + plain.el('sa-result').textContent);
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.ok(/\.sa-nowrap \{[^}]*\bwhite-space:\s*nowrap;/.test(css), '段内不折行的样式规则');
+});
+
 test('框架区不参与纵向收缩：类型导航不收缩、主区的 flex 基准是 0（条目超过一屏时导航条不被压扁）', () => {
   // 真机取证（2026-12-06，102 个资源）：.sa-tabs 是横向滚动容器，自动最小高度为 0；主区 flex-basis 取内容高度时，
   // 整列出现负空间，框架区里唯一压得动的导航条被挤到约 10 像素，标签胶囊上下被裁、可点区域只剩一条缝。

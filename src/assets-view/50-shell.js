@@ -41,6 +41,19 @@
         var text = value == null ? "" : String(value);
         if (node.textContent !== text) node.textContent = text;
       },
+      /* 分段文本：每段各占一个不折行的 span，段间以「 · 」相连——窄窗格下只在段与段之间换行，不会把一个词拆出孤字；
+         全文没变就不碰 DOM */
+      segments: function (node, parts) {
+        if (!node) return;
+        var text = parts.join("");
+        if (node.getAttribute("data-sa-text") === text) return;
+        node.textContent = "";
+        parts.forEach(function (part, index) {
+          if (index > 0) node.appendChild(document.createTextNode(" \u00b7 "));
+          node.appendChild(saUtil.el("span", "sa-nowrap", { text: part }));
+        });
+        node.setAttribute("data-sa-text", text);
+      },
       attr: function (node, name, value) {
         if (!node) return;
         if (value == null || value === "") {
@@ -177,8 +190,9 @@
         var result = s.listLoaded || s.items.length
           ? t("core.result", { shown: s.items.length, total: s.filteredCount, layout: t("core.layout." + s.layout) })
           : "";
-        if (result && unavailable > 0) result += t("core.result.unavailable", { n: unavailable });
-        saShell.text("sa-result", result);
+        /* 「K 个不可用」自成一段：窗格拖到最窄（约 240）时整句放不下，原先在任意字间折行，「不可用」被拆成
+          「… · 1 个不可」+「用」（2026-12-06 真机取证，时间线布局——比「网格」多一个字） */
+        saShell.segments(saSkeleton.el("sa-result"), result && unavailable > 0 ? [result, t("core.result.unavailable", { n: unavailable })] : [result]);
         saShell.text("sa-clear", t("core.clear"));
         saShell.hidden(saSkeleton.el("sa-clear"), saFilters.isDefault(s.filters));
 

@@ -72,6 +72,7 @@
 
     .sa-viewbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 12px 6px; min-height: 24px; color: var(--sa-muted); }
     .sa-result { flex: 1 1 auto; min-width: 0; }
+    .sa-nowrap { white-space: nowrap; }
     .sa-banner { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 5px 10px; border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-md); background: var(--sa-soft); color: var(--sa-muted); }
     .sa-banner-text { flex: 1 1 auto; min-width: 0; }
     .sa-banner-warn { color: var(--sa-warning); }
