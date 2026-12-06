@@ -831,6 +831,104 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
             self.assertIsNone(check_all._load_reusable("key00"), "目录不可写：入库与复用都静默跳过")
         self.assertFalse((blocker / "results").exists())
 
+    # ---- 绿基线：--changed 没给 --base 时以最近一次仍适用的全量通过提交为基线 ----
+
+    def test_green_records_keep_only_fresh_full_passes_with_recorded_paths(self):
+        results = self._results_dir()
+        now = 1_700_000_000.0
+
+        def store(name, payload):
+            results.mkdir(parents=True, exist_ok=True)
+            (results / name).write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+
+        def report(sha, dirty):
+            return {"schema_version": 1, "run_id": "r1", "verdict": "FULL_PASS", "complete": True,
+                    "head_sha": sha, "dirty_paths": dirty, "total_seconds": 1.0}
+
+        good = {"schema": check_all.REUSE_SCHEMA, "key": "k1", "stored_at": now, "report": report("a" * 40, [])}
+        store("k1.json", good)
+        red = dict(good, key="k3", stored_at=now - 60)
+        red["report"] = {**report("b" * 40, []), "verdict": "FAILED"}
+        store("k3.json", red)
+        no_paths = dict(good, key="k4", stored_at=now - 120)
+        no_paths["report"] = report("c" * 40, None)   # 入库时没记下脏路径（旧版本写的）：只用于复用，不作基线
+        store("k4.json", no_paths)
+        bad_sha = dict(good, key="k5", stored_at=now - 180)
+        bad_sha["report"] = report("d" * 41, [])
+        store("k5.json", bad_sha)
+        store("k6.json", "not json")
+        store("k2.json", dict(good, key="k2", stored_at=now - check_all.GREEN_BASE_MAX_AGE_S - 1))
+        older = dict(good, key="k7", stored_at=now - 7200)
+        older["report"] = report("e" * 40, [])
+        store("k7.json", older)
+        (results / "notes.txt").write_text("别人的文件", encoding="utf-8")
+        with mock.patch.object(check_all.time, "time", return_value=now):
+            records = check_all._green_records()
+        self.assertEqual([record["head_sha"] for record in records], ["a" * 40, "e" * 40],
+                         "只有时限内、字段齐全的 FULL_PASS 才作基线候选，且由新到旧排")
+
+    def test_green_bases_only_keep_head_ancestors_and_cap_the_git_checks(self):
+        shas = [chr(ord("a") + index) * 40 for index in range(7)]
+        records = [{"head_sha": sha, "dirty_paths": []} for sha in shas]
+        calls = []
+
+        def fake_git(root, args, timeout=30):
+            calls.append(args)
+            return (0, b"", b"") if args[2] in (shas[0], shas[2]) else (1, b"", b"")
+
+        with mock.patch.object(check_all._impact, "_git_run", side_effect=fake_git), \
+                mock.patch.object(check_all, "_green_records", return_value=records):
+            bases = check_all._green_bases()
+        self.assertEqual([base["head_sha"] for base in bases], [shas[0], shas[2]], "被变基掉的提交不作基线")
+        self.assertEqual(len(calls), check_all.GREEN_BASE_CHECK_MAX, "至多核对 5 个不同的提交")
+
+    def test_green_base_covers_tree(self):
+        plan = {"merge_base": "b" * 40, "changed_files": [{"path": "x.js"}, {"path": "y.py"}]}
+        self.assertTrue(check_all._green_base_covers_tree(plan, []))
+        self.assertTrue(check_all._green_base_covers_tree(plan, ["x.js", "y.py"]))
+        self.assertFalse(check_all._green_base_covers_tree(plan, ["x.js", "gone.js"]),
+                         "脏路径被还原：那次全量覆盖的不是现在这棵树")
+        self.assertFalse(check_all._green_base_covers_tree({"merge_base": None, "changed_files": []}, []))
+
+    def test_plan_tries_green_bases_newest_first_and_falls_back_to_the_default(self):
+        tried = []
+
+        def fake_plan(root, base_ref=None):
+            tried.append(base_ref)
+            return {"merge_base": "b" * 40, "changed_files": [{"path": "keep.js"}], "base_sha": base_ref}
+
+        greens = [{"head_sha": "a" * 40, "dirty_paths": ["gone.js"]},
+                  {"head_sha": "b" * 40, "dirty_paths": ["also-gone.js"]}]
+        with mock.patch.object(check_all._impact, "plan_impact", side_effect=fake_plan), \
+                mock.patch.object(check_all._impact, "_git_run", return_value=(0, b"", b"")), \
+                mock.patch.object(check_all, "_green_records", return_value=greens):
+            fallback = check_all._plan(None)
+        self.assertEqual(tried, ["a" * 40, "b" * 40, None], "由新到旧逐条试，都不覆盖就退回缺省基线")
+        self.assertNotIn("base_source", fallback)
+        del tried[:]
+
+        def covering_plan(root, base_ref=None):
+            fake_plan(root, base_ref)
+            return {"merge_base": "b" * 40, "changed_files": [{"path": "gone.js"}], "base_sha": base_ref}
+
+        with mock.patch.object(check_all._impact, "plan_impact", side_effect=covering_plan), \
+                mock.patch.object(check_all._impact, "_git_run", return_value=(0, b"", b"")), \
+                mock.patch.object(check_all, "_green_records", return_value=greens):
+            plan = check_all._plan(None)
+        self.assertEqual(tried, ["a" * 40])
+        self.assertEqual((plan["base_source"], plan["base_sha"]), ("last_green_full", "a" * 40))
+
+    def test_plan_summary_annotates_only_a_green_base(self):
+        plain = check_all._plan_summary(_canned_plan())
+        self.assertNotIn("[基线]", plain)
+        line = check_all._plan_summary({**_canned_plan(), "base_source": "last_green_full", "base_sha": "a" * 40})
+        self.assertIn("[基线] 取自最近一次仍适用的 FULL_PASS 的提交 aaaaaaaa", line)
+
+    def test_uncommitted_paths_returns_none_when_git_fails(self):
+        self.assertIsNone(check_all._uncommitted_paths(None))
+        with mock.patch.object(check_all._impact, "collect_changes", return_value={"ok": False}):
+            self.assertIsNone(check_all._uncommitted_paths("a" * 40))
+
     # ---- 基线对照 ----
 
     def test_load_baseline_and_diff_new_same_gone(self):
@@ -1180,6 +1278,56 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[计划] CHANGED · BASE=bbbbbbbb (refs/remotes/fork/main)", out.getvalue())
         self.assertIn("Node 1/3 · Python 1/2", out.getvalue())
 
+    def _pinned_plan_impact(self):
+        """把 plan_impact 换成替身：base_ref 是绿基线 sha 时计划里的基线字段跟着换，输出可断言。"""
+        def fake_plan(root, base_ref=None):
+            plan = _canned_plan()
+            if base_ref:
+                plan["base_ref"] = plan["base_sha"] = plan["merge_base"] = base_ref
+            return plan
+        patcher = mock.patch.object(check_all._impact, "plan_impact", side_effect=fake_plan)
+        pinned = patcher.start()
+        self.addCleanup(patcher.stop)
+        return pinned
+
+    def test_plan_without_base_uses_the_last_green_commit_and_says_so(self):
+        # --plan/--changed 没给 --base 时以最近一次仍适用的绿全量提交为基线，输出有一行 [基线] 说明来源
+        self._patch("_green_records", return_value=[{"head_sha": "a" * 40, "dirty_paths": ["src/pet/00-pet.cjs"]}])
+        ancestor = mock.patch.object(check_all._impact, "_git_run", return_value=(0, b"", b""))
+        ancestor.start()
+        self.addCleanup(ancestor.stop)
+        pinned = self._pinned_plan_impact()
+        out = io.StringIO()
+        self.lock_mock.side_effect = AssertionError("--plan 不拿锁")
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("--plan 不起任何子进程")
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main(["--plan"], popen=forbidden), 0)
+        pinned.assert_called_once_with(check_all.ROOT, base_ref="a" * 40)
+        self.assertIn("[计划] CHANGED · BASE=aaaaaaaa (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)", out.getvalue())
+        self.assertIn("[基线] 取自最近一次仍适用的 FULL_PASS 的提交 aaaaaaaa", out.getvalue())
+
+    def test_plan_with_explicit_base_ignores_green_records(self):
+        self._patch("_green_records", side_effect=AssertionError("显式 --base 不应查绿记录"))
+        pinned = self._pinned_plan_impact()
+        out = io.StringIO()
+        self.lock_mock.side_effect = AssertionError("--plan 不拿锁")
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main(["--plan", "--base", "fork/main"], popen=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("--plan 不起任何子进程"))), 0)
+        pinned.assert_called_once_with(check_all.ROOT, base_ref="fork/main")
+        self.assertNotIn("[基线]", out.getvalue())
+
+    def test_stored_full_pass_reports_carry_the_uncommitted_paths(self):
+        # 入库时记下当时工作树的未提交改动路径：--changed 缺省基线靠它判断那次全量是否覆盖现在这棵树
+        self._patch("_uncommitted_paths", return_value=["src/pet/00-pet.cjs"])
+        code, out, calls, started, _ = self._run([], test_outputs=dict(GREEN))
+        self.assertEqual(code, 0, out)
+        records = [json.loads(path.read_text(encoding="utf-8")) for path in self.results_dir.glob("*.json")]
+        self.assertEqual(len(records), 1, "全量通过应入库一条")
+        self.assertEqual(records[0]["report"]["dirty_paths"], ["src/pet/00-pet.cjs"])
+
     def test_conflicting_or_invalid_arguments_are_usage_errors(self):
         def forbidden(*_args, **_kwargs):
             raise AssertionError("参数非法时不应启动任何子进程")
@@ -1237,8 +1385,28 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[失败] node --check inject-main.cjs", out)
         self.assertIn("SyntaxError: boom", out)
         self.assertEqual(len(calls), 2, "第一条失败之后不再跑后面的预检")
-        self.assertEqual(started, [])
+
+    def test_a_failing_precheck_fails_before_touching_the_lock(self):
+        # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生
+        self.lock_mock.side_effect = AssertionError("预检失败后不应再请求锁")
+        code, out, calls, started, _ = self._run([], quick_outputs=[(1, "SyntaxError: boom\n")])
+        self.assertEqual(code, 1)
         self.assertIn("[结果] FAILED（预检未通过）", out)
+        self.lock_mock.assert_not_called()
+
+    def test_the_lock_is_requested_only_after_the_precheck_has_started(self):
+        # 顺序证据：锁被请求的那一刻，全部预检命令都已启动（预检整体在拿锁之前，不是交错进行）
+        out = io.StringIO()
+        popen, started, calls, envs = _fake_popen(dict(GREEN))
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=None)
+        at_lock = []
+        self.lock_mock.side_effect = lambda *args, **kwargs: (at_lock.append(len(calls)), list(self.locks))[1]
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main([], popen=popen), 0, out.getvalue())
+        self.assertTrue(at_lock, "完整检查应请求互斥锁")
+        precheck_total = sum(1 for call in calls if "--test" not in call and not _is_python_test(call))
+        self.assertEqual(at_lock[0], precheck_total, "锁请求时全部预检命令应当已经启动")
 
     def test_quick_pass_exits_zero_without_tests(self):
         code, out, calls, started, _ = self._run(["--quick"])
@@ -1460,7 +1628,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
-        # 三次取指纹：拿锁前的复用快路径、预检前、测试后（前两次相同才说明复用与作废判定看的是同一棵树）
+        # 三次取指纹：拿锁前的复用快路径、拿锁后（预检已跑完）、测试后（前两次相同才说明复用与作废判定看的是同一棵树）
         self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
                                           {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
                                           {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
@@ -1483,11 +1651,12 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
         self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
         self.assertEqual(report["resources"]["watchdog"], "degraded")
-        # 拿锁前的复用快路径与预检前各取一次；取不到时测试后不再取（没有可比的前值）
+        # 拿锁前的复用快路径与拿锁后（预检已跑完）各取一次；取不到时测试后不再取（没有可比的前值）
         self.assertEqual(self.snapshot_mock.call_count, 2)
 
     def test_lock_timeout_is_blocked_and_runs_nothing(self):
-        # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑
+        # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑。
+        # 预检在拿锁之前已经跑完（便宜、大概率能过，失败根本走不到这里）；测试一步都没启动
         self.lock_mock.side_effect = check_all._runtime.LockTimeoutError("lock still busy after 600.0s (holder pid=7)")
         out, err = io.StringIO(), io.StringIO()
         popen, started, calls, _ = _fake_popen(GREEN)
@@ -1495,11 +1664,12 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self._patch("ps_table", return_value=None)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = check_all.main([], popen=popen)
-        self.assertEqual((code, started, calls), (check_all.BLOCKED_EXIT, [], []))
+        self.assertEqual((code, started), (check_all.BLOCKED_EXIT, []))
+        self.assertTrue(calls, "预检在锁前已经跑过")
+        self.assertFalse(any("--test" in call for call in calls), "拿不到锁：测试一步都没启动")
         self.assertEqual(check_all.BLOCKED_EXIT, 4)
         self.assertIn("[阻塞] 拿不到跨 worktree 重型检查互斥锁", err.getvalue())
         self.assertIn("[结果] BLOCKED", out.getvalue())
-        self.mkdtemp_mock.assert_not_called()   # 拿不到锁就到此为止：不建工作目录
 
     # ---- 看门狗 ----
 
@@ -2045,7 +2215,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
             return list(self.locks)
         self.lock_mock.side_effect = acquire_then_store
         code, out, calls, started, _ = self._run([], test_outputs={})
-        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertEqual((code, started), (0, []))
+        self.assertFalse(any("--test" in call for call in calls), "命中复用：一个测试进程都不起（预检在锁前已跑完）")
         self.assertIn("复用 run-id=peer-run", out)
         self.assertEqual([lock.released for lock in self.locks], [1, 1], "命中复用也要放掉刚拿到的两把锁")
         self.assertEqual(self.snapshot_mock.call_count, 2)
