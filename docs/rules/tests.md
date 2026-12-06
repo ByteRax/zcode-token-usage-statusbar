@@ -80,3 +80,6 @@
 ## 7. 输出编码与只读连接
 - `zusage.py`（CLI 与 `serve`）、`token_rate.py`、`patch_install.py`、`overlay_install.py` 与两个 MCP 的 stdout 与 stderr 都钉成 UTF-8；只钉 stdout 时中文 Windows 上 stderr 的中文诊断是 GBK 字节——主桥按 UTF-8 收 stderr 只会落乱码日志，按严格 UTF-8 解码的测试直接 `UnicodeDecodeError`（契约锁 `tests/test_cli_stdio_utf8.py`）。
 - SQLite 只读连接的 URI 一律经 `zusage._ro_db_uri(path)`（`token_rate.py` 内联同款），禁止手拼 `"file:" + as_posix()`——路径里的 `#` 会截断 URI 并丢掉只读模式（打开或新建另一个库并在父目录留下 0 字节文件）；静态守护与逐入口矩阵在 `tests/test_ro_db_uri.py`。
+
+## 8. 会话资源中心契约索引
+- extension-assets / assets_query 链路的契约测试面：渲染端 `tests/extension-assets.test.cjs`、`extension-assets-seam.test.cjs`、`extension-assets-hook.test.cjs`、`extension-view-assets.test.cjs`、`overlay-assets-menu.test.cjs`、`inject-assets-open.test.cjs`；数据层 `tests/test_assets_index.py`（归类/索引/列表/内容）、`test_assets_scope.py`（范围登记：项目隔离、子代理聚合、fork 继承、只读，合成库 `tests/helpers/session_assets_fixture.py`）、`test_assets_resolver.py`（artifact 解析与文件引用路径的对抗回归矩阵）。改资源中心链路从这组进。
