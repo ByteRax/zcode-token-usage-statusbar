@@ -230,6 +230,6 @@ test('gitChipView/onGitClick 覆写为锚定源码契约（与行为断言双保
    * 写反式变异无法再用他处同字面量顶替） */
   assert.match(src, /var gp = wt \? wt\.cwd : scope\.workspacePath;\s*var v = gitViewFor\(gp\);/, 'gitChipView 覆写+取数相邻在场');
   assert.match(src, /wt: wt \} : null;/, 'view 携带 wt 供 tooltip');
-  assert.match(src, /var wt = scope \? worktreeFor\(scope\.sid\) : null;   \/\/ specs\/worktree-branch\.md：刷新请求同样按覆写路径/, 'onGitClick 刷新路径覆写在场');
+  assert.match(src, /var wt = scope \? worktreeFor\(scope\.sid\) : null;   \/\/ worktree-branch\.md（git 历史）：刷新请求同样按覆写路径/, 'onGitClick 刷新路径覆写在场');
   assert.match(src, /if \(d\.worktrees && typeof d\.worktrees === "object"\)/, 'zuDesktopPrepareFrame 捕获 worktrees 帧字段');
 });
