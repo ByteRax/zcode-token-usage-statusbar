@@ -6,8 +6,8 @@ const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/over
 /* v638 统计卡密度（specs/stat-inspector-3.md §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
  * 枚举不变 compact|standard|detail，非法/缺键回 standard；切片数 compact 3 / standard 基准（项目模型 6、
  * 项目表 5）/ detail 8。compact=元信息只规模段（无缓存/思考段、无范围说明段）+ 构成条与占比收起 +
- * 扩展区 hidden + 分析区恒明细；standard=元信息全段、扩展区默认收起；detail=扩展区默认展开
- * （statExtIsOpen：detail=true，缓存写入/「百分位与分布」入扩展区，turn 卡无 percentiles 指引）。
+ * 扩展区常驻瓦片栅格（v662 无折叠）+ 分析区恒明细；standard=元信息全段（缓存写入/
+ * 「百分位与分布」入扩展区瓦片，turn 卡无 percentiles 指引）。
  * 估价键值随 state.cost 门控（费用关同款：关则核心键值与扩展区费用组整组消失，与密度无关）。
  * 卡内零查询（T22：任何密度概览都不发 usage-detail-chart；趋势按需挂载在分析壳）。 */
 
