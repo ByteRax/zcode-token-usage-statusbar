@@ -20,6 +20,11 @@ const {
   ZU_SLOT_PX,
   ZU_SPEED_GAP_PX,
   speedSlotProbe,
+  SPEED_SLOT_PROBE_SRC,
+  LIVE_GEO_SRC,
+  ZU_FIT_ADV,
+  zuCanonPx,
+  zuFitAllow,
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
@@ -32,7 +37,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
   const push = (seq, rows) => b.evaluate(`(() => { const P = window.__liveProbe; P.store.set(P.snap(${seq}, [${rows.join(', ')}])); return true; })()`);
   const geo = async () => {
     await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    return b.evaluate(`(${liveGeo.toString()})()`);
+    return b.evaluate(LIVE_GEO_SRC);
   };
   const face = label => b.waitFor(`(() => {
     const c = window.__liveProbe.cell && window.__liveProbe.cell();
@@ -220,7 +225,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     await b.waitFor(`!!document.querySelector('#pane-a .it[data-zu-key="tools"] .eb')`, 'error badge did not render', 40);
     const elapsed = Date.now() - t0;
     assert.ok(elapsed < 400, `error badge appears promptly (${elapsed}ms) while the speed cell is inside its 400ms minimum display`);
-    const geo1 = await b.evaluate(`(${liveGeo.toString()})()`);
+    const geo1 = await b.evaluate(LIVE_GEO_SRC);
     assert.deepEqual(geo1.label, '思考', 'speed cell keeps its own cadence');
     /* 窄屏规格「工具错误不随精简隐藏」：逐级收窄卡片。窄档（zu-tight/zu-narrow）只藏次要数字，工具格还在条上时
      * 徽标必须可见；整格折进「···」是更后面的一层（按优先级折叠，非本次范围）。 */
@@ -320,7 +325,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
       await reset(b, { dsf });
       await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
       await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, `dsf ${dsf}: wide tier did not settle`);
-      const report = await b.evaluate(`(${speedSlotProbe.toString()})()`);
+      const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
       const slack = checkSlotReport(report, `dsf ${dsf}`);
       for (const [tier, v] of Object.entries(slack)) assert.ok(v >= -0.05, `dsf ${dsf} ${tier}: slack ${v}px`);
       t.diagnostic(`dsf ${dsf}: narrow-tier right margin (fit, canonical metrics) ${JSON.stringify(slack)}`);
@@ -328,35 +333,76 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     await reset(b);   // 还原 1×
   });
 
-  /* 鲁棒性自检（linux CI 红修的修法证明）：把格内文本 scaleX(1.15)——transform 不改布局、只把矩形画宽 15%，
-   * 等效「这台机器的字体把同一串数值多画 15%」（GitHub linux runner 实证：回退字体数字/冒号更宽，药丸紧张档
-   * raw 余量从本机 +2.89px 变 −1.52px）。fitSlack/fitTol 按基准前进距补偿本地宽出的部分，守卫语义=基准度量下
-   * 数值不越格。本用例锁三件事：①模拟环境下守卫全绿；②fit 余量与 1× 环境几乎一致（相对语义，不随环境漂移）；
-   * ③raw 余量确实被压低 ≥1px（模拟有效——删掉补偿只留绝对判据时，本用例与 linux 同型环境一起红）。 */
-  await t.test('fit guard is invariant under a simulated 1.15x wider text metric environment (relative semantics self-check)', async () => {
-    const SIM = 'zu-fit-sim-1-15';
+  /* 鲁棒性自检（linux/windows CI 字体度量差异的修法证明，run 47631044419 第二轮回炉）分两层。
+   * 纯函数直测：补偿函数 zuCanonPx/zuFitAllow 在 Node 侧喂三平台度量样本（mac=基准；linux 数字/拉丁偏宽
+   * ~8%、缺中文字体时 CJK 按 tofu ~0.85em；windows 雅黑偏窄 ~8%），锁补偿的代数语义——宽字体方向逐项饱和
+   * 抵消、判定与基准精确一致；窄字体方向只松不严；格宽被削的回归照样翻红。纯函数不依赖 runner 字体，三平台
+   * 逐字节同判。DOM 冒烟：letter-spacing 0.15em 让文本真实加宽——布局真实响应（首轮的 scaleX 只放大矩形、
+   * flex 不重新分配、也不动字距，与真实宽字体不等价，误红即由此来）；格宽 6.6em 不随字距变，补偿逐项饱和后
+   * 守卫判定与 1× 环境一致：同宽/无越界/贴左全绿、fit 余量逐档不变、raw 余量确实被压低（负对照：删掉补偿
+   * 只留绝对判据时，本冒烟与 linux/windows 的同型环境一起红）。 */
+  await t.test('fit compensation is metric-invariant across platform font metrics (pure-function + DOM smoke self-check)', async () => {
+    /* —— 纯函数直测（Node 侧，三平台度量样本；不进浏览器） —— */
+    const FS = 12;
+    const VAL = '23:59:59', LABEL = '思考';
+    const CV = zuCanonPx(VAL, FS), CL = zuCanonPx(LABEL, FS);
+    assert.ok(CV > 0 && CL > 0, 'canon table produces positive widths');
+    /* 场景：icon/gap 常数 10px + 标签盒 + 数值，右缘对 budget；基准布局留 2px 结构余量 */
+    const B = 10 + CL + CV + 2;
+    const fitOf = (kv, kl, budget) => {
+      const valW = CV * kv, labelW = CL * kl;
+      const raw = budget - (10 + labelW + valW);
+      return raw + zuFitAllow(valW, VAL, FS) + zuFitAllow(labelW, LABEL, FS);
+    };
+    const base = fitOf(1, 1, B);
+    assert.ok(Math.abs(base - 2) <= 0.01, 'baseline scene keeps its 2px structural margin');
+    /* 平台样本（kv/kl=本地渲染宽/基准宽）：宽方向（kv 或 kl ≥ 1 的项）逐项饱和抵消 → 与基准精确同判；
+     * 窄方向补偿为 0 → 只可能更松（本地实际渲染更窄、确实没裁），不得比基准更严 */
+    const samples = [['mac', 1, 1], ['linux wider latin/digits', 1.08, 1], ['linux tofu CJK label', 1.08, 0.85], ['windows narrower yahei', 0.92, 1]];
+    for (const [name, kv, kl] of samples) {
+      const got = fitOf(kv, kl, B);
+      if (kv >= 1 && kl >= 1) assert.ok(Math.abs(got - base) <= 0.01, `${name}: wide-metric direction is exactly compensated (${got} vs ${base})`);
+      else assert.ok(got >= base - 0.01, `${name}: narrow-metric direction stays on the lenient side (${got} vs ${base})`);
+      assert.ok(got >= -0.05, `${name}: verdict green`);
+    }
+    /* letter-spacing 叠加后的样本（每字符 +0.15em， VAL 8 字符/LABEL 2 字符）：恒超基准 → 全饱和 → 与基准精确同判 */
+    for (const [name, kv, kl] of [['mac+sim', 1.36, 1.15], ['linux+sim', 1.44, 1.15], ['windows+sim', 1.28, 1.15]]) {
+      const got = fitOf(kv, kl, B);
+      assert.ok(Math.abs(got - base) <= 0.01, `${name}: simulated wide metrics still exactly compensated (${got} vs ${base})`);
+    }
+    /* 守卫咬合：格宽被削（产品回归）→ 宽/基准方向样本照常翻红；窄方向样本在真实放得下时不误报，削穿实际余量后同样翻红 */
+    for (const [name, kv, kl, cut] of [['mac', 1, 1, 4], ['linux', 1.08, 1, 4], ['linux tofu CJK label', 1.08, 0.85, 6], ['windows', 0.92, 1, 10]]) {
+      assert.ok(fitOf(kv, kl, B - cut) < -0.05, `${name}: a real slot regression stays red`);
+    }
+    /* 表锁定：CJK 恒 1em、数字前进距按表（防表漂移改变基准语义） */
+    assert.equal(zuCanonPx('思考', 12), 24);
+    assert.equal(zuCanonPx('9999.9', 12), (5 * 556 + 278) * 12 / 1000);
+    assert.ok(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].every(k => ZU_FIT_ADV[k] === 556), 'digit advances pinned');
+
+    /* —— DOM 冒烟（letter-spacing 模拟，隔离浏览器） —— */
+    const SIM = 'zu-fit-sim-ls';
     const inject = on => b.evaluate(`(() => {
       let s = document.getElementById('${SIM}');
       if (!${JSON.stringify(on)}) { if (s) s.remove(); return true; }
       if (!s) { s = document.createElement('style'); s.id = '${SIM}'; document.head.appendChild(s); }
-      s.textContent = '.zusage-root .it.zu-speed>.zu-live>.zu-sp-label,.zusage-root .it.zu-speed>.zu-live>.zu-sp-val,.zusage-root .it.zu-speed>.zu-live>.zu-sp-unit{transform:scaleX(1.15);transform-origin:left center}';
+      s.textContent = '.zusage-root .it.zu-speed>.zu-live>.zu-sp-label,.zusage-root .it.zu-speed>.zu-live>.zu-sp-val,.zusage-root .it.zu-speed>.zu-live>.zu-sp-unit{letter-spacing:0.15em !important}';
       return true;
     })()`);
     await reset(b);
     await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
     await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, 'wide tier did not settle');
-    const base = await b.evaluate(`(${speedSlotProbe.toString()})()`);
+    const baseReport = await b.evaluate(SPEED_SLOT_PROBE_SRC);
     await inject(true);
     try {
-      const sim = await b.evaluate(`(${speedSlotProbe.toString()})()`);
-      const fit = checkSlotReport(sim, 'sim 1.15x');   // 内部含同宽/无越界/贴左等全部共用判据
+      const sim = await b.evaluate(SPEED_SLOT_PROBE_SRC);
+      const fit = checkSlotReport(sim, 'sim letter-spacing');   // 内部含同宽/无越界/贴左等全部共用判据
       for (const [tier, v] of Object.entries(fit)) assert.ok(v >= -0.05, `sim ${tier}: fit slack ${v}px`);
       const tight = k => /紧张/.test(k);
       for (const k of Object.keys(sim).filter(tight)) {
-        assert.ok(Math.abs(sim[k].minFitSlack - base[k].minFitSlack) <= 1.5, `sim ${k}: fit slack is metric-invariant (sim ${sim[k].minFitSlack} vs base ${base[k].minFitSlack})`);
-        assert.ok(sim[k].minSlack < base[k].minSlack - 1, `sim ${k}: the 1.15x environment really squeezes the raw margin (sim ${sim[k].minSlack} vs base ${base[k].minSlack})`);
+        assert.ok(Math.abs(sim[k].minFitSlack - baseReport[k].minFitSlack) <= 1, `sim ${k}: fit slack is metric-invariant (sim ${sim[k].minFitSlack} vs base ${baseReport[k].minFitSlack})`);
+        assert.ok(sim[k].minSlack < baseReport[k].minSlack - 1, `sim ${k}: the simulated wide metrics really squeeze the raw margin (sim ${sim[k].minSlack} vs base ${baseReport[k].minSlack})`);
       }
-      t.diagnostic(`sim 1.15x tight tiers raw->fit ${JSON.stringify(Object.fromEntries(Object.keys(sim).filter(tight).map(k => [k, [sim[k].minSlack, sim[k].minFitSlack]])))}`);
+      t.diagnostic(`sim letter-spacing tight tiers raw->fit ${JSON.stringify(Object.fromEntries(Object.keys(sim).filter(tight).map(k => [k, [sim[k].minSlack, sim[k].minFitSlack]])))}`);
       /* liveGeo.fitTol 同语义（数据链断言的补偿来源）：药丸宽裕档完成态（250.0 t/s）在模拟环境下仍按相对语义过线。
        * 节奏对齐 runChain（思考面先落、呼吸间隔）：否则 face('') 会抢先匹配快照回退帧（payload last.tps=92），
        * 完成态计算面还没上屏 */
@@ -397,7 +443,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     ];
     for (const stack of stacks) {
       await b.evaluate(`document.documentElement.style.setProperty('--font-sans', ${JSON.stringify(stack)})`);
-      const report = await b.evaluate(`(${speedSlotProbe.toString()})()`);
+      const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
       const slack = checkSlotReport(report, stack.slice(0, 28));
       t.diagnostic(`${stack.slice(0, 40)}: narrow-tier right margin ${JSON.stringify(slack)}`);
       await b.evaluate(`document.documentElement.style.removeProperty('--font-sans')`);
