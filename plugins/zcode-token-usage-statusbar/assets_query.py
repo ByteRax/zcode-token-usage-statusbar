@@ -916,6 +916,9 @@ def _reference_outcome(out, path, part_id, session_id, home, env):
 # ---------------------------------------------------------------- 范围与索引（数据分册 §4、§5）
 
 _AVAIL_RANK = {"available": 0, "unknown": 1, "changed": 2, "unsupported": 3, "missing": 4, "denied": 5}
+# 界面分册 §5：availability 筛选在六个投影取值之外另有 `unavailable`（实体的可用性不是 available 的归并）
+_AVAILABILITY_FILTERS = tuple(_AVAIL_RANK) + ("unavailable",)
+_AGENT_FILTERS = ("any", "only")
 _SOURCES = ("upload", "paste", "reference", "unknown")
 _STORAGES = ("artifact", "inline", "local-ref", "unknown")
 _SORTS = ("recent", "name", "size", "type")
@@ -1345,10 +1348,12 @@ class ScopeIndex(object):
         mime = best.declared_mime
         name = safe_display_name(best.raw_name, "image" if mime and mime.startswith("image/") else "file",
                                  best.part_id, mime)
+        member = self.members[self._member_pos[best.session_id]]     # 选中引用的根成员：界面上的「主会话」
         view = {"name": name, "casefold": name.casefold(), "type": asset_type_for(mime, name), "mime": mime,
                 "size": best.size, "storage": best.storage, "source": best.source,
                 "integrity": best.integrity, "image": best.image,
-                "contentHash": entity.key if entity.key.startswith("sha256:") else None}
+                "contentHash": entity.key if entity.key.startswith("sha256:") else None,
+                "sessionId": best.session_id, "sessionTitle": member["title"]}
         entity.view = view
         return view
 
@@ -1356,6 +1361,7 @@ class ScopeIndex(object):
         view = self._view(entity)
         asset = {"assetId": entity.asset_id, "type": view["type"], "name": view["name"], "storageKind": view["storage"],
                  "source": view["source"], "integrity": view["integrity"], "availability": entity.availability,
+                 "sessionId": view["sessionId"], "sessionTitle": view["sessionTitle"],
                  "firstSeenAt": entity.first_seen,
                  "lastSeenAt": entity.last_seen, "referenceCount": len(entity.refs),
                  "hasContent": any(ref.availability == "available" for ref in entity.refs)}
@@ -1422,8 +1428,16 @@ class ScopeIndex(object):
             return False
         if flt["archived"] == "only" and not any(ref.archived for ref in entity.refs):
             return False
-        if flt["availability"] and entity.availability != flt["availability"]:
-            return False
+        if flt["availability"]:
+            if flt["availability"] == "unavailable":     # 界面分册 §5：不可用 = 可用性不是 available 的全部取值
+                if entity.availability == "available":
+                    return False
+            elif entity.availability != flt["availability"]:
+                return False
+        if flt["timeFrom"] is not None and (entity.last_seen or 0) < flt["timeFrom"]:
+            return False                                 # 最近一次被引用的时间不早于下限（恰好相等算命中）
+        if flt["agent"] == "only" and not any(ref.agent_role for ref in entity.refs):
+            return False                                 # 任一引用带 agentRole 即命中
         if flt["query"] and flt["query"] not in self._view(entity)["casefold"]:
             return False
         return True
@@ -1867,7 +1881,8 @@ def _decode_cursor(key, cursor):
 
 _SCOPE_KEYS = ("kind", "host", "hostId", "projectId", "sessionId", "workspaceKey")
 _MEMBER_KEYS = ("sessionId", "title", "archived", "status", "updatedAt")
-_FILTER_KEYS = ("collection", "type", "source", "storage", "session", "archived", "availability", "query")
+_FILTER_KEYS = ("collection", "type", "source", "storage", "session", "archived", "availability", "query",
+                "timeFrom", "agent")
 _ARCHIVED_FILTERS = ("include", "exclude", "only")
 _OP_KEYS = {
     "ping": (),
@@ -1894,7 +1909,7 @@ _OP_REQUIRED = {
     "locator": ("generation", "assetId"),
 }
 _DEFAULT_FILTER = {"collection": "default", "type": None, "source": None, "storage": None, "session": None,
-                   "archived": "include", "availability": None, "query": None}
+                   "archived": "include", "availability": None, "query": None, "timeFrom": None, "agent": "any"}
 
 
 def _canonical(value):
@@ -1990,12 +2005,19 @@ def _normalize_filter(value):
     _check_keys(value, _FILTER_KEYS, "bad_filter")
     flt = dict(_DEFAULT_FILTER)
     enums = {"collection": ("default", "references"), "type": ASSET_TYPES, "source": _SOURCES,
-             "storage": _STORAGES, "availability": tuple(_AVAIL_RANK), "archived": _ARCHIVED_FILTERS}
+             "storage": _STORAGES, "availability": _AVAILABILITY_FILTERS, "archived": _ARCHIVED_FILTERS,
+             "agent": _AGENT_FILTERS}
     for name, allowed in enums.items():
         if value.get(name) is not None:
             if not isinstance(value[name], str) or value[name] not in allowed:
                 raise _invalid("bad_filter_value")
             flt[name] = value[name]
+    if value.get("timeFrom") is not None:
+        # 非负整数毫秒时间戳（与 `updatedAt` 同口径：布尔值不是整数，负数与浮点、字符串一律拒绝）
+        when = value["timeFrom"]
+        if not _is_int(when) or when < 0:
+            raise _invalid("bad_filter_value")
+        flt["timeFrom"] = when
     if value.get("session") is not None:
         if not isinstance(value["session"], str) or not SESSION_ID_RE.match(value["session"]):
             raise _invalid("bad_filter_value")

@@ -259,7 +259,8 @@ artifact id；inline 的读取方式）、声明的元数据（mime、字节数�
 
 ### 5.8 投影
 
-- **Asset**（总纲 §6 的字段，不含路径）。取值来自实体的「选中引用」（可用性最好的一个，并列取最新）：
+- **Asset**（总纲 §6 的字段，不含路径）。取值来自实体的「选中引用」（可用性最好的一个，并列取最新，同一毫秒取
+  part id 较小者）：
   `type`、`name`、`mime?`、`sizeBytes?`、`storageKind`、`source`、`integrity` 来自它；`contentHash?` 只在实体键是内容哈希时
   给出；`firstSeenAt` / `lastSeenAt` / `referenceCount` / `hasContent`（有任一引用可用）按实体的全部引用算；
   `availability` / `availabilityReason?` 按 §5.7；`sessionId` / `sessionTitle` 同样取自选中引用（它所属根成员的 id 与
