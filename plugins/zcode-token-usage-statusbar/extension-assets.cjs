@@ -1640,7 +1640,7 @@ function createAssetsMount(ctx, deps) {
   }
 
   /* ---------- assets_request_grant（界面分册 §4.5） ----------
-   * 只做一件事：发起一次最小的门面读取（listProjects({})）触发宿主授权框，由用户决定。
+   * 请宿主弹授权框（H12 `grants.request`），再用一次最小的门面读取（listProjects({})）确认授权仍然有效。
    * 模块不自己做授权界面、不写授权文件。为真且该实例已绑定过范围时，对原范围重新做一次
    * 权威校验并按换绑处理（代际自增、view.notify），页面随后重取即可恢复。 */
   async function toolRequestGrant(input, call) {
@@ -1650,6 +1650,18 @@ function createAssetsMount(ctx, deps) {
     if (!rec) return { error: { code: "unavailable" } };
     if (!(ctx.sessions && typeof ctx.sessions.listProjects === "function")) {
       return { error: { code: "unavailable", reason: "unsupported" } };   // 宿主能力缺失
+    }
+    /* 宿主 H12 `ctx.grants.request()`：请持有本视图的窗口弹授权对话框并等用户决定——只弹清单声明的档位；已授予时不弹、
+     * 直接回生效档位；用户取消不是错误（回不含新档位的 granted）；没有窗口在听时报 host-unavailable。
+     * 门面读取不会弹框：未授权时直接报 not-granted（2026-12-06 真机取证：点「去授权」只看到「未获得授权」）。
+     * 较旧的宿主没有这个入口：退回只做门面读取（不弹框，只探测）。授予与否仍以随后的门面读取为准。 */
+    const grantsApi = ctx.grants;
+    if (grantsApi && typeof grantsApi.request === "function") {
+      try {
+        await grantsApi.request();
+      } catch (e) {
+        return { error: { code: facadeErrorCode(e) } };
+      }
     }
     let granted;
     try {

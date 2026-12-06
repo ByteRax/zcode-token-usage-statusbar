@@ -875,6 +875,71 @@ test("F 反例：用户拒绝回 granted:false；宿主能力缺失 unavailable/
   h.cleanup();
 });
 
+test("F：去授权先经宿主 grants.request 弹授权框（H12），再以门面读取为准；取消回 granted:false 不是错误", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  mount.revokeGrant();
+  await H.flush();
+  // 用户取消：授权框弹了一次，门面读仍被拒 → granted:false（不是错误），绑定状态不变
+  h.facade.state.stickyError = { code: "not-granted" };
+  h.facade.state.grantDecision = "deny";
+  const lpBefore = h.facade.calls.listProjects.length;
+  const refused = await tools.assets_request_grant.run({}, viewArg);
+  assert.deepStrictEqual(refused, { granted: false }, "取消不是错误");
+  assert.strictEqual(h.grantCalls.length, 1, "宿主授权框请求了一次");
+  assert.ok(h.facade.calls.listProjects.length === lpBefore + 1, "授予与否以随后的门面读取为准");
+  assert.ok(mount.debugState().instances[0].denied === true, "取消后仍是无权限");
+  // 用户同意：授权框再弹一次，门面读成功，对原范围重新校验换绑
+  const notifyBefore = h.viewNotifyCalls(bound.instanceId).length;
+  h.facade.state.grantDecision = "allow";
+  const grant = await tools.assets_request_grant.run({}, viewArg);
+  assert.deepStrictEqual(grant, { granted: true });
+  assert.strictEqual(h.grantCalls.length, 2, "每次点击弹一次");
+  const snap2 = await tools.assets_snapshot.run({}, viewArg);
+  assert.ok(snap2.status === "ready", "同意后对原范围重新校验，页面重取即恢复");
+  assert.ok(await until(() => h.viewNotifyCalls(bound.instanceId).length > notifyBefore), "view.notify 已发");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("F：授权框拿不到窗口（host-unavailable）回 unavailable 且不再读门面；弹框路径也不写文件", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  mount.revokeGrant();
+  await H.flush();
+  h.facade.state.stickyError = { code: "not-granted" };
+  h.facade.state.grantDecision = "host-unavailable";
+  const filesBefore = H.listRuntimeFiles(h.runtimeDir, /^assets-/).length;
+  const lpBefore = h.facade.calls.listProjects.length;
+  const failed = await tools.assets_request_grant.run({}, viewArg);
+  assert.deepStrictEqual(failed.error, { code: "unavailable" });
+  assert.strictEqual(h.grantCalls.length, 1);
+  assert.ok(h.facade.calls.listProjects.length === lpBefore, "授权框都没弹出来就不读门面");
+  assert.ok(H.listRuntimeFiles(h.runtimeDir, /^assets-/).length === filesBefore, "不写任何文件");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("F：较旧宿主没有 grants.request → 退回只做门面读取（不弹框，只探测）", async () => {
+  const { h, mount } = await setup();
+  h.openManually("session-assets");
+  await H.flush();
+  const inst = mount.debugState().instances[0];
+  const tools = h.registeredViews["session-assets"].tools;
+  h.ctx.grants = undefined;   // 激活后摘掉：宿主没有这个入口
+  const lpBefore = h.facade.calls.listProjects.length;
+  const grant = await tools.assets_request_grant.run({}, { view: { id: inst.instanceId } });
+  assert.deepStrictEqual(grant, { granted: true });
+  assert.strictEqual(h.grantCalls.length, 0, "没有 grants.request 就不弹框");
+  assert.ok(h.facade.calls.listProjects.length === lpBefore + 1, "只做一次门面读取");
+  mount.deactivate();
+  h.cleanup();
+});
+
 /* ---------- G 扫描推进泵 ---------- */
 
 test("G 正例：扫描中的应答排出推进链，完成后通知并停止；完成的应答不再排链", async () => {

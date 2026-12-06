@@ -368,14 +368,22 @@
       },
       /* 申请授权只由用户的显式点击触发 */
       requestGrant: function () {
+        var fromPicker = saStore.state.picker.open;
         return saApi.requestGrant().then(function (r) {
           if (!r.ok || r.data.granted !== true) {
             if (!r.ok && r.code === "cancelled") return;
+            if (!r.ok && r.code === "unavailable") {   // 宿主弹不出授权框：告诉用户另一条路
+              saShell.toast(saI18n.t("core.toast.grantUnavailable"));
+              return;
+            }
             saShell.toast(saI18n.t(r.code === "denied" ? "core.toast.denied" : "core.toast.grantDenied"));
             return;
           }
           saShell.closePicker();
-          return saActions.reload({});
+          return saActions.reload({}).then(function () {
+            // 授权是在未绑定遮罩的选择器里申请的：授权后范围还在等人选，把选择器重新打开；已绑定的实例重取后直接恢复
+            if (fromPicker && saStore.state.phase === "unbound") saShell.openPicker();
+          });
         });
       },
       /* 会话下拉的选项：只在项目范围、筛选行第一次展开时取，至多 300 个成员 */

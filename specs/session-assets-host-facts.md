@@ -119,6 +119,20 @@
   每个成员自带 `session.project.projectId`，可做反向校验。宿主索引里没有真实会话的占位任务行，门面不列。
 - `asar:` 负例：未知会话 `forbidden`，畸形或空 id `invalid-input`。
 - 含义：门面提供归属权威，但不提供 FilePart（SA-02、SA-03）。
+- **授权框要显式请，门面读取不会弹框**（2026-12-06 真机补正）。`pub:` `docs/plugins/extension-host.md` §18.1 H12
+  `grants.request()`（能力表 `grants.request`，`grant: none`，后端 Renderer；`packages/services/src/extensions/
+  grantRequestRelay.ts`、`packages/ui/src/extension-slots/adapters/useExtensionGrants.ts` 的 `useExtensionGrantRequests`）：请持有
+  视图的窗口弹授权对话框并等用户决定，只弹清单声明的档位；已授予时不弹、直接回生效档位 `{granted}`；用户取消不是错误
+  （回不含新档位的 `granted`）；没有窗口在听报 `host-unavailable`；同一插件的在途请求合并成一次。未授权时的门面读取
+  **不弹框**：`packages/services/src/extensions/sessionsBackend.ts` 直接抛 `not-granted`。启动页（「新标签页」）的扩展分区给
+  待授权的插件一行「需要授权 / 授权」（`ExtensionLauncherSection.tsx`，测试标识 `extension-grant:<插件 id>`），走同一只对话框。
+  宿主自己的样例扩展也是这样调的（`packages/desktop/test/e2e/fixtures/fs/plugins/plugin-extension-jarvis-host/…/extension.js`）。
+  `asar:` 4.1.2 实证：清空 `grants.json` 的档位后重启，宿主日志 `extension grants need consent … (declared grew)`、启动时
+  `held=0`；原实现只做门面读取，点「去授权」只得到「未获得授权」。改成先 `ctx.grants.request()` 后，宿主日志依次是
+  `grants.request plugin=… dialog=yes` → 渲染端 `grants.request {shown:true, granted:false}`（取消）→
+  `acked … granted=none`；再点一次 → `extension-grants.grant OK` → `grants.request {shown:true, granted:true}` →
+  `acked … granted=sessions.write`，`grants.json` 的档位落盘。对话框 `data-testid="extension-grant-dialog"`，按钮「取消 / 授权」，
+  标题「允许「<插件 id>」读取和操作会话吗？」（档位是插件既有的 `sessions.write`，本功能没有新增声明）。
 
 ## 6. 项目归属、归档与同步
 

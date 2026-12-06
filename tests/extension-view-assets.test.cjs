@@ -838,13 +838,111 @@ test('选择器里被拒：出现去授权按钮，点了同意后重取', async
   await flush();
   assert.equal(view.el('sa-picker-grant').hidden, false, '被拒时出现去授权');
   assert.ok(view.el('sa-picker-error').textContent.length > 0);
+  // 请求失败时列表区留空，说明只在底栏（真机取证 2026-12-06：两处各写一句、互相打架）
+  const bodyOnDenied = view.el('sa-picker-list').textContent;
+  assert.equal(bodyOnDenied.trim(), '', '被拒不是「没有范围」：列表区不写空结果');
+  const footOnDenied = view.el('sa-picker-grant').parentNode.hidden;
+  assert.equal(footOnDenied, false, '底栏留着：错误说明与去授权');
   granted = true;
   const before = callsOf(view, 'assets_snapshot').length;
   view.click('#sa-picker-grant');
   await flush();
   assert.equal(callsOf(view, 'assets_request_grant').length, 1);
   assert.equal(callsOf(view, 'assets_snapshot').length, before + 1, '同意后整页重取');
-  assert.equal(view.el('sa-picker').hidden, true);
+  assert.equal(view.el('sa-picker').hidden, true, '已绑定的实例重取后直接恢复，不开选择器');
+});
+
+test('未绑定页在选择器里申请授权：同意后重取并重新打开选择器，范围列得出来', async () => {
+  let granted = false;
+  const unbound = snap({ status: 'unbound', scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0 });
+  const tools = {
+    assets_snapshot: () => unbound,
+    assets_targets: () => (granted ? { items: [{ token: 'tok-project', kind: 'project', label: 'demo-project', remote: false }], nextCursor: null } : { error: { code: 'denied' } }),
+    assets_request_grant: () => ({ granted: true }),
+  };
+  const view = await boot(tools);
+  view.click('#sa-mask [data-sa-action="scope-pick"]');
+  await flush();
+  assert.equal(view.el('sa-picker-grant').hidden, false, '没授权：列不出范围');
+  granted = true;
+  view.click('#sa-picker-grant');
+  await flush();
+  const pickerHidden = view.el('sa-picker').hidden;
+  const grantHidden = view.el('sa-picker-grant').hidden;
+  const rows = view.qa('#sa-picker-list [data-sa-token]').length;
+  const errText = view.el('sa-picker-error').textContent;
+  assert.equal(pickerHidden, false, '授权后范围还在等人选：选择器重新打开');
+  assert.equal(callsOf(view, 'assets_targets').length, 2, '重新取了一遍范围');
+  assert.equal(rows, 1, '范围列得出来');
+  assert.equal(grantHidden, true, '去授权按钮收起');
+  assert.equal(errText, '', '错误说明清掉');
+});
+
+test('选择器取到零条：列表区写「没有可选的范围」、底栏收起；按搜索词筛空才是「没有匹配的项」', async () => {
+  const unbound = snap({ status: 'unbound', scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0 });
+  const one = [{ token: 'tok-p1', kind: 'project', label: 'alpha-project', remote: false }];
+  const empty = await boot({ assets_snapshot: () => unbound, assets_targets: () => ({ items: [], nextCursor: null }) });
+  empty.click('#sa-mask [data-sa-action="scope-pick"]');
+  await flush();
+  const emptyBody = empty.el('sa-picker-list').textContent;
+  const emptyFootHidden = empty.el('sa-picker-grant').parentNode.hidden;
+  const emptyErr = empty.el('sa-picker-error').textContent;
+  assert.ok(emptyBody.indexOf('没有可选的范围') >= 0, '一条都没有');
+  assert.ok(emptyBody.indexOf('没有匹配的项') < 0, '没有搜索词就不说「没有匹配」');
+  assert.equal(emptyFootHidden, true, '没有错误、没有更多、没有授权按钮时底栏收起');
+  assert.equal(emptyErr, '', '空结果不是错误');
+  const view = await boot({ assets_snapshot: () => unbound, assets_targets: () => ({ items: one, nextCursor: null }) });
+  view.click('#sa-mask [data-sa-action="scope-pick"]');
+  await flush();
+  view.input('#sa-picker-query', 'zzz');
+  const filteredBody = view.el('sa-picker-list').textContent;
+  assert.ok(filteredBody.indexOf('没有匹配的项') >= 0, '筛空了');
+  assert.ok(filteredBody.indexOf('没有可选的范围') < 0);
+  view.input('#sa-picker-query', '');
+  const restored = view.qa('#sa-picker-list [data-sa-token]').length;
+  assert.equal(restored, 1);
+});
+
+test('下钻到会话层被拒：列表区不留下上一层的空结果文字，底栏是错误说明与去授权', async () => {
+  const tools = {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+    assets_targets: (input) => (input && input.project ? { error: { code: 'denied' } }
+      : { items: [{ token: 'tok-p1', kind: 'project', label: 'alpha-project', remote: false }], nextCursor: null }),
+  };
+  const view = await boot(tools);
+  view.click('#sa-scope-btn');
+  await flush();
+  view.click('#sa-picker-list [data-sa-token="tok-p1"]');
+  await flush();
+  const body = view.el('sa-picker-list').textContent;
+  const grantHidden = view.el('sa-picker-grant').hidden;
+  const errText = view.el('sa-picker-error').textContent;
+  assert.equal(body.trim(), '', '失败这一层重新渲染过：没有残留文字');
+  assert.equal(grantHidden, false);
+  assert.equal(errText, '需要会话读取授权才能列出范围。');
+});
+
+test('授权框弹不出来（unavailable）：提示另一条路，不重取、不关选择器', async () => {
+  const tools = {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+    assets_targets: () => ({ error: { code: 'denied' } }),
+    assets_request_grant: () => ({ error: { code: 'unavailable' } }),
+  };
+  const view = await boot(tools);
+  view.click('#sa-scope-btn');
+  await flush();
+  const before = callsOf(view, 'assets_snapshot').length;
+  view.click('#sa-picker-grant');
+  await flush();
+  const toast = view.el('sa-toast').textContent;
+  const pickerHidden = view.el('sa-picker').hidden;
+  assert.equal(toast, '无法弹出授权窗口：请到「新标签页 → 扩展」里授权');
+  assert.equal(callsOf(view, 'assets_snapshot').length, before, '没拿到授权不重取');
+  assert.equal(pickerHidden, false, '选择器不关：说明与去授权还在');
 });
 
 test('帮助弹层：按钮开关、点外面关、Esc 关；关闭后焦点回到帮助按钮', async () => {

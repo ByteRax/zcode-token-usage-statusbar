@@ -432,7 +432,7 @@
           saStore.set({ picker: Object.assign({}, cur, {
             items: cursor ? cur.items.concat(items) : items,
             nextCursor: typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null,
-            loading: false, code: "", error: items.length ? "" : saI18n.t("core.picker.empty")
+            loading: false, code: "", error: ""
           }) });
         });
       },
@@ -519,6 +519,8 @@
         saShell.text("sa-picker-grant", t("core.grant"));
         saShell.hidden(grant, p.code !== "denied");
         saShell.text("sa-picker-error", p.error);
+        // 底栏只有错误说明、「去授权」和「加载更多」三样：都没有就整条收起（空结果不留一条带分隔线的空栏）
+        saShell.hidden(grant.parentNode, !(p.error || p.nextCursor || p.code === "denied"));
         var sig = [p.items.length, p.query, saI18n.lang, p.loading, sessionsLevel].join("|") + "#" +
           p.items.map(function (item) { return item && typeof item.token === "string" ? item.token : ""; }).join(",");
         if (sig === saShell.pickerSig) return;
@@ -548,7 +550,13 @@
           if (project) saUtil.add(row, saUtil.btn("picker-whole", "", t("core.picker.whole"), { cls: "sa-btn sa-btn-ghost", disabled: disabled, hidden: disabled }));
           list.appendChild(row);
         });
-        if (!shown) list.appendChild(saUtil.el("div", "sa-loading", { text: p.loading ? t("core.picker.loading") : t("core.picker.empty") }));
+        // 请求失败（没授权 / 令牌过期 / 取不到范围）时列表区留空：说明只在底栏的错误行，这里再写一句会让人以为真的没有范围
+        // （真机取证：没授权时列表区写「没有匹配的项」、底栏写「需要会话读取授权」，两句话互相打架）。
+        // 加载成功但一条都没有是另一回事：没有搜索词是「没有可选的范围」，按搜索词筛空了才是「没有匹配的项」
+        if (!shown && !p.error) {
+          list.appendChild(saUtil.el("div", "sa-loading", { text: p.loading ? t("core.picker.loading")
+            : p.items.length ? t("core.picker.empty") : t("core.picker.none") }));
+        }
       },
 
       /* ---------- 提示与复制 ---------- */

@@ -154,6 +154,18 @@ function createCtx(opts = {}) {
   };
   const openInstances = new Map();   // instanceId → view 桩（测试经 closeView 关闭）
   const facade = createFacade(opts.facade);
+  const grantCalls = [];
+  /* 宿主 H12 `ctx.grants.request()` 的桩（宿主事实 §5）：需要授权时弹框等用户决定——用户怎么点由 state.grantDecision 决定
+     （deny：不授；allow：授予，门面从此不再报 not-granted；host-unavailable：没有窗口在听，抛错）；已授予时不弹框直接回生效档位 */
+  const grants = {
+    async request() {
+      grantCalls.push(1);
+      const st = facade.state;
+      if (st.grantDecision === "host-unavailable") throw errCode("host-unavailable");
+      if (st.grantDecision === "allow" && st.stickyError && st.stickyError.code === "not-granted") st.stickyError = null;
+      return { granted: st.stickyError && st.stickyError.code === "not-granted" ? [] : ["sessions.write"] };
+    },
+  };
   const ctx = {
     extension: { id: "zcode-token-usage-statusbar", version: "1.5.31", path: pluginDir, dataPath },
     log: {
@@ -164,12 +176,13 @@ function createCtx(opts = {}) {
     slots: { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); } },
     views,
     sessions: opts.noSessions ? undefined : facade,
+    grants: opts.noGrants ? undefined : grants,
     env: { async get() { return { locale: opts.locale || "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
   };
   const doc = {};   // 占位：视图桩不依赖 DOM
   const runtimeListeners = new Set();
   const harness = {
-    ctx, facade, slotUpdates, logLines, openedViews, registeredViews, registrationDisposables,
+    ctx, facade, grantCalls, slotUpdates, logLines, openedViews, registeredViews, registrationDisposables,
     runtimeDir, dataPath, pluginDir, openInstances,
     onRuntimeDirEvent(listener) {
       runtimeListeners.add(listener);
