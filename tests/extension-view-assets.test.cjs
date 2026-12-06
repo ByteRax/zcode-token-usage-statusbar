@@ -1,126 +1,1071 @@
-"use strict";
-// 会话资源中心 · P2 最小视图页的离线回归（specs/session-assets-invoke.md §6）。
-// 页面内容是自包含 HTML（.js 后缀只为旧版解包器放行规则），测试取 <script> 段在 vm 里跑，
-// 配极小 DOM 与假 window.zcode（照 tests/helpers/market-view-harness.cjs 的做法）。
-const { test } = require("node:test");
-const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
-const H = require("./helpers/extension-assets-harness.cjs");
+'use strict';
+/* tests/extension-view-assets.test.cjs —— 会话资源中心视图页的离线回归（核心部分）。
+ * 被测对象：plugins/zcode-token-usage-statusbar/extension-view-assets.js 的 <script> 段（由 src/assets-view/ 拼接而来）。
+ * 夹具：tests/helpers/assets-view-harness.cjs（vm + DOM 桩 + 假时钟 + 假的 window.zcode）。
+ * 覆盖：静态守卫（禁用接口、顶层只有声明、文案表中英对齐）、骨架与启动、宿主上下文、遮罩与授权、
+ * 状态机与数据流（取消、代际、通知合并、扫描、分页、失败与超时）、筛选映射、换绑零残留、关闭清理。
+ * 条目区三布局、缩略图、详情与预览的细则在 tests/extension-view-assets-items.test.cjs 与
+ * tests/extension-view-assets-preview.test.cjs。断言写法遵守仓库约定：不对 DOM 查询结果做 deepEqual、不固定 sleep 后断言。 */
 
-const VIEW_FILE = "extension-view-assets.js";
-const PAGE_PATH = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar", VIEW_FILE);
+const nodeTest = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const vm = require('node:vm');
 
-const READY_SNAP = {
-  status: "ready",
-  scope: { kind: "project", label: "Alpha" },
-  generation: 7,
-  capabilities: { actions: false, preview: false, manualScope: false },
-  progress: { state: "complete", doneSessions: 2, totalSessions: 2, discoveredAssets: 12 },
-  counts: { assets: 12, referenceRows: 3 },
-};
+const { loadView, flush, plain, pageSource, extractScript, STATE_URI } = require('./helpers/assets-view-harness.cjs');
 
-function setupView(opts = {}, snap = READY_SNAP) {
-  const calls = [];
-  const tools = {
-    assets_snapshot: async () => {
-      calls.push("assets_snapshot");
-      return snap;
-    },
+const SCRIPT = extractScript(pageSource());
+/* 每个用例限时：假时钟下「永不回包」是合法夹具，没有时限的话一个漏结算的 Promise 会让整个文件挂死 */
+const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
+const T0 = 1760000000000;
+const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/* ---------- 合成数据（形状照 specs/session-assets.md §7 与界面分册 §4）---------- */
+function snap(overrides) {
+  return Object.assign({
+    status: 'ready',
+    scope: { kind: 'project', label: 'demo-project', sessions: 6, membersComplete: true },
+    generation: 7,
+    capabilities: { actions: false, preview: true, manualScope: true },
+    entry: { contextMenu: true },
+    progress: { state: 'complete', doneSessions: 6, totalSessions: 6, discoveredAssets: 3 },
+    counts: { assets: 3, byType: { doc: 3 }, byAvailability: { available: 3 } },
+  }, overrides || {});
+}
+function asset(index, overrides) {
+  return Object.assign({
+    assetId: 'a' + index, type: 'doc', name: 'notes-' + index + '.md', storageKind: 'local', source: 'upload',
+    integrity: 'saved', availability: 'available', firstSeenAt: T0 + index, lastSeenAt: T0 + index,
+    referenceCount: 1, hasContent: true, mime: 'text/markdown', sizeBytes: 1000 + index,
+    sessionId: 's1', sessionTitle: 'Session One',
+  }, overrides || {});
+}
+function assets(count, overrides) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) out.push(asset(i, overrides));
+  return out;
+}
+function page(items, nextCursor, overrides) {
+  return Object.assign({
+    generation: 7, items, nextCursor: nextCursor || null, filteredCount: items.length,
+    counts: { assets: items.length, byType: { doc: items.length }, byAvailability: { available: items.length } },
+    complete: true, progress: { state: 'complete' }, revision: 1,
+  }, overrides || {});
+}
+const NO_SESSIONS = { items: [], complete: true, nextCursor: null };
+function readyTools(items) {
+  return {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(items || assets(3)),
+    assets_sessions: () => NO_SESSIONS,
   };
-  const view = H.loadAssetsView(VIEW_FILE, tools, opts);
-  return { view, calls };
+}
+function denyAll() {
+  const denied = () => ({ error: { code: 'denied' } });
+  return { assets_snapshot: denied, assets_list: denied, assets_sessions: denied, assets_targets: denied };
 }
 
-test("初始渲染：中文标题与未绑定遮罩（快照缺失时）", async () => {
-  const { view } = setupView({}, { error: { code: "scope_unbound" } });
-  await view.flush();
-  assert.strictEqual(view.get("tTitle").textContent, "会话资源中心");
-  assert.ok(view.htmlText().includes("尚未绑定范围"), "未绑定遮罩文案");
-  assert.ok(view.htmlText().includes("右键菜单"), "遮罩说明从菜单打开");
-  assert.strictEqual(view.badge().textContent, "未绑定");
-});
-
-test("绑定后：scope 标签、generation、状态与计数（assets_snapshot）", async () => {
-  const { view, calls } = setupView();
-  await view.flush();
-  const text = view.htmlText();
-  assert.ok(text.includes("项目"), "scope kind 标签");
-  assert.ok(text.includes("Alpha"), "展示标签");
-  assert.ok(text.includes("7"), "generation");
-  assert.ok(text.includes("12"), "计数");
-  assert.ok(text.includes("2/2"), "扫描进度");
-  assert.strictEqual(view.badge().textContent, "就绪");
-  assert.strictEqual(view.badge().className, "badge ok");
-  assert.ok(calls.includes("assets_snapshot"), "经 assets_snapshot 取数");
-});
-
-test("permission-denied / unsupported-version 照实显示", async () => {
-  {
-    const { view } = setupView({}, {
-      status: "permission-denied", scope: { kind: "project", label: "" }, generation: 3,
-      capabilities: { actions: false, preview: false, manualScope: false }, progress: null, counts: null,
-    });
-    await view.flush();
-    assert.ok(view.badge().className.includes("err"), "错误色徽标");
-    assert.ok(view.htmlText().includes("授权"), "授权提示文案");
+/* ---------- 小工具 ---------- */
+async function boot(tools, opts) {
+  const view = loadView(Object.assign({ tools }, opts || {}));
+  await flush();
+  return view;
+}
+function callsOf(view, name) {
+  return view.calls.filter((call) => call.name === name);
+}
+function lastCall(view, name) {
+  const list = callsOf(view, name);
+  return list.length ? list[list.length - 1] : null;
+}
+function overlayActions(view) {
+  const box = view.el('sa-overlay');
+  const actions = box.children[box.children.length - 1];
+  assert.ok(actions.classList.contains('sa-overlay-actions'), '状态层最后一个节点是动作区');
+  return actions.children.map((node) => node.getAttribute('data-sa-action'));
+}
+function cardOf(view, id) {
+  return view.doc.querySelectorAll('[data-sa-id="' + id + '"]')[0] || null;
+}
+function setViewport(view, width) {
+  view.doc.getElementById('sa-app').setGeometry({ clientWidth: width });
+  view.viewport(width, 743);
+}
+/* 剥掉注释（保留换行），供静态守卫用；字符串与正则字面量原样保留 */
+function stripComments(src) {
+  const out = [];
+  let i = 0;
+  let prev = '';   // 上一个有意义的字符：区分正则字面量的起点与除号
+  while (i < src.length) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '/' && d === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+    } else if (c === '/' && d === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') out.push('\n');
+        i += 1;
+      }
+      i += 2;
+      out.push(' ');
+    } else if (c === '\'' || c === '"' || c === '`') {
+      const quote = c;
+      out.push(c);
+      i += 1;
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === '\\') { out.push(src[i], src[i + 1]); i += 2; continue; }
+        out.push(src[i]);
+        i += 1;
+      }
+      out.push(quote);
+      i += 1;
+      prev = quote;
+    } else if (c === '/' && '=([{,;:!?&|~^%<>*-+'.includes(prev)) {
+      out.push(c);
+      i += 1;
+      let inClass = false;
+      while (i < src.length && (inClass || src[i] !== '/')) {
+        if (src[i] === '\\') { out.push(src[i], src[i + 1]); i += 2; continue; }
+        if (src[i] === '[') inClass = true;
+        if (src[i] === ']') inClass = false;
+        out.push(src[i]);
+        i += 1;
+      }
+      out.push('/');
+      i += 1;
+      prev = 'x';
+    } else {
+      out.push(c);
+      i += 1;
+      if (!/\s/.test(c)) prev = c;
+    }
   }
-  {
-    const { view } = setupView({}, {
-      status: "unsupported-version", scope: { kind: "", label: "" }, generation: 0,
-      capabilities: { actions: false, preview: false, manualScope: false }, progress: null, counts: null,
-    });
-    await view.flush();
-    assert.ok(view.htmlText().includes("不支持此版本"), "不支持此版本文案");
-  }
+  return out.join('');
+}
+const CODE = stripComments(SCRIPT);
+
+/* ======================================================================
+ * 静态守卫
+ * ====================================================================== */
+test('脚本段可解析、只有一个启动入口，启动调用是最后一条语句', () => {
+  assert.doesNotThrow(() => new vm.Script(SCRIPT, { filename: 'extension-view-assets.js' }));
+  const starts = CODE.split('saBoot.start();').length - 1;
+  assert.ok(starts === 1, 'saBoot.start() 恰好一处，实际 ' + starts);
+  const tail = CODE.slice(CODE.indexOf('saBoot.start();'));
+  assert.ok(/^saBoot\.start\(\);\n\s*\}\)\(\);\n$/.test(tail), '启动调用之后只剩 IIFE 收尾');
 });
 
-test("订阅通知后重取（view.notify → onResourceUpdated → assets_snapshot）", async () => {
-  const { view, calls } = setupView();
-  await view.flush();
-  assert.strictEqual(calls.length, 1);
-  view.fireResource("ui://zusage/session-assets/state");
-  await view.flush();
-  assert.strictEqual(calls.length, 2, "状态通知触发重取");
-  view.fireResource("ui://other/uri");
-  await view.flush();
-  assert.strictEqual(calls.length, 2, "其它 uri 不触发");
+test('禁用的接口一个都不出现：不解析 HTML、不执行字符串、不联网、不落盘、不嵌页', () => {
+  const forbidden = [
+    [/\binnerHTML\b/, 'innerHTML'], [/\bouterHTML\b/, 'outerHTML'], [/insertAdjacentHTML/, 'insertAdjacentHTML'],
+    [/createContextualFragment/, 'createContextualFragment'], [/\bDOMParser\b/, 'DOMParser'], [/document\.write\b/, 'document.write'],
+    [/\bsrcdoc\b/, 'srcdoc'], [/\beval\s*\(/, 'eval'], [/new\s+Function\b/, 'new Function'],
+    [/set(?:Timeout|Interval|Immediate)\s*\(\s*["'`]/, '字符串形式的定时器'],
+    [/\bimport\s*\(/, '动态 import'], [/\brequire\s*\(/, 'require'],
+    [/createElement(?:NS)?\s*\(\s*(?:SA_SVG_NS\s*,\s*)?["'](iframe|object|embed|base|link|meta|script|style|form|frame|frameset|portal|math)["']/i, '可加载外部内容的元素'],
+    [/\bfetch\s*\(/, 'fetch'], [/\bXMLHttpRequest\b/, 'XMLHttpRequest'], [/\bWebSocket\b/, 'WebSocket'],
+    [/\bEventSource\b/, 'EventSource'], [/sendBeacon/, 'sendBeacon'], [/\bimportScripts\b/, 'importScripts'],
+    [/\bpostMessage\b/, 'postMessage'], [/\bwindow\.open\b/, 'window.open'], [/\blocation\.(?:href|assign|replace)\b/, 'location'],
+    [/\b(?:localStorage|sessionStorage|indexedDB|document\.cookie|caches)\b/, '浏览器存储'],
+    [/javascript:/i, 'javascript: 伪协议'], [/<svg/i, '<svg 文本'],
+  ];
+  const hits = forbidden.filter(([re]) => re.test(CODE)).map(([, name]) => name);
+  assert.deepEqual(hits, [], '出现禁用接口：' + hits.join('、'));
+  const urls = CODE.match(/https?:\/\/[^\s"'`)]+/g) || [];
+  assert.deepEqual(urls, ['http://www.w3.org/2000/svg'], '唯一允许的网址是 SVG 命名空间常量');
 });
 
-test("跟随 hostContext：主题与语言（en-US）", async () => {
-  const { view } = setupView({ locale: "en-US", theme: "dark" });
-  await view.flush();
-  assert.strictEqual(view.doc.documentElement.dataset.theme, "dark");
-  assert.strictEqual(view.get("tTitle").textContent, "Session Assets");
-  assert.strictEqual(view.badge().textContent, "Ready");
-});
-
-test("subscribe 回调更新主题", async () => {
-  const { view } = setupView({ theme: "light" });
-  await view.flush();
-  assert.strictEqual(view.doc.documentElement.dataset.theme, "light");
-  view.window.zcode.__ctxSub({ theme: "dark", locale: "zh-CN" });
-  assert.strictEqual(view.doc.documentElement.dataset.theme, "dark");
-});
-
-test("安全不变量：动态文本只经 textContent，无 innerHTML / 外链 / 外部资源", () => {
-  const src = fs.readFileSync(PAGE_PATH, "utf8");
-  assert.ok(!src.includes(".innerHTML"), "页面没有 innerHTML 拼接");
-  assert.ok(!src.includes("http://") && !src.includes("https://"), "页面没有外链");
-  assert.ok(!src.includes("<img"), "不加载外部图片");
-  assert.ok(!src.includes("src="), "不加载任何外部资源");
-  const { view } = setupView({}, READY_SNAP);
-  return view.flush().then(() => {
-    const bad = view.doc.createdTags.filter((t) => ["script", "img", "iframe", "link", "style"].includes(t));
-    assert.deepStrictEqual(bad, [], "渲染不创建 script/img/iframe/link/style 节点");
-    assert.ok(view.doc.createdTags.every((t) => ["div", "span"].includes(t)), "只用 div/span");
+test('分片顶层只有声明，初始化表达式只能是字面量', () => {
+  // 唯一的例外是启动调用本身（上一条用例钉了它恰好一处、且在最后）
+  const allowed = /^ {4}(?:var [A-Za-z_$][\w$]* = (?:\{|\[|"|'|`|\d|true\b|false\b|null\b)|function [A-Za-z_$][\w$]*\(|\};?|\];?|\);|"use strict";|saBoot\.start\(\);)/;
+  const offenders = [];
+  CODE.split('\n').forEach((line, index) => {
+    if (!/^ {4}\S/.test(line)) return;
+    if (!allowed.test(line)) offenders.push((index + 1) + ': ' + line.trim().slice(0, 70));
   });
+  assert.deepEqual(offenders, []);
+  // 字面量里也不许夹带立即执行：初始化阶段不能跑代码（最外层包住全部脚本的 IIFE 收尾不算）
+  const body = CODE.replace(/\n {2}\}\)\(\);\s*$/, '\n');
+  assert.ok(body.length < CODE.length, '找到最外层 IIFE 的收尾');
+  assert.ok(!/\)\s*\(\s*\)\s*[;,}]/.test(body), '分片里不出现立即执行的函数调用');
 });
 
-test("scope_unbound 错误按未绑定遮罩渲染，不显示成空数据", async () => {
-  const { view } = setupView({}, { error: { code: "scope_unbound" } });
-  await view.flush();
-  const text = view.htmlText();
-  assert.ok(text.includes("尚未绑定范围"));
-  assert.ok(!text.includes("— generation"), "未绑定不显示 generation 行");
+test('文案表：中英键集一致、占位符一致、代码里引用的键都存在', () => {
+  const load = (name) => {
+    const m = SCRIPT.match(new RegExp('var ' + name + ' = (\\{\\n[\\s\\S]*?\\n    \\});\\n'));
+    assert.ok(m, '找到文案表 ' + name);
+    return vm.runInNewContext('(' + m[1] + ')');
+  };
+  const placeholders = (text) => (String(text).match(/\{[a-zA-Z]+\}/g) || []).sort().join(',');
+  const all = new Set();
+  ['SA_I18N_CORE', 'SA_I18N_ITEMS', 'SA_I18N_PREVIEW'].forEach((name) => {
+    const table = load(name);
+    const zh = Object.keys(table.zh).sort();
+    const en = Object.keys(table.en).sort();
+    assert.deepEqual(zh, en, name + ' 的中英键集不同');
+    zh.forEach((key) => {
+      assert.ok(!all.has(key), '键重复：' + key);
+      all.add(key);
+      assert.equal(placeholders(table.zh[key]), placeholders(table.en[key]), name + ' ' + key + ' 的占位符中英不一致');
+    });
+  });
+  const used = new Set();
+  const re = /(?:saI18n\.t|\bt)\(\s*"([a-z][a-zA-Z]*(?:\.[A-Za-z]+)+)"\s*[,)]/g;
+  let m;
+  while ((m = re.exec(CODE))) used.add(m[1]);
+  const missing = [...used].filter((key) => !all.has(key)).sort();
+  assert.ok(used.size > 100, '实际收集到的键数量合理');
+  assert.deepEqual(missing, [], '代码引用了不存在的文案键：' + missing.join('、'));
+});
+
+test('行为钩子只有 data-sa-* 一族，图标全部由脚本生成', () => {
+  const hooks = new Set();
+  const re = /["'](data-[a-z]+-)[a-z-]*(?:["']|$)/g;
+  let m;
+  while ((m = re.exec(CODE))) hooks.add(m[1]);
+  assert.deepEqual([...hooks], ['data-sa-']);
+  assert.ok(!/document\.createElement\s*\(\s*["']svg["']/i.test(CODE), 'SVG 元素必须经 createElementNS 生成');
+});
+
+/* ======================================================================
+ * 骨架、启动与宿主上下文
+ * ====================================================================== */
+test('启动后骨架齐全、只发一次快照与首页，页面落在就绪态', async () => {
+  const view = await boot(readyTools());
+  const ids = ['sa-app', 'sa-title', 'sa-sub', 'sa-scope-btn', 'sa-refresh-btn', 'sa-help-btn', 'sa-scope-kind', 'sa-scope-name',
+    'sa-scope-hint', 'sa-kpis', 'sa-tabs', 'sa-search', 'sa-filter-toggle', 'sa-filter-count', 'sa-layout-seg', 'sa-filter-row',
+    'sa-f-session', 'sa-f-source', 'sa-f-time', 'sa-f-status', 'sa-f-archived', 'sa-f-sort', 'sa-f-agent', 'sa-f-refs',
+    'sa-result', 'sa-clear', 'sa-banner', 'sa-banner-text', 'sa-banner-retry', 'sa-main', 'sa-scroll', 'sa-canvas', 'sa-overlay',
+    'sa-detail', 'sa-detail-title', 'sa-detail-close', 'sa-detail-body', 'sa-foot-left', 'sa-foot-right', 'sa-mask', 'sa-mask-title',
+    'sa-mask-text', 'sa-mask-actions', 'sa-drawer-mask', 'sa-help', 'sa-help-title', 'sa-help-lines', 'sa-help-close', 'sa-picker',
+    'sa-picker-back', 'sa-picker-title', 'sa-picker-sub', 'sa-picker-close', 'sa-picker-query', 'sa-picker-list', 'sa-picker-error',
+    'sa-picker-grant', 'sa-picker-more', 'sa-lightbox', 'sa-lb-dialog', 'sa-lb-name', 'sa-lb-sub', 'sa-lb-close', 'sa-lb-body',
+    'sa-lb-prev', 'sa-lb-next', 'sa-lb-zoom-out', 'sa-lb-zoom', 'sa-lb-zoom-in', 'sa-lb-fit', 'sa-lb-copy', 'sa-toast'];
+  ids.forEach((id) => assert.ok(view.el(id), '骨架缺 #' + id));
+  ids.forEach((id) => assert.ok(view.doc.querySelectorAll('[id="' + id + '"]').length === 1, '#' + id + ' 只能有一个'));
+  const app = view.el('sa-app');
+  assert.ok(app.parentNode === view.doc.body, '应用根直接挂在 body 下');
+  assert.ok(view.doc.body.children.length === 5, 'body 下只有应用根与帮助、选择器、预览、提示四个浮层');
+  assert.deepEqual(callsOf(view, 'assets_snapshot').map((call) => call.input), [{}]);
+  assert.ok(callsOf(view, 'assets_list').length === 1, '启动只取一页');
+  assert.ok(callsOf(view, 'assets_list')[0].input.generation === 7, '取数请求带当前代际');
+  assert.equal(callsOf(view, 'assets_list')[0].input.limit, 60);
+  assert.ok(!('filter' in callsOf(view, 'assets_list')[0].input), '没有筛选时不传 filter');
+  assert.deepEqual(view.subs.resourceSubs, [STATE_URI], '只订阅状态通知');
+  assert.equal(view.state().phase, 'ready');
+  assert.equal(view.state().items.length, 3);
+  assert.equal(app.getAttribute('data-sa-phase'), 'ready');
+  assert.equal(app.getAttribute('data-sa-layout'), 'grid');
+  assert.equal(app.getAttribute('data-sa-detail'), 'none');
+  assert.equal(app.hasAttribute('data-sa-masked'), false);
+  assert.equal(view.el('sa-scope-name').textContent, 'demo-project');
+  assert.ok(view.el('sa-result').textContent.indexOf('3 / 3') >= 0, '视图栏给出显示数与总数');
+  assert.ok(view.el('sa-foot-left').textContent.indexOf('本地资源索引') === 0);
+  assert.equal(view.el('sa-detail').hidden, true);
+  assert.equal(view.el('sa-mask').hidden, true);
+  assert.ok(view.qa('[data-sa-id]').length === 3, '三条资源各有一个条目');
+});
+
+test('没有宿主桥（或桥不能调工具）时按不支持显示，不发起任何调用', async () => {
+  const bare = await boot(readyTools(), { bridge: false });
+  assert.equal(bare.calls.length, 0);
+  assert.equal(bare.state().phase, 'unsupported-version');
+  assert.equal(bare.el('sa-app').getAttribute('data-sa-masked'), '1');
+  assert.equal(bare.el('sa-mask-title').textContent, '当前宿主版本不支持资源中心');
+  assert.ok(bare.clock.pending() === 0, '没有留下定时器');
+});
+
+test('宿主下发的主题、语言与样式变量落到根元素；不合形状的变量被忽略', async () => {
+  const variables = { '--font-text-sm-size': '13px', '--font-sans': 'Demo Sans', 'bad-key': '1px', '--too-long': 'y'.repeat(1025) };
+  const extra = {};
+  for (let i = 0; i < 210; i += 1) extra['--gen-' + i] = i + 'px';
+  const view = await boot(readyTools(), { theme: 'light', locale: 'en-US', styles: Object.assign({}, variables, extra) });
+  const html = view.doc.documentElement;
+  assert.equal(html.getAttribute('data-theme'), 'light');
+  assert.equal(html.getAttribute('lang'), 'en');
+  assert.equal(view.doc.title, 'Session Assets');
+  assert.equal(html.style.getPropertyValue('--font-text-sm-size'), '13px');
+  assert.equal(html.style.getPropertyValue('--font-sans'), 'Demo Sans');
+  assert.equal(html.style.getPropertyValue('--bad-key'), '', '不是 -- 开头的键不写');
+  assert.equal(html.style.getPropertyValue('--too-long'), '', '过长的值不写');
+  const written = Object.keys(html.style).filter((name) => name.indexOf('$--') === 0);
+  assert.ok(written.length <= 200, '至多写 200 个变量，实际 ' + written.length);
+  assert.equal(view.state().locale, 'en');
+  assert.equal(view.state().theme, 'light');
+});
+
+test('宿主上下文变化即时生效：主题、语言、文案全部跟着换', async () => {
+  const view = await boot(readyTools());
+  assert.equal(view.el('sa-title').textContent, '会话资源中心');
+  view.setContext({ theme: 'light', locale: 'en-US' });
+  assert.equal(view.doc.documentElement.getAttribute('data-theme'), 'light');
+  assert.equal(view.doc.documentElement.getAttribute('lang'), 'en');
+  assert.equal(view.doc.title, 'Session Assets');
+  assert.equal(view.el('sa-title').textContent, 'Session Assets');
+  // 中英键集对齐的真检验：四种遮罩态各走一遍，标题都不能是裸键名
+  ['unbound', 'permission-denied', 'unsupported-version', 'remote-unavailable'].forEach((status) => {
+    view.tool('assets_snapshot', () => (status === 'unbound'
+      ? snap({ status, scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0 })
+      : snap({ status })));
+    view.notify();
+    view.advance(500);
+  });
+  await flush();
+  assert.equal(view.state().phase, 'remote-unavailable');
+  assert.equal(view.el('sa-mask-title').textContent, "Assets of remote sessions aren't supported yet");
+  assert.equal(view.el('sa-mask-text').textContent, 'Choose a local project or session instead.');
+  assert.ok(view.doc.body.textContent.indexOf('core.') < 0, '界面上没有漏出裸键名');
+});
+
+test('宽度分档写在应用根与根元素上：320/450 窄、760 中、1280 宽', async () => {
+  const view = await boot(readyTools());
+  const expect = [[320, 'narrow'], [450, 'narrow'], [599, 'narrow'], [600, 'mid'], [760, 'mid'], [999, 'mid'], [1000, 'wide'], [1280, 'wide']];
+  for (const [width, name] of expect) {
+    setViewport(view, width);
+    assert.equal(view.el('sa-app').getAttribute('data-sa-width'), name, String(width));
+    assert.equal(view.doc.documentElement.getAttribute('data-sa-width'), name, String(width));
+  }
+});
+
+/* ======================================================================
+ * 遮罩与授权
+ * ====================================================================== */
+test('未绑定：显示遮罩、不取列表；右键入口是否可用决定提不提示', async () => {
+  const unbound = (contextMenu) => snap({ status: 'unbound', scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0, entry: { contextMenu } });
+  const withMenu = await boot({ assets_snapshot: () => unbound(true), assets_list: () => page(assets(3)) });
+  assert.equal(withMenu.state().phase, 'unbound');
+  assert.equal(withMenu.el('sa-app').getAttribute('data-sa-masked'), '1');
+  assert.equal(withMenu.el('sa-mask').hidden, false);
+  assert.equal(withMenu.el('sa-mask-title').textContent, '选择要查看的范围');
+  assert.equal(withMenu.el('sa-mask-text').children.length, 2, '正文 + 右键菜单提示');
+  assert.equal(callsOf(withMenu, 'assets_list').length, 0, '未绑定时不去取列表');
+  assert.deepEqual(withMenu.state().items, []);
+  const without = await boot({ assets_snapshot: () => unbound(false), assets_list: () => page(assets(3)) });
+  assert.equal(without.el('sa-mask-text').children.length, 1, '零补丁模式不提示右键菜单');
+});
+
+test('无权限 / 不支持 / 远程：标题正确，动作按钮按状态与宿主能力出现', async () => {
+  const cases = [
+    ['permission-denied', ['grant', 'scope-pick']],
+    ['remote-unavailable', ['scope-pick']],
+    ['unsupported-version', ['scope-pick']],
+  ];
+  for (const [status, actions] of cases) {
+    const view = await boot({ assets_snapshot: () => snap({ status }), assets_list: () => page(assets(3)) });
+    assert.equal(view.state().phase, status, status);
+    const buttons = view.el('sa-mask-actions').children.map((node) => node.getAttribute('data-sa-action'));
+    assert.deepEqual(buttons, actions, status + ' 的遮罩动作');
+    assert.ok(view.el('sa-mask-title').textContent.length > 0);
+    assert.equal(callsOf(view, 'assets_list').length, 0, status + ' 不取列表');
+    assert.equal(view.el('sa-refresh-btn').hidden, true, status + ' 时刷新没有意义，收起');
+  }
+  const noManual = await boot({ assets_snapshot: () => snap({ status: 'permission-denied', capabilities: { actions: false, preview: false, manualScope: false } }), assets_list: () => page(assets(3)) });
+  assert.deepEqual(noManual.el('sa-mask-actions').children.map((node) => node.getAttribute('data-sa-action')), ['grant'], '宿主不支持手动选择时不给「切换范围」');
+});
+
+test('去授权：被拒只提示、不重取；同意后重取并恢复数据', async () => {
+  let granted = false;
+  const tools = denyAll();
+  tools.assets_request_grant = () => ({ granted });
+  tools.assets_snapshot = () => (granted ? snap() : snap({ status: 'permission-denied' }));
+  tools.assets_list = () => (granted ? page(assets(3)) : { error: { code: 'denied' } });
+  const view = await boot(tools);
+  assert.equal(view.state().phase, 'permission-denied');
+  view.click('#sa-mask-actions [data-sa-action="grant"]');
+  await flush();
+  assert.equal(view.state().phase, 'permission-denied', '被拒后仍停在遮罩');
+  assert.equal(callsOf(view, 'assets_snapshot').length, 1, '被拒不重取');
+  assert.equal(view.el('sa-toast').hidden, false);
+  assert.ok(view.el('sa-toast').textContent.length > 0);
+  granted = true;
+  view.click('#sa-mask-actions [data-sa-action="grant"]');
+  await flush();
+  assert.equal(callsOf(view, 'assets_request_grant').length, 2);
+  assert.equal(callsOf(view, 'assets_snapshot').length, 2, '同意后重取');
+  assert.equal(view.state().phase, 'ready');
+  assert.equal(view.state().items.length, 3);
+  assert.equal(view.el('sa-mask').hidden, true);
+});
+
+test('授权只由用户的显式点击触发：启动、通知、重试都不申请', async () => {
+  const view = await boot(denyAll());
+  view.notify();
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(callsOf(view, 'assets_request_grant').length, 0);
+});
+
+/* ======================================================================
+ * 状态机与数据流
+ * ====================================================================== */
+test('空范围与筛选无匹配是两种空态，动作不同', async () => {
+  const view = await boot(readyTools([]));
+  assert.equal(view.state().phase, 'empty');
+  assert.equal(view.el('sa-overlay').hidden, false);
+  assert.deepEqual(overlayActions(view), ['scope-pick'], '空范围只给切换范围');
+  view.click('[data-sa-type="image"]');
+  await flush();
+  assert.equal(view.state().phase, 'filtered-empty');
+  assert.deepEqual(overlayActions(view), ['clear-filters', 'scope-pick'], '筛选无匹配先给清除筛选');
+  assert.equal(view.el('sa-clear').hidden, false, '视图栏的清除按钮出现');
+  view.click('#sa-overlay [data-sa-action="clear-filters"]');
+  await flush();
+  assert.equal(view.state().phase, 'empty');
+  assert.ok(!('filter' in lastCall(view, 'assets_list').input), '清除后不带 filter');
+});
+
+test('扫描中：显示已发现的内容与横幅；完成通知让首页静默重取并保留选中', async () => {
+  let done = false;
+  const tools = {
+    assets_snapshot: () => snap(done ? {} : { progress: { state: 'scanning', doneSessions: 2, totalSessions: 6, discoveredAssets: 3 } }),
+    assets_list: () => page(assets(done ? 5 : 3), null, { complete: done }),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  assert.equal(view.state().phase, 'partial', '有内容但未扫完');
+  assert.equal(view.el('sa-banner').hidden, false);
+  assert.ok(view.el('sa-banner-text').textContent.indexOf('3') >= 0, '横幅给出已发现数量');
+  assert.ok(view.el('sa-foot-left').textContent.indexOf('仍在扫描') >= 0);
+  assert.equal(view.qa('[data-sa-kpi="all"] .sa-kpi-num')[0].textContent, '3');
+  view.click('[data-sa-id="a1"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a1');
+  done = true;
+  const before = callsOf(view, 'assets_list').length;
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(view.state().items.length, 5, '扫描完成后拿到完整首页');
+  assert.equal(callsOf(view, 'assets_list').length, before + 1, '只重取一次首页');
+  assert.equal(view.state().selectedId, 'a1', '选中项仍在结果里就保留');
+  assert.equal(view.state().phase, 'ready');
+  assert.equal(view.el('sa-banner').hidden, true);
+  assert.equal(view.state().listLoaded, true);
+});
+
+test('还在扫描且一页已到头时，页面自己再取一次快照把状态对齐', async () => {
+  let snapshots = 0;
+  const tools = {
+    assets_snapshot: () => {
+      snapshots += 1;
+      return snap({ progress: snapshots >= 2
+        ? { state: 'complete', doneSessions: 6, totalSessions: 6, discoveredAssets: 3 }
+        : { state: 'scanning', doneSessions: 1, totalSessions: 6, discoveredAssets: 3 } });
+    },
+    assets_list: () => page(assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  assert.ok(snapshots >= 2, '列表说完成后页面补取了一次快照');
+  assert.equal(view.state().phase, 'ready');
+});
+
+test('通知在合并窗口内只触发一次重取；无关地址的通知不触发', async () => {
+  const view = await boot(readyTools());
+  const before = callsOf(view, 'assets_snapshot').length;
+  view.notify('ui://zusage/other/thing');
+  view.notify('ui://zusage/other/thing');
+  view.advance(600);
+  await flush();
+  assert.equal(callsOf(view, 'assets_snapshot').length, before, '别的资源地址与页面无关');
+  view.notify();
+  view.notify(STATE_URI);
+  view.notify();
+  assert.equal(callsOf(view, 'assets_snapshot').length, before, '合并窗口内先不发');
+  view.advance(500);
+  await flush();
+  assert.equal(callsOf(view, 'assets_snapshot').length, before + 1, '三次通知合并成一次');
+  assert.equal(callsOf(view, 'assets_list').length, 1, '代际没变、不是刚扫完：不重取列表');
+});
+
+test('别处换了范围（代际前进）：整页清空重来，旧条目与选中不残留', async () => {
+  let generation = 7;
+  const tools = {
+    assets_snapshot: () => snap({ generation, scope: { kind: 'session', label: 'Other Session', sessions: 1, membersComplete: true } }),
+    assets_list: () => page(generation === 7 ? assets(3) : [asset(90), asset(91)], null, { generation }),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  view.click('[data-sa-id="a2"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a2');
+  generation = 8;
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(view.state().generation, 8);
+  assert.equal(view.state().scope.kind, 'session');
+  assert.deepEqual(view.state().items.map((item) => item.assetId), ['a90', 'a91']);
+  assert.equal(view.state().selectedId, '', '旧选中不带到新范围');
+  assert.equal(view.qa('[data-sa-id="a2"]').length, 0, '旧条目元素已卸载');
+  assert.equal(callsOf(view, 'assets_snapshot').length, 3, '通知对一次快照，发现代际变了再整页重取一次');
+  assert.equal(view.el('sa-scope-name').textContent, 'Other Session');
+});
+
+test('回包的代际与页面不一致时不渲染，转去对快照', async () => {
+  let stale = false;
+  const tools = readyTools();
+  tools.assets_list = () => page(assets(stale ? 9 : 3), null, { generation: stale ? 6 : 7 });
+  const view = await boot(tools);
+  assert.equal(view.state().items.length, 3);
+  stale = true;
+  view.click('[data-sa-type="document"]');
+  await flush();
+  assert.equal(view.state().items.length, 3, '旧代际的九条没有落地');
+  assert.equal(callsOf(view, 'assets_snapshot').length, 2, '转去重新对快照');
+});
+
+test('先发后至的首页请求被后来的顶掉：结果不串、在途至多一个', async () => {
+  let release = null;
+  let calls = 0;
+  const tools = readyTools();
+  tools.assets_list = () => {
+    calls += 1;
+    if (calls === 1) return new Promise((resolve) => { release = resolve; });
+    return page([asset(50), asset(51)]);
+  };
+  const view = await boot(tools);
+  assert.equal(view.mods.saApi.inflight('assets_list'), 1, '首页还在途');
+  view.click('[data-sa-set-layout="list"]');
+  view.click('[data-sa-type="document"]');
+  await flush();
+  assert.ok(view.mods.saApi.inflight('assets_list') <= 1, '同一时刻至多一个首页在途');
+  release(page(assets(9)));
+  await flush();
+  assert.equal(view.state().items.length, 2, '晚到的旧首页被丢弃');
+  assert.deepEqual(view.state().items.map((item) => item.assetId), ['a50', 'a51']);
+});
+
+test('列表失败：没有数据时是错误态并可重试；已有数据时保留并出横幅', async () => {
+  let fail = true;
+  const tools = readyTools();
+  tools.assets_list = () => (fail ? { error: { code: 'unavailable', reason: 'worker_dead' } } : page(assets(3)));
+  const view = await boot(tools);
+  assert.equal(view.state().phase, 'error');
+  assert.equal(view.state().error, 'unavailable');
+  assert.equal(view.el('sa-overlay').hidden, false);
+  assert.deepEqual(overlayActions(view), ['retry', 'scope-pick']);
+  assert.ok(view.el('sa-foot-left').textContent.indexOf('暂时读不到') >= 0);
+  fail = false;
+  view.click('#sa-overlay [data-sa-action="retry"]');
+  await flush();
+  assert.equal(view.state().phase, 'ready');
+  assert.equal(view.state().items.length, 3);
+  // 有数据后刷新失败：保留旧结果，横幅 + 重试
+  view.tool('assets_snapshot', () => ({ error: { code: 'unavailable' } }));
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(view.state().stale, true);
+  assert.equal(view.state().items.length, 3, '旧结果保留');
+  assert.equal(view.el('sa-banner').hidden, false);
+  assert.equal(view.el('sa-banner-retry').hidden, false);
+  view.tool('assets_snapshot', () => snap());
+  view.click('#sa-banner-retry');
+  await flush();
+  assert.equal(view.state().stale, false);
+  assert.equal(view.el('sa-banner').hidden, true);
+});
+
+test('超时：工具不回包，到点按超时收口，不留定时器', async () => {
+  const view = await boot({ assets_snapshot: () => new Promise(() => {}), assets_list: () => page(assets(3)) });
+  assert.equal(view.state().phase, 'loading');
+  view.advance(15000);
+  await flush();
+  assert.equal(view.state().phase, 'error');
+  assert.equal(view.state().error, 'timeout');
+  assert.equal(view.mods.saApi.inflight('assets_snapshot'), 0);
+  assert.equal(view.mods.saApi.stats.timeouts, 1);
+  assert.ok(view.clock.pending() === 0);
+});
+
+test('异常回包一律归一：宿主 isError、畸形应答、未知错误码都按不可用处理', async () => {
+  const shapes = [
+    () => ({ __raw: { isError: true, content: [{ type: 'text', text: 'Error: boom' }] } }),
+    () => ({ __raw: { content: [{ type: 'text', text: 'not json' }] } }),
+    () => 'just a string',
+    () => ({ error: { code: 'made_up_code' } }),
+  ];
+  for (const shape of shapes) {
+    const tools = readyTools();
+    tools.assets_list = shape;
+    const view = await boot(tools);
+    assert.equal(view.state().phase, 'error', '畸形应答进入错误态');
+    assert.equal(view.state().error, 'unavailable');
+  }
+});
+
+test('刷新：转圈到通知到达或超时；没有范围时点了不动', async () => {
+  const tools = readyTools();
+  tools.assets_refresh = () => ({ generation: 7, status: 'ready', scope: { kind: 'project', label: 'demo-project', sessions: 6, membersComplete: true } });
+  const view = await boot(tools);
+  view.click('#sa-refresh-btn');
+  assert.equal(view.state().refreshing, true);
+  assert.equal(view.el('sa-refresh-btn').classList.contains('sa-btn-spin'), true);
+  assert.deepEqual(lastCall(view, 'assets_refresh').input, { generation: 7 });
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(view.state().refreshing, false, '通知到达后停转');
+  // 没有通知：至多转 8 秒
+  view.click('#sa-refresh-btn');
+  assert.equal(view.state().refreshing, true);
+  view.advance(8000);
+  await flush();
+  assert.equal(view.state().refreshing, false);
+  assert.equal(view.el('sa-refresh-btn').classList.contains('sa-btn-spin'), false);
+  const unbound = await boot({ assets_snapshot: () => snap({ status: 'unbound', generation: 0 }), assets_refresh: () => ({}) });
+  const before = unbound.calls.length;
+  unbound.click('#sa-refresh-btn');
+  await flush();
+  assert.equal(unbound.calls.length, before, '没有绑定时刷新不发请求');
+});
+
+/* ======================================================================
+ * 筛选、搜索、排序与分页
+ * ====================================================================== */
+test('类型、排序、搜索映射成工具参数；布局切换不取数', async () => {
+  const view = await boot(readyTools());
+  const listCalls = () => callsOf(view, 'assets_list');
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  assert.equal(view.state().layout, 'list');
+  assert.equal(listCalls().length, 1, '布局切换不重取');
+  assert.equal(view.el('sa-app').getAttribute('data-sa-layout'), 'list');
+  view.click('[data-sa-type="image"]');
+  await flush();
+  assert.equal(listCalls().length, 2);
+  assert.equal(listCalls()[1].input.filter.type, 'image');
+  assert.equal(listCalls()[1].input.sort, 'recent');
+  assert.equal(view.state().filters.type, 'image');
+  view.click('[data-sa-type="image"]');
+  await flush();
+  assert.equal(listCalls().length, 2, '重复点同一个类型不发请求');
+  view.change('#sa-f-sort', 'name');
+  await flush();
+  assert.equal(lastCall(view, 'assets_list').input.sort, 'name');
+  const before = listCalls().length;
+  view.change('#sa-f-sort', 'bogus');
+  await flush();
+  assert.equal(listCalls().length, before, '未知排序值被忽略');
+  view.input('#sa-search', '  RepORt  ');
+  assert.equal(view.state().searchDraft, '  RepORt  ');
+  assert.equal(listCalls().length, before, '输入后先等防抖');
+  view.advance(250);
+  await flush();
+  assert.equal(lastCall(view, 'assets_list').input.filter.query, 'RepORt', '搜索词去首尾空白、保留大小写（匹配是否区分大小写由数据层决定）');
+  const long = 'x'.repeat(201);
+  const again = listCalls().length;
+  view.input('#sa-search', long);
+  view.advance(250);
+  await flush();
+  assert.equal(listCalls().length, again, '超过 200 字符不搜索，只提示');
+  assert.equal(view.el('sa-toast').hidden, false);
+});
+
+test('筛选控件：时间下限、仅 Agent 产出、文件引用、可用性、归档范围', async () => {
+  const view = await boot(readyTools());
+  const latest = () => lastCall(view, 'assets_list').input;
+  const before = Date.now();
+  view.click('#sa-filter-toggle');
+  await flush();
+  assert.equal(view.state().filterRowOpen, true);
+  assert.equal(view.el('sa-filter-row').hidden, false);
+  assert.equal(view.el('sa-filter-toggle').getAttribute('aria-expanded'), 'true');
+  view.change('#sa-f-time', 'week');
+  await flush();
+  const timeFrom = latest().filter.timeFrom;
+  assert.ok(Number.isInteger(timeFrom) && timeFrom <= before - 6.5 * 86400000 && timeFrom >= Date.now() - 7.5 * 86400000, '近一周的时间下限是约 7 天前的整数毫秒：' + timeFrom);
+  view.change('#sa-f-time', 'today');
+  await flush();
+  assert.ok(Number.isInteger(latest().filter.timeFrom) && latest().filter.timeFrom <= before, '今天的时间下限是本地零点');
+  view.change('#sa-f-time', '');
+  await flush();
+  assert.equal((latest().filter || {}).timeFrom, undefined, '时间恢复缺省后不再传');
+  view.change('#sa-f-agent', true);
+  await flush();
+  assert.equal(latest().filter.agent, 'only');
+  view.change('#sa-f-refs', true);
+  await flush();
+  assert.equal(latest().filter.collection, 'references');
+  view.change('#sa-f-status', 'unavailable');
+  await flush();
+  assert.equal(latest().filter.availability, 'unavailable');
+  view.change('#sa-f-archived', 'only');
+  await flush();
+  assert.equal(latest().filter.archived, 'only');
+  assert.equal(view.el('sa-filter-count').hidden, false, '有生效筛选时显示数量徽标');
+  assert.equal(view.el('sa-filter-count').textContent, '4');
+  view.click('#sa-clear');
+  await flush();
+  const cleared = latest().filter || {};
+  assert.ok(!('collection' in cleared) && !('availability' in cleared) && !('agent' in cleared), '清除筛选后缺省值不再传');
+  assert.equal(view.state().filters.archived, 'include');
+});
+
+test('会话下拉的选项只在项目范围、首次展开筛选行时取', async () => {
+  const tools = readyTools();
+  tools.assets_sessions = () => ({ items: [{ sessionId: 's1', title: 'Session One', archived: false, assets: 3 }, { sessionId: 's2', title: '', archived: true, assets: 1 }], complete: true, nextCursor: null });
+  const view = await boot(tools);
+  assert.equal(callsOf(view, 'assets_sessions').length, 0, '启动不取会话清单');
+  view.click('#sa-filter-toggle');
+  await flush();
+  assert.equal(callsOf(view, 'assets_sessions').length, 1);
+  assert.equal(view.el('sa-f-session').hidden, false);
+  assert.deepEqual(view.el('sa-f-session').children.map((node) => node.textContent), ['全部会话', 'Session One', '未命名会话']);
+  view.click('#sa-filter-toggle');
+  view.click('#sa-filter-toggle');
+  await flush();
+  assert.equal(callsOf(view, 'assets_sessions').length, 1, '再次展开不重取');
+  view.change('#sa-f-session', 's2');
+  await flush();
+  assert.equal(lastCall(view, 'assets_list').input.filter.session, 's2');
+  const session = await boot({
+    assets_snapshot: () => snap({ scope: { kind: 'session', label: 'S', sessions: 1, membersComplete: true } }),
+    assets_list: () => page(assets(2)), assets_sessions: () => NO_SESSIONS,
+  });
+  session.click('#sa-filter-toggle');
+  await flush();
+  assert.equal(session.el('sa-f-session').hidden, true, '会话范围不出现会话下拉');
+  assert.equal(callsOf(session, 'assets_sessions').length, 0);
+});
+
+test('翻页：滚到接近末尾带游标取下一页并追加；游标失配回到首页', async () => {
+  let failCursor = false;
+  const tools = readyTools();
+  tools.assets_list = (input) => {
+    if (!input.cursor) return page(assets(60), 'c1');
+    if (failCursor) return { error: { code: 'unavailable', reason: 'cursor_mismatch' } };
+    return page([asset(100), asset(101)], 'c2');
+  };
+  const view = await boot(tools);
+  assert.equal(view.state().items.length, 60);
+  assert.equal(view.state().nextCursor, 'c1');
+  view.contentHeight(4000);
+  view.scrollTo(4000);
+  await flush();
+  assert.equal(callsOf(view, 'assets_list').length, 2, '滚到底才取下一页');
+  assert.equal(lastCall(view, 'assets_list').input.cursor, 'c1');
+  assert.equal(view.state().items.length, 62);
+  assert.equal(view.state().nextCursor, 'c2');
+  assert.ok(view.qa('[data-sa-id]').length <= 70, '虚拟化：只挂载窗口附近的行');
+  failCursor = true;
+  view.scrollTo(0);
+  view.scrollTo(9000);
+  await flush();
+  const last = lastCall(view, 'assets_list').input;
+  assert.ok(!last.cursor, '游标失配后回到首页（不带游标）');
+  assert.ok(callsOf(view, 'assets_list').length >= 3);
+});
+
+/* ======================================================================
+ * 选择、详情、换绑与关闭
+ * ====================================================================== */
+test('选中条目：宽屏是侧栏，窄屏是抽屉；Esc 与点遮罩关闭，焦点回到条目', async () => {
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [], nextCursor: null });
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a0');
+  assert.equal(view.el('sa-app').getAttribute('data-sa-detail'), 'side');
+  assert.equal(view.el('sa-detail').hidden, false);
+  assert.equal(view.el('sa-drawer-mask').hidden, true);
+  assert.equal(view.doc.querySelectorAll('.sa-detail-name')[0].textContent, 'notes-0.md', '详情里显示文件名');
+  assert.equal(view.el('sa-detail').getAttribute('aria-label').length > 0, true, '详情栏有可访问名称');
+  assert.equal(lastCall(view, 'assets_references').input.assetId, 'a0', '详情只需要补取引用；属性来自列表投影');
+  view.click('#sa-detail-close');
+  await flush();
+  assert.equal(view.state().selectedId, '');
+  assert.equal(view.el('sa-detail').hidden, true);
+
+  const narrow = await boot(tools);
+  setViewport(narrow, 450);
+  const card = cardOf(narrow, 'a1');
+  card.focus();
+  narrow.click('[data-sa-id="a1"]');
+  await flush();
+  assert.equal(narrow.el('sa-app').getAttribute('data-sa-detail'), 'drawer');
+  assert.equal(narrow.el('sa-drawer-mask').hidden, false);
+  assert.equal(narrow.doc.activeElement && narrow.doc.activeElement.id, 'sa-detail-close', '抽屉打开后焦点进入');
+  narrow.key('#sa-app', 'Escape');
+  await flush();
+  assert.equal(narrow.state().selectedId, '', 'Esc 关抽屉');
+  assert.ok(narrow.doc.activeElement === card, '关闭后焦点回到触发它的条目');
+  narrow.click('[data-sa-id="a2"]');
+  await flush();
+  assert.equal(narrow.state().selectedId, 'a2');
+  narrow.click('#sa-drawer-mask');
+  await flush();
+  assert.equal(narrow.state().selectedId, '', '点遮罩关抽屉');
+});
+
+test('引用列表：取该资源的引用，分页按钮带游标；项目范围里的引用行带着自己那个会话的身份', async () => {
+  let generation = 7;
+  const tools = {
+    assets_snapshot: () => snap(generation === 8 ? { generation, scope: { kind: 'session', label: 'Second', sessions: 1, membersComplete: true } } : { generation }),
+    assets_list: () => page(generation === 8 ? [asset(70)] : assets(3), null, { generation }),
+    assets_sessions: () => NO_SESSIONS,
+    assets_references: (input) => (input.cursor
+      ? { generation: 7, items: [{ sessionId: 's3', title: 'Third', agentRole: '', archived: true, seenAt: T0 }], nextCursor: null }
+      : { generation: 7, items: [{ sessionId: 's2', title: 'Second', agentRole: 'reviewer', archived: false, seenAt: T0 }], nextCursor: 'rc1' }),
+    assets_targets: () => ({ items: [{ token: 'tok-1', kind: 'session', label: 'Second', archived: false }], nextCursor: null }),
+    assets_select_scope: () => { generation = 8; return { generation: 8, status: 'ready', scope: { kind: 'session', label: 'Second', sessions: 1, membersComplete: true } }; },
+  };
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(lastCall(view, 'assets_references').input.assetId, 'a0');
+  assert.equal(view.qa('#sa-detail-reflist .sa-refrow').length, 1, '首页一条引用');
+  const more = view.qa('#sa-detail-refs [data-sa-action="refs-more"]')[0];
+  assert.ok(more && !more.hidden, '还有下一页时出现「更多」');
+  more.fire('click', {});
+  await flush();
+  assert.equal(lastCall(view, 'assets_references').input.cursor, 'rc1');
+  assert.equal(view.qa('#sa-detail-reflist .sa-refrow').length, 2);
+  view.click('#sa-detail-reflist [data-sa-action="scope-session"]');
+  await flush();
+  assert.deepEqual(lastCall(view, 'assets_targets').input, { session: 's2' }, '引用行带上它自己那个会话的身份，不用别的');
+  assert.deepEqual(lastCall(view, 'assets_select_scope').input, { scopeToken: 'tok-1' });
+  assert.equal(view.state().generation, 8);
+  assert.equal(view.state().scope.kind, 'session');
+  assert.deepEqual(view.state().items.map((item) => item.assetId), ['a70']);
+});
+
+test('手动选择范围：需要宿主支持；逐级下钻后选定；令牌失败只提示不换', async () => {
+  const noManual = await boot({ assets_snapshot: () => snap({ capabilities: { actions: false, preview: true, manualScope: false } }), assets_list: () => page(assets(3)) });
+  noManual.click('#sa-scope-btn');
+  await flush();
+  assert.equal(noManual.state().picker.open, false, '宿主不支持手动选择时不动');
+  assert.equal(callsOf(noManual, 'assets_targets').length, 0);
+
+  const tools = {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+    assets_targets: (input) => (input.project
+      ? { items: [{ token: 'tok-session', kind: 'session', label: 'Session Two', archived: false }], nextCursor: null }
+      : { items: [{ token: 'tok-project', kind: 'project', label: 'demo-project', remote: false }, { token: 'tok-remote', kind: 'project', label: 'far-away', remote: true }], nextCursor: null }),
+    assets_select_scope: () => { selected = true; return { generation: 8, status: 'ready', scope: { kind: 'project', label: 'demo-project', sessions: 2, membersComplete: false } }; },
+  };
+  let selected = false;
+  tools.assets_snapshot = () => snap(selected ? { generation: 8, scope: { kind: 'project', label: 'demo-project', sessions: 2, membersComplete: false } } : {});
+  tools.assets_list = () => page(assets(3), null, { generation: selected ? 8 : 7 });
+  const view = await boot(tools);
+  view.click('#sa-scope-btn');
+  await flush();
+  assert.equal(view.state().picker.open, true);
+  assert.equal(view.el('sa-picker').hidden, false);
+  assert.deepEqual(lastCall(view, 'assets_targets').input, {}, '项目列表不带任何标识');
+  assert.equal(view.qa('#sa-picker-list [data-sa-token]').length, 2);
+  assert.ok(view.doc.getElementById('sa-picker-list').textContent.indexOf('远程') >= 0, '远程项目有标注');
+  view.click('#sa-picker-list [data-sa-token="tok-project"]');
+  await flush();
+  assert.deepEqual(lastCall(view, 'assets_targets').input, { project: 'tok-project' }, '下钻只回传不透明令牌');
+  view.click('#sa-picker-list [data-sa-token="tok-session"]');
+  await flush();
+  assert.deepEqual(lastCall(view, 'assets_select_scope').input, { scopeToken: 'tok-session' });
+  assert.equal(view.state().picker.open, false);
+  assert.equal(view.state().generation, 8);
+  assert.equal(view.state().scope.membersComplete, false);
+  assert.equal(view.state().items.length, 3);
+  assert.ok(view.el('sa-result').textContent.length > 0);
+  assert.equal(view.el('sa-scope-name').textContent, 'demo-project');
+
+  selected = false;   // 第二幕从没选过的状态开始
+  const failing = await boot(Object.assign({}, tools, { assets_select_scope: () => ({ error: { code: 'expired' } }) }));
+  failing.click('#sa-scope-btn');
+  await flush();
+  failing.click('#sa-picker-list [data-sa-token="tok-project"]');
+  await flush();
+  failing.click('#sa-picker-list [data-sa-token="tok-session"]');
+  await flush();
+  assert.equal(failing.state().generation, 7, '令牌失效不换范围');
+  assert.equal(failing.state().items.length, 3);
+  assert.equal(failing.el('sa-toast').hidden, false, '提示令牌已失效');
+});
+
+test('选择器里被拒：出现去授权按钮，点了同意后重取', async () => {
+  let granted = false;
+  const tools = {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+    assets_targets: () => (granted ? { items: [{ token: 'tok-project', kind: 'project', label: 'demo-project', remote: false }], nextCursor: null } : { error: { code: 'denied' } }),
+    assets_request_grant: () => ({ granted: true }),
+  };
+  const view = await boot(tools);
+  view.click('#sa-scope-btn');
+  await flush();
+  assert.equal(view.el('sa-picker-grant').hidden, false, '被拒时出现去授权');
+  assert.ok(view.el('sa-picker-error').textContent.length > 0);
+  granted = true;
+  const before = callsOf(view, 'assets_snapshot').length;
+  view.click('#sa-picker-grant');
+  await flush();
+  assert.equal(callsOf(view, 'assets_request_grant').length, 1);
+  assert.equal(callsOf(view, 'assets_snapshot').length, before + 1, '同意后整页重取');
+  assert.equal(view.el('sa-picker').hidden, true);
+});
+
+test('帮助弹层：按钮开关、点外面关、Esc 关；关闭后焦点回到帮助按钮', async () => {
+  const view = await boot(readyTools());
+  view.click('#sa-help-btn');
+  await flush();
+  assert.equal(view.state().helpOpen, true, '点帮助按钮要能打开（同一次点击不能被当成点了外面）');
+  assert.equal(view.el('sa-help').hidden, false);
+  assert.equal(view.el('sa-help-lines').children.length, 4);
+  view.doc.body.fire('click', { target: view.doc.getElementById('sa-title') });
+  assert.equal(view.state().helpOpen, false, '点弹层外面关闭');
+  view.click('#sa-help-btn');
+  await flush();
+  assert.equal(view.state().helpOpen, true);
+  view.click('#sa-help-btn');
+  await flush();
+  assert.equal(view.state().helpOpen, false, '再点一次按钮关闭');
+  view.click('#sa-help-btn');
+  await flush();
+  view.doc.getElementById('sa-help-close').focus();
+  view.doc.getElementById('sa-help').fire('keydown', { key: 'Escape' });
+  assert.equal(view.state().helpOpen, false, 'Esc 关闭');
+  assert.ok(view.doc.activeElement === view.el('sa-help-btn'), '焦点回到帮助按钮');
+  view.click('#sa-help-btn');
+  await flush();
+  view.doc.getElementById('sa-help-close').fire('click', {});
+  assert.equal(view.state().helpOpen, false, '关闭按钮生效');
+});
+
+test('恶意文件名、会话名与引用标题只当文本渲染：没有新元素、没有属性注入', async () => {
+  const payload = '<img src=x onerror="globalThis.__pwned=1"><script>globalThis.__pwned=2</script>';
+  const tools = {
+    assets_snapshot: () => snap({ scope: { kind: 'project', label: payload, sessions: 1, membersComplete: true } }),
+    assets_list: () => page([
+      asset(0, { name: payload }), asset(1, { name: '"><a href="javascript:alert(1)">x</a>' }),
+      asset(2, { name: '<svg onload=alert(1)>' }),
+    ]),
+    assets_sessions: () => ({ items: [{ sessionId: 's1', title: payload, archived: false }], complete: true, nextCursor: null }),
+    assets_detail: (input) => Object.assign({ generation: 7 }, asset(Number(input.assetId.slice(1)))),
+    assets_references: () => ({ generation: 7, items: [{ sessionId: 's9', title: payload, archived: false, seenAt: T0 }], nextCursor: null }),
+  };
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.click('#sa-filter-toggle');
+  view.click('[data-sa-id="a0"]');
+  view.click('[data-sa-set-layout="timeline"]');
+  await flush();
+  const tags = new Set();
+  const badAttrs = [];
+  (function walk(node) {
+    if (node.tag && !/^#/.test(node.tag)) tags.add(node.tag);
+    Object.keys(node.attrs || {}).forEach((name) => {
+      if (/^on/i.test(name) || ['href', 'srcdoc', 'formaction', 'action'].indexOf(name) >= 0) badAttrs.push(name);
+    });
+    (node.children || []).forEach(walk);
+  })(view.doc.body);
+  // 允许出现的只有骨架、条目、详情与图标（svg 及其三个基本形状）用到的元素
+  assert.deepEqual([...tags].sort(), ['aside', 'body', 'button', 'circle', 'dd', 'div', 'dl', 'dt', 'footer', 'header', 'input', 'label', 'main', 'nav', 'option', 'path', 'rect', 'section', 'select', 'small', 'span', 'strong', 'svg'], '渲染恶意数据后没有多出任何元素类型');
+  assert.deepEqual(badAttrs, [], '没有事件属性、外链地址或脚本地址');
+  assert.ok(view.text().indexOf(payload) >= 0, '恶意内容作为文本原样可见');
+  assert.ok(view.text().indexOf('"><a href="javascript:alert(1)">x</a>') >= 0);
+});
+
+test('换范围后零残留：旧条目、选中、预览、缩略图缓存与在途请求全部清掉', async () => {
+  let generation = 7;
+  const tools = {
+    assets_snapshot: () => snap({ generation, counts: { assets: 3, byType: { image: 3 }, byAvailability: { available: 3 } } }),
+    assets_list: () => page(generation === 8 ? [asset(90)] : assets(3, { type: 'image', mime: 'image/png' }), null, { generation }),
+    assets_sessions: () => NO_SESSIONS,
+    assets_thumbnail: () => ({ generation: 7, state: 'ok', mode: 'thumbnail', data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 1, height: 1 }),
+    assets_preview: () => ({ generation: 7, state: 'ok', mode: 'image', data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 1, height: 1 }),
+    assets_targets: () => ({ items: [{ token: 'tok', kind: 'project', label: 'next-project', remote: false }], nextCursor: null }),
+    assets_select_scope: () => { generation = 8; return { generation: 8, status: 'ready', scope: { kind: 'project', label: 'next-project', sessions: 1, membersComplete: true } }; },
+  };
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.advance(64);
+  await flush();
+  view.advance(64);
+  await flush();
+  assert.ok(callsOf(view, 'assets_thumbnail').length > 0, '图片条目会去取缩略图');
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  view.dblclick('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a0');
+  assert.equal(view.el('sa-lightbox').hidden, false, '预览浮层打开');
+  assert.ok(view.urls.live.size > 0, '预览持有对象地址');
+  view.click('#sa-scope-btn');
+  await flush();
+  // 项目行上是「查看整个项目」按钮：点它选定整个项目（点行本身是下钻看会话）
+  view.click('#sa-picker-list [data-sa-action="picker-whole"]');
+  await flush();
+  assert.equal(view.state().generation, 8);
+  assert.deepEqual(view.state().items.map((item) => item.assetId), ['a90']);
+  assert.equal(view.state().selectedId, '', '选中已清');
+  assert.equal(view.el('sa-lightbox').hidden, true, '预览已关');
+  assert.equal(view.el('sa-detail').hidden, true, '详情已关');
+  assert.equal(view.qa('[data-sa-id="a0"]').length, 0);
+  assert.equal(view.urls.live.size, 0, '旧范围的对象地址全部回收');
+});
+
+test('关闭页面：在途请求作废、定时器清空、对象地址回收、监听与订阅全部解绑', async () => {
+  let release = null;
+  const tools = readyTools();
+  tools.assets_thumbnail = () => new Promise((resolve) => { release = resolve; });
+  tools.assets_list = () => page(assets(3, { type: 'image', mime: 'image/png' }), 'c1');
+  tools.assets_snapshot = () => snap({ counts: { assets: 3, byType: { image: 3 }, byAvailability: { available: 3 } } });
+  const view = await boot(tools);
+  view.advance(32);
+  await flush();
+  view.click('#sa-help-btn');
+  view.click('#sa-scope-btn');
+  await flush();
+  assert.ok(view.mods.saApi.inflight('assets_thumbnail') > 0, '有缩略图在途');
+  const app = view.el('sa-app');
+  const scroll = view.el('sa-scroll');
+  const count = (node) => Object.values(node.listeners).reduce((sum, list) => sum + list.length, 0);
+  assert.ok(count(app) + count(scroll) > 0);
+  view.dispose();
+  if (release) release({ generation: 7, state: 'ok', mode: 'thumbnail', data: PNG_1X1, mime: 'image/png' });
+  await flush();
+  assert.equal(view.clock.pending(), 0, '没有留下任何定时器');
+  assert.equal(Object.keys(view.mods.saApi.live).filter((name) => view.mods.saApi.live[name].length).length, 0, '没有在途请求');
+  assert.equal(view.urls.live.size, 0);
+  assert.equal(view.subs.context.length + view.subs.resource.length, 0, '宿主订阅已退订');
+  assert.equal(view.observers.filter((observer) => observer.observing).length, 0, '尺寸观察器已断开');
+  assert.equal(count(app) + count(scroll), 0, '根节点上的监听全部解绑');
+  assert.equal(view.mods.saStore.subs.length, 0, '状态订阅清空');
+  assert.equal(view.state(), null, '页面状态已释放');
+  assert.equal(view.doc.body.children.length, 0, '骨架已卸载');
+});
+
+/* ======================================================================
+ * 工具调用封装的并发规则（直接调 saApi）
+ * ====================================================================== */
+test('同一工具的并发上限：缩略图至多 3 个，第 4 个立即回忙；预览至多 1 个，后来的顶掉先来的', async () => {
+  const view = await boot(readyTools());
+  const pending = [];
+  view.tool('assets_thumbnail', () => new Promise((resolve) => { pending.push(resolve); }));
+  view.tool('assets_preview', () => new Promise((resolve) => { pending.push(resolve); }));
+  const api = view.mods.saApi;
+  const thumbs = [api.thumbnail('a1'), api.thumbnail('a2'), api.thumbnail('a3')];
+  const fourth = await api.thumbnail('a4');
+  assert.deepEqual(plain(fourth), { ok: false, code: 'busy' });
+  assert.equal(api.inflight('assets_thumbnail'), 3);
+  const merged = api.thumbnail('a2');
+  assert.ok(merged === thumbs[1], '同一资源、同一方式的重复请求合并成一次');
+  const first = api.preview('a1', 'image');
+  const second = api.preview('a2', 'image');
+  assert.deepEqual(plain(await first), { ok: false, code: 'cancelled' }, '上限为 1 的工具：后来的顶掉先来的');
+  assert.equal(api.inflight('assets_preview'), 1);
+  assert.equal(pending.length, 5, '三张缩略图 + 两次预览各起了一次真实调用');
+  pending.forEach((resolve) => resolve({ generation: 7, state: 'ok' }));
+  const results = await Promise.all([thumbs[0], thumbs[1], thumbs[2], second]);
+  assert.deepEqual(results.map((result) => result.ok), [true, true, true, true]);
+  assert.ok(merged === thumbs[1], '合并的那次与原请求是同一个 Promise');
+  assert.ok(view.clock.pending() === 0, '结算后超时定时器清掉');
 });
