@@ -225,7 +225,7 @@ test('四卡仅在图表有画布时将旧模型明细改为主题中性色', ()
   const shellCtx = vm.createContext({ window: shellWindow, mobileMode: false, statDetailRemoteNow: () => false,
     statChartAvailable: () => !!(shellWindow.__zusagePluginState && shellWindow.__zusagePluginState.usageChart === true),
     statAnaKind: k => k, zuDensity: () => 'standard', L: zh => zh, ttEsc: s => s, escAttr: s => s });
-  vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* 扩展区四组'), shellCtx);
+  vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* v202 本轮/今日 tooltip 的模型明细块'), shellCtx);   // v661.4 瓦片函数移至 statAnalysisShell 之前，边界锚后移
   const shellOf = (view, entries) => shellCtx.statAnalysisShell('turn', view, '<table class="t"></table>', '', entries);
   assert.match(shellOf('detail'), /class="zu-ana-detail"/, '明细视图=调用方明细块');
   assert.doesNotMatch(shellOf('detail'), /zu-chart-section|<canvas/, '明细视图零图表分片零画布（T22）');

@@ -252,7 +252,8 @@ test('v253 本轮/今日模型明细表：多模型按 Token 用量降序渲染�
   p.today.models = [];
   h.window.__zusageUpdate(p);
   const emptyToday = h.tips()[2].replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(emptyToday, /zu-stat-table|zu-pj-mhead/);
+  /* v661 扩展区表格复用 zu-stat-table 基类——空表断言改钉模型表独有类 */
+assert.doesNotMatch(emptyToday, /zu-model-rank|zu-pj-mhead/);
   assert.match(emptyToday, /暂无模型明细/);
 });
 
@@ -324,7 +325,7 @@ test('旧快照（无 cost_usd/fx 字段）不显费用行，不显假 0', () =>
   // v253 review：today.models 未注入（旧快照形态）→ 今日模型明细表整块不渲染（空态守卫；
   // v638 分析壳以「暂无模型明细」空态承接，不渲染表格骨架；内联 style 含选择器文本先剥）
   const staleToday = h.tips()[2].replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(staleToday, /zu-stat-table|zu-pj-mhead/);
+  assert.doesNotMatch(staleToday, /zu-model-rank|zu-pj-mhead/);
   assert.match(staleToday, /暂无模型明细/);
 });
 
