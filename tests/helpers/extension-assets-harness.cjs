@@ -70,7 +70,15 @@ function createFacade(opts = {}) {
       const key = input && input.project && input.project.projectId;
       let rows = state.sessionsByProject[key] || [];
       if (typeof state.pageHook === "function") rows = state.pageHook(rows, input, calls.listSessions.length);
-      return { sessions: rows.map((r) => JSON.parse(JSON.stringify(r))) };
+      rows = rows.map((r) => JSON.parse(JSON.stringify(r)));
+      // 简化的宿主分页（宿主事实 §5：会话列表带 nextCursor?）：cursor 是偏移量，limit 截断并给下一页游标。
+      // 不给 limit 或 limit 覆盖全部行时与旧行为一致（一次性返回全部、无 nextCursor）。
+      let offset = 0;
+      if (typeof input.cursor === "string" && /^\d+$/.test(input.cursor)) offset = parseInt(input.cursor, 10);
+      const limit = Number.isInteger(input.limit) && input.limit > 0 ? input.limit : null;
+      const slice = rows.slice(offset, limit ? offset + limit : undefined);
+      if (limit && offset + limit < rows.length) return { sessions: slice, nextCursor: String(offset + limit) };
+      return { sessions: slice };
     },
     readSession: async (input) => {
       calls.readSession.push({ ...input });
@@ -265,7 +273,38 @@ function listRuntimeFiles(runtimeDir, re) {
   }
 }
 
-/* ---------- worker 桩：讲 assets_query.py serve 的 JSON 行协议 ---------- */
+/* ---------- worker 桩：讲 assets_query.py serve 的 JSON 行协议 ----------
+ * opts.scanPlan = {ticks, step?, total?, assetCount?}：模拟数据分册 §5.2 的分片推进——
+ * 每个取数请求（open_scope 之后的 snapshot / list / sessions）先推进一片，ticks 片后 complete，
+ * discoveredAssets 随片增长。默认（无 scanPlan）照旧一次性 complete。 */
+function stubProgress(state, opts) {
+  if (!opts.scanPlan) {
+    return { state: "complete", doneSessions: 1, totalSessions: 1, discoveredAssets: opts.assetCount || 0 };
+  }
+  const s = state.scan;
+  const done = s.left <= 0;
+  return {
+    state: done ? "complete" : "scanning",
+    doneSessions: done ? s.total : s.total - s.left,
+    totalSessions: s.total,
+    discoveredAssets: done ? s.total : s.revealed,
+  };
+}
+
+function stubStatus(state, opts) {
+  if (opts.status) return opts.status;
+  return opts.scanPlan && state.scan.left > 0 ? "partial" : "ready";
+}
+
+function stubAdvanceScan(state, opts) {
+  if (!opts.scanPlan) return;
+  const s = state.scan;
+  if (s.left > 0) {
+    s.left -= 1;
+    s.revealed = Math.min(s.total, s.revealed + (opts.scanPlan.step || 1));
+  }
+}
+
 function createStubWorker(opts = {}) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -276,6 +315,9 @@ function createStubWorker(opts = {}) {
   child.stderr = stderr;
   child.spawnArgs = null;
   child.state = { pings: 0, requests: [], opens: [], killed: 0, exitEmitted: false };
+  if (opts.scanPlan) {
+    child.state.scan = { left: opts.scanPlan.ticks, total: opts.scanPlan.total || opts.scanPlan.ticks, revealed: 0 };
+  }
   child.exitCode = null;
   child.unref = () => {};
   child.kill = () => {
@@ -323,29 +365,33 @@ function createStubWorker(opts = {}) {
       child.state.opens.push(msg);
       const n = Array.isArray(msg.sessions) ? msg.sessions.length : 0;
       reply({
-        id: msg.id, ok: true, status: opts.status || "ready",
+        id: msg.id, ok: true, status: stubStatus(child.state, opts),
         scope: { kind: msg.scope && msg.scope.kind },
-        progress: { state: "complete", doneSessions: n, totalSessions: n, discoveredAssets: (opts.assetCount || 0) },
+        progress: stubProgress(child.state, opts),
         revision: 7, counts: { assets: opts.assetCount || 0, referenceRows: 0 },
         refreshing: false, diagnostics: {},
       });
+      void n;
       return;
     }
     if (msg.op === "snapshot") {
+      stubAdvanceScan(child.state, opts);   // 每个取数请求先推进一片（数据分册 §5.2）
       reply({
-        id: msg.id, ok: true, status: opts.status || "ready", scope: { kind: "project" },
-        progress: { state: "complete", doneSessions: 1, totalSessions: 1, discoveredAssets: (opts.assetCount || 0) },
+        id: msg.id, ok: true, status: stubStatus(child.state, opts), scope: { kind: "project" },
+        progress: stubProgress(child.state, opts),
         revision: 7, counts: { assets: opts.assetCount || 0, referenceRows: 0 },
         refreshing: false, diagnostics: {},
       });
       return;
     }
     if (msg.op === "list" || msg.op === "sessions") {
+      stubAdvanceScan(child.state, opts);
+      const done = !opts.scanPlan || child.state.scan.left <= 0;
       reply({
         id: msg.id, ok: true, items: opts.items || [],
-        complete: true, filteredCount: opts.items ? opts.items.length : 0,
+        complete: done, filteredCount: opts.items ? opts.items.length : 0,
         counts: { assets: opts.assetCount || 0 }, revision: 7,
-        progress: { state: "complete", doneSessions: 1, totalSessions: 1, discoveredAssets: (opts.assetCount || 0) },
+        progress: stubProgress(child.state, opts),
       });
       return;
     }

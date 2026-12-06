@@ -414,8 +414,16 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 - worker 意外退出或对 `ping` 无应答：该实例的下一次工具调用重新启动 worker，并按换绑处理（代际自增 + `view.notify`）——
   进程密钥随 worker 变化，旧 ID 必然失效，页面必须整页重取。
 - **空闲退出**：绑定实例连续 5 分钟没有工具调用 → 终止 worker（定时器 `unref`，停用时清理）；下次调用重启并按换绑处理。
+- **扫描推进泵（界面分册 §4.7；数据分册 §2「推进由请求驱动」）**：worker 每次被调用只推进一片，没人调用扫描就停住；
+  页面不轮询，推进由扩展进程负责。工具层每次拿到带 `progress` 且未完成的应答（快照 / 列表 / 会话清单 / 刷新）后，
+  为该 worker 代理排一次推进——约 40 毫秒（间隔可注入）后调用一次 `snapshot`，只为推进扫描、结果丢弃，直到
+  `progress.state` 成为 `complete`、worker 出错或链被清掉；同一时刻每个 worker 代理至多一条推进链。扫描完成时
+  `view.notify`（唤醒页面重取）；推进期间「已发现资源数」变化时也通知，但至多每秒一次。定时器 `unref`，不阻塞
+  进程退出；解绑、换代、授权被撤、实例停用、进程释放时立即清掉。
 - 并发：每个 worker 同时在途的查询 ≤2（缩略图 ≤3，P3 接入），超出的排队；单次调用有超时（数据分册 §9 的单成员预算之上
-  再加一个总超时），超时即取消（从队列移除；已在途的应答到达后丢弃）。
+  再加一个总超时），超时即取消（从队列移除；已在途的应答到达后丢弃）。worker 标准输出读行有界：一行上限约 28 MiB
+  （原图上限 20 MiB 的 base64），按「上限 + 1 字节」收口，超限按头部 `id` 拒绝对应在途调用（`unavailable`）、
+  其余读到行尾丢弃，不无限缓冲。
 - worker 继承扩展进程的环境变量（候选链需要 `PATH`），不额外注入任何变量；它的 stdout / stderr 只进协议解析与错误
   计数，不写日志。
 
@@ -427,7 +435,7 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 |---|---|
 | `assets_snapshot` | 未绑定 → `status: "unbound"` 的正常应答（带 `capabilities` 与 `entry`；P2 曾回 `scope_unbound`，界面分册 §4.1）；`permission-denied` 状态照实返回；否则确保 worker 与范围就绪（`open_scope`，成员清单来自绑定记录）并返回 `status / scope{kind,label} / generation / capabilities / progress / counts` |
 | `assets_list`、`assets_sessions` | 透传 worker 的 `list` / `sessions`，带代际校验 |
-| `assets_targets`、`assets_select_scope`、`assets_request_grant` | 手动选择范围与授权重试；令牌是不透明串、只在内存里保留；`select_scope` 重新走 §5.5 的权威校验，不接任意路径或 id。细则见界面分册 §4.2、§4.3、§4.5 |
+| `assets_targets`、`assets_select_scope`、`assets_request_grant` | 手动选择范围与授权重试；令牌是不透明串、只在内存里保留；`select_scope` 重新走 §5.5 的权威校验，不接任意路径或 id。细则见界面分册 §4.2、§4.3、§4.5。令牌与游标存扩展进程的**进程内句柄表**（128 位随机十六进制 id；十分钟到期、表满一千条先清过期项再淘汰最旧、扩展进程换代即整体废弃）；成员会话的 `workspaceKey`（取宿主列表行的 `workspacePath`）只进句柄表，不进任何应答、也不进交给 worker 的成员清单。`select_scope` 绑定发起调用的那个实例（代际自增、清旧状态、`view.notify`），令牌用后即删、不写应答文件；多窗口下照常允许，不做窗口计数 |
 | `assets_refresh` | 同代际同范围的 `open_scope`（数据分册 §4 的刷新语义），返回进度与修订号 |
 | `assets_detail`、`assets_references` | 透传 |
 | `assets_thumbnail`、`assets_preview` | 转 worker 的 `content`，回包去掉内部字段并带 `generation`；每实例在途上限见界面分册 §4.4 |

@@ -1,14 +1,18 @@
 "use strict";
-/* 会话资源中心 · 扩展挂载模块（P2 唤起与绑定，specs/session-assets-invoke.md §5）。
+/* 会话资源中心 · 扩展挂载模块（P2 唤起与绑定，specs/session-assets-invoke.md §5；P3 工具层增量，
+ * specs/session-assets-ui.md §4）。
  * 职责：视图 session-assets 的注册与启动器可见性、运行目录 assets-req/ack 瞬态文件的接收与应答、
  * 原生 sessions 门面的权威校验（总纲 §4）、实例绑定与撤销、按绑定实例一对一的
- * assets_query.py serve worker 生命周期（SA-10）、视图工具层的绑定与元数据部分（§5.10）。
+ * assets_query.py serve worker 生命周期（SA-10）、视图工具层（§5.10）：快照与透传、
+ * 手动选择范围（进程内句柄表的不透明令牌）、内容转发（thumbnail/preview）、授权重试、扫描推进泵。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
- * （与行情挂载模块同款，分册 §5.1）；deactivate 同步、幂等、≤300 毫秒。
+ * （与行情挂载模块同款，分册 §5.1）；deactivate 同步、幂等、≤300 毫秒；
+ * 工具处理器任何路径都不抛（宿主把 throw 包成 isError 文本，页面识别不了，一律回结构化结果）。
  * 隐私纪律：日志只记 requestId 与错误码 / 原因码，绝不记路径、标题、成员与 scope 字段
- * （workspaceKey 在本机就是工作目录路径）；定位符只存在于 worker 与本模块内存。 */
+ * （workspaceKey 在本机就是工作目录路径）；定位符、令牌的工作区键只存在于 worker、句柄表与本模块内存。 */
 
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -73,7 +77,36 @@ const ACK_ERROR_CODES = new Set(["scope_unbound", "scope_mismatch", "stale_gener
   "multi_window", "expired", "invalid_input"]);
 
 const NOTIFY_DEBOUNCE_MS = 30;
-const CAPABILITIES = Object.freeze({ actions: false, preview: false, manualScope: false });
+/* capabilities（分册 §5.10）：P3 起预览与手动选择可用，动作仍待 P4 */
+const CAPABILITIES = Object.freeze({ actions: false, preview: true, manualScope: true });
+
+/* ---------- P3 工具层增量（界面分册 §4） ---------- */
+/* 进程内句柄表（§4.2）：令牌与游标都是 128 位随机数的十六进制 id，本身不含任何标识；
+ * 页位置、项目 id、会话 id 与工作区键只存在表里。表满先清过期项，仍满淘汰最旧。 */
+const HANDLE_TTL_MS = 10 * 60 * 1000;
+const HANDLE_MAX = 1000;
+const HANDLE_ID_RE = /^[0-9a-f]{32}$/;
+const TARGETS_PAGE_MAX = 60;
+/* content 在途上限（§4.4）：超出回 busy（页面自己也会限流，这是兜底） */
+const THUMBNAIL_INFLIGHT_MAX = 3;
+const PREVIEW_INFLIGHT_MAX = 1;
+const PREVIEW_MODES = new Set(["image", "text", "metadata"]);
+/* content 失败回包的 state 与 reason 只能是数据分册 §7 / §3 列出的，其余归一成 unavailable / 剔除 */
+const CONTENT_ERROR_CODES = new Set(["unsupported_mime", "too_large", "artifact_missing", "denied", "unavailable"]);
+const CONTENT_ERROR_REASONS = new Set([
+  "database_not_found", "database_locked", "database_error", "io_error", "internal_error", "not_authorized",
+  "part_unavailable", "no_copy", "no_embedded_preview", "reference_only", "read_failed", "placeholder",
+  "invalid_data_url", "invalid_uri", "no_artifact_root", "ambiguous_entry", "not_regular_file", "changed",
+  "relative_path", "unc_path", "device_path", "unresolvable_path",
+  "deny_host_data", "deny_sensitive_dir", "deny_sensitive_file", "deny_device_dir", "outside_root",
+  "mime_mismatch", "not_image", "not_text", "unknown_image_format", "invalid_dimensions",
+  "too_large", "artifact_missing", "session_mismatch",
+]);
+/* worker 应答一行可达约 28 MiB（原图 20 MiB 的 base64）：读取侧按「上限 + 1 字节」有界缓冲，超限不无限累积 */
+const WORKER_LINE_MAX_BYTES = 28 * 1024 * 1024 + 1;
+/* 扫描推进泵（§4.7）：worker 每次被调用只推进一片，没人调用扫描就停住；推进由扩展进程负责 */
+const PUMP_INTERVAL_MS = 40;
+const PUMP_NOTIFY_MIN_MS = 1000;   // 推进期间「已发现资源数」变化的通知至多每秒一次
 
 function defaultRuntimeDir() {
   return process.env.ZUSAGE_PLUGIN_RUNTIME || path.join(os.homedir(), ".zcode", "zcode-token-usage-statusbar");
@@ -222,6 +255,8 @@ function createAssetsMount(ctx, deps) {
   const spawnFn = d.spawnWorker || spawn;
   const idleExitMs = Number.isFinite(d.idleExitMs) ? d.idleExitMs : IDLE_EXIT_MS;
   const callTimeoutMs = Number.isFinite(d.callTimeoutMs) ? d.callTimeoutMs : CALL_TIMEOUT_MS;
+  const pumpIntervalMs = Number.isFinite(d.pumpIntervalMs) && d.pumpIntervalMs >= 0 ? d.pumpIntervalMs : PUMP_INTERVAL_MS;
+  const pumpNotifyMinMs = Number.isFinite(d.pumpNotifyMinMs) && d.pumpNotifyMinMs >= 0 ? d.pumpNotifyMinMs : PUMP_NOTIFY_MIN_MS;
   const isSessionsGranted = typeof d.isSessionsGranted === "function" ? d.isSessionsGranted : null;
 
   /* ---------- 状态 ---------- */
@@ -235,6 +270,7 @@ function createAssetsMount(ctx, deps) {
   let grantDenied = false;
   let genCounter = 0;
   const instances = new Map();     // instanceId → 实例记录（§5.7）
+  const handleTable = new Map();   // targets/select_scope 的令牌与游标（§4.2）：进程内存，换代即整体废弃
   const pending = new Map();       // windowKey → { req, validated, expiresAt }
   const processedIds = new Set();  // 已处理 requestId（有界）
   const disposables = [];
@@ -392,6 +428,7 @@ function createAssetsMount(ctx, deps) {
     let intentionalKill = false;
     let starting = null;
     let buffer = "";
+    let skippingLine = false;   // 超长行的余下部分：读到行尾丢弃，不保留
     let nextId = 1;
     let idleTimer = null;
     let readyGeneration = 0;   // 该子进程已登记的范围代际（0 = 未登记）
@@ -450,11 +487,26 @@ function createAssetsMount(ctx, deps) {
       try { msg = JSON.parse(line); } catch { return; }
       if (!msg || typeof msg !== "object") return;
       const entry = inflight.get(msg.id);
-      if (!entry) return;   // 已超时取消的在途应答：到达后丢弃
+      if (!entry) return;   // 已超时取消的在途应答：到达后按 id 丢弃
       inflight.delete(msg.id);
       if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
       activeCount = Math.max(0, activeCount - 1);
       try { entry.resolve(msg); } catch { /* ignore */ }
+      pumpQueue();
+    }
+
+    /* 一行超过上限：协议把 id 放在行首，按头部提取出在途 id 精确拒绝（unavailable），其余部分
+     * 按块读到行尾丢弃、不保留；提取不到 id 时该行整体丢弃，对应调用按既有超时收口。 */
+    function failOverlongLine(partialHead) {
+      diag("worker_line_too_large");
+      const m = /"id"\s*:\s*(\d+)/.exec(partialHead.slice(0, 128));
+      if (!m) return;
+      const entry = inflight.get(Number(m[1]));
+      if (!entry) return;
+      inflight.delete(Number(m[1]));
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+      activeCount = Math.max(0, activeCount - 1);
+      try { entry.reject(errCode("unavailable", "line_too_large")); } catch { /* ignore */ }
       pumpQueue();
     }
 
@@ -509,6 +561,7 @@ function createAssetsMount(ctx, deps) {
         c.stdout.on("data", (chunk) => {
           if (settled) return;   // 启动阶段只认 ping 应答；余下交给正式接管
           startupBuf += chunk;
+          if (startupBuf.length > 65536) { finish(false); return; }   // ping 应答很小：超大有界即放弃该候选
           let idx;
           while ((idx = startupBuf.indexOf("\n")) >= 0) {
             const line = startupBuf.slice(0, idx).replace(/\r$/, "");
@@ -544,15 +597,32 @@ function createAssetsMount(ctx, deps) {
             alive = true;
             intentionalKill = false;
             buffer = "";
+            skippingLine = false;
             nextId = 2;   // id 1 已被启动 ping 用掉
             try { c.stdout.setEncoding("utf8"); } catch { /* ignore */ }
             c.stdout.on("data", (chunk) => {
-              buffer += chunk;
+              // 有界读行（界面分册 §4.4）：一行可达约 28 MiB（原图 20 MiB 的 base64），
+              // 保留量按「上限 + 1」收口，超限拒绝对应在途调用并丢弃余下部分，不无限缓冲
+              let text = chunk;
+              if (skippingLine) {
+                const nl = text.indexOf("\n");
+                if (nl < 0) return;
+                skippingLine = false;
+                text = text.slice(nl + 1);
+              }
+              buffer += text;
               let idx;
               while ((idx = buffer.indexOf("\n")) >= 0) {
                 const line = buffer.slice(0, idx).replace(/\r$/, "");
                 buffer = buffer.slice(idx + 1);
-                handleLine(line);
+                // 完整行同样按上限收口（一行整体到达时保留量检查来不及触发）
+                if (line.length > WORKER_LINE_MAX_BYTES) failOverlongLine(line);
+                else handleLine(line);
+              }
+              if (buffer.length > WORKER_LINE_MAX_BYTES) {
+                failOverlongLine(buffer);
+                buffer = "";
+                skippingLine = true;
               }
             });
             attachStreamGuard(c.stdout);
@@ -624,6 +694,7 @@ function createAssetsMount(ctx, deps) {
 
   function killWorker(rec) {
     if (!rec.worker) return;
+    clearPump(rec);   // worker 进程释放：推进链立即清掉（界面分册 §4.7）
     workerProxies.delete(rec.worker);
     try { rec.worker.kill(); } catch { /* ignore */ }
     rec.worker = null;
@@ -669,23 +740,116 @@ function createAssetsMount(ctx, deps) {
   /* ---------- 实例绑定（分册 §5.6 / §5.7） ---------- */
   function cancelInflight(rec) {
     // 在途查询随换绑 / 撤销 / 授权失效 / 关闭取消：worker.kill 内部已拒绝全部在途与排队
+    clearPump(rec);   // 推进链与绑定同生命周期：换代 / 解绑 / 授权被撤立即清掉（界面分册 §4.7）
     killWorker(rec);
   }
 
-  function bindInstance(rec, req, validated) {
-    cancelInflight(rec);          // 换绑先取消在途查询、终止旧 worker，再代际自增
+  /* ---------- 扫描推进泵（界面分册 §4.7；数据分册 §2「推进由请求驱动」） ----------
+   * worker 每次被调用只推进固定一片，没人调用扫描就停住；页面只在收到通知时取数，
+   * 所以推进是扩展进程的责任。每个 worker 代理至多一条推进链：约 40ms 一次 snapshot
+   * （只为推进扫描，结果丢弃），直到 complete、worker 出错或链被清掉。定时器 unref，不阻塞退出。 */
+  function pumpAfterProgress(rec, resp) {
+    if (deactivated || !rec || !rec.bound || rec.denied) return;
+    const prog = resp && resp.progress && typeof resp.progress === "object" ? resp.progress : null;
+    if (!prog) return;
+    if (prog.state === "complete") {
+      // 页面自己的调用已经拿到完整数据：清掉残余推进链即可，不再通知
+      clearPump(rec);
+      return;
+    }
+    schedulePump(rec, prog);
+  }
+
+  function schedulePump(rec, prog) {
+    if (deactivated || !rec.bound || rec.denied || rec.pump) return;
+    const w = rec.worker;
+    if (!w || !w.alive || w.readyGeneration !== rec.generation) return;
+    const chain = {
+      timer: null,
+      generation: rec.generation,
+      worker: w,
+      lastDiscovered: typeof prog.discoveredAssets === "number" ? prog.discoveredAssets : null,
+      lastNotifyAt: now(),
+    };
+    rec.pump = chain;
+    chain.timer = setTimeout(() => {
+      chain.timer = null;
+      void pumpTick(rec, chain);
+    }, pumpIntervalMs);
+    if (typeof chain.timer.unref === "function") chain.timer.unref();
+  }
+
+  function clearPump(rec) {
+    if (rec && rec.pump) {
+      if (rec.pump.timer) { clearTimeout(rec.pump.timer); rec.pump.timer = null; }
+      rec.pump = null;
+    }
+  }
+
+  async function pumpTick(rec, chain) {
+    if (deactivated || rec.pump !== chain || !rec.bound || rec.denied
+      || rec.generation !== chain.generation || rec.worker !== chain.worker || !chain.worker.alive
+      || chain.worker.readyGeneration !== chain.generation) {
+      clearPump(rec);   // 解绑 / 换代 / 授权被撤 / worker 没了：链立即停止
+      return;
+    }
+    let resp = null;
+    try {
+      resp = await chain.worker.call("snapshot", { generation: chain.generation });   // 结果丢弃，只为推进
+    } catch {
+      rec.pump = null;   // worker 出错（含超时）：链停止，下次工具调用自会重启 worker
+      return;
+    }
+    if (deactivated || rec.pump !== chain || rec.generation !== chain.generation) {
+      clearPump(rec);
+      return;
+    }
+    if (!resp || resp.ok !== true || !resp.progress || typeof resp.progress !== "object"
+      || resp.progress.state === "complete") {
+      rec.pump = null;
+      if (resp && resp.ok === true && resp.progress && resp.progress.state === "complete") {
+        scheduleNotify();   // 扫描完成：唤醒页面重取
+      }
+      return;
+    }
+    const discovered = typeof resp.progress.discoveredAssets === "number" ? resp.progress.discoveredAssets : null;
+    const t = now();
+    if (discovered !== null && discovered !== chain.lastDiscovered && t - chain.lastNotifyAt >= pumpNotifyMinMs) {
+      chain.lastDiscovered = discovered;
+      chain.lastNotifyAt = t;
+      scheduleNotify();   // 「已发现 N」变化：至多每秒一次
+    }
+    chain.timer = setTimeout(() => {
+      chain.timer = null;
+      void pumpTick(rec, chain);
+    }, pumpIntervalMs);
+    if (typeof chain.timer.unref === "function") chain.timer.unref();
+  }
+
+  /* 换绑的公共部分（请求路径与手动选择同一条）：先取消在途查询与推进链、终止旧 worker，
+   * 再代际自增、清旧对象与旧 ID（分册 §5.7）。 */
+  function rebindInstance(rec, validated) {
+    cancelInflight(rec);
     rec.bound = true;
     rec.denied = false;
     rec.workerLost = false;
-    rec.requestId = req.requestId;
-    rec.windowKey = req.windowKey;
-    rec.scope = req.scope;
+    rec.requestId = null;
+    rec.windowKey = null;
+    rec.scope = validated.scope;
     rec.generation = Math.min(GEN_MAX, genCounter + 1);
     genCounter = rec.generation;
     rec.boundAt = now();
     rec.label = validated ? validated.label : "";
     rec.members = validated ? validated.members : [];
     rec.partial = validated ? validated.partial : false;
+    rec.projectRef = validated && validated.projectRef ? validated.projectRef : null;
+    scheduleNotify();
+  }
+
+  function bindInstance(rec, req, validated) {
+    rebindInstance(rec, validated);
+    rec.requestId = req.requestId;
+    rec.windowKey = req.windowKey;
     // 绑定落定的收尾：同窗口其余尚未应答的请求（撤销请求除外）一律回 superseded
     for (const [wk, entry] of Array.from(pending.entries())) {
       if (entry.req.scope !== null && entry.req.windowKey === rec.windowKey && entry.req.requestId !== rec.requestId) {
@@ -695,7 +859,6 @@ function createAssetsMount(ctx, deps) {
     }
     pending.delete(rec.windowKey);
     writeAck(req, "bound", rec.instanceId);
-    scheduleNotify();
   }
 
   function unbindInstance(rec) {
@@ -708,6 +871,7 @@ function createAssetsMount(ctx, deps) {
     rec.label = "";
     rec.members = [];
     rec.partial = false;
+    rec.projectRef = null;
     rec.generation = Math.min(GEN_MAX, rec.generation + 1);
     if (rec.generation > genCounter) genCounter = rec.generation;
     scheduleNotify();
@@ -786,7 +950,10 @@ function createAssetsMount(ctx, deps) {
       } else {
         result = await validateSessionScope(scope);
       }
-      if (result.ok) grantDenied = false;   // 门面读成功即授权仍在
+      if (result.ok) {
+        grantDenied = false;   // 门面读成功即授权仍在
+        result.scope = scope;   // 绑定记录里存的就是这次校验过的 Scope（请求路径与手动选择共用）
+      }
       return result;
     } catch (e) {
       const code = facadeErrorCode(e);
@@ -847,7 +1014,11 @@ function createAssetsMount(ctx, deps) {
     if (!isLocalAppRef(s)) return { ok: false, error: "remote_unsupported" };
     const m = memberFromRow(row, scope.sessionId);
     if (!m) return { ok: false, error: "scope_mismatch" };
-    return { ok: true, members: [m], label: sanitizeText(row.title, LABEL_MAX), partial: false };
+    // 所属项目原样保留（宿主行里的 project 引用），只给 assets_targets {parent:true} 铸项目令牌用；
+    // 为空表示「未归属项目」，不进任何应答
+    const projectRef = s.project && typeof s.project === "object" && typeof s.project.projectId === "string"
+      ? s.project : null;
+    return { ok: true, members: [m], label: sanitizeText(row.title, LABEL_MAX), partial: false, projectRef };
   }
 
   /* ---------- 请求接收与处理（分册 §5.4 → §5.6） ---------- */
@@ -1010,7 +1181,11 @@ function createAssetsMount(ctx, deps) {
       label: "",
       members: [],
       partial: false,
+      projectRef: null,
       worker: null,
+      pump: null,
+      thumbInflight: 0,
+      previewInflight: 0,
     };
     instances.set(view.id, rec);
     if (typeof view.onDidClose === "function") {
@@ -1064,15 +1239,44 @@ function createAssetsMount(ctx, deps) {
 
   const UNSUPPORTED_ERR = () => ({ error: { code: "unavailable", reason: "unsupported" } });
 
+  /* scope 投影（界面分册 §4.1 的两个加性字段）：sessions = 成员会话数（会话范围恒 1），
+   * membersComplete = 权威会话清单取全了（validateScope 的 partial / 授权清空都算没取全） */
+  function scopeProjection(rec) {
+    if (!rec.scope) return { kind: "", label: "", sessions: 0, membersComplete: true };
+    return {
+      kind: rec.scope.kind,
+      label: rec.label,
+      sessions: rec.members.length,
+      membersComplete: !rec.partial && !rec.denied,
+    };
+  }
+
+  function capabilitiesOut() {
+    return { actions: CAPABILITIES.actions, preview: CAPABILITIES.preview, manualScope: CAPABILITIES.manualScope };
+  }
+
+  function unboundSnapshot() {
+    // 未绑定是正常应答不是错误（界面分册 §4.1）；entry.contextMenu = 运行目录里有主桥（非零补丁模式）
+    return {
+      status: "unbound",
+      scope: { kind: "", label: "", sessions: 0, membersComplete: true },
+      generation: 0,
+      capabilities: capabilitiesOut(),
+      entry: { contextMenu: !zeroPatch },
+      progress: null,
+      counts: null,
+    };
+  }
+
   function snapshotProjection(rec, snap) {
     // status：绑定 partial 恒压为 partial（成员被截断 / 剔除过），其余按 worker 口径
     let status = snap && typeof snap.status === "string" ? snap.status : "loading";
     if (rec.partial && (status === "ready" || status === "empty")) status = "partial";
     return {
       status,
-      scope: rec.scope ? { kind: rec.scope.kind, label: rec.label } : { kind: "", label: "" },
+      scope: scopeProjection(rec),
       generation: rec.generation,
-      capabilities: { actions: CAPABILITIES.actions, preview: CAPABILITIES.preview, manualScope: CAPABILITIES.manualScope },
+      capabilities: capabilitiesOut(),
       progress: snap && snap.progress ? snap.progress : null,
       counts: snap && snap.counts ? snap.counts : null,
     };
@@ -1081,7 +1285,7 @@ function createAssetsMount(ctx, deps) {
   async function toolSnapshot(input, call) {
     if (!checkInput(input, [])) return { error: { code: "unavailable" } };
     const rec = instanceFor(call);
-    if (!rec || !rec.bound) return { error: { code: "scope_unbound" } };
+    if (!rec || !rec.bound) return unboundSnapshot();
     if (rec.denied) {
       // permission-denied 照实返回（分册 §5.10），不带任何本地数据
       const out = snapshotProjection(rec, null);
@@ -1096,6 +1300,7 @@ function createAssetsMount(ctx, deps) {
         const e = snap && snap.error ? snap.error : {};
         return { error: { code: workerErrorCode(e), ...(e.reason ? { reason: e.reason } : {}) } };
       }
+      pumpAfterProgress(rec, snap);
       return snapshotProjection(rec, snap);
     } catch (e) {
       return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
@@ -1123,6 +1328,7 @@ function createAssetsMount(ctx, deps) {
             const e = resp && resp.error ? resp.error : {};
             return { error: { code: workerErrorCode(e), ...(e.reason ? { reason: e.reason } : {}) } };
           }
+          pumpAfterProgress(rec, resp);   // 带 progress 且未完成的应答为该 worker 代理排一次推进
           return Object.assign({}, projectResult.project(resp), { generation: rec.generation });
         } catch (e) {
           return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
@@ -1145,6 +1351,7 @@ function createAssetsMount(ctx, deps) {
         return { error: { code: workerErrorCode(e), ...(e.reason ? { reason: e.reason } : {}) } };
       }
       w.readyGeneration = rec.generation;
+      pumpAfterProgress(rec, resp);   // 刷新触发的重建同样要由推进泵接力，否则大范围停在「扫描中」
       return {
         ok: true,
         status: typeof resp.status === "string" ? resp.status : null,
@@ -1156,6 +1363,330 @@ function createAssetsMount(ctx, deps) {
     } catch (e) {
       return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
     }
+  }
+
+  /* ---------- 进程内句柄表（界面分册 §4.2） ----------
+   * 令牌与游标都是 128 位随机数的十六进制 id，本身不含任何标识（不编码、不签名、不可还原）；
+   * 页位置、项目 id、会话 id 与工作区键只存在表里。页面伪造或改写 id 只会得到 expired。 */
+  let handleSeq = 0;
+  function mintHandle(entry) {
+    const t = now();
+    if (handleTable.size >= HANDLE_MAX) {
+      // 先清过期项，仍满则淘汰最旧的（Map 的插入序）
+      for (const [id, e] of handleTable) {
+        if (e.expiresAt < t) handleTable.delete(id);
+      }
+      while (handleTable.size >= HANDLE_MAX) {
+        const oldest = handleTable.keys().next().value;
+        if (oldest === undefined) break;
+        handleTable.delete(oldest);
+      }
+    }
+    let id;
+    do {
+      id = crypto.randomBytes(16).toString("hex");
+    } while (handleTable.has(id));
+    handleSeq += 1;
+    entry.expiresAt = t + HANDLE_TTL_MS;
+    entry.seq = handleSeq;
+    handleTable.set(id, entry);
+    return id;
+  }
+
+  /* select 用后即删（一次有效）；游标用 peek（翻页后旧游标按自身到期时间存活） */
+  function takeHandle(id) {
+    if (typeof id !== "string" || !HANDLE_ID_RE.test(id)) return null;
+    const entry = handleTable.get(id);
+    if (!entry) return null;
+    handleTable.delete(id);
+    if (entry.expiresAt < now()) return null;
+    return entry;
+  }
+
+  function peekHandle(id) {
+    if (typeof id !== "string" || !HANDLE_ID_RE.test(id)) return null;
+    const entry = handleTable.get(id);
+    if (!entry) return null;
+    if (entry.expiresAt < now()) {
+      handleTable.delete(id);
+      return null;
+    }
+    return entry;
+  }
+
+  function projectTokenFromRow(p) {
+    const ref = p && p.project && typeof p.project === "object" ? p.project : null;
+    if (!ref || typeof ref.projectId !== "string" || !ref.projectId) return null;
+    const remote = !isLocalAppRef(ref);   // 远程项目照列并标 remote:true；真去选它是 remote_unsupported
+    const token = mintHandle({
+      type: "token-project",
+      projectId: ref.projectId,
+      ref,   // listSessions 的 project 入参按宿主引用原样回放（分册 §5.5）
+      remote,
+      scope: { kind: "project", host: "zcode", hostId: "local", projectId: ref.projectId },
+    });
+    return { token, kind: "project", label: sanitizeText(p.title, LABEL_MAX), remote };
+  }
+
+  function sessionTokenFromRow(row) {
+    const s = row && row.session;
+    if (!s || !SESSION_ID_RE.test(typeof s.sessionId === "string" ? s.sessionId : "")) return null;
+    const wk = s.workspacePath;   // 本机会话的工作区键就是它（总纲 §4）；只进句柄表
+    if (typeof wk !== "string" || wk.length < 1 || wk.length > WORKSPACE_KEY_MAX) return null;
+    const token = mintHandle({
+      type: "token-session",
+      sessionId: s.sessionId,
+      workspaceKey: wk,
+      scope: { kind: "session", host: "zcode", hostId: "local", sessionId: s.sessionId, workspaceKey: wk },
+    });
+    return { token, kind: "session", label: sanitizeText(row.title, LABEL_MAX), archived: row.archived === true };
+  }
+
+  async function targetsProjectPage(offset) {
+    const lp = await ctx.sessions.listProjects({});
+    const projects = lp && Array.isArray(lp.projects) ? lp.projects : [];
+    const items = [];
+    for (const p of projects.slice(offset, offset + TARGETS_PAGE_MAX)) {
+      const item = projectTokenFromRow(p);
+      if (item) items.push(item);
+    }
+    const nextOffset = offset + TARGETS_PAGE_MAX;
+    return nextOffset < projects.length
+      ? { items, nextCursor: mintHandle({ type: "cursor-projects", offset: nextOffset }) }
+      : { items };
+  }
+
+  async function targetsSessionPage(ref, facadeCursor) {
+    const input = { project: ref, archived: "include", limit: TARGETS_PAGE_MAX };
+    if (facadeCursor) input.cursor = facadeCursor;
+    const res = await ctx.sessions.listSessions(input);
+    const rows = res && Array.isArray(res.sessions) ? res.sessions : [];
+    const items = [];
+    for (const row of rows) {
+      const item = sessionTokenFromRow(row);
+      if (item) items.push(item);
+    }
+    const next = res && typeof res.nextCursor === "string" && res.nextCursor ? res.nextCursor : null;
+    return next
+      ? { items, nextCursor: mintHandle({ type: "cursor-sessions", ref, facadeCursor: next }) }
+      : { items };
+  }
+
+  /* `session:<成员会话 id>`：当前范围是项目范围且该会话是其成员时，为它铸一枚会话令牌。
+   * workspaceKey 取权威来源（readSession 的 summary），只进句柄表，不进任何应答。 */
+  async function targetsForMemberSession(rec, sessionId) {
+    if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return { error: { code: "scope_mismatch" } };
+    if (!rec.bound || !rec.scope || rec.scope.kind !== "project") return { error: { code: "scope_mismatch" } };
+    if (!rec.members.some((m) => m.sessionId === sessionId)) return { error: { code: "scope_mismatch" } };
+    let res;
+    try {
+      res = await ctx.sessions.readSession({ sessionId, view: "summary" });
+    } catch (e) {
+      return { error: { code: facadeErrorCode(e) } };
+    }
+    const row = extractSessionRow(res);
+    const s = row && row.session;
+    // 双向核对：仍是本机 app 会话、仍归属当前项目，才铸令牌（真正绑定另有 select 时的完整权威校验）
+    if (!s || !isLocalAppRef(s) || !(s.project && s.project.projectId === rec.scope.projectId)) {
+      return { error: { code: "scope_mismatch" } };
+    }
+    const wk = s.workspacePath;
+    if (typeof wk !== "string" || wk.length < 1 || wk.length > WORKSPACE_KEY_MAX) {
+      return { error: { code: "scope_mismatch" } };
+    }
+    const token = mintHandle({
+      type: "token-session",
+      sessionId,
+      workspaceKey: wk,
+      scope: { kind: "session", host: "zcode", hostId: "local", sessionId, workspaceKey: wk },
+    });
+    return { items: [{ token, kind: "session", label: sanitizeText(row.title, LABEL_MAX), archived: row.archived === true }] };
+  }
+
+  /* `parent:true`：当前范围是会话范围且它有所属项目时，为该项目铸一枚项目令牌 */
+  async function targetsForParentProject(rec) {
+    if (!rec.bound || !rec.scope || rec.scope.kind !== "session" || !rec.projectRef) {
+      return { error: { code: "scope_mismatch" } };   // 前提不成立（「该会话未归属项目」）
+    }
+    const lp = await ctx.sessions.listProjects({});
+    const projects = lp && Array.isArray(lp.projects) ? lp.projects : [];
+    const hit = projects.find((p) => p && p.project && p.project.projectId === rec.projectRef.projectId);
+    if (!hit) return { error: { code: "scope_mismatch" } };   // 所属项目已不在项目列表里
+    const item = projectTokenFromRow(hit);
+    if (!item) return { error: { code: "scope_mismatch" } };
+    return { items: [item] };
+  }
+
+  async function toolTargets(input, call) {
+    if (!enabled) return { error: { code: "unavailable" } };
+    if (!checkInput(input, ["cursor", "project", "session", "parent"])) return { error: { code: "unavailable" } };
+    const rec = instanceFor(call);
+    if (!rec) return { error: { code: "unavailable" } };
+    const provided = ["cursor", "project", "session", "parent"].filter((k) => input[k] !== undefined);
+    if (provided.length > 1) return { error: { code: "unavailable" } };   // 四键互斥
+    try {
+      if (input.cursor !== undefined) {
+        if (typeof input.cursor !== "string") return { error: { code: "unavailable" } };
+        const entry = peekHandle(input.cursor);
+        if (!entry) return { error: { code: "expired" } };
+        if (entry.type === "cursor-projects") return await targetsProjectPage(entry.offset);
+        if (entry.type === "cursor-sessions") return await targetsSessionPage(entry.ref, entry.facadeCursor);
+        return { error: { code: "expired" } };
+      }
+      if (input.project !== undefined) {
+        if (typeof input.project !== "string") return { error: { code: "unavailable" } };
+        const entry = peekHandle(input.project);
+        if (!entry || entry.type !== "token-project") return { error: { code: "expired" } };
+        return await targetsSessionPage(entry.ref, null);
+      }
+      if (input.session !== undefined) return await targetsForMemberSession(rec, input.session);
+      if (input.parent !== undefined) {
+        if (input.parent !== true) return { error: { code: "unavailable" } };
+        return await targetsForParentProject(rec);
+      }
+      return await targetsProjectPage(0);
+    } catch (e) {
+      return { error: { code: facadeErrorCode(e) } };
+    }
+  }
+
+  /* ---------- assets_select_scope（界面分册 §4.3） ----------
+   * 查句柄表、验到期 → 取回 Scope → 与右键入口完全相同的权威校验（分册 §5.5）→
+   * 绑定发起调用的这个实例：代际自增、清空旧状态与旧 ID、view.notify。令牌用后即删；
+   * 不写应答文件（没有等待方）；手动选择在多窗口下照常允许，不做窗口计数。 */
+  async function toolSelectScope(input, call) {
+    if (!enabled) return { error: { code: "unavailable" } };
+    if (!checkInput(input, ["scopeToken"], ["scopeToken"]) || typeof input.scopeToken !== "string") {
+      return { error: { code: "unavailable" } };
+    }
+    const rec = instanceFor(call);
+    if (!rec) return { error: { code: "unavailable" } };
+    const entry = takeHandle(input.scopeToken);
+    if (!entry || (entry.type !== "token-project" && entry.type !== "token-session")) {
+      return { error: { code: "expired" } };
+    }
+    const validated = await validateScope(entry.scope);
+    if (!validated.ok) return { error: { code: validated.error } };
+    if (deactivated) return { error: { code: "unavailable" } };
+    rebindInstance(rec, validated);
+    return { generation: rec.generation, status: "loading", scope: scopeProjection(rec) };
+  }
+
+  /* ---------- assets_thumbnail / assets_preview（界面分册 §4.4） ----------
+   * 都转 worker 的 content：thumbnail → mode:"thumbnail"；preview 的 mode 原样透传（page 接受但不落地）。
+   * 回包 = worker 应答去掉内部字段、加 generation；失败 {generation, state:"<错误码>", reason?}，
+   * 错误码与 reason 只能是数据分册 §7 列出的，其余归一成 unavailable。 */
+  function contentFailure(generation, code, reason) {
+    const known = typeof code === "string" && CONTENT_ERROR_CODES.has(code);
+    const out = { generation, state: known ? code : "unavailable" };
+    if (known && typeof reason === "string" && CONTENT_ERROR_REASONS.has(reason)) out.reason = reason;
+    return out;
+  }
+
+  function contentSuccess(generation, resp) {
+    // 显式投影：worker 应答的内部字段（id、ok 等）不进页面
+    const out = { generation, state: "ok", mode: typeof resp.mode === "string" ? resp.mode : "" };
+    if (typeof resp.data === "string") out.data = resp.data;
+    if (typeof resp.text === "string") out.text = resp.text;
+    if (typeof resp.mime === "string") out.mime = resp.mime;
+    if (typeof resp.sizeBytes === "number") out.sizeBytes = resp.sizeBytes;
+    if (typeof resp.width === "number") out.width = resp.width;
+    if (typeof resp.height === "number") out.height = resp.height;
+    if (resp.truncated === true) out.truncated = true;
+    return out;
+  }
+
+  function contentTool(kind) {   // "thumbnail" | "preview"
+    const allowed = kind === "thumbnail" ? ["assetId", "generation"] : ["assetId", "generation", "mode", "page"];
+    const maxInflight = kind === "thumbnail" ? THUMBNAIL_INFLIGHT_MAX : PREVIEW_INFLIGHT_MAX;
+    const inflightKey = kind === "thumbnail" ? "thumbInflight" : "previewInflight";
+    return (input, call) => {
+      if (!checkInput(input, allowed, ["assetId", "generation"])) return { error: { code: "unavailable" } };
+      if (typeof input.assetId !== "string" || !input.assetId) return { error: { code: "unavailable" } };
+      let workerMode = kind;
+      if (kind === "preview") {
+        if (typeof input.mode !== "string" || !PREVIEW_MODES.has(input.mode)) return { error: { code: "unavailable" } };
+        if (input.page !== undefined && !Number.isInteger(input.page)) return { error: { code: "unavailable" } };
+        workerMode = input.mode;   // image / text / metadata 原样透传
+      }
+      const rec = instanceFor(call);
+      const genErr = checkGeneration(rec, input);
+      if (genErr) return { error: { code: genErr } };
+      if (rec[inflightKey] >= maxInflight) return { error: { code: "busy" } };   // 兜底限流
+      rec[inflightKey] += 1;
+      return (async () => {
+        try {
+          await ensureWorkerReady(rec);
+          // worker 重启按换绑处理：代际已自增，带着旧代际来的这次调用不再有效
+          if (input.generation !== rec.generation) return contentFailure(rec.generation, "unavailable");
+          const resp = await rec.worker.call("content",
+            { generation: rec.generation, assetId: input.assetId, mode: workerMode });
+          if (!resp || resp.ok !== true) {
+            const e = resp && resp.error ? resp.error : {};
+            return contentFailure(rec.generation, e.code, e.reason);
+          }
+          return contentSuccess(rec.generation, resp);
+        } catch (e) {
+          // 超时 / worker 没了：state 只用数据分册 §7 的集合，一律收口为 unavailable
+          return contentFailure(rec.generation, e && e.code, e && e.reason);
+        } finally {
+          rec[inflightKey] = Math.max(0, rec[inflightKey] - 1);
+        }
+      })();
+    };
+  }
+
+  /* ---------- assets_request_grant（界面分册 §4.5） ----------
+   * 只做一件事：发起一次最小的门面读取（listProjects({})）触发宿主授权框，由用户决定。
+   * 模块不自己做授权界面、不写授权文件。为真且该实例已绑定过范围时，对原范围重新做一次
+   * 权威校验并按换绑处理（代际自增、view.notify），页面随后重取即可恢复。 */
+  async function toolRequestGrant(input, call) {
+    if (!checkInput(input, [])) return { error: { code: "unavailable" } };
+    if (!enabled) return { error: { code: "unavailable" } };
+    const rec = instanceFor(call);
+    if (!rec) return { error: { code: "unavailable" } };
+    if (!(ctx.sessions && typeof ctx.sessions.listProjects === "function")) {
+      return { error: { code: "unavailable", reason: "unsupported" } };   // 宿主能力缺失
+    }
+    let granted;
+    try {
+      await ctx.sessions.listProjects({});
+      granted = true;
+    } catch (e) {
+      const code = facadeErrorCode(e);
+      if (code === "denied") return { granted: false };   // 被拒或取消
+      return { error: { code } };
+    }
+    if (granted && !deactivated && rec.bound && rec.scope) {
+      const validated = await validateScope(rec.scope);
+      if (validated.ok) {
+        rebindInstance(rec, validated);
+      } else if (validated.error !== "denied") {
+        unbindInstance(rec);   // 原范围已不在权威归属内：回到未绑定态，页面重取显示选择遮罩
+      }
+      // denied：validateScope 内的 applyDenyAll 已清空并置拒绝态，页面重取照实显示 permission-denied
+    }
+    return { granted: true };
+  }
+
+  /* ---------- 处理器防抛（界面分册 §2 第 5 条 / §4） ----------
+   * 宿主把处理器 throw 包成 {isError:true, content:[{type:"text"}]}（无错误码），页面识别不了：
+   * 任何路径都不得 throw，一律回结构化结果；invalid_input 是协议层错误，同样不进页面。 */
+  function toolCrashResult(e) {
+    diag("tool_handler_failed");
+    return { error: { code: workerErrorCode(e) } };
+  }
+
+  function safeTool(fn) {
+    return (input, call) => {
+      try {
+        const r = fn(input, call);
+        if (r && typeof r.then === "function") return r.catch(toolCrashResult);
+        return r;
+      } catch (e) {
+        return toolCrashResult(e);
+      }
+    };
   }
 
   function viewTools() {
@@ -1222,85 +1753,92 @@ function createAssetsMount(ctx, deps) {
       assets_snapshot: {
         description: "Read session assets snapshot (status, scope label, generation, capabilities, progress, counts)",
         inputSchema: strict({}),
-        run: toolSnapshot,
+        run: safeTool(toolSnapshot),
       },
       assets_list: {
         description: "List assets in the bound scope (keyset paging)",
         inputSchema: strict(withGeneration({
           filter: { type: "object" }, sort: { type: "string" }, cursor: { type: "string" }, limit: { type: "number" },
         })),
-        run: listTool,
+        run: safeTool(listTool),
       },
       assets_sessions: {
         description: "List member sessions of the bound project scope",
         inputSchema: strict(withGeneration({ cursor: { type: "string" }, limit: { type: "number" } })),
-        run: sessionsTool,
+        run: safeTool(sessionsTool),
       },
       assets_targets: {
-        description: "Not available in this phase",
-        inputSchema: strict({ cursor: { type: "string" }, project: { type: "string" } }),
-        run: () => UNSUPPORTED_ERR(),
+        description: "List selectable scopes as opaque tokens (projects, member sessions, parent project)",
+        inputSchema: strict({
+          cursor: { type: "string" }, project: { type: "string" }, session: { type: "string" }, parent: { type: "boolean" },
+        }),
+        run: safeTool(toolTargets),
       },
       assets_select_scope: {
-        description: "Not available in this phase",
+        description: "Rebind this view instance to the scope a targets token stands for (authoritative re-validation)",
         inputSchema: strict({ scopeToken: { type: "string" } }),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(toolSelectScope),
       },
       assets_refresh: {
         description: "Refresh the bound scope index",
         inputSchema: strict(withGeneration({})),
-        run: toolRefresh,
+        run: safeTool(toolRefresh),
       },
       assets_detail: {
         description: "Read one asset's metadata projection",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, cursor: { type: "string" } })),
-        run: detailTool,
+        run: safeTool(detailTool),
       },
       assets_references: {
         description: "List references of one asset (keyset paging)",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, cursor: { type: "string" } })),
-        run: referencesTool,
+        run: safeTool(referencesTool),
       },
       assets_thumbnail: {
-        description: "Not available in this phase",
+        description: "Bounded original bytes of one asset for page-side scaling",
         inputSchema: strict(withGeneration({ assetId: { type: "string" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(contentTool("thumbnail")),
       },
       assets_preview: {
-        description: "Not available in this phase",
+        description: "Bounded content of one asset (image bytes, text prefix, or metadata only)",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, mode: { type: "string" }, page: { type: "number" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(contentTool("preview")),
+      },
+      assets_request_grant: {
+        description: "Trigger one minimal facade read so the host can show its grant dialog; reports the user's decision",
+        inputSchema: strict({}),
+        run: safeTool(toolRequestGrant),
       },
       assets_open: {
         description: "Not available in this phase",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(() => UNSUPPORTED_ERR()),
       },
       assets_reveal: {
         description: "Not available in this phase",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(() => UNSUPPORTED_ERR()),
       },
       assets_export: {
         description: "Not available in this phase",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(() => UNSUPPORTED_ERR()),
       },
       assets_open_session: {
         description: "Not available in this phase",
         inputSchema: strict(withGeneration({ refId: { type: "string" } })),
-        run: () => UNSUPPORTED_ERR(),
+        run: safeTool(() => UNSUPPORTED_ERR()),
       },
       assets_action_status: {
         description: "Read a registered file action's real result",
         inputSchema: strict({ actionRef: { type: "string" } }),
-        run: (input) => {
+        run: safeTool((input) => {
           if (!checkInput(input, ["actionRef"], ["actionRef"]) || typeof input.actionRef !== "string") {
             return { error: { code: "unavailable" } };
           }
-          // P2 不产生动作：任何 actionRef 都是未知动作
+          // P3 不产生动作：任何 actionRef 都是未知动作
           return { error: { code: "unavailable", reason: "unknown_action" } };
-        },
+        }),
       },
     };
   }
@@ -1363,6 +1901,7 @@ function createAssetsMount(ctx, deps) {
         rec.label = "";
         rec.members = [];
         rec.partial = false;
+        rec.projectRef = null;
         rec.generation = Math.min(GEN_MAX, rec.generation + 1);
         if (rec.generation > genCounter) genCounter = rec.generation;
       }
@@ -1564,6 +2103,7 @@ function createAssetsMount(ctx, deps) {
       zeroPatch,
       grantDenied,
       generation: genCounter,
+      handleCount: handleTable.size,
       instances: Array.from(instances.entries()).map(([id, rec]) => ({
         instanceId: id,
         bound: rec.bound,
@@ -1574,6 +2114,9 @@ function createAssetsMount(ctx, deps) {
         generation: rec.generation,
         memberCount: rec.members.length,
         workerAlive: Boolean(rec.worker && rec.worker.alive),
+        pumpActive: Boolean(rec.pump),
+        thumbInflight: rec.thumbInflight,
+        previewInflight: rec.previewInflight,
       })),
       pending: Array.from(pending.keys()),
       processedCount: processedIds.size,
@@ -1608,4 +2151,12 @@ module.exports = {
   ACK_TTL_MS,
   MAX_REQS,
   MAX_ACKS,
+  // P3 工具层常量（测试锚点）
+  HANDLE_TTL_MS,
+  HANDLE_MAX,
+  TARGETS_PAGE_MAX,
+  THUMBNAIL_INFLIGHT_MAX,
+  PREVIEW_INFLIGHT_MAX,
+  WORKER_LINE_MAX_BYTES,
+  CONTENT_ERROR_CODES,
 };
