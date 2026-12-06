@@ -87,6 +87,11 @@ test('zuUdExportColumns: cost switch strips every type:"cost" column per view (�
     }
   }
   assert.ok(HEADERS.requests.includes('cost_tier'), 'requests 的 cost_tier 随费用开关一并剥（§2.4）');
+  /* v647.1（变异 M3 漏网加固）：overview 的费用列没有 cost_ 前缀可依，独立锚定剥离名单 */
+  const overviewCost = ['cost_per_request', 'cost_per_million', 'cost_est_usd'];
+  const overviewOff = host(call('zuUdExportColumns', ['overview', { cost: false }], ctx)).map((c) => c.header);
+  assert.deepEqual(overviewOff.filter((h) => overviewCost.includes(h)), [], 'overview 费用关剥 cost_per_request/cost_per_million/cost_est_usd');
+  assert.ok(HEADERS.overview.filter((h) => overviewCost.includes(h)).length === 3, 'overview 费用开时三列在册');
   const costOff = host(call('zuUdExportColumns', ['cost', { cost: false }], ctx)).map((c) => c.header);
   assert.deepEqual(costOff.filter((h) => h.indexOf('cost_') === 0), [], 'cost 视图全部费用列被剥');
   assert.ok(costOff.includes('price_tier') && costOff.includes('price_version'), 'price_tier / price_version 是非金额元数据，费用关保留');
@@ -320,8 +325,11 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
       assert.ok(seen.has(c.key) || optional.includes(c.key), view + ' 列 key ∈ 实跑信封键 ∪ 可选白名单: ' + c.key);
     }
     for (const k of seen) {
-      if (excluded.includes(k)) continue;   // 明确不导出的键（路径原文）
+      if (excluded.includes(k)) continue;   // 明确不导出的键（路径原文/身份另载）
       assert.ok(cols.some((c) => c.key === k), view + ' 实跑键都有列承载: ' + k);
+    }
+    for (const k of excluded) {
+      assert.equal(cols.some((c) => c.key === k), false, view + ' excluded 键不得进列集（豁免登记可证伪）: ' + k);
     }
   }
 });

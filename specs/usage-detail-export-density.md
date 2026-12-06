@@ -30,7 +30,7 @@
 
 | view | 列 |
 |---|---|
-| requests | `completed_at_local, completed_at_ms, id, session_id, turn_id, model_id, provider_id, query_source, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
+| requests | `completed_at_local, completed_at_ms, id, session_id, turn_id, model_id, provider_id, query_source, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*`（agent 行级键有意不导出，身份由会话页 `subagent` 承载） |
 | models | `model_id, total_tokens, requests, turns, sessions, avg_tps*, providers*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | sessions | `name, session_id, parent_id*, subagent*, total_tokens, requests, turns, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | projects | `name, project_id, unattributed*, total_tokens, requests, turns, sessions, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（不导路径原文） |
