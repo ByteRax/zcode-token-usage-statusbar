@@ -25,8 +25,8 @@ PROTOCOL_VERSION = "2024-11-05"
 GW_TIMEOUT_S = 10.0          # 单次工具调用整体超时（总纲 §6：单次查询总 deadline 10s）
 HANDSHAKE_MAX = 4096         # 握手行 ≤4KB
 REPLY_MAX = 2 * 1024 * 1024  # 应答 ≤2MB
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-CURSOR_RE = re.compile(r"^[0-9A-Za-z ._,:+-]{1,64}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+CURSOR_RE = re.compile(r"^[0-9A-Za-z ._,:+-]{1,64}\Z")
 
 # overview 缺省资产：与挂载层 OVERVIEW_IDS 同源（资产目录 6 个默认项，数据契约 §2）
 DEFAULT_OVERVIEW_IDS = [
@@ -115,10 +115,15 @@ class _LineIO(object):
         return line
 
     def write_line(self, payload, limit):
-        if len(payload) > limit:
-            raise GatewayError("bad_frame", "request frame too large")
         data = payload.encode("utf-8") + b"\n"
-        self._sock.sendall(data)
+        if len(data) > limit:
+            raise GatewayError("bad_frame", "request frame too large")
+        try:
+            self._sock.sendall(data)
+        except socket.timeout:
+            raise GatewayError("timeout", "gateway request timed out")
+        except OSError as e:
+            raise GatewayError("no_owner", "connect lost: %s" % getattr(e, "errno", ""))
 
     def close(self):
         try:
@@ -132,11 +137,17 @@ def _connect_io(endpoint, timeout):
     行情引擎本阶段不在 Windows 上运行（架构分册 §5.8）：那里读不到描述符，走不到这里；
     真有人手工放一个描述符进来，Windows 标准库没有 AF_UNIX，同样按 no_owner 收尾——
     不走没有读超时的命名管道（owner 停摆时会挂住单线程的 stdio 循环）。"""
+    s = None
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
         s.connect(endpoint)
     except (OSError, AttributeError):
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
         raise GatewayError("no_owner", "socket connect failed")
     return _LineIO(sock=s)
 
@@ -156,7 +167,7 @@ def gateway_call(query, deadline_s=GW_TIMEOUT_S):
         io.write_line(handshake, HANDSHAKE_MAX)
         try:
             hello = json.loads(io.read_line(HANDSHAKE_MAX).decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise GatewayError("bad_frame", "handshake not json")
         if not isinstance(hello, dict) or hello.get("v") != 1 or hello.get("ok") is not True:
             err = hello.get("error") if isinstance(hello, dict) else "bad_frame"
@@ -169,7 +180,7 @@ def gateway_call(query, deadline_s=GW_TIMEOUT_S):
         io.write_line(request, 16 * 1024)
         try:
             reply = json.loads(io.read_line(REPLY_MAX).decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise GatewayError("bad_frame", "reply not json")
         if not isinstance(reply, dict):
             raise GatewayError("bad_frame", "reply shape")
@@ -471,7 +482,7 @@ def main():
             continue
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             reply_error(None, -32700, "parse error")
             continue
         if not isinstance(msg, dict):
@@ -495,7 +506,7 @@ def main():
             reply(req_id, {"tools": TOOLS})
         elif method == "tools/call":
             name = params.get("name")
-            impl = _TOOL_IMPL.get(name)
+            impl = _TOOL_IMPL.get(name) if isinstance(name, str) else None
             if impl is None:
                 if req_id is not _NOTIFY:
                     reply_error(req_id, -32602, "unknown tool: %r" % (name,))
