@@ -832,6 +832,32 @@ test('only the latest in-flight request is honored; late old acks are ignored', 
   assert.equal(toastOf(ctx), null);
 });
 
+/* ---------- 克隆只借外观：禁用态 / 高亮态不照抄 ---------- */
+
+/* 真机 4.1.2 实测：任务菜单挂载后头几十毫秒「前往配置」是禁用态（宿主随后才启用）。克隆若照抄禁用属性，
+   入口就永远禁用（pointer-events:none、字色变淡），点击落到菜单容器上。 */
+test('a template item that is disabled/highlighted at clone time does not make the entry disabled', () => {
+  const mark = (el) => { el.attrs['aria-disabled'] = 'true'; el.attrs['data-disabled'] = ''; el.attrs['data-highlighted'] = ''; el.attrs.id = 'radix-host-id'; };
+  const cases = [];
+  { const m = makeTaskMenu(0); mark(m.go); const t = makeTaskRow('/synthetic/ws', 'sess_a'); cases.push({ name: 'task menu', menu: m.menu, row: t.row }); }
+  { const m = makeGroupedTaskMenu(0); mark(m.go); const k = encTaskKey('/synthetic/ws', 'sess_b'); const t = makeTaskRow('/synthetic/ws', 'sess_b', { key: k, grouped: k }); cases.push({ name: 'grouped task menu', menu: m.menu, row: t.row }); }
+  { const m = makeProjCtxMenu(); mark(m.w); const p = makeProjSection('proj-abc'); cases.push({ name: 'project context menu', menu: m.menu, row: p.row }); }
+  for (const c of cases) {
+    const ctx = makeCtx({ menus: [c.menu], pluginState: CAPS_ON });
+    boot(ctx);
+    fireCtxMenu(ctx, c.row);
+    runScan(ctx);
+    const mine = ourItemOf(c.menu);
+    assert.ok(mine, c.name + '：有入口');
+    assert.deepStrictEqual(Object.keys(mine.attrs).sort(), ['data-zusage-session-assets', 'role', 'tabindex'], c.name + '：只剩 role、tabindex 与幂等标记');
+    assert.equal(mine.attrs['aria-disabled'], undefined, c.name + '：不禁用');
+    assert.equal(mine.attrs['data-disabled'], undefined);
+    assert.equal(mine.attrs['data-highlighted'], undefined, c.name + '：不带高亮态');
+    mine.click();
+    assert.equal(ctx.requests.length, 1, c.name + '：入口可以激活');
+  }
+});
+
 /* ---------- 回执与复核 ---------- */
 
 test('bound ack verifies immediately when the pane instance matches', () => {

@@ -227,7 +227,11 @@
     return ia >= 0 && ib > ia;
   }
   function zuSaStripHost(item) {
-    var strip = ["data-testid", "data-radix-collection-item", "data-orientation", "id"];
+    /* 克隆只借外观：宿主身份属性与状态属性全部剥掉。禁用态必须剥——宿主任务菜单挂载后的头几十毫秒里
+     * 「前往配置」是禁用的（宿主随后才启用），照抄下来的入口会一直禁用：pointer-events:none、字色 30%，
+     * 点击落到菜单容器上（真机 4.1.2 实测）。 */
+    var strip = ["data-testid", "data-radix-collection-item", "data-orientation", "id",
+      "aria-disabled", "data-disabled", "data-highlighted"];
     for (var i = 0; i < strip.length; i++) {
       try { item.removeAttribute(strip[i]); } catch (e) { }
     }
