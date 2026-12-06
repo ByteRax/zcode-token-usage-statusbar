@@ -113,11 +113,11 @@ test('v638 today tip: shortened labels keep full names; usage group keeps >0 gat
   assert.match(core, /<span title="预估费用">估价<\/span>/);
   /* v661.4 扩展区常驻瓦片：用量指标恢复展示（cache_write >0 门控保留） */
   const ext = extOf(raw);
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">613000000<\/div><\/div>/);
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">613000000<\/div><\/div>/);
   assert.doesNotMatch(ext, /缓存写入/, 'cache_write 0 不渲染（>0 门控）');
   const withWrite = noStyle(render(todayFixture({ cache_write: 500000 })));
-  assert.match(extOf(withWrite), /<div class="zu-ext-tile"><div class="zu-ext-tl">缓存写入<\/div><div class="zu-ext-tv">500000<\/div><\/div>/, '缓存写入 >0 才显');
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">300000<\/div><\/div>/);
+  assert.match(extOf(withWrite), /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">缓存写入<\/div><div class="zu-ext-tv">500000<\/div><\/div>/, '缓存写入 >0 才显');
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">300000<\/div><\/div>/);
   assert.match(ext, /非思考输出（按上报）<\/div><div class="zu-ext-tv">744300<\/div><\/div>/, 'output>=reasoning 才显（1044300-300000）');
   assert.match(ext, /平均 Token\/次<\/div><div class="zu-ext-tv">425532<\/div><\/div>/, '620000000/1457 取整');
 });
@@ -126,13 +126,13 @@ test('v638 today tip: perf group keeps titles, request group tools/retries, mhea
   const raw = noStyle(render(todayFixture()));
   const ext0 = extOf(raw);
   // VM 桩 sec/secLong 直出：锁定接线；口径 title 移瓦片根（v661.4）
-  assert.match(ext0, /<div class="zu-ext-tile"><div class="zu-ext-tl">平均耗时<\/div><div class="zu-ext-tv">8700<\/div><\/div>/);
-  assert.match(ext0, /<div class="zu-ext-tile"><div class="zu-ext-tl">平均首字延迟<\/div><div class="zu-ext-tv">2100<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">平均耗时<\/div><div class="zu-ext-tv">8700<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">平均首字延迟<\/div><div class="zu-ext-tv">2100<\/div><\/div>/);
   assert.match(ext0, /title="各请求耗时之和，并行请求不等于实际经过时间"[^>]*><div class="zu-ext-tl">累计请求耗时<\/div><div class="zu-ext-tv">12301150<\/div><\/div>/, '累计请求耗时=Σ生成耗时（口径 title 在瓦片根）');
   assert.match(ext0, /百分位与分布/, '今日卡「在详情查看」指引瓦片');
   // 工具调用/重试瓦片（>0 才显）
-  assert.match(ext0, /<div class="zu-ext-tile"><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">1127<\/div><\/div>/);
-  assert.match(ext0, /<div class="zu-ext-tile"><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">1127<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7<\/div><\/div>/);
   // 表头右侧恒为排序兜底文案（工具注记已迁扩展区，不再抢占）
   const mhead = raw.slice(raw.indexOf('zu-pj-mhead'), raw.indexOf('zu-turn-models'));
   assert.match(mhead, /按用量排序/);

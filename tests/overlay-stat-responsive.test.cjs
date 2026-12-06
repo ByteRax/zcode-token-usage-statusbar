@@ -313,6 +313,8 @@ test('v412 narrow/tiny 降列规则：旧 KPI 链不变；v638 对 zu-ins-core/�
   assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-tval,\1?\[data-zu-mode="tiny"\] \.zu-ins-tval\{max-width:none!important\}/);
   /* v661 扩展区表格化：zu-ins-gkv 选择器退役，tiny 列距规则只剩核心键值组 */
 assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="tiny"\] \.zu-ins-kv\{column-gap:10px!important\}/);
+  /* v662 防守（变异 M5）：扩展区瓦片栅格 narrow/tiny 档必须降 2 列 */
+  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ext-grid,\1?\[data-zu-mode="tiny"\] \.zu-ext-grid\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)!important\}/);
   assert.ok(style.includes('@media (max-width:375px){.zu-stat-tip--turn .zu-ins-core{grid-template-columns:minmax(0,1fr)!important;row-gap:4px!important}'), '视口兜底：zu-ins-core 纵排（v661.2 媒体段尾部追加瓦片栅格 2 列降级）');
   // @media 兜底段：四卡作用域、KPI 两列、表格卡片化
   const media = style.slice(style.indexOf('@media'));

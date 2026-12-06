@@ -61799,7 +61799,9 @@ function zuRcTopMenuKey(e) {
     /* v661.4 扩展区常驻瓦片栅格（12-07 用户澄清：只去「更多统计」按钮与折叠，数据保留）：
      * 标签在上（-2 标签色）数值在下（+1 600 等宽），四组按序拍平、无条件渲染（无 hidden）。 */
     function insExtRow(kHtml, vHtml, title) {
-      return '<div class="zu-ext-tile"' + (title ? ' title="' + escAttr(title) + '"' : "") + '><div class="zu-ext-tl">' + kHtml + '</div>' +
+      /* title 缺省取标签文本兜底（4 列窄列截断时悬停可读全名；显式 title 优先，如代码变更数值） */
+      var tip = title || String(kHtml).replace(/<[^>]*>/g, "");
+      return '<div class="zu-ext-tile"' + (tip ? ' title="' + escAttr(tip) + '"' : "") + '><div class="zu-ext-tl">' + kHtml + '</div>' +
         '<div class="zu-ext-tv">' + vHtml + '</div></div>';
     }
     /* 「在详情查看」指引瓦片（重查询字段不在卡内查询——specs/stat-inspector-3.md §3.4）；
@@ -61843,7 +61845,8 @@ function zuRcTopMenuKey(e) {
       if (x.retries > 0) tiles.push(insExtRow(ttEsc(L("重试", "Retries")), ttEsc(countFmt(x.retries))));
       if (x.tool_errors > 0) tiles.push(insExtRow(ttEsc(L("错误", "Errors")), ttEsc(countFmt(x.tool_errors))));
       if (extras.codeHtml) tiles.push(extras.codeHtml);
-      if (!tiles.length) return "";
+      /* v662.1：join 判定而非 length——mobileMode 下指引瓦片返回空串仍占位，空串瓦片不产栅格 */
+      if (!tiles.join("")) return "";
       return '<div class="zu-ins-ext"><div class="zu-ext-grid">' + tiles.join("") + '</div></div>';
     }
     /* 分析壳：头部（标题+分段）+ 体（明细/项目/模型=调用方传 block；rank/trend/modelrank

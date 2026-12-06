@@ -116,12 +116,18 @@ test('v638 session tip: shortened labels keep full names in title; ext groups ca
   assert.match(core, /<span title="预估费用">估价<\/span>/);
   /* v661.4 扩展区常驻瓦片：用量/性能指标与重查询指引恢复展示（按钮/折叠不恢复） */
   const ext = extOf(raw);
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">416500000<\/div><\/div>/, '缓存命中原值进用量瓦片');
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">120000<\/div><\/div>/);
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">416500000<\/div><\/div>/, '缓存命中原值进用量瓦片');
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">120000<\/div><\/div>/);
   assert.match(ext, /非思考输出（按上报）<\/div><div class="zu-ext-tv">470000<\/div><\/div>/, 'output>=reasoning 才显（590000-120000）');
   assert.match(ext, /平均 Token\/次<\/div><div class="zu-ext-tv">25058824<\/div><\/div>/, '426000000/17 取整');
   assert.match(ext, /百分位与分布/, '「在详情查看」指引瓦片保留');
   assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间"[^>]*><div class="zu-ext-tl">累计请求耗时</, '累计耗时口径 title 移瓦片根');
+  // 门控防守（变异 M1）：零值/缺失字段不出瓦片，不显假 0
+  const zeroUsage = noStyle(render(sessionFixture({
+    cache_read: 0, cache_write: 0, reasoning: 0, avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0, retries: 0,
+  })));
+  const zeroExt = extOf(zeroUsage);
+  assert.doesNotMatch(zeroExt, /缓存读取|缓存写入|已上报思考|平均耗时|平均首字延迟|累计请求耗时|重试/, '零值字段不出瓦片');
 });
 
 test('v638 session tip: cache pct moves to meta hit segment, reasoning to meta + ext', () => {
@@ -144,8 +150,8 @@ test('v638 session tip: request group rows (tools/retries/code changes), models 
   const raw = noStyle(render(sessionFixture()));
   const ext = extOf(raw);
   // 工具调用/重试瓦片（>0 才显）；错误缺键不渲染
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">16<\/div><\/div>/);
-  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">1<\/div><\/div>/);
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">16<\/div><\/div>/);
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">1<\/div><\/div>/);
   assert.doesNotMatch(ext, /<div class="zu-ext-tl">错误</, '缺键不渲染错误瓦片');
   // 代码变更瓦片（会话卡专属）：d.code 有值才进请求组，无值整块省略
   assert.doesNotMatch(ext, /代码变更/, '无 d.code 不渲染');
