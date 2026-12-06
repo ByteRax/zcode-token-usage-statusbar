@@ -393,6 +393,15 @@
       if (re) re.checked = state.resetBadge;
       var qr = panel.querySelector(".zu-qresume");   // v603：纯渲染端偏好，localStorage 直读（缺省关）
       if (qr && typeof zuQarEnabled === "function") qr.checked = zuQarEnabled();
+      var sa = panel.querySelector(".zu-sa-enable");   // v660：勾选态由主进程推送的 sessionAssets.enabled 决定
+      if (sa) {
+        sa.checked = !!(state.sessionAssets && state.sessionAssets.enabled === true);
+        sa.disabled = !state.sessionAssets;   // 旧主进程不推 sessionAssets 字段（冷文件未重启）：置灰
+      }
+      var saStatus = panel.querySelector(".zu-sa-status-line");
+      if (saStatus) saStatus.textContent = !state.sessionAssets
+        ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.")
+        : "";
       var ie = panel.querySelector(".zu-insights-entry");   // v504：勾选态由主进程推送的 insightsEntryEnabled 决定
       if (ie) { ie.checked = state.insightsEntryEnabled !== false; ie.disabled = !state.insightsEntrySupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
@@ -4028,6 +4037,24 @@
           showSettingsFeedback(true);
         });
         renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-sa-enable")) {
+        /* v660：乐观更新，真值以主进程写 config.json 的 session_assets_enabled 后的推送帧为准；
+           扩展进程 10 秒轮询同一文件，写入后自行挂载/卸载，这里不需要重绘。旧主进程不认识这个动作：
+           勾选框已置灰，这里兜底不发并回显真值 */
+        if (!state.sessionAssets) { syncUpdate(); return; }
+        var requestedSa = t2.checked;
+        var previousSa = state.sessionAssets.enabled === true;
+        state.sessionAssets = Object.assign({}, state.sessionAssets, { enabled: requestedSa });
+        showSettingsFeedback(false, true);
+        pluginRequest("session-assets", requestedSa, function (result) {
+          if (inactive()) return;
+          if (result.ok) { showSettingsFeedback(false, false); return; }
+          state.sessionAssets = Object.assign({}, state.sessionAssets, { enabled: previousSa });
+          syncUpdate();
+          showSettingsFeedback(true);
+        });
         return;
       }
       if (t2.classList.contains("zu-insights-entry")) {
