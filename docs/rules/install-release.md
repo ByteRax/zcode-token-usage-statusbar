@@ -50,7 +50,7 @@
 
 1. 先检查，再同步仓库副本：按改动范围跑语法检查与相关回归，未通过不部署。共享文件改完跑 `python3 sync_plugin.py` 与 `python3 sync_plugin.py --check`；同步会扫描整个共享清单，须先核对既有差异，不能把并行会话未完成、未验证的改动一并部署。
 2. 核实当前加载位置：以目标客户端实际加载的 `inject-main.cjs` 路径为准，结合 asar 入口引用与当前进程启动信息核实，不默认仓库、插件缓存和稳定运行目录是同一份；`--dev` 已直接加载本仓库时无需重复复制。尊重显式 `hot_reload:false`，不为触发热更擅自改配置。
-3. 安全部署：写入前比较运行文件、来源基与本次修改，保留运行目录热修和其它会话改动，禁止整目录覆盖或借重装绕过保护。`overlay_install.py sync` 是全名单可信同步、没有单文件参数，仅在来源身份匹配且所有待同步差异均属本次已验证范围时使用。选择性开发部署用 `python3 -B scripts/deploy_hot.py`：先带 `--dry-run` 看甄别结果，再去掉它并带 `--reason <原因>` 部署。出现 `preserved`、来源身份不符、运行目录领先或并行写入冲突时，停止该文件的部署并说明，不强制覆盖。**部署面＝依赖闭包**：被 require 的 hub／挂载文件（如 `extension-main.cjs`）须连同它 require 的同目录模块与视图 entry 同批部署；`deploy_hot.py --audit` 闭包自检失败即未完成；验证覆盖按部署面计、不按改动面计。
+3. 安全部署：写入前比较运行文件、来源基与本次修改，保留运行目录热修和其它会话改动，禁止整目录覆盖或借重装绕过保护。`overlay_install.py sync` 是全名单可信同步、没有单文件参数，仅在来源身份匹配且所有待同步差异均属本次已验证范围时使用。选择性开发部署用 `python3 -B scripts/deploy_hot.py`：先带 `--dry-run` 看甄别结果，再去掉它并带 `--reason <原因>` 部署。出现 `preserved`、来源身份不符、运行目录领先或并行写入冲突时，停止该文件的部署并说明，不强制覆盖。**部署面＝依赖闭包**：被 require 的 hub／挂载文件（如 `extension-main.cjs`）须连同它 require 的同目录模块与引用的视图 entry 同批部署；`--audit` 闭包自检失败即未完成；验证覆盖按部署面计、不按改动面计。
 4. 按生效类型触发：
    - `overlay.js`、`turn-stats.js`：部署后由主桥按 mtime 轮询检查（缺省 5 秒；`hot_reload` 显式 `true` 为 2 秒、显式 `false` 关闭），任一变化即整体重注入；不刷新页面或重启客户端冒充热重载。
    - `zusage.py`：同一轮询发现变化后自动重启常驻 Python。只改被它导入的 `usage_stats.py` 或 `token_pricing.py` 时主桥不会察觉，须连带更新运行目录 `zusage.py` 的 mtime。
