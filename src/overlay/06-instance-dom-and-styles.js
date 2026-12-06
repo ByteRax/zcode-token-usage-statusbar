@@ -510,8 +510,9 @@
      * → v647 统计详情导出列补全（F-A 锁回归修复）：overview 实跑键 cacheHit/reasoningShare/avgTokensPerRequest/avgInputPerRequest/avgOutputPerRequest（Inspector 3.0 A3 派生键——键已入信封与总览弹框但导出列漏配，「overview 实跑键都有列承载」红）与 costPerRequest/costPerMillion（t=cost 随费用开关剥离；costPerMillion 注明已计价集合口径）补列；percentiles 补 p10Tps/p10Ttft/p10Dur（Inspector 3.0 A4 慢端/长尾，n<20 省键→空串与 p50/p95 同语义）；tests/overlay-usage-detail-export F-A 锁在干净 fork/main 复现（PR #720 合并后 main 预存红）
      * → v649 会话资源中心（Phase 2 唤起与绑定，specs/session-assets-invoke.md；开关 session_assets_enabled 缺省关）：新进程级分片 05-session-assets-menu.js 在项目菜单（Worktrees 项之后、编辑项目之前）与任务右键菜单（「前往配置」之后，按分组视图分组内的行没有「查看调用轨迹」的形态也认）注入「查看项目资源 / 查看会话资源」，身份取被右键的行（项目取 section 属性、任务取行键：普通行按最后一个冒号切）并在注入时定格到注入项，经主桥 assets-open 发起、按回执与 DOM 实例 id 复核绑定；能力门三值任一为假即不注入、关闭零足迹、运行中关闭即移除已打开菜单里的入口。主桥冷接线 assets-open（形状校验、受信窗口两道计数、同批与同窗归并、原子落盘、有界等待应答、启动清理四族文件）、状态帧 sessionAssets 与热更节拍上的能力帧刷新点；扩展进程挂载模块 extension-assets.cjs（app 作用域单视图 + 实例绑定握手、原生 sessions 门面权威校验、worker 惰性启停）与最小视图页 extension-view-assets.js
      * → v650 PC4 接线收口修复批（九项，分支 fix/pc4-wiring-closeout）：①chat 白名单剥传输键；②grant meta+平铺事件+presNum 回退；③weather-cancel consent；④pc4-sleep+config.changed 消费；⑤env-fx view/scope 喂入（mascot 接线：scope 读 pc4View effectScope，view=低频 weather-get 快照缓存——consent 门内、到期前/失败后 60s 节流，撤权/清城/换城即弃，过期如实喂 null，资格判定归 env-fx）；⑥env-fx 降级三闸（degraded/恒静态的一切补帧走静态路径 dt=0 不推进粒子；update changed 改逐键值比较、昼夜桶并进比较；longStreak 只随真实动态帧清零）；⑦冷却基类映射；⑧裸词别名摘除；⑨FATAL 埋点摘除；同批 scene Token 金样恢复（颜色 29+PC4 场景 11=40 项逐项锁定，wraps 宿主校验适配显式 null）与 v646 实证措辞诚实化（grant 出泡改注 factSay 旁路）
+     * → v652 设置底栏「联系我」升级「联系与支持」双码弹窗（specs/contact-support.md；编 v652：v648~v651 让位并行在途批次，按合入顺序顺延留空）：同一弹窗并排「联系我 / 微信扫码 · 交流与建议」与「打赏我 / 微信扫码 · 请作者喝杯咖啡」两张 196px 透明底艺术码（深浅主题各自内嵌 PNG，新分片 05-contact-support-assets.js 六张 data URI、SHA-256 契约钉 tests/test_contact_qr_assets.py），取代 v342 的维护者图床 http 直链（域名见 specs/contact-support.md 移除记录）——弹窗从此纯本地零联网，⚙「关于数据」联网边界声明同步改写；单视图无放大态无保存链（用户 12-06 拍板：普通态即可扫，196px 直出点击即关不做二级视图，致谢区文案一并去除）；艺术码加载失败自动降级同类型标准码一次、标准码再失败给占位与重试（不循环、不跨卡替换，live region 播报）；Esc/遮罩/✕ 沿用 openMpShell 壳协议（本轮未改壳）；Tab 焦点循环（捕获相）、打开聚焦关闭钮、关闭经 mpWaiters 还焦入口；主题换装包装 mpModalThemeSync 追加执行——艺术码重取当前主题资源、gen 递增作废旧回调，保持标准码选择；异步 load/error 回调一律 gen × cardAttempt × isConnected 三重核验；窄可用宽度（≤460px 视口）自动单列、短屏靠壳 max-height 内滚；颜色全走语义 Token（GOLD_FORMS 登记 c-success #3ccf9a / c-warning #e0ae76 两条强调色形态——与二维码主题色同族，浅色主题随宿主变量翻转）、图标经 ZU_ICONS 新增 chat/coffee 两个线性名、无新增 svg 字面量与裸色指纹；测试：overlay-settings 联系段重写 + overlay-contact-support 交互套件 + test_contact_qr_assets 资产完整性（拼接分片计数 88，随基线批次顺延以 test_plugin_package.py 为准）
      */
-    var VERSION = "v650";
+    var VERSION = "v652";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1930,12 +1931,28 @@
       ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
       ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".zu-rc-tip .zu-rc-ff-srow{padding-left:10px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
-      /* v342 联系我弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳，收窄为二维码卡宽 */
-      ".zu-ct-ov .zu-mp-modal{width:auto;max-width:min(360px,calc(100vw - 48px))}" +
-      ".zu-ct-img{display:block;max-width:280px;max-height:60vh;width:auto;height:auto;margin:2px auto 0;border-radius:10px}" +
-      ".zu-ct-img[hidden]{display:none}" +   /* 作者 display:block 压过 UA [hidden]，error 兜底要显式隐藏（.zu-update-progress 同款先例） */
-      ".zu-ct-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);text-align:center;margin-top:8px}" +
-      ".zu-mp-ov.zu-light .zu-ct-note{color:#64748b}" +
+      /* v652 联系与支持弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/contact-support.md）——单视图双卡、
+       * 196px 艺术码；≤460px 视口单列、短屏靠壳 max-height 内滚；颜色全走语义 Token
+       * （c-success/c-warning 两条强调色形态已在 GOLD_FORMS 登记）。 */
+      ".zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0}" +
+      ".zu-cs-overview[hidden]{display:none}" +   /* 作者显隐压过 UA（.zu-update-progress 同款先例） */
+      ".zu-cs-sub{margin:2px 0 16px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      ".zu-cs-cards{display:grid;grid-template-columns:1fr 1fr;gap:16px}" +
+      ".zu-cs-card{position:relative;min-width:0;padding:12px 10px 13px;text-align:center;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:8px}" +
+      ".zu-cs-card-title{display:flex;align-items:center;justify-content:center;gap:7px;margin:0 0 11px;font-weight:600;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zu-cs-ico{display:inline-flex;flex:0 0 auto}" +
+      ".zu-cs-ico-contact{color:var(--zu-ui-c-success,var(--color-success,#3ccf9a))}" +
+      ".zu-cs-ico-support{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      ".zu-cs-qrbox{width:min(196px,100%);aspect-ratio:1;margin:0 auto;min-width:0}" +
+      ".zu-cs-img{display:block;width:100%;height:100%;object-fit:contain}" +
+      ".zu-cs-hint{margin:10px 0 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}" +
+      ".zu-cs-qr-fail{width:100%;height:100%;display:grid;place-content:center;gap:8px;border:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:default}" +
+      ".zu-cs-failtext{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      ".zu-cs-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
+      ".zu-cs-btn:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-cs-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
+      ".zu-cs-ov button:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
+      "@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-ov .zu-mp-modal{padding:16px}.zu-cs-qrbox{margin-left:auto;margin-right:auto;width:min(196px,100%)}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */
       ".zu-sub{cursor:pointer}" +
@@ -3452,7 +3469,7 @@
       L("数据库统计：只读本地用量库（默认 ~/.zcode/cli/db/db.sqlite，跟随宿主 dataBaseDir 迁移），请求完成后入库；总 token 为输入加输出，缓存已含在输入中，思考已含在输出中。", "Database statistics: read-only from the local usage database (default ~/.zcode/cli/db/db.sqlite; follows the host dataBaseDir migration), written after requests complete. Total tokens = input + output; cache is included in input and thinking in output.") + '</div><div class="pnote">' +
       L("生成速度：只读渲染器状态桥在生成时按字符增量估算，完成后切换为真实速度；桥不可用时回退数据库最近有效段。", "Generation speed: the read-only renderer bridge estimates from text deltas while running and uses actual speed after completion; without the bridge it falls back to the latest valid database segment.") + '</div><div class="pnote">' +
       L("提示词增强：主动增强或测试时会向相应供应商发送草稿，可能消耗额度或产生费用。", "Prompt enhancement: running an enhancement or a test sends the draft to the relevant provider and may use quota or incur charges.") + '</div><div class="pnote">' +
-      L("联网边界：额度源查询对应账号的套餐或余额接口；插件更新可联网下载代码与读取发布日志（源码渠道为注册仓库的同号 Release 参考），「联系我」弹窗会从维护者图床加载微信二维码图片。额度不是本地 token 统计推算值。SSH 数据查询使用已配置通道。开启移动端统计推送后，数据经宿主官方中继转发；载荷无端到端加密（E2EE），服务器可见当前会话 ID 与数值统计（含今日合计、项目聚合，可能包含其他会话贡献），不含正文、工作区路径或凭据。该开关仅控制插件统计推送，不影响宿主远控。", "Network boundaries: quota sources query account plan/balance endpoints; plugin updates can download code and read release notes (source channels read the registered repo's same-version release as reference), and the Contact-me dialog loads the maintainer's WeChat QR image from their image host. Quota is not inferred from local token usage. SSH statistics use configured connections. When mobile statistics push is enabled, data passes through the host's official relay without end-to-end encryption (E2EE); the server can see the current session ID and numerical statistics (including today's total and project aggregates, which may include contributions from other sessions), but no message content, workspace paths or credentials. This switch controls only the plugin's statistics push and does not affect the host's remote control.") + '</div><div class="pnote">' +
+      L("联网边界：额度源查询对应账号的套餐或余额接口；插件更新可联网下载代码与读取发布日志（源码渠道为注册仓库的同号 Release 参考），「联系与支持」弹窗的二维码为插件内置资源，展示不联网。额度不是本地 token 统计推算值。SSH 数据查询使用已配置通道。开启移动端统计推送后，数据经宿主官方中继转发；载荷无端到端加密（E2EE），服务器可见当前会话 ID 与数值统计（含今日合计、项目聚合，可能包含其他会话贡献），不含正文、工作区路径或凭据。该开关仅控制插件统计推送，不影响宿主远控。", "Network boundaries: quota sources query account plan/balance endpoints; plugin updates can download code and read release notes (source channels read the registered repo's same-version release as reference); the Contact & Support dialog uses QR codes bundled with the plugin — displaying them never touches the network. Quota is not inferred from local token usage. SSH statistics use configured connections. When mobile statistics push is enabled, data passes through the host's official relay without end-to-end encryption (E2EE); the server can see the current session ID and numerical statistics (including today's total and project aggregates, which may include contributions from other sessions), but no message content, workspace paths or credentials. This switch controls only the plugin's statistics push and does not affect the host's remote control.") + '</div><div class="pnote">' +
       '</div><div class="zu-credits-title">' + L("上游开源项目与灵感致谢", "Upstream open-source projects & inspiration credits") + '</div><div class="zu-credits-grid">' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/xhwxt/zcode-token-usage-statusbar" href="https://github.com/xhwxt/zcode-token-usage-statusbar" title="xhwxt/zcode-token-usage-statusbar — MIT · 本项目上游"><span class="zu-credit-top"><span class="zu-credit-name">xhwxt/zcode-token-usage-statusbar</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ' + L("本项目上游源码", "Upstream source of this project") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/ck-ys/zcode-lagfix" href="https://github.com/ck-ys/zcode-lagfix" title="ck-ys/zcode-lagfix — MIT · ck-ys"><span class="zu-credit-top"><span class="zu-credit-name">ck-ys/zcode-lagfix</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ck-ys</span></a>' +
@@ -3467,7 +3484,7 @@
       '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch"' + (zuFeatOn("pluginUpdates") ? "" : " hidden") + '>' + L("重启 ZCode", "Restart ZCode") + '</button>' +
       '<span class="zu-settings-foot-spacer" aria-hidden="true"></span>' +
       '<span class="zu-settings-feedback-status" role="status" aria-live="polite"></span>' +
-      '<button type="button" class="zu-settings-contact">' + L("联系我", "Contact me") + '</button>' +
+      '<button type="button" class="zu-settings-contact">' + L("联系与支持", "Contact & Support") + '</button>' +
       '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
       panel.querySelectorAll('input[name=zu-lang]').forEach(function (r) {
         r.checked = state.lang === r.value;

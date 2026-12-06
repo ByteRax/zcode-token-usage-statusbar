@@ -225,6 +225,7 @@ const GOLD_FORMS = {
   'c-success': [
     'var(--color-success,#40bd83)',
     'var(--color-success,#4ade80)',
+    'var(--color-success,#3ccf9a)',   // 联系与支持弹窗（06 v652）：联系卡图标强调色 = 主题绿（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
     'var(--color-success,inherit)',
   ],
   'c-surface': [
@@ -343,6 +344,7 @@ const GOLD_FORMS = {
     'var(--color-warning,#d3a84c)',
     'var(--color-warning,#d97706)',
     'var(--color-warning,#e5b94e)',
+    'var(--color-warning,#e0ae76)',   // 联系与支持弹窗（06 v652）：打赏卡图标强调色 = 主题暖金（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
   ],
 };
 
