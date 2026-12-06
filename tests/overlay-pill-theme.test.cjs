@@ -650,6 +650,18 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   await t.test('pill inherits its own surface in light, dark, focus and highspeed phase changes', async () => {
     await reset(b, { stored: 'pill' });
     const check = async (i, selector) => {
+      /* 主题翻转换的是 html（documentElement）上的类，不在观察器祖先链（到 body 为止）里，bar 面只能靠
+         transitionrun → rAF 同步 + 80ms 采样跟随。慢 runner 上固定 delay(100) 内同步可能没落地（CI
+         run 47642421475 macos-x64：final flip 后 bar 仍持暗色快照）。先等 bar 与表面五键一致再断言：
+         等的是产品「继承」真实落地，断言本身不弱化（deepEqual 原样，等不到照红）。 */
+      await b.waitFor(`(() => {
+        const bar = document.querySelectorAll('.zusage-root')[${i}];
+        const surface = document.querySelector(${JSON.stringify(selector)});
+        if (!bar || !surface) return false;
+        const keys = ['backgroundColor', 'borderTopWidth', 'borderTopStyle', 'borderTopColor', 'borderRadius'];
+        const read = el => { const s = getComputedStyle(el); return JSON.stringify(keys.map(k => s[k])); };
+        return read(bar) === read(surface);
+      })()`, 'pill surface did not follow the theme flip in time');
       const pair = await compareSurface(b, i, selector);
       assert.deepEqual(pair.bar, pair.surface, selector);
       return pair;
