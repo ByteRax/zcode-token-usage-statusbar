@@ -424,7 +424,9 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
         target = Path(self._scratch.name) / "docs.json"
         code, out, calls, started, _ = self._run(["--dev", "--report-json", str(target)])
         self.assertEqual((code, started), (0, []), out)
-        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + len(check_all.consistency_commands()) + 4)
+        # 只跑预检；范围按计划点名的预检来（这份替身计划点名 sync_plugin）：九个语法检查 + sync_plugin 及其依赖
+        # sync_workbuddy_plugin + 两道常跑的静态棘轮。按需预检的规则见 test_check_dev_scope
+        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + 4)
         self.lock_mock.assert_not_called()
         self.assertIn("[风险] L0", out)
         self.assertIn("[结果] DEV PASS（L0 纯文档：只跑了预检；不是行为回归，不是全量通过）", out)
@@ -443,9 +445,8 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
 
     def test_dev_on_a_tree_that_changes_during_the_run_is_stale(self):
         self._plan(_dev_plan())
-        # --dev 不尝试复用：只在拿到锁后取运行前、运行后两次指纹
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
-                                          {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
+        # --dev 不尝试复用：计划前、预检后、拿锁后三次相同，测试后那一次不同——测试期间树被改了
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 3 + [{"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         target = Path(self._scratch.name) / "stale.json"
         code, out, _, started, _ = self._run(["--dev", "--report-json", str(target)], test_outputs=dict(base.GREEN))
         self.assertEqual((code, sorted(started)), (6, ["node-test", "python-test"]), out)
@@ -528,8 +529,8 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
         code, out, _, _, _ = self._run(["--gate"], test_outputs=red)
         self.assertEqual(code, 1)
         self.assertIn("[结果] FAILED", out)
-        # 完整检查在拿锁前先看一眼结果库（一次指纹），拿到锁后再取前后两次
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 2 + [
+        # 完整检查取五次指纹：计划前、复用快路径、预检后、拿锁后、测试后；最后一次不同
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 4 + [
             {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         code, out, _, _, _ = self._run(["--gate"], test_outputs=dict(base.GREEN))
         self.assertEqual(code, 6, out)

@@ -1633,9 +1633,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
 
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
-        # 三次取指纹：拿锁前的复用快路径、拿锁后（预检已跑完）、测试后（前两次相同才说明复用与作废判定看的是同一棵树）
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
-                                          {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
+        # 四次取指纹：预检前（也是拿锁前的复用快路径）、预检后、拿锁后、测试后（相邻两次相同才说明每一段验证的是同一棵树）
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}, {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}, {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
                                           {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         code, out, _, _, _ = self._run([], test_outputs=GREEN)
         self.assertEqual(code, 1)
@@ -1656,8 +1655,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
         self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
         self.assertEqual(report["resources"]["watchdog"], "degraded")
-        # 拿锁前的复用快路径与拿锁后（预检已跑完）各取一次；取不到时测试后不再取（没有可比的前值）
-        self.assertEqual(self.snapshot_mock.call_count, 2)
+        # 预检前（也是拿锁前的复用快路径）、预检后与拿锁后各取一次；取不到时测试后不再取（没有可比的前值）
+        self.assertEqual(self.snapshot_mock.call_count, 3)
 
     def test_lock_timeout_is_blocked_and_runs_nothing(self):
         # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑。
@@ -2198,20 +2197,20 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
         self.assertNotIn("复用", out)
         self.assertIn("[结果] FULL PASS · run-id=", out)
-        self.assertEqual(self.snapshot_mock.call_count, 2, "--fresh 下拿锁前不再看结果库：只取前后两次指纹")
+        self.assertEqual(self.snapshot_mock.call_count, 4, "--fresh 下拿锁前不看结果库：预检前后、拿锁后、测试后各一次")
 
     def test_stale_record_or_a_selected_run_is_not_reused(self):
         self._store_pass(age=check_all.REUSE_TTL_S + 1)
         code, out, _, started, _ = self._run([], test_outputs=GREEN)
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]), "过期的记录不复用")
-        self.assertEqual(self.snapshot_mock.call_count, 3, "拿锁前一次（想复用）+ 前后各一次")
+        self.assertEqual(self.snapshot_mock.call_count, 4, "预检前一次（也是想复用的那一次）+ 预检后、拿锁后、测试后")
         self._store_pass()
         with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
             code, out, _, started, _ = self._run(["--changed"], test_outputs=GREEN)
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
         self.assertIn("[结果] CHANGED PASS", out)
         self.assertNotIn("复用", out)
-        self.assertEqual(self.snapshot_mock.call_count, 5, "选测不尝试复用：这一轮只取前后两次指纹")
+        self.assertEqual(self.snapshot_mock.call_count, 8, "选测不尝试复用：这一轮取计划前、预检后、拿锁后、测试后四次")
 
     def test_reuse_is_rechecked_once_the_lock_is_acquired(self):
         # 拿锁之前没有可复用的结果；等锁期间别的检查把同一棵树跑绿并入库——拿到锁后再看一次就命中，一个进程都不起
@@ -2224,7 +2223,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertFalse(any("--test" in call for call in calls), "命中复用：一个测试进程都不起（预检在锁前已跑完）")
         self.assertIn("复用 run-id=peer-run", out)
         self.assertEqual([lock.released for lock in self.locks], [1, 1], "命中复用也要放掉刚拿到的两把锁")
-        self.assertEqual(self.snapshot_mock.call_count, 2)
+        self.assertEqual(self.snapshot_mock.call_count, 3, "预检前、预检后、拿锁后（测试没跑，不再取）")
 
     def test_reuse_requires_the_same_live_suite_scope(self):
         # 调试口在听时缺省摘掉两个真机几何套件。复用要求两次的范围一样：摘过套件的结果不能顶替
@@ -2271,7 +2270,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             with self.subTest(label=label):
                 self.assertFalse(self.results_dir.exists(), f"{label}：不入库")
         # 测试期间树被改过：结果作废，同样不入库
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 2 + [
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 3 + [
             {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         shutil.rmtree(self.results_dir, ignore_errors=True)
         code, *_ = self._run([], test_outputs=GREEN)
