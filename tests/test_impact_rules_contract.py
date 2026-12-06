@@ -177,6 +177,9 @@ class ImpactRulesContractTests(unittest.TestCase):
             "specs/session-assets.md",
             "specs/session-assets-data.md",
             "specs/session-assets-host-facts.md",
+            "AGENTS.md",
+            "docs/rules/tests.md",
+            ".zcode/agents/review-runner.md",
         )
         for path in must_not_be_docs_only:
             self.assertFalse(
@@ -186,10 +189,7 @@ class ImpactRulesContractTests(unittest.TestCase):
         must_be_docs_only = (
             "specs/dev-loop-speed.md",
             "docs/user-guide.md",
-            "AGENTS.md",
             "tests/README.md",
-            "docs/rules/tests.md",
-            ".zcode/agents/review-runner.md",
         )
         for path in must_be_docs_only:
             self.assertTrue(check_impact._is_docs_only_path(path, rules), f"{path} 应属于纯文档白名单")

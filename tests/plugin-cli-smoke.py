@@ -110,7 +110,7 @@ class IsolatedCLI:
     def run(self, args, expected=0):
         command = [str(SANDBOX), "-p", self.profile, str(EXECUTABLE), *map(str, args)]
         with subprocess.Popen(command, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                               start_new_session=True) as process:
             try:
                 stdout, stderr = process.communicate(timeout=TIMEOUT)
@@ -370,7 +370,7 @@ def standalone_auto_smoke(cli):
     require(not (runtime / "plugin-update.lock").exists(), "不应创建旧版存在性锁")
     probe = subprocess.run([sys.executable, str(runtime / "runtime_lock.py"), "--hold",
                             str(runtime / "plugin-update-v2.lock")],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=10)
     require(probe.returncode == 0 and json.loads(probe.stdout)["locked"] is True,
             "后台更新结束后 OS 锁未释放")
     return report

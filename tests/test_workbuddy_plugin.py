@@ -105,7 +105,7 @@ class PageScriptSyntaxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "page-script.js"
             path.write_text(script, encoding="utf-8")
-            done = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+            done = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, "页面脚本语法错误：\n" + (done.stderr or done.stdout))
 
 

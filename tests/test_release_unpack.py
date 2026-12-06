@@ -122,7 +122,7 @@ class ReleaseUnpackTests(unittest.TestCase):
 
     def test_cli_success_and_canonical_absolute_paths_without_executing_code(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "release_unpack.py"), *self.args()],
-                                cwd=str(self.root), capture_output=True, text=True, check=False,
+                                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=False,
                                 env=dict(os.environ, HOME=str(self.root), PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")

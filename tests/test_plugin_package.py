@@ -38,6 +38,9 @@ class PluginPackageTests(unittest.TestCase):
         # 模板不可原样执行：python_path 是占位路径，remote.ssh 是带中文的占位目标
         self.assertFalse(Path(config["python_path"]).expanduser().exists(), "模板里的 python_path 是占位，不能指向真实解释器")
         self.assertNotRegex(config["remote"]["ssh"], r"(?a)^ssh\s+[\w.-]+@[\w.-]+$")
+        # 模板不可原样执行：python_path 是占位路径，remote.ssh 是带中文的占位目标
+        self.assertFalse(Path(config["python_path"]).expanduser().exists(), "模板里的 python_path 是占位，不能指向真实解释器")
+        self.assertNotRegex(config["remote"]["ssh"], r"(?a)^ssh\s+[\w.-]+@[\w.-]+$")
         overlay = (ROOT / "overlay.js").read_text(encoding="utf-8")
         self.assertIn("每 1 小时检查并安装新版，默认开启", overlay)
         self.assertIn("Check and install every hour; on by default", overlay)
@@ -376,7 +379,7 @@ class SyncPluginManifestFlagTests(unittest.TestCase):
     def test_unknown_flag_is_refused_instead_of_silent_sync(self):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "sync_plugin.py"), "--verify-manifest-typo"],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
         )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("未知参数", result.stderr)
@@ -618,7 +621,7 @@ class TestPC4ParityGates(unittest.TestCase):
         # docs/pc4/corpus.json ↔ 05-pet-corpus-data.js / src/pet/16-corpus-data.cjs 逐字节一致
         rc = subprocess.run(
             [sys.executable, "-B", str(ROOT / "scripts" / "build_corpus.py"), "--check"],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT),
         )
         self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 
@@ -626,7 +629,7 @@ class TestPC4ParityGates(unittest.TestCase):
         # docs/ui/ui-lab.html 与 overlay 分片同步（R2/R3 三次流程性红：动 overlay 必须重生成）
         rc = subprocess.run(
             [sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT),
         )
         self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 

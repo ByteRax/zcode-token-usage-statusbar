@@ -18,7 +18,6 @@
     "docs/rules/*.md",
     ".zcode/skills/**",
     ".zcode/agents/**",
-    "AGENTS.md",
     "tests/README.md",
     ".github/SECURITY.md"
   ],
@@ -32,7 +31,11 @@
     "specs/session-assets.md",
     "specs/session-assets-data.md",
     "specs/session-assets-host-facts.md",
-    "specs/ui-design-system.md"
+    "specs/ui-design-system.md",
+    "AGENTS.md",
+    "docs/rules/tests.md",
+    ".zcode/skills/zcode-health-review/SKILL.md",
+    ".zcode/agents/review-runner.md"
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -87,7 +90,11 @@
     "tests/helpers/overlay-extract.cjs",
     "tests/helpers/py_test_support.py",
     "tests/symlink_support.py",
-    ".github/workflows/**"
+    ".github/workflows/**",
+    "scripts/agent_docs_baseline.json",
+    "scripts/check_conventions.py",
+    "scripts/check_agent_docs.py",
+    "scripts/check_overlay_version.py"
   ],
   "single_test_specials": {
     "tests/test_statusbar_rate.py": {
@@ -137,7 +144,8 @@
         "sync_plugin",
         "check_ui_consistency",
         "ui_lab_build",
-        "build_mobile_userscript"
+        "build_mobile_userscript",
+        "check_overlay_version"
       ],
       "node_patterns": [
         "tests/overlay-*.test.cjs",
@@ -881,6 +889,30 @@
       ],
       "allow_empty_patterns": [],
       "reason": "单价表同步脚本"
+    },
+    {
+      "id": "fam_agent_docs",
+      "dependency_group": "agent_docs",
+      "source_globs": [
+        "AGENTS.md",
+        "docs/rules/*.md",
+        ".zcode/skills/**",
+        ".zcode/agents/**",
+        "scripts/check_agent_docs.py",
+        "scripts/agent_docs_baseline.json",
+        "scripts/check_conventions.py"
+      ],
+      "required_quick": [
+        "agent_docs",
+        "check_conventions"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_agent_docs.py",
+        "tests/test_check_conventions.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     },
     {
       "id": "fam_ui_design_spec",

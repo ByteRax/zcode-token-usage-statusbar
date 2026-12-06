@@ -52,6 +52,14 @@ function makeHarness(opts) {
 const b64 = (s) => Buffer.from(s, 'binary').toString('base64');
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms) {
+  const dl = Date.now() + ms;
+  for (;;) {
+    if (fn()) return;
+    if (Date.now() > dl) throw new Error("until: 条件在时限内未满足");
+    await sleep(2);
+  }
+}
 
 test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单飞', async () => {
   let readyCount = 0;
@@ -699,7 +707,7 @@ test('client: PC4 在途回执按 pc4Gen 防重生——dispose 结算 disposed�
   assert.equal(state.client.pc4View(), null, '视图缓存清空');
   const pending = state.requests[state.requests.length - 1];
   pending.done({ ok: true, protocol: 2, revision: 9, view: { companion: {} } });
-  await sleep(5);
+  await until(() => settled.length >= 1, 1000);   // 回执一落地立即返回
   assert.equal(settled.length, 1, '换代（pc4Gen++）后旧回执一律丢弃');
   assert.equal(state.client.get().pc4View, null);
 });

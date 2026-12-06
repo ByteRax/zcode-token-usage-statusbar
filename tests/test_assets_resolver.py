@@ -470,7 +470,7 @@ class ClassifyReferencePathTests(unittest.TestCase):
         self.assertEqual(self.classify(HOME_POSIX + "/notes.txt ")["state"], "ok")
 
     def test_windows_trailing_dots_and_spaces_in_every_segment(self):
-        """Windows 吞的是每一个路径段的末尾，不只是文件名：`.ssh.\known_hosts` 就是 `.ssh\known_hosts`，
+        r"""Windows 吞的是每一个路径段的末尾，不只是文件名：`.ssh.\known_hosts` 就是 `.ssh\known_hosts`，
         `.zcode.\cli\db\db.sqlite` 就是宿主数据库，凭据目录同理；文件名规则按去掉尾点后的形态比对。"""
         win_env = {"APPDATA": r"C:\Users\w\AppData\Roaming", "LOCALAPPDATA": r"C:\Users\w\AppData\Local"}
         for path, reason in (

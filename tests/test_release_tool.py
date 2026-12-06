@@ -779,7 +779,7 @@ print("bounded unclosed notes completed")
 '''
         result = subprocess.run([sys.executable, "-B", "-c", script, str(ROOT / "release_tool.py"),
                                  str(self.asset), str(self.manifest), str(self.notes_file)],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, encoding="utf-8", timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("bounded unclosed notes completed", result.stdout)
         self.assertEqual(self.calls(), [])

@@ -5,9 +5,14 @@
 对应 AGENTS.md §6 的基础命令。默认（以及 --full）总是无缓存真实跑完整预检 + 全部 Node + 全部 Python；
 迭代期间可用 --changed [--base <ref>] 自动保守选测（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。
 它只汇总结果，不替人判断新增失败与既有环境红灯（见 docs/rules/tests.md §3）。
-契约见 specs/dev-loop-speed.md。
 
-油猴脚本产物不入库（specs/mobile-userscript-build.md）：这里按当前源码构建到临时目录，对构建结果
+退出码：0 通过；1 有失败；2 用法错误；3 --guard 下被看门狗终止；4 BLOCKED（跨 worktree 互斥锁没拿到，既不是通过也不是测试失败）。
+只有完整检查的 FULL_PASS 是全量通过——--quick 与 --changed 的 NO_CHANGES／DOCS_ONLY／CHANGED PASS 都不是，机器可读的结论以
+--report-json 的 verdict 为准。完整与选测检查前后各取一次工作树指纹，两次不一致即判失败（检查期间工作树被改过，结果不能当凭证）。
+同一 Git common-dir 下的全部 worktree 共用一把重型检查互斥锁（--lock-timeout，默认 600 秒；没有绕过锁的环境变量），
+--quick／--plan／--list／--guard 不拿锁。
+
+油猴脚本产物不入库：这里按当前源码构建到临时目录，对构建结果
 做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
 
 用法：
@@ -21,6 +26,12 @@
   python3 -B scripts/check_all.py --node <可执行文件>       # Windows 开发机用宿主自带的 Node
   python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs
                                                            # 单条命令放进看门狗里跑（排查挂死 / 失控测试）
+  python3 -B scripts/check_all.py --allow-live             # 调试口 9229 在听时也跑真机几何套件（缺省摘掉）
+
+真机套件（tests/overlay-git-geometry.test.cjs、tests/overlay-quota-geometry.test.cjs）发现 127.0.0.1:9229 在听就会连上
+正在运行的 ZCode，对同一个页面做视口仿真。缺省情况下本脚本探测到调试口在听就把这两个文件从测试清单里摘掉并打印
+[范围] 说明——用户正在用的窗口不该被一次例行检查接管；确实要验真机几何时加 --allow-live。--guard 透传的单条命令
+是调用者点名要跑的，不经过这道摘除。
 """
 import argparse
 import errno
@@ -34,6 +45,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -152,20 +164,27 @@ def syntax_commands(node):
     return steps
 
 
-def consistency_commands():
+def consistency_commands(base_ref=None):
     """构建与副本一致性。六个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
     main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是哪个构建器，这里据此
-    给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。"""
+    给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查。"""
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
         # WorkBuddy 插件副本一致性（RaxBox S06 R2-B：内容漂移曾逃过全量检查——sync_plugin
         # 只核对 ZCode 插件副本与六清单，WB 副本由独立脚本核对；S07 纳入预检链）
         ("一致性", "sync_workbuddy_plugin.py --check", [py, "-B", "scripts/sync_workbuddy_plugin.py", "--check"], "sync_workbuddy_plugin"),
-        # UI 一致性静态棘轮（specs/ui-design-system.md §7）：只读，对照 scripts/ui_consistency_baseline.json
+        # UI 一致性静态棘轮（契约在 checker 自己的模块说明）：只读，对照 scripts/ui_consistency_baseline.json
         ("一致性", "check_ui_consistency.py --check", [py, "-B", "scripts/check_ui_consistency.py", "--check"], "check_ui_consistency"),
-        # UI Lab 同源校验（specs/ui-design-system.md §13）：重新生成 docs/ui/ui-lab.html 并与仓库里的逐字节比较
+        # UI Lab 同源校验（docs/ui/DESIGN.md §5）：重新生成 docs/ui/ui-lab.html 并与仓库里的逐字节比较
         ("一致性", "ui_lab_build.py --check", [py, "-B", "scripts/ui_lab_build.py", "--check"], "ui_lab_build"),
+        # 源码约定静态棘轮：把指令文档里可机械判定的条款钉成检查，规则表与逐条自证在 scripts/check_conventions.py
+        ("一致性", "check_conventions.py", [py, "-B", "scripts/check_conventions.py"], "check_conventions"),
+        # 代理面向文本静态契约（AGENTS.md、docs/rules、.zcode/skills）：路径、链接、体量与存量违规对照只降不升的基线
+        ("一致性", "check_agent_docs.py", [py, "-B", "scripts/check_agent_docs.py"], "agent_docs"),
+        # VERSION 顺延检查：分片有已提交的代码改动而 VERSION 没离开基线值即失败；取不到基线时它自己打印 [跳过]
+        ("一致性", "check_overlay_version.py", [py, "-B", "scripts/check_overlay_version.py"] + (["--base", base_ref] if base_ref else []),
+         "check_overlay_version"),
     ]
 
 
@@ -190,11 +209,11 @@ def userscript_commands(node, out_dir):
     return steps
 
 
-def quick_stages(node, out_dir):
+def quick_stages(node, out_dir, base_ref=None):
     """预检 DAG：先语法，再构建/副本一致性，最后油猴脚本（构建 → 两份语法 → 只读核对）。
     每个内层列表是一个阶段，阶段内步骤只读且互不依赖、可有界并行；任一步失败就不再启动新步骤。"""
     userscripts = userscript_commands(node, out_dir)
-    return [syntax_commands(node), consistency_commands(), userscripts[:1], userscripts[1:3], userscripts[3:4]]
+    return [syntax_commands(node), consistency_commands(base_ref), userscripts[:1], userscripts[1:3], userscripts[3:4]]
 
 
 def node_test_files(root=None):
@@ -236,6 +255,32 @@ def node_batches(rel_files, soft_limit=NODE_CMDLINE_SOFT_LIMIT):
     if current:
         batches.append(current)
     return batches
+
+
+LIVE_DEBUG_ENDPOINT = ("127.0.0.1", 9229)   # 运行中的 ZCode 调试口：在听时下面两个套件会连上它并对同一个页面做视口仿真
+LIVE_SUITES = ("tests/overlay-git-geometry.test.cjs", "tests/overlay-quota-geometry.test.cjs")
+
+
+def live_window_listening(endpoint=LIVE_DEBUG_ENDPOINT, timeout=0.3):
+    """本机调试口是否在听。只做一次 TCP 连接即断，不发 HTTP、不读任何页面。"""
+    try:
+        with socket.create_connection(endpoint, timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def without_live_suites(node_files, allow_live):
+    """调试口在听且没有显式放行时，把真机几何套件从 Node 测试清单里摘掉。返回 (清单, 被摘掉的文件)。
+
+    node_files 为 None 表示「全量发现集合」；没有东西可摘时原样返回 None，调用方的全量语义不变。"""
+    if allow_live or not live_window_listening():
+        return node_files, ()
+    files = relative_test_paths(node_files if node_files is not None else node_test_files())
+    dropped = [name for name in files if name in LIVE_SUITES]
+    if not dropped:
+        return node_files, ()
+    return [name for name in files if name not in LIVE_SUITES], tuple(dropped)
 
 
 _SLOW_NODE_PRIORITY = (
@@ -291,6 +336,11 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
         # 逐文件受控模式：Python 运行器排到队首占住一个并发名额，Node 的同时数才守得住 jobs 上限（见 main 的 limit）
         steps.insert(0, steps.pop())
     return steps
+
+
+def _live_note(dropped):
+    return (f"[范围] 调试口 {LIVE_DEBUG_ENDPOINT[0]}:{LIVE_DEBUG_ENDPOINT[1]} 在听：已从本次检查摘掉 {len(dropped)} 个真机几何套件"
+            f"（它们会连上正在运行的 ZCode 并改它的视口）：{'、'.join(dropped)}。确实要验真机几何：加 --allow-live")
 
 
 def parse_tap(text):
@@ -790,6 +840,8 @@ def _parse(argv):
     parser.add_argument("--base", default=None, help="配合 --changed/--plan：基线 ref（缺省 refs/remotes/fork/main，不自动 fetch）")
     parser.add_argument("--list", action="store_true", help="只列出要跑的命令（不起子进程、不建目录）")
     parser.add_argument("--profile", action="store_true", help="输出预检逐步耗时与最慢测试排行（不改变执行范围与判定）")
+    parser.add_argument("--allow-live", action="store_true",
+                        help="调试口 9229 在听时也跑真机几何套件（缺省摘掉：它们会连上正在运行的 ZCode 并改它的视口）")
     parser.add_argument("--jobs", type=_positive_int, default=None, help="Node 测试文件并发数（正整数，仍受机器安全上限约束）")
     parser.add_argument("--report-json", default=None, help="原子写出结构化 JSON 报告到该路径（拒绝覆盖仓库已跟踪文件）")
     parser.add_argument("--node", default="node", help="Node 可执行文件，默认 node")
@@ -985,12 +1037,15 @@ def main(argv=None, popen=subprocess.Popen):
         return 0
 
     try:
-        listed_stages = quick_stages(args.node, "<临时目录>")
+        listed_stages = quick_stages(args.node, "<临时目录>", args.base)
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     if args.list:   # 只列命令：不探测 Node、不读 Git、不起子进程
-        tests = [] if args.quick else test_commands(args.node)
+        node_files, live_dropped = without_live_suites(None, args.allow_live)
+        if live_dropped:
+            print(_live_note(live_dropped), file=sys.stderr)
+        tests = [] if args.quick else test_commands(args.node, node_files)
         for step in [s for stage in listed_stages for s in stage] + tests:
             print(" ".join(step[2]))
         return 0
@@ -1006,6 +1061,7 @@ def main(argv=None, popen=subprocess.Popen):
         "head_sha": None,
         "base_sha": None,
         "selection": None,
+        "skipped_live_suites": [],
         "discovered": {"node": 0, "python": 0},
         "selected": {"node": 0, "python": 0},
         "steps": [],
@@ -1102,7 +1158,7 @@ def main(argv=None, popen=subprocess.Popen):
                 print(f"[注意] {snapshot_notes[-1]}")
 
         # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
-        stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR)
+        stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR, args.base)
         quick_records = []
         for stage in stages:
             got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, deadline, stop_on_fail=True)
@@ -1152,6 +1208,10 @@ def main(argv=None, popen=subprocess.Popen):
         discovered_node = relative_test_paths(node_test_files())
         node_files, python_files = ((plan["selected_node_files"], plan["selected_python_files"])
                                     if effective == "changed" else (None, None))
+        node_files, live_dropped = without_live_suites(node_files, args.allow_live)
+        if live_dropped:
+            report["skipped_live_suites"] = list(live_dropped)
+            print(_live_note(live_dropped))
         report["discovered"] = {"node": len(discovered_node), "python": len(discovered_python)}
         report["selected"] = {"node": len(node_files) if node_files is not None else len(discovered_node),
                               "python": len(python_files) if python_files is not None else len(discovered_python)}
