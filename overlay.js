@@ -1932,7 +1932,7 @@ function zuZ(level) {
   var v = ZU_TOKENS.z["z-" + level];
   return v == null ? "" : "var(--zu-ui-z-" + level + "," + v + ")";
 }
-/* src/overlay/00-ui-b-primitives.js —— 行式 tooltip 原语。
+/* src/overlay/00-ui-b-primitives.js —— 行式 tooltip 原语（specs/ui-design-system.md §11.1，Phase 2 W1b）。
  * 职责：行式 tooltip 行（zuRtRow）、行式行的 CSS 文本（zuRtCss）、额度分段轨道的分段
  * （zuQuotaSegHtml）三份纯字符串拼接原语。加载位置：文件名字典序在 00-ui-a-tokens-and-icons.js
  * 与 00-ui-c-formatters.js 之间、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部；三个原语
@@ -1967,7 +1967,7 @@ function zuQuotaSegHtml(label, pct, bandCls) {
   return '<span class="zu-qseg ' + bandCls + '"><span class="zu-qlabel">' +
     label + "</span> " + pct + "%</span>";
 }
-/* src/overlay/00-ui-c-formatters.js —— 跨端格式化公共纯函数层。
+/* src/overlay/00-ui-c-formatters.js —— 跨端格式化公共纯函数层（specs/ui-design-system.md §6，Phase 2 W1a）。
  * 职责：数字缩写、金额、转义、完整时间戳、百分比的同源纯函数。桌面分片以薄 wrapper 委托到这里
  * （07 分片 cnUnit/fmtMoney/fmtStartS、01 分片 unit2/fxTip money），扩展两页与 WorkBuddy 保留各自实现、
  * 由契约测试锁同源（tests/overlay-formatters-golden.test.cjs、tests/extension-ui-tokens.test.cjs、
