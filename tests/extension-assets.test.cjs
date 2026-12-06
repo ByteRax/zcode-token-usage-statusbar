@@ -1219,6 +1219,10 @@ test("真实子进程：候选链启动 assets_query.py serve，走 open_scope �
     runtimeDir,
     onRuntimeDirEvent: h.onRuntimeDirEvent,
     pythonCandidates: [[PY]],
+    // 候选链只有一条、无法像生产那样让位下一个候选：慢 runner（macos-13 Intel 实证，CI run 47636354761）
+    // 上 worker 冷启动超过默认 5s ping 预算会把「链走得通」误判成 interpreter_unavailable。这里只放宽
+    // 启动预算，断言不弱化——ping / open_scope / snapshot / list 的真实链路检查原样保留。
+    pingTimeoutMs: 30000,
   });
   try {
     await mount.activate();

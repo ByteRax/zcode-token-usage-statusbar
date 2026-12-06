@@ -208,7 +208,7 @@ function interpreterVersionOk(py) {
 
 /* ---------- createAssetsMount(ctx, deps) ----------
  * deps（全部可选，测试注入面）：runtimeDir、onRuntimeDirEvent、onStatusChange、pythonCandidates、
- * spawnWorker、isSessionsGranted、idleExitMs、callTimeoutMs。生产路径由入口传入 onRuntimeDirEvent（宿主共享
+ * spawnWorker、isSessionsGranted、idleExitMs、callTimeoutMs、pingTimeoutMs。生产路径由入口传入 onRuntimeDirEvent（宿主共享
  * 事件源）、onStatusChange、runtimeDir 与 pythonCandidates（入口导出的候选链函数，见 candidateChain）；
  * 没传候选链时才从 ./extension-main.cjs 的导出取（激活时才 require：extension-main 挂载本模块在 activate
  * 内惰性 require，此刻它已完整加载；测试直起本模块时同样安全——它顶层只有定义）。 */
@@ -222,6 +222,9 @@ function createAssetsMount(ctx, deps) {
   const spawnFn = d.spawnWorker || spawn;
   const idleExitMs = Number.isFinite(d.idleExitMs) ? d.idleExitMs : IDLE_EXIT_MS;
   const callTimeoutMs = Number.isFinite(d.callTimeoutMs) ? d.callTimeoutMs : CALL_TIMEOUT_MS;
+  // ping 预算（默认 5s）与 idleExitMs / callTimeoutMs 同款可注入：慢机器（macos-13 Intel runner 实证）
+  // 冷启动一次候选可能超过 5s，真子进程用例按环境放宽，生产行为不变。
+  const pingTimeoutMs = Number.isFinite(d.pingTimeoutMs) ? d.pingTimeoutMs : PING_TIMEOUT_MS;
   const isSessionsGranted = typeof d.isSessionsGranted === "function" ? d.isSessionsGranted : null;
 
   /* ---------- 状态 ---------- */
@@ -501,7 +504,7 @@ function createAssetsMount(ctx, deps) {
         };
         // pingTimer 用 let：应答到达后要置 null（const 会被赋值抛 TypeError，异常被流机制吞掉、
         // 候选启动就此卡死——这是 2026-12-06 夹具实测抓到的真 bug，不是风格问题）
-        let pingTimer = setTimeout(() => finish(false), PING_TIMEOUT_MS);
+        let pingTimer = setTimeout(() => finish(false), pingTimeoutMs);
         if (typeof pingTimer.unref === "function") pingTimer.unref();
         c.on("error", () => finish(false));   // ENOENT / EACCES / EINVAL / 9009 一律让位
         c.on("exit", () => finish(false));
@@ -905,6 +908,16 @@ function createAssetsMount(ctx, deps) {
     writeAck(req, "failed", null, "ambiguous_instance");   // ≥2 个存活实例：不猜
   }
 
+  /* 处理链入链：链接自身的拒绝（open 链里 worker 启动失败等）在下一个运行目录事件到来之前没有任何
+   * 消费者，不预挂 no-op catch 就是 unhandledRejection（2026-12-06 macos-x64 CI 实证：真实子进程用例里
+   * start() 抛 interpreter_unavailable 后进程收到迟到的 Error: unavailable）。catch 只标记已处理，
+   * 返回值不变：debugProcessRequests 的等待方照常拿到这一环的拒绝。 */
+  function chainProcessRequests() {
+    const link = processingChain.then(runProcessRequests, runProcessRequests);
+    link.catch(() => {});
+    return link;
+  }
+
   async function runProcessRequests() {
     if (deactivated || !enabled || zeroPatch || state === "unsupported") return;
     sweepTransientFiles();
@@ -987,7 +1000,7 @@ function createAssetsMount(ctx, deps) {
     if (reqDebounce) clearTimeout(reqDebounce);
     reqDebounce = setTimeout(() => {
       reqDebounce = null;
-      processingChain = processingChain.then(runProcessRequests, runProcessRequests);
+      processingChain = chainProcessRequests();
     }, NOTIFY_DEBOUNCE_MS);
     if (typeof reqDebounce.unref === "function") reqDebounce.unref();
   }
@@ -1580,7 +1593,7 @@ function createAssetsMount(ctx, deps) {
       diagCounts: Object.assign({}, diagCounts),
     }),
     debugReloadConfig: applyConfigChange,   // 测试接缝：手动跑一次「读盘 → 应用」
-    debugProcessRequests: () => { processingChain = processingChain.then(runProcessRequests, runProcessRequests); return processingChain; },
+    debugProcessRequests: () => { processingChain = chainProcessRequests(); return processingChain; },
     /* extension-main 在授权被拒（not-granted）时调用：全部实例进入 permission-denied（分册 §5.7） */
     revokeGrant: () => { if (!deactivated && enabled) applyDenyAll(); },
     STATE_URI,
