@@ -122,7 +122,11 @@
         var value = typeof ev.target.value === "string" ? ev.target.value : "";
         saStore.set({ searchDraft: value });
         var query = value.trim();
-        if (query.length > 200) { saShell.toast(saI18n.t("core.toast.queryTooLong")); return; }
+        if (query.length > 200) {
+          saActions.searchDebounce.cancel();   // 输入框里已经是超长词：此前在途的防抖一并撤掉，不发请求
+          saShell.toast(saI18n.t("core.toast.queryTooLong"));
+          return;
+        }
         saActions.searchDebounce.call(query);
       },
       onChange: function (ev) {
@@ -219,16 +223,21 @@
             saStore.set({ phase: "error", error: r.code === "timeout" ? "timeout" : r.code === "denied" ? "denied" : "unavailable", listLoaded: true });
             return null;
           }
-          if (r.data.status === "unbound") saActions.clearData();
+          if (SA_MASK_PHASES.indexOf(r.data.status) >= 0) saActions.clearData();   // 未绑定 / 权限失效：旧数据一律不留（§8）
           saActions.applySnapshot(r.data);
           return r.data;
         });
       },
-      /* 整页重置后重取：打开、选定新范围、加载失败后的重试 */
+      /* 整页重置后重取：打开、选定新范围、加载失败后的重试。
+         筛选与搜索词一并回到缺省（与被右键打开同一条路径）：旧范围的会话筛选对
+         新范围没有意义，留着只会得到一个解释不了的空结果。布局与排序保留。 */
       reload: function (extra) {
         saActions.finishRefresh();
         saItems.resetScroll();
-        saActions.clearData(Object.assign({ snapshotCounts: null, collectionCounts: null, sessionOptions: [], sessionsComplete: true,
+        var input = saSkeleton.el("sa-search");
+        if (input) input.value = "";
+        saActions.clearData(Object.assign({ filters: saFilters.defaults(), searchDraft: "",
+          snapshotCounts: null, collectionCounts: null, sessionOptions: [], sessionsComplete: true,
           sessionsLoading: false, phase: "loading" }, extra || {}));
         saActions.sessionsSeq += 1;
         return saActions.refreshSnapshot().then(function (data) {
@@ -377,7 +386,9 @@
             });
             var next = typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null;
             if (next && options.length < SA_SESSIONS_MAX) return page(next, retried);
-            saStore.set({ sessionOptions: options, sessionsComplete: !next, sessionsLoading: false });
+            var capped = options.length > SA_SESSIONS_MAX;   // 整页并入后可能越过 300：截到 300 并按未取全处理
+            if (capped) options.length = SA_SESSIONS_MAX;
+            saStore.set({ sessionOptions: options, sessionsComplete: !next && !capped, sessionsLoading: false });
           });
         }
         return page(null, false);
@@ -399,10 +410,10 @@
         saActions.select(id);
         saLightbox.open(asset, trigger || null);
       },
-      /* 任一筛选或排序变化：清游标、取首页、回到滚动顶部；选中项不在新结果里就取消选中 */
+      /* 任一筛选或排序变化：清游标、取首页、回到滚动顶部；选中项不在新结果里就取消选中
+         （取消与否由首页回包按结果判定，不提前清：仍在结果里的选中项保留） */
       reloadList: function () {
         saItems.resetScroll();
-        saStore.set({ selectedId: "" });
         return saActions.loadFirst();
       },
       setFilter: function (key, value) {

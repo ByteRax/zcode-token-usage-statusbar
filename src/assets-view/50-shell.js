@@ -446,6 +446,14 @@
         var value = typeof ev.target.value === "string" ? ev.target.value : "";
         saStore.set({ picker: Object.assign({}, saStore.state.picker, { query: value }) });
       },
+      /* 下钻用的项目名按令牌从已加载的条目里取（标签是用户数据，只进文本，不进属性——§18） */
+      pickerLabel: function (token) {
+        var items = saStore.state.picker.items;
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i] && items[i].token === token && typeof items[i].label === "string") return items[i].label;
+        }
+        return "";
+      },
       onPickerClick: function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== "function") return;
@@ -461,7 +469,7 @@
         var token = row.getAttribute("data-sa-token");
         if (action === "picker-whole") { saActions.pickScope(token); return; }   // 项目行上的「查看整个项目」
         if (row.getAttribute("data-sa-kind") === "session") { saActions.pickScope(token); return; }
-        saShell.drill(token, row.getAttribute("data-sa-label") || "");
+        saShell.drill(token, saShell.pickerLabel(token));
       },
       onPickerKey: function (ev) {
         var picker = saSkeleton.el("sa-picker");
@@ -505,7 +513,8 @@
         saShell.text("sa-picker-grant", t("core.grant"));
         saShell.hidden(grant, p.code !== "denied");
         saShell.text("sa-picker-error", p.error);
-        var sig = [p.items.length, p.query, saI18n.lang, p.loading, sessionsLevel].join("|") + "#" + p.items.map(function (item) { return item.token; }).join(",");
+        var sig = [p.items.length, p.query, saI18n.lang, p.loading, sessionsLevel].join("|") + "#" +
+          p.items.map(function (item) { return item && typeof item.token === "string" ? item.token : ""; }).join(",");
         if (sig === saShell.pickerSig) return;
         saShell.pickerSig = sig;
         var list = saUtil.clear(saSkeleton.el("sa-picker-list"));
@@ -519,7 +528,7 @@
           var project = item.kind !== "session";
           var disabled = project && item.remote === true;
           var row = saUtil.el("div", "sa-pickrow", { attrs: {
-            "data-sa-token": item.token, "data-sa-kind": project ? "project" : "session", "data-sa-label": label,
+            "data-sa-token": item.token, "data-sa-kind": project ? "project" : "session",
             role: "button", tabindex: "0" } });
           saShell.attr(row, "aria-disabled", disabled ? "true" : null);
           saShell.attr(row, "aria-label", label + (disabled ? " (" + t("core.picker.remote") + ")" : ""));
