@@ -1014,7 +1014,7 @@ test("J2 暂存清理时机：新建暂存时清超 60 分钟的、至多保留 
   for (let i = 0; i < 3; i++) {
     fs.mkdirSync(path.join(stagingRoot(h), "b".repeat(31) + String(i)), { recursive: true });
   }
-  const oldPast = new Date(Date.now() - M.STAGING_OPEN_TTL_MS - 60000);
+  const oldPast = new Date(Date.now() - M.STAGING_OPEN_TTL_MS - 10 * 60000);   // 余量放宽到 10 分钟：并行全量下 utime 与清扫之间不再怕调度毛刺（2026-12-07 全量偶发一次）
   for (const dir of oldDirs) fs.utimesSync(dir, oldPast, oldPast);
   const r1 = await tools.assets_export.run({ assetId: "att", generation: g }, env.viewArg);
   assert.ok(r1.ok === true);
