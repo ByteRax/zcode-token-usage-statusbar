@@ -909,6 +909,11 @@
        随插件状态推送 insightsEntryEnabled）；缺省开启，仅显式 false 关闭。旧主进程（冷文件未重启）不推这个
        字段——insightsEntrySupported 为假，⚙ 面板把勾选框置灰并提示重启（同移动端推送开关的新旧混载处理） */
     insightsEntryEnabled: !(window.__zusagePluginState && window.__zusagePluginState.insightsEntryEnabled === false),
+    /* v660 资源中心开关：真值在 config.json 的 session_assets_enabled（主进程随插件状态推送
+       sessionAssets:{enabled,bridge,extension}）；缺省关闭，显式 true 才开启。旧主进程（冷文件未重启）
+       不推这个字段——sessionAssets 缺席，⚙ 面板把勾选框置灰并提示重启 */
+    sessionAssets: (window.__zusagePluginState && window.__zusagePluginState.sessionAssets
+      && typeof window.__zusagePluginState.sessionAssets.enabled === "boolean") ? window.__zusagePluginState.sessionAssets : null,
     insightsEntrySupported: !!(window.__zusagePluginState && typeof window.__zusagePluginState.insightsEntryEnabled === "boolean"),
     /* v344 增强提示词按钮开关：真值在 config.json 的 enhance_enabled（主进程动作入口
        fail-closed 校验，并随插件状态推送 enhanceEnabled）；缺省开启，仅显式 false 关闭 */

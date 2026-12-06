@@ -220,6 +220,21 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
+    def test_modular_assets_view_sources_assemble_byte_identically(self):
+        # 会话资源中心视图页：extension-view-assets.js 分片化（src/assets-view/ → scripts/build_assets_view.py），
+        # 产物只在插件目录。不钉分片个数：加一个分片是常规改动，拼接是否丢片由构建器自己的
+        # 「目录里有任何未登记条目即报错」与这里的逐字节比较共同守住。
+        build_spec = importlib.util.spec_from_file_location("build_assets_view_test", ROOT / "scripts" / "build_assets_view.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        assembled, parts = build_mod.assemble_bytes(ROOT)
+        self.assertEqual([p.name for p in parts][:1], ["00-head.js"])
+        self.assertEqual([p.name for p in parts][-1:], ["90-boot.js"])
+        self.assertTrue(assembled.startswith(b"<!doctype html>"), "视图页是完整的 HTML 文档")
+        self.assertEqual(assembled, (PLUGIN / "extension-view-assets.js").read_bytes())
+        self.assertFalse((ROOT / "extension-view-assets.js").exists(), "视图页产物只进插件目录，不在仓库根")
+        self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
+
     def test_release_skill_requires_post_release_pr_merge_and_verification(self):
         text = (ROOT / ".zcode/skills/zcode-github-release/SKILL.md").read_text(encoding="utf-8")
         section = text.split("## 发布后合并源码 PR\n", 1)[1].split("## 收尾\n", 1)[0]
@@ -463,11 +478,12 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_sysmon.py", ["--check"]),
                 ("build_pet.py", ["--check"]),
                 ("build_market.py", ["--check"]),
+                ("build_assets_view.py", ["--check"]),
             ],
         )
 
     def test_sync_plugin_check_never_skips_a_missing_builder(self):
-        # 去重后 check_all 只经 sync_plugin.py --check 跑六个构建校验：缺构建脚本必须失败并点名，
+        # 去重后 check_all 只经 sync_plugin.py --check 跑全部构建校验：缺构建脚本必须失败并点名，
         # 不能静默跳过（原先的 continue 会让构建器缺失时 --check 假绿）。严格性在 CLI（main 的
         # check_only 路径，check_all 走的就是它）：_maybe_build_bundles 本身保持残缺树跳过语义
         # （独立安装器夹具、局部检出会直接调它，test_mobile_userscript_build 以此为契约）
@@ -493,7 +509,7 @@ class AntiReworkContractTests(unittest.TestCase):
             self.assertEqual(stub.main.call_count, 1, "助手层照常校验存在的构建器")
 
     def test_sync_plugin_names_the_builder_that_failed_its_check(self):
-        # check_all 把六个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
+        # check_all 把全部构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
         # （check_all 靠这一行把失败归到具体构建器名下），否则失败只会显示成一条 sync_plugin.py --check
         from unittest import mock
         sync_spec = importlib.util.spec_from_file_location("sync_plugin_failed_builder_test", ROOT / "sync_plugin.py")

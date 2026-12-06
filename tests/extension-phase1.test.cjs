@@ -466,6 +466,16 @@ function minimalCtx(opened) {
   };
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/* 有界等待：条件成立即返回，至多等 5 秒（#747 同族去噪——固定 sleep 在满载机器上是竞窗，
+ * 本文件的「写请求 → sleep(150) → 断言效果」在全量并跑时两次红在同一条用例上） */
+const waitFor = async (predicate, label) => {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  assert.ok(predicate(), "5 秒内没有等到：" + label);
+};
 
 test("open-request bridge: a request file that predates activation is not replayed; later requests are picked up and gated by the sessionId shape; dispose stops the poll", async () => {
   const { activate, runtimeDir } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
@@ -852,10 +862,13 @@ test("session locate bridge: writes ext-status.json when inject-main.cjs is pres
       sessionId: "sess_target_9",
       ts: Date.now(),
     }));
-    await sleep(150);
+    await waitFor(() => openedSessions.length > 0, "locate 请求被处理");
     assert.deepEqual(openedSessions, [{ sessionId: "sess_target_9" }]);
-    const ack = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8"));
-    assert.equal(ack.id, reqId);
+    let ack = null;
+    await waitFor(() => {
+      try { ack = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8")); } catch { ack = null; }
+      return ack !== null && ack.id === reqId;
+    }, "locate 的 open-ack 写出");
     assert.equal(ack.ok, true);
     const grantReqId = "grant-req-" + Date.now();
     fs.writeFileSync(path.join(dir, "ext-open-request.json"), JSON.stringify({
@@ -863,9 +876,11 @@ test("session locate bridge: writes ext-status.json when inject-main.cjs is pres
       viewId: "grant",
       ts: Date.now(),
     }));
-    await sleep(150);
-    const grantAck = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8"));
-    assert.equal(grantAck.id, grantReqId);
+    let grantAck = null;
+    await waitFor(() => {
+      try { grantAck = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8")); } catch { grantAck = null; }
+      return grantAck !== null && grantAck.id === grantReqId;
+    }, "grant 的 open-ack 写出");
     assert.equal(grantAck.ok, true);
     assert.equal(grantAck.granted, true);
     const statusAfter = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));

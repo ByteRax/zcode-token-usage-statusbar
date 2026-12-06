@@ -119,6 +119,20 @@
   每个成员自带 `session.project.projectId`，可做反向校验。宿主索引里没有真实会话的占位任务行，门面不列。
 - `asar:` 负例：未知会话 `forbidden`，畸形或空 id `invalid-input`。
 - 含义：门面提供归属权威，但不提供 FilePart（SA-02、SA-03）。
+- **授权框要显式请，门面读取不会弹框**（2026-12-06 真机补正）。`pub:` `docs/plugins/extension-host.md` §18.1 H12
+  `grants.request()`（能力表 `grants.request`，`grant: none`，后端 Renderer；`packages/services/src/extensions/
+  grantRequestRelay.ts`、`packages/ui/src/extension-slots/adapters/useExtensionGrants.ts` 的 `useExtensionGrantRequests`）：请持有
+  视图的窗口弹授权对话框并等用户决定，只弹清单声明的档位；已授予时不弹、直接回生效档位 `{granted}`；用户取消不是错误
+  （回不含新档位的 `granted`）；没有窗口在听报 `host-unavailable`；同一插件的在途请求合并成一次。未授权时的门面读取
+  **不弹框**：`packages/services/src/extensions/sessionsBackend.ts` 直接抛 `not-granted`。启动页（「新标签页」）的扩展分区给
+  待授权的插件一行「需要授权 / 授权」（`ExtensionLauncherSection.tsx`，测试标识 `extension-grant:<插件 id>`），走同一只对话框。
+  宿主自己的样例扩展也是这样调的（`packages/desktop/test/e2e/fixtures/fs/plugins/plugin-extension-jarvis-host/…/extension.js`）。
+  `asar:` 4.1.2 实证：清空 `grants.json` 的档位后重启，宿主日志 `extension grants need consent … (declared grew)`、启动时
+  `held=0`；原实现只做门面读取，点「去授权」只得到「未获得授权」。改成先 `ctx.grants.request()` 后，宿主日志依次是
+  `grants.request plugin=… dialog=yes` → 渲染端 `grants.request {shown:true, granted:false}`（取消）→
+  `acked … granted=none`；再点一次 → `extension-grants.grant OK` → `grants.request {shown:true, granted:true}` →
+  `acked … granted=sessions.write`，`grants.json` 的档位落盘。对话框 `data-testid="extension-grant-dialog"`，按钮「取消 / 授权」，
+  标题「允许「<插件 id>」读取和操作会话吗？」（档位是插件既有的 `sessions.write`，本功能没有新增声明）。
 
 ## 6. 项目归属、归档与同步
 
@@ -199,6 +213,10 @@
 - `asar:` 用户附件的 artifact **是 `.txt` 的 data-URL 文本容器**，不是原始字节：粘贴图片落 `prompt-*`、文件选择上传落
   `attachment-*`。目录里的 `call_*` 是工具结果（`json` / `txt` / `png` / `jpg` / `bmp`），与 FilePart 无关。
   按「目录枚举 + 条目名包含 artifact id」解析，实测无多命中。
+  `asar:` 2026-12-06 结构复核（只读，只出计数）：真实库 289 个 file part 里带 artifact URI 的 261 个（无 `source` 219、
+  带 `source` 42）容器**全部**以 `data:` 开头，没有原字节容器。合成数据与测试夹具里 FilePart 的 artifact 一律写成
+  data-URL 文本：写成原字节时数据层回 `unavailable / invalid_data_url`，缩略图与预览全部失败，而真机截图里这种失败
+  会被误读成「上传的图片本来就没有缩略图」（P3 的隔离实例种子犯过，第三批夹具改正）。
 - `pub:` + `asar:` CLI 库 `session` / `message` / `part` 表带 `session_purge_*` 触发器与 `sequence` 自填触发器；
   **不同代际的列集不同**（`pub:` 基线的 `session` / `session_purge` 没有 `owner_project_path`，`asar:` 有），
   不同安装的 tasks-index `tasks` 表**列顺序也不同**。
@@ -253,3 +271,60 @@
 - 视图页与宿主页之间没有消息通道（宿主设计，见 §4）：页面 → 浮层的任何回传都必须改走扩展进程与文件（总纲 §5）。
 - 休眠工作区不索引新会话，直到其 runtime 启动。
 - 项目编辑器的「添加文件夹」走系统目录选择器，无法自动化；多根与同 cwd 夹具只能直写隔离实例的索引。
+
+## 11. 视图页沙箱：样式变量、主题推送、内容安全策略
+
+宿主版本与取证方式同 §4（固定版本的宿主源码加隔离实例实测；界面分册 §2 引用）。
+
+- `pub:` 扩展视图页复用 MCP App 的页面层（`packages/ui/src/extension-slots/adapters/extensionViewPage.ts` 的注释与
+  `createExtensionViewPage`）：沙箱 webview、端口 transport、官方 AppBridge。页面地址形如
+  `zcode-sandbox://plugin-<摘要>/instance/<沙箱 id>/index.html`，`window.parent` 是它自己。
+- `pub:` 宿主**不向页面注入 CSS 变量**。`buildPluginUiHostContext` 把宿主根元素上的主题 token 换算成 MCP Apps 标准样式
+  变量（映射表在 `packages/ui/src/plugin-ui/domain/pluginUiStyleVariables.ts`：`--color-background-primary`、
+  `--color-text-primary`、`--color-border-primary`、`--font-sans`、`--font-text-sm-size`、`--border-radius-*` 等七十余个键），
+  随 `hostContext.styles.variables` 下发；页面要自己写到根元素上才会生效。
+- `asar:` 沙箱页里 `--color-background`、`--color-card`、`--color-foreground`、`--color-border`、`--color-primary`、
+  `--ui-font-size`、`--font-sans` 的计算值全为空——仓库现有三个视图页写的 `var(--color-background, #141417)` 实际一直
+  取回退值，主题只靠 `data-theme` 切换字面量。
+- `pub:` 主题切换是推送：`extensionViewPage.ts` 用 MutationObserver 盯宿主根元素的 `class` / `style` / `data-theme`，
+  一变就 `setHostContext`。`theme` 取根元素是否带 `dark` 类；主题色来自 `theme-zai-dark` / `theme-zai-light` 这类主题类
+  （只增删 `dark` 类不会换色）。
+- `pub:` **页面侧的订阅回调不带参数**（`aliasRuntime.ts`：`const notify = () => { for (const listener of listeners)
+  listener(); … }`；`app.onhostcontextchanged = () => notify()`，工具输入 / 结果 / 取消、`setWidgetState` 后也调
+  `notify()`），`window.zcode.hostContext` 是活的取值器（`get hostContext() { return app.getHostContext() ?? null }`）。
+  页面必须在回调里从桥上现读，不能用回调入参。`asar:` 隔离实例 4.1.2 经设置页切主题实证：回调入参为 `undefined`，
+  桥上的值随之更新——按入参写的页面切一次主题就落到「浅色 + 旧变量」的混色态（界面分册 §2、§6）。
+- `asar:` 推送实测（zai 主题，界面字号 14）：深色底 `#161616`、次级面 `#202020`、正文 `oklch(97% 0 0)`、分隔线
+  `#ffffff1a`；浅色底 `#f8f8f8`、次级面 `#ffffff`、正文 `oklch(20.5% 0 0)`、分隔线 `#0d0d0d1a`。两套里
+  `--color-text-info`、`--color-border-info`、`--color-ring-*` 都是纯黑或纯白：**这套主题没有品牌色**。界面字号随根元素的
+  `--ui-font-size` 设置变（`--font-text-sm-size` = `calc(14px - 2px)`）。
+- `pub:` 沙箱 CSP（`packages/desktop/src/main/pluginSandbox/csp.ts` 的 `buildPluginSandboxCsp`）：`default-src 'none'`；
+  `script-src 'self' 'unsafe-inline' blob: data:`；`style-src 'self' 'unsafe-inline'`；`img-src 'self' data: blob:`；
+  `media-src 'self' data: blob:`；`font-src 'self' data:`；`connect-src` 与 `frame-src` 缺省 `'none'`；
+  `worker-src 'self' blob:`；`object-src 'none'`；`form-action 'none'`。权限策略关掉摄像头、麦克风、定位、屏幕捕获、
+  支付、USB 与剪贴板读取。
+- `asar:` `data:` 与 `blob:` 的 PNG、SVG 作为 `<img>` 的源都能显示；Canvas 2D（含 `toDataURL` / `toBlob`）、
+  `createImageBitmap`、IntersectionObserver、ResizeObserver、`matchMedia` 都在；`navigator.clipboard.writeText` 存在
+  （是否可写未测）。页面上没有 CSP 的 meta 标签，策略由自定义协议的响应头下发。
+- `asar:` Chromium 对「文件头完好、数据坏」的位图（魔数与尺寸块有效、数据块不是合法压缩流）给 `<img>` 派发的是 `load`
+  而不是 `error`：`naturalWidth` / `naturalHeight` 取自文件头，画面空白，`img.decode()` 一直不结算（既不 resolve 也不
+  reject）；同一份字节 `createImageBitmap`（传 Blob，或传这张已加载的 `<img>`）拒绝 `InvalidStateError`（2026-12-06
+  隔离实例 4.1.2 的引擎实测，探针是 IHDR 400 × 100、IDAT 不是 zlib 流的 PNG）。只认 `error` 的图片路径会把这种图
+  显示成空白（界面分册 §14、§15）。
+- `asar:` 焦点（2026-12-06 隔离实例 4.1.2 实测；实例在后台启动、窗口没有系统焦点，另用 CDP
+  `Emulation.setFocusEmulationEnabled` 让页面按「已聚焦」处理再测一遍，两种模式结果一致）：在沙箱视图页里，鼠标点置灰的
+  按钮、点不可聚焦的区域（标题文字）、点一个随即被移除的按钮（「重试」），`document.activeElement` 都落到 `body`；点
+  `tabindex="0"` 容器内部的文字则落到该容器。引擎对失去焦点的元素派发 `focusout`（`relatedTarget` 为空；焦点落到别的元素
+  时是该元素），派发时 `document.activeElement` 已是新位置；聚焦中的节点被移除时同样派发 `focusout`。只在容器根上监听
+  `keydown` 的浮层，焦点一出去键盘就全失灵（界面分册 §15「焦点圈」）。
+- `pub:` 页面发起的 `tools/call` 走 `viewHost.ts` 的 `request()` → MCP 客户端的 `callTool`，结果原样回传，这一段没有
+  额外的尺寸校验。页面发起的 `resources/read` 另有上限（`MCP_APPS_UI_READ_RESOURCE_MAX_BYTES`，8 MiB）与 MIME 白名单
+  （`packages/shared/src/mcp-apps/resourceMime.ts`）。MCP Apps 规范里 App 工具结果的上限（10 MiB）约束的是反方向
+  （模型调用页面提供的工具），不约束本功能的视图工具。真机上大回包（原图上限 20 MiB）在 P3 实机验收里量过
+  （2026-12-06 隔离实例 4.1.2）：接近上限的原图（约 19 MiB，一行应答是它的 base64、约 25 MiB）完整送到页面并显示；
+  超限与超像素的由 worker 直接回 `too_large`，字节不到页面。时延数字见阶段三证据（仓库外）。
+- `pub:` `window.zcode` 的完整形状见 `packages/desktop/src/renderer/src/plugin-sandbox/aliasApi.ts`（`ZcodeAliasApi`）：
+  除既有视图用到的几个成员外，还有 `readResource`、`openExternal`（只放行 http(s)）、`downloadFile`（宿主代存文件，
+  沙箱里 `<a download>` 被阻止）等；P3 都不使用。
+- `asar:` 视图页视口就是侧栏窗格：缺省约 415 × 743（设备像素比 2）；`hostContext.displayMode` 为 `fullscreen`，
+  `containerDimensions.width` 实测为 0，不能当宽度用，布局以页面自身的 `innerWidth` 与媒体 / 容器尺寸为准。

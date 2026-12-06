@@ -3522,6 +3522,13 @@ test('insights entry toggle saves through insights-entry with an optimistic upda
   assert.doesNotMatch(mobile.el.innerHTML, /zu-insights-entry/);
 });
 
+test('session assets toggle: mobile relay page does not render the row (desktop-only right-click feature)', () => {
+  const h = relaySettingsHarness({ sessionAssets: { enabled: true, bridge: true, extension: true } }), p = h.panel();
+  assert.equal(p.get('.zu-sa-enable').disabled, false);
+  const mobile = relaySettingsHarness({ sessionAssets: { enabled: true, bridge: true, extension: true } }, 'zh', { mobileMode: true }).panel();
+  assert.doesNotMatch(mobile.el.innerHTML, /zu-sa-enable/);
+});
+
 test('insights entry wiring stays three-way bound and the main-process contract holds', () => {
   assert.ok(source.includes('class="zu-insights-entry"'));             // 渲染
   assert.ok(source.includes('querySelector(".zu-insights-entry")'));   // 回显
@@ -3549,4 +3556,57 @@ test('v656: the developer keep-tooltip row sits last in the general section (aft
   const dev = frag.indexOf('class="zu-dev-keep-tip"'), kmb = frag.indexOf('class="zu-force-kmb"');
   assert.ok(kmb > 0 && dev > kmb, '排在「强制 K/M/B 单位」之后');
   assert.equal(frag.indexOf('class="zu-dev-keep-tip"', dev + 1), -1, '只有一行');
+});
+
+/* v660：⚙「ZCode 增强」→「资源中心」开关。真值在 config.json 的 session_assets_enabled，
+   主进程随插件状态推送 sessionAssets:{enabled,bridge,extension}；旧主进程（冷文件未重启）不推该字段 → 置灰 + 提示重启（同 insights 开关）。 */
+function saToggle(p, checked) {
+  const box = p.get('.zu-sa-enable'); box.checked = checked;
+  box.classList.contains = name => name === 'zu-sa-enable';
+  p.api.change({ target: box });
+}
+
+test('session assets toggle: a legacy main process (no sessionAssets frame) disables it and never queues a save', () => {
+  for (const value of [undefined, null, 'false', 0]) {
+    const h = relaySettingsHarness({ sessionAssets: value }), p = h.panel();
+    assert.equal(p.get('.zu-sa-enable').disabled, true, JSON.stringify(value));
+    assert.equal(p.get('.zu-sa-enable').checked, false, JSON.stringify(value));
+    assert.match(p.get('.zu-sa-status-line').textContent, /完全退出并重启/);
+  }
+  const h = relaySettingsHarness({}, 'en'), p = h.panel();
+  assert.match(p.get('.zu-sa-status-line').textContent, /quit ZCode completely/);
+  saToggle(p, true);
+  assert.equal(h.context.window.__zusagePluginRequests.length, 0, '旧主进程不认识这个动作：置灰期间点击不入队');
+});
+
+test('session assets toggle saves through session-assets after the icon row, with an optimistic update, rollback on failure and broadcast follow', () => {
+  const h = relaySettingsHarness({ sessionAssets: { enabled: true, bridge: true, extension: false } }), p = h.panel();
+  const enhance = p.el.innerHTML.match(/<section[^>]*data-sec="zcode-enhance"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.ok(enhance.includes('class="zu-sa-enable"'), '行渲染在「ZCode 增强」分区');
+  assert.ok(enhance.indexOf('zu-pico-enable') < enhance.indexOf('zu-sa-enable'), '排在「自定义项目图标」之后');
+  assert.ok(enhance.includes('class="pnote zu-sa-status-line"'), '状态行随行渲染（R2-MAJOR：settingRow 只有 3 参，状态行须拼进说明串而非第 4 参）');
+  assert.equal(p.get('.zu-sa-enable').disabled, false);
+  assert.equal(p.get('.zu-sa-enable').checked, true);
+  saToggle(p, false);
+  const req = h.context.window.__zusagePluginRequests.at(-1);
+  assert.deepEqual([req.action, req.enabled], ['session-assets', false]);
+  assert.equal(h.context.state.sessionAssets.enabled, false, '乐观更新');
+  h.receipt(false);
+  assert.equal(h.context.state.sessionAssets.enabled, true, '写失败回退到点击前的真值');
+  assert.equal(p.get('.zu-sa-enable').checked, true, '回退后勾选框回显真值');
+  saToggle(p, false);
+  h.receipt(true);
+  assert.equal(h.context.state.sessionAssets.enabled, false, '成功保持乐观值');
+  h.broadcast({ sessionAssets: { enabled: true, bridge: true, extension: true } });
+  assert.equal(h.context.state.sessionAssets.enabled, true, '广播覆盖本地状态');
+  assert.equal(p.get('.zu-sa-enable').checked, true);
+});
+
+test('session assets toggle wiring stays three-way bound and the main-process contract holds', () => {
+  assert.ok(source.includes('class="zu-sa-enable"'));             // 渲染
+  assert.ok(source.includes('querySelector(".zu-sa-enable")'));   // 回显
+  assert.ok(source.includes('contains("zu-sa-enable")'));         // change 委托
+  const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  assert.match(im, /req\.action === "session-assets" && typeof req\.enabled === "boolean"/);   // 分发
+  assert.match(im, /session_assets_enabled: enabled/);                                            // 写键
 });

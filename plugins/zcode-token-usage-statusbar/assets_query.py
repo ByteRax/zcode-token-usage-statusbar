@@ -56,6 +56,7 @@ MAX_TIMED_OUT = 100                 # diagnostics.timedOutSessions 最多列出�
 THUMB_MAX_BYTES = 2 * 1024 * 1024
 IMAGE_MAX_BYTES = 20 * 1024 * 1024
 IMAGE_MAX_PIXELS = 40000000
+FILE_MAX_BYTES = 32 * 1024 * 1024    # content 的 file 模式（动作分册 §3.2）：给「打开 / 另存为」的原始字节上限
 TEXT_MAX_BYTES = 64 * 1024
 INLINE_HASH_MAX_BYTES = 8 * 1024 * 1024
 DATA_URL_HEADER_MAX = 512          # 宿主 DATA_URL_HEADER_MAX_BYTES 同值
@@ -876,8 +877,11 @@ def classify_file_part(part, part_id, origin_session_id, fork_origin_session_id=
         if has_file_source or preview.get("truncated") is True:
             path = source["path"] if source and isinstance(source.get("path"), str) else url
             return _reference_outcome(out, path, part_id, origin_session_id, home, env)
-        # 小文本全文内嵌（无 source、未截断）：内嵌附件
+        # 小文本全文内嵌（无 source、未截断）：内嵌附件。url 是它自己的路径（@提及的小文本文件）——
+        # 记下来供定位符的加性字段 file 判定「磁盘上现在的那个文件」（动作分册 §3.1）；实体键仍按内容哈希
         out.update(source="upload", inline_kind="text")
+        if isinstance(url, str) and url:
+            out["path"] = url
         if not isinstance(text, str) or not text:
             out.update(availability="missing", reason="no_content")
         else:
@@ -916,13 +920,20 @@ def _reference_outcome(out, path, part_id, session_id, home, env):
 # ---------------------------------------------------------------- 范围与索引（数据分册 §4、§5）
 
 _AVAIL_RANK = {"available": 0, "unknown": 1, "changed": 2, "unsupported": 3, "missing": 4, "denied": 5}
+# 界面分册 §5：availability 筛选在六个投影取值之外另有 `unavailable`（实体的可用性不是 available 的归并）
+_AVAILABILITY_FILTERS = tuple(_AVAIL_RANK) + ("unavailable",)
+# 「不可用」= 已知不可用：缺失 / 无权限 / 已变动 / 不支持。`unknown` 是文件引用核对前的常态（§5.7、§8：核对后没变也回到
+# unknown），算进去等于把没核对过的引用都显示成不可用（2026-12-06 真机取证：勾上「显示文件引用」后，视图栏把核对前的
+# 引用全计入了「N 个不可用」）
+_UNAVAILABLE_SET = frozenset(("missing", "denied", "changed", "unsupported"))
+_AGENT_FILTERS = ("any", "only")
 _SOURCES = ("upload", "paste", "reference", "unknown")
 _STORAGES = ("artifact", "inline", "local-ref", "unknown")
 _SORTS = ("recent", "name", "size", "type")
-_MODES = ("thumbnail", "image", "text", "metadata")
+_MODES = ("thumbnail", "image", "text", "metadata", "file")
 # 文本与元信息模式只读前缀：元信息只需要文件头（魔数与尺寸）与按容器长度换算的完整字节数
 _CONTENT_BUDGET = {"thumbnail": THUMB_MAX_BYTES, "image": IMAGE_MAX_BYTES, "text": TEXT_MAX_BYTES,
-                   "metadata": 65536}
+                   "metadata": 65536, "file": FILE_MAX_BYTES}
 _BOUNDED_MODES = ("text", "metadata")
 _SORT_CACHE_MAX = 8                 # 搜索框每敲一个字就是一个新筛选：排序缓存只留最近几份
 _IMAGE_HEAD = 65536
@@ -1345,10 +1356,12 @@ class ScopeIndex(object):
         mime = best.declared_mime
         name = safe_display_name(best.raw_name, "image" if mime and mime.startswith("image/") else "file",
                                  best.part_id, mime)
+        member = self.members[self._member_pos[best.session_id]]     # 选中引用的根成员：界面上的「主会话」
         view = {"name": name, "casefold": name.casefold(), "type": asset_type_for(mime, name), "mime": mime,
                 "size": best.size, "storage": best.storage, "source": best.source,
                 "integrity": best.integrity, "image": best.image,
-                "contentHash": entity.key if entity.key.startswith("sha256:") else None}
+                "contentHash": entity.key if entity.key.startswith("sha256:") else None,
+                "sessionId": best.session_id, "sessionTitle": member["title"]}
         entity.view = view
         return view
 
@@ -1356,6 +1369,7 @@ class ScopeIndex(object):
         view = self._view(entity)
         asset = {"assetId": entity.asset_id, "type": view["type"], "name": view["name"], "storageKind": view["storage"],
                  "source": view["source"], "integrity": view["integrity"], "availability": entity.availability,
+                 "sessionId": view["sessionId"], "sessionTitle": view["sessionTitle"],
                  "firstSeenAt": entity.first_seen,
                  "lastSeenAt": entity.last_seen, "referenceCount": len(entity.refs),
                  "hasContent": any(ref.availability == "available" for ref in entity.refs)}
@@ -1422,8 +1436,16 @@ class ScopeIndex(object):
             return False
         if flt["archived"] == "only" and not any(ref.archived for ref in entity.refs):
             return False
-        if flt["availability"] and entity.availability != flt["availability"]:
-            return False
+        if flt["availability"]:
+            if flt["availability"] == "unavailable":     # 界面分册 §5：不可用 = 已知不可用（见 _UNAVAILABLE_SET）
+                if entity.availability not in _UNAVAILABLE_SET:     # 未知不算不可用：它是引用核对前的常态
+                    return False
+            elif entity.availability != flt["availability"]:
+                return False
+        if flt["timeFrom"] is not None and (entity.last_seen or 0) < flt["timeFrom"]:
+            return False                                 # 最近一次被引用的时间不早于下限（恰好相等算命中）
+        if flt["agent"] == "only" and not any(ref.agent_role for ref in entity.refs):
+            return False                                 # 任一引用带 agentRole 即命中
         if flt["query"] and flt["query"] not in self._view(entity)["casefold"]:
             return False
         return True
@@ -1605,6 +1627,8 @@ class ScopeIndex(object):
             # 解析器的 unsupported（条目异常、容器不是合法 data URL）在内容层归入 unavailable：失败态只用错误码
             return {"state": "unavailable" if container["state"] == "unsupported" else container["state"],
                     "reason": container["reason"]}
+        if mode == "file":
+            return _file_outcome(container["data"], ref.declared_mime or container["mime"])
         total = container["sizeBytes"] if container.get("truncated") else None
         return _content_outcome(container["data"], ref.declared_mime or container["mime"], mode, total)
 
@@ -1617,6 +1641,14 @@ class ScopeIndex(object):
                 return _embedded_text_outcome(_part_preview(body))
             if mode == "metadata":
                 return _declared_outcome(ref, _part_preview(body).get("text"))
+            if mode == "file":
+                text = _part_preview(body).get("text")      # 内嵌全文按 UTF-8 整段编码（动作分册 §3.2）
+                if not isinstance(text, str) or not text:
+                    return {"state": "unavailable", "reason": "no_content"}
+                encoded = text.encode("utf-8", "surrogatepass")
+                if len(encoded) > budget:
+                    return {"state": "too_large", "reason": "too_large"}
+                return _file_outcome(encoded, ref.declared_mime or "text/plain")
             return {"state": "unsupported_mime", "reason": "not_image"}
         if mode in _BOUNDED_MODES:
             data, total, reason = _decode_inline_prefix(body.get("url"), budget)
@@ -1626,6 +1658,8 @@ class ScopeIndex(object):
         data, availability, reason = _decode_inline_data(body.get("url"), budget)
         if data is None:
             return {"state": "too_large" if reason == "too_large" else "unavailable", "reason": reason}
+        if mode == "file":
+            return _file_outcome(data, ref.declared_mime or _inline_data_header_mime(body.get("url")))
         return _content_outcome(data, ref.declared_mime or _inline_data_header_mime(body.get("url")), mode)
 
     def _read_reference(self, con, schema, ref, mode):
@@ -1676,12 +1710,34 @@ class ScopeIndex(object):
         self._set_ref_state(ref, "changed" if changed else "unknown", "changed" if changed else None)
         return {"exists": True, "sizeBytes": info.st_size, "changed": changed}
 
+    def _entity_file(self, entity):
+        """加性字段 `file`（动作分册 §3.1）：沿「可用性最好、最新」的副本顺序取第一个文件引用副本——
+        路径通过 §7.3 的路径策略、且此刻 `lstat` 是常规文件才给出；不满足就缺席（None），附件类不冒充有原文件。
+        读取时授权复核同样生效：不在授权集合里的副本不去看盘。只 stat，不读取引用文件的内容。"""
+        for ref in self._copies(entity):
+            if ref.path is None or not self._ref_readable(ref):
+                continue
+            policy = classify_reference_path(ref.path, self._home, self._env)
+            if policy["state"] != "ok":
+                continue
+            info, _failure = _reference_file_info(policy["path"], ref.size)
+            if info is not None:
+                return info
+        return None
+
     def locator(self, asset_id):
-        """只给扩展进程写动作票据用（数据分册 §6）：调用时重新解析并做安全打开检查。"""
+        """只给扩展进程写动作票据用（数据分册 §6、动作分册 §3.1）：调用时重新解析并做安全打开检查。
+        加性字段：`collection` 是实体所在集合（default / references）；`file` 是实体对应的真实本地文件，
+        给「打开 / 定位 / 复制路径」优先用——提示词里的文件引用即使内嵌了全文，要打开的也是磁盘上现在的
+        那个文件，不是当时的快照。纯引用实体（没有任何带内容的副本）改为读盘判定：此刻不存在回
+        `local_missing`；是符号链接、目录或其它非常规文件回 `unsupported/not_regular_file`（worker 内部
+        异常码，由扩展进程映射成 unavailable）；被路径策略拒绝仍回 `denied`；`kind: "reference"` 的
+        `path` 与 `file.path` 是同一个值。"""
         entity = self._entity(asset_id)
         view = self._view(entity)
         failure = None
         kinds = set()
+        file_info = self._entity_file(entity)
         for ref in self._copies(entity):
             if ref.storage == "artifact" and ref.artifact is None:
                 failure = failure or AssetsQueryError("unavailable", ref.reason or "invalid_uri")
@@ -1703,17 +1759,20 @@ class ScopeIndex(object):
                     failure = failure or _entry_failure({"state": entry["state"], "reason": exc.reason}, exc.code)
                     continue
                 os.close(fd)
-                return {"kind": "artifact", "path": entry["path"], "suggestedName": view["name"],
-                        "mime": view["mime"], "sizeBytes": info.st_size}
+                return _locator_outcome("artifact", view, entity, path=entry["path"], size=info.st_size,
+                                        file_info=file_info)
             if ref.storage == "inline" and ref.availability == "available":
-                return {"kind": "inline", "partId": ref.part_id, "suggestedName": view["name"], "mime": view["mime"]}
+                return _locator_outcome("inline", view, entity, part_id=ref.part_id, file_info=file_info)
             if ref.entity.collection == "references" and ref.path is not None:
                 policy = classify_reference_path(ref.path, self._home, self._env)
                 if policy["state"] == "ok":
-                    return {"kind": "reference", "path": policy["path"], "suggestedName": view["name"],
-                            "mime": view["mime"]}
+                    info, disk_failure = _reference_file_info(policy["path"], ref.size)
+                    if info is not None:
+                        return _locator_outcome("reference", view, entity, path=policy["path"], file_info=info)
+                    failure = failure or disk_failure
+                    continue
                 failure = failure or AssetsQueryError(
-                    "denied" if policy["state"] == "denied" else "unavailable", policy["reason"])
+                    "denied" if policy["state"] == "denied" else "unsupported", policy["reason"])
         if failure is not None:
             raise failure
         if "artifact" in kinds:
@@ -1740,6 +1799,46 @@ def _entry_failure(entry, code=None):
     if entry["state"] == "missing" and code in (None, "unavailable", "denied"):
         return AssetsQueryError("artifact_missing", entry["reason"])
     return AssetsQueryError("artifact_missing" if code == "artifact_missing" else "unavailable", entry["reason"])
+
+
+def _reference_file_info(path, recorded_size):
+    """定位符加性字段 `file` 的此刻磁盘判定（动作分册 §3.1）：`lstat`（最后一个组件不是符号链接）是常规文件
+    才给 `{path, sizeBytes, changed}`；`changed` 为「副本记录的大小与此刻的大小都已知且不等」。
+    路径此刻不存在回 `(None, local_missing)`；是符号链接、目录或其它非常规文件回
+    `(None, unsupported/not_regular_file)`——`unsupported` 是 worker 内部异常码，由扩展进程映射成 unavailable；
+    其它 OS 错误回 `(None, unavailable/io_error)`。只 stat，不读取引用文件的内容。"""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, AssetsQueryError("local_missing", "local_missing")
+    except OSError:
+        return None, AssetsQueryError("unavailable", "io_error")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return None, AssetsQueryError("unsupported", "not_regular_file")
+    changed = recorded_size is not None and recorded_size != info.st_size
+    return {"path": path, "sizeBytes": info.st_size, "changed": changed}, None
+
+
+def _locator_outcome(kind, view, entity, path=None, size=None, part_id=None, file_info=None):
+    """locator 的成功应答（动作分册 §3.1）：既有字段原样，另带加性的 `collection`（实体所在集合）与
+    `file`（实体对应的真实本地文件；没有文件引用副本、路径被拒或此刻不是常规文件时缺席）。"""
+    out = {"kind": kind, "suggestedName": view["name"], "mime": view["mime"], "collection": entity.collection}
+    if path is not None:
+        out["path"] = path
+    if size is not None:
+        out["sizeBytes"] = size
+    if part_id is not None:
+        out["partId"] = part_id
+    if file_info is not None:
+        out["file"] = file_info
+    return out
+
+
+def _file_outcome(data, mime):
+    """`content` 的 file 模式（动作分册 §3.2）成功应答：原始字节整段给出、base64 编码。不做声明类型与魔数的
+    核对——另存为保存的就是当时的附件，类型不符由用户自己判断；应答里没有文件系统路径。"""
+    return {"state": "ok", "mime": mime or "application/octet-stream", "sizeBytes": len(data),
+            "data": base64.b64encode(data).decode("ascii")}
 
 
 def _part_preview(body):
@@ -1867,7 +1966,8 @@ def _decode_cursor(key, cursor):
 
 _SCOPE_KEYS = ("kind", "host", "hostId", "projectId", "sessionId", "workspaceKey")
 _MEMBER_KEYS = ("sessionId", "title", "archived", "status", "updatedAt")
-_FILTER_KEYS = ("collection", "type", "source", "storage", "session", "archived", "availability", "query")
+_FILTER_KEYS = ("collection", "type", "source", "storage", "session", "archived", "availability", "query",
+                "timeFrom", "agent")
 _ARCHIVED_FILTERS = ("include", "exclude", "only")
 _OP_KEYS = {
     "ping": (),
@@ -1894,7 +1994,7 @@ _OP_REQUIRED = {
     "locator": ("generation", "assetId"),
 }
 _DEFAULT_FILTER = {"collection": "default", "type": None, "source": None, "storage": None, "session": None,
-                   "archived": "include", "availability": None, "query": None}
+                   "archived": "include", "availability": None, "query": None, "timeFrom": None, "agent": "any"}
 
 
 def _canonical(value):
@@ -1990,12 +2090,19 @@ def _normalize_filter(value):
     _check_keys(value, _FILTER_KEYS, "bad_filter")
     flt = dict(_DEFAULT_FILTER)
     enums = {"collection": ("default", "references"), "type": ASSET_TYPES, "source": _SOURCES,
-             "storage": _STORAGES, "availability": tuple(_AVAIL_RANK), "archived": _ARCHIVED_FILTERS}
+             "storage": _STORAGES, "availability": _AVAILABILITY_FILTERS, "archived": _ARCHIVED_FILTERS,
+             "agent": _AGENT_FILTERS}
     for name, allowed in enums.items():
         if value.get(name) is not None:
             if not isinstance(value[name], str) or value[name] not in allowed:
                 raise _invalid("bad_filter_value")
             flt[name] = value[name]
+    if value.get("timeFrom") is not None:
+        # 非负整数毫秒时间戳（与 `updatedAt` 同口径：布尔值不是整数，负数与浮点、字符串一律拒绝）
+        when = value["timeFrom"]
+        if not _is_int(when) or when < 0:
+            raise _invalid("bad_filter_value")
+        flt["timeFrom"] = when
     if value.get("session") is not None:
         if not isinstance(value["session"], str) or not SESSION_ID_RE.match(value["session"]):
             raise _invalid("bad_filter_value")

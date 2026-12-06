@@ -949,7 +949,7 @@ test('failed/superseded/timeout acks map to neutral hints; superseded stays sile
   const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON });
   boot(ctx);
   const cases = [
-    [{ ok: false, status: 'failed', reason: 'denied' }, '需要会话读取授权后才能查看资源'],
+    [{ ok: false, status: 'failed', reason: 'denied' }, '需要会话读取授权：打开资源中心，在遮罩上点「去授权」'],
     [{ ok: false, status: 'failed', reason: 'scope_mismatch' }, '该对象已不在当前归属内，请刷新侧栏后重试'],
     [{ ok: false, status: 'failed', reason: 'remote_unsupported' }, '远程会话的资源暂不支持'],
     [{ ok: false, status: 'failed', reason: 'unsupported-version' }, '当前宿主版本不支持资源中心'],
