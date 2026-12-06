@@ -1,7 +1,7 @@
   /* ---------- 像素伙伴 ----------
    * 统一 Canvas 像素栅格渲染（对齐 obsidian-prism 像素风 + 参考 0DNANCY/agy-claude-style 互动与礼貌避让）：
    * 支持自由单宠配置（Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）与 4 快捷预设，
-   * 支持叠叠乐（v669 起上限 100 层、自由停放同权参与：找塔/当塔/随塔/下落上塔，含抽底补位与塔顶摇晃）、
+   * 支持叠叠乐（v670 起上限 100 层、自由停放同权参与：找塔/当塔/随塔/下落上塔，含抽底补位与塔顶摇晃）、
    * 抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
    * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
    * PC4 Beta：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
@@ -841,7 +841,7 @@
   }
 
   function zuMascotFindStackTarget(actors, actor, rec) {
-    // v669 起自由停放同样参与叠塔：free actor 既找塔也当塔。composer 维持「同地面」过滤；
+    // v670 起自由停放同样参与叠塔：free actor 既找塔也当塔。composer 维持「同地面」过滤；
     // free 舞台无地面概念（GroundY 恒 0），改由竖直邻近门把关——悬在塔顶上方 48px 以上不吸塔，
     // 贴近塔顶（或更低处）松手/落下才算叠。
     var cx = actor.x + actor.w / 2, groundY = zuMascotGroundY(rec, actor);
@@ -876,7 +876,7 @@
         a.squashUntil = now + 420;
         if (!under) {
           if (rec && rec.isFree) {
-            // v669 自由停放：失去塔基的新塔基原位接管（钳进安全边界），fx/fy 重归一但不落盘——
+            // v670 自由停放：失去塔基的新塔基原位接管（钳进安全边界），fx/fy 重归一但不落盘——
             // 用户下次拖动它才按自由停放规则提交位置。
             var fbC = zuMascotFreeBounds(rec, a);
             a.x = Math.max(fbC.x0, Math.min(fbC.x1, a.x));
@@ -912,14 +912,14 @@
         var b = a.stackedOn;
         a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(b.x + (b.w - a.w) / 2)));
         a.y = b.y - zuMascotStepH(b, a);
-        // 高塔摇晃封顶：摆幅按 min(d,9) 计，百层塔不放大成甩鞭（v669）
+        // 高塔摇晃封顶：摆幅按 min(d,9) 计，百层塔不放大成甩鞭（v670）
         var sway = (!reduced && d >= 3) ? Math.round(Math.sin(zuMascotTickIdx * 0.42 + d) * (Math.min(d, 9) - 1) * 1.4 * 10) / 10 : 0;
         a.el.style.transform = sway
           ? "translate3d(" + a.x + "px," + a.y + "px,0) rotate(" + sway + "deg)"
           : "translate3d(" + a.x + "px," + a.y + "px,0)";
         a.el.style.zIndex = String(Math.min(29, 2 + d * 2));   // 封顶低于拖拽层 30，深塔不盖住被拖演员
       } else if (rec && rec.isFree) {
-        // 自由停放塔基保持停放位（无队列地面概念），只归位层级（v669）
+        // 自由停放塔基保持停放位（无队列地面概念），只归位层级（v670）
         a.el.style.zIndex = "1";
       } else {
         var groundY = zuMascotGroundY(rec, a);
@@ -1247,7 +1247,7 @@
       }
       actor.homeX = actor.x;
       if (rec.isFree) {
-        // 自由停放（v669 起支持叠塔）：贴近塔顶松手即上塔（不落盘，位置随塔走）；否则落点即当前
+        // 自由停放（v670 起支持叠塔）：贴近塔顶松手即上塔（不落盘，位置随塔走）；否则落点即当前
         // 位置（已在安全边界内钳位），每次拖拽至多一次配置写入；被
         // blur/pointercancel/lostpointercapture/hidden/dispose 取消时不落盘也不上塔。
         var stackT = !cancelled ? zuMascotFindStackTarget(rec.actors, actor, rec) : null;
@@ -1750,7 +1750,7 @@
         zuMascotFreePopulate(zuMascotFreeRec);
       } else if (hostChanged) {
         for (var hi = 0; hi < zuMascotFreeRec.actors.length; hi++) {
-          // 塔身演员不重钳（v669）：位置由支撑对账，重钳会把骑者拽回旧停放位
+          // 塔身演员不重钳（v670）：位置由支撑对账，重钳会把骑者拽回旧停放位
           if (!zuMascotFreeRec.actors[hi].dragging && !zuMascotFreeRec.actors[hi].stackedOn) {
             zuMascotFreeApplyPos(zuMascotFreeRec, zuMascotFreeRec.actors[hi]);
           }
@@ -1808,7 +1808,7 @@
         var ra = rec.actors[ri];
         if (!ra || ra.dragging) continue;
         ra.userPlaced = false;
-        ra.stackedOn = null;   // 重置铺开即拆塔（v669）：全部演员回默认槽位
+        ra.stackedOn = null;   // 重置铺开即拆塔（v670）：全部演员回默认槽位
         zuMascotFreePlace(rec, ra, ri, total);
         if (ra.adapter && typeof zuPetLookInvalidateRect === "function") zuPetLookInvalidateRect(ra.adapter);
       }
@@ -1821,7 +1821,7 @@
       for (var i = 0; i < rec.actors.length; i++) {
         if (rec.actors[i].dragging) continue;
         if (rec.actors[i].flying) continue;   // 飞行体位置由物理步按最新 WinSize 钳制，FreeApplyPos 会双写/闪跳（D §1）
-        if (rec.actors[i].stackedOn) continue;   // 塔身演员由支撑对账（v669），不按停放位重钳
+        if (rec.actors[i].stackedOn) continue;   // 塔身演员由支撑对账（v670），不按停放位重钳
         if (rec.actors[i].adapter) zuMascotSyncSpriteBox(rec, rec.actors[i]);
         zuMascotFreeApplyPos(rec, rec.actors[i]);
       }
@@ -3115,7 +3115,7 @@
             else { a.y = Math.min(reg.y1, fb.hr.bottom); if (a.vy < 0) a.vy = 0; }
           }
           if (a.vy > 0 && rec.actors.length > 1) {
-            // v669 下落途中找塔：与 composer 同口径（下落且到达塔顶落点即叠上）；上塔不落盘
+            // v670 下落途中找塔：与 composer 同口径（下落且到达塔顶落点即叠上）；上塔不落盘
             var tf = zuMascotFindStackTarget(rec.actors, a, rec);
             rec.dbg += " | tf=" + (tf ? tf.kind : "null");
             if (tf && a.y >= tf.y - zuMascotStepH(tf, a)) {
@@ -3212,7 +3212,7 @@
           var ba = actors[bi];
           if (!ba || ba.dragging) continue;   // 拖拽中 actor 由指针权威，不参与
           var statik = ba.asleep || zuMascotPhysManualAsleep(ba) || rec.menuYield ||
-            (rec.isFree && !ba.flying);   // 睡眠/菜单 actor=静止障碍；v669 自由停放：停放中的演员同为静止障碍（用户摆位不被互撞推走）
+            (rec.isFree && !ba.flying);   // 睡眠/菜单 actor=静止障碍；v670 自由停放：停放中的演员同为静止障碍（用户摆位不被互撞推走）
           var bid = ba.physId || bi;
           byId[bid] = ba;
           bodies.push({
@@ -3310,7 +3310,7 @@
       });
     }
     if (zuMascotIsEnabled() && zuMascotFreeRec && zuMascotFreeRec.stage) {
-      // v669 自由停放入物理环：有界飞行/下落上塔/互撞由此驱动（此前 frec 从不进 PhysTick，
+      // v670 自由停放入物理环：有界飞行/下落上塔/互撞由此驱动（此前 frec 从不进 PhysTick，
       // freeThrow 起飞后无步进环，演员悬停冻结到任一取消出口才落定）
       if (zuMascotStepPhysics(zuMascotFreeRec.actors, Math.max(320, zuMascotWinSize().w), now, sc, zuMascotFreeRec)) keep = true;
       active += zuMascotPhysDynamicCount(zuMascotFreeRec);
@@ -3700,7 +3700,7 @@
     zuMascotEnvFxSync(rec, reduced, liftHidden || (rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide"));
     var sw = rec.stage.clientWidth || 320;
     if (rec.isFree) {
-      // 自由停放（v669 起支持叠塔）：先按支撑对账塔身（塔基保持停放位，无队列地面），再逐演员渲染；
+      // 自由停放（v670 起支持叠塔）：先按支撑对账塔身（塔基保持停放位，无队列地面），再逐演员渲染；
       // 其余钳位已在 FreeTick/拖拽路径完成
       var freeMaxDepth = zuMascotSyncTowerPositions(rec.actors, sw, reduced, rec);
       var freePose2 = rec.taskPose !== "success" && rec.taskPose !== "error" ? rec.taskPose : "";

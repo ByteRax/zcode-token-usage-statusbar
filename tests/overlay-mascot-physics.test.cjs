@@ -674,7 +674,7 @@ test('rAF scheduler: arms on dynamic bodies, writes positions single-point, diag
   h.ctx.zuMascotDispose();
 });
 
-/* ---------- v669 叠塔上限 100＋自由停放全权参与叠塔 ---------- */
+/* ---------- v670 叠塔上限 100＋自由停放全权参与叠塔 ---------- */
 
 const DEMO_PKG2 = {
   key: 'local-demo2', provider: 'local', id: 'demo2', displayName: 'Demo Pet 2',

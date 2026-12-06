@@ -224,7 +224,7 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
 
   const actors = stage.children.filter((ch) => ch.className.includes('zu-mascot-actor'));
   assert.equal(actors.length, 7);
-  // v669 起上限 100 层：6 层塔全数可叠；封顶用 100 层链式夹具验证（第 101 只被拒）
+  // v670 起上限 100 层：6 层塔全数可叠；封顶用 100 层链式夹具验证（第 101 只被拒）
   const fakeActors = Array.from({ length: 6 }, (_, i) => ({
     id: i, kind: i === 1 ? 'cat' : 'clawd', w: 72, x: i * 100, y: 0, stackedOn: null, dragging: false,
   }));

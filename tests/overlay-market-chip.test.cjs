@@ -71,6 +71,6 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
-  assert.match(S06, /var VERSION = "v658";/, 'VERSION 随批次顺延');
+  assert.match(S06, /var VERSION = "v670";/, 'VERSION 随批次顺延');
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
 });
