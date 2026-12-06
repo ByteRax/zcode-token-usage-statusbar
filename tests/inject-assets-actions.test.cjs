@@ -45,7 +45,7 @@ const CLEANUP = [];
 test.afterEach(() => { while (CLEANUP.length) CLEANUP.pop()(); });
 
 /* 环境：手动时钟 + 真临时目录 + 三个系统接口的桩。opts.fakeWatch 用假监听计数（不真的 fs.watch）；
- * opts.hooks 覆盖个别 fs 调用（注入竞态）。 */
+ * opts.hooks 覆盖个别 fs 调用（注入竞态）；opts.watchTap 在真 fs.watch 的事件上挂一个观察函数。 */
 function makeEnv(opts = {}) {
   const dir = opts.dir || tmp("zu-assets-actions-");
   const work = tmp("zu-assets-actions-work-");
@@ -58,8 +58,11 @@ function makeEnv(opts = {}) {
   };
   state.windows = (opts.windows || [{ id: 7 }]).map((w) => Object.assign({ isDestroyed: () => false }, w));
   let fsx = fs;
-  if (opts.hooks || opts.fakeWatch) {
+  if (opts.hooks || opts.fakeWatch || opts.watchTap) {
     fsx = Object.assign(Object.create(fs), opts.hooks || {});
+    if (opts.watchTap) {
+      fsx.watch = (target, listener) => fs.watch(target, (eventType, name) => { opts.watchTap(String(name)); listener(eventType, name); });
+    }
     if (opts.fakeWatch) {
       fsx.watch = (target, listener) => {
         const w = new EventEmitter();
@@ -238,9 +241,48 @@ test("监听：事件不带文件名时退化为扫一遍", async () => {
   assert.equal(readResult(env, TICKET_A).state, "succeeded");
 });
 
-test("监听：真实 fs.watch 下票据落盘即被赎回", async () => {
-  const env = makeEnv();
+test("监听：建立之后的下一拍补扫一次（fs.watch 刚返回时登记未必生效，那一瞬落盘的票据事件可能丢）；此后各拍不再扫", async () => {
+  const hook = { readdirs: 0 };
+  const env = makeEnv({ fakeWatch: true, hooks: { readdirSync: (dir, options) => { hook.readdirs += 1; return fs.readdirSync(dir, options); } } });
+  const before = hook.readdirs;                  // 区块加载时 P2 的启动清理已经读过目录
   env.sandbox.assetsTicketWatchSync(true);
+  const afterCreate = hook.readdirs;
+  assert.equal(afterCreate, before + 1, "建立时扫一遍");
+  writeTicket(env, pingBody(TICKET_A));   // 假监听不会报事件：当作事件丢了
+  env.state.clock = T0 + 499;
+  env.sandbox.assetsTicketWatchSync(true);
+  assert.equal(hook.readdirs, afterCreate, "同一拍里不重复扫");
+  assert.equal(noResult(env, TICKET_A), true);
+  env.state.clock = T0 + 500;
+  env.sandbox.assetsTicketWatchSync(true);
+  assert.equal(hook.readdirs, afterCreate + 1, "下一拍补扫一次");
+  await env.sandbox.assetsActionIdle();
+  assert.equal(readResult(env, TICKET_A).state, "succeeded");
+  for (const offset of [2500, 7500, 15000]) {
+    env.state.clock = T0 + offset;
+    env.sandbox.assetsTicketWatchSync(true);
+  }
+  assert.equal(hook.readdirs, afterCreate + 1, "此后不再周期扫描");
+  env.sandbox.assetsTicketWatchSync(false);
+  env.sandbox.assetsTicketWatchSync(true);
+  assert.equal(hook.readdirs, afterCreate + 2, "撤销后重建：建立时再扫一遍");
+  env.state.clock = T0 + 16000;
+  env.sandbox.assetsTicketWatchSync(true);
+  assert.equal(hook.readdirs, afterCreate + 3, "重建之后的下一拍同样补扫一次");
+});
+
+test("监听：真实 fs.watch 下票据落盘即被赎回", async () => {
+  const events = [];
+  const env = makeEnv({ watchTap: (name) => events.push(name) });
+  env.sandbox.assetsTicketWatchSync(true);
+  /* fs.watch 刚建好的一瞬写文件，事件可能丢（本机实测有百分之几）：先写几个名字不像票据的小文件，等监听确实报过事件
+     再写票据。这里要验的是「事件到达 → 赎回」，不是 fs.watch 自己的启动竞窗 */
+  for (let i = 0; i < 150 && events.length === 0; i += 1) {
+    fs.writeFileSync(path.join(env.dir, ".assets-watch-probe-" + i), "x");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.notEqual(events.length, 0, "15 秒内监听没有报过任何事件");
+  events.length = 0;
   writeTicket(env, pingBody(TICKET_A));
   const result = await waitResult(env, TICKET_A);
   assert.equal(result.state, "succeeded");
@@ -800,6 +842,76 @@ test("另存为：目标就是源文件 → denied/same_file，不问覆盖", as
   assert.deepEqual([result.state, result.error, result.reason], ["failed", "denied", "same_file"]);
   assert.equal(env.state.calls.messageBox.length, 0);
   assert.equal(fs.readFileSync(file.path, "utf8"), "hello");
+});
+
+test("受信主窗口：已销毁的、或者不是本机页面的主窗口不计数 → multi_window；好的窗口恰好剩一个才执行", async () => {
+  const seed = makeEnv();
+  const file = refFile(seed, "note.txt", "hello");   // 只借一个真实文件；下面每个环境各建各的窗口表
+  const cases = [
+    ["只有一个是已销毁的主窗口", [{ id: 7, isDestroyed: () => true }], ["failed", "multi_window", undefined]],
+    ["只有一个是外部页面的窗口", [{ id: 7, external: true }], ["failed", "multi_window", undefined]],
+    ["一个好的加一个已销毁的", [{ id: 7 }, { id: 8, isDestroyed: () => true }], ["succeeded", undefined, undefined]],
+    ["一个好的加一个外部页面的", [{ id: 7 }, { id: 8, external: true }], ["succeeded", undefined, undefined]],
+  ];
+  for (const [index, [label, windows, expected]] of cases.entries()) {
+    const env = makeEnv({ windows });
+    const r = await redeem(env, ticketBody("open", Object.assign({}, file, { ticket: hex32(60 + index) })));
+    assert.deepEqual([r.state, r.error, r.reason], expected, label);
+    assert.equal(env.state.calls.openPath.length, expected[0] === "succeeded" ? 1 : 0, label);
+  }
+});
+
+test("另存为的目标路径形状：与引用路径同一套规则（绝对、规范化、结尾不带分隔符、无控制字符；Windows 不带备用数据流与保留设备名），只多放开 UNC", () => {
+  const env = makeEnv({ fakeWatch: true });
+  const check = (p, impl) => env.sandbox.assetsDestCheck(p, impl);
+  const long = "a".repeat(4097);
+  for (const p of ["/Users/t/out.txt", "/tmp/a b/c.png", "/out.txt", "/"]) assert.equal(check(p, POSIX), null, p);
+  for (const p of ["", "out.txt", "./out.txt", "/tmp/x/../out.txt", "/tmp/./out.txt", "/tmp//out.txt", "/tmp/out.txt/", "/tmp/\u0001", long, null, 5, {}]) {
+    assert.equal(check(p, POSIX), "invalid_path", String(p));
+  }
+  for (const p of ["C:\\Users\\t\\out.txt", "D:\\a b\\c.png", "C:\\out.txt", "C:\\", "\\\\server\\share\\out.txt", "\\\\server\\share\\d\\e.txt"]) {
+    assert.equal(check(p, WIN), null, p);
+  }
+  for (const p of ["", "out.txt", "C:out.txt", "\\out.txt", "C:\\tmp\\x\\..\\out.txt", "C:\\tmp\\.\\out.txt", "C:\\tmp\\\\out.txt", "C:\\tmp\\out.txt\\",
+    "C:\\tmp\\out.txt:stream", "C:\\con.txt", "C:\\x\\nul.log", "C:\\x\\COM1.txt", "C:\\x\\lpt9 .txt", "\\\\.\\C\\x.txt", "\\\\?\\C:\\x\\y.txt",
+    "\\\\?\\UNC\\server\\share\\x.txt", "\\\\server\\share\\x.txt:stream", "\\\\server\\con\\x.txt", "C:\\tmp\\out\u0001.txt", "C:\\" + long,
+    "//server/share/x.txt"]) {
+    assert.equal(check(p, WIN), "invalid_path", p);
+  }
+  /* 引用路径不放开 UNC：同一个函数、同一个入参，差在第三个参数 */
+  assert.equal(env.sandbox.assetsPathCheck("\\\\server\\share\\out.txt", WIN), "invalid_path");
+  assert.equal(env.sandbox.assetsPathCheck("\\\\server\\share\\out.txt", WIN, true), null);
+});
+
+test("另存为：面板回的路径不合形状（带 .. 段）→ denied/invalid_path，不问覆盖、不写盘", async () => {
+  const env = makeEnv();
+  const file = refFile(env, "note.txt", "hello");
+  const destDir = path.join(env.work, "dest");
+  fs.mkdirSync(destDir);
+  env.state.saveAnswer = () => ({ canceled: false, filePath: destDir + "/../dest/out.txt" });   // 字符串拼接：不替它规范化
+  const r = await redeem(env, ticketBody("export", file));
+  assert.deepEqual([r.state, r.error, r.reason], ["failed", "denied", "invalid_path"]);
+  assert.deepEqual(listing(destDir), []);
+  assert.equal(env.state.calls.messageBox.length, 0);
+});
+
+test("另存为：拷贝途中源文件被截短（读到一半就没得读）→ changed/size_mismatch，目标不产生、不留临时文件", async () => {
+  let reads = 0;
+  const env = makeEnv({ hooks: { readSync: (fd, buffer, offset, length, position) => {
+    if (position !== null) return fs.readSync(fd, buffer, offset, length, position);   // 票据读取照常；拷贝用的是顺序读（position 为 null）
+    reads += 1;
+    return reads > 1 ? 0 : fs.readSync(fd, buffer, offset, length, position);
+  } } });
+  const file = refFile(env, "big.bin", Buffer.alloc(1024 * 1024 + 4096));   // 要读两块，第二块读不到
+  const destDir = path.join(env.work, "dest");
+  fs.mkdirSync(destDir);
+  const dest = path.join(destDir, "out.bin");
+  env.state.saveAnswer = () => ({ canceled: false, filePath: dest });
+  const r = await redeem(env, ticketBody("export", file));
+  assert.deepEqual([r.state, r.error, r.reason], ["failed", "changed", "size_mismatch"]);
+  assert.equal(reads, 2);
+  assert.equal(fs.existsSync(dest), false);
+  assert.deepEqual(listing(destDir), []);
 });
 
 test("另存为：面板关闭之后目标才冒出来 → denied/unsafe_destination（没经用户确认不覆盖），冒出来的文件原样留着", async () => {

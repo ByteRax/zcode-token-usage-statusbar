@@ -5478,6 +5478,7 @@ const ASSETS_DENY_FILE_NAMES = Object.freeze([".netrc", "credentials"]);
 const ASSETS_WIN_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;   // Windows 保留设备名（按第一个点之前、去掉尾部的点与空格之后判）
 let assetsTicketWatcher = null;                  // 票据目录监听：开关开着时存在，关闭即撤销
 let assetsTicketWatchFailedAt = 0;               // 监听建立失败或报错的时刻：冷却期内不再试
+let assetsTicketSweepAt = 0;                     // 建监听之后的补扫时刻（0 = 不欠）：见 assetsTicketWatchSync
 const assetsRedeemedTickets = new Map();         // ticket → 赎回时刻（记忆期内同一票据再出现按重放处理）
 let assetsActionChain = Promise.resolve();       // 动作串行：一次只执行一个（另存为的对话框开着时后面的排队）
 function assetsPathImpl() { return process.platform === "win32" ? path.win32 : path.posix; }
@@ -5502,15 +5503,17 @@ function assetsNameBad(name) {
   return ASSETS_CTRL_RE.test(name);
 }
 /* 路径字符串的形状（两套平台规则；pathImpl 作为入参，同一张用例表在 POSIX 与 win32 下各跑一遍）：绝对、规范化后与自身
- * 逐字相同（不含 . / .. 段与重复分隔符）、无控制字符；POSIX 不以 // 开头；Windows 只认「盘符 + 分隔符」的绝对路径，
- * 拒绝 UNC、设备命名空间、备用数据流与保留设备名。通过回 null，否则回 "invalid_path"。 */
-function assetsPathCheck(p, pathImpl) {
+ * 逐字相同（不含 . / .. 段与重复分隔符）、结尾不带分隔符、无控制字符；POSIX 不以 // 开头；Windows 只认「盘符 + 分隔符」的
+ * 绝对路径，拒绝 UNC、设备命名空间、备用数据流与保留设备名。allowUnc 为真（另存为的目标）时另接受 UNC 路径——网络共享
+ * 是用户在系统面板里选的正常去处；其余规则对目标照样适用（备用数据流与设备名写不得）。通过回 null，否则回 "invalid_path"。 */
+function assetsPathCheck(p, pathImpl, allowUnc) {
   if (typeof p !== "string" || p.length < 1 || p.length > ASSETS_PATH_MAX) return "invalid_path";
   if (ASSETS_CTRL_RE.test(p)) return "invalid_path";
   const win = pathImpl === path.win32;
   if (win) {
-    if (/^[\\/]{2}/.test(p)) return "invalid_path";
-    if (!/^[A-Za-z]:[\\/]/.test(p)) return "invalid_path";
+    if (/^[\\/]{2}/.test(p)) {
+      if (allowUnc !== true || /^[\\/]{2}[.?][\\/]/.test(p)) return "invalid_path";
+    } else if (!/^[A-Za-z]:[\\/]/.test(p)) return "invalid_path";
     if (p.slice(2).indexOf(":") >= 0) return "invalid_path";
   } else {
     if (p.charAt(0) !== "/") return "invalid_path";
@@ -5614,14 +5617,9 @@ function assetsTicketValid(body, ticket, nowMs) {
   if (body.action === "copy-path" && body.source !== "reference") return bad();
   return { ok: true };
 }
-/* 另存为的目标是用户在系统面板里选的路径：只要求绝对、规范化、无控制字符（不套用引用来源的 UNC / 保留设备名规则——
- * Windows 上直接选网络共享是正常用法）。回 null 或 "invalid_path"。 */
+/* 另存为的目标是用户在系统面板里选的路径：形状规则与引用路径同一套（assetsPathCheck），只多放开 UNC。回 null 或 "invalid_path"。 */
 function assetsDestCheck(p, pathImpl) {
-  if (typeof p !== "string" || p.length < 1 || p.length > ASSETS_PATH_MAX) return "invalid_path";
-  if (ASSETS_CTRL_RE.test(p)) return "invalid_path";
-  if (pathImpl.isAbsolute(p) !== true || pathImpl.normalize(p) !== p) return "invalid_path";
-  if (p.length > pathImpl.parse(p).root.length && p.endsWith(pathImpl.sep)) return "invalid_path";
-  return null;
+  return assetsPathCheck(p, pathImpl, true);
 }
 function assetsTrustedMainWindow() {   // 受信主窗口恰好一个时返回它（SA-09 同款计数），否则 null
   let found = null;
@@ -5660,10 +5658,16 @@ function assetsFinish(ticket, state, error, reason) {
 }
 function assetsActionIdle() { return assetsActionChain; }
 /* 监听的启停（分册 §5.1）：开关打开且接口齐备时保持一个运行目录监听；关闭即撤销。每次热更节拍都会调到这里，
- * 已有监听时不做事。建立失败或之后报错进入冷却，冷却期内不重建——不新增定时器。 */
+ * 已有监听时不做事。建立失败或之后报错进入冷却，冷却期内不重建——不新增定时器。
+ * 建立之后的下一拍补扫一次：fs.watch 刚返回时登记未必已经生效，那一瞬落盘的文件事件可能丢（macOS 上实测约百分之几，
+ * 隔 20 毫秒以上再写就没有丢过）；建立当时已经扫过一遍，补扫只管这两者之间落盘的票据。此后不再周期扫描。 */
 function assetsTicketWatchSync(on) {
   if (!on) { assetsTicketWatchClose(); return; }
-  if (assetsTicketWatcher || !assetsActionsSupported()) return;
+  if (assetsTicketWatcher) {
+    if (assetsTicketSweepAt !== 0 && Date.now() >= assetsTicketSweepAt) { assetsTicketSweepAt = 0; assetsSweepTickets(); }
+    return;
+  }
+  if (!assetsActionsSupported()) return;
   if (assetsTicketWatchFailedAt && Date.now() - assetsTicketWatchFailedAt < ASSETS_WATCH_RETRY_MS) return;
   try {
     fs.mkdirSync(HERE, { recursive: true });
@@ -5678,13 +5682,15 @@ function assetsTicketWatchSync(on) {
       try { watcher.close(); } catch (e) { }
     });
     assetsTicketWatcher = watcher;
+    assetsTicketSweepAt = Date.now() + 500;
   } catch (e) {
     assetsTicketWatchFailedAt = Date.now();
     return;
   }
-  assetsSweepTickets();   // 刚建立监听：把错过的票据补赎一遍（此外不周期性扫描）
+  assetsSweepTickets();   // 刚建立监听：把错过的票据补赎一遍
 }
 function assetsTicketWatchClose() {
+  assetsTicketSweepAt = 0;
   if (!assetsTicketWatcher) return;
   try { assetsTicketWatcher.close(); } catch (e) { }
   assetsTicketWatcher = null;
