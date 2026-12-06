@@ -7,7 +7,8 @@
     .sa-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .sa-logo { display: inline-flex; color: var(--sa-accent); }
     .sa-logo .sa-icon { width: 1.75em; height: 1.75em; }
-    .sa-title { font-size: 1.17em; font-weight: 650; line-height: 1.25; }
+    /* 标题不折行：窗格 239 宽时标题块只有 77 像素、六个字差一两像素放不下，折成两行把头部撑高 16 像素 */
+    .sa-title { font-size: 1.17em; font-weight: 650; line-height: 1.25; white-space: nowrap; }
     .sa-sub { color: var(--sa-muted); font-size: .83em; line-height: 1.3; }
     .sa-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
@@ -23,10 +24,18 @@
     .sa-btn-spin .sa-icon { animation: sa-spin 1s linear infinite; }
     @keyframes sa-spin { to { transform: rotate(360deg); } }
 
-    .sa-scopebar { display: flex; align-items: center; gap: 7px; margin: 0 12px 10px; padding: 6px 9px; min-height: 34px; background: var(--sa-card); border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); }
+    /* 范围条本身是尺寸容器：内容宽不足 322 像素（= 窗格不足 360：外边距 10×2、边框 1×2、内边距 8×2）时收起右侧的
+       「本地项目 · 含归档」提示，把宽度让给范围名称——范围名称是这一条的主角，提示只是注解。
+       实验室量过（2026-12-06）：提示在场时名称在 320 宽只有 101 像素、300 宽只有 81 像素；收起后是 192 像素起 */
+    .sa-scopebar { display: flex; align-items: center; gap: 7px; margin: 0 12px 10px; padding: 6px 9px; min-height: 34px; background: var(--sa-card); border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); container-type: inline-size; }
     .sa-scope-icon { display: inline-flex; color: var(--sa-accent); }
-    .sa-scope-name { font-weight: 600; flex: 1 1 auto; min-width: 0; }
-    .sa-scope-hint { flex: 0 0 auto; }
+    /* 范围名称只占一行、放不下用省略号（完整名称在 title 里）：折行会让范围条在常见的项目名长度下长高两三行
+       （真机取证：zcode-token-usage-statusbar 在 320 宽折成两行、300 宽折成三行） */
+    .sa-scope-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #sa-scope-hint { flex: 0 0 auto; }   /* 提示胶囊的骨架键就是 id；按类名 .sa-scope-hint 选不中它 */
+    @container (max-width: 321px) {
+      #sa-scope-hint { display: none; }
+    }
     .sa-pill { border: 1px solid var(--sa-border); color: var(--sa-muted); border-radius: var(--sa-r-full); padding: 1px 8px; white-space: nowrap; font-size: .92em; line-height: 1.5; }
     .sa-pill-accent { color: var(--sa-accent); border-color: var(--sa-accent); }
     .sa-pill-muted { color: var(--sa-faint); }

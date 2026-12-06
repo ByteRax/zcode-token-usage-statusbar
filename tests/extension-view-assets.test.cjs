@@ -1388,7 +1388,7 @@ test('窄屏列表的轨道数等于可见列数：名称 / 大小 / 状态三�
   assert.ok(list.length === 3, '窄屏列表三条轨道，实际：' + tracks[1].trim());
 });
 
-test('极窄时列表再收一列：滚动容器不足 300 像素只留 名称 / 大小，次要行不折行', async () => {
+test('极窄时列表再收一列：滚动容器不足 300 像素只留 名称 / 大小，次要行不折行；范围名称只占一行，极窄时让位给它', async () => {
   // 真机取证（2026-12-06，窗格拖到最小 239 像素）：窄屏的三条轨道把名称列挤到约 50 像素，行里只剩「im…」，
   // 次要行「1 次引用」折成两行压到下一行上。离线夹具没有 CSS 引擎，这里钉规则本身与它的位置；真实几何由真机 239 宽截图把关。
   const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
@@ -1411,7 +1411,20 @@ test('极窄时列表再收一列：滚动容器不足 300 像素只留 名称 /
   assert.ok(narrowRule >= 0 && narrowRule < start, '容器查询写在窄屏轨道规则之后：同特异度，靠先后盖过');
   const narrowHide = css.indexOf('.sa-app[data-sa-width="narrow"] .sa-col-source,');
   assert.ok(narrowHide >= 0 && narrowHide < start, '容器查询写在窄屏隐藏列规则之后');
+  // 范围条：名称单行省略号（完整名称在 title 里），折行会让范围条在常见的项目名长度下长高两三行；
+  // 内容宽不足 322 像素（= 窗格不足 360）时收起右侧提示，名称才有地方放（实验室量过：提示在场时名称在 320 宽只有 101 像素）
   const view = await boot(readyTools());
+  const name = /\.sa-scope-name \{([^}]*)\}/.exec(css);
+  assert.ok(name !== null && /\bwhite-space:\s*nowrap;/.test(name[1]) && /\boverflow:\s*hidden;/.test(name[1]) && /\btext-overflow:\s*ellipsis;/.test(name[1]),
+    '范围名称单行省略号：' + (name ? name[1].trim() : '没有规则'));
+  assert.ok(/\.sa-scopebar \{[^}]*\bcontainer-type:\s*inline-size;/.test(css), '范围条声明为尺寸容器');
+  const hintHead = '@container (max-width: 321px) {';
+  const hintAt = css.indexOf(hintHead);
+  assert.ok(hintAt >= 0 && css.slice(hintAt, css.indexOf('}', hintAt)).indexOf('#sa-scope-hint { display: none;') >= 0,
+    '极窄时范围条的提示收起（骨架键是 id，按类名选不中）：' + css.slice(hintAt, hintAt + 90));
+  assert.ok(/\.sa-title \{[^}]*\bwhite-space:\s*nowrap;/.test(css), '标题不折行：窗格 239 宽时只差一两像素，折行会把头部撑高');
+  assert.ok(view.doc.getElementById('sa-scope-hint') !== null && view.doc.querySelectorAll('.sa-scope-hint').length === 0, '提示胶囊带 id、没有同名类：规则必须按 id 写');
+  assert.ok(typeof view.doc.querySelector('.sa-scope-name').getAttribute('title') === 'string' && view.doc.querySelector('.sa-scope-name').getAttribute('title') === view.doc.querySelector('.sa-scope-name').textContent, '范围名称带 title（省略后仍能看到完整名称）');
   view.click('[data-sa-set-layout="list"]');
   await flush();
   const sub = view.doc.querySelectorAll('.sa-listrow[data-sa-id] .sa-listsub');
@@ -1450,8 +1463,8 @@ test('列表表头与条目行的列类名一一对应：样式按类名隐藏�
   // 样式里按宽度隐藏的每一个列类名，表头与行都得有
   const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
   // 极窄收列的容器查询复用窄屏前缀（见上一条用例），这里只按宽度档对账，截到它之前
-  const base = css.slice(0, css.indexOf('@container'));
-  assert.ok(base.length > 0 && base.length < css.length, '样式里有容器查询，分档规则在它之前');
+  const base = css.slice(0, css.indexOf('@container (max-width: 299px) {'));
+  assert.ok(base.length > 0 && base.length < css.length, '样式里有列表的容器查询，分档规则在它之前');
   const hidden = [];
   const rule = /\.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+(?:, \.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+)* \{ display: none; \}/g;
   let m = null;
