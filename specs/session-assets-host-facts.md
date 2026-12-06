@@ -14,6 +14,12 @@
   最近更新 / 按未读视图与「已置顶」分组里的行是 `li`，键原样是 `<workspaceKey>:<taskId>`；按分组视图分组内的行是 `div`，
   同时带 `data-grouped-task-key`（与 `data-task-item-key` 值相同），值是百分号编码的
   `encodeURIComponent(<workspaceKey> + "\u0000" + <taskId>)`——不含裸冒号，直接读 DOM 属性得到的是编码后的原文。
+- `asar:` 任务右键菜单有两种形态。按项目 / 最近更新 / 按未读视图与置顶行（Phase 0 实测）：
+  `task-group-move-menu` → 置顶 / 重命名 / 归档 / 标记为未读 → … → 复制会话 ID → 前往配置 → ─ → 查看调用轨迹 → ─ → 反馈问题；
+  按分组视图**分组内的行**（Phase 2 实测，Phase 0 只采过置顶行）：
+  `task-group-move-menu` → 移动到顶部 → ─ → 重命名 / 归档 / 标记为未读 → ─ → … → 前往配置 → ─ → 反馈问题，**没有「查看调用轨迹」**。
+  `pub:` 与之一致：`TaskActionMenuContent.tsx` 有「查看调用轨迹」，`project-sidebar/grouped/task-context-menu-content.tsx` 没有。
+  任务行不在 `[data-testid="virtual-project-row"]` 内部（项目行里任务行数为 0，Phase 2 实测）。
 - `pub:` `packages/ui/src/TaskListItem.tsx` 的 `taskItemKey` =
   `buildTaskWorkspaceKey(workspacePath, workspaceIdentity) + ":" + taskId`；`packages/ui/src/project-sidebar/grouped/ids.ts`
   的 `taskKey` = `buildTaskWorkspaceKey(…) + "\u0000" + taskId`，由 `TaskGroupedView.tsx` 作为 `dragId` 传给

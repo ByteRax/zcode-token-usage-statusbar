@@ -122,21 +122,23 @@ document 捕获阶段的 `contextmenu` 与 `pointerdown`（鼠标右键、触控
 |---|---|---|---|
 | 项目右键 | `[data-radix-menu-content][role="menu"]`，含 `virtual-project-context-*` 项、无 `aria-labelledby` | 有效期内的**项目行**捕获 | `virtual-project-worktrees` 项之后、`virtual-project-edit` 项之前（产品规格：Worktrees 后、编辑项目前）；模板取 `virtual-project-worktrees` 项 |
 | 项目「…」 | 同上但带 `aria-labelledby`，按它找到触发器与所在项目行 | 触发器所在的**项目行**（本地） | 同上：`virtual-project-worktrees` 之后、`virtual-project-edit` 之前 |
-| 任务右键 | 无 `aria-labelledby`；首项是 `task-group-move-menu`；含「前往配置」项且其后是「查看调用轨迹」项 | 有效期内未用的**任务行**捕获 | 「前往配置」项之后、「查看调用轨迹」项之前 |
+| 任务右键 | 无 `aria-labelledby`；首项是 `task-group-move-menu`；「前往配置」恰好命中一枚；其后是「查看调用轨迹」项（形态 A：按项目 / 最近更新 / 按未读视图与置顶行），或菜单里没有「查看调用轨迹」且「前往配置」之后只隔分隔线就是末项「反馈问题」（形态 B：按分组视图分组内的行） | 有效期内未用的**任务行**捕获 | 「前往配置」项之后：形态 A 在「查看调用轨迹」之前，形态 B 在其后的分隔线之前 |
 
-- **任务菜单的锚点是多语言文案表加结构签名**（总纲 SA-07）。文案表取宿主五种语言的两条键
-  （`appHeader.goToProviderConfig`、`taskList.viewModelTrajectory`），不得只匹配中文：
+- **任务菜单的锚点是多语言文案表加结构签名**（总纲 SA-07）。文案表取宿主五种语言的三条键
+  （`appHeader.goToProviderConfig`、`taskList.viewModelTrajectory`、`taskList.feedback`），不得只匹配中文：
 
-  | 语言 | 前往配置 | 查看调用轨迹 |
-  |---|---|---|
-  | zh-CN | 前往配置 | 查看调用轨迹 |
-  | en-US | Go to config | View model trajectory |
-  | ja-JP | 構成へ移動 | モデルの軌跡を表示 |
-  | ko-KR | 구성으로 이동 | 모델 호출 기록 보기 |
-  | ru-RU | К конфигурации | Траектория модели |
+  | 语言 | 前往配置 | 查看调用轨迹 | 反馈问题 |
+  |---|---|---|---|
+  | zh-CN | 前往配置 | 查看调用轨迹 | 反馈问题 |
+  | en-US | Go to config | View model trajectory | Report issue |
+  | ja-JP | 構成へ移動 | モデルの軌跡を表示 | 問題を報告 |
+  | ko-KR | 구성으로 이동 | 모델 호출 기록 보기 | 문제 신고 |
+  | ru-RU | К конфигурации | Траектория модели | Сообщить о проблеме |
 
-  比对前把项的 `textContent` 去首尾空白；两条文案在菜单里必须各恰好命中一个 `[role="menuitem"]`，且「前往配置」项在
-  「查看调用轨迹」项之前。任一条件不成立即不注入。
+  比对前把项的 `textContent` 去首尾空白；「前往配置」必须恰好命中一个 `[role="menuitem"]`。任务右键菜单有两种形态
+  （宿主 4.1.2 实测，[宿主事实](session-assets-host-facts.md) §1）：形态 A「查看调用轨迹」恰好命中一个且在「前往配置」
+  之后；形态 B 菜单里没有「查看调用轨迹」（命中数为零），「反馈问题」恰好命中一个、是菜单的末项、在「前往配置」之后，
+  且两者之间只有分隔线等非菜单项节点。任一条件不成立即不注入。
 - **项目菜单的两个锚点项必须都在**（`virtual-project-worktrees` 在前、`virtual-project-edit` 在后），否则不注入；
   既有「在 Finder 中打开」项随用户开关出现，不作锚点。多根项目的「查看文件」项数量可变，不按下标定位。
 - **工作区头部的任务下拉不注入**：它针对的是焦点会话，没有可信行身份；带 `aria-labelledby` 的任务菜单一律不注入。

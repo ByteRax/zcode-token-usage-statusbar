@@ -10,8 +10,9 @@
    * data-grouped-task-key 且是百分号编码的
    * encodeURIComponent(workspaceKey + NUL + taskId)）——workspaceKey 只是声明，权威在扩展进程。
    * 任务菜单宿主项没有稳定 testid，锚点是五种语言文案表（appHeader.goToProviderConfig、
-   * taskList.viewModelTrajectory）加结构签名（无 aria-labelledby、首项 task-group-move-menu、
-   * 两条文案各恰好命中一枚 role=menuitem 且先后有序）；锚点任一不成立即不注入（fail-closed）。
+   * taskList.viewModelTrajectory、taskList.feedback）加结构签名（无 aria-labelledby、首项
+   * task-group-move-menu、文案各恰好命中一枚 role=menuitem 且先后有序）；菜单有两种形态（分组视图
+   * 分组内的行没有「查看调用轨迹」），锚点任一不成立即不注入（fail-closed）。
    * 能力门只认插件状态帧的 sessionAssets:{enabled,bridge,extension} 三值严格为 true；状态帧变化
    * 由本分片在启动时对 window.__zusagePluginUpdate 做一次性包装来感知（dispose 按代际还原），
    * 开关运行中切换即挂/摘监听与观察器。进程级分片、顶层零副作用：监听器与观察器由 12 分片
@@ -32,6 +33,7 @@
   /* 任务菜单锚点文案表（宿主五种语言；宿主新增语言时该语言下不注入，需随宿主更新） */
   var ZU_SA_LBL_GO = ["前往配置", "Go to config", "構成へ移動", "구성으로 이동", "К конфигурации"];
   var ZU_SA_LBL_TRAJ = ["查看调用轨迹", "View model trajectory", "モデルの軌跡を表示", "모델 호출 기록 보기", "Траектория модели"];
+  var ZU_SA_LBL_FEEDBACK = ["反馈问题", "Report issue", "問題を報告", "문제 신고", "Сообщить о проблеме"];   // 分组视图菜单的末项
   /* 回执原因到中性提示的双语文案表（§3.6；不拼入任何来自 scope 的值） */
   var ZU_SA_HINT_BUSY = ["资源中心正忙，请稍后重试", "The asset center is busy; try again shortly"];
   var ZU_SA_HINT_UNAVAIL = ["资源中心不可用（需要较新的插件与主桥）", "Asset center is unavailable (newer plugin and bridge required)"];
@@ -299,6 +301,22 @@
     if (!item) return;
     menu.insertBefore(item, ed);   // worktrees 之后、edit 之前
   }
+  /* from 与 to 是同一菜单的直属兄弟，且两者之间只有非菜单项节点（分隔线等） */
+  function zuSaOnlyNonItemsBetween(from, to) {
+    try {
+      if (!from || !to || !from.parentNode || from.parentNode !== to.parentNode) return false;
+      var n;
+      for (n = from.nextElementSibling; n && n !== to; n = n.nextElementSibling) {
+        if (n.getAttribute && n.getAttribute("role") === "menuitem") return false;
+      }
+      return n === to;
+    } catch (e) { return false; }
+  }
+  /* 任务右键菜单有两种形态（宿主 4.1.2 实测）：按项目 / 最近更新 / 按未读视图与置顶行是「前往配置」之后
+   * 「查看调用轨迹」（形态 A）；按分组视图分组内的行没有「查看调用轨迹」，「前往配置」之后只隔分隔线就是
+   * 末项「反馈问题」（形态 B）。两种都要求：无 aria-labelledby、首项是 task-group-move-menu、「前往配置」
+   * 恰好命中一枚；形态 A 另要求「查看调用轨迹」恰好一枚且在其后，形态 B 另要求「反馈问题」恰好一枚、是末项、
+   * 在其后且中间没有别的菜单项。任一条件不成立即不注入。 */
   function zuSaScanTaskMenu(menu) {
     var items = null;
     try { items = menu.querySelectorAll("[role='menuitem']"); } catch (e) { return; }
@@ -307,18 +325,25 @@
     var ft = null;
     try { ft = first.getAttribute("data-testid"); } catch (e1) { ft = null; }
     if (ft !== "task-group-move-menu") return;   // 结构签名：首项是移动分组子菜单
-    var giEl = null, tiEl = null, gi = -1, ti = -1, hg = 0, ht = 0;
+    var giEl = null, tiEl = null, fiEl = null, gi = -1, ti = -1, fi = -1, hg = 0, ht = 0, hf = 0;
     for (var k = 0; k < items.length; k++) {
       var t = String(items[k].textContent || "").replace(/^\s+|\s+$/g, "");
       if (ZU_SA_LBL_GO.indexOf(t) >= 0) { hg++; gi = k; giEl = items[k]; }
       else if (ZU_SA_LBL_TRAJ.indexOf(t) >= 0) { ht++; ti = k; tiEl = items[k]; }
+      else if (ZU_SA_LBL_FEEDBACK.indexOf(t) >= 0) { hf++; fi = k; fiEl = items[k]; }
     }
-    if (hg !== 1 || ht !== 1 || ti <= gi) return;   // 两条文案各恰好命中一枚且有序，否则不注入
+    if (hg !== 1) return;
+    var before = null;
+    if (ht === 1 && ti > gi) {
+      before = tiEl;   // 形态 A：「前往配置」之后、「查看调用轨迹」之前
+    } else if (ht === 0 && hf === 1 && fi === items.length - 1 && fi > gi && zuSaOnlyNonItemsBetween(giEl, fiEl)) {
+      try { before = giEl.nextElementSibling; } catch (eB) { return; }   // 形态 B：紧跟「前往配置」（其后分隔线之前）；没有后继即追加
+    } else return;
     var rec = zuSaFreshRec("task");
     if (!rec) return;
     var item = zuSaBuildItem(giEl, "task", rec);
     if (!item) return;
-    menu.insertBefore(item, tiEl);   // 「前往配置」之后、「查看调用轨迹」之前
+    menu.insertBefore(item, before);   // 「前往配置」之后
   }
   function zuSaScanMenu(menu) {
     try { if (menu.querySelector("[" + ZU_SA_ATTR + "]")) return; } catch (e0) { return; }   // 幂等

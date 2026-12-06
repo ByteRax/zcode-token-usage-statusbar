@@ -117,6 +117,7 @@ class FakeEl {
 /* 多语言锚点文案（宿主五种语言的两条键） */
 const GO = ['前往配置', 'Go to config', '構成へ移動', '구성으로 이동', 'К конфигурации'];
 const TRAJ = ['查看调用轨迹', 'View model trajectory', 'モデルの軌跡を表示', '모델 호출 기록 보기', 'Траектория модели'];
+const FEEDBACK = ['反馈问题', 'Report issue', '問題を報告', '문제 신고', 'Сообщить о проблеме'];
 const VIEW_ID = 'extension-view:zcode-token-usage-statusbar@market-x/session-assets';
 const CAPS_ON = { sessionAssets: { enabled: true, bridge: true, extension: true } };
 
@@ -199,6 +200,22 @@ function makeTaskRow(wsKey, taskId, opts) {
   return { row, sec };
 }
 function encTaskKey(wsKey, taskId) { return encodeURIComponent(wsKey + '\u0000' + taskId); }
+/* 按分组视图分组内行的任务右键菜单（宿主 4.1.2 实测：移动到分组 → 移动到顶部 → ─ → 重命名 / 归档 / 标记为未读
+   → ─ → … → 前往配置 → ─ → 反馈问题；没有「查看调用轨迹」） */
+function makeGroupedTaskMenu(lang, opts) {
+  opts = opts || {};
+  const move = menuItem('task-group-move-menu', '移动到分组');
+  const top = menuItem(null, '移动到顶部');
+  const rename = menuItem(null, '重命名任务');
+  const archive = menuItem(null, '归档任务');
+  const unread = menuItem(null, '标记为未读');
+  const copy = menuItem(null, '复制路径');
+  const go = menuItem(null, opts.goText !== undefined ? opts.goText : GO[lang]);
+  const fb = menuItem(null, opts.fbText !== undefined ? opts.fbText : FEEDBACK[lang]);
+  const sep = () => new FakeEl('hr');
+  const menu = makeMenu([move, top, sep(), rename, archive, unread, sep(), copy, go, sep(), fb]);
+  return { menu, move, go, fb, copy };
+}
 
 function makeCtx(opts) {
   opts = opts || {};
@@ -642,6 +659,68 @@ test('task menu refuses duplicated anchor labels, wrong order or wrong first ite
   assert.equal(ourItemOf(dup), null, '文案重复不注入');
   assert.equal(ourItemOf(rev), null, '顺序不对不注入');
   assert.equal(ourItemOf(noFirst), null, '首项不是 task-group-move-menu 不注入');
+});
+
+for (let lang = 0; lang < 5; lang++) {
+  test('grouped-view task menu (no trajectory item) injects right after "go to config" in all five host languages (' + GO[lang] + ')', () => {
+    const { menu, go, fb } = makeGroupedTaskMenu(lang);
+    const wsKey = '/tmp/ws';
+    const taskId = 'sess_grp';
+    const key = encTaskKey(wsKey, taskId);
+    const { row } = makeTaskRow(wsKey, taskId, { key, grouped: key });   // 分组视图的行是 div、带两个键属性
+    const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON });
+    boot(ctx);
+    fireCtxMenu(ctx, row);
+    runScan(ctx);
+    const item = ourItemOf(menu);
+    assert.ok(item, '该语言下注入');
+    assert.equal(menu.children[menu.children.indexOf(item) - 1], go, '紧跟「前往配置」');
+    assert.equal(menu.children[menu.children.indexOf(item) + 1].tag, 'hr', '在其后的分隔线之前');
+    assert.equal(menu.querySelectorAll("[role='menuitem']").slice(-1)[0], fb, '「反馈问题」仍是末项');
+    assert.equal(item.children[0].text, '查看会话资源', '任务菜单原生项没有图标，不加强加的图标');
+    item.click();
+    assert.equal(ctx.requests[0].action, 'assets-open');
+    assert.equal(ctx.requests[0].extra.scope.workspaceKey, wsKey);
+    assert.equal(ctx.requests[0].extra.scope.sessionId, taskId);
+  });
+}
+
+test('grouped-view task menu: without a separator the entry lands right before the feedback item', () => {
+  const go = menuItem(null, '前往配置');
+  const fb = menuItem(null, '反馈问题');
+  const menu = makeMenu([menuItem('task-group-move-menu', '移动到分组'), go, fb]);
+  const { row } = makeTaskRow('/tmp/ws', 'sess_grp2');
+  const ctx = makeCtx({ menus: [menu], pluginState: CAPS_ON });
+  boot(ctx);
+  fireCtxMenu(ctx, row);
+  runScan(ctx);
+  const item = ourItemOf(menu);
+  assert.ok(item, '「前往配置」直接挨着末项「反馈问题」也注入');
+  assert.equal(menu.children[menu.children.indexOf(item) - 1], go);
+  assert.equal(menu.children[menu.children.indexOf(item) + 1], fb);
+});
+
+test('grouped-view shape refuses: feedback not last, duplicated feedback or trajectory, another item in between, or no closing anchor', () => {
+  const mv = () => menuItem('task-group-move-menu', '移动到分组');
+  const hr = () => new FakeEl('hr');
+  const cases = [
+    ['feedback not last', makeMenu([mv(), menuItem(null, '前往配置'), hr(), menuItem(null, '反馈问题'), menuItem(null, '其它项')])],
+    ['duplicated feedback', makeMenu([mv(), menuItem(null, '前往配置'), hr(), menuItem(null, '反馈问题'), menuItem(null, '反馈问题')])],
+    ['duplicated feedback, the extra one before go-to-config', makeMenu([mv(), menuItem(null, '反馈问题'), hr(), menuItem(null, '前往配置'), hr(), menuItem(null, '反馈问题')])],
+    ['feedback label elsewhere, other closing item', makeMenu([mv(), menuItem(null, '反馈问题'), menuItem(null, '前往配置'), hr(), menuItem(null, '其它项')])],
+    ['another item between', makeMenu([mv(), menuItem(null, '前往配置'), menuItem(null, '其它项'), hr(), menuItem(null, '反馈问题')])],
+    ['duplicated trajectory', makeMenu([mv(), menuItem(null, '前往配置'), menuItem(null, '查看调用轨迹'), menuItem(null, '查看调用轨迹'), hr(), menuItem(null, '反馈问题')])],
+    ['no closing anchor', makeMenu([mv(), menuItem(null, '前往配置'), hr(), menuItem(null, '其它项')])],
+    ['feedback before go-to-config', makeMenu([mv(), menuItem(null, '反馈问题'), hr(), menuItem(null, '前往配置')])],
+    ['grouped shape with aria-labelledby', (() => { const m = makeMenu([mv(), menuItem(null, '前往配置'), hr(), menuItem(null, '反馈问题')], { labelledby: 'x' }); return m; })()],
+  ];
+  const { row } = makeTaskRow('/tmp/ws', 'sess_ok');
+  const ctx = makeCtx({ menus: cases.map((c) => c[1]), pluginState: CAPS_ON });
+  boot(ctx);
+  fireCtxMenu(ctx, row);
+  runScan(ctx);
+  for (const [note, menu] of cases) assert.equal(ourItemOf(menu), null, note + ' 不注入');
+  assert.deepEqual(ctx.requests, [], '也不发起请求');
 });
 
 test('workspace header task dropdown (aria-labelledby) is never injected', () => {
