@@ -5,7 +5,8 @@
 契约见 specs/dev-loop-speed.md：任一步失败即非零退出；--list 不起子进程；子进程起不来算那一步失败；
 子进程输出按字节读、UTF-8 解不开再按区域代码页解；Node 子进程自带 ELECTRON_RUN_AS_NODE=1；
 看门狗按父子关系盯整棵进程树，任一进程超限即整树终止；--guard 透传退出码、被终止为 3；
-默认/--full 恒为完整检查（没有 PASS 缓存），--changed 只在能证明覆盖面时选测，否则回退全量；
+默认/--full 是完整检查：同一棵树、同一环境 30 分钟内的全量通过结果可直接复用（--fresh 强制真跑），
+--changed 只在能证明覆盖面时选测，否则回退全量；Python 按文件分片并行，失败定位到文件；
 退出码 0 但缺汇总 / 0 用例 / 被看门狗终止一律不判绿。
 """
 import contextlib
@@ -275,6 +276,25 @@ def _forget(pid_file):
 
 GREEN = {"node-test": (0, "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n"),
          "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
+# 单个 Node 运行器写出的 junit（Node 26 实测形状：file 是绝对路径）与 unittest 运行器下的失败行（模块名是顶层模块名）
+JUNIT = (f'<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n'
+         f'\t<testcase name="passes" classname="test" file="{ROOT / "tests" / "overlay-tps-chip.test.cjs"}"/>\n'
+         f'\t<testcase name="crashed case" classname="test" file="{ROOT / "tests" / "overlay-speed-slot.test.cjs"}">'
+         f'<failure type="testCodeFailure" message="boom"/></testcase>\n'
+         f'\t<testcase name="second fails" classname="test" file="{ROOT / "tests" / "overlay-tps-chip.test.cjs"}">'
+         f'<failure type="testCodeFailure" message="boom"/></testcase>\n'
+         f'</testsuites>\n')
+_BAR = "=" * 70 + "\n"
+_RULE = "-" * 70 + "\n"
+
+
+def _unittest_red(*modules):
+    """unittest 运行器下的失败输出：每个模块一条 `FAIL: test_bad (模块.SomeCase.test_bad)`。"""
+    body = ".F" * len(modules) + "\n"
+    for module in modules:
+        body += (_BAR + f"FAIL: test_bad ({module}.SomeCase.test_bad)\n" + _RULE
+                 + "Traceback (most recent call last):\nAssertionError: boom\n\n")
+    return body + _RULE + f"Ran {2 * len(modules)} tests in 0.010s\n\nFAILED (failures={len(modules)})\n"
 RUNNER, CHILD, GRANDCHILD, STRANGER, ORPHAN = 700001, 700002, 700003, 700004, 700005
 PY_ROOT, PY_CHILD = 800001, 800002
 # node --test 运行器的进程树：每个测试文件一个子进程。另有两个大进程不属于这棵树——命令一样的那个，
@@ -504,15 +524,449 @@ class CheckAllParseTests(unittest.TestCase):
         files = check_all.relative_test_paths(check_all.node_test_files())
         ordered = check_all.order_node_files_lpt(files)
         self.assertEqual(sorted(ordered), sorted(files), "重排只改顺序，不改集合")
-        self.assertEqual(ordered[:3], ["tests/overlay-pill-theme-compact-speed-slot.test.cjs",
-                                       "tests/overlay-pill-theme-speed-slot.test.cjs", "tests/overlay-pill-theme.test.cjs"],
-                         "实证最慢的三个文件排最前（原单文件按顶层用例拆出来的三个）")
-        rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
-        self.assertEqual(rest, sorted(rest), "其余文件维持字典序")
         for name in check_all._SLOW_NODE_PRIORITY:
             self.assertIn(name, files, f"优先表里的 {name} 必须是真实存在的测试文件")
+        # 优先表按实测耗时从长到短：pill-theme 一族拆分后最长的两个浏览器夹具排最前
+        self.assertEqual(ordered[:2], ["tests/overlay-pill-theme-compact-interactions.test.cjs",
+                                       "tests/overlay-pill-theme-compact-settle.test.cjs"])
+        rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
+        self.assertEqual(rest, sorted(rest), "其余文件维持字典序")
         node, _ = check_all.test_commands("node", lpt=True)
-        self.assertEqual(node[2][3], "tests/overlay-pill-theme-compact-speed-slot.test.cjs")
+        self.assertEqual(node[2][-len(files):][0], ordered[0], "运行器命令行里第一个测试文件就是优先表的第一个")
+
+
+class CheckAllShardAndLocateTests(unittest.TestCase):
+    """2026-12 起的 Python 分片、失败定位、耗时表、内容指纹、结果复用、基线对照与两把锁的纯函数。
+    除内容指纹用例在自己的临时 git 仓库里跑真实 git 外，全部不碰 main()、不起测试进程。"""
+
+    def _tmp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(_cleanup_tempdir, tmp)
+        return Path(tmp.name)
+
+    @staticmethod
+    def _git(repo, *args):
+        proc = subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                               "-c", "commit.gpgsign=false", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
+        assert proc.returncode == 0, f"git {args} 失败：{proc.stderr}"
+        return proc.stdout
+
+    # ---- Python 分片与耗时表 ----
+
+    def test_shard_lpt_puts_the_longest_file_first_and_is_input_order_independent(self):
+        files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py"]
+        timings = {"python": {"test_a.py": 100.0, "test_b.py": 60.0, "test_c.py": 40.0, "test_d.py": 10.0}}
+        shard = check_all.shard_python_files(files, 2, timings)
+        # 长的先放、每次放给当前最闲的一片：a 先独占一片，b+c 追平它之后 d 只能并到 a 那片（更重，所以排在前、先启动）
+        self.assertEqual(shard, [["tests/test_a.py", "tests/test_d.py"], ["tests/test_b.py", "tests/test_c.py"]])
+        self.assertEqual(check_all.shard_python_files(list(reversed(files)), 2, timings), shard)
+        self.assertEqual(sorted(name for part in shard for name in part), sorted(files), "分片不改集合、不丢不重")
+
+    def test_shard_without_timings_splits_by_name_and_never_exceeds_the_file_count(self):
+        files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py"]
+        expected = [["tests/test_a.py", "tests/test_c.py"], ["tests/test_b.py", "tests/test_d.py"]]
+        self.assertEqual(check_all.shard_python_files(files, 2, {"python": {}}), expected)
+        self.assertEqual(check_all.shard_python_files(files, 2, None), expected)
+        self.assertEqual(check_all.shard_python_files(files, 1, {"python": {}}), [sorted(files)])
+        self.assertEqual(check_all.shard_python_files(files, 9, {"python": {}}), [[name] for name in sorted(files)],
+                         "片数不会超过文件数")
+        self.assertEqual(check_all.shard_python_files([], 4, {"python": {}}), [], "没有文件就没有片")
+
+    def test_shard_treats_files_missing_from_the_table_as_the_median_of_known_ones(self):
+        files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py"]
+        partial = {"python": {"test_a.py": 100.0, "test_d.py": 10.0}}
+        full = {"python": {"test_a.py": 100.0, "test_b.py": 100.0, "test_c.py": 100.0, "test_d.py": 10.0}}
+        self.assertEqual(check_all.shard_python_files(files, 2, partial), check_all.shard_python_files(files, 2, full))
+
+    def test_load_timings_tolerates_a_missing_or_corrupt_table(self):
+        base = self._tmp()
+        self.assertEqual(check_all.load_timings(base / "missing.json"), {"python": {}})
+        target = base / "t.json"
+        for broken in ("not json", "[]", '{"python": [1, 2]}', '{"python": "x"}', '{"python": null}'):
+            target.write_text(broken, encoding="utf-8")
+            with self.subTest(broken=broken):
+                self.assertEqual(check_all.load_timings(target), {"python": {}})
+        target.write_text(json.dumps({"python": {
+            "test_a.py": 12.5, "test_b.py": 0, "test_c.py": True, "test_d.py": -3, "test_e.py": "9", "test_f.py": None,
+            "test_g.py": float("nan"), "test_h.py": float("inf"), "notes": 3}}), encoding="utf-8")
+        self.assertEqual(check_all.load_timings(target), {"python": {"test_a.py": 12.5, "test_b.py": 0.0, "notes": 3.0}},
+                         "坏条目逐个丢弃，数值条目照用（非测试文件的名字查不到，无害）")
+
+    def test_test_commands_shards_python_by_file_and_keeps_the_single_shard_step_id(self):
+        files = ["tests/test_b.py", "tests/test_a.py"]
+        single = check_all.test_commands("node", [], files, jobs=2, python_jobs=1)
+        self.assertEqual([step[3] for step in single], ["python-test"])
+        self.assertEqual(single[0][1], "python -m unittest")
+        self.assertEqual(single[0][2], [sys.executable, "-B", "-c", check_all._PY_RUNNER, "tests/test_a.py", "tests/test_b.py"])
+        two = check_all.test_commands("node", [], files, jobs=2, python_jobs=2)
+        self.assertEqual([step[3] for step in two], ["python-test-01", "python-test-02"])
+        self.assertEqual([step[2][4:] for step in two], [["tests/test_a.py"], ["tests/test_b.py"]])
+        self.assertIn("[python-test-01]", two[0][1])
+        self.assertEqual(check_all.test_commands("node", [], [], jobs=2, python_jobs=4), [], "某一语言没有文件就不起该运行器")
+
+    def test_test_commands_adds_the_junit_reporter_next_to_tap_for_a_single_runner(self):
+        junit = Path("wd") / "node-junit.xml"
+        plain, = check_all.test_commands("node", ["tests/a.test.cjs"], [])
+        self.assertEqual(plain[2], ["node", "--test", "--test-reporter=tap", "tests/a.test.cjs"])
+        rich, = check_all.test_commands("node", ["tests/a.test.cjs"], [], jobs=3, junit_path=junit)
+        self.assertEqual(rich[2], ["node", "--test", "--test-concurrency=3", "--test-reporter=tap",
+                                   "--test-reporter-destination=stdout", "--test-reporter=junit",
+                                   f"--test-reporter-destination={junit}", "tests/a.test.cjs"])
+        split = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], [], jobs=2,
+                                        concurrency_flag=False, junit_path=junit)
+        self.assertEqual([step[3] for step in split], ["node-test-001", "node-test-002"])
+        self.assertTrue(all(not any("junit" in part for part in step[2]) for step in split),
+                        "逐文件模式下每一步就是一个文件，不需要 junit")
+
+    # ---- 失败定位 ----
+
+    def test_parse_junit_aggregates_failures_per_file(self):
+        base = self._tmp()
+        here = ROOT / "tests" / "overlay-tps-chip.test.cjs"
+        xml = (f'<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n'
+               f'\t<testcase name="passes" time="0.001" classname="test" file="{here}"/>\n'
+               f'\t<testcase name="skips" classname="test" file="{here}"><skipped type="skipped" message="why"/></testcase>\n'
+               f'\t<testcase name="fails" classname="test" file="{here}" failure="x">'
+               f'<failure type="testCodeFailure" message="a &lt; b"/></testcase>\n'
+               f'\t<testcase name="fails again" classname="test" file="{here}"><failure/></testcase>\n'
+               f'\t<testcase name="crashes" classname="test" file="/elsewhere/outside.test.cjs"><error/></testcase>\n'
+               # 真实仓库里有用例名带 \x01 哨兵：Node 原样写进属性，不剔掉就整份都不是合法 XML
+               f'\t<testcase name="闭包产物带 \x01 哨兵" classname="test" file="{here}"><failure/></testcase>\n'
+               f'</testsuites>\n')
+        target = base / "node-junit.xml"
+        target.write_text(xml, encoding="utf-8")
+        # 通过与跳过不算失败；同一文件的多条合并计数
+        self.assertEqual(check_all.parse_junit(target),
+                         {"tests/overlay-tps-chip.test.cjs": 3, "/elsewhere/outside.test.cjs": 1})
+        self.assertIsNone(check_all.parse_junit(base / "missing.xml"))
+        # 有一条失败不带 file 属性就整体说定位不了：半份清单会让复跑结论看起来是完整的
+        target.write_text(xml.replace("</testsuites>", '\t<testcase name="no file attr"><failure/></testcase>\n</testsuites>'),
+                          encoding="utf-8")
+        self.assertIsNone(check_all.parse_junit(target), "有一条失败定位不了：不给半份清单")
+        # Node 22.17 的 junit 原样：失败用例有 <failure> 子元素，但整个文件里没有 file 属性。
+        # 有失败却一条都定位不到，要说「定位不了」，不能给空表
+        target.write_text('<testsuites>\n\t<testcase name="ok" time="0.001" classname="test"/>\n'
+                          '\t<testcase name="bad one" time="0.001" classname="test" failure="1 == 2">\n'
+                          '\t\t<failure type="testCodeFailure" message="1 == 2">boom</failure>\n\t</testcase>\n'
+                          '</testsuites>\n', encoding="utf-8")
+        self.assertIsNone(check_all.parse_junit(target), "有失败但没有一条带文件路径：定位不了")
+        target.write_text('<testsuites><testcase name="ok" classname="test"/></testsuites>\n', encoding="utf-8")
+        self.assertEqual(check_all.parse_junit(target), {}, "没有失败、也不带文件属性：定位到了，结果为空")
+        target.write_text("<testsuites><testcase", encoding="utf-8")
+        self.assertIsNone(check_all.parse_junit(target), "解不开的输出如实返回 None")
+
+    def test_python_failures_are_located_by_module_name_including_import_errors(self):
+        known = ["tests/test_token_rate.py", "tests/test_speed_history.py"]
+        names = ["FAIL: test_bad (test_token_rate.SomeCase.test_bad)",
+                 "FAIL: test_sub (test_token_rate.SomeCase.test_sub)",
+                 "ERROR: test_err (test_speed_history.SomeCase.test_err)",
+                 "ERROR: test_speed_history (unittest.loader._FailedTest.test_speed_history)",
+                 "FAIL: test_x (test_unknown.SomeCase.test_x)",
+                 "ERROR: setUpModule (not_a_test_module)",
+                 "FAIL: test_bad (tests.test_token_rate.SomeCase.test_bad)"]
+        # 只认已知文件：模块名对得上已知文件的才定位；子测试与导入失败都归到同一个文件，其余写法不猜
+        self.assertEqual(check_all.python_files_of_failures(names, known),
+                         {"tests/test_speed_history.py": 2, "tests/test_token_rate.py": 2})
+        self.assertEqual(check_all.python_files_of_failures(names[:1], []), {}, "不在本次清单里的文件不猜")
+
+    def test_failed_files_locates_per_file_mode_and_admits_when_it_cannot(self):
+        here = ROOT / "tests" / "overlay-tps-chip.test.cjs"
+        junit = self._tmp() / "node-junit.xml"
+        junit.write_text(f'<testsuites><testcase name="f" classname="test" file="{here}">'
+                         f'<failure/></testcase></testsuites>\n', encoding="utf-8")
+        steps = [("测试", f"node --test {name}", ["node", "--test", "--test-reporter=tap", name], f"node-test-{index + 1:03d}")
+                 for index, name in enumerate(("tests/a.test.cjs", "tests/b.test.cjs", "tests/c.test.cjs"))]
+        parts = [{"stem": step[3]} for step in steps]
+        judged = [{"bad": 0, "names": []}, {"bad": 2, "names": ["a", "b"]}, {"bad": 1, "names": ["c"]}]
+        self.assertEqual(check_all._failed_files(True, True, judged, parts, steps, None, None),
+                         [{"file": "tests/b.test.cjs", "failures": 2}, {"file": "tests/c.test.cjs", "failures": 1}])
+        self.assertEqual(check_all._failed_files(True, False, judged, parts, steps, junit, None),
+                         [{"file": "tests/overlay-tps-chip.test.cjs", "failures": 1}])
+        self.assertIsNone(check_all._failed_files(True, False, judged, parts, steps, None, None),
+                          "单个运行器没有 junit 就定位不了：返回 None，不是空表")
+        green = [{"bad": 0, "names": []}]
+        self.assertEqual(check_all._failed_files(True, False, green, parts[:1], steps, None, None), [],
+                         "没有失败是空表（定位到了、结果为空）")
+        python = [{"bad": 1, "names": ["FAIL: test_bad (test_token_rate.A.test_bad)"]},
+                  {"bad": 2, "names": ["ERROR: test_x (unittest.loader._FailedTest.test_x)",
+                                       "FAIL: test_bad (test_speed_history.A.test_bad)"]}]
+        known = ["tests/test_token_rate.py", "tests/test_speed_history.py", "tests/test_x.py"]
+        self.assertEqual(check_all._failed_files(False, False, python, [{}, {}], [], None, known),
+                         [{"file": "tests/test_speed_history.py", "failures": 1}, {"file": "tests/test_token_rate.py", "failures": 1},
+                          {"file": "tests/test_x.py", "failures": 1}], "各片的失败按文件合并")
+
+    # ---- 内容指纹 ----
+
+    def test_content_fingerprint_tracks_test_inputs_not_docs_head_or_timings_table(self):
+        repo = self._tmp()
+        self._git(repo, "init", "-q")
+        tracked = ("scripts/x.py", "tests/test_x.py", "specs/plan.md", "docs/guide.md", "AGENTS.md",
+                   "docs/rules/repo-workflow.md", "scripts/check_timings.json", "scripts/check_impact_rules.json",
+                   "scripts/check_impact.py")
+        for rel in tracked:
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rel + "\n", encoding="utf-8")
+        self._git(repo, "add", "--", *tracked)
+        self._git(repo, "commit", "-q", "-m", "init")
+
+        def edit(rel, text):
+            (repo / rel).write_text(text, encoding="utf-8")
+
+        with mock.patch.object(check_all, "ROOT", repo):
+            first = check_all._snapshot()
+            self.assertTrue(first["ok"], first)
+            # 纯文档白名单里的两份说明与耗时表不参与；AGENTS.md、docs/rules 有检查器读，选测规则文件与选测脚本
+            # 决定选测范围，都要算——名单以规则文件为准，这里先把归类钉住再验指纹
+            docs_only = check_all._docs_only_predicate()
+            kinds = [bool(docs_only(rel)) for rel in tracked]
+            self.assertEqual(kinds, [False, False, True, True, False, False, False, False, False], "名单变了就同步这份夹具的期望")
+            # 耗时表不在纯文档白名单里，是单独剔除的
+            ignored = [rel for rel, only_docs in zip(tracked, kinds) if only_docs or rel == check_all.TIMINGS_RELPATH]
+            counted = [rel for rel in tracked if rel not in ignored]
+            self.assertEqual((first["files"], first["ignored"]), (len(counted), len(ignored)), first)
+            self.assertEqual(first["head_sha"], self._git(repo, "rev-parse", "HEAD").strip())
+            for rel in ("specs/plan.md", "docs/guide.md", "scripts/check_timings.json"):
+                edit(rel, "改了：" + rel + "\n")
+            self.assertEqual(check_all._snapshot()["digest"], first["digest"], "只改纯文档白名单里的文档或耗时表不改变指纹")
+            # 复用只认指纹：参与的每个文件，改了指纹都必须变——漏掉谁，改了谁就会拿旧的全量通过结果顶替
+            for rel in counted:
+                before = check_all._snapshot()["digest"]
+                edit(rel, "改了：" + rel + "\n")
+                self.assertNotEqual(check_all._snapshot()["digest"], before, f"{rel} 参与指纹，改了要变")
+            edited = check_all._snapshot()["digest"]
+            self.assertNotEqual(edited, first["digest"])
+            edit("scripts/x.py", "改了源码\n")
+            sourced = check_all._snapshot()["digest"]
+            self.assertNotIn(sourced, (edited, first["digest"]))
+            edit("tests/test_new.py", "新测试，还没 add\n")
+            untracked = check_all._snapshot()
+            self.assertNotIn(untracked["digest"], (sourced, edited, first["digest"]), "未跟踪的新文件也参与")
+            self.assertEqual(untracked["files"], len(counted) + 1)
+            self._git(repo, "add", "--", ".")
+            self._git(repo, "commit", "-q", "-m", "second")
+            after_commit = check_all._snapshot()
+            self.assertEqual(after_commit["digest"], untracked["digest"], "提交本身不改变指纹（不含 HEAD 与暂存区状态）")
+            self.assertNotEqual(after_commit["head_sha"], first["head_sha"])
+            (repo / "tests" / "test_x.py").unlink()
+            deleted = check_all._snapshot()
+            self.assertNotEqual(deleted["digest"], untracked["digest"], "被删的跟踪文件记 MISSING，指纹要变")
+            self.assertEqual(deleted["files"], len(counted) + 1)
+        plain = self._tmp()
+        with mock.patch.object(check_all, "ROOT", plain):
+            lost = check_all._snapshot()
+        self.assertEqual((lost["ok"], lost["digest"], lost["error"]), (False, None, "git_file_list_failed"))
+
+    # ---- 结果复用 ----
+
+    def test_reuse_key_covers_schema_tree_platform_and_runtimes(self):
+        base = check_all._reuse_key("d" * 64, "v22.0.0")
+        self.assertEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base)
+        self.assertNotEqual(check_all._reuse_key("e" * 64, "v22.0.0"), base)
+        self.assertNotEqual(check_all._reuse_key("d" * 64, "v24.0.0"), base)
+        with mock.patch.object(check_all, "REUSE_SCHEMA", "zusage-check-reuse/2"):
+            self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base, "执行语义变了（版本标签升级）旧记录自然失效")
+        with mock.patch.object(check_all.platform, "python_version", return_value="0.0.0"):
+            self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base)
+
+    def _results_dir(self):
+        results = self._tmp() / "results"
+        patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=results)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return results
+
+    @staticmethod
+    def _passing(run_id="old-run"):
+        return {"schema_version": 1, "run_id": run_id, "verdict": "FULL_PASS", "complete": True, "total_seconds": 12.5}
+
+    def test_load_reusable_requires_a_fresh_complete_full_pass_record(self):
+        results = self._results_dir()
+        key = check_all._reuse_key("d" * 64, "v22")
+        self.assertIsNone(check_all._load_reusable(key))
+        now, look = 1_700_000_000.0, 1_700_000_010.0
+        target = results / (key + ".json")
+        target.parent.mkdir(parents=True)
+
+        def write(payload):
+            target.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+
+        good = {"schema": check_all.REUSE_SCHEMA, "key": key, "stored_at": now, "report": self._passing()}
+        write(good)
+        hit = check_all._load_reusable(key, now=now + check_all.REUSE_TTL_S)
+        self.assertEqual((hit["stored_at"], hit["report"]["run_id"]), (now, "old-run"), "恰好到时限仍算命中")
+        red, partial, flaky = dict(good), dict(good), dict(good)
+        red["report"] = {**self._passing(), "verdict": "FAILED"}
+        partial["report"] = {**self._passing(), "complete": False}
+        flaky["stored_at"] = look + 60
+        cases = [("过期", dict(good, stored_at=look - check_all.REUSE_TTL_S - 0.001)), ("存入时间在未来（时钟回拨）", flaky),
+                 ("有失败", red), ("没跑完", partial), ("报告不是对象", dict(good, report="x")),
+                 ("缺存入时间", {"schema": check_all.REUSE_SCHEMA, "key": key, "report": self._passing()}),
+                 ("不是 JSON", "not json"), ("不是对象", "[]")]
+        for label, payload in cases:
+            with self.subTest(label=label):
+                write(payload)
+                self.assertIsNone(check_all._load_reusable(key, now=look), label)
+
+    def test_store_reusable_keeps_the_newest_eight_and_never_raises(self):
+        results = self._results_dir()
+        base = 1_700_000_000.0
+        for index in range(check_all.REUSE_KEEP + 2):
+            check_all._store_reusable("key%02d" % index, self._passing(run_id="run-%d" % index), now=base + index)
+        self.assertEqual(sorted(path.stem for path in results.glob("*.json")),
+                         ["key%02d" % index for index in range(2, check_all.REUSE_KEEP + 2)], "最旧的两条被淘汰")
+        record = json.loads((results / "key03.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["schema"], record["stored_at"], record["report"]["run_id"]),
+                         (check_all.REUSE_SCHEMA, base + 3, "run-3"))
+        (results / "stray.json").write_text("{broken", encoding="utf-8")
+        check_all._store_reusable("key99", self._passing(), now=base + 99)
+        self.assertEqual(sorted(path.stem for path in results.glob("*.json")),
+                         ["key%02d" % index for index in range(3, check_all.REUSE_KEEP + 2)] + ["key99", "stray"],
+                         "只淘汰读得懂的记录里最旧的，别人的文件不动")
+        blocker = self._tmp() / "blocker"
+        blocker.write_text("不是目录", encoding="utf-8")
+        with mock.patch.object(check_all._runtime, "results_dir_path", return_value=blocker / "results"):
+            check_all._store_reusable("key00", self._passing())
+            self.assertIsNone(check_all._load_reusable("key00"), "目录不可写：入库与复用都静默跳过")
+        self.assertFalse((blocker / "results").exists())
+
+    # ---- 基线对照 ----
+
+    def test_load_baseline_and_diff_new_same_gone(self):
+        base = self._tmp()
+        path = base / "report.json"
+        path.write_text(json.dumps({"run_id": "base-run", "suites": [
+            {"name": "node --test", "failed_names": ["n-old-1", "n-old-2"]},
+            {"name": "python -m unittest", "failed_names": []}]}), encoding="utf-8")
+        loaded = check_all._load_baseline(path)
+        self.assertEqual(loaded, {"run_id": "base-run", "suites": {"node --test": {"n-old-1", "n-old-2"},
+                                                                   "python -m unittest": set()},
+                                  "truncated": {"node --test": False, "python -m unittest": False}})
+        suites = [{"name": "node --test", "failed_names": ["n-old-2", "n-new-1"]},
+                  {"name": "python -m unittest", "failed_names": []},
+                  {"name": "python -m unittest [python-test-02]", "failed_names": ["p-1"]}]
+        diff = check_all.baseline_diff(loaded, suites)
+        self.assertEqual(diff["node --test"], {"new": ["n-new-1"], "same": ["n-old-2"], "gone": ["n-old-1"],
+                                               "truncated": False, "missing_in_baseline": False})
+        self.assertEqual(diff["python -m unittest"], {"new": [], "same": [], "gone": [], "truncated": False,
+                                                      "missing_in_baseline": False})
+        self.assertEqual(diff["python -m unittest [python-test-02]"],
+                         {"new": ["p-1"], "same": [], "gone": [], "truncated": True, "missing_in_baseline": True},
+                         "基线里没有这一套：全部按新增算")
+        limit = check_all.MAX_FAILURE_NAMES
+        full = ["f%02d" % index for index in range(limit)]
+        path.write_text(json.dumps({"run_id": "wide", "suites": [{"name": "node --test", "failed_names": full},
+                                                                 {"name": "python -m unittest", "failed_names": []}]}),
+                        encoding="utf-8")
+        wide = check_all._load_baseline(path)
+        self.assertEqual(wide["truncated"], {"node --test": True, "python -m unittest": False}, "基线一侧达到上限")
+        both = check_all.baseline_diff(wide, [{"name": "node --test", "failed_names": full[:limit - 1]},
+                                               {"name": "python -m unittest", "failed_names": list(full)}])
+        self.assertTrue(both["node --test"]["truncated"], "基线一侧达到上限：对照可能不完整")
+        self.assertTrue(both["python -m unittest"]["truncated"], "本次一侧达到上限：对照可能不完整")
+        for broken in ("{", "[]", '{"run_id": "x"}', '{"suites": {}}', '{"suites": [{"name": 1, "failed_names": []}]}',
+                       '{"suites": [{"name": "a", "failed_names": "x"}]}', '{"suites": [{"failed_names": []}]}'):
+            path.write_text(broken, encoding="utf-8")
+            with self.subTest(broken=broken):
+                self.assertIsNone(check_all._load_baseline(path))
+        self.assertIsNone(check_all._load_baseline(base / "missing.json"))
+        self.assertIsNone(check_all._load_baseline(base))
+
+    # ---- 耗时表 ----
+
+    def test_write_timings_table_needs_a_complete_full_run_not_a_green_one(self):
+        base = self._tmp()
+        target = base / "check_timings.json"
+        timed = [["test_b.A.test_1", 300.0], ["test_b.A.test_2", 100.0], ["test_a.C.test_1", 500.0],
+                 ["tests.helpers.py_test_support.X.test_k", 9.0], ["unittest.loader._FailedTest.test_c", 5.0]]
+        ran = [{"terminated": []}]
+        out = io.StringIO()
+        with mock.patch.object(check_all, "TIMINGS_PATH", target), contextlib.redirect_stdout(out):
+            for label, report in (("选测", {"effective_mode": "changed", "complete": True, "verdict": "CHANGED_PASS", "suites": ran}),
+                                  ("被作废", {"effective_mode": "full", "complete": False, "verdict": "FAILED", "suites": ran}),
+                                  ("有片被终止", {"effective_mode": "full", "complete": True, "verdict": "FAILED",
+                                              "suites": [{"terminated": ["memory"]}]}),
+                                  ("没有计时数据", {"effective_mode": "full", "complete": True, "verdict": "FULL_PASS", "suites": ran})):
+                with self.subTest(label=label):
+                    payload = [] if label == "没有计时数据" else timed
+                    check_all._write_timings_table(payload, report)
+                    self.assertFalse(target.exists(), f"{label}：不写，免得把半份数据当基准")
+            # 有失败但各片都跑完：用时是实测的、与红绿无关，照写（既有的偶发用例不该让表永远生成不了）
+            check_all._write_timings_table(timed, {"effective_mode": "full", "complete": True, "verdict": "FAILED", "suites": ran})
+        table = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(table["schema_version"], 1)
+        self.assertEqual(table["python"], {"test_a.py": 500.0, "test_b.py": 400.0},
+                         "按运行器里的顶层模块名求和；夹具模块与导入失败的占位用例（模块名不在第一位）不进表")
+        self.assertEqual(list(table["python"]), sorted(table["python"]))
+        self.assertEqual(out.getvalue().count("未写"), 4)
+
+    # ---- 两把锁 ----
+
+    def test_rerun_result_tells_a_real_failure_apart_from_a_run_that_did_not_happen(self):
+        base = self._tmp()
+
+        logs = iter(range(100))
+
+        def record(code, text, reason=None):
+            log = base / f"rerun-{next(logs)}.log"   # 每条记录各用一份日志，免得后写的盖掉先写的
+            log.write_text(text, encoding="utf-8")
+            return {"code": code, "reason": reason, "log": log}
+
+        green = check_all._rerun_result(True, record(0, GREEN["node-test"][1]))
+        self.assertEqual((green["trusted"], green["passed"]), (True, True))
+        # 测试正常跑完但有失败时进程退出码是 1：这是「仍红」，不是「没跑成」
+        red = check_all._rerun_result(True, record(1, TAP))
+        self.assertEqual((red["trusted"], red["passed"], red["bad"]), (True, False, 3))
+        py_red = check_all._rerun_result(False, record(1, _unittest_red("test_x")))
+        self.assertEqual((py_red["trusted"], py_red["passed"], py_red["names"]),
+                         (True, False, ["FAIL: test_bad (test_x.SomeCase.test_bad)"]))
+        for label, item in (("没启动", None),
+                            ("被看门狗终止", record(1, TAP, reason="memory")),
+                            ("崩了、没有汇总", record(1, "Segmentation fault")),
+                            ("零个用例", record(0, "# tests 0\n# pass 0\n# fail 0\n")),
+                            ("退出码非零但输出全绿", record(1, GREEN["node-test"][1]))):
+            with self.subTest(label=label):
+                again = check_all._rerun_result(True, item)
+                self.assertEqual((again["trusted"], again["passed"]), (False, False))
+                self.assertTrue(again["note"], "没跑成要给出原因")
+
+    def test_heavy_locks_are_taken_machine_first_and_released_if_the_second_fails(self):
+        made = []
+
+        class _Lock:
+            fail_at = None
+
+            def __init__(self, path, timeout_s, owner_meta, on_wait):
+                self.path, self.timeout_s, self.owner, self.released = Path(path).name, timeout_s, owner_meta, 0
+                made.append(self)
+
+            def acquire(self):
+                if _Lock.fail_at == len(made) - 1:
+                    raise check_all._runtime.LockTimeoutError("busy")
+
+            def release(self):
+                self.released += 1
+
+        with mock.patch.object(check_all._runtime, "HeavyRunLock", _Lock), \
+             mock.patch.object(check_all._runtime, "machine_lock_path", return_value=Path("/tmp/machine.lock")), \
+             mock.patch.object(check_all._runtime, "default_lock_path", return_value=Path("/tmp/common.lock")), \
+             mock.patch.object(check_all, "_monotonic", side_effect=[0.0, 2.5, 0.0, 2.5, 0.0]):
+            machine, legacy = check_all._acquire_heavy_lock("full", 10)
+            self.assertEqual([(lock.path, lock.timeout_s) for lock in made],
+                             [("machine.lock", 10), ("common.lock", 7.5)], "先机器级、后 common-dir；第二把只用剩余的等锁预算")
+            self.assertEqual([lock.owner["mode"] for lock in made], ["full", "full"])
+            self.assertEqual((machine.released, legacy.released), (0, 0), "取到之后由调用方释放")
+            made.clear()
+            _Lock.fail_at = 1
+            with self.assertRaises(check_all._runtime.LockTimeoutError):
+                check_all._acquire_heavy_lock("full", 10)
+            self.assertEqual([lock.released for lock in made], [1, 0], "第二把拿不到时当场放掉第一把")
+            made.clear()
+            _Lock.fail_at = 0
+            with self.assertRaises(check_all._runtime.LockTimeoutError):
+                check_all._acquire_heavy_lock("full", 10)
+            self.assertEqual([lock.path for lock in made], ["machine.lock"], "第一把就失败时不再去碰第二把")
 
 
 class CheckAllJudgeTests(unittest.TestCase):
@@ -607,13 +1061,26 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.live = mock.patch.object(check_all, "live_window_listening", return_value=False)
         self.live.start()
         self.addCleanup(self.live.stop)
-        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测、真机几何探针
-        self.lock = _FakeLock()
-        self.lock_mock = self._patch("_acquire_heavy_lock", return_value=self.lock)
+        # 完整/选测检查的外部接缝全部打桩：两把跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测
+        self.locks = [_FakeLock(), _FakeLock()]   # 机器级锁、common-dir 锁各一把
+        self.lock_mock = self._patch("_acquire_heavy_lock", return_value=list(self.locks))
         self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
         self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
+        # 2026-12 起新增的接缝：junit 探测不起真 Node（失败定位另有专门用例）；Python 分片数缺省随机器核数变，
+        # 这里固定 1 片让既有断言保持单进程口径（分片另有专门用例）；结果库指向用例自己的临时目录，不碰真实机器的
+        self._patch("_probe_junit", return_value=False)
+        for target, kwargs in ((check_all._runtime, {"compute_python_jobs": {
+                                    "jobs": 1, "recommended": 1, "clamped": False, "reason": "single shard for tests"}}),):
+            for name, value in kwargs.items():
+                patcher = mock.patch.object(target, name, return_value=value)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+        self.results_dir = Path(self._scratch.name) / "results"
+        patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=self.results_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
         """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
@@ -929,7 +1396,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("全部通过", out)
         self.assertIn("[结果] FULL PASS", out)
         self.lock_mock.assert_called_once_with("full", check_all.DEFAULT_LOCK_TIMEOUT_S)
-        self.assertEqual(self.lock.released, 1, "拿到的锁必须释放")
+        self.assertEqual([lock.released for lock in self.locks], [1, 1], "拿到的两把锁都要各释放一次")
 
     def test_zero_tests_with_a_zero_exit_code_is_not_a_pass(self):
         # 测试进程正常退出却一个用例都没跑（收集失败、夹具出错后静默跳过）：不能判绿
@@ -993,7 +1460,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
+        # 三次取指纹：拿锁前的复用快路径、预检前、测试后（前两次相同才说明复用与作废判定看的是同一棵树）
         self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
+                                          {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
                                           {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         code, out, _, _, _ = self._run([], test_outputs=GREEN)
         self.assertEqual(code, 1)
@@ -1014,7 +1483,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
         self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
         self.assertEqual(report["resources"]["watchdog"], "degraded")
-        self.assertEqual(self.snapshot_mock.call_count, 1)
+        # 拿锁前的复用快路径与预检前各取一次；取不到时测试后不再取（没有可比的前值）
+        self.assertEqual(self.snapshot_mock.call_count, 2)
 
     def test_lock_timeout_is_blocked_and_runs_nothing(self):
         # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑
@@ -1209,7 +1679,10 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(sorted(node_cmd[4:]), sorted(check_all.relative_test_paths(check_all.node_test_files())),
                          "回退后与旧版发现同一个完整文件集合")
         py_cmd, = [c for c in calls if _is_python_test(c)]
-        self.assertEqual(py_cmd[2:7], ["-m", "unittest", "discover", "-s", "tests"])
+        # 全量也走带显式文件清单的运行器（这样全量才能分片）：清单必须与旧版 discover 同一份发现集合
+        self.assertEqual(py_cmd[1:3], ["-B", "-c"], py_cmd)
+        self.assertIn("unittest.main(module=None", py_cmd[3])
+        self.assertEqual(py_cmd[4:], check_all._impact.discover_test_files(check_all.ROOT)[1])
         self.assertIn("[结果] FULL PASS", out)
         self.lock_mock.assert_called_once_with("full", check_all.DEFAULT_LOCK_TIMEOUT_S)
 
@@ -1461,6 +1934,360 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(report["resources"]["watchdog"], "full", "Windows 没有进程表是常态，不算看门狗降级")
         self.assertEqual(report["resources"]["degraded"], [])
+
+    # ---- 2026-12：结果复用、基线对照、复跑、耗时表、分片完整性、两把锁 ----
+
+    def _reuse_key(self):
+        return check_all._reuse_key("d" * 64, "v0.0.0")   # 夹具里的内容指纹与 Node 版本
+
+    def _store_pass(self, run_id="old-run", age=0.0):
+        report = {"schema_version": 1, "run_id": run_id, "verdict": "FULL_PASS", "complete": True, "total_seconds": 12.5,
+                  "suites": [{"name": "node --test", "failed_names": ["old-fail"]}],
+                  "resources": {"node_version": "v0.0.0", "degraded": []}}
+        check_all._store_reusable(self._reuse_key(), report, now=time.time() - age)
+
+    def _main(self, argv, popen):
+        out = io.StringIO()
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=None)
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(list(argv), popen=popen)
+        return code, out.getvalue()
+
+    def _junit_popen(self, reruns, again):
+        """首跑的 Node 运行器按命令行里的 junit 目的地写一份失败报告并报红；复跑是没有 junit 目的地的
+        `node --test <单文件>`，命令记进 reruns、输出由 again(文件名) 给。Python 两次都绿。"""
+        base = _fake_popen({"node-test": (0, ""), "python-test": GREEN["python-test"]})
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if "--test" in cmd:
+                dest = [part.split("=", 1)[1] for part in cmd
+                        if part.startswith("--test-reporter-destination=") and part != "--test-reporter-destination=stdout"]
+                if dest:
+                    Path(dest[0]).write_text(JUNIT, encoding="utf-8")
+                    stdout.write(TAP)
+                    stdout.flush()
+                    return _FakeProc(1)
+                reruns.append(cmd)
+                code, text = again(cmd[-1])
+                stdout.write(text)
+                stdout.flush()
+                return _FakeProc(code)
+            return base[0](cmd, cwd, stdout, stderr, env, creationflags)
+        return popen
+
+    def test_full_check_reuses_a_fresh_full_pass_without_lock_or_processes(self):
+        self._store_pass(run_id="old-run")
+        self._patch("_mkdtemp_bounded", side_effect=AssertionError("命中复用时不建工作目录"))
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertIn("[结果] FULL PASS（复用 run-id=old-run 的结果，存入于 ", out)
+        self.assertIn("本次未真实执行，--fresh 可强制重跑）", out)
+        self.assertIn("全部通过（复用此前结果）", out)
+        self.lock_mock.assert_not_called()
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["executed"]), ("FULL_PASS", False))
+        self.assertEqual((report["reused_from"]["run_id"], report["reused_from"]["total_seconds"]), ("old-run", 12.5))
+        self.assertEqual(report["suites"][0]["failed_names"], ["old-fail"], "复用的是那份报告本身的内容")
+        self.assertNotEqual(report["run_id"], "old-run", "本次运行有自己的 run-id")
+
+    def test_baseline_is_still_reported_when_a_fresh_result_is_reused(self):
+        # 入库那次的对照是它当时的：没带 --baseline 的复用不该把它原样带进本次报告
+        check_all._store_reusable(self._reuse_key(), {
+            "schema_version": 1, "run_id": "with-baseline", "verdict": "FULL_PASS", "complete": True,
+            "suites": [{"name": "node --test", "failed_names": []}],
+            "baseline_diff": {"node --test": {"new": ["stale"], "same": [], "gone": []}},
+            "resources": {"node_version": "v0.0.0", "degraded": []}})
+        plain = Path(self._scratch.name) / "plain.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(plain)], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertNotIn("[对照]", out)
+        self.assertIsNone(json.loads(plain.read_text(encoding="utf-8"))["baseline_diff"], "上一次的对照不带到本次报告里")
+        self._store_pass(run_id="old-run")
+        baseline = Path(self._scratch.name) / "baseline.json"
+        baseline.write_text(json.dumps({"run_id": "base-run", "suites": [
+            {"name": "node --test", "failed_names": ["old-fail", "gone-case"]}]}), encoding="utf-8")
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--baseline", str(baseline), "--report-json", str(target)],
+                                                 test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []), "对照不改结论：命中复用照常是退出码 0、不起进程")
+        self.assertIn("[对照] 本次复用了已有结果，对照的是那一次的失败名单", out)
+        self.assertIn(f"[对照] 与基线 {baseline}（run-id=base-run）", out)
+        self.assertIn("[对照] node --test：新增失败 0 条，与基线相同 1 条，基线有而本次没有 1 条", out)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["baseline_diff"]["node --test"]["same"], ["old-fail"])
+
+    def test_fresh_flag_runs_for_real_even_with_a_fresh_record(self):
+        self._store_pass()
+        code, out, _, started, _ = self._run(["--fresh"], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
+        self.assertNotIn("复用", out)
+        self.assertIn("[结果] FULL PASS · run-id=", out)
+        self.assertEqual(self.snapshot_mock.call_count, 2, "--fresh 下拿锁前不再看结果库：只取前后两次指纹")
+
+    def test_stale_record_or_a_selected_run_is_not_reused(self):
+        self._store_pass(age=check_all.REUSE_TTL_S + 1)
+        code, out, _, started, _ = self._run([], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]), "过期的记录不复用")
+        self.assertEqual(self.snapshot_mock.call_count, 3, "拿锁前一次（想复用）+ 前后各一次")
+        self._store_pass()
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+            code, out, _, started, _ = self._run(["--changed"], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
+        self.assertIn("[结果] CHANGED PASS", out)
+        self.assertNotIn("复用", out)
+        self.assertEqual(self.snapshot_mock.call_count, 5, "选测不尝试复用：这一轮只取前后两次指纹")
+
+    def test_reuse_is_rechecked_once_the_lock_is_acquired(self):
+        # 拿锁之前没有可复用的结果；等锁期间别的检查把同一棵树跑绿并入库——拿到锁后再看一次就命中，一个进程都不起
+        def acquire_then_store(mode, wait_s):
+            self._store_pass(run_id="peer-run")
+            return list(self.locks)
+        self.lock_mock.side_effect = acquire_then_store
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertIn("复用 run-id=peer-run", out)
+        self.assertEqual([lock.released for lock in self.locks], [1, 1], "命中复用也要放掉刚拿到的两把锁")
+        self.assertEqual(self.snapshot_mock.call_count, 2)
+
+    def test_reuse_requires_the_same_live_suite_scope(self):
+        # 调试口在听时缺省摘掉两个真机几何套件。复用要求两次的范围一样：摘过套件的结果不能顶替
+        # --allow-live 的真跑，--allow-live 跑出来的结果也不拿去顶替一次缺省范围的检查
+        self._patch("live_window_listening", return_value=True)
+        key = self._reuse_key()
+
+        def store(run_id, skipped):
+            check_all._store_reusable(key, {
+                "schema_version": 1, "run_id": run_id, "verdict": "FULL_PASS", "complete": True,
+                "skipped_live_suites": skipped, "suites": [], "total_seconds": 3.0,
+                "resources": {"node_version": "v0.0.0", "degraded": []}})
+
+        store("default-run", list(check_all.LIVE_SUITES))
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []), "同样是缺省范围：照常复用")
+        self.assertIn("复用 run-id=default-run", out)
+        code, out, _, started, _ = self._run(["--allow-live"], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]), "--allow-live 要跑真机套件：摘过套件的结果不能顶替")
+        self.assertNotIn("复用", out)
+        store("allow-live-run", [])
+        code, out, calls, started, _ = self._run(["--allow-live"], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []), "同样是 --allow-live：照常复用")
+        self.assertIn("复用 run-id=allow-live-run", out)
+        target = Path(self._scratch.name) / "report.json"
+        code, out, _, started, _ = self._run(["--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual(sorted(started), ["node-test", "python-test"], "缺省范围比入库的那次小：不复用，真跑一次")
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["skipped_live_suites"], list(check_all.LIVE_SUITES))
+
+    def test_only_a_clean_full_pass_is_stored_for_reuse(self):
+        code, *_ = self._run([], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        stored = [path.name for path in self.results_dir.glob("*.json")]
+        self.assertEqual(stored, [self._reuse_key() + ".json"], "按内容指纹、平台与运行器版本键入")
+        record = json.loads((self.results_dir / stored[0]).read_text(encoding="utf-8"))
+        self.assertEqual((record["schema"], record["report"]["verdict"], record["report"]["complete"]),
+                         (check_all.REUSE_SCHEMA, "FULL_PASS", True))
+        self.assertEqual(record["report"]["fingerprint_post"], "d" * 64)
+        red = {"node-test": (1, TAP), "python-test": GREEN["python-test"]}
+        for label, argv, outputs, plan in (("有失败", [], red, None), ("选测通过", ["--changed"], GREEN, _canned_plan())):
+            shutil.rmtree(self.results_dir, ignore_errors=True)
+            with mock.patch.object(check_all, "_plan", return_value=plan):
+                self._run(argv, test_outputs=outputs)
+            with self.subTest(label=label):
+                self.assertFalse(self.results_dir.exists(), f"{label}：不入库")
+        # 测试期间树被改过：结果作废，同样不入库
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 2 + [
+            {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
+        shutil.rmtree(self.results_dir, ignore_errors=True)
+        code, *_ = self._run([], test_outputs=GREEN)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.results_dir.exists(), "作废的结果不入库")
+
+    def test_stored_record_is_the_finalized_report_and_a_reused_one_carries_its_own_duration(self):
+        # 总用时与看门狗能力在收尾时才写进报告：入库的必须是收尾后的那一份，不能是初值 0 秒的半成品
+        def fake_clock():   # 假时钟：每取一次时间前进 0.5 秒
+            ticks = itertools.count(0.0, 0.5)
+            return mock.patch.object(check_all, "_monotonic", side_effect=lambda: next(ticks))
+
+        target = Path(self._scratch.name) / "real.json"
+        with fake_clock():
+            code, *_ = self._run(["--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        real = json.loads(target.read_text(encoding="utf-8"))
+        record = json.loads(next(self.results_dir.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertGreater(real["total_seconds"], 0.0)
+        self.assertEqual((record["report"]["total_seconds"], record["report"]["resources"]["watchdog"],
+                          record["report"]["resources"]["degraded"]),
+                         (real["total_seconds"], real["resources"]["watchdog"], real["resources"]["degraded"]),
+                         "入库的是收尾后的完整报告")
+        reused_path = Path(self._scratch.name) / "reused.json"
+        with fake_clock():
+            code, out, calls, started, _ = self._run(["--report-json", str(reused_path)], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        reused = json.loads(reused_path.read_text(encoding="utf-8"))
+        self.assertEqual(reused["reused_from"]["total_seconds"], real["total_seconds"], "「那次跑了多久」取入库的真实用时")
+        self.assertGreater(reused["total_seconds"], 0.0, "复用报告写的是本次自己的用时")
+        self.assertNotEqual(reused["total_seconds"], real["total_seconds"])
+
+    def test_an_unwritable_results_directory_never_affects_the_run(self):
+        blocker = Path(self._scratch.name) / "blocker"
+        blocker.write_text("不是目录", encoding="utf-8")
+        patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=blocker / "results")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        code, out, _, started, _ = self._run([], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
+        self.assertIn("[结果] FULL PASS · run-id=", out)
+
+    def test_write_timings_forces_a_real_run_and_writes_the_table_from_this_run(self):
+        self._store_pass()
+        table = Path(self._scratch.name) / "check_timings.json"
+        self._patch("TIMINGS_PATH", new=table)
+        inner = _fake_popen(GREEN)
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if _is_python_test(cmd) and env.get("ZUSAGE_PY_PROFILE_OUT"):
+                profile = Path(env["ZUSAGE_PY_PROFILE_OUT"])
+                profile.write_text(json.dumps([["test_model_load.A.test_1", 250.0], ["test_model_load.A.test_2", 50.0]]),
+                                   encoding="utf-8")
+            return inner[0](cmd, cwd, stdout, stderr, env, creationflags)
+        code, out = self._main(["--write-timings"], popen)
+        self.assertEqual(code, 0)
+        self.assertIn("[耗时表] 已用本次实测重写 scripts/check_timings.json（1 个文件）", out)
+        self.assertNotIn("复用", out, "--write-timings 要的是本次实测，不复用也不入库")
+        self.lock_mock.assert_called_once()
+        self.assertEqual(json.loads(table.read_text(encoding="utf-8"))["python"], {"test_model_load.py": 300.0})
+
+    def test_baseline_that_cannot_be_loaded_is_a_usage_error_before_anything_starts(self):
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("基线读不了时不应起任何子进程")
+        self.lock_mock.side_effect = AssertionError("基线读不了时不应拿锁")
+        bad = Path(self._scratch.name) / "bad.json"
+        bad.write_text('{"suites": "nope"}', encoding="utf-8")
+        for path in (Path(self._scratch.name) / "missing.json", bad):
+            with self.subTest(path=path.name), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(check_all.main(["--baseline", str(path)], popen=forbidden), 2)
+            self.assertIn("--baseline 读不了", err.getvalue())
+
+    def test_baseline_comparison_reports_new_same_and_gone_without_changing_the_verdict(self):
+        baseline = Path(self._scratch.name) / "baseline.json"
+        baseline.write_text(json.dumps({"run_id": "base-run", "suites": [
+            {"name": "node --test", "failed_names": ["second fails", "gone-case", "crashed case", "parent-suite"]},
+            {"name": "python -m unittest", "failed_names": []}]}), encoding="utf-8")
+        target = Path(self._scratch.name) / "report.json"
+        red = {"node-test": (1, TAP), "python-test": GREEN["python-test"]}
+        code, out, _, _, _ = self._run(["--baseline", str(baseline), "--report-json", str(target)], test_outputs=red)
+        self.assertEqual(code, 1, "对照只做比较：有失败仍是非零")
+        self.assertIn(f"[对照] 与基线 {baseline}（run-id=base-run）", out)
+        self.assertIn("[对照] node --test：新增失败 1 条，与基线相同 2 条，基线有而本次没有 2 条", out)
+        self.assertIn("    + /r/tests/d.test.cjs", out)
+        self.assertIn("[对照] python -m unittest：新增失败 0 条，与基线相同 0 条，基线有而本次没有 0 条", out)
+        self.assertIn("[结果] FAILED", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["baseline_diff"]["node --test"],
+                         {"new": ["/r/tests/d.test.cjs"], "same": ["crashed case", "second fails"],
+                          "gone": ["gone-case", "parent-suite"], "truncated": False, "missing_in_baseline": False})
+
+    def test_rerun_failed_replays_located_node_files_and_keeps_the_first_verdict(self):
+        self._patch("_probe_junit", return_value=True)
+        reruns = []
+        popen = self._junit_popen(reruns, lambda name: (0, GREEN["node-test"][1]) if "overlay-tps-chip" in name else (1, TAP))
+        target = Path(self._scratch.name) / "report.json"
+        code, out = self._main(["--rerun-failed", "--report-json", str(target)], popen)
+        self.assertEqual(code, 1, "复跑只定责，不改首跑的结论与退出码")
+        self.assertEqual([cmd[1:] for cmd in reruns],
+                         [["--test", "--test-reporter=tap", "tests/overlay-speed-slot.test.cjs"],
+                          ["--test", "--test-reporter=tap", "tests/overlay-tps-chip.test.cjs"]])
+        self.assertIn("    失败所在文件：tests/overlay-speed-slot.test.cjs（1 条），tests/overlay-tps-chip.test.cjs（1 条）", out)
+        # 夹具里运行器汇总报 3 条失败，junit 按文件数出 2 条：差的那条要点明，不猜原因，也不让人以为文件清单是全的
+        self.assertIn("    （按文件共数出 2 条，套件行是 3 条：差的 1 条没能按文件定位，用例名见上）", out)
+        self.assertIn("[复跑] tests/overlay-speed-slot.test.cjs：首跑失败 1 条，复跑仍红（3 条）→ 稳定失败", out)
+        self.assertIn("[复跑] tests/overlay-tps-chip.test.cjs：首跑失败 1 条，复跑通过 → 偶发", out)
+        self.assertIn("[复跑] 1 个文件复跑通过（偶发），1 个仍红，0 个没跑成；结论以上面这一行为准，偶发转绿的也照常披露", out)
+        self.assertIn("[结果] FAILED（nonzero-exit）", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["verdict"], "FAILED")
+        self.assertEqual(report["suites"][0]["failed_files"],
+                         [{"file": "tests/overlay-speed-slot.test.cjs", "failures": 1},
+                          {"file": "tests/overlay-tps-chip.test.cjs", "failures": 1}])
+        self.assertEqual([(item["file"], item["first_failures"], item["rerun_ok"]) for item in report["rerun"]["node"]],
+                         [("tests/overlay-speed-slot.test.cjs", 1, False), ("tests/overlay-tps-chip.test.cjs", 1, True)])
+
+    def test_rerun_failed_replays_python_failures_through_the_runner(self):
+        seen = []
+        base = _fake_popen({"node-test": GREEN["node-test"]})
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if _is_python_test(cmd):
+                seen.append(cmd)
+                stdout.write(_unittest_red("test_token_rate", "test_speed_history") if len(seen) == 1
+                             else _unittest_red("test_speed_history"))
+                stdout.flush()
+                return _FakeProc(1)
+            return base[0](cmd, cwd, stdout, stderr, env, creationflags)
+        code, out = self._main(["--rerun-failed"], popen)
+        self.assertEqual(code, 1)
+        self.assertEqual(seen[1], [sys.executable, "-B", "-c", check_all._PY_RUNNER,
+                                   "tests/test_speed_history.py", "tests/test_token_rate.py"], "复跑只跑定位到的两个文件")
+        self.assertIn("    失败所在文件：tests/test_speed_history.py（1 条），tests/test_token_rate.py（1 条）", out)
+        self.assertNotIn("按文件共数出", out, "按文件数出的条数与套件失败数一致时不加这行说明")
+        self.assertIn("[复跑] tests/test_speed_history.py：首跑失败 1 条，复跑仍红（1 条）→ 稳定失败", out)
+        self.assertIn("[复跑] tests/test_token_rate.py：首跑失败 1 条，复跑通过 → 偶发（同批其它文件仍红）", out)
+
+    def test_rerun_failed_does_nothing_without_failures_or_without_a_location(self):
+        target = Path(self._scratch.name) / "green.json"
+        code, out, _, started, _ = self._run(["--rerun-failed", "--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual((code, len(started)), (0, 2), "首跑没有失败就不复跑")
+        self.assertNotIn("[复跑]", out)
+        self.assertIsNone(json.loads(target.read_text(encoding="utf-8"))["rerun"])
+        red = {"node-test": (1, TAP), "python-test": GREEN["python-test"]}
+        # 上一轮全绿的结果刚入库：不加 --fresh 会被复用，这里要看的是真跑
+        code, out, _, started, _ = self._run(["--rerun-failed", "--fresh", "--report-json", str(target)], test_outputs=red)
+        self.assertEqual((code, len(started)), (1, 2), "目标 Node 不支持 junit、定位不到文件：如实说明，不复跑")
+        self.assertIn("未能把失败定位到文件", out)
+        self.assertIn("[复跑] 没有定位到失败的文件，未复跑", out)
+        rerun = json.loads(target.read_text(encoding="utf-8"))["rerun"]
+        self.assertEqual((rerun["node"], rerun["python"], rerun["note"]), ([], [], "没有定位到失败的文件，未复跑"))
+
+    def test_selected_python_files_are_sharded_and_a_missing_shard_is_incomplete(self):
+        plan = _canned_plan("CHANGED", python=("tests/test_model_load.py", "tests/test_deploy_hot.py"))
+        patcher = mock.patch.object(check_all._runtime, "compute_python_jobs", return_value={
+            "jobs": 2, "recommended": 2, "clamped": False, "reason": "two shards for tests"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with mock.patch.object(check_all, "_plan", return_value=plan):
+            code, out, calls, started, _ = self._run(["--changed"], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(cmd[4:] for cmd in calls if _is_python_test(cmd)),
+                         [["tests/test_deploy_hot.py"], ["tests/test_model_load.py"]])
+        self.assertEqual(sorted(started), ["node-test", "python-test", "python-test"])
+        self.assertIn("python=2 片", out)
+        self.assertIn("[通过] python -m unittest：共 2，失败 0", out, "各片计数合并后与单进程一致")
+        real_stage = check_all._run_stage
+
+        def drop_a_shard(steps, *args, **kwargs):
+            return [None if record is not None and record["stem"] == "python-test-02" else record
+                    for record in real_stage(steps, *args, **kwargs)]
+        self._patch("_run_stage", side_effect=drop_a_shard)
+        with mock.patch.object(check_all, "_plan", return_value=plan):
+            code, out, _, _, _ = self._run(["--changed"], test_outputs=GREEN)
+        self.assertEqual(code, 1, "缺一片即整套不完整，不能拿已跑的那片充数")
+        self.assertIn("[失败] python -m unittest：共 1，失败 0", out)
+        self.assertIn("受控分 1/2 批执行", out)
+        self.assertIn("[结果] FAILED（未全部执行）", out)
+        self.assertNotIn("CHANGED PASS", out)
+
+    def test_report_names_both_locks_and_sums_the_time_spent_waiting(self):
+        self.locks[0].waited_seconds, self.locks[1].waited_seconds = 3.0, 2.0
+        target = Path(self._scratch.name) / "report.json"
+        code, out, _, _, _ = self._run(["--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["lock_waited_seconds"], 5.0)
+        self.assertEqual((report["resources"]["machine_lock_file"], report["resources"]["lock_file"]),
+                         ("zusage-check-heavy.lock", "zusage-check-heavy.lock"))
+        self.assertIn(" · 等锁 5.0s", out)
+        self.assertEqual((report["executed"], report["reused_from"], report["baseline_diff"], report["rerun"]),
+                         (True, None, None, None))
 
 
 class CheckAllPythonRunnerParityTests(unittest.TestCase):

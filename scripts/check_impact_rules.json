@@ -945,19 +945,17 @@
       "id": "fam_helper_pill_theme",
       "dependency_group": "helper_pill_theme",
       "source_globs": [
-        "tests/helpers/pill-theme-fixture.cjs"
+        "tests/helpers/pill-theme-*.cjs"
       ],
       "required_quick": [],
       "node_patterns": [
-        "tests/overlay-pill-theme.test.cjs",
-        "tests/overlay-pill-theme-speed-slot.test.cjs",
-        "tests/overlay-pill-theme-compact-speed-slot.test.cjs"
+        "tests/overlay-pill-theme*.test.cjs"
       ],
       "python_patterns": [
         "tests/test_fixture_portability.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+      "reason": "pill-theme 一族共用的隔离浏览器夹具、页面侧探针与两条链式工厂（测试文件按顶层用例拆成九个，通配跟随）"
     },
     {
       "id": "fam_helper_session_assets",
