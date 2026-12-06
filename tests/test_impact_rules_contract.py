@@ -168,12 +168,15 @@ class ImpactRulesContractTests(unittest.TestCase):
             "docs/ui/DESIGN.md",
             "docs/rotator-packs/extra-packs.json",
             "docs/promo/icon.webp",
-            ".zcode/rules/repo-workflow.md",
+            "docs/rules/repo-workflow.md",
             ".zcode/skills/zcode-github-release/SKILL.md",
             "marketplace.json",
             "skill/zcode-statusbar-install/SKILL.md",
             "docs/SKILL-INSTALL.md",
             "specs/ui-design-system.md",
+            "specs/session-assets.md",
+            "specs/session-assets-data.md",
+            "specs/session-assets-host-facts.md",
         )
         for path in must_not_be_docs_only:
             self.assertFalse(
@@ -185,7 +188,7 @@ class ImpactRulesContractTests(unittest.TestCase):
             "docs/user-guide.md",
             "AGENTS.md",
             "tests/README.md",
-            ".zcode/rules/tests.md",
+            "docs/rules/tests.md",
             ".zcode/agents/review-runner.md",
         )
         for path in must_be_docs_only:

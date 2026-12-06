@@ -16,7 +16,9 @@ function mktCreateLifecycle(deps) {
   var ownerVerifyMs = Number.isFinite(intervals.ownerVerifyMs) && intervals.ownerVerifyMs > 0 ? intervals.ownerVerifyMs : 30000;
 
   var disposed = false;
-  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30 };
+  // market_watchlist / market_chip_instrument：挂载层经 applyConfig 下发的自选与芯片配置；
+  // 引擎在手动刷新转发时解析（D19），服务层不读配置文件
+  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };
   var diag = { invalidConfigKeys: 0 };
   var instanceId = mktCrypto.randomUUID();
   var generation = 0;
@@ -417,7 +419,9 @@ function mktCreateLifecycle(deps) {
 
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
-    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds };
+    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
+      market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument };
+    if (mktGwHasOwn(cfg, "market_provider_consents")) next.market_provider_consents = cfg.market_provider_consents; // 从未下发过 = 键不存在 = 两道门（D27 兼容语义）
     if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
       else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
@@ -438,6 +442,38 @@ function mktCreateLifecycle(deps) {
       var n = Number(patch.refreshBaseSeconds);
       if (Number.isFinite(n)) next.refreshBaseSeconds = Math.min(120, Math.max(30, n)); // clamp 30..120（§3.6）
       else { next.refreshBaseSeconds = 30; diag.invalidConfigKeys++; }
+    }
+    // 手动刷新的自选与芯片（D19）：只取 items 里的非空字符串并去重、截到自选上限；非法形态按空表记账。
+    // 上限 50 与 core 的 watchlistMax 一致（gateway/lifecycle 桩拼接作用域没有 core 限额表，这里用字面量）
+    if (mktGwHasOwn(patch, "market_watchlist")) {
+      var wl = patch.market_watchlist;
+      var rawItems = wl && typeof wl === "object" && !Array.isArray(wl) && Array.isArray(wl.items) ? wl.items : null;
+      if (rawItems) {
+        var items = [];
+        for (var wi = 0; wi < rawItems.length && items.length < 50; wi++) {
+          if (typeof rawItems[wi] === "string" && rawItems[wi] && items.indexOf(rawItems[wi]) < 0) items.push(rawItems[wi]);
+        }
+        next.market_watchlist = { items: items };
+      } else { next.market_watchlist = { items: [] }; diag.invalidConfigKeys++; }
+    }
+    if (mktGwHasOwn(patch, "market_chip_instrument")) {
+      if (typeof patch.market_chip_instrument === "string" && patch.market_chip_instrument) next.market_chip_instrument = patch.market_chip_instrument;
+      else { next.market_chip_instrument = null; diag.invalidConfigKeys++; }
+    }
+    // 逐源同意记录（D27/E06）：第三道门的输入。对象形态 {源id:{admission,at}}；非法形态整键记账丢弃（保持旧值）。
+    if (mktGwHasOwn(patch, "market_provider_consents")) {
+      var cs = patch.market_provider_consents;
+      if (cs && typeof cs === "object" && !Array.isArray(cs)) {
+        var consents = {};
+        for (var ck in cs) {
+          if (!mktGwHasOwn(cs, ck)) continue;
+          var cv = cs[ck];
+          if (cv && typeof cv === "object" && !Array.isArray(cv) && typeof cv.admission === "string" && cv.admission) {
+            consents[ck] = { admission: cv.admission, at: typeof cv.at === "number" && Number.isFinite(cv.at) ? cv.at : 0 };
+          }
+        }
+        next.market_provider_consents = consents;
+      } else { diag.invalidConfigKeys++; } // 非法形态：保持旧值（next 初始化已带 cfg 旧值）
     }
     var wasEnabled = cfg.enabled;
     cfg = next;
@@ -519,31 +555,68 @@ function mktCreateLifecycle(deps) {
     return resultFromError(mktErr("no_owner", "no owner"));
   }
 
-  // 手动刷新：owner 走 service.refresh（绕 L2 TTL，不绕熔断/预算）；peer 降级为对应能力的代理查询
-  function scopeCapability(scope) {
-    if (scope === "watchlist") return "quote.batch";
-    return "quote.latest"; // chip | quote
+  // 手动刷新（D19 完整 spec 透传）：owner 走 service.refresh({scope, instrumentId?, range?, instrumentIds?})——
+  // watchlist 的 items 由引擎解析 cfg.market_watchlist 携带（服务层不读配置文件）、chip 由引擎解析
+  // cfg.market_chip_instrument；peer 同语义降级为对应能力的代理查询（instrumentIds 一律进 params）。
+  function watchItemsOf() {
+    var wl = cfg.market_watchlist;
+    var items = wl && typeof wl === "object" && !Array.isArray(wl) && Array.isArray(wl.items) ? wl.items : [];
+    var out = [];
+    for (var i = 0; i < items.length; i++) {
+      if (typeof items[i] === "string" && items[i] && out.indexOf(items[i]) < 0) out.push(items[i]);
+    }
+    return out;
+  }
+  function chipInstrumentOf() {
+    // 缺省芯片优先取 core 的 MKT_DEFAULT_CHIP_INSTRUMENT（真实拼接作用域有 core 层）；
+    // gateway/lifecycle 桩拼接作用域没有 core 符号，落回同一字面量（改目录时与 core/04 同步）
+    return (typeof cfg.market_chip_instrument === "string" && cfg.market_chip_instrument) ||
+      (typeof MKT_DEFAULT_CHIP_INSTRUMENT === "string" && MKT_DEFAULT_CHIP_INSTRUMENT) ||
+      "commodity:spot:XAUUSD";
   }
 
   async function refresh(spec) {
-    var scope = spec && typeof spec.scope === "string" ? spec.scope : "chip";
+    var s = spec && typeof spec === "object" && !Array.isArray(spec) ? spec : {};
+    var scope = typeof s.scope === "string" ? s.scope : "chip";
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
+    if (scope !== "chip" && scope !== "watchlist" && scope !== "quote") {
+      return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
+    }
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
         ownershipLoss("endpoint_replaced");
         return [resultFromError(mktErr("no_owner", "ownership lost"))];
       }
+      var fwd = { scope: scope };
+      if (typeof s.instrumentId === "string" && s.instrumentId) fwd.instrumentId = s.instrumentId;
+      if (typeof s.range === "string" && s.range) fwd.range = s.range;
+      if (scope === "watchlist") fwd.instrumentIds = watchItemsOf();
+      if (scope === "chip" && !fwd.instrumentId) fwd.instrumentId = chipInstrumentOf();
       try {
-        var out = await service.refresh(scope);
+        var out = await service.refresh(fwd);
         return Array.isArray(out) ? out : [out];
       } catch (e) {
         return [resultFromError(e)];
       }
     }
     if (state.role === "peer") {
-      var q = { capability: scopeCapability(scope) };
-      if (spec && typeof spec.instrumentId === "string") q.instrumentId = spec.instrumentId;
-      return [await proxyQuery(q, { leaseMs: 0 })];
+      if (scope === "watchlist") {
+        var items = watchItemsOf();
+        if (!items.length) return [];
+        return [await proxyQuery({ capability: "quote.batch", params: { instrumentIds: items } }, { leaseMs: 0 })];
+      }
+      if (scope === "quote") {
+        if (typeof s.instrumentId !== "string" || !s.instrumentId) {
+          return [resultFromError(mktErr("invalid_data", "quote refresh needs instrumentId"))];
+        }
+        var range = typeof s.range === "string" && s.range ? s.range : "1d";
+        return [
+          await proxyQuery({ capability: "quote.latest", instrumentId: s.instrumentId, params: {} }, { leaseMs: 0 }),
+          await proxyQuery({ capability: "chart.intraday", instrumentId: s.instrumentId, params: { range: range } }, { leaseMs: 0 }),
+        ];
+      }
+      var chip = (typeof s.instrumentId === "string" && s.instrumentId) || chipInstrumentOf();
+      return [await proxyQuery({ capability: "quote.latest", instrumentId: chip, params: {} }, { leaseMs: 0 })];
     }
     return [resultFromError(mktErr("no_owner", "no owner"))];
   }

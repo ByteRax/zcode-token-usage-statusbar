@@ -197,7 +197,7 @@ test('liveTipRefresh 补建失鲜 tooltip（drawTip 读取 __tip 前调用），
 
 test('drawTip 序言真跑：失鲜格在读取 __tip 之前先补建（注释掉/调换顺序都会红）', () => {
   // 取 drawTip 开头到「!t 则收起」之间的序言（刷新语句 + var t），作为函数体真跑
-  const body = sliceOverlay('    function drawTip(el, keepTop) {', '      if (!t) { tip.style.display = "none"; tipFor = null; return; }')
+  const body = sliceOverlay('    function drawTip(el, keepTop) {', '      if (!t) {')
     .replace('    function drawTip(el, keepTop) {', '');
   const prologue = new Function('el', 'liveTipRefresh', body + '\nreturn t;');
   const refresh = (el) => { el.__zuTipStale = false; el.__tip = 'FRESH'; };

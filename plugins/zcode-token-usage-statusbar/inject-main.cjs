@@ -19,7 +19,7 @@
 const path = require("path");
 const fs = require("fs");
 const { spawn, execFile } = require("child_process");
-const { createHash } = require("crypto");
+const { createHash, randomBytes } = require("crypto");
 const { app, BrowserWindow, webContents, dialog, nativeImage, Notification, systemPreferences } = require("electron");
 const { fileURLToPath } = require("url");
 /* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
@@ -1352,6 +1352,7 @@ function hotTickBody() {
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
   syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
+  if (cfg && typeof assetsFrameRefresh === "function") assetsFrameRefresh(cfg);   // 会话资源中心能力帧刷新点（specs/session-assets-invoke.md §2.3）：早于下面的热更门控，不受其暂停
   /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
    * 显式 false 仍是每次 tick 现读、即时禁用。 */
   if (cfg.hot_reload === false || mainPaused(cfg)) return;
@@ -1446,6 +1447,16 @@ function pushPluginState(wc, state) {
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
     usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
+    /* 会话资源中心能力帧（specs/session-assets-invoke.md §2.3）：enabled=主进程读到的开关（严格 true）、
+     * bridge 恒 true——字段存在本身说明主桥版本含 assets-open；extension=ext-status.json 的 sessionAssets
+     * 且文件新鲜。渲染端三者全真才注入菜单入口；旧 loader 缺整个字段，含义不变（不注入入口）。
+     * typeof 守卫：切片测试只取本函数求值，沙箱里没有模块级 assetsExtensionCaps。 */
+    sessionAssets: {
+      enabled: typeof readCfgCached === "function" ? readCfgCached().session_assets_enabled === true : false,
+      bridge: true,
+      extension: typeof assetsExtensionCaps === "function" ? assetsExtensionCaps() : false,
+    },
     /* v554 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
      * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
     /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
@@ -4923,9 +4934,9 @@ const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在
  * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
  * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
 const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
-const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend/percentiles 视图接入白名单
+const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles", "chart"];
 const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
-const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [] };   // turns 固定轮序无排序（与 Python 统一为空）；trend 仅 time_desc；percentiles 单发视图无排序；turn×trend 的 scope_unsupported 由 Python 回（A05 §4），主进程不预判
+const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [], chart: [] };
 const USAGE_DETAIL_LIMITS = [20, 50, 100];
 const USAGE_DETAIL_MAX = 2;
 const usageDetailInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
@@ -5130,6 +5141,280 @@ async function quotaDetailLocal(req, wc) {
     finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
   });
 }
+/* ---------- 会话资源中心 P2：assets-open 动作（specs/session-assets-invoke.md §4，冷文件接线） ----------
+ * 主进程只做受理：scope 形状校验（不解释含义，归属权威只在扩展进程）、受信主窗口计数（SA-09 两道，
+ * 多于 1 个 fail-closed）、同窗在途归并、容量清理、原子落盘、有界等待应答并回执。文件名与内容形状是
+ * 渲染端 / 主桥 / 扩展进程三方契约，逐字照规格（assets-req-<seq 12 位>-<requestId 32 位十六进制>.json，
+ * 应答 assets-ack-<requestId>.json）。P2 不写票据、不建票据目录监听；日志只记 requestId 与状态码，
+ * 不记 scope 字段（workspaceKey 在本机就是工作目录路径）与窗口标题。 */
+const ASSETS_REQ_TTL_MS = 15000;           // 请求有效期（分册 §1）
+const ASSETS_ACK_TTL_MS = 60000;           // 应答有效期；未读走的由本进程处理 assets-open 时顺带清理
+const ASSETS_REQ_MAX = 32;                 // 运行目录里请求文件容量
+const ASSETS_ACK_WAIT_MS = 5000;           // 有界等待应答上限
+const ASSETS_ACK_POLL_MS = 50;             // 应答短轮询节拍
+const ASSETS_SCOPE_MAX_BYTES = 2048;       // scope 序列化上限（2 KiB）
+const ASSETS_EXT_STATUS_FRESH_MS = 60000;  // ext-status.json 新鲜度（quotaDetailLocateCaps 同款）
+const ASSETS_SESSION_ID_RE = /^(?:sess|session)_[A-Za-z0-9._-]{1,120}$/;
+const ASSETS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ASSETS_REQ_FILE_RE = /^assets-req-(\d{12})-([0-9a-f]{32})\.json$/;
+/* 四族瞬态文件（分册 §1；票据 / 结果 P4 才写，形状一并登记供启动清理） */
+const ASSETS_STARTUP_FILE_RES = [/^assets-req-(\d{12})-([0-9a-f]{32})\.json$/, /^assets-ack-([0-9a-f]{32})\.json$/,
+  /^assets-ticket-([0-9a-f]{32})\.json$/, /^assets-result-([0-9a-f]{32})\.json$/];
+/* 总纲 §8 错误码全集：failed 应答的 error 必须在集合内，否则按没有应答处理 */
+const ASSETS_ERROR_CODES = ["scope_unbound", "scope_mismatch", "stale_generation", "denied", "remote_unsupported",
+  "schema_unsupported", "artifact_missing", "local_missing", "changed", "unsupported_mime", "too_large", "busy",
+  "timeout", "cancelled", "unavailable", "navigation_unsupported", "ambiguous_instance", "binding_unverified",
+  "multi_window", "expired", "invalid_input"];
+const ASSETS_SCOPE_KEYS = ["kind", "host", "hostId", "projectId", "sessionId", "workspaceKey"];
+const ASSETS_CTRL_RE = /[\u0000-\u001f\u007f\ud800-\udfff]/;   // 控制字符与代理项（分册 §4.2）
+const ASSETS_BOOT_AT = Date.now();     // 模块级启动时刻：上一代四族文件一律视为过期
+let assetsSeqCounter = 0;              // 主进程内存单调序号（从 1 起，生命周期内不回绕）
+const assetsInflightByWindow = new Map();   // wc.id → 在途登记 { requestId, cancelled }（同窗归并）
+/* 启动清理（分册 §4.5）：删除上一代留下的请求 / 应答 / 票据 / 结果四族文件——都早于本次启动、一律视为过期。
+ * 不匹配四族正则的文件（含其它功能的瞬态文件）一律不碰；读目录失败静默（fail-safe，零足迹启动）。 */
+(function assetsStartupSweep() {
+  try {
+    for (const name of fs.readdirSync(HERE)) {
+      if (!ASSETS_STARTUP_FILE_RES.some((re) => re.test(name))) continue;
+      try { fs.unlinkSync(path.join(HERE, name)); } catch (e) { }
+    }
+  } catch (e) { }
+})();
+function assetsScopeValid(scope) {
+  if (!scope || typeof scope !== "object" || Array.isArray(scope)) return false;
+  for (const key of Object.keys(scope)) {
+    if (ASSETS_SCOPE_KEYS.indexOf(key) < 0) return false;
+    if (typeof scope[key] !== "string" || ASSETS_CTRL_RE.test(scope[key])) return false;
+  }
+  if ((scope.kind !== "project" && scope.kind !== "session") || scope.host !== "zcode" || scope.hostId !== "local") return false;
+  if (scope.kind === "project") {
+    if (typeof scope.projectId !== "string" || scope.projectId.length < 1 || scope.projectId.length > 200) return false;
+    if (scope.sessionId !== undefined || scope.workspaceKey !== undefined) return false;
+  } else {
+    if (typeof scope.sessionId !== "string" || !ASSETS_SESSION_ID_RE.test(scope.sessionId)) return false;
+    if (typeof scope.workspaceKey !== "string" || scope.workspaceKey.length < 1 || scope.workspaceKey.length > 4096) return false;
+    if (scope.projectId !== undefined) return false;
+  }
+  try { if (Buffer.byteLength(JSON.stringify(scope), "utf8") > ASSETS_SCOPE_MAX_BYTES) return false; } catch (e) { return false; }   // 2 KiB 按 UTF-8 字节
+  return true;
+}
+function assetsRequestValid(req) {   // 请求对象除 action / requestId / scope 外不带其它键（分册 §4.2）
+  if (!req || typeof req !== "object" || Array.isArray(req)) return false;
+  for (const key of Object.keys(req)) {
+    if (key !== "action" && key !== "requestId" && key !== "scope") return false;
+  }
+  return assetsScopeValid(req.scope);
+}
+function assetsTrustedWindowCount() {   // SA-09：受信主窗口数（主窗口状态 + 未销毁 + 宿主本地页）
+  let n = 0;
+  for (const target of webContents.getAllWebContents()) {
+    if (isMainWindowState(target) && !target.isDestroyed() && isLocalHostPage(target)) n++;
+  }
+  return n;
+}
+/* 原子写一个请求族文件：同目录临时文件以 "." 开头（不匹配请求文件名正则）+ 改名（分册 §1） */
+function assetsWriteRequestFile(body) {
+  fs.mkdirSync(HERE, { recursive: true });
+  const reqPath = path.join(HERE, "assets-req-" + body.seq + "-" + body.requestId + ".json");
+  const tmpPath = path.join(HERE, ".assets-req.tmp." + process.pid + "." + Date.now() + "." + Math.random().toString(36).slice(2));
+  fs.writeFileSync(tmpPath, JSON.stringify(body), "utf8");
+  fs.renameSync(tmpPath, reqPath);
+}
+/* 处理 assets-open 时顺带清理已过期的应答与票据（60 秒，按 mtime），不新增定时器（分册 §4.5） */
+function assetsSweepStaleAcks() {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(HERE)) {
+      if (name.indexOf("assets-ack-") !== 0 && name.indexOf("assets-ticket-") !== 0) continue;
+      let mtime = 0;
+      try { mtime = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { continue; }
+      if (now - mtime > ASSETS_ACK_TTL_MS) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e2) { } }
+    }
+  } catch (e) { }
+}
+/* 容量（分册 §4.3 第 4 步）：请求文件已达上限 → 只逐出已过期（createdAt+ttlMs）或已有应答的；
+ * 仍满则调用方回 busy。返回逐出后的剩余个数。 */
+function assetsPruneRequestFiles() {
+  let names;
+  try { names = fs.readdirSync(HERE).filter((n) => ASSETS_REQ_FILE_RE.test(n)); } catch (e) { return 0; }
+  if (names.length < ASSETS_REQ_MAX) return names.length;
+  const now = Date.now();
+  const kept = [];
+  for (const name of names) {
+    let evict = false;
+    const m = ASSETS_REQ_FILE_RE.exec(name);
+    if (m) {
+      try {
+        const body = JSON.parse(fs.readFileSync(path.join(HERE, name), "utf8").replace(/^\uFEFF/, ""));
+        if (body && typeof body.createdAt === "number" && typeof body.ttlMs === "number" && body.createdAt + body.ttlMs < now) evict = true;
+      } catch (e) { }
+      if (!evict) {   // 已有应答 = 该请求已有结果，请求文件可逐出
+        try { fs.statSync(path.join(HERE, "assets-ack-" + m[2] + ".json")); evict = true; } catch (e2) { }
+      }
+    }
+    if (evict) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e3) { kept.push(name); continue; } }
+    else kept.push(name);
+  }
+  return kept.length;
+}
+/* 应答校验（分册 §4.3 末段）：v===1、requestId 逐字相等、state ∈ {bound, failed, superseded}；bound 必带
+ * UUID 形状 instanceId、failed 必带 §8 错误码。不合规按没有应答处理，不把畸形内容回给渲染端。 */
+function assetsAckNormalize(ack, requestId) {
+  if (!ack || typeof ack !== "object" || Array.isArray(ack)) return null;
+  if (ack.v !== 1 || ack.requestId !== requestId) return null;
+  if (ack.state === "bound" && typeof ack.instanceId === "string" && ASSETS_UUID_RE.test(ack.instanceId)) {
+    return { state: "bound", instanceId: ack.instanceId };
+  }
+  if (ack.state === "failed" && typeof ack.error === "string" && ASSETS_ERROR_CODES.indexOf(ack.error) >= 0) {
+    return { state: "failed", error: ack.error };
+  }
+  if (ack.state === "superseded") return { state: "superseded" };
+  return null;
+}
+/* 有界等待应答（分册 §4.3 第 6 步）：≤5 秒、50 毫秒节拍短轮询（定时器 unref、finally 清理），读到即删；
+ * 到期判定前的每拍都先做一次同步读取兜底。reg.cancelled（同窗被新请求归并）时立即结束返回 null，
+ * 回执由归并方发出。 */
+function assetsWaitForAck(requestId, reg, timeoutMs) {
+  const ackPath = path.join(HERE, "assets-ack-" + requestId + ".json");
+  const deadline = Date.now() + timeoutMs;
+  let timer = null;
+  return new Promise((resolve) => {
+    const check = () => {
+      timer = null;
+      if (reg.cancelled) return resolve(null);
+      let ack = null;
+      try { ack = assetsAckNormalize(JSON.parse(fs.readFileSync(ackPath, "utf8").replace(/^\uFEFF/, "")), requestId); } catch (e) { }
+      if (ack) {
+        try { fs.unlinkSync(ackPath); } catch (e2) { }
+        return resolve(ack);
+      }
+      if (Date.now() >= deadline) return resolve(null);
+      timer = setTimeout(check, ASSETS_ACK_POLL_MS);
+      if (timer && typeof timer.unref === "function") timer.unref();
+    };
+    timer = setTimeout(check, ASSETS_ACK_POLL_MS);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }).finally(() => {
+    if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+  });
+}
+/* 插件状态帧的 extension 位（分册 §2.3）：ext-status.json 的 sessionAssets === true 且文件新鲜
+ * （quotaDetailLocateCaps 同款判定）；文件缺失 / 过期 / 扩展进程不支持时为 false。 */
+function assetsExtensionCaps() {
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(HERE, "ext-status.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (st && typeof st === "object" && typeof st.ts === "number" && st.ts >= ASSETS_BOOT_AT - ASSETS_EXT_STATUS_FRESH_MS) {
+      return st.sessionAssets === true;
+    }
+  } catch (e) { }
+  return false;
+}
+/* 能力帧刷新点（分册 §2.3）：插件状态只在事件发生时推送，而 extension 位取自扩展进程写的 ext-status.json——
+ * 浮层先注入、扩展后激活是常态，那一帧里 extension 必然为假，此后没有事件再推，入口就永远不出现。
+ * 由热更节拍 hotTickBody 每拍调用（不新增定时器、不受 hot_reload 与窗口隐藏门控）：开关开着时每拍 stat 一次
+ * ext-status.json（mtime + size），文件变了、或开关刚打开 / 刚关闭，才向全部受信窗口补推一帧；开关关闭且
+ * 上一帧也是关时不 stat、不推（零足迹）。帧本身仍只是「是否值得显示入口」的提示，校验不因这里的推送而放宽。 */
+let assetsExtStatusStamp = null;   // 上次看到的 ext-status.json 的 "mtime:size"；缺席记 ""
+let assetsFrameOn = false;         // 上一次经本函数推帧（或登记）时的开关值
+function assetsFrameRefresh(cfg) {
+  const on = !!(cfg && cfg.session_assets_enabled === true);
+  if (!on && !assetsFrameOn) return;
+  let stamp = "";
+  try { const st = fs.statSync(path.join(HERE, "ext-status.json")); stamp = st.mtimeMs + ":" + st.size; } catch (e) { }
+  if (on === assetsFrameOn && stamp === assetsExtStatusStamp) return;
+  assetsExtStatusStamp = stamp;
+  assetsFrameOn = on;
+  broadcastPluginState();
+}
+/* 同批归并（分册 §4.3 第 3 步）：泵一批取走的请求里若有多条 assets-open，只有最后一条进入分发，
+ * 其余立即回 superseded 并置 null（各分发分支与未知动作兜底都跳过 null）。 */
+function assetsMergeBatchRequests(wc, requests) {
+  let last = -1;
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const r = requests[i];
+    if (r && r.action === "assets-open" && typeof r.requestId === "string") {
+      if (last < 0) { last = i; continue; }
+      deliverPluginRequest(wc, r.requestId, { ok: false, status: "superseded" });
+      requests[i] = null;
+    }
+  }
+}
+async function handleAssetsOpenRequest(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;
+  /* 入参校验最先（分册 §4.2）：形状不对回 bad_request 且不落盘 */
+  if (!assetsRequestValid(req)) {
+    LOG("assets-open", typeof req.requestId === "string" ? req.requestId : "?", "-> bad_request");
+    return reply({ ok: false, status: "bad_request", reason: "invalid_input" });
+  }
+  /* 开关未开 → unavailable/disabled：直接返回，不读运行目录（关闭时的足迹见分册 §2.2） */
+  if (readCfgCached().session_assets_enabled !== true) {
+    LOG("assets-open", req.requestId, "-> unavailable");
+    return reply({ ok: false, status: "unavailable", reason: "disabled" });
+  }
+  assetsSweepStaleAcks();   // 过期的应答与票据：开关开着才顺带清理（分册 §4.5），不新增定时器
+  /* 窗口计数（SA-09 第一道）多于 1 → multi_window，不落盘 */
+  if (assetsTrustedWindowCount() > 1) {
+    LOG("assets-open", req.requestId, "-> multi_window");
+    return reply({ ok: false, status: "multi_window" });
+  }
+  /* 同窗在途归并：旧的立即回 superseded 并结束等待（等待循环按 cancelled 退出，不再回执）。
+   * 回执用登记里保存的渲染端 requestId（prior.deliveryId），不是主进程生成的文件 requestId。 */
+  const prior = assetsInflightByWindow.get(wc.id);
+  if (prior) {
+    prior.cancelled = true;
+    assetsInflightByWindow.delete(wc.id);
+    deliverPluginRequest(wc, prior.deliveryId, { ok: false, status: "superseded" });
+    LOG("assets-open", prior.requestId, "-> superseded");
+  }
+  /* 容量：满 32 先逐出已过期或已有应答的，仍满回 busy（不落盘） */
+  if (assetsPruneRequestFiles() >= ASSETS_REQ_MAX) {
+    LOG("assets-open", req.requestId, "-> busy");
+    return reply({ ok: false, status: "busy" });
+  }
+  /* 落盘（分册 §4.3 第 5 步）：requestId 高熵随机、seq 主进程单调零填充 12 位、windowKey 只用于扩展侧同窗归并 */
+  const requestId = randomBytes(16).toString("hex");
+  const seq = String(++assetsSeqCounter).padStart(12, "0");
+  try {
+    assetsWriteRequestFile({ v: 1, requestId, seq, createdAt: Date.now(), ttlMs: ASSETS_REQ_TTL_MS, windowKey: String(wc.id), scope: req.scope });
+  } catch (e) {
+    LOG("assets-open", requestId, "-> unavailable");
+    return reply({ ok: false, status: "unavailable", reason: "internal" });
+  }
+  const reg = { requestId, deliveryId: req.requestId, cancelled: false };
+  assetsInflightByWindow.set(wc.id, reg);
+  let result;
+  try {
+    const ack = await assetsWaitForAck(requestId, reg, ASSETS_ACK_WAIT_MS);
+    if (reg.cancelled) return;   // 已被同窗新请求归并：superseded 回执由归并方发出
+    if (ack && ack.state === "bound" && assetsTrustedWindowCount() > 1) {
+      /* SA-09 第二道（投递前再数窗口）：多于 1 个不投递 bound，改回 multi_window，并为该窗口补写撤销请求
+       * （新 requestId 与 seq、scope:null、revokeOf=本次 requestId），让扩展进程释放这次绑定 */
+      const revokeId = randomBytes(16).toString("hex");
+      try {
+        assetsWriteRequestFile({ v: 1, requestId: revokeId, seq: String(++assetsSeqCounter).padStart(12, "0"),
+          createdAt: Date.now(), ttlMs: ASSETS_REQ_TTL_MS, windowKey: String(wc.id), scope: null, revokeOf: requestId });
+      } catch (e) { LOG("assets-open revoke write failed:", requestId); }
+      LOG("assets-open", requestId, "-> multi_window");
+      result = { ok: false, status: "multi_window" };
+    } else if (ack && ack.state === "bound") {
+      LOG("assets-open", requestId, "-> bound");
+      result = { ok: true, status: "bound", instanceId: ack.instanceId };
+    } else if (ack && ack.state === "failed") {
+      LOG("assets-open", requestId, "-> failed");
+      result = { ok: false, status: "failed", reason: ack.error };
+    } else if (ack && ack.state === "superseded") {
+      LOG("assets-open", requestId, "-> superseded");
+      result = { ok: false, status: "superseded" };
+    } else {
+      LOG("assets-open", requestId, "-> timeout");
+      result = { ok: false, status: "timeout" };
+    }
+  } finally {
+    if (assetsInflightByWindow.get(wc.id) === reg) assetsInflightByWindow.delete(wc.id);
+  }
+  return deliverPluginRequest(wc, req.requestId, result);
+}
 /* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
  * 与 quota-detail-local 同构：单 JSON 位置参数（无 shell）、上限 4KB（按 UTF-8 字节）、每窗并发 USAGE_DETAIL_MAX=2
  * （超限终止最早一条并回 busy，__zuUdSuperseded 防二次回包）、20s kill timer + unref、stdout 上限 4MB、
@@ -5173,16 +5458,24 @@ async function handleUsageDetailRequest(req, wc) {
    * usage-detail-center.md §1.2），勿宣称双保险。远端身份带「:」本就过不了 SID 正则，但要回专用枚举 remote_scope（§7），不 spawn。 */
   if (sid && REMOTE_IDENTITY_RE.test(sid)) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "remote_scope" });
   if ((kind === "turn" || kind === "session") ? !USAGE_DETAIL_SID_RE.test(sid) : sid !== "") return bad();
-  const dir = usageDetailCleanText(scopeIn.directory);
+  const chartProjectExact = scopeIn.chartProjectExact === true;
+  if (Object.prototype.hasOwnProperty.call(scopeIn, "chartProjectExact") && (!chartProjectExact || kind !== "project")) return bad();
+  const exactDir = kind === "project" && (view === "chart" || filtersIn.chartRange === true || chartProjectExact);
+  const dir = exactDir
+    ? (typeof scopeIn.directory === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(scopeIn.directory) ? scopeIn.directory : null)
+    : usageDetailCleanText(scopeIn.directory);
   if (dir === null) return bad();
   if (dir ? kind !== "project" || Buffer.byteLength(dir, "utf8") > 1024 : kind === "project") return bad();
+  if (exactDir) { try { encodeURIComponent(dir); } catch (e) { return bad(); } }   // 拒绝孤立代理字符，合法代理对保留
   const pid = usageDetailCleanText(scopeIn.projectId);
   if (pid === null) return bad();
   if (pid && (kind !== "project" || !USAGE_DETAIL_SID_RE.test(pid))) return bad();
+  if (chartProjectExact && !pid) return bad();
   const scope = { kind };
   if (sid) scope.sessionId = sid;
   if (dir) scope.directory = dir;
   if (pid) scope.projectId = pid;
+  if (chartProjectExact) scope.chartProjectExact = true;
   const tem = scopeIn.turnEndedMs;
   if (tem != null) {   // null 等同缺席；仅 turn 允许非空且必须为安全正整数，类型 / scope / 上界错一律 bad_request
     if (kind !== "turn" || !Number.isSafeInteger(tem) || tem <= 0) return bad();
@@ -5196,6 +5489,16 @@ async function handleUsageDetailRequest(req, wc) {
   if (fromMs != null && toMs != null && fromMs >= toMs) return bad();
   if (fromMs != null) filters.fromMs = fromMs;
   if (toMs != null) filters.toMs = toMs;
+  if (filtersIn.chartRange != null) {
+    if (typeof filtersIn.chartRange !== "boolean" || (filtersIn.chartRange && view !== "requests")) return bad();
+    if (filtersIn.chartRange) filters.chartRange = true;
+  }
+  if (scopeIn.chartTurnId != null) {
+    if (kind !== "turn" || !(view === "chart" || (view === "requests" && filters.chartRange)) ||
+        typeof scopeIn.chartTurnId !== "string" || !USAGE_DETAIL_SID_RE.test(scopeIn.chartTurnId)) return bad();
+    scope.chartTurnId = scopeIn.chartTurnId;
+  }
+  if (view === "chart" && kind === "turn" && !scope.chartTurnId) return bad();
   /* 跨度 ≤366 天不是主进程硬门：Python clamp 到 366 天并回 warnings:["range_clamped"]（§4.2，不报错） */
   const q = usageDetailCleanText(filtersIn.q);
   if (q === null || q.length > 120) return bad();
@@ -5203,6 +5506,11 @@ async function handleUsageDetailRequest(req, wc) {
   const model = usageDetailCleanText(filtersIn.model);
   if (model === null || model.length > 120) return bad();
   if (model) filters.model = model;
+  for (const key of ["provider", "agent", "source"]) {   // v642.2（review F-R2-02）：来源筛选与 Python _ud_parse 白名单同链
+    const value = usageDetailCleanText(filtersIn[key]);
+    if (value === null || value.length > 120 || (value && view !== "requests")) return bad();
+    if (value) filters[key] = value;
+  }
   const sort = filtersIn.sort;
   if (sort != null && sort !== "") {
     if (typeof sort !== "string" || USAGE_DETAIL_SORTS[view].indexOf(sort) < 0) return bad();
@@ -5227,12 +5535,21 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
   let inflight = usageDetailInflight.get(wc.id);
   if (!inflight) { inflight = new Map(); usageDetailInflight.set(wc.id, inflight); }
   while (inflight.size >= USAGE_DETAIL_MAX) {   // 到上限：终止最早的一条，同步清 20s kill 定时器并如实回 busy（不留永久加载）；busy 是可重试错误 → status:"error"（§7，与 quota 先例「全 unavailable」刻意不同）
-    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
-    inflight.delete(oldestId);
+    /* v639 调度优先级（specs/stat-inspector-3.md §5）：显式详情/筛选/翻页 > 图表（趋势/排行）。
+     * 受害者优先取在途的 chart 档（Inspector 3.0 起图表只在用户显式打开趋势/排行时查询，
+     * 同窗在途若有 chart 档，新请求挤杀它而不动显式查询；全显式或全 chart 时维持最早优先），
+     * 修复旧「最早任务终止」策略让后台图表抢占显式查询的竞争面。 */
+    let victimId = null;
+    for (const id of inflight.keys()) {
+      if (inflight.get(id).__zuUdChart) { victimId = id; break; }
+    }
+    if (victimId == null) victimId = inflight.keys().next().value;
+    const oldest = inflight.get(victimId);
+    inflight.delete(victimId);
     oldest.__zuUdSuperseded = true;
     if (typeof oldest.__zuUdAbandon === "function") oldest.__zuUdAbandon(true);
     try { oldest.kill(); } catch (e) { }
-    deliverPluginRequest(wc, oldestId, { ok: false, status: "error", reason: "busy" });
+    deliverPluginRequest(wc, victimId, { ok: false, status: "error", reason: "busy" });
   }
   const key = req.requestId;
   /* requestId 重复（渲染端 seq 恒增、同窗唯一，正常不可达）：按「最新取代」处理——先挤杀旧条目（kill + 置位 +
@@ -5254,6 +5571,7 @@ async function usageDetailLocal(req, wc, arg, scopeKey) {
     return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
   }
   inflight.set(key, py);
+  py.__zuUdChart = req && req.view === "chart";   // v639 优先级标记：图表档可被新请求挤杀，显式查询保护
   let finished = false;
   const chunks = []; let size = 0;
   const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
@@ -5358,30 +5676,55 @@ const MARKET_CFG_NAME = "market-config.json";
 const MARKET_STATUS_NAME = "market-status.json";
 const MARKET_LOCK_NAME = "market-config.json.lock";
 const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
+/* 登记状态镜像（ADR D27）：与行情扩展挂载层的 ADMISSION / 引擎 PROVIDER_ADMISSION 同源（一致性由 MC-PROD-05 锁定）。
+ * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
+const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" };
 const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
 const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "hidden"], market_color_mode: ["cn", "intl"] };
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
+function zuMarketPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
+}
+/* 读锁内容：JSON {pid, token, createdAt}；旧格式（纯 pid 十进制文本）按 pid 兼容读取（ADR D25）。 */
+function zuMarketReadLockOwner(lockPath) {
+  let v;
+  try { v = JSON.parse(fs.readFileSync(lockPath, "utf8")); } catch (e) { return null; }
+  if (typeof v === "number") return { pid: v };
+  return v && typeof v === "object" ? { pid: v.pid, token: v.token, createdAt: v.createdAt } : null;
+}
 async function zuMarketAcquireLock(opts) {
   const waitMs = opts && opts.waitMs !== undefined ? opts.waitMs : 2000;
   const staleMs = opts && opts.staleMs !== undefined ? opts.staleMs : 10000;
+  const leaseMs = opts && opts.leaseMs !== undefined ? opts.leaseMs : 60000;
   const retryMs = opts && opts.retryMs !== undefined ? opts.retryMs : 25;
   const lockPath = path.join(opts.dir, MARKET_LOCK_NAME);
   fs.mkdirSync(opts.dir, { recursive: true });   // 运行目录可能还没建（全新安装）：取锁前先建，与写入侧同口径
   const deadline = Date.now() + waitMs;
+  const token = randomBytes(8).toString("hex");
   for (;;) {
     let fd;
     try {
       fd = fs.openSync(lockPath, "wx");   // 独占创建
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;   // 目录缺失等真错误不当竞争吞掉
-      /* 残留锁：stat 与 unlink 之间可能被别的写入方换新，删之前按 inode 再核一次，不删别人的新锁 */
+      /* 残留回收（ADR D25，取代「mtime 超时即删」）：mtime 超过 staleMs 且（锁内 pid 已死——ESRCH 算死、
+       * EPERM 算活；或租约超 leaseMs——有 createdAt 按 createdAt 算，旧格式退回 mtime 年龄）才删重试；
+       * pid 活且租约未超 → 继续等（慢事务不被活持有者抢）。stat 与 unlink 之间可能被换新，删前双 stat 核 inode。 */
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > staleMs) {
-          try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
+        const age = Date.now() - st.mtimeMs;
+        if (age > staleMs) {
+          const owner = zuMarketReadLockOwner(lockPath);
+          const pid = owner && typeof owner.pid === "number" && Number.isSafeInteger(owner.pid) ? owner.pid : null;
+          const holderDead = pid !== null && !zuMarketPidAlive(pid);
+          const leaseAge = owner && typeof owner.createdAt === "number" && Number.isFinite(owner.createdAt) ? Date.now() - owner.createdAt : age;
+          if (holderDead || leaseAge > leaseMs) {
+            try { const st2 = fs.statSync(lockPath); if (st2.ino === st.ino && st2.dev === st.dev) fs.unlinkSync(lockPath); } catch (e3) { /* 刚被别人处理：下一轮重取 */ }
+          }
         }
       } catch (e2) { /* 恰好被删 → 下一轮重取 */ }
       if (Date.now() >= deadline) return { ok: false, error: { code: "busy" } };
@@ -5389,9 +5732,8 @@ async function zuMarketAcquireLock(opts) {
       continue;
     }
     try {
-      const own = fs.fstatSync(fd);   // 记下自己这把锁的 inode：放锁时只删自己创建的那一把
-      fs.writeSync(fd, String(process.pid));   // 内容恰是本进程 pid
-      return { ok: true, ino: own.ino, dev: own.dev };
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));   // 内容 {pid, token, createdAt}
+      return { ok: true, token };
     } catch (e) {
       try { fs.unlinkSync(lockPath); } catch (e2) { /* ignore */ }   // 建好了却写不进：撤掉自己这把再抛
       throw e;
@@ -5400,15 +5742,16 @@ async function zuMarketAcquireLock(opts) {
     }
   }
 }
-/* 只放自己创建的那一把锁：持锁期间锁文件被别人换过（被误判残留、后继者接手）就不动它。 */
+/* 只放自己创建的那把锁（ADR D25）：读回 token 与自己一致才 unlink；不一致说明锁已被别人持有，不动它。 */
 function zuMarketReleaseLock(dir, got) {
   const lockPath = path.join(dir, MARKET_LOCK_NAME);
+  let owner = null;
   try {
-    const cur = fs.statSync(lockPath);
-    if (got && typeof got.ino === "number" && (cur.ino !== got.ino || cur.dev !== got.dev)) return;   // 不是自己的锁
+    owner = zuMarketReadLockOwner(lockPath);
   } catch (e) {
     return;   // 已经不在了
   }
+  if (!owner || !got || owner.token !== got.token) return;   // 外来锁（换内容 / 换文件）不删
   try { fs.unlinkSync(lockPath); } catch (e) { }
 }
 async function zuMarketWithLock(dir, fn, opts) {
@@ -5479,12 +5822,38 @@ function zuMarketNormalizeConfig(raw) {
       if (v && typeof v === "object" && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
     }
   }
+  /* 逐源同意记录（ADR D27，2026-12-06 新增）：{"<源id>":{admission,at}}，写入方维护、页面不能直写；
+   * 归一口径与扩展 normalizeMarketConfig 同款：对象、源 id 白名单、值 {admission:非空 string ≤16, at:正有限数}，
+   * 非法键忽略。 */
+  const consents = {};
+  const consentsRaw = objKey("market_provider_consents", null);
+  if (consentsRaw) {
+    for (const id of Object.keys(consentsRaw)) {
+      if (MARKET_PROVIDER_IDS.indexOf(id) < 0) continue;
+      const rec = consentsRaw[id];
+      if (rec && typeof rec === "object" && !Array.isArray(rec) && typeof rec.admission === "string" &&
+          rec.admission.length >= 1 && rec.admission.length <= 16 &&
+          typeof rec.at === "number" && Number.isFinite(rec.at) && rec.at > 0) {
+        consents[id] = { admission: rec.admission, at: rec.at };
+      }
+    }
+  }
   const refresh = (() => {
     let v = src.market_refresh_base_seconds;
     if (v === undefined || v === null || v === "") return 30;
     v = typeof v === "number" ? v : Number(v);
     if (!Number.isFinite(v)) return 30;
     return Math.min(120, Math.max(30, v));   // 范围与扩展侧同款钳 [30,120]
+  })();
+  /* 自选（D25）：对象整键透传（内容深度归扩展校验），只有 revision 由归一口径补齐——
+   * 整数 ≥0 保留，缺失/非法容忍 → 0（与扩展 normalizeMarketConfig 同口径，两侧一致）。 */
+  const watchlist = (() => {
+    const dflt = { version: 1, items: [], highFreq: [], groups: {}, revision: 0 };
+    const v = objKey("market_watchlist", null);
+    if (!v) return dflt;
+    const out = Object.assign({}, v);
+    out.revision = typeof v.revision === "number" && Number.isInteger(v.revision) && v.revision >= 0 ? v.revision : 0;
+    return out;
   })();
   return {
     market_enabled: boolKey("market_enabled", false),
@@ -5495,8 +5864,9 @@ function zuMarketNormalizeConfig(raw) {
     market_color_mode: enumKey("market_color_mode", "cn"),
     market_refresh_base_seconds: refresh,
     market_providers: providers,
+    market_provider_consents: consents,
     market_routes: objKey("market_routes", {}),
-    market_watchlist: objKey("market_watchlist", { version: 1, items: [], highFreq: [], groups: {} }),
+    market_watchlist: watchlist,
     market_mcp_enabled: boolKey("market_mcp_enabled", false),
   };
 }
@@ -5542,13 +5912,42 @@ function zuMarketApplyPatch(dir, patch) {
     if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
     if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
     if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
-    if (patch.market_watchlist !== undefined) out.market_watchlist = patch.market_watchlist;
+    if (patch.market_watchlist !== undefined) {
+      /* 自选整键写面与 watch 动作同款纪律（ADR D25，2026-12-06）：结构归一 + 丢弃客户端携带的 revision——
+       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；非法结构按既有键级归一回默认，
+       * revision 同样 current+1。id 形状/条数上限的深度校验仍归行情扩展的归一层，这里只做浅结构投影。 */
+      const wp = patch.market_watchlist;
+      const curRev = zuMarketNormalizeConfig(loaded.raw).market_watchlist.revision;
+      const items = Array.isArray(wp.items) ? wp.items.filter((x) => typeof x === "string") : [];
+      const highFreq = Array.isArray(wp.highFreq) ? wp.highFreq.filter((x) => typeof x === "string") : [];
+      let wlGroups = {};
+      if (wp.groups && typeof wp.groups === "object" && !Array.isArray(wp.groups)) {
+        for (const gk of Object.keys(wp.groups)) {
+          if (typeof wp.groups[gk] === "string" && wp.groups[gk] && items.indexOf(gk) >= 0) wlGroups[gk] = wp.groups[gk];
+        }
+      }
+      out.market_watchlist = { version: 1, items, highFreq, groups: wlGroups, revision: curRev + 1 };
+    }
     if (patch.market_providers) {
       let prov = out.market_providers;
       if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
       prov = prov && typeof prov === "object" && !Array.isArray(prov) ? { ...prov } : {};
-      for (const id of Object.keys(patch.market_providers)) prov[id] = { enabled: patch.market_providers[id].enabled };   // 补丁按源合并（§3）
+      /* 同意记录（ADR D27）：某个源 enabled:false→true 落盘的同一次写事务内，把 consent 记录写成
+       * 该源当前登记状态（登记镜像）；关到 false 不删记录（保留历史），重新开启覆盖刷新。 */
+      let consents = out.market_provider_consents;
+      if (typeof consents === "string") { try { consents = JSON.parse(consents); } catch (e) { consents = null; } }
+      consents = consents && typeof consents === "object" && !Array.isArray(consents) ? { ...consents } : {};
+      const prior = zuMarketNormalizeConfig(loaded.raw).market_providers;   // 文件现值的逐源启用（锁内读）
+      for (const id of Object.keys(patch.market_providers)) {
+        const enabled = patch.market_providers[id].enabled;
+        const wasEnabled = !!(prior[id] && prior[id].enabled === true);
+        prov[id] = { enabled };   // 补丁按源合并（§3）
+        if (!wasEnabled && enabled === true) {
+          consents[id] = { admission: MARKET_PROVIDER_ADMISSION_MIRROR[id] || "BLOCKED", at: Date.now() };
+        }
+      }
       out.market_providers = prov;
+      out.market_provider_consents = consents;
     }
     out.version = 1;
     zuMarketWriteAtomic(dir, out);
@@ -6184,6 +6583,9 @@ async function pollPluginRequests() {
         new Promise((resolve) => { reqTimer = setTimeout(() => resolve([]), 1000); }),
       ]).finally(() => { if (typeof clearTimeout === "function") clearTimeout(reqTimer); });
       if (!Array.isArray(requests)) continue;
+      /* 会话资源中心同批归并（specs/session-assets-invoke.md §4.3 第 3 步）：一批取走的请求里若有多条
+       * assets-open，只有最后一条进入下方分发，其余就地回 superseded。typeof 守卫：切片测试只装载本函数体。 */
+      if (typeof assetsMergeBatchRequests === "function") assetsMergeBatchRequests(wc, requests);
       for (const req of requests) {
         if (req && ["auto", "check", "update"].includes(req.action)) {
           if (pluginUpdater) pluginUpdater.request(req).catch((e) => LOG("plugin update action failed:", e.message));
@@ -6270,6 +6672,8 @@ async function pollPluginRequests() {
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线，specs/market-settings-panel.md §3）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
           handleMarketSettingsRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
+        } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
+          handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {

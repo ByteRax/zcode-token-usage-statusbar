@@ -49,14 +49,14 @@ function splitCsvLine(line) {
 
 const HEADERS = {
   requests: ['completed_at_local', 'completed_at_ms', 'id', 'session_id', 'turn_id', 'model_id', 'provider_id', 'query_source', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens', 'duration_ms', 'ttft_ms', 'gen_ms', 'rate_tps', 'rate_unavailable_reason', 'cost_est_usd', 'cost_tier'],
-  overview: ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'bare_input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'pure_output_tokens', 'turns', 'sessions', 'rated_requests', 'unrated_requests', 'rate_coverage', 'rate_tps', 'avg_ttft_ms', 'avg_duration_ms', 'cost_est_usd'],
+  overview: ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'bare_input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'pure_output_tokens', 'turns', 'sessions', 'rated_requests', 'unrated_requests', 'rate_coverage', 'rate_tps', 'avg_ttft_ms', 'avg_duration_ms', 'cache_hit', 'reasoning_share', 'avg_tokens_per_request', 'avg_input_per_request', 'avg_output_per_request', 'cost_per_request', 'cost_per_million', 'cost_est_usd'],
   models: ['model_id', 'total_tokens', 'requests', 'turns', 'sessions', 'avg_tps', 'providers', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
   sessions: ['name', 'session_id', 'parent_id', 'subagent', 'total_tokens', 'requests', 'turns', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
   projects: ['name', 'project_id', 'unattributed', 'total_tokens', 'requests', 'turns', 'sessions', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
   cost: ['model_id', 'provider_id', 'requests', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'pure_output_tokens', 'total_tokens', 'bare_input_tokens', 'cost_bare_input_usd', 'cost_output_usd', 'cost_cache_read_usd', 'cost_cache_write_usd', 'cost_est_total_usd', 'price_tier', 'price_version', 'last_at_local', 'last_at_ms'],
   turns: ['turn_id', 'user_message_id', 'requests', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens', 'last_at_local', 'last_at_ms'],
   trend: ['bucket_start_ms', 'bucket_end_ms', 'bucket_label', 'bucket_state', 'requests', 'input_tokens', 'output_tokens', 'total_tokens'],
-  percentiles: ['metric', 'p50_tps', 'p95_tps', 'p50_ms', 'p95_ms', 'sample_count', 'candidate_count'],
+  percentiles: ['metric', 'p10_tps', 'p50_tps', 'p95_tps', 'p10_ttft_ms', 'p50_ms', 'p95_ms', 'p10_dur_ms', 'sample_count', 'candidate_count'],
 };
 
 test('zuUdExportColumns: frozen column sets and stable order per view (§2.2 + F-A real keys); unknown view → []', () => {
@@ -87,6 +87,11 @@ test('zuUdExportColumns: cost switch strips every type:"cost" column per view (�
     }
   }
   assert.ok(HEADERS.requests.includes('cost_tier'), 'requests 的 cost_tier 随费用开关一并剥（§2.4）');
+  /* v647.1（变异 M3 漏网加固）：overview 的费用列没有 cost_ 前缀可依，独立锚定剥离名单 */
+  const overviewCost = ['cost_per_request', 'cost_per_million', 'cost_est_usd'];
+  const overviewOff = host(call('zuUdExportColumns', ['overview', { cost: false }], ctx)).map((c) => c.header);
+  assert.deepEqual(overviewOff.filter((h) => overviewCost.includes(h)), [], 'overview 费用关剥 cost_per_request/cost_per_million/cost_est_usd');
+  assert.ok(HEADERS.overview.filter((h) => overviewCost.includes(h)).length === 3, 'overview 费用开时三列在册');
   const costOff = host(call('zuUdExportColumns', ['cost', { cost: false }], ctx)).map((c) => c.header);
   assert.deepEqual(costOff.filter((h) => h.indexOf('cost_') === 0), [], 'cost 视图全部费用列被剥');
   assert.ok(costOff.includes('price_tier') && costOff.includes('price_version'), 'price_tier / price_version 是非金额元数据，费用关保留');
@@ -298,7 +303,7 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
   // 每视图的实跑 scope 与「分片头部对照表明确标注的可选键」白名单（列 key ⊆ 实跑键 ∪ 可选键）
   const views = [
     ['overview', { kind: 'all_projects' }, []],
-    ['requests', { kind: 'session', sessionId: 's1' }, ['rateUnavailableReason']],   // §6 定义、信封按缺失省略
+    ['requests', { kind: 'session', sessionId: 's1' }, ['rateUnavailableReason'], ['agent']],   // rateUnavailableReason=§6 按缺失省略；agent=v643 起行级可选键、列集有意排除（身份由会话页 subagent 承载，spec §2.2 冻结）
     ['models', { kind: 'all_projects' }, []],
     ['sessions', { kind: 'all_projects' }, []],
     ['projects', { kind: 'all_projects' }, ['projectId'], ['projectKey']],   // projectId 由 projectKey.projectId 投影；projectKey 含路径原文不导出（G6）
@@ -320,8 +325,11 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
       assert.ok(seen.has(c.key) || optional.includes(c.key), view + ' 列 key ∈ 实跑信封键 ∪ 可选白名单: ' + c.key);
     }
     for (const k of seen) {
-      if (excluded.includes(k)) continue;   // 明确不导出的键（路径原文）
+      if (excluded.includes(k)) continue;   // 明确不导出的键（路径原文/身份另载）
       assert.ok(cols.some((c) => c.key === k), view + ' 实跑键都有列承载: ' + k);
+    }
+    for (const k of excluded) {
+      assert.equal(cols.some((c) => c.key === k), false, view + ' excluded 键不得进列集（豁免登记可证伪）: ' + k);
     }
   }
 });

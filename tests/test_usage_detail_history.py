@@ -753,7 +753,11 @@ class AdditiveKeysTests(HistoryBase):
                             (view, set(env) - base_keys))
         allowed_meta = {"turnId", "userMessageId", "projectKey", "perTurnAvgCostUsd",
                         "rangeTotal", "pricingCoverage", "candidateRows", "bucket",
-                        "tzName", "compare", "clamped", "rateCoverage", "coversApplied"}
+                        "tzName", "compare", "clamped", "rateCoverage", "coversApplied",
+                        # A4 条件指标（specs/stat-inspector-3.md §6/§7）：仅 percentiles 视图
+                        "ratedSamples", "ttftSamples", "durationSamples",
+                        "rateRequestCoverage", "ttftCoverage", "durationCoverage",
+                        "intervalStats", "calendarStats"}
         for view, scope in (("overview", {"kind": "session", "sessionId": "s1"}),
                             ("cost", {"kind": "all_projects"}),
                             ("trend", {"kind": "today"}),
@@ -768,7 +772,8 @@ class AdditiveKeysTests(HistoryBase):
         trend_keys = {"startMs", "endMs", "label", "state", "requests", "input",
                       "output", "total", "compareTotal", "compareState"}
         pct_keys = {"metric", "sampleCount", "candidateCount",
-                    "p50Tps", "p95Tps", "p50Ms", "p95Ms"}
+                    "p50Tps", "p95Tps", "p50Ms", "p95Ms",
+                    "p10Tps", "p10Ttft", "p10Dur"}   # A4：P10 按任务契约用指标名（§6）
         env = run_query(con, {"view": "trend", "scope": {"kind": "today"}})
         for it in env["items"]:
             self.assertTrue(set(it) <= trend_keys, set(it))

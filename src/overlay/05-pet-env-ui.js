@@ -1,439 +1,506 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境门面 zuPetEnv（specs/smart-pet-env-chat.md §5.2，F）
- * 文档级单例（模块级对象，仿 05-pet-client）。默认不发起任何查询；同意写入 sidecar
- * （经 zuPetBhv.setCfg，typeof 守卫）；请求经 zuPetClient.request（主 Agent 公开该方法，
- * 缺失 → 状态「需完全重启后可用」）。设置面板内容经 mountSettings(el) 挂（B 的分区调用）。
- * 署名 "Weather data by Open-Meteo.com"（CC BY 4.0）恒显示。顶层零副作用（只有 var/function
- * 声明与单例赋值）；全部动态文本 textContent；无定时器、无 scroll/resize 监听。
+ * 05-pet-env-ui.js（PC4 四区·环境）——环境区面板（D5 环境行 + 天气段交互细节；V1 的定位双档/
+ * IP 授权开关与同名点选记忆（V1 v594）全部删除）。
+ * 内容：停放位置/尺寸/昼夜（appearance、environment.dayNight，经 hub → config-core CAS 管道）、
+ * 天气（默认无城市无授权：授权开关 + 城市输入 + 搜索；同名候选按国家/行政区展示、按唯一 placeId
+ * 选择，选择走 pc4WeatherSelect——environment.weather.city 由天气服务独占写、不在 patch 白名单；
+ * 选定城市后才能开自动刷新；清空城市=select(null) 真实写 null 并重置视图，授权可保留但空城市
+ * 零联网；撤销授权=写 consent:false + cancel 停自动 + 清本地视图；scope off/local/window 可预选、
+ * 无有效数据不渲染效果；状态全覆盖：空/加载/取消/成功/失败/过期（历史天气）/授权撤销/失效，每种
+ * 有明确操作；聊天附带天气授权只此一处）、自然互动 hover/环视、物理预设与高级参数。
+ * 天气/城市动作走冻结接缝 zuPetClient.pc4WeatherGet|Search|Select|Refresh|Cancel（P1 提供包装器；
+ * 缺席 → 状态「需完全重启后可用」，零动作）。归属 PC4_WEATHER_ATTRIBUTION 常驻链接。
+ * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫。
  * ------------------------------------------------------------------------- */
 
-var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com (CC BY 4.0)";   // Open-Meteo 署名（CC BY 4.0 要求），面板恒显示
-/* 同名地点的点选记忆（v594）：城市归一名 → "纬度,经度"。主进程的重启会丢掉它记的地点，而 sidecar 的键集是严格校验、
-   不便加键；这条只是渲染端的查询提示（授权与城市名仍在 sidecar），面板和右键菜单查询时据此带上坐标。≤16 条，超出丢最早。 */
-var ZU_PET_ENV_PICK_LS = "zusage3.petEnvPick";
-var zuPetEnvPicks = null;
+var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com";   // CC BY 4.0 署名（常驻链接文字；无常量时的兜底）
 
 var zuPetEnv = (function () {
   var st = {
-    view: null, stale: false, fetchedAt: 0, source: null, approximate: false,
-    consent: { lookup: false, ip: false, chatContext: false },
-    state: "idle", busy: false, candidates: null, city: "", savedCity: "",
-    unsubCfg: null, els: null, disposed: false, viewSig: "",
+    host: null, hub: null, root: null,
+    state: "empty",          // empty|loading|cancelled|ok|stale|failed|revoked|unavailable
+    busy: false, saveBusy: false,
+    view: null, stale: false, fetchedAt: 0,
+    candidates: null, cityInput: "",
+    lastError: "", disposed: false, viewSig: "",
   };
-
-  function client() {
-    return typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.request === "function" ? zuPetClient : null;
-  }
-  function bhv() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" ? zuPetBhv : null;
-  }
-  function picksLoad() {
-    if (zuPetEnvPicks) return zuPetEnvPicks;
-    var o = {};
-    try {
-      var raw = JSON.parse(localStorage.getItem(ZU_PET_ENV_PICK_LS) || "null");
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) o = raw;
-    } catch (e) { }
-    zuPetEnvPicks = o;
-    return o;
-  }
-  function pickParse(v) {
-    var m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(typeof v === "string" ? v : "");
-    if (!m) return null;
-    var la = Number(m[1]), lo = Number(m[2]);
-    return la >= -90 && la <= 90 && lo >= -180 && lo <= 180 ? { latitude: la, longitude: lo } : null;
-  }
-  function rememberedPick(city) { return pickParse(picksLoad()[zuPetEnvNormCity(city)]); }
-  function rememberPick(city, c) {
-    var o = picksLoad();
-    var k = zuPetEnvNormCity(city);
-    delete o[k];
-    o[k] = c.latitude + "," + c.longitude;
-    var ks = Object.keys(o);
-    while (ks.length > 16) { delete o[ks[0]]; ks.shift(); }
-    try { localStorage.setItem(ZU_PET_ENV_PICK_LS, JSON.stringify(o)); } catch (e) { }
-  }
-  function forgetPicks() {
-    zuPetEnvPicks = null;
-    try { localStorage.removeItem(ZU_PET_ENV_PICK_LS); } catch (e) { }
-  }
 
   function t(zh, en) {
     try { if (typeof L === "function") return L(zh, en); } catch (e) { }
     return zh;
   }
-  function lang() { return t("zh", "en") === "en" ? "en" : "zh"; }
+  function escHtml(v) {
+    return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v);
+  }
 
-  function setState(s) {
-    st.state = s;
-    if (st.els && st.els.status) {
-      st.els.status.textContent = zuPetEnvStatusText(s, lang());
+  /* ---------- 客户端包装器（冻结接缝） ---------- */
+  function wx() {
+    if (typeof zuPetClient === "undefined" || !zuPetClient) return null;
+    if (typeof zuPetClient.pc4WeatherGet !== "function") return null;
+    return zuPetClient;
+  }
+  function attribution() {
+    return (typeof PC4_WEATHER_ATTRIBUTION !== "undefined" && PC4_WEATHER_ATTRIBUTION &&
+      PC4_WEATHER_ATTRIBUTION.text && PC4_WEATHER_ATTRIBUTION.url) ? PC4_WEATHER_ATTRIBUTION
+      : { text: ZU_PET_ENV_ATTR, url: "https://open-meteo.com/" };
+  }
+
+  /* ---------- 配置视图（经 hub） ---------- */
+  function doc() { return st.hub && typeof st.hub.doc === "function" ? st.hub.doc() : null; }
+  function cfgVal(path) { return st.hub && typeof st.hub.value === "function" ? st.hub.value(path) : undefined; }
+  function cityOf() {
+    var c = cfgVal("environment.weather.city");
+    return c && typeof c === "object" ? c : null;
+  }
+
+  /* ---------- 状态机 ---------- */
+  function deriveState() {
+    if (!wx()) return "unavailable";
+    if (st.busy) return "loading";
+    /* 显式「最后一次动作」状态优先显示（取消/失败是动作结果，不受城市/授权前置门影响） */
+    if (st.state === "cancelled") return "cancelled";
+    if (st.state === "failed") return "failed";
+    var consent = cfgVal("environment.weather.consent") === true;
+    var city = cityOf();
+    if (!consent) return city ? "revoked" : "empty";
+    if (!city) return "empty";
+    if (st.view) return st.stale ? "stale" : "ok";
+    return "empty";
+  }
+  function stateText(s) {
+    if (s === "unavailable") return t("天气能力需完全重启 ZCode 后可用。", "Weather needs a full restart of ZCode to be available.");
+    if (s === "empty") return t("还没有城市：开启授权、输入城市并搜索。", "No city yet: turn on consent, enter a city and search.");
+    if (s === "loading") return t("正在查询天气…", "Querying weather…");
+    if (s === "cancelled") return t("已取消本次查询。", "The query was cancelled.");
+    if (s === "failed") return st.lastError || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry.");
+    if (s === "stale") return t("当前是历史天气，已过期。", "This is historical weather and has expired.");
+    if (s === "revoked") return t("天气授权已撤销：缓存已清、自动刷新已停。", "Weather consent revoked: cache cleared, auto refresh stopped.");
+    if (s === "ok") return t("天气已就绪。", "Weather is up to date.");
+    return "";
+  }
+  function mapErr(err) {
+    if (err === "rate_limited") return t("查询太频繁，稍后再试。", "Too many queries; try again later.");
+    if (err === "timeout") return t("查询超时，请重试。", "The query timed out; please retry.");
+    if (err === "network") return t("网络不可用，请检查连接。", "Network unavailable; check your connection.");
+    if (err === "not_found") return t("没有找到这个城市，换个名字试试。", "City not found; try another name.");
+    if (err === "cancelled") return t("已取消本次查询。", "The query was cancelled.");
+    if (err === "consent_required") return t("需要先开启天气授权。", "Weather consent is required first.");
+    return "";
+  }
+
+  /* ---------- HTML ---------- */
+  function selOpts(cls, path, pairs, title) {
+    var h = '<select class="' + cls + '" data-cfg="' + escHtml(path) + '" aria-label="' + escHtml(title) + '">';
+    for (var i = 0; i < pairs.length; i++) h += '<option value="' + escHtml(pairs[i][0]) + '">' + escHtml(t(pairs[i][1], pairs[i][2])) + "</option>";
+    return h + "</select>";
+  }
+  function rowChk(path, title, note, extraCls) {
+    return '<label class="zu-pet3-row ' + (extraCls || "") + '"><input type="checkbox" class="zu-pet3-chk" data-cfg="' + escHtml(path) +
+      '" aria-label="' + escHtml(title) + '"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function rowRange(path, title, note, min, max) {
+    return '<label class="zu-pet3-row"><input type="range" class="zu-pet3-range" data-cfg="' + escHtml(path) + '" min="' + min + '" max="' + max +
+      '" step="1" aria-label="' + escHtml(title) + '"><span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + escHtml(title) +
+      (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span></label>";
+  }
+  function rowSel(path, pairs, title, note) {
+    return '<label class="zu-pet3-row"><span>' + escHtml(title) + (note ? "<em>" + escHtml(note) + "</em>" : "") + "</span>" +
+      selOpts("zu-pet3-sel", path, pairs, title) + "</label>";
+  }
+
+  function hubHtml() {
+    var h = '<div class="zu-pe4">';
+    /* 停放与外观 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("停放与外观", "Placement & looks")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
+      rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
+      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时间切换伙伴小窝的昼夜装饰。", "Switches the habitat prop between day and night.")) +
+      "</div></div>";
+    /* 天气 */
+    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("environment.weather.consent", t("允许联网查询天气（Open-Meteo）", "Allow weather queries (Open-Meteo)"),
+        t("撤销授权会清除缓存并停止自动刷新；不会提交 IP 或位置以外的任何数据。", "Revoking clears the cache and stops auto refresh; no IP is ever sent.")) +
+      '<div class="zu-pet3-row zu-pe4-cityrow"><span>' + escHtml(t("城市", "City")) + "</span>" +
+      '<span class="zu-pe4-citypair"><input type="text" class="zu-pet3-text zu-pe4-city" spellcheck="false" maxlength="80" aria-label="' +
+      escHtml(t("城市名，如 北京 / Beijing", "City, e.g. Beijing")) + '" placeholder="' + escHtml(t("城市名，如 北京 / Beijing", "City, e.g. Beijing")) + '">' +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-search">' + escHtml(t("搜索", "Search")) + "</button>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-cancel" hidden>' + escHtml(t("取消", "Cancel")) + "</button></span></div>" +
+      '<div class="zu-pet3-row zu-pe4-pickedrow"><span>' + escHtml(t("已选地点", "Selected place")) + "</span><span class=\"zu-pe4-picked\"><span class=\"zu-pe4-picked-label\" role=\"status\"></span>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-clearcity">' + escHtml(t("清空城市", "Clear city")) + "</button></span></div>" +
+      '<div class="zu-pet3-env-cands zu-pe4-cands"></div>' +
+      '<div class="zu-pet3-row zu-pe4-statusrow"><span class="zu-pet3-env-status zu-pe4-status" role="status"></span>' +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-refresh">' + escHtml(t("立即刷新", "Refresh now")) + "</button>" +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-retry" hidden>' + escHtml(t("重试", "Retry")) + "</button></div>" +
+      '<div class="zu-pet3-env-view zu-pe4-view"></div>' +
+      rowSel("environment.weather.refreshMode", [["manual", "手动", "Manual"], ["auto", "自动", "Auto"]], t("刷新方式", "Refresh"),
+        t("选定城市后才能自动刷新；清空城市后自动刷新停止。", "Auto refresh needs a selected city; clearing the city stops it.")) +
+      rowSel("environment.weather.effectScope", [["off", "关闭", "Off"], ["local", "只这只伙伴附近", "Around this pet"], ["window", "整个窗口", "Whole window"]], t("效果范围", "Effect scope"),
+        t("可先预选；没有有效天气数据时不会渲染任何效果。", "Preselect freely; no effects render without valid weather data.")) +
+      rowChk("environment.weather.chatContextConsent", t("聊天附带天气", "Weather as chat context"),
+        t("仅在已查询且未过期时把城市级天气附进聊天上下文；授权只在这里管理。", "Fresh city-level weather is attached to chat context only while unexpired; consent is managed only here.")) +
+      '<button type="button" class="zu-pet3-env-btn zu-pe4-revoke">' + escHtml(t("撤销授权并清除缓存", "Revoke consent & clear cache")) + "</button>" +
+      '<div class="zu-pet3-env-attr zu-pe4-attr"><a class="zu-pe4-attrlink" href="' + escHtml(attribution().url) + '" rel="noopener noreferrer" target="_blank">' +
+      escHtml(attribution().text) + "</a></div>" +
+      "</div></div>";
+    /* 自然互动 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("自然互动", "Natural interactions")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowChk("interaction.hoverFeedback", t("悬停打招呼", "Hover greeting")) +
+      rowChk("interaction.lookAround", t("环视", "Look around")) +
+      rowRange("interaction.lookRadius", t("环视半径（px）", "Look radius (px)"), "", 100, 500) +
+      "</div></div>";
+    /* 物理 */
+    h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("物理手感", "Physics feel")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+      rowSel("interaction.physicsPreset", [["off", "关闭", "Off"], ["steady", "稳重", "Steady"], ["bouncy", "Q弹", "Bouncy"], ["playful", "欢乐", "Playful"]], t("物理预设", "Physics preset")) +
+      '<details class="zu-pet3-det"><summary>' + escHtml(t("高级参数", "Advanced")) + '</summary><div class="zu-pet3-detbody">' +
+      rowChk("interaction.slingshot", t("弹弓甩出", "Slingshot flick"), "", "zu-pe4-dep") +
+      rowChk("interaction.collide", t("伙伴间碰撞", "Pet collisions"), "", "zu-pe4-dep") +
+      rowChk("interaction.freeThrow", t("自由停放甩抛", "Free-mode throw"), t("默认关。", "Off by default."), "zu-pe4-dep") +
+      rowChk("interaction.freeGravity", t("自由停放重力", "Free-mode gravity"), t("默认关。", "Off by default."), "zu-pe4-dep") +
+      "</div></details></div></div>";
+    h += "</div>";
+    return h;
+  }
+
+  /* ---------- 渲染 ---------- */
+  function setHint(text) {
+    if (!st.root) return;
+    var el = st.root.querySelector(".zu-pe4-status");
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function renderCity() {
+    if (!st.root) return;
+    var city = cityOf();
+    var label = st.root.querySelector(".zu-pe4-picked-label");
+    if (label) {
+      label.textContent = city
+        ? (city.city || "") + (city.admin1 ? " · " + city.admin1 : "") + (city.countryCode ? " · " + city.countryCode : "")
+        : t("未选择", "None");
     }
-    refreshControls();
-    renderView();
-  }
-
-  function mapErrToState(err) {
-    if (err === "consent_required") return "consent";
-    if (err === "no_city") return "no_city";
-    if (err === "rate_limited") return "rate_limited";
-    if (err === "timeout") return "timeout";
-    if (err === "network") return "network";
-    if (err === "not_found") return "not_found";
-    if (err === "cancelled") return "cancelled";
-    return "unavailable";
-  }
-
-  function weatherOf(doc) {
-    return doc && typeof doc === "object" && !Array.isArray(doc) && doc.weather && typeof doc.weather === "object" && !Array.isArray(doc.weather) ? doc.weather : {};
-  }
-
-  function applyCfgDoc(doc) {
-    var w = weatherOf(doc);
-    st.consent.lookup = w.lookupConsent === true;
-    st.consent.ip = w.ipConsent === true;
-    st.consent.chatContext = w.chatContextConsent === true;
-    st.city = typeof w.city === "string" && w.city ? w.city : "";
-    st.savedCity = st.city;
-    refreshControls();
-    renderView();
-  }
-
-  function cfgMode(doc) { return weatherOf(doc).mode === "ip" ? "ip" : "manual"; }
-
-  /* sidecar 行为配置现值（zuPetBhv.cfg 每次现读，不发请求）；门面缺席 / 还没读到 → null */
-  function cfgDoc() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function" ? (zuPetBhv.cfg() || null) : null;
-  }
-
-  function refreshControls() {
-    if (!st.els) return;
-    var e = st.els;
-    if (e.lookupCb) e.lookupCb.checked = st.consent.lookup === true;
-    if (e.ipCb) e.ipCb.checked = st.consent.ip === true;
-    if (e.cityInput && !e.cityInput.value && st.city) e.cityInput.value = st.city;
-    if (e.queryBtn) e.queryBtn.disabled = st.busy || !client() || !st.consent.lookup;
-    if (e.cancelBtn) e.cancelBtn.disabled = !st.busy;
-  }
-
-  /* 结果卡（v594）：与天气泡同源的 zuPetEnvCardLines 文本；视图 / 语言 / 来源没变就不碰 DOM，没有视图时不占位 */
-  function renderView() {
-    if (!st.els || !st.els.view) return;
-    var sig = JSON.stringify([st.view, lang(), st.source || "city"]);
-    if (sig === st.viewSig) return;
-    st.viewSig = sig;
-    var box = st.els.view;
-    while (box.children.length) box.removeChild(box.children[0]);
-    if (!st.view) return;
-    var lines = typeof zuPetEnvCardLines === "function" ? zuPetEnvCardLines(st.view, lang(), st.source || "city").filter(function (l) { return l !== ZU_PET_ENV_ATTR; }) : [];
-    for (var i = 0; i < lines.length; i++) box.appendChild(elOf("div", i === 0 ? "zu-pet3-env-view-title" : "zu-pet3-env-view-line", lines[i]));
-  }
-
-  /* 与 sidecar weather.mode 同步单选态（manual|ip）。IP 模式只藏城市输入框，「查询 / 取消」留在面板里——
-     这一档同样要能手动查（v594：此前把整行一起隐藏，选了 IP 粗定位后面板里就没有按钮可点，只剩一句「未查询」）。 */
-  function syncMode(mode) {
-    if (!st.els) return;
-    var ip = mode === "ip";
-    if (st.els.modeIp) st.els.modeIp.checked = ip;
-    if (st.els.modeManual) st.els.modeManual.checked = !ip;
-    if (st.els.cityInput) st.els.cityInput.style.display = ip ? "none" : "";
-  }
-
-  function envGet(done) {
-    var c = client();
-    if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-env-get", {}, function (res) {   // 被动读无看门（设置面板开机即挂载；v554 生命周期先例）
-      if (res && res.ok === true) {
-        st.consent = res.consent && typeof res.consent === "object" ? {
-          lookup: res.consent.lookup === true, ip: res.consent.ip === true, chatContext: res.consent.chatContext === true,
-        } : st.consent;
-        if (res.view) {
-          st.view = typeof zuPetEnvValidateView === "function" ? zuPetEnvValidateView(res.view, Date.now()) : res.view;
-          st.stale = res.stale === true;
-          st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0;
-          /* 来源随回执恢复（v594）：面板重挂或渲染端热重载后，IP 来源的缓存视图仍要标「按 IP 粗估」 */
-          if (res.source === "ip" || res.source === "city") {
-            st.source = res.source;
-            st.approximate = res.approximate === true;
-          }
-          if (st.state !== "loading") setState(res.stale ? "stale" : "ok");
-        } else if (st.state !== "loading" && st.state !== "ok") {
-          setState(st.state === "idle" ? "idle" : st.state);
-        }
-        if (res.mode != null) syncMode(res.mode);   // 服务端带 mode 时同步单选态（get 现无此字段，防御性）
-        refreshControls();
-        renderView();
-      }
-      done && done(res || { ok: false, error: "unavailable" });
-    }, 15000);
-  }
-
-  function setConsent(patch, done) {
-    var b = bhv();
-    if (!b) {
-      setState("unavailable");
-      return done && done({ ok: false, error: "unavailable" });
+    var clearBtn = st.root.querySelector(".zu-pe4-clearcity");
+    if (clearBtn) clearBtn.disabled = st.saveBusy || !city || !wx();
+    var input = st.root.querySelector(".zu-pe4-city");
+    if (input && document.activeElement !== input && input.value !== st.cityInput) input.value = st.cityInput;
+    var refreshMode = st.root.querySelector('[data-cfg="environment.weather.refreshMode"]');
+    if (refreshMode) {
+      var autoOpt = null;
+      var opts = refreshMode.children ? Array.prototype.slice.call(refreshMode.children) : [];
+      for (var i = 0; i < opts.length; i++) if (opts[i].value === "auto") autoOpt = opts[i];
+      if (autoOpt) autoOpt.disabled = !city;   /* 选定城市后才能开自动 */
     }
-    b.setCfg(patch, function (res) {
-      if (!res || res.ok !== true) done && done(res || { ok: false, error: "unavailable" });
-      else done && done(res);
-    }, 0);
   }
-
-  /* 面板里填的城市落盘（v594）：右键菜单「查询天气」按 sidecar 的 weather.city 查；与已存值相同不写 */
-  function saveCity(city) {
-    if (!city || city === st.savedCity) return;
-    st.savedCity = city;
-    setConsent({ "weather.city": city }, function () {});
-  }
-
-  /* ---------- 门面（interfaces §5 冻结形状） ---------- */
-
-  function status() {
-    return {
-      supported: !!client(),
-      ready: st.consent.lookup === true,
-      busy: st.busy === true,
-      state: st.state,
-      view: st.view,
-      stale: st.stale,
-      source: st.source,
-      approximate: st.approximate,
-      consent: { lookup: st.consent.lookup, ip: st.consent.ip, chatContext: st.consent.chatContext },
-    };
-  }
-
-  /* pick（v594，可选）：点选的候选对象（带 latitude/longitude），只在 city 模式透传——只报城市名会让
-     同名候选再次判成 ambiguous（候选按钮点了等于没点）。 */
-  function query(mode, city, done, pick) {
-    if (st.disposed) return done && done({ ok: false, error: "unavailable" });
-    var c = client();
-    if (!c) { setState("unavailable"); return done && done({ ok: false, error: "unavailable" }); }
-    if (st.busy) return done && done({ ok: false, error: "busy" });
-    if (!st.consent.lookup) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
-    if (mode === "ip" && !st.consent.ip) { setState("consent"); return done && done({ ok: false, error: "consent_required" }); }
-    var payload = { mode: mode === "ip" ? "ip" : "city" };
-    if (payload.mode === "city") {
-      payload.city = String(city || "").trim();
-      if (!payload.city) { setState("no_city"); return done && done({ ok: false, error: "no_city" }); }   // 空城市不发请求：主进程只会回 invalid
-      if (pick && typeof pick.latitude === "number" && typeof pick.longitude === "number") {
-        payload.latitude = pick.latitude;
-        payload.longitude = pick.longitude;
-      }
-    }
-    st.busy = true;
-    setState("loading");
-    refreshControls();
-    c.request("pet-lib-env-query", payload, function (res) {
-      st.busy = false;
-      var resOk = res && res.ok === true;
-      if (resOk) {
-        st.candidates = null;
-        st.view = typeof zuPetEnvValidateView === "function" ? zuPetEnvValidateView(res.view, Date.now()) : res.view || null;
-        st.stale = res.stale === true;
-        st.fetchedAt = typeof res.fetchedAt === "number" ? res.fetchedAt : 0;
-        st.source = res.source === "ip" ? "ip" : "city";
-        st.approximate = res.approximate === true;
-        setState(res.stale === true ? "stale" : "ok");
-      } else {
-        var err = res && typeof res.error === "string" ? res.error : "unavailable";
-        if (err === "ambiguous" && res && Array.isArray(res.candidates)) {
-          st.candidates = res.candidates;
-          setState("ambiguous");
-        } else {
-          st.candidates = null;
-          setState(mapErrToState(err));
-        }
-      }
-      refreshControls();
-      done && done(resOk ? res : (res || { ok: false, error: "unavailable" }));
-    }, 30000);
-  }
-
-  function cancel(done) {
-    var c = client();
-    if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-env-cancel", {}, function (res) {
-      if (res && res.ok) { st.busy = false; setState("cancelled"); refreshControls(); }
-      done && done(res || { ok: false, error: "unavailable" });
-    }, 15000);
-  }
-
-  function cached() { return st.view; }
-
-  function showBubble(rec, petKey, view) {
-    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return null;
-    var lines = zuPetEnvCardLines(view, lang(), st.source);
-    return zuPetBhv.say(rec, petKey, "weather", lines.join("\n"), { ttlMs: 10000, source: "weather" });
-  }
-
-  /* ---------- 设置面板（B 的 mascot 分区调用；测试直接传桩 DOM） ---------- */
-
-  function elOf(tag, cls, text) {
-    var el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text != null) el.textContent = text;
-    return el;
-  }
-
-  function mountSettings(sectionEl) {
-    if (st.disposed || !sectionEl || typeof sectionEl.appendChild !== "function") return null;
-    unmountSettings();
-    var box = elOf("div", "zu-pet3-env");
-    var head = elOf("div", "zu-pet3-env-head", t("天气", "Weather"));
-    var note = elOf("div", "zu-pet3-env-note",
-      t("查询会按需访问 Open-Meteo（天气/地名）与 ipwho.is（仅选 IP 粗定位时，只收城市级结果，不存 IP）。默认不查询；数据只用于天气显示与（单独授权的）聊天背景。",
-        "Queries reach Open-Meteo (weather/geocoding) and, only if you pick IP locate, ipwho.is (city-level result; your IP is not stored). Nothing is queried by default; data is used for the weather card and, with separate consent, chat context."));
-    var rowLookup = elOf("label", "zu-pet3-env-row");
-    var lookupCb = document.createElement("input");
-    lookupCb.type = "checkbox";
-    rowLookup.appendChild(lookupCb);
-    rowLookup.appendChild(document.createTextNode(t("允许联网查询天气（Open-Meteo）", "Allow weather queries (Open-Meteo)")));
-    var rowIp = elOf("label", "zu-pet3-env-row");
-    var ipCb = document.createElement("input");
-    ipCb.type = "checkbox";
-    rowIp.appendChild(ipCb);
-    rowIp.appendChild(document.createTextNode(t("允许 IP 粗定位（ipwho.is，按网络估计，VPN 可能不准）", "Allow IP rough locate (ipwho.is; network estimate, VPN may skew)")));
-    var rowMode = elOf("div", "zu-pet3-env-row");
-    var modeManual = document.createElement("input");
-    modeManual.type = "radio"; modeManual.name = "zu-pet3-env-mode";
-    var modeIp = document.createElement("input");
-    modeIp.type = "radio"; modeIp.name = "zu-pet3-env-mode";
-    rowMode.appendChild(modeManual);
-    rowMode.appendChild(document.createTextNode(t("手动城市", "Manual city")));
-    rowMode.appendChild(modeIp);
-    rowMode.appendChild(document.createTextNode(t("IP 粗定位", "IP locate")));
-    var cityRow = elOf("div", "zu-pet3-env-row zu-pet3-env-cityrow");
-    var cityInput = document.createElement("input");
-    cityInput.type = "text";
-    cityInput.maxLength = 80;
-    cityInput.placeholder = t("城市名，如 北京 / Beijing", "City, e.g. Beijing");
-    var queryBtn = elOf("button", "zu-pet3-env-btn", t("查询", "Query"));
-    var cancelBtn = elOf("button", "zu-pet3-env-btn zu-pet3-env-btn-ghost", t("取消", "Cancel"));
-    cityRow.appendChild(cityInput);
-    cityRow.appendChild(queryBtn);
-    cityRow.appendChild(cancelBtn);
-    var candBox = elOf("div", "zu-pet3-env-cands");
-    var statusLine = elOf("div", "zu-pet3-env-status");
-    var viewBox = elOf("div", "zu-pet3-env-view");   // v594 结果卡：没有视图时不占位
-    var attr = elOf("div", "zu-pet3-env-attr", ZU_PET_ENV_ATTR);
-    var revoke = elOf("button", "zu-pet3-env-btn zu-pet3-env-btn-ghost", t("撤销同意并清除缓存", "Revoke consent & clear cache"));
-    box.appendChild(head);
-    box.appendChild(note);
-    box.appendChild(rowLookup);
-    box.appendChild(rowIp);
-    box.appendChild(rowMode);
-    box.appendChild(cityRow);
-    box.appendChild(statusLine);
-    box.appendChild(candBox);
-    box.appendChild(viewBox);
-    box.appendChild(attr);
-    box.appendChild(revoke);
-    sectionEl.appendChild(box);
-    st.els = {
-      box: box, lookupCb: lookupCb, ipCb: ipCb, modeManual: modeManual, modeIp: modeIp,
-      cityRow: cityRow, cityInput: cityInput, queryBtn: queryBtn, cancelBtn: cancelBtn,
-      candBox: candBox, status: statusLine, view: viewBox,
-    };
-
-    lookupCb.addEventListener("change", function () {
-      setConsent({ "weather.lookupConsent": lookupCb.checked === true }, function () { envGet(); });
-    });
-    ipCb.addEventListener("change", function () {
-      setConsent({ "weather.ipConsent": ipCb.checked === true }, function () { envGet(); });
-    });
-    modeManual.addEventListener("change", function () {
-      if (modeManual.checked) setConsent({ "weather.mode": "manual" }, function () { syncMode("manual"); });
-    });
-    modeIp.addEventListener("change", function () {
-      if (modeIp.checked) setConsent({ "weather.mode": "ip" }, function () { syncMode("ip"); });
-    });
-    queryBtn.addEventListener("click", function () {
-      var mode = st.els && st.els.modeIp && st.els.modeIp.checked ? "ip" : "city";
-      st.city = String(cityInput.value || "").trim();
-      renderCandidates(null);
-      saveCity(st.city);   // 落盘：右键菜单「查询天气」读的就是 weather.city
-      /* 这个城市名以前点选过候选（含主进程重启之前）：直接带上坐标，不再问一遍 */
-      var usePick = mode === "city" ? rememberedPick(st.city) : null;
-      query(mode, st.city, function (res) { renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null); }, usePick);
-    });
-    cancelBtn.addEventListener("click", function () { cancel(); });
-    revoke.addEventListener("click", function () {
-      setConsent({ "weather.lookupConsent": false, "weather.ipConsent": false, "weather.chatContextConsent": false }, function () {
-        st.view = null; st.fetchedAt = 0; st.stale = false;
-        forgetPicks();   // 撤销 = 天气相关的记忆全清（含同名地点的点选；选错了也靠它重来）
-        setState("idle");
-        envGet();
-      });
-    });
-
-    st.viewSig = "";   // 新挂的结果卡是空节点：重绘签名随挂载复位，按当前视图重画（否则重挂后结果卡空白）
-    /* cfg 订阅：同意/模式在别的窗变化时同步本地镜像（缓存清理由主进程 sync 负责）。 */
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.onCfg === "function") {
-      st.unsubCfg = zuPetBhv.onCfg(function (doc) {
-        applyCfgDoc(doc);
-        syncMode(cfgMode(doc));
-      });
-    }
-    /* 订阅不重放现值：挂载按 sidecar 现值回填一次（v594 修复）。此前这里写死「手动城市」——已是 IP 粗定位的用户
-       重开面板看到的是手动城市被选中、城市输入框露出来，点查询按城市模式发；已存城市也没预填进输入框。 */
-    var doc0 = cfgDoc();
-    if (doc0) applyCfgDoc(doc0);
-    syncMode(cfgMode(doc0));
-    setState(st.state === "idle" ? "idle" : st.state);
-    envGet();
-    return box;
-  }
-
-  function renderCandidates(cands) {
-    if (!st.els) return;
-    var box = st.els.candBox;
+  function renderCandidates() {
+    if (!st.root) return;
+    var box = st.root.querySelector(".zu-pe4-cands");
+    if (!box) return;
     while (box.firstChild) box.removeChild(box.firstChild);
+    var cands = st.candidates;
     if (!cands || !cands.length) return;
-    var title = elOf("div", "zu-pet3-env-cands-title", t("同名地点较多，请选择：", "Multiple matches — pick one:"));
+    var title = document.createElement("div");
+    title.className = "zu-pet3-env-cands-title";
+    title.textContent = t("同名地点较多，请选择：", "Multiple matches — pick one:");
     box.appendChild(title);
-    for (var i = 0; i < cands.length && i < 5; i++) {
+    for (var i = 0; i < cands.length && i < 10; i++) {
       (function (c) {
-        var label = c.name + (c.admin1 ? " · " + c.admin1 : "") + (c.country ? " · " + c.country : "");
-        var b = elOf("button", "zu-pet3-env-cand", label);
-        b.addEventListener("click", function () {
-          renderCandidates(null);
-          st.city = c.name;
-          if (st.els && st.els.cityInput) st.els.cityInput.value = c.name;
-          saveCity(c.name);
-          rememberPick(c.name, c);
-          /* 带上这一候选的坐标重查；仍是 ambiguous（如主进程重启后候选缓存丢了）就把候选重新列出来 */
-          query("city", c.name, function (res) {
-            renderCandidates(res && res.ok === false && res.candidates ? res.candidates : null);
-          }, c);
-        });
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "zu-pet3-env-cand";
+        b.setAttribute("data-placeid", String(c.placeId == null ? "" : c.placeId));
+        b.textContent = (c.city || c.name || "") + (c.admin1 ? " · " + c.admin1 : "") + (c.country ? " · " + c.country : "");
+        b.addEventListener("click", function () { selectCandidate(c); });
         box.appendChild(b);
       })(cands[i]);
     }
   }
+  function renderView() {
+    if (!st.root) return;
+    var box = st.root.querySelector(".zu-pe4-view");
+    if (!box) return;
+    var sig = JSON.stringify([st.view, st.stale, t("zh", "en")]);
+    if (sig === st.viewSig) return;
+    st.viewSig = sig;
+    while (box.children.length) box.removeChild(box.children[0]);
+    if (!st.view) return;
+    var v = st.view;
+    var title = document.createElement("div");
+    title.className = "zu-pet3-env-view-title";
+    title.textContent = (v.city || "") + (v.country ? " · " + v.country : "") + (st.stale ? t("（历史天气/已过期）", " (historical/expired)") : "");
+    box.appendChild(title);
+    var lines = [];
+    if (typeof v.temperatureC === "number") lines.push(t("气温 ", "Temp ") + v.temperatureC + "°C");
+    if (typeof v.apparentC === "number") lines.push(t("体感 ", "Feels ") + v.apparentC + "°C");
+    if (typeof v.humidityPercent === "number") lines.push(t("湿度 ", "Humidity ") + v.humidityPercent + "%");
+    if (typeof v.windKph === "number") lines.push(t("风速 ", "Wind ") + v.windKph + " km/h");
+    for (var i = 0; i < lines.length; i++) {
+      var el = document.createElement("div");
+      el.className = "zu-pet3-env-view-line";
+      el.textContent = lines[i];
+      box.appendChild(el);
+    }
+  }
+  function renderButtons(state) {
+    if (!st.root) return;
+    var q = function (cls) { return st.root.querySelector("." + cls); };
+    var search = q("zu-pe4-search"), cancel = q("zu-pe4-cancel"), refresh = q("zu-pe4-refresh"),
+      retry = q("zu-pe4-retry"), revoke = q("zu-pe4-revoke");
+    var consent = cfgVal("environment.weather.consent") === true;
+    var city = cityOf();
+    if (search) search.disabled = st.busy || !consent || st.saveBusy || !wx();
+    if (cancel) cancel.hidden = state !== "loading";
+    if (refresh) refresh.disabled = st.busy || !consent || !city || st.saveBusy || !wx();
+    if (retry) {
+      retry.hidden = !(state === "failed" || state === "cancelled" || state === "stale");
+      retry.disabled = st.busy || !consent || !city || st.saveBusy || !wx();
+    }
+    if (revoke) revoke.disabled = st.saveBusy || !consent;
+  }
+  function render() {
+    var state = deriveState();
+    renderCity();
+    renderCandidates();
+    renderView();
+    renderButtons(state);
+    setHint(stateText(state));
+  }
 
-  function unmountSettings() {
-    if (st.unsubCfg) { try { st.unsubCfg(); } catch (e) { } st.unsubCfg = null; }
-    if (st.els && st.els.box && st.els.box.parentNode) { try { st.els.box.parentNode.removeChild(st.els.box); } catch (e) { } }
-    st.els = null;
+  /* ---------- 天气动作（走包装器；零兜底拼接） ---------- */
+  function setBusy(on, state) {
+    st.busy = on;
+    if (on && state) st.state = state;
+    render();
+  }
+  function adoptWeather(res) {
+    /* A06 12-env 回执字段是 snapshot（snapshotOut 含 stale/fetchedAt）；ok 无 snapshot = 无视图。 */
+    if (res && typeof res === "object") {
+      var snap = res.snapshot && typeof res.snapshot === "object" ? res.snapshot : null;
+      if (snap) { st.view = snap; st.stale = snap.stale === true; st.fetchedAt = typeof snap.fetchedAt === "number" ? snap.fetchedAt : 0; }
+      else if (res.ok === true) { st.view = null; st.stale = false; }
+    }
+  }
+  function getWeather(done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherGet({ consent: cfgVal("environment.weather.consent") === true, city: cityOf() }, function (res) {
+      setBusy(false);
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.snapshot && res.snapshot.stale === true ? "stale" : (st.view ? "ok" : "empty"); }
+      else { st.state = "failed"; st.lastError = mapErr(res && res.error) || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry."); }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function refreshWeather(done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    var city = cityOf();
+    if (!city) { st.state = "empty"; render(); done && done({ ok: false, error: "no_city" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherRefresh({ consent: cfgVal("environment.weather.consent") === true, mode: "manual" }, function (res) {
+      setBusy(false);
+      if (res && res.ok === true) { adoptWeather(res); st.state = res.snapshot && res.snapshot.stale === true ? "stale" : "ok"; }
+      else { st.state = res && res.error === "cancelled" ? "cancelled" : "failed"; st.lastError = mapErr(res && res.error); }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function searchCity(name, done) {
+    var c = wx();
+    if (!c) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    var q = String(name || "").trim();
+    if (!q) { done && done({ ok: false, error: "no_city" }); return; }
+    setBusy(true, "loading");
+    c.pc4WeatherSearch({ consent: cfgVal("environment.weather.consent") === true, query: q }, function (res) {
+      setBusy(false);
+      if (res && res.ok === true && Array.isArray(res.candidates)) {
+        st.candidates = res.candidates;
+        if (!res.candidates.length) { st.state = "failed"; st.lastError = mapErr("not_found"); }
+      } else {
+        st.candidates = null;
+        st.state = "failed";
+        st.lastError = mapErr(res && res.error);
+      }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function selectCandidate(c, done) {
+    var c2 = wx();
+    if (!c2) { st.state = "unavailable"; render(); done && done({ ok: false, error: "unavailable" }); return; }
+    setBusy(true, "loading");
+    c2.pc4WeatherSelect({ consent: cfgVal("environment.weather.consent") === true,
+      placeId: (c === undefined || c === null) ? null : (c && typeof c.placeId === "string" ? c.placeId : null) }, function (res) {
+      setBusy(false);
+      if (res && res.ok === true) {
+        st.candidates = null;
+        if (c === null) { st.view = null; st.stale = false; st.fetchedAt = 0; st.state = "empty"; }   /* 清空=写 null+重置视图；授权保留 */
+        hubRefresh(function () {
+          if (c !== null) getWeather();
+          else render();
+        });
+      } else {
+        st.state = "failed";
+        st.lastError = mapErr(res && res.error) || t("没有保存这个地点，请重试。", "Could not save that place; please retry.");
+      }
+      render();
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function cancelWeather(done) {
+    var c = wx();
+    if (!c) { done && done({ ok: false, error: "unavailable" }); return; }
+    c.pc4WeatherCancel({}, function (res) {
+      if (res && res.ok === true) { st.busy = false; st.state = "cancelled"; render(); }
+      done && done(res || { ok: false, error: "unavailable" });
+    });
+  }
+  function revokeConsent(done) {
+    var hub = st.hub;
+    if (!hub) { done && done({ ok: false, error: "unavailable" }); return; }
+    hub.apply("environment.weather.consent", false);
+    hub.submit(function (out) {
+      if (out && out.ok === true) {
+        st.view = null; st.stale = false; st.fetchedAt = 0; st.candidates = null;
+        st.state = "revoked";   /* 撤销授权=清缓存停自动（R2-04：cancel 携 consent:false 让主进程即时撤权） */
+        var c = wx();
+        if (c && typeof c.pc4WeatherCancel === "function") c.pc4WeatherCancel({ consent: false }, function () { });
+      }
+      render();
+      done && done(out || { ok: false, error: "unavailable" });
+    });
+  }
+  function hubRefresh(done) {
+    if (st.hub && typeof st.hub.refresh === "function") st.hub.refresh(function () { if (typeof st.hub.syncAll === "function") st.hub.syncAll(); done && done(); });
+    else { done && done(); }
+  }
+
+  /* ---------- 配置字段提交（停放/尺寸/授权/scope 等，经 hub CAS 管道） ---------- */
+  function submitField(root) {
+    var hub = st.hub;
+    if (!hub || st.saveBusy) return;
+    st.saveBusy = true;
+    render();
+    hub.submit(function (out) {
+      st.saveBusy = false;
+      var msg = "";
+      if (out && out.ok !== true) {
+        if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
+        else if (out.error === "invalid") msg = t("有字段未通过校验，已还原为可用值。", "Some fields failed validation and were restored.");
+        else if (out.restartRequired) msg = t("主进程协议不一致，完全重启 ZCode 后可用。", "Main-process protocol mismatch; fully restart ZCode.");
+        else msg = t("保存失败，已回显当前生效值。", "Save failed; current effective values restored.");
+      }
+      if (typeof st.hub.syncAll === "function") st.hub.syncAll();
+      setHint(msg || stateText(deriveState()));
+      render();
+    });
+  }
+
+  /* ---------- 面板挂载 ---------- */
+  function mountHub(host, hub) {
+    if (st.disposed || !host || typeof host.appendChild !== "function") return null;
+    unmountHub();
+    if (hub) st.hub = hub;
+    st.host = host;
+    var root = document.createElement("div");
+    root.innerHTML = hubHtml();
+    host.appendChild(root);
+    st.root = root;
+    st.viewSig = "";
+    wire(root);
+    var input = root.querySelector(".zu-pe4-city");
+    if (input) input.addEventListener("input", function () { st.cityInput = String(input.value == null ? "" : input.value); });
+    render();
+    getWeather();   /* 只读：默认不发刷新/搜索请求 */
+    return root;
+  }
+  function unmountHub() {
+    if (st.root && st.root.parentNode) { try { st.root.parentNode.removeChild(st.root); } catch (e) { } }
+    st.root = null;
+    st.host = null;
+    st.candidates = null;
+  }
+  function syncHub() {
+    if (!st.root) return;
+    eachCfg(st.root, function (el, path) {
+      var v = cfgVal(path);
+      if (el.tagName === "INPUT" && el.type === "checkbox") el.checked = v === true;
+      else if (el.tagName === "SELECT") { if (v != null && el.value !== String(v)) el.value = String(v); }
+      else if (el.tagName === "INPUT" && el.type === "range") {
+        if (typeof v === "number" && isFinite(v) && el.value !== String(v)) el.value = String(v);
+        rangeVal(el);
+      } else if (el.tagName === "INPUT" && document.activeElement !== el) {
+        el.value = v == null ? "" : String(v);
+      }
+      el.disabled = st.saveBusy || !st.hub || !st.hub.ready || !st.hub.ready();
+    });
+    render();
+  }
+  function eachCfg(root, fn) {
+    var all = root.querySelectorAll("[data-cfg]");
+    for (var i = 0; i < all.length; i++) fn(all[i], all[i].getAttribute("data-cfg"));
+  }
+  function rangeVal(el) {
+    if (!el || !el.parentNode || typeof el.parentNode.querySelector !== "function") return;
+    var v = el.parentNode.querySelector(".zu-pet3-val");
+    if (v) v.textContent = String(el.value);
+  }
+  function wire(root) {
+    if (!root || root.getAttribute("data-zu-pe4-wired") === "1") return;
+    root.setAttribute("data-zu-pe4-wired", "1");
+    root.addEventListener("change", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.getAttribute) return;
+      var path = el.getAttribute("data-cfg");
+      if (!path || !st.hub) return;
+      var value;
+      if (el.tagName === "INPUT" && el.type === "checkbox") value = el.checked === true;
+      else if (el.tagName === "SELECT") value = String(el.value == null ? "" : el.value);
+      else if (el.tagName === "INPUT" && el.type === "range") { value = parseInt(el.value, 10); if (!isFinite(value)) return; }
+      else value = String(el.value == null ? "" : el.value);
+      st.hub.apply(path, value);
+      submitField(root);
+    });
+    root.addEventListener("input", function (ev) {
+      var el = ev && ev.target;
+      if (el && el.classList && el.classList.contains("zu-pet3-range")) rangeVal(el);
+    });
+    root.addEventListener("click", function (ev) {
+      var el = ev && ev.target;
+      if (!el || !el.classList) return;
+      var hub = st.hub;
+      if (el.classList.contains("zu-pe4-search")) {
+        var input = root.querySelector(".zu-pe4-city");
+        st.cityInput = String(input && input.value != null ? input.value : "");
+        searchCity(st.cityInput);
+      } else if (el.classList.contains("zu-pe4-cancel")) {
+        cancelWeather();
+      } else if (el.classList.contains("zu-pe4-refresh") || el.classList.contains("zu-pe4-retry")) {
+        refreshWeather();
+      } else if (el.classList.contains("zu-pe4-clearcity")) {
+        selectCandidate(null);
+      } else if (el.classList.contains("zu-pe4-revoke")) {
+        revokeConsent();
+      }
+    });
   }
 
   function dispose() {
     st.disposed = true;
     st.busy = false;
-    unmountSettings();
+    st.saveBusy = false;
+    unmountHub();
     st.view = null;
+    st.hub = null;
   }
 
   return {
-    status: status,
-    query: query,
-    cancel: cancel,
-    cached: cached,
-    pickFor: rememberedPick,
-    showBubble: showBubble,
-    mountSettings: mountSettings,
-    unmountSettings: unmountSettings,
+    get: getWeather,
+    refresh: refreshWeather,
+    cancel: cancelWeather,
+    search: searchCity,
+    select: selectCandidate,
+    hubHtml: hubHtml,
+    mountHub: mountHub,
+    unmountHub: unmountHub,
+    syncHub: syncHub,
     dispose: dispose,
   };
 })();

@@ -12,6 +12,11 @@ const flush = async () => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* 假引擎 subscribe 的可排程能力清单：与真引擎 src/market/services/05-facade.cjs 的 SVC_SCHEDULABLE
+ * 同表镜像（手工复制漂移面）——一致性由 extension-market.test.cjs 的镜像棘轮用例锁定（改这处必须
+ * 两处同步，棘轮会红）。导出供棘轮断言。 */
+const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+
 const QUOTE = (instrumentId, price) => ({
   instrumentId, price, change: 1.2, changePercent: 0.42, open: price - 6, high: price + 3,
   low: price - 8, previousClose: price - 1.2, volume: 1234, currency: "USD", quoteUnit: "USD/oz",
@@ -145,11 +150,20 @@ function createFakeEngine(opts = {}) {
     // quote.latest 的 data 才是报价对象。12-05 实机：这里曾返回扁平报价，挂载层照着假引擎写，真引擎的报价在页面上全是「—」。
     if (q.capability === "quote.batch") return RESULT(q.params.instrumentIds.map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
     if (q.capability === "quote.latest") return RESULT(QUOTE(q.instrumentId, 2391.5));
+    // 与真引擎同形（数据契约 §3）：chart.intraday / chart.sparkline 的 data 是 {instrumentId, range, points} 对象，
+    // 不是点数组——旧夹具缺这个分支（落进末尾的 unavailable），D17/V3.1 起总览与行情页的分时投影要靠它贯通。
+    if (q.capability === "chart.intraday" || q.capability === "chart.sparkline") {
+      return RESULT({ instrumentId: q.instrumentId, range: (q.params && q.params.range) || "1d",
+        points: [{ timestamp: 1700000000000, price: 2390.5, volume: 12 },
+                 { timestamp: 1700000060000, price: 2391.5, volume: 8 }] });
+    }
     if (q.capability === "calendar.economic") return RESULT([{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }]);
+    // D17：data={items,hasMore,cursor,reset?}，cursor 是 ≤64 字符的不透明句柄字符串（不再是 {providerId,queryHash,opaque}
+    // 结构对象——那种形状过不了挂载层的 CURSOR_RE，news.more 恒 invalid-input）；末页才是 hasMore:false 且不带 cursor。
     if (q.capability === "news.feed") {
       return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000,
         title: "美联储会议纪要发布", summary: "联储官员讨论利率路径", url: "https://example.com/a", importance: 3, tags: [] }],
-        cursor: { providerId: "jin10", queryHash: "h", opaque: "cur1" }, hasMore: false });
+        hasMore: true, cursor: "em-1700000000000-abcdef" });
     }
     return RESULT(null, { error: { code: "unavailable" } });
   });
@@ -160,10 +174,27 @@ function createFakeEngine(opts = {}) {
     state: () => ({ role: "owner", enabled: true, generation: 3, status: "active" }),
     applyConfig: (cfg) => calls.applyConfig.push(cfg),
     query: async (q) => { calls.query.push(q); return respond(q); },
-    refresh: async (scope) => { calls.refresh.push(scope); return [RESULT(QUOTE("x", 1))]; },
+    // D19：refresh 接受完整 spec {scope, instrumentId?, range?}；回包可经 opts.refreshResults 配置（缺省一帧，
+    // 传 [] 走「0 个任务」的空数组路径），调用记录按 spec 原样保存。
+    refresh: async (spec) => {
+      calls.refresh.push(spec);
+      const results = opts.refreshResults !== undefined ? opts.refreshResults : [RESULT(QUOTE("x", 1))];
+      return Array.isArray(results) ? results.slice() : results;
+    },
     subscribe: (demand) => {
       calls.subscribe.push(demand);
-      return { subscriberId: demand.subscriberId, unsubscribe() { calls.unsubscribe.push(demand.subscriberId); } };
+      // ADR D28（V3.1）：与真 facade（src/market/services/05-facade.cjs 的 subscribe）同语义——
+      // SVC_SCHEDULABLE 之外的能力（如本地 instrument.search）过滤后接受，不再整体返回 null；
+      // 回执带 filtered（被过滤掉的能力），过滤后为空才返回 null。
+      const SCHED = SVC_SCHEDULABLE;
+      const caps = Array.isArray(demand.capabilities) ? demand.capabilities : [];
+      const schedulable = caps.filter((c) => SCHED.indexOf(c) >= 0);
+      if (!schedulable.length) return null;
+      return {
+        subscriberId: demand.subscriberId, generation: demand.generation,
+        filtered: caps.filter((c) => SCHED.indexOf(c) < 0),
+        unsubscribe() { calls.unsubscribe.push(demand.subscriberId); },
+      };
     },
     unsubscribe: (sid) => calls.unsubscribe.push(sid),
     health: async () => ({ generation: 3, owner: { instanceId: "fake", startedAt: 1, endpointKind: "unix" } }),
@@ -175,4 +206,4 @@ function createFakeEngine(opts = {}) {
   return { calls, module: { VERSION: "test", PROTOCOL_VERSION: 1, createMarketLifecycle: () => L, connectGateway: () => { throw new Error("not used"); } } };
 }
 
-module.exports = { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT };
+module.exports = { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT, SVC_SCHEDULABLE };

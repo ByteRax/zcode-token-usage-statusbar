@@ -205,15 +205,19 @@ test('R4-1 入口远端仲裁：身份读不到时，只有本窗明确无远端
   assert.equal(dis.window.__zusageUsageDetail.opens[0][1].remote, true, '禁用态入口打开时 scope.remote=true');
 });
 
-test('R4-1 趋势 · 分布直跳链接：远端 pane 同步 aria-disabled；点击把 view 经 open 第 4 参透传', () => {
-  const mk = (getScope, data) => mkCtx({ state: { density: 'detail', data: data || {} }, ctx: c => { c.api = { getScope }; } });
-  const links = (tip) => tip.match(/data-zu-detailview="(trend|percentiles)"[^>]*/g) || [];
+test('R4-1 分布直跳链接：远端 pane 同步 aria-disabled；点击把 view 经 open 第 4 参透传；趋势直跳迁分析壳 trend tab（v638）', () => {
+  /* v638：旧 statTrendLinks（trend+percentiles 双链接）退役——趋势入口=分析壳
+   * data-zu-ana-view="trend" tab；分布=扩展区 data-zu-detailview="percentiles" 链接
+   * （走同一 statDetailOpen 通道）。切片注入 statChartAvailable 桩让 trend tab 可达。 */
+  const mk = (getScope, data) => mkCtx({ state: { density: 'detail', data: data || {} }, ctx: c => { c.api = { getScope }; c.statChartAvailable = () => true; } });
+  const links = (tip) => tip.match(/data-zu-detailview="percentiles"[^>]*/g) || [];
   const local = tipOf(mk(() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }), { remote_evidence: false }), baseData(), 'today');
-  assert.equal(links(local).length, 2, 'detail 档今日卡渲染两个链接');
+  assert.equal(links(local).length, 1, 'detail 档今日卡扩展区渲染 percentiles 链接');
   assert.equal(links(local).some(l => /aria-disabled/.test(l)), false, '本地 pane 不禁用');
+  assert.match(local, /<button type="button" class="zu-ana-tab[^>]*data-zu-ana-view="trend"/, '趋势直跳=分析壳 trend tab');
   const remote = tipOf(mk(() => null, {}), baseData(), 'today');
-  assert.equal(links(remote).length, 2);
-  assert.ok(links(remote).every(l => /aria-disabled="true"/.test(l)), '远端 pane 两个链接都带禁用态');
+  assert.equal(links(remote).length, 1);
+  assert.ok(links(remote).every(l => /aria-disabled="true"/.test(l)), '远端 pane 链接带禁用态');
   /* 直跳 view 透传 */
   const ctx = mk(() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }), { remote_evidence: false });
   tipOf(ctx, baseData(), 'today');

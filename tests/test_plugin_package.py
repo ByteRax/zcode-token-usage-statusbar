@@ -35,6 +35,9 @@ class PluginPackageTests(unittest.TestCase):
         config = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         self.assertIs(config["plugin_auto_update"], True)
         self.assertNotIn("plugin_auto_install_overlay", config)   # v172：自动安装恒开，开关已移除
+        # 模板不可原样执行：python_path 是占位路径，remote.ssh 是带中文的占位目标
+        self.assertFalse(Path(config["python_path"]).expanduser().exists(), "模板里的 python_path 是占位，不能指向真实解释器")
+        self.assertNotRegex(config["remote"]["ssh"], r"(?a)^ssh\s+[\w.-]+@[\w.-]+$")
         overlay = (ROOT / "overlay.js").read_text(encoding="utf-8")
         self.assertIn("每 1 小时检查并安装新版，默认开启", overlay)
         self.assertIn("Check and install every hour; on by default", overlay)
@@ -117,36 +120,42 @@ class PluginPackageTests(unittest.TestCase):
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "overlay")
         # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21；
         # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
-        # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）；
+        # store/tooltip/topbar/zz-boot 共 10 个进程级分片）；
         # v509 设计系统底座增至 32（00-design-tokens 图标工厂分片）；v510 项目图标批增至 36
-        # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）；
-        # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running，specs/task-background-running-badge.md）；
-        # v513 设计系统 Phase 2 增至 39（00-ui-b-primitives 浮层原语、00-ui-c-formatters 格式化纯函数层，specs/ui-design-system.md）；
-        # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog，specs/quota-usage-details.md）
-        # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
-        # 平滑打字光标增至 44（05-z-smooth-caret.js，specs/smooth-caret.md）
-        # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）
-        # 47 = 46 + 05-usage-detail-core.js（specs/usage-detail-query.md §1.2，Issue #574 P3）
-        # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
-        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
-        # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
-        # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
-        # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
-        # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈，specs/project-row-running-spinner.md）
-        # 58 = 57 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心，specs/smart-pet-config.md）
-        # 61 = 58 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui，specs/smart-pet-quota-notify.md）
-        # 62 = 61 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心，specs/smart-pet-physics.md）
+        # （05-project-icons-{glyph,registry,store,ui}）；
+        # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running）；
+        # v513 设计系统 Phase 2 增至 39（00-ui-b-primitives 浮层原语、00-ui-c-formatters 格式化纯函数层）；
+        # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog）
+        # v521 会话上下文批增至 43（05-enhance-context-{collect,core}「会话上下文」）
+        # 平滑打字光标增至 44（05-z-smooth-caret.js）
+        # 46 = 45 + 05-pixel-mascot.js
+        # 47 = 46 + 05-usage-detail-core.js（usage-detail-query.md（git 历史） §1.2，Issue #574 P3）
+        # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面）
+        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，Issue #574 P4.4）
+        # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区）
+        # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite） + 05-resmon-fastfetch.js（Fastfetch 传感器卡）
+        # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮）
+        # 57 = 56 + 05-project-running-spinner.js（项目行「运行中」转圈）
+        # 58 = 57 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心）
+        # 61 = 58 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui）
+        # 62 = 61 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心）
         # 64 = 62 + 05-pet-behavior-core.js / 05-pet-behavior-runtime.js（智能伙伴 3.0 行为状态机纯逻辑与渲染端门面，
-        # specs/smart-pet-behavior.md）
-        # 66 = 64 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件，specs/smart-pet-center-ui.md）
-        # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时，specs/smart-pet-animations.md）
+        # smart-pet-behavior.md（git 历史））
+        # 66 = 64 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件）
+        # 68 = 66 + 05-pet-anim-core.js / 05-pet-anim-runtime.js（智能伙伴 3.0 动画能力核与扩展运行时）
         # 72 = 68 + 05-pet-env-core.js / 05-pet-env-ui.js / 05-pet-chat-core.js / 05-pet-chat-ui.js
-        #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗，specs/smart-pet-env-chat.md）
+        #（智能伙伴 3.0 环境与聊天：天气纯核心与门面、聊天纯核心与浮窗）
         
-        # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑，specs/quota-auto-resume.md）
-        # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试，specs/chat-error-auto-retry.md）
-        # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区，specs/market-settings-panel.md）
-        self.assertEqual(len(parts), 75)
+        # 73 = 72 + 05-quota-auto-resume.js（套餐限额恢复自动续跑）
+        # 74 = 73 + 05-chat-error-retry.js（聊天报错自动重试）
+        # 75 = 74 + 05-market-settings.js（⚙「市场行情」设置分区）
+        # 86 = 75 基线 + 05-usage-chart-{core,view}（#710/v636 图表线）+ 05-event-reducer-{core,wire}（S05，
+        # 原 v636 撞号顺延 v644）+ PC4 Beta 九分片（05-pet-{corpus-data,dialogue,semantics,companion-core,
+        # companion-runtime,companion-stage,env-fx,ui-companion,lab-ui}；docs/pc4/corpus.json 唯一源经
+        # scripts/build_corpus.py 生成双端数据）− P7 删除 V1 行为双分片（05-pet-behavior-{core,runtime}，X14，
+        # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
+        # 87 = 86 + 05-session-assets-menu.js（会话资源中心右键入口，specs/session-assets-invoke.md §3）
+        self.assertEqual(len(parts), 87)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -156,7 +165,7 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "quota")
-        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs，specs/auto-reset-card.md）
+        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs）
         self.assertEqual(len(parts), 8)
         self.assertEqual(assembled, (ROOT / "quota-client.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "quota-client.cjs").read_bytes())
@@ -185,21 +194,24 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
     def test_modular_pet_sources_assemble_byte_identically(self):
-        # 宠物素材库：pet-library.cjs 分片化（src/pet/ → scripts/build_pet.py，specs/pet-library.md），
+        # 宠物素材库：pet-library.cjs 分片化（src/pet/ → scripts/build_pet.py），
         # 拼接产物与根文件、插件副本逐字节一致。
         build_spec = importlib.util.spec_from_file_location("build_pet_test", ROOT / "scripts" / "build_pet.py")
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
         # 11 = 8 + 智能伙伴 3.0 三分片（08-behavior-config / 09-behavior-store / 10-behavior-service，
-        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」，specs/smart-pet-config.md）
-        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务，specs/smart-pet-quota-notify.md）
+        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」）
+        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务）
         # 14 = 12 + 14-anim-ext.cjs（受信动画扩展校验与分发）/ 15-anim-ext-asset.cjs（构建期常量：智谱娘专属扩展
-        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成）
         # 16 = 14 + 12-env-service.cjs（天气/IP 粗定位：同意门/缓存/单飞/退避）/ 13-chat-service.cjs（受限聊天：
-        # 独立历史/每日预算/净化），specs/smart-pet-env-chat.md
-        self.assertEqual(len(parts), 16)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务 / 12-13 环境与聊天 / 14-15 动画扩展
-        # 图集内嵌，scripts/build_pet_anim_ext.py 生成，specs/smart-pet-animations.md §8）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
+        # 独立历史/每日预算/净化）
+        # 20 = 17 + 09-companion-store（PC4 V2 存储）/ 10-companion-coordinator（PC4 协调器）
+        # 17 = 20 − P7 删除 V1 行为三分片（08-behavior-config / 09-behavior-store / 10-behavior-service；
+        # X03/X14，替代覆盖 = pet-companion-{config,store,coordinator} 测试系列）
+        self.assertEqual(len(parts), 17)
+        # 图集内嵌，scripts/build_pet_anim_ext.py 生成）   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -597,6 +609,27 @@ class ColdFileDocTests(unittest.TestCase):
         commands = re.findall(r"(?m)^git diff --name-only PREV_TAG\.\.TARGET -- (.+)$", section)
         self.assertEqual(len(commands), 1, "「重启要求」必须有且只有一条冷文件 diff 命令")
         self.assertEqual(set(commands[0].split()), expected)
+
+
+class TestPC4ParityGates(unittest.TestCase):
+    """PC4 Beta 防漂移门（R3-3/R2 流程性复发收口）：corpus 唯一源与 ui-lab 生成物的字节一致
+    门挂进 CI 可达的测试面（check_all 全量必经本文件）。"""
+
+    def test_corpus_unique_source_check(self):
+        # docs/pc4/corpus.json ↔ 05-pet-corpus-data.js / src/pet/16-corpus-data.cjs 逐字节一致
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "build_corpus.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
+
+    def test_ui_lab_generated_parity(self):
+        # docs/ui/ui-lab.html 与 overlay 分片同步（R2/R3 三次流程性红：动 overlay 必须重生成）
+        rc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 
 
 if __name__ == "__main__":

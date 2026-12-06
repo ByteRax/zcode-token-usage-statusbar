@@ -644,8 +644,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        # 主干 3 条（sync_plugin 内含六个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
+        # 主干 4 条（sync_plugin 内含六个构建校验、WB 插件副本一致性、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 5)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
         # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
@@ -745,7 +745,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 4 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 3 条 + 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 5 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab，S07）+ 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
@@ -759,7 +759,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         sync, = [call for call in calls if "sync_plugin.py" in call]
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
-        self.assertEqual([c[3] for c in check_all.consistency_commands()], ["sync_plugin", "check_ui_consistency", "ui_lab_build"])
+        self.assertEqual([c[3] for c in check_all.consistency_commands()],
+                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build"])
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
@@ -1250,10 +1251,23 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_profile_reports_quick_step_and_slow_test_rankings(self):
         slow = ("# Subtest: slow one\nok 1 - slow one\n  ---\n  duration_ms: 4321\n  type: 'test'\n  ...\n"
                 "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n")
-        code, out, calls, _, _ = self._run(["--profile"], test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
+        code, out, calls, _, _ = self._run(["--profile", "--report-json", str(Path(self._scratch.name) / "profile.json")],
+                                           test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
         self.assertEqual(code, 0)
         self.assertIn("[耗时·预检]", out)
-        self.assertIn("sync_plugin.py --check", out)
+        # 预检耗时榜只打印最慢的 10 步，而 16 步在替身下耗时同为亚毫秒级、名次随调度噪声变：某一步在不在
+        # 打印的 10 行里本是概率事件（2026-12-06 满载全量实证偶发红）。成员断言看未截断的报告——榜收录全部
+        # 预检步骤；打印的行数不超过 10。
+        report = json.loads((Path(self._scratch.name) / "profile.json").read_text(encoding="utf-8"))
+        ranked = [item["id"] for item in report["profile"]["quick"]]
+        self.assertEqual(sorted(ranked), sorted(step["id"] for step in report["steps"]), "耗时榜收录全部预检步骤")
+        self.assertIn("sync_plugin", ranked, "一致性检查在耗时榜里")
+        printed = []
+        for line in out.split("[耗时·预检]", 1)[1].splitlines()[1:]:
+            if not re.match(r"\s+\d+\.\d{3}s  ", line):
+                break
+            printed.append(line)
+        self.assertEqual(len(printed), min(10, len(ranked)), "耗时榜只打印最慢的 10 步")
         self.assertIn("[耗时·最慢测试]", out)
         self.assertIn("4.32s  node    slow one", out)
         # 全量 + --profile 的 Python 也走计时运行器：discover 不写 python-profile.json，慢测排行会整个落空

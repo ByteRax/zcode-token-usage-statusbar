@@ -91,11 +91,9 @@ function mktSameInstrument(a, b) {
   return typeof a === "string" && a === b;
 }
 
-/* 默认自选（ID 形态）；芯片默认品种。 */
-const MKT_DEFAULT_WATCHLIST = [
-  "commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "futures:NYMEX:CL:continuous",
-  "fx:USD:JPY", "fx:USD:CNH", "index:HKEX:HSI",
-];
+/* 默认自选（ID 形态）＝目录里标 defaultWatch 的行（M09 对齐，2026-12-06）：直接从同一份表派生，永不漂移；
+ * 增删默认品种只改上面的 defaultWatch 标志。芯片默认品种。 */
+const MKT_DEFAULT_WATCHLIST = MKT_INSTRUMENTS.filter((ins) => ins.defaultWatch === true).map((ins) => ins.id);
 const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
 
 /* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。

@@ -3,10 +3,13 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md）回归：
- * 每卡理想宽度、data-zu-mode 模式映射、:is 四卡作用域（tools/速度卡豁免）、
- * 模型明细三模式 DOM 支撑（zu-md-sub 常驻副行 / data-l 字段名 / zu-c-* 列类）、
- * statKpi title 完整值兜底、.tbody 滚动条可见化、@media 视口兜底、行一标记类。 */
+/* v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md §1–§3 + stat-inspector-3.md §4）回归：
+ * 每卡理想宽度（概览恒定；v638 起趋势宽档按分析面状态取值——rank/trend/modelrank 视图才用
+ * STAT_TIP_W_TREND，不再「有图表能力一律 900」）、data-zu-mode 模式映射、:is 四卡作用域
+ * （tools/速度卡豁免）、模型明细三模式 DOM 支撑（zu-md-sub 常驻副行 / data-l 字段名 / zu-c-* 列类）、
+ * 核心键值 title 完整值兜底（v638 Inspector 键值组 insKvItem 承接，statKpi 单元逻辑保留）、
+ * .tbody 滚动条可见化、@media 视口兜底、Inspector 核心段标记、narrow/tiny 对 zu-ins-core 的
+ * v638 新规则（statGroupCore 块，statResponsiveCore 本体不变）。 */
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
 const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrderHelpers') +
@@ -21,22 +24,30 @@ const RENDER_CTX = {
   zuBarSpeedView: () => null, zuIcoThinking: () => '<svg/>',
   lastView: { last: { tps: 0 } }, speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
   FXQ_ICON: '<svg class="tip-fxq"></svg>',
+  pickedSid: 's1', REMOTE_IDENTITY_RE: /@ssh:/,
+  api: { getScope: () => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }) },
 };
 
-function renderStat(data, variant, statePatch) {
+function renderStat(data, variant, statePatch, opts) {
   const seed = Object.assign({}, RENDER_CTX, {
     state: Object.assign({}, RENDER_CTX.state, statePatch || {}),
   });
+  seed.window = { __zusagePluginRequests: [], __zusageUsageDetail: { opens: [], open() { this.opens.push(arguments); } } };
+  if (opts && opts.pre) opts.pre(seed);
   const ctx = vm.createContext(seed);
   vm.runInContext(bandHelpers, ctx);
   vm.runInContext(helpers, ctx);
+  if (opts && opts.ctx) opts.ctx(ctx);
   // 项目卡根类串是 class="zu-project-tip zu-stat-tip zu-stat-tip--project"——用尾引号锚定；
   // 其余卡根类串恰为 class="zu-stat-tip zu-stat-tip--<variant>"
   const needle = variant === 'project' ? 'zu-stat-tip--project"' : 'class="zu-stat-tip zu-stat-tip--' + variant + '"';
   const tip = ctx.html(data).tips.filter(Boolean).find(t => t.includes(needle));
   assert.ok(tip, variant + ' card renders');
+  lastRenderRequests = ctx.window.__zusagePluginRequests;
   return tip;
 }
+let lastRenderRequests = [];
+const noStyle = tip => tip.replace(/<style>[\s\S]*?<\/style>/g, '');
 
 function turnFixture(over) {
   return {
@@ -53,10 +64,19 @@ function turnFixture(over) {
   };
 }
 
-test('v412 每卡理想宽度：turn 540 / session 600 / today 600 / project 760 / tools 450，恒 min(理想, vw-16)', () => {
-  const want = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
+function projData() {
   const data = turnFixture();
   data.session.project = { started: 1, last_at: 2, total: 1, input: 1, output: 1, cache_read: 1, sessions: 1, turns: 1, requests: 1, tool_calls: 1, retries: 1 };
+  return data;
+}
+function toolsPayload() {
+  return { tools: { total: 1, errors: 0, list: [{ name: 'Bash', count: 1, duration_ms: 100, errors: 0 }] } };
+}
+const styleOf = tip => (tip.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+
+test('v412 每卡理想宽度：turn 540 / session 600 / today 600 / project 760 / tools 450，恒 min(理想, vw-16)', () => {
+  const want = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
+  const data = projData();
   for (const variant of Object.keys(want)) {
     let tip;
     if (variant === 'tools') {
@@ -67,18 +87,61 @@ test('v412 每卡理想宽度：turn 540 / session 600 / today 600 / project 760
       tip = ctx.html({ tools: { total: 1, errors: 0, list: [{ name: 'Bash', count: 1, duration_ms: 100, errors: 0 }] } })
         .tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--tools"'));
       assert.ok(tip, 'tools card renders');
-    } else if (variant === 'project') {
-      tip = renderStat(data, 'project');
     } else {
       tip = renderStat(data, variant);
     }
-    const style = (tip.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+    const style = styleOf(tip);
     const w = want[variant];
     assert.match(style,
       new RegExp('width:min\\(' + w + 'px,calc\\(100vw - 16px\\)\\)!important;max-width:min\\(' + w + 'px'),
       variant + ' 理想宽 ' + w);
     assert.match(style, /max-height:calc\(100vh - 24px\)!important/, variant + ' 视口钳高保留');
   }
+});
+
+test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 760 / today 820 / project 900（有图表能力但未开趋势仍概览宽）', () => {
+  const TREND_W = { turn: 680, session: 760, today: 820, project: 900 };
+  const data = projData();
+  data.session.project.models = [
+    { model: 'glm-big', requests: 1, total: 1, cost_usd: 0.1 },
+  ];
+  for (const variant of Object.keys(TREND_W)) {
+    const tip = renderStat(data, variant, {}, {
+      pre: seed => {
+        /* 偏好在分片求值期读取（statAnaPrefs IIFE）——localStorage 桩必须先于 helpers 注入 */
+        seed.localStorage = { getItem: () => JSON.stringify({ [variant]: { view: 'trend' } }), setItem() { } };
+        seed.window.__zusagePluginState = { usageChart: true };
+      },
+    });
+    const style = styleOf(tip);
+    const w = TREND_W[variant];
+    assert.match(style,
+      new RegExp('width:min\\(' + w + 'px,calc\\(100vw - 16px\\)\\)!important;max-width:min\\(' + w + 'px'),
+      variant + ' 趋势宽档 ' + w);
+    assert.match(tip, /zu-chart-section zu-ana--trendpane/, variant + ' 趋势视图挂图表壳');
+    assert.equal(lastRenderRequests.length, 0, variant + ' 挂壳零查询（显式查询在挂载回调）');
+  }
+  /* 全部项目 modelrank 二态同享趋势宽档 */
+  const allTip = renderStat(projData(), 'project', {}, {
+    pre: seed => {
+      seed.localStorage = { getItem: () => JSON.stringify({ all_projects: { view: 'modelrank' } }), setItem() { } };
+      seed.window.__zusagePluginState = { usageChart: true };
+    },
+    ctx: c => {
+      c.projTipKey = ':1';
+      c.projTipScope = 'all';
+      c.state.data = { all_projects: { projects_total: 2, total: 100, input: 60, output: 40, cache_read: 10, requests: 2, turns: 1, sessions: 1, projects: [{ name: 'p1', directory: '/tmp/p1', total: 100, input: 60, output: 40, cache_read: 10, requests: 2, turns: 1, sessions: 1, models: [] }] } };
+    },
+  });
+  assert.match(styleOf(allTip), /width:min\(900px,calc\(100vw - 16px\)\)!important;max-width:min\(900px/, 'modelrank 趋势宽档 900');
+  assert.match(allTip, /zu-chart-section zu-ana--rankpane/, 'modelrank 挂排行窗格');
+  /* 不再有「有图表能力一律 900」：能力可用但无已存偏好（或视图=明细/项目）时恒概览宽 */
+  const chartable = { pre: seed => { seed.window.__zusagePluginState = { usageChart: true }; } };
+  const turn = styleOf(renderStat(projData(), 'turn', {}, chartable));
+  assert.match(turn, /width:min\(540px,calc\(100vw - 16px\)\)!important/, '图表能力可用、无偏好：turn 仍概览宽 540');
+  const proj = styleOf(renderStat(projData(), 'project', {}, chartable));
+  assert.match(proj, /width:min\(760px,calc\(100vw - 16px\)\)!important/, '图表能力可用、无偏好：project 仍概览宽 760');
+  assert.doesNotMatch(proj, /width:min\(900px/, 'project 概览不再拉到 900');
 });
 
 test('v412 共享响应式核心只注入四卡：tools 卡无 :is 核心，四卡有且不含 --tools 字样', () => {
@@ -91,7 +154,7 @@ test('v412 共享响应式核心只注入四卡：tools 卡无 :is 核心，四�
   vm.runInContext(bandHelpers, ctx); vm.runInContext(helpers, ctx);
   const tools = ctx.html({ tools: { total: 1, errors: 0, list: [{ name: 'Bash', count: 1, duration_ms: 100, errors: 0 }] } })
     .tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--tools"'));
-  const style = (tools.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+  const style = styleOf(tools);
   assert.doesNotMatch(style, /:is\(/, 'tools 卡不注入共享核心');
   assert.doesNotMatch(style, /data-zu-mode/, 'tools 卡无模式规则');
 });
@@ -179,7 +242,7 @@ test('v412 模型明细三模式 DOM 支撑：副行常驻+段值取舍、data-l
   assert.match(tip, /<div class="zu-md-sub" title="66\.6 t\/s · \$0\.50">66\.6 t\/s · \$0\.50<\/div>/);
   assert.doesNotMatch(tip, /glm-small<div class="zu-md-sub"/, '全缺省不产副行节点');
   assert.match(tip, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="glm-big">glm-big<div class="zu-md-sub"/);
-  assert.match(tip, /<td class="zu-c-tok" data-l="Token 用量">1000(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td>/);   // v534 §5 可带占比条
+  assert.match(tip, /<td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td>/);   // 可带占比文字
   assert.match(tip, /<td class="zu-c-req" data-l="请求次数">1<\/td>/);
   assert.match(tip, /<th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>/);   // v534 §5 表头带排序属性
   assert.match(tip, /<th class="zu-c-spd"[^>]*>平均速度<\/th><th class="zu-c-cost"[^>]*>预估费用<\/th>/);
@@ -187,7 +250,7 @@ test('v412 模型明细三模式 DOM 支撑：副行常驻+段值取舍、data-l
   const noCost = renderStat(turnFixture(), 'turn', { cost: 0 });
   assert.match(noCost, /<div class="zu-md-sub" title="66\.6 t\/s">66\.6 t\/s<\/div>/);
   // 模式 CSS：narrow 隐速度/费用列并显示副行；tiny 表格卡片化
-  const style = (tip.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+  const style = styleOf(tip);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-c-spd,:is\([^)]*\)\[data-zu-mode="narrow"\] \.zu-c-cost\{display:none!important\}/);
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-stat-table thead,:is\([^)]*\)\[data-zu-mode="tiny"\] table\.zu-pj-table thead\{display:none!important\}/);
   // v412.1 级联修复：tiny 高特异性形态（tbody 中缀 + td.zu-c-* 加类）压过变体帽/列定义
@@ -198,13 +261,15 @@ test('v412 模型明细三模式 DOM 支撑：副行常驻+段值取舍、data-l
   assert.match(style, /@media \(max-width:375px\)\{/, '视口兜底档存在');
 });
 
-test('v412 statKpi title 完整值兜底：标签剥除+实体还原，&lt;¥0.01 不双重转义', () => {
+test('v638 核心键值 title 完整值兜底：insKvItem 标签剥除+实体还原；&lt;¥0.01 不双重转义（statKpi 同链保留）', () => {
   const tip = renderStat(turnFixture(), 'turn');
-  assert.match(tip, /<div class="zu-stat-v" title="1200">1200<\/div>/);
-  // 速度 KPI：值含 <b>/<small> 标签，title 拼纯文本
+  /* 总用量主数值走 .zu-ins-tval（单位不拆分）；键值组逐项带 plain→title 完整值兜底 */
+  assert.match(tip, /<div class="zu-ins-tval">1200<\/div><div class="zu-ins-tlabel">Token 总用量<\/div>/);
+  assert.match(tip, /<span class="zu-ins-v" title="1000">1000<\/span>/);
+  // 均速键值：值含 <b>/<small> 标签，title 拼纯文本
   const withTps = renderStat(turnFixture({ tps: 143.7 }), 'turn');
-  assert.match(withTps, /<div class="zu-stat-v" title="143\.7 t\/s"><b class="[^"]*">143\.7<\/b> <small>t\/s<\/small><\/div>/);
-  // 微小费用 &lt;¥0.01：title 还原为字面 <¥0.01 而非 &amp;lt;
+  assert.match(withTps, /<span class="zu-ins-v" title="143\.7 t\/s"><b class="[^"]*">143\.7<\/b> <small>t\/s<\/small><\/span>/);
+  // 微小费用 &lt;¥0.01：title 还原为字面 <¥0.01 而非 &amp;lt;（statKpi/insKvItem 同一剥除实现）
   const ctx = vm.createContext(Object.assign({}, RENDER_CTX, {
     state: Object.assign({}, RENDER_CTX.state, { cost: 1 }),
     fxp: 1,
@@ -216,30 +281,38 @@ test('v412 statKpi title 完整值兜底：标签剥除+实体还原，&lt;¥0.0
   assert.match(String(ctx.__out), /title="&lt;¥0\.01">&lt;¥0\.01</, '实体还原后一次转义');
 });
 
-test('v412 .tbody 滚动条可见化 + 行一标记类 + 页脚窄档换行', () => {
+test('v412 .tbody 滚动条可见化 + Inspector 核心段标记 + 页脚窄档换行', () => {
   const tip = renderStat(turnFixture(), 'turn');
-  const style = (tip.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+  const style = styleOf(tip);
   assert.match(style, /\.tbody\{[^}]*scrollbar-width:thin!important/, 'tbody 滚动条可见');
   assert.doesNotMatch(style, /scrollbar-width:none/, '隐藏滚动条形态废除');
   assert.doesNotMatch(style, /has\(\.zu-stat-tip--turn\) \.tbody::\S+\{display:none/, 'webkit 隐藏废除');
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-stat-time span\{flex:0 0 100%!important\}/);
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-stat-time span\{flex:0 0 100%!important;white-space:normal!important\}/);
-  assert.match(tip, /<div class="zu-turn-kpis zu-krow-total">/);
+  /* v638：行一 KPI 容器（zu-turn-kpis/zu-krow-total）退役 → 核心摘要段 .zu-ins-core 承接 */
+  assert.match(tip, /<div class="zu-ins-core"><div class="zu-ins-total">/);
+  assert.doesNotMatch(noStyle(tip), /zu-turn-kpis|zu-krow-/, '旧四行 KPI 容器不再进四卡 DOM');
   const sess = renderStat(Object.assign(turnFixture(), { session: { turns: 3, total: 1, input: 1, output: 1, cache_read: 1, requests: 1 } }), 'session');
-  assert.match(sess, /<div class="zu-turn-kpis zu-krow-total">/);
+  assert.match(sess, /<div class="zu-ins-core"><div class="zu-ins-total">/);
   const today = renderStat(Object.assign(turnFixture(), { today: { total: 1, input: 1, output: 1, cache_read: 1, requests: 1, started: 1, last_at: 2 } }), 'today');
-  assert.match(today, /<div class="zu-turn-kpis zu-krow-total">/);
+  assert.match(today, /<div class="zu-ins-core"><div class="zu-ins-total">/);
 });
 
-test('v412 narrow/tiny KPI 降列规则：总用量整行、tiny 全两列、项目名换行、@media 兜底', () => {
+test('v412 narrow/tiny 降列规则：旧 KPI 链不变；v638 对 zu-ins-core/键值组的窄档新规则（statGroupCore 块）', () => {
   const tip = renderStat(turnFixture(), 'turn');
-  const style = (tip.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+  const style = styleOf(tip);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-krow-total\{grid-template-columns:repeat\(2,1fr\)!important\}/);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-krow-total \.zu-stat-kpi:first-child\{grid-column:1\/-1!important\}/);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-krow-total \.zu-stat-kpi:nth-child\(2\)\{border-left:0!important;padding-left:0!important\}/);
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-kpis\.zu-turn-kpis\{grid-template-columns:repeat\(2,1fr\)!important\}/);
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-kpis--trio \.zu-stat-kpi:nth-child\(3\)\{grid-column:1\/-1!important\}/);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-pj-title,\.zu-stat-tip--project\[data-zu-mode="tiny"\] \.zu-pj-title\{flex-wrap:wrap!important\}/);
+  /* v638（specs/stat-inspector-3.md §4）：窄档核心摘要纵排、键值保持两列；tval 解除 220px 帽；
+   * @media 兜底与模式属性双路径同构 */
+  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-core,\1?\[data-zu-mode="tiny"\] \.zu-ins-core\{grid-template-columns:minmax\(0,1fr\)!important;row-gap:4px!important\}/);
+  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-tval,\1?\[data-zu-mode="tiny"\] \.zu-ins-tval\{max-width:none!important\}/);
+  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="tiny"\] \.zu-ins-kv,\1?\[data-zu-mode="tiny"\] \.zu-ins-gkv\{column-gap:10px!important\}/);
+  assert.ok(style.includes('@media (max-width:375px){.zu-stat-tip--turn .zu-ins-core{grid-template-columns:minmax(0,1fr)!important;row-gap:4px!important}}'), '视口兜底：zu-ins-core 纵排');
   // @media 兜底段：四卡作用域、KPI 两列、表格卡片化
   const media = style.slice(style.indexOf('@media'));
   assert.ok(media.includes('@media (max-width:375px){'), '兜底断点 375');
