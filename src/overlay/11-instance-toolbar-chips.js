@@ -186,15 +186,16 @@
       if (lite && !has) el.setAttribute("data-zusage-light", "1");
       else if (!lite && has) el.removeAttribute("data-zusage-light");
     }
-    /* ---------- v658 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
+    /* ---------- v661 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
      * 载荷=market-status.json 的 chip 字段（扩展 buildChipText 产物：text/tooltip/mode），随
      * marketSettings 帧到达（state.marketSettings.status.chip）。宿主插槽 tooltip 被 Radix 的
      * 全局滚动关闭秒杀（流式输出期间时间线 ~120ms 连续滚动，真机 CDP 实证），故芯片本体与
      * 悬停详情卡（01 分片 showMktTip）都由浮层自管生命周期。点击=宿主 open-market 命令同效
      * （requestHostAction open-ext-view viewId=market，主桥与扩展宿主白名单已放行）。
-     * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置兜回=模型选择触发按钮之前；
-     * 开关关闭 / hidden 模式 / 无载荷 / 找不到锚点 → 摘除。 */
-    var ZU_MKT_ANCHOR_SEL = '[data-testid="chat-model-select-trigger"]';
+     * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置=额度重置卡之前（用户规格
+     * 2026-12-07；重置卡缺席回落模型选择触发按钮之前）；跨实例单飞：容器里已有节点一律认领、
+     * 多余枚删除（双浮层实例曾各插一枚致重复）；开关关闭 / hidden 模式 / 无载荷 / 无锚点 → 摘除。 */
+    var ZU_MKT_ANCHOR_FALLBACK = '[data-testid="chat-model-select-trigger"]';
     var mktChipEl = null;
     var ZU_MKT_ICON = typeof zuIcon === "function" ? zuIcon("activity", 14) : "";   // lucide activity（图标工厂统一供货，与清单 composer.status 条目 icon 同源）
     function mktChipPayload() {
@@ -207,23 +208,41 @@
     function syncMarketChip() {
       if (inactive()) { restoreMarketChip(); return; }
       var chip = mktChipPayload();
-      var anchor = null;
-      try { anchor = document.querySelector(ZU_MKT_ANCHOR_SEL); } catch (e) { }
-      var host = anchor && anchor.parentElement ? anchor.parentElement : null;   // trailing 容器
+      var host = null, anchor = null;
+      try {
+        var rst = document.querySelector(".zu-ctxrst");
+        if (rst && rst.parentElement) { host = rst.parentElement; anchor = rst; }
+      } catch (e) { }
+      if (!host) {
+        try {
+          var ms = document.querySelector(ZU_MKT_ANCHOR_FALLBACK);
+          if (ms && ms.parentElement) { host = ms.parentElement; anchor = ms; }
+        } catch (e2) { }
+      }
       if (!chip || !host) { restoreMarketChip(); return; }
-      if (!mktChipEl || !mktChipEl.isConnected) {
+      var nodes = null;
+      try { nodes = host.querySelectorAll(":scope > .zu-mkt-chip"); } catch (e3) { }
+      if (nodes && nodes.length) {
+        for (var d = nodes.length - 1; d >= 1; d--) { if (mktTipFor === nodes[d]) hideMktTip(); nodes[d].remove(); }   // 多余枚删除
+        mktChipEl = nodes[0];   // 认领既有节点（跨实例单飞）
+      } else if (!mktChipEl || !mktChipEl.isConnected) {
         mktChipEl = document.createElement("span");
         mktChipEl.className = "zu-mkt-chip";
         mktChipEl.tabIndex = 0;
+        host.insertBefore(mktChipEl, anchor);
+      }
+      /* 监听按引导代际挂：热重注入后幸存/认领的节点带着旧代监听（旧代 stale() 早返＝死监听），
+       * 代际不一致就补挂当代监听（旧死监听无害留存）；新建节点标记未设，同样走这里挂首轮。 */
+      if (mktChipEl.__zuMktBootSeq !== window.__zusageMktTipBootSeq) {
+        mktChipEl.__zuMktBootSeq = window.__zusageMktTipBootSeq;
         mktChipEl.addEventListener("keydown", function (e) { if (e.key === "Escape") hideMktTip(); });   // 键盘可达契约（同重置卡）
         mktChipEl.addEventListener("mouseenter", function () { cancelMktHide(); var elT = this; zuChipHoverArm(elT, function () { showMktTip(elT); }); });   // 悬停门槛：路过不弹
         mktChipEl.addEventListener("mouseleave", function () { zuChipHoverDisarm(mktChipEl); scheduleMktHide(); });   // 延迟收起：给指针移入详情卡留窗口
         mktChipEl.addEventListener("focus", function () { showMktTip(this); });
         mktChipEl.addEventListener("blur", function () { try { if (mktTip && mktTip.matches && mktTip.matches(":hover")) return; } catch (eH) { } hideMktTip(); });
         mktChipEl.addEventListener("click", function () { hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" }); });
-        host.insertBefore(mktChipEl, anchor);
       }
-      if (mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
+      if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
       var sig = chip.text;
       if (mktChipEl.__zuSig !== sig) {
         mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';

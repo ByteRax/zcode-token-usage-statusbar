@@ -1376,7 +1376,7 @@
     rstTip.style.display = "none";
     rstTipFor = null;
   }
-  /* ---------- v658 行情芯片详情卡（.zusage-mkt-tip）：浮层自绘、自管生命周期 ----------
+  /* ---------- v661 行情芯片详情卡（.zusage-mkt-tip）：浮层自绘、自管生命周期 ----------
    * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即收；流式输出期间 v4-timeline ~120ms 连续
    * 自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 实证：OPEN → 5ms scroll → 165ms CLOSE，
    * 指针未离触发器、触发器零 DOM 变动；流式停止时对照气泡稳定存活）。芯片载荷由行情扩展
@@ -1388,6 +1388,7 @@
   mktTip.style.maxWidth = "min(420px,calc(100vw - 24px))";
   mktTip.style.display = "none";
   document.body.appendChild(mktTip);
+  window.__zusageMktTipBootSeq = (window.__zusageMktTipBootSeq || 0) + 1;   // 每次引导递增：11 分片据此识别热重注入后幸存节点上的死监听并按代重挂
   var mktTipFor = null;
   var MKT_HIDE_DELAY_MS = 220;
   var mktHideTimer = 0;
