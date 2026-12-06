@@ -80,7 +80,8 @@
 ## 4. 票据与结果（扩展进程 ↔ 主进程）
 
 **票据** `<运行目录>/assets-ticket-<ticket>.json`，`ticket` 是 128 位随机数的 32 位十六进制。原子写（同目录点开头的
-临时文件 + 改名）。大小 ≤ 4 KiB，有效期 60 秒，单次有效。逐字段：
+临时文件 + 改名）。大小 ≤ 4 KiB，有效期 60 秒，单次有效。主进程自己写的结果临时文件以 `.assets-result.tmp.` 开头，主进程启动时把这类残留
+（改名之前进程就没了的）一并清掉；别的写入方的临时文件不归它清。逐字段：
 
 | 键 | 类型 | 说明 |
 |---|---|---|
@@ -115,7 +116,8 @@
 
 ### 5.2 读出即删与校验表
 
-读之前先 `lstat`：不是普通文件、或大小超过 4 KiB，直接删除、不读内容、不写结果。读出后立即删除，再按顺序校验；
+打开票据后按文件描述符核对（不跟随符号链接）：不是普通文件（目录、符号链接）或大小超过 4 KiB 的，删除、不读内容、不写结果；
+读取量以打开时的大小为界。读出后立即删除，再按顺序校验；
 任何一步不过都写 `failed`（表中「不写结果」的除外）并结束：
 
 | 步骤 | 不合规时 | `error` / `reason` |
@@ -123,10 +125,10 @@
 | JSON 解析、键集、类型、`v`、`ticket` 与文件名一致 | 形状不对 | `invalid_input` / `bad_ticket` |
 | 时间：`createdAt` 不晚于当前 5 秒之后，且已过去的时间不超过 `ttlMs` | 过期或来自未来 | `expired` / `ticket_ttl` |
 | 重放：最近 60 秒内赎回过的 `ticket` | 再次出现 | `expired` / `replayed` |
-| 功能开关仍为真 | 中途被关闭 | `unavailable` / `disabled` |
+| 功能开关仍为真 | 中途被关闭 | 不写结果：关闭态不落任何文件（票据已在读出时删除，扩展进程同样已停） |
 | 受信主窗口恰好一个（总纲 SA-09 的同一个计数） | 零个或多个 | `multi_window` |
 | 路径字符串：长度 ≤ 4096、无控制字符、是绝对路径、规范化后与自身逐字相同（不含 `.` / `..` 段、无重复分隔符）、POSIX 不以 `//` 开头、Windows 不带 UNC / 设备命名空间 / 备用数据流 / 保留设备名 | 形状不对 | `denied` / `invalid_path` |
-| `source` 为 `staged`：`path` 必须是 `<运行目录>/assets-staging/<ticket>/<name>`，且**真实路径**仍落在暂存根的真实路径内 | 越出暂存根 | `denied` / `outside_staging` |
+| `source` 为 `staged`：`path` 的**真实路径**必须等于 `<运行目录>/assets-staging/<ticket>/<name>` 的真实路径（任何一级被换成符号链接都对不上） | 越出暂存根 | `denied` / `outside_staging` |
 | `source` 为 `reference`：路径不落在拒绝清单（数据分册 §7.3 的同一份清单，主进程留一份镜像，契约用例核对两边逐字相同；比较不分大小写，Windows 的每一段先去掉尾部的点与空格） | 命中 | `denied` / `deny_list` |
 | `lstat`：存在 | 不存在 | `local_missing` |
 | `lstat`：是常规文件，**不是符号链接**（目录、管道、套接字、设备同样拒绝） | 不是 | `unavailable` / `not_regular_file` |
@@ -144,7 +146,7 @@
 |---|---|---|
 | `ping` | 不碰文件 | `succeeded` |
 | `open` | 后缀命中本平台的可执行 / 脚本表（§5.6）→ `denied/executable_file`；否则 `shell.openPath(真实路径)` | 返回空串为 `succeeded`；否则 `unavailable/open_failed` |
-| `reveal` | `shell.showItemInFolder(真实路径)` | 调用返回即 `succeeded`（接口不返回结果，不谎报失败） |
+| `reveal` | 只接受 `source: "reference"`（附件类没有原文件可定位：`denied/no_original_file`）；`shell.showItemInFolder(真实路径)` | 调用返回即 `succeeded`（接口不返回结果，不谎报失败） |
 | `export` | §5.4 | |
 | `copy-path` | 只接受 `source: "reference"`；`clipboard.writeText(真实路径)` | `succeeded` |
 
@@ -153,7 +155,8 @@
 1. `dialog.showSaveDialog(主窗口, { defaultPath: suggestedName, properties: ["createDirectory", "showOverwriteConfirmation"] })`。
    默认名只取基本文件名、截到 120 个码元——与宿主一致。
 2. 用户取消（或没有返回路径）→ `cancelled`。**到这里为止磁盘上没有任何新文件。**
-3. 目标路径校验：绝对路径、长度与控制字符同 §5.2；`lstat` 目标——是符号链接或目录 → `denied/unsafe_destination`；
+3. 目标路径校验：绝对路径、规范化、长度与控制字符同 §5.2，但**不套用**引用来源的 UNC / 保留设备名规则（目标是用户在系统
+   面板里选的，Windows 上直接选网络共享是正常用法）；`lstat` 目标——是符号链接或目录 → `denied/unsafe_destination`；
    目标与源是同一个文件（设备号加 inode，或真实路径相同）→ `denied/same_file`。
 4. 目标已存在且是普通文件 → **自己再确认一次**：`dialog.showMessageBox`（警示、按钮「取消 / 替换」、默认与 Esc 都是取消），
    不选「替换」→ `cancelled`。不依赖各平台保存面板自带的覆盖提示是否出现（待真机确认，§14）；在自带提示的平台上用户会
@@ -170,7 +173,6 @@
 | `cancelled` | | | 「已取消」 |
 | `failed` | `invalid_input` | `bad_ticket` | 操作没有完成 |
 | `failed` | `expired` | `ticket_ttl` / `replayed` | 主桥没有响应 |
-| `failed` | `unavailable` | `disabled` | 操作没有完成 |
 | `failed` | `multi_window` | | 多个主窗口 |
 | `failed` | `denied` | `invalid_path` / `outside_staging` / `deny_list` | 这个位置不能从这里操作 |
 | `failed` | `local_missing` | | 原文件不在了 |
@@ -178,8 +180,9 @@
 | `failed` | `changed` | `size_mismatch` | 文件变了 |
 | `failed` | `too_large` | | 超过上限 |
 | `failed` | `denied` | `executable_file` | 可执行文件不直接打开 |
+| `failed` | `denied` | `no_original_file` | 保存在会话记录里，没有原文件 |
 | `failed` | `denied` | `unsafe_destination` / `same_file` | 这个位置不能从这里操作 |
-| `failed` | `unavailable` | `write_failed` / `open_failed` | 没能完成 |
+| `failed` | `unavailable` | `write_failed` / `open_failed` / `internal` | 没能完成（`internal` 是执行链意外抛错时的兜底） |
 
 ### 5.6 可执行 / 脚本后缀表
 
@@ -316,6 +319,8 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 | `scope_changed` | 范围已经切换，这次操作已取消。 | The scope changed, so the action was cancelled. |
 | `actions_unsupported`、`disabled`、`bad_ticket`、`no_target` 及表外标记 | 操作没有完成。 | The action didn't complete. |
 
+（`disabled` 只出现在扩展进程的同步失败里：主进程在关闭态不写结果。）
+
 ## 10. 安全不变量（本分册新增，合并在总纲 §9 之上）
 
 1. 页面不提供、也拿不到任何路径：工具入参只有 `assetId` / `generation` / `viewCurrent` / `actionRef`；应答与通知里没有路径。
@@ -343,7 +348,7 @@ file as it is now.；`changed.confirm` 打开现在的文件 / Open current file
 - 扩展进程：工具 `assets_open` / `assets_reveal` / `assets_export` / `assets_copy_path` / `assets_action_status`；
   票据文件名与形状；暂存目录的建立与清理；`ping` 探测的三态。
 - 主进程：`assetsActionsSupported`、`assetsTicketWatchSync`、`assetsTicketWatchClose`、`assetsTicketValid`、
-  `assetsPathCheck`、`assetsDenyCheck`、`assetsFileCheck`、`assetsIsExecutablePath`、`assetsRedeemTicket`、
+  `assetsPathCheck`、`assetsDestCheck`、`assetsDenyCheck`、`assetsFileCheck`、`assetsIsExecutablePath`、`assetsRedeemTicket`、
   `assetsRunAction`、`assetsExportFile`、`assetsWriteResult`；常量 `ASSETS_EXEC_EXTENSIONS`、`ASSETS_DENY_*`。
 - 契约用例：两处可执行后缀表逐字相同；主进程的拒绝清单镜像与数据层常量逐字相同；结果码与原因标记都在本分册的表内。
 
