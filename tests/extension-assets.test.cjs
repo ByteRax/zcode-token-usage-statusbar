@@ -1,0 +1,964 @@
+"use strict";
+// 会话资源中心 · 扩展挂载模块的离线回归（specs/session-assets-invoke.md §5、§9 可离线验证的场景）。
+// 假 ctx + 临时运行目录 + 内存桩 worker（同一 JSON 行协议），全部确定性；真实子进程用例
+// （assets_query.py serve + 合成夹具库）在文件末尾，机器没有 Python 时显式跳过并写明原因。
+const { test } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const H = require("./helpers/extension-assets-harness.cjs");
+
+const REQ_RE = /^assets-req-(\d{12})-([0-9a-f]{32})\.json$/;
+const PROJ_SCOPE = { kind: "project", host: "zcode", hostId: "local", projectId: "proj-1" };
+const PROJ2_SCOPE = { kind: "project", host: "zcode", hostId: "local", projectId: "proj-2" };
+const SESS_SCOPE = { kind: "session", host: "zcode", hostId: "local", sessionId: "sess_1", workspaceKey: "/synthetic/ws" };
+
+let reqCounter = 0;
+const rid = () => String(++reqCounter).padStart(32, "0");
+let seqCounter = 0;
+
+function defaultFacadeRows() {
+  return {
+    sessionsByProject: {
+      "proj-1": [H.sessionRow("sess_1", "proj-1")],
+      "proj-2": [H.sessionRow("sess_2", "proj-2")],
+    },
+    summaries: { sess_1: H.sessionRow("sess_1", "proj-1") },
+  };
+}
+
+function makeDeps(h, extra = {}) {
+  return Object.assign({
+    runtimeDir: h.runtimeDir,
+    onRuntimeDirEvent: h.onRuntimeDirEvent,
+    pythonCandidates: [["py-candidate-bin"]],
+    interpreterUnusable: () => true,
+    spawnWorker: h.spawnWorker,
+    idleExitMs: 10 * 60 * 1000,
+    callTimeoutMs: 5000,
+  }, extra);
+}
+
+/* 建夹具 + 挂载 + 激活（默认开关开启） */
+async function setup(opts = {}, depsExtra = {}) {
+  const h = H.createCtx(Object.assign({ config: { session_assets_enabled: true }, facade: defaultFacadeRows() }, opts));
+  const spawnWorker = H.createSpawnRecorder(opts.worker || {});
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, Object.assign({ spawnWorker }, depsExtra)));
+  await mount.activate();
+  return { h, mount, spawnWorker, tools: () => h.registeredViews["session-assets"].tools };
+}
+
+/* 写一条请求 → 发运行目录事件 → 推一轮处理（绕过 30ms 去抖，保证确定性） */
+async function submit(h, mount, { scope, windowKey = "w1", requestId = rid(), ttlMs, createdAt, seq }) {
+  const s = seq === undefined ? ++seqCounter : seq;
+  H.writeReq(h.runtimeDir, { requestId, seq: s, windowKey, scope, ttlMs, createdAt });
+  h.emitRuntimeEvent("assets-req-x");
+  await mount.debugProcessRequests();
+  await H.flush();
+  return requestId;
+}
+
+/* 一次完整绑定：请求 → 打开 → onDidOpen → bound */
+async function bindOnce(h, mount, opts = {}) {
+  const requestId = await submit(h, mount, opts);
+  const st = mount.debugState();
+  assert.strictEqual(st.instances.length, 1, "恰好一个存活实例");
+  const inst = st.instances[0];
+  assert.strictEqual(inst.bound, true, "实例已绑定");
+  const ack = H.readAck(h.runtimeDir, requestId);
+  assert.ok(ack, "bound 应答已写出");
+  assert.strictEqual(ack.state, "bound");
+  assert.strictEqual(ack.instanceId, inst.instanceId);
+  return { requestId, instanceId: inst.instanceId, generation: inst.generation };
+}
+
+/* ---------- 状态与注册 ---------- */
+
+test("开启时激活：视图注册、启动器恢复默认、state=active", async () => {
+  const { h, mount } = await setup();
+  assert.strictEqual(mount.status().state, "active");
+  assert.strictEqual(mount.status().viewRegistered, true);
+  assert.ok(h.registeredViews["session-assets"], "视图已注册");
+  assert.ok(h.registeredViews["session-assets"].tools.assets_snapshot, "工具层已挂");
+  const launcher = h.slotUpdates.filter((u) => u.itemId === "session-assets");
+  assert.ok(launcher.length >= 1);
+  assert.strictEqual(launcher[launcher.length - 1].patch.visible, null, "开启 → visible:null 恢复清单默认");
+  assert.strictEqual(launcher[0].scope, "app");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("开关关闭零足迹：不注册视图、隐藏启动器、不处理请求文件、不启动 worker、不写文件", async () => {
+  const { h, mount, spawnWorker } = await setup({ config: { session_assets_enabled: false } });
+  assert.strictEqual(mount.status().state, "disabled");
+  assert.strictEqual(mount.status().viewRegistered, false);
+  assert.strictEqual(Object.keys(h.registeredViews).length, 0, "视图未注册");
+  const launcher = h.slotUpdates.filter((u) => u.itemId === "session-assets");
+  assert.strictEqual(launcher[launcher.length - 1].patch.visible, false, "关闭 → 启动器隐藏");
+  const requestId = rid();
+  H.writeReq(h.runtimeDir, { requestId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("assets-req-x");
+  await mount.debugProcessRequests();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 1, "请求文件未被处理");
+  assert.strictEqual(H.readAck(h.runtimeDir, requestId), null, "没有应答");
+  assert.strictEqual(spawnWorker.calls.length, 0, "worker 未启动");
+  assert.strictEqual(h.openedViews.length, 0, "没有打开视图");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("宿主缺能力 → unsupported + 原因码，不注册、隐藏启动器", async () => {
+  const h = H.createCtx({ config: { session_assets_enabled: true }, facade: defaultFacadeRows(), noSessions: true });
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h));
+  await mount.activate();
+  const st = mount.status();
+  assert.strictEqual(st.state, "unsupported");
+  assert.strictEqual(st.reason, "unsupported-version");
+  assert.strictEqual(st.viewRegistered, false);
+  assert.strictEqual(Object.keys(h.registeredViews).length, 0);
+  const launcher = h.slotUpdates.filter((u) => u.itemId === "session-assets");
+  assert.strictEqual(launcher[launcher.length - 1].patch.visible, false);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("清单未声明 → 完全静默（inactive、零注册、零插槽）", async () => {
+  const { h, mount } = await setup({ manifest: "undeclared" });
+  assert.strictEqual(mount.status().state, "inactive");
+  assert.strictEqual(Object.keys(h.registeredViews).length, 0);
+  assert.strictEqual(h.slotUpdates.length, 0, "没有插槽更新");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("status() 四种状态与停用幂等", async () => {
+  const h = H.createCtx({ config: { session_assets_enabled: true }, facade: defaultFacadeRows() });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  assert.strictEqual(mount.status().state, "inactive");   // 未激活
+  await mount.activate();
+  assert.strictEqual(mount.status().state, "active");
+  mount.deactivate();
+  assert.strictEqual(mount.status().state, "inactive");
+  mount.deactivate();   // 幂等
+  assert.strictEqual(mount.status().state, "inactive");
+  h.cleanup();
+});
+
+/* ---------- 请求接收与校验 ---------- */
+
+test("正常请求：打开视图、绑定、bound 应答形状完整且请求文件被删", async () => {
+  const { h, mount } = await setup();
+  const { requestId } = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, requestId);
+  assert.strictEqual(ack.v, 1);
+  assert.strictEqual(ack.requestId, requestId);
+  assert.ok(typeof ack.at === "number" && ack.at > 0);
+  assert.ok(/^[0-9a-f]{32}$/.test(ack.requestId));
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0, "请求文件处理后删除");
+  assert.strictEqual(h.openedViews.length, 1);
+  assert.strictEqual(h.openedViews[0].scope, "app");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("畸形请求：直接删除、不写应答、不打开视图", async () => {
+  const { h, mount } = await setup();
+  const t = Date.now();
+  const cases = [
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, v: 2 },            // v 不符
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, _nameSeq: 1 },      // seq 与文件名不符
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, createdAt: t + 60000 }, // createdAt 晚 60 秒
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, ttlMs: 0 },          // ttl 下界外
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, ttlMs: 60001 },      // ttl 上界外
+    { requestId: rid(), seq: ++seqCounter, windowKey: "x".repeat(65), scope: PROJ_SCOPE },          // windowKey 超长
+    { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: null },                          // 撤销请求缺 revokeOf
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const seq = c._nameSeq !== undefined ? 1 : c.seq;   // 故意让内容 seq 与文件名不一致
+    const name = H.reqFileName(c.requestId, seq);
+    fs.writeFileSync(path.join(h.runtimeDir, name), JSON.stringify({
+      v: 1, createdAt: c.createdAt !== undefined ? c.createdAt : Date.now(), ttlMs: 15000, scope: null, ...c,
+    }), "utf8");
+  }
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0, "畸形文件全部删除");
+  for (const c of cases) assert.strictEqual(H.readAck(h.runtimeDir, c.requestId), null, "畸形不写应答");
+  assert.strictEqual(h.openedViews.length, 0, "不打开视图");
+  assert.ok(mount.debugState().diagCounts.req_malformed >= 1, "记了畸形诊断");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("过期请求：删除、不写应答", async () => {
+  const { h, mount } = await setup();
+  const requestId = rid();
+  H.writeReq(h.runtimeDir, { requestId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE,
+    createdAt: Date.now() - 20000, ttlMs: 15000 });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0);
+  assert.strictEqual(H.readAck(h.runtimeDir, requestId), null, "过期不写应答");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("同窗归并：同 windowKey 只有 seq 最大的进入处理，其余回 superseded", async () => {
+  const { h, mount } = await setup();
+  const oldId = rid();
+  const newId = rid();
+  H.writeReq(h.runtimeDir, { requestId: oldId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  H.writeReq(h.runtimeDir, { requestId: newId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.readAck(h.runtimeDir, oldId).state, "superseded");
+  assert.strictEqual(H.readAck(h.runtimeDir, newId).state, "bound");
+  assert.strictEqual(h.openedViews.length, 1, "只打开一次");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("不同窗口各自处理；已处理 requestId 重放不再处理", async () => {
+  const { h, mount } = await setup();
+  const idA = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "wA" });
+  // 已处理的请求重放：写回同名文件再发事件
+  H.writeReq(h.runtimeDir, { requestId: idA, seq: 1, windowKey: "wA", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0, "重放文件被清掉");
+  assert.strictEqual(h.openedViews.length, 1, "没有第二次打开");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("scope 形状非法（文件边界重验）：删除、不写应答", async () => {
+  const { h, mount } = await setup();
+  const badScopes = [
+    { kind: "task", host: "zcode", hostId: "local", projectId: "p" },
+    { kind: "project", host: "zcode", hostId: "remote", projectId: "p" },
+    { kind: "project", host: "zcode", hostId: "local", projectId: "x".repeat(201) },
+    { kind: "project", host: "zcode", hostId: "local", projectId: "p", sessionId: "sess_1" },
+    { kind: "session", host: "zcode", hostId: "local", sessionId: "bad-shape", workspaceKey: "/w" },
+    { kind: "session", host: "zcode", hostId: "local", sessionId: "sess_1", workspaceKey: "" },
+  ];
+  const ids = [];
+  for (const scope of badScopes) {
+    const requestId = rid();
+    ids.push(requestId);
+    H.writeReq(h.runtimeDir, { requestId, seq: ++seqCounter, windowKey: "w1", scope });
+  }
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 0);
+  for (const id of ids) assert.strictEqual(H.readAck(h.runtimeDir, id), null);
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 权威校验 ---------- */
+
+test("项目范围：项目不存在 → failed/scope_mismatch", async () => {
+  const { h, mount } = await setup();
+  const id = await submit(h, mount, { scope: { ...PROJ_SCOPE, projectId: "nope" }, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "scope_mismatch");
+  assert.strictEqual(h.openedViews.length, 0, "校验失败不打开视图");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("项目范围：存在但非本机 → failed/remote_unsupported", async () => {
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    facade: { projects: [{ project: { kind: "app", projectId: "proj-1", sourceServerId: "srv-9" }, title: "Alpha" }], sessionsByProject: {}, summaries: {} },
+  });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "remote_unsupported");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("成员级反向校验：混入的其它项目成员被剔除并标 partial", async () => {
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    facade: {
+      sessionsByProject: {
+        "proj-1": [H.sessionRow("sess_1", "proj-1"), H.sessionRow("sess_2", "proj-2")],   // 第二行是别的项目的会话
+      },
+      summaries: {},
+    },
+  });
+  const spawnWorker = H.createSpawnRecorder({ assetCount: 1 });
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const inst = mount.debugState().instances[0];
+  assert.strictEqual(inst.memberCount, 1, "混入成员被剔除");
+  const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: inst.instanceId } });
+  assert.strictEqual(snap.status, "partial", "有剔除即 partial");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("同 cwd 两个项目互不可见：各自绑定只带自己的成员", async () => {
+  const { h, mount, spawnWorker } = await setup();
+  const first = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  await tools.assets_snapshot.run({}, { view: { id: first.instanceId } });   // worker 惰性启动：工具调用才 spawn
+  const firstOpens = spawnWorker.last().state.opens.slice();
+  assert.strictEqual(firstOpens.length, 1);
+  assert.strictEqual(firstOpens[0].sessions.length, 1);
+  assert.strictEqual(firstOpens[0].sessions[0].sessionId, "sess_1");
+  // 换绑到 proj-2：同 cwd 场景下第二个项目看不到第一个项目的会话
+  await submit(h, mount, { scope: PROJ2_SCOPE, windowKey: "w1" });
+  await tools.assets_snapshot.run({}, { view: { id: first.instanceId } });
+  const opens = spawnWorker.last().state.opens;
+  assert.strictEqual(opens.length, 1, "换绑后新 worker 只登记新范围");
+  assert.strictEqual(opens[0].sessions.length, 1);
+  assert.strictEqual(opens[0].sessions[0].sessionId, "sess_2");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("会话范围：workspaceKey 不等 → failed/scope_mismatch", async () => {
+  const { h, mount } = await setup();
+  const id = await submit(h, mount, { scope: { ...SESS_SCOPE, workspaceKey: "/other/path" }, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "scope_mismatch");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("会话范围：远端会话 → failed/remote_unsupported", async () => {
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    facade: { sessionsByProject: {}, summaries: { sess_1: H.sessionRow("sess_1", "proj-1", { sourceServerId: "srv-9" }) } },
+  });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  const id = await submit(h, mount, { scope: SESS_SCOPE, windowKey: "w1" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "remote_unsupported");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("会话范围：未知会话（forbidden）→ failed/scope_mismatch", async () => {
+  const { h, mount } = await setup();
+  const id = await submit(h, mount, { scope: { ...SESS_SCOPE, sessionId: "sess_ghost" }, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "scope_mismatch");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("会话范围：成功绑定后 open_scope 恰好一条成员且等于 scope.sessionId", async () => {
+  const { h, mount, spawnWorker } = await setup();
+  const bound = await bindOnce(h, mount, { scope: SESS_SCOPE, windowKey: "w1" });
+  await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
+  const opens = spawnWorker.last().state.opens;
+  assert.strictEqual(opens.length, 1);
+  assert.strictEqual(opens[0].sessions.length, 1);
+  assert.strictEqual(opens[0].sessions[0].sessionId, "sess_1");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("门面 not-granted → failed/permission-denied，此后不读门面（不读 CLI 库）", async () => {
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    facade: { stickyError: { code: "not-granted" }, sessionsByProject: {}, summaries: {} },
+  });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  const id1 = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id1).error, "permission-denied");
+  const callsAfterFirst = h.facade.calls.listProjects.length;
+  assert.ok(callsAfterFirst >= 1, "第一次确实调了门面");
+  // grantDenied 之后：不再调门面，直接回 permission-denied
+  const id2 = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w2" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id2).error, "permission-denied");
+  assert.strictEqual(h.facade.calls.listProjects.length, callsAfterFirst, "授权失效后不再读门面");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("门面 host-unavailable → failed/unavailable", async () => {
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    facade: { stickyError: { code: "host-unavailable" }, sessionsByProject: {}, summaries: {} },
+  });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "unavailable");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 打开或重绑 ---------- */
+
+test("views.open 失败 → 撤掉 pending、回 failed/unavailable", async () => {
+  const { h, mount } = await setup({ openBehavior: "fail" });
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "unavailable");
+  assert.strictEqual(mount.debugState().pending.length, 0, "pending 已撤掉");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("onDidOpen 时没有等待的请求 → 实例保持未绑定（启动器手动打开形态）", async () => {
+  const { h, mount } = await setup();
+  h.openManually("session-assets");
+  await H.flush();
+  const inst = mount.debugState().instances[0];
+  assert.strictEqual(inst.bound, false);
+  const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: inst.instanceId } });
+  assert.deepStrictEqual(snap.error, { code: "scope_unbound" });
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("onDidOpen 时恰一个 pending → 绑定该请求；打开在途被新请求取代 → 旧回 superseded 新绑定", async () => {
+  // 第一段：恰一个 pending
+  {
+    const { h, mount } = await setup();
+    const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    assert.strictEqual(H.readAck(h.runtimeDir, id).state, "bound");
+    mount.deactivate();
+    h.cleanup();
+  }
+  // 第二段：打开在途期间同窗来了新请求，以新请求为准
+  {
+    const { h, mount } = await setup({ openBehavior: "deferred" });
+    const oldId = rid();
+    H.writeReq(h.runtimeDir, { requestId: oldId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+    h.emitRuntimeEvent("");
+    const stuck = mount.debugProcessRequests();   // 打开在途：这一轮停在 await views.open，不 await 它
+    await H.flush();                              // 让处理链先停在 open 的 await 上
+    const newId = rid();
+    H.writeReq(h.runtimeDir, { requestId: newId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+    h.emitRuntimeEvent("");
+    h.resolveOpens();                     // 放行第一次 open
+    await stuck;
+    const stuck2 = mount.debugProcessRequests();   // 处理新请求：取代 pending，再一次停在 open
+    await H.flush();
+    h.resolveOpens();                     // 放行第二次 open
+    await stuck2;
+    await H.flush();
+    assert.strictEqual(H.readAck(h.runtimeDir, oldId).state, "superseded", "被取代的旧请求回 superseded");
+    h.openManually("session-assets");     // 宿主为已 resolve 的 open 补发 onDidOpen
+    await H.flush();
+    const ack = H.readAck(h.runtimeDir, newId);
+    assert.strictEqual(ack.state, "bound");
+    const inst = mount.debugState().instances[0];
+    assert.strictEqual(inst.bound, true);
+    assert.strictEqual(inst.requestId, newId, "绑的是最新请求");
+    mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("onDidOpen 时多于一个 pending → 全部回 ambiguous_instance、实例保持未绑定", async () => {
+  const { h, mount } = await setup({ openBehavior: "deferred" });
+  const idA = rid();
+  const idB = rid();
+  H.writeReq(h.runtimeDir, { requestId: idA, seq: ++seqCounter, windowKey: "wA", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  const stuck = mount.debugProcessRequests();   // 打开在途，不 await
+  await H.flush();                              // 让处理链先停在 open 的 await 上
+  h.resolveOpens();
+  await stuck;
+  await mount.debugProcessRequests();
+  H.writeReq(h.runtimeDir, { requestId: idB, seq: ++seqCounter, windowKey: "wB", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  const stuck2 = mount.debugProcessRequests();   // 第二个窗口的请求也进入 pending，停在 open
+  await H.flush();
+  h.resolveOpens();
+  await stuck2;
+  await H.flush();
+  h.openManually("session-assets");     // 此刻 pending 恰好两个
+  await H.flush();
+  assert.strictEqual(H.readAck(h.runtimeDir, idA).error, "ambiguous_instance");
+  assert.strictEqual(H.readAck(h.runtimeDir, idB).error, "ambiguous_instance");
+  assert.strictEqual(mount.debugState().instances[0].bound, false, "实例保持未绑定");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("已有实例时直接重绑：代际自增、view.notify、回 bound", async () => {
+  const { h, mount } = await setup();
+  const first = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const notifyBefore = h.viewNotifyCalls(first.instanceId).length;
+  const secondId = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const st = mount.debugState();
+  assert.strictEqual(st.instances.length, 1, "没有新开实例");
+  assert.strictEqual(st.instances[0].instanceId, first.instanceId, "复用同一实例");
+  assert.strictEqual(st.instances[0].generation, first.generation + 1, "代际自增");
+  const ack = H.readAck(h.runtimeDir, secondId);
+  assert.strictEqual(ack.state, "bound");
+  assert.strictEqual(ack.instanceId, first.instanceId);
+  await H.wait(70);   // 通知去抖 30ms + 余量
+  assert.ok(h.viewNotifyCalls(first.instanceId).length > notifyBefore, "view.notify 已发");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("存活实例多于一个 → failed/ambiguous_instance，不猜", async () => {
+  const { h, mount } = await setup();
+  h.openManually("session-assets");
+  h.openManually("session-assets");
+  await H.flush();
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "failed");
+  assert.strictEqual(ack.error, "ambiguous_instance");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("pending 超过自身有效期仍未等到实例 → 丢弃、不写应答", async () => {
+  const { h, mount } = await setup({ openBehavior: "deferred" });
+  const id = rid();
+  H.writeReq(h.runtimeDir, { requestId: id, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE, ttlMs: 1 });
+  h.emitRuntimeEvent("");
+  const stuck = mount.debugProcessRequests();   // 打开在途：pending 里挂着这条，不 await
+  await H.flush();                              // 让处理链先停在 open 的 await 上
+  h.resolveOpens();
+  await stuck;
+  await mount.debugProcessRequests();   // 新一轮处理：过期 pending 被丢弃
+  await H.wait(15);                     // 越过 ttl 的 1 毫秒有效期（Date.now 毫秒粒度，不能贴边断言）
+  await H.flush();
+  h.openManually("session-assets");
+  await H.flush();
+  assert.strictEqual(H.readAck(h.runtimeDir, id), null, "过期不写应答");
+  assert.strictEqual(mount.debugState().instances[0].bound, false, "没有可绑的请求");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 撤销请求 ---------- */
+
+test("撤销请求：释放绑定、代际自增、停 worker、不写应答", async () => {
+  const { h, mount, spawnWorker } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
+  assert.ok(spawnWorker.last(), "worker 已启动");
+  const revokeId = rid();
+  H.writeReq(h.runtimeDir, { requestId: revokeId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: bound.requestId });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  const inst = mount.debugState().instances[0];
+  assert.strictEqual(inst.bound, false, "实例回到未绑定");
+  assert.strictEqual(inst.generation, bound.generation + 1, "代际自增");
+  assert.ok(spawnWorker.last().state.killed >= 1, "worker 已终止");
+  assert.strictEqual(H.readAck(h.runtimeDir, revokeId), null, "撤销不写应答");
+  await H.wait(70);   // 通知去抖 30ms + 余量
+  assert.ok(h.viewNotifyCalls(bound.instanceId).length >= 1, "view.notify 已发");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("撤销请求没有匹配的绑定则忽略", async () => {
+  const { h, mount } = await setup();
+  const revokeId = rid();
+  H.writeReq(h.runtimeDir, { requestId: revokeId, seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: rid() });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.flush();
+  assert.strictEqual(H.readAck(h.runtimeDir, revokeId), null);
+  assert.strictEqual(mount.debugState().instances.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 应答文件 ---------- */
+
+test("应答一次性：已写出的应答不改写", async () => {
+  const { h, mount } = await setup();
+  const id = rid();
+  const ackPath = h.ackPath(id);
+  fs.writeFileSync(ackPath, JSON.stringify({ v: 1, requestId: id, state: "superseded", at: 1 }), "utf8");
+  await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1", requestId: id });
+  const ack = H.readAck(h.runtimeDir, id);
+  assert.strictEqual(ack.state, "superseded", "已存在的应答保持原样");
+  assert.strictEqual(ack.at, 1);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("应答容量：64 个未过期已满 → 停止写出；只逐出已过期的", async () => {
+  const { h, mount } = await setup();
+  // 预置的占位 ack 用带字母前缀的 id，避免与测试生成的纯数字 requestId 撞文件名
+  const fakeId = (i) => "c" + String(i).padStart(31, "0");
+  for (let i = 0; i < 64; i++) {
+    fs.writeFileSync(path.join(h.runtimeDir, "assets-ack-" + fakeId(i) + ".json"),
+      JSON.stringify({ v: 1, requestId: fakeId(i), state: "bound", at: Date.now() }), "utf8");
+  }
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const st = mount.debugState();
+  assert.strictEqual(st.instances.length, 1, "容量满不影响绑定本身");
+  assert.strictEqual(st.instances[0].bound, true);
+  assert.strictEqual(H.readAck(h.runtimeDir, id), null, "满了不再写出（绑定本身照常完成）");
+  assert.ok(st.diagCounts.ack_capacity_full >= 1);
+  // 全部置为过期（mtime 120s 前）→ 逐出后腾出容量
+  for (let i = 0; i < 64; i++) {
+    const p = path.join(h.runtimeDir, "assets-ack-" + fakeId(i) + ".json");
+    const old = new Date(Date.now() - 120000);
+    fs.utimesSync(p, old, old);
+  }
+  const id2 = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id2).state, "bound", "逐出已过期后恢复写出");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 重启不重放 ---------- */
+
+test("激活时删除上一代四族文件，磁盘残留请求不重放", async () => {
+  const h = H.createCtx({ config: { session_assets_enabled: true }, facade: defaultFacadeRows() });
+  const staleId = rid();
+  H.writeReq(h.runtimeDir, { requestId: staleId, seq: 1, windowKey: "w1", scope: PROJ_SCOPE });
+  fs.writeFileSync(path.join(h.runtimeDir, "assets-ack-" + rid() + ".json"), "{}", "utf8");
+  fs.writeFileSync(path.join(h.runtimeDir, "assets-ticket-" + "a".repeat(32) + ".json"), "{}", "utf8");
+  fs.writeFileSync(path.join(h.runtimeDir, "assets-result-" + "b".repeat(32) + ".json"), "{}", "utf8");
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  const left = fs.readdirSync(h.runtimeDir).filter((n) => n.startsWith("assets-"));
+  assert.deepStrictEqual(left, [], "四族文件全部清掉");
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  assert.strictEqual(H.readAck(h.runtimeDir, staleId), null, "上一代请求不重放");
+  assert.strictEqual(h.openedViews.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 生命周期：关闭标签 / 授权撤销 / 停用 / 开关运行时切换 ---------- */
+
+test("关闭标签 → 释放绑定、停 worker", async () => {
+  const { h, mount, spawnWorker } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
+  assert.ok(spawnWorker.last());
+  await h.closeView(bound.instanceId);
+  await H.flush();
+  assert.strictEqual(mount.debugState().instances.length, 0, "实例已释放");
+  assert.ok(spawnWorker.last().state.killed >= 1, "worker 已停");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("授权撤销（isSessionsGranted=false）→ permission-denied、清空、停 worker", async () => {
+  let granted = true;
+  const { h, mount, spawnWorker } = await setup({}, { isSessionsGranted: () => granted });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const snap1 = await tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
+  assert.strictEqual(snap1.status, "ready");
+  granted = false;
+  const id = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "permission-denied");
+  await H.flush();
+  const snap2 = await tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
+  assert.strictEqual(snap2.status, "permission-denied", "permission-denied 照实返回");
+  assert.strictEqual(snap2.scope.label, "", "展示标签已清空");
+  assert.strictEqual(snap2.counts, null, "不读 CLI 库，不以本机数据充数");
+  assert.strictEqual(mount.debugState().instances[0].workerAlive, false, "worker 已停");
+  assert.ok(spawnWorker.last().state.killed >= 1);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("停用：pending 写 failed/unavailable、worker 终止、插槽恢复、注册释放、之后不再处理", async () => {
+  const { h, mount, spawnWorker } = await setup({ openBehavior: "deferred" });
+  const id = rid();
+  H.writeReq(h.runtimeDir, { requestId: id, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  const stuck = mount.debugProcessRequests();   // 打开在途（pending 在挂），不 await
+  await H.flush();                              // 让处理链先停在 open 的 await 上
+  mount.deactivate();
+  assert.strictEqual(H.readAck(h.runtimeDir, id).error, "unavailable", "pending 回 failed/unavailable");
+  assert.strictEqual(mount.status().state, "inactive");
+  const launcher = h.slotUpdates.filter((u) => u.itemId === "session-assets");
+  assert.strictEqual(launcher[launcher.length - 1].patch.visible, null, "恢复清单默认值");
+  assert.strictEqual(h.registrationDisposables.filter((d) => d.disposed).length, h.registrationDisposables.length, "注册句柄全部释放");
+  assert.strictEqual(mount.debugState().instances.length, 0);
+  h.resolveOpens();   // 放行在途 open，让停用前的处理链收尾
+  await stuck;
+  // 停用后再来的请求不处理（主进程那边自然回 timeout）
+  const lateId = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w2" });
+  assert.strictEqual(H.readAck(h.runtimeDir, lateId), null);
+  assert.strictEqual(spawnWorker.calls.length, 0, "worker 从未启动");
+  h.cleanup();
+});
+
+test("运行时切换开关：config.json 事件触发重读，开启后注册视图", async () => {
+  const { h, mount } = await setup({ config: { session_assets_enabled: false } });
+  assert.strictEqual(mount.status().state, "disabled");
+  h.writeConfig({ session_assets_enabled: true });
+  h.emitRuntimeEvent("config.json");
+  await H.wait(70);   // 30ms 去抖 + 余量
+  await H.flush();
+  assert.strictEqual(mount.status().state, "active");
+  assert.ok(h.registeredViews["session-assets"], "开启后注册视图");
+  h.writeConfig({ session_assets_enabled: false });
+  h.emitRuntimeEvent("config.json");
+  await H.wait(70);
+  await H.flush();
+  assert.strictEqual(mount.status().state, "disabled");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 工具层 ---------- */
+
+test("工具层：代际不等 → stale_generation；多余字段拒绝；P3/P4 工具回 unavailable/unsupported", async () => {
+  const { h, mount } = await setup({ worker: { assetCount: 5 } });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  const stale = await tools.assets_list.run({ generation: bound.generation + 5 }, viewArg);
+  assert.strictEqual(stale.error.code, "stale_generation");
+  const extra = await tools.assets_list.run({ generation: bound.generation, foo: 1 }, viewArg);
+  assert.strictEqual(extra.error.code, "unavailable", "多余字段拒绝");
+  for (const name of ["assets_targets", "assets_select_scope", "assets_thumbnail", "assets_preview",
+    "assets_open", "assets_reveal", "assets_export", "assets_open_session"]) {
+    const r = await tools[name].run({}, viewArg);
+    assert.deepStrictEqual(r.error, { code: "unavailable", reason: "unsupported" }, name + " 回 unavailable/unsupported");
+  }
+  const action = await tools.assets_action_status.run({ actionRef: "x" }, viewArg);
+  assert.deepStrictEqual(action.error, { code: "unavailable", reason: "unknown_action" });
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("工具层：snapshot / list / sessions / detail / references 透传并带 generation", async () => {
+  const { h, mount } = await setup({ worker: { assetCount: 5, items: [{ assetId: "a1" }] } });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  const snap = await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(snap.status, "ready");
+  assert.deepStrictEqual(snap.scope, { kind: "project", label: "Alpha" });
+  assert.strictEqual(snap.generation, bound.generation);
+  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: false, manualScope: false });
+  assert.strictEqual(snap.counts.assets, 5);
+  const list = await tools.assets_list.run({ generation: bound.generation, limit: 10 }, viewArg);
+  assert.strictEqual(list.items.length, 1);
+  assert.strictEqual(list.generation, bound.generation);
+  assert.strictEqual(list.complete, true);
+  const sessions = await tools.assets_sessions.run({ generation: bound.generation }, viewArg);
+  assert.ok(Array.isArray(sessions.items));
+  assert.strictEqual(sessions.generation, bound.generation);
+  const detail = await tools.assets_detail.run({ generation: bound.generation, assetId: "a1" }, viewArg);
+  assert.strictEqual(detail.asset.assetId, "a1");
+  const refs = await tools.assets_references.run({ generation: bound.generation, assetId: "a1" }, viewArg);
+  assert.ok(Array.isArray(refs.items));
+  assert.strictEqual(refs.generation, bound.generation);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("worker 意外退出：下次调用重启并按换绑处理（旧代际 stale_generation）", async () => {
+  const { h, mount, spawnWorker } = await setup({ worker: { assetCount: 2 } });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  const snap1 = await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(snap1.generation, bound.generation);
+  spawnWorker.last().emitExit();   // 意外退出
+  await H.flush();
+  const stale = await tools.assets_list.run({ generation: bound.generation }, viewArg);
+  assert.strictEqual(stale.error.code, "stale_generation", "进程密钥随 worker 变化，旧 ID 失效");
+  const snap2 = await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(snap2.generation, bound.generation + 1, "重启按换绑处理：代际自增");
+  assert.strictEqual(spawnWorker.calls.length, 2, "worker 重启了一次");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("空闲退出：5 分钟无调用终止 worker，下次调用重启并自增代际（夹具缩短空闲时长）", async () => {
+  const { h, mount, spawnWorker } = await setup({ worker: { assetCount: 2 } }, { idleExitMs: 60 });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const viewArg = { view: { id: bound.instanceId } };
+  await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(spawnWorker.calls.length, 1);
+  await H.wait(160);   // 空闲 60ms + 余量
+  await H.flush();
+  assert.strictEqual(spawnWorker.last().state.killed >= 1, true, "空闲退出已终止");
+  const snap2 = await tools.assets_snapshot.run({}, viewArg);
+  assert.strictEqual(snap2.generation, bound.generation + 1, "重启按换绑处理");
+  assert.strictEqual(spawnWorker.calls.length, 2);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("单次调用超时：在途应答取消并回 timeout，测试进程可自行退出", async () => {
+  const { h, mount } = await setup({ worker: { hangOps: ["list"] } }, { callTimeoutMs: 80 });
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const tools = h.registeredViews["session-assets"].tools;
+  const r = await tools.assets_list.run({ generation: bound.generation }, { view: { id: bound.instanceId } });
+  assert.strictEqual(r.error.code, "timeout");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("通知去抖：30ms 内的多次状态变化合并为一次 view.notify", async () => {
+  const { h, mount } = await setup();
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  // 同一批里：撤销（unbind → notify 排队）+ 重绑（第二次 notify 合并）
+  H.writeReq(h.runtimeDir, { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: null, revokeOf: bound.requestId });
+  H.writeReq(h.runtimeDir, { requestId: rid(), seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  await H.wait(70);   // 去抖窗 + 余量
+  await H.flush();
+  assert.strictEqual(h.viewNotifyCalls(bound.instanceId).length, 1, "合并为一次");
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- Zero-Patch 模式 ---------- */
+
+test("零补丁模式：原生激活、启动器可用、页面未绑定态打开、不读请求文件", async () => {
+  const h = H.createCtx({ config: { session_assets_enabled: true }, facade: defaultFacadeRows(), zeroPatch: true });
+  const spawnWorker = H.createSpawnRecorder();
+  h.spawnWorker = spawnWorker;
+  const mount = H.loadMount().createAssetsMount(h.ctx, makeDeps(h, { spawnWorker }));
+  await mount.activate();
+  assert.strictEqual(mount.status().state, "active");
+  assert.strictEqual(mount.debugState().zeroPatch, true);
+  assert.ok(h.registeredViews["session-assets"], "视图照常注册");
+  // 请求文件不读不删不答
+  const requestId = rid();
+  H.writeReq(h.runtimeDir, { requestId, seq: ++seqCounter, windowKey: "w1", scope: PROJ_SCOPE });
+  h.emitRuntimeEvent("");
+  await mount.debugProcessRequests();
+  assert.strictEqual(H.listRuntimeFiles(h.runtimeDir, REQ_RE).length, 1, "请求文件保持原样");
+  assert.strictEqual(H.readAck(h.runtimeDir, requestId), null);
+  assert.strictEqual(h.openedViews.length, 0);
+  assert.strictEqual(spawnWorker.calls.length, 0);
+  mount.deactivate();
+  h.cleanup();
+});
+
+/* ---------- 真实子进程：assets_query.py serve + 合成夹具库 ---------- */
+
+const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+
+test("真实子进程：候选链启动 assets_query.py serve，走 open_scope → list 全链", async (t) => {
+  const probe = spawnSync(PY, ["-c", "import sqlite3, sys; print(\"%d.%d\" % sys.version_info[:2])"], { encoding: "utf8" });
+  if (probe.error || probe.status !== 0) {
+    t.skip(`机器上找不到可用的 ${PY}（${probe.error ? probe.error.code : "exit " + probe.status}）：真实子进程用例显式跳过`);
+    return;
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-assets-real-"));
+  const fxRoot = path.join(root, "fx");
+  const pluginDir = path.join(root, "plugin");
+  const runtimeDir = path.join(root, "runtime");
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.writeFileSync(path.join(runtimeDir, "inject-main.cjs"), "// harness bridge stub\n", "utf8");
+  H.writeConfigFile(runtimeDir, { session_assets_enabled: true });
+  H.writeManifest(pluginDir, "declared");
+  const srcDir = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar");
+  fs.copyFileSync(path.join(srcDir, "assets_query.py"), path.join(pluginDir, "assets_query.py"));
+  fs.copyFileSync(path.join(srcDir, "zusage.py"), path.join(pluginDir, "zusage.py"));
+  // 合成夹具库：用仓库自己的夹具生成器（子进程跑，PYTHONDONTWRITEBYTECODE=1）
+  const driver = path.join(root, "make_fixture.py");
+  fs.writeFileSync(driver, [
+    "import json, sys",
+    "sys.path.insert(0, " + JSON.stringify(path.join(__dirname, "helpers")) + ")",
+    "import session_assets_fixture as fxmod",
+    "fx = fxmod.build_default(" + JSON.stringify(fxRoot) + ")",
+    "sid = fx.sessions[\"alpha-main\"]",
+    "fx.close()",
+    "print(json.dumps({\"db\": str(fx.db_path), \"sid\": sid}))",
+  ].join("\n"), "utf8");
+  const built = spawnSync(PY, [driver], { encoding: "utf8", env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: "1" }) });
+  if (built.error || built.status !== 0) {
+    t.skip(`夹具库生成失败（${built.error ? built.error.code : "exit " + built.status}）：真实子进程用例显式跳过`);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+    return;
+  }
+  const fx = JSON.parse(built.stdout.trim().split("\n").pop());
+  const h = H.createCtx({
+    config: { session_assets_enabled: true },
+    pluginDir,
+    runtimeDir,
+    facade: {
+      projects: [{ project: { kind: "app", projectId: "proj-1", sourceServerId: "local" }, title: "Alpha" }],
+      sessionsByProject: { "proj-1": [H.sessionRow(fx.sid, "proj-1")] },
+      summaries: {},
+    },
+  });
+  const prevDb = process.env.ZCODE_SESSION_DB_PATH;
+  const prevStorage = process.env.ZCODE_STORAGE_DIR;
+  process.env.ZCODE_SESSION_DB_PATH = fx.db;
+  process.env.ZCODE_STORAGE_DIR = path.join(fxRoot, "home", ".zcode", "cli");
+  const mount = H.loadMount().createAssetsMount(h.ctx, {
+    runtimeDir,
+    onRuntimeDirEvent: h.onRuntimeDirEvent,
+    pythonCandidates: [[PY]],
+  });
+  try {
+    await mount.activate();
+    assert.strictEqual(mount.status().state, "active");
+    const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    const tools = h.registeredViews["session-assets"].tools;
+    const viewArg = { view: { id: bound.instanceId } };
+    const snap = await tools.assets_snapshot.run({}, viewArg);
+    assert.strictEqual(snap.error, undefined, "真实 worker ping/open_scope 通过");
+    assert.strictEqual(snap.status, "ready", "单成员小范围首片即完成");
+    assert.ok(snap.counts && snap.counts.assets > 0, "合成夹具的资源被真实扫出");
+    const list = await tools.assets_list.run({ generation: snap.generation }, viewArg);
+    assert.ok(Array.isArray(list.items) && list.items.length > 0, "list 透传真 worker 的条目");
+    assert.strictEqual(list.generation, snap.generation);
+  } finally {
+    mount.deactivate();   // 终止真实子进程
+    if (prevDb === undefined) delete process.env.ZCODE_SESSION_DB_PATH; else process.env.ZCODE_SESSION_DB_PATH = prevDb;
+    if (prevStorage === undefined) delete process.env.ZCODE_STORAGE_DIR; else process.env.ZCODE_STORAGE_DIR = prevStorage;
+    h.cleanup();
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
