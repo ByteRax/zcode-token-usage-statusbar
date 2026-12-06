@@ -22,11 +22,13 @@ const BUDGET = sandbox.ZU_PC4_ENV_BUDGET;
 /* ---------- 桩 ---------- */
 
 function makeCtx2d() {
-  const ctx = { globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1, clears: 0 };
-  for (const n of ["beginPath", "moveTo", "lineTo", "stroke", "fill", "arc", "ellipse", "quadraticCurveTo", "setTransform", "save", "restore", "rect"]) {
+  const ctx = { globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1, clears: 0, moves: [] };
+  for (const n of ["beginPath", "lineTo", "stroke", "fill", "arc", "ellipse", "quadraticCurveTo", "setTransform", "save", "restore", "rect"]) {
     ctx[n] = function () { };
   }
   ctx.clearRect = function () { ctx.clears++; };
+  /* F-P2④ 观测口：雨线每帧逐粒子 moveTo(p.x,p.y)——坐标序列即粒子位置（dt 推进与否的直接证据） */
+  ctx.moveTo = function (x, y) { ctx.moves.push([x, y]); };
   return ctx;
 }
 
@@ -377,4 +379,103 @@ test("dayNight 与天气独立：scope off / 无快照不禁合法本地昼夜�
   assert.equal(m2.fx.status().armed, true, "有天气类目才进 rAF 循环");
   m.fx.dispose();
   m2.fx.dispose();
+});
+
+/* ---------- F-P1-1 喂入契约 + F-P2 三闸（PC4 接线收口修复批，fix/pc4-wiring-closeout） ---------- */
+
+test("F-P1-1 喂入契约：有效 view+scope=local → weatherEligible true（类目非空、循环武装）；喂 null → false", () => {
+  const m = makeFx();
+  const host = makeHost(300, 200);
+  m.fx.mount(host);
+  m.fx.update({ view: null, scope: "local" });
+  assert.equal(m.fx.status().category, null, "view=null：scope 合法也不 eligible（无快照不推断）");
+  assert.equal(m.fx.status().armed, false);
+  m.fx.update({ view: snap(RAIN_VIEW), scope: "local" });
+  assert.equal(m.fx.status().category, "rain", "有效快照+local → eligible");
+  assert.equal(m.fx.status().armed, true, "eligible 后动态循环武装");
+  m.fx.update({ view: null });   // 过期/下线如实喂 null → 资格撤销
+  m.rafh.pump();                 // 排掉在途帧：清层停车
+  assert.equal(m.fx.status().category, null, "喂 null 撤销资格");
+  assert.equal(m.fx.status().armed, false, "无场景停车");
+  m.fx.dispose();
+});
+
+test("F-P2②③：持方总拍同值全键 update 不清 longStreak——长帧序列中间夹同值 update 仍降静态", () => {
+  const m = makeFx();
+  m.fx.mount(makeHost(300, 200));
+  const beat = { view: RAIN_VIEW, scope: "local", dayNight: false, busy: false, reduceMotion: false, hidden: false };
+  m.fx.update(beat);   // 键全在、值同基线（view 同一对象引用——mascot 每拍喂同一快照对象）
+  /* 一次动态长帧 → longStreak=1（每 tick 消耗 3 个 scripted 值：tick 时刻、新鲜度复核、paint 测量） */
+  m.clock.script([T0 + 100, T0 + 100, T0 + 180]);
+  m.rafh.pump();
+  /* 持方总拍同值全键 update：键存在≠变化（F-P2② 值比较），longStreak 不得清零（F-P2③ 清零只随真实动态帧） */
+  m.clock.advance(10);
+  m.fx.update(beat);
+  /* 再两次动态长帧（间隔 >34ms 帧距门）→ 累计 3 连长帧 → 降静态（键存在判定的旧实现会在此被同值 update 清零、永不降级） */
+  m.clock.advance(200);
+  m.clock.script([m.clock.value, m.clock.value, m.clock.value + 80]);
+  m.rafh.pump();
+  m.clock.advance(200);
+  m.clock.script([m.clock.value, m.clock.value, m.clock.value + 80]);
+  m.rafh.pump();
+  const st = m.fx.status();
+  assert.equal(st.static, true, "3 连长帧跨同值 update 仍降级");
+  assert.equal(st.armed, true, "降级保留巡检循环");
+  m.fx.dispose();
+});
+
+test("F-P2①：降级期 update/resize 补帧走静态路径——update 补帧 dt=0 粒子不推进，resize 恰补一帧", () => {
+  const m = makeFx();
+  m.fx.mount(makeHost(300, 200));
+  m.fx.update({ view: RAIN_VIEW, scope: "local" });
+  m.clock.advance(100);
+  m.clock.script([m.clock.value, m.clock.value, m.clock.value]);   // 一帧健康动态帧（粒子推进、测量归零）
+  m.rafh.pump();
+  /* 3 连长帧 → 降静态（前两帧全量记录，最后一帧前清零记录器：movesA 即末帧动态帧的粒子坐标） */
+  m.clock.advance(100);
+  const v0 = m.clock.value;
+  m.clock.script([v0, v0, v0 + 80, v0 + 200, v0 + 200, v0 + 280, v0 + 400, v0 + 400, v0 + 480]);
+  m.rafh.pump();
+  m.rafh.pump();
+  const ctx = ctxOf(m);
+  ctx.moves.length = 0;
+  m.rafh.pump();
+  assert.equal(m.fx.status().static, true, "前置：已降级");
+  const movesA = ctx.moves.slice();   // 最后一帧动态帧的粒子坐标
+  assert.ok(movesA.length > 0, "记录器有效（雨线逐粒子 moveTo）");
+  /* 降级期换新视图对象（changed、粒子数不变不重建）：补帧必须 dt=0——坐标与上一动态帧逐项相同 */
+  ctx.moves.length = 0;
+  m.clock.advance(50);
+  m.fx.update({ view: snap(RAIN_VIEW) });
+  assert.deepEqual(ctx.moves, movesA, "降级补帧走静态路径：粒子坐标零推进");
+  assert.equal(m.fx.status().armed, true, "巡检循环保活");
+  /* 降级期 resize：几何重建后恰补一帧（画布换 backing 必须重画；dt 路由同 paint(…,true)） */
+  const c = ctx.clears;
+  m.ro.instances[0].fire(360, 240);
+  assert.equal(ctx.clears, c + 1, "resize 恰补一帧");
+  assert.deepEqual(m.fx.status().width, 360);
+  m.fx.dispose();
+});
+
+test("F-P2④：reduced-motion 静态帧不推进粒子 dt——跨拍/跨分钟补帧坐标逐项不动；解除后动态恢复", () => {
+  const m = makeFx();
+  m.fx.mount(makeHost(300, 200));
+  m.clock.value = T0 + 1000;   // 与 mount 帧拉开 1s：旧实现首个静态帧会带 dt（0.5s 上限）的隐性推进
+  m.fx.update({ view: RAIN_VIEW, scope: "local", reduceMotion: true });
+  const ctx = ctxOf(m);
+  const movesA = ctx.moves.slice();
+  assert.ok(movesA.length > 0, "记录器有效");
+  assert.equal(m.fx.status().static, true, "恒静态");
+  assert.equal(m.fx.status().armed, false, "循环停车");
+  m.clock.value = T0 + 60000;  // 再拉 59s
+  ctx.moves.length = 0;
+  m.fx.update({ view: snap(RAIN_VIEW) });   // 换新视图对象触发静态补帧
+  assert.deepEqual(ctx.moves, movesA, "59s 后的静态补帧坐标与首帧逐项相同（dt 恒 0）");
+  /* 解除 reduced-motion：动态恢复且粒子真实推进（反向证明记录器测的是 dt 推进） */
+  m.fx.update({ reduceMotion: false });
+  assert.equal(m.fx.status().armed, true, "解除后循环恢复");
+  m.clock.value += 100;
+  m.rafh.pump();
+  assert.notDeepEqual(ctx.moves, movesA, "动态帧粒子推进");
+  m.fx.dispose();
 });

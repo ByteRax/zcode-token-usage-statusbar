@@ -427,3 +427,76 @@ test('runtime: autoStart 组装引擎并完成握手；phaseOfStats/scanSubmitte
   R.onBridgeSubmittedMeta({ messageId: 'x', memeId: 'kyun', topicId: 'code', text: 'LEAK-x' });
   assert.equal(JSON.stringify(client.calls).indexOf('LEAK-x'), -1, '门面白名单收口：原文不出去');
 });
+
+test('runtime: grant/ack 身份回退链——pres 方法缺席回退 rt.identity（桥喂入），过协调器 focus_stale 门；pres 方法存在则优先', async () => {
+  // A) 无 pres 方法（现网表现层形状）：回退 rt.identity；协调器 handleGrant/handleAck 同款字段对账放行
+  const h = makeHarness({ client: { grantReply: null } });
+  h.R.setFocusIdentity({ windowKey: 'wk-main', focusGeneration: 7, stageGeneration: 3 });   // 桥激活沿喂入
+  h.client.pc4Grant = function (payload, done) {   // 协调器 focus_stale/stage_stale 门镜像：逐字段对账
+    this.calls.push(['grant', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload)));
+    const ok = payload.windowKey === 'wk-main' && payload.focusGeneration === 7 && payload.stageGeneration === 5;
+    done(ok ? { ok: true, grantId: 'g1', expiresAt: 1 } : { ok: false, error: 'focus_stale' });
+  };
+  h.client.staleAcks = [];
+  h.client.pc4Ack = function (payload) {   // 协调器 handleAck 焦点代际对账镜像
+    this.calls.push(['ack', payload]); this.payloads.push(JSON.parse(JSON.stringify(payload)));
+    if (payload.focusGeneration !== 7 || payload.stageGeneration !== 5) this.staleAcks.push(JSON.parse(JSON.stringify(payload)));
+  };
+  // 真实顺序：roster 喂入按桥计数推进 identity.stageGeneration（3→5），焦点镜像与 grant/ack 载荷同源对账
+  h.R.onBridgeRoster({ keys: ['native:g'], primaryKey: 'native:g', stageGeneration: 5 });
+  h.R.onBridgeFocus({ focused: true, visible: true });
+  h.R.onBridgeActivity({ kind: 'input' });
+  const focusEvt = h.client.calls.filter((c) => c[0] === 'event' && c[1].type === 'window.focus').map((c) => c[1]);
+  assert.deepEqual(focusEvt.map((e) => [e.windowKey, e.focusGeneration]), [['wk-main', 7]], '焦点镜像上报与 identity 同源（协调器 lastFocus 记账源）');
+  h.feed('s1', 't1', 'thinking', { seq: 1 });
+  h.t += 60000;
+  h.tick();
+  assert.equal(h.grants().length, 1, 'identity 回退使 grant 过 focus_stale 门（修复前恒 null 被拒）');
+  assert.deepEqual([h.grants()[0][1].focusGeneration, h.grants()[0][1].stageGeneration], [7, 5]);
+  await flush();
+  h.pres.resolveShow(0, 'displayed');
+  await flush();
+  assert.deepEqual([h.acks()[0][1].focusGeneration, h.acks()[0][1].stageGeneration], [7, 5], 'ack 载荷同款回退（stageGeneration 已被 roster 喂入推进）');
+  assert.deepEqual(h.client.staleAcks, [], 'ack 焦点代际对账无 focus_stale');
+  // B) pres 方法存在：优先于 identity
+  const h2 = makeHarness({ client: { grantReply: null } });
+  h2.R.setFocusIdentity({ windowKey: 'wk2', focusGeneration: 7, stageGeneration: 3 });
+  h2.pres.focusGeneration = () => 11;
+  h2.pres.stageGeneration = () => 13;
+  h2.awake();
+  h2.feed('s1', 't1', 'thinking', { seq: 1 });
+  h2.t += 60000;
+  h2.tick();
+  const g2 = h2.grants()[0][1];
+  assert.deepEqual([g2.focusGeneration, g2.stageGeneration], [11, 13], 'pres 方法存在优先于 identity');
+});
+
+test('runtime: pc4-sleep 推送消费——intents 归一成引擎 sleep.intent（manual 睡/醒、非 manual 归 auto、无效元素跳过）', () => {
+  const h = makeHarness({});
+  const push = (intents) => h.client.subs[0]({ kind: 'pc4-sleep', intents });
+  push([{ petKey: 'native:g', intent: 'manual', on: true, epoch: 3 }]);
+  let snap = h.R.engineSnapshot().engine;
+  assert.equal(snap.sleep['native:g'].intent, 'manual');
+  assert.equal(snap.sleep['native:g'].phase, 'enter', 'manual on：awake→enter 睡着');
+  push([{ petKey: 'native:g', intent: 'sleep', on: true, epoch: 2 }]);   // 协调器意图词（sleep/wake/doze）不在引擎词表：归 auto
+  snap = h.R.engineSnapshot().engine;
+  assert.equal(snap.sleep['native:g'].intent, 'auto', '非 manual 归 auto（引擎词表 manual|auto）');
+  push([{ petKey: 'native:g', intent: 'manual', on: false, epoch: 4 }]);
+  snap = h.R.engineSnapshot().engine;
+  assert.equal(snap.sleep['native:g'].phase, 'exit', 'manual off：显式唤醒下场');
+  push([null, {}, { intent: 'manual', on: true }, { petKey: '', intent: 'manual', on: true }]);   // 无 petKey 元素一律跳过
+  snap = h.R.engineSnapshot().engine;
+  assert.equal(snap.sleep['native:g'].intent, 'manual', '无效元素不回改既有记账');
+});
+
+test('runtime: pc4-evt config.changed 收编——引擎收到归一 config.changed（revision/changedPaths 不透传），未知类型仍忽略', () => {
+  const h = makeHarness({});
+  const seen = [];
+  const origOnEvent = h.engine.onEvent;
+  h.engine.onEvent = function () { const evt = arguments[0]; seen.push(evt && evt.type); return origOnEvent.apply(this, arguments); };
+  h.client.subs[0]({ kind: 'pc4-evt', event: { type: 'config.changed', revision: 4, changedPaths: ['companion.workMode'] } });
+  assert.deepEqual(clone(seen), ['config.changed'], 'config.changed 白名单收编进引擎');
+  h.client.subs[0]({ kind: 'pc4-evt', event: { type: 'mystery' } });
+  h.client.subs[0]({ kind: 'pc4-sleep' });   // 无 intents 数组：整体忽略
+  assert.equal(seen.length, 1, '未知类型/畸形帧仍忽略');
+});

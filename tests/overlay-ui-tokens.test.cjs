@@ -206,7 +206,7 @@ test('迁移锁定：topbar 七处、rotator 气泡五处改为带内层回退�
 
 /* ---------- 主控补锁（Phase 1 独立审查：颜色回退值无黄金、启动链接线无断言、.zu-mp-host 遗漏） ---------- */
 
-test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起回退值只作跨端参考，桌面样式表不下发；PC4 环境场景装饰色在独立 scene 族，见下方用例）', () => {
+test('颜色+场景注册表黄金：40 项逐项锁定——29 项颜色（宿主变量名+深色回退值）与 PC4 环境场景装饰色 11 项（独立 scene 族纯常量字面量：05-pet-env-fx 画布经 ZU_TOKENS.scene 直读，不经 zuUiDecl 下发、无宿主变量映射）（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起颜色回退值只作跨端参考，桌面样式表不下发；scene 值沿 2ada73ae 引入的 c-env-* 原值）', () => {
   const golden = {
     'c-bg': ['--color-background', '#161616'], 'c-surface': ['--color-card', '#2b2b2b'],
     'c-surface-alt': ['--color-popover', '#2b2b2b'], 'c-surface-hover': ['--color-hover', '#ffffff0d'],
@@ -231,6 +231,27 @@ test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项�
     assert.ok(got[k] && got[k][0] === golden[k][0], k + ' host: ' + (got[k] && got[k][0]));
     assert.ok(got[k] && got[k][1] === golden[k][1], k + ' fallback: ' + (got[k] && got[k][1]));
   }
+  /* PC4 环境场景装饰色（specs/pc4-weather.md §3 画布调色板）：scene 族是纯常量表——键即 env-fx
+   * 的 pc4EnvSceneCol(name) 查找名，值是画布 fillStyle/strokeStyle 字面量；不在 color 族（color
+   * 族不变量 host 必须 --color-*）、不进 zuUiDecl 的 fams（不产 CSS 声明）。逐项锁定防回退删除。 */
+  const sceneGolden = {
+    'env-sun': '#f6b73c',
+    'env-moon': '#c8ccd4',
+    'env-moon-crater': 'rgba(0,0,0,0.35)',
+    'env-rain': '#7aa7d9',
+    'env-bolt': '#e8c34a',
+    'env-snow': '#dfe7ef',
+    'env-frost': '#bcd8e8',
+    'env-fog': '#aeb6bf',
+    'env-heat': '#e2a23c',
+    'env-wind': '#9db8a2',
+    'env-leaf': '#8fae7e'
+  };
+  assert.ok(S.ZU_TOKENS.scene && typeof S.ZU_TOKENS.scene === 'object', 'scene 族存在');
+  assert.deepEqual({ ...S.ZU_TOKENS.scene }, sceneGolden, 'scene 11 项逐项（键集合与值）');
+  assert.equal(Object.keys(golden).length + Object.keys(sceneGolden).length, 40, '黄金合计 40 项');
+  /* scene 值必须全部是字符串字面量（纯常量族，不是 var() 引用） */
+  for (const k of Object.keys(sceneGolden)) assert.equal(typeof S.ZU_TOKENS.scene[k], 'string', 'scene.' + k);
 });
 
 test('ZU_UI_ROOTS：no-drag 联合规则的类全部是 Token 根；关键根在列；清单里的类选择器都在分片源码里真实出现（防拼写与遗漏）', () => {
