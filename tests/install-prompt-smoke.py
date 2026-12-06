@@ -108,7 +108,7 @@ class FreshMachine:
         command = [str(SANDBOX), "-p", self.profile, *map(str, argv)]
         started = time.time()
         with subprocess.Popen(command, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                               start_new_session=True) as process:
             try:
                 stdout, stderr = process.communicate(timeout=timeout)

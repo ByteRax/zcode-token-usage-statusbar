@@ -18,6 +18,15 @@ const BLOCK = getInjectSlice("marketSettings");
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "zu-market-test-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* 宽限窗口：错误行为一现形立即 true（快速失败），到点仍无 false（断言原状） */
+async function pollFlip(fn, ms) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (fn()) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(5);   // 步进
+  }
+}
 async function until(fn, ms = 3000) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -402,31 +411,27 @@ test("目录监听：config / status 任一变化推一帧 marketSettings；无�
     assert.equal(typeof env.frames[0].marketSettings.at, "number");
     assert.equal(env.frames[0].marketSettings.status, null);
     const n1 = env.frames.length;
-    await sleep(400);   // 跨过整个去抖窗口，不该多推
-    assert.equal(env.frames.length, n1, "稳定后不多推");
+    assert.equal(await pollFlip(() => env.frames.length !== n1, 400), false, "稳定后不多推");   // 跨过整个去抖窗口
     fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: process.pid }));
     await until(() => env.frames.length >= n1 + 1);
     assert.deepEqual(env.frames[env.frames.length - 1].marketSettings.status.pid, process.pid);
     // 对照组：同目录无关文件变化不推
     const n2 = env.frames.length;
     fs.writeFileSync(path.join(dir, "other.txt"), "x");
-    await sleep(450);
-    assert.equal(env.frames.length, n2, "无关文件不推");
+    assert.equal(await pollFlip(() => env.frames.length !== n2, 450), false, "无关文件不推");
     // 去抖：窗口内连续两次写合并成一帧
     fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_enabled: false }));
     await sleep(40);
     fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_enabled: true, market_color_mode: "intl" }));
     await until(() => env.frames.length >= n2 + 1);
-    await sleep(400);
-    assert.equal(env.frames.length, n2 + 1, "去抖合并：只推一帧");
+    assert.equal(await pollFlip(() => env.frames.length !== n2 + 1, 400), false, "去抖合并：只推一帧");
     assert.equal(env.frames[env.frames.length - 1].marketSettings.config.market_color_mode, "intl", "推的是合并后的新值");
   } finally {
     env.sandbox.zuMarketWatchStop();
   }
   const n = env.frames.length;
   fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_nav_enabled: false }));
-  await sleep(450);
-  assert.equal(env.frames.length, n, "stop 后不再推、测试不留句柄");
+  assert.equal(await pollFlip(() => env.frames.length !== n, 450), false, "stop 后不再推、测试不留句柄");
 });
 
 test("信任门：非主窗或非本地页的动作静默丢弃（对照组：可信窗口正常回执）", { timeout: 5000 }, async () => {

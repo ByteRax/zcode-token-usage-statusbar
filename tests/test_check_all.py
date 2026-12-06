@@ -591,6 +591,7 @@ class _HandlerLeakGuard:
 
 
 class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
+    maxDiff = None
     def setUp(self):
         # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
         # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
@@ -602,7 +603,11 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.mkdtemp_mock = patcher.start()
         self.addCleanup(patcher.stop)
         super().setUp()
-        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测
+        # 真机几何套件按 9229 探针摘除：测试不依赖本机是否有 ZCode 在听，统一钉成「没在听」
+        self.live = mock.patch.object(check_all, "live_window_listening", return_value=False)
+        self.live.start()
+        self.addCleanup(self.live.stop)
+        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测、真机几何探针
         self.lock = _FakeLock()
         self.lock_mock = self._patch("_acquire_heavy_lock", return_value=self.lock)
         self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
@@ -639,6 +644,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self._patch("_mkdtemp_bounded", side_effect=AssertionError("--list 不建临时目录"))
         self._patch("_probe_node", side_effect=AssertionError("--list 不探测 Node"))
         self._patch("_plan", side_effect=AssertionError("--list 不读 Git 计划"))
+        self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
         with contextlib.redirect_stdout(out):
             self.assertEqual(check_all.main(["--list"], popen=forbidden), 0)
         lines = out.getvalue().splitlines()
@@ -745,7 +751,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 5 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab，S07）+ 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 8 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
@@ -760,7 +766,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
-                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build"])
+                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与

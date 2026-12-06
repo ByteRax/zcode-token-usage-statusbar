@@ -499,7 +499,7 @@ test("自动刷新：只在 城市已选+consent+auto+可见 时武装唯一 dea
   /* 到期触发：恰好一次合格刷新 */
   h.advance(2000);
   assert.equal(h.timers.fire(), true);
-  await sleep(10);
+  for (let t = 0; t < 50 && wxCalls < 2; t++) { await sleep(5); }
   assert.equal(wxCalls, 2, "到点一次刷新");
   assert.equal(h.timers.scheduled.length, 1, "无补发风暴：仍只有一个定时器");
   /* 全窗隐藏：立即取消 */

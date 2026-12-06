@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tests.helpers.session_assets_case import FixtureCase, load_modules  # noqa: E402
 
+
 MODULE = ROOT / "plugins" / "zcode-token-usage-statusbar" / "assets_query.py"
 PROJECT = {"kind": "project", "host": "zcode", "hostId": "local", "projectId": "prj-alpha"}
 KEEP_ENV = ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
@@ -474,6 +475,14 @@ class SubprocessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.aq, cls.fxm = load_modules("serve-subprocess")
+        import token_pricing as _pricing
+        cls._pricing_refresh = mock.patch.object(_pricing, "start_refresh", return_value=None)
+        cls._pricing_refresh.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._pricing_refresh.stop()
+        super().tearDownClass()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="zusage-assets-serve-")

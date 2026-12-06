@@ -172,3 +172,16 @@ test('v373 project card inner title aligns center with project name', () => {
   const pname = source.slice(source.indexOf('.zu-stat-tip--project .zu-pj-pname{'));
   assert.ok(pname.slice(0, pname.indexOf('}')).includes('text-overflow:ellipsis!important'), '项目名省略链不变');
 });
+
+test('project and session names keep the scale-row typography (-1px, 400, normal tracking, tag text color)', () => {
+  // 父级大标题是 700/.5px：名称规则必须显式还原，否则跟着标题走
+  for (const cls of ['.zu-pj-pname{', '.zu-st-name{']) {
+    const rule = source.slice(source.indexOf(cls));
+    assert.ok(rule.length > 0, cls + ' 规则缺失');
+    const body = rule.slice(0, rule.indexOf('}'));
+    assert.match(body, /font-size:calc\(var\(--ui-font-size,14px\) - 1px\)/, cls);
+    assert.match(body, /font-weight:400/, cls);
+    assert.match(body, /letter-spacing:normal/, cls);
+    assert.match(body, /color:var\(--color-tooltip-tag-foreground,/, cls);
+  }
+});

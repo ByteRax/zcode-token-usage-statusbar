@@ -377,7 +377,7 @@ class SyncPluginManifestFlagTests(unittest.TestCase):
     def test_unknown_flag_is_refused_instead_of_silent_sync(self):
         result = subprocess.run(
             [sys.executable, "-B", str(ROOT / "sync_plugin.py"), "--verify-manifest-typo"],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
         )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("未知参数", result.stderr)
@@ -619,7 +619,7 @@ class TestPC4ParityGates(unittest.TestCase):
         # docs/pc4/corpus.json ↔ 05-pet-corpus-data.js / src/pet/16-corpus-data.cjs 逐字节一致
         rc = subprocess.run(
             [sys.executable, "-B", str(ROOT / "scripts" / "build_corpus.py"), "--check"],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT),
         )
         self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 
@@ -627,7 +627,7 @@ class TestPC4ParityGates(unittest.TestCase):
         # docs/ui/ui-lab.html 与 overlay 分片同步（R2/R3 三次流程性红：动 overlay 必须重生成）
         rc = subprocess.run(
             [sys.executable, "-B", str(ROOT / "scripts" / "ui_lab_build.py"), "--check"],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT),
         )
         self.assertEqual(rc.returncode, 0, rc.stderr or rc.stdout)
 

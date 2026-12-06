@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import difflib
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -7,6 +9,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "zcode-token-usage-statusbar"
+# /usage 命令两份正文的差异块摘要：只许有渠道本身要求的三处（MCP 工具名、CLI 路径、--host 写法）
+USAGE_DOC_DIVERGENCES = ("5aee7109e38d8b67",
+                         "d596bc8f6ba4bf53",
+                         "d611a1c1e5abb7f9",)
 
 
 def prompt_hook():
@@ -165,6 +171,18 @@ class PluginContractTests(unittest.TestCase):
             self.assertIn(required, source, required)
         self.assertTrue(hasattr(module, "rate_line_enabled"))
         self.assertTrue(hasattr(module, "emit"))
+
+    def test_usage_command_docs_only_differ_where_the_channel_requires(self):
+        """根 usage.command.md 与插件 commands/usage.md 讲的是同一条 CLI。任何一处单边改动都会让这里变红：
+        要么把另一份同步，要么带着理由更新差异块摘要。"""
+        root = (ROOT / "usage.command.md").read_text(encoding="utf-8").split("\n")
+        plugin = (PLUGIN / "commands" / "usage.md").read_text(encoding="utf-8").split("\n")
+        hunks = [(root[i1:i2], plugin[j1:j2]) for tag, i1, i2, j1, j2 in
+                 difflib.SequenceMatcher(None, root, plugin, autojunk=False).get_opcodes() if tag != "equal"]
+        found = tuple(hashlib.sha256(("\n".join(a) + "\x00" + "\n".join(b)).encode("utf-8")).hexdigest()[:16]
+                       for a, b in hunks)
+        self.assertEqual([], [k for k in found if k not in USAGE_DOC_DIVERGENCES], "两份 /usage 正文出现了未登记的差异")
+        self.assertEqual([], [k for k in USAGE_DOC_DIVERGENCES if k not in found], "已登记的差异块消失了：同步后把摘要从登记表删掉")
 
 
 if __name__ == "__main__":
