@@ -1085,7 +1085,7 @@ test("工具层：代际不等 → stale_generation；多余字段拒绝；P4 �
     assert.deepStrictEqual(r.error, { code: "unavailable" }, name + " 缺必填入参回 unavailable");
   }
   const openSession = await tools.assets_open_session.run({}, viewArg);
-  assert.deepStrictEqual(openSession.error, { code: "unavailable", reason: "unsupported" }, "open_session 仍待后续阶段");
+  assert.deepStrictEqual(openSession.error, { code: "unavailable" }, "open_session 缺必填入参回 unavailable");
   const action = await tools.assets_action_status.run({ actionRef: "x" }, viewArg);
   assert.deepStrictEqual(action.error, { code: "expired" }, "未知动作句柄回 expired");
   mount.deactivate();

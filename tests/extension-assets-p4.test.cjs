@@ -1118,3 +1118,240 @@ test("L1 原始字节超限 → too_large、不落暂存不写票据；content �
   mount.deactivate();
   h.cleanup();
 });
+
+/* ---------- M assets_open_session（总纲 §7 工具表；宿主事实 §8：会话导航只能经
+ * ctx.sessions.openSession 且只有会话级）---------- */
+
+const REF_A = "r" + "a".repeat(32);
+const REF_B = "r" + "b".repeat(32);
+const REF_GONE = "r" + "c".repeat(32);
+const ASSET_ID_A = "a" + "1".repeat(32);
+
+/* references 应答的桩条目（数据分册 §5.8 AssetReference 形状；sessionId 恒为根成员） */
+function refItem(refId, sessionId) {
+  return {
+    refId, assetId: ASSET_ID_A, sessionId, sessionTitle: "Synthetic " + sessionId, archived: false,
+    source: "upload", messageId: "m-" + refId.slice(-4), partId: "p-" + refId.slice(-4),
+    time: 1790000000000, evidenceKind: "captured", availability: "available",
+  };
+}
+
+/* 合并桩：references 按给定条目应答，其余 op 走标准 locator / content 桩 */
+function withRefsRespond(items) {
+  const base = respondFactory(stdLocatorMap(), stdContentMap());
+  return (msg) => {
+    if (msg.op === "references") return { ok: true, items, nextCursor: null };
+    return base(msg);
+  };
+}
+
+/* ctx.sessions.openSession 桩（宿主事实 §5：session 与 sessionId 二选一，扩展侧用 {sessionId}） */
+function withOpenSession(h, opts = {}) {
+  const calls = [];
+  h.facade.openSession = async (input) => {
+    calls.push(input && input.sessionId);
+    if (opts.openError) throw H.errCode(opts.openError);
+    return undefined;
+  };
+  return calls;
+}
+
+async function bindWithRefs(items, facadeRows) {
+  return setup({ facade: facadeRows, worker: { respond: withRefsRespond(items) } });
+}
+
+test("M1 入参严格校验与绑定 / 代际拒绝：多余键、形状、幽灵实例、代际不符、未登记的 refId", async () => {
+  const s = await bindWithRefs([refItem(REF_A, "sess_1")], defaultFacadeRows());
+  const { h, mount } = s;
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const viewArg = { view: { id: bound.instanceId } };
+  const open = h.registeredViews["session-assets"].tools.assets_open_session;
+  // 形状与键集（畸形入参一律 unavailable，invalid_input 不进页面）
+  for (const bad of [
+    { refId: REF_A, generation: bound.generation, extra: 1 },
+    { generation: bound.generation },
+    { refId: 7, generation: bound.generation },
+    { refId: "a" + "a".repeat(32), generation: bound.generation },
+    { refId: "r" + "a".repeat(31), generation: bound.generation },
+    { refId: "R" + "a".repeat(32), generation: bound.generation },
+    { refId: "r" + "a".repeat(32) + "ff", generation: bound.generation },
+  ]) {
+    const r = await open.run(bad, viewArg);
+    assert.deepStrictEqual(r.error, { code: "unavailable" }, "畸形入参 unavailable：" + JSON.stringify(bad));
+  }
+  // 绑定与代际
+  const ghost = await open.run({ refId: REF_A, generation: bound.generation }, { view: { id: "inst-ghost" } });
+  assert.deepStrictEqual(ghost.error, { code: "scope_unbound" }, "路由到不存在的实例");
+  const stale = await open.run({ refId: REF_A, generation: bound.generation + 1 }, viewArg);
+  assert.deepStrictEqual(stale.error, { code: "stale_generation" }, "代际不符");
+  const noGen = await open.run({ refId: REF_A }, viewArg);
+  assert.deepStrictEqual(noGen.error, { code: "unavailable" }, "缺必填键按畸形入参收口");
+  // 形状合法但未经 references 登记：当前代际解析不到 → stale_generation/unknown_reference
+  const unknown = await open.run({ refId: REF_B, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(unknown.error, { code: "stale_generation", reason: "unknown_reference" });
+  assert.strictEqual(h.facade.calls.readSession.length, 0, "拒绝路径不触达门面");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("M2 成功形状与调用链：references 登记后导航成功 {ok, generation, sessionId}；映射可重复使用且按 refId 区分", async () => {
+  const rows = {
+    sessionsByProject: { "proj-1": [H.sessionRow("sess_1", "proj-1")] },
+    summaries: {
+      sess_1: H.sessionRow("sess_1", "proj-1"),
+      sess_2: H.sessionRow("sess_2", "proj-1"),
+    },
+  };
+  const s = await bindWithRefs([refItem(REF_A, "sess_1"), refItem(REF_B, "sess_2")], rows);
+  const { h, mount } = s;
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const viewArg = { view: { id: bound.instanceId } };
+  const tools = h.registeredViews["session-assets"].tools;
+  const navCalls = withOpenSession(h);
+  // 先经 references 登记（页面引用列表的正常取数路径）
+  const refs = await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+  assert.ok(Array.isArray(refs.items) && refs.items.length === 2 && refs.generation === bound.generation,
+    "引用页正常");
+  // refA → sess_1
+  const r1 = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r1, { ok: true, generation: bound.generation, sessionId: "sess_1" }, "导航结果形状");
+  assert.deepStrictEqual(navCalls, ["sess_1"], "openSession 以 {sessionId} 调用");
+  assert.deepStrictEqual(h.facade.calls.readSession[h.facade.calls.readSession.length - 1],
+    { sessionId: "sess_1", view: "summary" }, "导航前经 summary 读取做授权确认");
+  // 同一 refId 可重复使用（映射不消费），refB 按 refId 区分到 sess_2
+  const r2 = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r2, { ok: true, generation: bound.generation, sessionId: "sess_1" });
+  const r3 = await tools.assets_open_session.run({ refId: REF_B, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r3, { ok: true, generation: bound.generation, sessionId: "sess_2" });
+  assert.deepStrictEqual(navCalls, ["sess_1", "sess_1", "sess_2"]);
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("M3 授权 / 目标校验：未授权 denied 并进入拒绝态；目标已删 scope_mismatch；openSession 抛错按门面映射", async () => {
+  // 未授权：summary 读取抛 not-granted → denied，且全部实例进入拒绝态（applyDenyAll）
+  const s1 = await bindWithRefs([refItem(REF_A, "sess_1")], defaultFacadeRows());
+  {
+    const { h, mount } = s1;
+    const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    const viewArg = { view: { id: bound.instanceId } };
+    const tools = h.registeredViews["session-assets"].tools;
+    withOpenSession(h);
+    await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+    h.facade.state.stickyError = { code: "not-granted" };
+    const r = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+    assert.deepStrictEqual(r.error, { code: "denied" }, "门面没授权 → denied");
+    assert.strictEqual(mount.debugState().instances[0].denied, true, "实例进入拒绝态");
+    assert.deepStrictEqual(h.facade.openSession.calls, undefined, "拒绝路径不触达导航");
+    mount.deactivate();
+    h.cleanup();
+  }
+  // 目标会话已不在（宿主对未知会话回 forbidden）→ scope_mismatch；不触达 openSession
+  const rows = {
+    sessionsByProject: { "proj-1": [H.sessionRow("sess_1", "proj-1")] },
+    summaries: { sess_1: H.sessionRow("sess_1", "proj-1") },
+  };
+  const s2 = await bindWithRefs([refItem(REF_A, "sess_1"), refItem(REF_GONE, "sess_gone")], rows);
+  {
+    const { h, mount } = s2;
+    const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    const viewArg = { view: { id: bound.instanceId } };
+    const tools = h.registeredViews["session-assets"].tools;
+    const navCalls = withOpenSession(h);
+    await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+    const r = await tools.assets_open_session.run({ refId: REF_GONE, generation: bound.generation }, viewArg);
+    assert.deepStrictEqual(r.error, { code: "scope_mismatch" }, "未知会话 forbidden → scope_mismatch");
+    assert.deepStrictEqual(navCalls, [], "目标校验不过不导航");
+    // openSession 抛错按门面错误映射：not-granted → denied；host-unavailable → unavailable
+    h.facade.openSession = async () => { throw H.errCode("not-granted"); };
+    const r2 = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+    assert.deepStrictEqual(r2.error, { code: "denied" }, "导航被拒 → denied");
+    assert.strictEqual(mount.debugState().instances[0].denied, true, "openSession 的 not-granted 同样进拒绝态");
+    mount.deactivate();
+    h.cleanup();
+  }
+  const s3 = await bindWithRefs([refItem(REF_A, "sess_1")], rows);
+  {
+    const { h, mount } = s3;
+    const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+    const viewArg = { view: { id: bound.instanceId } };
+    const tools = h.registeredViews["session-assets"].tools;
+    withOpenSession(h, { openError: "host-unavailable" });
+    await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+    const r = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+    assert.deepStrictEqual(r.error, { code: "unavailable" }, "host-unavailable → unavailable");
+    mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("M4 宿主没有 openSession 入口 → navigation_unsupported（总纲 §8 导航专用码），且不触达门面", async () => {
+  const s = await bindWithRefs([refItem(REF_A, "sess_1")], defaultFacadeRows());
+  const { h, mount } = s;
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const viewArg = { view: { id: bound.instanceId } };
+  const tools = h.registeredViews["session-assets"].tools;
+  await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+  delete h.facade.openSession;   // 较旧宿主：没有会话导航能力
+  const readsBefore = h.facade.calls.readSession.length;
+  const r = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r.error, { code: "navigation_unsupported" }, "能力缺失按导航不支持降级");
+  assert.strictEqual(h.facade.calls.readSession.length, readsBefore, "能力检查在门面调用之前");
+  // 写一张票据也不发生：该工具与票据链完全无关
+  assert.deepStrictEqual(ticketFiles(h.runtimeDir), [], "会话导航不写票据");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("M5 换绑 / 关闭标签后旧 refId 失效：映射与代际同生共死；重新登记后恢复", async () => {
+  const s = await bindWithRefs([refItem(REF_A, "sess_1")], defaultFacadeRows());
+  const { h, mount } = s;
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const viewArg = { view: { id: bound.instanceId } };
+  const tools = h.registeredViews["session-assets"].tools;
+  const navCalls = withOpenSession(h);
+  await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+  assert.ok((await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg)).ok === true);
+  // 换绑：同窗再来一条请求 → 代际自增、映射清空
+  const second = await submit(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const st = mount.debugState().instances[0];
+  assert.strictEqual(st.bound, true, "同窗换绑成功");
+  assert.strictEqual(H.readAck(h.runtimeDir, second).state, "bound");
+  assert.strictEqual(st.requestId, second, "实例已换绑到新请求");
+  const oldRefOldGen = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(oldRefOldGen.error, { code: "stale_generation" }, "旧代际先被代际校验拦下");
+  const oldRefNewGen = await tools.assets_open_session.run({ refId: REF_A, generation: st.generation }, viewArg);
+  assert.deepStrictEqual(oldRefNewGen.error, { code: "stale_generation", reason: "unknown_reference" },
+    "新代际下旧 refId 解析不到");
+  // 重新取引用页登记后恢复
+  await tools.assets_references.run({ assetId: ASSET_ID_A, generation: st.generation }, viewArg);
+  const ok2 = await tools.assets_open_session.run({ refId: REF_A, generation: st.generation }, viewArg);
+  assert.deepStrictEqual(ok2, { ok: true, generation: st.generation, sessionId: "sess_1" }, "重新登记后可导航");
+  // 关闭标签：实例释放 → scope_unbound
+  await h.closeView(st.instanceId);
+  const closed = await tools.assets_open_session.run({ refId: REF_A, generation: st.generation }, viewArg);
+  assert.deepStrictEqual(closed.error, { code: "scope_unbound" }, "实例已关闭");
+  assert.deepStrictEqual(navCalls, ["sess_1", "sess_1"], "成功导航恰两次，失败路径不触达导航");
+  mount.deactivate();
+  h.cleanup();
+});
+
+test("M6 开关运行期关闭 → unavailable（与 targets / select_scope 同口径），不触达门面与导航", async () => {
+  const s = await bindWithRefs([refItem(REF_A, "sess_1")], defaultFacadeRows());
+  const { h, mount } = s;
+  const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
+  const viewArg = { view: { id: bound.instanceId } };
+  const tools = h.registeredViews["session-assets"].tools;
+  const navCalls = withOpenSession(h);
+  await tools.assets_references.run({ assetId: ASSET_ID_A, generation: bound.generation }, viewArg);
+  h.writeConfig({ session_assets_enabled: false });
+  mount.debugReloadConfig();
+  await H.flush();
+  const readsBefore = h.facade.calls.readSession.length;
+  const r = await tools.assets_open_session.run({ refId: REF_A, generation: bound.generation }, viewArg);
+  assert.deepStrictEqual(r.error, { code: "unavailable" }, "开关关闭时工具不可用");
+  assert.strictEqual(h.facade.calls.readSession.length, readsBefore, "不触达门面");
+  assert.deepStrictEqual(navCalls, [], "不触达导航");
+  mount.deactivate();
+  h.cleanup();
+});

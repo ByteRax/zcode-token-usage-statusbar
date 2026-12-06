@@ -6,7 +6,8 @@
  * assets_query.py serve worker 生命周期（SA-10）、视图工具层（§5.10）：快照与透传、
  * 手动选择范围（进程内句柄表的不透明令牌）、内容转发（thumbnail/preview）、授权重试、扫描推进泵、
  * 文件动作（P4）：主桥能力探测（ping 票据三态）、四个动作工具的一次性票据、动作账本与结果处理、
- * 附件的暂存落盘与清理、换绑 / 关闭时的作废。
+ * 附件的暂存落盘与清理、换绑 / 关闭时的作废；宿主内的会话级导航（assets_open_session，经
+ * ctx.sessions.openSession，总纲 §7 / 宿主事实 §8）。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
  * （与行情挂载模块同款，分册 §5.1）；deactivate 同步、幂等、≤300 毫秒；
  * 工具处理器任何路径都不抛（宿主把 throw 包成 isError 文本，页面识别不了，一律回结构化结果）。
@@ -135,6 +136,12 @@ const RESULT_KEYS = new Set(["v", "ticket", "state", "error", "reason", "at"]);
 const RESULT_REASONS = new Set(["bad_ticket", "ticket_ttl", "replayed", "disabled", "invalid_path", "outside_staging",
   "deny_list", "not_regular_file", "size_mismatch", "executable_file", "no_original_file", "unsafe_destination",
   "same_file", "write_failed", "open_failed", "internal"]);
+/* ---------- 会话导航（总纲 §7 工具表 assets_open_session；宿主事实 §8） ----------
+ * refId 是 worker 铸的不透明 id（数据分册 §5.6：HMAC-SHA256 截断的 32 位十六进制 + 种类前缀 r）。
+ * worker 协议没有「按 refId 查引用」的 op（数据分册 §3），扩展进程在透传 references 应答时把
+ * refId → sessionId 登记进实例内的有界映射，assets_open_session 只认这里登记过的引用。 */
+const REF_ID_RE = /^r[0-9a-f]{32}$/;
+const REF_INDEX_MAX = 1024;
 /* 动作账本与在途上限（动作分册 §8）：每实例在途 ≤4；待定超过 65 秒（另存为以外）按 failed/timeout 结算；
  * 条目在定稿 10 分钟后或待定 10 分钟后删除 */
 const ACTION_INFLIGHT_MAX = 4;
@@ -930,6 +937,7 @@ function createAssetsMount(ctx, deps) {
     rec.workerLost = false;
     rec.requestId = null;
     rec.windowKey = null;
+    rec.refSessions = new Map();   // 换绑清空旧对象与旧 ID（总纲 §5 第 6 步）：旧 refId 必然失效
     rec.scope = validated.scope;
     rec.generation = Math.min(GEN_MAX, genCounter + 1);
     genCounter = rec.generation;
@@ -963,6 +971,7 @@ function createAssetsMount(ctx, deps) {
     rec.denied = false;
     rec.requestId = null;
     rec.windowKey = null;
+    rec.refSessions = new Map();
     rec.scope = null;
     rec.label = "";
     rec.members = [];
@@ -1002,6 +1011,7 @@ function createAssetsMount(ctx, deps) {
       cancelInflight(rec);
       rec.denied = true;
       invalidateInstanceActions(rec);   // 进入拒绝态：未赎回的待定动作立即作废（动作分册 §8 末段）
+      rec.refSessions = new Map();   // 清空绑定数据：拒绝态下没有任何 refId 可解析
       rec.members = [];
       rec.label = "";
       rec.partial = false;
@@ -1293,6 +1303,7 @@ function createAssetsMount(ctx, deps) {
       projectRef: null,
       worker: null,
       pump: null,
+      refSessions: new Map(),   // refId → sessionId（assets_open_session 的解析面；随换绑 / 解绑清空）
       thumbInflight: 0,
       previewInflight: 0,
       actionInflight: 0,   // 在途文件动作（动作分册 §8：每实例上限 4）
@@ -1346,8 +1357,6 @@ function createAssetsMount(ctx, deps) {
     if (!Number.isInteger(g) || g < 1 || g > GEN_MAX || g !== rec.generation) return "stale_generation";
     return null;
   }
-
-  const UNSUPPORTED_ERR = () => ({ error: { code: "unavailable", reason: "unsupported" } });
 
   /* scope 投影（界面分册 §4.1 的两个加性字段）：sessions = 成员会话数（会话范围恒 1），
    * membersComplete = 权威会话清单取全了（validateScope 的 partial / 授权清空都算没取全） */
@@ -1477,7 +1486,7 @@ function createAssetsMount(ctx, deps) {
             return { error: { code: workerErrorCode(e), ...(e.reason ? { reason: e.reason } : {}) } };
           }
           pumpAfterProgress(rec, resp);   // 带 progress 且未完成的应答为该 worker 代理排一次推进
-          return Object.assign({}, projectResult.project(resp), { generation: rec.generation });
+          return Object.assign({}, projectResult.project(resp, rec), { generation: rec.generation });
         } catch (e) {
           return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
         }
@@ -1834,6 +1843,57 @@ function createAssetsMount(ctx, deps) {
       // denied：validateScope 内的 applyDenyAll 已清空并置拒绝态，页面重取照实显示 permission-denied
     }
     return { granted: true };
+  }
+
+  /* ---------- assets_open_session（总纲 §7 工具表；宿主事实 §8；唤起分册 §5.10「P4 接入」） ----------
+   * 「打开来源会话」：宿主内的会话级导航（动作分册 §1：宿主内会话跳转不在文件动作分册内）。
+   * 宿主 preload 桥没有 openSession，会话导航只能经扩展进程的 ctx.sessions.openSession，且只有会话级
+   * （宿主事实 §8）——不承诺消息级定位，也不写任何票据。
+   * refId 的解析面是实例内的 refSessions 映射（只有 references 应答登记过的引用；换绑 / 解绑 / 拒绝态清空，
+   * 与代际绑定同生共死）：映射里没有 = 当前代际解析不到，与 worker 对未知 refId 的口径一致
+   * （数据分册 §3：stale_generation/unknown_reference）。
+   * 「已授权的」：门面是授权的唯一权威（分册 §5.7）——导航前用目标会话的一次 summary 读取确认授权仍有效
+   * （未授权时宿主直接抛 not-granted、不弹框，宿主事实 §5），顺带核对目标仍是本机 app 会话；
+   * openSession 本身只接受会话级、按 ext-open-request 路径的同款入参 {sessionId}。
+   * 宿主没有 openSession 入口（较旧版本）→ navigation_unsupported（总纲 §8 错误码表内的导航专用码）。 */
+  function rememberRefSession(rec, refId, sessionId) {
+    const m = rec.refSessions;
+    if (!m) return;
+    if (!m.has(refId) && m.size >= REF_INDEX_MAX) {
+      const oldest = m.keys().next().value;   // 满员淘汰最旧（Map 插入序）
+      if (oldest !== undefined) m.delete(oldest);
+    }
+    m.set(refId, sessionId);
+  }
+
+  async function toolOpenSession(input, call) {
+    if (!enabled) return { error: { code: "unavailable" } };   // 与 targets / select_scope 同口径
+    if (!checkInput(input, ["refId", "generation"], ["refId", "generation"])) {
+      return { error: { code: "unavailable" } };
+    }
+    if (typeof input.refId !== "string" || !REF_ID_RE.test(input.refId)) {
+      return { error: { code: "unavailable" } };
+    }
+    const rec = instanceFor(call);
+    const genErr = checkGeneration(rec, input);
+    if (genErr) return { error: { code: genErr } };
+    const sessionId = rec.refSessions.get(input.refId);
+    if (!sessionId) return { error: { code: "stale_generation", reason: "unknown_reference" } };
+    if (!(ctx.sessions && typeof ctx.sessions.openSession === "function")) {
+      return { error: { code: "navigation_unsupported" } };   // 宿主导航能力缺失：按规格码降级
+    }
+    try {
+      const row = extractSessionRow(await ctx.sessions.readSession({ sessionId, view: "summary" }));
+      const s = row && row.session;
+      if (!s || !isLocalAppRef(s)) return { error: { code: "scope_mismatch" } };   // 目标已不是本机 app 会话
+      grantDenied = false;   // 门面读成功即授权仍在（分册 §5.7 的同一纪律）
+      await ctx.sessions.openSession({ sessionId });
+      return { ok: true, generation: rec.generation, sessionId };
+    } catch (e) {
+      const code = facadeErrorCode(e);
+      if (code === "denied") applyDenyAll();   // 门面明确没授权：全部实例进入拒绝态（分册 §5.7）
+      return { error: { code } };
+    }
   }
 
   /* ---------- P4 文件动作（动作分册 §4 / §6 / §8） ---------- */
@@ -2235,10 +2295,23 @@ function createAssetsMount(ctx, deps) {
       {
         allowed: ["assetId", "cursor", "generation"],
         required: ["assetId", "generation"],
-        project: (resp) => ({
-          items: Array.isArray(resp.items) ? resp.items : [],
-          ...(resp.nextCursor !== undefined && resp.nextCursor !== null ? { nextCursor: resp.nextCursor } : {}),
-        }),
+        project: (resp, rec) => {
+          const items = Array.isArray(resp.items) ? resp.items : [];
+          // 登记本实例引用页出现过的 refId → sessionId（assets_open_session 的解析面）；
+          // refId 与 sessionId 都按 worker 投影的原样值、过一遍形状门（坏条目不登记，宁可在导航时拒绝）
+          if (rec) {
+            for (const it of items) {
+              if (it && typeof it.refId === "string" && REF_ID_RE.test(it.refId)
+                && typeof it.sessionId === "string" && SESSION_ID_RE.test(it.sessionId)) {
+                rememberRefSession(rec, it.refId, it.sessionId);
+              }
+            }
+          }
+          return {
+            items,
+            ...(resp.nextCursor !== undefined && resp.nextCursor !== null ? { nextCursor: resp.nextCursor } : {}),
+          };
+        },
       });
     const withGeneration = (schema) => Object.assign({}, schema, { generation: { type: "number" } });
     const strict = (properties) => ({ type: "object", properties, additionalProperties: false });
@@ -2323,9 +2396,9 @@ function createAssetsMount(ctx, deps) {
         run: safeTool(actionTool("copy-path")),
       },
       assets_open_session: {
-        description: "Not available in this phase",
+        description: "Open the session owning one reference in the host sidebar (grant-checked, session-level)",
         inputSchema: strict(withGeneration({ refId: { type: "string" } })),
-        run: safeTool(() => UNSUPPORTED_ERR()),
+        run: safeTool(toolOpenSession),
       },
       assets_action_status: {
         description: "Read a registered file action's real result (pending / succeeded / cancelled / failed)",
