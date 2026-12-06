@@ -3522,6 +3522,13 @@ test('insights entry toggle saves through insights-entry with an optimistic upda
   assert.doesNotMatch(mobile.el.innerHTML, /zu-insights-entry/);
 });
 
+test('session assets toggle: mobile relay page does not render the row (desktop-only right-click feature)', () => {
+  const h = relaySettingsHarness({ sessionAssets: { enabled: true, bridge: true, extension: true } }), p = h.panel();
+  assert.equal(p.get('.zu-sa-enable').disabled, false);
+  const mobile = relaySettingsHarness({ sessionAssets: { enabled: true, bridge: true, extension: true } }, 'zh', { mobileMode: true }).panel();
+  assert.doesNotMatch(mobile.el.innerHTML, /zu-sa-enable/);
+});
+
 test('insights entry wiring stays three-way bound and the main-process contract holds', () => {
   assert.ok(source.includes('class="zu-insights-entry"'));             // 渲染
   assert.ok(source.includes('querySelector(".zu-insights-entry")'));   // 回显
@@ -3577,6 +3584,7 @@ test('session assets toggle saves through session-assets after the icon row, wit
   const enhance = p.el.innerHTML.match(/<section[^>]*data-sec="zcode-enhance"[^>]*>([\s\S]*?)<\/section>/)[1];
   assert.ok(enhance.includes('class="zu-sa-enable"'), '行渲染在「ZCode 增强」分区');
   assert.ok(enhance.indexOf('zu-pico-enable') < enhance.indexOf('zu-sa-enable'), '排在「自定义项目图标」之后');
+  assert.ok(enhance.includes('class="pnote zu-sa-status-line"'), '状态行随行渲染（R2-MAJOR：settingRow 只有 3 参，状态行须拼进说明串而非第 4 参）');
   assert.equal(p.get('.zu-sa-enable').disabled, false);
   assert.equal(p.get('.zu-sa-enable').checked, true);
   saToggle(p, false);
