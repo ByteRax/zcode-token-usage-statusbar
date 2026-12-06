@@ -1307,19 +1307,162 @@
       ov.__zuMpEsc = onEsc;
       return ov;
     }
-    /* v342 联系我弹窗：设置底栏入口，展示维护者微信二维码（远程直链，加载失败给文字兜底） */
-    function openContactModal() {
-      var ov = openMpShell(L("联系我", "Contact me"),
-        '<img class="zu-ct-img" src="http://qiniu.tanranran.cn/wechat.webp" width="600" height="600" alt="' + L("微信二维码", "WeChat QR code") + '">' +
-        '<div class="zu-ct-note" hidden>' + L("图片加载失败，请检查网络后重试。", "Failed to load the image; check your network and retry.") + '</div>');
-      ov.classList.add("zu-ct-ov");   // openMpShell 写死 className，收窄卡宽覆写靠此后加类生效
-      var img = ov.querySelector(".zu-ct-img");
-      var note = ov.querySelector(".zu-ct-note");
-      img.addEventListener("error", function () {
-        if (!img.isConnected) return;   // 弹窗已关（外壳移除）就不必再改 DOM
-        img.hidden = true;
-        note.hidden = false;
-      });
+    /* v652 联系与支持弹窗：设置底栏入口（specs/contact-support.md），同一弹窗并排展示「联系我」与
+     * 「打赏我」两张透明底艺术二维码（内嵌资源按宿主主题取深/浅版，纯本地零联网；单视图无放大态，
+     * 196px 普通态即可扫）。艺术码加载失败自动降级同类型标准码一次，标准码再失败给占位与重试
+     * （不循环、不跨卡替换，live region 播报）。生命周期令牌 = gen（弹窗代际：关闭/主题换装递增）×
+     * cardAttempt（每卡尝试序号）× img.isConnected，所有异步 load/error 回调先核验再动 DOM；
+     * 焦点打开落关闭钮、Tab 循环、关闭经 mpWaiters 还焦入口；状态不持久化、不写任何配置。 */
+    function openContactSupportModal() {
+      /* 重复打开：no-op，聚焦当前弹窗 */
+      if (mpModal && mpModal.classList && mpModal.classList.contains("zu-cs-ov")) {
+        var againBtn = mpModal.querySelector(".zu-mp-close");
+        if (againBtn && againBtn.focus) againBtn.focus();
+        return mpModal;
+      }
+      var triggerEl = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (panel.querySelector(".zu-settings-contact") || null);
+      var ZU_CS_META = [
+        { type: "contact", icon: "chat", accent: "zu-cs-ico-contact", title: L("联系我", "Contact me"),
+          hint: L("微信扫码 · 交流与建议", "Scan with WeChat · Feedback & discussion") },
+        { type: "support", icon: "coffee", accent: "zu-cs-ico-support", title: L("打赏我", "Support me"),
+          hint: L("微信扫码 · 请作者喝杯咖啡", "Scan with WeChat · Buy the author a coffee") }
+      ];
+      var OVERVIEW_TITLE = L("联系与支持", "Contact & Support");
+      var bodyHtml = '<div class="zu-cs-overview"><p class="zu-cs-sub">' +
+        L("欢迎交流使用体验，感谢每一份对开源项目的支持。", "Feedback and discussion are welcome. Thank you for every bit of support for this open-source project.") + '</p><div class="zu-cs-cards">';
+      for (var mi = 0; mi < ZU_CS_META.length; mi++) {
+        var mm = ZU_CS_META[mi];
+        bodyHtml += '<article class="zu-cs-card zu-cs-card-' + mm.type + '"><h3 class="zu-cs-card-title"><span class="zu-cs-ico ' + mm.accent + '" aria-hidden="true">' + zuIcon(mm.icon, 17) + '</span>' + mm.title + '</h3>' +
+          '<div class="zu-cs-qrbox" data-zu-cs-box="' + mm.type + '"></div>' +
+          '<p class="zu-cs-hint">' + mm.hint + '</p></article>';
+      }
+      bodyHtml += '</div></div>' +
+        '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>';
+
+      var gen = 0;                                  /* 弹窗代际：主题换装/清理时递增，旧回调一律丢弃 */
+      var cardStyle = { contact: "art", support: "art" };   /* 当前生效样式；主题切换保持标准码选择 */
+      var cardFailed = { contact: false, support: false };  /* 该卡 art→standard 链耗尽，等待重试 */
+      var cardAttempt = { contact: 0, support: 0 };
+
+      function metaOf(type) {
+        for (var i = 0; i < ZU_CS_META.length; i++) if (ZU_CS_META[i].type === type) return ZU_CS_META[i];
+        return ZU_CS_META[0];
+      }
+      function assetOf(type, style) {
+        var a = typeof ZU_CS_QR_ASSETS === "undefined" ? null : ZU_CS_QR_ASSETS[type];
+        if (!a) return "";
+        if (style === "standard") return a.standard || "";
+        return themeDark ? (a.artDark || "") : (a.artLight || "");
+      }
+      function setLive(text) {
+        var live = ov.querySelector(".zu-cs-live");
+        if (live && live.textContent !== undefined) live.textContent = text || "";
+      }
+      function failBox(type) {
+        var box = document.createElement("div");
+        box.className = "zu-cs-qr zu-cs-qr-fail";
+        var t = document.createElement("span");
+        t.className = "zu-cs-failtext";
+        t.textContent = L("二维码暂不可用", "QR code temporarily unavailable");
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "zu-cs-retry zu-cs-btn";
+        btn.textContent = L("重试", "Retry");
+        btn.addEventListener("click", function () {
+          if (!ov.isConnected) return;
+          cardFailed[type] = false;          /* 状态机 Retry：同卡新尝试，重置为艺术码加载 */
+          cardStyle[type] = "art";
+          cardAttempt[type]++;
+          renderQr(ov.querySelector('[data-zu-cs-box="' + type + '"]'), type);
+        });
+        box.appendChild(t);
+        box.appendChild(btn);
+        return box;
+      }
+      /* 渲染一张二维码：按当前 cardStyle 装载；同一次尝试内 art 失败自动降级 standard 一次，
+       * standard 再失败置 cardFailed 并给占位（状态机 LoadingArt/LoadingStandard/Failed）。 */
+      function renderQr(container, type) {
+        if (!container) return;
+        container.innerHTML = "";
+        if (cardFailed[type] || !assetOf(type, cardStyle[type]) || !assetOf(type, "standard")) {
+          cardFailed[type] = true;
+          container.appendChild(failBox(type));
+          return;
+        }
+        var meta = metaOf(type);
+        var img = document.createElement("img");
+        img.className = "zu-cs-img";
+        img.alt = meta.title + L("微信二维码", " WeChat QR code");
+        img.draggable = false;
+        var myGen = gen, myAttempt = ++cardAttempt[type], seq = 0;
+        function alive() { return myGen === gen && myAttempt === cardAttempt[type] && ov.isConnected && img.isConnected; }
+        function assign(src) { seq++; img.__zuCsSeq = seq; img.src = src; }
+        img.addEventListener("load", function () {
+          if (!alive() || img.__zuCsSeq !== seq) return;
+          setLive("");
+        });
+        img.addEventListener("error", function () {
+          if (!alive() || img.__zuCsSeq !== seq) return;
+          if (cardStyle[type] === "art") {
+            cardStyle[type] = "standard";    /* 同一尝试内自动降级同类型标准码一次，绝不跨卡替换 */
+            assign(assetOf(type, "standard"));
+            return;
+          }
+          cardFailed[type] = true;
+          container.innerHTML = "";
+          container.appendChild(failBox(type));
+          setLive(meta.title + L("二维码加载失败", " QR code failed to load"));
+        });
+        container.appendChild(img);
+        assign(cardStyle[type] === "standard" ? assetOf(type, "standard") : assetOf(type, "art"));
+      }
+      var ov = openMpShell(OVERVIEW_TITLE, bodyHtml);
+      ov.classList.add("zu-cs-ov");   /* openMpShell 写死 className，弹窗专属样式靠此后加类生效（v342 同款） */
+      /* Tab 焦点循环（捕获相，随弹窗清理摘除） */
+      var tabTrap = function (e) {
+        if (e.key !== "Tab") return;
+        var nodes = ov.querySelectorAll("button");
+        var els = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el.hidden) continue;
+          if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) continue;
+          els.push(el);
+        }
+        if (!els.length) return;
+        var active = document.activeElement;
+        var inside = active && ov.contains ? ov.contains(active) : false;
+        if (e.shiftKey && (active === els[0] || !inside)) { e.preventDefault(); els[els.length - 1].focus(); }
+        else if (!e.shiftKey && (active === els[els.length - 1] || !inside)) { e.preventDefault(); els[0].focus(); }
+      };
+      document.addEventListener("keydown", tabTrap, true);
+      /* 清理：走 mpWaiters（cleanupMpModal 关壳时统一回调），还焦仅在入口仍存在时执行（状态机 Dispose） */
+      function csCleanup() {
+        var idx = mpWaiters.indexOf(csCleanup);
+        if (idx >= 0) mpWaiters.splice(idx, 1);
+        gen++;
+        document.removeEventListener("keydown", tabTrap, true);
+        if (triggerEl && triggerEl.focus && triggerEl.isConnected !== false) { try { triggerEl.focus(); } catch (e) { } }
+      }
+      mpWaiters.push(csCleanup);
+      /* 主题换装：包装 mpModalThemeSync（壳自带 zu-light 同步之后追加）——艺术码重取当前主题资源并
+       * 递增 gen 作废旧回调；保持标准码选择（状态机 Theme changed）。 */
+      var prevThemeSync = mpModalThemeSync;
+      mpModalThemeSync = function (lite) {
+        if (prevThemeSync) prevThemeSync(lite);
+        if (!ov.isConnected) return;
+        gen++;
+        for (var i = 0; i < ZU_CS_META.length; i++) {
+          var type = ZU_CS_META[i].type;
+          if (cardFailed[type]) continue;
+          /* 艺术码重取新主题资源；标准码卡（含降级在途）也照常重渲染以保持选择——
+           * 否则在途标准码回调被 gen 作废后无人重建，后续 error 会被吞掉（R2 MINOR-1） */
+          renderQr(ov.querySelector('[data-zu-cs-box="' + type + '"]'), type);
+        }
+      };
+      for (var ri = 0; ri < ZU_CS_META.length; ri++) renderQr(ov.querySelector('[data-zu-cs-box="' + ZU_CS_META[ri].type + '"]'), ZU_CS_META[ri].type);
+      var closeBtn = ov.querySelector(".zu-mp-close");
+      if (closeBtn && closeBtn.focus) closeBtn.focus();   /* 打开时聚焦可见关闭按钮 */
       return ov;
     }
     /* 模型选择弹窗：勾选（已添加默认不选/新模型默认全选）、搜索、快捷批选，确认后
@@ -3181,7 +3324,7 @@
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-contact")) {
-        openContactModal();
+        openContactSupportModal();
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-feedback")) {

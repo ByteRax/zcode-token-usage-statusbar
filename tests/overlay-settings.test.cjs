@@ -1659,17 +1659,19 @@ test('v342 contact button sits left of feedback with localized copy', () => {
     syncUpdate: () => {}, syncSettingsScroll: () => {},
   };
   vm.runInNewContext(buildSource + '\nbuildPanel();', context);
-  assert.match(context.panel.innerHTML, /class="zu-settings-contact">联系我<\/button>/);
+  assert.match(context.panel.innerHTML, /class="zu-settings-contact">联系与支持<\/button>/);
   assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') > context.panel.innerHTML.indexOf('zu-settings-foot-spacer'));
   assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') < context.panel.innerHTML.indexOf('class="zu-settings-feedback"'));
   context.state.lang = 'en';
   vm.runInNewContext('buildPanel();', context);
-  assert.match(context.panel.innerHTML, /class="zu-settings-contact">Contact me<\/button>/);
+  assert.match(context.panel.innerHTML, /class="zu-settings-contact">Contact & Support<\/button>/);
 });
-test('v342 contact click opens the QR modal via the shared shell', () => {
-  assert.match(source, /function openContactModal\(\)/);
-  assert.ok(source.includes('http://qiniu.tanranran.cn/wechat.webp'));   // https 该域不可达（实测无响应），恒走 http 直链
-  assert.match(source, /openMpShell\(L\("联系我", "Contact me"\)/);
+test('v652 contact click opens the contact-support modal via the shared shell', () => {
+  assert.match(source, /function openContactSupportModal\(\)/);
+  assert.ok(!source.includes('qiniu'), '旧维护者图床直链必须清理干净（弹窗已内嵌本地资源）');
+  assert.ok(!readOverlayPart('09-instance-settings-and-notes.js').includes('zu-ct-'), '09 分片旧 zu-ct-* 类名必须清理干净（改为 zu-cs-* 体系）');
+  assert.ok(!/\.zu-ct-[a-z-]+\{/.test(readOverlayPart('06-instance-dom-and-styles.js')), '06 分片无 .zu-ct-* 样式规则（代际台账历史行除外）');
+  assert.ok(!/\/\*\s*v342 联系我弹窗/.test(source), '旧 v342 弹窗实现已整体替换');
   const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
   let handler;
   let contactOpens = 0, pluginCalls = 0;
@@ -1680,7 +1682,7 @@ test('v342 contact click opens the QR modal via the shared shell', () => {
       querySelector: () => ({ scrollTop: 0 }),
     },
     window: { open: () => { throw new Error('unexpected window.open'); } },
-    openContactModal: () => { contactOpens++; },
+    openContactSupportModal: () => { contactOpens++; },
     syncSettingsScroll: () => {},
     pluginRequest: () => { pluginCalls++; },
   };
@@ -1689,36 +1691,26 @@ test('v342 contact click opens the QR modal via the shared shell', () => {
   assert.equal(contactOpens, 1);
   assert.equal(pluginCalls, 0);
 });
-test('v342 openContactModal runs for real: shell tag, qr img attrs and error fallback', () => {
-  const fnSource = extract('    function openContactModal() {', '    /* 模型选择弹窗：勾选');
-  let shellArgs = null;
-  const img = { hidden: false, isConnected: true, parentNode: {}, handlers: {}, addEventListener: (t, fn) => { img.handlers[t] = fn; } };
-  const note = { hidden: true };
-  const ov = { tags: new Set(), querySelector: sel => sel === '.zu-ct-img' ? img : sel === '.zu-ct-note' ? note : null };
-  ov.classList = { add: c => ov.tags.add(c) };
-  const detach = () => { img.isConnected = false; img.parentNode = null; };   // 双附件信号联动，防绑死单一实现
-  const ctx = {
-    L: (zh, en) => zh,
-    openMpShell: (title, body) => { shellArgs = [title, body]; return ov; },
-  };
-  vm.runInNewContext(fnSource + '\nvar ov = openContactModal();', ctx);
-  assert.equal(shellArgs[0], '联系我');
-  assert.match(shellArgs[1], /class="zu-ct-img" src="http:\/\/qiniu\.tanranran\.cn\/wechat\.webp" width="600" height="600"/);
-  assert.match(shellArgs[1], /class="zu-ct-note" hidden/);
-  assert.ok(ov.tags.has('zu-ct-ov'), '收窄卡宽覆写依赖此后加类（变异守卫）');
-  assert.ok(source.includes('.zu-ct-img[hidden]{display:none}'), '作者 display:block 压过 UA [hidden]，error 兜底依赖此规则实际显隐');
-  assert.equal(typeof img.handlers.error, 'function');
-  img.handlers.error();
-  assert.equal(img.hidden, true);
-  assert.equal(note.hidden, false);
-  img.hidden = false; note.hidden = true;
-  detach();   // 弹窗已关（外壳移除）：双附件信号同假，守卫短路
-  img.handlers.error();
-  assert.equal(img.hidden, false);
-  assert.equal(note.hidden, true);
+test('v652 contact-support modal source contract: single view, inline assets, no save/enlarge/notice', () => {
+  const fnSource = extract('    function openContactSupportModal() {', '    /* 模型选择弹窗：勾选');
+  assert.match(fnSource, /openMpShell\(OVERVIEW_TITLE, bodyHtml\)/, '壳调用保持二参原样（本轮零壳改动）');
+  assert.match(fnSource, /ov\.classList\.add\("zu-cs-ov"\)/, '弹窗专属样式靠此后加类生效（openMpShell 写死 className，变异守卫）');
+  assert.match(fnSource, /ZU_CS_QR_ASSETS/, '二维码只来自内嵌资产分片');
+  assert.match(fnSource, /themeDark \? \(a\.artDark/, '按宿主主题取深/浅艺术码');
+  assert.match(fnSource, /document\.addEventListener\("keydown", tabTrap, true\)/, 'Tab 焦点循环注册在捕获相');
+  assert.match(fnSource, /mpWaiters\.push\(csCleanup\)/, '清理走 mpWaiters（关壳统一回调）');
+  assert.ok(fnSource.indexOf('http://') < 0 && fnSource.indexOf('https://') < 0, '弹窗实现零网络 URL（内嵌 data URI）');
+  assert.ok(fnSource.indexOf('zu-cs-save') < 0 && fnSource.indexOf('zu-cs-style') < 0 && fnSource.indexOf('zu-cs-back') < 0 && fnSource.indexOf('saveStandard') < 0, '放大态/保存链/样式切换已按用户拍板整体移除');
+  assert.equal(fnSource.indexOf('开源不易'), -1, '致谢区文案已按用户拍板移除');
+  const dom = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.match(dom, /"\.zu-cs-img\{display:block;width:100%;height:100%;object-fit:contain\}"/, '二维码正方形 contain 不变形（06 分片样式）');
+  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0}'), '桌面 520px 弹窗 + 20px 内边距');
+  assert.ok(dom.includes('@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}'), '窄可用宽度单列');
+  assert.equal(dom.indexOf('.zu-cs-enlarged'), -1, '放大态样式已移除');
+  assert.equal(dom.indexOf('zu-cs-notice'), -1, '致谢区样式已移除');
 });
 test('v342 mp shell Esc is capture-phase with cleanup removing the same flag', () => {
-  const shellSource = extract('    function openMpShell(titleText, bodyHtml) {', '    /* v342 联系我弹窗：设置底栏入口');
+  const shellSource = extract('    function openMpShell(titleText, bodyHtml) {', '    /* v652 联系与支持弹窗：');
   const cleanupSource = extract('    function cleanupMpModal() {', '    /* 供应商归属');
   const removed = [];
   function makeOvStub() {
@@ -1757,7 +1749,6 @@ test('v342 mp shell Esc is capture-phase with cleanup removing the same flag', (
   assert.deepEqual(removed, [['keydown', esc, true]], 'cleanup 以同一 capture flag 摘除监听');
   assert.equal(ctx.mpModal, null);
 });
-
 /* ---------- v83：万/亿单位开关（默认开、仅中文）+ K/M/B 的 B 档 ---------- */
 test('万/亿 preference defaults on, honours only an explicit "0" and round-trips through persist', () => {
   const stateSource = extract('  var LS = {', '  /* ---------- 多实例注册表');
