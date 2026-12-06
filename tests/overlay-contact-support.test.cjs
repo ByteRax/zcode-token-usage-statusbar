@@ -258,8 +258,8 @@ test('open: one shared-shell modal, two themed art cards, close button focused, 
   assert.equal(ov.querySelector('.zu-mp-title').textContent, '联系与支持');
   assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '联系与支持');
   assert.ok(ov.querySelector('.zu-cs-live'), 'live region 存在');
-  assert.equal(ov.querySelector('.zu-cs-notice'), null, '致谢区已按用户拍板移除');
-  assert.equal(ov.querySelector('[data-zu-cs-enlarged]'), null, '放大态已按用户拍板移除');
+  assert.ok(ov.querySelector('.zu-cs-notice') === null, '致谢区已按用户拍板移除');
+  assert.ok(ov.querySelector('[data-zu-cs-enlarged]') === null, '放大态已按用户拍板移除');
 });
 
 test('reopen while open: no second modal, focus lands on close', () => {
@@ -313,9 +313,9 @@ test('theme flip: art reloads with other theme asset, stale callbacks ignored', 
   ctx.themeDark = false;
   ctx.mpModalThemeSync(false);   // 壳主题同步（包装后追加弹窗逻辑）
   assert.equal(ov.querySelector('[data-zu-cs-box="contact"] img').src, ctx.ZU_CS_QR_ASSETS.contact.artLight, '艺术码按新主题重取');
-  assert.notEqual(ov.querySelector('[data-zu-cs-box="contact"] img'), staleImg);
+  assert.ok(ov.querySelector('[data-zu-cs-box="contact"] img') !== staleImg);
   staleImg.dispatch('error');
-  assert.equal(ov.querySelector('[data-zu-cs-box="contact"] .zu-cs-retry'), null, '旧主题回调作废：error 不改变状态');
+  assert.ok(ov.querySelector('[data-zu-cs-box="contact"] .zu-cs-retry') === null, '旧主题回调作废：error 不改变状态');
   const supportImg = ov.querySelector('[data-zu-cs-box="support"] img');
   assert.equal(supportImg.src, ctx.ZU_CS_QR_ASSETS.support.artLight, '另一张卡同样换装');
 });
@@ -331,7 +331,7 @@ test('theme flip keeps standard choice: card re-renders as standard (choice kept
   assert.notEqual(after, stdImg, '换装对标准码卡也重渲染（旧在途回调随 gen 作废，R2 MINOR-1 修复语义）');
   assert.equal(after.src, ctx.ZU_CS_QR_ASSETS.contact.standard, '标准码选择保持：不回跳艺术码（变异 h 的防守用例）');
   assert.equal(after.isConnected, true);
-  assert.equal(ov.querySelector('[data-zu-cs-box="contact"] .zu-cs-retry'), null, '有效标准码不进占位');
+  assert.ok(ov.querySelector('[data-zu-cs-box="contact"] .zu-cs-retry') === null, '有效标准码不进占位');
 });
 
 test('theme flip during in-flight standard fallback: subsequent error still lands in retry', () => {
