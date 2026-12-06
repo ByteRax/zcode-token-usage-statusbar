@@ -1203,8 +1203,9 @@ class LargeFixtureTests(UsageDetailBase):
             timings[name] = best
             if best >= 2.0:
                 load1 = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
-                # 与 JS 侧同族门（!process.env.CI，check_runtime._env_says_ci 同语义）对齐：CI 共享
-                # runner 上饱和也照红，不给「真劣化被转成 skip」留通道；仅本机饱和才声明不可测跳过。
+                # 与 JS 侧同族门（!process.env.CI）对齐：CI 共享 runner 上饱和也照红，不给
+                # 「真劣化被转成 skip」留通道；仅本机饱和才声明不可测跳过。CI 判定取 GitHub
+                # Actions 二键，per-key 判定与 check_runtime._env_says_ci 同款（键集是其子集）。
                 is_ci = any(os.environ.get(k, "").strip().lower() not in ("", "0", "false")
                             for k in ("CI", "GITHUB_ACTIONS"))
                 if load1 > 2.0 * (os.cpu_count() or 1) and not is_ci:
