@@ -65,9 +65,29 @@ def load_modules(tag):
     类对象彼此独立，`mock.patch.object` 不会串到别的测试文件。"""
     saved = list(sys.path)
     try:
-        return load_module("assets_query_" + tag, MODULE), load_fixture_module(tag)
+        return _unsliced(load_module("assets_query_" + tag, MODULE)), load_fixture_module(tag)
     finally:
         sys.path[:] = saved              # 被测模块为了 import 同目录的 zusage 改了 sys.path，不带给别的测试
+
+
+UNSLICED_MS = 24 * 60 * 60 * 1000        # 测试里 worker 的缺省时间片：实际上不按墙钟切分
+
+
+def _unsliced(aq):
+    """把加载出来的模块的 `Worker` 换成「缺省时间片不设墙钟上限」的子类。
+
+    产品按墙钟时间片推进索引（登记范围时一片、之后每帧一片），这是设计行为；机器满载时一片可能只扫了一两个成员，
+    那一刻的 list / snapshot 是 `complete` 为假的中间态。绝大多数用例的前提是「登记之后索引已经建完」，原先靠
+    缺省的 250 毫秒够用来保证——满载时不够，翻页用例就会拿没建完的全量去比建完之后的各页。要验证分片推进的用例
+    显式传 0（每片恰好一个成员），不受这里影响。"""
+    class Worker(aq.Worker):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("open_slice_ms", UNSLICED_MS)
+            kwargs.setdefault("slice_ms", UNSLICED_MS)
+            super().__init__(*args, **kwargs)
+
+    aq.Worker = Worker
+    return aq
 
 
 class FixtureCase(unittest.TestCase):
