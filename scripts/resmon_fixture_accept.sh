@@ -73,7 +73,7 @@ node -e 'setTimeout(()=>{},2500)'   # 等 overlay 启动、首帧到位
 # 3) 验收脚本本体（断言 / 截图 / restore 一字不改）
 #    --focus-emulation：无头页默认没有焦点，CDP 鼠标点击不会移动焦点；真实窗口里点按钮会让按钮拿到焦点。
 #    不开的话，「点页签切不动」这类只在有焦点的页面上才出现的问题在夹具里永远测不出来。
-#    整棵进程树要看门狗时从外面套（运行方式见 .zcode/rules/tests.md §4），脚本自己不依赖本机临时工具。
+#    整棵进程树要看门狗时从外面套（运行方式见 docs/rules/tests.md §4），脚本自己不依赖本机临时工具。
 cd "$ROOT"
 ARGS=(scripts/resmon_live_accept.cjs --port $PORT --max-ms 480000 --allow-esc --allow-patches --focus-emulation)   # 无头夹具里可以走真实 Escape 键、可以经旁路装补丁
 [ -n "$OUT" ] && ARGS+=(--out "$OUT")

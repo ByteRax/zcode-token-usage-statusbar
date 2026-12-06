@@ -27,7 +27,7 @@
 - **预检 DAG**：一条命令跑完 [AGENTS.md](../AGENTS.md) 的全部基础检查，分五个阶段依次执行：根产物语法 → 构建与副本一致性 → 油猴脚本构建 → 两份产物的语法检查 → 只读核对。同一阶段内的步骤都已证明只读且互不依赖，最多 2 个并行；任一步失败后不再启动新步骤，已启动的等它结束。完成轮询（20 毫秒）与看门狗采样（250 毫秒）解耦，几十毫秒的步骤不必空等一个采样间隔。通过行是 `[通过] 语法检查 9 项，构建与副本一致性 4 项，油猴脚本构建 1 项`。
 - **构建校验只跑一次**：桌面、额度、模型拉取、采样器、宠物素材库五个构建器的 `--check` 只在 `sync_plugin.py --check` 的进程内各跑一次，不再另起五个 `build_*.py --check`。因此 `sync_plugin.py --check` 必须只读（不建插件目录），缺构建脚本按失败处理而不是静默跳过；失败时它打印 `构建校验失败: scripts/<构建器>` 或 `缺少构建脚本: scripts/<构建器>`，`check_all` 据此把这一步归到具体构建器名下。不提供跳过构建校验的通道。
 - 油猴产物不入库（[构建规格](mobile-userscript-build.md)），所以脚本不从仓库根读 `.user.js`，而是按当前源码构建到临时工作目录的子目录，快检查结束即删该子目录；跑测试时工作目录保留给日志，没有测试可跑或快检查失败时整个目录一并清掉。工作目录的前缀 `zusage-check-` 是 CI 失败时上传日志的路径契约。
-- 测试文件通配由脚本自己展开，不依赖 shell（仓库路径含 `[` 时也照常展开；缺省的仓库根在调用时才取模块变量 `ROOT`，借用别的工作树的脚本时改 `ROOT` 即生效）；Python 一律用 `sys.executable`，`--node` 指定别的 Node（Windows 开发机用宿主自带的 Node，见 [tests.md](../.zcode/rules/tests.md) §1）。
+- 测试文件通配由脚本自己展开，不依赖 shell（仓库路径含 `[` 时也照常展开；缺省的仓库根在调用时才取模块变量 `ROOT`，借用别的工作树的脚本时改 `ROOT` 即生效）；Python 一律用 `sys.executable`，`--node` 指定别的 Node（Windows 开发机用宿主自带的 Node，见 [tests.md](../docs/rules/tests.md) §1）。
 - 子进程环境自带 `ELECTRON_RUN_AS_NODE=1`（语法检查、构建检查与两套测试的子进程一并带上）：`--node` 可以直接指向宿主的 `ZCode.exe`，不必自己导出这个变量（缺了它 Electron 以客户端身份启动，`--check` 落空）。
 - 子进程输出按字节读：先按 UTF-8 严格解，解不开再按区域代码页解。它不改子进程的编码，默认代码页下的问题照旧会在测试里暴露，这里只是把它们读对。
 - 子进程起不来（PATH 里没有 `node`）算那一条失败，输出里给出 `--node` 指引，不给一段 traceback。
@@ -42,7 +42,7 @@
 - **看门狗能力如实上报**：取不到进程表的 POSIX（`ps` 起不来）、挂不上 Job 的 Windows（Job Object 创建失败、挂入被拒或恢复失败）都是 `degraded`，报告的 `resources.watchdog` 写 `degraded` 并在 `resources.degraded` 列出原因，不声称「受保护」。
 - **`--profile`**：打印预检逐步耗时与最慢测试排行（Node 取 TAP 顶层的 `duration_ms`，Python 由带计时的运行器落到工作目录的 `python-profile.json`），并写进报告的 `profile`；不改变执行范围与判定。
 - **`--report-json PATH`**：原子写出结构化报告（同目录临时文件加 `os.replace`，读的一方要么看到完整的旧文件、要么看到完整的新文件）。字段：`verdict` / `complete` / `requested_mode` / `effective_mode`、`steps`（预检逐步退出码与耗时）、`suites`（逐套计数、失败名、计划与实际执行的批数）、`profile`、`resources`（并发预算、Node 版本与旗标支持、看门狗能力）、前后指纹。只记工作树的目录名，不记环境变量、工作树绝对路径与任何凭据；预检失败同样落报告。路径可以是任何位置，唯独不能覆盖仓库里已跟踪的文件。
-- 它不替人做判断：相对基线的新增失败与既有环境红灯的定责，仍按 [tests.md](../.zcode/rules/tests.md) §3 的双树基线法。
+- 它不替人做判断：相对基线的新增失败与既有环境红灯的定责，仍按 [tests.md](../docs/rules/tests.md) §3 的双树基线法。
 - **`[--mem-mb N] [--timeout S] --guard -- <命令…>`**：把一条命令放进同一套看门狗里跑，用来排查疑似挂死或失控的单个测试文件（看门狗选项写在 `--guard` 之前）。子进程输出原样透传；退出码是子进程的退出码，被看门狗终止（内存超限或超过 `--timeout` 秒）为 3。等待中被中断（KeyboardInterrupt，或 SIGTERM / SIGHUP——处理器里按中断处理）时同样先把被守护命令的整棵进程树收干净再抛出异常；被守护命令被外部信号杀死时退出码是 Python 口径的负数（经 `sys.exit` 后 shell 看到的是 256 加信号编号）。`--mem-mb` 须为正整数，`--timeout` 须为非负的有限秒数（0 表示不限；`nan` 会让时限判定恒为假，按用法错误拒绝）。`node --test` 运行器被单独杀掉时，它为各测试文件起的子进程会被过继给 launchd 继续跑——2026-11-28 四个这样的孤儿测试进程合计涨到约 408 GiB，把 48 GB 的机器吃到 watchdog panic；挂死排查一律走这里，或直跑单文件（`node --test-name-pattern=<用例> tests/x.test.cjs` 是单进程，没有可成为孤儿的子进程），不要用 `spawnSync` 的超时、`spawn().kill()` 或 `timeout` 命令只包运行器。
 
 ## 保守选测 `scripts/check_impact.py` + `scripts/check_impact_rules.json`
@@ -71,16 +71,16 @@
 
 ## 选择性部署 `scripts/deploy_hot.py`
 
-纪律来自 [install-release.md](../.zcode/rules/install-release.md) §2「热修纪律」与「部署后必须验证重注入」，脚本把这条流程固化：
+纪律来自 [install-release.md](../docs/rules/install-release.md) §2「热修纪律」与「部署后必须验证重注入」，脚本把这条流程固化：
 
 - **范围**：只处理热文件（`overlay.js`、`turn-stats.js`、`zusage.py`、`token_rate.py`、`usage_stats.py`、`token_pricing.py` 与八个主进程 `.cjs` 子模块）。`inject-main.cjs` 是冷文件，脚本拒绝部署并提示走可信同步。
 - **甄别**：逐文件比较工作树与运行目录。相同就跳过。不同时，运行目录里的字节必须等于某个基线版本（`HEAD`、`fork/main` 或两者的 merge-base 里的同一文件），否则判为「运行目录领先或被热修」，这个文件不部署、不覆盖，原样报告。运行文件是只读的同样按受保护处理，计入受阻。
-- **写入**：新内容写进运行目录内的临时文件（`runtime_lock.bounded_mkstemp`，保留原扩展名），`.js`/`.cjs` 过 `node --check`（用的是 `--node` 指定的那个可执行文件，子进程自带 `ELECTRON_RUN_AS_NODE=1`）、`.py` 过 `ast.parse`；写前再比对一次运行文件与甄别时读到的字节，不一致就停下（宿主更新或别的会话可能在并发改写）。语法检查过了才备份为 `.pre-<原因>-<时间戳>-<文件名>`（在 [install-release.md](../.zcode/rules/install-release.md) §2 模板的 `<时间戳>` 后追加 `-<文件名>`，同批部署多个文件互不覆盖）——失败的部署不留备份和临时文件。随后原子替换并保留权限位：目标被瞬时句柄占住（Windows 上的杀毒、搜索索引）时有界重试，持续被拒就如实报失败；写后回读比对；确保 mtime 前进。
+- **写入**：新内容写进运行目录内的临时文件（`runtime_lock.bounded_mkstemp`，保留原扩展名），`.js`/`.cjs` 过 `node --check`（用的是 `--node` 指定的那个可执行文件，子进程自带 `ELECTRON_RUN_AS_NODE=1`）、`.py` 过 `ast.parse`；写前再比对一次运行文件与甄别时读到的字节，不一致就停下（宿主更新或别的会话可能在并发改写）。语法检查过了才备份为 `.pre-<原因>-<时间戳>-<文件名>`（在 [install-release.md](../docs/rules/install-release.md) §2 模板的 `<时间戳>` 后追加 `-<文件名>`，同批部署多个文件互不覆盖）——失败的部署不留备份和临时文件。随后原子替换并保留权限位：目标被瞬时句柄占住（Windows 上的杀毒、搜索索引）时有界重试，持续被拒就如实报失败；写后回读比对；确保 mtime 前进。
 - **取证**：部署前后各取一次渲染端代际（`scripts/hot_evidence.cjs` 经本机调试端口读 `window.__zusageGen` 与诊断对象里的版本），最多等 `--wait` 秒（默认 90）看代际是否递增；`zusage.py` 另看常驻进程是否更替（POSIX 用 `pgrep`，Windows 用 PowerShell 的 CIM 查询按命令行筛）。取不到证据（调试端口不可达、窗口被后台节流）就如实写「已部署、待重注入验证」。只有部署成功的文件才会出现在「主进程模块…已部署」里。
 - `--dry-run` 只做甄别并打印计划，不写任何文件；`--reason` 必填，进备份名（单独备份清理模式除外）。不提供强制覆盖：被保护住的文件由人按规则处理。
 - **备份保留 `--prune-backups`**：既可在一次真实部署全部写入并核对成功后作为收尾步执行，也可单独使用（不带 `--reason`，不部署、只清理）；`--dry-run` 对它同样生效（只打印将删清单，不删）。
 - **只认严格属于本工具的备份**：名字完整匹配 `.pre-<原因>-<时间戳>-<文件名>`——`<文件名>` 必须属于本工具的文件全集（`HOT_FILES` ∪ `COLD_FILES`），`<原因>` 符合 `--reason` 的字符集与长度，`<时间戳>` 能按本脚本 `%Y%m%d-%H%M%S` 格式解析；其余一律不碰：`.tmp-*`、目录、无时间戳的 `.pre-x`、时间戳解析不了的、`<文件名>` 不在全集里的（如手工部署 `renderer_bridge.py`、`runtime_lock.py` 留下的备份——它们不是本工具部署的文件）、符号链接与重解析点（跳过，不跟随）。engine-patch.cjs 的 `.pre-acthreshold-*` 引擎备份写在客户端 resources 目录（不在运行目录），且名字不含部署文件名段，与清理天然不相交。全仓只有 `scripts/deploy_hot.py` 产出 `.pre-<原因>-<时间戳>-<文件名>` 这一形状（2026-12-04 grep 核对；`sysmon-client.cjs` 只把顶层 `.pre-*`/`.tmp-*` 归入 backups 角色行展示，不产出）。
-- **保留规则**（模块级命名常量，不新增 config 键）：每个目标名保留最新 `BACKUP_KEEP_PER_TARGET = 10` 个；备份时间距今不足 `BACKUP_MIN_AGE_S = 24 小时` 的一律不删（哪怕超过 10 个）；本次运行刚创建的备份永不删。这条保留策略就是给 [install-release.md](../.zcode/rules/install-release.md) §2「热修纪律」的手动恢复路径留证据——`deploy_hot.py` 判断运行目录某文件是否为自己的中间构建时，拿以前的备份与 `fork/main` 逐字节比对佐证归属；备份删光会让「确认是自己的中间构建」失去依据，保留最新 10 个 + 24 小时地板保住最近一周内活跃目标的取证窗口。
+- **保留规则**（模块级命名常量，不新增 config 键）：每个目标名保留最新 `BACKUP_KEEP_PER_TARGET = 10` 个；备份时间距今不足 `BACKUP_MIN_AGE_S = 24 小时` 的一律不删（哪怕超过 10 个）；本次运行刚创建的备份永不删。这条保留策略就是给 [install-release.md](../docs/rules/install-release.md) §2「热修纪律」的手动恢复路径留证据——`deploy_hot.py` 判断运行目录某文件是否为自己的中间构建时，拿以前的备份与 `fork/main` 逐字节比对佐证归属；备份删光会让「确认是自己的中间构建」失去依据，保留最新 10 个 + 24 小时地板保住最近一周内活跃目标的取证窗口。
 - **删除失败**（Windows 共享冲突、句柄占用等）如实报告文件名，不做激进重试；清理出错不让一次已成功的部署被判失败，但收尾摘要要写明清理未完成的数量，单独清理模式下有删失败的以非零退出。
 
 ## 验收

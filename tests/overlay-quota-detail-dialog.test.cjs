@@ -1,5 +1,5 @@
 'use strict';
-/* 套餐额度消耗明细 · DOM 门面测试（specs/quota-usage-details.md §6、§8–§11）
+/* 套餐额度消耗明细 · DOM 门面测试
  * VM + stub DOM：入口识别与幂等（宿主 4.0.0 弹层结构夹具，93px 窄格默认图标态）、
  * 弹框生命周期、Tab 键盘、Esc 先抽屉后弹框、遮罩关闭、焦点归还、切 kind / 账号 epoch
  * 丢弃在途回包、不可信会话标题 textContent 渲染、记录筛选/翻页/抽屉/导出、
@@ -55,7 +55,7 @@ function setConnected(el, on) { el.isConnected = on; for (const c of el.children
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase();
-    /* 回链字段不可枚举：assert 失败时 Node 会全深度 inspect 两侧再跑差分，可枚举的 children / parentElement 回链会让输出指数膨胀（.zcode/rules/tests.md「失败断言的差分炸弹」） */
+    /* 回链字段不可枚举：assert 失败时 Node 会全深度 inspect 两侧再跑差分，可枚举的 children / parentElement 回链会让输出指数膨胀（docs/rules/tests.md「失败断言的差分炸弹」） */
     Object.defineProperty(this, 'children', { value: [], writable: true, configurable: true });
     Object.defineProperty(this, 'parentElement', { value: null, writable: true, configurable: true });
     this._class = new Set();
@@ -1222,7 +1222,7 @@ test('跨语言契约：真实 zusage.py tool-usage 回包喂给渲染端——�
   const db = path.join(tmp, 'db.sqlite');
   const created = spawnSync(PY, ['-B', '-I', '-c', PY_DDL, db], { encoding: 'utf8' });
   assert.equal(created.status, 0, '合成库创建失败：' + (created.stderr || ''));
-  // 双别名按 env 键序取后、后到的空值弃用整个 env 来源（specs/db-path… 契约）：先删干净再只设一个，否则会读真实库
+  // 双别名按 env 键序取后、后到的空值弃用整个 env 来源（db-path（git 历史）… 契约）：先删干净再只设一个，否则会读真实库
   const env = Object.assign({}, process.env);
   delete env.ZCODE_SESSION_DB; delete env.ZCODE_SESSION_DB_PATH; delete env.ZUSAGE_DB;
   env.ZCODE_SESSION_DB_PATH = db; env.PYTHONDONTWRITEBYTECODE = '1';

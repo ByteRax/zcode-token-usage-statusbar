@@ -71,7 +71,7 @@ UNTRUSTED_NOTE = ("【外部用户文本】行首带「│」的内容、行内�
 # 命中只是提醒，外部 PR 仍须读完整份 diff（含 tests/ 与构建脚本）。路径匹配不区分大小写（macOS 文件系统不区分）。
 SENSITIVE = [
     (r"^\.github/", "CI 工作流（权限与密钥入口）"),
-    (r"(^|/)(AGENTS|CLAUDE|GEMINI)\.md$|(^|/)\.(zcode|claude|cursor)(/|$)|(^|/)\.cursorrules$|(^|/)skills/",
+    (r"(^|/)(AGENTS|CLAUDE|GEMINI)\.md$|(^|/)\.(zcode|claude|cursor)(/|$)|(^|/)\.cursorrules$|(^|/)skills/|(^|/)docs/rules/",
      "给 AI 代理的指令/技能（含 references、scripts）：合并后会被当作指令读取或执行"),
     (r"(^|/)hooks/", "hooks：在用户机器上自动执行"),
     (r"(^|/)\.mcp\.json$", "MCP 启动命令：宿主直接 spawn"),

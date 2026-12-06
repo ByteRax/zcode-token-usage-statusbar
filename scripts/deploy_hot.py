@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """选择性开发部署：把工作树里有改动的热文件安全地放进运行目录，并取热重载证据。
 
-把 .zcode/rules/install-release.md §2 的「热修纪律」固化成一条命令：逐文件甄别（运行目录里的字节必须
+把 docs/rules/install-release.md §2 的「热修纪律」固化成一条命令：逐文件甄别（运行目录里的字节必须
 等于某个基线版本，否则视为领先或被热修、不动）、同目录临时文件过语法检查、写前比对、备份、原子替换
 （目标被瞬时句柄占住时有界重试）并让 mtime 前进、写后回读；随后经本机调试端口比对部署前后的浮层代际，并看常驻 zusage 进程是否更替。
-没有强制覆盖。契约见 specs/dev-loop-speed.md。
+范围只含热文件（HOT_FILES）：inject-main.cjs 等冷文件拒绝部署、提示走可信同步；运行目录里的字节不等于任何基线版本
+（HEAD、fork/main 或两者 merge-base 里的同一文件）的文件判为领先或被热修，原样报告、不部署。没有强制覆盖，被保护的文件由人按规则处理。
 
 用法：
   python3 -B scripts/deploy_hot.py --dry-run                        # 只甄别并打印计划，不写任何文件
@@ -41,7 +42,7 @@ PYTHON_DAEMON = "zusage.py"
 DEFAULT_RUNTIME = "~/.zcode/zcode-token-usage-statusbar"
 POLL_S = 5
 REASON_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
-# 备份保留策略（specs/dev-loop-speed.md「备份保留 --prune-backups」）：给「热修纪律」的手动恢复路径
+# 备份保留策略（--prune-backups）：给「热修纪律」的手动恢复路径
 # 留证据——受保护文件的处置要拿以前的备份与基线逐字节比对佐证归属，所以每目标保留最新 10 个，
 # 且 24 小时内的新备份一律不删（哪怕超过保留数）
 BACKUP_KEEP_PER_TARGET = 10

@@ -131,7 +131,7 @@
 - 子目录只认 `hooks/*.py`、`commands/*.md` 与清单里逐个列出的 `skills/` 文件；
 - 目录名放行 `hooks`、`commands`、`skills`、`skills/zcode-token-usage`。
 
-所以 `extension/` 子目录、`.mjs`、`.html` 都会被旧解包器拒绝——照此打包，全部现有用户的自动更新会失败（曾两次事故，见 [.zcode/rules/install-release.md](../.zcode/rules/install-release.md)）。因此：
+所以 `extension/` 子目录、`.mjs`、`.html` 都会被旧解包器拒绝——照此打包，全部现有用户的自动更新会失败（曾两次事故，见 [.zcode/rules/install-release.md](../docs/rules/install-release.md)）。因此：
 
 - 入口是顶层 **CommonJS** 的 `extension-main.cjs`（宿主 `registry.ts` 用 `import(pathToFileURL(main))` 加载并取 `activate` / `deactivate`，不限后缀；用 `.cjs` + `require` 是为了不依赖 Node 对无 `package.json` 的 `.js` 做 ESM 语法探测）。
 - 两个视图页面是顶层 `extension-view-insights.js` / `extension-view-context.js`，**内容是 HTML**，文件头有一段 HTML 注释说明；宿主 `viewServer.ts::readViewEntry` 只要求 `entry` 是插件根目录内的文件并按文本读取，不限后缀，每次打开视图时重读。
