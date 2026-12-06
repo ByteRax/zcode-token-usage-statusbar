@@ -1387,3 +1387,102 @@ test('窄屏列表的轨道数等于可见列数：名称 / 大小 / 状态三�
   const list = tracks[1].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/);
   assert.ok(list.length === 3, '窄屏列表三条轨道，实际：' + tracks[1].trim());
 });
+
+/* ======================================================================
+ * 焦点（2026-12-06 真机取证后补）：抽屉打开时焦点要真的进入、Tab 在内循环
+ * 详情分片先于框架区订阅状态：它渲染时抽屉还是 hidden 的，那一刻 focus() 在真浏览器里无效。
+ * ====================================================================== */
+test('夹具语义自检：隐藏着的、禁用的、不可聚焦的节点 focus() 不生效（与真机一致）', async () => {
+  const view = await boot(readyTools());
+  const doc = view.doc;
+  const box = doc.createElement('div');
+  const wrap = doc.createElement('div');
+  const hidden = doc.createElement('button');
+  const disabled = doc.createElement('button');
+  const plain = doc.createElement('div');
+  const tabbable = doc.createElement('div');
+  tabbable.setAttribute('tabindex', '0');
+  wrap.appendChild(hidden);
+  disabled.setAttribute('disabled', '');
+  box.appendChild(wrap);
+  box.appendChild(disabled);
+  box.appendChild(plain);
+  box.appendChild(tabbable);
+  view.el('sa-app').appendChild(box);
+  const anchor = view.el('sa-help-btn');
+  anchor.focus();
+  wrap.hidden = true;
+  assert.ok(hidden.focus() === false && doc.activeElement === anchor, 'hidden 祖先下的按钮聚焦不了，焦点原地不动');
+  wrap.hidden = false;
+  assert.ok(disabled.focus() === false && doc.activeElement === anchor, '禁用的按钮聚焦不了');
+  assert.ok(plain.focus() === false && doc.activeElement === anchor, '没有 tabindex 的 div 聚焦不了');
+  assert.ok(tabbable.focus() === true && doc.activeElement === tabbable, '有 tabindex 的 div 可以聚焦');
+  hidden.focus();
+  assert.ok(doc.activeElement === hidden, '祖先显示出来之后同一个按钮就能聚焦了');
+});
+
+test('抽屉打开后焦点真的进入关闭按钮：抽屉显示出来之后才移，不是在它还隐藏着的时候', async () => {
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [], nextCursor: null });
+  const view = await boot(tools);
+  setViewport(view, 450);
+  const card = cardOf(view, 'a1');
+  card.focus();
+  view.click('[data-sa-id="a1"]');
+  await flush();
+  assert.ok(view.el('sa-app').getAttribute('data-sa-detail') === 'drawer', '窄屏是抽屉');
+  assert.ok(view.el('sa-detail').hidden === false, '抽屉已显示');
+  assert.ok(view.doc.activeElement === view.el('sa-detail-close'), '焦点在抽屉的关闭按钮上（真机上此前停在卡片上）');
+  // 抽屉开着换选中项：详情重画，焦点跟着回到抽屉里
+  const next = cardOf(view, 'a2');
+  next.focus();
+  view.click('[data-sa-id="a2"]');
+  await flush();
+  assert.ok(view.state().selectedId === 'a2', '换选中项');
+  assert.ok(view.doc.activeElement === view.el('sa-detail-close'), '换选中项后焦点跟着进入重画后的抽屉');
+  view.doc.activeElement.fire('keydown', { key: 'Escape' });
+  await flush();
+  assert.ok(view.state().selectedId === '', 'Esc 关抽屉');
+  assert.ok(view.doc.activeElement === next, '关闭后焦点回到触发它的条目');
+});
+
+test('抽屉打开期间 Tab 只在抽屉内循环；宽屏侧栏不拦截 Tab', async () => {
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [{ sessionId: 's9', sessionTitle: '引用会话', time: T0 }], nextCursor: null });
+  const view = await boot(tools);
+  setViewport(view, 450);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  const close = view.el('sa-detail-close');
+  assert.ok(view.doc.activeElement === close, '焦点先进入关闭按钮');
+  const expected = view.doc.querySelectorAll('#sa-detail button, #sa-detail [tabindex]').filter((node) => !node.disabled && !node.hidden);
+  const actions = expected.map((node) => node.getAttribute('data-sa-action'));
+  assert.ok(actions[0] === 'detail-close', '关闭按钮排第一');
+  assert.ok(actions.indexOf('copy-name') >= 0 && actions.indexOf('scope-session') >= 0, '动作按钮在循环里：' + actions.join(','));
+  assert.ok(expected.some((node) => node.classList.contains('sa-refrow')), '引用行也在循环里');
+  const forward = [];
+  let ev = null;
+  do {
+    ev = view.doc.activeElement.fire('keydown', { key: 'Tab' });
+    forward.push(view.doc.activeElement);
+  } while (view.doc.activeElement !== close && forward.length <= expected.length);
+  assert.ok(forward.length === expected.length, 'Tab 走满一圈回到关闭按钮，步数：' + forward.length);
+  assert.ok(forward.every((node, i) => node === expected[(i + 1) % expected.length]), '每一步都是抽屉里的下一个可操作元素');
+  assert.ok(ev.defaultPrevented === true, 'Tab 的默认行为被拦下（焦点不会跑到遮罩后面）');
+  view.doc.activeElement.fire('keydown', { key: 'Tab', shiftKey: true });
+  assert.ok(view.doc.activeElement === expected[expected.length - 1], 'Shift+Tab 从关闭按钮反向到最后一项');
+  view.doc.activeElement.fire('keydown', { key: 'Tab' });
+  assert.ok(view.doc.activeElement === close, '再正向回到关闭按钮');
+
+  // 宽屏：侧栏不是模态的，Tab 交给浏览器
+  setViewport(view, 1280);
+  const wide = cardOf(view, 'a1');
+  wide.focus();
+  view.click('[data-sa-id="a1"]');
+  await flush();
+  assert.ok(view.el('sa-app').getAttribute('data-sa-detail') === 'side', '宽屏是侧栏');
+  assert.ok(view.doc.activeElement === wide, '侧栏不抢焦点');
+  const passthrough = wide.fire('keydown', { key: 'Tab' });
+  assert.ok(passthrough.defaultPrevented !== true, '侧栏打开时 Tab 不被拦截');
+  assert.ok(view.doc.activeElement === wide, '焦点没有被页面挪动');
+});

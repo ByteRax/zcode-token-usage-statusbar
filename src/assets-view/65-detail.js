@@ -10,6 +10,7 @@
       refsSig: "",
       thumbBox: null,
       trigger: null,
+      enterFocus: false,
 
       init: function () {
         if (saDetail.inited) return;
@@ -22,6 +23,7 @@
         saDetail.thumbBox = null;
         saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
+        saDetail.enterFocus = false;
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
@@ -96,12 +98,21 @@
 
         saUtil.add(body, thumb, name, sub, props, actions, refs);
         saThumbs.attach(media, asset);
-        if (s.width !== "wide") {
-          var closeBtn = saSkeleton.el("sa-detail-close");
-          if (closeBtn) closeBtn.focus();   // 抽屉形态：焦点进入
-        }
+        /* 抽屉形态：焦点进入。详情先于框架区渲染，这一刻抽屉还是 hidden 的——隐藏着的节点 focus() 无效
+           （真机取证：焦点停在条目上）。这里只记下意图，等框架区把抽屉显示出来后由 settleFocus 落定 */
+        saDetail.enterFocus = s.width !== "wide";
         if (refsChanged) saDetail.loadRefs();
         else saDetail.renderRefs();
+      },
+      /* 抽屉显示出来之后才把焦点移进去；期间选中已被取消或已是宽屏侧栏时不再移 */
+      settleFocus: function () {
+        if (!saDetail.enterFocus) return;
+        saDetail.enterFocus = false;
+        var s = saStore.state;
+        var root = saSkeleton.el("sa-detail");
+        var closeBtn = saSkeleton.el("sa-detail-close");
+        if (!s.selectedId || s.width === "wide" || !root || root.hidden || !closeBtn) return;
+        closeBtn.focus();
       },
       /* 记下触发元素（选中前的焦点），关闭后焦点回去 */
       noteTrigger: function () {

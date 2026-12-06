@@ -70,13 +70,39 @@
 
       open: function (asset, trigger) {
         if (!asset || !saUtil.previewMode(asset)) return;   // 不可用的资源不能打开预览（入口已给原因，这里兜底）
-        saLightbox.trigger = trigger && trigger.focus ? trigger : null;
+        saLightbox.trigger = trigger || null;
         saLightbox.shown = true;
         saSkeleton.el("sa-lightbox").hidden = false;
         saStore.set({ helpOpen: false });
         saLightbox.show(asset);
         var close = saSkeleton.el("sa-lb-close");
         if (close) close.focus();
+      },
+      /* 关闭后焦点回去的落点，关闭时才定（浮层开着的时候触发元素可能已被重画掉）：触发元素本身；
+         它聚焦不了（详情缩略图是个 div）或已不在页面里时，退到详情关闭按钮，再退到选中的条目——
+         真机上焦点掉到 body 的话，键盘用户要重新 Tab 一整圈 */
+      landing: function (trigger, asset) {
+        var out = [];
+        var detail = saSkeleton.el("sa-detail");
+        var close = saSkeleton.el("sa-detail-close");
+        var nodes = saSkeleton.root.querySelectorAll("[data-sa-id]");
+        var id = asset ? asset.assetId : "";
+        for (var i = 0; i < nodes.length; i += 1) {
+          if (id && nodes[i].getAttribute("data-sa-id") === id && nodes[i].getAttribute("aria-selected") === "true") out.push(nodes[i]);
+        }
+        if (detail && !detail.hidden && close) out.unshift(close);
+        if (trigger) out.unshift(trigger);
+        for (var j = 0; j < out.length; j += 1) if (saLightbox.canFocus(out[j])) return out[j];
+        return null;
+      },
+      canFocus: function (node) {
+        if (!node || node.disabled === true || node.isConnected === false) return false;
+        for (var cur = node; cur; cur = cur.parentNode) {
+          if (cur.hidden === true) return false;
+          if (cur === saSkeleton.el("sa-lightbox")) return false;   // 浮层自己里面的按钮不能当落点
+        }
+        var tag = String(node.tagName || "").toUpperCase();
+        return tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "A" || node.hasAttribute("tabindex");
       },
       close: function () {
         if (!saLightbox.shown) return;
@@ -87,9 +113,9 @@
         saLightbox.drag = null;
         var root = saSkeleton.el("sa-lightbox");
         if (root) root.hidden = true;
-        var trigger = saLightbox.trigger;
+        var target = saLightbox.landing(saLightbox.trigger, saLightbox.asset);
         saLightbox.trigger = null;
-        if (trigger && trigger.isConnected !== false) { try { trigger.focus(); } catch (e) { /* ignore */ } }
+        if (target) { try { target.focus(); } catch (e) { /* ignore */ } }
       },
       release: function () {
         if (saLightbox.url) { try { URL.revokeObjectURL(saLightbox.url); } catch (e) { /* ignore */ } }

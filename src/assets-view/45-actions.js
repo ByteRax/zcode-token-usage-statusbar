@@ -140,12 +140,28 @@
       onKey: function (ev) {
         if (ev.defaultPrevented) return;
         if (saItems.handleKey(ev)) return;
-        if (ev.key !== "Escape") return;
         var s = saStore.state;
+        if (ev.key === "Tab" && s.selectedId && s.width !== "wide") return saActions.trapDetail(ev);   // 抽屉形态的详情是模态的
+        if (ev.key !== "Escape") return;
         if (s.helpOpen) saShell.toggleHelp(false);
         else if (s.selectedId && s.width !== "wide") saActions.select("");   // 抽屉形态的详情：Esc 关闭
         else return;
         if (ev.preventDefault) ev.preventDefault();
+      },
+
+      /* 焦点陷阱：抽屉打开期间 Tab / Shift+Tab 只在抽屉内可操作的元素之间循环，到不了遮罩后面的列表与框架区 */
+      trapDetail: function (ev) {
+        var root = saSkeleton.el("sa-detail");
+        if (!root) return false;
+        var nodes = root.querySelectorAll("button, [tabindex]");
+        var list = [];
+        for (var i = 0; i < nodes.length; i += 1) if (!nodes[i].disabled && !nodes[i].hidden) list.push(nodes[i]);
+        if (!list.length) return false;
+        var at = list.indexOf(document.activeElement);
+        var next = ev.shiftKey ? (at <= 0 ? list.length - 1 : at - 1) : (at === -1 || at === list.length - 1 ? 0 : at + 1);
+        list[next].focus();
+        if (ev.preventDefault) ev.preventDefault();
+        return true;
       },
 
       /* ---------- 数据流 ---------- */

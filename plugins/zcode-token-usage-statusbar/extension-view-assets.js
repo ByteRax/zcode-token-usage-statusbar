@@ -1714,12 +1714,28 @@
       onKey: function (ev) {
         if (ev.defaultPrevented) return;
         if (saItems.handleKey(ev)) return;
-        if (ev.key !== "Escape") return;
         var s = saStore.state;
+        if (ev.key === "Tab" && s.selectedId && s.width !== "wide") return saActions.trapDetail(ev);   // 抽屉形态的详情是模态的
+        if (ev.key !== "Escape") return;
         if (s.helpOpen) saShell.toggleHelp(false);
         else if (s.selectedId && s.width !== "wide") saActions.select("");   // 抽屉形态的详情：Esc 关闭
         else return;
         if (ev.preventDefault) ev.preventDefault();
+      },
+
+      /* 焦点陷阱：抽屉打开期间 Tab / Shift+Tab 只在抽屉内可操作的元素之间循环，到不了遮罩后面的列表与框架区 */
+      trapDetail: function (ev) {
+        var root = saSkeleton.el("sa-detail");
+        if (!root) return false;
+        var nodes = root.querySelectorAll("button, [tabindex]");
+        var list = [];
+        for (var i = 0; i < nodes.length; i += 1) if (!nodes[i].disabled && !nodes[i].hidden) list.push(nodes[i]);
+        if (!list.length) return false;
+        var at = list.indexOf(document.activeElement);
+        var next = ev.shiftKey ? (at <= 0 ? list.length - 1 : at - 1) : (at === -1 || at === list.length - 1 ? 0 : at + 1);
+        list[next].focus();
+        if (ev.preventDefault) ev.preventDefault();
+        return true;
       },
 
       /* ---------- 数据流 ---------- */
@@ -2154,6 +2170,7 @@
         saShell.attr(app, "data-sa-masked", masked ? "1" : null);
         saShell.hidden(saSkeleton.el("sa-detail"), detailMode === "none");
         saShell.hidden(saSkeleton.el("sa-drawer-mask"), detailMode !== "drawer");
+        saDetail.settleFocus();   // 抽屉此刻才可见：详情分片记下的「焦点进入」在这里落定
 
         /* 头部 */
         saShell.text("sa-title", t("core.title"));
@@ -3091,6 +3108,7 @@
       refsSig: "",
       thumbBox: null,
       trigger: null,
+      enterFocus: false,
 
       init: function () {
         if (saDetail.inited) return;
@@ -3103,6 +3121,7 @@
         saDetail.thumbBox = null;
         saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
+        saDetail.enterFocus = false;
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
@@ -3177,12 +3196,21 @@
 
         saUtil.add(body, thumb, name, sub, props, actions, refs);
         saThumbs.attach(media, asset);
-        if (s.width !== "wide") {
-          var closeBtn = saSkeleton.el("sa-detail-close");
-          if (closeBtn) closeBtn.focus();   // 抽屉形态：焦点进入
-        }
+        /* 抽屉形态：焦点进入。详情先于框架区渲染，这一刻抽屉还是 hidden 的——隐藏着的节点 focus() 无效
+           （真机取证：焦点停在条目上）。这里只记下意图，等框架区把抽屉显示出来后由 settleFocus 落定 */
+        saDetail.enterFocus = s.width !== "wide";
         if (refsChanged) saDetail.loadRefs();
         else saDetail.renderRefs();
+      },
+      /* 抽屉显示出来之后才把焦点移进去；期间选中已被取消或已是宽屏侧栏时不再移 */
+      settleFocus: function () {
+        if (!saDetail.enterFocus) return;
+        saDetail.enterFocus = false;
+        var s = saStore.state;
+        var root = saSkeleton.el("sa-detail");
+        var closeBtn = saSkeleton.el("sa-detail-close");
+        if (!s.selectedId || s.width === "wide" || !root || root.hidden || !closeBtn) return;
+        closeBtn.focus();
       },
       /* 记下触发元素（选中前的焦点），关闭后焦点回去 */
       noteTrigger: function () {
@@ -3565,13 +3593,39 @@
 
       open: function (asset, trigger) {
         if (!asset || !saUtil.previewMode(asset)) return;   // 不可用的资源不能打开预览（入口已给原因，这里兜底）
-        saLightbox.trigger = trigger && trigger.focus ? trigger : null;
+        saLightbox.trigger = trigger || null;
         saLightbox.shown = true;
         saSkeleton.el("sa-lightbox").hidden = false;
         saStore.set({ helpOpen: false });
         saLightbox.show(asset);
         var close = saSkeleton.el("sa-lb-close");
         if (close) close.focus();
+      },
+      /* 关闭后焦点回去的落点，关闭时才定（浮层开着的时候触发元素可能已被重画掉）：触发元素本身；
+         它聚焦不了（详情缩略图是个 div）或已不在页面里时，退到详情关闭按钮，再退到选中的条目——
+         真机上焦点掉到 body 的话，键盘用户要重新 Tab 一整圈 */
+      landing: function (trigger, asset) {
+        var out = [];
+        var detail = saSkeleton.el("sa-detail");
+        var close = saSkeleton.el("sa-detail-close");
+        var nodes = saSkeleton.root.querySelectorAll("[data-sa-id]");
+        var id = asset ? asset.assetId : "";
+        for (var i = 0; i < nodes.length; i += 1) {
+          if (id && nodes[i].getAttribute("data-sa-id") === id && nodes[i].getAttribute("aria-selected") === "true") out.push(nodes[i]);
+        }
+        if (detail && !detail.hidden && close) out.unshift(close);
+        if (trigger) out.unshift(trigger);
+        for (var j = 0; j < out.length; j += 1) if (saLightbox.canFocus(out[j])) return out[j];
+        return null;
+      },
+      canFocus: function (node) {
+        if (!node || node.disabled === true || node.isConnected === false) return false;
+        for (var cur = node; cur; cur = cur.parentNode) {
+          if (cur.hidden === true) return false;
+          if (cur === saSkeleton.el("sa-lightbox")) return false;   // 浮层自己里面的按钮不能当落点
+        }
+        var tag = String(node.tagName || "").toUpperCase();
+        return tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "A" || node.hasAttribute("tabindex");
       },
       close: function () {
         if (!saLightbox.shown) return;
@@ -3582,9 +3636,9 @@
         saLightbox.drag = null;
         var root = saSkeleton.el("sa-lightbox");
         if (root) root.hidden = true;
-        var trigger = saLightbox.trigger;
+        var target = saLightbox.landing(saLightbox.trigger, saLightbox.asset);
         saLightbox.trigger = null;
-        if (trigger && trigger.isConnected !== false) { try { trigger.focus(); } catch (e) { /* ignore */ } }
+        if (target) { try { target.focus(); } catch (e) { /* ignore */ } }
       },
       release: function () {
         if (saLightbox.url) { try { URL.revokeObjectURL(saLightbox.url); } catch (e) { /* ignore */ } }

@@ -8,6 +8,8 @@
  * 与 vm 产物跨 realm 的坑：测试侧 deepEqual 前先 JSON 落回本 realm（harness 的 plain()）。 */
 
 const VOID_TAGS = new Set(['input', 'br', 'img', 'hr', 'meta', 'link', 'source']);
+/* 不靠 tabindex 就能聚焦的标签（与浏览器一致；iframe、embed 等页面用不到） */
+const FOCUSABLE_TAGS = new Set(['button', 'input', 'select', 'textarea', 'a']);
 
 class SNode {
   constructor(tag, doc) {
@@ -138,7 +140,20 @@ class SNode {
     }
     return event;
   }
-  focus() { this.focusCount += 1; if (this.doc) this.doc.activeElement = this; }
+  /* 真实 DOM 里 focus() 的前提（2026-12-06 真机取证）：自身或任一祖先 hidden、表单控件 disabled、或标签本身
+   * 不可聚焦（没有 tabindex 的 div / span）时，focus() 什么都不做、activeElement 不变。
+   * 此前桩里无条件成功：页面在抽屉还是 hidden 时就 focus()，真机焦点没进去，离线用例却全绿。 */
+  focusable() {
+    if (this.disabled) return false;
+    for (let n = this; n; n = n.parentNode) if (n.hidden) return false;
+    return FOCUSABLE_TAGS.has(this.tag) || this.hasAttribute('tabindex');
+  }
+  focus() {
+    if (!this.focusable()) return false;
+    this.focusCount += 1;
+    if (this.doc) this.doc.activeElement = this;
+    return true;
+  }
   blur() { if (this.doc && this.doc.activeElement === this) this.doc.activeElement = this.doc.body; }
   select() { this.selected = true; }
   setPointerCapture(id) { this.captured = id; }

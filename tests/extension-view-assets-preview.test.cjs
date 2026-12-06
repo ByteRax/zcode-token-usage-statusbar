@@ -377,6 +377,46 @@ test('键盘：Esc 关、Tab 在浮层内循环、关闭后焦点回触发元素
   assert.ok(view.doc.activeElement === cardOf(view, 'a0'), '焦点回到触发条目');
 });
 
+test('从详情缩略图打开预览（缩略图是个 div，聚焦不了）：关闭后焦点退到详情的关闭按钮，不掉到 body', async () => {
+  const view = await boot(listTools([imageAsset(0)], {
+    assets_preview: () => previewOk('image', { data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 64, height: 64 }),
+  }));
+  setViewport(view, 1280);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  const thumb = view.doc.querySelectorAll('#sa-detail .sa-detail-thumb')[0];
+  assert.ok(thumb.getAttribute('data-sa-action') === 'preview', '详情缩略图是预览入口');
+  assert.ok(thumb.focusable() === false, '它没有 tabindex：真浏览器里聚焦不了');
+  view.click('#sa-detail .sa-detail-thumb');
+  await flush();
+  assert.ok(view.el('sa-lightbox').hidden === false, '预览打开');
+  assert.ok(view.doc.activeElement === view.el('sa-lb-close'), '焦点进入浮层');
+  view.click('#sa-lb-close');
+  await flush();
+  assert.ok(view.el('sa-lightbox').hidden === true, '关闭按钮关掉预览');
+  assert.ok(view.doc.activeElement === view.el('sa-detail-close'), '焦点退到详情的关闭按钮');
+  // 从详情里的按钮打开：关闭后回到那个按钮
+  const button = view.doc.querySelectorAll('#sa-detail button[data-sa-action="preview"]')[0];
+  button.focus();
+  view.click('#sa-detail button[data-sa-action="preview"]');
+  await flush();
+  assert.ok(view.el('sa-lightbox').hidden === false, '再次打开');
+  view.el('sa-lightbox').fire('keydown', { key: 'Escape' });
+  assert.ok(view.doc.activeElement === button, '焦点回到触发它的按钮');
+  // 浮层开着时触发元素被重画掉（换语言会重建详情内容）：关闭时不抛错，焦点仍落在详情里
+  view.click('#sa-detail button[data-sa-action="preview"]');
+  await flush();
+  const gone = view.doc.querySelectorAll('#sa-detail button[data-sa-action="preview"]')[0];
+  view.setContext({ locale: 'en-US' });
+  await flush();
+  assert.ok(view.el('sa-lightbox').hidden === false, '换语言不关浮层');
+  assert.ok(gone.isConnected === false, '旧的预览按钮已被重画掉');
+  view.el('sa-lightbox').fire('keydown', { key: 'Escape' });
+  assert.ok(view.el('sa-lightbox').hidden === true, 'Esc 关闭');
+  assert.ok(view.doc.activeElement === view.el('sa-detail-close'), '触发元素不在了：焦点退到详情的关闭按钮');
+  view.setContext({ locale: 'zh-CN' });
+});
+
 test('语言切换即时重画浮层文案，不重新调工具', async () => {
   const view = await boot(listTools([asset(0, { type: 'document', mime: 'text/plain', name: 'notes-0.txt' })], {
     assets_preview: () => previewOk('text', { text: Array.from({ length: 120 }, () => 'y'.repeat(300)).join('\n'), truncated: true, sizeBytes: 99999 }),

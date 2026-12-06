@@ -88,6 +88,7 @@
         saShell.attr(app, "data-sa-masked", masked ? "1" : null);
         saShell.hidden(saSkeleton.el("sa-detail"), detailMode === "none");
         saShell.hidden(saSkeleton.el("sa-drawer-mask"), detailMode !== "drawer");
+        saDetail.settleFocus();   // 抽屉此刻才可见：详情分片记下的「焦点进入」在这里落定
 
         /* 头部 */
         saShell.text("sa-title", t("core.title"));
