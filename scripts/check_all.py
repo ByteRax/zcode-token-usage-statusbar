@@ -1585,9 +1585,11 @@ def main(argv=None, popen=subprocess.Popen):
     effective = requested
     if args.changed:
         plan = _plan(args.base)
-        report["selection"] = {key: plan[key] for key in (
+        report["selection"] = {**{key: plan[key] for key in (
             "decision", "fallback_reason", "base_ref", "base_sha", "merge_base", "head_sha",
-            "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")}
+            "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")},
+            # 浮层族细化（scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
+            "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
         report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
         print(_impact.format_plan_summary(plan))
         if plan["decision"] == "NO_CHANGES":

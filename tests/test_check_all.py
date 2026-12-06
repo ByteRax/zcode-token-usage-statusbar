@@ -2248,6 +2248,21 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         rerun = json.loads(target.read_text(encoding="utf-8"))["rerun"]
         self.assertEqual((rerun["node"], rerun["python"], rerun["note"]), ([], [], "没有定位到失败的文件，未复跑"))
 
+    def test_report_carries_the_overlay_refinement_of_the_plan(self):
+        plan = dict(_canned_plan(), refine={"changed_parts": ["05-beta.js"], "selected": 3, "excluded": 1},
+                    refined_out_node=["tests/live-window-lock.test.cjs"])
+        target = Path(self._scratch.name) / "refined.json"
+        with mock.patch.object(check_all, "_plan", return_value=plan):
+            code, out, _, started, _ = self._run(["--changed", "--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
+        selection = json.loads(target.read_text(encoding="utf-8"))["selection"]
+        self.assertEqual((selection["refined_out_node"], selection["refine"]["excluded"]),
+                         (["tests/live-window-lock.test.cjs"], 1))
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+            code, _, _, _, _ = self._run(["--changed", "--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["selection"]["refined_out_node"], [],
+                         "计划里没有细化键时按「没细化」记，不报错")
+
     def test_selected_python_files_are_sharded_and_a_missing_shard_is_incomplete(self):
         plan = _canned_plan("CHANGED", python=("tests/test_model_load.py", "tests/test_deploy_hot.py"))
         patcher = mock.patch.object(check_all._runtime, "compute_python_jobs", return_value={

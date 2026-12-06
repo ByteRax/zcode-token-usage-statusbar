@@ -78,6 +78,7 @@
     "scripts/check_all.py",
     "scripts/check_impact.py",
     "scripts/check_impact_rules.json",
+    "scripts/check_deps.py",
     "scripts/check_runtime.py",
     "scripts/build_*.py",
     "scripts/check_ui_consistency.py",
