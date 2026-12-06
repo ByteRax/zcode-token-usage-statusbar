@@ -4,6 +4,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
+const os = require('node:os');
 const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 // v384 速度 Tooltip V3 统计核心：04-speed-v3-core.js 全文进 VM，纯函数行为级验证。
@@ -833,7 +834,7 @@ test('speed_days msl 双形态: 打平五元组与嵌套条目解包逐字段一
 });
 
 // ---------- ⑮ 性能基线（spec §8：6000 轮任意 20 组合重算 ≤8ms 为目标量级） ----------
-test('6000 轮 20 组合重算性能基线（打印实测，宽上界防 CI 抖动）', () => {
+test('6000 轮 20 组合重算性能基线（打印实测，宽上界防 CI 抖动）', (t) => {
   const ctx = makeCtx();
   const N = 6000;
   const t0 = new Date(2026, 10, 5, 9).getTime() - N * 60000;
@@ -849,23 +850,42 @@ test('6000 轮 20 组合重算性能基线（打印实测，宽上界防 CI 抖�
     sids: ['s0', 's1', 's2'], snames: ['a', 'b', 'c'],
     pids: [['p0', 'P0'], ['p0', 'P0'], ['p1', 'P1']],
     mnames: ['m0', 'm1', 'm2'], mkeys: ['x\x1fm0', 'x\x1fm1', 'x\x1fm2'], turns };
+  /* CI 共享 runner（macos-15-intel 2 核实测 251ms）抖动远大于开发机：CI 档只拦 4 倍级回退，
+   * 开发机保持 200ms 严档（悬停重编预算的真正回归由本机这段兜住）。 */
+  const bound = process.env.CI ? 800 : 200;
   let worst = 0, worstCombo = '', total = 0;
   for (const range of ['recent', 'session', 'project', 'all']) {
     for (const period of ['recent', 'today', 'week', 'month', 'all']) {
       ctx.__bs = { range, period, sid: 's0' };
       vm.runInContext('spd3Analyze(__big, null, __bs)', ctx);   // 预热（JIT + 解包缓存）
-      const t1 = process.hrtime.bigint();
-      vm.runInContext('spd3Analyze(__big, null, __bs)', ctx);
-      const ms = Number(process.hrtime.bigint() - t1) / 1e6;
+      /* 与 test_usage_detail 页延迟门同族（cfb99c13）：单拍测量在 CI 载荷 / 同机并行任务下只有
+       * 向上偏置，每组合至多两拍取较小者——真劣化（悬停重编预算的数倍）两拍都超照样红，
+       * 单拍抖动（本机受压围猎 loadavg 47-87 时 222ms/200ms 实证）由第二拍消化。 */
+      let ms = 0;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const t1 = process.hrtime.bigint();
+        vm.runInContext('spd3Analyze(__big, null, __bs)', ctx);
+        const one = Number(process.hrtime.bigint() - t1) / 1e6;
+        ms = attempt === 0 ? one : Math.min(ms, one);
+        if (ms < bound) break;
+      }
       total += ms;
       if (ms > worst) { worst = ms; worstCombo = range + '×' + period; }
     }
   }
   console.log('    [perf] 6000 轮 20 组合 avg=' + (total / 20).toFixed(2) +
     'ms worst=' + worst.toFixed(2) + 'ms (' + worstCombo + ')');
-  /* CI 共享 runner（macos-15-intel 2 核实测 251ms）抖动远大于开发机：CI 档只拦 4 倍级回退，
-   * 开发机保持 200ms 严档（悬停重编预算的真正回归由本机这段兜住）。 */
-  const bound = process.env.CI ? 800 : 200;
+  if (worst >= bound && !process.env.CI) {
+    const [load1] = os.loadavg(), cores = os.cpus().length;
+    if (load1 > 2.0 * cores) {
+      /* 饱和可辨识性边界（test_usage_detail 同款）：开发机 200ms 严档在饱和环境下无法区分
+       * 「真劣化」与「健康代码跑在饱和机器上」——显式声明跳过而非放宽；CI 档（800ms，4 倍
+       * 余量）不受此影响、保持全额有效。 */
+      t.skip('机器饱和（1 分钟 loadavg ' + load1.toFixed(0) + ' > 2×' + cores + ' 核）：开发机 ' +
+        bound + 'ms 严档在饱和环境下不可测，跳过本次计时断言；CI 档保持有效');
+      return;
+    }
+  }
   assert.ok(worst < bound, '最重组合也须远低于一次悬停重编预算（上界 ' + bound + 'ms），实测 ' + worst.toFixed(2) + 'ms');
 });
 

@@ -1087,7 +1087,7 @@ test('v493 真实 tracker：宿主子代理投影形态（轮头无 outputTokens
   tr.dispose();
 });
 
-test('v493 全链（真实 tracker + 真实订阅 + 扫描）：子代理轮头「进行中」到「已完成」全程无 outputTokens——不出现「不可用」，富文本到达后出行', () => {
+test('v493 全链（真实 tracker + 真实订阅 + 扫描）：子代理轮头「进行中」到「已完成」全程无 outputTokens——不出现「不可用」，富文本到达后出行', async () => {
   // 宿主投影形态取自真机（2026-11-27）：turnHeader + userInput + reasoning/toolCall + assistantText，完成时轮头只多
   // state/endedAt/activeMs，没有 outputTokens 键。store 替身只在用例里换快照、手动通知。
   const header = state => ({ rowId: 2, turnId: 'msg_t1', kind: 'turnHeader', state, startedAt: 1, endedAt: 2, modelDurationMs: 0 });
@@ -1097,12 +1097,24 @@ test('v493 全链（真实 tracker + 真实订阅 + 扫描）：子代理轮头�
   const store = { off() {}, getState: () => ({ snapshot: snap(store.seq) }), subscribe: fn => { subs.push(fn); return () => {}; }, seq: 1 };
   const h = makeChainctx({ tryStore: true, tryStoreObj: store, realStats: true });
   const t = pane(h, ['msg_t1']);
-  h.api.scan();   // 发现窗格、建观察器、订阅（同步首跑入库「进行中」）
+  h.api.scan();   // 发现窗格、建观察器、订阅（subscribeStore 首跑无条件同步入库「进行中」）
   assert.equal(subs.length, 1, '观察器已订阅 store');
   assert.equal(h.api.reqs().length, 0, '进行中的轮不发请求');
   assert.equal(linesOf(h.body).length, 0, '进行中的轮不插行');
   store.seq = 2;
   subs[0]();      // 宿主通知：轮已完成（轮头无 outputTokens）
+  /* 真实 subscribeStore 的通知预算（issue #309 规则 12）：上一拍读 store+ingest+回调的真实钟耗时 ≥8ms 时，
+   * 下一拍只置 pending、由真实宿主定时器在 min(1000, cost×9)ms 届满才入库——慢 runner（4CPU×3 jobs，一次
+   * GC/调度停顿即可越阈）上完成通知晚于本测的同步段到达，scan 仍见 running 帧 → reqs=0（CI run
+   * 47642421475 macos-x64 实证）。这里轮询观察器自己的 statsFor 等「完成帧真实入库」再扫描：等的是产品
+   * 合并语义的真实落地，不是给断言放水——reqs/出行断言原样，等不到照红。 */
+  for (let waited = 0; ; waited += 10) {
+    const w = h.api.list()[0];
+    const st = w && w.statsFor('msg_t1');
+    if (st && st.complete) break;
+    assert.ok(waited < 2500, '完成通知未在预算合并窗届满后入库（subscribeStore 预算路径未冲刷）');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   h.api.scan();
   assert.equal(linesOf(h.body).length, 0, '轮完成这一拍不出现「本轮统计不可用」');
   const reqs = h.api.reqs();

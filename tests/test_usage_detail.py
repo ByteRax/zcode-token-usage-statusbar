@@ -1129,7 +1129,8 @@ class CostTruncationTests(UsageDetailBase):
 
 
 class LargeFixtureTests(UsageDetailBase):
-    """10 万行大夹具：页延迟基线（目标 p95 <2s，记录不作硬门禁）、EXPLAIN 文本、
+    """10 万行大夹具：页延迟基线（目标 <2s——CI 常规载荷下硬门，单拍抖动按两拍取小容差，
+    机器被外部任务饱和（loadavg > 2×核数）时显式声明不可测并跳过计时断言）、EXPLAIN 文本、
     index_unknown_fullscan 可达、totalCount >10000 回 null。单用例 <20s。"""
 
     ROWS = 100000
@@ -1183,12 +1184,30 @@ class LargeFixtureTests(UsageDetailBase):
         self.assertIsNone(first["totalCount"])   # 10 万行 >10000 → 放弃 COUNT 回 null
         self.assertIn("index_unknown_fullscan", first["warnings"])   # 夹具无二级索引 → 全表扫提示
         cases[1][1]["cursor"] = first["nextCursor"]
+        # 「2s 目标」按类文档是页能力基线（p95 <2s），但单拍测量在 CI 载荷 / 同机并行任务下只有
+        # 向上偏置：run 47650458964 macos-x64 models 单拍 2.042s 越限 42ms（该 runner 绿跑基线
+        # 1.26-1.43s）。每页至多两拍取较小者与门比较——单拍环境抖动（含 _UD_FULLSCAN_PLANS
+        # 清空后每页首次查询的计划冷拍）由第二拍消化，5s 级真劣化两拍都 ≥5s 照样红，门值不动。
+        # 极端情形（机器被外部任务持续饱和，loadavg > 2×核数）：计时门在饱和环境下不可测——
+        # 无法区分「页真劣化」与「健康页跑在饱和机器上」，此时显式声明跳过计时断言而非放宽门值；
+        # CI 常规载荷（loadavg ≪ 2×核数）下门全额有效。
         for name, body in cases:
-            t0 = time.perf_counter()
-            env = run_query(self.con, body)
-            dt = time.perf_counter() - t0
-            timings[name] = dt
-            self.assertLess(dt, 2.0, "%s 页延迟 %.3fs 超 2s 目标" % (name, dt))
+            best, env = None, None
+            for _attempt in (0, 1):
+                t0 = time.perf_counter()
+                env = run_query(self.con, body)
+                dt = time.perf_counter() - t0
+                best = dt if best is None else min(best, dt)
+                if best < 2.0:
+                    break
+            timings[name] = best
+            if best >= 2.0:
+                load1 = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+                if load1 > 2.0 * (os.cpu_count() or 1):
+                    self.skipTest("机器饱和（1 分钟 loadavg %.0f > 2×%d 核）：页延迟能力门在饱和环境下"
+                                  "不可测（无法区分真劣化与外部占载），跳过本次计时断言；CI 常规载荷下门保持有效"
+                                  % (load1, os.cpu_count() or 1))
+            self.assertLess(best, 2.0, "%s 页延迟 %.3fs 超 2s 目标" % (name, best))
             self.assertEqual(env["ok"], True, name)
         # EXPLAIN QUERY PLAN 文本进测试日志（requests 页 / sessions 聚合页）
         for tag, sql, params in (

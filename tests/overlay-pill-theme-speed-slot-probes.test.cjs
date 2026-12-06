@@ -20,6 +20,8 @@ const {
   ZU_SLOT_PX,
   ZU_SPEED_GAP_PX,
   SPEED_SLOT_PROBE_SRC,
+  ZU_FIT_ADV,
+  zuCanonPx,
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
@@ -122,4 +124,79 @@ test('speed slot watch-mode sampler: one width across faces through live transit
         if (css) await b.evaluate(`(() => { const s = document.getElementById('zu-watch-negative'); if (s) s.remove(); return true; })()`);
       }
     }
+
+  /* 鲁棒性自检（探针文本度量桩化的生效证明，windows DirectWrite 回炉 run 47634723060 第三轮终极方案）：
+   * 探针读数不再依赖 runner 字体（真实字体的前进距差异不进入任何判据）。锁两件事：
+   * ① 桩表锁定（Node 侧纯函数，不进浏览器）：数字/拉丁/标点前进距按表、CJK 恒 1em——桩宽是纯函数，
+   *    三平台逐字节同判；
+   * ② 桩化生效（隔离浏览器）：探针输出对环境字体完全不敏感——切四种字体栈（sans/serif/mono）再叠
+   *    letter-spacing 0.15em，桩化字段（每档 speedW/plainW/overflow/nakedClip/minSlack/minLead/fs/
+   *    padL/iconInset）必须与默认运行逐字节一致；真实布局字段（turnL/邻格/bar）有意不桩（它们只做
+   *    同环境内的相对比较），不进比对。桩化一旦失效，本用例在字体度量有差异的平台（windows
+   *    DirectWrite 雅黑）上即红。 */
+  t.test('probe readings are stubbed deterministic: invariant across font stacks and letter-spacing (self-check)', async () => {
+    const b = await startBrowser(t);
+    const { H, T, push, geo, face, bind } = createBarChain(b);
+    /* —— 桩表锁定（Node 侧纯函数，不进浏览器） —— */
+    assert.equal(zuCanonPx('思考', 12), 24);                                   // CJK 恒 1em
+    assert.equal(zuCanonPx('9999.9', 12), (5 * 556 + 278) * 12 / 1000);       // 数字/点按表
+    assert.equal(zuCanonPx('23:59:59', 14), (6 * 556 + 2 * 278) * 14 / 1000); // 冒号按表
+    assert.equal(zuCanonPx('1天3时', 12), (2 * 556 + 2 * 1000) * 12 / 1000);  // 混排：数字按表 + CJK 恒 1em
+    assert.ok(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].every(k => ZU_FIT_ADV[k] === 556), 'digit advances pinned');
+
+    /* —— 桩化生效（隔离浏览器） —— */
+    const pick = report => JSON.stringify(Object.entries(report).map(([k, r]) =>
+      [k, r.fs, r.speedW, r.plainW, r.overflow, r.nakedClip, r.minSlack, r.minLead, r.padL, r.iconInset]));
+    const stacks = [
+      ['', 'default stack'],
+      ['"Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif', 'Segoe/YaHei stack'],
+      ['Verdana, Tahoma, sans-serif', 'Verdana stack'],
+      ['"Songti SC", "STSong", serif', 'Songti serif stack'],
+      ['Menlo, Consolas, monospace', 'Menlo mono stack'],
+    ];
+    await reset(b);
+    await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
+    await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, 'wide tier did not settle');
+    const gold = pick(await b.evaluate(SPEED_SLOT_PROBE_SRC));
+    const SIM = 'zu-fit-stub-check';
+    const inject = on => b.evaluate(`(() => {
+      let s = document.getElementById('${SIM}');
+      if (!${JSON.stringify(on)}) { if (s) s.remove(); return true; }
+      if (!s) { s = document.createElement('style'); s.id = '${SIM}'; document.head.appendChild(s); }
+      s.textContent = '.zusage-root .it.zu-speed>.zu-live>*{letter-spacing:0.15em !important}';
+      return true;
+    })()`);
+    const setStack = stack => b.evaluate(stack ? `document.documentElement.style.setProperty('--font-sans', ${JSON.stringify(stack)})` : `document.documentElement.style.removeProperty('--font-sans')`);
+    try {
+      await inject(true);
+      for (const [stack, tag] of stacks) {
+        await setStack(stack);
+        const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
+        assert.equal(pick(report), gold, `${tag} + letter-spacing: stubbed probe readings are byte-identical to the default run`);
+      }
+      /* liveGeo 快照同语义（数据链断言的读数来源）：桩化字段子集（label/val/unit 盒与 icon/cell/live/padL）
+       * 逐字节一致。节奏对齐 runChain：否则 face('') 会抢先匹配快照回退帧（payload last.tps=92） */
+      await reset(b, { withKernel: true });
+      await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
+      await bind();
+      await face('思考');
+      await delay(450);
+      await push(2, [H('running'), T('abcdef')]);
+      await face('');
+      await delay(300);
+      await push(9, [H('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), T('abcdefghijklmnopqrstuvwx')]);
+      await b.waitFor(`(() => { const c = window.__liveProbe.cell(); const v = c && c.querySelector('.zu-sp-val'); return !!v && v.textContent === '250.0'; })()`, 'stub check: completed face did not reach 250.0', 120);
+      const snapPick = s => JSON.stringify([s.labelRect, s.val, s.unitRect, s.cell, s.live, s.icon, s.padL, s.tier, s.label, s.value, s.unit]);
+      await setStack('');
+      await inject(false);
+      const snapBase = await geo();
+      await inject(true);
+      await setStack(stacks[1][0]);
+      const snapWide = await geo();
+      assert.equal(snapPick(snapWide), snapPick(snapBase), 'stubbed liveGeo snapshot is font-invariant (Segoe/YaHei stack + letter-spacing vs default)');
+    } finally {
+      await inject(false);
+      await setStack('');
+    }
+  });
 });

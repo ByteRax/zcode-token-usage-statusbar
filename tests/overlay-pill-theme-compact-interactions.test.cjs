@@ -78,13 +78,29 @@ test('host compaction not caused by the chip: chip yields one tier, host never c
   const b = await getB();
   const { hostToolbar, hostCss, gitState, noQuota, H, T, TOOL, push, geo, face, settle, setup, bind, runChain, assertStableSlot } = createCompactChipChain(b);
     await setup(170);   // 宽裕档 161.2 装得下
-    assert.equal((await geo()).tier, 'wide');
-    /* 钉住 Git chip 的宽度（否则它也按自己的档位收缩，三方一起动就看不清「宿主 ↔ 速率 chip」这一条链） */
+    const g0 = await geo();
+    assert.equal(g0.tier, 'wide');
+    assert.equal(g0.hostCompact, false, 'host controls not compacted before the widen step');
+    /* 钉住 Git chip 的宽度（否则它也按自己的档位收缩，三方一起动就看不清「宿主 ↔ 速率 chip」这一条链）。
+     * 变宽量动态换算（windows CI 回炉，142a831b 的修法）：Git chip 的实宽随平台字体变（mac 137px、
+     * DirectWrite 雅黑下更宽），固定「+40px」在窄空位平台上会把空位压穿中等档上限（126.1）让 chip 一次
+     * 跳到紧张档、waitFor(mid) 永远等不到。改为 pin-git 后实测空位（产品同款公式），把 Plan 加宽到空位
+     * 恰好落在中等档带内（126.1 < 140 < 161.2，13px chip 字号）——任何字体下 chip 都是「让一档」。 */
     await b.evaluate(`(() => {
       const s = document.createElement('style'); s.id = 'pin-git'; s.textContent = '#pane-a .zu-git{width:137px!important;min-width:137px!important}'; document.head.appendChild(s);
-      const p = document.querySelector('#pane-a .hplan'); p.dataset.full = '150'; p.classList.add('wide');   // 宿主自己的按钮变宽 40px：空位 130，宽裕档放不下
       return true;
     })()`);
+    await settle();
+    const planFull = await b.evaluate(`(() => {
+      const c = document.querySelector('#pane-a .zu-tsb');
+      const lead = c.closest('[data-composer-leading-actions]'), content = c.closest('[data-composer-leading-content]');
+      const room = lead.getBoundingClientRect().width - (content.getBoundingClientRect().width - c.getBoundingClientRect().width);
+      const plan = document.querySelector('#pane-a .hplan');
+      const full = Math.max(110, Math.round(plan.getBoundingClientRect().width + room - 140));   // 变宽后空位=140（中等档带内）
+      plan.dataset.full = String(full); plan.style.width = full + 'px';
+      return full;
+    })()`);
+    assert.ok(planFull >= 110, `plan widen width computed from the live room (${planFull}px)`);
     await b.waitFor(`document.querySelector('#pane-a .zu-tsb').classList.contains('zu-speed-mid')`, 'chip did not yield to the mid tier', 80);
     assert.equal(await b.evaluate(`!!window.__hostEverCompact`), false, 'content-sized chip leaves the host room: host controls never compacted');
     const seen = [];
