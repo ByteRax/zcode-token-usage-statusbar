@@ -1,15 +1,18 @@
 "use strict";
 /* 会话资源中心 · 扩展挂载模块（P2 唤起与绑定，specs/session-assets-invoke.md §5；P3 工具层增量，
- * specs/session-assets-ui.md §4）。
+ * specs/session-assets-ui.md §4；P4 文件动作，specs/session-assets-actions.md）。
  * 职责：视图 session-assets 的注册与启动器可见性、运行目录 assets-req/ack 瞬态文件的接收与应答、
  * 原生 sessions 门面的权威校验（总纲 §4）、实例绑定与撤销、按绑定实例一对一的
  * assets_query.py serve worker 生命周期（SA-10）、视图工具层（§5.10）：快照与透传、
- * 手动选择范围（进程内句柄表的不透明令牌）、内容转发（thumbnail/preview）、授权重试、扫描推进泵。
+ * 手动选择范围（进程内句柄表的不透明令牌）、内容转发（thumbnail/preview）、授权重试、扫描推进泵、
+ * 文件动作（P4）：主桥能力探测（ping 票据三态）、四个动作工具的一次性票据、动作账本与结果处理、
+ * 附件的暂存落盘与清理、换绑 / 关闭时的作废。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
  * （与行情挂载模块同款，分册 §5.1）；deactivate 同步、幂等、≤300 毫秒；
  * 工具处理器任何路径都不抛（宿主把 throw 包成 isError 文本，页面识别不了，一律回结构化结果）。
  * 隐私纪律：日志只记 requestId 与错误码 / 原因码，绝不记路径、标题、成员与 scope 字段
- * （workspaceKey 在本机就是工作目录路径）；定位符、令牌的工作区键只存在于 worker、句柄表与本模块内存。 */
+ * （workspaceKey 在本机就是工作目录路径）；定位符、令牌的工作区键、票据与暂存路径只存在于
+ * worker、句柄表与本模块内存，不进任何应答、通知与日志。 */
 
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -77,8 +80,8 @@ const ACK_ERROR_CODES = new Set(["scope_unbound", "scope_mismatch", "stale_gener
   "multi_window", "expired", "invalid_input"]);
 
 const NOTIFY_DEBOUNCE_MS = 30;
-/* capabilities（分册 §5.10）：P3 起预览与手动选择可用，动作仍待 P4 */
-const CAPABILITIES = Object.freeze({ actions: false, preview: true, manualScope: true });
+/* capabilities（分册 §5.10、动作分册 §7）：P3 起预览与手动选择可用；P4 起 actions 按主桥探测状态给出
+ * （只在探测成功时为真），不再用模块级冻结常量 */
 
 /* ---------- P3 工具层增量（界面分册 §4） ---------- */
 /* 进程内句柄表（§4.2）：令牌与游标都是 128 位随机数的十六进制 id，本身不含任何标识；
@@ -102,11 +105,46 @@ const CONTENT_ERROR_REASONS = new Set([
   "mime_mismatch", "not_image", "not_text", "unknown_image_format", "invalid_dimensions",
   "too_large", "artifact_missing", "session_mismatch",
 ]);
+/* locator 失败的 reason 白名单：数据分册 §3 的静态标记（content 不回 local_missing / 代际类标记，
+ * 动作的定位符会回，页面要按 §9 映射出具体文案） */
+const ACTION_LOCATOR_REASONS = new Set([...CONTENT_ERROR_REASONS, "local_missing", "generation_mismatch",
+  "unknown_asset", "unknown_reference"]);
 /* worker 应答一行可达约 28 MiB（原图 20 MiB 的 base64）：读取侧按「上限 + 1 字节」有界缓冲，超限不无限累积 */
 const WORKER_LINE_MAX_BYTES = 28 * 1024 * 1024 + 1;
 /* 扫描推进泵（§4.7）：worker 每次被调用只推进一片，没人调用扫描就停住；推进由扩展进程负责 */
 const PUMP_INTERVAL_MS = 40;
 const PUMP_NOTIFY_MIN_MS = 1000;   // 推进期间「已发现资源数」变化的通知至多每秒一次
+
+/* ---------- P4 文件动作（动作分册 §4 / §5.6 / §6 / §7 / §8） ---------- */
+const TICKET_RE = /^assets-ticket-([0-9a-f]{32})\.json$/;
+const RESULT_RE = /^assets-result-([0-9a-f]{32})\.json$/;
+const TICKET_TTL_MS = 60000;      // 票据有效期 60 秒，单次有效（动作分册 §4）
+const TICKET_MAX_BYTES = 4 * 1024;   // 票据大小 ≤ 4 KiB
+/* 可执行 / 脚本后缀表（动作分册 §5.6，逐字取自宿主清单；只在 process.platform 对应的表里查） */
+const ASSETS_EXEC_EXTENSIONS = Object.freeze({
+  darwin: Object.freeze(["app", "command", "tool", "terminal", "scpt", "scptd", "applescript", "workflow",
+    "action", "pkg", "mpkg", "fileloc", "inetloc", "webloc", "mobileconfig", "jar", "osax", "prefpane"]),
+  win32: Object.freeze(["exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+    "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar"]),
+  linux: Object.freeze(["desktop", "sh", "run", "appimage", "jar"]),
+});
+/* 结果文件的状态与字段集合（动作分册 §4 / §5.5）：error 在总纲 §8 码表内，reason 只能是本分册 §5.5 的标记 */
+const RESULT_STATES = new Set(["succeeded", "cancelled", "failed"]);
+const RESULT_KEYS = new Set(["v", "ticket", "state", "error", "reason", "at"]);
+const RESULT_REASONS = new Set(["bad_ticket", "ticket_ttl", "replayed", "disabled", "invalid_path", "outside_staging",
+  "deny_list", "not_regular_file", "size_mismatch", "executable_file", "unsafe_destination", "same_file",
+  "write_failed", "open_failed"]);
+/* 动作账本与在途上限（动作分册 §8）：每实例在途 ≤4；待定超过 65 秒（另存为以外）按 failed/timeout 结算；
+ * 条目在定稿 10 分钟后或待定 10 分钟后删除 */
+const ACTION_INFLIGHT_MAX = 4;
+const ACTION_SETTLE_MS = 65000;
+const ACTION_LEDGER_MS = 10 * 60 * 1000;
+const ACTION_PING_MISSES_MAX = 3;   // 连续 3 次快照没有等到 ping 结果 → stale（动作分册 §7）
+/* 暂存文件（动作分册 §6）：打开的暂存保留至多 8 份、60 分钟；清理只在「新建暂存」「激活」「关闭」三个时机做 */
+const STAGING_DIR_NAME = "assets-staging";
+const STAGING_KEEP_MAX = 8;
+const STAGING_OPEN_TTL_MS = 60 * 60 * 1000;
+const SUGGESTED_NAME_MAX = 120;   // 票据与暂存的文件名上限（动作分册 §4 / §6）
 
 function defaultRuntimeDir() {
   return process.env.ZUSAGE_PLUGIN_RUNTIME || path.join(os.homedir(), ".zcode", "zcode-token-usage-statusbar");
@@ -239,6 +277,48 @@ function interpreterVersionOk(py) {
   return major > 3 || (major === 3 && minor >= 8);
 }
 
+/* ---------- P4 纯函数（动作分册 §5.6 / §4） ---------- */
+/* 可执行 / 脚本后缀判定：NFKC 归一并转小写后只在 process.platform 对应的那张表里查
+ * （§5.6：宿主同款归一；别平台表里的后缀在本平台不命中）。对真实文件路径与 suggestedName 各查一次。 */
+function isExecName(p) {
+  if (typeof p !== "string" || !p) return false;
+  const base = p.normalize("NFKC").toLowerCase().replace(/[\\/]/g, "/").split("/").pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return false;   // 没有扩展名或 ".name" 形态的隐藏文件：不命中
+  const table = ASSETS_EXEC_EXTENSIONS[process.platform] || [];
+  return table.includes(base.slice(dot + 1));
+}
+
+/* suggestedName 再收紧一次（动作分册 §6）：只取基本文件名（去两侧路径分隔符）、剥控制字符与代理项、
+ * ≤120 个码元、不是 "." / ".." ；收紧后不可用回 null（调用方按「定位不到可用目标」收口）。 */
+function tightenName(raw) {
+  if (typeof raw !== "string") return null;
+  let name = raw.replace(/[\\/]/g, "/").split("/").pop() || "";
+  name = name.replace(BAD_CHARS_RE, "_").slice(0, SUGGESTED_NAME_MAX);
+  if (!name || name === "." || name === "..") return null;
+  return name;
+}
+
+/* 结果文件的形状校验（动作分册 §4）：v、ticket 与文件名一致、state ∈ 三态、error 在总纲 §8 码表内
+ * （failed 必带）、reason 是 §5.5 的短标记且只跟 error 同在；畸形结果删除并忽略。 */
+function validResultShape(payload, ticket) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const keys = Object.keys(payload);
+  if (keys.some((k) => !RESULT_KEYS.has(k))) return false;
+  if (payload.v !== 1) return false;
+  if (payload.ticket !== ticket || !/^[0-9a-f]{32}$/.test(String(payload.ticket))) return false;
+  if (!RESULT_STATES.has(payload.state)) return false;
+  if (payload.at !== undefined && typeof payload.at !== "number") return false;
+  const hasError = payload.error !== undefined;
+  const hasReason = payload.reason !== undefined;
+  if (payload.state === "failed") {
+    if (!hasError || typeof payload.error !== "string" || !ACK_ERROR_CODES.has(payload.error)) return false;
+    if (hasReason && (typeof payload.reason !== "string" || !RESULT_REASONS.has(payload.reason))) return false;
+    return true;
+  }
+  return !hasError && !hasReason;
+}
+
 /* ---------- createAssetsMount(ctx, deps) ----------
  * deps（全部可选，测试注入面）：runtimeDir、onRuntimeDirEvent、onStatusChange、pythonCandidates、
  * spawnWorker、isSessionsGranted、idleExitMs、callTimeoutMs、pingTimeoutMs。生产路径由入口传入 onRuntimeDirEvent（宿主共享
@@ -270,6 +350,11 @@ function createAssetsMount(ctx, deps) {
   let enabled = false;
   let viewRegistered = false;
   let zeroPatch = false;
+  /* 主桥能力探测（动作分册 §7）：不能靠「运行目录里有没有主桥文件」推断——插件更新后文件是新的、
+   * 宿主里跑着的还是旧主进程（冷文件要完全重启才换代），那时票据写了没人赎回。做法是一次 ping 往返。 */
+  let bridgeState = "unknown";   // zero | unknown | probing | ok | stale
+  let probeTicket = null;        // 当前在等的 ping 票据号
+  let probeMisses = 0;           // probing 起没有等到结果的快照计数
   let grantDenied = false;
   let genCounter = 0;
   const instances = new Map();     // instanceId → 实例记录（§5.7）
@@ -834,10 +919,11 @@ function createAssetsMount(ctx, deps) {
     if (typeof chain.timer.unref === "function") chain.timer.unref();
   }
 
-  /* 换绑的公共部分（请求路径与手动选择同一条）：先取消在途查询与推进链、终止旧 worker，
-   * 再代际自增、清旧对象与旧 ID（分册 §5.7）。 */
+  /* 换绑的公共部分（请求路径与手动选择同一条）：先取消在途查询与推进链、终止旧 worker、
+   * 作废未赎回的待定动作（动作分册 §8 末段），再代际自增、清旧对象与旧 ID（分册 §5.7）。 */
   function rebindInstance(rec, validated) {
     cancelInflight(rec);
+    invalidateInstanceActions(rec);
     rec.bound = true;
     rec.denied = false;
     rec.workerLost = false;
@@ -871,6 +957,7 @@ function createAssetsMount(ctx, deps) {
 
   function unbindInstance(rec) {
     cancelInflight(rec);
+    invalidateInstanceActions(rec);
     rec.bound = false;
     rec.denied = false;
     rec.requestId = null;
@@ -913,6 +1000,7 @@ function createAssetsMount(ctx, deps) {
       if (!rec.bound && !rec.denied) continue;
       cancelInflight(rec);
       rec.denied = true;
+      invalidateInstanceActions(rec);   // 进入拒绝态：未赎回的待定动作立即作废（动作分册 §8 末段）
       rec.members = [];
       rec.label = "";
       rec.partial = false;
@@ -1097,6 +1185,7 @@ function createAssetsMount(ctx, deps) {
 
   async function runProcessRequests() {
     if (deactivated || !enabled || zeroPatch || state === "unsupported") return;
+    processResultFiles();   // 运行目录事件管线里优先处理结果文件（读出即删；动作分册 §4）
     sweepTransientFiles();
     let names;
     try { names = fs.readdirSync(runtimeDir); } catch { return; }
@@ -1205,6 +1294,7 @@ function createAssetsMount(ctx, deps) {
       pump: null,
       thumbInflight: 0,
       previewInflight: 0,
+      actionInflight: 0,   // 在途文件动作（动作分册 §8：每实例上限 4）
     };
     instances.set(view.id, rec);
     if (typeof view.onDidClose === "function") {
@@ -1270,8 +1360,45 @@ function createAssetsMount(ctx, deps) {
     };
   }
 
+  /* capabilities 按状态给出（动作分册 §7）：actions 只在探测成功（ok）时为真；为假时带 actionsReason
+   * 三个取值之一（zero_patch / bridge_probing / bridge_unavailable），页面据此写禁用原因。 */
   function capabilitiesOut() {
-    return { actions: CAPABILITIES.actions, preview: CAPABILITIES.preview, manualScope: CAPABILITIES.manualScope };
+    const cap = { actions: false, preview: true, manualScope: true };
+    if (!enabled) return cap;   // 开关关闭：actions 为假、不写原因（动作工具本就回 disabled）
+    if (bridgeState === "ok") {
+      cap.actions = true;
+    } else {
+      cap.actionsReason = bridgeState === "zero" ? "zero_patch"
+        : bridgeState === "probing" ? "bridge_probing" : "bridge_unavailable";
+    }
+    return cap;
+  }
+
+  /* ---------- 主桥能力探测（动作分册 §7） ----------
+   * 每次快照驱动一拍：unknown → 写一张 ping 票据转 probing；probing 起每次快照计数，
+   * 连续 3 次快照还没等到结果 → stale。用户点「刷新」时 stale 退回 unknown（唯一的重试入口）。
+   * 零补丁恒 zero、不写任何文件；不新增定时器。 */
+  function probeBridgeTick() {
+    if (deactivated || !enabled || bridgeState === "zero" || bridgeState === "ok" || bridgeState === "stale") return;
+    if (bridgeState === "unknown") {
+      const ticket = crypto.randomBytes(16).toString("hex");
+      const payload = { v: 1, ticket, action: "ping", createdAt: now(), ttlMs: TICKET_TTL_MS };
+      try {
+        atomicWriteText(runtimeDir, TICKET_PREFIX + ticket + ".json", JSON.stringify(payload));
+      } catch {
+        return;   // 写不出来：状态停在 unknown，下一次快照再试
+      }
+      probeTicket = ticket;
+      bridgeState = "probing";
+      probeMisses = 0;
+      return;
+    }
+    // probing：这一拍没有等到结果
+    probeMisses += 1;
+    if (probeMisses >= ACTION_PING_MISSES_MAX) {
+      bridgeState = "stale";   // 旧主进程或主桥没响应；refresh 退回 unknown 后才再探
+      probeMisses = 0;
+    }
   }
 
   function unboundSnapshot() {
@@ -1303,6 +1430,7 @@ function createAssetsMount(ctx, deps) {
 
   async function toolSnapshot(input, call) {
     if (!checkInput(input, [])) return { error: { code: "unavailable" } };
+    probeBridgeTick();   // 每次快照驱动一拍主桥能力探测（绑定与未绑定同样驱动；动作分册 §7）
     const rec = instanceFor(call);
     if (!rec || !rec.bound) return unboundSnapshot();
     if (rec.denied) {
@@ -1361,6 +1489,12 @@ function createAssetsMount(ctx, deps) {
     const rec = instanceFor(call);
     const genErr = checkGeneration(rec, input);
     if (genErr) return { error: { code: genErr } };
+    if (bridgeState === "stale") {
+      // 用户点「刷新」是能力探测唯一的重试入口（动作分册 §7）：stale 退回 unknown，下一次快照再探一次
+      bridgeState = "unknown";
+      probeTicket = null;
+      probeMisses = 0;
+    }
     try {
       const w = await ensureWorker(rec);   // refresh 显式走 open_scope（同代际同范围 = 刷新语义，数据分册 §4）
       const resp = await w.call("open_scope",
@@ -1701,6 +1835,332 @@ function createAssetsMount(ctx, deps) {
     return { granted: true };
   }
 
+  /* ---------- P4 文件动作（动作分册 §4 / §6 / §8） ---------- */
+
+  /* 票据原子写（动作分册 §4）：票据号由调用方铸好（登记账本与暂存路径用的是同一个号）；
+   * ping 只有五个键，其余动作是全部九个；≤4 KiB；写不出回 null */
+  function writeTicketFile(ticket, fields) {
+    const payload = { v: 1, ticket, action: fields.action, createdAt: now(), ttlMs: TICKET_TTL_MS };
+    if (fields.action !== "ping") {
+      payload.source = fields.source;
+      payload.path = fields.path;
+      payload.sizeBytes = fields.sizeBytes;
+      payload.suggestedName = fields.suggestedName;
+    }
+    const text = JSON.stringify(payload);
+    if (Buffer.byteLength(text, "utf8") > TICKET_MAX_BYTES) return null;
+    try {
+      atomicWriteText(runtimeDir, TICKET_PREFIX + ticket + ".json", text);
+    } catch {
+      return null;
+    }
+    return ticket;
+  }
+
+  /* 动作账本（动作分册 §8）：actionRef 是句柄表里类型 action 的条目，只读不消费——
+   * 页面在结果到达前后反复查状态；条目记票据号、动作、所属实例、代际、状态与结果。 */
+  function registerAction(entry) {
+    return mintHandle(Object.assign({ type: "action" }, entry));
+  }
+
+  function decInflight(instanceId) {
+    const rec = instances.get(instanceId);
+    if (rec) rec.actionInflight = Math.max(0, rec.actionInflight - 1);
+  }
+
+  function settleAction(id, entry, status, error, reason) {
+    entry.status = status;
+    if (error) entry.error = error;
+    if (reason) entry.reason = reason;
+    entry.settledAt = now();
+    entry.expiresAt = entry.settledAt + ACTION_LEDGER_MS;   // 定稿 10 分钟后删除
+    decInflight(entry.instanceId);
+    scheduleNotify();
+  }
+
+  /* 待定超 65 秒的结算与过期条目清理（动作分册 §8）：不新增定时器，在状态查询、结果处理与
+   * 登记新动作时惰性做。另存为以外的待定动作按 failed/timeout 结算——另存为的对话框可以开很久，等主进程的结果。 */
+  function sweepExpiredActions() {
+    const t = now();
+    for (const [id, e] of Array.from(handleTable)) {
+      if (e.type !== "action") continue;
+      if (e.status === "pending") {
+        if (e.action !== "export" && t - e.createdAt > ACTION_SETTLE_MS) {
+          settleAction(id, e, "failed", "timeout");
+        } else if (e.expiresAt < t) {
+          handleTable.delete(id);   // 待定 10 分钟后删除
+          decInflight(e.instanceId);
+        }
+        continue;
+      }
+      if (e.expiresAt < t) handleTable.delete(id);
+    }
+  }
+
+  /* ---------- 暂存文件（动作分册 §6） ---------- */
+  function rmStagingRoot() {
+    try { fs.rmSync(path.join(runtimeDir, STAGING_DIR_NAME), { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
+  function rmStagingTicket(ticket) {
+    try { fs.rmSync(path.join(runtimeDir, STAGING_DIR_NAME, ticket), { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
+  /* 打开的暂存顺带清理：超过 60 分钟的整份删；仍多于 8 份的按最旧删。
+   * 只在「新建暂存」「激活」「关闭」三个时机调用，不新增定时器。 */
+  function sweepStaging() {
+    const root = path.join(runtimeDir, STAGING_DIR_NAME);
+    let names;
+    try { names = fs.readdirSync(root); } catch { return; }
+    const dirs = [];
+    for (const name of names) {
+      let st = null;
+      try { st = fs.statSync(path.join(root, name)); } catch { continue; }
+      if (!st.isDirectory()) continue;
+      if (now() - st.mtimeMs > STAGING_OPEN_TTL_MS) { rmStagingTicket(name); continue; }
+      dirs.push({ name, mtimeMs: st.mtimeMs });
+    }
+    dirs.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    while (dirs.length > STAGING_KEEP_MAX) {
+      rmStagingTicket(dirs.shift().name);
+    }
+  }
+
+  /* 落暂存：<运行目录>/assets-staging/<ticket>/<suggestedName>，目录 0o700、文件 0o600，
+   * 先写同目录点开头的临时文件再改名。任何一步失败清掉这份目录并回 null。 */
+  function stageAttachment(ticket, name, data) {
+    const dir = path.join(runtimeDir, STAGING_DIR_NAME, ticket);
+    try {
+      fs.mkdirSync(path.join(runtimeDir, STAGING_DIR_NAME), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(dir, { mode: 0o700 });
+      fs.chmodSync(path.join(runtimeDir, STAGING_DIR_NAME), 0o700);
+      fs.chmodSync(dir, 0o700);
+      const bytes = Buffer.from(String(data), "base64");
+      const tmp = path.join(dir, "." + name + ".tmp." + process.pid + "." + now());
+      fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+      try {
+        fs.chmodSync(tmp, 0o600);
+        fs.renameSync(tmp, path.join(dir, name));
+      } catch (e) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        throw e;
+      }
+      return bytes.length;
+    } catch {
+      rmStagingTicket(ticket);
+      return null;
+    }
+  }
+
+  /* ---------- 结果处理（动作分册 §4）：运行目录事件管线里优先处理 assets-result-*.json（读出即删） ---------- */
+  function applyResult(payload) {
+    if (payload.ticket === probeTicket && (bridgeState === "probing" || bridgeState === "stale")) {
+      // ping 的结果驱动能力状态（动作分册 §7）：succeeded 才算 ok 并通知视图重取；其余按没等到结果继续计数
+      if (payload.state === "succeeded") {
+        probeTicket = null;
+        bridgeState = "ok";
+        scheduleNotify();
+      }
+      return;
+    }
+    let entryId = null;
+    let entry = null;
+    for (const [id, e] of handleTable) {
+      if (e.type === "action" && e.ticket === payload.ticket) { entryId = id; entry = e; break; }
+    }
+    if (!entry || entry.status !== "pending") return;   // 未知票据 / 已结算（一次性）：忽略
+    if (payload.state === "succeeded") settleAction(entryId, entry, "succeeded");
+    else if (payload.state === "cancelled") settleAction(entryId, entry, "cancelled");
+    else settleAction(entryId, entry, "failed", payload.error, payload.reason);
+    if (entry.action === "export" && entry.staged) rmStagingTicket(entry.ticket);   // 另存为的暂存结果到达即删
+  }
+
+  function processResultFiles() {
+    let names;
+    try { names = fs.readdirSync(runtimeDir); } catch { return; }
+    for (const name of names) {
+      const m = RESULT_RE.exec(name);
+      if (!m) continue;
+      const full = path.join(runtimeDir, name);
+      const payload = readJsonSafe(full);
+      try { fs.unlinkSync(full); } catch { /* ignore */ }   // 读出即删
+      if (!validResultShape(payload, m[1])) {
+        diag("result_malformed");   // 畸形结果删除并忽略，不影响账本
+        continue;
+      }
+      applyResult(payload);
+    }
+  }
+
+  /* 作废（动作分册 §8 末段）：换绑、解绑、进入拒绝态、关闭开关时，这些实例上尚未被赎回的待定动作
+   * （票据文件还在）立即作废——删票据与暂存、结算 cancelled/scope_changed；已被主进程读走的
+   * 留给主进程收尾（另存为可能正开着对话框，暂存不能删），结果到达后照常入账，只是不再有页面来取。 */
+  function invalidateInstanceActions(rec) {
+    if (!rec) return;
+    for (const [id, e] of Array.from(handleTable)) {
+      if (e.type !== "action" || e.instanceId !== rec.instanceId || e.status !== "pending") continue;
+      const ticketPath = path.join(runtimeDir, TICKET_PREFIX + e.ticket + ".json");
+      let present = false;
+      try { present = fs.existsSync(ticketPath); } catch { /* ignore */ }
+      if (!present) continue;
+      try { fs.unlinkSync(ticketPath); } catch { /* ignore */ }
+      if (e.staged) rmStagingTicket(e.ticket);
+      settleAction(id, e, "cancelled", undefined, "scope_changed");
+    }
+  }
+
+  /* ---------- 四个动作工具（动作分册 §8） ----------
+   * 写票据之前的同步失败表：开关与能力 → 实例与代际 → 在途上限 → worker locator →
+   * 选目标（file 优先；附件类走暂存）→ changed 确认 → open 的可执行后缀 → 需要暂存的落暂存 →
+   * 登记账本 → 原子写票据。任何工具应答、通知、日志里都不出现路径或文件名。 */
+  function actionGateError() {
+    if (!enabled) return { code: "unavailable", reason: "disabled" };
+    if (bridgeState === "zero") return { code: "unavailable", reason: "zero_patch" };
+    if (bridgeState === "probing") return { code: "unavailable", reason: "bridge_probing" };
+    if (bridgeState !== "ok") return { code: "unavailable", reason: "bridge_unavailable" };
+    if (!capabilitiesOut().actions) return { code: "unavailable", reason: "actions_unsupported" };
+    return null;
+  }
+
+  /* worker 的调用失败（ok:false 整帧抛错）与内容层失败（ok:true + state 不是 ok）都按既有
+   * 「内容层失败」纪律收口：码只出数据分册 §7 的集合，reason 只出数据分册 §3 列出的短标记；
+   * 不把失败当成功。 */
+  function actionLocatorError(e) {
+    const code = workerErrorCode(e);
+    const knownReason = e && typeof e.reason === "string" && ACTION_LOCATOR_REASONS.has(e.reason) ? e.reason : null;
+    return { error: { code: ACK_ERROR_CODES.has(code) ? code : "unavailable", ...(knownReason ? { reason: knownReason } : {}) } };
+  }
+
+  function actionContentFailure(code, reason) {
+    const known = typeof code === "string" && CONTENT_ERROR_CODES.has(code);
+    const knownReason = typeof reason === "string" && CONTENT_ERROR_REASONS.has(reason) ? reason : null;
+    return { error: { code: known ? code : "unavailable", ...(knownReason ? { reason: knownReason } : {}) } };
+  }
+
+  function actionTool(action) {   // "open" | "reveal" | "export" | "copy-path"
+    return (input, call) => {
+      if (!checkInput(input, ["assetId", "generation", "viewCurrent"], ["assetId", "generation"])) {
+        return { error: { code: "unavailable" } };
+      }
+      if (typeof input.assetId !== "string" || !input.assetId) return { error: { code: "unavailable" } };
+      if (input.viewCurrent !== undefined && typeof input.viewCurrent !== "boolean") {
+        return { error: { code: "unavailable" } };
+      }
+      const gate = actionGateError();
+      if (gate) return { error: gate };
+      const rec = instanceFor(call);
+      const genErr = checkGeneration(rec, input);
+      if (genErr) return { error: { code: genErr } };
+      if (rec.actionInflight >= ACTION_INFLIGHT_MAX) return { error: { code: "busy" } };
+      rec.actionInflight += 1;   // 同步占位：登记成功前失败都在 finally 归还
+      return (async () => {
+        let claimReleased = false;
+        try {
+          await ensureWorkerReady(rec);
+          // worker 意外退出 / 空闲退出后的重启按换绑处理：代际已自增，带着旧代际来的这次调用不再有效
+          if (input.generation !== rec.generation) return { error: { code: "stale_generation" } };
+          const resp = await rec.worker.call("locator", { generation: rec.generation, assetId: input.assetId });
+          if (!resp || resp.ok !== true) {
+            return actionLocatorError(resp && resp.error ? resp.error : {});
+          }
+          const file = resp.file && typeof resp.file === "object" && typeof resp.file.path === "string" && resp.file.path
+            ? resp.file : null;
+          const suggestedName = tightenName(resp.suggestedName);
+          let target;
+          if (file) {
+            target = {
+              source: "reference",
+              path: file.path,
+              sizeBytes: typeof file.sizeBytes === "number" && Number.isFinite(file.sizeBytes) && file.sizeBytes >= 0
+                ? Math.floor(file.sizeBytes) : 0,
+              changed: file.changed === true,
+            };
+          } else if (resp.kind === "artifact" || resp.kind === "inline") {
+            target = { source: "staged" };   // 附件类没有可直接打开的真实文件，走暂存（动作分册 §6）
+          } else {
+            return { error: { code: "unavailable", reason: "no_target" } };   // 引用类没有 file：定位不到可用目标
+          }
+          if ((action === "reveal" || action === "copy-path") && target.source === "staged") {
+            return { error: { code: "unavailable", reason: "no_original_file" } };   // 保存在会话记录里，没有原文件
+          }
+          if (target.source === "reference" && target.changed && input.viewCurrent !== true) {
+            return { error: { code: "changed", reason: "view_current_required" } };
+          }
+          if (!suggestedName) return { error: { code: "unavailable", reason: "no_target" } };
+          if (action === "open" && (isExecName(target.path) || isExecName(resp.suggestedName))) {
+            return { error: { code: "denied", reason: "executable_file" } };   // 写票据之前就拒，页面立刻得到原因
+          }
+          const ticket = crypto.randomBytes(16).toString("hex");
+          let stagedSize = 0;
+          if (target.source === "staged") {
+            const content = await rec.worker.call("content",
+              { generation: rec.generation, assetId: input.assetId, mode: "file" });
+            if (!content || content.ok !== true || content.state !== "ok") {
+              const e = content && content.ok === true
+                ? { code: content.state, reason: content.reason }
+                : (content && content.error ? content.error : {});
+              return actionContentFailure(e.code, e.reason);
+            }
+            if (typeof content.data !== "string") return actionContentFailure("unavailable");
+            stagedSize = stageAttachment(ticket, suggestedName, content.data);
+            if (stagedSize === null) return { error: { code: "unavailable", reason: "no_target" } };
+            sweepStaging();   // 新建暂存时机顺带清理（动作分册 §6：只在这三个时机做，不新增定时器）
+          }
+          claimReleased = true;   // 登记起在途计数归账本管（结算时归还）
+          const actionRef = registerAction({
+            ticket, action, instanceId: rec.instanceId, generation: rec.generation,
+            status: "pending", createdAt: now(), staged: target.source === "staged",
+          });
+          const written = writeTicketFile(ticket, {
+            action,
+            source: target.source,
+            path: target.source === "reference"
+              ? target.path
+              : path.join(runtimeDir, STAGING_DIR_NAME, ticket, suggestedName),
+            sizeBytes: target.source === "reference" ? target.sizeBytes : stagedSize,
+            suggestedName,
+          });
+          if (!written) {
+            // 票据写不出来：这个动作永远跑不了，按失败结算并清掉刚落的暂存
+            if (target.source === "staged") rmStagingTicket(ticket);
+            settleAction(actionRef, handleTable.get(actionRef), "failed", "unavailable");
+            return { error: { code: "unavailable" } };
+          }
+          sweepExpiredActions();   // 新动作登记时顺带惰性结算与清理
+          return { ok: true, actionRef, action, generation: rec.generation };
+        } catch (e) {
+          return { error: { code: workerErrorCode(e), ...(e && e.reason ? { reason: e.reason } : {}) } };
+        } finally {
+          if (!claimReleased) rec.actionInflight = Math.max(0, rec.actionInflight - 1);
+        }
+      })();
+    };
+  }
+
+  /* ---------- assets_action_status（动作分册 §8） ----------
+   * 只认类型 action 的句柄；应答 {ok, actionRef, action, status, error?, generation}：
+   * failed 时 error 是 {code, reason?}（与同步失败同形），cancelled/scope_changed 只带 reason。 */
+  function toolActionStatus(input, call) {
+    if (!checkInput(input, ["actionRef"], ["actionRef"]) || typeof input.actionRef !== "string") {
+      return { error: { code: "unavailable" } };
+    }
+    const rec = instanceFor(call);
+    if (!rec) return { error: { code: "unavailable" } };
+    sweepExpiredActions();   // 惰性结算与清理（没有定时器）
+    const entry = peekHandle(input.actionRef);
+    if (!entry || entry.type !== "action" || entry.instanceId !== rec.instanceId) {
+      return { error: { code: "expired" } };   // 未知、过期或不属于本实例；句柄只读不消费
+    }
+    const out = { ok: true, actionRef: input.actionRef, action: entry.action, status: entry.status,
+      generation: entry.generation };
+    if (entry.status === "failed") {
+      out.error = { code: entry.error || "unavailable", ...(entry.reason ? { reason: entry.reason } : {}) };
+    } else if (entry.reason) {
+      out.reason = entry.reason;
+    }
+    return out;
+  }
+
   /* ---------- 处理器防抛（界面分册 §2 第 5 条 / §4） ----------
    * 宿主把处理器 throw 包成 {isError:true, content:[{type:"text"}]}（无错误码），页面识别不了：
    * 任何路径都不得 throw，一律回结构化结果；invalid_input 是协议层错误，同样不进页面。 */
@@ -1842,19 +2302,24 @@ function createAssetsMount(ctx, deps) {
         run: safeTool(toolRequestGrant),
       },
       assets_open: {
-        description: "Not available in this phase",
+        description: "Open one asset's real file with the system default app (ticketed; executables are refused)",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: safeTool(() => UNSUPPORTED_ERR()),
+        run: safeTool(actionTool("open")),
       },
       assets_reveal: {
-        description: "Not available in this phase",
+        description: "Reveal one asset's original file in the file manager (ticketed)",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: safeTool(() => UNSUPPORTED_ERR()),
+        run: safeTool(actionTool("reveal")),
       },
       assets_export: {
-        description: "Not available in this phase",
+        description: "Save one asset's bytes via the host save dialog (ticketed; never overwrites silently)",
         inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
-        run: safeTool(() => UNSUPPORTED_ERR()),
+        run: safeTool(actionTool("export")),
+      },
+      assets_copy_path: {
+        description: "Copy one asset's original file path to the clipboard (ticketed; attachments have no original)",
+        inputSchema: strict(withGeneration({ assetId: { type: "string" }, viewCurrent: { type: "boolean" } })),
+        run: safeTool(actionTool("copy-path")),
       },
       assets_open_session: {
         description: "Not available in this phase",
@@ -1862,15 +2327,9 @@ function createAssetsMount(ctx, deps) {
         run: safeTool(() => UNSUPPORTED_ERR()),
       },
       assets_action_status: {
-        description: "Read a registered file action's real result",
+        description: "Read a registered file action's real result (pending / succeeded / cancelled / failed)",
         inputSchema: strict({ actionRef: { type: "string" } }),
-        run: safeTool((input) => {
-          if (!checkInput(input, ["actionRef"], ["actionRef"]) || typeof input.actionRef !== "string") {
-            return { error: { code: "unavailable" } };
-          }
-          // P3 不产生动作：任何 actionRef 都是未知动作
-          return { error: { code: "unavailable", reason: "unknown_action" } };
-        }),
+        run: safeTool(toolActionStatus),
       },
     };
   }
@@ -1922,11 +2381,13 @@ function createAssetsMount(ctx, deps) {
       notifyStatusChange();
     } else {
       // 关闭：零足迹——不处理请求文件、不写任何文件；已注册的视图保持注册但不再做任何工具工作；
-      // 实例全部解绑（代际自增 + 通知）、worker 终止、pending 丢弃（不写应答）
+      // 实例全部解绑（代际自增 + 通知）、worker 终止、pending 丢弃（不写应答）；
+      // 未赎回的待定动作作废、整个暂存目录删除（动作分册 §6 / §8 末段）
       for (const rec of instances.values()) {
         cancelInflight(rec);
         rec.bound = false;
         rec.denied = false;
+        invalidateInstanceActions(rec);
         rec.requestId = null;
         rec.windowKey = null;
         rec.scope = null;
@@ -1938,6 +2399,7 @@ function createAssetsMount(ctx, deps) {
         if (rec.generation > genCounter) genCounter = rec.generation;
       }
       pending.clear();
+      rmStagingRoot();
       applyLauncherVisibility();
       state = viewRegistered ? "disabled" : "inactive";
       scheduleNotify();
@@ -2061,6 +2523,10 @@ function createAssetsMount(ctx, deps) {
       try { return !fs.existsSync(path.join(runtimeDir, HOST_BRIDGE_MARKER)); } catch { return true; }
     })();
     cleanupAllFamilies();   // 上一代四族文件都早于本次启用，一律视为过期，不重放
+    rmStagingRoot();   // 激活时清掉上一代留下的整个暂存目录（动作分册 §6）
+    bridgeState = zeroPatch ? "zero" : "unknown";   // 探测状态随这次启用重算（动作分册 §7）
+    probeTicket = null;
+    probeMisses = 0;
     ensureRegistered();
     applyLauncherVisibility();
     state = viewRegistered ? "active" : "inactive";
@@ -2116,6 +2582,7 @@ function createAssetsMount(ctx, deps) {
     }
     viewRegistered = false;
     instances.clear();
+    handleTable.clear();   // 句柄表与动作账本随扩展进程消失（动作分册 §8：换代即全部失效）
   }
 
   return {
@@ -2136,6 +2603,7 @@ function createAssetsMount(ctx, deps) {
       grantDenied,
       generation: genCounter,
       handleCount: handleTable.size,
+      bridge: bridgeState,   // 主桥能力探测状态（动作分册 §7）：zero | unknown | probing | ok | stale
       instances: Array.from(instances.entries()).map(([id, rec]) => ({
         instanceId: id,
         bound: rec.bound,
@@ -2149,6 +2617,7 @@ function createAssetsMount(ctx, deps) {
         pumpActive: Boolean(rec.pump),
         thumbInflight: rec.thumbInflight,
         previewInflight: rec.previewInflight,
+        actionInflight: rec.actionInflight,
       })),
       pending: Array.from(pending.keys()),
       processedCount: processedIds.size,
@@ -2191,4 +2660,17 @@ module.exports = {
   PREVIEW_INFLIGHT_MAX,
   WORKER_LINE_MAX_BYTES,
   CONTENT_ERROR_CODES,
+  // P4 动作层常量与纯函数（测试锚点；契约用例核对 ASSETS_EXEC_EXTENSIONS 两处逐字相同）
+  ASSETS_EXEC_EXTENSIONS,
+  TICKET_TTL_MS,
+  ACTION_INFLIGHT_MAX,
+  ACTION_SETTLE_MS,
+  ACTION_LEDGER_MS,
+  STAGING_KEEP_MAX,
+  STAGING_OPEN_TTL_MS,
+  SUGGESTED_NAME_MAX,
+  RESULT_REASONS,
+  isExecName,
+  tightenName,
+  validResultShape,
 };

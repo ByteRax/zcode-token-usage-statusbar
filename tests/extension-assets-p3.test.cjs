@@ -110,7 +110,9 @@ test("B：绑定的快照带 P3 能力位（preview / manualScope 真，actions 
   const { h, mount } = await setup();
   const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
   const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: bound.instanceId } });
-  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: true, manualScope: true });
+  // P4 起 actions 按主桥探测状态给出：首次快照写 ping 票据转探测中（动作分册 §7）
+  assert.deepStrictEqual(snap.capabilities,
+    { actions: false, actionsReason: "bridge_probing", preview: true, manualScope: true });
   mount.deactivate();
   h.cleanup();
 });
