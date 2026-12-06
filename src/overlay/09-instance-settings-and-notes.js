@@ -2731,7 +2731,7 @@
         if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
         var evCell = arcEventLabel(e2.k, e2.x);   // v633：事件附目标卡（卡片数据无卡号，按到期时间指认）
-        if (e2.ce && typeof e2.ce === "number" && Number.isFinite(e2.ce)) evCell += L("（" + arcFmtClock(e2.ce, false, true) + " 到期的卡）", "（card expiring " + arcFmtClock(e2.ce, false, true) + "）");
+        if (e2.ce && typeof e2.ce === "number" && Number.isFinite(e2.ce)) evCell += L("（" + arcFmtClock(e2.ce, false, true) + " 到期的卡）", " (card expiring " + arcFmtClock(e2.ce, false, true) + ")");   // 英文用半角括号（与静态文案同口径）
         return "<tr><td>" + arcFmtClock(e2.at, true, true) + "</td><td>" + evCell + "</td><td>" + det + "</td></tr>";
       }).join("");
     }

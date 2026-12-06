@@ -78,6 +78,7 @@
     "scripts/check_all.py",
     "scripts/check_impact.py",
     "scripts/check_impact_rules.json",
+    "scripts/check_deps.py",
     "scripts/check_runtime.py",
     "scripts/build_*.py",
     "scripts/check_ui_consistency.py",
@@ -945,19 +946,17 @@
       "id": "fam_helper_pill_theme",
       "dependency_group": "helper_pill_theme",
       "source_globs": [
-        "tests/helpers/pill-theme-fixture.cjs"
+        "tests/helpers/pill-theme-*.cjs"
       ],
       "required_quick": [],
       "node_patterns": [
-        "tests/overlay-pill-theme.test.cjs",
-        "tests/overlay-pill-theme-speed-slot.test.cjs",
-        "tests/overlay-pill-theme-compact-speed-slot.test.cjs"
+        "tests/overlay-pill-theme*.test.cjs"
       ],
       "python_patterns": [
         "tests/test_fixture_portability.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+      "reason": "pill-theme 一族共用的隔离浏览器夹具、页面侧探针与两条链式工厂（测试文件按顶层用例拆成九个，通配跟随）"
     },
     {
       "id": "fam_helper_session_assets",
@@ -1022,30 +1021,6 @@
       "python_patterns": [],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
-    },
-    {
-      "id": "fam_agent_docs",
-      "dependency_group": "agent_docs",
-      "source_globs": [
-        "AGENTS.md",
-        "docs/rules/*.md",
-        ".zcode/skills/**",
-        ".zcode/agents/**",
-        "scripts/check_agent_docs.py",
-        "scripts/agent_docs_baseline.json",
-        "scripts/check_conventions.py"
-      ],
-      "required_quick": [
-        "agent_docs",
-        "check_conventions"
-      ],
-      "node_patterns": [],
-      "python_patterns": [
-        "tests/test_agent_docs.py",
-        "tests/test_check_conventions.py"
-      ],
-      "allow_empty_patterns": [],
-      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     }
   ]
 }

@@ -2,29 +2,34 @@
 # -*- coding: utf-8 -*-
 """一键检查：语法检查、构建与副本一致性、Node 与 Python 两套测试，一条命令跑完并汇总。
 
-对应 AGENTS.md §6 的基础命令。默认（以及 --full）总是无缓存真实跑完整预检 + 全部 Node + 全部 Python；
-迭代期间可用 --changed [--base <ref>] 自动保守选测（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。
-它只汇总结果，不替人判断新增失败与既有环境红灯（见 docs/rules/tests.md §3）。
-
+对应 AGENTS.md §6 的基础命令。默认（以及 --full）跑完整预检 + 全部 Node + 全部 Python；同一棵树、同一环境、30 分钟内
+已有全量通过的结果时直接复用（--fresh 强制真实执行）。迭代期间可用 --changed [--base <ref>] 自动保守选测
+（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。--changed 没给 --base 时以最近一次仍适用的全量通过提交
+为基线（由新到旧逐条试，都覆盖不了现在这棵树就退回 fork/main）。--baseline 对照失败名单、--rerun-failed 复跑失败文件，
+都只帮助定责、不改结论；新增失败与既有环境红灯的判断仍归人（见 docs/rules/tests.md §3）。
 
 
 退出码：0 通过；1 有失败；2 用法错误；3 --guard 下被看门狗终止；4 BLOCKED（跨 worktree 互斥锁没拿到，既不是通过也不是测试失败）。
 只有完整检查的 FULL_PASS 是全量通过——--quick 与 --changed 的 NO_CHANGES／DOCS_ONLY／CHANGED PASS 都不是，机器可读的结论以
 --report-json 的 verdict 为准。完整与选测检查前后各取一次工作树指纹，两次不一致即判失败（检查期间工作树被改过，结果不能当凭证）。
 同一 Git common-dir 下的全部 worktree 共用一把重型检查互斥锁（--lock-timeout，默认 600 秒；没有绕过锁的环境变量），
---quick／--plan／--list／--guard 不拿锁。
+--quick／--plan／--list／--guard 不拿锁。预检（语法/一致性/油猴脚本构建）在拿锁之前跑：注定失败的运行不用排队；
+锁前已命中可复用结果时什么都不跑。
 
 油猴脚本产物不入库：这里按当前源码构建到临时目录，对构建结果
 做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
 
 用法：
-  python3 -B scripts/check_all.py                          # 完整检查（默认 = --full，无 PASS 缓存）
+  python3 -B scripts/check_all.py                          # 完整检查（默认 = --full；同树 30 分钟内的全量通过结果可复用）
+  python3 -B scripts/check_all.py --fresh                  # 不复用，强制真实执行
   python3 -B scripts/check_all.py --changed [--base REF]   # 按变更自动保守选测（不确定即回退全量）
   python3 -B scripts/check_all.py --plan [--base REF]      # 只读输出选测计划与理由，不跑测试、不写仓库、不加锁
   python3 -B scripts/check_all.py --quick                  # 只跑语法检查与一致性检查（不是行为回归）
   python3 -B scripts/check_all.py --list                   # 只列出要跑的命令（不起子进程、不建目录）
   python3 -B scripts/check_all.py --profile                # 输出预检逐步耗时与慢测排行
-  python3 -B scripts/check_all.py --jobs N --run-timeout S --report-json PATH
+  python3 -B scripts/check_all.py --baseline 旧报告.json     # 测试后比较失败用例名（新增 / 相同 / 消失），不改结论
+  python3 -B scripts/check_all.py --rerun-failed           # 测试后把定位到的失败文件各再跑一次，分清偶发与稳定
+  python3 -B scripts/check_all.py --jobs N --python-jobs N --run-timeout S --report-json PATH
   python3 -B scripts/check_all.py --node <可执行文件>       # Windows 开发机用宿主自带的 Node
   python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs
                                                            # 单条命令放进看门狗里跑（排查挂死 / 失控测试）
@@ -38,6 +43,7 @@
 import argparse
 import errno
 import glob
+import hashlib
 import importlib.util
 import json
 import locale
@@ -71,6 +77,14 @@ QUICK_MAX_PARALLEL = 2       # 预检同一阶段内有界并发的上限（步�
 DEFAULT_RUN_TIMEOUT_S = 1200.0   # 普通检查的整体 monotonic 超时（20 分钟；0 表示显式不限）
 DEFAULT_LOCK_TIMEOUT_S = 600.0   # 跨 worktree 重型检查互斥锁的等待上限（10 分钟；0 表示占用即阻塞）
 NODE_CMDLINE_SOFT_LIMIT = 20000  # Node 测试文件清单超过这个命令行长度就受控分批（Windows CreateProcess 上限 32767）
+REUSE_TTL_S = 1800.0          # 全量通过结果的可复用时限（30 分钟）：本机环境变化不会让记录失效，靠时限兜底
+REUSE_KEEP = 8                # 结果目录最多保留的记录数，按存入时间淘汰
+REUSE_SCHEMA = "zusage-check-reuse/1"   # 执行语义变了就升它，旧记录全部自然失效
+GREEN_BASE_MAX_AGE_S = 24 * 3600   # 绿基线候选的年龄上限：比复用时限长得多——「那棵树被完整验证过」隔天仍成立
+GREEN_BASE_CHECK_MAX = 5      # --changed 缺省基线至多向前核对这么多条绿记录，避免在坏库里翻箱倒柜
+TIMINGS_PATH = Path(__file__).resolve().with_name("check_timings.json")   # Python 分片用的耗时表
+TIMINGS_RELPATH = "scripts/check_timings.json"
+_JUNIT_PROBE = "require('node:test')('probe', () => {});\n"   # 探测目标 Node 是否支持 junit 报告器的空用例
 GUARD_EXIT = 3               # --guard 下被看门狗终止的退出码
 BLOCKED_EXIT = 4             # 重型检查互斥锁拿不到（占用超时 / 平台不支持）：既不是通过也不是测试失败
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：父进程没有控制台时子进程不闪黑框
@@ -84,12 +98,15 @@ _UT_SKIPPED = re.compile(r"skipped=(\d+)")
 _PS_ROW = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s*(.*?)\s*$")
 _SYNC_BUILDER_FAILED = re.compile(r"^(?:构建校验失败|缺少构建脚本): (scripts/\S+)", re.M)
 # 选测时的 Python 运行器：与 `unittest discover -s tests` 相同的导入路径（tests/ 入 sys.path、模块名不带包前缀），
-# 经标准 unittest.main 加载指定模块；--profile 时换用计时 result（只记录每个用例的耗时，不改判定）。
+# 经标准 unittest.main 加载指定模块；设了 ZUSAGE_PY_PROFILE_OUT 时换用计时 result（只记录每个用例的耗时，不改判定），
+# 路径里的 {pid} 换成本进程号——多片并行时各写各的文件。
 _PY_RUNNER = r'''
 import atexit, json, os, sys, time, unittest
 sys.path.insert(0, os.path.abspath("tests"))
 names = [os.path.basename(arg.replace("\\", "/"))[:-3] for arg in sys.argv[1:]]
 profile_out = os.environ.get("ZUSAGE_PY_PROFILE_OUT")
+if profile_out:
+    profile_out = profile_out.replace("{pid}", str(os.getpid()))
 timings = []
 if profile_out:
     class TimedResult(unittest.TextTestResult):
@@ -114,7 +131,7 @@ if profile_out:
 else:
     unittest.main(module=None, argv=["unittest"] + names)
 '''
-_EXTRA_CHILD_ENV = {}   # 仅 --profile 时放入计时结果路径；子进程环境的其余键一律来自 os.environ
+_EXTRA_CHILD_ENV = {}   # --profile / --write-timings 时放入计时结果路径；子进程环境的其余键一律来自 os.environ
 _sleep = time.sleep
 _monotonic = time.monotonic
 
@@ -289,15 +306,60 @@ def without_live_suites(node_files, allow_live):
 
 _SLOW_NODE_PRIORITY = (
     # 实证长尾文件优先调度（LPT）：让最重文件从第 0 秒起跑，集合与覆盖率完全不变。
-    # 前三个是 overlay-pill-theme.test.cjs 按顶层用例机械拆出来的（原单文件约 200 秒串行，是全量的关键路径）
+    # 顺序是 2026-12-06 逐文件单跑的墙钟（pill-theme 一族取拆分后的实测）。pill-theme 一族原是一个约 200 秒的
+    # 单文件（全量的关键路径），已按顶层用例拆成九个，现在最长的也只要半分钟左右；排序对总用时的影响已经很小，
+    # 留着它只求长尾别落在最后。实测按它排序单跑 Node 不会让那几个等文件事件的用例变红
+    "tests/overlay-pill-theme-compact-interactions.test.cjs",
+    "tests/overlay-pill-theme-compact-settle.test.cjs",
     "tests/overlay-pill-theme-compact-speed-slot.test.cjs",
-    "tests/overlay-pill-theme-speed-slot.test.cjs",
+    "tests/overlay-pill-theme-review-safety.test.cjs",
+    "tests/fastfetch-manager.test.cjs",
     "tests/overlay-pill-theme.test.cjs",
-    "tests/fastfetch-e2e.test.cjs",
+    "tests/overlay-pill-theme-speed-slot.test.cjs",
+    "tests/extension-market.test.cjs",
+    "tests/market-lifecycle.test.cjs",
     "tests/pet-store.test.cjs",
+    "tests/inject-project-icons.test.cjs",
+    "tests/inject-market-settings.test.cjs",
+    "tests/overlay-usage-detail-dialog.test.cjs",
+    "tests/quota-client.test.cjs",
+    "tests/fastfetch-e2e.test.cjs",
     "tests/pet-service.test.cjs",
     "tests/usage-detail-e2e.test.cjs",
 )
+
+
+def load_timings(path=None):
+    """Python 耗时表 {python: {测试文件名: 毫秒}}。表缺失或坏掉返回空表：只影响怎么分片，检查照常跑。"""
+    target = TIMINGS_PATH if path is None else Path(path)
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8")).get("python")
+    except (OSError, ValueError, AttributeError):
+        raw = None
+    table = {}
+    if isinstance(raw, dict):
+        for name, ms in raw.items():
+            if (isinstance(name, str) and not isinstance(ms, bool) and isinstance(ms, (int, float))
+                    and math.isfinite(ms) and ms >= 0):
+                table[name] = float(ms)
+    return {"python": table}
+
+
+def shard_python_files(files, jobs, timings):
+    """按耗时把 Python 测试文件 LPT 分配到至多 jobs 片：长文件先放、每次放进当前最闲的一片。
+    返回非空的片，耗时最长的在前（先启动）；片内按文件名排序，结果与输入顺序无关。
+    耗时表里没有的文件按已知耗时的中位数算，一个都没有时按文件名均分。"""
+    count = max(1, min(int(jobs), len(files)))
+    table = (timings or {}).get("python", {})
+    cost = {name: table.get(name.rsplit("/", 1)[-1]) for name in files}
+    known = sorted(value for value in cost.values() if value is not None)
+    fallback = known[len(known) // 2] if known else 1.0
+    bins, load = [[] for _ in range(count)], [0.0] * count
+    for name in sorted(files, key=lambda item: (-(cost[item] if cost[item] is not None else fallback), item)):
+        index = load.index(min(load))
+        bins[index].append(name)
+        load[index] += cost[name] if cost[name] is not None else fallback
+    return [sorted(bins[index]) for index in sorted(range(count), key=lambda i: -load[i]) if bins[index]]
 
 
 def order_node_files_lpt(rel_files):
@@ -305,13 +367,17 @@ def order_node_files_lpt(rel_files):
     return sorted(rel_files, key=lambda name: (0, rank[name]) if name in rank else (1, name))
 
 
-def test_commands(node, node_files=None, python_files=None, jobs=None, concurrency_flag=True, lpt=False):
+def test_commands(node, node_files=None, python_files=None, jobs=None, concurrency_flag=True, lpt=False,
+                  python_jobs=1, timings=None, junit_path=None):
     """实际执行用的测试命令，每个元素是 (类别, 名字, 命令, 步骤 id)。
 
     node_files / python_files 缺省为全量（兼容旧调用）。选测时只传选中的文件（仓库相对路径），
     允许某一语言为空列表（此时不生成该语言命令）。
     目标 Node 支持 --test-concurrency 且命令行不超长：单个 node --test 运行器 + 显式有界并发；
-    否则每个文件一个受控的 node --test 进程，由本脚本按 jobs 限流（能力降级在输出里明示）。"""
+    否则每个文件一个受控的 node --test 进程，由本脚本按 jobs 限流（能力降级在输出里明示）。
+    python_jobs 大于 1 时 Python 文件按耗时表分片（shard_python_files），每片一条命令；只有一片时步骤 id
+    仍是 python-test（与旧调用一致）。junit_path 给出时 Node 运行器在 TAP 之外再输出一份 junit，用来把
+    失败定位到文件。"""
     rel_node = relative_test_paths(node_files if node_files is not None else node_test_files())
     if lpt:
         rel_node = order_node_files_lpt(rel_node)
@@ -325,20 +391,33 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
             cmd = [node, "--test", "--test-reporter=tap"]
             if jobs is not None:
                 cmd.insert(2, f"--test-concurrency={jobs}")
+            if junit_path is not None:
+                # TAP 仍到标准输出（日志照旧），junit 另落文件；两个报告器并存时 TAP 的内容不变
+                cmd += ["--test-reporter-destination=stdout", "--test-reporter=junit",
+                        f"--test-reporter-destination={junit_path}"]
             steps.append(("测试", "node --test", cmd + batches[0], "node-test"))
         else:
             for index, name in enumerate(name for batch in batches for name in batch):
                 steps.append(("测试", f"node --test {name}", [node, "--test", "--test-reporter=tap", name],
                               f"node-test-{index + 1:03d}"))
+    python_stems = []
     if python_files is None:
         steps.append(("测试", "python -m unittest",
                       [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
                       "python-test"))
+        python_stems.append("python-test")
     elif py_files:
-        steps.append(("测试", "python -m unittest", [sys.executable, "-B", "-c", _PY_RUNNER, *py_files], "python-test"))
-    if per_file and steps and steps[-1][3] == "python-test":
-        # 逐文件受控模式：Python 运行器排到队首占住一个并发名额，Node 的同时数才守得住 jobs 上限（见 main 的 limit）
-        steps.insert(0, steps.pop())
+        shards = shard_python_files(py_files, python_jobs, timings)
+        single = len(shards) == 1
+        for index, shard in enumerate(shards):
+            stem = "python-test" if single else f"python-test-{index + 1:02d}"
+            label = "python -m unittest" if single else f"python -m unittest [{stem}]"
+            steps.append(("测试", label, [sys.executable, "-B", "-c", _PY_RUNNER, *shard], stem))
+            python_stems.append(stem)
+    if per_file and steps and python_stems:
+        # 逐文件受控模式：Python 排到队首占住自己的并发名额，Node 的同时数才守得住 jobs 上限（见 main 的 limit）
+        head = [step for step in steps if step[3] in python_stems]
+        steps[:] = head + [step for step in steps if step[3] not in python_stems]
     return steps
 
 
@@ -427,6 +506,331 @@ def judge_suite(is_node, code, text, reason):
     elif bad > 0:
         why = f"failed-tests:{bad}"
     return {"total": total, "bad": bad, "skipped": skipped, "names": names, "ok": why is None, "why": why}
+
+
+_XML_INVALID_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def parse_junit(path):
+    """解析 Node 运行器的 junit 输出，按文件汇总失败：{仓库相对路径: 失败数}。
+    这里只数带 failure / error 的用例。文件读不了、解不开、不是 junit，或者有失败用例不带 file 属性
+    （实测 Node 22.17 的 junit 不带、Node 26 带），返回 None：定位不了要如实说，不拿空表或半份清单
+    冒充「失败文件就这些」。"""
+    import xml.etree.ElementTree as ElementTree
+    try:
+        raw = Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    # Node 的报告器把用例名原样写进属性：名字里的控制字符（实测有用 \x01 当哨兵的用例）会让整份输出不是
+    # 合法 XML。定位只需要 file 属性与失败标记，先把 XML 1.0 不允许的字符剔掉再解析
+    try:
+        root = ElementTree.fromstring(_XML_INVALID_RE.sub("", raw).encode("utf-8"))
+    except (ElementTree.ParseError, ValueError):
+        return None
+    base = ROOT.resolve()
+    failed, unlocated = {}, 0
+    for case in root.iter("testcase"):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        file_attr = case.get("file")
+        if not file_attr:
+            unlocated += 1
+            continue
+        try:
+            rel = Path(file_attr).resolve().relative_to(base).as_posix()
+        except (ValueError, OSError):
+            rel = Path(file_attr).as_posix()
+        failed[rel] = failed.get(rel, 0) + 1
+    if unlocated:
+        return None   # 有一条失败定位不了就整体说定位不了：半份清单会让复跑结论看起来是完整的
+    return failed
+
+
+def python_files_of_failures(names, known_files):
+    """把 unittest 的失败名（`FAIL: 名字 (模块.类)`）定位到测试文件；只认已知文件，认不出的不猜。
+    模块导入失败时 unittest 报的是 `ERROR: 模块名 (unittest.loader._FailedTest.模块名)`：模块名在用例名那一位。
+    返回 {仓库相对路径: 失败数}。"""
+    known = set(known_files)
+    failed = {}
+    for name in names:
+        found = _UT_BAD.match(name)
+        test_name, cls = (found.group(2), found.group(3)) if found else ("", name.rsplit("(", 1)[-1].rstrip(")"))
+        if cls.startswith("unittest.loader._FailedTest"):
+            module = test_name
+        else:
+            module = cls.split(".")[0] if cls else ""
+        if not module.startswith("test_"):
+            continue
+        rel = f"tests/{module}.py"
+        if rel in known:
+            failed[rel] = failed.get(rel, 0) + 1
+    return failed
+
+
+def _failed_files(is_node, per_file, judged, parts, node_steps, junit_path, python_files):
+    """把一套测试的失败定位到文件：[{file, failures}]，没有失败时是空表；定位不了时返回 None（调用方如实说明，不猜）。
+    Node：单个运行器时读 junit，逐文件受控时每一步就是一个文件；Python：由失败名里的模块名定位。"""
+    if not any(item["bad"] for item in judged):
+        return []
+    if is_node:
+        if per_file:
+            by_stem = {step[3]: step[2][-1] for step in node_steps}
+            return [{"file": by_stem[part["stem"]], "failures": item["bad"]}
+                    for part, item in zip(parts, judged) if item["bad"] > 0 and part["stem"] in by_stem]
+        parsed = parse_junit(junit_path) if junit_path is not None else None
+        return None if parsed is None else [{"file": rel, "failures": count} for rel, count in sorted(parsed.items())]
+    merged = {}
+    for item in judged:
+        for rel, count in python_files_of_failures(item["names"], python_files or ()).items():
+            merged[rel] = merged.get(rel, 0) + count
+    return [{"file": rel, "failures": count} for rel, count in sorted(merged.items())]
+
+
+def _rerun_result(is_node, record):
+    """一次复跑的结论：{trusted, passed, bad, names, note}。trusted=False 表示这次复跑说明不了问题（没启动、
+    被看门狗终止、没有可信的测试汇总），note 写原因；trusted=True 时 passed = 退出码 0 且没有失败用例。
+    退出码非零时 judge_suite 不再往下看输出，这里补看一次：测试正常跑完但有失败（退出码 1）是「仍红」，
+    不是「没跑成」。"""
+    base = {"trusted": False, "passed": False, "bad": 0, "names": []}
+    if record is None:
+        return dict(base, note="到整体时限，未启动")
+    if record["reason"] is not None:
+        return dict(base, note=f"被看门狗终止（{record['reason']}）")
+    text = decode_output(record["log"].read_bytes())
+    again = judge_suite(is_node, record["code"], text, None)
+    if again["why"] == "nonzero-exit":
+        summary = judge_suite(is_node, 0, text, None)
+        if (summary["why"] or "").startswith("failed-tests:"):
+            return dict(summary, trusted=True, passed=False, note=None)   # 正常跑完、有失败：仍红
+        return dict(base, note=f"退出码 {record['code']}，且没有解析到失败用例（{summary['why'] or '输出全绿'}）")
+    if again["ok"]:
+        return dict(again, trusted=True, passed=True, note=None)
+    return dict(base, note=again["why"])
+
+
+def _rerun_failed_files(args, popen, work_dir, report, budget, deadline, python_files):
+    """--rerun-failed：对定位到的失败文件各原样再跑一次（同一看门狗与内存上限），逐文件给出
+    「通过 → 偶发」「仍红 → 稳定失败」或「没跑成」。只用于定责，不改首跑的结论与退出码。
+    返回 {node: [{file, first_failures, rerun_ok, detail}], python: [...], note}；rerun_ok 为 None 表示没跑成。"""
+    node_files, python_failed = [], []
+    for suite in report["suites"]:
+        target = node_files if suite["name"] == "node --test" else python_failed
+        target.extend(item["file"] for item in (suite.get("failed_files") or []) if item["file"] not in target)
+    out = {"node": [], "python": [], "note": None}
+    if not node_files and not python_failed:
+        out["note"] = "没有定位到失败的文件，未复跑"
+        print(f"[复跑] {out['note']}")
+        return out
+    steps = [("复跑", f"node --test {rel}", [args.node, "--test", "--test-reporter=tap", rel], f"rerun-node-{index + 1:03d}")
+             for index, rel in enumerate(node_files)]
+    if python_failed:
+        steps.append(("复跑", "python -m unittest [rerun]",
+                      [sys.executable, "-B", "-c", _PY_RUNNER, *python_failed], "rerun-python"))
+    records = _run_stage(steps, max(1, budget["jobs"]), popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
+    first = {item["file"]: item["failures"] for suite in report["suites"]
+             for item in (suite.get("failed_files") or [])}
+
+    def verdict(again, failures):
+        """(rerun_ok, 说明)：没跑成为 None；可信的复跑按有没有失败分偶发与稳定失败。"""
+        if not again["trusted"]:
+            return None, f"没跑成（{again['note']}）"
+        if again["passed"]:
+            return True, "通过 → 偶发"
+        return False, f"仍红（{failures} 条）→ 稳定失败"
+
+    for rel, record in zip(node_files, records[:len(node_files)]):
+        again = _rerun_result(True, record)
+        ok, detail = verdict(again, again["bad"])
+        print(f"[复跑] {rel}：首跑失败 {first.get(rel, 0)} 条，复跑{detail}")
+        out["node"].append({"file": rel, "first_failures": first.get(rel, 0), "rerun_ok": ok, "detail": detail})
+    if python_failed:
+        # 几个文件在同一个进程里复跑：输出可信时，解析得到失败的文件仍红，解析不到的这次是通过
+        again = _rerun_result(False, records[len(node_files)] if len(records) > len(node_files) else None)
+        still = python_files_of_failures(again["names"], python_failed)
+        for rel in python_failed:
+            if again["trusted"] and not again["passed"] and rel not in still:
+                ok, detail = True, "通过 → 偶发（同批其它文件仍红）"
+            else:
+                ok, detail = verdict(again, still.get(rel, 0))
+            print(f"[复跑] {rel}：首跑失败 {first.get(rel, 0)} 条，复跑{detail}")
+            out["python"].append({"file": rel, "first_failures": first.get(rel, 0), "rerun_ok": ok, "detail": detail})
+    return out
+
+
+def _report_baseline(baseline, suites, path):
+    """--baseline 的对照：打印并返回各套件的新增 / 相同 / 消失。只比较失败名单，不改结论。"""
+    diff = baseline_diff(baseline, suites)
+    print(f"[对照] 与基线 {path}（run-id={baseline.get('run_id') or '无'}）")
+    for name, item in diff.items():
+        note = ("；基线里没有这一套，全部按新增算" if item["missing_in_baseline"]
+                else "；失败名单被截断，对照可能不完整" if item["truncated"] else "")
+        print(f"[对照] {name}：新增失败 {len(item['new'])} 条，与基线相同 {len(item['same'])} 条，"
+              f"基线有而本次没有 {len(item['gone'])} 条{note}")
+        for entry in item["new"][:MAX_FAILURE_NAMES]:
+            print(f"    + {entry}")
+    return diff
+
+
+def _write_timings_table(timed, report):
+    """--write-timings：完整跑完的全量（各片都执行、没有被看门狗终止、没有被作废）后，用本次各片计时
+    （[用例 id, 毫秒]）按文件求和，重写 Python 耗时表。有失败但跑完的也写——用时是实测的，与红绿无关
+    （仓库里既有的偶发用例不该让耗时表永远生成不了）；选测、被终止、作废的不写，免得把半份数据当基准。"""
+    table = {}
+    for test_id, ms in timed:
+        module = test_id.split(".")[0]
+        if module.startswith("test_"):
+            table[module + ".py"] = round(table.get(module + ".py", 0.0) + float(ms), 1)
+    finished = (report.get("effective_mode") == "full" and report.get("complete") is True
+                and all(not suite.get("terminated") for suite in report.get("suites", ())))
+    if not finished or not table:
+        print(f"[耗时表] 本次{'不是完整跑完的全量' if not finished else '没有计时数据'}（{report.get('verdict')}），"
+              f"未写 {TIMINGS_RELPATH}")
+        return
+    _write_json_atomic(TIMINGS_PATH, {
+        "schema_version": 1,
+        "note": "每个 Python 测试文件的实测毫秒数（python3 -B scripts/check_all.py --write-timings 生成），"
+                "只用来给分片分配堆，是某台机器上的相对值，不当性能结论",
+        "python": {name: table[name] for name in sorted(table)},
+    })
+    print(f"[耗时表] 已用本次实测重写 {TIMINGS_RELPATH}（{len(table)} 个文件）")
+
+
+def _docs_only_predicate():
+    """纯文档路径的判定函数（规则文件的 docs_only_allowlist 减去 docs_only_denylist）。
+    规则文件读不了时返回 None：此时没有任何路径被剔除，最保守。"""
+    try:
+        rules_cfg = _impact.load_rules()
+    except (OSError, ValueError):
+        return None
+    return lambda path_str: _impact._is_docs_only_path(path_str, rules_cfg)
+
+
+def _content_fingerprint(ignore=None):
+    """测试相关内容的指纹（specs/dev-loop-speed.md「结果作废」）：全部跟踪文件与未跟踪文件逐个取内容
+    SHA-256，符号链接取目标，被删的跟踪文件记 MISSING；ignore 判定为真的路径不参与。
+    不含 HEAD 与暂存区状态——提交本身不改变它，同一棵树在工作树、提交检出与克隆里得到同一个值。
+    返回 {ok, digest, files, ignored, error}；git 拿不到文件清单或有文件读不了时 ok=False（fail-closed）。"""
+    code, tracked, _ = _impact._git_run(ROOT, ["ls-files", "-z"])
+    code_un, untracked, _ = _impact._git_run(ROOT, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if code != 0 or code_un != 0:
+        return {"ok": False, "digest": None, "files": 0, "ignored": 0, "error": "git_file_list_failed"}
+    names = set()
+    for blob in (tracked, untracked):
+        for token in blob.split(b"\x00"):
+            if not token:
+                continue
+            try:
+                names.add(_impact._normalize_rel(token.decode("utf-8")))
+            except UnicodeDecodeError:
+                return {"ok": False, "digest": None, "files": 0, "ignored": 0, "error": "git_path_decode_error"}
+    digest = hashlib.sha256()
+    counted = ignored = 0
+    code_head, head_out, _ = _impact._git_run(ROOT, ["rev-parse", "--verify", "HEAD"])
+    head_sha = decode_output(head_out).strip() if code_head == 0 else None   # 只供报告标注，不参与指纹
+    for rel in sorted(names):
+        if ignore is not None and ignore(rel):
+            ignored += 1
+            continue
+        digest.update(b"F:" + rel.encode("utf-8", errors="replace") + b":")
+        target = ROOT / rel
+        try:
+            if target.is_symlink():
+                digest.update(b"SYM:" + os.readlink(str(target)).encode("utf-8", errors="replace"))
+            elif target.is_file():
+                digest.update(hashlib.sha256(target.read_bytes()).digest())
+            else:
+                digest.update(b"MISSING")
+        except OSError:
+            return {"ok": False, "digest": None, "files": counted, "ignored": ignored, "head_sha": head_sha,
+                    "error": "git_content_unreadable"}
+        digest.update(b"\n")
+        counted += 1
+    return {"ok": True, "digest": digest.hexdigest(), "files": counted, "ignored": ignored, "head_sha": head_sha,
+            "error": None}
+
+
+def _reuse_key(fingerprint, node_version):
+    tag = "|".join((REUSE_SCHEMA, fingerprint, sys.platform, platform.machine(), node_version or "",
+                    platform.python_version()))
+    return hashlib.sha256(tag.encode("utf-8")).hexdigest()
+
+
+def _load_reusable(key, now=None):
+    """命中且未过时限返回记录，否则 None。读不到、解不开、不是 FULL_PASS 一律当作没有。"""
+    try:
+        record = json.loads((_runtime.results_dir_path(ROOT) / (key + ".json")).read_text(encoding="utf-8"))
+        stored_at = float(record["stored_at"])
+        report = record["report"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    age = (time.time() if now is None else now) - stored_at
+    if (age < 0 or age > REUSE_TTL_S or not isinstance(report, dict)
+            or report.get("verdict") != "FULL_PASS" or report.get("complete") is not True):
+        return None
+    return record
+
+
+def _store_reusable(key, report, now=None):
+    """把一份 FULL_PASS 报告入库，并淘汰到只剩最新 REUSE_KEEP 条。
+    目录不可写等任何失败都静默：入库只是加速，不能影响检查结论。"""
+    try:
+        directory = _runtime.results_dir_path(ROOT)
+        directory.mkdir(parents=True, exist_ok=True)
+        stored_at = time.time() if now is None else now
+        _write_json_atomic(directory / (key + ".json"),
+                           {"schema": REUSE_SCHEMA, "key": key, "stored_at": stored_at, "report": report})
+        entries = []
+        for item in directory.glob("*.json"):
+            try:
+                entries.append((float(json.loads(item.read_text(encoding="utf-8"))["stored_at"]), item.name))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    except (OSError, TypeError, ValueError):
+        return
+    for _, name in sorted(entries)[:max(0, len(entries) - REUSE_KEEP)]:
+        try:
+            (directory / name).unlink()
+        except OSError:
+            pass
+
+
+def _load_baseline(path):
+    """读 --baseline 的报告：{run_id, suites: {套件名: 失败名集合}, truncated: {套件名: 是否截断}}。
+    文件读不了或不是本脚本写出的报告返回 None。"""
+    try:
+        data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+        suites = data["suites"]
+        run_id = data.get("run_id")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(suites, list) or not isinstance(data, dict):
+        return None
+    loaded = {"run_id": run_id, "suites": {}, "truncated": {}}
+    for item in suites:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("failed_names"), list):
+            return None
+        loaded["suites"][item["name"]] = {str(name) for name in item["failed_names"]}
+        loaded["truncated"][item["name"]] = len(item["failed_names"]) >= MAX_FAILURE_NAMES
+    return loaded
+
+
+def baseline_diff(baseline, suites):
+    """按套件比较失败用例名：{套件名: {new, same, gone, truncated, missing_in_baseline}}（各自排序）。"""
+    out = {}
+    for suite in suites:
+        current = set(suite.get("failed_names", ()))
+        truncated = len(suite.get("failed_names", ())) >= MAX_FAILURE_NAMES
+        known = baseline["suites"].get(suite["name"])
+        if known is None:
+            out[suite["name"]] = {"new": sorted(current), "same": [], "gone": [], "truncated": True,
+                                  "missing_in_baseline": True}
+            continue
+        out[suite["name"]] = {
+            "new": sorted(current - known), "same": sorted(current & known), "gone": sorted(known - current),
+            "truncated": bool(truncated or baseline["truncated"].get(suite["name"])),
+            "missing_in_baseline": False,
+        }
+    return out
 
 
 def _spawn_hint(exc):
@@ -837,7 +1241,14 @@ def _non_negative_float(text):
 
 def _parse(argv):
     parser = argparse.ArgumentParser(description="一键跑完 AGENTS.md §6 的基础检查")
-    parser.add_argument("--full", action="store_true", help="显式跑完整检查（与缺省等价；总是真实执行，没有 PASS 缓存）")
+    parser.add_argument("--full", action="store_true", help="显式跑完整检查（与缺省等价；同树 30 分钟内的全量通过结果可复用）")
+    parser.add_argument("--fresh", action="store_true", help="不复用同一棵树此前的全量通过结果，强制真实执行")
+    parser.add_argument("--baseline", default=None,
+                        help="给一份此前 --report-json 写出的报告：测试后比较失败用例名（新增/相同/消失），不改结论")
+    parser.add_argument("--rerun-failed", action="store_true",
+                        help="测试后对定位到的失败文件各原样再跑一次，分清偶发与稳定；结论不变")
+    parser.add_argument("--write-timings", action="store_true",
+                        help="全量通过后用本次实测重写 scripts/check_timings.json（Python 分片用的耗时表）")
     parser.add_argument("--quick", action="store_true", help="只跑语法检查与一致性检查（不是行为回归）")
     parser.add_argument("--changed", action="store_true", help="按变更自动保守选测；不确定就回退全量并打印原因")
     parser.add_argument("--plan", action="store_true", help="只读输出选测计划与理由：不跑测试、不写仓库、不加锁")
@@ -847,6 +1258,8 @@ def _parse(argv):
     parser.add_argument("--allow-live", action="store_true",
                         help="调试口 9229 在听时也跑真机几何套件（缺省摘掉：它们会连上正在运行的 ZCode 并改它的视口）")
     parser.add_argument("--jobs", type=_positive_int, default=None, help="Node 测试文件并发数（正整数，仍受机器安全上限约束）")
+    parser.add_argument("--python-jobs", type=_positive_int, default=None,
+                        help="Python 测试分片数（1~4 的正整数；缺省按可用 CPU 推导）")
     parser.add_argument("--report-json", default=None, help="原子写出结构化 JSON 报告到该路径（拒绝覆盖仓库已跟踪文件）")
     parser.add_argument("--node", default="node", help="Node 可执行文件，默认 node")
     parser.add_argument("--mem-mb", type=_positive_int, default=WATCH_DEFAULT_MB,
@@ -869,6 +1282,12 @@ def _validate_args(args):
         return "--changed / --plan 不能与 --list 同用：预览变更计划请直接用 --plan"
     if args.base is not None and not (args.changed or args.plan):
         return "--base 只配合 --changed 或 --plan 使用"
+    helpers = [name for name, on in (("--baseline", args.baseline), ("--rerun-failed", args.rerun_failed),
+                                      ("--write-timings", args.write_timings)) if on]
+    if helpers and (args.quick or args.plan or args.list):
+        return f"{' 与 '.join(helpers)} 只配合完整检查或 --changed 使用"
+    if args.fresh and (args.quick or args.plan or args.list):
+        return "--fresh 只对完整检查有意义（--quick / --plan / --list 本来就不复用结果）"
     return None
 
 
@@ -959,12 +1378,109 @@ def suite_complete(stems, parts):
     return bool(stems) and len(parts) == len(stems)
 
 
+def _uncommitted_paths(head_sha):
+    """工作树里相对 head_sha 的全部改动路径（已暂存、未暂存、未跟踪），全量通过入库时记下。
+    Git 调用失败返回 None：不知道那次全量还覆盖了哪些未提交改动，这条记录就只用于复用、不作选测基线。"""
+    if not head_sha:
+        return None
+    changes = _impact.collect_changes(ROOT, head_sha)
+    if not changes["ok"]:
+        return None
+    return [item["path"] for item in changes["files"]]
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _green_records():
+    """结果目录里仍可作选测缺省基线的全量通过记录，由新到旧。
+
+    与 _load_reusable 不同：不要求 30 分钟内——基线要的是「那棵树被完整验证过」这个事实，
+    隔天仍然成立，所以年龄上限放宽到 GREEN_BASE_MAX_AGE_S；入库时没记下 dirty_paths 的
+    （旧版本写的记录）不作候选。任何读不了、字段不对的记录一律跳过。"""
+    try:
+        paths = sorted(_runtime.results_dir_path(ROOT).glob("*.json"))
+    except OSError:
+        return []
+    now = time.time()
+    items = []
+    for item in paths:
+        try:
+            record = json.loads(item.read_text(encoding="utf-8"))
+            report = record["report"]
+            stored_at = float(record["stored_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if record.get("schema") != REUSE_SCHEMA or not isinstance(report, dict):
+            continue
+        if report.get("verdict") != "FULL_PASS" or report.get("complete") is not True:
+            continue
+        sha = report.get("head_sha")
+        if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+            continue
+        dirty = report.get("dirty_paths")
+        if not isinstance(dirty, list) or not all(isinstance(path, str) for path in dirty):
+            continue
+        age = now - stored_at
+        if not (0 <= age <= GREEN_BASE_MAX_AGE_S):   # 负数与 NaN 一并挡掉：坏时刻的记录不作候选
+            continue
+        items.append((stored_at, sha, dirty))
+    items.sort(key=lambda entry: entry[0], reverse=True)
+    return [{"head_sha": sha, "dirty_paths": dirty} for _, sha, dirty in items]
+
+
+def _green_bases():
+    """绿基线候选里提交仍是当前 HEAD 祖先的那部分，由新到旧（被变基掉的不算）。
+    至多核对 GREEN_BASE_CHECK_MAX 个不同的提交：同一提交多条记录只问 git 一次。"""
+    bases, ancestors = [], {}
+    for record in _green_records():
+        sha = record["head_sha"]
+        if sha not in ancestors:
+            if len(ancestors) >= GREEN_BASE_CHECK_MAX:
+                break
+            code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", sha, "HEAD"])
+            ancestors[sha] = code == 0
+        if ancestors[sha]:
+            bases.append(record)
+    return bases
+
+
+def _green_base_covers_tree(plan, dirty_paths):
+    """那次绿全量验证的是「基线提交 + 当时的未提交改动」。这些路径只要有一个已经不在当前相对该提交的改动里
+    （改动被还原或丢弃），全量覆盖的就不是现在这棵树，不能再拿它当基线。基线本身没解析出来同样不算。"""
+    if plan["merge_base"] is None:
+        return False
+    changed = {item["path"] for item in plan["changed_files"]}
+    return all(path in changed for path in dirty_paths)
+
+
 def _plan(base_ref):
+    """选测计划。没给 --base 时先以「最近一次绿全量」的提交为基线：只选它之后的改动，长命分支不必每次都背上
+    上次全量之前的旧改动。由新到旧逐条试，覆盖不了现在这棵树的那条不作数、顺延下一条；一条都没有时退回
+    fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。"""
+    if base_ref is None:
+        for green in _green_bases():
+            plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"])
+            if _green_base_covers_tree(plan, green["dirty_paths"]):
+                plan["base_source"] = "last_green_full"
+                return plan
     return _impact.plan_impact(ROOT, base_ref=base_ref)
 
 
+def _plan_summary(plan):
+    lines = [_impact.format_plan_summary(plan)]
+    if plan.get("base_source") == "last_green_full":
+        lines.append(f"[基线] 取自最近一次仍适用的 FULL_PASS 的提交 {(plan.get('base_sha') or '')[:8]}"
+                     "（--base 可指定别的基线）")
+    return "\n".join(lines)
+
+
 def _snapshot():
-    return _impact.snapshot_fingerprint(ROOT)
+    """测试相关内容指纹：纯文档路径与耗时表不参与（改它们不让结果作废，也不打断复用）。
+    规则文件读不了时不剔除任何路径，最保守。"""
+    docs_only = _docs_only_predicate()
+    return _content_fingerprint(ignore=None if docs_only is None else
+                                (lambda path_str: path_str == TIMINGS_RELPATH or docs_only(path_str)))
 
 
 def _probe_node(node):
@@ -977,19 +1493,50 @@ def _probe_node(node):
     return proc.returncode == 0, decode_output(proc.stdout or b"").strip()
 
 
-def _acquire_heavy_lock(mode, wait_s):
-    """完整/选测检查的跨 worktree 互斥锁（同一个 Git common-dir 下只允许一个重型检查）。"""
-    lock_path = _runtime.default_lock_path(ROOT)
+def _probe_junit(node, directory):
+    """目标 Node 是否支持 junit 报告器：用一个只含一条空用例的探针文件试跑，未知报告器开跑即报错、退出码非零。
+    探测本身起不来按不支持处理；探针文件用完即删。"""
+    probe = Path(directory) / "junit-probe.test.cjs"
+    try:
+        probe.write_text(_JUNIT_PROBE, encoding="utf-8")
+        proc = subprocess.run(
+            [node, "--test", "--test-reporter=junit", f"--test-reporter-destination={os.devnull}", probe.name],
+            cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, env=child_env(), timeout=15,
+            creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+    return proc.returncode == 0
 
-    def on_wait(waited, owner):
-        who = (f"pid={owner.get('pid')} worktree={owner.get('worktree_name')} mode={owner.get('mode')}"
-               if owner else "持锁者信息不可读")
+
+def _acquire_heavy_lock(mode, wait_s):
+    """重型检查同时持有两把锁，顺序固定：先机器级（同一仓库的任何克隆、任何工作树共用），再 Git common-dir
+    （仍在跑旧版脚本的工作树只认这一把）。等锁时限是一个总预算，第二把只用剩余的部分。
+    返回 [机器级锁, common-dir 锁]；第二把拿不到时第一把当场释放。"""
+    began = _monotonic()
+    owner = {"mode": mode, "worktree_name": ROOT.name}
+
+    def on_wait(waited, owner_info):
+        who = (f"pid={owner_info.get('pid')} worktree={owner_info.get('worktree_name')} mode={owner_info.get('mode')}"
+               if owner_info else "持锁者信息不可读")
         print(f"[等锁] 另一个重型检查正在运行（{who}），已等待 {waited:.0f} 秒", flush=True)
 
-    lock = _runtime.HeavyRunLock(lock_path, timeout_s=wait_s, owner_meta={"mode": mode, "worktree_name": ROOT.name},
-                                 on_wait=on_wait)
-    lock.acquire()
-    return lock
+    machine = _runtime.HeavyRunLock(_runtime.machine_lock_path(ROOT), timeout_s=wait_s, owner_meta=owner,
+                                    on_wait=on_wait)
+    machine.acquire()
+    try:
+        legacy = _runtime.HeavyRunLock(_runtime.default_lock_path(ROOT),
+                                       timeout_s=max(0.0, wait_s - (_monotonic() - began)), owner_meta=owner,
+                                       on_wait=on_wait)
+        legacy.acquire()
+    except BaseException:
+        machine.release()
+        raise
+    return [machine, legacy]
 
 
 def _builder_failure_name(step_id, output):
@@ -1023,15 +1570,23 @@ def main(argv=None, popen=subprocess.Popen):
     if problem:
         print(f"参数错误：{problem}", file=sys.stderr)
         return 2
+    baseline = None
+    if args.baseline is not None:
+        baseline = _load_baseline(args.baseline)
+        if baseline is None:
+            print(f"参数错误：--baseline 读不了，或不是本脚本 --report-json 写出的报告：{args.baseline}", file=sys.stderr)
+            return 2
 
     began = _monotonic()
     run_id = f"{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
     requested = "plan" if args.plan else "changed" if args.changed else "quick" if args.quick else "full"
     budget = _runtime.compute_safe_jobs(requested=args.jobs)
+    py_budget = _runtime.compute_python_jobs(budget["cpu_available"], budget["ram_available_mb"], budget["jobs"],
+                                             requested=args.python_jobs)
 
     if args.plan:   # 纯只读：不建临时目录、不起构建/测试、不拿锁
         plan = _plan(args.base)
-        print(_impact.format_plan_summary(plan))
+        print(_plan_summary(plan))
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, {"schema_version": 1, "run_id": run_id, "mode": "plan",
@@ -1061,9 +1616,14 @@ def main(argv=None, popen=subprocess.Popen):
         "effective_mode": requested,
         "verdict": "FAILED",
         "complete": False,
+        "executed": True,
+        "reused_from": None,
+        "baseline_diff": None,
+        "rerun": None,
         "worktree": ROOT.name,
         "head_sha": None,
         "base_sha": None,
+        "dirty_paths": None,
         "selection": None,
         "skipped_live_suites": [],
         "discovered": {"node": 0, "python": 0},
@@ -1075,8 +1635,10 @@ def main(argv=None, popen=subprocess.Popen):
             "jobs": budget["jobs"], "jobs_hard_cap": budget["hard_cap"], "jobs_recommended": budget["recommended"],
             "jobs_clamped": budget["clamped"], "cpu_available": budget["cpu_available"], "cpu_source": budget["cpu_source"],
             "ram_available_mb": budget["ram_available_mb"], "ram_source": budget["ram_source"],
-            "node_version": None, "node_concurrency_flag": None, "python_jobs": 1,
-            "lock_waited_seconds": 0.0, "lock_file": None, "watchdog": None, "degraded": [],
+            "node_version": None, "node_concurrency_flag": None,
+            "python_jobs": py_budget["jobs"], "python_jobs_recommended": py_budget["recommended"],
+            "python_jobs_clamped": py_budget["clamped"],
+            "lock_waited_seconds": 0.0, "lock_file": None, "machine_lock_file": None, "watchdog": None, "degraded": [],
         },
         "platform": platform.platform(),
         "python_version": platform.python_version(),
@@ -1105,6 +1667,12 @@ def main(argv=None, popen=subprocess.Popen):
             if note not in snapshot_notes:   # 指纹类的注意行在发现时已经打印过
                 print(f"[注意] {note}", file=sys.stderr)
         report["total_seconds"] = round(_monotonic() - exec_began, 3)
+        if report["verdict"] == "FULL_PASS" and effective == "full" and report["fingerprint_post"]:
+            # 全量通过入库（只对完整检查；失败、被终止、作废的不入），供同一棵树在时限内复用。放在收尾之后：
+            # 总用时与看门狗能力这时才写进报告，入库的才是完整的一份
+            # 顺带记下当时工作树的未提交改动路径：--changed 缺省基线靠它判断那次全量是否覆盖现在这棵树
+            report["dirty_paths"] = _uncommitted_paths(report["head_sha"])
+            _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), report)
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, report)
@@ -1117,11 +1685,15 @@ def main(argv=None, popen=subprocess.Popen):
     effective = requested
     if args.changed:
         plan = _plan(args.base)
-        report["selection"] = {key: plan[key] for key in (
+        report["selection"] = {**{key: plan[key] for key in (
             "decision", "fallback_reason", "base_ref", "base_sha", "merge_base", "head_sha",
-            "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")}
+            "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")},
+            # 基线取自绿全量时记录来源（plan 原生没有这个键，只在命中时存在）；浮层族细化
+            # （scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
+            **({"base_source": plan["base_source"]} if plan.get("base_source") else {}),
+            "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
         report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
-        print(_impact.format_plan_summary(plan))
+        print(_plan_summary(plan))
         if plan["decision"] == "NO_CHANGES":
             report.update(effective_mode="no_changes", complete=True, verdict="NO_CHANGES")
             print("[结果] NO_CHANGES（工作树与基线之间没有差异，未运行任何测试；这不是通过）")
@@ -1135,37 +1707,64 @@ def main(argv=None, popen=subprocess.Popen):
     elif effective == "quick":
         print("[计划] QUICK（只做预检，不是行为回归）")
 
-    heavy = None
-    if effective in ("full", "changed"):
-        try:
-            heavy = _acquire_heavy_lock(effective, args.lock_timeout)
-            report["resources"]["lock_waited_seconds"] = round(heavy.waited_seconds, 3)
-            report["resources"]["lock_file"] = heavy.lock_path.name
-        except _runtime.LockError as exc:
-            print(f"[阻塞] 拿不到跨 worktree 重型检查互斥锁：{exc}", file=sys.stderr)
-            report.update(effective_mode="blocked", verdict="BLOCKED")
-            print(f"[结果] BLOCKED（互斥锁：{exc}）")
-            return finish(BLOCKED_EXIT)
-    # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
-    exec_began = _monotonic()
-    deadline = exec_began + args.run_timeout if args.run_timeout else 0
+    live_scope = tuple(sorted(without_live_suites(None, args.allow_live)[1]))   # 这次会摘掉的真机套件
+
+    def try_reuse(fingerprint):
+        """同一棵树、同一环境、时限内已有全量通过的结果时返回改写好的报告，否则 None。
+        只对完整检查（含选测回退成的全量）尝试；--fresh 关闭，--write-timings 要的是本次实测所以也不复用。
+        那次跑的范围必须与这次相同（真机套件摘没摘要一样），否则不复用。"""
+        if effective != "full" or args.fresh or args.write_timings or not fingerprint:
+            return None
+        _, node_version = _probe_node(args.node)
+        record = _load_reusable(_reuse_key(fingerprint, node_version))
+        if record is None:
+            return None
+        stored = record["report"]
+        if tuple(sorted(stored.get("skipped_live_suites") or ())) != live_scope:
+            return None
+        reused = dict(stored)
+        reused["baseline_diff"] = None   # 入库那次的对照是它当时的：本次没带 --baseline，报告里就不能有它
+        reused.update(run_id=run_id, requested_mode=requested, effective_mode="full", executed=False,
+                      reused_from={"run_id": stored.get("run_id"), "stored_at": record["stored_at"],
+                                   "total_seconds": stored.get("total_seconds")})
+        return reused
+
+    def finish_reused(reused):
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(reused["reused_from"]["stored_at"]))
+        print(f"[结果] FULL PASS（复用 run-id={reused['reused_from']['run_id']} 的结果，存入于 {when}；"
+              f"本次未真实执行，--fresh 可强制重跑）")
+        if baseline is not None:
+            # 复用的那一次照样对照：比较的是它当时的失败名单（本次什么都没跑）
+            print("[对照] 本次复用了已有结果，对照的是那一次的失败名单")
+            reused["baseline_diff"] = _report_baseline(baseline, reused["suites"], args.baseline)
+        reused["total_seconds"] = round(_monotonic() - exec_began, 3)   # 报告写本次自己的用时，不是入库那次的
+        if report_path is not None:
+            try:
+                _write_json_atomic(report_path, reused)
+            except OSError as exc:
+                print(f"[报告] JSON 报告没能写出（{exc}），结论以上面的终端输出为准", file=sys.stderr)
+        print(f"全部通过（复用此前结果），用时 {_minutes(_monotonic() - exec_began)}")   # 与报告同一口径：不含等锁
+        return 0
+
+    if effective == "full" and not args.fresh and not args.write_timings:
+        # 拿锁之前先看一眼：命中就什么都不用做（不占锁、不跑预检与测试）
+        seen = _snapshot()
+        reused = try_reuse(seen.get("digest")) if seen.get("ok") else None
+        if reused is not None:
+            return finish_reused(reused)
+
+    # 预检在拿互斥锁之前：注定失败的运行（语法错误、构建不一致、副本漂了）不再排队，直接死在锁前。
+    # 预检自己受 args.run_timeout 约束；其后测试的执行时限仍从拿到锁之后起算，等锁时间不计入。
+    quick_deadline = _monotonic() + args.run_timeout if args.run_timeout else 0
+    heavies = []
     work_dir = Path(_mkdtemp_bounded("zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
     keep_logs = False
     try:
-        if effective in ("full", "changed"):
-            before = _snapshot()
-            report["fingerprint_pre"] = before.get("digest")
-            report["head_sha"] = report["head_sha"] or before.get("head_sha")
-            if not before.get("ok"):
-                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
-                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
-                print(f"[注意] {snapshot_notes[-1]}")
-
         # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
         stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR, args.base)
         quick_records = []
         for stage in stages:
-            got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, deadline, stop_on_fail=True)
+            got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, quick_deadline, stop_on_fail=True)
             fresh = [record for record in got if record is not None]
             quick_records.extend(fresh)
             all_records.extend(fresh)
@@ -1207,6 +1806,34 @@ def main(argv=None, popen=subprocess.Popen):
             print(f"全部通过，用时 {_minutes(_monotonic() - exec_began)}")
             return finish(0)
 
+        if effective in ("full", "changed"):
+            try:
+                heavies = _acquire_heavy_lock(effective, args.lock_timeout)
+                report["resources"]["lock_waited_seconds"] = round(sum(lock.waited_seconds for lock in heavies), 3)
+                report["resources"]["lock_file"] = heavies[-1].lock_path.name
+                report["resources"]["machine_lock_file"] = heavies[0].lock_path.name
+            except _runtime.LockError as exc:
+                print(f"[阻塞] 拿不到跨 worktree 重型检查互斥锁：{exc}", file=sys.stderr)
+                report.update(effective_mode="blocked", verdict="BLOCKED")
+                print(f"[结果] BLOCKED（互斥锁：{exc}）")
+                return finish(BLOCKED_EXIT)
+        # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
+        exec_began = _monotonic()
+        deadline = exec_began + args.run_timeout if args.run_timeout else 0
+        if effective in ("full", "changed"):
+            before = _snapshot()
+            report["fingerprint_pre"] = before.get("digest")
+            report["head_sha"] = report["head_sha"] or before.get("head_sha")
+            if not before.get("ok"):
+                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
+                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
+                print(f"[注意] {snapshot_notes[-1]}")
+            # 预检与排队期间别的检查可能已经把同一棵树跑绿并入库：拿到锁后再看一次
+            reused = try_reuse(before.get("digest")) if before.get("ok") else None
+            if reused is not None:
+                return finish_reused(reused)
+
+
         # 测试范围：全量 = 与旧版完全相同的发现集合；选测 = 计划选中的文件
         discovered_python = _impact.discover_test_files(ROOT)[1]
         discovered_node = relative_test_paths(node_test_files())
@@ -1222,45 +1849,54 @@ def main(argv=None, popen=subprocess.Popen):
         supports_flag, node_version = _probe_node(args.node)
         report["resources"]["node_version"] = node_version or None
         report["resources"]["node_concurrency_flag"] = supports_flag
-        if args.profile and python_files is None:
-            # 全量的 --profile 也要 Python 慢测排行：计时只被 _PY_RUNNER 写出（discover 不写），
-            # 传入与 discover 完全相同的发现集合，执行范围与判定不变
-            python_files = discovered_python
+        # Python 一律显式传文件清单（与 discover 同一份发现集合、同一条导入路径），这样全量也能分片；
+        # --profile / --write-timings 靠它写计时
+        python_files = list(plan["selected_python_files"]) if effective == "changed" else list(discovered_python)
+        single_runner = (supports_flag
+                         and len(node_batches(relative_test_paths(node_files if node_files is not None else discovered_node))) == 1)
+        junit_path = None
+        if single_runner:
+            # 失败定位到文件靠 junit：探针说目标 Node 不支持就不加，汇总里如实说明定位不了
+            junit_path = work_dir / "node-junit.xml" if _probe_junit(args.node, work_dir) else None
         steps = test_commands(args.node, node_files, python_files, budget["jobs"],
-                              concurrency_flag=supports_flag, lpt=True)
-        node_steps = [step for step in steps if step[3] != "python-test"]
-        py_steps = [step for step in steps if step[3] == "python-test"]
-        # 单个 node 运行器时两套并行启动；逐文件受控执行时总量守在安全并发内（Python 排队首也占一个名额）
+                              concurrency_flag=supports_flag, lpt=True, python_jobs=py_budget["jobs"],
+                              timings=load_timings(), junit_path=junit_path)
+        node_steps = [step for step in steps if not step[3].startswith("python-test")]
+        py_steps = [step for step in steps if step[3].startswith("python-test")]
+        # 单个 node 运行器时两套并行启动；逐文件受控执行时总量守在安全并发内（Python 各片各占一个名额）
         per_file_node = any(step[3].startswith("node-test-") for step in steps)
         limit = max(1, budget["jobs"] if per_file_node else len(steps))
 
-        print(f"[资源] node jobs={budget['jobs']}（安全上限 {budget['hard_cap']}）· python=1 · CPU "
-              f"{budget['cpu_available']}（{budget['cpu_source']}）· 可用内存 "
+        print(f"[资源] node jobs={budget['jobs']}（安全上限 {budget['hard_cap']}）· python={py_budget['jobs']} 片 · CPU "
+              + f"{budget['cpu_available']}（{budget['cpu_source']}）· 可用内存 "
               + (f"{budget['ram_available_mb']} MB" if budget["ram_available_mb"] is not None else "未知")
               + f" · 等锁 {report['resources']['lock_waited_seconds']}s"
               + ("" if not per_file_node else
-                 f" · Node 并发不受运行器控制：逐文件受控执行，最多同时 {budget['jobs']} 个"))
+                 f" · Node 并发不受运行器控制：逐文件受控执行，最多同时 {budget['jobs']} 个")
+              + ("" if junit_path is not None or not single_runner else " · 目标 Node 不支持 junit，失败定位不到文件"))
         if effective == "changed":
             print(f"[范围] Node 选中 {report['selected']['node']}/{report['discovered']['node']}、Python 选中 "
                   f"{report['selected']['python']}/{report['discovered']['python']}；未选中的测试没有执行，不计为通过")
 
         keep_logs = True
         print(f"两套测试并行运行中，日志目录：{work_dir}")
-        if args.profile:
-            _EXTRA_CHILD_ENV["ZUSAGE_PY_PROFILE_OUT"] = str(work_dir / "python-profile.json")
+        if args.profile or args.write_timings:
+            # 多片并行时各片写各的计时文件（{pid} 换成进程号），事后合并
+            _EXTRA_CHILD_ENV["ZUSAGE_PY_PROFILE_OUT"] = str(
+                work_dir / ("python-profile.json" if len(py_steps) == 1 else "python-profile-{pid}.json"))
         try:
             records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
         finally:
             _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
         all_records.extend(record for record in records if record is not None)
 
-        # 逐套汇总：Node 受控分批时把各批合并成一行并逐批点名失败；有批次没执行，这一套就不完整、不通过
+        # 逐套汇总：Node 受控分批、Python 分片时把各批合并成一行并逐批点名失败；有批次没执行，这一套就不完整、不通过
         clean = True
         suite_specs = []
         if node_steps:
             suite_specs.append(("node --test", [step[3] for step in node_steps], True))
         if py_steps:
-            suite_specs.append(("python -m unittest", ["python-test"], False))
+            suite_specs.append(("python -m unittest", [step[3] for step in py_steps], False))
         for label, stems, is_node in suite_specs:
             parts = [record for record in records if record is not None and record["stem"] in stems]
             judged = [judge_suite(is_node, part["code"], decode_output(part["log"].read_bytes()), part["reason"])
@@ -1294,6 +1930,18 @@ def main(argv=None, popen=subprocess.Popen):
                 print(f"    - {name}")
             if len(names) > MAX_FAILURE_NAMES:
                 print(f"    …另有 {len(names) - MAX_FAILURE_NAMES} 个，见 {parts[0]['log']}")
+            failed_files = _failed_files(is_node, per_file_node, judged, parts, node_steps, junit_path, python_files)
+            if failed_files:
+                shown = "，".join(f"{item['file']}（{item['failures']} 条）" for item in failed_files[:MAX_FAILURE_NAMES])
+                extra = len(failed_files) - MAX_FAILURE_NAMES
+                print(f"    失败所在文件：{shown}" + (f" …另有 {extra} 个" if extra > 0 else ""))
+                located = sum(item["failures"] for item in failed_files)
+                if located < bad:
+                    # 按文件数出的比套件行的失败数少：差的那几条没能按文件定位（原因不止一种，这里不猜），用例名在上面
+                    print(f"    （按文件共数出 {located} 条，套件行是 {bad} 条：差的 {bad - located} 条没能按文件定位，用例名见上）")
+            elif names and failed_files is None:
+                print("    未能把失败定位到文件（目标 Node 不支持 junit 报告器、junit 里不带文件路径，或输出解析不了），"
+                      "按上面的用例名到 tests/ 里找")
             if is_node and args.profile:
                 ranking = sorted((entry for part in parts
                                   for entry in parse_tap_top_durations(decode_output(part["log"].read_bytes()))),
@@ -1303,26 +1951,34 @@ def main(argv=None, popen=subprocess.Popen):
                 "name": label, "ok": ok, "complete": complete, "why": why,
                 "batches_planned": len(stems), "batches_executed": len(parts),
                 "tests": total, "failures": bad, "runtime_skips": skipped,
-                "failed_names": names[:MAX_FAILURE_NAMES], "seconds": round(seconds, 3),
+                "failed_names": names[:MAX_FAILURE_NAMES], "failed_files": failed_files,
+                "seconds": round(seconds, 3),
                 "exit_code": code, "peak_single_rss_mb": peak, "peak_aggregate_rss_mb": aggregate,
                 "terminated": [part["reason"] for part in parts if part["reason"]],
                 "logs": [str(part["log"]) for part in parts],
             })
 
+        timed = []   # 各片计时合并：[用例 id, 毫秒]；--profile 取排行，--write-timings 按文件求和
+        known_modules = {Path(name).stem for name in python_files}
+        for profile_file in sorted(work_dir.glob("python-profile*.json")):
+            try:
+                loaded = json.loads(profile_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(loaded, list):
+                # 有的用例会在子进程里再跑一遍 unittest（夹具模块）：子进程继承了计时环境变量，也写出自己的计时文件。
+                # 只认本次分片清单里的模块，夹具模块的计时不进排行也不进耗时表
+                timed.extend(item for item in loaded if isinstance(item, list) and len(item) == 2
+                             and isinstance(item[0], str) and item[0].split(".")[0] in known_modules
+                             and not isinstance(item[1], bool) and isinstance(item[1], (int, float)))
+        timed.sort(key=lambda item: item[1], reverse=True)
         if args.profile:
             print("[耗时·最慢测试]")
             for item in report["profile"]["node"][:10]:
                 print(f"    {item['ms'] / 1000.0:7.2f}s  node    {item['name']}")
-            profile_file = work_dir / "python-profile.json"
-            if profile_file.is_file():
-                try:
-                    timed = json.loads(profile_file.read_text(encoding="utf-8"))
-                except ValueError:
-                    timed = []
-                timed.sort(key=lambda item: item[1], reverse=True)
-                report["profile"]["python"] = [{"ms": ms, "name": name} for name, ms in timed[:15]]
-                for name, ms in timed[:10]:
-                    print(f"    {ms / 1000.0:7.2f}s  python  {name}")
+            report["profile"]["python"] = [{"ms": ms, "name": name} for name, ms in timed[:15]]
+            for name, ms in timed[:10]:
+                print(f"    {ms / 1000.0:7.2f}s  python  {name}")
 
         # 运行后复核快照：测试期间工作树被改过，这次结果就不能当作当前候选的凭证
         stale = False
@@ -1338,6 +1994,14 @@ def main(argv=None, popen=subprocess.Popen):
             report["verdict"] = "CHANGED_PASS" if effective == "changed" else "FULL_PASS"
         else:
             report["verdict"] = "FAILED"
+        # --baseline：只比较失败名单，不改结论（有失败仍是非零）
+        if baseline is not None:
+            report["baseline_diff"] = _report_baseline(baseline, report["suites"], args.baseline)
+        # --rerun-failed：对定位到的失败文件各再跑一次，分清偶发与稳定；结论与退出码不变
+        if args.rerun_failed and not clean:
+            report["rerun"] = _rerun_failed_files(args, popen, work_dir, report, budget, deadline, python_files)
+        if args.write_timings:
+            _write_timings_table(timed, report)
         if report["verdict"] == "FULL_PASS":
             print(f"[结果] FULL PASS · run-id={run_id}")
         elif report["verdict"] == "CHANGED_PASS":
@@ -1345,6 +2009,14 @@ def main(argv=None, popen=subprocess.Popen):
         else:
             why = "检查期间工作树被修改" if stale else "；".join(s["why"] for s in report["suites"] if not s["ok"])
             print(f"[结果] FAILED（{why}）· run-id={run_id}")
+        if report["rerun"] is not None:
+            entries = report["rerun"]["node"] + report["rerun"]["python"]
+            flaky = sum(1 for item in entries if item["rerun_ok"] is True)
+            still = sum(1 for item in entries if item["rerun_ok"] is False)
+            unrun = sum(1 for item in entries if item["rerun_ok"] is None)
+            print(f"[复跑] {flaky} 个文件复跑通过（偶发），{still} 个仍红，{unrun} 个没跑成"
+                  + (f"；{report['rerun']['note']}" if report["rerun"]["note"] else "")
+                  + "；结论以上面这一行为准，偶发转绿的也照常披露")
         print(f"[证据] 日志目录 {work_dir}" + (f" · JSON 报告 {report_path}" if report_path is not None else ""))
         summary = "全部通过" if report["verdict"] == "FULL_PASS" else (
             "选测通过（非全量）" if report["verdict"] == "CHANGED_PASS" else "有失败")
@@ -1355,8 +2027,8 @@ def main(argv=None, popen=subprocess.Popen):
         shutil.rmtree(work_dir / USERSCRIPT_DIR, ignore_errors=True)
         if not keep_logs:
             shutil.rmtree(work_dir, ignore_errors=True)
-        if heavy is not None:
-            heavy.release()
+        for lock in heavies:
+            lock.release()
 
 
 if __name__ == "__main__":

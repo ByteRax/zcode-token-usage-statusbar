@@ -132,12 +132,14 @@ function defaultRuntimeDir() {
 }
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/* 同目录临时文件 + rename 原子替换（失败清掉临时文件后原样抛）。 */
+/* 同目录临时文件 + rename 原子替换。写出与 rename 任一失败都清掉自己那份临时文件再原样抛（与主进程桥
+ * zuMarketWriteAtomic 同款）：写入失败的半片（磁盘满）和 rename 被拒（Windows 只读属性、杀软 / 索引器
+ * 瞬时占用）都不留在运行目录里。 */
 function atomicWriteText(dir, name, text) {
   const dst = path.join(dir, name);
   const tmp = path.join(dir, "." + name + ".tmp." + process.pid + "." + Date.now());
-  fs.writeFileSync(tmp, text, "utf8");
   try {
+    fs.writeFileSync(tmp, text, "utf8");
     fs.renameSync(tmp, dst);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* ignore */ }
