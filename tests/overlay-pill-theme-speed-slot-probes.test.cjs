@@ -19,7 +19,7 @@ const {
   compareSurface,
   ZU_SLOT_PX,
   ZU_SPEED_GAP_PX,
-  speedSlotProbe,
+  SPEED_SLOT_PROBE_SRC,
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
@@ -32,7 +32,7 @@ test('speed slot geometry is device-pixel-ratio independent (1.25×, 1.5×, 1.75
       await reset(b, { dsf });
       await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
       await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, `dsf ${dsf}: wide tier did not settle`);
-      const report = await b.evaluate(`(${speedSlotProbe.toString()})()`);
+      const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
       const slack = checkSlotReport(report, `dsf ${dsf}`);
       for (const [tier, v] of Object.entries(slack)) assert.ok(v >= -0.05, `dsf ${dsf} ${tier}: slack ${v}px`);
       t.diagnostic(`dsf ${dsf}: narrow-tier right margin ${JSON.stringify(slack)}`);
@@ -57,7 +57,7 @@ test('speed slot stays inside its tier box under alternative font stacks (font-m
     ];
     for (const stack of stacks) {
       await b.evaluate(`document.documentElement.style.setProperty('--font-sans', ${JSON.stringify(stack)})`);
-      const report = await b.evaluate(`(${speedSlotProbe.toString()})()`);
+      const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
       const slack = checkSlotReport(report, stack.slice(0, 28));
       t.diagnostic(`${stack.slice(0, 40)}: narrow-tier right margin ${JSON.stringify(slack)}`);
       await b.evaluate(`document.documentElement.style.removeProperty('--font-sans')`);

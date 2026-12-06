@@ -13,7 +13,7 @@ const {
   payload,
   reset,
   liveProbeBoot,
-  liveGeo,
+  LIVE_GEO_SRC,
   choose,
   themes,
   compareSurface,
@@ -75,7 +75,7 @@ test('speed slot through the live data chain (isolated fixture)', { skip: skipRe
     await b.waitFor(`!!document.querySelector('#pane-a .it[data-zu-key="tools"] .eb')`, 'error badge did not render', 40);
     const elapsed = Date.now() - t0;
     assert.ok(elapsed < 400, `error badge appears promptly (${elapsed}ms) while the speed cell is inside its 400ms minimum display`);
-    const geo1 = await b.evaluate(`(${liveGeo.toString()})()`);
+    const geo1 = await b.evaluate(LIVE_GEO_SRC);
     assert.deepEqual(geo1.label, '思考', 'speed cell keeps its own cadence');
     /* 窄屏规格「工具错误不随精简隐藏」：逐级收窄卡片。窄档（zu-tight/zu-narrow）只藏次要数字，工具格还在条上时
      * 徽标必须可见；整格折进「···」是更后面的一层（按优先级折叠，非本次范围）。 */

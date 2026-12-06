@@ -2,7 +2,7 @@
  * 从原单文件 outer 用例的前导逐字拆出（H..assertStableSlot 与 RANGE/checkSlotReport），
  * 浏览器由各文件自己启动后作为 b 传入。 */
 const assert = require('node:assert/strict');
-const { delay, liveGeo, ZU_SLOT_PX, ZU_SPEED_GAP_PX } = require('./pill-theme-fixture.cjs');
+const { delay, LIVE_GEO_SRC, ZU_SLOT_PX, ZU_SPEED_GAP_PX } = require('./pill-theme-fixture.cjs');
 
 function createBarChain(b) {
   const H = (state, extra) => `P.header(${JSON.stringify(state)}, ${JSON.stringify(extra || {})})`;
@@ -11,7 +11,7 @@ function createBarChain(b) {
   const push = (seq, rows) => b.evaluate(`(() => { const P = window.__liveProbe; P.store.set(P.snap(${seq}, [${rows.join(', ')}])); return true; })()`);
   const geo = async () => {
     await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    return b.evaluate(`(${liveGeo.toString()})()`);
+    return b.evaluate(LIVE_GEO_SRC);
   };
   const face = label => b.waitFor(`(() => {
     const c = window.__liveProbe.cell && window.__liveProbe.cell();
