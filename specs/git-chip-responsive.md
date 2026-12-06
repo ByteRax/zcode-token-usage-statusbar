@@ -6,7 +6,7 @@ Git chip（`.zu-git`）随 ZCode 输入框工具行前导区的真实可用宽�
 
 - 仅改渲染层展示形态；不改 Git 数据链（`gitTick`/`git-refresh`/`__zusageGitState` 推送；v420 起刷新时机为 fs watch 60s 防抖、点击优先唤起原生胶囊弹层，见 [git-chip-host-sync.md](git-chip-host-sync.md)）、多仓聚合口径、Tooltip 内容、aria 播报、`zusage3.barOrder`/`barPriority`（不参与工具栏）。
 - 套餐额度 chip、原生上下文按钮（含压缩入口）、速度 chip、系统状态 chip、增强按钮、宿主原生控件各自独立，本规格只调整 Git chip 自身的宽度占用，不劫持/覆盖/隐藏它们，不新增全局 Observer 或 scroll/resize 监听。
-- 数据语义、计数缩写（v128 `gitNum` <1万原值规则）、颜色语义（+绿/-红/?黄/冲突红/过期警示黄）、`zu-gbusy` 刷新忙态全部沿用既有契约（[overlay-ui.md](../.zcode/rules/overlay-ui.md) §6）。
+- 数据语义、计数缩写（v128 `gitNum` <1万原值规则）、颜色语义（+绿/-红/?黄/冲突红/过期警示黄）、`zu-gbusy` 刷新忙态全部沿用既有契约（[overlay-ui.md](../docs/rules/overlay-ui.md) §6）。
 
 ## 根因（已由当前源码与真实 ZCode CDP 取证，2026-11-17）
 

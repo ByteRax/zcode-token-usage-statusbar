@@ -15,7 +15,7 @@
     "docs/fastfetch/**",
     "docs/performance/**",
     "docs/promo/**",
-    ".zcode/rules/*.md",
+    "docs/rules/*.md",
     ".zcode/skills/**",
     ".zcode/agents/**",
     "AGENTS.md",
@@ -26,7 +26,7 @@
     "docs/ui/**",
     "docs/rotator-packs/**",
     "docs/promo/icon.webp",
-    ".zcode/rules/repo-workflow.md",
+    "docs/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
     "docs/SKILL-INSTALL.md",
     "specs/session-assets.md",
@@ -760,7 +760,7 @@
       "id": "fam_release_governance_docs",
       "dependency_group": "release_governance",
       "source_globs": [
-        ".zcode/rules/repo-workflow.md",
+        "docs/rules/repo-workflow.md",
         ".zcode/skills/zcode-github-release/**"
       ],
       "required_quick": [],

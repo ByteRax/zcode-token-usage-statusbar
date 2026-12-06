@@ -7842,7 +7842,7 @@ function zuPctOf(a, b) {
    * node --check、可单独切片进 VM 夹具。 */
   /* SPD_V3_CHARTS_BEGIN */
   /* ==================== ① 几何常量与 Y 轴整洁刻度 ====================
-   * 几何纪律（.zcode/rules/overlay-ui.md §5 + spec §11.2/§13.1）：柱区/绘图区不随
+   * 几何纪律（docs/rules/overlay-ui.md §2 + spec §11.2/§13.1）：柱区/绘图区不随
    * --ui-font-size，读数一位小数；纵向弹性（v389 §13.1 plot 200..300 吸收左卡/档位
    * 拉伸）、横向满幅自适应（flex 槽位 / 百分比 x/y），不再有固定柱距与横滚撑宽。
    * 值区（绘图区）恒 = plot 高 − X 轴带 16px：柱图 X 带在槽位列内（.zu-sc-x）、折线
@@ -28852,9 +28852,9 @@ var zuPetNotify = (function () {
     b.hit = hit;
     return b;
   }
-/* src/overlay/05-pet-quota-core.js —— 额度情绪适配纯函数层（Pet 3.0 · 角色 E，specs/smart-pet-quota-notify.md §1）。
+/* src/overlay/05-pet-quota-core.js —— 额度情绪适配纯函数层（Pet 3.0 · 角色 E）。
  * 顶层零副作用：只有 var/function 声明与纯数据；不触 DOM/window/定时器。数据只来自调用方传入的
- * quota-client entryView——windows.*.percent 统一是已用口径（.zcode/rules/quota.md L30/L64），
+ * quota-client entryView——windows.*.percent 统一是已用口径（docs/rules/quota.md），
  * remaining 只作显示补数；chip 的档位色/主窗逻辑完全不消费本分片（两条刻度并存不互替）。
  * 六档 = [0,20)[20,40)[40,60)[60,80)[80,100)[100,+∞)（interfaces §8 冻结）。NaN/负数/不可用
  * 一律不落 0 或 100 档（工作包 04-SERVICES §1、review R12）。
@@ -28892,7 +28892,7 @@ function zuPetQuotaEntitlementEpoch(source) {
   return "";
 }
 
-/* entryView → 归一视图模型（specs/smart-pet-quota-notify.md §1.3）。source 非 object → null。 */
+/* entryView → 归一视图模型。source 非 object → null。 */
 function zuPetQuotaView(source, opts) {
   if (!source || typeof source !== "object") return null;
   var o = opts || {};
@@ -28933,7 +28933,7 @@ function zuPetQuotaView(source, opts) {
     currency: bal && typeof bal.currency === "string" ? bal.currency : "",
     amount: amount,
     overdrawn: amount !== null && amount < 0,
-    unlimited: false,   // 现协议无可靠「无限」证据字段，恒 false（specs/smart-pet-quota-notify.md §1.3）
+    unlimited: false,   // 现协议无可靠「无限」证据字段，恒 false
     epoch: zuPetQuotaEntitlementEpoch(source),
     expired: expired,
   };
@@ -29011,7 +29011,7 @@ function zuPetQuotaPctLabel(pct) {
   return String(Math.round(pct * 10) / 10);
 }
 
-/* 归一视图 → 「查看额度」明细文案 { zh, en }（specs/smart-pet-quota-notify.md §1.6）。
+/* 归一视图 → 「查看额度」明细文案 { zh, en }。
  * 窗口类型：「<最高档短语>：<方案名> · <窗口>已用 x%，<窗口>已用 y%…。」，最多列 3 个窗口；stale 加标注。
  * 余额类型：「<方案名> 余额 <币种> <金额>。」（负数标「已透支」）。视图不可用 / 未知类型 / 没有窗口或金额 → null。 */
 function zuPetQuotaDetailText(view) {
