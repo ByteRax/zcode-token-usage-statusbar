@@ -6,7 +6,8 @@
  * 覆盖：pc4Defaults 与冻结默认逐字段深度相等（工作包 contracts 在盘时直接 require 对拍 +
  * 内嵌副本恒对拍，保证无外部路径也可复现）；pc4ValidateDoc（合法 defaults 过、顶层/分区多余键
  * 拒、跨字段 fixed 身份/DND 起止拒、危险键拒、pets≤512）；pc4NormalizePatch（扁平/嵌套混合、
- * 重复目标拒、__proto__ 拒、未知路径拒、pets 裸路径 null 删/对象容器归一）；pc4ApplyPatch
+ * 重复目标拒、__proto__ 拒、未知路径拒、pets 裸路径 null 删/对象容器归一、K1 父子混写两序
+ * 一致拒 conflicting-pets-path）；pc4ApplyPatch
  * （三层 environment.weather.*、pets 叶子补默认条目、纯度）；pc4SanitizeForRenderer（坐标剥除）；
  * pc4Caps / pc4PetKeyValid 冻结正则。零磁盘、零网络、零定时器。 */
 const test = require('node:test');
@@ -177,6 +178,44 @@ test('pc4 cfg: normalizePatch pets 裸路径（null 删整项 / 对象容器归�
   assert.equal(posDel.ok, true);
   const cityPath = pet.pc4NormalizePatch({ 'environment.weather.city': null });
   assert.equal(cityPath.ok, false, '城市对象天气服务独占写，不在 patch 白名单');
+});
+
+test('pc4 cfg: K1 pets 父子互斥——同 patch 裸删+同键叶子写混写两序一致拒（conflicting-pets-path）', () => {
+  // 语义=互斥（非后写获胜）：净结果本取决于 apply 键序，两序都必须在 normalize 拒
+  const delFirst = pet.pc4NormalizePatch({ 'pets.native:g': null, 'pets.native:g.personaText': '研究员' });
+  const writeFirst = pet.pc4NormalizePatch({ 'pets.native:g.personaText': '研究员', 'pets.native:g': null });
+  for (const [name, r] of [['裸删在前', delFirst], ['叶子写在前', writeFirst]]) {
+    assert.equal(r.ok, false, name + ' 应拒');
+    assert.equal(r.error, 'invalid', name);
+    assert.equal(r.reason, 'conflicting-pets-path', name);
+    assert.equal(r.path, 'pets.native:g.personaText', name);
+    assert.deepEqual(r.invalidKeys, ['pets.native:g', 'pets.native:g.personaText'], name + ' 双路径入账');
+  }
+  // 三叶子字段任一混写同判；扁平/嵌套容器两种写法同判
+  for (const [f, v] of [['personaPreset', 'tech'], ['personaText', 'x'], ['sleepPose', 'prone']]) {
+    const r = pet.pc4NormalizePatch({ 'pets.native:g': null, ['pets.native:g.' + f]: v });
+    assert.equal(r.ok, false, f);
+    assert.equal(r.reason, 'conflicting-pets-path', f);
+  }
+  const nestedWrite = pet.pc4NormalizePatch({ 'pets.native:g': null, pets: { 'native:g': { personaText: 'x' } } });
+  const nestedRev = pet.pc4NormalizePatch({ pets: { 'native:g': { personaText: 'x' } }, 'pets.native:g': null });
+  for (const [name, r] of [['嵌套混写', nestedWrite], ['嵌套反序', nestedRev]]) {
+    assert.equal(r.ok, false, name + ' 应拒');
+    assert.equal(r.reason, 'conflicting-pets-path', name);
+  }
+  // 点号宠物键（PC4_PET_KEY_RE 允许 petdex-a.b 形态）：字符串启发式曾漏判，必须同样互斥
+  const dottedDel = pet.pc4NormalizePatch({ 'pets.petdex-a.b': null, 'pets.petdex-a.b.personaText': 'x' });
+  const dottedRev = pet.pc4NormalizePatch({ 'pets.petdex-a.b.personaText': 'x', 'pets.petdex-a.b': null });
+  for (const [name, r] of [['点号键裸删在前', dottedDel], ['点号键叶子写在前', dottedRev]]) {
+    assert.equal(r.ok, false, name + ' 应拒');
+    assert.equal(r.reason, 'conflicting-pets-path', name);
+    assert.equal(r.path, 'pets.petdex-a.b.personaText', name);
+  }
+  // 负例：不同宠物键、纯裸删、纯叶子写互不牵连
+  assert.equal(pet.pc4NormalizePatch({ 'pets.native:g': null, 'pets.native:c.personaText': 'x' }).ok, true, '不同键不互斥');
+  assert.equal(pet.pc4NormalizePatch({ 'pets.petdex-a.b': null, 'pets.native:g.personaText': 'x' }).ok, true, '点号键删别宠不牵连');
+  assert.equal(pet.pc4NormalizePatch({ 'pets.native:g': null }).ok, true, '纯裸删照常');
+  assert.equal(pet.pc4NormalizePatch({ 'pets.native:g.personaText': 'x' }).ok, true, '纯叶子写照常');
 });
 
 test('pc4 cfg: applyPatch 三层 environment.weather.*、pets 叶子补默认条目、纯度（不改入参）', () => {

@@ -30,11 +30,14 @@ const result = scan.map((f) => ({ name: f.name, ...scanColorRefs(f.src, tokenHos
 const allWrapped = result.flatMap((r) => r.wrapped.map((w) => ({ ...w, file: r.name })));
 const where = (x) => x.file + ':' + x.line;
 
-test('注册表：颜色 Token 名合法、宿主变量以 --color- 开头且不重复（同一宿主变量只对应一个 Token，包装才无歧义）', () => {
+test('注册表：颜色 Token 名合法、宿主变量以 --color- 开头或显式 null 且不重复（同一宿主变量只对应一个 Token，包装才无歧义）', () => {
   assert.ok(colorTokens.length >= 20);
   for (const k of colorTokens) {
     assert.match(k, /^c-[a-z0-9-]+$/, k);
-    assert.match(ZU_TOKENS.color[k].host, /^--color-[A-Za-z0-9-]+$/, k);
+    /* host 变量要么 --color- 开头、要么显式 null（host:null = 样式表按 fallback 字面量下发，
+     * 如 2ada73ae 的 c-env-* 场景色形态；现结构场景色在独立 scene 族，此分支留作该形态的合法性口） */
+    const host = ZU_TOKENS.color[k].host;
+    assert.ok(host === null || /^--color-[A-Za-z0-9-]+$/.test(host), k + ' host 须为 --color-* 或显式 null：' + host);
   }
   assert.equal(new Set(colorTokens.map((k) => ZU_TOKENS.color[k].host)).size, colorTokens.length);
 });

@@ -6,7 +6,7 @@
  * pets≤512 / freePositions≤16 / enabledKeys≤16）、PC4_PATCH_PATHS（叶子路径白名单；
  * environment.weather.city 由天气服务独占写，不进 patch 白名单）、pc4NormalizePatch
  * （扁平 {"a.b.c": v} 与 ≤3 层嵌套归一到规范扁平路径；pets 裸路径 null 删整项、对象视为
- * 嵌套容器归一到叶子；未知路径/危险段/重复目标/值域违规一律拒）、
+ * 嵌套容器归一到叶子；未知路径/危险段/重复目标/pets 父子混写/值域违规一律拒）、
  * pc4ApplyPatch（纯函数，假定已归一）、pc4SanitizeForRenderer（天气城市坐标只留主进程，渲染端
  * view 永不见 latitude/longitude）。
  * 与 V1 的 08-behavior-config 共存期（P7 才删）符号互不冲突：本分片一律 pc4* / PC4_* 前缀，
@@ -369,20 +369,23 @@ function pc4NormalizePatch(patch) {
     return { ok: false, error: "invalid", path: invalid[0], invalidKeys: invalid, reason: invalid.reason || undefined };
   }
   /* K1：pets 父子互斥——裸删（pets.<key>:null）与同键叶子写混写时净结果取决于 apply 的键序，
-   * 一律拒绝（同一目标一次 patch 只许一个意图）。 */
+   * 一律拒绝（同一目标一次 patch 只许一个意图）。裸删/叶子写按 pc4ResolvePath 同款解析归类：
+   * 宠物键自身可含「.」（PC4_PET_KEY_RE 允许 petdex-a.b 形态），按「键里有没有第二个点」的
+   * 字符串启发式会把点号键的裸删误判成叶子写而漏判冲突。到 flat 为止的裸删值恒为 null
+   * （非 null 对象已在 walk 下行到叶子，非对象标量已判 bad）。 */
   const delPets = {};
+  const delPaths = {};
   const leafPets = [];
   const fk = Object.keys(flat);
   for (let i = 0; i < fk.length; i++) {
-    const m = fk[i].match(/^pets\.(.+)$/);
-    if (!m) continue;
-    if (flat[fk[i]] === null && fk[i].indexOf(".", 5) < 0) delPets[m[1]] = true;
-    else leafPets.push(fk[i]);
+    const r = pc4ResolvePath(fk[i]);
+    if (!r || r.zone !== "pets") continue;
+    if (r.del) { delPets[r.petKey] = true; delPaths[r.petKey] = fk[i]; }
+    else leafPets.push({ petKey: r.petKey, path: fk[i] });
   }
   for (let j = 0; j < leafPets.length; j++) {
-    const m2 = leafPets[j].match(/^pets\.(.+?)\.(?:personaPreset|personaText|sleepPose)$/);
-    if (m2 && delPets[m2[1]]) {
-      return { ok: false, error: "invalid", path: leafPets[j], invalidKeys: invalid, reason: "pets_delete_and_write" };
+    if (delPets[leafPets[j].petKey]) {
+      return { ok: false, error: "invalid", path: leafPets[j].path, invalidKeys: [delPaths[leafPets[j].petKey], leafPets[j].path], reason: "conflicting-pets-path" };
     }
   }
   const keys = Object.keys(flat);

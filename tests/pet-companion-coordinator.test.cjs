@@ -213,6 +213,93 @@ test('pc4 coord: displayed 冷却同类拒——idle 用 lively 下限 180s（T0
   assert.equal(g3.ok, true, 'idle 180s 冷却过后放行');
 });
 
+/* ---------- P8 接线收口回归（R7 探针 [G1][E1][E2] 场景） ---------- */
+
+test('pc4 coord: grant wire 形状带 meta（runtime 生产载荷）过键门；白名单外键仍 invalid（[G1] 回归）', async () => {
+  const h = makeCoord();
+  await h.seedGrantEnv();
+  /* runtime.js doSpeakRequest 生产载荷逐键复刻（含 meta: e.meta || {}，其余同 grantReq 基础字段）。 */
+  const g = await h.call('pet-lib-pc4-grant', Object.assign(h.grantReq('work'), {
+    candidateId: 'rid-1', actorKey: 'native:g', semanticId: 'work', meta: { requestId: 'rid-1' },
+    generation: 1, sid: null, turnId: null,
+  }));
+  assert.equal(g.ok, true, 'grant 带 meta 键不再被键门 invalid 拒收');
+  assert.equal(g.kind, 'work');
+  const sneaky = await h.call('pet-lib-pc4-grant', h.grantReq('idle', { sneaky: 1 }));
+  assert.deepEqual([sneaky.ok, sneaky.error], [false, 'invalid'], 'meta 收编不放宽白名单：未知键仍 invalid');
+});
+
+test('pc4 coord: pc4-event 平铺形（runtime 生产现状）归一受理——镜像落地并放行 grant；包裹形维持通过（[E1]/[E2] 回归）', async () => {
+  const h = makeCoord();
+  /* 平铺形：runtime onBridgeFocus/onBridgeRoster 生产载荷逐键复刻（无 event 包裹）。 */
+  const f1 = await h.call('pet-lib-pc4-event', { type: 'window.focus', windowKey: 'w1', focusGeneration: 5, focused: true, visible: true });
+  assert.deepEqual([f1.ok, f1.focusGeneration], [true, 5]);
+  const f2 = await h.call('pet-lib-pc4-event', { type: 'roster.changed', keys: ['native:g'], primaryKey: 'native:g', stageGeneration: 3 });
+  assert.deepEqual([f2.ok, f2.roster.primaryKey, f2.roster.stageGeneration], [true, 'native:g', 3]);
+  const st = h.coord._internals.state();
+  assert.deepEqual(
+    [st.lastFocus.windowKey, st.lastFocus.focusGeneration, st.lastFocus.focused, st.lastFocus.visible],
+    ['w1', 5, true, true], '平铺形镜像落地 lastFocus（[E1] 曾全灭）');
+  assert.deepEqual([st.roster.keys, st.roster.primaryKey, st.roster.stageGeneration], [['native:g'], 'native:g', 3], '平铺形镜像落地 roster');
+  const g = await h.call('pet-lib-pc4-grant', Object.assign(h.grantReq('work'), {
+    candidateId: 'rid-2', actorKey: 'native:g', semanticId: 'work', meta: {}, generation: 1, sid: null, turnId: null,
+  }));
+  assert.equal(g.ok, true, '平铺镜像 + 带 meta grant 全链通（[G1]+[E1] 组合回归）');
+
+  /* 包裹形维持通过（[E2]）：代际推进照常记账。 */
+  const w1 = await h.call('pet-lib-pc4-event', { event: { type: 'window.focus', windowKey: 'w1', focusGeneration: 6, focused: false, visible: true } });
+  assert.deepEqual([w1.ok, w1.focusGeneration], [true, 6]);
+  assert.equal(h.coord._internals.state().lastFocus.focused, false, '包裹形镜像照常落地');
+  const w2 = await h.call('pet-lib-pc4-event', { event: { type: 'pause', paused: true } });
+  assert.deepEqual([w2.ok, w2.paused], [true, true]);
+  await h.call('pet-lib-pc4-event', { event: { type: 'pause', paused: false } });
+
+  /* fail-closed 不变：平铺白名单外键仍拒；过键门不等于过类型表（boot-greet-done 平铺仍 invalid，
+   * runtime 侧静默死信语义不变）；event 与 type 并存时显式包裹形优先。 */
+  const extra = await h.call('pet-lib-pc4-event', { type: 'window.focus', windowKey: 'w1', focusGeneration: 7, focused: true, visible: true, sneaky: 1 });
+  assert.deepEqual([extra.ok, extra.error], [false, 'invalid'], '平铺形白名单外键仍拒');
+  const greet = await h.call('pet-lib-pc4-event', { type: 'boot-greet-done' });
+  assert.deepEqual([greet.ok, greet.error], [false, 'invalid'], '键集收编不扩类型表：boot-greet-done 仍 invalid');
+  const both = await h.call('pet-lib-pc4-event', { event: { type: 'window.focus', windowKey: 'w1', focusGeneration: 8, focused: true, visible: true }, type: 'roster.changed', keys: [], primaryKey: null, stageGeneration: 9 });
+  assert.deepEqual([both.ok, both.focusGeneration], [true, 8], 'event 与 type 并存时包裹形优先');
+  assert.equal(h.coord._internals.state().roster.stageGeneration, 3, '并存时平铺键被忽略');
+});
+
+test('pc4 coord: kindMinCooldown 按 PC4_CD_BASE 基类映射——terminal→work 15s、greeting→idle 180s、care 子类→900s、meme/dream→30s，逐类 ±1ms 边界', async () => {
+  const cases = [
+    { kind: 'terminal', min: 15000 },   // →work 档
+    { kind: 'greeting', min: 180000 },  // →idle 档
+    { kind: 'sedentary', min: 900000 }, // →care 档（子类）
+    { kind: 'meme', min: 30000 },
+    { kind: 'dream', min: 30000 },      // dream 独立基类、无冻结独立值，维持 30s 档
+  ];
+  for (const c of cases) {
+    const h = makeCoord();
+    await h.seedGrantEnv();
+    const g1 = await h.call('pet-lib-pc4-grant', h.grantReq(c.kind));
+    assert.equal(g1.ok, true, c.kind);
+    await h.call('pet-lib-pc4-ack', { grantId: g1.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+    h.clock.advance(8000);   // 恰过 globalAutoGap，此后拦截只剩基类最短冷却
+    const early = await h.call('pet-lib-pc4-grant', h.grantReq(c.kind));
+    assert.deepEqual([early.ok, early.reason], [false, 'cooldown'], c.kind + ' 冷却期内拒');
+    h.clock.advance(c.min - 8000 - 1);   // displayed 后 min-1ms
+    const edge = await h.call('pet-lib-pc4-grant', h.grantReq(c.kind));
+    assert.deepEqual([edge.ok, edge.reason], [false, 'cooldown'], c.kind + ' min-1ms 边界仍拒');
+    h.clock.advance(1);                  // 恰在 min ms
+    const ok = await h.call('pet-lib-pc4-grant', h.grantReq(c.kind));
+    assert.equal(ok.ok, true, c.kind + ' 恰在 ' + c.min + 'ms 放行');
+    h.coord.dispose();
+  }
+  /* 基类共享账本：sedentary displayed 后同基类 lateNight 同吃 care 档 900s（时长随基类，不只桶共享）。 */
+  const h2 = makeCoord();
+  await h2.seedGrantEnv();
+  const g2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('sedentary'));
+  await h2.call('pet-lib-pc4-ack', { grantId: g2.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  h2.clock.advance(8000);
+  const late = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.deepEqual([late.ok, late.reason], [false, 'cooldown'], 'care 子类 displayed 记 900s（修复前误记 30s）');
+});
+
 /* ---------- ack 幂等 / dropped / 丢 ack 保守锁（T137/T138） ---------- */
 
 test('pc4 coord: ack 幂等——重复 displayed 不二次记账（冷却起点不后移）', async () => {
