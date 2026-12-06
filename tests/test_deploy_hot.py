@@ -661,7 +661,7 @@ if __name__ == "__main__":
 
 
 class DeployHotUniverseTests(DeployHotMainTests):
-    """v658 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
+    """v661 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
 
     def test_ledger_code_files_all_classified(self):
         """sync_plugin 台账里每个顶层代码文件必须恰好落入一个部署类别或 NONDEPLOY——

@@ -249,7 +249,7 @@ test('控件 → patch 映射：布尔/芯片样式/配色/间隔范围/逐源 p
   const routeWrites = patches.filter((p) => p && p.market_routes !== undefined).length;
   assert.equal(routeWrites, 2, '非法 JSON 不写入（合法 1 次 + 留空 1 次）');
   assert.deepEqual(j(patches[9]), { market_routes: {} }, '留空恢复空表');
-  // v658 detail 档：四档下拉的合法枚举照写
+  // v661 detail 档：四档下拉的合法枚举照写
   E.mode.value = 'detail';
   ctx.zuMktSettingsChange(E.mode);
   const patches2 = calls.requests.filter((r) => r.action === 'market-config-set').map((r) => r.extra.patch);
@@ -292,7 +292,7 @@ test('三种提示：扩展未运行 / 旧主进程需重启（写入同样被�
   });
   b.ctx.zuMktSettingsSync(B.panel);
   assert.equal(B.els.status.textContent.indexOf('行情扩展未运行'), 0, 'statusAlive=false → 未运行');
-  // ①b v658 三态自诊断：挂载失败原因随 get 回执到达 → 文件缺失 / 启动失败分开说；总开关关 → 已停用
+  // ①b v661 三态自诊断：挂载失败原因随 get 回执到达 → 文件缺失 / 启动失败分开说；总开关关 → 已停用
   const A2 = mkPanel();
   const a2 = mkctx({
     docSections: A2.docSections,
