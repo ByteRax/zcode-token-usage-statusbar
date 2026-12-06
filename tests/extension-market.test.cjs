@@ -2013,7 +2013,34 @@ registerLockWriteFailureContract({
   tmp: () => fs.mkdtempSync(path.join(lockRoot, "wf-")),
 });
 
-test("[MC-EXT-41] D26 凭据读路径校验：symlink → 拒写按未设置；弱权限（0644）存量 → 读按未设置、写走先删旧再原子写", { timeout: 15000 }, async () => {
+/* 文件符号链接建不建得了（D26 凭据路径的 symlink 用例共用）：按真实能力探测，不按平台猜——Windows 上建文件符号链接
+ * 要开发者模式或 SeCreateSymbolicLinkPrivilege，普通用户得到 EPERM（不是「Windows 一律不行」：开了开发者模式照常跑）。
+ * 建不了的机器上整条用例跳过并写明原因，不让它带着建不出来的夹具红着。 */
+let symlinkFileAvailable_;
+function symlinkFileAvailable() {
+  if (symlinkFileAvailable_ === undefined) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-symlink-probe-"));
+    try {
+      const target = path.join(dir, "target.json");
+      const link = path.join(dir, "link.json");
+      fs.writeFileSync(target, "{}");
+      fs.symlinkSync(target, link);
+      symlinkFileAvailable_ = fs.lstatSync(link).isSymbolicLink();
+    } catch (e) {
+      // 只有「没权限建」（EPERM / EACCES）才算没这个能力；别的错误（磁盘、临时目录之类的瞬时故障）直接抛出来，
+      // 不悄悄把符号链接用例跳过成假绿
+      if (!(e && (e.code === "EPERM" || e.code === "EACCES"))) throw e;
+      symlinkFileAvailable_ = false;
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+  return symlinkFileAvailable_;
+}
+const needSymlink = () => !symlinkFileAvailable() && "本机建不了文件符号链接（Windows 未开开发者模式 / 无 SeCreateSymbolicLinkPrivilege 时 symlinkSync 报 EPERM）";
+const { credentialModeOk } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+
+test("[MC-EXT-41] D26 凭据读路径校验：symlink → 拒写按未设置（不删不穿透）", { timeout: 15000, skip: needSymlink() }, async () => {
   // symlink：写入拒绝（fail-closed，不删不穿透）
   {
     const h = createCtx({ marketConfig: { market_enabled: true } });
@@ -2037,6 +2064,9 @@ test("[MC-EXT-41] D26 凭据读路径校验：symlink → 拒写按未设置；�
       h.cleanup();
     }
   }
+});
+
+test("[MC-EXT-41b] D26 凭据读路径校验：弱权限（0644）存量 → 读按未设置、写走先删旧再原子写", { timeout: 15000, skip: process.platform === "win32" && "Windows 无 POSIX 权限位：chmod 0o644 之后 mode 仍是 0o666，造不出「弱权限存量」（同 MC-EXT-24）" }, async () => {
   // 弱权限存量：读按未设置 + 记诊断；写走「先删旧再原子写」，落盘 0600
   {
     const h = createCtx({ marketConfig: { market_enabled: true } });
@@ -2070,7 +2100,10 @@ test("[MC-EXT-42] D26 凭据写后校验：0600 临时文件 + rename 原子替�
       mount = await mountEnabled(h, fake);
       const act = (input) => h.registeredViews.market.tools.market_action.run(input);
       assert.equal((await act({ action: "credential.set", token: "normal-token-11223344" })).ok, true);
-      assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600);
+      // 落盘权限：POSIX 保持 0600 相等；Windows 的 chmod 只影响写位、可写文件 mode≈0o666，按产品的 win32 分支（只看写位）判
+      const credMode = fs.statSync(h.credentialPath).mode & 0o777;
+      if (process.platform === "win32") assert.equal(credentialModeOk(credMode, true), true, "win32：可写文件（mode≈0o666）即合规");
+      else assert.equal(credMode, 0o600);
       assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { jin10_token: "normal-token-11223344" });
       assert.equal(fs.readdirSync(path.join(h.dataPath, "market")).filter((n) => n.includes(".tmp")).length, 0, "不留临时文件");
     } finally {
@@ -2083,7 +2116,9 @@ test("[MC-EXT-42] D26 凭据写后校验：0600 临时文件 + rename 原子替�
     const h = createCtx({ marketConfig: { market_enabled: true } });
     const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-cred-real-"));
     fs.mkdirSync(h.dataPath, { recursive: true });
-    fs.symlinkSync(realDir, path.join(h.dataPath, "market"));
+    // Windows 上建目录符号链接同样要特权：有特权用真符号链接，没有就退到不要特权的目录联接（junction）——
+    // lstat 对两者都报符号链接（isDirectory() 为假、isSymbolicLink() 为真），走产品同一条「mount 目录是链接 → 拒写」判定
+    fs.symlinkSync(realDir, path.join(h.dataPath, "market"), process.platform === "win32" && !symlinkFileAvailable() ? "junction" : "dir");
     const fake = createFakeEngine();
     let mount = null;
     try {
@@ -2093,6 +2128,8 @@ test("[MC-EXT-42] D26 凭据写后校验：0600 临时文件 + rename 原子替�
       assert.equal(r.error.code, "credential-store-failed", "目录 symlink → 拒写");
     } finally {
       if (mount) mount.deactivate();
+      // 先拆链接再清场：递归删除对目录联接的处理各 Node 版本不一，不让它有机会顺着链接进 realDir
+      try { fs.unlinkSync(path.join(h.dataPath, "market")); } catch { /* ignore */ }
       h.cleanup();
       try { fs.rmSync(realDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
@@ -2164,7 +2201,7 @@ test("[MC-EXT-53] D26 清场删除失败不静默：chmod 失败后 unlink 也�
   }
 });
 
-test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名 symlink → EEXIST 换名重试，绝不穿透（预置目标内容原样保留）", { timeout: 15000 }, async () => {
+test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名占位（symlink；建不了符号链接的机器用普通文件）→ EEXIST 换名重试，绝不穿透（预置目标内容原样保留）", { timeout: 15000 }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
   let mount = null;
@@ -2177,11 +2214,18 @@ test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名 syml
     mount = await mountEnabled(h, fake);
     const T0 = origNow();   // 钉住时钟：tmp 名可预测（.credential.tmp.<pid>.<T0>）
     Date.now = () => T0;
-    fs.symlinkSync(sentinelPath, path.join(h.dataPath, "market", ".credential.tmp." + process.pid + "." + T0));
+    // 占位优先用符号链接（旧 writeFileSync 会跟随它把明文写进别的文件）；建不了符号链接的机器（Windows 未开开发者模式等）
+    // 退到同名普通文件占位——占位文件自己没被打开也没被挪走（非独占创建会就地截断写、再被 rename 带走）；
+    // 只有「跟随链接写进别的文件」这一层在这些机器上测不到
+    const placeholder = path.join(h.dataPath, "market", ".credential.tmp." + process.pid + "." + T0);
+    const useLink = symlinkFileAvailable();
+    if (useLink) fs.symlinkSync(sentinelPath, placeholder);
+    else fs.writeFileSync(placeholder, SENTINEL);
     try {
       const r = await h.registeredViews.market.tools.market_action.run({ action: "credential.set", token: "wx-token-12345678" });
-      assert.equal(r.ok, true, "同名 symlink 占位 → EEXIST 换名重试成功（不拒写）");
-      assert.equal(fs.readFileSync(sentinelPath, "utf8"), SENTINEL, "预置目标不被穿透（旧 writeFileSync 会跟随 symlink 覆盖它）");
+      assert.equal(r.ok, true, "同名占位已在 → EEXIST 换名重试成功（不拒写）");
+      if (useLink) assert.equal(fs.readFileSync(sentinelPath, "utf8"), SENTINEL, "预置目标不被穿透（旧 writeFileSync 会跟随 symlink 覆盖它）");
+      else assert.equal(fs.readFileSync(placeholder, "utf8"), SENTINEL, "预置占位文件原样保留（非独占创建会就地截断写、再被 rename 带走）");
       assert.equal(fs.lstatSync(h.credentialPath).isSymbolicLink(), false, "凭据文件本体不是链接");
       assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { jin10_token: "wx-token-12345678" }, "新值照常落盘");
     } finally {
