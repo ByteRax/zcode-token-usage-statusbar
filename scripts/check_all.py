@@ -4,7 +4,7 @@
 
 对应 AGENTS.md §6 的基础命令。默认（以及 --full）总是无缓存真实跑完整预检 + 全部 Node + 全部 Python；
 迭代期间可用 --changed [--base <ref>] 自动保守选测（未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。
-它只汇总结果，不替人判断新增失败与既有环境红灯（见 .zcode/rules/tests.md §3）。
+它只汇总结果，不替人判断新增失败与既有环境红灯（见 docs/rules/tests.md §3）。
 契约见 specs/dev-loop-speed.md。
 
 油猴脚本产物不入库（specs/mobile-userscript-build.md）：这里按当前源码构建到临时目录，对构建结果

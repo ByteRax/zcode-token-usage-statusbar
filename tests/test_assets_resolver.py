@@ -7,7 +7,7 @@ specs/session-assets.md §9「安全不变量」）。
 `asset_type_for`、`safe_display_name`、`sniff_mime`、`image_dimensions`、`parse_data_url_header`、
 `resolve_artifact_entry`、`open_regular_file` 与 `decode_container`。
 
-写法纪律（.zcode/rules/tests.md §3）：每个负例只改变目标守卫这一个条件，其余前置条件全部成立；
+写法纪律（docs/rules/tests.md §3）：每个负例只改变目标守卫这一个条件，其余前置条件全部成立；
 期望值按数据分册 §7 写，不按当前实现迁就；断言状态与 reason 都断，不只断 `is not None`。
 分类矩阵与 URI 矩阵是纯字符串判断，路径形态固定为字面量，不依赖执行平台；文件系统类用例用
 `tests/helpers/session_assets_fixture.py` 的合成库，平台能力缺失（symlink / hardlink / mkfifo /
