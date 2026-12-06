@@ -125,6 +125,12 @@
         "tests/test_bridge_pending.py"
       ],
       "reason": "test_bridge_pending.py 顶层导入 test_renderer_bridge.py 的夹具与断言助手"
+    },
+    "tests/test_check_all.py": {
+      "python_patterns": [
+        "tests/test_check_dev_gate.py"
+      ],
+      "reason": "test_check_dev_gate.py 复用 test_check_all.py 的进程替身、main() 夹具与被测模块实例（只借夹具，不继承用例）"
     }
   },
   "rules": [

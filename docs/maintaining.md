@@ -97,8 +97,7 @@ python3 renderer_bridge.py derive /Applications/ZCode.app/Contents/Resources/app
 在仓库根目录运行，不操作真实插件库存或客户端配置：
 
 ```bash
-node --test tests/*.test.cjs
-python3 -B -m unittest discover -s tests -p 'test_*.py'
+python3 -B scripts/check_all.py --dev     # 日常迭代（预检 + 按风险选出的必要范围）
 python3 scripts/build_sysmon.py --check
 python3 scripts/build_pet.py --check
 python3 scripts/build_assets_view.py --check

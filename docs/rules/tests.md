@@ -1,5 +1,5 @@
 # 测试与实机验证方法
-测试统一从 `python3 -B scripts/check_all.py` 跑（`--changed` 按变更保守选测，`--plan` 只读预览选测计划，`--list` 列命令）；真实宿主 CLI 沙箱测试见 [tests/README.md](../../tests/README.md)。本文件只写方法论与替身/夹具陷阱；能机械判定的写法约定（如解释器解析、固定 sleep）由 `scripts/check_conventions.py` 机械执行（check_all 预检内）。基础纪律：失败→定位根因→修复→重测；不得在红测上宣布完成；修不了如实报告。
+测试统一从 `python3 -B scripts/check_all.py` 跑：迭代 `--dev`、收口 `--gate`、发版 `--full --fresh`，`--plan --phase` 预览，口径见 `specs/dev-loop-speed.md`；真实宿主 CLI 沙箱测试见 [tests/README.md](../../tests/README.md)。本文件只写方法论与替身/夹具陷阱；能机械判定的写法约定（如解释器解析、固定 sleep）由 `scripts/check_conventions.py` 机械执行（check_all 预检内）。基础纪律：失败→定位根因→修复→重测；不得在红测上宣布完成；修不了如实报告。
 
 ## 1. 运行约定
 - 夹具清洗 env 要透传 `ELECTRON_RUN_AS_NODE`，否则替身以客户端身份启动后静默退出、用例假红。

@@ -30,7 +30,7 @@ description: "处理本项目（zcode-token-usage-statusbar）的 GitHub issue �
    ```
 
 2. **清点已有成果**：**名称命中该编号的 worktree/分支（即使刚建、还没有改动或提交）、有未提交改动或领先 `fork/main` 提交的、同仓库 open PR（含 draft），一律视为他人（含并行会话）的成果，不接手**：不另起炉灶重做、不重复开 PR，该项跳过并记入最终报告，其余 open 项照常处理。**用户只是贴出该 issue 或 PR 的链接/编号，不算点名接手**；要明确说「接手」「继续做」或指定那个 worktree/PR 才动。外部 fork 的 open PR 用 `Fixes/Closes/Resolves/Refs #N` 或分支名声称修复本 issue 时，不另开 PR、按 §3 处理：「声称修复」只决定先看谁的方案，不锁定处理方式；审查后修不了或不合并，就回到 §2 自己修并在报告说明。脚本认不出描述性命名的并行分支（如 `fix/quota-tip-...`），要对照 worktree 列表自己看一眼。只有用户说明已废弃、或 worktree 已 prunable 时，才用新分支名（如 `fix/issue-N-b`）另建并报告；不 ff、不复用他人的空壳。
-3. **回归**：需要改代码时，全套只在收口前对最终树跑一遍（命令见 §2，约 2 分钟，会撞上 Bash 工具默认的 120 秒超时：把工具超时调到 600000 毫秒，或拆给并行验证 subagent），不跑基线全量；红灯先 `--rerun-failed` 分清偶发与稳定，再 `--baseline <报告>` 对照（`specs/dev-loop-speed.md`）。中间每次修改只跑受影响的测试文件，或用 `python3 -B scripts/check_all.py --changed` 按变更保守选测（先 `--plan` 看它选什么；选测的通过不是全量通过）。全量期间别并发改同一工作树的代码与测试（前后指纹不一致即作废，纯文档不影响）。
+3. **回归**：需要改代码时，全套只在收口前对最终树跑一遍（命令见 §2，约 2 分钟，会撞上 Bash 工具默认的 120 秒超时：把工具超时调到 600000 毫秒，或拆给并行验证 subagent），不跑基线全量；红灯先 `--rerun-failed` 分清偶发与稳定，再 `--baseline <报告>` 对照（`specs/dev-loop-speed.md`）。中间每次修改只跑受影响的测试文件，或用 `python3 -B scripts/check_all.py --dev` 按风险跑必要范围（先 `--plan --phase dev` 看它选什么；DEV_PASS 与 FULL_REQUIRED 都不是全量通过）。全量期间别并发改同一工作树的代码与测试（前后指纹不一致即作废，纯文档不影响）。
 
 - §0.1、0.2 每次都做（包括只查看的请求）；0.3 起只在要改代码时做。
 - 预检：gh api user 须为 ByteRax；viewerPermission 须 ADMIN 或 WRITE；fork 指向 ByteRax（push 双行 GitHub+GitCode）、origin 为上游 xhwxt 只读。
@@ -73,8 +73,8 @@ python3 -B "${ZCODE_SKILL_DIR}/scripts/triage.py" released <提交>     # 该提
 2. 改完与 §0 的基线比较：
 
    ```bash
-   python3 -B scripts/check_all.py            # 收口前跑一遍；红灯 --rerun-failed，对照 --baseline <报告>
-   python3 -B scripts/check_all.py --changed  # 迭代中的保守选测：证明不了覆盖面自动回退全量，通过不是全量通过
+   python3 -B scripts/check_all.py --gate     # 收口前跑一遍；红灯 --rerun-failed，对照 --baseline <报告>
+   python3 -B scripts/check_all.py --dev      # 迭代中的必要范围：证明不了覆盖就 FULL_REQUIRED（5），不起全量
    ```
 
    同一处修了两次还不过，停下来报告尝试过什么，不硬推。
@@ -84,7 +84,7 @@ python3 -B "${ZCODE_SKILL_DIR}/scripts/triage.py" released <提交>     # 该提
 - 共享文件先改根目录源码（分片映射：overlay.js→src/overlay、quota-client→src/quota、公共计算→usage_stats.py），再运行 python3 sync_plugin.py 自动拼接并同步插件副本。
 - overlay.js 有行为变化时在 src/overlay/06-instance-dom-and-styles.js 递增 VERSION，号码以 fork/main 当前最大号为准；撞号在冲突解决里按时间线重排不复用。
 - 行为、默认值、协议变化要同步文档（README 三语、docs/user-guide.md、插件 README 等，见 [docs/rules/docs.md](../../../docs/rules/docs.md)）。
-- 验证先跑 `python3 -B scripts/check_all.py --changed`（按变更范围选文件），收口前跑一遍全套并与基线报告比较；出现新增失败就修，不带着红灯往下走。
+- 验证先跑 `python3 -B scripts/check_all.py --dev`（按风险选必要范围），收口用 `--gate` 并与基线报告比较；出现新增失败就修，不带着红灯往下走。
 
 ## 3. 外部 PR
 别人的代码。硬性规则（逐步命令见 [外部 PR 处理细则](references/external-pr.md)）：

@@ -1142,8 +1142,9 @@ class _HandlerLeakGuard:
         return value
 
 
-class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
-    maxDiff = None
+class _MainFixture:
+    """main() 用例的外部接缝夹具（进程、锁、指纹、结果库全部打桩）。做成混入类而不是 TestCase：别的测试模块
+    （test_check_dev_gate）经 MRO 复用它，不必继承 CheckAllMainTests——继承了会让那边的用例被收集两遍。"""
     def setUp(self):
         # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
         # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
@@ -1179,6 +1180,10 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=self.results_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+
+class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
+    maxDiff = None
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
         """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
