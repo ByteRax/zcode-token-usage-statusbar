@@ -1327,19 +1327,28 @@ class ReferenceActionTests(_IndexCase):
         fx = self.fx
         report = self.by_name(1, "report.md")
         out = self.payload(self.ok(self.call("locator", 1, assetId=report["assetId"])))
-        self.assertEqual(sorted(out), ["kind", "mime", "path", "sizeBytes", "suggestedName"])
-        self.assertEqual((out["kind"], out["suggestedName"], out["mime"]), ("artifact", "report.md", "text/markdown"))
+        # 动作分册 §3.1：加性字段 collection；artifact 没有文件引用副本，file 缺席
+        self.assertEqual(sorted(out), ["collection", "kind", "mime", "path", "sizeBytes", "suggestedName"])
+        self.assertEqual((out["kind"], out["suggestedName"], out["mime"], out["collection"]),
+                         ("artifact", "report.md", "text/markdown", "default"))
+        self.assertNotIn("file", out)
         # sizeBytes 是盘上容器文件的大小：主进程据此复核真实文件
         self.assertEqual(out["sizeBytes"], fx.artifact_path("alpha-main", "upload-report").stat().st_size)
         self.assertEqual(Path(out["path"]).parent, fx.artifact_path("alpha-main", "upload-report").parent)
         inline = self.payload(self.ok(self.call("locator", 1, assetId=self.by_name(1, "small.txt")["assetId"])))
-        self.assertEqual((inline["kind"], inline["suggestedName"], inline["mime"]), ("inline", "small.txt", "text/plain"))
+        self.assertEqual(sorted(inline), ["collection", "kind", "mime", "partId", "suggestedName"])
+        self.assertEqual((inline["kind"], inline["suggestedName"], inline["mime"], inline["collection"]),
+                         ("inline", "small.txt", "text/plain", "default"))
+        self.assertNotIn("file", inline)               # url 是夹具里不存在的合成路径：file 缺席
         self.assertTrue(inline["partId"].startswith("part_"))
         notes, _ref = self.reference("notes.txt")
         reference = self.payload(self.ok(self.call("locator", 1, assetId=notes["assetId"])))
         # 按 Path 比位置而不比字面串：引用类路径是 §7.3 的规范化路径，Windows 上折成正斜杠（盘符大写），
         # 夹具路径是系统原生分隔符（与上一段 artifact 路径的比法一致）
-        self.assertEqual((reference["kind"], Path(reference["path"])), ("reference", Path(fx.files["alpha-notes"])))
+        self.assertEqual((reference["kind"], Path(reference["path"]), reference["collection"]),
+                         ("reference", Path(fx.files["alpha-notes"]), "references"))
+        # kind: "reference" 的 path 与 file.path 是同一个值；副本记录的大小（18）与此刻相等 → changed 假
+        self.assertEqual(reference["file"], {"path": reference["path"], "sizeBytes": 18, "changed": False})
         missing = one(self.items(1), lambda item: item["availability"] == "missing", "缺失的 artifact")
         self.assertError(self.call("locator", 1, assetId=missing["assetId"]), "artifact_missing", "artifact_missing")
         self.assertError(self.call("locator", 1, assetId="a" + "0" * 32), "stale_generation", "unknown_asset")
@@ -1555,7 +1564,9 @@ class StaticContractTests(unittest.TestCase):
         self.assertEqual(content_states - ERROR_CODES, set())             # 内容读取的失败态沿用同一词表
         self.assertTrue({"invalid_input", "stale_generation", "artifact_missing", "denied", "schema_unsupported",
                          "unavailable"} <= used, sorted(used))
-        self.assertEqual(used - ERROR_CODES, set())
+        # 动作分册 §3.1：纯引用定位的读盘判定保持 worker 内部异常码 `unsupported`（符号链接 / 目录等非常规
+        # 文件），由扩展进程映射成 unavailable——它是错误码词表之外唯一允许的内部码
+        self.assertEqual(used - ERROR_CODES, {"unsupported"}, sorted(used - ERROR_CODES))
 
     def test_ops_and_main_entry(self):
         ops = None

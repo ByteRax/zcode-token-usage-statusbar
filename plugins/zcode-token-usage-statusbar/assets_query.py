@@ -56,6 +56,7 @@ MAX_TIMED_OUT = 100                 # diagnostics.timedOutSessions 最多列出�
 THUMB_MAX_BYTES = 2 * 1024 * 1024
 IMAGE_MAX_BYTES = 20 * 1024 * 1024
 IMAGE_MAX_PIXELS = 40000000
+FILE_MAX_BYTES = 32 * 1024 * 1024    # content 的 file 模式（动作分册 §3.2）：给「打开 / 另存为」的原始字节上限
 TEXT_MAX_BYTES = 64 * 1024
 INLINE_HASH_MAX_BYTES = 8 * 1024 * 1024
 DATA_URL_HEADER_MAX = 512          # 宿主 DATA_URL_HEADER_MAX_BYTES 同值
@@ -876,8 +877,11 @@ def classify_file_part(part, part_id, origin_session_id, fork_origin_session_id=
         if has_file_source or preview.get("truncated") is True:
             path = source["path"] if source and isinstance(source.get("path"), str) else url
             return _reference_outcome(out, path, part_id, origin_session_id, home, env)
-        # 小文本全文内嵌（无 source、未截断）：内嵌附件
+        # 小文本全文内嵌（无 source、未截断）：内嵌附件。url 是它自己的路径（@提及的小文本文件）——
+        # 记下来供定位符的加性字段 file 判定「磁盘上现在的那个文件」（动作分册 §3.1）；实体键仍按内容哈希
         out.update(source="upload", inline_kind="text")
+        if isinstance(url, str) and url:
+            out["path"] = url
         if not isinstance(text, str) or not text:
             out.update(availability="missing", reason="no_content")
         else:
@@ -926,10 +930,10 @@ _AGENT_FILTERS = ("any", "only")
 _SOURCES = ("upload", "paste", "reference", "unknown")
 _STORAGES = ("artifact", "inline", "local-ref", "unknown")
 _SORTS = ("recent", "name", "size", "type")
-_MODES = ("thumbnail", "image", "text", "metadata")
+_MODES = ("thumbnail", "image", "text", "metadata", "file")
 # 文本与元信息模式只读前缀：元信息只需要文件头（魔数与尺寸）与按容器长度换算的完整字节数
 _CONTENT_BUDGET = {"thumbnail": THUMB_MAX_BYTES, "image": IMAGE_MAX_BYTES, "text": TEXT_MAX_BYTES,
-                   "metadata": 65536}
+                   "metadata": 65536, "file": FILE_MAX_BYTES}
 _BOUNDED_MODES = ("text", "metadata")
 _SORT_CACHE_MAX = 8                 # 搜索框每敲一个字就是一个新筛选：排序缓存只留最近几份
 _IMAGE_HEAD = 65536
@@ -1623,6 +1627,8 @@ class ScopeIndex(object):
             # 解析器的 unsupported（条目异常、容器不是合法 data URL）在内容层归入 unavailable：失败态只用错误码
             return {"state": "unavailable" if container["state"] == "unsupported" else container["state"],
                     "reason": container["reason"]}
+        if mode == "file":
+            return _file_outcome(container["data"], ref.declared_mime or container["mime"])
         total = container["sizeBytes"] if container.get("truncated") else None
         return _content_outcome(container["data"], ref.declared_mime or container["mime"], mode, total)
 
@@ -1635,6 +1641,14 @@ class ScopeIndex(object):
                 return _embedded_text_outcome(_part_preview(body))
             if mode == "metadata":
                 return _declared_outcome(ref, _part_preview(body).get("text"))
+            if mode == "file":
+                text = _part_preview(body).get("text")      # 内嵌全文按 UTF-8 整段编码（动作分册 §3.2）
+                if not isinstance(text, str) or not text:
+                    return {"state": "unavailable", "reason": "no_content"}
+                encoded = text.encode("utf-8", "surrogatepass")
+                if len(encoded) > budget:
+                    return {"state": "too_large", "reason": "too_large"}
+                return _file_outcome(encoded, ref.declared_mime or "text/plain")
             return {"state": "unsupported_mime", "reason": "not_image"}
         if mode in _BOUNDED_MODES:
             data, total, reason = _decode_inline_prefix(body.get("url"), budget)
@@ -1644,6 +1658,8 @@ class ScopeIndex(object):
         data, availability, reason = _decode_inline_data(body.get("url"), budget)
         if data is None:
             return {"state": "too_large" if reason == "too_large" else "unavailable", "reason": reason}
+        if mode == "file":
+            return _file_outcome(data, ref.declared_mime or _inline_data_header_mime(body.get("url")))
         return _content_outcome(data, ref.declared_mime or _inline_data_header_mime(body.get("url")), mode)
 
     def _read_reference(self, con, schema, ref, mode):
@@ -1694,12 +1710,34 @@ class ScopeIndex(object):
         self._set_ref_state(ref, "changed" if changed else "unknown", "changed" if changed else None)
         return {"exists": True, "sizeBytes": info.st_size, "changed": changed}
 
+    def _entity_file(self, entity):
+        """加性字段 `file`（动作分册 §3.1）：沿「可用性最好、最新」的副本顺序取第一个文件引用副本——
+        路径通过 §7.3 的路径策略、且此刻 `lstat` 是常规文件才给出；不满足就缺席（None），附件类不冒充有原文件。
+        读取时授权复核同样生效：不在授权集合里的副本不去看盘。只 stat，不读取引用文件的内容。"""
+        for ref in self._copies(entity):
+            if ref.path is None or not self._ref_readable(ref):
+                continue
+            policy = classify_reference_path(ref.path, self._home, self._env)
+            if policy["state"] != "ok":
+                continue
+            info, _failure = _reference_file_info(policy["path"], ref.size)
+            if info is not None:
+                return info
+        return None
+
     def locator(self, asset_id):
-        """只给扩展进程写动作票据用（数据分册 §6）：调用时重新解析并做安全打开检查。"""
+        """只给扩展进程写动作票据用（数据分册 §6、动作分册 §3.1）：调用时重新解析并做安全打开检查。
+        加性字段：`collection` 是实体所在集合（default / references）；`file` 是实体对应的真实本地文件，
+        给「打开 / 定位 / 复制路径」优先用——提示词里的文件引用即使内嵌了全文，要打开的也是磁盘上现在的
+        那个文件，不是当时的快照。纯引用实体（没有任何带内容的副本）改为读盘判定：此刻不存在回
+        `local_missing`；是符号链接、目录或其它非常规文件回 `unsupported/not_regular_file`（worker 内部
+        异常码，由扩展进程映射成 unavailable）；被路径策略拒绝仍回 `denied`；`kind: "reference"` 的
+        `path` 与 `file.path` 是同一个值。"""
         entity = self._entity(asset_id)
         view = self._view(entity)
         failure = None
         kinds = set()
+        file_info = self._entity_file(entity)
         for ref in self._copies(entity):
             if ref.storage == "artifact" and ref.artifact is None:
                 failure = failure or AssetsQueryError("unavailable", ref.reason or "invalid_uri")
@@ -1721,17 +1759,20 @@ class ScopeIndex(object):
                     failure = failure or _entry_failure({"state": entry["state"], "reason": exc.reason}, exc.code)
                     continue
                 os.close(fd)
-                return {"kind": "artifact", "path": entry["path"], "suggestedName": view["name"],
-                        "mime": view["mime"], "sizeBytes": info.st_size}
+                return _locator_outcome("artifact", view, entity, path=entry["path"], size=info.st_size,
+                                        file_info=file_info)
             if ref.storage == "inline" and ref.availability == "available":
-                return {"kind": "inline", "partId": ref.part_id, "suggestedName": view["name"], "mime": view["mime"]}
+                return _locator_outcome("inline", view, entity, part_id=ref.part_id, file_info=file_info)
             if ref.entity.collection == "references" and ref.path is not None:
                 policy = classify_reference_path(ref.path, self._home, self._env)
                 if policy["state"] == "ok":
-                    return {"kind": "reference", "path": policy["path"], "suggestedName": view["name"],
-                            "mime": view["mime"]}
+                    info, disk_failure = _reference_file_info(policy["path"], ref.size)
+                    if info is not None:
+                        return _locator_outcome("reference", view, entity, path=policy["path"], file_info=info)
+                    failure = failure or disk_failure
+                    continue
                 failure = failure or AssetsQueryError(
-                    "denied" if policy["state"] == "denied" else "unavailable", policy["reason"])
+                    "denied" if policy["state"] == "denied" else "unsupported", policy["reason"])
         if failure is not None:
             raise failure
         if "artifact" in kinds:
@@ -1758,6 +1799,46 @@ def _entry_failure(entry, code=None):
     if entry["state"] == "missing" and code in (None, "unavailable", "denied"):
         return AssetsQueryError("artifact_missing", entry["reason"])
     return AssetsQueryError("artifact_missing" if code == "artifact_missing" else "unavailable", entry["reason"])
+
+
+def _reference_file_info(path, recorded_size):
+    """定位符加性字段 `file` 的此刻磁盘判定（动作分册 §3.1）：`lstat`（最后一个组件不是符号链接）是常规文件
+    才给 `{path, sizeBytes, changed}`；`changed` 为「副本记录的大小与此刻的大小都已知且不等」。
+    路径此刻不存在回 `(None, local_missing)`；是符号链接、目录或其它非常规文件回
+    `(None, unsupported/not_regular_file)`——`unsupported` 是 worker 内部异常码，由扩展进程映射成 unavailable；
+    其它 OS 错误回 `(None, unavailable/io_error)`。只 stat，不读取引用文件的内容。"""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, AssetsQueryError("local_missing", "local_missing")
+    except OSError:
+        return None, AssetsQueryError("unavailable", "io_error")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return None, AssetsQueryError("unsupported", "not_regular_file")
+    changed = recorded_size is not None and recorded_size != info.st_size
+    return {"path": path, "sizeBytes": info.st_size, "changed": changed}, None
+
+
+def _locator_outcome(kind, view, entity, path=None, size=None, part_id=None, file_info=None):
+    """locator 的成功应答（动作分册 §3.1）：既有字段原样，另带加性的 `collection`（实体所在集合）与
+    `file`（实体对应的真实本地文件；没有文件引用副本、路径被拒或此刻不是常规文件时缺席）。"""
+    out = {"kind": kind, "suggestedName": view["name"], "mime": view["mime"], "collection": entity.collection}
+    if path is not None:
+        out["path"] = path
+    if size is not None:
+        out["sizeBytes"] = size
+    if part_id is not None:
+        out["partId"] = part_id
+    if file_info is not None:
+        out["file"] = file_info
+    return out
+
+
+def _file_outcome(data, mime):
+    """`content` 的 file 模式（动作分册 §3.2）成功应答：原始字节整段给出、base64 编码。不做声明类型与魔数的
+    核对——另存为保存的就是当时的附件，类型不符由用户自己判断；应答里没有文件系统路径。"""
+    return {"state": "ok", "mime": mime or "application/octet-stream", "sizeBytes": len(data),
+            "data": base64.b64encode(data).decode("ascii")}
 
 
 def _part_preview(body):
