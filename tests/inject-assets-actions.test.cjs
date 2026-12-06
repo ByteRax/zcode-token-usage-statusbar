@@ -321,6 +321,21 @@ test("重放记忆满员逐出最旧：128 条容量是 DoS 防护，洪峰下�
   }
 });
 
+test("重放记忆只记通过校验的票据：畸形票洪峰挤不掉合法票据的重放保护（R2 P3-2 的锐化点）", async () => {
+  const env = makeEnv();
+  env.state.clock = T0 + 1;
+  assert.equal((await redeem(env, pingBody(TICKET_A))).state, "succeeded");
+  for (let i = 0; i < 128; i += 1) {
+    env.state.clock = T0 + 2 + i;
+    const id = hex32(200 + i);
+    env.sandbox.assetsRedeemTicket(writeTicket(env, pingBody(id), '{"broken"', id));   // 解析失败：形状不过
+    await env.sandbox.assetsActionIdle();
+  }
+  env.state.clock = T0 + 200;
+  const r = await redeem(env, pingBody(TICKET_A, { createdAt: T0 + 1 }));
+  assert.deepEqual([r.state, r.error, r.reason], ["failed", "expired", "replayed"], "畸形票不占容量，合法票据仍在保护内");
+});
+
 test("票据的 suggestedName 带冒号 → invalid_input/bad_ticket（Windows 的盘符 / 备用数据流语法，不进暂存）", async () => {
   const env = makeEnv();
   const file = refFile(env, "note.txt", "hello");

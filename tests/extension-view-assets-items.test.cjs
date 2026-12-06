@@ -294,7 +294,8 @@ test('项目范围按主会话分组：键是 sessionId、显示名是 sessionTi
 });
 
 test('会话范围按日期分组：今天、昨天在前，其余按日期；组内保持当前排序', async () => {
-  const now = Date.now();
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);   // 锚定本地正午：墙钟相对偏移在 0 点附近会跨日（满载全量里假红过）
+  const now = noon.getTime();
   const items = [
     asset(0, { lastSeenAt: now - 3 * 86400000 }),   // 三天前
     asset(1, { lastSeenAt: now - 2 * 3600000 }),    // 今天早上

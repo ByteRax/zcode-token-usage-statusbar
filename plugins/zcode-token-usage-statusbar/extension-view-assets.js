@@ -3776,8 +3776,15 @@
           /* 「打开来源会话」：只要有 refId 就渲染，不设能力门（宿主有没有这个入口只有调用才知道）。
              图标按钮不占标题的省略空间；点击经 assets_open_session 跳转，失败按码提示（§16） */
           if (typeof ref.refId === "string" && ref.refId) {
-            saUtil.add(row, saUtil.btn("refs-open-session", "message", "", { cls: "sa-btn sa-btn-ghost sa-refnav",
-              attrs: { "data-sa-ref": ref.refId }, aria: t("actions.nav.open"), title: t("actions.nav.open") }));
+            /* 引用行本身是 button：内层导航不能再用 button（嵌套非法），用 span 挂同一套 data-sa-action 委托 */
+            var nav = saUtil.el("span", "sa-btn sa-btn-ghost");
+            nav.setAttribute("data-sa-action", "refs-open-session");
+            nav.setAttribute("data-sa-ref", ref.refId);
+            nav.setAttribute("role", "button");
+            nav.setAttribute("aria-label", t("actions.nav.open"));
+            nav.setAttribute("title", t("actions.nav.open"));
+            saUtil.add(nav, saUtil.icon("message"));
+            saUtil.add(row, nav);
           }
           saUtil.add(row, iconBox, text, clickable ? saUtil.icon("right") : null);
           list.appendChild(row);

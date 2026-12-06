@@ -593,7 +593,7 @@ test("F open 命中本平台表 → denied/executable_file、不写票据；expo
 
 /* ---------- G2 审查修复回归（R1：待定过期、探测翻真、名字收紧、异常原因白名单） ---------- */
 
-test("G2a 另存为的对话框开 11 分钟后保存：账本仍在（待定 60 分钟）、结果照常入账、暂存删除", async () => {
+test("G2a 另存为的对话框开 11 分钟（R2 P2-1 的真实时序）：面板关闭→页面先查仍是 pending（不被句柄期删）→结果到达入账、暂存删除", async () => {
   const { h, mount } = await setup({ worker: { respond: respondFactory(stdLocatorMap(), stdContentMap()) } });
   const env = await bindAndProbe(h, mount);
   const tools = env.tools;
@@ -602,16 +602,22 @@ test("G2a 另存为的对话框开 11 分钟后保存：账本仍在（待定 60
   assert.ok(reply.ok === true, "另存为票据已写");
   const ticket = readSingleTicket(h.runtimeDir).payload.ticket;
   const realNow = Date.now;
-  Date.now = () => realNow() + 11 * 60 * 1000;   // 对话框开 11 分钟（超过原 10 分钟待定上限）
   try {
+    Date.now = () => realNow() + 11 * 60 * 1000;   // 超过句柄期（10 分钟）：真实时序是面板先关、页面再查
+    let st = await tools.assets_action_status.run({ actionRef: reply.actionRef }, env.viewArg);
+    assert.equal(st.status, "pending", "状态查询不按句柄期删待定条目");
+    Date.now = () => realNow() + 12 * 60 * 1000;   // 主进程拷贝完才写结果
     writeResult(h.runtimeDir, ticket, "succeeded");
     h.emitRuntimeEvent("assets-result-x");
     await mount.debugProcessRequests();
     await H.flush();
-    const st = await tools.assets_action_status.run({ actionRef: reply.actionRef }, env.viewArg);
-    assert.equal(st.status, "succeeded", "待定 60 分钟内结果照常入账");
+    st = await tools.assets_action_status.run({ actionRef: reply.actionRef }, env.viewArg);
+    assert.equal(st.status, "succeeded", "迟到的结果照常入账");
     const staging = path.join(h.runtimeDir, "assets-staging");
     assert.deepEqual(fs.existsSync(staging) ? fs.readdirSync(staging) : [], [], "暂存随结果删除");
+    Date.now = () => realNow() + 25 * 60 * 1000;   // 定稿 10 分钟后：账本过期是正常语义（清扫删、回 expired），非缺陷
+    st = await tools.assets_action_status.run({ actionRef: reply.actionRef }, env.viewArg);
+    assert.equal(st.error && st.error.code, "expired", "定稿 10 分钟后条目被清扫，状态工具回 expired");
   } finally {
     Date.now = realNow;
   }
@@ -799,8 +805,8 @@ test("H1 未知与过期句柄 → expired；令牌 / 游标传给状态工具 �
   const realNow = Date.now;
   try {
     Date.now = () => realNow() + M.HANDLE_TTL_MS + 60000;
-    const expired = await tools.assets_action_status.run({ actionRef: exportR.actionRef }, env.viewArg);
-    assert.deepStrictEqual(expired.error, { code: "expired" }, "过期句柄");
+    const st11 = await tools.assets_action_status.run({ actionRef: exportR.actionRef }, env.viewArg);
+    assert.strictEqual(st11.status, "pending", "待定条目不受句柄期约束（R2 P2-1）：另存为等 60 分钟，查询不删条目");
   } finally {
     Date.now = realNow;
   }
@@ -823,12 +829,15 @@ test("H2 待定超过 65 秒：另存为以外的按 failed/timeout 结算（惰
     assert.deepStrictEqual(settled.error, { code: "timeout" }, "结算码 timeout");
     const exportSt = await tools.assets_action_status.run({ actionRef: exportR.actionRef }, env.viewArg);
     assert.strictEqual(exportSt.status, "pending", "另存为的对话框可以开很久，等主进程的结果");
-    // 定稿 10 分钟后删除；待定 10 分钟后同样删除
+    // 定稿 10 分钟后删除；另存为的待定 60 分钟后删除（其余动作 65 秒先结算，不会走到删除分支）
     Date.now = () => realNow() + M.ACTION_SETTLE_MS + 5000 + M.ACTION_LEDGER_MS + 5000;
     const gone = await tools.assets_action_status.run({ actionRef: revealR.actionRef }, env.viewArg);
     assert.deepStrictEqual(gone.error, { code: "expired" }, "定稿 10 分钟后条目删除");
+    const exportSt15 = await tools.assets_action_status.run({ actionRef: exportR.actionRef }, env.viewArg);
+    assert.strictEqual(exportSt15.status, "pending", "待定另存为 15 分钟仍在窗口内");
+    Date.now = () => realNow() + 61 * 60 * 1000;
     const exportGone = await tools.assets_action_status.run({ actionRef: exportR.actionRef }, env.viewArg);
-    assert.deepStrictEqual(exportGone.error, { code: "expired" }, "待定 10 分钟后条目删除");
+    assert.deepStrictEqual(exportGone.error, { code: "expired" }, "另存为的待定 60 分钟后删除");
   // 账本容量：灌满句柄表后最旧的条目被淘汰、表不再增长。每批 3 个登记，随批做一次 65 秒惰性结算
   //（腾出在途名额；结算把条目变成定稿，仍留在表里占容量）
   Date.now = realNow;

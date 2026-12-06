@@ -5729,7 +5729,7 @@ function assetsRedeemTicket(name) {
   const now = Date.now();
   const verdict = body ? assetsTicketValid(body, ticket, now) : { error: "invalid_input", reason: "bad_ticket" };
   const replayed = assetsRedeemedTickets.has(ticket);
-  assetsRedeemedTickets.set(ticket, now);
+  if (verdict.ok) assetsRedeemedTickets.set(ticket, now);   // 只记通过形状与时效校验的票据：畸形票重放本就会被拒，不占容量（R2 审查 P3-2）
   for (const [key, at] of assetsRedeemedTickets) {
     if (now - at > ASSETS_REDEEM_REMEMBER_MS) assetsRedeemedTickets.delete(key);
   }

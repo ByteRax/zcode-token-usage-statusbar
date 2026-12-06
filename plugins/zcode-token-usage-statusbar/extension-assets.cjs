@@ -143,7 +143,7 @@ const RESULT_REASONS = new Set(["bad_ticket", "ticket_ttl", "replayed", "disable
 const REF_ID_RE = /^r[0-9a-f]{32}$/;
 const REF_INDEX_MAX = 1024;
 /* 动作账本与在途上限（动作分册 §8）：每实例在途 ≤4；待定超过 65 秒（另存为以外）按 failed/timeout 结算；
- * 条目在定稿 10 分钟后或待定 10 分钟后删除 */
+ * 删除只发生在账本清扫：定稿 10 分钟后删，待定的另存为等 60 分钟、其余 10 分钟（状态查询不删条目） */
 const ACTION_INFLIGHT_MAX = 4;
 const ACTION_SETTLE_MS = 65000;
 const ACTION_LEDGER_MS = 10 * 60 * 1000;
@@ -1558,12 +1558,14 @@ function createAssetsMount(ctx, deps) {
 
   /* 句柄一律先 peek：到期即删并回 null；调用方验明类属（令牌 / 游标）之后再决定要不要消费。
    * 令牌用后即删（一次有效）；游标从不消费（翻页后旧游标按自身到期时间存活）。
-   * 不做成「先删再验类」：那样把游标误传给 select_scope 也会把它烧掉，「加载更多」随之静默失效 */
+   * 不做成「先删再验类」：那样把游标误传给 select_scope 也会把它烧掉，「加载更多」随之静默失效。
+   * 动作条目例外：句柄期的 10 分钟比另存为待定的 60 分钟先到，查询若按句柄期删条目，长对话框会在
+   * 「面板刚关、结果在途」的窗口里被误报 expired——动作的生死只归 sweepExpiredActions（R2 审查 P2-1） */
   function peekHandle(id) {
     if (typeof id !== "string" || !HANDLE_ID_RE.test(id)) return null;
     const entry = handleTable.get(id);
     if (!entry) return null;
-    if (entry.expiresAt < now()) {
+    if (entry.type !== "action" && entry.expiresAt < now()) {
       handleTable.delete(id);
       return null;
     }
