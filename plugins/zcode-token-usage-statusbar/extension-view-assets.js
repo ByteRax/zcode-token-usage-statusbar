@@ -1727,6 +1727,7 @@
       multi_window: "actions.reason.multi_window",
       invalid_path: "actions.reason.deny", outside_staging: "actions.reason.deny", deny_list: "actions.reason.deny",
       unsafe_destination: "actions.reason.deny", same_file: "actions.reason.deny",
+      relative_path: "actions.reason.deny", unc_path: "actions.reason.deny", device_path: "actions.reason.deny",
       local_missing: "actions.reason.local_missing", not_regular_file: "actions.reason.not_regular_file",
       size_mismatch: "actions.reason.changed_file", view_current_required: "actions.reason.changed_file",
       too_large: "actions.reason.too_large", executable_file: "actions.reason.executable_file",
@@ -2299,6 +2300,12 @@
         if (r.code === "cancelled") return;
         if (r.code === "changed") {
           if (!viewCurrent) {
+            /* 问题渲染在详情栏的动作区里：浮层开着先收起（它是模态的，盖着详情栏；关闭时会把焦点送回触发元素，
+               所以要赶在下面的落点之前），这份资源没选进详情栏时选进去（浮层里前后切换过就会这样）；
+               最后一次更新把焦点交给详情分片的 settleFocus，落到「打开现在的文件」 */
+            if (saLightbox.isOpen()) saLightbox.close();
+            if (saStore.state.selectedId !== assetId) saActions.select(assetId);
+            saDetail.askFocus = true;
             saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { ask: { assetId: assetId, action: action } }) });
             return;
           }
@@ -3476,6 +3483,7 @@
       thumbBox: null,
       trigger: null,
       enterFocus: false,
+      askFocus: false,      // 刚提出「文件变了」的问题：下一次 settleFocus 把焦点送到「打开现在的文件」
 
       init: function () {
         if (saDetail.inited) return;
@@ -3489,6 +3497,7 @@
         saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
         saDetail.enterFocus = false;
+        saDetail.askFocus = false;
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
@@ -3594,7 +3603,7 @@
         saThumbs.attach(media, asset);
         /* 抽屉形态：焦点进入。详情先于框架区渲染，这一刻抽屉还是 hidden 的——隐藏着的节点 focus() 无效
            （真机取证：焦点停在条目上）。这里只记下意图，等框架区把抽屉显示出来后由 settleFocus 落定 */
-        saDetail.enterFocus = s.width !== "wide";
+        saDetail.enterFocus = s.width !== "wide" || saDetail.askFocus;
         if (refsChanged) saDetail.loadRefs();
         else saDetail.renderRefs();
       },
@@ -3605,6 +3614,12 @@
         var s = saStore.state;
         var root = saSkeleton.el("sa-detail");
         var closeBtn = saSkeleton.el("sa-detail-close");
+        /* 刚提出的问题（文件变了，要打开的是现在的文件）：焦点直接落到「打开现在的文件」——宽布局的详情栏一直可见，也走这里 */
+        if (saDetail.askFocus) {
+          saDetail.askFocus = false;
+          var confirm = saSkeleton.root.querySelector('[data-sa-action="file-confirm"]');
+          if (confirm && root && !root.hidden && confirm.isConnected !== false) { confirm.focus(); return; }
+        }
         if (!s.selectedId || s.width === "wide" || !root || root.hidden || !closeBtn) return;
         closeBtn.focus();
       },

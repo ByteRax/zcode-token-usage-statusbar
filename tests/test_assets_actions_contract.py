@@ -7,7 +7,9 @@
 - 可执行 / 脚本后缀表：主进程 ↔ 扩展进程，并且等于分册 §5.6 写明的三张宿主清单；
 - 引用路径的拒绝清单：主进程的镜像 ↔ 数据层的常量；
 - 单个资源的字节上限：主进程 ↔ 数据层；
-- 主进程写进结果文件的错误码与原因标记都在分册 §5.5 的表内，错误码都在总纲 §8 的集合内。
+- 主进程写进结果文件的错误码与原因标记都在分册 §5.5 的表内，错误码都在总纲 §8 的集合内；
+- 主进程写得出的每一种结果，扩展进程的结果校验都收（状态、错误码、原因标记各在它的集合里）——合流时发现扩展进程的
+  原因白名单少了 `no_original_file` 与 `internal` 两个主进程写得出的标记，那两张结果会被当畸形丢掉、动作只能等到超时。
 
 只读源码，不起任何进程、不碰任何数据库。
 """
@@ -62,6 +64,21 @@ def exec_extensions(source):
     for platform, body in re.findall(r"(\w+):\s*(?:Object\.freeze\()?\[([^\]]*)\]", match.group(1)):
         tables[platform] = _strings(body)
     return tables
+
+
+def plain_array(source, name):
+    match = re.search(r"\bconst " + re.escape(name) + r" = \[(.*?)\];", source, re.S)
+    if match is None:
+        raise AssertionError("源码里找不到数组 " + name)
+    return _strings(match.group(1))
+
+
+def js_string_set(source, name):
+    """扩展进程里的 `const NAME = new Set([...])`：只收逐字写出的字符串字面量。"""
+    match = re.search(r"\bconst " + re.escape(name) + r" = new Set\(\[(.*?)\]\);", source, re.S)
+    if match is None:
+        raise AssertionError("源码里找不到集合 " + name)
+    return _strings(match.group(1))
 
 
 def bytes_literal(source, name):
@@ -129,6 +146,20 @@ class ActionsContractTests(unittest.TestCase):
                 self.assertIn(error, master, (state, error, reason))                  # 也在总纲 §8 的集合里
             else:
                 self.assertIsNone(error, (state, error, reason))                      # 成功与取消不带错误码
+
+    def test_results_the_main_process_writes_are_accepted_by_the_extension(self):
+        states = js_string_set(EXT, "RESULT_STATES")
+        reasons = js_string_set(EXT, "RESULT_REASONS")
+        ack = js_string_set(EXT, "ACK_ERROR_CODES")
+        self.assertEqual(sorted(states), sorted(RESULT_STATES))
+        self.assertEqual(ack, plain_array(INJECT, "ASSETS_ERROR_CODES"), "两份总纲错误码词表逐字相同")
+        self.assertEqual(set(reasons), RESULT_REASONS | {"disabled"})     # disabled 只出现在扩展进程自己的同步失败里
+        for state, error, reason in result_codes(P4):
+            self.assertIn(state, states, (state, error, reason))
+            if error is not None:
+                self.assertIn(error, ack, (state, error, reason))
+            if reason is not None:
+                self.assertIn(reason, reasons, (state, error, reason))
 
     def test_main_entry_copies_are_identical(self):
         copy = (ROOT / "plugins" / "zcode-token-usage-statusbar" / "inject-main.cjs").read_text(encoding="utf-8")

@@ -229,6 +229,52 @@ test('changed 流程：内联问一次；取消不发第二次、什么都不做
   assert.equal(view.state().fileActions.pending.a0.action, 'open', '重发后在途');
 });
 
+test('changed 提问从浮层工具栏发起：浮层收起、问题看得见、焦点落到「打开现在的文件」；浮层里切到别的资源时把那份资源选进详情栏', async () => {
+  const preview = { generation: 7, state: 'ok', mode: 'image', data: H.PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 1, height: 1 };
+  const view = await boot(actionTools([
+    asset(0, { type: 'image', mime: 'image/png', integrity: 'mutable', source: 'reference' }),
+    asset(1, { type: 'image', mime: 'image/png', integrity: 'mutable', source: 'reference' }),
+  ], {
+    assets_preview: () => preview,
+    assets_open: () => ({ error: { code: 'changed', reason: 'view_current_required' } }),
+  }));
+  await selectFirst(view);
+  view.dblclick('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.el('sa-lightbox').hidden, false, '浮层开着');
+  view.click('#sa-lb-open');
+  await flush();
+  assert.equal(view.el('sa-lightbox').hidden, true, '浮层收起：它是模态的，盖着详情栏里的问题');
+  assert.ok(view.q('#sa-detail-body .sa-ask-text'), '问题在详情栏里');
+  const active = view.doc.activeElement;
+  assert.equal(active && active.getAttribute('data-sa-action'), 'file-confirm', '焦点落到「打开现在的文件」');
+  view.click('[data-sa-action="file-cancel"]');
+  await flush();
+  // 浮层里前后切换：动的是另一份资源，问题同样要看得见
+  view.dblclick('[data-sa-id="a0"]');
+  await flush();
+  view.click('#sa-lb-next');
+  await flush();
+  view.click('#sa-lb-open');
+  await flush();
+  assert.equal(callsOf(view, 'assets_open')[1].input.assetId, 'a1', '浮层里切到的是第二份资源');
+  assert.equal(view.state().selectedId, 'a1', '那份资源被选进详情栏，问题渲染在它的动作区里');
+  assert.equal(view.el('sa-lightbox').hidden, true);
+  assert.ok(view.q('#sa-detail-body .sa-ask-text'), '问题看得见');
+});
+
+test('路径形态标记（相对路径 / UNC / 设备命名空间，数据层回 unavailable 带标记）落安全文案，不用泛泛的「操作没有完成」', async () => {
+  for (const reason of ['relative_path', 'unc_path', 'device_path']) {
+    const view = await boot(actionTools([asset(0, { integrity: 'mutable', source: 'reference' })], {
+      assets_open: () => ({ error: { code: 'unavailable', reason } }),
+    }));
+    await selectFirst(view);
+    view.click('[data-sa-action="file-open"]');
+    await flush();
+    assert.equal(toastOf(view), '出于安全，这个位置不能从这里操作。', reason);
+  }
+});
+
 test('结果提示：三种终态 × 代表性的原因（中英）；取消只给「已取消」；表外标记按 fail 兜底；pending 绝不提示', async () => {
   let status = { ok: true, actionRef: 't5', action: 'reveal', status: 'pending', generation: 7 };
   const view = await boot(actionTools([asset(0, { integrity: 'mutable', source: 'reference' })], {

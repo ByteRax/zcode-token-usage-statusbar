@@ -133,8 +133,8 @@ const ASSETS_EXEC_EXTENSIONS = Object.freeze({
 const RESULT_STATES = new Set(["succeeded", "cancelled", "failed"]);
 const RESULT_KEYS = new Set(["v", "ticket", "state", "error", "reason", "at"]);
 const RESULT_REASONS = new Set(["bad_ticket", "ticket_ttl", "replayed", "disabled", "invalid_path", "outside_staging",
-  "deny_list", "not_regular_file", "size_mismatch", "executable_file", "unsafe_destination", "same_file",
-  "write_failed", "open_failed"]);
+  "deny_list", "not_regular_file", "size_mismatch", "executable_file", "no_original_file", "unsafe_destination",
+  "same_file", "write_failed", "open_failed", "internal"]);
 /* 动作账本与在途上限（动作分册 §8）：每实例在途 ≤4；待定超过 65 秒（另存为以外）按 failed/timeout 结算；
  * 条目在定稿 10 分钟后或待定 10 分钟后删除 */
 const ACTION_INFLIGHT_MAX = 4;

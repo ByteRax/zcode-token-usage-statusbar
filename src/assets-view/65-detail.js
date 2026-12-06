@@ -11,6 +11,7 @@
       thumbBox: null,
       trigger: null,
       enterFocus: false,
+      askFocus: false,      // 刚提出「文件变了」的问题：下一次 settleFocus 把焦点送到「打开现在的文件」
 
       init: function () {
         if (saDetail.inited) return;
@@ -24,6 +25,7 @@
         saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
         saDetail.enterFocus = false;
+        saDetail.askFocus = false;
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
@@ -129,7 +131,7 @@
         saThumbs.attach(media, asset);
         /* 抽屉形态：焦点进入。详情先于框架区渲染，这一刻抽屉还是 hidden 的——隐藏着的节点 focus() 无效
            （真机取证：焦点停在条目上）。这里只记下意图，等框架区把抽屉显示出来后由 settleFocus 落定 */
-        saDetail.enterFocus = s.width !== "wide";
+        saDetail.enterFocus = s.width !== "wide" || saDetail.askFocus;
         if (refsChanged) saDetail.loadRefs();
         else saDetail.renderRefs();
       },
@@ -140,6 +142,12 @@
         var s = saStore.state;
         var root = saSkeleton.el("sa-detail");
         var closeBtn = saSkeleton.el("sa-detail-close");
+        /* 刚提出的问题（文件变了，要打开的是现在的文件）：焦点直接落到「打开现在的文件」——宽布局的详情栏一直可见，也走这里 */
+        if (saDetail.askFocus) {
+          saDetail.askFocus = false;
+          var confirm = saSkeleton.root.querySelector('[data-sa-action="file-confirm"]');
+          if (confirm && root && !root.hidden && confirm.isConnected !== false) { confirm.focus(); return; }
+        }
         if (!s.selectedId || s.width === "wide" || !root || root.hidden || !closeBtn) return;
         closeBtn.focus();
       },
