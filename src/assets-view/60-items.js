@@ -208,7 +208,7 @@
         return saI18n.t("core.avail." + (SA_AVAIL_LABELS.indexOf(value) >= 0 ? value : "unknown"));
       },
       /* 「不可用」= 已知不可用。`unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），
-         按不可用处置会让全部引用挂警示（真机取证：alpha 项目勾上文件引用后四条全是「不可用」，文件其实都在） */
+         按不可用处置会让没核对过的引用全挂警示（真机取证：勾上「显示文件引用」后视图栏把它们全计入了「N 个不可用」） */
       isUnavailable: function (asset) {
         return asset.availability !== "available" && asset.availability !== "unknown";
       },

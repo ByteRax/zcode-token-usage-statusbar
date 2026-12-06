@@ -919,7 +919,8 @@ _AVAIL_RANK = {"available": 0, "unknown": 1, "changed": 2, "unsupported": 3, "mi
 # 界面分册 §5：availability 筛选在六个投影取值之外另有 `unavailable`（实体的可用性不是 available 的归并）
 _AVAILABILITY_FILTERS = tuple(_AVAIL_RANK) + ("unavailable",)
 # 「不可用」= 已知不可用：缺失 / 无权限 / 已变动 / 不支持。`unknown` 是文件引用核对前的常态（§5.7、§8：核对后没变也回到
-# unknown），算进去等于把全部引用显示成不可用（2026-12-06 真机取证：alpha 项目勾上文件引用后四条全是「不可用」）
+# unknown），算进去等于把没核对过的引用都显示成不可用（2026-12-06 真机取证：勾上「显示文件引用」后，视图栏把核对前的
+# 引用全计入了「N 个不可用」）
 _UNAVAILABLE_SET = frozenset(("missing", "denied", "changed", "unsupported"))
 _AGENT_FILTERS = ("any", "only")
 _SOURCES = ("upload", "paste", "reference", "unknown")
