@@ -911,12 +911,12 @@
        * CDP 实测 chat-model-select-trigger：h28 / br8 / fs14 / foreground 色 / pad 0 6px / nowrap；
        * 字体走 inherit 取工具行宿主字体链）；文本 256px 截断（对齐插槽 chip 的 max-w-40）；
        * 浅色标记走 syncCtxLite 自带 data-zusage-light（v517 同款）。 */
-      ".zu-mkt-chip{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;height:28px;padding:0 6px;gap:4px;border-radius:8px;cursor:pointer;color:var(--color-foreground,#fafafa);" +
+      ".zu-mkt-chip{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;height:28px;padding:0 6px;gap:4px;border-radius:8px;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));" +
       "font-family:inherit;font-size:14px;font-variant-numeric:tabular-nums}" +
-      ".zu-mkt-chip:hover{background:var(--color-hover,rgba(255,255,255,.08))}" +
+      ".zu-mkt-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
       ".zu-mkt-chip>svg{flex:0 0 auto}" +
       ".zu-mkt-chip .zu-mkt-chip-t{max-width:256px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      "[data-zusage-light] .zu-mkt-chip,.zu-mkt-chip[data-zusage-light]{color:var(--color-foreground,#eaeaea)}" +
+      "[data-zusage-light] .zu-mkt-chip,.zu-mkt-chip[data-zusage-light]{color:var(--zu-ui-c-text,var(--color-foreground,#eaeaea))}" +
       /* v209 模型选择触发按钮（chat-model-select-trigger）左内边距减半（用户规格 2026-11-02）：
        * 文本态 pl-2 8px→4px；图标态（composer-model-icon）px-1.5 6px→3px。宿主 group 变体
        * 选择子特异性可达 (0,3,0)，用 !important 压制；图标态由第二条（同为 important、特异性
