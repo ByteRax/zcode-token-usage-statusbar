@@ -598,14 +598,21 @@ test("views.open 失败 → 撤掉 pending、回 failed/unavailable", async () =
   h.cleanup();
 });
 
-test("onDidOpen 时没有等待的请求 → 实例保持未绑定（启动器手动打开形态）", async () => {
+test("onDidOpen 时没有等待的请求 → 实例保持未绑定（启动器手动打开形态）：快照回 unbound 的正常应答（P3 契约，界面分册 §4.1）", async () => {
   const { h, mount } = await setup();
   h.openManually("session-assets");
   await H.flush();
   const inst = mount.debugState().instances[0];
   assert.strictEqual(inst.bound, false);
   const snap = await h.registeredViews["session-assets"].tools.assets_snapshot.run({}, { view: { id: inst.instanceId } });
-  assert.deepStrictEqual(snap.error, { code: "scope_unbound" });
+  assert.strictEqual(snap.error, undefined, "未绑定不再是错误");
+  assert.strictEqual(snap.status, "unbound");
+  assert.deepStrictEqual(snap.scope, { kind: "", label: "", sessions: 0, membersComplete: true });
+  assert.strictEqual(snap.generation, 0);
+  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: true, manualScope: true });
+  assert.deepStrictEqual(snap.entry, { contextMenu: true }, "运行目录里有主桥：右键入口可用");
+  assert.strictEqual(snap.progress, null);
+  assert.strictEqual(snap.counts, null);
   mount.deactivate();
   h.cleanup();
 });
@@ -1059,7 +1066,7 @@ test("validateScopeShape 连续校验不同的坏字符串每一次都拒（拒�
 
 /* ---------- 工具层 ---------- */
 
-test("工具层：代际不等 → stale_generation；多余字段拒绝；P3/P4 工具回 unavailable/unsupported", async () => {
+test("工具层：代际不等 → stale_generation；多余字段拒绝；P4 动作工具回 unavailable/unsupported", async () => {
   const { h, mount } = await setup({ worker: { assetCount: 5 } });
   const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
   const tools = h.registeredViews["session-assets"].tools;
@@ -1068,8 +1075,9 @@ test("工具层：代际不等 → stale_generation；多余字段拒绝；P3/P4
   assert.strictEqual(stale.error.code, "stale_generation");
   const extra = await tools.assets_list.run({ generation: bound.generation, foo: 1 }, viewArg);
   assert.strictEqual(extra.error.code, "unavailable", "多余字段拒绝");
-  for (const name of ["assets_targets", "assets_select_scope", "assets_thumbnail", "assets_preview",
-    "assets_open", "assets_reveal", "assets_export", "assets_open_session"]) {
+  // P3 起 targets / select_scope / thumbnail / preview / request_grant 已实现（各自的正反例在
+  // tests/extension-assets-p3.test.cjs）；动作四件套仍待 P4：
+  for (const name of ["assets_open", "assets_reveal", "assets_export", "assets_open_session"]) {
     const r = await tools[name].run({}, viewArg);
     assert.deepStrictEqual(r.error, { code: "unavailable", reason: "unsupported" }, name + " 回 unavailable/unsupported");
   }
@@ -1086,9 +1094,10 @@ test("工具层：snapshot / list / sessions / detail / references 透传并带 
   const viewArg = { view: { id: bound.instanceId } };
   const snap = await tools.assets_snapshot.run({}, viewArg);
   assert.strictEqual(snap.status, "ready");
-  assert.deepStrictEqual(snap.scope, { kind: "project", label: "Alpha" });
+  assert.deepStrictEqual(snap.scope, { kind: "project", label: "Alpha", sessions: 1, membersComplete: true },
+    "scope 带两个加性字段（成员数与清单取全标志）");
   assert.strictEqual(snap.generation, bound.generation);
-  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: false, manualScope: false });
+  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: true, manualScope: true });
   assert.strictEqual(snap.counts.assets, 5);
   const list = await tools.assets_list.run({ generation: bound.generation, limit: 10 }, viewArg);
   assert.strictEqual(list.items.length, 1);
@@ -1265,6 +1274,18 @@ test("真实子进程：候选链启动 assets_query.py serve，走 open_scope �
     const list = await tools.assets_list.run({ generation: snap.generation }, viewArg);
     assert.ok(Array.isArray(list.items) && list.items.length > 0, "list 透传真 worker 的条目");
     assert.strictEqual(list.generation, snap.generation);
+    // 内容层的两种应答都经真实 worker 走一遍：成功是 ok:true + state:"ok" + 字节；读不出内容是 ok:true + state:"<错误码>"
+    // （不是 ok:false + error——那是整帧抛错才有的形态）。工具层曾只认 ok:false，把内容失败当成功回给页面，
+    // 页面拿不到字节只能按解码失败兜底（2026-12-06 真机取证）。桩写成 ok:false 时这一支在离线用例里永远是绿的
+    const image = list.items.find((it) => it.type === "image" && it.availability === "available" && it.hasContent);
+    assert.ok(image, "合成夹具里有可用的图片");
+    const thumb = await tools.assets_thumbnail.run({ assetId: image.assetId, generation: snap.generation }, viewArg);
+    assert.strictEqual(thumb.state, "ok", "可用图片的缩略图字节");
+    assert.ok(typeof thumb.data === "string" && thumb.data.length > 0 && typeof thumb.mime === "string", "成功应答带字节与类型");
+    const asText = await tools.assets_preview.run(
+      { assetId: image.assetId, generation: snap.generation, mode: "text" }, viewArg);
+    assert.deepStrictEqual(asText, { generation: snap.generation, state: "unsupported_mime", reason: "not_text" },
+      "内容层失败原样转出（图片按文本模式取），不冒充成功");
   } finally {
     mount.deactivate();   // 终止真实子进程
     if (prevDb === undefined) delete process.env.ZCODE_SESSION_DB_PATH; else process.env.ZCODE_SESSION_DB_PATH = prevDb;

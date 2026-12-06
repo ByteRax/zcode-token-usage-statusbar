@@ -3,7 +3,8 @@
 
 覆盖：FilePart 归类矩阵（纯函数）、真库形态在索引里的投影、去重与实体键、投影不带路径、计数、筛选、排序、keyset
 分页与游标绑定、不透明 ID、四种内容模式与各项预算、引用的核对与定位符，以及模块的静态契约（SQL 全是常量、
-只读、预算常量、错误码词表）。解析器纯函数的拒绝矩阵在 `tests/test_assets_resolver.py`，范围登记在
+只读、预算常量、错误码词表）；界面分册 §5 的数据层加性扩展（timeFrom / agent / availability=unavailable、
+主会话投影）也在本文件。解析器纯函数的拒绝矩阵在 `tests/test_assets_resolver.py`，范围登记在
 `tests/test_assets_scope.py`。数据库一律是合成夹具，不读个人数据库。
 """
 import ast
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tests.helpers.session_assets_case import (  # noqa: E402
-    PROJECT_ALPHA, FixtureCase, file_part, load_modules)
+    ALPHA_DIR, PROJECT_ALPHA, FixtureCase, file_part, load_modules)
 
 MODULE = ROOT / "plugins" / "zcode-token-usage-statusbar" / "assets_query.py"
 SID = "sess_11111111-1111-1111-1111-111111111111"
@@ -852,6 +853,202 @@ class ListAndCursorTests(_IndexCase):
         foreign = {item["name"]: item["assetId"] for item in other.handle({"id": 2, "op": "list", "generation": 1})["items"]}
         self.assertEqual(set(foreign), set(before))
         self.assertTrue(all(foreign[name] != before[name] for name in before))     # 进程密钥不同：跨进程不可复现
+
+
+class P3FilterTests(_IndexCase):
+    """界面分册 §5 的加性筛选（数据分册 §5.9）：时间下限、仅 Agent 产出、不可用归并，与新键的游标绑定。"""
+
+    def test_time_from_filters_by_last_seen(self):
+        """timeFrom 是「实体最近一次被引用的时间」的下限：恰好相等算命中，更早的落选；全范围计数不随筛选变。"""
+        fx = self.fx
+        everything = self.items(1)
+        multi = one(everything, lambda item: {ref["sessionId"] for ref in self.references(1, item["assetId"])}
+                    == {fx.sessions["alpha-main"], fx.sessions["alpha-fork"]}, "跨会话实体")
+        self.assertEqual(multi["lastSeenAt"],
+                         max(ref["time"] for ref in self.references(1, multi["assetId"])))   # 取最近一次引用
+        latest = max(item["lastSeenAt"] for item in everything)
+        at_zero = self.ok(self.call("list", 1, filter={"timeFrom": 0}))
+        self.assertEqual((at_zero["filteredCount"], at_zero["counts"]["assets"]), (len(everything), len(everything)))
+        newest = one(everything, lambda item: item["lastSeenAt"] == latest, "最新实体")
+        at_latest = self.ok(self.call("list", 1, filter={"timeFrom": latest}))
+        self.assertEqual(at_latest["filteredCount"],
+                         sum(1 for item in everything if item["lastSeenAt"] == latest))   # 恰好等于：命中的是它
+        self.assertIn(newest["assetId"], ids(at_latest["items"]))
+        after = self.ok(self.call("list", 1, filter={"timeFrom": latest + 1}))
+        self.assertEqual((after["items"], after["filteredCount"], after["nextCursor"]), ([], 0, None))
+        item = self.by_name(1, "report.md")
+        self.assertIn(item["assetId"], ids(self.items(1, filter={"timeFrom": item["lastSeenAt"]})))
+        self.assertNotIn(item["assetId"], ids(self.items(1, filter={"timeFrom": item["lastSeenAt"] + 1})))
+
+    def test_time_from_rejects_malformed_values(self):
+        everything = self.items(1)
+        self.assertEqual(len(self.items(1, filter={"timeFrom": None})), len(everything))    # 缺省：不过滤
+        for bad in (-1, -1790000000000, 1.5, 1790000000000.0, "1790000000000", True, False, [0], {"t": 0}):
+            with self.subTest(timeFrom=bad):
+                self.assertError(self.call("list", 1, filter={"timeFrom": bad}), "invalid_input")
+
+    def test_agent_only_matches_entities_with_an_agent_role_reference(self):
+        """仅 Agent 产出：实体的任一引用带 agentRole 即命中（聚合的子代理引用记在根成员名下并带 subagent）。"""
+        fx = self.fx
+        payload = self.fxm.tiny_png(6, 5)
+        fx.upload("alpha-main", "mixed-main", "mixed.png", payload, mime="image/png")
+        fx.upload("alpha-child", "mixed-child", "child-mixed.png", payload, mime="image/png")
+        fx._con.commit()
+        self.reopen(2, "alpha-main")                       # alpha-child 不在成员清单里：经父链聚合才有 agentRole
+        everything = self.items(2)
+        self.assertTrue(everything)
+        only = self.ok(self.call("list", 2, filter={"agent": "only"}))
+        self.assertEqual({item["name"] for item in only["items"]}, {"child.png", "child-mixed.png"})
+        for item in only["items"]:
+            self.assertIn("subagent", [ref.get("agentRole") for ref in self.references(2, item["assetId"])])
+        mixed = one(only["items"], lambda item: item["name"] == "child-mixed.png", "两份同内容上传合成的实体")
+        self.assertEqual(mixed["referenceCount"], 2)       # 一份引用不带 agentRole 也不影响命中：任一引用满足
+        self.assertEqual((only["filteredCount"], only["counts"]["assets"]), (2, len(everything)))
+        self.assertEqual(ids(self.ok(self.call("list", 2, filter={"agent": "any"}))["items"]), ids(everything))
+        self.assertEqual(ids(self.items(2)), ids(everything))          # 缺省（不传 agent）与 any 等价：不过滤
+
+    def test_agent_filter_values_are_enumerated(self):
+        for bad in ("all", "ONLY", "", 1, True, ["only"]):
+            with self.subTest(agent=bad):
+                self.assertError(self.call("list", 1, filter={"agent": bad}), "invalid_input")
+        self.assertEqual(len(self.items(1, filter={"agent": None})), len(self.items(1)))    # null 同缺省
+
+    def test_availability_unavailable_means_known_bad_and_excludes_unknown(self):
+        # 「不可用」= 已知不可用（缺失 / 无权限 / 已变动 / 不支持）。`unknown` 是文件引用核对前的常态（§5.7、§8：核对后没变
+        # 也回到 unknown），不算不可用——算进去等于把全部引用显示成不可用（2026-12-06 真机取证）
+        known_bad = set(self.aq._UNAVAILABLE_SET)
+        self.assertEqual(known_bad, {"missing", "denied", "changed", "unsupported"})
+        self.assertNotIn("unknown", known_bad)
+        self.assertNotIn("available", known_bad)
+        everything = self.items(1)
+        available = self.ok(self.call("list", 1, filter={"availability": "available"}))
+        unavailable = self.ok(self.call("list", 1, filter={"availability": "unavailable"}))
+        unknown = self.ok(self.call("list", 1, filter={"availability": "unknown"}))
+        self.assertTrue(all(item["availability"] == "available" for item in available["items"]))
+        self.assertTrue(all(item["availability"] in known_bad for item in unavailable["items"]))
+        self.assertTrue(all(item["availability"] == "unknown" for item in unknown["items"]))
+        ids_of = lambda response: {item["assetId"] for item in response["items"]}
+        self.assertFalse(ids_of(available) & ids_of(unavailable) or ids_of(available) & ids_of(unknown)
+                         or ids_of(unavailable) & ids_of(unknown))                       # 两两互斥
+        self.assertEqual(ids_of(available) | ids_of(unavailable) | ids_of(unknown), {item["assetId"] for item in everything})   # 合起来是全部
+        self.assertEqual(available["filteredCount"] + unavailable["filteredCount"] + unknown["filteredCount"], len(everything))
+        self.assertEqual({item["availability"] for item in unavailable["items"]},
+                         {item["availability"] for item in everything} - {"available", "unknown"})
+        # 引用集合：核对前恒为 unknown（不是不可用）；落在拒绝清单的才是不可用
+        self.fx.mention("alpha-main", str(self.fx.home / ".ssh" / "id_rsa"), "-----BEGIN-----")
+        self.fx._con.commit()
+        self.reopen(2, "alpha-main")
+        refs = self.items(2, filter={"collection": "references"})
+        self.assertGreaterEqual(len(refs), 3)
+        refs_unavailable = self.ok(self.call("list", 2, filter={"collection": "references",
+                                                                "availability": "unavailable"}))
+        refs_unknown = self.ok(self.call("list", 2, filter={"collection": "references",
+                                                            "availability": "unknown"}))
+        self.assertEqual({item["availability"] for item in refs_unavailable["items"]}, {"denied"})
+        self.assertEqual({item["availability"] for item in refs_unknown["items"]}, {"unknown"})
+        self.assertEqual(refs_unavailable["filteredCount"] + refs_unknown["filteredCount"], len(refs))
+        self.assertLess(refs_unavailable["filteredCount"], len(refs), "核对前的引用不算不可用")
+        self.assertEqual(len(self.items(2, filter={"collection": "references", "availability": "available"})), 0)
+        # 词表完整性：unavailable 与既有六个投影取值构成完整的筛选词表，未知值仍拒绝
+        self.assertEqual(set(self.aq._AVAILABILITY_FILTERS), set(self.aq._AVAIL_RANK) | {"unavailable"})
+        self.assertEqual(self.aq._AGENT_FILTERS, ("any", "only"))
+        self.assertError(self.call("list", 2, filter={"availability": "gone"}), "invalid_input")
+
+    def test_cursor_binding_covers_the_new_filter_keys(self):
+        """新键进入游标的筛选哈希：任一新键取值不同即 cursor_mismatch；键与值都相同（显式缺省值与省略等价）
+        可以续页且不重不漏。"""
+        base = {"timeFrom": 0, "agent": "any"}
+        whole = ids(self.items(1, filter=base))
+        self.assertGreater(len(whole), 3)
+        seen, cursor = [], None
+        for _page_number in range(50):
+            flt = dict(base) if cursor is None else {"timeFrom": 0}    # 续页改传显式缺省值：同一份筛选
+            page = self.ok(self.call("list", 1, filter=flt, limit=3, cursor=cursor))
+            seen += ids(page["items"])
+            cursor = page["nextCursor"]
+            if cursor is None:
+                break
+        else:
+            self.fail("list 翻了 50 页仍有 nextCursor")
+        self.assertEqual(seen, whole)
+        self.assertEqual(len(set(seen)), len(seen))
+        cursor = self.ok(self.call("list", 1, filter=dict(base), limit=3))["nextCursor"]
+        self.assertIsNotNone(cursor)
+        for flt in ({"timeFrom": 1, "agent": "any"}, {"timeFrom": 0, "agent": "only"},
+                    {"timeFrom": 0, "availability": "unavailable"}, {"agent": "any"}, {}):
+            with self.subTest(filter=flt):
+                self.assertError(self.call("list", 1, filter=flt, limit=3, cursor=cursor),
+                                 "invalid_input", "cursor_mismatch")
+
+
+class P3ProjectionTests(_IndexCase):
+    """Asset 投影的 sessionId / sessionTitle（数据分册 §5.8）：取选中引用（可用性最好、并列取最新、同一毫秒取
+    part id 较小者）所属的根成员，只供界面展示与分组；其余会话只出现在引用列表里。"""
+
+    def titles(self):
+        return {member["sessionId"]: member["title"] for member in self.members(*self.alpha)}
+
+    def test_every_projection_carries_its_main_session(self):
+        titles = self.titles()
+        for collection in (None, "references"):
+            items = self.items(1, **({"filter": {"collection": collection}} if collection else {}))
+            self.assertTrue(items)
+            for item in items:
+                refs = self.references(1, item["assetId"])
+                self.assertIn(item["sessionId"], titles)                       # 根成员必在成员清单里
+                self.assertIn(item["sessionId"], {ref["sessionId"] for ref in refs})
+                self.assertEqual(item["sessionTitle"], titles[item["sessionId"]])
+                detail = self.ok(self.call("detail", 1, assetId=item["assetId"]))["asset"]
+                self.assertEqual((detail["sessionId"], detail["sessionTitle"]),
+                                 (item["sessionId"], item["sessionTitle"]))
+
+    def test_multi_session_entity_projects_only_the_main_session(self):
+        """同一条资源被多个会话引用：投影里只有主会话（并列可用取最新——fork 的继承消息更晚），
+        另一个会话只在引用列表里出现。"""
+        fx = self.fx
+        everything = self.items(1)
+        multi = one(everything, lambda item: {ref["sessionId"] for ref in self.references(1, item["assetId"])}
+                    == {fx.sessions["alpha-main"], fx.sessions["alpha-fork"]}, "跨会话实体")
+        refs = self.references(1, multi["assetId"])
+        self.assertEqual(sorted(ref["sessionId"] for ref in refs),
+                         sorted([fx.sessions["alpha-fork"], fx.sessions["alpha-main"]]))
+        fork_ref = one(refs, lambda ref: ref["sessionId"] == fx.sessions["alpha-fork"], "fork 的引用")
+        self.assertEqual(fork_ref["inherited"], True)
+        self.assertEqual((multi["sessionId"], multi["sessionTitle"]),
+                         (fx.sessions["alpha-fork"], "T alpha-fork"))
+        self.assertEqual(multi["lastSeenAt"], fork_ref["time"])
+
+    def test_selected_reference_prefers_availability_over_recency(self):
+        """可用性优先于时间：晚扫到的引用绑定不成立（missing），主会话仍是可读那份所属的根成员——
+        严格沿用既有的选中引用规则，不另用「最新引用」。"""
+        fx = self.fx
+        fx.message("alpha-formats", [("file", file_part(fx.uris["paste-a"], "foreign.png"))])   # 更晚、missing
+        fx._con.commit()
+        self.reopen(2, "alpha-formats", "alpha-main")
+        merged = one(self.items(2), lambda item: item["referenceCount"] == 2, "一份可读一份缺失的实体")
+        times = {ref["sessionId"]: ref["time"] for ref in self.references(2, merged["assetId"])}
+        self.assertGreater(times[fx.sessions["alpha-formats"]], times[fx.sessions["alpha-main"]])
+        self.assertEqual((merged["availability"], merged["sessionId"], merged["sessionTitle"]),
+                         ("available", fx.sessions["alpha-main"], "T alpha-main"))
+
+    def test_archived_member_can_be_the_main_session(self):
+        self.reopen(2, archived=("alpha-legacy-id",))
+        legacy = self.by_name(2, "legacy.png")
+        self.assertEqual((legacy["sessionId"], legacy["sessionTitle"]),
+                         (self.fx.sessions["alpha-legacy-id"], "T alpha-legacy-id"))
+        ref = one(self.references(2, legacy["assetId"]), lambda candidate: True, "唯一引用")
+        self.assertTrue(ref["archived"])
+
+    def test_session_scope_projects_the_single_member(self):
+        fx = self.fx
+        scope = {"kind": "session", "host": "zcode", "hostId": "local", "sessionId": fx.sessions["alpha-main"],
+                 "workspaceKey": ALPHA_DIR}
+        self.ok(self.open(2, self.members("alpha-main"), scope=scope))
+        items = self.items(2)
+        self.assertTrue(items)
+        for item in items:
+            self.assertEqual((item["sessionId"], item["sessionTitle"]),
+                             (fx.sessions["alpha-main"], "T alpha-main"))
 
 
 class ContentTests(_IndexCase):

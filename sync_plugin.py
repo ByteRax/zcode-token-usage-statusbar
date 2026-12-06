@@ -207,13 +207,15 @@ _BUNDLE_BUILDERS = (
     ("build_sysmon.py", "sync_build_sysmon"),
     ("build_pet.py", "sync_build_pet"),
     ("build_market.py", "sync_build_market"),   # 市场行情引擎：产物在插件目录，六层子目录拼接
+    ("build_assets_view.py", "sync_build_assets_view"),   # 会话资源中心视图页：产物在插件目录，页面源码分片拼接
 )
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取、系统状态采样、宠物素材库与市场行情引擎产物；油猴脚本产物不入库，由独立脚本在发版时构建。
-    缺构建脚本一律跳过（残缺树只构建存在的产物）；「--check 必须六构建器齐全」的严格性在 main() 的
-    check_only 路径上，不在这里——独立安装器夹具等局部检出会直接调本函数。"""
+    """构建桌面、额度、模型拉取、系统状态采样、宠物素材库、市场行情引擎与会话资源中心视图页产物；
+    油猴脚本产物不入库，由独立脚本在发版时构建。缺构建脚本一律跳过（残缺树只构建存在的产物）；
+    「--check 必须全部构建器齐全」的严格性在 main() 的 check_only 路径上，不在这里——独立安装器夹具等
+    局部检出会直接调本函数。"""
     for script_name, mod_name in _BUNDLE_BUILDERS:
         builder = Path(root) / "scripts" / script_name
         if not builder.is_file():
@@ -221,7 +223,7 @@ def _maybe_build_bundles(root=ROOT, check_only=False):
         mod = _load_module(mod_name, builder)
         rc = mod.main(["--check"] if check_only else [], root=root)
         if rc != 0:
-            # 点名是哪个构建器没过：scripts/check_all.py 经本命令一次完成六个构建校验，靠这一行给出独立失败名
+            # 点名是哪个构建器没过：scripts/check_all.py 经本命令一次完成全部构建校验，靠这一行给出独立失败名
             print(f"构建校验失败: scripts/{script_name}" + (" --check" if check_only else ""))
             return False
     return True
@@ -237,7 +239,7 @@ def main(check_only=False, verify_manifests=False):
         print("6 处分发清单一致。")
         return 0
     if check_only:
-        # check_all 的五个构建校验都经 sync_plugin.py --check 进程内跑：缺构建脚本必须失败并点名，
+        # check_all 的全部构建校验都经 sync_plugin.py --check 进程内跑：缺构建脚本必须失败并点名，
         # 静默跳过会让校验在构建器缺失时假绿（普通同步不走这里，残缺树照旧只构建存在的产物）
         missing = next((name for name, _ in _BUNDLE_BUILDERS if not (ROOT / "scripts" / name).is_file()), None)
         if missing is not None:
