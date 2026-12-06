@@ -87,8 +87,23 @@ test("market-config-get：空目录 → 全默认、exists:false、状态三值�
   const env = makeEnv({ dir: tmp() });
   await env.call({ action: "market-config-get", requestId: "g1" });
   assert.deepEqual(resultOf(env), {
-    ok: true, config: defaultConfig(), exists: false, corrupt: false, status: null, statusAt: null, statusAlive: null,
+    ok: true, config: defaultConfig(), exists: false, corrupt: false, status: null, statusAt: null, statusAlive: null, mountError: null,
   });
+});
+
+test("market-config-get：ext-status.json 的 marketMountError 随回执透传（v658 三态自诊断）；形状不对按 null", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, sessionAssets: false, marketMountError: { missing: true, message: "Cannot find module './extension-market.cjs'" }, ts: Date.now() }));
+  const env = makeEnv({ dir });
+  await env.call({ action: "market-config-get", requestId: "gm1" });
+  assert.deepEqual(resultOf(env).mountError, { missing: true, message: "Cannot find module './extension-market.cjs'" });
+  // 形状不对（缺 message / 非对象 / 坏 JSON）→ null
+  fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, marketMountError: "boom" }));
+  await env.call({ action: "market-config-get", requestId: "gm2" });
+  assert.equal(resultOf(env).mountError, null, "非对象形状 → null");
+  fs.writeFileSync(path.join(dir, "ext-status.json"), "{broken");
+  await env.call({ action: "market-config-get", requestId: "gm3" });
+  assert.equal(resultOf(env).mountError, null, "坏 JSON → null");
 });
 
 test("market-config-get：文件值叠在默认值上；未知键不回显；对象键的 JSON 字符串形态解析成对象；状态三值", { timeout: 5000 }, async () => {
@@ -251,6 +266,8 @@ test("market-config-set：类型 / 枚举 / 范围错误 → invalid-input 指�
   await env.call({ action: "market-config-set", requestId: "ok1", patch: { market_chip_mode: "compact", market_refresh_base_seconds: 120, market_providers: { jin10: { enabled: true } } } });
   assert.equal(resultOf(env).ok, true);
   assert.equal(resultOf(env).config.market_chip_mode, "compact");
+  await env.call({ action: "market-config-set", requestId: "ok1b", patch: { market_chip_mode: "detail" } });   // v658 detail 档入白名单
+  assert.equal(resultOf(env).config.market_chip_mode, "detail");
 });
 
 test("market-config-set：market_providers 只带一个源按源合并，不冲掉别处刚改的源（对照组：点名 false 会翻）", { timeout: 5000 }, async () => {

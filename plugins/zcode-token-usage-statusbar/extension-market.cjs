@@ -1,7 +1,8 @@
 "use strict";
 /* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；数据源能不能用以准入登记表为准）。
  * 职责：视图 market 的注册与视图桥（2 工具 + 1 资源 + 18 动作）、open-market 命令、
- * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、运行目录 market-config.json 的
+ * sidePane.launcher 插槽动态值与芯片载荷（v2 起 chip 不走 composer.status 插槽——宿主 tooltip
+ * 会被任意滚动事件关闭，载荷随状态文件下发、浮层自绘；分册 §4.5）、运行目录 market-config.json 的
  * 读写与监听（D07′：唯一事实源，不碰宿主 userConfig）、
  * market-status.json 状态文件、金十凭据接缝（落 <dataPath>/market/credential.json，0600，
  * 一切出口只出 hasKey / credentialSet 布尔）、芯片文案、AI 解读草稿组装、
@@ -25,7 +26,7 @@ const DRAFT_MAX_CHARS = 4000;      // 宿主 workbench.startDraft 的 text 上�
 const WATCH_MAX = 50;              // 自选上限；高频最多 12（总纲 §6）
 const HIGH_FREQ_MAX = 12;
 const SNAPSHOT_SECTIONS = ["overview", "watchlist", "quotes", "calendar", "news", "settings", "diagnostics"];
-const CHIP_MODES = ["fixed", "compact", "hidden"];
+const CHIP_MODES = ["fixed", "compact", "detail", "hidden"];   // v658：detail=标准文案追加当日高低（放不下自动回落标准）
 const COLOR_MODES = ["cn", "intl"];
 const PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 /* 准入状态镜像（数据契约 §6）：与 market-engine.cjs 导出的 PROVIDER_ADMISSION 同源。模块关闭时不 require 引擎，
@@ -334,7 +335,7 @@ function normalizeMarketConfig(values) {
     return "commodity:spot:XAUUSD";
   })();
 
-  // 枚举 string：fixed/compact/hidden 合法；events/rotate 是 A 的已知降级（总纲 §4.4）；
+  // 枚举 string：fixed/compact/detail/hidden 合法；events/rotate 是 A 的已知降级（总纲 §4.4）；
   // 其余值非法 → fixed
   const chipMode = (() => {
     const v = raw.market_chip_mode;
@@ -561,6 +562,16 @@ function buildChipText(opts) {
       const name = zh ? label.short.slice(0, 4) : label.symbol.slice(0, 6);
       const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";
       text = `${name} ${p}${pct ? " " + pct : ""}${staleMark}`;
+      /* v658 detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
+       * 不做中间态截断（截出来的「低3,63」比没有更难看，规格 §4.5 的裁剪顺序在 detail 档改为整段取舍） */
+      if (mode === "detail" && !staleMark) {
+        const hi = q.high === null || q.high === undefined ? "" : formatPrice(q.high, label.decimals);
+        const lo = q.low === null || q.low === undefined ? "" : formatPrice(q.low, label.decimals);
+        if (hi && lo) {
+          const range = zh ? ` 高${hi} 低${lo}` : ` H${hi} L${lo}`;
+          if ((text + range).length <= CHIP_TEXT_MAX) text += range;
+        }
+      }
     }
   }
   if (text.length > CHIP_TEXT_MAX) text = text.slice(0, CHIP_TEXT_MAX);   // 最后强制截断
@@ -1193,6 +1204,7 @@ function createMarketMount(ctx, deps) {
       platform: process.platform === "win32" ? "platform-unsupported" : "supported",
       providers: PROVIDER_IDS.map((id) => ({ id, admission: admissionOf(id), enabled: cfg.market_providers[id].enabled })),
       credentialSet: credentialHas,
+      chip: chipBrief(),
     };
   }
   function writeStatusFile(force) {
@@ -1269,7 +1281,7 @@ function createMarketMount(ctx, deps) {
       try { engine.L.deactivate(); } catch (e) { diag("engine_deactivate_failed"); }
     }
     engine.active = false;
-    updateChipSlot(null);   // 芯片退回隐藏（text 由宿主不渲染）
+    lastChipBuilt = null;   // v658 芯片退回隐藏：载荷随状态文件清空，浮层自绘摘除
     writeStatusFile(false);
   }
   function subscribeChipDemand() {
@@ -1342,12 +1354,16 @@ function createMarketMount(ctx, deps) {
     }, wait);
     if (typeof engine.chipTimer.unref === "function") engine.chipTimer.unref();
   }
+  let lastChipBuilt = null;   // 最近一次芯片文案（载荷随状态文件下发、浮层自绘；分册 §4.5 v2）
   function updateChipFromResult(result) {
     if (!result) return;
     lastProjections.chipResult = result;   // 只留最近一份（供过期标记与重绘）
     const stale = Boolean(result.error);
     const built = buildChipText({ mode: cfg.market_chip_mode, locale, instrumentId: cfg.market_chip_instrument, result, stale });
-    updateChipSlot(built);
+    /* 同内容不重写状态文件（tick 之间价格/时间未变时零写放大） */
+    if (lastChipBuilt && lastChipBuilt.text === built.text && lastChipBuilt.tooltip === built.tooltip) return;
+    lastChipBuilt = built;
+    writeStatusFile(false);
   }
   async function pullChipOnce() {
     if (!engine.active || !engine.L || typeof engine.L.query !== "function") return;
@@ -1357,14 +1373,12 @@ function createMarketMount(ctx, deps) {
       updateChipFromResult(res);
     } catch (e) { diag("chip_query_failed"); }   // 更新失败保留上一次 text（分册 §4.6）
   }
-  function updateChipSlot(built) {
-    try {
-      if (!cfg.market_enabled || !cfg.market_chip_enabled || !built || cfg.market_chip_mode === "hidden") {
-        ctx.slots.update(CHIP_ITEM_ID, { visible: false }, "app");
-      } else {
-        ctx.slots.update(CHIP_ITEM_ID, { text: built.text, tooltip: built.tooltip, visible: null }, "app");
-      }
-    } catch (e) { diag("chip_slot_update_failed"); }   // slots.update 抛错吞掉（分册 §3.3）
+  /* 芯片不再走宿主插槽：ctx.slots 的 tooltip 由宿主 Radix 渲染，任意 scroll 事件即收——
+   * 流式输出期间 v4-timeline 连续自动滚动，气泡秒死（2026-12-07 真机 CDP 实证）。
+   * 载荷改随状态文件（chipBrief）下发，悬停详情卡由浮层自绘自管。 */
+  function chipBrief() {
+    if (!lastChipBuilt || !cfg.market_enabled || !cfg.market_chip_enabled || cfg.market_chip_mode === "hidden") return null;
+    return { text: lastChipBuilt.text, tooltip: lastChipBuilt.tooltip, mode: cfg.market_chip_mode, at: Date.now() };
   }
 
   /* ---- 通知合并（单飞）：引擎事件到达后 30ms 内的所有事件合并成一次 view.notify ---- */
@@ -1381,15 +1395,12 @@ function createMarketMount(ctx, deps) {
     if (typeof engine.notifyTimer.unref === "function") engine.notifyTimer.unref();
   }
 
-  /* ---- 插槽可见性（模块关 → 双条目 visible:false，芯片不设 text） ---- */
+  /* ---- 插槽可见性（模块关 → launcher 条目 visible:false；芯片条目 market-chip 已不走插槽——
+   * 载荷随状态文件下发、浮层自绘，清单声明保留作向后兼容与未来回退位） ---- */
   function applySlotVisibility() {
     try {
       ctx.slots.update(LAUNCHER_ITEM_ID,
         { visible: cfg.market_enabled && cfg.market_nav_enabled ? null : false }, "app");
-    } catch (e) { diag("slot_update_failed"); }
-    try {
-      ctx.slots.update(CHIP_ITEM_ID,
-        { visible: cfg.market_enabled && cfg.market_chip_enabled ? null : false }, "app");
     } catch (e) { diag("slot_update_failed"); }
   }
 

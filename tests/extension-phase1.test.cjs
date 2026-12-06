@@ -851,6 +851,10 @@ test("session locate bridge: writes ext-status.json when inject-main.cjs is pres
     const status = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
     assert.equal(status.openSession, true);
     assert.equal(status.grantRequest, true);
+    // v658 三态自诊断：行情挂载在本夹具里能正常加载（真实插件目录）→ 键存在且为 null；
+    // 缺文件路径（missing:true）由部署现场给出，形状契约在此锁定
+    assert.equal("marketMountError" in status, true, "ext-status 携带 marketMountError 键");
+    assert.equal(status.marketMountError, null);
     const reqId = "sess-req-" + Date.now();
     fs.writeFileSync(path.join(dir, "ext-open-request.json"), JSON.stringify({
       id: reqId,

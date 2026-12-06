@@ -16,7 +16,7 @@ var ZU_MKT_SOURCES = [
   ["jin10", "金十数据", "Jin10"],
 ];
 var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
-var ZU_MKT_CHIP_MODES = ["fixed", "compact", "hidden"];
+var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "hidden"];   // v658：detail 档（标准文案＋当日高低，放不下自动回落标准）
 var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
 var zuMktNeedRestart = false;  /* market-config-* 回执是「动作不存在」= 旧主进程（冷文件未重启） */
 var zuMktAlive = null;     /* get 回执 statusAlive（null=未知；false=状态文件里的 pid 已死） */
@@ -82,9 +82,9 @@ function zuMktSettingsHtml() {
     L("输入框行情芯片", "Composer market chip"),
     L("在输入框工具行显示行情芯片。", "Shows the market chip on the composer toolbar."));
   h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-mode" aria-label="' + L("芯片样式", "Chip style") + '">' +
-    '<option value="fixed">' + L("固定", "Fixed") + '</option><option value="compact">' + L("紧凑", "Compact") + '</option><option value="hidden">' + L("隐藏", "Hidden") + '</option></select>',
+    '<option value="compact">' + L("极简（只价格）", "Minimal (price only)") + '</option><option value="fixed">' + L("标准（价格＋涨跌幅）", "Standard (price + change)") + '</option><option value="detail">' + L("详情（加高低）", "Detailed (adds high/low)") + '</option><option value="hidden">' + L("隐藏", "Hidden") + '</option></select>',
     L("芯片样式", "Chip style"),
-    L("固定显示代码与价格，紧凑只显价格，隐藏即不占位（等同于关掉上方开关）。", "Fixed shows code and price, compact price only, hidden reserves no space (same as the switch above)."));
+    L("极简只显价格；标准＝价格＋涨跌幅；详情再加当日高低，一行放不下自动回落标准；隐藏即不占位（等同于关掉上方开关）。", "Minimal shows price only; standard adds the change; detailed adds the day's high/low and falls back to standard when it does not fit; hidden reserves no space (same as the switch above)."));
   h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-color" aria-label="' + L("涨跌配色", "Up/down colors") + '">' +
     '<option value="cn">' + L("红涨绿跌（中）", "Red up, green down (CN)") + '</option><option value="intl">' + L("绿涨红跌（国际）", "Green up, red down (intl)") + '</option></select>',
     L("涨跌配色", "Up/down colors"),
@@ -173,6 +173,8 @@ function zuMktGet() {
           config: (res.config && typeof res.config === "object") ? res.config : null,
           status: (res.status && typeof res.status === "object") ? res.status : null,
           statusAt: (typeof res.statusAt === "number") ? res.statusAt : null,
+          /* v658 三态自诊断：挂载失败原因（旧主进程回执无此键 → null，走「未运行」旧文案） */
+          mountError: (res.mountError && typeof res.mountError === "object" && res.mountError.message) ? res.mountError : null,
           at: Date.now(),
         };
       }
@@ -255,7 +257,20 @@ function zuMktStatusLine() {
   var st = (typeof state !== "undefined" && state && state.marketSettings) || null;
   if (!st) return L("正在读取行情设置…", "Loading market quotes settings…");
   var s = st.status;
-  if (!s || typeof s !== "object" || zuMktAlive === false) return L("行情扩展未运行", "Market extension is not running");
+  if (!s || typeof s !== "object" || zuMktAlive === false) {
+    /* v658 三态自诊断：挂载失败原因随帧到达（mountError）——文件缺失 / 启动失败分开说，
+     * 别让「部署不完整」和「引擎没起」共用一句「未运行」（用户第一反应会去查开关而不是安装完整性）。 */
+    var me = st.mountError;
+    if (me && typeof me === "object" && me.message) {
+      if (me.missing === true) return L("行情扩展文件缺失（部署不完整）：补齐运行目录文件并完全重启 ZCode",
+        "Market extension files missing (incomplete deploy). Restore the files and fully restart ZCode");
+      /* 状态行走 textContent（437 行）＝安全边界，失败原因原样直显不转义 */
+      return L("行情扩展启动失败：", "Market extension failed to start: ") + String(me.message).slice(0, 160);
+    }
+    var mcfg = st.config;
+    if (mcfg && typeof mcfg === "object" && mcfg.market_enabled === false) return L("行情扩展已停用", "Market extension is off");
+    return L("行情扩展未运行", "Market extension is not running");
+  }
   var mod = (s.module && typeof s.module === "object" && s.module) || {};
   var parts = [];
   parts.push(L("模块", "Module") + (mod.enabled === true ? L("开", " on") : L("关", " off")) + " · " + L("引擎", "engine") + " " + zuMktEngineText(s));

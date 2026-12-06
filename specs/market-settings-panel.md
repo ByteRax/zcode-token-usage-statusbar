@@ -50,7 +50,7 @@
 | `market_nav_enabled` | boolean / `true` | 侧栏启动页「市场行情」入口 |
 | `market_chip_enabled` | boolean / `true` | 输入框行情芯片 |
 | `market_chip_instrument` | string / `"commodity:spot:XAUUSD"` | 芯片品种（须在资产目录内） |
-| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `hidden` |
+| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v658：detail=标准文案＋当日高低，放不下自动回落 fixed） |
 | `market_color_mode` | string / `"cn"` | `cn` 红涨绿跌，`intl` 绿涨红跌 |
 | `market_refresh_base_seconds` | number / `30` | 芯片刷新间隔，30–120 |
 | `market_providers` | object / 四源全 `{"enabled":false}` | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |
@@ -213,7 +213,7 @@
 |---|---|
 | 总开关（旁注「开启并启用数据源后才会联网」） | `market_enabled` |
 | 侧栏入口开关 | `market_nav_enabled` |
-| 输入框行情芯片开关 + 样式（固定 / 紧凑 / 隐藏） | `market_chip_enabled` + `market_chip_mode` |
+| 输入框行情芯片开关 + 内容档位（极简＝compact 只价格 / 标准＝fixed 价格＋涨跌幅 / 详情＝detail 加高低 / 隐藏） | `market_chip_enabled` + `market_chip_mode` |
 | 涨跌配色：红涨绿跌（中）/ 绿涨红跌（国际） | `market_color_mode` |
 | 芯片刷新间隔（秒，30–120） | `market_refresh_base_seconds` |
 | 四个数据源开关（未准入的禁用并标「未准入」） | `market_providers`（逐源 `enabled`，见 market-ui 分册 §3 的合并规则） |

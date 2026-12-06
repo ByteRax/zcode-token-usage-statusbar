@@ -920,12 +920,14 @@ async function activate(ctx, deps = {}) {
    * 失败吞掉只记日志——市场模块任何异常都不得影响 insights / context / usage 的注册与停用。
    * market-engine.cjs 由挂载模块在首次需要时自己加载；这里不触碰引擎。 */
   let marketMount = null;
+  let marketMountError = null;   /* v658 三态自诊断：挂载失败原因随 ext-status.json 下发（面板区分「文件缺失/启动失败/未运行」） */
   try {
     const { createMarketMount } = require("./extension-market.cjs");
     marketMount = createMarketMount(ctx, { ...deps, onRuntimeDirEvent });
     await marketMount.activate();
   } catch (e) {
     try { ctx.log.error("market mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
+    marketMountError = { missing: !!(e && e.code === "MODULE_NOT_FOUND"), message: String((e && e.message) || e || "market mount failed").slice(0, 300) };
     marketMount = null;
   }
 
@@ -982,6 +984,9 @@ async function activate(ctx, deps = {}) {
       /* 会话资源中心：挂载模块处于启用态（视图已注册）才为 true——主桥据此决定要不要给浮层下发入口能力
        *（specs/session-assets-invoke.md §2.3）；模块缺席、停用或宿主不支持一律 false。 */
       sessionAssets: assetsMountReady(),
+      /* 行情挂载失败原因（v658 三态自诊断）：挂载成功为 null；missing=依赖文件缺失（部署不完整），
+       * 否则为启动失败。旧主桥不认识该键会忽略，向后兼容。 */
+      marketMountError: marketMountError,
       ts: Date.now(),
     });
   }
@@ -1012,11 +1017,14 @@ async function activate(ctx, deps = {}) {
     const viewId = req.viewId === "insights" ? "insights"
       : req.viewId === "context" ? "context"
         : req.viewId === "session" ? "session"
-          : req.viewId === "grant" ? "grant" : "";
+          : req.viewId === "grant" ? "grant"
+            : req.viewId === "market" ? "market" : "";
     if (!viewId) return;
     try {
       if (viewId === "insights") {
         await ctx.views.open("insights", "app");
+      } else if (viewId === "market") {
+        await ctx.views.open("market", "app");   // v658 行情芯片点击：与 open-market 命令/sidePane 入口同效
       } else if (viewId === "grant") {
         if (!(ctx.grants && typeof ctx.grants.request === "function")) {
           writeOpenAck(reqId, false, "grant_unsupported");

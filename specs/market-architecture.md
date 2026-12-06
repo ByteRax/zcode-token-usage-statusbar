@@ -270,6 +270,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 |---|---|---|
 | fixed 中文 | `{名称≤4} {价格} {±pct}` | `黄金 2,391.5 +0.42%`（17） |
 | fixed 英文 | `{symbol≤6} {价格} {±pct}` | `XAUUSD 2,391.5 +0.42%`（21） |
+| detail（v658） | fixed + ` 高{high} 低{low}`（英文 ` H L`）；40 字符放不下**整段回落 fixed**，不做中间态截断 | `黄金 2,391.5 +0.42% 高2,394.80 低2,380.20`（40） |
 | compact | `{symbol≤6} {价格}` | `XAU 2,391.5`（11） |
 
   价格格式化：千分位、小数位按资产 `quoteUnit`（指数/贵金属 2、汇率 4，最多 12 字符，超出按 K/M 缩写）；涨跌 `+`/`-` 固定 6 字符内。**超限裁剪顺序**：去掉 `visible` 之外的可选段（ Compact 已最短），仍超 → 价格缩写 → 名称截到 2 字符 → 最后强制 `text.slice(0,40)`。模块关 → 不设 `text`（宿主不显示，`pub:` §6）。有数据但已过期（last-good）→ 价格后加 ` (旧)`。查询失败且没有 last-good → `{名称≤4} {中文短语}`，如 `黄金 无可用数据源`、`美元/日元 未配置数据源`，短语 ≤ 8 个字，细节进 tooltip。
@@ -289,9 +290,18 @@ Prev 2,381.5 · quality ok · freshness delayed  （约 86 单元 ✓）
 
   行 2 缺字段跳过该段；行 3 的质量 / 新鲜度按总纲 §7 分轴，`unknown` 照写不美化。超 200 → 先去行 2。stale 时行 3 加 `· 已过期`，错误态行 3 换成脱敏错误码。
 
+### 4.5.1 芯片交付通道（v2：状态文件载荷 + 浮层自绘，2026-12-07）
+
+芯片不再经 `ctx.slots.update`（`composer.status`）交付：宿主插槽 tooltip 由 Radix 渲染，**任意 scroll 事件即全局关闭**；流式输出期间聊天时间线以 ~120ms 连续自动滚动，悬停气泡秒死（真机 CDP 探针实证：OPEN → 5ms scroll → 165ms CLOSE，指针未离触发器、触发器零 DOM 变动；流式停止时宿主自有控件气泡对照稳定存活）。宿主侧无逃生开关，插件通道内不可修复。
+
+- 载荷：`buildChipText` 产物 `{text, tooltip, mode, at}` 随 `market-status.json` 新增 `chip` 字段落盘（同内容零写放大）；主桥 `marketSettings` 帧整包携带到浮层，浮层不感知传输细节。
+- 渲染：浮层在工具行 trailing 容器（模型选择触发按钮之前）挂 `.zu-mkt-chip`（视格对齐重置卡徽标）；悬停详情卡 `.zusage-mkt-tip` 由浮层自管生命周期（悬停门槛 + 延迟收起 + 卡内保活），**滚动不收**。
+- 点击：经 `open-ext-view`（viewId `market`，主桥与扩展宿主白名单放行）打开行情视图，与 `open-market` 命令 / `sidePane.launcher` 入口同效。
+- 回退位：清单 `composer.status` 的 `market-chip` 声明保留（插槽不再写入），供宿主修复后回退或非浮层环境兜底。
+
 ### 4.6 芯片更新频率
 
-跟随 `market_refresh_base_seconds`（默认 30s）与需求状态（`hidden` 暂停、`background` TTL×4，总纲 §6）；**宿主对生成速率类插槽有每秒 ≤2 次的推送惯例**（`pub:` §6），本芯片远低于该上限。更新失败保留上一次 text（不闪空）。
+跟随 `market_refresh_base_seconds`（默认 30s）与需求状态（`hidden` 暂停、`background` TTL×4，总纲 §6）；v2 起经状态文件下发，写盘受状态文件 ≥1 秒节流约束，同内容零写放大。更新失败保留上一次 text（不闪空）。
 
 ### 4.7 AI 解读草稿组装（≤4000）
 

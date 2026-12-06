@@ -6145,7 +6145,7 @@ const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
  * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
 const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" };
 const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
-const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "hidden"], market_color_mode: ["cn", "intl"] };
+const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "hidden"], market_color_mode: ["cn", "intl"] };
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 function zuMarketSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -6451,6 +6451,18 @@ function zuMarketReadStatus(dir) {
   if (!st || typeof st !== "object" || Array.isArray(st)) return { status: null, statusAt: null, statusAlive: null };
   return { status: st, statusAt: mtime, statusAlive: zuMarketPidAlive(st.pid) };
 }
+/* 挂载失败原因（v661 三态自诊断）：扩展宿主激活事务把行情挂载的 require/激活异常写进
+ * ext-status.json（marketMountError），主桥读出后随 get 回执与推帧下发——面板才能区分
+ * 「文件缺失 / 启动失败 / 未运行」。文件缺失或形状不对按 null（旧扩展没有该键，行为同旧）。 */
+function zuMarketReadMountError() {
+  try {
+    const es = JSON.parse(fs.readFileSync(path.join(HERE, "ext-status.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (es && typeof es === "object" && es.marketMountError && typeof es.marketMountError === "object") {
+      return { missing: es.marketMountError.missing === true, message: String(es.marketMountError.message || "") };
+    }
+  } catch { /* ext-status.json 缺席（零补丁 / 旧扩展）＝无失败原因 */ }
+  return null;
+}
 /* 三个动作（§3）：信任门与 resmon 同款（主窗 + 本地页）。主进程是冷文件：旧主进程上这些动作
  * 落到 pollPluginRequests 末尾的未知动作兜底回执 {ok:false,error:"unknown action: …"}。 */
 async function handleMarketSettingsRequest(req, wc) {
@@ -6460,7 +6472,7 @@ async function handleMarketSettingsRequest(req, wc) {
   if (a === "market-config-get") {
     const cfg = zuMarketReadConfig(HERE);
     const st = zuMarketReadStatus(HERE);
-    reply({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive });
+    reply({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive, mountError: zuMarketReadMountError() });
     return;
   }
   if (a === "market-config-set") {
@@ -6500,7 +6512,7 @@ function zuMarketPushFrame() {
   if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }   // 主动推送取代在途去抖
   const cfg = zuMarketReadConfig(HERE);
   const st = zuMarketReadStatus(HERE);
-  const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, at: Date.now() } };
+  const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, mountError: zuMarketReadMountError(), at: Date.now() } };
   /* 走插件状态通道（__zusagePluginUpdate，浮层 01 分片消费 s.marketSettings，与 quotaDetail / enginePatch 同款）；
    * 不用 pushOnce——那是用量快照通道（__zusageUpdate），浮层不在那里消费本键。 */
   for (const wc of webContents.getAllWebContents()) pushPluginState(wc, frame);
@@ -7149,7 +7161,7 @@ async function pollPluginRequests() {
         } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
           handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
-          const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
+          const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : "";
           if (!viewId) {
             deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
           } else {
