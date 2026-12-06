@@ -507,7 +507,7 @@ test('v638 默认当前项目：头部双 Tab、元信息缓存命中段、无�
   assert.match(html, /zu-pj-pname/, '当前项目模式拼项目名');
   /* v638：输入格缓存原值副行退役——命中率进元信息段（原值进扩展区·用量组） */
   assert.match(html, /zu-ins-hit">缓存80%/, '元信息缓存命中段=当前项目 cache_read/input（40000/50000）');
-  assert.match(html, /缓存读取<\/span><span class="zu-ins-v" title="4万">4万</, '缓存原值在扩展区用量组');
+  assert.match(html, /缓存读取<\/div><div class="zu-ext-tv">4万</, '缓存原值在扩展区用量瓦片');
   assert.doesNotMatch(html, /data-zu-pj-projects/, '当前项目模式无项目明细');
   assert.doesNotMatch(html, /zu-pj-div/, 'v638 分隔线已随整卡重构移除');
 });
@@ -539,7 +539,7 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /222 轮请求/);
   assert.match(bare, /103 个会话/);
   assert.match(bare, /3 个项目桶/);
-  assert.match(bare, /缓存读取<\/span><span class="zu-ins-v" title="9\.7万">9\.7万</, '缓存原值在扩展区用量组');
+  assert.match(bare, /缓存读取<\/div><div class="zu-ext-tv">9\.7万</, '缓存原值在扩展区用量瓦片');
   // 分析壳：Projects/Models/Trend 三入口，Projects（项目明细）为默认视图
   assert.match(bare, /data-zu-ana-view="projects" aria-selected="true">Projects</);
   assert.match(bare, /data-zu-ana-view="models"/);
@@ -550,9 +550,9 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /未归属项目/);
   assert.doesNotMatch(bare, /<img src=x/, '项目名必须转义');
   assert.match(bare, /&lt;img src=x/);
-  // 工具/重试注记迁扩展区请求组（原标题右侧注记退役）
-  assert.match(bare, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="689">689</);
-  assert.match(bare, /<span class="zu-ins-k">重试</);
+  // 工具/重试注记瓦片（原标题右侧注记退役）
+  assert.match(bare, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">689</);
+  assert.match(bare, /<div class="zu-ext-tl">重试</);
   // 时间范围页脚（全局起止）
   assert.match(bare, /zu-stat-time/);
   // v445：项目行首列副行承载费用——narrow/tiny 收起费用列时数据不丢（此前只有模型行有副行）

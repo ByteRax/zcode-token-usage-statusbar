@@ -519,8 +519,9 @@
      * → v658 右键无授权补指路（P3 移交收口；2026-12-06）：denied 提示不再只说原因，给出路径——打开资源中心，在遮罩上点「去授权」；编 v658：v657 已由限额续跑批次占用，按合入顺序顺延
      * → v660 ⚙ 设置新增「资源中心」开关（用户规格：ZCode 增强区、自定义项目图标之后）：session_assets_enabled 由此写入 config.json，数秒内生效（开启方向等扩展轮询拍，至多约 10 秒）；编 v660：v659 已由并行在途构建占用（未上树），按合入顺序顺延
      * → v661 行情芯片改浮层自绘（用户实报：悬停行情芯片气泡「放上去没多久就消失」；2026-12-07 真机 CDP 探针定案：宿主插槽 tooltip 走 Radix，任意 scroll 事件即全局关闭，流式输出期间聊天时间线 ~120ms 连续自动滚动，气泡 OPEN→165ms 内 CLOSE，指针未离触发器、触发器零 DOM 变动，流式停止时宿主自有控件气泡对照稳定存活——纯属宿主级 tooltip 缺陷，插件侧无法从插槽通道修复；编 v661：v658~v660 已被夜间合并批次占用，按合入顺序顺延）：芯片载荷不再经 ctx.slots.update 下发（扩展侧 buildChipText 产物改随 market-status.json 新增 chip 字段 {text,tooltip,mode,at} 落盘，同内容零写放大，marketSettings 帧整包携带到浮层），11 分片新增 syncMarketChip/restoreMarketChip（工具行 trailing 容器、模型选择触发按钮之前挂 .zu-mkt-chip，React 兄弟区重建后随既有三处对账点兜回；hidden/关开关/无载荷/无锚点摘除），01 分片新增 .zusage-mkt-tip 悬停详情卡（rstTip 同款体级共享元素配方：签名幂等、主题随 dark 类翻转、上方定位越界回落、zuChipHoverArm 悬停门槛＋220ms 延迟收起、卡内悬停保活）——生命周期完全自管，滚动不再收卡；点击芯片经 requestHostAction open-ext-view viewId=market 打开行情视图（主桥与扩展宿主 viewId 白名单各放行 market，extension-main processOpenRequestFile 增 market 分支 ctx.views.open，与 open-market 命令/sidePane 入口同效）；清单 composer.status 的 market-chip 声明保留（向后兼容与未来回退位），扩展不再写该插槽。样式：06 分片 .zu-mkt-chip 视格对齐重置卡徽标（1.75rem 高、hover 视格、字体链、tabular-nums、256px 截断、data-zusage-light 浅色标记）。回归：tests/extension-market.test.cjs 芯片用例改载荷断言（插槽静默）、tests/overlay-market-chip.test.cjs 新增（注入/兜回/三态/卡片签名/滚动不收/点击通道）。
+     * → v662 统计卡扩展区重构：「更多统计」按钮与折叠逻辑移除、4 列 KPI 瓦片栅格常驻渲染（12-07 用户四轮迭代定案：默认展开→表格→三列→瓦片样张→去按钮/折叠但数据常驻；重查询指标保留「在详情查看」指引瓦片，统计详情弹框入口不变；编 v662：v658/v660/v661 已由右键补指路、资源中心开关、行情芯片批次上树占用，v659 留空给并行在途构建，按合入顺序顺延）：statInspectorMeta 去内嵌开关（元信息行只承载缓存命中/思考/规模段/范围说明），statExtGroups 产 4 列瓦片栅格（zu-ext-grid：标签上 -2 标签色、数值下 +1 600 等宽，四组按序拍平、组名与表头取消，窄档/tiny 与 ≤375px 降 2 列，zu-ins-ext 容器无 hidden 常驻），insExtRow 产瓦片、insDetailRow 产指引瓦片（data-zu-detail 委托 closest 命中）、insToolsRow 产工具调用瓦片、重试/错误瓦片由 statExtGroups 内联产出；标签改短「平均 Token/次」「平均费用/次」；「累计请求耗时」去沙漏图标、口径 title 移瓦片根；statExtOpen/statExtIsOpen/statInspectorExt 与 statInspectorActivate 的 data-zu-ins-more 分支、.zu-ins-more 样式随折叠逻辑退役。本条含 v661.2~v661.4 过渡标记。回归锁：四卡 layout/density/visual-hierarchy/kpi-differentiation/stat-sort/project-tip/tooltip-span/stat-responsive（gkv 选择器退役、媒体段瓦片降列）/cost-tip（空表锚类改 zu-model-rank）/usage-chart-core（抽取边界锚）/market-chip·notes·substat·subagent-row（版本钉随批顺延 v662）
      */
-    var VERSION = "v661";
+    var VERSION = "v662";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -910,12 +911,12 @@
        * CDP 实测 chat-model-select-trigger：h28 / br8 / fs14 / foreground 色 / pad 0 6px / nowrap；
        * 字体走 inherit 取工具行宿主字体链）；文本 256px 截断（对齐插槽 chip 的 max-w-40）；
        * 浅色标记走 syncCtxLite 自带 data-zusage-light（v517 同款）。 */
-      ".zu-mkt-chip{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;height:28px;padding:0 6px;gap:4px;border-radius:8px;cursor:pointer;color:var(--color-foreground,#fafafa);" +
+      ".zu-mkt-chip{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;height:28px;padding:0 6px;gap:4px;border-radius:8px;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));" +
       "font-family:inherit;font-size:14px;font-variant-numeric:tabular-nums}" +
-      ".zu-mkt-chip:hover{background:var(--color-hover,rgba(255,255,255,.08))}" +
+      ".zu-mkt-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
       ".zu-mkt-chip>svg{flex:0 0 auto}" +
       ".zu-mkt-chip .zu-mkt-chip-t{max-width:256px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      "[data-zusage-light] .zu-mkt-chip,.zu-mkt-chip[data-zusage-light]{color:var(--color-foreground,#eaeaea)}" +
+      "[data-zusage-light] .zu-mkt-chip,.zu-mkt-chip[data-zusage-light]{color:var(--zu-ui-c-text,var(--color-foreground,#eaeaea))}" +
       /* v209 模型选择触发按钮（chat-model-select-trigger）左内边距减半（用户规格 2026-11-02）：
        * 文本态 pl-2 8px→4px；图标态（composer-model-icon）px-1.5 6px→3px。宿主 group 变体
        * 选择子特异性可达 (0,3,0)，用 !important 压制；图标态由第二条（同为 important、特异性
@@ -1179,7 +1180,7 @@
       ".zu-src-status{flex:1 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-src-feedback:empty{display:none}.zu-src-feedback{flex-basis:100%;min-height:1.35em;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
       ".zu-feedback-error{color:var(--zu-ui-c-danger,var(--color-destructive,#d8482f))}" +
-      ".zu-src-refresh{background:none;border:none;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px}" +
+      ".zu-src-refresh{background:none;border:none;color:inherit;cursor:pointer;font-size:var(--ui-font-size,14px);line-height:1;padding:2px 4px}" +
       ".zu-src-refresh:disabled{opacity:.4;cursor:default}" +
       ".zu-src-refresh[aria-busy=true]{animation:zupulse 1s ease-in-out infinite;cursor:progress}" +
       ".zu-src-refresh:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa))}" +

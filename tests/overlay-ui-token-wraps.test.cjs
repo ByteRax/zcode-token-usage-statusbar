@@ -283,6 +283,7 @@ const GOLD_FORMS = {
     'var(--color-foreground,#ccc)',
     'var(--color-foreground,#e2e2e2)',
     'var(--color-foreground,#e6e9ef)',
+    'var(--color-foreground,#eaeaea)',   // v662 行情芯片浅色标记（上游 v661 带入，随批登记）
     'var(--color-foreground,#e9edf4)',
     'var(--color-foreground,#eef2f8)',
     'var(--color-foreground,#f1f2f3)',
