@@ -4916,6 +4916,18 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
 }
 /* 侧边栏「上下文洞察」入口开关（⚙ 面板）：原子写 config.json 的 insights_entry_enabled（缺省开）。
  * 扩展进程监听运行目录的 config.json，写入后自行重打 nav.primary 条目的可见性，这里不用通知它。 */
+async function setSessionAssetsEnabled(enabled, wc, requestId) {
+  try {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, { session_assets_enabled: enabled }, pythonArgv());
+    cfgCache = null;
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true });
+  } catch (e) {
+    LOG("session_assets_enabled toggle failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
 async function setInsightsEntryEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
@@ -7059,6 +7071,8 @@ async function pollPluginRequests() {
           setQuotaEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "quota-reset" && typeof req.enabled === "boolean") {
           setResetBadgeEnabled(req.enabled, wc, req.requestId);
+        } else if (req && req.action === "session-assets" && typeof req.enabled === "boolean") {
+          setSessionAssetsEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "insights-entry" && typeof req.enabled === "boolean") {
           setInsightsEntryEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "auto-reset-card" && req.patch && typeof req.patch === "object") {
