@@ -1396,8 +1396,10 @@
     if (typeof stale === "function" && stale()) { hideMktTip(); return; }
     if (!el || !el.isConnected || !el.__zuM) { hideMktTip(); return; }
     var chip = el.__zuM;
-    var line = mktTip.firstChild;
-    if (!line || line.nodeType !== 1) {
+    /* 重建判定用 querySelector 而非 firstChild：卡体首子节点是 <style>（nodeType===1），
+     * firstChild 判定会让重建分支永不走、行情文本写进样式标签（样式摧毁＋内容冻结在首帧） */
+    var line = mktTip.querySelector(".mkt-line");
+    if (!line) {
       mktTip.innerHTML = '<style>.zusage-mkt-tip .mkt-line{white-space:pre-line;font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 2px);line-height:1.7;overflow-wrap:anywhere}</style><div class="mkt-line"></div>';
       line = mktTip.querySelector(".mkt-line");
     }
@@ -2693,6 +2695,7 @@
     if (tpsTipFor && !tpsTipFor.isConnected) hideTpsTip();   // v146：速率 chip 随宿主重建 detach 的兜底收起
     if (subTipFor && !subTipFor.isConnected) hideSubTip();   // v176：行内速率 chip 随宿主重建 detach 的兜底收起
     if (ctxBkdTipFor && !ctxBkdTipFor.isConnected && !ctxBkdHovered) hideCtxBkdTip();   // v487：上下文弹层关闭卸载时的兜底收起
+    if (mktTipFor && !mktTipFor.isConnected) hideMktTip();   // v661：行情芯片随宿主重建 detach 的兜底收起（同 rst/tps）
     /* 速率行 tooltip 同归健康链：锚点被移除或文本被改写（不再是速率行）即收起。观察态只有容器里有新增节点
      * 才扫描，这个判断若只挂在扫描末尾，锚点失效而又没有新增节点时浮层会一直悬挂（基线 500ms 内收起）。 */
     if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
@@ -2733,7 +2736,7 @@
     }
   }
   var zuTipHealthTimer = 0;
-  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor); }
+  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor || mktTipFor); }
   function zuTipHealthArm() {   // 有浮层打开期间每 500ms 一次 detach 健康检查；全关即停，cleanupRateTip 清理
     if (zuTipHealthTimer || stale() || !zuTipAnyOpen()) return;
     zuTipHealthTimer = setTimeout(zuTipHealthTick, 500);

@@ -238,9 +238,12 @@
         mktChipEl.addEventListener("keydown", function (e) { if (e.key === "Escape") hideMktTip(); });   // 键盘可达契约（同重置卡）
         mktChipEl.addEventListener("mouseenter", function () { cancelMktHide(); var elT = this; zuChipHoverArm(elT, function () { showMktTip(elT); }); });   // 悬停门槛：路过不弹
         mktChipEl.addEventListener("mouseleave", function () { zuChipHoverDisarm(mktChipEl); scheduleMktHide(); });   // 延迟收起：给指针移入详情卡留窗口
-        mktChipEl.addEventListener("focus", function () { showMktTip(this); });
+        mktChipEl.addEventListener("focus", function () { cancelMktHide(); showMktTip(this); });
         mktChipEl.addEventListener("blur", function () { try { if (mktTip && mktTip.matches && mktTip.matches(":hover")) return; } catch (eH) { } hideMktTip(); });
-        mktChipEl.addEventListener("click", function () { hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" }); });
+        mktChipEl.addEventListener("click", function () {
+          if (typeof stale === "function" && stale()) return;   // 旧代死监听自卫：热重注入叠代后点一次入队 N+1 个 open-ext-view
+          hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });
+        });
       }
       if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
       var sig = chip.text;
