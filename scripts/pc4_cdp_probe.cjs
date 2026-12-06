@@ -4,7 +4,7 @@
  * 用途（P8 验收基建）：对运行中的 ZCode Electron（默认 CDP 127.0.0.1:9229，可用 --port 指向隔离实例 9335）
  * 做「纯观察」探测与插件区域截图，为 PC4 的前后对比（D7 性能/证据条款）与 G5 UI 证据提供可重跑基线。
  *
- * 纪律（对照 resmon_live_accept.cjs 的真机纪律）：
+ * 纪律（零写入是本脚本硬纪律；resmon_live_accept.cjs 允许 localStorage 备份-恢复写，本探针不写任何宿主状态）：
  *   - 全程零按键、零点击、零配置写入、零 localStorage 写入——Runtime.evaluate 只读表达式；
  *   - 截图只裁剪插件自身元素区域，找不到区域就不截，绝不整窗截（不把用户会话正文带进证据）；
  *   - 探测目标按「家族发现」而非硬编码选择器：zu-pc4-*（PC4 新前缀）、zu-pet3-*（V1 现状）、
@@ -13,9 +13,12 @@
  *
  * 用法：
  *   node scripts/pc4_cdp_probe.cjs [--port 9229] [--out <目录>] [--mode probe|shots|baseline] [--repeat-ms 0]
- * 输出：<out>/probe.json（机器可读）、<out>/summary.md（人读）、shots 模式另出 <out>/shots/*.png。
- * --repeat-ms N：以 N 毫秒周期重复 probe（ Ctrl-C 结束），用于观察 grant/冷却/环境层的活体变化；0=单次。
- * 退出码：0=探测完成（与「全部存在」无关——missing 是合法结果）；连接失败=1。 */
+ * 输出：<out>/probe.json（机器可读）、<out>/summary.md（人读）；shots 与 baseline 模式另出 <out>/shots/*.png。
+ * 前置：Node ≥ 21（全局 WebSocket）。
+ * --repeat-ms N：以 N 毫秒周期重复 probe（Ctrl-C 结束），用于观察 grant/冷却/环境层的活体变化；0=单次。
+ *   重复模式下连接失败不退出，打「round N: …」继续下一轮。
+ * 退出码：0=探测完成（与「全部存在」无关——missing 是合法结果）；任何失败（Node<21、找不到页面、eval 失败、
+ *   非重复模式的连接失败）=1。 */
 "use strict";
 const http = require("http");
 const fs = require("fs");

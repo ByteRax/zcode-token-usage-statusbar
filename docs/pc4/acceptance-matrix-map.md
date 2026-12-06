@@ -5,6 +5,7 @@
 - 输入：`pixel-companion-4.0-beta-rebuild/tests/matrix.csv`（170 行，T001–T170）、`specs/07-acceptance.md`（G0–G8）、`workflow/02-pr-plan.md`（P0–P9）、本 worktree 实测
 - 用途：实施线逐项销账的唯一追踪表。**只允许修改本文档的「状态 / 备注」两列与 §5 台账；禁止删除或重排矩阵行。**
 - 本文唯一写入位置：`docs/pc4/acceptance-matrix-map.md`（pc4-verify-wt）。
+- **时点快照声明**：本文是基线 `18720876` 时点的状态快照；main 此后已独立推进（含 P7 切换、P8 批三与实景证据入库），`landed`/`pending` 计数不代表 main 现状，销账进度以验收线最新记录为准。§3 的 F1/F2 已在 main 侧独立解决（见该节尾注）。
 
 ## §1 概览
 
@@ -48,7 +49,7 @@
 
 约定：
 
-- **状态**三值：`landed` = 验收手段已在本 worktree 入库且当前可执行（现成测试文件 / 构建校验 / 审计产出），指认到现有文件；`pending` = 验收手段尚未入库（测试未写、分片未落或流程未走），给建议产物名；`blocked-平台` = 仅缺真机 runner，写明所需资源。
+- **状态**三值：`landed` = 验收手段已在本 worktree 入库且当前可执行（现成测试文件 / 构建校验 / 审计产出），指认到现有文件；`pending` = 验收手段尚未入库（测试未写、分片未落或流程未走），给建议产物名；`blocked-平台` = 仅缺真机 runner，写明所需资源。（销账后状态列按 §4 扩展为 `PASS`/`blocked`/`N/A`，属「当前态」与「销账态」两层词汇，不与三值混用。）
 - **阶段**列：单一 P 值 = 该行销账所依赖的交付阶段；`P1/P3` 形式 = 测试可在前一阶段引擎切片起步，整行销账须待后一阶段接线完成。
 - 测试命名沿用仓库命名法：主进程纯逻辑 `tests/pet-companion-*.test.cjs`，渲染端 `tests/overlay-pet-companion-*.test.cjs`，注入/主进程接线 `tests/inject-pet-companion-*.test.cjs`；真机 CDP 场景按 `scripts/ui_visual_accept.cjs` / `scripts/resmon_live_accept.cjs` 既有模式编写。
 - G2 全部 54 行的首选载体是 **`tests/pet-companion-core.test.cjs`**（fake-clock 驱动 `src/overlay/05-pet-companion-core.js` 纯引擎，注入 now/wall/rng）；下表逐行只写用例焦点，避免重复文件名。
@@ -212,7 +213,7 @@
 | T155 | G7 | `scripts/pc4_delete_scan.py` + `docs/pc4/delete-plan.md`：X01–X15 无可达引用、历史迁移例外记录 | 源码与生成产物引用扫描 | P7 | pending | DELETE_PLAN 未建（P0 产出缺位） |
 | T156 | G7 | `sync_plugin.py --check` + build_overlay/quota/puller/sysmon/pet/corpus 各 `--check` 全绿，副本同步 | 真实构建与分发镜像 parity | P7 | landed | 本轮实跑 build_pet/build_overlay/build_corpus --check 均 exit=0；cutover 后须复跑 |
 | T157 | G7 | 测试处置审计表（入 delete-plan.md）：修改/删除的旧断言关联 X ID 与替代 | 逐测试盘点、保留安全/真实状态覆盖 | P7 | pending | |
-| T158 | G7 | `python3 -B scripts/check_all.py` 全绿：Token/工具/Goal/额度/输入框非宠物回归 | 全套回归 | P8 | pending | 当前被 §3 F1/F2 阻红，修复后才能作为该行证据 |
+| T158 | G7 | `python3 -B scripts/check_all.py` 全绿：Token/工具/Goal/额度/输入框非宠物回归 | 全套回归 | P8 | pending | 当前被 §3 F1/F2 阻红（基线 18720876 时点；main 侧已解决，销账以最新基线复跑为准） |
 | T159 | G7 | 既有 pet-parse/zip/image/fetch/store 套件回归 + 真机安装/加载/卸载走查 | 合法/恶意素材双路径 | P8 | pending | 安全基底已 landed；真机部分归 P8 |
 | T160 | G7 | overlay-pet-physics-core / pet-anim-ext 套件回归 + CDP 拖拽/弹弓/碰撞、重复 animId 去重 | 物理动画实测 | P8 | pending | |
 | T161 | G7 | pet-notify-service 套件回归 + 真机授权类别、verified Goal/错误/等待通知准确、不被人格冷却阻断 | 真实通知走查 | P8 | pending | |
@@ -235,6 +236,8 @@
 | F3 | companion-core 与 08-companion-config 无配套测试入库 | `tests/` 下 PC4 测试仅 overlay-pet-dialogue.test.cjs 与 overlay-pet-semantics.test.cjs；`src/overlay/05-pet-companion-core.js`（约 54KB 纯引擎）与 `src/pet/08-companion-config.cjs`（约 22KB 配置纯逻辑）零配套测试 | 新增 `tests/pet-companion-core.test.cjs`（注入 now/wall/rng 的 fake-clock 全量语义，覆盖 G2 54 行与 T079/T088/T089/T136-T145 引擎侧）与 `tests/pet-companion-config.test.cjs`（defaults/validate/patch/sanitize，覆盖 T004/T009/T011/T014-T017） |
 
 F1/F2 修复前，`check_all.py` 相关门禁（含 T158）不得标 PASS；F1/F2/F3 均是实施线 P1 起步即应处理的前置项。
+
+> main 侧尾注（2026-12-06）：F1/F2 已在 main 独立解决——main 上 `ui-lab.html` 与源码同步、`test_plugin_package.py` 断言 17 与实际分片数一致、`ui_lab_build --check` 绿；本文 F1/F2 仅描述基线 `18720876` 时点状态。原针对二者的门禁修复提交（80714805）在 rebase 时弃用，勿再引入。
 
 ## §4 销账规则
 
