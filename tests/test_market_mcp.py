@@ -391,7 +391,9 @@ class MarketMcpContract(unittest.TestCase):
     """每例起一套独立的假网关 + 临时数据目录 + MCP 子进程。"""
 
     def setUp(self):
+        # setUp 中途失败时 unittest 不调 tearDown：目录与网关线程都登记给 addCleanup 收尾
         self.tmp = Path(tempfile.mkdtemp(prefix="zusage-market-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         market_dir = self.tmp / "market"
         market_dir.mkdir()
         self.endpoint = str(market_dir / "gw.sock")
@@ -400,12 +402,14 @@ class MarketMcpContract(unittest.TestCase):
             # 临时目录太长时退到系统临时目录下每例独占的短目录：共用一个固定路径的话，
             # 前一例的网关线程最迟 0.2 秒后才收尾并 unlink 同名端点，会拆掉本例刚建好的套接字
             self.short_dir = tempfile.mkdtemp(dir=tempfile.gettempdir(), prefix="zgm-")
+            self.addCleanup(shutil.rmtree, self.short_dir, True)
             self.endpoint = os.path.join(self.short_dir, "g.sock")
         (market_dir / "owner.json").write_text(json.dumps({
             "v": 1, "protocolVersion": 1, "instanceId": "fake-owner", "generation": 7,
             "endpoint": self.endpoint, "startedAt": 1, "state": "owner"}), encoding="utf-8")
         (market_dir / "auth").write_text(TOKEN + "\n", encoding="ascii")
         self.gateway = FakeGateway(self.endpoint, TOKEN)
+        self.addCleanup(self.gateway.stop.set)
         self.gateway.start()
         self.assertTrue(self.gateway.ready.wait(timeout=10))
         self.proc = McpProc(self.tmp)
@@ -417,8 +421,6 @@ class MarketMcpContract(unittest.TestCase):
         self.proc.close()
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
-        if self.short_dir is not None:
-            shutil.rmtree(self.short_dir, ignore_errors=True)
         try:
             os.unlink(self.endpoint)
         except OSError:
