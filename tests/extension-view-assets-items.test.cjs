@@ -518,6 +518,9 @@ test('卡片：占位图带类型图标与扩展名、引用标签、大小·来
     assert.ok(media.classList.contains('sa-thumb-media'), '管线只改写 media 子层（第 ' + index + ' 张）');
   });
   assert.equal(card1.querySelector('.sa-tag').textContent, '不可用', '管线渲染后警示标签文案不变');
+  const note = card2.querySelector('[data-sa-thumb] .sa-fileart-note');
+  assert.ok(note, '缩略图失败时占位图改写成原因');
+  assert.equal(note.textContent, '缩略图暂不可用');
 });
 
 test('列表行：表头六列、行内五列与文件列；会话范围也有会话列；窄屏规则留给样式分片', async () => {
