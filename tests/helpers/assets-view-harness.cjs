@@ -9,6 +9,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const assert = require('node:assert/strict');
+const nodeTest = require('node:test');
+
 const { makeDocument } = require('./assets-view-dom.cjs');
 
 const PAGE_PATH = path.join(__dirname, '..', '..', 'plugins', 'zcode-token-usage-statusbar', 'extension-view-assets.js');
@@ -18,6 +21,74 @@ const MODULES = ['saStore', 'saActions', 'saShell', 'saSkeleton', 'saItems', 'sa
 
 const flush = async () => { for (let i = 0; i < 6; i += 1) await new Promise((r) => setImmediate(r)); };
 const plain = (value) => JSON.parse(JSON.stringify(value === undefined ? null : value));
+/* 每个用例限时：假时钟下「永不回包」是合法夹具，没有时限的话一个漏结算的 Promise 会让整个文件挂死 */
+const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
+
+/* ---------- 合成数据（形状照 specs/session-assets.md §7 与界面分册 §4，各测试文件共用）---------- */
+const T0 = 1760000000000;
+const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+function snap(overrides) {
+  return Object.assign({
+    status: 'ready',
+    scope: { kind: 'project', label: 'demo-project', sessions: 6, membersComplete: true },
+    generation: 7,
+    capabilities: { actions: false, preview: true, manualScope: true },
+    entry: { contextMenu: true },
+    progress: { state: 'complete', doneSessions: 6, totalSessions: 6, discoveredAssets: 3 },
+    counts: { assets: 3, byType: { doc: 3 }, byAvailability: { available: 3 } },
+  }, overrides || {});
+}
+function asset(index, overrides) {
+  return Object.assign({
+    assetId: 'a' + index, type: 'doc', name: 'notes-' + index + '.md', storageKind: 'local', source: 'upload',
+    integrity: 'saved', availability: 'available', firstSeenAt: T0 + index, lastSeenAt: T0 + index,
+    referenceCount: 1, hasContent: true, mime: 'text/markdown', sizeBytes: 1000 + index,
+    sessionId: 's1', sessionTitle: 'Session One',
+  }, overrides || {});
+}
+function assets(count, overrides) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) out.push(asset(i, overrides));
+  return out;
+}
+function page(items, nextCursor, overrides) {
+  return Object.assign({
+    generation: 7, items, nextCursor: nextCursor || null, filteredCount: items.length,
+    counts: { assets: items.length, byType: { doc: items.length }, byAvailability: { available: items.length } },
+    complete: true, progress: { state: 'complete' }, revision: 1,
+  }, overrides || {});
+}
+const NO_SESSIONS = { items: [], complete: true, nextCursor: null };
+function readyTools(items) {
+  return {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(items || assets(3)),
+    assets_sessions: () => NO_SESSIONS,
+  };
+}
+/* ---------- 小工具 ---------- */
+async function boot(tools, opts) {
+  const view = loadView(Object.assign({ tools }, opts || {}));
+  await flush();
+  return view;
+}
+function callsOf(view, name) {
+  return view.calls.filter((call) => call.name === name);
+}
+function lastCall(view, name) {
+  const list = callsOf(view, name);
+  return list.length ? list[list.length - 1] : null;
+}
+function overlayActions(view) {
+  const box = view.el('sa-overlay');
+  const actions = box.children[box.children.length - 1];
+  assert.ok(actions.classList.contains('sa-overlay-actions'), '状态层最后一个节点是动作区');
+  return actions.children.map((node) => node.getAttribute('data-sa-action'));
+}
+function setViewport(view, width) {
+  view.doc.getElementById('sa-app').setGeometry({ clientWidth: width });
+  view.viewport(width, 743);
+}
 
 /* 假时钟：setTimeout 登记到期时刻，advance(ms) 按到期顺序执行；不真等 */
 function makeClock() {
@@ -188,4 +259,7 @@ function loadView(opts = {}) {
   return view;
 }
 
-module.exports = { loadView, flush, plain, pageSource, extractScript, STATE_URI, PAGE_PATH };
+module.exports = {
+  loadView, flush, plain, pageSource, extractScript, STATE_URI, PAGE_PATH, test,
+  T0, PNG_1X1, snap, asset, assets, page, NO_SESSIONS, readyTools, boot, callsOf, lastCall, overlayActions, setViewport,
+};

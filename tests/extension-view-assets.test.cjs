@@ -5,91 +5,22 @@
  * 覆盖：静态守卫（禁用接口、顶层只有声明、文案表中英对齐）、骨架与启动、宿主上下文、遮罩与授权、
  * 状态机与数据流（取消、代际、通知合并、扫描、分页、失败与超时）、筛选映射、换绑零残留、关闭清理。
  * 条目区三布局、缩略图、详情与预览的细则在 tests/extension-view-assets-items.test.cjs 与
- * tests/extension-view-assets-preview.test.cjs。断言写法遵守仓库约定：不对 DOM 查询结果做 deepEqual、不固定 sleep 后断言。 */
+ * tests/extension-view-assets-preview.test.cjs。合成数据、限时用例与取数小工具都在夹具里共享。
+ * 断言写法遵守仓库约定：不对 DOM 查询结果做 deepEqual、不固定 sleep 后断言。 */
 
-const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const { loadView, flush, plain, pageSource, extractScript, STATE_URI } = require('./helpers/assets-view-harness.cjs');
+const H = require('./helpers/assets-view-harness.cjs');
+const { test, flush, plain, pageSource, extractScript, STATE_URI, T0, PNG_1X1, snap, asset, assets, page, NO_SESSIONS, readyTools, boot, callsOf, lastCall, overlayActions, setViewport } = H;
 
 const SCRIPT = extractScript(pageSource());
-/* 每个用例限时：假时钟下「永不回包」是合法夹具，没有时限的话一个漏结算的 Promise 会让整个文件挂死 */
-const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
-const T0 = 1760000000000;
-const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
-
-/* ---------- 合成数据（形状照 specs/session-assets.md §7 与界面分册 §4）---------- */
-function snap(overrides) {
-  return Object.assign({
-    status: 'ready',
-    scope: { kind: 'project', label: 'demo-project', sessions: 6, membersComplete: true },
-    generation: 7,
-    capabilities: { actions: false, preview: true, manualScope: true },
-    entry: { contextMenu: true },
-    progress: { state: 'complete', doneSessions: 6, totalSessions: 6, discoveredAssets: 3 },
-    counts: { assets: 3, byType: { doc: 3 }, byAvailability: { available: 3 } },
-  }, overrides || {});
-}
-function asset(index, overrides) {
-  return Object.assign({
-    assetId: 'a' + index, type: 'doc', name: 'notes-' + index + '.md', storageKind: 'local', source: 'upload',
-    integrity: 'saved', availability: 'available', firstSeenAt: T0 + index, lastSeenAt: T0 + index,
-    referenceCount: 1, hasContent: true, mime: 'text/markdown', sizeBytes: 1000 + index,
-    sessionId: 's1', sessionTitle: 'Session One',
-  }, overrides || {});
-}
-function assets(count, overrides) {
-  const out = [];
-  for (let i = 0; i < count; i += 1) out.push(asset(i, overrides));
-  return out;
-}
-function page(items, nextCursor, overrides) {
-  return Object.assign({
-    generation: 7, items, nextCursor: nextCursor || null, filteredCount: items.length,
-    counts: { assets: items.length, byType: { doc: items.length }, byAvailability: { available: items.length } },
-    complete: true, progress: { state: 'complete' }, revision: 1,
-  }, overrides || {});
-}
-const NO_SESSIONS = { items: [], complete: true, nextCursor: null };
-function readyTools(items) {
-  return {
-    assets_snapshot: () => snap(),
-    assets_list: () => page(items || assets(3)),
-    assets_sessions: () => NO_SESSIONS,
-  };
-}
 function denyAll() {
   const denied = () => ({ error: { code: 'denied' } });
   return { assets_snapshot: denied, assets_list: denied, assets_sessions: denied, assets_targets: denied };
 }
-
-/* ---------- 小工具 ---------- */
-async function boot(tools, opts) {
-  const view = loadView(Object.assign({ tools }, opts || {}));
-  await flush();
-  return view;
-}
-function callsOf(view, name) {
-  return view.calls.filter((call) => call.name === name);
-}
-function lastCall(view, name) {
-  const list = callsOf(view, name);
-  return list.length ? list[list.length - 1] : null;
-}
-function overlayActions(view) {
-  const box = view.el('sa-overlay');
-  const actions = box.children[box.children.length - 1];
-  assert.ok(actions.classList.contains('sa-overlay-actions'), '状态层最后一个节点是动作区');
-  return actions.children.map((node) => node.getAttribute('data-sa-action'));
-}
 function cardOf(view, id) {
   return view.doc.querySelectorAll('[data-sa-id="' + id + '"]')[0] || null;
-}
-function setViewport(view, width) {
-  view.doc.getElementById('sa-app').setGeometry({ clientWidth: width });
-  view.viewport(width, 743);
 }
 /* 剥掉注释（保留换行），供静态守卫用；字符串与正则字面量原样保留 */
 function stripComments(src) {
