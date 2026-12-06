@@ -389,6 +389,34 @@ test("deps.pythonCandidates 形状不对（函数返回字符串 / 抛错）时�
   }
 });
 
+test("候选链全失败：拒绝照常传给等待方，且不泄漏 unhandledRejection（worker start 的 .finally 派生 promise 回归锁）", async () => {
+  // failPing 让唯一候选 ping 被拒 → tryCandidate resolve(null) → 链尽 throw interpreter_unavailable；
+  // plan:["error"] 的桩语义是 ping 握手成功后才补发 error，触发不了链尽拒绝，故不用它。
+  const { h, mount } = await setup({ worker: { failPing: true } });
+  const leaks = [];
+  const onLeak = (reason) => {
+    const msg = String((reason && (reason.reason || reason.message)) || reason);
+    if (msg.includes("unavailable")) leaks.push(msg);
+  };
+  process.on("unhandledRejection", onLeak);
+  try {
+    const requestId = await submit(h, mount, { scope: PROJ_SCOPE });
+    assert.strictEqual(H.readAck(h.runtimeDir, requestId).state, "bound", "worker 惰性启动：绑定照常完成");
+    const inst = mount.debugState().instances[0];
+    const tools = h.registeredViews["session-assets"].tools;
+    const snap = await tools.assets_snapshot.run({}, { view: { id: inst.instanceId } });
+    // 泄漏形态是拒绝后的微任务链，给足排空窗口再断言
+    await new Promise((r) => setTimeout(r, 250));
+    assert.ok(snap.error || snap.status === "failed",
+      "候选耗尽的拒绝照常传播到工具应答: " + JSON.stringify(snap).slice(0, 240));
+    assert.strictEqual(leaks.length, 0, `不得出现 unhandledRejection：${leaks.join("; ")}`);
+  } finally {
+    process.off("unhandledRejection", onLeak);
+    mount.deactivate();
+    h.cleanup();
+  }
+});
+
 test("同 cwd 两个项目互不可见：各自绑定只带自己的成员", async () => {
   const { h, mount, spawnWorker } = await setup();
   const first = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
