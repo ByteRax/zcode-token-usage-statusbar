@@ -165,7 +165,7 @@ test('v638 表头右侧兜底文案随排序态变化；sortfiller 恒在（工�
   ctx.statSortCommit(req);
   const tipNote = tipOf(ctx, dNote, 'session');
   assert.match(tipNote, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↓</, '有注记时兜底文案与 sortfiller 仍在');
-  assert.match(tipNote, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '工具注记在扩展区请求组');
+  assert.match(tipNote, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
 });
 
 test('v534 §5 pointerdown 先行 + click 同列幂等吞掉；keydown Enter/Space 等价', () => {
@@ -405,7 +405,7 @@ test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧�
     assert.match(html, /data-zu-sortfiller/, variant + ' sortfiller 恒在（注记已迁扩展区）');
     assert.match(html, new RegExp('zu-pj-morder" data-zu-sortfiller="' + srcOf[variant] + '">按用量排序<'), variant + ' 兜底文案默认态');
   }
-  assert.match(tipOf(ctxNote, dNote, 'session'), /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '工具注记在扩展区请求组');
+  assert.match(tipOf(ctxNote, dNote, 'session'), /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
   const fillerNote = { innerHTML: '按用量排序' };
   const tblNote = { querySelector() { return null; }, innerHTML: '' };
   ctxNote.tip = {

@@ -5,8 +5,8 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
 
 /* v638「本轮」tooltip Inspector 3.0 结构回归：
  * 卡内六段——statHead 标题行 → zu-ins-core 核心摘要（总量主数值+输入/输出/均速/估价
- * 键值组+构成条）→ zu-ins-meta 元信息行（缓存/思考/规模段/范围说明+更多统计）→
- * zu-ins-ext 扩展区（用量/性能/费用/请求四组，默认收起）→ zu-ana 分析壳（首开仅明细，
+ * 键值组+构成条）→ zu-ins-meta 元信息行（缓存/思考/规模段/范围说明）→
+ * zu-ana 分析壳（首开仅明细，
  * 零图表 DOM）→ zu-stat-time 页脚。v299 旧四行 KPI 卡与 11 枚图标契约退役；
  * 「缺失显 — 不伪造 0」、tools_source 门控、费用开关、密度门控原样保留。 */
 
@@ -57,7 +57,8 @@ const noStyle = s => s.replace(/<style>[\s\S]*?<\/style>/g, '');   /* 剥 style 
 const seg = (s, a, b) => { const i = s.indexOf(a); const j = i >= 0 ? s.indexOf(b) : -1; return s.slice(i, j >= 0 ? j : undefined); };
 const coreOf = s => seg(s, '<div class="zu-ins-core"', '<div class="zu-ins-meta"');
 const metaOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ins-ext"');
-const extOf = s => seg(s, '<div class="zu-ins-ext"', '<div class="zu-ana"');
+/* v661.3 扩展区移除：extOf 退化为 meta→ana 区间（仅供 doesNotMatch 断言） */
+const extOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ana"');
 
 test('v299 turn tip: 540 wide auto-height scoped style with hygiene guards', () => {
   const tip = render(fixture());
@@ -118,8 +119,8 @@ test('v638 turn tip: meta row carries hit/reasoning segments, scale trio, scope 
   assert.doesNotMatch(meta, /所属项目/, '项目缺失时片段省略');
   const withProj = noStyle(render(fixture({}, { sessions: 24 })));
   assert.match(withProj, /所属项目 24 个会话/, '项目会话数可用时真实显示');
-  // 行尾「更多统计」展开按钮：aria 状态与目标齐全
-  assert.match(meta, /<button type="button" class="zu-ins-more" data-zu-ins-more="turn" aria-expanded="false" aria-controls="zu-ins-ext-turn">更多统计<\/button>/);
+  // v661.3：「更多统计」开关已整体移除
+  assert.doesNotMatch(meta, /zu-ins-more|更多统计/);
 });
 
 test('v638 turn tip: shortened labels keep full names in title; ext groups carry full labels', () => {
@@ -129,12 +130,13 @@ test('v638 turn tip: shortened labels keep full names in title; ext groups carry
   assert.equal((core.match(/zu-kpi-ico/g) || []).length, 0, '核心摘要不再带 KPI 图标');
   assert.match(core, /<span title="平均输出速度">均速<\/span>/);
   assert.match(core, /<span title="预估费用">估价<\/span>/);
+  /* v661.4 扩展区常驻瓦片：用量指标恢复展示 */
   const ext = extOf(raw);
-  assert.match(ext, /<span class="zu-ins-k">缓存读取<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="4593200">4593200<\/span>/, '缓存命中原值进用量组');
-  assert.match(ext, /<span class="zu-ins-k">已上报思考<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="300">300<\/span>/);
-  assert.match(ext, /非思考输出（按上报）<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="7872">7872<\/span>/, 'output>=reasoning 才显（8172-300）');
-  assert.match(ext, /平均 Token\/请求<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="270671">270671<\/span>/, '4601400/17 取整');
-  assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时<\/span>/, '累计耗时口径 title 沿用');
+  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">4593200<\/div><\/div>/, '缓存命中原值进用量瓦片');
+  assert.match(ext, /<div class="zu-ext-tile"><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">300<\/div><\/div>/);
+  assert.match(ext, /非思考输出（按上报）<\/div><div class="zu-ext-tv">7872<\/div><\/div>/, 'output>=reasoning 才显（8172-300）');
+  assert.match(ext, /平均 Token\/次<\/div><div class="zu-ext-tv">270671<\/div><\/div>/, '4601400/17 取整');
+  assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间"[^>]*><div class="zu-ext-tl">累计请求耗时</, '累计耗时口径 title 移瓦片根');
 });
 
 test('v299 turn tip: speed value banded by TPS_BANDS, plain text emphasis only', () => {
@@ -151,12 +153,11 @@ test('v534 turn tip: tool calls gated by tools_source in meta segment and reques
   const zero = noStyle(render(fixture({ tool_calls: 0, retries: 0, tool_errors: 0 })));
   assert.match(metaOf(zero), /<span class="zu-ins-mp">0 次工具<\/span>/, 'turn_usage + 真实 0 显 0');
   // 扩展区请求组：工具调用/重试/错误均 >0 才显 → 全 0 时整组省略（不显空盒）
-  assert.doesNotMatch(extOf(zero), /<div class="zu-ins-ghead">请求<\/div>/, '请求组无行则整组省略');
-  assert.doesNotMatch(extOf(zero), /<span class="zu-ins-k">工具调用<\/span>|<span class="zu-ins-k">重试<\/span>|<span class="zu-ins-k">错误<\/span>/);
+  assert.doesNotMatch(extOf(zero), /工具调用|重试|错误/, '请求瓦片 >0 门控（全 0 省略）');
   // 回退帧（tools_source!=="turn_usage"）：规模段与请求组都不显工具数值
   const fb = noStyle(render(fixture({ tools_source: 'fallback' })));
   assert.doesNotMatch(metaOf(fb), /次工具/, '回退帧不显工具数值');
-  assert.doesNotMatch(extOf(fb), /<span class="zu-ins-k">工具调用<\/span>/);
+  assert.doesNotMatch(extOf(fb), /工具调用/);
   // 分析壳表头右侧回归排序兜底文案（工具注记已迁扩展区）；旧 scale 行容器不回归
   const mhead = raw.slice(raw.indexOf('zu-pj-mhead'), raw.indexOf('zu-turn-models'));
   assert.match(mhead, /按用量排序/);
@@ -168,15 +169,15 @@ test('v299 turn tip: cost gating leaves no empty card', () => {
   const off = noStyle(render(fixture(), 'zh', 0));
   assert.doesNotMatch(off, /预估费用|估价/, '费用关：核心估价项与模型表费用列一并消失');
   assert.doesNotMatch(off, /tip-fxq/);
-  assert.doesNotMatch(off, /<div class="zu-ins-ghead">费用<\/div>/, '费用组整组不存在');
+  assert.doesNotMatch(off, /平均费用\/次/, '费用组整组不存在');
   assert.match(coreOf(off), /title="平均输出速度">均速</, '均速键值仍在（重排而非留空）');
-  // 开关开（默认夹具）：费用组存在且含每请求均价（turn 卡无计价覆盖指引行）
-  assert.match(extOf(noStyle(render(fixture()))), /<div class="zu-ins-ghead">费用<\/div>[\s\S]*?<span class="zu-ins-k">每请求均价<\/span>/);
+  // 费用瓦片（turn 卡无计价覆盖指引）
+  assert.match(extOf(noStyle(render(fixture()))), /<div class="zu-ext-tl">平均费用\/次</);
   assert.doesNotMatch(extOf(noStyle(render(fixture()))), /计价覆盖/, 'turn 卡不带计价覆盖指引');
   // 快照缺 cost_usd：核心估价项不渲染（不显假 0）；turn 卡无计价覆盖指引，费用组随之收起
   const noFee = noStyle(render(fixture({ cost_usd: undefined })));
   assert.doesNotMatch(coreOf(noFee), /估价|tip-fxq/, '缺 cost_usd 不渲染估价');
-  assert.doesNotMatch(noFee, /<div class="zu-ins-ghead">费用<\/div>/);
+  assert.doesNotMatch(noFee, /平均费用\/次/);
   assert.match(noFee, /预估费用/, '开关开时模型表费用列保留（行内缺价显 —）');
 });
 
@@ -200,12 +201,12 @@ test('v299 turn tip: honest degradation without fake zeros', () => {
   // 耗时全缺：turn 卡性能组无重查询指引行 → 整组不渲染（不伪造 0s）
   const noTiming = noStyle(render(fixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 })));
   const extN = extOf(noTiming);
-  assert.doesNotMatch(extN, /<div class="zu-ins-ghead">性能<\/div>/, '性能组整组收起');
+  assert.doesNotMatch(extN, /平均耗时/, '性能组整组收起');
   assert.doesNotMatch(extN, /平均耗时|平均首字延迟|累计请求耗时/);
   const partial = noStyle(render(fixture({ avg_duration_ms: 0 })));
   const perf = extOf(partial);
-  assert.doesNotMatch(perf, /<span class="zu-ins-k">平均耗时<\/span>/, '缺失格不渲染');
-  assert.match(perf, /<span class="zu-ins-k">平均首字延迟<\/span>/, '存在格照常');
+  assert.doesNotMatch(perf, /<div class="zu-ext-tl">平均耗时</, '缺失格不渲染');
+  assert.match(perf, /<div class="zu-ext-tl">平均首字延迟</, '存在瓦片照常');
   assert.match(partial, /2026-11-08 20:42:28 — 2026-11-08 20:46:14/, '秒级时间范围');
 });
 
@@ -226,12 +227,13 @@ test('v638 turn tip: compact shows scale-only meta with collapsed ext; detail ex
   assert.match(meta, /1 个模型/);
   assert.match(meta, /16 次工具/);
   assert.doesNotMatch(meta, /缓存|含思考|所属会话/, 'compact 元信息只规模段（缓存/思考/范围说明不渲染）');
-  assert.match(cmp, /<div class="zu-ins-ext" id="zu-ins-ext-turn" hidden>/, '扩展区默认收起');
-  assert.match(meta, /aria-expanded="false"/, '更多统计按钮收起态');
+  assert.match(cmp, /<div class="zu-ins-ext">/, 'v661.4 扩展区常驻（compact 亦显，无折叠）');
   assert.doesNotMatch(cmp, /zu-comp-bar/, '构成条 compact 不画');
   const det = noStyle(render(fixture(), 'zh', 1, 'detail'));
-  assert.doesNotMatch(det, /<div class="zu-ins-ext" id="zu-ins-ext-turn" hidden>/, 'detail 档默认展开');
-  assert.match(det, /aria-expanded="true"/);
+  assert.match(det, /<div class="zu-ins-ext">/, 'detail 档常驻');
+  /* v661 默认展开：standard 缺省即开（此前默认收起），仅显式收起才关 */
+  const std = noStyle(render(fixture(), 'zh', 1, ''));
+  assert.match(std, /<div class="zu-ins-ext">/, 'standard 档常驻');
 });
 
 test('v638 turn tip: first open is detail-only analysis with zero chart DOM (T22)', () => {
@@ -252,7 +254,7 @@ test('v299 turn tip: english locale', () => {
   assert.match(en, /Total tokens/);
   assert.match(en, /cache 100%/);   // 元信息段内联短文案（en 键带尾随空格）
   // 工具段 EN 标签 Tool calls（规模段+扩展区），耗时行新标签迁扩展区
-  assert.match(en, /Tool calls/);
+  assert.match(en, /Tool calls/, '工具瓦片 EN 标签');
   assert.match(en, /Avg TTFT/);
   assert.match(en, /Total req\. time/);
   assert.doesNotMatch(en, /tools 16 calls/, '旧注记文案不回归');
@@ -263,6 +265,6 @@ test('review fix: explicit zeros degrade honestly (turn avg_tps/duration 0 → �
   assert.match(coreOf(zeroTps), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="—">—<\/span>/, 'avg_tps 0 renders — (real zusage zero-rated-segments shape)');
   assert.doesNotMatch(zeroTps, />0(\.0)?<\/b> <small>t\/s</, 'no fake 0 t/s reading');
   const zeroDur = noStyle(render(fixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 })));
-  assert.doesNotMatch(extOf(zeroDur), /<div class="zu-ins-ghead">性能<\/div>/, 'all-zero durations collapse the perf group (turn has no see-details row)');
-  assert.match(extOf(noStyle(render(fixture({ avg_duration_ms: 0 })))), /平均首字延迟/, 'partial zero keeps remaining perf rows');
+  assert.doesNotMatch(extOf(zeroDur), /平均耗时/, 'all-zero durations collapse the perf group (turn has no see-details row)');
+  assert.match(extOf(noStyle(render(fixture({ avg_duration_ms: 0 })))), /平均首字延迟/, 'partial zero keeps remaining perf tiles');
 });
