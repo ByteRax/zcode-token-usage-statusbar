@@ -29,7 +29,7 @@
     /* 列表与时间线：行内网格列由布局与断点决定；窄屏隐藏来源 / 会话 / 时间，中屏隐藏会话与状态 */
     .sa-listrow, .sa-listhead { display: grid; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; padding: 0 11px; grid-template-columns: minmax(150px, 2.1fr) minmax(86px, 1fr) minmax(90px, 1.1fr) 68px 96px 65px; }
     .sa-app[data-sa-width="mid"] .sa-listrow, .sa-app[data-sa-width="mid"] .sa-listhead { grid-template-columns: minmax(120px, 2fr) minmax(70px, 1fr) 68px 96px; }
-    .sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; padding: 0 9px; }
+    .sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 64px 56px; gap: 8px; padding: 0 9px; }
     .sa-app[data-sa-width="mid"] .sa-col-session, .sa-app[data-sa-width="mid"] .sa-col-status { display: none; }
     .sa-app[data-sa-width="narrow"] .sa-col-source, .sa-app[data-sa-width="narrow"] .sa-col-session, .sa-app[data-sa-width="narrow"] .sa-col-date { display: none; }
     .sa-tlrow .sa-listrow { grid-template-columns: minmax(150px, 2fr) minmax(80px, 1fr) 75px 95px 65px; }

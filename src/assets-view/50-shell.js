@@ -267,7 +267,11 @@
         var overlay = saSkeleton.el("sa-overlay");
         var show = !s.items.length && ["loading", "empty", "filtered-empty", "error"].indexOf(s.phase) >= 0;
         saShell.hidden(overlay, !show);
-        if (!show) return;
+        if (!show) {
+          // 状态层退场：卸掉里面的骨架占位等子节点，签名一并作废（下次显示按当时的状态重画）
+          if (saShell.overlaySig) { saUtil.clear(overlay); saShell.overlaySig = ""; }
+          return;
+        }
         var sig = [s.phase, s.snapshotStatus ? "1" : "0", scanning ? discovered : -1, s.error, saI18n.lang, s.capabilities.manualScope ? "1" : "0"].join("|");
         if (sig === saShell.overlaySig) return;
         saShell.overlaySig = sig;

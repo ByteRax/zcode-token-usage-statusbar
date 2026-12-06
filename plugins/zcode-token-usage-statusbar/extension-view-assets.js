@@ -270,7 +270,7 @@
     /* 列表与时间线：行内网格列由布局与断点决定；窄屏隐藏来源 / 会话 / 时间，中屏隐藏会话与状态 */
     .sa-listrow, .sa-listhead { display: grid; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; padding: 0 11px; grid-template-columns: minmax(150px, 2.1fr) minmax(86px, 1fr) minmax(90px, 1.1fr) 68px 96px 65px; }
     .sa-app[data-sa-width="mid"] .sa-listrow, .sa-app[data-sa-width="mid"] .sa-listhead { grid-template-columns: minmax(120px, 2fr) minmax(70px, 1fr) 68px 96px; }
-    .sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; padding: 0 9px; }
+    .sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 64px 56px; gap: 8px; padding: 0 9px; }
     .sa-app[data-sa-width="mid"] .sa-col-session, .sa-app[data-sa-width="mid"] .sa-col-status { display: none; }
     .sa-app[data-sa-width="narrow"] .sa-col-source, .sa-app[data-sa-width="narrow"] .sa-col-session, .sa-app[data-sa-width="narrow"] .sa-col-date { display: none; }
     .sa-tlrow .sa-listrow { grid-template-columns: minmax(150px, 2fr) minmax(80px, 1fr) 75px 95px 65px; }
@@ -775,7 +775,6 @@
         "items.timeline.today": "今天",
         "items.timeline.yesterday": "昨天",
         "items.timeline.untitled": "未命名会话",
-        "items.timeline.toggle": "折叠或展开分组",
         "items.card.select": "选择这个资源",
         "items.card.open": "打开预览",
         "items.list.label": "资源列表",
@@ -802,7 +801,6 @@
         "items.timeline.today": "Today",
         "items.timeline.yesterday": "Yesterday",
         "items.timeline.untitled": "Untitled session",
-        "items.timeline.toggle": "Collapse or expand group",
         "items.card.select": "Select this asset",
         "items.card.open": "Open preview",
         "items.list.label": "Asset list",
@@ -836,6 +834,7 @@
         "preview.meta.dimensions": "尺寸",
         "preview.meta.mime": "MIME 类型",
         "preview.text.lines": "仅显示前 100 行",
+        "preview.text.cols": "每行只显示前 {n} 列",
         "preview.text.bytes": "内容较长，只显示前 64 KB",
         "preview.reason.artifact_missing": "原文件已不在保存位置",
         "preview.reason.local_missing": "原文件已不在原位",
@@ -870,6 +869,7 @@
         "preview.meta.dimensions": "Dimensions",
         "preview.meta.mime": "MIME type",
         "preview.text.lines": "Showing the first 100 lines",
+        "preview.text.cols": "Each line shows its first {n} columns",
         "preview.text.bytes": "The content is long. Showing the first 64 KB",
         "preview.reason.artifact_missing": "The original is no longer where it was saved",
         "preview.reason.local_missing": "The original file is no longer at its location",
@@ -1971,7 +1971,7 @@
       /* ---------- 动作 ---------- */
       select: function (id) {
         if (saStore.state.selectedId === id) return;
-        if (id && !saStore.state.selectedId) saDetail.noteTrigger();   // 关闭详情后焦点回到这个条目
+        if (id) saDetail.noteTrigger();   // 关闭详情后焦点回到选中的条目（开着详情换一条时跟着换）
         saStore.set({ selectedId: id && saItems.find(id) ? id : "" });
       },
       openPreview: function (id, trigger) {
@@ -2333,7 +2333,11 @@
         var overlay = saSkeleton.el("sa-overlay");
         var show = !s.items.length && ["loading", "empty", "filtered-empty", "error"].indexOf(s.phase) >= 0;
         saShell.hidden(overlay, !show);
-        if (!show) return;
+        if (!show) {
+          // 状态层退场：卸掉里面的骨架占位等子节点，签名一并作废（下次显示按当时的状态重画）
+          if (saShell.overlaySig) { saUtil.clear(overlay); saShell.overlaySig = ""; }
+          return;
+        }
         var sig = [s.phase, s.snapshotStatus ? "1" : "0", scanning ? discovered : -1, s.error, saI18n.lang, s.capabilities.manualScope ? "1" : "0"].join("|");
         if (sig === saShell.overlaySig) return;
         saShell.overlaySig = sig;
@@ -2640,6 +2644,7 @@
     var saItems = {
       inited: false,
       unsubs: [],
+      resizeObserver: null,
       rows: [],
       total: 0,
       mounted: {},
@@ -2655,10 +2660,17 @@
         saItems.inited = true;
         saItems.unsubs.push(saStore.subscribe(saItems.onStore));
         saItems.unsubs.push(saUtil.on(saSkeleton.el("sa-scroll"), "scroll", saItems.onScroll, { passive: true }));
+        /* 滚动容器的宽度变化（窗格拉伸、宽屏详情开合）不改状态分档也要重排网格 */
+        if (typeof ResizeObserver === "function") {
+          saItems.resizeObserver = new ResizeObserver(function () { saItems.onResize(); });
+          saItems.resizeObserver.observe(saSkeleton.el("sa-scroll"));
+        }
         saItems.rebuild();
       },
       dispose: function () {
         saItems.unsubs.splice(0).forEach(function (off) { off(); });
+        if (saItems.resizeObserver && typeof saItems.resizeObserver.disconnect === "function") saItems.resizeObserver.disconnect();
+        saItems.resizeObserver = null;
         saItems.unmountAll();
         saItems.rows = [];
         saItems.byId = {};
@@ -2672,6 +2684,7 @@
       },
       onStore: function (state, changed) {
         var rebuild = !!(changed.items || changed.layout || changed.width || changed.groupsCollapsed || changed.locale);
+        if (changed.locale) saItems.unmountAll();   // 行元素按键复用：换语言先把挂载的行全部卸下再重建
         if (rebuild) saItems.rebuild();
         if (rebuild || changed.selectedId) saItems.syncSelection();
         if (changed.moreLoading) saItems.updateMore();
@@ -2681,7 +2694,8 @@
       /* ---------- 摊平成行 ---------- */
       measure: function (scroll) {
         var width = (scroll && scroll.clientWidth) || (typeof window !== "undefined" && window.innerWidth) || 0;
-        var avail = Math.max(0, width - (width && width < 600 ? 20 : 24));   // 滚动容器的左右内边距
+        var pad = saStore.state && saStore.state.width === "narrow" ? 20 : 24;   // 滚动容器的左右内边距（与样式分片的断点一致）
+        var avail = Math.max(0, width - pad);
         /* 列数：先按最大卡片宽取最少的列数，再受「不小于最小卡片宽」约束——宽屏得到少而大的卡片，窄屏不会挤出小于 140 的列 */
         var per = Math.max(1, Math.ceil((avail + SA_GRID_GAP) / (SA_GRID_MAX + SA_GRID_GAP)));
         var most = Math.max(1, Math.floor((avail + SA_GRID_GAP) / (SA_GRID_MIN + SA_GRID_GAP)));
@@ -2735,19 +2749,22 @@
         saItems.byId = byId;
         if (s.layout === "grid") {
           for (var g = 0; g < items.length; g += saItems.perRow) {
-            rows.push({ kind: "grid", key: "g" + items[g].assetId, h: saItems.rowH, items: items.slice(g, g + saItems.perRow) });
+            /* 键里带几何：卡片宽变了（窗格拉伸、宽屏详情开合）同一行才会重建，卡片的内联宽度不会停留旧值 */
+            rows.push({ kind: "grid", key: "g" + saItems.perRow + ":" + saItems.cardW + ":" + items[g].assetId, h: saItems.rowH, items: items.slice(g, g + saItems.perRow) });
           }
         } else if (s.layout === "list") {
           rows.push({ kind: "head", key: "head", h: SA_ROW_H.head });
           items.forEach(function (asset, i) {
-            rows.push({ kind: "row", key: "r" + asset.assetId, h: SA_ROW_H.list, asset: asset, last: i === items.length - 1 });
+            rows.push({ kind: "row", key: "r" + (i === items.length - 1 ? "!" : "") + asset.assetId, h: SA_ROW_H.list, asset: asset, last: i === items.length - 1 });
           });
         } else {
           saItems.group(items, s.scope.kind).forEach(function (group) {
-            rows.push({ kind: "tlhead", key: "t" + group.key, h: SA_ROW_H.tlHead + SA_ROW_H.tlGap, group: group, collapsed: !!s.groupsCollapsed[group.key] });
+            /* 分组头的键带折叠标记：折叠状态变化时重建头部（aria-expanded 与箭头类才跟着换） */
+            rows.push({ kind: "tlhead", key: "t" + group.key + (s.groupsCollapsed[group.key] ? "!" : ""), h: SA_ROW_H.tlHead + SA_ROW_H.tlGap, group: group, collapsed: !!s.groupsCollapsed[group.key] });
             if (s.groupsCollapsed[group.key]) return;
             group.items.forEach(function (asset, i) {
-              rows.push({ kind: "row", key: "r" + asset.assetId, h: SA_ROW_H.list, asset: asset, timeline: true, last: i === group.items.length - 1 });
+              /* 键带布局前缀与末行标记：布局切换、末行换位时旧行元素不复用（外层类名与内层结构不同） */
+              rows.push({ kind: "row", key: "w" + (i === group.items.length - 1 ? "!" : "") + asset.assetId, h: SA_ROW_H.list, asset: asset, timeline: true, last: i === group.items.length - 1 });
             });
           });
         }
@@ -2845,11 +2862,11 @@
           return more;
         }
         if (row.kind === "tlhead") {
-          var headOuter = saUtil.el("div", "sa-row sa-tlrow sa-tl-head");
+          var headOuter = saUtil.el("div", "sa-row sa-tlrow sa-tl-head" + (row.collapsed ? " sa-collapsed" : ""));
           var headCell = saUtil.el("div", "sa-tlcell");
           var headInner = saUtil.el("div", "sa-tlhead", { attrs: { "data-sa-group": row.group.key, tabindex: "0", role: "button" } });
           headInner.setAttribute("aria-expanded", row.collapsed ? "false" : "true");
-          headInner.setAttribute("aria-label", saI18n.t("items.timeline.toggle"));
+          /* 可访问名称不另设：内容里的分组名与计数比一句通用的「折叠或展开分组」更有信息量 */
           saUtil.add(headInner,
             saUtil.icon("down", "sa-chevron"),
             saUtil.el("span", "sa-tltitle sa-ellipsis", { text: row.group.label, title: row.group.label }),
@@ -2860,7 +2877,7 @@
           return headOuter;
         }
         var outer = saUtil.el("div", "sa-row sa-row-item" + (row.timeline ? " sa-tlrow sa-tl-item" + (row.last ? " sa-tl-last" : "") : "") + (row.last ? " sa-row-last" : ""));
-        var inner = saItems.listRow(row.asset, !!row.timeline);
+        var inner = saItems.listRow(row.asset);
         if (row.timeline) {
           var cell = saUtil.el("div", "sa-tlcell");
           cell.appendChild(inner);
@@ -2870,16 +2887,18 @@
         }
         return outer;
       },
-      /* 卡片：缩略图位（图片且可用时由 saThumbs 填入 img，否则是占位）、引用标签、文件名与元信息 */
+      /* 卡片：缩略图位（图片且可用时由 saThumbs 填入 img，否则是占位）、引用标签、文件名与元信息。
+         缩略图管线交接的 box 是 .sa-thumb 里面的 .sa-thumb-media 子层（管线会整体改写该层的 className，
+         详情栏的缩略图同款）——.sa-tag 与定位它的 .sa-thumb 不能交出去。 */
       card: function (asset) {
         var unavailable = asset.availability !== "available";
         var art = saUtil.fileArt(asset);
         var card = saUtil.el("div", "sa-card", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
         card.setAttribute("aria-label", asset.name);
         card.style.setProperty("width", saItems.cardW + "px");
-        var thumb = saUtil.el("div", "sa-thumb", { attrs: { "data-sa-thumb": asset.assetId } });
+        var thumb = saUtil.el("div", "sa-thumb");
         thumb.style.setProperty("height", saItems.thumbH + "px");
-        var media = saUtil.el("div", "sa-thumb-media");
+        var media = saUtil.el("div", "sa-thumb-media", { attrs: { "data-sa-thumb": asset.assetId } });
         saItems.fileArt(media, art);
         thumb.appendChild(media);
         thumb.appendChild(saUtil.el("span", "sa-tag sa-num" + (unavailable ? " sa-tag-warn" : ""), {
@@ -2903,14 +2922,15 @@
         card.appendChild(meta);
         return card;
       },
-      /* 占位图：类型图标 + 扩展名；note 给出时改写成原因 */
+      /* 占位图：类型图标 + 扩展名；note 给出时改写成原因。
+         只往容器上加自己的类，不覆盖已有类名——缩略图位自带的 .sa-thumb（定位 .sa-tag 的锚点）必须保留 */
       fileArt: function (box, art, note) {
         saUtil.clear(box);
-        box.className = "sa-thumb-media sa-fileart " + art.tone;
+        box.classList.add("sa-fileart", art.tone);
         saUtil.add(box, saUtil.icon(art.icon, "sa-icon-lg"),
           saUtil.el("span", note ? "sa-fileart-note" : "sa-fileart-caption", { text: note || art.ext || "" }));
       },
-      listRow: function (asset, timeline) {
+      listRow: function (asset) {
         var unavailable = asset.availability !== "available";
         var art = saUtil.fileArt(asset);
         var row = saUtil.el("div", "sa-listrow", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
@@ -2926,9 +2946,8 @@
           saUtil.el("span", "sa-col sa-col-session sa-ellipsis", { text: asset.sessionTitle || "", title: asset.sessionTitle || "" }),
           saUtil.el("span", "sa-col sa-col-size sa-num", { text: saUtil.fmtSize(asset.sizeBytes) }),
           saUtil.el("span", "sa-col sa-col-date sa-num", { text: saUtil.fmtDate(asset.lastSeenAt, saI18n.lang) }));
-        if (!timeline) {
-          saUtil.add(row, saUtil.el("span", "sa-col sa-col-status" + (unavailable ? " sa-warn-text" : ""), { text: saItems.availabilityLabel(asset) }));
-        }
+        /* 状态列两种行都带：时间线行在中屏、窄屏由样式分片收起，宽屏保留（缺失资源在时间线里也看得到状态） */
+        saUtil.add(row, saUtil.el("span", "sa-col sa-col-status" + (unavailable ? " sa-warn-text" : ""), { text: saItems.availabilityLabel(asset) }));
         return row;
       },
       updateMore: function () {
@@ -2951,6 +2970,15 @@
       },
 
       /* ---------- 滚动、焦点与键盘 ---------- */
+      /* 容器尺寸变化（窗格拉伸、宽屏详情开合）：几何没变就不重排 */
+      onResize: function () {
+        if (!saItems.inited || !saStore.state) return;
+        var per = saItems.perRow;
+        var card = saItems.cardW;
+        saItems.measure(saSkeleton.el("sa-scroll"));
+        if (saItems.perRow === per && saItems.cardW === card) return;
+        saItems.rebuild();
+      },
       onScroll: function () {
         saItems.render();
         var s = saStore.state;
@@ -3059,6 +3087,7 @@
       unsubs: [],
       refsSeq: 0,
       sig: "",
+      assetSig: "",
       refsSig: "",
       thumbBox: null,
       trigger: null,
@@ -3072,7 +3101,7 @@
         saDetail.unsubs.splice(0).forEach(function (off) { off(); });
         if (saDetail.thumbBox) saThumbs.detach(saDetail.thumbBox);
         saDetail.thumbBox = null;
-        saDetail.sig = saDetail.refsSig = "";
+        saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
         saDetail.inited = false;
       },
@@ -3092,6 +3121,10 @@
         var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope].join("|") : "";
         if (sig === saDetail.sig) { saDetail.renderRefs(); return; }
         saDetail.sig = sig;
+        /* 只有选中的资源或代际变了才重取引用；语言、能力位变化只重画，已有的引用不重复调工具 */
+        var assetSig = asset ? [asset.assetId, s.generation].join("|") : "";
+        var refsChanged = assetSig !== saDetail.assetSig;
+        saDetail.assetSig = assetSig;
         if (saDetail.thumbBox) { saThumbs.detach(saDetail.thumbBox); saDetail.thumbBox = null; }
         saUtil.clear(body);
         if (!asset) {
@@ -3125,7 +3158,7 @@
         var previewBtn = saUtil.btn("preview", "eye", t("core.detail.preview"), { cls: "sa-btn sa-btn-primary sa-btn-span" });
         var canPreview = s.capabilities.preview && !!mode;
         previewBtn.disabled = !canPreview;
-        previewBtn.title = canPreview ? t("core.detail.preview") : t("items.thumb.unavailable");
+        previewBtn.title = mode ? t("core.detail.preview") : t("items.thumb.unavailable");   // 置灰的原因只与资源本身有关
         actions.appendChild(previewBtn);
         actions.appendChild(saUtil.btn("copy-name", "copy", t("core.detail.copyName")));
         if (s.scope.kind === "project") {
@@ -3148,7 +3181,8 @@
           var closeBtn = saSkeleton.el("sa-detail-close");
           if (closeBtn) closeBtn.focus();   // 抽屉形态：焦点进入
         }
-        saDetail.loadRefs();
+        if (refsChanged) saDetail.loadRefs();
+        else saDetail.renderRefs();
       },
       /* 记下触发元素（选中前的焦点），关闭后焦点回去 */
       noteTrigger: function () {
@@ -3267,7 +3301,10 @@
         saThumbs.reset();
         saThumbs.inited = false;
       },
-      eligible: function (asset) { return saUtil.previewMode(asset) === "image"; },
+      /* 谁有缩略图：type 图片、可用、有内容（mime 不设限——SVG 等由数据层回 unsupported_mime，页面照实给原因） */
+      eligible: function (asset) {
+        return !!asset && asset.type === "image" && asset.availability === "available" && !!asset.hasContent;
+      },
       /* 登记一个缩略图位；同一个位重复登记先解绑旧的 */
       attach: function (box, asset) {
         saThumbs.detach(box);
@@ -3283,6 +3320,7 @@
       },
       show: function (entry) {
         var id = entry.asset.assetId;
+        if (!entry.asset || entry.asset.availability !== "available") { saThumbs.placeholder(entry, "items.thumb.unavailable"); return; }
         if (Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.paint(entry, saThumbs.cache[id]);
         else if (Object.prototype.hasOwnProperty.call(saThumbs.failed, id)) saThumbs.placeholder(entry, saThumbs.failed[id]);
         else if (!saThumbs.eligible(entry.asset)) saThumbs.placeholder(entry, "");
@@ -3317,8 +3355,14 @@
             saThumbs.fail(id, r.code);
             return;
           }
+          /* 失败应答不走 error 通道而是 {state: "<错误码>"}：这里不查 state 就会拿 undefined 去解码 */
+          var d = r.data;
+          if (!d || d.state !== "ok") {
+            if (token === saThumbs.token) saThumbs.fail(id, d && typeof d.state === "string" && d.state ? d.state : "unavailable");
+            return;
+          }
           if (token !== saThumbs.token) return;
-          saThumbs.decode(r.data).then(function (url) {
+          saThumbs.decode(d).then(function (url) {
             if (token !== saThumbs.token) { URL.revokeObjectURL(url); return; }
             saThumbs.remember(id, url);
             saThumbs.repaint(id);
@@ -3328,7 +3372,7 @@
           });
         });
       },
-      /* base64 → 位图 → Canvas 缩到长边 320 → WebP（超 128 KiB 降质量，再超缩到长边 200；仍超判过大）→ 对象地址 */
+      /* base64 → 位图 → Canvas 缩到长边 320 → WebP 0.85（超 128 KiB 降 0.6，仍超缩到长边 200；再超判过大）→ 对象地址 */
       decode: function (data) {
         var bytes = saUtil.b64ToBytes(data.data);
         return saThumbs.bitmap(saUtil.bytesToBlob(bytes, data.mime)).then(function (source) {
@@ -3342,9 +3386,9 @@
             context.drawImage(source.image || source, 0, 0, canvas.width, canvas.height);
             return canvas;
           }
-          function encode(canvas) {
-            return saThumbs.toBlob(canvas, "image/webp", 0.85).then(function (blob) {
-              if (blob && blob.size > SA_THUMB_BYTES) return saThumbs.toBlob(canvas, "image/webp", 0.6);
+          function encode(canvas, quality) {
+            return saThumbs.toBlob(canvas, "image/webp", quality).then(function (blob) {
+              if (blob && blob.size > SA_THUMB_BYTES && quality > 0.6) return saThumbs.toBlob(canvas, "image/webp", 0.6);
               return blob;
             });
           }
@@ -3354,8 +3398,8 @@
             if (blob.size > SA_THUMB_BYTES) throw "too_large";
             return URL.createObjectURL(blob);
           }
-          return encode(scaled(SA_THUMB_EDGE)).then(function (blob) {
-            return blob && blob.size > SA_THUMB_BYTES ? encode(scaled(SA_THUMB_SMALL_EDGE)) : blob;
+          return encode(scaled(SA_THUMB_EDGE), 0.85).then(function (blob) {
+            return blob && blob.size > SA_THUMB_BYTES ? encode(scaled(SA_THUMB_SMALL_EDGE), 0.6) : blob;
           }).then(finish, function () { if (source.close) { try { source.close(); } catch (e) { /* ignore */ } } throw "unavailable"; });
         });
       },
@@ -3377,7 +3421,10 @@
         });
       },
       remember: function (id, url) {
-        if (!Object.prototype.hasOwnProperty.call(saThumbs.cache, id)) saThumbs.order.push(id);
+        var at = saThumbs.order.indexOf(id);
+        if (at >= 0) saThumbs.order.splice(at, 1);   // 重新命中就挪到队尾（LRU 而不是 FIFO）
+        else if (saThumbs.cache[id] && saThumbs.cache[id] !== url) saThumbs.revoke(id);
+        saThumbs.order.push(id);
         saThumbs.cache[id] = url;
         saThumbs.evict();
       },
@@ -3421,9 +3468,16 @@
         img.setAttribute("src", url);   // 只可能是本页用工具回包字节建出的 blob: 对象地址
         box.appendChild(img);
       },
-      /* 占位：类型图标 + 扩展名；有原因时改写成原因 */
+      /* 占位：没有原因时是类型图标 + 扩展名；有原因（不可用、失败）时是警示图标 + 原因文字 */
       placeholder: function (entry, reasonKey) {
-        saItems.fileArt(entry.box, saUtil.fileArt(entry.asset), reasonKey ? saI18n.t(reasonKey) : "");
+        var box = entry.box;
+        var note = reasonKey ? saI18n.t(reasonKey) : "";
+        if (!note) { saItems.fileArt(box, saUtil.fileArt(entry.asset)); return; }
+        saUtil.clear(box);
+        box.className = "sa-thumb-media sa-fileart";
+        var warn = saUtil.icon("alert", "sa-icon-lg");
+        warn.style.setProperty("color", "var(--sa-warning)");
+        saUtil.add(box, warn, saUtil.el("span", "sa-fileart-note", { text: note }));
       },
       /* 换绑、清空、关闭：队列与缓存全清，在途结果一律丢弃 */
       reset: function () {
@@ -3458,6 +3512,7 @@
       trigger: null,
       seq: 0,
       url: null,
+      data: null,
       mode: "",
       zoom: 1,
       fit: 1,
@@ -3484,7 +3539,14 @@
         saLightbox.unsubs.splice(0).forEach(function (off) { off(); });
         saLightbox.inited = false;
       },
-      onStore: function (state, changed) { if (changed.locale) saLightbox.texts(); },
+      onStore: function (state, changed) {
+        if (!changed.locale) return;
+        saLightbox.texts();
+        /* 语言切换即时重渲染浮层里的文案：文本与属性视图按已拿到的回包重画，不重新调工具 */
+        if (!saLightbox.shown || !saLightbox.asset) return;
+        if (saLightbox.mode === "text" && saLightbox.data) saLightbox.textView(saLightbox.data, saLightbox.asset);
+        else if (saLightbox.mode === "metadata") saLightbox.metaView(saLightbox.asset);
+      },
       texts: function () {
         var t = saI18n.t;
         saShell.labeled("sa-lightbox", t("preview.title"));
@@ -3502,7 +3564,7 @@
       isOpen: function () { return saLightbox.shown; },
 
       open: function (asset, trigger) {
-        if (!asset) return;
+        if (!asset || !saUtil.previewMode(asset)) return;   // 不可用的资源不能打开预览（入口已给原因，这里兜底）
         saLightbox.trigger = trigger && trigger.focus ? trigger : null;
         saLightbox.shown = true;
         saSkeleton.el("sa-lightbox").hidden = false;
@@ -3516,6 +3578,7 @@
         saLightbox.shown = false;
         saLightbox.seq += 1;
         saLightbox.release();
+        saLightbox.data = null;
         saLightbox.drag = null;
         var root = saSkeleton.el("sa-lightbox");
         if (root) root.hidden = true;
@@ -3535,6 +3598,7 @@
         var seq = ++saLightbox.seq;
         saLightbox.asset = asset;
         saLightbox.release();
+        saLightbox.data = null;
         saLightbox.mode = saUtil.previewMode(asset);
         saLightbox.zoom = 1;
         saLightbox.drag = null;
@@ -3553,8 +3617,15 @@
             saLightbox.status("error", "preview.reason." + (SA_LB_REASON[r.code] ? r.code : "default"));
             return;
           }
-          if (saLightbox.mode === "image") saLightbox.imageView(r.data);
-          else saLightbox.textView(r.data, asset);
+          /* 失败应答不走 error 通道而是 {state: "<错误码>"}：不查 state 会拿 undefined 当内容展示 */
+          var d = r.data;
+          if (!d || d.state !== "ok") {
+            saLightbox.status("error", "preview.reason." + (d && typeof d.state === "string" && SA_LB_REASON[d.state] ? d.state : "default"));
+            return;
+          }
+          saLightbox.data = d;
+          if (saLightbox.mode === "image") saLightbox.imageView(d);
+          else saLightbox.textView(d, asset);
         });
       },
       header: function () {
@@ -3588,6 +3659,7 @@
       },
       /* 状态提示（加载中 / 失败）：icon 为空时是转圈 */
       status: function (cls, key) {
+        saLightbox.data = null;
         var node = saUtil.el("div", "sa-lb-status" + (cls ? " " + cls : ""));
         var icon = saUtil.icon(cls === "error" ? "alert" : "refresh");
         if (cls !== "error") icon.classList.add("sa-lb-spin");
@@ -3655,19 +3727,31 @@
         saLightbox.zoom = next;
         saLightbox.applyZoom();
       },
-      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（表格类 20 列） */
+      /* 文本：只经 textContent 写入；显示截到前 100 行、每行前 200 列（CSV 是逗号分隔字段，另截到 20 列），
+         截了哪一样就说明哪一样 */
       textView: function (data, asset) {
         var raw = typeof data.text === "string" ? data.text : "";
-        var cols = asset.type === "spreadsheet" ? SA_LB_CSV_COLS : SA_LB_COLS;
+        var csv = !!asset && asset.type === "spreadsheet";
         var lines = raw.split("\n");
         var cutLines = lines.length > SA_LB_LINES;
-        var shown = lines.slice(0, SA_LB_LINES).map(function (line) { return line.length > cols ? line.slice(0, cols) : line; });
+        var cutCols = false;
+        function cut(line) {
+          if (csv) {
+            var fields = line.split(",");
+            if (fields.length > SA_LB_CSV_COLS) { cutCols = true; return fields.slice(0, SA_LB_CSV_COLS).join(","); }
+            return line;
+          }
+          if (line.length > SA_LB_COLS) { cutCols = true; return line.slice(0, SA_LB_COLS); }
+          return line;
+        }
+        var shown = lines.slice(0, SA_LB_LINES).map(cut);
         var body = saUtil.clear(saSkeleton.el("sa-lb-body"));
         var pre = saUtil.el("pre", "sa-preview-text");
         pre.textContent = shown.join("\n");   // 纯文本：HTML / Markdown / SVG 源码绝不渲染
         var notes = [];
-        if (data.truncated === true) notes.push(saI18n.t("preview.text.bytes"));
         if (cutLines) notes.push(saI18n.t("preview.text.lines"));
+        if (cutCols) notes.push(saI18n.t("preview.text.cols", { n: csv ? SA_LB_CSV_COLS : SA_LB_COLS }));
+        if (data.truncated === true) notes.push(saI18n.t("preview.text.bytes"));
         saUtil.add(body, notes.length ? saLightbox.note(notes.join(" · ")) : null, pre);
       },
       metaView: function (asset) {
@@ -3723,11 +3807,13 @@
       onPointerDown: function (ev) {
         if (saLightbox.mode !== "image" || saLightbox.zoom <= 1) return;
         var target = ev.target;
-        if (!target || !target.classList || !target.classList.contains("sa-preview-img")) return;
         var body = saSkeleton.el("sa-lb-body");
+        if (!target || !body || !body.contains(target)) return;
+        var img = body.querySelector(".sa-preview-img");
+        if (!img) return;
         saLightbox.drag = { x: ev.clientX, y: ev.clientY, left: body.scrollLeft, top: body.scrollTop };
-        target.classList.add("sa-dragging");
-        if (target.setPointerCapture) { try { target.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ } }   // 指针捕获
+        img.classList.add("sa-dragging");
+        if (img.setPointerCapture) { try { img.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ } }   // 指针捕获
         if (ev.preventDefault) ev.preventDefault();
       },
       onPointerMove: function (ev) {

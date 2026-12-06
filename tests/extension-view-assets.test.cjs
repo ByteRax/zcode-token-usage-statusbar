@@ -741,8 +741,8 @@ test('引用列表：取该资源的引用，分页按钮带游标；项目范�
     assets_list: () => page(generation === 8 ? [asset(70)] : assets(3), null, { generation }),
     assets_sessions: () => NO_SESSIONS,
     assets_references: (input) => (input.cursor
-      ? { generation: 7, items: [{ sessionId: 's3', title: 'Third', agentRole: '', archived: true, seenAt: T0 }], nextCursor: null }
-      : { generation: 7, items: [{ sessionId: 's2', title: 'Second', agentRole: 'reviewer', archived: false, seenAt: T0 }], nextCursor: 'rc1' }),
+      ? { generation: 7, items: [{ sessionId: 's3', sessionTitle: 'Third', archived: true, time: T0 }], nextCursor: null }
+      : { generation: 7, items: [{ sessionId: 's2', sessionTitle: 'Second', agentRole: 'reviewer', archived: false, time: T0 }], nextCursor: 'rc1' }),
     assets_targets: () => ({ items: [{ token: 'tok-1', kind: 'session', label: 'Second', archived: false }], nextCursor: null }),
     assets_select_scope: () => { generation = 8; return { generation: 8, status: 'ready', scope: { kind: 'session', label: 'Second', sessions: 1, membersComplete: true } }; },
   };
@@ -752,6 +752,10 @@ test('引用列表：取该资源的引用，分页按钮带游标；项目范�
   await flush();
   assert.equal(lastCall(view, 'assets_references').input.assetId, 'a0');
   assert.equal(view.qa('#sa-detail-reflist .sa-refrow').length, 1, '首页一条引用');
+  const firstRef = view.qa('#sa-detail-reflist .sa-refrow')[0];
+  assert.ok(firstRef.querySelector('.sa-refname').textContent.indexOf('Second') === 0, '引用行显示会话标题（数据层的 sessionTitle）');
+  assert.ok(firstRef.querySelector('.sa-refmeta').textContent.length > 0, '引用行有时间（数据层的 time）');
+  assert.ok(firstRef.querySelectorAll('.sa-reftag').length === 1, '子代理来源有一个标记');
   const more = view.qa('#sa-detail-refs [data-sa-action="refs-more"]')[0];
   assert.ok(more && !more.hidden, '还有下一页时出现「更多」');
   more.fire('click', {});
@@ -880,7 +884,7 @@ test('恶意文件名、会话名与引用标题只当文本渲染：没有新�
     ]),
     assets_sessions: () => ({ items: [{ sessionId: 's1', title: payload, archived: false }], complete: true, nextCursor: null }),
     assets_detail: (input) => Object.assign({ generation: 7 }, asset(Number(input.assetId.slice(1)))),
-    assets_references: () => ({ generation: 7, items: [{ sessionId: 's9', title: payload, archived: false, seenAt: T0 }], nextCursor: null }),
+    assets_references: () => ({ generation: 7, items: [{ sessionId: 's9', sessionTitle: payload, archived: false, time: T0 }], nextCursor: null }),
   };
   const view = await boot(tools);
   setViewport(view, 1280);
@@ -902,6 +906,7 @@ test('恶意文件名、会话名与引用标题只当文本渲染：没有新�
   assert.deepEqual(badAttrs, [], '没有事件属性、外链地址或脚本地址');
   assert.ok(view.text().indexOf(payload) >= 0, '恶意内容作为文本原样可见');
   assert.ok(view.text().indexOf('"><a href="javascript:alert(1)">x</a>') >= 0);
+  assert.ok(view.qa('#sa-detail-reflist .sa-refname')[0].textContent === payload, '引用标题里的恶意内容也只是文本');
 });
 
 test('换范围后零残留：旧条目、选中、预览、缩略图缓存与在途请求全部清掉', async () => {
@@ -1327,4 +1332,58 @@ test('卡片缩略图等比完整显示：产物样式里 .sa-thumb-img 是 cont
   assert.ok(rule !== null, '产物里有 .sa-thumb-img 规则');
   assert.ok(/object-fit\s*:\s*contain/.test(rule[1]) === true);
   assert.ok(/object-fit\s*:\s*cover/.test(css) === false);
+});
+
+/* ======================================================================
+ * 负责人集成补充（第二波三份报告里交给负责人的项）
+ * ====================================================================== */
+test('开着详情换选中项再关闭：焦点回到最后选中的那个条目', async () => {
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [], nextCursor: null });
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  const first = cardOf(view, 'a0');
+  const second = cardOf(view, 'a1');
+  first.focus();
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a0');
+  second.focus();
+  view.click('[data-sa-id="a1"]');
+  await flush();
+  assert.equal(view.state().selectedId, 'a1');
+  view.click('#sa-detail-close');
+  await flush();
+  assert.equal(view.state().selectedId, '');
+  assert.ok(view.doc.activeElement === second, '焦点回到最后选中的条目，不是上一个');
+});
+
+test('状态层退场时清掉里面的骨架占位', async () => {
+  let done = false;
+  const tools = {
+    assets_snapshot: () => snap(done ? {} : { progress: { state: 'scanning', doneSessions: 1, totalSessions: 6, discoveredAssets: 0 } }),
+    assets_list: () => page(done ? assets(3) : [], null, { complete: done }),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  assert.equal(view.state().phase, 'loading');
+  assert.ok(view.qa('#sa-overlay .sa-skel').length === 12, '扫描中且没有条目：12 个骨架占位');
+  done = true;
+  view.notify();
+  view.advance(500);
+  await flush();
+  assert.equal(view.state().phase, 'ready');
+  assert.equal(view.el('sa-overlay').hidden, true);
+  assert.ok(view.qa('#sa-overlay .sa-skel').length === 0, '状态层隐藏后骨架不留在 DOM 里');
+});
+
+test('窄屏列表的轨道数等于可见列数：名称 / 大小 / 状态三列', () => {
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  const narrow = /\.sa-app\[data-sa-width="narrow"\] \.sa-listrow, \.sa-app\[data-sa-width="narrow"\] \.sa-listhead \{([^}]*)\}/.exec(css);
+  assert.ok(narrow !== null, '有窄屏列表轨道规则');
+  const tracks = /grid-template-columns:\s*([^;]*)/.exec(narrow[1]);
+  assert.ok(tracks !== null);
+  // 窄屏隐藏来源 / 会话 / 时间，剩 名称 / 大小 / 状态（minmax(...) 里带空格，先折成一个记号再数）
+  const list = tracks[1].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/);
+  assert.ok(list.length === 3, '窄屏列表三条轨道，实际：' + tracks[1].trim());
 });

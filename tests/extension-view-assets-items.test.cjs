@@ -214,11 +214,21 @@ test('末尾哨兵只在还有下一页时出现；取下一页期间显示加�
   assert.equal(view.state().items.length, 4);
 });
 
-test('筛选与排序变化回到顶部并清掉局部选中；同代际刷新保持滚动位置', async () => {
+test('筛选与排序变化回到顶部；选中项不在新结果里才取消；同代际刷新保持滚动位置', async () => {
   let done = false;
+  const all = () => {
+    const out = assets(done ? 60 : 40);
+    out.forEach((a, i) => { a.type = i < 10 ? 'image' : 'document'; });
+    return out;
+  };
   const tools = {
     assets_snapshot: () => snap(done ? {} : { progress: { state: 'scanning', doneSessions: 2, totalSessions: 6, discoveredAssets: 40 } }),
-    assets_list: () => page(assets(done ? 60 : 40), null, { complete: done }),
+    // 照数据层的行为：类型筛选只留该类型的资源
+    assets_list: (input) => {
+      const type = input.filter && input.filter.type;
+      const out = all();
+      return page(type ? out.filter((a) => a.type === type) : out, null, { complete: done });
+    },
     assets_sessions: () => NO_SESSIONS,
   };
   const view = await boot(tools, { width: 450 });
@@ -232,10 +242,14 @@ test('筛选与排序变化回到顶部并清掉局部选中；同代际刷新�
   view.click('[data-sa-id="a5"]');
   await flush();
   assert.equal(view.state().selectedId, 'a5');
-  // 筛选变化：回顶、选中清空
+  // 筛选变化：回顶；选中项仍在新结果里（图片）就保留
   view.click('[data-sa-type="image"]');
   await flush();
   assert.equal(view.el('sa-scroll').scrollTop, 0, '筛选变化后回到滚动顶部');
+  assert.equal(view.state().selectedId, 'a5', '选中项仍在新结果里就保留');
+  // 选中项不在新结果里才取消
+  view.click('[data-sa-type="document"]');
+  await flush();
   assert.equal(view.state().selectedId, '', '选中项不在新结果里就取消');
   // 同代际刷新（扫描完成）：滚动与选中保留
   view.click('[data-sa-type=""]');

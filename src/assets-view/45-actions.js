@@ -397,7 +397,7 @@
       /* ---------- 动作 ---------- */
       select: function (id) {
         if (saStore.state.selectedId === id) return;
-        if (id && !saStore.state.selectedId) saDetail.noteTrigger();   // 关闭详情后焦点回到这个条目
+        if (id) saDetail.noteTrigger();   // 关闭详情后焦点回到选中的条目（开着详情换一条时跟着换）
         saStore.set({ selectedId: id && saItems.find(id) ? id : "" });
       },
       openPreview: function (id, trigger) {
