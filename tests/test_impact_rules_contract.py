@@ -181,6 +181,7 @@ class ImpactRulesContractTests(unittest.TestCase):
             "docs/rules/tests.md",
             ".zcode/skills/zcode-health-review/SKILL.md",
             ".zcode/agents/review-runner.md",
+
         )
         for path in must_not_be_docs_only:
             self.assertFalse(
@@ -191,6 +192,7 @@ class ImpactRulesContractTests(unittest.TestCase):
             "docs/sample.md",
             "docs/user-guide.md",
             "tests/README.md",
+
         )
         for path in must_be_docs_only:
             self.assertTrue(check_impact._is_docs_only_path(path, rules), f"{path} 应属于纯文档白名单")

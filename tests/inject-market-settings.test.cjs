@@ -12,7 +12,7 @@ const cp = require("node:child_process");
 const { pathToFileURL, fileURLToPath } = require("node:url");
 
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
-const { registerLockContract } = require("./helpers/market-config-lock-contract.cjs");
+const { registerLockContract, registerLockWriteFailureContract } = require("./helpers/market-config-lock-contract.cjs");
 
 const BLOCK = getInjectSlice("marketSettings");
 
@@ -51,8 +51,9 @@ function defaultConfig() {
     market_color_mode: "cn",
     market_refresh_base_seconds: 30,
     market_providers: providers,
+    market_provider_consents: {},
     market_routes: {},
-    market_watchlist: { version: 1, items: [], highFreq: [], groups: {} },
+    market_watchlist: { version: 1, items: [], highFreq: [], groups: {}, revision: 0 },
     market_mcp_enabled: false,
   };
 }
@@ -63,6 +64,7 @@ function makeEnv({ dir, mainState = true, localPage = true, extra = {} } = {}) {
   const sandbox = {
     JSON, Object, Array, String, Number, Math, Promise, Date,
     fs, path, process,
+    randomBytes: (n) => require("node:crypto").randomBytes(n),   // 锁 token（ADR D25）与主进程同款
     setTimeout, clearTimeout,
     HERE: dir || tmp(),
     LOG: () => { },
@@ -283,6 +285,96 @@ test("market-config-reset：只写配置文件本身——目录里其它文件�
   assert.equal(fs.readFileSync(path.join(credsDir, "credential.json"), "utf8"), '{"jin10_token":"s3cret"}', "凭据文件不动");
 });
 
+test("market-config-set 的 consent 记录（D27）：源 false→true 同一次写事务内写 {admission,at}（取登记镜像）；关到 false 保留；patch 直写 consents 被拒", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_providers: { sina: { enabled: false }, tencent: { enabled: true } } }));
+  const env = makeEnv({ dir });
+  await env.call({ action: "market-config-set", requestId: "cs1", patch: { market_providers: { sina: { enabled: true } } } });
+  const r = resultOf(env);
+  assert.equal(r.ok, true);
+  const onDisk = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.deepEqual(onDisk.market_provider_consents.sina, { admission: "APPROVED", at: onDisk.market_provider_consents.sina.at },
+    "启用即写同意记录（同一次写事务）");
+  assert.equal(typeof onDisk.market_provider_consents.sina.at, "number");
+  assert.equal(onDisk.market_provider_consents.tencent, undefined, "先前已启用的源不再重复写");
+  // 关到 false：记录保留（历史）；重新开启覆盖刷新
+  await env.call({ action: "market-config-set", requestId: "cs2", patch: { market_providers: { sina: { enabled: false } } } });
+  let after = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.equal(after.market_provider_consents.sina.admission, "APPROVED", "关到 false 记录不删");
+  await env.call({ action: "market-config-set", requestId: "cs3", patch: { market_providers: { sina: { enabled: true } } } });
+  after = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.equal(after.market_provider_consents.sina.admission, "APPROVED");
+  // 已启用再次 patch enabled:true → 记录不重写（只在 false→true 时写；与扩展侧同一规则）
+  await env.call({ action: "market-config-set", requestId: "cs3b", patch: { market_providers: { sina: { enabled: true } } } });
+  const again = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.equal(again.market_provider_consents.sina.at, after.market_provider_consents.sina.at, "已启用源不重复写记录");
+  // BLOCKED 镜像的源（jin10）：开关未准入本就该禁用；若文件里被直接改成 enabled，记录照实写 BLOCKED（第一道门仍拦）
+  await env.call({ action: "market-config-set", requestId: "cs4", patch: { market_providers: { jin10: { enabled: true } } } });
+  after = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8"));
+  assert.deepEqual(after.market_provider_consents.jin10, { admission: "BLOCKED", at: after.market_provider_consents.jin10.at },
+    "BLOCKED 源的记录如实写当前登记状态");
+  // 回显归一带 consents（与扩展同口径）
+  await env.call({ action: "market-config-get", requestId: "cs5" });
+  assert.equal(resultOf(env).config.market_provider_consents.sina.admission, "APPROVED");
+  // patch 里直写 market_provider_consents → 未知键整体拒绝（写入方维护的元数据，页面不能伪造确认）
+  const before = fs.readFileSync(cfgPath(dir), "utf8");
+  await env.call({ action: "market-config-set", requestId: "cs6", patch: { market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } } });
+  const rej = resultOf(env);
+  assert.equal(rej.ok, false);
+  assert.deepEqual(rej.invalidKeys, ["market_provider_consents"]);
+  assert.equal(fs.readFileSync(cfgPath(dir), "utf8"), before, "整体拒绝：文件不变");
+  // 非法记录（值形状坏）在归一时丢弃、不回显
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_provider_consents: { sina: { admission: 7 }, tencent: "x", eastmoney: { admission: "APPROVED", at: 5 } } }));
+  await env.call({ action: "market-config-get", requestId: "cs7" });
+  assert.deepEqual(resultOf(env).config.market_provider_consents, { eastmoney: { admission: "APPROVED", at: 5 } }, "非法键忽略，合法键保留");
+});
+
+test("market_watchlist 的 revision（D25，写入方维护）：patch 整键替换走结构归一、丢弃客户端 revision、落盘 current+1（只增不清）；归一对缺失/非法回 0；revision 不当未知键拒绝", { timeout: 5000 }, async () => {
+  const dir = tmp();
+  // 文件预置 revision 5 的自选（面板 JSON 文本框路径，整键替换、无 CAS——revision 由写入方维护）
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({
+    version: 1,
+    market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 5 },
+  }));
+  const env = makeEnv({ dir });
+  // 伪造 revision=9999 → 丢弃；结构归一：非字符串条目剔除、groups 只留「仍在自选里的非空字符串」；落盘 5→6
+  await env.call({ action: "market-config-set", requestId: "rv1", patch: { market_watchlist: {
+    version: 1, items: ["commodity:spot:XAUUSD", "fx:USD:JPY", 42], highFreq: ["commodity:spot:XAUUSD"],
+    groups: { "commodity:spot:XAUUSD": "贵金属", "fx:NOPE:NOPE": "x", n: 5 }, revision: 9999,
+  } } });
+  const r = resultOf(env);
+  assert.equal(r.ok, true, "revision 键不被当未知键整体拒绝");
+  assert.equal(r.config.market_watchlist.revision, 6, "回显写入方维护的 current+1");
+  const onDisk = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist;
+  assert.deepEqual(onDisk, {
+    version: 1, items: ["commodity:spot:XAUUSD", "fx:USD:JPY"], highFreq: ["commodity:spot:XAUUSD"],
+    groups: { "commodity:spot:XAUUSD": "贵金属" }, revision: 6,
+  }, "结构归一 + 伪造 revision 丢弃 + current+1 落盘");
+  // 不带 revision 的整键替换同样 current+1（只增不清，不清零也不透传缺失）
+  await env.call({ action: "market-config-set", requestId: "rv2", patch: { market_watchlist: { version: 1, items: [], highFreq: [], groups: {} } } });
+  const after = JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist;
+  assert.deepEqual(after, { version: 1, items: [], highFreq: [], groups: {}, revision: 7 }, "无 revision 的整键替换 → 6→7");
+  assert.equal(resultOf(env).config.market_watchlist.revision, 7);
+  // 结构非法（items 不是数组）按既有键级归一回默认，revision 同样 current+1
+  await env.call({ action: "market-config-set", requestId: "rv2b", patch: { market_watchlist: { version: 1, items: "sina", highFreq: null, groups: 3 } } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist,
+    { version: 1, items: [], highFreq: [], groups: {}, revision: 8 }, "非法结构回默认 + current+1");
+  // 文件里 revision 非法：读归一容忍 → 0；整键替换从 0 起算 +1
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ version: 1, market_watchlist: { version: 1, items: [], highFreq: [], groups: {}, revision: "x" } }));
+  await env.call({ action: "market-config-get", requestId: "rv3" });
+  assert.equal(resultOf(env).config.market_watchlist.revision, 0, "非法 revision → 0");
+  await env.call({ action: "market-config-set", requestId: "rv3b", patch: { market_watchlist: { version: 1, items: [], highFreq: [], groups: {} } } });
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath(dir), "utf8")).market_watchlist.revision, 1, "非法现值按 0 起算 → 1");
+  // 空目录：默认自选带 revision 0（get 不写盘）
+  const dir2 = tmp();
+  const env2 = makeEnv({ dir: dir2 });
+  await env2.call({ action: "market-config-get", requestId: "rv4" });
+  assert.deepEqual(resultOf(env2).config.market_watchlist, { version: 1, items: [], highFreq: [], groups: {}, revision: 0 });
+  // 空目录首次整键替换：从缺省 0 起算 → 1
+  await env2.call({ action: "market-config-set", requestId: "rv5", patch: { market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {} } } });
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath(dir2), "utf8")).market_watchlist.revision, 1, "首写 0→1");
+});
+
 test("statusAlive 三态：活 pid / 死 pid / 无状态文件；statusAt 缺失为 null", { timeout: 10000 }, async () => {
   const dead = await new Promise((resolve, reject) => {
     const child = cp.spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
@@ -452,8 +544,10 @@ test("原型键安全：文件里的 __proto__ 自有键不改读取结果，写
 
 test("statusAlive：无权限向它发信号的进程（EPERM）算活着", { timeout: 5000 }, async () => {
   const dir = tmp();
-  // pid 1 恒存在：普通用户对它 process.kill(pid, 0) 得 EPERM（root 下直接成功，两种情况都该判「活着」）
-  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: 1, module: { enabled: false, state: "disabled" }, engine: { state: "", reason: null }, providers: [], credentialSet: false }));
+  // 「恒存在但普通用户无权向它发信号」的进程：POSIX 是 pid 1，process.kill(pid, 0) 得 EPERM（root 下直接成功，
+  // 两种情况都该判「活着」）。Windows 上 pid 1 不存在（ESRCH），等价物是 System 进程 pid 4（OpenProcess 被拒 → EPERM）。
+  const protectedPid = process.platform === "win32" ? 4 : 1;
+  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: protectedPid, module: { enabled: false, state: "disabled" }, engine: { state: "", reason: null }, providers: [], credentialSet: false }));
   const env = makeEnv({ dir });
   await env.call({ action: "market-config-get" });
   assert.equal(resultOf(env).statusAlive, true);
@@ -517,13 +611,41 @@ test("对照组：不调 stop，慢重试到点会重建监听", { timeout: 5000
  * 回执对象在 VM 域里创建、原型与宿主不同，deepStrictEqual 过不去——按既有切片测试的做法
  * 在适配器里原样重建到宿主域（value 是宿主 fn 的返回值，本就来自宿主域）。 */
 {
-  const sandbox = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout };
+  const sandbox = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout,
+    randomBytes: (n) => require("node:crypto").randomBytes(n) };
   vm.createContext(sandbox);
   vm.runInContext(BLOCK, sandbox);
   const rehome = (r) => r.ok ? { ok: true, value: r.value } : { ok: false, error: { code: r.error && r.error.code } };
   registerLockContract({
     name: "主进程桥",
     withLock: async (dir, fn, opts) => rehome(await sandbox.zuMarketWithLock(dir, fn, opts)),
+    tmp,
+  });
+}
+
+/* 锁写失败清场契约（与行情扩展同一组用例）：桥侧用自己的 fs 注入——writeSync 落在已打开的锁 fd
+ * （首参为数字）时抛 ENOSPC，其余委托真 fs。provoke 用注入沙箱，withLock 用未注入的正常沙箱
+ * （两个独立实例：同一沙箱换 fs 会让契约的「随后立即可取」也失败）。 */
+{
+  const mkSandbox = (fake) => {
+    const s = { JSON, Object, Array, String, Number, Math, Promise, Date, fs: fake || fs, path, process, setTimeout, clearTimeout,
+      randomBytes: (n) => require("node:crypto").randomBytes(n) };
+    vm.createContext(s);
+    vm.runInContext(BLOCK, s);
+    return s;
+  };
+  const fakeFs = Object.create(fs);
+  fakeFs.writeSync = (fd, str, ...rest) => {
+    if (typeof fd === "number") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return fs.writeSync(fd, str, ...rest);
+  };
+  const rehome = (r) => r.ok ? { ok: true, value: r.value } : { ok: false, error: { code: r.error && r.error.code } };
+  const normal = mkSandbox();
+  const injected = mkSandbox(fakeFs);
+  registerLockWriteFailureContract({
+    name: "主进程桥",
+    withLock: async (dir, fn, opts) => rehome(await normal.zuMarketWithLock(dir, fn, opts)),
+    provoke: (dir) => injected.zuMarketWithLock(dir, () => "x", { waitMs: 300 }),
     tmp,
   });
 }

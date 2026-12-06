@@ -43,6 +43,23 @@ var ZU_TOKENS = {
     "c-chart-5": { host: "--color-usage-chart-5", fallback: "#ff8a30" },
     "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" }
   },
+  /* PC4 环境场景装饰色（05-pet-env-fx 画布调色板）：纯常量表，不是宿主变量映射（color 族不变量：
+   * host 必须是 --color-* 且唯一——本族刻意不进 zuUiDecl 的 fams，不产 CSS 声明）；画布不经 CSS
+   * var 消费，05-pet-env-fx 直接读 ZU_TOKENS.scene[...]。场景色值只允许登记在本注册表，
+   * 分片内零散落色（UI 一致性棘轮）。 */
+  scene: {
+    "env-sun": "#f6b73c",
+    "env-moon": "#c8ccd4",
+    "env-moon-crater": "rgba(0,0,0,0.35)",
+    "env-rain": "#7aa7d9",
+    "env-bolt": "#e8c34a",
+    "env-snow": "#dfe7ef",
+    "env-frost": "#bcd8e8",
+    "env-fog": "#aeb6bf",
+    "env-heat": "#e2a23c",
+    "env-wind": "#9db8a2",
+    "env-leaf": "#8fae7e"
+  },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
     "fs-2xs": "var(--text-ui-2xs,calc(var(--ui-font-size,14px) - 5px))",
@@ -195,6 +212,8 @@ var ZU_ICONS = {
   wrench: '<path d="M14 6a6 6 0 0 0-8 8L2 18l4 4 4-4a6 6 0 0 0 8-8l-4 4-4-4z"/>',
   zap: '<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  chartBars: '<path d="M5 20V11m7 9V4m7 16v-6"/>',
+  chartLine: '<path d="m3 17 5-6 4 3 7-9m-4 0h4v4"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',

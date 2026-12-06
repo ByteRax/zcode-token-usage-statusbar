@@ -132,7 +132,8 @@ function mktMakeResult(data, fields) {
 }
 
 /* MarketQuery 参数白名单校验：未列字段拒绝；required 缺失拒绝；类型/边界超限拒绝。
- * 返回 { ok:true, normalized } 或 { ok:false, reason }。instrumentIds 会排序去重。 */
+ * 返回 { ok:true, normalized } 或 { ok:false, reason }。instrumentIds 去重保序（保留首次出现
+ * 顺序，ADR D20：批量输出按输入序逐项交付）；缓存/合并键用排序副本（facade cacheKeyOf/fkey）。 */
 function mktValidateQueryParams(capability, params) {
   const spec = mktIsOwn(MKT_QUERY_PARAMS, capability);
   if (spec == null) return { ok: false, reason: "unknown-capability" };
@@ -170,9 +171,8 @@ function mktValidateQueryParams(capability, params) {
       const seen = Object.create(null);
       for (const raw of v) {
         if (typeof raw !== "string" || raw.length === 0 || raw.length > 96) return { ok: false, reason: "type:" + key };
-        if (!seen[raw]) { seen[raw] = true; ids.push(raw); }
+        if (!seen[raw]) { seen[raw] = true; ids.push(raw); }   // 去重保首现位：交付序=输入序（ADR D20）
       }
-      ids.sort();
       out[key] = ids;
     }
   }

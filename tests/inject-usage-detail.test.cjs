@@ -97,6 +97,22 @@ test("usage-detail: view in body, whitelisted payload, single JSON argv, envelop
   void p;
 });
 
+test("图表时间上界不可用标记经主桥送达渲染端", async () => {
+  const env = runHandlers({});
+  const pending = env.call({ action: "usage-detail-chart", requestId: "chart-time", view: "chart",
+    scope: { kind: "session", sessionId: "s1" }, filters: {}, limit: 50 });
+  assert.equal(env.spawns.length, 1);
+  const child = env.spawns[0].child;
+  child.stdout.emit("data", Buffer.from(JSON.stringify({ v: 1, ok: false, status: "unavailable",
+    reason: "scope_unsupported", view: "chart", meta: { chartTimeUnavailable: true }, items: [] }) + "\n"));
+  child.emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries[0].result.scopeKey, "local:session:s1");
+  assert.equal(env.deliveries[0].result.meta.chartTimeUnavailable, true);
+  assert.equal(env.deliveries[0].result.view, "chart");
+  void pending;
+});
+
 test("usage-detail: unknown view suffix is ignored silently (no spawn, no reply, like any other unknown action; v2)", async () => {
   const env = runHandlers({});
   await env.call({ action: "usage-detail-trendX", requestId: "u1", view: "trendX", scope: { kind: "today" } });   // trend 已是合法视图（P4）：垃圾后缀用合法名+后缀探 M1
@@ -214,6 +230,37 @@ test("usage-detail: scopeKey derives from sid or directory; turns view accepted 
   }
 });
 
+test("chart project paths preserve spaces and exact identity across detail views", async () => {
+  for (const [view, filters, marker] of [
+    ["chart", {}, false], ["requests", { chartRange: true }, true], ["overview", {}, true],
+  ]) {
+    const env = runHandlers({});
+    const scope = { kind: "project", projectId: "p1", directory: "/repo-😀 " };
+    if (marker) scope.chartProjectExact = true;
+    void env.call({ action: "usage-detail-" + view, requestId: "p", view, scope, filters });
+    assert.equal(env.spawns.length, 1, view);
+    const arg = JSON.parse(env.spawns[0].args[3]);
+    assert.equal(arg.scope.directory, scope.directory, view);
+    if (marker) assert.equal(arg.scope.chartProjectExact, true);
+    env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
+    env.spawns[0].child.emit("close", 0);
+    await env.settle();
+    assert.equal(env.deliveries[0].result.scopeKey, "local:project:/repo-😀 ");
+  }
+  for (const scope of [
+    { kind: "project", directory: "/repo ", projectId: "p1", chartProjectExact: null },
+    { kind: "project", directory: "/repo ", chartProjectExact: true },
+    { kind: "today", chartProjectExact: true },
+    { kind: "project", directory: "/re\u0085po ", projectId: "p1", chartProjectExact: true },
+    { kind: "project", directory: "/re\ud800po ", projectId: "p1", chartProjectExact: true },
+  ]) {
+    const env = runHandlers({});
+    await env.call(req7({ scope }));
+    assert.equal(env.spawns.length, 0);
+    assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r", result: BAD_REQUEST }]);
+  }
+});
+
 test("usage-detail: payload over 4KB → bad_request without spawn (gate on usageDetailLocal, defense in depth)", async () => {
   const env = runHandlers({});
   await env.sandbox.usageDetailLocal({ requestId: "big" }, env.target, '{"view":"requests","pad":"' + "x".repeat(5000) + '"}', "local:session:s");
@@ -254,6 +301,30 @@ test("usage-detail: per-window cap 2 — the oldest in-flight query is killed, g
   void env2.call({ action: "usage-detail-overview", requestId: "a4", view: "overview", scope: { kind: "today" } });
   assert.equal(env2.spawns.length, 4, "另一窗照常起进程");
   assert.deepEqual(env2.targets.filter(([, id]) => id === "a2"), [[7, "a2"]], "busy 回给发这条查询的窗口");
+});
+
+test("usage-detail: v639 调度优先级 — 在途 chart 档先于显式查询被挤杀（显式查询保护）", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  void env.call({ action: "usage-detail-chart", requestId: "chart1", view: "chart", scope: { kind: "today" } });
+  void env.call({ action: "usage-detail-overview", requestId: "expl1", view: "overview", scope: { kind: "today" } });
+  assert.deepEqual(env.spawns.map((s) => s.child.killed), [0, 0], "未到上限互不终止");
+  void env.call({ action: "usage-detail-models", requestId: "expl2", view: "models", scope: { kind: "today" } });
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]),
+    [["chart1", "error", "busy"]], "在途 chart 档被新请求挤杀，先到的显式 overview 不动");
+  assert.equal(env.spawns[0].child.killed, 1, "被挤杀的是 chart 进程");
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "被挤杀的那条只回过一次");
+  for (const i of [1, 2]) { env.spawns[i].child.stdout.emit("data", Buffer.from(GOOD_ENV)); env.spawns[i].child.emit("close", 0); }
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(1).map((d) => d.requestId), ["expl1", "expl2"], "显式查询全部照常回包");
+  // 全显式在途时维持最早优先：chart 新请求挤杀最早显式（同旧行为，显式不因 chart 在场而豁免他人）
+  const env3 = runHandlers({});
+  void env3.call({ action: "usage-detail-overview", requestId: "e1", view: "overview", scope: { kind: "today" } });
+  void env3.call({ action: "usage-detail-requests", requestId: "e2", view: "requests", scope: { kind: "today" } });
+  void env3.call({ action: "usage-detail-chart", requestId: "c1", view: "chart", scope: { kind: "today" } });
+  assert.deepEqual(env3.deliveries.map((d) => d.requestId), ["e1"], "无 chart 在途：维持最早优先");
+  assert.equal(env3.spawns[0].child.killed, 1);
 });
 
 test("usage-detail: 20s kill timer fires, kills the python, replies timeout once, unref'd; late output is not delivered", async () => {
@@ -377,6 +448,7 @@ test("usage-detail: pushPluginState carries usageDetail capability flag (rendere
   });
   const payload = JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
   assert.equal(payload.usageDetail, true, "能力帧必须带 usageDetail:true；缺标记 = 旧主进程");
+  assert.equal(payload.usageChart, true, "图表与查询接线同时存在时才声明图表能力");
   assert.equal(payload.quotaDetail.supported, true);
 });
 

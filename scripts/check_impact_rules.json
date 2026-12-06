@@ -8,6 +8,7 @@
     "note": "保守升级阈值：当选测文件占比过高时直接回退 FULL_FALLBACK，避免精细选测失去收益或漏跨族交互"
   },
   "docs_only_allowlist": [
+    "specs/**/*.md",
     "docs/*.md",
     "docs/tour/**",
     "docs/contact/**",
@@ -21,9 +22,14 @@
     "docs/ui/**",
     "docs/rotator-packs/**",
     "docs/promo/icon.webp",
-    "docs/rules/**",
+    "docs/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
-    "docs/SKILL-INSTALL.md"
+    "docs/SKILL-INSTALL.md",
+    "specs/session-assets.md",
+    "specs/session-assets-data.md",
+    "specs/session-assets-host-facts.md",
+    "specs/ui-design-system.md",
+    "docs/rules/**"
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -74,15 +80,15 @@
     "scripts/build_*.py",
     "scripts/check_ui_consistency.py",
     "scripts/ui_consistency_baseline.json",
-    "scripts/check_conventions.py",
-    "scripts/check_agent_docs.py",
-    "scripts/agent_docs_baseline.json",
-    "scripts/check_overlay_version.py",
     "scripts/ui_lab_build.py",
     "tests/helpers/overlay-extract.cjs",
     "tests/helpers/py_test_support.py",
     "tests/symlink_support.py",
-    ".github/workflows/**"
+    ".github/workflows/**",
+    "scripts/check_conventions.py",
+    "scripts/check_agent_docs.py",
+    "scripts/agent_docs_baseline.json",
+    "scripts/check_overlay_version.py"
   ],
   "single_test_specials": {
     "tests/test_statusbar_rate.py": {
@@ -879,6 +885,35 @@
       "reason": "单价表同步脚本"
     },
     {
+      "id": "fam_ui_design_spec",
+      "dependency_group": "ui_design_spec",
+      "source_globs": [
+        "specs/ui-design-system.md"
+      ],
+      "required_quick": [
+        "check_ui_consistency",
+        "ui_lab_build"
+      ],
+      "node_patterns": [
+        "tests/ui-lab.test.cjs",
+        "tests/ui-visual-diff.test.cjs",
+        "tests/overlay-ui-tokens.test.cjs",
+        "tests/overlay-ui-token-wraps.test.cjs",
+        "tests/overlay-formatters-golden.test.cjs",
+        "tests/overlay-quota-detail-settings.test.cjs",
+        "tests/overlay-pet-library-ui.test.cjs",
+        "tests/overlay-usage-detail-dialog.test.cjs",
+        "tests/wb-ui-tokens.test.cjs",
+        "tests/extension-ui-tokens.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_ui_consistency.py",
+        "tests/test_ui_lab_build.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "UI 设计系统规格：§9/§11 登记表被多个契约测试源码级断言"
+    },
+    {
       "id": "fam_helper_pill_theme",
       "dependency_group": "helper_pill_theme",
       "source_globs": [
@@ -895,6 +930,70 @@
       ],
       "allow_empty_patterns": [],
       "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+    },
+    {
+      "id": "fam_helper_session_assets",
+      "dependency_group": "helper_session_assets",
+      "source_globs": [
+        "tests/helpers/session_assets_fixture.py",
+        "tests/helpers/session_assets_case.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_session_assets_fixture.py",
+        "tests/test_fixture_portability.py",
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的合成库夹具与测试底座：全部数据层回归钉都经它们加载"
+    },
+    {
+      "id": "fam_session_assets_data",
+      "dependency_group": "session_assets_data",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/assets_query.py",
+        "specs/session-assets.md",
+        "specs/session-assets-data.md",
+        "specs/session-assets-host-facts.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py",
+        "tests/test_ro_db_uri.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
+    },
+    {
+      "id": "fam_session_assets_invoke",
+      "dependency_group": "session_assets_invoke",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+        "specs/session-assets-invoke.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-assets.test.cjs",
+        "tests/extension-assets-hook.test.cjs",
+        "tests/extension-assets-seam.test.cjs",
+        "tests/extension-view-assets.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
     },
     {
       "id": "fam_agent_docs",

@@ -1,11 +1,15 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 聊天浮窗门面 zuPetChat（specs/smart-pet-env-chat.md §5.4，F）
+ * PC4 Beta · 聊天浮窗门面 zuPetChat（specs/03-dialogue-topic-meme.md §5，X01/X07 收敛重写）
  * 文档级单例（body 级根；ZU_UI_ROOTS / no-drag 联合规则 / 启动自清三处登记由主 Agent 在
- * 00-ui-a / 06 / 00-boot 完成，见 roles/F-integration.md）。默认不读主会话；无工具/图片/
- * 语音/附件；文本一律 textContent；长消息默认钳高、点击展开；关闭恢复焦点并取消在途；
- * 手机远控（mobileMode）不创建。
+ * 00-ui-a / 06 / 00-boot 完成）。默认不读主会话；无工具/图片/语音/附件；文本一律 textContent；
+ * 长消息默认钳高、点击展开；关闭恢复焦点并取消在途；手机远控（mobileMode）不创建。
+ * 单入口（specs §5）：发送 = 用户显式点击 / Enter，无任何自动聊天行为；模型三态选择器
+ * （跟随 / 固定 / 本地）在陪伴区 UI，本浮窗只读 cfg.chat.mode 展示当前来源。
+ * 本地聊天永远可用（本地模式不要求聊天能力 caps，T091——主进程本地路径零模型零预算；
+ * 桥缺席时浮窗内兜底走唯一语料的渲染端选句，仍然零模型）；AI 聊天显式发送且过白名单。
+ * 消息带本地 / AI 徽标与角色名时间；错误 / 取消回执如实展示、不改模型选择。
  * v595（用户选定）：标题栏可拖、右下角可调大小——位置与大小只在本次运行记住（模块状态，
- * 渲染端热重载产生的新模块从默认开始）；「⋯」菜单收历史轮数 / 模型来源 / 清理历史；消息带角色名与时间；
+ * 渲染端热重载产生的新模块从默认开始）；「⋯」菜单收历史轮数 / 清理历史；
  * 发送 / 停止合成一个按钮；输入框高度随内容自适应。
  * 样式按代际归属（每 document 每代一份，仿 05-task-background-running）；颜色只走语义 Token
  * 包装、字号只走 --text-ui-*、层级走 --zu-ui-z-modal。无 scroll/resize 监听、无周期定时器；
@@ -62,15 +66,23 @@ var zuPetChat = (function () {
   var st = {
     root: null, styleEl: null, petKey: null, sending: false, disposed: false,
     lastFocus: null, unsubCfg: null, cfg: null, els: null, history: [],
-    modelMode: "follow", sessModelFn: null, lastBudget: null, optimistic: null,
+    sessModelFn: null, lastBudget: null, optimistic: null, localShown: null,
     pos: null, size: null, menuOpen: false, menuOutside: null,   // v595：位置 / 大小只在本次运行记住
   };
 
   function client() {
     return typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.request === "function" ? zuPetClient : null;
   }
-  function bhv() {
-    return typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.caps === "function" ? zuPetBhv : null;
+  /* V2 能力判定（X14：V1 zuPetBhv.caps 已删）：请求通道在即可用——本地恒可用（T091）；
+   * AI 路径的模型/预算错误由 pc4-chat-send 回执如实报错（A03 错误码），此处不预判。
+   * V1 主进程（已探测且 pc4 握手未成）按 restart-required 提示完整重启（D17 停用语义）。 */
+  function v2ChatAvailable() {
+    var c = client();
+    if (!c) return { supported: false, reason: "probe" };
+    var s = null;
+    try { s = typeof c.get === "function" ? c.get() : null; } catch (e) { }
+    if (s && s.supported === true && s.pc4HandshakeOk === false) return { supported: false, reason: "restart-required" };
+    return { supported: true };
   }
   function t(zh, en) {
     try { if (typeof L === "function") return L(zh, en); } catch (e) { }
@@ -78,16 +90,35 @@ var zuPetChat = (function () {
   }
   function lang() { return t("zh", "en") === "en" ? "en" : "zh"; }
 
+  /* cfg.chat 段（V2 形状：mode/providerId/modelId/historyRounds/outputLimit/dailyLimit；
+   * 缺席字段由 zuPetChatBuildSendReq / pickModel 内的默认值兜底）。 */
+  function cfgChat() {
+    return st.cfg && typeof st.cfg === "object" && st.cfg.chat && typeof st.cfg.chat === "object" && !Array.isArray(st.cfg.chat) ? st.cfg.chat : {};
+  }
+
+  /* 模型三态（选择器 UI 在陪伴区；这里只解析配置）：local / fixed / follow（缺省 follow）。 */
+  function modelMode() {
+    var m = cfgChat().mode;
+    return m === "local" || m === "fixed" ? m : "follow";
+  }
+
   function supported() {
-    var b = bhv();
-    if (!b) return { supported: false, reason: "restart-required" };
-    var caps = null;
-    try { caps = b.caps(); } catch (e) { caps = null; }
-    return zuPetChatSupportedOf(caps);
+    return v2ChatAvailable();
   }
 
   function sessModel() {
     try { return typeof st.sessModelFn === "function" ? st.sessModelFn() : null; } catch (e) { return null; }
+  }
+
+  /* 宠物人格（V2 pets.<key>.personaText/personaPreset；兼容 V1 pets.<key>.persona 字段名）：
+   * personaText 只进 AI system，personaPreset 只用于本地语料过滤。 */
+  function personaOf(petKey) {
+    var p = st.cfg && st.cfg.pets && typeof st.cfg.pets === "object" ? st.cfg.pets[petKey] : null;
+    if (!p || typeof p !== "object") return {};
+    return {
+      persona: typeof p.personaText === "string" ? p.personaText : (typeof p.persona === "string" ? p.persona : ""),
+      personaPreset: typeof p.personaPreset === "string" ? p.personaPreset : "",
+    };
   }
 
   function ensureStyle() {
@@ -127,8 +158,9 @@ var zuPetChat = (function () {
   }
 
   function modelLine() {
-    if (st.modelMode === "local") return t("本地", "Local");
-    var m = zuPetChatPickModel(st.modelMode, st.cfg && st.cfg.chat ? st.cfg.chat : null, sessModel());
+    var mode = modelMode();
+    if (mode === "local") return t("本地", "Local");
+    var m = zuPetChatPickModel(mode, cfgChat(), sessModel());
     if (!m) return t("模型不可用", "Model unavailable");
     return String(m.modelId || "").slice(0, 60);
   }
@@ -141,19 +173,20 @@ var zuPetChat = (function () {
     return !!(st.els && String(st.els.input.value || "").trim());
   }
 
-  /* 一个动作按钮：回答中是「停止」，否则是「发送」（没有可发文本或能力缺失时禁用） */
+  /* 一个动作按钮：回答中是「停止」，否则是「发送」。本地模式不要求聊天能力 caps（T091：
+   * 本地聊天永远可用）；AI 模式能力缺失才禁用。 */
   function updateButtons() {
     if (!st.els) return;
-    var sup = supported().supported && !!client();
-    st.els.sendBtn.disabled = st.sending ? false : (!sup || !hasText());
+    var aiBlocked = modelMode() !== "local" && (!supported().supported || !client());
+    st.els.sendBtn.disabled = st.sending ? false : (aiBlocked || !hasText());
     st.els.sendBtn.textContent = st.sending ? t("停止", "Stop") : t("发送", "Send");
-    st.els.input.disabled = !sup;
+    st.els.input.disabled = aiBlocked;
   }
 
   function updateBudget() {
     if (!st.els || !st.els.budget) return;
     var b = st.lastBudget;
-    st.els.budget.textContent = b && st.modelMode !== "local" ? t("今日 AI ", "AI today ") + (b.used != null ? b.used : "?") + "/" + (b.max != null ? b.max : "?") : "";
+    st.els.budget.textContent = b && modelMode() !== "local" ? t("今日 AI ", "AI today ") + (b.used != null ? b.used : "?") + "/" + (b.limit != null ? b.limit : (b.max != null ? b.max : "?")) : "";
   }
 
   /* 输入框高度随内容自适应（约 1–6 行，上限与 CSS max-height 一致） */
@@ -164,7 +197,8 @@ var zuPetChat = (function () {
     i.style.height = sh > 0 ? Math.min(sh, 140) + "px" : "";
   }
 
-  function appendMsg(role, text, at, source) {
+  /* source：null（普通 AI 历史）| "local"（本地徽标）| "model"（AI 徽标，带模型名）。 */
+  function appendMsg(role, text, at, source, model) {
     if (!st.els || !st.els.hist) return null;
     var me = role === "user";
     var b = elOf("div", "zu-pet3-chat-msg" + (me ? " me" : ""));
@@ -185,8 +219,9 @@ var zuPetChat = (function () {
     });
     st.els.hist.appendChild(b);
     if (source === "local") {
-      var tag = elOf("div", "zu-pet3-chat-src", t("本地台词", "local"));
-      st.els.hist.appendChild(tag);
+      st.els.hist.appendChild(elOf("div", "zu-pet3-chat-src", t("本地台词", "local")));
+    } else if (source === "model") {
+      st.els.hist.appendChild(elOf("div", "zu-pet3-chat-src", t("AI", "AI") + (model ? " · " + String(model).slice(0, 40) : "")));
     }
     try { st.els.hist.scrollTop = st.els.hist.scrollHeight; } catch (e) { }
     return b;
@@ -203,7 +238,7 @@ var zuPetChat = (function () {
     }
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
-      appendMsg(m.role === "user" ? "user" : "assistant", m.text, m.at, m.source);
+      appendMsg(m.role === "user" ? "user" : "assistant", m.text, m.at, m.source === "local" ? "local" : (m.source === "model" || !m.source) && m.role !== "user" ? "model" : undefined, m.model);
     }
   }
 
@@ -212,36 +247,80 @@ var zuPetChat = (function () {
     st.optimistic = null;
   }
 
+  /* 渲染端本地兜底（桥缺席且本地模式）：唯一语料选句，零模型零预算，徽标同主链本地路径。 */
+  function sendLocalFallback(petKey, text, done) {
+    var persona = personaOf(petKey);
+    var shown = st.localShown && st.localShown.petKey === petKey ? st.localShown.ids : [];
+    var hit = zuPetChatLocalPick({ text: text, lang: lang(), persona: persona.personaPreset, excludeIds: shown.slice(-5), seedText: petKey + "\u241f" + text });
+    if (!hit) {
+      setStatus(zuPetChatErrorText("unavailable", lang()).text);
+      popOptimistic();
+      return done && done({ ok: false, error: "unavailable" });
+    }
+    shown.push(hit.id);
+    if (shown.length > 64) shown.splice(0, shown.length - 64);
+    st.localShown = { petKey: petKey, ids: shown };
+    appendMsg("user", text);   // 兜底路径不经主链乐观泡：这里补用户泡（本地回复同样「只由显式发送产生」）
+    appendMsg("assistant", hit.text, null, "local");
+    setStatus(t("本地回复（离线）。", "Local reply (offline)."));
+    updateButtons();
+    return done && done({ ok: true, kind: "local", line: hit });
+  }
+
+  /* 单入口发送（specs §5）：只由用户显式点击 / Enter 调用；错误 / 取消回执不改模型选择。 */
   function doSend(petKey, text, done) {
     var v = zuPetChatValidateText(text);
     if (!v.ok) { setStatus(zuPetChatErrorText("invalid", lang()).text); return done && done({ ok: false, error: "invalid" }); }
-    var sup = supported();
-    if (!sup.supported || !client()) {
-      setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
-      return done && done({ ok: false, error: "unavailable" });
+    var mode = modelMode();
+    var cc = cfgChat();
+    var persona = personaOf(petKey);
+    var built = zuPetChatBuildSendReq({
+      petKey: petKey, text: text, mode: mode, cfg: cc, sessModel: sessModel(),
+      outputLimit: cc.outputLimit, historyRounds: cc.historyRounds, dailyLimit: cc.dailyLimit,
+      persona: persona.persona, personaPreset: persona.personaPreset,
+    });
+    if (!built.ok) {
+      setStatus(zuPetChatErrorText(built.error, lang()).text);
+      return done && done({ ok: false, error: built.error });
+    }
+    /* 本地聊天永远可用：本地模式不要求聊天能力 caps；桥也缺席时走渲染端兜底（仍然零模型）。 */
+    if (mode !== "local") {
+      var sup = supported();
+      if (!sup.supported || !client()) {
+        setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
+        return done && done({ ok: false, error: "unavailable" });
+      }
+    } else if (!client()) {
+      return sendLocalFallback(petKey, text, done);
     }
     if (st.sending) return done && done({ ok: false, error: "busy" });
-    var model = zuPetChatPickModel(st.modelMode, st.cfg && st.cfg.chat ? st.cfg.chat : null, sessModel());
-    if (!model) { setStatus(zuPetChatErrorText("model_unavailable", lang()).text); return done && done({ ok: false, error: "model_unavailable" }); }
     st.sending = true;
     st.optimistic = appendMsg("user", text);
     setStatus(t("正在回答…", "Thinking…"));
     updateButtons();
-    client().request("pet-lib-chat-send", { petKey: petKey, text: text, model: model }, function (res) {
+    client().request("pet-lib-pc4-chat-send", built.payload, function (res) {
       st.sending = false;
       updateButtons();
       if (res && res.ok === true) {
-        /* 成功：乐观用户泡就地保留（即本轮 user 消息）；失败/取消才回滚 */
+        /* 成功：乐观用户泡就地保留（即本轮 user 消息）；失败/取消才回滚。
+         * 回执不改模型选择（modelMode 只读 cfg）。 */
         st.optimistic = null;
-        st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
-        appendMsg("assistant", res.reply && res.reply.text, res.reply && res.reply.at, res.reply && res.reply.source);
-        setStatus(res.reply && res.reply.source === "local" ? t("本地回复。", "Local reply.") : t("已回复。", "Replied."));
-        updateBudget();
+        if (res.kind === "local" && res.line) {
+          appendMsg("assistant", res.line.text, null, "local");
+          setStatus(t("本地回复。", "Local reply."));
+        } else {
+          st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
+          appendMsg("assistant", res.reply && res.reply.text, null, "model", res.reply && res.reply.model);
+          setStatus(t("已回复。", "Replied."));
+          updateBudget();
+        }
         done && done(res);
       } else {
         var err = res && typeof res.error === "string" ? res.error : "unavailable";
         if (err !== "invalid") popOptimistic();
+        st.lastBudget = res && res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
         setStatus(zuPetChatErrorText(err, lang()).text);
+        updateBudget();
         done && done(res || { ok: false, error: err });
       }
     }, 70000);
@@ -250,7 +329,7 @@ var zuPetChat = (function () {
   function loadHistory(petKey, done) {
     var c = client();
     if (!c) return done && done({ ok: false, error: "unavailable" });
-    c.request("pet-lib-chat-history", { petKey: petKey }, function (res) {
+    c.request("pet-lib-pc4-chat-history", { petKey: petKey }, function (res) {
       if (res && res.ok === true) {
         st.history = Array.isArray(res.messages) ? res.messages : [];
         st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
@@ -405,41 +484,10 @@ var zuPetChat = (function () {
     var budget = elOf("div", "zu-pet3-chat-src");
     foot.appendChild(status);
     foot.appendChild(budget);
-    /* 「⋯」菜单：历史轮数 / 模型来源 / 清理历史（原底部一行的三样） */
+    /* 「⋯」菜单：清理历史（历史轮数已归陪伴区唯一入口，X11/X12；模型三态选择器同在陪伴区） */
     var menu = elOf("div", "zu-pet3-chat-menu");
     menu.hidden = true;
-    var rowRounds = elOf("label");
-    rowRounds.appendChild(elOf("span", "", t("历史轮数", "History")));
-    var roundsSel = document.createElement("select");
-    roundsSel.setAttribute("aria-label", t("历史轮数", "History rounds"));
-    var opts = zuPetChatRoundsOptions();
-    var cur = st.cfg && st.cfg.chat && typeof st.cfg.chat.historyRounds === "number" ? st.cfg.chat.historyRounds : 6;
-    for (var i = 0; i < opts.length; i++) {
-      var o = document.createElement("option");
-      o.value = String(opts[i]);
-      o.textContent = String(opts[i]);
-      if (opts[i] === cur) o.selected = true;
-      roundsSel.appendChild(o);
-    }
-    rowRounds.appendChild(roundsSel);
-    var rowModel = elOf("label");
-    rowModel.appendChild(elOf("span", "", t("模型来源", "Model")));
-    var modelSel = document.createElement("select");
-    modelSel.setAttribute("aria-label", t("模型来源", "Model source"));
-    var modes = [["follow", t("跟随会话", "Follow session")], ["local", t("本地", "Local")]];
-    var fixedOk = st.cfg && st.cfg.chat && st.cfg.chat.providerId && st.cfg.chat.modelId;
-    if (fixedOk) modes.push(["fixed", t("独立模型", "Fixed model")]);
-    for (var j = 0; j < modes.length; j++) {
-      var om = document.createElement("option");
-      om.value = modes[j][0];
-      om.textContent = modes[j][1];
-      if (st.modelMode === modes[j][0]) om.selected = true;
-      modelSel.appendChild(om);
-    }
-    rowModel.appendChild(modelSel);
     var clearBtn = elOf("button", "zu-pet3-chat-btn ghost", t("清理历史…", "Clear history…"));
-    menu.appendChild(rowRounds);
-    menu.appendChild(rowModel);
     menu.appendChild(clearBtn);
     var rsHandle = elOf("div", "zu-pet3-chat-rs");
     root.appendChild(head);
@@ -448,12 +496,12 @@ var zuPetChat = (function () {
     root.appendChild(foot);
     root.appendChild(menu);
     root.appendChild(rsHandle);
-    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, roundsSel: roundsSel, modelSel: modelSel, budget: budget, status: status,
+    st.els = { root: root, modelEl: modelEl, hist: hist, input: input, sendBtn: sendBtn, budget: budget, status: status,
       head: head, moreBtn: moreBtn, menu: menu, rsHandle: rsHandle };
     modelEl.textContent = modelLine();
     updateButtons();
     updateBudget();
-    if (!supported().supported || !client()) {
+    if (modelMode() !== "local" && (!supported().supported || !client())) {
       setStatus(t("需完全重启后可用。", "Needs a full restart to be available."));
     }
 
@@ -477,20 +525,6 @@ var zuPetChat = (function () {
         input.value = "";
         autoGrow();
         doSend(st.petKey || petKey, txt, null);
-      }
-    });
-    roundsSel.addEventListener("change", function () {
-      var v = parseInt(roundsSel.value, 10);
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function") {
-        zuPetBhv.setCfg({ "chat.historyRounds": v }, null);
-      }
-    });
-    modelSel.addEventListener("change", function () {
-      st.modelMode = modelSel.value === "local" ? "local" : modelSel.value === "fixed" ? "fixed" : "follow";
-      modelEl.textContent = modelLine();
-      updateButtons();
-      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" && modelSel.value !== "local") {
-        zuPetBhv.setCfg({ "chat.mode": st.modelMode }, null);
       }
     });
     clearBtn.addEventListener("click", function () { closeMenu(); remove(st.petKey || petKey); });
@@ -525,15 +559,16 @@ var zuPetChat = (function () {
     try { if (typeof mobileMode !== "undefined" && mobileMode) return null; } catch (e) { }
     if (!client()) return null;
     if (st.root) close();
-    var b = bhv();
-    if (b && typeof b.cfg === "function") {
-      try { st.cfg = b.cfg(); } catch (e) { st.cfg = null; }
+    var c2 = client();
+    if (c2 && typeof c2.pc4View === "function") {
+      try { st.cfg = c2.pc4View() || null; } catch (e) { st.cfg = null; }
     }
-    if (b && typeof b.onCfg === "function") {
-      st.unsubCfg = b.onCfg(function (doc) { st.cfg = doc && typeof doc === "object" ? doc : st.cfg; if (st.els) st.els.modelEl.textContent = modelLine(); });
-    }
-    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setCfg === "function" && st.cfg && st.cfg.chat && st.cfg.chat.mode) {
-      st.modelMode = st.cfg.chat.mode === "fixed" ? "fixed" : "follow";
+    if (c2 && typeof c2.subscribe === "function") {
+      st.unsubCfg = c2.subscribe(function (m) {
+        if (!(m && m.kind === "pc4-config")) return;   // 只认 V2 配置推送；视图以 pc4View 缓存为准
+        try { st.cfg = (typeof c2.pc4View === "function") ? (c2.pc4View() || st.cfg) : st.cfg; } catch (e) { }
+        if (st.els) st.els.modelEl.textContent = modelLine();
+      });
     }
     ensureStyle();
     st.petKey = petKey;
@@ -571,7 +606,7 @@ var zuPetChat = (function () {
     if (st.els) updateButtons();
     if (!c) return;
     if (st.root) setStatus(t("已请求停止。", "Stop requested."));
-    c.request("pet-lib-chat-cancel", {}, function () { }, 15000);
+    c.request("pet-lib-pc4-chat-cancel", {}, function () { }, 15000);
   }
 
   function send(petKey, text, done) { return doSend(petKey, text, done); }
@@ -581,9 +616,10 @@ var zuPetChat = (function () {
     var c = client();
     if (!c) return done && done({ ok: false, error: "unavailable" });
     var doIt = function () {
-      c.request("pet-lib-chat-delete", { petKey: petKey, mode: "all" }, function (res) {
+      c.request("pet-lib-pc4-chat-delete", { petKey: petKey }, function (res) {
         if (res && res.ok === true) {
           st.history = [];
+          st.localShown = null;
           renderHistory([]);
           setStatus(t("历史已清理。", "History cleared."));
         } else {
@@ -613,10 +649,11 @@ var zuPetChat = (function () {
     st.sessModelFn = null;
     st.cfg = null;
     st.history = [];
+    st.localShown = null;
   }
 
   return {
-    status: function () { return { open: isOpen(), sending: st.sending, petKey: st.petKey, supported: supported(), modelMode: st.modelMode }; },
+    status: function () { return { open: isOpen(), sending: st.sending, petKey: st.petKey, supported: supported(), modelMode: modelMode() }; },
     open: open,
     close: close,
     send: send,

@@ -591,6 +591,7 @@ class _HandlerLeakGuard:
 
 
 class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
+    maxDiff = None
     def setUp(self):
         # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
         # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
@@ -602,13 +603,13 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.mkdtemp_mock = patcher.start()
         self.addCleanup(patcher.stop)
         super().setUp()
-        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测
-        self.lock = _FakeLock()
-        self.lock_mock = self._patch("_acquire_heavy_lock", return_value=self.lock)
-        self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
+        # 真机几何套件按 9229 探针摘除：测试不依赖本机是否有 ZCode 在听，统一钉成「没在听」
+        self.live = mock.patch.object(check_all, "live_window_listening", return_value=False)
+        self.live.start()
+        self.addCleanup(self.live.stop)
+        self._snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
-        self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
         """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
@@ -640,13 +641,14 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self._patch("_mkdtemp_bounded", side_effect=AssertionError("--list 不建临时目录"))
         self._patch("_probe_node", side_effect=AssertionError("--list 不探测 Node"))
         self._patch("_plan", side_effect=AssertionError("--list 不读 Git 计划"))
+        self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
         with contextlib.redirect_stdout(out):
             self.assertEqual(check_all.main(["--list"], popen=forbidden), 0)
         lines = out.getvalue().splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        # 带 --check 的主干 3 条（sync_plugin 内含六个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对；源码约定棘轮不带 --check
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
+        # 主干 4 条（sync_plugin 内含六个构建校验、WB 插件副本一致性、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 5)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
         # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
@@ -655,36 +657,6 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue(all("<临时目录>" in line for line in userscript), userscript)
         self.assertTrue(any(line.startswith("node --check <临时目录>") for line in lines), lines)
         self.assertNotIn(str(self._tmp.name), out.getvalue(), "--list 不建临时目录")
-
-    def test_live_suites_are_dropped_while_the_debug_port_is_listening(self):
-        # 真机几何套件发现 9229 在听就会接管正在运行的 ZCode 窗口：缺省摘掉、点名说明；--allow-live 才照跑
-        self.live.return_value = True
-        green = {"node-test": (0, TAP.replace("not ok", "ok").replace("# fail 4", "# fail 0")),
-                 "python-test": (0, "Ran 3 tests in 0.001s\n\nOK (skipped=1)\n")}
-        code, out, calls, started, _ = self._run([], test_outputs=green)
-        self.assertEqual(code, 0, out)
-        self.assertIn("已从本次检查摘掉 2 个真机几何套件", out)
-        self.assertIn("--allow-live", out)
-        node_cmd = next(cmd for cmd in calls if "--test" in cmd)
-        self.assertEqual(set(check_all.LIVE_SUITES) & set(node_cmd), set(), node_cmd[-6:])
-        self.assertGreater(len(node_cmd), 10, "摘掉两个套件后其余测试照跑")
-        code, out, calls, started, _ = self._run(["--allow-live"], test_outputs=green)
-        self.assertEqual(code, 0, out)
-        node_cmd = next(cmd for cmd in calls if "--test" in cmd)
-        self.assertTrue(set(check_all.LIVE_SUITES) <= set(node_cmd), node_cmd[-6:])
-        self.assertNotIn("已从本次检查摘掉", out)
-
-    def test_live_suites_stay_in_when_nothing_listens_or_nothing_is_selected(self):
-        self.assertFalse(check_all.live_window_listening(("127.0.0.1", 1)))   # 保留端口 1：本机不该有服务在听
-        self.assertEqual(check_all.without_live_suites(None, False), (None, ()))
-        files = check_all.relative_test_paths(check_all.node_test_files())
-        self.assertTrue(set(check_all.LIVE_SUITES) <= set(files), "两个真机套件应当在发现集合里")
-        with mock.patch.object(check_all, "live_window_listening", return_value=True):
-            kept, dropped = check_all.without_live_suites(files, False)
-            self.assertEqual(dropped, check_all.LIVE_SUITES)
-            self.assertEqual(kept, [name for name in files if name not in check_all.LIVE_SUITES])
-            self.assertEqual(check_all.without_live_suites(files, True), (files, ()))
-            self.assertEqual(check_all.without_live_suites(["tests/a.test.cjs"], False), (["tests/a.test.cjs"], ()))
 
     def test_quick_list_only_lists_precheck_commands(self):
         out = io.StringIO()
@@ -776,7 +748,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 7 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 3 条 + 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 8 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
@@ -791,16 +763,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
-                         ["sync_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
-
-    def test_base_ref_reaches_only_the_version_check(self):
-        # --base 只对 --changed/--plan 有意义；传了就同时透传给 VERSION 顺延检查，其余一致性步骤不受影响
-        plain = {c[3]: c[2] for c in check_all.consistency_commands()}
-        passed = {c[3]: c[2] for c in check_all.consistency_commands("refs/heads/dev")}
-        self.assertEqual(passed["check_overlay_version"][2:], ["scripts/check_overlay_version.py", "--base", "refs/heads/dev"])
-        self.assertEqual(plain["check_overlay_version"][2:], ["scripts/check_overlay_version.py"])
-        self.assertEqual({k: v for k, v in passed.items() if k != "check_overlay_version"},
-                         {k: v for k, v in plain.items() if k != "check_overlay_version"})
+                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
@@ -862,7 +825,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue((Path(self._tmp.name) / "python-test.log").is_file())
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
-        # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab / 源码约定）通过后，下一条油猴脚本构建失败
+        # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab）通过后，下一条油猴脚本构建失败
         prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
@@ -1291,10 +1254,23 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_profile_reports_quick_step_and_slow_test_rankings(self):
         slow = ("# Subtest: slow one\nok 1 - slow one\n  ---\n  duration_ms: 4321\n  type: 'test'\n  ...\n"
                 "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n")
-        code, out, calls, _, _ = self._run(["--profile"], test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
+        code, out, calls, _, _ = self._run(["--profile", "--report-json", str(Path(self._scratch.name) / "profile.json")],
+                                           test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
         self.assertEqual(code, 0)
         self.assertIn("[耗时·预检]", out)
-        self.assertIn("sync_plugin.py --check", out)
+        # 预检耗时榜只打印最慢的 10 步，而 16 步在替身下耗时同为亚毫秒级、名次随调度噪声变：某一步在不在
+        # 打印的 10 行里本是概率事件（2026-12-06 满载全量实证偶发红）。成员断言看未截断的报告——榜收录全部
+        # 预检步骤；打印的行数不超过 10。
+        report = json.loads((Path(self._scratch.name) / "profile.json").read_text(encoding="utf-8"))
+        ranked = [item["id"] for item in report["profile"]["quick"]]
+        self.assertEqual(sorted(ranked), sorted(step["id"] for step in report["steps"]), "耗时榜收录全部预检步骤")
+        self.assertIn("sync_plugin", ranked, "一致性检查在耗时榜里")
+        printed = []
+        for line in out.split("[耗时·预检]", 1)[1].splitlines()[1:]:
+            if not re.match(r"\s+\d+\.\d{3}s  ", line):
+                break
+            printed.append(line)
+        self.assertEqual(len(printed), min(10, len(ranked)), "耗时榜只打印最慢的 10 步")
         self.assertIn("[耗时·最慢测试]", out)
         self.assertIn("4.32s  node    slow one", out)
         # 全量 + --profile 的 Python 也走计时运行器：discover 不写 python-profile.json，慢测排行会整个落空

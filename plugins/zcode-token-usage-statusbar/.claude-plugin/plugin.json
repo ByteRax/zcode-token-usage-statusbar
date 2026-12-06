@@ -78,6 +78,15 @@
           },
           "icon": "activity",
           "scope": "app"
+        },
+        {
+          "id": "session-assets",
+          "title": {
+            "zh-CN": "会话资源中心",
+            "en-US": "Session Assets"
+          },
+          "icon": "layers",
+          "scope": "app"
         }
       ]
     }
@@ -118,6 +127,17 @@
         "target": {
           "view": "market"
         }
+      },
+      {
+        "id": "session-assets",
+        "icon": "layers",
+        "title": {
+          "zh-CN": "会话资源中心",
+          "en-US": "Session Assets"
+        },
+        "target": {
+          "view": "session-assets"
+        }
       }
     ],
     "composer.status": [
@@ -157,6 +177,9 @@
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
       "plugins/zcode-token-usage-statusbar/market_mcp.py",
+      "plugins/zcode-token-usage-statusbar/assets_query.py",
+      "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+      "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
       "plugins/zcode-token-usage-statusbar/fastfetch-manager.cjs",
       "plugins/zcode-token-usage-statusbar/mobile-relay.cjs",
       "plugins/zcode-token-usage-statusbar/hooks/hooks.json",

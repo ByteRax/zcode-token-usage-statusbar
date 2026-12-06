@@ -341,6 +341,224 @@ const findRoot = (body) => body.querySelector('.zu-ud-dlg');
 const findBody = (body) => body.querySelector('.zu-ud-body');
 function allTags(el, out = []) { for (const c of el.children) { out.push(c); allTags(c, out); } return out; }
 
+test('图表下钻搜索：输入法组合期间查询成功、失败或超时不重建输入框', async () => {
+  for (const outcome of ['ready', 'error', 'timeout']) {
+    const requestTimers = [];
+    const h = load({
+      setTimeout(fn, ms) {
+        if (ms !== 12000) return setTimeout(fn, ms);
+        const timer = { fn, cancelled: false, unref() {} };
+        requestTimers.push(timer);
+        return timer;
+      },
+      clearTimeout(timer) {
+        if (timer && requestTimers.includes(timer)) timer.cancelled = true;
+        else clearTimeout(timer);
+      },
+    }, { realCore: true });
+    const { btn } = mkTrigger(h.body);
+    h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+      { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+    const input = findRoot(h.body).querySelector('input.zu-ud-in');
+    input.focus();
+    input.value = 'z';
+    input.dispatch('input');
+    assert.ok(h.ctx.zuUdDebounce, '组合前已有去抖');
+    input.dispatch('compositionstart');
+    assert.equal(h.ctx.zuUdDebounce, 0, '开始组合后取消旧去抖');
+    input.value = 'zhong';
+    input.dispatch('input', { isComposing: true });
+    if (outcome === 'ready') {
+      h.req.deliver(0, okEnv(h.req, 0, { view: 'requests', scopeKey: 'local:session:sess_main', items: [] }));
+    } else if (outcome === 'error') {
+      h.req.deliver(0, { ok: false, status: 'error', reason: 'busy' });
+    } else {
+      assert.equal(requestTimers.length, 1);
+      requestTimers[0].fn();
+    }
+    assert.equal(h.ctx.zuUdTabState('requests').st, outcome === 'ready' ? 'ready' : 'error', outcome + ' 更新状态');
+    assert.equal(findRoot(h.body).querySelector('input.zu-ud-in'), input, outcome + ' 保留原输入框');
+    assert.equal(input.isConnected, true, outcome + ' 输入框仍在文档中');
+    assert.equal(h.doc.activeElement, input, outcome + ' 保持焦点');
+    assert.equal(h.ctx.zuUdComposing, true, outcome + ' 保持组合态');
+    input.value = '中';
+    input.dispatch('compositionend');
+    input.value = '中文';                                            /* 浏览器可能在 compositionend 后派发最终 input */
+    input.dispatch('input');
+    await tick();
+    const updated = findRoot(h.body).querySelector('input.zu-ud-in');
+    assert.notEqual(updated, input, outcome + ' 组合结束后刷新');
+    assert.equal(updated.value, '中文', outcome + ' 保留最终输入');
+    assert.equal(h.doc.activeElement, updated, outcome + ' 重绘后归还焦点');
+    assert.equal(findBody(h.body).getAttribute('data-state'), outcome === 'ready' ? 'ready' : 'error');
+    await new Promise((resolve) => setTimeout(resolve, 330));
+    assert.equal(h.req.sent.at(-1).extra.filters.q, '中文', outcome + ' 按最终词查询');
+    assert.equal(h.req.sent.at(-1).extra.filters.chartRange, true, outcome + ' 保留图表筛选');
+    h.ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('输入法待刷新时切页、范围失效或关闭：立即生效且旧输入框事件不串页', async () => {
+  for (const action of ['tab', 'invalidate', 'close']) {
+    const h = load({}, { realCore: true });
+    const { btn } = mkTrigger(h.body);
+    h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+      { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+    const input = findRoot(h.body).querySelector('input.zu-ud-in');
+    input.focus(); input.dispatch('compositionstart'); input.value = 'zhong'; input.dispatch('input', { isComposing: true });
+    h.req.deliver(0, okEnv(h.req, 0, { view: 'requests', scopeKey: 'local:session:sess_main', items: [] }));
+    assert.equal(h.ctx.zuUdRenderPending, true);
+    if (action === 'tab') h.ctx.zuUdSwitchTab('models');
+    else if (action === 'invalidate') h.ctx.zuUdInvalidateScope();
+    else h.ctx.window.__zusageUsageDetail.close();
+    const sent = h.req.sent.length;
+    input.value = '旧输入'; input.dispatch('compositionend'); input.dispatch('input');
+    await tick();
+    assert.equal(input.isConnected, false, action + ' 立即移除旧输入框');
+    assert.equal(h.ctx.zuUdRenderPending, false, action + ' 清理延后刷新');
+    assert.equal(h.ctx.zuUdRenderTimer, 0, action + ' 无延后定时器');
+    assert.equal(h.req.sent.length, sent, action + ' 旧输入框事件不发查询');
+    if (action === 'tab') assert.equal(h.ctx.zuUdTabState('models').q, '', '旧输入框事件不污染新页搜索词');
+    if (action === 'invalidate') assert.equal(findBody(h.body).getAttribute('data-state'), 'unavailable');
+    if (action !== 'close') h.ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('输入法组合中切页再切回：按搜索框当前词查询，不显示旧表', () => {
+  for (const replyDuringComposition of [false, true]) {
+    const h = load({}, { realCore: true });
+    const { btn } = mkTrigger(h.body);
+    h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+      { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+    const firstReply = () => h.req.deliver(0, okEnv(h.req, 0, {
+      view: 'requests', scopeKey: 'local:session:sess_main', items: [{ modelId: 'OLD-ROW', total: 1 }]
+    }));
+    if (!replyDuringComposition) firstReply();
+    const input = findRoot(h.body).querySelector('input.zu-ud-in');
+    input.focus(); input.value = 'new'; input.dispatch('input');
+    assert.ok(h.ctx.zuUdDebounce, '开始组合前已有未执行的搜索');
+    input.dispatch('compositionstart');
+    if (replyDuringComposition) firstReply();
+    h.body.querySelectorAll('[role="tab"]').find((el) => el.textContent === '模型').dispatch('click');
+    const modelRequest = h.req.sent.length - 1;
+    h.req.deliver(modelRequest, okEnv(h.req, modelRequest, { view: 'models', scopeKey: 'local:session:sess_main', items: [] }));
+    const before = h.req.sent.length;
+    h.body.querySelectorAll('[role="tab"]').find((el) => el.textContent === '请求').dispatch('click');
+    assert.equal(h.req.sent.length, before + 1, '切回原页应重新查询');
+    assert.equal(h.req.sent.at(-1).extra.filters.q, 'new', '查询与搜索框当前词一致');
+    assert.equal(findBody(h.body).getAttribute('data-state'), 'loading', '旧表不冒充新词结果');
+    h.ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('图表下钻分页：完整后端错误信封不推进页边界，成功和部分成功照常推进', () => {
+  for (const status of ['unavailable', 'error', 'ready', 'partial']) {
+    const h = load({}, { realCore: true });
+    const { btn } = mkTrigger(h.body);
+    h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+      { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+    h.req.deliver(0, okEnv(h.req, 0, {
+      view: 'requests', scopeKey: 'local:session:sess_main', items: [{ modelId: 'page1', total: 1 }], nextCursor: 'c2'
+    }));
+    h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((el) => el.textContent === '下一页').dispatch('click');
+    const success = status === 'ready' || status === 'partial';
+    h.req.deliver(1, okEnv(h.req, 1, {
+      ok: success, status, reason: success ? null : 'cursor_stale', view: 'requests', scopeKey: 'local:session:sess_main',
+      items: success ? [{ modelId: 'page2', total: 2 }] : []
+    }));
+    const stack = Array.from(h.ctx.zuUdTabState('requests').stack);
+    assert.deepEqual(stack, success ? [null, 'c2'] : [null], status + ' 的边界栈');
+    const prev = h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((el) => el.textContent === '上一页');
+    assert.equal(prev.disabled, !success, status + ' 的上一页状态');
+    assert.equal(findBody(h.body).getAttribute('data-state'), status, '保留原结果状态');
+    h.ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('图表下钻首页完整错误不缓存，重试重新查询并缓存成功结果', () => {
+  const h = load({}, { realCore: true });
+  const { btn } = mkTrigger(h.body);
+  h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+    { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+  h.req.deliver(0, okEnv(h.req, 0, {
+    ok: false, status: 'error', reason: 'timeout', view: 'requests', scopeKey: 'local:session:sess_main',
+    items: [{ modelId: 'ERROR-ROW' }]
+  }));
+  assert.equal(h.ctx.zuUdCache.size, 0, '错误信封不进入缓存');
+  assert.equal(h.ctx.zuUdTabState('requests').items.length, 0, '不采纳错误信封内的行');
+  findBody(h.body).querySelectorAll('button').find((el) => el.textContent === '重试').dispatch('click');
+  assert.equal(h.req.sent.length, 2, '点击重试产生新请求');
+  assert.equal(h.req.sent[1].extra.cursor, null);
+  h.req.deliver(1, okEnv(h.req, 1, {
+    view: 'requests', scopeKey: 'local:session:sess_main', items: [{ modelId: 'FRESH' }]
+  }));
+  assert.equal(h.ctx.zuUdCache.size, 1, '成功首页进入缓存');
+  assert.ok(findBody(h.body).textContent.includes('FRESH'));
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
+test('图表下钻分页错误保留已成功数据，重试绕过已缓存首页', () => {
+  const h = load({}, { realCore: true });
+  const { btn } = mkTrigger(h.body);
+  h.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+    { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+  h.req.deliver(0, okEnv(h.req, 0, {
+    view: 'requests', scopeKey: 'local:session:sess_main', items: [{ modelId: 'PAGE-ONE' }], nextCursor: 'c2'
+  }));
+  h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((el) => el.textContent === '下一页').dispatch('click');
+  h.req.deliver(1, okEnv(h.req, 1, {
+    ok: false, status: 'error', reason: 'timeout', view: 'requests', scopeKey: 'local:session:sess_main',
+    items: [{ modelId: 'ERROR-ROW' }]
+  }));
+  const page = h.ctx.zuUdTabState('requests');
+  assert.deepEqual(Array.from(page.stack), [null], '失败不推进边界栈');
+  assert.deepEqual(Array.from(page.items, (item) => item.modelId), ['PAGE-ONE'], '失败不覆盖成功的行');
+  assert.equal(h.ctx.zuUdCache.size, 1, '只有成功首页被缓存');
+  findBody(h.body).querySelectorAll('button').find((el) => el.textContent === '重试').dispatch('click');
+  assert.equal(h.req.sent.length, 3, '重试未命中旧首页缓存');
+  assert.equal(h.req.sent[2].extra.cursor, null, '重试从首页查询');
+  h.req.deliver(2, okEnv(h.req, 2, {
+    view: 'requests', scopeKey: 'local:session:sess_main', items: [{ modelId: 'FRESH' }]
+  }));
+  assert.ok(findBody(h.body).textContent.includes('FRESH'));
+  assert.ok(!findBody(h.body).textContent.includes('PAGE-ONE'));
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
+test('图表下钻直达请求页，携带身份和时间并显示清除入口', async () => {
+  const { ctx, doc, body, req } = load({}, { realCore: true });
+  const { btn } = mkTrigger(body);
+  ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_main' }, btn,
+    { view: 'requests', chartFilter: { model: 'm', provider: 'p', agent: 'a', fromMs: 1000, toMs: 2000 } });
+  await tick();
+  assert.equal(req.sent[0].action, 'usage-detail-requests');
+  assert.equal(req.sent[0].extra.filters.model, 'm');
+  assert.equal(req.sent[0].extra.filters.provider, 'p');
+  assert.equal(req.sent[0].extra.filters.agent, 'a');
+  assert.equal(req.sent[0].extra.filters.chartRange, true);
+  assert.equal(req.sent[0].extra.filters.fromMs, 1000);
+  assert.ok(body.textContent.includes('图表筛选'));
+  assert.ok(allTags(body).some((el) => el.textContent === '清除筛选'));
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('图表进入项目详情后切页仍保留带空格的项目路径', async () => {
+  const h = load({}, { realCore: true });
+  const { btn } = mkTrigger(h.body);
+  h.ctx.window.__zusageUsageDetail.open('project',
+    { projectId: 'p1', directory: '/repo ', chartProjectExact: true }, btn,
+    { view: 'requests', chartFilter: { model: 'm', fromMs: 1000, toMs: 2000 } });
+  await tick();
+  assert.equal(h.req.sent[0].extra.scope.directory, '/repo ');
+  assert.equal(h.req.sent[0].extra.scope.chartProjectExact, true);
+  assert.equal(h.ctx.zuUdScopeKey, 'local:project:/repo ');
+  await clickTab(h.body, '总览');
+  assert.equal(h.req.sent.at(-1).action, 'usage-detail-overview');
+  assert.equal(h.req.sent.at(-1).extra.scope.directory, '/repo ');
+  assert.equal(h.req.sent.at(-1).extra.scope.chartProjectExact, true);
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
 /* ---------- v535 密度 detail 档「趋势 · 分布」直跳链路（07 入口 → open 第 4 参）---------- */
 test('v535 直跳：opts.view=trend → 首查即 trend、不发 overview；非法 view 忽略回 overview', async () => {
   const h1 = load();
@@ -372,7 +590,7 @@ test('v535 turn×trend：单轮无时间分布——入口不渲染趋势链接�
 
 /* ---------- 六态渲染与 partial 不冒充 ready ---------- */
 test('六态逐个注入：loading/ready/empty/partial/unavailable/error；partial 不冒充 ready；ready 注记条按 warnings 渲染；未知 warnings 不渲染', async () => {
-  const { ctx, doc, body, req } = load();
+  const { ctx, doc, body, req } = load({}, { realCore: true });
   const u = openDlg(ctx, doc, { kind: 'today' });
   await tick();
   const root = findRoot(body);
@@ -383,13 +601,13 @@ test('六态逐个注入：loading/ready/empty/partial/unavailable/error；parti
   assert.ok(dlgBody0.querySelectorAll('.zu-ud-skel').length >= 4, 'loading 骨架行');
 
   /* loading → ready（含展示质量 warning：ready + 注记条）。注意：render 重建内容节点，断言前必须重查 */
-  req.deliver(0, { ok: true, v: 1, status: 'ready', view: 'overview', scopeKey: 'local:today:', asOfMs: 1700000000000, warnings: ['range_clamped'], items: [{ total: 1234, input: 1000, output: 234, requests: 3 }] });
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', warnings: ['range_clamped'], items: [{ total: 1234, input: 1000, output: 234, requests: 3 }] }));
   await tick();
   const dlgBody = findBody(body);
   assert.equal(dlgBody.getAttribute('data-state'), 'ready', 'ready 落 DOM');
   const notebar = dlgBody.querySelector('.zu-ud-notebar');
   assert.ok(notebar, 'ready + 展示质量 warnings 出注记条');
-  assert.ok(notebar.textContent.includes('时间范围已收窄到 366 天上限'), 'warnings 经枚举映射');
+  assert.ok(notebar.textContent.includes('已截取最近 366 天'), 'warnings 经枚举映射');
 
   /* partial：数据 + 注记，不冒充 ready（经 tab 点击切换到 requests） */
   ctx.window.__zusageUsageDetail.close();
@@ -400,7 +618,7 @@ test('六态逐个注入：loading/ready/empty/partial/unavailable/error；parti
   await tick();
   assert.equal(req.sent[req.sent.length - 1].action, 'usage-detail-requests', '切页签发 requests 请求');
   assert.equal(findBody(body).getAttribute('data-state'), 'loading');
-  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'partial', view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000001, warnings: ['unlinked_sessions', 'mystery_unknown_code'], items: [{ modelId: 'glm-5.3', input: 10, output: 5, completedAt: 1700000000000 }] });
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { status: 'partial', view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000001, warnings: ['unlinked_sessions', 'mystery_unknown_code'], items: [{ modelId: 'glm-5.3', input: 10, output: 5, completedAt: 1700000000000 }] }));
   await tick();
   const b3 = findBody(body);
   assert.equal(b3.getAttribute('data-state'), 'partial', 'partial 状态落 DOM（不冒充 ready）');
@@ -415,7 +633,7 @@ test('六态逐个注入：loading/ready/empty/partial/unavailable/error；parti
   await tick();
   tabs()[1].dispatch('click');
   await tick();
-  req.deliver(req.sent.length - 1, { ok: false, reason: 'timeout' });
+  req.deliver(req.sent.length - 1, { ok: false, status: 'error', reason: 'timeout' });
   await tick();
   const b4 = findBody(body);
   assert.equal(b4.getAttribute('data-state'), 'error');
@@ -429,11 +647,11 @@ test('六态逐个注入：loading/ready/empty/partial/unavailable/error；parti
   await tick();
   tabs()[1].dispatch('click');
   await tick();
-  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'unavailable', view: 'requests', reason: 'db_missing', scopeKey: 'local:today:' });
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { ok: false, status: 'unavailable', view: 'requests', reason: 'db_missing', scopeKey: 'local:today:' }));
   await tick();
   const b5 = findBody(body);
   assert.equal(b5.getAttribute('data-state'), 'unavailable');
-  assert.ok(b5.textContent.includes('本地用量库缺失'), 'unavailable reason 映射');
+  assert.ok(b5.textContent.includes('未找到本地用量数据库'), 'unavailable reason 映射');
   assert.ok(!b5.querySelector('.zu-ud-tbl'), 'unavailable 无数据表');
 
   /* empty：空态省略键（无 nextCursor/coverage/dataTimeRange），页脚「已加载 0 条」且无「共 N 条」 */
@@ -442,7 +660,7 @@ test('六态逐个注入：loading/ready/empty/partial/unavailable/error；parti
   await tick();
   tabs()[1].dispatch('click');
   await tick();
-  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'empty', view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000002 });
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { status: 'empty', view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000002 }));
   await tick();
   const b6 = findBody(body);
   assert.equal(b6.getAttribute('data-state'), 'empty');
@@ -1065,12 +1283,13 @@ test('P4 趋势：turn 无入口；today 按需发一次查询（sort=time_desc�
 });
 
 test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async () => {
-  const { ctx, doc, body, req } = load();
+  const { ctx, doc, body, req } = load({}, { realCore: true });
   openDlg(ctx, doc, { kind: 'today' });
   await tick();
   body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '趋势').dispatch('click');
   await tick();
-  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'unavailable', view: 'trend', scopeKey: 'local:today:', reason: 'sample_capped', asOfMs: 1700000000000, meta: { candidateRows: 20001 }, items: [] });
+  const i = req.sent.length - 1;
+  req.deliver(i, okEnv(req, i, { ok: false, status: 'unavailable', view: 'trend', scopeKey: 'local:today:', reason: 'sample_capped', meta: { candidateRows: 20001 }, items: [] }));
   await tick();
   const b = findBody(body);
   assert.equal(b.getAttribute('data-state'), 'unavailable');
@@ -1081,7 +1300,7 @@ test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async
 
 /* ---------- P4 百分位（specs/usage-detail-history.md §2，规格裁决②按需触发） ---------- */
 test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样本不足」、unavailable 显原因与候选行、再次点击发新查询', async () => {
-  const { ctx, doc, body, req } = load();
+  const { ctx, doc, body, req } = load({}, { realCore: true });
   openDlg(ctx, doc, { kind: 'today' });
   await tick();
   req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 3 }] }));
@@ -1110,12 +1329,22 @@ test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样
   await tick();
   assert.equal(req.sent.length, i + 2, 'P4：再次点击发新查询');
   const j = req.sent.length - 1;
-  req.deliver(j, { ok: true, v: 1, status: 'unavailable', view: 'percentiles', scopeKey: 'local:today:', reason: 'sample_capped', asOfMs: 1700000000000, meta: { candidateRows: 30000 }, items: [] });
+  req.deliver(j, okEnv(req, j, { ok: false, status: 'unavailable', view: 'percentiles', scopeKey: 'local:today:', reason: 'sample_capped', meta: { candidateRows: 30000 }, items: [{ metric: 'tps', p50Tps: 98765 }] }));
   await tick();
   const b2 = findBody(body);
   assert.equal(b2.getAttribute('data-state'), 'ready', 'percentiles 是总览内的区，总览自身仍 ready');
   assert.ok(b2.textContent.includes('数据量超出采样上限'), 'unavailable 原因文案');
   assert.ok(b2.textContent.includes('30000'), 'meta.candidateRows 提示');
+  assert.equal(ctx.zuUdPct.items.length, 0, '不采纳错误信封的统计行');
+  assert.ok(!b2.textContent.includes('98765'), '错误行不展示');
+  btn().dispatch('click');
+  const k = req.sent.length - 1;
+  assert.equal(k, j + 1, '错误后仍可重新计算');
+  req.deliver(k, okEnv(req, k, { ok: true, status: 'unavailable', view: 'percentiles', scopeKey: 'local:today:', reason: 'sample_capped', meta: { candidateRows: 30000 }, items: [{ metric: 'tps', p50Tps: 98765 }] }));
+  assert.equal(ctx.zuUdPct.st, 'error');
+  assert.equal(ctx.zuUdPct.reason, 'bad_output', 'ok 与状态矛盾时不采纳');
+  assert.equal(ctx.zuUdPct.items.length, 0);
+  assert.ok(findBody(body).textContent.includes('无法解析'));
   ctx.window.__zusageUsageDetail.close();
 });
 
@@ -1457,6 +1686,51 @@ test('R2-7 会话行再点即收起重渲染；轮次「下一页」追加后「
   assert.equal(findBody(body).textContent.includes('最近轮次'), false, '轮次面板已从 DOM 收起');
   assert.equal(turnBtn('上一页'), undefined);
   ctx.window.__zusageUsageDetail.close();
+});
+
+test('会话轮次分页仅成功提交边界，错误保留已成功行及原栈', () => {
+  for (const direction of ['next', 'prev']) {
+    for (const outcome of ['ready', 'partial', 'empty', 'unavailable', 'error', 'contradiction']) {
+      const h = load({}, { realCore: true });
+      openDlg(h.ctx, h.doc, { kind: 'today' });
+      h.body.querySelectorAll('[role="tab"]').find((el) => el.textContent === '会话').dispatch('click');
+      h.req.deliver(1, okEnv(h.req, 1, {
+        view: 'sessions', scopeKey: 'local:today:', items: [{ sessionId: 'sess_a', title: 'A', total: 10 }]
+      }));
+      findBody(h.body).querySelectorAll('button').find((el) => el.textContent === 'A').dispatch('click');
+      h.req.deliver(2, okEnv(h.req, 2, {
+        view: 'turns', scopeKey: 'local:session:sess_a', items: [{ total: 111 }], nextCursor: 'c2'
+      }));
+      const turnButton = (label) => h.body.querySelector('.zu-ud-turns').querySelectorAll('button').find((el) => el.textContent === label);
+      if (direction === 'prev') {
+        turnButton('下一页').dispatch('click');
+        h.req.deliver(3, okEnv(h.req, 3, {
+          view: 'turns', scopeKey: 'local:session:sess_a', items: [{ total: 222 }], nextCursor: 'c3'
+        }));
+      }
+      const originalItems = direction === 'next' ? [111] : [111, 222];
+      const originalStack = direction === 'next' ? [null] : [null, 'c2'];
+      turnButton(direction === 'next' ? '下一页' : '上一页').dispatch('click');
+      const i = h.req.sent.length - 1;
+      assert.equal(h.req.sent[i].extra.cursor, direction === 'next' ? 'c2' : null, '请求目标页');
+      const success = ['ready', 'partial', 'empty'].includes(outcome);
+      h.req.deliver(i, okEnv(h.req, i, {
+        ok: success || outcome === 'contradiction', status: outcome === 'contradiction' ? 'unavailable' : outcome,
+        reason: success ? null : 'timeout', view: 'turns', scopeKey: 'local:session:sess_a',
+        items: outcome === 'empty' ? [] : [{ total: 999 }]
+      }));
+      const turns = h.ctx.zuUdTurns;
+      const expectedStack = success ? (direction === 'next' ? [null, 'c2'] : [null]) : originalStack;
+      const expectedItems = success
+        ? (direction === 'next' ? originalItems.concat(outcome === 'empty' ? [] : [999]) : (outcome === 'empty' ? [] : [999]))
+        : originalItems;
+      assert.deepEqual(Array.from(turns.stack), expectedStack, direction + ' ' + outcome + ' 边界');
+      assert.deepEqual(Array.from(turns.items, (item) => item.total), expectedItems, direction + ' ' + outcome + ' 行');
+      assert.equal(turns.st, outcome === 'contradiction' ? 'error' : outcome, direction + ' ' + outcome + ' 状态');
+      if (outcome === 'contradiction') assert.equal(turns.reason, 'bad_output');
+      h.ctx.window.__zusageUsageDetail.close();
+    }
+  }
 });
 
 test('R2-8 导出趋势：前四列（起止毫秒 / 标签 / 状态）取自行原键，不再全空', async () => {
@@ -2350,7 +2624,9 @@ test('v552 请求页签：模型列的供应商标识超过 14 个字符时截�
   await clickTab(h.body, '请求');
   h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: [
     { modelId: 'glm-5.4', providerId: 'account:bigmodel-individual-coding-plan', input: 7, output: 3, total: 10, completedAt: 1700000000000 },
-    { modelId: 'glm-5.4', providerId: 'openrouter', input: 1, output: 1, total: 2, completedAt: 1700000000001 }
+    { modelId: 'glm-5.4', providerId: 'openrouter', input: 1, output: 1, total: 2, completedAt: 1700000000001 },
+    { modelId: 'glm-5.4', providerId: '12345678901234', input: 1, output: 1, total: 2, completedAt: 1700000000002 },
+    { modelId: 'glm-5.4', providerId: '123456789012345', input: 1, output: 1, total: 2, completedAt: 1700000000003 }
   ] }));
   await tick();
   const rows = findBody(h.body).querySelectorAll('tr');
@@ -2359,6 +2635,10 @@ test('v552 请求页签：模型列的供应商标识超过 14 个字符时截�
   assert.equal(subOf(1).title, 'account:bigmodel-individual-coding-plan', '全文在 title 里');
   assert.equal(subOf(2).textContent, 'openrouter', '短标识原样');
   assert.equal(subOf(2).title, 'openrouter', '短标识也带 title');
+  assert.equal(subOf(3).textContent, '12345678901234', '14 字符不截短');
+  assert.equal(subOf(3).title, '12345678901234');
+  assert.equal(subOf(4).textContent, '12345678901234…', '15 字符按边界截短');
+  assert.equal(subOf(4).title, '123456789012345');
   h.ctx.window.__zusageUsageDetail.close();
 });
 

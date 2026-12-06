@@ -20,7 +20,7 @@
 | `runtime_lock.py` / `release_unpack.py` | 跨进程锁、可信同步与受限安全解包 |
 | `marketplace.json` | 本地源码市场入口 |
 | `src/sysmon/` + `scripts/build_sysmon.py` | 系统资源采样器 `sysmon-client.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致） |
-| `src/pet/` + `scripts/build_pet.py` | 宠物素材库与智能伙伴 3.0 主进程服务 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；`scripts/build_pet_anim_ext.py` 是依赖 Pillow 的开发用派生脚本，不进一键守卫） |
+| `src/pet/` + `scripts/build_pet.py` | 宠物素材库与智能伙伴（PC4）主进程服务 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；`scripts/build_pet_anim_ext.py` 是依赖 Pillow 的开发用派生脚本，不进一键守卫） |
 | `resmon_tool.py` | 资源监控与性能优化中心的只读体检 CLI（`/resource-monitor` 命令背后） |
 | `plugins/zcode-token-usage-statusbar/` | 可独立分发的插件包、命令、技能、钩子与运行文件副本 |
 | `sync_plugin.py` | 从根运行文件同步插件副本（先构建桌面、额度、模型拉取与采样器产物），`--check` 检查漂移 |
@@ -30,7 +30,7 @@
 
 插件专有入口位于包内：`overlay_install.py` 管理浮层安装；`token_rate.py` 查询逐问速率；`hooks/session-start.py` 处理会话启动；`hooks/prompt-submit.py` 记录提问并注入上一轮速率背景行。
 
-历史规格目录 `specs/` 已整体删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码注释、测试说明与事件记录类文档里残留的 `specs/…` 提法指的是历史文件，不对应工作树里的任何路径；现行行为契约以源码、测试与 `scripts/check_*.py` 为准，规则层的判断类残句在 [docs/rules/](rules/)。
+`specs/` 里栈基（#712 系列分叉点）之后仍活跃维护的规格保留（市场、PC4、会话资源、统计中心等 35 份），其余历史规格已删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码注释、测试说明与文档里残留的 `specs/…` 提法如指向已删文件，不对应工作树里的任何路径；现行行为契约以源码与测试为准，规则层在 [docs/rules/](rules/)。
 
 ## 为什么插件仍需要客户端注入
 
@@ -99,6 +99,7 @@ node --test tests/*.test.cjs
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 python3 scripts/build_sysmon.py --check
 python3 scripts/build_pet.py --check
+python3 scripts/build_corpus.py --check
 python3 sync_plugin.py --check
 ```
 

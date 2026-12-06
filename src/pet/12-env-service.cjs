@@ -1,52 +1,87 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 3.0 · 环境服务（specs/smart-pet-env-chat.md §2，F）
+ * ZCode Pet 4.0 Beta · 天气服务（D4 specs/04-weather-environment.md，PC4 Beta 重建）
  *
- * Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位。全部请求经既有 petFetchBounded
- * （03-fetch：HTTPS 强制/host 精确白名单/DNS 防重绑定/手动重定向逐跳重验/体积上限/总时限），
- * 本分片只做：同意门（sidecar weather.*，ctx.cfg() 现读）、内存缓存（IP 城市 6h、地名 7d/32、
- * 天气 1h/32）、同 key 单飞、全局 ≤2 任务、手动刷新最短 60s、瞬态退避重试至多 1 次、
- * 429 按限流处理（petFetchBounded 不透出响应头，Retry-After 读不到时用保守默认 60s，
- * 见 specs「已知差异」）、撤销同意清缓存并取消在途（epoch）。缓存只在内存；不持久化
- * 原始 IP/精确坐标；日志不含 IP/坐标/城市外正文。顶层只声明，零副作用；跨分片调用
- * petErr（00-parse）与 petFetchBounded（03-fetch）。
- * 参考移植：dsh-pet weather.ts/ip-city.ts 的缓存与归一化思路（MIT, Copyright (c) 2026
- * PC2005-cloud, pin bea9f734），实现为独立编写代码；其明文 HTTP 定位、无 429/体积/
- * 重定向/同意模型的形态一律未移植。
+ * 仅城市选择（旧 IP 定位、ipwho.is 端点、IP 同意字段与 IP 缓存全部删除）。只与两个白名单
+ * 端点通信（HTTPS GET 固定路径+固定参数）：
+ *   https://geocoding-api.open-meteo.com/v1/search   （地名候选，≤10 条）
+ *   https://api.open-meteo.com/v1/forecast           （当前天气，缓存 1h）
+ * 安全网络骨架沿用 03-fetch 的 petFetchBounded（HTTPS 强制 / host+路径白名单 / DNS 防重绑定 /
+ * 非预期 redirect 逐跳重验 / 256KiB 体积上限 / 10s 总时限 / AbortController 取消）。
+ *
+ * 注入式工厂 pc4CreateWeatherService(deps)：deps={now,https,log,root}（可测试性第一，缺省
+ * 真实实现；root 暂无落盘需求，仅保留；另注 setTimeout/clearTimeout 供定时器打桩）。测试注入
+ * 假 https/假钟即零联网。应用级单例 pc4WeatherService 在本分片末尾创建（创建期零定时器零网络
+ * 零文件 I/O）；10-companion-coordinator 以 typeof 探测 pc4WeatherService 后委托，action 名
+ * 不带 pc4- 前缀（weather-get|weather-search|weather-select|weather-refresh|weather-cancel，
+ * P1 冻结接缝）。handle(action, req, wc) → Promise<result>（回调式 reply 已废除，wc 仅留接缝
+ * 兼容）。
+ *
+ * 授权语义（D4）：req.consent !== true 一律零网络（含预览/聊天/启动/配置回填）；显式
+ * req.consent === false 视为撤权：bump placeEpoch、中止在途、清快照/缓存/候选、停自动刷新。
+ * 单一城市：select 只认本会话 search 返回的 placeId（候选注册表精确匹配，不按城市名偷换
+ * 同名地点）；select/清空/撤权 bump placeEpoch，先清旧快照、取消在途，旧回包即使成功也按
+ * 代际丢弃（不采用 newest-any-city）。天气缓存键 = placeId + epoch，1h（now<expiresAt 才
+ * 新鲜）；地名缓存 ≤7d（LRU 有界）；失败退避 60s/5m/15m/30m→cap 1h（按端点+placeId）；
+ * 全应用单飞（同地同 epoch 合并在途）；手动刷新同走缓存/退避。自动刷新只在 城市已选+
+ * consent+auto+应用可见 时由唯一的应用级 deadline 定时器驱动（停用/全窗隐藏/休眠取消，
+ * 恢复至多一次合格刷新，无补发风暴）。
+ *
+ * 快照严格有限数校验：null/undefined 不转 0，缺值不推断；坐标只在主进程内存（候选注册表
+ * 与 forecast URL 拼接），给渲染端的 view/candidates 永不含 latitude/longitude。主进程重启
+ * 后的恢复：weather-get 带入 store rendererView 的已选身份（placeId，坐标已被剥除），按
+ * placeId 在重新 search 的候选里精确认领，认领不到即失败，绝不按城市名换地点。七类 FX 映射
+ * 逐字镜像 contracts/semantic-registry.json 的 weatherPriority（数组顺序=优先级）。许可归属
+ * 常量 PC4_WEATHER_ATTRIBUTION 供 UI 常驻展示。日志不含坐标/城市外正文。
  * ------------------------------------------------------------------------- */
 
-const PET_ENV_PROTOCOL = 1;
-const PET_ENV_LIMIT_BYTES = 256 * 1024;
-const PET_ENV_TOTAL_MS = 10000;
-const PET_ENV_GEO_TTL_MS = 7 * 24 * 3600 * 1000;
-const PET_ENV_GEO_MAX = 32;
-const PET_ENV_WEATHER_TTL_MS = 3600 * 1000;
-const PET_ENV_WEATHER_MAX = 32;
-const PET_ENV_IP_TTL_MS = 6 * 3600 * 1000;
-const PET_ENV_TASKS_MAX = 2;
-const PET_ENV_REFRESH_MIN_MS = 60000;
-const PET_ENV_RETRY_BACKOFF_MS = 400;
-const PET_ENV_RATE_LIMIT_DEFAULT_SEC = 60;
+const PC4_WEATHER_PROTOCOL = 2;
+const PC4_WEATHER_LIMIT_BYTES = 256 * 1024;
+const PC4_WEATHER_TOTAL_MS = 10000;
+const PC4_WEATHER_SNAP_TTL_MS = 3600 * 1000;              // 天气缓存 1h（now < expiresAt 才新鲜）
+const PC4_WEATHER_GEO_TTL_MS = 7 * 24 * 3600 * 1000;      // 地名缓存 ≤7d
+const PC4_WEATHER_OBS_MAX_AGE_MS = 7 * 24 * 3600 * 1000;  // observedAt 合理性窗口（±7d）
+const PC4_WEATHER_GEO_CACHE_MAX = 32;
+const PC4_WEATHER_WX_CACHE_MAX = 8;
+const PC4_WEATHER_CANDIDATES_MAX = 10;
+const PC4_WEATHER_REGISTRY_MAX = 64;                      // 本会话候选注册表（含坐标，私有）
+const PC4_WEATHER_TASKS_MAX = 2;
+const PC4_WEATHER_AUTO_FIRST_MS = 5000;                   // 有选中城市但无新鲜快照时的自动刷新时延
+const PC4_WEATHER_QUERY_MAX_CP = 80;
+const PC4_WEATHER_BACKOFF_STEPS_MS = [60000, 300000, 900000, 1800000];
+const PC4_WEATHER_BACKOFF_CAP_MS = 3600000;
 
-const PET_ENV_REQ_KEYS = {
-  "pet-lib-env-get": ["action", "requestId"],
-  /* v594：latitude/longitude 成对可选，仅 city 模式点选候选时带（候选来自本服务自己的 ambiguous 回执） */
-  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country", "latitude", "longitude"],
-  "pet-lib-env-cancel": ["action", "requestId"],
+const PC4_WEATHER_ATTRIBUTION = { text: "Weather data by Open-Meteo.com", url: "https://open-meteo.com/" };
+
+const PC4_WEATHER_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
+const PC4_WEATHER_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
+const PC4_WEATHER_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
+const PC4_WEATHER_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
+const PC4_WEATHER_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
+
+const PC4_WEATHER_REQ_KEYS = {
+  "weather-get": ["action", "requestId", "consent", "city"],
+  "weather-search": ["action", "requestId", "consent", "query"],
+  "weather-select": ["action", "requestId", "consent", "placeId"],
+  "weather-refresh": ["action", "requestId", "consent", "mode", "auto", "visible"],
+  "weather-cancel": ["action", "requestId"],
 };
-const PET_ENV_ACTIONS = ["pet-lib-env-get", "pet-lib-env-query", "pet-lib-env-cancel"];
+const PC4_WEATHER_ACTIONS = ["weather-get", "weather-search", "weather-select", "weather-refresh", "weather-cancel"];
 
-const PET_ENV_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
-const PET_ENV_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
-const PET_ENV_IP_ROUTE = { hosts: ["ipwho.is"], pathRe: /^\/$/ };
-const PET_ENV_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
-const PET_ENV_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
-const PET_ENV_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
-/* success 必须列进 fields：带 fields 时 ipwho.is 只返回列出的字段，不列就没有 success，下面的采信规则会把成功判成 unavailable（v594 真机实证） */
-const PET_ENV_IP_URL = "https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude,timezone.id";
+/* 七类 FX（contracts/semantic-registry.json weatherPriority 逐字镜像；数组顺序=优先级，
+ * heat/wind 无高优先级：仅当前面各类都不命中且字段为有效有限数时才判定）。 */
+const PC4_WEATHER_FX_CLASSES = [
+  { id: "thunder", codes: [95, 96, 99] },
+  { id: "snow", codes: [71, 73, 75, 77, 85, 86] },
+  { id: "rain", codes: [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82] },
+  { id: "frost", codes: [48] },
+  { id: "fog", codes: [45] },
+  { id: "heat", codes: [], minTempC: 35 },
+  { id: "wind", codes: [], minWindKph: 40 },
+];
 
-/* 服务侧错误：复用 petErr 的 code 集；consent_required / ambiguous / not_found / busy /
- * rate_limited 不在 00-parse 表里，petErr 会原样带 code（envelope 由 G 的分发器整形）。 */
-function petEnvFail(code, extra) {
+/* ---------- 纯函数 ---------- */
+
+function pc4WeatherFail(code, extra) {
   const e = petErr(code, code);
   if (extra && typeof extra === "object") {
     const ks = Object.keys(extra);
@@ -55,205 +90,194 @@ function petEnvFail(code, extra) {
   return e;
 }
 
-function petEnvNumIn(v, lo, hi) {
+function pc4WeatherNumIn(v, lo, hi) {
   if (typeof v !== "number" || !isFinite(v) || v < lo || v > hi) return null;
   return v;
 }
 
-/* 城市名归一：小写、去空白、去一个「市/县/区/旗」后缀（去后不足 2 码点则保留原名）。
- * 参考 dsh weather.ts 的备选名思路，独立实现。 */
-function petEnvNormCity(s) {
+/* 城市名归一（与渲染端 zuPetEnvNormCity 同规则）：小写、去空白、去一个「市/县/区/旗」后缀
+ * （去后不足 2 码点则保留原名）。只作缓存键/查询归一，不作地点身份（身份=placeId）。 */
+function pc4WeatherNormCity(s) {
   let t = String(s || "").trim().toLowerCase().replace(/\s+/g, "");
   const stripped = t.replace(/(市|县|区|旗)$/, "");
   if (stripped.length >= 2) t = stripped;
   return t;
 }
 
-function petEnvClassify(e) {
-  const code = e && typeof e.code === "string" ? e.code : "";
-  if (code === "cancelled") return { error: "cancelled" };
-  if (code === "timeout") return { error: "timeout" };
-  if (code === "rate_limited") return { error: "rate_limited", retryAfterSec: e.retryAfterSec || PET_ENV_RATE_LIMIT_DEFAULT_SEC };
-  if (code === "http_error" && e.httpStatus === 429) return { error: "rate_limited", retryAfterSec: PET_ENV_RATE_LIMIT_DEFAULT_SEC };
-  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
-    code === "redirect_rejected" || code === "too_large" || code === "bad_json" || code === "manifest_bad_field") {
-    return { error: "unavailable" };
-  }
-  return { error: "network" };
+function pc4WeatherPlaceLabel(name, admin1, country) {
+  const parts = [];
+  if (typeof name === "string" && name) parts.push(name);
+  if (typeof admin1 === "string" && admin1) parts.push(admin1);
+  if (typeof country === "string" && country) parts.push(country);
+  return parts.join(" · ");
 }
 
-function petEnvEnvFailFrom(e) {
-  const cls = petEnvClassify(e);
-  const err = petEnvFail(cls.error);
-  if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
-  return err;
-}
-
-/* 地名候选过滤：形状与范围逐项校验，非法候选剔除；最多 5 条。 */
-function petEnvCandidates(json) {
+/* Open-Meteo geocoding 响应 → 校验后的候选（含坐标，私有；≤10 条）。缺 id/名字/坐标的剔除：
+ * placeId 必须来自服务端稳定 id，不合成——身份不合成才能保证 select 不被同名偷换。 */
+function pc4WeatherCandidatesFromGeo(json) {
   const raw = json && typeof json === "object" && Array.isArray(json.results) ? json.results : [];
   const out = [];
-  for (let i = 0; i < raw.length && out.length < 5; i++) {
+  for (let i = 0; i < raw.length && out.length < PC4_WEATHER_CANDIDATES_MAX; i++) {
     const r = raw[i];
     if (!r || typeof r !== "object") continue;
+    if (!Number.isInteger(r.id) || r.id <= 0) continue;
     const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : null;
-    const lat = petEnvNumIn(r.latitude, -90, 90);
-    const lon = petEnvNumIn(r.longitude, -180, 180);
+    const lat = pc4WeatherNumIn(r.latitude, -90, 90);
+    const lon = pc4WeatherNumIn(r.longitude, -180, 180);
     if (!name || lat === null || lon === null) continue;
+    const admin1 = typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null;
+    const country = typeof r.country === "string" ? r.country : null;
+    const cc = typeof r.country_code === "string" ? r.country_code.toUpperCase() : null;
     out.push({
+      placeId: String(r.id),
       name: name,
-      admin1: typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null,
-      country: typeof r.country === "string" ? r.country : null,
-      countryCode: typeof r.country_code === "string" ? r.country_code.toUpperCase() : null,
-      latitude: lat, longitude: lon,
+      admin1: admin1,
+      country: country,
+      countryCode: cc,
+      label: pc4WeatherPlaceLabel(name, admin1, country),
+      latitude: lat,
+      longitude: lon,
     });
   }
   return out;
 }
 
-/* 严格同名 + 国家匹配：恰一条命中才采用；否则返回 null（调用方给 ambiguous/not_found）。 */
-function petEnvPickCandidate(cands, city, country) {
-  const norm = petEnvNormCity(city);
-  const wantCountry = typeof country === "string" && country ? country.toUpperCase() : null;
-  let hit = null;
-  let hits = 0;
-  for (let i = 0; i < cands.length; i++) {
-    const c = cands[i];
-    if (petEnvNormCity(c.name) !== norm) continue;
-    if (wantCountry && c.countryCode !== wantCountry) continue;
-    hit = c;
-    hits++;
-  }
-  return hits === 1 ? hit : null;
+/* 候选 → 渲染端形状：剥坐标（坐标只在主进程内存+持久化私有）。 */
+function pc4WeatherCandidateView(c) {
+  return {
+    placeId: c.placeId,
+    name: c.name,
+    admin1: c.admin1,
+    country: c.country,
+    countryCode: c.countryCode,
+    label: c.label,
+  };
 }
 
-/* 候选点选（v594）：归一化同名 + 坐标逐值相等，恰一条命中才算；否则返回 null（调用方照旧回 ambiguous 并重列候选，不替用户改选）。
-   坐标来自本服务自己发出的 ambiguous 回执，渲染端原样带回；只用来在候选里认人，不拼进任何 URL。 */
-function petEnvPickByCoords(cands, city, pick) {
-  const norm = petEnvNormCity(city);
-  let hit = null;
-  let hits = 0;
-  for (let i = 0; i < cands.length; i++) {
-    const c = cands[i];
-    if (petEnvNormCity(c.name) !== norm) continue;
-    if (c.latitude !== pick.latitude || c.longitude !== pick.longitude) continue;
-    hit = c;
-    hits++;
-  }
-  return hits === 1 ? hit : null;
-}
-
-function petEnvCoordIn(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
-
-/* Open-Meteo forecast → 视图。缺字段 = null（不用 0 冒充）；整块缺失返回 null。 */
-function petEnvViewFromForecast(json, place, fetchedAt) {
+/* Open-Meteo forecast → 快照（严格校验；缺字段=null 不转 0；current 整块缺失=null）。
+ * observedAt 须可解析且与抓取时刻相差 ≤7d（「合理」），否则按缺失。 */
+function pc4WeatherSnapshotFromForecast(json, place, placeEpoch, fetchedAt) {
   const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
   const cur = o && o.current && typeof o.current === "object" && !Array.isArray(o.current) ? o.current : null;
   if (!cur) return null;
-  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) && cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
-  const oa = typeof cur.time === "string" && cur.time && !isNaN(Date.parse(cur.time)) ? cur.time : null;
+  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) &&
+    cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
+  let oa = null;
+  if (typeof cur.time === "string" && cur.time) {
+    const t = Date.parse(cur.time);
+    if (!isNaN(t) && Math.abs(fetchedAt - t) <= PC4_WEATHER_OBS_MAX_AGE_MS) oa = cur.time;
+  }
   return {
-    city: place.city || null,
-    admin1: place.admin1 || null,
-    country: place.country || null,
-    countryCode: place.countryCode || null,
-    temperatureC: petEnvNumIn(cur.temperature_2m, -90, 60),
-    apparentC: petEnvNumIn(cur.apparent_temperature, -90, 60),
-    humidityPercent: petEnvNumIn(cur.relative_humidity_2m, 0, 100),
-    windKph: petEnvNumIn(cur.wind_speed_10m, 0, 500),
+    placeId: place.placeId,
+    label: place.label,
+    city: place.city,
+    admin1: place.admin1,
+    country: typeof place.country === "string" ? place.country : null,
+    countryCode: place.countryCode,
     weatherCode: wc,
+    temperatureC: pc4WeatherNumIn(cur.temperature_2m, -90, 60),
+    apparentC: pc4WeatherNumIn(cur.apparent_temperature, -90, 60),
+    windKph: pc4WeatherNumIn(cur.wind_speed_10m, 0, 500),
+    humidityPercent: pc4WeatherNumIn(cur.relative_humidity_2m, 0, 100),
     observedAt: oa,
-    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
     fetchedAt: fetchedAt,
+    expiresAt: fetchedAt + PC4_WEATHER_SNAP_TTL_MS,
     stale: false,
+    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
+    placeEpoch: placeEpoch,
   };
 }
 
-/* ipwho.is → 城市级定位（不保留 IP；坐标只在内存缓存与 weather cache key 里）。 */
-function petEnvIpCityFrom(json, at) {
-  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
-  if (!o || o.success !== true) return null;
-  const city = typeof o.city === "string" && o.city.trim() ? o.city.trim() : null;
-  const lat = petEnvNumIn(o.latitude, -90, 90);
-  const lon = petEnvNumIn(o.longitude, -180, 180);
-  if (!city || lat === null || lon === null) return null;
-  return {
-    city: city,
-    region: typeof o.region === "string" && o.region ? o.region : null,
-    country: typeof o.country === "string" && o.country ? o.country : null,
-    countryCode: typeof o.country_code === "string" ? o.country_code.toUpperCase() : null,
-    latitude: lat, longitude: lon, at: at,
-  };
+/* 七类判定（只按 PC4_WEATHER_FX_CLASSES 表；缺值不推断，其余代码→null 氛围类）。 */
+function pc4WeatherFxCategory(snap) {
+  if (!snap || typeof snap !== "object") return null;
+  const code = typeof snap.weatherCode === "number" && Number.isInteger(snap.weatherCode) &&
+    snap.weatherCode >= 0 && snap.weatherCode <= 99 ? snap.weatherCode : null;
+  for (let i = 0; i < PC4_WEATHER_FX_CLASSES.length; i++) {
+    const c = PC4_WEATHER_FX_CLASSES[i];
+    if (c.codes.length) {
+      if (code !== null && c.codes.indexOf(code) >= 0) return c.id;
+    } else if (c.id === "heat") {
+      const t = typeof snap.temperatureC === "number" && isFinite(snap.temperatureC) ? snap.temperatureC : null;
+      const a = typeof snap.apparentC === "number" && isFinite(snap.apparentC) ? snap.apparentC : null;
+      if ((t !== null && t >= c.minTempC) || (a !== null && a >= c.minTempC)) return c.id;
+    } else if (c.id === "wind") {
+      const w = typeof snap.windKph === "number" && isFinite(snap.windKph) ? snap.windKph : null;
+      if (w !== null && w >= c.minWindKph) return c.id;
+    }
+  }
+  return null;
 }
 
-function petEnvDelay(ms) {
-  return new Promise(function (resolve) {
-    const t = setTimeout(function () { resolve(); }, ms);
-    if (t && typeof t.unref === "function") t.unref();
+/* 传输层错误归类（复用 petErr code 集）：
+ * cancelled/timeout/rate_limited 原样；429 → rate_limited；http_error/白名单外/重定向拒绝/
+ * 超限/坏 JSON → unavailable；其余 → network。cancelled 与确定性 not_found 不进退避。 */
+function pc4WeatherClassify(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (code === "cancelled") return { error: "cancelled" };
+  if (code === "timeout") return { error: "timeout" };
+  if (code === "busy") return { error: "busy" };
+  if (code === "rate_limited") return { error: "rate_limited" };
+  if (code === "http_error" && e && e.httpStatus === 429) return { error: "rate_limited" };
+  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
+    code === "redirect_rejected" || code === "too_large" || code === "bad_json") {
+    return { error: "unavailable" };
+  }
+  return { error: "network" };
+}
+
+function pc4WeatherGeoUrl(query) {
+  return PC4_WEATHER_GEO_URL + encodeURIComponent(query) + "&count=" + PC4_WEATHER_CANDIDATES_MAX + "&language=zh&format=json";
+}
+
+function pc4WeatherForecastUrl(lat, lon) {
+  return PC4_WEATHER_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) +
+    "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PC4_WEATHER_FORECAST_QUERY;
+}
+
+/* 缺省传输：petFetchBounded（03-fetch）。route 白名单在此传入，URL 一律由本服务按模板拼装。 */
+function pc4WeatherDefaultHttps(url, opts) {
+  return petFetchBounded(url, {
+    route: opts && opts.route,
+    limitBytes: PC4_WEATHER_LIMIT_BYTES,
+    totalMs: PC4_WEATHER_TOTAL_MS,
+    signal: opts && opts.signal,
   });
 }
 
 /* ---------- 服务实例 ---------- */
 
-function petEnvCreate(ctx) {
-  const c = ctx || {};
-  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
-  const fetchJson = typeof c.fetchJson === "function" ? c.fetchJson : null;
-  const fetchBounded = typeof c.fetchBounded === "function" ? c.fetchBounded : petFetchBounded;
-  const now = typeof c.now === "function" ? c.now : Date.now;
-  const log = c.log || function () { };
+function pc4CreateWeatherService(deps) {
+  const d = deps || {};
+  const now = typeof d.now === "function" ? d.now : Date.now;
+  const log = typeof d.log === "function" ? d.log : function () { };
+  const httpsFetch = typeof d.https === "function" ? d.https : pc4WeatherDefaultHttps;
+  const root = typeof d.root === "string" && d.root ? d.root : null;   // 保留：当前无落盘需求
+  let persistCityFn = typeof d.persistCity === "function" ? d.persistCity : null;   // 城市落盘钩子（06 接线注入 store 特权写；可后置 setPersistCity）
+  const setTimer = typeof d.setTimeout === "function" ? d.setTimeout : function (fn, ms) {
+    const t = setTimeout(fn, ms);
+    if (t && typeof t.unref === "function") t.unref();
+    return t;
+  };
+  const clearTimer = typeof d.clearTimeout === "function" ? d.clearTimeout : function (t) { clearTimeout(t); };
+
   let seq = 0;
+  let epoch = 0;                 // placeEpoch：select/清空/撤权 bump；快照带此戳，渲染端比对
+  let authorized = false;        // 上一次收到的授权态（显式 false 触发撤权清理）
+  let selected = null;           // {placeId,city,admin1,country,countryCode,label,latitude,longitude}
+  let autoOn = false;            // 配置 refreshMode === "auto"
+  let autoVisible = false;       // 应用可见（全窗隐藏/休眠时 false）
+  let armed = false;             // 自动刷新武装（唯一 deadline 定时器的驱动条件）
+  let timer = null;
+  let dueAt = null;
 
-  const geoCache = new Map();      // key → { place, at }
-  const candCache = new Map();     // geoKey → { cands, at }：发 ambiguous 时列过的候选，点选重查时零联网认人（v594）
-  const weatherCache = new Map();  // "lat,lon" → { view, at }
-  let ipCity = null;               // {city,region,country,countryCode,latitude,longitude,at} | null
-  const inflight = new Map();      // key → promise（同 key 单飞）
-  const tasks = new Map();         // id → { wcId, controller, key, epoch }
-  const lastFetchAt = new Map();   // 网络 key → 上次网络拉取时刻（60s 地板）
-  let epoch = 0;
-  let consentSig = null;
+  const geoCache = new Map();    // normQuery → { candidates(含坐标), at }，TTL 7d，LRU
+  const weatherCache = new Map();// placeId|epoch → { snapshot, at }，LRU；新鲜度看 expiresAt
+  const registry = new Map();    // placeId → 候选（本会话 search 结果，含坐标，私有）
+  const backoff = new Map();     // "geo:<q>" | "wx:<placeId>" → { stage, until }
+  const inflight = new Map();    // key → { promise, controller, epoch }
 
-  function weatherCfg() {
-    const d = cfgOf();
-    const w = d && typeof d === "object" && d.weather && typeof d.weather === "object" && !Array.isArray(d.weather) ? d.weather : {};
-    return {
-      mode: w.mode === "ip" ? "ip" : "manual",
-      city: typeof w.city === "string" && w.city ? w.city : null,
-      lookupConsent: w.lookupConsent === true,
-      ipConsent: w.ipConsent === true,
-      chatContextConsent: w.chatContextConsent === true,
-    };
-  }
-
-  /* 同意撤销检测：任一键 true→false → epoch+1、中止在途、清全部缓存（升位不清）。 */
-  function syncConsent() {
-    const w = weatherCfg();
-    const sig = (w.lookupConsent ? "1" : "0") + (w.ipConsent ? "1" : "0") + (w.chatContextConsent ? "1" : "0");
-    if (consentSig !== null && sig !== consentSig) {
-      let dropped = false;
-      for (let i = 0; i < 3; i++) if (sig.charAt(i) === "0" && consentSig.charAt(i) === "1") dropped = true;
-      if (dropped) {
-        epoch++;
-        abortAll();
-        geoCache.clear();
-        candCache.clear();
-        weatherCache.clear();
-        ipCity = null;
-        lastFetchAt.clear();
-        log("pet env consent revoked: caches cleared, in-flight cancelled, epoch", epoch);
-      }
-    }
-    consentSig = sig;
-  }
-
-  function abortAll() {
-    tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
-    tasks.clear();
-    inflight.clear();
-  }
-
-  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+  /* ---------- 基础设施 ---------- */
 
   function cachePut(map, key, value, max) {
     map.set(key, value);
@@ -264,304 +288,533 @@ function petEnvCreate(ctx) {
     }
   }
 
-  /* 有界 JSON GET：测试注入 ctx.fetchJson（零联网）；生产走 petFetchBounded。 */
-  function jsonFetch(url, route, signal) {
-    if (fetchJson) return Promise.resolve().then(function () { return fetchJson(url, { route: route, signal: signal }); });
-    return fetchBounded(url, { route: route, limitBytes: PET_ENV_LIMIT_BYTES, totalMs: PET_ENV_TOTAL_MS, signal: signal })
-      .then(function (res) {
-        let obj;
-        try { obj = JSON.parse(res.bytes.toString("utf8")); } catch (e) { throw petErr("bad_json", "env"); }
-        return obj;
-      });
+  function abortAll() {
+    inflight.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
+    inflight.clear();
   }
 
-  /* 瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流/确定性失败不重试。 */
-  function jsonFetchRetry(url, route, signal) {
-    return jsonFetch(url, route, signal).catch(function (e) {
-      const cls = petEnvClassify(e);
-      if ((cls.error === "network" || cls.error === "timeout") && !(signal && signal.aborted)) {
-        return petEnvDelay(PET_ENV_RETRY_BACKOFF_MS).then(function () {
-          if (signal && signal.aborted) throw petErr("cancelled", "env");
-          return jsonFetch(url, route, signal);
-        });
-      }
-      throw e;
-    });
-  }
-
-  /* 全局 ≤2 任务 + 同 key 单飞。任务控制器是唯一取消源：fn 接收任务自己的 signal，
-   * cancel/撤销/dispose 中止任务即中止 fetch（单飞共享的任务被任一窗取消对全体生效）。 */
-  function runTask(key, wcId, fn) {
+  /* 全应用单飞：同 key 合并在途；任务捕获启动时代际（随 fn 第二参传入），旧代际回包在
+   * 任务体内按代际丢弃。 */
+  function runTask(key, fn) {
     const ex = inflight.get(key);
-    if (ex) return ex;
-    if (tasks.size >= PET_ENV_TASKS_MAX) throw petEnvFail("busy", { detail: "global" });
-    const id = "t" + (++seq);
+    if (ex) return ex.promise;
+    if (inflight.size >= PC4_WEATHER_TASKS_MAX) throw pc4WeatherFail("busy", { detail: "global" });
     const controller = new AbortController();
-    const task = { wcId: wcId, controller: controller, key: key, epoch: epoch };
-    tasks.set(id, task);
-    let p;
-    p = Promise.resolve().then(function () { return fn(controller.signal); }).then(
-      function (v) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); return v; },
-      function (e) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); throw e; }
+    const taskEpoch = epoch;
+    const task = { controller: controller, epoch: taskEpoch, promise: null };
+    const p = Promise.resolve().then(function () { return fn(controller.signal, taskEpoch); }).then(
+      function (v) { if (inflight.get(key) === task) inflight.delete(key); return v; },
+      function (e) { if (inflight.get(key) === task) inflight.delete(key); throw e; }
     );
-    inflight.set(key, p);
+    task.promise = p;
+    inflight.set(key, task);
     return p;
   }
 
-  function floorBlock(key) {
-    const t = lastFetchAt.get(key);
-    return t !== undefined && now() - t < PET_ENV_REFRESH_MIN_MS;
-  }
-
-  function geoUrl(city) { return PET_ENV_GEO_URL + encodeURIComponent(city) + "&count=5&language=zh&format=json"; }
-
-  function resolvePlace(mode, city, country, wcId, pick) {
-    if (mode === "ip") {
-      if (ipCity && now() - ipCity.at <= PET_ENV_IP_TTL_MS) return Promise.resolve(ipCity);
-      const key = "ip";
-      return runTask(key, wcId, function (signal) {
-        lastFetchAt.set(key, now());
-        return jsonFetchRetry(PET_ENV_IP_URL, PET_ENV_IP_ROUTE, signal).then(function (json) {
-          const got = petEnvIpCityFrom(json, now());
-          if (!got) throw petEnvFail("unavailable", { detail: "ip locate" });
-          ipCity = got;
-          return got;
-        });
-      });
-    }
-    const geoKey = petEnvNormCity(city) + "|" + (country || "");
-    const hit = geoCache.get(geoKey);
-    const remembered = hit && now() - hit.at <= PET_ENV_GEO_TTL_MS ? hit.place : null;
-    /* 没点选、或点选的就是记住的那个地点：直接用；带了别的坐标：按这次的点选重新认（不拿旧选择顶替） */
-    if (remembered && (!pick || (remembered.latitude === pick.latitude && remembered.longitude === pick.longitude))) {
-      return Promise.resolve(remembered);
-    }
-    const placeOf = function (c) {
-      return { city: c.name, admin1: c.admin1, country: c.country, countryCode: c.countryCode, latitude: c.latitude, longitude: c.longitude };
-    };
-    /* 选定地点记进地名缓存：之后只带城市名的查询（右键菜单）直接用它，不再回落 ambiguous */
-    const remember = function (c) {
-      const place = placeOf(c);
-      cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
-      return place;
-    };
-    /* 点选候选且当时的候选还在缓存里：零联网直接采用 */
-    if (pick) {
-      const cc = candCache.get(geoKey);
-      if (cc && now() - cc.at <= PET_ENV_GEO_TTL_MS) {
-        const chosen = petEnvPickByCoords(cc.cands, city, pick);
-        if (chosen) return Promise.resolve(remember(chosen));
-      }
-    }
-    return runTask("geo:" + geoKey, wcId, function (signal) {
-      lastFetchAt.set("geo:" + geoKey, now());
-      return jsonFetchRetry(geoUrl(city), PET_ENV_GEO_ROUTE, signal).then(function (json) {
-        const cands = petEnvCandidates(json);
-        if (!cands.length) throw petEnvFail("not_found", { detail: "geocode" });
-        const picked = pick ? petEnvPickByCoords(cands, city, pick) : petEnvPickCandidate(cands, city, country);
-        if (!picked) {
-          cachePut(candCache, geoKey, { cands: cands, at: now() }, PET_ENV_GEO_MAX);
-          const e = petEnvFail("ambiguous");
-          e.candidates = cands;
-          throw e;
-        }
-        return remember(picked);
-      });
+  /* JSON 有界取回：注入 https 返回 {bytes}；体积上限双保险（petFetchBounded 流式断 + 本处
+   * 复核，后者保证注入替身同样受 256KiB 约束）。 */
+  function jsonFetch(url, route, signal) {
+    return Promise.resolve().then(function () {
+      return httpsFetch(url, { route: route, signal: signal });
+    }).then(function (res) {
+      const bytes = res && res.bytes;
+      if (!bytes || typeof bytes.length !== "number") throw pc4WeatherFail("network", "no body");
+      if (bytes.length > PC4_WEATHER_LIMIT_BYTES) throw pc4WeatherFail("too_large", "body");
+      let obj;
+      try { obj = JSON.parse(bytes.toString("utf8")); } catch (e) { throw pc4WeatherFail("bad_json", "env"); }
+      return obj;
     });
   }
 
-  function forecastUrlFor(lat, lon) {
-    return PET_ENV_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) + "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PET_ENV_FORECAST_QUERY;
+  /* ---------- 退避（按端点+placeId；60s/5m/15m/30m → cap 1h） ---------- */
+
+  function backoffCheck(key) {
+    const b = backoff.get(key);
+    if (!b) return null;
+    const n = now();
+    if (n < b.until) return { retryAfterSec: Math.max(1, Math.ceil((b.until - n) / 1000)) };
+    return null;
   }
 
-  function viewWithMeta(view, cached, source) {
-    const age = now() - view.fetchedAt;
-    const stale = age > PET_ENV_WEATHER_TTL_MS;
+  function backoffRecord(key) {
+    const b = backoff.get(key) || { stage: 0, until: 0 };
+    const step = b.stage < PC4_WEATHER_BACKOFF_STEPS_MS.length
+      ? PC4_WEATHER_BACKOFF_STEPS_MS[b.stage]
+      : PC4_WEATHER_BACKOFF_CAP_MS;
+    b.stage = Math.min(b.stage + 1, PC4_WEATHER_BACKOFF_STEPS_MS.length);
+    b.until = now() + step;
+    backoff.set(key, b);
+    return Math.round(step / 1000);
+  }
+
+  function backoffClear(key) { backoff.delete(key); }
+
+  /* 网络类失败才晋级退避；cancelled / not_found / invalid / busy 不进。 */
+  function backoffAdvanceOn(cls, key) {
+    if (cls.error === "rate_limited" || cls.error === "timeout" ||
+      cls.error === "network" || cls.error === "unavailable") {
+      return backoffRecord(key);
+    }
+    return null;
+  }
+
+  /* ---------- 状态机 ---------- */
+
+  function stopTimer() {
+    if (timer) { try { clearTimer(timer); } catch (e) { } timer = null; }
+  }
+
+  function stopAuto() {
+    armed = false;
+    autoOn = false;
+    autoVisible = false;
+    dueAt = null;
+    stopTimer();
+  }
+
+  function revoke() {
+    epoch++;
+    stopAuto();
+    selected = null;
+    abortAll();
+    geoCache.clear();
+    weatherCache.clear();
+    registry.clear();
+    backoff.clear();
+    log("pc4 weather: consent revoked, epoch", epoch);
+  }
+
+  /* 城市落盘钩子（特权通道由 06 接线注入 store.setWeatherCity）：selected 含坐标，渲染端 view
+   * 永不含（D4）。钩子缺席（隔离测试/未接线）静默跳过；异步失败只记日志，不参与回执语义。 */
+  function persistCitySafe(cityOrNull) {
+    if (typeof persistCityFn !== "function") return;
+    try {
+      const r = persistCityFn(cityOrNull);
+      if (r && typeof r.catch === "function") r.catch(function (e) { log("pc4 weather: persist city failed:", e && e.message); });
+    } catch (e) { log("pc4 weather: persist city failed:", e && e.message); }
+  }
+
+  /* selected → V2 doc 城市对象（schema 恰 6 键：placeId/city/admin1/countryCode/latitude/longitude）。 */
+  function pc4WeatherCityDoc() {
+    return selected ? {
+      placeId: selected.placeId, city: selected.city, admin1: selected.admin1,
+      countryCode: selected.countryCode, latitude: selected.latitude, longitude: selected.longitude,
+    } : null;
+  }
+
+  function clearCity() {
+    epoch++;
+    stopAuto();
+    selected = null;
+    abortAll();
+    geoCache.clear();
+    weatherCache.clear();
+    registry.clear();
+    backoff.clear();
+    log("pc4 weather: city cleared, epoch", epoch);
+  }
+
+  /* 授权位（R1-1 修复）：显式 consent === false 触发清理并复位 authorized（撤权后能力位归零，
+   * 旧实现只清数据不清位 → 撤权后缺省请求仍可联网，D4「req.consent !== true 一律零网络」被绕过）。
+   * 各 action 的网络门一律按「当次 req.consent === true」判定（见 613/659/668/712 四门）。 */
+  function syncAuth(req) {
+    if (req.consent === false) {
+      if (authorized) revoke();
+      authorized = false;
+    } else if (req.consent === true) {
+      authorized = true;
+    }
+  }
+
+  /* 自动刷新武装条件（D4）：城市已选 + consent + auto + 应用可见。 */
+  function rearm() {
+    stopTimer();
+    armed = !!(authorized && selected && autoOn && autoVisible);
+    if (!armed) { dueAt = null; return; }
+    const n = now();
+    const hit = weatherCache.get(selected.placeId + "|" + epoch);
+    let due;
+    if (hit && n < hit.snapshot.expiresAt) due = hit.snapshot.expiresAt;
+    else {
+      const bo = backoff.get("wx:" + selected.placeId);
+      if (bo && bo.until > n) due = bo.until;
+      else due = n + PC4_WEATHER_AUTO_FIRST_MS;
+    }
+    dueAt = due;
+    timer = setTimer(function () {
+      timer = null;
+      autoPass();
+    }, Math.max(0, due - n));
+  }
+
+  function autoPass() {
+    if (!armed || !authorized || !selected) return;
+    serveOrFetch(null).then(function () { rearm(); }, function () { rearm(); });
+  }
+
+  /* ---------- 结果形状 ---------- */
+
+  function snapshotOut(raw) {
+    const out = Object.assign({}, raw);
+    out.stale = !(now() < raw.expiresAt);   // 过期 =「历史天气/已过期」语义，保留展示
+    return out;
+  }
+
+  function okSnapshot(reqId, raw, cached) {
     return {
-      ok: true, protocol: PET_ENV_PROTOCOL,
-      view: stale ? Object.assign({}, view, { stale: true }) : view,
-      fetchedAt: view.fetchedAt,
-      stale: stale,
+      ok: true,
+      protocol: PC4_WEATHER_PROTOCOL,
+      requestId: reqId || null,
+      snapshot: snapshotOut(raw),
       cached: cached === true,
-      source: source,
-      approximate: source === "ip",
+      placeEpoch: epoch,
+      attribution: PC4_WEATHER_ATTRIBUTION,
     };
   }
 
-  function fetchWeather(place, source, wcId) {
-    const wkey = place.latitude.toFixed(4) + "," + place.longitude.toFixed(4);
-    const hit = weatherCache.get(wkey);
-    if (hit && now() - hit.view.fetchedAt <= PET_ENV_WEATHER_TTL_MS) return Promise.resolve(viewWithMeta(hit.view, true, source));
-    /* 60s 地板：同地点两次真实网络拉取的最短间隔（缓存新鲜时不触达；过期/逐出后立即重查被拦） */
-    if (floorBlock(wkey)) throw petEnvFail("busy", { retryAfterSec: Math.ceil((PET_ENV_REFRESH_MIN_MS - (now() - (lastFetchAt.get(wkey) || now()))) / 1000) });
-    return runTask("wx:" + wkey, wcId, function (signal) {
-      lastFetchAt.set(wkey, now());
-      return jsonFetchRetry(forecastUrlFor(place.latitude, place.longitude), PET_ENV_FORECAST_ROUTE, signal).then(function (json) {
-        const view = petEnvViewFromForecast(json, place, now());
-        if (!view) throw petEnvFail("unavailable", { detail: "forecast" });
-        cachePut(weatherCache, wkey, { view: view, at: now(), source: source }, PET_ENV_WEATHER_MAX);   // 记下来源：env-get 回执要带，渲染端重开后才知道要不要标「按 IP 粗估」
-        return viewWithMeta(view, false, source);
+  function errResult(reqId, code, retryAfterSec, fallbackSnap) {
+    const r = {
+      ok: false,
+      error: code,
+      requestId: reqId || null,
+      placeEpoch: epoch,
+      attribution: PC4_WEATHER_ATTRIBUTION,
+      snapshot: fallbackSnap || null,
+    };
+    if (retryAfterSec != null) r.retryAfterSec = retryAfterSec;
+    return r;
+  }
+
+  /* ---------- 读取与拉取（weather-get / manual refresh / 自动刷新共用） ---------- */
+
+  /* 新鲜缓存直出（零网络）→ 退避期内拒绝（附过期旧快照）→ 单飞拉取（旧代际丢弃）。 */
+  function serveOrFetch(reqId) {
+    const sel = selected;
+    if (!sel) {
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        snapshot: null, reason: "no_place", placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
+    }
+    const n = now();
+    const ck = sel.placeId + "|" + epoch;
+    const hit = weatherCache.get(ck);
+    if (hit && n < hit.snapshot.expiresAt) return Promise.resolve(okSnapshot(reqId, hit.snapshot, true));
+    const fallback = hit ? snapshotOut(hit.snapshot) : null;
+    const boKey = "wx:" + sel.placeId;
+    const bo = backoffCheck(boKey);
+    if (bo) return Promise.resolve(errResult(reqId, "backoff", bo.retryAfterSec, fallback));
+    const taskKey = "wx:" + ck;
+    return runTask(taskKey, function (signal, taskEpoch) {
+      return jsonFetch(pc4WeatherForecastUrl(sel.latitude, sel.longitude), PC4_WEATHER_FORECAST_ROUTE, signal)
+        .then(function (json) {
+          if (epoch !== taskEpoch) throw pc4WeatherFail("cancelled", "stale epoch");
+          const snap = pc4WeatherSnapshotFromForecast(json, sel, taskEpoch, now());
+          if (!snap) throw pc4WeatherFail("unavailable", { detail: "forecast" });
+          cachePut(weatherCache, ck, { snapshot: snap, at: now() }, PC4_WEATHER_WX_CACHE_MAX);
+          backoffClear(boKey);
+          return snap;
+        });
+    }).then(function (snap) {
+      return okSnapshot(reqId, snap, false);
+    }, function (e) {
+      const cls = pc4WeatherClassify(e);
+      const retry = backoffAdvanceOn(cls, boKey);
+      return errResult(reqId, cls.error, retry, fallback);
     });
   }
 
-  function newestWeather() {
-    let best = null;
-    weatherCache.forEach(function (v) { if (!best || v.view.fetchedAt > best.view.fetchedAt) best = v; });
-    if (!best) return null;
-    const stale = now() - best.view.fetchedAt > PET_ENV_WEATHER_TTL_MS;
-    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale, source: best.source === "ip" ? "ip" : "city" };
+  /* ---------- 地名搜索 ---------- */
+
+  function registerCandidates(cands) {
+    for (let i = 0; i < cands.length; i++) registry.set(cands[i].placeId, cands[i]);
+    while (registry.size > PC4_WEATHER_REGISTRY_MAX) {
+      let oldest = null;
+      registry.forEach(function (v, k) { if (!oldest || v.at < oldest.at) oldest = { k: k, at: v.at }; });
+      if (oldest) registry.delete(oldest.k); else break;
+    }
+  }
+
+  function doSearch(reqId, query) {
+    const norm = pc4WeatherNormCity(query);
+    const geoKey = "geo:" + norm;
+    const hit = geoCache.get(norm);
+    if (hit && now() - hit.at <= PC4_WEATHER_GEO_TTL_MS) {
+      registerCandidates(hit.candidates);
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        query: query, candidates: hit.candidates.map(pc4WeatherCandidateView),
+        cached: true, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    const bo = backoffCheck(geoKey);
+    if (bo) return Promise.resolve(errResult(reqId, "backoff", bo.retryAfterSec, null));
+    return runTask(geoKey, function (signal, taskEpoch) {
+      return jsonFetch(pc4WeatherGeoUrl(norm), PC4_WEATHER_GEO_ROUTE, signal)
+        .then(function (json) {
+          if (epoch !== taskEpoch) throw pc4WeatherFail("cancelled", "stale epoch");
+          const cands = pc4WeatherCandidatesFromGeo(json);
+          if (!cands.length) throw pc4WeatherFail("not_found", { detail: "geocode" });
+          const at = now();
+          for (let i = 0; i < cands.length; i++) cands[i].at = at;
+          cachePut(geoCache, norm, { candidates: cands, at: at }, PC4_WEATHER_GEO_CACHE_MAX);
+          registerCandidates(cands);
+          backoffClear(geoKey);
+          return cands;
+        });
+    }).then(function (cands) {
+      return {
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        query: query, candidates: cands.map(pc4WeatherCandidateView),
+        cached: false, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      };
+    }, function (e) {
+      if (e && e.code === "not_found") return errResult(reqId, "not_found", null, null);
+      const cls = pc4WeatherClassify(e);
+      const retry = backoffAdvanceOn(cls, geoKey);
+      return errResult(reqId, cls.error, retry, null);
+    });
+  }
+
+  /* ---------- 地点采用与恢复 ---------- */
+
+  function adoptPlace(c) {
+    selected = {
+      placeId: c.placeId,
+      city: c.name,
+      admin1: c.admin1,
+      country: c.country,
+      countryCode: c.countryCode,
+      label: c.label,
+      latitude: c.latitude,
+      longitude: c.longitude,
+    };
+  }
+
+  /* req.city 是 V2 store rendererView 的 environment.weather.city（坐标已被 pc4SanitizeForRenderer
+   * 剥除）：{placeId, city, admin1, countryCode} | null。形状非法按无城市处理（零网络）。
+   * 注册表命中（本会话搜过且同名）→ 直接恢复；否则返回待认领标记，由调用方重新 search 后按
+   * placeId 精确认领（认领不到即失败，绝不按城市名偷换同名地点）。 */
+  function restoreFromCity(cityObj) {
+    if (!cityObj || typeof cityObj !== "object" || Array.isArray(cityObj)) return null;
+    if (typeof cityObj.placeId !== "string" || !cityObj.placeId) return null;
+    if (typeof cityObj.city !== "string" || !cityObj.city) return null;
+    if (cityObj.admin1 != null && typeof cityObj.admin1 !== "string") return null;
+    if (typeof cityObj.countryCode !== "string" || !/^[A-Z]{2}$/.test(cityObj.countryCode)) return null;
+    const known = registry.get(cityObj.placeId);
+    if (known && pc4WeatherNormCity(known.name) === pc4WeatherNormCity(cityObj.city)) return known;
+    return { pending: cityObj };
+  }
+
+  function claimPending(pending) {
+    const known = registry.get(pending.placeId);
+    if (known && pc4WeatherNormCity(known.name) === pc4WeatherNormCity(pending.city)) return known;
+    return null;
   }
 
   /* ---------- 动作 ---------- */
 
-  function handleEnvGet(req, wc, reply) {
-    syncConsent();
-    const w = weatherCfg();
-    const fresh = newestWeather();
-    return Promise.resolve(reply({
-      ok: true, protocol: PET_ENV_PROTOCOL,
-      view: fresh ? fresh.view : null,
-      fetchedAt: fresh ? fresh.view.fetchedAt : null,
-      stale: fresh ? fresh.stale : false,
-      source: fresh ? fresh.source : null,
-      approximate: fresh ? fresh.source === "ip" : false,
-      consent: { lookup: w.lookupConsent, ip: w.ipConsent, chatContext: w.chatContextConsent },
-    })).catch(function () { });
-  }
-
-  function handleEnvQuery(req, wc, reply) {
-    syncConsent();
-    const w = weatherCfg();
-    if (!w.lookupConsent) return failReply(reply, petEnvFail("consent_required"));
-    const mode = req.mode;
-    if (mode !== "ip" && mode !== "city") return failReply(reply, petEnvFail("invalid"));
-    let city = null, country = null, pick = null;
-    const hasCoords = req.latitude !== undefined || req.longitude !== undefined;
-    if (mode === "city") {
-      if (typeof req.city !== "string") return failReply(reply, petEnvFail("invalid"));
-      city = req.city;
-      const cps = Array.from(city).length;
-      if (cps < 1 || cps > 80) return failReply(reply, petEnvFail("invalid"));
-      if (req.country != null) {
-        if (typeof req.country !== "string" || !/^[A-Za-z]{2}$/.test(req.country)) return failReply(reply, petEnvFail("invalid"));
-        country = req.country.toUpperCase();
-      }
-      /* 点选候选：坐标成对且在范围内才受理；只给一边按非法请求拒绝 */
-      if (hasCoords) {
-        if (!petEnvCoordIn(req.latitude, -90, 90) || !petEnvCoordIn(req.longitude, -180, 180)) return failReply(reply, petEnvFail("invalid"));
-        pick = { latitude: req.latitude, longitude: req.longitude };
-      }
-    } else {
-      if (hasCoords) return failReply(reply, petEnvFail("invalid"));   /* ip 模式不接受坐标：地点只来自出口 IP 粗定位 */
-      if (!w.ipConsent) return failReply(reply, petEnvFail("consent_required"));
-    }
-    const wcId = wcIdOf(wc);
-    let p;
-    p = Promise.resolve().then(function () {
-      return resolvePlace(mode, city, country, wcId, pick).then(function (place) {
-        return fetchWeather(place, mode, wcId);
+  function actionGet(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) {   // R1-1：授权门按当次请求判定（非「曾授权过」）
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        authorized: false, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
       });
-    }).then(function (out) {
-      return Promise.resolve(reply(out)).catch(function () { });
-    }, function (e) {
-      return failReply(reply, e);
-    });
-    return p;
-  }
-
-  function failReply(reply, e) {
-    const code = e && typeof e.code === "string" ? e.code : "";
-    /* 协议级错误码原样透传（busy/invalid/not_found/ambiguous/consent_required/unavailable）；
-     * 传输层错误经 petEnvClassify 归类。 */
-    if (code === "busy" || code === "invalid" || code === "not_found" || code === "ambiguous" ||
-      code === "consent_required" || code === "unavailable" || code === "rate_limited" || code === "cancelled" || code === "timeout") {
-      const err = { ok: false, error: code };
-      if (code === "ambiguous" && Array.isArray(e.candidates)) err.candidates = e.candidates;
-      if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
-      return Promise.resolve(reply(err)).catch(function () { });
     }
-    const cls = petEnvClassify(e);
-    const err = { ok: false, error: cls.error };
-    if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
-    return Promise.resolve(reply(err)).catch(function () { });
+    const cityReq = req.city;
+    /* store 明确回 city:null（用户已清空）：同步作废服务侧选择（bump 代际，渲染端据此丢弃
+     * 旧城市视觉）；破坏性清理（清缓存/候选/定时器）仍只归 weather-select(null)。 */
+    if ("city" in req && cityReq === null && selected) {
+      epoch++;
+      selected = null;
+      abortAll();
+    }
+    const needRestore = !selected || (cityReq && typeof cityReq === "object" && !Array.isArray(cityReq) &&
+      typeof cityReq.placeId === "string" && cityReq.placeId !== selected.placeId);
+    if (needRestore) {
+      const rest = restoreFromCity(cityReq);
+      if (!rest) {
+        return Promise.resolve({
+          ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+          authorized: true, snapshot: null, reason: "no_place",
+          placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+        });
+      }
+      if (rest.pending) {
+        /* 冷恢复 / 身份切换：按 placeId 重新 search 认领（带授权+已选城市的显式读取路径；
+         * 缓存/退避/单飞全程生效）。认领不到 → place_gone，绝不按城市名换地点。 */
+        return doSearch(reqId, rest.pending.city).then(function (res) {
+          if (!res.ok) return res;
+          const picked = claimPending(rest.pending);
+          if (!picked) return errResult(reqId, "place_gone", null, null);
+          if (selected && picked.placeId !== selected.placeId) epoch++;   // 换了地点=新代际
+          adoptPlace(picked);
+          persistCitySafe(pc4WeatherCityDoc());   // 冷恢复认领成功：坐标补落盘（迁移/首建后首次）
+          return serveOrFetch(reqId);
+        });
+      }
+      if (selected && rest.placeId !== selected.placeId) epoch++;
+      adoptPlace(rest);
+    }
+    return serveOrFetch(reqId);
   }
 
-  function handleEnvCancel(req, wc, reply) {
-    const wcId = wcIdOf(wc);
-    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
-    if (wcId === null || wcId === "") return failReply(reply, petEnvFail("invalid"));
-    let cancelled = false;
-    tasks.forEach(function (t) {
-      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+  function actionSearch(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (typeof req.query !== "string") return Promise.resolve(errResult(reqId, "invalid", null, null));
+    const q = req.query.trim();
+    if (!q || Array.from(q).length > PC4_WEATHER_QUERY_MAX_CP) return Promise.resolve(errResult(reqId, "invalid", null, null));
+    return doSearch(reqId, q);
+  }
+
+  function actionSelect(reqId, req) {
+    syncAuth(req);
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (req.placeId === null) {
+      clearCity();
+      persistCitySafe(null);   // 清空城市真实写 null（V2 doc 同步）
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        cleared: true, snapshot: null, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    if (typeof req.placeId !== "string" || !registry.has(req.placeId)) {
+      return Promise.resolve(errResult(reqId, "unknown_place", null, null));
+    }
+    const c = registry.get(req.placeId);
+    epoch++;                       // 选择变更：先 bump 代际，旧在途/旧快照全部作废
+    stopTimer();
+    armed = false;
+    dueAt = null;
+    selected = null;
+    abortAll();
+    backoffClear("wx:" + c.placeId);   // 显式用户选择覆盖既有退避（下次失败从 60s 重新晋级）
+    adoptPlace(c);
+    persistCitySafe(pc4WeatherCityDoc());   // 选择落盘（含坐标，主进程私有）
+    log("pc4 weather: selected", c.placeId, "epoch", epoch);
+    return serveOrFetch(reqId).then(function (res) {
+      rearm();                     // 若此前 auto+visible 仍成立，按新城市重排下次刷新
+      return res;
+    }, function (e) {
+      rearm();
+      throw e;
     });
-    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
   }
 
-  function handle(action, req, wc, reply) {
-    syncConsent();
-    if (action === "pet-lib-env-get") return handleEnvGet(req, wc, reply);
-    if (action === "pet-lib-env-query") return handleEnvQuery(req, wc, reply);
-    if (action === "pet-lib-env-cancel") return handleEnvCancel(req, wc, reply);
-    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  function actionRefresh(reqId, req) {
+    syncAuth(req);
+    if (req.mode === "auto") {
+      autoOn = req.auto === true;
+      autoVisible = req.visible === true;
+      rearm();
+      return Promise.resolve({
+        ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+        armed: armed, nextRefreshAt: armed ? dueAt : null,
+        placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+      });
+    }
+    if (req.consent !== true) return Promise.resolve(errResult(reqId, "consent_required", null, null));
+    if (!selected) return Promise.resolve(errResult(reqId, "no_place", null, null));
+    return serveOrFetch(reqId);
+  }
+
+  function actionCancel(reqId) {
+    let n = 0;
+    inflight.forEach(function () { n++; });
+    abortAll();
+    return Promise.resolve({
+      ok: true, protocol: PC4_WEATHER_PROTOCOL, requestId: reqId || null,
+      cancelled: n > 0, placeEpoch: epoch, attribution: PC4_WEATHER_ATTRIBUTION,
+    });
+  }
+
+  function handle(action, req, wc) {
+    const r = req && typeof req === "object" && !Array.isArray(req) ? req : {};
+    const reqId = typeof r.requestId === "string" ? r.requestId : null;
+    const allowed = PC4_WEATHER_REQ_KEYS[action];
+    return Promise.resolve().then(function () {
+      if (!allowed) {
+        return { ok: false, error: "unsupported", requestId: reqId || null, attribution: PC4_WEATHER_ATTRIBUTION };
+      }
+      const keys = Object.keys(r);
+      for (let i = 0; i < keys.length; i++) {
+        if (allowed.indexOf(keys[i]) < 0) return errResult(reqId, "invalid", null, null);
+      }
+      if (action === "weather-get") return actionGet(reqId, r);
+      if (action === "weather-search") return actionSearch(reqId, r);
+      if (action === "weather-select") return actionSelect(reqId, r);
+      if (action === "weather-refresh") return actionRefresh(reqId, r);
+      return actionCancel(reqId);
+    }).catch(function (e) {
+      /* 兜底：同步抛出的 petErr（如全局任务上限 busy）按归类落码，不让异常冒泡成 unhandled。 */
+      const cls = pc4WeatherClassify(e);
+      return errResult(reqId, cls.error, null, null);
+    });
   }
 
   function dispose() {
+    stopAuto();
+    authorized = false;
+    selected = null;
+    epoch = 0;
     abortAll();
     geoCache.clear();
-    candCache.clear();
     weatherCache.clear();
-    ipCity = null;
-    lastFetchAt.clear();
-    consentSig = null;
-  }
-
-  /* 聊天上下文快照：仅在 chatContextConsent 且快照新鲜（≤1h、非 stale）时给出。 */
-  function chatContextSnapshot() {
-    syncConsent();
-    const w = weatherCfg();
-    if (!w.chatContextConsent) return null;
-    const fresh = newestWeather();
-    if (!fresh || fresh.stale) return null;
-    const v = fresh.view;
-    return {
-      approxCity: v.city || null,
-      temperatureC: v.temperatureC,
-      apparentC: v.apparentC,
-      humidityPercent: v.humidityPercent,
-      windKph: v.windKph,
-      weatherCode: v.weatherCode,
-      observedAt: v.observedAt,
-      approximate: true,
-    };
+    registry.clear();
+    backoff.clear();
   }
 
   return {
     handle: handle,
     dispose: dispose,
-    caps: function () { return { supported: true }; },
-    sync: syncConsent,
-    chatContextSnapshot: chatContextSnapshot,
+    caps: function () { return { supported: true, protocol: PC4_WEATHER_PROTOCOL }; },
+    /* 城市落盘钩子注入（06 接线：store.setWeatherCity 特权写；传 null/非函数即摘除）。 */
+    setPersistCity: function (fn) { persistCityFn = typeof fn === "function" ? fn : null; },
+    attribution: PC4_WEATHER_ATTRIBUTION,
+    fxCategory: pc4WeatherFxCategory,
+    epoch: function () { return epoch; },
+    /* 诊断视图：坐标永不出服务。 */
+    selected: function () {
+      return selected
+        ? { placeId: selected.placeId, city: selected.city, admin1: selected.admin1, countryCode: selected.countryCode, label: selected.label }
+        : null;
+    },
   };
 }
 
-const PET_ENV_INTERNALS = {
-  REQ_KEYS: PET_ENV_REQ_KEYS,
-  ACTIONS: PET_ENV_ACTIONS,
-  GEO_ROUTE: PET_ENV_GEO_ROUTE,
-  FORECAST_ROUTE: PET_ENV_FORECAST_ROUTE,
-  IP_ROUTE: PET_ENV_IP_ROUTE,
-  GEO_URL: PET_ENV_GEO_URL,
-  FORECAST_URL: PET_ENV_FORECAST_URL,
-  IP_URL: PET_ENV_IP_URL,
-  LIMIT_BYTES: PET_ENV_LIMIT_BYTES,
-  TOTAL_MS: PET_ENV_TOTAL_MS,
-  normCity: petEnvNormCity,
-  candidates: petEnvCandidates,
-  pickCandidate: petEnvPickCandidate,
-  pickByCoords: petEnvPickByCoords,
-  coordIn: petEnvCoordIn,
-  viewFromForecast: petEnvViewFromForecast,
-  ipCityFrom: petEnvIpCityFrom,
-  classify: petEnvClassify,
+/* ---------- 测试/诊断内部件导出 ---------- */
+
+const PC4_WEATHER_INTERNALS = {
+  PROTOCOL: PC4_WEATHER_PROTOCOL,
+  REQ_KEYS: PC4_WEATHER_REQ_KEYS,
+  ACTIONS: PC4_WEATHER_ACTIONS,
+  GEO_ROUTE: PC4_WEATHER_GEO_ROUTE,
+  FORECAST_ROUTE: PC4_WEATHER_FORECAST_ROUTE,
+  GEO_URL: PC4_WEATHER_GEO_URL,
+  FORECAST_URL: PC4_WEATHER_FORECAST_URL,
+  FORECAST_QUERY: PC4_WEATHER_FORECAST_QUERY,
+  LIMIT_BYTES: PC4_WEATHER_LIMIT_BYTES,
+  TOTAL_MS: PC4_WEATHER_TOTAL_MS,
+  SNAP_TTL_MS: PC4_WEATHER_SNAP_TTL_MS,
+  GEO_TTL_MS: PC4_WEATHER_GEO_TTL_MS,
+  BACKOFF_STEPS_MS: PC4_WEATHER_BACKOFF_STEPS_MS,
+  BACKOFF_CAP_MS: PC4_WEATHER_BACKOFF_CAP_MS,
+  CANDIDATES_MAX: PC4_WEATHER_CANDIDATES_MAX,
+  FX_CLASSES: PC4_WEATHER_FX_CLASSES,
+  normCity: pc4WeatherNormCity,
+  placeLabel: pc4WeatherPlaceLabel,
+  candidatesFromGeo: pc4WeatherCandidatesFromGeo,
+  candidateView: pc4WeatherCandidateView,
+  snapshotFromForecast: pc4WeatherSnapshotFromForecast,
+  classify: pc4WeatherClassify,
+  fxCategory: pc4WeatherFxCategory,
+  geoUrl: pc4WeatherGeoUrl,
+  forecastUrl: pc4WeatherForecastUrl,
+  defaultHttps: pc4WeatherDefaultHttps,
 };
+
+/* 应用级单例：创建期零副作用（无定时器/无网络/无文件 I/O）；coordinator 以 typeof 探测后
+ * 按 action 委托（P1 冻结接缝）。 */
+var pc4WeatherService = pc4CreateWeatherService({});

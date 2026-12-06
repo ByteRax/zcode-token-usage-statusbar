@@ -37,6 +37,7 @@ PLUGIN_FILES = (
     "hooks/session-start.py", "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md",
     "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
     "extension-market.cjs", "extension-view-market.js", "market-engine.cjs", "market_mcp.py",
+    "assets_query.py", "extension-assets.cjs", "extension-view-assets.js",
     "commands/install-overlay.md", "commands/uninstall-overlay.md",
     "commands/zusage-doctor.md", "commands/resource-monitor.md",
     "skills/zcode-token-usage/SKILL.md",

@@ -117,7 +117,9 @@ function createHarness(opts = {}) {
   let focused = true;
 
   const client = {
-    get() { return { supported: true, packages: opts.packages || [], config: opts.config || {}, cfgRevision: 1 }; },
+    get() { return { supported: true, packages: opts.packages || [], config: opts.config || {}, cfgRevision: 1, pc4HandshakeOk: true }; },
+    /* V2 物理配置面（P7/X14：V1 zuPetBhv.cfg().physics 已废）：interaction 段，physicsPreset=off 即禁用 */
+    pc4View: () => (opts.interaction ? { interaction: opts.interaction } : null),
     enabledKeys() { return ((opts.config || {}).enabledCustomIds || []).filter((k) => (opts.packages || []).some((p) => p.key === k)); },
     subscribe() { return () => {}; },
     probe() {},
@@ -179,7 +181,7 @@ function createHarness(opts = {}) {
   vm.runInContext(PHYS, ctx);
   vm.runInContext(MASCOT, ctx);
   return {
-    ctx, head, body, surface, composer, docListeners, winListeners, rafQ, setConfigCalls, client,
+    ctx, head, body, surface, composer, docListeners, winListeners, rafQ, setConfigCalls, client, opts,
     setNow(v) { now = v; },
     getNow() { return now; },
     setHidden(v) { opts.hidden = v; },
@@ -337,18 +339,16 @@ test('sling: pure double click (no drag) stays two clicks, no sling UI, combos i
   h.ctx.zuMascotDispose();
 });
 
-test('manual sleep: tap only wakes (setSleep) and never starts a drag or counts combos', () => {
+test('manual sleep: tap only wakes (requestSleepIntent) and never starts a drag or counts combos', () => {
   const h = createHarness({ roster: { g: 1 } });
   const { actor } = boot(h);
-  const sleepCalls = [];
-  h.ctx.zuPetBhv = {
-    isManualAsleep: (a) => a === actor,
-    setSleep: (key, asleep) => sleepCalls.push([key, asleep]),
-  };
+  h.ctx.ZU_MASCOT_PC4_API.requestSleepIntent('native:g', 'manual', true, 'test');   // 入睡（乐观投影 intent=manual × enter）
+  const intents = [];
+  h.ctx.ZU_MASCOT_PC4_API.setSleepIntentHook((pk, intent, on, source) => intents.push([pk, intent, on, source]));
   const { down, up } = listeners(h, actor);
   down({ button: 0, pointerId: 1, clientX: 5, clientY: 5, preventDefault() {} });
   assert.equal(actor.dragging, false, 'manual-asleep press does not start a drag');
-  assert.deepEqual(sleepCalls, [['native:g', false]], 'tap wakes via the behavior facade（petKey 是接口字母键，不是物种名）');
+  assert.deepEqual(intents, [['native:g', 'manual', false, 'drag']], 'tap wakes via requestSleepIntent（petKey 是 V2 身份键，带 drag 来源标注）');
   up({ clientX: 5, clientY: 5 });
   assert.equal(actor.clicks.length, 0, 'waking tap does not count');
   h.ctx.zuMascotDispose();
@@ -459,7 +459,7 @@ test('free on (freeThrow): bounded flight stays inside the safe region, settles 
     config: { enabledCustomIds: ['local-demo'], placement: 'free', freePositions: {} },
     winW: 640, winH: 480, mascotEnabled: 1,
   });
-  h.ctx.zuPetBhv = { cfg: () => ({ physics: { preset: 'bouncy', enabled: true, slingshot: true, collide: true, freeThrow: true, freeGravity: false } }) };
+  h.opts.interaction = { physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: true, freeGravity: false };   // V2 interaction 段
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
   const frec = h.ctx.zuMascotFreeRec;
@@ -501,7 +501,7 @@ test('free flight respects a shrunk window (resize clamp) and tiny stages forbid
     config: { enabledCustomIds: ['local-demo'], placement: 'free', freePositions: {} },
     winW: 640, winH: 480, mascotEnabled: 1,
   });
-  h.ctx.zuPetBhv = { cfg: () => ({ physics: { preset: 'bouncy', enabled: true, slingshot: true, collide: true, freeThrow: true, freeGravity: true } }) };
+  h.opts.interaction = { physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: true, freeGravity: true };   // V2 interaction 段
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
   const frec = h.ctx.zuMascotFreeRec;
@@ -527,7 +527,7 @@ test('free flight respects a shrunk window (resize clamp) and tiny stages forbid
     config: { enabledCustomIds: ['local-demo'], placement: 'free', freePositions: {} },
     winW: 90, winH: 120, mascotEnabled: 1,
   });
-  h2.ctx.zuPetBhv = { cfg: () => ({ physics: { preset: 'bouncy', enabled: true, slingshot: true, collide: true, freeThrow: true, freeGravity: false } }) };
+  h2.opts.interaction = { physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: true, freeGravity: false };   // V2 interaction 段
   h2.ctx.zuMascotBoot();
   h2.ctx.zuMascotNotify(h2.composer);
   const a2 = h2.ctx.zuMascotFreeRec.actors.find((a) => a.entry);
@@ -614,7 +614,7 @@ test('reduced motion: dragging stays usable (direct follow), no throw, no sling 
 
 test('physics disabled: legacy px/tick flick preserved (|vx|<=14), no sling, no spring', () => {
   const h = createHarness({ roster: { g: 1 } });
-  h.ctx.zuPetBhv = { cfg: () => ({ physics: { preset: 'bouncy', enabled: false, slingshot: true, collide: true, freeThrow: false, freeGravity: false } }) };
+  h.opts.interaction = { physicsPreset: 'off', slingshot: true, collide: true, freeThrow: false, freeGravity: false };   // V2：physicsPreset=off 即物理禁用
   const { actor } = boot(h);
   const { down, move, up } = listeners(h, actor);
   down({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });

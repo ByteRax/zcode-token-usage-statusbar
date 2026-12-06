@@ -515,10 +515,10 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
  * 行为/通知帧只透传给订阅者（帧字段平铺在订阅消息顶层，与本客户端其它推送同约定；zuPetBhv / zuPetNotify
  * 按顶层字段读），客户端不解析、不改自身库/配置状态；其它未知 kind 与无 protocol:1 的帧仍静默丢弃；
  * 公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
-test('client: bhv/notify pushes pass through to subscribers verbatim; unknown kinds stay dropped; request() routes via pluginRequest', async () => {
+test('client: notify pushes pass through to subscribers verbatim; bhv frame retired (X14); unknown kinds stay dropped; request() routes via pluginRequest', async () => {
   const events = [];
   const state = makeHarness({
-    handler: (req) => { if (req.action === 'pet-lib-bhv-get') req.done({ ok: true, protocol: 1, revision: 3, doc: {}, caps: { protocol: 1 } }); },
+    handler: (req) => { if (req.action === 'pet-lib-notify-status') req.done({ ok: true, protocol: 1, supported: false, permission: 'unsupported', source: {}, eventSource: 'none', store: false }); },
   });
   state.client.subscribe((m) => events.push(m));
   const bhv = { protocol: 1, kind: 'bhv', bhvRevision: 3, sleep: { 'native:g': { state: 'asleep', epoch: 1, at: 1 } }, primarySpeaker: null };
@@ -527,18 +527,34 @@ test('client: bhv/notify pushes pass through to subscribers verbatim; unknown ki
   state.client.onPush(notify);
   state.client.onPush({ protocol: 1, kind: 'mystery', x: 1 });
   state.client.onPush({ kind: 'bhv' });
-  assert.deepEqual(events.map((e) => e.kind), ['bhv', 'notify'], '只透传 bhv/notify；未知 kind 与缺 protocol 的帧丢弃');
-  assert.deepEqual(clone(events[0]), { kind: 'bhv', protocol: 1, bhvRevision: 3, sleep: bhv.sleep, primarySpeaker: null }, '行为帧字段平铺在顶层（门面读 msg.bhvRevision / msg.sleep）');
-  assert.deepEqual(clone(events[1]), { kind: 'notify', protocol: 1, event: notify.event, title: 't' }, '通知帧字段平铺在顶层（门面读 msg.event / msg.at）');
+  assert.deepEqual(events.map((e) => e.kind), ['notify'], '只透传 notify（V1 bhv 帧生产者已随 V1 行为分片删除，X14——旧帧静默丢弃）；未知 kind 与缺 protocol 的帧丢弃');
+  assert.deepEqual(clone(events[0]), { kind: 'notify', protocol: 1, event: notify.event, title: 't' }, '通知帧字段平铺在顶层（门面读 msg.event / msg.at）');
   assert.equal(events.some((e) => 'data' in e), false, '不包 {kind,data} 外壳');
   assert.equal(state.client.get().packages.length, 0, '透传帧不改客户端自身库状态');
-  const reply = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
-  assert.deepEqual([reply.ok, reply.revision], [true, 3]);
-  assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-bhv-get', {}]);
+  const reply = await new Promise((resolve) => state.client.request('pet-lib-notify-status', {}, resolve));
+  assert.deepEqual([reply.ok, reply.protocol], [true, 1]);
+  assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-notify-status', {}]);
 });
 
 /* 集成期补锁（主 Agent）：ms=0 是无看门请求——开机即发、无人等回执的被动读/上报用它，不留定时器
  * （v554 开机探测同款先例：带看门的启动期请求会在浮层 dispose 后留下定时器）；缺省仍带 30s 看门。 */
+/* D17/P7：pet-lib-pc4-* 由客户端统一盖 protocol:2（协调器对缺失帧回 protocol_mismatch 并停用表现；
+ * V1 动作不带协议字段）；调用方已带 protocol 时不覆盖。 */
+test('client: pc4 actions are stamped with protocol:2; explicit protocol is kept; v1 actions stay unstamped', async () => {
+  const seen = [];
+  const state = makeHarness({
+    handler: (req) => { seen.push({ action: req.action, protocol: req.extra ? req.extra.protocol : undefined }); req.done({ ok: true, protocol: 2 }); },
+  });
+  await new Promise((resolve) => state.client.request('pet-lib-pc4-get', {}, resolve));
+  await new Promise((resolve) => state.client.request('pet-lib-pc4-chat-send', { protocol: 2, petKey: 'native:g', text: 'hi' }, resolve));
+  await new Promise((resolve) => state.client.request('pet-lib-notify-status', {}, resolve));
+  assert.deepEqual(seen, [
+    { action: 'pet-lib-pc4-get', protocol: 2 },
+    { action: 'pet-lib-pc4-chat-send', protocol: 2 },
+    { action: 'pet-lib-notify-status', protocol: undefined },
+  ], 'pc4-* 盖 protocol:2；显式 protocol 不覆盖；V1 动作零盖章');
+});
+
 test('client: request(..., 0) is watchdog-free and still delivers the reply; default ms keeps the 30s watchdog', async () => {
   const armed = [];
   const state = makeHarness({
@@ -576,4 +592,126 @@ test('client: withdrawQueued 剪的是 request() 实际入队的同一条 window
   assert.equal(state.client.withdrawQueued(), 1, '撤回 request() 入队的 pet-lib-install');
   assert.equal(state.sandbox.window.__zusagePluginRequests.length, 0, '队列已空');
   await sleep(10);   // 让 handler 回执结算看门，不留活定时器（Node 22 运行器对只剩 unref 定时器的文件会整文件取消）
+});
+
+// ---------- PC4 V2（协议握手 D17 + pet-lib-pc4-* 包装器；CONTRACT_LOCK §5） ----------
+/* V2 包装器 action 名逐字断言、握手 mismatch 归一、视图吸收与 pc4-config/pc4-evt 推送分发、
+ * 在途回执按 pc4Gen 防重生（dispose 结算 disposed 且旧回执丢弃）、ms=0 无看门。 */
+test('client: PC4 V2 包装器 action 名逐字走 pet-lib-pc4-*；pc4Get/pc4Patch 成功回执吸收视图缓存', async () => {
+  const seen = [];
+  const state = makeHarness({
+    handler: (req) => {
+      seen.push(req.action);
+      if (req.action === 'pet-lib-pc4-patch') {
+        assert.equal(req.extra.expectedRevision, 5);
+        assert.deepEqual(req.extra.patch, { 'companion.workMode': 'quiet' });
+      }
+      if (req.action === 'pet-lib-pc4-state') req.done({ ok: true, protocol: 2, revision: 7, caps: { task: true }, bootGreetDone: true });
+      else req.done({ ok: true, protocol: 2, revision: 8, doc: { companion: { workMode: 'quiet' } } });   // 生产契约：get/patch 回执字段=doc（rendererView）
+    },
+  });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const wrap = (fn, ...args) => new Promise((res) => fn(...args, res));
+  const hs = await wrap(state.client.pc4Handshake);
+  /* R1-2 根因链：握手后链一次 pc4-get 吸收权威视图（state 回执无视图）——hs.revision 取 get 的权威 revision */
+  assert.deepEqual([hs.ok, hs.protocol, hs.bootGreetDone, hs.revision], [true, 2, true, 8]);
+  assert.deepEqual(seen, ['pet-lib-pc4-state', 'pet-lib-pc4-get'], '握手走 state + 链 get 吸收视图');
+  const round = await wrap(state.client.pc4Get);
+  assert.equal(round.ok, true);
+  await wrap(state.client.pc4Patch, 5, { 'companion.workMode': 'quiet' });
+  await wrap(state.client.pc4Sleep, {});
+  await wrap(state.client.pc4Grant, { candidateId: 'r1' });
+  await wrap(state.client.pc4Ack, { grantId: 'g1', result: 'displayed' });
+  await wrap(state.client.pc4Event, { type: 'boot-greet-done' });
+  await wrap(state.client.pc4State, {});
+  await wrap(state.client.pc4WeatherGet, {});
+  await wrap(state.client.pc4WeatherSearch, {});
+  await wrap(state.client.pc4WeatherSelect, {});
+  await wrap(state.client.pc4WeatherRefresh, {});
+  await wrap(state.client.pc4WeatherCancel, {});
+  await wrap(state.client.pc4ChatHistory, {});
+  await wrap(state.client.pc4ChatSend, {});
+  await wrap(state.client.pc4ChatCancel, {});
+  await wrap(state.client.pc4ChatDelete, {});
+  await wrap(state.client.pc4ChatModels, {});
+  assert.deepEqual(seen.slice(2), [
+    'pet-lib-pc4-get', 'pet-lib-pc4-patch', 'pet-lib-pc4-sleep', 'pet-lib-pc4-grant', 'pet-lib-pc4-ack',
+    'pet-lib-pc4-event', 'pet-lib-pc4-state', 'pet-lib-pc4-weather-get', 'pet-lib-pc4-weather-search',
+    'pet-lib-pc4-weather-select', 'pet-lib-pc4-weather-refresh', 'pet-lib-pc4-weather-cancel',
+    'pet-lib-pc4-chat-history', 'pet-lib-pc4-chat-send', 'pet-lib-pc4-chat-cancel', 'pet-lib-pc4-chat-delete',
+    'pet-lib-pc4-chat-models',
+  ], '17 个 V2 包装器 action 名逐字匹配（CONTRACT_LOCK §5 名单）');
+  assert.deepEqual(state.client.pc4View(), { companion: { workMode: 'quiet' } }, '视图缓存吸收最后一次成功回执');
+  assert.equal(state.client.get().pc4Revision, 8);
+});
+
+test('client: PC4 握手 protocol!==2 / unknown action 归一 protocol_mismatch；protocol:2 业务错误原样透传', async () => {
+  const state1 = makeHarness({ handler: (req) => req.done({ ok: true, protocol: 1, revision: 3, doc: {} }) });
+  const st1 = state1.client.get(); st1.supported = true; st1.probed = true;
+  const hs1 = await new Promise((res) => state1.client.pc4Handshake(res));
+  assert.deepEqual([hs1.ok, hs1.error], [false, 'protocol_mismatch'], 'V1 主进程（protocol:1）→ 停用态判定');
+  assert.equal(state1.client.get().supported, true, 'V1 能力判定不受 V2 握手影响');
+  const state2 = makeHarness({ handler: (req) => req.done({ ok: false, error: 'unknown action: ' + req.action }) });
+  const st2 = state2.client.get(); st2.supported = true; st2.probed = true;
+  const hs2 = await new Promise((res) => state2.client.pc4Handshake(res));
+  assert.deepEqual([hs2.ok, hs2.error], [false, 'protocol_mismatch']);
+  const state3 = makeHarness({ handler: (req) => req.done({ ok: false, protocol: 2, error: 'io_error' }) });
+  const st3 = state3.client.get(); st3.supported = true; st3.probed = true;
+  const hs3 = await new Promise((res) => state3.client.pc4Handshake(res));
+  assert.deepEqual([hs3.ok, hs3.error], [false, 'io_error'], 'protocol:2 业务错误原样透传给 runtime');
+});
+
+test('client: PC4 推送分发——pc4-config 吸收视图并通知、pc4-* 原样透传、非 pc4 的 V2 帧与 protocol:3 丢弃', async () => {
+  const events = [];
+  const state = makeHarness({ handler: null });
+  state.client.subscribe((m) => events.push(m));
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  state.client.onPush({ protocol: 2, kind: 'pc4-config', revision: 12, view: { companion: { workMode: 'quiet' } } });
+  assert.equal(state.client.get().pc4Revision, 12);
+  assert.deepEqual(state.client.pc4View(), { companion: { workMode: 'quiet' } });
+  const evt = events.filter((e) => e.kind === 'pc4-config');
+  assert.equal(evt.length, 1);
+  assert.equal(evt[0].revision, 12);
+  const pc4evt = { protocol: 2, kind: 'pc4-evt', event: { type: 'task.terminal', verified: true } };
+  state.client.onPush(pc4evt);
+  assert.deepEqual(clone(events[events.length - 1]), { kind: 'pc4-evt', protocol: 2, event: pc4evt.event }, 'pc4-evt 原样透传（字段平铺）');
+  state.client.onPush({ protocol: 2, kind: 'pc4-mystery', x: 1 });
+  assert.ok(events.some((e) => e.kind === 'pc4-mystery'), 'pc4-* 前缀帧一律透传给订阅者');
+  const n = events.length;
+  state.client.onPush({ protocol: 2, kind: 'other', x: 1 });
+  state.client.onPush({ protocol: 3, kind: 'pc4-config', revision: 99 });
+  state.client.onPush({ kind: 'pc4-config', revision: 98 });
+  assert.equal(events.length, n, '非 pc4-* 的 V2 帧、protocol:3 与缺 protocol 帧静默丢弃');
+  assert.equal(state.client.get().pc4Revision, 12, '被丢弃的帧不改视图缓存');
+});
+
+test('client: PC4 在途回执按 pc4Gen 防重生——dispose 结算 disposed、换代后旧回执丢弃、视图缓存清空', async () => {
+  const state = makeHarness({ handler: null });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const settled = [];
+  state.client.pc4Get((r) => settled.push(r));
+  assert.equal(state.requests.length, 1);
+  state.client.dispose();
+  assert.deepEqual([settled[0].ok, settled[0].error], [false, 'disposed'], 'dispose 结算在途 V2 等待者');
+  assert.equal(state.client.pc4View(), null, '视图缓存清空');
+  const pending = state.requests[state.requests.length - 1];
+  pending.done({ ok: true, protocol: 2, revision: 9, view: { companion: {} } });
+  await sleep(5);
+  assert.equal(settled.length, 1, '换代（pc4Gen++）后旧回执一律丢弃');
+  assert.equal(state.client.get().pc4View, null);
+});
+
+test('client: PC4 包装器走 ms=0 无看门通道（启动期零定时器残留）', async () => {
+  const armed = [];
+  const state = makeHarness({ handler: (req) => req.done({ ok: true, protocol: 2, revision: 1, view: { companion: {} } }) });
+  const orig = state.sandbox.setTimeout;
+  state.sandbox.setTimeout = (fn, ms) => { armed.push(ms); return orig(fn, ms); };
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  await new Promise((res) => state.client.pc4Grant({ candidateId: 'r1' }, res));
+  assert.deepEqual(armed, [], 'V2 动作不留看门定时器（回执丢失不下结论，由 runtime 门面按拍恢复）');
+  state.client.dispose();
 });

@@ -43,6 +43,7 @@ const MKT_LIMITS = {
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
   l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 4, newsPageItems: 200 },
   concurrency: { global: 4, perProvider: 2 },
+  queueMax: 64,                       // 并发闸排队硬上限（ADR D22）：满即 unavailable+queue-full，不入队无限等
   candidatesMax: 3,
   batchMax: 32,
   subscriptionsMax: 64,
@@ -61,7 +62,9 @@ const MKT_LIMITS = {
   intradayMaxAgeMs: 48 * 3600 * 1000, // 1h 分时窗内各点相对最新点的跨度上限
   intradaySeriesMaxAgeMs: 16 * 24 * 3600 * 1000, // 分时序列「已死」判定：最新一点距现在的上限（周末与长假休市不算死，照常返回）
   intradayDepthSpanMs: 16 * 24 * 3600 * 1000, // 分时深度窗（4h/1d：240–320 根 m5 ≈ 5–7 个 A 股交易日）的自然日跨度上限（含周末与长假）
-  quoteMaxAgeMs: 7 * 24 * 3600 * 1000,
+  // 单点报价的离群守卫：16 个自然日，与分时/日K 序列守卫（intradaySeriesMaxAgeMs）同口径（ADR D30）——
+  // 超长假（春节 8 天等）尾段上游返回的最近收盘报价是合法降级数据，旧 7 日口径会把整行丢弃呈错误态
+  quoteMaxAgeMs: 16 * 24 * 3600 * 1000,
   requestIdMax: 64,
   newsCursorMax: 64,
 };

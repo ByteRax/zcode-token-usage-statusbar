@@ -592,7 +592,7 @@ test("[MC-PROV-18] 错误资产/时间倒挂/未来时间/离群过期 → inval
   const net4 = fakeNet(() => textRes(jsonpText([["15:45", 100.1, 0, 0, 100.0, "2026-11-10 15:45:00"]])));
   await assert.rejects(() => sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } }, call(net4)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
-  // 报价时间离群（>7 天）
+  // 报价时间离群（>16 个自然日，ADR D30；7～16 天的合法降级见 MC-PROV-37）
   const net5 = fakeNet(() => textRes('var hq_str_hf_XAU="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-11-01,x";'));
   await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net5)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
@@ -813,12 +813,12 @@ test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记�
   assert.equal(sym("index:DE:GDAXI").sina, null);
   assert.equal(sym("index:DE:GDAXI").tencent, null);
   assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
-  // 扩目录没有动「默认范围」：引擎调度用的 MKT_DEFAULT_WATCHLIST 与各行的 defaultWatch 标志都原样（新品种都不进）。
-  // 两处本来就不一致（调度表里是 WTI、标志里是上证指数），是行情中心首版遗留，另行对齐；这里只钉「没被这次改动」。
+  // 默认自选与目录 defaultWatch 是同一份数据（M09 对齐，2026-12-06）：调度表不再手抄、永不漂移；
+  // 新增/摘除品种只改目录行的 defaultWatch 标志，两处镜像一致。
   assert.deepEqual(m.MKT_DEFAULT_WATCHLIST,
-    ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "futures:NYMEX:CL:continuous", "fx:USD:JPY", "fx:USD:CNH", "index:HKEX:HSI"]);
-  assert.deepEqual(m.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id),
     ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "fx:USD:JPY", "fx:USD:CNH", "index:SSE:000001", "index:HKEX:HSI"]);
+  assert.deepEqual(m.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id), m.MKT_DEFAULT_WATCHLIST,
+    "目录 defaultWatch 行与 MKT_DEFAULT_WATCHLIST 镜像一致");
   // 腾讯分时只声明 sh/sz/hk/us；新浪分时只声明 hf_
   const tcIntraday = tencent.manifest.capabilities.find((c) => c.capability === "chart.intraday").instrumentIds;
   assert.ok(tcIntraday.indexOf("index:HKEX:HSTECH") >= 0 && tcIntraday.indexOf("index:SSE:000688") >= 0);
@@ -920,8 +920,8 @@ test("[MC-PROV-33] 腾讯 qt 行 [30] 的时间按家族解：hk 的斜杠时间
   const hk = await tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} }, call(hkNet));
   assert.equal(hk.quotes[0].price, 3469.14);
   assert.equal(hk.quotes[0].providerTimestamp, Date.UTC(2026, 11, 4, 7, 59, 59), "港股时间 = 北京时间（2026-12-05 实测 \"2026/12/04 16:08:34\"）");
-  // 同一族、超过 7 天的旧时间：解析出来之后照常被时间守卫拒绝（证明时间真的参与了校验）
-  const oldNet = fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", "2026/11/20 15:59:59") + '";'));
+  // 同一族、超过 16 个自然日的旧时间（ADR D30 起 14 天内的旧报价时间不再丢弃，见 MC-PROV-37）：照常被时间守卫拒绝（证明时间真的参与了校验）
+  const oldNet = fakeNet(() => textRes('v_hkHSTECH="' + row("HSTECH", "HSTECH", "2026/11/17 15:59:59") + '";'));
   await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "index:HKEX:HSTECH", params: {} }, call(oldNet)),
     (e) => e.code === "invalid_data" && e.detail === "stale-time");
   // [30] 带尾随空白：先去空白再认，照常解析；带尾随垃圾：整串不认（正则钉到末尾），数据时间保持未知
@@ -996,5 +996,35 @@ test("[MC-PROV-36] 生产登记表如实记录：新浪 / 腾讯 / 东财 APPROV
   // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）
   for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
     assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");
+  }
+});
+
+test("[MC-PROV-37] 报价单点守卫对齐 16 自然日（ADR D30）：长假尾段 9 个自然日前的最近收盘报价照常返回（freshness=delayed + old-provider-time，不冒充 live）；17 个自然日前仍 stale-time 整行丢弃", { timeout: 10000 }, async () => {
+  const row = (date) => textRes('var hq_str_hf_XAU="673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,' + date + ',x";');
+  // 夹具时钟 call()=2026-12-04 08:00Z：2026-11-25 07:30Z 距今 9 个自然日（旧 7 日口径整行丢弃，新 16 日口径保留）
+  const keep = await sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} },
+    call(fakeNet(() => row("2026-11-25"))));
+  assert.equal(keep.quotes.length, 1, "9 个自然日前的报价不再整行丢弃");
+  assert.equal(keep.quotes[0].price, 673.2);
+  assert.equal(keep.quotes[0].providerTimestamp, Date.UTC(2026, 10, 25, 7, 30));
+  // 17 个自然日前：仍离群 → stale-time
+  await assert.rejects(() => sina.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} },
+    call(fakeNet(() => row("2026-11-17")))), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 服务层：freshness 按 providerTimestamp 判 delayed（9 天前的数据时间不许冒充 live）
+  const admission = [{ id: "sina", admission: "APPROVED", approvedAt: null, evidence: [], conditions: [], maintainerNeeds: [] }];
+  const svc = m.mktCreateService({
+    now: () => Date.UTC(2026, 11, 4, 8, 0, 0), jitter: () => 0, admission,
+    config: { providers: { sina: { enabled: true } } },
+    transport: fakeNet(() => row("2026-11-25")),
+  });
+  try {
+    svc.enable();
+    const r = await svc.query({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {}, requestId: "d30-9d" });
+    assert.equal(r.error, null);
+    assert.equal(r.data.price, 673.2);
+    assert.equal(r.quality.freshness, "delayed", "9 天前的数据时间是延迟，不是实时");
+    assert.ok(r.quality.warnings.includes("old-provider-time"), "old-provider-time 警告在");
+  } finally {
+    svc.dispose();   // 断言失败也要收掉真实服务的定时器，不漏进同进程后面的用例
   }
 });
