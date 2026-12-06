@@ -262,6 +262,14 @@ class MarketMcpLocal(unittest.TestCase):
         mod._LineIO(sock=_Sock()).write_line("中" * 5, 16)
         self.assertEqual(sent, [("中" * 5).encode("utf-8") + b"\n"])
 
+        # 上限把帧尾换行也计入（网关读侧的行上限不含换行，这里严 1 字节，方向安全）：
+        # 连同换行恰好等于上限的帧放行，多 1 字节就按 bad_frame 拒绝
+        mod._LineIO(sock=_Sock()).write_line("x" * 15, 16)
+        self.assertEqual(sent[-1], b"x" * 15 + b"\n")
+        with self.assertRaises(mod.GatewayError) as ctx:
+            mod._LineIO(sock=_Sock(AssertionError("超限的帧不该发出去"))).write_line("x" * 16, 16)
+        self.assertEqual(ctx.exception.code, "bad_frame")
+
         # 写入阶段对端断开 / 超时：与 read_line 同口径映射为 no_owner / timeout
         with self.assertRaises(mod.GatewayError) as ctx:
             mod._LineIO(sock=_Sock(BrokenPipeError(32, "Broken pipe"))).write_line("ok", 64)
@@ -387,8 +395,12 @@ class MarketMcpContract(unittest.TestCase):
         market_dir = self.tmp / "market"
         market_dir.mkdir()
         self.endpoint = str(market_dir / "gw.sock")
+        self.short_dir = None
         if len(self.endpoint.encode()) >= 104:   # POSIX socket 路径上限（分册 §3.8）
-            self.endpoint = str(Path(tempfile.gettempdir()) / "zusage-mcp-test-gw.sock")
+            # 临时目录太长时退到系统临时目录下每例独占的短目录：共用一个固定路径的话，
+            # 前一例的网关线程最迟 0.2 秒后才收尾并 unlink 同名端点，会拆掉本例刚建好的套接字
+            self.short_dir = tempfile.mkdtemp(dir=tempfile.gettempdir(), prefix="zgm-")
+            self.endpoint = os.path.join(self.short_dir, "g.sock")
         (market_dir / "owner.json").write_text(json.dumps({
             "v": 1, "protocolVersion": 1, "instanceId": "fake-owner", "generation": 7,
             "endpoint": self.endpoint, "startedAt": 1, "state": "owner"}), encoding="utf-8")
@@ -405,6 +417,8 @@ class MarketMcpContract(unittest.TestCase):
         self.proc.close()
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.short_dir is not None:
+            shutil.rmtree(self.short_dir, ignore_errors=True)
         try:
             os.unlink(self.endpoint)
         except OSError:
