@@ -2080,3 +2080,111 @@ test('等待期间用户在换上的新节点里改了草稿：复核读现场�
   assert.deepEqual(fresh.api.setCalls, [], '用户输入原样保留');
   assert.equal(sb.zuQarEntries.length, 0, '条目丢弃');
 });
+
+/* ---------- 冷却跨热重载 / 重注入 / 重启（每日巡检 WDA-107） ----------
+ * 已发送标记 lastFire 此前只在进程内：页面重载、热重注入（每次部署浮层都会发生）、客户端重启后清零，
+ * 同一张已到点的横幅 / 库里仍列出的中断会以 attempts=0 立即重新武装——额度数据缺席或全 stale 时按宿主
+ * 横幅时刻放行，每次重载多一条「继续」，§4「同一重置时刻至多每 30 分钟一条」被打破。 */
+const FIRE_KEY = 'zusage3.autoResumeFire';
+function shareStore(target, source) {   // 模拟重载 / 重注入：新代与旧代共享同一份 localStorage
+  const shared = source.localStorage._store;
+  target.localStorage.getItem = (k) => (shared.has(k) ? shared.get(k) : null);
+  target.localStorage.setItem = (k, v) => shared.set(k, String(v));
+  target.localStorage.removeItem = (k) => shared.delete(k);
+}
+test('冷却跨重载（横幅路径）：发送后新代读回已发送标记——同一张已到点的横幅不再武装、不再发；冷却期满才恢复', () => {
+  const sess = buildSession({ bannerText: futureBannerText(-30) });   // 重置时刻已过：横幅到点
+  const gen1 = makeSandbox(sess);
+  gen1.localStorage.setItem('zusage3.autoResume', '1');
+  gen1.zuQarBoot();
+  gen1.zuQarProcess(Date.now());
+  assert.equal(sess.send._clicked, 1, '第一代发送一条');
+  const fire = JSON.parse(gen1.localStorage.getItem(FIRE_KEY) || '{}');
+  assert.ok(fire.session_aaa > 0, '已发送标记落盘：' + JSON.stringify(fire));
+  gen1.stale = () => true;   // 热重注入：旧代换代
+  const gen2 = makeSandbox(sess);
+  shareStore(gen2, gen1);
+  gen2.zuQarBoot();
+  assert.ok(gen2.zuQarLastFire.session_aaa > 0, '新代读回已发送标记');
+  assert.equal(gen2.zuQarEntries.filter((x) => x.st === 'armed').length, 0, '冷却期内：新代不重新武装');
+  assert.equal(wakes(gen2).length, 0, '不挂唤醒');
+  gen2.zuQarProcess(Date.now());
+  gen2.zuQarScan();
+  assert.equal(sess.send._clicked, 1, '新代不再发第二条');
+  assert.ok(gen2.zuQarTipStatus(sess.chip).indexOf('已自动发送') >= 0, 'tooltip「已发送」行跨重载');
+  // 冷却期满：同一张横幅可再武装（续跑任务再次打满属新的一轮）
+  gen2.zuQarLastFire.session_aaa = Date.now() - gen2.ZU_QR_COOLDOWN_MS - 1000;
+  gen2.zuQarScan();
+  assert.equal(gen2.zuQarEntries.filter((x) => x.st === 'armed').length, 1, '冷却期满恢复武装');
+});
+
+test('冷却跨重载（对账路径）：刚自动发过的会话即使库里仍列出，新代也不武装、不切会话', async () => {
+  const w = buildWorld();
+  const gen1 = makeSandbox(w.cur);
+  gen1.localStorage.setItem('zusage3.autoResume', '1');
+  gen1.state.data = dbListOf('session_goal', PAST());
+  gen1.ZU_QR_SETTLE_MS = 10;
+  gen1.ZU_QR_RESTORE_MS = 10;
+  gen1.zuQarBoot();
+  idle(gen1);   // 启动时刻视作刚有输入：先启动再拨空闲
+  gen1.zuQarProcess(Date.now());
+  await sleep(150);
+  assert.equal(w.goal.send._clicked, 1, '第一代切过去发了一条');
+  assert.equal(w.switched.length, 2, '发完切回');
+  assert.ok(JSON.parse(gen1.localStorage.getItem(FIRE_KEY) || '{}').session_goal > 0, '已发送标记落盘');
+  gen1.stale = () => true;
+  const gen2 = makeSandbox(w.cur);
+  shareStore(gen2, gen1);
+  gen2.state.data = dbListOf('session_goal', PAST());   // 会话库还没落新消息：仍列为中断
+  gen2.zuQarBoot();
+  idle(gen2);
+  gen2.zuQarProcess(Date.now());
+  assert.equal(gen2.zuQarEntries.length, 0, '冷却期内：新代不按库清单重新武装');
+  assert.equal(w.items.session_goal._clicked, 1, '不再切过去');
+  assert.equal(w.goal.send._clicked, 1, '不发第二条');
+});
+
+test('已发送标记形状：只存 {sid: 发送时刻}、只保留冷却期内的会话且 ≤16 条；读回只认合法条目，形状不对整份丢弃不抛', () => {
+  const sb = makeSandbox(null);
+  const now = Date.now();
+  // 写：只存仍在冷却期内的会话（条数少于上限时单独验证这条规则，不被 ≤16 条的上限掩盖）
+  for (let i = 0; i < 3; i++) sb.zuQarLastFire['session_f' + i] = now - 60000 - i * 1000;
+  sb.zuQarLastFire.session_expired = now - sb.ZU_QR_COOLDOWN_MS - 1000;
+  sb.zuQarPersistFire();
+  let saved = JSON.parse(sb.localStorage.getItem(FIRE_KEY) || '{}');
+  assert.deepEqual(Object.keys(saved).sort(), ['session_f0', 'session_f1', 'session_f2'], '冷却期外的不存');
+  // 写：会话很多时只留最近的 16 条
+  for (let i = 3; i < 20; i++) sb.zuQarLastFire['session_f' + i] = now - 60000 - i * 1000;
+  sb.zuQarPersistFire();
+  saved = JSON.parse(sb.localStorage.getItem(FIRE_KEY) || '{}');
+  assert.equal(Object.keys(saved).length, 16, '≤16 条');
+  assert.ok(saved.session_f0 > 0 && saved.session_f15 > 0 && saved.session_f16 === undefined, '最近的 16 条');
+  assert.equal(saved.session_expired, undefined, '冷却期外的始终不存');
+  assert.ok(Object.keys(saved).every((k) => typeof saved[k] === 'number'), '值只有发送时刻');
+  // 读：冷却期外、非法 sid、非数值、__proto__ 都不读回；超出当前时刻的（时钟回拨）按当前时刻计
+  const keys = Object.keys(sb.zuQarLastFire);
+  for (const k of keys) delete sb.zuQarLastFire[k];
+  const probe = makeSandbox(null);
+  const raw = Object.create(null);
+  raw.session_aaa = now - 60000;
+  raw.session_old = now - probe.ZU_QR_COOLDOWN_MS - 1000;
+  raw.session_bad = 'x';
+  raw['bad sid with spaces'] = now - 1000;
+  raw.__proto__ = now - 1000;
+  raw.session_future = now + 3600000;
+  probe.localStorage.setItem('zusage3.autoResume', '1');
+  probe.localStorage.setItem(FIRE_KEY, JSON.stringify(raw));
+  probe.zuQarBoot();
+  assert.deepEqual(Object.keys(probe.zuQarLastFire).sort(), ['session_aaa', 'session_future']);
+  assert.ok(probe.zuQarLastFire.session_future <= Date.now(), '未来时刻按当前时刻计（冷却从现在起算）');
+  assert.equal(Object.prototype.hasOwnProperty.call(probe.zuQarLastFire, '__proto__'), false, '__proto__ 键不落到标记表');
+  // 形状不对：整份丢弃并清键，不抛
+  for (const bad of ['[1,2]', '{bad json', '"str"', 'null']) {
+    const s2 = makeSandbox(null);
+    s2.localStorage.setItem('zusage3.autoResume', '1');
+    s2.localStorage.setItem(FIRE_KEY, bad);
+    assert.doesNotThrow(() => s2.zuQarBoot());
+    assert.deepEqual(Object.keys(s2.zuQarLastFire), [], '形状不对不读回：' + bad);
+    assert.equal(s2.localStorage.getItem(FIRE_KEY), null, '坏内容清键：' + bad);
+  }
+});
