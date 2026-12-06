@@ -394,7 +394,9 @@ test("D 反例：伪造令牌、改写令牌、游标错用为 select 令牌、�
   const viewArg = { view: { id: inst.instanceId } };
   const projects = await tools.assets_targets.run({}, viewArg);
   const realToken = projects.items[0].token;
-  const forged = (realToken.slice(0, 31) === "f" ? "e" : "f") + realToken.slice(1);   // 改写一位
+  /* 改写首字符：真令牌是十六进制，首字符恰为 f 时要换成 e，否则「伪造」出来的还是真令牌
+     （2026-12-06：这里原写成 slice(0, 31) === "f"，恒为假，约 1/16 的概率假红） */
+  const forged = (realToken.charAt(0) === "f" ? "e" : "f") + realToken.slice(1);
   for (const token of [forged, "0".repeat(32), "not-a-token", ""]) {
     const r = await tools.assets_select_scope.run({ scopeToken: token }, viewArg);
     assert.deepStrictEqual(r.error, { code: "expired" }, "伪造或改写的 id 只会得到 expired：" + JSON.stringify(token));
