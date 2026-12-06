@@ -1388,6 +1388,37 @@ test('窄屏列表的轨道数等于可见列数：名称 / 大小 / 状态三�
   assert.ok(list.length === 3, '窄屏列表三条轨道，实际：' + tracks[1].trim());
 });
 
+test('极窄时列表再收一列：滚动容器不足 300 像素只留 名称 / 大小，次要行不折行', async () => {
+  // 真机取证（2026-12-06，窗格拖到最小 239 像素）：窄屏的三条轨道把名称列挤到约 50 像素，行里只剩「im…」，
+  // 次要行「1 次引用」折成两行压到下一行上。离线夹具没有 CSS 引擎，这里钉规则本身与它的位置；真实几何由真机 239 宽截图把关。
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.ok(/\.sa-scroll \{[^}]*\bcontainer-type:\s*inline-size;/.test(css), '滚动容器声明为尺寸容器（按它的内容宽度判断）');
+  const head = '@container (max-width: 299px) {';
+  const start = css.indexOf(head);
+  assert.ok(start >= 0, '有极窄收列的容器查询');
+  let depth = 0;
+  let end = -1;
+  for (let i = css.indexOf('{', start); i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}' && (depth -= 1) === 0) { end = i; break; }
+  }
+  assert.ok(end > start, '容器查询的块是闭合的');
+  const block = css.slice(start, end);
+  const tracks = '.sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 64px; }';
+  assert.ok(block.indexOf(tracks) >= 0, '极窄的列表轨道是 名称 / 大小两条：' + block);
+  assert.ok(block.indexOf('.sa-app[data-sa-width="narrow"] .sa-col-status { display: none; }') >= 0, '极窄时状态列收起（表头与行同一个类名）');
+  const narrowRule = css.indexOf('.sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead {');
+  assert.ok(narrowRule >= 0 && narrowRule < start, '容器查询写在窄屏轨道规则之后：同特异度，靠先后盖过');
+  const narrowHide = css.indexOf('.sa-app[data-sa-width="narrow"] .sa-col-source,');
+  assert.ok(narrowHide >= 0 && narrowHide < start, '容器查询写在窄屏隐藏列规则之后');
+  const view = await boot(readyTools());
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const sub = view.doc.querySelectorAll('.sa-listrow[data-sa-id] .sa-listsub');
+  assert.ok(sub.length > 0, '列表行有次要行');
+  assert.ok(Array.from(sub).every((node) => node.classList.contains('sa-ellipsis')), '次要行不折行：' + (sub[0].getAttribute('class') || ''));
+});
+
 test('框架区不参与纵向收缩：类型导航不收缩、主区的 flex 基准是 0（条目超过一屏时导航条不被压扁）', () => {
   // 真机取证（2026-12-06，102 个资源）：.sa-tabs 是横向滚动容器，自动最小高度为 0；主区 flex-basis 取内容高度时，
   // 整列出现负空间，框架区里唯一压得动的导航条被挤到约 10 像素，标签胶囊上下被裁、可点区域只剩一条缝。
@@ -1418,10 +1449,13 @@ test('列表表头与条目行的列类名一一对应：样式按类名隐藏�
   assert.ok(head[4].textContent === '时间' && head[5].textContent === '状态', '表头文案不随类名改变');
   // 样式里按宽度隐藏的每一个列类名，表头与行都得有
   const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  // 极窄收列的容器查询复用窄屏前缀（见上一条用例），这里只按宽度档对账，截到它之前
+  const base = css.slice(0, css.indexOf('@container'));
+  assert.ok(base.length > 0 && base.length < css.length, '样式里有容器查询，分档规则在它之前');
   const hidden = [];
   const rule = /\.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+(?:, \.sa-app\[data-sa-width="(?:narrow|mid)"\] \.sa-col-[\w-]+)* \{ display: none; \}/g;
   let m = null;
-  while ((m = rule.exec(css))) (m[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hidden.push(sel.slice(1)));
+  while ((m = rule.exec(base))) (m[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hidden.push(sel.slice(1)));
   assert.ok(hidden.length >= 4, '样式里有按宽度隐藏的列：' + hidden.join(','));
   for (const col of hidden) {
     assert.ok(headCols.indexOf(col) >= 0 && rowCols.indexOf(col) >= 0, col + ' 在表头与行里都有，隐藏才对两边同时生效');
@@ -1430,12 +1464,12 @@ test('列表表头与条目行的列类名一一对应：样式按类名隐藏�
   const tracksAt = {};
   const trackRule = /\.sa-app\[data-sa-width="(narrow|mid)"\] \.sa-listrow, \.sa-app\[data-sa-width="\1"\] \.sa-listhead \{[^}]*grid-template-columns:\s*([^;]*);/g;
   let t = null;
-  while ((t = trackRule.exec(css))) tracksAt[t[1]] = t[2].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
-  tracksAt.wide = /\.sa-listrow, \.sa-listhead \{[^}]*grid-template-columns:\s*([^;]*);/.exec(css)[1].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
+  while ((t = trackRule.exec(base))) tracksAt[t[1]] = t[2].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
+  tracksAt.wide = /\.sa-listrow, \.sa-listhead \{[^}]*grid-template-columns:\s*([^;]*);/.exec(base)[1].trim().replace(/minmax\([^)]*\)/g, 'T').split(/\s+/).length;
   const hiddenAt = { narrow: [], mid: [], wide: [] };
   const hideRule = /\.sa-app\[data-sa-width="(narrow|mid)"\] \.sa-col-[\w-]+(?:, \.sa-app\[data-sa-width="\1"\] \.sa-col-[\w-]+)* \{ display: none; \}/g;
   let h = null;
-  while ((h = hideRule.exec(css))) (h[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hiddenAt[h[1]].push(sel.slice(1)));
+  while ((h = hideRule.exec(base))) (h[0].match(/\.sa-col-[\w-]+/g) || []).forEach((sel) => hiddenAt[h[1]].push(sel.slice(1)));
   assert.ok(tracksAt.narrow === 3 && tracksAt.mid === 4 && tracksAt.wide === 6, '各档轨道数：' + JSON.stringify(tracksAt));
   for (const width of ['narrow', 'mid', 'wide']) {
     const rowVisible = rowCols.filter((col) => hiddenAt[width].indexOf(col) < 0).length + 1;

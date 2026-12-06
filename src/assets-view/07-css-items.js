@@ -37,6 +37,15 @@
     .sa-app[data-sa-width="narrow"] .sa-tlrow .sa-listrow { grid-template-columns: minmax(0, 1fr) 64px; }
     .sa-tlrow .sa-col-session { display: none; }   /* 时间线行不设会话列：会话就是分组头 */
     .sa-app[data-sa-width="mid"] .sa-tlrow .sa-col-status, .sa-app[data-sa-width="narrow"] .sa-tlrow .sa-col-status { display: none; }
+    /* 极窄收列（真机取证：窗格拖到最小约 240 像素时，三条轨道把名称列挤到只剩「im…」）。
+       按滚动容器的实际内容宽度判断，不看 data-sa-width：内边距、滚动条占位都算在内，经典滚动条的平台上也准。
+       容器不足 300 像素时列表再收掉状态列，只留 名称 / 大小（与时间线的窄屏行同形）；选择器带上窄屏前缀是为了
+       盖过上面同特异度的窄屏轨道规则（容器查询不加分），必须写在它后面 */
+    .sa-scroll { container-type: inline-size; }
+    @container (max-width: 299px) {
+      .sa-app[data-sa-width="narrow"] .sa-listrow, .sa-app[data-sa-width="narrow"] .sa-listhead { grid-template-columns: minmax(0, 1fr) 64px; }
+      .sa-app[data-sa-width="narrow"] .sa-col-status { display: none; }
+    }
 
     .sa-listhead { color: var(--sa-muted); font-size: .92em; }
     .sa-listrow { cursor: pointer; background: var(--sa-card); }
