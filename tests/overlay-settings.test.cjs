@@ -1016,11 +1016,11 @@ test('mobile settings owns the localized script entry and relay disclosure stays
     }
   }
 });
-/* ---------- 额度分级与单源熔断（⚙ 面板，specs/quota-tier-circuit-breaker.md） ----------
+/* ---------- 额度分级与单源熔断（⚙ 面板） ----------
  * 这组走整 IIFE 夹具（quota-chip-harness，读构建产物 overlay.js）：验证真实链路——插件状态推送 →
  * syncQuotaSources 重建源列表 innerHTML → 面板点击委托发 quota-src-refresh。 */
 const { harness: quotaHarness, Element: QuotaElement } = require('./helpers/quota-chip-harness.cjs');
-/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用 */
+/* 面板关闭态不在文档：经齿轮公开打开路径拿到面板引用 */
 function quotaPanelViaGear(h) {
   const bars = [];
   (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);
@@ -3405,7 +3405,7 @@ test('overlay roots opt out of the host titlebar drag region (v259: settings ✕
   // v259：.zusage-exc 移出选择器——超限告警气泡挂在条内工具行区，不与标题栏拖拽条叠放。
   assert.ok(
     // issue #549：.zu-pico-ov（项目图标 picker 遮罩）随 v508 并入同一规则；.zu-qd-dlg（套餐额度明细弹框）随 v514 并入；
-    // .zu-ud-dlg（统计详情弹框，specs/usage-detail-center.md）随 issue #574 P3 并入
+    // .zu-ud-dlg（统计详情弹框）随 issue #574 P3 并入
     source.includes('.zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}'),
     '浮层根必须显式 no-drag，否则宿主标题栏拖拽区穿透面板头部',
   );

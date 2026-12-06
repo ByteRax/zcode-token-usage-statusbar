@@ -1,5 +1,5 @@
 'use strict';
-/* 主进程通知服务回归（specs/smart-pet-quota-notify.md §4，interfaces §2/§3/§8，G06/R01/R02）：
+/* 主进程通知服务回归（smart-pet-quota-notify.md（git 历史） §4，interfaces §2/§3/§8，G06/R01/R02）：
  * 前台/失焦/全隐藏、普通回复/Goal 终态/等待/失败/额度耗尽、无 ID/重复（24h 内一次）、
  * 权限与依赖缺失降级、睡眠/全下场抑制、点击只唤窗、聚焦零查询、节流 ≥2s、去重表有界、
  * dispose 零残留、键集精确白名单。分片自包含，经 pet_load 单片加载。零联网、零真实库。 */

@@ -1,4 +1,4 @@
-/* core/00-const.cjs —— 常量与限额（specs/market-center.md §6 唯一真值）。
+/* core/00-const.cjs —— 常量与限额。
  * 加载期零 I/O、零网络、零定时器；全部只读常量。 */
 "use strict";
 
@@ -5067,8 +5067,8 @@ function mktCreateMetrics(opts) {
   };
 }
 // ===== gateway/00-wire.cjs · 网关线上协议：常量与纯函数 =====
-// 依据：总纲 specs/market-center.md §4.2（帧上限、握手/请求/应答形状、角色权限）、
-// 架构分册 specs/market-architecture.md §6（帧与校验、权限矩阵、限流计数）。
+// 依据：总纲 market-center.md（git 历史） §4.2（帧上限、握手/请求/应答形状、角色权限）、
+// 架构分册 market-architecture.md（git 历史） §6（帧与校验、权限矩阵、限流计数）。
 // 本片只引用 core 层符号（MKT_PROTOCOL_VERSION / mktErr / mktScrubText / mktIsOwn），
 // 不做任何 I/O；由 10-server 与 20-client 消费。拼接作用域内声明，勿在本片启动任何定时器。
 
@@ -5845,7 +5845,7 @@ function connectGateway(endpoint, opts) {
   };
 }
 // ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
-// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
+// 依据：架构分册 market-architecture.md（git 历史） §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
 // §5.8 Windows 本阶段不启用引擎——本片的选举、自证与退场全部以「端点是一个 socket 文件」为前提，只在 POSIX 上运行）。
 // 总纲 §5.3「禁止删除仍存活 owner 的 socket」。
 // macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；

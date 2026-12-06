@@ -21,7 +21,7 @@ def _number(value):
 
 
 class FirstTokenCoverRules:
-    """三态「首块即落章」规则（v540，specs/perf-token-rate-aggregation.md）：
+    """三态「首块即落章」规则（v540）：
     - by_model: {(provider_id, model_id): bool}（样本 ≥5 且方差 >0 的模型级判定，支持负覆写 False）
     - by_provider: frozenset[str]（非异构 provider 中汇总斜率 <2.0 的 provider 集合）
     - heterogeneous: frozenset[str]（同一 provider 同时含模型级 True 与 False 时标记为异构，
@@ -57,8 +57,7 @@ class FirstTokenCoverRules:
 
 
 def query_first_token_covers(con):
-    """「首块即落章」provider 集合（公开签名与 frozenset[str] 返回形状冻结，
-    specs/perf-token-rate-aggregation.md）：对该 provider 已完成请求的
+    """「首块即落章」provider 集合（公开签名与 frozenset[str] 返回形状冻结）：对该 provider 已完成请求的
     (reasoning_tokens, time_to_first_token_ms) 做最小二乘斜率，<2.0 ms/token 说明
     首字时间不随推理量增长——思考在首字后随输出流出，首字窗口已含思考；样本 <5
     或推理量无变化不判（走 started_at 推理前置默认）。"""
@@ -219,7 +218,7 @@ def request_stats(row, covers=frozenset()):
 
 def aggregate_requests(items):
     """Weighted rate uses only rated output/windows, never all output as numerator.
-    单趟累计（WP5，specs/perf-token-rate-aggregation.md）：不把 items 物化成列表，
+    单趟累计（WP5）：不把 items 物化成列表，
     rated 分量在同一循环内累加，2 万行长会话不再整帧驻留字典；求和顺序与逐行
     列表版一致，整数/浮点结果逐位相同，返回键与形状不变。"""
     requests = 0
@@ -257,7 +256,7 @@ def aggregate_requests(items):
 
 
 def scope_totals(rows, covers=frozenset(), hides_reasoning_fn=hides_reasoning):
-    """单趟累计一个 scope 的会话级总量与可评分分量（WP5，specs/perf-token-rate-aggregation.md；
+    """单趟累计一个 scope 的会话级总量与可评分分量（WP5；
     token_rate.session_aggregate 消费，公式仍单源在本模块）：一次遍历同时给出原独立
     SUM 查询的五组总量（count/output/reasoning/input/cache_read，与 SQL
     count(*)/coalesce(sum(…),0) 在整数域逐值相等）与加权会话均的分子分母

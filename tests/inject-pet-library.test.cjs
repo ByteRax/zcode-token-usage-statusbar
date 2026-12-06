@@ -1,5 +1,5 @@
 'use strict';
-/* v554 宠物素材库的主进程接线（specs/pet-library.md §6 / §10；inject-main.cjs 的 pet-library 段）：
+/* v554 宠物素材库的主进程接线（pet-library.md（git 历史） §6 / §10；inject-main.cjs 的 pet-library 段）：
  * 冷启动装配真实 pet-library.cjs（临时库根）、请求经 deliverPluginRequest 回执、模块缺席回 kind:"unavailable"、
  * 能力旗标 petLibrary 只在模块已加载时为 true（VM 切片沙箱里没有模块级绑定也不得抛错）、
  * pollPluginRequests 按 pet-lib-/pet-config- 前缀分发且不打扰既有动作、热换/退出/窗口销毁三处生命周期接线在场、

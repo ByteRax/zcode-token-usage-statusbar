@@ -1,7 +1,7 @@
 'use strict';
 /* 账号管家顶栏胶囊 / 轻面板（src/overlay/05-account-hub-capsule.js）的渲染端行为测试。
  *
- * 规格 specs/account-hub.md §1、§7：默认关闭零 DOM / 零定时器 / 零监听；首个启用帧才建节点，关闭即摘除；
+ * 规格 account-hub.md（git 历史） §1、§7：默认关闭零 DOM / 零定时器 / 零监听；首个启用帧才建节点，关闭即摘除；
  * 对账拍走 createVisibleInterval；上游字段一律转义；文案全部经 L()；乱序的旧帧不回写；确认重绘后焦点落回按钮。
  * 用最小假 DOM（按类名 / id / 属性选择器查找，innerHTML 解析成节点树）直接加载分片源码。 */
 const test = require("node:test");

@@ -23,7 +23,7 @@ function createModelPuller(opts) {
   const settingPath = String(o.settingPath || path.join(os.homedir(), ".zcode", "v2", "setting.json"));
   const decryptValue = typeof o.decryptValue === "function" ? o.decryptValue : null;   // 注入解密（主进程内存解密）
   const credEnv = o.env && typeof o.env === "object" ? o.env : process.env;   // v1 信封派生钥环境（生产缺省 process.env，同注入闭包口径）
-  /* 宿主 appVersion：GLr 换发体 clientVersion（specs/plan-glr-credential.md）。本文件由
+  /* 宿主 appVersion：GLr 换发体 clientVersion。本文件由
    * inject-main 在 Electron 主进程 require，可直接取 app.getVersion()；测试/独立链无
    * electron 模块 → catch 兜空，body 省略该字段。opts.hostVersion 仅供测试注入覆写。 */
   const hostVersion = String(o.hostVersion || (function () {
@@ -230,7 +230,7 @@ function createModelPuller(opts) {
   /* v2 条目明文 key 门（issue #429）：条目存在、未显式禁用、key 非空且非 enc: 才算可用。
    * planKeyOf 不查 enabled（individual/team 维持既有「条目 key 优先、OAuth 兜底」口径），
    * 增强链用它作 3.18 宿主（v2 config.json 在）的首选凭据——3.19.x 宿主已不再落盘该文件
-   * （specs/plan-glr-credential.md），GLr 换发接管。 */
+   * ，GLr 换发接管。 */
   function planEntryKeyOf(providerId) {
     const src = PLAN_SOURCES[String(providerId || "")];
     if (!src || !src.v2ConfigKey || !customCfgPath) return null;
@@ -239,7 +239,7 @@ function createModelPuller(opts) {
     const key = entry.options && typeof entry.options.apiKey === "string" ? entry.options.apiKey.trim() : "";
     return key && key.indexOf("enc:") !== 0 ? key : null;
   }
-  /* ---------- GLr 凭据换发（specs/plan-glr-credential.md）：宿主 3.19.x 对 builtin 套餐
+  /* ---------- GLr 凭据换发：宿主 3.19.x 对 builtin 套餐
    * （access.type=zhipu-account）运行时内存换发——OAuth token 换短期 access token，
    * v2/config.json 不再存在，插件的 OAuth 直连兜底（v344 实测 500 code 1234）随之失效。
    * 换发 token 只在内存（10 分钟 memo，凭据指纹变化即失效），绝不落盘/进日志/回渲染端。 */
@@ -323,7 +323,7 @@ function createModelPuller(opts) {
     if (!src) return "";
     return runtimePlanRoute(providerId) || src.baseUrl;
   }
-  /* zcode.z.ai 路由的会话凭据（specs/plan-glr-credential.md 补篇，2026-11-21 真机实测）：
+  /* zcode.z.ai 路由的会话凭据（plan-glr-credential.md（git 历史） 补篇，2026-11-21 真机实测）：
    * GLr accessToken 是 bigmodel.cn 项目域凭据，打 zcode.z.ai 恒 401——该网关认
    * zcodejwttoken（会话 JWT，额度链 zcode-start 同款，OAuth/access_token 实测 401）
    * + X-Device-Mid 必带头（缺头实测 400 code 3001）。凭据与设备号都只在内存。
@@ -542,7 +542,7 @@ function createModelPuller(opts) {
       if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);
     }
   }
-  /* 套餐探测凭据（specs/plan-model-list.md）：确认流连通性探测打表值 baseUrl 的 Anthropic
+  /* 套餐探测凭据：确认流连通性探测打表值 baseUrl 的 Anthropic
    * messages 端点，该网关自 2026-11-24 实测起对 OAuth 登录令牌回 401「登录状态已过期」，只认
    * 项目域凭据——bigmodel 家族先取宿主运行时同款凭据，凭据序与 enhanceText 对齐：团队源走团队
    * PAT（个人 location/条目 key 属个人池，团队源绝不用），其余 v2 条目明文 key（3.18 宿主）
@@ -769,7 +769,7 @@ function createModelPuller(opts) {
        * 不同网关家族——同一凭据可能被其一拒而被另一认，所以任一候选的非 ok / HTTP 200 错误
        * 信封 / 无列表 / 空列表都换下一个，全败报最后一错（与下方自定义供应商循环同形）。
        * 2026-11-24 实测：Anthropic 形态端点对 OAuth 回 200 + {"code":401,"success":false}，
-       * 只看 res.ok 会把它当空列表（specs/plan-model-list.md）。 */
+       * 只看 res.ok 会把它当空列表。 */
       let lastError = "no models in response";   // 全部条目被 sanitize 滤空时沿用旧口径
       let list = null, via = "";
       for (const url of planSrc.listUrls) {

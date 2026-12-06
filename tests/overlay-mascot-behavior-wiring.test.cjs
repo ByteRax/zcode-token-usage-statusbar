@@ -1081,7 +1081,7 @@ test('integration: 菜单「查看额度」「查询天气」（PC4 V2）——�
   h.ctx.zuMascotDispose();
 });
 
-test('wiring §5f: 播放动画子菜单显示动作名（中文 / 英文界面），不再显示内部 id（specs/smart-pet-animations.md §9）', () => {
+test('wiring §5f: 播放动画子菜单显示动作名（中文 / 英文界面），不再显示内部 id', () => {
   const h = createHarness({ roster: { g: 1 } });
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);

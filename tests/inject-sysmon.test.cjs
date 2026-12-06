@@ -5,7 +5,7 @@ const vm = require("vm");
 
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
 
-/* sysmon 订阅接线单测（v358，specs/statusbar-system-status.md「采样器缺席自愈」）：
+/* sysmon 订阅接线单测（v358「采样器缺席自愈」）：
  * sysmon-client.cjs 是热模块，运行目录缺文件（Windows 实测部署缺口）时首个 sysmon-sub
  * 拿到 ok:false——handler 必须仍把 want 记进 sysmonSubs 并留档 cfg/projectPath，
  * 热换重建实例后按现存订阅重放（setSubscribed(true) + 回放 meta），格自愈。

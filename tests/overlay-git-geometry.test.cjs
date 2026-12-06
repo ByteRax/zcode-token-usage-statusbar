@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { withLiveWindowLock } = require('./helpers/live-window-lock.cjs');
 
-/* v383 真实 ZCode CDP 几何验收（specs/git-chip-responsive.md §测试与验收）：
+/* v383 真实 ZCode CDP 几何验收：
  * 证明 Git chip 响应式测量的宿主前提在真实 DOM 成立——
  *   1) 前导预算纯窗口驱动：leadA.width ≈ row.width − trail.width − gap（flex-1 min-w-0）；
  *   2) avail 公式与几何直测一致且与 chip 当前等级无关（反自指，无 v382 额度首版黑洞）；

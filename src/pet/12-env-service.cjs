@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 4.0 Beta · 天气服务（D4 specs/04-weather-environment.md，PC4 Beta 重建）
+ * ZCode Pet 4.0 Beta · 天气服务（D4 04-weather-environment（PC4 Beta 工作包文档，未入库），PC4 Beta 重建）
  *
  * 仅城市选择（旧 IP 定位、ipwho.is 端点、IP 同意字段与 IP 缓存全部删除）。只与两个白名单
  * 端点通信（HTTPS GET 固定路径+固定参数）：

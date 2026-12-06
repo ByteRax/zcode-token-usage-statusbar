@@ -1,5 +1,5 @@
 'use strict';
-// 统计详情中心纯逻辑分片（specs/usage-detail-query.md §1.1/§3/§6/§7 + 规格修订 v2）：05-usage-detail-core.js
+// 统计详情中心纯逻辑分片（usage-detail-query.md（git 历史） §1.1/§3/§6/§7 + 规格修订 v2）：05-usage-detail-core.js
 // 全文进 VM，纯函数行为级验证（仿 tests/overlay-speed-v3-core.test.cjs）。UI 路消费的固定契约函数名不得改名。
 const assert = require('node:assert/strict');
 const vm = require('node:vm');

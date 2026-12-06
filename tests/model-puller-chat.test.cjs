@@ -1,4 +1,4 @@
-/* model-puller-chat.test.cjs（F）——src/puller/03 新增 chatComplete（specs/smart-pet-env-chat.md §4）：
+/* model-puller-chat.test.cjs（F）——src/puller/03 新增 chatComplete：
  * messages 装配（三协议）、max_tokens 透传、取消（预中止/在途）、system 聚合、同账号端点降级
  * （start-plan zcode.z.ai 401 → open.bigmodel.cn + GLr 换发，同一模型换端点）、失败不自动重试、
  * invalid 输入 fail-closed；并回归 completePrompt 既有语义不被本改动影响。

@@ -1,5 +1,5 @@
 // ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
-// 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
+// 依据：架构分册 market-architecture.md（git 历史） §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
 // §5.8 Windows 本阶段不启用引擎——本片的选举、自证与退场全部以「端点是一个 socket 文件」为前提，只在 POSIX 上运行）。
 // 总纲 §5.3「禁止删除仍存活 owner 的 socket」。
 // macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；

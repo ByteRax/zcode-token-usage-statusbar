@@ -867,7 +867,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   S["S28-resources"] = async () => {
     const sel = await rcTab("resources");
     const s = await shot("28-resources");
-    /* 第 9 个间隔输入 = 应用网络（ZCode 进程树的进程级网络，默认 10 秒、范围 10–60；specs/app-scope-process-tree.md） */
+    /* 第 9 个间隔输入 = 应用网络（ZCode 进程树的进程级网络，默认 10 秒、范围 10–60；app-scope-process-tree.md（git 历史）） */
     const j = JSON.parse(await ev("(function(){var sec=document.querySelector('" + SEC + "');var pn=sec.querySelector('[data-zu-rc-int=\"procNetIntervalMs\"]');return JSON.stringify({int:sec.querySelectorAll('[data-zu-rc-int]').length,th:sec.querySelectorAll('[data-zu-rc-th]').length,therr:!!sec.querySelector('[data-zu-rc-therr]'),caps:sec.querySelectorAll('.zu-rc-caprow').length,pn:pn?{min:pn.getAttribute('min'),max:pn.getAttribute('max')}:null});})()"));
     /* 行为：改一个采样间隔（输入框单位秒）→ 配置里的毫秒键跟着变；改回原值 */
     const intKey = "netIntervalMs";

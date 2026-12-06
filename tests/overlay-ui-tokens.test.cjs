@@ -1,5 +1,5 @@
 'use strict';
-/* 设计 Token 分片（00-ui-a-tokens-and-icons.js）与两个代表消费者迁移的行为锁（specs/ui-design-system.md Phase 1）。
+/* 设计 Token 分片（00-ui-a-tokens-and-icons.js）与两个代表消费者迁移的行为锁（ui-design-system.md（git 历史） Phase 1）。
  * 直接读分片源码并把分片单独载入 vm；不依赖 overlay.js 产物（Phase 1 收口前产物尚未拼入新分片）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');

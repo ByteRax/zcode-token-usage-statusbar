@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 统计卡视觉层级契约（specs/stat-inspector-3.md §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3：
+/* 统计卡视觉层级契约（stat-inspector-3.md（git 历史） §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3：
  * 旧四行 KPI 语义组 zu-krow-total/scale/timing/efficiency 退役 → Inspector 四段结构
  * .zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana；statGroupCore 仅四卡注入（tools 逐字节不变）、
  * statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包里取不到基线提交）、
@@ -123,9 +123,9 @@ function extractSrc(src, startNeedle, endNeedle) {
   return src.slice(a, b);
 }
 
-/* statGroupCore 的 v638 Inspector 块（specs/stat-inspector-3.md §3/§4 注释锚 → 块尾 @media 兜底） */
+/* statGroupCore 的 v638 Inspector 块（stat-inspector-3.md（git 历史） §3/§4 注释锚 → 块尾 @media 兜底） */
 const V638_BLOCK = extractSrc(shardSrc,
-  '/* ---------- v638 Inspector 3.0（specs/stat-inspector-3.md §3/§4）',
+  '/* ---------- v638 Inspector 3.0',
   "row-gap:4px!important}}';");
 
 const VARIANTS = ['turn', 'session', 'today', 'project'];

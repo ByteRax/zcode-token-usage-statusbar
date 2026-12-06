@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md §1–§3 + stat-inspector-3.md §4）回归：
+/* v412 统计 Tooltip 响应式布局（stat-tooltip-responsive.md（git 历史） §1–§3 + stat-inspector-3.md §4）回归：
  * 每卡理想宽度（概览恒定；v638 起趋势宽档按分析面状态取值——rank/trend/modelrank 视图才用
  * STAT_TIP_W_TREND，不再「有图表能力一律 900」）、data-zu-mode 模式映射、:is 四卡作用域
  * （tools/速度卡豁免）、模型明细三模式 DOM 支撑（zu-md-sub 常驻副行 / data-l 字段名 / zu-c-* 列类）、
@@ -307,7 +307,7 @@ test('v412 narrow/tiny 降列规则：旧 KPI 链不变；v638 对 zu-ins-core/�
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-kpis\.zu-turn-kpis\{grid-template-columns:repeat\(2,1fr\)!important\}/);
   assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-kpis--trio \.zu-stat-kpi:nth-child\(3\)\{grid-column:1\/-1!important\}/);
   assert.match(style, /\[data-zu-mode="narrow"\] \.zu-pj-title,\.zu-stat-tip--project\[data-zu-mode="tiny"\] \.zu-pj-title\{flex-wrap:wrap!important\}/);
-  /* v638（specs/stat-inspector-3.md §4）：窄档核心摘要纵排、键值保持两列；tval 解除 220px 帽；
+  /* v638：窄档核心摘要纵排、键值保持两列；tval 解除 220px 帽；
    * @media 兜底与模式属性双路径同构 */
   assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-core,\1?\[data-zu-mode="tiny"\] \.zu-ins-core\{grid-template-columns:minmax\(0,1fr\)!important;row-gap:4px!important\}/);
   assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-tval,\1?\[data-zu-mode="tiny"\] \.zu-ins-tval\{max-width:none!important\}/);

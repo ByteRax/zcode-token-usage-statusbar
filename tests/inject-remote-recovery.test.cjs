@@ -477,7 +477,7 @@ test("one-shot uses JSON protocol and retries after error/close once", async () 
   f.procs[0].emit("error", new Error("ENOENT")); f.procs[0].emit("close");
   await f.advance(1000); assert.equal(f.procs.length, 2);
 });
-/* 规则 16（specs/perf-lag-reduction.md）：大库慢帧冷却。纯本地会话 + db 戳变化才会越过去重短路。
+/* 规则 16：大库慢帧冷却。纯本地会话 + db 戳变化才会越过去重短路。
  * 旧门只从「发起」起算：帧耗时 ≥ 间隔时结算瞬间已满、下一帧零间隔紧接（占空比 ≈100%）——
  * 冷却从「结算」起算后，慢帧结算起须再等 ≥ 上帧实耗。 */
 test("slow frame cools down for its own duration after settling (duty cycle capped)", async () => {
@@ -558,7 +558,7 @@ test("resident timeout is widened for slow frames but stays 15s for fast ones", 
   assert.equal(fast.procs[0].killed, true, "快帧场景仍保持 15s 硬超时");
 });
 /* 以下 5 例守护冷却门的边角（变异审查补全）：失败结算同样冷却、远端帧同样冷却、放行不早不晚、快帧后冷却归零、
- * 15s 封顶与超时比例。超时被硬杀的帧同样按实耗记入冷却是有意取舍（见 specs/perf-lag-reduction.md 规则 16）。 */
+ * 15s 封顶与超时比例。超时被硬杀的帧同样按实耗记入冷却是有意取舍（见 perf-lag-reduction.md（git 历史） 规则 16）。 */
 test("error/null settle also starts cooldown (not only success)", async () => {
   for (const payload of [{ error: "x" }, null]) {
     const f = loadPump({ activity_min_ms: 1500 });

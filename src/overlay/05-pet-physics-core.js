@@ -1,4 +1,4 @@
-  // ---------- Pet 3.0 统一物理纯函数层（specs/smart-pet-physics.md） ----------
+  // ---------- Pet 3.0 统一物理纯函数层 ----------
   // 算法概念（半隐式弹簧、释放速度基准/峰值/加速度软钳、弹弓拉距力度、互撞冲量与半程分离、
   // 挤压恢复曲线）参考 dsh-pet src/shared/physics/{spring,release,collide,squash}.ts
   // （MIT, Copyright (c) 2026 PC2005-cloud, pin bea9f734），按小舞台重新校准并独立编写实现。

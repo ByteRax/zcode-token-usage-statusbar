@@ -31,7 +31,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   const b = await startBrowser(t);
 
   await t.test('theme change resets the main scroll offset (scrolled pill → default)', async () => {
-    /* 速度格稳定占位（specs/speed-chip-stable-slot.md）后默认条的横向滚动不再可达：折叠回展触发器改按
+    /* 速度格稳定占位后默认条的横向滚动不再可达：折叠回展触发器改按
        真实内容宽判富余（scrollWidth 以 clientWidth 为下限，旧判据从未成立、回展分支是死分支），默认条
        钳 .zu-main 会触发重算，把剩余格（含速度格）折进「···」吸收溢出。旧版本「默认条 220px 全折后钳
        48px 制造横滚再切药丸」的前置不再成立；改在药丸条（按内容定宽、原生横滚）上制造真实偏移，验证
@@ -54,7 +54,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const dims = await b.evaluate(`(() => {
       const bar = document.querySelector('#pane-a .zusage-root'), main = bar.querySelector('.zu-main');
       const probe = bar.cloneNode(false), m = main.cloneNode(true);
-      /* 与生产窄宽探针同口径（specs/speed-chip-stable-slot.md「整条档位探针的保守口径」）：完成态的空标签填占位字，
+      /* 与生产窄宽探针同口径（speed-chip-stable-slot.md（git 历史）「整条档位探针的保守口径」）：完成态的空标签填占位字，
        * 恒按带状态词的档位占位量——否则这里量出的 full/tight 比机器用的自然宽小约 76px，中点/回宽阈值全部错位 */
       const sl = m.querySelector('.it.zu-speed > .zu-live > .zu-sp-label');
       if (sl && !sl.textContent) sl.textContent = '占位';
@@ -84,7 +84,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   });
 
   await t.test('default bar adapts counts, folds through the speed cell, and restores independently', async () => {
-    /* 规则 19 信号驱动批（specs/perf-lag-reduction.md）起内嵌形态只按信号对账：直接钳 .zu-main 的内联宽没有
+    /* 规则 19 信号驱动批起内嵌形态只按信号对账：直接钳 .zu-main 的内联宽没有
      * composer/卡片尺寸信号，不再是产品路径（钳了也不重算）。全程改沿真实信号路径——每次改窗格宽度都触发
      * composer/卡片的 ResizeObserver；目标 .zu-main 宽 = 窗格宽 − 卡片内边距 − 条面固定件（··· 与齿轮），
      * 两个差值从当前几何一次量得。相邻两次改宽间隔 ≥300ms（> TRACK_OV_MS 250ms）：上一步的对账已经落定，
@@ -116,7 +116,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
         bar.querySelector('.zu-more').dataset.zuVisible === '1' &&
         m.scrollWidth <= m.clientWidth + 1 && !m.classList.contains('zu-clip');
     })()`, 'narrow bar did not settle fully folded');
-    /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：可用宽继续变小触发折叠重算（已折叠态的富余按真实
+    /* 速度格稳定占位：可用宽继续变小触发折叠重算（已折叠态的富余按真实
      * 内容宽计，失去富余即重算）。速度格是最后候选——先降「极窄」（data-zu-speed-min，仅图标，装得下且富余
      * ≥FOLD_HYS 就停），再窄才折进「···」；变宽按同一序列回展。 */
     const chrome = await b.evaluate(`(() => {
@@ -157,7 +157,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`[...document.querySelectorAll('#pane-a .zu-main > .it')].every(e => e.dataset.zuFolded !== '1')`), true, 'no cell stays folded on the wide bar');
   });
 
-  /* 速度格稳定占位（specs/speed-chip-stable-slot.md）核心不变量的真实布局证据：同一布局档位里，状态
+  /* 速度格稳定占位核心不变量的真实布局证据：同一布局档位里，状态
      面怎么变速度格宽度都恒定、邻格 left 不动；数值右缘不得越过速度格内容区（亚像素判据）；三种界面
      字号覆盖 em 随字号缩放与图标定宽的交互；药丸紧张档与默认条紧张档同宽。 */
   await t.test('speed cell keeps one fixed width across all state faces (v459); neighbours stay put and no value crosses the cell edge', async () => {
@@ -1151,7 +1151,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const normal = await inspect();
     assert.match(normal.visible, /12\.5万/);
     assert.match(normal.tip, /本轮/);
-    assert.match(normal.tip, /平均首字延迟/);   // v534：本轮卡耗时行改名（specs/stat-kpi-differentiation.md §3）
+    assert.match(normal.tip, /平均首字延迟/);   // v534：本轮卡耗时行改名
     assert.match(normal.quota, /26%/);
     assert.match(normal.total, /58\.25万/);
     await choose(b, 'pill');
@@ -1519,7 +1519,7 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     await modalBrowser.waitFor(`document.querySelector('.zu-settings').classList.contains('open')`, 'real click did not open plugin settings');
     const fixture = await modalBrowser.evaluate(`(() => {
       window.__modalBars = [...document.querySelectorAll('.zusage-root')];
-      /* 打开态面板的引用：宿主模态出现后面板被关闭并整树脱离文档（specs/settings-center-v2.md §4），
+      /* 打开态面板的引用：宿主模态出现后面板被关闭并整树脱离文档，
        * 关闭态只能凭引用判——document.querySelector 此时查不到 */
       window.__modalPanel = document.querySelector('.zu-settings');
       const backdrop = document.createElement('div');

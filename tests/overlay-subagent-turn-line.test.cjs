@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { sliceOverlay, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
-// v458 子代理窗格统计行（specs/subagent-turn-stats-line.md）：伪 owner 观察器让 det 链
+// v458 子代理窗格统计行：伪 owner 观察器让 det 链
 // 认领 sess_subagent_* 窗格，02 分片的实例门放行观察器 owner，富文本请求带页面轮号。
 // 夹具：源码切片 + 最小 DOM 桩（父链/包含/断连/属性查询/行节点）。
 //   03 切片从 fiberSideIdOf 起到观察器块尾（detOwnerOf 与 fiberSideIdOf 副本——detOwnerOf 的
@@ -936,7 +936,7 @@ test('v458 源码契约：扫描循环的观察器存量轮旁路不插占位、
   assert.equal(block.indexOf('zuFinalText'), -1, '旁路绝不插 tracker 简化文案占位');
 });
 
-/* ---------- v493：亲历完成轮缺轮头输出数（specs/subagent-turn-stats-line.md 规则 13） ----------
+/* ---------- v493：亲历完成轮缺轮头输出数（subagent-turn-stats-line.md（git 历史） 规则 13） ----------
  * 真机宿主投影（2026-11-27 用户实报）：子代理会话（query_source='subagent'）的轮头从不带 outputTokens——
  * 宿主只给 main_turn 轮头累计该字段——tracker 读数 complete=true / observedLive=true / outputTokens=null。
  * 旧逻辑把它当 v74「真实零输出」：插「本轮统计不可用」且不发请求，而库里这一轮数据齐全。 */

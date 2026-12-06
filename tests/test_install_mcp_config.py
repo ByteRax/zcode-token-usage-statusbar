@@ -7,7 +7,7 @@
 - --dry-run 不创建 ~/.zcode/commands 目录（帮助文本承诺不写任何文件）。
 - 写入走同目录临时文件 + os.replace（截断写窗口消除）。
 - 宿主版本不低于 3.17.1 时注册条目声明 isolation:workspace（同工作区的会话共用一份进程）；
-  旧宿主与读不到版本时不声明，保住 MCP 注册（specs/standalone-mcp-workspace-isolation.md）。
+  旧宿主与读不到版本时不声明，保住 MCP 注册。
 
 运行：python3 -B -m unittest discover -s tests -p 'test_install_mcp_config.py'
 """

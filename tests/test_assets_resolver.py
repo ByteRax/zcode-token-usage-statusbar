@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""artifact 解析器与文件引用路径策略的对抗式回归矩阵（specs/session-assets-data.md §7 / §10 / §11，
-specs/session-assets.md §9「安全不变量」）。
+"""artifact 解析器与文件引用路径策略的对抗式回归矩阵。
 
 覆盖对象是 `plugins/zcode-token-usage-statusbar/assets_query.py` 的纯函数层：`parse_artifact_uri`、
 `sanitize_path_segment`、`resolve_artifact_root`、`classify_reference_path`、`normalize_mime`、

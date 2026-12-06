@@ -1,4 +1,4 @@
-/* RaxBox Foundation Phase II S05：事件归约器核心契约（specs/raxbox-foundation.md §3.4）。
+/* RaxBox Foundation Phase II S05：事件归约器核心契约。
  * 锁定：envelope fail-closed（schema major/kind 白名单/必填字段/metadata 尺寸）、
  * epoch 生命周期（仅可信 stream.epoch 事件切换、旧 epoch 迟到事件丢弃计数）、
  * event_id 去重 + seq 单调水位 + gap 标记、终态粘滞（终态后运行事件不倒退、

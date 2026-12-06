@@ -28,10 +28,10 @@
     "docs/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
     "docs/SKILL-INSTALL.md",
-    "specs/session-assets.md",
-    "specs/session-assets-data.md",
-    "specs/session-assets-host-facts.md",
-    "specs/ui-design-system.md",
+    "session-assets.md（git 历史）",
+    "session-assets-data.md（git 历史）",
+    "session-assets-host-facts.md（git 历史）",
+    "ui-design-system.md（git 历史）",
     "AGENTS.md",
     "docs/rules/tests.md",
     ".zcode/skills/zcode-health-review/SKILL.md",
@@ -918,7 +918,7 @@
       "id": "fam_ui_design_spec",
       "dependency_group": "ui_design_spec",
       "source_globs": [
-        "specs/ui-design-system.md"
+        "ui-design-system.md（git 历史）"
       ],
       "required_quick": [
         "check_ui_consistency",
@@ -986,9 +986,9 @@
       "dependency_group": "session_assets_data",
       "source_globs": [
         "plugins/zcode-token-usage-statusbar/assets_query.py",
-        "specs/session-assets.md",
-        "specs/session-assets-data.md",
-        "specs/session-assets-host-facts.md"
+        "session-assets.md（git 历史）",
+        "session-assets-data.md（git 历史）",
+        "session-assets-host-facts.md（git 历史）"
       ],
       "required_quick": [
         "sync_plugin"

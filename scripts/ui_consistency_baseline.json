@@ -5,7 +5,7 @@
       "fingerprint": "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648",
       "owner": "ui-design-system (Phase 1, run uigoal-20261130-a7f3)",
       "path": "src/overlay/00-ui-a-tokens-and-icons.js",
-      "reason": "zuIcon 公共图标工厂的输出模板，是全部线性图标的唯一 <svg 出口（specs/ui-design-system.md §5）；本文件自身不含其它内联 SVG",
+      "reason": "zuIcon 公共图标工厂的输出模板，是全部线性图标的唯一 <svg 出口；本文件自身不含其它内联 SVG",
       "rule": "inline-svg"
     },
     {
@@ -24,86 +24,86 @@
     },
     {
       "fingerprint": "0c9550fb29e7a1628ccb656bade3829a75f6b25a",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "0d0143a6e6bf877262291383fee027d1487f5670",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
       "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
       "rule": "raw-color"
     },
     {
       "fingerprint": "13ec49d05a3433b029e494c826b4c264b9d14bf6",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "6cbc180c90db4910fe18ffb8767fd10768308f29",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "7f4f9532407b2ffa308e1afb871423e5a6b1dd64",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "926034b381fabaaa090d5dfad0f82b6d6709aa6a",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "94f14dbf542b69371ce9cf9e709c6099de2432b0",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "ab0dc007d34191d7717debf3763d83b6c25cc9eb",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "b20081a22527f213be2a229b8718b0dbcde05662",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
       "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
       "rule": "raw-color"
     },
     {
       "fingerprint": "eae3545a317b5f44c0853b3163f08b2895d1068b",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-core.js",
-      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
       "rule": "raw-color"
     },
     {
       "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
-      "owner": "quota-usage-details（specs/quota-usage-details.md，feat/quota-usage-details）",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
       "path": "src/overlay/05-quota-detail-dialog.js",
-      "reason": "模态遮罩底色，与既有 .zu-mp-ov 同值；设计系统 Phase 1 尚无遮罩类 Token（specs/ui-design-system.md §2.2），Phase 3 迁移现有记录弹框的公共视觉语义时一并收敛",
+      "reason": "模态遮罩底色，与既有 .zu-mp-ov 同值；设计系统 Phase 1 尚无遮罩类 Token，Phase 3 迁移现有记录弹框的公共视觉语义时一并收敛",
       "rule": "raw-color"
     }
   ],

@@ -1,7 +1,7 @@
 'use strict';
 /* overlay-pet-anim-core.test.cjs（H）—— zuPetAnim 动作 ID 全集/分类、能力表、resolve fallback、
  * sleepPose 三套×三段、与原生绘制层（05-pixel-mascot BuildLayers/Draw）的对接。
- * 规格 specs/smart-pet-animations.md；加载走 tests/helpers/overlay-extract.cjs 分片读取。 */
+ * 规格 smart-pet-animations.md（git 历史）；加载走 tests/helpers/overlay-extract.cjs 分片读取。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');

@@ -187,7 +187,7 @@ function createPetLibrary(deps) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
   }
 
-  /* H 受信动画扩展（specs/smart-pet-animations.md；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
+  /* H 受信动画扩展（smart-pet-animations.md（git 历史）；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
    * 复用与 handleGetAsset 逐字节同款的回执 + chunk/chunk-end 协议送内置扩展图集。分片缺席（子集夹具）时
    * typeof 守卫跳过；14 分片自带 io 不全 → 置空的降级（RoutePre 恒 false，落回原 get-asset 流程）。 */
   if (typeof petAnimExtSetIo === "function") {
@@ -808,7 +808,7 @@ function createPetLibrary(deps) {
     return deliverOk(wc, req.requestId, { ok: true, cancelled: true });
   }
 
-  /* ---------- v558 内置素材包（specs/pet-library.md「内置素材包」） ----------
+  /* ---------- v558 内置素材包（pet-library.md（git 历史）「内置素材包」） ----------
    * 随插件分发的素材包在服务创建时幂等落库，默认不启用（用户经「我的宠物」一键启用）。
    * 校验按内容指纹钉死（manifest/atlas 的 sha256 与字节数常量，随发布审计）；不做渲染端真实
    * 解码——内置字节随发布链走、开发期已过全链验收，指纹对上即视为通过。用户主动移除后记入
@@ -1216,7 +1216,7 @@ function createPetLibraryDefault(opts) {
     broadcast: broadcast,
     log: log,
     now: o.now,
-    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
+    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（pet-library.md（git 历史）「内置素材包」）
     extHandle: ext.handle,
     extDispose: ext.dispose,
     extCancelByWc: ext.cancelByWc,

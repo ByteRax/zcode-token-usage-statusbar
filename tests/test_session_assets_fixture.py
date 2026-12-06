@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """合成夹具 `tests/helpers/session_assets_fixture.py` 的契约测试。
 
-夹具是会话资源中心数据层（specs/session-assets.md §6）的测试输入，它自己必须先可信：镜像宿主 CLI 库的列集与
+夹具是会话资源中心数据层的测试输入，它自己必须先可信：镜像宿主 CLI 库的列集与
 触发器、覆盖真库里出现过的全部 FilePart 形态、内容全为合成数据且可复现。本文件不读个人数据库；
-列集是从宿主 schema 抄录后冻结在这里的期望值（specs/session-assets-host-facts.md §7），宿主升级改列时这里先红。
+列集是从宿主 schema 抄录后冻结在这里的期望值，宿主升级改列时这里先红。
 """
 import base64
 import hashlib
@@ -343,7 +343,7 @@ class SessionAssetsFixtureTests(unittest.TestCase):
 
     def test_cli_project_id_is_only_a_directory_slug(self):
         """`session.project_id` 只随目录变：同目录取值相同、异目录不同。产品项目归属不在这张库里，
-        数据层不得拿它当权威（specs/session-assets.md §4）。"""
+        数据层不得拿它当权威。"""
         slug = dict(self.con.execute("select id, project_id from session"))
         self.assertEqual(slug[self.fx.sessions["alpha-main"]], slug[self.fx.sessions["alpha-child"]])
         self.assertNotEqual(slug[self.fx.sessions["alpha-main"]], slug[self.fx.sessions["beta-main"]])

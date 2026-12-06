@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
-/* v406 受管 worktree 会话的 Git chip 路径覆写（specs/worktree-branch.md）。
+/* v406 受管 worktree 会话的 Git chip 路径覆写。
  * 切片评估 01 分片的 worktreeFor/gitViewFor/publishGitPaths 与 gitTipHTML（VM 桩），
  * gitChipView/onGitClick 覆写为源码契约断言（整链 DOM 集成由 overlay-git-chip 系列承载）。 */
 

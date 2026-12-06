@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""桌面 JSON 快照附加元数据（Issue #574 P2，specs/stat-kpi-differentiation.md §6）：
+"""桌面 JSON 快照附加元数据（Issue #574 P2）：
 模型行 rates.tier（exact/fuzzy/default）、模型行 providers（同名多 provider 数，
 >1 才有键）、last_turn.tools_source（turn_usage 轮表行 / fallback 现场聚合）。
 

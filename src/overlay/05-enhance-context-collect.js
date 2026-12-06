@@ -1,4 +1,4 @@
-  /* ---------- v521 增强会话上下文采集（specs/prompt-enhance.md「会话上下文」） ----------
+  /* ---------- v521 增强会话上下文采集（prompt-enhance.md（git 历史）「会话上下文」） ----------
    * ✦ 增强点击时的同步一次有界读取：经渲染桥 v3 的只读会话 store（__zusageGetExistingConversationStore，
    * 桥零改动）取本 pane 会话的 snapshot.rows.window，交给 zuEcBuild（05-enhance-context-core.js，
    * 同一 IIFE 内的函数声明，点击时已在位）做轮次归一与预算。归属证明链按合同 §3 固定顺序判定，

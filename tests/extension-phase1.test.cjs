@@ -1,6 +1,6 @@
 "use strict";
 // 用 CommonJS 写这个测试文件：全量脚本 scripts/check_all.py 只收 tests/*.test.cjs，.mjs 测试不会被执行。
-// 入口是 CommonJS（顶层 extension-main.cjs，见 specs/context-insights-extension.md §5）：经 createRequire 加载。
+// 入口是 CommonJS（顶层 extension-main.cjs，见 context-insights-extension.md（git 历史） §5）：经 createRequire 加载。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -333,7 +333,7 @@ test("zusage CLI: interpreter candidates follow the main bridge (configured -> d
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-py-"));
   try {
     // 运行目录锚点派生的宿主托管稳定入口（bin/zcode-python，production→preview），排在 PATH 名之前：
-    // 扩展宿主没被注入 preinstalled bin PATH 时也能命中（specs/managed-python-runtime.md §5）。
+    // 扩展宿主没被注入 preinstalled bin PATH 时也能命中。
     // 只列真实存在的入口：机器没有托管资源时不加注定 ENOENT 的候选。
     const exeName = (plat) => (plat === "win32" ? "zcode-python.exe" : "zcode-python");
     const managed = (plat, release) => path.join(path.dirname(dir), "preinstalled-tools", release, "bin", exeName(plat));
@@ -485,7 +485,7 @@ test("open-request bridge: a request file that predates activation is not replay
     // 已经排定并处理过一次，靠的是激活时按 id 种下的去重，而不是轮询的 mtime 种子
     assert.deepEqual(opened, [], "激活前已在的请求文件不当成新请求，不重放");
     const poll = intervals.find((i) => i.ms === 10000);
-    assert.ok(poll, "登记了 10 秒轮询（specs/zero-patch-mode.md §3；原为 3 秒）");
+    assert.ok(poll, "登记了 10 秒轮询");
     assert.equal(intervals.length, 1, "只有这一个周期定时器，没有快轮询档");
     // 平台无关的锁：直接触碰请求文件（id 与内容不变、mtime 前移），让 watcher 与轮询两条路径都
     // 再次排定处理——已种下的 id 必须被去重（Windows / Linux 的 fs.watch 不补发既有文件，
@@ -543,7 +543,7 @@ test("open-request bridge: a watcher that reports an error is closed and rebuilt
   try {
     handle = await activate(minimalCtx(opened));
     const poll = intervals.find((i) => i.ms === 10000);
-    assert.ok(poll, "登记了 10 秒轮询（specs/zero-patch-mode.md §3；原为 3 秒）");
+    assert.ok(poll, "登记了 10 秒轮询");
     assert.equal(watchers.length, 1, "激活时建一个 watcher");
     // fs.watch 报 error 后不再派发事件：必须关掉并置空，留给轮询重建——否则唤起链到进程重启前只剩轮询
     watchers[0].emit("error", new Error("EPERM"));
@@ -573,7 +573,7 @@ test("open-request bridge: a watcher that reports an error is closed and rebuilt
 });
 
 test("insights_entry_enabled: only an explicit boolean false hides the nav entry, via slots.update on the insights item at app scope", async () => {
-  // 侧边栏「上下文洞察」入口开关（specs/context-insights-extension.md §12）：扩展进程激活时读运行目录 config.json
+  // 侧边栏「上下文洞察」入口开关：扩展进程激活时读运行目录 config.json
   const { activate, runtimeDir } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
   const cfgPath = path.join(runtimeDir, "config.json");
   const slotUpdates = [];
@@ -633,7 +633,7 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
   }
 });
 
-/* v504（issue #541）入口开关即时生效的夹具（specs/context-insights-extension.md §12）：替换身 slots.update
+/* v504（issue #541）入口开关即时生效的夹具：替换身 slots.update
    （可按需让 visible 补丁抛错）、替换身 setInterval 与 fs.watch（watcher 替身保留回调，测试手动派发事件）。 */
 function insightsLiveSetup(onVisible) {
   const slotUpdates = [], attempts = [], intervals = [], watchers = [];

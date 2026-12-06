@@ -1,4 +1,4 @@
-/* 07-builtin-asset.cjs（v558）——内置素材包字节（specs/pet-library.md「内置素材包」）。
+/* 07-builtin-asset.cjs（v558）——内置素材包字节（pet-library.md（git 历史）「内置素材包」）。
  * 智谱娘 · 小谱 V2 包（pet.json + spritesheet.webp 的 zip）以 base64 原样内嵌：旧版解包器只放行
  * .py/.cjs/.js 顶层文件，.zip 不能进插件包，内嵌是唯一不放宽契约的分发形态。字节完整性由
  * 06-service seedBuiltinPackage 的 SHA-256 钉死（解码后应等于下方源 zip 的 sha256）。

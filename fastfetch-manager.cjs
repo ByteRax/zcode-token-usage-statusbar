@@ -2,7 +2,7 @@
 
 /**
  * Fastfetch 可选硬件传感器增强 — 主进程安装与运行时管理器（热换单文件模块）
- * 契约：specs/fastfetch-sensor-enhancement.md（含修订 v2）
+ * 契约：fastfetch-sensor-enhancement.md（git 历史）（含修订 v2）
  * 零第三方依赖，仅使用 Node.js 标准库。
  */
 
@@ -912,7 +912,7 @@ function validateDownloadUrl(rawUrl, allowedHosts) {
   return { ok: true, url: u.toString() };
 }
 
-// 瞬时、幂等的失败做有界重试（specs/fastfetch-sensor-enhancement.md §7「下载有界重试」）：
+// 瞬时、幂等的失败做有界重试：
 // 连接被重置/超时/被拒/socket hang up/HTTP 5xx/429/流截断最多再试 2 次（退避 1s、3s 带抖动，
 // 退避总预算有界，不把最坏等待无界放大）；校验和不符、404 等其它 4xx、重定向越界、
 // Content-Length 矛盾、超量流、本地文件错误与取消等确定性失败绝不重试。

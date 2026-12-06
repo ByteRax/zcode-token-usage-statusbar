@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 主进程存储（specs/project-custom-icons.md §3/§4）：
+/* issue #549 主进程存储：
  * 缺文件=空配置不落盘；条件写 revision/entry.rev（ABA 防线）；损坏/未来 schema fail-closed
  * 且保留原文件字节；上限拒绝新增；锁文件互斥（陈旧接管、所有权释放）；载荷严格校验；
  * 回执经 deliverPluginRequest；推送经 executeJavaScript 广播。 */

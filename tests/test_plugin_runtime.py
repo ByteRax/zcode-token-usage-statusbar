@@ -1300,7 +1300,7 @@ const hot = intervals.find(i => i.ms === 5000); assert.ok(hot);
 windows.push({ getType: () => "window", isDestroyed: () => false,
   getURL: () => "file://" + runtime + "/index.html",   // 数据面门控要求宿主本地 file: 页（isLocalHostPage）
   executeJavaScript: async src => { injected.push(src); }, on() {}, isLoading: () => false });
-hot.fn();   // 先挂窗口再跑第一拍：规则 28（specs/perf-lag-reduction.md）下没有可见窗口的热更拍整体暂停，
+hot.fn();   // 先挂窗口再跑第一拍：规则 28下没有可见窗口的热更拍整体暂停，
             // 不会记 zusage.py 的 mtime 基线；常驻 Python 只在有窗口时才会启动，无窗口先跑一拍不是真实状态
 vm.runInContext("pyRes = {proc: {kill: onKill}, finish: function(){pyRes = null}}", sandbox);
 process.stdout.write("ready\n");

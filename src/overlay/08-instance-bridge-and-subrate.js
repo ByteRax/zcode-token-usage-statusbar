@@ -254,7 +254,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* ---------- 工作流 run 卡 chip（v332，specs/workflow-support.md）：会话流的宿主动态
+    /* ---------- 工作流 run 卡 chip（v332）：会话流的宿主动态
      * 工作流卡片（[data-testid="workflow-card"]，data-workflow-run-id 携带 runId）注入
      * 运行汇总。数据双源：
      * ① 泵快照 sub.list 的 sess_dwf-<runId> 前缀行（完成态，每 ask 落库后随推送刷新）——
@@ -265,7 +265,7 @@
      * 悬停 tooltip 复用 subTip 浮层与 01 的委托监听（判定含 .zu-wfrun，不加新监听）；
      * 签名幂等、不持有 chip 引用，React 重建由 render 与 heavy（600ms）两处对账兜回。
      * 调用点=render 尾部与 compact 短路尾部（数据点）+ heavy（DOM 对账点），不上 100ms
-     * 心跳（specs/perf-lag-reduction.md 热路径预算；状态点延迟 ≤600ms 属预期）。 */
+     * 心跳（perf-lag-reduction.md（git 历史） 热路径预算；状态点延迟 ≤600ms 属预期）。 */
     var WF_CARD_TID = "workflow-card";
     /* 按「已知 runId 集合」前缀匹配分组，不从 sid 反推 runId——runId 自身含 `-`
      * （dwfrun-<uuid>），取首个 `-` 会错切成 "dwfrun"；runId 以 DOM 卡的
@@ -410,7 +410,7 @@
           chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         /* tooltip 包每拍重写（v334）：requests/actor 名只进包不进 sig——ask 空结算或
-         * 任务名后补时保持「打开瞬间内容最新」（specs/perf-lag-reduction.md §1）。 */
+         * 任务名后补时保持「打开瞬间内容最新」。 */
         var actors = [];
         for (var ai = 0; ai < g.actors.length; ai++) {
           var a0 = g.actors[ai];
@@ -424,7 +424,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* 心跳读快照（issue #309，specs/perf-lag-reduction.md 规则 10）：100ms 心跳不得对桥包装
+    /* 心跳读快照（issue #309 规则 10）：100ms 心跳不得对桥包装
      * getState()——桥 v2 每次读都是整窗深拷贝（O(window)：本机 374 行 ≈1ms，报告者 6868 行 ≈86ms；
      * 心跳每拍读两次就把主线程占满）。通知回调已把最新快照记在 handle 上（snap/snapAt），心跳路径的
      * 消费方（bridgeTick 健康检查、subRunningList、「思考中」合成）都读这份记录。记录超过
@@ -441,7 +441,7 @@
       }
       var snap = null, t0 = perfMs();
       try { var st = h.store.getState(); snap = (st && st.snapshot) || null; } catch (e) { snap = null; }
-      /* v349（issue #342，specs/perf-lag-reduction.md 规则 18a）：回源即整窗深拷贝，长窗口
+      /* v349（issue #342 规则 18a）：回源即整窗深拷贝，长窗口
        * 会话单次可达几十 ms（报告者 6868 行 ≈86ms）——实测 ≥8ms 时把本 handle 的新鲜窗
        * 逐档退避 2s→4s→8s，<8ms 立即回 1 档（小窗口/新会话自动恢复 2s）。影响面只有
        * 静默期「思考中已观察 Xs」走字粒度与探活延迟（≤8s）；活跃期快照由通知回调写入，
@@ -453,7 +453,7 @@
       h.snapAt = now;
       return snap;
     }
-    /* ---------- 运行中子代理集合补给（v333，specs/agent-background-support.md）：
+    /* ---------- 运行中子代理集合补给（v333）：
      * rows 行（turn-stats 透传，父会话尾部 60 行窗口内）∪ 桥快照 backgroundWorks 的
      * 后台智能体条目——后台运行中用户继续对话会把启动行滚出窗口，backgroundWorks
      * 是事件驱动 state 键、窗口无关（kind 闭集 bash|subagent|workflow，status 闭集
@@ -482,7 +482,7 @@
       return list;
     }
     if (typeof zuRcMarked === "function") subRunningList = zuRcMarked("subRunningList", subRunningList);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
-    /* ---------- 状态面板 Agents 行速率 chip（v333，specs/agent-background-support.md）：
+    /* ---------- 状态面板 Agents 行速率 chip（v333）：
      * 宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id，
      * e2e 锁定）是后台智能体的主要运行态 UI，宿主只有 elapsed 计时无用量。行内注入
      * .zu-substat（独立类名：不被 subRate 门的摘净选择器误伤，但同受 state.show.subRate
@@ -557,7 +557,7 @@
       if (subTipFor && subTipFor.isConnected && subTipFor.__zuT) showSubTip(subTipFor);   // 悬停中随推送刷新（签名幂等不重建）
       else if (subTipFor && !subTipFor.isConnected) hideSubTip();
     }
-    /* ---------- 主格子代理运行态合成（v336，specs/agent-background-support.md §3）：
+    /* ---------- 主格子代理运行态合成（v336）：
      * 后台智能体经 backgroundWorks 补给进槽位后，主会话自身无实时轮（空闲/上一轮已
      * 完成）时速度格仍静态显示会话均——合成 runningTool=Agent 态让 zuBarSpeedView 走
      * 既有子代理分支（「子代理运行中 · 估 X t/s」×N，槽位有估算时；绑定中/思考期
@@ -793,7 +793,7 @@
        * "思考中"，turnHeader 到位后自然切换为真实统计。v116 条件按宿主源码收紧：
        * control.phase==="running"（verifier/长轮 header 滑出，轮真的在跑）。宿主 wire/hydrate
        * 快照的 rows.window 截为全序尾 60 行（PROTOCOL_V4_LIMITS.snapshotTailWindowRows；渲染端
-       * reducer 之后增量只增不截，窗口可达数千行，见 specs/perf-lag-reduction.md），
+       * reducer 之后增量只增不截，窗口可达数千行，见 perf-lag-reduction.md（git 历史）），
        * 末轮行数超窗口的闲置会话整窗没有 turnHeader——旧条件「行非空」会让这类会话
        * 永久合成"思考中"（用户停了任务还亮着、切走切回每次重绑重新计时）。
        * v381：撤掉 v116 的「draft 且窗口为空」析取项。宿主源码复核（3.18.x product-projection.ts
@@ -852,7 +852,7 @@
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
-      /* RaxBox S05（specs/raxbox-foundation.md §3.4）：zusage3.evSpeed opt-in 时，生成中
+      /* RaxBox S05：zusage3.evSpeed opt-in 时，生成中
        * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器
        * 无此轮实时速率（未 opt-in/未流式/终态）时 evRate 为 null，stats 逐字节走 legacy
        * tracker 直读路径——legacy 语义零改动，消费切换只发生在 opt-in 用户的真实格面上。 */
@@ -864,7 +864,7 @@
       }
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的
-       * 快照，只供格面，specs/speed-chip-stable-slot.md） */
+       * 快照，只供格面） */
       var rview = stats ? zuBarSpeedView(stats, h && h.charsPerToken, subRate.sum,
         /* 本 pane 会话行（render 缓存），不取 payload 顶层 session——那是全局最近活跃
          * 会话，多窗/分栏下会把别的会话的会话均串进本格（v181 补修）。 */
@@ -872,13 +872,13 @@
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
       if (typeof zuMascotNotify === "function" && typeof wantedEl !== "undefined" && wantedEl) {
         try {
-          /* v554：第三参带会话与轮身份（specs/pet-library.md §9.3）——第三方宠物的成功庆祝按 sid+turnId 去重，
+          /* v554：第三参带会话与轮身份——第三方宠物的成功庆祝按 sid+turnId 去重，
            * 缺 turnId 不庆祝；旧实现不读第三参，行为不变 */
           zuMascotNotify(wantedEl, zuMascotTaskPose(stats), { sid: h ? h.sid : "", turnId: bridge.turnId || "",
             rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
-      /* Pet 3.0 额度情绪（specs/smart-pet-quota-notify.md §2）：只消费本实例闭包刚解析好的额度快照与 chip 主显源
+      /* Pet 3.0 额度情绪：只消费本实例闭包刚解析好的额度快照与 chip 主显源
        * （quotaSourceId / effectiveQuotaProvider），零新增轮询、零新增请求；未 start（分片缺席/移动端）或旧构建
        * 时 onFrame 自吞，不改变帧分发与各实例渲染。只挂这一处（00 分片分发处不重复挂，避免同帧双发事件）。 */
       if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") {
@@ -886,7 +886,7 @@
           zuPetQuota.onFrame(lastQuotaAll, { sourceId: quotaSourceId, provider: effectiveQuotaProvider() });
         } catch (eQ) { }
       }
-      /* Pet 3.0 等待确认上报（specs/smart-pet-quota-notify.md §3）：同一 sid:turnId 只在出现/解除沿上报一次；
+      /* Pet 3.0 等待确认上报：同一 sid:turnId 只在出现/解除沿上报一次；
        * 缺 sid/turnId 不上报（无身份不建键）。主进程再过焦点门与类别开关，渲染端 fire-and-forget。 */
       if (typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.report === "function") {
         try {
@@ -959,7 +959,7 @@
         if (liveEl.className !== cls) liveEl.className = cls;
         /* v97：子代理速率是渲染端实时状态（不在泵快照里），tooltip 里的逐子代理
          * 行随原地改字一起刷新——内容签名没变时 drawTip 幂等只调位置，不闪烁。
-         * 性能治理（specs/perf-lag-reduction.md §4）：未悬停本格时不再每拍白建整张 V2 速度卡
+         * 性能治理：未悬停本格时不再每拍白建整张 V2 速度卡
          * （心跳 10Hz + store 通知，6000 轮历史时 ~5ms/次）——只记最新 view 并标失鲜，
          * drawTip 打开瞬间经 liveTipRefresh 补建，兜底每 1s 保鲜一次；悬停本格仍每拍构建。
          * tooltip 一律读真实视图 rview（不受格面防抖/节流影响）。 */
@@ -1002,7 +1002,7 @@
         return;
       }
       liveTextCur = view ? view.text : "";
-      /* 性能治理（specs/perf-lag-reduction.md §6）：非 live（view 为 null，历史/空闲会话）且数据帧引用
+      /* 性能治理：非 live（view 为 null，历史/空闲会话）且数据帧引用
        * 未变时，100ms 心跳不重复整条 render——html() 急切构建全部 tooltip 串 + 五个 enhance* 全文档查询，
        * 单次约 8~20ms，v90「空转无性能顾虑」的前提（只比较不写 DOM）并不成立。数据帧变化、live↔非 live
        * 切换、设置/主题变化（直调 render）仍即时；500ms 兜底与 heavy(600ms) 同量级。 */
@@ -1013,7 +1013,7 @@
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
     }
     if (typeof zuRcMarked === "function") updateLive = zuRcMarked("updateLive", updateLive);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
-    /* ---------- 展示协调器（specs/speed-chip-stable-slot.md）：真实视图 → 展示视图 ----------
+    /* ---------- 展示协调器：真实视图 → 展示视图 ----------
      * 无定时器：每次 updateLive / html() 到达时按时间戳裁决，实例闭包状态随实例销毁，按
      * 「会话 sid + 轮 id」隔离。硬边界立即上屏（身份变化、数据源切换、最终态 avg/real 进出）；
      * 运行态之间的切换需候选连续保持 debounce 毫秒，且 thinking/estimate 这类非关键中间态至少
@@ -1061,7 +1061,7 @@
       return view;
     }
     var liveTipBuiltAt = -Infinity, idleRenderData = null, idleRenderAt = -Infinity;   // 实例级节流状态（updateLive 切片内声明，VM 夹具同源；初值 -Infinity：首拍恒构建/渲染，不依赖时钟绝对值）
-    /* F-01（specs/perf-lag-reduction.md 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
+    /* F-01（perf-lag-reduction.md（git 历史） 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
      * setInterval 改为自适应 setTimeout 链。距上一次桥状态变化（store 通知 zuBridgeEvent、快照帧 render 换帧、
      * 绑定变化）不足 ZU_HB_IDLE_MS 时 ZU_HB_FAST_MS 一拍，静止满 ZU_HB_IDLE_MS 退避到 ZU_HB_SLOW_MS；tooltip
      * 打开期间（条面或 tip 内悬停与聚焦）视为活动保持快档（规则 1 的悬停跟手不变）。隐藏暂停（规则 21：
@@ -1164,7 +1164,7 @@
       streamSid = sid; streamRoot = root; streamTl = root ? zuStreamContainer(root) : null;
       zuStreamAttach(api, sid, root, streamTl);
     }
-    /* 速度入口（specs/statusbar-cross-platform-architecture.md）：桌面由现有心跳按需绑定
+    /* 速度入口：桌面由现有心跳按需绑定
      * store/tracker，手机从普通快照显示中继投影的速度，由平台交付空清理函数。 */
     function startLiveSpeed(pane) {
       if (typeof mobileMode !== "undefined" && mobileMode) {
@@ -1328,7 +1328,7 @@
     }
 
     var mobileViewKey = "";
-    /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：实例选数收敛到平台
+    /* v498 C 阶段：实例选数收敛到平台
      * selectView（每次某个分栏渲染时）。桌面实现在本实例闭包（sessionFor 匹配本分栏 +
      * pickCurrent 启发式 + stub 空态 + 从所属主机选今日量）；手机实现由 loader 交付
      * （mobileContext 复核页面当前聊天与唯一目标行）。返回 {state, scopeKey, session,
@@ -1440,7 +1440,7 @@
       reportQuotaSelections();
       quotaSourceId = "";
       lastQuotaAll = d.quota && typeof d.quota === "object" ? d.quota : null;
-      /* Pet 3.0 聊天 follow 模式的会话模型候选（specs/smart-pet-env-chat.md §4；roles/F-integration.md §4）：取本实例
+      /* Pet 3.0 聊天 follow 模式的会话模型候选（smart-pet-env-chat.md（git 历史） §4；roles/F-integration.md §4）：取本实例
        * 当前会话最近一次请求的 provider/model（同一行，配对一致）。zuPetChat 是文档级单例，多分栏时以最近更新的
        * 分栏为准；主进程聊天服务仍按「可用模型白名单」复核，这里只是提供候选。 */
       if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.setSessionModel === "function") {
@@ -1487,7 +1487,7 @@
         /* v62（issue #14 / #10）：该会话不在本地库且没命中远端 → 条面给一次配置指引，
          * 把"各项全 0 = 插件坏了"的误判转成可执行的下一步；远端命中的会话由 ☁ 徽标那套说明。 */
         not_local: (d.not_local || []).indexOf(p.sid) >= 0 && !p.remote,
-        stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告（specs/stats-query-failure-visibility.md §3）
+        stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告
         remote_enabled: !!d.remote_enabled,
         remote_stale: !!p.remote_stale,
         /* v615（issue #670）：查询未成功过，徽标升「远端未同步」态的依据（整行注释：行尾
@@ -1692,7 +1692,7 @@
       if (tip.__zuSpeedSize && (tip.__zuSpeedSize.vw !== innerWidth || tip.__zuSpeedSize.vh !== innerHeight)) spdFitTip(tip, true);
       if (tip.__zuModelFitWidth !== innerWidth) { fitModelNames(tip); tip.__zuModelFitWidth = innerWidth; }
       /* v412 统计卡响应式模式：按卡根实测内容宽写 data-zu-mode（full=距理想宽 <32px/
-       * compact=已偏离理想宽未降列/narrow≥360/tiny<360，specs/stat-tooltip-responsive.md
+       * compact=已偏离理想宽未降列/narrow≥360/tiny<360
        * §2）。阈值相对每卡 data-zu-w——540 理想宽的本轮卡在宽窗口恒 full，760 的项目卡
        * 684 时是 compact。容差取 32px：卡根外层 .tip 自带 padding 10px 13px + border
        * 1px（box-sizing:border-box）= 28px chrome，原值 24px 使 full 档在真实 DOM 恒

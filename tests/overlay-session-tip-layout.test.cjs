@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v638「会话累计」tooltip Inspector 3.0 结构回归（specs/stat-inspector-3.md §2/§3）：
+/* v638「会话累计」tooltip Inspector 3.0 结构回归：
  * 核心摘要（zu-ins-core 总量+输入/输出/均速/估价键值+构成条）→ 元信息行（zu-ins-meta
  * 缓存/思考/请求·对话轮·模型规模段/所属项目范围说明+更多统计）→ 扩展区（zu-ins-ext
  * 用量/性能/费用/请求四组，含会话卡专属代码变更行）→ 分析壳（zu-ana，首开仅明细）→

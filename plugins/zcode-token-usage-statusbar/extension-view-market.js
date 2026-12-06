@@ -4,7 +4,7 @@
   hooks/*.py、commands/*.md、skills/…，新建子目录或 .html 会让旧版用户无法自动更新。
   本文件不是 JavaScript：不要对它做语法检查，也不要当作脚本加载。
 
-  规格见 specs/market-ui.md。模块默认关闭；数据源能不能用以准入登记表为准（没有已准入的源时不发请求）：
+  规格见 market-ui.md（git 历史）。模块默认关闭；数据源能不能用以准入登记表为准（没有已准入的源时不发请求）：
   本页如实呈现该现状——没有已准入数据源时不发请求、不画假图、不放假按钮。
   与现有两视图不同，本页动态数据一律 textContent 建节点，不使用 innerHTML（快讯/日历是不可信文本）。
 -->
@@ -15,7 +15,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Market</title>
   <style>
-    /* 语义 Token 映射（specs/market-ui.md §5）：颜色字面量只出现在 var() 回退位；
+    /* 语义 Token 映射：颜色字面量只出现在 var() 回退位；
        字号只引用 --ui-font-size 或相对单位；字族以 var(--font-sans/--font-mono) 开头（UI 棘轮零新增指纹）。 */
     :root {
       color-scheme: light dark;
@@ -179,7 +179,7 @@
   <script>
     (function () {
       var STATE_URI = "ui://market/state";
-      // 链接白名单（specs/market-ui.md §7）：只放行数据源官方域的 https；其余一律按纯文本渲染。
+      // 链接白名单：只放行数据源官方域的 https；其余一律按纯文本渲染。
       var LINK_HOSTS = ["eastmoney.com", "jin10.com", "finance.sina.com.cn", "sina.com.cn", "tencent.com"];
       var SECTIONS = ["overview", "watchlist", "quotes", "calendar", "news"];
       var RANGES = ["1h", "4h", "1d"];
@@ -406,7 +406,7 @@
         if (label !== key) return label;
         return code; // 未知码按原文展示，不美化
       }
-      // 投影 reason 码 → 双语文案（specs/market-ui.md §3 禁用原因）：挂载层的码（如 no-intraday-source /
+      // 投影 reason 码 → 双语文案：挂载层的码（如 no-intraday-source /
       // ohlc-unsupported）走 reason_* 表；透传的引擎错误码（network 等）落错误码文案表；都没有就按原文展示
       function reasonText(code) {
         var key = "reason_" + code;
@@ -430,7 +430,7 @@
         return btn;
       }
 
-      /* ---------- 链接白名单（specs/market-ui.md §7） ---------- */
+      /* ---------- 链接白名单 ---------- */
       function hostAllowed(url) {
         var s = String(url || "");
         var m = /^https:\/\/([^\/\?#]+)/i.exec(s);
@@ -746,7 +746,7 @@
         render();
       }
 
-      // 单飞：同一时刻至多一个在途快照；在途期间的通知合并成读完后的一次（specs/market-ui.md §6）
+      // 单飞：同一时刻至多一个在途快照；在途期间的通知合并成读完后的一次
       async function refresh() {
         if (S.inflight) { S.pendingNotify = true; return; }
         S.inflight = true;
@@ -855,7 +855,7 @@
         return c;
       }
       /* D18 双态（架构分册 §4.1 投影降级规则）：引擎回包 error 与非空 data 并存（last-good 降级）时，
-       * 数据照常渲染、节首加一条降级横幅（specs/market-ui.md §2 状态表既有条目），不再整节 errorCard 盖掉保底数据。 */
+       * 数据照常渲染、节首加一条降级横幅，不再整节 errorCard 盖掉保底数据。 */
       function sectionHasData(sec, d) {
         if (!d || typeof d !== "object") return false;
         if (sec === "overview") {
@@ -889,7 +889,7 @@
         var c = el("div", "card");
         c.appendChild(el("div", "card-h", t("offTitle")));
         c.appendChild(el("div", "mkt-note-line", t("offDesc1")));
-        // 「目前没有已准入的数据源」只在 sources.approved === 0 时才成立；有已准入的源时不得这样写（specs/market-ui.md §0）
+        // 「目前没有已准入的数据源」只在 sources.approved === 0 时才成立；有已准入的源时不得这样写
         if (S.sources && S.sources.approved === 0) c.appendChild(el("div", "mkt-note-line", t("offDesc2")));
         var btn = el("button", "mkt-btn on", t("enable"));
         btn.style.marginTop = "8px";
@@ -1127,7 +1127,7 @@
         card.appendChild(el("div", "acard-c" + dirClass(q.changePercent), fmtPct(q.changePercent)));
         var qb = qualityBadge(data.quality || (data.intraday && data.intraday.quality));
         if (qb) card.appendChild(qb);
-        // 周期 Tab：该范围不支持 → 禁用并写原因（specs/market-ui.md §3）
+        // 周期 Tab：该范围不支持 → 禁用并写原因
         var ranges = Array.isArray(data.ranges) ? data.ranges : RANGES.map(function (r) { return { range: r, supported: true }; });
         var rr = el("div", "mkt-ranges");
         rr.style.marginTop = "8px";

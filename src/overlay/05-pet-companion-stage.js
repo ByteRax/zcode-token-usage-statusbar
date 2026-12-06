@@ -8,7 +8,7 @@
   // 纯度纪律：零定时器（无 setTimeout/setInterval/rAF）、零网络、零配置写、顶层零副作用；
   // 时间经注入 now()，随机经注入 rng()；TTL 到期/结论结算/重定位全部由调用方泵 presentation.pump(nowMs)
   // 驱动（宿主 100ms 总拍内，见 05-pixel-mascot 的 zuMascotPc4Pump 注入点）。
-  // 气泡机制（specs/05-ui-ux.md「气泡与舞台」）：锚定角色可见头顶上方 6px、max-width 260px、两行截断、
+  // 气泡机制（05-ui-ux（PC4 Beta 工作包文档，未入库）「气泡与舞台」）：锚定角色可见头顶上方 6px、max-width 260px、两行截断、
   // 视口放不下下翻到角色下方、舞台宽度内夹紧；textContent 赋值（语料/标签永不进 HTML 解析）；
   // flavor 行 aria-hidden、label 行 role="status"（屏幕阅读器只读真实状态，普通台词不进 live region）；
   // pointer-events:none（不遮输入/审批框，也不拦截点击）。撤下走 160ms 内联透明度过渡，由 pump 摘除——零 setTimeout。
@@ -17,7 +17,7 @@
   // 优先级顶替/取消/TTL 首个 pump 前到期 → 结算 "dropped" 且不推 ring。已结算 displayed 的泡之后被顶替/
   // 清除只撤 DOM，不改写已结算结论（结论一经结算不可逆，避免把已展示误报成 dropped 触发保守锁）。
   var ZU_PC4_STAGE = (function () {
-    var HEAD_GAP = 6;          // 气泡底边停在头顶上方 6px（specs/05 §气泡与舞台）
+    var HEAD_GAP = 6;          // 气泡底边停在头顶上方 6px
     var MAX_WIDTH = 260;       // 气泡最大宽度
     var RETIRE_MS = 160;       // 退场过渡时长（pump 摘除窗口；非 setTimeout）
     var RECENT_MAX = 20;       // recentRing 上限（契约锁 recentDialogueIds）

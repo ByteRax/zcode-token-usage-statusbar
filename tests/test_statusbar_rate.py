@@ -913,7 +913,7 @@ class ProjectTodayAggTests(unittest.TestCase):
 
 
 class PeakSnapshotGateTests(unittest.TestCase):
-    """快照 peak 段门控（specs/model-peak-factor-badge.md）：与 speed_history 同旗同边界——
+    """快照 peak 段门控：与 speed_history 同旗同边界——
     serve 非 lean 与桌面 json 带、缺省不带；远端子查询（ZUSAGE_REMOTE_CHILD=1）与手机
     中继 lean 请求不带；价表模块缺失降级 None 不拖垮整帧。"""
 
@@ -1171,7 +1171,7 @@ class SpeedAuditHardeningTests(unittest.TestCase):
 
 
 class FoundationBaselineLockTests(unittest.TestCase):
-    """RaxBox Foundation P01 基线锁（specs/raxbox-foundation.md §1/§5）：桌面 JSON 快照
+    """RaxBox Foundation P01 基线锁：桌面 JSON 快照
     顶层键集与 CLI 成功路径报表在此前的锁面里没有逐键/逐段覆盖（P01 行为锁盘点的两处
     弱区）。只锁「既有键仍在、成功路径可渲染」，不阻止有意新增键。"""
 

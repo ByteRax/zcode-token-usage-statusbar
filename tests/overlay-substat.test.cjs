@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlaySource, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-// v333 智能体后台运行的状态同步（specs/agent-background-support.md）：
+// v333 智能体后台运行的状态同步：
 // ① subRunningList——rows 行 ∪ 桥快照 backgroundWorks（kind='subagent' status='running'）
 //   补给：后台智能体把启动行滚出父会话 60 行窗口后，槽位估算与「子代理运行中 ×N」不丢失；
 // ② renderRunningSubagentItems——宿主状态面板 Agents 行（v4-running-subagent-item +

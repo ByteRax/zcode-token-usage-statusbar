@@ -1,5 +1,5 @@
 'use strict';
-/* 宠物配置 CAS 回归（specs/pet-library.md，实现合同 §5/§6，E）：
+/* 宠物配置 CAS 回归（pet-library.md（git 历史），实现合同 §5/§6，E）：
  * 默认值与首次读取即写入（幂等、默认保持）、patch 白名单与值域校验、CAS conflict、
  * 损坏 fail-closed 不重建、未来 schema 拒绝。全部临时目录，绝不触真实 ~/.zcode。 */
 const test = require('node:test');

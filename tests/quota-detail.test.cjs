@@ -7,7 +7,7 @@ const path = require("node:path");
 
 const Q = require(path.join(__dirname, "..", "quota-client.cjs"));
 
-/* 套餐额度消耗明细（specs/quota-usage-details.md）：TIME_LIMIT 精确选择、官方 MCP 日额度信封、
+/* 套餐额度消耗明细：TIME_LIMIT 精确选择、官方 MCP 日额度信封、
    服务端历史、退避 / 冻结 / 代际隔离、观测快照。凭据夹具与 quota-client.test.cjs 同源（enc:v1）。 */
 
 const ENV = { ZCODE_CREDENTIAL_SECRET: "test-secret" };

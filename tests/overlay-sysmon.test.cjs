@@ -1,5 +1,5 @@
 'use strict';
-/* v356 系统状态（issue #338，specs/statusbar-system-status.md）：
+/* v356 系统状态（issue #338）：
  * ① 00 分片纯函数（cfg 归一/阈值含等号/防抖/字节格式化/面串/Tooltip）VM 行为锁；
  * ② __zusageSysmon 帧入口与 inject-main sysmon 订阅链为切片/源码契约锁；
  * ③ 设置页排序卡行与配置卡结构运行时求值锁。

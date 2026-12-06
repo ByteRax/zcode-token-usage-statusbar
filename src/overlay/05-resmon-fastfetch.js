@@ -1,6 +1,6 @@
 /* src/overlay/05-resmon-fastfetch.js —— 硬件传感器增强（Fastfetch 可选组件）卡片：状态机、IPC 封装
  * （zuRcFfReq）、推送接收入口（window.__zusageFastfetch）、错误短码文案与卡片渲染（zuRcFfCardHtml）。
- * 契约：specs/fastfetch-sensor-enhancement.md §6（StatusSnapshot 形状与 ERROR_CODES）、§9（IPC 动作 /
+ * 契约：fastfetch-sensor-enhancement.md（git 历史） §6（StatusSnapshot 形状与 ERROR_CODES）、§9（IPC 动作 /
  * 推送 / 旧 loader 握手）、§10、§11（UI 合同）与 A04 报告 A.1 状态矩阵。卡片只读规格 §6/§10 列出
  * 的字段，绝不自拟后端不产出的键；渲染端本地态仅保留旧 loader（restart-required）、原生确认框挂起
  * 态（installing 之前的中性「等待确认」）与最近一次无快照变化的瞬时回执提示（如 busy / user-declined）。

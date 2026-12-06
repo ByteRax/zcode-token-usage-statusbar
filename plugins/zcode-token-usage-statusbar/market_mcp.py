@@ -3,7 +3,7 @@
 
 7 个只读工具：market_quote / market_overview / market_kline / market_calendar /
 market_news / market_search_news / market_list_instruments。每次工具调用按
-specs/market-center.md §4.2 的网关线上协议，以 mcp 角色连本地网关（一次性连接）：
+market-center.md（git 历史） §4.2 的网关线上协议，以 mcp 角色连本地网关（一次性连接）：
 读 ZCODE_PLUGIN_DATA 指向目录下的 market/owner.json（描述符）与 market/auth（认证材料），
 握手后发一次 query，应答即关。绝不写配置、不写凭据、不触发采集（无 owner 即 no_owner，
 引擎关即连不上，同样 no_owner——MCP 永不触发采集）；disabled / unsupported /

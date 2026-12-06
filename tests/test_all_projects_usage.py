@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""全部项目统计（v331，specs/all-projects-usage.md）：zusage._all_projects_usage
+"""全部项目统计（v331）：zusage._all_projects_usage
 聚合口径与 snapshot 门控。
 
 口径：归属单元=会话（派生会话沿 parent 链取根会话项目身份，环守卫）；项目键=
@@ -535,7 +535,7 @@ class AllProjectsFrameGateTests(unittest.TestCase):
 
 
 class AllProjectsRevTests(FixtureBase):
-    """规则 27（specs/perf-lag-reduction.md）：all_projects_rev 与 _PROJ_CACHE 同生命周期——
+    """规则 27：all_projects_rev 与 _PROJ_CACHE 同生命周期——
     TTL 内与水位续用期不变，水位变化重算才换代；内存库不缓存、逐帧真算逐帧换代。"""
 
     def setUp(self):

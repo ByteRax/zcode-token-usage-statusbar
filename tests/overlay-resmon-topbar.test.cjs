@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 资源中心顶部组件（specs/resource-center-interfaces.md §B.7、phase0/07 §1/§3/§4.4-4.5/§7/§8、02-host-contract §2）：
+/* 资源中心顶部组件（resource-center-interfaces.md（git 历史） §B.7、phase0/07 §1/§3/§4.4-4.5/§7/§8、02-host-contract §2）：
  * 三皮肤结构、显示模式降级、自动折叠（优先级/同级右先折/危险提级/+N 计数）、图标入口与隐藏入口、
  * 范围菜单与配对合法性、锚点缺失 fail-closed、dispose 无残留、no-drag 与 <style> 随根、
  * stale()/移动模式/总开关守卫、aria 与 title。
@@ -1547,7 +1547,7 @@ test('U05 浅色主题 × A/B 皮肤：.zu-light 挂根、皮肤类与双范围�
   }
 });
 
-/* ---------- 空载治理（2026-11-30，specs/resource-center-interfaces.md §B.7）---------- */
+/* ---------- 空载治理（2026-11-30）---------- */
 test('MO 自身写入批次不回环进对账；外部（宿主）变更照旧触发', () => {
   const H = harness();
   H.sync();

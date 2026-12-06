@@ -294,7 +294,7 @@ class I04ZcodeCopyIndependenceTests(unittest.TestCase):
         self.copy_root = self.tmp_path / "zc-plugin-copy"
         shutil.copytree(ZC_PLUGIN, self.copy_root)
         self.db = build_zcode_fixture(self.tmp_path / "zcode-fixture.sqlite")
-        # 副本 config 显式钉库位置（hosts.zcode.db_path 是产品覆盖层，specs/db-path-config-override.md）
+        # 副本 config 显式钉库位置（hosts.zcode.db_path 是产品覆盖层）
         (self.copy_root / "config.json").write_text(
             json.dumps({"hosts": {"zcode": {"db_path": str(self.db)}}}), encoding="utf-8")
         home = self.tmp_path / "home"

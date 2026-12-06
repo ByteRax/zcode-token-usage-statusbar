@@ -1,6 +1,6 @@
 'use strict';
 /* 00-ui-b-primitives 行式 tooltip 原语：零副作用、输出形态、迁移前后逐字节黄金、调用点迁移锁
- * （specs/ui-design-system.md §11.1，Phase 2 W1b）。直接读分片源码并单独载入 vm；不依赖
+ * 。直接读分片源码并单独载入 vm；不依赖
  * overlay.js 产物（集成拼接前产物尚未包含本分片，build_overlay.py --check 预期失败属正常）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -88,13 +88,13 @@ test('zuRtRow：收已转义 HTML——输入带 < 与 " 时原样输出、不�
 });
 
 test('zuRtCss：dense=true（额度/子代理变体）与迁移前两处内联 CSS 逐字节一致', () => {
-  /* v516 起原语的宿主颜色引用包了一层语义 Token（specs/ui-design-system.md）：剥掉包装后与迁移前黄金比较 */
+  /* v516 起原语的宿主颜色引用包了一层语义 Token：剥掉包装后与迁移前黄金比较 */
   assert.equal(unwrapTokens(P.zuRtCss('.zusage-quota-tip', true)), GOLD_DENSE_QUOTA);
   assert.equal(unwrapTokens(P.zuRtCss('.zusage-subrate-tip', true)), GOLD_DENSE_SUB);
 });
 
 test('zuRtCss：dense=false（rate 变体）与 01 rateTipHTML 现有 CSS 文本逐字节一致（rate 本期不迁）', () => {
-  /* v516 起原语与调用点的宿主颜色引用都包了一层语义 Token（specs/ui-design-system.md）：两侧都剥掉包装后与迁移前黄金比较 */
+  /* v516 起原语与调用点的宿主颜色引用都包了一层语义 Token：两侧都剥掉包装后与迁移前黄金比较 */
   assert.equal(unwrapTokens(P.zuRtCss('.zusage-rate-tip', false)), GOLD_RATE);
   const slice = sliceOverlay('function rateTipHTML() {', 'function showRateTip', { file: S01 });
   const html = vm.runInNewContext('(function(){function L(zh, en){return zh;}\n' + slice + '\nreturn rateTipHTML();})()');

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """RaxBox Foundation Phase II S06：WB 逐请求 v1 记录与双宿主对账
-（specs/raxbox-foundation.md §3.5；验收矩阵 I02/I12/I13 及 S05 遗留 pin）。
+（raxbox-foundation.md（git 历史） §3.5；验收矩阵 I02/I12/I13 及 S05 遗留 pin）。
 
 锁定：
 - usage-v1 --host workbuddy 经**生产 JSONL 解析器**（wb_usage.parse_transcript，

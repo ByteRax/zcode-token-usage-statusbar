@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UI 一致性静态棘轮检查器（specs/ui-design-system.md §7，Phase 1）。
+"""UI 一致性静态棘轮检查器。
 
 零依赖、Python 3.8+ 标准库；只读扫描生产源，用基线阻止 UI 字面量净增长。
 
@@ -93,7 +93,7 @@
 基线更新流程：首次在基线提交的干净导出目录上 --write-baseline --from-root <目录> --base-sha
 <SHA>；日常收敛用 --update-baseline；新增规则或调整计数口径（RULES_VERSION 升位）时，在旧
 基线提交与候选树上双跑并报告差值，经独立 review 后重新 --write-baseline。基线与本脚本的
-每次变更都需独立 reviewer（specs/ui-design-system.md §7）。
+每次变更都需独立 reviewer。
 """
 import argparse
 import datetime
@@ -120,7 +120,7 @@ MOBILE_PART_RE = re.compile(r"^[A-Za-z0-9_-]+\.js$")
 
 # (surface, kind, rel, 文件名正则, 源码种类, 是否排他目录)
 # 排他目录 = 该目录只应含被扫描的分片；目录里出现任何未被扫描的常规文件（含子目录）即判失败，
-# 否则把违规挪进 notes.txt / *.bak 之类的文件就能逃逸（specs/ui-design-system.md §7）。extension 面所在目录
+# 否则把违规挪进 notes.txt / *.bak 之类的文件就能逃逸。extension 面所在目录
 # 还装着大量非本面文件，不是排他目录。
 SURFACES = (
     ("desktop", "dir", "src/overlay", DESKTOP_PART_RE, "js", True),
@@ -801,7 +801,7 @@ def run_update_baseline(args, root, baseline_path, ts):
 def parse_args(argv):
     ap = argparse.ArgumentParser(
         prog="check_ui_consistency.py",
-        description="UI 一致性静态棘轮检查器（specs/ui-design-system.md §7；默认等价 --check）")
+        description="UI 一致性静态棘轮检查器")
     ap.add_argument("--root", metavar="DIR", help="被扫描的树（默认：本脚本所在仓库根）")
     ap.add_argument("--check", action="store_true", help="按基线判定（默认行为）")
     ap.add_argument("--json", action="store_true",

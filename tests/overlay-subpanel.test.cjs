@@ -186,7 +186,7 @@ test('zero-rect entry falls back to the bar anchor; a detached entry closes the 
   });
 
   /* v481 左列运行中标识：判定=rec===null（槽位-only 新会话）或 rec.active（30 秒内有请求），
-   * 绿点+估速行与顶部计数三处同源（specs/subagent-detail-panel.md） */
+   * 绿点+估速行与顶部计数三处同源 */
   test('v481: nav marks active-record tasks with dot + live line; finished tasks stay plain', () => {
     const sub = { total: 10, active: true, requests: 2, models: [],
       list: [

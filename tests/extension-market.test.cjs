@@ -1,5 +1,5 @@
 "use strict";
-// 市场挂载模块回归（specs/market-center.md §8 MC-EXT 域 / G01 G04 G11 G14 G15 + D07′ specs/market-settings-panel.md）：
+// 市场挂载模块回归（market-center.md（git 历史） §8 MC-EXT 域 / G01 G04 G11 G14 G15 + D07′ market-settings-panel.md（git 历史））：
 // 默认关闭零足迹、配置归一（market-config.json 为唯一事实源，不再读宿主 userConfig）、芯片 40/200、
 // 凭据不回显（落 <dataPath>/market/credential.json 0600）、18 动作白名单、事件单飞、
 // 引擎加载失败不连累 insights/context、草稿只调一次 startDraft、配置锁与主进程桥同一组用例、
@@ -31,7 +31,7 @@ const { createCtx, createFakeEngine, flush, wait, QUOTE, RESULT } = requirePlugi
 const XAU = "commodity:spot:XAUUSD";
 const TOKEN = "SEKTOKEN-alpha-9988";
 
-/* 配置锁契约（specs/market-settings-panel.md §2.2）：扩展侧实现与主进程桥由同一组用例描述。 */
+/* 配置锁契约：扩展侧实现与主进程桥由同一组用例描述。 */
 const lockRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-lock-"));
 after(() => { try { fs.rmSync(lockRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
 registerLockContract({ name: "行情扩展", withLock: withMarketConfigLock, tmp: () => fs.mkdtempSync(path.join(lockRoot, "d-")) });
@@ -431,7 +431,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     } finally {
       hOff.cleanup();
     }
-    // 合法 settings 分节：凭据只出 hasKey（specs/market-ui.md §8 的 data 形状）
+    // 合法 settings 分节：凭据只出 hasKey
     const settings = await run({ section: "settings" });
     assert.equal(settings.data.credential.hasKey, true);
     assert.equal(settings.module.enabled, true, "投影携带 module 全局字段");
@@ -1181,7 +1181,7 @@ test("[MC-EXT-17] 自选超过 32 个分两批查询：每个品种的 quality /
   assert.equal(bad.data.items[32].source, null);
 });
 
-/* 共享事件源（specs/market-settings-panel.md §2.5 + zero-footprint 收口）：经 extension-main.cjs 的
+/* 共享事件源（market-settings-panel.md（git 历史） §2.5 + zero-footprint 收口）：经 extension-main.cjs 的
  * 激活事务且桥在位（运行目录有 inject-main.cjs）时，行情模块订阅宿主既有的 ext-open-request 目录
  * 监听与 10 秒轮询——周期定时器与 fs.watch 句柄数与不装行情模块时相同，配置变化经共享轮询拍生效。 */
 test("[MC-EXT-21] 桥在位经激活事务：复用共享事件源，不新增周期定时器与 fs.watch，配置经轮询拍应用", { timeout: 15000 }, async () => {
@@ -1466,7 +1466,7 @@ test("[MC-EXT-28] 引擎启动在途时停用、随后启动失败：失败分�
   }
 });
 
-/* ---------- V3.1 A1（specs/market-architecture.md §4.1 + ADR D17/D18/D19；specs/market-data-contract.md §3 NewsPage）---------- */
+/* ---------- V3.1 A1（market-architecture.md（git 历史） §4.1 + ADR D17/D18/D19；market-data-contract.md（git 历史） §3 NewsPage）---------- */
 
 const SNAP_T0 = 1700000000000;
 const STALE_Q = { status: "ok", freshness: "stale", marketStatus: "unknown", missingFields: [], warnings: ["rate-limited"] };
@@ -1676,7 +1676,7 @@ test("[MC-EXT-34] D19/E03 消费侧：applyConfig 补丁下发 market_watchlist 
   }
 });
 
-/* ---------- V3.1 A5：ADR D25 自选 revision（乐观并发控制，specs/market-settings-panel.md §2.2） ---------- */
+/* ---------- V3.1 A5：ADR D25 自选 revision（乐观并发控制） ---------- */
 
 test("[MC-EXT-35] D25 自选 revision：归一化缺省 0、容忍缺失/非法；每次自选变更在锁内 +1 落盘", async () => {
   const norm = normalizeMarketConfig({ market_watchlist: { version: 1, items: [XAU], highFreq: [], groups: {} } });
@@ -2238,7 +2238,7 @@ test("[MC-EXT-54] D26 凭据临时文件独占创建（wx）：预置同名占�
   }
 });
 
-/* ---------- V3.1 A5：D28 / P1-08 E 层需求供给（specs/market-engine.md §2.5）：可排程能力子集、有界租约与续约、chip 合并 ---------- */
+/* ---------- V3.1 A5：D28 / P1-08 E 层需求供给：可排程能力子集、有界租约与续约、chip 合并 ---------- */
 
 function mountWithLease(h, fake, leaseMs, renewMs) {
   return createMarketMount(h.ctx, {

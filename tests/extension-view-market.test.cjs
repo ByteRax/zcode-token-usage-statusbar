@@ -1,6 +1,6 @@
 "use strict";
 // 市场行情中心原生视图（extension-view-market.js）离线回归：假 DOM + 假 window.zcode 驱动页面里的真实脚本。
-// 规格 specs/market-ui.md；门禁映射 G12（六页状态与操作）/ G13（不可信文本渲染、零假按钮）。
+// 规格 market-ui.md（git 历史）；门禁映射 G12（六页状态与操作）/ G13（不可信文本渲染、零假按钮）。
 // 页面动态数据一律 createElement + textContent（不用 innerHTML），本套件按真实 DOM 语义断言。
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -12,7 +12,7 @@ const SRC = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar",
 const T0 = 1764800000000;
 const MIN = 60 * 1000;
 
-/* ---------- 投影构造（形状与 specs/market-ui.md §8 对齐；数据是测试夹具，不是生产行情） ---------- */
+/* ---------- 投影构造（形状与 market-ui.md（git 历史） §8 对齐；数据是测试夹具，不是生产行情） ---------- */
 const quote = (price, pct) => ({ price, change: +(price * pct / 100).toFixed(4), changePercent: pct,
   open: price * 0.99, high: price * 1.01, low: price * 0.98, previousClose: price * (1 - pct / 100),
   volume: null, currency: "USD", quoteUnit: "USD/oz" });
@@ -881,7 +881,7 @@ test("[MC-VIEW-23] the mount's overview projection renders prices in the view (e
 /* ---------- [MC-VIEW-25] D18 双态渲染：分节 error+data 并存时渲染数据 + 降级横幅，不再整节 errorCard ---------- */
 /* 12-06 链路：投影层已按 D18 保留 last-good 数据（error + quality 并存，MC-EXT-30），
  * 页面把 section 级 error 短路成 errorCard，保底数据被错误卡盖住、stale 徽标链路卡死。
- * specs/market-architecture.md §4.1 投影降级规则 / specs/market-ui.md §2 状态表既有条目。 */
+ * market-architecture.md（git 历史） §4.1 投影降级规则 / market-ui.md（git 历史） §2 状态表既有条目。 */
 test("[MC-VIEW-25] section error with non-empty data renders data rows plus a degraded banner, not a full error card", { timeout: 10000 }, async () => {
   const DUAL = { error: { code: "network" }, quality: { status: "ok", freshness: "stale" } };
   // (1) 总览：报价 / 图表 / 事件 / 快讯四区块照常出，节首降级横幅（网络家族文案 + stale 说明行）

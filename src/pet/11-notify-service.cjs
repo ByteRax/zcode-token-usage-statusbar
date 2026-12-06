@@ -1,4 +1,4 @@
-/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威，specs/smart-pet-quota-notify.md §4）。
+/* 11-notify-service.cjs（E）——宠物系统通知服务（Pet 3.0 · 主进程权威）。
  * 自包含分片：零 require、零 06-service 内部引用；顶层只有 const/function 声明，module.exports
  * 仍只在 06 末尾——G 的扩展分发器经 petNotifyCreate(ctx) 装配，inject-main 只注入 deps
  * （windowActivity/Notification/runPython/zusagePy/dbFile/quotaView/focusTrustedWindow/lang/now，
@@ -316,7 +316,7 @@ function petNotifyCreate(ctx) {
       /* DB session_target.status 实际只有 active/paused/budget_limited/complete（CHECK 约束，
        * audit-host-signals 口径）：complete→verified 发 goal 庆祝；budget_limited→paused 只记录
        * 不通知（额度暂停不是任务失败，额度耗尽另有 exhausted 类别经 quotaView 发声）——旧
-       * 「verified/failed」过滤在 DB CHECK 下永不成立（specs/smart-pet-quota-notify.md §口径修正，
+       * 「verified/failed」过滤在 DB CHECK 下永不成立（smart-pet-quota-notify.md（git 历史） §口径修正，
        * P7/X11 不继承死分支）；其余（active/paused/未知值）一律只记录不通知。 */
       if (status === "complete") emit("goal", sid + ":goal:verified:" + ts);
     }

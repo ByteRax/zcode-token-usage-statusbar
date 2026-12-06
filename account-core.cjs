@@ -13,7 +13,7 @@
  *     短时令牌约 3.7h 过期、文件权限保护；enc:v2:os 加密写需要密钥写权限，收益不抵复杂度）。
  *   - 数据目录独立：~/.zcode/zusage-accounts/（env ZUSAGE_ACCOUNTS_DIR 可覆盖），
  *     与 zcode-account-hub 插件（~/.zcode/account-switcher/）互不读写。
- *   - 模块加载期零文件 I/O（specs/account-hub.md §1）：宿主凭据路径在本进程首次使用时才解析。
+ *   - 模块加载期零文件 I/O：宿主凭据路径在本进程首次使用时才解析。
  */
 const fs = require("fs");
 const path = require("path");

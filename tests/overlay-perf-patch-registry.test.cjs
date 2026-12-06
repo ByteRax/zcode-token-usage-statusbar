@@ -275,7 +275,7 @@ test('外部冲突：signals 非空 → 还原已装补丁 + deferred；空/null
 });
 
 test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收结论），均衡集合恰为这七项；mask、bigSession、实验与 T1 不在内，其它版本一律未登记', () => {
-  /* 验收成果的锁定：这份登记就是「均衡」在 4.0.0 上放开的内容。改它必须重新走真机验收（specs/perf-patches.md §D）。 */
+  /* 验收成果的锁定：这份登记就是「均衡」在 4.0.0 上放开的内容。改它必须重新走真机验收。 */
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { hostVersion: '4.0.0' };
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
@@ -292,7 +292,7 @@ test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收�
 });
 
 test('文件内登记表：ZCode 4.1.2 登记同 4.0.0 七项（2026-12-03 真机验收），均衡集合恰为这七项', () => {
-  /* 验收成果的锁定：改这份登记必须重新走真机验收（specs/perf-patches.md §D）；
+  /* 验收成果的锁定：改这份登记必须重新走真机验收；
    * mask 在 4.1.2 真实会话上 computed mask-image 为 none（空操作）不登记，bigSession 永不进均衡。 */
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { hostVersion: '4.1.2' };

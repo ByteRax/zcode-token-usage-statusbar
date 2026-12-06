@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""usage-detail 子命令（specs/usage-detail-query.md，P3 规格修订 v2）的隔离回归。
+"""usage-detail 子命令（usage-detail-query.md（git 历史），P3 规格修订 v2）的隔离回归。
 
 全部用合成内存库 / scratch 文件库（HOME 指向空目录），绝不读真实用量库。
 覆盖：七视图查询形状与字段、半开区间边界、366 天 clamp、limit 枚举、

@@ -115,7 +115,7 @@
     /* 结构化 tooltip（v67.1）：\x01 前缀标记 HTML 内容（drawTip 分流），行/脚注排版与
      * 回复末尾统计行 tooltip 同款；动态值一律过 ttEsc（innerHTML 安全，如工具名/错误文案） */
     function ttEsc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-    /* ---------- 速度格稳定占位：展示模型（specs/speed-chip-stable-slot.md） ----------
+    /* ---------- 速度格稳定占位：展示模型 ----------
      * 状态判定仍只在 02 分片 zuBarSpeedView；这里把它的结构化字段翻成格面的「标签 / 数值 / 单位」，
      * 禁止解析 text 文案反推状态。全称 text 继续供 tooltip、aria-label 与「···」菜单使用。纯函数放在
      * 实例级渲染助手区：html() 的 VM 切片夹具统一按「ttEsc 到 stubFor」区间取助手，放模块级会让
@@ -184,7 +184,7 @@
       var k = view.kind, lab = "", val = "", unit = "", glue = false, unitGlue = false;
       if (k === "subagent") {
         /* v461（用户规格「代理 28.8 t/s 改为 子·X」）+ v485（用户规格「展示得下的时候不要隐藏 t/s」）：
-         * 子代理面 = 标签 + 贴紧的数值；固定宽 6.6em 里放得下就带单位（实机 CDP 量宽，specs/speed-chip-stable-slot.md）：
+         * 子代理面 = 标签 + 贴紧的数值；固定宽 6.6em 里放得下就带单位（实机 CDP 量宽）：
          * ≤4 字符「子·28.8t/s」余 8.1px；5 字符「子·138.9t/s」带点会把标签压成省略号（余 -9px），
          * 点让位给单位后「子138.9t/s」余 3.5px；≥6 字符维持 v461「子1286.5」不带单位。
          * 精简 chip（autoWidth）按内容定宽：恒带单位、恒按数值长度取点；药丸左内边距吃掉余量（五字符面裁尾），
@@ -294,7 +294,7 @@
         : st.k === "avg_tps" ? L("均速", "Avg speed") : L("费用", "Cost");
       return ttEsc(L("按 ", "by ") + col + (st.dir === "asc" ? " ↑" : " ↓"));
     }
-    /* ---------- v535 统计卡密度（specs/usage-detail-export-density.md §3.2）----------
+    /* ---------- v535 统计卡密度 ----------
      * 只改「拼哪些行/格与明细切片数」：compact 隐藏规模行/耗时行/范围说明行/输入输出副行
      * （statKpi sub）与构成条、占比条（调用点内联门控），明细切片 3；standard=现状；
      * detail=standard 全部 + 明细切片 8 + 输入副行增显缓存写入 + 规模行下「趋势 · 分布」
@@ -310,7 +310,7 @@
     }
     /* v638：statCacheWriteSub / statTrendLinks 随四行 KPI 卡退役——缓存写入迁扩展区
      * 用量组（statExtGroups）、趋势/分布直跳迁分析壳趋势入口与扩展区「百分位与分布」 */
-    /* ---------- v535 四卡「详情」入口（specs/usage-detail-center.md §1）----------
+    /* ---------- v535 四卡「详情」入口----------
      * 点击时一次性派生 scope（api.getScope()=readPaneScope，不订阅不 acquire）→
      * window.__zusageUsageDetail.open(kind, scope, triggerEl)；主 tip 以弹层同款
      * cause="sub-pop" 收起。远端 pane 恒渲染、置 aria-disabled，打开后由弹框显
@@ -358,7 +358,7 @@
     }
     /* 帧内锚数据（turnEndedMs 只在快照帧里）：随四卡分支写入，点击时并入 scope */
     var statDetailData = {};
-    /* ---------- v638 Inspector 3.0（specs/stat-inspector-3.md §2/§3）----------
+    /* ---------- v638 Inspector 3.0----------
      * 分析区视图偏好（zusage3.statAna，按卡类存 view/metric/split/mode——只存卡类与
      * 展示选择，绝不存项目/会话/模型/桶等身份）与扩展区瞬时展开态（statExtOpen，
      * 不持久化；detail 档渲染默认展开）。compact 恒明细、standard/detail 首次打开
@@ -1016,7 +1016,7 @@
       var select = tip.querySelector("select[data-zu-chart-bucket-select]");
       if (detail && !detail.hidden && select) statChartBucketInfo({ target: select });
     }
-    /* ---------- v638 Inspector 交互（specs/stat-inspector-3.md §3）----------
+    /* ---------- v638 Inspector 交互----------
      * 更多统计开关=原地翻 hidden/aria-expanded（零重绘零查询）；分析视图切换=存偏好
      * （只存卡类×视图，无身份）→ 整条重渲染 + 按 data-zu-key 重找格 + force 重绘
      * （项目卡走 projTipRebuildNow 既有轻路径）；chart 分片只在 rank/trend 视图进 DOM，
@@ -1133,9 +1133,9 @@
     var projTipKey = "", projTipExpanded = false, projTipList = null;
     /* v331 双范围 Tab：projTipScope="cur"|"all"（归属键变化时重置回 cur）；projTipProjExpanded
      * 是项目明细独立展开态（与模型明细 projTipExpanded 互不联动）；projTipPj=Tab 同步
-     * 重编的数据源快照（下一帧 render 以新数据覆盖）。specs/all-projects-usage.md */
+     * 重编的数据源快照（下一帧 render 以新数据覆盖）。all-projects-usage.md（git 历史） */
     var projTipScope = "cur", projTipProjExpanded = false, projTipPj = null;
-    /* ---------- v534 明细表交互排序与占比（specs/stat-kpi-differentiation.md §5）----------
+    /* ---------- v534 明细表交互排序与占比----------
      * 排序态按「实例闭包 × 数据源 × 范围键」隔离：statSortSt 以数据源 id（turn/sess/today、
      * pj:<cur|all>:models、pj:all:proj）分键，statSortOwner=焦点会话+会话起点（pjKey 一类
      * 归属键），html() 开头归属键变化即整体复位；多窗口=多实例闭包天然隔离。
@@ -1364,7 +1364,7 @@
       var list = (pj.models || []).slice().sort(function (a, b) { return (b.total || 0) - (a.total || 0); });
       return expanded ? list : list.slice(0, 6);
     }
-    /* ---------- v331 全部项目模式（specs/all-projects-usage.md）----------
+    /* ---------- v331 全部项目模式----------
      * 数据源=桌面快照顶层 all_projects（zusage._all_projects_usage）。旧主进程/旧
      * Python/远端帧缺字段返回 null，调用方显式降级「暂不可用」，不借当前项目数据冒充。 */
     function allProjectsData() {
@@ -1469,7 +1469,7 @@
       var hasModels = fullList.length > 0;
       var hitPct = (v.input > 0 && isFinite(v.input)) ? Math.round((v.cache_read || 0) / v.input * 100) : -1;
       var showCost = !!state.cost;   // ⚙ 开关关：核心键值估价项与表头费用列不渲染
-      /* v638 Inspector（specs/stat-inspector-3.md §3）：分析视图（all=Projects/Models/Trend，
+      /* v638 Inspector：分析视图（all=Projects/Models/Trend，
        * Models 内含明细|排行二态；cur=明细/排行/趋势）；D03 截断文案=「展开已加载 N 项」
        * +「在详情查看全部」，不声称已加载总数。 */
       var anaView = statAnaView("project");
@@ -1522,7 +1522,7 @@
       return statCompactStyle("project") +
         '<div class="zu-project-tip zu-stat-tip zu-stat-tip--project" data-zu-w="' + statTipWidth("project") + '" data-key="' + escAttr(ownerKey) + '">' +
         head +
-        /* v638 Inspector 核心摘要（specs/stat-inspector-3.md §3）：总量 + 同行键值；
+        /* v638 Inspector 核心摘要：总量 + 同行键值；
          * 全部项目模式项目数量入元信息规模段 */
         statInspectorCore(
           '<div class="zu-ins-tval">' + ttEsc(fmt(v.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
@@ -1608,7 +1608,7 @@
       if (tipFor) projTipPositionGrowUp(tipFor, prevBottom);
       return true;
     }
-    /* v412 统计卡理想宽度（specs/stat-tooltip-responsive.md §1 / stat-inspector-3.md §4）：
+    /* v412 统计卡理想宽度（stat-tooltip-responsive.md（git 历史） §1 / stat-inspector-3.md §4）：
      * v638 起按分析面状态取值——概览（明细/项目/模型）用概览理想宽；rank/trend/
      * modelrank 视图用趋势宽档。不再「有图表能力一律 900」。tools 卡不在响应式范围。 */
     var STAT_TIP_W = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
@@ -1703,7 +1703,7 @@
         (name || "") + '</div>' +
         ((scope || entryHtml) ? '<div class="zu-stat-scope">' + (scope ? ttEsc(scope) : "") + (entryHtml || "") + '</div>' : "") + '</div>';
     }
-    /* 统计卡语义分组与视觉层级（specs/stat-tooltip-visual-hierarchy.md §2–§5）。
+    /* 统计卡语义分组与视觉层级。
      * 仅四卡注入：挂在 statCompactStyle 的 tools 三元里，工具卡样式串逐字节不变。
      * 只写视觉属性（字号/底色/边框/内距/悬停底）；narrow/tiny 布局规则在
      * statResponsiveCore 内以更高特异性获胜，不受影响。规则选择器一律锚定卡变体
@@ -1859,10 +1859,10 @@
         V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank thead{display:none!important}' +
         '@media (max-width:375px){' + R + ' thead{display:none!important}' + R + ' tbody tr{grid-template-columns:minmax(0,1fr) auto!important}' + R + ' tbody tr td.zu-c-name{grid-column:1!important}' + R + ' tbody tr td.zu-c-tok{grid-column:2!important}' + R + ' tbody tr td.zu-c-cost{grid-row:4!important;grid-column:1/-1!important}}' +
         /* 可排序表头：指针态与键盘焦点态（无 z-index、无裸色字面量）；tiny 档表头隐藏
-         * → 排序入口不可达是已知取舍（specs/stat-kpi-differentiation.md §5），描边规则不波及 */
+         * → 排序入口不可达是已知取舍，描边规则不波及 */
         V + ' [data-zu-sort]{cursor:pointer!important}' +
         V + ' [data-zu-sort]:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:-1px!important}' +
-        /* ---------- v638 Inspector 3.0（specs/stat-inspector-3.md §3/§4）----------
+        /* ---------- v638 Inspector 3.0----------
          * 核心摘要/元信息/扩展区/分析壳。全部经语义 Token（回退位字面量），字号
          * calc(var(--ui-font-size,14px)±N)；只命中四卡变体作用域，tools/速度卡零波及。 */
         V + ' .zu-ins-core{display:grid!important;grid-template-columns:auto minmax(0,1fr)!important;column-gap:14px!important;align-items:center!important;padding:3px 10px 3px!important}' +
@@ -1934,7 +1934,7 @@
         V + ' .zu-chart-sel > button:disabled{opacity:.5!important;cursor:not-allowed!important}' +
         V + ' .zu-chart-sel > button:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
         V + ' .zu-chart-rank[aria-pressed="true"]{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important}' +
-        /* 窄档响应式（specs/stat-inspector-3.md §4）：核心摘要纵排，键值保持两列 */
+        /* 窄档响应式：核心摘要纵排，键值保持两列 */
         V + '[data-zu-mode="narrow"] .zu-ins-core,' + V + '[data-zu-mode="tiny"] .zu-ins-core{grid-template-columns:minmax(0,1fr)!important;row-gap:4px!important}' +
         V + '[data-zu-mode="narrow"] .zu-ins-tval,' + V + '[data-zu-mode="tiny"] .zu-ins-tval{max-width:none!important}' +
         V + '[data-zu-mode="tiny"] .zu-ins-kv,' + V + '[data-zu-mode="tiny"] .zu-ins-gkv{column-gap:10px!important}' +
@@ -1944,7 +1944,7 @@
      * 渲染串内联（速度卡同款先例），随内容存在、签名幂等重建不叠加 */
     function statCompactStyle(variant) {
       /* v412 宽度按 STAT_TIP_W 取每卡理想宽；.tbody 滚动条从隐藏改可见细条——隐藏滚动
-       * 条的内滚区在低高度窗口等于「内容被裁切且无法访问」（specs/stat-tooltip-responsive.md §3）。
+       * 条的内滚区在低高度窗口等于「内容被裁切且无法访问」。
        * tools 卡不在响应式范围：无 zu-c-*、zu-md-sub、zu-krow-total 消费，不注入共享核心。 */
       var w = statTipWidth(variant);
       return '<style>' + (variant === "tools" ? "" : statResponsiveCore() + statGroupCore(variant)) +
@@ -2078,7 +2078,7 @@
     function hitPctOf(read, cached) {
       return (read > 0 && isFinite(read)) ? Math.round((cached || 0) / read * 100) : -1;
     }
-    /* ---------- v638 Inspector 3.0 渲染助手（specs/stat-inspector-3.md §3）----------
+    /* ---------- v638 Inspector 3.0 渲染助手----------
      * 核心摘要（zu-ins-core：总量主数值 + 同行键值组）、元信息行（zu-ins-meta：缓存/
      * 思考/规模/状态 + 更多统计开关）、扩展区（zu-ins-ext：用量/性能/费用/请求四组，
      * 零查询——只消费快照字段或在详情查看指引）、分析壳（zu-ana：明细/排行/趋势分段，
@@ -2086,7 +2086,7 @@
     function insKvItem(k, vHtml, sub, bar) {
       var plain = String(vHtml == null ? "" : vHtml).replace(/<[^>]*>/g, "")
         .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
-      /* v638.1：长度分桶沿用 turnVBkt（specs/stat-inspector-3.md §4）——键值长值缩字
+      /* v638.1：长度分桶沿用 turnVBkt——键值长值缩字
        * （+2→基准→−1）替代整值省略，完整值 title 兜底不变 */
       return '<div class="zu-ins-kvitem"><div class="zu-ins-kvrow"><span class="zu-ins-k">' + k + '</span>' +
         '<span class="zu-ins-v' + turnVBkt(plain) + '"' + (plain ? ' title="' + escAttr(plain) + '"' : "") + '>' + vHtml + '</span></div>' +
@@ -2117,7 +2117,7 @@
       return '<div class="zu-ins-extgroup"><div class="zu-ins-ghead">' + ttEsc(title) + '</div>' +
         '<div class="zu-ins-gkv">' + rowsHtml + '</div></div>';
     }
-    /* 「在详情查看」指引行（重查询字段不在卡内查询——specs/stat-inspector-3.md §3.4） */
+    /* 「在详情查看」指引行（重查询字段不在卡内查询——stat-inspector-3.md（git 历史） §3.4） */
     function insDetailRow(kind, label, view) {
       if (typeof mobileMode !== "undefined" && mobileMode) return "";
       var dis = statDetailRemoteNow() ? ' aria-disabled="true"' : "";
@@ -2153,7 +2153,7 @@
         '<span class="zu-ana-tabs" role="tablist" aria-label="' + escAttr(L("分析视图", "Analysis view")) + '">' + btns + '</span>' +
         (headRightHtml || "") + '</div>' + body + '</div>';
     }
-    /* 扩展区四组（specs/stat-inspector-3.md §3.4）：只消费快照既有字段，缺失显 — 不伪造 0；
+    /* 扩展区四组：只消费快照既有字段，缺失显 — 不伪造 0；
      * 重查询指标（百分位/计价覆盖/来源分布）给「在详情查看」指引，不在卡内查询。
      * x=卡片数据（四卡同名字段）；extras={toolsHtml(带门控的原始注记), codeHtml}。 */
     function statExtGroups(kind, x, extras) {
@@ -2254,7 +2254,7 @@
       var ms = (models && models.length) ? models : null;
       if (!ms) return FXQ_ICON;
       var top = ms.slice().sort(function (a, b) { return (b.total || 0) - (a.total || 0); })[0] || {};
-      /* v534（specs/stat-kpi-differentiation.md §6/§7）：同名模型多供应商时，providers 数量
+      /* v534：同名模型多供应商时，providers 数量
        * 随牌价副本进气泡（zusage 把 providers 放在模型行、tier 放在 rates；data-rates 是
        * 气泡上下文的既有传输通道，这里浅拷贝捎带，不改快照结构）。 */
       var ratesOut = top.rates;
@@ -2513,7 +2513,7 @@
       statDetailData.project = { sessionId: sess.sid || "", projectId: chartProject.project_id || "", directory: chartProject.directory || "", chartStamp: statChartStamp(chartProject) };
       statDetailData.all_projects = { chartStamp: statChartStamp(state.data && state.data.all_projects) };
       var tls = d.tools || { total: 0, errors: 0, list: [] };
-      /* v534：排序态归属键（specs/stat-kpi-differentiation.md §5）——焦点会话+会话起点
+      /* v534：排序态归属键——焦点会话+会话起点
        * 变化即整体复位（多实例闭包天然隔离窗口）；构建期数据引用随帧刷新 */
       var statOwner = (pickedSid || "") + ":" + (sess.started || 0);
       if (statOwner !== statSortOwner) {
@@ -2585,12 +2585,12 @@
                      "the remote database does not have it either (verify the database/user the remote zusage.py reads matches what the remote ZCode writes)"))
             : remoteSetupHint()));
       }
-      /* 统计查询失败徽标（specs/stats-query-failure-visibility.md §3）：主进程查询失败时帧带 stats_error
+      /* 统计查询失败徽标：主进程查询失败时帧带 stats_error
        * （数据部分是上一次成功快照，没有则是空壳）。格面上的 0 不是真实用量——与「不在本地库」
        * 同款，置顶徽标解释原因、格面数值不动；成功帧不带该字段，徽标自然消失。tooltip 是纯文本
        * （无 \x01 前缀，经 textContent 写入），原因原文不进 HTML。 */
       if (!isMobile && d.stats_error && typeof d.stats_error === "object") {
-        /* 图标 body 取公共图标注册表的 warning（specs/ui-design-system.md §5：不再新增内联图标字面量）；
+        /* 图标 body 取公共图标注册表的 warning；
            svg 外壳沿用本分片的 ico()，与相邻「远端」「不在本地库」徽标同款（线宽、尺寸 hook 一致）。
            切片沙箱里没有 00-ui-a 注册表时回退到既有 info 图标。 */
         it(ico(typeof ZU_ICONS !== "undefined" && ZU_ICONS && ZU_ICONS.warning ? ZU_ICONS.warning
@@ -2718,7 +2718,7 @@
          * 不带「均」前缀）；tooltip 左卡仍为会话加权平均（"平均速度"语义不变） */
         var chipBand = tpsBand(chipTps);
         /* 最后一轮无效：面空（含单位），仅留图标作悬停锚；空面仍带 aria-label 保可访问名（review 修复）。
-         * 面走展示模型（无标签，与完成态同面；specs/speed-chip-stable-slot.md）；数值格式与 v298 一致 */
+         * 面走展示模型（无标签，与完成态同面；speed-chip-stable-slot.md（git 历史））；数值格式与 v298 一致 */
         var fbText = chipTps > 0 ? (chipTps % 1 ? chipTps.toFixed(1) : String(chipTps)) + L(" t/s", " t/s") : "";
         it(zuSpeedIconHtml(null) +
           '<span class="zu-live ' + (chipBand ? chipBand.cls : "dim") + '">' +
@@ -2756,7 +2756,7 @@
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '">' +
           statHead(L("本轮", "Latest turn"), L("最近完成轮次", "Last completed turn"), "", "", statDetailBtn("turn")) +
           (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) }; return ""; })() +
-          /* v638 Inspector（specs/stat-inspector-3.md §3）：核心摘要=总量主数值 +
+          /* v638 Inspector：核心摘要=总量主数值 +
            * 同行键值（输入/输出/均速/估价）；构成条门控不变；四行 KPI 卡退役，
            * 全部旧字段迁核心/元信息/扩展区/分析壳（迁移映射见规格 §3 表）。 */
           statInspectorCore(
@@ -2799,7 +2799,7 @@
           '</div>');
       }
       barItemKey = "win";
-      /* v638：工具注记迁扩展区请求组、范围说明并入元信息行（specs/stat-inspector-3.md §3） */
+      /* v638：工具注记迁扩展区请求组、范围说明并入元信息行 */
       var sessScopeInner = (sess.project && typeof sess.project.sessions === "number" ? ttEsc(L("所属项目 " + countFmt(sess.project.sessions) + " 个会话", "Project total: " + countFmt(sess.project.sessions) + " sessions")) : "");
       if (state.show.win && hasStats(sess, ["total", "input", "output", "cache_read", "turns", "requests"])) {
         it(ico('<path d="M7.5 3h12a2 2 0 0 1 2 2v10M4.5 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-5.5 2V9a2 2 0 0 1 2-2z"/>') +
@@ -2815,7 +2815,7 @@
               return '<span class="zu-st-name" title="' + escAttr(full) + '">' + ttEsc(full) + '</span>';
             })() : ""), "", statDetailBtn("session")) +
           (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) }; return ""; })() +
-          /* v638 Inspector 核心摘要（specs/stat-inspector-3.md §3）：总量 + 同行键值 */
+          /* v638 Inspector 核心摘要：总量 + 同行键值 */
           statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(sess.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sess.input || 0)), "", statCompBar(sess.cache_read, sess.input, "cache")) +
@@ -2854,7 +2854,7 @@
           '</div>');      }
       barItemKey = "today";
       if (state.show.today && hasStats(today, ["total", "input", "output", "cache_read", "requests"])) {   // v213 移到会话累计之后（用户规格 2026-11-02，格序：速度→本轮→会话→今日→项目→工具→子代理→⚙）
-        /* v638 Inspector（specs/stat-inspector-3.md §2/§3）：今日卡趋势入口强调（zu-ana--today）；
+        /* v638 Inspector：今日卡趋势入口强调（zu-ana--today）；
          * 旧四行 KPI 迁核心/元信息/扩展区；工具注记迁扩展区请求组（无错误段沿用）。 */
         it(ico('<rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M7.5 2.5v4m9-4v4M3 10h18m-13.5 4h2m5 0h2m-9 4h2m5 0h2"/>') +
           '<span class="v">' + fmt(today.total) + "</span>" +
@@ -2995,7 +2995,7 @@
      * 泵把它传给 zusage.py 强制纳入快照——刚开的新会话/超出 6+6 池的会话也能显示自己的数据。
      * 注意：会话标题不在可扫描的 DOM 文本节点里（顶栏标题扫描方案实测永远失败，勿回退）。 */
     var pickedSid = "", wsPrev = null, lastHtml = "";
-    /* v503（specs/perf-lag-reduction.md 规则 32）：额度选择观察器的精确预过滤。观察范围不变，但回调只对
+    /* v503（perf-lag-reduction.md（git 历史） 规则 32）：额度选择观察器的精确预过滤。观察范围不变，但回调只对
      * 「可能改变 readQuotaSelection() 读数」的变更读选择——此前 pane 子树（含流式输出的聊天区）任何节点
      * 插入都同步扫一遍整棵会话子树再比两次 JSON.stringify，流式期每拍一次全子树扫描。预过滤与读数的输入
      * 一一对应：属性只认 pane 自身与标记节点；增删只认「元素是标记本体或其子树含标记」；有元素增删而未命中时，
@@ -3159,7 +3159,7 @@
         context_window: 0, context_auto: false };
     }
 
-    /* v534 明细表排序交互监听（specs/stat-kpi-differentiation.md §5）：委托挂本实例 tip 根，
+    /* v534 明细表排序交互监听：委托挂本实例 tip 根，
      * 与 06 分片的 pj-tab/speedTab 委托同生同灭——随实例 spawn 创建、dispose 随 tip.remove()
      * 一并回收（非表头逐节点监听，innerHTML 重建不挂不摘）；pointerdown 先行 + click 同列
      * 幂等吞掉沿用 pj-tab 模板（06 tip pointerdown 开头已有 mouseInBar/lastTipDownAt 保活，

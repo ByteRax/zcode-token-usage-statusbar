@@ -2,10 +2,10 @@
 /* 市场行情中心 · 扩展挂载模块（Release A：默认关闭；数据源能不能用以准入登记表为准）。
  * 职责：视图 market 的注册与视图桥（2 工具 + 1 资源 + 18 动作）、open-market 命令、
  * sidePane.launcher / composer.status 插槽动态值（≤40/≤200）、运行目录 market-config.json 的
- * 读写与监听（D07′，specs/market-settings-panel.md：唯一事实源，不碰宿主 userConfig）、
+ * 读写与监听（D07′：唯一事实源，不碰宿主 userConfig）、
  * market-status.json 状态文件、金十凭据接缝（落 <dataPath>/market/credential.json，0600，
  * 一切出口只出 hasKey / credentialSet 布尔）、芯片文案、AI 解读草稿组装、
- * 引擎 market-engine.cjs 的惰性加载与生命周期（specs/market-center.md §4.1b 是引擎唯一依赖面）。
+ * 引擎 market-engine.cjs 的惰性加载与生命周期。
  * 失败边界：任何异常吞在本模块内 →「模块禁用 + 原因」，activate()/deactivate() 绝不向外抛
  * （总纲 §5.2）；激活零外网、零引擎 require（分册 §7.2 步骤 6），引擎启动在激活事务之外异步进行。
  * 凭据纪律：token 只存在本模块内存与凭据文件，不进配置、状态文件、日志、投影、错误与诊断导出。 */
@@ -109,7 +109,7 @@ function instrumentName(entry, locale) {
   return assetLabel(entry && entry.instrumentId).zh;
 }
 
-/* ---------- 运行目录配置 / 状态文件（D07′，specs/market-settings-panel.md §2） ----------
+/* ---------- 运行目录配置 / 状态文件（D07′） ----------
  * 配置的唯一事实源是 <运行目录>/market-config.json；主进程桥（market-config-* 动作）与本模块是两个
  * 写入方，写前必须取同一把锁 market-config.json.lock，锁内完成「读 → 改 → 原子写」，后写者不丢更新。
  * 监听要落在目录上：原子替换是同目录 rename，盯旧文件描述符的 fs.watch 在替换后等不到事件。 */
@@ -805,7 +805,7 @@ function createMarketMount(ctx, deps) {
   let mountGen = 0;                // 模块代际：每次配置应用递增（状态文件的 generation）
   let deactivated = false;
   let lastProbeAt = 0;
-  /* 共享事件源（specs/market-settings-panel.md §2.5）：经 extension-main.cjs 激活时由宿主注入，
+  /* 共享事件源：经 extension-main.cjs 激活时由宿主注入，
    * 把它既有的 ext-open-request.json 目录监听与 10 秒轮询转发进来——扩展宿主全程只有一个周期定时器
    * 与一个 fs.watch 句柄，本模块不再自建。自建监听 + 轮询只保留为「单独创建挂载、没有共享事件源」
    * （跨层回归用例直起本模块）时的回退，Windows 漏事件仍靠轮询兜底。 */
@@ -1282,7 +1282,7 @@ function createMarketMount(ctx, deps) {
     } catch (e) { diag("chip_subscribe_failed"); }
   }
 
-  /* ---- 视图需求（分册 §7.4 + ADR D28 / P1-08，specs/market-engine.md §2.5）：打开登记、全部关闭退订。
+  /* ---- 视图需求（分册 §7.4 + ADR D28 / P1-08）：打开登记、全部关闭退订。
    * ① 能力只发引擎可排程子集（VIEW_SCHEDULABLE_CAPS，instrument.search 不进需求）；
    * ② 有界租约 expiresAt = now+60s + 30s 续约一拍（setTimeout 自续约、unref；宿主没有视图可见性事件，
    *    「hidden 停排」如实记为宿主能力缺口，不伪造可见性）；
@@ -1397,7 +1397,7 @@ function createMarketMount(ctx, deps) {
     return id.length > 64 ? id.slice(0, 64) : id;
   }
 
-  /* ---- 分节投影（specs/market-ui.md §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
+  /* ---- 分节投影（market-ui.md（git 历史） §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
    * 每个投影都带 module / sources / prefs / locale 全局字段：页面据 module.enabled 决定渲染启用入口，
    * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖）。 */
   function capProjection(obj) {

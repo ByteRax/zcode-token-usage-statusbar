@@ -81,7 +81,7 @@ function fixture(t, settings = {}, customStorage = false, variant = "github") {
     f.rows = [f.row];
   };
   f.setGithubMirrorRelease = (version, bytes = Buffer.from("mirror archive")) => {
-    // GitHub 渠道镜像回退行（specs/github-mirror-fallback.md）：GitCode 域 URL、上游 manifest
+    // GitHub 渠道镜像回退行：GitCode 域 URL、上游 manifest
     // 身份（ByteRax）、mirror 标记；与 checkGitcodeMirrorRelease 的合成行逐字段同构。
     const sha = crypto.createHash("sha256").update(bytes).digest("hex");
     const name = `${PLUGIN}-v${version}.zip`;
@@ -106,7 +106,7 @@ function fixture(t, settings = {}, customStorage = false, variant = "github") {
   f.fetch = async (url, limit) => {
     events.push("fetch");
     if (variant === "gitcode") {
-      // 渠道落后察觉的交叉核对会问官方镜像的 Release 列表与 manifest（specs/channel-lag-detection.md）
+      // 渠道落后察觉的交叉核对会问官方镜像的 Release 列表与 manifest
       if (url.startsWith("https://api.gitcode.com/")) {
         events.push("mirror-api");
         if (f.mirrorApiError) throw new Error(f.mirrorApiError);
@@ -126,7 +126,7 @@ function fixture(t, settings = {}, customStorage = false, variant = "github") {
       if (f.afterFetch) await f.afterFetch();
       return Buffer.from(JSON.stringify(f.rows));
     }
-    // 官方 GitCode 镜像回退链（specs/github-mirror-fallback.md）：API 列表 + manifest/zip 下载。
+    // 官方 GitCode 镜像回退链：API 列表 + manifest/zip 下载。
     if (url.startsWith("https://api.gitcode.com/")) {
       events.push("mirror-api");
       if (f.mirrorApiError) throw new Error(f.mirrorApiError);
@@ -275,7 +275,7 @@ for (const variant of ["github", "gitcode"]) {
   });
 }
 
-/* 渠道落后察觉（specs/channel-lag-detection.md，issue #497）：market 渠道与 GitCode Release 渠道的
+/* 渠道落后察觉（channel-lag-detection.md（git 历史），issue #497）：market 渠道与 GitCode Release 渠道的
  * 版本源只有渠道清单，清单没跟上最新发布（分支断链、清单没推、宿主刷新静默失败）时用户原本
  * 只会看到「已是最新」。结论为「已是最新」时交叉核对不依赖用户克隆的 Release 列表，落后要留痕；
  * 交叉核对只是诊断，失败一律静默。 */
@@ -1724,7 +1724,7 @@ test("GitCode channel up-to-date version never offers an install", async (t) => 
   f.setGitcodeRelease("1.2.0");
   await f.updater.request({ action: "check" });
   assert.equal(f.updater.status().phase, "current");
-  // 「已是最新」后交叉核对官方镜像的 Release 列表（specs/channel-lag-detection.md）；镜像列表为空
+  // 「已是最新」后交叉核对官方镜像的 Release 列表；镜像列表为空
   // 属交叉核对失败，静默
   assert.deepEqual(f.events, ["marketplace", "fetch", "mirror-api"]);
   assert.equal(f.updater.status().lastError, null);

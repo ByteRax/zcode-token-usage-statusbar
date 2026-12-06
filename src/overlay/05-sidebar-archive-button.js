@@ -1,4 +1,4 @@
-  /* ---------- v563 侧栏「归档管理」快捷按钮（specs/sidebar-archive-button.md） ----------
+  /* ---------- v563 侧栏「归档管理」快捷按钮 ----------
    * 在宿主项目侧栏工具条 [data-testid="sidebar-search-toolbar"] 里、「搜索」按钮
    * （sidebar-search-open）左侧注入一枚同款 ghost 图标按钮（ZU_ICONS archive，宿主「归档管理」
    * 设置分区同款 lucide 图形），点击打开宿主设置页并直达「归档管理」分区（分区 id archives）。
