@@ -311,11 +311,15 @@
         row.setAttribute("aria-label", asset.name);
         var iconBox = saUtil.el("span", "sa-typeicon " + art.tone);
         iconBox.appendChild(saUtil.icon(art.icon));
+        var sub = saUtil.el("div", "sa-listsub sa-ellipsis", { text: saI18n.t("items.tag.refs", { n: asset.referenceCount || 0 }) });
+        /* 已知不可用的资源在次要行再挂一段「· 缺失」：状态列在中屏（时间线在中屏与窄屏）由样式收起，收起后行里
+           就没有任何提示了（原型的次要行同样带「· 缺失」）；状态列看得见时两处是同一句话 */
+        if (unavailable) sub.appendChild(saUtil.el("span", "sa-warn-text", { text: " · " + saItems.availabilityLabel(asset) }));
         var file = saUtil.add(saUtil.el("div", "sa-listfile"), iconBox,
           saUtil.add(saUtil.el("div", "sa-listfile-text"),
             saUtil.el("div", "sa-fname sa-ellipsis", { text: asset.name, title: asset.name }),
             /* 次要行不折行：行高是定值（虚拟化按它摆位置），折了行会压到下一行上（真机取证：窗格 240 时「1 次引用」折成两行） */
-            saUtil.el("div", "sa-listsub sa-ellipsis", { text: saI18n.t("items.tag.refs", { n: asset.referenceCount || 0 }) })));
+            sub));
         saUtil.add(row, file,
           saUtil.el("span", "sa-col sa-col-source sa-ellipsis", { text: saI18n.t("core.source." + (asset.source || "unknown")) }),
           saUtil.el("span", "sa-col sa-col-session sa-ellipsis", { text: asset.sessionTitle || "", title: asset.sessionTitle || "" }),

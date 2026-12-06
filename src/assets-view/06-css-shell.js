@@ -40,7 +40,7 @@
     .sa-pill-accent { color: var(--sa-accent); border-color: var(--sa-accent); }
     .sa-pill-muted { color: var(--sa-faint); }
 
-    .sa-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 12px 10px; }
+    .sa-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 12px 10px; container-type: inline-size; }
     .sa-kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 12px; background: var(--sa-card); border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); }
     .sa-kpi-label { display: flex; align-items: center; gap: 5px; color: var(--sa-muted); min-width: 0; }
     .sa-kpi-label .sa-icon { color: var(--sa-faint); }
@@ -127,6 +127,11 @@
     .sa-app[data-sa-width="narrow"] .sa-kpi { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; }
     .sa-app[data-sa-width="narrow"] .sa-kpi-num { font-size: 1.25em; }
     .sa-app[data-sa-width="narrow"] .sa-kpi-sub { display: none; }
+    /* 窗格拖到最小（约 240 像素）：两列的指标卡一行放不下「图标 + 标签 + 数字」，中文标签折出孤字（真机取证：「全部资 / 源」）。
+       指标区自己声明为尺寸容器，内容宽不足 280 像素时标签回到数字上方（同宽屏的上下排，数字再多也不挤） */
+    @container (max-width: 279px) {
+      .sa-app[data-sa-width="narrow"] .sa-kpi { flex-direction: column; align-items: flex-start; gap: 0; }
+    }
     .sa-app[data-sa-width="narrow"] .sa-tabs { margin: 0 10px 6px; }
     .sa-app[data-sa-width="narrow"] .sa-filterbar { margin: 0 10px 6px; flex-wrap: nowrap; }
     .sa-app[data-sa-width="narrow"] .sa-search { flex: 1 1 auto; }

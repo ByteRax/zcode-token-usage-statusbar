@@ -213,6 +213,10 @@
 - `asar:` 用户附件的 artifact **是 `.txt` 的 data-URL 文本容器**，不是原始字节：粘贴图片落 `prompt-*`、文件选择上传落
   `attachment-*`。目录里的 `call_*` 是工具结果（`json` / `txt` / `png` / `jpg` / `bmp`），与 FilePart 无关。
   按「目录枚举 + 条目名包含 artifact id」解析，实测无多命中。
+  `asar:` 2026-12-06 结构复核（只读，只出计数）：真实库 289 个 file part 里带 artifact URI 的 261 个（无 `source` 219、
+  带 `source` 42）容器**全部**以 `data:` 开头，没有原字节容器。合成数据与测试夹具里 FilePart 的 artifact 一律写成
+  data-URL 文本：写成原字节时数据层回 `unavailable / invalid_data_url`，缩略图与预览全部失败，而真机截图里这种失败
+  会被误读成「上传的图片本来就没有缩略图」（P3 的隔离实例种子犯过，第三批夹具改正）。
 - `pub:` + `asar:` CLI 库 `session` / `message` / `part` 表带 `session_purge_*` 触发器与 `sequence` 自填触发器；
   **不同代际的列集不同**（`pub:` 基线的 `session` / `session_purge` 没有 `owner_project_path`，`asar:` 有），
   不同安装的 tasks-index `tasks` 表**列顺序也不同**。

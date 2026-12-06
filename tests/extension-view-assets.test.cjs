@@ -1579,6 +1579,22 @@ test('极窄时列表再收一列：滚动容器不足 300 像素只留 名称 /
   assert.ok(Array.from(sub).every((node) => node.classList.contains('sa-ellipsis')), '次要行不折行：' + (sub[0].getAttribute('class') || ''));
 });
 
+test('极窄时指标卡改上下排：指标区是尺寸容器，内容宽不足 280 像素时标签回到数字上方（中文标签不再折出孤字）', () => {
+  // 真机取证（2026-12-06，窗格拖到最小 239 像素）：两列的指标卡一行放不下「图标 + 标签 + 数字」，标签折成「全部资 / 源」。
+  // 离线夹具没有 CSS 引擎，这里钉规则与它的位置；真实几何由真机 239 宽截图把关。
+  const css = pageSource().match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.ok(/\.sa-kpis \{[^}]*\bcontainer-type:\s*inline-size;/.test(css), '指标区声明为尺寸容器（按它的内容宽度判断）');
+  const head = '@container (max-width: 279px) {';
+  const start = css.indexOf(head);
+  assert.ok(start >= 0, '有指标卡的极窄规则');
+  const ruleAt = css.indexOf('.sa-app[data-sa-width="narrow"] .sa-kpi {', start);
+  const decls = ruleAt < 0 ? '' : css.slice(ruleAt, css.indexOf('}', ruleAt));
+  assert.ok(ruleAt > start && ruleAt - start < 120, '容器查询里是窄屏指标卡的规则');
+  assert.ok(/\bflex-direction:\s*column;/.test(decls) && /\balign-items:\s*flex-start;/.test(decls), '标签回到数字上方：' + decls.trim());
+  const narrowAt = css.indexOf('.sa-app[data-sa-width="narrow"] .sa-kpi { flex-direction: row;');
+  assert.ok(narrowAt >= 0 && narrowAt < start, '容器查询写在窄屏的横排规则之后：同特异度，靠先后盖过');
+});
+
 test('框架区不参与纵向收缩：类型导航不收缩、主区的 flex 基准是 0（条目超过一屏时导航条不被压扁）', () => {
   // 真机取证（2026-12-06，102 个资源）：.sa-tabs 是横向滚动容器，自动最小高度为 0；主区 flex-basis 取内容高度时，
   // 整列出现负空间，框架区里唯一压得动的导航条被挤到约 10 像素，标签胶囊上下被裁、可点区域只剩一条缝。

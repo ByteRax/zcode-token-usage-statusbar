@@ -135,7 +135,7 @@
           var url = URL.createObjectURL(blob);
           var img = new Image();
           img.onload = function () { resolve({ width: img.naturalWidth, height: img.naturalHeight, image: img, close: function () { URL.revokeObjectURL(url); } }); };
-          img.onerror = function () { URL.revokeObjectURL(url); reject("unsupported_mime"); };
+            img.onerror = function () { URL.revokeObjectURL(url); reject("undecodable"); };   // 数据层只发四种位图的字节：解不开就是解不开
           img.src = url;
         });
       },
@@ -172,8 +172,11 @@
         delete saThumbs.cache[id];
         if (url) { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }
       },
+      /* 原因只认工具回包的错误码：已知的转成文案键；artifact_missing 文案同「原文件不可用」；
+         其余（解码器抛的是 DOMException，不是字符串码；或契约外的码）一律是「无法解码」——
+         文件在、状态列写「可用」的卡片不能挂「原文件不可用」（2026-12-06 真机取证） */
       fail: function (id, code) {
-        saThumbs.failed[id] = SA_THUMB_REASON[code] || "items.thumb.unavailable";
+        saThumbs.failed[id] = SA_THUMB_REASON[code] || (code === "artifact_missing" ? "items.thumb.unavailable" : "items.thumb.undecodable");
         saThumbs.repaint(id);
       },
       repaint: function (id) {

@@ -86,6 +86,35 @@ test('缩略图失败按 state 短记不重试：不支持格式 / 过大 / 无�
   assert.equal(callsOf(view, 'assets_thumbnail').length, 4, '失败结果不重试');
 });
 
+test('字节解不开不是「原文件不可用」：createImageBitmap 拒绝（DOMException）与 Image 回退的 onerror 都占位「无法解码这张图片」', async () => {
+  // 真机取证（2026-12-06）：文件在、状态列写「可用」的卡片挂了「原文件不可用」——解码器抛的是 DOMException，
+  // 不是字符串错误码，落进了「原文件不可用」的兜底。数据层只发四种位图的字节，解不开是内容的事，原文件在
+  const broken = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => thumbOk() }), { decode: { bitmapFail: true } });
+  broken.advance(16);
+  await flush();
+  const note = mediaOf(broken, 'a0').textContent;
+  assert.ok(note.indexOf('无法解码这张图片') >= 0, '占位写解码失败：' + note);
+  assert.ok(note.indexOf('原文件不可用') < 0, '不冒充原文件不可用：' + note);
+  assert.equal(broken.doc.querySelectorAll('.sa-thumb-img').length, 0, '失败没有任何图片落地');
+  assert.equal(broken.urls.created, 0, '解码失败不建对象地址');
+  assert.equal(callsOf(broken, 'assets_thumbnail').length, 1, '解码失败同样短记不重试');
+  // 宿主没有 createImageBitmap 时走 Image 加对象地址：onerror 也是「无法解码」，临时地址立刻回收
+  const fallback = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => thumbOk() }), { decode: { noBitmap: true, imageFail: true } });
+  fallback.advance(16);
+  await flush();
+  assert.ok(mediaOf(fallback, 'a0').textContent.indexOf('无法解码这张图片') >= 0, '回退路径同样写解码失败');
+  assert.equal(fallback.urls.live.size, 0, '回退路径的临时对象地址已回收');
+});
+
+test('工具回 artifact_missing（列表之后文件没了）才占位「原文件不可用」', async () => {
+  const view = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => ({ generation: 7, state: 'artifact_missing' }) }));
+  view.advance(16);
+  await flush();
+  const note = mediaOf(view, 'a0').textContent;
+  assert.ok(note.indexOf('原文件不可用') >= 0, '保存位置上没有文件：' + note);
+  assert.ok(note.indexOf('无法解码') < 0, '不写成解码失败：' + note);
+});
+
 test('成功的缩略图走 320 长边与 WebP 0.85 一档；同一资源再挂载走缓存，地址不重建', async () => {
   const view = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => thumbOk() }));
   view.advance(16);
@@ -309,6 +338,27 @@ test('预览失败按 state 给原因并给「重试」；重试恢复展示', a
   await flush();
   assert.equal(callsOf(view, 'assets_preview').length, 2, '重试重新调用');
   assert.equal(view.q(LB_BODY + ' .sa-preview-text').textContent, 'recovered');
+});
+
+test('预览图解不开（img 触发 error）写「无法解码这张图片」，不冒充「原文件不可用」；对象地址立刻回收，重试可恢复', async () => {
+  // 回包是工具核过魔数的字节：解不开是内容的事。真机取证（2026-12-06）：这里原先落到「原文件不可用」
+  const okImage = () => previewOk('image', { data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 1280, height: 640 });
+  const view = await boot(listTools([imageAsset(0)], { assets_preview: okImage }));
+  await openBy(view, 'a0');
+  const img = view.q(LB_BODY + ' .sa-preview-img');
+  assert.ok(img !== null && view.urls.live.size === 1, '先建出一个对象地址');
+  img.fire('error');
+  const shown = view.q(LB_BODY).textContent;
+  assert.ok(shown.indexOf('无法解码这张图片') >= 0, '状态提示写解码失败：' + shown);
+  assert.ok(shown.indexOf('原文件不可用') < 0, '不冒充原文件不可用：' + shown);
+  assert.equal(view.urls.live.size, 0, '解不开的图的对象地址立刻回收');
+  assert.equal(view.q(LB_BODY + ' .sa-preview-img'), null, '失败的图片不留节点');
+  const retry = view.q(LB_BODY + ' [data-sa-action="lb-retry"]');
+  assert.ok(retry, '解码失败也留重试');
+  retry.fire('click', {});
+  await flush();
+  assert.ok(view.q(LB_BODY + ' .sa-preview-img') !== null, '重试后图片重新落地');
+  assert.equal(callsOf(view, 'assets_preview').length, 2, '重试重新调用');
 });
 
 test('其余类型是文件属性预览：类型、大小、尺寸与一句说明，不调工具', async () => {

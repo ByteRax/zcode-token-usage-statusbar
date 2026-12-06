@@ -578,6 +578,35 @@ test('时间线行：也有状态列（宽屏五列），缺失资源显示缺�
   assert.equal(head.getAttribute('aria-label'), null, '不再用通用文案覆盖可访问名称');
 });
 
+test('列表行与时间线行的次要行：已知不可用的资源带「· 缺失」警示，可用与核对前的引用不带；语言切换一起换', async () => {
+  // 状态列在中屏（时间线在中屏与窄屏）由样式收起，收起后行里就没有任何提示了；原型的次要行同样带「· 缺失」
+  const items = [
+    asset(0, { availability: 'missing' }),
+    asset(1, { availability: 'unknown' }),
+    asset(2, { availability: 'denied' }),
+    asset(3),
+  ];
+  const view = await boot(timelineTools(items));
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const sub = itemAt(view, 'a0').querySelector('.sa-listsub');
+  assert.equal(sub.textContent, '1 次引用 · 缺失', '缺失资源的次要行带原因');
+  const warn = sub.querySelector('.sa-warn-text');
+  assert.equal(warn !== null && warn.textContent, ' · 缺失', '只有后缀带警示色');
+  assert.equal(itemAt(view, 'a1').querySelector('.sa-listsub').textContent, '1 次引用', '核对前的引用不算不可用');
+  assert.equal(itemAt(view, 'a1').querySelector('.sa-listsub .sa-warn-text'), null, '核对前的引用不带警示');
+  assert.equal(itemAt(view, 'a2').querySelector('.sa-listsub').textContent, '1 次引用 · 无权限', '原因照状态列的口径');
+  assert.equal(itemAt(view, 'a3').querySelector('.sa-listsub').textContent, '1 次引用', '可用资源只有引用数');
+  assert.equal(itemAt(view, 'a3').querySelector('.sa-listsub .sa-warn-text'), null);
+  view.click('[data-sa-set-layout="timeline"]');
+  await flush();
+  assert.equal(itemAt(view, 'a0').querySelector('.sa-listsub').textContent, '1 次引用 · 缺失', '时间线行同结构');
+  view.setContext({ locale: 'en-US' });
+  await flush();
+  assert.equal(itemAt(view, 'a0').querySelector('.sa-listsub').textContent, '1 use · Missing', '后缀跟着语言切换');
+  assert.equal(itemAt(view, 'a3').querySelector('.sa-listsub').textContent, '1 use');
+});
+
 /* ======================================================================
  * 语言切换与单复数
  * ====================================================================== */

@@ -33,6 +33,7 @@
         "preview.reason.stale_generation": "资源列表已更新，请重试",
         "preview.reason.scope_mismatch": "范围已变化",
         "preview.reason.schema_unsupported": "无法读取这种存储格式",
+        "preview.reason.undecodable": "无法解码这张图片",
         "preview.reason.default": "原文件不可用"
       },
       en: {
@@ -68,6 +69,7 @@
         "preview.reason.stale_generation": "The asset list changed. Try again",
         "preview.reason.scope_mismatch": "The scope changed",
         "preview.reason.schema_unsupported": "This storage format can't be read",
+        "preview.reason.undecodable": "This image can't be decoded",
         "preview.reason.default": "The original file is unavailable"
       }
     };

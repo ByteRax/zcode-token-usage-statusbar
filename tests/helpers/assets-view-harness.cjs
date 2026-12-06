@@ -190,6 +190,7 @@ function loadView(opts = {}) {
     set src(value) {
       this._src = value;
       queueMicrotask(() => {
+        if (decode.imageFail) { if (this.onerror) this.onerror(); return; }   // 解不开的图：与真机同走 onerror
         this.naturalWidth = decode.width;
         this.naturalHeight = decode.height;
         if (this.onload) this.onload();
@@ -223,7 +224,11 @@ function loadView(opts = {}) {
       revokeObjectURL(url) { urls.revoked += 1; urls.live.delete(url); blobFor.delete(url); } },
     atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
     Blob, Image: FakeImage,
-    createImageBitmap: (blob) => Promise.resolve({ width: decode.width, height: decode.height, closed: false, close() { this.closed = true; } }),
+    /* decode.noBitmap：宿主没有 createImageBitmap（页面退回 Image 加对象地址）；decode.bitmapFail：字节解不开——
+     * Chromium 的 createImageBitmap 这时拒绝的是 DOMException（InvalidStateError），不是字符串错误码 */
+    createImageBitmap: (opts.decode || {}).noBitmap ? undefined : (blob) => (decode.bitmapFail
+      ? Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'))
+      : Promise.resolve({ width: decode.width, height: decode.height, closed: false, close() { this.closed = true; } })),
   };
   vm.createContext(sandbox);
   vm.runInContext(script, sandbox, { filename: 'extension-view-assets.js' });

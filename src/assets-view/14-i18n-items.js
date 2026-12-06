@@ -24,7 +24,8 @@
         "items.thumb.unsupported": "暂不支持这种图片格式",
         "items.thumb.tooLarge": "缩略图过大",
         "items.thumb.denied": "无权限",
-        "items.thumb.retry": "缩略图暂不可用"
+        "items.thumb.retry": "缩略图暂不可用",
+        "items.thumb.undecodable": "无法解码这张图片"
       },
       en: {
         "items.tag.refs": "{n} uses",
@@ -50,6 +51,7 @@
         "items.thumb.unsupported": "This image format isn't supported yet",
         "items.thumb.tooLarge": "Thumbnail too large",
         "items.thumb.denied": "No access",
-        "items.thumb.retry": "Thumbnail unavailable"
+        "items.thumb.retry": "Thumbnail unavailable",
+        "items.thumb.undecodable": "This image can't be decoded"
       }
     };

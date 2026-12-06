@@ -151,7 +151,7 @@
     .sa-pill-accent { color: var(--sa-accent); border-color: var(--sa-accent); }
     .sa-pill-muted { color: var(--sa-faint); }
 
-    .sa-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 12px 10px; }
+    .sa-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 12px 10px; container-type: inline-size; }
     .sa-kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 12px; background: var(--sa-card); border: var(--sa-line) solid var(--sa-border); border-radius: var(--sa-r-lg); }
     .sa-kpi-label { display: flex; align-items: center; gap: 5px; color: var(--sa-muted); min-width: 0; }
     .sa-kpi-label .sa-icon { color: var(--sa-faint); }
@@ -238,6 +238,11 @@
     .sa-app[data-sa-width="narrow"] .sa-kpi { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; }
     .sa-app[data-sa-width="narrow"] .sa-kpi-num { font-size: 1.25em; }
     .sa-app[data-sa-width="narrow"] .sa-kpi-sub { display: none; }
+    /* 窗格拖到最小（约 240 像素）：两列的指标卡一行放不下「图标 + 标签 + 数字」，中文标签折出孤字（真机取证：「全部资 / 源」）。
+       指标区自己声明为尺寸容器，内容宽不足 280 像素时标签回到数字上方（同宽屏的上下排，数字再多也不挤） */
+    @container (max-width: 279px) {
+      .sa-app[data-sa-width="narrow"] .sa-kpi { flex-direction: column; align-items: flex-start; gap: 0; }
+    }
     .sa-app[data-sa-width="narrow"] .sa-tabs { margin: 0 10px 6px; }
     .sa-app[data-sa-width="narrow"] .sa-filterbar { margin: 0 10px 6px; flex-wrap: nowrap; }
     .sa-app[data-sa-width="narrow"] .sa-search { flex: 1 1 auto; }
@@ -807,7 +812,8 @@
         "items.thumb.unsupported": "暂不支持这种图片格式",
         "items.thumb.tooLarge": "缩略图过大",
         "items.thumb.denied": "无权限",
-        "items.thumb.retry": "缩略图暂不可用"
+        "items.thumb.retry": "缩略图暂不可用",
+        "items.thumb.undecodable": "无法解码这张图片"
       },
       en: {
         "items.tag.refs": "{n} uses",
@@ -833,7 +839,8 @@
         "items.thumb.unsupported": "This image format isn't supported yet",
         "items.thumb.tooLarge": "Thumbnail too large",
         "items.thumb.denied": "No access",
-        "items.thumb.retry": "Thumbnail unavailable"
+        "items.thumb.retry": "Thumbnail unavailable",
+        "items.thumb.undecodable": "This image can't be decoded"
       }
     };
     /* ---------- 预览文案：浮层、三种预览方式、失败原因 ---------- */
@@ -871,6 +878,7 @@
         "preview.reason.stale_generation": "资源列表已更新，请重试",
         "preview.reason.scope_mismatch": "范围已变化",
         "preview.reason.schema_unsupported": "无法读取这种存储格式",
+        "preview.reason.undecodable": "无法解码这张图片",
         "preview.reason.default": "原文件不可用"
       },
       en: {
@@ -906,6 +914,7 @@
         "preview.reason.stale_generation": "The asset list changed. Try again",
         "preview.reason.scope_mismatch": "The scope changed",
         "preview.reason.schema_unsupported": "This storage format can't be read",
+        "preview.reason.undecodable": "This image can't be decoded",
         "preview.reason.default": "The original file is unavailable"
       }
     };
@@ -3002,11 +3011,15 @@
         row.setAttribute("aria-label", asset.name);
         var iconBox = saUtil.el("span", "sa-typeicon " + art.tone);
         iconBox.appendChild(saUtil.icon(art.icon));
+        var sub = saUtil.el("div", "sa-listsub sa-ellipsis", { text: saI18n.t("items.tag.refs", { n: asset.referenceCount || 0 }) });
+        /* 已知不可用的资源在次要行再挂一段「· 缺失」：状态列在中屏（时间线在中屏与窄屏）由样式收起，收起后行里
+           就没有任何提示了（原型的次要行同样带「· 缺失」）；状态列看得见时两处是同一句话 */
+        if (unavailable) sub.appendChild(saUtil.el("span", "sa-warn-text", { text: " · " + saItems.availabilityLabel(asset) }));
         var file = saUtil.add(saUtil.el("div", "sa-listfile"), iconBox,
           saUtil.add(saUtil.el("div", "sa-listfile-text"),
             saUtil.el("div", "sa-fname sa-ellipsis", { text: asset.name, title: asset.name }),
             /* 次要行不折行：行高是定值（虚拟化按它摆位置），折了行会压到下一行上（真机取证：窗格 240 时「1 次引用」折成两行） */
-            saUtil.el("div", "sa-listsub sa-ellipsis", { text: saI18n.t("items.tag.refs", { n: asset.referenceCount || 0 }) })));
+            sub));
         saUtil.add(row, file,
           saUtil.el("span", "sa-col sa-col-source sa-ellipsis", { text: saI18n.t("core.source." + (asset.source || "unknown")) }),
           saUtil.el("span", "sa-col sa-col-session sa-ellipsis", { text: asset.sessionTitle || "", title: asset.sessionTitle || "" }),
@@ -3488,7 +3501,7 @@
           var url = URL.createObjectURL(blob);
           var img = new Image();
           img.onload = function () { resolve({ width: img.naturalWidth, height: img.naturalHeight, image: img, close: function () { URL.revokeObjectURL(url); } }); };
-          img.onerror = function () { URL.revokeObjectURL(url); reject("unsupported_mime"); };
+            img.onerror = function () { URL.revokeObjectURL(url); reject("undecodable"); };   // 数据层只发四种位图的字节：解不开就是解不开
           img.src = url;
         });
       },
@@ -3525,8 +3538,11 @@
         delete saThumbs.cache[id];
         if (url) { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }
       },
+      /* 原因只认工具回包的错误码：已知的转成文案键；artifact_missing 文案同「原文件不可用」；
+         其余（解码器抛的是 DOMException，不是字符串码；或契约外的码）一律是「无法解码」——
+         文件在、状态列写「可用」的卡片不能挂「原文件不可用」（2026-12-06 真机取证） */
       fail: function (id, code) {
-        saThumbs.failed[id] = SA_THUMB_REASON[code] || "items.thumb.unavailable";
+        saThumbs.failed[id] = SA_THUMB_REASON[code] || (code === "artifact_missing" ? "items.thumb.unavailable" : "items.thumb.undecodable");
         saThumbs.repaint(id);
       },
       repaint: function (id) {
@@ -3794,7 +3810,7 @@
         img.addEventListener("error", function () {
           if (seq !== saLightbox.seq) return;
           saLightbox.release();
-          saLightbox.status("error", "preview.reason.default");
+          saLightbox.status("error", "preview.reason.undecodable");   // 回包是工具核过魔数的字节：解不开是内容问题，原文件在
         });
         img.setAttribute("src", url);   // 只可能是本页用工具回包字节建出的 blob: 对象地址
         stage.appendChild(img);

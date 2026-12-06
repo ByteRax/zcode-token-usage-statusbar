@@ -221,7 +221,7 @@
         img.addEventListener("error", function () {
           if (seq !== saLightbox.seq) return;
           saLightbox.release();
-          saLightbox.status("error", "preview.reason.default");
+          saLightbox.status("error", "preview.reason.undecodable");   // 回包是工具核过魔数的字节：解不开是内容问题，原文件在
         });
         img.setAttribute("src", url);   // 只可能是本页用工具回包字节建出的 blob: 对象地址
         stage.appendChild(img);
