@@ -3635,6 +3635,7 @@
         var body = saSkeleton.el("sa-lb-body");
         saLightbox.unsubs.push(saUtil.on(root, "click", saLightbox.onClick));
         saLightbox.unsubs.push(saUtil.on(root, "keydown", saLightbox.onKey));
+        saLightbox.unsubs.push(saUtil.on(root, "focusout", saLightbox.onFocusOut));
         saLightbox.unsubs.push(saUtil.on(body, "wheel", saLightbox.onWheel, { passive: false }));
         saLightbox.unsubs.push(saUtil.on(body, "pointerdown", saLightbox.onPointerDown));
         saLightbox.unsubs.push(saUtil.on(body, "pointermove", saLightbox.onPointerMove));
@@ -3803,6 +3804,31 @@
         saUtil.clear(saSkeleton.el("sa-lb-body"));
         saSkeleton.el("sa-lb-body").appendChild(node);
         saLightbox.controls();   // 没有图就没有缩放：解码失败时地址已回收，工具栏跟着置灰（2026-12-06 真机取证：按钮看着能点，点了没反应）
+        saLightbox.holdFocus();  // 「重试」正聚焦时被换掉：焦点别跟着掉出去
+      },
+      /* 焦点圈：浮层开着时焦点不出浮层。浮层的键盘都在浮层根上监听，焦点一出去 Esc、方向键就全失灵，而鼠标把焦点弄丢
+         有三条路（2026-12-06 真机取证，后台窗口与焦点仿真两种模式下一致）：点置灰的按钮、点标题这类不可聚焦的地方、
+         点「重试」（按钮随即被移除）——三条路都让焦点落到 body。Tab 键的循环只管键盘挪动，管不到鼠标。所以浮层根上再听
+         focusout：焦点要落到浮层外面（relatedTarget 不在浮层里，或是空）就拉回来——先回刚失去焦点的那个元素（它已被移除、
+         置灰或藏起来时聚焦不上），不行就落到内容区。只在本页面仍有焦点时拉：焦点是去了宿主的别的文档（点了视图外面）
+         时不拦。浮层关闭时主动把焦点送回触发元素，那时浮层已经不算开着，不拦 */
+      onFocusOut: function (ev) {
+        if (!saLightbox.shown || !saSkeleton.doc.hasFocus()) return;
+        var root = saSkeleton.el("sa-lightbox");
+        var next = ev ? ev.relatedTarget : null;
+        if (next && root.contains(next)) return;
+        var from = ev ? ev.target : null;
+        if (from && typeof from.focus === "function") from.focus();
+        saLightbox.holdFocus();
+      },
+      /* 浮层开着而焦点不在浮层里：落到内容区（两个调用方都只在浮层开着时调） */
+      holdFocus: function () {
+        if (!saSkeleton.doc.hasFocus()) return;
+        var root = saSkeleton.el("sa-lightbox");
+        var active = saSkeleton.doc.activeElement;
+        if (active && root.contains(active)) return;
+        var body = saSkeleton.el("sa-lb-body");
+        if (body) body.focus();
       },
       note: function (text) {
         if (!text) return null;

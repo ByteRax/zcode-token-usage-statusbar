@@ -499,6 +499,58 @@ test('键盘：Esc 关、Tab 在浮层内循环、关闭后焦点回触发元素
   assert.ok(view.doc.activeElement === cardOf(view, 'a0'), '焦点回到触发条目');
 });
 
+test('焦点圈：在浮层里点到置灰按钮、标题这类不可聚焦的地方，或聚焦的「重试」被换掉——焦点不出浮层，Esc 照常关闭', async () => {
+  // 真机取证（2026-12-06，后台窗口与焦点仿真两种模式一致）：这三条路都让焦点落到 body，之后 Esc、方向键全失灵——
+  // 浮层的键盘只在浮层根上监听。浏览器对失焦的元素派发 focusout（relatedTarget 为空）
+  const view = await boot(listTools([imageAsset(0)], { assets_preview: () => ({ generation: 7, state: 'denied' }) }));
+  await openBy(view, 'a0');
+  const close = view.el('sa-lb-close');
+  const body = view.el('sa-lb-body');
+  const root = view.el('sa-lightbox');
+  assert.ok(view.doc.activeElement === close, '前置：打开后焦点在关闭按钮');
+  view.doc.body.focus();                                     // 点置灰按钮 / 点标题：焦点落到 body
+  assert.ok(view.doc.activeElement === close, '焦点拉回原处（关闭按钮）');
+  view.el('sa-lb-copy').focus();
+  view.doc.body.focus();
+  assert.ok(view.doc.activeElement === view.el('sa-lb-copy'), '回到浮层里上次聚焦的那个元素');
+  // 点「重试」：按钮随即被状态提示换掉，被移除时派发 focusout——回不到按钮上，就落到内容区
+  const retry = view.q(LB_BODY + ' [data-sa-action="lb-retry"]');
+  assert.ok(retry, '失败态有重试');
+  retry.focus();
+  retry.fire('click', {});
+  await flush();
+  assert.ok(view.doc.activeElement === body, '聚焦的「重试」被移除后焦点落在内容区');
+  // 引擎不派发 focusout 的情形：焦点无声地掉了，状态提示换完内容区之后也要补回来
+  const again = view.q(LB_BODY + ' [data-sa-action="lb-retry"]');
+  assert.ok(again, '工具回包没变，仍是失败态');
+  again.focus();
+  view.doc.activeElement = view.doc.body;
+  again.fire('click', {});
+  await flush();
+  assert.ok(view.doc.activeElement === body, '换完内容区之后焦点补回内容区');
+  // 焦点是去了别的文档 / 窗口（点了视图外面）：不拦
+  view.doc.focused = false;
+  close.focus();
+  view.doc.body.focus();
+  assert.ok(view.doc.activeElement === view.doc.body, '页面没有焦点时不往回拉');
+  view.q(LB_BODY + ' [data-sa-action="lb-retry"]').fire('click', {});   // 这时换内容区：也不动焦点
+  await flush();
+  assert.ok(view.doc.activeElement === view.doc.body, '页面没有焦点时换内容区也不抢焦点');
+  view.doc.focused = true;
+  // 焦点被带到浮层外面的某个元素上（relatedTarget 在浮层外）：照样拉回
+  close.focus();
+  view.el('sa-search').focus();
+  assert.ok(view.doc.activeElement === close, '拉回浮层里');
+  // 浮层里挪动（Tab 循环）不干扰：relatedTarget 还在浮层里
+  body.focus();
+  assert.ok(view.doc.activeElement === body, '浮层内部挪动照常');
+  root.fire('keydown', { key: 'Escape' });
+  assert.equal(root.hidden, true, '拉回来之后键盘照常：Esc 关闭');
+  assert.ok(view.doc.activeElement === cardOf(view, 'a0'), '关闭时焦点回触发条目，不被拦');
+  view.dispose();
+  assert.equal((root.listeners.focusout || []).length, 0, 'dispose 后不留监听');
+});
+
 test('从详情缩略图打开预览（缩略图是个 div，聚焦不了）：关闭后焦点退到详情的关闭按钮，不掉到 body', async () => {
   const view = await boot(listTools([imageAsset(0)], {
     assets_preview: () => previewOk('image', { data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 64, height: 64 }),

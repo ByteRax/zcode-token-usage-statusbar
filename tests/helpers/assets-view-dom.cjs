@@ -53,7 +53,7 @@ class SNode {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
   set textContent(v) {
     this._text = v == null ? '' : String(v);
-    this.children.splice(0).forEach((c) => { c.parentNode = null; });
+    this.children.splice(0).forEach((c) => { if (this.doc) this.doc.loseFocus(c); c.parentNode = null; });
   }
   get firstChild() { return this.children[0] || null; }
   get lastChild() { return this.children[this.children.length - 1] || null; }
@@ -113,6 +113,7 @@ class SNode {
   removeChild(child) {
     const at = this.children.indexOf(child);
     if (at >= 0) this.children.splice(at, 1);
+    if (this.doc) this.doc.loseFocus(child);
     child.parentNode = null;
     return child;
   }
@@ -140,21 +141,32 @@ class SNode {
     }
     return event;
   }
-  /* 真实 DOM 里 focus() 的前提（2026-12-06 真机取证）：自身或任一祖先 hidden、表单控件 disabled、或标签本身
+  /* 真实 DOM 里 focus() 的前提（2026-12-06 真机取证）：自身或任一祖先 hidden、表单控件 disabled、已不在文档里、或标签本身
    * 不可聚焦（没有 tabindex 的 div / span）时，focus() 什么都不做、activeElement 不变。
    * 此前桩里无条件成功：页面在抽屉还是 hidden 时就 focus()，真机焦点没进去，离线用例却全绿。 */
   focusable() {
-    if (this.disabled) return false;
+    if (this.tag === 'body') return true;   // document.body.focus() 在浏览器里成立：焦点落在 body 上（「焦点丢了」就是这里）
+    if (this.disabled || !this.isConnected) return false;
     for (let n = this; n; n = n.parentNode) if (n.hidden) return false;
     return FOCUSABLE_TAGS.has(this.tag) || this.hasAttribute('tabindex');
   }
+  /* 焦点转移时对失去焦点的元素派发 focusout（冒泡，relatedTarget 是新位置；落到 body 上时为空）。
+   * 2026-12-06 引擎实测：派发的时候 document.activeElement 已经是新位置，所以先改 activeElement 再派发 */
   focus() {
     if (!this.focusable()) return false;
+    const doc = this.doc;
+    const prev = doc ? doc.activeElement : null;
     this.focusCount += 1;
-    if (this.doc) this.doc.activeElement = this;
+    if (doc) doc.activeElement = this;
+    if (prev && prev !== this) prev.fire('focusout', { relatedTarget: this.tag === 'body' ? null : this });
     return true;
   }
-  blur() { if (this.doc && this.doc.activeElement === this) this.doc.activeElement = this.doc.body; }
+  blur() {
+    const doc = this.doc;
+    if (!doc || doc.activeElement !== this) return;
+    doc.activeElement = doc.body;
+    this.fire('focusout', { relatedTarget: null });
+  }
   select() { this.selected = true; }
   setPointerCapture(id) { this.captured = id; }
   releasePointerCapture() { this.captured = null; }
@@ -238,6 +250,17 @@ function makeDocument() {
   doc.querySelector = (sel) => doc.body.querySelector(sel);
   doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
   doc.execCommand = () => { doc.execCommandCalls = (doc.execCommandCalls || 0) + 1; return doc.execCommandResult !== false; };
+  doc.focused = true;                      // document.hasFocus()：用例可以把它置假，模拟焦点去了别的文档 / 窗口
+  doc.hasFocus = () => doc.focused;
+  /* 被移除的节点（或它的后代）正聚焦：焦点落到 body，并对它派发 focusout（relatedTarget 为空）。
+   * 2026-12-06 引擎实测：点「重试」后按钮被移除，focusout 照样派发，派发时 activeElement 已是 BODY */
+  doc.loseFocus = (node) => {
+    const active = doc.activeElement;
+    if (!active || active === doc.body) return;
+    for (let n = active; n; n = n.parentNode) {
+      if (n === node) { doc.activeElement = doc.body; active.fire('focusout', { relatedTarget: null }); return; }
+    }
+  };
   doc.appendChild(doc.documentElement);
   doc.documentElement.appendChild(doc.head);
   doc.documentElement.appendChild(doc.body);

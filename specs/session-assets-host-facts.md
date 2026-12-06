@@ -311,6 +311,12 @@
   reject）；同一份字节 `createImageBitmap`（传 Blob，或传这张已加载的 `<img>`）拒绝 `InvalidStateError`（2026-12-06
   隔离实例 4.1.2 的引擎实测，探针是 IHDR 400 × 100、IDAT 不是 zlib 流的 PNG）。只认 `error` 的图片路径会把这种图
   显示成空白（界面分册 §14、§15）。
+- `asar:` 焦点（2026-12-06 隔离实例 4.1.2 实测；实例在后台启动、窗口没有系统焦点，另用 CDP
+  `Emulation.setFocusEmulationEnabled` 让页面按「已聚焦」处理再测一遍，两种模式结果一致）：在沙箱视图页里，鼠标点置灰的
+  按钮、点不可聚焦的区域（标题文字）、点一个随即被移除的按钮（「重试」），`document.activeElement` 都落到 `body`；点
+  `tabindex="0"` 容器内部的文字则落到该容器。引擎对失去焦点的元素派发 `focusout`（`relatedTarget` 为空；焦点落到别的元素
+  时是该元素），派发时 `document.activeElement` 已是新位置；聚焦中的节点被移除时同样派发 `focusout`。只在容器根上监听
+  `keydown` 的浮层，焦点一出去键盘就全失灵（界面分册 §15「焦点圈」）。
 - `pub:` 页面发起的 `tools/call` 走 `viewHost.ts` 的 `request()` → MCP 客户端的 `callTool`，结果原样回传，这一段没有
   额外的尺寸校验。页面发起的 `resources/read` 另有上限（`MCP_APPS_UI_READ_RESOURCE_MAX_BYTES`，8 MiB）与 MIME 白名单
   （`packages/shared/src/mcp-apps/resourceMime.ts`）。MCP Apps 规范里 App 工具结果的上限（10 MiB）约束的是反方向

@@ -45,8 +45,10 @@
    `{error: {code, reason?}}`，页面把 `isError`、畸形应答与异常一律归一成 `unavailable`，不把那段文字显示给用户。
 6. **隐藏着的节点 `focus()` 无效**（真机取证）：详情分片先于框架区订阅状态，它渲染的那一刻抽屉还是 `hidden` 的，
    在那里把焦点移进去是空操作——真机上焦点停在卡片上，而离线 DOM 桩的 `focus()` 无条件成功、用例全绿。
-   现在详情只记意图，由框架区把抽屉显示出来之后落定（§19）；DOM 桩按真机建模（隐藏、禁用、不可聚焦的节点
-   `focus()` 不生效），并有自检用例。
+   现在详情只记意图，由框架区把抽屉显示出来之后落定（§19）；DOM 桩按真机建模（隐藏、禁用、不在文档里、不可聚焦的节点
+   `focus()` 不生效），并有自检用例。桩同时建模焦点转移：`focus()` 对失去焦点的元素派发 `focusout`（冒泡，`relatedTarget`
+   是新位置，落到 body 上时为空），被移除的节点正聚焦时焦点落到 body 并派发 `focusout`（2026-12-06 引擎实测：派发时
+   `activeElement` 已是新位置）。
 
 另：视图页的视口就是侧栏窗格（真机缺省约 415 × 743），布局必须先按这个尺寸成立（§10）。
 
@@ -105,7 +107,7 @@
 
 页面脚本只使用下列浏览器接口（离线夹具照此实现，新增接口先补桩）：`document` 的 `createElement` / `createTextNode` /
 `createElementNS` / `createDocumentFragment` / `getElementById` / `querySelector(All)` / `documentElement` / `body` /
-`activeElement` / `title` / `execCommand`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
+`activeElement` / `hasFocus` / `title` / `execCommand`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
 `closest` / `querySelector(All)` / `parentElement` / `firstChild` / `lastChild` / `textContent` / `classList` / `hidden` /
 `disabled` / `value` / `checked` / `type` / `title` / `id` / `className` / `setAttribute` / `getAttribute` / `removeAttribute` /
 `hasAttribute` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `select` / `getBoundingClientRect` /
@@ -527,6 +529,13 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
   （工具层的 `mode: "metadata"` 保留，P3 页面不调）。
 - **前后切换**：在当前已加载条目里**可预览**的（图片可用，或文本类可用）之间移动；到头按钮置灰。
 - **键盘**：Esc 关闭；← / → 切换；`+` / `-` 缩放；`0` 适应；Tab 在浮层内循环（焦点陷阱）。
+- **焦点圈**：浮层开着时焦点不出浮层。键盘都在浮层根上监听，焦点一出去整圈键盘失灵，而鼠标把焦点弄丢有三条路
+  （2026-12-06 真机取证，后台窗口与焦点仿真两种模式一致）：点置灰的按钮、点标题这类不可聚焦的地方、点「重试」
+  （按钮随即被移除）——三条路都让焦点落到 body。所以浮层根上另听 `focusout`：焦点要落到浮层外面（`relatedTarget`
+  不在浮层里，或是空）就拉回来，先回刚失去焦点的那个元素（它已被移除、置灰或藏起来时聚焦不上），不行就落到内容区
+  （`tabindex=0`）；状态提示换掉内容区之后再补看一眼（被移除的聚焦节点不一定派发 `focusout`）。只在本页面仍有焦点
+  （`document.hasFocus()`）时拉：焦点是去了宿主的别的文档（点了视图外面）时不拦。浮层关闭时主动把焦点送回触发元素，
+  那时浮层已经不算开着，不拦。
 - **复制文件名**：`navigator.clipboard.writeText`，失败时退回临时 `textarea` + `execCommand("copy")`，都失败给提示
   「剪贴板不可用」；成功给「已复制文件名」。不展示假成功。
 - 不可用资源不能打开预览（按钮置灰并给原因）。
