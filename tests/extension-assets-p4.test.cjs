@@ -1002,7 +1002,7 @@ test("J2 暂存清理时机：新建暂存时清超 60 分钟的、至多保留 
   const env = await bindAndProbe(h, mount);
   const tools = env.tools;
   const g = env.bound.generation;
-  // 第一拍：2 份旧暂存（mtime 拨到 61 分钟前）+ 3 份新暂存——总数不超 8，
+  // 第一拍：2 份旧暂存（mtime 拨到 70 分钟前＝TTL＋10 分钟余量）+ 3 份新暂存——总数不超 8，
   // 「超过 60 分钟整份删」的效果不被「至多 8 份」的淘汰掩盖
   const oldDirs = [];
   for (let i = 0; i < 2; i++) {
