@@ -254,16 +254,18 @@
         }
         return outer;
       },
-      /* 卡片：缩略图位（图片且可用时由 saThumbs 填入 img，否则是占位）、引用标签、文件名与元信息 */
+      /* 卡片：缩略图位（图片且可用时由 saThumbs 填入 img，否则是占位）、引用标签、文件名与元信息。
+         缩略图管线交接的 box 是 .sa-thumb 里面的 .sa-thumb-media 子层（管线会整体改写该层的 className，
+         详情栏的缩略图同款）——.sa-tag 与定位它的 .sa-thumb 不能交出去。 */
       card: function (asset) {
         var unavailable = asset.availability !== "available";
         var art = saUtil.fileArt(asset);
         var card = saUtil.el("div", "sa-card", { attrs: { "data-sa-id": asset.assetId, tabindex: "0", role: "button", "aria-selected": "false" } });
         card.setAttribute("aria-label", asset.name);
         card.style.setProperty("width", saItems.cardW + "px");
-        var thumb = saUtil.el("div", "sa-thumb", { attrs: { "data-sa-thumb": asset.assetId } });
+        var thumb = saUtil.el("div", "sa-thumb");
         thumb.style.setProperty("height", saItems.thumbH + "px");
-        var media = saUtil.el("div", "sa-thumb-media");
+        var media = saUtil.el("div", "sa-thumb-media", { attrs: { "data-sa-thumb": asset.assetId } });
         saItems.fileArt(media, art);
         thumb.appendChild(media);
         thumb.appendChild(saUtil.el("span", "sa-tag sa-num" + (unavailable ? " sa-tag-warn" : ""), {
@@ -287,10 +289,11 @@
         card.appendChild(meta);
         return card;
       },
-      /* 占位图：类型图标 + 扩展名；note 给出时改写成原因 */
+      /* 占位图：类型图标 + 扩展名；note 给出时改写成原因。
+         只往容器上加自己的类，不覆盖已有类名——缩略图位自带的 .sa-thumb（定位 .sa-tag 的锚点）必须保留 */
       fileArt: function (box, art, note) {
         saUtil.clear(box);
-        box.className = "sa-thumb-media sa-fileart " + art.tone;
+        box.classList.add("sa-fileart", art.tone);
         saUtil.add(box, saUtil.icon(art.icon, "sa-icon-lg"),
           saUtil.el("span", note ? "sa-fileart-note" : "sa-fileart-caption", { text: note || art.ext || "" }));
       },
