@@ -225,10 +225,17 @@ function loadView(opts = {}) {
     atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
     Blob, Image: FakeImage,
     /* decode.noBitmap：宿主没有 createImageBitmap（页面退回 Image 加对象地址）；decode.bitmapFail：字节解不开——
-     * Chromium 的 createImageBitmap 这时拒绝的是 DOMException（InvalidStateError），不是字符串错误码 */
-    createImageBitmap: (opts.decode || {}).noBitmap ? undefined : (blob) => (decode.bitmapFail
-      ? Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'))
-      : Promise.resolve({ width: decode.width, height: decode.height, closed: false, close() { this.closed = true; } })),
+     * Chromium 的 createImageBitmap 这时拒绝的是 DOMException（InvalidStateError），不是字符串错误码。
+     * 从已加载的 <img> 铸（预览的解码探针；decode.imageBlank = 文件头完好、数据坏：真机上 <img> 派发的是 load，位图照样拒绝）
+     * 另看 decode.imageBlank；decode.bitmapGate(source) 给出时，这一次铸位图由用例决定何时结算 */
+    createImageBitmap: (opts.decode || {}).noBitmap ? undefined : (source) => {
+      const fromImage = !!(source && source.tagName === 'IMG');
+      if (fromImage && typeof decode.bitmapGate === 'function') return decode.bitmapGate(source);
+      const bad = fromImage ? !!decode.imageBlank : !!decode.bitmapFail;
+      return bad
+        ? Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'))
+        : Promise.resolve({ width: decode.width, height: decode.height, closed: false, close() { this.closed = true; } });
+    },
   };
   vm.createContext(sandbox);
   vm.runInContext(script, sandbox, { filename: 'extension-view-assets.js' });

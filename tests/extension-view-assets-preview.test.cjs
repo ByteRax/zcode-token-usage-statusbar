@@ -361,6 +361,69 @@ test('预览图解不开（img 触发 error）写「无法解码这张图片」�
   assert.equal(callsOf(view, 'assets_preview').length, 2, '重试重新调用');
 });
 
+test('文件头完好、数据坏的图片：<img> 照样派发 load（真机行为），预览在 load 之后拿这张已解码的图铸位图探一次，拒绝就写「无法解码这张图片」', async () => {
+  // 真机取证（2026-12-06，corrupt-image.png）：这种图 <img> 派发的是 load、不是 error（naturalWidth 取自文件头），
+  // img.decode() 一直不结算；只认 error 的预览成了一片空白、缩放工具栏照常可用。同一份字节 createImageBitmap 是拒绝的
+  const okImage = () => previewOk('image', { data: PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 400, height: 100 });
+  const blank = await boot(listTools([imageAsset(0)], { assets_preview: okImage }), { decode: { imageBlank: true } });
+  await openBy(blank, 'a0');
+  const img = blank.q(LB_BODY + ' .sa-preview-img');
+  assert.ok(img !== null && blank.urls.live.size === 1, '先建出图片节点与一个对象地址');
+  img.setGeometry({ naturalWidth: 400, naturalHeight: 100 });
+  img.fire('load');
+  await flush();
+  const shown = blank.q(LB_BODY).textContent;
+  assert.ok(shown.indexOf('无法解码这张图片') >= 0, '状态提示写解码失败：' + shown);
+  assert.ok(shown.indexOf('原文件不可用') < 0, '不冒充原文件不可用：' + shown);
+  assert.equal(blank.urls.live.size, 0, '解不开的图的对象地址立刻回收');
+  assert.equal(blank.q(LB_BODY + ' .sa-preview-img'), null, '失败的图片不留节点');
+  assert.equal(blank.q(LB_BODY + ' [data-sa-action="lb-retry"]') !== null, true, '留重试');
+  // 解得开的图：load 之前不探、load 之后探一次，探的就是这张 <img>（不把字节重新解码）；铸出的位图随手关掉，预览照常
+  const bitmaps = [];
+  const fine = await boot(listTools([imageAsset(0)], { assets_preview: okImage }), {
+    decode: { bitmapGate: (source) => new Promise((resolve) => { bitmaps.push({ source, resolve }); }) },
+  });
+  await openBy(fine, 'a0');
+  const ok = fine.q(LB_BODY + ' .sa-preview-img');
+  assert.equal(bitmaps.length, 0, 'load 之前不探');
+  ok.fire('load');
+  await flush();
+  const probe = bitmaps[0];
+  assert.equal(bitmaps.length, 1, 'load 之后探一次');
+  assert.equal(probe.source, ok, '探的是这张已解码的 <img>');
+  const bitmap = { closed: false, close() { this.closed = true; } };
+  probe.resolve(bitmap);
+  await flush();
+  assert.equal(bitmap.closed, true, '铸出来的位图随手关掉');
+  assert.equal(fine.q(LB_BODY + ' .sa-preview-img'), ok, '解得开的图不被探针误伤');
+  assert.equal(fine.urls.live.size, 1, '图片的对象地址还在');
+  // 浮层关掉之后探针才拒绝：不改动已关闭的浮层
+  const rejects = [];
+  const late = await boot(listTools([imageAsset(0)], { assets_preview: okImage }), {
+    decode: { bitmapGate: () => new Promise((resolve, reject) => { rejects.push(reject); }) },
+  });
+  await openBy(late, 'a0');
+  late.q(LB_BODY + ' .sa-preview-img').fire('load');
+  await flush();
+  assert.equal(rejects.length, 1);
+  late.click('#sa-lb-close');
+  await flush();
+  assert.equal(late.el('sa-lightbox').hidden, true, '浮层已关');
+  rejects[0](new DOMException('The source image could not be decoded.', 'InvalidStateError'));
+  await flush();
+  assert.equal(late.el('sa-lightbox').hidden, true, '迟到的拒绝不会把浮层重新打开');
+  assert.ok(late.q(LB_BODY).textContent.indexOf('无法解码这张图片') < 0, '迟到的拒绝不往已关闭的浮层里写状态');
+  // 宿主没有 createImageBitmap：不探，维持只认 error，图照常留着
+  const old = await boot(listTools([imageAsset(0)], { assets_preview: okImage }), { decode: { noBitmap: true, imageBlank: true } });
+  await openBy(old, 'a0');
+  const kept = old.q(LB_BODY + ' .sa-preview-img');
+  assert.ok(kept !== null, '图先进浮层');
+  kept.fire('load');
+  await flush();
+  assert.equal(old.q(LB_BODY + ' .sa-preview-img'), kept, '没有探针时 load 之后图还在');
+  assert.equal(old.urls.live.size, 1, '对象地址没有被回收');
+});
+
 test('其余类型是文件属性预览：类型、大小、尺寸与一句说明，不调工具', async () => {
   const view = await boot(listTools([asset(0, { type: 'document', mime: 'application/pdf', name: 'doc.pdf', sizeBytes: 2048, dimensions: { width: 800, height: 600 } })]));
   await openBy(view, 'a0');

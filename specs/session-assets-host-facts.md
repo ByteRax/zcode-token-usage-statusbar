@@ -306,6 +306,11 @@
 - `asar:` `data:` 与 `blob:` 的 PNG、SVG 作为 `<img>` 的源都能显示；Canvas 2D（含 `toDataURL` / `toBlob`）、
   `createImageBitmap`、IntersectionObserver、ResizeObserver、`matchMedia` 都在；`navigator.clipboard.writeText` 存在
   （是否可写未测）。页面上没有 CSP 的 meta 标签，策略由自定义协议的响应头下发。
+- `asar:` Chromium 对「文件头完好、数据坏」的位图（魔数与尺寸块有效、数据块不是合法压缩流）给 `<img>` 派发的是 `load`
+  而不是 `error`：`naturalWidth` / `naturalHeight` 取自文件头，画面空白，`img.decode()` 一直不结算（既不 resolve 也不
+  reject）；同一份字节 `createImageBitmap`（传 Blob，或传这张已加载的 `<img>`）拒绝 `InvalidStateError`（2026-12-06
+  隔离实例 4.1.2 的引擎实测，探针是 IHDR 400 × 100、IDAT 不是 zlib 流的 PNG）。只认 `error` 的图片路径会把这种图
+  显示成空白（界面分册 §14、§15）。
 - `pub:` 页面发起的 `tools/call` 走 `viewHost.ts` 的 `request()` → MCP 客户端的 `callTool`，结果原样回传，这一段没有
   额外的尺寸校验。页面发起的 `resources/read` 另有上限（`MCP_APPS_UI_READ_RESOURCE_MAX_BYTES`，8 MiB）与 MIME 白名单
   （`packages/shared/src/mcp-apps/resourceMime.ts`）。MCP Apps 规范里 App 工具结果的上限（10 MiB）约束的是反方向

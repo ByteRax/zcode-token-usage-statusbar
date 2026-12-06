@@ -3821,6 +3821,7 @@
           if (seq !== saLightbox.seq || saLightbox.url !== url) return;
           saLightbox.natural = { w: img.naturalWidth || data.width || 1, h: img.naturalHeight || data.height || 1 };
           saLightbox.applyZoom();
+          saLightbox.probe(img, url, seq);
         });
         img.addEventListener("error", function () {
           if (seq !== saLightbox.seq) return;
@@ -3835,6 +3836,20 @@
         saLightbox.fitScale(box.width, box.height);
         saLightbox.applyZoom();
         saLightbox.controls();
+      },
+      /* 解码探针：只认 img 的 error 不够。Chromium 对「文件头完好、数据坏」的位图照样给 <img> 派发 load（naturalWidth 取自
+         文件头），不派发 error，img.decode() 则一直不结算——2026-12-06 真机取证：这种图的预览是一片空白、缩放工具栏照常可用。
+         同一份字节 createImageBitmap 是拒绝的（InvalidStateError）。所以 load 之后再拿这张已解码的图铸一次位图：解不开就拒绝，
+         不会把字节重新解码一遍；铸出来的位图随手关掉。宿主没有 createImageBitmap 时不探（维持只认 error） */
+      probe: function (img, url, seq) {
+        if (typeof createImageBitmap !== "function") return;
+        createImageBitmap(img).then(function (bitmap) {
+          if (bitmap && typeof bitmap.close === "function") bitmap.close();
+        }, function () {
+          if (seq !== saLightbox.seq || saLightbox.url !== url) return;
+          saLightbox.release();
+          saLightbox.status("error", "preview.reason.undecodable");
+        });
       },
       /* 适应窗口的基准比例：1 倍 = 适应窗口（留边距，且不放大原图） */
       fitScale: function (width, height) {
