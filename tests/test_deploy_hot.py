@@ -817,7 +817,7 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual(code, 0, out)
 
     def test_required_py_imports_guard_scope(self):
-        """审查 m-2：守卫只算 try 的 body/handlers；orelse/finally 与 handler 体均未守卫。
+        """审查 m-2：守卫只算 try 的 body；handler／orelse／finally 体均未守卫。
         except*（3.11+ TryStar）由实现分支守卫，低版本 ast 无法表达、不在本夹具。"""
         src = (
             "import os\n"
@@ -857,3 +857,5 @@ class DeployHotUniverseTests(DeployHotMainTests):
             self._main(["--audit", "--files", "overlay.js"])
         with self.assertRaises(SystemExit):
             self._main(["--audit", "--prune-backups"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--dry-run"])   # 四轮 MINOR-2：互斥臂随实现同步补全

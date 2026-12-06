@@ -193,7 +193,7 @@ _LEDGER_PY_MODULES = frozenset(n[:-3] for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_
 def required_py_imports(source):
     """ast 解析出「未被 try/except 守卫」的本地模块导入名——守卫过的可选导入（降级路径）按可缺省处理，
     未守卫的导入缺模块会在 import 时崩（1.5.20 token_rate/runtime_lock 半更新事故类）。
-    守卫范围只算 try 的 body 与 handlers 体：orelse/finally 在 except 之后/无论成败都会执行，
+    守卫范围只算 try 的 body；handler／orelse／finally 体均未守卫（其 ImportError 照样外传），
     其中的 ImportError 仍向外传播，属未守卫；except*（ast.TryStar）同算守卫。"""
     try:
         tree = ast.parse(source)
