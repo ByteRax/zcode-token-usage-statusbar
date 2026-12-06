@@ -6,7 +6,7 @@
 
 - 仅改渲染层展示形态；不改额度客户端抓取/归一化/TTL/退避/凭据，不改本地 token 统计、CLI/MCP 输出、底部状态栏排序/优先级/折叠（`zusage3.barOrder`/`barPriority` 不参与工具栏）。
 - Git chip、原生上下文按钮（含压缩入口）、速度 chip、重置卡、增强按钮、宿主原生控件各自独立，本规格只调整额度 chip 自身的宽度占用，不劫持/覆盖/隐藏它们。
-- 数据语义、档位色、`quotaRemain` 口径、点击 `quota-refresh`、Tooltip 完整明细全部沿用既有契约（[quota.md](../.zcode/rules/quota.md) §1/§5）。
+- 数据语义、档位色、`quotaRemain` 口径、点击 `quota-refresh`、Tooltip 完整明细全部沿用既有契约（[quota.md](../docs/rules/quota.md) §1/§5）。
 
 ## 根因（已由当前源码与真实 ZCode CDP 取证）
 
