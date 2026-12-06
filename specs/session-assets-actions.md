@@ -93,7 +93,7 @@
 | `action` | `open` / `reveal` / `export` / `copy-path` / `ping` | |
 | `createdAt` / `ttlMs` | 整数毫秒 | `ttlMs` 恒为 60000 |
 | `source` | `reference` / `staged` | `ping` 不带。`reference`：磁盘上的真实文件；`staged`：扩展进程落好的暂存文件 |
-| `path` | 绝对路径字符串 | `ping` 不带。只在这张文件与扩展进程内存里存在 |
+| `path` | 绝对路径字符串 | `ping` 不带。只在这张文件与扩展进程内存里存在。分隔符用宿主平台的原生形态：数据层 locator 给出的引用路径是统一正斜杠的规范形（数据分册 §7.3），Windows 上由扩展进程在写票据前换成反斜杠——否则过不了下面校验表「规范化后与自身逐字相同」那一行 |
 | `sizeBytes` | 非负整数 | `ping` 不带。主进程据此再校验真实文件 |
 | `suggestedName` | 文件名 | `ping` 不带。1～120 个 UTF-16 码元，不含路径分隔符与控制字符，不是 `.` / `..` |
 
