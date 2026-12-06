@@ -185,6 +185,13 @@
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
             if (r.code === "cancelled") return;
+            /* 实例失效类错误并入 sync：失效后只点详情也能走到快照、按需转遮罩，
+               不把错误码字符串挂在引用区就算完（§8 的统一清空路径接手后续） */
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
             saStore.set({ references: { items: [], nextCursor: null, loading: false, error: r.code } });
             return;
           }
@@ -201,13 +208,30 @@
         return saApi.references(asset.assetId, s.references.nextCursor).then(function (r) {
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
-            if (r.code !== "cancelled") saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
+            if (r.code === "cancelled") return;
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
+            saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
             return;
           }
           var cur = saStore.state.references;
           saStore.set({ references: Object.assign({}, cur, {
             items: cur.items.concat(Array.isArray(r.data.items) ? r.data.items : []),
             nextCursor: typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null, loading: false }) });
+        });
+      },
+      /* 「打开来源会话」（总纲 §7 的 assets_open_session；宿主事实 §8）：成功只提示（宿主自己接管跳转），
+         宿主没有会话导航入口（navigation_unsupported）给专属句，其余错误按失败原因表 */
+      openRefSession: function (refId) {
+        if (typeof refId !== "string" || !refId) return;
+        return saApi.openSession(refId).then(function (r) {
+          if (r.ok) { saShell.toast(saI18n.t("actions.nav.ok")); return; }
+          if (r.code === "navigation_unsupported") { saShell.toast(saI18n.t("actions.nav.unsupported")); return; }
+          if (r.code === "cancelled") return;
+          saShell.toast(saActions.failText(r.reason, r.code));
         });
       },
       renderRefs: function () {
@@ -237,6 +261,12 @@
           if (ref.agentRole) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.agent") }));
           if (ref.archived === true) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.archived") }));
           saUtil.add(text, nameLine, saUtil.el("span", "sa-refmeta sa-ellipsis", { text: meta }));
+          /* 「打开来源会话」：只要有 refId 就渲染，不设能力门（宿主有没有这个入口只有调用才知道）。
+             图标按钮不占标题的省略空间；点击经 assets_open_session 跳转，失败按码提示（§16） */
+          if (typeof ref.refId === "string" && ref.refId) {
+            saUtil.add(row, saUtil.btn("refs-open-session", "message", "", { cls: "sa-btn sa-btn-ghost sa-refnav",
+              attrs: { "data-sa-ref": ref.refId }, aria: t("actions.nav.open"), title: t("actions.nav.open") }));
+          }
           saUtil.add(row, iconBox, text, clickable ? saUtil.icon("right") : null);
           list.appendChild(row);
         });

@@ -665,7 +665,11 @@
         "actions.reason.write_failed": "没能写入所选位置。",
         "actions.reason.open_failed": "系统没能打开它。",
         "actions.reason.busy": "正在处理其它操作，请稍后再试。",
-        "actions.reason.scope_changed": "范围已经切换，这次操作已取消。"
+        "actions.reason.scope_changed": "范围已经切换，这次操作已取消。",
+        "actions.reason.unsupported": "此类文件暂不支持这样操作。",
+        "actions.nav.open": "打开来源会话",
+        "actions.nav.ok": "已跳转到来源会话。",
+        "actions.nav.unsupported": "当前宿主不支持从资源跳转会话。"
       },
       en: {
         "core.title": "Session Assets",
@@ -852,7 +856,11 @@
         "actions.reason.write_failed": "Couldn't write to the chosen location.",
         "actions.reason.open_failed": "The system couldn't open it.",
         "actions.reason.busy": "Another action is still running — try again shortly.",
-        "actions.reason.scope_changed": "The scope changed, so the action was cancelled."
+        "actions.reason.scope_changed": "The scope changed, so the action was cancelled.",
+        "actions.reason.unsupported": "This file type can't be handled this way yet.",
+        "actions.nav.open": "Open source session",
+        "actions.nav.ok": "Jumped to the source session.",
+        "actions.nav.unsupported": "This host can't jump to sessions from here."
       }
     };
     /* ---------- 条目区文案：卡片与列表行、缩略图占位原因、时间线 ---------- */
@@ -1238,7 +1246,7 @@
     /* 动作工具不做这里的上限（页面对同一资源一次只放一个动作，超出由扩展进程回 busy）；
        action_status 不带代际（入参只有 actionRef），回包的 generation 也不查——换绑时页面已把待定动作清零 */
     var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1,
-      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1 };
+      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1, assets_open_session: 1 };
     var SA_ERROR_CODES = { scope_unbound: 1, scope_mismatch: 1, stale_generation: 1, denied: 1, remote_unsupported: 1, schema_unsupported: 1,
       artifact_missing: 1, local_missing: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1, timeout: 1, cancelled: 1, unavailable: 1,
       navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1,
@@ -1282,7 +1290,9 @@
         if (!data || typeof data !== "object") return { ok: false, code: "unavailable" };
         if (data.error && typeof data.error === "object") {
           var code = SA_ERROR_CODES[data.error.code] ? data.error.code : "unavailable";
-          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined };
+          /* error 原样透传：调用方要能分辨「工具给了失败裁决」（有 error）与「调用本身超时 / 异常」
+             （没有 error，动作分册 §9 的状态查询补偿只认后者） */
+          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined, error: data.error };
         }
         if (SA_GEN_TOOLS[name] && typeof data.generation === "number" && saStore.state
           && data.generation !== saStore.state.generation) {
@@ -1368,7 +1378,10 @@
         if (viewCurrent === true) input.viewCurrent = true;
         return saApi.call(name, input);
       },
-      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); }
+      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); },
+      /* 打开引用的来源会话（总纲 §7 工具表；宿主事实 §8）：入参只有 refId，generation 由这里补（代际回显）。
+         成功 {ok, generation, sessionId}；宿主没有会话导航入口回 navigation_unsupported */
+      openSession: function (refId) { return saApi.call("assets_open_session", { refId: refId }); }
     };
     /* ---------- 页面状态与订阅（界面分册 §8、§9）----------
        状态是一棵普通的对象树，改写一律经 set(补丁)：补丁里的键逐个与现值比较，变了的记进 changedKeys，
@@ -1738,6 +1751,7 @@
     var SA_POLL_FIRST = 250;
     var SA_POLL_MAX = 6;
     var SA_POLL_LONG = 65000;
+    var SA_POLL_COMPENSATE = 30000;   // 状态查询超时后的补偿查询：+30 秒一次，也失败才收口
     var saActions = {
       inited: false,
       started: false,
@@ -1846,6 +1860,7 @@
             return true;
           case "scope-project": saActions.pickParentScope(); return true;
           case "refs-more": saDetail.loadMoreRefs(); return true;
+          case "refs-open-session": saDetail.openRefSession(node.getAttribute("data-sa-ref") || ""); return true;
           case "file-open": saActions.runFile("open", asset); return true;
           case "file-reveal": saActions.runFile("reveal", asset); return true;
           case "file-export": saActions.runFile("export", asset); return true;
@@ -2270,7 +2285,7 @@
         if (pend) return { disabled: true, title: saI18n.t(pend.action === "export" ? "actions.pendingExport" : "actions.pending") };
         if (asset.availability === "missing") return { disabled: true, title: saI18n.t("actions.reason.local_missing") };
         if (asset.availability === "denied") return { disabled: true, title: saI18n.t("actions.reason.deny") };
-        if (asset.availability === "unsupported") return { disabled: true, title: saI18n.t("actions.reason.not_regular_file") };
+        if (asset.availability === "unsupported") return { disabled: true, title: saI18n.t("actions.reason.unsupported") };
         if ((which === "reveal" || which === "copyPath") && asset.integrity !== "mutable") {
           return { disabled: true, title: saI18n.t("actions.reason.no_file") };
         }
@@ -2281,6 +2296,9 @@
         if (!asset || !SA_ACTION_TOOLS[action]) return;
         var s = saStore.state;
         if (!s.capabilities.actions || s.fileActions.pending[asset.assetId]) return;
+        /* 防御纵深：程序化派发（浮层、测试、以后的新入口）也绕不过启用矩阵——
+           缺失 / 无权限 / 不支持 / 附件类的定位与复制路径在这里再拦一道 */
+        if (saActions.fileGate(asset, action).disabled) return;
         var ask = s.fileActions.ask;
         if (ask && ask.assetId === asset.assetId) {   // 旧的问题还没答又起了别的动作：问题按被搁置处理
           saStore.set({ fileActions: Object.assign({}, s.fileActions, { ask: null }) });
@@ -2300,6 +2318,9 @@
         if (r.code === "cancelled") return;
         if (r.code === "changed") {
           if (!viewCurrent) {
+            /* 资源已被后台刷新挤出列表时不再提问：问题渲染在详情栏的动作区里，列表里没有它就永远看不见，
+               只会留下一个没人能答的悬挂状态——改按「文件已改变」提示收口（不造不可见的状态） */
+            if (!saItems.find(assetId)) { saShell.toast(saI18n.t("actions.reason.changed_file")); return; }
             /* 问题渲染在详情栏的动作区里：浮层开着先收起（它是模态的，盖着详情栏；关闭时会把焦点送回触发元素，
                所以要赶在下面的落点之前），这份资源没选进详情栏时选进去（浮层里前后切换过就会这样）；
                最后一次更新把焦点交给详情分片的 settleFocus，落到「打开现在的文件」 */
@@ -2323,15 +2344,24 @@
         return saI18n.t(key);
       },
       fileFail: function (r) { saShell.toast(saActions.failText(r.reason, r.code)); },
-      /* 在途登记：状态以 assets_action_status 为准；期间按钮由启用矩阵禁用（fileGate） */
+      /* 在途登记：状态以 assets_action_status 为准；期间按钮由启用矩阵禁用（fileGate）。
+         同一 actionRef 已有 entry（理论上不该发生，防御扩展进程重发票据）：先撤旧 entry 的全部调度再登记新的，
+         短查询与长查询的预算不双耗 */
       fileTrack: function (actionRef, action, assetId) {
-        var entry = { action: action, assetId: assetId, polls: 0, timer: null, longTimer: null };
+        var old = saActions.file.byRef[actionRef];
+        if (old) saActions.fileClearTimers(old);
+        var entry = { action: action, assetId: assetId, polls: 0, timer: null, longTimer: null, compTimer: null };
         saActions.file.byRef[actionRef] = entry;
         var pend = Object.assign({}, saStore.state.fileActions.pending);
         pend[assetId] = { actionRef: actionRef, action: action };
         saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
         entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST);
         entry.longTimer = saUtil.arm(function () { entry.longTimer = null; saActions.filePoll(actionRef); }, SA_POLL_LONG);
+      },
+      fileClearTimers: function (entry) {
+        if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
+        if (entry.longTimer != null) { clearTimeout(entry.longTimer); entry.longTimer = null; }
+        if (entry.compTimer != null) { clearTimeout(entry.compTimer); entry.compTimer = null; }
       },
       /* 短查询步进：间隔 250ms 起翻倍，至多 6 次（250 / 500 / 1000 / 2000 / 4000 / 8000）；65 秒的长查询单独一拍 */
       fileStep: function (actionRef) {
@@ -2344,13 +2374,25 @@
           entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST * Math.pow(2, entry.polls));
         }
       },
-      filePoll: function (actionRef) {
+      /* 状态查询：短链、长查询、兜底通道与补偿查询共用。opts.comp = 这次是补偿查询。
+         超时 / 一时调不动（30-api 归一出的这两种没有 error，工具没给裁决）≠ 主桥死：
+         不结算、保持 pending、停掉短链（别再喂注定挂死的查询），安排一次 +30 秒的补偿；
+         迟到的原始查询失败不叠加、等补偿定夺；补偿自己再失败才按 failed/timeout 收口（提示照旧按原因表）。
+         工具给了 error 是动作本身的失败裁决（30-api 原样透传），立即收口，不让用户多等 30 秒 */
+      filePoll: function (actionRef, opts) {
         if (!saActions.file.byRef[actionRef]) return;
         return saApi.actionStatus(actionRef).then(function (r) {
           var entry = saActions.file.byRef[actionRef];
           if (!entry) return;   // 定稿 / 换绑 / 关闭后迟到的应答：丢弃
           if (!r.ok) {
             if (r.code === "cancelled") return;
+            if (!r.error && (r.code === "timeout" || r.code === "unavailable")) {
+              if (opts && opts.comp) { saActions.fileSettle(actionRef, "failed", r.reason || "", r.code); return; }
+              if (entry.compTimer != null) return;   // 已有补偿在途：迟到的原始查询失败不再叠加
+              if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
+              entry.compTimer = saUtil.arm(function () { entry.compTimer = null; saActions.filePoll(actionRef, { comp: true }); }, SA_POLL_COMPENSATE);
+              return;
+            }
             /* 句柄不在了（扩展进程换代或条目已清理，动作分册 §8）：结果拿不到，按失败收口，不悬着也不谎报成功 */
             saActions.fileSettle(actionRef, "failed", r.reason || "", r.code);
             return;
@@ -2358,27 +2400,29 @@
           var d = r.data;
           var status = d && typeof d.status === "string" ? d.status : "";
           if (status === "succeeded" || status === "cancelled" || status === "failed") {
-            saActions.fileSettle(actionRef, status,
-              d.error && typeof d.error.reason === "string" ? d.error.reason : "",
-              d.error && typeof d.error.code === "string" ? d.error.code : "");
+            /* scope_changed 的标记在应答顶层（{status:'cancelled', reason:'scope_changed'}）；老形状的 error.reason 兼容 */
+            var reason = d && typeof d.reason === "string" && d.reason ? d.reason
+              : d && d.error && typeof d.error.reason === "string" ? d.error.reason : "";
+            saActions.fileSettle(actionRef, status, reason,
+              d && d.error && typeof d.error.code === "string" ? d.error.code : "");
           }
         });
       },
-      /* 终态：提示只用常量文案（没有路径与文件名）；成功在定稿之后才说，pending 从不提示 */
+      /* 终态：提示只用常量文案（没有路径与文件名）；成功在定稿之后才说，pending 从不提示。
+         cancelled 且带 scope_changed 标记（范围切换把动作作废）给专属句，其余取消仍是一句「已取消」 */
       fileSettle: function (actionRef, status, reason, code) {
         var entry = saActions.file.byRef[actionRef];
         if (!entry) return;
         saActions.fileDrop(actionRef);
         if (status === "succeeded") saShell.toast(saI18n.t(SA_ACTION_TOOLS[entry.action] ? "actions.ok." + entry.action : "actions.fail"));
-        else if (status === "cancelled") saShell.toast(saI18n.t("actions.cancelled"));
+        else if (status === "cancelled") saShell.toast(saI18n.t(reason === "scope_changed" ? "actions.reason.scope_changed" : "actions.cancelled"));
         else saShell.toast(saActions.failText(reason, code));
       },
       fileDrop: function (actionRef) {
         var entry = saActions.file.byRef[actionRef];
         if (!entry) return;
         delete saActions.file.byRef[actionRef];
-        if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
-        if (entry.longTimer != null) { clearTimeout(entry.longTimer); entry.longTimer = null; }
+        saActions.fileClearTimers(entry);
         var pend = Object.assign({}, saStore.state.fileActions.pending);
         if (pend[entry.assetId] && pend[entry.assetId].actionRef === actionRef) delete pend[entry.assetId];
         saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
@@ -2395,11 +2439,7 @@
       fileStopTimers: function () {
         var entries = saActions.file.byRef;
         saActions.file.byRef = {};
-        Object.keys(entries).forEach(function (actionRef) {
-          var entry = entries[actionRef];
-          if (entry.timer != null) clearTimeout(entry.timer);
-          if (entry.longTimer != null) clearTimeout(entry.longTimer);
-        });
+        Object.keys(entries).forEach(function (actionRef) { saActions.fileClearTimers(entries[actionRef]); });
       },
       /* 已变动的文件：在详情栏里内联问一次（不用 confirm）。确认后带 viewCurrent: true 重发同一动作；取消什么都不做 */
       confirmChanged: function () {
@@ -3657,6 +3697,13 @@
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
             if (r.code === "cancelled") return;
+            /* 实例失效类错误并入 sync：失效后只点详情也能走到快照、按需转遮罩，
+               不把错误码字符串挂在引用区就算完（§8 的统一清空路径接手后续） */
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
             saStore.set({ references: { items: [], nextCursor: null, loading: false, error: r.code } });
             return;
           }
@@ -3673,13 +3720,30 @@
         return saApi.references(asset.assetId, s.references.nextCursor).then(function (r) {
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
-            if (r.code !== "cancelled") saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
+            if (r.code === "cancelled") return;
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
+            saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
             return;
           }
           var cur = saStore.state.references;
           saStore.set({ references: Object.assign({}, cur, {
             items: cur.items.concat(Array.isArray(r.data.items) ? r.data.items : []),
             nextCursor: typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null, loading: false }) });
+        });
+      },
+      /* 「打开来源会话」（总纲 §7 的 assets_open_session；宿主事实 §8）：成功只提示（宿主自己接管跳转），
+         宿主没有会话导航入口（navigation_unsupported）给专属句，其余错误按失败原因表 */
+      openRefSession: function (refId) {
+        if (typeof refId !== "string" || !refId) return;
+        return saApi.openSession(refId).then(function (r) {
+          if (r.ok) { saShell.toast(saI18n.t("actions.nav.ok")); return; }
+          if (r.code === "navigation_unsupported") { saShell.toast(saI18n.t("actions.nav.unsupported")); return; }
+          if (r.code === "cancelled") return;
+          saShell.toast(saActions.failText(r.reason, r.code));
         });
       },
       renderRefs: function () {
@@ -3709,6 +3773,12 @@
           if (ref.agentRole) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.agent") }));
           if (ref.archived === true) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.archived") }));
           saUtil.add(text, nameLine, saUtil.el("span", "sa-refmeta sa-ellipsis", { text: meta }));
+          /* 「打开来源会话」：只要有 refId 就渲染，不设能力门（宿主有没有这个入口只有调用才知道）。
+             图标按钮不占标题的省略空间；点击经 assets_open_session 跳转，失败按码提示（§16） */
+          if (typeof ref.refId === "string" && ref.refId) {
+            saUtil.add(row, saUtil.btn("refs-open-session", "message", "", { cls: "sa-btn sa-btn-ghost sa-refnav",
+              attrs: { "data-sa-ref": ref.refId }, aria: t("actions.nav.open"), title: t("actions.nav.open") }));
+          }
           saUtil.add(row, iconBox, text, clickable ? saUtil.icon("right") : null);
           list.appendChild(row);
         });
@@ -4024,7 +4094,8 @@
         saLightbox.actionBar();
       },
       /* 文件动作工具栏（动作分册 §9）：能力位为真且浮层里有资源时才显示，不摆假按钮；
-         启用矩阵与详情栏同源（saActions.fileGate）；另存为待定期间该按钮位置显示专属文案 */
+         启用矩阵与详情栏同源（saActions.fileGate）；「文件变了」的问题压着这份资源时四按钮全禁用、
+         title 用问题句（与详情栏动作区一致）；另存为待定期间该按钮位置显示专属文案 */
       actionBar: function () {
         var bar = saSkeleton.el("sa-lb-fileactions");
         var asset = saLightbox.asset;
@@ -4032,15 +4103,17 @@
         var show = !!(bar && s && s.capabilities.actions && asset && saLightbox.shown);
         saShell.hidden(bar, !show);
         if (!show) return;
+        var ask = s.fileActions.ask && s.fileActions.ask.assetId === asset.assetId ? s.fileActions.ask : null;
         [["sa-lb-open", "open"], ["sa-lb-reveal", "reveal"], ["sa-lb-export", "export"], ["sa-lb-copypath", "copyPath"]]
           .forEach(function (row) {
             var btn = saSkeleton.el(row[0]);
             if (!btn) return;
             var gate = saActions.fileGate(asset, row[1]);
             var label = saI18n.t(row[1] === "copyPath" ? "actions.copyPath" : "actions." + row[1]);
-            btn.disabled = gate.disabled;
-            saShell.attr(btn, "title", gate.disabled ? gate.title : label);
-            saShell.labeled(btn.id, label, gate.disabled ? gate.title : label);
+            btn.disabled = gate.disabled || !!ask;
+            var title = ask ? saI18n.t("actions.changed.question") : (gate.disabled ? gate.title : label);
+            saShell.attr(btn, "title", title);
+            saShell.labeled(btn.id, label, title);
           });
         var pend = s.fileActions.pending[asset.assetId];
         saShell.text("sa-lb-export-label", saI18n.t(pend && pend.action === "export" ? "actions.pendingExport" : "actions.export"));

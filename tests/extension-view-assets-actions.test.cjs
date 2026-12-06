@@ -95,7 +95,7 @@ test('启用矩阵：已知不可用（缺失 / 无权限 / 不支持）禁用�
     asset(4, { availability: 'unknown', integrity: 'mutable', source: 'reference' }),
   ]));
   const cases = [
-    ['a0', '原文件已经不在磁盘上了。'], ['a1', '出于安全，这个位置不能从这里操作。'], ['a2', '这不是普通文件，不能打开。'],
+    ['a0', '原文件已经不在磁盘上了。'], ['a1', '出于安全，这个位置不能从这里操作。'], ['a2', '此类文件暂不支持这样操作。'],
   ];
   for (const [id, reason] of cases) {
     view.click('[data-sa-id="' + id + '"]');
@@ -612,4 +612,236 @@ test('提示是常量：恶意文件名经 changed、失败与成功的全流程
   assert.deepEqual(toasts.filter(Boolean), ['系统没能打开它。'], '途中的每条提示都是常量');
   assert.equal(view.el('sa-toast').textContent.indexOf(evil), -1, '提示里没有文件名');
   assert.equal(view.el('sa-toast').textContent.indexOf('img src'), -1, '提示里没有文件名的任何部分');
+});
+
+/* ======================================================================
+ * P4 修复轮（fixpage）：审查发现的回归钉
+ * ====================================================================== */
+test('「文件变了」提问期间：浮层工具栏四个按钮同样禁用、title 用问题句；问题只压它自己那份资源', async () => {
+  const preview = { generation: 7, state: 'ok', mode: 'image', data: H.PNG_1X1, mime: 'image/png', sizeBytes: 64, width: 1, height: 1 };
+  const view = await boot(actionTools([
+    asset(0, { type: 'image', mime: 'image/png', integrity: 'mutable', source: 'reference' }),
+    asset(1, { type: 'image', mime: 'image/png', integrity: 'mutable', source: 'reference' }),
+  ], {
+    assets_preview: () => preview,
+    assets_open: (input) => (input.assetId === 'a0' ? { error: { code: 'changed', reason: 'view_current_required' } }
+      : { ok: true, actionRef: 'lb1', action: 'open', generation: 7 }),
+    assets_action_status: () => ({ ok: true, actionRef: 'lb1', action: 'open', status: 'pending', generation: 7 }),
+  }));
+  await selectFirst(view);
+  view.click('[data-sa-action="file-open"]');   // 对 a0 提问（changed）
+  await flush();
+  assert.ok(view.state().fileActions.ask, 'a0 的问题已提出');
+  view.dblclick('[data-sa-id="a0"]');           // 带着问题打开同一份资源的浮层
+  await flush();
+  assert.equal(view.el('sa-lightbox').hidden, false);
+  const lbButtons = ['sa-lb-open', 'sa-lb-reveal', 'sa-lb-export', 'sa-lb-copypath'].map((id) => view.el(id));
+  assert.deepEqual(lbButtons.map((btn) => btn.disabled), [true, true, true, true], '提问期间浮层四按钮全禁用');
+  assert.ok(lbButtons.every((btn) => btn.getAttribute('title') === '文件在磁盘上已经改变。要打开的是现在的文件。'), 'title 用问题句');
+  view.click('[data-sa-action="file-cancel"]');
+  await flush();
+  assert.deepEqual(lbButtons.map((btn) => btn.disabled), [false, false, false, false], '问题收起后浮层按钮恢复');
+  // 反例：问题压着 a0 时，浮层里打开的是 a1 —— a1 的按钮不被 a0 的问题连坐
+  await flush();
+  view.click('[data-sa-action="file-open"]');   // 再对 a0 提问
+  await flush();
+  view.dblclick('[data-sa-id="a1"]');
+  await flush();
+  assert.equal(view.state().fileActions.ask.assetId, 'a0');
+  assert.deepEqual(['sa-lb-open', 'sa-lb-reveal', 'sa-lb-export', 'sa-lb-copypath'].map((id) => view.el(id).disabled),
+    [false, false, false, false], '别人的问题不禁用当前资源的按钮');
+});
+
+test('runFile 入口复查启用矩阵：程序化派发绕不过缺失 / 不支持与附件类的定位；该放行的照常放行', async () => {
+  const view = await boot(actionTools([
+    asset(0, { availability: 'missing' }),
+    asset(1, { integrity: 'saved' }),
+    asset(2, { availability: 'unsupported' }),
+    asset(3, { integrity: 'mutable', source: 'reference' }),
+  ], {
+    assets_open: () => ({ ok: true, actionRef: 'g1', action: 'open', generation: 7 }),
+    assets_reveal: () => ({ ok: true, actionRef: 'g2', action: 'reveal', generation: 7 }),
+    assets_action_status: () => ({ ok: true, actionRef: 'g1', action: 'open', status: 'pending', generation: 7 }),
+  }));
+  await selectFirst(view);
+  const run = view.mods.saActions.runFile;
+  const find = view.mods.saItems.find;
+  run('open', find('a0'));      // 缺失：四个动作都禁用
+  run('open', find('a2'));      // 不支持：四个动作都禁用
+  run('reveal', find('a1'));    // 附件类：定位禁用
+  run('copyPath', find('a1'));  // 附件类：复制路径禁用
+  await flush();
+  assert.equal(callsOf(view, 'assets_open').length, 0, '缺失与不支持的资源发不出动作');
+  assert.equal(callsOf(view, 'assets_reveal').length, 0, '附件类发不出定位');
+  // 反例（守卫只拦该拦的）：附件类可以打开，文件引用四个都放行
+  run('open', find('a1'));
+  await flush();
+  assert.equal(callsOf(view, 'assets_open').length, 1, '附件类的打开放行');
+  run('reveal', find('a3'));
+  await flush();
+  assert.equal(callsOf(view, 'assets_reveal').length, 1, '文件引用的定位放行');
+});
+
+test('同一 actionRef 重复登记：先撤旧调度再登记新的，短查询与长查询都不双耗', async () => {
+  const view = await boot(actionTools([asset(0)], {
+    assets_open: () => ({ ok: true, actionRef: 'dup1', action: 'open', generation: 7 }),
+    assets_action_status: () => ({ ok: true, actionRef: 'dup1', action: 'open', status: 'pending', generation: 7 }),
+  }));
+  await selectFirst(view);
+  const track = view.mods.saActions.fileTrack;
+  track('dup1', 'open', 'a0');
+  assert.equal(view.clock.pending(), 2, '登记一次：短查询与长查询各一个定时器');
+  track('dup1', 'open', 'a0');   // 同一 actionRef 又来一次：旧的先撤
+  assert.equal(view.clock.pending(), 2, '重复登记后仍是两个定时器，不是四个');
+  view.advance(250);
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 1, '第一拍只查一次');
+  view.advance(500);
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 2, '短查询单链翻倍：第二拍也只查一次');
+  // 逐拍推进（每步之间让回包结算）：单次大步长会把中途发出的查询连同 15 秒后的超时一起跑掉，是夹具时钟的边界
+  for (const step of [1000, 2000, 4000, 8000]) { view.advance(step); await flush(); }
+  assert.equal(callsOf(view, 'assets_action_status').length, 6, '短查询仍是单链的 6 拍');
+  view.advance(40000);
+  await flush();
+  view.advance(9250);            // t = 65 秒：长查询一拍
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 7, '6 短 + 1 长，与单次登记完全一致');
+  view.advance(60000);
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 7, '之后不再查');
+});
+
+test('status 应答顶层 reason=scope_changed：取消给专属句；其余取消（含别的顶层标记）仍是一句「已取消」', async () => {
+  let status = { ok: true, actionRef: 'sc1', action: 'open', status: 'pending', generation: 7 };
+  const view = await boot(actionTools([asset(0)], {
+    assets_open: () => ({ ok: true, actionRef: 'sc1', action: 'open', generation: 7 }),
+    assets_action_status: () => status,
+  }));
+  await selectFirst(view);
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  status = { ok: true, actionRef: 'sc1', action: 'open', status: 'cancelled', reason: 'scope_changed', generation: 7 };
+  view.advance(250);
+  await flush();
+  assert.equal(toastOf(view), '范围已经切换，这次操作已取消。', '顶层 scope_changed 标记给专属句');
+  assert.equal(lastCall(view, 'assets_action_status').input.actionRef, 'sc1', '查询入参仍只有 actionRef');
+  view.advance(3000);
+  // 反例 1：cancelled 不带 reason → 「已取消」
+  view.tool('assets_open', () => ({ ok: true, actionRef: 'sc2', action: 'open', generation: 7 }));
+  status = { ok: true, actionRef: 'sc2', action: 'open', status: 'cancelled', generation: 7 };
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  view.advance(250);
+  await flush();
+  assert.equal(toastOf(view), '已取消');
+  view.advance(3000);
+  // 反例 2：cancelled 带别的顶层标记 → 仍是「已取消」
+  view.tool('assets_open', () => ({ ok: true, actionRef: 'sc3', action: 'open', generation: 7 }));
+  status = { ok: true, actionRef: 'sc3', action: 'open', status: 'cancelled', reason: 'worker_gone', generation: 7 };
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  view.advance(250);
+  await flush();
+  assert.equal(toastOf(view), '已取消');
+});
+
+test('unsupported 的禁用句一刀切：不再是「不是普通文件」，中英都走 actions.reason.unsupported', async () => {
+  const view = await boot(actionTools([asset(0, { availability: 'unsupported' }), asset(1, { integrity: 'mutable', source: 'reference' })]));
+  await selectFirst(view);
+  assert.deepEqual(detailButtons(view).map((btn) => btn.disabled), [true, true, true, true]);
+  assert.ok(detailButtons(view).every((btn) => btn.getAttribute('title') === '此类文件暂不支持这样操作。'), '中文禁用句');
+  view.setContext({ locale: 'en-US' });
+  await flush();
+  assert.ok(detailButtons(view).every((btn) => btn.getAttribute('title') === "This file type can't be handled this way yet."), '英文禁用句');
+  // 反例：可用的资源 title 仍是动作名，不吃禁用句
+  view.setContext({ locale: 'zh-CN' });
+  await flush();
+  view.click('[data-sa-id="a1"]');
+  await flush();
+  assert.deepEqual(detailButtons(view).map((btn) => btn.disabled), [false, false, false, false], '可用的资源不禁用');
+  assert.equal(detailButtons(view)[0].getAttribute('title'), '打开', '可用资源的 title 是动作名');
+});
+
+test('changed 提问遇到资源已被后台刷新挤出列表：不建 ask，按「文件已改变」提示收口', async () => {
+  const view = await boot(actionTools([asset(0, { integrity: 'mutable', source: 'reference' })], {
+    assets_open: () => ({ error: { code: 'changed', reason: 'view_current_required' } }),
+  }));
+  await selectFirst(view);
+  view.click('[data-sa-action="file-open"]');   // 正例（现状路径）：资源还在列表里 → 正常提问
+  await flush();
+  assert.ok(view.state().fileActions.ask, '资源在列表里：问题照常提出');
+  view.click('[data-sa-action="file-cancel"]');
+  await flush();
+  // 反例：动作在途时列表重取把资源挤出（换筛选即重取首页），changed 回包才到
+  let releaseOpen;
+  view.tool('assets_open', () => new Promise((resolve) => { releaseOpen = resolve; }));
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  view.tool('assets_list', () => page([]));
+  view.change('#sa-f-status', 'unavailable');
+  await flush();
+  assert.equal(view.state().selectedId, '', '重取后资源已不在列表');
+  releaseOpen({ error: { code: 'changed', reason: 'view_current_required' } });
+  await flush();
+  assert.equal(view.state().fileActions.ask, null, '不建不可见的悬挂问题');
+  assert.equal(toastOf(view), '文件在磁盘上已经改变。', '改按「文件已改变」提示收口');
+});
+
+test('状态查询超时不再误判主桥死：保持 pending，+30 秒补偿一次；补偿成功照常收口（总查询次数钉死）', async () => {
+  let hang = true;
+  let status = { ok: true, actionRef: 'cx1', action: 'open', status: 'pending', generation: 7 };
+  const view = await boot(actionTools([asset(0)], {
+    assets_open: () => ({ ok: true, actionRef: 'cx1', action: 'open', generation: 7 }),
+    assets_action_status: () => (hang ? new Promise(() => {}) : status),
+  }));
+  await selectFirst(view);
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  view.advance(250);      // 第一拍状态查询挂死
+  await flush();
+  view.advance(15250);    // t = 15.5 秒：api 层超时归一为 timeout → 保持 pending、停短链、安排补偿
+  await flush();
+  assert.equal(view.state().fileActions.pending.a0 && view.state().fileActions.pending.a0.actionRef, 'cx1', '超时不清 pending');
+  assert.equal(toastOf(view), '', '也不立即报失败');
+  assert.equal(callsOf(view, 'assets_action_status').length, 5,
+    '查询只到短链被停为止：250/750/1750/3750/7750 五拍（迟到的超时不再叠加收口）');
+  hang = false;
+  status = { ok: true, actionRef: 'cx1', action: 'open', status: 'succeeded', generation: 7 };
+  view.advance(30000);    // t = 45.5 秒：补偿查询拿到 succeeded
+  await flush();
+  assert.equal(toastOf(view), '已用默认应用打开', '补偿成功照常收口');
+  assert.equal(view.state().fileActions.pending.a0, undefined);
+  assert.equal(callsOf(view, 'assets_action_status').length, 6, '总查询次数：五拍短查询 + 一次补偿');
+  view.advance(3000);     // 收掉成功提示的定时器
+  view.advance(120000);
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 6, '定稿后不再查');
+  assert.equal(view.clock.pending(), 0, '定时器清零');
+});
+
+test('补偿查询也失败：按 failed/timeout 收口（主桥那句），查询次数恰好六次后停', async () => {
+  const view = await boot(actionTools([asset(0)], {
+    assets_open: () => ({ ok: true, actionRef: 'cx2', action: 'open', generation: 7 }),
+    assets_action_status: () => new Promise(() => {}),   // 状态查询一直挂死
+  }));
+  await selectFirst(view);
+  view.click('[data-sa-action="file-open"]');
+  await flush();
+  view.advance(250);
+  view.advance(15250);    // 第一次超时 → 安排补偿（+30 秒），短链停
+  await flush();
+  assert.equal(view.state().fileActions.pending.a0 && view.state().fileActions.pending.a0.actionRef, 'cx2', '第一次超时保持 pending');
+  assert.equal(callsOf(view, 'assets_action_status').length, 5, '补偿前只发过五拍短查询');
+  view.advance(30000);    // 补偿查询同样挂死
+  view.advance(15250);    // 补偿也超时 → 这才收口
+  await flush();
+  assert.equal(toastOf(view), '主桥没有响应。更新插件后请完全退出，再重新打开 ZCode。', '提示仍用现句（failText 的 timeout 分支）');
+  assert.equal(view.state().fileActions.pending.a0, undefined, '在途清空');
+  assert.equal(callsOf(view, 'assets_action_status').length, 6, '恰好六次查询：五拍短查询 + 一次补偿');
+  view.advance(3000);     // 收掉失败提示的定时器
+  view.advance(120000);
+  await flush();
+  assert.equal(callsOf(view, 'assets_action_status').length, 6, '收口后不再有第七次查询');
+  assert.equal(view.clock.pending(), 0, '定时器清零');
 });

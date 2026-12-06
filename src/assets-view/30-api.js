@@ -6,7 +6,7 @@
     /* 动作工具不做这里的上限（页面对同一资源一次只放一个动作，超出由扩展进程回 busy）；
        action_status 不带代际（入参只有 actionRef），回包的 generation 也不查——换绑时页面已把待定动作清零 */
     var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1,
-      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1 };
+      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1, assets_open_session: 1 };
     var SA_ERROR_CODES = { scope_unbound: 1, scope_mismatch: 1, stale_generation: 1, denied: 1, remote_unsupported: 1, schema_unsupported: 1,
       artifact_missing: 1, local_missing: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1, timeout: 1, cancelled: 1, unavailable: 1,
       navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1,
@@ -50,7 +50,9 @@
         if (!data || typeof data !== "object") return { ok: false, code: "unavailable" };
         if (data.error && typeof data.error === "object") {
           var code = SA_ERROR_CODES[data.error.code] ? data.error.code : "unavailable";
-          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined };
+          /* error 原样透传：调用方要能分辨「工具给了失败裁决」（有 error）与「调用本身超时 / 异常」
+             （没有 error，动作分册 §9 的状态查询补偿只认后者） */
+          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined, error: data.error };
         }
         if (SA_GEN_TOOLS[name] && typeof data.generation === "number" && saStore.state
           && data.generation !== saStore.state.generation) {
@@ -136,5 +138,8 @@
         if (viewCurrent === true) input.viewCurrent = true;
         return saApi.call(name, input);
       },
-      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); }
+      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); },
+      /* 打开引用的来源会话（总纲 §7 工具表；宿主事实 §8）：入参只有 refId，generation 由这里补（代际回显）。
+         成功 {ok, generation, sessionId}；宿主没有会话导航入口回 navigation_unsupported */
+      openSession: function (refId) { return saApi.call("assets_open_session", { refId: refId }); }
     };

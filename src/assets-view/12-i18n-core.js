@@ -185,7 +185,11 @@
         "actions.reason.write_failed": "没能写入所选位置。",
         "actions.reason.open_failed": "系统没能打开它。",
         "actions.reason.busy": "正在处理其它操作，请稍后再试。",
-        "actions.reason.scope_changed": "范围已经切换，这次操作已取消。"
+        "actions.reason.scope_changed": "范围已经切换，这次操作已取消。",
+        "actions.reason.unsupported": "此类文件暂不支持这样操作。",
+        "actions.nav.open": "打开来源会话",
+        "actions.nav.ok": "已跳转到来源会话。",
+        "actions.nav.unsupported": "当前宿主不支持从资源跳转会话。"
       },
       en: {
         "core.title": "Session Assets",
@@ -372,6 +376,10 @@
         "actions.reason.write_failed": "Couldn't write to the chosen location.",
         "actions.reason.open_failed": "The system couldn't open it.",
         "actions.reason.busy": "Another action is still running — try again shortly.",
-        "actions.reason.scope_changed": "The scope changed, so the action was cancelled."
+        "actions.reason.scope_changed": "The scope changed, so the action was cancelled.",
+        "actions.reason.unsupported": "This file type can't be handled this way yet.",
+        "actions.nav.open": "Open source session",
+        "actions.nav.ok": "Jumped to the source session.",
+        "actions.nav.unsupported": "This host can't jump to sessions from here."
       }
     };

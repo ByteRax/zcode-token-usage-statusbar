@@ -107,7 +107,7 @@
 
 页面脚本只使用下列浏览器接口（离线夹具照此实现，新增接口先补桩）：`document` 的 `createElement` / `createTextNode` /
 `createElementNS` / `createDocumentFragment` / `getElementById` / `querySelector(All)` / `documentElement` / `body` /
-`activeElement` / `hasFocus` / `title` / `execCommand`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
+`activeElement` / `hasFocus` / `title` / `execCommand` / `visibilityState` / `addEventListener`；节点上的 `appendChild` / `insertBefore` / `removeChild` / `remove` / `contains` /
 `closest` / `querySelector(All)` / `parentElement` / `firstChild` / `lastChild` / `textContent` / `classList` / `hidden` /
 `disabled` / `value` / `checked` / `type` / `title` / `id` / `className` / `setAttribute` / `getAttribute` / `removeAttribute` /
 `hasAttribute` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `select` / `getBoundingClientRect` /
@@ -562,7 +562,10 @@ worker 每次被调用只推进固定的一片扫描工作量（数据分册 §5
 动作区、引用列表。
 
 - **引用列表**：`assets_references` 每页 60，末尾「加载更多」；每行是会话标题、时间与标记（已归档 / 子代理 /
-  继承自父会话）。只显示当前范围内的引用。
+  继承自父会话）。只显示当前范围内的引用。行内另有「打开来源会话」图标按钮（`refs-open-session`，数据带 `refId`
+  就渲染，不设能力门）：点击经 `assets_open_session {refId}` 跳转，成功提示「已跳转到来源会话。」，宿主没有
+  会话导航入口（`navigation_unsupported`）提示「当前宿主不支持从资源跳转会话。」，其余错误按失败原因表；旧格式
+  （没有 `refId`）的行不渲染按钮，行本身的「查看该会话的资源」行为不变。
 - **动作**：快速预览（主按钮；`capabilities.preview` 且可用）、复制文件名、「查看该会话的资源」（项目范围；项目里
   该会话须是成员）或「查看所属项目」（会话范围），以及文件动作行（P4）：打开 / 定位 / 另存为 / 复制路径四个按钮，
   只有 `capabilities.actions` 为真才渲染；禁用与原因按[文件动作分册](session-assets-actions.md) §9 的启用矩阵

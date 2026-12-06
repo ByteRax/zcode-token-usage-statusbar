@@ -28,6 +28,7 @@
     var SA_POLL_FIRST = 250;
     var SA_POLL_MAX = 6;
     var SA_POLL_LONG = 65000;
+    var SA_POLL_COMPENSATE = 30000;   // 状态查询超时后的补偿查询：+30 秒一次，也失败才收口
     var saActions = {
       inited: false,
       started: false,
@@ -136,6 +137,7 @@
             return true;
           case "scope-project": saActions.pickParentScope(); return true;
           case "refs-more": saDetail.loadMoreRefs(); return true;
+          case "refs-open-session": saDetail.openRefSession(node.getAttribute("data-sa-ref") || ""); return true;
           case "file-open": saActions.runFile("open", asset); return true;
           case "file-reveal": saActions.runFile("reveal", asset); return true;
           case "file-export": saActions.runFile("export", asset); return true;
@@ -560,7 +562,7 @@
         if (pend) return { disabled: true, title: saI18n.t(pend.action === "export" ? "actions.pendingExport" : "actions.pending") };
         if (asset.availability === "missing") return { disabled: true, title: saI18n.t("actions.reason.local_missing") };
         if (asset.availability === "denied") return { disabled: true, title: saI18n.t("actions.reason.deny") };
-        if (asset.availability === "unsupported") return { disabled: true, title: saI18n.t("actions.reason.not_regular_file") };
+        if (asset.availability === "unsupported") return { disabled: true, title: saI18n.t("actions.reason.unsupported") };
         if ((which === "reveal" || which === "copyPath") && asset.integrity !== "mutable") {
           return { disabled: true, title: saI18n.t("actions.reason.no_file") };
         }
@@ -571,6 +573,9 @@
         if (!asset || !SA_ACTION_TOOLS[action]) return;
         var s = saStore.state;
         if (!s.capabilities.actions || s.fileActions.pending[asset.assetId]) return;
+        /* 防御纵深：程序化派发（浮层、测试、以后的新入口）也绕不过启用矩阵——
+           缺失 / 无权限 / 不支持 / 附件类的定位与复制路径在这里再拦一道 */
+        if (saActions.fileGate(asset, action).disabled) return;
         var ask = s.fileActions.ask;
         if (ask && ask.assetId === asset.assetId) {   // 旧的问题还没答又起了别的动作：问题按被搁置处理
           saStore.set({ fileActions: Object.assign({}, s.fileActions, { ask: null }) });
@@ -590,6 +595,9 @@
         if (r.code === "cancelled") return;
         if (r.code === "changed") {
           if (!viewCurrent) {
+            /* 资源已被后台刷新挤出列表时不再提问：问题渲染在详情栏的动作区里，列表里没有它就永远看不见，
+               只会留下一个没人能答的悬挂状态——改按「文件已改变」提示收口（不造不可见的状态） */
+            if (!saItems.find(assetId)) { saShell.toast(saI18n.t("actions.reason.changed_file")); return; }
             /* 问题渲染在详情栏的动作区里：浮层开着先收起（它是模态的，盖着详情栏；关闭时会把焦点送回触发元素，
                所以要赶在下面的落点之前），这份资源没选进详情栏时选进去（浮层里前后切换过就会这样）；
                最后一次更新把焦点交给详情分片的 settleFocus，落到「打开现在的文件」 */
@@ -613,15 +621,24 @@
         return saI18n.t(key);
       },
       fileFail: function (r) { saShell.toast(saActions.failText(r.reason, r.code)); },
-      /* 在途登记：状态以 assets_action_status 为准；期间按钮由启用矩阵禁用（fileGate） */
+      /* 在途登记：状态以 assets_action_status 为准；期间按钮由启用矩阵禁用（fileGate）。
+         同一 actionRef 已有 entry（理论上不该发生，防御扩展进程重发票据）：先撤旧 entry 的全部调度再登记新的，
+         短查询与长查询的预算不双耗 */
       fileTrack: function (actionRef, action, assetId) {
-        var entry = { action: action, assetId: assetId, polls: 0, timer: null, longTimer: null };
+        var old = saActions.file.byRef[actionRef];
+        if (old) saActions.fileClearTimers(old);
+        var entry = { action: action, assetId: assetId, polls: 0, timer: null, longTimer: null, compTimer: null };
         saActions.file.byRef[actionRef] = entry;
         var pend = Object.assign({}, saStore.state.fileActions.pending);
         pend[assetId] = { actionRef: actionRef, action: action };
         saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
         entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST);
         entry.longTimer = saUtil.arm(function () { entry.longTimer = null; saActions.filePoll(actionRef); }, SA_POLL_LONG);
+      },
+      fileClearTimers: function (entry) {
+        if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
+        if (entry.longTimer != null) { clearTimeout(entry.longTimer); entry.longTimer = null; }
+        if (entry.compTimer != null) { clearTimeout(entry.compTimer); entry.compTimer = null; }
       },
       /* 短查询步进：间隔 250ms 起翻倍，至多 6 次（250 / 500 / 1000 / 2000 / 4000 / 8000）；65 秒的长查询单独一拍 */
       fileStep: function (actionRef) {
@@ -634,13 +651,25 @@
           entry.timer = saUtil.arm(function () { entry.timer = null; saActions.fileStep(actionRef); }, SA_POLL_FIRST * Math.pow(2, entry.polls));
         }
       },
-      filePoll: function (actionRef) {
+      /* 状态查询：短链、长查询、兜底通道与补偿查询共用。opts.comp = 这次是补偿查询。
+         超时 / 一时调不动（30-api 归一出的这两种没有 error，工具没给裁决）≠ 主桥死：
+         不结算、保持 pending、停掉短链（别再喂注定挂死的查询），安排一次 +30 秒的补偿；
+         迟到的原始查询失败不叠加、等补偿定夺；补偿自己再失败才按 failed/timeout 收口（提示照旧按原因表）。
+         工具给了 error 是动作本身的失败裁决（30-api 原样透传），立即收口，不让用户多等 30 秒 */
+      filePoll: function (actionRef, opts) {
         if (!saActions.file.byRef[actionRef]) return;
         return saApi.actionStatus(actionRef).then(function (r) {
           var entry = saActions.file.byRef[actionRef];
           if (!entry) return;   // 定稿 / 换绑 / 关闭后迟到的应答：丢弃
           if (!r.ok) {
             if (r.code === "cancelled") return;
+            if (!r.error && (r.code === "timeout" || r.code === "unavailable")) {
+              if (opts && opts.comp) { saActions.fileSettle(actionRef, "failed", r.reason || "", r.code); return; }
+              if (entry.compTimer != null) return;   // 已有补偿在途：迟到的原始查询失败不再叠加
+              if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
+              entry.compTimer = saUtil.arm(function () { entry.compTimer = null; saActions.filePoll(actionRef, { comp: true }); }, SA_POLL_COMPENSATE);
+              return;
+            }
             /* 句柄不在了（扩展进程换代或条目已清理，动作分册 §8）：结果拿不到，按失败收口，不悬着也不谎报成功 */
             saActions.fileSettle(actionRef, "failed", r.reason || "", r.code);
             return;
@@ -648,27 +677,29 @@
           var d = r.data;
           var status = d && typeof d.status === "string" ? d.status : "";
           if (status === "succeeded" || status === "cancelled" || status === "failed") {
-            saActions.fileSettle(actionRef, status,
-              d.error && typeof d.error.reason === "string" ? d.error.reason : "",
-              d.error && typeof d.error.code === "string" ? d.error.code : "");
+            /* scope_changed 的标记在应答顶层（{status:'cancelled', reason:'scope_changed'}）；老形状的 error.reason 兼容 */
+            var reason = d && typeof d.reason === "string" && d.reason ? d.reason
+              : d && d.error && typeof d.error.reason === "string" ? d.error.reason : "";
+            saActions.fileSettle(actionRef, status, reason,
+              d && d.error && typeof d.error.code === "string" ? d.error.code : "");
           }
         });
       },
-      /* 终态：提示只用常量文案（没有路径与文件名）；成功在定稿之后才说，pending 从不提示 */
+      /* 终态：提示只用常量文案（没有路径与文件名）；成功在定稿之后才说，pending 从不提示。
+         cancelled 且带 scope_changed 标记（范围切换把动作作废）给专属句，其余取消仍是一句「已取消」 */
       fileSettle: function (actionRef, status, reason, code) {
         var entry = saActions.file.byRef[actionRef];
         if (!entry) return;
         saActions.fileDrop(actionRef);
         if (status === "succeeded") saShell.toast(saI18n.t(SA_ACTION_TOOLS[entry.action] ? "actions.ok." + entry.action : "actions.fail"));
-        else if (status === "cancelled") saShell.toast(saI18n.t("actions.cancelled"));
+        else if (status === "cancelled") saShell.toast(saI18n.t(reason === "scope_changed" ? "actions.reason.scope_changed" : "actions.cancelled"));
         else saShell.toast(saActions.failText(reason, code));
       },
       fileDrop: function (actionRef) {
         var entry = saActions.file.byRef[actionRef];
         if (!entry) return;
         delete saActions.file.byRef[actionRef];
-        if (entry.timer != null) { clearTimeout(entry.timer); entry.timer = null; }
-        if (entry.longTimer != null) { clearTimeout(entry.longTimer); entry.longTimer = null; }
+        saActions.fileClearTimers(entry);
         var pend = Object.assign({}, saStore.state.fileActions.pending);
         if (pend[entry.assetId] && pend[entry.assetId].actionRef === actionRef) delete pend[entry.assetId];
         saStore.set({ fileActions: Object.assign({}, saStore.state.fileActions, { pending: pend }) });
@@ -685,11 +716,7 @@
       fileStopTimers: function () {
         var entries = saActions.file.byRef;
         saActions.file.byRef = {};
-        Object.keys(entries).forEach(function (actionRef) {
-          var entry = entries[actionRef];
-          if (entry.timer != null) clearTimeout(entry.timer);
-          if (entry.longTimer != null) clearTimeout(entry.longTimer);
-        });
+        Object.keys(entries).forEach(function (actionRef) { saActions.fileClearTimers(entries[actionRef]); });
       },
       /* 已变动的文件：在详情栏里内联问一次（不用 confirm）。确认后带 viewCurrent: true 重发同一动作；取消什么都不做 */
       confirmChanged: function () {

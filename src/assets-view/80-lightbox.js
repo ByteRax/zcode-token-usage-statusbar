@@ -73,7 +73,8 @@
         saLightbox.actionBar();
       },
       /* 文件动作工具栏（动作分册 §9）：能力位为真且浮层里有资源时才显示，不摆假按钮；
-         启用矩阵与详情栏同源（saActions.fileGate）；另存为待定期间该按钮位置显示专属文案 */
+         启用矩阵与详情栏同源（saActions.fileGate）；「文件变了」的问题压着这份资源时四按钮全禁用、
+         title 用问题句（与详情栏动作区一致）；另存为待定期间该按钮位置显示专属文案 */
       actionBar: function () {
         var bar = saSkeleton.el("sa-lb-fileactions");
         var asset = saLightbox.asset;
@@ -81,15 +82,17 @@
         var show = !!(bar && s && s.capabilities.actions && asset && saLightbox.shown);
         saShell.hidden(bar, !show);
         if (!show) return;
+        var ask = s.fileActions.ask && s.fileActions.ask.assetId === asset.assetId ? s.fileActions.ask : null;
         [["sa-lb-open", "open"], ["sa-lb-reveal", "reveal"], ["sa-lb-export", "export"], ["sa-lb-copypath", "copyPath"]]
           .forEach(function (row) {
             var btn = saSkeleton.el(row[0]);
             if (!btn) return;
             var gate = saActions.fileGate(asset, row[1]);
             var label = saI18n.t(row[1] === "copyPath" ? "actions.copyPath" : "actions." + row[1]);
-            btn.disabled = gate.disabled;
-            saShell.attr(btn, "title", gate.disabled ? gate.title : label);
-            saShell.labeled(btn.id, label, gate.disabled ? gate.title : label);
+            btn.disabled = gate.disabled || !!ask;
+            var title = ask ? saI18n.t("actions.changed.question") : (gate.disabled ? gate.title : label);
+            saShell.attr(btn, "title", title);
+            saShell.labeled(btn.id, label, title);
           });
         var pend = s.fileActions.pending[asset.assetId];
         saShell.text("sa-lb-export-label", saI18n.t(pend && pend.action === "export" ? "actions.pendingExport" : "actions.export"));
