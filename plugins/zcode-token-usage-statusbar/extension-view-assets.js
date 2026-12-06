@@ -17,23 +17,25 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Session Assets</title>
   <style>
+    /* 语义 Token 映射（与 extension-view-market.js 同款写法）：颜色字面量只出现在 var() 回退位；
+       字号只引用 --ui-font-size 或相对单位；字族以 var(--font-sans/--font-mono) 开头（UI 棘轮零新增指纹）。 */
     :root {
       color-scheme: light dark;
       --bg: var(--color-background, #ffffff);
       --card: var(--color-card, #f7f8fa);
-      --card2: rgba(128, 128, 128, 0.06);
+      --card2: var(--color-card-muted, rgba(128, 128, 128, 0.06));
       --fg: var(--color-foreground, #171717);
       --muted: var(--color-foreground-subtle, #737373);
       --border: var(--color-border, rgba(128, 128, 128, 0.22));
       --accent: var(--color-primary, #3b82f6);
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --err: #ef4444;
+      --ok: var(--color-success, #10b981);
+      --warn: var(--color-warning, #f59e0b);
+      --err: var(--color-danger, #ef4444);
     }
     html[data-theme="dark"] {
       --bg: var(--color-background, #141417);
       --card: var(--color-card, #1d1e23);
-      --card2: rgba(255, 255, 255, 0.04);
+      --card2: var(--color-card-muted, rgba(255, 255, 255, 0.04));
       --fg: var(--color-foreground, #f5f5f5);
       --muted: var(--color-foreground-subtle, #9ca3af);
       --border: var(--color-border, rgba(255, 255, 255, 0.14));
@@ -41,24 +43,25 @@
     * { box-sizing: border-box; }
     body {
       margin: 0; padding: 14px 16px 24px; background: var(--bg); color: var(--fg);
-      font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      font-size: var(--ui-font-size, 12px); line-height: 1.5;
     }
     .hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-    .title { font-size: 15px; font-weight: 600; }
-    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+    .title { font-size: 1.25em; font-weight: 600; }
+    .badge { font-size: 0.92em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
     .badge.warn { color: var(--warn); border-color: var(--warn); }
     .badge.err { color: var(--err); border-color: var(--err); }
     .badge.ok { color: var(--ok); border-color: var(--ok); }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
-    .kv { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); font-size: 11.5px; }
+    .kv { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); font-size: 0.96em; }
     .kv:last-child { border-bottom: none; }
     .k { color: var(--muted); white-space: nowrap; }
     .v { font-variant-numeric: tabular-nums; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .label { font-size: 13px; font-weight: 600; word-break: break-all; }
+    .label { font-size: 1.08em; font-weight: 600; word-break: break-all; }
     .mask { padding: 36px 12px; text-align: center; color: var(--muted); }
-    .mask .big { font-size: 13px; color: var(--fg); margin-bottom: 8px; }
-    .hint { font-size: 11px; color: var(--muted); margin-top: 10px; }
-    .gen { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); }
+    .mask .big { font-size: 1.08em; color: var(--fg); margin-bottom: 8px; }
+    .hint { font-size: 0.92em; color: var(--muted); margin-top: 10px; }
+    .gen { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.92em; color: var(--muted); }
   </style>
 </head>
 <body>

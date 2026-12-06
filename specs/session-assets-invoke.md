@@ -435,6 +435,9 @@ partial}`。`generation` 取模块级的单调计数（每个绑定与每次换�
 - 绑定后：scope 标签、`generation`、状态与计数（`assets_snapshot`），订阅通知后重取。状态为 `permission-denied` /
   `unsupported-version` 时如实显示。
 - 全部动态文本经 `textContent` 写入；无外链、无 `innerHTML` 拼接、不加载外部资源；跟随 `hostContext` 的主题与语言。
+- 页面样式过 UI 一致性棘轮（`scripts/check_ui_consistency.py` 会扫 `extension-view-*.js`，新文件从零计数）：颜色字面量只在
+  `var(--x, 回退)` 的回退位、字号只引用 `--ui-font-size` 或相对单位、字族以 `var(--font-sans` / `var(--font-mono` 开头，
+  写法与 `extension-view-market.js` 同款；不靠基线 `exceptions` 登记放行。P3 换成完整界面时沿用这一条。
 
 P3 以完整界面替换本页，工具接口与通知不变。
 
