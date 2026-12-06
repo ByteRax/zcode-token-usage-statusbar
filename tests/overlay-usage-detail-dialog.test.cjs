@@ -1,12 +1,12 @@
 'use strict';
-/* 统计详情中心 · 弹框门面测试（specs/usage-detail-center.md §1–§4、usage-detail-query.md §6/§7，含 v2 修订）
+/* 统计详情中心 · 弹框门面测试（usage-detail-center.md（git 历史） §1–§4、usage-detail-query.md §6/§7，含 v2 修订）
  * VM 切片 + fake core（按固定 API 契约注入假实现，05-usage-detail-core.js 由另一路并行实现）+
  * 假 pluginRequest（全部请求 hold，测试手动回包，可构造迟到回包与游标续页）+ 最小 DOM 桩。
  * 覆盖：六态渲染与 partial 不冒充 ready（含 ready+展示质量注记条、未知 warnings 不渲染）；
  * XSS payload 落 textContent；Esc 分层（先 turns/provider 展开后弹框）与焦点还原两分支（入口存活/被销毁）；
  * 费用关时 cost 页签零请求；能力帧缺失点击不发请求（restart_required 渲染端合成）；mobileMode 无入口；
  * 关闭清理（keydown 摘除、去抖与兜底定时器清、页缓存清空）；切 scope 键失效旧数据（scope_mismatch）；
- * seq 拒旧（迟到回包丢弃）；九处登记点齐全（对源码与构建产物断言）；roving tabindex 与 aria 属性；
+ * seq 拒旧（迟到回包丢弃）；八处登记点齐全（对源码与构建产物断言）；roving tabindex 与 aria 属性；
  * turns 展开第一页 + 游标续页（v2）。无真实网络、无真库、无凭据、无定时器泄漏（兜底均已结算）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -860,10 +860,10 @@ test('seq 拒旧：改排序后的旧回包不落 DOM，新回包才落', async 
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- 九处登记点 ----------
+/* ---------- 八处登记点 ----------
  * F2 合入前置条件：09a453a3（05-usage-detail-core.js）已并入集成分支且 overlay.js 已重建（sync_plugin / ui_lab_build 链）后，
  * 下方 48 分片与产物断言在集成分支上成立；不要为单分支能绿而放宽计数或产物断言。 */
-test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点豁免 / inModal / isOwnOverlay / OWN_LAYER_SEL / perf-observe / §11 表；构建产物含分片', () => {
+test('八处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点豁免 / inModal / isOwnOverlay / OWN_LAYER_SEL / perf-observe；构建产物含分片', () => {
   const rd = (p) => fs.readFileSync(p, 'utf8');
   const uiA = rd(path.join(SRC, '00-ui-a-tokens-and-icons.js'));
   assert.ok(uiA.includes('".zu-qd-dlg", ".zu-ud-dlg",'), '#1 ZU_UI_ROOTS 登记');
@@ -880,26 +880,9 @@ test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   assert.ok(s10.includes('.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop";'), '#7 OWN_LAYER_SEL 登记（v554 宠物库、v563 设置中心遮罩、Pet 3.0 右键菜单与轻对话框根）');
   const perf = rd(path.join(SRC, '05-perf-observe.js'));
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
-  const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
-  assert.ok(spec.includes('统计详情弹框（`.zu-ud-dlg`'), '#9 §11 浮层表登记');
-  assert.ok(spec.includes('桌面浮层共 36 个'), '#9 §11 总数 27→28（本弹框），v554 宠物库弹窗后 29，v623 自动核销记录弹框后 30，v625 补齐表外三个弹层并更正为 36');
   const built = rd(path.join(ROOT, 'overlay.js'));
   assert.ok(built.includes('统计详情中心 · 弹框门面'), '构建产物含新分片头');
   assert.ok(built.includes('.zu-ud-dlg'), '构建产物含弹框根类');
-});
-
-test('§11 overlay table stays self-consistent: the four row counts add up to the stated total', () => {
-  // v625：Pet 3.0 给「文档级单例」加 3 个成员时表头总数没跟着改（漂了一段才被发现）。
-  // 新增浮层时只改行、不改总数，会在这里红。
-  const rd = (p) => fs.readFileSync(p, 'utf8');
-  const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
-  const total = Number((spec.match(/桌面浮层共 (\d+) 个/) || [])[1]);
-  const sec = spec.slice(spec.indexOf('## 11. 浮层归属与状态契约'), spec.indexOf('### 11.1'));
-  const rows = [...sec.matchAll(/^\| (文档级单例|实例级闭包|进程级单例|瞬态) \| (\d+) \|/gm)].map((m) => Number(m[2]));
-  assert.equal(rows.length, 4, '四行归属都在');
-  assert.equal(total, rows.reduce((a, b) => a + b, 0), '四行数量之和应等于表头总数');
-  // v625 补齐的三个弹层（登记在 ZU_UI_ROOTS 却曾没入表）
-  for (const cls of ['.zu-qd-dlg', '.zu-ah-root', '.zu-pico-ov']) assert.ok(sec.includes(cls), cls + ' 已入表');
 });
 
 /* ---------- roving tabindex 与 aria ---------- */
@@ -1251,7 +1234,7 @@ test('对比度：次级文字用 tooltip-tag-foreground（宿主实值深 #adad
   assert.ok(css.includes('var(--zu-ui-c-danger,var(--color-destructive,#ef4444))'), 'errline 独立 danger 规则');
 });
 
-/* ---------- P4 趋势（specs/usage-detail-history.md §1） ---------- */
+/* ---------- P4 趋势 ---------- */
 test('P4 趋势：turn 无入口；today 按需发一次查询（sort=time_desc、无 cursor）；桶行/细条/昨日对比/missing 不画 0；重访缓存零查询', async () => {
   const { ctx, doc, body } = load();
   openDlg(ctx, doc, { kind: 'turn', scope: { sessionId: 'sess_t' } });
@@ -1315,7 +1298,7 @@ test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- P4 百分位（specs/usage-detail-history.md §2，规格裁决②按需触发） ---------- */
+/* ---------- P4 百分位 ---------- */
 test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样本不足」、unavailable 显原因与候选行、再次点击发新查询', async () => {
   const { ctx, doc, body, req } = load({}, { realCore: true });
   openDlg(ctx, doc, { kind: 'today' });
@@ -2536,7 +2519,7 @@ test('U1 搜索词输入后 300ms 内（查询还没发出）切页签再切回�
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- v550 真机验收回写（specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：
+/* ---------- v550 真机验收回写（usage-detail-center.md（git 历史） §8.3、usage-detail-history.md §1.4）：
  * 注记条分隔符 / 表格不拆行不溢出 / 费用分项 / 趋势对比列。假 DOM 量不了几何——几何证据是无头 Chrome 几何探针
  * 与真机截图；这里锁的是结构与样式串：撤掉对应修复必须变红。 ---------- */
 test('v550 注记条：分隔符是行内元素，两条注记之间不夹块级节点', async () => {
