@@ -8,7 +8,7 @@ function createSysmonClient(opts) {
   const diskFn = (opts && typeof opts.diskFn === "function") ? opts.diskFn : sampleDisk;
   /* V2 采集器注入缝：缺省取 03/04 分片登记的 RC_COLLECTORS（单测传替身，不触真实系统命令） */
   const collectors = (opts && Array.isArray(opts.collectors)) ? opts.collectors : RC_COLLECTORS;
-  /* 可选组件 Fastfetch facade（specs/fastfetch-sensor-enhancement.md §10）：由 inject-main 注入
+  /* 可选组件 Fastfetch facade：由 inject-main 注入
    * （{getRuntime, probe, noteSensor, status?} 对象或返回它的动态 getter）；本模块绝不 require("./fastfetch-manager.cjs") */
   const fastfetchOpt = opts && (typeof opts.fastfetch === "object" || typeof opts.fastfetch === "function") ? opts.fastfetch : null;
   const resolveFastfetch = () => {
@@ -151,7 +151,7 @@ function createSysmonClient(opts) {
    * 不会被误用）。 */
   const kick = (force) => { cpuTick(undefined, force); diskTick(); };
 
-  /* ---------- V2：V1 结果镜像、采集组调度与帧组装（specs/resource-performance-center.md §4/§7） ---------- */
+  /* ---------- V2：V1 结果镜像、采集组调度与帧组装 ---------- */
   /* memory:system 的 source 按 sampleMem 实际采集路径标注（review m-2）：不同平台/回退路径各写真实
    * 来源；平台经 04 分片 RC_EL.platform 缝可覆盖（单测强制分支），未知平台留空（样本不带 source）。 */
   const rcV1MemSource = () => {
@@ -330,7 +330,7 @@ function createSysmonClient(opts) {
       runExtra(group);
     }
   };
-  /* 定向失效单个 V2 采集组（specs/fastfetch-sensor-enhancement.md §10 / A10 P1-5）：
+  /* 定向失效单个 V2 采集组：
    * 仅放行 RC_EXTRA_GROUPS；清 runState（即时绕过 600s retryMs）与 collectorState；按 clearSample
    * 决定是否删 samples（安装/授权/卸载传 true、热换重绑传 false）；停组定时器、递增 extraGen 并
    * 中止在途控制器使旧代结果丢弃；仅在已订阅且该组有需求时立即 runExtra（在途忙则由 runExtra 尾部
@@ -481,12 +481,12 @@ module.exports = {
     parseMemInfo, parseSwapusage, parseVmStat, readSwap, memFromVmStat,
     parseProcMounts, parseDfLocal, longestMountPrefix, pickProjectMount, volNameOf, pathDriveMount, statfsWithTimeout,
     sampleMem, sampleDisk, pickVolumes, resolveProjectMount, statWithTimeout, darwinVolAllowed, apfsContainerOf, markDarwinContainer,
-    /* 资源中心 V2（specs/resource-performance-center.md） */
+    /* 资源中心 V2 */
     mkSample, rcClean, rcDelta, rcClock, rcNeeds, rcInterval, rcRcSig, rcRelay,
     RC_METRICS, RC_SCOPES, RC_GROUPS, RC_EXTRA_GROUPS,
-    /* 可选组件 Fastfetch 温度解析与单测注入缝（specs/fastfetch-sensor-enhancement.md §10） */
+    /* 可选组件 Fastfetch 温度解析与单测注入缝 */
     rcFastfetchParse, rcFastfetchFacade: undefined,
-    /* ZCode 进程树（specs/app-scope-process-tree.md）：解析器与纯函数 */
+    /* ZCode 进程树：解析器与纯函数 */
     rcParsePsCpuSec, rcBaseName, rcTreeFromRows, rcParsePsTree, rcParseProcStatRow, rcTreeCpuBase, rcTreeCpuDelta,
     rcParseNettop, rcParseRusage, rcParseGpuUsage, rcPidCountersDiff, RC_PY_RUSAGE, RC_PY_RUSAGE_WORKER,
     rcPythonCmd, rcRusageRead, rcRusageRelease, rcRusageWorkerAlive,

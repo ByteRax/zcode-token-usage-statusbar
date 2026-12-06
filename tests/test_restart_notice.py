@@ -553,7 +553,7 @@ class RestartNoticeTests(unittest.TestCase):
         try:
             with runtime_lock.publish_install(self.runtime, installation):
                 process = subprocess.Popen([sys.executable, "-c", code], env=environment,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
                 import time
                 deadline = time.monotonic() + 3
                 while not started.exists() and time.monotonic() < deadline:

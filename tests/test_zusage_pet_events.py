@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""pet-events 只读子命令（specs/smart-pet-quota-notify.md §5）的隔离回归。
+"""pet-events 只读子命令的隔离回归。
 
 全部用临时文件库（宿主 schema 夹具），绝不读真实用量库。覆盖：正常 turn/goal 行形状、
 列不符与缺表 → unsupported schema、db_missing/db_locked、空结果、LIMIT 64 硬上限、

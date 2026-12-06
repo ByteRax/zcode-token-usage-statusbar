@@ -1,4 +1,4 @@
-/* RaxBox Foundation Phase II S07：evSpeed ⚙ 开关行与功能生命周期（specs/raxbox-foundation.md §3.6）。
+/* RaxBox Foundation Phase II S07：evSpeed ⚙ 开关行与功能生命周期。
  * 锁定：06 分片开关行在场；09 分片回填（损坏 JSON 安全回 false）+ 点击委托（写偏好、
  * 关闭经 detachAll 回收）与 wire 生命周期衔接；三处接线的静态钉（防静默移除）。
  * 委托块在实例闭包内，VM 切片成本高于静态断言——行为语义由 localStorage 写入形态的

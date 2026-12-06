@@ -73,7 +73,7 @@ test('force KMB rounds half boundaries up at each scale', () => {
   assert.equal(formatTokens(1250, false), '1,250');
 });
 
-/* issue #607（specs/turn-text-cost-and-format.md 规则 10）：统计行跟随 ⚙ 语言——format 第四参 lang，
+/* issue #607（turn-text-cost-and-format.md（git 历史） 规则 10）：统计行跟随 ⚙ 语言——format 第四参 lang，
    "en" 取英文文案；缺省 / "zh" / 未知值逐字保持中文。数字格式仍只由 cn / forceKmb 决定。 */
 test('issue #607: format takes a fourth lang argument; "en" renders English copy while defaults stay Chinese', () => {
   const done = { complete: true, tokenRate: 5, outputTokens: 1000, durationMs: 5000, state: 'completedSuccess' };
@@ -267,7 +267,7 @@ test('removed rows re-base the live rate: the pre-drop rate is held for one wind
   assert.equal(tracker.get('t'), null);
 });
 
-/* ---------- issue #483：估算只计真实生成（specs/live-rate-estimate-robustness.md） ---------- */
+/* ---------- issue #483：估算只计真实生成 ---------- */
 
 test('issue #483: prepended history rows are not counted as new output, but still count for calibration', () => {
   let now = 0;
@@ -1113,7 +1113,7 @@ test('isCompact flags turns containing a compact timelineMarker (header executio
   assert.equal(tracker.get('t').isCompact, false);
 });
 
-// ---- 性能治理（specs/perf-lag-reduction.md）：ingest 字符计数不得再整串 Array.from，且结果逐值等价 ----
+// ---- 性能治理：ingest 字符计数不得再整串 Array.from，且结果逐值等价 ----
 
 function totalChars(texts) {
   const tracker = createTracker({ now: () => 0 });

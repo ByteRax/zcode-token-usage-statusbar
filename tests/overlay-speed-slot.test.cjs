@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { getNamedSlice, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
-// 速度格稳定占位与展示协调（specs/speed-chip-stable-slot.md）：
+// 速度格稳定占位与展示协调：
 // 外宽只随布局档位变、不随状态文字变；展示模型只读结构化字段；协调器只管展示时机。
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
@@ -916,7 +916,7 @@ test('原地换图标：找不到格元素（VM 字符串回放夹具）时回�
 
 /* ---------- CSS 与接线锁（结构级；几何由真实宿主实测验收） ---------- */
 test('药丸升档判据的宽度增量估计 ≥ 各界面字号下的真实档宽差（偏小=升档后触顶再降档，来回振荡）', () => {
-  const start = source.indexOf('速度格稳定占位（specs/speed-chip-stable-slot.md）：外宽只随布局档位变');
+  const start = source.indexOf('速度格稳定占位：外宽只随布局档位变');
   const css = source.slice(start, source.indexOf('.zusage-root .eb .ico{width:12px', start));
   const em = (rule) => { const m = /width:([\d.]+)em/.exec(rule); assert.ok(css.includes(rule) && m, rule); return Number(m[1]); };
   const wideRule = '.zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}';
@@ -948,7 +948,7 @@ test('药丸升档判据的宽度增量估计 ≥ 各界面字号下的真实档
 });
 
 test('速度格占位 CSS：全部格面固定宽 6.6em、右内边距 0、右侧分隔线间隙 +10px（v459）、状态词与数值之间无间隔点（v460）、左内边距 0（v462），极窄档固定', () => {
-  const start = source.indexOf('速度格稳定占位（specs/speed-chip-stable-slot.md）：外宽只随布局档位变');
+  const start = source.indexOf('速度格稳定占位：外宽只随布局档位变');
   assert.ok(start >= 0, 'speed slot CSS block present');
   const css = source.slice(start, source.indexOf('.zusage-root .eb .ico{width:12px', start));
   for (const rule of [

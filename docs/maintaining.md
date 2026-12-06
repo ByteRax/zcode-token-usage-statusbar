@@ -20,7 +20,7 @@
 | `runtime_lock.py` / `release_unpack.py` | 跨进程锁、可信同步与受限安全解包 |
 | `marketplace.json` | 本地源码市场入口 |
 | `src/sysmon/` + `scripts/build_sysmon.py` | 系统资源采样器 `sysmon-client.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致） |
-| `src/pet/` + `scripts/build_pet.py` | 宠物素材库与智能伙伴（PC4）主进程服务 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；specs/pet-library.md、specs/pc4-architecture.md 等五册；`scripts/build_pet_anim_ext.py` 是依赖 Pillow 的开发用派生脚本，不进一键守卫） |
+| `src/pet/` + `scripts/build_pet.py` | 宠物素材库与智能伙伴（PC4）主进程服务 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；`scripts/build_pet_anim_ext.py` 是依赖 Pillow 的开发用派生脚本，不进一键守卫） |
 | `resmon_tool.py` | 资源监控与性能优化中心的只读体检 CLI（`/resource-monitor` 命令背后） |
 | `plugins/zcode-token-usage-statusbar/` | 可独立分发的插件包、命令、技能、钩子与运行文件副本 |
 | `sync_plugin.py` | 从根运行文件同步插件副本（先构建桌面、额度、模型拉取与采样器产物），`--check` 检查漂移 |
@@ -29,6 +29,9 @@
 | `tests/` | 隔离回归、真实宿主 CLI 沙箱测试和交互演示 |
 
 插件专有入口位于包内：`overlay_install.py` 管理浮层安装；`token_rate.py` 查询逐问速率；`hooks/session-start.py` 处理会话启动；`hooks/prompt-submit.py` 记录提问并注入上一轮速率背景行。
+
+`specs/` 里栈基（#712 系列分叉点）之后仍活跃维护的规格保留（市场、PC4、会话资源、统计中心等 35 份），其余历史规格已删除：设计取舍、验收口径与事件记录都在 git 历史里（`git log --all -- specs/<文件名>`、`git show <提交>:specs/<文件名>`）。源码注释、测试说明与文档里残留的 `specs/…` 提法如指向已删文件，不对应工作树里的任何路径；现行行为契约以源码与测试为准，规则层在 [docs/rules/](rules/)。
+
 
 ## 为什么插件仍需要客户端注入
 
@@ -62,7 +65,7 @@ python3 scripts/build_mobile_userscript.py --out-dir /tmp/预览目录
 python3 scripts/build_mobile_userscript.py --check              # 只读核对 dist/ 里的两份产物
 ```
 
-两份脚本各自的 `@downloadURL`、`@updateURL` 指向最新正式 Release 的同名资产，调试版更新后仍是调试版。`scripts/check_all.py` 会按当前源码在临时目录构建、做语法检查并跑一次只读 `--check`，不在仓库根留产物。构建细节见[油猴脚本构建规格](../specs/mobile-userscript-build.md)，更新方式见[用户指南](user-guide.md#移动端远程控制页面)。
+两份脚本各自的 `@downloadURL`、`@updateURL` 指向最新正式 Release 的同名资产，调试版更新后仍是调试版。`scripts/check_all.py` 会按当前源码在临时目录构建、做语法检查并跑一次只读 `--check`，不在仓库根留产物。构建细节见 `scripts/build_mobile_userscript.py` 的模块说明，更新方式见[用户指南](user-guide.md#移动端远程控制页面)。
 
 ```bash
 python3 sync_plugin.py
@@ -71,7 +74,7 @@ node --check overlay.js
 node --check inject-main.cjs
 ```
 
-不要通过直接删运行目录来更新文件；同步器用可信 hash 基线保护本地热修、协调并发更新。overlay、查询库与主进程插件模块（十个 .cjs 子模块：六个基础模块 + v356 起的 sysmon-client.cjs + mobile-relay.cjs + python-runtime.cjs + v554 起的 pet-library.cjs）可热更新（子模块经 loader 热换循环），`inject-main.cjs` 和 `app.asar` 内的持久中继钩子在完全重启后生效。中继钩子的写入与待替换流程见 [app.asar 安装规格](../specs/asar-install.md)。
+不要通过直接删运行目录来更新文件；同步器用可信 hash 基线保护本地热修、协调并发更新。overlay、查询库与主进程插件模块（十个 .cjs 子模块：六个基础模块 + v356 起的 sysmon-client.cjs + mobile-relay.cjs + python-runtime.cjs + v554 起的 pet-library.cjs）可热更新（子模块经 loader 热换循环），`inject-main.cjs` 和 `app.asar` 内的持久中继钩子在完全重启后生效。中继钩子的写入与待替换流程由 `patch_install.py` 维护，纪律见 [docs/rules/install-release.md](rules/install-release.md)。
 
 ## 渲染端桥与客户端升级
 
@@ -180,7 +183,7 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 
 ### 仓库改名
 
-更新器已预埋改名迁移（契约见 [install-release.md §6](../.zcode/rules/install-release.md)）：改名后老用户的更新检查在旧名路径上遇到来源校验失败时，会向 GitHub 询问仓库当前名（API 的 `full_name`，兜底看网页 301 重定向）并按新名重查。**只有已升级到含该能力版本、且该版本已在主进程里生效的用户受益**，所以顺序不能颠倒。第 2–6 步里的 GitHub 改名、提交、推送、发布 Release 与渠道写入都是外部写操作，须逐项取得**当前明确授权**（AGENTS.md §8），AI 助手不得把本节当作授权代为执行：
+更新器已预埋改名迁移（契约见 [install-release.md §6](../docs/rules/install-release.md)）：改名后老用户的更新检查在旧名路径上遇到来源校验失败时，会向 GitHub 询问仓库当前名（API 的 `full_name`，兜底看网页 301 重定向）并按新名重查。**只有已升级到含该能力版本、且该版本已在主进程里生效的用户受益**，所以顺序不能颠倒。第 2–6 步里的 GitHub 改名、提交、推送、发布 Release 与渠道写入都是外部写操作，须逐项取得**当前明确授权**（AGENTS.md §8），AI 助手不得把本节当作授权代为执行：
 
 
 1. 先发布含迁移能力的版本，等老用户普遍升级**并重启过一次 ZCode** 后再改名：迁移代码在 `plugin-updater.cjs`、`plugin-release.cjs` 两个主进程子模块里（不是 `inject-main.cjs`）：运行 v258 以后加载器的客户端会在轮询周期内热换，更早的在野加载器与 `hot_reload:false` 用户要完全退出重开才生效。仓库没有遥测，可参考该版本 Release 资产下载量与近期 Issue 反馈判断普及度；停在更早版本的用户改名后只能按[用户指南](user-guide.md#切换已有市场到正式渠道)手动切换同名市场来源。
@@ -198,8 +201,8 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
    - 两份 `plugin.json` 的 `homepage`/`repository`；根 `marketplace.json` 的 `plugins[0].icon`（jsdelivr 地址不保证跟随 GitHub 重定向，须改新名；`owner.url` 是 owner 级地址，只改仓库名时不用动）。已分发的旧渠道清单与宿主缓存里的 icon 仍是旧名，CDN 缓存过期后可能 404，只影响图标外观；`docs/promo/icon.webp` 的路径与文件名冻结，不要为此移动文件。
    - 三份根 README（含 star-history 徽章，只在这三份里）、插件目录下的 `README.md`（随 ZIP 分发）与 `README_CN.md`（不随 ZIP 分发，但同样要改）、`docs/` 里的安装命令与链接。
    - `docs/promo/*.html` 与 `docs/promo/social-copy.md`：检查仓库名与链接，按[宣传图与功能截图](#宣传图与功能截图)重新导出受影响的图。
-   - 浮层「反馈问题」链接：`src/overlay/09-instance-settings-and-notes.js` 的 `issuesUrl`。这是 overlay 变更，按 [repo-workflow.md §2](../.zcode/rules/repo-workflow.md) 的惯例升 `VERSION` 并补台账，改完经 `sync_plugin.py` 重新拼出 `overlay.js` 与插件副本。
-   - 项目技能里写死的仓库：`.zcode/skills/zcode-issue-pr-resolver/scripts/triage.py` 的 `REPO` 及其测试与文档；`.zcode/rules/repo-workflow.md` 里的仓库地址与 `gh api` 命令。
+   - 浮层「反馈问题」链接：`src/overlay/09-instance-settings-and-notes.js` 的 `issuesUrl`。这是 overlay 变更，按 [repo-workflow.md §2](../docs/rules/repo-workflow.md) 的惯例升 `VERSION` 并补台账，改完经 `sync_plugin.py` 重新拼出 `overlay.js` 与插件副本。
+   - 项目技能里写死的仓库：`.zcode/skills/zcode-issue-pr-resolver/scripts/triage.py` 的 `REPO` 及其测试与文档；`docs/rules/repo-workflow.md` 里的仓库地址与 `gh api` 命令。
    - 测试：只改**断言当前真实地址**的（如 `tests/test_plugin_contract.py` 的 icon 断言、`tests/overlay-settings.test.cjs` 的 `ISSUES_URL`）；`tests/plugin-release.test.cjs` 的 `OLD_REPO`、`tests/plugin-release-updater.test.cjs` 的 `REPOSITORY`/`RENAMED` 等**改名夹具刻意保留旧名或占位名**，批量替换会让改名用例变红。
    - 官方市场收录 PR 的 source 同样要改。
 
@@ -212,7 +215,7 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 
 - README 首页图使用 `docs/promo/features/live/` 的 CDP 裁片。替换裁片前检查透明浮层背后的聊天内容，并遮挡本地路径。运行 `uv run --with playwright python docs/promo/shoot_cover.py` 导出中英文首页图。
 - 「功能一览」共用实机裁片。中英文演示图由 `uv run --with playwright python docs/promo/shoot_features.py` 生成，状态条和插件面板由当前仓库的 `overlay.js` 渲染。
-- 社交宣传图按 [docs.md §3](../.zcode/rules/docs.md) 用 `docs/promo/shoot.py` 指定布景和输出路径。
+- 社交宣传图按 [docs.md §3](../docs/rules/docs.md) 用 `docs/promo/shoot.py` 指定布景和输出路径。
 
 ## 数据与性能
 
@@ -225,7 +228,7 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 
 ## 状态轮播扩展词包维护
 
-内置词包瘦身（specs/perf-lag-reduction.md 规则 30）后，其余 15 个退役包与瘦身前完整版 `coding` 经「默认远程下载 + ⚙ 手动导入」装载（[specs/rotator-extra-packs.md](../specs/rotator-extra-packs.md)）。这批数据**独立于插件发版**：改一个 JSON、推上去，用户端最迟 1 天自动跟进。
+内置词包瘦身后，其余 15 个退役包与瘦身前完整版 `coding` 经「默认远程下载 + ⚙ 手动导入」装载。这批数据**独立于插件发版**：改一个 JSON、推上去，用户端最迟 1 天自动跟进。
 
 ### 数据源与生效链
 

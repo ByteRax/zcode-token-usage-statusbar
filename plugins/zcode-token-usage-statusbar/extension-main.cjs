@@ -21,7 +21,7 @@ const CONFIG_FILE = "config.json";
 const INSIGHTS_STATE_URI = "ui://zcode-token-usage-statusbar/insights/state";
 const CONTEXT_STATE_URI = "ui://zcode-token-usage-statusbar/context/state";
 const STALE_OPEN_REQ_MS = 15000;
-/* 唤起请求轮询兜底的周期（specs/zero-patch-mode.md §3）：fs.watch 之外的兜底，10 秒一拍，
+/* 唤起请求轮询兜底的周期：fs.watch 之外的兜底，10 秒一拍，
  * 激活时读一次；watcher 报 error 时另立即补一拍。 */
 const OPEN_REQ_POLL_MS = 10000;
 /* 会话 id 的形状：ext-open-request.json 文件链与 zusage_open_context 工具入参同一道门
@@ -91,7 +91,7 @@ function writeCaptureConfig(configPath, enabled) {
   return readCaptureConfig(configPath);
 }
 
-/* 侧边栏「上下文洞察」入口开关（specs/context-insights-extension.md §12）：运行目录 config.json 的
+/* 侧边栏「上下文洞察」入口开关：运行目录 config.json 的
  * insights_entry_enabled 只有布尔 false 才隐藏左侧主导航的条目；缺字段与其它值（"false" 字符串、0、null）、
  * 缺失或损坏的配置一律显示。 */
 function insightsEntryHidden(cfg) {
@@ -448,7 +448,7 @@ function pythonCandidates(runtimeDir, platform = process.platform) {
   const cfg = readJsonSafe(path.join(runtimeDir, "config.json"));
   const configured = cfg && typeof cfg.python_path === "string" ? cfg.python_path.trim() : "";
   if (configured) candidates.push([configured]);
-  // 宿主托管稳定入口（specs/managed-python-runtime.md §5）：运行目录锚点派生绝对路径，
+  // 宿主托管稳定入口：运行目录锚点派生绝对路径，
   // 扩展宿主没被注入 preinstalled bin PATH 时也能用（bin 由宿主维护、跨资源版本存活）。
   // 只在入口真实存在时列入：机器没有托管资源时不给每次 CLI 调用加两次注定 ENOENT 的尝试。
   if (runtimeDir) {
@@ -559,7 +559,7 @@ async function activate(ctx, deps = {}) {
     if (Array.isArray(list)) currentSessions = list;
   } catch { /* host-unavailable */ }
 
-  /* 侧边栏「上下文洞察」入口的可见性（specs/context-insights-extension.md §12）。宿主的插槽动态值只在内存里
+  /* 侧边栏「上下文洞察」入口的可见性。宿主的插槽动态值只在内存里
    * （停用与进程重启即清空），所以每次激活都按当前配置重打；运行中由 watcher 与轮询盯 config.json（见
    * scheduleInsightsEntry），改了就再打，不用重启 ZCode。只藏这一个条目：视图、命令与唤起链都照常注册。
    * 激活时读不出配置（缺失、损坏）按显示处理；之后某一次读不出则保持现状——配置正写到一半时，不因一次
@@ -902,7 +902,7 @@ async function activate(ctx, deps = {}) {
     }),
   );
 
-  /* 运行目录共享事件源（specs/market-settings-panel.md §2.5）：把既有 ext-open-request.json 的目录
+  /* 运行目录共享事件源：把既有 ext-open-request.json 的目录
    * 监听与 10 秒轮询转发给行情设置监听，扩展宿主全程只有一个周期定时器与一个 fs.watch 句柄。
    * watcher 事件带 filename 原样转发（可能是 null），每轮询拍以空 filename 调用一次；
    * 订阅者（行情挂载模块）在自身 deactivate 时退订。 */
@@ -916,7 +916,7 @@ async function activate(ctx, deps = {}) {
     for (const l of runtimeDirListeners) { try { l(filename); } catch { /* ignore */ } }
   };
 
-  /* 市场行情中心挂载模块（specs/market-center.md §3）：同一激活事务内惰性 require 并激活，
+  /* 市场行情中心挂载模块：同一激活事务内惰性 require 并激活，
    * 失败吞掉只记日志——市场模块任何异常都不得影响 insights / context / usage 的注册与停用。
    * market-engine.cjs 由挂载模块在首次需要时自己加载；这里不触碰引擎。 */
   let marketMount = null;
@@ -927,6 +927,32 @@ async function activate(ctx, deps = {}) {
   } catch (e) {
     try { ctx.log.error("market mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
     marketMount = null;
+  }
+
+  /* 会话资源中心挂载模块（specs/session-assets-invoke.md §5.1）：与行情挂载同款——同一激活事务内惰性 require
+   * 并激活，失败吞掉只记原因；该模块任何异常都不得影响 insights / context / usage 与行情模块的注册与停用。
+   * 开关 session_assets_enabled 缺省关：关闭时它不注册视图、不读请求文件、不写任何文件（只把启动器条目藏起来）。
+   * 解释器候选链与本文件的 CLI 调用同一条（worker 由它启动）。 */
+  function assetsStatusChanged() {
+    /* 模块状态在激活之后又变了（开关在运行期切换等）：重写 ext-status.json，主桥才读得到新的 sessionAssets。
+     * writeExtStatus 自己在运行目录没有主桥（零补丁）时拒绝落盘，这里的纪律与激活时一致。模块回调里的异常不得外溢。 */
+    try { writeExtStatus(); } catch { /* ignore */ }
+  }
+  let assetsMount = null;
+  try {
+    const { createAssetsMount } = require("./extension-assets.cjs");
+    assetsMount = createAssetsMount(ctx, { ...deps, onRuntimeDirEvent, onStatusChange: assetsStatusChanged,
+      runtimeDir: RUNTIME_DIR, pythonCandidates });   // 候选链是函数：模块每次启动 worker 时调用
+    await assetsMount.activate();
+  } catch (e) {
+    try { ctx.log.error("assets mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
+    assetsMount = null;
+  }
+  function assetsMountReady() {
+    try {
+      const status = assetsMount && typeof assetsMount.status === "function" ? assetsMount.status() : null;
+      return !!(status && status.state === "active");
+    } catch { return false; }
   }
 
   function writeRuntimeJsonAtomic(fileName, data) {
@@ -953,12 +979,18 @@ async function activate(ctx, deps = {}) {
       openSession: !!(ctx.sessions && typeof ctx.sessions.openSession === "function"),
       grantRequest: !!(ctx.grants && typeof ctx.grants.request === "function"),
       sessionsGranted,
+      /* 会话资源中心：挂载模块处于启用态（视图已注册）才为 true——主桥据此决定要不要给浮层下发入口能力
+       *（specs/session-assets-invoke.md §2.3）；模块缺席、停用或宿主不支持一律 false。 */
+      sessionAssets: assetsMountReady(),
       ts: Date.now(),
     });
   }
   function updateSessionsGranted(val) {
     if (typeof val !== "boolean") return;
     sessionsGranted = val;
+    if (!val && assetsMount && typeof assetsMount.revokeGrant === "function") {
+      try { assetsMount.revokeGrant(); } catch { /* ignore */ }   // 授权被拒：已绑定的实例立即进入 permission-denied（specs/session-assets-invoke.md §5.7）
+    }
     uiState = { ...uiState, sessionsGranted: val };
     try { writeJsonAtomic(uiStatePath, uiState); } catch { /* 持久化失败不影响本会话状态 */ }
     if (wroteExtStatus) writeExtStatus();
@@ -1104,7 +1136,12 @@ async function activate(ctx, deps = {}) {
 
   return {
     dispose() {
-      /* 停用路径先收市场挂载模块（同步、≤300ms、自身吞错），再走原有清理。 */
+      /* 停用路径先收会话资源中心挂载模块（终止它的 worker、退订运行目录事件），再收市场挂载模块
+       *（同步、≤300ms、自身吞错），再走原有清理。两个模块都自身吞错。 */
+      if (assetsMount) {
+        try { assetsMount.deactivate(); } catch { /* ignore */ }
+        assetsMount = null;
+      }
       if (marketMount) {
         try { marketMount.deactivate(); } catch { /* ignore */ }
         marketMount = null;

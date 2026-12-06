@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""WP5.2 sub.list 逐任务费用批取的刻画测试（specs/perf-token-rate-aggregation.md §3）。
+"""WP5.2 sub.list 逐任务费用批取的刻画测试。
 
 把两侧既有过滤条件各自钉住（核对结果：不一致，属既有口径，本批不统一、留待维护者决策）：
 - 单任务明细（_sub_item → 原 _scope_models_cost 现批取 _sub_models_cost_rows）：

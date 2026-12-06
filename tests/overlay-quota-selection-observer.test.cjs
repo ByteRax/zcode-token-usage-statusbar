@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { harness, Element } = require('./helpers/quota-chip-harness.cjs');
 
-/* 规则 32（specs/perf-lag-reduction.md）：额度选择观察器的精确预过滤。
+/* 规则 32：额度选择观察器的精确预过滤。
  * 夹具复用 quota-chip-harness（整 IIFE 执行 + instances 接缝），只补三样：
  *   ① 标记选择器的 querySelector 真实递归（原桩对未注册选择器返回新建空元素，永远真）；
  *   ② 对产品发起的 querySelectorAll('[data-testid="v4-model-config"]') 计数——产品里只有 readQuotaSelection

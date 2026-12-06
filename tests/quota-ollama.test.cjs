@@ -204,7 +204,7 @@ test("ollama: bad key 401 freezes as auth_failed", async () => {
 });
 
 test("ollama: env key activates key-only source; credential priority env > secrets > cfg", async () => {
-  /* 额度分级（specs/quota-tier-circuit-breaker.md）：ollama 改为 Tier 2 且 defaultOn:false——仅凭 env key
+  /* 额度分级：ollama 改为 Tier 2 且 defaultOn:false——仅凭 env key
    * 不再自动激活（开关回显为关），须在 ⚙ 面板显式打开（sources.ollama.enabled === true）；凭据优先级不变 */
   const lazy = ollamaClient({ env: { OLLAMA_API_KEY: "env-key" } });
   lazy.client.tick();
@@ -254,7 +254,7 @@ test("ollama: detect rejects non-https, lookalike hosts and local server; preset
   });
   const ad = a._adapters.find((x) => x.id === "ollama");
   assert.ok(ad, "ollama 适配器已注册");
-  assert.equal(ad.defaultOn, false, "额度分级后默认关闭：仅凭 key 不自动激活（specs/quota-tier-circuit-breaker.md）");
+  assert.equal(ad.defaultOn, false, "额度分级后默认关闭：仅凭 key 不自动激活");
   assert.equal(ad.tier, "experimental");
   assert.deepEqual(ad.envKeys, ["OLLAMA_API_KEY"]);
   assert.ok(ad.detect(j, "new-provider"), "https://ollama.com/v1 命中");

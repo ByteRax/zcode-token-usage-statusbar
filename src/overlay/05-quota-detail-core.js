@@ -1,4 +1,4 @@
-  /* ---------- 套餐额度消耗明细 · 纯逻辑分片（specs/quota-usage-details.md §2–§5、§10） ----------
+  /* ---------- 套餐额度消耗明细 · 纯逻辑分片 ----------
    * 三个账本互相独立：工具额度 / ZCode 官方 MCP 额度（服务端，次数）+ 本机调用记录（设备）。
    * 本分片只放无 DOM 的纯计算：范围窗口、summary 归一化（null 传播与超额标记）、对照行、
    * CSV 防公式注入、回包信封校验、分类色与文案映射、快照热力月历。DOM 门面见
@@ -10,7 +10,7 @@
     function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
     /* 分类注册表（§5.4 精确名单的展示面）：zh/en 文案、分类色、可信级别。
-     * 分类色与下面的种类强调色是业务色：设计系统不变量规定分类色不并入语义 Token（specs/ui-design-system.md），
+     * 分类色与下面的种类强调色是业务色：设计系统不变量规定分类色不并入语义 Token，
      * 静态棘轮按 scripts/ui_consistency_baseline.json 的 exceptions 逐色精确豁免；新增分类色要同步登记。 */
     var CATS = {
       "search-prime": { zh: "联网搜索", en: "Web search", color: "#a78bfa", cls: "official" },

@@ -374,7 +374,6 @@
 
       // ---- 事件归约 ----
       function onTaskSnapshot(evt, t, cv, fx) {
-        try { FATAL.pc4Eng = String((evt && evt.sid || "?") + "|" + (evt && evt.phase || "?") + "@" + Math.floor(t)); } catch (eE0) { }
         var sid = typeof evt.sid === "string" ? evt.sid : "";
         if (!sid) return;
         var rec = s.tasks[sid];
@@ -438,7 +437,6 @@
         }
         // 首个合格工作状态排一次窗；其后由 displayed ack 重采样（D2 §2 Work flavor）
         var w = zuPc4WorkWindow(cv.companion.workMode);
-        try { FATAL.pc4Arm = String("busy:" + (busyAfter ? 1 : 0) + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|aw:" + (s.work.awaiting ? 1 : 0) + "|w:" + (w ? w.join("-") : "0") + "|mode:" + (cv.companion.workMode || "?") + "@" + Math.floor(t)); } catch (eA0) { }
         if (busyAfter && s.work.nextAt === null && s.work.awaiting === null && w) {
           s.work.nextAt = t + sampleInt(w[0], w[1]);
         }
@@ -882,7 +880,7 @@
         }
       }
       function evalWorkWindow(t, cv, fx) {
-        var dbg = function (why) { try { FATAL.pc4Work = why + "|na:" + (s.work.nextAt === null ? "N" : "S") + "|mode:" + (cv.companion.workMode || "?") + "|ph:" + (primaryTask() ? primaryTask().phase : "-") + "|act:" + (pickActor(false, true) || "0") + "|dnd:" + (isDndNow(cv) ? 1 : 0) + "|night:" + (inNightNow() ? 1 : 0) + "|foc:" + (s.presence.focused ? 1 : 0) + "@" + Math.floor(t); } catch (eW) { } };
+        var dbg = function (why) { };   // 诊断埋点已摘除（PC4 收口批）：生产分片不留逐拍拼串
         if (s.work.awaiting || s.work.nextAt === null || t < s.work.nextAt) { dbg("wait"); return; }
         var mode = cv.companion.workMode;
         if (mode !== "chatty" && mode !== "quiet") { s.work.nextAt = null; dbg("mode"); return; }

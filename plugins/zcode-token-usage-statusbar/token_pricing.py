@@ -563,7 +563,7 @@ def merge_model_costs(groups):
 
 # ---- 峰谷时段（按数据源口径分窗口；纯时间判定，不依赖价表与联网）----
 # DeepSeek 口径自 zcode-fox-widget pricing.mjs 移植；GLM Coding Plan 口径按官方
-# 说明补充（specs/peak-valley-time.md）。当前无运行时消费者，先落基座：快照展示
+# 说明补充。当前无运行时消费者，先落基座：快照展示
 # 与「按请求时刻选档计价/额度系数」都从这里取口径。
 
 # 各数据源的高峰窗口（北京时间小时区间）：
@@ -662,7 +662,7 @@ GLM_PLAN_V3_PEAK_FACTOR = {k: (0.5, 1.0) for k in GLM_PLAN_PEAK_FACTOR}
 _FLASH_PROMO_START = calendar.timegm((2026, 11, 24, 0, 0, 0)) - 8 * 3600   # 北京 2026-11-24 00:00:00
 _FLASH_PROMO_END = calendar.timegm((2026, 12, 25, 0, 0, 0)) - 8 * 3600     # 北京 2026-12-25 00:00:00（含 12.24 全天）
 # 模型名匹配用精确等值（小写化后比较），不用子串——防 GLM-5.3-FlashX 子串误命中
-# GLM-5.3-Flash；倍率徽标场景「未收录模型不显示」依赖这一语义（specs/peak-valley-time.md）
+# GLM-5.3-Flash；倍率徽标场景「未收录模型不显示」依赖这一语义
 
 
 def _is_flash_promo(time_sec):
@@ -701,7 +701,7 @@ def glm_plan_peak_factor(model, time_sec, plan_version=None):
 
 
 def peak_snapshot_segment(time_sec=None, version_override=None):
-    """桌面快照 peak 段（消费契约见 specs/model-peak-factor-badge.md）。
+    """桌面快照 peak 段（消费契约见 model-peak-factor-badge.md（git 历史））。
 
     返回 {"glm_plan": {"is_peak": bool, "next_change_at": int,
     "factors": [[模型键, 非高峰, 高峰], …], "factors_v3": [[模型键, 非高峰, 高峰], …],

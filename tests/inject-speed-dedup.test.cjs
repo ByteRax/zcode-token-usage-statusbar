@@ -405,10 +405,10 @@ test("rule 28: a wants read issued while an injection is in flight is discarded 
   await h.settle(200);                                        // 那一拍若发了查询（请求集是旧的），让它结算
   void procs;
   /* 补拍定时器只有一个（后到的排程覆盖先到的）：那一拍若按限频顺延过，就取顺延后的那个。
-   * 常驻 Python 的空闲停机定时器不是补拍——按常量排除（RESIDENT_IDLE_MS 随 specs/snapshot-revision-delta.md
+   * 常驻 Python 的空闲停机定时器不是补拍——按常量排除（RESIDENT_IDLE_MS 随 snapshot-revision-delta.md（git 历史）
    * 调整过，写死 30s 会让这里误取停机定时器当成补拍） */
   const idleMs = h.evalCode('RESIDENT_IDLE_MS');
-  /* 常驻空闲保留时长按规格钉区间（specs/snapshot-revision-delta.md §2：30s → 120s，冷启动 ~1.5–2s 不该落在
+  /* 常驻空闲保留时长按规格钉区间（snapshot-revision-delta.md（git 历史） §2：30s → 120s，冷启动 ~1.5–2s 不该落在
    * 读回答间隙之后）：不得回退到 30s，也不得无限占驻 */
   assert.ok(idleMs >= 120000 && idleMs <= 600000, "resident idle retention stays in the [120s, 10min] spec band, got " + idleMs);
   const delay = h.timerDelays().find((d) => d !== idleMs);
@@ -459,7 +459,7 @@ test("rule 27: need-full-snapshot clears the window record and immediately re-pu
   /* 没有最近成功快照时如实回执，不推空帧 */
   const fresh = harness(); await flush();
   const w2 = fresh.windows[0];
-  w2.pushes.length = 0;     // 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳（specs/quota-independent-of-stats.md）
+  w2.pushes.length = 0;     // 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳
   w2.queue.push({ action: "need-full-snapshot", requestId: "nf-2" });
   await fresh.api.pollPluginRequests(); await flush();
   assert.ok(w2.results[0].includes('"ok":false') && w2.results[0].includes("no snapshot"), w2.results[0]);

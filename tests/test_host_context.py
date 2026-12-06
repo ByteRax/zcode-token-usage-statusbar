@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """RaxBox Foundation Phase II S03：HostContext、五态能力与严格只读查询
-（specs/raxbox-foundation.md §3.2；验收矩阵 C01-C06）。
+。
 
 锁定：
 - C01 HostContext 不可变/opaque + usage-v1 真实 CLI 链（default_context → capability

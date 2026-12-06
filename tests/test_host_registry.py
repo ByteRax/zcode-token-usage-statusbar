@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""RaxBox Foundation P03 host registry 契约测试（specs/raxbox-foundation.md §3）。
+"""RaxBox Foundation P03 host registry 契约测试。
 
 验收矩阵 H01-H06：显式 host/agent 优先级、双宿主并存默认 zcode、未知宿主 fail-closed、
 能力域投影无假零、per-call 路由不写进程覆盖（H05，见 H02 类内用例）、registry 纯函数

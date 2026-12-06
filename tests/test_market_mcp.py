@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""market_mcp.py 的 stdio 契约回归（MC-MCP 域，specs/market-center.md §8 / G14）。
+"""market_mcp.py 的 stdio 契约回归（MC-MCP 域）。
 
 假网关线程实现总纲 §4.2 的线上协议（AF_UNIX，一次握手一次请求），market_mcp.py 以
 子进程运行（ZCODE_PLUGIN_DATA 指向含 market/owner.json 与 market/auth 的临时目录），
@@ -187,7 +187,7 @@ class McpProc(object):
             self.p.kill()
 
 
-@unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）；"
+@unittest.skipIf(sys.platform == "win32", "行情引擎本阶段不在 Windows 上运行；"
                    "假网关用的 AF_UNIX 套接字在 Windows 标准库里也没有")
 class MarketMcpContract(unittest.TestCase):
     """每例起一套独立的假网关 + 临时数据目录 + MCP 子进程。"""
@@ -373,6 +373,77 @@ class MarketMcpContract(unittest.TestCase):
         all_out = "".join(self.proc.stderr)
         self.assertNotIn(TOKEN, all_out, "认证材料原文不得出现在 stderr")
         self.assertNotIn(self.endpoint, all_out, "端点路径不进诊断")
+
+
+    def test_trailing_newline_rejected_by_id_and_cursor_regex(self):
+        # Python 正则 `$` 会匹配尾随换行之前的位置；ID_RE / CURSOR_RE 必须用 `\Z` 严格锚定串尾
+        seen = len(self.gateway.requests)
+        r1, p1 = self.proc.call("market_quote", {"instrumentId": "commodity:spot:XAUUSD\n"}, req_id=90)
+        self.assertTrue(r1["result"]["isError"])
+        self.assertEqual(p1["error"]["code"], "invalid-input")
+        r2, p2 = self.proc.call("market_news", {"cursor": "cur1\n"}, req_id=91)
+        self.assertTrue(r2["result"]["isError"])
+        self.assertEqual(p2["error"]["code"], "invalid-input")
+        self.assertEqual(len(self.gateway.requests), seen, "带尾随换行的入参不得到达网关")
+
+    def test_write_line_checks_utf8_bytes_and_maps_socket_errors(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("market_mcp_mod", str(MCP_PATH))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class _BoomSock(object):
+            def __init__(self, exc):
+                self._exc = exc
+
+            def sendall(self, data):
+                raise self._exc
+
+        # 多字节 UTF-8 字符：字符数 <= limit 但编码后字节数 > limit，必须按 bad_frame 拒绝
+        io_size = mod._LineIO(sock=_BoomSock(AssertionError("should not send")))
+        with self.assertRaises(mod.GatewayError) as ctx:
+            io_size.write_line("中" * 5, 10)  # 5 chars, 15+1=16 UTF-8 bytes > 10
+        self.assertEqual(ctx.exception.code, "bad_frame")
+
+        # 写入阶段对端断开 / 超时应与 read_line 同口径映射为 no_owner / timeout
+        io_pipe = mod._LineIO(sock=_BoomSock(BrokenPipeError(32, "Broken pipe")))
+        with self.assertRaises(mod.GatewayError) as ctx:
+            io_pipe.write_line("ok", 64)
+        self.assertEqual(ctx.exception.code, "no_owner")
+
+        io_to = mod._LineIO(sock=_BoomSock(socket.timeout("timed out")))
+        with self.assertRaises(mod.GatewayError) as ctx:
+            io_to.write_line("ok", 64)
+        self.assertEqual(ctx.exception.code, "timeout")
+
+
+    def test_unhashable_tool_name_and_deep_json_do_not_crash_server(self):
+        # 不可哈希的 params.name（list/dict）与极深嵌套 JSON 不得带崩常驻 MCP server
+        self.proc.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 92, "method": "tools/call",
+                                             "params": {"name": ["bad"], "arguments": {}}}) + "\n").encode("utf-8"))
+        self.proc.p.stdin.flush()
+        r1 = json.loads(self.proc.lines.get(timeout=5).decode("utf-8"))
+        self.assertEqual(r1["id"], 92)
+        self.assertEqual(r1["error"]["code"], -32602)
+
+        deep = "[" * 1500 + "]" * 1500 + "\n"
+        self.proc.p.stdin.write(deep.encode("utf-8"))
+        self.proc.p.stdin.flush()
+        r2 = json.loads(self.proc.lines.get(timeout=5).decode("utf-8"))
+        # 深 JSON 是合法数组：json.loads 迭代解析不炸 → 非对象 → 批次拒绝 -32600（JSON-RPC 2.0 数组=batch）
+        self.assertEqual(r2["error"]["code"], -32600)
+
+        # 真·解析失败（残缺帧）才走 -32700 parse error：截断的深数组
+        broken = "[" * 1500 + "[1," + "\n"
+        self.proc.p.stdin.write(broken.encode("utf-8"))
+        self.proc.p.stdin.flush()
+        r2b = json.loads(self.proc.lines.get(timeout=5).decode("utf-8"))
+        self.assertEqual(r2b["error"]["code"], -32700)
+
+        # 确认进程仍活着可正常响应 ping
+        r3 = self.proc.request("ping", {}, req_id=93)
+        self.assertEqual(r3["id"], 93)
+        self.assertEqual(r3["result"], {})
 
 
 if __name__ == "__main__":

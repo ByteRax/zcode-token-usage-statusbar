@@ -1,4 +1,4 @@
-/* src/overlay/05-market-settings.js —— ⚙「市场行情」分区（specs/market-settings-panel.md §4）。
+/* src/overlay/05-market-settings.js —— ⚙「市场行情」分区。
  * 分区 HTML / 点击·change 委托 / 回填 / market-config-get·set·reset 接线。09 分片的面板级委托按
  * .zu-mkt 根认领后调用（同 05-resmon-settings 模式：zuMktSettingsSync(panel) / zuMktSettingsClick(el) /
  * zuMktSettingsChange(el) / zuMktSecActive(panel)）；配置与状态的事实源是运行目录 market-config.json /

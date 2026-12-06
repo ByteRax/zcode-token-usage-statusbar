@@ -114,7 +114,7 @@ class ServeStdinTests(unittest.TestCase):
         self.assertTrue(row["remote_missing"])
 
     def test_push_rev_stable_within_process_and_fresh_per_process(self):
-        """规则 27（specs/perf-lag-reduction.md）真子进程对照：同一常驻进程内缓存命中 rev 不变，
+        """规则 27真子进程对照：同一常驻进程内缓存命中 rev 不变，
         换一个进程必换号（主进程据此保证新进程首帧全量）；lean 请求与远端子查询的 stdout
         既不带两个增强字段、也不带它们的 rev（契约不变）。"""
         self.seed_db()
@@ -166,7 +166,7 @@ class ServeStdinTests(unittest.TestCase):
         proc.communicate()
 
     def test_serve_since_omits_unchanged_blocks(self):
-        """按修订下发（specs/snapshot-revision-delta.md）真子进程对照：serve 请求带 since 时
+        """按修订下发真子进程对照：serve 请求带 since 时
         修订未变的块只回 field_rev 省略块体；修订不同（真算换代）回新块与新 rev；since 形状
         非法一律当无 since（输出与不带 since 一致）。一次性 json 子命令不解析 since（硬边界）。"""
         import sqlite3
@@ -236,7 +236,7 @@ class ServeStdinTests(unittest.TestCase):
     def test_serve_no_since_matches_one_shot_desktop_frame(self):
         """无 since 的 serve 帧与一次性 json 桌面帧同构（同门控同序列化）：剥掉跨进程必异的
         rev 串后逐字段相等——不带 since 的输出路径没有因增量协议引入任何形状漂移。
-        （对改前基线的逐字节对照属开发期一次性验收，见 specs/snapshot-revision-delta.md §4a。）"""
+        （对改前基线的逐字节对照属开发期一次性验收，见 snapshot-revision-delta.md（git 历史） §4a。）"""
         self.seed_db()
         env = isolated_env(self.home)
         request = (json.dumps({"sids": ["s1"], "scopes": []}) + "\n").encode("utf-8")

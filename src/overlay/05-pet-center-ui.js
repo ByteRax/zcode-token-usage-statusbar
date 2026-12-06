@@ -251,7 +251,7 @@ function zuPetCenterHubHtml() {
   var lab = '<div class="zu-pet3-pane" data-pane="lab" id="zu-pet4-pane-lab" hidden><div class="zu-lab-host"></div></div>';
   return '<div class="zu-pet4-hub">' + tabs + roster + companion + env + lab + "</div>";
 }
-/* ---------- hub 样式（四区新增类名的最小样式面；宿主颜色一律语义 Token 包装，specs/ui-design-system.md。
+/* ---------- hub 样式（四区新增类名的最小样式面；宿主颜色一律语义 Token 包装。
  * 06 分片不归本代理改：这里按「菜单 JS 侧先带内联 no-drag 兜底」的既有先例，在挂载时注入一次
  * <style>，dispose（旧代收尾）摘除；复用 .zu-settings-card/.zu-pet3-* 既有规则，只补布局与选择态。） ---------- */
 var zuPetCenterStyleEl = null;

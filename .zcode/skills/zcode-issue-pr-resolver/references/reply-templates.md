@@ -1,16 +1,14 @@
 # 回复模板
 
-先合并，后回复，再关闭。语言跟随提交者；英文提交者就把同样的结构译成英文，命令、文件名、字段名保留原文。风格可对照已关闭的 issue #40、#56 的回复：`python3 -B "<triage.py 的绝对路径>" show 56`（输出经过净化，维护者的回复带 `关系 OWNER`；不要直接用 gh 取评论原文）。
-
 ## 开头先 @ 对应的人
-
-每条回复的第一行以 `@<登录名> ` 开头：issue 下 @ 作者，外部 PR 下 @ 贡献者（整合 PR 致谢、被取代的原 PR 同此）。上面拿来对照风格的 #40、#56 是这条规则之前发的，首行没有 `@`，其余写法照旧。
+每条回复的第一行以 `@<登录名> ` 开头：issue 下 @ 作者，外部 PR 下 @ 贡献者（整合 PR 致谢、被取代的原 PR 同此）。
 
 - 登录名只从 `python3 -B "<triage.py 的绝对路径>" show N` 的净化输出里取：`▶ 作者 @login` 那一行（issue 与 PR 都有）。核对后再写，不凭记忆或正文里的显示名拼——GitHub 的 `@` 只认登录名。
 - 已发出的回复漏了 `@`：改原评论补上，不另发一条只有 `@` 的评论。评论 id 是 `gh issue comment` / `gh pr comment` 输出链接里 `#issuecomment-` 后面的数字：`gh api --method PATCH repos/ByteRax/zcode-token-usage-statusbar/issues/comments/<评论 id> -F body=@<改好的正文文件>`，改完回读。
 
-## 选哪个模板
+- 已发回复漏 @：改原评论补上（PATCH issues/comments/<id> -F body=@文件，评论 id 取自输出链接），不另发只有 @ 的评论。
 
+## 选哪个模板
 先用 `triage.py released <合并提交或已含修复的提交>` 判断发版状态，再按结论选：
 
 | 情形 | 模板 |
@@ -25,7 +23,6 @@
 | 有设计分叉，需要先征询提出者 | F |
 
 ## 命令
-
 评论正文写进临时文件，不放进 worktree：
 
 ```bash
@@ -35,16 +32,15 @@ gh issue view N --repo ByteRax/zcode-token-usage-statusbar --json state,comments
 gh pr comment N --repo ByteRax/zcode-token-usage-statusbar --body-file /tmp/ztus-pr-N-reply.md        # 外部 PR
 ```
 
-被合并的 PR 本身已自动关闭，无需再关；以「整合 PR」方式合入时才需要 `gh pr close N --repo ByteRax/zcode-token-usage-statusbar`。issue 若已随 PR 合并被自动关闭（PR 正文写了 `Fixes #N`），只发评论，不再 `close`。
+- 回读命令：gh issue view 取 state 与自己最后一条评论，核对第一行以 @ 开头、格式和链接。
 
 ## A 已修复
-
 ```markdown
 @<作者登录名> 感谢这份报告——<点名具体价值：定位到的根因 / 提供的日志 / 复现步骤>。
 
 **根因**：<一两句>
 
-**修复**（已合入 main，PR #<号>，提交 <7 位 SHA>）：
+**修复**（已合入 main，PR <号>，提交 <7 位 SHA>）：
 - <要点一>
 - <要点二>
 
@@ -81,8 +77,10 @@ gh pr comment N --repo ByteRax/zcode-token-usage-statusbar --body-file /tmp/ztus
 
 不涉及主进程文件时删掉「注意」段；没有真实环境差异时删掉「验证范围」里的后半句，不要硬写。
 
-## B 信息不足
+- 模板 A 结构：@开头、点名价值、根因、修复（PR+SHA）、如何获取二选一、注意（冷文件需完全退出重启）、验证范围、欢迎重开。
+- 已发版：先只读核对渠道清单（gh api contents/marketplace.json?ref=plugin-releases 解出 version/url）；版本相等写市场更新文案，渠道落后写「Release 已发布，更新渠道清单尚未同步」，不说会自动更新。
 
+## B 信息不足
 ```markdown
 @<作者登录名> 感谢反馈。目前还无法定位，需要补充：
 1. <具体项：版本号 / 操作系统 / 哪份日志的哪几行 / 复现步骤>
@@ -94,18 +92,12 @@ gh pr comment N --repo ByteRax/zcode-token-usage-statusbar --body-file /tmp/ztus
 追问要具体到文件路径和命令，不要写「请提供更多信息」。
 
 ## C 重复、设计如此、已修好
-
 ```markdown
 @<作者登录名> 感谢反馈。<理由：与 #M 是同一问题 / 已在 main 修复（提交 <SHA>，<未发版，或随 vX.Y.Z 发布>）/ 属于设计如此（依据：<AGENTS.md 条目或文档>）>。
 <指向：重复项链接或修复提交>。先关闭；如果你的场景和上面不同，欢迎补充后重新打开。
 ```
 
-重复用 `--duplicate-of M` 关闭，设计如此或不计划用 `--reason "not planned"`，已修复用 `--reason completed`。
-
-「已在 main 修好」的变体：在上面的正文里写明修复提交，并补上 A 里的「如何获取」（未发版/已发版二选一，已发版先核对渠道清单）；涉及主进程冷文件时补「注意」重启那一段，验证范围按实际写。
-
 ## D 外部 PR 合并致谢
-
 ```markdown
 @<贡献者登录名> 感谢这个 PR——<点名具体价值：例如对客户端源码的逆向核对、实机验证、测试覆盖>。
 
@@ -113,15 +105,16 @@ gh pr comment N --repo ByteRax/zcode-token-usage-statusbar --body-file /tmp/ztus
 1. <问题与修复>
 2. <……>
 
-合并方式：<merge commit，保留你的提交与署名 / 整合 PR #<号>（保留你的提交，在其上追加了修复）>。
+合并方式：<merge commit，保留你的提交与署名 / 整合 PR <号>（保留你的提交，在其上追加了修复）>。
 
 <验证范围与已知残留，按实际写>
 ```
 
 以「整合 PR」方式合入时，在原 PR 下写明合入的 PR 号与提交，保留其署名，然后 `gh pr close N --repo ByteRax/zcode-token-usage-statusbar`。
 
-## E 外部 PR 不合并
+- 模板 D：致谢+review 修复清单+合并方式+验证范围；整合 PR 时在原 PR 下写明合入 PR 号与提交、保留署名、然后 close。
 
+## E 外部 PR 不合并
 方向不符、有安全问题或质量不足时，说明具体原因与可行的改法，礼貌致谢后再决定关闭还是保持开放等其修改，**这一步交给用户决定**，不替用户关闭。
 
 ```markdown
@@ -132,7 +125,6 @@ gh pr comment N --repo ByteRax/zcode-token-usage-statusbar --body-file /tmp/ztus
 涉及安全疑点时只陈述事实（哪一行做了什么），不做动机推测。
 
 ## F 设计分叉，征询提出者
-
 需求有几种做法、取舍会影响范围时，不擅自选方案，也不合并；先在 issue 下征询，最终报告里请用户决策。
 
 ```markdown

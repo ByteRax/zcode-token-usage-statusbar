@@ -276,6 +276,11 @@ test('tooltip: speed rows + bar summary gated by per-cell toggles + legend + set
   tip.listeners.get('click')[0]({ target: subFake, stopPropagation() {} });
   const subp = h.body.children.find(e => e.classList.contains('zu-sub-pop'));
   assert.ok(subp && subp.classList.contains('open'), 'unified sub popover opened from the tooltip row');
+  // 「只走 pinned」的行为证据（不读闭包里的 subPopMode）：精简入口再点一次即收。若入口只开 preview，
+  // 第二次点击会升级成 pinned 而不是收起
+  chip.listeners.get('mouseenter')[0].call(chip);   // 真实路径：点行会先收 tooltip，重新悬停后才会点第二下
+  tip.listeners.get('click')[0]({ target: subFake, stopPropagation() {} });
+  assert.ok(!subp.classList.contains('open'), 'compact sub entry opens pinned: a second activation closes it');
   // 右键 chip 直开设置（用户规格 2026-11-09）：镜像 .tps-cfg 路径——先收 tooltip 再开面板
   panel.classList.remove('open'); gear.setAttribute('aria-expanded', 'false');   // 复位上一用例打开的面板
   chip.listeners.get('mouseleave')[0].call(chip);

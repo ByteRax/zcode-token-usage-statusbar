@@ -507,7 +507,7 @@ test("local mobile toggle merges one nested key, broadcasts truth and revokes pr
   await h.poll();
   assert.equal(h.writes.length, 1);
   // The toggle goes through the unified Python resolver like every other updateConfig call site
-  // (specs/managed-python-runtime.md §6): an argv object, never the raw python_path string — on a
+  // (managed-python-runtime.md（git 历史） §6): an argv object, never the raw python_path string — on a
   // machine whose python_path went stale this save would otherwise fail instead of falling back.
   assert.equal(typeof h.writes[0].python, "object");
   assert.equal(h.writes[0].python.exe, "custom-python");

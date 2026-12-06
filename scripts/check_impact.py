@@ -22,6 +22,21 @@ DEFAULT_RULES_PATH = Path(__file__).resolve().with_name("check_impact_rules.json
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/@^{}~-]+$")
 
+# 浮层族分片细化（specs/dev-loop-speed.md「按分片细化浮层族」）：check_deps.py 缺失或损坏
+# 时细化整体降级为不细化（保持既有选择），绝不影响选测主流程
+try:
+    import check_deps
+except (ImportError, SyntaxError):
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import check_deps
+    except (ImportError, SyntaxError):   # 语法错误不是 ImportError：坏掉的 check_deps 不能让选测整个崩掉
+        check_deps = None
+
+_OVERLAY_PART_PATH_RE = re.compile(r"^src/overlay/([0-9]{2}-[A-Za-z0-9_-]+\.js)$")
+_BUILD_OVERLAY_SCRIPT = "scripts/build_overlay.py"
+_FAM_OVERLAY_ID = "fam_overlay"
+
 
 def _normalize_rel(path_str):
     """统一转换为仓库相对 POSIX 路径表达。"""
@@ -430,6 +445,49 @@ def _is_single_py_test(path_str):
     return bool(name) and "/" not in name and name.startswith("test_") and name.endswith(".py")
 
 
+def _refine_overlay_selection(root_path, rules_cfg, changed_files, overlay_only):
+    # type: (Path, dict, list, set) -> tuple
+    """按浮层分片细化 fam_overlay 选中的 Node 测试（specs/dev-loop-speed.md）。
+
+    细化前提：改动里有 src/overlay/<分片>.js，且 scripts/build_overlay.py 没变（拼接器
+    变了产物变化可能与分片无关）。只对 overlay_only（仅由 fam_overlay 选中的 Node 测试）做依赖
+    归类，排除其中不依赖被改分片的 parts 型测试；同时被别的规则、单测试改动或单测试特例选中的
+    文件不在这里面——它们要验的是别处的变化，不能因为不依赖这次改的分片就被排除。
+    任何异常都降级为不细化。返回 (refine 字典或 None, 被排除文件的排序列表)。
+    """
+    if check_deps is None:
+        return None, []
+    changed_paths = [item["path"] for item in changed_files]
+    changed_parts = sorted({m.group(1) for p in changed_paths
+                            for m in [_OVERLAY_PART_PATH_RE.match(p)] if m})
+    if not changed_parts:
+        return None, []  # 没有分片变化（含只手改产物）：不细化
+    if _BUILD_OVERLAY_SCRIPT in changed_paths:
+        return None, []
+    fam_rule = next((r for r in rules_cfg.get("rules", ()) if r.get("id") == _FAM_OVERLAY_ID), None)
+    if not fam_rule:
+        return None, []
+    candidates = sorted(
+        f for f in overlay_only
+        if any(match_glob(f, g) for g in fam_rule.get("node_patterns", ()))
+    )
+    if not candidates:
+        return None, []
+    try:
+        kept, excluded = check_deps.refine_overlay_tests(root_path, candidates, changed_parts)
+    except Exception:
+        return None, []
+    excluded = sorted(set(candidates) - set(kept))
+    if not excluded:
+        return None, []
+    refine = {
+        "changed_parts": changed_parts,
+        "selected": len(candidates),
+        "excluded": len(excluded),
+    }
+    return refine, excluded
+
+
 def plan_impact(root, base_ref=None, rules_path=None):
     """只读评估改动影响范围，返回可解释、可序列化的完整计划字典。"""
     root_path = Path(root).resolve()
@@ -455,6 +513,8 @@ def plan_impact(root, base_ref=None, rules_path=None):
         "selected_python_files": list(discovered_py),
         "selection_skipped_node": 0,
         "selection_skipped_python": 0,
+        "refined_out_node": [],
+        "refine": None,
         "explain": [],
     }
 
@@ -492,6 +552,8 @@ def plan_impact(root, base_ref=None, rules_path=None):
     quick_ids = set()
     selected_node = set()
     selected_py = set()
+    # 浮层族选中的 Node 测试，与别处（其它规则、单测试改动、单测试特例）选中的分开记：细化只许动前者独占的部分
+    overlay_rule_node, other_rule_node = set(), set()
     docs_only_paths = []
     non_docs_paths = []
 
@@ -530,6 +592,7 @@ def plan_impact(root, base_ref=None, rules_path=None):
                     plan["fallback_reason"] = f"empty_rule_pattern:{rule['id']}:{','.join(missing_pats)}"
                     return plan
                 selected_node.update(n_hits)
+                (overlay_rule_node if rule["id"] == _FAM_OVERLAY_ID else other_rule_node).update(n_hits)
                 selected_py.update(p_hits)
                 plan["explain"].append({
                     "path": p,
@@ -545,6 +608,7 @@ def plan_impact(root, base_ref=None, rules_path=None):
             if _is_single_node_test(p):
                 if p in discovered_node:
                     selected_node.add(p)
+                    other_rule_node.add(p)
                 elif "D" in statuses or "R_OLD" in statuses:
                     # 删除或重命名旧测试文件：保守升级全量（避免删掉契约守护用例）
                     plan["fallback_reason"] = f"deleted_or_renamed_test:{p}"
@@ -586,6 +650,7 @@ def plan_impact(root, base_ref=None, rules_path=None):
                     plan["fallback_reason"] = f"empty_special_pattern:{p}"
                     return plan
                 selected_node.update(n_hits)
+                other_rule_node.update(n_hits)
                 selected_py.update(p_hits)
                 plan["explain"].append({"path": p, "rule": "single_test_special", "reason": special.get("reason", p)})
             continue
@@ -611,6 +676,15 @@ def plan_impact(root, base_ref=None, rules_path=None):
         plan["selection_skipped_node"] = len(discovered_node)
         plan["selection_skipped_python"] = len(discovered_py)
         return plan
+
+    # 按浮层分片细化 fam_overlay 的 Node 选择（规则并集之后、占比阈值之前；
+    # 阈值用细化后的集合算）
+    refine, refined_out = _refine_overlay_selection(root_path, rules_cfg, changes["files"],
+                                                  overlay_rule_node - other_rule_node)
+    if refined_out:
+        selected_node.difference_update(refined_out)
+        plan["refine"] = refine
+        plan["refined_out_node"] = refined_out
 
     # 阈值回退检查：选测占比过高直接走 FULL_FALLBACK
     thresholds = rules_cfg.get("full_fallback_thresholds", {})
@@ -665,6 +739,14 @@ def format_plan_summary(plan):
         lines.append(f"[规则] {', '.join(plan['matched_rules'])}")
     if plan.get("required_quick_ids"):
         lines.append(f"[预检] 必跑 {', '.join(plan['required_quick_ids'])}")
+    refine = plan.get("refine")
+    if refine:
+        parts_txt = "、".join(refine["changed_parts"])
+        lines.append(
+            f"[细化] 改动浮层分片 {len(refine['changed_parts'])} 个（{parts_txt}）："
+            f"浮层族选中 {refine['selected']} 个 Node 测试，"
+            f"排除其中 {refine['excluded']} 个不依赖这些分片的，剩 {refine['selected'] - refine['excluded']} 个"
+        )
     for entry in plan.get("explain", ())[:15]:
         lines.append(f"[范围] {entry['path']} -> {entry['rule']}（{entry['reason']}）")
     extra = len(plan.get("explain", ())) - 15

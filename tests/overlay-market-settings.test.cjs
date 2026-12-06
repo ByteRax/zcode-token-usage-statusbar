@@ -1,5 +1,5 @@
 'use strict';
-/* v635 市场行情设置分区（specs/market-settings-panel.md §3/§4）：05-market-settings 分片 VM 行为锁 ——
+/* v635 市场行情设置分区：05-market-settings 分片 VM 行为锁 ——
  * 分区渲染与排序（data 组、资源与性能中心之后）；控件 → patch 映射（逐源 market_providers、枚举与
  * 30–120 范围）；未准入源禁用且不发写入；三种提示（扩展未运行 / 需重启 / 文件损坏）；推送消费与
  * 热重载后重取；文案全过 L()（中英）；无凭据输入框；远控页不显示；恢复默认行内二次确认。

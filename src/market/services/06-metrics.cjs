@@ -8,7 +8,9 @@ function mktCreateMetrics(opts) {
   const ring = new Float64Array(capacity);
   let ringN = 0;
   let ringPos = 0;
-  const counters = { queries: 0, upstreamRequests: 0, cacheHits: 0, failures: 0, inflight: 0, queued: 0 };
+  /* ADR D22：providerExecutions = adapter execute 次数（只进诊断）；httpAttempts = 真实出网
+   * HTTP 次数（含重定向跳、翻页、协议握手，预算同口径）；queueFull = 队列硬上限拒绝次数。 */
+  const counters = { queries: 0, upstreamRequests: 0, cacheHits: 0, failures: 0, inflight: 0, queued: 0, providerExecutions: 0, httpAttempts: 0, queueFull: 0 };
 
   function recordLatency(ms) {
     ring[ringPos] = ms;

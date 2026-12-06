@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """scripts/model_load.py 的行为测试：临时用量库造数，核对阈值、默认模型判定与命令行退出码。
 
-阈值与 specs/review-agent-concurrency.md 一致（可同轮并发：默认模型子代理 ≥5 条且等首字中位 <5 秒；
+阈值与 review-agent-concurrency.md（git 历史） 一致（可同轮并发：默认模型子代理 ≥5 条且等首字中位 <5 秒；
 拥挤：主会话限流比例 ≥20%）。不碰真实用量库。
 """
 import contextlib

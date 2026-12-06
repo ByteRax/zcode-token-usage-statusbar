@@ -1,5 +1,5 @@
 'use strict';
-/* 05-pet-menu-ui 分片测试（specs/smart-pet-center-ui.md §7）：文档级单例右键菜单组件。
+/* 05-pet-menu-ui 分片测试：文档级单例右键菜单组件。
  * 纯 vm + 手工 DOM 桩（同 overlay-pet-library-ui 夹具风格）：不依赖 overlay.js 产物。
  * 覆盖：静态纪律、单例 open/close/isOpen、items 渲染与 disabled+reason、选择回调、
  * 二级子菜单（播放动画分类）、键盘（方向键/Esc/Tab/焦点还原）、外点/resize 关闭、
@@ -398,7 +398,7 @@ test('上游文本不进 HTML：标题/条目文本走 textContent；条目区�
   ctx.zuPetMenu.close();
 });
 
-/* ---------- 滚动条只在滚动时显示（v590，specs/smart-pet-center-ui.md §7） ---------- */
+/* ---------- 滚动条只在滚动时显示（v590） ---------- */
 function fakeWinTimers(win) {
   const T = { seq: 1, live: new Map() };
   win.setTimeout = (fn, ms) => { const id = T.seq++; T.live.set(id, { fn, ms }); return id; };
@@ -506,7 +506,7 @@ test('滚动条显隐：热更旧代的计时回调自己关闭菜单，不再�
   assert.equal(T.live.size, 0, '旧代不再挂计时器');
 });
 
-/* ---------- PC4 D5 菜单清单与快捷键门（specs/05-ui-ux.md §交互细节） ---------- */
+/* ---------- PC4 D5 菜单清单与快捷键门 ---------- */
 function loadD5(ctx) {
   // 同源码再入一次只取新增符号（本文件上方 load(ctx) 已把 zuPetMenu 装进 ctx；D5 符号同文件）
   load(ctx);

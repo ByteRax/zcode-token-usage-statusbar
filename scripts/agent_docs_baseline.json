@@ -1,0 +1,50 @@
+{
+ "max_bytes": {
+  ".zcode/skills/distill-project-memory/SKILL.md": 3848,
+  ".zcode/skills/distill-project-memory/references/distillation.md": 2012,
+  ".zcode/skills/source-feature-adaptation/SKILL.md": 10241,
+  ".zcode/skills/source-feature-adaptation/references/agent-briefs.md": 2216,
+  ".zcode/skills/source-feature-adaptation/references/feature-mapping.md": 1113,
+  ".zcode/skills/source-feature-adaptation/references/parallel-playbook.md": 4766,
+  ".zcode/skills/source-feature-adaptation/references/platform-orchestration.md": 1345,
+  ".zcode/skills/source-feature-adaptation/references/validation-checklist.md": 2676,
+  ".zcode/skills/zcode-github-release/SKILL.md": 23974,
+  ".zcode/skills/zcode-github-release/references/post-release.md": 8842,
+  ".zcode/skills/zcode-github-release/references/pre-publish-checks.md": 5071,
+  ".zcode/skills/zcode-github-release/references/publish-failures.md": 7092,
+  ".zcode/skills/zcode-github-release/references/release-contract.md": 715,
+  ".zcode/skills/zcode-github-release/references/release-notes.md": 5440,
+  ".zcode/skills/zcode-github-release/references/update-log-delivery.md": 7820,
+  ".zcode/skills/zcode-health-review/SKILL.md": 7169,
+  ".zcode/skills/zcode-health-review/references/adversarial-review.md": 5293,
+  ".zcode/skills/zcode-health-review/references/check-catalog.md": 2290,
+  ".zcode/skills/zcode-health-review/references/findings-workflow.md": 4133,
+  ".zcode/skills/zcode-issue-pr-resolver/SKILL.md": 29046,
+  ".zcode/skills/zcode-issue-pr-resolver/references/external-pr.md": 17853,
+  ".zcode/skills/zcode-issue-pr-resolver/references/reply-templates.md": 8876,
+  ".zcode/skills/zcode-issue-pr-resolver/references/review-brief.md": 13731,
+  ".zcode/skills/zcode-prd-delivery/SKILL.md": 23792,
+  ".zcode/skills/zcode-review-fix-merge/SKILL.md": 12052,
+  "AGENTS.md": 995,
+  "docs/rules/bridge-remote.md": 3710,
+  "docs/rules/docs.md": 3362,
+  "docs/rules/host-engine.md": 3015,
+  "docs/rules/install-release.md": 10834,
+  "docs/rules/market.md": 5162,
+  "docs/rules/overlay-ui.md": 11399,
+  "docs/rules/quota.md": 2327,
+  "docs/rules/repo-workflow.md": 6219,
+  "docs/rules/smart-pet.md": 7094,
+  "docs/rules/tests.md": 15320
+ },
+ "note": "check_agent_docs.py 的只降不升基线：逐 (检查, 文件) 记存量违规条数，逐文件记字节上限；日常用 --update-baseline 收紧，确需变长或新增豁免时用 --write-baseline 并在评审里说明",
+ "violations": {
+  "duplicate_block": {
+   ".zcode/skills/zcode-issue-pr-resolver/SKILL.md": 1,
+   ".zcode/skills/zcode-issue-pr-resolver/references/external-pr.md": 1
+  },
+  "duplicate_sentence": {
+   ".zcode/skills/zcode-issue-pr-resolver/references/external-pr.md": 2
+  }
+ }
+}

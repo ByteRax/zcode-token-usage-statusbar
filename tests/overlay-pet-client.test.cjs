@@ -52,6 +52,14 @@ function makeHarness(opts) {
 const b64 = (s) => Buffer.from(s, 'binary').toString('base64');
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms) {
+  const dl = Date.now() + ms;
+  for (;;) {
+    if (fn()) return;
+    if (Date.now() > dl) throw new Error("until: 条件在时限内未满足");
+    await sleep(2);
+  }
+}
 
 test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单飞', async () => {
   let readyCount = 0;
@@ -511,7 +519,7 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
   assert.equal(dead.error, 'timeout');
 });
 
-/* Pet 3.0 集成接缝（主 Agent；specs/smart-pet-config.md / specs/smart-pet-behavior.md / specs/smart-pet-quota-notify.md）：
+/* Pet 3.0 集成接缝（主 Agent；smart-pet-config.md（git 历史） / smart-pet-behavior.md（git 历史） / smart-pet-quota-notify.md（git 历史））：
  * 行为/通知帧只透传给订阅者（帧字段平铺在订阅消息顶层，与本客户端其它推送同约定；zuPetBhv / zuPetNotify
  * 按顶层字段读），客户端不解析、不改自身库/配置状态；其它未知 kind 与无 protocol:1 的帧仍静默丢弃；
  * 公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
@@ -699,7 +707,8 @@ test('client: PC4 在途回执按 pc4Gen 防重生——dispose 结算 disposed�
   assert.equal(state.client.pc4View(), null, '视图缓存清空');
   const pending = state.requests[state.requests.length - 1];
   pending.done({ ok: true, protocol: 2, revision: 9, view: { companion: {} } });
-  await sleep(5);
+  for (let t = 0; t < 50 && settled.length < 1; t++) { await sleep(5); }
+
   assert.equal(settled.length, 1, '换代（pc4Gen++）后旧回执一律丢弃');
   assert.equal(state.client.get().pc4View, null);
 });

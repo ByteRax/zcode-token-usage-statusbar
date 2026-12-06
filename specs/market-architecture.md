@@ -1,6 +1,6 @@
 # 市场行情中心 · 架构与生命周期细则（S1 冻结，Draft）
 
-> **状态：Draft（未合并、未部署）。** 上游真值：总纲 `specs/market-center.md`（§2 的 D01–D16 结论、
+> **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D17–D30）。** 上游真值：总纲 `specs/market-center.md`（§2 的 D01–D16 结论、
 > §4 冻结接口、§6 预算、§7 错误码以总纲为准）；本文只做论证与实现级细化，冲突时改本文。
 > 证据记法：`pub:` 宿主公开源码（zai-org/ZCode @ `a4b44451`）；`asar:` / `cli:` 已安装客户端
 > 4.1.2（Electron 44.7.0）的 `app.asar` / `glm/zcode.cjs` 的 `LC_ALL=C grep -a` 命中；`repo:` 本仓。
@@ -58,6 +58,21 @@
 - **D14 Mock 只存在于测试**。备选：`JIN10_MOCK` 类环境变量——生产进程读到即可能把 mock 当真实数据；扩展进程 env 白名单虽不含它（`pub:` §12.1），防御仍按「生产代码无 mock 路径」。证据：工作包 SECURITY §1、DATA_CONTRACT「Mock 只用于测试」。代价：测试注入走 `deps.transport`/`deps.registry`（总纲 §4.1），无运行时开关。
 - **D15 事件循环卫生**。备选：同步解析——扩展进程被阻塞 → 宿主 15s 存活探测超时 → **整进程被杀**，insights / context 一起重启（§1 表 #9）。证据：`pub:` §12.1 存活探测由事件循环回应；`repo:` extension-main.cjs:42 `sleepSync` 上限 ~100ms 是现有上限先例，本模块收紧到 50ms。代价：解析 / 解码必须分片（§9）。
 - **D16 工作包原型数据与截图只作设计参考**。备选：把原型数据 / 真实上游响应提交进仓库——工作包明确禁止（DESIGN.md、SECURITY §8）。证据：工作包 README「HTML 仅模拟交互」。代价：QA 截图须真实渲染产物。
+- **D17 快讯游标对外只交付不透明句柄字符串（2026-12-06，V3.1 工作包 P1-03/M12）**。备选：交付 `{providerId, queryHash, opaque}` 结构对象——把服务端绑定语义外泄给页面 / 模型消费方，且页面只需要「续页令牌」这一个能力；现状（游标不出 `data`、投影恒 null、「加载更多」永久禁用）是两头都没交付。决定：`data={items,hasMore,cursor,reset?}`，`cursor` 为服务层铸造 ≤64 字符不透明句柄，绑定注册表 ≤128 条 / TTL 30 分钟 / LRU，`clearCache()` 同步清，失效句柄回新首屏 + `reset:true` 不报错（数据契约 §3 NewsPage）。代价：注册表常驻 ≤128 条句柄（可忽略内存）。
+- **D18 投影层 error+data 并存必须保留数据（2026-12-06，V3.1 工作包 P1-02）**。备选：维持「`error` 非空即丢弃 `data`」——引擎按总纲 §7 在全部候选失败时返回 last-good（`data` 非空 + `error` + `stale`），投影丢弃后页面既看不到保底值也看不到 stale 徽标，报价失败还把 overview 整节连坐清空。决定：各分节保留 `data` 并同时携带 `error` 与 `quality`；overview 四区块独立降级不连坐（架构分册 §4.1）。代价：页面要在「数据+错误」双态下渲染（`specs/market-ui.md` §2 状态表已有 stale/错误码条目，无新增形状）。
+- **D19 手动刷新以完整 spec 透传（2026-12-06，V3.1 工作包 E03）**。备选：维持字符串 scope——引擎 `L.refresh({scope, instrumentId})` 到服务层只剩 `service.refresh("watchlist")`，`instrumentIds` 落在查询顶层被参数白名单拒绝，自选手动刷新在 owner 上恒 `invalid_data`、quote 范围 0 任务空转、peer 与 owner 行为分叉。决定：`service.refresh(spec)` 接受 `{scope, instrumentId?, range?}`，`watchlist` 刷新配置自选（非硬编码默认表），`instrumentIds` 一律入 `params`，owner / peer 同语义（架构分册 §4.2 refresh 行）。代价：服务层 refresh 需要知道当前配置自选——由 lifecycle 转发时携带，服务层不直接读配置文件。
+- **D20 BatchPlanner 按源×能力拆批（2026-12-06，V3.1 工作包 P1-04）**。备选：维持「要求单源覆盖全部 ids 才进候选链」——混合自选（XAU+USDCNH+SPX）在无金十凭据时整批 `no-approved-provider`，单项失败拖垮整批；现状规格甚至把旧行为写成了契约。决定：规划器按「声明 batch ∧ 覆盖该资产」把 ids 分组到源，每组一次请求、组间并行、组失败只让该组回退（候选 3 按组计），输出按输入原序逐项信封（引擎分册 §2.6，契约分册 §1 quote.batch 行同步修订）。代价：路由器新增规划函数；旧「32 品种单请求」用例（MC-SVC-19）改写为同源分组不增加请求数。
+- **D21 CLOSED 态真实上游超时按瞬败计数（2026-12-06，V3.1 工作包 P1-05）**。备选：维持 timeout→`recordInconclusive`——连续 3 次上游超时永不 OPEN，与引擎分册 §2.4「瞬时失败」清单自相矛盾。决定：`recordInconclusive` 只保留给半开/PROBING 的超时取消与「没到上游」的本地结算（排队取消、deadline-exhausted）；到上游的真实 timeout 在 CLOSED 态走 `recordFailure`。代价：无（实现向既有规格对齐）。
+- **D22 并发队列上限、waiter 可取消到期、预算按真实 HTTP 计（2026-12-06，V3.1 工作包 P1-06）**。备选：维持无界等待队列 + 按 execute 计预算——排队中的取消要等闸位腾出才结算、无队列上限、翻页/重定向漏计让限额被低估。决定：队列硬上限 64（满即拒 `queue-full`）；waiter 携带 `deadlineAt`+`AbortSignal`，取消/到点即时出队结算；reserve 与计数同同步临界区；预算按 transport 逐 HTTP 计数（`httpAttempts` 含重定向/翻页），`providerExecutions` 单独只进诊断（引擎分册 §2.5/§2.8 修订）。代价：budget 计数从 execute 迁到 transport 回调点，jin10 翻页消耗预算变多（上限不变，属更诚实口径）。
+- **D23 缓存键含 points、fresh 命中判定、批量逐项时效（2026-12-06，V3.1 工作包 P1-07）**。备选：维持分时键 `instrumentId|range` 与「命中不看 qualityRequirement」——480 点缓存会被 60 点请求命中并冒充、TTL 内 delayed 缓存被 fresh 查询当作新鲜交付、批量质量用批内最新时间代表全体。决定：键补 `points`（日K `limit` 已有）；fresh 查询只接受 live 命中否则视同未命中；批量逐项独立 timing/quality，批次信封只汇总最差状态（引擎分册 §2.1/§2.2/§2.6 修订）。代价：分时桶键维度 +1（条目上限按品种×limit 口径不变）。
+- **D24 逐候选 epoch fence 与单源禁用中止（2026-12-06，V3.1 工作包 M14）**。备选：维持「链级坍缩凭据档」的 fence 快照——生产混档候选链（sina→tencent→jin10）坍缩为 `anon` 后，`setCredential("jin10")` 的 fence 查不到该键，jin10 在途旧结果照写缓存发事件；熔断记分也无代际校验。决定：每候选发起前记录实际源+实际档 epoch，结算前逐一校验；`applyConfig` 禁用单源即中止该源在途/排队（引擎分册 §2.6 修订）。代价：候选快照结构多两个 token，换取混档链的正确性。
+- **D25 配置锁租约与自选乐观并发控制（2026-12-06，V3.1 工作包 E05）**。备选：维持「mtime>10s 即删」+ reorder 无版本——慢事务锁会被活持有着抢、两个窗口并发排序互相覆盖。决定：锁内容 `{pid, token, createdAt}`、释放须 token 匹配、残留回收须「mtime>10s 且（pid 已死或年龄>60s）+ inode 双 stat」；`market_watchlist.revision` 递增计数，`watch.reorder` 带 `expectedRevision`，冲突返回当前快照不落盘（设置面板分册 §2.2 修订）。代价：锁文件多两个字段、自选 schema 加一个键（缺省 0 前向兼容）。
+- **D26 凭据落盘事务 fail-closed 加固（2026-12-06，V3.1 工作包 M13）**。备选：维持就地 `writeFileSync`+chmod 静默忽略——中断留残缺 JSON、chmod 失败留明文（fail-open）、symlink/弱权限穿透。决定：同目录 0600 临时文件+rename 原子写；写前 lstat 校验（普通文件/本用户/非链接/0600），写后回读校验；chmod 失败删文件回错误（session-only 降级，不写明文）；读路径同校验按未设置处理。OS keychain 因宿主无扩展可用 API 证据而不采用（设置面板分册 §2.4 修订）。代价：凭据写入在异常权限环境下会明确失败（fail-closed 是验收要求的行为）。
+- **D27 逐源同意记录 consent 门（2026-12-06，V3.1 工作包 E06）**。备选：维持双层门（登记 APPROVED + 用户 enabled）——源准入状态变化后旧 `enabled:true` 无感联网（#694 场景）。决定：`market_provider_consents` 逐源记录 `{admission, at}`，启用源时同事务写入；引擎登记加第三道门「记录存在且 admission 等于当前登记状态」，不符 fail-closed 不联网，设置页标「需重新确认」；BLOCKED 第一道门不变（设置面板分册 §2.1/§3 修订）。代价：未发版无存量用户，升级后开发环境已开启的源需重新开启一次。
+- **D28 订阅需求供给修正（2026-12-06，V3.1 工作包 P1-08/E01）**。备选：维持 E 层恒 `visible`/`expiresAt:null`/七能力 demand + facade 整体拒绝不可排程能力 + 排程单 id 展开——视图需求对真引擎从未成功、排程的 quote.batch 全部 unavailable 并被误判停滞降频。决定：facade 过滤不可排程能力后接受；`collectDue` 给 `quote.batch` 传 `params.instrumentIds` 数组；E 发有界租约（60s/30s 续约）并在 `onDidClose` 停止；chip 与 view 需求挂载层合并；宿主无可见性事件如实记为能力缺口（引擎分册 §2.5 修订）。代价：视图关闭前的最后 30s 内需求仍有效（租约语义，可接受）。
+- **D29 能力感知图表投影与日K视图消费（2026-12-06，V3.1 工作包 E04/M11 + V31-14）**。备选：维持投影 `ranges` 恒 `supported:true`——页面禁用机制是死代码，provider 不支持的周期照点照崩。决定：`quotes` 投影的 `ranges[].supported`（与 `reason`）由引擎登记表按「provider 声明 ∧ 覆盖该资产」推导；快照入参新增 `ohlc?:boolean`，带参时投影附 `ohlc` 块（契约分册 §3 OHLCBar 数据侧已答的形状）或 `ohlc:null + ohlcReason`；行情页「日K」切换按能力矩阵禁用并给原因（UI 分册 §3/§8 修订）。代价：投影需要读登记表能力（挂载层已有 ADMISSION 镜像链路）；OHLC 查询按需不排程（缓存 10 分钟，总纲 §6）。
+- **D30 报价单点离群守卫对齐 16 自然日（2026-12-06，V3.1 工作包 M10 残留）**。备选：维持报价 `quoteMaxAgeMs=7` 自然日——超长假尾段最近收盘被整行丢弃呈错误态，与序列守卫 16 日口径分叉。决定：单点报价守卫放宽到 16 自然日，与 `provCheckIntradaySeries`/`provCheckOhlcSeries` 同源（契约分册「时间、单位」节修订）；超 16 日仍 `stale-time`。代价：无（仅放宽误杀）。
+- **D31 预警/像素伙伴/可选 Overlay 不在 V3.1 批次实施（2026-12-06，Release B 范围）**。备选：离线实现 alert engine 实验版——工作包允许「无实际授权源或实机通知证据保持预警禁用/实验离线」，但本批次无人值守环境拿不到：真实授权行情源的系统通知实机证据（G23/V31-20 要求真机通知）、宠物事件总线的宿主联调、以及用户对 Release B 的显式交付授权；同时总纲明确「目标不是追求代码数量」。决定：本批次不新增预警/宠物/可选 Overlay 模块，保持 Release A 已合并形态（预警入口本就不展示，UI 分册 §1）；交易时钟维持 `marketStatus=unknown` 诚实口径。G23/V31-20/G24 按 BLOCKED/NOT_RUN 如实记录，V31-21 的 overlay 互斥半边按 NOT_APPLICABLE（无 overlay 存在）+ 原生 chip 半边实测收集。代价：V3.1 交付声明不含 Release B 能力（最终发布仍 HOLD，见总纲 §10）。
 
 ## 3. 宿主接口精确形状（实现者对照）
 
@@ -201,9 +216,10 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 
 - 入参：`{ section, params? }`。
   - `section ∈ {"overview","watchlist","quotes","calendar","news","settings","diagnostics"}`（白名单外 → `invalid-input`）。
-  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId, range?:"1h"|"4h"|"1d" }`（`instrumentId` ≤128 字符，须在资产目录；`range` 缺省 `"1d"`）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..5, keyword?:≤32 }`；`news` `{ cursor?:≤64（同源游标）, keyword?:≤32 }`；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
+  - `params` 按 section：`overview` `{}`（固定 4–6 资产）；`watchlist` `{}`；`quotes` `{ instrumentId, range?:"1h"|"4h"|"1d", ohlc?:boolean }`（`instrumentId` ≤128 字符，须在资产目录；`range` 缺省 `"1d"`；`ohlc:true` 时投影附日K块或 `ohlcReason`，ADR D29，按需查询不排程）；`calendar` `{ range:"today"|"tomorrow"|"week", minImportance?:1..5, keyword?:≤32 }`；`news` `{ cursor?:≤64（不透明续页句柄，D17） }`（快讯关键词只在页面本地过滤已加载内容与 `news.search` 动作，**不进 snapshot 入参**——2026-12-06 修订，旧白名单把 `keyword` 转发给必败的 `news.feed`）；`settings` `{}`；`diagnostics` `{}`。未知字段拒绝。
 - 校验全部同步完成（zod 风格手写校验器，引擎内复用）；入参非法 → `{ error:{code:"invalid-input"} }`，不触引擎。
 - 出参：对应分节投影（归一化后字段；≤512KB；含 `generation`、`at`、每项 `source/timing/quality`，形状随 `specs/market-data-contract.md` 与 `specs/market-ui.md` §8 的消费侧契约）。无 owner → `{ error:{code:"no_owner"} }`；模块关时 `settings` 与 `diagnostics` 两个分节**仍可读**（由挂载层的配置与状态直接生成，不碰引擎，带 `enabled:false`），其余分节 → `disabled`。
+- **投影降级规则（ADR D18，2026-12-06）**：引擎回包 `error` 与非空 `data` 并存（last-good 降级、批量部分失败）时，各分节**必须保留 `data`** 并同时携带 `error` 与 `quality`（`freshness:"stale"`、warnings 原样）——「有错即丢数据」把可显示的降级数据当成无数据，卡死页面的 stale 徽标链路。overview 的四个区块（报价 / 图表 / 事件 / 快讯）各自独立降级：报价整批失败只影响报价卡（每张卡自带 error 徽标），不得整节连坐清空事件与快讯。图表分节消费的是**解包后**的对象形状 `{instrumentId, range, points}`（`chart.intraday` / `chart.sparkline` 的 `MarketResult.data` 本就是该对象，挂载层解包并逐点校验后交给页面；`Array.isArray(data)` 判对象形状恒假，是已废弃的旧口径）。
 
 ### 4.2 工具 `market_action`（页面唯一写路径）
 
@@ -217,7 +233,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `watch.reorder` | `{ order:[instrumentId] }` ≤50 | 与现自选集合不等 `invalid-input` |
 | `watch.group` | `{ instrumentId, group?:≤32 }` | — |
 | `chip.set` | `{ mode, instrumentId? }` | mode ∈ `fixed/compact/hidden`；`events/rotate` → `unsupported`（A 降级） |
-| `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget` |
+| `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId?, range? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget`。**完整 spec 透传（ADR D19，2026-12-06）**：挂载层把 `{scope, instrumentId, range}` 原样传给引擎 `L.refresh`，引擎转交 `service.refresh(spec)`——`watchlist` 刷新**配置自选**（`market_watchlist.items`，非硬编码默认表），`quote` 刷新指定 `instrumentId`（含其当前 `range` 的图表），`chip` 刷新芯片品种；`instrumentIds` 一律入 `params`（查询顶层会被参数白名单拒绝）；owner 与 peer 路径同语义 |
 | `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | D07′：扩展在配置锁内读改写运行目录 `market-config.json`，不再走宿主 `settings.update`；非法值按 `normalizeMarketConfig` 回默认并记诊断（[specs/market-settings-panel.md](market-settings-panel.md) §2） |
 | `credential.set` | `{ token: 8..256 字符 }`（仅金十） | D07′：写入扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；成功后投影只含 `hasKey:true` |
 | `credential.clear` | `{}` | D07′：删除 `market/credential.json` |

@@ -596,7 +596,7 @@ describe("downloadPinned security & resilience", () => {
 });
 
 // =============================================================================
-// 4b. 下载有界重试（specs/fastfetch-sensor-enhancement.md §7「下载有界重试」：仅瞬时幂等失败，
+// 4b. 下载有界重试（fastfetch-sensor-enhancement.md（git 历史） §7「下载有界重试」：仅瞬时幂等失败，
 // 最多再试 2 次、退避带抖动、退避总预算有界；确定性失败与取消不重试）
 // =============================================================================
 describe("downloadPinned bounded retry", () => {

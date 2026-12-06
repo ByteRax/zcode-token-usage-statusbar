@@ -1,4 +1,4 @@
-  /* ---------- v603 套餐限额恢复自动续跑（specs/quota-auto-resume.md） ----------
+  /* ---------- v603 套餐限额恢复自动续跑 ----------
    * 会话因 5 小时套餐限额中断（宿主横幅 data-testid="v4-session-quota-banner"）时记录该
    * 会话与横幅里的重置时间；到点（resetAt+90s）确认额度恢复后，在同一会话输入框填入固定
    * 续跑文案并点击发送键，只发一次。默认关（localStorage zusage3.autoResume 仅显式 "1"
@@ -17,7 +17,7 @@
    * interval 类定时器（statusRotator 具名切片区段对周期定时器形状有全源计数契约）；
    * 换代（stale）后旧链下一拍自停并断开观察器。
    * 无 body 级浮层、无样式表，不涉 no-drag 四处登记。inject-main 与主进程零改动。
- * v627 跨会话识别 / 到点即办 / 自动切会话（specs/quota-auto-resume.md §2.1、§3.1）：中断会话不必在前台——
+ * v627 跨会话识别 / 到点即办 / 自动切会话：中断会话不必在前台——
  * zusage.py 在桌面快照顶层给出「被 5 小时上限中断、其后无活动」的主会话清单 quota_interrupted，对账拍据此
  * 武装带 db 标记的条目；到点而没有会话区时，等用户空闲（30 秒无输入）点侧栏会话项切过去，发完切回
  * （多窗口经 localStorage 认领互斥）；扫描见到已到点的在场条目即挂一次性唤醒，不等 30 秒拍。
@@ -129,7 +129,7 @@
     } catch (e) { zuQarFail(); }
     return null;
   }
-  /* ---------- v627 跨会话识别 / 到点即办 / 自动切会话（specs/quota-auto-resume.md §2.1、§3.1） ---------- */
+  /* ---------- v627 跨会话识别 / 到点即办 / 自动切会话 ---------- */
   function zuQarValidSid(sid) { return /^[A-Za-z0-9_-]+$/.test(sid); }
   /* 按 sid 找在场的会话窗格（含 composer 输入框的 [data-session-id] 节点）：db 条目在横幅被用户点掉时也认。 */
   function zuQarPaneOf(sid) {

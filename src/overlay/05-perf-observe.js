@@ -1,4 +1,4 @@
-/* src/overlay/05-perf-observe.js —— 资源中心只读性能观测：帧/长任务/LoAF/滚动/输入/多会话/切换/侧栏/回前台/浏览器/T1/锚点，样本与事件入渲染端共享 store（规格见 specs/perf-observe.md） */
+/* src/overlay/05-perf-observe.js —— 资源中心只读性能观测：帧/长任务/LoAF/滚动/输入/多会话/切换/侧栏/回前台/浏览器/T1/锚点，样本与事件入渲染端共享 store（规格见 perf-observe.md（git 历史）） */
 
 /* ---------- 常量（阈值与窗口取 phase0/05 §1 原文；环容量按 240Hz 设计）---------- */
 var ZU_PERF_WINDOW_MS = 30000;          /* 帧统计真实 30s 时间窗（按时间裁剪，不是固定帧数） */
@@ -404,7 +404,7 @@ function zuPerfDisposeChain() {
   }
 }
 
-/* 规则 21（specs/perf-lag-reduction.md）的隐藏判定：整源里走 00 分片的 zuDocHidden，切片沙箱里缺席时就地判；
+/* 规则 21的隐藏判定：整源里走 00 分片的 zuDocHidden，切片沙箱里缺席时就地判；
  * 无 document 或读取抛错按可见处理——与 createVisibleInterval 同语义。 */
 function zuPerfDocHidden() {
   try {
@@ -711,7 +711,7 @@ function zuPerfOnPagehide() {
 }
 
 /* ---------- rAF 链（单链独占，rafGen 防双链；帧窗 = 真实 30s）---------- */
-/* 帧统计的消费面（specs/perf-observe.md §B 空载退避；2026-12-04 收窄）：顶栏 performance 指标、Tooltip
+/* 帧统计的消费面（perf-observe.md（git 历史） §B 空载退避；2026-12-04 收窄）：顶栏 performance 指标、Tooltip
  *（含其详情/设置入口）、⚙ 设置面板。补丁不再是消费方——全部补丁吃 LoAF/longtask 事件与自有插桩
  *（PerformanceObserver 回调 / zuPerfMark），没有一个读帧环或逐帧序列，把「任一补丁开」当消费方会让
  * 补丁用户在静止期白跑 60Hz 帧链（真机 profile 0.57–0.69%）。配置读不到 metrics 键（切片沙箱 / 未升级
@@ -799,7 +799,7 @@ function zuPerfRafTick() {
   /* 隐藏帧：早退且不再自调度（规则 21，与 track 同款——后台不排帧）；切回可见由 zuPerfOnVisibility 重启，
    * visibilitychange 丢失时由采集拍兜底自愈 */
   if (zuPerfDocHidden()) { s.hidden = true; s.rafLast = 0; return; }
-  /* 空载退避（specs/perf-observe.md §B）：不采帧也不再自续；rafLast 清零防退避时长冒充长帧。
+  /* 空载退避：不采帧也不再自续；rafLast 清零防退避时长冒充长帧。
    * 交互 / 可见 / store 通知 / 采集拍兜底经 zuPerfRafKick 复查后恢复 */
   if (zuPerfRafIdle(s)) { s.rafLast = 0; return; }
   var t = perfMs();

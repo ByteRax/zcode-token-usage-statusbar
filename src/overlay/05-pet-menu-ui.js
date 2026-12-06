@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7；
+/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B
  * PC4 Beta 追加 D5 菜单清单 zuPetMenuD5Items 与快捷键门 zuPetMenuKeyGate，见下方专属小节）。
  * 文档级单例：open({anchorRect,title,subtitle,items,onSelect,opener}) → {close()}；close(restoreFocus)；isOpen()。
  * items：{id,label,disabled,reason,danger,sep,children:[{id,label,disabled,reason}]}；disabled 条目
@@ -358,7 +358,7 @@ function petMenuOnResize() {
   zuPetMenuClose(true);
 }
 
-/* ---------- D5 右键菜单清单（PC4 Beta，specs/05-ui-ux.md §交互细节） ----------
+/* ---------- D5 右键菜单清单（PC4 Beta） ----------
  * zuPetMenuD5Items(opts)：D5 逐项清单——聊天(T)、说句话、播放动画（二级：日常/工作/梗/睡眠等）、
  * 额度、查询天气、睡觉/醒来(S)、暂停/恢复陪伴、设置、设为主伙伴、下场；删除 IP 定位、独立梗
  * 一级菜单、碎碎念入口（「说句话」取代 V1 的「碎碎念」）。睡眠时禁用非唤醒/管理项并解释；

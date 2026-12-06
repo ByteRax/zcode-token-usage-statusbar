@@ -38,7 +38,7 @@
     const external = o.signal && typeof o.signal.addEventListener === "function" ? o.signal : null;
     const isBigmodelPlan = !!planSrc && planSrc.fam === "bigmodel";
     let baseUrl = String((planSrc ? planBaseUrl(providerId) : api.baseUrl) || "").trim().replace(/\/+$/, "");
-    /* zcode.z.ai 会话网关（specs/plan-glr-credential.md 补篇）：GLr accessToken 是
+    /* zcode.z.ai 会话网关（plan-glr-credential.md（git 历史） 补篇）：GLr accessToken 是
      * bigmodel.cn 项目域凭据，打该网关恒 401（2026-11-21 真机实测）——该路由必须用
      * zcodejwttoken（会话 JWT）+ X-Device-Mid（额度链 zcode-start 同款口径）。
      * v2 条目 key 属 open.bigmodel.cn 端点：无设备头打 zcode.z.ai 恒 400 code 3001
@@ -48,7 +48,7 @@
     let teamFail = "", teamStatus = 0;   // 团队三步换发的失败环节码与该环节 HTTP 状态（issue #481）
     if (planSrc) {
       if (isBigmodelPlan) {
-        /* GLr 时代凭据序（specs/plan-glr-credential.md）：v2 条目明文 key（3.18 宿主/旧机器，
+        /* GLr 时代凭据序：v2 条目明文 key（3.18 宿主/旧机器，
          * 属 open.bigmodel.cn 端点）→ 按路由分流：zcode.z.ai 仅认会话 JWT+设备号（会话不可得
          * 即以 entry key/GLr 迁移表值路由为主路由）；bigmodel.cn 用 GLr 换发 token（3.19.x
          * 宿主运行时解析对等）→ 均不可用诚实报 plan_auth。
@@ -302,7 +302,7 @@
     return { ok: true, suggestion: suggestion, model: res.model, serverModel: res.serverModel };
   }
 
-  /* 宠物聊天（Pet 3.0，specs/smart-pet-env-chat.md §4）：completePrompt 的多轮版本。凭据序
+  /* 宠物聊天（Pet 3.0）：completePrompt 的多轮版本。凭据序
    * （v2 条目 key→GLr 换发→zcode 会话 JWT/团队 PAT）、腿序与 open.bigmodel.cn 同账号端点降级
    * （同一模型换端点，非跨模型/跨账号 fallback）、usage 解析、逐腿 AbortController+30s 超时、
    * redirect:"error" 与凭据脱敏全部同源。差异只有三点：请求体 messages 由调用方给全（主进程
@@ -677,7 +677,7 @@
     } catch (e) { return { ok: false, error: "model list unavailable" }; }
     finally { clearTimeout(timer); if (signal) signal.removeEventListener("abort", abort); }
   }
-  /* 宠物聊天的同步「可用模型白名单」（Pet 3.0，specs/smart-pet-env-chat.md §4）：主进程聊天服务对 follow/fixed
+  /* 宠物聊天的同步「可用模型白名单」（Pet 3.0）：主进程聊天服务对 follow/fixed
    * 的每次请求都查这张表——不查表等于任意模型都能经宠物聊天外发。来源零联网、便宜、可重复调：
    *   自定义 api-key 供应商 = listProviders() 列出且带 key 的 × 规则里已声明的模型（personalModelIds/modelOrder）；
    *   套餐源 = 凭据可用（planListable）才被列出 × 宿主官方 GLM 规范名单（规范大小写 + 小写两种写法都收，
@@ -717,7 +717,7 @@ function parseModelsPayload(data) {
   return Array.isArray(list) ? list : [];
 }
 
-/* 套餐列表的 HTTP 200 错误信封（specs/plan-model-list.md）：智谱系 Anthropic 兼容网关对鉴权与
+/* 套餐列表的 HTTP 200 错误信封：智谱系 Anthropic 兼容网关对鉴权与
  * 业务失败回 200 + {code,msg,success:false}，信封里没有列表——必须按候选失败换下一端点，不能
  * 当空列表报 no models in response。只回分类串：code 是 100–599 的整数（或纯数字串）时回
  * "HTTP <code>"（与真实 HTTP 状态同形，渲染端既有展示零改动；200–299 是成功码，不冒充

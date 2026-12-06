@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """合成夹具 `tests/helpers/session_assets_fixture.py` 的契约测试。
 
-夹具是会话资源中心数据层（specs/session-assets.md §6）的测试输入，它自己必须先可信：镜像宿主 CLI 库的列集与
+夹具是会话资源中心数据层的测试输入，它自己必须先可信：镜像宿主 CLI 库的列集与
 触发器、覆盖真库里出现过的全部 FilePart 形态、内容全为合成数据且可复现。本文件不读个人数据库；
-列集是从宿主 schema 抄录后冻结在这里的期望值（specs/session-assets-host-facts.md §7），宿主升级改列时这里先红。
+列集是从宿主 schema 抄录后冻结在这里的期望值，宿主升级改列时这里先红。
 """
 import base64
 import hashlib
@@ -96,6 +96,31 @@ def _rows(con, sql, root):
             return value
         out.append(tuple(norm(value) for value in row))
     return out
+
+
+def _fixture_root_forms(root):
+    """夹具根在行值里的三种写法（与 `_rows` 同款）：原样、JSON 非 ASCII 转义、JSON 全转义
+    （Windows 路径的反斜杠在其中翻倍，裸 root 替换不中）。"""
+    plain = str(root)
+    return (plain, json.dumps(plain, ensure_ascii=False)[1:-1], json.dumps(plain)[1:-1])
+
+
+def _strip_fixture_root(value, root):
+    """把行值里的夹具根（三种写法）归一成占位符。夹具根是夹具自己的临时工作区，在 CI runner 上
+    恰好落在 HOME 之下（GitHub Actions 的 HOME 就是 /Users/runner、Linux 是 /home/runner，临时目录
+    <HOME>/work/_temp）：先归一掉它，剩下的 home 命中才是真实用户路径泄漏。"""
+    for form in _fixture_root_forms(root):
+        if form in value:
+            value = value.replace(form, "<fixture-root>")
+    return value
+
+
+def _scan_user_path_leaks(case, probe, home, root):
+    """反泄漏扫描（主用例与 CI runner 形态用例共用同一判定）。"""
+    for row in probe:
+        for value in row:
+            if isinstance(value, str):
+                case.assertNotIn(home, _strip_fixture_root(value, root), value)
 
 
 def _decode_gif_lzw(data, min_code_size):
@@ -329,10 +354,9 @@ class SessionAssetsFixtureTests(unittest.TestCase):
         probe += self.con.execute("select data from part").fetchall()
         probe += self.con.execute("select data from message").fetchall()
         probe += self.con.execute("select workspace_path, workspace_identity, root_id from session_purge").fetchall()
-        for row in probe:
-            for value in row:
-                if isinstance(value, str):
-                    self.assertNotIn(home, value)
+        # 夹具根先归一成占位符再扫描：它落在 HOME 之下的 runner 上（GitHub Actions 的临时目录
+        # <HOME>/work/_temp/...）不是泄漏，夹具根之外的 home 命中才算真实用户路径。
+        _scan_user_path_leaks(self, probe, home, self.root)
         for (directory,) in self.con.execute("select directory from session"):
             self.assertTrue(directory.startswith("/synthetic/"), directory)
         root = str(Path(self.root).resolve())
@@ -341,9 +365,32 @@ class SessionAssetsFixtureTests(unittest.TestCase):
         for link in self.fx.links.values():
             self.assertTrue(str(Path(link).resolve()).startswith(root + os.sep), link)
 
+    def test_runner_temp_path_under_fixture_root_is_not_a_user_path_leak(self):
+        """CI 三平台红负例（runner 形态）：GitHub Actions 的 HOME 就是 runner 用户（macOS /Users/runner、
+        Linux /home/runner），临时夹具根 <HOME>/work/_temp/zusage-assets-fixture-* 在 HOME 之下。夹具根下的
+        路径是夹具自己的合成工作区，扫描不得把它当成真实用户路径泄漏。"""
+        for home in ("/Users/runner", "/home/runner"):
+            with self.subTest(home=home):
+                root = home + "/work/_temp/zusage-assets-fixture-ig4msgyg"
+                row = ('{"filename":"notes.txt","url":"%s/work/alpha/notes.txt",'
+                       '"source":{"type":"file","path":"%s/work/alpha/notes.txt"}}' % (root, root))
+                self.assertIn(home, row)                       # 形态自证：裸扫描（旧判定）必命中
+                _scan_user_path_leaks(self, [(row,)], home, root)
+
+    def test_real_user_path_outside_fixture_root_is_still_reported(self):
+        """守卫意图保留：夹具根之外的真实用户路径（文档 / 桌面 / 项目目录）必须被抓住。"""
+        fixture_root = "/Users/runner/work/_temp/zusage-assets-fixture-ig4msgyg"
+        for leaked in ("/Users/someuser/Documents/secret.txt",
+                       "/Users/someuser/Desktop/notes.txt",
+                       "/Users/someuser/work/real-project/a.py"):
+            with self.subTest(path=leaked):
+                row = json.dumps({"filename": "leak.txt", "url": leaked})
+                with self.assertRaises(AssertionError):
+                    _scan_user_path_leaks(self, [(row,)], "/Users/someuser", fixture_root)
+
     def test_cli_project_id_is_only_a_directory_slug(self):
         """`session.project_id` 只随目录变：同目录取值相同、异目录不同。产品项目归属不在这张库里，
-        数据层不得拿它当权威（specs/session-assets.md §4）。"""
+        数据层不得拿它当权威。"""
         slug = dict(self.con.execute("select id, project_id from session"))
         self.assertEqual(slug[self.fx.sessions["alpha-main"]], slug[self.fx.sessions["alpha-child"]])
         self.assertNotEqual(slug[self.fx.sessions["alpha-main"]], slug[self.fx.sessions["beta-main"]])
@@ -449,6 +496,21 @@ class SessionAssetsFixtureTests(unittest.TestCase):
         self.assertNotIn("startLine", inline_text["metadata"]["preview"])
         self.assertFalse(inline_text["metadata"]["preview"]["truncated"])
         self.assertEqual(inline_text["metadata"]["preview"]["text"], "small text attachment\n")
+
+    def test_small_text_attachments_embed_the_full_text_without_a_source(self):
+        """小文本附件：`resolvedInlineTextAttachment` 的形态——没有 `source`、`preview.truncated` 为假、
+        `recoverability: provider_ready`、字节数等于全文的 UTF-8 长度；`url` 是宿主的占位符 `attachment.path`，
+        用户给相对路径时它就是相对路径（宿主事实 §7 的第 6 类签名）。"""
+        small = next(p for _, p in self._file_parts("alpha-main") if p["url"] == self.mod.ALPHA_DIR + "/small.txt")
+        relative = next(p for _, p in self._file_parts("alpha-main") if p["url"] == "docs/readme.md")
+        self.assertEqual((relative["filename"], relative["mime"]), ("readme.md", "text/plain"))
+        for part in (small, relative):
+            meta = part["metadata"]
+            self.assertEqual((meta["storageKind"], meta["recoverability"]), ("inline", "provider_ready"))
+            self.assertIs(meta["preview"]["truncated"], False)
+            self.assertNotIn("source", part)
+            self.assertEqual(meta["sizeBytes"], len(meta["preview"]["text"].encode("utf-8")))
+            self.assertEqual(meta["preview"]["originalBytes"], meta["sizeBytes"])
 
     def test_local_ref_is_metadata_only_like_the_real_rows(self):
         """`local_ref` 只有元数据：没有内嵌内容、没有原文件哈希。真库样本也没有 `pathReferenceText`

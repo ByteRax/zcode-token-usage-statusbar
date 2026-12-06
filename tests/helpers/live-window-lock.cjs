@@ -1,4 +1,4 @@
-/* 连真机 CDP 的测试套件互斥锁（.zcode/rules/tests.md §4）。
+/* 连真机 CDP 的测试套件互斥锁（docs/rules/tests.md §4）。
  *
  * `overlay-git-geometry` 与 `overlay-quota-geometry` 发现 9229 在听就会连运行中的 ZCode，并对同一个页面做视口
  * 仿真（Emulation.setDeviceMetricsOverride）。node --test 按文件并行，两个进程并行时互相改写视口，各自量到

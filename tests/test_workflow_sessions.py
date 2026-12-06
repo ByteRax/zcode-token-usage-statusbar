@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """工作流子代理（sess_dwf-*，query_source='workflow_child'）在统计链中的归类与可见性。
 
-规格：specs/workflow-support.md。运行：python3 -B -m unittest tests/test_workflow_sessions.py
+规格：workflow-support.md（git 历史）。运行：python3 -B -m unittest tests/test_workflow_sessions.py
 """
 import importlib.util
 import sqlite3

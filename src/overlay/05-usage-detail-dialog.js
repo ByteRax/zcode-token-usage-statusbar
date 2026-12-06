@@ -97,7 +97,7 @@
   }
   function zuUdIcon(name, size) {
     var wrap = zuUdEl("span");
-    /* 统一图标工厂（specs/ui-design-system.md §5）：本分片不新增 inline-svg 指纹；
+    /* 统一图标工厂：本分片不新增 inline-svg 指纹；
      * 切片沙箱里工厂缺席时留空占位（真机与拼接产物里工厂恒在） */
     wrap.innerHTML = typeof zuIcon === "function" ? zuIcon(name, size) : "";
     return wrap.firstChild || wrap;
@@ -2008,7 +2008,7 @@
     zuUdScopeKey = zuUdExpectedScopeKey();                     /* 预期键本地重算，逐回包严格校验 */
     zuUdIdxNoteShown = false;
     zuUdTabsReset();
-    /* v535（specs/usage-detail-export-density.md §3.2 ③）直跳：只认两个值：trend（合法页签；turn 范围不支持则回默认）与 percentiles（非页签：落总览并自动触发一次分布查询）；
+    /* v535直跳：只认两个值：trend（合法页签；turn 范围不支持则回默认）与 percentiles（非页签：落总览并自动触发一次分布查询）；
      * cost / turns / 非法值一律回默认——按全量视图枚举放行会让费用关仍发费用查询、turn×trend 照发、非页签视图跌进费用表 */
     var dv = opts && typeof opts.view === "string" ? opts.view : "";
     var jumpPct = false;

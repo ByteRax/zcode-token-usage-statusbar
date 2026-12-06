@@ -418,7 +418,7 @@ def stable_managed_python(environ=None, executable=None, sys_platform=None):
     """本解释器确由宿主托管入口拉起时，返回稳定入口的绝对路径（bin/zcode-python.exe，
     POSIX 为同名入口脚本），否则 None。只读探测：不执行入口、不读安装记录、不写任何文件。
 
-    三条判据缺一不可（specs/managed-python-runtime.md §5、HOST-CONTRACT HC3）：
+    三条判据缺一不可（managed-python-runtime.md（git 历史） §5、HOST-CONTRACT HC3）：
     1. ``ZCODE_PREINSTALLED_TOOLS_AVAILABLE=1``——引擎后代合同在（只证明环境，不证明来源）；
     2. PATH 首项目录下确有 ``zcode-python(.exe)``（引擎把 binDir 放在 PATH[0]，不猜 HOME/版本目录）；
     3. ``sys.executable`` 位于该入口同一 ``preinstalled-tools/<release>`` 发布根内——绑定

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart, readInjectSource } = require('./helpers/overlay-extract.cjs');
 
-/* issue #549 设置接线（specs/project-custom-icons.md §5.6/F10）：
+/* issue #549 设置接线：
  * ⚙ 面板开关行与状态行在 06 分片 HTML；09 syncPanel 挂文档级同步、change 委托乐观更新；
  * 四处弹层登记对称（OWN_LAYER_SEL ↔ 00 自清 ↔ isOwnOverlay ↔ dispose）；no-drag 规则；
  * inject 动作分支。zuPicoUiSyncSettings 行为：勾选/置灰/三态提示随 store 真值。 */

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""RaxBox Foundation Q08 契约：最小 adapter 开发模板（specs/raxbox-foundation.md §3）。
+"""RaxBox Foundation Q08 契约：最小 adapter 开发模板。
 
 正向：从模板实例化 fake host，describe() 与 zusage.registry_host(同 id) 逐键相等
 ——registry 层被真实消费者使用（模板自校验即消费）；未知 id 走 fail-closed。

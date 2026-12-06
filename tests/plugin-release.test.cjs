@@ -723,7 +723,7 @@ test("default web leg resolves a 301; a socket timeout destroys the request; the
   }
 });
 
-// ---------- GitHub 渠道官方 GitCode 镜像回退（specs/github-mirror-fallback.md）----------
+// ---------- GitHub 渠道官方 GitCode 镜像回退----------
 const { checkGitcodeMirrorRelease, validateGithubMirrorRelease, GITCODE_MIRROR_REPOSITORY } = require("../plugin-release.cjs");
 const MIRROR = "tanranran/zcode-token-usage-statusbar";
 function mirrorManifest(version, bytes) {

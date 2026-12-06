@@ -1,5 +1,5 @@
 "use strict";
-/* Release 恰含四份资产（插件 ZIP、release-manifest.json、两份油猴脚本，specs/mobile-userscript-build.md）：
+/* Release 恰含四份资产（插件 ZIP、release-manifest.json、两份油猴脚本）：
  * 更新器按精确文件名挑选 ZIP 与清单，多出的资产不参与匹配；缺 ZIP 或缺清单照旧拒绝。
  * 全部走 plugin-release.cjs 的真实校验与下载函数，网络层用替身，不做源码字符串匹配。 */
 const test = require("node:test");

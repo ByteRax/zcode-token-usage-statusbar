@@ -10,7 +10,7 @@ const { pathToFileURL } = require("node:url");
 
 const { getInjectSlice, readInjectSource } = require("./helpers/overlay-extract.cjs");
 
-/* Fastfetch 主桥接线单测（specs/fastfetch-sensor-enhancement.md §5 / §9 / §10 / §14）：
+/* Fastfetch 主桥接线单测（fastfetch-sensor-enhancement.md（git 历史） §5 / §9 / §10 / §14）：
  *  1) 9+1 动作严格白名单与 payload 校验（禁未知键、禁原型键、requestId 必填且 ≤120、hex32 约束）；
  *  2) 信任门（非主窗口/外部页/已销毁窗口零副作用）与原生确认框/文件选择 fail-closed；
  *  3) 同步闸门并发：一拍 8 条 resmon-fastfetch-install，确认框仅弹 1 次、其余 7 条立回 busy；

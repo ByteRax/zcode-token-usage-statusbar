@@ -52,7 +52,7 @@ function normalizeQuotaBody(body) {
   }
   const windows = { fiveHour: null, weekly: null };
   let tools = null;
-  const toolLimits = [];   // 套餐额度消耗明细：TIME_LIMIT 原始条目（specs/quota-usage-details.md §3.1）
+  const toolLimits = [];   // 套餐额度消耗明细：TIME_LIMIT 原始条目
   const unknownUnits = [];
   const unclassified = [];
   const models = [];
@@ -213,7 +213,7 @@ function normalizeResetStatus(body, nowMs) {
   const week = pick(data.available_week_resets);
   const valid = fiveHour.concat(week).filter((card) => card.expireAt > t);
   /* 服务端「上次核销」事实（latest_five_hour_reset_history.used_at，秒/毫秒自适应）：
-   * 自动核销链的服务端冷却锚点（specs/auto-reset-card.md §3）；缺失/非法为 0。 */
+   * 自动核销链的服务端冷却锚点；缺失/非法为 0。 */
   const hist = data.latest_five_hour_reset_history;
   const lastUsedAt = hist && typeof hist === "object" ? resetExpireMs(hist.used_at) : null;
   return {

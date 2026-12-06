@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""hook 解释器版本门回归（issue #454，规格 specs/hook-interpreter-guard.md）。
+"""hook 解释器版本门回归（issue #454，规格 hook-interpreter-guard.md（git 历史））。
 
 hooks.json 的 zcode-python → python3 → python → py -3 回退链只认退出码：PATH 里的低版本 python 一旦跑通
 脚本并以 0 退出，后面的候选永远轮不到。入口用例在子进程里伪装解释器版本（不依赖本机装了

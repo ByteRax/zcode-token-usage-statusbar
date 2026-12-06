@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlaySource, getNamedSlice, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
-// v332 工作流 run 卡 chip（specs/workflow-support.md）：会话流宿主动态工作流卡片上的
+// v332 工作流 run 卡 chip：会话流宿主动态工作流卡片上的
 // 汇总 chip。分组按「已知 runId 集合」前缀匹配（runId 自身含 `-`，不可从 sid 反推）；
 // 速率 = sub.list 行 tps_out/tps_gen 分量的 Σout ÷ Σgen（不能对各 tps_avg 平均）；
 // 运行状态实时读卡 DOM（data-workflow-card-state + [data-agent-status]）。

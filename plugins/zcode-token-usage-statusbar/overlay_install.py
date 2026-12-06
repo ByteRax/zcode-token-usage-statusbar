@@ -24,7 +24,7 @@ sync_plugin.py 生成的副本；本脚本把副本同步进稳定运行时目�
 （remove 写 .plugin-overlay-optout 豁免标记，hook 不重注入，除下面的一次性运行模式
 说明外静默）；旧 .plugin-overlay-nudge 不再阻止提示，安装成功后清除。
 
-Zero-Patch 纯原生模式（specs/zero-patch-mode.md）：存在豁免标记、或目标明确无法注入时，
+Zero-Patch 纯原生模式：存在豁免标记、或目标明确无法注入时，
 插件只靠原生链路工作（上下文扩展、token_usage MCP、/usage /context /zusage-doctor）。
 原生链路就绪时 SessionStart 每个插件版本提示一次中性运行模式说明，.plugin-overlay-nudge
 记「已提示过的插件版本」；安装成功后随 clear_markers 清除，下次进入本模式会再提示一次。
@@ -110,7 +110,7 @@ def default_runtime():
 # 内存占用翻倍；运行目录里的副本还可能停在旧版本。
 # 插件渠道已经提供 MCP，这里只清指向本插件脚本的遗留条目，绝不改用户其它 MCP 服务。
 LEGACY_MCP_NAMES = ("zcode-token-usage-statusbar", "token-usage", "zusage")
-# 与 install.py register_mcp 的条目形状同步（规格 specs/standalone-mcp-workspace-isolation.md）：
+# 与 install.py register_mcp 的条目形状同步（规格 standalone-mcp-workspace-isolation.md（git 历史））：
 # 注册形状新增键而这里不认，两条渠道并存时遗留条目就不会被清理。
 LEGACY_MCP_ENTRY_KEYS = frozenset(("command", "args", "type", "enabled", "isolation"))
 # 宿主里的插件与市场身份（与 plugin-updater.cjs 的 PLUGIN_ID、根 marketplace.json 的 name 同值）
@@ -354,7 +354,7 @@ def _has_pending_artifacts(pi):
 
 
 def _asar_cache_key(pi, asar):
-    """只读归档检验缓存键（specs/hooks-startup-perf.md）：任一维度变化即失效。"""
+    """只读归档检验缓存键：任一维度变化即失效。"""
     if asar is None:
         return None
     file_stamp = getattr(pi, "file_stamp", None)
@@ -953,7 +953,7 @@ def save_runtime_config(runtime, pi):
     evidence/WP01/repro-stale-path.py）。改经 runtime_lock.reconcile_python_path 在
     锁内按来源判定：auto 跟随稳定托管入口（bin/zcode-python，跨资源版本存活）、
     unknown/alive 与 manual（显式 custom）永不自动覆盖，来源标记进 python_path_source
-    （specs/managed-python-runtime.md §2–§3）。"""
+    。"""
     if pi.ASAR is None:
         return False
     try:
@@ -1022,7 +1022,7 @@ def _install_overlay(runtime, pi):
     from restart_notice import record_restart
     kwargs = {}
     if getattr(pi, "EXTRA_MODIFY", False) is True:
-        # 已加载的 patch_install 支持把桥改写并入同一次重打包（specs/asar-single-transaction.md）；
+        # 已加载的 patch_install 支持把桥改写并入同一次重打包；
         # 旧运行目录模块或替身没有该能力时不传钩子，install() 的调用形状不变。
         kwargs["extra_modify"] = lambda: _plan_bridge(pi)
     return pi.install(before_publish=lambda installation: record_restart(
@@ -1343,7 +1343,7 @@ def _host_registered(version):
 
 
 def _host_adapted(pi, version):
-    """当前已装插件能否适配该宿主版本（specs/host-compat-notice.md）：指纹表内版本直接算
+    """当前已装插件能否适配该宿主版本：指纹表内版本直接算
     适配；表外版本（4.x 起按设计不登记、由安装链 derive）以安装链的只读预判为准——
     renderer_bridge.bridge_applicable 与实际打桥同一套判定，不算整包摘要、不写盘。
     「未登记」不等于「未适配」（issue #592）。返回 True/False；预判自身失败返回 None
@@ -1428,7 +1428,7 @@ def _notify_compat_once(runtime, pi, out, host_version):
         print(f"[zusage-plugin] 兼容性提示失败（已忽略）：{e}", file=sys.stderr)
 
 
-# ── Zero-Patch 纯原生模式（specs/zero-patch-mode.md）────────────────────────────────
+# ── Zero-Patch 纯原生模式────────────────────────────────
 # 插件不向 app.asar 注入任何代码时的可用面：原生扩展、MCP 与三份命令都不读运行目录的
 # inject-main.cjs / config.json / ext-open-request.json。下面的检查只看插件目录里的 manifest
 # 与文件是否在位，不执行任何东西。
@@ -1443,7 +1443,8 @@ ZERO_PATCH_CONTEXT = (
     + ZERO_PATCH_NOTICE + "\n告知之后继续回答用户当前问题。")
 NATIVE_TITLES = (("extension", "上下文扩展"), ("mcp", "MCP"), ("commands", "命令"))
 # 视图页面由 extension-main.cjs 的 ctx.views.register 登记为 entry（manifest 的 contributes.views 只有 id）
-NATIVE_VIEW_ENTRIES = ("extension-view-insights.js", "extension-view-context.js", "extension-view-market.js")
+NATIVE_VIEW_ENTRIES = ("extension-view-insights.js", "extension-view-context.js", "extension-view-market.js",
+                         "extension-view-assets.js")
 NATIVE_COMMANDS = ("usage.md", "context.md", "zusage-doctor.md")
 NATIVE_MCP_SCRIPT = "usage_mcp.py"
 NATIVE_MCP_TOOL = "token_usage"
@@ -1473,7 +1474,7 @@ def _mcp_launches_script(server):
 
 
 def probe_interpreter(exe, timeout=6.0):
-    """无副作用解释器探针（specs/managed-python-runtime.md §4）：`-I -c` 固定标准库代码，
+    """无副作用解释器探针：`-I -c` 固定标准库代码，
     查版本 >=3.8、sqlite3 内存查询；不触碰真实数据库、不联网、不 import 重库、不消费 stdin。
     返回 (ok, detail)：ok 时 detail 为版本串，失败时为稳定错误码。测试经 monkeypatch 注入。"""
     code = ("import json,sqlite3,sys\n"
@@ -1510,7 +1511,7 @@ def probe_interpreter(exe, timeout=6.0):
 
 
 def native_chain(root=None):
-    """原生链路三项只读检查（specs/zero-patch-mode.md §2、§5），返回
+    """原生链路三项只读检查，返回
     {"extension": (就绪, 说明), "mcp": (就绪, 说明), "commands": (就绪, 说明)}。
     上下文扩展 = manifest 声明了 extension 且入口与两个视图文件在位；MCP = .mcp.json 声明了启动
     usage_mcp.py 的服务、脚本在位且其中声明 token_usage 工具；命令 = 三份命令文件在位。
@@ -1569,7 +1570,7 @@ def _native_ready(root=None):
 
 
 def _zero_patch_hint_due(runtime):
-    """Zero-Patch 一次性运行模式说明该不该发（specs/zero-patch-mode.md §4）：原生链路就绪，且当前
+    """Zero-Patch 一次性运行模式说明该不该发：原生链路就绪，且当前
     插件版本还没提示过。该发时先把版本记进 nudge marker——记不了账就不发（否则每个会话都来
     一遍）；任何失败都按不发处理，绝不影响 hook。"""
     try:
@@ -1589,7 +1590,7 @@ def _zero_patch_hint_due(runtime):
 
 
 def _injection_blocked(pi):
-    """本轮自动安装明确无法注入（specs/zero-patch-mode.md §1「无法注入」）：目标只读 / 权限不足，
+    """本轮自动安装明确无法注入：目标只读 / 权限不足，
     且没有在等客户端退出的待替换安装包——pending 会在完全退出后完成注入，不属于 Zero-Patch。
     判定失败按「不成立」处理。"""
     try:
@@ -1620,7 +1621,7 @@ def run_hook():
         except Exception as e:  # noqa: BLE001 — hook 契约：任何异常都不得上抛
             legacy_mcp = "skipped-error"
             print(f"[zusage-plugin] 遗留 MCP 清理失败（已忽略）：{e}", file=sys.stderr)
-        # 稳态只读归档缓存（specs/hooks-startup-perf.md）：asar 身份戳、插件目录/版本、
+        # 稳态只读归档缓存：asar 身份戳、插件目录/版本、
         # 注入行与中继代际均未变且磁盘无任何待替换产物时，免重读数百 MB 归档头表与
         # 渲染桥扫描；sync_runtime / dedupe_legacy_mcp / start_auto_update / optout /
         # save_runtime_config / _revive_orphan_pending 全部照常执行。
@@ -1677,7 +1678,7 @@ def run_hook():
         except Exception as e:
             print(f"[zusage-plugin] 后台更新启动失败（已忽略）：{e}", file=sys.stderr)
         if optout_marker(runtime).exists():
-            # Zero-Patch 纯原生模式的一次性运行模式说明（specs/zero-patch-mode.md §4）——optout 下
+            # Zero-Patch 纯原生模式的一次性运行模式说明——optout 下
             # 唯一允许的会话提示。没有桌面客户端（远端会话）或注入仍在位（状态条模式）时照旧静默。
             if st is False and _zero_patch_hint_due(runtime):
                 LAST_DIAG["zeroPatch"] = True
@@ -1797,8 +1798,8 @@ def _doctor_json(path):
     return (value, None) if isinstance(value, dict) else (None, "不是 JSON 对象")
 
 
-# 开发部署备份积压提示阈值（specs/zusage-doctor.md 检查项「开发部署备份」）：保留策略的稳态是
-# scripts/deploy_hot.py --prune-backups 的「每目标最新 10 个 + 24 小时地板」（specs/dev-loop-speed.md），
+# 开发部署备份积压提示阈值（zusage-doctor.md（git 历史） 检查项「开发部署备份」）：保留策略的稳态是
+# scripts/deploy_hot.py --prune-backups 的「每目标最新 10 个 + 24 小时地板」，
 # 健康开发节奏下顶层备份远低于此；2026-12-04 真机积压实测 168 个 / 约 137 MiB 属异常。
 # 这只是中性行的触发线，不是故障判定。
 DOCTOR_BACKUP_COUNT_HINT = 30
@@ -1881,9 +1882,9 @@ def _doctor_channel(source):
 
 
 def doctor(runtime, pi):
-    """只读体检（/zusage-doctor 背后就是它，specs/zusage-doctor.md）：逐项给出
+    """只读体检（/zusage-doctor 背后就是它）：逐项给出
     [OK]/[WARN]/[FAIL] 与建议动作。返回 (文本, 统计)；任何一项出错都只记成该组的 FAIL。
-    另有中性行 [INFO]（specs/zero-patch-mode.md §5）：不计入统计，也不进建议动作。"""
+    另有中性行 [INFO]：不计入统计，也不进建议动作。"""
     lines, counts, ranked = [], {"OK": 0, "WARN": 0, "FAIL": 0}, []
     facts = {}
 
@@ -2001,7 +2002,7 @@ def doctor(runtime, pi):
             # 事实，该做的事由「待替换包」那一行给出
             staged = pi.pending_operation() == "install"
             facts["staged"] = staged
-            # 卸载豁免下「新建或恢复会话也会自动安装」不成立（specs/zero-patch-mode.md）：只给手动入口
+            # 卸载豁免下「新建或恢复会话也会自动安装」不成立：只给手动入口
             exempt = optout_marker(runtime).exists()
             add("FAIL", "状态条注入", "未注入（安装已排定，在等客户端退出，见下方待替换包）" if staged
                 else "未注入（已豁免自动安装）" if exempt else "未注入",
@@ -2035,7 +2036,7 @@ def doctor(runtime, pi):
         else:
             add("WARN", "逐问速率行补丁", f"{payload.get('status')}：{payload.get('detail')}")
         # 宿主版本没进指纹表、但安装链能按结构推导适配（含可打而尚未打上）时不算问题：
-        # 判据与 hook 的兼容性提示同源（specs/host-compat-notice.md，issue #592），
+        # 判据与 hook 的兼容性提示同源（host-compat-notice.md（git 历史），issue #592），
         # 缺桥本身由上一行报告，这里只回答「这个插件版本带不带得动」。
         registered = _host_registered(facts["version"])
         adapted = _host_adapted(pi, facts["version"])
@@ -2143,7 +2144,7 @@ def doctor(runtime, pi):
                     f"插件 v{host.get('pluginVersion')}，注入 {host.get('injected')}，桥 {host.get('bridge')}")
         else:
             add("OK", "会话启动记录", "还没有（插件装好后第一次会话启动才写）")
-        # 开发部署备份积压（specs/zusage-doctor.md 检查项「开发部署备份」）：中性行，不计统计、
+        # 开发部署备份积压（zusage-doctor.md（git 历史） 检查项「开发部署备份」）：中性行，不计统计、
         # 不进建议动作；只有开发机会装着仓库检出的机器才有 deploy_hot.py，普通 Release 安装没有
         backups = _doctor_dev_backups(runtime)
         if backups is not None and (backups[0] > DOCTOR_BACKUP_COUNT_HINT
@@ -2173,7 +2174,7 @@ def doctor(runtime, pi):
                     if state.get("currentVersion") else "尚无版本记录")
 
     def native_link():
-        """原生链路（specs/zero-patch-mode.md §5）：全部只读，只看插件目录里的 manifest 与文件。"""
+        """原生链路：全部只读，只看插件目录里的 manifest 与文件。"""
         chain = native_chain()
         for key, title in NATIVE_TITLES:
             ok, detail = chain[key]
@@ -2186,16 +2187,16 @@ def doctor(runtime, pi):
                 and all(ok for ok, _detail in chain.values()):
             info("运行模式", "Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）")
 
-        # 静态清单 ≠ 真实连接（specs/managed-python-runtime.md §7）：MCP 的动态握手要拉起
+        # 静态清单 ≠ 真实连接：MCP 的动态握手要拉起
         # usage_mcp.py 实例，可能带 monitor/定价等启动副作用，本体检不启动它——在静态就绪的
         # 明细里就地标注 NOT_RUN，不以「静态就绪」冒充「已连接」（不新增 INFO 行：该级别为
-        # zero-patch 结论行保留，specs/zusage-doctor.md 输出契约）。
+        # zero-patch 结论行保留 输出契约）。
         if chain["mcp"][0]:
             add("OK", "MCP 静态检查", ".mcp.json 与 usage_mcp.py 在位；真实 stdio 握手未执行"
                                      "（NOT_RUN：体检不拉起带副作用的 MCP 实例）")
 
     def python_runtime():
-        """Python 运行时分级诊断（specs/managed-python-runtime.md §3/§7）：来源判定分级展开，
+        """Python 运行时分级诊断：来源判定分级展开，
         不猜宿主安装状态（未装=absent 而非 disabled），不可测的标 NOT_RUN；只读。"""
         managed = stable_managed_python()
         entry = managed or managed_entry_path()   # 入口在不在（不绑定执行端）与绑定分开说
@@ -2212,7 +2213,7 @@ def doctor(runtime, pi):
             add("WARN", "托管入口", "MANAGED_NOT_READY：环境标记在位但找不到可核验的入口（未装完/停用/退役均有可能，不猜）",
                 "在 ZCode 设置的预装工具管理页查看 Python 资源状态；系统解释器链不受影响")
         else:
-            # [INFO] 是 zero-patch 结论行的保留级别（specs/zusage-doctor.md 输出契约），
+            # [INFO] 是 zero-patch 结论行的保留级别（zusage-doctor.md（git 历史） 输出契约），
             # 「正常但无关」的事实一律走 OK 行，不新增 INFO。
             add("OK", "托管入口", "未部署宿主托管 Python（旧宿主或未安装属正常）；走系统解释器链")
         cfg = load_runtime_config(runtime) or {}

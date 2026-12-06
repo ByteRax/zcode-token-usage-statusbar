@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
- * ZCode Pet 4.0 Beta · 环境 Canvas 渲染器（D4 specs/04-weather-environment.md「环境渲染器」）
+ * ZCode Pet 4.0 Beta · 环境 Canvas 渲染器（D4 04-weather-environment（PC4 Beta 工作包文档，未入库）「环境渲染器」）
  * 进程级分片，顶层零副作用（只 var/function 声明）；由持有方（05-pet-env-ui / mascot 接线）
  * 创建并驱动：pc4CreateEnvFx(opts) → {mount, update, dispose, status}。
  *
@@ -9,7 +9,9 @@
  * ≤2M；reduced-motion 恒静态（只画静态帧，永不恢复动态）；document.hidden/失焦（注入的
  * hidden 探针或 update 传入 hidden）立即停拍——rAF 停车不空转，恢复由下一次 update/resize
  * 拉起；scope=off、无有效快照立即清层停车。连续长帧（>50ms × 3）自动降静态，稳定 30s 迟滞
- * 恢复（防振荡）。
+ * 恢复（防振荡）。降级/恒静态的一切补帧（update/onResize/mount/tick 在途兜底）走静态路径
+ * （dt=0 不推进粒子、不计长帧）；update 的 changed 逐键值比较（键存在≠变化），longStreak
+ * 只随真实动态帧清零（F-P2 三闸，tests/overlay-pet-env-fx.test.cjs 锁定）。
  *
  * 安全边界：canvas 由注入的 canvasFactory 创建（生产 document.createElement("canvas")），样式
  * position:absolute 铺满宿主容器、pointer-events:none、aria-hidden，不设 zIndex、不改窗口
@@ -96,6 +98,7 @@ function pc4CreateEnvFx(opts) {
   var degradedSince = 0;
   var longStreak = 0;
   var lastPaint = 0;
+  var lastDnBucket = -1;         // 上帧昼夜桶（1=昼 0=夜 -1=未画/关闭）：update 值比较的钟控分量
   var particles = [];
 
   /* ---------- 计划与资格 ---------- */
@@ -217,17 +220,24 @@ function pc4CreateEnvFx(opts) {
     else measureFromHost();
     if (parkedForHidden || effectiveHidden()) return;
     if (!recomputePlan()) { clearLayer(); return; }
-    paint(now());
+    /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子）；恒静态 schedule 自行空转 */
+    paint(now(), degraded || staticPermanent);
     schedule();
   }
 
   /* ---------- 绘制 ---------- */
 
-  function drawDayNight() {
-    if (!ctx || state.dayNight !== true || geo.w <= 0) return;
+  /* 昼夜桶（6:00/18:00 翻转）：drawDayNight 与 update 的值比较共用同一取值，钟不可得按正午。 */
+  function dnBucketNow() {
     var hr = 12;
     try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
-    var isDay = hr >= 6 && hr < 18;
+    return hr >= 6 && hr < 18 ? 1 : 0;
+  }
+
+  function drawDayNight() {
+    if (!ctx || state.dayNight !== true || geo.w <= 0) return;
+    var isDay = dnBucketNow() === 1;
+    lastDnBucket = isDay ? 1 : 0;
     var cx = geo.w - 26, cy = 26, r = 9;
     ctx.globalAlpha = 0.35;
     ctx.fillStyle = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
@@ -345,19 +355,21 @@ function pc4CreateEnvFx(opts) {
     ctx.globalAlpha = 1;
   }
 
-  function paint(n) {
+  function paint(n, staticFrame) {
     if (disposed || !mounted || !canvas || !ctx) return;
     var t0 = n;
     if (ctx.setTransform) {
       try { ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0); } catch (e) { /* 替身无变换也不拦 */ }
     }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    var dt = lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
+    /* F-P2④：静态帧 dt 恒 0——reduced-motion/降级的补帧不推进粒子（逐拍 update 不得把静态层动画化） */
+    var dt = !staticFrame && lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
     drawDayNight();
     drawCategory(dt);
     lastPaint = n;
-    /* 长帧测量 → 连续长帧降静态；reduced-motion 的恒静态不进此测量 */
-    if (!staticPermanent) {
+    /* 长帧测量只随真实动态帧（F-P2③）：静态帧不测量、不清零 longStreak；reduced-motion 的恒
+     * 静态也不进此测量。清零只发生在本帧真实动态推进且帧耗健康时。 */
+    if (!staticFrame && !staticPermanent) {
       var dur = now() - t0;
       if (dur > B.longFrameMs) longStreak++;
       else longStreak = 0;
@@ -392,7 +404,7 @@ function pc4CreateEnvFx(opts) {
     rafHandle = null;
     if (disposed || !mounted) return;
     if (staticPermanent) {         // update() 置位后仍有一帧在途：补一次静态帧后停车
-      if (needsStaticRepaint) { paint(now()); needsStaticRepaint = false; }
+      if (needsStaticRepaint) { paint(now(), true); needsStaticRepaint = false; }
       return;
     }
     var n = now();
@@ -407,9 +419,8 @@ function pc4CreateEnvFx(opts) {
     if (degraded) {
       if (n - degradedSince >= B.staticRecoverMs) {
         degraded = false;          // 稳定 30s 迟滞恢复（防振荡）
-        longStreak = 0;
         lastPaint = 0;
-        paint(n);
+        paint(n);                  // 恢复首帧走动态路径；longStreak 由 paint 按帧耗重记（F-P2③）
       }
       schedule();                  // 降级巡检：只比时间戳，不重画
       return;
@@ -450,7 +461,7 @@ function pc4CreateEnvFx(opts) {
     mounted = true;
     recomputePlan();
     rebuildParticles();
-    paint(now());
+    paint(now(), degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
     schedule();
     return { ok: true };
   }
@@ -458,24 +469,43 @@ function pc4CreateEnvFx(opts) {
   function update(next) {
     if (disposed) return status();
     var s = next && typeof next === "object" ? next : {};
-    if ("view" in s) state.view = s.view || null;
-    if ("scope" in s) state.scope = s.scope === "local" || s.scope === "window" ? s.scope : "off";
-    if ("dayNight" in s) state.dayNight = s.dayNight === true;
-    if ("busy" in s) state.busy = s.busy === true;
-    if ("reduceMotion" in s) state.reduceMotion = s.reduceMotion === true;
-    if ("hidden" in s) state.hidden = s.hidden === true;
+    /* F-P2②：changed 改逐键「值比较」——键存在≠变化，持方（mascot 总拍）同值全键 update
+     * 不置 changed。dayNight 开着时把昼夜桶（6:00/18:00 翻转）并进比较：钟控内容变化也是
+     * 真变化，下面的「无变化不重画」才不冻结摆件。 */
+    var changed = false, nv;
+    if ("view" in s) { nv = s.view || null; if (nv !== state.view) changed = true; state.view = nv; }
+    if ("scope" in s) { nv = s.scope === "local" || s.scope === "window" ? s.scope : "off"; if (nv !== state.scope) changed = true; state.scope = nv; }
+    if ("dayNight" in s) { nv = s.dayNight === true; if (nv !== state.dayNight) changed = true; state.dayNight = nv; }
+    if ("busy" in s) { nv = s.busy === true; if (nv !== state.busy) changed = true; state.busy = nv; }
+    if ("reduceMotion" in s) { nv = s.reduceMotion === true; if (nv !== state.reduceMotion) changed = true; state.reduceMotion = nv; }
+    if ("hidden" in s) { nv = s.hidden === true; if (nv !== state.hidden) changed = true; state.hidden = nv; }
+    if (state.dayNight === true && lastDnBucket >= 0 && dnBucketNow() !== lastDnBucket) changed = true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
-    /* F-P2③：长帧计数只在输入真变化时复位——持方（mascot 总拍）逐拍 update 不得清零，
-     * 否则连续长帧阈值永不达成、degraded 不可进入。 */
-    var changed = ("view" in s) || ("scope" in s) || ("busy" in s) || ("reduceMotion" in s) || ("hidden" in s);
-    if (changed && !staticPermanent && !degraded) longStreak = 0;
+    /* F-P2③：longStreak 清零只随真实动态帧推进（paint 内测量路径），update 入口一律不清——
+     * 持方逐拍 update 不得清零，否则连续长帧阈值永不达成、degraded 不可进入。 */
+    var wasParked = parkedForHidden;
     parkedForHidden = false;                 // 恢复尝试（隐藏解除后由本调用拉起）
     var active = recomputePlan();
-    if (!staticPermanent) rebuildParticlesIfNeeded();   // F-P2④：恒静态跳过粒子重建
+    /* 粒子核对保持每拍（期望数与现值的 O(1) 守卫自幂等）：恒静态也要在类目/档位新成立时
+     * 画得出粒子——④ 的落点是 paint 的 dt=0（静态帧零推进），不是让静态层缺粒子。 */
+    rebuildParticlesIfNeeded();
     if (effectiveHidden()) { parkedForHidden = true; return status(); }
     if (!active) { clearLayer(); return status(); }
-    if (staticPermanent) { needsStaticRepaint = false; paint(now()); return status(); }
+    if (staticPermanent) {
+      needsStaticRepaint = false;
+      /* F-P2①②：恒静态补帧走静态路径，且只在真变化（含昼夜桶翻转/解除停拍）时补——同值总拍不重画 */
+      if (changed || wasParked) paint(now(), true);
+      return status();
+    }
+    /* F-P2①②：降级期 update 只补静态帧（dt=0，不推进粒子、不计长帧），同值总拍只保巡检；
+     * 动态恢复仍由 tick 的 30s 迟滞判定 */
+    if (degraded) {
+      if (changed || wasParked) paint(now(), true);
+      schedule();
+      return status();
+    }
+    if (!changed && !wasParked) { schedule(); return status(); }   // 同值总拍：循环保活即可，不重复帧
     paint(now());
     schedule();
     return status();

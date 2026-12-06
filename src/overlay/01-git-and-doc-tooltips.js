@@ -22,7 +22,7 @@
     gitAskedAt = now;
     return pluginRequest("git-refresh", typeof path === "string" ? { path: path } : undefined, done);
   }
-  /* 受管 worktree 会话事实（specs/worktree-branch.md）：宿主分栏 workspacePath 对 worktree
+  /* 受管 worktree 会话事实：宿主分栏 workspacePath 对 worktree
    * 会话是项目主目录（宿主 §2.1「带 workspace 的字段只表示归属」），直接查 git 读的是主
    * checkout；快照顶层 worktrees 按 sid 给出真实 cwd，本地 pane 用它覆写查询与显示路径。
    * 返回 null = 非受管会话/缺帧，走原 workspacePath（行为不变）。 */
@@ -45,7 +45,7 @@
     /* 新旧主进程混载时 fail-closed；即使整帧等值，也要以广播覆盖回执前后的本地状态。 */
     var mobileEnabled = !!(s && s.mobileRelayEnabled === true);
     var mobileSupported = !!(s && s.mobileRelaySupported === true);
-    /* v497/v545 功能隐藏与恢复关闭态（specs/statusbar-cross-platform-architecture.md）：
+    /* v497/v545 功能隐藏与恢复关闭态：
      * 本端不支持管理或仍处于待用户解锁的关闭态时，广播不能覆盖隐藏决定——内存开关恒关；
      * 若平台已支持（恢复支持期），保留 mobileSupported 供设置开关展示可点关闭态，仅把 enabled 置 false。 */
     var relaySupported = typeof supportsFeature !== "function" || supportsFeature("manageRelayPush");
@@ -59,7 +59,7 @@
     state.mobileRelayEnabled = mobileEnabled;
     state.mobileRelaySupported = mobileSupported;
     if (state.mobileRelayPending) state.mobileRelayPending.confirmed = true;
-    /* v635 市场行情设置（specs/market-settings-panel.md §3）：主进程随 market-config/status.json 变化
+    /* v635 市场行情设置：主进程随 market-config/status.json 变化
      * 推送的 {config,status,statusAt,at} 落进 state.marketSettings，05-market-settings 分区经
      * zuMktOnPush 跟进回填打开中的分区。放在整帧去重早退之前：即使其余字段与缓存相等，
      * 行情文件的变化也要让分区看到。 */
@@ -203,7 +203,7 @@
     for (var j = queue.length - 1; j >= 0; j--) if (queue[j].action === "quota-providers") queue.splice(j, 1);
     pluginRequest("quota-providers", req);
   }
-  /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：分栏关注发布的唯一入口
+  /* v498 C 阶段：分栏关注发布的唯一入口
    * 收敛到 publishPaneDemand（分栏集合或归属改变时）。桌面实现沿用 refreshWants：向桌面泵
    * 发布本窗口关注的 SID 和工作区身份，Git 关注路径单独按 Git 的启用开关更新
    * （publishGitPaths 内部按 state.show.git 门控）。手机实现由 loader 交付（留空）：查询
@@ -252,7 +252,7 @@
         var inst = instances[i], sid = inst.getSid();
         var scope = sid && inst.getScope ? inst.getScope() : null;
         if (scope && scope.sid === sid && !scope.identity) {
-          var wt = worktreeFor(sid);   // specs/worktree-branch.md：受管 worktree 会话发布真实 cwd
+          var wt = worktreeFor(sid);   // worktree-branch.md（git 历史）：受管 worktree 会话发布真实 cwd
           var gp = wt ? wt.cwd : scope.workspacePath;
           if (gitPaths.indexOf(gp) < 0) gitPaths.push(gp);
         }
@@ -484,7 +484,7 @@
       foot += q.stale ? L("（已过期，等待刷新）", " (stale, refreshing)") : "";
     var err = q.status && q.status !== "ok" && q.status !== "idle" ? quotaStatusText(q.status) : "";
     if (err) foot += (foot ? " · " : "") + '<span class="qt-warn">⚠ ' + err + "</span>";
-    /* v603：限额恢复自动续跑的挂起/已发送/放弃状态（specs/quota-auto-resume.md §5）；无条目或旧代缺席返回空串整行不渲染 */
+    /* v603：限额恢复自动续跑的挂起/已发送/放弃状态；无条目或旧代缺席返回空串整行不渲染 */
     var qrLine = (el && typeof zuQarTipStatus === "function") ? zuQarTipStatus(el) : "";
     if (qrLine) out += row(L("自动续跑", "Auto-resume"), esc(qrLine));
     out += '<div class="qt-note">' + (foot ? foot + "<br>" : "") +
@@ -1185,7 +1185,7 @@
    * GLOBAL=全局发放卡 / DIRECT=直发卡为实测推断，仅作区分展示不作计费语义宣称） */
   var RST_GRANT_LABELS = { GLOBAL: L("全局", "Global"), DIRECT: L("直发", "Direct") };
   function rstGrantText(v) { return RST_GRANT_LABELS[v] || v || ""; }
-  /* 镜像族（issue #658，specs/reset-card-mirror-families.md）：个人链两族查的是同一个 reset/status
+  /* 镜像族（issue #658）：个人链两族查的是同一个 reset/status
    * （Bearer 同为 zcodejwttoken，仅 X-Bigmodel-Authorization 随族取键），同一账号在两处登录态下
    * 返回同一份卡；status 响应在宿主 schema 里没有账号标识，故按未到期卡（桶 + 到期时刻）的
    * 多重集合完全相同判镜像，徽标与明细只算一份（判据在 resetBadgeView）。
@@ -1412,7 +1412,7 @@
     search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
     gear: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
     empty: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M8 12h8"/></svg>',
-    layers: typeof zuIcon === "function" ? zuIcon("list", 14) : ""   /* v521 上下文标签图标走设计系统图标工厂（specs/ui-design-system.md §5）；旧代/切片环境缺工厂时不渲染图标 */
+    layers: typeof zuIcon === "function" ? zuIcon("list", 14) : ""   /* v521 上下文标签图标走设计系统图标工厂；旧代/切片环境缺工厂时不渲染图标 */
   };
   /* 查看全部历史：套餐源 id → 显示名（与 model-puller.cjs PLAN_SOURCES 同源，避免表格里
    * 出现 account:bigmodel-start-plan 这类内部 id；非套餐 id 原样显示，不虚构名称） */
@@ -1428,7 +1428,7 @@
     name = String(name || "");
     return EH_PLAN_LABELS[name] || name;
   }
-  /* ---------- v521 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
+  /* ---------- v521 上下文元数据标签（prompt-enhance.md（git 历史）「会话上下文」）。
    * 记录可选 context 字段由 A05 主进程白名单清洗后落盘；本层只读白名单七字段
    * （mode/state/requestedTurns/actualTurns/messageCount/contextChars/truncated），
    * 多余键（如 raw/messages）即使被塞入也不读、不渲染、不透传。旧记录没有该字段；
@@ -2163,7 +2163,7 @@
       ? link(String(fx.source), "https://" + fx.source) + L(" 实时汇率 · ", " live rate · ") +
         "$1 = ¥" + (Math.round(rate * 10000) / 10000)
       : L("暂无汇率，费用按 USD 原值显示", "no live rate; cost shown in USD as-is");
-    /* v534（specs/stat-kpi-differentiation.md §7）：声明行恒显；匹配层级与多供应商说明
+    /* v534：声明行恒显；匹配层级与多供应商说明
      * 仅在有上下文模型牌价时显示——tier 随 rates 由 zusage 产出（旧快照缺键不显示该行），
      * providers 数量由 fxqIcon 随 data-rates 副本捎带（>1 才有）。 */
     var ctxRates = rates || null;
@@ -2208,7 +2208,7 @@
     cancelFxHide();
     fxTip.style.display = "none";
   }
-  /* ---------- v487 上下文容量弹层分项构成悬停说明（specs/context-breakdown-enhance.md） ----------
+  /* ---------- v487 上下文容量弹层分项构成悬停说明 ----------
    * 文档级单例（.tip.zusage-quota-tip.zusage-ctx-bkd-tip），挂 body，z-index 2147483647
    * 压过 Radix hover-card；由弹层内分项行的 mouseover/mouseout 委托触发。 */
   var ctxBkdTip = document.createElement("div");
@@ -2885,7 +2885,7 @@
       (st.op ? row(L("进行中操作", "Git operation"), gitEsc(gitOpLabel(st.op))) : "") +
       row(L("改动行数", "Diff lines"), "+" + gitNum(st.ins) + " / -" + gitNum(st.del) + L(" 行（工作区相对 HEAD 的合计口径，非净差异）", " lines (worktree vs HEAD, combined—not a net diff)")) +
       row(L("目录", "Directory"), gitEsc(st.repoPath || view.path)) +   // v96：repoPath=真实仓库绝对路径，缺省回退工作区路径
-      /* 受管 worktree 区块（specs/worktree-branch.md §v409）：短标识 + 源仓库 + 起点与创建
+      /* 受管 worktree 区块：短标识 + 源仓库 + 起点与创建
        * 时刻；root 仅在 cwd ≠ root（monorepo）时单列，否则「目录」行已是根不重复。 */
       (view.wt ? row(L("受管 Worktree", "Managed worktree"), gitEsc(view.wt.bucket) + " · " + gitEsc(view.wt.name)) : "") +
       (view.wt && view.wt.root && view.wt.root !== view.wt.cwd ? row(L("Worktree 根目录", "Worktree root"), gitEsc(view.wt.root)) : "") +
@@ -3123,7 +3123,7 @@
     sysTip.remove();
   }
 
-  /* ---------- v566 状态条设置中心 V2：document 级单活协调器（specs/settings-center-v2.md） ----------
+  /* ---------- v566 状态条设置中心 V2：document 级单活协调器 ----------
    * 负责：每 document 单活 owner 仲裁、懒建单例全屏遮罩 .zu-settings-backdrop（桌面模态阻断背景、
    * 移动保持非模态）、顶层插件子弹窗退让与宿主原生弹窗防死锁、Tab 焦点陷阱、Escape 不穿透宿主、
    * 仅打开期挂载的 resize/ResizeObserver（rAF 合并，RO 仅刷断点/渐隐）与顶部标题栏安全区探测、
@@ -3267,7 +3267,7 @@
         backdrop = doc.createElement("div");
         backdrop.className = "zu-settings-backdrop";
         backdrop.setAttribute("aria-hidden", "true");
-        /* 遮罩阻断背景点击穿透，默认不点击关闭以防误丢表单草稿/测试态（specs/settings-center-v2.md §3.2） */
+        /* 遮罩阻断背景点击穿透，默认不点击关闭以防误丢表单草稿/测试态 */
         backdrop.addEventListener("mousedown", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
         backdrop.addEventListener("click", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
       }

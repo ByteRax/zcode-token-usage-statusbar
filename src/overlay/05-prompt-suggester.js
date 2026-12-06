@@ -1,4 +1,4 @@
-  /* ---------- 建议下一条提示词（specs/prompt-suggester.md） ----------
+  /* ---------- 建议下一条提示词 ----------
    * 仅当 state.suggestEnabled === true 且非 mobileMode 时激活；关闭态零样式、零监听、零定时器。
    * 复用 05-enhance-context-collect.js 的 zuEcCollect 采集本分栏近期合格对话，经主进程
    * prompt-suggest 通道生成单条简短建议，以幽灵文本 + Tab 按钮覆层展示在输入框内。

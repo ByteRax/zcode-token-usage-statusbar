@@ -173,7 +173,7 @@
     return true;
   }
 
-  /* ---------- v497 平台适配交付（specs/statusbar-cross-platform-architecture.md A 阶段） ----------
+  /* ---------- v497 平台适配交付（statusbar-cross-platform-architecture.md（git 历史） A 阶段） ----------
    * 远控页面已实现的功能清单；未登记的 ID 按 overlay 侧注册表判定后恒为不支持（隐藏）。
    * 本端 functions 与桌面 overlay 经脚本节点临时属性交付：appendChild 同步执行 overlay，
    * 启动时从 document.currentScript 取走并校验，本函数在 finally 移除临时属性与节点。
@@ -182,7 +182,7 @@
   var ZU_MOBILE_FEATURES = ["mobileScriptLink"];   /* B 阶段：推送管理（manageRelayPush）未在本端实现 */
   function zuMobileSupportsFeature(id) { return ZU_MOBILE_FEATURES.indexOf(id) >= 0; }
 
-  /* ---------- v498 C 阶段平台函数（specs/statusbar-cross-platform-architecture.md） ----------
+  /* ---------- v498 C 阶段平台函数 ----------
    * 四个接口的手机实现，与 supportsFeature 一起经 loadOverlay 的 functions 对象交付；
    * 缺失任一按 A 阶段 fail-closed 处理（overlay 侧必需清单校验）。 */
 

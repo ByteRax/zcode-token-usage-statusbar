@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """issue #314：token_rate.py 与 zusage.py 对 hosts.zcode.db_path 覆盖的语义一致。
 
-规格见 specs/db-path-config-override.md；本文件里的「规则 N / 验收 N」均指该规格。
+规格见 db-path-config-override.md（git 历史）；本文件里的「规则 N / 验收 N」均指该规格。
 背景（issue #311 实证）：zusage 经 zcode_db_path() 读 config.json 的 hosts.zcode.db_path，
 token_rate 的 DB_PATH 不读——主桥 turn-text 旁路与 prompt-submit hook 都读默认解析库，
 出现「MCP 正常、逐问统计行恒显占位文案」的静默不对称。

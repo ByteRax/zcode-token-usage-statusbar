@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlaySource, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-// v333 智能体后台运行的状态同步（specs/agent-background-support.md）：
+// v333 智能体后台运行的状态同步：
 // ① subRunningList——rows 行 ∪ 桥快照 backgroundWorks（kind='subagent' status='running'）
 //   补给：后台智能体把启动行滚出父会话 60 行窗口后，槽位估算与「子代理运行中 ×N」不丢失；
 // ② renderRunningSubagentItems——宿主状态面板 Agents 行（v4-running-subagent-item +
@@ -293,5 +293,5 @@ test('source contracts: substat wiring (style, delegation, call sites, union fee
   assert.match(source, /stats = synthesizeBackgroundStats\(stats\);/, 'updateLive 接线');
   assert.match(source, /if \(stats && !stats\.complete\) return stats;/, '主会话实时轮优先不合成');
   assert.equal((source.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
-assert.match(source, /var VERSION = "v648";/);   // 只锁代际顺延（v646=PC4 Beta 台账行，#727 S07 v645 让位顺延）；台账内容合法性由 ReleaseLedgerTests 守护
+assert.match(source, /var VERSION = "v654";/);   // 只锁代际顺延（v650=PC4 Beta 台账行，#727 S07 v650 让位顺延；会话资源中心 P2（specs/session-assets-invoke.md）占 v649，#730 每日巡检批顺延 v653–v654）；台账内容合法性由 ReleaseLedgerTests 守护
 });

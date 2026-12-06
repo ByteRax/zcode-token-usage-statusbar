@@ -15,10 +15,7 @@
     "docs/fastfetch/**",
     "docs/performance/**",
     "docs/promo/**",
-    ".zcode/rules/*.md",
-    ".zcode/skills/**",
-    ".zcode/agents/**",
-    "AGENTS.md",
+
     "tests/README.md",
     ".github/SECURITY.md"
   ],
@@ -26,10 +23,15 @@
     "docs/ui/**",
     "docs/rotator-packs/**",
     "docs/promo/icon.webp",
-    ".zcode/rules/repo-workflow.md",
+    "docs/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
     "docs/SKILL-INSTALL.md",
-    "specs/ui-design-system.md"
+    "specs/session-assets.md",
+    "specs/session-assets-data.md",
+    "specs/session-assets-host-facts.md",
+    "specs/ui-design-system.md",
+    "docs/rules/**"
+
   ],
   "full_fallback_globs": [
     "inject-main.cjs",
@@ -76,6 +78,7 @@
     "scripts/check_all.py",
     "scripts/check_impact.py",
     "scripts/check_impact_rules.json",
+    "scripts/check_deps.py",
     "scripts/check_runtime.py",
     "scripts/build_*.py",
     "scripts/check_ui_consistency.py",
@@ -84,7 +87,12 @@
     "tests/helpers/overlay-extract.cjs",
     "tests/helpers/py_test_support.py",
     "tests/symlink_support.py",
-    ".github/workflows/**"
+    ".github/workflows/**",
+    "scripts/check_conventions.py",
+    "scripts/check_agent_docs.py",
+    "scripts/agent_docs_baseline.json",
+
+    "scripts/check_overlay_version.py"
   ],
   "single_test_specials": {
     "tests/test_statusbar_rate.py": {
@@ -134,7 +142,9 @@
         "sync_plugin",
         "check_ui_consistency",
         "ui_lab_build",
+        "check_overlay_version",
         "build_mobile_userscript"
+
       ],
       "node_patterns": [
         "tests/overlay-*.test.cjs",
@@ -757,7 +767,7 @@
       "id": "fam_release_governance_docs",
       "dependency_group": "release_governance",
       "source_globs": [
-        ".zcode/rules/repo-workflow.md",
+        "docs/rules/repo-workflow.md",
         ".zcode/skills/zcode-github-release/**"
       ],
       "required_quick": [],
@@ -880,10 +890,34 @@
       "reason": "单价表同步脚本"
     },
     {
+      "id": "fam_agent_docs",
+      "dependency_group": "agent_docs",
+      "source_globs": [
+        "AGENTS.md",
+        "docs/rules/*.md",
+        ".zcode/skills/**",
+        ".zcode/agents/**",
+        "scripts/check_agent_docs.py",
+        "scripts/agent_docs_baseline.json",
+        "scripts/check_conventions.py"
+      ],
+      "required_quick": [
+        "agent_docs",
+        "check_conventions"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_agent_docs.py",
+        "tests/test_check_conventions.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
+    },
+    {
       "id": "fam_ui_design_spec",
       "dependency_group": "ui_design_spec",
       "source_globs": [
-        "specs/ui-design-system.md"
+        "ui-design-system.md（git 历史）"
       ],
       "required_quick": [
         "check_ui_consistency",
@@ -912,34 +946,105 @@
       "id": "fam_helper_pill_theme",
       "dependency_group": "helper_pill_theme",
       "source_globs": [
-        "tests/helpers/pill-theme-fixture.cjs"
+        "tests/helpers/pill-theme-*.cjs"
       ],
       "required_quick": [],
       "node_patterns": [
-        "tests/overlay-pill-theme.test.cjs",
-        "tests/overlay-pill-theme-speed-slot.test.cjs",
-        "tests/overlay-pill-theme-compact-speed-slot.test.cjs"
+        "tests/overlay-pill-theme*.test.cjs"
       ],
       "python_patterns": [
         "tests/test_fixture_portability.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+      "reason": "pill-theme 一族共用的隔离浏览器夹具、页面侧探针与两条链式工厂（测试文件按顶层用例拆成九个，通配跟随）"
     },
     {
       "id": "fam_helper_session_assets",
       "dependency_group": "helper_session_assets",
       "source_globs": [
-        "tests/helpers/session_assets_fixture.py"
+        "tests/helpers/session_assets_fixture.py",
+        "tests/helpers/session_assets_case.py"
       ],
       "required_quick": [],
       "node_patterns": [],
       "python_patterns": [
         "tests/test_session_assets_fixture.py",
-        "tests/test_fixture_portability.py"
+        "tests/test_fixture_portability.py",
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "会话资源中心的合成库夹具与其契约测试消费者闭包"
+      "reason": "会话资源中心的合成库夹具与测试底座：全部数据层回归钉都经它们加载"
+    },
+    {
+      "id": "fam_session_assets_data",
+      "dependency_group": "session_assets_data",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/assets_query.py",
+        "session-assets.md（git 历史）",
+        "session-assets-data.md（git 历史）",
+        "session-assets-host-facts.md（git 历史）"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py",
+        "tests/test_ro_db_uri.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
+    },
+    {
+      "id": "fam_session_assets_invoke",
+      "dependency_group": "session_assets_invoke",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+        "specs/session-assets-invoke.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-assets.test.cjs",
+        "tests/extension-assets-hook.test.cjs",
+        "tests/extension-assets-seam.test.cjs",
+        "tests/extension-view-assets.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
+    },
+    {
+      "id": "fam_agent_docs",
+      "dependency_group": "agent_docs",
+      "source_globs": [
+        "AGENTS.md",
+        "docs/rules/*.md",
+        ".zcode/skills/**",
+        ".zcode/agents/**",
+        "scripts/check_agent_docs.py",
+        "scripts/agent_docs_baseline.json",
+        "scripts/check_conventions.py"
+      ],
+      "required_quick": [
+        "agent_docs",
+        "check_conventions"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_agent_docs.py",
+        "tests/test_check_conventions.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "代理面向文本（根指令、分层规则、技能、子代理定义）与其静态契约检查器：改文本要过只降不升的棘轮，改检查器要过自测；没有测试消费者的纯文档不再是这些路径"
     }
   ]
 }

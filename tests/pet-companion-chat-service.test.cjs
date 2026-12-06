@@ -479,6 +479,23 @@ test("busy 上限：每 pet/窗 1 个在途、全局 2 个", async () => {
   assert.equal(rb.ok, true);
 });
 
+test("泵烙键 wire 形状（I-P2a）：{action,requestId,protocol} 整包打 handle 不再 invalid；未知载荷键仍 fail-closed", async () => {
+  const h = makeSvc({});
+  /* 生产链泵把传输键烙进 req 整包转发（R7 probe7 [C1-C3] 实证）：整包打 handle 须 ok。 */
+  const res = await call(h.svc, "chat-models", { action: "chat-models", requestId: "x", protocol: 2 });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.models.length, 2, "烙键剥除后正常出候选");
+  /* 带载荷键的 action 同样受理：传输键剥除后按键表校验。 */
+  const h2 = makeSvc({ corpus: REAL_CORPUS });
+  const local = await call(h2.svc, "chat-send", { action: "chat-send", requestId: "y", protocol: 2, petKey: KEY, text: "你好", mode: "local" });
+  assert.equal(local.ok, true, JSON.stringify(local));
+  assert.equal(local.kind, "local");
+  /* 真正的未知载荷键（非传输键）仍 invalid。 */
+  const bad = await call(h2.svc, "chat-history", { requestId: "z", petKey: KEY, evil: 1 });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, "invalid");
+});
+
 /* ---------- 失败回执与净化 ---------- */
 
 test("失败回执如实：kind→error 映射、budget 保留、不隐式换模型不隐式落本地", async () => {
@@ -585,6 +602,33 @@ test("损坏 / 超限 V1 遗留文件按空播种、原字节保留；delete 时
   const del = await call(h2.svc, "chat-delete", { petKey: KEY2 });
   assert.equal(del.ok, true);
   assert.equal(fs.existsSync(big), false);
+});
+
+test("chat-delete 连带取消同 petKey 在途（I-P2b）：迟到成功回包不复活历史；其它 petKey 不受影响", async () => {
+  const h = makeSvc({ corpus: REAL_CORPUS });
+  h.deps.puller.chatComplete = hangComplete(h.state, { ignoreAbort: true });
+  const p1 = call(h.svc, "chat-send", { petKey: KEY, text: "甲", mode: "follow", model: { providerId: "plan:p1", modelId: "glm-x" } }, 1);
+  const p2 = call(h.svc, "chat-send", { petKey: KEY2, text: "乙", mode: "follow", model: { providerId: "plan:p1", modelId: "glm-x" } }, 2);
+  await tick();
+  await tick();
+  assert.equal(h.state.pending.length, 2, "两个在途都已发起");
+  const del = await call(h.svc, "chat-delete", { petKey: KEY });
+  assert.equal(del.ok, true);
+  /* 迟到的成功回包此刻才放行：KEY 的在途已被 delete 移除（代际失效）→ 按 cancelled 结束。 */
+  h.state.pending[0].settle({ ok: true, text: "迟到的回复" });
+  const r1 = await p1;
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error, "cancelled");
+  assert.deepEqual(r1.budget, { used: 1, limit: 20 }, "发起即计一次，delete 取消不退回");
+  const histA = await call(h.svc, "chat-history", { petKey: KEY });
+  assert.deepEqual(histA.messages, [], "delete 后迟到成功回包不复活历史");
+  /* 其它 petKey 的在途不受本次 delete 影响：正常成功落历史。 */
+  h.state.pending[0].settle({ ok: true, text: "正常回复" });
+  const r2 = await p2;
+  assert.equal(r2.ok, true);
+  assert.equal(r2.reply.text, "正常回复");
+  const histB = await call(h.svc, "chat-history", { petKey: KEY2 });
+  assert.deepEqual(histB.messages, [{ role: "user", text: "乙" }, { role: "assistant", text: "正常回复" }]);
 });
 
 test("非法请求：坏 petKey / 空文 / 超长 / 控制字符 / 未知 action / chat-delete 坏键", async () => {

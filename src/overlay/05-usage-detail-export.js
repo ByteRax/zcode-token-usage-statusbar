@@ -1,4 +1,4 @@
-  /* ---------- 统计详情中心 · 导出纯逻辑分片（specs/usage-detail-export-density.md §1–§2 + DEC-13） ----------
+  /* ---------- 统计详情中心 · 导出纯逻辑分片 ----------
    * 顶层零副作用：只定义常量与纯函数（资源中心接口规格 §B.1 同款纪律）；入口按钮与页脚在弹框分片（UI 路），
    * 本分片只提供被它调用的列定义 / CSV·JSON 序列化 / 文件名 / 触发下载。
    * 不变量（DEC-13 / 规格 §0）：用户显式触发、纯本地（Blob + <a download>，零新 IPC、零主进程写盘）；
@@ -27,7 +27,7 @@
    *     costEstUsd(估总), tier, priceVersion, lastAt
    *   turns: turnId, userMessageId(可选), requests, input, cacheRead, output, reasoning, total, lastAt
    *   trend: startMs, endMs, label, state, requests, input, output, total
-   *   percentiles: metric, p50Tps, p95Tps, p50Ms(可选·时延类指标), p95Ms(可选·时延类指标),
+   *   percentiles: metric, p10Tps, p50Tps, p95Tps, p10Ttft, p50Ms(可选·时延类指标), p95Ms(可选·时延类指标), p10Dur,
    *     sampleCount, candidateCount */
   var ZU_UD_EXPORT_MAX_ROWS = 5000;
   var ZU_UD_EXPORT_MIME_CSV = "text/csv;charset=utf-8";
@@ -68,6 +68,13 @@
       zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
       zuUdExportC("ratedRequests", "rated_requests", "number"), zuUdExportC("unratedRequests", "unrated_requests", "number"), zuUdExportC("rateCoverage", "rate_coverage", "number"), zuUdExportC("rateTps", "rate_tps", "number"),
       zuUdExportC("averageTtftMs", "avg_ttft_ms", "number"), zuUdExportC("averageDurationMs", "avg_duration_ms", "number"),
+      /* v647（Inspector 3.0 A3 派生键补导出——F-A 锁「实跑键都有列承载」）：cacheHit=同集合
+       * Σcache_read/Σinput；reasoningShare=按上报（reasoning>0 且 ≤output 才发键，缺省空串）；
+       * avg 系=Σ同集合 ÷ requests；costPerRequest/costPerMillion 随费用开关剥离，
+       * costPerMillion 是已计价集合（exact+fuzzy）口径 */
+      zuUdExportC("cacheHit", "cache_hit", "number"), zuUdExportC("reasoningShare", "reasoning_share", "number"),
+      zuUdExportC("avgTokensPerRequest", "avg_tokens_per_request", "number"), zuUdExportC("avgInputPerRequest", "avg_input_per_request", "number"), zuUdExportC("avgOutputPerRequest", "avg_output_per_request", "number"),
+      zuUdExportC("costPerRequest", "cost_per_request", "cost"), zuUdExportC("costPerMillion", "cost_per_million", "cost"),
       zuUdExportC("costEstUsd", "cost_est_usd", "cost")
     ],
     requests: [
@@ -117,8 +124,10 @@
       zuUdExportC("requests", "requests", "number"), zuUdExportC("input", "input_tokens", "number"), zuUdExportC("output", "output_tokens", "number"), zuUdExportC("total", "total_tokens", "number")
     ],
     percentiles: [
-      zuUdExportC("metric", "metric", "text"), zuUdExportC("p50Tps", "p50_tps", "number"), zuUdExportC("p95Tps", "p95_tps", "number"), zuUdExportC("p50Ms", "p50_ms", "number"), zuUdExportC("p95Ms", "p95_ms", "number"), zuUdExportC("sampleCount", "sample_count", "number"), zuUdExportC("candidateCount", "candidate_count", "number")
-    ]
+      zuUdExportC("metric", "metric", "text"), zuUdExportC("p10Tps", "p10_tps", "number"), zuUdExportC("p50Tps", "p50_tps", "number"), zuUdExportC("p95Tps", "p95_tps", "number"),
+      zuUdExportC("p10Ttft", "p10_ttft_ms", "number"), zuUdExportC("p50Ms", "p50_ms", "number"), zuUdExportC("p95Ms", "p95_ms", "number"),
+      zuUdExportC("p10Dur", "p10_dur_ms", "number"), zuUdExportC("sampleCount", "sample_count", "number"), zuUdExportC("candidateCount", "candidate_count", "number")
+    ]   /* v647：p10 慢端/长尾（n≥20 才发键，缺样本空串——与 p50/p95 同语义） */
   };
   function zuUdExportColumns(view, opts) {   // → [{key, header, type}]；opts.cost===false 剥 cost 列（列集收窄，不占空列）
     var defs = ZU_UD_EXPORT_COLS[view];

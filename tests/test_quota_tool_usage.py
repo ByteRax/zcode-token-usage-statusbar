@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""specs/quota-usage-details.md §5：本机工具 / MCP 调用记录账本（zusage.py tool-usage）。
+"""quota-usage-details.md（git 历史） §5：本机工具 / MCP 调用记录账本（zusage.py tool-usage）。
 
 覆盖易错边界：注册表精确分类（第三方同名绝不判官方）、(session_id, tool_call_id)
 唯一 upsert、running 不进完成/失败合计、父子归并总量守恒（环/深度守卫）、草稿、

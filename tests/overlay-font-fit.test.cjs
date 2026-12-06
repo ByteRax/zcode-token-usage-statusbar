@@ -63,7 +63,7 @@ test('tooltip surfaces (exc card/rateTip inline fallback and stat/project/sub/sp
 
 test('speed number/unit spacing: gap:5px mechanism + zero-space faces (v326 → 稳定占位三 item)', () => {
   // v326 定稿：数字与 t/s 间距唯一机制 = gap（.zu-live inline-flex+gap:5px+baseline）。速度格稳定
-  // 占位后（specs/speed-chip-stable-slot.md）包装层在速度格内改 flex 容器，间距仍只由 gap 提供：
+  // 占位后包装层在速度格内改 flex 容器，间距仍只由 gap 提供：
   // 数值与单位是相邻两个 item、无空格字符。word-spacing 全链移除（对无空格结构无视觉效果），不得回加。
   const liveAt = source.indexOf('.zu-live{');
   assert.ok(liveAt >= 0, '.zu-live missing');
@@ -171,4 +171,17 @@ test('v373 project card inner title aligns center with project name', () => {
   assert.ok(body.includes('min-width:0!important') && body.includes('white-space:nowrap!important'), '标题容器收缩链不变');
   const pname = source.slice(source.indexOf('.zu-stat-tip--project .zu-pj-pname{'));
   assert.ok(pname.slice(0, pname.indexOf('}')).includes('text-overflow:ellipsis!important'), '项目名省略链不变');
+});
+
+test('project and session names keep the scale-row typography (-1px, 400, normal tracking, tag text color)', () => {
+  // 父级大标题是 700/.5px：名称规则必须显式还原，否则跟着标题走
+  for (const cls of ['.zu-pj-pname{', '.zu-st-name{']) {
+    const rule = source.slice(source.indexOf(cls));
+    assert.ok(rule.length > 0, cls + ' 规则缺失');
+    const body = rule.slice(0, rule.indexOf('}'));
+    assert.match(body, /font-size:calc\(var\(--ui-font-size,14px\) - 1px\)/, cls);
+    assert.match(body, /font-weight:400/, cls);
+    assert.match(body, /letter-spacing:normal/, cls);
+    assert.match(body, /color:var\(--color-tooltip-tag-foreground,/, cls);
+  }
 });

@@ -1,47 +1,66 @@
 # 发布失败与回退
-
-`release_tool.py publish` 的核验失败都会停下并保留现场，不会自动清理。先汇报现状，处置由用户决定。下面这些动作各自需要用户针对**该具体动作**的明确授权，不能由默认全链推出：删除 Release 或 draft、移动或删除已推送的 tag、重新发布、手动转正、重推渠道清单。agent 汇报事实并给出可行的做法，但不替用户选择、不自行执行；移动已推送的 tag（需要 force push）不在主动提出的做法之内，只有用户自己提出时才讨论。
+下面这些动作各自需要用户针对**该具体动作**的明确授权，不能由默认全链推出：删除 Release 或 draft、移动或删除已推送的 tag、重新发布、手动转正、重推渠道清单。agent 汇报事实并给出可行的做法，但不替用户选择、不自行执行；移动已推送的 tag（需要 force push）不在主动提出的做法之内，只有用户自己提出时才讨论。
 
 ## draft 残留
+- 删 draft 不带 `--cleanup-tag`（它会连远端 tag 一起删）；只删 draft 不会动 tag。
 
-任何一步让 `publish` 在转正前中断，都会留下 draft：`gh release upload` 失败、资产上传后的任何核验失败（draft 身份、正文、资产字节、远端 tag 变化）、`--draft=false` 失败、进程被打断。preflight 把 draft 也算作 `release already exists (including drafts)`，所以不能直接重跑。
+```bash
+gh api 'repos/OWNER/REPO/releases?per_page=100' --paginate --jq '.[] | select(.tag_name=="vX.Y.Z") | "draft=\(.draft) prerelease=\(.prerelease)", (.assets[] | "  id=\(.id) name=\(.name) size=\(.size) state=\(.state)")'
+```
 
-1. 汇报现状：`gh release view vX.Y.Z --repo OWNER/REPO --json isDraft,body,assets,targetCommitish`。**`isDraft` 必须为 true 才继续本节；为 false 说明已经公开，转到下一节。**
-2. 由用户决定：删除 draft 后重跑，还是手动转正。
-3. 删除 draft 用 `gh release delete vX.Y.Z --repo OWNER/REPO --yes`。`--yes` 跳过确认，所以只在第 1 步确认了 `isDraft` 为 true 之后才执行：对已公开的 Release 它同样不再确认。**不要加 `--cleanup-tag`**，它会连远端 tag 一起删。只删 draft 不会动 tag。
-4. 手动转正（用户决定转正时）：先逐项重做 `publish` 的核验，全部通过再转正。draft 无法通过 `/releases/tags/` 取到，`release_tool.py` 也是遍历 `/releases` 列表找 draft 的：
-   - 恰好一个 draft，`prerelease` 为 false，资产名集合恰为插件 ZIP、`release-manifest.json`、`zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js`，四个资产 `state` 都是 `uploaded`：
-
-     ```bash
-     gh api 'repos/OWNER/REPO/releases?per_page=100' --paginate --jq '.[] | select(.tag_name=="vX.Y.Z") | "draft=\(.draft) prerelease=\(.prerelease)", (.assets[] | "  id=\(.id) name=\(.name) size=\(.size) state=\(.state)")'
-     ```
-
-   - 远端 tag 仍指向发布提交：`gh api repos/OWNER/REPO/commits/vX.Y.Z --jq .sha` 等于 `git rev-parse vX.Y.Z^{commit}`。
-   - 正文与说明一致（只允许 CRLF 与末尾空白差异）：`gh release view vX.Y.Z --repo OWNER/REPO --json body --jq .body` 对比 `release-notes.md`。
-   - 资产字节一致，对上面列出的每个 `id`：`gh api repos/OWNER/REPO/releases/assets/ID -H 'Accept: application/octet-stream' | cmp - <本地同名文件>`。
-   - 转正命令与工具一致：`gh release edit vX.Y.Z --repo OWNER/REPO --draft=false --verify-tag`。转正后重新读取：非 draft、非 prerelease、资产不变、正文一致。
+- 先 gh release view 确认 isDraft；仅 isDraft=true 走 draft 残留流程，false 转已公开节。
+- 删除 draft 用 gh release delete --yes，且只在确认 isDraft=true 后执行（对已公开 Release 同样不再确认）。
+- 手动转正前先逐项重做 publish 的核验，全部通过再转正。
+- 转正前置判定：恰好一个 draft、prerelease=false、资产名集合恰为四资产且 state 均 uploaded。
+- 其余核验：远端 tag 指向发布提交、正文一致、逐资产 cmp 字节、转正用 --draft=false --verify-tag、转正后重读。
 
 ## 已公开但核验不符
+- 资产不符：停下，由用户决策。
+- 补镜像做法（直接调用 `gitcode_mirror`，或在 GitCode 手动建同 tag Release 并上传四个资产（ZIP、`release-manifest.json` 与两份油猴脚本））由用户决定；绝不为此删除 GitHub Release。
 
-两种情形 Release 都已是公开状态：转正之后 `publish` 报 `published release state/assets disagree` 或 `published release body disagrees; inspect release manually`；或者 GitHub 已经公开，随后 `--gitcode-repo` 的 GitCode 镜像步骤失败（此时不打印 plan）。
-
-- 不重跑（preflight 会因 Release 已存在而拒绝），也不删除重发。
-- 汇报 `gh release view vX.Y.Z --repo OWNER/REPO --json url,body,isDraft,assets` 的实际内容，明确区分「GitHub 已公开」与「GitCode 镜像失败」。前两种核验不符发生在镜像步骤之前，此时 GitCode 上还没有 Release。
-- 正文不符：按 `release-notes.md`「修订已发布说明」用 `gh release edit --notes-file` 修订。资产不符：停下，由用户决策。
-- GitCode 镜像失败：缺 `GITCODE_TOKEN` 不是原因（缺该变量时 `--publish` 在创建 draft 之前就整体失败）。能走到这一步的原因是令牌失效或权限不足（查询带令牌，在第一步就以 `gitcode release lookup -> HTTP 401/403` 失败，GitCode 上还没有创建任何东西）、网络错误、资产下载主机不在白名单、回读字节不符；用修复前的工具时还可能撞匿名接口限流（见下一条）。`release_tool.py` 没有单独重跑镜像的入口，补镜像的做法（直接调用 `gitcode_mirror`，或在 GitCode 手动建同 tag Release 并上传四个资产（ZIP、`release-manifest.json` 与两份油猴脚本））由用户决定，不要为此删除 GitHub Release；无论哪种做法，都先按 SKILL.md「预演与正式发布」里的 GitCode tag 闸门确认镜像上已有同一个 tag 且指向发布提交（创建 Release 的请求不带 `target_commitish`；GitCode 文档写的是不传则取默认分支的最新提交，缺 tag 时可能据此建出指向错误提交的 tag，未实测）。
-  - 匿名接口限流（429）：`gitcode_mirror` 的两处 Release 查询现已带令牌（[GitCode Release 镜像的接口鉴权](../../../../specs/gitcode-mirror-auth.md)），用当前工具发布不会撞它。只有用修复前的 `release_tool.py` 才会报 `gitcode release lookup -> HTTP 429`（原文含 `Limited account:p_repoRobot`：匿名调用按公共机器人账号计共享额度，额度被用光与本项目调用量无关）。此时 GitHub 已公开、GitCode 未创建，直接用含修复的 `release_tool.py`（main 上的）调用 `gitcode_mirror` 补镜像：先带令牌只读查询，确认镜像上还没有同 tag 的 Release（404）；把资产、manifest 与发布目录里现建的两份油猴脚本（`zusage-mobile.user.js`、`zusage-mobile.debug.user.js`）拷进临时目录做快照，`verify` 取 manifest，正文取说明文件，输出目录取资产目录，按 `publish` 同样的参数调用，`userscripts` 传两份脚本的快照。补完照常回读正文与资产（查询带令牌），再推进 E。
+- 已公开但不符：不重跑（preflight 拒绝）；汇报实际内容并区分「GitHub 已公开」与「GitCode 镜像失败」；前两种不符发生在镜像步骤之前。
+- 正文不符按 release-notes.md「修订已发布说明」用 gh release edit --notes-file 修订。
+- 补镜像前先按本文件「GitCode tag 闸门」确认镜像已有同 tag 且指向发布提交（创建请求不带 target_commitish；GitCode 缺省行为未实测）。
+- 补镜像序列：带令牌只读查询确认 404→快照两份油猴脚本→按 publish 参数调 gitcode_mirror→带令牌回读→推进 E。
 
 ## tag 或提交需要变更
-
-阶段 B 的闸门（本地 tag + `--dry-run`）本应拦住这类问题。万一 tag 已推送后才发现要改提交（例如相关文件未提交、行尾与 HEAD 不一致、副本漂移）：已推送的 tag 不许移动或删除。
-
-- 停下来向用户说明，推荐升版本号，用新的提交与新 tag 重来。移动该 tag 需要 force push：只有用户自己明确要求并授权时才讨论和执行（见本文开头的授权要求），agent 不主动建议，更不要自行 `git tag -f` 后强推。
-- 事前预防就是阶段 B 的闸门，不要省略。
+- 已推送的 tag 不许移动或删除；要改就升版本号，用新的提交与新 tag 重来。
 
 ## 要求替换已发布版本
+- 替换流程：存快照 JSON→说明对已下载旧资产用户的影响（旧 ZIP SHA256 与新渠道清单不一致）→停止等每步分别授权。
 
-本技能不覆盖已发布的 Release：`release_tool.py` 本身就拒绝已存在的 Release，而替换通常意味着移动 tag（先例 v1.5.0 的重发就移动了 tag）、删除并重建 Release、重推渠道清单，每一步都需要用户逐步授权。
+## 推 tag 之前的闸门
+阶段 B 第 2 步。命令都在发布 worktree 里执行；本节是 SKILL.md 该步骤的完整版。
 
-1. 存快照：`gh release view vX.Y.Z --repo OWNER/REPO --json body,assets,tagName,targetCommitish,url > /tmp/release-vX.Y.Z-before.json`。
-2. 说明对已下载旧资产的用户的影响（旧 ZIP 的 SHA256 与新渠道清单会不一致）。
-3. 停止，等用户对每一步分别授权：删除 Release、移动 tag（用户已经提出替换，才把它列为待授权的一步；agent 仍不自行 `git tag -f` 或强推）、重新发布、重推渠道清单。
+```bash
+git status --porcelain --untracked-files=all          # 必须为空
+R=$(mktemp -d)
+python3 -B scripts/build_mobile_userscript.py --out-dir "$R/userscripts" && node --check "$R/userscripts/zusage-mobile.user.js" && node --check "$R/userscripts/zusage-mobile.debug.user.js" && python3 -B scripts/build_mobile_userscript.py --check --out-dir "$R/userscripts"   # 在临时目录构建并校验两份油猴脚本；任一步失败就不打 tag
+python3 -B release_tool.py build --root /abs/.worktrees/release-vX.Y.Z --repo OWNER/REPO --out "$R/recheck"
+cmp /new/artifact-directory/zcode-token-usage-statusbar-vX.Y.Z.zip "$R/recheck/zcode-token-usage-statusbar-vX.Y.Z.zip" && echo "ZIP 与重新构建的一致"   # build 是确定性的
+git ls-remote fork 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}' | tail -n 1 | cut -f1   # 必须无输出（远端还没有这个 tag）；有输出就停，别往下走
+git tag vX.Y.Z                                        # 上一行确认无输出之后才执行；只打本地 tag，尚未推送
+python3 -B release_tool.py publish --root /abs/.worktrees/release-vX.Y.Z --zip /new/artifact-directory/zcode-token-usage-statusbar-vX.Y.Z.zip --manifest /new/artifact-directory/release-manifest.json --repo OWNER/REPO --notes-file /absolute/release-notes.md --dry-run
+gh api 'repos/OWNER/REPO/releases?per_page=100' --paginate --jq '.[] | select(.tag_name=="vX.Y.Z") | .tag_name'   # 必须无输出：没有同名 Release 或 draft
+```
+
+- `git ls-remote` 的 stderr 有报错（网络、认证）说明没查成，不等于「远端没有这个 tag」，先修好再继续。
+- 预期这次 `--dry-run` 恰好在查远端 tag 处失败（`Not Found (HTTP 404)`）：说明此前的检查（相关文件含油猴脚本的构建输入已提交且与 HEAD 逐字节一致、ZIP 等于当前源码、两份油猴脚本已按发布源码构建、GitHub 远程匹配、本地 tag 指向 HEAD、gh 登录与推送权限）都通过了；`gh` 未登录或网络故障会在更早一步以别的错误停下。
+- 更早失败（`dirty or untracked`、`ZIP is not the current repository source`、权限等）：修好、重新 build，再来一遍。本地 tag 需要重打时，先用上面的 `git ls-remote` 确认远端没有（无输出且 stderr 干净），再 `git tag -f vX.Y.Z`。
+- 远端已经有这个 tag 但不指向 HEAD，或预演报 `remote tag does not point to HEAD`：停下来报告，不要 `git tag -f`、不要再推送——已推送的 tag 不能移动，处置见本文件「tag 或提交需要变更」。
+- 远端 tag 已指向 HEAD 且还没有 Release（预演意外完整通过）：此前推送过，不要重推，报告用户，由用户决定是否直接进入阶段 C/D。
+- 已有同名 Release 或 draft（预演报 `release already exists (including drafts)`，或上面 `gh api … releases` 那行有输出）：停下来报告，按本文件各节处理，不要重发。
+- 放弃发布（用户叫停，或闸门失败后放弃）：`git tag -d vX.Y.Z` 删掉本地 tag（仅限远端没有它）。
+
+## GitCode tag 闸门
+阶段 D 之前（仅本次带 `--gitcode-repo` 时）先核对：
+
+```bash
+git remote get-url gitcode                                                              # 须是 --gitcode-repo 指向的仓库
+git ls-remote gitcode 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}' | tail -n 1 | cut -f1   # 镜像上该 tag 指向的提交
+git rev-parse 'vX.Y.Z^{commit}'                                                         # 必须与上一行相同
+```
+
+- 第 1 条与 `--gitcode-repo` 指向的仓库不符：停下报告，不改 remote 配置、不补推。
+- 第 2 条 stderr 有报错（远程缺失、网络或认证）：这是「无法核对」不是「镜像缺 tag」，不执行 D、不补推，报告用户。
+- 第 2 条干净地输出为空（镜像上确实没有这个 tag）：阶段 B 推送时 GitCode 段多半失败了。不执行 D，报告用户；补好 HTTPS 凭据后优先重跑 SKILL.md 阶段 B 步骤 3 的 `git push fork …`（两段推送都幂等，只补缺的一端，不移动 tag；用户只授权了 D、tag 是用户自己或更早的会话推的，先问用户、等答复再推）。仍补不上再单独推镜像端。镜像上同名 tag 指向别处（SHA 不同）：不得移动，停下报告。

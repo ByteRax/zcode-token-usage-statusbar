@@ -17,8 +17,7 @@
     function num(v) { return typeof v === "number" && isFinite(v) ? v : undefined; }
     function isFn(v) { return typeof v === "function"; }
     function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
-    function errMark(e) {   // 诊断留痕（原地追加，不替换闭包共享引用）
-      try { if (typeof FATAL !== "undefined" && FATAL) FATAL.pc4RuntimeErr = String((e && e.message) || e); } catch (e2) { }
+    function errMark(e) {   // 错误吞咽路径（tryCall/callMethod 调用方按 undefined 作失败回退），恒 undefined
       return undefined;
     }
     function tryCall(fn, args) {   // 自由函数调用（无 this 依赖）
@@ -89,9 +88,11 @@
       for (var k in rt.leases) if (hasOwn(rt.leases, k) && rt.leases[k].grantId) out.push(rt.leases[k].grantId);
       return out;
     }
-    function presNum(name) {
-      var v = callMethod(rt.pres, name);
-      return typeof v === "number" && isFinite(v) ? v : null;
+    function presNum(name) {   // 身份回退链（G3）：pres 方法存在优先；缺席回退 rt.identity（08 桥激活沿喂入）——
+      var v = callMethod(rt.pres, name);   // 协调器 grant/ack 按 focusGeneration/stageGeneration 逐字段对账，回 null 恒 focus_stale
+      if (typeof v === "number" && isFinite(v)) return v;
+      var f = rt.identity && rt.identity[name];
+      return typeof f === "number" && isFinite(f) ? f : 0;
     }
 
     // ---- 引擎事件与效果执行 ----
@@ -122,7 +123,6 @@
     }
     // speak-request → grant（greeting 已由主进程记账时引擎外直接不 grant：租约由核心 sweep 收口）
     function doSpeakRequest(e) {
-      try { FATAL.pc4Speak = String(e.kind + "@" + Math.floor(rt.now())); } catch (eS0) { }
       var kind = str(e.kind);
       var rid = e.meta && e.meta.requestId;
       if (!rt.client) return;
@@ -188,7 +188,6 @@
 
     // ---- 入站事件源（08 桥钩子喂入；runtime 只做归一+去抖，全部 ready() 短路） ----
     function onBridgeTaskSnapshot(d) {
-      try { FATAL.pc4Snap = String((d && d.sid || "?") + "|" + (d && d.phase || "?") + "@" + Math.floor(rt.now())); } catch (eSn) { }
       if (d && typeof d.sid === "string" && d.sid) { rt.lastSid = d.sid; rt.lastTurnId = str(d.turnId) || rt.lastTurnId; }
       if (!ready()) return;
       d = d && typeof d === "object" ? d : {};
@@ -345,14 +344,22 @@
       if (!ready() || !evt || typeof evt !== "object") return;
       var t = evt.type;
       if (t === "task.terminal" || t === "task.progress" || t === "goal.state" || t === "pause") engineEvent(evt);
+      else if (t === "config.changed") onConfigChanged();   // 协调器 patch 成功经 pc4-evt 下发（N1 腿 C）；revision/changedPaths 引擎不消费
     }
     function onConfigChanged() { engineEvent({ type: "config.changed" }); }   // pc4-config 推送/patch 成功后刷新：引擎按新窗重排
 
-    // ---- 客户端推送分发（client.subscribe 回调；pc4-config 刷配置、pc4-evt 白名单喂引擎） ----
+    // ---- 客户端推送分发（client.subscribe 回调；pc4-config 刷配置、pc4-evt 白名单喂引擎、pc4-sleep 镜像 sleep 意图） ----
     function onClientPush(m) {
       if (!rt.active || !m || typeof m !== "object") return;
+      // pc4-config：当前无生产者（协调器 patch 成功改走 pc4-evt config.changed）；保留兼容旧 client 面/未来帧型
       if (m.kind === "pc4-config") { if (typeof m.revision === "number") rt.configRevision = m.revision; onConfigChanged(); return; }
       if (m.kind === "pc4-evt" && m.event && typeof m.event === "object") onMainEvent(m.event);
+      if (m.kind === "pc4-sleep" && Array.isArray(m.intents)) {   // 协调器 sleep 广播（全量 sleepList）：归一成引擎 sleep.intent（词表 manual|auto）
+        for (var i = 0; i < m.intents.length; i++) {
+          var it = m.intents[i], key = it && str(it.petKey);
+          if (key) engineEvent({ type: "sleep.intent", petKey: key, intent: it.intent === "manual" ? "manual" : "auto", on: it.on === true });
+        }
+      }
     }
 
     // ---- 拍驱动（零新增定时器：pump 挂表现层总拍；无 pump 时桥喂 pumpTick 兜底） ----
@@ -421,7 +428,6 @@
       if (!rt.engine || !rt.client) { rt.reason = "missing-engine-or-client"; return; }
       attachPump(opts.pump);
       callMethod(rt.client, "pc4Handshake", [function (hs) {
-        try { FATAL.pc4Hs = String((hs && hs.ok) + "/" + (hs && hs.protocol) + "/" + (hs && hs.error) || "null"); } catch (eHd) { }
         if (rt.gen !== gen) return;   // start 竞态：旧代回执丢弃
         if (!hs || hs.ok !== true || hs.protocol !== PROTOCOL) {
           deactivate("protocol_mismatch", (hs && hs.error) || "protocol_mismatch");   // D17：冷热不一致 → 停用 + 提示完整重启
@@ -434,7 +440,6 @@
         rt.mismatch = false;
         rt.reason = null;
         rt.clientSub = callMethod(rt.client, "subscribe", [onClientPush]) || null;
-        try { FATAL.pc4Active = "1"; } catch (eAc) { }
         engineEvent({ type: "lifecycle", kind: "boot" });
       }]);
     }

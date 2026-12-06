@@ -18,9 +18,9 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 const gw = loadMarketGw();
 const I = gw.internals;
 
-// 行情引擎本阶段只在 POSIX 上运行（specs/market-architecture.md §5.8）：Windows 上整份用例不适用，
+// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
 // 显式跳过并写明原因（不留静默通过的空用例）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行（specs/market-architecture.md §5.8）";
+const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
 
 
 function tmpdir(label) {
@@ -1293,6 +1293,111 @@ test("[MC-LC-30] 服务已建、角色尚未落账的那一拍改配置：配置
   } finally {
     net.Server.prototype.listen = realListen;
     L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 手动刷新完整 spec 透传（D19/E03）：挂载层把 {scope, instrumentId?, range?} 原样传给 L.refresh，
+// 引擎转交 service.refresh(spec)——watchlist 由引擎解析 cfg.market_watchlist.items 以 instrumentIds
+// 携带（服务层不读配置文件）、chip 由引擎解析 cfg.market_chip_instrument 传入。
+test("[MC-LC-31] 手动刷新完整 spec 透传（owner）：service.refresh 收到 {scope, instrumentId?, range?}，watchlist 携带配置自选、chip 携带配置芯片", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc31");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({
+      enabled: true,
+      market_watchlist: { items: ["x:y:1", "x:y:2"], highFreq: ["x:y:1"], groups: {} },
+      market_chip_instrument: "x:chip:9",
+    });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    await L.refresh({ scope: "watchlist" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "watchlist", instrumentIds: ["x:y:1", "x:y:2"] }, "watchlist：引擎把配置自选以 instrumentIds 携带");
+    await L.refresh({ scope: "quote", instrumentId: "x:y:1", range: "4h" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "quote", instrumentId: "x:y:1", range: "4h" }, "quote：instrumentId + range 原样透传");
+    await L.refresh({ scope: "quote", instrumentId: "x:y:1" });
+    const fq = lastCalls(svc, "refresh").pop()[1];
+    assert.strictEqual(fq.range, undefined, "range 缺省时不伪造字段（服务层缺省 1d）");
+    await L.refresh({ scope: "chip" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "chip", instrumentId: "x:chip:9" }, "chip：引擎解析配置芯片品种传入");
+    // 未配置自选 / 芯片：fail-closed 空表 / 缺省由服务层兜底
+    const dir2 = tmpdir("lc31b");
+    const L2 = makeLifecycle(dir2);
+    try {
+      L2.applyConfig({ enabled: true });
+      await L2.activate();
+      const svc2 = gw.lastService();
+      await L2.refresh({ scope: "watchlist" });
+      assert.deepStrictEqual(lastCalls(svc2, "refresh").pop()[1],
+        { scope: "watchlist", instrumentIds: [] }, "没配置自选：空数组（服务层零任务）");
+      await L2.refresh({ scope: "chip" });
+      assert.deepStrictEqual(lastCalls(svc2, "refresh").pop()[1],
+        { scope: "chip", instrumentId: "commodity:spot:XAUUSD" }, "没配置芯片：缺省默认芯片（服务层兜底口径一致）");
+    } finally {
+      L2.dispose();
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// peer 路径同语义（架构分册 §4.2 refresh 行）：watchlist/quote/chip 都按对应查询代理到 owner；
+// 本地就能判定的失败（空自选、quote 缺 instrumentId）不出代理请求。
+test("[MC-LC-32] 手动刷新完整 spec 透传（peer 同语义）：watchlist 代理 quote.batch（instrumentIds 进 params）、quote 同刷报价与分时、缺 instrumentId / 空自选本地回码零代理", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc32");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true, market_watchlist: { items: ["x:y:1", "x:y:2"] }, market_chip_instrument: "x:chip:9" });
+    await L1.activate();
+    L2.applyConfig({ enabled: true, market_watchlist: { items: ["x:y:1", "x:y:2"] }, market_chip_instrument: "x:chip:9" });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    const ownerSvc = gw.lastService();
+    // watchlist → quote.batch，instrumentIds 在 params
+    const rw = await L2.refresh({ scope: "watchlist" });
+    assert.strictEqual(rw.length, 1);
+    assert.deepStrictEqual(lastCalls(ownerSvc, "query").pop()[1],
+      { capability: "quote.batch", params: { instrumentIds: ["x:y:1", "x:y:2"] } }, "peer watchlist 同语义：instrumentIds 进 params");
+    // quote → quote.latest + chart.intraday 两笔代理
+    const rq = await L2.refresh({ scope: "quote", instrumentId: "x:y:1", range: "4h" });
+    assert.strictEqual(rq.length, 2);
+    const qcalls = lastCalls(ownerSvc, "query").slice(-2).map((c) => c[1]);
+    assert.deepStrictEqual(qcalls, [
+      { capability: "quote.latest", instrumentId: "x:y:1", params: {} },
+      { capability: "chart.intraday", instrumentId: "x:y:1", params: { range: "4h" } },
+    ], "peer quote 同语义：报价 + 分时两笔");
+    // chip → quote.latest 配置芯片
+    const rc = await L2.refresh({ scope: "chip" });
+    assert.strictEqual(rc.length, 1);
+    assert.deepStrictEqual(lastCalls(ownerSvc, "query").pop()[1],
+      { capability: "quote.latest", instrumentId: "x:chip:9", params: {} }, "peer chip 同语义：配置芯片品种");
+    // 本地判定：空自选 / 缺 instrumentId → 不发代理请求
+    const before = lastCalls(ownerSvc, "query").length;
+    const L3 = makeLifecycle(dir);
+    try {
+      L3.applyConfig({ enabled: true });
+      await L3.activate();
+      assert.strictEqual(L3.state().role, "peer");
+      assert.deepStrictEqual(await L3.refresh({ scope: "watchlist" }), [], "peer 空自选：零任务零代理");
+      const rq0 = await L3.refresh({ scope: "quote" });
+      assert.strictEqual(rq0.length, 1);
+      assert.strictEqual(rq0[0].error.code, "invalid_data", "peer quote 缺 instrumentId：invalid_data");
+    } finally {
+      L3.dispose();
+    }
+    assert.strictEqual(lastCalls(ownerSvc, "query").length, before, "本地判定的失败不出代理请求");
+  } finally {
+    gw.stubs.serviceScript = {};
+    L1.dispose();
+    L2.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

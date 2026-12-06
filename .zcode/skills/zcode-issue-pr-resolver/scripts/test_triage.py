@@ -1364,7 +1364,7 @@ nested = ["plugins/zcode-token-usage-statusbar/overlay.js", "plugins/zcode-token
           "plugins/zcode-token-usage-statusbar/usage_mcp.py", "plugins/zcode-token-usage-statusbar/runtime_lock.py", "plugins/zcode-token-usage-statusbar/install_monitor.py",
           "plugins/zcode-token-usage-statusbar/overlay_install.py", "plugins/zcode-token-usage-statusbar/token_rate.py", "plugins/zcode-token-usage-statusbar/usage_stats.py",
           "plugins/x/Makefile", "plugins/x/package.json", "plugins/x/.devcontainer/devcontainer.json", "sub/dir/.claude/settings.json", "sub/.cursorrules",
-          "sub/usage.command.md", ".zcode/rules/repo-workflow.md", ".zcode/rules/install-release.md", ".zcode/settings.json",
+          "sub/usage.command.md", "docs/rules/repo-workflow.md", "docs/rules/install-release.md", ".zcode/settings.json",
           ".zcode/commands/x.md", "plugins/x/.zcode/rules/a.md", ".mcp.json", "commands/x.md", ".zcode-plugin/plugin.json", ".claude-plugin/plugin.json",
           "overlay.js", "turn-stats.js", "hooks/hooks.json", "skills/x/SKILL.md"]
 missed = [p_ for p_ in nested if not t.sensitive_hits([p_])]

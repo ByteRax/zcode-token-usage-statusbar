@@ -11,7 +11,7 @@
 // @noframes
 // ==/UserScript==
 
-/* 配套：zcode-token-usage-statusbar 桌面插件 mobile-relay 功能（specs/mobile-relay.md）。
+/* 配套：zcode-token-usage-statusbar 桌面插件 mobile-relay 功能。
  * 协议：官方中继 ws2 的 rpc-frame 信封内是 @zcode/rpc 二进制（[1B tag][VQL len][data]）。
  * 本脚本监听 WebSocket message，重组单分片帧，识别 EventFire(204)+魔数 id 的插件帧。
  * 官方页面 ChannelClient 对未知 id 静默丢弃，本脚本零干扰。

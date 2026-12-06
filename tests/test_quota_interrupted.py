@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""跨会话识别（v627，specs/quota-auto-resume.md §2.1）：zusage._quota_interrupted 的判据与快照门控。
+"""跨会话识别（v627）：zusage._quota_interrupted 的判据与快照门控。
 
 判据：会话最后一条消息（按 sequence 倒序）是带 1308（model_rate_limited / rate_limited）错误的助手消息，
 重置时刻从错误正文解析；只收 parent_id 为空、未删除未归档、last_outcome='error' 且 48 小时内更新过的主会话（维护者决定 2026-12-05；初版 24 小时）。
@@ -34,6 +34,11 @@ def load(name, path):
 
 
 zusage = load("quota_interrupted_zusage", REPO / "zusage.py")
+
+
+def setUpModule():
+    # 进程内 serve 会起价表同步线程：打成空操作，避免测试真请求 models.dev 并写 pricing-cache.json
+    zusage._pricing.start_refresh = lambda *a, **k: None
 
 SESSION_DDL = """
 create table session ( id text primary key, project_id text not null, workspace_id text, parent_id text,

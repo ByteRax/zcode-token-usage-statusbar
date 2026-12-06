@@ -144,7 +144,7 @@ setTimeout(function () {
 
 
 def _node_candidates():
-    """有界解释器候选（specs/managed-python-runtime.md §4 同款分级，只读定位）：
+    """有界解释器候选：
     1) 显式环境变量 ZUSAGE_RESMON_NODE（测试/高级用户覆盖）；
     2) 独立 Node（shutil.which，既有行为不变）；
     3) 宿主 Electron（ELECTRON_RUN_AS_NODE=1，plugin_auto_update.py 同款已验证路径）——

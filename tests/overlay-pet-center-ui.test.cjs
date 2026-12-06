@@ -425,6 +425,6 @@ test('center: 挂载/卸载无泄漏——dispose 清订阅/滚动监听/样式�
   assert.equal(countListeners(w.root), before, '重复 sync 不叠加 root 监听');
   w.center.dispose();
   assert.equal(w.body.listeners.scroll ? w.body.listeners.scroll.length : 0, 0, '滚动监听摘除');
-  assert.equal(w.doc.querySelector('#zu-pet4-hub-css'), null, '样式表摘除');
+  assert.ok(w.doc.querySelector('#zu-pet4-hub-css') === null, '样式表摘除');
   assert.equal(w.unsubbed, 1, '订阅退订');
 });

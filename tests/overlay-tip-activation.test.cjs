@@ -625,3 +625,20 @@ test('v440 flow delegation: leaving the chip disarms the pending open; inner mov
   timers[1].fn();
   assert.deepEqual(calls.show, [chip], '停留到点经委托正常打开');
 });
+
+test('notes card and fx tip deliberately stay outside the hover threshold', () => {
+  // 门槛只服务条面格与流内 chip：fxTip／档位说明（已开 tooltip 内的 ？ 小目标）与齿轮更新日志卡
+  // （红点+悬停即开）有意不进门。回答末尾统计行在 turn-stats.js，没有悬停浮层
+  const lines = source.split('\n');
+  const topLevelFunction = (name) => {
+    const start = lines.findIndex((line) => line.startsWith('  function ' + name + '('));
+    assert.ok(start >= 0, '未找到函数 ' + name);
+    let end = start + 1;
+    while (end < lines.length && !/^  (?:function \w+\(|var |const |let )/.test(lines[end])) end++;
+    assert.ok(end > start + 1, name + ' 的函数体为空');
+    return lines.slice(start, end).join('\n');
+  };
+  for (const name of ['showUpdNoteTip', 'showFxTip']) {
+    assert.doesNotMatch(topLevelFunction(name), /zuChipHoverArm/, name + ' 不得进悬停门槛');
+  }
+});

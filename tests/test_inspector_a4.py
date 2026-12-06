@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Usage Inspector 3.0 A4 条件指标（specs/stat-inspector-3.md §6/§7）的隔离回归。
+"""Usage Inspector 3.0 A4 条件指标的隔离回归。
 
 全部走合成内存库（绝不读真实用量库）；只覆盖 Python 数据面，不改渲染端：
 - P10 nearest-rank 边界：n=20 恰给值、n=19 省键（沿用既有 _percentile，不平均）；

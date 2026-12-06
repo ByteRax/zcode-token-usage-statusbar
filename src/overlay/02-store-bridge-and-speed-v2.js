@@ -103,7 +103,7 @@
    * 完成的真实轮次自校准（bridge handle 级，session/store 换代即重置）；首轮尚无样本
    * 时退回 DEFAULT_CHARS_PER_TOKEN 粗略估计。完成态直接用 tracker 给出的真实 tok/s。 */
   var DEFAULT_CHARS_PER_TOKEN = 2;   // 校准前的粗略估计（中英混排粗略量级），有样本后立即被取代
-  /* v540 模块级有界内存 LRU 校准表（specs/live-rate-estimate-robustness.md 规则 4）：
+  /* v540 模块级有界内存 LRU 校准表（live-rate-estimate-robustness.md（git 历史） 规则 4）：
    * 迁出 spawnInstance（原 08 分片实例级误置），跨 pane/重挂共享，纯内存不落 localStorage；
    * 键优先本轮权威模型身份 m:${provider}\x1f${model}，缺失退回 s:${sid}；容量上限 64。 */
   var ZU_C2T_MAX = 64;
@@ -577,7 +577,7 @@
         var st = grp && grp.startedAt != null ? grp.startedAt : stats.runningTool.startedAt;
         var elapsed = "", elapsedMs = null;
         if (typeof st === "number" && st > 0 && Date.now() >= st) {
-          elapsedMs = Date.now() - st;   // 数值形态供格面紧凑计时（specs/speed-chip-stable-slot.md）
+          elapsedMs = Date.now() - st;   // 数值形态供格面紧凑计时
           elapsed = (elapsedMs / 1000).toFixed(1) + "s";   // v151 去中点 + v153 执行中（用户规格）
           verb += " " + elapsed;
         }
@@ -676,7 +676,7 @@
              speedValue: stats.tokenRate, speedIsEstimated: false, speedSource: "real",
              noteText: L("本轮实际速度", "Actual speed this turn") };
   }
-  /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：展示协调器阈值集中在此（模块级——08 的协调器
+  /* 速度格稳定占位：展示协调器阈值集中在此（模块级——08 的协调器
    * 按名引用，全源测试夹具也按模块级名字置 0 以保持「立即展示」语义）。无定时器：只在既有 100ms 心跳 /
    * store 通知到达时按时间戳裁决。格面的展示模型（标签 / 数值 / 单位）在 07 分片渲染助手区。 */
   var ZU_SPEED_DISP_MS = { debounce: 180, minShow: 400, num: 600, color: 400, time: 1000 };

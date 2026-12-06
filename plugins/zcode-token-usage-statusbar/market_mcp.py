@@ -14,6 +14,7 @@ stdout 只有 JSON-RPC 协议帧，诊断走 stderr；新闻与快讯文本是�
 协议仅实现 initialize / ping / tools/list / tools/call。
 """
 import json
+import math
 import os
 import re
 import socket
@@ -25,8 +26,8 @@ PROTOCOL_VERSION = "2024-11-05"
 GW_TIMEOUT_S = 10.0          # 单次工具调用整体超时（总纲 §6：单次查询总 deadline 10s）
 HANDSHAKE_MAX = 4096         # 握手行 ≤4KB
 REPLY_MAX = 2 * 1024 * 1024  # 应答 ≤2MB
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-CURSOR_RE = re.compile(r"^[0-9A-Za-z ._,:+-]{1,64}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+CURSOR_RE = re.compile(r"^[0-9A-Za-z ._,:+-]{1,64}\Z")
 
 # overview 缺省资产：与挂载层 OVERVIEW_IDS 同源（资产目录 6 个默认项，数据契约 §2）
 DEFAULT_OVERVIEW_IDS = [
@@ -60,7 +61,8 @@ def _read_owner(auth_path_unused=None):
     path = root / "market" / "owner.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError：嵌套过深、解析不了的 JSON 同样是坏描述符
         raise GatewayError("no_owner", "owner descriptor missing")
     if not isinstance(raw, dict) or raw.get("state") != "owner":
         raise GatewayError("no_owner", "no active owner")
@@ -115,10 +117,15 @@ class _LineIO(object):
         return line
 
     def write_line(self, payload, limit):
-        if len(payload) > limit:
-            raise GatewayError("bad_frame", "request frame too large")
         data = payload.encode("utf-8") + b"\n"
-        self._sock.sendall(data)
+        if len(data) > limit:
+            raise GatewayError("bad_frame", "request frame too large")
+        try:
+            self._sock.sendall(data)
+        except socket.timeout:
+            raise GatewayError("timeout", "gateway request timed out")
+        except OSError as e:
+            raise GatewayError("no_owner", "connect lost: %s" % getattr(e, "errno", ""))
 
     def close(self):
         try:
@@ -132,11 +139,17 @@ def _connect_io(endpoint, timeout):
     行情引擎本阶段不在 Windows 上运行（架构分册 §5.8）：那里读不到描述符，走不到这里；
     真有人手工放一个描述符进来，Windows 标准库没有 AF_UNIX，同样按 no_owner 收尾——
     不走没有读超时的命名管道（owner 停摆时会挂住单线程的 stdio 循环）。"""
+    s = None
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(timeout)
         s.connect(endpoint)
     except (OSError, AttributeError):
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
         raise GatewayError("no_owner", "socket connect failed")
     return _LineIO(sock=s)
 
@@ -156,7 +169,7 @@ def gateway_call(query, deadline_s=GW_TIMEOUT_S):
         io.write_line(handshake, HANDSHAKE_MAX)
         try:
             hello = json.loads(io.read_line(HANDSHAKE_MAX).decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise GatewayError("bad_frame", "handshake not json")
         if not isinstance(hello, dict) or hello.get("v") != 1 or hello.get("ok") is not True:
             err = hello.get("error") if isinstance(hello, dict) else "bad_frame"
@@ -169,7 +182,7 @@ def gateway_call(query, deadline_s=GW_TIMEOUT_S):
         io.write_line(request, 16 * 1024)
         try:
             reply = json.loads(io.read_line(REPLY_MAX).decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise GatewayError("bad_frame", "reply not json")
         if not isinstance(reply, dict):
             raise GatewayError("bad_frame", "reply shape")
@@ -464,6 +477,15 @@ def reply_error(req_id, code, message):
                       "error": {"code": code, "message": message}}, ensure_ascii=False), flush=True)
 
 
+def _valid_id(value):
+    """JSON-RPC 2.0 的 id 只能是字符串、数字或 null（JSON 的 true / false 不是数字）。
+    json.loads 默认放行 NaN / Infinity，回显它们会往 stdout 写出不是合法 JSON 的帧，同样拒掉。"""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, str) or (
+        isinstance(value, int) and not isinstance(value, bool))
+
+
 def main():
     for raw in sys.stdin:
         raw = raw.strip()
@@ -471,7 +493,8 @@ def main():
             continue
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # JSONDecodeError 是 ValueError 的子类；超出 int 位数上限的整数抛的是普通 ValueError
             reply_error(None, -32700, "parse error")
             continue
         if not isinstance(msg, dict):
@@ -479,6 +502,12 @@ def main():
             continue
         method = msg.get("method", "")
         req_id = msg["id"] if "id" in msg else _NOTIFY
+        # 应答要回显 id、拼接 method：入参是数组 / 对象时，repr 与编码跟着入参的嵌套深度递归，
+        # 同样会超限。按 JSON-RPC 2.0 的形状在入口拒绝，应答路径不再依赖入参的嵌套深度
+        if not isinstance(method, str) or (req_id is not _NOTIFY and not _valid_id(req_id)):
+            reply_error(None, -32600,
+                        "invalid request: method must be a string; id must be a string, number or null")
+            continue
         params = msg.get("params")
         if not isinstance(params, dict):
             params = {}
@@ -495,10 +524,12 @@ def main():
             reply(req_id, {"tools": TOOLS})
         elif method == "tools/call":
             name = params.get("name")
-            impl = _TOOL_IMPL.get(name)
+            impl = _TOOL_IMPL.get(name) if isinstance(name, str) else None
             if impl is None:
                 if req_id is not _NOTIFY:
-                    reply_error(req_id, -32602, "unknown tool: %r" % (name,))
+                    # 错误消息只回显有限长度的字符串名；非字符串（数组 / 对象）只报类型，不展开入参
+                    shown = (name if isinstance(name, str) else type(name).__name__)[:64]
+                    reply_error(req_id, -32602, "unknown tool: %r" % (shown,))
                 continue
             args = params.get("arguments") or {}
             if not isinstance(args, dict):
@@ -523,7 +554,8 @@ def main():
                                 "isError": True})
         else:
             if req_id is not _NOTIFY:
-                reply_error(req_id, -32601, "unknown method %s" % method)
+                # 同 unknown tool：消息只回显前 64 个字符，不把任意长的入参原样带回
+                reply_error(req_id, -32601, "unknown method %s" % method[:64])
 
 
 if __name__ == "__main__":

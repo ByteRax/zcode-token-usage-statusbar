@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
-/* v482 模型选择器峰谷倍率徽标（specs/model-peak-factor-badge.md）：11 分片
+/* v482 模型选择器峰谷倍率徽标：11 分片
  * syncModelPeakBadges 的行级门控与徽标渲染。数据链（快照顶层 peak.glm_plan =
  * token_pricing.peak_snapshot_segment 生产、zusage include_peak 与 speed_history 同旗、
  * serve lean/远端子查询不带）由 tests/test_token_pricing.py 与

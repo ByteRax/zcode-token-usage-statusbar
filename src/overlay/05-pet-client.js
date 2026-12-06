@@ -12,7 +12,7 @@
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend"|"pc4-config"|…, ...})。
  * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
  * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
- * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
+ * 顶层、与本客户端其它推送同约定（smart-pet-config.md（git 历史） §3、smart-pet-quota-notify.md（git 历史） §3）。
  * PC4 V2 追加（CONTRACT_LOCK §5，协议握手 D17）：pc4{Handshake,Get,Patch,Sleep,Grant,Ack,Event,State,
  * Weather*,Chat*} 包装器全部走 pet-lib-pc4-* action 名（复用 inject-main 既有 pet-lib 前缀路由）；握手回执
  * protocol!==2 / ok=false 归一成 {ok:false,error:"protocol_mismatch"}（业务错误原样透传）给 runtime 判定
@@ -106,7 +106,7 @@ var zuPetClient = (function () {
     var msg = { kind: kind };
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) msg[k] = extra[k];
     for (var i = 0; i < st.subs.length; i++) {
-      try { st.subs[i](msg); } catch (e) { try { FATAL.petClientErr = String((e && e.message) || e); } catch (e2) { } }
+      try { st.subs[i](msg); } catch (e) { }
     }
   }
 
@@ -539,7 +539,7 @@ var zuPetClient = (function () {
       var at = st.pc4Pending.indexOf(entry);
       if (at >= 0) st.pc4Pending.splice(at, 1);
       if (gen !== st.pc4Gen || dead() || !entry.done) return;
-      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { try { FATAL.pc4ClientErr = String((e && e.message) || e); } catch (e2) { } }
+      try { entry.done(res || { ok: false, error: "bad-reply" }); } catch (e) { }
     }
     request(action, payload || {}, settle, 0);
   }

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-// specs/smart-pet-physics.md §2/§3：物理纯函数的参数、属性与变异负例。
+// smart-pet-physics.md（git 历史） §2/§3：物理纯函数的参数、属性与变异负例。
 // 夹具：顶层零副作用分片直接跑进裸 vm 上下文（无 DOM/定时器依赖）。
 const SRC = readOverlayPart('05-pet-physics-core.js');
 

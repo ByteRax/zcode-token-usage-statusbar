@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """油猴脚本构建回归：临时构建验证完整桌面产物按字节嵌入。
 
-产物不入库（specs/mobile-userscript-build.md）：默认落 dist/，--out-dir 另指目录；两变体的更新地址指向
+产物不入库：默认落 dist/，--out-dir 另指目录；两变体的更新地址指向
 最新正式 Release 的同名资产。全部用例在临时目录构建，不在仓库根留 .user.js。
 """
 import contextlib
