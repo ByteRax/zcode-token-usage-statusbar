@@ -240,7 +240,11 @@ def check_path_tokens(root):
                 continue  # `~/.zcode/<段>/…` 写法省略了家目录前缀：是用户机器上的布局，不在仓库里
             def norm(p):
                 p = p.rstrip("/")
-                return os.path.normpath(os.path.join(os.path.dirname(rel), p)) if doc_relative else os.path.normpath(p)
+                out = os.path.normpath(os.path.join(os.path.dirname(rel), p)) if doc_relative else os.path.normpath(p)
+                # Windows 的 normpath 产出反斜杠，而消费方都是 posix 形态：fnmatch 对比的 tracked_files 清单、
+                # is_ignored 的 git check-ignore 参数与既有调用方约定全是 `/`。不归一回 `/` 的话 Windows runner
+                # 上存在的仓库路径会被误报 path_glob_empty / path_token_missing。
+                return out.replace(os.sep, "/")
             if "*" in path or "?" in path:
                 pat = norm(path)
                 if not (fnmatch.filter(files, pat) or fnmatch.filter(files, pat + "/*")):

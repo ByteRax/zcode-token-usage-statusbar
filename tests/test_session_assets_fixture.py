@@ -98,6 +98,31 @@ def _rows(con, sql, root):
     return out
 
 
+def _fixture_root_forms(root):
+    """夹具根在行值里的三种写法（与 `_rows` 同款）：原样、JSON 非 ASCII 转义、JSON 全转义
+    （Windows 路径的反斜杠在其中翻倍，裸 root 替换不中）。"""
+    plain = str(root)
+    return (plain, json.dumps(plain, ensure_ascii=False)[1:-1], json.dumps(plain)[1:-1])
+
+
+def _strip_fixture_root(value, root):
+    """把行值里的夹具根（三种写法）归一成占位符。夹具根是夹具自己的临时工作区，在 CI runner 上
+    恰好落在 HOME 之下（GitHub Actions 的 HOME 就是 /Users/runner、Linux 是 /home/runner，临时目录
+    <HOME>/work/_temp）：先归一掉它，剩下的 home 命中才是真实用户路径泄漏。"""
+    for form in _fixture_root_forms(root):
+        if form in value:
+            value = value.replace(form, "<fixture-root>")
+    return value
+
+
+def _scan_user_path_leaks(case, probe, home, root):
+    """反泄漏扫描（主用例与 CI runner 形态用例共用同一判定）。"""
+    for row in probe:
+        for value in row:
+            if isinstance(value, str):
+                case.assertNotIn(home, _strip_fixture_root(value, root), value)
+
+
 def _decode_gif_lzw(data, min_code_size):
     """独立的最小 GIF LZW 解码器（按规范另写，与夹具的编码器互为对照）。"""
     clear, end = 1 << min_code_size, (1 << min_code_size) + 1
@@ -329,10 +354,9 @@ class SessionAssetsFixtureTests(unittest.TestCase):
         probe += self.con.execute("select data from part").fetchall()
         probe += self.con.execute("select data from message").fetchall()
         probe += self.con.execute("select workspace_path, workspace_identity, root_id from session_purge").fetchall()
-        for row in probe:
-            for value in row:
-                if isinstance(value, str):
-                    self.assertNotIn(home, value)
+        # 夹具根先归一成占位符再扫描：它落在 HOME 之下的 runner 上（GitHub Actions 的临时目录
+        # <HOME>/work/_temp/...）不是泄漏，夹具根之外的 home 命中才算真实用户路径。
+        _scan_user_path_leaks(self, probe, home, self.root)
         for (directory,) in self.con.execute("select directory from session"):
             self.assertTrue(directory.startswith("/synthetic/"), directory)
         root = str(Path(self.root).resolve())
@@ -340,6 +364,29 @@ class SessionAssetsFixtureTests(unittest.TestCase):
             self.assertTrue(str(Path(path).resolve()).startswith(root + os.sep), path)
         for link in self.fx.links.values():
             self.assertTrue(str(Path(link).resolve()).startswith(root + os.sep), link)
+
+    def test_runner_temp_path_under_fixture_root_is_not_a_user_path_leak(self):
+        """CI 三平台红负例（runner 形态）：GitHub Actions 的 HOME 就是 runner 用户（macOS /Users/runner、
+        Linux /home/runner），临时夹具根 <HOME>/work/_temp/zusage-assets-fixture-* 在 HOME 之下。夹具根下的
+        路径是夹具自己的合成工作区，扫描不得把它当成真实用户路径泄漏。"""
+        for home in ("/Users/runner", "/home/runner"):
+            with self.subTest(home=home):
+                root = home + "/work/_temp/zusage-assets-fixture-ig4msgyg"
+                row = ('{"filename":"notes.txt","url":"%s/work/alpha/notes.txt",'
+                       '"source":{"type":"file","path":"%s/work/alpha/notes.txt"}}' % (root, root))
+                self.assertIn(home, row)                       # 形态自证：裸扫描（旧判定）必命中
+                _scan_user_path_leaks(self, [(row,)], home, root)
+
+    def test_real_user_path_outside_fixture_root_is_still_reported(self):
+        """守卫意图保留：夹具根之外的真实用户路径（文档 / 桌面 / 项目目录）必须被抓住。"""
+        fixture_root = "/Users/runner/work/_temp/zusage-assets-fixture-ig4msgyg"
+        for leaked in ("/Users/someuser/Documents/secret.txt",
+                       "/Users/someuser/Desktop/notes.txt",
+                       "/Users/someuser/work/real-project/a.py"):
+            with self.subTest(path=leaked):
+                row = json.dumps({"filename": "leak.txt", "url": leaked})
+                with self.assertRaises(AssertionError):
+                    _scan_user_path_leaks(self, [(row,)], "/Users/someuser", fixture_root)
 
     def test_cli_project_id_is_only_a_directory_slug(self):
         """`session.project_id` 只随目录变：同目录取值相同、异目录不同。产品项目归属不在这张库里，
