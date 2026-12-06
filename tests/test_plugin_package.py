@@ -154,7 +154,8 @@ class PluginPackageTests(unittest.TestCase):
         # companion-runtime,companion-stage,env-fx,ui-companion,lab-ui}；docs/pc4/corpus.json 唯一源经
         # scripts/build_corpus.py 生成双端数据）− P7 删除 V1 行为双分片（05-pet-behavior-{core,runtime}，X14，
         # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
-        self.assertEqual(len(parts), 86)
+        # 87 = 86 + 05-session-assets-menu.js（会话资源中心右键入口，specs/session-assets-invoke.md §3）
+        self.assertEqual(len(parts), 87)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

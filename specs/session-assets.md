@@ -1,6 +1,7 @@
 # 会话资源中心（Session Assets V1）· 总纲与冻结接口
 
-> **状态：Phase 0 实证完成，规格冻结，尚未实现。** 宿主事实与证据记号见
+> **状态：Phase 0 实证完成，规格冻结；数据层已实现，唤起与绑定按[唤起分册](session-assets-invoke.md)落地，
+> 界面、安全与性能分册随后续阶段补充。** 宿主事实与证据记号见
 > [specs/session-assets-host-facts.md](session-assets-host-facts.md)；阶段原始证据（命令、行号、原始输出、计数）按
 > `specs/raxbox-foundation.md` ADR-0003 留在仓库外，不入库。**右键入口在 P2 真机复验通过之前不得对用户启用。**
 >
@@ -69,7 +70,8 @@
   - 项目行：来源必须在 `section[data-project-id][data-project-host="local"]` 内；非本机 Host 不注入。
   - 任务行：`[data-testid="task-item-<taskId>"][data-task-item-key]`，标签名不限（按分组视图里分组内的行是 `div`，
     其余视图是 `li`）。`taskId` 取 testid 后缀并必须符合会话 id 形状。工作区键只是**声明**，取自
-    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`；按分组视图分组内的行同时带
+    `data-task-item-key`，有两种形态：普通行是 `<workspaceKey>:<taskId>`（分隔符取**最后一个冒号**：工作区键是原样的
+    工作目录或远端身份、自身可以含冒号，而会话 id 的形状里没有冒号）；按分组视图分组内的行同时带
     `data-grouped-task-key`，两个属性值相同，且是 `encodeURIComponent(<workspaceKey> + "\u0000" + <taskId>)`——
     先核对两属性相等，再用 `decodeURIComponent` 解码一次（解码失败即拒），解码值必须以 `"\u0000<taskId>"` 结尾且
     不含第二个 NUL。两种形态得到的 `workspaceKey` 都要经权威校验。置顶 / 最近更新 / 未读列表里的行不在项目
@@ -94,7 +96,8 @@
 
 ## 5. 唤起与绑定协议（冻结）
 
-参与方：渲染端浮层 → 主进程主桥 → 扩展进程 → 视图页面。
+参与方：渲染端浮层 → 主进程主桥 → 扩展进程 → 视图页面。渲染端入口、主桥动作与扩展进程挂载模块的细则见
+[唤起分册](session-assets-invoke.md)；与本文冲突时以本文为准。
 
 **载体**（全部是既有机制，锚点见宿主事实 §9；不新增任何跨进程通道）：
 

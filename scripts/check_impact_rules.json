@@ -971,6 +971,27 @@
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
+    },
+    {
+      "id": "fam_session_assets_invoke",
+      "dependency_group": "session_assets_invoke",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+        "specs/session-assets-invoke.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-assets.test.cjs",
+        "tests/extension-assets-hook.test.cjs",
+        "tests/extension-assets-seam.test.cjs",
+        "tests/extension-view-assets.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的唤起与绑定：扩展进程挂载模块、最小视图页与锁定它们的离线回归；两个扩展文件是插件专有分发文件"
     }
   ]
 }
