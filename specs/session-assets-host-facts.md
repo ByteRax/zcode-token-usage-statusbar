@@ -320,7 +320,9 @@
 - `pub:` 页面发起的 `tools/call` 走 `viewHost.ts` 的 `request()` → MCP 客户端的 `callTool`，结果原样回传，这一段没有
   额外的尺寸校验。页面发起的 `resources/read` 另有上限（`MCP_APPS_UI_READ_RESOURCE_MAX_BYTES`，8 MiB）与 MIME 白名单
   （`packages/shared/src/mcp-apps/resourceMime.ts`）。MCP Apps 规范里 App 工具结果的上限（10 MiB）约束的是反方向
-  （模型调用页面提供的工具），不约束本功能的视图工具。真机上大回包（原图上限 20 MiB）的通过情况在 P3 实机验收里量。
+  （模型调用页面提供的工具），不约束本功能的视图工具。真机上大回包（原图上限 20 MiB）在 P3 实机验收里量过
+  （2026-12-06 隔离实例 4.1.2）：接近上限的原图（约 19 MiB，一行应答是它的 base64、约 25 MiB）完整送到页面并显示；
+  超限与超像素的由 worker 直接回 `too_large`，字节不到页面。时延数字见阶段三证据（仓库外）。
 - `pub:` `window.zcode` 的完整形状见 `packages/desktop/src/renderer/src/plugin-sandbox/aliasApi.ts`（`ZcodeAliasApi`）：
   除既有视图用到的几个成员外，还有 `readResource`、`openExternal`（只放行 http(s)）、`downloadFile`（宿主代存文件，
   沙箱里 `<a download>` 被阻止）等；P3 都不使用。

@@ -7,7 +7,10 @@
     var SA_THUMB_EDGE = 320;
     var SA_THUMB_SMALL_EDGE = 200;
     var SA_THUMB_BYTES = 128 * 1024;
-    var SA_THUMB_REASON = { unsupported_mime: "items.thumb.unsupported", too_large: "items.thumb.tooLarge", denied: "items.thumb.denied",
+    /* 工具回 too_large（原图超过缩略图源的上限，或超过像素上限）是「图片过大」；页面侧编码降级之后仍超 128 KiB
+       （thumb_too_large）才是「缩略图过大」——两种原因各说各的（界面分册 §14；2026-12-06 真机上 19 MB 的原图挂着「缩略图过大」） */
+    var SA_THUMB_REASON = { unsupported_mime: "items.thumb.unsupported", too_large: "items.thumb.imageTooLarge", thumb_too_large: "items.thumb.tooLarge",
+      denied: "items.thumb.denied",
       timeout: "items.thumb.retry", unavailable: "items.thumb.retry", busy: "items.thumb.retry" };
     var saThumbs = {
       inited: false,
@@ -120,7 +123,7 @@
           function finish(blob) {
             if (source.close) { try { source.close(); } catch (e) { /* ignore */ } }
             if (!blob) throw "unavailable";
-            if (blob.size > SA_THUMB_BYTES) throw "too_large";
+            if (blob.size > SA_THUMB_BYTES) throw "thumb_too_large";
             return URL.createObjectURL(blob);
           }
           return encode(scaled(SA_THUMB_EDGE), 0.85).then(function (blob) {

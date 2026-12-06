@@ -74,7 +74,10 @@ test('缩略图失败按 state 短记不重试：不支持格式 / 过大 / 无�
   view.advance(16);
   await flush();
   assert.ok(mediaOf(view, 'a0').textContent.indexOf('暂不支持这种图片格式') >= 0);
-  assert.ok(mediaOf(view, 'a1').textContent.indexOf('缩略图过大') >= 0);
+  // 工具回 too_large 是原图过大（超过缩略图源上限或像素上限）：说「图片过大」，与预览的「文件过大，无法预览」同一个口径；
+  // 「缩略图过大」留给页面侧编码降级之后仍超 128 KiB 的那种（下一个用例）
+  assert.ok(mediaOf(view, 'a1').textContent.indexOf('图片过大') >= 0);
+  assert.ok(mediaOf(view, 'a1').textContent.indexOf('缩略图过大') < 0);
   assert.ok(mediaOf(view, 'a2').textContent.indexOf('无权限') >= 0);
   assert.ok(mediaOf(view, 'a3').textContent.indexOf('缩略图暂不可用') >= 0);
   assert.equal(view.doc.querySelectorAll('.sa-thumb-img').length, 0, '失败没有任何图片落地');
