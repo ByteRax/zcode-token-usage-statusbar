@@ -1,6 +1,6 @@
 # 统计卡视觉层级
 
-> **v637 起 stat-inspector-3.md（历史规格 `stat-inspector-3.md`，已随历史规格清理删除） 取代本规格 §2 语义分组表与 §3 字号阶梯表**（四行 KPI 卡布局改为核心摘要/元信息/扩展区结构）；本规格 §1 不变量、§4 缓存命中率文字、§5 明细表、§6 高度与滚动、§7 验收方法继续生效。
+> **v637 起 [stat-inspector-3.md](stat-inspector-3.md) 取代本规格 §2 语义分组表与 §3 字号阶梯表**（四行 KPI 卡布局改为核心摘要/元信息/扩展区结构）；本规格 §1 不变量、§4 缓存命中率文字、§5 明细表、§6 高度与滚动、§7 验收方法继续生效。
 
 适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 里 `html(d)` 内联的三卡、`buildProjectTipHTML` 的项目卡，以及 `statCompactStyle` / `statGroupCore` 两段卡内联样式）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围**：`statGroupCore` 只注入四卡变体，tools 变体的样式串逐字节不变。宽度体系、四档模式、定位、保活与交互沿用 [stat-tooltip-responsive.md](stat-tooltip-responsive.md)；大字号/长文本防护契约见 stat-tooltip-large-text.md（历史规格 `stat-tooltip-large-text.md`，已随历史规格清理删除），不放宽任何一条。此前 R-L1/R-D1 参考图提供信息组成与主题方向，不再冻结其逐格纵排、大字号和双背景骨架；本次以更紧凑的主次层级为准。
 
@@ -9,8 +9,8 @@
 - **只改视觉**：各密度档现有字段集合、取值与统计口径、门控（费用开关、耗时字段缺失、models 缺失、`stats_error`）、默认明细条数、排序（Token 降序）、Tab / 展开 / 详情入口 / 费用问号 / hover 与 click 模式、完整值及说明 `title`、`\x01` 带样式 tip 协议、四档模式判定与断点全部不变。standard 和 detail 不为压缩高度隐藏任何现有字段；compact 保留 [密度规格](usage-detail-export-density.md) 中已存在的门控，不能进一步隐藏内容。
 - 保留现有行容器、语义组类和交互锚点（`zu-krow-total`、`zu-krow-scale` / `zu-krow-timing` / `zu-krow-efficiency`、`--mid` / `--duo` / `--trio`、`zu-turn-l1/l2`、`zu-c-*`、`data-l`、`zu-md-sub`、`data-zu-pj-*`），用四卡作用域样式调整视觉，不改 tools 变体。
 - 缓存/思考构成条的已有数据和显示门控按 [差异化 KPI 规格](stat-kpi-differentiation.md) 保留，可减弱线条视觉权重；明细 Token 单元格的短条改为数值旁的可见次级文字及单元格 `title`，模型排名行另按 §5 显示整行占比轨，项目明细行只显示文字。保留计算口径及既有生成门控，不能仅因单模型或压缩高度丢掉比例信息。
-- 纯视觉层构建器不新增监听器、定时器或 Observer，保持纯字符串拼接，不做 DOM 量测（`html(d)` 每次渲染都急切重建四卡整串）。模型图表的事件监听、刷新计时器和销毁按图表规格（历史规格 `stat-model-chart-migration.md`，已随历史规格清理删除）管理。
-- **静态棘轮**（ui-design-system.md（历史规格 `ui-design-system.md`，已随历史规格清理删除） §7）：颜色字面量只允许出现在 `var(--x, 回退)` 的回退位；字号一律 `calc(var(--ui-font-size,14px) ± Npx)`；不扩 baseline、不加 exceptions、不新增注册表颜色 Token（注册表颜色项的宿主变量必须是 `--color-*`，缓存命中率色在宿主没有对应变量）。
+- 纯视觉层构建器不新增监听器、定时器或 Observer，保持纯字符串拼接，不做 DOM 量测（`html(d)` 每次渲染都急切重建四卡整串）。模型图表的事件监听、刷新计时器和销毁按[图表规格](stat-model-chart-migration.md)管理。
+- **静态棘轮**（[ui-design-system.md](ui-design-system.md) §7）：颜色字面量只允许出现在 `var(--x, 回退)` 的回退位；字号一律 `calc(var(--ui-font-size,14px) ± Npx)`；不扩 baseline、不加 exceptions、不新增注册表颜色 Token（注册表颜色项的宿主变量必须是 `--color-*`，缓存命中率色在宿主没有对应变量）。
 
 ## 2. 语义分组
 

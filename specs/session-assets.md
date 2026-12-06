@@ -59,7 +59,7 @@
 ## 4. 身份与归属模型（冻结）
 
 - **Host**：V1 只支持 `zcode`，且只支持本机 Host（`hostId = "local"`）。其它 Host 或带远端身份的行一律「不支持」。
-  本功能不是用量数据源：不注册、不扩展 RaxBox Foundation（历史规格 `raxbox-foundation.md`，已随历史规格清理删除） 的 host registry，也不另造宿主判定或
+  本功能不是用量数据源：不注册、不扩展 [RaxBox Foundation](raxbox-foundation.md) 的 host registry，也不另造宿主判定或
   能力表；库路径与只读连接照 `zusage` 的既有只读入口（见 §9），WorkBuddy 宿主一律「不支持」。
 - **项目身份** `{hostId, projectId}`；**会话身份** `{hostId, sessionId, workspaceKey}`，其中 `workspaceKey` 是宿主的工作区键
   （本机任务 = 工作目录，远端任务 = 工作区身份）。canonical 序列化用按键排序的 JSON，**不用分隔符拼字符串**。
@@ -81,7 +81,7 @@
      翻完所有游标页，得到显式会话集合（`sessionId`、`workspacePath`、`archived`、`title`、`status`、`updatedAt`）。
      **成员级反向校验**：每个成员自带的 `session.project.projectId` 必须等于请求的 `projectId`、`session.kind` 必须是
      本机 `app`，否则剔除该成员并把范围标 `partial`——同一目录下的两个项目不得看到对方的会话。成员数或成帧字节数超过
-     数据层的上限（数据分册（历史规格 `session-assets-data.md`，已随历史规格清理删除） §4）时截断并标 `partial`。
+     数据层的上限（[数据分册](session-assets-data.md) §4）时截断并标 `partial`。
   2. 会话范围：`readSession({sessionId, view:"summary"})` 必须成功（未知会话宿主回 `forbidden`）；其
      `summary.session.workspacePath`（经同一工作区键规则）必须等于行捕获的 `workspaceKey`，否则 `scope_mismatch`。
      门面的 `summary.session` 只有 `workspacePath`、没有工作区身份字段：V1 只支持本机 Host，本机会话的工作区键
@@ -193,7 +193,7 @@
 | 文件引用（inline 带 `source`、local_ref） | 规范化绝对路径的哈希；预览文本只是附带信息，不参与合并 | `mutable`，不冒充历史原件 |
 
 同名不同哈希不合并；同哈希不同路径合并为一个实体、保留全部引用与可用副本；不同 scope 之间永不合并，也看不到彼此的引用。
-归类的判定顺序、实体键的精确形状与可用性判定见数据分册（历史规格 `session-assets-data.md`，已随历史规格清理删除） §5.4、§5.7。
+归类的判定顺序、实体键的精确形状与可用性判定见[数据分册](session-assets-data.md) §5.4、§5.7。
 
 **Asset**（页面可见投影，不含任何路径）：
 `{assetId, type, name, mime?, sizeBytes?, contentHash?, storageKind, source, integrity, availability, availabilityReason?,
@@ -215,7 +215,7 @@ Asset 的 `source` 与其它展示字段取自实体「可用性最好的那个�
 **分页与增量**：后端产生稳定游标——列表与引用页是 keyset（全序位置），绑定筛选、排序与代际并被 worker 进程密钥签名；
 不绑修订号（修订号在扫描期间每片都变，绑了游标就翻不下去），成员页的游标另绑定成员清单的指纹。排序键末尾附实体键保证
 全序；筛选先于分页；筛选结果计数与全范围计数分开。扫描中的集合报 `partial` 与「已发现 N」，不报 0；刷新经 `view.notify`
-通知，页面不自行轮询。worker 与扩展进程之间的协议、归类矩阵、内容读取口径见数据分册（历史规格 `session-assets-data.md`，已随历史规格清理删除）。
+通知，页面不自行轮询。worker 与扩展进程之间的协议、归类矩阵、内容读取口径见[数据分册](session-assets-data.md)。
 
 ## 7. 视图工具接口（冻结）
 

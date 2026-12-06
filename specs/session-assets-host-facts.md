@@ -237,7 +237,7 @@
     清理），`quotaDetailLocate` 用它把应答内容作为请求结果回给渲染端。
   - 运行目录监听先例：`zuMarketWatchStart` / `zuMarketWatchStop` / `zuMarketWatchRetry`——按启停管理的 `fs.watch(HERE)`
     （文件名前缀过滤、去抖、出错慢重试、退出时释放）。
-- `repo:` RaxBox Foundation（历史规格 `raxbox-foundation.md`，已随历史规格清理删除） 对数据层的约束：`zusage.py` 是单文件分发，不得为它新增顶层无条件 import
+- `repo:` [RaxBox Foundation](raxbox-foundation.md) 对数据层的约束：`zusage.py` 是单文件分发，不得为它新增顶层无条件 import
   的本仓模块；既有只读入口 `zusage._ud_open` 是先例——`zcode_db_path()`（配置显式覆盖优先）→ `_ro_db_uri()` →
   `PRAGMA query_only=ON`，失败不回落普通连接。新读路径的复用点是严格只读工厂 `zusage._open_ro_strict(path, probe)`
   （同一套语义，另带打开前存在性预检、行按列名取）；`HostContext` / `open_context` 服务用量读取（`get_usage` 的查询
