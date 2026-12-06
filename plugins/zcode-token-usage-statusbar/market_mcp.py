@@ -60,7 +60,8 @@ def _read_owner(auth_path_unused=None):
     path = root / "market" / "owner.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError：嵌套过深、解析不了的 JSON 同样是坏描述符
         raise GatewayError("no_owner", "owner descriptor missing")
     if not isinstance(raw, dict) or raw.get("state") != "owner":
         raise GatewayError("no_owner", "no active owner")
@@ -475,6 +476,12 @@ def reply_error(req_id, code, message):
                       "error": {"code": code, "message": message}}, ensure_ascii=False), flush=True)
 
 
+def _valid_id(value):
+    """JSON-RPC 2.0 的 id 只能是字符串、数字或 null（JSON 的 true / false 不是数字）。"""
+    return value is None or isinstance(value, str) or (
+        isinstance(value, (int, float)) and not isinstance(value, bool))
+
+
 def main():
     for raw in sys.stdin:
         raw = raw.strip()
@@ -482,7 +489,8 @@ def main():
             continue
         try:
             msg = json.loads(raw)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
+            # JSONDecodeError 是 ValueError 的子类；超出 int 位数上限的整数抛的是普通 ValueError
             reply_error(None, -32700, "parse error")
             continue
         if not isinstance(msg, dict):
@@ -490,6 +498,12 @@ def main():
             continue
         method = msg.get("method", "")
         req_id = msg["id"] if "id" in msg else _NOTIFY
+        # 应答要回显 id、拼接 method：入参是数组 / 对象时，repr 与编码跟着入参的嵌套深度递归，
+        # 同样会超限。按 JSON-RPC 2.0 的形状在入口拒绝，应答路径不再依赖入参的嵌套深度
+        if not isinstance(method, str) or (req_id is not _NOTIFY and not _valid_id(req_id)):
+            reply_error(None, -32600,
+                        "invalid request: method must be a string; id must be a string, number or null")
+            continue
         params = msg.get("params")
         if not isinstance(params, dict):
             params = {}
@@ -509,7 +523,9 @@ def main():
             impl = _TOOL_IMPL.get(name) if isinstance(name, str) else None
             if impl is None:
                 if req_id is not _NOTIFY:
-                    reply_error(req_id, -32602, "unknown tool: %r" % (name,))
+                    # 错误消息只回显有限长度的字符串名；非字符串（数组 / 对象）只报类型，不展开入参
+                    shown = (name if isinstance(name, str) else type(name).__name__)[:64]
+                    reply_error(req_id, -32602, "unknown tool: %r" % (shown,))
                 continue
             args = params.get("arguments") or {}
             if not isinstance(args, dict):
