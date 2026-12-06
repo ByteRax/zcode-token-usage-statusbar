@@ -109,10 +109,13 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
     """验证 CPU/RAM/cgroup 探测与 compute_safe_jobs 的并发预算规则。"""
 
     def test_compute_safe_jobs_local_default_formula_and_schema(self):
-        """本地默认应为 min(4, max(1, cpu//2 - 1), ram_cap)，返回字段齐全且类型合法。"""
+        """本地默认应为 min(6, max(1, cpu//2 - 1), ram_cap)，返回字段齐全且类型合法。"""
         cases = [
-            (16, 32768, 4, 8),   # cpu//2-1=7 -> 受默认上限 4 限制，hard_cap=8
-            (6, 32768, 2, 5),    # cpu//2-1=2 -> 低于 4，hard_cap=5
+            (16, 32768, 6, 8),   # cpu//2-1=7 -> 受默认上限 6 限制，hard_cap=8
+            (14, 32768, 6, 8),   # cpu//2-1=6 -> 恰到默认上限
+            (12, 32768, 5, 8),   # cpu//2-1=5
+            (10, 32768, 4, 8),   # cpu//2-1=4 -> 10 核及以下与旧上限 4 的结果相同
+            (6, 32768, 2, 5),    # cpu//2-1=2 -> 低于 6，hard_cap=5
             (2, 32768, 1, 1),    # cpu//2-1=0 -> 兜底 1
             (16, 3072, 2, 2),    # ram_cap=3072//1536=2 -> 压低默认与硬上限
         ]
@@ -173,7 +176,7 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
              mock.patch.object(check_runtime, "detect_ram_available_mb", return_value=(None, "unavailable")), \
              mock.patch.object(check_runtime, "_env_says_ci", return_value=False):
             plan = check_runtime.compute_safe_jobs()
-        self.assertEqual(plan["jobs"], 4)
+        self.assertEqual(plan["jobs"], 5)   # min(6, max(1, 12//2 - 1)) = 5
         self.assertEqual(plan["hard_cap"], 8)
         self.assertIsNone(plan["ram_available_mb"])
         self.assertEqual(plan["ram_source"], "unavailable")
@@ -210,6 +213,44 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     check_runtime.compute_safe_jobs(requested=bad)
+
+    def test_compute_python_jobs_default_leaves_two_cores_and_caps_at_four(self):
+        """缺省分片数 = clamp(cpu - node_jobs - 2, 1, 4)：给交互留 2 核，再多核也不超过 4 片。"""
+        cases = [
+            (14, 12846, 6, 4),   # 14-6-2=6 -> 封顶 4
+            (8, 8192, 4, 2),     # 8-4-2=2
+            (7, 8192, 5, 1),     # 7-5-2=0 -> 兜底 1
+            (4, 7000, 3, 1),     # 4-3-2=-1 -> 兜底 1
+            (32, None, 6, 4),    # 内存未知：不设内存上限，仍受 4 片封顶
+        ]
+        for cpu, ram_mb, node_jobs, expected in cases:
+            with self.subTest(cpu=cpu, ram_mb=ram_mb, node_jobs=node_jobs):
+                plan = check_runtime.compute_python_jobs(cpu, ram_mb, node_jobs)
+                self.assertEqual(plan["jobs"], expected)
+                self.assertEqual(plan["recommended"], expected)
+                self.assertIs(plan["clamped"], False)
+                self.assertEqual(set(plan), {"jobs", "recommended", "clamped", "reason"})
+
+    def test_compute_python_jobs_ram_cap(self):
+        """可用内存已知时缺省分片数再被 max(1, MB // 1024) 封顶；不足 1 GB 时仍保底 1 片。"""
+        self.assertEqual(check_runtime.compute_python_jobs(14, 2048, 6)["jobs"], 2)
+        self.assertEqual(check_runtime.compute_python_jobs(14, 2049, 6)["jobs"], 2)   # 2049//1024 == 2
+        self.assertEqual(check_runtime.compute_python_jobs(14, 512, 6)["jobs"], 1)
+        self.assertIn("ram_cap=2", check_runtime.compute_python_jobs(14, 2048, 6)["reason"])
+
+    def test_compute_python_jobs_requested_clamped_to_four_and_rejects_invalid(self):
+        """显式 --python-jobs 只在 1~4 内生效（超出钳制并注明）；非正整数、布尔与非整数按用法错误拒绝。"""
+        within = check_runtime.compute_python_jobs(14, 12846, 6, requested=2)
+        self.assertEqual((within["jobs"], within["clamped"]), (2, False))
+        clamped = check_runtime.compute_python_jobs(14, 12846, 6, requested=9)
+        self.assertEqual((clamped["jobs"], clamped["clamped"], clamped["recommended"]), (4, True, 4))
+        self.assertIn("clamped", clamped["reason"])
+        # 显式值不再被缺省公式压低（小机器上仍可按需多开，上限 4）
+        self.assertEqual(check_runtime.compute_python_jobs(4, 7000, 3, requested=3)["jobs"], 3)
+        for bad in (0, -1, True, False, 2.0, "2", [2]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    check_runtime.compute_python_jobs(14, 12846, 6, requested=bad)
 
     def test_env_says_ci_ignores_falsy_strings_and_detects_truthy_keys(self):
         """CI 环境变量为 0/false/空白时不误判，有效值返回 True。"""
@@ -480,6 +521,80 @@ class HeavyRunLockTests(unittest.TestCase):
              mock.patch.object(check_runtime.tempfile, "gettempdir", return_value=missing_tmp):
             with self.assertRaises(check_runtime.LockUnavailableError):
                 check_runtime.default_lock_path(repo_a)
+
+    def _independent_clones_with_manifest(self, tmp):
+        """同一仓库的两个独立克隆（各自一份 git 目录），都带着插件清单；返回 (clone_a, clone_b)。"""
+        clone_a = Path(tmp) / "clone-a"
+        manifest = clone_a.joinpath(*check_runtime._REPO_IDENTITY_MARKER)
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"name": "zcode-token-usage-statusbar"}\n', encoding="utf-8")
+        self._run_git(clone_a, "init", "-q")
+        self._run_git(clone_a, "add", str(manifest))
+        self._run_git(clone_a, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                      "commit", "-q", "-m", "init")
+        clone_b = Path(tmp) / "clone-b"
+        self._run_git(clone_a, "clone", "-q", str(clone_a), str(clone_b))
+        return clone_a, clone_b
+
+    def test_repo_identity_follows_the_plugin_manifest_across_independent_clones(self):
+        """仓库身份取插件清单里的插件名：同一仓库的两个独立克隆各有自己的 git 目录，
+        旧的 common-dir 锁互相看不见，机器级锁与结果目录却必须落到同一个文件。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clone_a, clone_b = self._independent_clones_with_manifest(tmp.name)
+
+        # 两个克隆的 git 目录确实是两份：旧锁按 common-dir 分家
+        self.assertNotEqual(check_runtime.resolve_git_common_dir(clone_a),
+                            check_runtime.resolve_git_common_dir(clone_b))
+        self.assertNotEqual(check_runtime.default_lock_path(clone_a),
+                            check_runtime.default_lock_path(clone_b))
+
+        self.assertEqual(check_runtime.repo_identity(clone_a), "plugin:zcode-token-usage-statusbar")
+        self.assertEqual(check_runtime.repo_identity(clone_b), check_runtime.repo_identity(clone_a))
+        temp_root = Path(tempfile.gettempdir())
+        machine_lock = check_runtime.machine_lock_path(clone_a)
+        self.assertEqual(machine_lock, check_runtime.machine_lock_path(clone_b))
+        self.assertEqual(machine_lock.parent, temp_root)
+        self.assertRegex(machine_lock.name, r"^zusage-check-heavy-\d+-[0-9a-f]{16}\.lock$")
+        results = check_runtime.results_dir_path(clone_a)
+        self.assertEqual(results, check_runtime.results_dir_path(clone_b))
+        self.assertEqual(results.parent, temp_root)
+        self.assertRegex(results.name, r"^zusage-check-results-\d+-[0-9a-f]{16}$")
+        # 同一个仓库身份的两种产物用同一个摘要，且都不落在源码树里
+        self.assertEqual(machine_lock.stem.rsplit("-", 1)[-1], results.name.rsplit("-", 1)[-1])
+        for path in (machine_lock, results):
+            self.assertFalse(str(path).startswith(str(Path(tmp.name))))
+
+    def test_repo_identity_falls_back_to_git_common_dir_then_root(self):
+        """插件清单读不到（缺失、坏 JSON、没有可用的 name）时退回 git common-dir；
+        连 git 仓库都不是时退回目录自身的规范路径。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clone_a, clone_b = self._independent_clones_with_manifest(tmp.name)
+        by_manifest = check_runtime.machine_lock_path(clone_b)
+
+        manifest_b = clone_b.joinpath(*check_runtime._REPO_IDENTITY_MARKER)
+        common_b = check_runtime.resolve_git_common_dir(clone_b)
+        expected_common = "common:" + os.path.normcase(str(common_b))
+        for broken in (None, "{not json", '{"name": ""}', '{"name": "   "}', '{"version": "1"}', '["x"]'):
+            with self.subTest(manifest=broken):
+                if broken is None:
+                    manifest_b.unlink()
+                else:
+                    manifest_b.write_text(broken, encoding="utf-8")
+                self.assertEqual(check_runtime.repo_identity(clone_b), expected_common)
+                # 退回 common-dir 后与另一个克隆分家（这正是读得到清单时要避免的情形）
+                self.assertNotEqual(check_runtime.machine_lock_path(clone_b), by_manifest)
+
+        plain = Path(tmp.name) / "not-a-repo"
+        plain.mkdir()
+        self.assertEqual(check_runtime.repo_identity(plain),
+                         "root:" + os.path.normcase(os.path.realpath(str(plain))))
+        self.assertEqual(check_runtime.machine_lock_path(plain),
+                         Path(tempfile.gettempdir()) / (
+                             "zusage-check-heavy-%s-%s.lock" % (
+                                 getattr(os, "getuid", lambda: 0)(),
+                                 check_runtime.hashlib.sha1(check_runtime.repo_identity(plain).encode("utf-8")).hexdigest()[:16])))
 
     def test_heavy_run_lock_lifecycle_sidecar_whitelist_and_never_unlinked(self):
         """验证加锁、旁车键白名单与目录名清洗、fd 不可继承、释放后删旁车但保留锁文件、release 幂等与上下文管理器。"""
