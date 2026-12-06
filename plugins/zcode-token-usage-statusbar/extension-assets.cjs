@@ -120,12 +120,13 @@ const TICKET_RE = /^assets-ticket-([0-9a-f]{32})\.json$/;
 const RESULT_RE = /^assets-result-([0-9a-f]{32})\.json$/;
 const TICKET_TTL_MS = 60000;      // 票据有效期 60 秒，单次有效（动作分册 §4）
 const TICKET_MAX_BYTES = 4 * 1024;   // 票据大小 ≤ 4 KiB
-/* 可执行 / 脚本后缀表（动作分册 §5.6，逐字取自宿主清单；只在 process.platform 对应的表里查） */
+/* 可执行 / 脚本后缀表（动作分册 §5.6：宿主清单逐字照搬，Windows 另加 py / pyw；只在 process.platform 对应的表里查）。
+ * 主进程留同一张表（契约用例核对两处逐字相同），写票据之前这里先拒一次。 */
 const ASSETS_EXEC_EXTENSIONS = Object.freeze({
   darwin: Object.freeze(["app", "command", "tool", "terminal", "scpt", "scptd", "applescript", "workflow",
     "action", "pkg", "mpkg", "fileloc", "inetloc", "webloc", "mobileconfig", "jar", "osax", "prefpane"]),
   win32: Object.freeze(["exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-    "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar"]),
+    "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar", "py", "pyw"]),
   linux: Object.freeze(["desktop", "sh", "run", "appimage", "jar"]),
 });
 /* 结果文件的状态与字段集合（动作分册 §4 / §5.5）：error 在总纲 §8 码表内，reason 只能是本分册 §5.5 的标记 */
@@ -278,13 +279,13 @@ function interpreterVersionOk(py) {
 }
 
 /* ---------- P4 纯函数（动作分册 §5.6 / §4） ---------- */
-/* 可执行 / 脚本后缀判定：NFKC 归一并转小写后只在 process.platform 对应的那张表里查
- * （§5.6：宿主同款归一；别平台表里的后缀在本平台不命中）。对真实文件路径与 suggestedName 各查一次。 */
+/* 可执行 / 脚本后缀判定：NFKC 归一、转小写、去掉结尾的点与空格（与主进程同一套取法，§5.6）后只在 process.platform
+ * 对应的那张表里查（别平台表里的后缀在本平台不命中）。对真实文件路径与 suggestedName 各查一次。 */
 function isExecName(p) {
   if (typeof p !== "string" || !p) return false;
-  const base = p.normalize("NFKC").toLowerCase().replace(/[\\/]/g, "/").split("/").pop() || "";
+  const base = (p.normalize("NFKC").toLowerCase().replace(/[\\/]/g, "/").split("/").pop() || "").replace(/[. ]+$/, "");
   const dot = base.lastIndexOf(".");
-  if (dot <= 0) return false;   // 没有扩展名或 ".name" 形态的隐藏文件：不命中
+  if (dot < 0) return false;   // 没有扩展名：不命中
   const table = ASSETS_EXEC_EXTENSIONS[process.platform] || [];
   return table.includes(base.slice(dot + 1));
 }

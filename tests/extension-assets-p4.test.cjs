@@ -590,6 +590,8 @@ test("F open 命中本平台表 → denied/executable_file、不写票据；expo
   assert.strictEqual(M.isExecName("/x/.env"), false);
   const winPath = "C:\\somewhere\\payload." + localExt;
   assert.strictEqual(M.isExecName(winPath), true, "反斜杠路径取基本文件名再查表");
+  assert.strictEqual(M.isExecName("/x/payload." + localExt + "."), true, "结尾带点：系统会吞掉它，判断前先去掉（与主进程同一套取法）");
+  assert.strictEqual(M.isExecName("/x/payload." + localExt + "  "), true, "结尾带空格同理");
   mount.deactivate();
   h.cleanup();
 });
