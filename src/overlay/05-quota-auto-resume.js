@@ -22,7 +22,11 @@
  * 武装带 db 标记的条目；到点而没有会话区时，等用户空闲（30 秒无输入）点侧栏会话项切过去，发完切回
  * （多窗口经 localStorage 认领互斥）；扫描见到已到点的在场条目即挂一次性唤醒，不等 30 秒拍。
  * 切回等宿主接纳（草稿被清空）而不是固定延时，发送成功后一律切回（可抢视图）；放弃后 10 分钟同一中断
- * 再来一轮（维护者决定，2026-12-05）。 */
+ * 再来一轮（维护者决定，2026-12-05）。
+ * v637 已发送标记落盘（每日巡检 WDA-107）：lastFire 另存 localStorage zusage3.autoResumeFire，zuQarBoot 读回——
+ * 冷却与 tooltip「已发送」行跨热重载 / 重注入 / 客户端重启成立。重注入是每次部署浮层都会发生的常规动作：
+ * 只在进程内记的话，同一张已到点的横幅（或库里仍列出的中断）会在新代以 attempts=0 立即重新武装，额度数据
+ * 缺席 / 全 stale 时按宿主横幅时刻放行，每次重载多发一条「继续」，§4「同一重置时刻至多每 30 分钟一条」被打破。 */
   var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"]';
   var ZU_QR_INPUT_SEL = '[data-testid="v4-composer-input"]';
   var ZU_QR_STOP_SEL = '[data-testid="v4-stop"]';
@@ -52,6 +56,7 @@
   var ZU_QR_LS_PREF = "zusage3.autoResume";
   var ZU_QR_LS_PEND = "zusage3.autoResumePend";
   var ZU_QR_LS_CLAIM = "zusage3.autoResumeClaim";
+  var ZU_QR_LS_FIRE = "zusage3.autoResumeFire";   // 已发送标记 {sid: 发送时刻}（v637，跨热重载 / 重启）
   var zuQarTimer = 0, zuQarDeb = 0, zuQarObs = null;
   var zuQarWakeT = 0, zuQarBackT = 0, zuQarBackObs = null;   // 到点即办唤醒 / 切回兜底定时器 / 切回接纳观察器（各一）
   var zuQarBackFrom = "", zuQarBackAt = 0;   // 切回点击已发出、主窗格还没换离被切回的会话：其间不切下一条
@@ -60,7 +65,7 @@
   var zuQarMirror = [];               // 读回时因会话不在场未被采纳的镜像条目：留给对账武装 db 条目时读回预算（一次性）
   var zuQarWho = String(Math.random());   // 本页面标识：认领互斥据此区分窗口
   var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region, earlyAttempts, earlyNext, earlyDone}（early 三字段进程内，不落镜像；v627 另有 db 与 nav* 进程内字段）
-  var zuQarLastFire = {};             // sid → 发送时刻（冷却与 tooltip「已发送」共用）
+  var zuQarLastFire = {};             // sid → 发送时刻（冷却与 tooltip「已发送」共用；发送时落 localStorage，zuQarBoot 读回）
 
   function zuQarEnabled() {
     try {
@@ -409,6 +414,39 @@
       localStorage.setItem(ZU_QR_LS_PEND, JSON.stringify(out));
     } catch (e) { }
   }
+  /* 已发送标记落盘（v637）：只存仍在冷却期内的会话、最近的 ≤16 条——冷却期 30 分钟 = tooltip「已发送」的
+   * 保留期，更早的条目两边都用不到。 */
+  function zuQarPersistFire() {
+    try {
+      if (typeof localStorage !== "object" || !localStorage) return;
+      var now = Date.now(), sids = Object.keys(zuQarLastFire), out = {}, n = 0, i, sid;
+      sids.sort(function (a, b) { return zuQarLastFire[b] - zuQarLastFire[a]; });
+      for (i = 0; i < sids.length && n < 16; i++) {
+        sid = sids[i];
+        if (sid === "__proto__" || now - zuQarLastFire[sid] >= ZU_QR_COOLDOWN_MS) continue;
+        out[sid] = zuQarLastFire[sid];
+        n++;
+      }
+      localStorage.setItem(ZU_QR_LS_FIRE, JSON.stringify(out));
+    } catch (e) { }
+  }
+  /* 读回已发送标记（zuQarBoot，换代后一次性）：只认合法 sid 与有限数值、仍在冷却期内的条目；形状不对整份丢弃。
+   * 超出当前时刻的（落盘后时钟回拨）按当前时刻计——冷却从现在起算，宁可少发。 */
+  function zuQarRestoreFire() {
+    var sid;
+    for (sid in zuQarLastFire) if (Object.prototype.hasOwnProperty.call(zuQarLastFire, sid)) delete zuQarLastFire[sid];
+    if (typeof localStorage !== "object" || !localStorage) return;
+    var raw = null, obj = null, now = Date.now();
+    try { raw = localStorage.getItem(ZU_QR_LS_FIRE); } catch (e) { return; }
+    if (!raw) return;
+    try { obj = JSON.parse(raw); } catch (e) { obj = null; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) { try { localStorage.removeItem(ZU_QR_LS_FIRE); } catch (e2) { } return; }
+    for (sid in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, sid) || sid === "__proto__" || !zuQarValidSid(sid)) continue;
+      if (typeof obj[sid] !== "number" || !isFinite(obj[sid]) || now - obj[sid] >= ZU_QR_COOLDOWN_MS) continue;
+      zuQarLastFire[sid] = Math.min(obj[sid], now);
+    }
+  }
   /* 额度确认是否可用：planQuota 特性门关闭时 quota-refresh 是静默无操作（主进程 quotaEnabled/渲染端
    * 特性双重门），确认链拿不到新数据只会空转到 gaveup——此时跳过确认，按宿主横幅时刻放行。 */
   function zuQarConfirmActive() {
@@ -498,7 +536,7 @@
       if (timer) { try { clearTimeout(timer); } catch (e) { } }
       obs = null; timer = 0;
       entry.sending = false; entry.abort = null;
-      if (st === "fired") { zuQarLastFire[entry.sid] = Date.now(); zuQarFinish(entry, "fired"); return; }
+      if (st === "fired") { zuQarLastFire[entry.sid] = Date.now(); zuQarPersistFire(); zuQarFinish(entry, "fired"); return; }
       var b = zuQarBridgeOf(region) || api;   // 清理走现场桥：等待期间宿主换掉输入节点时清的是在场节点；会话区已断连时退回原桥（清自己写入的文案）
       var cur = "";
       try { cur = b.getText(); } catch (e) { zuQarFail(); }
@@ -769,6 +807,7 @@
       zuQarObs = new MutationObserver(zuQarScanDebounced);
       zuQarObs.observe(document.body, { childList: true, subtree: true });
     } catch (e) { zuQarObs = null; zuQarFail(); return; }
+    try { zuQarRestoreFire(); } catch (e) { zuQarFail(); }   // 先于首扫与对账：冷却判定读的是它（v637）
     try { zuQarRestore(); } catch (e) { zuQarFail(); }
     try { zuQarScan(); } catch (e) { zuQarFail(); }
     zuQarArm();
