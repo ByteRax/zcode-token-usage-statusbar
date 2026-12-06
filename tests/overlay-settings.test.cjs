@@ -3540,3 +3540,13 @@ test('close button keeps an ::after hit area larger than its own box (reworking 
   assert.match(m[1], /position:absolute/);
   assert.match(m[1], /inset:-\d+(?:\.\d+)?px/);
 });
+
+test('v656: the developer keep-tooltip row sits last in the general section (after the K/M/B row)', () => {
+  // 12-05 用户要求把它挪到通用分区末位；这批改动曾只存在于运行目录、未入库，位置在这里锁住
+  const frag = extract('data-sec="general"', 'zuRotatorSectionHtml(');
+  const lastRow = frag.lastIndexOf("settingRow('");
+  assert.ok(lastRow > 0 && frag.slice(lastRow).includes('class="zu-dev-keep-tip"'), '通用分区最后一行是「开发者：悬浮窗常驻」');
+  const dev = frag.indexOf('class="zu-dev-keep-tip"'), kmb = frag.indexOf('class="zu-force-kmb"');
+  assert.ok(kmb > 0 && dev > kmb, '排在「强制 K/M/B 单位」之后');
+  assert.equal(frag.indexOf('class="zu-dev-keep-tip"', dev + 1), -1, '只有一行');
+});

@@ -514,8 +514,9 @@
      * → v653 聊天报错重试 chip 点击语义改「立即重试」（用户实报：chip 文案「重试 m:ss」被当成点了就重发，实际点击=取消本轮、按钮消失零动作）：点击改走 zuCerFire 全套门控（滚动预算/草稿非空不覆盖/生成中顺延/认领互斥/v625 两阶段发送全保留）即时重发原文，条目与 chip 保留按所选间隔续跑下一轮，发送在途点击忽略；停止自动重试改走宿主「关闭错误提示」（横幅消失条目即清理）或 ⚙ 开关，取消表改为仅记录放弃路径（预算耗尽/原文取不回/会话已换，认领失败仍不记表）；chip aria-label 与 ⚙ 说明文案同步
      * → v654 限额续跑的已发送标记落盘（每日巡检 WDA-107）：lastFire 此前只在进程内——页面重载、热重注入（每次部署浮层都会发生）、客户端重启后清零，同一张已到点的横幅或库里仍列出的中断会在新代以 attempts=0 立即重新武装，额度数据缺席 / 全 stale 时按宿主横幅时刻放行，每次重载多发一条「继续」，§4「同一重置时刻至多每 30 分钟一条」被打破。现在发送成功时另存 localStorage zusage3.autoResumeFire（{sid: 发送时刻}，只存仍在冷却期内的会话、最近 ≤16 条），zuQarBoot 在首扫与对账之前读回（只认合法 sid 与有限数值；形状不对整份丢弃并清键；超出当前时刻的按当前时刻计，冷却从现在起算）：冷却与 tooltip「已发送」行跨热重载 / 重注入 / 重启成立，冷却期满照常恢复武装。回归锁 tests/overlay-quota-auto-resume.test.cjs 三例（横幅路径 / 对账路径跨重载、标记形状与读回规则）；未修代码上三例全红。v636–v653 已被主线占用（#719、#720、#727、#728、#745），本条按合入顺序顺延
      * → v655 英文界面三处动态拼接文案改用半角括号与分隔符（每日巡检 D-01）：行情设置分区的「保存失败：取值不合法」键名清单与状态行的引擎原因（05-market-settings.js），以及自动核销记录弹框「事件附目标卡」的英文分支（09 分片），此前写死全角括号与顿号，与静态 L() 文案的英文半角不一致；现在括号与分隔符经 L() 随语言取（中文不变），规格 specs/market-settings-panel.md §4 同步。回归锁 tests/overlay-market-settings.test.cjs（英文键名清单与引擎原因、中文照旧）与 tests/overlay-quota-auto-reset-settings.test.cjs（v633 事件附目标卡的中英文括号写法——此前这条输出没有任何用例覆盖）；未修代码上两例红在英文全角括号
+     * → v656 自动核销三条件规则（主动出击＋窗口末尾收割＋临期兜底；编 v656：v654、v655 已由每日巡检批次合入，按合入顺序顺延）：一张卡换回的额度等于核销那一刻的已用百分比（官方 FAQ：用卡后重置周期从使用时刻重新起算；服务端 /use 总是核销最早到期的一张，依据宿主重置弹窗规格），旧规则「卡临期且已用达标即核销」只保卡不作废、核销时刻落在窗口哪个相位全凭运气（回放模拟单张卡均值约 50%）。判定函数 evaluateAutoReset 改为三条任一满足即核销：used＝已用达到 min_used_percent 立即核销、不看卡还有多久到期（被限流即刻解锁）；end＝最早到期的卡进入盯盘窗口（剩余小于 max_card_expire_min）且距自然重置不超过 3 分钟（AUTO_END_MS，本窗已用是峰值，旧窗口反正要结束，没有机会成本）；deadline＝卡只剩不到 30 分钟（AUTO_DEADLINE_MS），不再等高水位；end 与 deadline 都要求已用不低于 1%（AUTO_MIN_GAIN_PERCENT）。decision 新增 via（used/end/deadline），记录弹框的判定命中与核销成功行显示命中了哪条规则。min_used_percent 语义变为主动核销门槛：下限 1 改 50（界面校验、输入框 min、主进程白名单 AUTO_RESET_CARD_KEYS、引擎归一化四层同值；存量低值配置按阈值损坏 fail-closed 暂停并在面板提示，改到 50~100 保存即恢复；inject-main.cjs 属冷文件，重启前旧主进程仍放行 1~49，由引擎兜底）、默认 95；max_card_expire_min 默认 2 改 720（两张同刻到期的卡各吃到一个窗口末尾）。回放模拟（判定函数逐分钟重放、均匀消耗 10/20/40 % 每小时、不含网络故障）：单张卡均值 25/50/75→50/95/98，两张同刻到期合计 27/54/82→99/191/193，作废率全 0。提频 autoHighWaterPollMs 新增 resetsAt 入参：接近主动阈值（已用不低于阈值减 8）、收割与兜底窗口前 10 分钟（AUTO_POLL_LEAD_MS）转入快查，其余时间走套餐窗稳态节奏。同批找回只存在于运行目录的未入库改动（12-05/06 夜间主工作树被 reset 清掉，仓库无提交无 stash）：「距重置超过」参数整键移除（引擎改判 reset_passed 硬守卫、主进程白名单收窄 5 键、存量 min_reset_remain_min 随参数保存清掉；写动作改走 updateConfig 顶层 changes 整键替换——runtime_lock.update_config 的 merge 是一层合并，delete 掉的旧键经 merge 落不到磁盘，存量 dry_run 的「点保存恢复」此前实际恢复不了（12-06 真机实测），补经真实 runtime_lock.py 写临时目录的落盘用例；写动作的解释器改走统一解析器 pythonArgv()——此前直读 config 的 python_path，该值过期或托管资源轮换后保存一直失败）、「已用阈值」更名「已用额度」并隐藏 number 输入 spinner、首次拨开关回执只带 enabled 时沿用视图既有 cfg 即时种入、保存与开关动作 unknown 改显重启指引、参数卡贴齐标题行一行排布（网格间距 10、输入框 48、按钮内边距 10、去标签 5em 定宽）、设置面板 920×720→1104×1036、说明与排序卡详情宽度帽 72ch/88ch→100%、行分割线选择器 label+label→label~label、记录弹框 600→720、开发者「悬浮窗常驻」行挪到通用分区末位；未找回：宠物中心 V1 行为气泡行数放宽、睡觉动作置灰、旧互动设置行布局（main 已被 PC4 V2 整体重写，原代码不存在）。测试：quota-auto-reset 规则边界与提频集成重写＋界面文案同值锁、inject-auto-reset-prefs 白名单范围与解析器取解释器、overlay-quota-auto-reset-settings 四参数与新文案、overlay-pill-theme 面板尺寸公式；找回的面板样式整串锁（overlay-settings-center-v2、overlay-quota-auto-reset-settings、overlay-settings）
      */
-    var VERSION = "v655";
+    var VERSION = "v656";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1409,16 +1410,17 @@
       ".zusage-upd-note-tip .zu-un-body table{border-collapse:collapse;margin:6px 0;max-width:100%;display:block;overflow-x:auto}" +
       ".zusage-upd-note-tip .zu-un-body th,.zusage-upd-note-tip .zu-un-body td{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));padding:3px 8px}" +
       ".zusage-upd-note-tip .zu-un-body th{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))}" +
-      /* v566 状态条设置中心 V2：应用视口内独立居中响应式窗口（最大 920×720），
+      /* v566 状态条设置中心 V2：应用视口内独立居中响应式窗口（原 920×720；12-05 用户要求放大——
+       * 现 1104×1036：宽 +20%，高 1036；specs/settings-center-v2.md §2.1 同步），
        * 显式关闭 backdrop-filter 并使用 z-popover（低于所有 z-modal 子弹窗），不修改通用 .panel 类。 */
       ".panel.zu-settings{--zu-set-px:24px;--zu-set-pt:40px;--zu-set-pb:40px;--zu-set-titlebar:0px;" +
       "--zu-set-top-safe:max(var(--zu-set-pt,40px),var(--zu-set-titlebar,0px));--zu-set-bottom-safe:var(--zu-set-pb,40px);" +
       "box-sizing:border-box;left:50%;top:calc(var(--zu-set-top-safe) + (100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe)) / 2);" +
       "top:calc(var(--zu-set-top-safe) + (100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe)) / 2);" +
       "transform:translate(-50%,-50%);" +
-      "width:min(920px,max(0px,calc(100vw - var(--zu-set-px) * 2)));" +
-      "height:min(720px,max(0px,calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
-      "height:min(720px,max(0px,calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
+      "width:min(1104px,max(0px,calc(100vw - var(--zu-set-px) * 2)));" +
+      "height:min(1036px,max(0px,calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
+      "height:min(1036px,max(0px,calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
       "min-width:0;min-height:0;max-width:calc(100vw - var(--zu-set-px) * 2);" +
       "max-height:calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe));" +
       "max-height:calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe));" +
@@ -1792,20 +1794,26 @@
       ".zu-settings label{align-items:flex-start;gap:14px;margin:0;padding:12px 14px;border-radius:0}" +
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
-      ".zu-settings label em{max-width:72ch}" +
+      /* 说明帽 72ch → 100%——面板放大后右侧留白过大（12-05 用户要求）；em 在 span(flex:1) 内，随行宽自动换行 */
+      ".zu-settings label em{max-width:100%}" +
       /* v613 自动使用 5 小时重置卡：参数卡与状态行。
          选择器一律 .zu-settings 前缀升特异性——面板 .zu-settings label 的 14px 间隙 + 12/14
          内边距会压过单类名规则（2026-12-05 用户实拍布局散乱定因）。三列网格对齐，按钮独立行。 */
-      ".zu-settings .zu-auto-reset-params{padding:2px 14px 12px 46px;display:flex;flex-direction:column;gap:8px}" +
+      /* 参数卡左右贴齐标题行（原左缩进 46px 太宽；12-05 用户要求）；曾自带 border-bottom 补分割线，分割线
+         选择器放宽为 label~label（容忍中间隔元素）后撤掉，避免与行分割线叠成双线 */
+      ".zu-settings .zu-auto-reset-params{padding:2px 14px 12px;display:flex;flex-direction:column;gap:8px}" +
       ".zu-settings .zu-auto-reset-params.zu-arc-off{opacity:.45;pointer-events:none}" +
-      ".zu-settings .zu-arc-grid{display:flex;flex-wrap:wrap;gap:8px 36px;align-items:center}" +
+      ".zu-settings .zu-arc-grid{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}" +
       ".zu-settings label.zu-arc-cell{display:flex;align-items:center;gap:6px;margin:0;padding:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));white-space:nowrap}" +
       ".zu-settings .zu-arc-thc{display:inline-flex;align-items:center;gap:4px}" +
-      ".zu-settings .zu-arc-num{width:52px;padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px}" +
+      ".zu-settings .zu-arc-num{width:48px;padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px}" +
+      /* 隐藏 number 输入的原生上下箭头（spinner，12-05 用户要求）；值靠键盘输入与步进，箭头空间留给数字 */
+      ".zu-settings .zu-arc-num{appearance:textfield;-moz-appearance:textfield}" +
+      ".zu-settings .zu-arc-num::-webkit-inner-spin-button,.zu-settings .zu-arc-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}" +
       ".zu-settings .zu-arc-unit{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       /* v621：按钮行是网格末位 flex 子项——margin-left:auto 贴行尾，随第二行输入并排省一行高度 */
       ".zu-settings .zu-arc-actions{display:flex;gap:8px;align-items:center;margin-left:auto}" +
-      ".zu-settings .zu-arc-save,.zu-settings .zu-arc-logbtn{padding:3px 12px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
+      ".zu-settings .zu-arc-save,.zu-settings .zu-arc-logbtn{padding:3px 10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
       ".zu-settings .zu-arc-save:hover,.zu-settings .zu-arc-logbtn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
       ".zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));font-weight:400}" +
       ".zu-settings .zu-arc-status-head{margin-left:8px}" +
@@ -1822,7 +1830,7 @@
       ".zu-settings .zu-arc-logdlg,body>.zu-arc-logdlg{display:none;position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,black 45%,transparent);-webkit-app-region:no-drag;color-scheme:light}" +
       "html.dark .zu-arc-logdlg{color-scheme:dark}" +
       ".zu-arc-logdlg:not([hidden]){display:flex}" +
-      ".zu-arc-logcard{display:flex;flex-direction:column;width:min(600px,94vw);max-height:74vh;background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:14px;box-shadow:0 8px 24px color-mix(in srgb,black 28%,transparent);overflow:hidden;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857))}" +
+      ".zu-arc-logcard{display:flex;flex-direction:column;width:min(720px,94vw);max-height:74vh;background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:14px;box-shadow:0 8px 24px color-mix(in srgb,black 28%,transparent);overflow:hidden;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857))}" +   /* 记录弹框 600→720（12-05 用户要求 +20%） */
       ".zu-arc-loghead{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)))}" +
       ".zu-arc-logico{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--zu-ui-c-accent,var(--color-brand,#57c7ff)) 14%,transparent);color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
       ".zu-arc-logico svg{width:15px;height:15px;display:block}" +
@@ -1838,11 +1846,13 @@
       ".zu-arc-logtbl tbody tr:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))}" +
       ".zu-arc-logempty{padding:34px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       ".zu-arc-logfoot{padding:10px 16px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-      ".zu-settings label.zu-arc-cell .zu-arc-lbl{flex:0 0 auto;width:5em}" +
+      ".zu-settings label.zu-arc-cell .zu-arc-lbl{flex:0 0 auto}" +   /* 去掉 5em 定宽（冷却两字也占五字宽），一行排布更省 */
       /* v528：摆件说明放开到整行宽（用户要求）——72ch 帽让约 75 字的枚举文案折行过多 */
       ".zu-settings label:has(> .zu-mascot-habitat-enable) em{max-width:100%}" +
-      ".zu-settings .zu-settings-detail{max-width:88ch}" +
-      ".zu-settings .zu-settings-card>label+label{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-settings .zu-settings-detail{max-width:100%}" +   /* 88ch 帽同说明一起放开（排序卡详情随卡宽） */
+      /* 分割线从 label+label 放宽到 label~label——中间插任意元素（参数卡/记录弹框/pico 状态行）不再断线，
+         首个 label 仍无线；配合撤掉 v638 参数卡私有 border-bottom（否则双线） */
+      ".zu-settings .zu-settings-card>label~label{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings label>span{flex:1;min-width:0;font-weight:500}" +
       ".zu-settings label em{font-weight:400;margin-top:2px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}" +
       ".zu-settings input[type=checkbox]{appearance:none;-webkit-appearance:none;order:2;position:relative;flex:0 0 28px;" +
@@ -3172,8 +3182,6 @@
       settingRow('<input type="checkbox" class="zu-cost-enable">', L("预估费用", "Estimated cost"), L("悬停本轮/会话累计/项目累计/今日合计时显示按 models.dev 官方模型价格估算的费用（USD×汇率折 ¥；无汇率时显示 $ 原值；模型匹配不到价格按默认均价估算）。启动后每 12 小时静默同步一次价表与汇率，只下载不上传，可在配置文件关闭。默认开启。", "Shows estimated cost when hovering the stat cells, priced at official models.dev rates (USD × exchange rate as ¥; falls back to $ without a rate; unmatched models use a default average). The price table and FX rate sync silently every 12h after startup — download only, nothing uploaded; can be disabled in the config file. On by default.")) +
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
-      /* v297.3：开发者调试开关——tooltip 常驻（移出条面/窗口不自动关闭，Escape 仍可关） */
-      settingRow('<input type="checkbox" class="zu-dev-keep-tip">', L("开发者：悬浮窗常驻", "Developer: keep tooltip visible"), L("开启后悬浮窗移出条面/移出窗口都不会自动关闭，用于截图与布局调试定位；按 Escape 或点击「关闭设置」等既有入口仍可关闭。仅调试用途，常开会影响日常使用。默认关闭。", "On: the tooltip stays open when the pointer leaves the bar or the window, for screenshot and layout debugging; Escape and the usual close paths still work. Debugging aid only — leaving it on gets in the way of daily use. Off by default.")) +
       /* v179 自动压缩阈值注入 → v188 按验收反馈简化：只留百分比（留空=跟随引擎默认），
          开关默认开（主进程 auto_compact_patch 缺省开）；标题带「上下文」限定。 */
       (zuFeatOn("autoCompactThreshold") ?
@@ -3183,6 +3191,8 @@
       /* 万/亿开关只在中文界面出现（英文始终 K/M/B，见 fmt），因此文案不走 L() */
       (state.lang === "en" ? "" : settingRow('<input type="checkbox" class="zu-cn-num">', "中文单位（万/亿）", "token 数量以万/亿显示，默认开启")) +
       settingRow('<input type="checkbox" class="zu-force-kmb">', L("强制 K/M/B 单位", "Force K/M/B units"), L("token 数量使用 K/M/B，默认关闭；不影响请求数和 Git 计数。", "Use K/M/B for token amounts; off by default. Request and Git counts are unaffected.")) +
+      /* v297.3：开发者调试开关——tooltip 常驻（移出条面/窗口不自动关闭，Escape 仍可关）；挪到通用分区末位（12-05 用户要求） */
+      settingRow('<input type="checkbox" class="zu-dev-keep-tip">', L("开发者：悬浮窗常驻", "Developer: keep tooltip visible"), L("开启后悬浮窗移出条面/移出窗口都不会自动关闭，用于截图与布局调试定位；按 Escape 或点击「关闭设置」等既有入口仍可关闭。仅调试用途，常开会影响日常使用。默认关闭。", "On: the tooltip stays open when the pointer leaves the bar or the window, for screenshot and layout debugging; Escape and the usual close paths still work. Debugging aid only — leaving it on gets in the way of daily use. Off by default.")) +
       '</div></section>' +
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
       '<section class="zu-settings-section" data-sec="mascot"' + secHiddenAttr("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
@@ -3367,8 +3377,7 @@
          由 09 分片置灰降级，这里只出静态骨架 */
       settingRow('<input type="checkbox" class="zu-auto-reset-card">', L("自动使用 5 小时重置卡", "Auto-use 5-hour reset cards") + '<span class="zu-arc-status-head" role="status"></span><span class="zu-arc-feedback" role="status"></span>', '<span class="zu-arc-desc"></span>') +
       '<div class="zu-auto-reset-params zu-arc-off"><div class="zu-arc-grid">' +
-        '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("已用阈值", "Used threshold") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_used_percent" min="1" max="100" step="1" aria-label="' + L("已用阈值百分比", "Used percent threshold") + '"><span class="zu-arc-unit">%</span></span></label>' +
-        '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("距重置超过", "Reset farther than") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_reset_remain_min" min="1" max="300" step="5" aria-label="' + L("距自然重置分钟下限", "Minutes before natural reset") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
+        '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("已用额度", "Used quota") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_used_percent" min="50" max="100" step="1" aria-label="' + L("已用额度百分比", "Used quota percent") + '"><span class="zu-arc-unit">%</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("卡到期少于", "Card expires in") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="max_card_expire_min" min="1" max="43200" step="10" aria-label="' + L("卡到期分钟上限", "Card expiry minutes cap") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("冷却", "Cooldown") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="cooldown_min" min="1" max="300" step="1" aria-label="' + L("核销后冷却分钟", "Cooldown minutes") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("快查间隔", "Fast poll") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="high_water_poll_sec" min="30" max="600" step="30" aria-label="' + L("高水位轮询秒", "High-water poll seconds") + '"><span class="zu-arc-unit">' + L("秒", "s") + '</span></span></label>' +

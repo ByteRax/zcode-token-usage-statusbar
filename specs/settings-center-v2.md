@@ -15,10 +15,10 @@
   - 两者共享层级 `z-index: var(--zu-ui-z-popover, 2147483646)`，确保 `panel` 恒在遮罩之上，且两者恒在所有 `z-modal`（`2147483647`）插件自有子弹窗（`zuConfirm`/`.zu-compact-dlg`、`.zu-mp-ov`、`.zu-rot-pk-dlg`、`.zu-qd-dlg`、`.zu-ud-dlg`、`.zu-pet-lib-dlg`、`.zu-pico-ov`、`.zusage-enhance-full`）之下。
   - `panel` 维持 `document.body` 直接子元素身份，不破坏依赖 `body.children` 查找 `.zusage-panel` 的既有契约；但**只在打开期间在文档里**——关闭态整树脱离文档（§4「关闭态脱离文档」）。
 - 尺寸与边距公式（全部由 CSS 计算，不读状态条或输入框矩形）：
-  - 横向边距：`W >= 720` 时每侧 `24px`；`W < 720` 时每侧 `12px`。面板宽 `P = min(920px, max(0px, W - 2 * padX))`。
+  - 横向边距：`W >= 720` 时每侧 `24px`；`W < 720` 时每侧 `12px`。面板宽 `P = min(1104px, max(0px, W - 2 * padX))`（原上限 `920px`，12-05 用户要求放大：宽 +20%）。
   - 纵向基础边距：`H >= 600` 时上下各 `40px`；`360 <= H < 600` 时上下各 `32px`；极矮视口 `H < 360` 时收敛为上下各 `12px` 并直接将 `--zu-set-top-safe` 固定为 `12px`，确保标题栏关闭按钮与底栏始终可达、不设置导致视口溢出的固定 `min-height`。
   - 顶部安全区：`topSafe = max(baseTop, titlebarSafe)`，其中 `titlebarSafe` 仅在窗口打开与 `window.resize` 时探测一次可见的宿主顶部标题栏/拖拽区（多采样点取最大值，兼容 ZCode 4.1.2 主区 `top=5..bottom=53` 外框偏移，上限 `56px`；未命中或极矮视口 `H < 360` 时移除内联 `--zu-set-titlebar`）。
-  - 面板高 `Q = min(720px, max(0px, H - topSafe - bottomSafe))`，在可用安全矩形内垂直水平居中。
+  - 面板高 `Q = min(1036px, max(0px, H - topSafe - bottomSafe))`（原上限 `720px`，与宽度同批放大），在可用安全矩形内垂直水平居中。
 - 打开/同步时清除可能残留的旧内联锚定属性（`top`、`left`、`width`、`height`、`--zu-settings-height`）。
 
 ### 2.2 导航三档断点

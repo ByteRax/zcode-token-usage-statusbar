@@ -33,7 +33,7 @@
   },
   "insights_entry_enabled": true,
   "auto_compact_patch": true,
-  "auto_reset_card": { "enabled": false, "min_used_percent": 98, "min_reset_remain_min": 120, "max_card_expire_min": 120, "cooldown_min": 10, "high_water_poll_sec": 60 },
+  "auto_reset_card": { "enabled": false, "min_used_percent": 95, "max_card_expire_min": 720, "cooldown_min": 10, "high_water_poll_sec": 60 },
   "plugin_auto_update": true,
   "mobile_relay": {
     "enabled": false

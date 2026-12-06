@@ -40,11 +40,15 @@ test("auto-reset row sits third in ZCode 增强 (after qresume and q-autorun)", 
   assert.ok(frag.includes('class="zu-arc-lbl"'), "标签定宽成列");
 });
 
-test("params card carries five numeric inputs, save and status", () => {
+test("params card carries four numeric inputs, save and status", () => {
   const frag = sliceOverlay('class="zu-auto-reset-params', 'class="zu-task-bg-badge"');
-  for (const key of ["min_used_percent", "min_reset_remain_min", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {
+  for (const key of ["min_used_percent", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {
     assert.ok(frag.includes('data-arc-key="' + key + '"'), key + " 输入在场");
   }
+  /* v656：「距重置超过」随规则重做移除（末尾收割的 3 分钟是引擎常量，不进面板）；「已用阈值」更名「已用额度」 */
+  assert.ok(!frag.includes("min_reset_remain_min") && !frag.includes("距重置超过"), "已移除的参数不残留输入框与标签");
+  assert.equal((frag.match(/class="zu-arc-num"/g) || []).length, 4, "数值输入恰好四个");
+  assert.ok(frag.includes('L("已用额度", "Used quota")') && !frag.includes("已用阈值"), "「已用额度」标签在场，旧名不残留");
   assert.ok(frag.includes('class="zu-arc-save"'), "保存按钮在场");
   /* v622：按钮行并入参数网格内（贴第二行行尾省一行高度）——锁「在 .zu-arc-grid 内部、且是最后一个子项」。
    * 只查类名存在查不出位置；用「grid 开标签 < actions < grid 闭标签」的字符序锁住嵌套关系 */
@@ -65,8 +69,8 @@ test("params card carries five numeric inputs, save and status", () => {
   assert.ok(frag.includes('class="zu-arc-logtbl"'), "记录表在场");
   assert.ok(frag.includes('class="zu-arc-logempty" hidden'), "空态提示在场");
   assert.ok(frag.includes('class="zu-arc-logfoot"'), "口径脚注在场");
-  /* v621（用户拍板）：五键下限 1、快查间隔下限 30——输入框 min 属性与校验表同步，防「界面放行、后端拒绝」 */
-  for (const m of [['min_used_percent', 1], ['min_reset_remain_min', 1], ['max_card_expire_min', 1], ['cooldown_min', 1], ['high_water_poll_sec', 30]]) {
+  /* v621（用户拍板）：其余键下限 1、快查间隔下限 30；v656：已用额度下限 50——输入框 min 属性与校验表同步，防「界面放行、后端拒绝」 */
+  for (const m of [['min_used_percent', 50], ['max_card_expire_min', 1], ['cooldown_min', 1], ['high_water_poll_sec', 30]]) {
     const at = frag.indexOf('data-arc-key="' + m[0] + '"');
     assert.ok(at >= 0, m[0] + " 在场");
     assert.ok(frag.slice(at, at + 90).indexOf('min="' + m[1] + '"') >= 0, m[0] + " 输入框 min=" + m[1]);
@@ -101,7 +105,7 @@ function mkFb() {
   const n = { textContent: "", err: false, classList: { toggle: (cls, force) => { if (cls === "zu-feedback-error") n.err = !!force; } } };
   return n;
 }
-const ARC_VALID = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
+const ARC_VALID = { min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
 function fakePanel(opts) {
   const inputs = {};
   for (const [k, v] of Object.entries(opts.nums || {})) {
@@ -127,7 +131,7 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   const reqs = [];
   let footer = 0;
   const status = { textContent: "" };
-  const ctx = Object.assign(fakePanel({ nums: { min_used_percent: "", min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status }), {
+  const ctx = Object.assign(fakePanel({ nums: { min_used_percent: "", max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status }), {
     L: (z) => z,
     state: { arcDirty: { min_used_percent: true } },
     showSettingsFeedback: () => { footer++; },   // 底部全局反馈行：本分区不该再写它（v626）
@@ -140,15 +144,20 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 0, "空值非法：不发请求");
-  assert.equal(ctx.fb.textContent, " · 已用阈值 需为 1~100 的整数", "v617 提示带字段与合法范围（v632 起下限 1）——v626 起写在状态头后的反馈位");
+  assert.equal(ctx.fb.textContent, " · 已用额度 需为 50~100 的整数", "v617 提示带字段与合法范围（v656 起已用额度 50~100）——v626 起写在状态头后的反馈位");
   assert.equal(ctx.fb.err, true, "校验失败：错误态");
   assert.equal(footer, 0, "不写设置底部的全局反馈行");
 
-  ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "10";   // v617 新下限边界值
+  ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "10";   // 旧规则下的合法值（v632 下限 1）
+  ctx.saveAutoResetPrefs();
+  assert.equal(reqs.length, 0, "已用 10 低于新下限 50：界面拦下（主动核销门槛照搬低值会在额度刚用时烧卡）");
+  assert.equal(ctx.fb.textContent, " · 已用额度 需为 50~100 的整数");
+
+  ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "50";   // v656 新下限边界值
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 1);
   assert.equal(reqs[0][0], "auto-reset-card");
-  assert.deepEqual(JSON.parse(JSON.stringify(reqs[0][1].patch)), { min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 });
+  assert.deepEqual(JSON.parse(JSON.stringify(reqs[0][1].patch)), { min_used_percent: 50, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 });
   assert.equal(ctx.state.arcDirty, null, "成功后清脏标记");
   assert.equal(ctx.fb.textContent, " · 已保存", "回执成功：内联显已保存");
   assert.equal(ctx.fb.err, false, "成功态不标红");
@@ -157,20 +166,22 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
 
 test("saveAutoResetPrefs: unknown action error marks stale and re-syncs", () => {
   const status = { textContent: "" };
-  const ctx = Object.assign(fakePanel({ nums: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status }), {
+  const ctx = Object.assign(fakePanel({ nums: ARC_VALID, status }), {
     L: (z) => z,
     state: {},
     showSettingsFeedback: () => {},
     pluginRequest: (action, extra, done) => done({ ok: false, error: "unknown action: auto-reset-card" }),
     inactive: () => false,
     document: { activeElement: null },
-    lastQuotaAll: { autoReset: { enabled: true, dryRun: false, cfg: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 } } },
+    lastQuotaAll: { autoReset: { enabled: true, dryRun: false, cfg: ARC_VALID } },
     setTimeout, clearTimeout,
   });
   runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);   // 组合切片：含 syncAutoResetBlock 真实现
   ctx.saveAutoResetPrefs();
   assert.equal(ctx.state.autoResetActionStale, true, "旧主进程动作未知 → 置陈旧标记");
-  assert.equal(ctx.fb.textContent, " · 保存失败，请重试", "失败回执：内联错误（v626）");
+  /* 动作未知（冷文件未重启）不是可重试失败：stale 后参数卡已整卡置灰点不了，「请重试」只会诱导反复点一个必然失败的按钮——
+   * 反馈改显与状态头同向的重启指引；可重试的失败（主进程写配置抛错等）仍是「保存失败，请重试」 */
+  assert.equal(ctx.fb.textContent, " · 请完全重启 ZCode 后重试。", "动作未知：内联显重启指引");
   assert.equal(ctx.fb.err, true);
   /* 变异审查（M05）：删掉失败路径里的 syncAutoResetBlock() 后此前没有用例变红——用例名写着 re-syncs 却只断言了标记。
    * 这里断言 sync 的两个效果：动作过期后开关置灰、状态头换成重启提示 */
@@ -238,13 +249,23 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   doneT({ ok: false, error: "unknown action: auto-reset-card" });
   assert.equal(a.ctx.t2.checked, false, "失败回滚开关");
   assert.equal(a.ctx.state.autoResetActionStale, true, "动作未知的回执照样置陈旧标记");
-  assert.equal(a.ctx.fb.textContent, " · 保存失败，请重试");
+  assert.equal(a.ctx.fb.textContent, " · 请完全重启 ZCode 后重试。", "动作未知：反馈是重启指引，不是「请重试」");
   assert.equal(a.ctx.fb.err, true, "开关失败态标红");
   assert.equal(a.foot.n, 0, "开关全程不写底部全局反馈行");
   /* 变异审查（M06）：开关失败路径里的 syncAutoResetBlock() 同样要有断言咬住——动作过期后开关置灰、状态头换成重启提示
    * （① 里已给 a 一份额度视图，这里的置灰只可能来自 stale 标记） */
   assert.equal(a.ctx.box.disabled, true, "动作未知：重新同步后开关置灰");
   assert.match(a.ctx.status.textContent, /完全重启/, "动作未知：状态头提示需完全重启");
+  // 可重试的失败（非动作未知）仍是「保存失败，请重试」：开关回滚、不置陈旧（放在上面两行之后：这里会把 stale 标记清回去）
+  a.ctx.state.autoResetActionStale = false;
+  a.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, a.ctx);
+  doneT({ ok: false, error: "config write failed" });
+  assert.equal(a.ctx.t2.checked, false, "可重试失败：开关照常回滚");
+  assert.equal(a.ctx.state.autoResetActionStale, false, "普通写失败不置陈旧标记");
+  assert.equal(a.ctx.fb.textContent, " · 保存失败，请重试", "可重试失败：仍是「保存失败，请重试」");
+  assert.equal(a.ctx.fb.err, true);
+  assert.equal(a.ctx.box.disabled, false, "可重试失败后开关不置灰（没有置陈旧标记）");
   // ⑤ 英文界面同款：等待、已保存、失败、校验提示（变异审查 M15：英文失败文案此前无锁）
   let doneE;
   const en = boot((action, extra, d) => { doneE = d; }, { L: (z, e) => e });
@@ -257,10 +278,14 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
   en.ctx.saveAutoResetPrefs();
   assert.equal(en.ctx.fb.textContent, " · Save failed; try again", "英文失败态");
   assert.equal(en.ctx.fb.err, true);
-  en.ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "0";
+  en.ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "49";
   en.ctx.saveAutoResetPrefs();
-  assert.equal(en.ctx.fb.textContent, " · Used threshold must be a whole number from 1~100", "英文校验提示");
+  assert.equal(en.ctx.fb.textContent, " · Used quota must be a whole number from 50~100", "英文校验提示（v656：字段名与下限随新规则）");
   assert.equal(en.ctx.fb.err, true);
+  en.ctx.pluginRequest = (action, extra, d) => d({ ok: false, error: "unknown action: auto-reset-card" });
+  en.ctx.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value = "60";   // 先改成合法值，才走得到发请求
+  en.ctx.saveAutoResetPrefs();
+  assert.equal(en.ctx.fb.textContent, " · Fully restart ZCode and retry.", "英文动作未知：重启指引");
   // ⑥ 迟到回执：实例已停用（inactive）后到达的回执不再动反馈与脏标记（既有守卫，此前从未被 true 的桩走过）
   let doneL;
   const late = boot((action, extra, d) => { doneL = d; }, { inactive: () => true });
@@ -280,7 +305,7 @@ test("v626 inline feedback: pending until the receipt, saved / failed inline; ed
 test("v631 receipt seeds the cached view: status flips on the receipt, engine fields preserved, old receipts keep today's behavior", () => {
   // 12-05 用户实测：拨开开关后「已关闭」挂了几秒、参数卡锁着——状态头读的是上一班数据帧。
   // 回执带 applied（主进程返回的写入后全量配置）时立即种进缓存视图；旧回执（无 applied）保持原行为。
-  const APPLIED_ON = { enabled: true, min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 };
+  const APPLIED_ON = { enabled: true, min_used_percent: 60, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 };
   const HANDLER = "(function () {\n" + sliceOverlay('if (t2.classList.contains("zu-auto-reset-card")) {', 'if (t2.classList.contains("zu-task-bg-badge")) {') + "\n})()";
   const boot = (lastQuotaAll) => {
     const foot = { n: 0 };
@@ -301,14 +326,14 @@ test("v631 receipt seeds the cached view: status flips on the receipt, engine fi
   runFn(HANDLER, a.ctx);
   doneT({ ok: true, applied: APPLIED_ON });
   assert.equal(a.ctx.lastQuotaAll.autoReset.enabled, true, "回执 ok 即种入 enabled");
-  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.lastQuotaAll.autoReset.cfg)), { min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 }, "cfg 来自 applied");
+  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.lastQuotaAll.autoReset.cfg)), { min_used_percent: 60, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 }, "cfg 来自 applied");
   assert.equal(a.ctx.status.textContent, "· 待命中", "状态头不等下一班数据帧");
   assert.equal(a.ctx.params.off, false, "参数卡解锁");
   assert.equal(a.ctx.box.checked, true);
   assert.equal(a.ctx.fb.textContent, " · 已保存");
   assert.equal(a.foot.n, 0);
   // ② 引擎侧字段保留、prev 与其它帧字段不被原地改
-  const prev = { enabled: false, frozen: true, frozenReason: "consecutive failures", cooldownSec: 42, configError: "", cfg: { min_used_percent: 50, min_reset_remain_min: 60, max_card_expire_min: 60, cooldown_min: 5, high_water_poll_sec: 60 }, log: [{ at: 1, k: "ok" }] };
+  const prev = { enabled: false, frozen: true, frozenReason: "consecutive failures", cooldownSec: 42, configError: "", cfg: { min_used_percent: 50, max_card_expire_min: 60, cooldown_min: 5, high_water_poll_sec: 60 }, log: [{ at: 1, k: "ok" }] };
   const prevSnapshot = JSON.parse(JSON.stringify(prev));
   const frame = { autoReset: prev, other: 1 };
   const b = boot(frame);
@@ -365,18 +390,45 @@ test("v631 receipt seeds the cached view: status flips on the receipt, engine fi
   const g = boot(null);
   g.ctx.pluginRequest = (action, extra, cd) => { doneS = cd; };
   g.ctx.saveAutoResetPrefs();
-  doneS({ ok: true, applied: { enabled: true, min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 20, cooldown_min: 10 } });   // 缺 high_water_poll_sec
+  doneS({ ok: true, applied: { enabled: true, min_used_percent: 60, max_card_expire_min: 20, cooldown_min: 10 } });   // 缺 high_water_poll_sec
   assert.equal(g.ctx.lastQuotaAll, null, "缺键不种半个视图");
   assert.equal(g.ctx.status.textContent, "· 旧");
+  // 参数保存时视图里已有 cfg：applied 缺键同样拒种（沿用既有 cfg 只限「只拨开关」那一种回执），cfg 原样不动
+  const prevCfg = { min_used_percent: 70, max_card_expire_min: 30, cooldown_min: 5, high_water_poll_sec: 90 };
+  const g2 = boot({ autoReset: { enabled: true, cfg: prevCfg } });
+  g2.ctx.pluginRequest = (action, extra, cd) => { doneS = cd; };
+  g2.ctx.saveAutoResetPrefs();
+  doneS({ ok: true, applied: { enabled: true, min_used_percent: 60, max_card_expire_min: 20, cooldown_min: 10 } });   // 参数保存却缺 high_water_poll_sec
+  assert.deepEqual(JSON.parse(JSON.stringify(g2.ctx.lastQuotaAll.autoReset.cfg)), prevCfg, "参数保存的异形回执不覆盖既有 cfg");
+  assert.equal(g2.ctx.status.textContent, "· 旧", "不重画");
+  // ⑥ 纯开关回执的 applied 只有 {enabled}（首次开启：config.json 里还没有数值键，主进程原样返回）：视图已有 cfg 时
+  //    沿用既有 cfg、只种 enabled——否则状态头停在上一班的「已关闭」、参数卡锁着，要等下一班额度帧（12-05 用户实报）
+  const DEFAULTS = { min_used_percent: 95, max_card_expire_min: 720, cooldown_min: 10, high_water_poll_sec: 60 };
+  const p1 = boot({ autoReset: { enabled: false, cfg: DEFAULTS } });
+  p1.ctx.pluginRequest = (action, extra, cd) => { doneT = cd; };
+  p1.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, p1.ctx);
+  doneT({ ok: true, applied: { enabled: true } });
+  assert.equal(p1.ctx.lastQuotaAll.autoReset.enabled, true, "只带 enabled 的回执：开关状态立即种入");
+  assert.deepEqual(JSON.parse(JSON.stringify(p1.ctx.lastQuotaAll.autoReset.cfg)), DEFAULTS, "数值键沿用视图既有 cfg");
+  assert.equal(p1.ctx.status.textContent, "· 待命中", "状态头不等下一班数据帧");
+  assert.equal(p1.ctx.params.off, false, "参数卡解锁");
+  // 视图里没有 cfg 可沿用：仍不种半个视图
+  const p2 = boot({ autoReset: { enabled: false } });
+  p2.ctx.pluginRequest = (action, extra, cd) => { doneT = cd; };
+  p2.ctx.t2 = { checked: true, classList: { contains: (c) => c === "zu-auto-reset-card" } };
+  runFn(HANDLER, p2.ctx);
+  doneT({ ok: true, applied: { enabled: true } });
+  assert.equal(p2.ctx.lastQuotaAll.autoReset.enabled, false, "没有既有 cfg 可沿用：不种");
+  assert.equal(p2.ctx.status.textContent, "· 旧", "不重画");
 });
 
-test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29 rejected with range hint, 1 / 1 / 30 submitted", () => {
+test("v621 renderer validation locks the ranges: 0 / 29 / 49 rejected with range hint; floor values submitted", () => {
   // 变异批 M12 存活暴露的缺口：把保存校验换成内联旧范围表（下限 0/0/60）时没有任何用例变红——
-  // 渲染端对新下限的拦截此前没有被锁住（主进程白名单另有 inject 用例）。
-  const base = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
+  // 渲染端对新下限的拦截此前没有被锁住（主进程白名单另有 inject 用例）。v656：已用额度下限 50（旧 1）、「距重置超过」移除。
   function run(nums) {
     const reqs = []; const foot = { n: 0 };
-    const ctx = Object.assign(fakePanel({ nums: Object.assign({}, base, nums) }), {
+    const ctx = Object.assign(fakePanel({ nums: Object.assign({}, ARC_VALID, nums) }), {
       L: (z) => z, state: { arcDirty: {} },
       showSettingsFeedback: () => { foot.n++; },   // v626：校验提示写内联反馈位，不写底部
       pluginRequest: (action, extra) => { reqs.push([action, extra]); },
@@ -384,56 +436,61 @@ test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29
     });
     runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);
     ctx.saveAutoResetPrefs();
-    return { reqs, fb: ctx.fb.textContent, foot: foot.n };
+    return { reqs, fb: ctx.fb.textContent, foot: foot.n, patch: reqs.length ? JSON.parse(JSON.stringify(reqs[0][1].patch)) : null };
   }
-  for (const [k, v, hint] of [["min_reset_remain_min", 0, /距重置超过 需为 1~300 的整数/],
-    ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/],
-    ["min_used_percent", 98.5, /已用阈值 需为 1~100 的整数/],   // 变异审查（M01）：整数判定
-    ["min_used_percent", 101, /已用阈值 需为 1~100 的整数/],   // 变异审查（M03）：上边界
-    ["min_used_percent", 0, /已用阈值 需为 1~100 的整数/]]) {   // v632：下限 1，0 仍属损坏拦下
+  for (const [k, v, hint] of [["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/],
+    ["cooldown_min", 301, /冷却 需为 1~300 的整数/],
+    ["min_used_percent", 98.5, /已用额度 需为 50~100 的整数/],   // 变异审查（M01）：整数判定
+    ["min_used_percent", 101, /已用额度 需为 50~100 的整数/],   // 变异审查（M03）：上边界
+    ["min_used_percent", 49, /已用额度 需为 50~100 的整数/],    // v656：新下限 50
+    ["min_used_percent", 1, /已用额度 需为 50~100 的整数/],     // v656：旧规则下的合法值（v632 下限 1）不再放行
+    ["min_used_percent", 0, /已用额度 需为 50~100 的整数/]]) {  // 0 仍属损坏拦下
 
     const r = run({ [k]: v });
     assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
     assert.match(r.fb, hint);
     assert.equal(r.foot, 0, "校验提示不写底部反馈行");
   }
-  const ok = run({ min_reset_remain_min: 1, max_card_expire_min: 1, high_water_poll_sec: 30 });
+  const ok = run({ min_used_percent: 50, max_card_expire_min: 1, high_water_poll_sec: 30 });
   assert.equal(ok.reqs.length, 1, "下限边界值放行提交");
-  assert.deepEqual(JSON.parse(JSON.stringify(ok.reqs[0][1].patch)),
-    { min_used_percent: 98, min_reset_remain_min: 1, max_card_expire_min: 1, cooldown_min: 10, high_water_poll_sec: 30 });
+  assert.deepEqual(ok.patch, { min_used_percent: 50, max_card_expire_min: 1, cooldown_min: 10, high_water_poll_sec: 30 });
+  assert.equal("min_reset_remain_min" in ok.patch, false, "已移除的键不进补丁");
   const hi = run({ min_used_percent: 100, max_card_expire_min: 43200, cooldown_min: 300, high_water_poll_sec: 600 });
   assert.equal(hi.reqs.length, 1, "上限边界值放行提交（上界含端点）");
+  assert.deepEqual(Object.keys(hi.patch).sort(), ["cooldown_min", "high_water_poll_sec", "max_card_expire_min", "min_used_percent"], "补丁恰好四键");
 });
 
-test("v620 arcDescText: plain words that follow the current inputs", () => {
+test("v620 arcDescText: plain words that follow the current inputs (v656: three rules, any one triggers)", () => {
   const ctx = { L: (z, e) => (global.__lang === "en" ? e : z), state: {} };
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), ctx);
   const f = ctx.arcDescText;
   assert.match(f(null), /开启后/);
-  const d = f({ min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10 });
-  assert.match(d, /已用 98% 以上/);
-  assert.match(d, /还超过 120 分钟/);
-  assert.match(d, /距离5 小时窗口还超过 120 分钟/);   // v623 措辞（用户要求）：点名「5 小时窗口」，不再说「自动恢复」
-  assert.ok(!/距离自动恢复/.test(d), "旧措辞不残留");
-  assert.match(d, /有 120 分钟内要过期的重置卡/);
-  assert.match(d, /三条都满足才会触发/);
+  const d = f({ min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10 });
+  assert.match(d, /当 5 小时额度已用 98% 时立即自动用掉最早到期的重置卡/);   // 规则一：主动出击，随「已用额度」变
+  assert.match(d, /手头有 120 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉；/);   // 规则二：窗口末尾收割（随「卡到期少于」变），同样带 1% 门槛，与引擎一致
+  assert.match(d, /卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。/);   // 规则三：临期兜底（引擎是严格小于 30 分钟；固定数与引擎常量同值）
   assert.match(d, /用完后 10 分钟内不再重复用/);
-  const low = f({ min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 5, cooldown_min: 30 });
-  assert.match(low, /已用 10% 以上/);
-  assert.match(low, /有 5 分钟内要过期的重置卡/);
-  assert.match(low, /用完后 30 分钟内/);
-  assert.ok(!/98%|2 小时|一小时内/.test(low), "不残留写死的默认值或臆造的冷却时长");
-  const one = f({ min_used_percent: 50, min_reset_remain_min: 1, max_card_expire_min: 1, cooldown_min: 1 });
-  assert.match(one, /还超过 1 分钟.*有 1 分钟内要过期的重置卡/);   // v621：下限 1 可成句
+  assert.match(d, /连续出错会自动暂停/);
+  assert.ok(!/还超过|距离5 小时窗口|三条都满足|距重置/.test(d), "旧「三条件同时满足」措辞不残留");
+  const low = f({ min_used_percent: 60, max_card_expire_min: 30, cooldown_min: 45 });
+  assert.match(low, /已用 60%/);
+  assert.match(low, /手头有 30 分钟内要过期/);
+  assert.match(low, /用完后 45 分钟内/);
+  assert.ok(!/98%|120 分钟|10 分钟/.test(low), "不残留写死的默认值或臆造的冷却时长");
+  const one = f({ min_used_percent: 50, max_card_expire_min: 1, cooldown_min: 1 });   // 各键下限可成句
+  assert.match(one, /已用 50%/);
+  assert.match(one, /手头有 1 分钟内要过期的卡/);
   assert.match(one, /用完后 1 分钟内/);
-  assert.ok(!/未过期/.test(one), "v621：「不限/未过期」分支已随 0 语义移除");
+  const noCd = f({ min_used_percent: 95, max_card_expire_min: 720 });
+  assert.match(noCd, /用完后冷却期内不再重复用/, "冷却未填：不拼出 NaN 分钟");
   global.__lang = "en";
   try {
-    const en = f({ min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 5, cooldown_min: 30 });
-    assert.match(en, /10% used or more/);
-    assert.match(en, /over 120 min away/);
-    assert.match(en, /within 5 min/);
-    assert.match(en, /waits 30 min/);
+    const en = f({ min_used_percent: 60, max_card_expire_min: 30, cooldown_min: 45 });
+    assert.match(en, /quota is 60%/);
+    assert.match(en, /used right away/);
+    assert.match(en, /card expires within 30 min, it is also used when the window has 3 min left and 1% is used; /);
+    assert.match(en, /a card within 30 min of expiry is used once 1% is used \(any one of these triggers\)\. /);
+    assert.match(en, /waits 45 min/);
   } finally { global.__lang = "zh"; }
 });
 
@@ -530,19 +587,24 @@ test("v620 syncArcDesc: reads draft inputs, flags incomplete values", () => {
     ctx.panel.querySelectorAll = (sel) => (sel === ".zu-arc-num[data-arc-key]" ? Object.values(ctx.inputs) : []);   // 假 DOM 桩：输入框集合
     return { ctx, desc };
   };
-  const a = mk({ min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 5, cooldown_min: 10 });
+  const a = mk({ min_used_percent: 60, max_card_expire_min: 5, cooldown_min: 10 });
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), a.ctx);
   a.ctx.syncArcDesc();
-  assert.match(a.desc.textContent, /已用 10% 以上.*有 5 分钟内要过期/);
-  const b = mk({ min_used_percent: "", min_reset_remain_min: 120, max_card_expire_min: 5, cooldown_min: 10 });
+  assert.match(a.desc.textContent, /已用 60% 时立即自动用掉.*手头有 5 分钟内要过期/);
+  const b = mk({ min_used_percent: "", max_card_expire_min: 5, cooldown_min: 10 });
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), b.ctx);
   b.ctx.syncArcDesc();
   assert.match(b.desc.textContent, /请填写完整的触发条件/);
+  const b2 = mk({ min_used_percent: 60, max_card_expire_min: "", cooldown_min: 10 });   // 「卡到期少于」未填同样算未填完整
+  runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), b2.ctx);
+  b2.ctx.syncArcDesc();
+  assert.match(b2.desc.textContent, /请填写完整的触发条件/);
+  assert.ok(!/NaN/.test(b2.desc.textContent), "不拼出「NaN 分钟」这类像会触发的说明");
   /* v621：越界值（含存量损坏配置回显的 0）显「哪项不合法、范围多少」，不拼像会触发的说明 */
   for (const [nums, re] of [
-    [{ min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 0, cooldown_min: 10 }, /卡到期少于 需为 1~43200 的整数/],
-    [{ min_used_percent: 10, min_reset_remain_min: 0, max_card_expire_min: 5, cooldown_min: 10 }, /距重置超过 需为 1~300 的整数/],
-    [{ min_used_percent: 10, min_reset_remain_min: 120, max_card_expire_min: 5, cooldown_min: 10, high_water_poll_sec: 29 }, /快查间隔 需为 30~600 的整数/],
+    [{ min_used_percent: 60, max_card_expire_min: 0, cooldown_min: 10 }, /卡到期少于 需为 1~43200 的整数/],
+    [{ min_used_percent: 49, max_card_expire_min: 5, cooldown_min: 10 }, /已用额度 需为 50~100 的整数/],   // v656：旧规则下的低阈值回显
+    [{ min_used_percent: 60, max_card_expire_min: 5, cooldown_min: 10, high_water_poll_sec: 29 }, /快查间隔 需为 30~600 的整数/],
   ]) {
     const c = mk(nums);
     runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), c.ctx);
@@ -555,7 +617,7 @@ test("v620 syncArcDesc: reads draft inputs, flags incomplete values", () => {
 test("v625 dry_run pause: syncAutoResetBlock records the error code, status stays short, the reason sits on the desc line", () => {
   const status = { textContent: "" };
   const desc = { textContent: "" };
-  const cfg = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
+  const cfg = { min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
   const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? { innerHTML: "" } : sel === ".zu-arc-logempty" ? { hidden: true } : null) };
   const ctx = Object.assign(fakePanel({ nums: cfg, status, dialog: dlg }), {
     L: (z) => z, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
@@ -592,27 +654,46 @@ test("arc log dialog renderer: rows reversed, escaped, empty state toggled", () 
   const tb = { innerHTML: "" };
   const empty = { hidden: true };
   const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? tb : sel === ".zu-arc-logempty" ? empty : null) };
-  const ctx = Object.assign(fakePanel({ nums: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 }, status, dry: false, dialog: dlg }), {
+  const ctx = Object.assign(fakePanel({ nums: ARC_VALID, status, dry: false, dialog: dlg }), {
     L: (z) => z, state: {},
     showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
     document: { activeElement: null },
     lastQuotaAll: { autoReset: { enabled: true, log: [   // 时间升序（ring 追加序）
       { at: new Date(2026, 11, 4, 18, 45).getTime(), k: "<script>", p: null, x: 'a<b>&"c' },
       { at: new Date(2026, 11, 4, 18, 46).getTime(), k: "veto", p: 98, x: "below_percent" },
-      { at: new Date(2026, 11, 4, 18, 47).getTime(), k: "ok", p: 100, bf: 0 },
-      { at: new Date(2026, 11, 4, 18, 48).getTime(), k: "ok", p: 23, bf: 77, af: 100 },
+      { at: new Date(2026, 11, 4, 18, 47).getTime(), k: "ok", p: 100, bf: 0, via: "used" },
+      { at: new Date(2026, 11, 4, 18, 48).getTime(), k: "ok", p: 23, bf: 77, af: 100, via: "deadline" },
+      { at: new Date(2026, 11, 4, 18, 49).getTime(), k: "hit", p: 50, x: "", via: "end", w: "5h", ce: new Date(2026, 11, 4, 20, 17).getTime() },
+      { at: new Date(2026, 11, 4, 18, 50).getTime(), k: "ok", p: 50, bf: 50, via: "nonsense" },   // 引擎不认识的取值：不显标签
     ] } },
   });
   runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), ctx);
   ctx.syncArcLogDlg();
   const rows = tb.innerHTML;
-  assert.ok(rows.indexOf("18:48:00") >= 0 && rows.indexOf("18:48:00") < rows.indexOf("18:45:00"), "最新在前（倒序）且时间到秒");
+  assert.ok(rows.indexOf("18:50:00") >= 0 && rows.indexOf("18:50:00") < rows.indexOf("18:45:00"), "最新在前（倒序）且时间到秒");
   assert.match(rows, /核销成功/);
-  assert.match(rows, /剩余 77% → 100%/);   // v619 重置前 → 重置后剩余
-  assert.match(rows, /剩余 0%/);            // af 未补时只显重置前剩余
+  assert.match(rows, /剩余 77% → 100% · 临期兜底/);   // v619 重置前 → 重置后剩余；v656 附命中的规则
+  assert.match(rows, /剩余 0% · 已用达标/);            // af 未补时只显重置前剩余
+  assert.match(rows, /5 小时额度 50% · 窗口末尾收割/, "命中行同样标明规则（v633：说明标注额度窗口）");
+  assert.match(rows, /判定命中（2026-12-04 20:17 到期的卡）/, "命中行附目标卡到期时间（v633）");
+  assert.ok(!/nonsense/.test(rows), "未知取值原样不显");
+  assert.match(rows, /核销成功<\/td><td>5 小时额度 50% · 剩余 50%<\/td>/, "未知取值不拼规则标签，也不留悬空的分隔点");
   assert.ok(rows.indexOf("&lt;script&gt;") >= 0, "事件名转义");
   assert.ok(rows.indexOf("a&lt;b&gt;&amp;&quot;c") >= 0, "说明转义");
   assert.ok(rows.indexOf("<script>") === -1, "无未转义注入");
+  // 英文界面同款标签
+  const enTb = { innerHTML: "" };
+  const enCtx = Object.assign(fakePanel({ nums: ARC_VALID, status, dialog: { hidden: false, querySelector: (sel) => (sel === "tbody" ? enTb : null) } }), {
+    L: (z, e) => e, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
+    document: { activeElement: null },
+    lastQuotaAll: { autoReset: { enabled: true, log: [{ at: 1, k: "ok", p: 23, bf: 77, via: "deadline" }, { at: 2, k: "hit", p: 50, via: "end" },
+      { at: 3, k: "ok", p: 96, bf: 4, via: "used" }] } },
+  });
+  runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), enCtx);
+  enCtx.syncArcLogDlg();
+  assert.match(enTb.innerHTML, /remaining 77% · expiry fallback/, "英文标签：临期兜底");
+  assert.match(enTb.innerHTML, /5-hour quota 50% · window-end harvest/, "英文标签：窗口末尾收割");
+  assert.match(enTb.innerHTML, /remaining 4% · used quota reached/, "英文标签：已用达标（三条规则的标签词面都锁住）");
   ctx.lastQuotaAll = null;
   ctx.syncArcLogDlg();
   assert.equal(empty.hidden, false, "空态提示显示");
@@ -745,7 +826,7 @@ test("syncAutoResetBlock: no view greys with update hint, armed view fills cfg, 
   const status = { textContent: "" };
   const mk = (lastQuotaAll, stale) => {
     const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? { innerHTML: "" } : sel === ".zu-arc-logempty" ? { hidden: true } : null) };
-    const ctx = Object.assign(fakePanel({ nums: { min_used_percent: "", min_reset_remain_min: "", max_card_expire_min: "", cooldown_min: "", high_water_poll_sec: "" }, status, dry: true, dialog: dlg }), {
+    const ctx = Object.assign(fakePanel({ nums: { min_used_percent: "", max_card_expire_min: "", cooldown_min: "", high_water_poll_sec: "" }, status, dry: true, dialog: dlg }), {
       L: (z) => z, state: { autoResetActionStale: !!stale },
       showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
       document: { activeElement: null }, lastQuotaAll,
@@ -758,26 +839,53 @@ test("syncAutoResetBlock: no view greys with update hint, armed view fills cfg, 
   assert.equal(a.params.off, true, "无视图：参数卡置灰");
   assert.match(a.status.textContent, /需更新插件/);
 
-  const b = mk({ autoReset: { enabled: true, dryRun: false, cfg: { min_used_percent: 95, min_reset_remain_min: 90, max_card_expire_min: 60, cooldown_min: 5, high_water_poll_sec: 120 } } }, false);
+  const b = mk({ autoReset: { enabled: true, dryRun: false, cfg: { min_used_percent: 95, max_card_expire_min: 720, cooldown_min: 5, high_water_poll_sec: 120 } } }, false);   // v656 默认形状：四键
   b.syncAutoResetBlock();
   assert.equal(b.params.off, false, "开启态参数卡可用");
   assert.equal(b.box.checked, true);
   assert.equal(b.box.disabled, false);
   assert.equal(String(b.panel.querySelector('.zu-arc-num[data-arc-key="min_used_percent"]').value), "95");   // 假元素无 DOM 强转
+  assert.equal(String(b.panel.querySelector('.zu-arc-num[data-arc-key="max_card_expire_min"]').value), "720");
   assert.equal(String(b.panel.querySelector('.zu-arc-num[data-arc-key="high_water_poll_sec"]').value), "120");
   assert.match(b.status.textContent, /待命中/);
 
-  const c = mk({ autoReset: { enabled: false, dryRun: true, cfg: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 } } }, false);
+  const c = mk({ autoReset: { enabled: false, dryRun: true, cfg: ARC_VALID } }, false);
   c.syncAutoResetBlock();
   assert.equal(c.params.off, true, "关闭态参数卡置灰");
   assert.match(c.status.textContent, /已关闭/);
 
-  const d = mk({ autoReset: { enabled: true, dryRun: false, cfg: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 } } }, true);
+  const d = mk({ autoReset: { enabled: true, dryRun: false, cfg: ARC_VALID } }, true);
   d.syncAutoResetBlock();
   assert.equal(d.box.disabled, true, "动作过期：开关置灰");
   assert.match(d.status.textContent, /完全重启/);
 
-  const e = mk({ autoReset: { enabled: true, dryRun: false, frozen: true, frozenReason: "consecutive failures", cfg: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 } } }, false);
+  const e = mk({ autoReset: { enabled: true, dryRun: false, frozen: true, frozenReason: "consecutive failures", cfg: ARC_VALID } }, false);
   e.syncAutoResetBlock();
   assert.match(e.status.textContent, /已暂停：consecutive failures/);
+
+  /* 混装：旧 quota-client 的视图还带「距重置超过」键——面板只回填自己有的输入框，不抛错、不误写 */
+  const old = mk({ autoReset: { enabled: true, dryRun: false, cfg: { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 60, cooldown_min: 10, high_water_poll_sec: 60 } } }, false);
+  assert.doesNotThrow(() => old.syncAutoResetBlock());
+  assert.equal(String(old.panel.querySelector('.zu-arc-num[data-arc-key="max_card_expire_min"]').value), "60");
+});
+
+test("v656: the recovered auto-reset settings styles are locked verbatim (this batch once lived only in the runtime directory)", () => {
+  // 12-05 用户要求的面板改动曾只存在于运行目录、未入库（主工作树被 reset 清掉）。这里逐条整串锁住：
+  // 改动再丢一次、或哪个数值被改坏，本用例必红。读分片源码（构建产物由 sync_plugin.py --check 保证与分片同步）。
+  const s06 = readOverlayPart("06-instance-dom-and-styles.js");
+  const has = (lit) => s06.includes('"' + lit + '"');   // 连同两侧引号：整条规则字面量相等
+  /* 参数卡贴齐标题行（原左缩进 46px）、四格一行排布（原列间距 36px）、输入框 48px（原 52px）、按钮内边距 10px（原 12px） */
+  assert.ok(has(".zu-settings .zu-auto-reset-params{padding:2px 14px 12px;display:flex;flex-direction:column;gap:8px}"), "参数卡去左缩进");
+  assert.ok(has(".zu-settings .zu-arc-grid{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}"), "参数网格列间距 10px");
+  assert.ok(has(".zu-settings .zu-arc-num{width:48px;padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px}"), "输入框宽 48px（整条规则字面量相等）");
+  assert.ok(has(".zu-settings .zu-arc-save,.zu-settings .zu-arc-logbtn{padding:3px 10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e))}"), "按钮内边距 10px（整条规则字面量相等）");
+  /* 隐藏 number 输入的原生上下箭头：标准 / Firefox 前缀 + WebKit 伪元素两条都要在 */
+  assert.ok(has(".zu-settings .zu-arc-num{appearance:textfield;-moz-appearance:textfield}"), "spinner：标准与 -moz- 前缀");
+  assert.ok(has(".zu-settings .zu-arc-num::-webkit-inner-spin-button,.zu-settings .zu-arc-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}"), "spinner：WebKit 伪元素");
+  /* 标签去 5em 定宽（「冷却」两字也占五字宽） */
+  assert.ok(has(".zu-settings label.zu-arc-cell .zu-arc-lbl{flex:0 0 auto}"), "标签不定宽");
+  assert.equal(/\.zu-settings label\.zu-arc-cell \.zu-arc-lbl\{[^}]*width:/.test(s06), false, "标签规则里不得再出现定宽");
+  /* 记录弹框 600→720（94vw 窄窗上限保留） */
+  assert.ok(s06.includes('".zu-arc-logcard{display:flex;flex-direction:column;width:min(720px,94vw);'), "记录弹框宽 720、94vw 保留");
+  assert.equal(s06.includes("width:min(600px,94vw)"), false, "旧宽 600 不残留");
 });

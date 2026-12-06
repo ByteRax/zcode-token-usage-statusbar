@@ -2570,20 +2570,24 @@
       if (ld && ld.ok === true) tail.push(L("判定 ", "Check ") + ld.percent + "%");
       return head + (tail.length ? " · " + tail.join(" · ") : "");
     }
-    var ARC_RANGES = { min_used_percent: [1, 100], min_reset_remain_min: [1, 300], max_card_expire_min: [1, 43200], cooldown_min: [1, 300], high_water_poll_sec: [30, 600] };   // v621：其余四键下限 1、快查 30；v632：已用阈值下限 10→1（与输入框 min、主进程白名单、引擎归一化四层同值）
-    var ARC_NAMES = { min_used_percent: ["已用阈值", "Used threshold"], min_reset_remain_min: ["距重置超过", "Reset farther than"],
-      max_card_expire_min: ["卡到期少于", "Card expires in"], cooldown_min: ["冷却", "Cooldown"], high_water_poll_sec: ["快查间隔", "Fast poll"] };   // 设置校验与说明文案共用，防两处漂移
+    var ARC_RANGES = { min_used_percent: [50, 100], max_card_expire_min: [1, 43200], cooldown_min: [1, 300], high_water_poll_sec: [30, 600] };   // v621：其余键下限 1、快查 30；min_reset_remain_min 整键移除；已用额度下限 50（主动核销门槛，输入框 min、主进程白名单、引擎归一化四层同值）
+    var ARC_NAMES = { min_used_percent: ["已用额度", "Used quota"],
+      max_card_expire_min: ["卡到期少于", "Card expires in"], cooldown_min: ["冷却", "Cooldown"], high_water_poll_sec: ["快查间隔", "Fast poll"] };   /* 「距重置超过」随参数移除；「已用阈值」更名「已用额度」（12-05 用户要求）。设置校验与说明文案共用，防两处漂移 */
+    /* 记录弹框用的「命中了哪条规则」：与引擎 decision.via 的取值同词（used / end / deadline） */
+    var ARC_VIA = { used: ["已用达标", "used quota reached"], end: ["窗口末尾收割", "window-end harvest"], deadline: ["临期兜底", "expiry fallback"] };
     function arcDescText(cfg) {
-      /* v620 触发条件说明（人话，随参数实时变化）：三条件 AND + 两句安全兜底 */
+      /* 触发条件说明（人话，随参数实时变化）：三条规则任一满足即核销 + 两句安全兜底。
+       * 三个固定数（末尾 3 分钟 / 兜底 30 分钟 / 已用 1%）是引擎常量 AUTO_END_MS / AUTO_DEADLINE_MS /
+       * AUTO_MIN_GAIN_PERCENT，由 tests/quota-auto-reset.test.cjs 的同值锁对照。一张卡换回的额度 = 核销那一刻的
+       * 已用百分比，所以规则都朝「尽量等已用高」排，兜底那条只保证卡不作废。 */
       if (!cfg) return L("开启后，在下方设置何时自动用掉重置卡。", "Once on, set below when a reset card is used automatically.");
-      var used = cfg.min_used_percent, remain = cfg.min_reset_remain_min, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
-      var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 以上", " used or more");
-      var s2 = L("、距离5 小时窗口还超过 ", ", the automatic reset is still over ") + remain + L(" 分钟", " min away");   // v623 措辞（12-05 用户要求）：「距离自动恢复」改为「距离5 小时窗口」
-      var s3 = L("、且手头有 ", ", and a reset card expires within ") + exp + L(" 分钟内要过期的重置卡时", " min");   // v621：max ≥ 1，「不限」分支随 0 语义移除
-      var tail = L("，自动用掉最早到期的那一张（三条都满足才会触发）。", ", the earliest-expiring card is used automatically (all three must hold).");
+      var used = cfg.min_used_percent, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
+      var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 时立即自动用掉最早到期的重置卡", ", the earliest-expiring card is used right away");
+      var s2 = L("；手头有 ", ". While a card expires within ") + exp + L(" 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉", " min, it is also used when the window has 3 min left and 1% is used");   /* 收割与兜底同样受 1% 门槛约束（引擎 evaluateAutoReset） */
+      var tail = s1 + s2 + L("；卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。", "; a card within 30 min of expiry is used once 1% is used (any one of these triggers).");
       if (Number.isFinite(cd) && cd > 0) tail += L("用完后 ", " After use it waits ") + cd + L(" 分钟内不再重复用；", " min before using another; ");
       else tail += L("用完后冷却期内不再重复用；", " No repeat use during the cooldown; ");
-      return s1 + s2 + s3 + tail + L("连续出错会自动暂停。", "repeated failures pause this automatically.");
+      return tail + L("连续出错会自动暂停。", "repeated failures pause this automatically.");
     }
     function syncArcDesc() {
       var node = panel.querySelector(".zu-arc-desc");
@@ -2600,8 +2604,8 @@
         var raw = String(inputs[i].value).trim();
         cfg[inputs[i].getAttribute("data-arc-key")] = raw === "" ? NaN : Number(raw);   // 空串必须判未填：Number("") 是 0，会显「已用 0%」误导
       }
-      if (!Number.isFinite(cfg.min_used_percent) || !Number.isFinite(cfg.min_reset_remain_min) || !Number.isFinite(cfg.max_card_expire_min)) {
-        node.textContent = L("请填写完整的触发条件（已用阈值 / 距重置 / 卡到期）。", "Fill in all trigger values (used / reset distance / card expiry).");
+      if (!Number.isFinite(cfg.min_used_percent) || !Number.isFinite(cfg.max_card_expire_min)) {
+        node.textContent = L("请填写完整的触发条件（已用额度 / 卡到期）。", "Fill in all trigger values (used / card expiry).");
         return;
       }
       /* v621：任一值越界（含存量损坏配置回显的 0）显「哪项不合法、下限多少」——
@@ -2730,6 +2734,7 @@
         var det = (e2.p === null || e2.p === undefined ? "" : wLabel + arcEsc(e2.p) + "%");
         if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
+        if (e2.via && ARC_VIA[e2.via]) det += (det ? " · " : "") + L(ARC_VIA[e2.via][0], ARC_VIA[e2.via][1]);   // 命中了哪条规则（旧条目无 via：原样不显）
         var evCell = arcEventLabel(e2.k, e2.x);   // v633：事件附目标卡（卡片数据无卡号，按到期时间指认）
         if (e2.ce && typeof e2.ce === "number" && Number.isFinite(e2.ce)) evCell += L("（" + arcFmtClock(e2.ce, false, true) + " 到期的卡）", " (card expiring " + arcFmtClock(e2.ce, false, true) + ")");   // 英文用半角括号（与静态文案同口径）
         return "<tr><td>" + arcFmtClock(e2.at, true, true) + "</td><td>" + evCell + "</td><td>" + det + "</td></tr>";
@@ -2747,17 +2752,28 @@
     /* v631：写动作的成功回执带 applied（主进程返回的写入后全量配置，实测 v613 起的旧主进程也带）。
      * 把 enabled / cfg 立即种进本实例缓存的额度视图，面板状态头、参数锁与说明不再等下一班数据帧
      * （低频源 TTL 下滞后可达分钟级；12-05 用户实测拨开开关后「已关闭」挂了几秒）。
-     * 形状不对（缺键、非数、enabled 非布尔）返回 false 不种——宁可不种，不种半个视图；调用点保持原行为。 */
+     * 形状不对（缺键、非数、enabled 非布尔）返回 false 不种——宁可不种，不种半个视图；调用点保持原行为。
+     * 补充（12-05 用户实报）：纯开关补丁的首次开启 applied 只有 {enabled}（配置里还没有数值键），此时沿用视图既有
+     * cfg 只种 enabled（函数内）——数值键没被写动作碰过，既有 cfg 就是现行真值。 */
     function arcSeedApplied(applied, paramSave) {
       if (!applied || typeof applied !== "object" || Array.isArray(applied) || typeof applied.enabled !== "boolean") return false;
-      var cfg = {};
-      for (var k in ARC_RANGES) {
-        var v = applied[k];
-        if (typeof v !== "number" || !Number.isFinite(v)) return false;
-        cfg[k] = v;
-      }
       var base = lastQuotaAll && typeof lastQuotaAll === "object" ? lastQuotaAll : {};
       var prev = base.autoReset && typeof base.autoReset === "object" ? base.autoReset : {};
+      var cfg = {};
+      var full = true;
+      for (var k in ARC_RANGES) {
+        var v = applied[k];
+        if (typeof v !== "number" || !Number.isFinite(v)) { full = false; break; }
+        cfg[k] = v;
+      }
+      if (!full) {
+        /* 首次拨开关时配置里还没有数值键，applied 只有 {enabled}——全量校验会整单拒种，状态头
+         * 停在上一班的「已关闭」、参数卡锁着，要等下一班额度帧（低频源可达分钟级；12-05 用户实报）。
+         * prev.cfg 缺席仍不种；参数保存（补丁含数值键）applied 却缺键属异形回执，维持原样拒种。 */
+        if (paramSave || !prev.cfg || typeof prev.cfg !== "object") return false;
+        lastQuotaAll = Object.assign({}, base, { autoReset: Object.assign({}, prev, { enabled: applied.enabled }) });   // 不可变替换，cfg 原样保留
+        return true;
+      }
       var seeded = Object.assign({}, prev, { enabled: applied.enabled, cfg: cfg });   // frozen / 冷却 / 记录等引擎侧字段原样保留
       if (paramSave) seeded.configError = "";   // 参数保存五键全量写且过校验：阈值 / 试运行两类 configError 已消除；只拨开关保留（v625 语义）
       lastQuotaAll = Object.assign({}, base, { autoReset: seeded });   // 不可变替换：绝不原地改共享帧对象
@@ -2786,9 +2802,13 @@
           arcFeedback(L("已保存", "Saved"));
           return;
         }
-        if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
+        var unknownArc = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);   // 旧主进程回执带动作名后缀
+        if (unknownArc) state.autoResetActionStale = true;
         syncAutoResetBlock();
-        arcFeedback(L("保存失败，请重试", "Save failed; try again"), true);
+        /* 动作 unknown（inject-main 冷文件未重启）不是可重试失败——stale 后参数卡已整卡 zu-arc-off
+         * （pointer-events:none）点不了，「请重试」只会诱导用户反复点一个必然失败的按钮；改显与状态头
+         * 同向的重启指引（复用增强分区既有双语文案）。其它失败（主进程写配置抛错等）仍可重试，保留原文案 */
+        arcFeedback(unknownArc ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
       });
     }
     function syncPanel() {
@@ -4149,9 +4169,12 @@
             return;
           }
           t2.checked = !requestedArc;
-          if (result && result.error && String(result.error).indexOf("unknown action") === 0) state.autoResetActionStale = true;   // 旧主进程回执带动作名后缀
+          var unknownArcT = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);   // 旧主进程回执带动作名后缀
+          if (unknownArcT) state.autoResetActionStale = true;
           syncAutoResetBlock();
-          arcFeedback(L("保存失败，请重试", "Save failed; try again"), true);
+          /* 动作 unknown 同保存路径——改显重启指引（开关回滚 + 参数卡已置灰，无可重试之处）；
+           * 其它失败保留「保存失败，请重试」 */
+          arcFeedback(unknownArcT ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
         });
         return;
       }

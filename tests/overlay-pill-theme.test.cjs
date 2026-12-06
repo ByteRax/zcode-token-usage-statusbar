@@ -595,7 +595,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const geometry = await b.evaluate(`(() => {
       const panel = document.querySelectorAll('.zu-settings')[0], card = document.querySelector('#card-a');
       const p = panel.getBoundingClientRect(), c = card.getBoundingClientRect();
-      const expectedW = Math.min(920, Math.max(0, innerWidth - (innerWidth >= 720 ? 48 : 24)));
+      const expectedW = Math.min(1104, Math.max(0, innerWidth - (innerWidth >= 720 ? 48 : 24)));   // 面板宽上限 920→1104（12-05 用户要求放大，specs/settings-center-v2.md §2.1）
       return {
         open: panel.classList.contains('open'),
         openPanels: document.querySelectorAll('.zu-settings.open').length,

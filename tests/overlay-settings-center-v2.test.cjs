@@ -305,6 +305,22 @@ test('八处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   assert.ok(s06.includes('@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}'));
   assert.ok(s06.includes('@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}'));
 
+  // v656：面板上限 920×720 → 1104×1036（12-05 用户要求放大；这批改动曾只存在于运行目录、被清掉过一次，故整串锁住）。
+  // specs/settings-center-v2.md §2.1 的 P / Q 公式与此同源；宽度另有浏览器行为锁（tests/overlay-pill-theme.test.cjs 的 expectedW）
+  // 连同两侧引号整串相等：只锚左引号时，同一串里再追加一条声明能漏网
+  assert.ok(s06.includes('"width:min(1104px,max(0px,calc(100vw - var(--zu-set-px) * 2)));"'), 'v656 面板宽上限 1104');
+  assert.ok(s06.includes('"height:min(1036px,max(0px,calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));"'), 'v656 面板高上限 1036（vh）');
+  assert.ok(s06.includes('"height:min(1036px,max(0px,calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));"'), 'v656 面板高上限 1036（dvh）');
+  assert.equal(s06.includes('"width:min(920px,'), false, '旧宽上限 920 不残留');
+  assert.equal(/\.panel\.zu-settings\{[^}]*min\(720px,/.test(s06), false, '旧高上限 720 不残留');
+  // 说明与排序卡详情的宽度帽放开到整行宽（原 72ch / 88ch：面板放大后右侧留白过大）
+  assert.ok(s06.includes('".zu-settings label em{max-width:100%}"'), 'v656 说明宽度帽 100%');
+  assert.ok(s06.includes('".zu-settings .zu-settings-detail{max-width:100%}"'), 'v656 排序卡详情宽度帽 100%');
+  assert.equal(/\.zu-settings label em\{max-width:\d+ch\}/.test(s06), false, '说明不再设 ch 帽');
+  // 行分割线从 label+label 放宽到 label~label：中间隔着参数卡 / 主题选项等非 label 元素时不断线
+  assert.ok(s06.includes('".zu-settings .zu-settings-card>label~label{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}"'), 'v656 分割线 label~label');
+  assert.equal(s06.includes('.zu-settings-card>label+label'), false, '旧的相邻选择器不残留');
+
   // 确认构建产物已同步包含 v566（设置中心代际）与协调器；版本钉只锁数值下限，后续代际顺延不回改
   const built = readOverlaySource();
   const verM = built.match(/var VERSION = "v(\d+)";/);
