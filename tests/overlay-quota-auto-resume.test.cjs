@@ -13,6 +13,7 @@ const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extrac
  * v627 两阶段发送（宿主 v4 发送键 disabled=!canSend、canSend 必要条件是草稿非空）、
  * v627 跨会话识别 / 到点即办 / 自动切会话（空闲门、认领、发完切回）；第二轮参数定案（2026-12-05）：
  * 发送成功后可抢视图一律切回、切回等宿主清空草稿（就绪驱动）、切换在途续拍到桥就绪、放弃后 10 分钟再一轮。
+ * v657 重置卡核销后的早发（窗口见证 zuQarSeen：持续记各源 fiveHour 窗口、落盘读回、带外窗口认恢复）：文末同名一组。
  * 全部用注入的桩 DOM / 桥 / localStorage，真实时钟只做相对运算（无 Date mock）。 */
 
 const SRC = readOverlayPart('05-quota-auto-resume.js');
@@ -2187,4 +2188,483 @@ test('已发送标记形状：只存 {sid: 发送时刻}、只保留冷却期内
     assert.deepEqual(Object.keys(s2.zuQarLastFire), [], '形状不对不读回：' + bad);
     assert.equal(s2.localStorage.getItem(FIRE_KEY), null, '坏内容清键：' + bad);
   }
+});
+
+/* ---------- v657 重置卡核销后的早发（2026-12-06 真机事故） ----------
+ * 自动核销 13:54:30 用掉 5 小时重置卡，四个被 1308 中断的会话（记录重置时刻 13:59:41）无一续跑，干等到点。
+ * 核销后额度源的 fiveHour 窗口不再带记录的重置时刻：刚核销 {percent:0, resetsAt:null}（无活动窗），恢复使用后
+ * {percent:N, resetsAt: 约首用时+5h}（新窗）——两种都落在 ±匹配带之外，早发确认「无匹配 → 不早发」。
+ * 修法（窗口见证）：开关开着时每拍把各额度源当前的 fiveHour 窗口重置时刻记进见证表 zuQarSeen（落 localStorage，
+ * 重注入后读回），不依赖中断会话是否已武装；早发确认对「见证过与记录重置时刻同窗的窗口」的源，窗口被撤或
+ * 整窗前移且已用 ≤90% 也算恢复。没见证过的源照旧不计（别家账号的空窗不构成恢复依据）。 */
+const winOf = (percent, resetsAt) => ({ fiveHour: { percent, resetsAt } });
+const sourcesOf = (list) => ({ quota: { sources: list } });
+const EARLY_AGO = (sb) => Date.now() - sb.ZU_QR_EARLY_MS - 1000;   // 挂起已满早发门槛
+const seenOf = (sb) => JSON.parse(sb.localStorage.getItem('zusage3.autoResumeSeen') || 'null');   // 落盘的见证表
+const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱对象跨 realm，deepStrictEqual 前先过一遍 JSON
+/* 核销前的对账拍：源窗口与记录重置时刻同窗、已用 100%——只留下见证，不早发 */
+function armedEarly(opts) {
+  const sess = buildSession(Object.assign({ bannerText: futureBannerText(120), sid: 'session_card' }, opts));
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  assert.ok(e.nextTryAt > Date.now(), '夹具：横幅时刻在未来，条目未到点');
+  e.recordedAt = EARLY_AGO(sb);
+  return { sess, sb, e };
+}
+
+test('重置卡核销后窗口被撤（resetsAt 空、percent 0）：同窗过的源早发，不等横幅时刻，不新增请求', () => {
+  const { sess, sb, e } = armedEarly();
+  const t0 = Date.now();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });   // 核销前：已用 100%
+  sb.zuQarProcess(t0);
+  assert.deepEqual(sess.input.api.setCalls, [], '核销前同窗未恢复：不早发');
+  assert.deepEqual(seenOf(sb), { 'src:bigmodel': [{ r: e.resetAt, at: t0 }] }, '核销前的窗口已见证并落盘');
+  sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);   // 核销后：服务端撤掉活动窗（真机实证形状）
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT], '核销即恢复：提前续跑');
+  assert.equal(sess.send._clicked, 1);
+  assert.equal(sb.zuQarEntries.length, 0);
+  assert.deepEqual(sb.__reqs, [], '早发不新增任何请求');
+});
+
+test('恢复使用后换成约 5 小时后的新窗：已用 ≤90% 同样算恢复；新窗已用超 90% 不早发', () => {
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(3, f.e.resetAt + 5 * 3600000);   // 真机 14:20 形状：新窗已用 3%
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '新窗有余量：提前续跑');
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(95, f.e.resetAt + 5 * 3600000);   // 别的会话已把新窗用到 95%
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '新窗快用尽：不发注定再触限的消息');
+  assert.equal(f.e.st, 'armed');
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(90, f.e.resetAt + 5 * 3600000);   // 恰好 90%：边界含
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '恰好 90% 算恢复');
+});
+
+test('从未同窗的源不早发（fail-closed）：别家账号的空窗 / 与本次中断无关的窗口不构成恢复依据', () => {
+  // 没见证过旧窗口（如开关在核销之后才打开）：空窗不早发
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '未见证：无匹配不早发');
+  assert.equal(f.e.st, 'armed');
+  assert.equal(seenOf(f.sb), null, '空窗不留见证');
+  // 见证过的窗口与记录重置时刻差超过匹配带：不算同窗，它被撤也与这次中断无关
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + 5 * 3600000) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.ok(seenOf(f.sb), '带外窗口照样留见证（见证只陈述见过的窗口）');
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '带外窗口被撤：不早发');
+  // 过去方向同理：见证过的是几小时前就结束的旧窗口（见证仍在保留期内），与这次中断无关
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt - 5 * 3600000) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.ok(seenOf(f.sb), '过去方向的带外窗口照样留见证');
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '过去方向的带外窗口被撤：不早发');
+  assert.equal(f.e.st, 'armed');
+  // 见证源数据陈旧 + 另一家（从未同窗）空窗：不拿别家的空窗顶替
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', stale: true, windows: winOf(0, null) },
+    other: { status: 'ok', windows: winOf(0, null) },
+  });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '见证源 stale：不早发');
+  assert.equal(f.e.st, 'armed');
+  // 见证源出错（非 ok）同理
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'error', windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '见证源非 ok：不早发');
+});
+
+test('见证源恢复判定仍是 AND：一家窗口被撤、另一家同窗未恢复不早发；全部恢复才发', () => {
+  const { sess, sb, e } = armedEarly();
+  sb.state.data = sourcesOf({
+    a: { windows: winOf(100, e.resetAt) },
+    b: { windows: winOf(100, e.resetAt) },
+  });
+  sb.zuQarProcess(Date.now());
+  sb.state.data.quota.sources.a.windows = winOf(0, null);
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [], '别家账号先恢复不早发');
+  assert.equal(e.st, 'armed');
+  sb.state.data.quota.sources.b.windows = winOf(0, null);
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT], '全部恢复才发送');
+});
+
+test('见证只看窗口形状、不看源新鲜度（身份证据）；恢复确认仍只认 fresh 且 ok 的见证源', () => {
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', stale: true, windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.ok(seenOf(f.sb)['src:bigmodel'], '陈旧读数里的同窗同样是这个源');
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '见证后数据转 fresh 且窗口被撤：早发');
+  // 秒级时间戳与差 15 分钟边界照常算同窗；差超过匹配带不算
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({
+    s1: { windows: winOf(100, Math.round(f.e.resetAt / 1000)) },
+    s2: { windows: winOf(100, f.e.resetAt + f.sb.ZU_QR_WIN_MATCH_MS - 1000) },
+    s3: { windows: winOf(100, f.e.resetAt + f.sb.ZU_QR_WIN_MATCH_MS + 1000) },
+    s4: { windows: winOf(100, f.e.resetAt + f.sb.ZU_QR_WIN_MATCH_MS) },
+    s5: { windows: winOf(100, f.e.resetAt - f.sb.ZU_QR_WIN_MATCH_MS) },
+  });
+  f.sb.zuQarProcess(Date.now());
+  const bound = f.sb.zuQarBoundFor(f.e.resetAt);
+  assert.ok(bound && bound['src:s1'] === 1 && bound['src:s2'] === 1, '带内（含秒级时间戳）算同窗');
+  assert.ok(!bound['src:s3'], '带外不算同窗');
+  assert.ok(bound['src:s4'] === 1 && bound['src:s5'] === 1, '恰好差满匹配带（两侧）：边界含');
+});
+
+test('带内窗口「前移即恢复」的边界：恰好前移满 ZU_QR_WIN_AHEAD_MS 且已用未回落不早发，多 1 毫秒即恢复', () => {
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + f.sb.ZU_QR_WIN_AHEAD_MS) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '恰好 5 分钟：不算「前移超过」');
+  assert.equal(f.e.st, 'armed');
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + f.sb.ZU_QR_WIN_AHEAD_MS + 1) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '超过 5 分钟：恢复');
+});
+
+test('匹配带的恰等边界：恰好差满 ZU_QR_WIN_MATCH_MS 的窗口按带内处理——到点路径未恢复照旧否决，早发路径按「前移即恢复」', () => {
+  let f = armedEarly();
+  const M = f.sb.ZU_QR_WIN_MATCH_MS;
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt - M) } });   // 过去方向恰好差满匹配带，已用 100%
+  assert.equal(f.sb.zuQarQuotaRecovered(f.e.resetAt, false, f.sb.zuQarBoundFor(f.e.resetAt)), false, '到点：算带内且未恢复 → 否决（不当带外放行）');
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + M) } });   // 未来方向恰好差满匹配带，已用 100%
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '早发：算带内，前移超过 5 分钟即恢复');
+});
+
+test('早发尝试内的复核按早发口径：没有见证的无匹配窗口不放行，强刷后按早发预算重试', () => {
+  const { sess, sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });   // 窗口被撤，但从没见证过旧窗口
+  sb.zuQarAttempt(e, Date.now(), true);
+  assert.deepEqual(sess.input.api.setCalls, [], '无匹配不构成早发依据（到点口径的「无匹配放行」不适用于早发）');
+  assert.deepEqual(sb.__reqs.map((r) => r.action), ['quota-refresh']);
+  assert.equal(e.earlyAttempts, 1, '计一次早发预算');
+  assert.equal(e.attempts, 0, '到点预算不动');
+  assert.equal(e.st, 'armed');
+});
+
+test('到点路径不受见证影响：见证源的窗口被撤或前移，到点照旧按宿主时刻放行；同窗未恢复照旧强刷重试', () => {
+  const mk = () => {
+    const sess = buildSession({ bannerText: futureBannerText(-10), sid: 'session_due' });   // 重置时刻已过 10 分钟：已到点
+    const sb = makeSandbox(sess);
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    sb.zuQarBoot();
+    const e = sb.zuQarEntries[0];
+    sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+    sb.zuQarProcess(Date.now());   // 到点 + 同窗未恢复：强刷 + 重试，并留下见证
+    assert.equal(e.st, 'armed');
+    assert.deepEqual(sb.__reqs.map((r) => r.action), ['quota-refresh']);
+    assert.ok(sb.zuQarBoundFor(e.resetAt), '夹具：见证已记下');
+    e.nextTryAt = Date.now() - 1;
+    return { sess, sb, e };
+  };
+  let f = mk();
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(100, null);   // 窗口被撤，读数仍是 100%
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '到点路径：带外窗口不计，按宿主时刻放行');
+  f = mk();
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(100, f.e.resetAt + 5 * 3600000);
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '带外新窗同样不计');
+});
+
+test('见证在条目武装前就持续累积（即刻核销时序）：卡在会话撞限额后、条目还没武装时用掉，早发照常', async () => {
+  const w = buildWorld({ extra: [] });
+  const sb = makeSandbox(w.cur);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.ZU_QR_SETTLE_MS = 10;
+  sb.ZU_QR_RESTORE_MS = 10;
+  const R = Date.now() + 2 * 3600000;
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, R) } });
+  sb.zuQarProcess(Date.now());   // 平时的一拍：没有中断会话，照常记下当前窗口（已用 100%）
+  assert.equal(sb.zuQarEntries.length, 0);
+  assert.deepEqual(plain(sb.zuQarSeen['src:bigmodel'].map((x) => x.r)), [R], '中断发生之前就留下了见证');
+  // 会话撞限额 → 即刻核销：库里列出中断会话时窗口已被撤，这一拍才第一次见到该条目
+  const list = [{ sid: 'session_goal', reset_at: R, at: Date.now() - 20000 }];
+  sb.state.data = { quota_interrupted: list, quota: { sources: { bigmodel: { status: 'ok', windows: winOf(0, null) } } } };
+  sb.zuQarProcess(Date.now());   // 首次武装：旧窗口已不在场，来不及记
+  const e = sb.zuQarEntries[0];
+  assert.ok(e && e.db, '对账武装');
+  e.recordedAt = EARLY_AGO(sb);
+  idle(sb);
+  sb.zuQarProcess(Date.now());
+  assert.ok(await until(() => w.goal.input.api.setCalls.length === 1 && w.switched.length === 2), '见证早于武装：照常早发，实际切换：' + JSON.stringify(w.switched));
+  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  assert.deepEqual(w.switched, ['session_goal', 'session_cur'], '发完切回原会话');
+});
+
+test('见证落盘并在重注入后读回：换代后旧窗口已不在场，新进程照样认', () => {
+  const f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  const raw = f.sb.localStorage.getItem('zusage3.autoResumeSeen');
+  assert.ok(raw, '见证落盘');
+  f.sb.zuQarStop();   // 换代：旧链停火，进程内状态作废
+  // 新进程：同一份 localStorage、同一份文档（横幅在场，挂起条目读回），窗口已被核销撤掉
+  const sb2 = makeSandbox(f.sess);
+  for (const [k, v] of f.sb.localStorage._store) sb2.localStorage.setItem(k, v);
+  sb2.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  sb2.zuQarBoot();
+  const e2 = sb2.zuQarEntries[0];
+  assert.ok(e2, '挂起条目读回');
+  assert.deepEqual(f.sess.input.api.setCalls, [], '读回本身不发');
+  e2.recordedAt = EARLY_AGO(sb2);
+  sb2.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '重注入后仍认：提前续跑');
+});
+
+test('见证不随条目终结清除：同一中断的另一个会话后来才武装（窗口已撤），照样认', async () => {
+  const { sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());
+  sb.zuQarFinish(e, '');   // 这一条被静默丢弃（如草稿非空）
+  assert.ok(seenOf(sb), '见证仍在：它是见过的窗口的记录，不随条目增删');
+  const w = buildWorld({ extra: [] });
+  const sb2 = makeSandbox(w.cur);
+  sb2.localStorage.setItem('zusage3.autoResume', '1');
+  sb2.localStorage.setItem('zusage3.autoResumeSeen', sb.localStorage.getItem('zusage3.autoResumeSeen'));
+  sb2.ZU_QR_SETTLE_MS = 10;
+  sb2.ZU_QR_RESTORE_MS = 10;
+  sb2.zuQarBoot();
+  const R = e.resetAt;
+  sb2.state.data = { quota_interrupted: [{ sid: 'session_goal', reset_at: R, at: Date.now() - 3600000 }], quota: { sources: { bigmodel: { status: 'ok', windows: winOf(0, null) } } } };
+  sb2.zuQarProcess(Date.now());   // 首次武装：窗口已撤，靠读回的见证
+  const e2 = sb2.zuQarEntries[0];
+  assert.ok(e2 && e2.db, '对账武装');
+  e2.recordedAt = EARLY_AGO(sb2);
+  idle(sb2);
+  sb2.zuQarProcess(Date.now());
+  assert.ok(await until(() => w.goal.input.api.setCalls.length === 1 && w.switched.length === 2), '沿用见证：照常早发，实际切换：' + JSON.stringify(w.switched));
+  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  assert.deepEqual(w.switched, ['session_goal', 'session_cur'], '发完切回原会话');
+});
+
+test('见证按保留时长过期：恰好满保留时长仍作数（边界含），超过才清掉、不再作数；读回同一口径', () => {
+  const mk = () => {
+    const sess = buildSession({ bannerText: futureBannerText(12 * 60), sid: 'session_card' });   // 重置时刻在 12 小时后
+    const sb = makeSandbox(sess);
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    sb.zuQarBoot();
+    const en = sb.zuQarEntries[0];
+    const t = Date.now();
+    sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, en.resetAt) } });
+    sb.zuQarProcess(t);   // 记下见证
+    assert.ok(seenOf(sb), '见证落盘');
+    en.recordedAt = t - sb.ZU_QR_EARLY_MS - 1000;
+    sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+    const later = t + sb.ZU_QR_SEEN_MS;
+    assert.ok(later < en.resetAt + sb.ZU_QR_FIRE_BUFFER_MS, '夹具：仍在到点之前（只考验早发路径）');
+    return { sess, sb, e: en, later };
+  };
+  let f = mk();
+  f.sb.zuQarProcess(f.later);   // 恰好满保留时长
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '恰好满保留时长：见证仍作数');
+  f = mk();
+  f.sb.zuQarProcess(f.later + 1);   // 超过保留时长
+  assert.equal(f.sb.localStorage.getItem('zusage3.autoResumeSeen'), '{}', '过期见证清掉');
+  assert.deepEqual(f.sess.input.api.setCalls, [], '过期见证不早发');
+  assert.equal(f.e.st, 'armed');
+  // 读回同一口径：恰好满保留时长的条目并入，超过 1 毫秒丢弃（直接调并入函数，时刻显式给定）
+  const sb3 = makeSandbox(null);
+  const at = 1796000000000;
+  const raw = JSON.stringify({ 'src:a': [{ r: at + 3600000, at }] });
+  sb3.zuQarSeenUnion(raw, at + sb3.ZU_QR_SEEN_MS);
+  assert.equal(Object.keys(sb3.zuQarSeen).length, 1, '读回：边界含');
+  sb3.zuQarSeen = {};
+  sb3.zuQarSeenUnion(raw, at + sb3.ZU_QR_SEEN_MS + 1);
+  assert.equal(Object.keys(sb3.zuQarSeen).length, 0, '读回：超过即丢');
+});
+
+test('开关关时零足迹：不记见证、不写 localStorage', () => {
+  const sb = makeSandbox(null);
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, Date.now() + 3600000) } });
+  sb.zuQarBoot();
+  sb.zuQarProcess(Date.now());   // 即使被直调也不记
+  assert.equal(Object.keys(sb.zuQarSeen).length, 0, '不记见证');
+  assert.equal(sb.localStorage.getItem('zusage3.autoResumeSeen'), null, '不写');
+});
+
+test('数据整体缺席（连 data 都没有 / state 为空）时早发 fail-closed：零证据不构成提前依据；到点路径照旧按宿主时刻放行', () => {
+  for (const empty of [{}, null]) {
+    const f = armedEarly();
+    f.sb.state = empty;
+    f.sb.zuQarProcess(Date.now());
+    assert.deepEqual(f.sess.input.api.setCalls, [], '无数据不早发（state=' + JSON.stringify(empty) + '）');
+    assert.equal(f.e.st, 'armed');
+  }
+  const sess = buildSession({ bannerText: futureBannerText(-10), sid: 'session_due2' });   // 重置时刻已过 10 分钟：已到点
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  sb.state = {};
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT], '到点路径：无数据按宿主时刻放行');
+});
+
+test('读回规模：恰好满读回上限（32 个源）整份并入，超出的源不读；每源读进后仍只留最近 4 个', () => {
+  const build = (nSrc, nWin) => {
+    const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_card' });
+    const sb = makeSandbox(sess);
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    const now = Date.now(), table = {};
+    for (let k = 0; k < nSrc; k++) {
+      table['src:s' + k] = Array.from({ length: nWin }, (u, n) => ({ r: now + 3600000 + k * 1000 + n, at: now - 60000 * (nWin - n) }));   // 首见时刻随 n 递增：n 越大越新
+    }
+    sb.localStorage.setItem('zusage3.autoResumeSeen', JSON.stringify(table));
+    sb.zuQarBoot();
+    return { sb, now };
+  };
+  let f = build(32, 5);
+  assert.equal(Object.keys(f.sb.zuQarSeen).length, 32, '恰好 32 个源：全部并入');
+  for (let k = 0; k < 32; k++) assert.deepEqual(plain(f.sb.zuQarSeen['src:s' + k].map((x) => x.r)), [1, 2, 3, 4].map((n) => f.now + 3600000 + k * 1000 + n), 'src:s' + k + '：5 项全读进，并入后留最近 4 个');
+  f = build(33, 5);
+  assert.equal(Object.keys(f.sb.zuQarSeen).length, 32, '第 33 个源不读');
+  assert.equal(f.sb.zuQarSeen['src:s32'], undefined);
+});
+
+test('读回时磁盘里的条目顺序是乱的：仍按首见时刻排序后裁剪，留下的是最近的 4 个', () => {
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_card' });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  const now = Date.now();
+  const items = [2, 4, 0, 3, 1].map((n) => ({ r: now + 3600000 + n, at: now - 60000 * (5 - n) }));   // 磁盘顺序乱；n 越大越新
+  sb.localStorage.setItem('zusage3.autoResumeSeen', JSON.stringify({ 'src:x': items }));
+  sb.zuQarBoot();
+  assert.deepEqual(plain(sb.zuQarSeen['src:x'].map((x) => x.r)), [1, 2, 3, 4].map((n) => now + 3600000 + n), '最旧的一个被裁掉，与磁盘顺序无关');
+});
+
+test('同一源的多条见证同时过期：逐条清干净（删一条不跳过下一条）', () => {
+  const sb = makeSandbox(null);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  const t = Date.now();
+  for (let n = 0; n < 3; n++) {
+    sb.state.data = sourcesOf({ a: { status: 'ok', windows: winOf(50, t + 3600000 + n * 1000) } });
+    sb.zuQarProcess(t + n * 1000);
+  }
+  assert.equal(sb.zuQarSeen['src:a'].length, 3, '夹具：同一源 3 个不同窗口');
+  sb.zuQarProcess(t + 2000 + sb.ZU_QR_SEEN_MS + 1);   // 三条都已超过保留时长
+  assert.equal(sb.localStorage.getItem('zusage3.autoResumeSeen'), '{}', '同一源的多条过期见证全部清掉');
+});
+
+test('同一窗口不重复记：窗口没变时不写 localStorage', () => {
+  const { sb, e } = armedEarly();
+  let writes = 0;
+  const orig = sb.localStorage.setItem;
+  sb.localStorage.setItem = function (k, v) { if (k === 'zusage3.autoResumeSeen') writes++; return orig.call(this, k, v); };
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());
+  assert.equal(writes, 1, '首次见证写一次');
+  sb.zuQarProcess(Date.now());
+  sb.zuQarProcess(Date.now());
+  assert.equal(writes, 1, '窗口没变：不再写');
+});
+
+test('每个源至多留最近 4 个不同窗口：窗口读数反复变动也不无限增长，裁掉的是最早见到的', () => {
+  const { sb } = armedEarly();
+  const base = Date.now() + 3600000, t0 = Date.now();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(50, base) } });
+  for (let n = 0; n < 7; n++) {   // 7 拍见到 7 个不同的重置时刻；各拍时刻显式递增——首见时刻必须各不相同，否则「按首见时刻排序」测不出方向
+    sb.state.data.quota.sources.bigmodel.windows = winOf(50, base + n * 1000);
+    sb.zuQarProcess(t0 + n * 1000);
+  }
+  const kept = seenOf(sb)['src:bigmodel'].map((x) => x.r);
+  assert.equal(sb.zuQarSeen['src:bigmodel'].length, 4, '内存里只留 4 个');
+  assert.deepEqual(plain(kept), [base + 3000, base + 4000, base + 5000, base + 6000], '留下的是最近 4 个：最早见到的 3 个已裁掉');
+  assert.deepEqual(plain(sb.zuQarSeen['src:bigmodel'].map((x) => x.r)), kept, '内存与落盘一致');
+});
+
+test('落盘的见证表损坏或异形：读回时逐项丢弃，不抛错', () => {
+  const sess = buildSession({ bannerText: futureBannerText(120), sid: 'session_card' });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.localStorage.setItem('zusage3.autoResumeSeen', 'not json');
+  sb.zuQarBoot();
+  assert.equal(sb.FATAL.qrErr, undefined, '非 JSON：静默丢弃');
+  assert.equal(sb.zuQarEntries.length, 1, '正常流程不受影响');
+  sb.zuQarStop();
+  const sb2 = makeSandbox(sess);
+  sb2.localStorage.setItem('zusage3.autoResume', '1');
+  sb2.localStorage.setItem('zusage3.autoResumeSeen', JSON.stringify({
+    'src:bad1': 'x',
+    'src:bad2': [{ r: '1', at: Date.now() }],
+    'src:bad3': [{ r: 1e12 }],
+    'src:bad4': [{ r: 1e12, at: Date.now() - 999 * 3600000 }],
+    'src:bad5': [{ r: 0, at: Date.now() }],
+    nobody: [{ r: 1, at: Date.now() }],
+  }));
+  sb2.zuQarBoot();
+  assert.equal(sb2.FATAL.qrErr, undefined, '异形：静默丢弃');
+  assert.equal(Object.keys(sb2.zuQarSeen).length, 0, '异形项、过期项、非 src: 键全部丢弃');
+});
+
+test('多窗口共用 localStorage：落盘前并回别的窗口记下的见证，不整表覆盖', () => {
+  const { sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());
+  const store = sb.localStorage._store;
+  const theirs = JSON.parse(store.get('zusage3.autoResumeSeen'));
+  theirs['src:other'] = [{ r: e.resetAt + 7 * 3600000, at: Date.now() - 1000 }];   // 另一窗口在此期间写下的
+  store.set('zusage3.autoResumeSeen', JSON.stringify(theirs));
+  sb.state.data.quota.sources.bigmodel.windows = winOf(3, e.resetAt + 5 * 3600000);   // 本窗口见到新窗口 → 落盘
+  sb.zuQarProcess(Date.now());
+  const out = seenOf(sb);
+  assert.deepEqual(out['src:bigmodel'].map((x) => x.r), [e.resetAt, e.resetAt + 5 * 3600000], '同一源的新旧窗口都留着');
+  assert.deepEqual(out['src:other'], theirs['src:other'], '别的窗口的见证没被抹掉');
+  assert.deepEqual(plain(sb.zuQarSeen['src:other']), theirs['src:other'], '并进内存');
+});
+
+test('早发×跨会话（2026-12-06 真机场景）：核销后不在场的多个中断会话逐条切过去发送、发完切回', async () => {
+  const w = buildWorld({ extra: ['session_goal2'] });
+  const sb = makeSandbox(w.cur);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.ZU_QR_SETTLE_MS = 10;
+  sb.ZU_QR_RESTORE_MS = 10;
+  const R = Date.now() + 90 * 1000;   // 距记录重置时刻还有 1.5 分钟（未到点）
+  const list = [
+    { sid: 'session_goal', reset_at: R, at: Date.now() - 300000 },
+    { sid: 'session_goal2', reset_at: R, at: Date.now() - 290000 },
+  ];
+  sb.state.data = { quota_interrupted: list, quota: { sources: { bigmodel: { status: 'ok', windows: winOf(100, R) } } } };
+  sb.zuQarBoot();
+  sb.zuQarProcess(Date.now());   // 对账武装 + 记下同窗见证
+  assert.equal(sb.zuQarEntries.length, 2);
+  for (const en of sb.zuQarEntries) en.recordedAt = EARLY_AGO(sb);   // 中断已满 5 分钟
+  idle(sb);
+  sb.zuQarProcess(Date.now());
+  assert.equal(w.switched.length, 0, '核销前同窗未恢复：不切、不发');
+  assert.deepEqual(w.goal.input.api.setCalls, []);
+  sb.state.data = { quota_interrupted: list, quota: { sources: { bigmodel: { status: 'ok', windows: winOf(0, null) } } } };   // 核销
+  sb.zuQarProcess(Date.now());
+  assert.equal(w.switched.length, 1, '核销后：切到第一条');
+  assert.ok(await until(() => w.switched.length >= 4, 2000), '切 → 发 → 切回 → 切 → 发 → 切回，实际：' + JSON.stringify(w.switched));
+  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  assert.deepEqual(w.sessions.session_goal2.input.api.setCalls, [RESUME_TEXT]);
+  assert.deepEqual(w.switched, [w.switched[0], 'session_cur', w.switched[2], 'session_cur']);
+  assert.ok(sb.zuQarLastFire.session_goal > 0 && sb.zuQarLastFire.session_goal2 > 0);
+  assert.equal(sb.zuQarEntries.length, 0);
+  assert.equal(w.main.getAttribute('data-session-id'), 'session_cur');
 });
