@@ -3,10 +3,14 @@
        异常、畸形应答、宿主的 isError 一律归一成 unavailable；超时归 timeout；过期（代际或 epoch 变了）归 cancelled。
        在途的调用无法中止（宿主没有中止接口），「取消」= 丢弃回包。这里只计数、不记内容。 */
     var SA_TOOL_LIMITS = { assets_list: 1, assets_snapshot: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 3, assets_preview: 1, assets_refresh: 1 };
-    var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1 };
+    /* 动作工具不做这里的上限（页面对同一资源一次只放一个动作，超出由扩展进程回 busy）；
+       action_status 不带代际（入参只有 actionRef），回包的 generation 也不查——换绑时页面已把待定动作清零 */
+    var SA_GEN_TOOLS = { assets_list: 1, assets_sessions: 1, assets_detail: 1, assets_references: 1, assets_thumbnail: 1, assets_preview: 1, assets_refresh: 1,
+      assets_open: 1, assets_reveal: 1, assets_export: 1, assets_copy_path: 1, assets_open_session: 1 };
     var SA_ERROR_CODES = { scope_unbound: 1, scope_mismatch: 1, stale_generation: 1, denied: 1, remote_unsupported: 1, schema_unsupported: 1,
       artifact_missing: 1, local_missing: 1, changed: 1, unsupported_mime: 1, too_large: 1, busy: 1, timeout: 1, cancelled: 1, unavailable: 1,
-      navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1 };
+      navigation_unsupported: 1, ambiguous_instance: 1, binding_unverified: 1, multi_window: 1, expired: 1,
+      zero_patch: 1, bridge_probing: 1, bridge_unavailable: 1, actions_unsupported: 1, no_target: 1, no_original_file: 1, executable_file: 1 };
     var saApi = {
       STATE_URI: "ui://zusage/session-assets/state",
       TIMEOUT_MS: 15000,
@@ -46,7 +50,9 @@
         if (!data || typeof data !== "object") return { ok: false, code: "unavailable" };
         if (data.error && typeof data.error === "object") {
           var code = SA_ERROR_CODES[data.error.code] ? data.error.code : "unavailable";
-          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined };
+          /* error 原样透传：调用方要能分辨「工具给了失败裁决」（有 error）与「调用本身超时 / 异常」
+             （没有 error，动作分册 §9 的状态查询补偿只认后者） */
+          return { ok: false, code: code, reason: typeof data.error.reason === "string" ? data.error.reason : undefined, error: data.error };
         }
         if (SA_GEN_TOOLS[name] && typeof data.generation === "number" && saStore.state
           && data.generation !== saStore.state.generation) {
@@ -123,5 +129,17 @@
       thumbnail: function (assetId) { return saApi.call("assets_thumbnail", { assetId: assetId }); },
       preview: function (assetId, mode) { return saApi.call("assets_preview", { assetId: assetId, mode: mode }); },
       refresh: function () { return saApi.call("assets_refresh", {}); },
-      requestGrant: function () { return saApi.call("assets_request_grant", {}); }
+      requestGrant: function () { return saApi.call("assets_request_grant", {}); },
+      /* 文件动作（动作分册 §8）：入参只有 assetId、generation（这里补）与 viewCurrent；没有路径、没有别的键。
+         viewCurrent 只在用户对「文件已变动」的 inline 确认后为真。应答 {actionRef, action, generation} 只说明
+         票据已经写好，动作结果靠 assets_action_status 取 */
+      fileAction: function (name, assetId, viewCurrent) {
+        var input = { assetId: assetId };
+        if (viewCurrent === true) input.viewCurrent = true;
+        return saApi.call(name, input);
+      },
+      actionStatus: function (actionRef) { return saApi.call("assets_action_status", { actionRef: actionRef }); },
+      /* 打开引用的来源会话（总纲 §7 工具表；宿主事实 §8）：入参只有 refId，generation 由这里补（代际回显）。
+         成功 {ok, generation, sessionId}；宿主没有会话导航入口回 navigation_unsupported */
+      openSession: function (refId) { return saApi.call("assets_open_session", { refId: refId }); }
     };

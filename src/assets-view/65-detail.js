@@ -11,6 +11,7 @@
       thumbBox: null,
       trigger: null,
       enterFocus: false,
+      askFocus: false,      // 刚提出「文件变了」的问题：下一次 settleFocus 把焦点送到「打开现在的文件」
 
       init: function () {
         if (saDetail.inited) return;
@@ -24,10 +25,11 @@
         saDetail.sig = saDetail.assetSig = saDetail.refsSig = "";
         saDetail.trigger = null;
         saDetail.enterFocus = false;
+        saDetail.askFocus = false;
         saDetail.inited = false;
       },
       onStore: function (state, changed) {
-        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale) saDetail.render();
+        if (changed.selectedId || changed.items || changed.capabilities || changed.scope || changed.locale || changed.fileActions) saDetail.render();
         else if (changed.references) saDetail.renderRefs();
       },
 
@@ -39,7 +41,10 @@
         var asset = saItems.find(s.selectedId);
         saShell.labeled("sa-detail", t("core.detail.title"));
         saShell.labeled("sa-detail-close", t("core.detail.close"), t("core.detail.close"));
-        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope].join("|") : "";
+        var pend = asset && s.fileActions.pending[asset.assetId] ? s.fileActions.pending[asset.assetId].action : "";
+        var ask = asset && s.fileActions.ask && s.fileActions.ask.assetId === asset.assetId ? s.fileActions.ask.action : "";
+        var sig = asset ? [asset.assetId, s.generation, saI18n.lang, s.scope.kind, s.capabilities.preview, s.capabilities.actions, s.capabilities.manualScope,
+          s.capabilities.actionsReason, pend, ask].join("|") : "";
         if (sig === saDetail.sig) { saDetail.renderRefs(); return; }
         saDetail.sig = sig;
         /* 只有选中的资源或代际变了才重取引用；语言、能力位变化只重画，已有的引用不重复调工具 */
@@ -91,7 +96,33 @@
           projectBtn.disabled = !s.capabilities.manualScope;
           actions.appendChild(projectBtn);
         }
-        if (!s.capabilities.actions) actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t("core.detail.actionsNote") }));
+        /* 文件动作行（动作分册 §9）：能力位为真才渲染四个按钮（启用矩阵在 fileGate），不摆假按钮；
+           能力位为假时只给一行说明，按 actionsReason 写具体原因。在途显示在途文案；changed 的内联确认也在这里 */
+        if (s.capabilities.actions) {
+          [["open", "open", "file-open"], ["reveal", "folder", "file-reveal"], ["export", "save", "file-export"], ["copyPath", "copy", "file-copypath"]]
+            .forEach(function (row) {
+              var gate = saActions.fileGate(asset, row[0]);
+              var label = t(row[0] === "copyPath" ? "actions.copyPath" : "actions." + row[0]);
+              var btn = saUtil.btn(row[2], row[1], label, { title: gate.title || label });
+              if (gate.disabled || pend || ask) btn.disabled = true;
+              if (ask) btn.setAttribute("title", t("actions.changed.question"));
+              actions.appendChild(btn);
+            });
+          if (pend) {
+            actions.appendChild(saUtil.el("div", "sa-detail-note", { text: t(pend === "export" ? "actions.pendingExport" : "actions.pending") }));
+          }
+          if (ask) {
+            var askBox = saUtil.el("div", "sa-ask");
+            askBox.appendChild(saUtil.el("div", "sa-ask-text", { text: t("actions.changed.question") }));
+            var askRow = saUtil.el("div", "sa-ask-actions");
+            askRow.appendChild(saUtil.btn("file-confirm", "check", t("actions.changed.confirm"), { cls: "sa-btn sa-btn-primary" }));
+            askRow.appendChild(saUtil.btn("file-cancel", "", t("actions.changed.cancel")));
+            askBox.appendChild(askRow);
+            actions.appendChild(askBox);
+          }
+        } else {
+          actions.appendChild(saUtil.el("div", "sa-detail-note", { text: saDetail.capNote(s) }));
+        }
 
         var refs = saUtil.el("div", "sa-refs", { id: "sa-detail-refs" });
         saUtil.add(refs, saUtil.el("div", "sa-refs-title", { text: t("core.detail.refs") }), saUtil.el("div", "", { id: "sa-detail-reflist" }));
@@ -100,7 +131,7 @@
         saThumbs.attach(media, asset);
         /* 抽屉形态：焦点进入。详情先于框架区渲染，这一刻抽屉还是 hidden 的——隐藏着的节点 focus() 无效
            （真机取证：焦点停在条目上）。这里只记下意图，等框架区把抽屉显示出来后由 settleFocus 落定 */
-        saDetail.enterFocus = s.width !== "wide";
+        saDetail.enterFocus = s.width !== "wide" || saDetail.askFocus;
         if (refsChanged) saDetail.loadRefs();
         else saDetail.renderRefs();
       },
@@ -111,6 +142,12 @@
         var s = saStore.state;
         var root = saSkeleton.el("sa-detail");
         var closeBtn = saSkeleton.el("sa-detail-close");
+        /* 刚提出的问题（文件变了，要打开的是现在的文件）：焦点直接落到「打开现在的文件」——宽布局的详情栏一直可见，也走这里 */
+        if (saDetail.askFocus) {
+          saDetail.askFocus = false;
+          var confirm = saSkeleton.root.querySelector('[data-sa-action="file-confirm"]');
+          if (confirm && root && !root.hidden && confirm.isConnected !== false) { confirm.focus(); return; }
+        }
         if (!s.selectedId || s.width === "wide" || !root || root.hidden || !closeBtn) return;
         closeBtn.focus();
       },
@@ -127,6 +164,15 @@
       typeLabel: function (asset) {
         return saI18n.t("core.type." + (SA_TYPES.indexOf(asset.type) >= 0 ? asset.type : "other"));
       },
+      /* 能力位为假时动作区下方的说明：快照给了 actionsReason（零补丁 / 探测中 / 主桥够不着）就写具体原因，
+         没给（旧扩展进程）才用「将在后续版本提供」这句 */
+      capNote: function (s) {
+        var reason = s.capabilities.actionsReason;
+        var key = reason === "zero_patch" ? "actions.reason.zero_patch"
+          : reason === "bridge_probing" ? "actions.reason.bridge_probing"
+          : reason === "bridge_unavailable" ? "actions.reason.bridge" : "";
+        return saI18n.t(key || "core.detail.actionsNote");
+      },
       /* 引用列表首页：换选中项时重取（详情与引用各只有一条在途，后来的顶掉先来的） */
       loadRefs: function () {
         var s = saStore.state;
@@ -139,6 +185,13 @@
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
             if (r.code === "cancelled") return;
+            /* 实例失效类错误并入 sync：失效后只点详情也能走到快照、按需转遮罩，
+               不把错误码字符串挂在引用区就算完（§8 的统一清空路径接手后续） */
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
             saStore.set({ references: { items: [], nextCursor: null, loading: false, error: r.code } });
             return;
           }
@@ -155,13 +208,30 @@
         return saApi.references(asset.assetId, s.references.nextCursor).then(function (r) {
           if (seq !== saDetail.refsSeq) return;
           if (!r.ok) {
-            if (r.code !== "cancelled") saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
+            if (r.code === "cancelled") return;
+            if (r.code === "scope_unbound" || r.code === "scope_mismatch" || r.code === "stale_generation" || r.code === "denied") {
+              saStore.set({ references: { items: [], nextCursor: null, loading: false, error: "" } });
+              saActions.sync();
+              return;
+            }
+            saStore.set({ references: Object.assign({}, saStore.state.references, { loading: false }) });
             return;
           }
           var cur = saStore.state.references;
           saStore.set({ references: Object.assign({}, cur, {
             items: cur.items.concat(Array.isArray(r.data.items) ? r.data.items : []),
             nextCursor: typeof r.data.nextCursor === "string" && r.data.nextCursor ? r.data.nextCursor : null, loading: false }) });
+        });
+      },
+      /* 「打开来源会话」（总纲 §7 的 assets_open_session；宿主事实 §8）：成功只提示（宿主自己接管跳转），
+         宿主没有会话导航入口（navigation_unsupported）给专属句，其余错误按失败原因表 */
+      openRefSession: function (refId) {
+        if (typeof refId !== "string" || !refId) return;
+        return saApi.openSession(refId).then(function (r) {
+          if (r.ok) { saShell.toast(saI18n.t("actions.nav.ok")); return; }
+          if (r.code === "navigation_unsupported") { saShell.toast(saI18n.t("actions.nav.unsupported")); return; }
+          if (r.code === "cancelled") return;
+          saShell.toast(saActions.failText(r.reason, r.code));
         });
       },
       renderRefs: function () {
@@ -191,6 +261,19 @@
           if (ref.agentRole) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.agent") }));
           if (ref.archived === true) saUtil.add(nameLine, saUtil.el("span", "sa-reftag", { text: t("core.detail.ref.archived") }));
           saUtil.add(text, nameLine, saUtil.el("span", "sa-refmeta sa-ellipsis", { text: meta }));
+          /* 「打开来源会话」：只要有 refId 就渲染，不设能力门（宿主有没有这个入口只有调用才知道）。
+             图标按钮不占标题的省略空间；点击经 assets_open_session 跳转，失败按码提示（§16） */
+          if (typeof ref.refId === "string" && ref.refId) {
+            /* 引用行本身是 button：内层导航不能再用 button（嵌套非法），用 span 挂同一套 data-sa-action 委托 */
+            var nav = saUtil.el("span", "sa-btn sa-btn-ghost");
+            nav.setAttribute("data-sa-action", "refs-open-session");
+            nav.setAttribute("data-sa-ref", ref.refId);
+            nav.setAttribute("role", "button");
+            nav.setAttribute("aria-label", t("actions.nav.open"));
+            nav.setAttribute("title", t("actions.nav.open"));
+            saUtil.add(nav, saUtil.icon("message"));
+            saUtil.add(row, nav);
+          }
           saUtil.add(row, iconBox, text, clickable ? saUtil.icon("right") : null);
           list.appendChild(row);
         });

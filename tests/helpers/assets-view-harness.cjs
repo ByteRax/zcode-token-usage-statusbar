@@ -277,6 +277,9 @@ function loadView(opts = {}) {
     poke: () => { subs.context.slice().forEach((fn) => fn()); },   // 宿主对与主题无关的事件也走同一个回调
     dropContext: () => { hostContext = null; },                    // 握手前 / 上下文暂时拿不到
     advance: (ms) => clock.advance(ms),
+    /* 窗口重新获得焦点（文件动作等待的兜底触发之一）；可见性变化直接改 document.visibilityState 再派发 */
+    fireWindow: (type) => { (window.listeners[type] || []).slice().forEach((fn) => fn({ type })); },
+    visible: (state) => { doc.visibilityState = state; doc.fire('visibilitychange', {}); },
     mounted: () => Object.keys(mods.saItems.mounted).map((k) => mods.saItems.mounted[k]),
     dispose: () => mods.saBoot.dispose(),
   };

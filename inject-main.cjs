@@ -20,7 +20,7 @@ const path = require("path");
 const fs = require("fs");
 const { spawn, execFile } = require("child_process");
 const { createHash, randomBytes } = require("crypto");
-const { app, BrowserWindow, webContents, dialog, nativeImage, Notification, systemPreferences } = require("electron");
+const { app, BrowserWindow, webContents, dialog, nativeImage, Notification, systemPreferences, shell, clipboard } = require("electron");
 const { fileURLToPath } = require("url");
 /* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
 let accountCore = null, accountQuota = null;
@@ -5159,7 +5159,7 @@ async function quotaDetailLocal(req, wc) {
  * 主进程只做受理：scope 形状校验（不解释含义，归属权威只在扩展进程）、受信主窗口计数（SA-09 两道，
  * 多于 1 个 fail-closed）、同窗在途归并、容量清理、原子落盘、有界等待应答并回执。文件名与内容形状是
  * 渲染端 / 主桥 / 扩展进程三方契约，逐字照规格（assets-req-<seq 12 位>-<requestId 32 位十六进制>.json，
- * 应答 assets-ack-<requestId>.json）。P2 不写票据、不建票据目录监听；日志只记 requestId 与状态码，
+ * 应答 assets-ack-<requestId>.json）。本段只做受理；票据的监听与赎回在同一区块末尾的 P4 段。日志只记 requestId 与状态码，
  * 不记 scope 字段（workspaceKey 在本机就是工作目录路径）与窗口标题。 */
 const ASSETS_REQ_TTL_MS = 15000;           // 请求有效期（分册 §1）
 const ASSETS_ACK_TTL_MS = 60000;           // 应答有效期；未读走的由本进程处理 assets-open 时顺带清理
@@ -5191,6 +5191,14 @@ const assetsInflightByWindow = new Map();   // wc.id → 在途登记 { requestI
     for (const name of fs.readdirSync(HERE)) {
       if (!ASSETS_STARTUP_FILE_RES.some((re) => re.test(name))) continue;
       try { fs.unlinkSync(path.join(HERE, name)); } catch (e) { }
+    }
+  } catch (e) { }
+  /* 上一代留下的暂存目录（文件动作分册 §6）：里面一律是派生文件，启动时整目录删除；删不掉（Windows 上文件被占用）忽略 */
+  try { fs.rmSync(path.join(HERE, "assets-staging"), { recursive: true, force: true }); } catch (e) { }
+  /* 自己写到一半的结果临时文件（.assets-result.tmp.*）：改名之前进程就没了，谁都不会再来认领；别的写入方的临时文件不归本段清 */
+  try {
+    for (const name of fs.readdirSync(HERE)) {
+      if (name.indexOf(".assets-result.tmp.") === 0) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e2) { } }   // 只清本进程自己写的结果临时文件
     }
   } catch (e) { }
 })();
@@ -5332,6 +5340,7 @@ let assetsExtStatusStamp = null;   // 上次看到的 ext-status.json 的 "mtime
 let assetsFrameOn = false;         // 上一次经本函数推帧（或登记）时的开关值
 function assetsFrameRefresh(cfg) {
   const on = !!(cfg && cfg.session_assets_enabled === true);
+  assetsTicketWatchSync(on);   // 票据目录监听的启停（文件动作分册 §5.1）：与能力帧同一拍，不新增定时器
   if (!on && !assetsFrameOn) return;
   let stamp = "";
   try { const st = fs.statSync(path.join(HERE, "ext-status.json")); stamp = st.mtimeMs + ":" + st.size; } catch (e) { }
@@ -5428,6 +5437,435 @@ async function handleAssetsOpenRequest(req, wc) {
     if (assetsInflightByWindow.get(wc.id) === reg) assetsInflightByWindow.delete(wc.id);
   }
   return deliverPluginRequest(wc, req.requestId, result);
+}
+/* ---------- 会话资源中心 P4：文件动作的票据赎回（specs/session-assets-actions.md §5，冷文件接线） ----------
+ * 扩展进程校验资源之后写一次性票据 assets-ticket-<ticket>.json（定位符只在票据里）；本进程在开关打开且 shell / dialog /
+ * clipboard 可用期间保持一个运行目录监听（fs.watch，无定时器；启停挂在每拍一次的能力帧刷新上），读到票据即删，
+ * 再校验一遍——形状、时效、重放、开关、受信主窗口数、路径、所在根、真实文件类型与大小——通过才用 Electron 执行，
+ * 并把结果原子写回 assets-result-<ticket>.json。资源归属只在扩展进程解释（这里没有那份权威），本进程只信自己校验过的
+ * 文件。日志只记票据号与结果码：路径、文件名、系统接口的错误串（可能含路径）都不进日志。 */
+const ASSETS_TICKET_RE = /^assets-ticket-([0-9a-f]{32})\.json$/;
+const ASSETS_TICKET_TTL_MS = 60000;              // 票据有效期（票据自带的 ttlMs 必须等于它）
+const ASSETS_TICKET_MAX_BYTES = 4096;            // 票据文件大小上限
+const ASSETS_FILE_MAX_BYTES = 32 * 1024 * 1024;  // 单个资源的字节上限（与数据层 FILE_MAX_BYTES 同值，契约用例核对）
+const ASSETS_NAME_MAX = 120;                     // suggestedName 的码元上限（宿主另存为同款）
+const ASSETS_PATH_MAX = 4096;
+const ASSETS_CLOCK_SKEW_MS = 5000;               // 票据的创建时刻允许领先本进程时钟的量
+const ASSETS_WATCH_RETRY_MS = 10000;             // 监听报错后的重建冷却（防「报错 → 重建 → 报错」忙循环）
+const ASSETS_REDEEM_REMEMBER_MS = 60000;         // 已赎回票据的记忆时长（防重放）
+const ASSETS_REDEEM_REMEMBER_MAX = 128;
+const ASSETS_ACTIONS = ["ping", "open", "reveal", "export", "copy-path"];
+const ASSETS_PING_KEYS = "action,createdAt,ticket,ttlMs,v";                                   // Object.keys 排序后的键形状
+const ASSETS_TICKET_KEYS = "action,createdAt,path,sizeBytes,source,suggestedName,ticket,ttlMs,v";
+/* 可执行 / 脚本后缀（按平台分表；文件动作分册 §5.6）：宿主同名清单逐字照搬，Windows 另加 py / pyw（装了 Python 的机器上
+ * 双击就是运行，宿主清单里没有）。与宿主不同，命中即拒绝、不弹确认。扩展进程留同一张表（写票据之前就拒），
+ * 契约用例核对两处逐字相同。 */
+const ASSETS_EXEC_EXTENSIONS = Object.freeze({
+  darwin: Object.freeze(["app", "command", "tool", "terminal", "scpt", "scptd", "applescript", "workflow", "action", "pkg", "mpkg", "fileloc", "inetloc", "webloc", "mobileconfig", "jar", "osax", "prefpane"]),
+  win32: Object.freeze(["exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scr", "pif", "msi", "msp", "reg", "cpl", "inf", "appref-ms", "settingcontent-ms", "jar", "py", "pyw"]),
+  linux: Object.freeze(["desktop", "sh", "run", "appimage", "jar"]),
+});
+/* 网页类文件：交给系统默认应用（通常是浏览器）就是执行其中的脚本，「打开」之前先问用户一次（分册 §5.3） */
+const ASSETS_ACTIVE_EXTENSIONS = Object.freeze(["html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "mht", "mhtml", "webarchive"]);
+/* 引用路径的拒绝清单：数据层路径策略（数据分册 §7.3）的镜像——数据层先判一次，这里对文件引用再判一次；
+ * 契约用例核对它与数据层的常量逐字相同。比较一律小写；Windows 的每一段先去掉尾部的点与空格（系统会吞掉它们）。 */
+const ASSETS_DENY_HOME_DIRS = Object.freeze([".zcode", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", "Library/Keychains", ".local/share/keyrings"]);
+const ASSETS_DENY_SYSTEM_DIRS = Object.freeze(["/dev", "/proc", "/sys"]);
+const ASSETS_DENY_WIN_CREDENTIAL_DIRS = Object.freeze([["APPDATA", "Microsoft/Credentials"], ["APPDATA", "Microsoft/Protect"], ["LOCALAPPDATA", "Microsoft/Credentials"], ["LOCALAPPDATA", "Microsoft/Protect"]]);
+const ASSETS_DENY_FILE_SUFFIXES = Object.freeze([".pem", ".key", ".p12", ".pfx", ".kdbx"]);
+const ASSETS_DENY_FILE_PREFIXES = Object.freeze(["id_rsa", "id_ed25519", "id_ecdsa", ".env"]);
+const ASSETS_DENY_FILE_NAMES = Object.freeze([".netrc", "credentials"]);
+const ASSETS_WIN_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;   // Windows 保留设备名（按第一个点之前、去掉尾部的点与空格之后判）
+let assetsTicketWatcher = null;                  // 票据目录监听：开关开着时存在，关闭即撤销
+let assetsTicketWatchFailedAt = 0;               // 监听建立失败或报错的时刻：冷却期内不再试
+let assetsTicketSweepAt = 0;                     // 建监听之后的补扫时刻（0 = 不欠）：见 assetsTicketWatchSync
+const assetsRedeemedTickets = new Map();         // ticket → 赎回时刻（记忆期内同一票据再出现按重放处理）
+let assetsActionChain = Promise.resolve();       // 动作串行：一次只执行一个（另存为的对话框开着时后面的排队）
+function assetsPathImpl() { return process.platform === "win32" ? path.win32 : path.posix; }
+function assetsActionsSupported() {
+  return typeof shell !== "undefined" && !!shell && typeof shell.openPath === "function" && typeof shell.showItemInFolder === "function"
+    && typeof dialog !== "undefined" && !!dialog && typeof dialog.showSaveDialog === "function" && typeof dialog.showMessageBox === "function"
+    && typeof clipboard !== "undefined" && !!clipboard && typeof clipboard.writeText === "function";
+}
+function assetsHomeDir() {   // 家目录只问宿主；取不到就不按家目录判（系统目录与文件名规则照判），不猜
+  try {
+    if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
+      const home = app.getPath("home");
+      return typeof home === "string" && home ? home : null;
+    }
+  } catch (e) { }
+  return null;
+}
+function assetsNameBad(name) {
+  if (typeof name !== "string" || name.length < 1 || name.length > ASSETS_NAME_MAX) return true;
+  if (name === "." || name === "..") return true;
+  if (name.indexOf("/") >= 0 || name.indexOf("\\") >= 0) return true;
+  if (name.indexOf(":") >= 0) return true;   // 冒号：Windows 的盘符 / 备用数据流语法，票据名要跨平台落暂存
+  return ASSETS_CTRL_RE.test(name);
+}
+/* 路径字符串的形状（两套平台规则；pathImpl 作为入参，同一张用例表在 POSIX 与 win32 下各跑一遍）：绝对、规范化后与自身
+ * 逐字相同（不含 . / .. 段与重复分隔符）、结尾不带分隔符、无控制字符；POSIX 不以 // 开头；Windows 只认「盘符 + 分隔符」的
+ * 绝对路径，拒绝 UNC、设备命名空间、备用数据流与保留设备名。allowUnc 为真（另存为的目标）时另接受 UNC 路径——网络共享
+ * 是用户在系统面板里选的正常去处；其余规则对目标照样适用（备用数据流与设备名写不得）。通过回 null，否则回 "invalid_path"。 */
+function assetsPathCheck(p, pathImpl, allowUnc) {
+  if (typeof p !== "string" || p.length < 1 || p.length > ASSETS_PATH_MAX) return "invalid_path";
+  if (ASSETS_CTRL_RE.test(p)) return "invalid_path";
+  const win = pathImpl === path.win32;
+  if (win) {
+    if (/^[\\/]{2}/.test(p)) {
+      if (allowUnc !== true || /^[\\/]{2}[.?][\\/]/.test(p)) return "invalid_path";
+    } else if (!/^[A-Za-z]:[\\/]/.test(p)) return "invalid_path";
+    if (p.slice(2).indexOf(":") >= 0) return "invalid_path";
+  } else {
+    if (p.charAt(0) !== "/") return "invalid_path";
+    if (p.slice(0, 2) === "//") return "invalid_path";
+  }
+  if (pathImpl.isAbsolute(p) !== true || pathImpl.normalize(p) !== p) return "invalid_path";
+  if (p.length > pathImpl.parse(p).root.length && p.endsWith(pathImpl.sep)) return "invalid_path";   // 结尾带分隔符是目录的写法
+  if (win) {
+    const parts = p.split("\\");
+    for (let i = 1; i < parts.length; i += 1) {
+      const stem = parts[i].split(".")[0].replace(/[ ]+$/, "");
+      if (ASSETS_WIN_RESERVED_RE.test(stem)) return "invalid_path";
+    }
+  }
+  return null;
+}
+/* 比对键：小写、正斜杠分隔；Windows 的每一段（首段盘符除外）去掉尾部的点与空格 */
+function assetsCompareKey(p, pathImpl) {
+  const win = pathImpl === path.win32;
+  const parts = p.split(win ? "\\" : "/").map((segment) => segment.toLowerCase());
+  if (win) {
+    for (let i = 1; i < parts.length; i += 1) parts[i] = parts[i].replace(/[. ]+$/, "") || parts[i];
+  }
+  return parts.join("/");
+}
+function assetsUnder(target, base) { return target === base || target.indexOf(base + "/") === 0; }
+/* 文件引用路径的拒绝清单（数据层同一份清单的镜像）。回 "deny_list" 或 null。 */
+function assetsDenyCheck(p, pathImpl, env, home) {
+  const win = pathImpl === path.win32;
+  const key = assetsCompareKey(p, pathImpl);
+  if (typeof home === "string" && home && pathImpl.isAbsolute(home)) {
+    const homeKey = assetsCompareKey(home, pathImpl);
+    for (const dir of ASSETS_DENY_HOME_DIRS) {
+      if (assetsUnder(key, homeKey + "/" + dir.toLowerCase())) return "deny_list";
+    }
+  }
+  if (!win) {
+    for (const dir of ASSETS_DENY_SYSTEM_DIRS) {
+      if (assetsUnder(key, dir)) return "deny_list";
+    }
+  } else {
+    const vars = env || {};
+    for (const pair of ASSETS_DENY_WIN_CREDENTIAL_DIRS) {
+      const base = vars[pair[0]];
+      if (typeof base === "string" && base.trim() && pathImpl.isAbsolute(base.trim())
+        && assetsUnder(key, assetsCompareKey(base.trim(), pathImpl) + "/" + pair[1].toLowerCase())) return "deny_list";
+    }
+  }
+  const stem = key.slice(key.lastIndexOf("/") + 1);
+  if (ASSETS_DENY_FILE_SUFFIXES.some((suffix) => stem.endsWith(suffix))) return "deny_list";
+  if (ASSETS_DENY_FILE_PREFIXES.some((prefix) => stem.startsWith(prefix))) return "deny_list";
+  if (ASSETS_DENY_FILE_NAMES.indexOf(stem) >= 0) return "deny_list";
+  return null;
+}
+/* 真实文件：存在、是常规文件且不是符号链接（目录、管道、套接字、设备同样拒绝）；暂存文件的真实路径必须就是
+ * <暂存根的真实路径>/<ticket>/<name>（任何一级被换成符号链接都会对不上）；大小与票据一致且不超上限 */
+function assetsFileCheck(filePath, sizeBytes, opts) {
+  let st;
+  try { st = fs.lstatSync(filePath); } catch (e) { return { error: "local_missing" }; }
+  if (st.isSymbolicLink() || !st.isFile()) return { error: "unavailable", reason: "not_regular_file" };
+  let real;
+  try { real = fs.realpathSync(filePath); } catch (e2) { return { error: "local_missing" }; }
+  if (opts && opts.staged) {
+    let expected = null;
+    try { expected = path.join(fs.realpathSync(opts.stagingRoot), opts.ticket, opts.name); } catch (e3) { expected = null; }
+    if (expected === null || real !== expected) return { error: "denied", reason: "outside_staging" };
+  }
+  if (st.size !== sizeBytes) return { error: "changed", reason: "size_mismatch" };
+  if (st.size > ASSETS_FILE_MAX_BYTES) return { error: "too_large" };
+  return { ok: true, real, size: st.size, ino: st.ino, dev: st.dev, mode: st.mode };
+}
+/* 后缀取法比宿主多两步收紧：基本文件名先按 NFKC 归一（全角的「．ＥＸＥ」等于 .EXE，宿主同款），再去掉尾部的点与空格
+ * （「x.command 」「x.command.」交不出扩展名，不能让它们绕过判断）。只查本平台的表。 */
+function assetsPathExt(p, pathImpl) {
+  const base = pathImpl.basename(p).normalize("NFKC").replace(/[. ]+$/, "").toLowerCase();
+  const dot = base.lastIndexOf(".");
+  return dot < 0 ? "" : base.slice(dot + 1);
+}
+function assetsIsExecutablePath(p, pathImpl) {
+  const table = ASSETS_EXEC_EXTENSIONS[process.platform];
+  const ext = assetsPathExt(p, pathImpl);
+  return !!table && ext.length > 0 && table.indexOf(ext) >= 0;
+}
+/* 票据形状（文件动作分册 §4）：键集逐动作精确、类型与取值、时效。ping 只有五个键；其余四种九个键。
+ * 形状不对回 invalid_input/bad_ticket；过期或来自未来回 expired/ticket_ttl；通过回 {ok: true}。 */
+function assetsTicketValid(body, ticket, nowMs) {
+  const bad = () => ({ error: "invalid_input", reason: "bad_ticket" });
+  if (!body || typeof body !== "object" || Array.isArray(body)) return bad();
+  if (body.v !== 1 || body.ticket !== ticket) return bad();
+  if (ASSETS_ACTIONS.indexOf(body.action) < 0) return bad();
+  if (!Number.isInteger(body.createdAt) || !Number.isInteger(body.ttlMs) || body.ttlMs !== ASSETS_TICKET_TTL_MS) return bad();
+  if (body.createdAt > nowMs + ASSETS_CLOCK_SKEW_MS) return { error: "expired", reason: "ticket_ttl" };
+  if (nowMs - body.createdAt > body.ttlMs) return { error: "expired", reason: "ticket_ttl" };
+  const keys = Object.keys(body).sort().join(",");
+  if (body.action === "ping") return keys === ASSETS_PING_KEYS ? { ok: true } : bad();
+  if (keys !== ASSETS_TICKET_KEYS) return bad();
+  if (body.source !== "reference" && body.source !== "staged") return bad();
+  if (typeof body.path !== "string") return bad();
+  if (!Number.isInteger(body.sizeBytes) || body.sizeBytes < 0) return bad();
+  if (assetsNameBad(body.suggestedName)) return bad();
+  if (body.action === "copy-path" && body.source !== "reference") return bad();
+  return { ok: true };
+}
+/* 另存为的目标是用户在系统面板里选的路径：形状规则与引用路径同一套（assetsPathCheck），只多放开 UNC。回 null 或 "invalid_path"。 */
+function assetsDestCheck(p, pathImpl) {
+  return assetsPathCheck(p, pathImpl, true);
+}
+function assetsTrustedMainWindow() {   // 受信主窗口恰好一个时返回它（SA-09 同款计数），否则 null
+  let found = null;
+  let count = 0;
+  for (const target of webContents.getAllWebContents()) {
+    if (isMainWindowState(target) && !target.isDestroyed() && isLocalHostPage(target)) {
+      count += 1;
+      found = target;
+    }
+  }
+  return count === 1 ? found : null;
+}
+function assetsDialogOwner(wc) {
+  try {
+    if (typeof BrowserWindow === "undefined" || typeof BrowserWindow !== "function" || typeof BrowserWindow.fromWebContents !== "function") return null;
+    return BrowserWindow.fromWebContents(wc) || null;
+  } catch (e) { return null; }
+}
+/* 结果原子写回（同目录点开头的临时文件 + 改名）。写不出只能由扩展进程按超时收尾。结果里不出现路径。 */
+function assetsWriteResult(ticket, state, error, reason) {
+  const body = { v: 1, ticket, state };
+  if (error) body.error = error;
+  if (reason) body.reason = reason;
+  body.at = Date.now();
+  try {
+    fs.mkdirSync(HERE, { recursive: true });
+    const tmp = path.join(HERE, ".assets-result.tmp." + process.pid + "." + Math.random().toString(36).slice(2));
+    fs.writeFileSync(tmp, JSON.stringify(body), "utf8");
+    fs.renameSync(tmp, path.join(HERE, "assets-result-" + ticket + ".json"));
+    return true;
+  } catch (e) { return false; }
+}
+function assetsFinish(ticket, state, error, reason) {
+  LOG("assets-action", ticket, "-> " + state + (error ? ":" + error + (reason ? "/" + reason : "") : ""));
+  assetsWriteResult(ticket, state, error, reason);
+}
+function assetsActionIdle() { return assetsActionChain; }
+/* 监听的启停（分册 §5.1）：开关打开且接口齐备时保持一个运行目录监听；关闭即撤销。每次热更节拍都会调到这里，
+ * 已有监听时不做事。建立失败或之后报错进入冷却，冷却期内不重建——不新增定时器。
+ * 建立之后的下一拍补扫一次：fs.watch 刚返回时登记未必已经生效，那一瞬落盘的文件事件可能丢（macOS 上实测约百分之几，
+ * 隔 20 毫秒以上再写就没有丢过）；建立当时已经扫过一遍，补扫只管这两者之间落盘的票据。此后不再周期扫描。 */
+function assetsTicketWatchSync(on) {
+  if (!on) { assetsTicketWatchClose(); return; }
+  if (assetsTicketWatcher) {
+    if (assetsTicketSweepAt !== 0 && Date.now() >= assetsTicketSweepAt) { assetsTicketSweepAt = 0; assetsSweepTickets(); }
+    return;
+  }
+  if (!assetsActionsSupported()) return;
+  if (assetsTicketWatchFailedAt && Date.now() - assetsTicketWatchFailedAt < ASSETS_WATCH_RETRY_MS) return;
+  try {
+    fs.mkdirSync(HERE, { recursive: true });
+    const watcher = fs.watch(HERE, (_eventType, filename) => {
+      const name = typeof filename === "string" ? filename : "";
+      if (name === "") assetsSweepTickets();   // 个别平台不带文件名：退化为扫一遍（只在这种事件上）
+      else if (ASSETS_TICKET_RE.test(name)) assetsRedeemTicket(name);
+    });
+    watcher.on("error", () => {
+      assetsTicketWatchFailedAt = Date.now();
+      if (assetsTicketWatcher === watcher) assetsTicketWatcher = null;
+      try { watcher.close(); } catch (e) { }
+    });
+    assetsTicketWatcher = watcher;
+    assetsTicketSweepAt = Date.now() + 500;
+  } catch (e) {
+    assetsTicketWatchFailedAt = Date.now();
+    return;
+  }
+  assetsSweepTickets();   // 刚建立监听：把错过的票据补赎一遍
+}
+function assetsTicketWatchClose() {
+  assetsTicketSweepAt = 0;
+  if (!assetsTicketWatcher) return;
+  try { assetsTicketWatcher.close(); } catch (e) { }
+  assetsTicketWatcher = null;
+}
+function assetsSweepTickets() {
+  try {
+    for (const name of fs.readdirSync(HERE)) {
+      if (ASSETS_TICKET_RE.test(name)) assetsRedeemTicket(name);
+    }
+  } catch (e) { }
+}
+/* 赎回：打开票据核对（不是普通文件或超过 4 KiB：删除、不读、不写结果）→ 有界读出 → 立即删除（单次有效）→ 校验 → 串行执行。
+ * 校验不过的也写 failed（页面据此拿到确定的结果，不用等超时）。 */
+function assetsRedeemTicket(name) {
+  const match = ASSETS_TICKET_RE.exec(name);
+  if (!match) return;
+  const ticket = match[1];
+  const ticketPath = path.join(HERE, name);
+  /* 打开后按 fd 核对（不跟随符号链接）：不是普通文件、或超过 4 KiB，删除、不读、不写结果；读取量以打开时的大小为界 */
+  let raw = null;
+  let fd = null;
+  try {
+    fd = fs.openSync(ticketPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const opened = fs.fstatSync(fd);
+    if (opened.isFile() && opened.size <= ASSETS_TICKET_MAX_BYTES) {
+      const buffer = Buffer.alloc(opened.size + 1);
+      raw = buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+    }
+  } catch (e) { raw = null; }   // 已经被读走，或是目录 / 符号链接
+  if (fd !== null) { try { fs.closeSync(fd); } catch (e2) { } }
+  try { fs.unlinkSync(ticketPath); } catch (e3) { return; }   // 读不出也删；删不掉就不执行：留着也不该再被读到
+  if (raw === null || raw.length > ASSETS_TICKET_MAX_BYTES) return;
+  let body = null;
+  try { body = JSON.parse(raw.replace(/^\uFEFF/, "")); } catch (e5) { body = null; }
+  const now = Date.now();
+  const verdict = body ? assetsTicketValid(body, ticket, now) : { error: "invalid_input", reason: "bad_ticket" };
+  const replayed = assetsRedeemedTickets.has(ticket);
+  if (verdict.ok) assetsRedeemedTickets.set(ticket, now);   // 只记通过形状与时效校验的票据：畸形票重放本就会被拒，不占容量（R2 审查 P3-2）
+  for (const [key, at] of assetsRedeemedTickets) {
+    if (now - at > ASSETS_REDEEM_REMEMBER_MS) assetsRedeemedTickets.delete(key);
+  }
+  while (assetsRedeemedTickets.size > ASSETS_REDEEM_REMEMBER_MAX) {
+    assetsRedeemedTickets.delete(assetsRedeemedTickets.keys().next().value);   // 满员逐出最旧（Map 保插入序）：容量是 DoS 防护，洪峰下最早超出容量的票据失去重放保护
+  }
+  const rejected = replayed ? { error: "expired", reason: "replayed" } : verdict;
+  assetsActionChain = assetsActionChain
+    .then(() => (rejected.ok ? assetsRunAction(body) : assetsFinish(ticket, "failed", rejected.error, rejected.reason)))
+    .catch(() => assetsFinish(ticket, "failed", "unavailable", "internal"));
+}
+/* 执行（分册 §5.3）：开关、窗口数、路径、所在根、拒绝清单、真实文件逐项过表，再按动作交给系统接口。 */
+async function assetsRunAction(body) {
+  const done = (state, error, reason) => assetsFinish(body.ticket, state, error, reason);
+  if (Date.now() - body.createdAt > body.ttlMs) return done("failed", "expired", "ticket_ttl");   // 排队期间过期
+  if (readCfgCached().session_assets_enabled !== true) return;   // 中途被关闭：票据已删，关闭态不写任何文件（扩展进程同样已停）
+  if (body.action === "ping") return done("succeeded");   // 能力探测：不碰文件、不看窗口
+  const wc = assetsTrustedMainWindow();
+  if (!wc) return done("failed", "multi_window");
+  const pathImpl = assetsPathImpl();
+  const pathBad = assetsPathCheck(body.path, pathImpl);
+  if (pathBad) return done("failed", "denied", pathBad);
+  if (body.source === "staged") {
+    if (body.action === "reveal") return done("failed", "denied", "no_original_file");   // 附件类没有原文件可定位
+  } else if (assetsDenyCheck(body.path, pathImpl, process.env, assetsHomeDir())) {
+    return done("failed", "denied", "deny_list");
+  }
+  const file = assetsFileCheck(body.path, body.sizeBytes, body.source === "staged"
+    ? { staged: true, stagingRoot: path.join(HERE, "assets-staging"), ticket: body.ticket, name: body.suggestedName }
+    : null);
+  if (file.error) return done("failed", file.error, file.reason);
+  if (body.action === "open") {
+    /* 可执行的一律不碰：后缀命中（路径本身与真实路径各查一次），或 POSIX 上带可执行位的文件——没有扩展名的二进制与脚本
+     * 后缀表看不到，「打开」会把它们交给终端运行。扩展进程按后缀先拒过一次，这里是最后一道。 */
+    if (assetsIsExecutablePath(body.path, pathImpl) || assetsIsExecutablePath(file.real, pathImpl)
+      || (process.platform !== "win32" && (file.mode & 0o111) !== 0)) return done("failed", "denied", "executable_file");
+    /* 网页类文件交给默认应用就是执行其中的脚本：先在宿主窗口上问一次，默认按钮与 Esc 都是取消 */
+    if (ASSETS_ACTIVE_EXTENSIONS.indexOf(assetsPathExt(body.path, pathImpl)) >= 0
+      || ASSETS_ACTIVE_EXTENSIONS.indexOf(assetsPathExt(file.real, pathImpl)) >= 0) {
+      let answer = null;
+      try {
+        const confirm = { type: "warning", buttons: ["Cancel", "Open"], defaultId: 0, cancelId: 0, noLink: true,
+          message: "Open this web page file with the default app?",
+          detail: "It is an HTML or SVG file. Its scripts run in the app that opens it (usually a browser)." };
+        const owner = assetsDialogOwner(wc);
+        answer = owner ? await dialog.showMessageBox(owner, confirm) : await dialog.showMessageBox(confirm);
+      } catch (e) { return done("cancelled"); }
+      if (!answer || answer.response !== 1) return done("cancelled");
+    }
+    let result = "";
+    try { result = await shell.openPath(file.real); } catch (e) { result = "error"; }   // 接口是异步的：成功回空串，失败回错误串
+    return result === "" ? done("succeeded") : done("failed", "unavailable", "open_failed");
+  }
+  if (body.action === "reveal") {
+    try { shell.showItemInFolder(file.real); } catch (e2) { return done("failed", "unavailable", "open_failed"); }
+    return done("succeeded");   // 接口不返回结果：调用返回即记成功，不谎报失败
+  }
+  if (body.action === "copy-path") {
+    try { clipboard.writeText(file.real); } catch (e3) { return done("failed", "unavailable", "write_failed"); }
+    return done("succeeded");
+  }
+  return assetsExportFile(body, file, wc, pathImpl);
+}
+/* 另存为（分册 §5.4）：保存面板 → 目标校验 → 目标已存在时自己再确认一次 → 同目录临时文件 + 改名。
+ * 取消时磁盘上没有任何新文件；改名替换的是目录项本身，不会顺着符号链接写穿；任何一步失败都删临时文件。 */
+async function assetsExportFile(body, file, wc, pathImpl) {
+  const done = (state, error, reason) => assetsFinish(body.ticket, state, error, reason);
+  const owner = assetsDialogOwner(wc);
+  const options = { defaultPath: body.suggestedName.slice(0, ASSETS_NAME_MAX), properties: ["createDirectory", "showOverwriteConfirmation"] };
+  let picked = null;
+  try { picked = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options); } catch (e) { return done("failed", "unavailable", "write_failed"); }
+  const dest = picked && typeof picked.filePath === "string" ? picked.filePath : "";
+  if (!dest || picked.canceled === true) return done("cancelled");
+  const destBad = assetsDestCheck(dest, pathImpl);
+  if (destBad) return done("failed", "denied", destBad);
+  let prior = null;
+  try { prior = fs.lstatSync(dest); } catch (e2) { prior = null; }
+  if (prior) {
+    if (!prior.isFile()) return done("failed", "denied", "unsafe_destination");   // lstat：符号链接、目录都过不了
+    let priorReal = null;
+    try { priorReal = fs.realpathSync(dest); } catch (e3) { priorReal = null; }
+    const same = (file.ino !== 0 && prior.ino === file.ino && prior.dev === file.dev)
+      || (pathImpl === path.win32 ? typeof priorReal === "string" && priorReal.toLowerCase() === file.real.toLowerCase() : priorReal === file.real);
+    if (same) return done("failed", "denied", "same_file");
+    /* 不依赖各平台保存面板自带的覆盖提示：目标已存在就再问一次，默认按钮与 Esc 都是取消 */
+    let answer = null;
+    try {
+      const confirm = { type: "warning", buttons: ["Cancel", "Replace"], defaultId: 0, cancelId: 0, noLink: true,
+        message: "A file with this name already exists. Replace it?",
+        detail: "The existing file will be overwritten by the copy you are saving." };
+      answer = owner ? await dialog.showMessageBox(owner, confirm) : await dialog.showMessageBox(confirm);
+    } catch (e4) { return done("cancelled"); }
+    if (!answer || answer.response !== 1) return done("cancelled");
+  }
+  const dir = pathImpl.dirname(dest);
+  const tmp = pathImpl.join(dir, "." + pathImpl.basename(dest).slice(0, 80) + ".assets-export." + process.pid + "." + randomBytes(6).toString("hex") + ".tmp");
+  let tmpFd = null;
+  let srcFd = null;
+  let renamed = false;
+  try {
+    tmpFd = fs.openSync(tmp, "wx", 0o600);
+    srcFd = fs.openSync(file.real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const opened = fs.fstatSync(srcFd);   // 打开后再核对一次：还是同一个文件，大小与票据一致
+    if (!opened.isFile() || opened.ino !== file.ino || opened.dev !== file.dev || opened.size !== body.sizeBytes) return done("failed", "changed", "size_mismatch");
+    const buffer = Buffer.alloc(1 << 20);
+    let remaining = opened.size;
+    while (remaining > 0) {
+      const chunk = fs.readSync(srcFd, buffer, 0, Math.min(buffer.length, remaining), null);
+      if (chunk <= 0) break;
+      let written = 0;
+      while (written < chunk) written += fs.writeSync(tmpFd, buffer, written, chunk - written);
+      remaining -= chunk;
+    }
+    if (remaining > 0) return done("failed", "changed", "size_mismatch");   // 没读满：源文件在拷贝途中被截短
+    fs.fsyncSync(tmpFd);
+    fs.closeSync(tmpFd);
+    tmpFd = null;
+    fs.closeSync(srcFd);
+    srcFd = null;
+    if (prior) {   // 覆盖：沿用原文件的权限位
+      try { fs.chmodSync(tmp, prior.mode & 0o777); } catch (e5) { }
+    } else {
+      let appeared = null;
+      try { appeared = fs.lstatSync(dest); } catch (e6) { appeared = null; }
+      if (appeared) return done("failed", "denied", "unsafe_destination");   // 面板关闭之后才冒出来的目标：没经用户确认，不覆盖
+    }
+    fs.renameSync(tmp, dest);
+    renamed = true;
+    return done("succeeded");
+  } catch (e7) {
+    return done("failed", "unavailable", "write_failed");
+  } finally {
+    if (tmpFd !== null) { try { fs.closeSync(tmpFd); } catch (e8) { } }
+    if (srcFd !== null) { try { fs.closeSync(srcFd); } catch (e9) { } }
+    if (!renamed) { try { fs.unlinkSync(tmp); } catch (e10) { } }
+  }
 }
 /* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
 

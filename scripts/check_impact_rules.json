@@ -30,6 +30,7 @@
     "specs/session-assets-host-facts.md",
     "specs/session-assets-invoke.md",
     "specs/session-assets-ui.md",
+    "specs/session-assets-actions.md",
     "specs/ui-design-system.md",
     "docs/rules/**"
   ],
@@ -983,7 +984,8 @@
         "plugins/zcode-token-usage-statusbar/assets_query.py",
         "session-assets.md（git 历史）",
         "session-assets-data.md（git 历史）",
-        "session-assets-host-facts.md（git 历史）"
+        "session-assets-host-facts.md（git 历史）",
+        "specs/session-assets-actions.md"
       ],
       "required_quick": [
         "sync_plugin"
@@ -994,7 +996,9 @@
         "tests/test_assets_scope.py",
         "tests/test_assets_index.py",
         "tests/test_assets_serve.py",
-        "tests/test_ro_db_uri.py"
+        "tests/test_ro_db_uri.py",
+        "tests/test_assets_actions.py",
+        "tests/test_assets_actions_contract.py"
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
@@ -1004,7 +1008,8 @@
       "dependency_group": "session_assets_invoke",
       "source_globs": [
         "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
-        "specs/session-assets-invoke.md"
+        "specs/session-assets-invoke.md",
+        "specs/session-assets-actions.md"
       ],
       "required_quick": [
         "sync_plugin"
@@ -1013,7 +1018,10 @@
         "tests/extension-assets.test.cjs",
         "tests/extension-assets-hook.test.cjs",
         "tests/extension-assets-seam.test.cjs",
-        "tests/extension-assets-p3.test.cjs"
+        "tests/extension-assets-p3.test.cjs",
+        "tests/extension-assets-p4.test.cjs",
+        "tests/assets-actions-e2e.test.cjs",
+        "tests/assets-actions-winab.test.cjs"
       ],
       "python_patterns": [],
       "allow_empty_patterns": [],
@@ -1027,6 +1035,7 @@
         "scripts/build_assets_view.py",
         "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
         "specs/session-assets-ui.md",
+        "specs/session-assets-actions.md",
         "tests/helpers/assets-view-dom.cjs",
         "tests/helpers/assets-view-harness.cjs"
       ],

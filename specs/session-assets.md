@@ -236,8 +236,8 @@ Asset 的 `source` 与其它展示字段取自实体「可用性最好的那个�
 | `assets_thumbnail` | `{assetId, generation}` | 有界原始字节（页面侧缩放）或占位原因 |
 | `assets_preview` | `{assetId, generation, mode, page?}`，`mode` ∈ `text / image / metadata` | `text`：有界文本；`image`：原图字节；`metadata`：仅元信息。都声明是否 partial |
 | `assets_request_grant` | `{}` | 发起一次最小门面读取（宿主在未授权时弹授权框）；`{granted}`。申请授权只由用户的显式点击触发 |
-| `assets_open` / `assets_reveal` / `assets_export` | `{assetId, generation, viewCurrent?}` | 校验结果与一次性动作票据；无任意路径 |
-| `assets_open_session` | `{refId, generation}` | 已授权的会话级导航结果 |
+| `assets_open` / `assets_reveal` / `assets_export` / `assets_copy_path` | `{assetId, generation, viewCurrent?}` | 校验通过即登记动作并写一次性票据，回 `{actionRef}`；无任意路径（细则见[文件动作分册](session-assets-actions.md)） |
+| `assets_open_session` | `{refId, generation}` | `{ok: true, generation, sessionId}`：refId 由扩展进程在透传 references 应答时登记的映射解析（换绑 / 解绑 / 拒绝态清空，至多 1024 条按最旧淘汰；查无 → `stale_generation/unknown_reference`），再经门面读一次目标会话确认授权与本机归属（拒绝 → `denied` 并进入拒绝态；非本机 → `scope_mismatch`），最后交宿主 `ctx.sessions.openSession`；宿主没有该入口 → `navigation_unsupported`（仅会话级，项目级没有导航目标） |
 | `assets_refresh` | `{generation}` | 刷新回执、进度、修订号 |
 | `assets_action_status` | `{actionRef}` | 已登记动作的真实结果：`pending` / `succeeded` / `cancelled` / `failed` 与错误码；不返回路径 |
 
@@ -248,7 +248,8 @@ Asset 的 `source` 与其它展示字段取自实体「可用性最好的那个�
 恰好一个，才用 Electron `shell` / `dialog` 执行，并把结果写入 `<运行目录>/assets-result-<ticket>.json`。扩展进程复用
 运行目录监听取回结果，记入该实例的动作账本并 `view.notify`，页面经 `assets_action_status` 拿到真实结果（成功、取消或
 具体原因），不展示假成功。取消另存为无残留；导出不覆盖已有文件；可执行文件与脚本不做直接「打开」。没有主桥
-（零补丁模式）时 `capabilities.actions` 为假，页面禁用这些动作并说明原因。
+（零补丁模式）时 `capabilities.actions` 为假，页面禁用这些动作并说明原因。票据字段、主进程的校验表、暂存文件与主桥能力
+探测见[文件动作分册](session-assets-actions.md)。
 
 ## 8. 状态与错误码（冻结）
 

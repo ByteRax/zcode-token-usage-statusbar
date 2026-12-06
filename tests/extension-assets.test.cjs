@@ -609,7 +609,9 @@ test("onDidOpen 时没有等待的请求 → 实例保持未绑定（启动器�
   assert.strictEqual(snap.status, "unbound");
   assert.deepStrictEqual(snap.scope, { kind: "", label: "", sessions: 0, membersComplete: true });
   assert.strictEqual(snap.generation, 0);
-  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: true, manualScope: true });
+  // P4 起 capabilities.actions 按主桥探测状态给出：首次快照写 ping 票据转探测中（动作分册 §7）
+  assert.deepStrictEqual(snap.capabilities,
+    { actions: false, actionsReason: "bridge_probing", preview: true, manualScope: true });
   assert.deepStrictEqual(snap.entry, { contextMenu: true }, "运行目录里有主桥：右键入口可用");
   assert.strictEqual(snap.progress, null);
   assert.strictEqual(snap.counts, null);
@@ -1066,7 +1068,7 @@ test("validateScopeShape 连续校验不同的坏字符串每一次都拒（拒�
 
 /* ---------- 工具层 ---------- */
 
-test("工具层：代际不等 → stale_generation；多余字段拒绝；P4 动作工具回 unavailable/unsupported", async () => {
+test("工具层：代际不等 → stale_generation；多余字段拒绝；P4 动作工具入参畸形回 unavailable、未知 actionRef 回 expired", async () => {
   const { h, mount } = await setup({ worker: { assetCount: 5 } });
   const bound = await bindOnce(h, mount, { scope: PROJ_SCOPE, windowKey: "w1" });
   const tools = h.registeredViews["session-assets"].tools;
@@ -1076,13 +1078,16 @@ test("工具层：代际不等 → stale_generation；多余字段拒绝；P4 �
   const extra = await tools.assets_list.run({ generation: bound.generation, foo: 1 }, viewArg);
   assert.strictEqual(extra.error.code, "unavailable", "多余字段拒绝");
   // P3 起 targets / select_scope / thumbnail / preview / request_grant 已实现（各自的正反例在
-  // tests/extension-assets-p3.test.cjs）；动作四件套仍待 P4：
-  for (const name of ["assets_open", "assets_reveal", "assets_export", "assets_open_session"]) {
+  // tests/extension-assets-p3.test.cjs）；P4 起动作四件套与 action_status 也已实现（P4 用例在
+  // tests/extension-assets-p4.test.cjs）——这里只钉住畸形入参与未知句柄的静态行为：
+  for (const name of ["assets_open", "assets_reveal", "assets_export", "assets_copy_path"]) {
     const r = await tools[name].run({}, viewArg);
-    assert.deepStrictEqual(r.error, { code: "unavailable", reason: "unsupported" }, name + " 回 unavailable/unsupported");
+    assert.deepStrictEqual(r.error, { code: "unavailable" }, name + " 缺必填入参回 unavailable");
   }
+  const openSession = await tools.assets_open_session.run({}, viewArg);
+  assert.deepStrictEqual(openSession.error, { code: "unavailable" }, "open_session 缺必填入参回 unavailable");
   const action = await tools.assets_action_status.run({ actionRef: "x" }, viewArg);
-  assert.deepStrictEqual(action.error, { code: "unavailable", reason: "unknown_action" });
+  assert.deepStrictEqual(action.error, { code: "expired" }, "未知动作句柄回 expired");
   mount.deactivate();
   h.cleanup();
 });
@@ -1097,7 +1102,9 @@ test("工具层：snapshot / list / sessions / detail / references 透传并带 
   assert.deepStrictEqual(snap.scope, { kind: "project", label: "Alpha", sessions: 1, membersComplete: true },
     "scope 带两个加性字段（成员数与清单取全标志）");
   assert.strictEqual(snap.generation, bound.generation);
-  assert.deepStrictEqual(snap.capabilities, { actions: false, preview: true, manualScope: true });
+  // P4 起 actions 按主桥探测状态给出：首次快照写 ping 票据转探测中（动作分册 §7）
+  assert.deepStrictEqual(snap.capabilities,
+    { actions: false, actionsReason: "bridge_probing", preview: true, manualScope: true });
   assert.strictEqual(snap.counts.assets, 5);
   const list = await tools.assets_list.run({ generation: bound.generation, limit: 10 }, viewArg);
   assert.strictEqual(list.items.length, 1);

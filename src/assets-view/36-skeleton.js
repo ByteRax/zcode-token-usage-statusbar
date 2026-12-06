@@ -156,6 +156,15 @@
         var zoomIn = iconBtn("sa-lb-zoom-in", "lb-zoom-in", "plus");
         var fitBtn = el("button", "sa-btn", { id: "sa-lb-fit", attrs: { type: "button", "data-sa-action": "lb-fit" } });
         add(fitBtn, saUtil.icon("fit"), el("span", "sa-btn-label", { id: "sa-lb-fit-label" }));
+        /* 文件动作工具栏（动作分册 §9）：能力位为真才显示（saLightbox.actionBar 控制显隐与启用）。
+           复制文件名保持在最后——预览浮层的 Tab 循环与焦点落点都按「复制文件名是末项」写 */
+        var fileBar = el("div", "sa-dialogfoot-group", { id: "sa-lb-fileactions", props: { hidden: true } });
+        [["sa-lb-open", "file-open", "open"], ["sa-lb-reveal", "file-reveal", "folder"],
+          ["sa-lb-export", "file-export", "save"], ["sa-lb-copypath", "file-copypath", "copy"]].forEach(function (row) {
+          var node = el("button", "sa-btn", { id: row[0], attrs: { type: "button", "data-sa-action": row[1] } });
+          add(node, saUtil.icon(row[2]), el("span", "sa-btn-label", { id: row[0] + "-label" }));
+          fileBar.appendChild(node);
+        });
         var copyBtn = el("button", "sa-btn", { id: "sa-lb-copy", attrs: { type: "button", "data-sa-action": "lb-copy" } });
         add(copyBtn, saUtil.icon("copy"), el("span", "sa-btn-label", { id: "sa-lb-copy-label" }));
         add(lightbox,
@@ -170,6 +179,7 @@
               add(el("div", "sa-dialogfoot-group"),
                 iconBtn("sa-lb-prev", "lb-prev", "left"), iconBtn("sa-lb-next", "lb-next", "right"),
                 zoomOut, el("span", "sa-lb-zoom sa-num", { id: "sa-lb-zoom" }), zoomIn, fitBtn),
+              fileBar,
               add(el("div", "sa-dialogfoot-group"), copyBtn))));
 
         var toast = el("div", "sa-toast", { id: "sa-toast", attrs: { role: "status" }, props: { hidden: true } });

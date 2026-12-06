@@ -1835,3 +1835,108 @@ test('抽屉打开期间 Tab 只在抽屉内循环；宽屏侧栏不拦截 Tab',
   assert.ok(passthrough.defaultPrevented !== true, '侧栏打开时 Tab 不被拦截');
   assert.ok(view.doc.activeElement === wide, '焦点没有被页面挪动');
 });
+
+/* ======================================================================
+ * P4 修复轮（fixpage）：失效实例遮罩链路、引用错误并入 sync、打开来源会话
+ * ====================================================================== */
+function toastText(view) { return view.el('sa-toast').hidden ? '' : view.el('sa-toast').textContent; }
+
+test('失效实例遮罩链路：列表工具报 scope_unbound（no_scope）→ 下一次操作触发 sync → 快照 unbound → 整页遮罩并清空', async () => {
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [], nextCursor: null });
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.el('sa-detail').hidden, false, '前置：详情开着');
+  assert.equal(view.state().items.length, 3, '前置：列表有行');
+  // 实例失效：worker 侧范围没了。列表的失败形态照工具契约：{error:{code, reason}}
+  view.tool('assets_list', () => ({ error: { code: 'scope_unbound', reason: 'no_scope' } }));
+  view.tool('assets_snapshot', () => snap({ status: 'unbound', scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0 }));
+  view.change('#sa-f-status', 'unavailable');   // 任一要重取列表的操作：loadFirst 失败 → listFailed → sync
+  await flush();
+  const app = view.el('sa-app');
+  assert.equal(app.getAttribute('data-sa-masked'), '1', '整页转遮罩');
+  assert.equal(view.el('sa-mask').hidden, false);
+  assert.equal(view.el('sa-mask-title').textContent, '选择要查看的范围');
+  assert.equal(view.state().phase, 'unbound');
+  assert.deepEqual(view.state().items, [], '条目清空');
+  assert.deepEqual(view.state().fileActions, { pending: {}, ask: null }, '在途与提问一并清空');
+  assert.equal(view.state().selectedId, '');
+  assert.equal(view.el('sa-detail').hidden, true, '详情关闭');
+  assert.ok(callsOf(view, 'assets_snapshot').length >= 2, '失败并入了 sync（快照重取过）');
+});
+
+test('详情引用工具报实例失效：并入 sync，失效后只点详情也能转遮罩；其余错误仍留在引用区、不触发 sync', async () => {
+  // 正例：引用工具回 scope_unbound，快照同步切到 unbound → 只点开详情就走到遮罩
+  const tools = readyTools();
+  tools.assets_references = () => ({ error: { code: 'scope_unbound', reason: 'no_scope' } });
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.tool('assets_snapshot', () => snap({ status: 'unbound', scope: { kind: '', label: '', sessions: 0, membersComplete: true }, generation: 0 }));
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.el('sa-mask').hidden, false, '失效后只点详情也能转遮罩');
+  assert.equal(view.state().references.error, '', '错误码不再挂在引用区');
+  assert.equal(view.el('sa-detail').hidden, true);
+  assert.equal(callsOf(view, 'assets_snapshot').length, 3, '详情的失败并入了 sync；代际从 7 变 0 再触发一次整页重取');
+
+  // 反例：普通失败（unavailable）仍是引用区的错误行，不触发 sync、不遮罩
+  const calm = readyTools();
+  calm.assets_references = () => ({ error: { code: 'unavailable' } });
+  const view2 = await boot(calm);
+  setViewport(view2, 1280);
+  view2.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view2.el('sa-mask').hidden, true, '不遮罩');
+  assert.equal(view2.state().references.error, 'unavailable', '错误留在引用区状态里');
+  assert.ok(view2.text().indexOf('引用记录暂时读不到，请刷新后重试。') >= 0, '引用区给错误说明');
+  assert.equal(callsOf(view2, 'assets_snapshot').length, 1, '没有触发 sync');
+});
+
+test('引用行的「打开来源会话」：入参只有 refId 与 generation；成功 / 宿主无入口 / 其余错误三种提示；旧格式行不渲染按钮', async () => {
+  let reply = { ok: true, generation: 7, sessionId: 's9' };
+  const tools = readyTools();
+  tools.assets_references = () => ({ generation: 7, items: [
+    { refId: 'ref-1', sessionId: 's9', sessionTitle: '来源会话', archived: false, time: T0 },
+    { sessionId: 's8', sessionTitle: '旧格式引用', time: T0 },
+  ], nextCursor: null });
+  tools.assets_open_session = (input) => { tools.lastOpen = input; return reply; };
+  const view = await boot(tools);
+  setViewport(view, 1280);
+  view.click('[data-sa-id="a0"]');
+  await flush();
+  assert.equal(view.qa('#sa-detail-reflist .sa-refrow').length, 2, '两条引用都在');
+  const navs = view.qa('#sa-detail-reflist [data-sa-action="refs-open-session"]');
+  assert.equal(navs.length, 1, '只有带 refId 的行有「打开来源会话」');
+  assert.equal(navs[0].getAttribute('data-sa-ref'), 'ref-1');
+  assert.equal(navs[0].getAttribute('aria-label'), '打开来源会话', '图标按钮有可访问名称');
+  // 正例：成功 → 常量提示
+  view.click('#sa-detail-reflist [data-sa-action="refs-open-session"]');
+  await flush();
+  assert.deepEqual(tools.lastOpen, { refId: 'ref-1', generation: 7 }, '入参只有 refId 与 generation（代际回显）');
+  assert.equal(toastText(view), '已跳转到来源会话。');
+  view.advance(3000);
+  // 反例 1：宿主没有会话导航入口 → 专属句
+  reply = { error: { code: 'navigation_unsupported' } };
+  view.click('#sa-detail-reflist [data-sa-action="refs-open-session"]');
+  await flush();
+  assert.equal(toastText(view), '当前宿主不支持从资源跳转会话。');
+  view.advance(3000);
+  // 反例 2：其余错误按失败原因表
+  reply = { error: { code: 'denied' } };
+  view.click('#sa-detail-reflist [data-sa-action="refs-open-session"]');
+  await flush();
+  assert.equal(toastText(view), '出于安全，这个位置不能从这里操作。');
+  // 行为本色不变：点行本身仍是「查看该会话的资源」
+  view.click('#sa-detail-reflist [data-sa-action="scope-session"]');
+  await flush();
+  assert.deepEqual(lastCall(view, 'assets_targets').input, { session: 's9' }, '引用行的原有行为不被新按钮挤掉');
+  // 320 宽：按钮走既有 .sa-btn（尺寸全在样式里），行内省略规则不动
+  setViewport(view, 320);
+  await flush();
+  const nav = view.q('#sa-detail-reflist [data-sa-action="refs-open-session"]');
+  assert.ok(nav.classList.contains('sa-btn') && nav.classList.contains('sa-btn-ghost'), '小按钮走统一样式');
+  assert.ok(!nav.getAttribute('style'), '没有内联固定宽高');
+  assert.ok(/\.sa-refname \{[^}]*display:\s*block;/.test(pageSource().match(/<style>([\s\S]*?)<\/style>/)[1]), '行内省略规则在（.sa-refname 的行内布局不被挤破）');
+});

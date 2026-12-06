@@ -16,6 +16,10 @@
     .sa-detail-actions .sa-btn { min-height: 30px; }
     .sa-detail-actions .sa-btn-span { grid-column: 1 / -1; }
     .sa-detail-note { color: var(--sa-faint); font-size: .92em; text-align: center; }
+    /* 已变动文件的内联确认（动作分册 §9）：占满动作区一整行，问题加确认 / 取消 */
+    .sa-ask { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: var(--sa-line) solid var(--sa-border-strong); border-radius: var(--sa-r-md); background: var(--sa-soft); }
+    .sa-ask-text { color: var(--sa-fg); overflow-wrap: anywhere; }
+    .sa-ask-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .sa-refs { display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: var(--sa-line) solid var(--sa-border); }
     .sa-refs-title { margin-bottom: 4px; font-weight: 600; }
     .sa-refrow { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 4px; border-radius: var(--sa-r-sm); cursor: pointer; background: transparent; border: 0; text-align: left; }
