@@ -578,7 +578,12 @@ function createAssetsMount(ctx, deps) {
         }
         throw errCode("unavailable", "interpreter_unavailable");
       })();
-      try { starting.finally(() => { if (starting) starting = null; }); } catch { /* ignore */ }
+      // .finally() 会派生一个无人消费的新 promise：starting 一旦拒绝（三候选全失败的既定降级路径），
+      // 派生 promise 必拒且没有处理器 → unhandledRejection（Node 默认 throw 会把异常打进宿主主进程；
+      // 2026-12-06 macos-x64 CI 实证的迟到 Error: unavailable 即来自这里）。改在原 promise 上双路消费：
+      const p = starting;
+      const clear = () => { if (starting === p) starting = null; };
+      p.then(clear, clear);
       return starting;
     }
 
@@ -908,10 +913,11 @@ function createAssetsMount(ctx, deps) {
     writeAck(req, "failed", null, "ambiguous_instance");   // ≥2 个存活实例：不猜
   }
 
-  /* 处理链入链：链接自身的拒绝（open 链里 worker 启动失败等）在下一个运行目录事件到来之前没有任何
-   * 消费者，不预挂 no-op catch 就是 unhandledRejection（2026-12-06 macos-x64 CI 实证：真实子进程用例里
-   * start() 抛 interpreter_unavailable 后进程收到迟到的 Error: unavailable）。catch 只标记已处理，
-   * 返回值不变：debugProcessRequests 的等待方照常拿到这一环的拒绝。 */
+  /* 处理链入链：防御性预挂 no-op catch。审查实证（2026-12-06）：runProcessRequests 与既有链点全部有护，
+   * 该链自身构造不出拒绝，此 catch 当前属死防御，保留作链式组合的深度防护（后续链点引入裸 reject 时
+   * 也不至于 unhandledRejection）。catch 只标记已处理，返回值不变：debugProcessRequests 的等待方照常
+   * 拿到这一环的拒绝。CI 实证的迟到 Error: unavailable 真实来源是 worker start() 里被丢弃的 .finally()
+   * 派生 promise（starting 拒绝时它必拒且无消费者），已在 start() 改为 then(clear, clear) 双路消费。 */
   function chainProcessRequests() {
     const link = processingChain.then(runProcessRequests, runProcessRequests);
     link.catch(() => {});

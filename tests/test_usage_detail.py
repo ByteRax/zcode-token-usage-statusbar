@@ -1203,9 +1203,14 @@ class LargeFixtureTests(UsageDetailBase):
             timings[name] = best
             if best >= 2.0:
                 load1 = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
-                if load1 > 2.0 * (os.cpu_count() or 1):
+                # 与 JS 侧同族门（!process.env.CI）对齐：CI 共享 runner 上饱和也照红，不给
+                # 「真劣化被转成 skip」留通道；仅本机饱和才声明不可测跳过。CI 判定取 GitHub
+                # Actions 二键，per-key 判定与 check_runtime._env_says_ci 同款（键集是其子集）。
+                is_ci = any(os.environ.get(k, "").strip().lower() not in ("", "0", "false")
+                            for k in ("CI", "GITHUB_ACTIONS"))
+                if load1 > 2.0 * (os.cpu_count() or 1) and not is_ci:
                     self.skipTest("机器饱和（1 分钟 loadavg %.0f > 2×%d 核）：页延迟能力门在饱和环境下"
-                                  "不可测（无法区分真劣化与外部占载），跳过本次计时断言；CI 常规载荷下门保持有效"
+                                  "不可测（无法区分真劣化与外部占载），跳过本次计时断言；CI 上饱和照红"
                                   % (load1, os.cpu_count() or 1))
             self.assertLess(best, 2.0, "%s 页延迟 %.3fs 超 2s 目标" % (name, best))
             self.assertEqual(env["ok"], True, name)
