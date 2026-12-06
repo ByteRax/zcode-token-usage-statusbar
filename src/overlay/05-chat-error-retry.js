@@ -1,6 +1,7 @@
   /* ---------- v628 聊天报错自动重试 ----------
    * 会话因供应商速率限制（宿主 chat-error-banner 且 data-error-code="1302"）报错时，在横幅
-   * 「展开详情」左侧注入自动重试倒计时 chip；到点把触发报错的原消息重新发送，报错不消失就按
+   * 「展开详情」左侧注入自动重试倒计时 chip（点击=立即重试，v653 改——原「点击取消」语义被
+   * 用户当成点了就重发，实报「点了没反应」）；到点把触发报错的原消息重新发送，报错不消失就按
    * 所选间隔循环。默认关（localStorage zusage3.errRetry 仅显式 "1" 开），关闭零足迹：不挂
    * 观察器、不挂定时器、不动 DOM。宿主源码实证：官方重试按钮 onRetry 只在配置读取失败类错误
    * 时传入，限流类错误没有重试入口——本功能补的就是这个空缺。
@@ -15,8 +16,9 @@
    * 与限额恢复自动续跑互斥：同 sid 的 zuQarEntries sending 窗口内顺延（typeof 守卫，跨分片
    * 只读）；反向由续跑自己的草稿非空门吸收。
    * 防循环（specs §5）：每会话每小时（滑动窗）最多自动重发 10 次（localStorage 持久，跨热重载
-   * 成立）；多窗口发送前 localStorage 认领互斥（限额续跑 v627 同式）；用户点 chip 取消的那张横幅本体
-   * 还在场时不再武装（换新横幅/消失后解除）。
+   * 成立）；多窗口发送前 localStorage 认领互斥（限额续跑 v627 同式）；放弃本轮（预算耗尽等）记入
+   * 取消表的横幅本体在场时不再武装（换新横幅/消失后解除）。chip 点击不再取消（v653）：点击走
+   * zuCerFire 全套门控立即重发；停止自动重试走宿主「关闭错误提示」（横幅消失条目即清理）或 ⚙ 开关。
    * 本分片顶层零副作用（与 05-quota-auto-resume 同纪律）：由 spawnInstance 末尾幂等启动；周期
    * 工作一律 setTimeout 自续约（结算即清句柄并 unref），不新增任何 interval 类定时器
    * （statusRotator 具名切片区段对周期定时器形状有全源计数契约）；换代（stale）后旧链下一拍
@@ -44,7 +46,7 @@
   var zuCerT = 0, zuCerDeb = 0, zuCerObs = null, zuCerCount = 0;
   var zuCerWho = String(Math.random());   // 本页面标识：发送认领据此区分窗口
   var zuCerEntries = [];              // {sid, region, banner, chip, fireAt, text, sending, abort}
-  var zuCerCancelled = [];            // {sid, banner}：用户点掉 chip 的横幅本体在场期间不再武装
+  var zuCerCancelled = [];            // {sid, banner}：放弃本轮（预算耗尽等）记表的横幅本体在场期间不再武装
 
   function zuCerFail() {
     FATAL.cerErr = (FATAL.cerErr || 0) + 1;   // 计数与最近异常串分离（cerErrLast），消费方按数字判读
@@ -227,7 +229,8 @@
     return anchor;
   }
   /* 倒计时 chip：复刻宿主 secondary sm 视格（v132 先例——复用宿主同页 Tailwind utility，不引入
-   * 新颜色字面量）；计时数字 tabular-nums 防抖宽。 */
+   * 新颜色字面量）；计时数字 tabular-nums 防抖宽。点击=立即重试（v653）：走 zuCerFire 全套门控
+   * （预算/草稿/生成中/认领），发送在途忽略。 */
   function zuCerMakeChip(en) {
     if (typeof document === "undefined" || !document || typeof document.createElement !== "function") return null;
     var chip = null;
@@ -236,12 +239,19 @@
       chip.type = "button";
       chip.className = "zu-errrt group/button inline-flex items-center justify-center rounded-md h-6 gap-1 px-2 select-none whitespace-nowrap border border-transparent bg-secondary text-foreground hover:bg-secondary/80 text-ui-base shrink-0";
       chip.setAttribute("data-zusage-err-retry", "1");
-      chip.setAttribute("aria-label", L("自动重试倒计时；点击取消本轮自动重试", "Auto-retry countdown; click to cancel this round"));
+      chip.setAttribute("aria-label", L("自动重试倒计时；点击立即重试", "Auto-retry countdown; click to retry now"));
       chip.style.cssText = "font-variant-numeric:tabular-nums;flex:0 0 auto;cursor:pointer;";
       if (typeof chip.addEventListener === "function") {
         chip.addEventListener("click", function (ev) {
           try { if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation(); } catch (eC) { }
-          zuCerCancel(en);
+          if (stale() || !zuCerEnabled()) { zuCerStop(); return; }   // 换代/已关闭：与 tick 同款停火，残余 chip 不再触发发送
+          if (en.sending) return;   // 发送在途：check 链自会收尾，不重复触发
+          var now = Date.now();
+          try { zuCerFire(en, now); } catch (eF) {   // 与 tick 同款兜底：门控异常顺延 60s 不丢条目
+            zuCerFail();
+            en.fireAt = now + ZU_CER_BLOCK_DEFER_MS;
+          }
+          if (zuCerEntries.indexOf(en) >= 0) zuCerChipLabel(en, Date.now());
         });
       }
     } catch (eS) { zuCerFail(); }
@@ -279,7 +289,7 @@
     if (en.sending && typeof en.abort === "function") { try { en.abort(); } catch (e) { zuCerFail(); } }
     en.sending = false; en.abort = null;
   }
-  function zuCerCancel(en, memo) {   // 放弃本轮（取消/清理）：条目 + chip。横幅本体记入取消表防同张横幅立即再武装；
+  function zuCerCancel(en, memo) {   // 放弃本轮（预算耗尽等/清理）：条目 + chip。memo=true 时横幅本体记入取消表防同张横幅立即再武装；
     zuCerDrop(en);                   // memo=false（扫描 miss 的清理路径）不记表——瞬时 DOM 缺失（属性改写/身份暂缺）恢复后仍可再武装
     if (memo !== false && en.banner && en.banner.isConnected) {
       zuCerCancelled.push({ sid: en.sid, banner: en.banner });
@@ -363,8 +373,8 @@
     if (timer && typeof timer.unref === "function") timer.unref();
   }
   /* 到点处理（specs §4）：门控全过后两阶段发送。软门控不过顺延 60s（条目保留、chip 继续倒
-   * 计时）；认领失败/预算耗尽/原文取不回/会话已换则放弃本轮（条目 + chip 移除，横幅仍在场
-   * 时下次扫描按取消表与预算重新武装）。 */
+   * 计时）；认领失败/预算耗尽/原文取不回/会话已换则放弃本轮（条目 + chip 移除；认领失败不记
+   * 取消表、其余记表——同张横幅在场期间不再武装，换新横幅后按预算重新武装）。 */
   function zuCerFire(en, now) {
     try {
       if (typeof zuQarEntries !== "undefined" && zuQarEntries && zuQarEntries.length) {   // 限额续跑在途：不同拍写同一输入框
@@ -398,8 +408,8 @@
     zuCerSend(en, region, api);
   }
   /* 扫描：横幅在场且 region+sid 可解析的会话武装（去重、改横幅刷新引用、chip 原位保活）；
-   * 预算耗尽与用户取消过的横幅不武装；横幅不再匹配选择器的条目清理（错误换了/横幅没了/
-   * 会话切走）。 */
+   * 取消表里的横幅（预算耗尽等放弃路径）不武装；横幅不再匹配选择器的条目清理（错误换了/
+   * 横幅没了/会话切走）。 */
   function zuCerScan() {
     if (!zuCerEnabled()) return;   // 关闭态自守卫：观察器缺席时本函数也不会被调度，直调亦零足迹
     var now = Date.now(), seen = [], i, j;
@@ -422,7 +432,7 @@
         continue;
       }
       if (!zuCerBudgetOk(sid, now)) continue;   // 预算耗尽：静默不武装
-      if (!zuCerMayArm(sid, list[i])) continue;   // 用户点掉 chip 的横幅本体还在场
+      if (!zuCerMayArm(sid, list[i])) continue;   // 取消表里的横幅本体还在场（放弃路径）
       var en = { sid: sid, region: region, banner: list[i], chip: null, fireAt: now + zuCerMins() * 60000, text: "", sending: false, abort: null };
       zuCerEntries.push(en);
       zuCerEnsureChip(en);

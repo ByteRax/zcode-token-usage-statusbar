@@ -320,7 +320,7 @@ test('开启 + 1302 横幅：武装出 chip（「展开详情」左侧、aria �
   assert.ok(chip, 'chip 已注入横幅');
   assert.equal(chip.nextElementSibling, sess.details, 'chip 紧跟在「展开详情」左侧');
   assert.match(String(chip.textContent), /^重试 (1:00|0:59)$/, '倒计时文案=默认 1 分钟');
-  assert.ok(String(chip.getAttribute('aria-label')).indexOf('取消') >= 0, 'aria 说明可点击取消');
+  assert.ok(String(chip.getAttribute('aria-label')).indexOf('立即重试') >= 0, 'aria 说明点击立即重试');
   assert.equal(en.text, '', '武装期不预读原文（到点再取）');
 });
 
@@ -621,31 +621,95 @@ test('多窗口认领：他窗 10s 内认领过同一会话则本窗放弃；过
   assert.deepEqual(sess.input.api.setCalls, [MSG], '过期认领不拦截');
 });
 
-test('点击 chip 取消：条目与 chip 移除、同一张横幅不再武装；横幅换新后恢复武装', () => {
+test('点击 chip=立即重试（v653）：即时走发送门控重发原文；条目与 chip 保留续跑下一轮', () => {
   const sess = buildSession();
   const sb = makeSandbox(sess, makeBridgeStub(sess, [userRow()]));
   enable(sb);
   sb.zuCerScan();
   const chip = chipIn(sess.banner);
   assert.ok(chip, 'chip 在');
-  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });   // 模拟用户点击取消
-  assert.equal(sb.zuCerEntries.length, 0, '条目移除');
+  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });   // 模拟用户点击=立即重试
+  assert.equal(sess.send._clicked, 1, '点击即发送（未等到点；v628 原为取消）');
+  assert.deepEqual(sess.input.api.setCalls, [MSG], '重发的是原文');
+  const en = entryOf(sb);
+  assert.ok(en, '条目保留（循环续跑）');
+  assert.ok(en.fireAt > Date.now(), '下一轮按间隔重排');
+  assert.ok(chipIn(sess.banner), 'chip 保留（下一轮倒计时）');
+  const budget = JSON.parse(sb.localStorage._store.get('zusage3.errRetryBudget') || '{}');
+  assert.equal((budget[SID] || []).length, 1, '预算入账一次');
+});
+
+test('发送在途点击忽略；预算耗尽后点击走取消（chip 移除、横幅不再武装）', () => {
+  const sess = buildSession({ reactDelayMs: 'manual' });   // 宿主不自动提交：发送键保持禁用，发送等待在途
+  const sb = makeSandbox(sess, makeBridgeStub(sess, [userRow()]));
+  enable(sb);
+  sb.zuCerScan();
+  const chip = chipIn(sess.banner);
+  assert.ok(chip, 'chip 在');
+  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });
+  assert.equal(sess.send._clicked, 0, '宿主未启用不点击（在途）');
+  assert.equal(entryOf(sb).sending, true, '发送等待中');
+  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });   // 在途点击忽略
+  assert.equal(sess.send._clicked, 0, '在途重复点击忽略');
+  assert.equal(entryOf(sb).sending, true, '仍在途');
+  sb.zuCerStop();   // 清场：中止在途等待、清回空草稿
+  assert.equal(sess.send._clicked, 0, '停火不补发');
+  assert.deepEqual(sess.input.api.text, '', '在途草稿清回空');
+  // 预算耗尽路径：武装后填满预算，点击时 zuCerFire 预算门取消本轮
+  const sess2 = buildSession();
+  const sb2 = makeSandbox(sess2, makeBridgeStub(sess2, [userRow()]));
+  enable(sb2);
+  sb2.zuCerScan();
+  const now = Date.now();
+  const fills = []; for (let i = 0; i < 10; i++) fills.push(now - i * 1000);
+  sb2.localStorage.setItem('zusage3.errRetryBudget', JSON.stringify({ [SID]: fills }));
+  const en2 = entryOf(sb2);
+  assert.ok(en2, '预算写满前已武装（写满不触发重扫）');
+  const chip2 = chipIn(sess2.banner);
+  for (const fn of chip2._ev.click || []) fn({ stopPropagation() { } });
+  assert.equal(sess2.send._clicked, 0, '预算耗尽不发送');
+  assert.equal(sb2.zuCerEntries.length, 0, '条目移除（取消本轮）');
+  assert.equal(chipIn(sess2.banner), null, 'chip 移除');
+  sb2.zuCerScan();
+  assert.equal(sb2.zuCerEntries.length, 0, '同张横幅不再武装（取消表）');
+  // 剪掉预算后重扫：隔离取消表路径（预算门不再先挡），锁「预算取消 memo 记表」本身
+  sb2.localStorage.setItem('zusage3.errRetryBudget', '{}');
+  sb2.zuCerScan();
+  assert.equal(sb2.zuCerEntries.length, 0, '预算恢复后同张横幅仍不再武装（取消表记表，v653 review M6）');
+  assert.equal(chipIn(sess2.banner), null, '取消表的横幅不出新 chip');
+});
+
+test('点击时门控异常：catch 兜底顺延 60s、条目与 chip 保留（v653 review M5）', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess, makeBridgeStub(sess, [userRow()]));
+  enable(sb);
+  sb.zuCerScan();
+  const en = entryOf(sb);
+  assert.ok(en, '已武装');
+  const origFire = sb.zuCerFire;
+  sb.zuCerFire = function () { throw new Error('synthetic gate crash'); };   // handler 经沙盒全局解析到此处
+  const before = Date.now();
+  const chip = chipIn(sess.banner);
+  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });
+  sb.zuCerFire = origFire;
+  assert.equal(entryOf(sb), en, '条目保留（不丢条目）');
+  assert.ok(chipIn(sess.banner), 'chip 保留');
+  assert.equal(en.sending, false, '未进入发送等待');
+  assert.ok(en.fireAt >= before + sb.ZU_CER_BLOCK_DEFER_MS - 50, 'catch 顺延约 60s');
+});
+
+test('换代后点击残余 chip：清场、不发送（v653 review MINOR-2）', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess, makeBridgeStub(sess, [userRow()]));
+  enable(sb);
+  sb.zuCerScan();
+  assert.ok(entryOf(sb), '已武装');
+  sb.stale = () => true;   // 换代：旧链残余 chip 仍在 DOM 可点
+  const chip = chipIn(sess.banner);
+  for (const fn of chip._ev.click || []) fn({ stopPropagation() { } });
+  assert.equal(sb.zuCerEntries.length, 0, '换代点击清场');
   assert.equal(chipIn(sess.banner), null, 'chip 移除');
-  sb.zuCerScan();
-  assert.equal(sb.zuCerEntries.length, 0, '同一张横幅不再武装');
-  assert.equal(chipIn(sess.banner), null, '不出新 chip');
-  const banner2 = makeEl('banner');
-  banner2.setAttribute('data-testid', 'chat-error-banner');
-  banner2.setAttribute('data-error-code', '1302');
-  banner2.appendChild(makeEl('msg'));
-  const d2 = makeEl('button');
-  d2.setAttribute('data-testid', 'chat-error-details-button');
-  banner2.appendChild(d2);
-  sess.region.insertBefore(banner2, sess.banner);
-  sess.banner.remove();
-  sb.zuCerScan();
-  assert.equal(sb.zuCerEntries.length, 1, '横幅换新恢复武装');
-  assert.equal(chipIn(banner2).nextElementSibling, d2, '新 chip 在新横幅');
+  assert.equal(sess.send._clicked, 0, '换代后点击不发送');
 });
 
 test('扫描 miss 清理不毒化取消表：瞬时身份缺失恢复后同一横幅仍可再武装（v628 审查 MINOR-3）', () => {
