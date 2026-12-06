@@ -195,7 +195,7 @@ test('分区渲染：状态行/损坏行/反馈行/全部控件/高级折叠/恢
     assert.ok(h.includes('data-zu-mkt-src="' + id + '"'), '数据源 ' + id);
     assert.ok(h.includes('data-zu-mkt-bad="' + id + '"'), '准入徽标 ' + id);
   });
-  ['fixed', 'compact', 'hidden'].forEach((v) => assert.ok(h.includes('value="' + v + '"'), '芯片样式档 ' + v));
+  ['compact', 'fixed', 'detail', 'hidden'].forEach((v) => assert.ok(h.includes('value="' + v + '"'), '芯片样式档 ' + v));
   assert.ok(h.includes('value="cn"') && h.includes('value="intl"'), '涨跌配色两档');
   assert.ok(h.includes('zu-mkt-num') && h.includes('min="30"') && h.includes('max="120"'), '刷新间隔范围');
   assert.ok(h.includes('zu-mkt-routes') && h.includes('<textarea'), '路由 JSON 文本框');
@@ -249,6 +249,11 @@ test('控件 → patch 映射：布尔/芯片样式/配色/间隔范围/逐源 p
   const routeWrites = patches.filter((p) => p && p.market_routes !== undefined).length;
   assert.equal(routeWrites, 2, '非法 JSON 不写入（合法 1 次 + 留空 1 次）');
   assert.deepEqual(j(patches[9]), { market_routes: {} }, '留空恢复空表');
+  // v658 detail 档：四档下拉的合法枚举照写
+  E.mode.value = 'detail';
+  ctx.zuMktSettingsChange(E.mode);
+  const patches2 = calls.requests.filter((r) => r.action === 'market-config-set').map((r) => r.extra.patch);
+  assert.deepEqual(j(patches2.filter((p) => p && p.market_chip_mode === 'detail')[0]), { market_chip_mode: 'detail' }, 'detail 档照写');
 });
 
 test('未准入的源：禁用、标「未准入」、change 回退且不发写入', () => {
@@ -287,6 +292,33 @@ test('三种提示：扩展未运行 / 旧主进程需重启（写入同样被�
   });
   b.ctx.zuMktSettingsSync(B.panel);
   assert.equal(B.els.status.textContent.indexOf('行情扩展未运行'), 0, 'statusAlive=false → 未运行');
+  // ①b v658 三态自诊断：挂载失败原因随 get 回执到达 → 文件缺失 / 启动失败分开说；总开关关 → 已停用
+  const A2 = mkPanel();
+  const a2 = mkctx({
+    docSections: A2.docSections,
+    getReply: { ok: true, config: defaultConfig(), exists: true, corrupt: false, status: null, statusAt: null, statusAlive: null,
+      mountError: { missing: true, message: "Cannot find module './extension-market.cjs'" } }
+  });
+  a2.ctx.zuMktSettingsSync(A2.panel);
+  assert.equal(A2.els.status.textContent.indexOf('行情扩展文件缺失'), 0, '挂载 require 失败 → 文件缺失文案（不与「未运行」混同）');
+  const A3 = mkPanel();
+  const a3 = mkctx({
+    docSections: A3.docSections,
+    getReply: { ok: true, config: defaultConfig(), exists: true, corrupt: false, status: null, statusAt: null, statusAlive: null,
+      mountError: { missing: false, message: 'engine exploded <b>bad' } }
+  });
+  a3.ctx.zuMktSettingsSync(A3.panel);
+  assert.equal(A3.els.status.textContent.indexOf('行情扩展启动失败：'), 0, '其它异常 → 启动失败文案');
+  assert.ok(A3.els.status.textContent.indexOf('engine exploded <b>bad') > 0, '失败原因经 textContent 原样直显（不双重转义）');
+  const A4 = mkPanel();
+  const offCfg = defaultConfig();
+  offCfg.market_enabled = false;
+  const a4 = mkctx({
+    docSections: A4.docSections,
+    getReply: { ok: true, config: offCfg, exists: true, corrupt: false, status: null, statusAt: null, statusAlive: null }
+  });
+  a4.ctx.zuMktSettingsSync(A4.panel);
+  assert.equal(A4.els.status.textContent.indexOf('行情扩展已停用'), 0, '总开关关且无状态文件 → 已停用');
   // ② 旧主进程：动作不存在 → 需重启；写入给出同样提示且不发请求
   const C = mkPanel();
   const c = mkctx({ docSections: C.docSections, getReply: { ok: false, error: 'unknown action: market-config-get' } });

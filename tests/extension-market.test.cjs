@@ -95,10 +95,9 @@ test("[MC-EXT-01] 默认关闭：注册视图与命令、双条目隐藏、零�
     assert.ok(h.registeredViews.market.resources["ui://market/state"], "state 资源已注册");
     assert.ok(h.registeredCommands["open-market"], "open-market 命令已注册");
     const launcher = h.slotUpdates.find((s) => s.itemId === "market");
-    const chip = h.slotUpdates.find((s) => s.itemId === "market-chip");
     assert.equal(launcher.patch.visible, false, "launcher 条目 visible:false");
-    assert.equal(chip.patch.visible, false, "芯片条目 visible:false");
-    assert.equal(chip.patch.text, undefined, "模块关闭芯片不设 text");
+    assert.equal(h.slotUpdates.find((s) => s.itemId === "market-chip"), undefined,
+      "v658 芯片不走插槽（载荷随状态文件下发，清单声明保留但不写）");
     assert.equal(spy.required, 0, "激活全程未 require 引擎（零外网的守门事实）");
     assert.deepEqual(h.workbenchCalls.startDraft, []);
     handle.dispose();
@@ -195,6 +194,7 @@ test("[MC-EXT-03] 配置归一：未知键忽略、坏 JSON 回默认并记诊�
   assert.equal(norm3.cfg.market_refresh_base_seconds, 120);
   assert.equal(norm3.cfg.market_chip_mode, "fixed");
   assert.ok(norm3.diagnostics.some((d) => d.key === "market_chip_mode" && d.issue === "downgraded-fixed"));
+  assert.equal(normalizeMarketConfig({ market_chip_mode: "detail" }).cfg.market_chip_mode, "detail", "v658 detail 档合法");
   // 对象键双形态兼容（规格 §2.1 兼容期）：JSON 字符串与原生对象都认
   const normStr = normalizeMarketConfig({ market_providers: '{"sina":{"enabled":true}}', market_watchlist: '{"version":1,"items":["commodity:spot:XAGUSD"],"highFreq":[],"groups":{}}' });
   assert.equal(normStr.cfg.market_providers.sina.enabled, true);
@@ -374,6 +374,15 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
     result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.4, open: 1, high: 2, low: 3, previousClose: 5 }), stale: true });
   assert.ok(staleChip.text.includes("(旧)"));
   assert.ok(staleChip.tooltip.includes("已过期"));
+  // v658 detail 档：标准文案＋当日高低；40 放不下整段回落（不做中间态截断）
+  const detChip = buildChipText({ mode: "detail", locale: "zh-CN", instrumentId: XAU,
+    result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.42, open: 1, high: 2394.8, low: 2380.2, previousClose: 5 }) });
+  assert.ok(detChip.text.includes("高2,394.80") && detChip.text.includes("低2,380.20"), "detail 档含高低段: " + detChip.text);
+  assert.ok(detChip.text.length <= 40, "detail 档 ≤40: " + detChip.text.length);
+  const detLong = buildChipText({ mode: "detail", locale: "zh-CN", instrumentId: "fx:VERYLONGMARKETNS:VERYLONGSYMBOL123",
+    result: RESULT({ instrumentId: XAU, price: 123456789.12, changePercent: 0.42, open: 1, high: 123456789.5, low: 123456788.5, previousClose: 5 }) });
+  assert.ok(!detLong.text.includes("高"), "40 放不下 → 整段回落标准（无高低段）: " + detLong.text);
+  assert.ok(detLong.text.length <= 40);
   // 极端来源串（防御性截断的触发输入）：providerId 长串只进 tooltip 行 1，text 恒 ≤40、tooltip 恒 ≤200
   const longSrc = RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.4, open: 1, high: 2, low: 3, previousClose: 4 });
   longSrc.source.providerId = "s".repeat(300);
@@ -382,16 +391,36 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   assert.ok(ext.tooltip.length <= 200, "极端输入下 tooltip ≤200: " + ext.tooltip.length);
   // 入参归一纯函数的边界
   assert.equal(validateSnapshotInput("quotes", {}), "invalid-input");
-  // slots.update 抛错被吞并记诊断
-  const h = createCtx({ marketConfig: { market_enabled: true }, slotThrows: true });
+  // v658：芯片载荷随状态文件下发（插槽零写入）；停用 → 状态文件删除、载荷随之消失
+  const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
   try {
     const mount = await mountEnabled(h, fake);
-    await mount.refreshChipNow();   // pullChipOnce → updateChipSlot 抛错 → 吞掉
-    assert.ok(mount.exportDiagnostics().counts.chip_slot_update_failed >= 1, "插槽失败进诊断计数");
+    await mount.refreshChipNow();   // pullChipOnce → updateChipFromResult → writeStatusFile
+    await wait(1100);               // 状态文件 ≥1s 节流：等尾随写把 chip 载荷落盘
+    const st = h.readStatusFile();
+    assert.ok(st && st.chip && typeof st.chip.text === "string" && st.chip.text.length <= 40, "chip 载荷随状态文件落盘且 text ≤40");
+    assert.ok(typeof st.chip.tooltip === "string" && st.chip.tooltip.length <= 200, "tooltip ≤200");
+    assert.equal(st.chip.mode, "fixed");
+    assert.ok(st.chip.at > 0, "chip.at 单调时间戳");
+    assert.equal(h.slotUpdates.filter((u) => u.itemId === "market-chip").length, 0, "芯片不再写宿主插槽");
     mount.deactivate();
+    assert.equal(h.readStatusFile(), null, "停用后状态文件已删，芯片载荷随之消失");
   } finally {
     h.cleanup();
+  }
+  // 芯片开关关闭：载荷缺席（插槽同样零写入）
+  const hOff = createCtx({ marketConfig: { market_enabled: true, market_chip_enabled: false } });
+  try {
+    const mountOff = await mountEnabled(hOff, createFakeEngine());
+    await mountOff.refreshChipNow();
+    await wait(1100);
+    const stOff = hOff.readStatusFile();
+    assert.ok(!stOff || stOff.chip == null, "关芯片开关 → chip 载荷缺席");
+    assert.equal(hOff.slotUpdates.filter((u) => u.itemId === "market-chip").length, 0, "关芯片开关也不写插槽");
+    mountOff.deactivate();
+  } finally {
+    hOff.cleanup();
   }
 });
 

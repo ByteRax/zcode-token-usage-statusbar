@@ -186,6 +186,62 @@
       if (lite && !has) el.setAttribute("data-zusage-light", "1");
       else if (!lite && has) el.removeAttribute("data-zusage-light");
     }
+    /* ---------- v658 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
+     * 载荷=market-status.json 的 chip 字段（扩展 buildChipText 产物：text/tooltip/mode），随
+     * marketSettings 帧到达（state.marketSettings.status.chip）。宿主插槽 tooltip 被 Radix 的
+     * 全局滚动关闭秒杀（流式输出期间时间线 ~120ms 连续滚动，真机 CDP 实证），故芯片本体与
+     * 悬停详情卡（01 分片 showMktTip）都由浮层自管生命周期。点击=宿主 open-market 命令同效
+     * （requestHostAction open-ext-view viewId=market，主桥与扩展宿主白名单已放行）。
+     * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置兜回=模型选择触发按钮之前；
+     * 开关关闭 / hidden 模式 / 无载荷 / 找不到锚点 → 摘除。 */
+    var ZU_MKT_ANCHOR_SEL = '[data-testid="chat-model-select-trigger"]';
+    var mktChipEl = null;
+    var ZU_MKT_ICON = typeof zuIcon === "function" ? zuIcon("activity", 14) : "";   // lucide activity（图标工厂统一供货，与清单 composer.status 条目 icon 同源）
+    function mktChipPayload() {
+      var st = state.marketSettings && state.marketSettings.status;
+      var chip = st && typeof st === "object" && st.chip && typeof st.chip === "object" ? st.chip : null;
+      if (!chip || typeof chip.text !== "string" || !chip.text) return null;
+      if (typeof chip.tooltip !== "string") chip = { text: chip.text, tooltip: chip.text, mode: chip.mode };
+      return chip;
+    }
+    function syncMarketChip() {
+      if (inactive()) { restoreMarketChip(); return; }
+      var chip = mktChipPayload();
+      var anchor = null;
+      try { anchor = document.querySelector(ZU_MKT_ANCHOR_SEL); } catch (e) { }
+      var host = anchor && anchor.parentElement ? anchor.parentElement : null;   // trailing 容器
+      if (!chip || !host) { restoreMarketChip(); return; }
+      if (!mktChipEl || !mktChipEl.isConnected) {
+        mktChipEl = document.createElement("span");
+        mktChipEl.className = "zu-mkt-chip";
+        mktChipEl.tabIndex = 0;
+        mktChipEl.addEventListener("keydown", function (e) { if (e.key === "Escape") hideMktTip(); });   // 键盘可达契约（同重置卡）
+        mktChipEl.addEventListener("mouseenter", function () { cancelMktHide(); var elT = this; zuChipHoverArm(elT, function () { showMktTip(elT); }); });   // 悬停门槛：路过不弹
+        mktChipEl.addEventListener("mouseleave", function () { zuChipHoverDisarm(mktChipEl); scheduleMktHide(); });   // 延迟收起：给指针移入详情卡留窗口
+        mktChipEl.addEventListener("focus", function () { showMktTip(this); });
+        mktChipEl.addEventListener("blur", function () { try { if (mktTip && mktTip.matches && mktTip.matches(":hover")) return; } catch (eH) { } hideMktTip(); });
+        mktChipEl.addEventListener("click", function () { hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" }); });
+        host.insertBefore(mktChipEl, anchor);
+      }
+      if (mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
+      var sig = chip.text;
+      if (mktChipEl.__zuSig !== sig) {
+        mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
+        mktChipEl.querySelector(".zu-mkt-chip-t").textContent = chip.text;   // 扩展文案纯文本直写
+        mktChipEl.__zuSig = sig;
+      }
+      mktChipEl.setAttribute("aria-label", L("行情：", "Market: ") + chip.text);
+      syncCtxLite(mktChipEl, bar.classList.contains("zu-light"));
+      mktChipEl.__zuM = chip;
+      if (mktTipFor === mktChipEl) showMktTip(mktChipEl);   // 悬停中随数据刷新；签名不变不重建
+    }
+    function restoreMarketChip() {
+      if (mktChipEl) {
+        if (mktTipFor === mktChipEl) hideMktTip();
+        mktChipEl.remove();
+        mktChipEl = null;
+      }
+    }
     function restoreCtxButton(btn) {
       if (!btn || !btn.isConnected) return;
       btn.removeAttribute("data-zusage-armed");

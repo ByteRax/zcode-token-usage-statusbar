@@ -1375,6 +1375,59 @@
     rstTip.style.display = "none";
     rstTipFor = null;
   }
+  /* ---------- v658 行情芯片详情卡（.zusage-mkt-tip）：浮层自绘、自管生命周期 ----------
+   * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即收；流式输出期间 v4-timeline ~120ms 连续
+   * 自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 实证：OPEN → 5ms scroll → 165ms CLOSE，
+   * 指针未离触发器、触发器零 DOM 变动；流式停止时对照气泡稳定存活）。芯片载荷由行情扩展
+   * 随 market-status.json 的 chip 字段下发（text/tooltip/mode），本卡只消费 tooltip 三行文本，
+   * 不依赖宿主 tooltip，滚动不收。卡体挂 .zusage-quota-tip 复用 boot 旧代清理链 + dispose 链。 */
+  var mktTip = document.createElement("div");
+  mktTip.className = "tip zusage-quota-tip zusage-mkt-tip";
+  mktTip.style.cssText = rateTip.style.cssText;
+  mktTip.style.maxWidth = "min(420px,calc(100vw - 24px))";
+  mktTip.style.display = "none";
+  document.body.appendChild(mktTip);
+  var mktTipFor = null;
+  var MKT_HIDE_DELAY_MS = 220;
+  var mktHideTimer = 0;
+  function showMktTip(el) {
+    if (typeof stale === "function" && stale()) { hideMktTip(); return; }
+    if (!el || !el.isConnected || !el.__zuM) { hideMktTip(); return; }
+    var chip = el.__zuM;
+    var line = mktTip.firstChild;
+    if (!line || line.nodeType !== 1) {
+      mktTip.innerHTML = '<style>.zusage-mkt-tip .mkt-line{white-space:pre-line;font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 2px);line-height:1.7;overflow-wrap:anywhere}</style><div class="mkt-line"></div>';
+      line = mktTip.querySelector(".mkt-line");
+    }
+    if (line.textContent !== chip.tooltip) line.textContent = chip.tooltip;   // 数据方纯文本，textContent 直写（不过 esc）
+    var dark = true;
+    try { dark = document.documentElement.classList.contains("dark"); } catch (e) { }
+    mktTip.classList.toggle("zu-light", !dark);
+    mktTip.style.display = "block";
+    var r = el.getBoundingClientRect(), tw = mktTip.offsetWidth, th = mktTip.offsetHeight;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var left = Math.max(8, Math.min(r.left, vw - tw - 8));
+    var top = r.top - th - 8;
+    if (top < 8) top = Math.min(r.bottom + 8, vh - th - 8);
+    mktTip.style.left = Math.round(left) + "px";
+    mktTip.style.top = Math.round(top) + "px";
+    mktTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
+  }
+  function scheduleMktHide() {
+    if (mktHideTimer) clearTimeout(mktHideTimer);
+    mktHideTimer = setTimeout(function () { mktHideTimer = 0; hideMktTip(); }, MKT_HIDE_DELAY_MS);
+  }
+  function cancelMktHide() {
+    if (mktHideTimer) { clearTimeout(mktHideTimer); mktHideTimer = 0; }
+  }
+  function hideMktTip() {
+    cancelMktHide();
+    mktTip.style.display = "none";
+    mktTipFor = null;
+  }
+  mktTip.addEventListener("mouseenter", cancelMktHide);   // 指针移入卡内保活（同重置卡/增强历史卡）
+  mktTip.addEventListener("mouseleave", scheduleMktHide);
   /* ---------- 增强历史面板：悬停增强按钮弹出（替代 v344 纯文字提示）。
    * 最近 3 条卡片 + 查看全部/清空；数据经 enhance-history-* 插件动作读写运行目录。
    * 纯文本渲染（esc），SVG 全部 currentColor；鼠标移入面板保活，移出延迟收起。 */

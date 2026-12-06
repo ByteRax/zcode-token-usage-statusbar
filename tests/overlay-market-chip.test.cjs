@@ -1,0 +1,76 @@
+'use strict';
+/* v658 行情芯片浮层自绘：接线契约锁 ——
+ * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即全局关闭，流式输出期间聊天时间线 ~120ms
+ * 连续自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 探针定案，详见 specs/market-architecture.md
+ * §4.5.1）。芯片通道改为：扩展把 buildChipText 产物随 market-status.json 的 chip 字段落盘 →
+ * marketSettings 帧整包携带 → 浮层在工具行 trailing 容器挂 .zu-mkt-chip + 自管生命周期
+ * 悬停详情卡。本文件锁住四层接线的源码契约；行为验收走真机 CDP（用户拍板第一优选通道）。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
+
+const SRC = readOverlaySource();
+const S01 = readOverlayPart('01-git-and-doc-tooltips.js');
+const S11 = readOverlayPart('11-instance-toolbar-chips.js');
+const S06 = readOverlayPart('06-instance-dom-and-styles.js');
+const S08 = readOverlayPart('08-instance-bridge-and-subrate.js');
+const S12 = readOverlayPart('12-instance-mount-and-boot.js');
+const extMain = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'zcode-token-usage-statusbar', 'extension-main.cjs'), 'utf8');
+const extMarket = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'zcode-token-usage-statusbar', 'extension-market.cjs'), 'utf8');
+const injectMain = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'zcode-token-usage-statusbar', 'inject-main.cjs'), 'utf8');
+
+test('[MKT-CHIP-1] 扩展侧：载荷随状态文件下发，插槽零写入，清单声明保留作回退位', () => {
+  assert.match(extMarket, /chip: chipBrief\(\)/, 'buildStatusFile 携带 chip 字段');
+  assert.match(extMarket, /function chipBrief\(\)/, 'chipBrief 载荷组装');
+  assert.match(extMarket, /lastChipBuilt && lastChipBuilt\.text === built\.text && lastChipBuilt\.tooltip === built\.tooltip\) return/, '同内容零写放大');
+  assert.doesNotMatch(extMarket, /chip_slot_update_failed/, '旧插槽写路径已撤（诊断键不复存在）');
+  assert.doesNotMatch(extMarket, /ctx\.slots\.update\(CHIP_ITEM_ID/, '不再写 composer.status 插槽');
+  // 清单声明保留：manifest 自检仍认 market-chip（向后兼容与未来回退位）
+  assert.match(extMarket, /x\.id === CHIP_ITEM_ID/, '清单自检仍引用 CHIP_ITEM_ID');
+  // 停用清理链不变：状态文件删除即带走 chip 载荷
+  assert.match(extMarket, /market-status\.json/, '状态文件名');
+});
+
+test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market', () => {
+  assert.match(injectMain, /req\.viewId === "market" \? "market"/, 'inject-main open-ext-view 白名单含 market');
+  assert.match(extMain, /req\.viewId === "market" \? "market"/, 'extension-main processOpenRequestFile 白名单含 market');
+  assert.match(extMain, /ctx\.views\.open\("market", "app"\)/, '扩展宿主打开 market 视图');
+});
+
+test('[MKT-CHIP-3] 浮层芯片：挂载/兜回/摘除与点击通道', () => {
+  assert.match(S11, /function syncMarketChip\(\)/, 'syncMarketChip 存在');
+  assert.match(S11, /function restoreMarketChip\(\)/, 'restoreMarketChip 存在');
+  assert.match(S11, /state\.marketSettings && state\.marketSettings\.status/, '载荷读 marketSettings.status.chip 链');
+  assert.match(S11, /st\.chip && typeof st\.chip === "object"/, 'chip 形状门');
+  assert.match(S11, /'\[data-testid="chat-model-select-trigger"\]'/, '锚点=模型选择触发按钮（trailing 容器）');
+  assert.match(S11, /host\.insertBefore\(mktChipEl, anchor\)/, '位置兜回：模型选择按钮之前');
+  assert.match(S11, /querySelector\("\.zu-mkt-chip-t"\)\.textContent = chip\.text/, '扩展文案 textContent 直写（纯文本不过 innerHTML）');
+  assert.match(S11, /requestHostAction\("nativeContext", "open-ext-view", \{ viewId: "market" \}\)/, '点击=open-ext-view market（open-market 命令同效）');
+  assert.match(S11, /zuChipHoverArm\(elT, function \(\) \{ showMktTip\(elT\); \}\)/, '悬停门槛：路过不弹');
+  // 三个既有对账点全部接线（数据点 ×2 + DOM 对账 ×1）
+  assert.equal(S08.split('syncMarketChip()').length - 1, 2, '08 分片两个数据点 reapply 接线');
+  assert.match(S12, /syncMarketChip\(\)/, '12 分片 DOM 对账点接线');
+});
+
+test('[MKT-CHIP-4] 浮层详情卡：自管生命周期，滚动不收', () => {
+  assert.match(S01, /var mktTip = document\.createElement\("div"\)/, '体级共享卡元素');
+  assert.match(S01, /zusage-mkt-tip/, '卡类名（复用 zusage-quota-tip 清理链之外的独立标记）');
+  assert.match(S01, /function showMktTip\(el\)/, 'showMktTip');
+  assert.match(S01, /function hideMktTip\(\)/, 'hideMktTip');
+  assert.match(S01, /MKT_HIDE_DELAY_MS = 220/, '延迟收起 220ms（指针移入卡内保活窗口）');
+  assert.match(S01, /line\.textContent !== chip\.tooltip\) line\.textContent = chip\.tooltip/, 'tooltip 纯文本直写');
+  assert.match(S01, /mktTip\.addEventListener\("mouseenter", cancelMktHide\)/, '卡内悬停保活');
+  // 修复本质：卡的生命周期不挂任何 scroll 监听（宿主 Radix 的滚动即收行为不进浮层链）
+  assert.doesNotMatch(S01, /mktTip[\s\S]{0,400}?addEventListener\("scroll"/, 'mktTip 不挂 scroll 监听');
+  assert.doesNotMatch(S01, /addEventListener\("scroll", cancelMktHide\)/, '滚动不收卡');
+});
+
+test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随批顺延', () => {
+  assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
+  assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
+  assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
+  assert.match(S06, /var VERSION = "v658";/, 'VERSION 随批次顺延');
+  assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
+});

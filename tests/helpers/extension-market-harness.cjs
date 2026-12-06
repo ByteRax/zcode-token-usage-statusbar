@@ -123,8 +123,12 @@ function createCtx(opts = {}) {
     try { return JSON.parse(fs.readFileSync(path.join(runtimeDir, "market-config.json"), "utf8")); }
     catch { return null; }
   }
+  function readStatusFile() {
+    try { return JSON.parse(fs.readFileSync(path.join(runtimeDir, "market-status.json"), "utf8")); }
+    catch { return null; }
+  }
   return { ctx, store, settingsListeners, slotUpdates, logLines, openedViews, registeredViews, registeredCommands, registrationDisposables, workbenchCalls,
-    runtimeDir, dataPath, writeConfigFile, readConfigFile,
+    runtimeDir, dataPath, writeConfigFile, readConfigFile, readStatusFile,
     credentialPath: path.join(dataPath, "market", "credential.json"),
     writeCredentialFile(token) {
       fs.mkdirSync(path.join(dataPath, "market"), { recursive: true });
