@@ -528,10 +528,13 @@ class Fixture(object):
         return mid, uri
 
     def mention(self, session_name, path, text, start_line=1, total_lines=None, truncated=False, relative=False):
-        """签名 3 / 5 / 6：提示词里的文件引用（inline，预览文本在内）。返回 (message_id, url)。"""
-        url = path if not relative else os.path.basename(path)
+        """签名 3 / 5：提示词里的文件引用（inline + `source`，预览文本在内）。`relative=True` 是签名 6：
+        小文本全文内嵌（`resolvedInlineTextAttachment`，没有 `source`）。返回 (message_id, url)。"""
+        url = path
         metadata = {"originalUrl": path, "sizeBytes": len(text.encode("utf-8")), "storageKind": "inline"}
         if relative:
+            # `url` 是宿主的占位符 `attachment.path`：用户给的是相对路径时它就是相对路径
+            metadata["recoverability"] = "provider_ready"
             metadata["preview"] = {"text": text, "truncated": truncated, "originalBytes": len(text.encode("utf-8"))}
             body = {"type": "file", "mime": "text/plain", "filename": os.path.basename(path), "url": url, "metadata": metadata}
         else:
@@ -653,7 +656,7 @@ def build_default(root, legacy=False):
     fx.mention("alpha-main", fx.real_file("alpha-notes", "alpha/notes.txt", "line one\nline two\n"), "line one\nline two\n", total_lines=2)
     fx.mention("alpha-main", fx.real_file("alpha-big", "alpha/big.py", "x = 1\n" * 50), "x = 1\n" * 10, total_lines=50, truncated=True)
     fx.local_ref("alpha-main", fx.real_file("alpha-archive", "alpha/archive.zip", b"PK\x03\x04synthetic"), 18)
-    fx.mention("alpha-main", "docs/readme.md", "# synthetic readme\n", relative=True)   # 签名 6：相对路径 inline
+    fx.mention("alpha-main", "docs/readme.md", "# synthetic readme\n", relative=True)   # 签名 6：全文内嵌，url 是相对路径
     fx.tool_image_with_source("alpha-main", "diagram", "diagram.png", tiny_png(4, 4))
     fx.session("alpha-fork", task_type="fork", parent=fx.sessions["alpha-main"])
     parent_msg = fx._con.execute("select id from message where session_id = ? order by sequence limit 1",

@@ -157,6 +157,7 @@
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
       "plugins/zcode-token-usage-statusbar/market_mcp.py",
+      "plugins/zcode-token-usage-statusbar/assets_query.py",
       "plugins/zcode-token-usage-statusbar/fastfetch-manager.cjs",
       "plugins/zcode-token-usage-statusbar/mobile-relay.cjs",
       "plugins/zcode-token-usage-statusbar/hooks/hooks.json",

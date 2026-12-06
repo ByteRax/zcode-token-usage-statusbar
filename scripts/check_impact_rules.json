@@ -29,6 +29,9 @@
     ".zcode/rules/repo-workflow.md",
     ".zcode/skills/zcode-github-release/**",
     "docs/SKILL-INSTALL.md",
+    "specs/session-assets.md",
+    "specs/session-assets-data.md",
+    "specs/session-assets-host-facts.md",
     "specs/ui-design-system.md"
   ],
   "full_fallback_globs": [
@@ -930,16 +933,44 @@
       "id": "fam_helper_session_assets",
       "dependency_group": "helper_session_assets",
       "source_globs": [
-        "tests/helpers/session_assets_fixture.py"
+        "tests/helpers/session_assets_fixture.py",
+        "tests/helpers/session_assets_case.py"
       ],
       "required_quick": [],
       "node_patterns": [],
       "python_patterns": [
         "tests/test_session_assets_fixture.py",
-        "tests/test_fixture_portability.py"
+        "tests/test_fixture_portability.py",
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "会话资源中心的合成库夹具与其契约测试消费者闭包"
+      "reason": "会话资源中心的合成库夹具与测试底座：全部数据层回归钉都经它们加载"
+    },
+    {
+      "id": "fam_session_assets_data",
+      "dependency_group": "session_assets_data",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/assets_query.py",
+        "specs/session-assets.md",
+        "specs/session-assets-data.md",
+        "specs/session-assets-host-facts.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_assets_resolver.py",
+        "tests/test_assets_scope.py",
+        "tests/test_assets_index.py",
+        "tests/test_assets_serve.py",
+        "tests/test_ro_db_uri.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "会话资源中心的数据层（插件目录直跑的 worker）：模块、总纲 / 数据分册 / 宿主事实三份规格与锁定它们契约的回归钉；只读连接矩阵登记了该入口，模块是插件专有分发文件"
     }
   ]
 }
