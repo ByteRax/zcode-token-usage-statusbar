@@ -68,7 +68,8 @@ function demoSource(o = {}) {
         api: { parse, version: () => ${version},
           arm(ms) { return setTimeout(() => { ticks++; }, ms); },
           ticks: () => ticks, alive: () => active !== null && active.alive(),
-          run(cmd, cb) { return execFile(cmd, [], {}, cb); } },
+          run(cmd, cb) { return execFile(cmd, [], {}, cb); },
+          hang() { return new Promise((resolve) => { ctl.release = resolve; }); } },
       };
     },
   };`;
@@ -162,6 +163,18 @@ test("staticGuard accepts a well-formed domain (including tricky literals) and r
   assert.equal(staticGuard({ name: FILE, text: "\n'use strict';\nconst a = 1;\n" }), null);
 });
 
+test("staticGuard refuses host capabilities that are not bound to the generation (timers, child process entry points)", () => {
+  const guard = (text) => staticGuard({ name: FILE, text });
+  const bound = '"use strict";\nconst { LOG, setTimeout, clearTimeout, spawn, deps: { tag, ctl } } = __zusageBind(module);\n';
+  assert.equal(guard(bound + 'function f() { const t = setTimeout(g, 1); clearTimeout(t); return spawn("x", []); }\n'), null);
+  assert.match(guard('"use strict";\nfunction f() { return setTimeout(g, 1); }\n'), /宿主能力未经绑定：setTimeout/);
+  assert.match(guard('"use strict";\nconst { LOG } = __zusageBind(module);\nfunction f() { return execFile("git", []); }\n'), /宿主能力未经绑定：execFile/);
+  assert.match(guard(bound.replace("setTimeout, ", "") + 'const t = setInterval(g, 1);\n'), /宿主能力未经绑定：setInterval/);
+  assert.match(guard('"use strict";\nfunction f() { return Promise.resolve().then(() => queueMicrotask(g)); }\n'), /宿主能力未经绑定：queueMicrotask/);
+  // 合法形近：作用域成员访问、模板与注释里的同名词、绑定名当值传递
+  assert.equal(guard(bound + 'function f(s) { s.setTimeout(g, 1); const q = `setTimeout(x)`; /* setTimeout(1) */ const o = { at: setTimeout }; return o; }\n'), null);
+});
+
 test("staticGuard flags missing strict mode, top-level side effects and forbidden calls", () => {
   const guard = (text) => staticGuard({ name: FILE, text });
   assert.match(guard("const a = 1;\n"), /"use strict"/);
@@ -246,6 +259,45 @@ test("createScope: nothing registers before activate; quiesced and disposed gene
   const late = [];
   scope.addDisposer(() => late.push(1));
   assert.deepEqual(late, [1], "释放后补登记的释放器立即执行");
+});
+
+test("createScope.watch gates the fs.watch callback like timers: a closed or disposed generation is not woken by late events", () => {
+  let listener = null;
+  const scope = createScope(3, { timers: fakeTimers(), fs: { watch: (dir, opts, l) => { listener = l; return { close() {} }; } } });
+  scope._arm();
+  let hits = 0;
+  scope.watch("/repo", {}, () => { hits++; });
+  listener("rename", "a.js");
+  assert.equal(hits, 0, "装配期（门控关闭）事件不执行");
+  scope._open();
+  listener("rename", "a.js");
+  assert.equal(hits, 1);
+  scope._quiesce();
+  listener("rename", "a.js");
+  assert.equal(hits, 1, "排水期迟到事件不执行");
+  scope.dispose("test");
+  listener("rename", "a.js");
+  assert.equal(hits, 1);
+});
+
+test("createScope.opTimeout still fires while a generation is quiesced (an accepted operation must finish) and is cleared on dispose", () => {
+  const timers = fakeTimers();
+  const scope = createScope(5, { timers, fs: {} });
+  scope._arm(); scope._open();
+  let work = 0, lockRetry = 0;
+  const workTimer = scope.setTimeout(() => { work++; }, 50);
+  const opTimer = scope.opTimeout(() => { lockRetry++; }, 25);
+  scope._quiesce();
+  timers.fire(workTimer);
+  timers.fire(opTimer);
+  assert.equal(work, 0, "排新工作的定时器：排水期不执行");
+  assert.equal(lockRetry, 1, "操作内定时器：排水期照常触发");
+  assert.equal(scope.opTimeout(() => {}, 1), 0, "排水期新登记的操作定时器被丢弃");
+  scope._reopen();
+  const late = scope.opTimeout(() => { lockRetry++; }, 5);
+  scope.dispose("test");
+  assert.equal(timers.fire(late), false, "释放时操作定时器一并清除");
+  assert.equal(scope.counts().timeouts, 0);
 });
 
 test("createScope.track + idle settle with the tracked operation; once listeners fire a single time", async () => {
@@ -552,6 +604,25 @@ test("[H17] in-flight work is drained before the switch and whitelisted state cr
   assert.deepEqual(f.logs.filter((l) => l.startsWith("LOG import")), ['LOG import {"stateVersion":1,"state":{"note":"from-v1","alive":false}}']);
 });
 
+test("[H17] a routed call is an in-flight operation of the active generation: a domain draining on scope.idle() waits for it", async (t) => {
+  const f = fixture(t, { drainMs: 1500 });
+  f.write(demoSource({ version: "v1", activate: "ctl.scope = scope;", quiesce: "return ctl.scope.idle();" }));
+  f.rt.boot();
+  const call = f.rt.invoke("demo", "hang");
+  await turns(5);
+  const v2 = demoSource({ version: "v2", activate: "ctl.scope = scope;", quiesce: "return ctl.scope.idle();" });
+  f.write(v2); f.ready(v2); f.rt.tick();
+  assert.equal(f.ev().state, "DRAINING");
+  await turns(300);
+  assert.equal(f.ev().state, "DRAINING", "路由进来的在途调用没结束：排水继续等，不切换");
+  assert.equal(f.rt.callSync("demo", "version"), "v1", "排水期间仍是旧代在服务");
+  f.ctl.release("done");
+  assert.equal(await call, "done", "已受理的调用按原合同完成");
+  const st = await settle(f.rt);
+  assert.equal(st.generation, 2);
+  assert.equal(f.rt.callSync("demo", "version"), "v2");
+});
+
 test("[H17] invoke during an in-flight transaction waits for it and then reaches the new generation", async (t) => {
   const f = fixture(t);
   f.write(demoSource({ version: "v1", quiesce: GATED_QUIESCE }));
@@ -564,6 +635,26 @@ test("[H17] invoke during an in-flight transaction waits for it and then reaches
   assert.equal(answered, null, "事务在途时不抢答");
   f.ctl.gate();
   assert.equal(await pending, "v2");
+});
+
+test("[H17] invokeNow (cleanup routes) does not wait for an in-flight transaction: it reaches the old generation while it drains", async (t) => {
+  const f = fixture(t);
+  f.write(demoSource({ version: "v1", quiesce: GATED_QUIESCE }));
+  f.rt.boot();
+  const v2 = demoSource({ version: "v2" });
+  f.write(v2); f.ready(v2); f.rt.tick();
+  assert.equal(f.ev().state, "DRAINING");
+  assert.deepEqual(await f.rt.invokeNow("demo", "parse", ["x"]), { version: "v1", tag: "kernel-tag", value: 1 }, "清理类调用立即到达排水中的旧代");
+  let answered = null;
+  const queued = f.rt.invoke("demo", "version").then((v) => { answered = v; });
+  await turns(5);
+  assert.equal(answered, null, "普通路由仍然等事务");
+  f.ctl.gate();
+  await queued;
+  assert.equal(answered, "v2");
+  assert.deepEqual(await f.rt.invokeNow("demo", "parse", ["x"]), { version: "v2", tag: "kernel-tag", value: 1 }, "事务结束后交给在用的新代");
+  await assert.rejects(f.rt.invokeNow("demo", "nope"), /不可用/);
+  await assert.rejects(f.rt.invokeNow("unregistered", "parse", ["x"]), /组未登记/);
 });
 
 test("[H22] repeated same digest is a no-op; a stale epoch is refused", async (t) => {

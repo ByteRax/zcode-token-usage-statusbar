@@ -27,7 +27,7 @@ const TX_MEMORY = 64;                     // 每组记住的已处理事务数�
 const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/;   // 白名单文件名：单段，无路径分隔符
 const GROUP_ID_RE = /^[a-z][a-z0-9-]*$/;
 const TX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const IMPLICIT = new Set(["scope", "deps", "runtimeDir", "abi", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]);
+const IMPLICIT = new Set(["scope", "deps", "runtimeDir", "abi", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "opTimeout"]);
 const TRACKED_SERVICES = new Set(["execFile", "spawn"]);   // 声明后交给域的是代际跟踪版
 const TERMINAL = "SHUTTING_DOWN";   // 终止态：不再激活、不再销账
 
@@ -107,6 +107,16 @@ const FORBIDDEN = [
   [/(?<![\w$.])globalThis\s*\.\s*[A-Za-z_$][\w$]*\s*(?:=[^=]|\+\+|--|\+=|-=|\|\|=|&&=|\?\?=)/, "写 globalThis"],
 ];
 const TOP_LEVEL_OK = /^(?:const\s|let\s|var\s|function\s|async\s+function\s|class\s|module\.exports|\})/;
+/* 宿主能力必须经绑定取得：定时器归代际作用域回收，子进程入口归代际跟踪；直接用全局同名函数会绕开资源账本
+ * （换代后定时器照跑、子进程成孤儿）。只有绑定语句 const { … } = __zusageBind(module); 里列出的名字才算已绑定。 */
+const CAPABILITIES = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "queueMicrotask",
+  "execFile", "execFileSync", "exec", "execSync", "spawn", "spawnSync", "fork"];
+function boundNames(stripped) {
+  const m = /^[ \t]*(?:const|let|var)[ \t]*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}[ \t]*=[ \t]*__zusageBind[ \t]*\([ \t]*module[ \t]*\)[ \t]*;/m.exec(stripped);
+  const names = new Set();
+  if (m) for (const token of m[1].match(/[A-Za-z_$][\w$]*\s*:?/g) || []) if (!token.endsWith(":")) names.add(token.trim());
+  return names;
+}
 /* 静态守卫：首条语句必须是 "use strict"；顶层只允许声明；无禁用写法。返回违规说明或 null。 */
 function staticGuard(file) {
   const head = file.text.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*/, "");
@@ -117,6 +127,10 @@ function staticGuard(file) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line && !/^\s/.test(line) && !TOP_LEVEL_OK.test(line)) return "顶层副作用语句（第 " + (i + 1) + " 行）";
+  }
+  const bound = boundNames(stripped);
+  for (const cap of CAPABILITIES) {
+    if (!bound.has(cap) && new RegExp("(?<![\\w$.])" + cap + "(?![\\w$])").test(stripped)) return "宿主能力未经绑定：" + cap;
   }
   return null;
 }
@@ -146,6 +160,14 @@ function createScope(gen, env) {
       return id;
     },
     clearTimeout(id) { r.timeouts.delete(id); env.timers.clearTimeout(id); },
+    /* 操作内定时器：已受理操作自己的有界等待（锁重试等）。排水期照常触发——在途操作必须走得完；
+     * 仍登记在册，释放时一并清除。排新工作的定时器用 setTimeout。 */
+    opTimeout(fn, ms, ...rest) {
+      if (!admit("timer")) return 0;
+      const id = env.timers.setTimeout(() => { r.timeouts.delete(id); fn(...rest); }, ms);
+      r.timeouts.add(id);
+      return id;
+    },
     setInterval(fn, ms, ...rest) {
       if (!admit("interval")) return 0;
       const id = env.timers.setInterval(() => { if (alive()) fn(...rest); }, ms);
@@ -155,7 +177,8 @@ function createScope(gen, env) {
     clearInterval(id) { r.intervals.delete(id); env.timers.clearInterval(id); },
     watch(dir, opts, listener) {
       if (!admit("fs.watch")) return null;
-      const w = env.fs.watch(dir, opts, listener);
+      /* 回调按代际门控（与定时器、监听同款）：fs.watch 的事件不经过事件发射器，关门后旧代不应再被它唤醒 */
+      const w = env.fs.watch(dir, opts, (a, b) => { if (alive()) listener(a, b); });
       r.watchers.add(w);
       return w;
     },
@@ -250,6 +273,7 @@ function makeContext(rec, scope, env) {
   Object.assign(base, {
     scope, runtimeDir: env.here, abi: ABI,
     setTimeout: (fn, ms, ...a) => scope.setTimeout(fn, ms, ...a),
+    opTimeout: (fn, ms, ...a) => scope.opTimeout(fn, ms, ...a),   // 已受理操作自己的有界等待：排水期照常触发
     clearTimeout: (id) => scope.clearTimeout(id),
     setInterval: (fn, ms, ...a) => scope.setInterval(fn, ms, ...a),
     clearInterval: (id) => scope.clearInterval(id),
@@ -287,7 +311,7 @@ function createMainRuntime(env) {
   const canPersist = () => typeof fs.mkdirSync === "function" && typeof fs.writeFileSync === "function" && typeof fs.renameSync === "function";
   const runtimeInstanceId = crypto.randomBytes(8).toString("hex");
   const recs = [], byId = new Map(), owner = new Map();
-  let genCounter = 0, seqCounter = 0, rtState = "ACTIVE", booted = false;   // gen：在用代际号（切换时分配）；seq：候选序号
+  let seqCounter = 0, rtState = "ACTIVE", booted = false;   // seq：候选序号（全局）；在用代际号 gen 按组各数各的（切换时分配）
   for (const g of env.groups) {
     if (!g || typeof g.id !== "string" || !GROUP_ID_RE.test(g.id)) throw new Error("main runtime: 非法的组 id");
     if (byId.has(g.id)) throw new Error("main runtime: 组 id 重复：" + g.id);
@@ -307,7 +331,7 @@ function createMainRuntime(env) {
     const rec = { id: g.id, files: g.files.slice(), services: new Set(g.services || []), deps: g.deps || {},
       drainMs: g.drainMs > 0 ? g.drainMs : 10000, drainTimeout: g.drainTimeout || "defer",
       active: null, state: "DISABLED", disabledReason: "尚未启动", pending: null, tx: null, lastEpoch: 0, lastOutcome: null,
-      failedTx: null, deferCount: 0, deferTicks: 0, seen: [], logKey: "", logUntil: 0, logBackoff: 15000, deployedDigest: null };
+      failedTx: null, deferCount: 0, deferTicks: 0, seen: [], logKey: "", logUntil: 0, logBackoff: 15000, deployedDigest: null, genCounter: 0 };
     recs.push(rec); byId.set(g.id, rec);
   }
   const genRoot = nodePath.join(here, ".main-gen");
@@ -527,7 +551,7 @@ function createMainRuntime(env) {
     if (cand.inst.importState && prev && prev.stateVersion === cand.exports.stateVersion) cand.inst.importState(prev);
     cand.scope._arm();
     cand.inst.activate(cand.scope);
-    cand.gen = ++genCounter;   // 代际号只增不减；没走到切换的候选不占号
+    cand.gen = ++rec.genCounter;   // 各组的代际号只增不减；没走到切换的候选不占号
     rec.active = cand;
     cand.activeSince = Date.now();
     cand.scope._open();
@@ -784,17 +808,28 @@ function createMainRuntime(env) {
   }
   const unavailable = (rec, id, method) => "主进程域 " + id + "." + method + " 不可用：" +
     (rec ? (rtState === TERMINAL ? "宿主正在退出" : (rec.state === "DEGRADED" ? rec.disabledReason : rec.state === "DISABLED" ? rec.disabledReason : "无在用代际")) : "组未登记");
+  /* 把一次调用交给此刻的在用代。经路由进来的调用一律记为在用代的在途操作：域的 quiesce 返回
+   * scope.idle() 即可等它们自然结束。 */
+  function dispatch(rec, id, method, args) {
+    if (rtState === TERMINAL) return Promise.reject(new Error(unavailable(rec, id, method)));
+    const inst = rec && rec.active && !rec.active.disposed ? rec.active.inst : null;
+    const fn = inst && inst.api ? inst.api[method] : undefined;
+    if (typeof fn !== "function") return Promise.reject(new Error(unavailable(rec, id, method)));
+    try {
+      const p = Promise.resolve(fn.apply(inst.api, args || []));
+      rec.active.scope.track(p);
+      return p;
+    } catch (e) { return Promise.reject(e); }
+  }
   /* 稳定路由入口：恒转发给当前在用代；事务在途时等它结束（成功走新代，回退走旧代）。 */
   function invoke(id, method, args) {
     const rec = byId.get(id);
-    const run = () => {
-      if (rtState === TERMINAL) return Promise.reject(new Error(unavailable(rec, id, method)));
-      const inst = rec && rec.active && !rec.active.disposed ? rec.active.inst : null;
-      const fn = inst && inst.api ? inst.api[method] : undefined;
-      if (typeof fn !== "function") return Promise.reject(new Error(unavailable(rec, id, method)));
-      try { return Promise.resolve(fn.apply(inst.api, args || [])); } catch (e) { return Promise.reject(e); }
-    };
-    return rec && rec.tx ? rec.tx.then(run, run) : run();
+    return rec && rec.tx ? rec.tx.then(() => dispatch(rec, id, method, args), () => dispatch(rec, id, method, args)) : dispatch(rec, id, method, args);
+  }
+  /* 清理类路由（窗口销毁等）不等在途事务，立即交给此刻的在用代：排水中的旧代仍持有本域的在途表，
+   * 排到事务之后才执行的话，已销毁窗口的查询会一直拖到排水时限。 */
+  function invokeNow(id, method, args) {
+    return dispatch(byId.get(id), id, method, args);
   }
   function callSync(id, method, args) {
     const rec = byId.get(id);
@@ -821,6 +856,7 @@ function createMainRuntime(env) {
       writeEvidence();
     },
     invoke,
+    invokeNow,
     callSync,
     status: (id) => { const rec = byId.get(id); if (!rec) throw new Error("组未登记：" + String(id)); return groupEvidence(rec); },
     evidence,
