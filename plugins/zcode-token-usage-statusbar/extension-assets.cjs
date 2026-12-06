@@ -1393,16 +1393,9 @@ function createAssetsMount(ctx, deps) {
     return id;
   }
 
-  /* select 用后即删（一次有效）；游标用 peek（翻页后旧游标按自身到期时间存活） */
-  function takeHandle(id) {
-    if (typeof id !== "string" || !HANDLE_ID_RE.test(id)) return null;
-    const entry = handleTable.get(id);
-    if (!entry) return null;
-    handleTable.delete(id);
-    if (entry.expiresAt < now()) return null;
-    return entry;
-  }
-
+  /* 句柄一律先 peek：到期即删并回 null；调用方验明类属（令牌 / 游标）之后再决定要不要消费。
+   * 令牌用后即删（一次有效）；游标从不消费（翻页后旧游标按自身到期时间存活）。
+   * 不做成「先删再验类」：那样把游标误传给 select_scope 也会把它烧掉，「加载更多」随之静默失效 */
   function peekHandle(id) {
     if (typeof id !== "string" || !HANDLE_ID_RE.test(id)) return null;
     const entry = handleTable.get(id);
@@ -1564,10 +1557,11 @@ function createAssetsMount(ctx, deps) {
     }
     const rec = instanceFor(call);
     if (!rec) return { error: { code: "unavailable" } };
-    const entry = takeHandle(input.scopeToken);
+    const entry = peekHandle(input.scopeToken);
     if (!entry || (entry.type !== "token-project" && entry.type !== "token-session")) {
-      return { error: { code: "expired" } };
+      return { error: { code: "expired" } };   // 不是令牌（含误传的游标）：不消费，原样留在表里
     }
+    handleTable.delete(input.scopeToken);   // 令牌到此才消费：权威校验通不过也算用过
     const validated = await validateScope(entry.scope);
     if (!validated.ok) return { error: { code: validated.error } };
     if (deactivated) return { error: { code: "unavailable" } };

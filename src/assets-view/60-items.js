@@ -207,10 +207,13 @@
         var value = asset.availability;
         return saI18n.t("core.avail." + (SA_AVAIL_LABELS.indexOf(value) >= 0 ? value : "unknown"));
       },
-      /* 「不可用」= 已知不可用。`unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），
-         按不可用处置会让没核对过的引用全挂警示（真机取证：勾上「显示文件引用」后视图栏把它们全计入了「N 个不可用」） */
+      /* 「不可用」= 已知不可用的四种，一张白名单，与数据层 `availability=unavailable` 筛选逐字对齐（视图栏的计数也走它）。
+         `unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），按不可用处置会让没核对过的
+         引用全挂警示（真机取证：勾上「显示文件引用」后视图栏把它们全计入了「N 个不可用」）。写成白名单而不是
+         「不是 available 也不是 unknown」：两处口径跟着数据层的表走，数据层以后多出一种可用性取值时不会悄悄分叉 */
+      unavailableKinds: { missing: true, denied: true, changed: true, unsupported: true },
       isUnavailable: function (asset) {
-        return asset.availability !== "available" && asset.availability !== "unknown";
+        return Object.prototype.hasOwnProperty.call(saItems.unavailableKinds, asset.availability) === true;
       },
       buildRow: function (row, index) {
         var s = saStore.state;

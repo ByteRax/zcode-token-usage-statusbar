@@ -287,6 +287,8 @@ artifact id；inline 的读取方式）、声明的元数据（mime、字节数�
   不早于它）、`agent`（`any` 缺省 / `only`：任一引用带 `agentRole`）、`query`（名称的子串匹配，大小写不敏感，
   ≤ 200 字符，超出拒绝而不截断）。取值一律枚举校验，未知值 → `invalid_input`。
   `source` / `storage` / `session` / `archived` / `agent` 按「实体的任一引用满足」匹配。筛选先于分页。
+  实体可用性（§5.7）只会取 `available` / `unknown` / `changed` / `unsupported` / `missing` / `denied`，不出 `remote`
+  （远端成员整体排除，`remote` 只是排除原因）；页面侧的不可用白名单与上面四个取值逐字对齐。
 - `sort`：`recent`（最近引用时间降序，缺省）、`name`（大小写折叠后升序）、`size`（字节数降序，未知在最后）、`type`。
 - `limit`：1 ～ 60，缺省 60。**全序** = （排序键, `assetId`）；keyset 游标是「上一页最后一项的全序位置」。
 - 游标是 base64url 的 JSON 加进程密钥的 HMAC 签名（签名不对或不合法 → `invalid_input/bad_cursor`——签名先验，

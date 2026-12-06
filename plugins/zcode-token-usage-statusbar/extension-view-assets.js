@@ -1106,16 +1106,22 @@
         if (mime === "text/html" || mime === "image/svg+xml") return "metadata";
         return /^text\//.test(mime) || mime === "application/json" ? "text" : "metadata";
       },
+      /* 解不出回 null、不抛：调用方在 Promise 回调里同步调它，抛出去就是一条没人接的拒绝。worker 发的 base64 由
+       * 标准库生成，正常走不到这里 */
       b64ToBytes: function (b64) {
         var text = String(b64 || "");
         var out = new Uint8Array(Math.floor(text.length * 3 / 4));
         var at = 0;
-        for (var i = 0; i < text.length; i += 8192) {
-          var chunk = atob(text.slice(i, i + 8192));
-          for (var j = 0; j < chunk.length; j += 1) {
-            out[at] = chunk.charCodeAt(j);
-            at += 1;
+        try {
+          for (var i = 0; i < text.length; i += 8192) {
+            var chunk = atob(text.slice(i, i + 8192));
+            for (var j = 0; j < chunk.length; j += 1) {
+              out[at] = chunk.charCodeAt(j);
+              at += 1;
+            }
           }
+        } catch (err) {
+          return null;
         }
         return out.subarray(0, at);
       },
@@ -2311,8 +2317,8 @@
         /* 视图栏 */
         var byAvailability = s.collectionCounts && s.collectionCounts.byAvailability ? s.collectionCounts.byAvailability : {};
         var unavailable = 0;
-        /* 与「不可用」筛选同一口径：已知不可用才算，`unknown`（引用核对前的常态）不算 */
-        Object.keys(byAvailability).forEach(function (key) { if (key !== "available" && key !== "unknown") unavailable += byAvailability[key]; });
+        /* 与「不可用」筛选同一口径：已知不可用的四种才算（表在 saItems.unavailableKinds，与数据层同一张） */
+        Object.keys(byAvailability).forEach(function (key) { if (saItems.isUnavailable({ availability: key })) unavailable += byAvailability[key]; });
         var result = s.listLoaded || s.items.length
           ? t("core.result", { shown: s.items.length, total: s.filteredCount, layout: t("core.layout." + s.layout) })
           : "";
@@ -2924,10 +2930,13 @@
         var value = asset.availability;
         return saI18n.t("core.avail." + (SA_AVAIL_LABELS.indexOf(value) >= 0 ? value : "unknown"));
       },
-      /* 「不可用」= 已知不可用。`unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），
-         按不可用处置会让没核对过的引用全挂警示（真机取证：勾上「显示文件引用」后视图栏把它们全计入了「N 个不可用」） */
+      /* 「不可用」= 已知不可用的四种，一张白名单，与数据层 `availability=unavailable` 筛选逐字对齐（视图栏的计数也走它）。
+         `unknown` 是文件引用核对前的常态（数据分册 §5.7、§8：核对后没变也回到 unknown），按不可用处置会让没核对过的
+         引用全挂警示（真机取证：勾上「显示文件引用」后视图栏把它们全计入了「N 个不可用」）。写成白名单而不是
+         「不是 available 也不是 unknown」：两处口径跟着数据层的表走，数据层以后多出一种可用性取值时不会悄悄分叉 */
+      unavailableKinds: { missing: true, denied: true, changed: true, unsupported: true },
       isUnavailable: function (asset) {
-        return asset.availability !== "available" && asset.availability !== "unknown";
+        return Object.prototype.hasOwnProperty.call(saItems.unavailableKinds, asset.availability) === true;
       },
       buildRow: function (row, index) {
         var s = saStore.state;
@@ -3486,6 +3495,7 @@
       /* base64 → 位图 → Canvas 缩到长边 320 → WebP 0.85（超 128 KiB 降 0.6，仍超缩到长边 200；再超判过大）→ 对象地址 */
       decode: function (data) {
         var bytes = saUtil.b64ToBytes(data.data);
+        if (!bytes) return Promise.reject("unavailable");   // base64 不合法（契约外）：按「暂不可用」占位
         return saThumbs.bitmap(saUtil.bytesToBlob(bytes, data.mime)).then(function (source) {
           function scaled(edge) {
             var canvas = document.createElement("canvas");
@@ -3840,7 +3850,9 @@
         return saUtil.el("div", "sa-lb-note", { text: text });
       },
       imageView: function (data) {
-        var blob = saUtil.bytesToBlob(saUtil.b64ToBytes(data.data), data.mime);
+        var bytes = saUtil.b64ToBytes(data.data);
+        if (!bytes) { saLightbox.status("error", "preview.reason.undecodable"); return; }   // base64 不合法（契约外）：按解不开处理
+        var blob = saUtil.bytesToBlob(bytes, data.mime);
         var url = URL.createObjectURL(blob);
         var seq = saLightbox.seq;
         saLightbox.url = url;

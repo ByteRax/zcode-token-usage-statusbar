@@ -118,6 +118,36 @@ test('工具回 artifact_missing（列表之后文件没了）才占位「原文
   assert.ok(note.indexOf('无法解码') < 0, '不写成解码失败：' + note);
 });
 
+test('工具回包的 base64 不合法（契约外）：缩略图占位「缩略图暂不可用」、预览写「无法解码这张图片」，不抛没人接的拒绝', async () => {
+  // 对抗审查（P3 第一轮）：浏览器的 atob 对非法字符抛错，而缩略图与预览都是在 Promise 回调里同步调它的——
+  // 抛出去就是一条没人接的拒绝，卡片的占位也不更新。今天不可达（worker 的 base64 由标准库生成），补兜底。
+  const bad = 'iVBORw0KGgo***not-base64***';
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const thumbs = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => Object.assign(thumbOk(), { data: bad }) }));
+    thumbs.advance(32);
+    await flush();
+    const note = mediaOf(thumbs, 'a0').textContent;
+    assert.ok(note.indexOf('缩略图暂不可用') >= 0, '缩略图按「暂不可用」占位：' + note);
+    assert.equal(thumbs.urls.live.size, 0, '没有建出对象地址');
+
+    const lightbox = await boot(listTools([imageAsset(1)], {
+      assets_preview: () => previewOk('image', { data: bad, mime: 'image/png', sizeBytes: 64, width: 1280, height: 640 }),
+    }));
+    await openBy(lightbox, 'a1');
+    const shown = lightbox.q(LB_BODY).textContent;
+    assert.ok(shown.indexOf('无法解码这张图片') >= 0, '预览按解不开处理：' + shown);
+    assert.equal(lightbox.urls.live.size, 0, '没有建出对象地址');
+    assert.equal(lightbox.el('sa-lb-zoom-in').disabled, true, '没有图就没有缩放');
+    assert.ok(lightbox.q(LB_BODY + ' [data-sa-action="lb-retry"]') !== null, '留重试');
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+  assert.equal(unhandled, 0, '没有未处理的拒绝');
+});
+
 test('成功的缩略图走 320 长边与 WebP 0.85 一档；同一资源再挂载走缓存，地址不重建', async () => {
   const view = await boot(listTools([imageAsset(0)], { assets_thumbnail: () => thumbOk() }));
   view.advance(16);

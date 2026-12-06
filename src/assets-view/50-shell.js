@@ -185,8 +185,8 @@
         /* 视图栏 */
         var byAvailability = s.collectionCounts && s.collectionCounts.byAvailability ? s.collectionCounts.byAvailability : {};
         var unavailable = 0;
-        /* 与「不可用」筛选同一口径：已知不可用才算，`unknown`（引用核对前的常态）不算 */
-        Object.keys(byAvailability).forEach(function (key) { if (key !== "available" && key !== "unknown") unavailable += byAvailability[key]; });
+        /* 与「不可用」筛选同一口径：已知不可用的四种才算（表在 saItems.unavailableKinds，与数据层同一张） */
+        Object.keys(byAvailability).forEach(function (key) { if (saItems.isUnavailable({ availability: key })) unavailable += byAvailability[key]; });
         var result = s.listLoaded || s.items.length
           ? t("core.result", { shown: s.items.length, total: s.filteredCount, layout: t("core.layout." + s.layout) })
           : "";

@@ -436,6 +436,12 @@ test("D 反例：过期令牌与过期游标（超过十分钟）→ expired；�
   // 互斥键：cursor 与 parent 同给 → unavailable
   const both = await tools.assets_targets.run({ cursor: page1.nextCursor, parent: true }, viewArg);
   assert.deepStrictEqual(both.error, { code: "unavailable" });
+  // 游标错拿去 select_scope：回 expired，但不消费——随后照常拿它翻页（对抗审查 P3 第一轮：原先先删后验类，
+  // 误传一次「加载更多」就静默失效，还看不出是哪一步出的问题）
+  const wrongKind = await tools.assets_select_scope.run({ scopeToken: page1.nextCursor }, viewArg);
+  assert.deepStrictEqual(wrongKind.error, { code: "expired" }, "游标不是令牌");
+  const stillWorks = await tools.assets_targets.run({ cursor: page1.nextCursor }, viewArg);
+  assert.ok(stillWorks.error === undefined && stillWorks.items.length === 1, "游标没被 select 消费，翻页照常");
   // 时间推过令牌 / 游标的十分钟有效期 → 全部 expired
   const realNow = Date.now;
   try {

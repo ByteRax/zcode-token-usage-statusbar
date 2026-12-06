@@ -88,8 +88,11 @@ test('脚本段可解析、只有一个启动入口，启动调用是最后一�
 });
 
 test('禁用的接口一个都不出现：不解析 HTML、不执行字符串、不联网、不落盘、不嵌页', () => {
+  // 节点只经 saUtil.el / saSkeleton 建与挂：三种 insertAdjacent* 都不出现（后两种虽不解析 HTML，但绕开了唯一的建节点入口）；
+  // 图片只设 src：srcset 是第二个地址来源，一并禁掉
   const forbidden = [
     [/\binnerHTML\b/, 'innerHTML'], [/\bouterHTML\b/, 'outerHTML'], [/insertAdjacentHTML/, 'insertAdjacentHTML'],
+    [/insertAdjacentElement/, 'insertAdjacentElement'], [/insertAdjacentText/, 'insertAdjacentText'], [/\bsrcset\b/, 'srcset'],
     [/createContextualFragment/, 'createContextualFragment'], [/\bDOMParser\b/, 'DOMParser'], [/document\.write\b/, 'document.write'],
     [/\bsrcdoc\b/, 'srcdoc'], [/\beval\s*\(/, 'eval'], [/new\s+Function\b/, 'new Function'],
     [/set(?:Timeout|Interval|Immediate)\s*\(\s*["'`]/, '字符串形式的定时器'],
@@ -1404,6 +1407,53 @@ test('未知不算不可用：引用核对前的常态不挂警示、不进「�
   view.change('#sa-f-status', 'unavailable');
   await flush();
   assert.equal(lastCall(view, 'assets_list').input.filter.availability, 'unavailable');
+});
+
+test('「不可用」是一张白名单：表外的取值不挂警示、不进计数，与数据层筛选同一张表', async () => {
+  // 卡片 / 列表行的警示与视图栏计数原先写的是「不是 available 也不是 unknown」，比数据层的
+  // _UNAVAILABLE_SET（missing / denied / changed / unsupported）宽：数据层以后多出一种取值（总纲 §8 的 remote）
+  // 两边就分叉。现在两处都走 saItems.unavailableKinds。
+  const items = [asset(0), asset(1, { availability: 'remote', name: 'far.png' }), asset(2, { availability: 'unsupported', name: 'odd.bin' })];
+  const counts = { assets: 3, byType: { document: 3 }, byAvailability: { available: 1, remote: 1, unsupported: 1 } };
+  const view = await boot({
+    assets_snapshot: () => snap({ counts }),
+    assets_list: () => page(items, null, { counts }),
+    assets_sessions: () => NO_SESSIONS,
+  });
+  const result = view.el('sa-result').textContent;
+  assert.ok(result.indexOf('1 个不可用') >= 0, '视图栏只数白名单里的：' + result);
+  assert.equal(cardOf(view, 'a1').querySelector('.sa-tag').textContent, '1 次引用', '表外取值的卡片挂引用数，不挂「不可用」');
+  assert.equal(cardOf(view, 'a2').querySelector('.sa-tag').textContent, '不可用');
+  assert.ok(cardOf(view, 'a1').querySelector('.sa-warn-text') === null, '表外取值的卡片没有警示行');
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const statusOf = (id) => { const node = view.doc.querySelectorAll('.sa-listrow[data-sa-id="' + id + '"] .sa-col-status')[0]; return node.classList.contains('sa-warn-text'); };
+  assert.equal(statusOf('a1'), false);
+  assert.equal(statusOf('a2'), true);
+});
+
+test('epoch 机制本身：调用发出后 epoch 变了（换绑 / 清空），回包即使 generation 对得上也按取消结算', async () => {
+  // 上一条 epoch 用例里晚到的回包带着旧代际，代际回显那一道也会拦下它——删掉 epoch 检查用例照样绿（对抗审查的等价变异）。
+  // 这里直接经 saApi 发一次调用，回包的代际与当前一致：只剩 epoch 这一道防线。
+  const tools = {
+    assets_snapshot: () => snap(),
+    assets_list: () => page(assets(3), null),
+    assets_sessions: () => NO_SESSIONS,
+  };
+  const view = await boot(tools);
+  let release = null;
+  view.tool('assets_list', () => new Promise((resolve) => { release = resolve; }));
+  const pending = view.mods.saApi.list({ limit: 60 });
+  await flush();
+  assert.equal(view.mods.saApi.inflight('assets_list'), 1);
+  view.mods.saApi.bump();
+  release(page(assets(2), null));
+  assert.deepEqual(view.plain(await pending), { ok: false, code: 'cancelled' }, '旧 epoch 的回包按取消结算');
+  assert.equal(view.mods.saApi.inflight('assets_list'), 0, '在途表摘干净');
+  // 同一个 epoch 的回包照常放行（对照组；桥换回正常应答）
+  view.tool('assets_list', tools.assets_list);
+  const control = await view.mods.saApi.list({ limit: 60 });
+  assert.deepEqual(view.plain({ ok: control.ok, n: control.ok ? control.data.items.length : 0 }), { ok: true, n: 3 });
 });
 
 test('页脚：加载中只有前半与「—」，失败带状态点，stale 标刷新失败', async () => {

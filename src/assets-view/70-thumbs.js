@@ -103,6 +103,7 @@
       /* base64 → 位图 → Canvas 缩到长边 320 → WebP 0.85（超 128 KiB 降 0.6，仍超缩到长边 200；再超判过大）→ 对象地址 */
       decode: function (data) {
         var bytes = saUtil.b64ToBytes(data.data);
+        if (!bytes) return Promise.reject("unavailable");   // base64 不合法（契约外）：按「暂不可用」占位
         return saThumbs.bitmap(saUtil.bytesToBlob(bytes, data.mime)).then(function (source) {
           function scaled(edge) {
             var canvas = document.createElement("canvas");

@@ -222,7 +222,15 @@ function loadView(opts = {}) {
     ResizeObserver: FakeResizeObserver, IntersectionObserver: FakeIntersectionObserver,
     URL: { createObjectURL(blob) { urls.created += 1; const url = 'blob:mock-' + urls.created; blobFor.set(url, blob); urls.live.add(url); return url; },
       revokeObjectURL(url) { urls.revoked += 1; urls.live.delete(url); blobFor.delete(url); } },
-    atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
+    /* 照浏览器的 atob：先去掉 ASCII 空白，之后长度不是 4 的倍数、或出现字母表之外的字符，就抛 InvalidCharacterError。
+     * Node 的 Buffer.from(s, 'base64') 对坏字符是宽容的，直接用它测不到「工具回包的 base64 不合法」这条路 */
+    atob: (s) => {
+      const text = String(s).replace(/[\t\n\f\r ]/g, '');
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
+        throw new DOMException('The string to be decoded is not correctly encoded.', 'InvalidCharacterError');
+      }
+      return Buffer.from(text, 'base64').toString('binary');
+    },
     Blob, Image: FakeImage,
     /* decode.noBitmap：宿主没有 createImageBitmap（页面退回 Image 加对象地址）；decode.bitmapFail：字节解不开——
      * Chromium 的 createImageBitmap 这时拒绝的是 DOMException（InvalidStateError），不是字符串错误码。

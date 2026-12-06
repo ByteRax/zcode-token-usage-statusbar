@@ -231,7 +231,9 @@
         return saUtil.el("div", "sa-lb-note", { text: text });
       },
       imageView: function (data) {
-        var blob = saUtil.bytesToBlob(saUtil.b64ToBytes(data.data), data.mime);
+        var bytes = saUtil.b64ToBytes(data.data);
+        if (!bytes) { saLightbox.status("error", "preview.reason.undecodable"); return; }   // base64 不合法（契约外）：按解不开处理
+        var blob = saUtil.bytesToBlob(bytes, data.mime);
         var url = URL.createObjectURL(blob);
         var seq = saLightbox.seq;
         saLightbox.url = url;

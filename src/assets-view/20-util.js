@@ -183,16 +183,22 @@
         if (mime === "text/html" || mime === "image/svg+xml") return "metadata";
         return /^text\//.test(mime) || mime === "application/json" ? "text" : "metadata";
       },
+      /* 解不出回 null、不抛：调用方在 Promise 回调里同步调它，抛出去就是一条没人接的拒绝。worker 发的 base64 由
+       * 标准库生成，正常走不到这里 */
       b64ToBytes: function (b64) {
         var text = String(b64 || "");
         var out = new Uint8Array(Math.floor(text.length * 3 / 4));
         var at = 0;
-        for (var i = 0; i < text.length; i += 8192) {
-          var chunk = atob(text.slice(i, i + 8192));
-          for (var j = 0; j < chunk.length; j += 1) {
-            out[at] = chunk.charCodeAt(j);
-            at += 1;
+        try {
+          for (var i = 0; i < text.length; i += 8192) {
+            var chunk = atob(text.slice(i, i + 8192));
+            for (var j = 0; j < chunk.length; j += 1) {
+              out[at] = chunk.charCodeAt(j);
+              at += 1;
+            }
           }
+        } catch (err) {
+          return null;
         }
         return out.subarray(0, at);
       },
