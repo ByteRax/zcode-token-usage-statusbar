@@ -101,6 +101,9 @@ test('虚拟化：只挂载滚动窗口上下 600 像素内的行，滚动后挂
   assert.ok(topIds.indexOf('a0') >= 0, '顶部行在窗口内');
   const total = rowsOf(view).reduce((sum, row) => sum + row.h, 0);
   view.contentHeight(total + 100);
+  view.scrollTo(2000);
+  await flush();
+  assert.ok(mountedIds(view).indexOf('a12') >= 0, '视口上方 600 像素过扫内的行（第 7 行，a12）仍挂载');
   view.scrollTo(total - 800);
   await flush();
   const bottomIds = mountedIds(view);
@@ -117,6 +120,54 @@ test('虚拟化：只挂载滚动窗口上下 600 像素内的行，滚动后挂
   const canvasHeight = Number(view.el('sa-canvas').style.getPropertyValue('height').replace('px', ''));
   const totalNow = rowsOf(view).reduce((sum, row) => sum + row.h, 0);
   assert.ok(Math.abs(canvasHeight - totalNow) < 1, '画布高度 = 全部行高之和');
+});
+
+test('布局切换重建行结构：列表 ↔ 时间线不复用旧结构的节点，末行标记跟着行走', async () => {
+  const items = [
+    asset(0, { sessionId: 's1', sessionTitle: 'Alpha', lastSeenAt: H.T0 + 30 }),
+    asset(1, { sessionId: 's1', sessionTitle: 'Alpha', lastSeenAt: H.T0 + 20 }),
+    asset(2, { sessionId: 's2', sessionTitle: 'Beta', lastSeenAt: H.T0 + 10 }),
+  ];
+  const view = await boot(timelineTools(items));
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const listRow = itemAt(view, 'a1');
+  assert.equal(listRow.parentElement.className, 'sa-row sa-row-item', '列表行直接坐在普通行上');
+  assert.ok(itemAt(view, 'a2').closest('.sa-row').classList.contains('sa-row-last'), '回包末行带末行类');
+  assert.equal(itemAt(view, 'a1').closest('.sa-row').classList.contains('sa-row-last'), false, '非末行没有末行类');
+  view.click('[data-sa-set-layout="timeline"]');
+  await flush();
+  const tlRow = itemAt(view, 'a1');
+  assert.equal(tlRow.parentElement.className, 'sa-tlcell', '时间线行包在分组单元里');
+  assert.ok(tlRow.closest('.sa-tlrow'), '外层是时间线行');
+  assert.ok(tlRow.closest('.sa-tlrow').classList.contains('sa-tl-item'));
+  const lastTl = itemAt(view, 'a1').closest('.sa-tlrow');
+  assert.ok(lastTl.classList.contains('sa-tl-last'), '组内末行带时间线末行类');
+  assert.equal(itemAt(view, 'a0').closest('.sa-tlrow').classList.contains('sa-tl-last'), false, '组内非末行没有末行类');
+  view.click('[data-sa-set-layout="list"]');
+  await flush();
+  const backToList = itemAt(view, 'a1');
+  assert.equal(backToList.parentElement.className, 'sa-row sa-row-item', '切回列表：时间线的旧结构不复用');
+  assert.equal(backToList.closest('.sa-tlcell'), null, '不再包在分组单元里');
+});
+
+test('距末尾两屏以内触发取下一页：一半视口的余量要触发，三屏以外不触发', async () => {
+  const tools = timelineTools(assets(3));
+  tools.assets_list = (input) => (input.cursor ? page([asset(50)], null) : page(assets(3), 'c1'));
+  const view = await boot(tools);
+  view.viewport(450, 300);
+  view.contentHeight(3000);
+  view.scrollTo(2350);   // 距底 650 < 两屏 600×2 之内? 距末尾 = 3000-2350-300 = 350 ≤ 600：触发
+  await flush();
+  assert.equal(view.state().items.length, 4, '距末尾不到两屏：取了下一页');
+  const tools2 = timelineTools(assets(3));
+  tools2.assets_list = (input) => (input.cursor ? page([asset(50)], null) : page(assets(3), 'c1'));
+  const far = await boot(tools2);
+  far.viewport(450, 300);
+  far.contentHeight(3000);
+  far.scrollTo(1500);   // 距末尾 = 3000-1500-300 = 1200 > 600：不触发
+  await flush();
+  assert.equal(far.state().items.length, 3, '距末尾超过两屏：不取');
 });
 
 test('选中项滚出窗口卸载、滚回来重挂后选中状态还在', async () => {
