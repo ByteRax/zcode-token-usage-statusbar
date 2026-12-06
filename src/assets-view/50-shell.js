@@ -131,7 +131,7 @@
         /* 类型导航：数字是当前集合的全范围分类计数 */
         var tabCounts = s.collectionCounts || counts;
         var tabs = saSkeleton.el("sa-tabs");
-        saShell.attr(tabs, "aria-label", t("core.type.all"));
+        saShell.attr(tabs, "aria-label", t("core.type.nav"));
         var tabList = tabs.querySelectorAll("[data-sa-type]");
         for (var i = 0; i < tabList.length; i += 1) {
           var tab = tabList[i];
@@ -156,7 +156,7 @@
         saShell.text("sa-filter-count", String(active));
         saShell.hidden(saSkeleton.el("sa-filter-count"), active === 0);
         var seg = saSkeleton.el("sa-layout-seg");
-        saShell.attr(seg, "aria-label", t("core.layout.grid"));
+        saShell.attr(seg, "aria-label", t("core.layout.nav"));
         var segList = seg.querySelectorAll("[data-sa-set-layout]");
         for (var j = 0; j < segList.length; j += 1) {
           var layout = segList[j].getAttribute("data-sa-set-layout");
