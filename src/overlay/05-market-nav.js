@@ -18,12 +18,55 @@
    * disposeOverlay 摘观察器、对账拍与本代节点。inject-main、快照协议、Python 零改动。 */
   var ZU_MKT_NAV_ATTR = "data-zusage-market-nav";
   var ZU_MKT_NAV_GEN_ATTR = "data-zusage-market-nav-gen";
+  var ZU_MKT_NAV_BUSY_ATTR = "data-zusage-market-nav-busy";
   var ZU_MKT_NAV_ANCHOR_SEL = '[data-testid="nav-primary-slot-item"]';
   var ZU_MKT_NAV_INTERVAL_MS = 1200;
   var ZU_MKT_NAV_STRIP = ["data-testid", "data-extension-item", "data-extension-target", "data-extension-host-stopped", "data-extension-badge", "id"];
   var zuMktNavTimer = 0;
   var zuMktNavRaf = 0;
   var zuMktNavObserver = null;
+  var zuMktNavBusyTimer = 0;
+  /* v678 点击即时反馈：打开链有固定成本（主进程 1 秒取队拍＋宿主开视图机械），点击先把本入口切到
+   * 「打开中…」（防连点），行情页壳（.mkt-tab，extension-view-market 页面独有类）进 DOM 或 6 秒
+   * 兜底到点即还原——手感上点击即刻有响应，而不是干等 2 秒毫无动静。 */
+  function zuMktNavBusySet(btn) {
+    try { btn.setAttribute(ZU_MKT_NAV_BUSY_ATTR, "1"); } catch (e) { }
+    var opening = L("打开中…", "Opening…");
+    try {
+      btn.setAttribute("title", opening);
+      btn.setAttribute("aria-label", opening);
+      var sp = btn.querySelector("span");
+      if (sp) sp.textContent = opening;
+    } catch (e2) { }
+  }
+  function zuMktNavBusyRestore(btn) {
+    if (zuMktNavBusyTimer) { try { clearTimeout(zuMktNavBusyTimer); } catch (e) { } }
+    zuMktNavBusyTimer = 0;
+    if (!btn || !btn.isConnected) return;
+    try {
+      btn.removeAttribute(ZU_MKT_NAV_BUSY_ATTR);
+      var label = zuMktNavLabel();
+      btn.setAttribute("title", label);
+      btn.setAttribute("aria-label", label);
+      var sp = btn.querySelector("span");
+      if (sp) sp.textContent = label;
+    } catch (e2) { }
+  }
+  function zuMktNavBusyArm(btn) {
+    if (zuMktNavBusyTimer) { try { clearTimeout(zuMktNavBusyTimer); } catch (e) { } }
+    var tries = 0;
+    var tick = function () {
+      zuMktNavBusyTimer = 0;
+      tries++;
+      var shell = null;
+      try { shell = document.querySelector(".mkt-tab"); } catch (e) { }
+      if (shell || tries >= 20 || stale()) { zuMktNavBusyRestore(btn); return; }
+      zuMktNavBusyTimer = setTimeout(tick, 300);
+      if (zuMktNavBusyTimer && typeof zuMktNavBusyTimer.unref === "function") zuMktNavBusyTimer.unref();
+    };
+    zuMktNavBusyTimer = setTimeout(tick, 300);
+    if (zuMktNavBusyTimer && typeof zuMktNavBusyTimer.unref === "function") zuMktNavBusyTimer.unref();
+  }
   function zuMktNavFails() {
     var f = FATAL.marketNavErr || (FATAL.marketNavErr = { n: 0 });
     f.n++;
@@ -76,6 +119,9 @@
       b.addEventListener("click", function (ev) {
         try { ev.stopPropagation(); } catch (e6) { }
         try { ev.preventDefault(); } catch (e7) { }
+        if (b.getAttribute(ZU_MKT_NAV_BUSY_ATTR) === "1") return;   // 打开中防连点
+        zuMktNavBusySet(b);
+        zuMktNavBusyArm(b);
         zuMktNavOpen();
       });
     } catch (e8) { }
@@ -117,7 +163,7 @@
         var show = wanted ? "" : "none";
         try { if (!mine.style) mine.style = {}; if (mine.style.display !== show) mine.style.display = show; } catch (eVis) { }
         try {
-          if (mine.getAttribute("title") !== label) {   // 语言切换后跟随
+          if (mine.getAttribute(ZU_MKT_NAV_BUSY_ATTR) !== "1" && mine.getAttribute("title") !== label) {   // 语言切换后跟随（busy 态文案由 busy 链自己还原，别覆盖）
             mine.setAttribute("title", label);
             mine.setAttribute("aria-label", label);
             var sp2 = mine.querySelector("span");
@@ -150,6 +196,8 @@
   function zuMktNavDispose() {
     if (zuMktNavTimer) { try { clearTimeout(zuMktNavTimer); } catch (e) { } }
     zuMktNavTimer = 0;
+    if (zuMktNavBusyTimer) { try { clearTimeout(zuMktNavBusyTimer); } catch (eBusy) { } }
+    zuMktNavBusyTimer = 0;
     try { if (zuMktNavObserver) { zuMktNavObserver.disconnect(); } } catch (e2) { }
     zuMktNavObserver = null;
     try { if (zuMktNavRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(zuMktNavRaf); } catch (e3) { }

@@ -1236,3 +1236,21 @@ function fmtTimeHM(ts) {
   const p = (n) => (n < 10 ? "0" : "") + n;
   return p(d.getHours()) + ":" + p(d.getMinutes());
 }
+
+/* ---------- [MC-VIEW-24] v678 懒加载占位：pending 块显「加载中」，不带 pending 仍是「暂无」 ---------- */
+test("[MC-VIEW-24] slow-leg pending renders loading placeholders, not fake empty conclusions", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", { assets: overviewData().assets, chart: null, events: [], news: [], pending: ["calendar", "news"] }),
+  }));
+  await v.flush();
+  const txt = v.htmlText();
+  assert.ok(txt.includes("日历加载中…"), "日历 pending=「加载中」（此刻没有下「暂无」结论的依据）");
+  assert.ok(txt.includes("快讯加载中…"), "快讯 pending=「加载中」");
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({
+    overview: () => proj("overview", { assets: [], chart: null, events: [], news: [] }),
+  }));
+  await v2.flush();
+  const txt2 = v2.htmlText();
+  assert.ok(txt2.includes("所选范围内暂无事件"), "无 pending=「暂无」（这是数据结论）");
+  assert.ok(txt2.includes("暂无快讯"), "快讯同理");
+});

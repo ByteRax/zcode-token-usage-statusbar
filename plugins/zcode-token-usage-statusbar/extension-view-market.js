@@ -259,6 +259,7 @@
           noChart: "暂无分时数据", chartMiniEmpty: "暂无分时数据",
           range: "范围", today: "今天", tomorrow: "明天", week: "本周", importance: "重要性", all: "全部",
           keyword: "关键词", keywordPh: "筛选关键词…", calEmpty: "所选范围内暂无事件（这是数据，不是错误）",
+          calLoading: "日历加载中…", newsLoading: "快讯加载中…",
           actual: "公布", forecast: "预期", previous: "前值", status_scheduled: "待公布", status_awaiting: "等待数据",
           status_released: "已公布", status_revised: "已修订",
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
@@ -331,6 +332,7 @@
           noChart: "No intraday data", chartMiniEmpty: "No intraday data",
           range: "Range", today: "Today", tomorrow: "Tomorrow", week: "Week", importance: "Importance", all: "All",
           keyword: "Keyword", keywordPh: "Filter keyword…", calEmpty: "No events in range (this is data, not an error)",
+          calLoading: "Loading calendar…", newsLoading: "Loading news…",
           actual: "Actual", forecast: "Forecast", previous: "Previous", status_scheduled: "Scheduled", status_awaiting: "Awaiting",
           status_released: "Released", status_revised: "Revised",
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
@@ -1087,13 +1089,17 @@
         var ovNb = nextBigEvent(evs);
         if (ovNb) evHead.appendChild(el("span", "mkt-num", nextBigText(ovNb)));
         evc.appendChild(evHead);
-        if (!evs.length) evc.appendChild(el("div", "empty", t("calEmpty")));
+        // v678 懒加载占位：慢腿（日历/快讯）超预算未回时 data.pending 标记，显「加载中」而非「暂无」
+        // ——「暂无」是数据结论，此刻还没有下结论的依据；结算后扩展唤重投，缓存秒回补齐。
+        var calPending = Array.isArray(data.pending) && data.pending.indexOf("calendar") >= 0;
+        var newsPending = Array.isArray(data.pending) && data.pending.indexOf("news") >= 0;
+        if (!evs.length) evc.appendChild(el("div", "empty", calPending ? t("calLoading") : t("calEmpty")));
         evs.slice(0, 6).forEach(function (ev) { evc.appendChild(calRow(ev, true)); });
         right.appendChild(evc);
         var nwc = el("div", "card");
         nwc.appendChild(el("div", "card-h", t("newsT")));
         var nws = Array.isArray(data.news) ? data.news : [];
-        if (!nws.length) nwc.appendChild(el("div", "empty", t("newsEmpty")));
+        if (!nws.length) nwc.appendChild(el("div", "empty", newsPending ? t("newsLoading") : t("newsEmpty")));
         nws.slice(0, 6).forEach(function (n) {
           var r = el("div", "row");
           var l = el("div", "row-l");
