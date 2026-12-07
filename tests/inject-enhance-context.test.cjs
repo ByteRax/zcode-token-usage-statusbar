@@ -15,9 +15,9 @@ const { sliceInject, getInjectSlice } = require('./helpers/overlay-extract.cjs')
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-/* 增强区全段（modelPullerProviderOk 起到渠道门控注释前）：含 v521 策略/动作块、
+/* 增强区全段（实现在 enhance 域 domain-enhance.cjs，切片取域文件正文）：含 v521 策略/动作块、
  * handlePromptEnhanceRequest、历史白名单、增强动作、cancel 与 setEnhanceEnabled。 */
-const enhanceAreaBlock = sliceInject('function modelPullerProviderOk(v) {', '\n/* 渠道门控');
+const enhanceAreaBlock = sliceInject('function modelPullerProviderOk(v) {', '\nmodule.exports = { id:', { file: 'domain-enhance.cjs' });
 const pushStateBlock = sliceInject('function pushPluginState(wc, state) {', '/* ack 必须先于更新器初始化');
 
 function expectedRevision(policy) {
@@ -84,17 +84,17 @@ function makeRuntime(t, opts = {}) {
     path, fs, URL,   // URL：validEnhanceUrl/风险目标判定的宿主全局（vm 上下文不带 Node 全局）
     HERE: here,
     LOG: (...a) => calls.logs.push(a.join(' ')),
-    require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
+    pluginUpdaterModule: () => ({ updateConfig }),
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
     pythonArgv: () => ({ exe: state.config.python_path || 'python3', pre: [], source: 'stub', epoch: 0 }),
     reprobePython: () => { },
-    cfgCache: null,
+    invalidateCfgCache: () => {},
     enhanceEnabled: () => opts.enhanceEnabled !== false,
     suggestEnabled: () => true,
     broadcastPluginState: () => { calls.broadcasts++; },
     deliverPluginRequest: (wc, requestId, result) => calls.deliveries.push({ requestId, result }),
-    modelPuller, modelPullerModule,
+    modelPullerNow: () => modelPuller, modelPullerModuleNow: () => modelPullerModule,
     dialog: undefined, BrowserWindow: { fromWebContents: () => null }, execFile: () => ({ stdin: { on() { }, end() { } } }),
     AbortController, setTimeout, clearTimeout,
   });
@@ -177,7 +177,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
       enhanceEnabled: () => true, mobileEnabled: () => false,
       suggestEnabled: () => true,
       quotaClient: null, enginePatcher: null,
-      modelPuller: contextCapability === 1 ? { contextCapability: 1 } : null,
+      modelPullerNow: () => contextCapability === 1 ? { contextCapability: 1 } : null,
     });
     vm.runInContext(enhanceAreaBlock + '\n' + pushStateBlock + '\npushPluginState(__wc, {});', sandbox);
     const m = captured[0].match(/__zusagePluginUpdate\((.*)\)$/s);

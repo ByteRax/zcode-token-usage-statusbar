@@ -42,6 +42,7 @@ function harness(t, opts = {}) {
   const ipcMain = new EventEmitter();   // 宿主 IPC 发射器：窗口事实的监听登记在这里（换代前后按名清点，防重复注册）
   const state = { busy: false, config: "{}", hidden: false, domain: opts.domain || REAL, holdStatus: 0, holdRevparse: 0, held: [], mtimes: {}, livePids: new Set([4242]),
     platform: "", hwnd: 0, powershell: [],   // resmon 域的 Windows 消息泵探针：平台可冒充、窗口可给原生句柄、探针子进程可挂住
+    saves: [], dialogs: [], dialogResponse: undefined,   // enhance 域：供应商保存子进程（回调按需挂住）、原生确认框（缺省点「继续」）
     domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
   const enoent = (p) => Object.assign(new Error("ENOENT: " + p), { code: "ENOENT" });
@@ -71,7 +72,7 @@ function harness(t, opts = {}) {
       const key = String(file);
       if (key === RESMON_LOG_DIR) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false };   // 诊断日志目录与日志文件：清理与状态统计按「普通文件 + 字节数」认
       if (key.startsWith(RESMON_LOG_DIR + path.sep) && files.has(key)) return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: Buffer.byteLength(files.get(key)) };
-      if (key === DOMAIN || files.has(key) || state.domains[key]) return { isFile: () => true, isDirectory: () => false };
+      if (key === DOMAIN || files.has(key) || state.domains[key]) return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, mode: 0o600 };   // 普通文件：非符号链接、0600
       throw enoent(key);
     },
     existsSync: (file) => files.has(String(file)) || dirs.has(String(file)),
@@ -97,7 +98,7 @@ function harness(t, opts = {}) {
   };
   let notedAcks = 0, notesBuilt = 0;
   const sandbox = {
-    __dirname: RT, console: { error: (...a) => logs.push(a.join(" ")) }, Buffer,
+    __dirname: RT, console: { error: (...a) => logs.push(a.join(" ")) }, Buffer, URL, AbortController,   // 后两个：enhance 域用到的宿主全局（vm 上下文不自带）
     // process.kill 替身（锁协议的持有者存活判定）：state.livePids 里的 pid 存活，其余 ESRCH
     process: { resourcesPath: path.join(FX, "resources"), execPath: process.execPath, pid: 4242, uptime: () => 1, env: {},
       get platform() { return state.platform || process.platform; },   // 按需读：resmon 域的 Windows 探针用例启动后再冒充平台
@@ -114,6 +115,7 @@ function harness(t, opts = {}) {
       if (["path", "url", "crypto"].includes(name)) return require(name);
       if (name === "electron") return {
         app: { getPath: () => path.join(FX, "home"), on(ev, fn) { if (!appHandlers.has(ev)) appHandlers.set(ev, []); appHandlers.get(ev).push(fn); } },
+        dialog: { showMessageBox: async (owner, options) => { state.dialogs.push(options); return { response: state.dialogResponse === undefined ? 1 : state.dialogResponse }; } },
         // 宿主窗口句柄：内核要求 BrowserWindow 是函数且带 fromWebContents；窗口可见性由 state.hidden 驱动
         BrowserWindow: Object.assign(function BrowserWindow() { }, {
           getAllWindows: () => [],
@@ -135,6 +137,11 @@ function harness(t, opts = {}) {
             const child = new EventEmitter(); child.killed = 0; child.kill = () => { child.killed++; return true; };
             state.powershell.push({ cmd, args, child, cb }); return child;
           }
+          if (args.includes("--update-enhance-provider")) {   // 增强供应商保存事务（enhance 域）：python 子进程，入参走 stdin，回调按需挂住
+            const child = new EventEmitter(); child.killed = 0; child.kill = () => { child.killed++; return true; };
+            child.stdin = new EventEmitter(); child.stdin.writable = true; child.stdin.end = (line) => { (child.lines = child.lines || []).push(String(line)); };
+            state.saves.push({ cmd, args, child, cb }); return child;
+          }
           if (args.includes("--ack-restart")) { acks.push(JSON.parse(args[3])); cb(null, "", ""); return; }
           if (args.includes("status") && state.holdStatus > 0) { state.holdStatus--; state.held.push(cb); return; }   // 模拟旧代在途的 git 子进程
           if (args.includes("rev-parse") && state.holdRevparse > 0) { state.holdRevparse--; state.held.push(cb); return; }   // 模拟旧代在途的元数据解析
@@ -147,12 +154,26 @@ function harness(t, opts = {}) {
           const relay = { options, pushes: 0, disabled: 0, disposed: 0, pump() {}, push() { this.pushes++; }, disable() { this.disabled++; }, dispose() { this.disposed++; } };
           relays.push(relay); return relay; } };
       }
+      if (name === "./quota-client.cjs") return {   // 模型拉取器的依赖替身（合成凭据，零网络）
+        decryptValue: (v) => String(v == null ? "" : v).replace(/^enc:/, ""), deriveCipherKey: () => "synthetic-key",
+        resolveQuotaPaths: () => ({ customCfgPath: path.join(FX, "provider_config.json"), builtinCfgPath: "", credsPath: path.join(FX, "credentials.json") }),
+      };
+      if (name === "./model-puller.cjs") {   // 模型拉取器替身：实例由用例给（缺省建不起来，enhance 域回「model puller unavailable」）
+        if (!opts.modelPuller) throw new Error(name);
+        return Object.assign({ createModelPuller: () => opts.modelPuller }, opts.pullerModule || {});
+      }
       if (name === "./plugin-release.cjs") return {   // 既有热主模块的替身：更新日志域经内核访问器取到的就是它
         createNotesCache: () => ({}),
         createNotesService: () => { notesBuilt++; return { getNotes: async (p) => ({ ok: true, version: p.version }), getList: async (p) => ({ ok: true, releases: [], force: p.force }) }; },
         readChannel: () => ({ kind: "release", flavor: "github", repository: "a/b" }),
       };
-      if (name === "./plugin-updater.cjs") return { createUpdater: (o) => {
+      if (name === "./plugin-updater.cjs") return {
+        updateConfig: async (rt, changes, py, defaults, merge) => {   // 配置事务替身：顶层键改写＋merge 整键替换（runtime_lock 的语义）；写后推进 mtime 让内核重读（opts.frozenConfigMtime：模拟 mtime 粒度不够、写后 mtime 不动）
+          state.config = JSON.stringify(Object.assign(JSON.parse(state.config), changes || {}, merge || {}));
+          if (!opts.frozenConfigMtime) configMtime++;
+          return { ok: true, changed: true };
+        },
+        createUpdater: (o) => {
         o.notify({});
         return { request: async () => {}, tick: async () => {}, status: () => ({ busy: state.busy, phase: "idle" }), noteRuntimeAcked: () => { notedAcks++; } };
       } };
@@ -1672,6 +1693,282 @@ test("every domain file the kernel assembles is part of the loader's restart con
   assert.deepEqual(assembled.length > 0, true, "夹具锚点：内核装配了业务域");
   assert.deepEqual([...assembled].filter((n) => !tracked.includes(n)), [], "装配的域文件没进重启契约：启动销账不带它的摘要，换掉它的部署会被误判成无需重启");
   assert.deepEqual(inContract.filter((n) => !assembled.includes(n)), [], "重启契约里的域文件内核已不再装配：契约里的死名字会让重启标记永远销不掉");
+});
+
+/* ---------- enhance 域：模型拉取分发与增强提示词（请求经内核稳定路由；在途工作拖住排水；增强历史随代交接） ---------- */
+const ENH = mainRuntime.readRuntimeModule("domain-enhance.cjs");
+const ENH_TEXT_OK = 'function enhanceRequestTextOk(v) {\n  return typeof v === "string" && v.trim().length > 0 && v.length <= 20000;';
+assert.equal(ENH.split(ENH_TEXT_OK).length, 2, "夹具锚点：草稿长度上限");
+const ENH2 = ENH.replace(ENH_TEXT_OK, 'function enhanceRequestTextOk(v) {\n  return typeof v === "string" && v.trim().length > 0 && v.length <= 5;');   // 业务改动：草稿上限 20000 → 5（经回执可观察）
+const ENH_RISK = '    return u.protocol === "http:" || h === "localhost"';
+const ENH_URL = "!!u.hostname && !u.username && !u.password";
+assert.equal(ENH.split(ENH_RISK).length, 2, "夹具锚点：风险目标判定");
+assert.equal(ENH.split(ENH_URL).length, 2, "夹具锚点：URL 白名单");
+const ENH_NO_HTTP = ENH.replace(ENH_RISK, '    return h === "localhost"');   // 坏候选：HTTP 目标不再算风险（原生确认框会被跳过）
+const ENH_CRED_URL = ENH.replace(ENH_URL, "!!u.hostname && !u.password");   // 坏候选：带用户名密码的地址也放行
+const ENH_FILE = "domain-enhance.cjs";
+const PROVIDER_FILE = path.join(RT, "enhance-provider.json");
+const enhRequest = rmRequest;
+const makePuller = (pending) => ({   // 模型拉取器替身：改写缺省挂住（由用例放行），其余入口给最小可用形状
+  enhanceProviderVersion: 1, contextCapability: 1,
+  listProviders: () => ({ ok: true, providers: [] }), listEnhanceHosts: () => [], resolveEnhanceHost: () => null,
+  fetchModels: () => { throw new Error("synthetic synchronous failure"); }, probeModel: () => Promise.reject(new Error("synthetic network failure")),
+  enhanceContextRoutes: () => ({ ok: true, account: "plan:p1", protocol: "anthropic-messages", routes: [{ base: "https://api.example.invalid", url: "https://api.example.invalid/v1/messages", route: "primary" }], capacityTokens: 100000 }),
+  enhanceText: (providerId, model, text, o) => new Promise((resolve) => { pending.push({ providerId, model, text, signal: o.signal, resolve }); }),
+});
+const PULLER_MODULE = { enhanceContextCheck: () => ({ ok: true, budget: { limitTokens: 1000, historyTokens: 10 } }), enhanceContextFixedTokens: () => 321 };
+const enhHarness = (t, extra = {}) => {   // 带拉取器替身的夹具：pending 里是挂住的改写请求
+  const pending = [];
+  const h = harness(t, Object.assign({ modelPuller: makePuller(pending), pullerModule: PULLER_MODULE }, extra));
+  return Object.assign(h, { pending });
+};
+const wireEvents = (wc) => {   // 给宿主窗口替身装上事件面：在途请求在它上面挂 destroyed 监听
+  const em = new EventEmitter();
+  wc.once = em.once.bind(em); wc.removeListener = em.removeListener.bind(em);
+  return em;
+};
+
+test("[enhance] renderer requests reach the domain through the unchanged kernel routes; a deployed swap changes behaviour in the same process and the in-memory history carries over", async (t) => {
+  const h = enhHarness(t);
+  assert.equal(h.group("enhance").state, "ACTIVE");
+  assert.equal(h.acks[0][ENH_FILE], sha(ENH), "启动销账带的是实际装配的域字节摘要");
+  h.files.set(PROVIDER_FILE, JSON.stringify({ version: 1, revision: 2, mode: "default", saveHistory: false }));   // 历史只留内存：换代后还在的记录只可能来自交接
+  const wc = h.addWindow();
+  enhRequest(wc, "eh-1", { action: "enhance-history-add", record: { id: "h-1", source: "chat", originalText: "o", enhancedText: "e" } });
+  enhRequest(wc, "eh-2", { action: "enhance-history-list" });
+  enhRequest(wc, "eh-3", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft text" });
+  enhRequest(wc, "eh-3b", { action: "model-pull-probe", providerId: "p1", model: "m1" });
+  enhRequest(wc, "eh-3c", { action: "model-pull-fetch", providerId: "p1" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const added = rmReply(wc, "eh-1");
+  assert.deepEqual([added.ok, added.record.id, added.record.source, typeof added.record.createdAt], [true, "h-1", "chat", "string"]);
+  assert.deepEqual([rmReply(wc, "eh-2").total, rmReply(wc, "eh-2").saveHistory, rmReply(wc, "eh-2").records[0].id], [1, false, "h-1"]);
+  assert.equal(h.files.has(path.join(RT, "enhance-history.json")), false, "saveHistory 关闭：不落盘");
+  assert.deepEqual([h.pending.length, h.pending[0].providerId, h.pending[0].model, h.pending[0].text], [1, "p1", "m1", "draft text"], "改写请求到达拉取器；路由只分发不等待");
+  assert.equal(h.pending[0].signal.aborted, false);
+  assert.deepEqual(rmReply(wc, "eh-3b"), { ok: false, kind: "network", error: "probe failed", id: "eh-3b" }, "探测被拒：按原有的失败形状回执一次");
+  assert.deepEqual(rmReply(wc, "eh-3c"), { ok: false, error: "model puller unavailable; fully restart ZCode to load it", id: "eh-3c" }, "域内同步抛错：稳定路由按不可用形状回执，异常不出路由");
+  h.pending[0].resolve({ ok: true, text: "enhanced" });
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "eh-3"), { ok: true, text: "enhanced", id: "eh-3" }, "在途改写回执一次");
+  assert.deepEqual(h.group("enhance").resources, IDLE, "同步请求与已结算的改写：不留定时器、子进程与监听");
+
+  const instance = h.ev().runtimeInstanceId;
+  const manifest = h.deployGroup("enhance", { [ENH_FILE]: ENH2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("enhance");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.ev().identity.pid, 4242, "同一主进程 PID");
+  assert.equal(h.group("git").generation, 1, "其它域不受牵动");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.api.hotModuleState().hashes[ENH_FILE], sha(ENH2), "重启契约只认在用代持有的字节");
+  enhRequest(wc, "eh-4", { action: "enhance-history-list" });
+  enhRequest(wc, "eh-5", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft text" });
+  enhRequest(wc, "eh-6", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "ok" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual([rmReply(wc, "eh-4").total, rmReply(wc, "eh-4").saveHistory], [1, false], "只留内存的增强历史随代交接：换代不是重启");
+  assert.deepEqual(rmReply(wc, "eh-5"), { ok: false, kind: "invalid_input", error: "draft length out of range", id: "eh-5" }, "草稿上限 5 在新代生效：业务行为真实变化");
+  assert.equal(h.pending.length, 2, "短草稿照常进拉取器");
+  h.pending[1].resolve({ ok: true, text: "enhanced" });
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "eh-6"), { ok: true, text: "enhanced", id: "eh-6" });
+  assert.equal(h.acks[h.acks.length - 1][ENH_FILE], sha(ENH2), "换代提交后销账带新代摘要");
+});
+
+test("[enhance] an in-flight rewrite holds the swap; past the drain deadline the swap is deferred without aborting it and lands once it returns", async (t) => {
+  const h = enhHarness(t);
+  const wc = h.addWindow();
+  enhRequest(wc, "eh-slow", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.pending.length, 1);
+  h.deployGroup("enhance", { [ENH_FILE]: ENH2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("enhance").state, "DRAINING", "改写没回完：换代停在排水段（发完即返回的在途工作登记在域的结算表里）");
+  const st = await h.settleGroup("enhance");
+  assert.equal(st.state, "ACTIVE");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.match(st.lastOutcome.reason, /排水超时/);
+  assert.equal(st.lastOutcome.durationMs >= 4900, true, "确实等到排水时限才放弃");
+  assert.equal(st.pending.state, "DEFERRED_BUSY");
+  assert.equal(h.pending[0].signal.aborted, false, "排水与推迟都不中止在途改写");
+  assert.equal(h.api.hotModuleState().hashes[ENH_FILE], sha(ENH), "没切换就不更新重启契约");
+  h.pending[0].resolve({ ok: true, text: "enhanced" });
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "eh-slow"), { ok: true, text: "enhanced", id: "eh-slow" }, "在途改写由旧代回执一次");
+  assert.equal(noteReplies(wc, "eh-slow").length, 1);
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("enhance").generation, 1, "退避拍：暂缓后的第一拍不重试");
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("enhance");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.acks.length, 2, "启动一次、推迟不销账、补上换代一次");
+});
+
+test("[enhance] a provider save in progress holds the swap as a tracked child; it is neither killed nor interrupted and reports once", async (t) => {
+  const h = enhHarness(t);
+  const wc = h.addWindow();
+  const changes = { baseUrl: "https://relay.example.invalid/v1", protocol: "openai-chat-completions", apiKey: "synthetic-key", model: "m1" };
+  enhRequest(wc, "eh-save", { action: "enhance-provider-save", revision: 0, changes });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.state.saves.length, 1, "保存 = 一个 runtime_lock --update-enhance-provider 子进程");
+  assert.deepEqual(JSON.parse(h.state.saves[0].child.lines[0]), { revision: 0, changes }, "入参经 stdin 交给 python 事务");
+  assert.deepEqual(h.group("enhance").resources, Object.assign({}, IDLE, { children: 1, operations: 1 }), "子进程经作用域跟踪；覆盖整个保存事务的 Promise 交给路由，记为在途操作");
+  h.deployGroup("enhance", { [ENH_FILE]: ENH2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("enhance").state, "DRAINING", "保存没回完：换代停在排水段");
+  const st = await h.settleGroup("enhance");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(h.state.saves[0].child.killed, 0, "排水超时只推迟换代：写盘事务不被回收");
+  assert.equal(noteReplies(wc, "eh-save").length, 0, "事务没结束不回执");
+  h.state.saves[0].cb(null, "", "");
+  h.state.saves[0].child.emit("close", 0);
+  await h.flush();
+  const reply = rmReply(wc, "eh-save");
+  assert.deepEqual([reply.ok, reply.provider.saveHistory, reply.provider.available], [true, true, true], "保存事务回执一次，带新的供应商视图");
+  assert.equal(noteReplies(wc, "eh-save").length, 1);
+  assert.deepEqual(h.group("enhance").resources, IDLE, "子进程退出、事务回执后账本归零");
+  h.api.mainRuntimeTick();
+  await h.flush();
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("enhance");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+});
+
+test("[enhance] cancel reaches the in-use generation at once, even mid-drain; quit aborts what is still in flight and removes the window listeners", async (t) => {
+  const h = enhHarness(t);
+  const wc = h.addWindow();
+  const em = wireEvents(wc);
+  enhRequest(wc, "eh-a", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft" });
+  enhRequest(wc, "eh-b", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.pending.length, 2);
+  assert.equal(em.listenerCount("destroyed"), 2, "每个在途请求在自己的窗口上挂一个 destroyed 监听");
+  const first = h.pending[0];
+  first.signal.addEventListener("abort", () => first.resolve({ ok: false, kind: "cancelled", error: "cancelled" }));   // 真实 puller：中止后以 cancelled 收口
+  h.deployGroup("enhance", { [ENH_FILE]: ENH2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("enhance").state, "DRAINING", "两个改写在途：换代停在排水段");
+  enhRequest(wc, "eh-c", { action: "prompt-enhance-cancel", requestId: "eh-a" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(first.signal.aborted, true, "排水期的取消立即到达在用代：清理类路由不等换代事务");
+  assert.equal(em.listenerCount("destroyed"), 1, "取消的请求摘掉自己的监听");
+  assert.deepEqual(noteReplies(wc, "eh-a"), [], "已取消的请求不再回执");
+  assert.equal(h.group("enhance").state, "DRAINING", "另一个改写仍在途");
+  h.api.disposePluginOnQuit();
+  await h.flush();
+  assert.equal(h.pending[1].signal.aborted, true, "退出：在途改写被中止");
+  assert.equal(em.listenerCount("destroyed"), 0, "退出：窗口上的监听全部摘掉");
+  assert.equal(h.group("enhance").state, "SHUTTING_DOWN");
+});
+
+test("[enhance] a context policy write goes through the kernel's config transaction, invalidates the kernel's config cache even when the file mtime does not move, and shows in the reply and the next state frame", async (t) => {
+  const h = enhHarness(t, { frozenConfigMtime: true });   // mtime 判变失效：新策略能不能立即生效只靠域写后显式失效内核的配置缓存
+  const wc = h.addWindow();
+  enhRequest(wc, "cx-1", { action: "enhance-context-save", policy: { enabled: true, turns: 5 } });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const reply = rmReply(wc, "cx-1");
+  assert.equal(reply.ok, true);
+  assert.deepEqual([reply.context.enabled, reply.context.turns, reply.context.readable], [true, 5, true], "写后立即按新策略回执：内核的配置缓存已失效、重读");
+  assert.match(reply.context.revision, /^[0-9a-f]{16}$/);
+  assert.deepEqual(JSON.parse(h.state.config).enhance_context, { enabled: true, turns: 5, maxChars: 12000, allowFallback: false, grants: {} }, "经 plugin-updater 的 updateConfig 整键替换");
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.deepEqual([frame.enhanceContext.enabled, frame.enhanceContext.turns, frame.enhanceContext.capability], [true, 5, 1], "状态帧的同步视图取自域的在用代");
+  assert.deepEqual([frame.enhanceProvider.unreadable, frame.enhanceProvider.available], [false, true]);
+});
+
+test("[enhance] a missing domain answers every action with its original unavailable shape, state frames show the unavailable views, polling keeps working, and a fixed deployment brings it up", async (t) => {
+  const d = harness(t, { domains: { [ENH_FILE]: null }, modelPuller: makePuller([]), pullerModule: PULLER_MODULE });
+  assert.equal(d.group("enhance").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[ENH_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  enhRequest(wc, "u-1", { action: "model-pull-list" });
+  enhRequest(wc, "u-2", { action: "prompt-enhance", providerId: "p1", modelId: "m1", text: "draft" });
+  enhRequest(wc, "u-3", { action: "enhance-history-list" });
+  enhRequest(wc, "u-4", { action: "enhance-provider-list" });
+  enhRequest(wc, "u-5", { action: "enhance-context-targets", providerId: "p1" });
+  enhRequest(wc, "u-6", { action: "enhance", enabled: false });
+  enhRequest(wc, "u-7", { action: "suggest", enabled: false });
+  enhRequest(wc, "u-8", { action: "prompt-enhance-cancel", requestId: "u-2" });
+  enhRequest(wc, "u-9", { action: "rate-line", enabled: false });   // 与域无关的开关：照样生效并广播状态帧
+  await d.api.pollPluginRequests();
+  await d.api.pollPluginRequests();   // 一批最多取 8 条：第 9 条下一拍取走
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "u-1"), { ok: false, error: "model puller unavailable; fully restart ZCode to load it", id: "u-1" });
+  assert.deepEqual(rmReply(wc, "u-2"), { ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it", id: "u-2" });
+  assert.deepEqual(rmReply(wc, "u-3"), { ok: false, error: "enhance history unavailable", id: "u-3" });
+  assert.deepEqual(rmReply(wc, "u-4"), { ok: false, error: "restart required", id: "u-4" });
+  assert.deepEqual(rmReply(wc, "u-5"), { ok: false, error: "restart required", id: "u-5" });
+  assert.deepEqual(rmReply(wc, "u-6"), { ok: false, error: "enhance settings unavailable", id: "u-6" });
+  assert.deepEqual(rmReply(wc, "u-7"), { ok: false, error: "suggest settings unavailable", id: "u-7" });
+  assert.equal(noteReplies(wc, "u-8").length, 0, "取消不回执");
+  assert.equal(parseReply(noteReplies(wc, "u-9")[0]).ok, true, "轮询不中断：后续请求照常回执");
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.deepEqual([frame.enhanceProvider.unreadable, frame.enhanceProvider.available], [true, false], "状态帧：供应商设置按「读不到」");
+  assert.deepEqual([frame.enhanceContext.readable, frame.enhanceContext.enabled, frame.enhanceContext.capability], [false, false, 0], "状态帧：上下文策略不可读且不开启");
+  assert.equal(JSON.parse(d.state.config).answer_rate_line, false, "别的开关不受牵动");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = harness(t, { domains: { [ENH_FILE]: ENH + "\n((" }, modelPuller: makePuller([]), pullerModule: PULLER_MODULE });
+  assert.equal(b.group("enhance").state, "DISABLED");
+  assert.match(b.group("enhance").reason, /未通过静态守卫/);
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("enhance", { [ENH_FILE]: ENH });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("enhance");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  enhRequest(wc, "u-10", { action: "enhance-history-list" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "u-10"), { ok: true, records: [], total: 0, saveHistory: true, id: "u-10" }, "补上域文件后增强历史在原进程里开始服务");
+  assert.equal(d.acks[d.acks.length - 1][ENH_FILE], sha(ENH), "上线提交后销账带域字节摘要");
+});
+
+test("[enhance] candidates that stop treating HTTP targets or credentialed URLs as risky fail the health probe and roll back; at boot the domain refuses to come up", async (t) => {
+  const h = enhHarness(t);
+  const wc = h.addWindow();
+  enhRequest(wc, "hh-1", { action: "enhance-history-add", record: { id: "h-1", source: "chat", originalText: "o", enhancedText: "e" } });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  for (const [name, bad] of [["HTTP 目标", ENH_NO_HTTP], ["带凭据的地址", ENH_CRED_URL]]) {
+    h.deployGroup("enhance", { [ENH_FILE]: bad });
+    h.api.mainRuntimeTick();
+    const after = await h.settleGroup("enhance");
+    assert.equal(after.lastOutcome.state, "ROLLED_BACK", name);
+    assert.equal(after.lastOutcome.restoredBy, "resume");
+    assert.equal(after.generation, 1, "坏候选没上线：" + name);
+    assert.equal(h.files.has(path.join(RT, ".main-gen", "ready", "enhance.json")), false, "清单已消费");
+  }
+  assert.equal(h.api.hotModuleState().hashes[ENH_FILE], sha(ENH), "回退不更新重启契约");
+  enhRequest(wc, "hh-2", { action: "enhance-history-list" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(rmReply(wc, "hh-2").total, 1, "旧代继续服务，历史原样");
+  assert.equal(h.acks.length, 1, "回退不销账：仍只有启动那一次");
+  const b = harness(t, { domains: { [ENH_FILE]: ENH_NO_HTTP }, modelPuller: makePuller([]), pullerModule: PULLER_MODULE });
+  assert.equal(b.group("enhance").state, "DISABLED");
+  assert.match(b.group("enhance").reason, /健康检查未通过：target risk out of order/);
+  assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
 });
 
 /* ---------- 域文件不得借用内核作用域里的名字 ----------

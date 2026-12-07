@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 
@@ -57,6 +57,20 @@
 - **跨代交接**：日志配置与计数、归档身份缓存、探针频控表；在途探针表不交接（切换时必为空）。
 - **子进程所有权**：探针子进程经代际跟踪的 `execFile` 起动；取消时域自己 `kill` 并 `scope.releaseChild` 出册，被替换或
   退出时在途探针按取消结算，只回执一次，迟到回调丢弃。
+
+增强提示词与模型拉取分发（`enhance`：`model-pull-*`、`prompt-enhance(-v2)`、`enhance-context-*`、`enhance-history-*`、
+`enhance-provider-*`、`enhance`／`suggest` 开关、`prompt-suggest` 与取消）是第一个带「发完即返回的在途工作」的域：
+
+- **留在引导层的**：请求入口的同名路由（`pollPluginRequests` 的分支名不变）、取消的即时转发（`domainInvokeNow`：
+  清理类动作不等在途的换代事务）、`pushPluginState` 每帧要读的两个同步视图（`enhanceProviderView`／`enhanceContextView`，
+  域不在用时回「读不到」形状，不自动开启）、`enhanceEnabled`／`suggestEnabled`、配置缓存与 `modelPuller` 实例的归属
+  （热模块，换实例时整体替换——域每次经取值函数现读，时序与抽取前一致）。
+- **在途工作与排水**（`drainMs` 5 秒，超时 `defer`）：路由只跟踪处理器自己返回的 Promise；改写、探测、拉取这类发完即
+  返回的工作由域登记进结算表，`quiesce` 等路由跟踪的在途调用与结算表一起排空。不打断在途请求；供应商保存
+  （`runtime_lock.py --update-enhance-provider`）把覆盖整个子进程的 Promise 交给路由——写盘中途不回收子进程。
+- **跨代交接**：增强历史（`saveHistory` 关闭时只在本进程内存里，换代不是重启）；在途表、写链与结算表不交接。
+- **安全闸随域热换**：风险目标判别、URL 白名单、上下文策略与授权判定都在域里，健康检查拿这几条判定的真逻辑自检
+  （§9），候选坏了宁可不上线。
 
 ## 3. 代际事务
 
@@ -134,12 +148,15 @@ sha256，按登记顺序换行相连）。
 - 资源中心诊断域不在用：`resmon-*` 动作回 `{ ok: false, error: "resmon unavailable" }`（域内抛错回 `resmon action failed`），
   `resmon-fastfetch-*` 照旧由内核处理；补上域文件并发清单后在原进程里上线。引导层的路径脱敏器失效时该域拒绝上线
   （健康检查不过），宁可不可用也不写未脱敏的日志。
+- 增强域不在用：各动作按原有的「不可用」形状回执（模型拉取与改写 `model puller unavailable; fully restart ZCode to load it`、
+  供应商与上下文动作 `restart required`、历史 `enhance history unavailable`、两个开关各自 `… settings unavailable`），
+  取消不回执；状态帧里供应商设置按「读不到」、上下文策略按「不可读且不开启」；补上域文件并发清单后在原进程里上线。
 - 热更显式关闭：文件部署、清单保留、不换代，重启后按规范路径装配。
 - 体检 `/zusage-doctor` 的「主进程业务域」一行读 `evidence.json`：只有运行中的监督核有停用或降级的组才是 `[WARN]`。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有八个域。增强、账号管家只读部分、系统状态采样器（sysmon）、Fastfetch 等仍在引导层里，改动它们仍要重启；
+- 覆盖范围：现有九个域。账号管家（含额度明细）、系统状态采样器（sysmon）、Fastfetch、素材票据等仍在引导层里，改动它们仍要重启；
   新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
 - 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
@@ -148,7 +165,7 @@ sha256，按登记顺序换行相连）。
 
 ## 9. 抽取有状态域的坑
 
-抽常驻查询泵与资源中心诊断时实测，下一次抽带状态的域（增强、账号管家只读部分）前先过一遍：
+抽常驻查询泵、资源中心诊断与增强区时实测，下一次抽带状态的域（账号管家只读部分）前先过一遍：
 
 - **同一 realm 的静默落名**：域模块由内核在其所在 realm 求值，域里没绑定、也没自己声明的自由名字不报错，而是落到内核的脚本级
   声明上——漏搬一个函数，调用会经内核的同名转发函数绕回域自己（栈溢出）；仍留在内核的函数会被按全局名误用。
@@ -176,3 +193,14 @@ sha256，按登记顺序换行相连）。
 - **登记点最容易漏的是 `LOADER_TRACKED`**：新域文件要登记十几处（`MAIN_DOMAINS`、`LOADER_TRACKED`、分发清单 `FILES`／
   `COLD`、发版与安装台账、语法检查清单、体量基线…），漏了 `LOADER_TRACKED` 不报错——启动销账不带它的摘要，换掉它的部署
   会被误判成无需重启。常驻守卫「内核装配的每个域文件都在 loader 重启契约里」按监督核证据里的组文件集对照。
+- **路由只跟踪处理器返回的 Promise**：发完即返回的网络改写、探测、拉取覆盖不到。让域维护一张结算表（`enhanceTrack`），
+  `quiesce` 同时等 `scope.idle()` 与结算表；不要为了排水把处理器的返回语义改成「等完成」——取消路径与一批直接
+  `await` 处理器的切片测试都依赖发完即返回（改成等完成后，挂住的在途请求会让这些 await 永不返回）。
+- **写盘事务要把覆盖整个子进程的 Promise 交给路由**：只靠作用域跟踪子进程不够——排水不等子进程，换代会在写盘中途把它回收。
+- **热模块实例不能当值传**：`modelPuller` 这类热换时整体替换的变量，域里经取值函数现读（`modelPullerNow()`）；
+  内联 `require("./plugin-updater.cjs")` 这种「每次取当前模块」的写法换成取值函数（`pluginUpdaterModule()`），
+  不要在内核加载时把模块导出当值固定下来。
+- **健康检查的样例要逐条规则对上**：风险目标判定里 `127.0.0.1` 另有私网段规则兜着，拿它当「HTTP 要算风险」的样例
+  拦不住把 `u.protocol === "http:"` 删掉的坏候选；样例要选只走那一条规则的输入（公网主机的 http、只带用户名不带密码的地址）。
+- **读源码做契约断言的切片测试**：实现搬走后，`assert.doesNotMatch(内核源, …)` 这类反向断言对内核恒真、变成空绿——
+  要跟着改成读域文件；`assert.match` 类断言搬过去才不会红，容易漏的正是反向那几条。

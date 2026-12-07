@@ -77,7 +77,7 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-stats-pump.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-stats-pump.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
                "plugins/zcode-token-usage-statusbar/market-engine.cjs",
                "plugins/zcode-token-usage-statusbar/extension-market.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
@@ -273,7 +273,7 @@ QUICK_SATISFIED = {
 # 依赖闭包：跑了键这一步就必须一起跑值里的步骤。两份插件副本是同一批分发文件的拷贝：核对其中一份时，另一份同样可能过期
 QUICK_REQUIRES = {"sync_plugin": ("sync_workbuddy_plugin",)}
 # 与改了什么无关、每次都跑的步骤：源码约定里有扫 docs/** 的条款，代理面向文本的体量与存量棘轮管着全部指令文档。
-# 根产物的语法检查同样每次都跑（见 select_quick_steps：十八个文件合计约一秒）
+# 根产物的语法检查同样每次都跑（见 select_quick_steps：十九个文件合计约一秒）
 QUICK_ALWAYS = ("agent_docs", "check_conventions")
 # 失败归属：这一步红了该找谁（报告 failed_steps[].owner）；sync_plugin 的失败点名到具体构建器，见 step_owner
 STEP_OWNERS = {
