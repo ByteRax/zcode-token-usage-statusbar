@@ -3616,7 +3616,8 @@
       if (typeof hideUpdNoteTip === "function") hideUpdNoteTip();   // v413：悬停日志卡与面板互斥
       var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
       var closeBtn = panel.querySelector(".zu-settings-close");
-      if (closeBtn && closeBtn.focus && !(activeNav && activeNav.focus)) closeBtn.focus();
+      if (activeNav && activeNav.focus) activeNav.focus();   // v671：恢复基线语义（768 号 PR 重写时误删，键盘开 ⚙ 焦点留在面板外、面板内 Esc 失效；670 号批未覆盖）
+      else if (closeBtn && closeBtn.focus) closeBtn.focus();
       if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
       return true;
     }

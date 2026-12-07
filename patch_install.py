@@ -2165,31 +2165,46 @@ def _read_watch_state():
         return {}
 
 
-def _preserve_runtime_owner(target_path):
-    """When system-level systemd (root) writes into a user's RUNTIME dir, keep user ownership."""
+def _user_owner_ids():
+    """(uid, gid) of the RUNTIME dir owner when it is not root, else None.
+
+    v671 安全修复（原 _preserve_runtime_owner 的路径版）：root 写用户 RUNTIME 时归属
+    必须还给真实用户，但 chown 一律走已打开的 fd（fchown）——路径式 chown 会被攻击者
+    在同目录抢换的软链重定向到任意目标（TOCTOU 提权原语）。"""
     if IS_WIN or not hasattr(os, "geteuid") or os.geteuid() != 0:
-        return
+        return None
     try:
         st = RUNTIME.stat()
         if st.st_uid != 0:
-            os.chown(target_path, st.st_uid, st.st_gid)
+            return (st.st_uid, st.st_gid)
     except (AttributeError, OSError):
         pass
+    return None
 
 
 def _write_watch_state(state):
+    """Persist watcher state atomically; returns False when the state dir is unwritable.
+
+    v671：调用方（watch_heal）必须检查返回值——状态写不进去时冷却/退避门失效，
+    绝不能带着空状态进 install()，否则自触发 + 无冷却 = 无限重打包循环。"""
     try:
         RUNTIME.mkdir(parents=True, exist_ok=True)
         payload = (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8")
         fd, tmp = bounded_mkstemp(prefix=".asar-watch-", suffix=".tmp", dir=RUNTIME)
         try:
             os.write(fd, payload)
+            owner = _user_owner_ids()
+            if owner:
+                try:
+                    os.fchown(fd, owner[0], owner[1])
+                except OSError:
+                    pass
         finally:
             os.close(fd)
-        _preserve_runtime_owner(tmp)
         os.replace(tmp, _watch_state_path())
+        return True
     except OSError:
-        pass
+        return False
 
 
 def _default_watcher_log_path():
@@ -2199,32 +2214,63 @@ def _default_watcher_log_path():
 
 
 def _trim_watch_log(log_path=None, max_bytes=WATCH_LOG_MAX_BYTES, keep_bytes=WATCH_LOG_KEEP_BYTES):
-    """Cap watcher log size in-place (preserving inode) without touching WatchPaths."""
+    """Cap watcher log size in-place (preserving inode) without touching WatchPaths.
+
+    v671 安全修复：POSIX 上用 O_NOFOLLOW + fd 系调用——日志位于用户可写目录，root 级
+    watcher（Linux 系统级 systemd）若按路径 open("rb+")，RUNTIME 内一颗软链就能让 root
+    把符号链接目标原地截断（任意 root 文件破坏）。Windows 无 O_NOFOLLOW，但 watcher 以
+   LeastPrivilege 登录用户运行、无跨用户边界，保留原实现。"""
     target = Path(log_path) if log_path is not None else _default_watcher_log_path()
+    if not hasattr(os, "O_NOFOLLOW"):
+        try:
+            st = target.stat()
+            if st.st_size <= max_bytes:
+                return
+            with open(target, "rb+") as f:
+                keep = max(0, min(int(keep_bytes), st.st_size))
+                if keep > 0:
+                    f.seek(st.st_size - keep)
+                    tail = f.read(keep)
+                else:
+                    tail = b""
+                f.seek(0)
+                if tail:
+                    f.write(tail)
+                f.truncate()
+        except OSError:
+            pass
+        return
+    fd = None
     try:
-        st = target.stat()
+        fd = os.open(str(target), os.O_RDWR | os.O_NOFOLLOW)
+        st = os.fstat(fd)
         if st.st_size <= max_bytes:
             return
-        with open(target, "rb+") as f:
-            keep = max(0, min(int(keep_bytes), st.st_size))
-            if keep > 0:
-                f.seek(st.st_size - keep)
-                tail = f.read(keep)
-            else:
-                tail = b""
-            f.seek(0)
-            if tail:
-                f.write(tail)
-            f.truncate()
+        keep = max(0, min(int(keep_bytes), st.st_size))
+        tail = b""
+        if keep > 0:
+            tail = os.pread(fd, keep, st.st_size - keep)
+        os.lseek(fd, 0, os.SEEK_SET)
+        written = 0
+        while written < len(tail):
+            written += os.write(fd, tail[written:])
+        os.ftruncate(fd, len(tail))
     except OSError:
         pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _notify_desktop(title, message):
     if os.environ.get("RAXBOX_WATCH_NO_NOTIFY") or os.environ.get("ZUSAGE_WATCH_NO_NOTIFY"):
         return
     if IS_MAC:
-        script = f'display notification {json.dumps(message)} with title {json.dumps(title)}'
+        # v671：ensure_ascii=False——osascript 源不认 \uXXXX 转义，默认 True 会把中文通知打成乱码字面量
+        script = f'display notification {json.dumps(message, ensure_ascii=False)} with title {json.dumps(title, ensure_ascii=False)}'
         try:
             subprocess.run(["osascript", "-e", script], check=False, timeout=3,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2252,11 +2298,27 @@ def _safe_background_stdio(log_path=None):
         return
     target = Path(log_path) if log_path is not None else _default_watcher_log_path()
     stream = None
+    fd = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        stream = open(target, "a", encoding="utf-8", errors="replace")
-        _preserve_runtime_owner(target)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):   # v671：追加打开同样不穿软链（root 级 watcher 的用户可写目录）
+            flags |= os.O_NOFOLLOW
+        fd = os.open(str(target), flags, 0o644)
+        owner = _user_owner_ids()
+        if owner:
+            try:
+                os.fchown(fd, owner[0], owner[1])
+            except OSError:
+                pass
+        stream = os.fdopen(fd, "a", encoding="utf-8", errors="replace")
+        fd = None
     except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         import io
         stream = io.StringIO()
     orig_out, orig_err = sys.stdout, sys.stderr
@@ -2315,7 +2377,11 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
         _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": True})
         return False
 
-    _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": False, "pending": False})
+    # v671：状态写不进去（RUNTIME 不可写等）就绝不进 install()——没有 last_attempt/failed
+    # 落盘，冷却与退避门全部失效，每次触发都会全量重打包，而重打包写 TMP 又会再次触发
+    # WatchPaths，15s 节流下周期空转不收敛。
+    if not _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": False, "pending": False}):
+        return False
 
     previous_quiet = os.environ.get("ZUSAGE_MONITOR_QUIET")
     try:
@@ -2503,6 +2569,12 @@ def install_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, la
                                   capture_output=True, text=True)
             if res2.returncode != 0:
                 err = (res2.stderr or res.stderr or "").strip()
+                try:
+                    # v671：注册全败不留 plist 在盘——RunAtLoad 会在下次登录静默激活，
+                    # 让「注册失败」的报告与实际持久化状态互相矛盾；下次 ensure 会再试。
+                    os.unlink(plist)
+                except OSError:
+                    pass
                 if not quiet:
                     print(L(f"[watch] launchctl 注册失败：{err}", f"[watch] launchctl registration failed: {err}"))
                 return False
@@ -2642,6 +2714,94 @@ def launchd_watcher_status(home_dir=None, label=LAUNCHD_LABEL):
 
 # ---------- Linux systemd .path + Type=oneshot .service ----------
 
+# 系统级 unit 的 root 属主脚本副本目录：ExecStart 绝不指向用户可写文件（见
+# _stage_system_watch_script）。选 /usr/lib 而非 /usr/local/lib：Debian 系 /usr/local/lib
+# 出厂 root:staff 2775，staff 组可随时换掉整个目录；/usr/lib 恒 root:root 0755。测试可整目录替换该常量。
+SYSTEM_WATCH_SCRIPT_DIR = Path("/usr/lib/raxbox")
+
+
+def _ensure_root_owned_dir(base):
+    """root 收回预置目录属主并钉 0755；非 root（含测试环境）只做 chmod 不碰属主。
+
+    v671 复审加固：/usr/local/lib 出厂常为组可写（Debian 系 root:staff 2775），攻击者可
+    预置本目录并持有 rwx——chmod 0755 不改属主挡不住。收回后复核属主（NFS root-squash
+    会静默把 chown 映射成 nobody），收不回一律 False，调用方 fail-closed。"""
+    try:
+        bst = os.lstat(str(base))
+        if not stat.S_ISDIR(bst.st_mode):   # 预存软链/普通文件一律 fail-closed（chmod 穿链会放宽目标权限）
+            return False
+        if hasattr(os, "geteuid") and os.geteuid() == 0 and bst.st_uid != 0:
+            os.chown(base, 0, 0)
+            if os.lstat(str(base)).st_uid != 0:
+                return False
+        os.chmod(base, 0o755)
+        return True
+    except OSError:
+        return False
+
+
+def _stage_system_watch_script(script_path, base_dir=None):
+    """Mirror the watch script into a root-owned dir for system-level systemd units.
+
+    v671 安全修复：系统级 unit 无 User=，以 root 执行 ExecStart 指向的脚本；脚本原本解析到
+    RUNTIME/patch_install.py——该目录被安装器 chown 还给真实用户，用户级进程改写这个文件，
+    下次 /opt 下 asar 变化触发 PathChanged 时 root 就会无条件执行它（用户→root 提权）。
+    这里把脚本原子复制到 root 属主目录并返回副本路径；源不可读或副本写不进时返回 None，
+    调用方必须 fail-closed 放弃注册。插件更新后副本内容漂移由下一次 ensure/install 自动刷新。
+    """
+    src = Path(script_path)
+    try:
+        data = src.read_bytes()
+    except OSError:
+        return None
+    base = Path(base_dir) if base_dir is not None else SYSTEM_WATCH_SCRIPT_DIR
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    if not _ensure_root_owned_dir(base):
+        return None
+    try:
+        dst = base / src.name
+        # dst 拒绝软链等非普通文件（is_file/read_bytes 都穿软链）：预置软链/FIFO 一律拔除重写
+        try:
+            dst_st = os.lstat(str(dst))
+        except FileNotFoundError:
+            dst_st = None
+        except OSError:
+            return None
+        if dst_st is not None and not stat.S_ISREG(dst_st.st_mode):
+            try:
+                os.unlink(str(dst))
+            except OSError:
+                return None
+        elif dst_st is not None:
+            try:
+                # v671 三轮加固：快路径命中还须 dst 属主是 root 且无组/其他写位——攻击者可在
+                # base 收回前预置「内容=源的可读复制」同名文件（属主攻击者），直接返回等于
+                # root 照旧执行攻击者可写文件。不满足就落穿重写（os.replace 后 dst=root 0644）。
+                # 非 root（仅测试环境）没有可信属主语义，保持旧行为。
+                root_ctx = hasattr(os, "geteuid") and os.geteuid() == 0
+                if (not root_ctx or (dst_st.st_uid == 0 and not (dst_st.st_mode & 0o022))) \
+                        and dst.read_bytes() == data:
+                    return dst
+            except OSError:
+                pass
+        fd, tmp = bounded_mkstemp(prefix=".raxbox-watch-", suffix=".py", dir=base)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp, 0o644)
+        except OSError:
+            pass
+        os.replace(tmp, dst)
+        return dst
+    except OSError:
+        return None
+
+
 def _systemd_quote(arg):
     escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
     return f'"{escaped}"'
@@ -2757,6 +2917,11 @@ def _prepare_systemd_spec(asar_path=None, runtime_path=None, home_dir=None, stem
     target_runtime = Path(runtime_path) if runtime_path else RUNTIME
     path_file, svc_file, is_sys = systemd_unit_paths(target_asar, home_dir=home_dir, stem=stem)
     script_path = _resolve_watch_script(target_runtime)
+    if is_sys:
+        staged = _stage_system_watch_script(script_path)
+        if staged is None:   # v671：fail-closed——副本写不进去就绝不把 unit 指回用户可写脚本
+            return path_file, svc_file, is_sys, None, None
+        script_path = staged
     path_txt, svc_txt = build_systemd_units(
         target_asar, target_runtime, python_exe=_preferred_watch_python(),
         script_path=script_path, stem=stem, is_system=is_sys)
@@ -2772,6 +2937,11 @@ def install_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None, st
         return False
     path_file, svc_file, is_sys, path_txt, svc_txt = _prepare_systemd_spec(
         asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, stem=stem)
+    if path_txt is None or svc_txt is None:
+        if not quiet:
+            print(L("[watch] 系统级自愈脚本副本（root 属主）写入失败，已放弃注册 systemd 监听。",
+                    "[watch] Failed to stage the root-owned watch script; refusing to register the systemd watcher."))
+        return False
     if sys.platform.startswith("linux") and not is_test_home and not _is_redirected_posix_home(home_dir) and not _systemctl_available(is_sys):
         if not quiet:
             print(L("[watch] 当前 Linux 环境无可用 systemd，已跳过后台 app.asar 监听（不影响主功能）。",
@@ -2879,6 +3049,12 @@ def remove_systemd_watcher(home_dir=None, stem=SYSTEMD_UNIT_STEM, quiet=False, s
             base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
             subprocess.run([*base_cmd, "daemon-reload"], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if is_sys and not is_test_home:
+            try:   # v671：系统级脚本副本随单元一起清理（目录空了才删目录）
+                (SYSTEM_WATCH_SCRIPT_DIR / "patch_install.py").unlink(missing_ok=True)
+                SYSTEM_WATCH_SCRIPT_DIR.rmdir()
+            except OSError:
+                pass
     if euid != 0 and (not is_test_home or sys_unit_dir is not None):
         sys_path, sys_svc, _ = systemd_unit_paths(
             home_dir=home_dir, stem=stem, system_scope=True, sys_unit_dir=sys_unit_dir)
