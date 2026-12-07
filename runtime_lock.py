@@ -805,19 +805,45 @@ _GEN_ENTRY_RE = re.compile(r'\{\s*id:\s*"([a-z][a-z0-9-]*)"\s*,\s*files:\s*\[([^
 
 
 def process_alive(pid):
-    """进程 pid 是否还在（只判存在，不判身份）。Windows 没有信号 0 可发：OpenProcess 查询。"""
+    """进程 pid 是否还在（只判存在，不判身份）。Windows 没有信号 0 可发：OpenProcess + Wait 查询。"""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
     if os.name == "nt":
         import ctypes
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.restype = ctypes.c_void_p
-        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        SYNCHRONIZE = 0x00200000
+        STILL_ACTIVE = 259
+        # 进程退出后只要还有句柄开着（调用方自己的 subprocess.Popen 就持有一个），进程对象仍在，
+        # 只看 OpenProcess 成功会把已退出的进程报成存活。首选带 SYNCHRONIZE 打开再等一次——已终止
+        # 的进程对象是触发态，WaitForSingleObject 立即返回 WAIT_OBJECT_0；本机实测 SYNCHRONIZE 也
+        # 可能被拒（连自己的子进程都报 ERROR_ACCESS_DENIED），那时退回只读权限用退出码判：不是
+        # STILL_ACTIVE 就是已经退出。两条路都判不出的按旧语义「宁可信其在」。
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
+        if handle:
+            try:
+                kernel32.WaitForSingleObject.restype = ctypes.c_uint32   # DWORD
+                kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                # 0=WAIT_OBJECT_0（已终止）判不在；WAIT_TIMEOUT/WAIT_FAILED 都按在处理
+                return kernel32.WaitForSingleObject(handle, 0) != 0
+            finally:
+                kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                kernel32.CloseHandle(handle)
+        if ctypes.get_last_error() != 5:   # 不是拒绝访问：进程对象不在
+            return False
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ctypes.get_last_error() == 5   # ERROR_ACCESS_DENIED：进程在，只是不归当前用户
-        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-        kernel32.CloseHandle(handle)
-        return True
+        try:
+            code = ctypes.c_uint32()
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True   # 判不出（宁可信其在）
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

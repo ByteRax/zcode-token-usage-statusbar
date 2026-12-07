@@ -375,6 +375,23 @@ function createMainRuntime(env) {
   function readJsonIfAny(abs) {
     try { return JSON.parse(fs.readFileSync(abs, "utf8")); } catch (e) { return null; }
   }
+  /* Node 在 Windows 上 rmSync 撞只读文件直接 EPERM 且整树一个都不删（maxRetries 也无效）；快照文件
+   * 恰恰故意写成 0o444（last-known-good 防改）。删除前先把树里的文件放开写位，目录的只读位一并清掉，
+   * 然后照常 rmSync——POSIX 上 unlink 只看父目录写位，放开写位无副作用。只处理本协议建的目录。 */
+  function rmTree(dir) {
+    let names;
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const name of names) {
+      const abs = nodePath.join(dir, name);
+      let st;
+      try { st = fs.lstatSync(abs); } catch (e) { continue; }
+      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标：链接交给 rmSync 本身删
+      if (st.isDirectory()) rmTree(abs);
+      try { fs.chmodSync(abs, st.isDirectory() ? 0o777 : 0o666); } catch (e) { }
+    }
+    try { fs.chmodSync(dir, 0o777); } catch (e) { }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
+  }
   function toBuffer(bytes) { return Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), "utf8"); }
   /* 规范路径现状：读字节、算摘要，拒绝非普通文件（含符号链接）与超限文件。任一读不到即抛错。 */
   function scanCanonical(rec) {
@@ -471,7 +488,7 @@ function createMainRuntime(env) {
     }
     mine.sort((a, b) => b.at - a.at);
     for (const old of mine.slice(Math.max(0, RETAIN_SNAPSHOTS - keep.length))) {
-      try { fs.rmSync(nodePath.join(root, old.name), { recursive: true, force: true }); } catch (e) { }
+      rmTree(nodePath.join(root, old.name));
     }
   }
   function loadLastKnownGood(rec) {
