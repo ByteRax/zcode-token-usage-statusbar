@@ -106,8 +106,23 @@ class ForbidRuleTests(TreeCase):
                 hits = [v for v in self.run_only(rid) if v["id"] == rid]
                 self.assertEqual(len(hits), 1, "违规样本没有被抓到：%s" % hits)
                 self.assertEqual((hits[0]["file"], hits[0]["line"]), (rel, 1))
+            self.put(rel, good + "\n")
+            self.assertEqual([v for v in self.run_only(rid) if v["id"] == rid], [], "干净样本被误报")
+
+    def test_python3_as_a_fallback_literal_is_forbidden(self):
+        # `const PY = process.env.X || 'python3'` 再 execFileSync(PY, …)：字面量不紧挨调用，CV-77 原样式抓不到。
+        # Windows 上没有 python3 别名，这类夹具要么整块静默跳过（零覆盖），要么直接 ENOENT 红。
+        rel = "tests/x.test.cjs"
+        for bad in ("const PY = process.env.ZUSAGE_PYTHON || 'python3';",
+                    'const PYTHON = process.env.ZU_PYTHON || "python3";'):
+            with self.subTest(bad=bad):
+                self.put(rel, bad + "\n")
+                self.assertEqual(len(self.run_only("CV-77")), 1, "兜底值写死 python3 必须被抓到")
+        for good in ('const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");',
+                     "const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');"):
+            with self.subTest(good=good):
                 self.put(rel, good + "\n")
-                self.assertEqual([v for v in self.run_only(rid) if v["id"] == rid], [], "干净样本被误报")
+                self.assertEqual(self.run_only("CV-77"), [], "平台回退链不得误报")
 
     def test_comments_are_stripped_before_matching_when_the_rule_says_so(self):
         rule = next(r for r in cc.RULES if r["id"] == "CV-01")

@@ -1895,12 +1895,14 @@ def _probe_node(node):
 
 def _probe_junit(node, directory):
     """目标 Node 是否支持 junit 报告器：用一个只含一条空用例的探针文件试跑，未知报告器开跑即报错、退出码非零。
-    探测本身起不来按不支持处理；探针文件用完即删。"""
+    探测本身起不来按不支持处理；探针文件用完即删。junit 输出走标准输出（本来就由 capture_output 接住）：
+    不拿 os.devnull 当报告目标——Windows 上它是裸名 nul，Node 按字面文件名在工作目录里落一个
+    普通路径删不掉的 nul 文件。"""
     probe = Path(directory) / "junit-probe.test.cjs"
     try:
         probe.write_text(_JUNIT_PROBE, encoding="utf-8")
         proc = subprocess.run(
-            [node, "--test", "--test-reporter=junit", f"--test-reporter-destination={os.devnull}", probe.name],
+            [node, "--test", "--test-reporter=junit", "--test-reporter-destination=stdout", probe.name],
             cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, env=child_env(), timeout=15,
             creationflags=_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
