@@ -1547,6 +1547,94 @@ def _uncommitted_paths(head_sha):
 
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
+ANCHOR_SCHEMA = 1
+
+
+def _current_branch():
+    """当前分支名；detached HEAD、git 异常时返回 None（anchor 分支对不上就不可信）。"""
+    code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if code != 0:
+        return None
+    name = out.strip()
+    return name if name and name != "HEAD" else None
+
+
+def _store_anchor(record):
+    """可信 anchor：真实（非复用）全量/门禁通过时的工作树快照——分支、提交、当时覆盖的未提交路径。
+    多 worktree 共享（common-dir 身份键），是 --dev/--gate 计划基线可以信任的本地记录：
+    分支对得上、提交是 HEAD 祖先、当时的未提交路径仍被现在的改动覆盖，三者都验过才用。任何写不进、
+    读不出的问题都静默放过——anchor 缺席只是退回 fork/main 基线，不值得让检查失败。"""
+    try:
+        path = _runtime.anchor_path(ROOT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _anchor_record():
+    try:
+        record = json.loads(_runtime.anchor_path(ROOT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != ANCHOR_SCHEMA:
+        return None
+    sha = record.get("head_sha")
+    dirty = record.get("dirty_paths")
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+        return None
+    if not isinstance(dirty, list) or not all(isinstance(path, str) for path in dirty):
+        return None
+    return record
+
+
+def _anchor_base():
+    """anchor 可用作选测基线时的候选：分支对得上当前分支、提交仍是 HEAD 祖先。
+    覆盖检查要拿计划比对，由 _plan 做（与绿基线同一条 _green_base_covers_tree 路）。"""
+    record = _anchor_record()
+    if record is None:
+        return None
+    branch = _current_branch()
+    if not branch or record.get("branch") != branch:
+        return None
+    code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", record["head_sha"], "HEAD"])
+    if code != 0:
+        return None
+    return {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"]}
+
+
+def _ledger_append(entry):
+    """累计账本追加一行：真实执行（非复用）的完整检查终局都记，通过与否都记——统计要的是
+    「这台机器最近真见过多少完整验证」，不是只挑好的。写不进就放弃，不影响检查本身。"""
+    try:
+        path = _runtime.ledger_path(ROOT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+LEDGER_STATS_MAX_LINES = 2000   # 统计只看最近这么多行：账本是 appending 的，全量读没有意义
+
+
+def _ledger_stats():
+    try:
+        lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {"total": 0, "passes": 0, "gate_passes": 0, "last_pass_at": None}
+    entries = []
+    for line in lines[-LEDGER_STATS_MAX_LINES:]:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            entries.append(item)
+    passes = [e for e in entries if e.get("verdict") in ("FULL_PASS", "GATE_PASS")]
+    gate_passes = [e for e in passes if e.get("kind") == "gate"]
+    last_pass = max((float(e["at"]) for e in passes if isinstance(e.get("at"), (int, float))), default=None)
+    return {"total": len(entries), "passes": len(passes), "gate_passes": len(gate_passes), "last_pass_at": last_pass}
 
 
 def _green_records():
@@ -1615,25 +1703,37 @@ def _plan(base_ref, partial=False, trust_green=True):
     """选测计划。没给 --base 时先以「最近一次绿全量」的提交为基线：只选它之后的改动，长命分支不必每次都背上
     上次全量之前的旧改动。由新到旧逐条试，覆盖不了现在这棵树的那条不作数、顺延下一条；一条都没有时退回
     fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。
-    trust_green=False（--dev / --gate / --plan --phase）：没给 --base 时基线恒为目标分支 refs/remotes/fork/main
-    （只读本地已有的引用，不自动 fetch），不看「最近一次绿全量」——那是本机结果库里的记录，别的会话、别的
-    工作树、更旧的提交都可能，拿它当基线会把别人合进来的改动算成本次的，计划还随机器状态漂移。可信 anchor
-    是另一套机制，建成之前新策略不认任何记录。
+    可信 anchor（两种模式都认，优先于绿基线）：真实（非复用）全量/门禁通过时写的共享记录——分支、提交、
+    当时覆盖的未提交路径；分支对得上、提交是 HEAD 祖先、覆盖检查通过三者都验过才作基线，回答的正是
+    「别的会话/别的工作树/更旧的提交」这三类漂移。trust_green=False（--dev / --gate / --plan --phase）在
+    anchor 不可用后恒以目标分支 refs/remotes/fork/main 兜底（只读本地已有的引用，不自动 fetch），不看
+    「最近一次绿全量」——那类记录没有分支与锚定约束，机器状态一变计划就漂。
     partial=True 是新策略（--dev）用的部分选集：被 FULL_FALLBACK 挡住的改动，按规则本来要跑的测试留在计划的
     dev 子字典里（见 check_impact.plan_impact）。旧模式的调用形状不变。"""
     extra = {"partial": True} if partial else {}
-    if base_ref is None and trust_green:
-        for green in _green_bases():
-            plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"], **extra)
-            if _green_base_covers_tree(plan, green["dirty_paths"]):
-                plan["base_source"] = "last_green_full"
+    if base_ref is None:
+        # 可信 anchor 优先（真实通过 + 分支/祖先/覆盖三验，见 _store_anchor）；绿基线次之（只属旧模式）。
+        anchor = _anchor_base()
+        if anchor is not None:
+            plan = _impact.plan_impact(ROOT, base_ref=anchor["head_sha"], **extra)
+            if _green_base_covers_tree(plan, anchor["dirty_paths"]):
+                plan["base_source"] = "trusted_anchor"
                 return plan
+        if trust_green:
+            for green in _green_bases():
+                plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"], **extra)
+                if _green_base_covers_tree(plan, green["dirty_paths"]):
+                    plan["base_source"] = "last_green_full"
+                    return plan
     return _impact.plan_impact(ROOT, base_ref=base_ref, **extra)
 
 
 def _plan_summary(plan):
     lines = [_impact.format_plan_summary(plan)]
-    if plan.get("base_source") == "last_green_full":
+    if plan.get("base_source") == "trusted_anchor":
+        lines.append(f"[基线] 取自可信 anchor（最近一次真实全量/门禁通过时的提交 {(plan.get('base_sha') or '')[:8]}，"
+                     "分支/祖先/覆盖三验通过；--base 可指定别的基线）")
+    elif plan.get("base_source") == "last_green_full":
         lines.append(f"[基线] 取自最近一次仍适用的 FULL_PASS 的提交 {(plan.get('base_sha') or '')[:8]}"
                      "（--base 可指定别的基线）")
     return "\n".join(lines)
@@ -2016,6 +2116,19 @@ def main(argv=None, popen=subprocess.Popen):
             # --gate 真跑的完整检查就是一次全量通过：按 FULL_PASS 入库（缺省基线与复用都认它），另记签发名义
             stored = dict(report, verdict="FULL_PASS", issued_as="gate") if report["verdict"] == "GATE_PASS" else report
             _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), stored)
+            if report.get("dirty_paths") is not None:
+                _store_anchor({"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
+                               "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
+                               "run_id": report.get("run_id"), "at": time.time(), "kind": requested})
+        if effective == "full" and report.get("verdict") in ("FULL_PASS", "GATE_PASS", "FAILED") \
+                and report.get("executed") is not False:
+            # 累计账本：真实执行的完整检查终局都记（复用的不算执行）。写不进只少一行统计，不影响检查本身。
+            _ledger_append({"at": time.time(), "run_id": report.get("run_id"), "kind": requested,
+                            "verdict": report.get("verdict"), "risk_level": report.get("risk_level"),
+                            "fingerprint": report.get("fingerprint_post"), "head_sha": report.get("head_sha"),
+                            "total_seconds": report.get("total_seconds")})
+            report["ledger"] = _ledger_stats()
+            print("[账本] 本机累计 {total} 次完整检查（通过 {passes}，其中门禁 {gate_passes}）".format(**report["ledger"]))
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, report)
