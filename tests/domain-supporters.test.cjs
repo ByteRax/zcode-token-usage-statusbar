@@ -18,7 +18,7 @@ const FIXTURES = path.join(__dirname, "fixtures", "supporters");
 const DOMAIN_SRC = fs.readFileSync(path.join(__dirname, "..", "domain-supporters.cjs"), "utf8");
 const BIND_LINE = DOMAIN_SRC.split("\n").find((line) => line.includes("__zusageBind(module)"));
 const BODY = BIND_LINE ? DOMAIN_SRC.replace(BIND_LINE + "\n", "") : DOMAIN_SRC;   // 绑定行在切片之外（红灯占位还没有绑定行）
-const CACHE_FILE = "/fixture-runtime/supporters-cache.json";
+const CACHE_FILE = path.join("/fixture-runtime", "supporters-cache.json");   // 与域内 cachePath() 同样经 path.join：win32 上是反斜杠，桩的路径键才对得上
 const SNAPSHOT_URL = "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/supporters.json";
 const fixture = (name) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
 const plain = (x) => JSON.parse(JSON.stringify(x));
