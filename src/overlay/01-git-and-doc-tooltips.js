@@ -84,6 +84,7 @@
       state.quotaEnabled = false; state.resetBadge = false; state.quotaSources = [];
     }
     if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
+    if (s && typeof s.healSecondJumpEnabled === "boolean") { state.healSecondJumpEnabled = s.healSecondJumpEnabled; state.healSecondJumpSupported = true; }   // v684：同上，更新后自动第二跳开关随帧合并
     if (s && s.sessionAssets && typeof s.sessionAssets.enabled === "boolean") state.sessionAssets = s.sessionAssets;   // v660：同上，资源中心开关随帧合并
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
       state.enhanceEnabled = false;

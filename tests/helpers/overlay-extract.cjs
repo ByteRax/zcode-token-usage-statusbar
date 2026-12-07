@@ -116,6 +116,8 @@ const NAMED_SLICES = {
  */
 const INJECT_SLICES = {
   pollPluginRequests: ['async function pollPluginRequests() {', 'setInterval(pollPluginRequests, 1000);'],
+  /* v684 app.asar 换名消费器（TCC App Management 根治）：请求/ack 契约行为测试切片 */
+  asarSwap: ['function consumeAsarSwapRequest() {', 'function hotTickBody() {'],
   pushPluginState: ['function pushPluginState(wc, state) {', '/* ack 必须先于更新器初始化'],
   deliverPluginRequest: ['function deliverPluginRequest(wc, requestId, result) {', '/* ---------- ⚙ 设置开关：稳定路由'],   /* 切片尾：设置开关迁入 domain-settings.cjs 后，紧随其后的是稳定路由块 */
   /* v458 子代理统计行：主桥逐问富文本查询段（--current 门与 sess_subagent_ 前缀分支）；

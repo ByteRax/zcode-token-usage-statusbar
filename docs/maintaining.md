@@ -9,7 +9,7 @@
 | 文件或目录 | 用途 |
 |---|---|
 | `install.py` | 桌面一键安装与卸载，管理运行目录、独立 MCP 和 `/usage` 注册 |
-| `patch_install.py` | 在客户端入口增删本项目注入行，自检后原子替换；不靠备份回滚客户端。附带三平台零驻留 app.asar 更新自愈监听（macOS launchd / Linux systemd / Windows 计划任务；`watch-install` / `watch-remove` / `watch-status`，`watch-heal` 是监听回调，系统级 systemd 场景执行 `/usr/lib/raxbox` 下 root 属主脚本副本） |
+| `patch_install.py` | 在客户端入口增删本项目注入行，自检后原子替换；不靠备份回滚客户端。附带三平台零驻留 app.asar 更新自愈监听（macOS launchd / Linux systemd / Windows 计划任务；`watch-install` / `watch-remove` / `watch-status`，`watch-heal` 是监听回调，系统级 systemd 场景执行 `/usr/lib/raxbox` 下 root 属主脚本副本）。自愈落盘时客户端仍在跑（更新后自动重启抢在自愈前启动）且 `heal_second_jump_enabled` 显式 true 时，`second-jump` 等待器会在会话静默后温和重启一次 ZCode 装载注入（⚙ 面板开关，默认关，一次性，30 分钟窗口） |
 | `install_monitor.py` | 提醒重启、确认加载，以及受校验的待替换文件收尾 |
 | `overlay.js` | 桌面状态条、明细面板和 tooltip |
 | `inject-main.cjs` | 主进程加载器，跟踪窗口会话，监听数据库变化并推送快照 |

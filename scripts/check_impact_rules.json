@@ -521,6 +521,7 @@
         "tests/extension-phase1.test.cjs",
         "tests/extension-zero-patch.test.cjs",
         "tests/fastfetch-e2e.test.cjs",
+        "tests/inject-asar-swap.test.cjs",
         "tests/inject-assets-actions.test.cjs",
         "tests/inject-assets-open.test.cjs",
         "tests/inject-auto-reset-prefs.test.cjs",

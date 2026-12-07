@@ -448,7 +448,7 @@ test("usage-detail: pushPluginState carries usageDetail capability flag (rendere
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     suggestEnabled: () => true,
-    insightsEntryEnabled: () => true,
+    insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),
     mobileEnabled: () => false, quotaClient: null, enginePatcher: null,

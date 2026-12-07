@@ -507,7 +507,7 @@ test("状态帧 sessionAssets：三键形状、enabled 随开关、extension 随
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
-    suggestEnabled: () => true, insightsEntryEnabled: () => true,
+    suggestEnabled: () => true, insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),
     mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
@@ -563,6 +563,7 @@ function makeHotEnv(cfg) {
     readCfgCached: () => state.cfg,
     residentAllowed: () => true, stopResident: () => {}, syncMainCadence: () => {}, mainPaused: () => false,
     pumpSync: () => {},   // zusage.py / token_pricing.py 热重启检查：实现在常驻查询泵域，本用例不涉及
+    consumeAsarSwapRequest: () => {},   // v684：换名消费器挂进 hotTickBody，本用例不涉及（独立契约测试 inject-asar-swap）
     hotReloadIfChanged: () => { state.hotCalls += 1; }, hotReloadMainModules: () => {},
     LOG: () => {},
     broadcastPluginState: () => { state.pushes += 1; },

@@ -297,7 +297,7 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     suggestEnabled: () => true,
-    insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
+    insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
     mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
@@ -312,7 +312,7 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     suggestEnabled: () => true,
-    insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
+    insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
     mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
