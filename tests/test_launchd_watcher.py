@@ -948,7 +948,8 @@ class MacosResealTests(unittest.TestCase):
         ok = mock.Mock(returncode=0)
         marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\ncom.apple.provenance\n")
         broken = mock.Mock(returncode=1, stderr=b"seal")
-        with mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]) as m_run:
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]) as m_run:
             self.pi._macos_reseal_after_write()
         cmds = [c.args[0] for c in m_run.call_args_list]
         self.assertEqual(cmds[0][:2], ["xattr", str(self.pi.ASAR.parent.parent.parent)])
@@ -957,7 +958,8 @@ class MacosResealTests(unittest.TestCase):
         self.assertEqual(cmds[3][:3], ["codesign", "--force", "--deep"])
         self.assertEqual(cmds[3][3:5], ["-s", "-"])
         # 封条完好：绝不动厂商签名
-        with mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]) as m_run2:
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]) as m_run2:
             self.pi._macos_reseal_after_write()
         self.assertEqual(m_run2.call_count, 3)
 
@@ -966,14 +968,16 @@ class MacosResealTests(unittest.TestCase):
         ok = mock.Mock(returncode=0)
         single = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
         broken = mock.Mock(returncode=1, stderr=b"seal")
-        with mock.patch.object(self.pi.subprocess, "run", side_effect=[single, ok, broken, ok]) as m_run:
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[single, ok, broken, ok]) as m_run:
             self.pi._macos_reseal_after_write()
         self.assertEqual(m_run.call_count, 4)
 
     def test_skips_reseal_when_no_download_marks(self):
         # 无隔离/来源标记的旧 bundle：破封条照常启动，不动厂商签名＝零钥匙串再认证
         clean = mock.Mock(returncode=0, stdout=b"com.apple.macl\n")
-        with mock.patch.object(self.pi.subprocess, "run", side_effect=[clean]) as m_run:
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[clean]) as m_run:
             self.pi._macos_reseal_after_write()
         self.assertEqual(m_run.call_count, 1)
 
