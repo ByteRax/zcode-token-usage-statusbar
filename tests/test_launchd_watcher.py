@@ -982,6 +982,22 @@ class MacosResealTests(unittest.TestCase):
         with mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no codesign")):
             self.pi._macos_reseal_after_write()   # 不抛异常即通过
 
+    def test_resign_failure_prints_hint_without_notify_or_deeplink(self):
+        """v684 弹窗引导拆除回归钉（变异审查 M2 杀手）：重签失败只留 stderr 提示，
+        不得复活 App Management 通知/深链——subprocess 恰好 4 次（xattr 探测/清标记/
+        codesign verify/codesign force），无第 5 次 open，_notify_desktop 零调用。"""
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        verify_fail = mock.Mock(returncode=1, stderr=b"seal broken")
+        resign_fail = mock.Mock(returncode=1, stderr=b"replace failed")
+        notify = mock.Mock()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, verify_fail, resign_fail]) as m_run, \
+             mock.patch.object(self.pi, "_notify_desktop", notify):
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(m_run.call_count, 4)
+        notify.assert_not_called()
+
 
 class LoaderSwapTests(unittest.TestCase):
     """v684 loader 换名：请求/ack 契约与回退语义（全 mock，无真实 ZCode）。"""
