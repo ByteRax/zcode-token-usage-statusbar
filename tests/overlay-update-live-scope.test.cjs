@@ -324,3 +324,52 @@ test('updateLive 找不到 .it 格（closest 返回 null）时连续多拍不抛
   assert.doesNotThrow(() => { env.updateLive(); env.clock.now = 5100; env.updateLive(); env.clock.now = 5200; env.updateLive(); });
   assert.ok(env.calls.build >= 1, '无格元素时不进入节流分支，保持改动前的构建行为');
 });
+
+
+/* v683 锁定：并行子代理个数在【同相位】下增减（2→3）也必须整格重写换角标。
+ * updateLive 的快速路径只重写面（.zu-live），图标不动——个数不进相位签名时，
+ * 图标角标会停留在旧个数（3 个在跑、角标停在 2）。真 07 助手（zuSpeedSubCnt/
+ * zuSpeedPhaseSig，与 updateLive 切片同 context）+ 真 updateLive 端到端驱动，
+ * 只桩图标与面出口；M6（08 侧签名退回纯相位）在第 1 拍即被首断言杀掉。 */
+test('v683 同相位下并行子代理个数变化必须整格重写换角标（相位签名含个数）', () => {
+  const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
+  const helpers = sliceOverlay('    /* ---------- 速度格稳定占位：展示模型 ----------', '    function zuSpeedFaceHtml(view, autoWidth) {');
+
+  const calls = { icon: [] };
+  const views = [
+    { cls: 'dim', text: 'Agent ×2 · 估 100.0 t/s', phase: 'tool', kind: 'subagent', activeCount: 2 },
+    { cls: 'dim', text: 'Agent ×3 · 估 150.0 t/s', phase: 'tool', kind: 'subagent', activeCount: 3 },
+  ];
+  let vi = 0;
+  const liveEl = { innerHTML: '', className: '', closest: (sel) => (sel === '.it' ? cell : null) };
+  const cell = { __tip: 'OLD', innerHTML: '', querySelector: () => liveEl };
+  const sandbox = {
+    L: (zh) => zh,
+    Date: { now: () => 5000 },
+    state: { rateLine: true, theme: 'default', data: {} },
+    lastView: null,
+    bridge: { turnId: 'turn_x', timer: null,
+      handle: { dead: false, charsPerToken: 2, tracker: { get: () => ({ complete: false }) } } },
+    sideHandleValid: () => true, bridgeDetach: () => {}, subRateTick: () => {},
+    subRunningList: () => [], synthesizeBackgroundStats: (s) => s,
+    renderSubAgentRows: () => {}, renderWorkflowCards: () => {}, renderRunningSubagentItems: () => {},
+    subRate: { sum: null },
+    zuBarSpeedView: () => views[Math.min(vi, views.length - 1)],
+    zuSpeedFaceHtml: (v) => '<face' + v.activeCount + '></face>',
+    zuSpeedCellSync: () => {},
+    zuSpeedIconHtml: (phase, cnt) => { calls.icon.push([phase, cnt]); return '<i data-cnt="' + cnt + '"></i>'; },
+    buildLiveTip: () => 'TIP', drawTip: () => {}, syncTpsChip: () => {},
+    liveKindCur: 'live', livePhaseCur: 'tool',   // 已显示工具相位（个数未进签名的旧代口径留下的值）
+    liveStatsCur: null, liveTextCur: '', liveIconCur: '',
+    liveEl, tipFor: { __tip: 'OTHER' },          // 悬停的是别的格：走未悬停分支，不影响重写判定
+    render: () => {},
+  };
+  vm.runInNewContext(helpers + '\n' + getNamedSlice('updateLive') + '\nupdateLive;', sandbox)();
+
+  sandbox.updateLive();   // 第 1 拍：count=2，签名 tool#2 ≠ tool → 整格重写，角标 2
+  assert.deepEqual(calls.icon, [['tool', 2]], '个数首次进签名：整格重写带角标 2');
+  vi = 1;
+  sandbox.updateLive();   // 第 2 拍：同相位 count 2→3，签名 tool#3 ≠ tool#2 → 必须再次整格重写
+  assert.deepEqual(calls.icon, [['tool', 2], ['tool', 3]], '同相位个数增减必须重写图标换角标');
+  assert.ok(String(cell.innerHTML).indexOf('data-cnt="3"') >= 0, '格面图标已是新个数');
+});
