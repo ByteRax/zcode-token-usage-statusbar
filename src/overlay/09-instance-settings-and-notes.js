@@ -1545,9 +1545,6 @@
       if (supTitleEl && typeof supTitleEl.insertBefore === "function") {   /* 切片 DOM 桩无 insertBefore：图标是纯视觉，缺守卫会全红 */
         var supTitleIco = document.createElement("span");
         supTitleIco.setAttribute("aria-hidden", "true");
-        supTitleIco.style.marginRight = "6px";
-        supTitleIco.style.color = "var(--zu-ui-c-warning,var(--color-warning,#e0ae76))";
-        supTitleIco.style.verticalAlign = "-2px";
         supTitleIco.innerHTML = typeof zuIcon === "function" ? zuIcon("heart", 16) : "";
         supTitleEl.insertBefore(supTitleIco, supTitleEl.firstChild);
       }

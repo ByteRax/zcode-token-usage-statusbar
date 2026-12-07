@@ -541,8 +541,9 @@
      * → v685 行情线并入 v683 基线（纯记账）：分支相对 fork/main 的分片改动（v677~v682 各条）重录到 v683 基线之上，merge 使基线代际与本分支 VERSION 同为 v683，check_overlay_version 要求分片改动相对基线递增；无新增行为，界面与 v682⊕v683 集成构建一致。编 v685：本条原编 v684，与 update-heal 批（#779）撞号，按合入顺序顺延
      * → v686 鸣谢与支持（specs/supporters.md）：设置底栏新增「鸣谢与支持」入口（contact 后、feedback 前），独立名单弹窗复用 openMpShell 壳（九态视图/展开搜索分页/单层互切二维码弹窗）；远程公开名单按需只读取数（domain-supporters.cjs 新域 + supporters-get），二维码资产与展示零改动。编 v686：本条原编 v685，与行情线记账批撞号，按合入顺序顺延
      * → v687 supporters 弹窗显隐压过规则：.zu-sup-* 的 display:flex/grid 类压过 [hidden] UA 规则，折叠态搜索框/分页钮真渲染常显——真机渲染验收抓到（vm 看不到计算样式）；补 .zu-sup-ov [hidden]{display:none!important}（.zu-cs-overview[hidden] 同款先例）+ 源码契约回归钉
+     * → v688 supporters 标题心形同行修复：宿主页面样式 reset 把弹层内 svg 置 display:block（QA lab 宿主页无此规则，真机实报）——注入 span 改 atomic inline（.zu-sup-ov .zu-mp-title>span 一条规则收拢间距/基线/暖金色），09 去内联样式；并入浅色加深组＋源码契约回归钉
      */
-    var VERSION = "v687";
+    var VERSION = "v688";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2017,6 +2018,10 @@
        * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）、
        * ≤460px 两列/≤340px 单列；壳基座 520px 宽/76vh max-height/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
       ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +
+      /* 标题心形（09 注入的 span）：宿主页面样式 reset 会把弹层内 svg 置 display:block（QA lab 宿主页无此
+       * 规则，2026-12-08 真机实报）——span 必须 atomic inline-level 才与标题文本同行；间距/基线/暖金
+       * 色全部收拢到本规则，09 不再写内联样式。 */
+      ".zu-sup-ov .zu-mp-title>span{display:inline-flex;align-items:center;vertical-align:-2px;margin-right:6px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       /* 显隐压过 UA：.zu-sup-filter/.zu-sup-pager/.zu-sup-more/.zu-sup-grid 的 display:flex/grid 类规则
        * 会盖掉 [hidden] 的 UA display:none（.zu-cs-overview[hidden] 同款先例）——缺这条，折叠态
        * 搜索框与分页钮在真渲染下常显（2026-12-07 真机渲染验收抓到，vm 测试看不到计算样式） */
@@ -2071,7 +2076,7 @@
       "@container (max-width:340px){.zu-sup-grid{grid-template-columns:1fr}}" +
       /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
        * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
-      ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn{color:#946200}" +
+      ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +
       "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */

@@ -300,6 +300,11 @@ test('source: openSupportersModal defined after openContactSupportModal, list co
   assert.ok(iCs >= 0 && iSup > iCs, '名单弹窗在联系弹窗之后定义（同风格单层互切）');
   assert.match(supSource, /pluginRequest\("supporters-get", \{ force: /, 'IPC 契约：supporters-get + force 形参');
   assert.match(supSource, /zu-sup-ov/, '壳专属类名');
+  /* 真机回归（2026-12-08 用户实报）：宿主页面 reset 把弹层内 svg 置 block，标题心形与文本叠成两行——
+   * 注入 span 必须 atomic inline（06 的 .zu-sup-ov .zu-mp-title>span 规则），09 不得再写内联样式 */
+  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-ov \.zu-mp-title>span\{display:inline-flex;align-items:center;vertical-align:-2px;margin-right:6px;color:var\(--zu-ui-c-warning/,
+    '标题心形 span 必须有 atomic inline 规则（宿主 svg:block reset 下保同行）');
+  assert.doesNotMatch(supSource, /supTitleIco\.style\./, '标题图标样式收拢在 06 CSS，09 不写内联样式');
   /* 真渲染回归（PR #786 后抓到）：display:flex/grid 类会压过 [hidden] 的 UA 规则，06 必须带显隐压过规则 */
   assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-ov \[hidden\]\{display:none!important\}/,
     '.zu-sup-ov 必须带 [hidden] 显隐压过规则（缺它折叠态搜索框/分页钮真渲染常显）');
