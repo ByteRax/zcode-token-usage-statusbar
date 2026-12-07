@@ -303,6 +303,11 @@ class ProcessAliveTests(unittest.TestCase):
         errors = mock.patch.object(ctypes, "get_last_error", side_effect=[5, 5, 87], create=True)
         with mock.patch.object(RL.os, "name", "nt"), dll, errors:
             self.assertTrue(RL.process_alive(4242), "句柄拿到：进程在，随后关句柄")
+            # 钉死 Wait 契约：拿到句柄后必须真的等终止态——退化成「OpenProcess 成功即按活」时，
+            # 真进程兜底测试在 Q|S 对已退出子进程被拒的机器（实测如此）上检不出来。
+            kernel32.WaitForSingleObject.assert_called_once()
+            self.assertEqual(kernel32.WaitForSingleObject.call_args.args[0].value, 1234)
+            self.assertEqual(kernel32.WaitForSingleObject.call_args.args[1], 0)
             kernel32.CloseHandle.assert_called_once()
             self.assertEqual(kernel32.CloseHandle.call_args.args[0].value, 1234)
             self.assertTrue(RL.process_alive(4243), "两段都被拒（err 5）：进程在，只是不归当前用户")
