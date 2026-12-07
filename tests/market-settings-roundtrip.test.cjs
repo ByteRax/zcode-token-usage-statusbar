@@ -24,7 +24,7 @@ const ext = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs
 /* 主进程桥：真实区块切片直跑（真 fs / path）。沙箱里故意不放 pushOnce——推帧若走错通道会直接抛 ReferenceError。 */
 function makeMain(dir, stubs = {}) {
   const sandbox = Object.assign({
-    JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout,
+    JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout, opTimeout: setTimeout,
     randomBytes: (n) => require("node:crypto").randomBytes(n),   // 配置锁 token（ADR D25）与主进程同款
     HERE: dir, LOG: () => { },
     pushPluginState: () => { },
@@ -34,7 +34,7 @@ function makeMain(dir, stubs = {}) {
   }, stubs);
   vm.createContext(sandbox);
   vm.runInContext(getInjectSlice("marketSettings"), sandbox);
-  sandbox.zuMarketWatchStop();   // 区块末尾自建的目录监听在这里用不到，立刻放掉
+  sandbox.zuMarketWatchStop();   // 域的 activate 才建目录监听，切片直跑不经过它；这里照例收一次（无监听时为空转）
   return sandbox;
 }
 

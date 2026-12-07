@@ -6,6 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");   // 主进程业务域（domain-git.cjs）经监督核装配
 const flush = () => new Promise(resolve => setImmediate(resolve));
 /* 夹具根：POSIX 沿用字面量 /fixture；win32 取带盘符的原生绝对路径——宿主页门（trustedSender /
  * isLocalHostPage / pollPluginRequests）按 path.relative(resourcesPath, fileURLToPath(url)) 判内外，
@@ -35,7 +36,7 @@ function loadPump(respond = () => ({}), children = {}) {
     return null;
   };
   const mockFs = {
-    readFileSync: file => String(file).endsWith("config.json") ? "{}" : "",
+    readFileSync: file => String(file).endsWith("config.json") ? "{}" : mainRuntime.isRuntimeModule(file) ? mainRuntime.readRuntimeModule(file) : "",
     readdirSync: dir => {
       if (Object.prototype.hasOwnProperty.call(children, dir)) return children[dir].map(e => e.name);
       throw Object.assign(new Error("ENOENT: " + dir), { code: "ENOENT" });
@@ -84,9 +85,11 @@ function loadPump(respond = () => ({}), children = {}) {
     module: { exports: {} },
     setTimeout: (fn, ms) => { timers.set(++id, fn); return id; },
     clearTimeout: n => timers.delete(n),
+    clearInterval: n => timers.delete(n),
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
     require(name) {
       if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
+      if (name === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）；域文件经 mock fs 读仓库真文件
       if (name === "fs") return mockFs;
       if (["path", "url", "crypto"].includes(name)) return require(name);
       if (name === "electron") return { app: { getPath: () => path.join(FX, "home"), on() {} }, webContents: { getAllWebContents: () => windows }, ipcMain: ipc };

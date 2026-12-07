@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { pathToFileURL } = require("url");
+const mainRuntime = require('./helpers/main-runtime-fixture.cjs');   // 主进程业务域夹具：常驻查询泵域经真实监督核装配
 
 test("loader consumes only fixed update actions from trusted local windows and pushes state", async () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
@@ -405,7 +406,8 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
     [paneId]: { sid: 'session_fixture', providerId, modelId: 'model-fixture' },
   } });
   const mockFs = {
-    readFileSync: file => String(file).endsWith('config.json') ? '{"quota_enabled":true}' : '{}',
+    readFileSync: file => String(file).endsWith('config.json') ? '{"quota_enabled":true}'
+      : mainRuntime.isRuntimeModule(file) ? mainRuntime.readRuntimeModule(file) : '{}',
     statSync: () => ({ mtimeMs: 1, size: 1 }), existsSync: () => true,
     watch: () => ({ on() {}, close() {} }),
   };
@@ -413,9 +415,10 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
     __dirname: '/fixture/runtime', console: { error() {} },
     process: { resourcesPath: resources, execPath: process.execPath, env: {}, uptime: () => 1 },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
-    setTimeout: () => 1, clearTimeout() {}, module: { exports: {} },
+    setTimeout: () => 1, clearTimeout() {}, clearInterval() {}, module: { exports: {} },
     require(id) {
       if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
+      if (id === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：handlePayload 实现在常驻查询泵域，不接线它就是空转
       if (id === 'path') return path;
       if (id === 'fs') return mockFs;
       if (id === 'url') return require('url');
@@ -474,6 +477,7 @@ test('insights-entry action writes insights_entry_enabled, pushes the truth in t
   const intervals = [], windows = [], scripts = [], queue = [], patches = [];
   const cfgState = { json: JSON.stringify({ python_path: '/fixture/py' }) };   // 不带 insights_entry_enabled：锁「缺字段默认开」
   const path = require("path");
+  const mainRuntime = require("./helpers/main-runtime-fixture.cjs");   // 开关的写侧实现在 settings 域：整份加载内核要接上监督核与域文件
   const { pathToFileURL } = require("url");
   const resources = "/fixture/resources";
   windows.push({
@@ -483,10 +487,12 @@ test('insights-entry action writes insights_entry_enabled, pushes the truth in t
   });
   const mockFs = {
     readFileSync: (file) => {
+      if (mainRuntime.isRuntimeModule(file)) return mainRuntime.readRuntimeModule(file);   // 域源码与监督核取仓库真文件
       if (String(file).endsWith("config.json")) return cfgState.json;
       if (String(file).endsWith("quota-secrets.json")) throw new Error("ENOENT");
       return "{}";
     },
+    lstatSync: () => ({ isFile: () => true, isDirectory: () => false }),   // 监督核核对域文件的规范路径
     statSync: () => ({ mtimeMs: 1, size: 1 }), existsSync: () => true, watch: () => ({ on: () => {}, close: () => {} }),
     writeFileSync: () => {}, renameSync: () => {}, chmodSync: () => {}, unlinkSync: () => {},
   };
@@ -500,8 +506,9 @@ test('insights-entry action writes insights_entry_enabled, pushes the truth in t
     __dirname: "/fixture/runtime", console: { error: () => {} },
     process: { resourcesPath: resources, execPath: process.execPath, uptime: () => 1 },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
-    setTimeout: () => 1, clearTimeout: () => {},
+    setTimeout: () => 1, clearTimeout: () => {}, clearInterval: () => {},
     require: (id) => {
+      if (id === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：settings 域照常装配
       if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;

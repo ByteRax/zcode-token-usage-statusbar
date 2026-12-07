@@ -67,7 +67,9 @@ jobs:
       - name: Dev-only test dependency (Pillow, atlas QA real decoding)
         run: python -m pip install --disable-pip-version-check pillow
       - name: check_all
-        run: python -B scripts/check_all.py
+        # CI 显式 --full --fresh：完整检查、不复用（runner 是临时环境本无复用可言，但按契约写明，
+        # 防止将来给缺省模式加缓存语义时 CI 悄悄变成「复用即通过」）
+        run: python -B scripts/check_all.py --full --fresh
         env:
           # 与宿主给工具 shell 注入的环境对齐：中文输出走 UTF-8 管道（英文 Windows 的 cp1252 管道会让
           # sync_plugin.py 的中文汇总 UnicodeEncodeError；check_all 自身已处理，子进程没有）

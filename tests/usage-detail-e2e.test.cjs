@@ -32,8 +32,8 @@ const TIMINGS_FILE = path.join(ROOT_TMP, 'timings.json');
 const avail = cp.spawnSync(PY, ['-c', 'import sqlite3; print("ok")'], { encoding: 'utf8', timeout: 15000 });
 const PY_OK = avail.status === 0;
 
-const UD_CONSTANTS = sliceInject('const USAGE_DETAIL_KEYS', '\nconst QUOTA_DETAIL_BOOT_AT');
-const UD_HANDLERS = sliceInject('const USAGE_DETAIL_SID_RE', '\n/* 移动端推送开关');
+/* 实现在 domain-usage-detail.cjs（主进程业务域）：一段切片取全部常量、在途表、窗口清理与两个处理器 */
+const UD_SOURCE = sliceInject('const USAGE_DETAIL_KEYS', '\nmodule.exports = {', { file: 'domain-usage-detail.cjs' });
 const REMOTE_IDENTITY_RE = /^remote:(?:ssh|wsl|docker|server):/;
 
 const STUB_BIG = path.join(ROOT_TMP, 'stub_big.py');
@@ -80,7 +80,7 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
     console,
   };
   vm.createContext(sandbox);
-  vm.runInContext(UD_CONSTANTS + '\n' + UD_HANDLERS, sandbox);
+  vm.runInContext(UD_SOURCE, sandbox);
   const target = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
   const send = (req, label) => new Promise((resolve) => {
     const t0 = Date.now();

@@ -562,8 +562,8 @@ function makeHotEnv(cfg) {
     HERE: dir, ZUSAGE: path.join(dir, "zusage.py"),
     readCfgCached: () => state.cfg,
     residentAllowed: () => true, stopResident: () => {}, syncMainCadence: () => {}, mainPaused: () => false,
+    pumpSync: () => {},   // zusage.py / token_pricing.py 热重启检查：实现在常驻查询泵域，本用例不涉及
     hotReloadIfChanged: () => { state.hotCalls += 1; }, hotReloadMainModules: () => {},
-    overlayMtimeKnown: false, zusageMtime: 0, pricingMtime: 0, pyRes: null,
     LOG: () => {},
     broadcastPluginState: () => { state.pushes += 1; },
   };

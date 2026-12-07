@@ -90,6 +90,31 @@ class PluginPackageTests(unittest.TestCase):
                                if dep not in runtime_files)
             self.assertEqual(sorted(missing), [], label)
 
+    def test_main_domain_files_are_registered_everywhere(self):
+        # 主进程业务域（inject-main.cjs 的 MAIN_DOMAINS）不经 require 加载，而是监督核按 ready 清单编译：
+        # 域文件与监督核必须在重启契约（LOADER_TRACKED）、分发清单（FILES）与重启标记清单（COLD_FILES）里，
+        # 插件副本逐字节一致，且不得同时进旧式热换清单 HOT_MAIN_MODULES（两套机制各加载一份会双注册）
+        text = (ROOT / "inject-main.cjs").read_text(encoding="utf-8")
+        block = re.search(r"const MAIN_DOMAINS = \[(.*?)\n\];", text, re.S)
+        self.assertTrue(block, "找不到 MAIN_DOMAINS 登记")
+        domain_files = sorted(set(re.findall(r'"((?:domain-[a-z0-9-]+)\.cjs)"', block.group(1))))
+        self.assertTrue(domain_files, "MAIN_DOMAINS 里没有域文件")
+        tracked = re.search(r"const LOADER_TRACKED = \[([^\]]*)\]", text).group(1)
+        hot = re.search(r"HOT_MAIN_MODULES\s*=\s*\[([^\]]*)\]", text).group(1)
+        self.assertIn('require("./main-supervisor.cjs")', text)
+        spec = importlib.util.spec_from_file_location("plugin_domain_registry_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync_mod)
+        for name in domain_files + ["main-supervisor.cjs"]:
+            self.assertIn('"%s"' % name, tracked, "不在 LOADER_TRACKED：" + name)
+            self.assertNotIn('"%s"' % name, hot, "不得进旧式热换清单：" + name)
+            self.assertIn(name, sync_mod.FILES)
+            self.assertIn(name, sync_mod.COLD_FILES)
+            self.assertEqual((ROOT / name).read_bytes(), (PLUGIN / name).read_bytes(), name)
+        for runtime_files in (sync_mod.STANDALONE_RUNTIME_FILES, sync_mod.PLUGIN_RUNTIME_FILES):
+            for name in domain_files + ["main-supervisor.cjs"]:
+                self.assertIn(name, runtime_files)
+
     def test_standalone_runtime_files_cover_finalize_toolchain(self):
         # issue #163：待替换包的手动收尾命令（install --finalize）只依赖运行目录内的
         # 这套脚本；独立安装链的运行清单缺任一个，clone 被删/移动后失败提示里的命令

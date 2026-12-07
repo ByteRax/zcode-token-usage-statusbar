@@ -667,6 +667,35 @@ def results_dir_path(root):
     return parent / name
 
 
+def anchor_path(root):
+    # type: (Any) -> Path
+    """Trusted-anchor file for the repository under `root`; same identity key
+    as `machine_lock_path`.
+
+    Written by check_all after a real (not reused) FULL_PASS / GATE_PASS: the
+    branch, its commit and the uncommitted paths that pass covered. Every
+    worktree of the repository shares it, so a verification in one worktree
+    anchors the planning baseline in the others. Per-user temp dir, never
+    inside the source tree.
+    """
+    parent, name = _per_user_repo_name(root, "anchor")
+    return parent / (name + ".json")
+
+
+def ledger_path(root):
+    # type: (Any) -> Path
+    """Append-only outcome ledger (JSON Lines) for the repository under
+    `root`; same identity key as `machine_lock_path`.
+
+    One line per executed (not reused) terminal heavy run — passes and
+    failures alike — so gate/planning code can answer "how much full
+    verification has this machine actually seen lately" without trusting any
+    single record. Per-user temp dir, never inside the source tree.
+    """
+    parent, name = _per_user_repo_name(root, "ledger")
+    return parent / (name + ".jsonl")
+
+
 def resume_suspended_process(h_process, pid):
     # type: (Any, int) -> Tuple[bool, str]
     """Resume a child started with CREATE_SUSPENDED (Windows only).

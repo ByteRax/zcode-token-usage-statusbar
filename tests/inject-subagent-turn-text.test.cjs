@@ -31,6 +31,7 @@ function harness(opts) {
     },
     setTimeout: () => 0,
     clearTimeout: () => {},
+    scope: { track: (p) => p },   // 域把查询生命周期登记为代际在途操作（排水用）：切片直跑时记账即可
   });
   const fn = vm.runInContext(getInjectSlice('turnTextQuery') + '\nqueryTurnText', ctx);
   return { fn, wc, spawned, delivered };

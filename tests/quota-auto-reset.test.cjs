@@ -744,7 +744,7 @@ test("auto-reset v656: the fixed numbers in the settings copy equal the engine c
   assert.ok(inputAt > 0, "已用额度输入框在场");
   assert.ok(s06.slice(inputAt, inputAt + 60).includes('min="50" max="100"'), "输入框 min=50 max=100");
   assert.ok(/var ARC_RANGES = \{ min_used_percent: \[50, 100\], max_card_expire_min: \[1, 43200\], cooldown_min: \[1, 300\], high_water_poll_sec: \[30, 600\] \};/.test(s09), "界面校验表");
-  assert.ok(/AUTO_RESET_CARD_KEYS = \{[^}]*min_used_percent: \[50, 100\]/.test(rd("inject-main.cjs")), "主进程白名单（冷文件）");
+  assert.ok(/AUTO_RESET_CARD_KEYS = \{[^}]*min_used_percent: \[50, 100\]/.test(rd("domain-settings.cjs")), "主进程白名单（settings 域；域文件的健康检查另锁同一组数）");
   /* 默认值：引擎 / 示例配置 / 用户文档 */
   const d = Q.normalizeAutoResetCfg(null);
   assert.deepEqual([d.minUsedPercent, d.maxCardExpireMin, d.cooldownMin, d.highWaterPollSec], [95, 720, 10, 60]);

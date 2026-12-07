@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 const injectSource = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+const domainSource = fs.readFileSync(path.join(__dirname, '..', 'domain-enhance.cjs'), 'utf8');   // 主进程处理器实现在 enhance 域（路由与开关读入仍在 inject-main）
 
 /* v344 增强提示词按钮：切片契约 + 整 IIFE 行为（overlay-quota-chip 同款夹具）。
  * 夹具：工具行 wrapper span 内 [用量圆环, 模型 chip]，editor 带 __zcodeLexicalInputE2E 桥；
@@ -43,14 +44,14 @@ test('contract: renderer slices keep enhance button wiring anchors', () => {
 test('contract: inject-main whitelist routes prompt-enhance with fail-closed gate', () => {
   assert.match(injectSource, /req\.action === "prompt-enhance"/);
   assert.match(injectSource, /req\.action === "enhance" && typeof req\.enabled === "boolean"/);
-  assert.match(injectSource, /if \(!enhanceEnabled\(\)\) \{ respond\(\{ ok: false, kind: "disabled"/);
+  assert.match(domainSource, /if \(!enhanceEnabled\(\)\) \{ respond\(\{ ok: false, kind: "disabled"/);   // 处理器实现在 enhance 域
   assert.match(injectSource, /function enhanceEnabled\(\) \{ return readCfgCached\(\)\.enhance_enabled !== false; \}/);
   assert.match(injectSource, /enhanceEnabled: enhanceEnabled\(\),/);   // 推送面
-  assert.match(injectSource, /enhance_enabled: enabled/);   // 原子事务写
+  assert.match(domainSource, /enhance_enabled: enabled/);   // 原子事务写
   assert.match(injectSource, /req\.action === "prompt-enhance-cancel" && typeof req\.requestId === "string"/);   // 取消分支
-  assert.match(injectSource, /enhanceInFlight\.set\(wc, entries\)/);
-  assert.match(injectSource, /signal: controller\.signal/);   // 中断透传 enhanceText
-  assert.match(injectSource, /entries\.get\(req\.requestId\) === entry/);
+  assert.match(domainSource, /enhanceInFlight\.set\(wc, entries\)/);
+  assert.match(domainSource, /signal: controller\.signal/);   // 中断透传 enhanceText
+  assert.match(domainSource, /entries\.get\(req\.requestId\) === entry/);
   assert.match(source, /lucide-loader-circle/);   // （重复锚亦作 loading 态回归锚）
 });
 
@@ -1436,11 +1437,11 @@ test('successful enhance returns to idle immediately; missing reply hits the 75s
 });
 
 test('main-process handlers: abort wiring, cross-window guard, fail-closed gate (behavior)', () => {
-  const injectSource = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');   // 取消 handler 之后的下一个分区锚
+  const domainSource = fs.readFileSync(path.join(__dirname, '..', 'domain-enhance.cjs'), 'utf8');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');   // 域文件正文的结尾（其后是模块导出）
   assert.ok(start > 0 && end > start, 'handler slice anchors');
-  const slice = injectSource.slice(start, end);
+  const slice = domainSource.slice(start, end);
   const wc1 = { id: 1, isDestroyed: () => false };
   const wc2 = { id: 2, isDestroyed: () => false };
   let enhanceOn = true, enhanceTextReady = true;
@@ -1448,7 +1449,7 @@ test('main-process handlers: abort wiring, cross-window guard, fail-closed gate 
   const replies = [];
   const sandbox = {
     enhanceEnabled: () => enhanceOn,
-    modelPuller: {
+    modelPullerNow: () => sandbox.modelPuller, modelPuller: {
       enhanceText: async (p, m, t, o) => {
         captured.signals.push(o && o.signal);
         await new Promise(() => { });   // 挂起：由外部 abort 打断
@@ -1520,14 +1521,14 @@ test('R1 late reply after cancel-then-reenhance must not poison R2 (round-2 MAJO
 
 
 test('same request ID is isolated by window and old replies cannot consume a replacement', async () => {
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');
   const calls = [], replies = [];
   const sandbox = { AbortController, LOG:()=>{}, enhanceEnabled:()=>true, path: require('path'), fs: require('fs'), URL, HERE: '/tmp/fake-runtime',
     deliverPluginRequest:(wc,id,result)=>replies.push({wc,id,result}),
     readEnhanceProvider:()=>({version:1,revision:0,mode:"default",available:true}),
-    modelPuller:{ enhanceText:(p,m,t,o)=>new Promise(resolve=>calls.push({signal:o.signal,resolve})) } };
-  vm.runInNewContext(injectSource.slice(start,end), sandbox);
+    modelPullerNow: () => sandbox.modelPuller, modelPuller:{ enhanceText:(p,m,t,o)=>new Promise(resolve=>calls.push({signal:o.signal,resolve})) } };
+  vm.runInNewContext(domainSource.slice(start, end), sandbox);
   const a = {}, b = {}, req = {requestId:'same',providerId:'p',modelId:'m',text:'draft'};
   sandbox.handlePromptEnhanceRequest(req,a); sandbox.handlePromptEnhanceRequest(req,b);
   assert.equal(calls.length,2);
@@ -1540,16 +1541,16 @@ test('same request ID is isolated by window and old replies cannot consume a rep
 });
 
 test('cancelling while native target confirmation is open never sends the draft', async () => {
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');
   const calls = [], replies = [];
   let accept;
   const settings = { version: 1, revision: 4, mode: 'custom', source: 'manual', baseUrl: 'http://127.0.0.1:9090', protocol: 'openai-chat-completions', model: 'fixture', apiKey: 'fixture-key' };
   const sandbox = { AbortController, URL, path: require('path'), fs: require('fs'), HERE: '/tmp/fake-runtime', LOG: () => {}, enhanceEnabled: () => true,
     dialog: { showMessageBox: () => new Promise(resolve => { accept = resolve; }) }, BrowserWindow: { fromWebContents: () => ({}) },
     deliverPluginRequest: (wc, id, result) => replies.push({ id, result }),
-    modelPuller: { enhanceProviderVersion: 1, enhanceText: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); } } };
-  vm.runInNewContext(injectSource.slice(start, end), sandbox);
+    modelPullerNow: () => sandbox.modelPuller, modelPuller: { enhanceProviderVersion: 1, enhanceText: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); } } };
+  vm.runInNewContext(domainSource.slice(start, end), sandbox);
   sandbox.readEnhanceProvider = () => settings;
   const wc = {}, req = { action: 'prompt-enhance-v2', requestId: 'confirm-1', revision: 4, text: 'draft' };
   const pending = sandbox.handlePromptEnhanceRequest(req, wc);
@@ -1562,14 +1563,14 @@ test('cancelling while native target confirmation is open never sends the draft'
 });
 
 test('strict mode rejects a server-side downgrade while allowed mode passes it through', async () => {
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');
   const replies = [];
   const mk = (allowDowngrade) => {
     const sandbox = { AbortController, URL, path: require('path'), fs: require('fs'), HERE: '/tmp/fake-runtime', LOG: () => {}, enhanceEnabled: () => true,
       deliverPluginRequest: (wc, id, result) => replies.push(result),
-      modelPuller: { enhanceProviderVersion: 1, enhanceText: (...args) => Promise.resolve({ ok: true, text: 'out', model: args[1], serverModel: 'lite-model' }) } };
-    vm.runInNewContext(injectSource.slice(start, end), sandbox);
+      modelPullerNow: () => sandbox.modelPuller, modelPuller: { enhanceProviderVersion: 1, enhanceText: (...args) => Promise.resolve({ ok: true, text: 'out', model: args[1], serverModel: 'lite-model' }) } };
+    vm.runInNewContext(domainSource.slice(start, end), sandbox);
     sandbox.readEnhanceProvider = () => ({ version: 1, revision: 1, mode: 'custom', allowDowngrade, baseUrl: 'https://example.test', protocol: 'openai-chat-completions', model: 'requested-model', apiKey: 'fixture-key' });   // 运行后赋值才能覆盖切片内的函数声明
     return sandbox;
   };
@@ -1583,13 +1584,13 @@ test('strict mode rejects a server-side downgrade while allowed mode passes it t
 });
 
 test('custom enhancement refuses an older model-puller without the capability marker', async () => {
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');
   const replies = [], calls = [];
   const sandbox = { AbortController, URL, path: require('path'), fs: require('fs'), HERE: '/tmp/fake-runtime', LOG: () => {}, enhanceEnabled: () => true,
     deliverPluginRequest: (wc, id, result) => replies.push(result),
-    modelPuller: { enhanceText: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); } } };
-  vm.runInNewContext(injectSource.slice(start, end), sandbox);
+    modelPullerNow: () => sandbox.modelPuller, modelPuller: { enhanceText: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); } } };
+  vm.runInNewContext(domainSource.slice(start, end), sandbox);
   sandbox.readEnhanceProvider = () => ({ mode: 'custom', revision: 1 });
   await sandbox.handlePromptEnhanceRequest({ action: 'prompt-enhance-v2', requestId: 'v', revision: 1, text: 'draft' }, {});
   assert.equal(calls.length, 0);
@@ -1597,13 +1598,13 @@ test('custom enhancement refuses an older model-puller without the capability ma
 });
 
 test('main-process real gates: invalid provider and empty draft reject with zero side effects', () => {
-  const start = injectSource.indexOf('function modelPullerProviderOk(v) {');
-  const end = injectSource.indexOf('/* 渠道门控');
+  const start = domainSource.indexOf('function modelPullerProviderOk(v) {');
+  const end = domainSource.indexOf('module.exports = { id:');
   const calls = [], replies = [];
   const sandbox = { AbortController, LOG: () => {}, enhanceEnabled: () => true, path: require('path'), fs: require('fs'), URL, HERE: '/tmp/fake-runtime',
     deliverPluginRequest: (wc, id, result) => replies.push({ id, result }),
-    modelPuller: { enhanceText: () => { calls.push(1); return new Promise(() => {}); } } };
-  vm.runInNewContext(injectSource.slice(start, end), sandbox);
+    modelPullerNow: () => sandbox.modelPuller, modelPuller: { enhanceText: () => { calls.push(1); return new Promise(() => {}); } } };
+  vm.runInNewContext(domainSource.slice(start, end), sandbox);
   const wc = {};
   sandbox.handlePromptEnhanceRequest({ requestId: 'g1', providerId: '', modelId: 'm', text: '草稿' }, wc);
   sandbox.handlePromptEnhanceRequest({ requestId: 'g2', providerId: 'p', modelId: 'm', text: '' }, wc);
@@ -2003,12 +2004,12 @@ test('issue442: provider save delegates to the runtime lock on every platform; p
    * （runtime_lock.update_enhance_provider 已支持 nt，uid/0600 语义 POSIX 专属）；
    * platformLimited 恒 false（字段保留供旧渲染端读旧主进程的 true 区分文案），
    * available 不再按平台收窄。渲染端分支消费面保持（旧主进程兼容）。 */
-  assert.doesNotMatch(injectSource, /error: "unsupported platform"/, 'win32 save early-return removed');
+  assert.doesNotMatch(domainSource, /error: "unsupported platform"/, 'win32 save early-return removed');
   /* round2-A：models 分支的 win32 恒拒门随 save 门同拆（Windows custom 模式「拉取模型」
    * 不得恒 provider unavailable）——锚点锁回归，防止只拆一半的对称门回潮。 */
-  assert.doesNotMatch(injectSource, /settings\.unreadable \|\| process\.platform === "win32"/, 'win32 models gate removed too');
-  assert.match(injectSource, /platformLimited: false/);
-  assert.match(injectSource, /available: !!modelPuller && modelPuller\.enhanceProviderVersion === 1/);
+  assert.doesNotMatch(domainSource, /settings\.unreadable \|\| process\.platform === "win32"/, 'win32 models gate removed too');
+  assert.match(domainSource, /platformLimited: false/);
+  assert.match(domainSource, /available: !!modelPullerNow\(\) && modelPullerNow\(\)\.enhanceProviderVersion === 1/);
   assert.match(source, /ep\.platformLimited/, 'renderer keeps consuming the legacy flag for old-main compat');
 });
 
@@ -2095,14 +2096,14 @@ test('v445: main-process enhance guards — draft cap, settings file 0600 door, 
   try {
     const sandbox = {
       URL, fs, path, process, HERE: dir,
-      modelPuller: { resolveEnhanceHost: (id) => (id === 'plan-a'
+      modelPullerNow: () => sandbox.modelPuller, modelPuller: { resolveEnhanceHost: (id) => (id === 'plan-a'
         ? { providerId: id, baseUrl: 'https://api.z.ai', protocol: 'anthropic-messages', apiKey: 'k-host', deviceMid: 'dev-1' } : null) },
     };
     vm.runInNewContext([
-      sliceInject('function enhanceRequestTextOk(v) {', 'const enhanceInFlight = new Map();'),
-      sliceInject('function readEnhanceProvider() {', 'function enhanceProviderView() {'),
-      sliceInject('function validEnhanceUrl(value) {', 'function enhanceTargetRisk(value) {'),
-      sliceInject('function resolveEnhanceDraftProvider(settings, draft, formApiKey) {', 'function resolveEnhanceProvider(d) {'),
+      sliceInject('function enhanceRequestTextOk(v) {', 'const enhanceInFlight = new Map();', { file: 'domain-enhance.cjs' }),
+      sliceInject('function readEnhanceProvider() {', 'function enhanceProviderView() {', { file: 'domain-enhance.cjs' }),
+      sliceInject('function validEnhanceUrl(value) {', 'function enhanceTargetRisk(value) {', { file: 'domain-enhance.cjs' }),
+      sliceInject('function resolveEnhanceDraftProvider(settings, draft, formApiKey) {', 'function resolveEnhanceProvider(d) {', { file: 'domain-enhance.cjs' }),
     ].join('\n'), sandbox);
     // 草稿上限：空白拒、超 20000 拒、恰好 20000 收
     assert.equal(sandbox.enhanceRequestTextOk('   '), false);

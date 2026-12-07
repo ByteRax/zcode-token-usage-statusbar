@@ -1,0 +1,518 @@
+{
+ "schema_version": "proposal/main-hot/1",
+ "status": "EXECUTED_LOCAL_20261207",
+ "baseline_sha": "59848efe6d252d4de75b6f07e3ff20ba271fa50f",
+ "results_allowed": [
+  "PASS",
+  "FAIL",
+  "NOT_RUN",
+  "NOT_APPLICABLE"
+ ],
+ "scenarios": [
+  {
+   "id": "H01",
+   "area": "BOOT",
+   "scenario": "existing asar import path and pre-ready behavior preserved",
+   "expected": "one loader, correct pre-ready switch, no additional port or import",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H02",
+   "area": "BOOT",
+   "scenario": "legacy running process sees new package on disk",
+   "expected": "does not claim capability; compatible old active group remains or defer until restart",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H03",
+   "area": "BOOT",
+   "scenario": "first migration followed by normal restart",
+   "expected": "new bootstrap ABI and actual process start proven; user config preserved",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H04",
+   "area": "BOOT",
+   "scenario": "candidate missing on startup or incompatible ABI",
+   "expected": "trusted old generation or plugin-only degraded; host startup not blocked",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H05",
+   "area": "ROUTE",
+   "scenario": "multiple existing/new windows; repeated hot swaps",
+   "expected": "one registered listener per stable event/window; no host listener removed",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H06",
+   "area": "ROUTE",
+   "scenario": "window destroyed/navigation during async response",
+   "expected": "no stale push or new document access; identity and epoch verified",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H07",
+   "area": "ROUTE",
+   "scenario": "spoofed renderer sender/path/action",
+   "expected": "fail closed; no execution or expanded capability",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H08",
+   "area": "ROUTE",
+   "scenario": "remoteLogin absent/disabled/untrusted/non-primary",
+   "expected": "existing official fallback; no secrets leak",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H09",
+   "area": "STAGE",
+   "scenario": "two related modules changed and ready not published",
+   "expected": "old generation intact; no partial activation",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H10",
+   "area": "STAGE",
+   "scenario": "candidate syntax error/required file missing",
+   "expected": "reject; old behavior intact; no marker cleared",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H11",
+   "area": "STAGE",
+   "scenario": "wrong hash, repeated path, or path traversal",
+   "expected": "reject before code evaluation",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H12",
+   "area": "STAGE",
+   "scenario": "symlink/junction/TOCTOU replacement during stage",
+   "expected": "reject unsafe bytes; never load unverified code",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H13",
+   "area": "STAGE",
+   "scenario": "candidate require dependency outside declared closure",
+   "expected": "fail validation; no arbitrary require path",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H14",
+   "area": "STAGE",
+   "scenario": "top-level side effects during candidate construction",
+   "expected": "isolated contract violation caught; no production activation",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H15",
+   "area": "STAGE",
+   "scenario": "candidate contains unknown generation ABI",
+   "expected": "RESTART_REQUIRED or rejected; no mixed group",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H16",
+   "area": "SWAP",
+   "scenario": "successful pure domain change",
+   "expected": "same PID/start identity and document; generation increases and behavior changes",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H17",
+   "area": "SWAP",
+   "scenario": "successful stateful domain change",
+   "expected": "state schema respected; exactly one resource owner",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H18",
+   "area": "SWAP",
+   "scenario": "candidate prepare throws",
+   "expected": "old active unchanged, resources unchanged",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H19",
+   "area": "SWAP",
+   "scenario": "candidate activate throws after registration",
+   "expected": "candidate resources disposed, old resumes or verified restored",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H20",
+   "area": "SWAP",
+   "scenario": "health check fails after switch",
+   "expected": "rollback verified; no success evidence, stale callbacks fenced",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H21",
+   "area": "SWAP",
+   "scenario": "rollback itself fails",
+   "expected": "ROLLBACK_FAILED/degraded; no false active ack; host survives",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H22",
+   "area": "SWAP",
+   "scenario": "rapid A/B/C ready events and repeated same digest",
+   "expected": "single-flight; latest complete snapshot wins; no duplicate reload",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H23",
+   "area": "SWAP",
+   "scenario": "old generation async completion arrives after commit",
+   "expected": "no writes, pushes, resource registration, or false ack",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H24",
+   "area": "SWAP",
+   "scenario": "compatible bridge schema changes",
+   "expected": "paired group activated and full warm push; no navigation",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H25",
+   "area": "SWAP",
+   "scenario": "incompatible bridge with active renderer",
+   "expected": "defer or true cold; no mixed protocol",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H26",
+   "area": "BUSY",
+   "scenario": "plugin update/install/real file-write in progress",
+   "expected": "deferred; no double effect, interrupt, or replay",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H27",
+   "area": "BUSY",
+   "scenario": "busy begins during await after initial check",
+   "expected": "second check prevents unsafe commit",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H28",
+   "area": "BUSY",
+   "scenario": "quota redemption/auto-resume in progress",
+   "expected": "finish old once or defer; never repeat side effect",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H29",
+   "area": "BUSY",
+   "scenario": "read-only query/worker inflight",
+   "expected": "drain or cancel with explicit retry; no stale result",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H30",
+   "area": "BUSY",
+   "scenario": "quiesce times out",
+   "expected": "bounded defer; old behavior resumes; no hang",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H31",
+   "area": "BUSY",
+   "scenario": "account switch armed or host quit cancelled",
+   "expected": "preserve existing quit flow; no hot-triggered switch",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H32",
+   "area": "BUSY",
+   "scenario": "quit starts during candidate activation",
+   "expected": "no rebuild after shutdown; no process left behind",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H33",
+   "area": "RESOURCE",
+   "scenario": "20/100 cycles of successful and failed swaps",
+   "expected": "listener/watch/child/interval counts return to baseline; no repeated side effect",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H34",
+   "area": "RESOURCE",
+   "scenario": "db watcher error with delayed rearm from old generation",
+   "expected": "old retry cannot create new watcher",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H35",
+   "area": "RESOURCE",
+   "scenario": "resident Python error and close race",
+   "expected": "single settlement; one child owner and existing retry semantics",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H36",
+   "area": "RESOURCE",
+   "scenario": "all windows hidden and dev true/default",
+   "expected": "respect existing pause and dev cadence, no new busy poll",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H37",
+   "area": "RESOURCE",
+   "scenario": "hot_reload false before/during load",
+   "expected": "no activation via polling or updater callback; truthful status",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H38",
+   "area": "DOMAIN",
+   "scenario": "stats data/window scope and rev cache across swap",
+   "expected": "real warm frame, correct per-window/session scope and remote identity",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H39",
+   "area": "DOMAIN",
+   "scenario": "quota/puller dependency swapped",
+   "expected": "new decrypt dependency used; no stale credential output",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H40",
+   "area": "DOMAIN",
+   "scenario": "Git/watch/subrepo and Windows child flags",
+   "expected": "behavior equivalent, exact watcher ownership",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H41",
+   "area": "DOMAIN",
+   "scenario": "fastfetch busy then idle; sysmon subscription",
+   "expected": "defer busy; subscriptions restored; no duplicate processes",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H42",
+   "area": "DOMAIN",
+   "scenario": "pet task plan and window cancellation",
+   "expected": "old token invalid; cancellation/cleanup preserved",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H43",
+   "area": "DOMAIN",
+   "scenario": "market/assets extension group missing related entry",
+   "expected": "deployment audit fails; no partial success",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H44",
+   "area": "DOMAIN",
+   "scenario": "plugin updater release/storage group change",
+   "expected": "group atomic; busy transaction never interrupted",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H45",
+   "area": "DOMAIN",
+   "scenario": "engine module update requiring actual engine patch",
+   "expected": "separate code hot status and real engine cold status",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H46",
+   "area": "EVIDENCE",
+   "scenario": "only disk digest or renderer generation changes",
+   "expected": "not MAIN_ACTIVE without actual loaded digest, PID and health",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H47",
+   "area": "EVIDENCE",
+   "scenario": "marker includes both bootstrap and hot group",
+   "expected": "cold remains; only proven matching hot evidence may clear",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H48",
+   "area": "EVIDENCE",
+   "scenario": "pending-install or asarPatch marker",
+   "expected": "cannot clear by hot evidence; preserve true restart gate",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H49",
+   "area": "EVIDENCE",
+   "scenario": "stale transaction or marker written after loaded proof",
+   "expected": "no false ack; newer marker preserved",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H50",
+   "area": "EVIDENCE",
+   "scenario": "PID recycled or evidence file stale/corrupt",
+   "expected": "reject evidence; no false active claim",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H51",
+   "area": "DEPLOY",
+   "scenario": "runtime protected diff or source mismatch",
+   "expected": "no write/force overwrite; report blocked",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H52",
+   "area": "DEPLOY",
+   "scenario": "Windows EBUSY or same mtime with changed content",
+   "expected": "bounded retry, hash proof, no partial activation",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H53",
+   "area": "DEPLOY",
+   "scenario": "concurrent deployment and updater synchronization",
+   "expected": "serialize using existing protection; no mixed snapshot",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H54",
+   "area": "DEPLOY",
+   "scenario": "rollback to prior compatible generation",
+   "expected": "new monotonic generation; same PID; verified old behavior",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H55",
+   "area": "DIST",
+   "scenario": "new files included in standalone/plugin/release manifests",
+   "expected": "all inventories and require closure agree; no secrets/config copied",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H56",
+   "area": "DIST",
+   "scenario": "old package consumer and upgrade/uninstall/rollback",
+   "expected": "old users remain supported; do not delete user data or protected runtime edits",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H57",
+   "area": "TEST",
+   "scenario": "only verified isolated main module edited",
+   "expected": "dev selects correct domain and required checks; no implicit full",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H58",
+   "area": "TEST",
+   "scenario": "supervisor/security/protocol/manifest edited",
+   "expected": "L3, full required at gate; dev never auto full",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H59",
+   "area": "TEST",
+   "scenario": "deployment closure not covered by selected tests",
+   "expected": "do not deploy real runtime; report required evidence",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H60",
+   "area": "REAL",
+   "scenario": "three actual distinct business groups changed under real ZCode with authorization",
+   "expected": "same PID, same document/session, visible behavior change; no host restart",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H61",
+   "area": "REAL",
+   "scenario": "active session streaming while safe hot swap",
+   "expected": "host stream/input unchanged; plugin-only status recovers",
+   "status": "NOT_RUN",
+   "evidence": []
+  },
+  {
+   "id": "H62",
+   "area": "PERF",
+   "scenario": "same-host benchmark repeated hot swaps",
+   "expected": "record activation latency, resource trend, total test/deploy time and limitations",
+   "status": "NOT_RUN",
+   "evidence": []
+  }
+ ],
+ "executed_at": "2026-12-07",
+ "branch": "feat/raxbox-devloop-main-hot",
+ "head": "0deae403",
+ "summary": {
+  "PASS": 58,
+  "NOT_RUN": 4,
+  "FAIL": 0,
+  "not_run_reason": "梯度 D（真实 ZCode 重启/授权）三项：H03、H60、H61，另 H51 依赖受保护运行目录部署"
+ }
+}

@@ -531,6 +531,60 @@ class DoctorTests(unittest.TestCase):
         tool = load_module("doctor_release_tool", ROOT / "release_tool.py")
         self.assertIn("plugins/zcode-token-usage-statusbar/commands/zusage-doctor.md", tool.NAMES)
 
+    # ---------- 主进程业务域（只读监督核自己落盘的 .main-gen/evidence.json）----------
+
+    def _write_domain_evidence(self, groups=None, pid=4242):
+        rows = {}
+        for name, row in {"git": {}, "turn-text": {}, **(groups or {})}.items():
+            rows[name] = {"state": row.get("state", "ACTIVE"), "reason": row.get("reason", ""),
+                          "pending": row.get("pending"), "generation": 1, "files": []}
+        path = self.runtime / ".main-gen" / "evidence.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema": 1, "abi": 1, "runtimeInstanceId": "inst-1",
+                                    "identity": {"pid": pid, "startedAt": 7}, "state": "ACTIVE",
+                                    "reload": {"allowed": True}, "groups": rows}), encoding="utf-8")
+        return path
+
+    def test_domain_line_is_absent_without_the_new_bootstrap_and_explains_a_missing_evidence(self):
+        real = (self.runtime / "inject-main.cjs").read_bytes()
+        (self.runtime / "inject-main.cjs").write_text("const loadedHashes = {};\n", encoding="utf-8")
+        report, _counts = self.run_doctor()
+        self.assertNotIn("主进程业务域", report, "旧引导层、也没有监督核证据的运行目录：与本项无关，不出行")
+        (self.runtime / "inject-main.cjs").write_bytes(real)
+        report, counts = self.run_doctor()
+        self.assertLine(report, "OK", "主进程业务域", "运行目录的引导层带主进程监督核，但还没有它落盘的证据")
+        self.assertEqual(counts["FAIL"], 0)
+
+    def test_domain_evidence_left_by_an_exited_process_is_stated_not_alarmed(self):
+        _report, baseline = self.run_doctor()
+        self._write_domain_evidence({"git": {"state": "DISABLED", "reason": "域 git 未能装配"}})
+        with mock.patch.object(INSTALLER, "process_alive", return_value=False):
+            report, counts = self.run_doctor()
+        self.assertLine(report, "OK", "主进程业务域", "上次运行留下的证据（PID 4242 已退出）；1 组当时在用")
+        self.assertEqual(counts, baseline, "进程都不在了：这一行不改变任何结论，也不进建议动作")
+
+    def test_domain_line_warns_only_while_a_live_supervisor_has_a_group_out_of_service(self):
+        _report, baseline = self.run_doctor()
+        self._write_domain_evidence()
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, counts = self.run_doctor()
+            self.assertLine(report, "OK", "主进程业务域", "监督核在运行（PID 4242）；2 组全部在用")
+            self.assertEqual(counts, baseline)
+            ready = self.runtime / ".main-gen" / "ready"
+            ready.mkdir()
+            (ready / "git.json").write_text("{}", encoding="utf-8")
+            report, counts = self.run_doctor()
+            self.assertLine(report, "OK", "主进程业务域", "1 份就绪清单待核对（窗口全部隐藏或热更关闭时监督核不核对）")
+            self.assertEqual(counts, baseline, "待核对的清单是中性的：热更关闭时它会一直留到重启")
+            self._write_domain_evidence({"git": {"state": "DEGRADED", "reason": "回退失败：健康检查未通过"}})
+            (ready / "git.json").unlink()
+            before = snapshot(self.runtime)
+            report, counts = self.run_doctor()
+            self.assertEqual(snapshot(self.runtime), before, "体检只读：有监督核证据时也不落盘")
+        self.assertLine(report, "WARN", "主进程业务域", "监督核在运行（PID 4242）；1 组在用；git DEGRADED：回退失败：健康检查未通过")
+        self.assertTrue(any(action.endswith("让停用的业务域按规范路径重新装配") for action in self.actions(report)))
+        self.assertEqual((counts["WARN"], counts["FAIL"]), (baseline["WARN"] + 1, 0))
+
     # ---------- 开发部署备份积压提示（zusage-doctor.md（git 历史） 检查项「开发部署备份」）----------
 
     def _mk_backup(self, name, size=1024):

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """保守改动影响范围分析器（只读、Python 3.8+ 纯标准库）。
 
-用于 scripts/check_all.py 的 --changed 与 --plan 模式。
+用于 scripts/check_all.py 的 --changed、--plan 与 --dev（partial=True，见 plan_impact）；--gate 只拿它做影子判定。
 核心不变量：
 - 仅作开发迭代加速器，最终 full 与 CI 永不依赖映射；
 - 所有 Git 调用走参数列表 + `git -C <ROOT>`，NUL 分隔解析，禁止 shell 拼接；
@@ -488,8 +488,33 @@ def _refine_overlay_selection(root_path, rules_cfg, changed_files, overlay_only)
     return refine, excluded
 
 
-def plan_impact(root, base_ref=None, rules_path=None):
-    """只读评估改动影响范围，返回可解释、可序列化的完整计划字典。"""
+RISK_LEVELS = ("L0", "L1", "L2", "L3")
+DEFAULT_RULE_RISK = "L3"   # 规则没写 risk 就按最高档：没有可信证据时不能降级（specs/dev-loop-speed.md「Dev Loop 2.0」）
+
+
+def rule_risk(rule):
+    """规则声明的风险等级；没写、写错都按 L3。"""
+    value = rule.get("risk", DEFAULT_RULE_RISK)
+    return value if value in RISK_LEVELS else DEFAULT_RULE_RISK
+
+
+def _highest_risk(levels):
+    known = [level for level in levels if level in RISK_LEVELS]
+    return max(known, key=RISK_LEVELS.index) if known else DEFAULT_RULE_RISK
+
+
+def plan_impact(root, base_ref=None, rules_path=None, partial=False):
+    """只读评估改动影响范围，返回可解释、可序列化的完整计划字典。
+
+    旧字段（decision、fallback_reason、selected_*、required_quick_ids、explain …）与 partial 出现之前
+    逐项一致，partial=True 也不改它们——只在其旁多给两样东西：
+    - risk_level：整个计划的最高风险（L0–L3）。阻塞项恒 L3；否则取命中规则里最高的，单测试改动是 L1，
+      纯文档是 L0；
+    - dev：新策略（check_all.py --dev）用的子字典。旧语义在第一个阻塞项（高风险路径、未知路径、规则模式落空、
+      删掉测试……）就停下回退全量；partial 模式把阻塞项记进 blockers 后继续，于是被挡住的那部分改动按规则
+      本来要跑的测试留在 selected_* 里（必要定向子集：每一条都由规则绑到某个改动路径，但不证明覆盖）。
+      complete 表示没有任何阻塞项；threshold_exceeded 表示只是选中占比超阈值（性能收益不足，不是覆盖问题）。
+    基线、变更集或路径本身不可信时两种模式一样：没有任何可执行的东西。"""
     root_path = Path(root).resolve()
     rules_cfg = load_rules(rules_path)
     discovered_node, discovered_py = discover_test_files(root_path)
@@ -516,6 +541,12 @@ def plan_impact(root, base_ref=None, rules_path=None):
         "refined_out_node": [],
         "refine": None,
         "explain": [],
+        "risk_level": DEFAULT_RULE_RISK,
+        "dev": {
+            "complete": False, "threshold_exceeded": False, "blockers": [],
+            "selected_node_files": [], "selected_python_files": [],
+            "required_quick_ids": [], "dependency_groups": [],
+        },
     }
 
     if not base_info["ok"]:
@@ -528,6 +559,7 @@ def plan_impact(root, base_ref=None, rules_path=None):
         return plan
 
     plan["changed_files"] = changes["files"]
+    dev = plan["dev"]
     if not changes["files"]:
         plan["decision"] = "NO_CHANGES"
         plan["selected_node_files"] = []
@@ -535,6 +567,8 @@ def plan_impact(root, base_ref=None, rules_path=None):
         plan["selection_skipped_node"] = len(discovered_node)
         plan["selection_skipped_python"] = len(discovered_py)
         plan["explain"].append({"path": "*", "rule": "no_changes", "reason": "工作树与基线之间无任何差异"})
+        plan["risk_level"] = "L0"
+        dev["complete"] = True
         return plan
 
     # 检查是否存在含换行路径（直接保守回退）
@@ -557,6 +591,26 @@ def plan_impact(root, base_ref=None, rules_path=None):
     docs_only_paths = []
     non_docs_paths = []
 
+    dev["explain"] = []
+
+    def note(entry):
+        """逐路径的解释。旧语义在第一个阻塞项就停，explain 也只到它为止：partial 模式继续算出来的条目只进
+        dev.explain，旧字段照旧。"""
+        dev["explain"].append(entry)
+        if not partial or not dev["blockers"]:
+            plan["explain"].append(entry)
+
+    def block(p, reason, explain=True):
+        """命中即 FULL_FALLBACK 的一处。旧语义在第一处就停：回退原因与解释都只到它为止，调用方立即返回；
+        partial 模式把它记进 blockers 后返回 False，调用方接着算其余路径。"""
+        entry = {"path": p, "rule": "FULL_FALLBACK", "reason": reason}
+        if explain:
+            note(entry)
+        if not dev["blockers"]:
+            plan["fallback_reason"] = reason   # 与旧语义同一个原因串
+        dev["blockers"].append(entry)
+        return not partial
+
     for item in changes["files"]:
         p = item["path"]
         statuses = set(item["statuses"])
@@ -564,9 +618,9 @@ def plan_impact(root, base_ref=None, rules_path=None):
         # 1. 优先检查高风险 FULL_FALLBACK 清单
         hit_full = [g for g in full_globs if match_glob(p, g)]
         if hit_full:
-            plan["fallback_reason"] = f"high_risk_path:{p} (matched {hit_full[0]})"
-            plan["explain"].append({"path": p, "rule": "FULL_FALLBACK", "reason": plan["fallback_reason"]})
-            return plan
+            if block(p, f"high_risk_path:{p} (matched {hit_full[0]})"):
+                return plan
+            continue
 
         # 2. 检查是否命中声明式业务规则（严格 union，遍历所有规则）
         path_rules = []
@@ -577,10 +631,6 @@ def plan_impact(root, base_ref=None, rules_path=None):
         if path_rules:
             non_docs_paths.append(p)
             for rule in path_rules:
-                matched_rule_ids.add(rule["id"])
-                if rule.get("dependency_group"):
-                    dep_groups.add(rule["dependency_group"])
-                quick_ids.update(rule.get("required_quick", ()))
                 n_hits, n_empty = _expand_patterns(
                     rule.get("node_patterns", ()), discovered_node, rule.get("allow_empty_patterns")
                 )
@@ -589,12 +639,17 @@ def plan_impact(root, base_ref=None, rules_path=None):
                 )
                 if n_empty or p_empty:
                     missing_pats = n_empty + p_empty
-                    plan["fallback_reason"] = f"empty_rule_pattern:{rule['id']}:{','.join(missing_pats)}"
-                    return plan
+                    if block(p, f"empty_rule_pattern:{rule['id']}:{','.join(missing_pats)}", explain=False):
+                        return plan
+                    continue   # 这条规则的模式落空：它选不出东西，别的规则照常累加
+                matched_rule_ids.add(rule["id"])
+                if rule.get("dependency_group"):
+                    dep_groups.add(rule["dependency_group"])
+                quick_ids.update(rule.get("required_quick", ()))
                 selected_node.update(n_hits)
                 (overlay_rule_node if rule["id"] == _FAM_OVERLAY_ID else other_rule_node).update(n_hits)
                 selected_py.update(p_hits)
-                plan["explain"].append({
+                note({
                     "path": p,
                     "rule": rule["id"],
                     "reason": rule.get("reason", rule["id"]),
@@ -611,61 +666,65 @@ def plan_impact(root, base_ref=None, rules_path=None):
                     other_rule_node.add(p)
                 elif "D" in statuses or "R_OLD" in statuses:
                     # 删除或重命名旧测试文件：保守升级全量（避免删掉契约守护用例）
-                    plan["fallback_reason"] = f"deleted_or_renamed_test:{p}"
-                    return plan
+                    if block(p, f"deleted_or_renamed_test:{p}", explain=False):
+                        return plan
+                    continue
                 else:
-                    plan["fallback_reason"] = f"missing_node_test:{p}"
-                    return plan
+                    if block(p, f"missing_node_test:{p}", explain=False):
+                        return plan
+                    continue
                 # 任何 Node 测试改动必跑可移植性哨兵
                 if "tests/test_fixture_portability.py" in discovered_py:
                     selected_py.add("tests/test_fixture_portability.py")
                 if is_delete_or_rename and "tests/test_test_file_layout.py" in discovered_py:
                     selected_py.add("tests/test_test_file_layout.py")
                 matched_rule_ids.add("fam_single_test")
-                plan["explain"].append({"path": p, "rule": "fam_single_test", "reason": "单 Node 测试改动 + 可移植性哨兵"})
+                note({"path": p, "rule": "fam_single_test", "reason": "单 Node 测试改动 + 可移植性哨兵"})
             else:
                 if p in discovered_py:
                     selected_py.add(p)
                 elif "D" in statuses or "R_OLD" in statuses:
-                    plan["fallback_reason"] = f"deleted_or_renamed_test:{p}"
-                    return plan
+                    if block(p, f"deleted_or_renamed_test:{p}", explain=False):
+                        return plan
+                    continue
                 else:
-                    plan["fallback_reason"] = f"missing_python_test:{p}"
-                    return plan
+                    if block(p, f"missing_python_test:{p}", explain=False):
+                        return plan
+                    continue
                 # 任何 Python 测试改动必跑布局哨兵
                 if "tests/test_test_file_layout.py" in discovered_py:
                     selected_py.add("tests/test_test_file_layout.py")
                 if is_delete_or_rename and "tests/test_fixture_portability.py" in discovered_py:
                     selected_py.add("tests/test_fixture_portability.py")
                 matched_rule_ids.add("fam_single_test")
-                plan["explain"].append({"path": p, "rule": "fam_single_test", "reason": "单 Python 测试改动 + 布局哨兵"})
+                note({"path": p, "rule": "fam_single_test", "reason": "单 Python 测试改动 + 布局哨兵"})
 
             # 单测试特例联动（如 test_statusbar_rate.py -> ui_lab_build）
             special = single_specials.get(p)
             if special:
-                quick_ids.update(special.get("required_quick", ()))
                 n_hits, n_empty = _expand_patterns(special.get("node_patterns", ()), discovered_node, ())
                 p_hits, p_empty = _expand_patterns(special.get("python_patterns", ()), discovered_py, ())
                 if n_empty or p_empty:
-                    plan["fallback_reason"] = f"empty_special_pattern:{p}"
-                    return plan
+                    if block(p, f"empty_special_pattern:{p}", explain=False):
+                        return plan
+                    continue
+                quick_ids.update(special.get("required_quick", ()))
                 selected_node.update(n_hits)
                 other_rule_node.update(n_hits)
                 selected_py.update(p_hits)
-                plan["explain"].append({"path": p, "rule": "single_test_special", "reason": special.get("reason", p)})
+                note({"path": p, "rule": "single_test_special", "reason": special.get("reason", p)})
             continue
 
         # 4. 纯文档白名单检查
         if _is_docs_only_path(p, rules_cfg):
             docs_only_paths.append(p)
             matched_rule_ids.add("docs_only")
-            plan["explain"].append({"path": p, "rule": "docs_only", "reason": "已证明无自动化测试消费者的纯文档路径"})
+            note({"path": p, "rule": "docs_only", "reason": "已证明无自动化测试消费者的纯文档路径"})
             continue
 
         # 5. 未知路径一律保守回退 FULL_FALLBACK
-        plan["fallback_reason"] = f"unmapped_path:{p}"
-        plan["explain"].append({"path": p, "rule": "FULL_FALLBACK", "reason": plan["fallback_reason"]})
-        return plan
+        if block(p, f"unmapped_path:{p}"):
+            return plan
 
     # 全部改动均为纯文档白名单
     if docs_only_paths and not non_docs_paths:
@@ -675,6 +734,8 @@ def plan_impact(root, base_ref=None, rules_path=None):
         plan["selected_python_files"] = []
         plan["selection_skipped_node"] = len(discovered_node)
         plan["selection_skipped_python"] = len(discovered_py)
+        plan["risk_level"] = "L0"
+        dev["complete"] = True
         return plan
 
     # 按浮层分片细化 fam_overlay 的 Node 选择（规则并集之后、占比阈值之前；
@@ -686,7 +747,22 @@ def plan_impact(root, base_ref=None, rules_path=None):
         plan["refine"] = refine
         plan["refined_out_node"] = refined_out
 
-    # 阈值回退检查：选测占比过高直接走 FULL_FALLBACK
+    dev["selected_node_files"] = sorted(selected_node)
+    dev["selected_python_files"] = sorted(selected_py)
+    dev["required_quick_ids"] = sorted(quick_ids)
+    dev["dependency_groups"] = sorted(dep_groups)
+    dev["complete"] = not dev["blockers"]
+    # 单测试改动是 L1（隔离的测试新增/改动）；命中的规则各按自己的 risk，取最高
+    plan["risk_level"] = _highest_risk(
+        ["L3"] if dev["blockers"] else []
+        + (["L1"] if "fam_single_test" in matched_rule_ids else [])
+        + [rule_risk(rule) for rule in rules if rule.get("id") in matched_rule_ids]
+    )
+    if dev["blockers"]:
+        # 只有 partial 模式会走到这里（旧语义在第一个阻塞项就返回了）：旧字段照旧是回退全量
+        return plan
+
+    # 阈值回退检查：选测占比过高直接走 FULL_FALLBACK（旧语义）；对新策略这只是性能收益不足
     thresholds = rules_cfg.get("full_fallback_thresholds", {})
     total_disc = len(discovered_node) + len(discovered_py)
     total_sel = len(selected_node) + len(selected_py)
@@ -694,20 +770,16 @@ def plan_impact(root, base_ref=None, rules_path=None):
     max_node_ratio = float(thresholds.get("max_node_ratio", 0.85))
     max_py_ratio = float(thresholds.get("max_py_ratio", 0.80))
 
+    exceeded = None
     if total_disc > 0 and (total_sel / float(total_disc)) > max_total_ratio:
-        plan["fallback_reason"] = (
-            f"threshold_total_ratio:{total_sel}/{total_disc} ({total_sel / float(total_disc):.2f} > {max_total_ratio:.2f})"
-        )
-        return plan
-    if len(discovered_node) > 0 and (len(selected_node) / float(len(discovered_node))) > max_node_ratio:
-        plan["fallback_reason"] = (
-            f"threshold_node_ratio:{len(selected_node)}/{len(discovered_node)} > {max_node_ratio:.2f}"
-        )
-        return plan
-    if len(discovered_py) > 0 and (len(selected_py) / float(len(discovered_py))) > max_py_ratio:
-        plan["fallback_reason"] = (
-            f"threshold_python_ratio:{len(selected_py)}/{len(discovered_py)} > {max_py_ratio:.2f}"
-        )
+        exceeded = f"threshold_total_ratio:{total_sel}/{total_disc} ({total_sel / float(total_disc):.2f} > {max_total_ratio:.2f})"
+    elif len(discovered_node) > 0 and (len(selected_node) / float(len(discovered_node))) > max_node_ratio:
+        exceeded = f"threshold_node_ratio:{len(selected_node)}/{len(discovered_node)} > {max_node_ratio:.2f}"
+    elif len(discovered_py) > 0 and (len(selected_py) / float(len(discovered_py))) > max_py_ratio:
+        exceeded = f"threshold_python_ratio:{len(selected_py)}/{len(discovered_py)} > {max_py_ratio:.2f}"
+    if exceeded:
+        plan["fallback_reason"] = exceeded
+        dev["threshold_exceeded"] = True
         return plan
 
     plan["decision"] = "CHANGED"

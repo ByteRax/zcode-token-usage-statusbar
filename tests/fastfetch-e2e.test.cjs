@@ -14,8 +14,8 @@ const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
 
 /* Fastfetch 端到端集成（主控补）：
  *  真实 fastfetch-manager.cjs（官方资产夹具 importZip、真实 runtime_lock.py 跨进程锁、真实二进制执行）
- *  → 真实 sysmon-client.cjs（inject-main.cjs 的 sysmonBlock / fastfetchBlock / fastfetchInitBlock 切片装配，
- *  与生产同一套 facade 与 invalidateGroup 接线）→ 真实 V2 帧 → 真实 IPC 回执形状。
+ *  → 真实 sysmon-client.cjs（inject-main.cjs 的 sysmonBlock / fastfetchBlock / fastfetchInitBlock 切片 + domain-sysmon.cjs
+ *  正文装配，与生产同一套 facade 与 invalidateGroup 接线）→ 真实 V2 帧 → 真实 IPC 回执形状。
  *  只有原生确认框/选文件对话框与 Python 解析用桩（无 Electron）；下载链由 fastfetch-manager-native 与 CI 原生矩阵覆盖。
  *  Linux 温度恒走 hwmon，不经 Fastfetch：整文件跳过。 */
 
@@ -56,7 +56,7 @@ test.before(async () => {
   });
 });
 
-const SYSMON_SLICE = getInjectSlice("sysmonBlock");
+const SYSMON_SLICE = getInjectSlice("sysmonBlock") + "\n" + getInjectSlice("sysmonDomain");   // 内核段在前、sysmon 域正文在后（域实现覆盖内核的同名路由）
 const FF_INIT = getInjectSlice("fastfetchInitBlock");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -140,7 +140,12 @@ function makeHarness(runtimeDir, pickSource) {
     isLocalHostPage: (w) => !!w && w.__local === true,
     /* 只保留真实 deliverPluginRequest 的 JSON 可序列化约束（排队/轮询不在本切片） */
     deliverPluginRequest: (w, requestId, result) => { deliveries.push({ requestId, result: JSON.parse(JSON.stringify(result)) }); },
-    path, dbFile: () => path.join(runtimeDir, "db.sqlite"), LOG: (...a) => { logs.push(a.join(" ")); },
+    path, LOG: (...a) => { logs.push(a.join(" ")); },
+    /* sysmon 域经绑定拿到的名字：统计链库文件解析、Fastfetch 门面与隐藏档取值函数、采样器模块现取、热模块摘要表 */
+    hostDbFile: () => path.join(runtimeDir, "db.sqlite"),
+    hiddenNow: () => false,
+    sysmonClientModule: () => sysmonMod,
+    forgetModuleHash: (name) => { delete sb.loadedHashes[name]; },
     JSON, Date, Map, Set, Array, Object, Promise, Error, RegExp, Number, String, Boolean, Buffer, Math,
     setTimeout, clearTimeout, setInterval, clearInterval,
     HERE: runtimeDir,
@@ -151,7 +156,12 @@ function makeHarness(runtimeDir, pickSource) {
       throw new Error("unexpected require: " + id);
     },
   };
+  /* 内核的同步视图 sysmonSync 经监督核转发：没有监督核，用最小替身把调用直接交给采样器实例（域不在用 = 采样器缺席） */
+  sb.mainRuntime = { ready: (group) => group === "sysmon" && !!sb.sysmonClient, callSync: (group, method, args) => sb.sysmonClient[method](...args) };
   const ctx = vm.createContext(sb);
+  /* 组件管理器是 fastfetchInitBlock 切片里的词法绑定（let fastfetchManager），宿主侧读 sb.fastfetchManager 是 undefined：
+   * 域的取值函数须经上下文求值（生产里它是内核脚本作用域里的同名变量，闭包直接读得到） */
+  sb.fastfetchManagerNow = () => vm.runInContext("fastfetchManager", ctx);
   /* sysmonBlock 已含 Fastfetch IPC/推送/原生对话适配段（fastfetchBlock 是它的子区间，不重复装） */
   vm.runInContext(SYSMON_SLICE, ctx, { filename: "sysmonBlock.js" });
   vm.runInContext(FF_INIT, ctx, { filename: "fastfetchInitBlock.js" });

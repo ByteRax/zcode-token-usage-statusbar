@@ -1,6 +1,7 @@
 "use strict";
 // v309 模型探测分发契约：pollPluginRequests 白名单新分支（model-pull-probe）+
-// handleModelPullRequest 探测路由（provider/model 校验与 modelPuller 缺失兜底）。
+// handleModelPullRequest 探测路由（provider/model 校验与 modelPuller 缺失兜底；实现在 enhance 域
+// domain-enhance.cjs，切片取域文件正文）。
 // 注意：probeModel stub 无 await、同步执行，其闭包引用的记录对象必须先于 runHandle 完成初始化。
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -42,16 +43,17 @@ test("model-pull-probe is whitelisted in the request pump", async () => {
 
 function runHandle(req, modelPuller, calls) {
   const wc = { isDestroyed: () => false };
+  const puller = modelPuller === null ? null : {   // 域经取值函数现读热模块实例：沙箱给同一个替身
+    listProviders: () => ({ ok: true, providers: [] }),
+    fetchModels: () => Promise.resolve({ ok: false, error: "x" }),
+    applyModels: () => Promise.resolve({ ok: true }),
+    probeModel: modelPuller.probeModel,
+  };
   vm.runInNewContext(
-    sliceInject("function modelPullerProviderOk(v) {", "\n/* 渠道门控") + "\nhandleModelPullRequest(" + JSON.stringify(req) + ", wc);",
+    sliceInject("function modelPullerProviderOk(v) {", "\nmodule.exports = { id:", { file: "domain-enhance.cjs" }) + "\nhandleModelPullRequest(" + JSON.stringify(req) + ", wc);",
     {
       wc,
-      modelPuller: modelPuller === null ? null : {
-        listProviders: () => ({ ok: true, providers: [] }),
-        fetchModels: () => Promise.resolve({ ok: false, error: "x" }),
-        applyModels: () => Promise.resolve({ ok: true }),
-        probeModel: modelPuller.probeModel,
-      },
+      modelPullerNow: () => puller,
       deliverPluginRequest: (w, requestId, result) => calls.deliveries.push({ requestId, result }),
       LOG: (...a) => calls.logs.push(a.join(" ")),
       setTimeout, clearTimeout, Promise,

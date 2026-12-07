@@ -206,7 +206,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"token_usag
 
 ```bash
 python -B -m unittest tests.test_hosts_workbuddy -v   # 宿主适配回归
-python -B -m unittest discover -s tests -p 'test_*.py' # 全量
+python3 -B scripts/check_all.py --full --fresh         # 全量（发版与夜间口径）
 python3 sync_plugin.py --check                        # 插件副本一致性
 ```
 

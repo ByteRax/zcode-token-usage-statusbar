@@ -5,12 +5,14 @@ const vm = require("vm");
 
 const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
 
-/* sysmon 订阅接线单测（v358「采样器缺席自愈」）：
+/* sysmon 订阅接线单测（v358「采样器缺席自愈」；实现在 domain-sysmon.cjs，主进程业务域）：
  * sysmon-client.cjs 是热模块，运行目录缺文件（Windows 实测部署缺口）时首个 sysmon-sub
  * 拿到 ok:false——handler 必须仍把 want 记进 sysmonSubs 并留档 cfg/projectPath，
  * 热换重建实例后按现存订阅重放（setSubscribed(true) + 回放 meta），格自愈。
- * sysmonSubs/sysmonClient/sysmonSubMeta 声明在切片外（:171-173），经沙箱注入替身。 */
-const source = getInjectSlice("sysmonBlock");
+ * 状态表与采样器模块取值函数、Fastfetch 门面取值函数都经沙箱注入替身（域正文不含绑定行与状态声明）；
+ * 域实例协议（换代交接、健康检查、销毁）由 tests/inject-main-runtime.test.cjs 的内核级用例守。 */
+const source = getInjectSlice("sysmonDomain");
+const CLEANUP_SLICE = getInjectSlice("sysmonCleanup");
 
 function makeWc(id, pushes) {
   return {
@@ -20,25 +22,32 @@ function makeWc(id, pushes) {
   };
 }
 
-/* sandbox 工厂：modError.error 非 null 时 require("./sysmon-client.cjs") 抛错（缺文件）；
+/* sandbox 工厂：modError.error 非 null 时取采样器模块抛错（缺文件）；
  * 测试置 null 模拟热模块补上。clientFactory 记录 createSysmonClient 参数。 */
-function makeSandbox({ modError = { error: null }, clientFactory = null, webContentsList = [], gitPathOk = () => true } = {}) {
+function makeSandbox({ modError = { error: null }, clientFactory = null, webContentsList = [], gitPathOk = () => true, trust = {} } = {}) {
   const deliveries = [], log = [];
+  const gate = Object.assign({ main: () => true, local: () => true }, trust);   // 帧的信任门（pushOnce 同款）：用例按需关掉一侧
   const sb = {
     sysmonSubs: new Map(),
     sysmonConfigs: new Map(),
     sysmonPaths: new Map(),
+    sysmonRcProto: new Map(),
     sysmonAdmittedPaths: [],
     sysmonClient: null,
     sysmonSubMeta: null,
     loadedHashes: {},
+    /* 域经绑定拿到的名字：统计链的库文件解析、Fastfetch 门面与隐藏档取值函数、采样器模块现取、热模块摘要表 */
+    hostDbFile: () => "/home/u/custom/my.sqlite",
+    fastfetchManagerNow: () => null,
+    hiddenNow: () => false,
+    sysmonClientModule: () => sb.require("./sysmon-client.cjs"),
+    forgetModuleHash: (name) => { delete sb.loadedHashes[name]; },
     webContents: { getAllWebContents: () => webContentsList },
-    isMainWindowState: () => true,
-    isLocalHostPage: () => true,
+    isMainWindowState: gate.main,
+    isLocalHostPage: gate.local,
     deliverPluginRequest: (wc, requestId, result) => deliveries.push({ requestId, result: { ...result } }),
     gitPathOk,
     path: { isAbsolute: value => gitPathOk(value) && (/^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value)), join: (...parts) => parts.join("/") },
-    dbFile: () => "/home/u/custom/my.sqlite",   // 切片外的统计链库文件解析（db_path 覆盖优先，否则宿主会话库镜像）
     LOG: (...a) => log.push(a.join(" ")),
     JSON, Date, Map, Array, Object, Promise, setTimeout, clearTimeout,
     require: (id) => {
@@ -64,7 +73,7 @@ function makeSandbox({ modError = { error: null }, clientFactory = null, webCont
 
 const subOf = (sb, id) => sb.sysmonSubs.get(id);
 
-test("the sampler receives the stats chain's own DB file (dbFile: db_path override first, no fourth path mirror)", () => {
+test("the sampler receives the stats chain's own DB file (hostDbFile from the bootstrap layer: db_path override first, no fourth path mirror)", () => {
   const { sb } = makeSandbox();
   const client = sb.createSysmonClientInstance();
   assert.equal(typeof client.opts.hostDbFile, "function");
@@ -102,9 +111,10 @@ test("project paths aggregate per window and disappear on unsubscribe", () => {
 });
 
 test("each window receives only its own project mappings", () => {
-  const firstPushes = [], secondPushes = [];
-  const first = makeWc(1, firstPushes), second = makeWc(2, secondPushes);
-  const { sb } = makeSandbox({ webContentsList: [first, second], clientFactory: stub => { stub.setProjectPaths = () => {}; } });
+  const firstPushes = [], secondPushes = [], thirdPushes = [];
+  const first = makeWc(1, firstPushes), second = makeWc(2, secondPushes), third = makeWc(3, thirdPushes);
+  const list = [first, second];
+  const { sb } = makeSandbox({ webContentsList: list, clientFactory: stub => { stub.setProjectPaths = () => {}; } });
   sb.handleSysmonRequest({ want: true, projectPaths: ['/a'] }, first);
   sb.handleSysmonRequest({ want: true, projectPaths: ['/b'] }, second);
   sb.sysmonClient.onFrame({ cpu: {}, mem: {}, disk: { projects: [{ path: '/a', mount: '/disk-a' }, { path: '/b', mount: '/disk-b' }], vols: [] } });
@@ -112,6 +122,34 @@ test("each window receives only its own project mappings", () => {
   assert.doesNotMatch(firstPushes.at(-1), /"path":"\/b"/);
   assert.match(secondPushes.at(-1), /"path":"\/b"/);
   assert.doesNotMatch(secondPushes.at(-1), /"path":"\/a"/);
+  /* 精确形状：只留本窗的卷。项目卷白名单有帽 32（各窗并集按字典序取前 32，每次同步都重算并下发给采样器）：
+   * 进了白名单的卷交给采样器上报；进不了的由分发侧以 mount:null 补位（采样器没被交代过它们） */
+  const projectsOf = (js) => JSON.parse(js.slice(js.indexOf("(") + 1, -1)).disk.projects;
+  assert.deepEqual(projectsOf(firstPushes.at(-1)), [{ path: '/a', mount: '/disk-a' }]);
+  assert.deepEqual(projectsOf(secondPushes.at(-1)), [{ path: '/b', mount: '/disk-b' }]);
+  list.push(third);
+  sb.handleSysmonRequest({ want: true, projectPaths: Array.from({ length: 32 }, (_, i) => '/p' + String(i).padStart(2, '0')) }, third);
+  sb.sysmonClient.onFrame({ cpu: {}, mem: {}, disk: { projects: [{ path: '/a', mount: '/disk-a' }, { path: '/b', mount: '/disk-b' }], vols: [] } });
+  assert.deepEqual(projectsOf(thirdPushes.at(-1)), [{ path: '/p30', mount: null }, { path: '/p31', mount: null }], "白名单 = /a、/b、/p00…/p29：帽外的两个卷由分发侧补位");
+  assert.deepEqual(projectsOf(firstPushes.at(-1)), [{ path: '/a', mount: '/disk-a' }], "别的窗口的 32 个卷不漏进来");
+});
+
+test("frames never reach an untrusted window: a non-main, destroyed or external window gets nothing even while its subscription is on the books", () => {
+  const frame = { v: 1, ts: 1, cpu: {}, mem: {}, disk: { vols: [] } };
+  const run = (trust, before) => {
+    const pushes = [];
+    const wc = makeWc(1, pushes);
+    const { sb } = makeSandbox({ webContentsList: [wc], trust });
+    const client = sb.createSysmonClientInstance();
+    sb.handleSysmonRequest({ want: true }, wc);
+    if (before) before(wc);
+    client.onFrame(frame);
+    return pushes.length;
+  };
+  assert.equal(run({}, null), 1, "对照：可信窗口收一帧");
+  assert.equal(run({ main: () => false }, null), 0, "非主窗口状态（最小化成托盘等）：不外发");
+  assert.equal(run({ local: () => false }, null), 0, "外部页面：不外发（信任边界与 pushOnce / isLocalHostPage 同口径）");
+  assert.equal(run({}, (wc) => { wc.isDestroyed = () => true; }), 0, "已销毁窗口：不外发");
 });
 
 test("sysmon-sub with sampler file missing still records the subscription and replies ok:false", () => {
@@ -257,37 +295,42 @@ test("want=false with invalid path fields still unsubscribes and cleans up", () 
   assert.equal(sb.sysmonPaths.has(31), false);
 });
 
-test("maybeSpawn sweep drops dead windows from all three sysmon maps", () => {
-  const src = getInjectSlice("sysmonPruneBlock");
+test("dead-window sweep drops dead windows from every sysmon map, resyncs once, and leaves live windows alone", () => {
   const sb = {
     sysmonSubs: new Map([[1, true], [2, true]]),
     sysmonConfigs: new Map([[1, { intervalMs: 5000 }], [2, {}]]),
     sysmonPaths: new Map([[1, ["/a"]], [2, ["/b"]]]),
-    liveIds: new Set([2]),
+    sysmonRcProto: new Map([[1, 2], [2, 1]]),
     sysmonSyncSubscribed: () => { sb.synced = (sb.synced || 0) + 1; },
   };
-  vm.runInNewContext(src, sb);
+  vm.runInNewContext(CLEANUP_SLICE, sb);
+  sb.pruneSysmonWindows(new Set([2]));
   assert.equal(sb.sysmonSubs.has(1), false);
   assert.equal(sb.sysmonConfigs.has(1), false, "兜底清扫须清 sysmonConfigs（变异 S6）");
   assert.equal(sb.sysmonPaths.has(1), false, "兜底清扫须清 sysmonPaths（变异 S6）");
+  assert.equal(sb.sysmonRcProto.has(1), false, "兜底清扫须清协商记录");
   assert.equal(sb.sysmonSubs.get(2), true, "存活窗口不动");
-  assert.equal(sb.synced, 1);
+  assert.equal(sb.sysmonRcProto.get(2), 1, "存活窗口的协商记录保留");
+  assert.equal(sb.synced, 1, "删过订阅要补一次同步（泄漏订阅会让采样停不下来）");
+  sb.pruneSysmonWindows(new Set([2]));
+  assert.equal(sb.synced, 1, "没有死窗口时不重复同步");
 });
 
-test("destroyed hook drops the window from all three sysmon maps and resyncs", () => {
-  const src = getInjectSlice("sysmonDestroyBlock");
+test("window teardown drops the window from every sysmon map and resyncs only when it was subscribed", () => {
   const sb = {
-    wc: { id: 3 },
-    windowQuotaSelections: new Map([[3, {}]]),
     sysmonSubs: new Map([[3, true]]),
     sysmonConfigs: new Map([[3, {}]]),
     sysmonPaths: new Map([[3, ["/x"]]]),
+    sysmonRcProto: new Map([[3, 2]]),
     sysmonSyncSubscribed: () => { sb.synced = (sb.synced || 0) + 1; },
-    invalidateMobileTarget: () => { },
   };
-  vm.runInNewContext(src, sb);
+  vm.runInNewContext(CLEANUP_SLICE, sb);
+  sb.forgetSysmonWindow(3);
   assert.equal(sb.sysmonSubs.has(3), false);
-  assert.equal(sb.sysmonConfigs.has(3), false, "destroyed 钩子须清 sysmonConfigs（变异 S6）");
-  assert.equal(sb.sysmonPaths.has(3), false, "destroyed 钩子须清 sysmonPaths（变异 S6）");
-  assert.equal(sb.synced, 1);
+  assert.equal(sb.sysmonConfigs.has(3), false, "窗口销毁须清 sysmonConfigs（变异 S6）");
+  assert.equal(sb.sysmonPaths.has(3), false, "窗口销毁须清 sysmonPaths（变异 S6）");
+  assert.equal(sb.sysmonRcProto.has(3), false, "协商记录随窗清理");
+  assert.equal(sb.synced, 1, "摘掉的是订阅中的窗口：补一次同步（末窗关闭即停采样）");
+  sb.forgetSysmonWindow(3);
+  assert.equal(sb.synced, 1, "重复清理幂等：没有摘掉订阅就不重复同步");
 });

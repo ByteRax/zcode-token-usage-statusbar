@@ -6,6 +6,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { EventEmitter } = require("node:events");
 const { readInjectSource } = require("./helpers/overlay-extract.cjs");
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");   // 主进程业务域夹具：常驻查询泵经真实监督核装配
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const A = "remote:ssh:host:/project";
@@ -28,7 +29,8 @@ function harness(initial = {}) {
   app.getPath = () => "/fixture/home";
   const contents = "module.exports = {};";
   const mockFs = {
-    readFileSync: f => String(f).endsWith("config.json") ? JSON.stringify(cfg) : contents,
+    readFileSync: f => String(f).endsWith("config.json") ? JSON.stringify(cfg)
+      : mainRuntime.isRuntimeModule(f) ? mainRuntime.readRuntimeModule(f) : contents,
     statSync: f => {
       if (String(f).endsWith("config.json")) return { mtimeMs: stamp, size: 1 };
       if (String(f).endsWith("mobile-relay.cjs")) return { mtimeMs: mobileMtime, size: 1 };
@@ -42,6 +44,7 @@ function harness(initial = {}) {
     if (["path", "url", "crypto"].includes(name)) return require(name);
     if (name === "electron") return { app, ipcMain: ipc, webContents: { getAllWebContents: () => windows } };
     if (name === "child_process") return { spawn() { throw Error("disabled in fixture"); }, execFile() {} };
+    if (name === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块，只依赖 node 内建）
     if (name === "./plugin-updater.cjs") return { async updateConfig(runtime, changes, python, defaults, merge) {
       writes.push({ runtime, changes, python, defaults, merge });
       if (writeError) throw Error(writeError);

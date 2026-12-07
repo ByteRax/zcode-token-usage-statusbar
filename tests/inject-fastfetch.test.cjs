@@ -19,9 +19,11 @@ const { getInjectSlice, readInjectSource } = require("./helpers/overlay-extract.
  *  6) 账号管家切换 armed 拒绝启动操作，relaunch 放行门把 fastfetchManager.isBusy() 计入；
  *  7) 热换忙态延后、空闲热换（dispose→purge→init→invalidateGroup clearSample:false）、动态 facade getter、
  *     python 选项映射与退出清理顺序（fastfetchManager.dispose → sysmonClient.dispose）、
- *     热换批次抛错也放互斥（日志自身抛错同样结算）与忙态推迟 / 失败分开记的日志。 */
+ *     热换批次抛错也放互斥（日志自身抛错同样结算）与忙态推迟 / 失败分开记的日志。
+ * 采样器实例归 sysmon 域（domain-sysmon.cjs，随代重建）：切片夹具把内核段与域正文拼在一起（内核的 sysmonSync 视图经
+ * 最小监督核替身转给采样器实例）；全文件夹具接上真监督核，经 ensureSysmonClient 取或建采样器。 */
 
-const SYSMON_SLICE = getInjectSlice("sysmonBlock");
+const SYSMON_SLICE = getInjectSlice("sysmonBlock") + "\n" + getInjectSlice("sysmonDomain");   // 内核段在前、域正文在后（域实现覆盖内核的同名路由）
 const PUSH_STATE_SLICE = getInjectSlice("pushPluginState");
 const FULL_INJECT = readInjectSource();
 const HEX_A = "0123456789abcdef0123456789abcdef";
@@ -68,7 +70,12 @@ function makeSliceSandbox(opts = {}) {
       deliveries.push({ wcId: wc.id, requestId, result: JSON.parse(JSON.stringify(result)) });
     },
     path,
-    dbFile: () => "/fixture/db.sqlite",
+    /* sysmon 域经绑定拿到的名字（统计链库文件解析、Fastfetch 门面与隐藏档取值函数、采样器模块现取、热模块摘要表） */
+    hostDbFile: () => "/fixture/db.sqlite",
+    fastfetchManagerNow: () => sb.fastfetchManager,
+    hiddenNow: () => false,
+    sysmonClientModule: () => sb.require("./sysmon-client.cjs"),
+    forgetModuleHash: (name) => { delete sb.loadedHashes[name]; },
     LOG: (...a) => logs.push(a.join(" ")),
     JSON, Date, Map, Set, Array, Object, Promise, Error, RegExp, Number, String, Boolean, Buffer,
     setTimeout, clearTimeout,
@@ -82,6 +89,9 @@ function makeSliceSandbox(opts = {}) {
       };
     },
   };
+  /* 内核的同步视图 sysmonSync 经监督核转发：切片夹具没有监督核，用最小替身把调用直接交给采样器实例
+   * （域不在用 = 采样器缺席，与生产行为一致：视图回 undefined，Fastfetch 段照常回执） */
+  sb.mainRuntime = { ready: (group) => group === "sysmon" && !!sb.sysmonClient, callSync: (group, method, args) => sb.sysmonClient[method](...args) };
   vm.runInNewContext(SYSMON_SLICE, sb);
   return { sb, deliveries, logs, dialogCalls, openCalls, ownerMap };
 }
@@ -473,9 +483,11 @@ test("createSysmonClientInstance injects dynamic fastfetch facade without requir
   assert.equal(typeof client.opts.fastfetch.getRuntime, "function");
   assert.equal(typeof client.opts.fastfetch.probe, "function");
   assert.equal(typeof client.opts.fastfetch.noteSensor, "function");
+  assert.equal(typeof client.opts.fastfetch.status, "function");
 
   // manager 缺失时安全降级
   assert.equal(client.opts.fastfetch.getRuntime(), null);
+  assert.equal(client.opts.fastfetch.status(), null, "status 是可选成员：管理器缺席回 null（采集器据此纯内存区分「未安装」）");
   assert.deepEqual({ ...(await client.opts.fastfetch.probe({})) }, { ok: false, errorCode: "no-runtime", durationMs: 0 });
   client.opts.fastfetch.noteSensor({ ok: true });
 
@@ -485,15 +497,19 @@ test("createSysmonClientInstance injects dynamic fastfetch facade without requir
     getRuntime: () => ({ version: "2.72.0", identity: "abc" }),
     probe: async (o) => ({ ok: true, stdout: "[]", durationMs: 12, seen: o }),
     noteSensor: (p) => noted.push(p),
+    status: () => ({ component: "ready" }),
   };
   assert.deepEqual(client.opts.fastfetch.getRuntime(), { version: "2.72.0", identity: "abc" });
   const pr = await client.opts.fastfetch.probe({ timeoutMs: 3000 });
   assert.equal(pr.ok, true);
   client.opts.fastfetch.noteSensor({ ok: true, cpu: 50 });
   assert.equal(noted.length, 1);
+  assert.deepEqual({ ...(await Promise.resolve(client.opts.fastfetch.status())) }, { component: "ready" }, "status 同样现读管理器");
 });
 
-/* ---------- 全文件 inject-main.cjs 集成：initFastfetchManager、热换忙态延后/重建、relaunch 门、quit 顺序 ---------- */
+/* ---------- 全文件 inject-main.cjs 集成：initFastfetchManager、热换忙态延后/重建、relaunch 门、quit 顺序 ----------
+ * 采样器实例归 sysmon 域：夹具接上真监督核与仓库里的域文件（接线同 tests/helpers/main-runtime-fixture.cjs 头注释）。 */
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");
 function fullHarness() {
   const FX = process.platform === "win32" ? path.resolve(path.sep, "fixture") : "/fixture";
   const runtimeDir = path.join(FX, "runtime");
@@ -554,6 +570,7 @@ function fullHarness() {
 
   const sandbox = {
     __dirname: runtimeDir,
+    URL, AbortController,   // vm 上下文不自带宿主全局：增强区等域的健康检查要用（缺了会停用，与生产装配形态不一致）
     console: { error: (...a) => { if (logThrows) throw new Error("console is broken"); hotLogs.push(a.map(String).join(" ")); } },
     Buffer,
     process: { resourcesPath: resourcesDir, execPath: process.execPath, uptime: () => 1, platform: process.platform, arch: process.arch, env: {} },
@@ -564,16 +581,19 @@ function fullHarness() {
     module: { exports: {} },
     require: (id) => {
       if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));
+      if (id === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：sysmon 域照常装配
       if (id === "path") return path;
       if (id === "url") return require("url");
       if (id === "crypto") return crypto;
       if (id === "fs") return {
         statSync: (file) => {
+          if (mainRuntime.isRuntimeModule(file)) return { mtimeMs: 1, size: 1 };   // 监督核与域文件取仓库真文件
           const base = path.basename(String(file));
           if (!(base in mtimes)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
           return { mtimeMs: mtimes[base] };
         },
         readFileSync: (file) => {
+          if (mainRuntime.isRuntimeModule(file)) return mainRuntime.readRuntimeModule(file);
           if (String(file) in contents) return contents[String(file)];
           if (path.basename(String(file)) === "setting.json") return "{}";
           throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -581,6 +601,7 @@ function fullHarness() {
         existsSync: () => true,
         watch: () => ({ on() {}, close() {} }),
         writeFileSync: () => {}, renameSync: () => {}, unlinkSync: () => {},
+        lstatSync: () => ({ isFile: () => true, isDirectory: () => false }),   // 监督核核对域文件的规范路径
       };
       if (id === "child_process") return {
         spawn: () => { throw new Error("unexpected spawn"); },
@@ -697,14 +718,14 @@ test("initFastfetchManager wires python resolver, dynamic sysmon parse, onEvent 
   assert.ok(h.pushes.some((s) => s.includes("__zusageFastfetch") && s.includes('"seq":9')));
 
   // onRuntimeChanged 定向失效 temp 组（clearSample: true）
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   h.lastFfOpts.onRuntimeChanged("commit");
   assert.deepEqual(JSON.parse(JSON.stringify(h.sysmonInvalidates)), [{ group: "temp", o: { clearSample: true } }]);
 });
 
 test("hotReloadMainModules defers whole batch while fastfetchManager is busy and swaps cleanly once idle", async () => {
   const h = fullHarness();
-  const sysmon = h.api.createSysmonClientInstance();
+  const sysmon = h.api.ensureSysmonClient();
   assert.equal(sysmon.opts.fastfetch.getRuntime().identity, "id#1");
 
   // 触发 mtime 变化但 fastfetch 正在忙：整批延后，不 dispose、不更新 mtime
@@ -732,7 +753,7 @@ test("hotReloadMainModules defers whole batch while fastfetchManager is busy and
 
 test("hot reload waits for the old fastfetchManager's dispose() to settle before the new instance is built (no probe overlap across instances)", async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   let release = null;
   h.setFfDisposeGate(new Promise((r) => { release = r; }));
   h.mtimes["fastfetch-manager.cjs"] = 2000;
@@ -757,7 +778,7 @@ test("hot reload waits for the old fastfetchManager's dispose() to settle before
 
 test("hot reload: when the app starts quitting while the old fastfetchManager's dispose() is still pending, the handover stops and nothing is rebuilt", async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   let release = null;
   h.setFfDisposeGate(new Promise((r) => { release = r; }));
   h.mtimes["fastfetch-manager.cjs"] = 2000;
@@ -782,7 +803,7 @@ test("hot reload: when the app starts quitting while the old fastfetchManager's 
 
 test("hot reload: an updater that turns busy while the batch waits for the old fastfetchManager is left for the next tick", async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   const instancesAtBoot = h.updaterInstances;
   const acksAtBoot = h.acks.length;
   let release = null;
@@ -822,7 +843,7 @@ test("hot reload: an updater that turns busy while the batch waits for the old f
 
 test("hot reload does nothing once the app has started quitting: a later tick must not rebuild what the quit chain tore down", async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   h.api.disposePluginOnQuit();   // 退出链：shuttingDown = true，管理器已被收走
   h.events.length = 0;
   const acksAtBoot = h.acks.length;
@@ -841,7 +862,7 @@ test("hot reload does nothing once the app has started quitting: a later tick mu
 
 test("hot reload releases its mutex before it resolves, so a same-realm caller can re-enter right after awaiting it", async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   h.mtimes["fastfetch-manager.cjs"] = 2000;
   h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
 
@@ -854,7 +875,7 @@ test("hot reload releases its mutex before it resolves, so a same-realm caller c
 
 test("hot reload: a batch that throws settles as false and releases its mutex, even when the logger itself throws", { timeout: 15000 }, async () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   const acksAtBoot = h.acks.length;
   const updatersAtBoot = h.updaterInstances;
   h.mtimes["plugin-updater.cjs"] = 2000;
@@ -897,7 +918,7 @@ test("relaunch gate blocks restart while fastfetchManager is busy", async () => 
 
 test("disposePluginOnQuit disposes fastfetchManager before sysmonClient", () => {
   const h = fullHarness();
-  h.api.createSysmonClientInstance();
+  h.api.ensureSysmonClient();
   h.events.length = 0;
   h.api.disposePluginOnQuit();
   const ffIdx = h.events.indexOf("ff.dispose#1");

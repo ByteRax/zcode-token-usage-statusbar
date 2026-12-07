@@ -10,8 +10,8 @@ const { sliceInject } = require('./helpers/overlay-extract.cjs');
 // 键即读盘+落盘，仅显式 false 关闭）。变异猎杀证明既有套件对 5 处判定翻转零敏感，
 // 本文件锁定：归一化三态、读盘门/落盘门两态、读回 30 天/100 条裁剪（review 补），
 // 以及渲染端复选框初始化同谓词（源码锁）。
-const viewBlock = sliceInject('const enhanceInFlight = new Map()', 'function validEnhanceUrl');
-const historyBlock = sliceInject('/* ---------- 增强历史（spec: 增强历史记录）', '/* 取消在途增强');
+const viewBlock = sliceInject('const enhanceInFlight = new Map()', 'function validEnhanceUrl', { file: 'domain-enhance.cjs' });   // 实现在 enhance 域
+const historyBlock = sliceInject('/* ---------- 增强历史（spec: 增强历史记录）', '/* 取消在途增强', { file: 'domain-enhance.cjs' });
 
 function makeRuntime(t, providerJson, platform) {
   const here = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-ehdef-'));
@@ -22,7 +22,7 @@ function makeRuntime(t, providerJson, platform) {
     path, fs, Date, JSON, Math,
     HERE: here,
     LOG: () => {},
-    modelPuller: null,   // enhanceProviderView 仅读其真值；行为用例不依赖
+    modelPullerNow: () => null,   // enhanceProviderView 仅读其真值；行为用例不依赖
     deliverPluginRequest: (wc, requestId, result) => { sandbox.__lastReply = { requestId, result }; },   // handleEnhanceHistoryAction 回执捕获
   });
   vm.runInContext(viewBlock + '\n' + historyBlock + '\nthis.__api = { readEnhanceProvider, enhanceProviderView, loadEnhanceHistoryDisk, persistEnhanceHistory, addEnhanceHistory, handleEnhanceHistoryAction, enhanceHistory };', sandbox);

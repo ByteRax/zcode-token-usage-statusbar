@@ -19,8 +19,8 @@ const SOURCE = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "u
 const FX = process.platform === "win32" ? path.resolve(path.sep, "client") : "/client";
 const HOST_PAGE = pathToFileURL(path.join(FX, "resources", "app", "out", "renderer", "index.html")).href;
 
-const UD_CONSTANTS = sliceInject("const USAGE_DETAIL_KEYS", "\nconst QUOTA_DETAIL_BOOT_AT");
-const UD_HANDLERS = sliceInject("const USAGE_DETAIL_SID_RE", "\n/* 移动端推送开关");
+/* 实现在 domain-usage-detail.cjs（主进程业务域）：一段切片取全部常量、在途表、窗口清理与两个处理器 */
+const UD_SOURCE = sliceInject("const USAGE_DETAIL_KEYS", "\nmodule.exports = {", { file: "domain-usage-detail.cjs" });
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const BAD_REQUEST = { ok: false, status: "bad_request", reason: "bad_request" };
 
@@ -55,7 +55,7 @@ function runHandlers({ spawnImpl, wc, manualTimers } = {}) {
   };
   const target = wc || { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
   vm.createContext(sandbox);
-  vm.runInContext(UD_CONSTANTS + "\n" + UD_HANDLERS, sandbox);
+  vm.runInContext(UD_SOURCE, sandbox);
   const call = (req) => sandbox.handleUsageDetailRequest(req, target);
   const callAs = (w, req) => sandbox.handleUsageDetailRequest(req, w);
   const inflightOf = (id) => vm.runInContext(`usageDetailInflight.has(${id}) ? usageDetailInflight.get(${id}).size : 0`, sandbox);
@@ -426,10 +426,18 @@ test("usage-detail: window destroy hook terminates every in-flight query; closed
   await env.settle();
   assert.deepEqual(env.deliveries, [], "窗口已销毁：不回包");
   assert.equal(env.inflightOf(9), 0, "在途表清空");
-  // 窗口销毁钩子本身（不在本切片里）：随窗终止本窗全部在途的统计详情查询，不留到 20s 超时
-  const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
-  assert.ok(hook.indexOf("usageDetailInflight.get(wc.id)") >= 0 && hook.indexOf("for (const udChild of udInflight.values())") >= 0
-    && hook.indexOf("udChild.kill()") >= 0 && hook.indexOf("usageDetailInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
+  // 窗口销毁钩子本身（不在本切片里）只把清理立即转发给 usage-detail 域的在用代（不等换代事务）；在途终止与清空在域的 forgetWindow 里做
+  const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation'));
+  assert.ok(hook.indexOf('domainInvokeNow("usage-detail", "forgetWindow", [wc.id])') >= 0, "销毁钩子立即转发给 usage-detail 域的在用代，不等换代事务");
+  const gone = runHandlers({ wc: { isDestroyed: () => true, getURL: () => HOST_PAGE, id: 11 } });
+  void gone.call({ action: "usage-detail-overview", requestId: "kill-a", view: "overview", scope: { kind: "today" } });
+  void gone.call({ action: "usage-detail-overview", requestId: "kill-b", view: "overview", scope: { kind: "today" } });
+  assert.deepEqual(gone.spawns.map((s) => s.child.killed), [0, 0]);
+  gone.sandbox.forgetUsageDetailWindow(11);
+  assert.deepEqual(gone.spawns.map((s) => s.child.killed), [1, 1], "随窗终止本窗全部在途查询");
+  assert.equal(gone.inflightOf(11), 0, "在途表清空");
+  await gone.settle();
+  assert.deepEqual(gone.deliveries, [], "已终止的查询不回包");
 });
 
 test("usage-detail: pushPluginState carries usageDetail capability flag (renderer gates the entry on it; §1.2)", () => {
@@ -455,7 +463,7 @@ test("usage-detail: pushPluginState carries usageDetail capability flag (rendere
 test("usage-detail: pollPluginRequests routes the usage-detail- prefix without disturbing existing actions (sampling)", async () => {
   const slice = getInjectSlice("pollPluginRequests");
   assert.ok(slice.indexOf('req.action.indexOf("usage-detail-") === 0') > 0, "usage-detail- 前缀分支必须在切片内");
-  assert.ok(slice.indexOf('req.action.indexOf("quota-detail-") === 0') > 0, "quota-detail- 前缀分支保持在场（既有动作抽样）");
+  assert.ok(slice.indexOf("domainActionRoute(req.action)") > 0, "quota-detail- 已并入内核的前缀登记表：表驱动分支保持在场（既有动作抽样）");
   const routed = [], quotaRouted = [], deliveries = [];
   const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, executeJavaScript: async () => [
     { action: "usage-detail-requests", requestId: "ud-1" },
@@ -469,7 +477,8 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     handleUsageDetailRequest: (r) => { routed.push(r); return Promise.resolve(); },
-    handleQuotaDetailRequest: (r) => { quotaRouted.push(r); return Promise.resolve(); },
+    domainActionRoute: (action) => (action.indexOf("quota-detail-") === 0 ? ["quota-detail-", "quota-detail", {}, {}] : null),   // 域动作改走登记表：桩与内核同形
+    domainInvoke: (group, method, args) => { quotaRouted.push(args[0]); return Promise.resolve(); },
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });
@@ -483,7 +492,7 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
   vm.runInNewContext(slice + "\npollPluginRequests();", {
     path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc2] }, isMainWindowState: () => true,
-    handleUsageDetailRequest: () => Promise.resolve(), handleQuotaDetailRequest: () => Promise.resolve(),
+    handleUsageDetailRequest: () => Promise.resolve(), domainActionRoute: () => null, domainInvoke: () => Promise.resolve(),
     deliverPluginRequest: (w, id, result) => { fallback.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });
@@ -492,7 +501,7 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
 });
 
 test("usage-detail: structural lock — the cold wiring requires nothing new and never logs credential-ish fields (S02)", () => {
-  const block = SOURCE.slice(SOURCE.indexOf("const USAGE_DETAIL_SID_RE"), SOURCE.indexOf("/* 移动端推送开关"));
+  const block = UD_SOURCE;   // 统计详情的实现整体在 usage-detail 域
   assert.equal(/LOG\([^)]*(token|authorization|secret|headers)/i.test(block), false, "日志不得带凭据字段");
   const required = new Set([...block.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]));
   assert.deepEqual([...required], [], "统计详情冷接线零新增依赖（一次性子进程，无热模块）");
@@ -589,12 +598,33 @@ test("usage-detail: eviction, duplicate requestId, and window destroy clear 20s 
   await env2.settle();
   assert.equal(env2.deliveries.length, 2, "旧条只回一次 busy，新条照常回包");
   assert.equal(env2.inflightOf(7), 0);
-  // 3. 窗口 destroyed 钩子源码同步调 __zuUdAbandon()，且运行时调用立即清定时器
-  const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
-  assert.ok(hook.indexOf("udChild.__zuUdAbandon()") >= 0, "窗口销毁钩子必须同步调用 __zuUdAbandon() 清定时器");
+  // 3. 窗口 destroyed：域的 forgetWindow 同步调 __zuUdAbandon()，运行时调用立即清定时器
+  assert.ok(UD_SOURCE.indexOf("udChild.__zuUdAbandon()") >= 0, "窗口销毁清理必须同步调用 __zuUdAbandon() 清定时器");
   const env3 = runHandlers({ manualTimers: true });
   void env3.call({ action: "usage-detail-overview", requestId: "d1", view: "overview", scope: { kind: "today" } });
-  env3.spawns[0].child.__zuUdAbandon();
+  env3.sandbox.forgetUsageDetailWindow(7);
   assert.deepEqual(env3.cleared, [env3.timers[0]], "毁窗路径调用 __zuUdAbandon 同步清 20s 定时器");
   assert.equal(env3.inflightOf(7), 0);
+});
+
+test("usage-detail: drain waits for accepted queries and releases the moment the last one finishes", async () => {
+  const env = runHandlers({});
+  assert.equal(await env.sandbox.usageDetailIdle(), undefined, "没有在途：立即放行");
+  void env.call(req7({ requestId: "q1" }));
+  void env.call(req7({ requestId: "q2" }));
+  let done = false;
+  env.sandbox.usageDetailIdle().then(() => { done = true; });
+  await env.settle();
+  assert.equal(done, false, "两条在途：排水等着");
+  env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV + "\n"));
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.equal(done, false, "还剩一条：继续等");
+  env.spawns[1].child.stdout.emit("data", Buffer.from(GOOD_ENV + "\n"));
+  env.spawns[1].child.emit("close", 0);
+  await env.settle();
+  assert.equal(done, true, "最后一条回完：排水放行（通知发生在窗桶摘掉之后）");
+  assert.equal(env.inflightOf(7), 0);
+  assert.equal(env.deliveries.length, 2, "排水不影响回包");
+  assert.equal(await env.sandbox.usageDetailIdle(), undefined);
 });

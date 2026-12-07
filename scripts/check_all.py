@@ -2,16 +2,18 @@
 # -*- coding: utf-8 -*-
 """一键检查：语法检查、构建与副本一致性、Node 与 Python 两套测试，一条命令跑完并汇总。
 
-对应 AGENTS.md §6 的基础命令。默认（以及 --full）跑完整预检 + 全部 Node + 全部 Python；同一棵树、同一环境、30 分钟内
+对应 AGENTS.md 的一键检查入口。默认（以及 --full）跑完整预检 + 全部 Node + 全部 Python；同一棵树、同一环境、30 分钟内
 已有全量通过的结果时直接复用（--fresh 强制真实执行）。迭代期间可用 --changed [--base <ref>] 自动保守选测
 （未知/共享/超阈值自动回退全量），用 --plan 只读预览计划。--changed 没给 --base 时以最近一次仍适用的全量通过提交
 为基线（由新到旧逐条试，都覆盖不了现在这棵树就退回 fork/main）。--baseline 对照失败名单、--rerun-failed 复跑失败文件，
 都只帮助定责、不改结论；新增失败与既有环境红灯的判断仍归人（见 docs/rules/tests.md §3）。
 
 
-退出码：0 通过；1 有失败；2 用法错误；3 --guard 下被看门狗终止；4 BLOCKED（跨 worktree 互斥锁没拿到，既不是通过也不是测试失败）。
+退出码：0 通过；1 有失败；2 用法错误；3 --guard 下被看门狗终止；4 BLOCKED（跨 worktree 互斥锁没拿到，既不是通过也不是测试失败）；
+5 FULL_REQUIRED、6 STALE 只出现在新模式 --dev / --gate（见下文）。
 只有完整检查的 FULL_PASS 是全量通过——--quick 与 --changed 的 NO_CHANGES／DOCS_ONLY／CHANGED PASS 都不是，机器可读的结论以
---report-json 的 verdict 为准。完整与选测检查前后各取一次工作树指纹，两次不一致即判失败（检查期间工作树被改过，结果不能当凭证）。
+--report-json 的 verdict 为准。完整与选测检查在计划前、预检后、拿锁后、测试后各取一次工作树指纹，相邻两次不一致即判失败
+（检查期间工作树被改过，结果不能当凭证）。
 同一 Git common-dir 下的全部 worktree 共用一把重型检查互斥锁（--lock-timeout，默认 600 秒；没有绕过锁的环境变量），
 --quick／--plan／--list／--guard 不拿锁。预检（语法/一致性/油猴脚本构建）在拿锁之前跑：注定失败的运行不用排队；
 锁前已命中可复用结果时什么都不跑。
@@ -19,9 +21,21 @@
 油猴脚本产物不入库：这里按当前源码构建到临时目录，对构建结果
 做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
 
+2026-12 起新增显式策略（specs/dev-loop-speed.md「Dev Loop 2.0」）：--dev 是日常迭代，只跑按风险选出的必要范围，
+绝不自动起全量——高风险、未知或基线不可信时执行「必要定向子集」后报 FULL_REQUIRED（退出码 5）；--gate 是提交/合并前
+门禁，快车道启用之前保守走完整检查，通过为 GATE_PASS；--plan --phase dev|gate 只读解释这两种口径。新模式的证据不可用
+（检查期间工作树变了、取不到指纹）是 STALE（退出码 6）。旧模式的行为、输出与退出码不变。
+按需预检：--dev 的计划没有任何阻塞项时，预检只跑规则 required_quick 点名的逻辑 id 的依赖闭包，外加每次都跑的根产物
+语法检查与两道静态棘轮；规则点名了注册表不认识的步骤时走完整预检并如实报告。其余模式一律完整预检。
+快照链：计划之前、预检结束之后、拿到锁之后、测试结束之后各取一次指纹，相邻两次必须是同一棵树——计划之后、预检结束
+之前变了至多按新树重来一次，再变或等锁期间变了就不起测试（新模式 STALE，旧模式 FAILED）。
+
 用法：
   python3 -B scripts/check_all.py                          # 完整检查（默认 = --full；同树 30 分钟内的全量通过结果可复用）
   python3 -B scripts/check_all.py --fresh                  # 不复用，强制真实执行
+  python3 -B scripts/check_all.py --dev [--base REF]       # 日常迭代：必要范围；证明不了覆盖就 FULL_REQUIRED（退出码 5），不起全量
+  python3 -B scripts/check_all.py --gate [--base REF]      # 提交/合并门禁：完整检查，通过为 GATE_PASS（快车道未启用）
+  python3 -B scripts/check_all.py --plan --phase dev|gate  # 只读解释 dev / gate 会跑什么、会得到什么结论
   python3 -B scripts/check_all.py --changed [--base REF]   # 按变更自动保守选测（不确定即回退全量）
   python3 -B scripts/check_all.py --plan [--base REF]      # 只读输出选测计划与理由，不跑测试、不写仓库、不加锁
   python3 -B scripts/check_all.py --quick                  # 只跑语法检查与一致性检查（不是行为回归）
@@ -63,7 +77,7 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
                "plugins/zcode-token-usage-statusbar/market-engine.cjs",
                "plugins/zcode-token-usage-statusbar/extension-market.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
@@ -87,6 +101,18 @@ TIMINGS_RELPATH = "scripts/check_timings.json"
 _JUNIT_PROBE = "require('node:test')('probe', () => {});\n"   # 探测目标 Node 是否支持 junit 报告器的空用例
 GUARD_EXIT = 3               # --guard 下被看门狗终止的退出码
 BLOCKED_EXIT = 4             # 重型检查互斥锁拿不到（占用超时 / 平台不支持）：既不是通过也不是测试失败
+FULL_REQUIRED_EXIT = 5       # 新模式的 --dev：必要定向子集已跑，但证明不了覆盖（高风险/未知/基线不可信），合并或部署前要集中完整验证
+STALE_EXIT = 6               # 新模式的证据不可用：检查期间工作树变了，或取不到指纹（旧模式照旧是 FAILED=1）
+DEV_LOCK_TIMEOUT_S = 10.0    # --dev 没显式给 --lock-timeout 时的等锁上限：迭代检查排不上队就尽快 BLOCKED
+FAST_GATE_MODE = "shadow"    # --gate 快车道：shadow＝只判定不启用。没有可信 anchor 与累计账本之前 gate 一律完整检查
+RISK_LEVELS = ("L0", "L1", "L2", "L3")   # L0 纯文档、L1 隔离的单测试改动、L2 已证实的业务域闭包、L3 其余与未知
+MAX_AUTO_REPLAN = 1           # 计划之后、预检结束之前树变了：按新树重来这么多次，再变就作废
+# 快照链断在各段的说法（报告 stale_at 是键）：结果一律不签，新模式 STALE、旧模式 FAILED
+STALE_REASONS = {
+    "plan_to_preflight": "计划之后、预检结束之前工作树又变了，重算一次也没能对上，结果作废",
+    "lock_wait": "等锁期间工作树被修改：预检与计划验证的不是现在这棵树，没有启动测试",
+    "tests": "检查期间工作树被修改，结果作废",
+}
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：父进程没有控制台时子进程不闪黑框
 _TAP_COUNT = re.compile(r"^# (tests|pass|fail|skipped) (\d+)", re.M)
 _TAP_CANCELLED = re.compile(r"^# cancelled (\d+)", re.M)
@@ -230,11 +256,93 @@ def userscript_commands(node, out_dir):
     return steps
 
 
-def quick_stages(node, out_dir, base_ref=None):
-    """预检 DAG：先语法，再构建/副本一致性，最后油猴脚本（构建 → 两份语法 → 只读核对）。
-    每个内层列表是一个阶段，阶段内步骤只读且互不依赖、可有界并行；任一步失败就不再启动新步骤。"""
+# ---------------------------------------------------------------- 预检步骤注册表
+# 一个步骤是四元组 (类别, 展示名, 命令, 步骤 id)；步骤 id 就是报告 steps[].id 与日志文件名。规则 required_quick 写的是
+# 「逻辑 id」：多数与步骤 id 同名；没有自己命令的逻辑 id 由 QUICK_SATISFIED 映射到满足它的步骤。构建类逻辑 id 由
+# sync_plugin.py --check 整步满足——它在进程内把各构建器的校验各跑一遍（整步 0.1 秒量级，拆开省不出时间，
+# 而且只有整步才会顺手发现「插件副本过期」）；油猴脚本展开成四步。
+QUICK_SATISFIED = {
+    "build_overlay": ("sync_plugin",),
+    "build_quota": ("sync_plugin",),
+    "build_puller": ("sync_plugin",),
+    "build_sysmon": ("sync_plugin",),
+    "build_pet": ("sync_plugin",),
+    "build_mobile_userscript": ("build_mobile_userscript", "node-check-" + USERSCRIPTS[0],
+                                "node-check-" + USERSCRIPTS[1], "build_mobile_userscript_check"),
+}
+# 依赖闭包：跑了键这一步就必须一起跑值里的步骤。两份插件副本是同一批分发文件的拷贝：核对其中一份时，另一份同样可能过期
+QUICK_REQUIRES = {"sync_plugin": ("sync_workbuddy_plugin",)}
+# 与改了什么无关、每次都跑的步骤：源码约定里有扫 docs/** 的条款，代理面向文本的体量与存量棘轮管着全部指令文档。
+# 根产物的语法检查同样每次都跑（见 select_quick_steps：二十二个文件合计约一秒）
+QUICK_ALWAYS = ("agent_docs", "check_conventions")
+# 失败归属：这一步红了该找谁（报告 failed_steps[].owner）；sync_plugin 的失败点名到具体构建器，见 step_owner
+STEP_OWNERS = {
+    "sync_plugin": "分发清单与插件副本（sync_plugin.py）",
+    "sync_workbuddy_plugin": "WorkBuddy 插件副本（scripts/sync_workbuddy_plugin.py）",
+    "check_ui_consistency": "UI 设计系统一致性（specs/ui-design-system.md）",
+    "ui_lab_build": "UI Lab 产物（docs/ui/ui-lab.html，重新生成）",
+    "check_conventions": "源码约定（scripts/check_conventions.py 的规则表）",
+    "agent_docs": "代理面向文本（指令文档与 scripts/agent_docs_baseline.json）",
+    "check_overlay_version": "浮层版本号顺延（VERSION）",
+}
+
+
+def all_quick_steps(node, out_dir, base_ref=None):
+    """完整预检的全部步骤，平铺，顺序即执行顺序。"""
     userscripts = userscript_commands(node, out_dir)
-    return [syntax_commands(node), consistency_commands(base_ref), userscripts[:1], userscripts[1:3], userscripts[3:4]]
+    return syntax_commands(node) + consistency_commands(base_ref) + userscripts
+
+
+def quick_stages(node, out_dir, base_ref=None, quick_ids=None):
+    """预检 DAG：先语法，再构建/副本一致性，最后油猴脚本（构建 → 两份语法 → 只读核对）。
+    每个内层列表是一个阶段，阶段内步骤只读且互不依赖、可有界并行；任一步失败就不再启动新步骤。
+    quick_ids=None 是完整预检（--quick、完整检查与旧 --changed 不变）；给了逻辑 id 清单（--dev 且计划没有任何阻塞项）
+    就只跑它们的依赖闭包与常跑步骤——阶段结构与顺序不变，只是每个阶段里留下被选中的步骤。清单里有注册表不认识的
+    逻辑 id 时调用方必须先拦下（见 unknown_quick_ids），不能带着它进来。"""
+    userscripts = userscript_commands(node, out_dir)
+    stages = [syntax_commands(node), consistency_commands(base_ref), userscripts[:1], userscripts[1:3], userscripts[3:4]]
+    if quick_ids is None:
+        return stages
+    chosen = select_quick_steps(quick_ids, [step for stage in stages for step in stage])
+    return [[step for step in stage if step[3] in chosen] for stage in stages]
+
+
+def quick_logical_ids():
+    """注册表认识的全部逻辑 id（规则 required_quick 可写的值）：各步骤 id ∪ QUICK_SATISFIED 的键。"""
+    return sorted({step[3] for step in all_quick_steps("node", "<临时目录>")} | set(QUICK_SATISFIED))
+
+
+def unknown_quick_ids(quick_ids):
+    """清单里注册表不认识的逻辑 id（不是字符串的也按其文本算），去重排序。空串、None、拼错的名字都算。"""
+    known = set(quick_logical_ids())
+    return sorted({str(qid) for qid in (quick_ids or []) if not isinstance(qid, str) or qid not in known})
+
+
+def select_quick_steps(quick_ids, steps):
+    """逻辑 id 清单 → {步骤 id: 选它的原因}：常跑步骤（always）∪ 各逻辑 id 的满足步骤及其依赖闭包
+    （quick:<逻辑 id> / requires:<步骤 id>）。同一个步骤被多处要求时保留最先记下的原因。"""
+    always = set(QUICK_ALWAYS) | {"node-check-" + name.replace("/", "__") for name in SYNTAX_TARGETS}
+    chosen = {step[3]: "always" for step in steps if step[3] in always}
+    queue = [(step_id, f"quick:{qid}") for qid in quick_ids or [] for step_id in QUICK_SATISFIED.get(qid, (qid,))]
+    while queue:
+        step_id, reason = queue.pop(0)
+        if step_id in chosen:
+            continue
+        chosen[step_id] = reason
+        queue.extend((dep, f"requires:{step_id}") for dep in QUICK_REQUIRES.get(step_id, ()))
+    return chosen
+
+
+def step_owner(step_id, output=None):
+    """这一步红了该找谁：sync_plugin 的失败点名到具体构建器；其余按注册表的归属表。"""
+    named = _builder_failure_name(step_id, output)
+    if named:
+        return named
+    if step_id in STEP_OWNERS:
+        return STEP_OWNERS[step_id]
+    if step_id.startswith("node-check-"):
+        return "语法检查"
+    return "油猴脚本产物" if step_id == "build_mobile_userscript" or step_id.endswith("_userscript_check") else step_id
 
 
 def node_test_files(root=None):
@@ -1214,6 +1322,20 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
     return records
 
 
+def _coverage(tests, report):
+    """报告的 coverage：这次到底验证了多大范围。preflight：full / scoped / none（没跑到预检，或一步没跑）；
+    tests：full / subset / none；unverified 是没验证的部分——跳过了哪些预检步骤、发现集比选中的多多少个测试文件。"""
+    selected, discovered = report.get("selected") or {}, report.get("discovered") or {}
+    pre = report.get("preflight") or {}
+    return {
+        "preflight": pre.get("scope", "none") if pre.get("ran") else "none",
+        "tests": tests,
+        "unverified": {"preflight_steps": list(pre.get("skipped") or []),
+                       "node_files": max(0, (discovered.get("node") or 0) - (selected.get("node") or 0)),
+                       "python_files": max(0, (discovered.get("python") or 0) - (selected.get("python") or 0))},
+    }
+
+
 def _minutes(seconds):
     whole = int(seconds)
     return f"{whole // 60} 分 {whole % 60} 秒" if whole >= 60 else f"{whole} 秒"
@@ -1252,7 +1374,14 @@ def _parse(argv):
     parser.add_argument("--quick", action="store_true", help="只跑语法检查与一致性检查（不是行为回归）")
     parser.add_argument("--changed", action="store_true", help="按变更自动保守选测；不确定就回退全量并打印原因")
     parser.add_argument("--plan", action="store_true", help="只读输出选测计划与理由：不跑测试、不写仓库、不加锁")
-    parser.add_argument("--base", default=None, help="配合 --changed/--plan：基线 ref（缺省 refs/remotes/fork/main，不自动 fetch）")
+    parser.add_argument("--dev", action="store_true",
+                        help="日常迭代：只跑按风险选出的必要范围，绝不自动起全量；证明不了覆盖就 FULL_REQUIRED（退出码 5）")
+    parser.add_argument("--gate", action="store_true",
+                        help="提交/合并前的门禁：快车道启用之前保守跑完整检查，通过为 GATE_PASS（不是 FULL_PASS）")
+    parser.add_argument("--phase", choices=("dev", "gate"), default=None,
+                        help="只配合 --plan：按 dev 或 gate 的口径只读解释这次会跑什么、会得到什么结论")
+    parser.add_argument("--base", default=None,
+                        help="配合 --changed/--plan/--dev/--gate：基线 ref（缺省 refs/remotes/fork/main，不自动 fetch）")
     parser.add_argument("--list", action="store_true", help="只列出要跑的命令（不起子进程、不建目录）")
     parser.add_argument("--profile", action="store_true", help="输出预检逐步耗时与最慢测试排行（不改变执行范围与判定）")
     parser.add_argument("--allow-live", action="store_true",
@@ -1275,19 +1404,27 @@ def _parse(argv):
 
 def _validate_args(args):
     modes = [name for name, on in (("--full", args.full), ("--quick", args.quick),
-                                   ("--changed", args.changed), ("--plan", args.plan)) if on]
+                                   ("--changed", args.changed), ("--plan", args.plan),
+                                   ("--dev", args.dev), ("--gate", args.gate)) if on]
     if len(modes) > 1:
         return f"{' 与 '.join(modes)} 不能同时使用"
-    if args.list and (args.changed or args.plan):
-        return "--changed / --plan 不能与 --list 同用：预览变更计划请直接用 --plan"
-    if args.base is not None and not (args.changed or args.plan):
-        return "--base 只配合 --changed 或 --plan 使用"
+    if args.list and (args.changed or args.plan or args.dev or args.gate):
+        return "--changed / --plan / --dev / --gate 不能与 --list 同用：预览变更计划请直接用 --plan"
+    if args.phase is not None and not args.plan:
+        return "--phase 只配合 --plan 使用（--plan --phase dev|gate）"
+    if args.base is not None and not (args.changed or args.plan or args.dev or args.gate):
+        return "--base 只配合 --changed / --plan / --dev / --gate 使用"
+    # --gate 固定的是目标基线：拿 HEAD 当基线会得到「零改动」的假象
+    if args.gate and args.base is not None and args.base.strip().upper() == "HEAD":
+        return "--gate 的 --base 必须是目标基线（fork/main 或提交 SHA），不能用 HEAD"
     helpers = [name for name, on in (("--baseline", args.baseline), ("--rerun-failed", args.rerun_failed),
                                       ("--write-timings", args.write_timings)) if on]
     if helpers and (args.quick or args.plan or args.list):
         return f"{' 与 '.join(helpers)} 只配合完整检查或 --changed 使用"
-    if args.fresh and (args.quick or args.plan or args.list):
-        return "--fresh 只对完整检查有意义（--quick / --plan / --list 本来就不复用结果）"
+    if args.write_timings and args.dev:
+        return "--write-timings 只配合完整检查使用（耗时表要的是一次真实全量的实测）"
+    if args.fresh and (args.quick or args.plan or args.list or args.dev):
+        return "--fresh 只对完整检查或 --gate 有意义（其余模式本来就不复用结果）"
     return None
 
 
@@ -1299,12 +1436,32 @@ def _tracked_repo_files():
     return [name for name in decode_output(out).split("\0") if name]
 
 
+def _git_internal_dirs():
+    """本仓库的 Git 内部目录（绝对路径）：git-dir（工作树里是 .git 这个文件指向的那一份）与 common-dir（各个工作树
+    共用的对象库、配置与钩子）。老版本 git 不认 --absolute-git-common-dir 时改拿相对路径、按仓库根解析；
+    git 什么都说不出来时至少钉住 <仓库>/.git。"""
+    dirs = []
+    code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--absolute-git-dir"])
+    if code == 0 and decode_output(out).strip():
+        dirs.append(Path(decode_output(out).strip()).resolve())
+    code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--absolute-git-common-dir"])
+    if code != 0:
+        code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--git-common-dir"])
+    if code == 0 and decode_output(out).strip():
+        dirs.append((ROOT / decode_output(out).strip()).resolve())
+    return dirs or [(ROOT / ".git").resolve()]
+
+
 def _validate_report_path(report_path):
-    """报告可以写到任何位置，唯独不能覆盖仓库里已跟踪的文件。返回 (绝对路径, 错误或 None)。
+    """报告可以写到任何位置，唯独不能覆盖仓库里已跟踪的文件、不能落进 Git 内部目录。返回 (绝对路径, 错误或 None)。
     macOS 默认 APFS 与 Windows NTFS 的文件名比较不区分大小写：`--report-json readme.md` 会真的
     盖掉 `README.md`，所以比较一律按 casefold 做（大小写敏感文件系统上误拒一次是可接受的代价）；
     git 拿不到跟踪集时宁可拒写，也不给覆写开口子。"""
     target = Path(report_path).expanduser().resolve()
+    for git_dir in _git_internal_dirs():
+        # .git/HEAD、config、hooks/… 都不是跟踪文件，却一写就坏仓库（钩子还会在之后的 git 操作里被执行）
+        if target == git_dir or git_dir in target.parents:
+            return target, f"拒绝写进 Git 内部目录（会损坏仓库）：{target}"
     if target.is_dir():
         return target, f"它是目录，不是文件：{target}"
     try:
@@ -1390,6 +1547,94 @@ def _uncommitted_paths(head_sha):
 
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
+ANCHOR_SCHEMA = 1
+
+
+def _current_branch():
+    """当前分支名；detached HEAD、git 异常时返回 None（anchor 分支对不上就不可信）。"""
+    code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if code != 0:
+        return None
+    name = out.strip()
+    return name if name and name != "HEAD" else None
+
+
+def _store_anchor(record):
+    """可信 anchor：真实（非复用）全量/门禁通过时的工作树快照——分支、提交、当时覆盖的未提交路径。
+    多 worktree 共享（common-dir 身份键），是 --dev/--gate 计划基线可以信任的本地记录：
+    分支对得上、提交是 HEAD 祖先、当时的未提交路径仍被现在的改动覆盖，三者都验过才用。任何写不进、
+    读不出的问题都静默放过——anchor 缺席只是退回 fork/main 基线，不值得让检查失败。"""
+    try:
+        path = _runtime.anchor_path(ROOT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _anchor_record():
+    try:
+        record = json.loads(_runtime.anchor_path(ROOT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != ANCHOR_SCHEMA:
+        return None
+    sha = record.get("head_sha")
+    dirty = record.get("dirty_paths")
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+        return None
+    if not isinstance(dirty, list) or not all(isinstance(path, str) for path in dirty):
+        return None
+    return record
+
+
+def _anchor_base():
+    """anchor 可用作选测基线时的候选：分支对得上当前分支、提交仍是 HEAD 祖先。
+    覆盖检查要拿计划比对，由 _plan 做（与绿基线同一条 _green_base_covers_tree 路）。"""
+    record = _anchor_record()
+    if record is None:
+        return None
+    branch = _current_branch()
+    if not branch or record.get("branch") != branch:
+        return None
+    code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", record["head_sha"], "HEAD"])
+    if code != 0:
+        return None
+    return {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"]}
+
+
+def _ledger_append(entry):
+    """累计账本追加一行：真实执行（非复用）的完整检查终局都记，通过与否都记——统计要的是
+    「这台机器最近真见过多少完整验证」，不是只挑好的。写不进就放弃，不影响检查本身。"""
+    try:
+        path = _runtime.ledger_path(ROOT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+LEDGER_STATS_MAX_LINES = 2000   # 统计只看最近这么多行：账本是 appending 的，全量读没有意义
+
+
+def _ledger_stats():
+    try:
+        lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {"total": 0, "passes": 0, "gate_passes": 0, "last_pass_at": None}
+    entries = []
+    for line in lines[-LEDGER_STATS_MAX_LINES:]:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            entries.append(item)
+    passes = [e for e in entries if e.get("verdict") in ("FULL_PASS", "GATE_PASS")]
+    gate_passes = [e for e in passes if e.get("kind") == "gate"]
+    last_pass = max((float(e["at"]) for e in passes if isinstance(e.get("at"), (int, float))), default=None)
+    return {"total": len(entries), "passes": len(passes), "gate_passes": len(gate_passes), "last_pass_at": last_pass}
 
 
 def _green_records():
@@ -1454,25 +1699,180 @@ def _green_base_covers_tree(plan, dirty_paths):
     return all(path in changed for path in dirty_paths)
 
 
-def _plan(base_ref):
+def _plan(base_ref, partial=False, trust_green=True):
     """选测计划。没给 --base 时先以「最近一次绿全量」的提交为基线：只选它之后的改动，长命分支不必每次都背上
     上次全量之前的旧改动。由新到旧逐条试，覆盖不了现在这棵树的那条不作数、顺延下一条；一条都没有时退回
-    fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。"""
+    fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。
+    可信 anchor（两种模式都认，优先于绿基线）：真实（非复用）全量/门禁通过时写的共享记录——分支、提交、
+    当时覆盖的未提交路径；分支对得上、提交是 HEAD 祖先、覆盖检查通过三者都验过才作基线，回答的正是
+    「别的会话/别的工作树/更旧的提交」这三类漂移。trust_green=False（--dev / --gate / --plan --phase）在
+    anchor 不可用后恒以目标分支 refs/remotes/fork/main 兜底（只读本地已有的引用，不自动 fetch），不看
+    「最近一次绿全量」——那类记录没有分支与锚定约束，机器状态一变计划就漂。
+    partial=True 是新策略（--dev）用的部分选集：被 FULL_FALLBACK 挡住的改动，按规则本来要跑的测试留在计划的
+    dev 子字典里（见 check_impact.plan_impact）。旧模式的调用形状不变。"""
+    extra = {"partial": True} if partial else {}
     if base_ref is None:
-        for green in _green_bases():
-            plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"])
-            if _green_base_covers_tree(plan, green["dirty_paths"]):
-                plan["base_source"] = "last_green_full"
+        # 可信 anchor 优先（真实通过 + 分支/祖先/覆盖三验，见 _store_anchor）；绿基线次之（只属旧模式）。
+        anchor = _anchor_base()
+        if anchor is not None:
+            plan = _impact.plan_impact(ROOT, base_ref=anchor["head_sha"], **extra)
+            if _green_base_covers_tree(plan, anchor["dirty_paths"]):
+                plan["base_source"] = "trusted_anchor"
                 return plan
-    return _impact.plan_impact(ROOT, base_ref=base_ref)
+        if trust_green:
+            for green in _green_bases():
+                plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"], **extra)
+                if _green_base_covers_tree(plan, green["dirty_paths"]):
+                    plan["base_source"] = "last_green_full"
+                    return plan
+    return _impact.plan_impact(ROOT, base_ref=base_ref, **extra)
 
 
 def _plan_summary(plan):
     lines = [_impact.format_plan_summary(plan)]
-    if plan.get("base_source") == "last_green_full":
+    if plan.get("base_source") == "trusted_anchor":
+        lines.append(f"[基线] 取自可信 anchor（最近一次真实全量/门禁通过时的提交 {(plan.get('base_sha') or '')[:8]}，"
+                     "分支/祖先/覆盖三验通过；--base 可指定别的基线）")
+    elif plan.get("base_source") == "last_green_full":
         lines.append(f"[基线] 取自最近一次仍适用的 FULL_PASS 的提交 {(plan.get('base_sha') or '')[:8]}"
                      "（--base 可指定别的基线）")
     return "\n".join(lines)
+
+
+def _plan_risk(plan):
+    value = plan.get("risk_level")
+    return value if value in RISK_LEVELS else "L3"
+
+
+def _dev_requirements(plan):
+    """--dev 签不了 DEV_PASS 的原因：[{path, rule, reason}]，空表表示可以签。
+    两类原因：有阻塞项（高风险路径、未知路径、规则模式落空、删掉测试……闭包不完整），或命中的规则里
+    最高的风险高于 L2。占比超阈值不在其列——那只是性能收益不足，不是覆盖问题。"""
+    dev = plan.get("dev") or {}
+    entries = [dict(item) for item in dev.get("blockers") or []]
+    if not entries and not dev.get("complete") and plan.get("fallback_reason") and not dev.get("threshold_exceeded"):
+        # 旧语义在第一个阻塞项就停了（计划不是 partial 算出来的）：回退原因就是全部已知信息
+        entries.append({"path": "*", "rule": "FULL_FALLBACK", "reason": plan["fallback_reason"]})
+    if RISK_LEVELS.index(_plan_risk(plan)) > RISK_LEVELS.index("L2"):
+        entries.append({"path": "*", "rule": "RISK", "reason": f"risk:{_plan_risk(plan)}"})
+    for qid in unknown_quick_ids(dev.get("required_quick_ids") or []):
+        # 规则点名了注册表不认识的预检步骤：执行时按完整预检跑，但闭包里有说不清的东西，签不了 DEV_PASS
+        entries.append({"path": "*", "rule": "RISK", "reason": f"unknown_quick_id:{qid}"})
+    return entries
+
+
+def _scoped_quick(plan):
+    """--dev 这次预检该跑多大范围，返回 (逻辑 id 清单或 None, 注册表不认识的逻辑 id)。
+    清单是 None 表示完整预检：计划有阻塞项（闭包信不过）、不是 --dev 的计划，或规则点名了注册表不认识的步骤
+    （后者不静默跳过：完整预检照跑，结论另记一条签不了 DEV_PASS 的原因，见 _dev_requirements）。"""
+    dev = (plan or {}).get("dev") or {}
+    if plan is None or plan.get("decision") == "NO_CHANGES" or not dev.get("complete"):
+        return None, []
+    ids = list(dev.get("required_quick_ids") or [])
+    unknown = unknown_quick_ids(ids)
+    return (None, unknown) if unknown else (ids, [])
+
+
+def _dev_expectation(plan):
+    """新策略下 --dev 遇到这份计划会得到什么结论——只看计划，什么都不执行。
+    通过且签 DEV_PASS 的条件见 _dev_requirements；NO_CHANGES 不是通过，纯文档（L0）只跑预检。"""
+    dev = plan.get("dev") or {}
+    out = {"risk_level": _plan_risk(plan), "full": False,
+           "tests": {"node": list(dev.get("selected_node_files") or ()),
+                     "python": list(dev.get("selected_python_files") or ())}}
+    if plan.get("decision") == "NO_CHANGES":
+        return dict(out, verdict="NO_CHANGES", exit_code=FULL_REQUIRED_EXIT, reasons=["no_changes"])
+    if plan.get("decision") == "DOCS_ONLY":
+        return dict(out, verdict="DEV_PASS", exit_code=0, reasons=[])
+    entries = _dev_requirements(plan)
+    proven = not entries
+    return dict(out, verdict="DEV_PASS" if proven else "FULL_REQUIRED",
+                exit_code=0 if proven else FULL_REQUIRED_EXIT,
+                reasons=[item["reason"] if item["rule"] == "RISK" else f"blocker:{item['reason']}" for item in entries])
+
+
+def _fast_gate_shadow(plan):
+    """--gate 快车道的影子判定：只判定、不启用（FAST_GATE_MODE）。具备资格的条件与局部门禁相同——
+    闭包完整、风险不高于 L2； trusted anchor 与累计账本到位之前，具备资格也照样走完整检查。"""
+    dev = plan.get("dev") or {}
+    closing = []
+    if plan.get("decision") == "NO_CHANGES":
+        closing.append("no_changes")
+    else:
+        closing.extend(f"blocker:{item['reason']}" for item in dev.get("blockers") or [])
+        if not dev.get("complete") and not closing and plan.get("fallback_reason"):
+            closing.append(f"blocker:{plan['fallback_reason']}")
+        if RISK_LEVELS.index(_plan_risk(plan)) > RISK_LEVELS.index("L2"):
+            closing.append(f"risk:{_plan_risk(plan)}")
+        closing.extend(f"unknown_quick_id:{qid}" for qid in unknown_quick_ids(dev.get("required_quick_ids") or []))
+    return {"mode": FAST_GATE_MODE, "enabled": FAST_GATE_MODE != "shadow", "eligible": not closing,
+            "reasons": closing + [f"fast_gate_disabled:{FAST_GATE_MODE}"]}
+
+
+def _plan_phase(args, report_path, run_id):
+    """--plan --phase dev|gate：按新策略的口径只读解释这次会跑什么、会得到什么结论。不建临时目录、
+    不起子进程、不拿锁（与不带 --phase 的 --plan 一样）。"""
+    if args.phase == "dev":
+        plan = _plan(args.base, partial=True, trust_green=False)
+        expected = _dev_expectation(plan)
+        lines = [_plan_summary(plan), f"[阶段] dev · 风险 {expected['risk_level']}"]
+        tests = expected["tests"]
+        count = (f"Node {len(tests['node'])}/{len(plan.get('discovered_node_files') or ())} · "
+                 f"Python {len(tests['python'])}/{len(plan.get('discovered_python_files') or ())}")
+        if plan.get("decision") == "NO_CHANGES":
+            lines.append("[结论] NO_CHANGES：没有可验证的范围，不签通过（退出码 5）；用 --base 指向真正的基线")
+        else:
+            proven = expected["verdict"] == "DEV_PASS"
+            if plan.get("decision") == "DOCS_ONLY":
+                lines.append("[定向] 无行为测试（L0 纯文档：只跑预检）")
+            else:
+                lines.append(f"[定向] {count}" + ("（已证明的完整闭包）" if proven and not (plan.get("dev") or {}).get("threshold_exceeded")
+                                                 else "（必要定向子集，不证明覆盖）"))
+            for reason in expected["reasons"][:5]:
+                lines.append(f"[原因] {reason}")
+            lines.append("[结论] 通过签 DEV_PASS（只对选中范围有效，不是合并证据）" if proven else
+                         "[结论] 通过也只是 FULL_REQUIRED（退出码 5）：合并/部署前需要 --gate")
+        quick_ids, unknown = _scoped_quick(plan)
+        every = all_quick_steps("node", "<临时目录>", args.base)
+        reasons = select_quick_steps(quick_ids, every) if quick_ids is not None else {}
+        preflight = {"scope": "scoped" if quick_ids is not None else "full",
+                     "steps": sorted(reasons) if quick_ids is not None else [step[3] for step in every],
+                     "skipped": sorted(step[3] for step in every if step[3] not in reasons) if quick_ids is not None else [],
+                     "unknown_quick_ids": unknown}
+        if unknown:
+            lines.append(f"[预检范围] 规则点名的预检步骤不在注册表里：{'、'.join(unknown)}；执行时按完整预检，共 {len(every)} 项")
+        elif quick_ids is None:
+            lines.append(f"[预检范围] 完整预检 {len(every)} 项（计划有阻塞项，或没有改动可预检）")
+        else:
+            lines.append(f"[预检范围] 按需 {len(reasons)}/{len(every)} 项（规则点名：{'、'.join(quick_ids) or '无'}；"
+                         f"跳过 {len(every) - len(reasons)} 项)")
+        expected["preflight"] = preflight
+        payload = None
+    else:
+        plan = _plan(args.base, trust_green=False)
+        shadow = _fast_gate_shadow(plan)
+        lines = [_plan_summary(plan), f"[阶段] gate · 风险 {_plan_risk(plan)}"]
+        if plan.get("decision") == "NO_CHANGES":
+            lines.append("[结论] NO_CHANGES：没有可门禁的改动，不签 GATE_PASS（退出码 5）；--base 要指向真正的目标基线")
+            expected = {"verdict": "NO_CHANGES", "exit_code": FULL_REQUIRED_EXIT, "full": False, "reasons": ["no_changes"]}
+        else:
+            closing = [item for item in shadow["reasons"] if not item.startswith("fast_gate_disabled:")]
+            lines.append("[快车道] 影子判定：具备资格（快车道未启用，仍是影子）" if not closing else
+                         "[快车道] 影子判定：不具备资格（" + "；".join(closing[:3]) + "）")
+            lines.append("[执行] 完整检查（保守：尚无可信 anchor 与累计账本，不走局部门禁）→ 通过签 GATE_PASS")
+            expected = {"verdict": "GATE_PASS", "exit_code": 0, "full": True, "reasons": closing}
+        payload = shadow
+    print("\n".join(lines))
+    if report_path is not None:
+        report = {"schema_version": 1, "run_id": run_id, "mode": "plan", "phase": args.phase,
+                  "plan": plan, "expected": expected, "complete": True, "verdict": "PLAN_ONLY"}
+        if payload is not None:
+            report["fast_gate"] = payload
+        try:
+            _write_json_atomic(report_path, report)
+        except OSError as exc:
+            print(f"[报告] JSON 报告没能写出（{exc}），结论以上面的终端输出为准", file=sys.stderr)
+    return 0
 
 
 def _snapshot():
@@ -1579,12 +1979,21 @@ def main(argv=None, popen=subprocess.Popen):
 
     began = _monotonic()
     run_id = f"{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
-    requested = "plan" if args.plan else "changed" if args.changed else "quick" if args.quick else "full"
+    requested = ("plan" if args.plan else "changed" if args.changed else "quick" if args.quick
+                 else "dev" if args.dev else "gate" if args.gate else "full")
+    # 新策略（--dev / --gate）：结论、退出码与报告按 specs/dev-loop-speed.md「Dev Loop 2.0」；旧模式一律走旧语义
+    new_policy = requested in ("dev", "gate")
+    # --dev 是迭代检查：没显式给等锁上限就用短预算，排不上队尽快 BLOCKED，不让一次小改排在别人的全量后面
+    lock_timeout = args.lock_timeout
+    if args.dev and not any(item == "--lock-timeout" or item.startswith("--lock-timeout=") for item in argv):
+        lock_timeout = DEV_LOCK_TIMEOUT_S
     budget = _runtime.compute_safe_jobs(requested=args.jobs)
     py_budget = _runtime.compute_python_jobs(budget["cpu_available"], budget["ram_available_mb"], budget["jobs"],
                                              requested=args.python_jobs)
 
     if args.plan:   # 纯只读：不建临时目录、不起构建/测试、不拿锁
+        if args.phase is not None:
+            return _plan_phase(args, report_path, run_id)
         plan = _plan(args.base)
         print(_plan_summary(plan))
         if report_path is not None:
@@ -1626,6 +2035,21 @@ def main(argv=None, popen=subprocess.Popen):
         "dirty_paths": None,
         "selection": None,
         "skipped_live_suites": [],
+        # 新策略的说明字段（旧模式同样带出，旧调用方不读它们）：merge_evidence 恒为 False——本脚本的任何结论都只对
+        # 报告声明的范围有效，合并证据是另一个问题；dev/gate 的 full_required_reasons 列出为什么不能签通过
+        "phase": requested if new_policy else None,
+        "risk_level": None,
+        "merge_evidence": False,
+        "full_required_reasons": [],
+        "timing": {"wall_total": 0.0, "plan": 0.0, "preflight": 0.0, "lock_wait": 0.0, "test": 0.0, "cleanup": 0.0},
+        # 这次到底验证了多大范围：预检完整还是按需、每一步被谁要求跑、跳过了什么、测试全量还是子集、没验证的有多少
+        "preflight": {"scope": "none", "required_quick_ids": [], "ran": [], "skipped": [], "reasons": {}},
+        "coverage": None,
+        # 快照链（计划 → 预检后 → 锁后 → 测试后）、断在哪一段、失败归哪个阶段与哪些步骤
+        "snapshot_chain": {},
+        "stale_at": None,
+        "failure_stage": None,
+        "failed_steps": [],
         "discovered": {"node": 0, "python": 0},
         "selected": {"node": 0, "python": 0},
         "steps": [],
@@ -1652,6 +2076,10 @@ def main(argv=None, popen=subprocess.Popen):
     exec_began = began
     all_records = []   # 预检与测试的全部步骤记录：收尾时统一归并降级说明（--quick 等短路路径也要上报）
     snapshot_notes = []   # 取不到指纹这类如实上报的注意事项：定义在 finish 之前，NO_CHANGES 等短路路径也能收尾
+    # 各阶段时刻（monotonic）：报告的 timing 分项由此而来。wall_total 从进 main 起算、含等锁——total_seconds
+    # 为了兼容旧调用方仍是「拿到锁之后的执行用时」，两者不能混
+    marks = {"plan": 0.0, "preflight": 0.0, "test_done": None}   # 各阶段累计用时（重来一次就累加）
+    evidence_invalid = False   # 新模式：指纹取不到，这次的结果不能当任何通过的证据
 
     def finish(code):
         """收尾：看门狗能力与降级如实入报告并回显终端，落 JSON 报告，返回退出码。"""
@@ -1667,12 +2095,40 @@ def main(argv=None, popen=subprocess.Popen):
             if note not in snapshot_notes:   # 指纹类的注意行在发现时已经打印过
                 print(f"[注意] {note}", file=sys.stderr)
         report["total_seconds"] = round(_monotonic() - exec_began, 3)
-        if report["verdict"] == "FULL_PASS" and effective == "full" and report["fingerprint_post"]:
+        now = _monotonic()
+        timing = report["timing"]
+        report["snapshot_chain"] = dict(chain)
+        report["stale_at"] = stale_at
+        ran_tests = bool(report["suites"])
+        report["coverage"] = _coverage("full" if ran_tests and effective == "full" else "subset" if ran_tests else "none", report)
+        timing["wall_total"] = round(now - began, 3)
+        timing["plan"] = round(marks["plan"], 3)
+        timing["preflight"] = round(marks["preflight"], 3)
+        timing["lock_wait"] = report["resources"]["lock_waited_seconds"]
+        if marks["test_done"] is not None:
+            timing["test"] = round(marks["test_done"] - exec_began, 3)
+            timing["cleanup"] = round(now - marks["test_done"], 3)
+        if effective == "full" and report["verdict"] in ("FULL_PASS", "GATE_PASS") and report["fingerprint_post"]:
             # 全量通过入库（只对完整检查；失败、被终止、作废的不入），供同一棵树在时限内复用。放在收尾之后：
             # 总用时与看门狗能力这时才写进报告，入库的才是完整的一份
             # 顺带记下当时工作树的未提交改动路径：--changed 缺省基线靠它判断那次全量是否覆盖现在这棵树
             report["dirty_paths"] = _uncommitted_paths(report["head_sha"])
-            _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), report)
+            # --gate 真跑的完整检查就是一次全量通过：按 FULL_PASS 入库（缺省基线与复用都认它），另记签发名义
+            stored = dict(report, verdict="FULL_PASS", issued_as="gate") if report["verdict"] == "GATE_PASS" else report
+            _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), stored)
+            if report.get("dirty_paths") is not None:
+                _store_anchor({"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
+                               "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
+                               "run_id": report.get("run_id"), "at": time.time(), "kind": requested})
+        if effective == "full" and report.get("verdict") in ("FULL_PASS", "GATE_PASS", "FAILED") \
+                and report.get("executed") is not False:
+            # 累计账本：真实执行的完整检查终局都记（复用的不算执行）。写不进只少一行统计，不影响检查本身。
+            _ledger_append({"at": time.time(), "run_id": report.get("run_id"), "kind": requested,
+                            "verdict": report.get("verdict"), "risk_level": report.get("risk_level"),
+                            "fingerprint": report.get("fingerprint_post"), "head_sha": report.get("head_sha"),
+                            "total_seconds": report.get("total_seconds")})
+            report["ledger"] = _ledger_stats()
+            print("[账本] 本机累计 {total} 次完整检查（通过 {passes}，其中门禁 {gate_passes}）".format(**report["ledger"]))
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, report)
@@ -1680,32 +2136,49 @@ def main(argv=None, popen=subprocess.Popen):
                 print(f"[报告] JSON 报告没能写出（{exc}），结论以上面的终端输出为准", file=sys.stderr)
         return code
 
-    # 选测计划（只读）。NO_CHANGES 不运行任何测试、也不签发通过；纯文档改动只做预检；不确定就回退全量并打印原因。
+    # 选测计划（只读）→ 预检 → 核对快照，树变了最多重来一次。NO_CHANGES 不运行任何测试、也不签发通过；纯文档改动只做预检；
+    # 不确定就回退全量并打印原因。--dev / --gate 用同一份计划按新策略定结论（见 _dev_requirements 与 _fast_gate_shadow）。
+    #
+    # 快照链：计划之前、预检结束之后、拿到锁之后、测试结束之后各取一次工作树指纹，相邻两次必须是同一棵树——
+    # 否则计划、预检与测试验证的不是同一棵树，结果不能签发。计划之后、预检结束之前变了还有救：这时什么重活都没干，
+    # 按现在的树重新计划并重跑预检（至多 MAX_AUTO_REPLAN 次，再变就作废）；等锁期间变了就不起测试。
     plan = None
     effective = requested
-    if args.changed:
-        plan = _plan(args.base)
-        report["selection"] = {**{key: plan[key] for key in (
-            "decision", "fallback_reason", "base_ref", "base_sha", "merge_base", "head_sha",
-            "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")},
-            # 基线取自绿全量时记录来源（plan 原生没有这个键，只在命中时存在）；浮层族细化
-            # （scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
-            **({"base_source": plan["base_source"]} if plan.get("base_source") else {}),
-            "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
-        report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
-        print(_plan_summary(plan))
-        if plan["decision"] == "NO_CHANGES":
-            report.update(effective_mode="no_changes", complete=True, verdict="NO_CHANGES")
-            print("[结果] NO_CHANGES（工作树与基线之间没有差异，未运行任何测试；这不是通过）")
-            return finish(0)
-        effective = {"DOCS_ONLY": "docs_only", "CHANGED": "changed"}.get(plan["decision"], "full")
-        if plan["decision"] == "FULL_FALLBACK":
-            print(f"[范围] 选测无法确定覆盖面，按完整检查执行：{plan['fallback_reason']}")
-    report["effective_mode"] = effective
-    if effective == "full":
-        print("[计划] FULL（完整检查）")
-    elif effective == "quick":
-        print("[计划] QUICK（只做预检，不是行为回归）")
+    requirements = []   # --dev 签不了 DEV_PASS 的原因（空表＝可以签）
+    replans = 0
+    chain = {"replans": 0}   # 快照链：{检查点: 指纹，取不到是 None} 外加 replans（重算次数）
+    stale_at = None     # 快照链断在哪一段；没断就是 None
+
+    def take_snapshot(checkpoint):
+        """取一次工作树指纹并记入快照链。新模式取不到就记「证据不可用」；旧模式如实说出去并记为降级（同一条只说一次）。"""
+        nonlocal evidence_invalid
+        seen = _snapshot()
+        chain[checkpoint] = seen.get("digest") if seen.get("ok") else None
+        if not seen.get("ok"):
+            note = f"取不到工作树指纹（{seen.get('error')}），无法检测检查期间工作树是否被改过"
+            if note not in snapshot_notes:
+                snapshot_notes.append(note)
+                print(f"[注意] {note}")
+            if new_policy:
+                # 新模式下更进一步：没有指纹的结果签不了任何通过（STALE_OR_INVALID_EVIDENCE）
+                evidence_invalid = True
+        return seen
+
+    def moved(before, after):
+        """两次都取到了指纹、且不是同一棵树。取得到与否是另一回事：新模式取不到一律 STALE，旧模式记降级。"""
+        return bool(before.get("ok") and after.get("ok") and before["digest"] != after["digest"])
+
+    def finish_stale(where):
+        """快照链断在 where：什么都不签。新模式 STALE（6）；旧模式照旧 FAILED（1）。"""
+        nonlocal stale_at
+        stale_at = where   # finish() 把它与快照链一起写进报告
+        report.update(verdict="STALE" if new_policy else "FAILED", failure_stage="snapshot")
+        if new_policy:
+            print(f"[结果] STALE（{STALE_REASONS[where]}）· run-id={run_id}")
+            return finish(STALE_EXIT)
+        print(f"[失败] 检查期间工作树发生了变化（{STALE_REASONS[where]}），本次结果作废，不能作为提交凭证")
+        print(f"[结果] FAILED（检查期间工作树被修改）· run-id={run_id}")
+        return finish(1)
 
     live_scope = tuple(sorted(without_live_suites(None, args.allow_live)[1]))   # 这次会摘掉的真机套件
 
@@ -1727,88 +2200,233 @@ def main(argv=None, popen=subprocess.Popen):
         reused.update(run_id=run_id, requested_mode=requested, effective_mode="full", executed=False,
                       reused_from={"run_id": stored.get("run_id"), "stored_at": record["stored_at"],
                                    "total_seconds": stored.get("total_seconds")})
+        reused.pop("issued_as", None)   # 入库那次是以什么名义签发的与本次无关
+        if requested == "gate":
+            # --gate 复用的是一次真实的完整检查：门禁成立，但结论是 GATE_PASS 而不是 FULL_PASS
+            reused.update(verdict="GATE_PASS", phase="gate", risk_level=report["risk_level"],
+                          full_required_reasons=[], gate=report["gate"], timing=dict(report["timing"]))
         return reused
 
     def finish_reused(reused):
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(reused["reused_from"]["stored_at"]))
-        print(f"[结果] FULL PASS（复用 run-id={reused['reused_from']['run_id']} 的结果，存入于 {when}；"
-              f"本次未真实执行，--fresh 可强制重跑）")
+        if requested == "gate":
+            print(f"[结果] GATE PASS（复用 run-id={reused['reused_from']['run_id']} 的完整检查结果，存入于 {when}；"
+                  f"本次未真实执行，--fresh 可强制重跑）")
+        else:
+            print(f"[结果] FULL PASS（复用 run-id={reused['reused_from']['run_id']} 的结果，存入于 {when}；"
+                  f"本次未真实执行，--fresh 可强制重跑）")
         if baseline is not None:
             # 复用的那一次照样对照：比较的是它当时的失败名单（本次什么都没跑）
             print("[对照] 本次复用了已有结果，对照的是那一次的失败名单")
             reused["baseline_diff"] = _report_baseline(baseline, reused["suites"], args.baseline)
         reused["total_seconds"] = round(_monotonic() - exec_began, 3)   # 报告写本次自己的用时，不是入库那次的
+        # 旧版本脚本入库的记录没有 timing：补上本次自己的分项，未知的历史分项如实留 0
+        reused["timing"] = dict(reused.get("timing") or {}, wall_total=reused["total_seconds"],
+                                plan=round(marks["plan"], 3), preflight=round(marks["preflight"], 3),
+                                lock_wait=reused.get("resources", {}).get("lock_waited_seconds", 0.0))
+        reused["snapshot_chain"] = dict(chain)
+        reused["coverage"] = _coverage("full", reused)
         if report_path is not None:
             try:
                 _write_json_atomic(report_path, reused)
             except OSError as exc:
                 print(f"[报告] JSON 报告没能写出（{exc}），结论以上面的终端输出为准", file=sys.stderr)
-        print(f"全部通过（复用此前结果），用时 {_minutes(_monotonic() - exec_began)}")   # 与报告同一口径：不含等锁
+        summary = "门禁通过" if requested == "gate" else "全部通过"
+        print(f"{summary}（复用此前结果），用时 {_minutes(_monotonic() - exec_began)}")   # 与报告同一口径：不含等锁
         return 0
-
-    if effective == "full" and not args.fresh and not args.write_timings:
-        # 拿锁之前先看一眼：命中就什么都不用做（不占锁、不跑预检与测试）
-        seen = _snapshot()
-        reused = try_reuse(seen.get("digest")) if seen.get("ok") else None
-        if reused is not None:
-            return finish_reused(reused)
 
     # 预检在拿互斥锁之前：注定失败的运行（语法错误、构建不一致、副本漂了）不再排队，直接死在锁前。
     # 预检自己受 args.run_timeout 约束；其后测试的执行时限仍从拿到锁之后起算，等锁时间不计入。
-    quick_deadline = _monotonic() + args.run_timeout if args.run_timeout else 0
     heavies = []
-    work_dir = Path(_mkdtemp_bounded("zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
+    work_dir = None
     keep_logs = False
     try:
-        # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
-        stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR, args.base)
-        quick_records = []
-        for stage in stages:
-            got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, quick_deadline, stop_on_fail=True)
-            fresh = [record for record in got if record is not None]
-            quick_records.extend(fresh)
-            all_records.extend(fresh)
-            if any(record["code"] != 0 or record["reason"] is not None for record in quick_records):
+        while True:
+            needs_plan = bool(args.changed or new_policy)
+            # 不计划的完整检查：预检前这一次就是复用快路径要的指纹（命中即返回，结果绑定这棵树）
+            start = None if args.quick else take_snapshot("plan")
+            mark = _monotonic()
+
+            def planned():
+                marks["plan"] += _monotonic() - mark
+
+            if needs_plan:
+                if args.dev:
+                    plan = _plan(args.base, partial=True, trust_green=False)
+                elif args.gate:
+                    plan = _plan(args.base, trust_green=False)
+                else:
+                    plan = _plan(args.base)   # 旧模式：调用形状不变（没给 --base 时照旧先看「最近一次绿全量」）
+                report["selection"] = {**{key: plan[key] for key in (
+                    "decision", "fallback_reason", "base_ref", "base_sha", "merge_base", "head_sha",
+                    "matched_rules", "dependency_groups", "required_quick_ids", "changed_files")},
+                    # 基线取自绿全量时记录来源（plan 原生没有这个键，只在命中时存在）；浮层族细化
+                    # （scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
+                    **({"base_source": plan["base_source"]} if plan.get("base_source") else {}),
+                    "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
+                report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
+                print(_plan_summary(plan))
+                if new_policy:
+                    report["risk_level"] = _plan_risk(plan)
+                    report["selection"].update(risk_level=_plan_risk(plan), dev=plan.get("dev") or {})
+                    requirements = _dev_requirements(plan) if args.dev else []
+                if args.gate:
+                    report["gate"] = {"via": "full", "fast_gate": _fast_gate_shadow(plan)}
+                    closing = [item for item in report["gate"]["fast_gate"]["reasons"] if not item.startswith("fast_gate_disabled:")]
+                    print(f"[阶段] gate · 风险 {_plan_risk(plan)}")
+                    print("[快车道] 影子判定：" + ("具备资格" if not closing else "不具备资格（" + "；".join(closing[:3]) + "）")
+                          + "；快车道未启用，本次走完整检查")
+                elif args.dev:
+                    print(f"[风险] {_plan_risk(plan)}")
+                if plan["decision"] == "NO_CHANGES":
+                    planned()
+                    report.update(effective_mode="no_changes", complete=True, verdict="NO_CHANGES")
+                    if new_policy:
+                        # 新策略：没有可验证的范围就不签任何通过（NO_CHANGES 不是 DEV_PASS，也不签 gate）
+                        print("[结果] NO_CHANGES（工作树与基线之间没有差异，未运行任何测试；这不是通过）→ FULL_REQUIRED（退出码 5）："
+                              "用 --base 指向真正的基线（fork/main 或目标提交）")
+                        return finish(FULL_REQUIRED_EXIT)
+                    print("[结果] NO_CHANGES（工作树与基线之间没有差异，未运行任何测试；这不是通过）")
+                    return finish(0)
+                effective = {"DOCS_ONLY": "docs_only", "CHANGED": "changed"}.get(plan["decision"], "full")
+                if args.dev:
+                    effective = "docs_only" if plan["decision"] == "DOCS_ONLY" else "dev"
+                elif args.gate:
+                    effective = "full"   # 快车道启用之前 gate 一律完整检查；选集只用于影子判定
+                if plan["decision"] == "FULL_FALLBACK" and not args.dev:
+                    print(f"[范围] 选测无法确定覆盖面，按完整检查执行：{plan['fallback_reason']}")
+                planned()
+            report["effective_mode"] = effective
+            if effective == "full":
+                print("[计划] FULL（完整检查）")
+            elif effective == "quick":
+                print("[计划] QUICK（只做预检，不是行为回归）")
+
+            seen = start
+            if effective == "full" and not args.fresh and not args.write_timings:
+                # 拿锁之前先看一眼：命中就什么都不用做（不占锁、不跑预检与测试）。计划花了一两秒，命中必须绑定
+                # 现在的树：另取一次，不拿计划之前那一份
+                if needs_plan:
+                    seen = take_snapshot("reuse")
+                reused = try_reuse(seen.get("digest")) if seen.get("ok") else None
+                if reused is not None:
+                    return finish_reused(reused)
+
+            quick_deadline = _monotonic() + args.run_timeout if args.run_timeout else 0
+            if work_dir is None:
+                work_dir = Path(_mkdtemp_bounded("zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
+            every = all_quick_steps(args.node, work_dir / USERSCRIPT_DIR, args.base)
+            # 按需预检：计划没有任何阻塞项、闭包信得过，才敢只跑规则点名的预检（规则点名了注册表不认识的步骤时
+            # 走完整预检，并如实说出去；签不了 DEV_PASS 的原因另记在 _dev_requirements 里）
+            quick_ids, unknown = _scoped_quick(plan) if args.dev else (None, [])
+            if unknown:
+                print(f"[预检范围] 规则点名的预检步骤不在注册表里：{'、'.join(unknown)}；按完整预检执行，结论不会是 DEV_PASS")
+            reasons = select_quick_steps(quick_ids, every) if quick_ids is not None else {}
+            # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
+            stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR, args.base, quick_ids)
+            if quick_ids is not None:
+                skipped = [step[3] for step in every if step[3] not in reasons]
+                print(f"[预检范围] 按需预检 {len(reasons)}/{len(every)} 项（规则点名：{'、'.join(quick_ids) or '无'}；"
+                      f"跳过：{'、'.join(skipped) or '无'}）——只验证了这次改动要求的检查，不是完整预检")
+            preflight_mark = _monotonic()
+            quick_records = []
+            for stage in stages:
+                got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, quick_deadline, stop_on_fail=True)
+                fresh = [record for record in got if record is not None]
+                quick_records.extend(fresh)
+                all_records.extend(fresh)
+                if any(record["code"] != 0 or record["reason"] is not None for record in quick_records):
+                    break
+            marks["preflight"] += _monotonic() - preflight_mark
+            report["steps"] = [{
+                "id": record["stem"], "name": record["name"], "exit_code": record["code"],
+                "seconds": round(record["seconds"], 3), "terminated": record["reason"], "log": str(record["log"]),
+                "degraded": record["note"],
+            } for record in quick_records]
+            report["preflight"] = {
+                "scope": "scoped" if quick_ids is not None else "full",
+                "required_quick_ids": list(quick_ids or []),
+                "ran": [record["stem"] for record in quick_records],
+                "skipped": [step[3] for step in every if step[3] not in reasons] if quick_ids is not None else [],
+                "reasons": dict(reasons),
+            }
+            failed = [record for record in quick_records if record["code"] != 0 or record["reason"] is not None]
+            if failed:
+                owners = []
+                for number, record in enumerate(failed):
+                    output = record["output"] if record["output"] is not None else decode_output(record["log"].read_bytes())
+                    shown = _builder_failure_name(record["stem"], output) or record["name"]
+                    owners.append({"id": record["stem"], "owner": step_owner(record["stem"], output)})
+                    print(f"[失败] {shown}" + ("（后面的检查没有跑）" if number == 0 else ""))
+                    print(output.rstrip()[-2000:])
+                report["verdict"] = "FAILED"
+                report["failure_stage"] = "preflight"
+                report["failed_steps"] = owners
+                print("[结果] FAILED（预检未通过）")
+                return finish(1)
+            counts = {kind: sum(1 for stage in stages for step in stage if step[0] == kind)
+                      for kind in ("语法", "一致性", "油猴脚本")}
+            print(f"[通过] 语法检查 {counts['语法']} 项，构建与副本一致性 {counts['一致性']} 项，"
+                  f"油猴脚本构建 {counts['油猴脚本']} 项")
+            if args.profile:
+                ranking = sorted(quick_records, key=lambda record: record["seconds"], reverse=True)
+                report["profile"]["quick"] = [{"id": r["stem"], "seconds": round(r["seconds"], 4)} for r in ranking]
+                print("[耗时·预检]")
+                for record in ranking[:10]:
+                    print(f"    {record['seconds']:6.3f}s  {record['name']}")
+            if args.quick:
                 break
-        report["steps"] = [{
-            "id": record["stem"], "name": record["name"], "exit_code": record["code"],
-            "seconds": round(record["seconds"], 3), "terminated": record["reason"], "log": str(record["log"]),
-            "degraded": record["note"],
-        } for record in quick_records]
-        failed = [record for record in quick_records if record["code"] != 0 or record["reason"] is not None]
-        if failed:
-            for number, record in enumerate(failed):
-                output = record["output"] if record["output"] is not None else decode_output(record["log"].read_bytes())
-                shown = _builder_failure_name(record["stem"], output) or record["name"]
-                print(f"[失败] {shown}" + ("（后面的检查没有跑）" if number == 0 else ""))
-                print(output.rstrip()[-2000:])
-            report["verdict"] = "FAILED"
-            print("[结果] FAILED（预检未通过）")
-            return finish(1)
-        counts = {kind: sum(1 for stage in stages for step in stage if step[0] == kind)
-                  for kind in ("语法", "一致性", "油猴脚本")}
-        print(f"[通过] 语法检查 {counts['语法']} 项，构建与副本一致性 {counts['一致性']} 项，"
-              f"油猴脚本构建 {counts['油猴脚本']} 项")
-        if args.profile:
-            ranking = sorted(quick_records, key=lambda record: record["seconds"], reverse=True)
-            report["profile"]["quick"] = [{"id": r["stem"], "seconds": round(r["seconds"], 4)} for r in ranking]
-            print("[耗时·预检]")
-            for record in ranking[:10]:
-                print(f"    {record['seconds']:6.3f}s  {record['name']}")
+            after = take_snapshot("preflight")
+            if moved(seen, after):
+                # 计划之后、预检结束之前树变了：计划与预检验证的不是现在的树。这时还没排队、没起测试，重来最便宜
+                if replans >= MAX_AUTO_REPLAN:
+                    return finish_stale("plan_to_preflight")
+                replans += 1
+                chain["replans"] = replans
+                print(f"[重算] 计划之后、预检结束之前工作树变了：按现在的树重新计划并重跑预检"
+                      f"（至多 {MAX_AUTO_REPLAN} 次，再变就作废）")
+                continue
+            break
 
         if effective in ("quick", "docs_only"):
             if effective == "quick":
                 report.update(complete=True, verdict="QUICK_PASS")
                 print("[结果] QUICK PASS（只是预检，不是行为回归）")
+                summary = "全部通过"
+            elif requested == "dev":
+                report.update(complete=True, verdict="DEV_PASS")
+                print("[结果] DEV PASS（L0 纯文档：只跑了预检；不是行为回归，不是全量通过）")
+                summary = "定向通过（L0 纯文档，非全量）"
             else:
                 report.update(complete=True, verdict="DOCS_ONLY")
                 print("[结果] DOCS_ONLY（纯文档改动，只跑了预检；不是全量通过）")
-            print(f"全部通过，用时 {_minutes(_monotonic() - exec_began)}")
+                summary = "全部通过"
+            print(f"{summary}，用时 {_minutes(_monotonic() - exec_began)}")
             return finish(0)
 
-        if effective in ("full", "changed"):
+        def planned_selection():
+            """选测模式下计划选中的文件 (Node, Python)：--changed 取旧字段；--dev 取必要定向子集（旧字段在
+            回退时仍是全量发现集，--dev 绝不拿它当执行范围）。"""
+            if plan is None:
+                return [], []
+            if args.dev:
+                dev = plan.get("dev") or {}
+                return list(dev.get("selected_node_files") or ()), list(dev.get("selected_python_files") or ())
+            return list(plan["selected_node_files"]), list(plan["selected_python_files"])
+
+        # --dev 没有任何已证明的定向测试可跑（比如改动全是高风险入口、或基线不可信）：预检通过也不算通过，
+        # 不拿锁、不起测试进程，直接如实报 FULL_REQUIRED
+        dev_selection = planned_selection() if args.dev else None
+        if args.dev and not any(dev_selection):
+            report.update(complete=True, verdict="FULL_REQUIRED", full_required_reasons=requirements)
+            why = requirements[0]["reason"] if requirements else "没有已证明的定向测试"
+            print(f"[结果] FULL_REQUIRED（{why}）：没有已证明的定向测试可跑，未运行任何行为测试")
+            print("[全量] 合并/部署前需要 --gate（或 --full --fresh）集中完整验证；--dev 不运行全量")
+            return finish(FULL_REQUIRED_EXIT)
+
+        if effective in ("full", "changed", "dev"):
             try:
-                heavies = _acquire_heavy_lock(effective, args.lock_timeout)
+                heavies = _acquire_heavy_lock("gate" if requested == "gate" else effective, lock_timeout)
                 report["resources"]["lock_waited_seconds"] = round(sum(lock.waited_seconds for lock in heavies), 3)
                 report["resources"]["lock_file"] = heavies[-1].lock_path.name
                 report["resources"]["machine_lock_file"] = heavies[0].lock_path.name
@@ -1820,25 +2438,26 @@ def main(argv=None, popen=subprocess.Popen):
         # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
         exec_began = _monotonic()
         deadline = exec_began + args.run_timeout if args.run_timeout else 0
-        if effective in ("full", "changed"):
-            before = _snapshot()
-            report["fingerprint_pre"] = before.get("digest")
-            report["head_sha"] = report["head_sha"] or before.get("head_sha")
-            if not before.get("ok"):
-                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
-                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
-                print(f"[注意] {snapshot_notes[-1]}")
-            # 预检与排队期间别的检查可能已经把同一棵树跑绿并入库：拿到锁后再看一次
-            reused = try_reuse(before.get("digest")) if before.get("ok") else None
-            if reused is not None:
-                return finish_reused(reused)
+        before = take_snapshot("lock")
+        report["fingerprint_pre"] = chain.get("lock")
+        report["head_sha"] = report["head_sha"] or before.get("head_sha")
+        if moved(after, before):
+            # 等锁期间树变了：计划与预检验证的不是现在这棵树。手里有锁、测试还没起——不起，作废
+            return finish_stale("lock_wait")
+        # 预检与排队期间别的检查可能已经把同一棵树跑绿并入库：拿到锁后再看一次
+        reused = try_reuse(before.get("digest")) if before.get("ok") else None
+        if reused is not None:
+            return finish_reused(reused)
 
-
-        # 测试范围：全量 = 与旧版完全相同的发现集合；选测 = 计划选中的文件
+        # 测试范围：全量 = 与旧版完全相同的发现集合；选测 = 计划选中的文件（--dev 是必要定向子集）
         discovered_python = _impact.discover_test_files(ROOT)[1]
         discovered_node = relative_test_paths(node_test_files())
-        node_files, python_files = ((plan["selected_node_files"], plan["selected_python_files"])
-                                    if effective == "changed" else (None, None))
+        if effective == "dev":
+            node_files, python_files = dev_selection
+        elif effective == "changed":
+            node_files, python_files = plan["selected_node_files"], plan["selected_python_files"]
+        else:
+            node_files, python_files = None, None
         node_files, live_dropped = without_live_suites(node_files, args.allow_live)
         if live_dropped:
             report["skipped_live_suites"] = list(live_dropped)
@@ -1851,7 +2470,12 @@ def main(argv=None, popen=subprocess.Popen):
         report["resources"]["node_concurrency_flag"] = supports_flag
         # Python 一律显式传文件清单（与 discover 同一份发现集合、同一条导入路径），这样全量也能分片；
         # --profile / --write-timings 靠它写计时
-        python_files = list(plan["selected_python_files"]) if effective == "changed" else list(discovered_python)
+        if effective == "dev":
+            python_files = list(dev_selection[1])
+        elif effective == "changed":
+            python_files = list(plan["selected_python_files"])
+        else:
+            python_files = list(discovered_python)
         single_runner = (supports_flag
                          and len(node_batches(relative_test_paths(node_files if node_files is not None else discovered_node))) == 1)
         junit_path = None
@@ -1877,18 +2501,29 @@ def main(argv=None, popen=subprocess.Popen):
         if effective == "changed":
             print(f"[范围] Node 选中 {report['selected']['node']}/{report['discovered']['node']}、Python 选中 "
                   f"{report['selected']['python']}/{report['discovered']['python']}；未选中的测试没有执行，不计为通过")
+        elif effective == "dev":
+            print(f"[范围] Node 选中 {report['selected']['node']}/{report['discovered']['node']}、Python 选中 "
+                  f"{report['selected']['python']}/{report['discovered']['python']}："
+                  + ("已证明的完整闭包" if not requirements else "只是必要定向子集，不证明覆盖")
+                  + "；未选中的测试没有执行，不计为通过")
 
-        keep_logs = True
-        print(f"两套测试并行运行中，日志目录：{work_dir}")
-        if args.profile or args.write_timings:
-            # 多片并行时各片写各的计时文件（{pid} 换成进程号），事后合并
-            _EXTRA_CHILD_ENV["ZUSAGE_PY_PROFILE_OUT"] = str(
-                work_dir / ("python-profile.json" if len(py_steps) == 1 else "python-profile-{pid}.json"))
-        try:
-            records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
-        finally:
-            _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
-        all_records.extend(record for record in records if record is not None)
+        records = []
+        if not steps:
+            # 没有可执行的测试命令（选中的某一语言为空、或两边都为空）：不起测试进程，照常出结论
+            print("[范围] 计划没有选中任何测试文件，未运行行为测试")
+        else:
+            keep_logs = True
+            print(f"两套测试并行运行中，日志目录：{work_dir}")
+            if args.profile or args.write_timings:
+                # 多片并行时各片写各的计时文件（{pid} 换成进程号），事后合并
+                _EXTRA_CHILD_ENV["ZUSAGE_PY_PROFILE_OUT"] = str(
+                    work_dir / ("python-profile.json" if len(py_steps) == 1 else "python-profile-{pid}.json"))
+            try:
+                records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
+            finally:
+                _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
+            all_records.extend(record for record in records if record is not None)
+        marks["test_done"] = _monotonic()
 
         # 逐套汇总：Node 受控分批、Python 分片时把各批合并成一行并逐批点名失败；有批次没执行，这一套就不完整、不通过
         clean = True
@@ -1983,17 +2618,28 @@ def main(argv=None, popen=subprocess.Popen):
         # 运行后复核快照：测试期间工作树被改过，这次结果就不能当作当前候选的凭证
         stale = False
         if report["fingerprint_pre"] is not None:
-            report["fingerprint_post"] = _snapshot().get("digest")
+            take_snapshot("final")
+            report["fingerprint_post"] = chain.get("final")
             stale = report["fingerprint_post"] != report["fingerprint_pre"]
             if stale:
+                stale_at = "tests"
                 print("[失败] 检查期间工作树发生了变化（运行前后的指纹不一致），本次结果作废，不能作为提交凭证")
         report["complete"] = all(suite["complete"] for suite in report["suites"]) and not stale
-        if stale:
-            report["verdict"] = "FAILED"
-        elif clean:
-            report["verdict"] = "CHANGED_PASS" if effective == "changed" else "FULL_PASS"
+        report["full_required_reasons"] = requirements
+        if not clean:
+            report["verdict"] = "FAILED"   # 已选的测试失败就是失败：不藏进 FULL_REQUIRED 或 STALE
+            report["failure_stage"] = "tests"
+        elif stale or (new_policy and evidence_invalid):
+            # 旧模式的作废照旧是 FAILED；新模式单列 STALE：不是测试红，是这份结果不能当证据
+            report["verdict"] = "STALE" if new_policy else "FAILED"
+            report["failure_stage"] = "snapshot"
+        elif args.dev:
+            # --dev 永远不签 FULL_PASS：签不了 DEV_PASS（有阻塞项或风险高于 L2）就是 FULL_REQUIRED
+            report["verdict"] = "FULL_REQUIRED" if requirements else "DEV_PASS"
+        elif args.gate:
+            report["verdict"] = "GATE_PASS"
         else:
-            report["verdict"] = "FAILED"
+            report["verdict"] = "CHANGED_PASS" if effective == "changed" else "FULL_PASS"
         # --baseline：只比较失败名单，不改结论（有失败仍是非零）
         if baseline is not None:
             report["baseline_diff"] = _report_baseline(baseline, report["suites"], args.baseline)
@@ -2006,6 +2652,20 @@ def main(argv=None, popen=subprocess.Popen):
             print(f"[结果] FULL PASS · run-id={run_id}")
         elif report["verdict"] == "CHANGED_PASS":
             print(f"[结果] CHANGED PASS（非全量：只验证了选中的测试）· run-id={run_id}")
+        elif report["verdict"] == "DEV_PASS":
+            print(f"[结果] DEV PASS（只验证了选中的测试：Node {report['selected']['node']}、"
+                  f"Python {report['selected']['python']}；不是全量通过，不是合并证据）· run-id={run_id}")
+        elif report["verdict"] == "GATE_PASS":
+            closing = [item for item in report["gate"]["fast_gate"]["reasons"] if not item.startswith("fast_gate_disabled:")]
+            print(f"[结果] GATE PASS（经完整检查：全量发现、全部预检；快车道影子："
+                  f"{'具备' if not closing else '不具备'}资格）· run-id={run_id}")
+        elif report["verdict"] == "FULL_REQUIRED":
+            why = requirements[0]["reason"] if requirements else "覆盖面证明不了"
+            print(f"[结果] FULL_REQUIRED（{why}）· run-id={run_id}")
+            print("[全量] 合并/部署前需要 --gate（或 --full --fresh）集中完整验证；--dev 不运行全量")
+        elif report["verdict"] == "STALE":
+            why = "检查期间工作树被修改，结果作废" if stale else "取不到工作树指纹，结果不能作为证据"
+            print(f"[结果] STALE（{why}）· run-id={run_id}")
         else:
             why = "检查期间工作树被修改" if stale else "；".join(s["why"] for s in report["suites"] if not s["ok"])
             print(f"[结果] FAILED（{why}）· run-id={run_id}")
@@ -2018,15 +2678,25 @@ def main(argv=None, popen=subprocess.Popen):
                   + (f"；{report['rerun']['note']}" if report["rerun"]["note"] else "")
                   + "；结论以上面这一行为准，偶发转绿的也照常披露")
         print(f"[证据] 日志目录 {work_dir}" + (f" · JSON 报告 {report_path}" if report_path is not None else ""))
-        summary = "全部通过" if report["verdict"] == "FULL_PASS" else (
-            "选测通过（非全量）" if report["verdict"] == "CHANGED_PASS" else "有失败")
+        summary = {"FULL_PASS": "全部通过", "CHANGED_PASS": "选测通过（非全量）", "DEV_PASS": "定向通过（非全量）",
+                   "GATE_PASS": "门禁通过（经完整检查）", "FULL_REQUIRED": "定向子集通过，仍需完整验证",
+                   "STALE": "结果作废"}.get(report["verdict"], "有失败")
         print(f"{summary}，总用时 {_minutes(_monotonic() - exec_began)}")
-        return finish(0 if clean and not stale else 1)
+        if report["verdict"] == "FAILED":
+            code = 1
+        elif report["verdict"] == "STALE":
+            code = STALE_EXIT
+        elif report["verdict"] == "FULL_REQUIRED":
+            code = FULL_REQUIRED_EXIT
+        else:
+            code = 0
+        return finish(code)
     finally:
         _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
-        shutil.rmtree(work_dir / USERSCRIPT_DIR, ignore_errors=True)
-        if not keep_logs:
-            shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir / USERSCRIPT_DIR, ignore_errors=True)
+            if not keep_logs:
+                shutil.rmtree(work_dir, ignore_errors=True)
         for lock in heavies:
             lock.release()
 

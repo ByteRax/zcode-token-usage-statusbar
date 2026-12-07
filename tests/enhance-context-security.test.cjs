@@ -17,7 +17,7 @@ const ROOT = path.join(__dirname, '..');
 const MP = require(path.join(ROOT, 'model-puller.cjs'));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
-const enhanceAreaBlock = sliceInject('function modelPullerProviderOk(v) {', '\n/* 渠道门控');
+const enhanceAreaBlock = sliceInject('function modelPullerProviderOk(v) {', '\nmodule.exports = { id:', { file: 'domain-enhance.cjs' });   // 主进程处理器实现在 enhance 域
 
 const KEY = 'synth-dummy-key';
 const CUSTOM_BASE = 'https://relay.example.invalid';
@@ -119,15 +119,15 @@ function makeRuntime(t, { mode = 'custom', grants, config = {}, fetch, enhanceTe
     process: { platform: process.platform }, path, fs, URL,   // 取真实平台：Windows 宿主 fs 对文件恒报 0o666，写死 darwin 会让 win32 本应跳过的权限位检查把 0600 夹具判成「settings unreadable」
     HERE: here,
     LOG: (...a) => logs.push(a.map(String).join(' ')),
-    require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
+    pluginUpdaterModule: () => ({ updateConfig }),
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
     pythonArgv: () => ({ exe: state.config.python_path || 'python', pre: [], source: 'stub', epoch: 0 }),   // 主桥切片内的 updateConfig 调用面
-    cfgCache: null,
+    invalidateCfgCache: () => {},
     enhanceEnabled: () => true,
     broadcastPluginState: () => {},
     deliverPluginRequest: (w, requestId, result) => calls.deliveries.push({ requestId, result }),
-    modelPuller, modelPullerModule: MP,
+    modelPullerNow: () => modelPuller, modelPullerModuleNow: () => MP,
     dialog: undefined, BrowserWindow: { fromWebContents: () => null },
     AbortController, setTimeout, clearTimeout,
   });
@@ -342,11 +342,11 @@ test('D06: an old puller without contextCapability refuses context requests with
   const state = { config: { python_path: 'unused-python', enhance_context: { enabled: true, turns: 3, maxChars: 12000, allowFallback: false, grants: { [JSON.stringify(['manual', 'openai-chat-completions', CUSTOM_BASE])]: 1 } } } };
   const sandbox = vm.createContext({
     process: { platform: process.platform }, path, fs, URL, HERE: here,   // 真实平台，同上
-    LOG: () => {}, require: (name) => (name === './plugin-updater.cjs' ? { updateConfig: async () => ({ ok: true }) } : require(name)),
-    createHash: crypto.createHash, readCfgCached: () => state.config, cfgCache: null,
+    LOG: () => {}, pluginUpdaterModule: () => ({ updateConfig: async () => ({ ok: true }) }),
+    createHash: crypto.createHash, readCfgCached: () => state.config, invalidateCfgCache: () => {},
     enhanceEnabled: () => true, broadcastPluginState: () => {},
     deliverPluginRequest: (w, requestId, result) => calls.deliveries.push({ requestId, result }),
-    modelPuller: oldPuller, modelPullerModule: null,
+    modelPullerNow: () => oldPuller, modelPullerModuleNow: () => null,
     dialog: undefined, BrowserWindow: { fromWebContents: () => null }, AbortController, setTimeout, clearTimeout,
   });
   vm.runInContext(enhanceAreaBlock + '\nthis.__api = { enhanceContextPolicy, handlePromptEnhanceRequest };', sandbox);
