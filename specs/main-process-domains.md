@@ -211,8 +211,22 @@ sha256，按登记顺序换行相连）。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有十二个域。账号管家、宠物素材库、素材票据等仍在引导层里，改动它们仍要重启；
-  新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
+- 覆盖范围：现有十二个域。其余主进程改动按下面的冷理由表保留冷语义；新抽一个域的步骤与坑见
+  `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
+- **冷理由表**（不能证明安全隔离的一律保留冷语义；要迁先在规格补一条「边界与理由」，过 §9 的清单再动手）：
+
+  | 段（仍在引导层或既有热模块） | 理由 |
+  |---|---|
+  | 账号管家（`handleAccountHubRequest`、`ahFrame`／`ahStartSwitch`／`ahApplyPendingSwitch`／`ahCancelSwitch`、`setAccountHubConfig`） | 切换要退出应用并写 pending journal 与登录文件；切换中途换代等于把「写盘中途的账号」悬在两代之间，远控写操作跨代不重放 |
+  | 千问设备码登录（`handleQianwenSigninRequest`） | 与额度开关联动（关闭要中止登录），在途设备码轮询跨代不重放 |
+  | 额度核销／自动续跑引擎侧（`setQuotaEnabled`、核销与续跑的引擎动作） | 关额度要中止千问登录；核销写运行目录、失败要回滚；busy 门已与监督核 `isBusy` 联动 |
+  | 引擎补丁（`setAutoCompactPatch`／`handleAutoCompactConfig`、engine patch 本体） | `engine-patch` 对实际 asar／引擎文件补丁仍是冷语义 |
+  | 手机中继（`setMobileRelayEnabled` 与装配） | 配对、账号身份、凭据与远控目标 fail-closed；远控写操作不重放 |
+  | Fastfetch 安装／卸载／授权事务 | 真实文件操作＋原生确认框；管理器 `isBusy` 已计入监督核忙态，模块热换顺延 |
+  | 素材票据（assets P2/P4 票据赎回与文件动作） | 真实打开／保存／复制路径操作需现有授权与窗口信任，跨代不重放 |
+  | pending zip 清理、更新／安装链（`plugin-updater`／`plugin-release`／`plugin-storage` 及其装配） | 写运行目录与重启销账协议；热换基础设施（`hotReloadMainModulesOnce`）自身不进域 |
+  | `quota-secrets.json` 写入 | 凭据写盘属敏感事务 |
+  | 宠物素材库胶水（`initPetLibrary`／`handlePetLibraryRequest`／`petRunPython`，约 110 行/13 提交） | 逻辑本体 `pet-library.cjs` 已是热模块；胶水层收益不足以抵一次抽域的验证成本（评估结论：暂留冷，改动量上来再议） |
 - 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
 - 敏感事务（安装更新、账号切换、核销、真实文件操作、asar 与远控补丁）不进域，保持冷语义。
