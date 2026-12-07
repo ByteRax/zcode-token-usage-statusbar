@@ -635,7 +635,8 @@ def main():
     if not args.no_mcp:
         register_mcp(args.dry_run, args.dev, asar)
         install_command(args.dry_run)
-    should_watch = (not args.no_watch) or args.watch
+    isolated_no_watch = bool(os.environ.get("ZUSAGE_NO_MONITOR") or os.environ.get("RAXBOX_NO_WATCHER"))
+    should_watch = args.watch or ((not args.no_watch) and not isolated_no_watch)
     if should_watch:
         runtime_dir = HERE if args.dev else DATA_DIR
         if args.dry_run:

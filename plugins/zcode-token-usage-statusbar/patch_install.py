@@ -2366,6 +2366,22 @@ def _real_user_ids():
     return uid, gid
 
 
+def _is_redirected_posix_home(home_dir=None):
+    """True when HOME has been redirected to a temporary test directory away from pw_dir."""
+    if os.name != "posix":
+        return False
+    if home_dir is not None or os.environ.get("RAXBOX_LAUNCHD_HOME") or os.environ.get("ZUSAGE_NO_MONITOR"):
+        return True
+    try:
+        import pwd
+        uid, _ = _real_user_ids()
+        pw_home = Path(pwd.getpwuid(uid).pw_dir).resolve()
+        cur_home = _launchd_home().resolve()
+        return cur_home != pw_home
+    except (ImportError, KeyError, OSError):
+        return False
+
+
 def _chown_if_sudo(path):
     if not sudo_user(sys.platform):
         return
@@ -2471,7 +2487,7 @@ def install_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, la
     _chown_if_sudo(tmp)
     os.replace(tmp, plist)
 
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and not _is_redirected_posix_home(home_dir):
         dom = _launchctl_domain()
         uid, _ = _real_user_ids()
         euid = os.geteuid() if hasattr(os, "geteuid") else uid
@@ -2530,7 +2546,7 @@ def remove_launchd_watcher(home_dir=None, label=LAUNCHD_LABEL, quiet=False):
         return True
     plist = launchd_plist_path(home_dir, label=label)
     existed = plist.exists()
-    if sys.platform == "darwin" and existed:
+    if sys.platform == "darwin" and existed and not _is_redirected_posix_home(home_dir):
         dom = _launchctl_domain()
         uid, _ = _real_user_ids()
         euid = os.geteuid() if hasattr(os, "geteuid") else uid
@@ -2562,7 +2578,7 @@ def launchd_watcher_status(home_dir=None, label=LAUNCHD_LABEL):
         print(L(f"[watch] 未安装：{plist}", f"[watch] Not installed: {plist}"))
         return False
     loaded = False
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and not _is_redirected_posix_home(home_dir):
         dom = _launchctl_domain()
         res = subprocess.run(["launchctl", "print", f"{dom}/{label}"], check=False,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2704,7 +2720,7 @@ def install_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None, st
         return False
     path_file, svc_file, is_sys, path_txt, svc_txt = _prepare_systemd_spec(
         asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, stem=stem)
-    if sys.platform.startswith("linux") and not is_test_home and not _systemctl_available(is_sys):
+    if sys.platform.startswith("linux") and not is_test_home and not _is_redirected_posix_home(home_dir) and not _systemctl_available(is_sys):
         if not quiet:
             print(L("[watch] 当前 Linux 环境无可用 systemd，已跳过后台 app.asar 监听（不影响主功能）。",
                     "[watch] systemd is unavailable in this Linux environment; skipping background watcher."))
@@ -2726,7 +2742,7 @@ def install_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None, st
             _chown_if_sudo(tmp)
         os.replace(tmp, dst)
 
-    if sys.platform.startswith("linux") and not is_test_home:
+    if sys.platform.startswith("linux") and not is_test_home and not _is_redirected_posix_home(home_dir):
         base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
         subprocess.run([*base_cmd, "daemon-reload"], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3017,7 +3033,7 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
             os.write(fd, xml_text.encode("utf-16"))
         finally:
             os.close(fd)
-        if sys.platform == "win32" or is_test_home:
+        if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
             no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             res = subprocess.run(
                 ["schtasks", "/Create", "/TN", task_name, "/XML", tmp_xml, "/F"],
@@ -3088,16 +3104,17 @@ def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, qui
         sig_file.unlink(missing_ok=True)
     except OSError:
         pass
-    removed = False
-    try:
-        res = subprocess.run(
-            ["schtasks", "/Delete", "/TN", task_name, "/F"],
-            check=False, capture_output=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        removed = (res.returncode == 0) or had_sig
-    except (OSError, subprocess.SubprocessError):
-        pass
+    removed = had_sig
+    if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
+        try:
+            res = subprocess.run(
+                ["schtasks", "/Delete", "/TN", task_name, "/F"],
+                check=False, capture_output=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            removed = (res.returncode == 0) or had_sig
+        except (OSError, subprocess.SubprocessError):
+            pass
     if not quiet:
         if removed:
             print(L(f"[watch] 已卸载 Windows 计划任务 app.asar 自愈监听：{task_name}",

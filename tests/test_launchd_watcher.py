@@ -410,6 +410,12 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertFalse(self.pi.launchd_watcher_status(home_dir=self.home))
 
+    def test_redirected_home_or_no_monitor_never_calls_real_launchctl(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "ZUSAGE_NO_MONITOR": "1"}), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=AssertionError("must not call launchctl in isolated test home")):
+            self.assertTrue(self.pi.install_launchd_watcher(self.asar, self.runtime, quiet=True))
+            self.assertTrue(self.pi.remove_launchd_watcher(quiet=True))
+
 
 if __name__ == "__main__":
     unittest.main()
