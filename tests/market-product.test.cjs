@@ -364,8 +364,19 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     await idle();
     assert.strictEqual(descriptorState(), "released");
     assert.strictEqual((await run("overview")).error.code, "disabled");
-    const chip = h.slotUpdates.filter((s) => s.itemId === "market-chip").slice(-1)[0];
-    assert.ok(chip && chip.patch.visible === false, "总开关关闭：芯片条目隐藏");
+    /* v661 起芯片不再走 composer.status 插槽（宿主 Radix tooltip 遇 scroll 即收，改浮层自绘）：载荷随 market-status.json
+     * 的 chip 字段下发，总开关关闭时由 stopEngineSoft 清空（置空链本身的断言在 tests/extension-market.test.cjs）。
+     * 真实引擎链上钉两件事：插槽全程零写入、关闭后状态文件里没有芯片载荷。
+     * 每日巡检 WDA-125：这里原断言「插槽 patch.visible === false」是 v661 之前的契约，Linux / macOS CI 红了没人看见——
+     * 本用例在 Windows 上整例跳过。 */
+    assert.deepStrictEqual(h.slotUpdates.filter((s) => s.itemId === "market-chip"), [], "v661：芯片不走插槽，插槽零写入");
+    /* stopEngineSoft 里的 writeStatusFile 受 1 秒节流：尾随写最迟一个节流窗口之后才落盘，等到载荷清空为止 */
+    let statusChip;
+    for (const deadline = Date.now() + 4000; ; await wait(50)) {
+      statusChip = (h.readStatusFile() || {}).chip;
+      if (statusChip === null || Date.now() > deadline) break;
+    }
+    assert.strictEqual(statusChip, null, "总开关关闭：状态文件的芯片载荷清空，浮层自绘据此摘除");
   } finally {
     mount.deactivate();
     await idle();
