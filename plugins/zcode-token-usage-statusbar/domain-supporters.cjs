@@ -52,6 +52,20 @@ const STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CONTROLISH_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;   // U+200D（ZWJ，类别 Cf）单独豁免
 const JSON_MAX_DEPTH = 32;
+/* 头像 URL 白名单（v690）：只认本数据源同域同径的 .webp——头像与名单同一个信任边界，绝不放开任意图床。
+ * 可选键：缺失=未授权头像（旧数据/旧版本完全兼容）；匿名行恒无头像。 */
+const AVATAR_ORIGIN = "https://raw.githubusercontent.com";
+const AVATAR_PATH_PREFIX = "/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/";
+const AVATAR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/;
+function validAvatarUrl(url) {
+  if (typeof url !== "string" || url.length > 200) return false;
+  let u;
+  try { u = new URL(url); } catch (e) { return false; }
+  return u.protocol === "https:" && u.origin === AVATAR_ORIGIN
+    && u.pathname.startsWith(AVATAR_PATH_PREFIX)
+    && AVATAR_RE.test(u.pathname.slice(AVATAR_PATH_PREFIX.length))
+    && !u.search && !u.hash && !u.username && !u.password && !u.port;
+}
 /* 数字口径（A7 审查备案）：strictParse 按值语义（JSON.parse 同），"revision": 1.0 / 9e15 归一为有限数后由
  * 上面的整数与上界检查把关——参考实现 tools/validate_supporters.py 按 Python 语法整数拒绝同一输入。
  * 发布侧（Python CLI/参考工具）更严，运行时只会在发布侧放行后才见到该值，故运行时从宽无名单错误路径。 */
@@ -217,15 +231,21 @@ function validateSnapshot(data, opts) {
   const seen = new Set();
   const stampMonth = updatedAt.slice(0, 7);
   for (const row of supporters) {
-    if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).sort().join(",") !== "anonymous,id,month,name") bad("invalid supporter fields");
+    const keys = Object.keys(row);
+    const keySig = keys.sort().join(",");
+    /* avatar 可选键（v690）：四键=旧形态（无头像），五键=带头像；其余键集一律拒绝 */
+    if (!row || typeof row !== "object" || Array.isArray(row) ||
+      (keySig !== "anonymous,id,month,name" && keySig !== "anonymous,avatar,id,month,name")) bad("invalid supporter fields");
     const { id, anonymous, name, month } = row;
+    const avatar = row.avatar === undefined ? null : row.avatar;
     if (typeof id !== "string" || !UUID_RE.test(id) || seen.has(id)) bad("invalid supporter ID");
     seen.add(id);
     if (typeof anonymous !== "boolean") bad("invalid anonymous flag");
     if (anonymous) {
-      if (name !== null || month !== null) bad("anonymous record exposes fields");
+      if (name !== null || month !== null || avatar !== null) bad("anonymous record exposes fields");
       continue;
     }
+    if (avatar !== null && !validAvatarUrl(avatar)) bad("invalid avatar url");
     if (typeof name !== "string" || name !== name.trim() || !name.trim()) bad("invalid name length/whitespace");
     const cps = [...name];
     if (cps.length < 1 || cps.length > 48) bad("invalid name length/whitespace");
