@@ -279,6 +279,20 @@ test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十�
   assert.equal(rSina.points.length, 2, "新浪：周末休市的分时照常返回");
   assert.equal(rSina.providerTimestamp, Date.UTC(2026, 11, 1, 7, 45));
   await assert.rejects(() => sinaRun(["2026-11-10 15:45:00"]), (e) => e.code === "invalid_data" && e.detail === "stale-time");
+  // 新浪开盘快照会重发同一分钟（2026-12-07 实测 07:01 两行）：同分钟后值覆盖，序列仍严格升序交守卫
+  const dupRows = [
+    ["07:00", "100.0", "0", "0", "100.0", "2026-12-04 07:00:00"],
+    ["07:01", "101.0", "0", "0", "100.0", "2026-12-04 07:01:00"],
+    ["07:01", "101.5", "0", "0", "100.0", "2026-12-04 07:01:00"],
+    ["07:02", "102.0", "0", "0", "100.0", "2026-12-04 07:02:00"],
+  ];
+  const rDup = await sina.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d" } },
+    call(fakeNet(() => textRes(jsonpText(dupRows)))));
+  assert.equal(rDup.points.length, 3, "重复分钟清洗后只余严格升序点");
+  assert.equal(rDup.points[1].price, 101.5, "同分钟后值覆盖前值");
+  assert.deepEqual(rDup.points.map((p) => p.timestamp),
+    [Date.UTC(2026, 11, 3, 23, 0), Date.UTC(2026, 11, 3, 23, 1), Date.UTC(2026, 11, 3, 23, 2)],
+    "清洗后时间戳严格升序（北京 07:00/07:01/07:02）");
   // 金十：get_kline 终点是 9 天前（翻页并入 120 根）→ 返回；17 天前 → 序列已死
   const klineNet = (endSec) => fakeNet((url, opts) => {   // 金十走 MCP：握手三步与 MC-PROV-13 同形
     const body = JSON.parse(opts.body);
@@ -459,6 +473,37 @@ test("[MC-PROV-14] 金十 401/403 → auth；额度文案 → quota；两层独�
   const client = m.provJin10ClientCreate({ apiKey: TOKEN, transport: clientNet });
   await assert.rejects(() => client.call("get_quote", {}, { transport: clientNet, credential: TOKEN }),
     (e) => { assert.equal(String(e.message).indexOf(TOKEN), -1, "第一层清洗后不含原文"); assert.ok(String(e.message).indexOf("sk-") >= 0); return true; });
+});
+
+test("[MC-PROV-38] 金十 list_calendar：pub_time/star/consensus/affect_txt → 事件字段；方向只认利多/利好/利空", { timeout: 10000 }, async () => {
+  const tools = { tools: [{ name: "get_quote" }, { name: "get_kline" }, { name: "list_calendar" }, { name: "list_flash" }, { name: "search_flash" }] };
+  const rpc = (id, result) => ({ statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, result }), "utf8") });
+  const rows = [
+    { pub_time: "2026-12-04 20:30:00", title: "美国当周初请失业金人数", star: 4, actual: "21.2", consensus: "21.5", previous: "21.1", affect_txt: "利空" },
+    { pub_time: "2026-12-04 09:30:00", title: "中国11月贸易帐(亿美元)", star: 3, consensus: "650", previous: "684", affect_txt: "利多" },
+    { pub_time: "2026-12-04 09:00:00", title: "欧元区某数据", star: 3, affect_txt: "利好" },
+    { pub_time: "2026-12-04 07:50:00", title: "日本某数据", star: 2, affect_txt: "中性" },
+    { pub_time: "2026-12-04 07:00:00", title: "无方向数据", star: 1 },
+  ];
+  const net = fakeNet((url, opts, n) => {
+    const body = JSON.parse(opts.body);
+    if (n === 1) return { statusCode: 200, headers: { "mcp-session-id": "S" }, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), "utf8") };
+    if (body.method === "notifications/initialized") return { statusCode: 200, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return rpc(body.id, tools);
+    return rpc(body.id, { content: [{ type: "text", text: JSON.stringify({ status: 200, data: rows }) }] });
+  });
+  const r = await m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+    { capability: "calendar.economic", params: {} }, call(net, { credential: "tok", profile: "jin10" }));
+  assert.equal(r.events.length, 5);
+  assert.equal(r.events[0].status, "released", "有 actual → released");
+  assert.equal(r.events[0].affect, "bearish", "利空 → bearish");
+  assert.equal(r.events[0].importance, 4, "star 1–5 直通");
+  assert.equal(r.events[0].forecast, "21.5", "consensus → forecast");
+  assert.equal(r.events[1].affect, "bullish", "利多 → bullish");
+  assert.equal(r.events[1].status, "scheduled", "无 actual → scheduled");
+  assert.equal(r.events[2].affect, "bullish", "利好 → bullish");
+  assert.equal(r.events[3].affect, null, "中性不猜方向");
+  assert.equal(r.events[4].affect, null, "缺方向字段 → null");
 });
 
 test("[MC-PROV-15] manifest 精确能力：未声明的 (capability, 资产) 不路由", { timeout: 10000 }, async () => {

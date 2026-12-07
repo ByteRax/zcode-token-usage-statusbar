@@ -87,6 +87,7 @@
   "tests/test_fixture_portability.py",
   "tests/test_hooks_startup_perf.py",
   "tests/test_impact_rules_contract.py",
+  "tests/test_launchd_watcher.py",
   "tests/test_main_gen_protocol.py",
   "tests/test_main_gen_sync.py",
   "tests/test_mobile_relay_install.py",

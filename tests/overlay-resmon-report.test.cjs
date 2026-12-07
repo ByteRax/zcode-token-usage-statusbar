@@ -323,6 +323,11 @@ test('脱敏：路径 / URL / 密钥占位符替换，正常文本保留', () =>
   assert.equal((out.match(/\[路径已脱敏\]/g) || []).length, 3, 'path placeholders x3');
   assert.equal((out.match(/\[URL已脱敏\]/g) || []).length, 3, 'url placeholders x3');
   assert.ok(out.indexOf('key=[凭据已脱敏]') >= 0 && out.indexOf('Bearer [凭据已脱敏]') >= 0, 'credential placeholders');
+  // v671：哨兵零泄漏钉真实 zuRcScrub 行为（原 test_static_ratchet 的同名「门禁」正则与输入全在
+  // 测试内自造、不触产品代码；#770 已改 getSummary 源码契约，本钉补 zuRcScrub 行为面）
+  const SENT = 'sk-zusage-sentinel-91c7a4f02b6d';
+  const scrubbed = scrub(`Authorization: Bearer ${SENT} failed at https://user:${SENT}@api.example.com/x?token=${SENT} in /Users/bob/${SENT}.log`);
+  assert.ok(scrubbed.indexOf(SENT) < 0, 'sentinel never survives zuRcScrub');
   const keep = scrub('帧 P95 18ms（30 秒窗）；P50 16ms；n=1800');
   assert.equal(keep, '帧 P95 18ms（30 秒窗）；P50 16ms；n=1800', 'normal text untouched');
 });

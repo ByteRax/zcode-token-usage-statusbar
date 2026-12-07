@@ -125,6 +125,9 @@
     .mkt-link:hover { text-decoration: underline; }
     .mkt-link-dead { color: var(--mkt-muted); overflow-wrap: anywhere; }
     .mini-pill { font-size: 0.9em; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--mkt-border); background: var(--mkt-card2); color: var(--mkt-muted); white-space: nowrap; }
+    .mini-pill.mkt-up { color: var(--mkt-rise); }
+    .mini-pill.mkt-down { color: var(--mkt-fall); }
+    .mkt-imminent { background: var(--mkt-card2); border-radius: 6px; padding: 5px 6px; margin: 0 -6px; }
     .mkt-input {
       flex: 1 1 140px; height: 26px; padding: 0 8px; border-radius: 7px; min-width: 0;
       border: 1px solid var(--mkt-border); background: var(--mkt-bg); color: var(--mkt-fg);
@@ -248,6 +251,9 @@
           "reason_no-range-source": "已启用的分时源不覆盖该周期（4h 深度窗仅腾讯的 A 股指数）",
           "reason_ohlc-unsupported": "当前数据源不支持日K（指数日线仅腾讯 / 新浪覆盖，黄金与外汇没有日线源）",
           sumHead: "文字摘要：", sumFirst: "首", sumLast: "末", sumHigh: "最高", sumLow: "最低",
+          sumPrev: "昨收", sumChange: "区间涨跌",
+          affect_bullish: "利多", affect_bearish: "利空",
+          nextBigFmt: "下一重磅 @T（@R）", relMin: "@M 分钟后", relHour: "@H 小时后",
           sumClose: "收", sumVol: "量", barsUnit: "根", kOpen: "开", kHigh: "高", kLow: "低", kClose: "收", kVol: "量",
           reorderConflict: "排序有变化，已刷新，请重试",
           noChart: "暂无分时数据", chartMiniEmpty: "暂无分时数据",
@@ -317,6 +323,9 @@
           "reason_no-range-source": "Enabled intraday sources do not cover this range (the 4h depth window is Tencent, A-share indices only)",
           "reason_ohlc-unsupported": "Daily K is not available from current sources (index daily bars via Tencent/Sina only; none for metals or FX)",
           sumHead: "Text summary: ", sumFirst: "first", sumLast: "last", sumHigh: "high", sumLow: "low",
+          sumPrev: "prev close", sumChange: "window change",
+          affect_bullish: "Bullish", affect_bearish: "Bearish",
+          nextBigFmt: "Next @T (@R)", relMin: "in @Mm", relHour: "in @Hh",
           sumClose: "close", sumVol: "vol", barsUnit: "bars", kOpen: "O", kHigh: "H", kLow: "L", kClose: "C", kVol: "vol",
           reorderConflict: "The order changed elsewhere; refreshed — please try again",
           noChart: "No intraday data", chartMiniEmpty: "No intraday data",
@@ -391,6 +400,26 @@
         return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
       }
       function dirClass(v) { return v > 0 ? " mkt-up" : v < 0 ? " mkt-down" : ""; }
+      /* 「下一重磅」：未来最近一条 ★≥3 且未公布的事件（视图按刷新节奏重渲，不另起定时器） */
+      function nextBigEvent(evs) {
+        var best = null;
+        (Array.isArray(evs) ? evs : []).forEach(function (ev) {
+          if (!ev || (ev.status !== "scheduled" && ev.status !== "awaiting")) return;
+          if (typeof ev.importance !== "number" || ev.importance < 3) return;
+          if (typeof ev.scheduledAt !== "number" || !isFinite(ev.scheduledAt) || ev.scheduledAt <= Date.now()) return;
+          if (!best || ev.scheduledAt < best.scheduledAt) best = ev;
+        });
+        return best;
+      }
+      function nextBigText(nb) {
+        return t("nextBigFmt")
+          .replace("@T", fmtTime(nb.scheduledAt))
+          .replace("@R", fmtRel(nb.scheduledAt - Date.now()));
+      }
+      function fmtRel(ms) {
+        var m = Math.max(1, Math.round(ms / 60000));
+        return m < 60 ? t("relMin").replace("@M", String(m)) : t("relHour").replace("@H", String(Math.round(m / 60)));
+      }
       function errText(err) {
         if (!err) return "";
         var code = err.code || "unknown";
@@ -488,13 +517,23 @@
         if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (typeof ctx.clearRect === "function") ctx.clearRect(0, 0, w, h);
         if (!pts.length) return; // 没有数据就什么都不画（空态由调用方渲染文字）
+        var prevClose = (typeof opts.prevClose === "number" && isFinite(opts.prevClose)) ? opts.prevClose : null;
         var lo = Infinity, hi = -Infinity;
         pts.forEach(function (p) { if (p.price < lo) lo = p.price; if (p.price > hi) hi = p.price; });
+        // 昨收参与定标：基准线画得出来，涨跌相对昨收的语义才和摘要一致（昨收离得远时图会被压扁，是诚实缩放）
+        if (prevClose != null) { if (prevClose < lo) lo = prevClose; if (prevClose > hi) hi = prevClose; }
         if (hi === lo) { hi += 1; lo -= 1; }
-        var padX = 4, padY = 6;
+        // 右侧留价签位：字号/字族按正文计算样式折算（0.85em），不写死字面量
+        var fs = 10, fontFamily = "sans-serif";
+        try {
+          var bstyle = getComputedStyle(document.body);
+          fs = parseFloat(bstyle.fontSize) * 0.85 || 10;
+          fontFamily = bstyle.fontFamily || "sans-serif";
+        } catch (e) { /* 沙箱外按 10 绘 */ }
+        var padL = 4, padR = 46, padY = 6;
         var t0 = pts[0].timestamp, t1 = pts[pts.length - 1].timestamp;
         var span = (t1 - t0) || 1;
-        function X(p) { return padX + ((p.timestamp - t0) / span) * (w - 2 * padX); }
+        function X(p) { return padL + ((p.timestamp - t0) / span) * (w - padL - padR); }
         function Y(p) { return padY + (1 - (p.price - lo) / (hi - lo)) * (h - 2 * padY); }
         var med = medianInterval(pts);
         var maxGap = med > 0 ? med * 3 : Infinity; // 断线判据：相邻点间隔明显大于常规间隔
@@ -516,6 +555,60 @@
           }
         }
         if (ctx.stroke) ctx.stroke();
+        // 昨收基准虚线（相对昨收的涨跌语义锚点；取色走语义变量）
+        if (prevClose != null) {
+          var muted = cssVar("--mkt-muted");
+          if (muted) ctx.strokeStyle = muted;
+          if (ctx.setLineDash) ctx.setLineDash([4, 3]);
+          if (ctx.beginPath) {
+            ctx.beginPath();
+            ctx.moveTo(padL, Y(prevClose));
+            ctx.lineTo(w - padR, Y(prevClose));
+            ctx.stroke();
+          }
+          if (ctx.setLineDash) ctx.setLineDash([]);
+        }
+        // 区间最高/最低点标注：小圆点 + 价格（高低各一处，取首次到达点；颜色走涨跌语义变量）
+        var hiPt = pts[0], loPt = pts[0];
+        for (var k = 1; k < pts.length; k++) {
+          if (pts[k].price > hiPt.price) hiPt = pts[k];
+          if (pts[k].price < loPt.price) loPt = pts[k];
+        }
+        var rise = cssVar("--mkt-rise"), fall = cssVar("--mkt-fall");
+        function mark(pt, color, above) {
+          if (!color) return;
+          var x = X(pt), y = Y(pt);
+          ctx.fillStyle = color;
+          if (ctx.beginPath && ctx.arc) {
+            ctx.beginPath();
+            ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
+            ctx.fill();
+          }
+          if (typeof ctx.fillText === "function") {
+            ctx.fillStyle = color;
+            ctx.font = fs + "px " + fontFamily;
+            var ty = above ? y - 4 : y + fs + 2;
+            if (ty < fs) ty = y + fs + 2;
+            if (ty > h - 2) ty = y - 4;
+            ctx.fillText(fmtNum(pt.price), Math.min(x, w - padR - 34), ty);
+          }
+        }
+        mark(hiPt, rise, true);
+        mark(loPt, fall, false);
+        // 最新价签：挂在曲线末端、随最新一点移动（宽价格按实测宽左移钳制）；相对昨收着色（无昨收用主题色）
+        var last = pts[pts.length - 1];
+        var tagBg = prevClose != null ? (last.price >= prevClose ? rise : fall) : col;
+        if (tagBg && typeof ctx.fillText === "function" && typeof ctx.measureText === "function") {
+          var label = fmtNum(last.price);
+          ctx.font = fs + "px " + fontFamily;
+          var tw = ctx.measureText(label).width;
+          var tx = w - Math.max(padR, tw + 8), ty = Y(last.price) - fs / 2 - 2;   // 宽价格（5 位指数）按实测宽钳制，不越右缘
+          ty = Math.max(2, Math.min(h - fs - 2, ty));
+          ctx.fillStyle = tagBg;
+          if (typeof ctx.fillRect === "function") ctx.fillRect(tx - 2, ty - 2, tw + 6, fs + 5);
+          ctx.fillStyle = cssVar("--mkt-on-accent");
+          ctx.fillText(label, tx + 1, ty + fs - 1);
+        }
       }
       // 图表卡片：canvas + 十字线（悬停）+ 文字摘要（键盘等价）
       function chartCard(points, opts) {
@@ -538,7 +631,7 @@
         var xlabel = el("div", "mkt-xlabel");
         box.appendChild(xhair); box.appendChild(xlabel);
         card.appendChild(box);
-        drawChart(canvas, pts, opts);
+        drawChart(canvas, pts, { prevClose: (typeof opts.prevClose === "number" && isFinite(opts.prevClose)) ? opts.prevClose : null, mini: opts.mini, width: opts.width, height: opts.height });
         if (!opts.mini && typeof box.addEventListener === "function") {
           box.addEventListener("mousemove", function (ev) {
             var rect = null;
@@ -560,7 +653,7 @@
             xlabel.style.display = "none";
           });
         }
-        // 键盘用户的等价文字摘要：首 / 末 / 最高 / 最低
+        // 键盘用户的等价文字摘要：首 / 末 / 最高 / 最低（+ 昨收 / 区间涨跌，与图上基准线同口径）
         var hi = pts[0], lo = pts[0];
         pts.forEach(function (p) { if (p.price > hi.price) hi = p; if (p.price < lo.price) lo = p; });
         var sum = el("div", "mkt-sum", t("sumHead") +
@@ -568,7 +661,13 @@
           " · " + t("sumLast") + " " + fmtNum(pts[pts.length - 1].price) +
           " · " + t("sumHigh") + " " + fmtNum(hi.price) +
           " · " + t("sumLow") + " " + fmtNum(lo.price) +
+          (typeof opts.prevClose === "number" && isFinite(opts.prevClose) ? " · " + t("sumPrev") + " " + fmtNum(opts.prevClose) : "") +
           " (" + pts.length + " pts)");
+        if (pts.length >= 1 && typeof pts[0].price === "number" && pts[0].price !== 0) {
+          var winChg = (pts[pts.length - 1].price / pts[0].price - 1) * 100;
+          sum.appendChild(document.createTextNode(" · " + t("sumChange") + " "));
+          sum.appendChild(el("span", winChg > 0 ? "mkt-up" : winChg < 0 ? "mkt-down" : "", fmtPct(winChg)));
+        }
         card.appendChild(sum);
         return card;
       }
@@ -961,17 +1060,33 @@
           ec.appendChild(el("div", "empty", t("err_unavailable")));
           left.appendChild(ec);
         }
-        // 图：只画拿到的真实点；没有 chart 或没有点 → 空态卡，不画假图
+        // 图：只画拿到的真实点；没有 chart 或没有点 → 空态卡，不画假图。
+        // 昨收从总览资产报价里对同 instrumentId 取（引擎 quote 带 previousClose），画基准虚线。
         var chart = data.chart;
+        var chartPrev = null;
+        if (chart && chart.instrumentId) {
+          for (var ci = 0; ci < assets.length; ci++) {
+            var aq = assets[ci] && assets[ci].quote;
+            if (assets[ci].instrumentId === chart.instrumentId && aq && typeof aq.previousClose === "number" && isFinite(aq.previousClose)) {
+              chartPrev = aq.previousClose;
+              break;
+            }
+          }
+        }
         left.appendChild(chartCard(chart ? chart.points : [], {
           title: (chart && (chart.name || chart.instrumentId) ? (chart.name || chart.instrumentId) + " · " : "") + t("chart"),
           meta: chart && chart.source && chart.source.providerId ? t("srcPrefix") + " " + chart.source.providerId : "",
+          prevClose: chartPrev,
           mini: false
         }));
         // 右栏：事件 + 快讯（只读摘要；完整操作在各自分节）
         var evc = el("div", "card");
-        evc.appendChild(el("div", "card-h", t("events")));
         var evs = Array.isArray(data.events) ? data.events : [];
+        var evHead = el("div", "card-h");
+        evHead.appendChild(el("span", null, t("events")));
+        var ovNb = nextBigEvent(evs);
+        if (ovNb) evHead.appendChild(el("span", "mkt-num", nextBigText(ovNb)));
+        evc.appendChild(evHead);
         if (!evs.length) evc.appendChild(el("div", "empty", t("calEmpty")));
         evs.slice(0, 6).forEach(function (ev) { evc.appendChild(calRow(ev, true)); });
         right.appendChild(evc);
@@ -1157,7 +1272,8 @@
         var pts = intr && Array.isArray(intr.points) ? intr.points : [];
         var ch = chartCard(pts, {
           title: t("intraday") + " · " + (intr && intr.range ? intr.range : S.quotesRange),
-          meta: intr && intr.source && intr.source.providerId ? t("srcPrefix") + " " + intr.source.providerId : ""
+          meta: intr && intr.source && intr.source.providerId ? t("srcPrefix") + " " + intr.source.providerId : "",
+          prevClose: typeof q.previousClose === "number" && isFinite(q.previousClose) ? q.previousClose : null
         });
         // 周期已随 market_snapshot 的 range 参数下发；引擎若回了别的窗口，仍按返回值如实标注，不假装已切换
         if (pts.length && intr.range && intr.range !== S.quotesRange) {
@@ -1167,13 +1283,21 @@
       }
 
       function calRow(ev, compact) {
-        var r = el("div", "row");
+        // 临近公布高亮：未来 30 分钟内待公布的事件（参考实现同语义；刷新节奏重渲，无需定时器）
+        var immin = (ev.status === "scheduled" || ev.status === "awaiting") &&
+          typeof ev.scheduledAt === "number" && isFinite(ev.scheduledAt) &&
+          ev.scheduledAt > Date.now() && ev.scheduledAt - Date.now() <= 30 * 60 * 1000;
+        var r = el("div", "row" + (immin ? " mkt-imminent" : ""));
         var l = el("div", "row-l");
         l.appendChild(el("span", "mkt-num", fmtTime(ev.scheduledAt)));
         if (typeof ev.importance === "number" && ev.importance > 0) {
           var stars = "";
           for (var i = 0; i < Math.min(5, ev.importance); i++) stars += "★";
           l.appendChild(el("span", "mkt-q-warn", stars));
+        }
+        if (ev.affect === "bullish" || ev.affect === "bearish") {
+          l.appendChild(el("span", "mini-pill" + (ev.affect === "bullish" ? " mkt-up" : " mkt-down"),
+            t(ev.affect === "bullish" ? "affect_bullish" : "affect_bearish")));
         }
         var titleBox = el("div", null);
         titleBox.appendChild(el("div", "row-t", ev.title || ""));
@@ -1193,7 +1317,12 @@
 
       function renderCalendar(root, data) {
         var card = el("div", "card");
-        card.appendChild(el("div", "card-h", t("calendar")));
+        var evs = Array.isArray(data.events) ? data.events : [];
+        var head = el("div", "card-h");
+        head.appendChild(el("span", null, t("calendar")));
+        var nb = nextBigEvent(evs);
+        if (nb) head.appendChild(el("span", "mkt-num", nextBigText(nb)));
+        card.appendChild(head);
         // 范围
         var rangeRow = el("div", "row");
         rangeRow.appendChild(el("span", "mkt-set-k", t("range")));
@@ -1227,8 +1356,7 @@
         kw.onchange = function () { S.calKeyword = String(kw.value || "").slice(0, 32); void refresh(); };
         kwRow.appendChild(kw);
         card.appendChild(kwRow);
-        // 事件列表
-        var evs = Array.isArray(data.events) ? data.events : [];
+        // 事件列表（evs 已在头部取过：下一重磅倒计时与列表同源）
         if (!evs.length) card.appendChild(el("div", "empty", t("calEmpty")));
         evs.forEach(function (ev) { card.appendChild(calRow(ev, false)); });
         root.appendChild(card);
