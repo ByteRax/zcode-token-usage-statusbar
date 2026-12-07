@@ -28,6 +28,12 @@ class PEl {
     this.scrollTop = 0;
     this.focusCount = 0;
     this._text = '';
+    if (this.tag === 'canvas') {   /* v671 预览轮播：只有 canvas 挂 2d 桩（真 DOM 非 canvas 无此方法） */
+      this.getContext = function (kind) {
+        this.__ctx = this.__ctx || { canvas: this, clears: 0, clearRect() { this.clears++; }, setTransform() {} };
+        return kind === '2d' ? this.__ctx : null;
+      };
+    }
     this._opts = [];   // select 的选项缓存（children 之外的便捷读取）
     const self = this;
     this.style = { setProperty(k, v) { this['$' + k] = v; } };
@@ -97,12 +103,6 @@ class PEl {
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; }
-  /* canvas 2d 桩（v671 预览轮播）：只有 canvas 标签提供，其余元素保持无此方法（向后兼容） */
-  getContext(kind) {
-    if (this.tag !== 'canvas') return null;
-    this.__ctx = this.__ctx || { canvas: this, clearRatio: 0, clears: 0, clearRect(w, h) { this.clears++; this.clearRatio = w && h ? w / h : 0; }, setTransform() {} };
-    return kind === '2d' ? this.__ctx : null;
-  }
   addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
   removeEventListener(t, f) {
     const a = this.listeners[t] || [];
