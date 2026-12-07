@@ -248,7 +248,7 @@ test("local action: beyond the per-window cap the oldest in-flight query is term
 test("pollPluginRequests routes the registered prefix table only with a requestId and only on local host pages (S01)", async () => {
   const slice = getInjectSlice("pollPluginRequests");
   assert.ok(slice.indexOf("domainActionRoute(req.action)") > 0, "表驱动分支必须在切片内");
-  assert.match(SOURCE, /const DOMAIN_ACTION_PREFIXES = \[\n  \["quota-detail-", "quota-detail", \{ ok: false, status: "unavailable", reason: "restart_required" \}, \{ ok: false, status: "unavailable", reason: "internal" \}\],\n\];/, "内核登记表：前缀 → 域组与「域不可用 / 处理器抛错」两种回执形状");
+  assert.match(SOURCE, /const DOMAIN_ACTION_PREFIXES = \[\n  \["quota-detail-", "quota-detail", \{ ok: false, status: "unavailable", reason: "restart_required" \}, \{ ok: false, status: "unavailable", reason: "internal" \}\],/, "内核登记表：前缀 → 域组与「域不可用 / 处理器抛错」两种回执形状（表可增行，quota-detail 行形状锁定）");
   for (const [req, url, expected] of [
     [{ action: "quota-detail-caps", requestId: "qd-1" }, HOST_PAGE, "routed"],
     [{ action: "quota-detail-caps" }, HOST_PAGE, "silent"],          // 无 requestId 无处投递

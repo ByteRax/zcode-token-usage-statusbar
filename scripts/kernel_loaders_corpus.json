@@ -5,6 +5,7 @@
   "tests/account-hub.test.cjs",
   "tests/assets-actions-e2e.test.cjs",
   "tests/assets-actions-winab.test.cjs",
+  "tests/domain-supporters.test.cjs",
   "tests/enhance-context-security.test.cjs",
   "tests/extension-assets-hook.test.cjs",
   "tests/extension-assets-p3.test.cjs",

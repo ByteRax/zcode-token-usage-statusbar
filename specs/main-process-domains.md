@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`、`sysmon`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`、`sysmon`、`supporters`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 

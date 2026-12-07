@@ -253,7 +253,7 @@ test('open: one shared-shell modal, two themed art cards, close button focused, 
   assert.ok(ctx.themeDark && imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artDark || i.src === ctx.ZU_CS_QR_ASSETS.support.artDark), '深色主题取 artDark');
   const boxes = ov.querySelectorAll('[data-zu-cs-box]');
   assert.equal(boxes.length, 2, '两张二维码容器');
-  assert.equal(ov.querySelectorAll('button').length, 1, '单视图：唯一按钮=壳关闭钮（无放大/保存/查看标准码）');
+  assert.equal(ov.querySelectorAll('button').length, 2, '单视图：唯一卡片动作按钮=壳关闭钮 + 一枚名单导航按钮（v685，无放大/保存/查看标准码）');
   assert.equal(ctx.__doc.activeElement.classList.contains('zu-mp-close'), true, '打开聚焦可见关闭按钮');
   assert.equal(ov.querySelector('.zu-mp-title').textContent, '联系与支持');
   assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '联系与支持');
@@ -383,4 +383,25 @@ test('light theme open picks artLight assets', () => {
   const ov = ctx.open();
   const imgs = imgsOf(ctx, '.zu-cs-ov');
   assert.ok(imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artLight || i.src === ctx.ZU_CS_QR_ASSETS.support.artLight));
+});
+
+/* ---------- v685 名单互切导航行（specs/supporters.md）：单视图唯一放宽 = +一枚名单导航按钮 ---------- */
+test('v685 supnav row: one nav button at the bottom above the live region; click single-layer switches to the list modal without any request', () => {
+  const ctx = mkEnv();
+  let reqs = 0;
+  ctx.pluginRequest = () => { reqs++; return ''; };   // 计数桩：二维码弹窗零名单请求
+  const ov = ctx.open();
+  const nav = ov.querySelector('.zu-cs-supnav');
+  assert.ok(nav && nav.querySelector('.zu-cs-supnav-btn'), '导航行 + 按钮存在');
+  assert.equal(nav.querySelectorAll('button').length, 1, '导航行只有一枚按钮');
+  assert.match(nav.querySelector('.zu-cs-supnav-btn').textContent, /查看支持者名单/);
+  const kids = nav.parentElement.children;
+  assert.equal(kids[kids.indexOf(nav) + 1].classList.contains('zu-cs-live'), true, '导航行紧邻 live region 之前（内容底部）');
+  nav.querySelector('.zu-cs-supnav-btn').click();
+  assert.equal(reqs, 0, '二维码弹窗不读名单、不发请求');
+  assert.ok(ctx.mpModal.classList.contains('zu-sup-ov'), '单层切换到名单弹窗');
+  assert.equal(ctx.__doc.body.querySelectorAll('.zu-mp-ov').length, 1, '同一时刻只有一层弹窗');
+  /* 能力帧缺省桩（mkEnv window 无 supporters）：名单弹窗直接 UNAVAILABLE 视图 */
+  assert.match(ctx.mpModal.querySelector('.zu-sup-statebox').textContent, /当前版本暂不支持获取名单/);
+  assert.ok(ctx.mpModal.querySelector('.zu-cs-supnav') === null, '名单弹窗无二维码导航行（单向入口在二维码侧）');
 });

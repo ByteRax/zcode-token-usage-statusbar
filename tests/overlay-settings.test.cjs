@@ -3681,3 +3681,60 @@ test('session assets toggle wiring stays three-way bound and the main-process co
   const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
   assert.match(settings, /session_assets_enabled: enabled/);                                      // 写键
 });
+
+/* ---------- v685 鸣谢与支持底栏入口（specs/supporters.md）：contact 后、feedback 前，委托只开名单弹窗 ---------- */
+test('v685 supporters button sits between contact and feedback with bilingual copy', () => {
+  const buildSource = getNamedSlice('barOrderHelpers') + '\n' +
+    extract('    function settingRow(', '    function syncSettingsScroll() {');
+  const body = { scrollTop: 0 };
+  const context = {
+    slot: 0,
+    panel: {
+      innerHTML: '',
+      querySelector: () => body, querySelectorAll: () => [],
+    },
+    state: { lang: 'zh', show: {}, ctxOv: '' },
+    L: (zh, en) => context.state.lang === 'en' ? en : zh,
+    syncUpdate: () => {}, syncSettingsScroll: () => {},
+  };
+  vm.runInNewContext(buildSource + '\nbuildPanel();', context);
+  const html = context.panel.innerHTML;
+  assert.match(html, /class="zu-settings-supporters">[\s\S]*?鸣谢与支持<\/button>/, '底栏按钮双语（zh）');
+  assert.ok(html.indexOf('class="zu-settings-contact"') < html.indexOf('zu-settings-supporters'), 'contact 之后');
+  assert.ok(html.indexOf('zu-settings-supporters') < html.indexOf('class="zu-settings-feedback"'), 'feedback 之前');
+  context.state.lang = 'en';
+  vm.runInNewContext('buildPanel();', context);
+  assert.match(context.panel.innerHTML, /class="zu-settings-supporters">[\s\S]*?Supporters<\/button>/, '底栏按钮双语（en）');
+});
+test('v685 supporters click delegate: branch order contact → supporters → feedback, opens only the list modal, zero direct requests', () => {
+  const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
+  const iContact = clickSource.indexOf('.zu-settings-contact');
+  const iSup = clickSource.indexOf('.zu-settings-supporters');
+  const iFeedback = clickSource.indexOf('.zu-settings-feedback');
+  assert.ok(iContact >= 0, 'contact 分支存在');
+  assert.ok(iSup > iContact, 'supporters 分支插在 contact 之后');
+  assert.ok(iFeedback > iSup, 'supporters 分支插在 feedback 之前');
+  assert.match(clickSource.slice(iSup, iFeedback), /openSupportersModal\(\)/, '命中即开名单弹窗');
+  let handler;
+  let supOpens = 0, contactOpens = 0, pluginCalls = 0;
+  const context = {
+    panel: {
+      addEventListener: (_, fn) => { handler = fn; },
+      classList: { remove: () => {} },
+      querySelector: () => ({ scrollTop: 0 }),
+    },
+    window: {},   // 能力帧缺省桩：委托层零请求，能力判定在弹窗内部
+    openContactSupportModal: () => { contactOpens++; },
+    openSupportersModal: () => { supOpens++; },
+    syncSettingsScroll: () => {},
+    pluginRequest: () => { pluginCalls++; },
+  };
+  vm.runInNewContext(clickSource, context);
+  handler({ target: { closest: sel => sel === '.zu-settings-supporters' ? {} : null } });
+  assert.equal(supOpens, 1);
+  assert.equal(contactOpens, 0, '一次点击只开名单弹窗');
+  assert.equal(pluginCalls, 0, '委托分支零请求');
+  handler({ target: { closest: sel => sel === '.zu-settings-contact' ? {} : null } });
+  assert.equal(contactOpens, 1, 'contact 分支不受影响');
+  assert.equal(supOpens, 1);
+});

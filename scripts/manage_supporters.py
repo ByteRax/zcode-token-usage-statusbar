@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""维护者鸣谢名单 CLI：本地编辑与校验公开支持者快照（supporters.json）。
+
+仅维护者本机工具，不随插件分发、不联网、不 push、不保存任何支付相关字段
+（快照字段白名单就 4 个：id/anonymous/name/month，多余输入一律报错）。真实
+名单必须逐人获得公开授权后才可加入：先私下确认展示名、是否匿名、是否公开
+支持月份；未授权不入名单，匿名条目 name/month 全 null；授权话术全文见
+specs/supporters.md「隐私与授权」一节。schema 与版本链规则同见该规格「数据
+契约」；发布流程（prepare 产出候选 → 人工复核 → 手动提交 supporters-data
+分支）见同文件「维护者运营」。
+
+写操作纪律：所有变更先在内存构造结果对象并完整校验（含 revision 链规则），
+校验失败不落盘；落盘走 tmp+rename 原子替换。时钟全部走可注入参数（main 的
+now），测试固定时钟防午夜/时区翻转假红。
+"""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unicodedata
+import uuid
+
+MAX_BYTES = 256 * 1024
+MAX_ROWS = 1000
+MAX_NAME = 48  # 码点数，不是 UTF-16 单元
+MAX_SAFE = 9007199254740991
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+ROOT_KEYS = {"schemaVersion", "revision", "updatedAt", "supporters"}
+ROW_KEYS = {"id", "anonymous", "name", "month"}
+ROW_KEY_ORDER = ("id", "anonymous", "name", "month")
+# 名字禁 Cc/Cf/Cs/Zl/Zp，豁免 U+200D ZWJ（emoji 合成序列合法）。
+FORBIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
+ZWJ = "\u200d"
+
+
+class SupportersError(ValueError):
+    """校验/操作失败；消息只给原因类别，不回显输入内容。"""
+
+
+def require(condition, message):
+    if not condition:
+        raise SupportersError(message)
+
+
+def unique(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj, "duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def reject_constant(value):
+    raise SupportersError("non-finite JSON number")
+
+
+def utc_stamp(now=None):
+    moment = now or dt.datetime.now(dt.timezone.utc)
+    require(moment.tzinfo is not None, "clock must be timezone-aware")
+    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_snapshot(path):
+    """读快照：256KiB 上限、UTF-8、重复键与非有限数直接拒（错误不回显内容）。"""
+    path = Path(path)
+    require(not path.is_symlink() and path.is_file(), "not a readable snapshot file")
+    with path.open('rb') as stream:
+        raw = stream.read(256 * 1024 + 1)   # 截断读：超限大文件不全量进内存（A7 审查，参考实现同款）
+    require(len(raw) <= MAX_BYTES, "snapshot exceeds 256 KiB")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SupportersError("snapshot is not valid UTF-8") from None
+    try:
+        return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
+    except json.JSONDecodeError:
+        raise SupportersError("snapshot is not valid JSON") from None
+
+
+def check_name(name):
+    require(isinstance(name, str) and 1 <= len(name) <= MAX_NAME and name == name.strip(),
+            "invalid supporter name (length or surrounding whitespace)")
+    require(unicodedata.normalize("NFC", name) == name, "supporter name must be NFC")
+    for char in name:
+        require(char not in "<>" and (unicodedata.category(char) not in FORBIDDEN_CATEGORIES
+                                      or char == ZWJ),
+                "forbidden character in supporter name")
+
+
+def clean_name(value):
+    """CLI 入口名归一：NFC 归一并去首尾空白，再按全部语义规则校验。"""
+    require(isinstance(value, str), "invalid supporter name (length or surrounding whitespace)")
+    name = unicodedata.normalize("NFC", value).strip()
+    check_name(name)
+    return name
+
+
+def canonical_uuid(value=None):
+    """缺省自动 uuid4；传入值必须 UUIDv4，返回小写规范形。"""
+    if value is None:
+        return str(uuid.uuid4())
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise SupportersError("supporter id must be a UUIDv4") from None
+    require(parsed.version == 4, "supporter id must be a UUIDv4")
+    return str(parsed)
+
+
+def canonical(data):
+    """按 schema 键序重建（根 4 键、行 4 键），保证写盘字节形态稳定。"""
+    return {
+        "schemaVersion": data["schemaVersion"],
+        "revision": data["revision"],
+        "updatedAt": data["updatedAt"],
+        "supporters": [{key: row[key] for key in ROW_KEY_ORDER} for row in data["supporters"]],
+    }
+
+
+def validate(data, previous=None, now=None):
+    """完整语义校验 + 版本链对拍，返回公开条目数；失败抛 SupportersError。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    require(isinstance(data, dict) and set(data) == ROOT_KEYS, "invalid root fields")
+    require(type(data["schemaVersion"]) is int and data["schemaVersion"] == 1,
+            "unsupported schemaVersion")
+    revision = data["revision"]
+    require(type(revision) is int and 0 <= revision <= MAX_SAFE, "invalid revision")
+    stamp = data["updatedAt"]
+    require(isinstance(stamp, str) and STAMP_RE.fullmatch(stamp), "invalid updatedAt format")
+    moment = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    require(moment <= now + dt.timedelta(minutes=5), "updatedAt is in the future")
+    rows = data["supporters"]
+    require(isinstance(rows, list) and len(rows) <= MAX_ROWS, "invalid supporters list")
+    require(revision != 0 or not rows, "revision zero is reserved for the empty seed")
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == ROW_KEYS, "invalid supporter fields")
+        entry_id = row["id"]
+        require(isinstance(entry_id, str) and UUID_RE.fullmatch(entry_id),
+                "invalid supporter id (UUIDv4 required)")
+        require(entry_id not in seen, "duplicate supporter id")
+        seen.add(entry_id)
+        require(type(row["anonymous"]) is bool, "invalid anonymous flag")
+        if row["anonymous"]:
+            require(row["name"] is None and row["month"] is None,
+                    "anonymous record must have null name and month")
+        else:
+            check_name(row["name"])
+            month = row["month"]
+            if month is not None:
+                require(isinstance(month, str) and MONTH_RE.fullmatch(month),
+                        "invalid month format")
+                require(int(month[:4]) >= 1 and month <= stamp[:7], "month after updatedAt month")
+    if previous is not None:
+        validate(previous, now=now)
+        require(revision >= previous["revision"], "revision rollback")
+        require(revision != previous["revision"] or data == previous,
+                "same revision with different content")
+        require(revision == previous["revision"] or stamp >= previous["updatedAt"],
+                "updatedAt rollback")
+    return len(rows)
+
+
+def write_atomic(path, data):
+    """候选/工作副本统一 tmp+rename 原子落盘；失败清理 tmp、旧文件不动。"""
+    path = Path(path)
+    text = json.dumps(canonical(data), ensure_ascii=False, indent=2) + "\n"
+    handle, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def bump(data, now):
+    """变更收尾：revision +1、updatedAt=当前 UTC 秒，完整校验后才允许落盘。"""
+    old_revision = data["revision"]
+    data["revision"] = old_revision + 1
+    data["updatedAt"] = utc_stamp(now)
+    validate(data, now=now)
+    return old_revision
+
+
+def cmd_init(args, now):
+    seed = {"schemaVersion": 1, "revision": 0, "updatedAt": utc_stamp(now), "supporters": []}
+    validate(seed, now=now)
+    write_atomic(args.out, seed)
+    print(f"init: revision 0, updatedAt {seed['updatedAt']}, 0 entries")
+    print(f"wrote: {args.out}")
+
+
+def cmd_add(args, now):
+    require(not (args.name is not None and args.anonymous), "anonymous record takes no name")
+    data = load_snapshot(args.file)
+    row_id = canonical_uuid(args.id)
+    require(all(row["id"] != row_id for row in data["supporters"]), "duplicate supporter id")
+    if args.anonymous:
+        require(args.month is None, "anonymous record takes no month")
+        row = {"id": row_id, "anonymous": True, "name": None, "month": None}
+    else:
+        require(args.name is not None, "add requires --name or --anonymous")
+        require(args.month is None or MONTH_RE.fullmatch(args.month), "invalid month format")
+        row = {"id": row_id, "anonymous": False, "name": clean_name(args.name),
+               "month": args.month}
+    old_count = len(data["supporters"])
+    data["supporters"].append(row)
+    old_revision = bump(data, now)
+    write_atomic(args.file, data)
+    print(f"add: {old_count} → {old_count + 1} entries; id {row_id[:8]}…; "
+          f"revision {old_revision} → {data['revision']}")
+    print(f"updatedAt: {data['updatedAt']}")
+    print(f"wrote: {args.file}")
+
+
+def cmd_edit(args, now):
+    data = load_snapshot(args.file)
+    row_id = canonical_uuid(args.id)
+    target = next((row for row in data["supporters"] if row["id"] == row_id), None)
+    require(target is not None, "supporter id not found")
+    old_count = len(data["supporters"])
+    candidate = dict(target)
+    if args.anonymous:
+        require(args.name is None, "anonymous record takes no name")
+        require(args.month is None and not args.month_clear,
+                "anonymous record takes no month")
+        candidate.update(anonymous=True, name=None, month=None)
+    else:
+        candidate["anonymous"] = False
+        if args.name is not None:
+            candidate["name"] = clean_name(args.name)
+        if args.month is not None:
+            require(MONTH_RE.fullmatch(args.month), "invalid month format")
+            candidate["month"] = args.month
+        elif args.month_clear:
+            candidate["month"] = None
+    rows = [candidate if row is target else row for row in data["supporters"]]
+    require(rows != data["supporters"], "nothing to change")
+    data["supporters"] = rows
+    old_revision = bump(data, now)
+    write_atomic(args.file, data)
+    print(f"edit: {old_count} → {old_count} entries; id {row_id[:8]}…; "
+          f"revision {old_revision} → {data['revision']}")
+    print(f"updatedAt: {data['updatedAt']}")
+    print(f"wrote: {args.file}")
+
+
+def cmd_remove(args, now):
+    data = load_snapshot(args.file)
+    row_id = canonical_uuid(args.id)
+    old_count = len(data["supporters"])
+    rows = [row for row in data["supporters"] if row["id"] != row_id]
+    require(len(rows) != old_count, "supporter id not found")
+    data["supporters"] = rows
+    old_revision = bump(data, now)
+    write_atomic(args.file, data)
+    print(f"remove: {old_count} → {old_count - 1} entries; id {row_id[:8]}…; "
+          f"revision {old_revision} → {data['revision']}")
+    print(f"updatedAt: {data['updatedAt']}")
+    print(f"wrote: {args.file}")
+
+
+def cmd_validate(args, now):
+    try:
+        data = load_snapshot(args.snapshot)
+        previous = load_snapshot(args.previous) if args.previous else None
+        count = validate(data, previous=previous, now=now)
+    except SupportersError as error:
+        print(f"INVALID: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, TypeError, RecursionError, UnicodeError):
+        print("INVALID: snapshot not readable or malformed", file=sys.stderr)
+        return 1
+    print(f"VALID: {count} public entries")
+    return 0
+
+
+def cmd_prepare(args, now):
+    data = load_snapshot(args.file)
+    count = validate(data, now=now)
+    write_atomic(args.out, data)
+    print(f"prepare: wrote {args.out}")
+    print(f"entries: {count}; revision {data['revision']}; "
+          f"next revision: {data['revision'] + 1}; updatedAt {data['updatedAt']}")
+
+
+def main(argv=None, now=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init", help="write an empty revision-0 seed workbook")
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("add", help="append one authorized supporter row")
+    p.add_argument("--file", type=Path, required=True)
+    p.add_argument("--name", help="display name (NFC-normalized, trimmed, <=48 code points)")
+    p.add_argument("--anonymous", action="store_true", help="force name/month to null")
+    p.add_argument("--month", help="public support month YYYY-MM (optional)")
+    p.add_argument("--id", help="UUIDv4; defaults to a fresh uuid4")
+    p = sub.add_parser("edit", help="change one row by id")
+    p.add_argument("--file", type=Path, required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--name", help="display name (NFC-normalized, trimmed, <=48 code points)")
+    p.add_argument("--anonymous", action="store_true", help="force name/month to null")
+    p.add_argument("--month", help="public support month YYYY-MM (optional)")
+    p.add_argument("--month-clear", action="store_true", help="set month back to null")
+    p = sub.add_parser("remove", help="retract one row by id (full-snapshot replace)")
+    p.add_argument("--file", type=Path, required=True)
+    p.add_argument("--id", required=True)
+    p = sub.add_parser("validate", help="full semantic validation, optionally against a previous snapshot")
+    p.add_argument("snapshot", type=Path)
+    p.add_argument("--previous", type=Path, help="published snapshot to check the revision chain against")
+    p = sub.add_parser("prepare", help="validate and atomically write a review candidate snapshot")
+    p.add_argument("--file", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "init":
+            cmd_init(args, now)
+        elif args.command == "add":
+            cmd_add(args, now)
+        elif args.command == "edit":
+            cmd_edit(args, now)
+        elif args.command == "remove":
+            cmd_remove(args, now)
+        elif args.command == "validate":
+            return cmd_validate(args, now)
+        else:
+            cmd_prepare(args, now)
+        return 0
+    except (SupportersError, OSError, ValueError, TypeError, RecursionError, UnicodeError) as error:
+        print(f"manage_supporters: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "updatedAt": "2026-12-07T13:00:00Z",
+  "supporters": [
+    {
+      "id": "not-a-uuid",
+      "anonymous": false,
+      "name": "a",
+      "month": null
+    }
+  ]
+}
