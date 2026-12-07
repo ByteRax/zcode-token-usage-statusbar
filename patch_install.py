@@ -227,38 +227,6 @@ def _win_asar_in_use(path):
         return False
 
 
-APP_MGMT_PROMPT_STATE = "asar-app-mgmt-prompt.state"
-APP_MGMT_PROMPT_COOLDOWN = 24 * 3600.0
-
-
-def _macos_open_app_management():
-    """TCC「App Management」拦截后的新手通道：直接把系统设置开到 ZCode 开关所在页
-    （x-apple.systempreferences 深链；最坏落在邻近安全页，开关就在同屏），用户只剩
-    拨一下。24 小时限频（状态记 RUNTIME，bundle 外安全区），任何失败静默——指引
-    通道绝不反过来制造问题。"""
-    if not IS_MAC:
-        return
-    state = RUNTIME / APP_MGMT_PROMPT_STATE
-    try:
-        last = float(state.read_text(encoding="utf-8").strip() or 0)
-    except (OSError, ValueError):
-        last = 0.0
-    if time.time() - last < APP_MGMT_PROMPT_COOLDOWN:
-        return
-    try:
-        RUNTIME.mkdir(parents=True, exist_ok=True)
-        state.write_text("%.3f\n" % time.time(), encoding="utf-8")
-        subprocess.run(["open", "x-apple.systempreferences:com.apple.preference.security?App_Management"],
-                       check=False, capture_output=True, timeout=15)
-        _notify_desktop(
-            "RaxBox",
-            L("已为你打开系统设置：把列表里 ZCode 的开关打开，功能就完整了。",
-              "Settings is open: turn on the ZCode switch to finish."),
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
 def _macos_reseal_after_write():
     """macOS：改写 asar 必然破坏 Developer ID 的资源封条；更新器刚换下的 bundle 带着隔
     离/来源标记（provenance，系统保护属性清不掉），首次启动会被 Gatekeeper 判「已损坏，
@@ -293,7 +261,6 @@ def _macos_reseal_after_write():
                     f"(macOS re-sign failed ({res.stderr.decode('utf-8', 'replace').strip()[:160]}); "
                     f"if launch reports damage, use System Settings → Privacy & Security → Open Anyway once.)"),
                   file=sys.stderr)
-            _macos_open_app_management()
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -2106,7 +2073,10 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
             print(L(f"若弹出了监控窗口请勿关闭；没有窗口或已关闭时，可手动执行：\"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\"",
                     f"keep any monitor window open; with no window or after closing it, run manually: \"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\""))
             if IS_MAC and isinstance(e, PermissionError):
-                _macos_open_app_management()   # v684：App Management 拦截的新手通道，24h 限频
+                print(L("macOS 上这通常是「App Management」权限未开：在 系统设置 → 隐私与安全性 → "
+                        "App Management 打开 ZCode 后重试即可。",
+                        "On macOS this usually means the App Management permission is off: enable ZCode "
+                        "under System Settings → Privacy & Security → App Management, then retry."))
             launch_monitor(time.time())
             return False
     try:

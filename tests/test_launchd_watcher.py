@@ -916,9 +916,6 @@ class MacosResealTests(unittest.TestCase):
         self.pi = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.pi)
         self.pi.set_target(self.asar)
-        self.runtime = self.root / "runtime"
-        self.runtime.mkdir()
-        self.pi.set_runtime(self.runtime)   # 指引通道的状态文件必须落临时区，不碰真实仓库
 
     def test_skipped_when_not_macos(self):
         with mock.patch.object(self.pi, "IS_MAC", False), \
@@ -984,6 +981,22 @@ class MacosResealTests(unittest.TestCase):
     def test_silent_on_tool_failure(self):
         with mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no codesign")):
             self.pi._macos_reseal_after_write()   # 不抛异常即通过
+
+    def test_resign_failure_prints_hint_without_notify_or_deeplink(self):
+        """v684 弹窗引导拆除回归钉（变异审查 M2 杀手）：重签失败只留 stderr 提示，
+        不得复活 App Management 通知/深链——subprocess 恰好 4 次（xattr 探测/清标记/
+        codesign verify/codesign force），无第 5 次 open，_notify_desktop 零调用。"""
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        verify_fail = mock.Mock(returncode=1, stderr=b"seal broken")
+        resign_fail = mock.Mock(returncode=1, stderr=b"replace failed")
+        notify = mock.Mock()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, verify_fail, resign_fail]) as m_run, \
+             mock.patch.object(self.pi, "_notify_desktop", notify):
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(m_run.call_count, 4)
+        notify.assert_not_called()
 
 
 class LoaderSwapTests(unittest.TestCase):
@@ -1095,37 +1108,6 @@ class LoaderSwapTests(unittest.TestCase):
         self.assertIsInstance(req["id"], str)
         self.assertGreater(req["createdAt"], 1e12,
                            "createdAt 必须是毫秒（与 JS Date.now() 同单位；v684 审查 BLOCKER 单位断裂）")
-
-    def test_app_mgmt_guidance_opens_once_per_cooldown(self):
-        state = self.runtime / self.pi.APP_MGMT_PROMPT_STATE
-        opener = mock.Mock(returncode=0)
-        notify = mock.Mock()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", return_value=opener) as m_run, \
-             mock.patch.object(self.pi, "_notify_desktop", notify):
-            self.pi._macos_open_app_management()
-            self.pi._macos_open_app_management()   # 24h 冷却内第二次：不再打扰
-        self.assertEqual(m_run.call_count, 1)
-        self.assertEqual(m_run.call_args.args[0][:2], ["open", "x-apple.systempreferences:com.apple.preference.security?App_Management"])
-        self.assertEqual(notify.call_count, 1)
-        self.assertTrue(state.is_file())
-        # 冷却过后恢复指引
-        state.write_text("%.3f" % (self.pi.time.time() - self.pi.APP_MGMT_PROMPT_COOLDOWN - 1), encoding="utf-8")
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", return_value=opener) as m_run2, \
-             mock.patch.object(self.pi, "_notify_desktop", notify):
-            self.pi._macos_open_app_management()
-        self.assertEqual(m_run2.call_count, 1)
-
-    def test_app_mgmt_guidance_skipped_on_non_macos_and_silent_on_failure(self):
-        with mock.patch.object(self.pi, "IS_MAC", False), \
-             mock.patch.object(self.pi.subprocess, "run") as m_run:
-            self.pi._macos_open_app_management()
-        m_run.assert_not_called()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no open")):
-            self.pi._macos_open_app_management()   # 打不开设置页也不抛：指引通道绝不制造新问题
-
 
 if __name__ == "__main__":
     unittest.main()
