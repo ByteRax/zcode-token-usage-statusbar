@@ -32,6 +32,8 @@
     "specs/session-assets-ui.md",
     "specs/session-assets-actions.md",
     "specs/ui-design-system.md",
+    "specs/raxbox-performance.md",
+    "docs/performance/raxbox-performance-baseline.md",
     "docs/rules/**"
   ],
   "full_fallback_globs": [
@@ -1214,6 +1216,27 @@
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的视图页：页面源码分片、拼接构建器、插件目录内的生成物、界面分册与离线夹具（DOM 桩与假宿主桥）；受 UI 棘轮约束，改页面必须过逐字节一致与构建器登记"
+    },
+    {
+      "id": "fam_perf",
+      "dependency_group": "perf",
+      "source_globs": [
+        "tests/helpers/perf_fixture.py",
+        "tests/helpers/perf_scenarios.json",
+        "tests/perf-hud-bench.cjs",
+        "specs/raxbox-performance.md",
+        "docs/performance/raxbox-performance-baseline.md"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/perf-hud-*.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_perf_*.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "RaxBox Performance 性能域：合成库夹具、手算期望值、打开延迟基准工具与冒烟守护、规格和基线文档（规格钉着夹具事实与旧出口 golden，改规格或基线要跑对账测试）"
     }
   ]
 }

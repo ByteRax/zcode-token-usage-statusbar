@@ -84,6 +84,17 @@ python3 -B tests/speed-slot-live-probe.py --watch 60   # 真实对话进行时�
 
 `--watch N` 是持续观察模式：在 ZCode 窗口可见、对话正在进行时运行，页面侧脚本（`tests/speed-slot-live-watch.js`）每 100ms 读一次每条状态条的速度格，按与速度格自身宽度无关的布局签名归组，报告同组宽度是否恒定、数值是否越界、格面切换序列与各态停留时长下界、同可用宽度下的档位来回次数。只读，到时自停并清掉定时器（Python 一侧被中断时页面侧最多再跑到 N 秒上限后自停）；只观察调试口列出的第一个页面目标，多窗口时是其中一个窗口里的全部状态条。退出码 0 通过（采到可量样本、格面发生过变化、无异常）/ 1 异常 / 2 连不上或观察中断 / 3 观察期间没有可量样本或格面从未变化（例如窗口隐藏、会话空闲），3 不算通过。判定函数的隔离回归在 `tests/test_speed_slot_live_probe.py`。
 
+## 浮层打开延迟基准（RaxBox Performance）
+
+```bash
+node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 10000 --hover-delay 0   --json /tmp/v3.json
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 10000 --json /tmp/hud.json   # 性能 HUD 实现后
+```
+
+同一条真实数据链：合成库（`tests/helpers/perf_fixture.py`）→ 真实 `zusage.py json` 快照 → 隔离 Chromium 里的真实 `overlay.js`。量悬停门槛之外的渲染延迟（DOM 可见与其后首帧，P50 / P95）、页面节点数、开合 50 次前后的监听数与堆、空闲段的定时器回调与脚本、布局耗时。悬停门槛与渲染分开记，先预热再取样。数字只作同机多轮对比，不作预算判定：量的是隔离页面，没有宿主、主进程域与常驻 Python，延迟不含光栅化与合成。没有 Chromium 的机器上退出码 2。`--smoke` 只跑一次打开，供默认回归里的冒烟用例（`tests/perf-hud-bench.test.cjs`）确认工具没坏；它不断言任何延迟数字。基线数字与口径见 [基线记录](../docs/performance/raxbox-performance-baseline.md)，预算见[性能域规格](../specs/raxbox-performance.md)。
+
+合成库夹具的冻结事实、手算期望值与旧出口 golden 在 `tests/test_perf_fixture.py`。
+
 ## 设置面板交互
 
 ```bash
