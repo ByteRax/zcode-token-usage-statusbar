@@ -75,6 +75,6 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
-  assert.match(S06, /var VERSION = "v671";/, 'VERSION 随批次顺延（v662 统计卡瓦片栅格，v663 每日巡检修复批，v664 统计卡表体内滚帽提至窗口档，v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 合并后审查修复批，v671 宠物环境预览轮播与七类观感重做）');
+  assert.match(S06, /var VERSION = "v672";/, 'VERSION 随批次顺延（v662 统计卡瓦片栅格，v663 每日巡检修复批，v664 统计卡表体内滚帽提至窗口档，v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 合并后审查修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色）');
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
 });
