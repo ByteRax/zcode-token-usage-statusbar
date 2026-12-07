@@ -233,3 +233,15 @@ test("dispatch chain wires the action (whitelist contract)", () => {
   assert.ok(dispatch.includes("setAutoResetCardPrefs"), "分发调用处理器");
   assert.ok(dispatch.includes("setAutoResetCardPrefs(req.patch, wc, req.requestId)"), "回执必须传 req.requestId（裸 requestId 在轮询作用域不存在，实测无回执挂死等待确认）");
 });
+
+test("expire_gate_mode accepts or/and and rejects invalid values", async () => {
+  const okAnd = run({ expire_gate_mode: "and", min_used_percent: 95 });
+  await okAnd.done();
+  assert.equal(okAnd.calls.replies[0].ok, true);
+  assert.equal(okAnd.calls.updates[0].changes.auto_reset_card.expire_gate_mode, "and");
+
+  const badMode = run({ expire_gate_mode: "xor", min_used_percent: 95 });
+  await badMode.done();
+  assert.equal(badMode.calls.replies[0].ok, false);
+  assert.equal(badMode.calls.updates.length, 0);
+});

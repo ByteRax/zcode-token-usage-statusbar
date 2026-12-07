@@ -2688,18 +2688,20 @@ function clampAutoInt(v, lo, hi, def) {
  * 旧规则（只在卡临期时生效）下的 1~49 若照搬，升级后会在已用个位数时把卡烧掉——存量低值配置
  * 按阈值损坏 fail-closed 暂停并在面板提示，改到 50~100 保存即恢复。 */
 function normalizeAutoResetCfg(raw) {
-  const out = { enabled: false, minUsedPercent: 95,
-    maxCardExpireMin: 720, cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // 默认 95/720（2026-12-06 回放模拟：单张卡均值 95%、两张同刻到期合计 191%、作废率 0）
+  const out = { enabled: false, minUsedPercent: 98,
+    maxCardExpireMin: 30, expireGateMode: "and", cooldownMin: 10, highWaterPollSec: 60, thresholdsValid: true, configError: "" };   // 默认 98/30/and（默认且模式：只动 30 分钟内临期卡）
   if (raw === null || raw === undefined) return out;
   if (typeof raw !== "object") return Object.assign(out, { configError: "auto_reset_card not an object", thresholdsValid: false });
   out.enabled = raw.enabled === true;
   const bad = (v, lo, hi) => v !== undefined && v !== null &&
     (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < lo || v > hi);
+  const badGate = raw.expire_gate_mode !== undefined && raw.expire_gate_mode !== null &&
+    raw.expire_gate_mode !== "or" && raw.expire_gate_mode !== "and";
   /* max_card_expire_min 下限为 1（「卡到期少于」原 0=不限 的语义随用户拍板移除）。存量配置里的 0 属阈值损坏，
    * 走 fail-closed 暂停并在状态行提示——绝不静默钳成 1 分钟（那会让卡只剩 <1 分钟才触发、功能悄悄失灵）。 */
   /* min_reset_remain_min（「距重置超过」）已整键移除（12-05 用户拍板）——存量配置里的残留键不读取、不判损坏（引擎直接无视），
    * 参数保存时由主进程写动作顺带清掉（同 dry_run 先例）。 */
-  if (bad(raw.min_used_percent, AUTO_MIN_USED_PERCENT, 100) || bad(raw.max_card_expire_min, 1, 43200)) {
+  if (bad(raw.min_used_percent, AUTO_MIN_USED_PERCENT, 100) || bad(raw.max_card_expire_min, 1, 43200) || badGate) {
     out.thresholdsValid = false;
     out.configError = "threshold invalid";
   }
@@ -2711,8 +2713,9 @@ function normalizeAutoResetCfg(raw) {
     out.thresholdsValid = false;
     out.configError = "dry_run removed";
   }
-  out.minUsedPercent = clampAutoInt(raw.min_used_percent, AUTO_MIN_USED_PERCENT, 100, 95);
-  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 720);
+  out.minUsedPercent = clampAutoInt(raw.min_used_percent, AUTO_MIN_USED_PERCENT, 100, 98);
+  out.maxCardExpireMin = clampAutoInt(raw.max_card_expire_min, 1, 43200, 30);
+  out.expireGateMode = raw.expire_gate_mode === "or" ? "or" : "and";
   out.cooldownMin = clampAutoInt(raw.cooldown_min, 1, 300, 10);
   out.highWaterPollSec = clampAutoInt(raw.high_water_poll_sec, 30, 600, 60);
   return out;
@@ -2800,10 +2803,11 @@ function evaluateAutoReset(input) {
   if (!(resetRemainMs > 0)) return { ok: false, reason: "reset_passed" };
   const cardRemainMs = autoFirstCardRemainMs(r.cards, t);
   if (cardRemainMs === null) return { ok: false, reason: "no_card" };
+  const inExpireGate = cardRemainMs < c.maxCardExpireMin * 60000;
   let via = "";
-  if (fh.percent >= c.minUsedPercent) via = "used";
+  if (fh.percent >= c.minUsedPercent && (c.expireGateMode !== "and" || inExpireGate)) via = "used";
   else if (fh.percent >= AUTO_MIN_GAIN_PERCENT) {
-    if (cardRemainMs < c.maxCardExpireMin * 60000 && resetRemainMs <= AUTO_END_MS) via = "end";
+    if (inExpireGate && resetRemainMs <= AUTO_END_MS) via = "end";
     else if (cardRemainMs < AUTO_DEADLINE_MS) via = "deadline";
   }
   if (!via) return { ok: false, reason: "below_percent" };
@@ -2820,9 +2824,10 @@ function autoHighWaterPollMs(cfg, nowMs, percent, cards, blocked, cooldownActive
   const cardRemainMs = autoFirstCardRemainMs(cards, nowMs);
   if (cardRemainMs === null) return 0;   // 没有可用卡：没什么可等
   const resetRemainMs = typeof resetsAt === "number" && Number.isFinite(resetsAt) ? resetsAt - nowMs : NaN;
-  const nearEnd = resetRemainMs > 0 && resetRemainMs <= AUTO_END_MS + AUTO_POLL_LEAD_MS &&
-    cardRemainMs < cfg.maxCardExpireMin * 60000;
-  if (percent < Math.max(0, cfg.minUsedPercent - 8) && !nearEnd && cardRemainMs >= AUTO_DEADLINE_MS + AUTO_POLL_LEAD_MS) return 0;
+  const inExpireGate = cardRemainMs < cfg.maxCardExpireMin * 60000;
+  const nearUsed = (cfg.expireGateMode !== "and" || inExpireGate) && percent >= Math.max(0, cfg.minUsedPercent - 8);
+  const nearEnd = resetRemainMs > 0 && resetRemainMs <= AUTO_END_MS + AUTO_POLL_LEAD_MS && inExpireGate;
+  if (!nearUsed && !nearEnd && cardRemainMs >= AUTO_DEADLINE_MS + AUTO_POLL_LEAD_MS) return 0;
   return Math.max(AUTO_POLL_FLOOR_MS, Math.min(cfg.highWaterPollSec * 1000, TTL_MS));   // 地板须随配置下限：写死 60s 会让 30s 成为假开关
 }
 
@@ -4305,7 +4310,7 @@ function createQuotaClient(opts) {
       const raw = obj && typeof obj === "object" ? obj.auto_reset_card : null;
       if (!raw || typeof raw !== "object") return null;
       const out = {};
-      for (const k of ["min_used_percent", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {   // min_reset_remain_min 随参数移除
+      for (const k of ["min_used_percent", "max_card_expire_min", "expire_gate_mode", "cooldown_min", "high_water_poll_sec"]) {   // min_reset_remain_min 随参数移除
         if (raw[k] !== undefined) out[k] = raw[k];
       }
       return out;
@@ -4523,7 +4528,7 @@ function createQuotaClient(opts) {
        * 会让面板显示一个「看起来合法」的数、掩盖真实配置；原值（那个 0）配 configError 提示，
        * 用户一眼知道错在哪、改成合法值保存即可。 */
       cfg: cfg.configError ? autoRawCfg() : { min_used_percent: cfg.minUsedPercent,
-        max_card_expire_min: cfg.maxCardExpireMin, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
+        max_card_expire_min: cfg.maxCardExpireMin, expire_gate_mode: cfg.expireGateMode, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
       lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult, log: autoSt.log.slice() };
   }
 
