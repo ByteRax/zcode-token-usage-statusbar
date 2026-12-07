@@ -649,7 +649,7 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(tips.includes("Math.max(8, Math.min(Math.round(r.right - tw)"), "tip 左缘 8px 视口钳边缺失");
   const dom = read("06-instance-dom-and-styles.js");
   assert.equal((dom.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
-  assert.ok(/var VERSION = "v686";/.test(dom), "VERSION 未升 v686");
+  assert.ok(/var VERSION = "v687";/.test(dom), "VERSION 未升 v687");
 
   /* 台账末项＝VERSION 且代际号不重复：撞号顺延时只改 VERSION 漏改台账、或台账写成已占用的旧号，这里必红。
    * 只收文件头部的台账注释块（代码里别处的「* → vNNN」历史说明不算条目）；版本号后面是空格还是全角括号
@@ -658,7 +658,7 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(ledgerStart >= 0 && ledgerEnd > ledgerStart, "VERSION 台账注释块缺失");
   const ledgerVersions = Array.from(dom.slice(ledgerStart, ledgerEnd).matchAll(/^[ \t]*\* → (v[0-9]+(?:\.[0-9]+)*)(?![0-9.])/gm), (m) => m[1]);
   assert.ok(ledgerVersions.length > 0, "VERSION 台账条目缺失");
-  assert.equal(ledgerVersions[ledgerVersions.length - 1], "v686", "VERSION 台账末项须等于 VERSION");
+  assert.equal(ledgerVersions[ledgerVersions.length - 1], "v687", "VERSION 台账末项须等于 VERSION");
 
   assert.equal(new Set(ledgerVersions).size, ledgerVersions.length, "VERSION 台账代际号重复");
   assert.ok(dom.includes(".zusage-upd-note-tip .zu-un-body"), "tip 作用域样式缺失");

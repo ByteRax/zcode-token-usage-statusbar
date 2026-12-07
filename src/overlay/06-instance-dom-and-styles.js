@@ -540,8 +540,9 @@
      * → v684 更新后自动第二跳（opt-in 默认关）+ watcher 文案（2026-12-07 用户需求「点击更新后启动就变化」）：ZCode 更新器换完 app.asar 立刻自动重启，新实例可能赶在自愈落盘之前启动（状态栏缺席，需手动再启动一次；实测本机自愈全程约 1 秒，赛跑有胜率但无保证）。①patch_install.py：watch_heal 成功且客户端在跑（= 该实例启动早于自愈落盘）时，在 config.json heal_second_jump_enabled === true（缺省关，「自动修复后不替用户重启」明文规则的显式豁免）下原子落 asar-second-jump.json 标记（version/asar 归属/30 分钟新鲜度/60 秒未来偏斜门）并脱离式拉起 second-jump 等待器；等待器原子认领（os.replace 成 .claimed，并发第二个落空）后轮询判据——客户端全退→放弃（用户自己关了，下次启动自然带上）、在跑主进程全部启动于 healedAt 之后（5 秒 slack）→放弃（已带上注入）、~/.zcode/projects 会话静默 ≥300 秒才动作、30 分钟窗口内从未静默→过期；动作=桌面通知预告→温和退出（macOS AppleEvent quit / Windows taskkill 不带 /F / Linux SIGTERM，25 秒未退出即放弃）→按 install_monitor._maybe_relaunch 同款安全审查裸拉起（提权不拉起、exe 推导不出不拉起、不带任何 argv）→12 秒内确认新进程并通知，全程 [second-jump] 行写入 watcher 日志；②⚙ 面板「更新后自动重启以装载状态栏」开关五件套（06 行声明+状态行、00 启动态+supported、01 帧合并、09 勾选同步+乐观点击，远控页不渲染，旧主进程置灰提示重启），domain-settings setHealSecondJumpEnabled、inject-main heal-second-jump 动作路由+healSecondJumpEnabled 状态字段+同名 getter；③修正两处「约需十几秒」重打包文案（实测改为「通常一两秒；慢盘或杀软实时扫描下更久」）；④macOS Gatekeeper「已损坏」根因修复（4.2.0 更新实测复现+用户手动豁免后退出重启复验）：更新器换下的新包带 provenance（系统保护属性，用户态 xattr 清不掉），Resources 里新增的锁/暂存包/改写的 asar 任一项都破 Developer ID 封条，首启即被拒——自愈失败的尝试也落了锁与暂存包，更新器自动重启那一拍被弹窗挡死、语法自检子进程被 SIGKILL，用户被迫手动豁免；修复走「延迟注入」路线（用户拍板 B，弃重签优先）：watch_heal 在 macOS 且客户端未运行时整段静默让位（bundle 之外的 RUNTIME 状态也不写），注入交给 SessionStart 安装链——应用跑起来后胜利在先，落笔不再威胁首启，Windows/Linux 无此执法保持原路径；_macos_reseal_after_write 挂两处 asar 替换点之后（桥快路径+主替换）兜底：xattr 探测 bundle 无隔离/来源标记＝旧 bundle 破封条照常启动（4.1.2 全周期实证），不动厂商签名＝零钥匙串再认证；带标记才清隔离+codesign --verify（未破绝不动签名），再 --force --deep -s - ad-hoc 重签（bundle 结构门；工具失败仅提示手动豁免不阻塞；已知残留：带标记 bundle 每次更新后首次取凭据可能要一次钥匙串密码，重签换身份的固有代价）；⑤App Management 根治（loader 换名，用户拍板「现在继续做」）：TCC 拦截的根因＝动手的 Python 住在应用外的数据目录（系统眼里「别的应用在改应用」），而运行中的 ZCode 改自己的包＝自我更新语义零授权（宿主更新器同款）——_replace_pending 在 macOS 走 _try_loader_swap：RUNTIME 落 asar-swap-request.json（version/id/stage/target/size/createdAt 契约，25 秒等 ack），inject-main 热更节拍 consumeAsarSwapRequest 消费（originalFs 绕开 *.asar 归档感知 fs；归属门只认本进程 resourcesPath 的 app.asar；形状/新鲜度/尺寸门任一失败即 ack ok:false 撤请求不冒险），renameSync 完成换名后 ack 回显 id；Python 见 ok 即零授权完成替换且不再重签（零钥匙串成本），失败/超时回退直改＋自动打开 App Management 设置页指引；请求文件双方随手撤，防 loader 迟到双换。回归：SecondJump、MacosReseal、LoaderSwap 全套+inject-asar-swap 十例+watch_heal 让位门+变异审查补的边界用例+Windows 收尾用例补 IS_MAC 桩。编 v684：市场线 feat/market-nav-inject 已在途占用 v677–v682（含并入的 arc 记录弹框条目）、速度格角标批已占 v683（#778 已合入 main），按合入顺序取其后空位，并行在途批次撞号时按合入顺序顺延
      * → v685 行情线并入 v683 基线（纯记账）：分支相对 fork/main 的分片改动（v677~v682 各条）重录到 v683 基线之上，merge 使基线代际与本分支 VERSION 同为 v683，check_overlay_version 要求分片改动相对基线递增；无新增行为，界面与 v682⊕v683 集成构建一致。编 v685：本条原编 v684，与 update-heal 批（#779）撞号，按合入顺序顺延
      * → v686 鸣谢与支持（specs/supporters.md）：设置底栏新增「鸣谢与支持」入口（contact 后、feedback 前），独立名单弹窗复用 openMpShell 壳（九态视图/展开搜索分页/单层互切二维码弹窗）；远程公开名单按需只读取数（domain-supporters.cjs 新域 + supporters-get），二维码资产与展示零改动。编 v686：本条原编 v685，与行情线记账批撞号，按合入顺序顺延
+     * → v687 supporters 弹窗显隐压过规则：.zu-sup-* 的 display:flex/grid 类压过 [hidden] UA 规则，折叠态搜索框/分页钮真渲染常显——真机渲染验收抓到（vm 看不到计算样式）；补 .zu-sup-ov [hidden]{display:none!important}（.zu-cs-overview[hidden] 同款先例）+ 源码契约回归钉
      */
-    var VERSION = "v686";
+    var VERSION = "v687";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2015,7 +2016,11 @@
       /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
        * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）、
        * ≤460px 两列/≤340px 单列；壳基座 520px 宽/76vh max-height/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
-      ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
+      ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +
+      /* 显隐压过 UA：.zu-sup-filter/.zu-sup-pager/.zu-sup-more/.zu-sup-grid 的 display:flex/grid 类规则
+       * 会盖掉 [hidden] 的 UA display:none（.zu-cs-overview[hidden] 同款先例）——缺这条，折叠态
+       * 搜索框与分页钮在真渲染下常显（2026-12-07 真机渲染验收抓到，vm 测试看不到计算样式） */
+      ".zu-sup-ov [hidden]{display:none!important}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
       ".zu-sup-body{overflow:auto;min-height:0;display:flex;flex-direction:column}" +
       ".zu-sup-gratitude{padding:1px 0 14px}" +
       ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 3px);font-weight:650;line-height:1.45}" +
