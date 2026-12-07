@@ -658,7 +658,7 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(ledgerStart >= 0 && ledgerEnd > ledgerStart, "VERSION 台账注释块缺失");
   const ledgerVersions = Array.from(dom.slice(ledgerStart, ledgerEnd).matchAll(/^[ \t]*\* → (v[0-9]+(?:\.[0-9]+)*)(?![0-9.])/gm), (m) => m[1]);
   assert.ok(ledgerVersions.length > 0, "VERSION 台账条目缺失");
-  assert.equal(ledgerVersions[ledgerVersions.length - 1], "v683", "VERSION 台账末项须等于 VERSION");
+  assert.equal(ledgerVersions[ledgerVersions.length - 1], "v684", "VERSION 台账末项须等于 VERSION");
 
   assert.equal(new Set(ledgerVersions).size, ledgerVersions.length, "VERSION 台账代际号重复");
   assert.ok(dom.includes(".zusage-upd-note-tip .zu-un-body"), "tip 作用域样式缺失");
