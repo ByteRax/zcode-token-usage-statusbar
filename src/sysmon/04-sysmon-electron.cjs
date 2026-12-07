@@ -1050,16 +1050,29 @@ async function rcScanDirs(roots, opts) {
   let entries = 0;
   let stop = "";   // "" | "entries" | "deadline" | "aborted"
   const capped = () => stop !== "";
-  const addFile = (role, st) => {
-    const key = (st.dev || 0) + ":" + (st.ino || 0);
-    if (st.ino) { if (seenIno.has(key)) return; seenIno.add(key); }   // hardlink 只计一次
+  /* 文件身份键（hardlink 只计一次）：Stats.ino 是 Number。NTFS 的文件引用号常超过 2^53，Number 存不下精确值，
+   * 同批新建的相邻文件取整后会落到同一个键，被当成硬链接并掉——Windows 实测三个新文件里两个共用一个键，
+   * 目录字节数少算。ino 不是安全整数时改用 bigint stat 取精确身份；取不到就宁可不去做重（硬链接多算
+   * 也好过把不同文件并掉）。POSIX 上 ino 通常远小于 2^53，键与原先逐字节相同。 */
+  const fileKey = async (st, p) => {
+    if (!st.ino) return "";
+    if (Number.isSafeInteger(st.ino)) return (st.dev || 0) + ":" + st.ino;
+    try {
+      const b = p ? await F.lstat(p, { bigint: true }) : null;
+      if (b && typeof b.ino === "bigint") return b.dev + ":" + b.ino;
+    } catch (e) { /* 精确身份取不到：不做去重 */ }
+    return "";
+  };
+  const addFile = async (role, st, p) => {
+    const key = await fileKey(st, p);
+    if (key) { if (seenIno.has(key)) return; seenIno.add(key); }   // hardlink 只计一次
     if (typeof st.size === "number" && st.size > 0) { role.bytes += st.size; out.total += st.size; }
   };
   for (const r of kept) {   // 文件根：直接计大小
     if (!r.isFile) continue;
     entries++;
     if (entries > maxEntries) { stop = "entries"; break; }
-    addFile(roleOf(r.id, r.label), { size: r.size, dev: r.dev, ino: r.ino });
+    await addFile(roleOf(r.id, r.label), { size: r.size, dev: r.dev, ino: r.ino }, r.path);
   }
   const queue = [];
   for (const r of kept) if (!r.isFile) queue.push({ path: r.path, id: r.id, label: r.label, depth: 0 });
@@ -1095,7 +1108,7 @@ async function rcScanDirs(roots, opts) {
         queue.push({ path: full, id: task.id, label: task.label, depth: task.depth + 1 });
         continue;
       }
-      addFile(role, st || {});
+      await addFile(role, st || {}, full);
     }
   };
   while (queue.length && !capped()) {

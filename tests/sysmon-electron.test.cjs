@@ -126,6 +126,7 @@ test("cpu:electron 首拍 loading、次拍归一化 CPU 不重复除核数；四
     const s2 = await waitSample(client, "cpu:electron", s1.sampledAt);
     assert.equal(s2.state, "ok");
     assert.equal(EL.app.calls(), 2, "两拍共两次（同拍窗口内不重复调用）");
+    assert.equal(s2.values.counted, 3, "三个进程都有基线、都进了差分");
     const dtSec = (s2.sampledAt - s1.sampledAt) / 1000;
     const cores = os.cpus().length || 1;
     const expected = 10 / (dtSec * cores) * 100;   // ΣΔcumulativeCPUUsage = 6+4+0 = 10 秒
@@ -257,6 +258,54 @@ test("storage:electron 受控扫描：父子去重、符号链接不计、权限
     assert.equal(byId["userData-Cache"].bytes, 5, "符号链接不计");
     assert.equal(byId["userData-GPUCache"].quality, "partial");
     assert.equal(byId["crashDumps"].bytes, 3);
+  } finally { client.dispose(); elReset(); }
+});
+
+/* 文件身份键：Stats.ino 是 Number，NTFS 的文件引用号常超过 2^53（Windows 实测 146085512913584585），
+ * Number() 之后相邻几个文件会落到同一个值。原先直接拿 (dev, ino) 当键，不同的文件被当成硬链接并掉。 */
+test("storage:electron 文件身份键：ino 超过 2^53 的相邻文件不能被并成硬链接；真硬链接仍只计一次", async () => {
+  const tree = new Map();
+  treeDir(tree, null, "/lg");
+  const base = 146085512913584585n;
+  const asNumber = (big) => Number(big);   // base、base+1n、base+2n 的 Number() 是同一个值
+  assert.equal(asNumber(base), asNumber(base + 1n), "前提：夹具的三个 ino 在 Number 口径下无法区分");
+  treeFile(tree, "/lg", "a.log", 10, { ino: asNumber(base), inoBig: base });
+  treeFile(tree, "/lg", "b.log", 7, { ino: asNumber(base + 1n), inoBig: base + 1n });
+  treeFile(tree, "/lg", "hard.dat", 3, { ino: asNumber(base + 2n), inoBig: base + 1n });   // 与 b.log 同一个文件（硬链接）
+  const plain = fakeFs(tree);
+  EL.scanFs = Object.assign({}, plain, {
+    async lstat(p, opts) {
+      if (!(opts && opts.bigint)) return plain.lstat(p);
+      const n = tree.get(p) || null;
+      if (!n) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+      return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false, size: BigInt(n.size), dev: 2n, ino: n.inoBig };
+    },
+  });
+  EL.app = fakeApp([[proc(1, "Browser", Date.now() - 1000, 0, 0, 1)]], EL_PATHS);
+  const client = await runKeys(["storage:electron"]);
+  try {
+    const s = await waitSample(client, "storage:electron");
+    assert.equal(s.state, "ok");
+    assert.equal(s.value, 10 + 7, "a.log 与 b.log 是不同文件（各计一次）；hard.dat 与 b.log 是同一个文件（硬链接只计一次）");
+    const byId = {};
+    for (const row of s.detail.dirs) byId[row.id] = row;
+    assert.equal(byId["logs"].bytes, 17);
+  } finally { client.dispose(); elReset(); }
+});
+
+test("storage:electron 精确身份取不到时不做去重：ino 不是安全整数、又没有 bigint stat 可用 → 各文件都计", async () => {
+  const tree = new Map();
+  treeDir(tree, null, "/lg");
+  const unsafe = 146085512913584580;   // 不安全整数；夹具 fs 不认 bigint 选项
+  treeFile(tree, "/lg", "a.log", 10, { ino: unsafe });
+  treeFile(tree, "/lg", "b.log", 7, { ino: unsafe });
+  EL.app = fakeApp([[proc(1, "Browser", Date.now() - 1000, 0, 0, 1)]], EL_PATHS);
+  EL.scanFs = fakeFs(tree);
+  const client = await runKeys(["storage:electron"]);
+  try {
+    const s = await waitSample(client, "storage:electron");
+    assert.equal(s.state, "ok");
+    assert.equal(s.value, 17, "分不清是不是同一个文件时宁可多算，不把可能不同的文件并掉");
   } finally { client.dispose(); elReset(); }
 });
 
