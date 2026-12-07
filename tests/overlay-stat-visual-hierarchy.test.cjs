@@ -412,6 +412,28 @@ test('v550 范围胶囊里的「详情」图标按文字行盒垂直居中：四
   /* tools 变体不受影响：由上面的逐字节指纹用例锁定 */
 });
 
+test('v676 分析壳去圆角边框：四卡 .zu-ana 仅上分隔线、无左右下边、圆角 0、左右 10px 与扩展区同宽', { timeout: 20000 }, () => {
+  /* 12-07 用户规格（参考 Magpie 排行设计「去除模型排行边框」）：模型排行不再套独立圆角卡，
+   * 改与扩展区同节奏——上方分隔线 + 左右 10px 内边距。渲染级断言（真跑 statCompactStyle 的 style 串），
+   * 变异：改回四边 1px / 圆角 10px / 左右内边距 8px 任一项即红。tools 卡不在分析壳范围（零 .zu-ana 规则）。 */
+  for (const v of VARIANTS) {
+    const style = styleOf(renderStat(fixtureFor(v), v));
+    const sel = '.zu-stat-tip--' + v + ' .zu-ana{';
+    const i = style.indexOf(sel);
+    assert.ok(i >= 0, v + ' 分析壳规则在场');
+    const body = style.slice(i + sel.length, style.indexOf('}', i));
+    assert.match(body, /(?:^|;)border:0!important/, v + ' 四边无边框');
+    assert.match(body, /border-top:1px solid var\(--zu-ui-c-border,var\(--color-border,rgba\(128,128,128,\.25\)\)\)!important/, v + ' 上分隔线走边框 Token');
+    assert.match(body, /border-radius:0!important/, v + ' 无圆角');
+    assert.match(body, /padding:6px 10px 4px!important/, v + ' 左右内边距 10px（与 .zu-ins-ext 同宽对齐）');
+    assert.doesNotMatch(body, /border-radius:10px|border:1px solid/, v + ' 旧圆角卡形态不回归');
+  }
+  const ext = styleOf(renderStat(turnFixture(), 'turn'));
+  assert.match(ext, /\.zu-stat-tip--turn \.zu-ins-ext\{border-top:1px solid[^}]*padding:7px 10px 3px!important/, '扩展区同节奏（分隔线 + 左右 10px）作为对齐基准');
+  const tools = styleOf(renderStat(toolsPayload(), 'tools', { show: { tools: true } }));
+  assert.doesNotMatch(tools, /zu-ana\{/, 'tools 卡无分析壳规则');
+});
+
 test('v664 表体内滚帽：每个统计卡变体渲染出的 .tbody 规则都带 calc(100vh - 36px) 帽，项目卡不再单列', { timeout: 20000 }, () => {
   /* 12-07 用户规格「不超过窗口高度不出滚动条」：v331 项目卡的视口帽推广到全部统计卡变体，压过 06 基础
    * .tbody 规则的 60vh 帽。渲染级断言（真跑 statCompactStyle 的 style 串），不只锁源码。
