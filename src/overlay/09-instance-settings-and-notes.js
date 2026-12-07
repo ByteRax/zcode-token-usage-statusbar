@@ -1524,7 +1524,7 @@
       };
       var bodyHtml = '<div class="zu-sup-body">' +
         /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字感谢行；副行移至底栏（.zu-sup-foot-line） */
-        '<div class="zu-sup-gratitude"><span class="zu-sup-hero-ico" aria-hidden="true">' + zuIcon("heart", 30) + '</span><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong></div>' +
+        '<div class="zu-sup-gratitude"><span class="zu-sup-hero-ico" aria-hidden="true">' + zuIcon("heart", 30) + '</span><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong><p class="zu-sup-hero-sub">' + L("因为有你们，开源之路不再孤单。", "Because of you, the open-source road is never lonely.") + '</p></div>' +
         '<div class="zu-sup-rule" aria-hidden="true"></div>' +
         '<div class="zu-sup-listhead"><strong>' + L("支持者名单", "Supporters list") + '</strong><span class="zu-sup-metarow"><span class="zu-sup-count" hidden></span>' +
         '<button type="button" class="zu-sup-refresh" aria-label="' + L("刷新名单", "Refresh list") + '" title="' + L("刷新名单", "Refresh list") + '">' + zuIcon("refresh", 14) + '</button></span></div>' +
@@ -1704,15 +1704,11 @@
           statusEl.hidden = false;
           statusEl.classList.remove("zu-sup-status-warn");
           statusEl.textContent = L("正在刷新，保留已有名单…", "Refreshing · keeping the current list…");
-        } else if (supView.kind === "ready") {
+        } else if (supView.kind === "ready" && supView.stale) {
+          /* 「更新于」日期行已按用户指定移除（2026-12-08）：仅在离线缓存/刷新中时状态行才出现 */
           statusEl.hidden = false;
-          if (supView.stale) {
-            statusEl.classList.add("zu-sup-status-warn");
-            statusEl.textContent = L("离线缓存 · 最近检查 ", "Cached offline · last checked ") + supDatePart(supView.checkedAt);
-          } else {
-            statusEl.classList.remove("zu-sup-status-warn");
-            statusEl.textContent = L("更新于 ", "Updated ") + supDatePart(supView.updatedAt);
-          }
+          statusEl.classList.add("zu-sup-status-warn");
+          statusEl.textContent = L("离线缓存 · 最近检查 ", "Cached offline · last checked ") + supDatePart(supView.checkedAt);
         } else {
           statusEl.hidden = true;
           statusEl.textContent = "";

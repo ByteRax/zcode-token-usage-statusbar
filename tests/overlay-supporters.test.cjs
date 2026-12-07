@@ -333,7 +333,7 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   const people = ov.querySelectorAll('.zu-sup-person');
   assert.equal(people.length, 3);
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 3 位支持者');
-  assert.match(ov.querySelector('.zu-sup-status').textContent, /^更新于 2025-12-01$/);
+  assert.ok(ov.querySelector('.zu-sup-status').hidden === true, '「更新于」日期行已移除（2026-12-08 用户指定）');
   assert.equal(ov.querySelector('.zu-sup-refresh').disabled, false);
   /* 骨架齐备 */
   assert.ok(ov.querySelector('.zu-sup-body'), '内容区');
@@ -343,6 +343,7 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   assert.ok(ov.querySelector('.zu-sup-foot .zu-sup-foot-note'), '底部排名与免责小字');
   assert.ok(ov.querySelector('.zu-sup-foot .zu-sup-foot-line'), '底部感谢副行');
   assert.ok(ov.querySelector('.zu-sup-hero-ico svg'), 'hero 居中大心（2026-12-08 用户结构稿）');
+  assert.match(ov.querySelector('.zu-sup-hero-sub').textContent, /因为有你们，开源之路不再孤单。/, 'hero 副行（用户指定）');
   assert.match(ov.querySelector('.zu-sup-cta').textContent, /我也想支持项目/);
 });
 
@@ -371,7 +372,7 @@ test('reopen while open: no-op, no second request, focus lands on close', () => 
 });
 
 /* ---------- 九态渲染 ---------- */
-test('empty: heart statebox + 共 0 位 + 更新于 kept in listhead', () => {
+test('empty: heart statebox + 共 0 位支持者, no updated-date row', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
   deliver(ctx, okPayload([]));
@@ -380,7 +381,7 @@ test('empty: heart statebox + 共 0 位 + 更新于 kept in listhead', () => {
   assert.match(box.textContent, /暂无公开支持者名单/);
   assert.match(box.textContent, /感谢每一份心意。/);
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 0 位支持者', 'EMPTY 头行照常显示 0');
-  assert.match(ov.querySelector('.zu-sup-status').textContent, /^更新于 2025-12-01$/);
+  assert.ok(ov.querySelector('.zu-sup-status').hidden === true, 'EMPTY 也无「更新于」日期行');
   assert.equal(ov.querySelector('.zu-sup-grid').hidden, true);
 });
 
@@ -401,7 +402,7 @@ test('refreshing: keeps old list, disables refresh, no duplicate in-flight, repl
   assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9, '回包后恢复折叠视图（新数据）');
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 12 位支持者');
   assert.equal(ov.querySelector('.zu-sup-refresh').disabled, false);
-  assert.match(ov.querySelector('.zu-sup-status').textContent, /^更新于 2025-12-01$/);
+  assert.ok(ov.querySelector('.zu-sup-status').hidden === true, '回包后无「更新于」日期行');
 });
 
 test('stale: ok+stale renders grid with warn cached-offline status line', () => {
@@ -820,7 +821,8 @@ test('english locale: count/status/expand/error copy is bilingual inline', () =>
   assert.match(ov.querySelector('.zu-mp-title').textContent, /^Supporters$/);
   deliver(ctx, okPayload(mkRows(3)));
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '3 supporters');
-  assert.match(ov.querySelector('.zu-sup-status').textContent, /^Updated 2025-12-01$/);
+  assert.ok(ov.querySelector('.zu-sup-status').hidden === true, 'no updated-date row');
+  assert.match(ov.querySelector('.zu-sup-hero-sub').textContent, /never lonely/);
   ov.querySelector('.zu-sup-refresh').click();
   assert.match(ov.querySelector('.zu-sup-status').textContent, /Refreshing · keeping the current list…/);
   deliver(ctx, okPayload(mkRows(10)));
