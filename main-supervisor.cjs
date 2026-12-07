@@ -376,8 +376,9 @@ function createMainRuntime(env) {
     try { return JSON.parse(fs.readFileSync(abs, "utf8")); } catch (e) { return null; }
   }
   /* Node 在 Windows 上 rmSync 撞只读文件直接 EPERM 且整树一个都不删（maxRetries 也无效）；快照文件
-   * 恰恰故意写成 0o444（last-known-good 防改）。删除前先把树里的文件放开写位，目录的只读位一并清掉，
-   * 然后照常 rmSync——POSIX 上 unlink 只看父目录写位，放开写位无副作用。只处理本协议建的目录。 */
+   * 恰恰故意写成 0o444（last-known-good 防改）。删除前先把树里的文件放开属主写位（0o200，Windows 上
+   * 清掉只读属性；POSIX 上放开属主位即满足删除，不做全局放宽），目录的只读位一并清掉，然后照常
+   * rmSync。符号链接跳过（chmod 会跟着链接改到目标），交给 rmSync 本身删。只处理本协议建的目录。 */
   function rmTree(dir) {
     let names;
     try { names = fs.readdirSync(dir); } catch (e) { return; }
@@ -387,9 +388,9 @@ function createMainRuntime(env) {
       try { st = fs.lstatSync(abs); } catch (e) { continue; }
       if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标：链接交给 rmSync 本身删
       if (st.isDirectory()) rmTree(abs);
-      try { fs.chmodSync(abs, st.isDirectory() ? 0o777 : 0o666); } catch (e) { }
+      try { fs.chmodSync(abs, st.isDirectory() ? 0o700 : 0o200); } catch (e) { }
     }
-    try { fs.chmodSync(dir, 0o777); } catch (e) { }
+    try { fs.chmodSync(dir, 0o700); } catch (e) { }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
   }
   function toBuffer(bytes) { return Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), "utf8"); }

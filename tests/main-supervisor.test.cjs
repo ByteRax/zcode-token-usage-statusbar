@@ -84,8 +84,9 @@ ${factory}
 const GATED_QUIESCE = "return new Promise((resolve) => { ctl.gate = resolve; });";
 
 /* Windows 的 rmSync 撞只读文件直接 EPERM 且整树一个都不删（maxRetries 也无效），而快照里的域文件
- * 恰恰是 0o444（main-supervisor 的 last-known-good 防改设计）：拆卸前先把整棵树的写位放开再删，
- * 否则每台 Windows 上每次全量都会因 after 钩子失败挂 35 条，还在 %TEMP% 留下 msup-* 目录。 */
+ * 恰恰是 0o444（main-supervisor 的 last-known-good 防改设计）：拆卸前先把整棵树的写位放开再删
+ * （0o200 属主写位：Windows 清只读属性，POSIX 不做全局放宽），否则每台 Windows 上每次全量都会因
+ * after 钩子失败挂 35 条，还在 %TEMP% 留下 msup-* 目录。 */
 function rmTree(root) {
   const walk = (dir) => {
     let names; try { names = fs.readdirSync(dir); } catch (e) { return; }
@@ -94,11 +95,11 @@ function rmTree(root) {
       let st; try { st = fs.lstatSync(p); } catch (e) { continue; }
       if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标：链接交给 rmSync 本身删
       if (st.isDirectory()) walk(p);
-      try { fs.chmodSync(p, st.isDirectory() ? 0o777 : 0o666); } catch (e) { }
+      try { fs.chmodSync(p, st.isDirectory() ? 0o700 : 0o200); } catch (e) { }
     }
   };
   walk(root);
-  try { fs.chmodSync(root, 0o777); } catch (e) { }
+  try { fs.chmodSync(root, 0o700); } catch (e) { }
   fs.rmSync(root, { recursive: true, force: true });
 }
 
