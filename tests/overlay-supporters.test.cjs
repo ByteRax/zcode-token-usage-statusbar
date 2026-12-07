@@ -908,3 +908,14 @@ test('avatars: whitelisted URL renders img over initial letter, foreign host dro
   withAv.querySelector('.zu-sup-avatar-img').dispatch('error');
   assert.ok(withAv.querySelector('.zu-sup-avatar-img') === null, '加载失败回退首字');
 });
+
+test('month with day renders YYYY.MM.DD (v691 user request)', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  deliver(ctx, { ok: true, status: 'ready', stale: false, checkedAt: '2025-12-01T00:00:00Z', data: { schemaVersion: 1, revision: 7, updatedAt: '2025-12-01T00:00:00Z', supporters: [
+    { id: 'd1', anonymous: false, name: '带日', month: '2025-12-08' },
+    { id: 'd2', anonymous: false, name: '只月', month: '2025-01' }
+  ] } });
+  const months = [...ov.querySelectorAll('.zu-sup-month')].map((m) => m.textContent);
+  assert.deepEqual(months, ['2025.12.08', '2025.01'], '带日显示 YYYY.MM.DD、只月保持 YYYY.MM');
+});

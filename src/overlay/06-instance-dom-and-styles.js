@@ -544,8 +544,9 @@
      * → v688 supporters 标题心形同行修复：宿主页面样式 reset 把弹层内 svg 置 display:block（QA lab 宿主页无此规则，真机实报）——注入 span 改 atomic inline（.zu-sup-ov .zu-mp-title>span 一条规则收拢间距/基线/暖金色），09 去内联样式；并入浅色加深组＋源码契约回归钉
      * → v689 supporters 三处用户微调：hero 加副行「因为有你们，开源之路不再孤单。」（subtle 小一号）；ready 态「更新于」日期行移除（状态行仅离线缓存/刷新中出现）；底栏入口去心形图标改纯文本
      * → v690 supporters 授权头像＋网格对齐：行内可选 avatar 键（严格 URL 白名单＝数据分支 assets/ 同域同径 .webp，渲染端 img 覆盖首字、加载失败回退、非白名单丢弃）；CLI add/edit --avatar（Pillow 居中裁方→128×128→webp q65＝Squoosh 同源编码器）；网格改 flex space-around（用户指定对齐，卡片 basis 30%/44%/86% 三档）
+     * → v691 supporters 日期到日（用户指定）：month 放宽为 YYYY-MM 或 YYYY-MM-DD（真实日历校验、≤ updatedAt 日粒度），卡片显示 2026.12.08 形态；CLI/域/渲染三处正则同步＋fixture 3 份
      */
-    var VERSION = "v690";
+    var VERSION = "v691";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

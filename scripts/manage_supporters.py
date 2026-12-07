@@ -30,7 +30,12 @@ MAX_NAME = 48  # 码点数，不是 UTF-16 单元
 MAX_SAFE = 9007199254740991
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?")
+def real_calendar_day(stamp):
+    """v691：YYYY-MM-DD 形态须真实日历（2 月 30 拒）。已过 MONTH_RE 的串才进来。"""
+    y, mo, d = int(stamp[:4]), int(stamp[5:7]), int(stamp[8:10])
+    back = dt.date(y, mo, d)
+    return back.year == y and back.month == mo and back.day == d
 ROOT_KEYS = {"schemaVersion", "revision", "updatedAt", "supporters"}
 ROW_KEYS = {"id", "anonymous", "name", "month"}
 AVATAR_URL_RE = re.compile(
@@ -164,7 +169,12 @@ def validate(data, previous=None, now=None):
             if month is not None:
                 require(isinstance(month, str) and MONTH_RE.fullmatch(month),
                         "invalid month format")
-                require(int(month[:4]) >= 1 and month <= stamp[:7], "month after updatedAt month")
+                require(int(month[:4]) >= 1, "month after updatedAt month")
+                if len(month) == 10:
+                    require(real_calendar_day(month), "invalid month format")
+                    require(month <= stamp[:10], "month after updatedAt month")
+                else:
+                    require(month <= stamp[:7], "month after updatedAt month")
     if previous is not None:
         validate(previous, now=now)
         require(revision >= previous["revision"], "revision rollback")
