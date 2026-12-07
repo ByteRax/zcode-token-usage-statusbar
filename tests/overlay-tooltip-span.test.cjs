@@ -42,16 +42,25 @@ function fixture() {
   };
 }
 
+/* v670：模型明细为排行行（三层结构），按字段提取文本 */
 function modelRows(tip) {
-  const table = tip.match(/<table class="[^"]*\bzu-model-rank\b[^"]*"[^>]*>[\s\S]*?<tbody[^>]*>([\s\S]*?)<\/tbody>/);
-  assert.ok(table, 'model table exists');
-  return Array.from(table[1].matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g), match => match[0]);
+  const rows = tip.match(/<div class="zu-mr-row[^"]*"[^>]*>[\s\S]*?<\/div>\s*<div class="zu-mr-l2">[\s\S]*?<\/div>\s*<\/div>/g) || [];
+  assert.ok(rows.length, 'model rank rows exist');
+  return rows;
 }
 
 function modelCell(row, name) {
-  const cell = row.match(new RegExp(`<td class="zu-c-${name}(?: |\")[^>]*>([\\s\\S]*?)</td>`));
-  assert.ok(cell, `model ${name} cell exists`);
-  return cell[1].replace(/<div class="zu-md-sub"[\s\S]*?<\/div>/g, '').replace(/<[^>]+>/g, '').trim();
+  let m;
+  if (name === 'name') m = row.match(/zu-mr-name zu-model-fit" title="[^"]*">([^<]*)</);
+  else if (name === 'tok') m = row.match(/zu-mr-val" title="[^"]*">([^<]*)</);
+  else if (name === 'req') m = row.match(/zu-mr-l">([\d.,万亿]+) 次请求/);
+  else if (name === 'spd') m = row.match(/次请求 · ([^<]+)</);
+  else if (name === 'cost') {
+    if (/tip-fxq/.test(row)) m = row.match(/zu-turn-sep">·<\/i><span>([^<]+)<\/span><svg/);
+    else m = [''];
+  }
+  assert.ok(m, `model ${name} cell exists`);
+  return (m[1] || '').trim();
 }
 
 test('tooltip uses supplied weighted rate and complete local date ranges in both languages', () => {
@@ -134,15 +143,15 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.match(strip(zh), /45 次请求·12 轮请求·3 个会话/);
   assert.match(zh, /工具调用[\s\S]*重试/, '工具/重试注记瓦片在扩展区');
   assert.equal((zh.match(/zu-pj-tabs/g) || []).length, 1, 'v331 范围 Tab 仅头部一份');
-  // 模型明细五列表格（v375 加平均速度；2 模型 ≤6 全显，无展开按钮）
-  assert.match(zh, /zu-pj-table/);
-  assert.match(strip(zh), /模型明细\s*Token 用量 ↓\s*请求次数\s*平均速度\s*预估费用/);   // v331：分区名并入首列 th
+  // v670 模型排行（2 模型 ≤6 全显，无展开按钮）；项目明细表（pj-table）仍为表格
+  assert.match(zh, /zu-pj-table/, '项目明细表仍是表格');
+  assert.match(zh, /class="zu-mr-title">模型排行<span class="zu-mr-count"> · 2 个模型/);
   const projectRows = modelRows(zh);
   assert.deepEqual(projectRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [
-    ['GLM-5.3', '6000占总量 90%', '40', '66.6 t/s', '$12.00'],
-    ['gpt-6.1-sol', '700占总量 10%', '5', '44.4 t/s', '$0.50'],
+    ['GLM-5.3', '6000', '40', '66.6 t/s', '$12.00'],
+    ['gpt-6.1-sol', '700', '5', '44.4 t/s', '$0.50'],
   ]);
-  assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-pj-more/);   // N<=6 无展开按钮（v303 剥内联 style）
+  assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-mr-more/);   // N<=6 无展开按钮（v303 剥内联 style）
   // 时间范围：em dash、精确到秒
   assert.match(zh, /2026-10-19 13:42:00 — 2026-10-19 13:43:00/);
   const en = render(data, 'en', null, { proj: true }).find(tip => tip.includes('zu-project-tip'));
@@ -166,8 +175,8 @@ test('v163 session total card: per-model table rows from snapshot models', () =>
   assert.match(zh, /2026-10-19 13:42:00 — 2026-10-19 13:43:00/);   // v166 精确到秒 + em dash
   const sessionRows = modelRows(zh);
   assert.deepEqual(sessionRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [
-    ['GLM-5.3', '1200000占总量 96%', '180', '—', '—'],
-    ['未知模型', '300', '7', '—', '—'],
+    ['GLM-5.3', '1200000', '180', '—', ''],
+    ['未知模型', '300', '7', '—', ''],
   ]);
   // 无 models 字段（轻量行/旧快照）：模型明细块降级但不报错
   const bare = render(fixture(), 'zh', null, { proj: false }).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--session"'));

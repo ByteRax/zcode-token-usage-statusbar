@@ -1423,7 +1423,8 @@
           liveStatsCur = null;
           speedTipSess = ""; speedChartHover = -1; speedTipRebuild = null;
           speedSel.range = "recent"; speedSel.period = "recent"; speedSel.dim = "time"; speedSel.focus = "";
-          projTipKey = ""; projTipPj = null; projTipList = null;
+          projTipKey = ""; projTipPj = null;   /* v674.2：恢复被 v674.1 误删的换绑定清理（该行原为三合一行，projTipList 已退役不再恢复；删除时未核对同行邻居——回归由 overlay-mobile-context「A 切 B 清项目明细归属键」钉住） */
+
           if (tipStats) hideTip(true, "escape");
           if (subPanel) subPopClose(false, "mobile-binding");
           restoreTpsChip();
@@ -1708,8 +1709,10 @@
             var zuMode = mw >= zuIdeal - 32 ? "full" : mw >= 440 ? "compact" : mw >= 360 ? "narrow" : "tiny";
             if (statRoot.getAttribute("data-zu-mode") !== zuMode) {
               statRoot.setAttribute("data-zu-mode", zuMode);
-              /* 档位变化重跑 fit：重建路径 fitModelNames 在模式生效前按旧帽量测过缩 */
-              if ((zuMode === "narrow" || zuMode === "tiny") && typeof fitModelNames === "function") fitModelNames(tip);
+              /* 档位变化一律重跑 fit：首帧 fitModelNames 在模式属性还没写时量过宽度，
+               * 那时首列吃的是变体 100px 帽，模型名被一路缩到 10px 并写成行内 !important；
+               * 之后档位放宽（full 首列 32%）却只有降到 narrow/tiny 才重量，字号就一直小着 */
+              if (typeof fitModelNames === "function") fitModelNames(tip);
             }
           }
         }

@@ -133,13 +133,12 @@ test('v638 today tip: perf group keeps titles, request group tools/retries, mhea
   // 工具调用/重试瓦片（>0 才显）
   assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">1127<\/div><\/div>/);
   assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7<\/div><\/div>/);
-  // 表头右侧恒为排序兜底文案（工具注记已迁扩展区，不再抢占）
-  const mhead = raw.slice(raw.indexOf('zu-pj-mhead'), raw.indexOf('zu-turn-models'));
-  assert.match(mhead, /按用量排序/);
-  // 均无时请求组整组省略（>0 门控），兜底文案不受影响
+  // 分析壳头部整行不渲染（单页签 + 排序兜底文案已删）；标题文字也已删
+  assert.doesNotMatch(raw, /zu-ana-head|按用量排序|data-zu-sortfiller/, '头部整行不渲染、无排序兜底文案');
+  assert.doesNotMatch(raw, /模型分析|模型明细/, '不含标题文字');
+  // 均无时请求组整组省略（>0 门控）
   const noTools = noStyle(render(todayFixture({ tool_calls: 0, retries: 0 })));
   assert.doesNotMatch(extOf(noTools), /工具调用|重试/, '请求组无行则整组省略');
-  assert.match(noTools, /按用量排序/);
   const oldSnap = noStyle(render(todayFixture({ tool_calls: undefined })));
   assert.match(extOf(oldSnap), /<div class="zu-ext-tl">重试</, '旧快照缺 tool_calls 只显重试瓦片');
   assert.doesNotMatch(extOf(oldSnap), /<div class="zu-ext-tl">工具调用</);
@@ -156,7 +155,7 @@ test('v638 today tip: honest degradation for missing aggregates, empty models, r
   assert.match(metaOf(bare), /109 个活跃会话/, '规模段不随耗时降级');
   assert.match(coreOf(bare), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="—">—<\/span>/, '速度缺失显 —');
   const noModels = noStyle(render(todayFixture({ models: [] })));
-  assert.doesNotMatch(noModels, /zu-pj-mhead|zu-turn-models|zu-model-rank/, '无模型不渲染空表');
+  assert.doesNotMatch(noModels, /zu-mrank|zu-mr-row/, '无模型不渲染空排行');
   assert.match(noModels, /暂无模型明细/, '空态由分析壳占位说明承载');
   const noData = noStyle(render(todayFixture({ sessions: 0 })));
   assert.match(metaOf(noData), /<span class="zu-ins-mp">0 个活跃会话<\/span>/, '0 会话=真实计数非伪造');
@@ -168,7 +167,7 @@ test('v638 today tip: first open is detail-only analysis with zero chart DOM (T2
     const body = noStyle(render(todayFixture(), 'zh', 1, density));
     assert.doesNotMatch(body, /<canvas/, 'T22: 首次打开零 canvas（' + (density || 'standard') + '）');
     assert.doesNotMatch(body, /zu-chart-section/, 'rank/trend 未选时不挂 chart 分片');
-    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 1, '夹具无图表能力时仅明细一个 tab');
+    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 0, '夹具无图表能力：单页签按钮不渲染（死按钮）');
   }
 });
 
