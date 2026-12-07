@@ -195,6 +195,7 @@
       "plugins/zcode-token-usage-statusbar/domain-market-settings.cjs",
       "plugins/zcode-token-usage-statusbar/domain-resmon.cjs",
       "plugins/zcode-token-usage-statusbar/domain-enhance.cjs",
+      "plugins/zcode-token-usage-statusbar/domain-quota-detail.cjs",
       "plugins/zcode-token-usage-statusbar/domain-stats-pump.cjs",
       "plugins/zcode-token-usage-statusbar/account-core.cjs",
       "plugins/zcode-token-usage-statusbar/account-quota.cjs",

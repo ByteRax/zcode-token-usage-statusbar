@@ -1,7 +1,9 @@
 "use strict";
-// 套餐额度消耗明细：主桥冷接线回归。
-// pollPluginRequests 的前缀转发 + handleQuotaDetailRequest / quotaDetailLocal / setQuotaDetailPrefs
-// / quotaDetailPrefs 四个真实函数切片直跑：信封校验、白名单键、只读 Python 起停、偏好事务、能力标记。
+// 套餐额度消耗明细：主桥接线回归。
+// pollPluginRequests 的前缀转发 + 内核的 quotaDetailPrefs 切片 + domain-quota-detail.cjs 正文直跑
+// （handleQuotaDetailRequest / quotaDetailLocal / setQuotaDetailPrefs / 定位与授权握手 / 窗口销毁清理）：
+// 信封校验、白名单键、只读 Python 起停、偏好事务、能力标记。域实例协议（排水时限、健康检查、换代交接）
+// 由 tests/inject-main-runtime.test.cjs 的内核级用例验，这里的切片沙箱验不了。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -21,7 +23,8 @@ const HOST_PAGE = pathToFileURL(path.join(FX, "resources", "app", "out", "render
 /* 同盘、同样是 file: 页面，但落在 resourcesPath 之外：页门按 path.relative 判「越出」，必须不读请求 */
 const OUTSIDE_PAGE = pathToFileURL(path.join(FX, "elsewhere", "index.html")).href;
 
-const HANDLERS = sliceInject("const QUOTA_DETAIL_LOCAL_KEYS", "\n/* 移动端推送开关");
+const DOMAIN_SRC = fs.readFileSync(path.join(__dirname, "..", "domain-quota-detail.cjs"), "utf8");
+const HANDLERS = sliceInject("const QUOTA_DETAIL_LOCAL_KEYS", "\nmodule.exports = { id:", { file: "domain-quota-detail.cjs" });   // 域正文（不含绑定行与模块导出）
 const PREFS_FN = sliceInject("function quotaDetailPrefs() {", "\nfunction syncQuotaProviders() {");   // 结束锚原是 clearRemoteRecovery（已随常驻查询泵迁入 domain-stats-pump.cjs）
 const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 对象转宿主 realm 再 deepEqual
 const LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
@@ -36,26 +39,27 @@ function fakeChild() {
 }
 
 function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTimers, here } = {}) {
-  const deliveries = [], spawns = [], patches = [], timers = [], targets = [];
-  let broadcasts = 0;
+  const deliveries = [], spawns = [], patches = [], timers = [], targets = [], released = [];
+  let broadcasts = 0, invalidations = 0;
   const spawned = [];
+  /* 沙箱给的是域经绑定拿到的东西：服务（LOG / fs / path / spawn / 操作定时器 / clearTimeout / scope）与内核登记的依赖
+   * （HERE / ZUSAGE / pythonArgv / deliverPluginRequest / broadcastPluginState / quotaDetailPrefs / quotaClientNow /
+   * pluginUpdaterModule / invalidateCfgCache）。域文件的绑定行在切片之外，由内核级用例验。 */
   const sandbox = {
     Buffer, Map, JSON, Object, String, Math, Promise, fs, path, process,
-    setTimeout: manualTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,
+    setTimeout: manualTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,   // 作用域的操作定时器（域内把 opTimeout 绑定成 setTimeout）：20s 看门狗与握手轮询
     clearTimeout,
     LOG: () => {},
+    scope: { releaseChild: (child) => { released.push(child); } },   // 域自己终止的子进程出册（监督核作用域的接口）
     deliverPluginRequest: (w, requestId, result) => { targets.push([w && w.id, requestId]); deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
     broadcastPluginState: () => { broadcasts += 1; },
-    quotaClient: quotaClient === undefined ? { detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7 }) } : quotaClient,
+    quotaClientNow: () => (quotaClient === undefined ? { detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7 }) } : quotaClient),   // 额度客户端归内核持有：域每次现读
     spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl() : fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
     readCfgCached: () => Object.assign({ python_path: "py-fixture" }, cfg || {}),
     pythonArgv: () => ({ exe: "py-fixture", pre: [], source: "stub", epoch: 0 }),
-    cfgCache: {},
+    invalidateCfgCache: () => { invalidations += 1; },   // 内核的配置缓存失效（写后的双保险）
     HERE: here || "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
-    require: (name) => {
-      assert.equal(name, "./plugin-updater.cjs");
-      return { updateConfig: async (dir, patch) => { patches.push({ dir, patch: { ...patch } }); if (updateConfig) await updateConfig(); } };
-    },
+    pluginUpdaterModule: () => ({ updateConfig: async (dir, patch) => { patches.push({ dir, patch: { ...patch } }); if (updateConfig) await updateConfig(); } }),   // 配置事务模块（热模块）：每次取当前的
     setImmediate, console,
   };
   const target = wc || { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
@@ -64,7 +68,7 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
   const call = (req) => sandbox.handleQuotaDetailRequest(req, target);
   const callAs = (w, req) => sandbox.handleQuotaDetailRequest(req, w);   // 同一沙箱里换一个窗口发请求
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { sandbox, call, callAs, settle, deliveries, targets, spawns, patches, spawned, timers, broadcasts: () => broadcasts, target };
+  return { sandbox, call, callAs, settle, deliveries, targets, spawns, patches, spawned, timers, released, broadcasts: () => broadcasts, invalidations: () => invalidations, target };
 }
 
 test("quotaDetailPrefs: defaults (entries on, snapshot off, 90 days, cache 10) and explicit values (U09)", () => {
@@ -87,6 +91,7 @@ test("prefs action merges only supplied keys through the config transaction and 
   assert.deepEqual(env.patches, [{ dir: "/fixture-runtime", patch: { quota_detail_local: false, quota_detail_retention_days: 30, quota_detail_cache_min: 30 } }]);
   assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r1", result: { ok: true, prefs: { tool: true, mcp: true, local: true, compare: true, snapshot: false, retentionDays: 90, cacheMinutes: 10 } } }]);
   assert.equal(env.broadcasts(), 1, "写后即时广播，渲染端开关回填不等下一次会话");
+  assert.equal(env.invalidations(), 1, "写后显式失效内核的配置缓存（mtime 判变的双保险）");
   const bad = runHandlers({});
   await bad.call({ action: "quota-detail-prefs", requestId: "r2", tool: "no" });
   await bad.call({ action: "quota-detail-prefs", requestId: "r3", retentionDays: 45 });
@@ -97,6 +102,7 @@ test("prefs action merges only supplied keys through the config transaction and 
   const fail = runHandlers({ updateConfig: () => { throw new Error("boom secret"); } });
   await fail.call({ action: "quota-detail-prefs", requestId: "r5", mcp: false });
   assert.equal(fail.deliveries[0].result.error, "config write failed", "异常原文不回渲染端");
+  assert.equal(fail.invalidations(), 0, "写失败不失效缓存");
 });
 
 test("server actions delegate to the hot quota client; old hot module gets restart_required (S01/U08)", async () => {
@@ -195,6 +201,7 @@ test("local action: 20s timeout kills the read-only python and replies timeout (
   await slow.settle();
   assert.equal(slow.spawned[0].killed, 1, "超时即终止子进程");
   assert.deepEqual(slow.deliveries, [{ requestId: "t", result: { ok: false, status: "unavailable", reason: "timeout" } }]);
+  assert.deepEqual(slow.released, [slow.spawned[0]], "超时终止的子进程同步出册：作用域不再兜底重复杀");
   slow.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true}'));
   slow.spawned[0].emit("close", 0);
   await slow.settle();
@@ -227,6 +234,7 @@ test("local action: beyond the per-window cap the oldest in-flight query is term
   assert.equal(env.spawned.length, cap + 1);
   assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["q0", "unavailable", "busy"]], "最早的一条立刻回 busy，界面写明原因");
   assert.equal(env.spawned[0].killed, 1, "最早的一条被终止");
+  assert.deepEqual(env.released, [env.spawned[0]], "被超限终止的那条同步出册");
   env.spawned[0].emit("error", new Error("killed"));            // 被终止的那条之后报 error / 才结束：都不再回第二次包
   env.spawned[0].emit("close", 0);
   await env.settle();
@@ -305,10 +313,13 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
   assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(pushed2[0].slice(pushed2[0].indexOf("(") + 1, -1)), "quotaDetail"), false);
 });
 
-test("structural lock: the quota detail cold wiring never logs or relays credentials, and the bundled quota client still has no process/network modules (S02)", () => {
+test("structural lock: the quota detail domain never logs or relays credentials, reaches the config transaction only through the kernel-provided module, and the bundled quota client still has no process/network modules (S02)", () => {
   assert.equal(/LOG\([^)]*(token|authorization|secret|headers)/i.test(HANDLERS), false, "日志不得带凭据字段");
-  const required = new Set([...SOURCE.slice(SOURCE.indexOf("async function handleQuotaDetailRequest"), SOURCE.indexOf("async function setMobileRelayEnabled")).matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]));
-  assert.deepEqual([...required], ["./plugin-updater.cjs"], "冷接线只依赖既有配置事务模块");
+  assert.doesNotMatch(DOMAIN_SRC, /require\s*\(/, "域模块不能自己 require：依赖一律取自 __zusageBind");
+  assert.match(DOMAIN_SRC, /const \{ updateConfig \} = pluginUpdaterModule\(\);/, "配置事务只经内核给的 pluginUpdaterModule 取当前模块");
+  assert.match(DOMAIN_SRC, /opTimeout: setTimeout, clearTimeout, scope,/, "定时器绑定作用域的操作定时器：看门狗与握手轮询排水期照常有效，释放时一并清除");
+  const route = SOURCE.slice(SOURCE.indexOf("function handleQuotaDetailRequest(req, wc)"), SOURCE.indexOf("/* ---------- 会话资源中心 P2"));
+  assert.doesNotMatch(route, /require\(/, "内核只剩稳定路由：不再自己碰配置事务模块");
   const qdSrc = fs.readFileSync(path.join(__dirname, "..", "quota-client.cjs"), "utf8");
   for (const m of qdSrc.matchAll(/require\("([^"]+)"\)/g)) assert.ok(["crypto", "fs", "os", "path"].includes(m[1]), "额度客户端模块依赖: " + m[1]);
 });
@@ -363,10 +374,44 @@ test("local action: a destroyed window neither gets a reply nor keeps its in-fli
   await env.settle();
   assert.deepEqual(env.deliveries, [], "窗口已销毁：不回包");
   assert.equal(inflight(env), 0, "在途表清空");
-  // 窗口销毁钩子本身（不在本切片里）：随窗终止本窗全部在途的只读查询，不留到 20s 超时
+  // 窗口销毁钩子（内核）只剩一行即时转发：不等换代事务，交给 quota-detail 域的 forgetWindow
   const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
-  assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("for (const qdChild of qdInflight.values())") >= 0
-    && hook.indexOf("qdChild.kill()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
+  assert.ok(hook.indexOf('domainInvokeNow("quota-detail", "forgetWindow", [wc.id])') >= 0, "销毁钩子把本窗 id 即时交给域清理");
+  assert.doesNotMatch(hook, /quotaDetailLocalInflight|qdChild/, "在途表归域所有：内核不再直接碰它");
+});
+
+test("forgetWindow: terminates every in-flight query of the destroyed window exactly once and unregisters each child; other windows are untouched; nothing is answered", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  const wcLive = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 11 }, wcOther = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 12 };
+  void env.callAs(wcLive, { action: "quota-detail-local", requestId: "a1", kind: "tool", view: "summary" });
+  void env.callAs(wcLive, { action: "quota-detail-local", requestId: "a2", kind: "tool", view: "trend" });
+  void env.callAs(wcOther, { action: "quota-detail-local", requestId: "b1", kind: "tool", view: "summary" });
+  const reg = (expr) => vm.runInContext(expr, env.sandbox);
+  assert.equal(reg("quotaDetailLocalInflight.get(11).size"), 2);
+  vm.runInContext("forgetQuotaDetailWindow(11)", env.sandbox);
+  assert.deepEqual(env.spawned.map((c) => c.killed), [1, 1, 0], "本窗两条各终止一次，另一窗的不动");
+  assert.deepEqual(env.released, [env.spawned[0], env.spawned[1]], "域自己终止的子进程同步出册：作用域不再兜底重复杀");
+  assert.equal(reg("quotaDetailLocalInflight.has(11)"), false, "本窗的窗桶摘掉");
+  assert.equal(reg("quotaDetailLocalInflight.get(12).size"), 1, "别的窗口的在途照旧");
+  env.spawned[0].emit("close", null); env.spawned[1].emit("close", 0);   // 被杀的子进程此刻才关闭
+  await env.settle();
+  assert.deepEqual(env.deliveries, [], "窗口已销毁：被终止的查询不回包（连 busy 也不回）");
+  assert.equal(reg("quotaDetailLocalInflight.size"), 1, "另一窗的窗桶还在");
+});
+
+test("drain: with a query in flight the idle promise stays pending and settles once the last in-flight query is answered", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  assert.equal(vm.runInContext("quotaDetailIdle()", env.sandbox), undefined, "没有在途：立即放行");
+  void env.call({ action: "quota-detail-local", requestId: "d1", kind: "tool", view: "summary" });
+  let drained = 0;
+  const waiting = vm.runInContext("quotaDetailIdle()", env.sandbox).then(() => { drained += 1; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(drained, 0, "查询没回完：排水等待不兑现");
+  env.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"ready","data":{}}'));
+  env.spawned[0].emit("close", 0);
+  await Promise.race([waiting, new Promise((r) => setTimeout(r, 2000))]);   // 等待者不兑现时 2 秒后照样往下断言（不让用例挂到超时）
+  assert.equal(drained, 1, "在途清零即兑现一次");
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["d1"], "已受理的查询照常回执一次");
 });
 
 test("locate action: checks ext-status.json, validates sessionId, writes ext-open-request.json and reads ext-open-ack.json", async () => {

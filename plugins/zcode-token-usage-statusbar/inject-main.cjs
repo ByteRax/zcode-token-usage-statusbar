@@ -77,7 +77,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -3068,222 +3068,15 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
-/* 套餐额度消耗明细：quota-detail-* 前缀动作的唯一冷接线。
-   - prefs：配置事务写 config.json（只合并传入的键）；
-   - local：本机调用记录——这里直接起一次性只读 Python（zusage.py tool-usage），额度客户端受
-     结构锁约束不得自带子进程 / 网络模块；请求体只挑白名单键、单个 JSON 位置参数（无 shell）、
-     上限 4KB，枚举与范围由 Python 严格校验；同窗允许多条在途（每窗上限见 QUOTA_DETAIL_LOCAL_MAX：
-     概览 / 会话分析 / 记录页各自同时发 2–3 条），超限才终止最早的一条并回 busy；
-   - 其余：转交可热换额度客户端的 detailRequest（旧热模块没有该方法时如实回 restart_required）。
-   本机统计开关关闭时不查库；结果只回请求所属窗口，不进全局快照 / 日志 / 中继。 */
-const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
-/* 每窗在途上限。原先「同窗只许一条、新查询顶掉旧的」会让同一页面并发的另一条查询永远不回包
-   * （2026-12-01 真实数据实测：概览页的本机汇总被趋势查询顶掉，会话分析的两个 KPI 显示为空）。
-   * 本机查询通常零点几秒即回，正常使用到不了上限；查询变慢（大库、锁等待）时连续切换筛选可能到上限——
-   * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
-const QUOTA_DETAIL_LOCAL_MAX = 6;
-const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
-const QUOTA_DETAIL_BOOT_AT = Date.now();
-function quotaDetailLocateCaps() {
-  try {
-    const stPath = path.join(HERE, "ext-status.json");
-    const st = JSON.parse(fs.readFileSync(stPath, "utf8").replace(/^\uFEFF/, ""));
-    if (st && typeof st === "object" && typeof st.ts === "number" && st.ts >= QUOTA_DETAIL_BOOT_AT - 60000) {
-      const grantSupported = st.grantRequest === true;
-      const sessionsGranted = typeof st.sessionsGranted === "boolean" ? st.sessionsGranted : null;
-      if (st.openSession === true) return { locate: true, locateReason: null, grantSupported, sessionsGranted };
-      return { locate: false, locateReason: "no_verified_navigation", grantSupported, sessionsGranted };
-    }
-  } catch (e) { }
-  return { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+/* ---------- 套餐额度消耗明细：稳定路由（实现在 domain-quota-detail.cjs，规格 specs/main-process-domains.md §2）---------- */
+function handleQuotaDetailRequest(req, wc) {   // 域不在用：按原处理器对「旧热模块」的形状回执
+  return domainInvoke("quota-detail", "handleQuotaDetailRequest", [req, wc]).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" }));
 }
-async function writeExtOpenAndWaitAck(payload, timeoutMs, onAck, onTimeout) {
-  const id = Date.now() + "-" + Math.random().toString(36).slice(2);
-  try {
-    fs.mkdirSync(HERE, { recursive: true });
-    const reqPath = path.join(HERE, "ext-open-request.json");
-    const tmpPath = path.join(HERE, ".ext-open-request.tmp." + process.pid + "." + Date.now());
-    fs.writeFileSync(tmpPath, JSON.stringify(Object.assign({ id, ts: Date.now() }, payload)), "utf8");
-    fs.renameSync(tmpPath, reqPath);
-  } catch (e) {
-    return { ok: false, status: "unavailable", reason: "internal" };
-  }
-  const ackPath = path.join(HERE, "ext-open-ack.json");
-  const deadline = Date.now() + timeoutMs;
-  let timer = null;
-  return new Promise((resolve) => {
-    const check = () => {
-      timer = null;
-      try {
-        const ack = JSON.parse(fs.readFileSync(ackPath, "utf8").replace(/^\uFEFF/, ""));
-        if (ack && ack.id === id) return resolve(onAck(ack));
-      } catch (e) { }
-      if (Date.now() >= deadline) return resolve(onTimeout());
-      timer = setTimeout(check, 50);
-      if (timer && typeof timer.unref === "function") timer.unref();
-    };
-    timer = setTimeout(check, 50);
-    if (timer && typeof timer.unref === "function") timer.unref();
-  }).finally(() => {
-    if (timer && typeof clearTimeout === "function") clearTimeout(timer);
-  });
+function quotaDetailLocateCaps() {   // 同步视图：域不在用时与域内「扩展不可用」的形状一致（locate false，不自动放开定位与授权）
+  return mainRuntime && mainRuntime.ready("quota-detail") ? mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps")
+    : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
 }
-async function quotaDetailLocate(req, wc) {
-  const caps = quotaDetailLocateCaps();
-  if (!caps.locate) {
-    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: caps.locateReason || "extension_unavailable" });
-  }
-  const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
-  if (!/^sess_[A-Za-z0-9_-]{1,120}$/.test(rawSid)) {
-    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "invalid_session_id" });
-  }
-  const result = await writeExtOpenAndWaitAck(
-    { viewId: "session", sessionId: rawSid },
-    1500,
-    (ack) => {
-      if (ack.ok === true || ack.error === "not-granted") {
-        try { if (typeof broadcastPluginState === "function") broadcastPluginState(); } catch (e) { }
-      }
-      if (ack.ok === true) return { ok: true, sessionId: rawSid };
-      return { ok: false, status: "unavailable", reason: ack.error || "open_failed" };
-    },
-    () => ({ ok: true, pending: true, sessionId: rawSid }),
-  );
-  return deliverPluginRequest(wc, req.requestId, result);
-}
-async function quotaDetailGrant(req, wc) {
-  const caps = quotaDetailLocateCaps();
-  if (!caps.locate) {
-    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: caps.locateReason || "extension_unavailable" });
-  }
-  if (!caps.grantSupported) {
-    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "grant_unsupported" });
-  }
-  const result = await writeExtOpenAndWaitAck(
-    { viewId: "grant" },
-    30000,
-    (ack) => {
-      try { if (typeof broadcastPluginState === "function") broadcastPluginState(); } catch (e) { }
-      if (ack.ok === true) return { ok: true, granted: ack.granted === true };
-      return { ok: false, status: "unavailable", reason: ack.error || "grant_failed" };
-    },
-    () => ({ ok: false, status: "unavailable", reason: "timeout" }),
-  );
-  return deliverPluginRequest(wc, req.requestId, result);
-}
-async function handleQuotaDetailRequest(req, wc) {
-  const sub = String(req.action).slice("quota-detail-".length);
-  if (sub === "prefs") return setQuotaDetailPrefs(req, wc, req.requestId);
-  if (sub === "local") return quotaDetailLocal(req, wc);
-  if (sub === "locate") return quotaDetailLocate(req, wc);
-  if (sub === "grant") return quotaDetailGrant(req, wc);
-  /* quota_enabled 的门控在控制器内按动作判定（caps / 快照列表不联网，额度总开关关时照常） */
-  if (!quotaClient || typeof quotaClient.detailRequest !== "function") {
-    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" });
-  }
-  let result;
-  try { result = await quotaClient.detailRequest(req); } catch (e) { result = { ok: false, status: "unavailable", reason: "internal" }; }
-  if (sub === "caps" && result && result.ok && result.caps) Object.assign(result.caps, quotaDetailLocateCaps());
-  return deliverPluginRequest(wc, req.requestId, result);
-}
-async function setQuotaDetailPrefs(req, wc, requestId) {
-  const patch = {};
-  for (const key of ["tool", "mcp", "local", "compare", "snapshot"]) {
-    if (req[key] === undefined) continue;
-    if (typeof req[key] !== "boolean") return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid " + key });
-    patch["quota_detail_" + key] = req[key];
-  }
-  if (req.retentionDays !== undefined) {
-    const days = req.retentionDays;
-    if (days !== 30 && days !== 90 && days !== 180) return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid retentionDays" });
-    patch.quota_detail_retention_days = days;
-  }
-  if (req.cacheMinutes !== undefined) {
-    const mins = req.cacheMinutes;
-    if (mins !== 5 && mins !== 10 && mins !== 30) return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid cacheMinutes" });
-    patch.quota_detail_cache_min = mins;
-  }
-  if (!Object.keys(patch).length) return deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });   // 没有可写键：不碰 config.json
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, patch, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });
-  } catch (e) {
-    LOG("quota detail prefs failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: "config write failed" });
-  }
-}
-async function quotaDetailLocal(req, wc) {
-  const payload = { v: 1 };
-  for (const key of QUOTA_DETAIL_LOCAL_KEYS) if (req[key] !== undefined) payload[key] = req[key];
-  let arg = "";
-  try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
-  if (!arg || arg.length > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
-  if (!quotaDetailPrefs().local) return deliverPluginRequest(wc, req.requestId, { ok: true, status: "disabled", reason: "local_disabled" });
-  let inflight = quotaDetailLocalInflight.get(wc.id);
-  if (!inflight) { inflight = new Map(); quotaDetailLocalInflight.set(wc.id, inflight); }
-  while (inflight.size >= QUOTA_DETAIL_LOCAL_MAX) {   // 到上限：终止最早的一条，并如实回 busy（不留永久加载）
-    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
-    inflight.delete(oldestId);
-    oldest.__zuQdSuperseded = true;
-    try { oldest.kill(); } catch (e) { }
-    deliverPluginRequest(wc, oldestId, { ok: false, status: "unavailable", reason: "busy" });
-  }
-  const key = req.requestId;
-  let py;
-  const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "tool-usage", arg]), { windowsHide: true }); }
-  catch (e) {
-    if (!inflight.size) quotaDetailLocalInflight.delete(wc.id);
-    return deliverPluginRequest(wc, key, { ok: false, status: "unavailable", reason: "spawn_failed" });
-  }
-  inflight.set(key, py);
-  let finished = false;
-  const chunks = []; let size = 0;
-  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
-    if (inflight.get(key) === py) inflight.delete(key);
-    if (!inflight.size && quotaDetailLocalInflight.get(wc.id) === inflight) quotaDetailLocalInflight.delete(wc.id);
-  };
-  const finish = (result) => {
-    if (finished) return;
-    if (py.__zuQdSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回（error / 超时兜底也走这里）
-    finished = true;
-    clearTimeout(killTimer);
-    release();
-    deliverPluginRequest(wc, key, result);
-  };
-  const abandon = () => {   // 只收尾不回包：窗口已销毁；或因超限被终止（终止时已经回过 busy）
-    if (finished) return;
-    finished = true;
-    clearTimeout(killTimer);
-    release();
-  };
-  const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "unavailable", reason: "timeout" }); }, 20000);
-  if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
-  py.stdout.on("data", (d) => { size += d.length; if (size <= 4 * 1024 * 1024) chunks.push(d); });
-  py.stderr.on("data", () => { });   // 只排空：诊断信息不进回包
-  py.on("error", () => finish({ ok: false, status: "unavailable", reason: "spawn_failed" }));
-  py.on("close", (code) => {
-    if (py.__zuQdSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon();
-    if (size > 4 * 1024 * 1024) return finish({ ok: false, status: "unavailable", reason: "too_large" });
-    let parsed = null;
-    try {
-      const text = Buffer.concat(chunks).toString("utf8");
-      const nl = text.indexOf("\n");
-      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);
-    } catch (e) { parsed = null; }
-    if (code !== 0 || !parsed || typeof parsed !== "object" || parsed.v !== 1 || typeof parsed.ok !== "boolean") {
-      return finish({ ok: false, status: "unavailable", reason: "bad_output" });
-    }
-    /* 本机数据是设备口径，不随账号走；仍盖当前账号代际，渲染端对整份弹框用同一套「旧代际回包丢弃」规则。
-     * 方向性：子进程运行期间额度客户端若热换，这里取到的是新实例的代际——只会让渲染端多重取一次，不会留下别的账号的数据 */
-    let ep;
-    try { ep = quotaClient && typeof quotaClient.detailEpoch === "function" ? quotaClient.detailEpoch() : undefined; } catch (e) { ep = undefined; }
-    finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
-  });
-}
+
 /* ---------- 会话资源中心 P2：assets-open 动作（specs/session-assets-invoke.md §4，冷文件接线） ----------
  * 主进程只做受理：scope 形状校验（不解释含义，归属权威只在扩展进程）、受信主窗口计数（SA-09 两道，
  * 多于 1 个 fail-closed）、同窗在途归并、容量清理、原子落盘、有界等待应答并回执。文件名与内容形状是
@@ -4362,6 +4155,9 @@ const MAIN_DOMAINS = [
     deps: { HERE, deliverPluginRequest, readCfgCached, pythonArgv, broadcastPluginState, enhanceEnabled, suggestEnabled,
       modelPullerNow: () => modelPuller, modelPullerModuleNow: () => modelPullerModule,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
+  { id: "quota-detail", files: ["domain-quota-detail.cjs"], services: ["LOG", "fs", "path", "spawn"], drainMs: 3000, drainTimeout: "defer",   // 额度消耗明细：排水等已受理的本机查询、扩展握手与配置写走完；超时推迟换代，不杀在途查询
+    deps: { HERE, ZUSAGE, pythonArgv, deliverPluginRequest, broadcastPluginState, quotaDetailPrefs, quotaClientNow: () => quotaClient,
+      pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
 ];
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）
   return mainRuntime ? mainRuntime.invoke(groupId, method, args)
@@ -4481,14 +4277,7 @@ const hook = (wc) => {
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
     if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v554：本窗在途的宠物安装任务与计划令牌随窗终止
-    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗全部在途的只读查询随窗终止，不留到超时
-      const qdInflight = quotaDetailLocalInflight.get(wc.id);
-      if (qdInflight) {
-        for (const qdChild of qdInflight.values()) { qdChild.__zuQdSuperseded = true; try { qdChild.kill(); } catch (e) { } }
-        qdInflight.clear();
-        quotaDetailLocalInflight.delete(wc.id);
-      }
-    }
+    if (typeof domainInvokeNow === "function") domainInvokeNow("quota-detail", "forgetWindow", [wc.id]).catch(() => { });   // 套餐额度明细：本窗在途的只读查询随窗终止，实现在 quota-detail 域；清理不等换代事务
     if (typeof domainInvokeNow === "function") domainInvokeNow("usage-detail", "forgetWindow", [wc.id]).catch(() => { });   // 统计详情（Issue #574）：本窗在途的只读查询随窗终止，实现在 usage-detail 域；清理不等换代事务
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);

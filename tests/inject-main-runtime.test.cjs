@@ -43,6 +43,7 @@ function harness(t, opts = {}) {
   const state = { busy: false, config: "{}", hidden: false, domain: opts.domain || REAL, holdStatus: 0, holdRevparse: 0, held: [], mtimes: {}, livePids: new Set([4242]),
     platform: "", hwnd: 0, powershell: [],   // resmon 域的 Windows 消息泵探针：平台可冒充、窗口可给原生句柄、探针子进程可挂住
     saves: [], dialogs: [], dialogResponse: undefined,   // enhance 域：供应商保存子进程（回调按需挂住）、原生确认框（缺省点「继续」）
+    configHeld: [],   // quota-detail 域：按需挂住的配置事务（opts.holdConfig）
     domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
   const enoent = (p) => Object.assign(new Error("ENOENT: " + p), { code: "ENOENT" });
@@ -154,10 +155,10 @@ function harness(t, opts = {}) {
           const relay = { options, pushes: 0, disabled: 0, disposed: 0, pump() {}, push() { this.pushes++; }, disable() { this.disabled++; }, dispose() { this.disposed++; } };
           relays.push(relay); return relay; } };
       }
-      if (name === "./quota-client.cjs") return {   // 模型拉取器的依赖替身（合成凭据，零网络）
+      if (name === "./quota-client.cjs") return Object.assign({   // 模型拉取器的依赖替身（合成凭据，零网络）；给了 opts.quotaClient 才当额度客户端的工厂（quota-detail 域：内核持有的额度客户端替身）
         decryptValue: (v) => String(v == null ? "" : v).replace(/^enc:/, ""), deriveCipherKey: () => "synthetic-key",
         resolveQuotaPaths: () => ({ customCfgPath: path.join(FX, "provider_config.json"), builtinCfgPath: "", credsPath: path.join(FX, "credentials.json") }),
-      };
+      }, opts.quotaClient ? { createQuotaClient: () => opts.quotaClient } : {});
       if (name === "./model-puller.cjs") {   // 模型拉取器替身：实例由用例给（缺省建不起来，enhance 域回「model puller unavailable」）
         if (!opts.modelPuller) throw new Error(name);
         return Object.assign({ createModelPuller: () => opts.modelPuller }, opts.pullerModule || {});
@@ -168,10 +169,14 @@ function harness(t, opts = {}) {
         readChannel: () => ({ kind: "release", flavor: "github", repository: "a/b" }),
       };
       if (name === "./plugin-updater.cjs") return {
-        updateConfig: async (rt, changes, py, defaults, merge) => {   // 配置事务替身：顶层键改写＋merge 整键替换（runtime_lock 的语义）；写后推进 mtime 让内核重读（opts.frozenConfigMtime：模拟 mtime 粒度不够、写后 mtime 不动）
-          state.config = JSON.stringify(Object.assign(JSON.parse(state.config), changes || {}, merge || {}));
-          if (!opts.frozenConfigMtime) configMtime++;
-          return { ok: true, changed: true };
+        updateConfig: (rt, changes, py, defaults, merge) => {   // 配置事务替身：顶层键改写＋merge 整键替换（runtime_lock 的语义）；写后推进 mtime 让内核重读（opts.frozenConfigMtime：模拟 mtime 粒度不够、写后 mtime 不动；opts.holdConfig：事务按需挂住，用例放行时才落盘）
+          const commit = () => {
+            state.config = JSON.stringify(Object.assign(JSON.parse(state.config), changes || {}, merge || {}));
+            if (!opts.frozenConfigMtime) configMtime++;
+            return { ok: true, changed: true };
+          };
+          if (!opts.holdConfig) return Promise.resolve(commit());
+          return new Promise((resolve) => { state.configHeld.push({ changes, finish: () => resolve(commit()) }); });
         },
         createUpdater: (o) => {
         o.notify({});
@@ -1971,6 +1976,318 @@ test("[enhance] candidates that stop treating HTTP targets or credentialed URLs 
   assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
 });
 
+/* ---------- quota-detail 域：套餐额度消耗明细（本机只读查询 + 偏好事务 + 与扩展进程的文件握手，与 usage-detail 同构） ---------- */
+const QD = mainRuntime.readRuntimeModule("domain-quota-detail.cjs");
+const QD_KEYS = 'const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view",';
+assert.equal(QD.split(QD_KEYS).length, 2, "夹具锚点：本机查询的键白名单");
+const QD2 = QD.replace(QD_KEYS, 'const QUOTA_DETAIL_LOCAL_KEYS = ["kind",');   // 业务改动：view 不再进 Python 参数（经 spawn 参数可观察）
+const QD_SID = "const QUOTA_DETAIL_SESSION_ID_RE = /^sess_[A-Za-z0-9_-]{1,120}$/;";
+assert.equal(QD.split(QD_SID).length, 2, "夹具锚点：会话 id 形状");
+const QD_BAD_SID = QD.replace(QD_SID, "const QUOTA_DETAIL_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,120}$/;");   // 坏候选：定位会话不再要求 sess_ 前缀（任意串会写进发给扩展进程的打开请求）
+const QD_KEYS_LINE = QD.match(/^const QUOTA_DETAIL_LOCAL_KEYS = \[.*\];$/m)[0];
+const QD_BAD_KEYS = QD.replace(QD_KEYS_LINE, "const QUOTA_DETAIL_LOCAL_KEYS = [];");   // 坏候选：白名单空了（每条查询都退化成无参数）
+const QD_CAPS = "      if (st.openSession === true) return { locate: true, locateReason: null, grantSupported, sessionsGranted };";
+assert.equal(QD.split(QD_CAPS).length, 2, "夹具锚点：能力标记的定位分支");
+const QD_BAD_CAPS = QD.replace(QD_CAPS, '      if (st.openSession === true) return { locate: "yes", locateReason: null, grantSupported, sessionsGranted };');   // 坏候选：能力标记的类型坏了（状态帧每帧读它）
+const QD_FILE = "domain-quota-detail.cjs";
+const STATUS_FILE = path.join(RT, "ext-status.json"), OPEN_FILE = path.join(RT, "ext-open-request.json"), ACK_FILE = path.join(RT, "ext-open-ack.json");
+const qdRequest = rmRequest;
+const qdReply = rmReply;
+const qdChildren = (h) => h.spawned.filter((p) => p.args.includes("tool-usage"));
+const qdTimers = (h, ms) => [...h.timers.values()].filter((x) => x.ms === ms).length;
+const QD_GOOD = '{"v":1,"ok":true,"status":"ready","data":{"rows":[]}}';
+const QD_ACTIONS = ["quota-detail-local", "quota-detail-prefs", "quota-detail-locate", "quota-detail-grant", "quota-detail-caps", "quota-detail-summary"];
+const makeQuotaClient = () => ({   // 内核持有的额度客户端替身：服务端类动作回显、账号代际恒 7；内核会在启动与窗口出现时碰其余入口
+  detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7, caps: {} }), detailEpoch: () => 7,
+  setProviders() {}, tick() {}, view: () => ({}), sourcesConfig: () => [], dispose() {} });
+const qdHarness = (t, extra = {}) => harness(t, Object.assign({ quotaClient: makeQuotaClient() }, extra));
+const extStatus = (h, extra) => { h.files.set(STATUS_FILE, JSON.stringify(Object.assign({ v: 1, openSession: true, grantRequest: true, sessionsGranted: false, ts: Date.now() }, extra))); };
+
+test("[quota-detail] renderer requests reach the domain through the unchanged kernel route; a deployed swap changes behaviour in the same process and the boot time carries over", async (t) => {
+  const h = qdHarness(t);
+  assert.equal(h.group("quota-detail").state, "ACTIVE");
+  assert.equal(h.acks[0][QD_FILE], sha(QD), "启动销账带的是实际装配的域字节摘要");
+  const wc = h.addWindow();
+  const watchdogs0 = qdTimers(h, 20000);
+  /* 启动时刻随代交接的可观察证据：扩展状态文件的时间戳落在「原启动前 60 秒内」——交接后仍算新鲜。
+   * 新代若按自己的启动时刻算，这份文件要到换代那一刻才满 60 秒：先等一小会儿，把两个时刻拉开 */
+  const status = { v: 1, openSession: true, grantRequest: true, sessionsGranted: false };
+  h.files.set(STATUS_FILE, JSON.stringify(Object.assign({ ts: Date.now() - 59985 }, status)));
+  await new Promise((r) => setTimeout(r, 40));
+  qdRequest(wc, "qd-1", { action: "quota-detail-local", kind: "tool", view: "summary", limit: 50 });
+  qdRequest(wc, "qd-2", { action: "quota-detail-caps" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const first = qdChildren(h);
+  assert.equal(first.length, 1, "服务端类动作不起 Python：只有本机查询起一次性子进程");
+  assert.deepEqual(Array.from(first[0].args).slice(0, 3), ["-B", path.join(RT, "zusage.py"), "tool-usage"]);
+  assert.deepEqual(JSON.parse(first[0].args[3]), { v: 1, kind: "tool", view: "summary", limit: 50 }, "只挑白名单键、单个 JSON 位置参数，无 shell");
+  assert.equal(qdTimers(h, 20000), watchdogs0 + 1, "20s 看门狗已挂（操作定时器）");
+  first[0].stdout.emit("data", Buffer.from(QD_GOOD + "\n"));
+  first[0].emit("close", 0);
+  await h.flush();
+  assert.deepEqual(qdReply(wc, "qd-1"), { v: 1, ok: true, status: "ready", data: { rows: [] }, epoch: 7, id: "qd-1" }, "回执带内核额度客户端盖的账号代际");
+  assert.deepEqual(qdReply(wc, "qd-2"), { ok: true, echoed: "quota-detail-caps", epoch: 7, caps: { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }, id: "qd-2" }, "服务端类动作转交内核持有的额度客户端，能力标记由域补上");
+  assert.equal(qdTimers(h, 20000), watchdogs0, "查询结束即清看门狗");
+  assert.deepEqual(h.group("quota-detail").resources, IDLE);
+
+  const instance = h.ev().runtimeInstanceId;
+  const manifest = h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.ev().identity.pid, 4242, "同一主进程 PID");
+  assert.equal(h.group("git").generation, 1, "其它域不受牵动");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.api.hotModuleState().hashes[QD_FILE], sha(QD2), "重启契约只认在用代持有的字节");
+  qdRequest(wc, "qd-3", { action: "quota-detail-local", kind: "tool", view: "summary", limit: 50 });
+  qdRequest(wc, "qd-4", { action: "quota-detail-caps" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[3]), { v: 1, kind: "tool", limit: 50 }, "换代后：view 不再进 Python 参数（业务行为真实变化）");
+  assert.deepEqual(qdReply(wc, "qd-4").caps, { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }, "启动时刻随代交接：换代前写入的扩展状态文件在新代眼里仍算新鲜（新代若按自己的启动时刻算，它已过期）");
+  qdChildren(h)[1].emit("close", 0);
+  await h.flush();
+  assert.deepEqual(h.group("quota-detail").resources, IDLE);
+  assert.equal(h.acks[h.acks.length - 1][QD_FILE], sha(QD2), "换代提交后销账带新代摘要");
+});
+
+test("[quota-detail] an in-flight local query holds the swap in the drain stage and is answered once by the old generation; the new generation serves the next request", async (t) => {
+  const h = qdHarness(t);
+  const wc = h.addWindow();
+  qdRequest(wc, "qd-drain", { action: "quota-detail-local", kind: "tool", view: "summary" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const old = qdChildren(h)[0];
+  h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("quota-detail").state, "DRAINING", "在途查询没回完：换代停在排水段，不杀查询");
+  assert.equal(old.killed, 0);
+  old.stdout.emit("data", Buffer.from(QD_GOOD + "\n"));
+  old.emit("close", 0);
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.generation, 2, "查询回完即切换");
+  assert.equal(old.killed, 0, "正常回完的查询不被回收");
+  assert.deepEqual(qdReply(wc, "qd-drain"), { v: 1, ok: true, status: "ready", data: { rows: [] }, epoch: 7, id: "qd-drain" }, "已受理的查询由旧代按原合同回执一次");
+  qdRequest(wc, "qd-next", { action: "quota-detail-local", kind: "tool", view: "trend" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(qdChildren(h).length, 2, "新代接手后续请求");
+  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[3]), { v: 1, kind: "tool" }, "新代的白名单已生效（view 不进参数）");
+  qdChildren(h)[1].emit("close", 0);
+  await h.flush();
+  assert.equal(noteReplies(wc, "qd-drain").length, 1);
+  assert.deepEqual(h.group("quota-detail").resources, IDLE);
+});
+
+test("[quota-detail] the handshake's poll timer keeps running through the drain: an ack landing mid-drain finishes the handshake and the swap completes without deferral", async (t) => {
+  const h = qdHarness(t);
+  const wc = h.addWindow();
+  extStatus(h);
+  qdRequest(wc, "qd-locate", { action: "quota-detail-locate", sessionId: "sess_abc-123" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const open = JSON.parse(h.files.get(OPEN_FILE));
+  assert.deepEqual([open.viewId, open.sessionId], ["session", "sess_abc-123"], "定位请求已写给扩展进程");
+  h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("quota-detail").state, "DRAINING", "握手在途：换代停在排水段");
+  h.files.set(ACK_FILE, JSON.stringify({ id: open.id, ok: true }));
+  fireTimers(h, 50);   // 排水期触发一次轮询：操作定时器不受代际门控
+  await h.flush();
+  assert.deepEqual(qdReply(wc, "qd-locate"), { ok: true, sessionId: "sess_abc-123", id: "qd-locate" }, "握手在排水期照常回执一次");
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.generation, 2, "握手结束：排水放行，换代完成");
+  assert.notEqual(after.lastOutcome.state, "DEFERRED_BUSY", "排水时限内结束的握手不触发推迟");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+});
+
+test("[quota-detail] an extension handshake in progress holds the swap; past the drain deadline the swap is deferred without abandoning the handshake and lands once the ack arrives", async (t) => {
+  const h = qdHarness(t);
+  const wc = h.addWindow();
+  extStatus(h);
+  qdRequest(wc, "qd-grant", { action: "quota-detail-grant" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const open = JSON.parse(h.files.get(OPEN_FILE));
+  assert.deepEqual([open.viewId, typeof open.id], ["grant", "string"], "授权请求已写给扩展进程，握手在等回执");
+  assert.equal(qdTimers(h, 50), 1, "握手的 50ms 轮询挂着（操作定时器）");
+  h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  const st = await h.settleGroup("quota-detail");
+  assert.equal(st.state, "ACTIVE");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.match(st.lastOutcome.reason, /排水超时/);
+  assert.equal(st.lastOutcome.durationMs >= 2900, true, "确实等到排水时限才放弃");
+  assert.equal(qdTimers(h, 50), 1, "推迟换代不打断握手：轮询仍在");
+  assert.equal(noteReplies(wc, "qd-grant").length, 0, "握手没结束不回执");
+  h.files.set(ACK_FILE, JSON.stringify({ id: open.id, ok: true, granted: true }));
+  fireTimers(h, 50);   // 夹具的定时器不自己到点：触发一次轮询
+  await h.flush();
+  assert.deepEqual(qdReply(wc, "qd-grant"), { ok: true, granted: true, id: "qd-grant" }, "握手由旧代按原合同回执一次");
+  assert.equal(qdTimers(h, 50), 0, "握手结束即清轮询");
+  assert.equal(noteReplies(wc, "qd-grant").length, 1);
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.deepEqual([frame.quotaDetail.locate, frame.quotaDetail.grantSupported, frame.quotaDetail.sessionsGranted], [true, true, false], "握手落定后广播的状态帧：能力标记取自在用代的同步视图");
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("quota-detail").generation, 1, "退避拍：暂缓后的第一拍不重试");
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.acks.length, 2, "启动一次、推迟不销账、补上换代一次");
+});
+
+test("[quota-detail] a preference write waiting on the config transaction holds the swap in the drain stage and finishes before the switch; the kernel's config cache is invalidated by the write", async (t) => {
+  const h = qdHarness(t, { holdConfig: true, frozenConfigMtime: true });   // 配置事务按需放行；写后 mtime 不动——新偏好能不能立即生效只靠域写后显式失效内核的配置缓存
+  const wc = h.addWindow();
+  qdRequest(wc, "qd-prefs", { action: "quota-detail-prefs", local: false, retentionDays: 30 });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.state.configHeld.length, 1, "偏好写交给内核的配置事务");
+  assert.deepEqual({ ...h.state.configHeld[0].changes }, { quota_detail_local: false, quota_detail_retention_days: 30 }, "只合并传入的键");
+  assert.equal(noteReplies(wc, "qd-prefs").length, 0, "事务没结束不回执");
+  h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("quota-detail").state, "DRAINING", "配置事务在途：换代停在排水段，不在写盘中途切换");
+  h.state.configHeld[0].finish();   // 配置事务落盘
+  await h.flush();
+  const reply = qdReply(wc, "qd-prefs");
+  assert.deepEqual([reply.ok, reply.prefs.local, reply.prefs.retentionDays, reply.prefs.tool], [true, false, 30, true], "事务回执一次，带的是重读后的偏好真值（mtime 不动也要立即生效）");
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.generation, 2, "事务结束即切换");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(noteReplies(wc, "qd-prefs").length, 1);
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.deepEqual([frame.quotaDetail.local, frame.quotaDetail.retentionDays, frame.quotaDetail.supported], [false, 30, true], "状态帧的偏好同步视图取自内核重读后的配置");
+  qdRequest(wc, "qd-local", { action: "quota-detail-local", kind: "tool", view: "summary" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(qdReply(wc, "qd-local"), { ok: true, status: "disabled", reason: "local_disabled", id: "qd-local" }, "新代按新偏好：本机统计已关，不查库");
+  assert.equal(qdChildren(h).length, 0);
+});
+
+test("[quota-detail] window destroy reaches the in-use generation at once through the kernel hook, releasing the drain; the terminated query is killed exactly once and never answered", async (t) => {
+  const h = qdHarness(t);
+  h.setConfig(JSON.stringify({ resident: false }));   // 常驻查询泵不在本用例范围
+  const wc = h.addWindow();
+  const handlers = new Map();
+  wc.on = (ev, fn) => { if (!handlers.has(ev)) handlers.set(ev, []); handlers.get(ev).push(fn); };
+  wc.isLoading = () => true;
+  h.emitApp("web-contents-created", {}, wc);   // 宿主窗口出现：内核挂钩（与生产同一条路径）
+  qdRequest(wc, "qd-gone", { action: "quota-detail-local", kind: "tool", view: "summary" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const gone = qdChildren(h)[0];
+  h.deployGroup("quota-detail", { [QD_FILE]: QD2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("quota-detail").state, "DRAINING");
+  wc.isDestroyed = () => true;
+  for (const fn of handlers.get("destroyed")) fn();
+  assert.equal(gone.killed, 1, "窗口销毁：本窗在途查询立即终止（不等换代事务）");
+  const after = await h.settleGroup("quota-detail");
+  assert.equal(after.generation, 2, "在途清零：排水放行，换代完成");
+  assert.equal(gone.killed, 1, "旧代释放时不对已终止的子进程重复 kill（域终止它时已出册）");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  gone.emit("close", null);   // 被杀的子进程此刻才关闭
+  await h.flush();
+  assert.deepEqual(noteReplies(wc, "qd-gone"), [], "已销毁窗口不回包");
+  assert.deepEqual(h.group("quota-detail").resources, IDLE);
+});
+
+test("[quota-detail] quit reclaims an in-flight query and its watchdog, killing it once; a late close after quit is neither answered nor counted", async (t) => {
+  const q = qdHarness(t);
+  q.setConfig(JSON.stringify({ resident: false }));
+  const wc = q.addWindow();
+  qdRequest(wc, "qd-quit", { action: "quota-detail-local", kind: "tool", view: "summary" });
+  await q.api.pollPluginRequests();
+  await q.flush();
+  const child = qdChildren(q)[0];
+  assert.equal(qdTimers(q, 20000), 1);
+  q.api.disposePluginOnQuit();
+  assert.equal(child.killed, 1, "退出：在途查询随代际作用域回收");
+  assert.equal(qdTimers(q, 20000), 0, "看门狗一并清除");
+  assert.equal(q.group("quota-detail").state, "SHUTTING_DOWN");
+  child.stdout.emit("data", Buffer.from(QD_GOOD + "\n"));
+  child.emit("close", 0);
+  await q.flush();
+  assert.deepEqual(noteReplies(wc, "qd-quit"), [], "退出后迟到的回包不投递");
+});
+
+test("[quota-detail] a missing domain answers every action with the original unavailable shape, state frames keep the extension marked unavailable, polling keeps working; a fixed deployment brings it up in the same process", async (t) => {
+  const d = qdHarness(t, { domains: { [QD_FILE]: null } });
+  assert.equal(d.group("quota-detail").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[QD_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  extStatus(d);   // 扩展其实在：域不在用时能力标记仍如实回「不可用」，不自动放开定位与授权
+  for (const action of QD_ACTIONS) qdRequest(wc, "u-" + action, { action, sessionId: "sess_abc" });
+  wc.requests.push({ action: "rate-line", enabled: false, requestId: "u-after" });   // 与域无关的开关：照样生效并广播状态帧
+  await d.api.pollPluginRequests();
+  await d.flush();
+  for (const action of QD_ACTIONS) assert.deepEqual(qdReply(wc, "u-" + action), { ok: false, status: "unavailable", reason: "restart_required", id: "u-" + action }, action);
+  assert.equal(qdChildren(d).length, 0, "域不在用：不起 Python");
+  assert.equal(d.files.has(OPEN_FILE), false, "域不在用：不写握手文件");
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(d.state.config), "quota_detail_local"), false, "域不在用：不碰配置");
+  assert.equal(parseReply(noteReplies(wc, "u-after")[0]).ok, true, "轮询不中断：后续请求照常回执");
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.deepEqual([frame.quotaDetail.supported, frame.quotaDetail.local, frame.quotaDetail.locate, frame.quotaDetail.locateReason, frame.quotaDetail.grantSupported, frame.quotaDetail.sessionsGranted],
+    [true, true, false, "extension_unavailable", false, null], "状态帧：偏好照常下发，能力标记按「扩展不可用」（不自动放开）");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = qdHarness(t, { domains: { [QD_FILE]: QD + "\n((" } });
+  assert.equal(b.group("quota-detail").state, "DISABLED");
+  assert.match(b.group("quota-detail").reason, /未通过静态守卫/);
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("quota-detail", { [QD_FILE]: QD });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("quota-detail");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  qdRequest(wc, "u-live", { action: "quota-detail-caps" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(qdReply(wc, "u-live").caps, { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }, "补上域文件后能力标记在原进程里开始反映扩展的真实状态");
+  assert.equal(d.acks[d.acks.length - 1][QD_FILE], sha(QD), "上线提交后销账带域字节摘要");
+});
+
+test("[quota-detail] candidates with a loosened session id shape, an empty query whitelist or a mis-shaped capability flag fail the health probe and roll back; at boot the domain refuses to come up", async (t) => {
+  const h = qdHarness(t);
+  const wc = h.addWindow();
+  extStatus(h);   // 能力标记的「可定位」分支只在扩展状态新鲜时才走得到：把这条分支摆到健康检查面前
+  for (const [name, bad] of [["会话 id 形状", QD_BAD_SID], ["查询白名单", QD_BAD_KEYS], ["能力标记", QD_BAD_CAPS]]) {
+    h.deployGroup("quota-detail", { [QD_FILE]: bad });
+    h.api.mainRuntimeTick();
+    const after = await h.settleGroup("quota-detail");
+    assert.equal(after.lastOutcome.state, "ROLLED_BACK", name);
+    assert.equal(after.lastOutcome.restoredBy, "resume");
+    assert.equal(after.generation, 1, "坏候选没上线：" + name);
+    assert.equal(h.files.has(path.join(RT, ".main-gen", "ready", "quota-detail.json")), false, "清单已消费");
+  }
+  assert.equal(h.api.hotModuleState().hashes[QD_FILE], sha(QD), "回退不更新重启契约");
+  assert.equal(h.acks.length, 1, "回退不销账：仍只有启动那一次");
+  qdRequest(wc, "qh-1", { action: "quota-detail-local", kind: "tool", view: "summary" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(JSON.parse(qdChildren(h)[0].args[3]), { v: 1, kind: "tool", view: "summary" }, "旧代继续服务：白名单原样");
+  qdChildren(h)[0].emit("close", 0);
+  await h.flush();
+  const b = qdHarness(t, { domains: { [QD_FILE]: QD_BAD_SID } });
+  assert.equal(b.group("quota-detail").state, "DISABLED");
+  assert.match(b.group("quota-detail").reason, /健康检查未通过：session id shape out of order/);
+  assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
+});
+
 /* ---------- 域文件不得借用内核作用域里的名字 ----------
  * 域模块由内核在其所在 realm 用 new Function 求值（要看到同一个 process / globalThis），所以域里没绑定、也没自己声明的
  * 自由名字不会报错，而是静默落到内核 inject-main.cjs 的脚本级声明上（抽常驻查询泵时实测：域里漏搬
@@ -2021,15 +2338,19 @@ test("the kernel never references a function that only a domain declares", () =>
   for (const m of kernel.matchAll(/catch\s*\(([^()]*)\)/g)) params(m[1]);
   assert.ok(visible.has("remotePollMs") && visible.has("pushOnce"), "夹具锚点：内核脚本级声明");
   const leaks = [];
+  const ref = (fn) => new RegExp("(?<![\\w$.])" + fn.replace(/\$/g, "\\$") + "(?![\\w$])(?!\\s*:)");   // 整名引用且不是属性键：调用、简写属性、裸引用都算
   for (const name of ["domain-git.cjs", ...DOMAIN_FILES]) {
     for (const d of stripForScan(mainRuntime.readRuntimeModule(name)).matchAll(/^(?:async function|function)\s+([A-Za-z_$][\w$]*)/gm)) {
       const fn = d[1];
       if (visible.has(fn)) continue;
       // 排除属性键（测试接缝与路由表里同名键后面跟冒号）；调用、简写属性、裸引用都算
-      if (new RegExp("(?<![\\w$.])" + fn.replace(/\$/g, "\\$") + "(?![\\w$\\s]*:)").test(kernel)) leaks.push(name + ":" + fn);
+      if (ref(fn).test(kernel)) leaks.push(name + ":" + fn);
     }
   }
   assert.deepEqual(leaks, [], "内核按全局名引用了只在域里声明的函数：运行时才抛 ReferenceError，常被业务自带的 try/catch 吞掉");
+  // 判定要求整名：域函数 quotaDetailLocate 与内核的同步视图 quotaDetailLocateCaps 同前缀，后者不是对前者的引用（H3b-2c 实测的误报）
+  assert.deepEqual([ref("quotaDetailLocate").test("quotaDetailLocate(req, wc)"), ref("quotaDetailLocate").test("api: { quotaDetailLocate }"), ref("quotaDetailLocate").test("quotaDetailLocateCaps()"),
+    ref("quotaDetailLocate").test("quotaDetailLocate : 1"), ref("quotaDetailLocate").test("mainRuntime.callSync(quotaDetailLocateCaps")], [true, true, false, false, false], "守卫自检：调用 / 简写属性算引用，同前缀的更长名字与属性键不算");
 });
 
 /* 远端轮询间隔（config.remote.poll_ms，下限 1s）是手机中继与常驻查询泵共用的配置口径：函数留在引导层，泵经依赖取用。
