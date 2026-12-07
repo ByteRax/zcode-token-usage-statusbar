@@ -23,6 +23,7 @@ const FACTORY_TARGETS = ENGINE_TARGETS.map((t) => ({ build: t.build, engineSha25
  * 登记新版本时在此追加一行。 */
 test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不得改写旧条目", () => {
   const symbols = {
+    "4.2.0": ["Mde", "zni", "cef22d5b7c8fd5dcc068a6638fe1c588b07c65a1e84b75565d5b221569357c9b"],
     "4.1.2": ["Xue", "XYo", "4d21a0e0fce9d961c80de5f11045cf56d7ccc890aae76f513f3437901e284b1d"],
     "4.0.0": ["$ue", "fZo", "0de95ddd65d7712a3beeccc8ee6de53ea0ce96338eb427e52b2717ba2f3afe19"],
     "3.19.1": ["Uue", "KKo", "4b90ae046753be9f5ba63dee14b8fd2cdb07b5540e9bfe348ba127504b8cf8da"],
@@ -451,7 +452,7 @@ test("v445: the replacement body is inserted verbatim — `$` sequences never ac
 
 test("v445: legacy-prologue migration and restore also insert their bodies verbatim when `$` replacement patterns appear", () => {
   /* 函数式替换的三处里另两处：站点 2（旧代 prologue 原位换装，换入体=t2.prologue）与站点 3（restore
-   * 还原锚点）。出厂常量（Xue/XYo）不含 $ 序列（无害），用带 $$/$&/$1 的登记条目走真实 ensure/restore 链锁定 */
+   * 还原锚点）。出厂常量（Mde/zni）不含 $ 序列（无害），用带 $$/$&/$1 的登记条目走真实 ensure/restore 链锁定 */
   const anchor = "a$$b$&c$1d", replacement = "x$$y$&z$1w", mark = PROLOGUE + "\n/* $$ $& keep */";
   const original = '#!/usr/bin/env node\n"use strict";var wXi=1;\nfunction q(e){let t=X(e),' + anchor + '}\n';
   const target = { build: "test", engineSha256: sha256hex(Buffer.from(original)), anchor, replacement, prologue: mark };
