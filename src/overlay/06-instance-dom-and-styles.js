@@ -537,8 +537,9 @@
      * → v681 左栏入口直开（用户复测：点开仍 2 秒才出现容器——上一轮只治了壳内数据，容器链路本身才是大头）：点击改为渲染端 fiber 上溯找宿主 onOpenTab 直接递 extension-view 标签描述符开视图（11 分片上下文明细同款、产线验证），毫秒级出容器；文件链（主进程 1s 取队拍→ext-open-request→扩展→宿主）固定成本约 2s，降为找不到 onOpenTab 时的兜底。视图 id=plugId+"/market"（锚点 data-extension-item 去尾段），描述符形状与 11 分片一致。回归：tests/overlay-market-nav 直开命中/兜底两例。编 v681：v680 已上分支（页壳内优化+arc v679 集成），取其后空位
      * → v682 行情芯片直开（用户复测：左栏入口已秒开，点行情芯片仍 2 秒——芯片点击还在走文件链）：芯片点击接 05 分片 zuMktNavOpenDirect（typeof 守卫跨片调用，左栏入口同款 fiber 上溯宿主 onOpenTab 毫秒级出容器），找不到宿主入口才回退原 open-ext-view 文件链；旧代死监听自卫与 hideMktTip 保持前置。回归：tests/overlay-market-chip 点击兜底链照旧（桩无 fiber 走兜底）。编 v682：v681 已上分支，取其后空位
      * → v683 速度格子并行子代理个数角标（2026-12-07 用户规格「多个子代理的速度是叠加的，用户看起来会以为是一个的速度」）：子代理面数值是全部运行中子代理估算 t/s 之和（v97），个数此前只在全称（aria-label/data-zu-full 的 ×N、tooltip「N 个子代理合计」、菜单）——v461 已证「子×N」文本进不了固定宽格面（「子×N·1286.5」被省略成「子…」）；现并行 ≥2 时条面格在图标右上角挂数字角标（07 zuSpeedIconHtml 加 cnt 参出 .zu-siw 包裹 + .zu-si-cnt，06 绝对定位与令牌字号 calc(var(--ui-font-size,14px)-5px)、继承当前色无裸色，不占文本宽度、窄档与药丸紧张档去标签去单位也去不掉；aria-hidden 不与全称 ×N 重复播报），精简 chip（无图标）面内上标「子³ 831.6t/s」（zuSpeedFace autoWidth 分支带 sup 字段、zuSpeedFaceHtml 出 <sup class="zu-sp-sup">，按内容定宽无宽度压力、带个数时点让位；英文 A³）；并行数增减（2 个变 3 个、3 个变 2 个）进 08 相位签名（07 新 helper zuSpeedSubCnt/zuSpeedPhaseSig，08 typeof 守卫调用同 zuSpDispPick 惯例）——同相位快速路径只重写面、图标不动，签名失配走既有整格重写链；zuBarSpeedView 的 activeCount 桥字段不变、引擎与数据链零改动。回归：tests/overlay-speed-slot.test.cjs 角标、上标与签名断言，变异 M1–M8 全杀（阈值恰为 2、同相位个数变化整格重写各有专钉）；视觉以无头 Chrome 按真函数+宿主同款注入 CSS 做四档面型像素验收（角标不裁、上标成字）。编 v683：main 基线 v674，fork/main 已落 v675（#776）与 v676（模型排行去圆角边框）、行情扩展线占 v677 至 v679、左栏直开线占 v682，按占号顺延取下一空位
+     * →      * → v684 行情线并入 v683 基线（纯记账）：分支相对 fork/main 的分片改动（v677~v682 各条）重录到 v683 基线之上，merge 使基线代际与本分支 VERSION 同为 v683，check_overlay_version 要求分片改动相对基线递增；无新增行为，界面与 v682⊕v683 集成构建一致。编 v684：v683 已随 #778 进主线，取其后空位
      */
-    var VERSION = "v683";
+    var VERSION = "v684";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
