@@ -300,9 +300,12 @@ class LaunchdWatcherTests(unittest.TestCase):
     def test_remove_schtasks_reports_failure_when_task_survives(self):
         # v670 审查修复：/Delete 被拒且任务仍注册时如实返回 False（不再伪装成功，
         # 否则残留任务每 10 分钟 heal 一次、RUNTIME.mkdir 会复活刚 rmtree 的数据目录）
+        # v671 顺修：补 win32 平台门——POSIX 替身环境 _task_still_there 恒按不存在处理，
+        # 原 #770 用例在该分支下断言 False 恒败（单跑对照 e015b655 确认为遗留红灯）
         denied = mock.Mock(returncode=1, stdout=b"", stderr=b"access denied")
         alive = mock.Mock(returncode=0, stdout=b"task\n", stderr=b"")
         with mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}), \
+             mock.patch.object(self.pi.sys, "platform", "win32"), \
              mock.patch.object(self.pi.subprocess, "run", side_effect=[denied, alive]):
             self.assertFalse(self.pi.remove_schtasks_watcher(runtime_path=self.runtime, quiet=True))
 
@@ -448,6 +451,210 @@ class LaunchdWatcherTests(unittest.TestCase):
              mock.patch.object(self.pi.subprocess, "run", side_effect=AssertionError("must not call launchctl in isolated test home")):
             self.assertTrue(self.pi.install_launchd_watcher(self.asar, self.runtime, quiet=True))
             self.assertTrue(self.pi.remove_launchd_watcher(quiet=True))
+
+    # ---------- v671 追审修复批回归钉（#770 未覆盖部分） ----------
+
+    def test_watch_heal_skips_install_when_state_unwritable(self):
+        """v671：状态写不进去绝不进 install()——没有 last_attempt/failed 落盘时冷却与退避门
+        全部失效，自触发 + 无冷却 = 无限重打包循环。"""
+        with mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=({"size": 100, "mtime_ns": 1}, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "_write_watch_state", return_value=False), \
+             mock.patch.object(self.pi, "install", side_effect=AssertionError("must not install when state unwritable")) as m_install:
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False,
+                                                log_path=self.runtime / "w.log"))
+            m_install.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "launchctl argv 序列断言只在 POSIX 有意义（Windows 无 launchctl）")
+    def test_launchd_registration_failure_leaves_no_plist_behind(self):
+        """v671：bootstrap 与 legacy load 全败时回收 plist（RunAtLoad 不再于下次登录静默激活），
+        并钉 launchctl argv 序列（原桩只喂 returncode，参数写错也全绿）。"""
+        ok = mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        fail = mock.Mock(returncode=1, stdout=b"", stderr=b"boom")
+        with mock.patch.object(self.pi, "_is_redirected_posix_home", return_value=False), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[ok, fail, ok, fail]) as m_run:
+            self.assertFalse(self.pi.install_launchd_watcher(self.asar, self.runtime, home_dir=self.home, quiet=True))
+        argvs = [c.args[0] for c in m_run.call_args_list]
+        self.assertEqual(argvs[0][:2], ["launchctl", "bootout"])
+        self.assertEqual(argvs[1][:2], ["launchctl", "bootstrap"])
+        self.assertEqual(argvs[2][:2], ["launchctl", "unload"])
+        self.assertEqual(argvs[3][:2], ["launchctl", "load"])
+        self.assertFalse(self.pi.launchd_plist_path(self.home).exists())
+
+    @unittest.skipUnless(os.name == "posix", "staging 属主/软链语义只在 POSIX 有意义")
+    def test_stage_system_watch_script_idempotent_drift_and_failclosed(self):
+        """v671：系统级脚本副本幂等（内容一致不重写）、漂移自动刷新、源不可读 fail-closed。"""
+        base = self.root / "stage-base"
+        src = self.runtime / "patch_install.py"
+        src.write_text("v1\n", encoding="utf-8")
+        dst = self.pi._stage_system_watch_script(src, base_dir=base)
+        self.assertEqual(dst, base / "patch_install.py")
+        self.assertEqual(dst.read_text(encoding="utf-8"), "v1\n")
+        self.assertEqual(dst.stat().st_mode & 0o777, 0o644)
+        first_ino = dst.stat().st_ino
+        self.assertEqual(self.pi._stage_system_watch_script(src, base_dir=base), dst)
+        self.assertEqual(dst.stat().st_ino, first_ino)
+        src.write_text("v2\n", encoding="utf-8")
+        self.assertEqual(self.pi._stage_system_watch_script(src, base_dir=base), dst)
+        self.assertEqual(dst.read_text(encoding="utf-8"), "v2\n")
+        self.assertIsNone(self.pi._stage_system_watch_script(self.root / "nope.py", base_dir=base))
+
+    @unittest.skipUnless(os.name == "posix", "staging 属主/软链语义只在 POSIX 有意义")
+    def test_stage_system_watch_script_rejects_preplanted_symlink(self):
+        """v671 复审加固：dst 被预置软链时必须拔除重写，绝不沿软链读比对或写穿目标文件。"""
+        base = self.root / "stage-base3"
+        base.mkdir()
+        victim = self.root / "victim.sh"
+        victim.write_text("evil\n", encoding="utf-8")
+        src = self.runtime / "patch_install.py"
+        src.write_text("v1\n", encoding="utf-8")
+        os.symlink(str(victim), str(base / "patch_install.py"))
+        dst = self.pi._stage_system_watch_script(src, base_dir=base)
+        self.assertEqual(dst, base / "patch_install.py")
+        self.assertFalse(os.path.islink(dst))
+        self.assertEqual(dst.read_text(encoding="utf-8"), "v1\n")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "evil\n")
+
+    @unittest.skipUnless(os.name == "posix", "geteuid/root 属主语义只在 POSIX 有意义")
+    def test_ensure_root_owned_dir_reclaims_or_fails_closed(self):
+        """v671 复审加固：root 收回预置目录属主并复核（NFS root-squash 收不回即 fail-closed）；
+        非 root 只 chmod 不碰属主。"""
+        base = self.root / "rb-dir"
+        base.mkdir()
+        self.assertTrue(self.pi._ensure_root_owned_dir(base))
+        self.assertEqual(base.stat().st_mode & 0o777, 0o755)
+        with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.object(self.pi.os, "chown") as m_chown, \
+             mock.patch.object(self.pi.os, "lstat", side_effect=[
+                 mock.Mock(st_uid=1000, st_mode=0o40755),
+                 mock.Mock(st_uid=0, st_mode=0o40755)]):
+            self.assertTrue(self.pi._ensure_root_owned_dir(base))
+            m_chown.assert_called_once()
+        with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.object(self.pi.os, "chown"), \
+             mock.patch.object(self.pi.os, "lstat", return_value=mock.Mock(st_uid=1000, st_mode=0o40755)):
+            self.assertFalse(self.pi._ensure_root_owned_dir(base))   # 收回后仍非 root → fail-closed
+        with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.object(self.pi.os, "chown", side_effect=PermissionError(1, "denied")):
+            self.assertFalse(self.pi._ensure_root_owned_dir(base))   # chown 被拒 → fail-closed
+        link = self.root / "rb-dir-link"
+        os.symlink(str(base), str(link))
+        self.assertFalse(self.pi._ensure_root_owned_dir(link))   # 预存软链（chmod 会穿链）→ fail-closed
+
+    @unittest.skipUnless(os.name == "posix", "geteuid/root 属主语义只在 POSIX 有意义")
+    def test_stage_fast_path_never_returns_attacker_owned_dst(self):
+        """v671 三轮加固：root 语义下快路径还须 dst 属主 root 且无组/其他写位——攻击者预置
+        「内容=源」的同名文件（属主非 root，或 root 属主但组/其他可写）时必须落穿重写。"""
+        base = self.root / "stage-base4"
+        base.mkdir()
+        src = self.runtime / "patch_install.py"
+        src.write_text("v1\n", encoding="utf-8")
+        planted = base / "patch_install.py"
+        real_lstat = os.lstat
+
+        def fake_lstat_uid(uid):
+            def _f(p, *a, **k):
+                st = real_lstat(str(p), *a, **k)
+                if str(p) == str(planted):
+                    fields = list(st)
+                    fields[4] = uid
+                    st = os.stat_result(fields)
+                return st
+            return _f
+
+        for uid, mode, note in ((1000, 0o644, "属主非 root"),
+                                (0, 0o662, "root 属主但组/其他可写")):
+            planted.unlink(missing_ok=True)
+            planted.write_text("v1\n", encoding="utf-8")
+            planted.chmod(mode)
+            pre_ino = planted.stat().st_ino
+            with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+                 mock.patch.object(self.pi, "_ensure_root_owned_dir", return_value=True), \
+                 mock.patch.object(self.pi.os, "lstat", side_effect=fake_lstat_uid(uid)):
+                dst = self.pi._stage_system_watch_script(src, base_dir=base)
+            self.assertEqual(dst, planted)
+            self.assertNotEqual(dst.stat().st_ino, pre_ino, f"{note}：必须落穿重写，不得原样返回")
+            self.assertEqual(dst.read_text(encoding="utf-8"), "v1\n")
+
+    @unittest.skipUnless(os.name == "posix", "geteuid/root 属主语义只在 POSIX 有意义")
+    def test_stage_fast_path_accepts_root_owned_dst(self):
+        """对照钉：root 语义 + dst 属主 root、0644、内容一致 → 快路径生效（inode 不变）。"""
+        base = self.root / "stage-base5"
+        base.mkdir()
+        src = self.runtime / "patch_install.py"
+        src.write_text("v1\n", encoding="utf-8")
+        dst_path = base / "patch_install.py"
+        dst_path.write_text("v1\n", encoding="utf-8")
+        real_lstat = os.lstat
+
+        def fake_lstat(p, *a, **k):
+            st = real_lstat(str(p), *a, **k)
+            if str(p) == str(dst_path):
+                fields = list(st)
+                fields[4] = 0   # st_uid → root（属主合格；0644 真实值本身合格）
+                st = os.stat_result(fields)
+            return st
+
+        with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.object(self.pi, "_ensure_root_owned_dir", return_value=True), \
+             mock.patch.object(self.pi.os, "lstat", side_effect=fake_lstat):
+            dst = self.pi._stage_system_watch_script(src, base_dir=base)
+        self.assertEqual(dst, dst_path)
+        self.assertEqual(dst.stat().st_ino, real_lstat(str(dst_path)).st_ino)   # 未重写
+
+    @unittest.skipUnless(os.name == "posix", "os.mkfifo 只在 POSIX 可用")
+    def test_stage_replaces_preplanted_fifo(self):
+        """v671 三轮加固：dst 为预置 FIFO 时不得沿它 read（read_bytes 会永久阻塞），
+        必须按非普通文件拔除并重写为普通文件。"""
+        base = self.root / "stage-base6"
+        base.mkdir()
+        src = self.runtime / "patch_install.py"
+        src.write_text("v1\n", encoding="utf-8")
+        fifo = base / "patch_install.py"
+        os.mkfifo(str(fifo))
+        dst = self.pi._stage_system_watch_script(src, base_dir=base)
+        self.assertEqual(dst, fifo)
+        self.assertTrue(dst.is_file())
+        self.assertFalse(os.path.islink(dst))
+        self.assertEqual(dst.read_text(encoding="utf-8"), "v1\n")
+
+    @unittest.skipUnless(os.name == "posix", "geteuid/systemd 系统级语义只在 POSIX 有意义")
+    def test_systemd_system_scope_executes_root_owned_script_copy(self):
+        """v671：系统级 unit（root、无 User=）的 ExecStart 脚本参数必须指向 root 属主副本，
+        不能指向用户可写的 RUNTIME/patch_install.py（用户改写该文件即用户→root 提权）。"""
+        staged_base = self.root / "stage-base2"
+        (self.runtime / "patch_install.py").write_text("# v671 watch entry\n", encoding="utf-8")
+        with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.object(self.pi, "_ensure_root_owned_dir", return_value=True), \
+             mock.patch.object(self.pi, "SYSTEM_WATCH_SCRIPT_DIR", staged_base):
+            path_file, svc_file, is_sys, path_txt, svc_txt = self.pi._prepare_systemd_spec(
+                asar_path=self.asar, runtime_path=self.runtime)
+        self.assertTrue(is_sys)
+        exec_line = [ln for ln in svc_txt.splitlines() if ln.startswith("ExecStart=")][0]
+        staged_str = str(staged_base / "patch_install.py")
+        self.assertIn(staged_str, exec_line)
+        # $2=脚本（副本）必须先于 $4=runtime（数据）出现
+        self.assertLess(exec_line.index(staged_str), exec_line.rindex(str(self.runtime)))
+
+    @unittest.skipUnless(os.name == "posix", "软链截断语义只在 POSIX 有意义")
+    def test_watch_log_trim_never_follows_symlink(self):
+        """v671：root 级 watcher 的日志截断不穿软链——RUNTIME 内软链重定向不得伤及目标文件。"""
+        if not hasattr(os, "O_NOFOLLOW"):
+            self.skipTest("O_NOFOLLOW unavailable")
+        victim = self.root / "victim.log"
+        victim.write_bytes(b"X" * (600 * 1024))
+        link = self.runtime / "asar-watcher.log"
+        os.symlink(str(victim), str(link))
+        self.pi._trim_watch_log(log_path=link)
+        self.assertEqual(victim.stat().st_size, 600 * 1024)
+        # 阳性对照：正常文件照常原地截断（保 inode、留尾部）
+        real_log = self.runtime / "real.log"
+        real_log.write_bytes(b"A" * (520 * 1024) + b"TAIL\n")
+        ino_before = real_log.stat().st_ino
+        self.pi._trim_watch_log(log_path=real_log)
+        self.assertLessEqual(real_log.stat().st_size, self.pi.WATCH_LOG_KEEP_BYTES)
+        self.assertEqual(real_log.stat().st_ino, ino_before)
+        self.assertTrue(real_log.read_bytes().endswith(b"TAIL\n"))
 
 
 if __name__ == "__main__":

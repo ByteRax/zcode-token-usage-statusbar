@@ -9,7 +9,7 @@
 | 文件或目录 | 用途 |
 |---|---|
 | `install.py` | 桌面一键安装与卸载，管理运行目录、独立 MCP 和 `/usage` 注册 |
-| `patch_install.py` | 在客户端入口增删本项目注入行，自检后原子替换；不靠备份回滚客户端 |
+| `patch_install.py` | 在客户端入口增删本项目注入行，自检后原子替换；不靠备份回滚客户端。附带三平台零驻留 app.asar 更新自愈监听（macOS launchd / Linux systemd / Windows 计划任务；`watch-install` / `watch-remove` / `watch-status`，`watch-heal` 是监听回调，系统级 systemd 场景执行 `/usr/lib/raxbox` 下 root 属主脚本副本） |
 | `install_monitor.py` | 提醒重启、确认加载，以及受校验的待替换文件收尾 |
 | `overlay.js` | 桌面状态条、明细面板和 tooltip |
 | `inject-main.cjs` | 主进程加载器，跟踪窗口会话，监听数据库变化并推送快照 |
@@ -23,6 +23,9 @@
 | `src/pet/` + `scripts/build_pet.py` | 宠物素材库与智能伙伴（PC4）主进程服务 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；`scripts/build_pet_anim_ext.py` 是依赖 Pillow 的开发用派生脚本，不进一键守卫） |
 | `src/assets-view/` + `scripts/build_assets_view.py` | 会话资源中心视图页 `extension-view-assets.js` 的分片源码与零依赖拼接脚本（产物只进插件目录；`--check` 校验逐字节一致） |
 | `resmon_tool.py` | 资源监控与性能优化中心的只读体检 CLI（`/resource-monitor` 命令背后） |
+| `scripts/perf_cdp_probe.cjs` | 开发诊断：只读 CDP 渲染性能探针，连本机调试端口取 Performance 指标差值与 rAF P95（仅显式 `--out` 落 JSON） |
+| `scripts/probe_host_compat.cjs` | 开发诊断：宿主 DOM 选择器契约只读探针（`--snapshot` 存档 / `--live` 实测） |
+| `scripts/retro_digest.py` | 开发诊断：只读 Git 返工簇复盘信号统计 |
 | `plugins/zcode-token-usage-statusbar/` | 可独立分发的插件包、命令、技能、钩子与运行文件副本 |
 | `sync_plugin.py` | 从根运行文件同步插件副本（先构建桌面、额度、模型拉取、采样器、宠物、行情与资源中心视图页等分片产物），`--check` 检查漂移 |
 | `release_tool.py` | 打包（成员 DEFLATE-9 压缩，文件集与内容确定）、校验和需授权的 GitHub 发布 |
