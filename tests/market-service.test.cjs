@@ -1797,13 +1797,48 @@ test("[MC-SVC-54] 准入表入参 fail-closed：没传才用受审登记表；�
       assert.equal(fetches(), 0, "零传输调用");
     } finally { svc.disable(); }
   }
-  // 没传 admission：才用受审登记表——四源全启用时登记已准入的三源（只看登记结果，不发查询）
+  // 没传 admission：才用受审登记表——四源全启用时登记已准入的三源；金十 APPROVED 但 needsCredential
+  // 无凭据不登记，health 补 consentOk:false 条目保持可见（2026-12-07 自备 Token 模式）
   const { svc, fetches } = mk(undefined);
   try {
     const h = await svc.health();
-    assert.deepEqual(h.providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent"], "受审登记表：三源已登记，金十没有");
+    assert.deepEqual(h.providers.map((p) => p.id).sort(), ["eastmoney", "jin10", "sina", "tencent"], "受审登记表：三源已登记；金十已准入未登记，health 可见");
+    assert.equal(h.providers.find((p) => p.id === "jin10").consentOk, false, "金十未登记（needsCredential 无凭据）：health 条目 consentOk:false");
+    assert.equal(h.providers.find((p) => p.id === "jin10").gateReason, "credential", "gateReason 照实说：拦它的是凭据门（填 Token 即解，重开无效）");
+    assert.equal(h.providers.find((p) => p.id === "sina").consentOk, true, "已登记源 consentOk:true");
     assert.equal(fetches(), 0, "登记本身不联网");
   } finally { svc.disable(); }
+});
+
+test("[MC-SVC-84] needsCredential 凭据门（金十自备 Token 模式）：无 Token 不登记不进路由链；setCredential 后按指纹变化即刻重建入册；清 Token 出册", { timeout: 10000 }, async () => {
+  const cfg = { providers: { jin10: { enabled: true } }, market_provider_consents: { jin10: { admission: "APPROVED", at: 1 } } };
+  const mk2 = () => {
+    let fetches = 0;
+    const svc = m.mktCreateService({ now: () => T0, jitter: () => 0, config: cfg, transport: { fetch() { fetches++; throw new Error("must not fetch"); } } });
+    svc.enable();
+    return { svc, ids: () => svc.__internals().registry.providers.map((p) => p.id), fetches: () => fetches };
+  };
+  // 无 Token：不登记（查询直接落空，不在金十上空转）
+  {
+    const { svc, ids, fetches } = mk2();
+    try { assert.deepEqual(ids(), [], "无 Token：金十不登记"); assert.equal(fetches(), 0); } finally { svc.disable(); }
+  }
+  // 设 Token → setCredential 触发重建，立即入册；清 Token → 出册
+  {
+    const { svc, ids } = mk2();
+    try {
+      svc.setCredential("jin10", "tok-jin10-0001");
+      assert.deepEqual(ids(), ["jin10"], "setCredential 后即刻重建入册");
+      svc.setCredential("jin10", null);
+      assert.deepEqual(ids(), [], "清 Token 后出册");
+    } finally { svc.disable(); }
+  }
+  // 缺 consent 记录 + 无 Token → 照旧不登记（缺记录放行只解决「默认开启」的门槛，凭据门独立判定）
+  {
+    const svc = m.mktCreateService({ now: () => T0, jitter: () => 0, config: { providers: { jin10: { enabled: true } }, market_provider_consents: {} }, transport: { fetch() { throw new Error("x"); } } });
+    svc.enable();
+    try { assert.deepEqual(svc.__internals().registry.providers.map((p) => p.id), [], "缺记录+无 Token：不登记"); } finally { svc.disable(); }
+  }
 });
 
 /* ---------- 手动刷新完整 spec 透传（D19/E03）与快讯游标句柄（D17/P1-03/M12）、分时逐点校验（P1-01） ---------- */

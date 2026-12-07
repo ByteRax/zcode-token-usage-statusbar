@@ -3718,26 +3718,9 @@ async function pollPluginRequests() {
           handleMarketSettingsRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
         } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
           handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
-        } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
-          const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : "";
-          if (!viewId) {
-            deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
-          } else {
-            try {
-              const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
-              const sid = /^sess_[A-Za-z0-9_-]{1,120}$/.test(rawSid) ? rawSid : "";
-              const reqDir = HERE;
-              fs.mkdirSync(reqDir, { recursive: true });
-              const reqPath = path.join(reqDir, "ext-open-request.json");
-              const tmpPath = path.join(reqDir, ".ext-open-request.tmp." + process.pid + "." + Date.now());
-              const id = Date.now() + "-" + Math.random().toString(36).slice(2);
-              fs.writeFileSync(tmpPath, JSON.stringify({ id, viewId, sessionId: sid, ts: Date.now() }), "utf8");
-              fs.renameSync(tmpPath, reqPath);
-              deliverPluginRequest(wc, req.requestId, { ok: true });
-            } catch (e) {
-              deliverPluginRequest(wc, req.requestId, { ok: false, error: (e && e.message) || "write failed" });
-            }
-          }
+        } else if (req && req.action === "open-ext-view") {   // 实现在 market-settings 域（v669 起与行情桥同段）；域不可用按行情动作失败形状回执
+          domainInvoke("market-settings", "handleOpenExtViewRequest", [req, wc])
+            .catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "market settings action failed" }));
         } else if (req && typeof req.action === "string" && (req.action.indexOf("pet-lib-") === 0 || req.action.indexOf("pet-config-") === 0) && typeof req.requestId === "string") {   // v554 宠物素材库：固定前缀，子动作、键集白名单与 fail-closed 语义在 pet-library.cjs 的 handle 内
           handlePetLibraryRequest(req, wc);
         } else if (req && (req.action === "project-icons-read" || req.action === "project-icon-set" || req.action === "project-icon-reset" || req.action === "project-icons-enable")) {   // issue #549 项目自定义图标：载荷校验与 fail-closed 语义在 handleProjectIconsRequest 内
