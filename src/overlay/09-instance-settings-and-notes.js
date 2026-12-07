@@ -1523,7 +1523,8 @@
         kind: capable ? "loading" : "unavailable"   /* loading|ready|error|offlinenodata|unavailable；empty/stale/no_match 为派生形态 */
       };
       var bodyHtml = '<div class="zu-sup-body">' +
-        '<div class="zu-sup-gratitude"><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong><p>' + L("支持不分多少，每一份心意都值得感谢。", "Every contribution matters, no matter the amount.") + '</p></div>' +
+        /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字感谢行；副行移至底栏（.zu-sup-foot-line） */
+        '<div class="zu-sup-gratitude"><span class="zu-sup-hero-ico" aria-hidden="true">' + zuIcon("heart", 30) + '</span><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong></div>' +
         '<div class="zu-sup-rule" aria-hidden="true"></div>' +
         '<div class="zu-sup-listhead"><strong>' + L("支持者名单", "Supporters list") + '</strong><span class="zu-sup-metarow"><span class="zu-sup-count" hidden></span>' +
         '<button type="button" class="zu-sup-refresh" aria-label="' + L("刷新名单", "Refresh list") + '" title="' + L("刷新名单", "Refresh list") + '">' + zuIcon("refresh", 14) + '</button></span></div>' +
@@ -1535,7 +1536,8 @@
         /* 分页在展开/收起按钮上方（design 12 同序） */
         '<div class="zu-sup-pager" hidden><button type="button" class="zu-sup-pg zu-sup-prev">' + L("上一页", "Previous") + '</button><span class="zu-sup-pages"></span><button type="button" class="zu-sup-pg zu-sup-next">' + L("下一页", "Next") + '</button></div>' +
         '<button type="button" class="zu-sup-more" hidden aria-expanded="false"></button>' +
-        '<div class="zu-sup-foot"><small>' + L("支持项目完全自愿，不影响任何功能。", "Support is voluntary and never affects features.") + '</small>' +
+        '<div class="zu-sup-foot"><p class="zu-sup-foot-line">' + L("支持不分多少，每一份心意都值得感谢。", "Every contribution matters, no matter the amount.") + '</p>' +
+        '<small class="zu-sup-foot-note">' + L("排名不分先后 · 支持完全自愿，不影响任何功能。", "No ranking · Support is voluntary and never affects features.") + '</small>' +
         '<button type="button" class="zu-sup-cta">' + zuIcon("heart", 14) + L("我也想支持项目", "Support the project") + '</button></div>' +
         '</div>';
       var ov = openMpShell(TITLE, bodyHtml);
@@ -1718,7 +1720,7 @@
         /* 人数：人数=快照总数，不随筛选变化；REFRESHING 保持旧布局照常显示（specs §3）；loading/错误系不显示 */
         if (supView.kind === "ready") {
           countEl.hidden = false;
-          countEl.textContent = n === 0 ? L("共 0 位", "0 public entries") : (n === 1 ? L("共 1 位", "1 public entry") : L("共 " + n + " 位", n + " public entries"));
+          countEl.textContent = n === 0 ? L("共 0 位支持者", "0 supporters") : (n === 1 ? L("共 1 位支持者", "1 supporter") : L("共 " + n + " 位支持者", n + " supporters"));
         } else {
           countEl.hidden = true;
           countEl.textContent = "";

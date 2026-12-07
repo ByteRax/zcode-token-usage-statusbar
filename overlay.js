@@ -58284,9 +58284,10 @@ function zuRcTopMenuKey(e) {
        * 搜索框与分页钮在真渲染下常显（2026-12-07 真机渲染验收抓到，vm 测试看不到计算样式） */
       ".zu-sup-ov [hidden]{display:none!important}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
       ".zu-sup-body{overflow:auto;min-height:0;display:flex;flex-direction:column}" +
-      ".zu-sup-gratitude{padding:1px 0 14px}" +
-      ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 3px);font-weight:650;line-height:1.45}" +
-      ".zu-sup-gratitude p{margin:5px 0 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字；宿主 svg:block reset 在此正好块级居中 */
+      ".zu-sup-gratitude{display:flex;flex-direction:column;align-items:center;gap:10px;padding:4px 0 16px;text-align:center}" +
+      ".zu-sup-gratitude .zu-sup-hero-ico svg{display:block;width:30px;height:30px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:650;line-height:1.45}" +
       ".zu-sup-rule{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 10px}" +
       ".zu-sup-listhead strong{font-size:calc(var(--ui-font-size,14px) - 1px)}" +
@@ -58297,13 +58298,14 @@ function zuRcTopMenuKey(e) {
       ".zu-sup-refresh svg{width:14px;height:14px}" +
       ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 10px;line-height:1.5}" +
       ".zu-sup-status-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 12px;margin:3px 0 14px}" +
-      ".zu-sup-person{display:flex;align-items:center;gap:8px;min-width:0}" +
-      ".zu-sup-avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
-      ".zu-sup-avatar svg{width:14px;height:14px}" +
-      ".zu-sup-text{min-width:0}" +
-      ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
+      ".zu-sup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 12px;margin:3px 0 6px}" +
+      /* 竖排卡（2026-12-08 用户结构稿）：头像上/名/月居中列；avatar 提到 52px */
+      ".zu-sup-person{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0;text-align:center;padding:2px 0}" +
+      ".zu-sup-avatar{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
+      ".zu-sup-avatar svg{width:20px;height:20px}" +
+      ".zu-sup-text{min-width:0;max-width:100%}" +
+      ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
+      ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
       ".zu-sup-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:29px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);border:1px solid transparent;border-radius:6px;cursor:pointer;background:none}" +
       ".zu-sup-more:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
       ".zu-sup-filter{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}" +
@@ -58317,10 +58319,12 @@ function zuRcTopMenuKey(e) {
       ".zu-sup-statebox strong{display:block;margin:5px 0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sup-retry{margin-top:10px;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
       ".zu-sup-retry:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      ".zu-sup-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 0;margin-top:auto;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
-      ".zu-sup-foot small{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
-      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:7px;padding:7px 10px;min-height:32px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer}" +
-      ".zu-sup-cta:hover{border-color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      /* foot（2026-12-08 用户结构稿）：居中列——副行 / 排名与免责小字 / 胶囊 CTA */
+      ".zu-sup-foot{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 2px;margin-top:auto;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));text-align:center}" +
+      ".zu-sup-foot .zu-sup-foot-line{margin:0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.6}" +
+      ".zu-sup-foot .zu-sup-foot-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.6}" +
+      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:999px;padding:9px 20px;min-height:34px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer}" +
+      ".zu-sup-cta:hover{background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 20%,transparent)}" +
       /* 二维码弹窗底部的名单互切入口行（v685）：单层互切（名单弹窗内另有对应回入口） */
       ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
       ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
@@ -68538,7 +68542,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         kind: capable ? "loading" : "unavailable"   /* loading|ready|error|offlinenodata|unavailable；empty/stale/no_match 为派生形态 */
       };
       var bodyHtml = '<div class="zu-sup-body">' +
-        '<div class="zu-sup-gratitude"><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong><p>' + L("支持不分多少，每一份心意都值得感谢。", "Every contribution matters, no matter the amount.") + '</p></div>' +
+        /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字感谢行；副行移至底栏（.zu-sup-foot-line） */
+        '<div class="zu-sup-gratitude"><span class="zu-sup-hero-ico" aria-hidden="true">' + zuIcon("heart", 30) + '</span><strong>' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</strong></div>' +
         '<div class="zu-sup-rule" aria-hidden="true"></div>' +
         '<div class="zu-sup-listhead"><strong>' + L("支持者名单", "Supporters list") + '</strong><span class="zu-sup-metarow"><span class="zu-sup-count" hidden></span>' +
         '<button type="button" class="zu-sup-refresh" aria-label="' + L("刷新名单", "Refresh list") + '" title="' + L("刷新名单", "Refresh list") + '">' + zuIcon("refresh", 14) + '</button></span></div>' +
@@ -68550,7 +68555,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         /* 分页在展开/收起按钮上方（design 12 同序） */
         '<div class="zu-sup-pager" hidden><button type="button" class="zu-sup-pg zu-sup-prev">' + L("上一页", "Previous") + '</button><span class="zu-sup-pages"></span><button type="button" class="zu-sup-pg zu-sup-next">' + L("下一页", "Next") + '</button></div>' +
         '<button type="button" class="zu-sup-more" hidden aria-expanded="false"></button>' +
-        '<div class="zu-sup-foot"><small>' + L("支持项目完全自愿，不影响任何功能。", "Support is voluntary and never affects features.") + '</small>' +
+        '<div class="zu-sup-foot"><p class="zu-sup-foot-line">' + L("支持不分多少，每一份心意都值得感谢。", "Every contribution matters, no matter the amount.") + '</p>' +
+        '<small class="zu-sup-foot-note">' + L("排名不分先后 · 支持完全自愿，不影响任何功能。", "No ranking · Support is voluntary and never affects features.") + '</small>' +
         '<button type="button" class="zu-sup-cta">' + zuIcon("heart", 14) + L("我也想支持项目", "Support the project") + '</button></div>' +
         '</div>';
       var ov = openMpShell(TITLE, bodyHtml);
@@ -68733,7 +68739,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         /* 人数：人数=快照总数，不随筛选变化；REFRESHING 保持旧布局照常显示（specs §3）；loading/错误系不显示 */
         if (supView.kind === "ready") {
           countEl.hidden = false;
-          countEl.textContent = n === 0 ? L("共 0 位", "0 public entries") : (n === 1 ? L("共 1 位", "1 public entry") : L("共 " + n + " 位", n + " public entries"));
+          countEl.textContent = n === 0 ? L("共 0 位支持者", "0 supporters") : (n === 1 ? L("共 1 位支持者", "1 supporter") : L("共 " + n + " 位支持者", n + " supporters"));
         } else {
           countEl.hidden = true;
           countEl.textContent = "";
