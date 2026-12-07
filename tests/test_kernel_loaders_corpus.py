@@ -68,15 +68,20 @@ class KernelLoadersCorpusTests(unittest.TestCase):
             self.assertEqual(node, ["tests/slicer.test.cjs"], "只切 overlay 的不算；点名与切片助手算；helper 用户经 helper 名命中")
 
     def test_stale_manifest_is_reported_by_the_checker(self):
-        data = json.loads((ROOT / "scripts" / "kernel_loaders_corpus.json").read_text(encoding="utf-8"))
+        manifest = ROOT / "scripts" / "kernel_loaders_corpus.json"
+        original = manifest.read_bytes()
+        data = json.loads(original.decode("utf-8"))
         doctored = dict(data, node=data["node"][:-1])   # 摘掉一项：过时自检要能如实报红
-        (ROOT / "scripts" / "kernel_loaders_corpus.json").write_text(json.dumps(doctored, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        manifest.write_bytes((json.dumps(doctored, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
         try:
             problems = corpus.check()
         finally:
-            (ROOT / "scripts" / "kernel_loaders_corpus.json").write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            # 按原字节还原：仓库属性是 eol=lf，Path.write_text 在 Windows 会写成 CRLF，还原后工作树
+            # 字节与检出不一致，check_all 据此判「检查期间工作树被修改」并作废整轮全量。
+            manifest.write_bytes(original)
         self.assertTrue(any("node 清单过时" in p for p in problems), problems)
         self.assertEqual(corpus.check(), [], "还原后必须全绿（自检不得有残留状态）")
+        self.assertEqual(manifest.read_bytes(), original, "还原必须逐字节一致，不留下换行符漂移")
 
 
 if __name__ == "__main__":
