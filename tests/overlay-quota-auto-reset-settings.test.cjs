@@ -725,6 +725,34 @@ test("v633 事件附目标卡：中英文各自的括号写法，英文界面不
   assert.ok(!/[（）]/.test(en), "英文界面不出现全角括号：" + en);
 });
 
+test("v679 ZCode 已自动用卡：宿主核销行显示事件名、目标卡与「非本插件」说明；认不出卡不留括号；英文无全角括号", () => {
+  /* 12-07 实报：宿主 18:28:58 自己核销了最早到期的卡，记录里只有本引擎的事件，用户以为那张卡白白过期。
+   * 引擎只记事件种类 ext 与目标卡到期时间 ce（行时间=服务端用卡时刻），人话全部在界面层。 */
+  const mk = (Lfn, entry) => {
+    const tb = { innerHTML: "" };
+    const dlg = { hidden: false, querySelector: (sel) => (sel === "tbody" ? tb : sel === ".zu-arc-logempty" ? { hidden: true } : null) };
+    const ctx = Object.assign(fakePanel({ nums: ARC_VALID, status: { textContent: "" }, dry: false, dialog: dlg }), {
+      L: Lfn, state: {}, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false,
+      document: { activeElement: null },
+      lastQuotaAll: { autoReset: { enabled: true, log: [entry] } },
+    });
+    runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), ctx);
+    ctx.syncArcLogDlg();
+    return tb.innerHTML;
+  };
+  const at = new Date(2026, 11, 7, 18, 28, 58).getTime();
+  const ce = new Date(2026, 11, 7, 20, 3).getTime();
+  const zh = mk((z) => z, { at, k: "ext", p: null, x: "", ce, w: "5h" });
+  assert.match(zh, /<tr><td>2026-12-07 18:28:58<\/td>/, "时间列=服务端用卡时刻，到秒含年");
+  assert.match(zh, /<td>ZCode 已自动用卡（2026-12-07 20:03 到期的卡）<\/td><td>ZCode 客户端自己用的，非本插件<\/td>/, "事件名 + 目标卡 + 说明");
+  assert.ok(!/小时额度/.test(zh), "宿主核销行不拼已用百分比");
+  const zhNoCard = mk((z) => z, { at, k: "ext", p: null, x: "" });
+  assert.match(zhNoCard, /<td>ZCode 已自动用卡<\/td><td>ZCode 客户端自己用的，非本插件<\/td>/, "认不出目标卡：不留括号");
+  const en = mk((z, e) => e, { at, k: "ext", p: null, x: "", ce, w: "5h" });
+  assert.match(en, /Auto-used by ZCode \(card expiring 2026-12-07 20:03\)<\/td><td>Used by the ZCode app itself, not this plugin<\/td>/, "英文事件名 + 说明");
+  assert.ok(!/[（）]/.test(en), "英文界面不出现全角括号：" + en);
+});
+
 test("v623 syncArcLogDlg is a no-op for a never-opened dialog: no icon clone, no body migration, no throw", () => {
   // 全量 512 例红灯的根因（overlay-bridge 76 例）：面板在实例启动时就会同步一次，假 DOM 对未建树的查询惰性造桩，
   // 弹框桩没有 hidden 属性（undefined）——曾被当成「打开」去克隆图标，图标源桩没有 cloneNode → 抛错 →

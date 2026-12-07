@@ -124,7 +124,7 @@ function zuMktSettingsHtml() {
     L("开启并启用数据源后才会联网；关闭时行情引擎同步停止，已选品种与偏好保留。", "Network access starts only after this is on and a data source is enabled; turning it off stops the engine and keeps your instruments and preferences."));
   h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_nav_enabled">',
     L("侧栏「市场行情」入口", "Sidebar Market quotes entry"),
-    L("开启后 ZCode 侧栏启动页显示「市场行情」入口。", "Shows the Market quotes entry on the ZCode sidebar start page."));
+    L("开启后，左侧主导航「上下文洞察」下方显示「市场行情」入口（点击在右侧边面板打开行情页）；右侧边面板「+」新标签页的「扩展」分区也有同一入口。", "Shows the Market quotes entry in the left primary nav below Context Insights (clicking opens the market page in the side pane). The same entry also exists in the Extensions section of the side pane's + new-tab page."));
   h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_chip_enabled">',
     L("输入框行情芯片", "Composer market chip"),
     L("在输入框工具行显示行情芯片。", "Shows the market chip on the composer toolbar."));

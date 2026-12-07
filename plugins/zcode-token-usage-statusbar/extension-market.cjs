@@ -1491,6 +1491,32 @@ function createMarketMount(ctx, deps) {
   /* ---- 分节投影（specs/market-ui.md §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
    * 每个投影都带 module / sources / prefs / locale 全局字段：页面据 module.enabled 决定渲染启用入口，
    * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖）。 */
+  /* v678 总览慢腿预算：calendar/news 超时先以 {res:null, pending:true} 放行（页面对应块显「加载中」）。
+   * 被让位的查询在引擎 SingleFlight 里继续跑完并落 L2/last-good；结算后唤一次 scheduleNotify，
+   * 打开中的视图收到通知即重投——二刷命中缓存，日历/快讯补齐（scheduleNotify 即上方通知合并单飞）。 */
+  const OVERVIEW_SLOW_BUDGET_MS = 1500;
+  const overviewBudgetTimers = new Set();   // 在途预算定时器：deactivate 随停用清零（停用后零定时器不变量）
+  function withSlowBudget(queryPromise) {
+    let settledResult = null;   // 非 null=腿已结算（race 输赢以此为准：秒回腿的到点回调不得再挂补齐通知）
+    const done = queryPromise.then(
+      (res) => { settledResult = { res, pending: false }; return settledResult; },
+      (e) => { settledResult = { res: { data: null, error: { code: (e && e.code) || "unavailable" } }, pending: false }; return settledResult; });
+    return Promise.race([
+      done,
+      new Promise((resolve) => {
+        const t = setTimeout(() => {
+          overviewBudgetTimers.delete(t);
+          if (settledResult) { resolve(settledResult); return; }   // 晚一拍的微任务：按已结算放行，不占位不唤
+          resolve({ res: null, pending: true });
+          /* 只在慢腿成功落袋时唤重投：失败不唤（页面对应块保持「加载中」，等下一次自然刷新或手动刷新
+           * 给真实错误）——否则金十持续失败时每 1.5 秒一轮「查询→超时→通知」打环。 */
+          void done.then((out) => { if (out && out.res && out.res.data != null) scheduleNotify(); }, () => { });
+        }, OVERVIEW_SLOW_BUDGET_MS);
+        overviewBudgetTimers.add(t);
+        if (t && typeof t.unref === "function") t.unref();
+      }),
+    ]);
+  }
   function capProjection(obj) {
     let s;
     try { s = JSON.stringify(obj); } catch { s = "{}"; }
@@ -1612,12 +1638,20 @@ function createMarketMount(ctx, deps) {
       // 固定 4–6 资产报价 + 首资产分时 + 今日日历 + 最新快讯（并行）。
       // D18（分册 §4.1）：四区块独立降级不连坐——报价整批失败只落到每张资产卡（MC-EXT-16/17 的逐项信封
       // 拆开保留），error+data 并存时保留数据；不再「整节返回 error 连坐清空事件/快讯」。
-      const [batchRes, chartRes, calRes, newsRes] = await Promise.all([
+      // v678 总览懒加载：报价与分时是本节核心照旧等齐；日历/快讯是慢腿（金十日历冷查可达秒级，缓存
+      // 6 小时/5 分钟），超预算先带 pending 占位回投影，不拖整节首帧——引擎 SingleFlight 会把被让位的
+      // 查询继续跑完并落 L2/last-good，结算后 scheduleNotify 唤打开中的视图重投一次，二刷走缓存秒回。
+      const [batchRes, chartRes, calSlow, newsSlow] = await Promise.all([
         queryEngine({ capability: "quote.batch", params: { instrumentIds: OVERVIEW_IDS } }),
         queryEngine({ capability: "chart.intraday", instrumentId: OVERVIEW_IDS[0], params: { range: "1d" } }),
-        queryEngine({ capability: "calendar.economic", params: { range: "today" } }),
-        queryEngine({ capability: "news.feed", params: { limit: 20 } }),
+        withSlowBudget(queryEngine({ capability: "calendar.economic", params: { range: "today" } })),
+        withSlowBudget(queryEngine({ capability: "news.feed", params: { limit: 20 } })),
       ]);
+      const pendingBlocks = [];
+      if (calSlow && calSlow.pending) pendingBlocks.push("calendar");
+      if (newsSlow && newsSlow.pending) pendingBlocks.push("news");
+      const calRes = calSlow ? calSlow.res : null;
+      const newsRes = newsSlow ? newsSlow.res : null;
       const batchOk = Boolean(batchRes && Array.isArray(batchRes.data));
       const chart = unwrapChartResult(chartRes && chartRes.data);   // P1-01：解包 {instrumentId, range, points}
       const calEvents = calRes && Array.isArray(calRes.data) ? calRes.data : [];
@@ -1643,6 +1677,7 @@ function createMarketMount(ctx, deps) {
           } : null,
           events: calEvents,
           news: newsItems,
+          ...(pendingBlocks.length ? { pending: pendingBlocks } : {}),
         },
       }, batchRes && batchRes.error && batchRes.quality ? { quality: batchRes.quality } : {}));
       lastProjections.overview = proj;
@@ -2222,6 +2257,8 @@ function createMarketMount(ctx, deps) {
     try {
       if (engine.chipTimer) { clearTimeout(engine.chipTimer); engine.chipTimer = null; }
     } catch { /* ignore */ }
+    for (const t of overviewBudgetTimers) { try { clearTimeout(t); } catch { /* ignore */ } }
+    overviewBudgetTimers.clear();   // v678：总览慢腿预算定时器随停用清零（停用后零定时器不变量）
     try {
       if (engine.chipDemand && typeof engine.chipDemand.unsubscribe === "function") engine.chipDemand.unsubscribe();
     } catch { /* ignore */ }

@@ -99,7 +99,7 @@ test('coordinator quota counts only live panes and handles more than four sequen
   assert.equal(h.frames.size, 4);
   /* v105 起每实例两个常连观察器：theme + 弹层压缩按钮的 body 观察器（4 实例 × 2）；
    * v486 另有文档级「在 Finder 中打开」body 观察器，每代 1 个。 */
-  assert.equal(h.observers.filter(e => e.connected).length, 11);   // v508：+项目图标 portal 发现 body 观察器；v563：+侧栏归档按钮的菜单 portal 发现 body 观察器（均文档级单例）
+  assert.equal(h.observers.filter(e => e.connected).length, 12);   // v508：+项目图标 portal 发现 body 观察器；v563：+侧栏归档按钮的菜单 portal 发现 body 观察器（均文档级单例）；左栏「市场行情」入口：+body 直属子节点观察器（05-market-nav 分片，文档级单例）
   old.forEach(e => e.dispose());
   assert.equal(h.frames.size, 4);
   h.window.__zusageDispose();
@@ -385,13 +385,13 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   const h = harness(seededLs(RC_MASTER_OFF_SEED)); h.setPanes(['a']); h.inject(); h.boot();
   const cleanup = h.window.__zusageDispose;
   h.inject(); h.boot(); cleanup();
-  assert.equal(h.frames.size, 1); assert.equal(h.observers.filter(e => e.connected).length, 5);   // v105：theme + 弹层压缩按钮 body 观察器；v486：文档级「在 Finder 中打开」body 观察器；v508：项目图标 portal 发现 body 观察器；v563：侧栏归档按钮的菜单 portal 发现 body 观察器（旧代的已随 cleanup 断开）
+  assert.equal(h.frames.size, 1); assert.equal(h.observers.filter(e => e.connected).length, 6);   // v105：theme + 弹层压缩按钮 body 观察器；v486：文档级「在 Finder 中打开」body 观察器；v508：项目图标 portal 发现 body 观察器；v563：侧栏归档按钮的菜单 portal 发现 body 观察器（旧代的已随 cleanup 断开）；左栏「市场行情」入口：+body 直属子节点观察器（05-market-nav 分片）
   // 四个桌面 interval：coordinator/heavy(600ms)、rate/deterministic 回退扫描(500ms)，全部经可见性门控；
   // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）；
   // v512 任务侧栏「后台运行中」标识加一条进程级 setTimeout 自续约对账拍（1200ms，隐藏窗口只续约不干活，
   // task-background-running-badge.md（git 历史））——不加 interval，上面的区间定时器清单不变。
   assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
-  assert.equal(h.timers.size, 9); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms）
+  assert.equal(h.timers.size, 10); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms）；左栏「市场行情」入口再加一条进程级自续约对账拍（1200ms，05-market-nav 分片）
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');

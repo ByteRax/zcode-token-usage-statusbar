@@ -47,7 +47,7 @@
 | 键 | 类型 / 默认 | 说明 |
 |---|---|---|
 | `market_enabled` | boolean / `false` | 总开关；关闭时引擎同步停止、取消全部在途、排程与订阅，保留自选与偏好 |
-| `market_nav_enabled` | boolean / `true` | 侧栏启动页「市场行情」入口 |
+| `market_nav_enabled` | boolean / `true` | 「市场行情」入口：左侧主导航（渲染端注入，锚 nav-primary-slot-item）＋侧边面板启动页「扩展」分区（清单声明） |
 | `market_chip_enabled` | boolean / `true` | 输入框行情芯片 |
 | `market_chip_instrument` | string / `"commodity:spot:XAUUSD"` | 芯片品种（须在资产目录内） |
 | `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v661：detail=标准文案＋当日高低，放不下自动回落 fixed） |

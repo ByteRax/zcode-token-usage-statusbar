@@ -2640,3 +2640,70 @@ test("[MC-EXT-48] v669 凭据请求文件：set 落 0600 凭据并回 ack（请�
   }
 });
 
+
+test("[MC-EXT-24] v678 总览懒加载：慢腿（日历）超预算先带 pending 占位回投影，报价/分时不被拖死", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    let releaseCal = () => {};
+    const gate = new Promise((resolve) => { releaseCal = resolve; });
+    const events = [{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }];
+    const fake = createFakeEngine({ respond: (q) => {
+      if (q.capability === "calendar.economic") return gate.then(() => RESULT(events));
+      if (q.capability === "quote.batch") return RESULT((q.params.instrumentIds || []).map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
+      if (q.capability === "chart.intraday") return RESULT({ instrumentId: q.instrumentId, range: "1d", points: [{ timestamp: 1700000000000, price: 2390.5, volume: 1 }] });
+      if (q.capability === "news.feed") return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000, title: "t", summary: "s", url: "https://example.com/a", importance: 3, tags: [] }], hasMore: true, cursor: "em-1-abcdef" });
+      return RESULT(null, { error: { code: "unavailable" } });
+    } });
+    const mount = await mountEnabled(h, fake);
+    const run = () => h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    const t0 = Date.now();
+    const s = await run();
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 2000, `预算 1500ms 到点即回投影（实际 ${elapsed}ms），整节不被慢腿拖死（慢查询没结算就等不到头）`);
+    assert.ok(Array.isArray(s.data.assets) && s.data.assets.length > 0 && s.data.assets[0].quote, "报价照常回");
+    assert.ok(s.data.chart && Array.isArray(s.data.chart.points), "分时照常回");
+    assert.deepEqual(s.data.events, [], "慢腿未回：事件空数组");
+    assert.deepEqual(s.data.pending, ["calendar"], "pending 只标日历（快讯默认应答快，不标）");
+    releaseCal();
+    await flush();
+    const s2 = await run();
+    assert.equal(s2.data.events.length, 1, "结算后再查：事件补齐（引擎侧缓存后秒回）");
+    assert.equal(s2.data.pending, undefined, "补齐后无 pending 字段");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-25] v678 慢腿结算：成功落袋唤一次通知（打开中的视图重投补齐），失败不唤防打环", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const events = [{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }];
+    let settle = () => {};
+    const fake = createFakeEngine({ respond: (q) => {
+      if (q.capability === "calendar.economic") return new Promise((resolve) => { settle = resolve; });
+      if (q.capability === "quote.batch") return RESULT((q.params.instrumentIds || []).map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
+      if (q.capability === "chart.intraday") return RESULT({ instrumentId: q.instrumentId, range: "1d", points: [{ timestamp: 1700000000000, price: 2390.5, volume: 1 }] });
+      if (q.capability === "news.feed") return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000, title: "t", summary: "s", url: "https://example.com/a", importance: 3, tags: [] }], hasMore: true, cursor: "em-1-abcdef" });
+      return RESULT(null, { error: { code: "unavailable" } });
+    } });
+    const mount = await mountEnabled(h, fake);
+    const view = makeViewStub("v1");
+    h.registeredViews.market.onDidOpen(view);
+    await flush();
+    await wait(20);
+    const run = () => h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    await run();   // 第一投：日历挂起 → 预算到点 pending 占位
+    const before = view.notifyCount;
+    settle(RESULT(null, { error: { code: "unavailable" } }));   // 失败落袋
+    await wait(150);
+    assert.equal(view.notifyCount, before, "失败落袋不唤通知（防 1.5s 打环）");
+    await run();   // 第二投：又挂起
+    settle(RESULT(events));   // 成功落袋
+    await wait(150);
+    assert.equal(view.notifyCount, before + 1, "成功落袋唤一次通知，打开中的视图重投补齐");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});

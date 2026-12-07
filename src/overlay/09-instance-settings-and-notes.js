@@ -2681,7 +2681,8 @@
       return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
     }
     function arcEventLabel(k, x) {
-      var map = { hit: L("判定命中", "Hit"), ok: L("核销成功", "Card used"),
+      /* v679 ext=ZCode 客户端自己核销了 5 小时卡（宿主 autoplay；非本引擎），引擎在观察到 lastUsedAt 前进时记 */
+      var map = { hit: L("判定命中", "Hit"), ok: L("核销成功", "Card used"), ext: L("ZCode 已自动用卡", "Auto-used by ZCode"),
         veto: L("复核否决", "Vetoed"), fail: L("失败", "Failed"), freeze: L("已冻结", "Frozen"), thaw: L("已解冻", "Thawed") };
       if (map[k]) return map[k];
       return arcEsc(k);   // v619 降噪后事件只剩使用前后与异常；未知 kind 原样转义
@@ -2765,7 +2766,8 @@
         /* v619：时间到秒；核销成功行附重置前（bf）/重置后（af）剩余百分比，其余行仍 p% + 说明 */
         var wLabel = e2.w === "week" ? L("周额度 ", "weekly quota ") : L("5 小时额度 ", "5-hour quota ");   // v633：说明标注额度窗口（缺省按 5 小时：本功能 reset_type 只用 FIVE_HOUR）
         var det = (e2.p === null || e2.p === undefined ? "" : wLabel + arcEsc(e2.p) + "%");
-        if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
+        if (e2.k === "ext") det = L("ZCode 客户端自己用的，非本插件", "Used by the ZCode app itself, not this plugin");   // v679：宿主核销行——引擎只记事件种类与目标卡，人话在这里出
+        else if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
         if (e2.via && ARC_VIA[e2.via]) det += (det ? " · " : "") + L(ARC_VIA[e2.via][0], ARC_VIA[e2.via][1]);   // 命中了哪条规则（旧条目无 via：原样不显）
         var evCell = arcEventLabel(e2.k, e2.x);   // v633：事件附目标卡（卡片数据无卡号，按到期时间指认）
