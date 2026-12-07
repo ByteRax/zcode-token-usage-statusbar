@@ -1214,6 +1214,27 @@
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的视图页：页面源码分片、拼接构建器、插件目录内的生成物、界面分册与离线夹具（DOM 桩与假宿主桥）；受 UI 棘轮约束，改页面必须过逐字节一致与构建器登记"
+    },
+    {
+      "id": "fam_perf",
+      "dependency_group": "perf",
+      "source_globs": [
+        "tests/helpers/perf_fixture.py",
+        "tests/helpers/perf_scenarios.json",
+        "tests/perf-hud-bench.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-perf-*.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_perf_*.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [
+        "tests/overlay-perf-*.test.cjs"
+      ],
+      "reason": "RaxBox Performance 性能域：合成库夹具、手算期望值与打开延迟基准工具；性能域的 Python 与 Node 测试都经夹具加载，Node 侧用例随后续阶段落地"
     }
   ]
 }

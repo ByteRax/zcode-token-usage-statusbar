@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""性能域（RaxBox Performance）合成夹具。
+
+按宿主真实 schema 建临时库：列、约束、索引照实库只读探针抄录（不收触发器），写入确定性数据。
+全部表驱动、无随机数、不含任何真实用户内容——标题、路径、待办正文都是占位串，性能域不读它们。
+手算反例与期望值在 tests/helpers/perf_scenarios.json，Python 与 Node 两侧的指标测试共用同一份期望。
+
+用法：
+    from tests.helpers.perf_fixture import build
+    db = build(tmp_dir, variant="full")        # 返回 pathlib.Path
+
+变体：
+    full            全部表与可选列
+    legacy_schema   旧宿主形态：缺可选列与后加的表（见 LEGACY_DROP）
+    empty           只有 schema，零行
+    corrupt         不是 SQLite 的字节
+    missing         不建文件
+    scale:<N>       在 full 之上给 sess_scale 追加 N 条确定性请求（分页与压测用）
+"""
+import json
+import re
+import sqlite3
+from pathlib import Path
+
+T0 = 1_766_000_000_000            # 基准 epoch 毫秒；各轮按 HOUR 错开，互不重叠
+HOUR = 3_600_000
+PROVIDER = "acct-synthetic-plan"
+FAST, REASON, COVER = "Model-Fast", "Model-Reason", "Model-Reason-Cover"
+# 各会话数据的起始小时（相对 T0）：互不重叠，时间窗查询可以按小时隔离单个会话
+BASE_H = {"a": 0, "b": 5, "hist": 6, "aux": 7, "ttft": 8, "retry": 9, "cover": 10, "reason": 11, "goal": 12,
+          "scale": 20}
+
+SID = {
+    "a": "sess_main_a", "b": "sess_main_b", "hist": "sess_hist_null_source", "aux": "sess_aux",
+    "ttft": "sess_ttft", "retry": "sess_retry", "goal": "sess_goal", "scale": "sess_scale",
+    "c1": "sess_subagent_c1", "c2": "sess_subagent_c2", "cover": "sess_cover", "reason": "sess_reason",
+}
+
+# 宿主 schema（ZCode 4.2.0 代，27 条迁移；列名、约束、索引照实库探针抄录，缺省值与 CHECK 原样保留）
+SCHEMA = """
+CREATE TABLE session (
+        id text primary key,
+        project_id text not null,
+        workspace_id text,
+        parent_id text,
+        slug text not null,
+        directory text not null,
+        path text,
+        title text not null,
+        version text not null,
+        share_url text,
+        summary_additions integer,
+        summary_deletions integer,
+        summary_files integer,
+        summary_diffs text,
+        revert text,
+        permission text,
+        time_created integer not null,
+        time_updated integer not null,
+        time_compacting integer,
+        time_archived integer,
+        task_type text not null default 'interactive',
+        title_source text not null default 'first_input' check(title_source in ('default', 'first_input', 'generated', 'custom')),
+        title_message_id text,
+        time_title_updated integer,
+        trace_id text,
+        time_deleted integer,
+        last_outcome text,
+        owner_project_path text);
+CREATE INDEX session_trace_idx ON session(trace_id);
+CREATE INDEX session_task_type_idx ON session(task_type);
+CREATE INDEX session_parent_idx ON session(parent_id);
+CREATE INDEX session_workspace_idx ON session(workspace_id);
+CREATE INDEX session_project_idx ON session(project_id);
+
+CREATE TABLE model_usage (
+        id text primary key,
+        logical_request_id text not null,
+        attempt_index integer not null default 0,
+        session_id text not null references session(id) on delete cascade,
+        turn_id text,
+        trace_id text,
+        span_id text,
+        assistant_message_id text,
+        parent_user_message_id text,
+        query_source text not null,
+        provider_id text not null,
+        model_id text not null,
+        variant text,
+        agent text,
+        mode text,
+        task_type text,
+        status text not null check(status in ('running', 'completed', 'error', 'cancelled')),
+        started_at integer not null,
+        first_token_at integer,
+        completed_at integer,
+        duration_ms integer,
+        time_to_first_token_ms integer,
+        finish_reason text,
+        tool_call_count integer not null default 0,
+        input_tokens integer not null default 0,
+        output_tokens integer not null default 0,
+        reasoning_tokens integer not null default 0,
+        cache_creation_input_tokens integer not null default 0,
+        cache_read_input_tokens integer not null default 0,
+        provider_total_tokens integer,
+        computed_total_tokens integer not null default 0,
+        retry_count integer not null default 0,
+        retryable integer not null default 0 check(retryable in (0, 1)),
+        cancelled_by_user integer not null default 0 check(cancelled_by_user in (0, 1)),
+        context_exceeded integer not null default 0 check(context_exceeded in (0, 1)),
+        error_type text,
+        error_code text,
+        error_message text,
+        raw_usage_json text,
+        provider_metadata_json text);
+CREATE INDEX model_usage_query_source_idx ON model_usage(query_source);
+CREATE INDEX model_usage_trace_idx ON model_usage(trace_id);
+CREATE INDEX model_usage_session_turn_idx ON model_usage(session_id, turn_id);
+CREATE INDEX model_usage_started_model_idx ON model_usage(started_at, provider_id, model_id);
+
+CREATE TABLE turn_usage (
+        session_id text not null references session(id) on delete cascade,
+        turn_id text not null,
+        trace_id text,
+        user_message_id text,
+        status text not null check(status in ('running', 'completed', 'error', 'cancelled')),
+        started_at integer not null,
+        first_model_start_at integer,
+        first_token_at integer,
+        completed_at integer,
+        duration_ms integer,
+        time_to_first_token_ms integer,
+        model_request_count integer not null default 0,
+        model_retry_count integer not null default 0,
+        tool_call_count integer not null default 0,
+        tool_error_count integer not null default 0,
+        input_tokens integer not null default 0,
+        output_tokens integer not null default 0,
+        reasoning_tokens integer not null default 0,
+        cache_creation_input_tokens integer not null default 0,
+        cache_read_input_tokens integer not null default 0,
+        computed_total_tokens integer not null default 0,
+        retryable integer not null default 0 check(retryable in (0, 1)),
+        cancelled_by_user integer not null default 0 check(cancelled_by_user in (0, 1)),
+        context_exceeded integer not null default 0 check(context_exceeded in (0, 1)),
+        error_type text,
+        error_code text,
+        primary key(session_id, turn_id));
+CREATE INDEX turn_usage_started_idx ON turn_usage(started_at);
+
+CREATE TABLE tool_usage (
+        id text primary key,
+        session_id text not null references session(id) on delete cascade,
+        turn_id text,
+        trace_id text,
+        tool_call_id text not null,
+        tool_name text not null,
+        side_effect_scope text,
+        read_only integer check(read_only in (0, 1)),
+        destructive integer check(destructive in (0, 1)),
+        approval_status text,
+        status text not null check(status in ('running', 'completed', 'error', 'cancelled')),
+        started_at integer not null,
+        first_output_at integer,
+        completed_at integer,
+        duration_ms integer,
+        time_to_first_output_ms integer,
+        exit_code integer,
+        output_bytes integer not null default 0,
+        stdout_bytes integer not null default 0,
+        stderr_bytes integer not null default 0,
+        truncated integer not null default 0 check(truncated in (0, 1)),
+        retry_count integer not null default 0,
+        retryable integer not null default 0 check(retryable in (0, 1)),
+        cancelled_by_user integer not null default 0 check(cancelled_by_user in (0, 1)),
+        error_type text,
+        error_code text,
+        error_message text);
+CREATE INDEX tool_usage_session_turn_idx ON tool_usage(session_id, turn_id);
+CREATE INDEX tool_usage_started_tool_idx ON tool_usage(started_at, tool_name);
+CREATE UNIQUE INDEX tool_usage_session_tool_call_idx ON tool_usage(session_id, tool_call_id);
+
+CREATE TABLE session_target (
+        session_id text primary key references session(id) on delete cascade,
+        target_id text not null,
+        objective text not null,
+        status text not null check(status in ('active', 'paused', 'budget_limited', 'complete')),
+        token_budget integer,
+        tokens_used integer not null default 0,
+        time_used_seconds integer not null default 0,
+        time_created integer not null,
+        time_updated integer not null,
+        summary_title text,
+        active_input_id text,
+        active_run_started_at integer,
+        active_run_last_seen_at integer);
+
+CREATE TABLE workflow_run (
+        id text primary key,
+        definition_id text,
+        name text not null,
+        kind text not null default 'script',
+        parent_session_id text references session(id) on delete set null,
+        cwd text not null,
+        script_path text,
+        script_hash text not null,
+        args_json text,
+        args_hash text,
+        status text not null check(status in ('pending', 'running', 'paused', 'completed', 'failed', 'cancelled')),
+        current_phase text,
+        budget_total integer,
+        budget_spent integer not null default 0,
+        stats_json text,
+        failure_json text,
+        time_created integer not null,
+        time_started integer,
+        time_updated integer not null,
+        time_completed integer);
+
+CREATE TABLE workflow_activity (
+        id text primary key,
+        run_id text not null references workflow_run(id) on delete cascade,
+        parent_activity_id text,
+        call_index integer not null,
+        call_path text not null,
+        attempt integer not null default 1,
+        type text not null,
+        phase text,
+        label text,
+        input_hash text not null,
+        prompt text,
+        opts_json text,
+        status text not null check(status in ('queued', 'running', 'completed', 'failed', 'skipped', 'cancelled', 'cached', 'lost')),
+        child_session_id text references session(id) on delete set null,
+        result_json text,
+        error_json text,
+        time_created integer not null,
+        time_started integer,
+        time_updated integer not null,
+        time_completed integer);
+
+CREATE TABLE session_task_link (
+        id text primary key,
+        root_workflow_run_id text references workflow_run(id) on delete cascade,
+        parent_link_id text references session_task_link(id) on delete cascade,
+        activity_id text references workflow_activity(id) on delete set null,
+        parent_session_id text references session(id) on delete set null,
+        child_session_id text not null references session(id) on delete cascade,
+        role text not null,
+        depth integer not null default 0,
+        path text not null,
+        phase text,
+        label text,
+        agent_type text,
+        model text,
+        status text not null,
+        time_created integer not null,
+        time_updated integer not null,
+        unique(child_session_id));
+
+CREATE TABLE dwf_run (
+        id text primary key,
+        parent_session_id text,
+        cwd text,
+        name text,
+        script_text text,
+        script_hash text,
+        args_json text,
+        tool_call_id text,
+        resumed_from text,
+        caps_max_concurrency integer not null,
+        spent_tokens integer not null default 0,
+        status text not null check(status in ('pending', 'running', 'completed', 'failed', 'cancelled')),
+        result_json text,
+        failure_json text,
+        time_created integer not null,
+        time_updated integer not null);
+
+CREATE TABLE dwf_node (
+        id integer primary key autoincrement,
+        run_id text not null references dwf_run(id) on delete cascade,
+        site_id text not null,
+        ordinal integer not null,
+        kind text not null check(kind in ('ask', 'world-read', 'world-run', 'report', 'artifact')),
+        actor_site_id text,
+        actor_ordinal integer,
+        actor_seq integer,
+        input_hash text not null,
+        input_json text,
+        status text not null check(status in ('running', 'completed', 'failed')),
+        result_json text,
+        error_json text,
+        stats_json text,
+        message_boundary integer,
+        artifact_id text,
+        time_created integer not null,
+        time_updated integer not null,
+        unique(run_id, site_id, ordinal));
+
+CREATE TABLE dwf_event (
+        id integer primary key autoincrement,
+        run_id text not null references dwf_run(id) on delete cascade,
+        sequence integer not null,
+        type text not null,
+        payload_json text not null,
+        time_created integer not null,
+        unique(run_id, sequence));
+
+CREATE TABLE dwf_actor (
+        id integer primary key autoincrement,
+        run_id text not null references dwf_run(id) on delete cascade,
+        site_id text not null,
+        ordinal integer not null,
+        name text,
+        persona_json text,
+        resolved_model text,
+        session_id text,
+        time_created integer not null,
+        time_updated integer not null,
+        unique(run_id, site_id, ordinal));
+
+CREATE TABLE session_runtime_presence (
+        session_id text not null,
+        owner_id text not null,
+        process_id integer not null,
+        primary key(session_id, owner_id));
+
+CREATE TABLE todo (
+        session_id text not null references session(id) on delete cascade,
+        content text not null,
+        status text not null,
+        priority text not null,
+        position integer not null,
+        time_created integer not null,
+        time_updated integer not null,
+        primary key(session_id, position));
+
+CREATE TABLE message (
+        id text primary key,
+        session_id text not null references session(id) on delete cascade,
+        time_created integer not null,
+        time_updated integer not null,
+        data text not null,
+        sequence integer);
+CREATE INDEX message_session_sequence_idx ON message(session_id, sequence, time_created, id);
+
+CREATE TABLE part (
+        id text primary key,
+        message_id text not null references message(id) on delete cascade,
+        session_id text not null,
+        time_created integer not null,
+        time_updated integer not null,
+        data text not null,
+        sequence integer);
+CREATE INDEX part_session_message_sequence_idx ON part(session_id, message_id, sequence);
+
+CREATE TABLE session_entry (
+        id text primary key,
+        session_id text not null references session(id) on delete cascade,
+        type text not null,
+        time_created integer not null,
+        time_updated integer not null,
+        data text not null);
+CREATE INDEX session_entry_session_type_idx ON session_entry(session_id, type);
+"""
+
+# 旧宿主形态要摘掉的列与整表（可选列一律由读方按 PRAGMA table_info 探测后降级）
+LEGACY_DROP = {
+    "col": {
+        "model_usage": ["logical_request_id", "attempt_index", "trace_id", "span_id", "variant", "mode",
+                        "task_type", "cancelled_by_user", "error_type", "error_code"],
+        "turn_usage": ["trace_id", "cancelled_by_user", "error_type", "error_code"],
+        "tool_usage": ["trace_id", "first_output_at", "time_to_first_output_ms", "exit_code", "output_bytes",
+                       "stdout_bytes", "stderr_bytes", "truncated", "cancelled_by_user", "error_type", "error_code",
+                       "error_message"],
+        "session": ["trace_id", "time_deleted", "last_outcome", "owner_project_path", "task_type"],
+    },
+    "table": ["session_target", "workflow_run", "workflow_activity", "session_task_link", "dwf_run", "dwf_node",
+              "dwf_event", "dwf_actor", "session_runtime_presence"],
+}
+
+
+def _req(rid, sid, tid, st, ft, ct, out, source="main_turn", model=FAST, status="completed", **kw):
+    """一条 model_usage 行。duration_ms 与 ttft 由三个时间列推出（实库恒等式，探针实证）。
+    ft 为 None 表示无首字（ttft NULL）；ft == st 表示首字即开始（ttft 记 NULL，不进 TTFT 样本）。"""
+    row = {
+        "id": rid, "logical_request_id": "lr-" + rid, "session_id": sid, "turn_id": tid,
+        "trace_id": "tr-" + sid, "span_id": "sp-" + rid, "query_source": source,
+        "provider_id": PROVIDER, "model_id": model, "status": status,
+        "started_at": st, "first_token_at": ft, "completed_at": ct, "duration_ms": ct - st,
+        "time_to_first_token_ms": (ft - st) if (ft is not None and ft > st) else None,
+        "finish_reason": "stop" if status == "completed" else None,
+        "input_tokens": 2000, "output_tokens": out, "reasoning_tokens": 0,
+        "cache_read_input_tokens": 1800, "computed_total_tokens": 2000 + out,
+        "tool_call_count": 0, "retry_count": 0, "cancelled_by_user": 0, "context_exceeded": 0,
+        "error_type": None, "error_code": None, "error_message": None, "agent": "zcode-agent",
+    }
+    row.update(kw)
+    return row
+
+
+def _tool(tid, sid, turn, st, ct, name="Bash", exec_ms=None, **kw):
+    """一条 tool_usage 行。exec_ms 是宿主上报的执行时长（≤ 墙钟）；缺省等于墙钟。"""
+    wall = (ct - st) if ct is not None else None
+    row = {
+        "id": "tl-" + tid, "session_id": sid, "turn_id": turn, "tool_call_id": "tc-" + tid, "tool_name": name,
+        "approval_status": "none", "status": "completed" if ct is not None else "running",
+        "started_at": st, "first_output_at": ct, "completed_at": ct,
+        "duration_ms": wall if exec_ms is None else exec_ms,
+        "time_to_first_output_ms": wall if exec_ms is None else exec_ms,
+        "side_effect_scope": "workspace", "read_only": 0, "destructive": 0,
+        "exit_code": 0 if ct is not None else None, "truncated": 0, "retry_count": 0, "cancelled_by_user": 0,
+        "error_type": None, "error_code": None, "error_message": None,
+    }
+    row.update(kw)
+    return row
+
+
+def _turn(sid, tid, st, ct, requests, tools=0, **kw):
+    row = {
+        "session_id": sid, "turn_id": tid, "status": "completed", "started_at": st, "first_model_start_at": st,
+        "first_token_at": st, "completed_at": ct, "duration_ms": ct - st, "time_to_first_token_ms": None,
+        "model_request_count": requests, "model_retry_count": 0, "tool_call_count": tools, "tool_error_count": 0,
+        "input_tokens": 2000 * requests, "output_tokens": 0, "reasoning_tokens": 0, "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 1800 * requests, "computed_total_tokens": 2000 * requests,
+        "cancelled_by_user": 0, "context_exceeded": 0, "error_type": None, "error_code": None,
+    }
+    row.update(kw)
+    return row
+
+
+def _sessions():
+    rows = []
+
+    def add(sid, parent=None, task_type="interactive", project="proj-synthetic", created=T0 - HOUR):
+        rows.append({"id": sid, "project_id": project, "parent_id": parent, "slug": sid.replace("_", "-"),
+                     "directory": "/synthetic/project", "title": "synthetic session", "version": "4.2.0",
+                     "time_created": created, "time_updated": T0 + 12 * HOUR, "task_type": task_type,
+                     "last_outcome": "completed"})
+
+    for key in ("a", "b", "hist", "aux", "ttft", "retry", "goal", "scale", "cover", "reason"):
+        add(SID[key])
+    add(SID["c1"], parent=SID["a"], task_type="subagent_child")
+    add(SID["c2"], parent=SID["a"], task_type="subagent_child")
+    return rows
+
+
+def at(key, hour=0):
+    """会话 key 的数据基址（再偏 hour 小时的轮用）。"""
+    return T0 + (BASE_H[key] + hour) * HOUR
+
+
+def _model_usage():
+    a, rows = SID["a"], []
+    # 手算反例 1（加权）：1000/10s=100、1000/2s=500，加权 2000/12s=166.6667；第三条缺窗口不进分子分母
+    base = at("a")
+    rows += [
+        _req("w1", a, "turn_weighted", base, base + 1000, base + 11000, 1000),
+        _req("w2", a, "turn_weighted", base + 12000, base + 13000, base + 15000, 1000),
+        _req("w3", a, "turn_weighted", base + 20000, None, base + 30000, 300),
+    ]
+    # 手算反例 2（并行）：A[0,15)、B[5,20)，首字即开始（区间反例与手算值逐项相等）
+    base = at("a", 1)
+    rows += [
+        _req("p1", a, "turn_parallel", base, base, base + 15000, 1500),
+        _req("p2", a, "turn_parallel", base + 5000, base + 5000, base + 20000, 1500),
+    ]
+    # 手算反例 3（混合）：生成[0,8)、工具[5,12)、墙钟 15
+    base = at("a", 2)
+    rows += [_req("m1", a, "turn_mixed", base, base, base + 8000, 800)]
+    # 进行中的轮：轮行未落库，只有一条 running 的工具行（负值哨兵与缺 completed_at 同实库）
+    base = at("a", 3)
+    rows += [_req("live1", a, "turn_live", base, base + 900, base + 5000, 500)]
+    # 可靠性：8 成功 / 1 失败 / 1 取消
+    b, base = SID["b"], at("b")
+    for i in range(8):
+        rows.append(_req("r%d" % i, b, "turn_rel", base + i * 20000, base + i * 20000 + 1000,
+                         base + i * 20000 + 11000, 1000))
+    rows.append(_req("r8", b, "turn_rel", base + 160000, base + 161000, base + 165000, 0, status="error",
+                     error_type="server_error", finish_reason=None))
+    rows.append(_req("r9", b, "turn_rel", base + 180000, base + 181000, base + 183000, 120, status="cancelled",
+                     cancelled_by_user=1, error_type="cancelled", finish_reason=None))
+    # 历史主请求：query_source 为 NULL（语义同主请求，不可归并改写）。现行 schema 该列非空，
+    # NULL 只出现在旧宿主迁移过来的库——所以这两行只进 legacy_schema 变体（build 里过滤）。
+    base = at("hist")
+    rows += [
+        _req("h1", SID["hist"], "turn_h", base, base + 1000, base + 11000, 1000, source=None),
+        _req("h2", SID["hist"], "turn_h", base + 15000, base + 16000, base + 18000, 1000, source="main_turn"),
+    ]
+    # 辅助请求：无轮、无首字
+    rows += [
+        _req("x1", SID["aux"], None, at("aux"), None, at("aux") + 2000, 20, source="session_title"),
+        _req("x2", SID["aux"], None, at("aux") + 10000, None, at("aux") + 12000, 30, source="compact"),
+    ]
+    # 首字延迟梯度：1.0s … 3.9s，各 10s 生成
+    base = at("ttft")
+    for i in range(30):
+        st = base + i * 60000
+        rows.append(_req("t%02d" % i, SID["ttft"], "turn_ttft_%02d" % (i // 10), st, st + 1000 + i * 100,
+                         st + 11000 + i * 100, 1000))
+    # 重试：10 条里 3 条 retry_count>0，其中完成行上留着重试前的错误类型（实库形态）
+    base = at("retry")
+    for i in range(10):
+        st = base + i * 30000
+        extra = {"retry_count": i, "error_type": "rate_limited"} if i in (2, 5, 9) else {}
+        rows.append(_req("q%d" % i, SID["retry"], "turn_retry", st, st + 1000, st + 11000, 1000, **extra))
+    # 首块即落章三态：ttft 随推理 token 不变（斜率 0，covers 成立）与线性增长（斜率 10ms/token，不成立）
+    for i in range(6):
+        stc, stn = at("cover") + i * 40000, at("reason") + i * 40000
+        rows.append(_req("cv%d" % i, SID["cover"], "turn_cover", stc, stc + 2000, stc + 2000 + 4000 + i * 1000,
+                         400 + i * 100, model=COVER, reasoning_tokens=100 * (i + 1)))
+        rows.append(_req("rs%d" % i, SID["reason"], "turn_reason", stn, stn + 1000 + 1000 * i,
+                         stn + 1000 + 1000 * i + 3000, 300, model=REASON, reasoning_tokens=100 * (i + 1)))
+    # 子代理会话：c1、c2 各一轮两请求，时间上与父会话的并行轮重叠（跨会话树用）
+    for key, off in (("c1", 1000), ("c2", 6000)):
+        base = at("a", 1) + off
+        for i in range(2):
+            st = base + i * 5000
+            rows.append(_req("%s_%d" % (key, i), SID[key], "turn_%s" % key, st, st + 800, st + 4800, 400,
+                             source="subagent", agent="zcode-general-purpose"))
+    return rows
+
+
+def _turn_usage():
+    a, b, rows = SID["a"], SID["b"], []
+    rows += [
+        _turn(a, "turn_weighted", at("a"), at("a") + 30000, 3, output_tokens=2300),
+        _turn(a, "turn_parallel", at("a", 1), at("a", 1) + 20000, 2, output_tokens=3000),
+        _turn(a, "turn_mixed", at("a", 2), at("a", 2) + 15000, 1, tools=1, output_tokens=800),
+        _turn(b, "turn_rel", at("b"), at("b") + 183000, 10, output_tokens=8120),
+    ]
+    for i in (0, 10, 20):   # 首字延迟梯度三轮，每轮十条请求
+        first = at("ttft") + i * 60000
+        last = at("ttft") + (i + 9) * 60000 + 11000 + (i + 9) * 100
+        rows.append(_turn(SID["ttft"], "turn_ttft_%02d" % (i // 10), first, last, 10, output_tokens=10000))
+    return rows
+
+
+def _tool_usage():
+    a, rows = SID["a"], []
+    base = at("a", 2)
+    rows.append(_tool("m1", a, "turn_mixed", base + 5000, base + 12000))
+    base = at("a", 3)
+    rows.append(_tool("live", a, "turn_live", base + 6000, None, name="Read", duration_ms=-1, time_to_first_output_ms=-1))
+    # 宿主上报的执行时长小于墙钟（等用户类工具）与出错行
+    rows.append(_tool("ask", a, "turn_weighted", at("a") + 31000, at("a") + 31000 + 180000, name="AskUserQuestion", exec_ms=14000,
+                      side_effect_scope="userInteraction"))
+    rows.append(_tool("err", a, "turn_weighted", at("a") + 320000, at("a") + 320000 + 3000, exit_code=1, status="error",
+                      error_type="tool_execution_failed"))
+    return rows
+
+
+def _goal_rows():
+    g, base = SID["goal"], at("goal")
+    targets = [{"session_id": g, "target_id": "tg-1", "objective": "synthetic objective", "status": "active",
+                "token_budget": None, "tokens_used": 12345, "time_used_seconds": 900,
+                "time_created": base, "time_updated": base + 900000, "active_run_started_at": base + 800000,
+                "active_run_last_seen_at": base + 900000}]
+    todos = [{"session_id": g, "content": "synthetic todo %d" % i, "status": "completed" if i < 2 else "pending",
+              "priority": "medium", "position": i, "time_created": base + i, "time_updated": base + i}
+             for i in range(3)]
+    runs = [{"id": "dwf-1", "parent_session_id": g, "name": "synthetic", "script_hash": "h", "caps_max_concurrency": 3,
+             "spent_tokens": 999, "status": "running", "time_created": base, "time_updated": base + 1000}]
+    nodes = [{"run_id": "dwf-1", "site_id": "s%d" % i, "ordinal": 0, "kind": "ask", "input_hash": "ih%d" % i,
+              "status": "completed", "time_created": base + i, "time_updated": base + 10 + i} for i in range(2)]
+    events = [{"run_id": "dwf-1", "sequence": i, "type": t, "payload_json": "{}", "time_created": base + i}
+              for i, t in enumerate(("run-started", "node-queued", "node-dispatched", "node-settled", "run-settled"))]
+    actors = [{"run_id": "dwf-1", "site_id": "s%d" % i, "ordinal": 0, "session_id": SID["c%d" % (i + 1)],
+               "time_created": base, "time_updated": base} for i in range(2)]
+    links = [{"id": "lk-%d" % i, "parent_session_id": g, "child_session_id": SID["c%d" % (i + 1)], "role": "workflow_actor",
+              "depth": 0, "path": "/s%d/0" % i, "status": "running", "time_created": base, "time_updated": base}
+             for i in range(2)]
+    presence = [{"session_id": a, "owner_id": "own", "process_id": 1} for a in (SID["a"], SID["c1"], SID["c2"])]
+    return {"session_target": targets, "todo": todos, "dwf_run": runs, "dwf_node": nodes, "dwf_event": events,
+            "dwf_actor": actors, "session_task_link": links, "session_runtime_presence": presence}
+
+
+def _scale_rows(count):
+    """sess_scale 的确定性请求：每条 30 秒一条、50 条一轮；id 零填充，字典序即数值序。"""
+    base = at("scale")
+    return [_req("s%08d" % i, SID["scale"], "turn_scale_%04d" % (i // 50), base + i * 30000, base + i * 30000 + 1000,
+                 base + i * 30000 + 11000, 1000 + (i % 7)) for i in range(count)]
+
+
+def _legacy_schema():
+    """按 LEGACY_DROP 摘列、摘表后的 schema。夹具的列定义一行一列，删列即删整行；
+    建在被摘表或被摘列上的索引一并摘掉；旧宿主的 query_source 可空。"""
+    out = []
+    for stmt in SCHEMA.split(";"):
+        text = stmt.strip()
+        if not text:
+            continue
+        if text.startswith("CREATE TABLE"):
+            name = re.match(r'CREATE TABLE "?([A-Za-z_]+)"?', text).group(1)
+            if name in LEGACY_DROP["table"]:
+                continue
+            drop = set(LEGACY_DROP["col"].get(name, ()))
+            lines = text.split("\n")
+            while lines and not lines[-1].strip():
+                lines.pop()
+            closed_inline = lines[-1].rstrip().endswith(")")        # 建表语句的收尾括号挂在末行
+            kept = [ln for ln in lines if ln.strip().split(" ", 1)[0].split("(", 1)[0] not in drop]
+            kept = [ln for ln in kept if ln.strip()]
+            if kept[-1] is not lines[-1] or not closed_inline:
+                kept[-1] = kept[-1].rstrip().rstrip(",")
+                kept.append(")")
+            text = "\n".join(kept)
+            text = text.replace("query_source text not null", "query_source text")
+        else:
+            idx = re.match(r'CREATE (?:UNIQUE )?INDEX "?([A-Za-z_]+)"? ON "?([A-Za-z_]+)"?\(([^)]*)\)', text)
+            if idx is None:
+                raise ValueError("unexpected schema statement: " + text[:60])
+            on, cols = idx.group(2), [c.strip() for c in idx.group(3).split(",")]
+            if on in LEGACY_DROP["table"] or any(c in LEGACY_DROP["col"].get(on, ()) for c in cols):
+                continue
+        out.append(text)
+    return ";\n".join(out) + ";"
+
+
+def build(directory, variant="full"):
+    """在 directory 下建 db.sqlite 并返回路径。variant 见模块头。"""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "db.sqlite"
+    if path.exists():
+        path.unlink()
+    if variant == "missing":
+        return path
+    if variant == "corrupt":
+        path.write_bytes(b"this is not a sqlite database at all\n" * 64)
+        return path
+    schema = SCHEMA if variant != "legacy_schema" else _legacy_schema()
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript(schema)
+        con.execute("PRAGMA journal_mode=wal")
+        if variant != "empty":
+            legacy = variant == "legacy_schema"
+            data = [r for r in _model_usage() if legacy or r["query_source"] is not None]
+            if variant.startswith("scale:"):
+                data += _scale_rows(int(variant.split(":", 1)[1]))
+            _insert(con, "session", _sessions())
+            _insert(con, "model_usage", data)
+            _insert(con, "turn_usage", _turn_usage())
+            _insert(con, "tool_usage", _tool_usage())
+            for table, rows in _goal_rows().items():
+                _insert(con, table, rows)
+        con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def _insert(con, table, rows):
+    """按表的实际列插入：旧宿主变体缺列自动跳过该列，缺整表则整表跳过。"""
+    if not rows:
+        return
+    cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]
+    if not cols:
+        return
+    present = set()
+    for r in rows:
+        present.update(r)
+    common = [c for c in cols if c in present]          # 列序跟表走；任一行带的可选列都要进（不能只看首行）
+    sql = "INSERT INTO %s (%s) VALUES (%s)" % (table, ",".join(common), ",".join("?" * len(common)))
+    con.executemany(sql, [tuple(r.get(c) for c in common) for r in rows])
+
+
+def scenarios():
+    """手算期望值（与 tests/helpers/perf_scenarios.json 同一份内容）。"""
+    here = Path(__file__).resolve().parent
+    return json.loads((here / "perf_scenarios.json").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":   # 手工铺一份到目录里看：python3 tests/helpers/perf_fixture.py <dir> [variant]
+    import sys
+    print(build(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "full"))
