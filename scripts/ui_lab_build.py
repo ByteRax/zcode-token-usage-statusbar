@@ -309,4 +309,10 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # 命令行输出钉 UTF-8（hooks/usage_mcp/token_rate 同款）：默认代码页下中文输出是 GBK 字节，
+    # 按 UTF-8 解码管道输出的调用方（check_all、测试）读线程直接 UnicodeDecodeError，
+    # subprocess 的 stdout/stderr 整个变 None。
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main(sys.argv[1:]))
