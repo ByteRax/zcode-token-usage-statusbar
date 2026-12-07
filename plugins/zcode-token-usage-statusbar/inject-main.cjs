@@ -6623,7 +6623,7 @@ async function zuMarketCredentialWrite(dir, cred) {
     try { ack = JSON.parse(fs.readFileSync(ackPath, "utf8")); } catch (e) { continue; }   // 无 ack/半拍：继续等自己的
     if (!ack || ack.id !== id) continue;   // 上一笔请求的旧回执：不认，继续等
     try { fs.unlinkSync(ackPath); } catch (e2) { /* ignore */ }
-    return ack.ok === true ? { ok: true } : { ok: false, error: "credential " + (ack.error || "failed") };
+    return ack.ok === true ? { ok: true } : { ok: false, error: ack.error || "failed" };   // 错误码原样透传（expired / credential-store-failed / invalid-input），文案归面板 zuMktFailText
   }
   return { ok: false, error: "credential request timeout" };
 }
