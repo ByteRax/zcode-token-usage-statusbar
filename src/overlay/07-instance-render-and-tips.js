@@ -1978,8 +1978,9 @@
         V + ' .zu-ext-see .zu-ext-see-v{color:var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;cursor:pointer!important}' +
         V + ' .zu-ext-see .zu-ext-see-v[aria-disabled="true"]{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;cursor:default!important}' +
         V + ' .zu-ext-see .zu-ext-see-v:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
-        /* 分析壳：区头 + 分段 + 视图体 */
-        V + ' .zu-ana{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;border-radius:10px!important;margin:6px 10px 2px!important;padding:6px 8px 4px!important;min-width:0!important}' +
+        /* 分析壳：区头 + 分段 + 视图体。v676（用户规格，参考 Magpie 排行设计）：去独立圆角边框，
+         * 改与扩展区同节奏——上方分隔线 + 左右 10px 内边距（与 KPI/扩展区/页脚同宽对齐） */
+        V + ' .zu-ana{border:0!important;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;border-radius:0!important;margin:5px 0 0!important;padding:6px 10px 4px!important;min-width:0!important}' +
         V + ' .zu-ana-head{display:flex!important;align-items:center!important;column-gap:8px!important;margin-bottom:5px!important;min-width:0!important}' +
         V + ' .zu-ana-tabs{display:inline-flex!important;flex-wrap:wrap!important;gap:2px!important;padding:2px!important;border-radius:8px!important;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important;margin-right:auto!important}' +
         V + ' .zu-ana-tab{appearance:none!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;padding:3px 9px!important;cursor:pointer!important;white-space:nowrap!important}' +
