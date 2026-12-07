@@ -362,7 +362,7 @@ class SupportersCliLifecycleTests(unittest.TestCase):
             self.skipTest("Pillow unavailable")
         work = self.dir / "av.json"
         img = self.dir / "pic.jpg"
-        Image.new("RGBA", (300, 200), (10, 160, 90, 255)).save(str(img))
+        Image.new("RGB", (300, 200), (10, 160, 90)).save(str(img))   # JPEG 无 alpha 通道
         code, _, err = run_cli("init", "--out", str(work))
         self.assertEqual(code, 0, err)
         code, _, err = run_cli("add", "--file", str(work), "--name", "甲", "--month", "2026-12")
