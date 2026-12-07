@@ -82,7 +82,7 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
   assert.doesNotMatch(S06, /\.zu-mkt-chip \.zu-mkt-up|\.zu-mkt-chip \.zu-mkt-down|data-zu-mkt-cm/, '着色 CSS 整批移除（方向只靠三角）');
-  assert.match(S06, /var VERSION = "v693";/, 'VERSION 随批次顺延（v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批，v674 行情芯片方向三角＋资产短名单字，v675/v676 模型排行两批，v684 并行子代理个数角标，v686 鸣谢与支持批）');
+  assert.match(S06, /var VERSION = "v694";/, 'VERSION 随批次顺延（v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批，v674 行情芯片方向三角＋资产短名单字，v675/v676 模型排行两批，v684 并行子代理个数角标，v686 鸣谢与支持批）');
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
   assert.match(SRC, /行情芯片方向三角/, 'v674 台账行在案');
 });

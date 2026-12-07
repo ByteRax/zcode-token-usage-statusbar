@@ -505,4 +505,30 @@ test('state 缺席（切片沙箱/旧代）按双开关全开处理', () => {
   assert.equal(marksOf(ctx.doc).length, 1);
   assert.ok(docCssOf(ctx.doc).indexOf('.animate-spin{display:none!important}') < 0, '缺省不注入抑制规则');
 });
+
+/* v694 源码契约钉：旋转动画与视觉改宿主同款（用户实报 border 环旋转不可辨，活体探针实证在动
+ * 但肉眼读作静止）。动画源=宿主自家 @keyframes spin（animate-spin 的动画源）；旧自绘键帧与
+ * reduced-motion 守卫退役；弧线走 ZU_ICONS.loaderCircle 注册表（工厂是全部线性图标唯一 <svg
+ * 出口），05 分片只留 zuIcon 调用；svg 显式 display:block（v688 svg reset 教训）。 */
+test('样式契约：宿主 spin 键帧、旧键帧与守卫零残留、loaderCircle 工厂注册', () => {
+  assert.ok(SRC.indexOf('animation:spin 1s linear infinite') >= 0,
+    '旋转动画应引用宿主 @keyframes spin（与参考件 animate-spin 同源）');
+  assert.ok(SRC.indexOf('zuProjRunSpin') < 0, '旧自绘键帧 zuProjRunSpin 应零残留');
+  assert.ok(SRC.indexOf('@media (prefers-reduced-motion') < 0,
+    '不设守卫规则：宿主 animate-spin 无守卫，守卫会复现「圈停宿主转」异貌');
+  const iconsSrc = fs.readFileSync(path.join(SRC_DIR, '00-ui-a-tokens-and-icons.js'), 'utf8');
+  assert.ok(iconsSrc.indexOf("loaderCircle: '<path d=\"M21 12a9 9 0 1 1-6.219-8.56\" stroke-width=\"2\"/>'") >= 0,
+    'ZU_ICONS 应注册 loaderCircle（宿主同款弧线，描边 2＝12px 实效 ≈1px 与宿主等重）');
+  assert.ok(SRC.indexOf('zuIcon("loaderCircle", 12)') >= 0, '05 分片应经 zuIcon 工厂取弧线（唯一 <svg 出口）');
+  assert.ok(SRC.indexOf('typeof zuIcon === "function"') >= 0, 'zuIcon 调用带沙箱守卫（pet-center 先例）');
+  assert.ok(SRC.indexOf('<svg') < 0, '05 分片不得出现裸 <svg（inline-svg 棘轮契约）');
+  assert.ok(SRC.indexOf('.zu-proj-run>svg{display:block;width:100%;height:100%}') >= 0,
+    'svg 显式 display:block 定宽高（宿主 svg reset 不可依赖）');
+  assert.ok(SRC.indexOf('var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))') >= 0,
+    '颜色 Token 三级回退链保持');
+  const ctx = boot([{ props: projectProps([TASK(act('running'))], false) }]);
+  assert.ok(docCssOf(ctx.doc).indexOf('animation:spin 1s linear infinite') >= 0,
+    '运行期样式表携带宿主 spin 动画');
+  assert.ok(docCssOf(ctx.doc).indexOf('@keyframes') < 0, '样式表不再自带键帧定义');
+});
 function docCssOf(doc) { return doc.querySelector('style.zu-proj-run-style').textContent; }

@@ -547,8 +547,9 @@
      * → v691 supporters 日期到日（用户指定）：month 放宽为 YYYY-MM 或 YYYY-MM-DD（真实日历校验、≤ updatedAt 日粒度），卡片显示 2026.12.08 形态；CLI/域/渲染三处正则同步＋fixture 3 份
      * → v692 宠物终态标签泡自动退场：状态标签（已完成/已出错/已取消）自带 10 秒 TTL——宿主终态后相位恒 success、引擎又先置 idle 吞掉后续快照沿，常驻标签泡永无收口一直挂在宠物头顶；运行中标签保持常驻，有界 flavor 泡到期归 flavor 自己的 TTL，常驻 work 台词泡承接终态标签也进 TTL（chatty 档主路径）
      * → v693 month 时区宽容窗（用户实报）：UTC 基准让东八区维护者当天录不进本地当天——带日形态比较放宽 24h（防伪造仍是有界：最多允许本地「今天」）；域/CLI 同步＋fixture 2 份
+     * → v694 项目行运行圈改宿主同款弧线（2026-12-08 用户实报「没有转动的动画」并附宿主转圈参考件）：活体探针实证 v578 的 1.5px border 圆弧环 transform 确实在动（键帧注册、playState running、宿主动画能力正常、活体页隐藏探针三采样值转动），但 12px 面积＋单缺口细边环的旋转肉眼不可辨——按参考件改与宿主会话行转圈完全同款：ZU_ICONS 新增 loaderCircle（lucide loader-circle，体内 stroke-width 2 覆盖＝12px 实效 ≈1px 与宿主 16px×1.5 等重，grip/chat 先例），05 分片 zuProjRunBuild 改 innerHTML=zuIcon("loaderCircle",12)（固定工厂产物无用户输入，05-market-nav 同款；typeof zuIcon 守卫＝pet-center 沙箱先例；裸 <svg 不新增，工厂是全部线性图标唯一 <svg 出口的棘轮契约保持），.zu-proj-run>svg 显式 display:block/100% 定宽高（v688 svg reset 教训）；旋转动画引用宿主自家 @keyframes spin（参考件 animate-spin 的动画源，真机 CSSOM 实证注册且活跃、与宿主改动同进退），zuProjRunSpin 键帧与 prefers-reduced-motion 守卫退役（宿主 animate-spin 无守卫，守卫会复现「圈停宿主转」异貌）；颜色改 color: Token 链喂 currentColor（Token→宿主变量→字面量回退链字符串不变）。回归：tests/overlay-project-running-spinner.test.cjs 源码契约钉（spin 键帧引用、旧键帧与守卫零残留、00 注册 loaderCircle、05 zuIcon 调用、svg display:block 钉）；四处 VERSION 钉随批顺延 v694（overlay-notes 两处/market-chip/subagent-row/substat，subagent-row 与 substat 读构建产物须 rebuild）＋task-background-running 的 loaderCircle 摘除钉改复辟钉。inject-main、快照协议、Python 零改动。编 v694：原编 v691/v692/v693 三度被并行批（#795/#796/#797）抢先落库，按合入顺序顺延
      */
-    var VERSION = "v693";
+    var VERSION = "v694";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

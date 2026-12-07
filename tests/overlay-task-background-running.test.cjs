@@ -719,7 +719,7 @@ test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 succes
   assert.ok(!/setInterval\(/.test(SRC), '周期工作走 setTimeout 自续约');
 });
 
-test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loaderCircle 注册已摘除（issue #578 后无消费者）', () => {
+test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loaderCircle 注册复辟有消费者（v694）', () => {
   const mount = readOverlayPart('12-instance-mount-and-boot.js');
   const bootLine = 'if (typeof zuTbrBoot === "function") zuTbrBoot();';
   assert.equal(mount.split('\n').filter((l) => l.trim().indexOf(bootLine) > 0).length, 1, 'spawnInstance 末尾恰一处启动调用');
@@ -731,7 +731,12 @@ test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loader
   vm.createContext(sb);
   vm.runInContext(ui, sb, { filename: '00-ui-a-tokens-and-icons.js' });
   assert.ok(Array.from(sb.ZU_UI_ROOTS).indexOf('.zu-tbr') >= 0, '.zu-tbr 未登记进 Token 根清单');
-  assert.ok(!('loaderCircle' in sb.ZU_ICONS), 'loaderCircle 已从图标注册表摘除（issue #578 去 spinner 化，无消费者）');
+  /* v578/issue #578 曾以「无消费者」摘除 loaderCircle；v694 项目行运行圈（用户规格 2026-12-08，
+   * 与任务行转圈是两个槽位、v521 的槽位歧义顾虑不适用）重新需要 loader 弧线，注册复辟且消费方
+   * 恰为 05-project-running-spinner——消费者存在性重新成为事实 */
+  assert.ok('loaderCircle' in sb.ZU_ICONS, 'loaderCircle 应在图标注册表（v694 复辟，05 分片消费）');
+  assert.ok(readOverlayPart('05-project-running-spinner.js').includes('zuIcon("loaderCircle", 12)'),
+    'loaderCircle 消费者应为 05 分片运行圈（无消费者即应再摘）');
 });
 
 test('加载序：本分片排在 00（L / FATAL / mobileMode / 可见性工具）之后、06 实例闭包之前', () => {
