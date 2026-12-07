@@ -117,6 +117,7 @@ function mkDoc() {
 const TAB_NAMES = ["overview", "watchlist", "quotes", "calendar", "news"];
 
 function loadMarketView(file, tools, opts = {}) {
+  console.log("DBG-HARNESS opts.localStorage:", typeof opts.localStorage, opts.localStorage ? Object.keys(opts.localStorage) : null);
   const src = fs.readFileSync(path.join(DIR, file), "utf8");
   const script = src.match(/<script>([\s\S]*?)<\/script>/)[1];
   const doc = mkDoc();
@@ -132,6 +133,7 @@ function loadMarketView(file, tools, opts = {}) {
   });
   doc.querySelectorAll = (sel) => (sel === ".mkt-tab" ? tabs : []);
   const window = {
+    localStorage: opts.localStorage || null,   // v680 会话缓存测试注入点；缺省无（页面对应链路静默退出）
     zcode: {
       ready: () => Promise.resolve(),
       hostContext: { theme: opts.theme || "dark", locale: opts.locale || "zh-CN" },

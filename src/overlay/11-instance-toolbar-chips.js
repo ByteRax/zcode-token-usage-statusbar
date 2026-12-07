@@ -242,7 +242,11 @@
         mktChipEl.addEventListener("blur", function () { try { if (mktTip && mktTip.matches && mktTip.matches(":hover")) return; } catch (eH) { } hideMktTip(); });
         mktChipEl.addEventListener("click", function () {
           if (typeof stale === "function" && stale()) return;   // 旧代死监听自卫：热重注入叠代后点一次入队 N+1 个 open-ext-view
-          hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });
+          hideMktTip();
+          /* v682 直开优先（05 分片左栏入口同款）：fiber 上溯宿主 onOpenTab 毫秒级出容器，
+           * 文件链固定成本约 2s；找不到宿主入口才回退行情芯片原通道（文件链兜底）。 */
+          if (typeof zuMktNavOpenDirect === "function" && zuMktNavOpenDirect()) return;
+          requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });
         });
       }
       if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）

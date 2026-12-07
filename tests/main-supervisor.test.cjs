@@ -83,9 +83,52 @@ ${factory}
 }
 const GATED_QUIESCE = "return new Promise((resolve) => { ctl.gate = resolve; });";
 
+/* Windows 的 rmSync 撞只读文件直接 EPERM 且整树一个都不删（maxRetries 也无效），而快照里的域文件
+ * 恰恰是 0o444（main-supervisor 的 last-known-good 防改设计）：拆卸前先把整棵树的写位放开再删
+ * （0o200 属主写位：Windows 清只读属性，POSIX 不做全局放宽），否则每台 Windows 上每次全量都会因
+ * after 钩子失败挂 35 条，还在 %TEMP% 留下 msup-* 目录。 */
+function rmTree(root) {
+  const walk = (dir) => {
+    let names; try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const name of names) {
+      const p = path.join(dir, name);
+      let st; try { st = fs.lstatSync(p); } catch (e) { continue; }
+      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标；rmSync 对目录 junction 会顺链删目标内容（与改前基线一致，夹具不产生 junction）
+      if (st.isDirectory()) walk(p);
+      try { fs.chmodSync(p, st.isDirectory() ? 0o700 : 0o200); } catch (e) { }
+    }
+  };
+  walk(root);
+  try { fs.chmodSync(root, 0o700); } catch (e) { }
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+/* 文件符号链接建不建得了按真实能力探测（与 extension-market 的 D26 门同一口径，不按平台猜）：
+ * Windows 未开开发者模式 / 无 SeCreateSymbolicLinkPrivilege 时 symlinkSync 报 EPERM，建不了的
+ * 机器跳过符号链接用例并写明原因；其余错误（磁盘、临时目录瞬时故障）照常抛出，不悄悄跳成假绿。 */
+let symlinkFileAvailable_;
+function symlinkFileAvailable() {
+  if (symlinkFileAvailable_ === undefined) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-symlink-probe-"));
+    try {
+      const target = path.join(dir, "target.cjs");
+      fs.writeFileSync(target, "x");
+      fs.symlinkSync(target, path.join(dir, "link.cjs"));
+      symlinkFileAvailable_ = fs.lstatSync(path.join(dir, "link.cjs")).isSymbolicLink();
+    } catch (e) {
+      if (!(e && (e.code === "EPERM" || e.code === "EACCES"))) throw e;
+      symlinkFileAvailable_ = false;
+    } finally {
+      rmTree(dir);
+    }
+  }
+  return symlinkFileAvailable_;
+}
+const needSymlink = () => !symlinkFileAvailable() && "本机建不了文件符号链接（Windows 未开开发者模式 / 无 SeCreateSymbolicLinkPrivilege 时 symlinkSync 报 EPERM）";
+
 function fixture(t, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTree(dir));
   const timers = fakeTimers();
   const logs = [], commits = [], kills = [];
   const ctl = {};
@@ -422,16 +465,19 @@ test("[H04/H15] a candidate with an unknown ABI or mismatched id is refused at b
   assert.equal(h.rt.callSync("demo", "version"), "v1");
 });
 
-test("[H12] a symlinked or oversized canonical file is refused", (t) => {
+test("[H12] a symlinked canonical file is refused", { skip: needSymlink() }, (t) => {
   const f = fixture(t);
   fs.renameSync(path.join(f.dir, FILE), path.join(f.dir, "real.cjs"));
   fs.symlinkSync(path.join(f.dir, "real.cjs"), path.join(f.dir, FILE));
-  let ev = f.rt.boot();
+  const ev = f.rt.boot();
   assert.equal(ev.groups.demo.state, "DISABLED");
   assert.match(ev.groups.demo.reason, /不是普通文件/);
+});
+
+test("[H12] an oversized canonical file is refused", (t) => {
   const g = fixture(t);
   g.write("\"use strict\";\n" + "// pad\n".repeat(400000));
-  ev = g.rt.boot();
+  const ev = g.rt.boot();
   assert.equal(ev.groups.demo.state, "DISABLED");
   assert.match(ev.groups.demo.reason, /超过上限/);
 });
