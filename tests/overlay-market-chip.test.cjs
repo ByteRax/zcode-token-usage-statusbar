@@ -34,7 +34,9 @@ test('[MKT-CHIP-1] 扩展侧：载荷随状态文件下发，插槽零写入，�
 });
 
 test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market', () => {
-  assert.match(injectMain, /req\.viewId === "market" \? "market"/, 'inject-main open-ext-view 白名单含 market');
+  // open-ext-view 的实现随行情桥进了 market-settings 域（v669 同段）：白名单断言读域文件
+  const marketDomain = fs.readFileSync(path.join(__dirname, '..', 'domain-market-settings.cjs'), 'utf8');
+  assert.match(marketDomain, /req\.viewId === "market" \? "market"/, 'market-settings 域 open-ext-view 白名单含 market');
   assert.match(extMain, /req\.viewId === "market" \? "market"/, 'extension-main processOpenRequestFile 白名单含 market');
   assert.match(extMain, /ctx\.views\.open\("market", "app"\)/, '扩展宿主打开 market 视图');
 });
