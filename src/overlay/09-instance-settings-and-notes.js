@@ -1629,6 +1629,19 @@
         if (av.style && av.style.setProperty) { av.style.setProperty("--zu-sup-av-bg", pair[0]); av.style.setProperty("--zu-sup-av-fg", pair[1]); }
         if (r.anonymous) av.innerHTML = zuIcon("heart", 14);
         else av.textContent = supFirstGrapheme(r.name);
+        if (r.avatar && typeof document.createElement === "function") {   /* v690 授权头像：域/渲染端双白名单后属性赋值，绝不进 innerHTML；加载失败露出首字 */
+          var pic = document.createElement("img");
+          pic.className = "zu-sup-avatar-img";
+          pic.alt = "";
+          pic.draggable = false;
+          pic.referrerPolicy = "no-referrer";
+          pic.addEventListener("error", function () {
+            if (av.contains(pic)) av.removeChild(pic);   /* contains：生产与切片桩（parentElement 链）都成立 */
+          });
+          pic.src = r.avatar;
+          if (av.style && av.style.position !== undefined) av.style.position = "relative";
+          av.appendChild(pic);
+        }
         var tx = document.createElement("span");
         tx.className = "zu-sup-text";
         var nm = document.createElement("span");
@@ -1792,7 +1805,10 @@
           if (r.anonymous === true) { if (r.name !== null || r.month !== null) return null; }
           else if (typeof r.name !== "string" || !r.name) return null;
           if (r.month !== null && (typeof r.month !== "string" || !/^\d{4}-\d{2}$/.test(r.month))) return null;
-          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month });
+          /* 头像 URL（v690）：只认数据分支 assets/ 的 .webp（与域同前缀规则，渲染端兜底）；其余一律按无头像 */
+          var av = (typeof r.avatar === "string" &&
+            /^https:\/\/raw\.githubusercontent\.com\/ByteRax\/zcode-token-usage-statusbar\/supporters-data\/assets\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/.test(r.avatar)) ? r.avatar : null;
+          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av });
         }
         return { schemaVersion: d.schemaVersion, revision: d.revision, updatedAt: d.updatedAt, supporters: rows };
       }

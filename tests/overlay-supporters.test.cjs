@@ -344,6 +344,10 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   assert.ok(ov.querySelector('.zu-sup-foot .zu-sup-foot-line'), '底部感谢副行');
   assert.ok(ov.querySelector('.zu-sup-hero-ico svg'), 'hero 居中大心（2026-12-08 用户结构稿）');
   assert.match(ov.querySelector('.zu-sup-hero-sub').textContent, /因为有你们，开源之路不再孤单。/, 'hero 副行（用户指定）');
+  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-grid\{display:flex;flex-wrap:wrap;justify-content:space-around/,
+    '网格 space-around（2026-12-08 用户指定对齐）');
+  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-avatar-img\{position:absolute;inset:0;.*?object-fit:cover\}/,
+    '头像 img 圆形覆盖样式');
   assert.match(ov.querySelector('.zu-sup-cta').textContent, /我也想支持项目/);
 });
 
@@ -883,4 +887,24 @@ test('A8-P2 regression: REFRESHING keeps the count line visible (old layout pres
   ov.querySelector('.zu-sup-refresh').dispatch('click');
   assert.ok(ov.querySelector('.zu-sup-count').hidden === false, '刷新中人数保持可见');
   assert.ok(countDuring() === countBefore, '人数不变');
+});
+
+
+test('avatars: whitelisted URL renders img over initial letter, foreign host dropped, error falls back', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  deliver(ctx, { ok: true, status: 'ready', stale: false, checkedAt: '2025-12-01T00:00:00Z', data: { schemaVersion: 1, revision: 2, updatedAt: '2025-12-01T00:00:00Z', supporters: [
+    { id: 'av1', anonymous: false, name: '有头像', month: null, avatar: 'https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp' },
+    { id: 'av2', anonymous: false, name: '坏头像', month: null, avatar: 'https://evil.example/x.webp' },
+    { id: 'av3', anonymous: false, name: '无头像', month: null }
+  ] } });
+  const people = ov.querySelectorAll('.zu-sup-person');
+  const withAv = people[0], badAv = people[1], noAv = people[2];
+  assert.ok(withAv.querySelector('.zu-sup-avatar-img'), '白名单头像渲染 img');
+  assert.equal(withAv.querySelector('.zu-sup-avatar-img').src, 'https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp');
+  assert.ok(withAv.querySelector('.zu-sup-avatar').textContent.length > 0, '首字先渲染（img 加载前的占位）');
+  assert.ok(badAv.querySelector('.zu-sup-avatar-img') === null, '非白名单头像渲染端兜底丢弃');
+  assert.equal(noAv.querySelector('.zu-sup-avatar').textContent, '无', '无头像保持首字');
+  withAv.querySelector('.zu-sup-avatar-img').dispatch('error');
+  assert.ok(withAv.querySelector('.zu-sup-avatar-img') === null, '加载失败回退首字');
 });

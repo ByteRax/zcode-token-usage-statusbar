@@ -543,8 +543,9 @@
      * → v687 supporters 弹窗显隐压过规则：.zu-sup-* 的 display:flex/grid 类压过 [hidden] UA 规则，折叠态搜索框/分页钮真渲染常显——真机渲染验收抓到（vm 看不到计算样式）；补 .zu-sup-ov [hidden]{display:none!important}（.zu-cs-overview[hidden] 同款先例）+ 源码契约回归钉
      * → v688 supporters 标题心形同行修复：宿主页面样式 reset 把弹层内 svg 置 display:block（QA lab 宿主页无此规则，真机实报）——注入 span 改 atomic inline（.zu-sup-ov .zu-mp-title>span 一条规则收拢间距/基线/暖金色），09 去内联样式；并入浅色加深组＋源码契约回归钉
      * → v689 supporters 三处用户微调：hero 加副行「因为有你们，开源之路不再孤单。」（subtle 小一号）；ready 态「更新于」日期行移除（状态行仅离线缓存/刷新中出现）；底栏入口去心形图标改纯文本
+     * → v690 supporters 授权头像＋网格对齐：行内可选 avatar 键（严格 URL 白名单＝数据分支 assets/ 同域同径 .webp，渲染端 img 覆盖首字、加载失败回退、非白名单丢弃）；CLI add/edit --avatar（Pillow 居中裁方→128×128→webp q65＝Squoosh 同源编码器）；网格改 flex space-around（用户指定对齐，卡片 basis 30%/44%/86% 三档）
      */
-    var VERSION = "v689";
+    var VERSION = "v690";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2042,11 +2043,12 @@
       ".zu-sup-refresh svg{width:14px;height:14px}" +
       ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 10px;line-height:1.5}" +
       ".zu-sup-status-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 12px;margin:3px 0 6px}" +
+      ".zu-sup-grid{display:flex;flex-wrap:wrap;justify-content:space-around;align-items:flex-start;gap:20px 8px;margin:3px 0 6px}.zu-sup-person{flex:0 1 30%;min-width:118px}" +
       /* 竖排卡（2026-12-08 用户结构稿）：头像上/名/月居中列；avatar 提到 52px */
       ".zu-sup-person{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0;text-align:center;padding:2px 0}" +
-      ".zu-sup-avatar{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
+      ".zu-sup-avatar{position:relative;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
       ".zu-sup-avatar svg{width:20px;height:20px}" +
+      ".zu-sup-avatar-img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}" +
       ".zu-sup-text{min-width:0;max-width:100%}" +
       ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
       ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
@@ -2073,12 +2075,12 @@
       ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
       ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
       ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      "@media (max-width:460px){.zu-sup-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.zu-sup-ov .zu-mp-modal{padding:16px}.zu-sup-cta{width:100%}}" +
-      "@media (max-width:340px){.zu-sup-grid{grid-template-columns:1fr}}" +
+      "@media (max-width:460px){.zu-sup-person{flex-basis:44%}.zu-sup-ov .zu-mp-modal{padding:16px}.zu-sup-cta{width:100%}}" +
+      "@media (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
       /* 网格断点按弹窗实测宽度（specs §1「按可用内容宽度实际测量」）：@container 命中 461–549px 视口带
        * （弹窗 <460px 但视口媒体查询够不着的区间）；支持的宿主由后者覆盖 @media 的列数，旧宿主回落 @media。 */
-      "@container (max-width:460px){.zu-sup-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}" +
-      "@container (max-width:340px){.zu-sup-grid{grid-template-columns:1fr}}" +
+      "@container (max-width:460px){.zu-sup-person{flex-basis:44%}}" +
+      "@container (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
       /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
        * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
       ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +

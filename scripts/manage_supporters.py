@@ -33,7 +33,10 @@ STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 ROOT_KEYS = {"schemaVersion", "revision", "updatedAt", "supporters"}
 ROW_KEYS = {"id", "anonymous", "name", "month"}
-ROW_KEY_ORDER = ("id", "anonymous", "name", "month")
+AVATAR_URL_RE = re.compile(
+    r"https://raw\.githubusercontent\.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp")
+ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar")   # avatar 可选（v690）：无则该键不写出
 # 名字禁 Cc/Cf/Cs/Zl/Zp，豁免 U+200D ZWJ（emoji 合成序列合法）。
 FORBIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
 ZWJ = "\u200d"
@@ -119,7 +122,7 @@ def canonical(data):
         "schemaVersion": data["schemaVersion"],
         "revision": data["revision"],
         "updatedAt": data["updatedAt"],
-        "supporters": [{key: row[key] for key in ROW_KEY_ORDER} for row in data["supporters"]],
+        "supporters": [{key: row[key] for key in ROW_KEY_ORDER if key in row} for row in data["supporters"]],
     }
 
 
@@ -140,16 +143,21 @@ def validate(data, previous=None, now=None):
     require(revision != 0 or not rows, "revision zero is reserved for the empty seed")
     seen = set()
     for row in rows:
-        require(isinstance(row, dict) and set(row) == ROW_KEYS, "invalid supporter fields")
+        require(isinstance(row, dict) and set(row) in (ROW_KEYS, ROW_KEYS | {"avatar"}),
+                "invalid supporter fields")
         entry_id = row["id"]
         require(isinstance(entry_id, str) and UUID_RE.fullmatch(entry_id),
                 "invalid supporter id (UUIDv4 required)")
         require(entry_id not in seen, "duplicate supporter id")
         seen.add(entry_id)
         require(type(row["anonymous"]) is bool, "invalid anonymous flag")
+        avatar = row.get("avatar")
+        require(avatar is None or (isinstance(avatar, str) and AVATAR_URL_RE.fullmatch(avatar)),
+                "invalid avatar url")
         if row["anonymous"]:
             require(row["name"] is None and row["month"] is None,
                     "anonymous record must have null name and month")
+            require(avatar is None, "anonymous record must have no avatar")
         else:
             check_name(row["name"])
             month = row["month"]
@@ -194,6 +202,41 @@ def bump(data, now):
     return old_revision
 
 
+AVATAR_ASSETS_DIRNAME = "assets"          # 数据分支内头像目录（与 supporters.json 同仓）
+AVATAR_EDGE = 128                         # 方形边长（52px 显示的 2x 余量）
+AVATAR_QUALITY = 65                       # webp 质量＝Squoosh 0.65 档（libwebp 同源编码器）
+AVATAR_URL_PREFIX = ("https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/"
+                     "supporters-data/assets/")
+
+
+def make_avatar_asset(image_path, assets_dir):
+    """头像图 → 居中裁方 → 128×128 → webp q65（Squoosh 同款 libwebp 编码器）。
+    Pillow 是本仓唯一 dev 依赖（tests/test_contact_qr_assets 同源）；缺席时给出明确指引。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise SupportersError("avatar transcoding needs Pillow (pip install pillow) or convert to 128x128 webp manually")
+    src = Path(image_path)
+    require(src.is_file(), "avatar image not found")
+    img = Image.open(str(src)).convert("RGBA")
+    side = min(img.size)
+    left = (img.width - side) // 2
+    top = (img.height - side) // 2
+    img = img.crop((left, top, left + side, top + side)).resize((AVATAR_EDGE, AVATAR_EDGE), Image.LANCZOS)
+    assets = Path(assets_dir)
+    assets.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^0-9A-Za-z._-]", "_", src.stem)[:40] or "avatar"
+    out = assets / f"{stem}.webp"
+    tmp = out.with_suffix(".webp.tmp")
+    img.save(str(tmp), "WEBP", quality=AVATAR_QUALITY, method=6)
+    os.replace(str(tmp), str(out))
+    return out
+
+
+def avatar_url_for(name):
+    return AVATAR_URL_PREFIX + name
+
+
 def cmd_init(args, now):
     seed = {"schemaVersion": 1, "revision": 0, "updatedAt": utc_stamp(now), "supporters": []}
     validate(seed, now=now)
@@ -215,6 +258,11 @@ def cmd_add(args, now):
         require(args.month is None or MONTH_RE.fullmatch(args.month), "invalid month format")
         row = {"id": row_id, "anonymous": False, "name": clean_name(args.name),
                "month": args.month}
+        if args.avatar is not None:
+            assets_dir = args.file.parent / AVATAR_ASSETS_DIRNAME
+            asset = make_avatar_asset(args.avatar, assets_dir)
+            row["avatar"] = avatar_url_for(asset.name)
+            print(f"avatar: {asset} ({asset.stat().st_size} bytes, webp q{AVATAR_QUALITY})")
     old_count = len(data["supporters"])
     data["supporters"].append(row)
     old_revision = bump(data, now)
@@ -246,6 +294,13 @@ def cmd_edit(args, now):
             candidate["month"] = args.month
         elif args.month_clear:
             candidate["month"] = None
+        if args.avatar is not None:
+            assets_dir = args.file.parent / AVATAR_ASSETS_DIRNAME
+            asset = make_avatar_asset(args.avatar, assets_dir)
+            candidate["avatar"] = avatar_url_for(asset.name)
+            print(f"avatar: {asset} ({asset.stat().st_size} bytes, webp q{AVATAR_QUALITY})")
+        elif args.avatar_clear:
+            candidate["avatar"] = None
     rows = [candidate if row is target else row for row in data["supporters"]]
     require(rows != data["supporters"], "nothing to change")
     data["supporters"] = rows
@@ -307,6 +362,7 @@ def main(argv=None, now=None):
     p.add_argument("--anonymous", action="store_true", help="force name/month to null")
     p.add_argument("--month", help="public support month YYYY-MM (optional)")
     p.add_argument("--id", help="UUIDv4; defaults to a fresh uuid4")
+    p.add_argument("--avatar", help="portrait image (center-cropped to 128x128 webp q65; stored in data-branch assets/)")
     p = sub.add_parser("edit", help="change one row by id")
     p.add_argument("--file", type=Path, required=True)
     p.add_argument("--id", required=True)
@@ -314,6 +370,8 @@ def main(argv=None, now=None):
     p.add_argument("--anonymous", action="store_true", help="force name/month to null")
     p.add_argument("--month", help="public support month YYYY-MM (optional)")
     p.add_argument("--month-clear", action="store_true", help="set month back to null")
+    p.add_argument("--avatar", help="portrait image (center-cropped to 128x128 webp q65; stored in data-branch assets/)")
+    p.add_argument("--avatar-clear", action="store_true", help="remove the portrait (back to initial-letter avatar)")
     p = sub.add_parser("remove", help="retract one row by id (full-snapshot replace)")
     p.add_argument("--file", type=Path, required=True)
     p.add_argument("--id", required=True)
