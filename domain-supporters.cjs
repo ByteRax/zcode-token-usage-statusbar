@@ -235,7 +235,6 @@ function validateSnapshot(data, opts) {
   if (!Array.isArray(supporters) || supporters.length > MAX_SUPPORTERS) bad("invalid supporters count/type");
   if (revision === 0 && supporters.length) bad("revision zero reserved for empty seed");
   const seen = new Set();
-  const stampMonth = updatedAt.slice(0, 7);
   for (const row of supporters) {
     const keys = Object.keys(row);
     const keySig = keys.sort().join(",");
@@ -264,8 +263,12 @@ function validateSnapshot(data, opts) {
       if (typeof month !== "string" || !MONTH_RE.test(month)) bad("invalid month");
       if (+month.slice(0, 4) < 1) bad("month after updatedAt or invalid year");
       if (month.length === 10 && !realCalendarDay(month)) bad("invalid month");
-      /* ≤ updatedAt：YYYY-MM 按月比较；带日按日期比较（同为可比较的定长串） */
-      if (month > (month.length === 10 ? updatedAt : stampMonth)) bad("month after updatedAt or invalid year");
+      /* ≤ updatedAt＋24h 时区宽容窗（v691.1 用户实报）：UTC 基准会让东八区维护者当天全天录不进本地当天。
+       * 窗＝updatedAt UTC 日＋1 天（对东八即最多可录到本地「明天」16h/天，R1 审查纠正表述）；仍是有界反伪造。
+       * YYYY-MM 月形态同用窗的年月：否则每月首日东八早间录不进当月（同款时区盲点，R1 发现 2）。 */
+      const nextDay = stampMs(updatedAt) + 24 * 60 * 60 * 1000;
+      const nextDayStamp = new Date(nextDay).toISOString().replace(/\.\d{3}Z$/, "Z");
+      if (month > (month.length === 10 ? nextDayStamp : nextDayStamp.slice(0, 7))) bad("month after updatedAt or invalid year");
     }
   }
   if (previous !== undefined && previous !== null) {
