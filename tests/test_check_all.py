@@ -1826,9 +1826,14 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
     # ---- --changed 选测模式 ----
 
     def test_changed_runs_only_the_selected_tests_and_never_claims_full(self):
-        jobs = check_all._runtime.compute_safe_jobs(requested=None)["jobs"]
-        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
-            code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
+        # 并发预算随探测到的资源变（CI 下可用内存 < 3072 MB 强制 1）：期望值与 _run 内部各算一次，两次采样之间
+        # 可用内存跨过阈值就会错位——2026-12-07 macOS arm64 runner 可用内存 3064 MB 贴着阈值，一次得 1 一次得 2
+        # （每日巡检 WDA-126）。整个用例把资源探测钉成常量：期望值与被测代码看到同一份资源。
+        with mock.patch.object(check_all._runtime, "detect_cpu_available", return_value=(4, "mock")), \
+             mock.patch.object(check_all._runtime, "detect_ram_available_mb", return_value=(32768, "mock")):
+            jobs = check_all._runtime.compute_safe_jobs(requested=None)["jobs"]
+            with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+                code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
         self.assertEqual((code, started), (0, ["node-test", "python-test"]))
         node_cmd, = [c for c in calls if "--test" in c]
         self.assertEqual(node_cmd[1:], ["--test", f"--test-concurrency={jobs}", "--test-reporter=tap", "tests/js-scan.test.cjs"])
