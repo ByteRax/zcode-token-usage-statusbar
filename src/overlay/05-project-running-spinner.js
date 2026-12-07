@@ -30,17 +30,20 @@
   var ZU_PRUN_NAME_SEL = ".truncate.text-ui-base";
   var ZU_PRUN_INTERVAL_MS = 1500;
   var ZU_PRUN_MAX_HOPS = 48;
-  /* 12px 开口圆弧旋转环，前景弱色（与项目名 text-foreground-subtle 同族）。刻意沿用宿主「运行中」
-   * 同语言：v521 在任务行里避开同款旋转环（issue #578），是因为同槽同尺寸会被误读为「行本体在加载」；
-   * 这里用户规格明确要 loading 语义（「这个项目里有会话在跑」），语言一致正是目的，且项目行本体没有
-   * 加载态、无槽位歧义。颜色走设计 Token（.zu-proj-run 登记 ZU_UI_ROOTS），Token 样式表缺席时回退
-   * 宿主变量再回退继承。 */
+  /* 12px 宿主同款「运行中」开口弧线（lucide loader-circle，前景弱色与项目名 text-foreground-subtle
+   * 同族）。v578 的 1.5px border 圆弧环被用户实报「没有转动的动画」（2026-12-08）：活体
+   * 探针实证 transform 确实在动（键帧注册、playState running、宿主动画能力正常），但 12px 面积＋
+   * 单缺口细边环的旋转肉眼不可辨——按用户给的宿主参考件改版，与宿主会话行转圈完全同款；旋转动画
+   * 直接引用宿主自家 @keyframes spin（参考件 animate-spin 的动画源，真机 CSSOM 实证注册且活跃），
+   * 与宿主改动同进退。颜色走设计 Token（.zu-proj-run 登记 ZU_UI_ROOTS）喂 currentColor，Token
+   * 样式表缺席时回退宿主变量再回退继承；svg 显式 display:block 定宽高（v688 教训：宿主页面 svg
+   * reset 不可依赖）。刻意不设 prefers-reduced-motion 守卫：宿主 animate-spin 亦无守卫，守卫会
+   * 复现「圈停宿主转」的异貌。 */
   var ZU_PRUN_STYLE =
     ".zu-proj-run{display:inline-block;flex:none;width:12px;height:12px;pointer-events:none;" +
-    "border:1.5px solid var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));" +
-    "border-right-color:transparent;border-radius:50%;animation:zuProjRunSpin 1s linear infinite}" +
-    "@keyframes zuProjRunSpin{to{transform:rotate(360deg)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-proj-run{animation:none}}";
+    "color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));" +
+    "animation:spin 1s linear infinite}" +
+    ".zu-proj-run>svg{display:block;width:100%;height:100%}";
   var zuProjRunTimer = 0, zuProjRunStyleEl = null;
   var zuProjRunStyleSess = -1;   // 样式表当前内容对应的会话行开关签名（-1=未建）
   var zuProjRunOwner = (typeof WeakMap === "function") ? new WeakMap() : null;   // 行 → 标识
@@ -110,6 +113,9 @@
     el.setAttribute(ZU_PRUN_ATTR, "1");
     el.setAttribute("role", "img");
     el.setAttribute(ZU_PRUN_GEN_ATTR, String(MY_GEN));   // 代际归属：晚到的旧代 dispose 不摘本代的圈
+    /* 宿主会话行转圈同款 loader-circle 弧线：固定工厂产物、无用户输入（05-market-nav innerHTML
+     * 同款）；typeof 守卫＝切片沙箱/旧代安全（pet-center 先例），缺席退化为空壳圈（对账照常） */
+    if (typeof zuIcon === "function") el.innerHTML = zuIcon("loaderCircle", 12);
     return el;
   }
   /* 对账一拍：每行至多一枚、位置紧贴名称容器之前；孤儿（不属于任何在册行的圈）摘除。
