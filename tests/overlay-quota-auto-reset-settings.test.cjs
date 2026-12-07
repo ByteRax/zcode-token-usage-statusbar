@@ -157,7 +157,7 @@ test("saveAutoResetPrefs: invalid value rejected without request, valid patch su
   ctx.saveAutoResetPrefs();
   assert.equal(reqs.length, 1);
   assert.equal(reqs[0][0], "auto-reset-card");
-  assert.deepEqual(JSON.parse(JSON.stringify(reqs[0][1].patch)), { min_used_percent: 50, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 });
+  assert.deepEqual(JSON.parse(JSON.stringify(reqs[0][1].patch)), { min_used_percent: 50, max_card_expire_min: 120, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 });
   assert.equal(ctx.state.arcDirty, null, "成功后清脏标记");
   assert.equal(ctx.fb.textContent, " · 已保存", "回执成功：内联显已保存");
   assert.equal(ctx.fb.err, false, "成功态不标红");
@@ -326,7 +326,7 @@ test("v631 receipt seeds the cached view: status flips on the receipt, engine fi
   runFn(HANDLER, a.ctx);
   doneT({ ok: true, applied: APPLIED_ON });
   assert.equal(a.ctx.lastQuotaAll.autoReset.enabled, true, "回执 ok 即种入 enabled");
-  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.lastQuotaAll.autoReset.cfg)), { min_used_percent: 60, max_card_expire_min: 20, cooldown_min: 10, high_water_poll_sec: 60 }, "cfg 来自 applied");
+  assert.deepEqual(JSON.parse(JSON.stringify(a.ctx.lastQuotaAll.autoReset.cfg)), { min_used_percent: 60, max_card_expire_min: 20, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 }, "cfg 来自 applied");
   assert.equal(a.ctx.status.textContent, "· 待命中", "状态头不等下一班数据帧");
   assert.equal(a.ctx.params.off, false, "参数卡解锁");
   assert.equal(a.ctx.box.checked, true);
@@ -370,7 +370,7 @@ test("v631 receipt seeds the cached view: status flips on the receipt, engine fi
   d.ctx.saveAutoResetPrefs();
   doneS({ ok: true, applied: APPLIED_ON });
   assert.equal(d.ctx.state.arcCfgError, "", "参数保存后试运行损坏已消除");
-  assert.match(desc.textContent, /自动用掉/, "说明回到正常触发条件");
+  assert.match(desc.textContent, /保底用掉/, "说明回到正常触发条件");
   assert.equal(d.ctx.status.textContent, "· 待命中", "不再显「已暂停：点「保存」恢复」");
   const e = boot({ autoReset: { enabled: false, configError: "threshold invalid", cfg: ARC_VALID } });
   e.ctx.pluginRequest = (action, extra, cd) => { doneT = cd; };
@@ -453,11 +453,11 @@ test("v621 renderer validation locks the ranges: 0 / 29 / 49 rejected with range
   }
   const ok = run({ min_used_percent: 50, max_card_expire_min: 1, high_water_poll_sec: 30 });
   assert.equal(ok.reqs.length, 1, "下限边界值放行提交");
-  assert.deepEqual(ok.patch, { min_used_percent: 50, max_card_expire_min: 1, cooldown_min: 10, high_water_poll_sec: 30 });
+  assert.deepEqual(ok.patch, { min_used_percent: 50, max_card_expire_min: 1, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 30 });
   assert.equal("min_reset_remain_min" in ok.patch, false, "已移除的键不进补丁");
   const hi = run({ min_used_percent: 100, max_card_expire_min: 43200, cooldown_min: 300, high_water_poll_sec: 600 });
   assert.equal(hi.reqs.length, 1, "上限边界值放行提交（上界含端点）");
-  assert.deepEqual(Object.keys(hi.patch).sort(), ["cooldown_min", "high_water_poll_sec", "max_card_expire_min", "min_used_percent"], "补丁恰好四键");
+  assert.deepEqual(Object.keys(hi.patch).sort(), ["cooldown_min", "expire_gate_mode", "high_water_poll_sec", "max_card_expire_min", "min_used_percent"], "补丁含四数值键与关系键");
 });
 
 test("v620 arcDescText: plain words that follow the current inputs (v656: three rules, any one triggers)", () => {
@@ -468,6 +468,11 @@ test("v620 arcDescText: plain words that follow the current inputs (v656: three 
   const d = f({ min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10 });
   assert.match(d, /当 5 小时额度已用 98% 时立即自动用掉最早到期的重置卡/);   // 规则一：主动出击，随「已用额度」变
   assert.match(d, /手头有 120 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉；/);   // 规则二：窗口末尾收割（随「卡到期少于」变），同样带 1% 门槛，与引擎一致
+  const dAnd = f({ min_used_percent: 95, max_card_expire_min: 120, expire_gate_mode: "and", cooldown_min: 10 });
+  assert.match(dAnd, /只动 120 分钟内要过期的卡（远期卡不动）：已用 95% 时立刻用掉/);
+  const dAndShort = f({ min_used_percent: 50, max_card_expire_min: 30, expire_gate_mode: "and", cooldown_min: 10 });
+  assert.match(dAndShort, /卡剩不到 30 分钟且已用 ≥ 1% 时会自动保底用掉/);
+  assert.match(dAndShort, /已被 30 分钟保底线覆盖/);
   assert.match(d, /卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。/);   // 规则三：临期兜底（引擎是严格小于 30 分钟；固定数与引擎常量同值）
   assert.match(d, /用完后 10 分钟内不再重复用/);
   assert.match(d, /连续出错会自动暂停/);
@@ -590,7 +595,7 @@ test("v620 syncArcDesc: reads draft inputs, flags incomplete values", () => {
   const a = mk({ min_used_percent: 60, max_card_expire_min: 5, cooldown_min: 10 });
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), a.ctx);
   a.ctx.syncArcDesc();
-  assert.match(a.desc.textContent, /已用 60% 时立即自动用掉.*手头有 5 分钟内要过期/);
+  assert.match(a.desc.textContent, /卡到期少于 5 分/);
   const b = mk({ min_used_percent: "", max_card_expire_min: 5, cooldown_min: 10 });
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), b.ctx);
   b.ctx.syncArcDesc();
@@ -646,7 +651,7 @@ test("v625 dry_run pause: syncAutoResetBlock records the error code, status stay
   ctx.lastQuotaAll = { autoReset: { enabled: true, configError: "", cfg } };
   ctx.syncAutoResetBlock();
   assert.equal(ctx.state.arcCfgError, "");
-  assert.match(desc.textContent, /自动用掉/, "恢复后回到正常的触发说明");
+  assert.match(desc.textContent, /立刻用掉/, "恢复后回到正常的触发说明");
 });
 
 test("arc log dialog renderer: rows reversed, escaped, empty state toggled", () => {

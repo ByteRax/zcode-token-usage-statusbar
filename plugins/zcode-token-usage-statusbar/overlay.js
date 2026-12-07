@@ -57297,6 +57297,7 @@ function zuRcTopMenuKey(e) {
       ".zu-settings .zu-arc-num{appearance:textfield;-moz-appearance:textfield}" +
       ".zu-settings .zu-arc-num::-webkit-inner-spin-button,.zu-settings .zu-arc-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}" +
       ".zu-settings .zu-arc-unit{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-settings .zu-arc-op{padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px;cursor:pointer}" +
       /* v621：按钮行是网格末位 flex 子项——margin-left:auto 贴行尾，随第二行输入并排省一行高度 */
       ".zu-settings .zu-arc-actions{display:flex;gap:8px;align-items:center;margin-left:auto}" +
       ".zu-settings .zu-arc-save,.zu-settings .zu-arc-logbtn{padding:3px 10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
@@ -58864,6 +58865,7 @@ function zuRcTopMenuKey(e) {
       settingRow('<input type="checkbox" class="zu-auto-reset-card">', L("自动使用 5 小时重置卡", "Auto-use 5-hour reset cards") + '<span class="zu-arc-status-head" role="status"></span><span class="zu-arc-feedback" role="status"></span>', '<span class="zu-arc-desc"></span>') +
       '<div class="zu-auto-reset-params zu-arc-off"><div class="zu-arc-grid">' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("已用额度", "Used quota") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="min_used_percent" min="50" max="100" step="1" aria-label="' + L("已用额度百分比", "Used quota percent") + '"><span class="zu-arc-unit">%</span></span></label>' +
+        '<select class="zu-arc-op" data-arc-key="expire_gate_mode" aria-label="' + L("规则关系", "Rule relation") + '"><option value="and" selected>' + L("且", "AND") + '</option><option value="or">' + L("或", "OR") + "</option></select>" +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("卡到期少于", "Card expires in") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="max_card_expire_min" min="1" max="43200" step="10" aria-label="' + L("卡到期分钟上限", "Card expiry minutes cap") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("冷却", "Cooldown") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="cooldown_min" min="1" max="300" step="1" aria-label="' + L("核销后冷却分钟", "Cooldown minutes") + '"><span class="zu-arc-unit">' + L("分", "min") + '</span></span></label>' +
         '<label class="zu-arc-cell"><span class="zu-arc-lbl">' + L("快查间隔", "Fast poll") + '</span><span class="zu-arc-thc"><input type="number" class="zu-arc-num" data-arc-key="high_water_poll_sec" min="30" max="600" step="30" aria-label="' + L("高水位轮询秒", "High-water poll seconds") + '"><span class="zu-arc-unit">' + L("秒", "s") + '</span></span></label>' +
@@ -68477,12 +68479,29 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
        * 已用百分比，所以规则都朝「尽量等已用高」排，兜底那条只保证卡不作废。 */
       if (!cfg) return L("开启后，在下方设置何时自动用掉重置卡。", "Once on, set below when a reset card is used automatically.");
       var used = cfg.min_used_percent, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
-      var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 时立即自动用掉最早到期的重置卡", ", the earliest-expiring card is used right away");
-      var s2 = L("；手头有 ", ". While a card expires within ") + exp + L(" 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉", " min, it is also used when the window has 3 min left and 1% is used");   /* 收割与兜底同样受 1% 门槛约束（引擎 evaluateAutoReset） */
-      var tail = s1 + s2 + L("；卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。", "; a card within 30 min of expiry is used once 1% is used (any one of these triggers).");
+      var tail = "";
+      if (cfg.expire_gate_mode === "and") {
+        if (exp <= 30) {
+          tail = L("卡剩不到 30 分钟且已用 ≥ 1% 时会自动保底用掉（远期卡绝对不动；你设的「卡到期少于 ", "Cards under 30 min of expiry (≥ 1% used) are automatically saved so they don't go to waste (far-off cards stay safe; your ") + exp + L(" 分」已被 30 分钟保底线覆盖）。", " min limit is covered by the 30 min safety floor).");
+        } else {
+          tail = L("只动 ", "Only touches cards expiring within ") + exp + L(" 分钟内要过期的卡（远期卡不动）：已用 ", " min (far-off cards stay safe): uses right away at ") + used + L("% 时立刻用掉，或本窗口只剩 3 分钟（已用 ≥ 1%）时用掉；卡剩不到 30 分钟（已用 ≥ 1%）也会保底用掉。", "% quota or with 3 min left in the window (≥ 1% used); cards under 30 min (≥ 1% used) are also saved.");
+        }
+      } else {
+        var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 时立即自动用掉最早到期的重置卡", ", the earliest-expiring card is used right away");
+        var s2 = L("；手头有 ", ". While a card expires within ") + exp + L(" 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉", " min, it is also used when the window has 3 min left and 1% is used");   /* 收割与兜底同样受 1% 门槛约束（引擎 evaluateAutoReset） */
+        tail = s1 + s2 + L("；卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。", "; a card within 30 min of expiry is used once 1% is used (any one of these triggers).");
+      }
       if (Number.isFinite(cd) && cd > 0) tail += L("用完后 ", " After use it waits ") + cd + L(" 分钟内不再重复用；", " min before using another; ");
       else tail += L("用完后冷却期内不再重复用；", " No repeat use during the cooldown; ");
       return tail + L("连续出错会自动暂停。", "repeated failures pause this automatically.");
+    }
+    function arcGetOp() {
+      var sel = panel.querySelector("select.zu-arc-op");
+      return sel && sel.value === "or" ? "or" : "and";
+    }
+    function arcSetOp(mode) {
+      var sel = panel.querySelector("select.zu-arc-op");
+      if (sel) sel.value = mode === "or" ? "or" : "and";
     }
     function syncArcDesc() {
       var node = panel.querySelector(".zu-arc-desc");
@@ -68513,6 +68532,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           return;
         }
       }
+      cfg.expire_gate_mode = arcGetOp();
       node.textContent = arcDescText(cfg);
     }
     function syncAutoResetBlock() {
@@ -68529,6 +68549,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           var ai = arcParams.querySelector('.zu-arc-num[data-arc-key="' + ak + '"]');
           if (ai && document.activeElement !== ai && !(state.arcDirty && state.arcDirty[ak])) ai.value = view.cfg[ak];
         }
+        if (!(state.arcDirty && state.arcDirty.expire_gate_mode)) arcSetOp(view.cfg.expire_gate_mode === "or" ? "or" : "and");
       }
       var ast = panel.querySelector(".zu-arc-status-head");   // v613：状态内联在分区标题行后
       if (ast) {
@@ -68670,6 +68691,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         return true;
       }
       var seeded = Object.assign({}, prev, { enabled: applied.enabled, cfg: cfg });   // frozen / 冷却 / 记录等引擎侧字段原样保留
+      cfg.expire_gate_mode = (applied.expire_gate_mode === "or" || applied.expire_gate_mode === "and")
+        ? applied.expire_gate_mode : (prev.cfg && prev.cfg.expire_gate_mode === "or" ? "or" : "and");
       if (paramSave) seeded.configError = "";   // 参数保存五键全量写且过校验：阈值 / 试运行两类 configError 已消除；只拨开关保留（v625 语义）
       lastQuotaAll = Object.assign({}, base, { autoReset: seeded });   // 不可变替换：绝不原地改共享帧对象
       return true;
@@ -68688,6 +68711,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         patch[k] = v;
       }
+      patch.expire_gate_mode = arcGetOp();
       arcFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));
       pluginRequest("auto-reset-card", { patch: patch }, function (result) {
         if (inactive()) return;
@@ -70091,7 +70115,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         });
         return;
       }
-      if (t2.classList.contains("zu-arc-num") && t2.getAttribute("data-arc-key")) {
+      if ((t2.classList.contains("zu-arc-num") || t2.classList.contains("zu-arc-op")) && t2.getAttribute("data-arc-key")) {
         if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {};
         state.arcDirty[t2.getAttribute("data-arc-key")] = true;   // 编辑中不回填（syncAutoResetBlock 跳过）
         syncArcDesc();   // v620：说明随输入实时变

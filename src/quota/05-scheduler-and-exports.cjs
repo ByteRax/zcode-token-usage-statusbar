@@ -825,7 +825,7 @@ function createQuotaClient(opts) {
       const raw = obj && typeof obj === "object" ? obj.auto_reset_card : null;
       if (!raw || typeof raw !== "object") return null;
       const out = {};
-      for (const k of ["min_used_percent", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"]) {   // min_reset_remain_min 随参数移除
+      for (const k of ["min_used_percent", "max_card_expire_min", "expire_gate_mode", "cooldown_min", "high_water_poll_sec"]) {   // min_reset_remain_min 随参数移除
         if (raw[k] !== undefined) out[k] = raw[k];
       }
       return out;
@@ -1043,7 +1043,7 @@ function createQuotaClient(opts) {
        * 会让面板显示一个「看起来合法」的数、掩盖真实配置；原值（那个 0）配 configError 提示，
        * 用户一眼知道错在哪、改成合法值保存即可。 */
       cfg: cfg.configError ? autoRawCfg() : { min_used_percent: cfg.minUsedPercent,
-        max_card_expire_min: cfg.maxCardExpireMin, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
+        max_card_expire_min: cfg.maxCardExpireMin, expire_gate_mode: cfg.expireGateMode, cooldown_min: cfg.cooldownMin, high_water_poll_sec: cfg.highWaterPollSec },
       lastDecision: autoSt.lastDecision, lastResult: autoSt.lastResult, log: autoSt.log.slice() };
   }
 

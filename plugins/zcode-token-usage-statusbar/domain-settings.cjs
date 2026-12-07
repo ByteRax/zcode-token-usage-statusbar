@@ -68,6 +68,7 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
 const AUTO_RESET_CARD_KEYS = {
   enabled: "bool",
   min_used_percent: [50, 100], max_card_expire_min: [1, 43200],
+  expire_gate_mode: ["or", "and"],
   cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
 };
 async function setAutoResetCardPrefs(patch, wc, requestId) {
@@ -85,6 +86,7 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
       const rule = AUTO_RESET_CARD_KEYS[k];
       const v = patch[k];
       if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
+      else if (Array.isArray(rule) && typeof rule[0] === "string") { if (typeof v !== "string" || !rule.includes(v)) throw new Error("bad " + k); }
       else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
       next[k] = v;
       touched++;
@@ -149,7 +151,7 @@ module.exports = { id: "settings", abi: 1, dependencies: [], stateVersion: 1,
       activate() { },
       health() {   // 自检拿真逻辑说话：自动重置卡的白名单是「渲染端补丁能写进 config.json 的全部入口」——只认这五个自有键；
         try {      // 已用额度门槛与界面校验 / 输入框下限 / 引擎归一化四层同值（下限 50）。候选坏了宁可不上线
-          const expected = ["enabled", "min_used_percent", "max_card_expire_min", "cooldown_min", "high_water_poll_sec"];
+          const expected = ["enabled", "min_used_percent", "max_card_expire_min", "expire_gate_mode", "cooldown_min", "high_water_poll_sec"];
           const own = Object.keys(AUTO_RESET_CARD_KEYS);
           if (own.length !== expected.length || expected.some((k) => !Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k))) return { ok: false, detail: "auto-reset whitelist out of order" };
           if (AUTO_RESET_CARD_KEYS.enabled !== "bool" || AUTO_RESET_CARD_KEYS.min_used_percent[0] !== 50 || AUTO_RESET_CARD_KEYS.min_used_percent[1] !== 100) return { ok: false, detail: "auto-reset thresholds out of order" };

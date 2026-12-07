@@ -27,15 +27,16 @@ async function waitFor(fn) {
   return false;
 }
 
-const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // v634：边界用例显式给值——不再搭默认值的便车（v656 起默认 95/720）
+const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, max_card_expire_min: 120, expire_gate_mode: "or", cooldown_min: 10, high_water_poll_sec: 60 };   // 边界用例显式给值（or 模式）——不再搭默认值的便车
 const MIN = 60 * 1000;
 /* ---------- 纯函数：normalizeAutoResetCfg ---------- */
 test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, threshold fail-closed", () => {
   for (const raw of [undefined, null]) {
     const c = Q.normalizeAutoResetCfg(raw);
     assert.equal(c.enabled, false);
-    assert.equal(c.minUsedPercent, 95, "v656：默认 95（主动核销门槛）");
-    assert.equal(c.maxCardExpireMin, 720, "v656：默认 720（卡进入到期前 12 小时开始盯盘）");
+    assert.equal(c.minUsedPercent, 98, "默认 98（主动核销门槛）");
+    assert.equal(c.maxCardExpireMin, 30, "默认 30（卡进入到期前 30 分钟）");
+    assert.equal(c.expireGateMode, "and", "默认且（and）模式，不动远期卡");
     assert.equal(c.cooldownMin, 10);
     assert.equal(c.highWaterPollSec, 60);
     assert.equal(c.thresholdsValid, true);
@@ -44,7 +45,7 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
   /* 配置对象在场但缺键（存量 config.json 只写过 enabled 的形状）：缺的键回落到新默认，不是旧默认 */
   const partial = Q.normalizeAutoResetCfg({ enabled: true });
-  assert.deepEqual([partial.minUsedPercent, partial.maxCardExpireMin, partial.cooldownMin, partial.highWaterPollSec], [95, 720, 10, 60], "缺键回落 95/720/10/60");
+  assert.deepEqual([partial.minUsedPercent, partial.maxCardExpireMin, partial.cooldownMin, partial.highWaterPollSec], [98, 30, 10, 60], "缺键回落 98/30/10/60");
   assert.equal(partial.thresholdsValid, true);
   const good = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 80, min_reset_remain_min: 60, max_card_expire_min: 45, cooldown_min: 5, high_water_poll_sec: 120 });
   assert.equal(good.enabled, true);
@@ -284,7 +285,7 @@ test("auto-reset high water: near the used threshold, the window end, or card ex
   assert.equal(hw(50, [{ expireAt: T0 + 40 * MIN }], FAR), 0, "卡剩 40 分：未到兜底前 10 分钟");
   assert.equal(hw(50, [{ expireAt: T0 + 40 * MIN - 1 }], FAR), 60000);
   assert.equal(hw(50, [{ expireAt: T0 + 29 * MIN }], FAR), 60000);
-  const narrow = Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 5 });   // 已用额度缺省 95
+  const narrow = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 5, expire_gate_mode: "or" });
   assert.equal(Q.autoHighWaterPollMs(narrow, T0, 50, [{ expireAt: T0 + 29 * MIN }], false, false, FAR), 60000,
     "「卡到期少于」填 5 分钟：兜底前照样快查（否则兜底窗口可能整段落在套餐窗的稳态节拍里）");
   /* 实参必须给足 7 个：少传时 FAR 会落到 blocked 形参（真值）恒返 0——断言会因「被拦」而绿，测不到目标条件 */
@@ -292,7 +293,7 @@ test("auto-reset high water: near the used threshold, the window end, or card ex
   assert.equal(Q.autoHighWaterPollMs(narrow, T0, 99, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 60000,
     "CONTROL：同一张远期卡、已用接近阈值（99 ≥ 95−8）照样快查——证明上面的 0 来自目标条件而非被拦");
   /* v656 ④ 已用额度调到 50 后高水位带随之下移（阈值 − 8） */
-  const low = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 50, max_card_expire_min: 120 });
+  const low = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 50, max_card_expire_min: 120, expire_gate_mode: "or" });
   assert.equal(Q.autoHighWaterPollMs(low, T0, 41, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 0);
   assert.equal(Q.autoHighWaterPollMs(low, T0, 42, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 60000);
   /* ⑤ 间隔取值与封顶 */
@@ -747,12 +748,12 @@ test("auto-reset v656: the fixed numbers in the settings copy equal the engine c
   assert.ok(/AUTO_RESET_CARD_KEYS = \{[^}]*min_used_percent: \[50, 100\]/.test(rd("domain-settings.cjs")), "主进程白名单（settings 域；域文件的健康检查另锁同一组数）");
   /* 默认值：引擎 / 示例配置 / 用户文档 */
   const d = Q.normalizeAutoResetCfg(null);
-  assert.deepEqual([d.minUsedPercent, d.maxCardExpireMin, d.cooldownMin, d.highWaterPollSec], [95, 720, 10, 60]);
+  assert.deepEqual([d.minUsedPercent, d.maxCardExpireMin, d.expireGateMode, d.cooldownMin, d.highWaterPollSec], [98, 30, "and", 10, 60]);
   assert.deepEqual(JSON.parse(rd("config.example.json")).auto_reset_card,
-    { enabled: false, min_used_percent: 95, max_card_expire_min: 720, cooldown_min: 10, high_water_poll_sec: 60 });
+    { enabled: false, min_used_percent: 98, max_card_expire_min: 30, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 });
   const sec = /\n## 自动使用 5 小时重置卡\n([\s\S]*?)(?=\n## |$)/.exec(rd("docs/user-guide.md"));   // 文档该节（到下一个二级标题为止）
   assert.ok(sec, "用户文档有该节");
-  assert.ok(/默认 95%/.test(sec[1]) && /默认 720 分钟/.test(sec[1]), "用户文档写明默认 95 / 720");
+  assert.ok(/默认 98%/.test(sec[1]) && /默认 30 分钟/.test(sec[1]) && /默认`且`/.test(sec[1]), "用户文档写明默认 98 / 且 / 30");
 });
 
 /* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
@@ -806,4 +807,40 @@ test("auto-reset integration: credential changed between decision and POST vetoe
   assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
   fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset expire_gate_mode=and: gates used rule by card expiry, preserves deadline, skips far high-water poll", () => {
+  const andCfg = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 120, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 });
+  assert.equal(andCfg.expireGateMode, "and");
+  assert.equal(andCfg.thresholdsValid, true);
+
+  // 非法值 fail-closed
+  const badCfg = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 120, expire_gate_mode: "xor" });
+  assert.equal(badCfg.thresholdsValid, false);
+
+  // 远期卡（30 天后到期）即使已用 100% 也不触发
+  const farCards = [{ expireAt: T0 + 30 * 24 * HOUR }];
+  const farRes = Q.evaluateAutoReset({
+    cfg: andCfg, nowMs: T0, quotaOn: true, resetOn: true,
+    quota: quotaAt(100, T0 + 2 * HOUR),
+    reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: farCards, lastUsedAt: 0 },
+    guard: { cooldownUntil: 0, frozen: false, inFlight: false },
+  });
+  assert.equal(farRes.ok, false);
+  assert.equal(farRes.reason, "below_percent");
+
+  // 进 120 分钟门限内且 >= 95% 立即触发 used
+  const nearCards = [{ expireAt: T0 + 90 * MIN }];
+  const nearRes = Q.evaluateAutoReset({
+    cfg: andCfg, nowMs: T0, quotaOn: true, resetOn: true,
+    quota: quotaAt(95, T0 + 2 * HOUR),
+    reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: nearCards, lastUsedAt: 0 },
+    guard: { cooldownUntil: 0, frozen: false, inFlight: false },
+  });
+  assert.equal(nearRes.ok, true);
+  assert.equal(nearRes.decision.via, "used");
+
+  // 提频：远期卡即使 90%（>= 95 - 8）在 and 模式下也不提前快查；进门限后才快查
+  assert.equal(Q.autoHighWaterPollMs(andCfg, T0, 90, farCards, false, false, T0 + 2 * HOUR), 0);
+  assert.equal(Q.autoHighWaterPollMs(andCfg, T0, 90, nearCards, false, false, T0 + 2 * HOUR), 60000);
 });
