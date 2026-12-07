@@ -266,9 +266,8 @@
           chipEventsNote: "events / rotate 在本阶段按宿主能力降级为固定模式", pickInstr: "先选择品种",
           setColor: "涨跌色", colorCn: "红涨绿跌（中）", colorIntl: "绿涨红跌（国际）", colorD: "健康状态色（正常/警告/错误）不随涨跌模式交换。",
           setRefresh: "芯片刷新间隔（秒）", setRefreshD: "30–120，其余 TTL 按倍数派生。",
-          setProviders: "数据源", provBlocked: "未通过准入审核，开关不生效", provOn: "已启用", provOff: "未启用",
+          setProviders: "数据源", provBlocked: "未通过准入审核，开关不生效", provNoToken: "未设置 Token：在下方填好并保存后可开启", provOn: "已启用", provOff: "未启用",
           admissionApproved: "已准入", admissionBlocked: "BLOCKED（未准入）",
-          setMcp: "只读 MCP（market_mcp）", setMcpD: "第二道门。还需按发布说明手动启用插件目录 .mcp.json 并重启。",
           setCredential: "金十 Token（存在插件自己的私密文件里）", credPh: "粘贴 Token（8–256 字符）", credSave: "保存", credClear: "清除",
           credSet: "已设置", credUnset: "未设置", credLen: "长度需在 8–256 字符",
           setReset: "恢复默认设置", resetConfirm: "我确认清除行情配置（不含凭据）",
@@ -337,9 +336,8 @@
           chipEventsNote: "events / rotate fall back to fixed in this release", pickInstr: "Pick an instrument first",
           setColor: "Rise/fall colors", colorCn: "Red up (CN)", colorIntl: "Green up (Intl)", colorD: "Health colors (ok/warn/error) never swap with the rise/fall mode.",
           setRefresh: "Chip refresh (seconds)", setRefreshD: "30–120; other TTLs derive from it.",
-          setProviders: "Data sources", provBlocked: "Not admitted; the switch has no effect", provOn: "Enabled", provOff: "Disabled",
+          setProviders: "Data sources", provBlocked: "Not admitted; the switch has no effect", provNoToken: "Token not set: paste and save below to enable", provOn: "Enabled", provOff: "Disabled",
           admissionApproved: "Approved", admissionBlocked: "BLOCKED",
-          setMcp: "Read-only MCP (market_mcp)", setMcpD: "Second gate. You must also enable .mcp.json in the plugin folder manually and restart, per release notes.",
           setCredential: "Jin10 token (kept in the plugin's private file)", credPh: "Paste token (8–256 chars)", credSave: "Save", credClear: "Clear",
           credSet: "Saved", credUnset: "Not set", credLen: "Length must be 8–256",
           setReset: "Reset settings", resetConfirm: "I confirm clearing market settings (credentials kept)",
@@ -1470,8 +1468,13 @@
             var label = SOURCE_NAMES[p.id] || p.id;
             var b = el("button", "mkt-btn" + (p.enabled ? " on" : ""), label + (p.enabled ? " · " + t("provOn") : ""));
             if (p.admission !== "APPROVED") {
-              disableWithReason(b, t("provBlocked"));
-              wrap.appendChild(el("span", "mini-pill mkt-q-err", t("admissionBlocked")));
+              if (p.needsCredential === true) {   // 金十：生效准入随凭据——禁用原因照实说「未设置 Token」，别让人以为被拒绝准入
+                disableWithReason(b, t("provNoToken"));
+                wrap.appendChild(el("span", "mini-pill mkt-q-err", t("credUnset")));
+              } else {
+                disableWithReason(b, t("provBlocked"));
+                wrap.appendChild(el("span", "mini-pill mkt-q-err", t("admissionBlocked")));
+              }
             } else {
               b.onclick = function () {
                 S.providerToggles[p.id] = !providerEnabled(providers, S.providerToggles, p.id);
@@ -1482,12 +1485,6 @@
             wrap.appendChild(b);
             ctl.appendChild(wrap);
           });
-        }));
-        // MCP 第二道门
-        card.appendChild(setChipRow(t("setMcp"), t("setMcpD"), function (ctl) {
-          var b = el("button", "mkt-btn" + (vals.market_mcp_enabled ? " on" : ""), vals.market_mcp_enabled ? "ON" : "OFF");
-          b.onclick = function () { void doAction("mcp.set_enabled", { enabled: !vals.market_mcp_enabled }); };
-          ctl.appendChild(b);
         }));
         // 凭据（只写不读；只显示 已设置/未设置）
         card.appendChild(setChipRow(t("setCredential"), t("credSet") + ": " + (cred.hasKey ? "✓" : "—"), function (ctl) {
@@ -1512,7 +1509,7 @@
           };
           syncSave(true);
           save.onclick = async function () {
-            var tok = S.credDraft;
+            var tok = (S.credDraft || "").replace(/^\s+|\s+$/g, "");
             S.credDraft = "";
             await doAction("credential.set", { token: tok });
             pw.value = ""; syncSave(false);

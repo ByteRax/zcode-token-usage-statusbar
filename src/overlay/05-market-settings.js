@@ -6,7 +6,9 @@
  * → 「需要重启」提示，写入同样给出该提示，不静默失败）。本分片无定时器、无监听：数据靠分区激活时的
  * market-config-get 与主进程文件变化推送 {marketSettings}（00/01 分片消费入 state.marketSettings，
  * zuMktOnPush 跟进回填）两路；热重载后模块状态归零，靠激活/面板打开重新 get。
- * 金十 Token 不提供输入框（凭据只由行情扩展读写），只显示已设置 / 未设置。
+ * 金十 Token 行内凭据（样式同行情扩展设置页：粘贴 Token＋保存＋清除，只写不读）：写路径经主进程
+ * market-credential-write 落请求文件、行情扩展执行凭据事务并回执，Token 不进配置与日志；「如何申请
+ * Token」用系统浏览器开官方开通页。凭据状态以状态文件为唯一事实源，面板与视图两边一致。
  * 顶层只有 var 与 function；远控页（__zusageMobileMode）分区不可见，全部函数早退。 */
 /* 四个数据源（id 与 market-config.json 的 market_providers 键一致；准入判定只认扩展状态文件里的 APPROVED） */
 var ZU_MKT_SOURCES = [
@@ -15,7 +17,7 @@ var ZU_MKT_SOURCES = [
   ["eastmoney", "东方财富", "Eastmoney"],
   ["jin10", "金十数据", "Jin10"],
 ];
-var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
+var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];   /* v669：MCP 第二道门移除（ADR D34） */
 var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "hidden"];   // v661：detail 档（标准文案＋当日高低，放不下自动回落标准）
 var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
 var zuMktNeedRestart = false;  /* market-config-* 回执是「动作不存在」= 旧主进程（冷文件未重启） */
@@ -26,6 +28,46 @@ var zuMktNote = null;      /* 分区自己的操作反馈 {text, err}；成功 4
 var zuMktNoteAt = 0;
 function zuMktEsc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+/* 申请金十 Token：系统默认浏览器打开官方开通页（openExternal 桥优先，无桥 window.open 兜底；同 ⚙ 取 Key 链接口径） */
+function zuMktOpenJin10Apply() {
+  var url = "https://mcp.jin10.com/app/";
+  var zc = typeof window !== "undefined" ? window.zcode : null;
+  try { if (zc && typeof zc.openExternal === "function") { zc.openExternal(url); return; } } catch (e) { /* 落 window.open */ }
+  try { window.open(url, "_blank", "noopener"); } catch (e2) { /* 忽略 */ }
+}
+/* v669 金十 Token 写路径：主进程 market-credential-write → 运行目录请求文件（0600）→ 行情扩展执行
+ * 凭据落盘事务（与视图设置页同一条内部路径）→ 回执。回执成功才清输入框，失败保留草稿可改了重试；
+ * 状态（已设置/未设置）随状态文件推送回填，两边一致。 */
+function zuMktCredentialSend(action, root) {
+  if (zuMktNeedRestart) {
+    zuMktNoteShow(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
+    return;
+  }
+  var input = null;
+  try { input = root && root.querySelector ? root.querySelector(".zu-mkt-tok") : null; } catch (e) { input = null; }
+  var token = input && typeof input.value === "string" ? input.value.replace(/^\s+|\s+$/g, "") : "";   // 粘贴常带首尾空白：trim 后再校验/落盘（视图设置页同口径）
+  if (action === "set" && (token.length < 8 || token.length > 256)) {
+    zuMktNoteShow(L("Token 长度需在 8–256 字符", "Token must be 8–256 characters"), true);
+    zuMktSyncOpen();   // 早退分支也要落行内提示（成功/失败路径末尾各有一次同步，这里补齐）
+    return;
+  }
+  if (typeof pluginRequest !== "function" || (typeof stale === "function" && stale())) return;
+  zuMktNoteShow(action === "set" ? L("正在保存金十 Token…", "Saving Jin10 token…") : L("正在清除金十 Token…", "Clearing Jin10 token…"), false);
+  zuMktSyncOpen();
+  pluginRequest("market-credential-write", { credential: action === "set" ? { action: "set", token: token } : { action: "clear" } }, function (res) {
+    if (typeof stale === "function" && stale()) return;
+    if (res && res.ok === true) {
+      if (action === "set" && input) input.value = "";
+      zuMktNoteShow(action === "set" ? L("已保存金十 Token", "Jin10 token saved") : L("已清除金十 Token", "Jin10 token cleared"), false);
+    } else if (res && zuMktIsRestartErr(res)) {
+      zuMktNeedRestart = true;
+      zuMktNoteShow(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
+    } else {
+      zuMktNoteShow(zuMktFailText(res), true);   // invalid-input（带键名）/busy/原始报错各有专句，与配置写路径同口径
+    }
+    zuMktSyncOpen();
+  });
 }
 function zuMktCfgOf() {
   var c = typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.config;
@@ -67,6 +109,11 @@ function zuMktSettingsHtml() {
     '.zu-mkt .zu-mkt-btn:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}' +
     '.zu-mkt .zu-mkt-btn.zu-mkt-btn-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));border-color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}' +
     '.zu-mkt .zu-mkt-bad{display:inline-block;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-radius:5px;padding:0 5px;margin-right:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));white-space:nowrap}' +
+    '.zu-mkt .zu-mkt-jin10{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 2px 8px 26px}' +
+    '.zu-mkt .zu-mkt-tok{width:210px;height:28px;padding:0 8px;box-sizing:border-box;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+    '.zu-mkt .zu-mkt-credstate{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:nowrap}' +
+    '.zu-mkt .zu-mkt-credstate.zu-mkt-cred-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}' +
+    '.zu-mkt .zu-mkt-jin10 .zu-mkt-jin10-note{min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}' +
     '</style>';
   h += '<div class="zu-mkt-status" role="status" aria-live="polite"></div>' +
     '<div class="zu-mkt-corrupt" role="status" hidden></div>' +
@@ -98,9 +145,16 @@ function zuMktSettingsHtml() {
       '<span class="zu-mkt-srcname">' + L(src[1], src[2]) + '</span><span class="zu-mkt-bad" data-zu-mkt-bad="' + src[0] + '" hidden>' + L("未准入", "Not approved") + '</span>',
       L("启用后该源参与行情查询；开关逐源保存，不会冲掉别处刚改的源。", "When on, this source serves market queries. Each switch is saved per source and never overwrites changes made elsewhere."));
   }
-  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_mcp_enabled">',
-    L("AI 查行情（只读 MCP）第二道门", "AI market quotes (read-only MCP) second gate"),
-    L("关闭后 ZCode MCP 的行情工具不可用；不影响行情芯片与视图。", "Turn off to disable the market tools of the ZCode MCP; the chip and the view are unaffected."));
+  /* v669 金十行内凭据（样式与行情扩展设置页同款：粘贴 Token＋保存＋清除；只写不读）。写路径经主进程
+   * market-credential-write 落请求文件（0600）、行情扩展执行凭据落盘事务并回执，两边状态同源于状态文件；
+   * 「如何申请」是纯外链，不依赖宿主。 */
+  h += '<div class="zu-mkt-jin10">' +
+    '<input type="password" class="zu-mkt-tok" placeholder="' + L("粘贴 Token（8–256 字符）", "Paste token (8–256 chars)") + '" aria-label="' + L("金十 Token", "Jin10 token") + '" autocomplete="off" spellcheck="false">' +
+    '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="jin10-save">' + L("保存", "Save") + '</button>' +
+    '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="jin10-clear">' + L("清除", "Clear") + '</button>' +
+    '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="jin10-apply">' + L("如何申请 Token ↗", "How to get a token ↗") + '</button>' +
+    '<span class="zu-mkt-credstate" data-zu-mkt-cred hidden></span>' +
+    '<span class="zu-mkt-jin10-note">' + L("金十凭你自己的 Token 运行：填好保存后打开上面的开关；行情视图的设置页改的是同一份，两边一致。", "Jin10 runs on your own token: save it, then turn on the switch above. The market view's settings page edits the same token.") + '</span></div>';
   h += '</div>';
   h += '<details class="zu-mkt-adv"><summary>' + L("高级", "Advanced") + '</summary><div class="zu-mkt-adv-body">' +
     '<span class="zu-mkt-routes-name">' + L("路由顺序（JSON）", "Route order (JSON)") + '</span>' +
@@ -112,7 +166,7 @@ function zuMktSettingsHtml() {
     '<button type="button" class="zu-mkt-btn zu-mkt-btn-danger" data-zu-mkt-act="reset-confirm" hidden>' + L("确认恢复", "Confirm reset") + '</button>' +
     '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="reset-cancel" hidden>' + L("取消", "Cancel") + '</button></div>' +
     '<div class="pnote">' + L("把全部行情设置恢复为默认值；不动行情视图里填写的凭据。", "Restores every market quotes setting to its default; credentials entered in the market view are untouched.") + '</div></div>';
-  h += '<div class="pnote">' + L("芯片品种与自选品种在行情视图里设置；金十 Token 在行情视图的设置页里填写，此处只显示是否已设置。", "Chip instrument and watchlist are managed in the market view; the Jin10 token is entered on the market view's settings page — this section only shows whether it is set.") + '</div>';
+  h += '<div class="pnote">' + L("芯片品种与自选品种在行情视图里设置；金十 Token 此处填写（只写不读），与行情视图的设置页是同一份凭据，两边状态一致。", "Chip instrument and watchlist are managed in the market view; the Jin10 token is entered here (write-only) and is the same credential as the market view's settings page — both stay in sync.") + '</div>';
   h += '</div>';
   return h;
 }
@@ -304,6 +358,9 @@ function zuMktSettingsClick(el) {
   if (k === "reset-arm") { zuMktFoldReset(root, true); return true; }
   if (k === "reset-cancel") { zuMktFoldReset(root, false); return true; }
   if (k === "reset-confirm") { zuMktReset(root); return true; }
+  if (k === "jin10-apply") { zuMktOpenJin10Apply(); return true; }
+  if (k === "jin10-save") { zuMktCredentialSend("set", root); return true; }
+  if (k === "jin10-clear") { zuMktCredentialSend("clear", root); return true; }
   return false;
 }
 /* ---------- change 委托（09 分片 .zu-mkt 门控后调用；返回是否已处理） ---------- */
@@ -414,7 +471,27 @@ function zuMktSettingsSync(panelEl) {
     srcs[i].disabled = approved === false;
     var badge = null;
     try { badge = root.querySelector('[data-zu-mkt-bad="' + sid + '"]'); } catch (eB) { badge = null; }
-    if (badge) badge.hidden = approved !== false;
+    if (badge) {
+      badge.hidden = approved !== false;
+      if (!badge.hidden) badge.textContent = sid === "jin10" ? L("未设置 Token", "Token not set") : L("未准入", "Not approved");   // 金十的未准入=没填 Token（生效准入随凭据），照实说
+    }
+  }
+  /* v669 金十凭据状态字（扩展视图同款「已设置 ✓」）：输入框只写不读，状态以状态文件 credentialSet 为准；
+   * 状态文件不在（扩展未运行/未启动）→ 状态未知，隐藏（标题徽标与顶部状态行各自兜底）。 */
+  var credSpan = null;
+  try { credSpan = root.querySelector('[data-zu-mkt-cred]'); } catch (eCr) { credSpan = null; }
+  if (credSpan) {
+    var mst = (typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.status) || null;
+    var credKnown = !!(mst && typeof mst.credentialSet === "boolean");
+    credSpan.hidden = !credKnown;
+    if (credKnown) {
+      var credOk = mst.credentialSet === true;
+      credSpan.textContent = credOk ? L("已设置 ✓", "Set ✓") : L("未设置", "Not set");
+      if (credSpan.classList && typeof credSpan.classList.add === "function") {
+        if (credOk) credSpan.classList.add("zu-mkt-cred-ok");
+        else credSpan.classList.remove("zu-mkt-cred-ok");
+      }
+    }
   }
   var modes = q(".zu-mkt-mode");
   for (i = 0; i < modes.length; i++) {

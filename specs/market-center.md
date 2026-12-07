@@ -42,7 +42,7 @@ Release B 保持未实现、入口不展示。
 | D07′ | 配置不走宿主 `userConfig`：落运行目录 `market-config.json`（原生 JSON 类型），状态落 `market-status.json`，凭据落扩展数据目录 `market/credential.json`（0600）；状态条设置面板新增「市场行情」分区。完整契约 [specs/market-settings-panel.md](market-settings-panel.md)（2026-12-05 取代 D07） | 原 D07（宿主 `userConfig` + `settings.get/update/clear`）：维护者要求设置放进插件自己的状态条设置面板（「类似资源与性能中心」），而面板在渲染端、与行情扩展不同进程，宿主设置通道无法双向连通，只能落运行目录文件 |
 | D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖。**2026-12-05 修订**：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED（数据契约 §6.0） | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
-| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
+| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema）。**2026-12-07 修订（ADR D34）：引擎侧 `market_mcp_enabled` 第二道门已删除**，只读工具由 `.mcp.json` 门与行情总开关控制 |
 | D11 | `market-engine.cjs`、`extension-market.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
 | D12 | `extension-view-market.js` 对 UI 一致性棘轮**零新增指纹**：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表用 canvas，不写内联 SVG，`z-index` < 1000 | 重新生成棘轮基线（每次变更都要独立审查，且会放宽门禁） |
 | D13 | A 不自建代理；宿主代理与 CA 设置若能经宿主能力读到就用于传输，读不到则直连并在诊断页写明；SSRF 守卫不放松 | 忽略宿主代理（契约要求尊重） |
@@ -145,7 +145,7 @@ L.deactivate(): void             // 同步、幂等、≤300ms：fence、中止�
 L.dispose(): void                // = deactivate + 释放模块级引用
 L.state(): { role, enabled, generation, status, reason? }
   // role: "none"|"owner"|"peer"；status: "disabled"|"idle"|"starting"|"active"|"failed"|"unsupported"
-L.applyConfig(cfg): void         // cfg = { enabled, providers:{id:{enabled}}, routes, refreshBaseSeconds, mcpEnabled }
+L.applyConfig(cfg): void         // cfg = { enabled, providers:{id:{enabled}}, routes, refreshBaseSeconds }（mcpEnabled 已随第二道门移除，ADR D34）
                                  // routes 或启用状态变更即刻生效：服务按当前配置重建登记表（MC-SVC-46）；服务在就转交
                                  // （含选举中已装配、尚未自证为 owner 的那一拍）
 L.query(query, opts?): Promise<MarketResult>
@@ -187,9 +187,9 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 | `market_action` | `{ action, …args }`，动作白名单见下 | `{ ok, error?, data? }` |
 | 资源 `ui://market/state` | 无 | 与 `market_snapshot("overview")` 同形的投影，≤ 512KB |
 
-动作白名单（18 个，与架构分册 §4.2 一致）：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group`
+动作白名单（17 个，与架构分册 §4.2 一致；`mcp.set_enabled` 已随第二道门删除，ADR D34）：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group`
 `chip.set` `refresh` `settings.update` `credential.set` `credential.clear` `cache.clear` `settings.reset`
-`news.more` `news.search` `calendar.filter` `draft.create` `probe` `mcp.set_enabled`。
+`news.more` `news.search` `calendar.filter` `draft.create` `probe`。
 
 引擎有更新时扩展调 `view.notify("ui://market/state")`，页面单飞重拉。投影只含归一化后的字段：
 不含原始上游响应、不含凭据、不含请求头或 URL 查询串。
@@ -211,7 +211,6 @@ D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 
 | `market_routes` | object / `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
 | `market_refresh_base_seconds` | number / `30`（30–120） | 芯片刷新间隔；其余 TTL 按乘数派生 |
 | `market_color_mode` | string / `cn` | `cn` 红涨绿跌，`intl` 绿涨红跌；健康色不随它交换 |
-| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
 
 金十 Token 不再是配置键：凭据落扩展数据目录 `market/credential.json`（0600，只由行情扩展读写，
 见 [specs/market-settings-panel.md](market-settings-panel.md) §2.4）。
@@ -325,7 +324,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
 | `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、草稿、激活零外网 | G01 G04 G11 G14 G15 |
 | `MC-VIEW` | 六页状态与操作、不可信文本渲染、零假按钮 | G12 G13 |
-| `MC-MCP` | 7 个只读工具、双门禁、无 owner 不采集 | G14 |
+| `MC-MCP` | 7 个只读工具、`.mcp.json` 门 + 行情总开关（第二道门已删，ADR D34）、无 owner 不采集 | G14 |
 | `MC-REL` | 分发清单、旧解包器契约、升级与回滚 | G19 G26 |
 | `MC-E2E` | 隔离实例真机 | G01 G03 G11 G13 G15 G20 |
 

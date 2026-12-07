@@ -228,7 +228,7 @@ test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000, skip: PO
   }
 });
 
-test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限定能力、受 mcpEnabled 门控", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限定能力（2026-12-07 起无 mcpEnabled 门，ADR D34）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gw04");
   const service = makeService({
     query: { data: { ok: true }, error: null, quality: { status: "ok", freshness: "live" } },
@@ -268,20 +268,6 @@ test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限�
       assert.strictEqual(r4.result.role, "owner");
     } finally {
       sockH.destroy();
-    }
-    // mcpEnabled=false：网关拒绝 mcp 查询并回 disabled
-    const g2 = makeGateway(dir, service, { isMcpEnabled: () => false, endpoint: path.join(dir, "gw2.sock") });
-    await g2.listen();
-    try {
-      sock3 = await rawConnect(g2.endpoint);
-      handshake(sock3, { role: "mcp" });
-      await readLine(sock3);
-      sendJson(sock3, { id: "m3", generation: 7, action: "query", query: { capability: "quote.latest" } });
-      const r3 = await readLine(sock3);
-      assert.strictEqual(r3.error.code, "disabled");
-    } finally {
-      if (sock3) sock3.destroy();
-      await g2.close({ drainMs: 0 }).catch(() => {});
     }
   } finally {
     if (sock) sock.destroy();

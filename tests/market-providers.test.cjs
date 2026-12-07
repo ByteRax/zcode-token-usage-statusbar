@@ -971,10 +971,10 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });
 
-test("[MC-PROV-36] 生产登记表如实记录：新浪 / 腾讯 / 东财 APPROVED，带批准日期与「维护者决定、没有供应方书面许可」的证据；金十仍 BLOCKED；适配器自述与登记表同步", { timeout: 10000 }, () => {
+test("[MC-PROV-36] 生产登记表如实记录：四源全 APPROVED，带批准日期与「维护者决定、没有供应方书面许可」的证据；金十 needsCredential（用户自备 Token，2026-12-07）；适配器自述与登记表同步", { timeout: 10000 }, () => {
   const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
   assert.deepEqual(Object.keys(byId).sort(), ["eastmoney", "jin10", "sina", "tencent"]);
-  for (const id of ["sina", "tencent", "eastmoney"]) {
+  for (const id of ["sina", "tencent", "eastmoney", "jin10"]) {
     const r = byId[id];
     assert.equal(r.admission, "APPROVED", id);
     assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, id + "：批准带日期");
@@ -991,8 +991,8 @@ test("[MC-PROV-36] 生产登记表如实记录：新浪 / 腾讯 / 东财 APPROV
     assert.ok(r.evidence.some((e) => e && e.kind === "terms-missing"), id + "：条款缺失的证据保留");
     assert.ok(r.maintainerNeeds.some((x) => String(x).includes("准入后仍待补")), id + "：供应方许可仍列为待补");
   }
-  assert.equal(byId.jin10.admission, "BLOCKED", "金十不在这次准入里");
-  assert.equal(byId.jin10.approvedAt, null);
+  // 金十（2026-12-07 用户自备 Token 模式）：APPROVED 但 needsCredential——登记门凭 credentialGet 挡未设 Token 的源
+  assert.equal(byId.jin10.needsCredential, true, "金十 needsCredential：无 Token 不登记");
   // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）
   for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
     assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");

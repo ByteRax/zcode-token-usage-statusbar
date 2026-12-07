@@ -6,10 +6,10 @@ market_news / market_search_news / market_list_instruments。每次工具调用�
 specs/market-center.md §4.2 的网关线上协议，以 mcp 角色连本地网关（一次性连接）：
 读 ZCODE_PLUGIN_DATA 指向目录下的 market/owner.json（描述符）与 market/auth（认证材料），
 握手后发一次 query，应答即关。绝不写配置、不写凭据、不触发采集（无 owner 即 no_owner，
-引擎关即连不上，同样 no_owner——MCP 永不触发采集）；disabled / unsupported /
-unavailable 等业务错误由 owner 回什么透出什么。
+引擎关即连不上，同样 no_owner——MCP 永不触发采集）；unsupported /
+unavailable 等业务错误由 owner 回什么透出什么（原 disabled 码随第二道门删除，ADR D34）。
 
-边界：不读宿主设置（双门禁的门 2 由引擎侧执行）；认证材料与描述符内容不进任何输出；
+边界：不读宿主设置（引擎侧第二道门已删，ADR D34——只受 `.mcp.json` 门与行情总开关控制）；认证材料与描述符内容不进任何输出；
 stdout 只有 JSON-RPC 协议帧，诊断走 stderr；新闻与快讯文本是外部不可信数据，结果里显式标注。
 协议仅实现 initialize / ping / tools/list / tools/call。
 """

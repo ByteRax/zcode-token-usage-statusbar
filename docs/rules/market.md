@@ -4,7 +4,7 @@
 ## 1. 不变的边界
 - **准入 fail-closed**：数据源能否使用只看 `src/market/providers/01-admission.cjs` 的登记表；`BLOCKED` 的源不注册、不路由、不发请求，用户配置不能覆盖。没有已登记的源时任何查询都是 `unavailable`——这是预期，不是缺陷。
 - **产物只在插件目录**：`market-engine.cjs` 由 `scripts/build_market.py` 生成，登记在 `sync_plugin.py` 的 `PLUGIN_ONLY_FILES`；不进 `FILES`、不进运行目录、不走 `deploy_hot.py`。改分片必须先重建再跑测试（`tests/market-product.test.cjs` 打的是构建产物）。
-- **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。MCP 要两道门同时开（`.mcp.json` 的 `market.enabled` 与 `market_mcp_enabled`）。
+- **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。MCP 只看 `.mcp.json` 的 `market.enabled` 与总开关（第二道门删，ADR D34）。
 - **owner 唯一**：同一数据目录同一时刻只有一个 owner（本机套接字 listen 的原子性裁决）；peer 只读代理、不采集。
 - **准入证据照实写**：证据条目的 `kind` 没有校验；批准不是供应方许可时，证据与规格都写「维护者决定」，不写「已授权」。
 

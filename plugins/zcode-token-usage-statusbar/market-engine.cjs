@@ -1313,11 +1313,13 @@ function provCapabilityEntry(manifest, capability) {
 /* providers/01-admission.cjs —— 准入登记表（契约分册 §6）与登记门。
  * 原则：代码 MIT 不等于数据权利。状态只允许 APPROVED | BLOCKED，只由受审登记表写入；
  * 配置（market_providers）没有准入字段，用户不能覆盖（总纲 D08）。
- * mktBuildRegistry({config, admission})：只有 admission === "APPROVED" 且配置
- * providers[id].enabled === true 的源才登记；传输层白名单再拦一道（host 白名单）。
- * 现状（2026-12-05）：新浪 / 腾讯 / 东财 APPROVED——维护者决定，没有供应方书面许可（契约分册 §6.0）；
- * 金十 BLOCKED。登记还要过第二道门（用户显式启用），而数据源默认全关，所以默认状态仍是注册数为 0、
- * 路由链为空、一切 query 返回 unavailable 且零请求。 */
+ * mktBuildRegistry({config, admission, credentialGet})：只有 admission === "APPROVED"、配置
+ * providers[id].enabled === true、且 needsCredential 的源已带凭据（credentialGet(id) 真值）才登记；
+ * 传输层白名单再拦一道（host 白名单）。
+ * 现状（2026-12-07）：新浪 / 腾讯 / 东财 APPROVED——维护者决定，没有供应方书面许可（契约分册 §6.0）；
+ * 金十 APPROVED（needsCredential）——用户自备 Token 的官方客户端模式，未设 Token 时登记门挡住，
+ * 扩展状态文件也按生效准入降回 BLOCKED。2026-12-07 起已准入源默认开启（维护者决定）：
+ * 全新安装开总开关即三源在册；金十仍需设 Token 后显式开启（计费源不静默启用）。 */
 "use strict";
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -1358,17 +1360,18 @@ const MARKET_PROVIDER_ADMISSION = [
     maintainerNeeds: ["准入后仍待补：东财官方授权或改走 Choice 接口并留存证据"],
   },
   {
-    id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-04",
+    id: "jin10", admission: "APPROVED", approvedAt: "2026-12-07", updatedAt: "2026-12-07", needsCredential: true,
     evidence: [
       { kind: "terms-missing", note: "mcp.jin10.com/app 条款正文未取得；上游对数据权利有明确主张，客户端模式是官方预期用法", date: "2026-12-04" },
       { kind: "smoke-missing", note: "无合法 Token，未做真实 smoke；协议按规范与参考实现离线验证", date: "2026-12-04" },
+      { kind: "maintainer-decision", note: "维护者决定准入：金十 MCP 是官方客户端模式，没有供应方书面许可，凭用户自备 Token 按其开通协议运行，每个用户只动自己账号的额度；登记门按 needsCredential 挡住未设 Token 的源（不登记、零请求），扩展状态文件同步按生效准入降回 BLOCKED。条款归档与真实 smoke 仍是待补项", date: "2026-12-07" },
     ],
     conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」；缓存条款未取得按最严执行"],
     maintainerNeeds: [
-      "归档 mcp.jin10.com/app 用户协议/条款正文（含允许用途、缓存、地域）",
+      "准入后仍待补：归档 mcp.jin10.com/app 用户协议/条款正文（含允许用途、缓存、地域）",
       "用合法账号实测 tools/list、各工具 schema、延迟与字段",
       "记录真实额度数值与 reset 规则",
-      "以上写入本登记表并改 admission=APPROVED + approvedAt 日期",
+      "以上补齐后写入本登记表 evidence（admission 已是 APPROVED，2026-12-07 维护者决定）",
     ],
   },
 ];
@@ -1376,8 +1379,10 @@ const MARKET_PROVIDER_ADMISSION = [
 /* 默认路由优先级（契约分册 §5）：轻量免费源优先，金十备用；东财快讯兜底。 */
 const PROV_DEFAULT_PRIORITY = { sina: 1, tencent: 2, jin10: 9, eastmoney: 10 };
 
-/* 登记门：admission 表 × 配置 → { instruments, providers, routes }。
- * admission 参数允许测试注入等效形状的表；没传才用受审登记表。 */
+/* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。
+ * admission 参数允许测试注入等效形状的表；没传才用受审登记表。
+ * credentialGet(profile) 可选：needsCredential 的源（金十）没有可用凭据就不登记——不进路由链，
+ * 查询直接落到其它源，而不是每笔查询先在金十上空转一轮失败。 */
 function mktBuildRegistry(opts) {
   const o = opts == null ? {} : opts;
   // 传了但不是非空数组（空数组、null、字符串）→ 一个都不登记：畸形入参不得静默换成生产登记表（fail-closed）
@@ -1385,6 +1390,7 @@ function mktBuildRegistry(opts) {
   const config = o.config == null ? {} : o.config;
   const providersCfg = config.providers == null ? {} : config.providers;
   const routesCfg = config.routes == null ? {} : config.routes;
+  const credentialGet = typeof o.credentialGet === "function" ? o.credentialGet : null;
   const factories = {
     sina: mktSinaCreate,
     tencent: mktTencentCreate,
@@ -1397,6 +1403,7 @@ function mktBuildRegistry(opts) {
     if (rec.admission !== "APPROVED") continue;               // 准入门（双层 fail-closed 的第一层）
     const cfg = mktIsOwn(providersCfg, rec.id);
     if (!cfg || cfg.enabled !== true) continue;               // 配置里显式启用才登记
+    if (rec.needsCredential === true && (!(credentialGet && credentialGet(rec.id)))) continue;   // 需凭据的源无凭据不登记（金十：用户自备 Token）
     const factory = mktIsOwn(factories, rec.id);
     if (typeof factory !== "function") continue;
     let adapter = null;
@@ -2396,7 +2403,7 @@ function mktJin10SourceCreate(instruments) {
     authType: "bearer",
     priority: PROV_DEFAULT_PRIORITY.jin10,
     attribution: "金十数据",
-    admission: "BLOCKED",
+    admission: "APPROVED",   /* 2026-12-07 用户自备 Token 模式准入（登记表 01-admission.cjs 同步；needsCredential 挡未设 Token 的源） */
     rateLimit: { kind: "daily-tool-quota", verified: false },
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
@@ -3753,11 +3760,13 @@ function mktCreateService(deps) {
   const admissionTable = d.admission === undefined ? MARKET_PROVIDER_ADMISSION : (Array.isArray(d.admission) ? d.admission : []);
   const transportRef = d.transport || null;
 
-  /* ---------- ADR D27（V3.1 E06）：逐源同意记录第三道门（登记装配的单一执行点） ----------
-   * cfg.market_provider_consents 存在（键在）即进入三道门：记录存在且 admission 等于该源**当前**登记状态
-   * 才登记；记录缺失或不匹配 → 不登记（等同未启用，fail-closed），准入状态变化后旧 enabled:true 不再联网。
+  /* ---------- ADR D27（V3.1 E06；2026-12-07 修订）：逐源同意记录第三道门（登记装配的单一执行点） ----------
+   * cfg.market_provider_consents 存在（键在）即进入三道门：有记录时 admission 必须等于该源**当前**登记状态
+   * 才登记（准入状态变化后旧记录不再联网，fail-closed）；**记录缺失**的 APPROVED 源放行——2026-12-07
+   * 维护者决定「已准入的数据源默认开启」，默认启用不经显式开关、没有记录，不能再当未同意挡掉；
+   * 显式开关仍照旧写记录。BLOCKED 源缺记录照旧挡（本就被第一道门拦）。
    * cfg 不带 consents 键 → 旧行为（登记 × 启用两道门，旧调用方/测试兼容；生产链 applyConfig 必带）。
-   * 登记表归服务所有：两处装配点都传过滤后的准入表；BLOCKED 源本就被第一道门挡住，用户不能覆盖。 */
+   * 登记表归服务所有：两处装配点都传过滤后的准入表。 */
   let consentMap = null;             // null = 调用方没带 consents 键（两道门）；对象 = 三道门生效
   function consentsInto(cfg) {
     if (cfg == null || mktIsOwn(cfg, "market_provider_consents") === undefined) { consentMap = null; return; }
@@ -3767,7 +3776,8 @@ function mktCreateService(deps) {
   function consentAllows(rec) {
     if (consentMap === null) return true;                       // 两道门（兼容）
     const recCfg = mktIsOwn(consentMap, rec.id);
-    return !!(recCfg && typeof recCfg === "object" && recCfg.admission === rec.admission);
+    if (!recCfg || typeof recCfg !== "object") return rec.admission === "APPROVED";   // 缺记录：已准入源默认开启放行；BLOCKED 照挡
+    return recCfg.admission === rec.admission;                  // 有记录：必须与当前登记状态一致（含「曾经 enabled 后被改判」的恢复路径）
   }
   function consentedAdmissionTable() {
     if (consentMap === null) return admissionTable;
@@ -3798,7 +3808,19 @@ function mktCreateService(deps) {
   const initialConfig = d.config == null ? {} : d.config;
   consentsInto(initialConfig);   // 先吸收同意记录：登记表装配就要过第三道门（ADR D27）
   lastConsentSig = consentSignature();
-  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable() });
+  /* needsCredential 源（金十）的凭据门：登记装配时没有可用凭据就不登记（2026-12-07 用户自备 Token 模式）；
+   * setCredential 变更凭据档后按指纹变化重建登记表（见 rebuildRegistry / setCredential）。 */
+  function credentialPresent(profile) {
+    const v = credentials.has(profile) ? credentials.get(profile) : null;
+    return typeof v === "string" && v.length > 0;
+  }
+  function credentialSignature() {
+    const parts = [];
+    for (const rec of admissionTable) parts.push(rec && rec.needsCredential === true ? (credentialPresent(rec.id) ? "1" : "0") : ".");
+    return parts.join("");
+  }
+  let lastCredSig = credentialSignature();
+  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
   configProvidersInto(initialConfig);
 
   const cache = mktCreateCache({ now });
@@ -4827,22 +4849,25 @@ function mktCreateService(deps) {
   }
 
   /* 登记表随配置即刻重建（此前 routeOverride 只写不读，运行期改 market_routes 要等下次启动才生效）：
-   * 登记表是 routes 与「准入 × 启用」的唯一载体，所以路由顺序或任一源的启用状态变了都重建。
-   * 生产链上引擎不注入 registry（10-engine.cjs 的 ensureServices 交 config + admission），重建走的就是这里；
-   * 注入了 registry 的夹具不重建——那是调用方自己的替身。 */
+   * 登记表是 routes 与「准入 × 启用（× 凭据）」的唯一载体，所以路由顺序、任一源的启用状态或
+   * needsCredential 源的凭据在场与否变了都重建。生产链上引擎不注入 registry（10-engine.cjs 的
+   * ensureServices 交 config + admission），重建走的就是这里；注入了 registry 的夹具不重建——那是调用方自己的替身。 */
   function rebuildRegistry(prevRoutes, prevEnabled) {
     if (d.registry) return;
     const sig = consentSignature();
     const consentChanged = sig !== lastConsentSig;   // consent 门结果变了：登记表必须重建（ADR D27）
     lastConsentSig = sig;
-    if (!consentChanged && routeOverride === prevRoutes) {
+    const credSig = credentialSignature();
+    const credChanged = credSig !== lastCredSig;     // needsCredential 源的凭据在场与否变了：同样必须重建
+    lastCredSig = credSig;
+    if (!consentChanged && !credChanged && routeOverride === prevRoutes) {
       let sameEnabled = true;
       for (const rec of admissionTable) {
         if (rec && (prevEnabled[rec.id] === true) !== (enabledSet[rec.id] === true)) { sameEnabled = false; break; }
       }
       if (sameEnabled) return;
     }
-    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable() });
+    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
   }
 
   function setCredential(profileId, value) {
@@ -4851,6 +4876,9 @@ function mktCreateService(deps) {
     credentials.set(p, value == null ? null : String(value));
     bumpEpoch(p);                    // 只 fence 该凭据档；不重置本地预算
     breaker.resumeProfile(p);        // auth 冻结与 quota 暂停随凭据变更解除
+    /* needsCredential 源（金十）凭据在场与否可能翻转：触发登记表重建（启用中的金十没 Token 不在册，
+     * 设好 Token 立即入册；清掉 Token 反向出册）。没变化的重建会被 rebuildRegistry 的指纹判等挡掉。 */
+    try { rebuildRegistry(routeOverride, Object.assign({}, enabledSet)); } catch { /* 重建失败保旧表 */ }
     emitSystem("auth", null);
   }
 
@@ -4953,8 +4981,9 @@ function mktCreateService(deps) {
         usage: { day: u.day, counts: u.counts },
       });
     }
-    /* ADR D27：被 consent 门拦下但仍处启用态的 APPROVED 源——登记表里没有，health 补一条脱敏条目
-     * （consentOk:false），设置/诊断层据此提示「准入状态已变化，需重新确认」。 */
+    /* ADR D27 + D32：APPROVED ∧ enabled 但未登记的源——登记表里没有，health 补一条脱敏条目。
+     * gateReason 区分拦它的那道门：needsCredential 源缺凭据（金十未设 Token）→ "credential"（用户该做的是
+     * 填 Token，重新开关无效）；consent 记录不符 → "consent"（重新开启一次即恢复）。 */
     const registeredIds = Object.create(null);
     for (const p of registry.providers) registeredIds[p.id] = true;
     for (const rec of admissionTable) {
@@ -4966,6 +4995,7 @@ function mktCreateService(deps) {
         admission: rec.admission,
         enabled: true,
         consentOk: false,
+        gateReason: rec.needsCredential === true && !credentialPresent(rec.id) ? "credential" : "consent",
         circuit: { state: "closed", openUntil: null, halfOpenProbe: false },
         budget: { used: u.used, limit: null, day: u.day },
         usage: { day: u.day, counts: {} },
@@ -5203,12 +5233,11 @@ function mktGwParseRequest(line) {
 }
 
 // ---- 角色权限矩阵（架构分册 §6.2） ----
-// → null（允许）| { code, message }；mcp 关闭（market_mcp_enabled=false）时查询回 disabled（总纲 §9.4 门 2）
-function mktGwCheckPermission(role, action, query, isMcpEnabled) {
+// → null（允许）| { code, message }；2026-12-07 起 MCP 不再设第二道门（ADR D34）：行情模块启用即提供只读行情工具
+function mktGwCheckPermission(role, action, query) {
   if (action === "health") return null;
   if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };
   if (role === "mcp") {
-    if (isMcpEnabled === false) return { code: "disabled", message: "market mcp is disabled" };
     var cap = typeof query.capability === "string" ? query.capability : "";
     if (cap.length === 0 || !mktIsOwn(MKT_GW_MCP_CAPABILITIES, cap)) {
       return { code: "unsupported", message: "capability not allowed for role mcp" };
@@ -5287,7 +5316,6 @@ function mktCreateGateway(deps) {
           if (service && typeof service.generation === "number") return service.generation;
           return 0;
         };
-  var isMcpEnabled = typeof deps.isMcpEnabled === "function" ? deps.isMcpEnabled : function () { return true; };
   // 每次 accept 新连接批前的 owner 自证钩子（架构分册 §5.4）：返回 false → 立即停听
   var onAccept = typeof deps.onAccept === "function" ? deps.onAccept : null;
   // 测试可注入更短空闲窗；生产用冻结值
@@ -5425,7 +5453,7 @@ function mktCreateGateway(deps) {
       touchStats("stale_generation");
       return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, "stale_generation", "generation mismatch")));
     }
-    var perm = mktGwCheckPermission(conn.role, req.action, req.query, isMcpEnabled());
+    var perm = mktGwCheckPermission(conn.role, req.action, req.query);
     if (perm) {
       touchStats("rejected");
       return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, perm.code, perm.message)));
@@ -6328,7 +6356,7 @@ function mktCreateLifecycle(deps) {
   var disposed = false;
   // market_watchlist / market_chip_instrument：挂载层经 applyConfig 下发的自选与芯片配置；
   // 引擎在手动刷新转发时解析（D19），服务层不读配置文件
-  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };
+  var cfg = { enabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };   /* v669/ADR D34：MCP 第二道门移除，mcpEnabled 不再存在 */
   var diag = { invalidConfigKeys: 0 };
   var instanceId = mktCrypto.randomUUID();
   var generation = 0;
@@ -6566,7 +6594,6 @@ function mktCreateLifecycle(deps) {
         now: now,
         instanceId: instanceId,
         getGeneration: function () { return generation; },
-        isMcpEnabled: function () { return !!cfg.mcpEnabled; },
         onAccept: gatewayAcceptGate,
       });
       fresh.__endpoint = endpointPath();
@@ -6729,16 +6756,12 @@ function mktCreateLifecycle(deps) {
 
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
-    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
+    var next = { enabled: cfg.enabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
       market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument };
     if (mktGwHasOwn(cfg, "market_provider_consents")) next.market_provider_consents = cfg.market_provider_consents; // 从未下发过 = 键不存在 = 两道门（D27 兼容语义）
     if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
       else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
-    }
-    if (mktGwHasOwn(patch, "mcpEnabled")) {
-      if (typeof patch.mcpEnabled === "boolean") next.mcpEnabled = patch.mcpEnabled;
-      else { next.mcpEnabled = false; diag.invalidConfigKeys++; }
     }
     if (mktGwHasOwn(patch, "providers")) {
       if (patch.providers && typeof patch.providers === "object" && !Array.isArray(patch.providers)) next.providers = patch.providers;

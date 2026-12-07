@@ -49,7 +49,7 @@ const quotesData = (points, rangesList) => ({
 });
 const settingsData = () => ({
   values: { market_enabled: false, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
-    market_color_mode: "cn", market_refresh_base_seconds: 30, market_mcp_enabled: false },   // values 不带 market_providers：真实挂载层只经 providers 给逐源状态
+    market_color_mode: "cn", market_refresh_base_seconds: 30 },   // values 不带 market_providers：真实挂载层只经 providers 给逐源状态
   credential: { hasKey: false },
   providers: [{ id: "sina", enabled: true, admission: "BLOCKED" }, { id: "jin10", enabled: false, admission: "BLOCKED" }],
 });
@@ -711,7 +711,7 @@ const { createMarketMount, normalizeMarketConfig } = require("../plugins/zcode-t
 const { createCtx, createFakeEngine, flush, wait } = require("./helpers/extension-market-harness.cjs");
 const provSettings = (state) => proj("settings", {
   values: { market_enabled: true, market_chip_mode: "fixed", market_chip_instrument: "commodity:spot:XAUUSD",
-    market_color_mode: "cn", market_refresh_base_seconds: 30, market_mcp_enabled: false },
+    market_color_mode: "cn", market_refresh_base_seconds: 30 },
   credential: { hasKey: false },
   providers: [
     { id: "sina", enabled: state.sina, admission: "APPROVED" },
@@ -741,8 +741,8 @@ test("[MC-VIEW-20] provider switch writes the full nested shape from the snapsho
   const norm = normalizeMarketConfig(Object.assign({ market_enabled: true }, input.values));
   assert.deepEqual(norm.cfg.market_providers,
     { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: false }, jin10: { enabled: false } });
-  // 对照：旧写法（扁平）挂载层读不进来——实机踩到的正是这个
-  assert.equal(normalizeMarketConfig({ market_enabled: true, market_providers: '{"sina":true}' }).cfg.market_providers.sina.enabled, false);
+  // 对照：旧写法（扁平）挂载层读不进来——实机踩到的正是这个；坏形态的源不落值、回默认（金十默认关，可判别）
+  assert.equal(normalizeMarketConfig({ market_enabled: true, market_providers: '{"sina":true}' }).cfg.market_providers.jin10.enabled, false);
   // 未准入的金十：开关禁用，点不出更新
   const jin = provBtn(v, "金十数据");
   assert.equal(jin.disabled, true, "BLOCKED 源开关禁用");
@@ -1129,3 +1129,4 @@ test("[MC-VIEW-28] watch.reorder carries expectedRevision from the snapshot; a c
   assert.ok(String(toast.className).indexOf("show") >= 0, "toast 可见");
   assert.ok(v2.callsOf("market_snapshot").length > snaps2, "conflict → 单飞重拉快照");
 });
+

@@ -630,9 +630,9 @@ test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 
   }
 });
 
-test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false 重新拒绝、刷新间隔 0 钳到 30、非法值按关闭", { timeout: 15000, skip: POSIX_ONLY }, async () => {
-  // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { mcpEnabled:false } / { enabled:false } 被当成
-  // 「没这个键」而静默忽略——模块关不掉、MCP 门关不上。桩装载器的 mktIsOwn 已与 core 同语义。
+test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：刷新间隔 0 钳到 30、非法值按关闭（mcpEnabled 已随第二道门移除，ADR D34）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { enabled:false } 被当成
+  // 「没这个键」而静默忽略——模块关不掉。桩装载器的 mktIsOwn 已与 core 同语义。
   const dir = tmpdir("lc17");
   gw.stubs.serviceScript = { query: scriptQueryResult() };
   const L = makeLifecycle(dir);
@@ -643,20 +643,6 @@ test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false
     const svc = gw.lastService();
     const cfgSeen = () => lastCalls(svc, "applyConfig").slice(-1)[0][1];
     const token = fs.readFileSync(path.join(marketDirOf(dir), "auth"), "utf8").trim();
-    const mcpQuery = async () => {
-      const c = gw.exports.connectGateway(endpointOf(dir), { auth: token, role: "mcp", instanceId: "lc17", timeoutMs: 3000 });
-      const r = await c.request({ id: "m", generation: L.state().generation, action: "query", query: { capability: "quote.latest" } });
-      c.close();
-      return r.error ? r.error.code : null;
-    };
-    assert.strictEqual(await mcpQuery(), "disabled", "默认第二道门关闭");
-    L.applyConfig({ mcpEnabled: true });
-    assert.strictEqual(await mcpQuery(), null, "显式 true 打开");
-    L.applyConfig({ mcpEnabled: false });            // 值为 false 的补丁
-    assert.strictEqual(cfgSeen().mcpEnabled, false);
-    assert.strictEqual(await mcpQuery(), "disabled", "显式 false 必须重新关上");
-    L.applyConfig({ mcpEnabled: "yes" });            // 非法值按关闭
-    assert.strictEqual(cfgSeen().mcpEnabled, false);
     L.applyConfig({ refreshBaseSeconds: 0 });        // 值为 0 的补丁：钳位到下限，不是忽略
     assert.strictEqual(cfgSeen().refreshBaseSeconds, 30);
     L.applyConfig({ refreshBaseSeconds: 9999 });

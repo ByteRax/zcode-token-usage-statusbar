@@ -22,7 +22,6 @@ function mktCreateGateway(deps) {
           if (service && typeof service.generation === "number") return service.generation;
           return 0;
         };
-  var isMcpEnabled = typeof deps.isMcpEnabled === "function" ? deps.isMcpEnabled : function () { return true; };
   // 每次 accept 新连接批前的 owner 自证钩子（架构分册 §5.4）：返回 false → 立即停听
   var onAccept = typeof deps.onAccept === "function" ? deps.onAccept : null;
   // 测试可注入更短空闲窗；生产用冻结值
@@ -160,7 +159,7 @@ function mktCreateGateway(deps) {
       touchStats("stale_generation");
       return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, "stale_generation", "generation mismatch")));
     }
-    var perm = mktGwCheckPermission(conn.role, req.action, req.query, isMcpEnabled());
+    var perm = mktGwCheckPermission(conn.role, req.action, req.query);
     if (perm) {
       touchStats("rejected");
       return replyAndClose(conn, mktGwEncodeLine(mktGwRequestError(req.id, generation, perm.code, perm.message)));

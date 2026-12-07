@@ -18,7 +18,7 @@ function mktCreateLifecycle(deps) {
   var disposed = false;
   // market_watchlist / market_chip_instrument：挂载层经 applyConfig 下发的自选与芯片配置；
   // 引擎在手动刷新转发时解析（D19），服务层不读配置文件
-  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };
+  var cfg = { enabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };   /* v669/ADR D34：MCP 第二道门移除，mcpEnabled 不再存在 */
   var diag = { invalidConfigKeys: 0 };
   var instanceId = mktCrypto.randomUUID();
   var generation = 0;
@@ -256,7 +256,6 @@ function mktCreateLifecycle(deps) {
         now: now,
         instanceId: instanceId,
         getGeneration: function () { return generation; },
-        isMcpEnabled: function () { return !!cfg.mcpEnabled; },
         onAccept: gatewayAcceptGate,
       });
       fresh.__endpoint = endpointPath();
@@ -419,16 +418,12 @@ function mktCreateLifecycle(deps) {
 
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
-    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
+    var next = { enabled: cfg.enabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
       market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument };
     if (mktGwHasOwn(cfg, "market_provider_consents")) next.market_provider_consents = cfg.market_provider_consents; // 从未下发过 = 键不存在 = 两道门（D27 兼容语义）
     if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
       else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
-    }
-    if (mktGwHasOwn(patch, "mcpEnabled")) {
-      if (typeof patch.mcpEnabled === "boolean") next.mcpEnabled = patch.mcpEnabled;
-      else { next.mcpEnabled = false; diag.invalidConfigKeys++; }
     }
     if (mktGwHasOwn(patch, "providers")) {
       if (patch.providers && typeof patch.providers === "object" && !Array.isArray(patch.providers)) next.providers = patch.providers;
