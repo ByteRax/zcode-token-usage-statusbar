@@ -16,7 +16,7 @@ const cp = require('node:child_process');
 const { pathToFileURL } = require('url');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const ROOT = path.resolve(__dirname, '..');
 /* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-quota-detail.test.cjs 的 FX 写法，
  * tests/test_fixture_portability.py 守护：不手写无盘符的 file:///…） */

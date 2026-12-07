@@ -13,7 +13,7 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const shard = readOverlayPart('05-usage-detail-export.js');
 
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const ROOT = path.resolve(__dirname, '..');
 const ZUSAGE_PY = path.join(ROOT, 'zusage.py');
 const FIXTURE = path.join(__dirname, 'helpers', 'usage_detail_e2e_fixture.py');

@@ -44,7 +44,7 @@ if (MODE !== 'v3' && MODE !== 'hud') { console.error('--mode 只认 v3 或 hud')
 if (opt('chrome', '') !== '') process.env.ZUSAGE_TEST_CHROME = opt('chrome', '');
 
 const REPO = path.join(__dirname, '..');
-const PY = process.env.ZUSAGE_PYTHON || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 const SEL = MODE === 'hud' ? '.zu-perf-hud' : '.zu-sv3-root';
 const SPEED_CELL = '#pane-a .zusage-root .it.zu-speed';
 const VISIBLE_FN = `(() => { for (const el of document.querySelectorAll(${JSON.stringify(SEL)})) {

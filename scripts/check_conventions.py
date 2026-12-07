@@ -104,8 +104,8 @@ RULES = [
      "pattern": r"struct\.unpack\(\s*['\"]<4I['\"]|\[\s*12\s*:\s*16\s*\]",
      "title": "测试里的 asar 资产提取走 patch_install.read_header/iter_files，不手写解包头（pickle 布局与数据基址各有陷阱）", "origin": "rule-tests-12-102"},
     {"id": "CV-77", "kind": "forbid", "globs": ["tests/**/*.cjs"], "except": ["tests/market-lifecycle.test.cjs", "tests/sysmon-electron.test.cjs"],
-     "pattern": r"\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\(\s*['\"]python3(?:['\"]|\s)",
-     "title": "测试拉起 Python 不写死 python3：用 ZUSAGE_TEST_PYTHON 或平台回退链（Windows 上没有 python3 别名）", "origin": "rule-tests-12-12"},
+     "pattern": r"\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\(\s*['\"]python3(?:['\"]|\s)|process\.env\.[A-Za-z_][A-Za-z0-9_]*\s*\|\|\s*['\"]python3['\"]",
+     "title": "测试拉起 Python 不写死 python3（直接传给 spawn，或当作环境变量覆盖项的兜底值）：用 ZUSAGE_TEST_PYTHON 或平台回退链（Windows 上没有 python3 别名）", "origin": "rule-tests-12-12"},
     {"id": "CV-78", "kind": "max_total", "globs": ["tests/**/*.cjs"], "strip_comments": True, "limit": 70,   # 70：#728/#729/#734 合入带来的净新增正条件等待（2 处已转带上限轮询）；只降不升从此起算
      "pattern": r"\bawait\s+sleep\(\s*\d+\s*\)\s*;?\s*\n\s*(?:await\s+)?(?:[\w$]+\.)?assert\b",
      "title": "等异步效果用带上限的轮询，不固定 sleep 后直接断言（CI 抢 CPU 时同轮到期的顺序会翻转）；存量只许减少", "origin": "rule-tests-12-85"},

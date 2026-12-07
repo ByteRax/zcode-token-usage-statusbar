@@ -1901,7 +1901,7 @@ test('R6-1 导出超 5000 行被截断：页脚提示已导出行数（文件内
  * 与 zusage.py 的真实输出（averageDurationMs / lastAt / unattributed / 对象型 projectKey…）对不上，
  * 假 core + 手写回包的用例全部测不出。本用例用 tests/test_usage_detail.py 的合成库夹具（内存库，
  * HOME 指向空目录，不触碰真实用量库）跑出九视图真实信封，逐个喂给弹框断言关键列有值。 */
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const REAL_PY_OK = (() => { try { return cp.spawnSync(PY, ['-c', 'import sqlite3'], { encoding: 'utf8', timeout: 15000 }).status === 0; } catch (e) { return false; } })();
 const REAL_PY_SCRIPT = `
 import sys, json
