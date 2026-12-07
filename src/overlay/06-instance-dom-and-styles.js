@@ -545,8 +545,9 @@
      * → v689 supporters 三处用户微调：hero 加副行「因为有你们，开源之路不再孤单。」（subtle 小一号）；ready 态「更新于」日期行移除（状态行仅离线缓存/刷新中出现）；底栏入口去心形图标改纯文本
      * → v690 supporters 授权头像＋网格对齐：行内可选 avatar 键（严格 URL 白名单＝数据分支 assets/ 同域同径 .webp，渲染端 img 覆盖首字、加载失败回退、非白名单丢弃）；CLI add/edit --avatar（Pillow 居中裁方→128×128→webp q65＝Squoosh 同源编码器）；网格改 flex space-around（用户指定对齐，卡片 basis 30%/44%/86% 三档）
      * → v691 supporters 日期到日（用户指定）：month 放宽为 YYYY-MM 或 YYYY-MM-DD（真实日历校验、≤ updatedAt 日粒度），卡片显示 2026.12.08 形态；CLI/域/渲染三处正则同步＋fixture 3 份
+     * → v693 month 时区宽容窗（用户实报）：UTC 基准让东八区维护者当天录不进本地当天——带日形态比较放宽 24h（防伪造仍是有界：最多允许本地「今天」）；域/CLI 同步＋fixture 2 份
      */
-    var VERSION = "v691";
+    var VERSION = "v693";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
