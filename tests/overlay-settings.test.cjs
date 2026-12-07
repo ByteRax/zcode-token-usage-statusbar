@@ -616,10 +616,12 @@ test('restart-notice wiring stays three-way bound and the main-process contract 
   assert.ok(source.includes('querySelector(".zu-restart-notice")'));  // 回显
   assert.ok(source.includes('contains("zu-restart-notice")'));        // change 委托
   const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域（主进程业务域）
   assert.match(im, /restartNotice: readCfgCached\(\)\.restart_notice !== false/);   // 推送真值方向（缺省开）
   assert.ok(im.includes('req.action === "restart-notice" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
-  assert.ok(im.includes('updateConfig(HERE, { restart_notice: enabled }'));         // 写入键名与 Python 侧一致
-  assert.match(im, /cfgCache = null;\s*\n\s*broadcastPluginState\(\);\s*\n\s*deliverPluginRequest\(wc, requestId, \{ ok: true \}\);/);   // 写后置缓存并广播回推
+  assert.ok(im.includes('domainInvoke("settings", method, args)'), '分发经稳定路由到达 settings 域');
+  assert.ok(settings.includes('updateConfig(HERE, { restart_notice: enabled }'));   // 写入键名与 Python 侧一致
+  assert.match(settings, /invalidateCfgCache\(\);\s*\n\s*broadcastPluginState\(\);\s*\n\s*deliverPluginRequest\(wc, requestId, \{ ok: true \}\);/);   // 写后失效内核的配置缓存并广播回推
 });
 
 test('update badge dots follow fingerprints, the seen marker and the notice switch (v172)', () => {
@@ -3537,7 +3539,8 @@ test('insights entry wiring stays three-way bound and the main-process contract 
   assert.match(im, /function insightsEntryEnabled\(\) \{ return readCfgCached\(\)\.insights_entry_enabled !== false; \}/);   // 真值方向（缺省开）
   assert.match(im, /resetBadgeEnabled: resetBadgeEnabled\(\), insightsEntryEnabled: insightsEntryEnabled\(\),/);            // 随插件状态推送
   assert.ok(im.includes('req.action === "insights-entry" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
-  assert.ok(im.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));                // 写入键名与扩展进程读取的一致
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.ok(settings.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));           // 写入键名与扩展进程读取的一致
 });
 
 test('close button keeps an ::after hit area larger than its own box (reworking the head must not drop it)', () => {
@@ -3608,5 +3611,6 @@ test('session assets toggle wiring stays three-way bound and the main-process co
   assert.ok(source.includes('contains("zu-sa-enable")'));         // change 委托
   const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
   assert.match(im, /req\.action === "session-assets" && typeof req\.enabled === "boolean"/);   // 分发
-  assert.match(im, /session_assets_enabled: enabled/);                                            // 写键
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.match(settings, /session_assets_enabled: enabled/);                                      // 写键
 });

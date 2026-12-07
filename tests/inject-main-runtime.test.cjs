@@ -2288,6 +2288,192 @@ test("[quota-detail] candidates with a loosened session id shape, an empty query
   assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
 });
 
+/* ---------- settings 域：⚙ 面板的纯配置开关（无状态：写配置 → 失效缓存 → 广播 →（可选）额度客户端重评 → 回执） ---------- */
+const ST = mainRuntime.readRuntimeModule("domain-settings.cjs");
+const ST_COOLDOWN = "  cooldown_min: [1, 300], high_water_poll_sec: [30, 600],";
+assert.equal(ST.split(ST_COOLDOWN).length, 2, "夹具锚点：自动重置卡偏好白名单");
+const ST2 = ST.replace(ST_COOLDOWN, "  cooldown_min: [2, 300], high_water_poll_sec: [30, 600],");   // 业务改动：冷却下限 1 → 2 分钟（经回执可观察）
+const ST_ENABLED = '  enabled: "bool",\n';
+const ST_FLOOR = "  min_used_percent: [50, 100], max_card_expire_min: [1, 43200],";
+assert.equal(ST.split(ST_ENABLED).length, 2, "夹具锚点：白名单 enabled 行");
+assert.equal(ST.split(ST_FLOOR).length, 2, "夹具锚点：白名单门槛行");
+const ST_BAD_KEYS = ST.replace(ST_ENABLED, '  enabled: "bool", rogue: "bool",\n');   // 坏候选：白名单多出一个键（渲染端补丁多一个写入口）
+const ST_BAD_FLOOR = ST.replace(ST_FLOOR, "  min_used_percent: [1, 100], max_card_expire_min: [1, 43200],");   // 坏候选：已用额度门槛下限 50 → 1（卡会在已用个位数时被烧掉）
+const ST_FILE = "domain-settings.cjs";
+const ST_ACTIONS = [
+  { action: "rate-line", enabled: false, key: "answer_rate_line" },
+  { action: "restart-notice", enabled: false, key: "restart_notice" },
+  { action: "quota-reset", enabled: false, key: "reset_badge_enabled" },
+  { action: "auto-reset-card", patch: { enabled: true, min_used_percent: 80 }, key: "auto_reset_card" },
+  { action: "session-assets", enabled: false, key: "session_assets_enabled" },
+  { action: "insights-entry", enabled: false, key: "insights_entry_enabled" },
+];
+const stRequest = (wc, prefix, a) => wc.requests.push(Object.assign({ action: a.action, requestId: prefix + a.action }, a.patch ? { patch: a.patch } : { enabled: a.enabled }));
+const UNAVAILABLE_SETTINGS = { ok: false, error: "settings unavailable; fully restart ZCode to load them" };
+
+test("[settings] the six panel toggles reach the domain through the unchanged kernel routes: each writes its key, invalidates the config cache, shows in the state frame and replies once; a deployed swap changes behaviour", async (t) => {
+  const client = makeQuotaClient();
+  let ticks = 0;
+  client.tick = () => { ticks++; };
+  const h = harness(t, { quotaClient: client, frozenConfigMtime: true });   // 写后 mtime 不动：新开关能不能立即生效只靠域写后显式失效内核的配置缓存
+  assert.equal(h.group("settings").state, "ACTIVE");
+  assert.equal(h.acks[0][ST_FILE], sha(ST), "启动销账带的是实际装配的域字节摘要");
+  const wc = h.addWindow();
+  /* 一拍一个开关：每个开关写完后的那一帧必须已经反映它自己——写后显式失效内核的配置缓存才做得到（mtime 不动）。
+   * 同一拍连发会被后面开关各自的失效掩盖（变异首轮实测：去掉第一个开关的失效没有用例变红） */
+  const FRAME_FIELD = { "rate-line": (f) => f.rateLine, "restart-notice": (f) => f.restartNotice, "quota-reset": (f) => f.resetBadgeEnabled,
+    "session-assets": (f) => f.sessionAssets.enabled, "insights-entry": (f) => f.insightsEntryEnabled };
+  for (const a of ST_ACTIONS) {
+    const before = wc.stateFrames.length;
+    stRequest(wc, "st-", a);
+    await h.api.pollPluginRequests();
+    await h.flush();
+    assert.equal(noteReplies(wc, "st-" + a.action).length, 1, a.action + " 回执一次");
+    if (FRAME_FIELD[a.action]) {
+      assert.equal(wc.stateFrames.length, before + 1, a.action + " 写后广播一帧");
+      assert.equal(FRAME_FIELD[a.action](wc.stateFrames[wc.stateFrames.length - 1]), false, a.action + "：这一帧已反映新开关（内核的配置缓存被显式失效）");
+    }
+  }
+  const cfg = JSON.parse(h.state.config);
+  assert.deepEqual([cfg.answer_rate_line, cfg.restart_notice, cfg.reset_badge_enabled, cfg.session_assets_enabled, cfg.insights_entry_enabled], [false, false, false, false, false], "五个布尔开关各写各的键");
+  assert.deepEqual(cfg.auto_reset_card, { enabled: true, min_used_percent: 80 }, "自动重置卡偏好整键替换");
+  assert.equal(ticks, 1, "自动重置卡偏好写后让额度客户端立即重评一次；徽标开关拨向关闭不重评（原处理器只在拨开时 tick）");
+  assert.deepEqual(h.group("settings").resources, IDLE, "配置写不留定时器、子进程与监听");
+
+  const instance = h.ev().runtimeInstanceId;
+  const manifest = h.deployGroup("settings", { [ST_FILE]: ST2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("settings");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.group("git").generation, 1, "其它域不受牵动");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.api.hotModuleState().hashes[ST_FILE], sha(ST2), "重启契约只认在用代持有的字节");
+  wc.requests.push({ action: "auto-reset-card", patch: { cooldown_min: 1 }, requestId: "st-cool-1" });
+  wc.requests.push({ action: "auto-reset-card", patch: { cooldown_min: 2 }, requestId: "st-cool-2" });
+  wc.requests.push({ action: "auto-reset-card", patch: { constructor: 5 }, requestId: "st-proto" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "st-cool-1")[0]), { ok: false, error: "bad cooldown_min", id: "st-cool-1" }, "换代后：冷却下限 2 分钟在新代生效（业务行为真实变化）");
+  assert.deepEqual({ ...parseReply(noteReplies(wc, "st-cool-2")[0]).applied }, { enabled: true, min_used_percent: 80, cooldown_min: 2 }, "合法的冷却值照常保存并合入原有偏好");
+  assert.match(parseReply(noteReplies(wc, "st-proto")[0]).error, /^no valid keys$/, "原型链上的名字从来不是白名单键");
+  assert.equal(h.acks[h.acks.length - 1][ST_FILE], sha(ST2), "换代提交后销账带新代摘要");
+  wc.requests.push({ action: "quota-reset", enabled: true, requestId: "st-badge-on" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(ticks, 3, "徽标开关拨开：让额度客户端立即重评（拨向关闭不重评，见上；换块后那次合法的冷却保存已计一次）");
+  assert.equal(JSON.parse(h.state.config).reset_badge_enabled, true);
+});
+
+test("[settings] a toggle write waiting on the config transaction holds the swap in the drain stage and finishes before the switch", async (t) => {
+  const h = harness(t, { holdConfig: true });
+  const wc = h.addWindow();
+  wc.requests.push({ action: "rate-line", enabled: false, requestId: "st-held" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.state.configHeld.length, 1, "开关写交给内核的配置事务");
+  assert.deepEqual({ ...h.state.configHeld[0].changes }, { answer_rate_line: false });
+  h.deployGroup("settings", { [ST_FILE]: ST2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("settings").state, "DRAINING", "配置事务在途：换代停在排水段，不在写盘中途切换");
+  assert.equal(noteReplies(wc, "st-held").length, 0, "事务没结束不回执");
+  h.state.configHeld[0].finish();   // 配置事务落盘
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "st-held")[0]), { ok: true, id: "st-held" }, "事务回执一次");
+  const after = await h.settleGroup("settings");
+  assert.equal(after.generation, 2, "事务结束即切换");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(JSON.parse(h.state.config).answer_rate_line, false, "写在中途没有被换代打断");
+});
+
+test("[settings] a toggle write that outlives the drain deadline defers the swap without being interrupted; the swap lands once the write has finished", async (t) => {
+  const h = harness(t, { holdConfig: true });
+  const wc = h.addWindow();
+  wc.requests.push({ action: "insights-entry", enabled: false, requestId: "st-slow" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  h.deployGroup("settings", { [ST_FILE]: ST2 });
+  h.api.mainRuntimeTick();
+  const st = await h.settleGroup("settings");
+  assert.equal(st.state, "ACTIVE");
+  assert.equal(st.generation, 1, "没切换：写盘事务不会被换代越过");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.match(st.lastOutcome.reason, /排水超时/);
+  assert.equal(st.lastOutcome.durationMs >= 2900, true, "确实等到排水时限才放弃");
+  assert.equal(h.state.configHeld.length, 1, "写盘事务仍在途，没被打断");
+  assert.equal(noteReplies(wc, "st-slow").length, 0, "事务没结束不回执");
+  h.state.configHeld[0].finish();   // 配置事务落盘
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "st-slow")[0]), { ok: true, id: "st-slow" }, "事务由旧代回执一次");
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("settings").generation, 1, "退避拍：暂缓后的第一拍不重试");
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("settings");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.acks.length, 2, "启动一次、推迟不销账、补上换代一次");
+});
+
+test("[settings] a missing domain answers every toggle with the unavailable shape and touches no config; polling keeps working; a broken file is disabled; a fixed deployment brings it up in the same process", async (t) => {
+  const d = harness(t, { domains: { [ST_FILE]: null } });
+  assert.equal(d.group("settings").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[ST_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  for (const a of ST_ACTIONS) stRequest(wc, "u-", a);
+  wc.requests.push({ action: "noop", requestId: "u-after" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  for (const a of ST_ACTIONS) assert.deepEqual(parseReply(noteReplies(wc, "u-" + a.action)[0]), Object.assign({}, UNAVAILABLE_SETTINGS, { id: "u-" + a.action }), a.action);
+  assert.equal(d.state.config, "{}", "域不在用：不碰配置");
+  assert.ok(wc.pushes.some((js) => js.includes('"id":"u-after"')), "轮询不中断：后续请求照常回执");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = harness(t, { domains: { [ST_FILE]: ST + "\n((" } });
+  assert.equal(b.group("settings").state, "DISABLED");
+  assert.match(b.group("settings").reason, /未通过静态守卫/);
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("settings", { [ST_FILE]: ST });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("settings");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  wc.requests.push({ action: "insights-entry", enabled: false, requestId: "u-live" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.equal(JSON.parse(d.state.config).insights_entry_enabled, false, "补上域文件后开关在原进程里开始写配置");
+  assert.equal(d.acks[d.acks.length - 1][ST_FILE], sha(ST), "上线提交后销账带域字节摘要");
+});
+
+test("[settings] candidates that widen the auto-reset whitelist or drop the used-quota floor fail the health probe and roll back; at boot the domain refuses to come up", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  for (const [name, bad] of [["白名单多出键", ST_BAD_KEYS], ["门槛下限 50 → 1", ST_BAD_FLOOR]]) {
+    h.deployGroup("settings", { [ST_FILE]: bad });
+    h.api.mainRuntimeTick();
+    const after = await h.settleGroup("settings");
+    assert.equal(after.lastOutcome.state, "ROLLED_BACK", name);
+    assert.equal(after.lastOutcome.restoredBy, "resume");
+    assert.equal(after.generation, 1, "坏候选没上线：" + name);
+    assert.equal(h.files.has(path.join(RT, ".main-gen", "ready", "settings.json")), false, "清单已消费");
+  }
+  assert.equal(h.api.hotModuleState().hashes[ST_FILE], sha(ST), "回退不更新重启契约");
+  assert.equal(h.acks.length, 1, "回退不销账：仍只有启动那一次");
+  wc.requests.push({ action: "auto-reset-card", patch: { min_used_percent: 49 }, requestId: "sh-1" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "sh-1")[0]), { ok: false, error: "bad min_used_percent", id: "sh-1" }, "旧代继续服务：门槛下限仍是 50");
+  const b = harness(t, { domains: { [ST_FILE]: ST_BAD_FLOOR } });
+  assert.equal(b.group("settings").state, "DISABLED");
+  assert.match(b.group("settings").reason, /健康检查未通过：auto-reset thresholds out of order/);
+  assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
+});
+
 /* ---------- 域文件不得借用内核作用域里的名字 ----------
  * 域模块由内核在其所在 realm 用 new Function 求值（要看到同一个 process / globalThis），所以域里没绑定、也没自己声明的
  * 自由名字不会报错，而是静默落到内核 inject-main.cjs 的脚本级声明上（抽常驻查询泵时实测：域里漏搬

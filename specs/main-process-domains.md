@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 
@@ -86,6 +86,18 @@
   先按「已终止」收尾，被回收的查询不回执。
 - **健康检查只覆盖纯逻辑**：查询白名单键形、会话 id 形状、能力标记形状；处理器里的内联校验（4KB 上限、偏好枚举）
   由切片测试守，健康检查验不到。
+
+⚙ 面板的纯配置开关（`settings`：`rate-line`、`restart-notice`、`quota-reset`、`auto-reset-card`、`session-assets`、
+`insights-entry`）只迁「写配置 → 失效配置缓存 → 广播 →（可选）让额度客户端立即重评 → 回执」这一类：
+
+- **留在引导层的**：请求入口的同名路由（两处，`pollPluginRequests` 的分支不变；域不可用时回
+  `settings unavailable; fully restart ZCode to load them`）、偏好真值的读取（内核的 `readCfgCached`）、额度客户端的归属
+  （域经取值函数现读）。牵动凭据、引擎补丁、手机中继、账号管家的开关（`quota`、`autocompact-*`、`mobile-relay`、
+  `account-hub-*`、千问登录）不在此域，见 §8 冷理由表。
+- **排水**（`drainMs` 3 秒，超时 `defer`）：经路由受理的配置写；域内无状态，没有定时器、子进程与监听，`quiesce` 返回
+  `scope.idle()`。
+- **健康检查拿真逻辑说话**：自动重置卡偏好的白名单只认五个自有键（它是渲染端补丁写进 `config.json` 的全部入口），
+  已用额度门槛与界面校验／输入框下限／引擎归一化四层同值（下限 50）。
 
 ## 3. 代际事务
 
@@ -169,12 +181,14 @@ sha256，按登记顺序换行相连）。
 - 额度明细域不在用：所有子动作按原处理器对「旧热模块」的形状回执（`{ ok: false, status: "unavailable", reason: "restart_required" }`），
   不起 Python、不写握手文件、不碰配置；状态帧里偏好照常下发，能力标记按「扩展不可用」；补上域文件并发清单后
   在原进程里上线。
+- 设置开关域不在用：六个动作一律回 `{ ok: false, error: "settings unavailable; fully restart ZCode to load them" }`，不碰配置；
+  补上域文件并发清单后在原进程里上线。
 - 热更显式关闭：文件部署、清单保留、不换代，重启后按规范路径装配。
 - 体检 `/zusage-doctor` 的「主进程业务域」一行读 `evidence.json`：只有运行中的监督核有停用或降级的组才是 `[WARN]`。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有十个域。账号管家、系统状态采样器（sysmon）、宠物素材库、素材票据等仍在引导层里，改动它们仍要重启；
+- 覆盖范围：现有十一个域。账号管家、系统状态采样器（sysmon）、宠物素材库、素材票据等仍在引导层里，改动它们仍要重启；
   新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
 - 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
@@ -183,7 +197,7 @@ sha256，按登记顺序换行相连）。
 
 ## 9. 抽取有状态域的坑
 
-抽常驻查询泵、资源中心诊断、增强区与额度明细时实测，下一次抽带状态的域（账号管家只读部分）前先过一遍：
+抽常驻查询泵、资源中心诊断、增强区、额度明细与设置开关时实测，下一次抽带状态的域（账号管家只读部分）前先过一遍：
 
 - **同一 realm 的静默落名**：域模块由内核在其所在 realm 求值，域里没绑定、也没自己声明的自由名字不报错，而是落到内核的脚本级
   声明上——漏搬一个函数，调用会经内核的同名转发函数绕回域自己（栈溢出）；仍留在内核的函数会被按全局名误用。
@@ -234,3 +248,6 @@ sha256，按登记顺序换行相连）。
   健康回退用例要把结局断言写清（`ROLLED_BACK`），别用「不是 ACTIVE」糊过去。
 - **常驻守卫的同前缀误报**：域函数名是内核同步视图名的前缀时（`quotaDetailLocate`／`quotaDetailLocateCaps`），
   「内核不按全局名引用域内函数」的守卫要按整名判定。
+- **抽多个同款小函数时别假设写法完全一样**：`if (enabled && quotaClient) tick` 与 `if (quotaClient) tick` 只差一个条件，
+  按同一锚点、同一出现次数断言会在抽取脚本里失败；逐个读过再写差异清单。断言原行为前先核对处理器的条件分支
+  （徽标开关只在拨开时让额度客户端重评），否则会把原行为当缺陷。

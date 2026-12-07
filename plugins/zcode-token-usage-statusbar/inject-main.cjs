@@ -77,7 +77,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -2266,33 +2266,14 @@ function deliverPluginRequest(wc, requestId, result) {
   const js = "window.__zusagePluginResult && window.__zusagePluginResult(" + JSON.stringify(Object.assign({}, result || {}, { id: requestId })).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029") + ")";
   return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
 }
-async function setAnswerRateLine(enabled, wc, requestId) {
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { answer_rate_line: enabled }, pythonArgv());
-    cfgCache = null;   // 写后置空，下一次 readCfgCached 立即重读（mtime 判变的双保险）
-    broadcastPluginState();
-    deliverPluginRequest(wc, requestId, { ok: true });
-  } catch (e) {
-    LOG("answer_rate_line toggle failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
+/* ---------- ⚙ 设置开关：稳定路由（实现在 domain-settings.cjs，规格 specs/main-process-domains.md §2）----------
+ * rate-line / restart-notice / quota-reset / auto-reset-card / session-assets / insights-entry 六个纯配置开关在域里；
+ * 这里只留同名路由，域不可用时按原处理器的失败形状回执。牵动凭据、引擎补丁、手机中继与账号管家的开关不在此列。 */
+function settingsRoute(method, args, wc, requestId) {
+  return domainInvoke("settings", method, args).catch(() => deliverPluginRequest(wc, requestId, { ok: false, error: "settings unavailable; fully restart ZCode to load them" }));
 }
-/* 重启提醒开关（⚙ 面板，issue #139）：原子写运行时 config.json 的 restart_notice（缺省=开启）。
-   v172 起该键只门控 ⚙ 红点（不再有任何会话文字出口）：写回后 broadcastPluginState() 即时生效，
-   无需等新会话。 */
-async function setRestartNotice(enabled, wc, requestId) {
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { restart_notice: enabled }, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    deliverPluginRequest(wc, requestId, { ok: true });
-  } catch (e) {
-    LOG("restart_notice toggle failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
-}
+function setAnswerRateLine(enabled, wc, requestId) { return settingsRoute("setAnswerRateLine", [enabled, wc, requestId], wc, requestId); }
+function setRestartNotice(enabled, wc, requestId) { return settingsRoute("setRestartNotice", [enabled, wc, requestId], wc, requestId); }
 /* 项目自定义图标（issue #549）：权威存储、锁协议与载荷校验在 domain-project-icons.cjs（主进程业务域，
  * 由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启）。这里只留稳定路由：请求恒转发给
  * project-icons 域的在用代，域不可用时按原处理器的失败形状回 io_error。设计说明与规格注释见域文件头部。 */
@@ -2968,106 +2949,10 @@ async function setQuotaEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
-/* v135 重置卡徽标开关（⚙ 面板）：原子写 config.json 的 reset_badge_enabled（缺省开）。
- * 与 quota_enabled 独立——额度关 + 本开关开时仍解密凭据仅查 reset/status。 */
-async function setResetBadgeEnabled(enabled, wc, requestId) {
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { reset_badge_enabled: enabled }, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    if (enabled && quotaClient) quotaClient.tick();
-    deliverPluginRequest(wc, requestId, { ok: true });
-  } catch (e) {
-    LOG("reset_badge_enabled toggle failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
-}
-/* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI）：渲染端提交
- * auto_reset_card 增量补丁。键白名单 5 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
- * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后经
- * updateConfig 顶层 changes 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
- * updateConfig 原子替换即 mtime 失效）。 */
-/* min_reset_remain_min（「距重置超过」）已整键移除（引擎不再读取），白名单收窄为 5 键。
- * min_used_percent 是「主动核销」门槛（已用达到即核销，不看卡到期），下限 50 与界面校验、
- * 输入框 min、引擎归一化四层同值；本文件属冷文件——完全重启前旧主进程仍按 1~100 放行，
- * 届时由引擎归一化 fail-closed 兜底（面板显「配置无效已暂停」）。 */
-const AUTO_RESET_CARD_KEYS = {
-  enabled: "bool",
-  min_used_percent: [50, 100], max_card_expire_min: [1, 43200],
-  cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
-};
-async function setAutoResetCardPrefs(patch, wc, requestId) {
-  try {
-    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("bad payload");
-    const curCfg = readCfgCached();
-    const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
-    const next = Object.assign({}, cur);
-    let touched = 0;
-    let paramSave = false;   // v625：补丁含数值键=参数保存（区别于只拨 enabled 开关）
-    for (const k of Object.keys(patch)) {
-      /* v623：只认自有键。AUTO_RESET_CARD_KEYS[k] 对 constructor / __proto__ 这类原型链名字取到真值
-       * （函数与对象都真），曾让 {constructor: 5} 绕过白名单落进 config.json。 */
-      if (!Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k)) continue;
-      const rule = AUTO_RESET_CARD_KEYS[k];
-      const v = patch[k];
-      if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
-      else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
-      next[k] = v;
-      touched++;
-      if (k !== "enabled") paramSave = true;
-    }
-    if (!touched) throw new Error("no valid keys");
-    /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
-     * auto-reset-card.md（git 历史） §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
-     * 「恢复真实核销」只认显式的保存动作。 */
-    /* 已移除键的存量残留随参数保存清掉（同 dry_run 先例；只拨开关的补丁不动）。 */
-    if (paramSave) { delete next.dry_run; delete next.min_reset_remain_min; }
-    /* 落盘必须走顶层 changes（auto_reset_card 整键替换），不能走 merge：runtime_lock.update_config 的 merge
-     * 是一层合并（磁盘上已有的子键全部保留），上面 delete 掉的旧键经 merge 永远到不了磁盘——存量
-     * dry_run:true 的用户点多少次「保存」都恢复不了（12-06 实测：保存后 min_reset_remain_min 仍在文件里；
-     * 此前用例把 updateConfig 换成记录桩，只断言了传参，没碰过磁盘）。
-     * 已知取舍：next 取自配置缓存，整键替换会盖掉「读缓存到锁内写入之间」别的写方对 auto_reset_card 的
-     * 改动（毫秒级窗口；仓内没有别的子键写方，盖掉的也只是刚保存的合法值）。解释器走统一解析器
-     * pythonArgv()（与其余 updateConfig 调用点同款）：此前只读 config 的 python_path，该值过期或托管
-     * 资源轮换后这条保存路径会 ENOENT 一直「保存失败」。 */
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { auto_reset_card: next }, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    if (quotaClient) quotaClient.tick();
-    deliverPluginRequest(wc, requestId, { ok: true, applied: next });
-  } catch (e) {
-    LOG("auto-reset-card prefs failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
-}
-/* 侧边栏「上下文洞察」入口开关（⚙ 面板）：原子写 config.json 的 insights_entry_enabled（缺省开）。
- * 扩展进程监听运行目录的 config.json，写入后自行重打 nav.primary 条目的可见性，这里不用通知它。 */
-async function setSessionAssetsEnabled(enabled, wc, requestId) {
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { session_assets_enabled: enabled }, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    deliverPluginRequest(wc, requestId, { ok: true });
-  } catch (e) {
-    LOG("session_assets_enabled toggle failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
-}
-async function setInsightsEntryEnabled(enabled, wc, requestId) {
-  try {
-    const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { insights_entry_enabled: enabled }, pythonArgv());
-    cfgCache = null;
-    broadcastPluginState();
-    deliverPluginRequest(wc, requestId, { ok: true });
-  } catch (e) {
-    LOG("insights_entry_enabled toggle failed:", e.message);
-    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
-  }
-}
+function setResetBadgeEnabled(enabled, wc, requestId) { return settingsRoute("setResetBadgeEnabled", [enabled, wc, requestId], wc, requestId); }
+function setAutoResetCardPrefs(patch, wc, requestId) { return settingsRoute("setAutoResetCardPrefs", [patch, wc, requestId], wc, requestId); }
+function setSessionAssetsEnabled(enabled, wc, requestId) { return settingsRoute("setSessionAssetsEnabled", [enabled, wc, requestId], wc, requestId); }
+function setInsightsEntryEnabled(enabled, wc, requestId) { return settingsRoute("setInsightsEntryEnabled", [enabled, wc, requestId], wc, requestId); }
 /* ---------- 套餐额度消耗明细：稳定路由（实现在 domain-quota-detail.cjs，规格 specs/main-process-domains.md §2）---------- */
 function handleQuotaDetailRequest(req, wc) {   // 域不在用：按原处理器对「旧热模块」的形状回执
   return domainInvoke("quota-detail", "handleQuotaDetailRequest", [req, wc]).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" }));
@@ -4157,6 +4042,9 @@ const MAIN_DOMAINS = [
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
   { id: "quota-detail", files: ["domain-quota-detail.cjs"], services: ["LOG", "fs", "path", "spawn"], drainMs: 3000, drainTimeout: "defer",   // 额度消耗明细：排水等已受理的本机查询、扩展握手与配置写走完；超时推迟换代，不杀在途查询
     deps: { HERE, ZUSAGE, pythonArgv, deliverPluginRequest, broadcastPluginState, quotaDetailPrefs, quotaClientNow: () => quotaClient,
+      pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
+  { id: "settings", files: ["domain-settings.cjs"], services: ["LOG"], drainMs: 3000, drainTimeout: "defer",   // ⚙ 纯配置开关：排水等已受理的写走完；超时推迟换代，不在写盘中途切换
+    deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow: () => quotaClient,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
 ];
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）

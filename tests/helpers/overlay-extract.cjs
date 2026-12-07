@@ -117,7 +117,7 @@ const NAMED_SLICES = {
 const INJECT_SLICES = {
   pollPluginRequests: ['async function pollPluginRequests() {', 'setInterval(pollPluginRequests, 1000);'],
   pushPluginState: ['function pushPluginState(wc, state) {', '/* ack 必须先于更新器初始化'],
-  deliverPluginRequest: ['function deliverPluginRequest(wc, requestId, result) {', 'async function setAnswerRateLine('],
+  deliverPluginRequest: ['function deliverPluginRequest(wc, requestId, result) {', '/* ---------- ⚙ 设置开关：稳定路由'],   /* 切片尾：设置开关迁入 domain-settings.cjs 后，紧随其后的是稳定路由块 */
   /* v458 子代理统计行：主桥逐问富文本查询段（--current 门与 sess_subagent_ 前缀分支）；
      v543（issue #607）签名追加第八参 lang，锚点随签名同步 */
   /* 实现在 domain-turn-text.cjs（主进程业务域）：切片尾是域文件的模块导出 */
