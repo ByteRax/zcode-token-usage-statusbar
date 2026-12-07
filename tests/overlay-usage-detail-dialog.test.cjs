@@ -1936,7 +1936,9 @@ print(json.dumps(out, ensure_ascii=False))
 `;
 const REAL_ENVS = REAL_PY_OK ? (() => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zu-ud-real-'));
-  const env = Object.assign({}, process.env, { HOME: tmp, ZCODE_SESSION_DB_PATH: path.join(tmp, 'nope', 'db.sqlite'), PYTHONDONTWRITEBYTECODE: '1' });
+  /* PYTHONUTF8：夹具脚本往 stdout 打印带中文标题的 JSON，而这里按 UTF-8 解码——不钉的话中文 Windows 的管道
+   * 按区域代码页（GBK）写出，标题成了乱码（与 usage-detail-e2e 的子进程环境同款） */
+  const env = Object.assign({}, process.env, { HOME: tmp, USERPROFILE: tmp, PYTHONUTF8: '1', ZCODE_SESSION_DB_PATH: path.join(tmp, 'nope', 'db.sqlite'), PYTHONDONTWRITEBYTECODE: '1' });
   const r = cp.spawnSync(PY, ['-B', '-c', REAL_PY_SCRIPT], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000 });
   fs.rmSync(tmp, { recursive: true, force: true });
   if (r.status !== 0) { REAL_PY_ERROR = (r.stderr || r.stdout || '').slice(-600); return null; }
@@ -2814,7 +2816,7 @@ test('N3 跨层：今日入口默认「今天」的请求窗口原样交给真�
     assert.equal(req.action, 'usage-detail-trend');
     /* 渲染端实际发出的窗口原样交给真实 zusage.py（与主进程同一入参：键白名单 + JSON 串） */
     const payload = JSON.stringify({ view: 'trend', scope: req.scope, filters: req.filters, limit: req.limit, cursor: null });
-    const r = cp.spawnSync(PY, ['-B', path.join(ROOT, 'zusage.py'), 'usage-detail', payload], { encoding: 'utf8', timeout: 90000, env: Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db }) });
+    const r = cp.spawnSync(PY, ['-B', path.join(ROOT, 'zusage.py'), 'usage-detail', payload], { encoding: 'utf8', timeout: 90000, env: Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp, USERPROFILE: tmp }) });
     assert.equal(r.status, 0, '真实查询失败：' + String(r.stderr).slice(-300));
     const env = JSON.parse(r.stdout);
     assert.equal(env.ok, true, '信封 ok：' + String(env.reason));

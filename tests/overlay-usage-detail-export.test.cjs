@@ -312,7 +312,7 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
     ['trend', { kind: 'all_projects' }, []],
     ['percentiles', { kind: 'all_projects' }, []],
   ];
-  const env = Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp });
+  const env = Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp, USERPROFILE: tmp });   // Windows 的 Path.home() 只认 USERPROFILE
   for (const [view, scope, optional, excluded] of views.map((v) => v.concat([[]]).slice(0, 4))) {
     const r = spawnSync(PY, ['-B', ZUSAGE_PY, 'usage-detail', JSON.stringify({ view, scope, filters: {}, limit: 50 })], { encoding: 'utf8', timeout: 60000, env });
     assert.equal(r.status, 0, view + ' 退出码 0: ' + r.stderr);

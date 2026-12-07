@@ -67,7 +67,9 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
       if (p) { pending.delete(id); p({ id, result }); }
     },
     spawn: (exe, args, opts) => {
-      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, PYTHONUTF8: '1' },
+      /* HOME 与 USERPROFILE 一并指向夹具：Windows 的 Path.home() 只认后者，只设 HOME 时子进程仍会读到
+       * 真实用户目录下的插件配置（用量库已由 ZCODE_SESSION_DB_PATH 钉死） */
+      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, USERPROFILE: ROOT_TMP, PYTHONUTF8: '1' },
         dbPath ? { ZCODE_SESSION_DB_PATH: dbPath } : {}, hostEnv || {});
       const child = cp.spawn(exe, args, Object.assign({}, opts, { env }));
       spawned.push(child);
