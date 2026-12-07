@@ -11,7 +11,7 @@
  *   泵帧直推 overlay __zusageUpdate（生产泵语义）；夹具步骤自动丢弃真实帧；
  * - 交互走 sendInputEvent 真实输入事件；几何断言（__zuDiag）优先于截图。
  * 环境变量：ZU_OVERLAY（默认 ~/.zcode/zcode-token-usage-statusbar/overlay.js）、
- *   ZU_ZUSAGE（默认同目录 zusage.py）、ZU_PYTHON（默认 python3）。
+ *   ZU_ZUSAGE（默认同目录 zusage.py）、ZU_PYTHON（默认 ZUSAGE_TEST_PYTHON，再按平台取 python / python3）。
  */
 /* electron 仅 QA 跑链需要（harness 目录 npm install）；--selftest 纯 Node dry-run
  * 不依赖它——缺包时置 null，selftest 分支先行退出，跑链分支给出明确安装提示。 */
@@ -28,7 +28,7 @@ const OVERLAY_SRC = process.env.ZU_OVERLAY ||
   path.join(os.homedir(), '.zcode', 'zcode-token-usage-statusbar', 'overlay.js');
 const ZUSAGE_PY = process.env.ZU_ZUSAGE ||
   path.join(os.homedir(), '.zcode', 'zcode-token-usage-statusbar', 'zusage.py');
-const PYTHON = process.env.ZU_PYTHON || 'python3';
+const PYTHON = process.env.ZU_PYTHON || process.env.ZUSAGE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 /* 从 overlay.js 原文做花括号配平提取（函数体切片，QA 用生产原码而非复刻） */
 function extractBraced(src, startIdx) {

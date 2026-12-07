@@ -13,7 +13,7 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const shard = readOverlayPart('05-usage-detail-export.js');
 
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const ROOT = path.resolve(__dirname, '..');
 const ZUSAGE_PY = path.join(ROOT, 'zusage.py');
 const FIXTURE = path.join(__dirname, 'helpers', 'usage_detail_e2e_fixture.py');
@@ -312,7 +312,7 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
     ['trend', { kind: 'all_projects' }, []],
     ['percentiles', { kind: 'all_projects' }, []],
   ];
-  const env = Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp });
+  const env = Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp, USERPROFILE: tmp });   // Windows 的 Path.home() 只认 USERPROFILE
   for (const [view, scope, optional, excluded] of views.map((v) => v.concat([[]]).slice(0, 4))) {
     const r = spawnSync(PY, ['-B', ZUSAGE_PY, 'usage-detail', JSON.stringify({ view, scope, filters: {}, limit: 50 })], { encoding: 'utf8', timeout: 60000, env });
     assert.equal(r.status, 0, view + ' 退出码 0: ' + r.stderr);

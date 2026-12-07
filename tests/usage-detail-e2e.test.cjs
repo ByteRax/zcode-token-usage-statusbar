@@ -16,7 +16,7 @@ const cp = require('node:child_process');
 const { pathToFileURL } = require('url');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const ROOT = path.resolve(__dirname, '..');
 /* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-quota-detail.test.cjs 的 FX 写法，
  * tests/test_fixture_portability.py 守护：不手写无盘符的 file:///…） */
@@ -67,7 +67,9 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
       if (p) { pending.delete(id); p({ id, result }); }
     },
     spawn: (exe, args, opts) => {
-      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, PYTHONUTF8: '1' },
+      /* HOME 与 USERPROFILE 一并指向夹具：Windows 的 Path.home() 只认后者，只设 HOME 时子进程仍会读到
+       * 真实用户目录下的插件配置（用量库已由 ZCODE_SESSION_DB_PATH 钉死） */
+      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, USERPROFILE: ROOT_TMP, PYTHONUTF8: '1' },
         dbPath ? { ZCODE_SESSION_DB_PATH: dbPath } : {}, hostEnv || {});
       const child = cp.spawn(exe, args, Object.assign({}, opts, { env }));
       spawned.push(child);
