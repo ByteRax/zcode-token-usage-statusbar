@@ -594,6 +594,24 @@ class AntiReworkContractTests(unittest.TestCase):
             self.assertEqual(build_mod.main([], root=tmp_root), 0)
             self.assertEqual(build_mod.main(["--check"], root=tmp_root), 0)
 
+    def test_build_overlay_rejects_unfoldable_version_ledger(self):
+        # 每日巡检 WDA-118：台账折叠正则不中时原先静默跳过，产物带着多行台账出仓、VERSION 声明失去
+        # 同行台账注释，直到发版前的代际检查才红（#759 在台账块末尾留了一行合并冲突标记）。
+        build_spec = importlib.util.spec_from_file_location("build_overlay_guard_test", ROOT / "scripts" / "build_overlay.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            src_dir = Path(tmp)
+            part = src_dir / "06-instance.js"
+            part.write_text('/* VERSION 台账：\n * v1 old\n * → v2 new\n */\nvar VERSION = "v2";\n', encoding="utf-8")
+            assembled, _ = build_mod.assemble_bytes(src_dir)
+            self.assertIn('var VERSION = "v2";   //v1 old → v2 new', assembled.decode("utf-8"))
+            for label, junk in (("合并冲突标记", ">>>>>>> origin/main\n"), ("空行", "\n"), ("不带星号的行", "plain text\n")):
+                with self.subTest(junk=label):
+                    part.write_text('/* VERSION 台账：\n * v1 old\n' + junk + ' */\nvar VERSION = "v2";\n', encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "折叠未生效"):
+                        build_mod.assemble_bytes(src_dir)
+
     def test_overlay_own_layer_modals_have_boot_cleanup_and_exemption_symmetry(self):
         # 根因（v317 / v334 / v342）：新增全屏弹层/遮罩若漏挂 00 启动自清选择器、isOwnOverlay()、
         # OWN_LAYER_SEL（modalOpen 豁免）或 12 dispose()，会导致打开弹窗时设置面板被自动收起或热更残留。
