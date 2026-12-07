@@ -6143,8 +6143,8 @@ const MARKET_LOCK_NAME = "market-config.json.lock";
 const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 /* 登记状态镜像（ADR D27）：与行情扩展挂载层的 ADMISSION / 引擎 PROVIDER_ADMISSION 同源（一致性由 MC-PROD-05 锁定）。
  * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
-const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" };
-const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_mcp_enabled"];
+const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "APPROVED" };   // 2026-12-07 金十改用户自备 Token 模式准入（与 src/market/providers/01-admission.cjs 同步改，一致性由 MC-PROD-05 锁定）；未设 Token 时扩展状态文件的生效准入仍是 BLOCKED，开关到不了这里
+const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];   /* v669：MCP 第二道门移除（ADR D34），market_mcp_enabled 不再是已知键（旧文件里的存量键读取方忽略、写回原样保留） */
 const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "hidden"], market_color_mode: ["cn", "intl"] };
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
@@ -6279,7 +6279,10 @@ function zuMarketNormalizeConfig(raw) {
     return v && typeof v === "object" && !Array.isArray(v) ? v : dflt;
   };
   const providers = {};
-  for (const id of MARKET_PROVIDER_IDS) providers[id] = { enabled: false };   // 四源默认全关（准入用户不可改，归扩展）
+  /* 2026-12-07 维护者决定「已准入的数据源默认开启」：三个 APPROVED 源默认开，金十仍默认关
+   * （凭用户自备 Token，设好 Token 后在面板显式开启一次）。文件里的显式值照旧覆盖默认，
+   * 手动关过的源不受影响；口径与扩展 normalizeMarketConfig 同款（MC-PROD-05）。 */
+  for (const id of MARKET_PROVIDER_IDS) providers[id] = { enabled: id !== "jin10" };
   const provRaw = objKey("market_providers", null);
   if (provRaw) {
     for (const id of MARKET_PROVIDER_IDS) {
@@ -6332,7 +6335,6 @@ function zuMarketNormalizeConfig(raw) {
     market_provider_consents: consents,
     market_routes: objKey("market_routes", {}),
     market_watchlist: watchlist,
-    market_mcp_enabled: boolKey("market_mcp_enabled", false),
   };
 }
 function zuMarketLoadRaw(dir) {
@@ -6501,6 +6503,21 @@ async function handleMarketSettingsRequest(req, wc) {
     }
     return;
   }
+  if (a === "market-credential-write") {   // v669 面板「金十 Token」：凭据不进配置（settings.update 的白名单外），走请求文件交扩展执行
+    const b = req.credential;
+    const okShape = !!b && typeof b === "object" &&
+      (b.action === "clear" || (b.action === "set" && typeof b.token === "string" && b.token.length >= 8 && b.token.length <= 256));
+    if (!okShape) { reply({ ok: false, status: "invalid-input", keys: ["credential"] }); return; }
+    try {
+      const r = await zuMarketCredentialWrite(HERE, b);
+      if (r.ok) zuMarketPushFrame();   // 状态文件随扩展消费更新：主动推一帧，面板与别处立即回填
+      reply(r);
+    } catch (e) {
+      LOG("market-credential-write failed:", e.message);
+      reply({ ok: false, error: (e && e.message) || "credential write failed" });
+    }
+    return;
+  }
   reply({ ok: false, error: "unknown market action" });
 }
 /* 目录监听 → 推送（§3）：market-config.json / market-status.json 变化去抖一帧，推给全部受信窗口。
@@ -6542,6 +6559,73 @@ function zuMarketWatchStop() {
   if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }
   if (zuMarketWatchRetryTimer) { clearTimeout(zuMarketWatchRetryTimer); zuMarketWatchRetryTimer = null; }   // 出错后的慢重试一并停掉：退出后不再重建监听
   if (zuMarketWatcher) { try { zuMarketWatcher.close(); } catch (e) { } zuMarketWatcher = null; }
+}
+/* open-ext-view（Phase 1 弹层/设置快捷按钮唤起扩展视图）：白名单视图 + 可选 sessionId，写
+ * ext-open-request.json，扩展宿主按 id 去重消费。具名化放在 market settings 区，测试经切片直跑。 */
+function handleOpenExtViewRequest(req, wc) {
+  const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : "";
+  if (!viewId) {
+    deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
+    return;
+  }
+  try {
+    const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
+    const sid = /^sess_[A-Za-z0-9_-]{1,120}$/.test(rawSid) ? rawSid : "";
+    const reqDir = HERE;
+    fs.mkdirSync(reqDir, { recursive: true });
+    const reqPath = path.join(reqDir, "ext-open-request.json");
+    const tmpPath = path.join(reqDir, ".ext-open-request.tmp." + process.pid + "." + Date.now());
+    const id = Date.now() + "-" + Math.random().toString(36).slice(2);
+    fs.writeFileSync(tmpPath, JSON.stringify({ id, viewId, sessionId: sid, ts: Date.now() }), "utf8");
+    fs.renameSync(tmpPath, reqPath);
+    deliverPluginRequest(wc, req.requestId, { ok: true });
+  } catch (e) {
+    deliverPluginRequest(wc, req.requestId, { ok: false, error: (e && e.message) || "write failed" });
+  }
+}
+/* v669 面板「金十 Token」写路径（设置面板分册 §2.4 修订）：面板 → 本动作 → 运行目录请求文件
+ * （0600，同目录临时文件 wx 独占创建+rename 原子写；写/rename 失败即清掉自己那份 tmp——含 Token 明文
+ * 的半成品不留盘，与扩展侧 atomicWriteText 同一不变量）→ 行情扩展消费（凭据落盘事务 0600 校验等全部
+ * 在扩展侧，D26/D07′ 不变；消费端对 ts 超 10 分钟的请求按过期丢弃）→ ack 文件回执 → 这里按 id 匹配、
+ * 有界等待（照 assets-open 的 5 秒口径）后回面板。Token 不进配置、状态文件与日志。 */
+const MARKET_CRED_REQ_NAME = "market-credential-request.json";
+const MARKET_CRED_ACK_NAME = "market-credential-ack.json";
+const MARKET_CRED_ACK_WAIT_MS = 5000;
+async function zuMarketCredentialWrite(dir, cred) {
+  fs.mkdirSync(dir, { recursive: true });
+  const id = Date.now() + "-" + randomBytes(6).toString("hex");
+  const body = { id, action: cred.action, ts: Date.now() };
+  if (cred.action === "set") body.token = cred.token;
+  const reqPath = path.join(dir, MARKET_CRED_REQ_NAME);
+  let tmpPath = "";
+  try {
+    for (let attempt = 0; ; attempt++) {
+      tmpPath = path.join(dir, "." + MARKET_CRED_REQ_NAME + ".tmp." + process.pid + "." + Date.now() + "." + attempt);
+      try {
+        fs.writeFileSync(tmpPath, JSON.stringify(body), { encoding: "utf8", mode: 0o600, flag: "wx" });   // 独占创建：撞名（同毫秒并发）换下一名，不覆盖、不跟随预置 symlink
+        break;
+      } catch (e) {
+        if (e && e.code === "EEXIST" && attempt < 3) continue;
+        throw e;
+      }
+    }
+    fs.renameSync(tmpPath, reqPath);
+    tmpPath = "";   // rename 成功：tmp 已不存在
+    try { fs.chmodSync(reqPath, 0o600); } catch (e) { /* tmp 已按 0600 建、权限随 rename 带过去；防 umask 差异再钉一道 */ }
+  } finally {
+    if (tmpPath) { try { fs.unlinkSync(tmpPath); } catch (e) { /* 已不在则忽略 */ } }   // 写/rename 失败：清掉含 Token 明文的半成品
+  }
+  const ackPath = path.join(dir, MARKET_CRED_ACK_NAME);
+  const deadline = Date.now() + MARKET_CRED_ACK_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+    let ack = null;
+    try { ack = JSON.parse(fs.readFileSync(ackPath, "utf8")); } catch (e) { continue; }   // 无 ack/半拍：继续等自己的
+    if (!ack || ack.id !== id) continue;   // 上一笔请求的旧回执：不认，继续等
+    try { fs.unlinkSync(ackPath); } catch (e2) { /* ignore */ }
+    return ack.ok === true ? { ok: true } : { ok: false, error: "credential " + (ack.error || "failed") };
+  }
+  return { ok: false, error: "credential request timeout" };
 }
 /* end market settings */
 zuMarketWatchStart();   // 随主进程启动建一次；退出由 disposePluginOnQuit 释放
@@ -7161,25 +7245,7 @@ async function pollPluginRequests() {
         } else if (req && req.action === "assets-open" && typeof req.requestId === "string") {   // 会话资源中心 P2（冷接线，specs/session-assets-invoke.md §4）：受理、落盘、有界等待应答并回执；5 秒等待不阻塞泵的后续请求
           handleAssetsOpenRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
-          const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : "";
-          if (!viewId) {
-            deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
-          } else {
-            try {
-              const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
-              const sid = /^sess_[A-Za-z0-9_-]{1,120}$/.test(rawSid) ? rawSid : "";
-              const reqDir = HERE;
-              fs.mkdirSync(reqDir, { recursive: true });
-              const reqPath = path.join(reqDir, "ext-open-request.json");
-              const tmpPath = path.join(reqDir, ".ext-open-request.tmp." + process.pid + "." + Date.now());
-              const id = Date.now() + "-" + Math.random().toString(36).slice(2);
-              fs.writeFileSync(tmpPath, JSON.stringify({ id, viewId, sessionId: sid, ts: Date.now() }), "utf8");
-              fs.renameSync(tmpPath, reqPath);
-              deliverPluginRequest(wc, req.requestId, { ok: true });
-            } catch (e) {
-              deliverPluginRequest(wc, req.requestId, { ok: false, error: (e && e.message) || "write failed" });
-            }
-          }
+          handleOpenExtViewRequest(req, wc);
         } else if (req && typeof req.action === "string" && (req.action.indexOf("pet-lib-") === 0 || req.action.indexOf("pet-config-") === 0) && typeof req.requestId === "string") {   // v554 宠物素材库：固定前缀，子动作、键集白名单与 fail-closed 语义在 pet-library.cjs 的 handle 内
           handlePetLibraryRequest(req, wc);
         } else if (req && (req.action === "project-icons-read" || req.action === "project-icon-set" || req.action === "project-icon-reset" || req.action === "project-icons-enable")) {   // issue #549 项目自定义图标：载荷校验与 fail-closed 语义在 handleProjectIconsRequest 内

@@ -113,7 +113,7 @@ class PluginContractTests(unittest.TestCase):
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(list(servers), ["zusage", "market"])
-        # 市场行情 MCP（7 个只读工具）：宿主侧第一道门默认关闭，引擎侧另有第二道门
+        # 市场行情 MCP（7 个只读工具）：宿主侧 .mcp.json 门默认关闭；引擎侧第二道门已删（ADR D34）
         self.assertEqual(
             servers["market"],
             {"type": "stdio", "command": "zcode-python", "args": ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"], "enabled": False},

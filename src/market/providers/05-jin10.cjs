@@ -198,7 +198,7 @@ function mktJin10SourceCreate(instruments) {
     authType: "bearer",
     priority: PROV_DEFAULT_PRIORITY.jin10,
     attribution: "金十数据",
-    admission: "BLOCKED",
+    admission: "APPROVED",   /* 2026-12-07 用户自备 Token 模式准入（登记表 01-admission.cjs 同步；needsCredential 挡未设 Token 的源） */
     rateLimit: { kind: "daily-tool-quota", verified: false },
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [

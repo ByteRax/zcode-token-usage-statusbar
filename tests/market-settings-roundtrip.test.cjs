@@ -51,7 +51,8 @@ test("主进程写 → 行情扩展读；行情扩展写 → 主进程读：同�
   assert.equal(seen.config.market_enabled, true, "扩展读到主进程写的总开关");
   assert.equal(seen.config.market_color_mode, "intl");
   assert.equal(seen.config.market_providers.sina.enabled, true);
-  assert.equal(seen.config.market_providers.tencent.enabled, false, "没带的源保持默认");
+  assert.equal(seen.config.market_providers.tencent.enabled, true, "没带的已准入源保持默认开（2026-12-07）");
+  assert.equal(seen.config.market_providers.jin10.enabled, false, "金十默认关（needsCredential）");
   const back = main.zuMarketReadConfig(dir);
   assert.equal(back.config.market_enabled, seen.config.market_enabled);
   assert.equal(back.config.market_color_mode, seen.config.market_color_mode);
@@ -300,8 +301,9 @@ test("D27 consent 门：consent.admission 与登记状态不符 → 不登记（
   // 三道门：记录存在但 admission 不匹配（伪造 BLOCKED 记录）→ fail-closed 不登记
   assert.deepEqual(regIds({ ...enabledSina, market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } }), [],
     "consent.admission ≠ 当前登记状态 → 不登记");
-  // 记录缺失（consents 键存在但无 sina）→ 同样不登记
-  assert.deepEqual(regIds({ ...enabledSina, market_provider_consents: {} }), [], "记录缺失 → 不登记");
+  // 记录缺失（consents 键存在但无 sina）→ 放行：2026-12-07 已准入源默认开启，默认启用不经显式开关没有记录；
+  // 显式开关照旧写记录，准入改判后旧记录不再联网的 fail-closed 语义不变
+  assert.deepEqual(regIds({ ...enabledSina, market_provider_consents: {} }), ["sina"], "记录缺失的 APPROVED 源放行（默认开启）");
   // 记录匹配 → 登记（三条链正常：sina 在登记表里，路由有 quote.latest）
   const ok = regIds({ ...enabledSina, market_provider_consents: { sina: { admission: "APPROVED", at: 1 } } });
   assert.deepEqual(ok, ["sina"], "consent 匹配 → 登记");

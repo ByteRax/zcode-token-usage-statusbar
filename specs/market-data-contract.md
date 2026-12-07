@@ -4,11 +4,13 @@
 > 本文冻结**资产身份、类型、数据源 manifest 与准入**；引擎内部算法见 `specs/market-engine.md`。
 > 改冻结接口必须同时改总纲、本文与契约测试，不一致以总纲为准。
 >
-> 准入现状（2026-12-05 更新）：**新浪、腾讯、东财三源 APPROVED，金十 BLOCKED，用户不能覆盖**。三源的准入
-> 是**维护者决定、没有供应方书面许可**（§6 各节与 §6.0「准入决定记录」）。登记表之外还有两道门：用户在
-> 设置里显式启用某个已准入的源（第二道），且同意记录 `market_provider_consents` 与该源当前登记状态匹配
-> （第三道，ADR D27；准入状态变化后旧 enabled 不再联网，需重新确认），才会被登记、才会发请求。没有已登记的源时路由链为空，一切 query 返回
-> `unavailable`（不发请求）。Mock 只用于测试。
+> 准入现状（2026-12-07 更新）：**四源全 APPROVED，用户不能覆盖**。新浪、腾讯、东财是**维护者决定、没有供应方
+> 书面许可**（§6 各节与 §6.0「准入决定记录」）；金十改**用户自备 Token 模式**准入（§6.4，登记表 `needsCredential`：
+> 未设 Token 时登记门不放行、扩展状态文件按生效准入降回 BLOCKED）。登记表之外还有两道门：配置里 `enabled:true`
+> （2026-12-07 起已准入三源**默认开启**，金十仍默认关、设 Token 后显式开启一次；文件显式值覆盖默认，ADR D32），
+> 且同意记录 `market_provider_consents` **有记录时**须与该源当前登记状态匹配（第三道，ADR D27，2026-12-07 修订：
+> 记录缺失的 APPROVED 源随默认开启放行；有记录不符仍 fail-closed，需重新确认），才会被登记、才会发请求。
+> 没有已登记的源时路由链为空，一切 query 返回 `unavailable`（不发请求）。Mock 只用于测试。
 
 ## 1. 能力集合与 `MarketQuery` 参数白名单
 
@@ -335,7 +337,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 风险 | 未授权调用内部接口（P0，违反其内容所有权条款的风险）；文本版权；importance 启发式无原始依据（本契约已置 null） |
 | 供应方许可（准入后仍待补） | **未取得**。取得路径：东财官方授权或改走 Choice 接口并留存证据；金十快讯是其授权替代（但金十当前同样 BLOCKED） |
 
-### 6.4 金十（jin10）——BLOCKED
+### 6.4 金十（jin10）——APPROVED（needsCredential：用户自备 Token 模式，2026-12-07）
 
 | 字段 | 记录 |
 |---|---|
@@ -350,7 +352,8 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 脱敏 fixture | mock（ok/quota/badkey/down 四态确定性离线）只在测试；无真实响应 fixture |
 | 真实 smoke | **未做**（无合法 Token；协议按规范 + 参考实现，注入传输离线验证） |
 | 风险 | 协议与 schema 未真实验证（P0 待办）；额度 reset 未知；数据版权禁止再分发 |
-| 维护者要批准需补 | ① 归档 mcp.jin10.com/app 用户协议 / 条款正文（开通流程中取得，含允许用途、缓存、地域）；② 用合法账号实测 `tools/list`、各工具 schema、延迟与字段；③ 记录真实额度数值与 reset 规则；④ 以上写入本登记表并改 `admission="APPROVED"` + `approvedAt` 日期 |
+| 准入决定（2026-12-07） | **维护者决定 APPROVED（needsCredential）**：官方客户端模式、没有供应方书面许可，凭用户自备 Token 按其开通协议运行，每个用户只动自己账号的额度；登记门按 needsCredential 挡住未设 Token 的源（不登记、零请求），扩展状态文件同步按生效准入降回 BLOCKED，⚙ 面板行内提供「粘贴 Token＋保存＋清除」（ADR D33 写路径，与行情视图设置页同一份凭据）与「如何申请 Token ↗」（https://mcp.jin10.com/app/ ）|
+| 准入后仍待补 | ① 归档 mcp.jin10.com/app 用户协议 / 条款正文（开通流程中取得，含允许用途、缓存、地域）；② 用合法账号实测 `tools/list`、各工具 schema、延迟与字段；③ 记录真实额度数值与 reset 规则；④ 以上补齐后写入本登记表 evidence |
 
 **登记表的机器可读形状**（`src/market/providers/01-admission.cjs` 内数据，只读常量）：
 
@@ -362,14 +365,20 @@ MARKET_PROVIDER_ADMISSION = [
                { kind: "terms-missing", note: "无官方接口条款", date: "2026-12-04" },
                { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可……", date: "2026-12-05" }],
     conditions: [], maintainerNeeds: ["准入后仍待补：官方授权或智研平台 API 证据"] },
-  // tencent / eastmoney 同形（同样 APPROVED）；jin10 仍是 BLOCKED，maintainerNeeds 见 §6.4
+  // tencent / eastmoney 同形（同样 APPROVED）；
+  { id: "jin10", admission: "APPROVED", approvedAt: "2026-12-07", needsCredential: true,   // 用户自备 Token 模式（ADR D32）
+    evidence: [{ kind: "maintainer-decision", note: "官方客户端模式，没有供应方书面许可……", date: "2026-12-07" }],
+    conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」"],
+    maintainerNeeds: ["准入后仍待补：条款归档、真实 smoke 与额度记录（§6.4）"] },
 ];
 ```
 
 装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
-的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；该校验由 MC-CORE / MC-SVC 用例锁定。
-已准入的源还要配置里显式启用（`providers[id].enabled === true`）才登记。生产登记表的内容（哪几个源 APPROVED、
-批准带日期与证据、金十仍 BLOCKED）由 MC-PROV-36 锁定；它与挂载层镜像的一致由 MC-PROD-05 锁定。
+的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；`needsCredential` 的源（金十）还要
+`credentialGet(id)` 真值才登记（无 Token 不进路由链，查询不空转；`setCredential` 变更后按指纹即刻重建，MC-SVC-74）。
+已准入的源还要配置里启用（`providers[id].enabled === true`；2026-12-07 起三源默认开启，文件显式值覆盖默认）才登记。
+生产登记表的内容（四源 APPROVED、批准带日期与证据、金十 needsCredential）由 MC-PROV-36 / MC-PROD-01 锁定；
+它与挂载层镜像的一致由 MC-PROD-05 锁定（镜像按生效准入呈现：金十未设 Token 为 BLOCKED）。
 `admission` 入参**没传时**才用受审登记表；传了但不是非空数组（空数组、字符串、`null`）一个都不登记——
 畸形入参不得静默换成生产登记表（登记门与服务层同口径，MC-PROV-22 / MC-SVC-54）。
 
