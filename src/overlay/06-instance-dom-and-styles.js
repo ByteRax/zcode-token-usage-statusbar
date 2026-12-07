@@ -542,8 +542,9 @@
      * → v686 鸣谢与支持（specs/supporters.md）：设置底栏新增「鸣谢与支持」入口（contact 后、feedback 前），独立名单弹窗复用 openMpShell 壳（九态视图/展开搜索分页/单层互切二维码弹窗）；远程公开名单按需只读取数（domain-supporters.cjs 新域 + supporters-get），二维码资产与展示零改动。编 v686：本条原编 v685，与行情线记账批撞号，按合入顺序顺延
      * → v687 supporters 弹窗显隐压过规则：.zu-sup-* 的 display:flex/grid 类压过 [hidden] UA 规则，折叠态搜索框/分页钮真渲染常显——真机渲染验收抓到（vm 看不到计算样式）；补 .zu-sup-ov [hidden]{display:none!important}（.zu-cs-overview[hidden] 同款先例）+ 源码契约回归钉
      * → v688 supporters 标题心形同行修复：宿主页面样式 reset 把弹层内 svg 置 display:block（QA lab 宿主页无此规则，真机实报）——注入 span 改 atomic inline（.zu-sup-ov .zu-mp-title>span 一条规则收拢间距/基线/暖金色），09 去内联样式；并入浅色加深组＋源码契约回归钉
+     * → v689 supporters 三处用户微调：hero 加副行「因为有你们，开源之路不再孤单。」（subtle 小一号）；ready 态「更新于」日期行移除（状态行仅离线缓存/刷新中出现）；底栏入口去心形图标改纯文本
      */
-    var VERSION = "v688";
+    var VERSION = "v689";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1959,7 +1960,6 @@
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;padding:3px 10px;cursor:pointer}" +
       /* v685 鸣谢与支持底栏入口：心形暖金点缀（warning 同族强调色），文字色随上组共享规则 */
-      ".zu-settings .zu-settings-supporters svg{margin-right:4px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
@@ -2031,6 +2031,7 @@
       ".zu-sup-gratitude{display:flex;flex-direction:column;align-items:center;gap:10px;padding:4px 0 16px;text-align:center}" +
       ".zu-sup-gratitude .zu-sup-hero-ico svg{display:block;width:30px;height:30px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:650;line-height:1.45}" +
+      ".zu-sup-gratitude .zu-sup-hero-sub{margin:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6}" +
       ".zu-sup-rule{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 10px}" +
       ".zu-sup-listhead strong{font-size:calc(var(--ui-font-size,14px) - 1px)}" +
@@ -3624,7 +3625,8 @@
       '<button type="button" class="zu-settings-contact">' + L("联系与支持", "Contact & Support") + '</button>' +
       /* 鸣谢与支持（v685）：移动远控页不渲染（TEST-MATRIX IPC02「非支持 capability 不暴露不可用控制」；
        * 桌面旧主进程仍渲染入口、点开走 UNAVAILABLE 视图）。行级 mobileMode 门与 v583 分区隐藏同款。 */
-      ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<button type="button" class="zu-settings-supporters">' + (typeof zuIcon === "function" ? zuIcon("heart", 13) : "") + L("鸣谢与支持", "Supporters") + '</button>') +
+      /* 底栏入口纯文本（2026-12-08 用户指定：去掉心形图标） */
+      ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<button type="button" class="zu-settings-supporters">' + L("鸣谢与支持", "Supporters") + '</button>') +
       '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
       panel.querySelectorAll('input[name=zu-lang]').forEach(function (r) {
         r.checked = state.lang === r.value;
