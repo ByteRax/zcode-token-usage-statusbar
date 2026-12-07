@@ -270,6 +270,23 @@ test('v670 排行分母与占比守卫：无效数值不出条不出占比', () 
   assert.equal(ctx.statRankShareText(50, 0), '', '分母 0 不出占比');
   assert.equal(ctx.statRankShareText(-1, 200), '', '负值不出占比');
   assert.equal(ctx.statRankShareText(NaN, 200), '', 'NaN 不出占比');
+  /* 变异补杀（M4）：0 值模型不出「0%」占比文字（空段整体不渲染） */
+  assert.equal(ctx.statRankShareText(0, 200), '', '0 值不出占比文字');
+  /* 变异补杀（M5）：占比条宽度=各自真实占比（不是恒 100%） */
+  const dBar = baseData();
+  const barTip = noStyle(renderCard(dBar, 'turn').tip);
+  const barWidths = (barTip.match(/zu-mr-fill zu-chart-color-\d" style="width:(\d+)%"/g) || []).map(x => parseInt(x.match(/width:(\d+)%/)[1]));
+  assert.deepEqual(barWidths, [83, 17], '1000/1200=83%、200/1200=17%（原始数值占比，非恒 100%）');
+  /* 变异补杀（M19）：缺 cost_usd 模型按费用排序时主数值显 —（不显假 0/undefined） */
+  const { ctx: ctxCost } = renderCard(baseData(), 'turn');
+  ctxCost.statSortSt.turn = { k: 'cost', dir: 'desc' };
+  const dCost = baseData();
+  dCost.last_turn.models = [{ model: 'priced', requests: 1, total: 400, cost_usd: 0.5 }, { model: 'unpriced', requests: 1, total: 600 }];
+  const costTip = noStyle(ctxCost.html(dCost).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn')));
+  const unpricedSeg = costTip.slice(costTip.indexOf('title="unpriced"'));
+  assert.match(unpricedSeg, /<span class="zu-mr-val">—<\/span>/, '缺价主数值显 —（raw 空不带 title）');
+  const pricedSeg = costTip.slice(costTip.indexOf('title="priced"'), costTip.indexOf('title="unpriced"'));
+  assert.match(pricedSeg, /<span class="zu-mr-val" title="0\.5">\$0\.50<\/span>/, '有价主数值=费用');
 });
 test('v534 §7 fxTip 三行：估算声明恒显、tier 缺省省行、providers>1 才显示', () => {
   const fxHelpers = sliceOverlay('  function fxTipHTML(info) {', '  function showFxTip(el, info) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });

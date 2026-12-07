@@ -295,6 +295,24 @@ test('v534-r2 F3：费用关清扫费用排序态，重开费用首击=首次激
   stEq(ctx.statSortSt.sess, { k: 'cost', dir: 'desc' }, '重开费用首击=首次激活降序（不直接变升序）');
 });
 
+test('v670 归属键变化清理排行选中与展开态（不残留旧范围）', () => {
+  const ctx = mkCtx();
+  tipOf(ctx, baseData(), 'session');   // 先建 owner（首帧 owner 变化会整体复位，预置须在其后）
+  ctx.statRankPick.sess = 'mmm-big';
+  ctx.statRankExpand.sess = true;
+  const dMany = baseData();
+  dMany.session.models = sessModels().concat(Array.from({ length: 6 }, (_, i) => (
+    { model: 'x-' + i, requests: 1, total: 50 - i })));   // 9 个模型：more 按钮在场，展开态才可观察
+  let tip = tipOf(ctx, dMany, 'session');
+  assert.match(tip, /aria-pressed="true"[^>]*data-zu-rank-pick="mmm-big"/, '选中态进渲染');
+  assert.match(tip, /zu-mr-more[^>]*aria-expanded="true"/, '展开态进渲染');
+  ctx.pickedSid = 's2';   // 归属键变化（statOwner=桥 pickedSid+会话起点，与生产同源）
+  tip = tipOf(ctx, baseData(), 'session');   // pickedSid 已变 → owner 变化触发复位
+  assert.equal(vm.runInContext('JSON.stringify(statRankPick)', ctx), '{}', '选中态随 owner 复位');
+  assert.equal(vm.runInContext('JSON.stringify(statRankExpand)', ctx), '{}', '展开态随 owner 复位');
+  assert.doesNotMatch(tip, /aria-pressed="true"/, '复位后无选中行');
+});
+
 test('v534 §5 排序只动副本：冻结快照数组不被改写', () => {
   const ctx = mkCtx();
   const frozen = Object.freeze([

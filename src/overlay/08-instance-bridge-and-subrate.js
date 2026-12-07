@@ -1423,7 +1423,7 @@
           liveStatsCur = null;
           speedTipSess = ""; speedChartHover = -1; speedTipRebuild = null;
           speedSel.range = "recent"; speedSel.period = "recent"; speedSel.dim = "time"; speedSel.focus = "";
-          projTipKey = ""; projTipPj = null; projTipList = null;
+
           if (tipStats) hideTip(true, "escape");
           if (subPanel) subPopClose(false, "mobile-binding");
           restoreTpsChip();

@@ -246,6 +246,37 @@ test('v670 排行默认折叠：N=12 显 6 行 + 展开按钮；展开为 12 行
   assert.equal(h.rankRowsOf(rows2.innerHTML), 6, '收起恢复 6 行');
 });
 
+test('v670 行选中：点选置 on，再次点击取消（aria-pressed 回 false，不残留）', () => {
+  const h = harness(); setup(h);
+  withProjectModels(h, [
+    { model: 'pick-a', requests: 1, total: 300, cost_usd: 0 },
+    { model: 'pick-b', requests: 1, total: 100, cost_usd: 0 },
+  ]);
+  const html = h.drawProjectTip();
+  const firstP = withProjectModels(h, [
+    { model: 'pick-a', requests: 1, total: 300, cost_usd: 0 },
+    { model: 'pick-b', requests: 1, total: 100, cost_usd: 0 },
+  ]);   // 同 payload 备用：pick 后整帧重建用（原地 DOM 改动不进 __tip 缓存）
+  h.drawProjectTip();
+  const tip = h.tipRoot();
+  const rowBtn = new Element('button');
+  rowBtn.setAttribute('data-zu-rank-pick', 'pick-a');
+  rowBtn.setAttribute('data-zu-rank-src', 'pj:cur:models');
+  const fakeRow = { closest: sel => (sel === '[data-zu-rank-pick]' ? rowBtn : null) };
+  const ev = type => ({ type, target: fakeRow, button: 0, stopPropagation() {}, preventDefault() {} });
+  const pickState = () => {
+    h.window.__zusageUpdate(firstP);   // 同归属数据重发 → 整帧重建（started 不漂移）
+    const m2 = h.drawProjectTip().match(/aria-pressed="(\w+)"[^>]*data-zu-rank-pick="pick-a"/);
+    return m2 && m2[1];
+  };
+  /* 第一击：选中 */
+  tip.listeners.get('pointerdown').forEach(fn => { try { fn(ev('pointerdown')); } catch (e) { } });
+  assert.equal(pickState(), 'true', '首击选中');
+  /* 第二击：取消（M12 变异补杀：toggle 语义，不是只加不减） */
+  tip.listeners.get('pointerdown').forEach(fn => { try { fn(ev('pointerdown')); } catch (e) { } });
+  assert.equal(pickState(), 'false', '再击取消选中');
+});
+
 test('N=0/1/6/7 的按钮显隐与降级；排序副本不变异（冻结数组）', () => {
   for (const [n, hasBtn] of [[0, false], [1, false], [6, false], [7, true]]) {
     const h = harness(); setup(h);

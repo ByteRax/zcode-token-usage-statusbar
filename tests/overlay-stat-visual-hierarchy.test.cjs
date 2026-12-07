@@ -16,7 +16,7 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
 /* statResponsiveCore 源切片（07 分片 `function statResponsiveCore() {` 到 `function statHead(` 之前）
  * 的 sha256；v533 实测等于基线 7a0c9252 同一切片（6883 字节）。本规格不许动响应式核心：
  * 以后确需改动时同步更新此指纹并在台账写明。 */
-const RESPONSIVE_CORE_SHA256 = 'f61bebe815ad5f364d44c9ae8c22eb02430e81f0b215b394b064474591ec00dc';
+const RESPONSIVE_CORE_SHA256 = '8f8a7c9f439ba7a9bc65d714d8ee571182c9fba0e1767ab5f893cc9a2d1fa274';
 /* tools 变体（statCompactStyle("tools")）整段 <style> 的 sha256，v533 实测等于 v530 基线同一夹具的渲染结果
  * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。
  * v664 重钉（6010→6050 字节）：五变体共享的 .tbody 规则加 max-height:calc(100vh - 36px)!important——

@@ -567,19 +567,14 @@
       }
       var toolbar = '<div class="zu-chart-freshness"><span>' + ttEsc(timing) + '</span><button type="button" class="zu-chart-refresh" data-zu-chart-refresh' + (statChartState.requestId ? ' disabled' : '') + '>' + ttEsc(L("刷新", "Refresh")) + '</button></div>';
       statChartState.grouped = zuChartGroup(frame.items, opts.split, opts.metric);
-      /* v670：排行行选中的模型在图表数据落地后按显示名匹配组（keyName 同源），命中才播种
-       * picked.groupKey——图表 chips/下钻与排行选中同源；名称对不上不伪造选中 */
-      var rankSeed = statChartState.rankPickName;
-      if (rankSeed && !(statChartState.picked && statChartState.picked.groupKey != null) && statChartState.grouped) {
-        var seedG = statChartState.grouped.groups.filter(function (g4) {
-          return g4.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ") === rankSeed;
-        })[0];
-        if (seedG) {
-          statChartState.picked = statChartState.picked || {};
-          statChartState.picked.groupKey = seedG.key;
-          if (!statChartState.options.highlight) statChartState.options.highlight = seedG.key;
-        }
-      }
+      /* v674.1（审查 B1/M1 修复）：排行选中是唯一事实源——每次渲染读活的 statRankPick，
+       * 按显示名解析组键后同步 picked.groupKey（图表组键是 parts JSON）；解析不到不动
+       * picked（不伪造选中）。行取消/图表清除回写 statRankPick 后，这里自然跟进，
+       * 陈旧快照复活问题不复存在（rankPickName 快照已退役）。 */
+      statRankChartFollow();
+      /* v674.1（审查 m1 修复）：opts.picked 自 v641 引入以来从未接线——chips 行、排行按钮
+       * aria-pressed、下钻门控在生产恒空。此处每帧同步，选中态首次真正可见。 */
+      opts.picked = statChartState.picked || null;
       host.innerHTML = notice + toolbar + zuChartMarkup(frame.items, opts, L, opts.formatAxis);
       host.__zuChartRendered = true;
       host.__zuChartCost = !!state.cost;
@@ -656,10 +651,7 @@
         lastStarted: 0, stale: false, dirty: false, pendingData: null, needsRender: false, rebuilding: false,
         pointerRankId: "", focusKey: "", highlightOwner: "",
         options: { metric: "tokens", split: "model", mode: "bars" } };
-      /* v670：排行行选中的模型随图表记录携带（数据落地后按显示名匹配组再播种，
-       * 见 statChartRender——图表组键是 parts JSON，显示名需经 grouped 匹配） */
-      var seedPick = statRankPick[statRankSrcOfKind(kind)];
-      if (seedPick) record.rankPickName = seedPick;
+      /* v674.1：排行选中不再随记录携带快照——statChartRender 每帧读活 statRankPick */
       statChartState = record;
       host.textContent = L("正在加载图表…", "Loading chart…");
       host.__zuChartRendered = false;
@@ -821,11 +813,7 @@
       if (hadGroup) {
         var srcE = statRankSrcOfKind(st.kind);
         delete statRankPick[srcE];
-        var rowsE = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + srcE + '"]') : []);
-        for (var rE = 0; rE < rowsE.length; rE++) {
-          if (rowsE[rE].classList) rowsE[rE].classList.remove("on");
-          if (rowsE[rE].setAttribute) rowsE[rE].setAttribute("aria-pressed", "false");
-        }
+        statRankRowsPaint(srcE);   // v674.1：行态刷新统一走 RowsPaint
       }
       statChartRender();
       return true;
@@ -882,6 +870,7 @@
           else { delete pk.bucketStartMs; delete pk.groupKey; }
           if (statChartState.options.highlight && pk.groupKey === undefined && statChartState.options.highlight === statChartState.pickedGroupCleared) { }
         }
+        statRankChartFollow();   // v674.1（M2）：图表清除同步清行选中
         statChartRender();
         return;
       }
@@ -907,6 +896,7 @@
       else if ((value = button.getAttribute("data-zu-chart-split")) && ["model", "modelAt", "provider", "agent", "source"].indexOf(value) >= 0) {
         opts.split = value; opts.highlight = ""; statChartState.pointerRankId = ""; statChartState.focusKey = ""; statChartState.highlightOwner = "";
         if (statChartState.picked) delete statChartState.picked.groupKey;   // 组身份属于旧拆分维度
+        statRankChartFollow();   // v674.1（M2）：拆分维度切换同步清行选中
       }
       else if ((value = button.getAttribute("data-zu-chart-mode")) && ["bars", "line"].indexOf(value) >= 0) opts.mode = value;
       else if (button.hasAttribute("data-zu-chart-bucket")) {
@@ -923,23 +913,8 @@
         var pickedG2 = statChartState.picked = statChartState.picked || {};
         if (pickedG2.groupKey === value) { delete pickedG2.groupKey; if (opts.highlight === value) opts.highlight = ""; }
         else pickedG2.groupKey = value;
-        /* v670：图表选中变化回写排行行选中（按显示名匹配，双向联动一致） */
-        (function () {
-          var srcC = statRankSrcOfKind(statChartState.kind);
-          var nameC = "";
-          if (pickedG2.groupKey != null && statChartState.grouped) {
-            var gC = statChartState.grouped.groups.filter(function (g5) { return g5.key === pickedG2.groupKey; })[0];
-            if (gC) nameC = gC.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ");
-          }
-          if (nameC) statRankPick[srcC] = nameC; else delete statRankPick[srcC];
-          var rowsC = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + srcC + '"]') : []);
-          for (var rC = 0; rC < rowsC.length; rC++) {
-            var nmC = rowsC[rC].getAttribute("data-zu-rank-pick") || "";
-            var onC = !!nameC && nmC === nameC;
-            if (rowsC[rC].classList) rowsC[rC].classList[onC ? "add" : "remove"]("on");
-            if (rowsC[rC].setAttribute) rowsC[rC].setAttribute("aria-pressed", onC ? "true" : "false");
-          }
-        })();
+        /* v674.1：图表选中变化回写事实源并刷行（与 unpick/split 共用 statRankChartFollow） */
+        statRankChartFollow();
         statChartRender();
         if (focused && tip.querySelectorAll) {
           var ranks2 = tip.querySelectorAll('button[data-zu-chart-pick]');
@@ -1125,23 +1100,55 @@
      * 委托挂 tip 根，与其它 Inspector 委托同生同灭。行选中与图表分析同源：
      * 写 statRankPick[src]，statChartMount 播种进 picked.groupKey/highlight，
      * 图表排行按钮的选中变化经 statChartActivate 回写本表（联动一致）。 */
-    var lastRankMoreAt = 0, lastRankMoreBtn = null;
+    var lastRankMoreBtn = null, lastRankMoreId = "";   // v674.1：按下已提交标记不限时（对齐 statSortActivate A10-F2）
     function statRankSrcOfKind(kind) {
       if (kind === "project") return projTipModelsSrc;
       return kind === "session" ? "sess" : kind;
     }
-    function statRankChartSync(src, name) {
+    /* 按显示名解析图表组（keyName 同源）；解析不到返回 null（不伪造选中） */
+    function statRankResolveGroup(src) {
+      var name = statRankPick[src];
+      if (!name || !statChartState || !statChartState.grouped) return null;
+      if (statRankSrcOfKind(statChartState.kind) !== src) return null;
+      return statChartState.grouped.groups.filter(function (g) {
+        return g.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ") === name;
+      })[0] || null;
+    }
+    function statRankRowsPaint(src) {
+      var rows = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + src + '"]') : []);
+      for (var i = 0; i < rows.length; i++) {
+        var nm = rows[i].getAttribute("data-zu-rank-pick") || "";
+        var on = !!statRankPick[src] && nm === statRankPick[src];
+        if (rows[i].classList) rows[i].classList[on ? "add" : "remove"]("on");
+        if (rows[i].setAttribute) rows[i].setAttribute("aria-pressed", on ? "true" : "false");
+      }
+    }
+    /* 行→图：把活选中解析成组键写进 picked（键空间=parts JSON，M1 修复）；解析不到不动 picked */
+    function statRankChartSync(src) {
       if (!statChartState || !statChartState.data) return;
       if (statRankSrcOfKind(statChartState.kind) !== src) return;
-      if (name) {
+      var g = statRankResolveGroup(src);
+      if (g) {
         statChartState.picked = statChartState.picked || {};
-        statChartState.picked.groupKey = name;
-        statChartState.options.highlight = name;
-      } else if (statChartState.picked) {
+        statChartState.picked.groupKey = g.key;
+        statChartState.options.highlight = g.key;
+      } else if (!statRankPick[src] && statChartState.picked) {
         delete statChartState.picked.groupKey;
         if (statChartState.options.highlight) statChartState.options.highlight = "";
       }
       statChartRender();
+    }
+    /* 图→行：picked 组键解析回显示名写 statRankPick 并重刷行态（unpick/split 切换共用，M2 修复） */
+    function statRankChartFollow() {
+      var src = statChartState ? statRankSrcOfKind(statChartState.kind) : "";
+      if (!src) return;
+      var name = "";
+      if (statChartState.picked && statChartState.picked.groupKey != null && statChartState.grouped) {
+        var g = statChartState.grouped.groups.filter(function (g5) { return g5.key === statChartState.picked.groupKey; })[0];
+        if (g) name = g.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ");
+      }
+      if (name) { if (statRankPick[src] !== name) { statRankPick[src] = name; statRankRowsPaint(src); } }
+      else if (statRankPick[src]) { delete statRankPick[src]; statRankRowsPaint(src); }
     }
     function statRankDoDir(btn) {
       var src = btn.getAttribute("data-zu-mr-dir") || "";
@@ -1162,7 +1169,7 @@
         if (rows[i].classList) rows[i].classList[on ? "add" : "remove"]("on");
         if (rows[i].setAttribute) rows[i].setAttribute("aria-pressed", on ? "true" : "false");
       }
-      statRankChartSync(src, next);
+      statRankChartSync(src);
     }
     function statRankDoMore(btn) {
       var src = btn.getAttribute("data-zu-mr-more") || "";
@@ -1184,13 +1191,17 @@
         if (e.type === "pointerdown" && e.button) return true;
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
-        if (e.type === "pointerdown") { statRankDoDir(dirBtn); lastRankMoreAt = Date.now(); lastRankMoreBtn = dirBtn; }
-        else if (lastRankMoreBtn === dirBtn && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
-        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoDir(dirBtn); }   // 键盘/合成 click 无前置按下
+        /* v674.1（m1）：对齐 statSortActivate 模板——按下已提交标记不限时，任何新 pointerdown 重置 */
+        var idD = dirBtn.getAttribute("data-zu-mr-dir") || "";
+        if (e.type === "pointerdown") { statRankDoDir(dirBtn); lastRankMoreBtn = dirBtn; lastRankMoreId = idD; }
+        else if (lastRankMoreBtn === dirBtn && lastRankMoreId === idD) { lastRankMoreBtn = null; lastRankMoreId = ""; }
+        else { lastRankMoreBtn = null; lastRankMoreId = ""; statRankDoDir(dirBtn); }
         return true;
       }
       var pickRow = e.target && e.target.closest && e.target.closest("[data-zu-rank-pick]");
       if (pickRow) {
+        /* m4：行内费用问号图标是悬停语义，点击不翻转行选中 */
+        if (e.target.closest(".zu-mr-l2 .tip-fxq")) return false;
         if (e.type === "pointerdown" && e.button) return true;
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
@@ -1739,6 +1750,7 @@
         /* @media 兜底（模式属性陈旧时的安全档）：与 tiny 段同构的规则集、不带模式属性
          * 限定（属性可能停留在旧档）；特异性按变体规则逐一核对（KPI 双类、tbody 中缀） */
         '@media (max-width:375px){' +
+        C + ' .zu-mr-l2{flex-wrap:wrap;row-gap:1px}' +   /* v674.1（m3）：排行辅助行换行的视口兜底镜像（与 narrow/tiny 属性选择器同构） */
         tinySet(C,
           C + ' .zu-pj-table.zu-pj-table tbody td',
           C + ' .zu-pj-table.zu-pj-table tbody td:first-child',
@@ -2325,7 +2337,7 @@
     function statRankRow(src, m1, den, interactive) {
       var k = statRankMetricOf(src);
       var name = m1.model || L("未知模型", "unknown");
-      var colorCls = "zu-chart-color-" + (typeof zuChartColor === "function" ? zuChartColor("model", name) : 0);
+      var colorCls = "zu-chart-color-" + (typeof zuChartColor === "function" ? zuChartColor("model", JSON.stringify([name])) : 0);   /* v674.1（m3）：与图表 colorKey=JSON([modelKey]) 同构输入 */
       var on = statRankPick[src] === name;
       var prim = statRankPrimary(m1, k);
       var primTitle = prim.raw ? escAttr(prim.raw) : "";
@@ -2345,13 +2357,13 @@
         ' data-zu-rank-src="' + escAttr(src) + '">' +
         '<div class="zu-mr-l1"><i class="zu-mr-dot ' + colorCls + '"></i>' +
         '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
-        '<span class="zu-mr-val' + (primTitle ? '"' : '"') + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
+        '<span class="zu-mr-val"' + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
         '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '"' + (barW > 0 ? ' style="width:' + barW + '%"' : "") + '></i></div>' +
         '<div class="zu-mr-l2"><span class="zu-mr-l">' + ttEsc(countFmt(m1.requests || 0) + L(" 次请求", " requests") + L(" · ", " · ") + modelTpsText(m1)) + '</span>' +
         (l2r ? '<span class="zu-mr-r">' + l2r + '</span>' : "") + '</div>' +
         '</div>';
     }
-    function statRankRows(src, models, cardTotal, modelsTotal) {
+    function statRankRows(src, models) {
       var fullList = statSorted(src, models, statModelName);
       var k = statRankMetricOf(src);
       var den = statRankDen(fullList, k);
@@ -2394,7 +2406,7 @@
         ? '<button type="button" class="zu-mr-more" data-zu-mr-more="' + escAttr(src) + '" aria-expanded="' + (statRankExpand[src] ? "true" : "false") + '">' + statRankMoreLabel(src) + '</button>'
         : "";
       return '<div class="zu-mrank">' + head +
-        '<div class="zu-mr-body" data-zu-mr-rows="' + escAttr(src) + '">' + statRankRows(src, models, cardTotal, modelsTotal) + '</div>' +
+        '<div class="zu-mr-body" data-zu-mr-rows="' + escAttr(src) + '">' + statRankRows(src, models) + '</div>' +
         more + '</div>';
     }
     /* 排序指标/方向变化：原地重建排行行（排序态在 statSortSt，行集合与展开态不变） */
@@ -2404,7 +2416,7 @@
       if (!c || !c.list || !c.list.length) return;
       var body = tip.querySelector('[data-zu-mr-rows="' + src + '"]');
       if (!body) return;
-      body.innerHTML = statRankRows(src, c.list, c.total, c.modelsTotal);
+      body.innerHTML = statRankRows(src, c.list);
       if (typeof fitModelNames === "function") { try { fitModelNames(body); } catch (e) { } }
     }
     /* v248：KPI 费用 ? 图标随卡携带模型上下文——data-model/data-rates=按用量最多模型、
@@ -3062,7 +3074,12 @@
         statDetailData.project = { sessionId: sess.sid || "", projectId: pj.project_id || "", directory: pj.directory || "", chartStamp: statChartStamp(pj) };
         var pjKey = (pickedSid || "") + ":" + (pj.started || 0);   // v214 项目卡归属键：项目变化（started 变）自动重置展开态
         /* v331：归属键变化同时重置范围 Tab 与项目明细展开态（新项目回到默认当前项目视角） */
-        if (pjKey !== projTipKey) { projTipKey = pjKey; projTipScope = "cur"; projTipProjExpanded = false; }   // v670：模型排行展开态随 statRankExpand 按 owner 复位
+        if (pjKey !== projTipKey) {
+          projTipKey = pjKey; projTipScope = "cur"; projTipProjExpanded = false;
+          /* v674.1（M3）：项目切换清排行选中/展开（pj:* 键），同名模型不跨项目残留 */
+          for (var pk3 in statRankPick) if (pk3.indexOf("pj:") === 0) delete statRankPick[pk3];
+          for (var px3 in statRankExpand) if (px3.indexOf("pj:") === 0) delete statRankExpand[px3];
+        }
         it(ico('<path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2h7.3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2z"/>') +
           '<span class="v">' + fmt(pj.total) + "</span>" +
           (state.theme === "pill" ? "" :
