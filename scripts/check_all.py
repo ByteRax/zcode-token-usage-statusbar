@@ -858,8 +858,10 @@ def _content_fingerprint(ignore=None):
 
 
 def _reuse_key(fingerprint, node_version):
+    # PYTHONUTF8 与本地时区进键：同一棵树在这两样不同的环境里，子进程的解码与「今天」的口径都不同，
+    # 一边的通过结果不能顶替另一边（其余环境变化仍靠 REUSE_TTL_S 兜底）
     tag = "|".join((REUSE_SCHEMA, fingerprint, sys.platform, platform.machine(), node_version or "",
-                    platform.python_version()))
+                    platform.python_version(), os.environ.get("PYTHONUTF8", ""), "|".join(time.tzname)))
     return hashlib.sha256(tag.encode("utf-8")).hexdigest()
 
 
@@ -1883,6 +1885,25 @@ def _snapshot():
                                 (lambda path_str: path_str == TIMINGS_RELPATH or docs_only(path_str)))
 
 
+def _full_fingerprint():
+    """不剔除任何路径的内容指纹。与入库记录里的 fingerprint_full_post 比对，判断那次全量通过之后是否只改过纯文档。"""
+    return _content_fingerprint(ignore=None)
+
+
+def _docs_untouched_since(reused):
+    """锁前命中结果复用后能不能什么都不做：那次全量通过之后连纯文档都没变过（全量指纹一致）才行。
+    内容指纹剔除了纯文档，而纯文档正是预检的扫描对象（check_conventions 的文档规则、agent_docs 的
+    字节棘轮）——只改过文档时不在这里早退，落回常规路径：预检照跑，测试结果仍复用、一个测试进程不起。
+    升级前入库的记录没有这个键：沿用旧行为（记录 30 分钟内自然过期）。"""
+    if "fingerprint_full_post" not in reused:
+        return True
+    full = _full_fingerprint()
+    if full.get("ok") and full.get("digest") == reused["fingerprint_full_post"]:
+        return True   # 入库时取不到（记成 None）或现在取不到都对不上：不知道文档动没动，按「动过」处理
+    print("[复用] 那次全量通过之后纯文档有改动：预检照跑，测试结果仍复用（--fresh 可强制重跑）")
+    return False
+
+
 def _probe_node(node):
     """目标 Node 是否支持 --test-concurrency（顺带取版本号）。旧版 Node 对未知选项报 bad option、退出码 9。"""
     try:
@@ -2028,6 +2049,7 @@ def main(argv=None, popen=subprocess.Popen):
         "verdict": "FAILED",
         "complete": False,
         "executed": True,
+        "reused": False,
         "reused_from": None,
         "baseline_diff": None,
         "rerun": None,
@@ -2115,6 +2137,9 @@ def main(argv=None, popen=subprocess.Popen):
             # 总用时与看门狗能力这时才写进报告，入库的才是完整的一份
             # 顺带记下当时工作树的未提交改动路径：--changed 缺省基线靠它判断那次全量是否覆盖现在这棵树
             report["dirty_paths"] = _uncommitted_paths(report["head_sha"])
+            # 全量指纹（不剔除纯文档）一并入库：锁前命中复用时据此判断那次通过之后是否只改过纯文档
+            full_seen = _full_fingerprint()
+            report["fingerprint_full_post"] = full_seen.get("digest") if full_seen.get("ok") else None
             # --gate 真跑的完整检查就是一次全量通过：按 FULL_PASS 入库（缺省基线与复用都认它），另记签发名义
             stored = dict(report, verdict="FULL_PASS", issued_as="gate") if report["verdict"] == "GATE_PASS" else report
             _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), stored)
@@ -2199,7 +2224,7 @@ def main(argv=None, popen=subprocess.Popen):
             return None
         reused = dict(stored)
         reused["baseline_diff"] = None   # 入库那次的对照是它当时的：本次没带 --baseline，报告里就不能有它
-        reused.update(run_id=run_id, requested_mode=requested, effective_mode="full", executed=False,
+        reused.update(run_id=run_id, requested_mode=requested, effective_mode="full", executed=False, reused=True,
                       reused_from={"run_id": stored.get("run_id"), "stored_at": record["stored_at"],
                                    "total_seconds": stored.get("total_seconds")})
         reused.pop("issued_as", None)   # 入库那次是以什么名义签发的与本次无关
@@ -2227,6 +2252,9 @@ def main(argv=None, popen=subprocess.Popen):
                                 plan=round(marks["plan"], 3), preflight=round(marks["preflight"], 3),
                                 lock_wait=reused.get("resources", {}).get("lock_waited_seconds", 0.0))
         reused["snapshot_chain"] = dict(chain)
+        # 预检是本次自己跑的（只改过纯文档时预检照跑而测试复用）：报告里的预检步骤写本次的，不带入库那次的
+        reused["steps"] = list(report["steps"])
+        reused["preflight"] = dict(report["preflight"])
         reused["coverage"] = _coverage("full", reused)
         if report_path is not None:
             try:
@@ -2306,12 +2334,13 @@ def main(argv=None, popen=subprocess.Popen):
 
             seen = start
             if effective == "full" and not args.fresh and not args.write_timings:
-                # 拿锁之前先看一眼：命中就什么都不用做（不占锁、不跑预检与测试）。计划花了一两秒，命中必须绑定
-                # 现在的树：另取一次，不拿计划之前那一份
+                # 拿锁之前先看一眼：命中且那次通过之后连纯文档都没变过，就什么都不用做（不占锁、不跑预检与测试）；
+                # 只改过纯文档时不早退——落回下面的常规路径，预检照跑，拿锁后的第二次查找照样复用测试结果。
+                # 计划花了一两秒，命中必须绑定现在的树：另取一次，不拿计划之前那一份
                 if needs_plan:
                     seen = take_snapshot("reuse")
                 reused = try_reuse(seen.get("digest")) if seen.get("ok") else None
-                if reused is not None:
+                if reused is not None and _docs_untouched_since(reused):
                     return finish_reused(reused)
 
             quick_deadline = _monotonic() + args.run_timeout if args.run_timeout else 0
