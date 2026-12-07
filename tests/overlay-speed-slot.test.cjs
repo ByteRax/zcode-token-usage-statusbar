@@ -29,13 +29,13 @@ const plain = (o) => JSON.parse(JSON.stringify(o));
 function faceHtml(lang = 'zh') {
   const m = model(lang);
   m.ttEsc = (x) => String(x);
-  vm.runInNewContext(sliceOverlay('    function zuSpeedFaceHtml(view, autoWidth) {', '    function zuSpeedIconHtml(phase) {') + '\n', m);
+  vm.runInNewContext(sliceOverlay('    function zuSpeedFaceHtml(view, autoWidth) {', '    function zuSpeedIconHtml(phase, cnt) {') + '\n', m);
   return m;
 }
 
 test('展示模型住在 html() 切片夹具共用的渲染助手区（ttEsc→stubFor），布局类回归零打桩可用', () => {
   const helperSlice = sliceOverlay('    function ttEsc(', '    function stubFor(');
-  for (const name of ['function zuSpeedFace(view, autoWidth)', 'function zuSpTime(ms)', 'function zuSpNum(v, est)', 'function zuSpeedFaceHtml(view, autoWidth)', 'function zuSpeedIconHtml(phase)', 'function zuSpeedCellAttrs(full, live)'])
+  for (const name of ['function zuSpeedFace(view, autoWidth)', 'function zuSpTime(ms)', 'function zuSpNum(v, est)', 'function zuSpeedFaceHtml(view, autoWidth)', 'function zuSpeedIconHtml(phase, cnt)', 'function zuSpeedCellAttrs(full, live)', 'function zuSpeedSubCnt(view)', 'function zuSpeedPhaseSig(view)'])
     assert.ok(helperSlice.includes(name), name);
   assert.ok(getNamedSlice('zuBarSpeedView').includes('elapsedMs: elapsedMs'), '状态机仍在 02 分片并透出数值字段');
   assert.ok(!getNamedSlice('zuBarSpeedView').includes('function zuSpeedFace('), '展示模型不回迁状态机分片');
@@ -49,7 +49,7 @@ test('zuSpeedFace: 八态标签/数值/单位（zh），只读结构化字段', 
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 128.6 })), FACE('子', '128.6', 't/s', true, true), '数量不上格面：N=1 与 N>1 同面');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 })), FACE('子', '1286.5', '', true), '六字符数值带点放不下：退成不带点、同样贴紧的标签，单位也放不下不带');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 28.8 })), FACE('子·', '28.8', 't/s', true, true), '四字符以内：保留点 + 单位');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 173.4 }, true)), FACE('子·', '173.4', 't/s', true, true), '精简 chip 按内容定宽：恒带点与单位');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 173.4 }, true)), Object.assign(FACE('子', '173.4', 't/s', true, true), { sup: 3 }), '精简 chip 按内容定宽：恒带单位；v683 并行 ≥2 带上标、点让位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: null })), FACE('子·', '', '', true), '无新鲜速率（数值为空）：维持「子·」不带单位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'explore', elapsedMs: 3200 })), FACE('查阅', '03s'));
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'terminal', elapsedMs: 3200 })), FACE('终端', '03s'));
@@ -196,9 +196,10 @@ test('v461+v485 子代理面「子·Xt/s」：标签带 zu-sp-glue、单位带 z
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }), '<span class="zu-sp-label zu-sp-glue">子</span><span class="zu-sp-val">1286.5</span>', '六字符数值：不带点、不带单位、仍贴紧');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 9999.9 }), '<span class="zu-sp-label zu-sp-glue">子</span><span class="zu-sp-val">9999.9</span>');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 10000 }), '<span class="zu-sp-label zu-sp-glue">子</span><span class="zu-sp-val">10.0k</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '万位起缩写成五字符：点让位给单位');
-  /* 精简 chip（autoWidth）：按内容定宽，恒带点与单位 */
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }, true), '<span class="zu-sp-label zu-sp-glue">子·</span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }, true), '<span class="zu-sp-label zu-sp-glue">子</span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
+  /* 精简 chip（autoWidth）：按内容定宽，恒带单位；v683 并行 ≥2 时点让位、带「子³」上标 */
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }, true), '<span class="zu-sp-label zu-sp-glue">子<sup class="zu-sp-sup">3</sup></span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }, true), '<span class="zu-sp-label zu-sp-glue">子<sup class="zu-sp-sup">12</sup></span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
+  assert.equal(en.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }, true), '<span class="zu-sp-label zu-sp-glue">A<sup class="zu-sp-sup">3</sup></span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: null }), '<span class="zu-sp-label zu-sp-glue">子·</span><span class="zu-sp-val"></span>', '无新鲜速率：维持「子·」不带单位（空数值位 span 保留）');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'thinking', elapsedMs: 393000 }), '<span class="zu-sp-label">思考</span><span class="zu-sp-val">6:33</span>', '思考面不带 glue');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'avg', speedValue: 128.6 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim">t/s</span>', '完成态不带 glue、单位仍在');
@@ -217,6 +218,30 @@ test('v461+v485 子代理面「子·Xt/s」：标签带 zu-sp-glue、单位带 z
   assert.ok(source.includes('".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-5px}"'), '贴紧规则双选择器原文必须完整（降级/改写即红）');
   assert.equal((source.match(/"\.zu-live\{/g) || []).length, 1, '.zu-live 的 gap 只此一处定义（各档位都是 5px）');
   assert.ok(source.includes('.zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}'), '药丸左内边距吃掉余量：子代理单位在药丸上隐藏、维持 v461 面');
+});
+
+test('v683 并行子代理个数角标：条面格图标右上角（不占文本宽度）、精简 chip 面内上标、个数进相位签名', () => {
+  const m = faceHtml('zh');
+  vm.runInNewContext(sliceOverlay('    function zuSpeedIconHtml(phase, cnt) {', '    /* 速度格全称：aria-label 供读屏') + '\n', Object.assign(m, {
+    ico: paths => '<svg class="ico">' + paths + '</svg>',
+    zuIcoThinking: () => '<svg class="ico" data-kind="think"></svg>',
+  }));
+  assert.ok(!/zu-si-/.test(m.zuSpeedIconHtml('tool')), '缺省：裸图标，无角标');
+  assert.ok(!/zu-si-/.test(m.zuSpeedIconHtml('tool', 0)) && !/zu-si-/.test(m.zuSpeedIconHtml('tool', 1)), 'N<2 不出角标');
+  assert.equal(m.zuSpeedIconHtml('tool', 3), '<span class="zu-siw">' + m.zuSpeedIconHtml('tool') + '<span class="zu-si-cnt" aria-hidden="true">3</span></span>', 'N≥2：图标原样包进 .zu-siw，右上角 .zu-si-cnt（aria-hidden，数量在全称 ×N 里已有）');
+  assert.ok(/zu-si-cnt/.test(m.zuSpeedIconHtml('tool', 2)), '阈值恰为 2：N=2 也出角标（回归守卫）');
+  assert.equal(m.zuSpeedPhaseSig({ phase: 'tool', kind: 'subagent', activeCount: 3 }), 'tool#3', '并行 ≥2：签名=相位 # 个数（08 同口径，个数增减让快速路径失配走整格重写）');
+  assert.equal(m.zuSpeedPhaseSig({ phase: 'tool', kind: 'subagent', activeCount: 1 }), 'tool', 'N<2：纯相位');
+  assert.equal(m.zuSpeedPhaseSig({ phase: 'generate', kind: 'estimate' }), 'generate', '非子代理视图：纯相位');
+  assert.equal(m.zuSpeedPhaseSig(null), '', '空视图：空签名（与既有 livePhaseCur 初值口径一致）');
+  assert.equal(m.zuSpeedSubCnt({ kind: 'estimate', activeCount: 5 }), 0, '非子代理视图不计个数（守卫读取，缺字段/非有限值同）');
+  assert.ok(!('sup' in m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), '条面格面模型不带 sup（5 字符带单位预算仅 3.5px，上标进文本必裁；走图标角标）');
+  assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: null }, true).sup, 3, 'chip 无新鲜速率仍带上标（个数独立于数值）');
+  /* CSS 镜像锁（M7/M8 同款）：原文双锁 + 全文唯一，降级/改写/追加覆盖即红 */
+  assert.equal((source.match(/\.zu-si-cnt\{/g) || []).length, 1, '.zu-si-cnt 规则全文唯一（追加覆盖即红）');
+  assert.ok(source.includes('".zusage-root .it.zu-speed .zu-siw{position:relative;display:inline-flex;flex:0 0 auto}"'), '角标包裹层原文锁');
+  assert.ok(source.includes('".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:-4px;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}"'), '角标原文锁：绝对定位 + 令牌字号（裸字号/改偏移即红）');
+  assert.ok(source.includes('".zu-tsb .zu-sp-sup{font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;vertical-align:baseline;position:relative;top:-4px}"'), 'chip 上标原文锁：令牌字号 + relative 上移不扩行框');
 });
 
 test('zuSpTime: 格面紧凑时间（不足 1 秒一位小数→整数秒两位补零→分:秒→时:分:秒→天+时）', () => {
@@ -546,7 +571,7 @@ test('协调器：子代理全部完成（子代理态→其它态）只受防�
 /* ---------- 目标 §7.4：思考 → 工具 → 思考 → 工具 → 生成 → 工具 → 生成完成 ---------- */
 function seqEnv(lang = 'zh') {
   const m = faceHtml(lang);
-  vm.runInNewContext(sliceOverlay('    function zuSpeedIconHtml(phase) {', '    /* 速度格全称：aria-label 供读屏') + '\n', Object.assign(m, {
+  vm.runInNewContext(sliceOverlay('    function zuSpeedIconHtml(phase, cnt) {', '    /* 速度格全称：aria-label 供读屏') + '\n', Object.assign(m, {
     ico: paths => '<svg class="ico" data-kind="' + (/M14\.5 2\.5a6 6 0 0 0-5\.6/.test(paths) ? 'tool' : 'bolt') + '">' + paths + '</svg>',   // 扳手与闪电按路径数据区分
     zuIcoThinking: () => '<svg class="ico" data-kind="think"></svg>',
   }));
