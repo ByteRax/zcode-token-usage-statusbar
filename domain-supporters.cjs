@@ -49,7 +49,13 @@ const MAX_SUPPORTERS = 1000;
 const MAX_SAFE = 9007199254740991;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+/* v691：month 放宽为「YYYY-MM 或 YYYY-MM-DD」（用户要求显示到日）；日必须真实日历（2 月 30 拒）。 */
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/;
+function realCalendarDay(stamp) {   // 已过 MONTH_RE 的串才进来：年月日逐字段回对
+  const y = +stamp.slice(0, 4), mo = +stamp.slice(5, 7), d = +stamp.slice(8, 10);
+  const back = new Date(Date.UTC(y, mo - 1, d));
+  return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d;
+}
 const CONTROLISH_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;   // U+200D（ZWJ，类别 Cf）单独豁免
 const JSON_MAX_DEPTH = 32;
 /* 头像 URL 白名单（v690）：只认本数据源同域同径的 .webp——头像与名单同一个信任边界，绝不放开任意图床。
@@ -256,7 +262,10 @@ function validateSnapshot(data, opts) {
     }
     if (month !== null) {
       if (typeof month !== "string" || !MONTH_RE.test(month)) bad("invalid month");
-      if (+month.slice(0, 4) < 1 || month > stampMonth) bad("month after updatedAt or invalid year");
+      if (+month.slice(0, 4) < 1) bad("month after updatedAt or invalid year");
+      if (month.length === 10 && !realCalendarDay(month)) bad("invalid month");
+      /* ≤ updatedAt：YYYY-MM 按月比较；带日按日期比较（同为可比较的定长串） */
+      if (month > (month.length === 10 ? updatedAt : stampMonth)) bad("month after updatedAt or invalid year");
     }
   }
   if (previous !== undefined && previous !== null) {

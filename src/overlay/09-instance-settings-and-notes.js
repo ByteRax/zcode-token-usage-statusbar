@@ -1653,7 +1653,7 @@
         if (r.month) {
           var mo = document.createElement("span");
           mo.className = "zu-sup-month";
-          mo.textContent = String(r.month).replace("-", ".");
+          mo.textContent = String(r.month).replace(/-/g, ".");   /* v691：YYYY-MM-DD → 2026.12.08 */
           tx.appendChild(mo);
         }
         p.appendChild(av);
@@ -1804,7 +1804,7 @@
            * 两形态都严判，匿名行带名字或具名行缺名字整包按坏形拒绝（v685 集成审查修复） */
           if (r.anonymous === true) { if (r.name !== null || r.month !== null) return null; }
           else if (typeof r.name !== "string" || !r.name) return null;
-          if (r.month !== null && (typeof r.month !== "string" || !/^\d{4}-\d{2}$/.test(r.month))) return null;
+          if (r.month !== null && (typeof r.month !== "string" || !/^\d{4}-\d{2}(-\d{2})?$/.test(r.month))) return null;
           /* 头像 URL（v690）：只认数据分支 assets/ 的 .webp（与域同前缀规则，渲染端兜底）；其余一律按无头像 */
           var av = (typeof r.avatar === "string" &&
             /^https:\/\/raw\.githubusercontent\.com\/ByteRax\/zcode-token-usage-statusbar\/supporters-data\/assets\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/.test(r.avatar)) ? r.avatar : null;
