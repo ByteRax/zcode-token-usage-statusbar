@@ -65,6 +65,11 @@ function stats(list) {
 }
 
 (async () => {
+  /* HUD 拒跑先于「有没有浏览器」：它只看 overlay.js 的源码，不需要起浏览器，所以没有 Chromium 的机器上也给出同一句原因 */
+  if (MODE === 'hud' && fs.readFileSync(path.join(REPO, 'overlay.js'), 'utf8').indexOf('zu-perf-hud') < 0) {
+    console.error('跳过：当前 overlay.js 里没有性能 HUD（zu-perf-hud），HUD 模式要等它实现后才有意义');
+    process.exit(2);
+  }
   const fx = require('./helpers/pill-theme-fixture.cjs');
   if (fx.skipReason) { console.error('跳过：' + fx.skipReason); process.exit(2); }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-perf-bench-'));
@@ -86,10 +91,6 @@ function stats(list) {
   const ls = {};
   ls['zusage3.tipHoverMs'] = String(HOVER_DELAY);   // 0 = 划过即显：不写这个键就吃 500ms 缺省门槛
   const overlaySrc = fs.readFileSync(path.join(REPO, 'overlay.js'), 'utf8');
-  if (MODE === 'hud' && overlaySrc.indexOf('zu-perf-hud') < 0) {
-    console.error('跳过：当前 overlay.js 里没有性能 HUD（zu-perf-hud），HUD 模式要等它实现后才有意义');
-    process.exit(2);
-  }
   if (MODE === 'hud') ls['zusage3.hudMode'] = JSON.stringify('v4');
   await fx.reset(b, { ls, withKernel: true });   // 线上注入序：先 turn-stats.js 再 overlay.js
   await b.call('Performance.enable');   // Performance.getMetrics 要先启用
