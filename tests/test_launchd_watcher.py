@@ -442,6 +442,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertFalse(self.pi.launchd_watcher_status(home_dir=self.home))
 
+    @unittest.skipUnless(os.name == "posix", "launchd 安装在非 POSIX 平台门下本就不启用，隔离断言只在 POSIX 有意义（v670 随批顺修 #769 用例的 Windows ERROR）")
     def test_redirected_home_or_no_monitor_never_calls_real_launchctl(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.home), "ZUSAGE_NO_MONITOR": "1"}), \
              mock.patch.object(self.pi.subprocess, "run", side_effect=AssertionError("must not call launchctl in isolated test home")):
