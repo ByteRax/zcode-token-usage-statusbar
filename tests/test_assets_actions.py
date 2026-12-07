@@ -439,8 +439,9 @@ class WinabLocatorWinFormTests(ActionsCase):
     """locator 视角的 win32 形态标记（动作分册 §3.1：形态不支持带数据分册 §7.3 的静态标记）。
 
     在既有「相对 / UNC / 设备」用例（`LocatorFileFieldTests`）之外，补备用数据流、正斜杠设备命名空间
-    与跨族路径三条；路径是纯字符串，夹具不要求它们真实存在。宿主 home 是 POSIX 形态（合成库的临时目录），
-    带盘符的 Windows 引用路径按跨族拒绝——这正是 POSIX 宿主上的 A/B 事实。
+    与跨族路径三条；路径是纯字符串，夹具不要求它们真实存在。备用数据流与设备命名空间在哪个宿主上都拒；
+    跨族与否取决于宿主 home 的形态（合成库的临时目录）：POSIX 宿主上带盘符的 Windows 引用路径按跨族拒绝，
+    Windows 宿主上它与宿主同族、照常过策略——两种宿主各钉各的事实，用例在哪个平台跑都不静默。
     """
 
     TAG = "actions-winab-locator"
@@ -453,12 +454,23 @@ class WinabLocatorWinFormTests(ActionsCase):
         fx._con.commit()
         self.reopen_main()
         for name, reason in (("ads-notes.txt:hidden", "invalid_path"),
-                             ("dev2-notes.txt", "device_path"),
-                             ("winref-notes.txt", "cross_family_path")):
+                             ("dev2-notes.txt", "device_path")):
             with self.subTest(name=name):
                 item, ref = self.reference(name, 2)
                 self.assertEqual((ref["availability"], ref["availabilityReason"]), ("unsupported", reason))
                 self.locator_error(item["assetId"], "unsupported", reason, 2)
+        item, ref = self.reference("winref-notes.txt", 2)
+        if self.aq._path_form(str(self.fx.home)) == "win":
+            with self.subTest(name="winref-notes.txt", host="win32"):
+                # 与宿主同族：策略放行，索引期不读盘（缺省 unknown、不带原因）；locator 读盘判定路径不存在
+                self.assertEqual(ref["availability"], "unknown")
+                self.assertNotIn("availabilityReason", ref)
+                self.locator_error(item["assetId"], "local_missing", "local_missing", 2)
+        else:
+            with self.subTest(name="winref-notes.txt", host="posix"):
+                self.assertEqual((ref["availability"], ref["availabilityReason"]),
+                                 ("unsupported", "cross_family_path"))
+                self.locator_error(item["assetId"], "unsupported", "cross_family_path", 2)
 
 
 if __name__ == "__main__":

@@ -655,7 +655,11 @@ test("G2c suggestedName 的冒号收紧成下划线：暂存名与票据名都�
   const ticket = readSingleTicket(h.runtimeDir);
   assert.ok(ticket.payload.suggestedName.indexOf(":") < 0, "票据名没有冒号");
   assert.equal(ticket.payload.suggestedName, "C_evil.txt", "冒号与控制字符同等替换成下划线（收紧不做大小写归一）");
-  assert.ok(ticket.payload.path.indexOf(":") < 0, "暂存路径没有冒号");
+  /* 暂存路径是绝对路径：Windows 的盘符自带一个冒号（C:\…），这里防的是文件名里的备用数据流语法——
+   * 去掉盘符之后不得再有冒号；暂存件的基本文件名就是收紧后的名字（两个平台都成立） */
+  const pathNoDrive = process.platform === "win32" ? ticket.payload.path.replace(/^[A-Za-z]:/, "") : ticket.payload.path;
+  assert.ok(pathNoDrive.indexOf(":") < 0, "暂存路径除盘符外没有冒号");
+  assert.equal(path.basename(ticket.payload.path), "C_evil.txt", "暂存件用收紧后的名字落盘");
   mount.deactivate();
   h.cleanup();
 });
@@ -1020,7 +1024,9 @@ test("J2 暂存清理时机：新建暂存时清超 60 分钟的、至多保留 
   assert.ok(r1.ok === true);
   let names = fs.readdirSync(stagingRoot(h));
   assert.strictEqual(names.length, 4, "只删超时的（2 份旧 + 3 份新 + 1 份刚建 = 4），实际 " + names.length);
-  assert.ok(!names.some((n) => n.startsWith("a")), "超过 60 分钟的整份删除");
+  // 按完整目录名核对，别用前缀：刚建的暂存目录名是随机票据的 32 位十六进制，有 1/16 的概率同样以 "a" 开头，
+  // 前缀判断会把它当成没删掉的旧目录而假红（2026-12-07 巡检 WDA-124，未改动的基线上多轮 whole-file 复现）
+  assert.ok(oldDirs.every((d) => !names.includes(path.basename(d))), "超过 60 分钟的整份删除");
   const ticket1 = readSingleTicket(h.runtimeDir).payload;
   assert.ok(names.includes(ticket1.ticket), "刚建的这份保留");
   fs.unlinkSync(path.join(h.runtimeDir, "assets-ticket-" + ticket1.ticket + ".json"));   // 按已赎回清场
@@ -1437,4 +1443,45 @@ test("M6 开关运行期关闭 → unavailable（与 targets / select_scope 同�
   assert.deepStrictEqual(navCalls, [], "不触达导航");
   mount.deactivate();
   h.cleanup();
+});
+
+/* 临时把 process.platform 换成目标平台再跑 async fn，跑完必还原（先例：tests/assets-actions-winab.test.cjs 的
+ * withPlatform；这里要跨 await——票据是在 worker 应答之后才写的）。文件内用例串行，还原窗口不与别的用例重叠。 */
+const REAL_PLATFORM = process.platform;
+async function withPlatformAsync(plat, fn) {
+  Object.defineProperty(process, "platform", { value: plat, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, "platform", { value: REAL_PLATFORM, configurable: true });
+  }
+}
+
+/* 每日巡检 WDA-119：数据分册 §7.3 的 win 规范形是「统一正斜杠、盘符大写」（worker 原样放进 locator 的
+ * file.path），而主进程赎回按本平台的 path 实现校验「规范化后与自身逐字相同」——path.win32.normalize 会把
+ * 正斜杠折成反斜杠、与自身不等即 invalid_path。修复前扩展进程把规范形原样写进票据，Windows 上引用类的
+ * 打开 / 定位 / 复制路径整类被拒（附件类走暂存路径是 path.join 出来的原生形态，不受影响）。
+ * 真实三层的全链在 tests/assets-actions-e2e.test.cjs（真 worker + 真主进程赎回段）；这里用桩在任意平台上
+ * 把两种方言各钉一遍。 */
+test("G2e 引用类票据的 path 用宿主原生分隔符：win32 把数据层的正斜杠规范形换成反斜杠，POSIX 原样", async () => {
+  const canonical = "C:/Users/w/notes.txt";
+  const native = "C:\\Users\\w\\notes.txt";
+  for (const [plat, expected] of [["win32", native], ["darwin", canonical], ["linux", canonical]]) {
+    const { h, mount } = await setup({ worker: { respond: respondFactory(
+      { ref: { ok: true, kind: "reference", path: canonical, suggestedName: "notes.txt", mime: "text/plain",
+        collection: "references", file: { path: canonical, sizeBytes: 5, changed: false } } }) } });
+    try {
+      const env = await bindAndProbe(h, mount);
+      const reply = await withPlatformAsync(plat, () =>
+        env.tools.assets_open.run({ assetId: "ref", generation: env.bound.generation }, env.viewArg));
+      assert.strictEqual(reply.ok, true, plat + ": " + JSON.stringify(reply));
+      const ticket = readSingleTicket(h.runtimeDir);
+      assert.strictEqual(ticket.payload.source, "reference");
+      assert.strictEqual(ticket.payload.path, expected, plat + "：票据 path 的分隔符方言");
+      assert.strictEqual(ticket.payload.suggestedName, "notes.txt");
+    } finally {
+      mount.deactivate();
+      h.cleanup();
+    }
+  }
 });
