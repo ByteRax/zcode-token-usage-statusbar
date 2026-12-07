@@ -3615,12 +3615,56 @@
       hideTip(true, "gear-open");   // 移向齿轮的路上可能触发过条目 tooltip，开面板时一并收掉
       if (typeof hideUpdNoteTip === "function") hideUpdNoteTip();   // v413：悬停日志卡与面板互斥
       var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
-      if (activeNav && activeNav.focus) activeNav.focus();
-      else {
-        var closeBtn = panel.querySelector(".zu-settings-close");
-        if (closeBtn && closeBtn.focus) closeBtn.focus();
-      }
+      var closeBtn = panel.querySelector(".zu-settings-close");
+      if (closeBtn && closeBtn.focus && !(activeNav && activeNav.focus)) closeBtn.focus();
+      if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
       return true;
+    }
+    var __perfDiagOwner = "pd" + Math.floor(Math.random() * 1e9);   /* v670：本实例的体检属主令牌（dispose 只取消自己武装的采样） */
+    function syncPerfDiagRow() {   /* v670：设置面板「性能体检」行——武装/复制/状态显示 */
+      if (typeof __perfDiag === "undefined" || !__perfDiag || !panel.querySelector) return;
+      try {
+        var pdRow = panel.querySelector("[data-zu-perf-diag]");
+        var pdStat = pdRow && pdRow.querySelector ? pdRow.querySelector("[data-zu-perf-stat]") : null;
+        if (!pdRow) {
+          var hostCard = panel.querySelector('section[data-sec="general"] .zu-settings-card') || panel;
+          pdRow = document.createElement("div");
+          pdRow.setAttribute("data-zu-perf-diag", "1");
+          pdRow.className = "zu-update-actions";
+          pdRow.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 0 2px;";
+          var pdArmBtn = document.createElement("button");
+          pdArmBtn.type = "button";
+          pdArmBtn.textContent = L("武装 10s 性能体检", "Arm 10s perf checkup");
+          var pdCopyBtn = document.createElement("button");
+          pdCopyBtn.type = "button";
+          pdCopyBtn.textContent = L("复制体检摘要", "Copy perf summary");
+          pdStat = document.createElement("span");
+          pdStat.setAttribute("data-zu-perf-stat", "1");
+          pdStat.className = "pnote";
+          pdStat.style.margin = "0";
+          pdArmBtn.addEventListener("click", function () {
+            __perfDiag.arm(__perfDiagOwner);   /* v670：记属主令牌 */
+            pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          });
+          pdCopyBtn.addEventListener("click", function () {   /* v670：copySummary 对异步 writeText 回 Promise，两头都接、拒绝如实报未复制 */
+            var pdDone = function (v) { pdStat.textContent = v ? L("已复制脱敏摘要", "Summary copied") : L("尚无体检数据", "No result yet"); };
+            var pdRv = __perfDiag.copySummary();
+            if (pdRv && typeof pdRv.then === "function") pdRv.then(pdDone, function () { pdDone(false); });
+            else pdDone(pdRv);
+          });
+          pdRow.appendChild(pdArmBtn);
+          pdRow.appendChild(pdCopyBtn);
+          pdRow.appendChild(pdStat);
+          hostCard.appendChild(pdRow);
+        }
+        if (pdStat && __perfDiag.getState) {
+          var st = __perfDiag.getState();
+          var res = __perfDiag.getResult ? __perfDiag.getResult() : null;
+          if (st.running) pdStat.textContent = L("正在后台采样 10s…", "Sampling 10s in background…");
+          else if (st.armed) pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          else if (res) pdStat.textContent = L("最近体检：", "Last checkup: ") + (res.verdict === "nodata" ? L("无数据（窗口无帧）", "no data (no frames)") : res.verdict) + " (P95 " + res.p95Ms + "ms)";   /* v670：无帧样本如实显示 */
+        }
+      } catch (ePd) { }
     }
     gear.__zuOpenSettings = openSettings;   /* v566：供外层分片（如 05-resmon-tooltip）走统一入口直达分区，不误 ack 待重启红点 */
     /* v413：待重启红点时悬停/聚焦 ⚙ 弹更新日志卡（壳与收放是 01 分片文档级单例）。
@@ -4375,6 +4419,7 @@
         state.lang = t2.value;
         persist();
         buildPanel();   // 面板自身文案随语言重建（含 radio 勾选态）
+        if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
         rebuildExcBubble();
         renderAll(true);   // 条面单位与 tooltip 文案随语言刷新（含各实例面板文案重建）
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));

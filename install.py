@@ -533,6 +533,14 @@ def main():
     ap.add_argument("--dev", action="store_true", help=L("开发模式：不复制运行时，注入直指本仓库目录（配置/诊断留在仓库）",
                                                          "dev mode: no runtime copy; injection points at this repo (config/diagnostics stay in the repo)"))
     ap.add_argument("--remove", action="store_true", help=L("卸载", "uninstall"))
+    ap.add_argument("--watch", action="store_true", help=L("启用系统后台监听 app.asar 更新并自动补回注入（macOS launchd / Linux systemd / Windows 计划任务，默认开启）",
+                                                          "enable background watcher to auto-heal app.asar after ZCode updates (macOS launchd / Linux systemd / Windows Task Scheduler, enabled by default)"))
+    ap.add_argument("--no-watch", action="store_true", help=L("不注册系统后台 app.asar 自愈监听",
+                                                              "do not register the background app.asar auto-heal watcher"))
+    ap.add_argument("--unwatch", action="store_true", help=L("移除系统后台 app.asar 自愈监听",
+                                                            "remove background app.asar auto-heal watcher"))
+    ap.add_argument("--watch-status", action="store_true", help=L("查看系统后台 app.asar 自愈监听状态",
+                                                                 "show background app.asar auto-heal watcher status"))
     ap.add_argument("--dry-run", action="store_true", help=L("只打印动作不落盘", "print actions without writing anything"))
     ap.add_argument("--lang", choices=("zh", "en"), default=None,
                     help=L("输出语言（默认 zh；写入 config.json 供 CLI/MCP 沿用）",
@@ -544,10 +552,19 @@ def main():
 
     import patch_install as pi   # 同目录，脚本式导入即可
 
+    if args.watch_status:
+        return 0 if pi.asar_watcher_status() else 1
+    if args.unwatch:
+        if args.dry_run:
+            print(L("[watch] （dry-run）移除系统后台 app.asar 自愈监听",
+                    "[watch] (dry-run) remove background app.asar auto-heal watcher"))
+            return 0
+        return 0 if pi.remove_asar_watcher(runtime_path=HERE if args.dev else DATA_DIR) else 1
+
     if args.remove:
         if args.dry_run:
-            print(L("[卸载] （dry-run）剥离 asar 注入行 + 清理 MCP 注册与 /usage 命令 + 删除数据目录",
-                    "[uninstall] (dry-run) strip the asar injection line + MCP registration & /usage command cleanup + data dir removal"))
+            print(L("[卸载] （dry-run）剥离 asar 注入行 + 清理后台自愈监听 + 清理 MCP 注册与 /usage 命令 + 删除数据目录",
+                    "[uninstall] (dry-run) strip the asar injection line + remove background watcher + MCP registration & /usage command cleanup + data dir removal"))
             return 0
         asar = find_installed_asar(args.asar)
         ok = True
@@ -558,6 +575,7 @@ def main():
         else:
             print(L("[卸载] 未找到 app.asar（ZCode 可能已卸载或换了位置），跳过 asar 剥离，仅清理注册与数据。",
                     "[uninstall] app.asar not found (ZCode may be uninstalled or relocated); skipping the asar strip, cleaning registration & data only."))
+        pi.remove_asar_watcher(runtime_path=HERE if args.dev else DATA_DIR)
         if args.no_mcp:
             return 0 if ok else 1
         remove_mcp(args.dry_run)
@@ -617,6 +635,15 @@ def main():
     if not args.no_mcp:
         register_mcp(args.dry_run, args.dev, asar)
         install_command(args.dry_run)
+    isolated_no_watch = bool(os.environ.get("ZUSAGE_NO_MONITOR") or os.environ.get("RAXBOX_NO_WATCHER"))
+    should_watch = args.watch or ((not args.no_watch) and not isolated_no_watch)
+    if should_watch:
+        runtime_dir = HERE if args.dev else DATA_DIR
+        if args.dry_run:
+            print(L("[watch] （dry-run）注册系统后台 app.asar 更新自愈监听",
+                    "[watch] (dry-run) register background app.asar auto-heal watcher"))
+        else:
+            pi.install_asar_watcher(asar_path=asar, runtime_path=runtime_dir)
     if not ok:
         print("\n" + L("安装未完成：asar 注入未能收尾。请按上方提示完成待替换操作或重试；"
                        "MCP 与 /usage 命令部分已继续处理。",

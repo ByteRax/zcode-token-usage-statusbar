@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -2141,16 +2142,1136 @@ def _consume_flag_arg(argv, name):
     return value, remaining
 
 
+LAUNCHD_LABEL = "com.raxbox.asar-watcher"
+SYSTEMD_UNIT_STEM = "raxbox-asar-watcher"
+SCHTASKS_TASK_NAME = "RaxBoxAsarWatcher"
+SCHTASKS_SIG_NAME = "asar-watcher-task.sha256"
+WATCH_STATE_NAME = "asar-watch-state.json"
+OPTOUT_MARKER_NAME = ".plugin-overlay-optout"
+WATCH_COOLDOWN_SEC = 30.0
+WATCH_LOG_MAX_BYTES = 512 * 1024
+WATCH_LOG_KEEP_BYTES = 64 * 1024
+
+
+def _watch_state_path():
+    return RUNTIME / WATCH_STATE_NAME
+
+
+def _read_watch_state():
+    try:
+        data = json.loads(_watch_state_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _preserve_runtime_owner(target_path):
+    """When system-level systemd (root) writes into a user's RUNTIME dir, keep user ownership."""
+    if IS_WIN or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        st = RUNTIME.stat()
+        if st.st_uid != 0:
+            os.chown(target_path, st.st_uid, st.st_gid)
+    except (AttributeError, OSError):
+        pass
+
+
+def _write_watch_state(state):
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        payload = (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8")
+        fd, tmp = bounded_mkstemp(prefix=".asar-watch-", suffix=".tmp", dir=RUNTIME)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        _preserve_runtime_owner(tmp)
+        os.replace(tmp, _watch_state_path())
+    except OSError:
+        pass
+
+
+def _default_watcher_log_path():
+    if IS_MAC:
+        return _launchd_home() / "Library" / "Logs" / f"{LAUNCHD_LABEL}.log"
+    return RUNTIME / "asar-watcher.log"
+
+
+def _trim_watch_log(log_path=None, max_bytes=WATCH_LOG_MAX_BYTES, keep_bytes=WATCH_LOG_KEEP_BYTES):
+    """Cap watcher log size in-place (preserving inode) without touching WatchPaths."""
+    target = Path(log_path) if log_path is not None else _default_watcher_log_path()
+    try:
+        st = target.stat()
+        if st.st_size <= max_bytes:
+            return
+        with open(target, "rb+") as f:
+            keep = max(0, min(int(keep_bytes), st.st_size))
+            if keep > 0:
+                f.seek(st.st_size - keep)
+                tail = f.read(keep)
+            else:
+                tail = b""
+            f.seek(0)
+            if tail:
+                f.write(tail)
+            f.truncate()
+    except OSError:
+        pass
+
+
+def _notify_desktop(title, message):
+    if os.environ.get("RAXBOX_WATCH_NO_NOTIFY") or os.environ.get("ZUSAGE_WATCH_NO_NOTIFY"):
+        return
+    if IS_MAC:
+        script = f'display notification {json.dumps(message)} with title {json.dumps(title)}'
+        try:
+            subprocess.run(["osascript", "-e", script], check=False, timeout=3,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    elif sys.platform.startswith("linux"):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            return
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return
+        notify_bin = shutil.which("notify-send")
+        if notify_bin:
+            try:
+                subprocess.run([notify_bin, title, message], check=False, timeout=3,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
+@contextlib.contextmanager
+def _safe_background_stdio(log_path=None):
+    """Guard pythonw.exe on Windows where sys.stdout / sys.stderr can be None."""
+    if sys.stdout is not None and sys.stderr is not None:
+        yield
+        return
+    target = Path(log_path) if log_path is not None else _default_watcher_log_path()
+    stream = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stream = open(target, "a", encoding="utf-8", errors="replace")
+        _preserve_runtime_owner(target)
+    except OSError:
+        import io
+        stream = io.StringIO()
+    orig_out, orig_err = sys.stdout, sys.stderr
+    try:
+        if sys.stdout is None:
+            sys.stdout = stream
+        if sys.stderr is None:
+            sys.stderr = stream
+        yield
+    finally:
+        sys.stdout, sys.stderr = orig_out, orig_err
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
+    """One-shot idempotent auto-heal triggered by launchd / systemd / schtasks.
+
+    CRITICAL INVARIANT: Every early-return fast path MUST remain 100% read-only with
+    respect to ASAR and ASAR.parent (never call target_writable() before confirming
+    injection is missing and not in cooldown/failed state), otherwise creating a write
+    probe inside ASAR.parent re-triggers launchd/systemd path watchers in a loop.
+    """
+    _trim_watch_log(log_path=log_path)
+    if (RUNTIME / OPTOUT_MARKER_NAME).exists():
+        return True
+    if not ASAR.is_file() or not LOADER.is_file():
+        return True
+    try:
+        stamp, entry, _ = _archive_snapshot(ASAR)
+    except (OSError, ValueError, AssertionError, KeyError, TypeError, OverflowError, struct.error):
+        return True
+    if ZUSAGE_LINE_RE.search(entry):
+        return True
+
+    asar_key = [str(ASAR), int(stamp.get("size", 0)), int(stamp.get("mtime_ns", 0))]
+    now = time.time()
+    prev = _read_watch_state()
+    if prev.get("asar_key") == asar_key:
+        if prev.get("failed"):
+            return True
+        # Windows file-lock pending state: TMP is already staged waiting for ZCode to exit.
+        # Skip repacking while ZCode is still running; once closed, fall through to finalize TMP.
+        if prev.get("pending") and TMP.is_file() and client_running():
+            return True
+        try:
+            last_ts = float(prev.get("last_attempt") or 0)
+        except (TypeError, ValueError):
+            last_ts = 0.0
+        if (now - last_ts) < cooldown_sec:
+            return True
+
+    if not IS_WIN and not (os.access(ASAR, os.W_OK) and os.access(ASAR.parent, os.W_OK)):
+        _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": True})
+        return False
+
+    _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": False, "pending": False})
+
+    previous_quiet = os.environ.get("ZUSAGE_MONITOR_QUIET")
+    try:
+        os.environ["ZUSAGE_MONITOR_QUIET"] = "1"
+        with _safe_background_stdio(log_path=log_path):
+            ok = bool(install())
+    finally:
+        if previous_quiet is None:
+            os.environ.pop("ZUSAGE_MONITOR_QUIET", None)
+        else:
+            os.environ["ZUSAGE_MONITOR_QUIET"] = previous_quiet
+
+    if not ok:
+        if TMP.is_file():
+            _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": False, "pending": True})
+        else:
+            _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": True, "pending": False})
+
+    if ok and notify and client_running():
+        _notify_desktop(
+            "RaxBox",
+            L("检测到 ZCode 更新并已自动补回注入，重启 ZCode 后状态栏恢复。",
+              "ZCode update detected and injection restored; restart ZCode to activate the status bar."),
+        )
+    return ok
+
+
+def _launchd_home(home_dir=None):
+    if home_dir is not None:
+        return Path(home_dir)
+    env_home = os.environ.get("RAXBOX_LAUNCHD_HOME")
+    if env_home:
+        return Path(env_home)
+    return real_home(lambda: sudo_user(sys.platform), Path.home)
+
+
+def _real_user_ids():
+    user = sudo_user(sys.platform)
+    if user:
+        try:
+            import pwd
+            rec = pwd.getpwnam(user)
+            return rec.pw_uid, rec.pw_gid
+        except (ImportError, KeyError, OSError):
+            pass
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    gid = os.getgid() if hasattr(os, "getgid") else 0
+    return uid, gid
+
+
+def _is_redirected_posix_home(home_dir=None):
+    """True when HOME has been redirected to a temporary test directory away from pw_dir."""
+    if os.name != "posix":
+        return False
+    if home_dir is not None or os.environ.get("RAXBOX_LAUNCHD_HOME") or os.environ.get("ZUSAGE_NO_MONITOR"):
+        return True
+    try:
+        import pwd
+        uid, _ = _real_user_ids()
+        pw_home = Path(pwd.getpwuid(uid).pw_dir).resolve()
+        cur_home = _launchd_home().resolve()
+        return cur_home != pw_home
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def _chown_if_sudo(path):
+    if not sudo_user(sys.platform):
+        return
+    uid, gid = _real_user_ids()
+    try:
+        os.chown(path, uid, gid)
+    except (AttributeError, OSError):
+        pass
+
+
+def _preferred_watch_python(python_exe=None):
+    if python_exe:
+        return str(python_exe)
+    probe = getattr(runtime_lock, "stable_managed_python", None)
+    managed = probe() if callable(probe) else None
+    return str(managed or PYEXE)
+
+
+def _resolve_watch_script(target_runtime):
+    runtime_script = Path(target_runtime) / "patch_install.py"
+    return runtime_script if runtime_script.exists() else Path(__file__).resolve()
+
+
+# ---------- macOS launchd WatchPaths ----------
+
+def launchd_plist_path(home_dir=None, label=LAUNCHD_LABEL):
+    return _launchd_home(home_dir) / "Library" / "LaunchAgents" / f"{label}.plist"
+
+
+def build_launchd_plist(asar_path, runtime_path, python_exe=None, script_path=None,
+                        label=LAUNCHD_LABEL, log_path=None):
+    import plistlib
+
+    py = _preferred_watch_python(python_exe)
+    script = str(script_path or (Path(runtime_path) / "patch_install.py"))
+    asar_str = str(asar_path)
+    runtime_str = str(runtime_path)
+    parent_dir = str(Path(asar_str).parent)
+    path_parts = []
+    for cand in (str(Path(py).parent), "/opt/homebrew/bin", "/usr/local/bin",
+                 "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        if cand and cand not in path_parts:
+            path_parts.append(cand)
+    log_file = str(log_path or (Path(runtime_str) / "asar-watcher.log"))
+    shell_cmd = (
+        'for py in "$1" python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do '
+        'if [ -x "$py" ] || command -v "$py" >/dev/null 2>&1; then '
+        'exec "$py" "$2" watch-heal --asar "$3" --runtime "$4"; '
+        'fi; done'
+    )
+    payload = {
+        "Label": label,
+        "ProgramArguments": ["/bin/sh", "-c", shell_cmd, label, py, script, asar_str, runtime_str],
+        "WatchPaths": [asar_str] if parent_dir == "." else [asar_str, parent_dir],
+        "ThrottleInterval": 15,
+        "RunAtLoad": True,
+        "EnvironmentVariables": {"PATH": ":".join(path_parts)},
+        "StandardOutPath": log_file,
+        "StandardErrorPath": log_file,
+    }
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True).decode("utf-8")
+
+
+def _launchctl_domain():
+    uid, _ = _real_user_ids()
+    return f"gui/{uid}"
+
+
+def _prepare_launchd_spec(asar_path=None, runtime_path=None, home_dir=None, label=LAUNCHD_LABEL):
+    target_asar = Path(asar_path) if asar_path else ASAR
+    target_runtime = Path(runtime_path) if runtime_path else RUNTIME
+    home = _launchd_home(home_dir)
+    plist = launchd_plist_path(home, label=label)
+    script_path = _resolve_watch_script(target_runtime)
+    log_path = home / "Library" / "Logs" / f"{label}.log"
+    xml_text = build_launchd_plist(target_asar, target_runtime, python_exe=_preferred_watch_python(),
+                                   script_path=script_path, label=label, log_path=log_path)
+    return plist, log_path, xml_text
+
+
+def install_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, label=LAUNCHD_LABEL, quiet=False):
+    if sys.platform != "darwin" and home_dir is None and not os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        if not quiet:
+            print(L("[watch] macOS launchd 监听仅支持 macOS 平台。",
+                    "[watch] macOS launchd watcher is only supported on macOS."))
+        return False
+    plist, log_path, xml_text = _prepare_launchd_spec(
+        asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, label=label)
+    plist_parent_existed = plist.parent.exists()
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    if not plist_parent_existed:
+        _chown_if_sudo(plist.parent)
+    log_parent_existed = log_path.parent.exists()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if not log_parent_existed:
+        _chown_if_sudo(log_path.parent)
+
+    fd, tmp = bounded_mkstemp(prefix=".raxbox-plist-", suffix=".tmp", dir=plist.parent)
+    try:
+        os.write(fd, xml_text.encode("utf-8"))
+    finally:
+        os.close(fd)
+    _chown_if_sudo(tmp)
+    os.replace(tmp, plist)
+
+    if sys.platform == "darwin" and not _is_redirected_posix_home(home_dir):
+        dom = _launchctl_domain()
+        uid, _ = _real_user_ids()
+        euid = os.geteuid() if hasattr(os, "geteuid") else uid
+        asuser = ["launchctl", "asuser", str(uid)] if (euid == 0 and uid != 0) else []
+        subprocess.run(["launchctl", "bootout", f"{dom}/{label}"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = subprocess.run(["launchctl", "bootstrap", dom, str(plist)], check=False,
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            subprocess.run([*asuser, "launchctl", "unload", str(plist)], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            res2 = subprocess.run([*asuser, "launchctl", "load", "-w", str(plist)], check=False,
+                                  capture_output=True, text=True)
+            if res2.returncode != 0:
+                err = (res2.stderr or res.stderr or "").strip()
+                if not quiet:
+                    print(L(f"[watch] launchctl 注册失败：{err}", f"[watch] launchctl registration failed: {err}"))
+                return False
+    if not quiet:
+        print(L(f"[watch] 已启用 app.asar 更新自愈监听：{plist}",
+                f"[watch] Enabled app.asar update auto-heal watcher: {plist}"))
+    return True
+
+
+def _target_user_writable_posix(target_asar):
+    """Read-only POSIX permission check (0 disk writes) for non-root auto-registration."""
+    p = Path(target_asar)
+    return p.is_file() and os.access(p, os.W_OK) and os.access(p.parent, os.W_OK)
+
+
+def schtasks_task_exists(task_name=SCHTASKS_TASK_NAME):
+    """真实查询计划任务是否仍注册（不读 sig 工件；v670 审查修复）。
+    返回 True/False；schtasks 不可用或查询失败返回 None（未知 → 调用方按工件维持现状）。
+    会被 SessionStart 的 ensure 快路径逐会话调用，超时收紧到 5s（常态百毫秒级）。"""
+    if not shutil.which("schtasks"):
+        return None
+    try:
+        res = subprocess.run(["schtasks", "/Query", "/TN", task_name], check=False,
+                             capture_output=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def launchd_watcher_alive(label=LAUNCHD_LABEL):
+    """launchctl print 探测 label 是否仍加载（v670 审查修复）；launchctl 不可用返回 None。"""
+    if not shutil.which("launchctl") or not hasattr(os, "getuid"):
+        return None
+    try:
+        res = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], check=False,
+                             capture_output=True, timeout=10)
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def systemd_watcher_alive(stem=SYSTEMD_UNIT_STEM, is_system=False):
+    """systemctl is-enabled 探测 .path 单元是否仍启用（v670 审查修复）；systemctl 不可用返回 None。
+    用户单元探为未启用时再探 system 侧（与 doctor 的双范围一致）。"""
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        cmd = ["systemctl", "is-enabled", f"{stem}.path"] if is_system else \
+            ["systemctl", "--user", "is-enabled", f"{stem}.path"]
+        res = subprocess.run(cmd, check=False, capture_output=True, timeout=10)
+        if res.returncode == 0:
+            return True
+        if not is_system:
+            res2 = subprocess.run(["systemctl", "is-enabled", f"{stem}.path"], check=False,
+                                  capture_output=True, timeout=10)
+            if res2.returncode == 0:
+                return True
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def ensure_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, label=LAUNCHD_LABEL, quiet=True):
+    """Idempotently ensure the launchd plist matches current paths/interpreter.
+    快路径（plist 与期望一致）会发 1 次只读存活探针（launchctl print；launchctl 缺失时免探针按工件放行，
+    v670 审查修复：探得已 unload 才重装），无写入子进程。"""
+    is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if sys.platform != "darwin" and not is_test_home:
+        return False
+    raw_asar = asar_path if asar_path is not None else ASAR
+    if not raw_asar:
+        return False
+    target_asar = Path(raw_asar)
+    if not is_test_home and hasattr(os, "geteuid") and os.geteuid() != 0:
+        if target_asar.exists() and not _target_user_writable_posix(target_asar):
+            return False
+    plist, _, expected_xml = _prepare_launchd_spec(
+        asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, label=label)
+    try:
+        if plist.is_file() and plist.read_text(encoding="utf-8") == expected_xml:
+            if launchd_watcher_alive(label=label) is not False:
+                return True
+            # v670 审查修复：plist 在但 label 已被手动 unload → 掉到下面的重装，防自愈静默失效
+    except OSError:
+        pass
+    return install_launchd_watcher(
+        asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, label=label, quiet=quiet)
+
+
+def remove_launchd_watcher(home_dir=None, label=LAUNCHD_LABEL, quiet=False):
+    if sys.platform != "darwin" and home_dir is None and not os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        return True
+    plist = launchd_plist_path(home_dir, label=label)
+    existed = plist.exists()
+    if sys.platform == "darwin" and existed and not _is_redirected_posix_home(home_dir):
+        dom = _launchctl_domain()
+        uid, _ = _real_user_ids()
+        euid = os.geteuid() if hasattr(os, "geteuid") else uid
+        asuser = ["launchctl", "asuser", str(uid)] if (euid == 0 and uid != 0) else []
+        subprocess.run(["launchctl", "bootout", f"{dom}/{label}"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([*asuser, "launchctl", "unload", str(plist)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        plist.unlink()
+    except FileNotFoundError:
+        pass
+    if not quiet:
+        if existed:
+            print(L(f"[watch] 已卸载 app.asar 更新自愈监听：{plist}",
+                    f"[watch] Removed app.asar update auto-heal watcher: {plist}"))
+        else:
+            print(L("[watch] 未安装 app.asar 更新自愈监听，无需清理。",
+                    "[watch] app.asar update auto-heal watcher is not installed."))
+    return True
+
+
+def launchd_watcher_status(home_dir=None, label=LAUNCHD_LABEL):
+    if sys.platform != "darwin" and home_dir is None and not os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        print(L("[watch] 仅支持 macOS 平台。", "[watch] macOS only."))
+        return False
+    plist = launchd_plist_path(home_dir, label=label)
+    if not plist.exists():
+        print(L(f"[watch] 未安装：{plist}", f"[watch] Not installed: {plist}"))
+        return False
+    loaded = False
+    if sys.platform == "darwin" and not _is_redirected_posix_home(home_dir):
+        dom = _launchctl_domain()
+        res = subprocess.run(["launchctl", "print", f"{dom}/{label}"], check=False,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        loaded = (res.returncode == 0)
+    print(L(f"[watch] 已安装：{plist}（launchd 状态：{'已加载' if loaded else '未加载'}）",
+            f"[watch] Installed: {plist} (launchd: {'loaded' if loaded else 'not loaded'})"))
+    return True
+
+
+# ---------- Linux systemd .path + Type=oneshot .service ----------
+
+def _systemd_quote(arg):
+    escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def _is_linux_system_scope(target_asar, home_dir=None):
+    """Use /etc/systemd/system when running as root for a system-owned (/opt, /usr) ZCode install."""
+    if not target_asar or home_dir is not None or os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        return False
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return False
+    user_home = _launchd_home()
+    try:
+        Path(target_asar).resolve().relative_to(user_home.resolve())
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def systemd_unit_paths(asar_path=None, home_dir=None, stem=SYSTEMD_UNIT_STEM, system_scope=None, sys_unit_dir=None):
+    raw_asar = asar_path if asar_path is not None else ASAR
+    target_asar = Path(raw_asar) if raw_asar else None
+    is_sys = _is_linux_system_scope(target_asar, home_dir) if system_scope is None else bool(system_scope)
+    if is_sys:
+        unit_dir = Path(sys_unit_dir) if sys_unit_dir is not None else Path("/etc/systemd/system")
+    else:
+        home = _launchd_home(home_dir)
+        xdg = os.environ.get("XDG_CONFIG_HOME") if (home_dir is None and not os.environ.get("RAXBOX_LAUNCHD_HOME")) else None
+        base = Path(xdg) if xdg else (home / ".config")
+        unit_dir = base / "systemd" / "user"
+    return unit_dir / f"{stem}.path", unit_dir / f"{stem}.service", is_sys
+
+
+def build_systemd_units(asar_path, runtime_path, python_exe=None, script_path=None,
+                        stem=SYSTEMD_UNIT_STEM, is_system=False):
+    py = _preferred_watch_python(python_exe)
+    script = str(script_path or (Path(runtime_path) / "patch_install.py"))
+    asar_str = str(asar_path)
+    runtime_str = str(runtime_path)
+    parent_dir = str(Path(asar_str).parent)
+    path_parts = []
+    for cand in (str(Path(py).parent), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        if cand and cand not in path_parts:
+            path_parts.append(cand)
+    path_env = ":".join(path_parts)   # v670 审查修复：% 转义只由 _systemd_quote 做一次（Environment 行），这里再 replace 会落成字面 %%
+    asar_unit_val = asar_str.replace("%", "%%")
+    parent_unit_val = parent_dir.replace("%", "%%")
+
+    path_lines = [
+        "[Unit]",
+        "Description=RaxBox app.asar update auto-heal path watcher",
+        "",
+        "[Path]",
+        f"PathChanged={asar_unit_val}",
+    ]
+    if parent_dir and parent_dir != ".":
+        path_lines.append(f"PathChanged={parent_unit_val}")
+    wanted_target = "multi-user.target" if is_system else "default.target"
+    path_lines.extend([
+        f"Unit={stem}.service",
+        "",
+        "[Install]",
+        "WantedBy=paths.target",
+        f"WantedBy={wanted_target}",
+        "",
+    ])
+
+    shell_cmd = (
+        'for py in "$1" python3 /usr/local/bin/python3 /usr/bin/python3; do '
+        'if [ -x "$py" ] || command -v "$py" >/dev/null 2>&1; then '
+        'exec "$py" "$2" watch-heal --asar "$3" --runtime "$4"; '
+        'fi; done'
+    )
+    exec_start = " ".join([
+        "/bin/sh", "-c", _systemd_quote(shell_cmd), stem,
+        _systemd_quote(py), _systemd_quote(script),
+        _systemd_quote(asar_str), _systemd_quote(runtime_str),
+    ])
+    service_lines = [
+        "[Unit]",
+        "Description=RaxBox app.asar update auto-heal oneshot",
+        "StartLimitIntervalSec=60",
+        "StartLimitBurst=4",
+        "",
+        "[Service]",
+        # Do NOT add RemainAfterExit=yes: Type=oneshot must return to inactive after
+        # each run so the companion .path unit re-arms its inotify watch.
+        "Type=oneshot",
+        f"Environment={_systemd_quote('PATH=' + path_env)}",
+        f"ExecStart={exec_start}",
+        "",
+        "[Install]",
+        f"WantedBy={wanted_target}",
+        "",
+    ]
+    return "\n".join(path_lines), "\n".join(service_lines)
+
+
+def _systemctl_available(is_system):
+    if not shutil.which("systemctl"):
+        return False
+    cmd = ["systemctl", "show-environment"] if is_system else ["systemctl", "--user", "show-environment"]
+    try:
+        res = subprocess.run(cmd, check=False, timeout=5,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _prepare_systemd_spec(asar_path=None, runtime_path=None, home_dir=None, stem=SYSTEMD_UNIT_STEM):
+    target_asar = Path(asar_path) if asar_path else ASAR
+    target_runtime = Path(runtime_path) if runtime_path else RUNTIME
+    path_file, svc_file, is_sys = systemd_unit_paths(target_asar, home_dir=home_dir, stem=stem)
+    script_path = _resolve_watch_script(target_runtime)
+    path_txt, svc_txt = build_systemd_units(
+        target_asar, target_runtime, python_exe=_preferred_watch_python(),
+        script_path=script_path, stem=stem, is_system=is_sys)
+    return path_file, svc_file, is_sys, path_txt, svc_txt
+
+
+def install_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None, stem=SYSTEMD_UNIT_STEM, quiet=False):
+    is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if not sys.platform.startswith("linux") and not is_test_home:
+        if not quiet:
+            print(L("[watch] systemd 监听仅支持 Linux 平台。",
+                    "[watch] systemd watcher is only supported on Linux."))
+        return False
+    path_file, svc_file, is_sys, path_txt, svc_txt = _prepare_systemd_spec(
+        asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, stem=stem)
+    if sys.platform.startswith("linux") and not is_test_home and not _is_redirected_posix_home(home_dir) and not _systemctl_available(is_sys):
+        if not quiet:
+            print(L("[watch] 当前 Linux 环境无可用 systemd，已跳过后台 app.asar 监听（不影响主功能）。",
+                    "[watch] systemd is unavailable in this Linux environment; skipping background watcher."))
+        return False
+
+    unit_dir = path_file.parent
+    parent_existed = unit_dir.exists()
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    if not is_sys and not parent_existed:
+        _chown_if_sudo(unit_dir)
+
+    for dst, content in ((svc_file, svc_txt), (path_file, path_txt)):
+        fd, tmp = bounded_mkstemp(prefix=".raxbox-unit-", suffix=".tmp", dir=unit_dir)
+        try:
+            os.write(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
+        if not is_sys:
+            _chown_if_sudo(tmp)
+        os.replace(tmp, dst)
+
+    if sys.platform.startswith("linux") and not is_test_home and not _is_redirected_posix_home(home_dir):
+        base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
+        subprocess.run([*base_cmd, "daemon-reload"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = subprocess.run([*base_cmd, "enable", "--now", path_file.name], check=False,
+                             capture_output=True, text=True)
+        subprocess.run([*base_cmd, "enable", svc_file.name], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if res.returncode != 0:
+            if not quiet:
+                err = (res.stderr or "").strip()
+                print(L(f"[watch] systemd 单元启用失败：{err}",
+                        f"[watch] Failed to enable systemd watcher unit: {err}"))
+            return False
+    if not quiet:
+        scope_label = "system" if is_sys else "user"
+        print(L(f"[watch] 已启用 Linux systemd ({scope_label}) app.asar 更新自愈监听：{path_file}",
+                f"[watch] Enabled Linux systemd ({scope_label}) app.asar auto-heal watcher: {path_file}"))
+    return True
+
+
+def ensure_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None,
+                           stem=SYSTEMD_UNIT_STEM, quiet=True, sys_unit_dir=None):
+    """幂等确保 systemd 单元与当前路径一致。快路径会发 1 次只读存活探针
+    （systemctl is-enabled；systemctl 缺失时免探针按工件放行，v670 审查修复：探得已 disable 才重装）。"""
+    is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if not sys.platform.startswith("linux") and not is_test_home:
+        return False
+    raw_asar = asar_path if asar_path is not None else ASAR
+    if not raw_asar:
+        return False
+    target_asar = Path(raw_asar)
+    euid = os.geteuid() if hasattr(os, "geteuid") else 0
+    if euid != 0 and (not is_test_home or sys_unit_dir is not None):
+        sys_path, _, _ = systemd_unit_paths(
+            target_asar, home_dir=home_dir, stem=stem, system_scope=True, sys_unit_dir=sys_unit_dir)
+        if sys_path.is_file():
+            return True
+        if target_asar.exists() and not _target_user_writable_posix(target_asar):
+            return False
+    path_file, svc_file, is_sys, path_txt, svc_txt = _prepare_systemd_spec(
+        asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, stem=stem)
+    try:
+        if (path_file.is_file() and svc_file.is_file()
+                and path_file.read_text(encoding="utf-8") == path_txt
+                and svc_file.read_text(encoding="utf-8") == svc_txt):
+            if systemd_watcher_alive(stem=stem, is_system=bool(is_sys)) is not False:
+                return True
+            # v670 审查修复：unit 文件在但已被 disable --now → 掉到下面的重装
+    except OSError:
+        pass
+    return install_systemd_watcher(
+        asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, stem=stem, quiet=quiet)
+
+
+def remove_systemd_watcher(home_dir=None, stem=SYSTEMD_UNIT_STEM, quiet=False, sys_unit_dir=None):
+    is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if not sys.platform.startswith("linux") and not is_test_home:
+        return True
+    euid = os.geteuid() if hasattr(os, "geteuid") else 0
+    scopes = [False]
+    if not is_test_home and euid == 0:
+        scopes.append(True)
+    removed_any = []
+    for is_sys in scopes:
+        path_file, svc_file, _ = systemd_unit_paths(
+            home_dir=home_dir, stem=stem, system_scope=is_sys, sys_unit_dir=sys_unit_dir)
+        existed = path_file.exists() or svc_file.exists()
+        if existed and sys.platform.startswith("linux") and not is_test_home and shutil.which("systemctl"):
+            base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
+            subprocess.run([*base_cmd, "disable", "--now", path_file.name], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([*base_cmd, "disable", svc_file.name], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for f in (path_file, svc_file):
+            try:
+                if f.exists():
+                    f.unlink()
+                    removed_any.append(str(f))
+            except OSError:
+                pass
+        if existed and sys.platform.startswith("linux") and not is_test_home and shutil.which("systemctl"):
+            base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
+            subprocess.run([*base_cmd, "daemon-reload"], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if euid != 0 and (not is_test_home or sys_unit_dir is not None):
+        sys_path, sys_svc, _ = systemd_unit_paths(
+            home_dir=home_dir, stem=stem, system_scope=True, sys_unit_dir=sys_unit_dir)
+        if sys_path.exists() or sys_svc.exists():
+            if not quiet:
+                print(L(f"[watch] 检测到系统级 systemd 监听（{sys_path}），当前非 root 无法移除，请加 sudo 重试。",
+                        f"[watch] System-level systemd watcher detected ({sys_path}); re-run with sudo to remove it."))
+            return False
+    if not quiet:
+        if removed_any:
+            print(L(f"[watch] 已卸载 Linux systemd app.asar 自愈监听：{', '.join(removed_any)}",
+                    f"[watch] Removed Linux systemd app.asar watcher: {', '.join(removed_any)}"))
+        else:
+            print(L("[watch] 未安装 Linux systemd app.asar 自愈监听，无需清理。",
+                    "[watch] Linux systemd app.asar watcher is not installed."))
+    return True
+
+
+def systemd_watcher_status(home_dir=None, stem=SYSTEMD_UNIT_STEM):
+    is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if not sys.platform.startswith("linux") and not is_test_home:
+        print(L("[watch] 仅支持 Linux 平台。", "[watch] Linux only."))
+        return False
+    for is_sys in ([True, False] if (not is_test_home and hasattr(os, "geteuid") and os.geteuid() == 0) else [False, True]):
+        if is_test_home and is_sys:
+            continue
+        path_file, _, _ = systemd_unit_paths(home_dir=home_dir, stem=stem, system_scope=is_sys)
+        if path_file.exists():
+            active = False
+            if sys.platform.startswith("linux") and not is_test_home and shutil.which("systemctl"):
+                base_cmd = ["systemctl"] if is_sys else ["systemctl", "--user"]
+                res = subprocess.run([*base_cmd, "is-active", path_file.name], check=False,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                active = (res.returncode == 0)
+            print(L(f"[watch] 已安装：{path_file}（systemd 状态：{'活跃' if active else '未激活'}）",
+                    f"[watch] Installed: {path_file} (systemd: {'active' if active else 'inactive'})"))
+            return True
+    user_path, _, _ = systemd_unit_paths(home_dir=home_dir, stem=stem, system_scope=False)
+    print(L(f"[watch] 未安装：{user_path}", f"[watch] Not installed: {user_path}"))
+    return False
+
+
+# ---------- Windows Task Scheduler (schtasks + pythonw.exe) ----------
+
+def _is_valid_win_pythonw(candidate):
+    if not candidate:
+        return False
+    p = Path(candidate)
+    if p.name.lower() != "pythonw.exe":
+        return False
+    # Reject 0-byte Microsoft Store WindowsApps execution-alias stubs
+    if "windowsapps" in str(p).lower():
+        try:
+            if p.stat().st_size == 0:
+                return False
+        except OSError:
+            return False
+    try:
+        return p.is_file() and p.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _find_win_pythonw(python_exe=None):
+    """Locate a real windowless pythonw.exe lazily (0 PATH scan on direct hit); never fall back to python.exe."""
+    direct_roots = []
+    if python_exe:
+        direct_roots.append(Path(python_exe))
+    if sys.executable:
+        direct_roots.append(Path(sys.executable))
+    pref = _preferred_watch_python()
+    if pref:
+        direct_roots.append(Path(pref))
+    for root in direct_roots:
+        for cand in (root, root.with_name("pythonw.exe")):
+            if _is_valid_win_pythonw(cand):
+                return str(cand)
+    which_pw = shutil.which("pythonw.exe") or shutil.which("pythonw")
+    if which_pw and _is_valid_win_pythonw(which_pw):
+        return str(Path(which_pw))
+    return None
+
+
+def _current_win_userid():
+    """Resolve interactive DOMAIN\\Username for non-admin LogonTrigger registration."""
+    username = (os.environ.get("USERNAME") or "").strip()
+    if not username:
+        try:
+            import getpass
+            username = (getpass.getuser() or "").strip()
+        except Exception:
+            username = ""
+    if not username or username.upper() == "SYSTEM" or username.endswith("$"):
+        return ""
+    domain = (os.environ.get("USERDOMAIN") or "").strip()
+    if domain and domain.upper() != username.upper():
+        return f"{domain}\\{username}"
+    return username
+
+
+def build_schtasks_xml(asar_path, runtime_path, pythonw_exe, script_path=None, user_id=None):
+    from xml.sax.saxutils import escape
+
+    script = str(script_path or (Path(runtime_path) / "patch_install.py"))
+    asar_str = str(asar_path)
+    runtime_str = str(runtime_path)
+    uid = _current_win_userid() if user_id is None else str(user_id).strip()
+    uid_xml_trigger = f"      <UserId>{escape(uid)}</UserId>\n" if uid else ""
+    uid_xml_principal = f"      <UserId>{escape(uid)}</UserId>\n" if uid else ""
+    args_str = subprocess.list2cmdline([script, "watch-heal", "--asar", asar_str, "--runtime", runtime_str])
+    cmd_escaped = escape(str(pythonw_exe))
+    args_escaped = escape(args_str)
+    workdir_escaped = escape(runtime_str)
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '  <RegistrationInfo>\n'
+        '    <Description>RaxBox app.asar update auto-heal watcher</Description>\n'
+        '  </RegistrationInfo>\n'
+        '  <Triggers>\n'
+        '    <LogonTrigger>\n'
+        '      <Enabled>true</Enabled>\n'
+        f'{uid_xml_trigger}'
+        '      <Delay>PT15S</Delay>\n'
+        '    </LogonTrigger>\n'
+        '    <TimeTrigger>\n'
+        '      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n'
+        '      <Enabled>true</Enabled>\n'
+        '      <Repetition>\n'
+        '        <Interval>PT10M</Interval>\n'
+        '        <StopAtDurationEnd>false</StopAtDurationEnd>\n'
+        '      </Repetition>\n'
+        '    </TimeTrigger>\n'
+        '  </Triggers>\n'
+        '  <Principals>\n'
+        '    <Principal id="Author">\n'
+        f'{uid_xml_principal}'
+        '      <LogonType>InteractiveToken</LogonType>\n'
+        '      <RunLevel>LeastPrivilege</RunLevel>\n'
+        '    </Principal>\n'
+        '  </Principals>\n'
+        '  <Settings>\n'
+        '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
+        '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n'
+        '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n'
+        '    <AllowHardTerminate>true</AllowHardTerminate>\n'
+        '    <StartWhenAvailable>true</StartWhenAvailable>\n'
+        '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n'
+        '    <AllowStartOnDemand>true</AllowStartOnDemand>\n'
+        '    <Enabled>true</Enabled>\n'
+        '    <Hidden>false</Hidden>\n'
+        '    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n'
+        '    <WakeToRun>false</WakeToRun>\n'
+        '    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n'
+        '    <Priority>7</Priority>\n'
+        '  </Settings>\n'
+        '  <Actions Context="Author">\n'
+        '    <Exec>\n'
+        f'      <Command>{cmd_escaped}</Command>\n'
+        f'      <Arguments>{args_escaped}</Arguments>\n'
+        f'      <WorkingDirectory>{workdir_escaped}</WorkingDirectory>\n'
+        '    </Exec>\n'
+        '  </Actions>\n'
+        '</Task>\n'
+    )
+
+
+def _schtasks_sig_path(runtime_path=None):
+    return (Path(runtime_path) if runtime_path else RUNTIME) / SCHTASKS_SIG_NAME
+
+
+def _prepare_schtasks_spec(asar_path=None, runtime_path=None, python_exe=None):
+    raw_asar = asar_path if asar_path is not None else ASAR
+    target_runtime = Path(runtime_path) if runtime_path else RUNTIME
+    if not raw_asar:
+        return target_runtime, None, None, None
+    target_asar = Path(raw_asar)
+    pythonw = _find_win_pythonw(python_exe)
+    if not pythonw:
+        return target_runtime, None, None, None
+    script_path = _resolve_watch_script(target_runtime)
+    xml_text = build_schtasks_xml(target_asar, target_runtime, pythonw, script_path=script_path)
+    sig = hashlib.sha256(xml_text.encode("utf-8")).hexdigest()
+    tr_cmd = subprocess.list2cmdline(
+        [pythonw, str(script_path), "watch-heal", "--asar", str(target_asar), "--runtime", str(target_runtime)])
+    return target_runtime, xml_text, sig, tr_cmd
+
+
+def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
+                             task_name=SCHTASKS_TASK_NAME, quiet=False):
+    is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if sys.platform != "win32" and not is_test_home:
+        if not quiet:
+            print(L("[watch] Windows 计划任务监听仅支持 Windows 平台。",
+                    "[watch] Windows Task Scheduler watcher is only supported on Windows."))
+        return False
+    target_runtime, xml_text, sig, tr_cmd = _prepare_schtasks_spec(
+        asar_path=asar_path, runtime_path=runtime_path, python_exe=python_exe)
+    if not xml_text:
+        if not quiet:
+            print(L("[watch] 未找到无窗口 pythonw.exe，为避免弹窗闪烁已跳过 Windows 计划任务注册。",
+                    "[watch] Windowless pythonw.exe not found; skipping Windows scheduled task to avoid console flashes."))
+        return False
+    target_runtime.mkdir(parents=True, exist_ok=True)
+    fd, tmp_xml = bounded_mkstemp(prefix=".raxbox-task-", suffix=".xml", dir=target_runtime)
+    try:
+        try:
+            os.write(fd, xml_text.encode("utf-16"))
+        finally:
+            os.close(fd)
+        if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                ["schtasks", "/Create", "/TN", task_name, "/XML", tmp_xml, "/F"],
+                check=False, capture_output=True, timeout=15, creationflags=no_win,
+            )
+            if res.returncode != 0 and tr_cmd and len(tr_cmd) <= 260:
+                res2 = subprocess.run(
+                    ["schtasks", "/Create", "/SC", "MINUTE", "/MO", "10",
+                     "/TN", task_name, "/TR", tr_cmd, "/F"],
+                    check=False, capture_output=True, timeout=15, creationflags=no_win,
+                )
+                if res2.returncode == 0:
+                    res = res2
+            if res.returncode != 0:
+                if not quiet:
+                    err = (res.stderr or res.stdout or b"").decode("gbk", "replace").strip()
+                    print(L(f"[watch] Windows 计划任务注册失败：{err}",
+                            f"[watch] Windows scheduled task registration failed: {err}"))
+                return False
+    except (OSError, subprocess.SubprocessError) as e:
+        if not quiet:
+            print(L(f"[watch] Windows 计划任务注册失败：{e}",
+                    f"[watch] Windows scheduled task registration failed: {e}"))
+        return False
+    finally:
+        try:
+            Path(tmp_xml).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    try:
+        _schtasks_sig_path(target_runtime).write_text(sig + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    if not quiet:
+        print(L(f"[watch] 已启用 Windows 计划任务 app.asar 更新自愈监听：{task_name}",
+                f"[watch] Enabled Windows scheduled task app.asar auto-heal watcher: {task_name}"))
+    return True
+
+
+def ensure_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
+                            task_name=SCHTASKS_TASK_NAME, quiet=True):
+    """幂等确保计划任务与当前路径一致。快路径会发 1 次只读存活探针（schtasks /Query；
+    schtasks 缺失时免探针按工件放行，v670 审查修复：探得任务被删才重装）。"""
+    is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if sys.platform != "win32" and not is_test_home:
+        return False
+    target_runtime, xml_text, sig, _ = _prepare_schtasks_spec(
+        asar_path=asar_path, runtime_path=runtime_path, python_exe=python_exe)
+    if not xml_text:
+        return False
+    sig_file = _schtasks_sig_path(target_runtime)
+    try:
+        if sig_file.is_file() and sig_file.read_text(encoding="utf-8").strip() == sig:
+            if schtasks_task_exists(task_name) is not False:
+                return True
+            # v670 审查修复：sig 在但任务被手动删除 → 掉到下面的重装，防自愈静默失效
+    except OSError:
+        pass
+    return install_schtasks_watcher(
+        asar_path=asar_path, runtime_path=target_runtime, python_exe=python_exe,
+        task_name=task_name, quiet=quiet)
+
+
+def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, quiet=False):
+    is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if sys.platform != "win32" and not is_test_home:
+        return True
+    sig_file = _schtasks_sig_path(runtime_path)
+    def _task_still_there():
+        if sys.platform != "win32":
+            return False   # 测试替身环境没有真实 schtasks，按不存在处理
+        try:
+            q = subprocess.run(["schtasks", "/Query", "/TN", task_name], check=False,
+                               capture_output=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return q.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return None   # 查询失败按未知处理，fail-closed 报失败
+
+    removed = False
+    # v670 合并 #769：保留其测试隔离门（POSIX 替身环境/NO_MONITOR 不真调 schtasks），
+    # 但弃用其 removed = had_sig 伪装语义——删除被拒且任务仍在时如实报失败
+    if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
+        try:
+            res = subprocess.run(
+                ["schtasks", "/Delete", "/TN", task_name, "/F"],
+                check=False, capture_output=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            removed = res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not removed:
+        still = _task_still_there()
+        if still is not False:   # 任务仍注册或查询不了 → 如实报失败（v670 审查修复：不再伪装成功，残留任务会周期性 heal 复活已删目录）
+            if not quiet:
+                print(L(f"[watch] 卸载 Windows 计划任务失败（任务仍注册或状态未知）：{task_name}；请手动删除后重试。",
+                        f"[watch] Failed to remove Windows scheduled task (still registered or unknown): {task_name}; remove it manually and retry."))
+            return False   # v670（R2）：sig 留在原地——此时删 sig 会让下次 SessionStart 的 ensure 把任务重装复活
+    try:
+        sig_file.unlink(missing_ok=True)   # 仅在确认任务已不在（或本就没有）后清 sig
+    except OSError:
+        pass
+    if not quiet:
+        if removed:
+            print(L(f"[watch] 已卸载 Windows 计划任务 app.asar 自愈监听：{task_name}",
+                    f"[watch] Removed Windows scheduled task app.asar watcher: {task_name}"))
+        else:
+            print(L("[watch] 未安装 Windows 计划任务 app.asar 自愈监听，无需清理。",
+                    "[watch] Windows scheduled task app.asar watcher is not installed."))
+    return True
+
+
+def schtasks_watcher_status(task_name=SCHTASKS_TASK_NAME):
+    is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if sys.platform != "win32" and not is_test_home:
+        print(L("[watch] 仅支持 Windows 平台。", "[watch] Windows only."))
+        return False
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Query", "/TN", task_name],
+            check=False, capture_output=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode == 0:
+            print(L(f"[watch] 已安装 Windows 计划任务：{task_name}",
+                    f"[watch] Installed Windows scheduled task: {task_name}"))
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print(L(f"[watch] 未安装 Windows 计划任务：{task_name}",
+            f"[watch] Windows scheduled task not installed: {task_name}"))
+    return False
+
+
+# ---------- Cross-Platform Unified Watcher Dispatch ----------
+
+def install_asar_watcher(asar_path=None, runtime_path=None, home_dir=None, quiet=False):
+    if sys.platform == "darwin":
+        return install_launchd_watcher(asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, quiet=quiet)
+    if sys.platform.startswith("linux"):
+        return install_systemd_watcher(asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, quiet=quiet)
+    if sys.platform == "win32":
+        return install_schtasks_watcher(asar_path=asar_path, runtime_path=runtime_path, quiet=quiet)
+    return False
+
+
+def ensure_asar_watcher(asar_path=None, runtime_path=None, home_dir=None, quiet=True):
+    if sys.platform == "darwin":
+        return ensure_launchd_watcher(asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, quiet=quiet)
+    if sys.platform.startswith("linux"):
+        return ensure_systemd_watcher(asar_path=asar_path, runtime_path=runtime_path, home_dir=home_dir, quiet=quiet)
+    if sys.platform == "win32":
+        return ensure_schtasks_watcher(asar_path=asar_path, runtime_path=runtime_path, quiet=quiet)
+    return False
+
+
+def remove_asar_watcher(home_dir=None, runtime_path=None, quiet=False):
+    if sys.platform == "darwin":
+        return remove_launchd_watcher(home_dir=home_dir, quiet=quiet)
+    if sys.platform.startswith("linux"):
+        return remove_systemd_watcher(home_dir=home_dir, quiet=quiet)
+    if sys.platform == "win32":
+        return remove_schtasks_watcher(runtime_path=runtime_path, quiet=quiet)
+    return True
+
+
+def asar_watcher_status(home_dir=None):
+    if sys.platform == "darwin":
+        return launchd_watcher_status(home_dir=home_dir)
+    if sys.platform.startswith("linux"):
+        return systemd_watcher_status(home_dir=home_dir)
+    if sys.platform == "win32":
+        return schtasks_watcher_status()
+    print(L(f"[watch] 当前平台暂不支持后台监听：{sys.platform}",
+            f"[watch] Background watcher is not supported on platform: {sys.platform}"))
+    return False
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    # standalone 运行（install.py/overlay_install.py 拉起时已 set_target()/set_runtime()，
-    # 不会带这两个参数）：命令行优先于对应环境变量；都没有时沿用模块级默认值。
-    # --asar 不猜自定义安装位置（按平台默认猜测，猜错即 FileNotFoundError）；
-    # --runtime 不对就算 --asar 对了也无济于事——install --finalize 要求 sidecar 记录的
-    # runtime 与当前 RUNTIME 一致（pending_tmp 的来源授权校验，二者各自 .resolve() 后比较，
-    # 不受符号链接影响），standalone 默认 RUNTIME=HERE（脚本所在目录），插件安装时 sidecar
-    # 记的却是运行时数据目录，两者不一致会被拒绝 "pending operation/runtime is no longer
-    # authorized"。两者均见文件顶部用法说明。
     asar_arg, args = _consume_flag_arg(args, "asar")
     asar_arg = asar_arg or os.environ.get("ZCODE_ASAR")
     if asar_arg:
@@ -2158,17 +3279,19 @@ def main(argv=None):
     runtime_arg, args = _consume_flag_arg(args, "runtime")
     runtime_arg = runtime_arg or os.environ.get("ZCODE_RUNTIME")
     if runtime_arg:
-        # 不用 .resolve()：各打印点原样回显当前 RUNTIME（见上方 install/check 的提示），
-        # 用户复制粘贴后必须字节级还原成同一个值——self_check() 用 RUNTIME 现算的
-        # INJECT_LINE 与 TMP 里已固化的内容做字面比较，不再重新 resolve；若这里 resolve，
-        # 符号链接路径上（如 macOS /var 对 /private/var）会生成不同字符串，白白通过授权
-        # 校验却自检失败。但 LOADER.as_uri() 要求绝对路径，手动输入相对路径会直接崩溃
-        # （提示本身回显的永远是绝对路径，不受影响）；os.path.abspath 只补全成绝对路径、
-        # 不跟随符号链接解析，对已是绝对路径的输入是纯粹的 no-op，两头都不破。
         set_runtime(os.path.abspath(os.path.expandvars(os.path.expanduser(runtime_arg))))
     cmd = args[0] if args else "check"
     if cmd == "install":
         return install(finalize="--finalize" in args[1:])
+    if cmd == "watch-heal":
+        watch_heal()
+        return True   # v670 审查后保留既有契约：watch-heal CLI 恒退出 0（tests/test_launchd_watcher 锁定），失败经状态文件与 /zusage-doctor 呈现
+    if cmd == "watch-install":
+        return install_asar_watcher()
+    if cmd == "watch-remove":
+        return remove_asar_watcher()
+    if cmd == "watch-status":
+        return asar_watcher_status()
     return {"remove": remove, "check": check}.get(cmd, check)()
 
 
