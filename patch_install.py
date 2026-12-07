@@ -2518,8 +2518,58 @@ def _target_user_writable_posix(target_asar):
     return p.is_file() and os.access(p, os.W_OK) and os.access(p.parent, os.W_OK)
 
 
+def schtasks_task_exists(task_name=SCHTASKS_TASK_NAME):
+    """真实查询计划任务是否仍注册（不读 sig 工件；v670 审查修复）。
+    返回 True/False；schtasks 不可用或查询失败返回 None（未知 → 调用方按工件维持现状）。
+    会被 SessionStart 的 ensure 快路径逐会话调用，超时收紧到 5s（常态百毫秒级）。"""
+    if not shutil.which("schtasks"):
+        return None
+    try:
+        res = subprocess.run(["schtasks", "/Query", "/TN", task_name], check=False,
+                             capture_output=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def launchd_watcher_alive(label=LAUNCHD_LABEL):
+    """launchctl print 探测 label 是否仍加载（v670 审查修复）；launchctl 不可用返回 None。"""
+    if not shutil.which("launchctl") or not hasattr(os, "getuid"):
+        return None
+    try:
+        res = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], check=False,
+                             capture_output=True, timeout=10)
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def systemd_watcher_alive(stem=SYSTEMD_UNIT_STEM, is_system=False):
+    """systemctl is-enabled 探测 .path 单元是否仍启用（v670 审查修复）；systemctl 不可用返回 None。
+    用户单元探为未启用时再探 system 侧（与 doctor 的双范围一致）。"""
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        cmd = ["systemctl", "is-enabled", f"{stem}.path"] if is_system else \
+            ["systemctl", "--user", "is-enabled", f"{stem}.path"]
+        res = subprocess.run(cmd, check=False, capture_output=True, timeout=10)
+        if res.returncode == 0:
+            return True
+        if not is_system:
+            res2 = subprocess.run(["systemctl", "is-enabled", f"{stem}.path"], check=False,
+                                  capture_output=True, timeout=10)
+            if res2.returncode == 0:
+                return True
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def ensure_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, label=LAUNCHD_LABEL, quiet=True):
-    """Idempotently ensure the launchd plist matches current paths/interpreter (0 subprocesses when unchanged)."""
+    """Idempotently ensure the launchd plist matches current paths/interpreter.
+    快路径（plist 与期望一致）会发 1 次只读存活探针（launchctl print；launchctl 缺失时免探针按工件放行，
+    v670 审查修复：探得已 unload 才重装），无写入子进程。"""
     is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
     if sys.platform != "darwin" and not is_test_home:
         return False
@@ -2534,7 +2584,9 @@ def ensure_launchd_watcher(asar_path=None, runtime_path=None, home_dir=None, lab
         asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, label=label)
     try:
         if plist.is_file() and plist.read_text(encoding="utf-8") == expected_xml:
-            return True
+            if launchd_watcher_alive(label=label) is not False:
+                return True
+            # v670 审查修复：plist 在但 label 已被手动 unload → 掉到下面的重装，防自愈静默失效
     except OSError:
         pass
     return install_launchd_watcher(
@@ -2634,7 +2686,7 @@ def build_systemd_units(asar_path, runtime_path, python_exe=None, script_path=No
     for cand in (str(Path(py).parent), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
         if cand and cand not in path_parts:
             path_parts.append(cand)
-    path_env = ":".join(path_parts).replace("%", "%%")
+    path_env = ":".join(path_parts)   # v670 审查修复：% 转义只由 _systemd_quote 做一次（Environment 行），这里再 replace 会落成字面 %%
     asar_unit_val = asar_str.replace("%", "%%")
     parent_unit_val = parent_dir.replace("%", "%%")
 
@@ -2765,6 +2817,8 @@ def install_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None, st
 
 def ensure_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None,
                            stem=SYSTEMD_UNIT_STEM, quiet=True, sys_unit_dir=None):
+    """幂等确保 systemd 单元与当前路径一致。快路径会发 1 次只读存活探针
+    （systemctl is-enabled；systemctl 缺失时免探针按工件放行，v670 审查修复：探得已 disable 才重装）。"""
     is_test_home = home_dir is not None or bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
     if not sys.platform.startswith("linux") and not is_test_home:
         return False
@@ -2780,13 +2834,15 @@ def ensure_systemd_watcher(asar_path=None, runtime_path=None, home_dir=None,
             return True
         if target_asar.exists() and not _target_user_writable_posix(target_asar):
             return False
-    path_file, svc_file, _, path_txt, svc_txt = _prepare_systemd_spec(
+    path_file, svc_file, is_sys, path_txt, svc_txt = _prepare_systemd_spec(
         asar_path=target_asar, runtime_path=runtime_path, home_dir=home_dir, stem=stem)
     try:
         if (path_file.is_file() and svc_file.is_file()
                 and path_file.read_text(encoding="utf-8") == path_txt
                 and svc_file.read_text(encoding="utf-8") == svc_txt):
-            return True
+            if systemd_watcher_alive(stem=stem, is_system=bool(is_sys)) is not False:
+                return True
+            # v670 审查修复：unit 文件在但已被 disable --now → 掉到下面的重装
     except OSError:
         pass
     return install_systemd_watcher(
@@ -3076,6 +3132,8 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
 
 def ensure_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
                             task_name=SCHTASKS_TASK_NAME, quiet=True):
+    """幂等确保计划任务与当前路径一致。快路径会发 1 次只读存活探针（schtasks /Query；
+    schtasks 缺失时免探针按工件放行，v670 审查修复：探得任务被删才重装）。"""
     is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
     if sys.platform != "win32" and not is_test_home:
         return False
@@ -3086,7 +3144,9 @@ def ensure_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
     sig_file = _schtasks_sig_path(target_runtime)
     try:
         if sig_file.is_file() and sig_file.read_text(encoding="utf-8").strip() == sig:
-            return True
+            if schtasks_task_exists(task_name) is not False:
+                return True
+            # v670 审查修复：sig 在但任务被手动删除 → 掉到下面的重装，防自愈静默失效
     except OSError:
         pass
     return install_schtasks_watcher(
@@ -3099,12 +3159,20 @@ def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, qui
     if sys.platform != "win32" and not is_test_home:
         return True
     sig_file = _schtasks_sig_path(runtime_path)
-    had_sig = sig_file.exists()
-    try:
-        sig_file.unlink(missing_ok=True)
-    except OSError:
-        pass
-    removed = had_sig
+    def _task_still_there():
+        if sys.platform != "win32":
+            return False   # 测试替身环境没有真实 schtasks，按不存在处理
+        try:
+            q = subprocess.run(["schtasks", "/Query", "/TN", task_name], check=False,
+                               capture_output=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return q.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return None   # 查询失败按未知处理，fail-closed 报失败
+
+    removed = False
+    # v670 合并 #769：保留其测试隔离门（POSIX 替身环境/NO_MONITOR 不真调 schtasks），
+    # 但弃用其 removed = had_sig 伪装语义——删除被拒且任务仍在时如实报失败
     if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
         try:
             res = subprocess.run(
@@ -3112,9 +3180,20 @@ def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, qui
                 check=False, capture_output=True, timeout=15,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            removed = (res.returncode == 0) or had_sig
+            removed = res.returncode == 0
         except (OSError, subprocess.SubprocessError):
             pass
+    if not removed:
+        still = _task_still_there()
+        if still is not False:   # 任务仍注册或查询不了 → 如实报失败（v670 审查修复：不再伪装成功，残留任务会周期性 heal 复活已删目录）
+            if not quiet:
+                print(L(f"[watch] 卸载 Windows 计划任务失败（任务仍注册或状态未知）：{task_name}；请手动删除后重试。",
+                        f"[watch] Failed to remove Windows scheduled task (still registered or unknown): {task_name}; remove it manually and retry."))
+            return False   # v670（R2）：sig 留在原地——此时删 sig 会让下次 SessionStart 的 ensure 把任务重装复活
+    try:
+        sig_file.unlink(missing_ok=True)   # 仅在确认任务已不在（或本就没有）后清 sig
+    except OSError:
+        pass
     if not quiet:
         if removed:
             print(L(f"[watch] 已卸载 Windows 计划任务 app.asar 自愈监听：{task_name}",
@@ -3206,7 +3285,7 @@ def main(argv=None):
         return install(finalize="--finalize" in args[1:])
     if cmd == "watch-heal":
         watch_heal()
-        return True
+        return True   # v670 审查后保留既有契约：watch-heal CLI 恒退出 0（tests/test_launchd_watcher 锁定），失败经状态文件与 /zusage-doctor 呈现
     if cmd == "watch-install":
         return install_asar_watcher()
     if cmd == "watch-remove":

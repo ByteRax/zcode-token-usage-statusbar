@@ -2399,14 +2399,17 @@ def doctor(runtime, pi):
             add("OK", "自愈状态", "正常（无待处理失败）")
 
         registered = False
-        if sys.platform == "darwin" and hasattr(pi, "launchd_plist_path"):
-            registered = pi.launchd_plist_path().is_file()
-        elif sys.platform.startswith("linux") and hasattr(pi, "systemd_unit_paths"):
+        if sys.platform == "darwin" and hasattr(pi, "launchd_watcher_alive"):
+            alive = pi.launchd_watcher_alive()   # v670 审查修复：doctor 查任务实存，工件在场但已 unload 不再假报已就绪
+            registered = bool(alive) if alive is not None else pi.launchd_plist_path().is_file()
+        elif sys.platform.startswith("linux") and hasattr(pi, "systemd_watcher_alive"):
+            alive = pi.systemd_watcher_alive()
             u_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=False)
             s_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=True)
-            registered = u_path.is_file() or s_path.is_file()
-        elif sys.platform == "win32":
-            registered = (runtime / "asar-watcher-task.sha256").is_file()
+            registered = bool(alive) if alive is not None else (u_path.is_file() or s_path.is_file())
+        elif sys.platform == "win32" and hasattr(pi, "schtasks_task_exists"):
+            alive = pi.schtasks_task_exists()
+            registered = bool(alive) if alive is not None else (runtime / "asar-watcher-task.sha256").is_file()
         add("OK", "自愈监听", "已就绪" if registered else "未注册（可用 install.py --watch 或 /install-overlay 启用）")
         add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")
 

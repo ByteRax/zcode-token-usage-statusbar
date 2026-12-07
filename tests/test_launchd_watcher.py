@@ -64,21 +64,22 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertIn("/opt/homebrew/bin", path_parts)
         self.assertIn("/usr/bin", path_parts)
 
+    @unittest.skipUnless(os.name == "posix", "fallback /bin/sh 链只在 POSIX 实跑（v670 审查修复：从 plist 用例拆出显式留痕，Windows 不再静默缩水）")
+    def test_launchd_fallback_shell_runs_system_python(self):
         # Verify fallback shell command runs system/PATH python3 when primary $1 disappears
-        if os.name == "posix":
-            marker = self.root / "fallback-ran.txt"
-            stub = self.root / "stub_patch.py"
-            stub.write_text(
-                f"import pathlib, sys\npathlib.Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]), encoding='utf-8')\n",
-                encoding="utf-8",
-            )
-            dead_py = str(self.root / "dead-preinstalled-tools" / "bin" / "python3")
-            fallback_xml = self.pi.build_launchd_plist(
-                self.asar, self.runtime, python_exe=dead_py, script_path=stub)
-            fb_args = plistlib.loads(fallback_xml.encode("utf-8"))["ProgramArguments"]
-            res = subprocess.run(fb_args, check=False, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn("watch-heal", marker.read_text(encoding="utf-8"))
+        marker = self.root / "fallback-ran.txt"
+        stub = self.root / "stub_patch.py"
+        stub.write_text(
+            f"import pathlib, sys\npathlib.Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        dead_py = str(self.root / "dead-preinstalled-tools" / "bin" / "python3")
+        fallback_xml = self.pi.build_launchd_plist(
+            self.asar, self.runtime, python_exe=dead_py, script_path=stub)
+        fb_args = plistlib.loads(fallback_xml.encode("utf-8"))["ProgramArguments"]
+        res = subprocess.run(fb_args, check=False, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("watch-heal", marker.read_text(encoding="utf-8"))
 
     def test_watch_heal_respects_optout_marker(self):
         (self.runtime / self.pi.OPTOUT_MARKER_NAME).write_text("optout\n", encoding="utf-8")
@@ -192,7 +193,8 @@ class LaunchdWatcherTests(unittest.TestCase):
 
     def test_ensure_launchd_watcher_idempotent_and_refreshes_stale_plist(self):
         fake_ok = mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch.object(self.pi.subprocess, "run", return_value=fake_ok) as m_run:
+        with mock.patch.object(self.pi.subprocess, "run", return_value=fake_ok) as m_run, \
+             mock.patch.object(self.pi, "launchd_watcher_alive", return_value=True):
             self.assertTrue(self.pi.ensure_launchd_watcher(self.asar, self.runtime, home_dir=self.home))
             first_calls = m_run.call_count
             # Second call with identical inputs does 0 subprocess calls
@@ -204,6 +206,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertTrue(self.pi.ensure_launchd_watcher(self.asar, self.runtime, home_dir=self.home))
             self.assertIn(str(self.asar), plist.read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(sys.platform == "darwin", "launchd sudo 安装链（pwd/getpwnam/chown）只在 macOS 实跑")
     def test_sudo_install_uses_real_user_gui_domain_and_chown(self):
         fake_ok = mock.Mock(returncode=0, stdout="", stderr="")
         fake_pw = mock.Mock(pw_uid=502, pw_gid=20)
@@ -240,7 +243,8 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertFalse(is_sys)
         self.assertTrue(path_file.is_file())
         self.assertTrue(svc_file.is_file())
-        with mock.patch.object(self.pi, "install_systemd_watcher") as m_reinstall:
+        with mock.patch.object(self.pi, "install_systemd_watcher") as m_reinstall, \
+             mock.patch.object(self.pi, "systemd_watcher_alive", return_value=True):
             self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, home_dir=self.home))
             m_reinstall.assert_not_called()
         self.assertTrue(self.pi.systemd_watcher_status(home_dir=self.home))
@@ -280,17 +284,44 @@ class LaunchdWatcherTests(unittest.TestCase):
 
         fake_ok = mock.Mock(returncode=0, stdout=b"", stderr=b"")
         with mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}), \
-             mock.patch.object(self.pi.subprocess, "run", return_value=fake_ok) as m_run:
+             mock.patch.object(self.pi.subprocess, "run", return_value=fake_ok) as m_run, \
+             mock.patch.object(self.pi, "schtasks_task_exists", return_value=True):
             self.assertTrue(self.pi.ensure_schtasks_watcher(
                 self.asar, self.runtime, python_exe=console_py, quiet=True))
             self.assertEqual(m_run.call_count, 1)
-            # Second ensure hits SHA-256 signature cache -> 0 schtasks subprocess calls
+            # Second ensure hits SHA-256 signature cache -> 0 write-path schtasks calls（v670 存活探针已打桩，不计数）
             self.assertTrue(self.pi.ensure_schtasks_watcher(
                 self.asar, self.runtime, python_exe=console_py, quiet=True))
             self.assertEqual(m_run.call_count, 1)
             self.assertTrue(self.pi.schtasks_watcher_status())
             self.assertTrue(self.pi.remove_schtasks_watcher(runtime_path=self.runtime, quiet=True))
             self.assertFalse(self.pi._schtasks_sig_path(self.runtime).exists())
+
+    def test_remove_schtasks_reports_failure_when_task_survives(self):
+        # v670 审查修复：/Delete 被拒且任务仍注册时如实返回 False（不再伪装成功，
+        # 否则残留任务每 10 分钟 heal 一次、RUNTIME.mkdir 会复活刚 rmtree 的数据目录）
+        denied = mock.Mock(returncode=1, stdout=b"", stderr=b"access denied")
+        alive = mock.Mock(returncode=0, stdout=b"task\n", stderr=b"")
+        with mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[denied, alive]):
+            self.assertFalse(self.pi.remove_schtasks_watcher(runtime_path=self.runtime, quiet=True))
+
+    def test_ensure_schtasks_reinstalls_when_task_deleted_but_sig_remains(self):
+        # v670 审查修复：sig 工件在而任务已被手动删除 → ensure 必须重装而非假报已就绪
+        py_dir = self.root / "Python312b"
+        py_dir.mkdir()
+        (py_dir / "python.exe").write_bytes(b"MZ-console")
+        real_pyw = py_dir / "pythonw.exe"
+        real_pyw.write_bytes(b"MZ-windowless")
+        fake_ok = mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        with mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}), \
+             mock.patch.object(self.pi.subprocess, "run", return_value=fake_ok) as m_run, \
+             mock.patch.object(self.pi, "schtasks_task_exists", return_value=False):
+            self.assertTrue(self.pi.ensure_schtasks_watcher(
+                self.asar, self.runtime, python_exe=py_dir / "python.exe", quiet=True))
+            self.assertTrue(self.pi.ensure_schtasks_watcher(
+                self.asar, self.runtime, python_exe=py_dir / "python.exe", quiet=True))
+            self.assertEqual(m_run.call_count, 2)   # 第二次 ensure 因任务探得不存在而重装
 
     def test_windows_pending_file_lock_and_null_stdio_safety(self):
         # Simulate Windows pythonw.exe (stdout/stderr is None) + locked app.asar leaving TMP staged
@@ -333,6 +364,7 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertTrue(res)
         self.assertEqual(m_heal.call_count, 1)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "systemd 非 root 行为（geteuid 语义）只在 Linux 实跑")
     def test_linux_nonroot_skips_when_system_unit_present_and_warns_on_remove(self):
         fake_etc = self.root / "etc_systemd_system"
         fake_etc.mkdir()
@@ -383,7 +415,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertEqual(self.pi._current_win_userid(), "")
 
         # XML import blocked -> falls back to /SC MINUTE /MO 10 when command fits <= 260 chars
-        with tempfile.TemporaryDirectory(dir="/tmp") as short_base:
+        with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as short_base:   # v670 审查修复：/tmp 在 Windows 不存在（WinError 3），改平台临时目录
             sb = Path(short_base)
             short_pyw = sb / "pythonw.exe"
             short_pyw.write_bytes(b"MZ")
@@ -410,6 +442,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertFalse(self.pi.launchd_watcher_status(home_dir=self.home))
 
+    @unittest.skipUnless(os.name == "posix", "launchd 安装在非 POSIX 平台门下本就不启用，隔离断言只在 POSIX 有意义（v670 随批顺修 #769 用例的 Windows ERROR）")
     def test_redirected_home_or_no_monitor_never_calls_real_launchctl(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.home), "ZUSAGE_NO_MONITOR": "1"}), \
              mock.patch.object(self.pi.subprocess, "run", side_effect=AssertionError("must not call launchctl in isolated test home")):

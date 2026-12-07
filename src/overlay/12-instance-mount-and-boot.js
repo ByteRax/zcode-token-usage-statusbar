@@ -1498,7 +1498,7 @@
         try { zuSettingsCoord.deactivate(settingsOwnerId); } catch (eDeact) { }
       }
       if (typeof epTestStop === "function") epTestStop();
-      if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancel) { try { __perfDiag.cancel(); } catch (e) { } }
+      if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }   /* v670：只取消本实例武装的采样，不掐别人 */
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();

@@ -3620,7 +3620,8 @@
       if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
       return true;
     }
-    function syncPerfDiagRow() {
+    var __perfDiagOwner = "pd" + Math.floor(Math.random() * 1e9);   /* v670：本实例的体检属主令牌（dispose 只取消自己武装的采样） */
+    function syncPerfDiagRow() {   /* v670：设置面板「性能体检」行——武装/复制/状态显示 */
       if (typeof __perfDiag === "undefined" || !__perfDiag || !panel.querySelector) return;
       try {
         var pdRow = panel.querySelector("[data-zu-perf-diag]");
@@ -3642,12 +3643,14 @@
           pdStat.className = "pnote";
           pdStat.style.margin = "0";
           pdArmBtn.addEventListener("click", function () {
-            __perfDiag.arm();
+            __perfDiag.arm(__perfDiagOwner);   /* v670：记属主令牌 */
             pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
           });
-          pdCopyBtn.addEventListener("click", function () {
-            var ok = __perfDiag.copySummary();
-            pdStat.textContent = ok ? L("已复制脱敏摘要", "Summary copied") : L("尚无体检数据", "No result yet");
+          pdCopyBtn.addEventListener("click", function () {   /* v670：copySummary 对异步 writeText 回 Promise，两头都接、拒绝如实报未复制 */
+            var pdDone = function (v) { pdStat.textContent = v ? L("已复制脱敏摘要", "Summary copied") : L("尚无体检数据", "No result yet"); };
+            var pdRv = __perfDiag.copySummary();
+            if (pdRv && typeof pdRv.then === "function") pdRv.then(pdDone, function () { pdDone(false); });
+            else pdDone(pdRv);
           });
           pdRow.appendChild(pdArmBtn);
           pdRow.appendChild(pdCopyBtn);
@@ -3659,7 +3662,7 @@
           var res = __perfDiag.getResult ? __perfDiag.getResult() : null;
           if (st.running) pdStat.textContent = L("正在后台采样 10s…", "Sampling 10s in background…");
           else if (st.armed) pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
-          else if (res) pdStat.textContent = L("最近体检：", "Last checkup: ") + res.verdict + " (P95 " + res.p95Ms + "ms)";
+          else if (res) pdStat.textContent = L("最近体检：", "Last checkup: ") + (res.verdict === "nodata" ? L("无数据（窗口无帧）", "no data (no frames)") : res.verdict) + " (P95 " + res.p95Ms + "ms)";   /* v670：无帧样本如实显示 */
         }
       } catch (ePd) { }
     }
