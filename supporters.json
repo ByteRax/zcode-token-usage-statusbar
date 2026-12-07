@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "revision": 6,
-  "updatedAt": "2026-12-07T19:11:39Z",
+  "revision": 8,
+  "updatedAt": "2026-12-07T19:50:30Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
       "anonymous": false,
       "name": "GrowlR",
-      "month": "2026-12",
+      "month": "2026-12-08",
       "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp"
     },
     {
       "id": "99e16fff-c125-4edd-81f1-840fc1087d34",
       "anonymous": false,
       "name": "梁舜尧",
-      "month": "2026-12",
+      "month": "2026-12-08",
       "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/liangshunyao.webp"
     }
   ]
