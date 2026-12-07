@@ -184,7 +184,7 @@ class PluginPackageTests(unittest.TestCase):
         # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
         # 87 = 86 + 05-session-assets-menu.js（会话资源中心右键入口，specs/session-assets-invoke.md §3）
         # 88 = 87（fork/main 基线，含 session-assets P2 菜单分片） + 05-contact-support-assets.js（联系与支持弹窗内嵌二维码资产，specs/contact-support.md）
-        self.assertEqual(len(parts), 88)
+        self.assertEqual(len(parts), 89)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

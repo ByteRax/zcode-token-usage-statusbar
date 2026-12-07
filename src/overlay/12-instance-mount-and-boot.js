@@ -1498,6 +1498,7 @@
         try { zuSettingsCoord.deactivate(settingsOwnerId); } catch (eDeact) { }
       }
       if (typeof epTestStop === "function") epTestStop();
+      if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancel) { try { __perfDiag.cancel(); } catch (e) { } }
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
@@ -1798,6 +1799,8 @@
       } catch (e) { FATAL.statsWakeErr = String(e); }
     }, 300);
   }
-/* 产物末尾以 `})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
+/* 产物末尾以 `//# sourceURL=zusage-overlay.js
+})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
  * 需要访问闭包内 state 与 renderAll；12 是最后一个分片，必须保留该收尾。 */
+//# sourceURL=zusage-overlay.js
 })();

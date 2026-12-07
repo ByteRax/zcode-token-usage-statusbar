@@ -3667,6 +3667,7 @@
       }
       previousPanelFocus = null;
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页关闭后若无其他兴趣源则停采样（签名不变零开销；typeof 守卫兼容切片沙箱）
+      if (typeof __perfDiag !== "undefined" && __perfDiag && typeof __perfDiag.onChatView === "function") { try { __perfDiag.onChatView(); } catch (ePdClose) { } }
     }
     panel.addEventListener("scroll", syncSettingsScroll, true);
     panel.addEventListener("scroll", function () { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); }, true);

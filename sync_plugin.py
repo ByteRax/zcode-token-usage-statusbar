@@ -50,6 +50,12 @@ FILES = [
     "pending_zip_patch.py", "resmon_tool.py",
 ]
 
+# 历史已退役运行文件清单（升级清理参考，严禁与 FILES / PLUGIN_ONLY_FILES 重叠）
+OBSOLETE_RUNTIME_FILES = (
+    "finalize_if_closed.py",
+    "mobile_relay_patch.py",
+)
+
 # 仅存在于插件目录内、随 Release ZIP 一起分发的文件
 PLUGIN_ONLY_FILES = (
     "overlay_install.py",
