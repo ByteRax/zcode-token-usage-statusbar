@@ -8,14 +8,17 @@ const realSysmon = require("../sysmon-client.cjs");
 const { sliceInject } = require("./helpers/overlay-extract.cjs");
 const nodeFs = require("node:fs");
 
-/* 资源中心主进程冷文件接线单测：
+/* 资源中心主进程接线单测（resmon-* 实现在 domain-resmon.cjs，sysmon / Fastfetch 接线仍在内核）：
  *  - V2 多窗需求合并（unionRc 并集覆盖「最后加入窗口」残留）与按窗协商下发（proto!==2 剥 v2）；
  *  - resmon-* pluginRequest 动作：入参逐字段校验（非法零副作用）、诊断日志（脱敏/轮转/预算与保留
  *    清理六条纪律）、报告落盘固定文件名、外部 lagfix 只读检测（未知项 null）、lagfix settings 只读迁移；
  *  - serve 常驻子进程 track/untrack 接线；sweep/destroy 钩子对协商记录的同步清理。
  * fs 一律为内存替身：不写真实磁盘，夹具直接控制 size/mtime/符号链接。 */
 
-const BIG_SLICE = sliceInject("function pushSysmonTo(wc, frame) {", "\n/* ---------- v202 更新日志");
+/* 资源中心诊断的实现已迁入 resmon 域（domain-resmon.cjs）：内核段只剩 sysmon、Fastfetch IPC 与稳定路由，
+ * 域文件正文（跳过绑定行）拼在后面——域里的 handleResmonRequest 覆盖内核的同名路由，沙箱直接驱动域实现。 */
+const BIG_SLICE = sliceInject("function pushSysmonTo(wc, frame) {", "\n/* ---------- v202 更新日志")
+  + "\n" + sliceInject("const RESMON_LOG_BUDGETS = [20, 50, 100, 200];", "\nmodule.exports = { id:", { file: "domain-resmon.cjs" });
 const SWEEP_SLICE = sliceInject("let sysmonPruned = false;", "if (sysmonPruned) sysmonSyncSubscribed();", { includeEnd: true });
 const DESTROY_SLICE = sliceInject("windowQuotaSelections.delete(wc.id);", "if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();", { includeEnd: true });
 /* startResident 实现在常驻查询泵域（domain-stats-pump.cjs）：切片尾是它后面的统一查询入口注释 */
@@ -184,6 +187,9 @@ function makeSandbox(opts = {}) {
     sysmonSubs: new Map(), sysmonConfigs: new Map(), sysmonPaths: new Map(),
     sysmonAdmittedPaths: [], sysmonClient: null, sysmonSubMeta: null, sysmonRcProto: new Map(),
     loadedHashes: {}, HERE: "/rt", fs: fsImpl, path: pathModule,
+    originalFs: opts.originalFs || null,   // resmon 域经绑定拿到的名字：Electron 原生 fs（沙箱按用例注入；普通 Node 下为 null）
+    sysmonClientNow: () => sb.sysmonClient,   // 采样器实例由内核持有，域经取值函数现读
+    scope: { releaseChild() {} },   // 代际作用域（取消探针后出册）：切片单测里不跟踪子进程
     Buffer, JSON, Date: opts.Date || Date, Math, Object, Array, Map, Set, Promise, Number, String, Boolean, Error, RegExp,
     setTimeout, clearTimeout,
     process: Object.assign({ platform: "darwin", resourcesPath: "/fake/Resources", pid: 4321 }, opts.process),

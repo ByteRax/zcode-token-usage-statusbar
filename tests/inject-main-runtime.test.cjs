@@ -15,6 +15,7 @@ const source = mainRuntime.readRuntimeModule("inject-main.cjs");
 const FX = process.platform === "win32" ? path.resolve(path.sep, "fixture") : "/fixture";
 const HOST_URL = require("node:url").pathToFileURL(path.join(FX, "resources", "index.html")).href;
 const RT = path.join(FX, "runtime");
+const RESMON_LOG_DIR = path.join(RT, "resmon-log");   // 资源中心诊断日志目录（resmon 域只往这里写白名单文件）
 const DOMAIN = path.join(RT, "domain-git.cjs");
 const REAL = mainRuntime.readRuntimeModule(DOMAIN);
 const sha = mainRuntime.sha256;
@@ -40,6 +41,7 @@ function harness(t, opts = {}) {
   const appHandlers = new Map();   // app.on 登记的监听（web-contents-created 等）：用例按需触发
   const ipcMain = new EventEmitter();   // 宿主 IPC 发射器：窗口事实的监听登记在这里（换代前后按名清点，防重复注册）
   const state = { busy: false, config: "{}", hidden: false, domain: opts.domain || REAL, holdStatus: 0, holdRevparse: 0, held: [], mtimes: {}, livePids: new Set([4242]),
+    platform: "", hwnd: 0, powershell: [],   // resmon 域的 Windows 消息泵探针：平台可冒充、窗口可给原生句柄、探针子进程可挂住
     domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
   const enoent = (p) => Object.assign(new Error("ENOENT: " + p), { code: "ENOENT" });
@@ -67,6 +69,8 @@ function harness(t, opts = {}) {
     },
     lstatSync: (file) => {
       const key = String(file);
+      if (key === RESMON_LOG_DIR) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false };   // 诊断日志目录与日志文件：清理与状态统计按「普通文件 + 字节数」认
+      if (key.startsWith(RESMON_LOG_DIR + path.sep) && files.has(key)) return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: Buffer.byteLength(files.get(key)) };
       if (key === DOMAIN || files.has(key) || state.domains[key]) return { isFile: () => true, isDirectory: () => false };
       throw enoent(key);
     },
@@ -86,6 +90,7 @@ function harness(t, opts = {}) {
     writeSync: (fd, data) => { files.set(fds.get(fd), String(data)); },
     closeSync: (fd) => { fds.delete(fd); },
     writeFileSync: (file, data) => { files.set(typeof file === "number" ? fds.get(file) : String(file), String(data)); },
+    appendFileSync: (file, data) => { const key = String(file); files.set(key, (files.get(key) || "") + String(data)); },
     renameSync: (from, to) => { files.set(String(to), files.get(String(from))); files.delete(String(from)); },
     unlinkSync: (file) => { if (!files.delete(String(file))) throw enoent(file); },
     watch: (dir, o, fn) => { const w = { dir, opts: o || {}, fn, closed: 0, on() {}, close() { this.closed++; } }; watches.push(w); return w; },
@@ -94,7 +99,8 @@ function harness(t, opts = {}) {
   const sandbox = {
     __dirname: RT, console: { error: (...a) => logs.push(a.join(" ")) }, Buffer,
     // process.kill 替身（锁协议的持有者存活判定）：state.livePids 里的 pid 存活，其余 ESRCH
-    process: { resourcesPath: path.join(FX, "resources"), execPath: process.execPath, pid: 4242, uptime: () => 1, env: {}, platform: process.platform,
+    process: { resourcesPath: path.join(FX, "resources"), execPath: process.execPath, pid: 4242, uptime: () => 1, env: {},
+      get platform() { return state.platform || process.platform; },   // 按需读：resmon 域的 Windows 探针用例启动后再冒充平台
       kill: (pid) => { if (state.livePids.has(pid)) return true; throw Object.assign(new Error("ESRCH"), { code: "ESRCH" }); } },
     module: { exports: {} },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; },
@@ -109,7 +115,11 @@ function harness(t, opts = {}) {
       if (name === "electron") return {
         app: { getPath: () => path.join(FX, "home"), on(ev, fn) { if (!appHandlers.has(ev)) appHandlers.set(ev, []); appHandlers.get(ev).push(fn); } },
         // 宿主窗口句柄：内核要求 BrowserWindow 是函数且带 fromWebContents；窗口可见性由 state.hidden 驱动
-        BrowserWindow: Object.assign(function BrowserWindow() { }, { fromWebContents: () => ({ isVisible: () => !state.hidden, isMinimized: () => false, isFocused: () => !state.hidden, on() {} }) }),
+        BrowserWindow: Object.assign(function BrowserWindow() { }, {
+          getAllWindows: () => [],
+          fromWebContents: () => ({ isVisible: () => !state.hidden, isMinimized: () => false, isFocused: () => !state.hidden, on() {},
+            getNativeWindowHandle: () => { if (!state.hwnd) return null; const b = Buffer.alloc(8); b.writeInt32LE(state.hwnd, 0); return b; } }),   // 探针取窗口句柄（int32 读数）
+        }),
         webContents: { getAllWebContents: () => windows }, ipcMain,
       };
       if (name === "child_process") return {
@@ -121,6 +131,10 @@ function harness(t, opts = {}) {
         },
         execFile(cmd, args, o, cb) {
           execs.push({ cmd, args });
+          if (String(cmd).includes("powershell")) {   // Windows 消息泵探针（resmon 域）：回调按需挂住，交出可 kill 的句柄
+            const child = new EventEmitter(); child.killed = 0; child.kill = () => { child.killed++; return true; };
+            state.powershell.push({ cmd, args, child, cb }); return child;
+          }
           if (args.includes("--ack-restart")) { acks.push(JSON.parse(args[3])); cb(null, "", ""); return; }
           if (args.includes("status") && state.holdStatus > 0) { state.holdStatus--; state.held.push(cb); return; }   // 模拟旧代在途的 git 子进程
           if (args.includes("rev-parse") && state.holdRevparse > 0) { state.holdRevparse--; state.held.push(cb); return; }   // 模拟旧代在途的元数据解析
@@ -145,7 +159,9 @@ function harness(t, opts = {}) {
       throw new Error(name);
     },
   };
-  vm.runInNewContext(source, sandbox);
+  const text = opts.kernelPatch ? source.replace(opts.kernelPatch[0], opts.kernelPatch[1]) : source;   // 按用例把引导层的某一行改坏（证明域的自检拦得住）
+  if (opts.kernelPatch) assert.notEqual(text, source, "夹具锚点：内核补丁没命中");
+  vm.runInNewContext(text, sandbox);
   const api = sandbox.module.exports.__zusageTest;
   const flush = async (n = 4, ms = 0) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, ms)); };
   const ev = () => api.mainRuntimeEvidence();
@@ -1426,6 +1442,236 @@ test("[stats-pump] a domain missing or broken in the runtime directory is disabl
   await d.flush();
   assert.deepEqual(frames(wc).map((f) => f.today.requests), [3], "补上域文件后泵在原进程里开始服务");
   assert.equal(d.acks[d.acks.length - 1][PUMP_FILE], sha(PUMP), "上线提交后销账带域字节摘要");
+});
+
+/* ---------- resmon 域：资源中心诊断（日志 / 报告 / lagfix 检测 / Windows 探针；请求经内核稳定路由，排水超时推迟） ---------- */
+const RM = mainRuntime.readRuntimeModule("domain-resmon.cjs");
+const RM_BUDGETS = "const RESMON_LOG_BUDGETS = [20, 50, 100, 200];";
+assert.equal(RM.split(RM_BUDGETS).length, 2, "夹具锚点：日志预算白名单");
+const RM2 = RM.replace(RM_BUDGETS, "const RESMON_LOG_BUDGETS = [20, 50, 100];");   // 业务改动：预算档 200 不再合法（经回执可观察）
+const RM_NAME_RE = "const m = /^resmon-(\\d{8})\\.jsonl(\\.\\d+)?$/.exec(name);";
+assert.equal(RM.split(RM_NAME_RE).length, 2, "夹具锚点：日志文件名白名单");
+const RM_BAD_NAMES = RM.replace(RM_NAME_RE, "const m = /^never-(\\d{8})\\.jsonl(\\.\\d+)?$/.exec(name);");   // 坏候选：白名单解析器认不得合法文件名（清理与状态统计都会失明）
+const RM_FILE = "domain-resmon.cjs";
+const rmRequest = (wc, requestId, req) => wc.requests.push(Object.assign({ requestId }, req));
+const rmReply = (wc, id) => parseReply(noteReplies(wc, id)[0]);
+const rmLogFiles = (h) => [...h.files.keys()].filter((k) => k.startsWith(RESMON_LOG_DIR + path.sep));
+const firePowershell = (h, i, err, stdout) => { const x = h.state.powershell[i]; x.cb(err, stdout || "", ""); x.child.emit("close", 0); };   // 回调 + 进程退出（作用域据此出册）
+const RM_BUSY = Object.assign({}, IDLE, { children: 1, operations: 1 });
+
+test("[resmon] renderer requests reach the domain through the unchanged kernel route; a deployed swap changes behaviour in the same process and the log configuration carries over", async (t) => {
+  const h = harness(t);
+  assert.equal(h.acks[0][RM_FILE], sha(RM), "启动销账带的是实际装配的域字节摘要");
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-1", { action: "resmon-log-config", enabled: true, budgetMB: 200, retentionDays: 14 });
+  rmRequest(wc, "rm-2", { action: "resmon-log-append", lines: ["step done", "visit https://example.com", "path /Users/alice/x"] });
+  rmRequest(wc, "rm-3", { action: "resmon-log-status" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-1"), { ok: true, log: { enabled: true, bytes: 0, files: 0, dropped: 0, budgetMB: 200, retentionDays: 14 }, id: "rm-1" });
+  assert.deepEqual(rmReply(wc, "rm-2"), { ok: true, written: 2, dropped: 1, id: "rm-2" }, "带 URL 的整行丢弃，其余两行落盘");
+  const body = "step done\npath <path>\n";
+  assert.equal(rmLogFiles(h).length, 1, "只写运行目录 resmon-log/ 下唯一的白名单文件");
+  assert.equal(h.files.get(rmLogFiles(h)[0]), body, "绝对路径落盘前替换成占位符（内核的 resmonScrubPaths 经依赖交给域，两边同一份实现）");
+  assert.deepEqual(rmReply(wc, "rm-3"), { ok: true, enabled: true, bytes: Buffer.byteLength(body), files: 1, dropped: 1, budgetMB: 200, retentionDays: 14, id: "rm-3" });
+  assert.deepEqual(h.group("resmon").resources, IDLE, "同步请求：不留定时器、子进程与监听");
+
+  const instance = h.ev().runtimeInstanceId;
+  const manifest = h.deployGroup("resmon", { [RM_FILE]: RM2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("resmon");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.ev().identity.pid, 4242, "同一主进程 PID");
+  assert.equal(h.group("git").generation, 1, "其它域不受牵动");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.api.hotModuleState().hashes[RM_FILE], sha(RM2), "重启契约只认在用代持有的字节");
+  rmRequest(wc, "rm-4", { action: "resmon-log-status" });
+  rmRequest(wc, "rm-5", { action: "resmon-log-config", enabled: true, budgetMB: 200, retentionDays: 14 });
+  rmRequest(wc, "rm-6", { action: "resmon-log-config", enabled: true, budgetMB: 50, retentionDays: 14 });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-4"), { ok: true, enabled: true, bytes: Buffer.byteLength(body), files: 1, dropped: 1, budgetMB: 200, retentionDays: 14, id: "rm-4" },
+    "日志配置随代交接：换代不把用户开的诊断日志关掉，也不清计数");
+  assert.deepEqual(rmReply(wc, "rm-5"), { ok: false, error: "invalid resmon log config", id: "rm-5" }, "预算档 200 在新代不合法：业务行为真实变化");
+  assert.deepEqual(rmReply(wc, "rm-6"), { ok: true, log: { enabled: true, bytes: Buffer.byteLength(body), files: 1, dropped: 1, budgetMB: 50, retentionDays: 14 }, id: "rm-6" });
+  assert.equal(h.acks[h.acks.length - 1][RM_FILE], sha(RM2), "换代提交后销账带新代摘要");
+});
+
+test("[resmon] an in-flight probe holds the swap; past the drain deadline the swap is deferred without killing the probe and lands once it returns", async (t) => {
+  const h = harness(t);
+  h.state.platform = "win32"; h.state.hwnd = 305419896;
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-probe", { action: "resmon-probe", timeoutMs: 100 });
+  const polling = h.api.pollPluginRequests();   // 路由在等探针回执，不 await
+  await h.flush();
+  assert.equal(h.state.powershell.length, 1, "探针 = 一个 powershell 子进程");
+  assert.match(h.state.powershell[0].args.join(" "), /SendMessageTimeout\(\[IntPtr\]305419896,0,/, "句柄取自发起窗口的原生句柄");
+  assert.deepEqual(h.group("resmon").resources, RM_BUSY, "探针子进程经作用域跟踪，路由调用记为在途操作");
+  h.deployGroup("resmon", { [RM_FILE]: RM2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("resmon").state, "DRAINING", "探针没回完：换代停在排水段");
+  assert.equal(h.state.powershell[0].child.killed, 0, "排水不杀探针");
+  const st = await h.settleGroup("resmon");
+  assert.equal(st.state, "ACTIVE");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.match(st.lastOutcome.reason, /排水超时/);
+  assert.equal(st.lastOutcome.durationMs >= 2900, true, "确实等到排水时限才放弃");
+  assert.equal(st.pending.state, "DEFERRED_BUSY");
+  assert.equal(h.api.hotModuleState().hashes[RM_FILE], sha(RM), "没切换就不更新重启契约");
+  firePowershell(h, 0, null, "1,2,3,4,5,6,7,8,9,10,11,12");
+  await polling;
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-probe"), { ok: true, p50Ms: 6, maxMs: 12, samples: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], id: "rm-probe" }, "在途请求由旧代回执一次");
+  assert.equal(noteReplies(wc, "rm-probe").length, 1);
+  assert.equal(h.state.powershell[0].child.killed, 0, "正常回完的探针不被回收");
+  assert.deepEqual(h.group("resmon").resources, IDLE, "探针退出、请求回执后账本归零");
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("resmon").generation, 1, "退避拍：暂缓后的第一拍不重试");
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("resmon");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.acks.length, 2, "启动一次、推迟不销账、补上换代一次");
+});
+
+test("[resmon] quit reclaims an in-flight probe exactly once and settles it as cancelled", async (t) => {
+  const h = harness(t);
+  h.state.platform = "win32"; h.state.hwnd = 7;
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-q", { action: "resmon-probe", timeoutMs: 50 });
+  const polling = h.api.pollPluginRequests();
+  await h.flush();
+  assert.equal(h.state.powershell.length, 1);
+  h.api.disposePluginOnQuit();
+  await polling;
+  await h.flush();
+  assert.equal(h.state.powershell[0].child.killed, 1, "在途探针被 kill 一次：域自己收尾后出册，作用域不再重复");
+  assert.deepEqual(rmReply(wc, "rm-q"), { ok: false, error: "cancelled", id: "rm-q" }, "在途请求按取消结算，只回一次");
+  assert.equal(h.group("resmon").state, "SHUTTING_DOWN");
+});
+
+test("[resmon] a cancelled probe is settled once and leaves the generation's ledger: the swap that follows neither waits nor kills it again", async (t) => {
+  const h = harness(t);
+  h.state.platform = "win32"; h.state.hwnd = 7;
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-c1", { action: "resmon-probe", timeoutMs: 100 });
+  await h.api.pollPluginRequests();   // 路由只分发不等待：轮询立刻返回，取消请求可以在下一拍进来
+  await h.flush();
+  assert.deepEqual(h.group("resmon").resources, RM_BUSY);
+  rmRequest(wc, "rm-c2", { action: "resmon-probe-cancel" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-c1"), { ok: false, error: "cancelled", id: "rm-c1" }, "被取消的探针：只回执一次");
+  assert.deepEqual(rmReply(wc, "rm-c2"), { ok: true, cancelled: true, id: "rm-c2" });
+  assert.equal(h.state.powershell[0].child.killed, 1, "取消：探针被 kill 一次");
+  assert.deepEqual(h.group("resmon").resources, IDLE, "域自己收尾的子进程随即出册：账本归零，不等进程真的退出");
+  h.deployGroup("resmon", { [RM_FILE]: RM2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("resmon");
+  assert.equal(after.generation, 2);
+  assert.equal(after.lastOutcome.durationMs < 2900, true, "没有在途工作：换代不等排水时限");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.state.powershell[0].child.killed, 1, "旧代释放时不重复 kill 已出册的探针");
+  h.state.powershell[0].cb(null, "1,2,3", "");   // 被杀的子进程此刻才回调
+  await h.flush();
+  assert.equal(noteReplies(wc, "rm-c1").length, 1, "迟到回调不二次结算");
+});
+
+test("[resmon] a missing or broken domain file answers with the unavailable shape without touching the rest; a fixed deployment brings it up in the same process", async (t) => {
+  const d = harness(t, { domains: { [RM_FILE]: null } });
+  assert.equal(d.group("resmon").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[RM_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  rmRequest(wc, "rm-off", { action: "resmon-log-status" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "rm-off"), { ok: false, error: "resmon unavailable", id: "rm-off" });
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = harness(t, { domains: { [RM_FILE]: RM + "\n((" } });
+  assert.equal(b.group("resmon").state, "DISABLED");
+  assert.match(b.group("resmon").reason, /未通过静态守卫/);
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("resmon", { [RM_FILE]: RM });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("resmon");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  rmRequest(wc, "rm-on", { action: "resmon-log-status" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.equal(rmReply(wc, "rm-on").ok, true, "补上域文件后资源中心诊断在原进程里开始服务");
+  assert.equal(d.acks[d.acks.length - 1][RM_FILE], sha(RM), "上线提交后销账带域字节摘要");
+});
+
+test("[resmon] a candidate whose log name whitelist is broken fails the health probe and rolls back: the old generation keeps serving with its configuration intact", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-h1", { action: "resmon-log-config", enabled: true, budgetMB: 50, retentionDays: 7 });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  h.deployGroup("resmon", { [RM_FILE]: RM_BAD_NAMES });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("resmon");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.lastOutcome.state, "ROLLED_BACK");
+  assert.equal(after.lastOutcome.restoredBy, "resume");
+  assert.equal(after.generation, 1, "没切换：坏候选没上线");
+  assert.equal(h.api.hotModuleState().hashes[RM_FILE], sha(RM), "回退不更新重启契约");
+  assert.equal(h.files.has(path.join(RT, ".main-gen", "ready", "resmon.json")), false, "清单已消费");
+  rmRequest(wc, "rm-h2", { action: "resmon-log-status" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-h2"), { ok: true, enabled: true, bytes: 0, files: 0, dropped: 0, budgetMB: 50, retentionDays: 7, id: "rm-h2" }, "旧代继续服务，配置原样");
+  assert.equal(h.acks.length, 1, "回退不销账：仍只有启动那一次");
+});
+
+test("[resmon] when the kernel's path scrubber stops scrubbing, the domain refuses to come up instead of writing unsanitised logs", async (t) => {
+  const SCRUB = "function resmonScrubPaths(line) {";
+  assert.equal(source.split(SCRUB).length, 2, "夹具锚点：内核的路径脱敏函数");
+  const h = harness(t, { kernelPatch: [SCRUB, SCRUB + " return String(line);"] });
+  assert.equal(h.group("resmon").state, "DISABLED");
+  assert.match(h.group("resmon").reason, /健康检查未通过：path scrubbing out of order/);
+  assert.equal(h.group("git").state, "ACTIVE", "其它域照常");
+  const wc = h.addWindow();
+  rmRequest(wc, "rm-x", { action: "resmon-log-config", enabled: true, budgetMB: 50, retentionDays: 14 });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "rm-x"), { ok: false, error: "resmon unavailable", id: "rm-x" }, "宁可不可用：脱敏器坏了的时候不接日志配置");
+  assert.equal(rmLogFiles(h).length, 0);
+});
+
+test("[resmon] the kernel route keeps the trust gate and hands fastfetch actions to the kernel handler even when the domain is disabled", async (t) => {
+  const d = harness(t, { domains: { [RM_FILE]: null } });
+  const outside = d.addWindow(); outside.getURL = () => "https://example.invalid/";
+  const gone = d.addWindow(); gone.isDestroyed = () => true;
+  const wc = d.addWindow();
+  await d.api.handleResmonRequest({ action: "resmon-fastfetch-status", requestId: "f1" }, outside);
+  await d.api.handleResmonRequest({ action: "resmon-log-status", requestId: "f2" }, gone);
+  await d.flush();
+  assert.equal(noteReplies(outside, "f1").length, 0, "外部页面：不回执");
+  assert.equal(noteReplies(gone, "f2").length, 0, "已销毁窗口：不回执");
+  await d.api.handleResmonRequest({ action: "resmon-fastfetch-status", requestId: "f3" }, wc);
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "f3"), { ok: false, errorCode: "dependency-unavailable", id: "f3" }, "Fastfetch 动作照旧同步进内核处理器（域停用不牵连），不是 resmon unavailable");
+});
+
+test("every domain file the kernel assembles is part of the loader's restart contract, and the contract names no stranger", (t) => {
+  const m = /^const LOADER_TRACKED = (\[[^\n]*\]);$/m.exec(source);
+  const tracked = JSON.parse(m[1]);
+  const assembled = Object.values(harness(t).ev().groups).flatMap((g) => g.files.map((f) => f.name)).sort();
+  const inContract = tracked.filter((n) => /^domain-/.test(n)).sort();
+  assert.deepEqual(assembled.length > 0, true, "夹具锚点：内核装配了业务域");
+  assert.deepEqual([...assembled].filter((n) => !tracked.includes(n)), [], "装配的域文件没进重启契约：启动销账不带它的摘要，换掉它的部署会被误判成无需重启");
+  assert.deepEqual(inContract.filter((n) => !assembled.includes(n)), [], "重启契约里的域文件内核已不再装配：契约里的死名字会让重启标记永远销不掉");
 });
 
 /* ---------- 域文件不得借用内核作用域里的名字 ----------

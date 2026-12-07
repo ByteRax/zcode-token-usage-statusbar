@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 
@@ -44,6 +44,19 @@
   不经代际门控——排水期必须能结算。
 - **跨代交接**（`exportState`／`importState`）：补推基线、去重键、按修订下发缓存、推送计数、远端重试表。常驻进程与一次性查询
   进程是本代资源：旧代释放时停掉，在途请求按有意作废结算、不通告；新代 `replay` 重新预热常驻进程并补拍一帧。
+
+资源中心诊断（`resmon`：持久诊断日志、报告落盘、外部 lagfix 只读检测、Windows 消息泵探针）只经一条请求路由进出，
+但有在途子进程与跨代状态：
+
+- **留在引导层的**：路径脱敏 `resmonScrubPaths`（诊断日志、报告与 Fastfetch 日志共用同一份实现，域经依赖取用——脱敏规则
+  不出两份）与稳定路由 `handleResmonRequest` 的信任门。`resmon-fastfetch-*` 不进域：内核同步转给 Fastfetch 处理器
+  （manager 的同步闸门不许中间多一拍 await），域停用不牵连它。`original-fs`（读 `app.asar` 归档本体必须绕开 Electron 的
+  归档感知 fs）由内核以服务提供，域内不能 `require`；采样器实例归热换基础设施持有，域经取值函数现读。
+- **排水**（`drainMs` 3 秒，超时 `defer`）：等已受理的请求回完；探针一次可达数十秒，超时推迟换代、不杀探针。经路由进来的
+  调用由监督核记为在途操作，域的 `quiesce` 返回 `scope.idle()`。
+- **跨代交接**：日志配置与计数、归档身份缓存、探针频控表；在途探针表不交接（切换时必为空）。
+- **子进程所有权**：探针子进程经代际跟踪的 `execFile` 起动；取消时域自己 `kill` 并 `scope.releaseChild` 出册，被替换或
+  退出时在途探针按取消结算，只回执一次，迟到回调丢弃。
 
 ## 3. 代际事务
 
@@ -118,12 +131,15 @@ sha256，按登记顺序换行相连）。
   last-known-good 快照并记 `RESTART_REQUIRED`。
 - 常驻查询泵域不在用：不查询、不推统计帧，状态条拿不到统计；额度补推改用空壳基帧，额度不随统计消失
   （`tests/inject-quota-without-stats.test.cjs`）；窗口事实的修剪由引导层兜底。补上域文件并发清单后在原进程里上线。
+- 资源中心诊断域不在用：`resmon-*` 动作回 `{ ok: false, error: "resmon unavailable" }`（域内抛错回 `resmon action failed`），
+  `resmon-fastfetch-*` 照旧由内核处理；补上域文件并发清单后在原进程里上线。引导层的路径脱敏器失效时该域拒绝上线
+  （健康检查不过），宁可不可用也不写未脱敏的日志。
 - 热更显式关闭：文件部署、清单保留、不换代，重启后按规范路径装配。
 - 体检 `/zusage-doctor` 的「主进程业务域」一行读 `evidence.json`：只有运行中的监督核有停用或降级的组才是 `[WARN]`。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有七个域。增强、账号管家只读部分、资源监控等仍在引导层里，改动它们仍要重启；
+- 覆盖范围：现有八个域。增强、账号管家只读部分、系统状态采样器（sysmon）、Fastfetch 等仍在引导层里，改动它们仍要重启；
   新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
 - 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
@@ -132,7 +148,7 @@ sha256，按登记顺序换行相连）。
 
 ## 9. 抽取有状态域的坑
 
-抽常驻查询泵时实测，下一次抽带状态的域（增强、账号管家只读部分）前先过一遍：
+抽常驻查询泵与资源中心诊断时实测，下一次抽带状态的域（增强、账号管家只读部分）前先过一遍：
 
 - **同一 realm 的静默落名**：域模块由内核在其所在 realm 求值，域里没绑定、也没自己声明的自由名字不报错，而是落到内核的脚本级
   声明上——漏搬一个函数，调用会经内核的同名转发函数绕回域自己（栈溢出）；仍留在内核的函数会被按全局名误用。
@@ -147,3 +163,16 @@ sha256，按登记顺序换行相连）。
   与「被兜底回收」，验收要另找可观察证据（如资源中心的注销）。
 - **验收用例的可观察点**：夹具的定时器不自己到点，按登记号触发；上一帧实耗是真实毫秒数，越过慢帧冷却门要先经接缝归零；
   载荷与 `spawn` 参数生在 vm realm，断言前 JSON 往返或展开；排水期的欠账要在「在途查询未结算」的同步段里观察。
+- **有在途工作的域必须声明 `quiesce`**：监督核排水只等 `quiesce()` 返回的 Promise，没声明的域被当成没有在途工作、立即切换，
+  在途操作随旧代 `dispose` 被取消。声明 `quiesce() { return scope.idle(); }`，并用「在途请求拖住换代」的用例证明（抽 resmon 时
+  头注释写了排水语义、实例却漏了 `quiesce`，切片测试全绿，是内核级用例抓出来的）。
+- **切片测试验不了域实例协议**：切片沙箱把域文件正文拼在内核切片后面直接调函数，`scope` 是桩、不经过监督核——
+  `quiesce`、出册、健康检查、状态交接、域停用时的回执形状在这些测试里根本没被执行。每抽一个域，除迁移切片测试外，
+  必须在 `tests/inject-main-runtime.test.cjs` 写内核级用例：请求经路由到达域、换代后行为变化与状态交接、在途请求拖住排水、
+  退出回收、域缺失／损坏的回执形状、健康失败的回退。
+- **健康检查拿真逻辑说话**：只查「函数还在不在」的健康检查是死代码（变异成恒过也没有测试变红）。挑这个域坏了最危险、
+  又不落盘的那一两个判定做自检（resmon：路径脱敏依赖真的脱敏、日志文件名白名单认得合法名拒得掉非法名），回退用例用
+  真的坏掉的候选，不要把探针改成恒 false。
+- **登记点最容易漏的是 `LOADER_TRACKED`**：新域文件要登记十几处（`MAIN_DOMAINS`、`LOADER_TRACKED`、分发清单 `FILES`／
+  `COLD`、发版与安装台账、语法检查清单、体量基线…），漏了 `LOADER_TRACKED` 不报错——启动销账不带它的摘要，换掉它的部署
+  会被误判成无需重启。常驻守卫「内核装配的每个域文件都在 loader 重启契约里」按监督核证据里的组文件集对照。
