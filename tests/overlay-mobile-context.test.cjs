@@ -41,7 +41,7 @@ function fixture(mobileMode = true) {
     windowScope: null, nativeCtxVal: 0, main: { children: [] },
     liveStatsCur: null, liveKindCur: '', livePhaseCur: '', liveIconCur: '',
     speedSel: { range: 'all', period: 'all', dim: 'project' }, speedTipSess: 'old', speedChartHover: 9,
-    speedTipRebuild: () => 'old', projTipKey: 'old', projTipPj: {}, projTipList: [],
+    speedTipRebuild: () => 'old', projTipKey: 'old', projTipPj: { started: 1 },
     tipStats: {}, subPanel: {}, mobileViewKey: '', lastSub: null, lastView: null,
     hideTip: () => calls.hides++, subPopClose: () => calls.closed++, restoreTpsChip() {},
     bar: { classList: { contains: () => false } }, applyBarTheme: () => calls.themes++,
@@ -117,6 +117,7 @@ test('page SID changes before the next frame immediately render the same-bar wai
   assert.equal(h.ctx.speedChartHover, -1, 'A 切 B 清速度卡悬停明细');
   assert.equal(h.ctx.speedSel.range, 'recent', 'A 切 B 复位速度筛选');
   assert.equal(h.ctx.projTipKey, '', 'A 切 B 清项目明细归属键');
+  assert.equal(h.ctx.projTipPj, null, 'A 切 B 清项目卡快照（v674.2 变异补杀：同行三合一切理漏一即红）');
   const html = h.ctx.html(v);
   assert.match(html.s, /等待当前会话数据/);
   assert.doesNotMatch(html.s, /4141|7171|zu-sub/);

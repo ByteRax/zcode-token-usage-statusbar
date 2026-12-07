@@ -571,6 +571,16 @@
        * 按显示名解析组键后同步 picked.groupKey（图表组键是 parts JSON）；解析不到不动
        * picked（不伪造选中）。行取消/图表清除回写 statRankPick 后，这里自然跟进，
        * 陈旧快照复活问题不复存在（rankPickName 快照已退役）。 */
+      /* v674.2（复审 M-1）：数据落地侧行→图播种——明细视图点行后图表首开（记录 picked
+       * 为空）时，活选中按名解析命中才写入；行取消/Esc/unpick 都先清 statRankPick，
+       * 读活值不会复活 B1 的陈旧快照问题 */
+      var srcF = statRankSrcOfKind(statChartState.kind);
+      var gF = statRankResolveGroup(srcF);
+      if (gF && !(statChartState.picked && statChartState.picked.groupKey != null)) {
+        statChartState.picked = statChartState.picked || {};
+        statChartState.picked.groupKey = gF.key;
+        if (!statChartState.options.highlight) statChartState.options.highlight = gF.key;
+      }
       statRankChartFollow();
       /* v674.1（审查 m1 修复）：opts.picked 自 v641 引入以来从未接线——chips 行、排行按钮
        * aria-pressed、下钻门控在生产恒空。此处每帧同步，选中态首次真正可见。 */
@@ -1205,9 +1215,10 @@
         if (e.type === "pointerdown" && e.button) return true;
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
-        if (e.type === "pointerdown") { statRankDoPick(pickRow); lastRankMoreAt = Date.now(); lastRankMoreBtn = pickRow; }
-        else if (lastRankMoreBtn === pickRow && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
-        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoPick(pickRow); }
+        var idP = (pickRow.getAttribute("data-zu-rank-src") || "") + "#" + (pickRow.getAttribute("data-zu-rank-pick") || "");
+        if (e.type === "pointerdown") { statRankDoPick(pickRow); lastRankMoreBtn = pickRow; lastRankMoreId = idP; }
+        else if (lastRankMoreBtn === pickRow && lastRankMoreId === idP) { lastRankMoreBtn = null; lastRankMoreId = ""; }
+        else { lastRankMoreBtn = null; lastRankMoreId = ""; statRankDoPick(pickRow); }
         return true;
       }
       var moreBtn = e.target && e.target.closest && e.target.closest("[data-zu-mr-more]");
@@ -1215,9 +1226,10 @@
         if (e.type === "pointerdown" && e.button) return true;
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
-        if (e.type === "pointerdown") { statRankDoMore(moreBtn); lastRankMoreAt = Date.now(); lastRankMoreBtn = moreBtn; }
-        else if (lastRankMoreBtn === moreBtn && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
-        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoMore(moreBtn); }
+        var idM = moreBtn.getAttribute("data-zu-mr-more") || "";
+        if (e.type === "pointerdown") { statRankDoMore(moreBtn); lastRankMoreBtn = moreBtn; lastRankMoreId = idM; }
+        else if (lastRankMoreBtn === moreBtn && lastRankMoreId === idM) { lastRankMoreBtn = null; lastRankMoreId = ""; }
+        else { lastRankMoreBtn = null; lastRankMoreId = ""; statRankDoMore(moreBtn); }
         return true;
       }
       if (e.type === "change") {
@@ -2342,11 +2354,10 @@
       var prim = statRankPrimary(m1, k);
       var primTitle = prim.raw ? escAttr(prim.raw) : "";
       /* 占比条与右侧占比：可加指标按占分母比例；avg_tps 不出占比（相对条已由分母=max 承载） */
-      var val = k === "requests" ? m1.requests : (k === "cost" ? m1.cost_usd : m1.total);
+      var val = k === "requests" ? m1.requests : (k === "cost" ? m1.cost_usd : (k === "avg_tps" ? m1.avg_tps : m1.total));   /* v674.2：avg_tps 条宽用速度值（复审 m-4 断言抓到的真缺陷：曾用 total 算条宽恒满格） */
       var additive = k !== "avg_tps";
       var barW = 0, share = additive ? statRankShareText(val, den) : "";
       if (den != null && den > 0 && typeof val === "number" && isFinite(val) && val > 0) barW = Math.min(100, Math.round(val / den * 100));
-      if (!additive && den != null && typeof val === "number" && isFinite(val) && val > 0) barW = Math.min(100, Math.round(val / den * 100));
       var l2r = "";
       if (share) l2r += '<span>' + ttEsc(share) + '</span>';
       if (state.cost && typeof m1.cost_usd === "number" && isFinite(m1.cost_usd)) {

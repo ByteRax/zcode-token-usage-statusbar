@@ -272,6 +272,18 @@ test('v670 排行分母与占比守卫：无效数值不出条不出占比', () 
   assert.equal(ctx.statRankShareText(NaN, 200), '', 'NaN 不出占比');
   /* 变异补杀（M4）：0 值模型不出「0%」占比文字（空段整体不渲染） */
   assert.equal(ctx.statRankShareText(0, 200), '', '0 值不出占比文字');
+  /* 变异补杀（复审 m-4）：avg_tps 不可加指标=有效最大值相对比较（markup 级） */
+  const { ctx: ctxTps } = renderCard(baseData(), 'turn');
+  ctxTps.statSortSt.turn = { k: 'avg_tps', dir: 'desc' };
+  const dTps = baseData();
+  dTps.last_turn.models = [
+    { model: 'fast', requests: 1, total: 300, avg_tps: 120 },
+    { model: 'slow', requests: 1, total: 900, avg_tps: 30 },
+  ];
+  const tpsTip = noStyle(ctxTps.html(dTps).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn')));
+  const tpsWidths = (tpsTip.match(/zu-mr-fill zu-chart-color-\d" style="width:(\d+)%"/g) || []).map(x => parseInt(x.match(/width:(\d+)%/)[1]));
+  assert.deepEqual(tpsWidths, [100, 25], 'avg_tps 条=各值/有效最大值（120 与 30/120），与用量占比无关');
+  assert.doesNotMatch(tpsTip, /<span class="zu-mr-r"><span>/, '速度指标右侧不出占比文字（不误导总量）');
   /* 变异补杀（M5）：占比条宽度=各自真实占比（不是恒 100%） */
   const dBar = baseData();
   const barTip = noStyle(renderCard(dBar, 'turn').tip);
