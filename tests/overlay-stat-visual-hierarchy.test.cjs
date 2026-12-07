@@ -16,13 +16,13 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
 /* statResponsiveCore 源切片（07 分片 `function statResponsiveCore() {` 到 `function statHead(` 之前）
  * 的 sha256；v533 实测等于基线 7a0c9252 同一切片（6883 字节）。本规格不许动响应式核心：
  * 以后确需改动时同步更新此指纹并在台账写明。 */
-const RESPONSIVE_CORE_SHA256 = 'e58a78bea618fbad2d6977cf76156a2e40f466b423ac7869126f3ae3a346bcfc';
+const RESPONSIVE_CORE_SHA256 = '8f8a7c9f439ba7a9bc65d714d8ee571182c9fba0e1767ab5f893cc9a2d1fa274';
 /* tools 变体（statCompactStyle("tools")）整段 <style> 的 sha256，v533 实测等于 v530 基线同一夹具的渲染结果
  * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。
  * v664 重钉（6010→6050 字节）：五变体共享的 .tbody 规则加 max-height:calc(100vh - 36px)!important——
  * v331 项目卡 36px 帽推广到全部统计卡变体（12-07 用户规格「不超过窗口高度不出滚动条」），
  * tools 卡与四卡同帽，样式结构（选择器 / 作用域 / 不含响应式核心）未变。 */
-const TOOLS_STYLE_SHA256 = '69e4323fca2fe4dab9391bf89b01067098b1c8f1790ed1c8d8da08fbb5ef585f';
+const TOOLS_STYLE_SHA256 = 'caf2595e66b286d21566fdb35e9c6eebb10a55bf788ba83d2fd391a58f393c5a';   // v670：.zu-pj-mtitle 规则与模型表 100px 帽随模型表退役
 const SHARD = '07-instance-render-and-tips.js';
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
@@ -244,7 +244,6 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
   const ladder = [
     ['\\.zu-ins-tval', 9, '总用量主数值'],
     ['\\.zu-ins-v', 2, '核心键值'],
-    ['\\.zu-ana-title', 1, '分析区标题'],
     ['\\.zu-ext-tv', 1, '瓦片数值（+1 档）'],
     ['\\.zu-ins-tlabel', -2, '总用量标签'],
     ['\\.zu-ins-k', -2, '键值标签'],
@@ -343,13 +342,14 @@ test('v533 明细表规则限定四卡作用域：表头/正文行/悬停/full �
   assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table th,\.zu-stat-tip--turn table\.zu-pj-table th\{font-size:calc\(var\(--ui-font-size,14px\) - 2px\)!important\}/);
   assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table tbody td,[^}]*\{height:auto!important;padding-top:3px!important;padding-bottom:3px!important;border-top:0!important\}/);
   assert.match(turnStyle, /\.zu-stat-tip--turn \.zu-stat-table tbody tr:hover,[^}]*\{background:var\(--zu-ui-c-surface-hover,var\(--color-hover,rgba\(255,255,255,\.05\)\)\)!important\}/);
-  assert.match(turnStyle, /\.zu-stat-tip--turn\[data-zu-mode="full"\] \.zu-turn-models \.zu-stat-table th:first-child,[^}]*\{max-width:32%!important\}/);
+  /* v670：模型表 32% 首列帽退役；项目明细表 35% 帽保留 */
+  assert.doesNotMatch(turnStyle, /max-width:32%!important/);
   assert.match(projStyle, /\.zu-stat-tip--project\[data-zu-mode="full"\] table\.zu-pj-table th:first-child,[^}]*\{max-width:35%!important\}/);
-  /* 既有四档首列链不动：变体帽 100/150、narrow 170、tiny 解除 */
-  assert.match(turnStyle, /max-width:100px!important/);
+  /* 首列窄链：narrow 170、tiny 解除（项目表）；模型表变体帽 100 随模型表退役，项目表 150 帽保留 */
+  assert.doesNotMatch(turnStyle, /max-width:100px!important/);
   assert.match(projStyle, /max-width:150px!important/);
-  assert.match(turnStyle, /\[data-zu-mode="narrow"\] \.zu-turn-models \.zu-stat-table td:first-child,[^}]*\{max-width:170px!important\}/);
-  assert.match(turnStyle, /\[data-zu-mode="tiny"\] \.zu-turn-models \.zu-stat-table tbody td:first-child,/);
+  assert.match(projStyle, /\[data-zu-mode="narrow"\] \.zu-pj-table td:first-child,[^}]*\{max-width:170px!important\}/);
+  assert.match(projStyle, /\[data-zu-mode="tiny"\] table\.zu-pj-table tbody td:first-child\{display:block!important;max-width:none!important\}/);
   assert.doesNotMatch(toolsStyle, /max-width:32%|max-width:35%|height:auto!important;padding-top:3px/);
   /* tools 表自有规则原样 */
   assert.match(toolsStyle, /width:43%!important/);

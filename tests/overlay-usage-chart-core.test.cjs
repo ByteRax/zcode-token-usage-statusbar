@@ -186,7 +186,7 @@ test('模型显示名大小写变化不改变颜色，也不改变下钻条件',
   const legacy = ctx.zuChartGroup([{ ...lower, modelKey: undefined }], 'model', 'tokens');
   assert.equal(legacy.groups[0].colorKey, legacy.groups[0].key, '旧数据使用显示名取色');
 });
-test('四卡仅在图表有画布时将旧模型明细改为主题中性色', () => {
+test('v670 模型排行取色：身份色复用图表调色板（dot 与占比条同色、随模型名稳定）', () => {
   const shard = fs.readFileSync(path.join(__dirname, '../src/overlay/07-instance-render-and-tips.js'), 'utf8');
   function part(start, end) {
     const a = shard.indexOf(start), b = shard.indexOf(end, a + start.length);
@@ -197,21 +197,42 @@ test('四卡仅在图表有画布时将旧模型明细改为主题中性色', ()
   vm.runInContext(part('    function statGroupCore(variant) {', '    /* v300：'), styleCtx);
   for (const variant of ['turn', 'session', 'today', 'project']) {
     const css = styleCtx.statGroupCore(variant), root = '.zu-stat-tip--' + variant;
-    const table = root + ' table.zu-model-rank.zu-model-rank';
-    const neutral = root + ':has(.zu-chart-section canvas.zu-chart-svg) table.zu-model-rank.zu-model-rank tbody tr';
-    const neutralRule = neutral + '{--zu-rank-color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}';
-    assert.ok(css.includes(neutralRule), variant + ' 仅有图表画布时覆盖模型表，使用主题标签色');
-    for (let i = 1; i <= 6; i++) {
-      const colored = table + ' tbody tr:nth-child(6n+' + i + '){--zu-rank-color:';
-      assert.ok(css.includes(colored), variant + ' 无图表时保留第 ' + i + ' 行颜色');
-      assert.ok(css.indexOf(neutralRule) > css.indexOf(colored), '中性色覆盖六种原行色');
+    /* 图表调色板六色类仍在（排行 dot/fill 与图表 rank/柱线共用同一批身份色） */
+    for (let i = 0; i < 6; i++) {
+      assert.ok(css.includes(root + ' .zu-chart-color-' + i + '{background:var(--zu-ui-c-chart-'), variant + ' 身份色类 ' + i);
     }
-    assert.ok(css.includes(table + ' tbody tr td.zu-c-name::before{') &&
-      css.includes('background:var(--zu-rank-color)!important}'), '名称色点消费行颜色');
-    assert.ok(css.includes(table + ' tbody tr.zu-has-share::after{') &&
-      css.includes('linear-gradient(to right,var(--zu-rank-color) 0 var(--zu-model-share)'), '占比条消费相同行颜色');
-    // :has 参数增加两个类选择器，优先级高于旧规则的单个 :nth-child；不依赖排序后的行号。
-    assert.doesNotMatch(neutral, /nth-child/);
+    /* 旧表行号着色与图表在场中性色覆盖随模型表退役 */
+    assert.doesNotMatch(css, /--zu-rank-color:/, variant + ' 行号着色体系退役');
+    assert.doesNotMatch(css, /zu-model-rank/, variant + ' 旧模型表类不回归');
+  }
+  /* 行级取色：dot 与 fill 挂同一 zu-chart-color-N，同模型恒同色（hash 只依赖模型名） */
+  const rankCtx = vm.createContext({
+    statRankMetricOf: () => 'total', statRankPick: {}, ttEsc: x => x, escAttr: x => x,
+    L: zh => zh, fmt: v => String(v || 0), countFmt: v => String(v || 0),
+    modelTpsText: () => '—', fmtMoney: () => '$0', state: { cost: 0 }, fxqIcon: () => '',
+    zuChartColor: (split, key) => {
+    let h = 2166136261;
+    const text = split + ':' + key;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return (h >>> 0) % 6;
+  } });
+  vm.runInContext(part('    function statRankDen(models, k) {', '    function statRankRows('), rankCtx)
+  ;const row = rankCtx.statRankRow('turn', { model: 'GLM-5.3-FlashX', requests: 2, total: 100 }, null, true);
+  const dot = row.match(/zu-mr-dot (zu-chart-color-\d)/)[1];
+  const fill = row.match(/zu-mr-fill (zu-chart-color-\d)/)[1];
+  assert.equal(dot, fill, 'dot 与占比条同色');
+  const row2 = rankCtx.statRankRow('turn', { model: 'GLM-5.3-FlashX', requests: 2, total: 100 }, null, true);
+  assert.equal(row2.match(/zu-mr-dot (zu-chart-color-\d)/)[1], dot, '同模型取色稳定');
+  const row3 = rankCtx.statRankRow('turn', { model: 'claude-sonnet-5', requests: 1, total: 50 }, null, true);
+  assert.ok(row3.includes('data-zu-rank-pick="claude-sonnet-5"'), '行携带选中锚');
+});
+
+test('v638 分析壳视图门控：明细零画布、rank/trend 挂分片、远端/移动端降级', () => {
+  const shard = fs.readFileSync(path.join(__dirname, '../src/overlay/07-instance-render-and-tips.js'), 'utf8');
+  function part(start, end) {
+    const a = shard.indexOf(start), b = shard.indexOf(end, a + start.length);
+    assert.ok(a >= 0 && b > a, '找到分片函数边界');
+    return shard.slice(a, b);
   }
   const plot = ctx.zuChartMarkup(rows, { metric: 'tokens', split: 'model' });
   const empty = ctx.zuChartMarkup([], { metric: 'tokens', split: 'model' });

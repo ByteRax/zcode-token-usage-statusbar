@@ -171,8 +171,8 @@ test('v638 §3 工具/重试注记迁扩展区请求组（三卡；本轮卡仅�
   sessData.session.tool_calls = 2;
   const withBlock = noStyle(renderCard(sessData, 'session').tip);
   assert.match(withBlock, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '注记在扩展区请求瓦片（>0 才显示）');
-  /* 表头右侧回归排序兜底文案：注记不再挤占 mhead（statModelsTable headRight 语义退役） */
-  assert.match(withBlock, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</);
+  /* 用户规格（2026-12-07）：「按用量排序」行删除，注记在扩展区不受影响 */
+  assert.doesNotMatch(withBlock, /data-zu-sortfiller|按用量排序/, '不再渲染排序兜底文案');
   const bare = JSON.parse(JSON.stringify(sessData));
   bare.session.models = undefined;
   const noBlock = noStyle(renderCard(bare, 'session').tip);
@@ -234,41 +234,72 @@ test('构成条零值与四舍五入为 0% 不输出占位节点，缺失与真�
   assert.equal(ctx.statCompBar(undefined, 1000, 'think'), '', 'undefined 仍返回空串');
 });
 
-test('Token 数值单元格的占比提示以卡总量为分母，保留原有门控', () => {
-  /* Σmodels=1200 < 卡总量：占比按卡总量 5000 算。 */
+test('v670 排行占比：模型行以全模型合计为分母（原始数值），项目表仍以卡总量为分母', () => {
+  /* Σmodels=1200：排行行占比按全模型合计（20%→1200 的 83%），折叠/排序不改分母 */
   const d2 = baseData();
   d2.last_turn.total = 5000;
   const raw2 = noStyle(renderCard(d2, 'turn').tip);
-  assert.match(raw2, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 20%"><span class="zu-tok-value">1000<span class="zu-tok-share">占总量 20%<\/span><\/span><\/td>/, '1000/5000 按卡总量取分母');
-  assert.match(raw2, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 4%"><span class="zu-tok-value">200<span class="zu-tok-share">占总量 4%<\/span><\/span><\/td>/, '200/5000 按卡总量取分母');
-  assert.doesNotMatch(raw2, /zu-tok-bar|占总量 83%/, '不画短条，也不以已显示模型之和为分母');
-  const d3 = baseData();
-  d3.last_turn.models = [{ model: 'x', requests: 1, total: 99999 }];
-  const raw3 = noStyle(renderCard(d3, 'turn').tip);
-  assert.doesNotMatch(raw3, /title="占总量/, 'model.total>卡总量不生成提示');
+  assert.match(raw2, /<span class="zu-mr-val" title="1000">1000<\/span>/, '主数值=格式化值');
+  const shares = (raw2.match(/<span class="zu-mr-r"><span>(\d+)%<\/span>/g) || []).map(x => parseInt(x.replace(/^<span class="zu-mr-r"><span>/, '')));
+  assert.deepEqual(shares, [83, 17], '1000/1200=83%、200/1200=17%（全模型合计为分母）');
+  assert.doesNotMatch(raw2, /占总量 20%|占总量 4%/, '不再以卡总量 5000 为分母');
   const d4 = baseData();
   d4.last_turn.models = [{ model: 'x', requests: 1, total: 0 }];
   const raw4 = noStyle(renderCard(d4, 'turn').tip);
-  assert.doesNotMatch(raw4, /title="占总量/, 'total=0 不生成提示');
+  assert.doesNotMatch(raw4, /zu-mr-bar"[^]*?width/, 'total=0 不出占比条');
   const single = noStyle(renderCard(baseData(), 'today').tip);
-  assert.match(single, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 100%"><span class="zu-tok-value">4000<span class="zu-tok-share">占总量 100%<\/span><\/span><\/td>/, '单模型保留占比');
+  assert.match(single, /<span class="zu-mr-val" title="4000">4000<\/span>/, '单模型保留主数值');
+  assert.match(single, /<span class="zu-mr-r"><span>100%<\/span>/, '单模型占比 100%');
   const project = noStyle(renderCard(withProject(baseData()), 'project').tip);
-  assert.match(project, /<td class="zu-c-tok" data-l="Token 用量" title="占总量 78%"><span class="zu-tok-value">700<span class="zu-tok-share">占总量 78%<\/span><\/span><\/td>/, '项目模型仍以项目总量为分母');
+  assert.match(project, /<span class="zu-mr-r"><span>100%<\/span>/, '项目模型排行同以全模型合计为分母（单模型=100%）');
+  // 项目明细表（pj-table）仍走 statTokCell：卡总量分母、原有门控不变
   const { ctx } = renderCard(baseData(), 'turn');
   assert.match(ctx.statTokCell(50, 100, 'Tokens'), /title="占总量 50%"[^>]*><span class="zu-tok-value">50<span class="zu-tok-share">占总量 50%<\/span>/);
   ctx.L = (_zh, en) => en;
   assert.match(ctx.statTokCell(50, 100, 'Tokens'), /title="50% of total"[^>]*><span class="zu-tok-value">50<span class="zu-tok-share">50% of total<\/span>/);
   assert.doesNotMatch(ctx.statTokCell(50, 0, 'Tokens'), /zu-tok-share|title=/, '分母为 0 不生成占比');
 });
-
-test('模型排名比例条使用卡总量并拒绝无效数值', () => {
+test('v670 排行分母与占比守卫：无效数值不出条不出占比', () => {
   const { ctx } = renderCard(baseData(), 'turn');
-  assert.match(ctx.statModelRowStart(50, 200), /--zu-model-share:25%/);
-  for (const [value, total] of [[0, 100], [101, 100], [-1, 100], [NaN, 100], [1, 0], [1, 1000]]) {
-    assert.equal(ctx.statModelRowStart(value, total), '<tr>');
-  }
+  assert.equal(ctx.statRankDen([{ total: 50 }, { total: 150 }], 'total'), 200, '可加指标=原始数值合计');
+  assert.equal(ctx.statRankDen([{ requests: 3 }, { requests: 5 }], 'requests'), 8);
+  assert.equal(ctx.statRankDen([{ avg_tps: 40 }, { avg_tps: 80 }, { avg_tps: 0 }], 'avg_tps'), 80, '速度=有效最大值');
+  assert.equal(ctx.statRankDen([{ avg_tps: 0 }, { avg_tps: -1 }], 'avg_tps'), null, '无有效速度=无分母');
+  assert.equal(ctx.statRankDen([{ total: NaN }, {}], 'total'), null, '无有效数值=无分母');
+  assert.equal(ctx.statRankShareText(50, 200), '25%');
+  assert.equal(ctx.statRankShareText(50, 0), '', '分母 0 不出占比');
+  assert.equal(ctx.statRankShareText(-1, 200), '', '负值不出占比');
+  assert.equal(ctx.statRankShareText(NaN, 200), '', 'NaN 不出占比');
+  /* 变异补杀（M4）：0 值模型不出「0%」占比文字（空段整体不渲染） */
+  assert.equal(ctx.statRankShareText(0, 200), '', '0 值不出占比文字');
+  /* 变异补杀（复审 m-4）：avg_tps 不可加指标=有效最大值相对比较（markup 级） */
+  const { ctx: ctxTps } = renderCard(baseData(), 'turn');
+  ctxTps.statSortSt.turn = { k: 'avg_tps', dir: 'desc' };
+  const dTps = baseData();
+  dTps.last_turn.models = [
+    { model: 'fast', requests: 1, total: 300, avg_tps: 120 },
+    { model: 'slow', requests: 1, total: 900, avg_tps: 30 },
+  ];
+  const tpsTip = noStyle(ctxTps.html(dTps).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn')));
+  const tpsWidths = (tpsTip.match(/zu-mr-fill zu-chart-color-\d" style="width:(\d+)%"/g) || []).map(x => parseInt(x.match(/width:(\d+)%/)[1]));
+  assert.deepEqual(tpsWidths, [100, 25], 'avg_tps 条=各值/有效最大值（120 与 30/120），与用量占比无关');
+  assert.doesNotMatch(tpsTip, /<span class="zu-mr-r"><span>/, '速度指标右侧不出占比文字（不误导总量）');
+  /* 变异补杀（M5）：占比条宽度=各自真实占比（不是恒 100%） */
+  const dBar = baseData();
+  const barTip = noStyle(renderCard(dBar, 'turn').tip);
+  const barWidths = (barTip.match(/zu-mr-fill zu-chart-color-\d" style="width:(\d+)%"/g) || []).map(x => parseInt(x.match(/width:(\d+)%/)[1]));
+  assert.deepEqual(barWidths, [83, 17], '1000/1200=83%、200/1200=17%（原始数值占比，非恒 100%）');
+  /* 变异补杀（M19）：缺 cost_usd 模型按费用排序时主数值显 —（不显假 0/undefined） */
+  const { ctx: ctxCost } = renderCard(baseData(), 'turn');
+  ctxCost.statSortSt.turn = { k: 'cost', dir: 'desc' };
+  const dCost = baseData();
+  dCost.last_turn.models = [{ model: 'priced', requests: 1, total: 400, cost_usd: 0.5 }, { model: 'unpriced', requests: 1, total: 600 }];
+  const costTip = noStyle(ctxCost.html(dCost).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn')));
+  const unpricedSeg = costTip.slice(costTip.indexOf('title="unpriced"'));
+  assert.match(unpricedSeg, /<span class="zu-mr-val">—<\/span>/, '缺价主数值显 —（raw 空不带 title）');
+  const pricedSeg = costTip.slice(costTip.indexOf('title="priced"'), costTip.indexOf('title="unpriced"'));
+  assert.match(pricedSeg, /<span class="zu-mr-val" title="0\.5">\$0\.50<\/span>/, '有价主数值=费用');
 });
-
 test('v534 §7 fxTip 三行：估算声明恒显、tier 缺省省行、providers>1 才显示', () => {
   const fxHelpers = sliceOverlay('  function fxTipHTML(info) {', '  function showFxTip(el, info) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });
   function fxTip(info) {
