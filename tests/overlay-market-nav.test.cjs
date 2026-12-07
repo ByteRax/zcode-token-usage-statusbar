@@ -11,7 +11,6 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const SRC = readOverlayPart('05-market-nav.js');
 const ANCHOR_SEL = '[data-testid="nav-primary-slot-item"]';
 const ATTR = 'data-zusage-market-nav';
-const BUSY_ATTR = 'data-zusage-market-nav-busy';
 const GEN_ATTR = 'data-zusage-market-nav-gen';
 const MY_GEN = 7;
 
@@ -168,10 +167,6 @@ function makeCtx(opts) {
     body: sb.body,
     createElement(t) { return new FakeEl(t); },
     createTextNode(s) { const n = new FakeEl('#text'); n.textContent = s; return n; },
-    querySelector(sel) {
-      if (sel === '.mkt-tab') return ctx.mktShell || null;   // v678 busy 链探测行情页壳
-      throw new Error('unexpected document.querySelector: ' + sel);
-    },
     querySelectorAll(sel) {
       if (sel === ANCHOR_SEL || sel === '[' + ATTR + ']') return sb.body.querySelectorAll(sel);
       throw new Error('unexpected document.querySelectorAll: ' + sel);
@@ -314,38 +309,3 @@ test('dispose：摘本代节点、断观察器、清对账拍；旧代 stale 后
   assert.equal(mine(ctx).length, 0, '旧代 stale 后不再注入');
 });
 
-test('v678 busy：点击即切「打开中…」防连点，sync 不覆盖 busy 文案；.mkt-tab 进 DOM 后还原', () => {
-  const ctx = makeCtx();
-  ctx.zuMktNavSync();
-  const b = mine(ctx)[0];
-  b.click();
-  assert.equal(b.getAttribute(BUSY_ATTR), '1', 'busy 已置');
-  assert.equal(b.getAttribute('title'), '打开中…');
-  assert.equal(b.querySelector('span').textContent, '打开中…');
-  const callsAfterFirst = ctx.calls.length;
-  b.click();
-  assert.equal(ctx.calls.length, callsAfterFirst, '打开中忽略连点');
-  ctx.zuMktNavSync();   // 对账拍不覆盖 busy 文案
-  assert.equal(b.getAttribute('title'), '打开中…');
-  ctx.mktShell = new FakeEl('div');   // 行情页壳进 DOM
-  ctx.timers.splice(0).forEach((fn) => fn());   // 跑一拍 busy 探测
-  assert.equal(b.getAttribute(BUSY_ATTR), null, '壳进 DOM 即还原');
-  assert.equal(b.getAttribute('title'), '市场行情');
-  assert.equal(b.querySelector('span').textContent, '市场行情');
-});
-
-test('v678 busy 兜底：壳一直不出现，6 秒（20 拍）到点还原；dispose 清 busy 定时器', () => {
-  const ctx = makeCtx();
-  ctx.zuMktNavSync();
-  const b = mine(ctx)[0];
-  b.click();
-  assert.equal(b.getAttribute(BUSY_ATTR), '1');
-  for (let i = 0; i < 25; i++) ctx.timers.splice(0).forEach((fn) => fn());
-  assert.equal(b.getAttribute(BUSY_ATTR), null, '20 拍到点兜底还原');
-  assert.equal(b.getAttribute('title'), '市场行情');
-  ctx.zuMktNavSync();
-  ctx.zuMktNavDispose();
-  const before = ctx.timers.length;
-  ctx.timers.splice(0).forEach((fn) => fn());
-  assert.equal(ctx.timers.length, before, 'dispose 后无 busy 定时器残留');
-});

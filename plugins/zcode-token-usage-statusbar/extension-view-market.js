@@ -259,7 +259,7 @@
           noChart: "暂无分时数据", chartMiniEmpty: "暂无分时数据",
           range: "范围", today: "今天", tomorrow: "明天", week: "本周", importance: "重要性", all: "全部",
           keyword: "关键词", keywordPh: "筛选关键词…", calEmpty: "所选范围内暂无事件（这是数据，不是错误）",
-          calLoading: "日历加载中…", newsLoading: "快讯加载中…",
+          calLoading: "日历加载中…", newsLoading: "快讯加载中…", cached: "缓存数据",
           actual: "公布", forecast: "预期", previous: "前值", status_scheduled: "待公布", status_awaiting: "等待数据",
           status_released: "已公布", status_revised: "已修订",
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
@@ -332,7 +332,7 @@
           noChart: "No intraday data", chartMiniEmpty: "No intraday data",
           range: "Range", today: "Today", tomorrow: "Tomorrow", week: "Week", importance: "Importance", all: "All",
           keyword: "Keyword", keywordPh: "Filter keyword…", calEmpty: "No events in range (this is data, not an error)",
-          calLoading: "Loading calendar…", newsLoading: "Loading news…",
+          calLoading: "Loading calendar…", newsLoading: "Loading news…", cached: "Cached data",
           actual: "Actual", forecast: "Forecast", previous: "Previous", status_scheduled: "Scheduled", status_awaiting: "Awaiting",
           status_released: "Released", status_revised: "Revised",
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
@@ -842,7 +842,48 @@
             !(d.data.ohlc && Array.isArray(d.data.ohlc.bars) && d.data.ohlc.bars.length)) {
           S.quotesOhlc = false;
         }
+        // v680 会话缓存：正常质量的快照落 localStorage（带 error 的降级帧与带 pending 的半帧不落——
+        // 半份数据标「缓存」会误导；下次打开先绘缓存秒开，真快照回来原样替换）
+        if (d && d.data && !d.error && !(Array.isArray(d.data.pending) && d.data.pending.length)) cacheWrite(section, d);
         render();
+      }
+
+      /* ---------- v680 会话缓存：重开/切节先绘上次数据（节首「缓存数据 · HH:MM」小标），秒开不等网 ----------
+       * 行情是时敏数据：只缓存 30 分钟内的正常质量快照，过期宁可走 loading 也不误导；总量 128KB 帽，
+       * 超帽整体放弃本次写入（下次成功快照通常更小，自然恢复）。localStorage 缺席（沙箱/禁写）整链静默退出。 */
+      var CACHE_KEY = "zusage3.mktViewCache";
+      var CACHE_MAX_AGE_MS = 30 * 60 * 1000;
+      var CACHE_MAX_BYTES = 128 * 1024;
+      function cacheStore() {
+        try { return window.localStorage || null; } catch (e) { return null; }
+      }
+      function cacheRead(sec) {
+        var store = cacheStore();
+        if (!store) return null;
+        try {
+          var box = JSON.parse(store.getItem(CACHE_KEY) || "{}") || {};
+          var hit = box[sec];
+          if (!hit || !hit.data || typeof hit.at !== "number") return null;
+          if (Date.now() - hit.at > CACHE_MAX_AGE_MS) return null;
+          return hit;
+        } catch (e2) { return null; }
+      }
+      function cacheWrite(sec, snap) {
+        var store = cacheStore();
+        if (!store) return;
+        try {
+          var box = {};
+          try { box = JSON.parse(store.getItem(CACHE_KEY) || "{}") || {}; } catch (e0) { }
+          box[sec] = { data: snap.data, at: Date.now() };
+          var s = JSON.stringify(box);
+          if (s.length > CACHE_MAX_BYTES) return;
+          store.setItem(CACHE_KEY, s);
+        } catch (e1) { }
+      }
+      function cacheSeed(sec) {
+        if (S.snaps[sec]) return;   // 已有真快照/错误态不覆盖
+        var hit = cacheRead(sec);
+        if (hit) S.snaps[sec] = { data: hit.data, cachedAt: hit.at };
       }
 
       // 单飞：同一时刻至多一个在途快照；在途期间的通知合并成读完后的一次
@@ -1009,9 +1050,12 @@
 
       /* ---------- 分节渲染 ---------- */
       function renderSection(root, sec) {
-        if (S.module === null) { root.appendChild(loadingCard()); return; }
-        if (S.module.enabled === false) { renderDisabled(root); return; }
+        var s0 = S.snaps[sec];
+        // v680：缓存首绘不依赖 module（boot 时真快照未到、module 还是 null），缓存体只吃 data
+        if (S.module === null && !(s0 && s0.cachedAt && s0.data)) { root.appendChild(loadingCard()); return; }
+        if (S.module && S.module.enabled === false) { renderDisabled(root); return; }
         var s = S.snaps[sec];
+        if (s && s.cachedAt) root.appendChild(el("div", "mkt-note-line", t("cached") + " · " + fmtTime(s.cachedAt)));
         var err = snapError(s);
         if (err && err.code === "disabled") { renderDisabled(root); return; }
         if (S.sources && S.sources.approved === 0) root.appendChild(noSourceBanner());
@@ -1771,6 +1815,7 @@
 
       /* ---------- 主渲染 ---------- */
       function render() {
+        cacheSeed(S.page === "main" ? S.active : S.page);   // v680：无真快照先绘会话缓存（有则空操作）
         var notes = $("mktNotes"); clear(notes);
         var content = $("mktContent"); clear(content);
         var zh = isZh(S.locale);
@@ -1839,6 +1884,8 @@
       }
       bindTabs();
       bindHeader();
+      cacheSeed(S.page === "main" ? S.active : S.page);   // v680：桥握手前先绘会话缓存，秒开不等握手
+      render();
       window.zcode.ready().then(function () {
         applyTheme(window.zcode.hostContext);
         window.zcode.subscribe(function (ctx) { applyTheme(ctx); render(); });

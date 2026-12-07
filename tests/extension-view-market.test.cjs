@@ -1238,7 +1238,7 @@ function fmtTimeHM(ts) {
 }
 
 /* ---------- [MC-VIEW-24] v678 懒加载占位：pending 块显「加载中」，不带 pending 仍是「暂无」 ---------- */
-test("[MC-VIEW-24] slow-leg pending renders loading placeholders, not fake empty conclusions", { timeout: 10000 }, async () => {
+test("[MC-VIEW-27] slow-leg pending renders loading placeholders, not fake empty conclusions", { timeout: 10000 }, async () => {
   const v = loadMarketView("extension-view-market.js", allSectionTools({
     overview: () => proj("overview", { assets: overviewData().assets, chart: null, events: [], news: [], pending: ["calendar", "news"] }),
   }));
@@ -1253,4 +1253,35 @@ test("[MC-VIEW-24] slow-leg pending renders loading placeholders, not fake empty
   const txt2 = v2.htmlText();
   assert.ok(txt2.includes("所选范围内暂无事件"), "无 pending=「暂无」（这是数据结论）");
   assert.ok(txt2.includes("暂无快讯"), "快讯同理");
+});
+
+/* ---------- [MC-VIEW-25] v680 会话缓存：先绘缓存秒开（带缓存标），成功快照回写，过期忽略 ---------- */
+function cacheStub(store) {
+  return { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+}
+test("[MC-VIEW-34] v680 session cache: fresh cache paints instantly with marker, snapshot rewrites it", { timeout: 10000 }, async () => {
+  const store = {};
+  store["zusage3.mktViewCache"] = JSON.stringify({ overview: { data: overviewData(), at: Date.now() - 60 * 1000 } });
+  const v = loadMarketView("extension-view-market.js", allSectionTools(), { localStorage: cacheStub(store) });
+  const txt0 = v.htmlText();   // boot 同步首绘：此刻真快照还没回来
+  assert.ok(txt0.includes("缓存数据"), "缓存小标在案");
+  assert.ok(txt0.includes("现货黄金"), "缓存数据先绘（不等网络）");
+  await v.flush();             // 真快照回来原样替换
+  const txt1 = v.htmlText();
+  assert.ok(!txt1.includes("缓存数据"), "替换后缓存标撤下");
+  assert.ok(txt1.includes("现货黄金"), "真快照照常渲染");
+  const written = JSON.parse(store["zusage3.mktViewCache"] || "{}");
+  assert.ok(written.overview && written.overview.data && written.overview.at > Date.now() - 60 * 1000,
+    "成功快照回写缓存（at 刷新）");
+});
+
+test("[MC-VIEW-35] v680 session cache: expired cache is ignored (loading instead of stale data)", { timeout: 10000 }, async () => {
+  const store = {};
+  store["zusage3.mktViewCache"] = JSON.stringify({ overview: { data: overviewData(), at: Date.now() - 31 * 60 * 1000 } });
+  const v = loadMarketView("extension-view-market.js", allSectionTools(), { localStorage: cacheStub(store) });
+  const txt0 = v.htmlText();   // boot 首绘：过期缓存不可见
+  assert.ok(!txt0.includes("缓存数据"), "过期缓存不绘不误导");
+  assert.ok(!txt0.includes("现货黄金"), "过期缓存不冒充数据（此刻应还是加载态）");
+  await v.flush();             // 真快照回来照常渲染
+  assert.ok(v.htmlText().includes("现货黄金"), "真快照照常渲染");
 });
