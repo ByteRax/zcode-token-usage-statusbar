@@ -244,11 +244,13 @@ function mktNormalizePoint(p) {
   };
 }
 
-/* CalendarEvent（契约 §3）：importance 不用「【」启发式；status 由 actual/updatedAt 推导。 */
+/* CalendarEvent（契约 §3）：importance 不用「【」启发式；status 由 actual/updatedAt 推导；
+ * affect 只收方向码（bullish/bearish），上游原文文案由各源在适配层翻译。 */
 function mktNormalizeEvent(e) {
   const o = e == null ? {} : e;
   const ts = mktNum(o.scheduledAt);
   const status = o.status == null ? null : String(o.status);
+  const affect = o.affect == null ? null : String(o.affect);
   const valid = ["scheduled", "awaiting", "released", "revised"];
   return {
     id: o.id == null ? null : String(o.id),
@@ -262,6 +264,7 @@ function mktNormalizeEvent(e) {
     previous: o.previous == null ? null : String(o.previous),
     unit: o.unit == null ? null : String(o.unit),
     status: valid.indexOf(status) >= 0 ? status : null,
+    affect: ["bullish", "bearish"].indexOf(affect) >= 0 ? affect : null,
     updatedAt: o.updatedAt == null ? null : String(o.updatedAt),
   };
 }
@@ -1694,6 +1697,8 @@ function mktSinaCreate(instruments) {
       const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
       const price = provNum(r[1]);
       if (ts == null || price == null) continue;
+      const last = points[points.length - 1];
+      if (last && ts === last.timestamp) { last.price = price; continue; }   // 新浪开盘快照会重发同一分钟（2026-12-07 实测 07:01 两行）：后值覆盖；真倒挂仍交时间守卫拒绝
       points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
     }
     if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
@@ -2470,6 +2475,9 @@ function mktJin10SourceCreate(instruments) {
       const ts = pubTime ? provParseBj(pubTime.slice(0, 10), pubTime.slice(11, 16)) : null;
       const title = o.title == null ? null : String(o.title);
       const star = provNum(o.star);
+      const affectTxt = o.affect_txt == null ? null : String(o.affect_txt);   // 上游方向文案：利多/利好 → bullish，利空 → bearish，其余不猜
+      const affect = affectTxt === "利多" || affectTxt === "利好" ? "bullish"
+        : (affectTxt === "利空" ? "bearish" : null);
       events.push({
         id: "jin10:" + provStableHash(pubTime + "|" + title),   // 上游无 id：稳定哈希
         sourceId: "jin10",
@@ -2482,6 +2490,7 @@ function mktJin10SourceCreate(instruments) {
         previous: o.previous == null ? null : String(o.previous),
         unit: null,
         status: o.actual != null ? "released" : "scheduled",
+        affect,
         updatedAt: null,
       });
       if (ts != null && (latest == null || ts > latest)) latest = ts;
@@ -6370,6 +6379,9 @@ function mktCreateLifecycle(deps) {
   var electionEpoch = 0; // 选举代次：停用 / 关总开关 / dispose 时 +1，让在途选举作废（不落「模块已关却还在当 owner」的僵尸）
   var wanted = false;    // 调用方当前是否仍要引擎运行（activate 置真、deactivate / 关总开关置假）：作废的在途选举收尾后据此决定是否重新参选
   var pendingToken = null;
+  var credentialMemo = null;   // 最近一次 setCredential 的 {id, value}：owner 未就位期间暂存，新 service 实例创建时补投。
+  // 单槽前提：登记表当前唯一 needsCredential 源是 jin10（01-admission.cjs），生产只有这一个 profile；
+  // 未来若加第二个 needsCredential 源，这里必须升格为按 profileId 的 Map，否则重建补投会丢非最后档。
   var peerMisses = 0;
   var eventSubs = new Set();
   var timers = new Map();
@@ -6454,6 +6466,9 @@ function mktCreateLifecycle(deps) {
       onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
     service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
+    if (credentialMemo) {   // 新实例补投最近凭据（setCredential 在 owner 未就位期间落的 memo）
+      try { service.setCredential(credentialMemo.id, credentialMemo.value); } catch (e) { /* 吞错：登记门按缺凭据降级 */ }
+    }
   }
 
   // ---- owner 自证（§5.4）----
@@ -7016,7 +7031,15 @@ function mktCreateLifecycle(deps) {
   }
 
   function setCredential(profileId, value) {
-    if (state.role !== "owner" || !service) return; // peer：no-op（凭据不出本进程也不外发）
+    // 凭据备忘录（2026-12-07 修复）：挂载层 boot 是「先 setCredential 再 activate」的顺序，owner 未就位时
+    // 直接丢会让 needsCredential 源（金十）整个不在册（日历恒 no approved provider，状态文件 credentialSet
+    // 还照写 true 掩盖）。记下最近一次值，owner 侧每个新 service 实例创建时补投——owner 失而复得重建
+    // service 的路径同样靠它。凭据不出本进程、不落盘，peer 仍不外发。
+    credentialMemo = { id: profileId == null ? "" : String(profileId), value: value == null ? null : value };
+    // 直投门只看 service 在不在（bindGateway 先建 service 后落账 owner 的窗口内来的新值也要进本次实例，
+    // 否则挂载侧 pushedCredential 同值短路会把它丢到下次重建才生效）；凭据不出本进程：peer 不外发，
+    // bind 后竞选失败的残留实例同样只进本地（上游请求仍被 upstreamAllowed 挡住）。
+    if (!service) return;
     try { service.setCredential(profileId, value); } catch (e) { /* 吞错 */ }
   }
 

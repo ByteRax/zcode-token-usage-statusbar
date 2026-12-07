@@ -136,11 +136,12 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 不跨缺口连线，不跨 provider 无证明拼接；没有对应范围 → `unavailable` 或 `partial`。
 
 ### CalendarEvent
-`{id, sourceId, scheduledAt, timezone, title, importance, actual, forecast, previous, unit, status, updatedAt}`
+`{id, sourceId, scheduledAt, timezone, title, importance, actual, forecast, previous, unit, status, affect, updatedAt}`
 
 - `id`：上游无 id 时用 `sourceId + scheduledAt + title` 的稳定哈希；修订（同一事件重新拉到）**保留原 id**。
 - `importance`：金十 `star` 1–5 直通；**东财快讯的「【」开头启发式不是原始依据，`importance` 一律 `null`**；
-  利多/利空判语（`affect_txt`）不进类型——不猜方向，渲染层只展示上游原文（如展示则放 `warnings` 外的独立透传字段，A 阶段不展示）。
+  利多/利空判语（`affect_txt`）在适配层译成方向码 `affect`：只收 `bullish`/`bearish`（利多/利好→bullish、利空→bearish），
+  未知值 fail 为 `null`，原文文案不透传（2026-12-07 随芯片利多/利空标签引入，取代旧「不猜方向」口径）。
 - `status`：`scheduled`（待公布）| `awaiting`（等待数据）| `released`（已公布）| `revised`（修订）；
   由 `actual` 是否存在与 `updatedAt` 变化推导，不猜。
 - `forecast` 即上游 consensus；`previous` 同理；缺失 `null`（UI 显示 —）。

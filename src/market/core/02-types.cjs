@@ -48,11 +48,13 @@ function mktNormalizePoint(p) {
   };
 }
 
-/* CalendarEvent（契约 §3）：importance 不用「【」启发式；status 由 actual/updatedAt 推导。 */
+/* CalendarEvent（契约 §3）：importance 不用「【」启发式；status 由 actual/updatedAt 推导；
+ * affect 只收方向码（bullish/bearish），上游原文文案由各源在适配层翻译。 */
 function mktNormalizeEvent(e) {
   const o = e == null ? {} : e;
   const ts = mktNum(o.scheduledAt);
   const status = o.status == null ? null : String(o.status);
+  const affect = o.affect == null ? null : String(o.affect);
   const valid = ["scheduled", "awaiting", "released", "revised"];
   return {
     id: o.id == null ? null : String(o.id),
@@ -66,6 +68,7 @@ function mktNormalizeEvent(e) {
     previous: o.previous == null ? null : String(o.previous),
     unit: o.unit == null ? null : String(o.unit),
     status: valid.indexOf(status) >= 0 ? status : null,
+    affect: ["bullish", "bearish"].indexOf(affect) >= 0 ? affect : null,
     updatedAt: o.updatedAt == null ? null : String(o.updatedAt),
   };
 }

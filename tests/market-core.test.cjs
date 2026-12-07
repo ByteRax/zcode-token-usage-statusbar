@@ -56,6 +56,10 @@ test("[MC-CORE-03] Quote/IntradayPoint/CalendarEvent/NewsItem 缺字段一律 nu
   assert.equal(e.scheduledAt, null);
   assert.equal(e.importance, null);
   assert.equal(e.status, null);
+  assert.equal(e.affect, null, "event.affect 缺失 → null");
+  assert.equal(core.mktNormalizeEvent({ affect: "利多" }).affect, null, "上游方向文案不得直通，只收方向码");
+  assert.equal(core.mktNormalizeEvent({ affect: "bullish" }).affect, "bullish");
+  assert.equal(core.mktNormalizeEvent({ affect: "bearish" }).affect, "bearish");
   const n = core.mktNormalizeNewsItem(undefined);
   assert.equal(n.publishedAt, null);
   assert.equal(n.importance, null);

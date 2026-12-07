@@ -249,7 +249,19 @@
       var sig = chip.text;
       if (mktChipEl.__zuSig !== sig) {
         mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
-        mktChipEl.querySelector(".zu-mkt-chip-t").textContent = chip.text;   // 扩展文案纯文本直写
+        var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
+        /* v671 涨跌幅前加实心三角 ▲/▼ 表达方向并取代正负号（参考 jin10-market 芯片样式，用户规格
+         * 2026-12-07；同批曾做涨跌着色，真机验收后应用户要求移除——方向只靠三角，不靠颜色）：
+         * 首个带符号百分比段=formatPct 产物（±x.xx%；价格与高低段无 %，不会误命中），
+         * 无符号 0.00% 不加三角原样；compact/错误形态无百分比段整段纯文本直写 */
+        var pm = chip.text.match(/[+\-]?\d[\d,]*(?:\.\d+)?%/);
+        if (pm && pm.index > 0) {
+          var pctPrefix = pm[0].charAt(0) === "-" ? "▼" : pm[0].charAt(0) === "+" ? "▲" : "";
+          var shown = pctPrefix ? pctPrefix + pm[0].slice(1) : pm[0];
+          tEl.appendChild(document.createTextNode(chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length)));
+        } else {
+          tEl.textContent = chip.text;   // 扩展文案纯文本直写
+        }
         mktChipEl.__zuSig = sig;
       }
       mktChipEl.setAttribute("aria-label", L("行情：", "Market: ") + chip.text);

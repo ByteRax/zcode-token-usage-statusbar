@@ -193,11 +193,15 @@ test("[MC-VIEW-06] chart draws only real points, breaks the line at gaps, empty 
   await v.flush();
   let canvases = v.content().all("canvas");
   assert.equal(canvases.length, 1, "有真实数据才创建画布");
-  const ops = canvases[0].ctxOps.filter((o) => o[0] === "moveTo" || o[0] === "lineTo");
+  // 价格线只看首个 stroke 之前的路径；昨收基准虚线（2026-12-07 起，报价带 previousClose 就画）是其后的另一段路径
+  const allOps = canvases[0].ctxOps;
+  const firstStroke = allOps.findIndex((o) => o[0] === "stroke");
+  const ops = allOps.slice(0, firstStroke).filter((o) => o[0] === "moveTo" || o[0] === "lineTo");
   const moveTos = ops.filter((o) => o[0] === "moveTo").length;
   const lineTos = ops.filter((o) => o[0] === "lineTo").length;
   assert.equal(moveTos, 2, "缺口处断线：两段各一个 moveTo");
   assert.equal(lineTos, 6, "只画真实点：8 个点恰有 6 条连线");
+  assert.equal(allOps.filter((o) => o[0] === "stroke").length, 2, "价格线 + 昨收基准虚线共两段路径");
   points = [];
   await v.fireResource();
   await v.flush();
@@ -1130,3 +1134,105 @@ test("[MC-VIEW-28] watch.reorder carries expectedRevision from the snapshot; a c
   assert.ok(v2.callsOf("market_snapshot").length > snaps2, "conflict → 单飞重拉快照");
 });
 
+
+/* ---------- [MC-VIEW-30/31/32] 2026-12-07：图上昨收线与摘要、日历利多/利空与临近高亮、下一重磅倒计时 ---------- */
+const relEvents = () => {
+  const now = Date.now();
+  return [
+    { id: "c1", sourceId: "jin10", scheduledAt: now + 20 * MIN, timezone: "UTC+8", title: "美国CPI",
+      importance: 4, actual: null, forecast: "0.3%", previous: "0.2%", unit: null, status: "scheduled", affect: "bearish", updatedAt: null },
+    { id: "c2", sourceId: "jin10", scheduledAt: now + 3 * 3600 * 1000, timezone: "UTC+8", title: "美联储利率决议",
+      importance: 5, actual: null, forecast: null, previous: null, unit: null, status: "scheduled", affect: "bullish", updatedAt: null },
+    { id: "c3", sourceId: "jin10", scheduledAt: now - 60 * MIN, timezone: "UTC+8", title: "已公布数据",
+      importance: 3, actual: "1.2", forecast: "1.1", previous: "1.0", unit: null, status: "released", affect: "bearish", updatedAt: null },
+    { id: "c4", sourceId: "jin10", scheduledAt: now + 90 * MIN, timezone: "UTC+8", title: "低重要性",
+      importance: 2, actual: null, forecast: null, previous: null, unit: null, status: "scheduled", affect: null, updatedAt: null },
+    { id: "c5", sourceId: "jin10", scheduledAt: now + 50 * MIN, timezone: "UTC+8", title: "未归一方向",
+      importance: 3, actual: null, forecast: null, previous: null, unit: null, status: "scheduled", affect: "利多", updatedAt: null },
+  ];
+};
+
+test("[MC-VIEW-30] chart: prev-close baseline is a second stroke; summary carries prev close and window change", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    quotes: () => proj("quotes", quotesData(gapPoints())),
+  }));
+  await v.flush();
+  v.tabs[2].click();          // 行情页：报价带 previousClose
+  await v.flush();
+  const canvas = v.content().all("canvas")[0];
+  assert.ok(canvas, "行情页有画布");
+  assert.equal(canvas.ctxOps.filter((o) => o[0] === "stroke").length, 2, "价格线 + 昨收基准虚线");
+  const html = v.htmlText();
+  assert.ok(html.includes("昨收"), "文字摘要带昨收（与基准线同口径）");
+  assert.ok(html.includes("区间涨跌"), "文字摘要带区间涨跌");
+  // 总览主图：chart 的 instrumentId 能在总览资产报价里对上 previousClose → 同样画基准线
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({}));
+  await v2.flush();
+  const oc = v2.content().all("canvas")[0];
+  assert.ok(oc, "总览有画布");
+  assert.equal(oc.ctxOps.filter((o) => o[0] === "stroke").length, 2, "总览主图同样画昨收基准线");
+  assert.ok(v2.htmlText().includes("昨收"), "总览摘要带昨收");
+});
+
+test("[MC-VIEW-31] calendar: affect pills only for normalized codes; rows within 30min get the imminent class", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    calendar: () => proj("calendar", { range: "today", events: relEvents() }),
+  }));
+  await v.flush();
+  v.tabs[3].click();          // 日历页
+  await v.flush();
+  const html = v.htmlText();
+  assert.ok(html.includes("利多") && html.includes("利空"), "利多/利空 pill 渲染");
+  const imminent = v.content().all("div").filter((d) => String(d.className).indexOf("mkt-imminent") >= 0);
+  assert.equal(imminent.length, 1, "未来 30 分钟内待公布的事件行才临近高亮");
+  assert.ok(String(imminent[0].text()).includes("美国CPI"), "高亮的是 20 分钟后的那条");
+  assert.ok(html.includes("未归一方向"), "未归一方向的原始文案不渲染 pill（本条只是行文本存在）");
+  assert.equal(html.split("利多").length - 1, 1, "原始字符串「利多」不生成第二个 pill");
+});
+
+test("[MC-VIEW-32] next-big countdown: soonest future ≥3★ scheduled event in calendar and overview heads; none when absent", { timeout: 10000 }, async () => {
+  const v = loadMarketView("extension-view-market.js", allSectionTools({
+    calendar: () => proj("calendar", { range: "today", events: relEvents() }),
+    overview: () => proj("overview", Object.assign(overviewData(), { events: relEvents() })),
+  }));
+  await v.flush();
+  assert.ok(v.htmlText().includes("下一重磅"), "总览事件卡头有下一重磅倒计时");
+  v.tabs[3].click();
+  await v.flush();
+  const html = v.htmlText();
+  assert.ok(html.includes("下一重磅"), "日历页头有下一重磅倒计时");
+  assert.ok(html.includes("分钟后"), "倒计时带相对时间");
+  // 阈值杀手：比 4★ 更早的 2★ 事件不得入选（阈值误放宽到 2 时倒计时会指向它）。
+  // 40 与 13 分钟相差 27 分钟，HH:MM 字符串必然不同。
+  const now32 = Date.now();
+  const big = { id: "b32", sourceId: "jin10", scheduledAt: now32 + 40 * MIN, timezone: "UTC+8", title: "美国GDP",
+    importance: 4, actual: null, forecast: null, previous: null, unit: null, status: "scheduled", affect: null, updatedAt: null };
+  const low = { id: "l32", sourceId: "jin10", scheduledAt: now32 + 13 * MIN, timezone: "UTC+8", title: "低重要性早到",
+    importance: 2, actual: null, forecast: null, previous: null, unit: null, status: "scheduled", affect: null, updatedAt: null };
+  const v3 = loadMarketView("extension-view-market.js", allSectionTools({
+    calendar: () => proj("calendar", { range: "today", events: [big, low] }),
+  }));
+  await v3.flush();
+  v3.tabs[3].click();
+  await v3.flush();
+  const heads = v3.content().all("span").filter((s) => String(s.textContent).includes("下一重磅"));
+  assert.equal(heads.length, 1, "倒计时只渲染一处");
+  const cd = String(heads[0].textContent);
+  assert.ok(cd.includes(fmtTimeHM(big.scheduledAt)), "倒计时指向 ≥3★ 的最近一条（" + fmtTimeHM(big.scheduledAt) + "）");
+  assert.ok(!cd.includes(fmtTimeHM(low.scheduledAt)), "2★ 早到事件不得入选倒计时");
+  // 负例：全 past/低重要 → 不显示
+  const past = relEvents().map((e) => Object.assign({}, e, { scheduledAt: Date.now() - 3600 * 1000, status: "released" }));
+  const v2 = loadMarketView("extension-view-market.js", allSectionTools({
+    calendar: () => proj("calendar", { range: "today", events: past }),
+  }));
+  await v2.flush();
+  v2.tabs[3].click();
+  await v2.flush();
+  assert.ok(!v2.htmlText().includes("下一重磅"), "没有符合条件的事件就不显示倒计时");
+});
+// 与生产 fmtTime 同口径的 HH:MM（测试内独立实现，避免依赖视图闭包）
+function fmtTimeHM(ts) {
+  const d = new Date(ts);
+  const p = (n) => (n < 10 ? "0" : "") + n;
+  return p(d.getHours()) + ":" + p(d.getMinutes());
+}

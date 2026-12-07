@@ -245,6 +245,8 @@ function mktSinaCreate(instruments) {
       const ts = typeof stamp === "string" && stamp.length > 10 ? provParseBj(stamp.slice(0, 10), stamp.slice(11, 16)) : null;
       const price = provNum(r[1]);
       if (ts == null || price == null) continue;
+      const last = points[points.length - 1];
+      if (last && ts === last.timestamp) { last.price = price; continue; }   // 新浪开盘快照会重发同一分钟（2026-12-07 实测 07:01 两行）：后值覆盖；真倒挂仍交时间守卫拒绝
       points.push({ timestamp: ts, price, volume: null });   // IntradayPoint：无 OHLC
     }
     if (!points.length) throw mktErr("parse", "sina intraday: no usable rows");
