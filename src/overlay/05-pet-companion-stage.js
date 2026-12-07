@@ -20,6 +20,7 @@
     var HEAD_GAP = 6;          // 气泡底边停在头顶上方 6px
     var MAX_WIDTH = 260;       // 气泡最大宽度
     var RETIRE_MS = 160;       // 退场过渡时长（pump 摘除窗口；非 setTimeout）
+    var TERMINAL_LABEL_TTL_MS = 10000; // 终态事实标签（已完成/已出错/已取消）短驻退场：宿主终态后不再有相位沿，常驻即永不收口
     var RECENT_MAX = 20;       // recentRing 上限（契约锁 recentDialogueIds）
     var ANIM_LRU_MAX = 8;      // requestId 去重 LRU（maxima.animationQueue 同量级）
     var EDGE_PAD = 4;          // 舞台内夹紧边距
@@ -353,6 +354,13 @@
         l.hasLabel = true;
         l.labelEl.textContent = label;
         l.labelEl.style.display = "";
+        // 终态事实（success/error/cancelled）自带 TTL 短驻退场——宿主终态后 stats.complete 停留完成态、
+        // 引擎 terminal 又先置 idle 吞掉后续快照沿，常驻标签泡永无收口；运行中标签保持常驻（下一相位收口），
+        // 纯标签泡切新相位时回常驻。守卫只保护「有界」flavor 泡（到期归 flavor 自己的 TTL，不覆盖）；
+        // 常驻 work 台词泡（expiresAt=null，chatty 档终态时标签正落在它上，随后 flavor 行被清）也进终态
+        // TTL，否则残留标签沿旧泡永驻——正是本修复要消灭的形态。
+        var terminal = phase === "success" || phase === "error" || phase === "cancelled";
+        if (!l.hasFlavor || l.expiresAt === null) l.expiresAt = terminal ? nowF() + TERMINAL_LABEL_TTL_MS : null;
       }
 
       // playAnim(actorKey, reqId, animId) → boolean：语义动画优先 mascot 实际素材映射，缺失退
