@@ -349,7 +349,7 @@ class PluginRuntimeTests(unittest.TestCase):
                 # quota-client.cjs（v95）、model-puller.cjs（v129，主进程 require）、python-runtime.cjs
                 # （统一解析器热模块）与 account-remote.cjs（远控身份桥）同属需完全重启的冷文件；
                 # main-supervisor.cjs（主进程监督核）与 domain-git.cjs（业务域，重启标记口径同热主模块）同列
-                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-stats-pump.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"})
+                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"})
 
                 self.assertFalse(any((self.runtime / name).exists() for name in installer.RUNTIME_FILES))
             elif destination.name == "plugin-runtime-pending.json":

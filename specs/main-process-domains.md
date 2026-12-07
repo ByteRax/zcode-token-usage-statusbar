@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`、`sysmon`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 
@@ -37,7 +37,7 @@
   （监督核的 `ready(id)` 用来区分这两种情况）。
 - **留在引导层的**：窗口事实及其兜底修剪、推送出口与按窗口去重、宿主会话库路径解析（`dbFile`／`dbDir`，宠物素材库与系统状态
   采样器也在用）、额度子系统、热更节拍。泵在用时每轮查询前回调 `pruneDeadWindows`；泵不在用时引导层在 `maybeSpawn` 的节拍上
-  自己扫——修剪不取决于业务域是否可用。
+  自己扫——修剪不取决于业务域是否可用。系统状态订阅的清扫是其中一行转发（`sysmon` 域的 `pruneWindows`，域不在用时跳过）。
 - **排水**（`drainMs` 5 秒，超时 `defer`）：等在途查询与页面会话需求收集自然结算，排水期不再开新查询，不杀查询，超时推迟换代。
   排新工作的定时器（补拉、db 事件节流、常驻重启、空闲回收、watcher 重挂）一律走代际门控定时器并记到期时刻：排水开始时把欠着的
   收进欠账，排水中新排的只记账，恢复（换代推迟或回退）按剩余延时补排，换代成功随旧代作废。已受理查询自己的看门狗与进程事件
@@ -51,7 +51,8 @@
 - **留在引导层的**：路径脱敏 `resmonScrubPaths`（诊断日志、报告与 Fastfetch 日志共用同一份实现，域经依赖取用——脱敏规则
   不出两份）与稳定路由 `handleResmonRequest` 的信任门。`resmon-fastfetch-*` 不进域：内核同步转给 Fastfetch 处理器
   （manager 的同步闸门不许中间多一拍 await），域停用不牵连它。`original-fs`（读 `app.asar` 归档本体必须绕开 Electron 的
-  归档感知 fs）由内核以服务提供，域内不能 `require`；采样器实例归热换基础设施持有，域经取值函数现读。
+  归档感知 fs）由内核以服务提供，域内不能 `require`；采样器实例归 `sysmon` 域（随代重建），本域经内核的同步视图现读，
+  `sysmon` 域不在用时为 `null`。
 - **排水**（`drainMs` 3 秒，超时 `defer`）：等已受理的请求回完；探针一次可达数十秒，超时推迟换代、不杀探针。经路由进来的
   调用由监督核记为在途操作，域的 `quiesce` 返回 `scope.idle()`。
 - **跨代交接**：日志配置与计数、归档身份缓存、探针频控表；在途探针表不交接（切换时必为空）。
@@ -98,6 +99,24 @@
   `scope.idle()`。
 - **健康检查拿真逻辑说话**：自动重置卡偏好的白名单只认五个自有键（它是渲染端补丁写进 `config.json` 的全部入口），
   已用额度门槛与界面校验／输入框下限／引擎归一化四层同值（下限 50）。
+
+系统状态采样（`sysmon`：`sysmon-sub` 订阅簿记、多窗配置合并、按窗协商下发、帧分发，以及采样器实例
+`sysmon-client.cjs` 的装配与生命周期）是第一个把内核原先持有的热模块单例搬进域的：
+
+- **采样器实例归域所有**：首次需要时建立，域换代与退出时随代销毁（`dispose`）。渲染端经 `sysmon-sub` 声明兴趣
+  （`want`、`cfg`、`projectPath`），帧经 pushOnce 同款信任门只推订阅窗口。
+- **留在引导层的**：请求入口的同名路由（域不可用时回 `sysmon unavailable; fully restart ZCode to load it`）、
+  `sysmon-refresh` 分支、规则 29 的隐藏档通知、Fastfetch 重新检测／组件换入的定向失效、热换循环里
+  `sysmon-client.cjs` 的换入（`sysmonRebuildClient`：域停用时只看模块本身能否加载，不牵连销账）、窗口销毁钩子
+  与兜底清扫的转发——都经内核的同步视图 `sysmonSync`（域不在用回 `undefined`，调用方各自按「采样器缺席」处理）
+  或 `domainInvokeNow` 到达域；资源中心诊断读能力表也走这个视图。组件管理器实例（`fastfetch-manager.cjs`）
+  仍归引导层，域经取值函数现读。
+- **排水**（`drainMs` 1.5 秒，超时 `defer`）：处理器全是同步簿记，没有在途操作可等，`quiesce` 返回 `scope.idle()`。
+- **跨代交接**：订阅表、各窗配置、项目卷、按窗协商记录、最近一次 want 的留档，外加「上一代有采样器实例」这一位——
+  新代在 `activate` 里据此重建采样器并按现存订阅重放（渲染端的签名守卫不会重发订阅）。换代那一刻采样器重启一次：
+  新实例立即真采一拍，与 `sysmon-client.cjs` 热换同一条路径；隐藏档真值在引导层，重建时经 `hiddenNow()` 对齐。
+- **健康检查拿真逻辑说话**：渲染端可控的项目路径校验器（绝对路径、非空、≤4096、无控制字符）与五项内核接线。
+  采样器模块缺席不算不健康——v358 的自愈路径正要靠本域在缺席期照常记账。
 
 ## 3. 代际事务
 
@@ -183,12 +202,16 @@ sha256，按登记顺序换行相连）。
   在原进程里上线。
 - 设置开关域不在用：六个动作一律回 `{ ok: false, error: "settings unavailable; fully restart ZCode to load them" }`，不碰配置；
   补上域文件并发清单后在原进程里上线。
+- 系统状态采样域不在用：`sysmon-sub` 回 `{ ok: false, error: "sysmon unavailable; fully restart ZCode to load it" }`
+  且不记账，`sysmon-refresh` 回 `sysmon not subscribed`，资源中心能力表回采样器不可用；规则 29、Fastfetch 定向失效、
+  热换循环换入 `sysmon-client.cjs` 都按「采样器缺席」处理。补上域文件并发清单后在原进程里上线，但缺席期间的订阅
+  没有记账：渲染端签名守卫不重发，要开关一次或重开窗口才恢复。
 - 热更显式关闭：文件部署、清单保留、不换代，重启后按规范路径装配。
 - 体检 `/zusage-doctor` 的「主进程业务域」一行读 `evidence.json`：只有运行中的监督核有停用或降级的组才是 `[WARN]`。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有十一个域。账号管家、系统状态采样器（sysmon）、宠物素材库、素材票据等仍在引导层里，改动它们仍要重启；
+- 覆盖范围：现有十二个域。账号管家、宠物素材库、素材票据等仍在引导层里，改动它们仍要重启；
   新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
 - 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
@@ -197,7 +220,7 @@ sha256，按登记顺序换行相连）。
 
 ## 9. 抽取有状态域的坑
 
-抽常驻查询泵、资源中心诊断、增强区、额度明细与设置开关时实测，下一次抽带状态的域（账号管家只读部分）前先过一遍：
+抽常驻查询泵、资源中心诊断、增强区、额度明细、设置开关与系统状态采样时实测，下一次抽带状态的域（账号管家只读部分）前先过一遍：
 
 - **同一 realm 的静默落名**：域模块由内核在其所在 realm 求值，域里没绑定、也没自己声明的自由名字不报错，而是落到内核的脚本级
   声明上——漏搬一个函数，调用会经内核的同名转发函数绕回域自己（栈溢出）；仍留在内核的函数会被按全局名误用。
@@ -251,3 +274,17 @@ sha256，按登记顺序换行相连）。
 - **抽多个同款小函数时别假设写法完全一样**：`if (enabled && quotaClient) tick` 与 `if (quotaClient) tick` 只差一个条件，
   按同一锚点、同一出现次数断言会在抽取脚本里失败；逐个读过再写差异清单。断言原行为前先核对处理器的条件分支
   （徽标开关只在拨开时让额度客户端重评），否则会把原行为当缺陷。
+- **把内核持有的单例搬进域时，先决定「换代要不要重建」**：采样器的帧出口是创建时定死的闭包，跟着实例走。实例留给
+  内核，就得让每一帧经内核转发，而且装配接线（Fastfetch 门面）永远是冷的；归域所有，则换代重建一次。选了后者就把
+  重建做成已验证的那条路径（热换循环的停表 → 重建 → 重放），并在规格里写明换代那一刻的可观察变化。
+- **vm 切片里的 `let` 是词法绑定，宿主侧读不到**：`fastfetchInitBlock` 切片自带 `let fastfetchManager`，夹具在宿主侧
+  读 `sb.fastfetchManager` 恒为 `undefined`——取值函数要经 `vm.runInContext("fastfetchManager", ctx)` 求值。
+  症状是端到端用例里采样器一直报「未安装」，而单元夹具全绿。
+- **绑定行的层次写错，域整个停用**：内核依赖必须经 `deps: { … }` 解构，只有服务与隐式名直接解构。写错不是语法错，
+  监督核只记一句「用到了白名单之外的依赖」，切片测试（名字放沙箱顶层）照样全绿——只有内核级夹具看得出来。
+- **整份加载内核的旧夹具接上监督核后要补宿主全局**：`vm` 上下文不自带 `URL`／`AbortController`，用到它们的域
+  （`enhance`）会在健康检查处停用；不补，「所有域照常装配」这个前提就是假的。
+- **夹具里的「全部隐藏」会连带停掉请求通道**：窗口全部隐藏时内核不轮询请求；先对账成隐藏再发请求的用例收不到回执，
+  发下一条请求前先把窗口恢复可见。
+- **内核依赖的两种坏法要分开验**：登记里拿掉，绑定白名单当场拒绝（停用原因是「未登记的依赖」）；登记了但值坏了
+  （`null`、非函数），才轮到健康检查的接线项。只验前一种，健康检查里的接线检查就是死代码。

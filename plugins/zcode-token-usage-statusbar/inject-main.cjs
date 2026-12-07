@@ -77,7 +77,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -392,7 +392,7 @@ function syncMainCadence(event) {
   const wasPaused = mainPausedNow;
   mainPausedNow = next === "hidden";
   /* 规则 29：系统状态采样器在全部窗口隐藏时放宽到 max(intervalMs, 30000)，恢复可见立即补采一拍 */
-  if (sysmonClient && typeof sysmonClient.setHidden === "function") sysmonClient.setHidden(mainPausedNow);
+  sysmonSync("setHidden", mainPausedNow);
   if (mainPausedNow || !event) return;
   pluginPolledAt = 0;
   pollPluginRequests();
@@ -438,16 +438,6 @@ const windowWorkspaces = new Map();
 const windowTasks = new Map();
 const scopeBindings = new Map();
 const windowQuotaSelections = new Map();   // webContents.id → {panes, fixedSourceId}
-const sysmonSubs = new Map();   // v356 系统状态订阅：webContents.id → true（want）；声明前置——maybeSpawn 启动首拉（:866 附近）早于模块尾部声明会踩 TDZ
-const sysmonConfigs = new Map();
-const sysmonPaths = new Map();
-/* 资源中心 V2 按窗协商记录：webContents.id → 1|2。
- * proto!==2 的窗口只收剥掉 v2 成员的 V1 信封；退订与窗口销毁同步清理（sweep/destroy 钩子处的
- * typeof 守卫仅为兼容只含 sysmon 段的切片单测沙箱，生产恒已声明）。本文件是冷文件：需完全重启生效。 */
-const sysmonRcProto = new Map();
-let sysmonAdmittedPaths = [];
-let sysmonClient = null;        // v356 系统状态采样器实例（onFrame 闭包读它做存活判断）
-let sysmonSubMeta = null;       // v358 最近一次 want 请求的 {cfg, hasProjectPath, projectPath}：采样器缺席（热模块未部署）时也保留，实例建好/热换重建时回放，格自愈不丢配置与项目卷标注。单例「最后写者胜」——与 v356 既有 applyConfig 每次覆盖实例配置的语义一致，跨热换延续同一限制
 /* 本窗是否出现过任何远端工作区/任务证据：issue #40 的无桥本地兜底只在确认
  * “本窗只能查本地”时启用，有远端证据时 overlay 仍 fail-closed。 */
 const remoteEvidence = new Map();
@@ -760,9 +750,7 @@ function pruneDeadWindows(liveIds) {
   for (const id of windowTasks.keys()) if (!liveIds.has(id)) windowTasks.delete(id);
   for (const id of scopeBindings.keys()) if (!liveIds.has(id)) scopeBindings.delete(id);
   for (const id of windowQuotaSelections.keys()) if (!liveIds.has(id)) windowQuotaSelections.delete(id);
-  let sysmonPruned = false;   // v356：兜底清订阅（destroyed 常规路径之外）；删过要补一次同步，否则渲染端请求在队列中时窗口销毁会留下泄漏订阅
-  for (const id of sysmonSubs.keys()) if (!liveIds.has(id)) { sysmonSubs.delete(id); sysmonConfigs.delete(id); sysmonPaths.delete(id); if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(id); sysmonPruned = true; }
-  if (sysmonPruned) sysmonSyncSubscribed();
+  try { sysmonSync("pruneWindows", liveIds); } catch (e) { }   // v356：兜底清订阅（destroyed 常规路径之外），实现在 sysmon 域；域不在用时没有订阅可清
   /* 规则 27/28：已销毁窗口的 rev 记录与 wants 缓存一并修剪（destroyed 回调漏注册时兜底），防长进程内无界累积 */
   for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
   for (const id of wantsCache.keys()) if (!liveIds.has(id)) wantsCache.delete(id);
@@ -1439,165 +1427,22 @@ function cleanupPendingZip() {
   }
 }
 
-/* ---------- v356 系统状态采样（issue #338 / statusbar-system-status.md（git 历史））：主进程单例
- * 采样器（sysmon-client.cjs 热模块），订阅制轮询——渲染端经 pluginRequest sysmon-sub 声明兴趣
- * {want, cfg, projectPath}，want>0 才轮询；帧经 pushOnce 同款信任门推 window.__zusageSysmon。
- * 只推订阅窗口：未订阅窗口不收帧，收帧的信任边界与 pushOnce/isLocalHostPage 同口径。 */
-function pushSysmonTo(wc, frame) {
-  if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !frame || typeof frame !== "object") return;
-  /* U+2028/2029 转义同 pushOnce：卷名/挂载点可能含任意文本 */
-  const js = `window.__zusageSysmon && window.__zusageSysmon(${JSON.stringify(frame).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029")})`;
-  wc.executeJavaScript(js, true).catch(() => { });
-}
-function sysmonWantAny() {
-  for (const v of sysmonSubs.values()) { if (v) return true; }
-  return false;
-}
-function sysmonSyncSubscribed() {
-  const client = sysmonClient || createSysmonClientInstance();
-  if (client) {
-    const want = sysmonWantAny();
-    if (!want) client.setSubscribed(false);
-    const configs = Array.from(sysmonConfigs.values());
-    if (configs.length) {
-      const merged = Object.assign({}, configs[configs.length - 1]);
-      merged.metrics = { cpu: false, mem: false, disk: false };
-      for (const cfg of configs) {
-        for (const key of ["cpu", "mem", "disk"]) if (!cfg.metrics || (cfg.metrics[key] !== false && cfg.metrics[key] !== 0)) merged.metrics[key] = true;
-      }
-      for (const key of ["intervalMs", "diskIntervalMs"]) {
-        const values = configs.map((cfg) => Number(cfg[key])).filter((value) => Number.isFinite(value) && value > 0);
-        if (values.length) merged[key] = Math.min(...values);
-      }
-      /* 资源中心 V2：多窗 rc 并集必须覆盖 Object.assign({}, last) 带进来的「最后加入窗口」残留——
-       * 无人协商时显式置 null，避免旧窗口残留需求被当成全局需求。unionRc 取自热模块
-       * （sysmon-client.cjs 可能缺席或为旧版：无导出则保持原合并结果不改，行为与 V1 一致）。 */
-      try {
-        const mod = require("./sysmon-client.cjs");
-        if (mod && typeof mod.unionRc === "function") merged.rc = mod.unionRc(configs.map((cfg) => cfg && cfg.rc));
-      } catch (e) { /* 热模块缺席：保留原合并结果 */ }
-      /* 兼容窗成本（review 2026-11-28）：旧版采样器无 setProjectPaths，applyConfig 每次都
-       * 全量重采——热换完成前每次 sync 会重复起采，速率受渲染端签名守卫约束，属可容忍
-       * 过渡面；新模块按归一化未变不重采。 */
-      client.applyConfig(merged, undefined);
-    }
-    if (typeof client.setProjectPaths === "function") {
-      sysmonAdmittedPaths = Array.from(new Set(Array.from(sysmonPaths.values()).flat())).sort().slice(0, 32);
-      client.setProjectPaths(sysmonAdmittedPaths);
-    }
-    if (want) client.setSubscribed(true);
-  }
-}
-function createSysmonClientInstance() {
-  try {
-    const { createSysmonClient } = require("./sysmon-client.cjs");
-    sysmonClient = createSysmonClient({
-      log: (...a) => LOG("[sysmon]", ...a),
-      /* 宿主用量库：与统计链 dbFile() 同一个解析（config.json 的 hosts.zcode.db_path 覆盖优先，否则四层宿主会话库
-       * 镜像 resolveHostDbDir——inject-db-dir 与 token_rate 覆盖用例锁定），采样器不另抄一份。只走镜像会绕过用户配置的
-       * db_path：那一行 stat 的是默认库，报出的大小是错的（2026-11-30 最终审查） */
-      hostDbFile: () => dbFile(),
-      /* Fastfetch 硬件传感器增强：经动态 getter 注入受控 facade，
-       * 绝不在 sysmon-client.cjs 内静态 require("./fastfetch-manager.cjs")，热换后自动切向新实例。 */
-      fastfetch: {
-        getRuntime: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.getRuntime === "function"
-          ? fastfetchManager.getRuntime() : null),
-        probe: (opts) => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.probe === "function"
-          ? fastfetchManager.probe(opts)
-          : Promise.resolve({ ok: false, errorCode: "no-runtime", durationMs: 0 })),
-        noteSensor: (parsed) => {
-          if (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.noteSensor === "function") {
-            try { fastfetchManager.noteSensor(parsed); } catch (e) { }
-          }
-        },
-        /* 可选成员：无运行时且管理器已标完整性失败时，采集器纯内存区分 integrity-failed 与未安装（零 probe） */
-        status: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.status === "function"
-          ? fastfetchManager.status() : null),
-      },
-      onFrame: (frame) => {
-        if (!sysmonClient) return;   // dispose 在途竞窗：旧实例回调不再外发
-        let v2Stripped;   // 帧只 build 一次：首个 proto!==2 窗口才构造剥 v2 的浅拷贝（V1 信封不变）
-        for (const wc of webContents.getAllWebContents()) {
-          if (sysmonSubs.get(wc.id) !== true) continue;
-          const proto = (typeof sysmonRcProto === "object" && sysmonRcProto) ? sysmonRcProto.get(wc.id) : undefined;
-          let out = frame;
-          if (proto !== 2) {
-            if (v2Stripped === undefined) {
-              v2Stripped = frame && typeof frame === "object" && Object.prototype.hasOwnProperty.call(frame, "v2")
-                ? Object.assign({}, frame) : frame;
-              if (v2Stripped !== frame) delete v2Stripped.v2;
-            }
-            out = v2Stripped;
-          }
-          const paths = sysmonPaths.get(wc.id) || [];
-          const scopedFrame = out && out.disk && Array.isArray(out.disk.projects)
-            ? Object.assign({}, out, { disk: Object.assign({}, out.disk, { projects: out.disk.projects.filter((project) => project && paths.includes(project.path)).concat(paths.filter((project) => !sysmonAdmittedPaths.includes(project)).map((project) => ({ path: project, mount: null }))) }) })
-            : out;
-          pushSysmonTo(wc, scopedFrame);
-        }
-      },
-    });
-    if (sysmonSubMeta) {   // v358 热换重建/缺席后补建：回放最近一次 want 请求的 cfg 与项目卷（未订阅态只写字段，不触发采样）
-      try { sysmonClient.applyConfig(sysmonSubMeta.cfg, sysmonSubMeta.hasProjectPath ? sysmonSubMeta.projectPath : undefined); } catch (e) { LOG("sysmon meta replay failed:", (e && e.message) || e); }
-    }
-    /* 规则 29：实例（重）建时对齐当前窗口状态——全部隐藏期间热换/补建的采样器直接进隐藏档 */
-    if (sysmonClient && typeof sysmonClient.setHidden === "function" && typeof mainPausedNow !== "undefined" && mainPausedNow) sysmonClient.setHidden(true);
-    return sysmonClient;
-  } catch (e) {
-    sysmonClient = null;   // 热换路径旧实例已 dispose：不留僵尸引用（冷启动本就是 null）
-    delete loadedHashes["sysmon-client.cjs"];
-    LOG("sysmon client unavailable:", e.message);
-    return null;
-  }
-}
+/* ---------- v356 系统状态采样（issue #338 / statusbar-system-status.md（git 历史））：稳定路由 ----------
+ * 实现已迁至 domain-sysmon.cjs（主进程业务域，由 main-supervisor.cjs 按代际装配、经 ready 清单热换，不必重启）：
+ * 采样器实例、订阅表、多窗配置合并与按窗分发都在域里，采样器随代际重建。这里只留请求入口与几个同步视图
+ * （规则 29 隐藏档、Tooltip 手动刷新、Fastfetch 定向失效、热换循环换入 sysmon-client.cjs、资源中心读能力表），
+ * 域不在用时一律按「采样器缺席」处理。sysmon-sub 在域不在用时不记账：渲染端签名守卫不重发，补上域文件后要
+ * 开关一次或重开窗口才恢复。设计说明见域文件头部。 */
 function handleSysmonRequest(req, wc) {
-  const want = req.want === true;
-  if (!want) {   // 退订先于字段校验：取消订阅不该被无关的路径字段否决（review 2026-11-28）
-    sysmonConfigs.delete(wc.id);
-    sysmonPaths.delete(wc.id);
-    if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随退订清理
-    sysmonSubs.set(wc.id, false);
-    sysmonSyncSubscribed();
-    deliverPluginRequest(wc, req.requestId, { ok: true });
-    return;
-  }
-  const validPath = (value) => typeof value === "string" && value.length <= 4096 && value.length > 0 && !/[\x00-\x1f\x7f]/.test(value) && path.isAbsolute(value);
-  if (typeof req.projectPath === "string" && req.projectPath !== "" && !validPath(req.projectPath)) {
-    deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid project path" });
-    return;
-  }
-  if (req.projectPaths !== undefined && (!Array.isArray(req.projectPaths) || req.projectPaths.length > 32 || req.projectPaths.some((value) => !validPath(value)))) {
-    deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid project paths" });
-    return;
-  }
-  {
-    sysmonConfigs.set(wc.id, req.cfg && typeof req.cfg === "object" && !Array.isArray(req.cfg) ? req.cfg : {});
-    if (typeof sysmonRcProto === "object" && sysmonRcProto) {
-      const rc = sysmonConfigs.get(wc.id) && sysmonConfigs.get(wc.id).rc;
-      sysmonRcProto.set(wc.id, rc && typeof rc === "object" && rc.proto === 2 ? 2 : 1);   // 按窗协商：只把完整帧（含 v2）发给声明 proto:2 的窗口
-    }
-    if (Array.isArray(req.projectPaths)) sysmonPaths.set(wc.id, Array.from(new Set(req.projectPaths)));
-    else if (typeof req.projectPath === "string") sysmonPaths.set(wc.id, req.projectPath ? [req.projectPath] : []);
-    /* v358 先留档再建实例：sysmon-client.cjs 是热模块，运行目录尚未部署（或热换前）时
-     * require 失败——此时仍把 want 记进 sysmonSubs 并返回 ok:false。否则热换路径
-     * 「按现存订阅重放」永远等不到订阅者，渲染端签名守卫又不重发，格停在 loading
-     * 直到用户开关一次或重开窗口（Windows 实测：部署采样器后格不自愈的根因）。 */
-    sysmonSubMeta = {
-      cfg: req.cfg && typeof req.cfg === "object" && !Array.isArray(req.cfg) ? req.cfg : null,
-      hasProjectPath: typeof req.projectPath === "string",
-      projectPath: typeof req.projectPath === "string" ? req.projectPath : "",
-    };
-    const client = sysmonClient || createSysmonClientInstance();
-    if (!client) {
-      sysmonSubs.set(wc.id, true);   // 记账先于可用性：热模块补上后 sysmonWantAny() 即为真，自动采样补帧
-      deliverPluginRequest(wc, req.requestId, { ok: false, error: "sysmon unavailable; fully restart ZCode to load it" });
-      return;
-    }
-    if (typeof client.setProjectPaths !== "function") client.applyConfig(null, sysmonSubMeta.hasProjectPath ? sysmonSubMeta.projectPath : undefined);
-  }
-  sysmonSubs.set(wc.id, true);
-  sysmonSyncSubscribed();
-  deliverPluginRequest(wc, req.requestId, { ok: true });
+  return domainInvoke("sysmon", "handleSysmonRequest", [req, wc])
+    .catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "sysmon unavailable; fully restart ZCode to load it" }));
+}
+function sysmonSync(method, ...args) {   // 同步视图：域不在用回 undefined，调用方各自按「采样器缺席」处理
+  return mainRuntime && mainRuntime.ready("sysmon") ? mainRuntime.callSync("sysmon", method, args) : undefined;
+}
+function sysmonRebuildClient() {   // 热换循环专用（sysmon-client.cjs 换入）：域在用时旧实例停表、由域重建并按现存订阅重放；域停用时只看模块本身能否加载，不牵连销账（同 initReleaseNotes）
+  try { return !!domainSync("sysmon", "rebuildClient"); }
+  catch (e) { try { return typeof require("./sysmon-client.cjs").createSysmonClient === "function"; } catch (e2) { return false; } }
 }
 
 /* ---------- 资源中心诊断日志 / 报告 / 外部 lagfix 只读检测（resource-performance-center.md（git 历史） §11）----------
@@ -1946,9 +1791,7 @@ async function handleFastfetchRequest(req, wc) {
       if (r && r.ok) {
         // 「重新检测」拿到了真实读数：让 temp 组立刻重采。首拍 no-sensor 会给采样器留 600s 退避，
         // 不主动作废的话 Tooltip 要等退避到期才看得到新读数（第四轮复核 R4-4）；与热换同款，保留已有样本
-        if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
-          try { sysmonClient.invalidateGroup("temp", { clearSample: false }); } catch (e) { fastfetchLog("re-test invalidate temp failed:", e); }
-        }
+        try { sysmonSync("invalidateGroup", "temp", { clearSample: false }); } catch (e) { fastfetchLog("re-test invalidate temp failed:", e); }
         reply({ ok: true, status: r.status || mgr.status(), sample: fastfetchCleanSample(r.sample) });
       }
       else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
@@ -2010,9 +1853,7 @@ function initFastfetchManager() {
       pickFile: () => fastfetchPickFile(),
       onEvent: (snapshot) => broadcastFastfetch(snapshot),
       onRuntimeChanged: () => {
-        if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
-          try { sysmonClient.invalidateGroup("temp", { clearSample: true }); } catch (e) { fastfetchLog("invalidate temp failed:", e); }
-        }
+        try { sysmonSync("invalidateGroup", "temp", { clearSample: true }); } catch (e) { fastfetchLog("invalidate temp failed:", e); }
       },
       log: (...a) => fastfetchLog(...a),
     });
@@ -2118,12 +1959,9 @@ async function hotReloadMainModulesOnce() {
     purge("engine-patch.cjs");
     ok["engine-patch.cjs"] = !!initEnginePatcher();
   }
-  if (changed.includes("sysmon-client.cjs")) {   // v356：dispose 停定时器 → purge → 重建 → 按现存订阅重放
-    if (sysmonClient) { try { sysmonClient.dispose(); } catch (e) { } }
-    sysmonClient = null;
+  if (changed.includes("sysmon-client.cjs")) {   // v356：purge → 旧实例停表 → 重建 → 按现存订阅重放（采样器实例归 sysmon 域，随代重建）
     purge("sysmon-client.cjs");
-    ok["sysmon-client.cjs"] = !!createSysmonClientInstance();
-    if (ok["sysmon-client.cjs"] && sysmonWantAny()) sysmonSyncSubscribed();
+    ok["sysmon-client.cjs"] = sysmonRebuildClient();
   }
   if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
     if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
@@ -2136,8 +1974,8 @@ async function hotReloadMainModulesOnce() {
     fastfetchManager = null;
     purge("fastfetch-manager.cjs");
     ok["fastfetch-manager.cjs"] = !!initFastfetchManager();
-    if (ok["fastfetch-manager.cjs"] && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
-      try { sysmonClient.invalidateGroup("temp", { clearSample: false }); } catch (e) { fastfetchLog("hot reload invalidate temp failed:", e); }
+    if (ok["fastfetch-manager.cjs"]) {
+      try { sysmonSync("invalidateGroup", "temp", { clearSample: false }); } catch (e) { fastfetchLog("hot reload invalidate temp failed:", e); }
     }
   }
   if (changed.includes("mobile-relay.cjs")) {
@@ -3856,8 +3694,7 @@ async function pollPluginRequests() {
         } else if (req && req.action === "sysmon-sub") {   // v356：系统状态订阅（want+cfg+projectPath 合一）
           handleSysmonRequest(req, wc);
         } else if (req && req.action === "sysmon-refresh") {   // v356：Tooltip 手动刷新（仅订阅中生效）
-          const refreshed = !!(sysmonClient && sysmonWantAny());
-          if (refreshed) sysmonClient.refreshNow();
+          const refreshed = !!sysmonSync("refreshNow");
           deliverPluginRequest(wc, req.requestId, refreshed ? { ok: true, pending: true } : { ok: false, error: "sysmon not subscribed" });
         } else if (req && req.action === "stats-wake") {   // 规则 22/28：切回可见，立即补拉一帧（不等 activity_min_ms，仍受规则 16 冷却）
           deliverPluginRequest(wc, req.requestId, requestStatsWake() ? { ok: true } : { ok: false, error: "busy" });
@@ -4035,7 +3872,7 @@ const MAIN_DOMAINS = [
       quotaClientNow: () => quotaClient, mobileRelayNow: () => mobileRelay, petLibraryNow: () => petLibrary,
       enginePatchStatus: () => (typeof enginePatcher !== "undefined" && enginePatcher ? enginePatcher.status() : null) } },
   { id: "resmon", files: ["domain-resmon.cjs"], services: ["LOG", "fs", "path", "execFile", "app", "BrowserWindow", "originalFs"], drainMs: 3000, drainTimeout: "defer",   // 资源中心诊断：排水等已受理的请求回完（探针一次可达数十秒，超时推迟换代、不杀探针）
-    deps: { HERE, deliverPluginRequest, isMainWindowState, isLocalHostPage, resmonScrubPaths, sysmonClientNow: () => sysmonClient } },
+    deps: { HERE, deliverPluginRequest, isMainWindowState, isLocalHostPage, resmonScrubPaths, sysmonClientNow: () => sysmonSync("clientNow") || null } },
   { id: "enhance", files: ["domain-enhance.cjs"], services: ["LOG", "fs", "path", "execFile", "createHash", "dialog", "BrowserWindow"], drainMs: 5000, drainTimeout: "defer",   // 增强提示词与模型拉取分发：排水等在途请求（网络改写、模型探测 / 拉取、供应商保存事务）自然结算；超时推迟换代，不在写盘中途回收子进程
     deps: { HERE, deliverPluginRequest, readCfgCached, pythonArgv, broadcastPluginState, enhanceEnabled, suggestEnabled,
       modelPullerNow: () => modelPuller, modelPullerModuleNow: () => modelPullerModule,
@@ -4046,6 +3883,10 @@ const MAIN_DOMAINS = [
   { id: "settings", files: ["domain-settings.cjs"], services: ["LOG"], drainMs: 3000, drainTimeout: "defer",   // ⚙ 纯配置开关：排水等已受理的写走完；超时推迟换代，不在写盘中途切换
     deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow: () => quotaClient,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
+  { id: "sysmon", files: ["domain-sysmon.cjs"], services: ["LOG", "path"], drainMs: 1500, drainTimeout: "defer",   // 系统状态采样：处理器全是同步簿记，排水无在途可等；采样器实例随代重建，订阅/配置/协商/项目卷随代交接
+    deps: { deliverPluginRequest, isMainWindowState, isLocalHostPage, webContents, hostDbFile: () => dbFile(),
+      fastfetchManagerNow: () => fastfetchManager, hiddenNow: () => mainPausedNow,
+      sysmonClientModule: () => require("./sysmon-client.cjs"), forgetModuleHash: (name) => { delete loadedHashes[name]; } } },
 ];
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）
   return mainRuntime ? mainRuntime.invoke(groupId, method, args)
@@ -4167,10 +4008,7 @@ const hook = (wc) => {
     if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v554：本窗在途的宠物安装任务与计划令牌随窗终止
     if (typeof domainInvokeNow === "function") domainInvokeNow("quota-detail", "forgetWindow", [wc.id]).catch(() => { });   // 套餐额度明细：本窗在途的只读查询随窗终止，实现在 quota-detail 域；清理不等换代事务
     if (typeof domainInvokeNow === "function") domainInvokeNow("usage-detail", "forgetWindow", [wc.id]).catch(() => { });   // 统计详情（Issue #574）：本窗在途的只读查询随窗终止，实现在 usage-detail 域；清理不等换代事务
-    sysmonConfigs.delete(wc.id);
-    sysmonPaths.delete(wc.id);
-    if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随窗清理
-    if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();   // v356：窗口销毁摘订阅，末窗关闭即停采样
+    if (typeof domainInvokeNow === "function") domainInvokeNow("sysmon", "forgetWindow", [wc.id]).catch(() => { });   // v356：窗口销毁摘订阅，末窗关闭即停采样（实现在 sysmon 域）；清理不等换代事务
     invalidateMobileTarget(wc.id);
     syncQuotaProviders();
     if (!hasWindows()) pumpSync("onWindowsGone");   // 末窗关闭：撤补拉定时器、清去重键、停常驻进程（实现在常驻查询泵域）
@@ -4227,8 +4065,8 @@ if (typeof module === "object" && module && module.exports) {
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
-    fastfetchState: () => ({ manager: typeof fastfetchManager !== "undefined" ? fastfetchManager : null, sysmon: sysmonClient }),
-    createSysmonClientInstance, initFastfetchManager, disposePluginOnQuit,
+    fastfetchState: () => ({ manager: typeof fastfetchManager !== "undefined" ? fastfetchManager : null, sysmon: sysmonSync("clientNow") || null }),
+    ensureSysmonClient: () => sysmonSync("ensureClient"), initFastfetchManager, disposePluginOnQuit,   // 采样器实例归 sysmon 域：取现有实例，没有就建（域不在用回 undefined）
     /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
     pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
     handleResmonRequest,   // resmon 域的稳定路由（信任门与 Fastfetch 同步分发的测试入口）
@@ -4255,8 +4093,7 @@ function disposePluginOnQuit() {
     try { fastfetchManager.dispose(); } catch (e) { }
     fastfetchManager = null;
   }
-  if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.dispose === "function") { try { sysmonClient.dispose(); } catch (e) { } }
-  if (typeof sysmonClient !== "undefined") sysmonClient = null;
+  if (typeof sysmonSync === "function") sysmonSync("disposeClient");   // 采样器实例归 sysmon 域：先于业务域整体停机显式停表（次序照旧：组件管理器 → 采样器）；typeof 守卫同 domainInvokeNow——本函数会被 account-hub 等切片夹具单独搬走
   clearTimeout(pendingZipDebounce);
   disposeQuotaSubsystem();   // v258：连同凭据目录 watcher 一并释放（此前 watcher 从不关闭）
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾

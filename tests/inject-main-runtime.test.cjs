@@ -44,6 +44,7 @@ function harness(t, opts = {}) {
     platform: "", hwnd: 0, powershell: [],   // resmon 域的 Windows 消息泵探针：平台可冒充、窗口可给原生句柄、探针子进程可挂住
     saves: [], dialogs: [], dialogResponse: undefined,   // enhance 域：供应商保存子进程（回调按需挂住）、原生确认框（缺省点「继续」）
     configHeld: [],   // quota-detail 域：按需挂住的配置事务（opts.holdConfig）
+    sysmonModule: opts.sysmonModule || null,   // sysmon 域：采样器模块替身（缺省缺席 = 热模块未部署；用例可换成新版或置回 null）
     domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
   const enoent = (p) => Object.assign(new Error("ENOENT: " + p), { code: "ENOENT" });
@@ -159,6 +160,10 @@ function harness(t, opts = {}) {
         decryptValue: (v) => String(v == null ? "" : v).replace(/^enc:/, ""), deriveCipherKey: () => "synthetic-key",
         resolveQuotaPaths: () => ({ customCfgPath: path.join(FX, "provider_config.json"), builtinCfgPath: "", credsPath: path.join(FX, "credentials.json") }),
       }, opts.quotaClient ? { createQuotaClient: () => opts.quotaClient } : {});
+      if (name === "./sysmon-client.cjs") {   // 采样器模块替身（sysmon 域经内核访问器现取）：缺省缺席，域照常记账并回「采样器缺席」
+        if (!state.sysmonModule) throw new Error(name);
+        return state.sysmonModule;
+      }
       if (name === "./model-puller.cjs") {   // 模型拉取器替身：实例由用例给（缺省建不起来，enhance 域回「model puller unavailable」）
         if (!opts.modelPuller) throw new Error(name);
         return Object.assign({ createModelPuller: () => opts.modelPuller }, opts.pullerModule || {});
@@ -208,7 +213,7 @@ function harness(t, opts = {}) {
     return manifest;
   };
   const addWindow = (gitPaths) => {
-    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], pathsReads: 0,
+    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], sysmonFrames: [], pathsReads: 0,
       getType: () => "window", isDestroyed: () => false, getURL: () => HOST_URL,
       executeJavaScript: async (js) => {
         if (js.includes("__zusageGitPaths")) { wc.pathsReads++; return JSON.stringify(wc.gitPaths); }
@@ -219,6 +224,7 @@ function harness(t, opts = {}) {
         if (js.startsWith("window.__zusageDeliverTurnText")) { wc.turnText.push(js); return "null"; }   // turn-text 域的富文本回推
         if (js.startsWith("window.__zusageProjectIcons")) { wc.iconPushes.push(js); return "null"; }   // project-icons 域的提交广播
         if (js.startsWith("window.__zusagePluginUpdate")) { wc.stateFrames.push(JSON.parse(js.slice(js.indexOf("(") + 1, -1))); return "null"; }   // 插件状态帧（行情设置走这条通道）
+        if (js.startsWith("window.__zusageSysmon && window.__zusageSysmon(")) { wc.sysmonFrames.push(JSON.parse(js.slice(js.indexOf("(") + 1, -1))); return "null"; }   // 系统状态帧（sysmon 域按窗分发）
         return "null";
       } };
     windows.push(wc);
@@ -2472,6 +2478,338 @@ test("[settings] candidates that widen the auto-reset whitelist or drop the used
   assert.equal(b.group("settings").state, "DISABLED");
   assert.match(b.group("settings").reason, /健康检查未通过：auto-reset thresholds out of order/);
   assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
+});
+
+/* ---------- sysmon 域：系统状态采样（订阅簿记、多窗合并、按窗协商、采样器实例随代重建） ---------- */
+const SY = mainRuntime.readRuntimeModule("domain-sysmon.cjs");
+const SY_METRICS = "      merged.metrics = { cpu: false, mem: false, disk: false };";
+const SY_GUARD = "const sysmonValidPath = (value) => typeof value === \"string\" && value.length <= 4096 && value.length > 0 && !/[\\x00-\\x1f\\x7f]/.test(value) && path.isAbsolute(value);";
+assert.equal(SY.split(SY_METRICS).length, 2, "夹具锚点：多窗合并的指标初值");
+assert.equal(SY.split(SY_GUARD).length, 2, "夹具锚点：项目路径校验器");
+const SY2 = SY.replace(SY_METRICS, "      merged.metrics = { cpu: false, mem: false, disk: true };");   // 业务改动：合并配置恒带磁盘指标（经采样器的 applyConfig 可观察）
+const SY_BAD_CTRL = SY.replace(SY_GUARD, "const sysmonValidPath = (value) => typeof value === \"string\" && value.length <= 4096 && value.length > 0 && path.isAbsolute(value);");   // 坏候选：控制字符检查没了
+const SY_BAD_REL = SY.replace(SY_GUARD, "const sysmonValidPath = (value) => typeof value === \"string\" && value.length <= 4096 && value.length > 0 && !/[\\x00-\\x1f\\x7f]/.test(value);");   // 坏候选：相对路径放行
+const SY_BAD_NONE = SY.replace(SY_GUARD, "const sysmonValidPath = () => false;");   // 坏候选：一切项目路径都被拒（合法订阅永远拿不到项目卷）
+/* 内核登记里 sysmon 域的依赖，两种坏法：登记里拿掉（绑定白名单当场拒绝）与登记了但值坏了（健康检查的接线项拒绝）。
+ * 每项 [内核原文, 替换文, 停用原因的形状] */
+const SY_UNREGISTERED = (dep) => new RegExp("未登记的依赖：" + dep + "$");
+const SY_WIRING = /健康检查未通过：sampler wiring missing$/;
+const SY_KERNEL_DEPS = [
+  ["hostDbFile: () => dbFile(),\n", "", SY_UNREGISTERED("hostDbFile")],
+  ["fastfetchManagerNow: () => fastfetchManager, ", "", SY_UNREGISTERED("fastfetchManagerNow")],
+  ["hiddenNow: () => mainPausedNow,\n", "", SY_UNREGISTERED("hiddenNow")],
+  ["sysmonClientModule: () => require(\"./sysmon-client.cjs\"), ", "", SY_UNREGISTERED("sysmonClientModule")],
+  [", forgetModuleHash: (name) => { delete loadedHashes[name]; }", "", SY_UNREGISTERED("forgetModuleHash")],
+  ["hiddenNow: () => mainPausedNow,", "hiddenNow: null,", SY_WIRING],
+  ["hostDbFile: () => dbFile(),", "hostDbFile: 0,", SY_WIRING],
+  ["webContents, hostDbFile: () => dbFile(),", "webContents: null, hostDbFile: () => dbFile(),", SY_WIRING],
+];
+const SY_FILE = "domain-sysmon.cjs";
+const SYSMON_MODULE = path.join(RT, "sysmon-client.cjs");
+const UNAVAILABLE_SYSMON = { ok: false, error: "sysmon unavailable; fully restart ZCode to load it" };
+const makeSysmonModule = () => {   // 采样器模块替身：每个实例记下配置 / 订阅 / 隐藏 / 刷新 / 失效调用，用例可经 emit 推一帧
+  const clients = [];
+  return { clients, createSysmonClient: (o) => {
+    const c = { seq: clients.length + 1, opts: o, calls: [], disposed: 0,
+      applyConfig: (cfg, p) => { c.calls.push(["applyConfig", cfg, p]); },
+      setProjectPaths: (paths) => { c.calls.push(["setProjectPaths", Array.from(paths)]); },
+      setSubscribed: (want) => { c.calls.push(["setSubscribed", want]); },
+      setHidden: (want) => { c.calls.push(["setHidden", want]); },
+      refreshNow: () => { c.calls.push(["refreshNow"]); },
+      invalidateGroup: (group, x) => { c.calls.push(["invalidateGroup", group, x]); },
+      capabilities: () => ({ "cpu:system": "available" }),
+      dispose: () => { c.disposed++; },
+      emit: (frame) => o.onFrame(frame) };
+    clients.push(c);
+    return c;
+  } };
+};
+const sysmonCalls = (client, name) => client.calls.filter((c) => c[0] === name);
+const sysmonSub = (wc, requestId, extra) => wc.requests.push(Object.assign({ action: "sysmon-sub", requestId }, extra === undefined ? { want: true } : extra));
+const sysmonFrame = (gen) => ({ v: 1, ts: gen, cpu: { state: "ok", pct: gen }, mem: { state: "ok" }, disk: { state: "ok", vols: [], projects: [{ path: "/a", mount: "/da" }, { path: "/b", mount: "/db" }] },
+  v2: { v: 2, gen, seq: 1, ts: gen, s: {} } });
+const projectPathsOf = (frame) => frame.disk.projects.map((x) => x.path);
+
+test("[sysmon] sysmon-sub reaches the domain through the unchanged kernel route; a deployed swap rebuilds the sampler in the same process with subscriptions, configs, project volumes, the last want and negotiation handed over; frames keep their per-window shape", async (t) => {
+  const mod = makeSysmonModule();
+  const h = harness(t, { sysmonModule: mod });
+  assert.equal(h.group("sysmon").state, "ACTIVE");
+  assert.equal(h.acks[0][SY_FILE], sha(SY), "启动销账带的是实际装配的域字节摘要");
+  assert.equal(mod.clients.length, 0, "启动不建采样器：首次需要时才建");
+  const w1 = h.addWindow(), w2 = h.addWindow();
+  sysmonSub(w1, "s-1", { want: true, cfg: { metrics: { cpu: true, mem: false, disk: false }, intervalMs: 5000, rc: { proto: 2 } }, projectPaths: ["/a"] });
+  sysmonSub(w2, "s-2", { want: true, cfg: { metrics: { cpu: false, mem: true, disk: false }, intervalMs: 2000 }, projectPath: "/b" });
+  w2.requests.push({ action: "sysmon-refresh", requestId: "s-3" });
+  w2.requests.push({ action: "resmon-caps", requestId: "s-4" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const first = mod.clients[0];
+  assert.equal(mod.clients.length, 1, "已有实例不重复建");
+  assert.equal(h.api.fastfetchState().sysmon, first, "测试接缝读到的就是域持有的采样器实例");
+  assert.deepEqual(parseReply(noteReplies(w1, "s-1")[0]), { ok: true, id: "s-1" });
+  assert.deepEqual(parseReply(noteReplies(w2, "s-2")[0]), { ok: true, id: "s-2" });
+  assert.deepEqual(parseReply(noteReplies(w2, "s-3")[0]), { ok: true, pending: true, id: "s-3" }, "手动刷新经内核的同步视图到达采样器");
+  assert.equal(sysmonCalls(first, "refreshNow").length, 1);
+  const caps = parseReply(noteReplies(w2, "s-4")[0]);
+  assert.equal(caps.ok, true);
+  assert.deepEqual(caps.caps, { "cpu:system": "available" }, "资源中心诊断经同步视图读同一个采样器实例的能力表");
+  const merged = sysmonCalls(first, "applyConfig").at(-1)[1];
+  assert.deepEqual([merged.metrics.cpu, merged.metrics.mem, merged.metrics.disk, merged.intervalMs], [true, true, false, 2000], "多窗合并：指标取并集、间隔取最小");
+  assert.deepEqual(sysmonCalls(first, "setProjectPaths").at(-1)[1], ["/a", "/b"], "项目卷取各窗并集");
+  assert.deepEqual([...new Set(sysmonCalls(first, "setSubscribed").map((c) => c[1]))], [true], "任一订阅即开采样");
+  first.emit(sysmonFrame(1));
+  assert.deepEqual([w1.sysmonFrames.length, w2.sysmonFrames.length], [1, 1], "帧只推订阅窗口");
+  assert.equal(w1.sysmonFrames[0].v2.gen, 1, "协商 proto:2 的窗口收完整帧");
+  assert.equal(w2.sysmonFrames[0].v2, undefined, "未协商窗口收剥掉 v2 的 V1 信封");
+  assert.deepEqual([projectPathsOf(w1.sysmonFrames[0]), projectPathsOf(w2.sysmonFrames[0])], [["/a"], ["/b"]], "每窗只收自己的项目卷");
+
+  const instance = h.ev().runtimeInstanceId;
+  const manifest = h.deployGroup("sysmon", { [SY_FILE]: SY2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("sysmon");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 2);
+  assert.equal(after.transactionId, manifest.transactionId);
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启");
+  assert.equal(h.ev().identity.pid, 4242, "同一主进程 PID");
+  assert.equal(h.group("git").generation, 1, "其它域不受牵动");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.equal(h.api.hotModuleState().hashes[SY_FILE], sha(SY2), "重启契约只认在用代持有的字节");
+  assert.equal(first.disposed, 1, "旧代采样器恰好停表一次");
+  assert.equal(mod.clients.length, 2, "新代立即重建采样器（渲染端不会重发订阅）");
+  const second = mod.clients[1];
+  assert.equal(h.api.fastfetchState().sysmon, second, "接缝读到的是新代的实例");
+  assert.deepEqual(sysmonCalls(second, "setSubscribed").map((c) => c[1]), [true], "订阅随代交接：新实例直接开始采样");
+  assert.deepEqual(sysmonCalls(second, "applyConfig")[0].slice(1), [{ metrics: { cpu: false, mem: true, disk: false }, intervalMs: 2000 }, "/b"], "最近一次 want 的留档随代交接：重建时先回放它的配置与项目卷");
+  const merged2 = sysmonCalls(second, "applyConfig").at(-1)[1];
+  assert.deepEqual([merged2.metrics.cpu, merged2.metrics.mem, merged2.metrics.disk, merged2.intervalMs], [true, true, true, 2000], "业务行为真实变化：合并配置恒带磁盘指标");
+  assert.deepEqual(sysmonCalls(second, "setProjectPaths")[0][1], ["/a", "/b"], "项目卷随代交接");
+  second.emit(sysmonFrame(2));
+  assert.deepEqual([w1.sysmonFrames.length, w2.sysmonFrames.length], [2, 2], "换代后帧照常推给原订阅窗口");
+  assert.deepEqual([w1.sysmonFrames[1].v2.gen, w2.sysmonFrames[1].v2], [2, undefined], "按窗协商随代交接");
+  assert.deepEqual([projectPathsOf(w1.sysmonFrames[1]), projectPathsOf(w2.sysmonFrames[1])], [["/a"], ["/b"]], "按窗项目卷随代交接");
+  first.emit(sysmonFrame(9));
+  assert.deepEqual([w1.sysmonFrames.length, w2.sysmonFrames.length], [2, 2], "旧代采样器的迟到回调被存活检查拦下，不外发");
+  sysmonSub(w1, "s-5", { want: false });
+  w1.requests.push({ action: "sysmon-refresh", requestId: "s-6" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(w1, "s-5")[0]), { ok: true, id: "s-5" }, "退订照常回执");
+  assert.deepEqual(parseReply(noteReplies(w1, "s-6")[0]), { ok: true, pending: true, id: "s-6" }, "手动刷新看的是有没有订阅者（原语义：任一窗口在订阅即生效）");
+  assert.equal(sysmonCalls(second, "refreshNow").length, 1, "刷新到达新代采样器");
+  second.emit(sysmonFrame(3));
+  assert.deepEqual([w1.sysmonFrames.length, w2.sysmonFrames.length], [2, 3], "退订的窗口不再收帧");
+  sysmonSub(w2, "s-7", { want: false });
+  w2.requests.push({ action: "sysmon-refresh", requestId: "s-8" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(w2, "s-8")[0]), { ok: false, error: "sysmon not subscribed", id: "s-8" }, "没有订阅者时手动刷新如实回绝");
+  assert.equal(sysmonCalls(second, "refreshNow").length, 1, "回绝的刷新没到采样器");
+  assert.deepEqual(sysmonCalls(second, "setSubscribed").map((c) => c[1]), [true, true, false], "末个订阅者退订：采样停");
+  assert.equal(h.acks[h.acks.length - 1][SY_FILE], sha(SY2), "换代提交后销账带新代摘要");
+});
+
+test("[sysmon] window teardown and the dead-window sweep reach the in-use generation; sampling stops once the last subscriber is gone and resumes for a later one", async (t) => {
+  const mod = makeSysmonModule();
+  const h = harness(t, { sysmonModule: mod });
+  const live = h.addWindow(), gone = h.addWindow();
+  const handlers = new Map();
+  gone.on = (ev, fn) => { if (!handlers.has(ev)) handlers.set(ev, []); handlers.get(ev).push(fn); };
+  gone.isLoading = () => true;
+  h.emitApp("web-contents-created", {}, gone);   // 宿主窗口出现：内核挂钩（与生产同一条路径）
+  sysmonSub(gone, "s-gone", { want: true, cfg: { intervalMs: 4000 }, projectPath: "/gone" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const client = mod.clients[0];
+  assert.deepEqual(sysmonCalls(client, "setSubscribed").map((c) => c[1]), [true]);
+  gone.isDestroyed = () => true;
+  for (const fn of handlers.get("destroyed")) fn();
+  assert.deepEqual(sysmonCalls(client, "setSubscribed").map((c) => c[1]), [true, false], "窗口销毁：摘订阅后立即补一次同步，末窗关闭即停采样");
+  const late = h.addWindow();   // destroyed 回调漏注册的窗口：只剩兜底清扫这一条路
+  sysmonSub(late, "s-late", { want: true, projectPath: "/late" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(sysmonCalls(client, "setSubscribed").map((c) => c[1]), [true, false, true], "新订阅者出现：采样恢复");
+  assert.deepEqual(sysmonCalls(client, "setProjectPaths").at(-1)[1], ["/late"], "前一个窗口的项目卷已随窗摘掉");
+  late.isDestroyed = () => true;
+  assert.equal(h.api.maybeSpawn(), undefined);
+  assert.deepEqual(sysmonCalls(client, "setSubscribed").map((c) => c[1]), [true, false, true, false], "兜底清扫摘掉死窗口的订阅：采样停");
+  assert.equal(mod.clients.length, 1, "同一实例贯穿始终：没有重复建");
+  assert.equal(client.disposed, 0);
+});
+
+test("[sysmon] a missing domain answers sysmon-sub with the sampler-absent shape and builds no sampler, sysmon-refresh with not-subscribed, resmon-caps with sampler unavailable; a broken file is disabled; a fixed deployment brings it up in the same process", async (t) => {
+  const mod = makeSysmonModule();
+  const d = harness(t, { domains: { [SY_FILE]: null }, sysmonModule: mod });
+  assert.equal(d.group("sysmon").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[SY_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  sysmonSub(wc, "u-sub", { want: true, cfg: { intervalMs: 4000 }, projectPath: "/ok" });
+  wc.requests.push({ action: "sysmon-refresh", requestId: "u-refresh" });
+  wc.requests.push({ action: "resmon-caps", requestId: "u-caps" });
+  wc.requests.push({ action: "noop", requestId: "u-after" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "u-sub")[0]), Object.assign({}, UNAVAILABLE_SYSMON, { id: "u-sub" }), "按原处理器「采样器缺席」的形状回执");
+  assert.deepEqual(parseReply(noteReplies(wc, "u-refresh")[0]), { ok: false, error: "sysmon not subscribed", id: "u-refresh" });
+  assert.deepEqual(parseReply(noteReplies(wc, "u-caps")[0]), { ok: false, error: "sysmon unavailable; fully restart ZCode to load it", id: "u-caps" }, "资源中心诊断 fail-closed");
+  assert.equal(mod.clients.length, 0, "域不在用：不建采样器");
+  assert.ok(wc.pushes.some((js) => js.includes('"id":"u-after"')), "轮询不中断：后续请求照常回执");
+  assert.equal(d.group("resmon").state, "ACTIVE", "其它域照常");
+  assert.equal(d.api.ensureSysmonClient(), undefined, "接缝如实回「没有采样器」");
+  assert.equal(d.api.fastfetchState().sysmon, null);
+  d.state.hidden = true;
+  d.api.syncMainCadence(true);   // 规则 29 的隐藏档通知
+  d.api.maybeSpawn();            // 兜底清扫
+  assert.deepEqual(d.logs.filter((line) => /is not defined|不可用/.test(line)), [], "域不在用时各同步视图静默按「采样器缺席」处理");
+  d.state.hidden = false;   // 全部隐藏期间内核不轮询请求通道：补上域之前先把窗口恢复可见
+  const b = harness(t, { domains: { [SY_FILE]: SY + "\n((" } });
+  assert.equal(b.group("sysmon").state, "DISABLED");
+  assert.match(b.group("sysmon").reason, /未通过静态守卫/);
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("sysmon", { [SY_FILE]: SY });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("sysmon");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  assert.equal(mod.clients.length, 0, "补上域文件后采样器仍按需建立：没有订阅就不建");
+  sysmonSub(wc, "u-live", { want: true });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "u-live")[0]), { ok: true, id: "u-live" }, "补上域文件后订阅在原进程里生效");
+  assert.equal(mod.clients.length, 1);
+  assert.equal(d.acks[d.acks.length - 1][SY_FILE], sha(SY), "上线提交后销账带域字节摘要");
+});
+
+test("[sysmon] candidates whose project-path guard drops the control-character check, lets relative paths through or rejects every path fail the health probe and roll back without touching the running sampler; at boot the domain refuses to come up", async (t) => {
+  const mod = makeSysmonModule();
+  const h = harness(t, { sysmonModule: mod });
+  const wc = h.addWindow();
+  sysmonSub(wc, "h-1", { want: true, projectPath: "/ok" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const running = mod.clients[0];
+  for (const [name, bad] of [["控制字符检查没了", SY_BAD_CTRL], ["相对路径放行", SY_BAD_REL], ["一切路径都被拒", SY_BAD_NONE]]) {
+    h.deployGroup("sysmon", { [SY_FILE]: bad });
+    h.api.mainRuntimeTick();
+    const after = await h.settleGroup("sysmon");
+    assert.equal(after.lastOutcome.state, "ROLLED_BACK", name);
+    assert.equal(after.lastOutcome.restoredBy, "resume");
+    assert.equal(after.generation, 1, "坏候选没上线：" + name);
+    assert.equal(h.files.has(path.join(RT, ".main-gen", "ready", "sysmon.json")), false, "清单已消费");
+  }
+  assert.equal(h.api.hotModuleState().hashes[SY_FILE], sha(SY), "回退不更新重启契约");
+  assert.equal(h.acks.length, 1, "回退不销账：仍只有启动那一次");
+  assert.equal(running.disposed, 0, "回退：在用的采样器没被动过");
+  assert.deepEqual(mod.clients.slice(1).map((c) => c.disposed), [1, 1, 1], "坏候选各自建过的采样器随候选释放");
+  sysmonSub(wc, "h-4", { want: true, projectPath: "/still-ok" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "h-4")[0]), { ok: true, id: "h-4" }, "旧代继续服务：合法路径照常放行");
+  sysmonSub(wc, "h-2", { want: true, projectPath: "/a\nb" });
+  sysmonSub(wc, "h-3", { want: true, projectPath: "relative/path" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(parseReply(noteReplies(wc, "h-2")[0]), { ok: false, error: "invalid project path", id: "h-2" }, "旧代继续服务：控制字符仍被拒");
+  assert.deepEqual(parseReply(noteReplies(wc, "h-3")[0]), { ok: false, error: "invalid project path", id: "h-3" }, "旧代继续服务：相对路径仍被拒");
+  const b = harness(t, { domains: { [SY_FILE]: SY_BAD_REL } });
+  assert.equal(b.group("sysmon").state, "DISABLED");
+  assert.match(b.group("sysmon").reason, /健康检查未通过：project path guard out of order/);
+  assert.equal(b.group("git").state, "ACTIVE", "其它域照常");
+  const c = harness(t, { domains: { [SY_FILE]: SY_BAD_NONE } });
+  assert.equal(c.group("sysmon").state, "DISABLED", "拒绝一切路径的候选在启动时就上不了线");
+  assert.match(c.group("sysmon").reason, /健康检查未通过：project path guard out of order/);
+});
+
+test("[sysmon] a kernel registration that drops one of the sampler's dependencies, or hands in a broken one, leaves the domain disabled at boot: the bind whitelist rejects the former, the health probe's wiring check the latter", (t) => {
+  for (const [before, after, reason] of SY_KERNEL_DEPS) {
+    const w = harness(t, { sysmonModule: makeSysmonModule(), kernelPatch: [before, after] });
+    assert.equal(w.group("sysmon").state, "DISABLED", before.trim() + " → " + after.trim());
+    assert.match(w.group("sysmon").reason, reason, before.trim() + " → " + after.trim());
+    assert.equal(w.group("resmon").state, "ACTIVE", "别的域不受牵连：" + before.trim());
+  }
+});
+
+test("[sysmon] a swapped sysmon-client.cjs reaches the in-use generation: the old sampler is disposed, the new module's instance is built and the existing subscription is replayed; a missing module keeps the subscription for the retry; with the domain out of use the swap is judged by the module alone", async (t) => {
+  const mod = makeSysmonModule();
+  const h = harness(t, { sysmonModule: mod });
+  const wc = h.addWindow();
+  sysmonSub(wc, "m-1", { want: true, cfg: { intervalMs: 3000 } });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const first = mod.clients[0];
+  const acksAtBoot = h.acks.length;
+  h.state.mtimes[SYSMON_MODULE] = 2000;   // 部署工具换入了新版 sysmon-client.cjs
+  const mod2 = makeSysmonModule();
+  h.state.sysmonModule = mod2;
+  assert.equal(await h.api.hotReloadMainModules(), true);
+  assert.equal(first.disposed, 1, "旧采样器停表一次");
+  assert.equal(mod2.clients.length, 1, "新模块的实例已建");
+  assert.deepEqual(sysmonCalls(mod2.clients[0], "setSubscribed").map((c) => c[1]), [true], "按现存订阅重放");
+  assert.deepEqual(sysmonCalls(mod2.clients[0], "applyConfig").at(-1)[1].intervalMs, 3000, "各窗配置照旧合并下发");
+  assert.equal(h.api.hotModuleState().mtimes["sysmon-client.cjs"], 2000, "换入成功：mtime 销账");
+  assert.ok(h.acks.length > acksAtBoot, "换入成功后销账");
+
+  const f = harness(t, { sysmonModule: mod });
+  const fw = f.addWindow();
+  sysmonSub(fw, "m-2", { want: true, cfg: { intervalMs: 6000 } });
+  await f.api.pollPluginRequests();
+  await f.flush();
+  const running = f.api.fastfetchState().sysmon;
+  f.state.mtimes[SYSMON_MODULE] = 2000;
+  f.state.sysmonModule = null;   // 新版模块加载不起来
+  assert.equal(await f.api.hotReloadMainModules(), false, "换入失败");
+  assert.equal(running.disposed, 1, "旧实例已停表（与抽取前同一条路径）");
+  assert.equal(f.api.fastfetchState().sysmon, null);
+  assert.equal(f.api.hotModuleState().mtimes["sysmon-client.cjs"], 1, "失败不销 mtime：下一轮重试");
+  assert.equal(f.api.hotModuleState().hashes["sysmon-client.cjs"], undefined, "域清掉了自己记下的模块摘要");
+  f.state.sysmonModule = makeSysmonModule();
+  assert.equal(await f.api.hotReloadMainModules(), true, "模块补上后重试成功");
+  assert.deepEqual(sysmonCalls(f.api.fastfetchState().sysmon, "setSubscribed").map((c) => c[1]), [true], "采样器缺席自愈（v358）：订阅一直记着，模块到位即恢复采样");
+  assert.deepEqual(sysmonCalls(f.api.fastfetchState().sysmon, "applyConfig").at(-1)[1].intervalMs, 6000);
+
+  const mod3 = makeSysmonModule();
+  const d = harness(t, { domains: { [SY_FILE]: null }, sysmonModule: mod3 });
+  d.state.mtimes[SYSMON_MODULE] = 2000;
+  assert.equal(await d.api.hotReloadMainModules(), true, "域停用：换入成败只看模块本身能否加载，不牵连销账");
+  assert.equal(d.api.hotModuleState().mtimes["sysmon-client.cjs"], 2000);
+  assert.equal(mod3.clients.length, 0, "域停用时没有任何实例被建");
+});
+
+test("[sysmon] the visibility sync (rule 29) reaches the sampler through the sync view, a rebuilt sampler inherits the hidden state, and quit disposes the sampler exactly once with nothing rebuilt afterwards", async (t) => {
+  const mod = makeSysmonModule();
+  const h = harness(t, { sysmonModule: mod });
+  const wc = h.addWindow();
+  sysmonSub(wc, "v-1", { want: true });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  const first = mod.clients[0];
+  h.state.hidden = true;
+  h.api.syncMainCadence(true);   // 窗口事件对账：全部窗口隐藏
+  assert.deepEqual(sysmonCalls(first, "setHidden").map((c) => c[1]), [true], "隐藏档经内核同步视图到达采样器");
+  h.state.hidden = false;
+  h.api.syncMainCadence(true);
+  assert.deepEqual([...new Set(sysmonCalls(first, "setHidden").map((c) => c[1]))], [true, false], "恢复可见：回到原间隔（窗口事件与热更节拍各对账一遍，每遍都如实下发）");
+  assert.equal(sysmonCalls(first, "setHidden").at(-1)[1], false);
+  h.state.hidden = true;
+  h.api.syncMainCadence(false);
+  h.deployGroup("sysmon", { [SY_FILE]: SY2 });   // 全部隐藏期间换代
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("sysmon");
+  assert.equal(after.generation, 2);
+  const second = mod.clients[1];
+  assert.deepEqual(sysmonCalls(second, "setHidden").map((c) => c[1]), [true], "重建的采样器对齐当前隐藏档");
+  h.api.disposePluginOnQuit();
+  assert.deepEqual([first.disposed, second.disposed], [1, 1], "退出：采样器停表一次（换代释放一次、退出一次，各归各的实例）");
+  assert.equal(h.api.fastfetchState().sysmon, null);
+  const acksAtQuit = h.acks.length;
+  h.api.disposePluginOnQuit();
+  h.api.mainRuntimeTick();
+  assert.equal(second.disposed, 1, "重复退出、退出后的核对拍：不重复停表、不重建");
+  assert.equal(h.acks.length, acksAtQuit);
 });
 
 /* ---------- 域文件不得借用内核作用域里的名字 ----------

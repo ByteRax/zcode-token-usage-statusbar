@@ -434,7 +434,7 @@ async function handleResmonRequest(req, wc) {
   if (a === "resmon-probe") { reply(await resmonProbeRun(req.timeoutMs, wc && wc.id != null ? wc.id : 0, wc)); return; }
   if (a === "resmon-probe-cancel") { reply(resmonProbeCancel(wc && wc.id != null ? wc.id : 0)); return; }   // 只取消本窗自己的在途探针；入参一律不看
   if (a === "resmon-caps") {
-    const sysmon = sysmonClientNow();   // 采样器实例归引导层（热换基础设施持有、换代不重建）：经取值函数现读
+    const sysmon = sysmonClientNow();   // 采样器实例归 sysmon 域（随代重建）：经内核的同步视图现读，sysmon 域不在用时为 null
     if (!sysmon || typeof sysmon.capabilities !== "function") { reply({ ok: false, error: "sysmon unavailable; fully restart ZCode to load it" }); return; }
     let caps = {};
     try { caps = sysmon.capabilities() || {}; } catch (e) { }

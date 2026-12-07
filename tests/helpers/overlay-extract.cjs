@@ -126,10 +126,13 @@ const INJECT_SLICES = {
   pendingZipBlock: ['/* ---------- v339 pending 更新包清理自愈', '/* ---------- v202 更新日志'],
   /* 实现在 domain-release-notes.cjs（主进程业务域）：切片尾是域文件的模块导出 */
   handleReleaseNotesRequest: ['async function handleReleaseNotesRequest(req, wc) {', '\nmodule.exports = { id:', { file: 'domain-release-notes.cjs' }],
-  sysmonBlock: ['function pushSysmonTo(wc, frame) {', '\n/* ---------- v202 更新日志'],
-  /* v497 sysmon 三 Map 的两处窗口销毁清理（变异 S6）：maybeSpawn 兜底清扫 + destroyed hook */
-  sysmonPruneBlock: ['let sysmonPruned = false;', 'if (sysmonPruned) sysmonSyncSubscribed();', { includeEnd: true }],
-  sysmonDestroyBlock: ['windowQuotaSelections.delete(wc.id);', 'if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();', { includeEnd: true }],
+  /* 系统状态采样：内核只剩稳定路由（其后照旧是资源中心脱敏、Fastfetch IPC 与 handleResmonRequest 路由）；实现在
+     domain-sysmon.cjs（主进程业务域）。域切片不含绑定行与状态声明——沙箱把状态与服务直接放顶层；两段拼在一起时
+     内核段在前、域正文在后（域里的 handleSysmonRequest 覆盖内核的同名路由，内核的 sysmonSync 留给 Fastfetch 段用） */
+  sysmonBlock: ['/* ---------- v356 系统状态采样', '\n/* ---------- v202 更新日志'],
+  sysmonDomain: ['function pushSysmonTo(wc, frame) {', '\nmodule.exports = { id:', { file: 'domain-sysmon.cjs' }],
+  /* 窗口清理两条（兜底清扫 / 窗口销毁）：只要这两个函数，沙箱自己给状态表与同步桩 */
+  sysmonCleanup: ['function forgetSysmonWindow(wcId) {', '\nfunction invalidateSysmonGroup(', { file: 'domain-sysmon.cjs' }],
   /* Fastfetch 硬件传感器增强：IPC/推送/对话适配 + 管理器初始化 */
   fastfetchBlock: ['/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配', 'async function handleResmonRequest(req, wc) {'],
   fastfetchInitBlock: ['/* ---------- Fastfetch 硬件传感器组件管理器', '/* ---------- v258 主进程子模块热替换'],
