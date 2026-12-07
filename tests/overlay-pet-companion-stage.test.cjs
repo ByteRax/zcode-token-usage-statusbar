@@ -270,6 +270,54 @@ test('applyStatus uses the fact table only; unknown/empty hides the label and em
   assert.equal(bubblesIn(he.stageEl)[0].children[0].style.display, 'none');
 });
 
+test('terminal labels retire on their own TTL; a following phase label survives past it', () => {
+  const h = createHarness({ lang: 'zh' });
+  h.inst.applyStatus('native:g', 'success');
+  assert.ok(bubblesIn(h.stageEl)[0], 'terminal label bubble is created');
+  h.inst.pump(h.getNow() + 1000);
+  assert.equal(bubblesIn(h.stageEl).length, 1, 'still inside the terminal TTL');
+  h.inst.pump(h.getNow() + 11000);   // TTL 已过：进退场过渡
+  h.inst.pump(h.getNow() + 11500);   // 退场窗口后摘 DOM
+  assert.equal(bubblesIn(h.stageEl).length, 0, 'terminal label retires without waiting for the next phase');
+
+  const h2 = createHarness({ lang: 'zh' });
+  h2.inst.applyStatus('native:g', 'success');
+  h2.inst.applyStatus('native:g', 'thinking');   // 终态后立刻开新一轮
+  h2.inst.pump(h2.getNow() + 11000);
+  h2.inst.pump(h2.getNow() + 11500);   // 过退场窗：旧 TTL 若未清（非终态保留原值），泡此刻已被摘除
+  const b2 = bubblesIn(h2.stageEl)[0];
+  assert.ok(b2, 'running label survives past the old terminal TTL');
+  assert.equal(b2.children[0].textContent, '思考中');
+});
+
+test('terminal label on a flavor bubble keeps the flavor TTL (no overwrite)', async () => {
+  const h3 = createHarness({ lang: 'zh' });
+  const shown = h3.showSettled({ actorKey: 'native:g', semanticId: 'work:thinking', priority: 4, ttlMs: 6000 });
+  h3.inst.pump(h3.getNow() + 100);
+  h3.inst.applyStatus('native:g', 'success');   // flavor 泡挂终态标签：TTL 归 flavor 收口，不被终态 TTL 覆盖
+  assert.equal(bubblesIn(h3.stageEl)[0].children[0].textContent, '已完成');
+  h3.inst.pump(h3.getNow() + 7000);   // flavor TTL（6s）生效即撤；若被终态 TTL（10s）覆盖则仍在
+  h3.inst.pump(h3.getNow() + 7500);
+  assert.equal(bubblesIn(h3.stageEl).length, 0, 'flavor expiry governs; terminal TTL never overwrites it');
+  await shown;
+});
+
+test('terminal label on a resident work bubble retires even after the flavor line is cleared', async () => {
+  const h4 = createHarness({ lang: 'zh' });
+  const p4 = h4.inst.showBubble({ actorKey: 'native:g', semanticId: 'work:thinking', priority: 4 });   // chatty 档常驻台词泡（无 ttlMs → expiresAt=null）
+  h4.inst.pump(h4.getNow() + 100);
+  assert.equal(await p4, 'displayed');
+  h4.inst.applyStatus('native:g', 'success');      // verified 终态投影落在台词泡上（hasFlavor=true）
+  h4.inst.clearBubble('native:g', { flavor: 1 });  // 引擎随后清 flavor 行（core terminal 收口）
+  const b4 = bubblesIn(h4.stageEl)[0];
+  assert.ok(b4, 'bubble stays with the label after the flavor clear');
+  assert.equal(b4.children[0].textContent, '已完成');
+  assert.equal(b4.children[1].textContent, '', 'flavor line cleared');
+  h4.inst.pump(h4.getNow() + 11000);
+  h4.inst.pump(h4.getNow() + 11500);
+  assert.equal(bubblesIn(h4.stageEl).length, 0, 'resident bubble carrying the terminal label retires too');
+});
+
 test('textContent safety: corpus text never enters HTML parsing (XSS fixture stays raw text)', async () => {
   const h = createHarness();
   await h.showSettled({ actorKey: 'native:g', semanticId: 'work:typing', priority: 4 });
