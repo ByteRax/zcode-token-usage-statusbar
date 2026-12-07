@@ -1545,6 +1545,20 @@ class DeployHotDomainHelpersTests(unittest.TestCase):
         self.assertEqual(deploy_hot.manifest_digest(manifest), hashlib.sha256(joined.encode("utf-8")).hexdigest())
         self.assertIsNone(deploy_hot.manifest_digest(None))
 
+    def test_git_baselines_never_flashes_a_console_window(self):
+        # 受保护甄别会起 git（本脚本常由会话或钩子在无控制台的环境里调用）：每一次子进程都带 CREATE_NO_WINDOW
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("creationflags"))
+            return mock.Mock(stdout=b"abc" if "show" in cmd else b"0" * 40 + b"\n", returncode=0)
+
+        with mock.patch.object(deploy_hot.subprocess, "run", side_effect=fake_run):
+            versions = deploy_hot.git_baselines("overlay.js", repo="D:/nowhere")
+        self.assertEqual(len(seen), 5, "rev-parse、merge-base 与三次 show")
+        self.assertEqual(set(seen), {deploy_hot._NO_WINDOW})
+        self.assertEqual(versions, [b"abc"] * 3, "HEAD、远端 main 与 merge-base 三份字节")
+
     def test_process_alive(self):
         self.assertTrue(deploy_hot.process_alive(os.getpid()))
         child = subprocess.Popen([sys.executable, "-c", "pass"])

@@ -788,6 +788,19 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
         with mock.patch.object(check_all.platform, "python_version", return_value="0.0.0"):
             self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base)
 
+    def test_reuse_key_covers_the_utf8_mode_and_the_local_timezone(self):
+        # 同一棵树在 PYTHONUTF8 / 时区不同的环境里，子进程解码与「今天」的口径都不同：两边的通过结果不互相顶替
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONUTF8", None)   # 宿主与 CI 都会注入 PYTHONUTF8=1：先钉住「没设」这一侧
+            plain = check_all._reuse_key("d" * 64, "v22.0.0")
+            self.assertEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "同一环境键稳定")
+            os.environ["PYTHONUTF8"] = "1"
+            self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "PYTHONUTF8 不同不共用记录")
+        with mock.patch.object(check_all.time, "tzname", ("Fake/Zone", "Fake/Zone_Dst")):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("PYTHONUTF8", None)
+                self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "时区不同不共用记录")
+
     def _results_dir(self):
         results = self._tmp() / "results"
         patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=results)
@@ -1182,6 +1195,9 @@ class _MainFixture:
         self.locks = [_FakeLock(), _FakeLock()]   # 机器级锁、common-dir 锁各一把
         self.lock_mock = self._patch("_acquire_heavy_lock", return_value=list(self.locks))
         self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
+        # 锁前命中复用时核对「那次通过之后纯文档改没改」走全量指纹：钉成固定值，个别用例按需改它的返回
+        self.full_mock = self._patch("_full_fingerprint",
+                                     return_value={"ok": True, "digest": "f" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
         self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
@@ -2137,10 +2153,11 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
     def _reuse_key(self):
         return check_all._reuse_key("d" * 64, "v0.0.0")   # 夹具里的内容指纹与 Node 版本
 
-    def _store_pass(self, run_id="old-run", age=0.0):
+    def _store_pass(self, run_id="old-run", age=0.0, **extra):
         report = {"schema_version": 1, "run_id": run_id, "verdict": "FULL_PASS", "complete": True, "total_seconds": 12.5,
                   "suites": [{"name": "node --test", "failed_names": ["old-fail"]}],
                   "resources": {"node_version": "v0.0.0", "degraded": []}}
+        report.update(extra)
         check_all._store_reusable(self._reuse_key(), report, now=time.time() - age)
 
     def _main(self, argv, popen):
@@ -2235,6 +2252,73 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertNotIn("复用", out)
         self.assertEqual(self.snapshot_mock.call_count, 8, "选测不尝试复用：这一轮取计划前、预检后、拿锁后、测试后四次")
 
+    def test_lock_free_reuse_returns_at_once_when_nothing_changed_since_the_pass(self):
+        # 入库记录带全量指纹、现在的全量指纹与它一致：那次通过之后连纯文档都没动过，照旧什么都不做
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_mkdtemp_bounded", side_effect=AssertionError("命中复用时不建工作目录"))
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertNotIn("纯文档有改动", out)
+        self.lock_mock.assert_not_called()
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["executed"], report["reused"]), ("FULL_PASS", False, True),
+                         "复用报告顶层带 reused: true（机器可读，不必去 reused_from 里找）")
+
+    def test_lock_free_reuse_still_runs_the_preflight_when_only_docs_changed(self):
+        # 纯文档不进内容指纹，却是预检的扫描对象：那次通过之后只改了文档，锁前命中不能直接早退
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": True, "digest": "e" * 64, "head_sha": "c" * 40})
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, started), (0, []), "测试结果仍复用：一个测试进程都不起")
+        self.assertTrue(calls, "预检照跑")
+        self.assertFalse(any("--test" in call for call in calls))
+        self.assertEqual(self.lock_mock.call_count, 1, "预检过了才拿锁，拿锁后的第二次查找命中")
+        self.assertIn("纯文档有改动", out)
+        self.assertIn("复用 run-id=old-run", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["executed"], report["reused"]), ("FULL_PASS", False, True))
+        self.assertTrue(report["preflight"]["ran"], "报告如实记下这次跑过的预检步骤")
+
+    def test_a_docs_change_that_breaks_a_precheck_is_not_covered_by_reuse(self):
+        # 文档改动让预检变红：复用的 FULL_PASS 盖不住它，结论是预检失败、锁都不请求
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": True, "digest": "e" * 64, "head_sha": "c" * 40})
+        self.lock_mock.side_effect = AssertionError("预检失败后不应再请求锁")
+        code, out, calls, started, _ = self._run([], quick_outputs=[(1, "SyntaxError: boom\n")], test_outputs={})
+        self.assertEqual((code, started), (1, []))
+        self.assertIn("[结果] FAILED（预检未通过）", out)
+        self.assertNotIn("复用 run-id=old-run", out)
+
+    def test_unavailable_full_fingerprint_means_docs_may_have_changed(self):
+        # 取不到全量指纹就不知道文档动没动：按「动过」处理（跑预检），不拿不确定的事实早退
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": False, "digest": None, "error": "git_file_list_failed"})
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, started), (0, []))
+        self.assertTrue(calls, "预检照跑")
+        self.assertEqual(self.lock_mock.call_count, 1)
+
+    def test_a_record_stored_without_a_usable_full_fingerprint_runs_the_preflight(self):
+        # 入库那一刻取不到全量指纹（记成 None）：命中复用时不知道文档动没动，按「动过」处理。
+        # 键在而值为 None 与「升级前的记录没有这个键」要分开：后者才沿用旧的快路径
+        self._store_pass(fingerprint_full_post=None)
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, started), (0, []), "测试结果仍复用：一个测试进程都不起")
+        self.assertTrue(calls, "预检照跑")
+        self.assertEqual(self.lock_mock.call_count, 1)
+        self.assertIn("纯文档有改动", out)
+
+    def test_records_without_a_full_fingerprint_keep_the_old_fast_path(self):
+        # 升级前入库的记录没有全量指纹：沿用旧行为（30 分钟内自然过期），不当成「文档动过」
+        self._store_pass()
+        self._patch("_full_fingerprint", side_effect=AssertionError("没有全量指纹的记录不去取全量指纹"))
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertIn("复用 run-id=old-run", out)
+
     def test_reuse_is_rechecked_once_the_lock_is_acquired(self):
         # 拿锁之前没有可复用的结果；等锁期间别的检查把同一棵树跑绿并入库——拿到锁后再看一次就命中，一个进程都不起
         def acquire_then_store(mode, wait_s):
@@ -2311,7 +2395,9 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             code, *_ = self._run(["--report-json", str(target)], test_outputs=GREEN)
         self.assertEqual(code, 0)
         real = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((real["reused"], real["executed"]), (False, True), "真跑的报告顶层 reused: false")
         record = json.loads(next(self.results_dir.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(record["report"]["fingerprint_full_post"], "f" * 64, "入库记录带全量指纹，供锁前复用核对纯文档是否改过")
         self.assertGreater(real["total_seconds"], 0.0)
         self.assertEqual((record["report"]["total_seconds"], record["report"]["resources"]["watchdog"],
                           record["report"]["resources"]["degraded"]),

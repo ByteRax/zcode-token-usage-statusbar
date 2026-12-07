@@ -764,7 +764,8 @@ def audit_domain_closure(run_dir, registry):
 def git_baselines(name, repo=ROOT):
     """HEAD、远端 main 与两者 merge-base 里同一文件的字节；取不到的略过。"""
     def git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True).stdout
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                              creationflags=_NO_WINDOW).stdout
     remote = None
     for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main"):
         sha = git("rev-parse", "--verify", "-q", ref).decode(errors="replace").strip()
@@ -778,7 +779,8 @@ def git_baselines(name, repo=ROOT):
             revs.append(base)
     versions = []
     for rev in revs:
-        proc = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{name}"], capture_output=True)
+        proc = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{name}"], capture_output=True,
+                              creationflags=_NO_WINDOW)
         versions.append(proc.stdout if proc.returncode == 0 else None)
     return versions
 
