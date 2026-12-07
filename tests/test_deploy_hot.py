@@ -656,12 +656,8 @@ class DeployHotReparsePointSkipTests(unittest.TestCase):
         self.assertEqual(doomed, [], "符号链接跳过不跟随")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeployHotUniverseTests(DeployHotMainTests):
-    """v658 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
+    """v661 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
 
     def test_ledger_code_files_all_classified(self):
         """sync_plugin 台账里每个顶层代码文件必须恰好落入一个部署类别或 NONDEPLOY——
@@ -671,6 +667,12 @@ class DeployHotUniverseTests(DeployHotMainTests):
                    | set(deploy_hot.PLUGIN_COLD_FILES) | set(deploy_hot.PLUGIN_VIEW_FILES) | set(deploy_hot.NONDEPLOY_FILES))
         top_level_code = {n for n in ledger if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
         self.assertTrue(top_level_code <= buckets, "未分类的台账文件: " + ", ".join(sorted(top_level_code - buckets)))
+        # 关键成员落位抽查（⊆ 断言因 NONDEPLOY 为余集而对「有无分类」恒真，此处钉实质归类）
+        self.assertIn("overlay.js", deploy_hot.HOT_FILES)
+        self.assertIn("inject-main.cjs", deploy_hot.COLD_FILES)
+        self.assertIn("runtime_lock.py", deploy_hot.SYNC_ONLY_FILES)
+        self.assertIn("README.md", deploy_hot.NONDEPLOY_FILES)
+        self.assertIn(".zcode-plugin/plugin.json", deploy_hot.NONDEPLOY_FILES)
         # 类别互斥：一个文件只属于一个类别
         overlap = ((set(deploy_hot.HOT_FILES) & set(deploy_hot.COLD_FILES))
                    | (set(deploy_hot.HOT_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
@@ -683,6 +685,19 @@ class DeployHotUniverseTests(DeployHotMainTests):
         for name in ("extension-main.cjs", "extension-market.cjs", "market-engine.cjs"):
             self.assertIn(name, deploy_hot.PLUGIN_COLD_FILES)
         self.assertIn("extension-view-market.js", deploy_hot.PLUGIN_VIEW_FILES)
+        # 插件面独有的代码文件必须显式表态：进部署面（PLUGIN_COLD / PLUGIN_VIEW），或进下面这份「有意只留在
+        # 插件目录、不部署」的名单。NONDEPLOY 是余集——没表态的新文件会静默落进去，既不告警也不进任何部署计划，
+        # 按路径拉起的 worker 型文件更没有闭包审计兜底；上面几条成员抽查只钉已知成员，拦不住下一个新文件
+        # （每日巡检 W2-1：本用例的 docstring 承诺「没分类就红」，此前对未表态的新文件并不成立）
+        intentional_nondeploy_code = {"overlay_install.py", "plugin_auto_update.py", "restart_notice.py"}
+        plugin_only_code = {n for n in set(deploy_hot._LEDGER_PLUGIN_ONLY)
+                            if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
+        unspoken = (plugin_only_code - set(deploy_hot.PLUGIN_COLD_FILES) - set(deploy_hot.PLUGIN_VIEW_FILES)
+                    - intentional_nondeploy_code)
+        self.assertEqual(unspoken, set(),
+                         "插件面独有代码文件没有显式表态（部署面 / 有意不部署）: " + ", ".join(sorted(unspoken)))
+        self.assertEqual(intentional_nondeploy_code - plugin_only_code, set(),
+                         "「有意不部署」名单里有文件已不在台账，从名单删掉它")
 
     def test_source_rel_maps_plugin_only_names(self):
         self.assertEqual(deploy_hot.source_rel("overlay.js"), "overlay.js")
@@ -772,3 +787,96 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual(code, 1, out)
         self.assertIn("可信同步", out)
         self.assertEqual((self.run / name).read_bytes(), BASE, "可信同步类文件不写")
+
+    def test_audit_skips_dot_prefixed_backups(self):
+        """审查 M1：.pre-* 备份是留证不是部署面——旧备份引用已删模块不得把目录染红。"""
+        _write(self.run, "quota-client.cjs", b'require("./model-puller.cjs");\n')
+        _write(self.run, "model-puller.cjs", b"module.exports = 1;\n")
+        _write(self.run, ".pre-issue-1-20261101-120000-model-puller.cjs", b'require("./market-client.cjs");\n')
+        self.assertEqual(deploy_hot.audit_runtime_closure(self.run), [])
+
+    def test_dry_run_closure_preview_uses_planned_bytes(self):
+        """审查 M2：dry-run 把「计划部署后的字节」代入审计——运行目录旧 hub 不含新 require、
+        依赖件缺席时，盘上字节查不出来（假绿灯），预演字节才现形；且不写入任何文件。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 旧字节无该 require
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("extension-market.cjs", out)
+        self.assertEqual((self.run / "extension-main.cjs").read_bytes(), b"console.log('old hub');\n", "dry-run 不写盘")
+        _write(self.run, "extension-market.cjs", b"module.exports = 1;\n")   # 对照：依赖补齐后转绿
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
+    def test_dry_run_hub_with_missing_dep_together_passes(self):
+        """审查二轮 MAJOR-1：hub＋挂载件同批部署、依赖件缺席于盘——overrides 豁免按裸名命中，预演放行。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(plugin_dir, "extension-market.cjs", b"module.exports = 1;\n")
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 依赖件不在运行目录
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs", "extension-market.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
+    def test_required_py_imports_guard_scope(self):
+        """审查 m-2：守卫只算 try 的 body；handler／orelse／finally 体均未守卫。
+        except*（3.11+ TryStar）由实现分支守卫，低版本 ast 无法表达、不在本夹具。"""
+        src = (
+            "import os\n"
+            "try:\n"
+            "    import aa_guarded\n"
+            "except ImportError:\n"
+            "    import dd_handler\n"   # handler 体不守卫：异常路径里的 ImportError 照样外传
+            "    pass\n"
+            "else:\n"
+            "    import bb_else\n"
+            "finally:\n"
+            "    import cc_fin\n"
+        )
+        names = deploy_hot.required_py_imports(src)
+        self.assertIn("os", names)
+        self.assertNotIn("aa_guarded", names)
+        self.assertIn("dd_handler", names)
+        self.assertIn("bb_else", names)
+        self.assertIn("cc_fin", names)
+
+    def test_new_file_deploy_gets_world_readable_mode(self):
+        """审查 m-5：新建文件走 mkstemp（0600），落盘应对齐分发副本的 0644（按当前 umask 修）。
+        Windows 没有 POSIX 权限位：mode 只跟随只读属性，0600 与 0644 落盘同为「可写」——那里能钉的是
+        部署件不带只读属性（os.chmod(0o644) 的全部效果），精确位只在 POSIX 上断言。"""
+        view_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        view_dir.mkdir(parents=True, exist_ok=True)
+        _write(view_dir, "extension-view-market.js", b"view body\n")
+        code, out = self._main(["--reason", "mkt", "--wait", "0", "--files", "extension-view-market.js"],
+                               baselines={})
+        self.assertEqual(code, 0, out)
+        target = self.run / "extension-view-market.js"
+        if os.name == "nt":
+            st = target.stat()
+            self.assertTrue(st.st_mode & stat.S_IWRITE, "Windows：部署件须可写")
+            self.assertFalse(st.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, "Windows：部署件不带只读属性")
+            return
+        probe = os.umask(0o022)
+        os.umask(probe)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644 & ~probe)
+
+    def test_audit_flag_conflicts_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--reason", "x"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--files", "overlay.js"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--prune-backups"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--dry-run"])   # 四轮 MINOR-2：互斥臂随实现同步补全
+
+
+if __name__ == "__main__":
+    unittest.main()

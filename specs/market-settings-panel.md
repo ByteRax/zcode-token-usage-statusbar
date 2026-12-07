@@ -50,7 +50,7 @@
 | `market_nav_enabled` | boolean / `true` | 侧栏启动页「市场行情」入口 |
 | `market_chip_enabled` | boolean / `true` | 输入框行情芯片 |
 | `market_chip_instrument` | string / `"commodity:spot:XAUUSD"` | 芯片品种（须在资产目录内） |
-| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v658：detail=标准文案＋当日高低，放不下自动回落 fixed） |
+| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v661：detail=标准文案＋当日高低，放不下自动回落 fixed） |
 | `market_color_mode` | string / `"cn"` | `cn` 红涨绿跌，`intl` 绿涨红跌 |
 | `market_refresh_base_seconds` | number / `30` | 芯片刷新间隔，30–120 |
 | `market_providers` | object / 四源全 `{"enabled":false}` | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |

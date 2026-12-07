@@ -307,6 +307,17 @@ function tightenName(raw) {
   return name;
 }
 
+/* 引用路径写进票据时的分隔符方言（动作分册 §4：path 须「规范化后与自身逐字相同」，主进程按本平台的 path 实现
+ * 校验）。数据层 locator 给的 win 形态是跨平台规范形——盘符 + 正斜杠（数据分册 §7.3）；Windows 主进程用
+ * path.win32 规范化会把正斜杠折成反斜杠，与自身不等即 invalid_path，引用类的打开 / 定位 / 复制路径整类被拒
+ * （每日巡检 WDA-119）。扩展进程是票据的生产方，由它把这种形态换成本平台的原生分隔符：只认「盘符 + 正斜杠」、
+ * 只动分隔符——别的字符一个不碰（备用数据流的冒号原样留着，照样过不了主进程的形状门），不是这种形态的输入
+ * （POSIX 绝对路径、UNC、设备命名空间、盘符相对）一个字符都不动，交给主进程的形状规则去拒。 */
+function ticketPathForm(p) {
+  if (process.platform !== "win32" || typeof p !== "string" || !/^[A-Za-z]:\//.test(p)) return p;
+  return p.replace(/\//g, "\\");
+}
+
 /* 结果文件的形状校验（动作分册 §4）：v、ticket 与文件名一致、state ∈ 三态、error 在总纲 §8 码表内
  * （failed 必带）、reason 是 §5.5 的短标记且只跟 error 同在；畸形结果删除并忽略。 */
 function validResultShape(payload, ticket) {
@@ -2177,7 +2188,7 @@ function createAssetsMount(ctx, deps) {
             action,
             source: target.source,
             path: target.source === "reference"
-              ? target.path
+              ? ticketPathForm(target.path)   // 数据层的正斜杠规范形 → 本平台原生分隔符（主进程按 path.win32 校验形状）
               : path.join(runtimeDir, STAGING_DIR_NAME, ticket, suggestedName),
             sizeBytes: target.source === "reference" ? target.sizeBytes : stagedSize,
             suggestedName,
@@ -2749,5 +2760,6 @@ module.exports = {
   RESULT_REASONS,
   isExecName,
   tightenName,
+  ticketPathForm,
   validResultShape,
 };

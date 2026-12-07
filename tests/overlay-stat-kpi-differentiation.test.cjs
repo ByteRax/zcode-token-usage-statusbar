@@ -147,13 +147,13 @@ test('v638 §2 范围说明并入元信息行：本轮两片段、会话一片�
 test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
   for (const v of ['turn', 'session', 'today']) {
     const raw = noStyle(renderCard(baseData(), v).tip);
-    assert.match(raw, /平均首字延迟/, v + ' 平均首字延迟');
-    assert.match(raw, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时</, v + ' 累计请求耗时带 title');
+    assert.match(raw, /平均首字延迟/, v + ' 平均首字延迟瓦片');
+    assert.match(raw, /累计请求耗时/, v + ' 累计请求耗时瓦片');
     assert.doesNotMatch(raw, /平均延迟|>总耗时</, v + ' 旧标签替换');
   }
   const proj = noStyle(renderCard(withProject(baseData()), 'project').tip);
-  assert.match(proj, /平均首字延迟/);
-  assert.match(proj, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时</);
+  assert.match(proj, /平均首字延迟/, 'project 性能瓦片照常');
+  assert.match(proj, /累计请求耗时/, 'project 累计耗时瓦片照常');
   const ctxEn = vm.createContext(Object.assign({}, RENDER_CTX, {
     state: { lang: 'en', cost: 1, show: { turn: true, win: true, today: true, proj: true } },
     L: (zh, en2) => en2,
@@ -163,34 +163,34 @@ test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
   const enTip = ctxEn.html(baseData()).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn'));
   assert.match(enTip, /Avg TTFT/, '59fc8b78：英文窄档溢出修复缩写');
   assert.match(enTip, /Total req\. time/);
-  assert.match(enTip, /Sum of per-request durations/);
+  assert.match(enTip, /Sum of per-request durations/, '口径 title 在瓦片根');
 });
 
 test('v638 §3 工具/重试注记迁扩展区请求组（三卡；本轮卡仅重试/错误，工具调用在规模段）', () => {
   const sessData = baseData();
   sessData.session.tool_calls = 2;
   const withBlock = noStyle(renderCard(sessData, 'session').tip);
-  assert.match(withBlock, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="2">2</, '注记在扩展区请求组（>0 才显示）');
+  assert.match(withBlock, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '注记在扩展区请求瓦片（>0 才显示）');
   /* 表头右侧回归排序兜底文案：注记不再挤占 mhead（statModelsTable headRight 语义退役） */
   assert.match(withBlock, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</);
   const bare = JSON.parse(JSON.stringify(sessData));
   bare.session.models = undefined;
   const noBlock = noStyle(renderCard(bare, 'session').tip);
   assert.doesNotMatch(noBlock, /zu-pj-mhead/);
-  assert.match(noBlock, /<span class="zu-ins-k">工具调用<\/span>/, '无模型块时注记仍在扩展区请求组');
+  assert.match(noBlock, /<div class="zu-ext-tl">工具调用</, '无模型块时注记瓦片仍在');
   const turnTip = noStyle(renderCard(baseData(), 'turn').tip);
-  assert.match(turnTip, /<span class="zu-ins-k">重试</, '本轮卡重试注记迁扩展区');
+  assert.match(turnTip, /<div class="zu-ext-tl">重试</, '本轮卡重试瓦片');
   assert.doesNotMatch(turnTip, /工具调用/, '本轮卡扩展区不含工具调用段（0 不显，规模段才承载）');
   const turnNoBlock = JSON.parse(JSON.stringify(baseData()));
   turnNoBlock.last_turn.models = undefined;
   const turnBare = noStyle(renderCard(turnNoBlock, 'turn').tip);
   assert.doesNotMatch(turnBare, /工具调用/, '本轮卡无模型块时扩展区仍只有重试/错误');
-  assert.match(turnBare, /<span class="zu-ins-k">重试</);
+  assert.match(turnBare, /<div class="zu-ext-tl">重试</);
   const todayNoBlock = JSON.parse(JSON.stringify(baseData()));
   todayNoBlock.today.models = undefined;
   todayNoBlock.today.retries = 7;
   const todayBare = noStyle(renderCard(todayNoBlock, 'today').tip);
-  assert.match(todayBare, /<span class="zu-ins-k">重试<\/span><span class="zu-ins-v" title="7">7</, '今日卡重试注记独立进扩展区');
+  assert.match(todayBare, /<div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7</, '今日卡重试瓦片独立');
 });
 
 test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式与 Token 包装色类', () => {
@@ -423,7 +423,7 @@ test('v638 detail 档「趋势 · 分布」直跳迁移：趋势=分析壳 tab�
   assert.doesNotMatch(turnChart, /data-zu-detailview="percentiles"/, 'turn 卡无百分位分布链接');
   const sessChart = noStyle(chartCtx.html(baseData()).tips.filter(Boolean).find(t => t.includes('class="zu-stat-tip zu-stat-tip--session"')));
   assert.match(sessChart, /data-zu-ana-view="trend"/);
-  assert.match(sessChart, /data-zu-detailview="percentiles"/, '分布=扩展区「百分位与分布」链接');
+  assert.match(sessChart, /data-zu-detailview="percentiles"/, '分布=「百分位与分布」指引瓦片');
   const projChart = noStyle(chartCtx.html(withProject(baseData())).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--project"')));
   assert.match(projChart, /data-zu-detailview="percentiles"/);
   /* 无图表能力：趋势入口不渲染假按钮（旧端/远端降级显式不可用） */

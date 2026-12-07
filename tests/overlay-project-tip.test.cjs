@@ -507,7 +507,7 @@ test('v638 默认当前项目：头部双 Tab、元信息缓存命中段、无�
   assert.match(html, /zu-pj-pname/, '当前项目模式拼项目名');
   /* v638：输入格缓存原值副行退役——命中率进元信息段（原值进扩展区·用量组） */
   assert.match(html, /zu-ins-hit">缓存80%/, '元信息缓存命中段=当前项目 cache_read/input（40000/50000）');
-  assert.match(html, /缓存读取<\/span><span class="zu-ins-v" title="4万">4万</, '缓存原值在扩展区用量组');
+  assert.match(html, /缓存读取<\/div><div class="zu-ext-tv">4万</, '缓存原值在扩展区用量瓦片');
   assert.doesNotMatch(html, /data-zu-pj-projects/, '当前项目模式无项目明细');
   assert.doesNotMatch(html, /zu-pj-div/, 'v638 分隔线已随整卡重构移除');
 });
@@ -539,7 +539,7 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /222 轮请求/);
   assert.match(bare, /103 个会话/);
   assert.match(bare, /3 个项目桶/);
-  assert.match(bare, /缓存读取<\/span><span class="zu-ins-v" title="9\.7万">9\.7万</, '缓存原值在扩展区用量组');
+  assert.match(bare, /缓存读取<\/div><div class="zu-ext-tv">9\.7万</, '缓存原值在扩展区用量瓦片');
   // 分析壳：Projects/Models/Trend 三入口，Projects（项目明细）为默认视图
   assert.match(bare, /data-zu-ana-view="projects" aria-selected="true">Projects</);
   assert.match(bare, /data-zu-ana-view="models"/);
@@ -550,9 +550,9 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /未归属项目/);
   assert.doesNotMatch(bare, /<img src=x/, '项目名必须转义');
   assert.match(bare, /&lt;img src=x/);
-  // 工具/重试注记迁扩展区请求组（原标题右侧注记退役）
-  assert.match(bare, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v" title="689">689</);
-  assert.match(bare, /<span class="zu-ins-k">重试</);
+  // 工具/重试注记瓦片（原标题右侧注记退役）
+  assert.match(bare, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">689</);
+  assert.match(bare, /<div class="zu-ext-tl">重试</);
   // 时间范围页脚（全局起止）
   assert.match(bare, /zu-stat-time/);
   // v445：项目行首列副行承载费用——narrow/tiny 收起费用列时数据不丢（此前只有模型行有副行）
@@ -742,16 +742,13 @@ test('v638 元信息项目桶数（仅全部项目模式）：计数用 projects
 
 test('v338 源码契约锁：.tbody 视口帽 36px 与展开按钮路径 growUp 接线', () => {
   // 变异复审：36px 值无行为锁（改回 24px 全绿）——源码契约断言钉住
-  // （v668 起 36px 帽由五变体共享规则承载（variant 插值），项目字面规则退役；60vh 基础帽被压过）
-  assert.match(source, /\.zusage-tip-root:has\(\.zu-stat-tip--' \+ variant \+ '\) \.tbody\{box-sizing:border-box\!important;max-height:calc\(100vh - 36px\)\!important/);
-  assert.match(source, /v668：\.tbody 内滚帽=calc\(100vh - 36px\)——v331 项目卡特例推广到全部统计卡变体/);
-  // 展开按钮三路径接线（VM 中 tipFor 恒空走不到，只能源码锁）：基线采集先于局部更新、growUp 随后
-  // （第三路径=v668 Inspector「更多统计」开关，展开向上生长）
+  assert.match(source, /\.zusage-tip-root:has\(\.zu-stat-tip--project\) \.tbody\{max-height:calc\(100vh - 36px\)!important\}/);
+  // 展开按钮两路径接线（VM 中 tipFor 恒空走不到，只能源码锁）：基线采集先于局部更新、growUp 随后
   const calls = source.match(/projTipPositionGrowUp\(tipFor, prevBottom\);/g) || [];
-  assert.equal(calls.length, 3, 'applyModels/applyProjects/insMore 三处接线各一次');
-  // 5 = 三处展开接线 + rebuild 条件守卫 + 函数声明行（grep 语义：声明也含 "()"）
-  assert.equal((source.match(/projTipPrevBottom\(\)/g) || []).length, 5,
-    '各路径均在内容变更前采集基线（3 展开 + 1 rebuild 守卫 + 1 声明行）');
+  assert.equal(calls.length, 2, 'applyModels/applyProjects 两处接线各一次');
+  // 4 = 两处展开接线 + rebuild 条件守卫 + 函数声明行（grep 语义：声明也含 "()"）
+  assert.equal((source.match(/projTipPrevBottom\(\)/g) || []).length, 4,
+    '三条路径均在内容变更前采集基线（2 展开 + 1 rebuild 守卫 + 1 声明行）');
 });
 
 test('v338 高度自下而上：增高/收缩底边固定、顶边钳 8px、无基线回退原锚定', () => {

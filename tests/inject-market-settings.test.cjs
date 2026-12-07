@@ -91,12 +91,14 @@ test("market-config-get：空目录 → 全默认、exists:false、状态三值�
   });
 });
 
-test("market-config-get：ext-status.json 的 marketMountError 随回执透传（v658 三态自诊断）；形状不对按 null", { timeout: 5000 }, async () => {
+test("market-config-get：ext-status.json 的 marketMountError 随回执透传（v661 三态自诊断）；形状不对按 null", { timeout: 5000 }, async () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, sessionAssets: false, marketMountError: { missing: true, message: "Cannot find module './extension-market.cjs'" }, ts: Date.now() }));
+  fs.writeFileSync(statusPath(dir), JSON.stringify({ version: 1, pid: process.pid, module: { enabled: true }, chip: { text: "黄金 1.23", tooltip: "t", mode: "fixed", at: 1 } }));
   const env = makeEnv({ dir });
   await env.call({ action: "market-config-get", requestId: "gm1" });
   assert.deepEqual(resultOf(env).mountError, { missing: true, message: "Cannot find module './extension-market.cjs'" });
+  assert.deepEqual(resultOf(env).status.chip, { text: "黄金 1.23", tooltip: "t", mode: "fixed", at: 1 }, "status.chip 整包透传（浮层形状门的输入源）");
   // 形状不对（缺 message / 非对象 / 坏 JSON）→ null
   fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, marketMountError: "boom" }));
   await env.call({ action: "market-config-get", requestId: "gm2" });
@@ -266,7 +268,7 @@ test("market-config-set：类型 / 枚举 / 范围错误 → invalid-input 指�
   await env.call({ action: "market-config-set", requestId: "ok1", patch: { market_chip_mode: "compact", market_refresh_base_seconds: 120, market_providers: { jin10: { enabled: true } } } });
   assert.equal(resultOf(env).ok, true);
   assert.equal(resultOf(env).config.market_chip_mode, "compact");
-  await env.call({ action: "market-config-set", requestId: "ok1b", patch: { market_chip_mode: "detail" } });   // v658 detail 档入白名单
+  await env.call({ action: "market-config-set", requestId: "ok1b", patch: { market_chip_mode: "detail" } });   // v661 detail 档入白名单
   assert.equal(resultOf(env).config.market_chip_mode, "detail");
 });
 

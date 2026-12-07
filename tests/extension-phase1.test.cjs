@@ -824,6 +824,49 @@ test("insights entry: the poll tick applies immediately and is not held back by 
   }
 });
 
+test("market mount three-state: activation in a plugin dir WITHOUT extension-market.cjs writes marketMountError.missing=true to ext-status.json", async () => {
+  // v661 三态自诊断：部署缺行情挂载件时（2026-12-07 事故形态），激活吞掉 MODULE_NOT_FOUND 但把
+  // missing 标记写进 ext-status.json，面板才能区分「文件缺失」与「未运行」。变异 M5（missing 恒 false）由本用例抓住。
+  const dir = RUNTIME_TMP;   // extension-main 经 ZUSAGE_PLUGIN_RUNTIME（模块级已设）写这里
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
+  const pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-plugin-nomkt-"));
+  let handle = null;
+  try {
+    // 插件目录只有 manifest 与 extension-main 本体（复制），刻意不放 extension-market.cjs
+    fs.mkdirSync(path.join(pluginDir, ".zcode-plugin"), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, ".zcode-plugin", "plugin.json"), JSON.stringify({
+      name: "zcode-token-usage-statusbar",
+      extension: { contributes: { views: [{ id: "market" }], commands: [{ id: "open-market" }] } },
+      slots: { "sidePane.launcher": [{ id: "market", target: { view: "market" } }], "composer.status": [{ id: "market-chip", target: { command: "open-market" } }] },
+    }));
+    fs.copyFileSync(path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar", "extension-main.cjs"), path.join(pluginDir, "extension-main.cjs"));
+    fs.writeFileSync(path.join(dir, "inject-main.cjs"), "// stub");
+    const { activate } = createRequire(path.join(pluginDir, "extension-main.cjs"))("./extension-main.cjs");
+    const ctx = {
+      extension: { id: "zcode-token-usage-statusbar", version: "test", path: pluginDir, dataPath },
+      log: { info() {}, warn() {}, error() {} },
+      slots: { update() {} },
+      views: { register() { return { dispose() {} }; }, async open() {} },
+      commands: { register() { return { dispose() {} }; } },
+      env: { async get() { return { locale: "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+      workbench: { async visibleSessions() { return []; }, onDidChange() { return { dispose() {} }; } },
+      context: { async get() { return null; }, onDidChange() { return { dispose() {} }; } },
+    };
+    handle = await activate(ctx);
+    const status = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
+    assert.equal(status.marketMountError && status.marketMountError.missing, true,
+      "缺 extension-market.cjs → marketMountError.missing=true（变异 M5 恒 false 时本用例红）");
+    assert.ok(typeof status.marketMountError.message === "string" && status.marketMountError.message.length > 0);
+    handle.dispose();
+  } finally {
+    if (handle) { try { handle.dispose(); } catch { /* ignore */ } }
+    fs.rmSync(path.join(dir, "ext-status.json"), { force: true });
+    fs.rmSync(path.join(dir, "inject-main.cjs"), { force: true });
+    fs.rmSync(dataPath, { recursive: true, force: true });
+    fs.rmSync(pluginDir, { recursive: true, force: true });
+  }
+});
+
 test("session locate bridge: writes ext-status.json when inject-main.cjs is present, handles viewId=session and writes ext-open-ack.json", async () => {
   const dir = RUNTIME_TMP;
   const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
@@ -851,7 +894,7 @@ test("session locate bridge: writes ext-status.json when inject-main.cjs is pres
     const status = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
     assert.equal(status.openSession, true);
     assert.equal(status.grantRequest, true);
-    // v658 三态自诊断：行情挂载在本夹具里能正常加载（真实插件目录）→ 键存在且为 null；
+    // v661 三态自诊断：行情挂载在本夹具里能正常加载（真实插件目录）→ 键存在且为 null；
     // 缺文件路径（missing:true）由部署现场给出，形状契约在此锁定
     assert.equal("marketMountError" in status, true, "ext-status 携带 marketMountError 键");
     assert.equal(status.marketMountError, null);

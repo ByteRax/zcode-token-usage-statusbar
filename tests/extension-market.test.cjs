@@ -97,7 +97,7 @@ test("[MC-EXT-01] 默认关闭：注册视图与命令、双条目隐藏、零�
     const launcher = h.slotUpdates.find((s) => s.itemId === "market");
     assert.equal(launcher.patch.visible, false, "launcher 条目 visible:false");
     assert.equal(h.slotUpdates.find((s) => s.itemId === "market-chip"), undefined,
-      "v658 芯片不走插槽（载荷随状态文件下发，清单声明保留但不写）");
+      "v661 芯片不走插槽（载荷随状态文件下发，清单声明保留但不写）");
     assert.equal(spy.required, 0, "激活全程未 require 引擎（零外网的守门事实）");
     assert.deepEqual(h.workbenchCalls.startDraft, []);
     handle.dispose();
@@ -194,7 +194,7 @@ test("[MC-EXT-03] 配置归一：未知键忽略、坏 JSON 回默认并记诊�
   assert.equal(norm3.cfg.market_refresh_base_seconds, 120);
   assert.equal(norm3.cfg.market_chip_mode, "fixed");
   assert.ok(norm3.diagnostics.some((d) => d.key === "market_chip_mode" && d.issue === "downgraded-fixed"));
-  assert.equal(normalizeMarketConfig({ market_chip_mode: "detail" }).cfg.market_chip_mode, "detail", "v658 detail 档合法");
+  assert.equal(normalizeMarketConfig({ market_chip_mode: "detail" }).cfg.market_chip_mode, "detail", "v661 detail 档合法");
   // 对象键双形态兼容（规格 §2.1 兼容期）：JSON 字符串与原生对象都认
   const normStr = normalizeMarketConfig({ market_providers: '{"sina":{"enabled":true}}', market_watchlist: '{"version":1,"items":["commodity:spot:XAGUSD"],"highFreq":[],"groups":{}}' });
   assert.equal(normStr.cfg.market_providers.sina.enabled, true);
@@ -313,6 +313,7 @@ test("[MC-EXT-20] market-status.json：形状、credentialSet 只有布尔、节
     const dl2 = d0 + 4000;
     while (statusFileOf(h).module.enabled !== false && Date.now() < dl2) await wait(50);
     assert.equal(statusFileOf(h).module.enabled, false, "关闭状态落进状态文件");
+    assert.equal(statusFileOf(h).chip, null, "总开关关闭 → chip 载荷一并清空（stopEngineSoft 置空链）");
     assert.ok(Date.now() - d0 < 3500, "关闭写入在节流窗口内完成，不无限拖延");
     mount.deactivate();
   } finally {
@@ -374,7 +375,7 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
     result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.4, open: 1, high: 2, low: 3, previousClose: 5 }), stale: true });
   assert.ok(staleChip.text.includes("(旧)"));
   assert.ok(staleChip.tooltip.includes("已过期"));
-  // v658 detail 档：标准文案＋当日高低；40 放不下整段回落（不做中间态截断）
+  // v661 detail 档：标准文案＋当日高低；40 放不下整段回落（不做中间态截断）
   const detChip = buildChipText({ mode: "detail", locale: "zh-CN", instrumentId: XAU,
     result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.42, open: 1, high: 2394.8, low: 2380.2, previousClose: 5 }) });
   assert.ok(detChip.text.includes("高2,394.80") && detChip.text.includes("低2,380.20"), "detail 档含高低段: " + detChip.text);
@@ -391,14 +392,16 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   assert.ok(ext.tooltip.length <= 200, "极端输入下 tooltip ≤200: " + ext.tooltip.length);
   // 入参归一纯函数的边界
   assert.equal(validateSnapshotInput("quotes", {}), "invalid-input");
-  // v658：芯片载荷随状态文件下发（插槽零写入）；停用 → 状态文件删除、载荷随之消失
+  // v661：芯片载荷随状态文件下发（插槽零写入）；停用 → 状态文件删除、载荷随之消失
   const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
   try {
     const mount = await mountEnabled(h, fake);
     await mount.refreshChipNow();   // pullChipOnce → updateChipFromResult → writeStatusFile
-    await wait(1100);               // 状态文件 ≥1s 节流：等尾随写把 chip 载荷落盘
-    const st = h.readStatusFile();
+    /* 状态文件 ≥1s 节流：有界轮询等尾随写把 chip 载荷落盘（固定 sleep 满载余量不足，tests.md 惯例） */
+    const dlA = Date.now() + 4000;
+    let st = h.readStatusFile();
+    while ((!st || !st.chip) && Date.now() < dlA) { await wait(50); st = h.readStatusFile(); }
     assert.ok(st && st.chip && typeof st.chip.text === "string" && st.chip.text.length <= 40, "chip 载荷随状态文件落盘且 text ≤40");
     assert.ok(typeof st.chip.tooltip === "string" && st.chip.tooltip.length <= 200, "tooltip ≤200");
     assert.equal(st.chip.mode, "fixed");
@@ -409,13 +412,37 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   } finally {
     h.cleanup();
   }
+  // hidden 档：buildChipText 回 null → 清一次载荷即止、无 chip_query_failed 误报；
+  // 切回 fixed 后一次拉取回现（审查 MAJOR-1：原实现对 null 解引用，每拍 TypeError）
+  const hHid = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mountHid = await mountEnabled(hHid, createFakeEngine());
+    await mountHid.refreshChipNow();   // fixed 先建 lastChipBuilt
+    const actH = (input) => hHid.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "hidden" } })).ok, true);
+    const d0 = Date.now();
+    while ((hHid.readStatusFile() || {}).chip !== null && Date.now() - d0 < 4000) await wait(50);
+    assert.equal((hHid.readStatusFile() || {}).chip, null, "hidden 档载荷清空");
+    await mountHid.refreshChipNow();   // hidden 下再拉：原实现此处 TypeError
+    assert.equal((mountHid.exportDiagnostics().counts.chip_query_failed || 0), 0, "hidden 拉取不再误报查询失败");
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "fixed" } })).ok, true);
+    await mountHid.refreshChipNow();
+    const dlH = Date.now() + 4000;
+    while (!(hHid.readStatusFile() || {}).chip && Date.now() - dlH < 4000) await wait(50);
+    assert.ok((hHid.readStatusFile() || {}).chip, "切回 fixed 载荷回现");
+    mountHid.deactivate();
+  } finally {
+    hHid.cleanup();
+  }
   // 芯片开关关闭：载荷缺席（插槽同样零写入）
   const hOff = createCtx({ marketConfig: { market_enabled: true, market_chip_enabled: false } });
   try {
     const mountOff = await mountEnabled(hOff, createFakeEngine());
     await mountOff.refreshChipNow();
-    await wait(1100);
-    const stOff = hOff.readStatusFile();
+    const dlB = Date.now() + 4000;
+    let stOff = hOff.readStatusFile();
+    while (Date.now() < dlB && (!stOff || stOff.updatedAt === undefined)) { await wait(50); stOff = hOff.readStatusFile(); }   // 等关开关后的首次状态写
+    stOff = hOff.readStatusFile();
     assert.ok(!stOff || stOff.chip == null, "关芯片开关 → chip 载荷缺席");
     assert.equal(hOff.slotUpdates.filter((u) => u.itemId === "market-chip").length, 0, "关芯片开关也不写插槽");
     mountOff.deactivate();

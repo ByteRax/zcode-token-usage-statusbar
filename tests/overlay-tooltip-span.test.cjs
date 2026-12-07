@@ -68,10 +68,11 @@ test('tooltip uses supplied weighted rate and complete local date ranges in both
     // v299：本轮 tip 内联 <style> 含 .zu-pj-mhead 选择器文本——断言先剥 style 块（既有反污染模式）
     const noStyle = s => s.replace(/<style>[\s\S]*?<\/style>/g, '');
     const emptyNote = lang === 'en' ? /No model details/ : /暂无模型明细/;
-    assert.doesNotMatch(noStyle(turn), /zu-stat-table|zu-pj-mhead/);
+    /* v661 扩展区表格复用 zu-stat-table 基类——骨架缺席断言改钉模型表独有类 */
+assert.doesNotMatch(noStyle(turn), /zu-model-rank|zu-pj-mhead/);
     assert.match(noStyle(turn), emptyNote);
     const todayTip = tips.find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'));
-    assert.doesNotMatch(noStyle(todayTip), /zu-stat-table|zu-pj-mhead/);
+    assert.doesNotMatch(noStyle(todayTip), /zu-model-rank|zu-pj-mhead/);
     assert.match(noStyle(todayTip), emptyNote);
     // v210：全部时间范围行精确到秒（v166 先行会话/项目累计，本轮/今日合计/速率最近一段跟进；
     // 本用例未开 proj 开关，项目累计 tip 不渲染，共 4 处）
@@ -127,11 +128,11 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.match(strip(zh), /输入\s*6000/);
   assert.match(strip(zh), /输出\s*700/);
   assert.match(strip(zh), /含思考 200/);
-  // v638 缓存写入迁扩展区·用量组（不再占核心键值行）
+  // v638 缓存写入迁扩展区·用量瓦片（不再占核心键值行）
   assert.match(zh, /zu-ins-ext[\s\S]*缓存写入/);
   // v638 规模段迁元信息行：请求/轮/会话；工具/重试迁扩展区·请求组
   assert.match(strip(zh), /45 次请求·12 轮请求·3 个会话/);
-  assert.match(zh, /zu-ins-ext[\s\S]*工具调用[\s\S]*重试/);
+  assert.match(zh, /工具调用[\s\S]*重试/, '工具/重试注记瓦片在扩展区');
   assert.equal((zh.match(/zu-pj-tabs/g) || []).length, 1, 'v331 范围 Tab 仅头部一份');
   // 模型明细五列表格（v375 加平均速度；2 模型 ≤6 全显，无展开按钮）
   assert.match(zh, /zu-pj-table/);

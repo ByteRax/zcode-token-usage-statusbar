@@ -26,7 +26,7 @@ const DRAFT_MAX_CHARS = 4000;      // 宿主 workbench.startDraft 的 text 上�
 const WATCH_MAX = 50;              // 自选上限；高频最多 12（总纲 §6）
 const HIGH_FREQ_MAX = 12;
 const SNAPSHOT_SECTIONS = ["overview", "watchlist", "quotes", "calendar", "news", "settings", "diagnostics"];
-const CHIP_MODES = ["fixed", "compact", "detail", "hidden"];   // v658：detail=标准文案追加当日高低（放不下自动回落标准）
+const CHIP_MODES = ["fixed", "compact", "detail", "hidden"];   // v661：detail=标准文案追加当日高低（放不下自动回落标准）
 const COLOR_MODES = ["cn", "intl"];
 const PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 /* 准入状态镜像（数据契约 §6）：与 market-engine.cjs 导出的 PROVIDER_ADMISSION 同源。模块关闭时不 require 引擎，
@@ -562,7 +562,7 @@ function buildChipText(opts) {
       const name = zh ? label.short.slice(0, 4) : label.symbol.slice(0, 6);
       const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";
       text = `${name} ${p}${pct ? " " + pct : ""}${staleMark}`;
-      /* v658 detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
+      /* v661 detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
        * 不做中间态截断（截出来的「低3,63」比没有更难看，规格 §4.5 的裁剪顺序在 detail 档改为整段取舍） */
       if (mode === "detail" && !staleMark) {
         const hi = q.high === null || q.high === undefined ? "" : formatPrice(q.high, label.decimals);
@@ -1281,7 +1281,7 @@ function createMarketMount(ctx, deps) {
       try { engine.L.deactivate(); } catch (e) { diag("engine_deactivate_failed"); }
     }
     engine.active = false;
-    lastChipBuilt = null;   // v658 芯片退回隐藏：载荷随状态文件清空，浮层自绘摘除
+    lastChipBuilt = null;   // v661 芯片退回隐藏：载荷随状态文件清空，浮层自绘摘除
     writeStatusFile(false);
   }
   function subscribeChipDemand() {
@@ -1360,6 +1360,12 @@ function createMarketMount(ctx, deps) {
     lastProjections.chipResult = result;   // 只留最近一份（供过期标记与重绘）
     const stale = Boolean(result.error);
     const built = buildChipText({ mode: cfg.market_chip_mode, locale, instrumentId: cfg.market_chip_instrument, result, stale });
+    /* hidden 档 buildChipText 回 null：清载荷落盘一次即止（审查修复：原实现对 null 解引用，
+     * 每个拉取拍抛 TypeError 被 catch 吃成 chip_query_failed，且事件路连带跳过 scheduleNotify） */
+    if (!built) {
+      if (lastChipBuilt) { lastChipBuilt = null; writeStatusFile(false); }
+      return;
+    }
     /* 同内容不重写状态文件（tick 之间价格/时间未变时零写放大） */
     if (lastChipBuilt && lastChipBuilt.text === built.text && lastChipBuilt.tooltip === built.tooltip) return;
     lastChipBuilt = built;

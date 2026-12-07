@@ -6,7 +6,7 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
 
 /* 统计卡视觉层级契约（specs/stat-inspector-3.md §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3：
  * 旧四行 KPI 语义组 zu-krow-total/scale/timing/efficiency 退役 → Inspector 四段结构
- * .zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana；statGroupCore 仅四卡注入（tools 逐字节不变）、
+ * .zu-ins-core/.zu-ins-meta/.zu-ana（v661.3 起无 zu-ins-ext）；statGroupCore 仅四卡注入（tools 逐字节不变）、
  * statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包里取不到基线提交）、
  * v638 字号阶梯（.zu-ins-tval +9 / .zu-ins-v +2 / .zu-ins-k −2 / .zu-ins-kvsub −3 等，
  * 全部 calc(var(--ui-font-size,14px)±N) 形态、颜色只在 Token 回退位）、
@@ -18,11 +18,8 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
  * 以后确需改动时同步更新此指纹并在台账写明。 */
 const RESPONSIVE_CORE_SHA256 = 'e58a78bea618fbad2d6977cf76156a2e40f466b423ac7869126f3ae3a346bcfc';
 /* tools 变体（statCompactStyle("tools")）整段 <style> 的 sha256，v533 实测等于 v530 基线同一夹具的渲染结果
- * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。
- * v668 重钉（6010→6044 字节）：共享 .tbody 规则加 max-height:calc(100vh - 36px)——
- * v331 项目卡 36px 帽推广到全部统计卡变体（12-07 用户规格「不超过窗口高度不出滚动条」），
- * tools 卡与四卡同帽，样式结构（选择器/作用域/不含响应式核心）未变。 */
-const TOOLS_STYLE_SHA256 = '69e4323fca2fe4dab9391bf89b01067098b1c8f1790ed1c8d8da08fbb5ef585f';
+ * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。 */
+const TOOLS_STYLE_SHA256 = '1c857bee2abb9294b3970fd2cddb2a31d84b1c925eb61dc3be2c2a93a8e44184';
 const SHARD = '07-instance-render-and-tips.js';
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
@@ -129,7 +126,7 @@ function extractSrc(src, startNeedle, endNeedle) {
 /* statGroupCore 的 v638 Inspector 块（specs/stat-inspector-3.md §3/§4 注释锚 → 块尾 @media 兜底） */
 const V638_BLOCK = extractSrc(shardSrc,
   '/* ---------- v638 Inspector 3.0',
-  "row-gap:4px!important}}';");
+  "repeat(2,minmax(0,1fr))!important}}';");
 
 const VARIANTS = ['turn', 'session', 'today', 'project'];
 const fixtureFor = v => (v === 'project' ? projectFixture() : turnFixture());
@@ -153,12 +150,13 @@ chartableAllCtx.fixture = {
   }],
 };
 
-test('v638 四卡四段齐全：.zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana，旧 zu-krow 行组退役；tools 卡零波及（§3）', { timeout: 20000 }, () => {
+test('v638 四卡四段齐全：.zu-ins-core/.zu-ins-meta/.zu-ins-ext（v661.4 常驻无折叠）/.zu-ana，旧 zu-krow 行组退役；tools 卡零波及（§3）', { timeout: 20000 }, () => {
   for (const variant of VARIANTS) {
     const tip = noStyle(renderStat(fixtureFor(variant), variant));
     assert.match(tip, /<div class="zu-ins-core">/, variant + ' 核心摘要在');
     assert.match(tip, /<div class="zu-ins-meta">/, variant + ' 元信息行在');
-    assert.match(tip, new RegExp('<div class="zu-ins-ext" id="zu-ins-ext-' + variant + '" hidden>'), variant + ' 扩展区在（默认收起）');
+    assert.match(tip, /<div class="zu-ins-ext">/, variant + ' v661.4 扩展区常驻（无折叠无按钮）');
+    assert.doesNotMatch(tip, /zu-ins-more/, variant + ' 更多统计按钮不回归');
     assert.match(tip, /<div class="zu-ana(?: zu-ana--today)?" data-zu-ana-kind="/, variant + ' 分析壳在');
     /* 旧四行 KPI 容器（语义组类）不再进四卡 DOM */
     assert.doesNotMatch(tip, /zu-turn-kpis|zu-krow-/, variant + ' 旧四行 KPI 容器退役');
@@ -177,33 +175,33 @@ test('v638 全部项目：项目桶入元信息规模段、Projects/Models/Trend
   /* 费用关：核心估价键值消失、扩展区费用组整组不存在、明细表费用列不渲染——无空盒空列 */
   const duo = noStyle(renderStat(projectFixture(), 'project', { cost: 0 }, chartableAllCtx));
   assert.doesNotMatch(duo, /title="预估费用"/, '费用关：核心无估价键值');
-  assert.doesNotMatch(duo, /每请求均价|zu-ins-ghead">费用</, '费用关：费用组整组不存在');
+  assert.doesNotMatch(duo, /平均费用\/次/, '费用关：费用组整组不存在');
   assert.doesNotMatch(duo, /zu-c-cost/, '费用关：明细表费用列不渲染');
-  assert.match(duo, /zu-ins-ghead">用量</, '费用关：用量组仍在');
-  assert.match(duo, /zu-ins-ghead">性能</, '费用关：性能组仍在');
+  assert.match(duo, /缓存读取/, '费用关：用量瓦片仍在');
+  assert.match(duo, /平均耗时/, '费用关：性能瓦片仍在');
 });
 
 test('v638 缺数据不留空盒：耗时缺失性能组无对应行（turn 整组消失、session 仅剩指引行）；费用关同款（§3.4）', { timeout: 20000 }, () => {
   /* turn：无百分位指引（不支持）、耗时全缺 → 性能组整组消失 */
   const noTiming = noStyle(renderStat(turnFixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 }), 'turn'));
-  assert.doesNotMatch(noTiming, /zu-ins-ghead">性能</, '性能组门控收起时不输出组容器');
+  assert.doesNotMatch(noTiming, /平均耗时/, '性能组门控收起时不输出组容器');
   assert.doesNotMatch(noTiming, /平均耗时|平均首字延迟|累计请求耗时/, '无耗时行');
-  assert.equal((noTiming.match(/zu-ins-ghead">/g) || []).length, 1, '无数据组整组不渲染（只剩用量组，不是空盒）');
-  assert.match(noTiming, /zu-ins-ghead">用量</, '有数据组照常');
-  /* session：耗时缺但 percentiles 指引可达 → 性能组保留、仅指引行 */
+  assert.doesNotMatch(noTiming, /zu-ext-see|百分位与分布/, '指引瓦片随扩展区移除');
+  assert.match(noTiming, /缓存读取/, '有数据瓦片照常');
+  /* session：耗时缺但 percentiles 指引瓦片可达 → 性能仅指引瓦片 */
   const sessData = turnFixture();
   Object.assign(sessData.session, { avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 });
   const noTimingSess = noStyle(renderStat(sessData, 'session'));
-  assert.match(noTimingSess, /zu-ins-ghead">性能</, '性能组被「在详情查看」指引撑住');
-  assert.match(noTimingSess, /data-zu-detailview="percentiles"/, 'percentiles 指引行在');
-  assert.doesNotMatch(noTimingSess, /平均耗时|平均首字延迟|累计请求耗时/, '缺数据的数值行不渲染');
+  assert.match(noTimingSess, /zu-ext-see/, 'session 指引瓦片撑住性能组');
+  assert.match(noTimingSess, /data-zu-detailview="percentiles"/, 'percentiles 指引瓦片在');
+  assert.doesNotMatch(noTimingSess, /平均耗时|平均首字延迟|累计请求耗时/, '缺数据的数值瓦片不渲染');
   /* 费用关：费用组整组消失，核心键值与用量组仍在 */
   const noCost = noStyle(renderStat(turnFixture(), 'turn', { cost: 0 }));
   assert.match(noCost, /<div class="zu-ins-core">/, '费用关核心区仍在');
-  assert.doesNotMatch(noCost, /title="预估费用"|每请求均价|zu-ins-ghead">费用</, '费用组整组不存在');
+  assert.doesNotMatch(noCost, /title="预估费用"|平均费用\/次/, '费用组整组不存在');
   assert.doesNotMatch(noCost, /zu-ins-v" title="¥/, '无估价键值残留');
   assert.doesNotMatch(noCost, /zu-c-cost/, '明细表费用列不渲染');
-  assert.match(noCost, /zu-ins-ghead">用量</, '用量组仍在');
+  assert.match(noCost, /缓存读取/, '用量瓦片仍在');
 });
 
 test('v533 tools 变体样式串与 v530 基线逐字节相同、不含 statGroupCore 注入物（§1、§7）', { timeout: 20000 }, () => {
@@ -244,15 +242,14 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
     ['\\.zu-ins-tval', 9, '总用量主数值'],
     ['\\.zu-ins-v', 2, '核心键值'],
     ['\\.zu-ana-title', 1, '分析区标题'],
-    ['\\.zu-ins-gkv \\.zu-ins-v', 0, '扩展区键值（基准档）'],
+    ['\\.zu-ext-tv', 1, '瓦片数值（+1 档）'],
     ['\\.zu-ins-tlabel', -2, '总用量标签'],
     ['\\.zu-ins-k', -2, '键值标签'],
-    ['\\.zu-ins-ghead', -2, '扩展组标题'],
+    ['\\.zu-ext-tl', -2, '瓦片标签'],
     ['\\.zu-ana-tab', -2, '分析分段'],
     ['\\.zu-ana-subtab', -2, '模型视图子分段'],
     ['\\.zu-ins-kvsub', -3, '键值副行'],
     ['\\.zu-ins-meta', -3, '元信息行'],
-    ['\\.zu-ins-more', -3, '更多统计按钮'],
   ];
   let prev = Infinity;
   for (const [sel, want, name] of ladder) {
@@ -261,18 +258,17 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
     assert.ok(got <= prev, '阶梯单调不升：' + name);
     prev = got;
   }
-  /* 「在详情查看」指引行 −2（弱化为次级操作文字，弱于键值、强于元信息） */
-  assert.equal(fsOf('\\.zu-ins-see \\.zu-ins-v'), -2, '指引行 −2');
+  /* 「在详情查看」指引瓦片 −2（弱化为次级操作文字，弱于键值、强于元信息） */
+  assert.equal(fsOf('\\.zu-ext-see \\.zu-ext-tv'), -2, '指引瓦片 −2');
   /* 关键规则体逐字锚定（Token 包装 / 权重 / 防截断承接） */
+  assert.ok(V638_BLOCK.includes('.zu-ext-tv{font-size:calc(var(--ui-font-size,14px) + 1px)!important;font-weight:600!important'), '瓦片数值 +1 档 600 字重');
   assert.ok(V638_BLOCK.includes('.zu-ins-tval{font-size:calc(var(--ui-font-size,14px) + 9px)!important;font-weight:700!important'), '总用量 +9px、700 字重');
   assert.ok(V638_BLOCK.includes('font-variant-numeric:tabular-nums'), '数值等宽承接');
   assert.ok(V638_BLOCK.includes('max-width:220px!important'), '总用量窄卡防溢出帽');
   assert.ok(V638_BLOCK.includes('.zu-ins-v{min-width:0!important;font-size:calc(var(--ui-font-size,14px) + 2px)!important;font-weight:600!important'), '键值 +2px、600 字重');
   assert.ok(V638_BLOCK.includes('.zu-ins-k{flex:none!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important'), '标签 −2px、次级文字 Token 色');
   assert.ok(V638_BLOCK.includes('.zu-ins-kvsub{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important'), '副行 −3px');
-  assert.ok(V638_BLOCK.includes('.zu-ins-gkv .zu-ins-v{font-size:var(--ui-font-size,14px)!important;font-weight:500!important'), '扩展区键值基准档');
-  assert.ok(V638_BLOCK.includes('.zu-ins-more{appearance:none!important;flex:none!important;margin-left:auto!important'), '更多统计按钮右贴');
-  assert.ok(V638_BLOCK.includes('.zu-ins-more:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important'), '键盘焦点态（可键盘展开）');
+  /* v661.4：「更多统计」按钮样式已随折叠逻辑退役，不再锚定 */
   /* 形态纪律：块内每条 font-size 都是 calc(var(--ui-font-size,14px)±Npx) 或裸 var 基准 */
   const total = (V638_BLOCK.match(/font-size:/g) || []).length;
   const wellFormed = (V638_BLOCK.match(/font-size:(?:calc\()?var\(--ui-font-size,14px\)(?:\s*[+-]\s*\d+px\))?/g) || []).length;
@@ -388,7 +384,7 @@ test('v638 核心摘要与元信息行无底色（沿用次级行去底色链）
       assert.ok(classCount(lite.list[0]) > classCount(baseLite.list[0]), '浅色次级行规则特异性须压过骨架浅色底色');
     }
     /* v638 新段不新增底色：核心摘要/元信息/扩展区规则体不含 background 声明 */
-    for (const cls of ['zu-ins-core', 'zu-ins-meta', 'zu-ins-ext']) {
+    for (const cls of ['zu-ins-core', 'zu-ins-meta']) {   // v661.3 起无 zu-ins-ext
       const r = rs.find(r => r.list.includes(V + ' .' + cls));
       assert.ok(r, v + ' 缺 .' + cls + ' 规则');
       assert.ok(!/background:/.test(r.body), v + ' .' + cls + ' 无底色声明');
