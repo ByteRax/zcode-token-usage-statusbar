@@ -34,6 +34,7 @@ ZCode、确认注入加载后自动退出；运行中替换失败（.tmp 待替�
 自动完成替换 —— 该收尾职责已由监控窗口承担，旧的 schtasks 计划任务方案废弃。
 """
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -224,6 +225,77 @@ def _win_asar_in_use(path):
         return False
     except Exception:
         return False
+
+
+APP_MGMT_PROMPT_STATE = "asar-app-mgmt-prompt.state"
+APP_MGMT_PROMPT_COOLDOWN = 24 * 3600.0
+
+
+def _macos_open_app_management():
+    """TCC「App Management」拦截后的新手通道：直接把系统设置开到 ZCode 开关所在页
+    （x-apple.systempreferences 深链；最坏落在邻近安全页，开关就在同屏），用户只剩
+    拨一下。24 小时限频（状态记 RUNTIME，bundle 外安全区），任何失败静默——指引
+    通道绝不反过来制造问题。"""
+    if not IS_MAC:
+        return
+    state = RUNTIME / APP_MGMT_PROMPT_STATE
+    try:
+        last = float(state.read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        last = 0.0
+    if time.time() - last < APP_MGMT_PROMPT_COOLDOWN:
+        return
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        state.write_text("%.3f\n" % time.time(), encoding="utf-8")
+        subprocess.run(["open", "x-apple.systempreferences:com.apple.preference.security?App_Management"],
+                       check=False, capture_output=True, timeout=15)
+        _notify_desktop(
+            "RaxBox",
+            L("已为你打开系统设置：把列表里 ZCode 的开关打开，功能就完整了。",
+              "Settings is open: turn on the ZCode switch to finish."),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _macos_reseal_after_write():
+    """macOS：改写 asar 必然破坏 Developer ID 的资源封条；更新器刚换下的 bundle 带着隔
+    离/来源标记（provenance，系统保护属性清不掉），首次启动会被 Gatekeeper 判「已损坏，
+    应移到废纸篓」（2026-12-07 4.2.0 实测：用户被迫进系统设置手动豁免）。改写成功后
+    清隔离标记并 ad-hoc 重签让封条与改写后内容自洽——真实退出重启复验通过（provenance
+    在场也不再弹）。两步都失败只留提示不阻塞安装：asar 改写本身已成功，最坏退回用户
+    手动豁免的旧世界。已知窗口：更新器自动重启若抢在重签完成前发生，那一拍仍可能弹
+    一次（重签随即完成，下次启动干净）；彻底消窗口需把重签塞进替换与首启之间，暂无
+    更快的可靠手段。bundle 结构不对（asar 不在 .app 内，测试目录等）不做任何系统操作。"""
+    if not IS_MAC:
+        return
+    bundle = ASAR.parent.parent.parent   # <bundle>.app/Contents/Resources/app.asar
+    if bundle.suffix != ".app" or not (bundle / "Contents").is_dir():
+        return
+    try:
+        probe = subprocess.run(["xattr", str(bundle)], check=False, capture_output=True, timeout=15)
+        attrs = probe.stdout or b""
+        if b"com.apple.quarantine" not in attrs and b"com.apple.provenance" not in attrs:
+            # 无新下载标记：旧 bundle 破封条照常启动（4.1.2 全周期实证），不动厂商签名
+            # ＝不触发钥匙串再认证。带标记的才走清属性+重签（真实重启复验通过）。
+            return
+        subprocess.run(["xattr", "-cr", str(bundle)], check=False, capture_output=True, timeout=60)
+        verify = subprocess.run(["codesign", "--verify", str(bundle)], check=False,
+                                capture_output=True, timeout=120)
+        if verify.returncode == 0:
+            return   # 封条未破（如更新器原样包）：绝不动厂商签名
+        res = subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(bundle)],
+                             check=False, capture_output=True, timeout=300)
+        if res.returncode != 0:
+            print(L(f"（macOS 重签失败（{res.stderr.decode('utf-8', 'replace').strip()[:160]}）；"
+                    f"若启动提示「已损坏」，在「系统设置 → 隐私与安全性」里点一次「仍要打开」即可。",
+                    f"(macOS re-sign failed ({res.stderr.decode('utf-8', 'replace').strip()[:160]}); "
+                    f"if launch reports damage, use System Settings → Privacy & Security → Open Anyway once.)"),
+                  file=sys.stderr)
+            _macos_open_app_management()
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _spawn_detached(cmd, flags, fallback=True, **kwargs):
@@ -1496,6 +1568,7 @@ def _commit_patch_stage(stage, source, validated, installation):
             _same_stamp(stage, stamp)
             try:
                 os.replace(stage, ASAR)
+                _macos_reseal_after_write()
             except OSError as error:
                 if not isinstance(error, PermissionError) and getattr(error, "winerror", None) not in (5, 32):
                     raise
@@ -1632,7 +1705,60 @@ def pending_tmp(operation="install", verify_hash=False, verified=None):
     return meta
 
 
-def _replace_pending(operation, verified=None, client_closed=None):
+ASAR_SWAP_REQUEST_NAME = "asar-swap-request.json"
+ASAR_SWAP_ACK_NAME = "asar-swap-ack.json"
+ASAR_SWAP_WAIT_SEC = 25.0
+
+
+def _try_loader_swap(timeout_sec=ASAR_SWAP_WAIT_SEC):
+    """macOS：最终改名交给运行中的 ZCode 自己（inject-main 随热更节拍消费，应用改自己＝
+    自我更新语义，TCC App Management 零授权——2026-12-07 实测 Python 直改会被拦）。
+    TMP 已备好：落请求（id/size 供 loader 校验）→ 等 ack。loader 不在/超时/ok:false 一律
+    返回 False，调用方回退直改＋授权指引；请求文件随手清理，防 loader 迟到双换。
+    消费端挂在 heal_second_jump_enabled 显式 true 上（开关即豁免凭据，v684 审查：
+    无门控常开＝把改自身 asar 的授权开放给本机任意用户级进程），Python 侧同门避免
+    未开关时空等 25 秒。"""
+    if not IS_MAC or not _read_config_flag("heal_second_jump_enabled") or not TMP.is_file():
+        return False
+    swap_id = "%.0f" % (time.time() * 1000)
+    request = {"version": 1, "id": swap_id, "stage": str(TMP), "target": str(ASAR),
+               "size": TMP.stat().st_size, "createdAt": int(time.time() * 1000)}   # 毫秒：与 JS Date.now() 同单位（v684 审查修复单位断裂）
+    ack_path = RUNTIME / ASAR_SWAP_ACK_NAME
+    try:
+        ack_path.unlink(missing_ok=True)   # 清上次残骸：id 匹配前不得误读
+        (RUNTIME / ASAR_SWAP_REQUEST_NAME).write_text(json.dumps(request), encoding="utf-8")
+    except OSError:
+        return False
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        try:
+            ack = json.loads(ack_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            time.sleep(0.5)
+            continue
+        try:
+            ack_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if ack.get("version") == 1 and ack.get("id") == swap_id and ack.get("ok"):
+            return True   # loader 已换名并撤请求；正常路径到此为止
+        # ok:false（loader 校验拒绝）或他人残骸：回退直改，并收回仍挂着的请求
+        try:
+            (RUNTIME / ASAR_SWAP_REQUEST_NAME).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    try:
+        (RUNTIME / ASAR_SWAP_REQUEST_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False   # 超时；极小竞态下 loader 已消费=TMP 消失，直改自然失败走监控兜底
+
+
+def _replace_pending(operation, verified=None, client_closed=None, loader=None):
+    """loader 三态：None=按 client_running() 探活决定是否走应用内换名；False=跳过（调用方
+    已知客户端不在——finalize/退出后路径，探活纯属浪费且会踩 quiet_monitor 的 Popen 计数钉，
+    v684 终检 F2）；True=强制尝试。"""
     meta = pending_tmp(operation, verify_hash=True, verified=verified)
     if client_closed is not None and not client_closed():
         return False
@@ -1646,7 +1772,21 @@ def _replace_pending(operation, verified=None, client_closed=None):
     with publication:
         if pending_tmp(operation) != meta:
             raise PendingTmpError("sidecar changed before replacement")
-        os.replace(TMP, ASAR)
+        loader_route = (IS_MAC and _try_loader_swap()) if loader is True else (
+            False if loader is False else (IS_MAC and client_running() and _try_loader_swap()))
+        if loader_route:
+            pass   # ZCode 自己完成改名：TMP 已被 rename 消费；胜利在先，不再重签（省一次钥匙串再认证）
+        else:
+            try:
+                os.replace(TMP, ASAR)
+                _macos_reseal_after_write()
+            except FileNotFoundError:
+                # loader 已换名但 ack 丢失的竞态（v684 审查）：注入在位即按成功收尾，否则原样上抛
+                if injected_state() is True:
+                    print(L("（ZCode 已完成替换，ack 丢失——按成功处理。）",
+                            "(ZCode already swapped the archive; lost ack treated as success.)"))
+                else:
+                    raise
     try:
         if _load_tmp_metadata() == meta:
             TMP_META.unlink()
@@ -1663,7 +1803,7 @@ def finalize_tmp(operation="install", client_closed=None, verified=None):
     with _target_lock():
         if not closed():
             return False
-        return _replace_pending(operation, verified=verified, client_closed=closed)
+        return _replace_pending(operation, verified=verified, client_closed=closed, loader=False)   # finalize：客户端必已退，loader 不在场（v684 终检 F2）
 
 
 # ---------- 安装 / 卸载 ----------
@@ -1912,7 +2052,8 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
         print(L("已有有效的待收尾包（内容一致），跳过重打包。",
                 "A valid identical pending package already exists; skipping the repack."))
     else:
-        print(L("重打包（约需十几秒）...", "repacking (takes ~10-20 seconds)..."))
+        print(L("重打包（通常一两秒；慢盘或杀软实时扫描下更久）...",
+                "repacking (usually a couple of seconds; slower on HDDs or with real-time antivirus)..."))
         try:
             if before_publish is not None:
                 before_publish({"asar": str(ASAR.resolve()),
@@ -1964,10 +2105,12 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
                     f"\nReplacement while running failed ({e}). {win_why}A monitor finishes the replacement once ZCode quits completely,"))
             print(L(f"若弹出了监控窗口请勿关闭；没有窗口或已关闭时，可手动执行：\"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\"",
                     f"keep any monitor window open; with no window or after closing it, run manually: \"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\""))
+            if IS_MAC and isinstance(e, PermissionError):
+                _macos_open_app_management()   # v684：App Management 拦截的新手通道，24h 限频
             launch_monitor(time.time())
             return False
     try:
-        if not _replace_pending("install", verified=verified, client_closed=lambda: not client_running()):
+        if not _replace_pending("install", verified=verified, client_closed=lambda: not client_running(), loader=False):   # 客户端已退分支：loader 不在场（v684 终检 F2）
             launch_monitor(time.time())
             return False
     except PendingTmpError as e:
@@ -2054,7 +2197,8 @@ def _remove():
         print(L("当前 asar 未注入。", "The current asar is not injected."))
         cleanup_legacy_bak()
         return True
-    print(L("重打包（剥离注入行，约需十几秒）...", "repacking (stripping the injection line, takes ~10-20 seconds)..."))
+    print(L("重打包（剥离注入行，通常一两秒；慢盘或杀软实时扫描下更久）...",
+            "repacking (stripping the injection line, usually a couple of seconds; slower on HDDs or with real-time antivirus)..."))
     verified = {}
     try:
         _prepare_tmp({"/" + ENTRY: stripped}, operation="remove", source=source)
@@ -2355,6 +2499,13 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
         return True
     if ZUSAGE_LINE_RE.search(entry):
         return True
+    if IS_MAC and not client_running():
+        # v684：bundle 拿到「首启胜利」前碰都不要碰——更新器换下的新包带 provenance
+        # （系统保护属性，用户态清不掉），Resources 里多出的锁/暂存包就足以让 Gatekeeper
+        # 判「已损坏」挡死首启（4.2.0 实测：自愈失败的尝试也落了锁与暂存包，更新器自动
+        # 重启那一拍被弹窗挡死，用户被迫手动豁免）。注入让位给 SessionStart 安装链：
+        # 应用跑起来后胜利在先，写入不再威胁首启。Windows/Linux 无此执法，保持原路径。
+        return True
 
     asar_key = [str(ASAR), int(stamp.get("size", 0)), int(stamp.get("mtime_ns", 0))]
     now = time.time()
@@ -2406,7 +2557,347 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
             L("检测到 ZCode 更新并已自动补回注入，重启 ZCode 后状态栏恢复。",
               "ZCode update detected and injection restored; restart ZCode to activate the status bar."),
         )
+        _maybe_schedule_second_jump()
     return ok
+
+
+# ---------- 更新后自动第二跳（opt-in，默认关） ----------
+# 赛跑模型：ZCode 更新器「换完 app.asar 立刻自动重启」，新实例可能赶在自愈落盘之前
+# 启动（没带上注入，状态栏缺席）。watch_heal 成功且客户端仍在跑 = 输了那一拍；本节
+# 在 opt-in 开关（config.json heal_second_jump_enabled === true）下落一次性标记并
+# 脱离式拉起等待器，等会话静默后温和退出 + 重新拉起一次。docs/rules/install-release.md
+# 「自动修复后不替用户重启」是明文规则——默认关就是让这条规则继续成立，开关即豁免凭据。
+
+SECOND_JUMP_MARKER_NAME = "asar-second-jump.json"
+SECOND_JUMP_MAX_AGE_SEC = 30 * 60
+SECOND_JUMP_QUIET_SEC = 300.0
+SECOND_JUMP_POLL_SEC = 15.0
+SECOND_JUMP_EXIT_WAIT_SEC = 25.0
+SECOND_JUMP_PID_SLACK_SEC = 5.0
+
+
+def _second_jump_marker_path():
+    return RUNTIME / SECOND_JUMP_MARKER_NAME
+
+
+def _read_config_flag(name, default=False):
+    """读运行目录/数据目录 config.json 的布尔键（与 L() 同源的目录序与 sudo 家目录回退）；非布尔按缺省。"""
+    bases = [RUNTIME, Path.home() / ".zcode" / "zcode-token-usage-statusbar"]
+    user_home = real_home(lambda: sudo_user(sys.platform), Path.home)
+    if user_home != Path.home():
+        bases.append(user_home / ".zcode" / "zcode-token-usage-statusbar")
+    for base in bases:
+        try:
+            value = json.loads((base / "config.json").read_text(encoding="utf-8")).get(name)
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, bool):
+            return value
+    return default
+
+
+def _write_second_jump_marker(marker):
+    """原子落第二跳标记；写失败返回 False（与 _write_watch_state 同门：宁可不跳，
+    不留半个标记让后续误判）。"""
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        payload = (json.dumps(marker, ensure_ascii=False) + "\n").encode("utf-8")
+        fd, tmp = bounded_mkstemp(prefix=".asar-second-jump-", suffix=".tmp", dir=RUNTIME)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.replace(tmp, _second_jump_marker_path())
+        return True
+    except OSError:
+        return False
+
+
+def _read_second_jump_marker():
+    try:
+        data = json.loads(_second_jump_marker_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("version") == 1 else None
+
+
+def _zcode_main_pid_starts():
+    """运行中的 ZCode 主进程 {pid: 启动 epoch}；探测失败返回 None（调用方按放弃处理）。
+
+    第二跳的判据是「进程启动早于自愈落盘 = 没带上注入」，pgrep/tasklist 只给存活，
+    必须再拿每个主进程的启动时刻。Windows 经 PowerShell 取 StartTime（wmic 已弃用）。"""
+    pids = []
+    try:
+        if IS_WIN:
+            out = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq ZCode.exe", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, encoding="gbk", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10,
+            ).stdout or ""
+            pids = []
+            for row in out.splitlines():
+                if not row.strip().startswith('"'):
+                    continue
+                fields = row.split('","')
+                if len(fields) >= 2:
+                    try:
+                        pids.append(int(fields[1].strip('"')))   # CSV 第 2 列才是 PID（v684 审查：第 1 列是映像名）
+                    except ValueError:
+                        return None
+            if not pids:
+                return {}
+            # 直接输出 Unix 秒：ToString('o') 的 7 位小数秒在 Python≤3.10 的 fromisoformat 会炸（v684 审查）
+            script = ("Get-Process -Name ZCode -ErrorAction SilentlyContinue | "
+                      "ForEach-Object { '{0} {1}' -f $_.Id, [DateTimeOffset]$_.StartTime.ToUnixTimeSeconds() }")
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=20,
+            )
+            starts = {}
+            for line in (res.stdout or "").splitlines():
+                parts = line.strip().split(" ", 1)
+                if len(parts) != 2:
+                    continue
+                try:
+                    starts[int(parts[0])] = float(parts[1])
+                except ValueError:
+                    return None
+            return starts if starts else None
+        raw = subprocess.run(["pgrep", "-x", "ZCode"], capture_output=True, timeout=10).stdout
+        pids = [int(pid) for pid in raw.split()]
+        if not pids:
+            return {}
+        out = subprocess.run(
+            ["ps", "-o", "pid=,lstart=", "-p", ",".join(str(pid) for pid in sorted(pids))],
+            capture_output=True, text=True, timeout=10,
+        ).stdout or ""
+        starts = {}
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                continue
+            try:
+                starts[int(parts[0])] = time.mktime(time.strptime(parts[1].strip(), "%a %b %d %H:%M:%S %Y"))
+            except ValueError:
+                return None
+        return starts if starts else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _session_activity_latest():
+    """~/.zcode/projects 下最新会话文件 mtime；读不到/扫描触帽时返回 None（按「不静默」
+    处理继续等——v684 审查：不确定的代价从误重启换成多等一轮）。扫到新活动立即返回。"""
+    user_home = real_home(lambda: sudo_user(sys.platform), Path.home)
+    root = user_home / ".zcode" / "projects"
+    latest = 0.0
+    scanned = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = dirnames[:64]
+            for name in filenames:
+                scanned += 1
+                if scanned > 20000:
+                    return None   # 触帽：证据不足，宁等勿跳
+                try:
+                    mtime = os.stat(os.path.join(dirpath, name)).st_mtime
+                except OSError:
+                    continue
+                if mtime > latest:
+                    latest = mtime
+                    if time.time() - latest < SECOND_JUMP_QUIET_SEC:
+                        return latest
+    except OSError:
+        return None   # 目录读不到：证据不足，宁等勿跳
+    return latest
+
+
+def _sj_log(message):
+    """第二跳过程写一行带时间戳的日志到 watcher 日志（写入失败静默——诊断辅助而已）。"""
+    try:
+        log_path = _default_watcher_log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as stream:
+            stream.write("[%s] [second-jump] %s\n" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"), message))
+    except OSError:
+        pass
+
+
+def _sj_graceful_quit():
+    """温和退出：macOS 走 AppleEvent quit（等价 Cmd+Q，before-quit 正常跑），
+    Windows taskkill 不带 /F（投递窗口关闭消息），Linux SIGTERM。都不保证成功，
+    由调用方等待并核验。"""
+    try:
+        if IS_MAC:
+            subprocess.run(["osascript", "-e", 'quit app "ZCode"'], check=False, timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif IS_WIN:
+            subprocess.run(["taskkill", "/IM", "ZCode.exe"], check=False, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["pkill", "-TERM", "-x", "ZCode"], check=False, timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _sj_relaunch():
+    """重新拉起一次裸客户端（继承 install_monitor._maybe_relaunch 的安全审查结论：
+    提权进程不拉起、exe 推导不出不拉起、不带任何 argv 参数）。"""
+    if is_elevated():
+        _sj_log("relaunch aborted: elevated process")
+        return False
+    expected = zcode_exe_for(ASAR)
+    if not expected or not os.path.isfile(str(expected)):
+        _sj_log("relaunch aborted: executable undetermined")
+        return False
+    try:
+        options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, close_fds=True)
+        if IS_WIN:
+            options["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        else:
+            options["start_new_session"] = True
+        subprocess.Popen([str(expected)], **options)
+        return True
+    except OSError as e:
+        _sj_log("relaunch failed: %s" % e)
+        return False
+
+
+def second_jump():
+    """第二跳等待器（second-jump 子命令，由 watch_heal 脱离式拉起，恒退出 0）。
+
+    一次性认领标记后轮询：客户端全退 → 放弃（用户自己关了，下次启动自然带上）；
+    在跑的主进程全部启动于自愈落盘之后 → 放弃（已经带上了）；会话静默达窗才温和
+    退出 + 拉起一次。任何探活失败一律放弃——宁可多一次手动启动，不误伤正在工作
+    的会话。"""
+    marker = _read_second_jump_marker()
+    path = _second_jump_marker_path()
+    if marker is None:
+        return True
+    healed_at = marker.get("healedAt")
+    created = marker.get("createdAt")
+    if (not isinstance(healed_at, (int, float)) or isinstance(healed_at, bool)
+            or not isinstance(created, (int, float)) or isinstance(created, bool)
+            or os.path.normcase(os.path.abspath(str(marker.get("asar", "")))
+                                ) != os.path.normcase(os.path.abspath(str(ASAR)))
+            or created - time.time() > 60
+            or time.time() - created > SECOND_JUMP_MAX_AGE_SEC):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return True
+    try:
+        claimed = path.with_name(path.name + ".claimed")
+        os.replace(path, claimed)   # 原子认领：并发第二个等待器在这里落空
+    except OSError:
+        return True
+
+    def _drop_claim():
+        try:
+            claimed.unlink()
+        except OSError:
+            pass
+
+    deadline = created + SECOND_JUMP_MAX_AGE_SEC
+    try:
+        while time.time() < deadline:
+            starts = _zcode_main_pid_starts()
+            if starts is None:
+                _sj_log("aborted: pid starts probe failed")
+                return True
+            if not starts:
+                _sj_log("discarded: client already closed")
+                return True
+            stale = [pid for pid, start in starts.items()
+                     if start < healed_at - SECOND_JUMP_PID_SLACK_SEC]
+            if not stale:
+                _sj_log("discarded: all running instances started after the heal")
+                return True
+            latest = _session_activity_latest()
+            if latest is not None and time.time() - latest >= SECOND_JUMP_QUIET_SEC:
+                break   # 证据充分且静默达窗；None=证据不足（触帽/读不到），宁等勿跳
+            time.sleep(SECOND_JUMP_POLL_SEC)
+        else:
+            _sj_log("expired: session never went quiet within the window")
+            return True
+        _notify_desktop(
+            "RaxBox",
+            L("状态栏已自动修复，ZCode 将自动重启一次以装载（可在设置里关闭自动重启）。",
+              "Status bar healed; ZCode will restart once to load it (auto-restart can be disabled in settings)."),
+        )
+        _sj_log("graceful quit: %d stale instance(s)" % len(stale))
+        _sj_graceful_quit()
+        gave_up_at = time.time()
+        while time.time() - gave_up_at < SECOND_JUMP_EXIT_WAIT_SEC:
+            if not client_running():
+                break
+            time.sleep(1.0)
+        else:
+            _sj_log("aborted: client did not exit gracefully")
+            return True
+        if not _sj_relaunch():
+            return True
+        _sj_log("relaunched; verifying")
+        for _ in range(6):
+            time.sleep(2.0)
+            if client_running():
+                _notify_desktop(
+                    "RaxBox",
+                    L("ZCode 已自动重启，状态栏恢复。", "ZCode restarted automatically; the status bar is back."),
+                )
+                _sj_log("second jump complete")
+                return True
+        _sj_log("relaunch sent but no client process confirmed within 12s")
+        return True
+    finally:
+        _drop_claim()   # 认领残骸随手清（v684 审查）：过程留痕在 watcher 日志，盘上不留 .claimed
+
+
+def _maybe_schedule_second_jump(healed_at=None):
+    """watch_heal 成功且客户端在跑（= 该实例启动早于自愈落盘，没带上注入）时，
+    在 opt-in 开关下落标记并脱离式拉起等待器。默认关，不写任何东西。"""
+    if not _read_config_flag("heal_second_jump_enabled", default=False):
+        return False
+    healed_at = time.time() if healed_at is None else healed_at
+    marker = {
+        "version": 1,
+        "asar": str(ASAR),
+        "runtime": str(RUNTIME),
+        "healedAt": healed_at,
+        "createdAt": time.time(),
+    }
+    if not _write_second_jump_marker(marker):
+        _sj_log("marker write failed; second jump skipped")
+        return False
+    try:
+        options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, close_fds=True,
+                       cwd=str(HERE))
+        if IS_WIN:
+            options["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                                        | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            options["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "second-jump",
+                          "--asar", str(ASAR), "--runtime", str(RUNTIME)], **options)
+        _sj_log("second jump waiter scheduled")
+        return True
+    except OSError as e:
+        _sj_log("waiter spawn failed: %s" % e)
+        try:
+            _second_jump_marker_path().unlink()
+        except OSError:
+            pass
+        return False
 
 
 def _launchd_home(home_dir=None):
@@ -3462,6 +3953,8 @@ def main(argv=None):
     if cmd == "watch-heal":
         watch_heal()
         return True   # v670 审查后保留既有契约：watch-heal CLI 恒退出 0（tests/test_launchd_watcher 锁定），失败经状态文件与 /zusage-doctor 呈现
+    if cmd == "second-jump":
+        return second_jump()   # 恒退出 0：等待器的每一步结果都经 _sj_log 与通知呈现，退出码不承载语义
     if cmd == "watch-install":
         return install_asar_watcher()
     if cmd == "watch-remove":

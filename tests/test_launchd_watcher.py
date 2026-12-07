@@ -2,6 +2,7 @@
 """macOS launchd app.asar 自愈监听回归（离线临时目录 + mock launchctl）。"""
 import contextlib
 import importlib.util
+import json
 import io
 import os
 import plistlib
@@ -108,6 +109,7 @@ class LaunchdWatcherTests(unittest.TestCase):
         try:
             with mock.patch.object(self.pi, "_archive_snapshot",
                                    return_value=({"size": 200, "mtime_ns": 999}, b"console.log(1);", {})), \
+                 mock.patch.object(self.pi, "client_running", return_value=True), \
                  mock.patch.object(self.pi, "install", side_effect=fake_install) as m_install:
                 self.assertTrue(self.pi.watch_heal(cooldown_sec=30.0, notify=False))
                 self.assertEqual(m_install.call_count, 1)
@@ -124,6 +126,7 @@ class LaunchdWatcherTests(unittest.TestCase):
     def test_watch_heal_failure_stops_repacking_until_asar_changes(self):
         with mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=({"size": 300, "mtime_ns": 111}, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
              mock.patch.object(self.pi, "install", return_value=False) as m_install:
             self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
             self.assertEqual(m_install.call_count, 1)
@@ -134,6 +137,7 @@ class LaunchdWatcherTests(unittest.TestCase):
         # Once app.asar changes (new size/mtime_ns), it retries
         with mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=({"size": 301, "mtime_ns": 222}, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
              mock.patch.object(self.pi, "install", return_value=True) as m_install:
             self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
             self.assertEqual(m_install.call_count, 1)
@@ -354,6 +358,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             # Once ZCode closes (client_running=False), watch_heal runs install() to finalize TMP
             with mock.patch.object(self.pi, "_archive_snapshot",
                                    return_value=({"size": 777, "mtime_ns": 888}, b"console.log(1);", {})), \
+                 mock.patch.object(self.pi, "IS_MAC", False), \
                  mock.patch.object(self.pi, "install", return_value=True) as m_finalize, \
                  mock.patch.object(self.pi, "client_running", return_value=False):
                 self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
@@ -459,6 +464,7 @@ class LaunchdWatcherTests(unittest.TestCase):
         全部失效，自触发 + 无冷却 = 无限重打包循环。"""
         with mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=({"size": 100, "mtime_ns": 1}, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
              mock.patch.object(self.pi, "_write_watch_state", return_value=False), \
              mock.patch.object(self.pi, "install", side_effect=AssertionError("must not install when state unwritable")) as m_install:
             self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False,
@@ -655,6 +661,466 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertLessEqual(real_log.stat().st_size, self.pi.WATCH_LOG_KEEP_BYTES)
         self.assertEqual(real_log.stat().st_ino, ino_before)
         self.assertTrue(real_log.read_bytes().endswith(b"TAIL\n"))
+
+
+class SecondJumpTests(unittest.TestCase):
+    """v684 更新后自动第二跳：标记门 / 等待器判据 / 温和退出与拉起（全 mock，无真实进程操作）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir()
+        (self.runtime / "inject-main.cjs").write_text("// stub\n", encoding="utf-8")
+        self.asar = self.root / "ZCode.app" / "Contents" / "Resources" / "app.asar"
+        self.asar.parent.mkdir(parents=True)
+        self.asar.write_bytes(b"asar-placeholder")
+
+        spec = importlib.util.spec_from_file_location("patch_install_sj_test", ROOT / "patch_install.py")
+        self.pi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pi)
+        self.pi.set_target(self.asar)
+        self.pi.set_runtime(self.runtime)
+
+        out = contextlib.redirect_stdout(io.StringIO())
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        # 隔离真实家目录（config.json / ~/.zcode/projects 都不许碰真实用户数据）
+        patcher = mock.patch.object(self.pi.Path, "home", return_value=self.root / "home")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.root / "home").mkdir()
+        # 提速：压缩等待器的轮询/等待常数；屏蔽真实桌面通知
+        for const, value in (("SECOND_JUMP_POLL_SEC", 0.01), ("SECOND_JUMP_MAX_AGE_SEC", 1800.0),
+                             ("SECOND_JUMP_QUIET_SEC", 0.0), ("SECOND_JUMP_EXIT_WAIT_SEC", 0.5)):
+            p = mock.patch.object(self.pi, const, value)
+            p.start()
+            self.addCleanup(p.stop)
+        ns = mock.patch.object(self.pi.time, "sleep")
+        ns.start()
+        self.addCleanup(ns.stop)
+        nd = mock.patch.object(self.pi, "_notify_desktop")
+        nd.start()
+        self.addCleanup(nd.stop)
+
+    def write_marker(self, healed_ago=100.0, created_ago=0.0, asar=None):
+        now = self.pi.time.time()
+        # 默认取 set_target 归一后的 ASAR 路径：macOS 上 /var 是 /private/var 的符号链，
+        # 归属校验按 abspath+normcase 精确比对，裸 tmp 路径会被正确拒收
+        marker = {"version": 1, "asar": str(asar or self.pi.ASAR), "runtime": str(self.runtime),
+                  "healedAt": now - healed_ago, "createdAt": now - created_ago}
+        self.assertTrue(self.pi._write_second_jump_marker(marker))
+        return marker
+
+    def test_config_flag_reads_runtime_config_and_defaults_false(self):
+        self.assertFalse(self.pi._read_config_flag("heal_second_jump_enabled"))
+        (self.runtime / "config.json").write_text('{"heal_second_jump_enabled": true}', encoding="utf-8")
+        self.assertTrue(self.pi._read_config_flag("heal_second_jump_enabled"))
+        (self.runtime / "config.json").write_text('{"heal_second_jump_enabled": "yes"}', encoding="utf-8")
+        self.assertFalse(self.pi._read_config_flag("heal_second_jump_enabled"))   # 非布尔按缺省关
+
+    def test_marker_roundtrip_and_shape_gate(self):
+        self.assertIsNone(self.pi._read_second_jump_marker())
+        self.write_marker()
+        data = self.pi._read_second_jump_marker()
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["asar"], str(self.pi.ASAR))
+        self.pi._second_jump_marker_path().write_text('{"version": 2}', encoding="utf-8")
+        self.assertIsNone(self.pi._read_second_jump_marker())   # 版本不符按无标记
+        self.write_marker()
+        self.assertEqual(self.pi._read_second_jump_marker()["asar"], str(self.pi.ASAR))   # 写入时归一到 set_target 解析路径
+
+    def test_schedule_gate_off_writes_nothing(self):
+        with mock.patch.object(self.pi.subprocess, "Popen") as m_pop:
+            self.assertFalse(self.pi._maybe_schedule_second_jump())
+        self.assertIsNone(self.pi._read_second_jump_marker())
+        m_pop.assert_not_called()
+
+    def test_schedule_on_writes_marker_and_detaches_waiter(self):
+        (self.runtime / "config.json").write_text('{"heal_second_jump_enabled": true}', encoding="utf-8")
+        with mock.patch.object(self.pi.subprocess, "Popen") as m_pop:
+            self.assertTrue(self.pi._maybe_schedule_second_jump(healed_at=self.pi.time.time() - 5))
+        argv = m_pop.call_args.args[0]
+        self.assertEqual(argv[2:4], ["second-jump", "--asar"])
+        self.assertEqual(argv[4], str(self.pi.ASAR))
+        self.assertEqual(argv[5], "--runtime")
+        self.assertEqual(argv[6], str(self.runtime))
+        data = self.pi._read_second_jump_marker()
+        self.assertIsNotNone(data)
+        self.assertEqual(data["asar"], str(self.pi.ASAR))
+
+    def test_second_jump_no_marker_is_noop(self):
+        with mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_not_called()
+
+    def test_second_jump_invalid_markers_are_consumed(self):
+        # v684 二轮绑定复审：合法标记必探活，非法标记必须在探活前返回（三门子句的绑定判据）
+        # v684 变异审查：门必须在认领前丢弃（.claimed 不得出现），并 mock 探活/退出防真实系统调用
+        probe = mock.Mock(return_value={})
+        self.write_marker(created_ago=self.pi.SECOND_JUMP_MAX_AGE_SEC + 60)
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", probe), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())   # 过期标记：删除并放弃
+        probe.assert_not_called()   # 门在认领与探活之前
+        self.assertFalse(self.pi._second_jump_marker_path().exists())
+        self.assertFalse(self.pi._second_jump_marker_path().with_name(
+            self.pi._second_jump_marker_path().name + ".claimed").exists())
+        m_quit.assert_not_called()
+        self.write_marker(asar=self.root / "other.asar")
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", probe), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())   # asar 归属不符：删除并放弃
+        probe.assert_not_called()
+        self.assertFalse(self.pi._second_jump_marker_path().exists())
+        self.assertFalse(self.pi._second_jump_marker_path().with_name(
+            self.pi._second_jump_marker_path().name + ".claimed").exists())
+        m_quit.assert_not_called()
+
+    def test_second_jump_future_dated_marker_is_consumed(self):
+        """v684 变异审查 M4＋二轮绑定复审：未来偏移门（60s 上限）在认领与探活之前。"""
+        self.write_marker(created_ago=-300)   # createdAt 在 5 分钟后
+        probe = mock.Mock(return_value={})
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", probe), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())
+        probe.assert_not_called()
+        self.assertFalse(self.pi._second_jump_marker_path().exists())
+        self.assertFalse(self.pi._second_jump_marker_path().with_name(
+            self.pi._second_jump_marker_path().name + ".claimed").exists())
+        m_quit.assert_not_called()
+
+    def test_second_jump_slack_boundary_process_is_fresh(self):
+        """v684 变异审查 M5：启动时刻落在 healedAt-slack 内＝时钟抖动容差，按已带上注入处理。"""
+        self.write_marker(healed_ago=100.0)
+        borderline = self.pi.time.time() - 100.0 - (self.pi.SECOND_JUMP_PID_SLACK_SEC - 1)
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={77: borderline}), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_not_called()
+
+    def test_second_jump_slack_exact_boundary_is_fresh(self):
+        """v684 二轮绑定复审 P6b：start 恰等于 healedAt-slack 时 `<` 严格比较判新鲜（锁严格度）。"""
+        self.write_marker(healed_ago=100.0)
+        exact = self.pi.time.time() - 100.0 - self.pi.SECOND_JUMP_PID_SLACK_SEC
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={77: exact}), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_not_called()
+
+    def test_second_jump_discards_when_client_closed_or_fresh(self):
+        self.write_marker()
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={}), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())   # 客户端全退：用户自己关的，不拉起不退出
+        m_quit.assert_not_called()
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+        self.assertFalse(self.pi._second_jump_marker_path().with_name(
+            self.pi._second_jump_marker_path().name + ".claimed").exists())   # v684：认领残骸随手清
+        self.write_marker()
+        fresh = self.pi.time.time() + 30
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={99: fresh}), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())   # 全部进程启动于自愈之后：已带上注入
+        m_quit.assert_not_called()
+
+    def test_second_jump_aborts_when_probe_fails(self):
+        self.write_marker()
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value=None), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_not_called()
+
+    def test_second_jump_expires_when_session_never_quiet(self):
+        self.write_marker()
+        with mock.patch.object(self.pi, "SECOND_JUMP_MAX_AGE_SEC", 0.3), \
+             mock.patch.object(self.pi, "SECOND_JUMP_QUIET_SEC", 400.0), \
+             mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={100: self.pi.time.time() - 999}), \
+             mock.patch.object(self.pi, "_session_activity_latest", return_value=self.pi.time.time()), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit:
+            self.assertTrue(self.pi.second_jump())   # 窗口内会话一直有动静：过期放弃（时限随批调小防空转）
+        m_quit.assert_not_called()
+
+    def test_second_jump_quits_and_relaunches_when_quiet(self):
+        self.write_marker()
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={100: self.pi.time.time() - 999}), \
+             mock.patch.object(self.pi, "_session_activity_latest", return_value=0.0), \
+             mock.patch.object(self.pi, "client_running", return_value=False), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit, \
+             mock.patch.object(self.pi, "_sj_relaunch", return_value=True) as m_relaunch:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_called_once()
+        m_relaunch.assert_called_once()
+        self.assertFalse(self.pi._second_jump_marker_path().with_name(
+            self.pi._second_jump_marker_path().name + ".claimed").exists())   # v684：认领残骸随手清
+        self.assertFalse(self.pi._second_jump_marker_path().exists())
+
+    def test_second_jump_gives_up_when_quit_not_effective(self):
+        self.write_marker()
+        calls = {"n": 0}
+
+        def running():
+            calls["n"] += 1
+            return True   # 温和退出后进程仍在：放弃且不拉起
+        with mock.patch.object(self.pi, "_zcode_main_pid_starts", return_value={100: self.pi.time.time() - 999}), \
+             mock.patch.object(self.pi, "_session_activity_latest", return_value=0.0), \
+             mock.patch.object(self.pi, "client_running", side_effect=running), \
+             mock.patch.object(self.pi, "_sj_graceful_quit") as m_quit, \
+             mock.patch.object(self.pi, "_sj_relaunch") as m_relaunch:
+            self.assertTrue(self.pi.second_jump())
+        m_quit.assert_called_once()
+        m_relaunch.assert_not_called()
+
+    def test_watch_heal_defers_when_client_down_on_macos(self):
+        """v684：macOS 上客户端未运行＝首启胜利未到手，任何 bundle 落笔都会让更新器的
+        自动重启撞上「已损坏」。整个 heal 静默让位（状态也不写），注入交给 SessionStart 链。"""
+        with mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=({"size": 200, "mtime_ns": 999}, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi, "client_running", return_value=False), \
+             mock.patch.object(self.pi, "install", side_effect=AssertionError("must defer to SessionStart chain")) as m_install:
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            m_install.assert_not_called()
+        self.assertFalse((self.runtime / "asar-watch-state.json").exists())
+
+    def test_relaunch_refuses_when_elevated_or_exe_undetermined(self):
+        stub_exe = self.root / "ZCode.app" / "Contents" / "MacOS" / "ZCode"
+        stub_exe.parent.mkdir(parents=True, exist_ok=True)
+        stub_exe.write_bytes(b"MZ")
+        with mock.patch.object(self.pi, "is_elevated", return_value=True), \
+             mock.patch.object(self.pi, "zcode_exe_for", return_value=stub_exe), \
+             mock.patch.object(self.pi.subprocess, "Popen") as m_pop:
+            self.assertFalse(self.pi._sj_relaunch())
+        m_pop.assert_not_called()   # v684 二轮绑定复审 P7：提权门独立可判（exe 门不再搭便车）
+        with mock.patch.object(self.pi, "is_elevated", return_value=False), \
+             mock.patch.object(self.pi, "zcode_exe_for", return_value=None), \
+             mock.patch.object(self.pi.subprocess, "Popen") as m_pop2:
+            self.assertFalse(self.pi._sj_relaunch())
+        m_pop2.assert_not_called()   # v684 变异审查 M7：门拒绝与 Popen 失败必须可区分
+
+
+class MacosResealTests(unittest.TestCase):
+    """v684 更新后 Gatekeeper「已损坏」修复：改写 asar 后清隔离并 ad-hoc 重签（全 mock）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.asar = self.root / "ZCode.app" / "Contents" / "Resources" / "app.asar"
+        self.asar.parent.mkdir(parents=True)
+        self.asar.write_bytes(b"asar-placeholder")
+        (self.root / "ZCode.app" / "Contents").mkdir(exist_ok=True)
+
+        spec = importlib.util.spec_from_file_location("patch_install_reseal_test", ROOT / "patch_install.py")
+        self.pi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pi)
+        self.pi.set_target(self.asar)
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir()
+        self.pi.set_runtime(self.runtime)   # 指引通道的状态文件必须落临时区，不碰真实仓库
+
+    def test_skipped_when_not_macos(self):
+        with mock.patch.object(self.pi, "IS_MAC", False), \
+             mock.patch.object(self.pi.subprocess, "run") as m_run:
+            self.pi._macos_reseal_after_write()
+        m_run.assert_not_called()
+
+    def test_skipped_when_asar_not_in_app_bundle(self):
+        loose = self.root / "loose" / "app.asar"
+        loose.parent.mkdir(parents=True)
+        loose.write_bytes(b"x")
+        self.pi.set_target(loose)
+        with mock.patch.object(self.pi.subprocess, "run") as m_run:
+            self.pi._macos_reseal_after_write()
+        m_run.assert_not_called()
+        # v684 变异审查 M8＋二轮绑定复审 P10：Fake.app 层级要真实（bundle=asar.parent.parent.parent），
+        # 让 suffix 门通过、Contents 半门独立暴露
+        fake = self.root / "Fake.app" / "nested" / "deeper" / "app.asar"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"x")
+        self.pi.set_target(fake)
+        with mock.patch.object(self.pi.subprocess, "run") as m_run:
+            self.pi._macos_reseal_after_write()
+        m_run.assert_not_called()
+
+    def test_signs_when_seal_broken_and_skips_when_valid(self):
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\ncom.apple.provenance\n")
+        broken = mock.Mock(returncode=1, stderr=b"seal")
+        with mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]) as m_run:
+            self.pi._macos_reseal_after_write()
+        cmds = [c.args[0] for c in m_run.call_args_list]
+        self.assertEqual(cmds[0][:2], ["xattr", str(self.pi.ASAR.parent.parent.parent)])
+        self.assertEqual(cmds[1][:2], ["xattr", "-cr"])
+        self.assertEqual(cmds[2][:2], ["codesign", "--verify"])
+        self.assertEqual(cmds[3][:3], ["codesign", "--force", "--deep"])
+        self.assertEqual(cmds[3][3:5], ["-s", "-"])
+        # 封条完好：绝不动厂商签名
+        with mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]) as m_run2:
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(m_run2.call_count, 3)
+
+    def test_single_quarantine_mark_still_reseals(self):
+        """v684 变异审查 M9：只带 quarantine 也必须走清属性+重签（and→or 变异的杀手）。"""
+        ok = mock.Mock(returncode=0)
+        single = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        broken = mock.Mock(returncode=1, stderr=b"seal")
+        with mock.patch.object(self.pi.subprocess, "run", side_effect=[single, ok, broken, ok]) as m_run:
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(m_run.call_count, 4)
+
+    def test_skips_reseal_when_no_download_marks(self):
+        # 无隔离/来源标记的旧 bundle：破封条照常启动，不动厂商签名＝零钥匙串再认证
+        clean = mock.Mock(returncode=0, stdout=b"com.apple.macl\n")
+        with mock.patch.object(self.pi.subprocess, "run", side_effect=[clean]) as m_run:
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(m_run.call_count, 1)
+
+    def test_silent_on_tool_failure(self):
+        with mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no codesign")):
+            self.pi._macos_reseal_after_write()   # 不抛异常即通过
+
+
+class LoaderSwapTests(unittest.TestCase):
+    """v684 loader 换名：请求/ack 契约与回退语义（全 mock，无真实 ZCode）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir()
+        (self.runtime / "config.json").write_text(
+            '{"heal_second_jump_enabled": true}', encoding="utf-8")   # v684：消费路由挂显式开关，测试同开
+        self.asar = self.root / "ZCode.app" / "Contents" / "Resources" / "app.asar"
+        self.asar.parent.mkdir(parents=True)
+        self.asar.write_bytes(b"old-asar")
+
+        spec = importlib.util.spec_from_file_location("patch_install_swap_test", ROOT / "patch_install.py")
+        self.pi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pi)
+        self.pi.set_target(self.asar)
+        self.pi.set_runtime(self.runtime)
+        self.pi.TMP.write_bytes(b"staged-new-asar")
+        # v684 二轮绑定复审 P13：密封家目录——_read_config_flag 的回退不许读到真实用户 config
+        home_patcher = mock.patch.object(self.pi.Path, "home", return_value=self.root / "home")
+        home_patcher.start()
+        self.addCleanup(home_patcher.stop)
+
+        out = contextlib.redirect_stdout(io.StringIO())
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+
+    def ack_writer(self, ok):
+        def _write(_seconds):
+            # 模拟 loader 的 finish()：写 ack（回显请求 id，从请求文件取真值不自造）+ 撤请求
+            req_path = self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME
+            req_id = json.loads(req_path.read_text(encoding="utf-8"))["id"]
+            (self.runtime / self.pi.ASAR_SWAP_ACK_NAME).write_text(
+                json.dumps({"version": 1, "id": req_id, "ok": ok}), encoding="utf-8")
+            req_path.unlink()
+        return _write
+
+    def test_no_tmp_is_immediate_false(self):
+        self.pi.TMP.unlink()
+        with mock.patch.object(self.pi, "IS_MAC", True):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=0.1))
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+
+    def test_non_mac_skips_loader_route(self):
+        with mock.patch.object(self.pi, "IS_MAC", False):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=0.1))
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+
+    def test_switch_off_skips_loader_route(self):
+        """v684 审查：消费路由挂显式开关——关着时连请求文件都不落（不把改自身 asar 的
+        授权开放给本机任意用户级进程）。"""
+        (self.runtime / "config.json").write_text("{}", encoding="utf-8")
+        flag = mock.Mock(side_effect=lambda name, default=False: default)
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi, "_read_config_flag", flag):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=0.1))
+        flag.assert_called_once_with("heal_second_jump_enabled")
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+
+    def test_success_acks_true_consumes_request(self):
+        with mock.patch.object(self.pi.time, "sleep", side_effect=self.ack_writer(True)), \
+             mock.patch.object(self.pi, "ASAR_SWAP_WAIT_SEC", 5.0), \
+             mock.patch.object(self.pi, "IS_MAC", True):
+            self.assertTrue(self.pi._try_loader_swap(timeout_sec=5.0))
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_ACK_NAME).exists())
+
+    def test_ack_false_falls_back(self):
+        with mock.patch.object(self.pi.time, "sleep", side_effect=self.ack_writer(False)), \
+             mock.patch.object(self.pi, "ASAR_SWAP_WAIT_SEC", 5.0), \
+             mock.patch.object(self.pi, "IS_MAC", True):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=5.0))
+
+    def test_foreign_ack_falls_back(self):
+        def _foreign(_seconds):
+            (self.runtime / self.pi.ASAR_SWAP_ACK_NAME).write_text(
+                json.dumps({"version": 1, "id": "someone-else", "ok": True}), encoding="utf-8")
+        with mock.patch.object(self.pi.time, "sleep", side_effect=_foreign), \
+             mock.patch.object(self.pi, "ASAR_SWAP_WAIT_SEC", 5.0), \
+             mock.patch.object(self.pi, "IS_MAC", True):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=5.0))
+
+    def test_timeout_withdraws_request(self):
+        with mock.patch.object(self.pi.time, "sleep"), \
+             mock.patch.object(self.pi, "ASAR_SWAP_WAIT_SEC", 0.3), \
+             mock.patch.object(self.pi, "IS_MAC", True):
+            self.assertFalse(self.pi._try_loader_swap(timeout_sec=0.3))
+        self.assertFalse((self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).exists())
+
+    def test_request_carries_contract_fields(self):
+        seen = {}
+
+        def _capture(_seconds):
+            seen["req"] = (self.runtime / self.pi.ASAR_SWAP_REQUEST_NAME).read_text(encoding="utf-8")
+        with mock.patch.object(self.pi.time, "sleep", side_effect=_capture), \
+             mock.patch.object(self.pi, "ASAR_SWAP_WAIT_SEC", 5.0), \
+             mock.patch.object(self.pi, "IS_MAC", True):
+            self.pi._try_loader_swap(timeout_sec=5.0)
+        req = json.loads(seen["req"])
+        self.assertEqual(req["version"], 1)
+        self.assertEqual(req["stage"], str(self.pi.TMP))
+        self.assertEqual(req["target"], str(self.pi.ASAR))
+        self.assertEqual(req["size"], len(b"staged-new-asar"))
+        self.assertIsInstance(req["id"], str)
+        self.assertGreater(req["createdAt"], 1e12,
+                           "createdAt 必须是毫秒（与 JS Date.now() 同单位；v684 审查 BLOCKER 单位断裂）")
+
+    def test_app_mgmt_guidance_opens_once_per_cooldown(self):
+        state = self.runtime / self.pi.APP_MGMT_PROMPT_STATE
+        opener = mock.Mock(returncode=0)
+        notify = mock.Mock()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", return_value=opener) as m_run, \
+             mock.patch.object(self.pi, "_notify_desktop", notify):
+            self.pi._macos_open_app_management()
+            self.pi._macos_open_app_management()   # 24h 冷却内第二次：不再打扰
+        self.assertEqual(m_run.call_count, 1)
+        self.assertEqual(m_run.call_args.args[0][:2], ["open", "x-apple.systempreferences:com.apple.preference.security?App_Management"])
+        self.assertEqual(notify.call_count, 1)
+        self.assertTrue(state.is_file())
+        # 冷却过后恢复指引
+        state.write_text("%.3f" % (self.pi.time.time() - self.pi.APP_MGMT_PROMPT_COOLDOWN - 1), encoding="utf-8")
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", return_value=opener) as m_run2, \
+             mock.patch.object(self.pi, "_notify_desktop", notify):
+            self.pi._macos_open_app_management()
+        self.assertEqual(m_run2.call_count, 1)
+
+    def test_app_mgmt_guidance_skipped_on_non_macos_and_silent_on_failure(self):
+        with mock.patch.object(self.pi, "IS_MAC", False), \
+             mock.patch.object(self.pi.subprocess, "run") as m_run:
+            self.pi._macos_open_app_management()
+        m_run.assert_not_called()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no open")):
+            self.pi._macos_open_app_management()   # 打不开设置页也不抛：指引通道绝不制造新问题
 
 
 if __name__ == "__main__":

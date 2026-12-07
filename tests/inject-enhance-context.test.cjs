@@ -173,7 +173,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
       cfgCache: null,
       isMainWindowState: () => true, isLocalHostPage: () => true,
       app: { getVersion: () => '9.9.9' },
-      quotaEnabled: () => true, resetBadgeEnabled: () => true, insightsEntryEnabled: () => true,
+      quotaEnabled: () => true, resetBadgeEnabled: () => true, insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,
       enhanceEnabled: () => true, mobileEnabled: () => false,
       suggestEnabled: () => true,
       quotaClient: null, enginePatcher: null,

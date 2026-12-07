@@ -63,7 +63,7 @@ test("pushPluginState carries enginePatch status for the settings panel", () => 
     wc,
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({ answer_rate_line: false, restart_notice: true }),
-quotaEnabled: () => false, resetBadgeEnabled: () => true, insightsEntryEnabled: () => false, enhanceEnabled: () => true, suggestEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
+quotaEnabled: () => false, resetBadgeEnabled: () => true, insightsEntryEnabled: () => false, healSecondJumpEnabled: () => false, enhanceEnabled: () => true, suggestEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
     enginePatcher: { status: () => ({ enabled: true, state: "applied", build: "3.17.1" }) },
     JSON, webContentsDummy: 0,
   });
@@ -83,7 +83,7 @@ test("pushPluginState survives a missing engine patcher (null field)", () => {
     wc,
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}),
-quotaEnabled: () => false, resetBadgeEnabled: () => false, insightsEntryEnabled: () => true, enhanceEnabled: () => true, suggestEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
+quotaEnabled: () => false, resetBadgeEnabled: () => false, insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false, enhanceEnabled: () => true, suggestEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
     enginePatcher: null,
     JSON,
   });

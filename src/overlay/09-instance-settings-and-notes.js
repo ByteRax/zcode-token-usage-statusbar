@@ -407,6 +407,11 @@
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
         ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
+      var sj = panel.querySelector(".zu-heal-second-jump");   // v684：勾选态由主进程推送的 healSecondJumpEnabled 决定
+      if (sj) { sj.checked = state.healSecondJumpEnabled === true; sj.disabled = !state.healSecondJumpSupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
+      var sjStatus = panel.querySelector(".zu-heal-second-jump-status");
+      if (sjStatus) sjStatus.textContent = !state.healSecondJumpSupported
+        ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
       if (panel.querySelector(".zu-pico-enable")) {
         /* issue #549：打开设置页即强制重探一次（单飞+缓存内的 force 通道）——瞬时读失败
            曾把 supported 永久打成 false 且无自愈入口（R1 审查 A-MIN5）。 */
@@ -4139,6 +4144,23 @@
           if (result.ok) { showSettingsFeedback(false, false); return; }
           state.insightsEntryEnabled = previousIe;
           syncUpdate();   // 回显逻辑在 syncUpdate（勾选态随 state.insightsEntryEnabled），与广播路径同一条
+          showSettingsFeedback(true);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-heal-second-jump")) {
+        /* v684：乐观更新，真值以主进程写 config.json 的 heal_second_jump_enabled 后回推为准。旧主进程
+           不认识这个动作：勾选框已置灰，这里兜底不发并回显真值 */
+        if (!state.healSecondJumpSupported) { syncUpdate(); return; }
+        var requestedSj = t2.checked;
+        var previousSj = state.healSecondJumpEnabled === true;
+        state.healSecondJumpEnabled = requestedSj;
+        showSettingsFeedback(false, true);
+        pluginRequest("heal-second-jump", requestedSj, function (result) {
+          if (inactive()) return;
+          if (result.ok) { showSettingsFeedback(false, false); return; }
+          state.healSecondJumpEnabled = previousSj;
+          syncUpdate();   // 回显逻辑在 syncUpdate（勾选态随 state.healSecondJumpEnabled），与广播路径同一条
           showSettingsFeedback(true);
         });
         return;
