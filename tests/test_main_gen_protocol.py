@@ -122,8 +122,10 @@ class PublishDomainReadyTests(unittest.TestCase):
         bumped = rl.publish_domain_ready(self.runtime, "demo", ["domain-demo.cjs"])
         self.assertEqual(bumped["epoch"], future + 1)
         (evidence_dir / "evidence.json").write_text(json.dumps({"groups": {"demo": {"epoch": "7"}}}), encoding="utf-8")
+        before = int(time.time() * 1000)
         fallback = rl.publish_domain_ready(self.runtime, "demo", ["domain-demo.cjs"])
-        self.assertGreaterEqual(fallback["epoch"], int(time.time() * 1000), "证据里的 epoch 不是正整数：不采信")
+        self.assertGreaterEqual(fallback["epoch"], before, "证据里的 epoch 不是正整数：不采信")
+        self.assertLessEqual(fallback["epoch"], int(time.time() * 1000))
 
     def test_transaction_ids_are_unique_enough_for_repeated_publishes(self):
         ids = {rl.publish_domain_ready(self.runtime, "demo", ["domain-demo.cjs"])["transactionId"] for _ in range(20)}

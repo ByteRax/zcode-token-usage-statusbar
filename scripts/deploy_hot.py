@@ -49,7 +49,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime_lock import (FileLockBusy, _discard_tmp, _replace_retrying, bounded_mkstemp,   # 运行目录内的临时文件统一走受限创建（install-release.md §2）
-                          domain_groups as _domain_groups, file_lock,
+                          domain_groups as _domain_groups, file_lock, process_alive,
                           publish_domain_ready as _publish_domain_ready, read_gen_evidence as _read_gen_evidence)
 from sync_plugin import FILES as _LEDGER_FILES, PLUGIN_ONLY_FILES as _LEDGER_PLUGIN_ONLY, PLUGIN_NAME   # 分发台账单一事实源（install-release.md §1），本工具只做分类不再手抄文件名
 
@@ -627,24 +627,6 @@ def _wait_for(probe, seconds):
         if value or time.time() >= deadline:
             return value
         time.sleep(POLL_S)
-
-
-def process_alive(pid):
-    """进程 pid 是否还在（只判存在，不判身份）。Windows 上没有信号 0 可发：tasklist 按 pid 过滤。"""
-    if os.name == "nt":
-        try:
-            proc = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True,
-                                  encoding="utf-8", errors="replace", timeout=30, creationflags=_NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        return proc.returncode == 0 and f'"{pid}"' in proc.stdout
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True   # 存在但不归当前用户（EPERM）：进程在
-    return True
 
 
 def live_supervisor(run_dir, alive=None):

@@ -531,6 +531,26 @@ class PluginRuntimeTests(unittest.TestCase):
             self.assertEqual(exit_code2.exception.code, 0)
             bridge.remove_deployed.assert_called_once_with(patch_install.ASAR)
 
+    def test_remove_clears_the_main_process_generation_cache(self):
+        # 卸载清掉主进程业务域的代际缓存（就绪清单、快照、证据）：卸载后不再有待激活的清单；用户配置不动
+        self.runtime.mkdir()
+        cache = self.runtime / ".main-gen" / "git" / "boot-1"
+        cache.mkdir(parents=True)
+        self.write_file(cache / "domain-git.cjs", b"x")
+        self.write_file(self.runtime / ".main-gen" / "evidence.json", b"{}")
+        self.write_file(self.runtime / ".main-gen" / "deploy-origin.json", b"{}")
+        self.write_file(self.runtime / "config.json", b"{}")
+        bridge = mock.Mock()
+        patch_install = self.patch_install_stub()
+        patch_install.remove.return_value = True
+        with mock.patch.dict(sys.modules, {"renderer_bridge": bridge}), \
+                mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, patch_install)):
+            with self.assertRaises(SystemExit) as exit_code:
+                self.run_main("remove")
+        self.assertEqual(exit_code.exception.code, 0)
+        self.assertFalse((self.runtime / ".main-gen").exists())
+        self.assertTrue((self.runtime / "config.json").exists(), "不删 config / 用户数据")
+
     def test_renderer_bridge_failure_never_breaks_install_or_hook(self):
         bridge = mock.Mock()
         bridge.ensure_deployed.side_effect = RuntimeError("bridge boom")

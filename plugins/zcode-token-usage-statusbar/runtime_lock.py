@@ -804,6 +804,29 @@ GEN_SOURCES = ("deploy", "rollback", "dev")
 _GEN_ENTRY_RE = re.compile(r'\{\s*id:\s*"([a-z][a-z0-9-]*)"\s*,\s*files:\s*\[([^\]]*)\]')
 
 
+def process_alive(pid):
+    """进程 pid 是否还在（只判存在，不判身份）。Windows 没有信号 0 可发：OpenProcess 查询。"""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5   # ERROR_ACCESS_DENIED：进程在，只是不归当前用户
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True   # 存在但不归当前用户（EPERM）：进程在
+    return True
+
+
 def domain_groups(runtime):
     """运行目录引导层（inject-main.cjs 的 MAIN_DOMAINS）登记的主进程业务域：{组: [文件, …]}。
     引导层没有主进程监督核（H1 之前的版本，或读不到源码）返回 None：此时域文件只是惰性文件。"""
