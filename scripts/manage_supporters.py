@@ -36,7 +36,7 @@ ROW_KEYS = {"id", "anonymous", "name", "month"}
 AVATAR_URL_RE = re.compile(
     r"https://raw\.githubusercontent\.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp")
-ROW_KEY_ORDER = ("id", "anonymous", "name", "month")
+ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar")   # avatar 可选（v690）：无则该键不写出
 # 名字禁 Cc/Cf/Cs/Zl/Zp，豁免 U+200D ZWJ（emoji 合成序列合法）。
 FORBIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
 ZWJ = "\u200d"
@@ -122,7 +122,7 @@ def canonical(data):
         "schemaVersion": data["schemaVersion"],
         "revision": data["revision"],
         "updatedAt": data["updatedAt"],
-        "supporters": [{key: row[key] for key in ROW_KEY_ORDER} for row in data["supporters"]],
+        "supporters": [{key: row[key] for key in ROW_KEY_ORDER if key in row} for row in data["supporters"]],
     }
 
 

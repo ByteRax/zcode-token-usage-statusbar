@@ -352,6 +352,30 @@ class SupportersCliLifecycleTests(unittest.TestCase):
             self.assertEqual(third.stdout, "VALID: 1 public entries\n")
 
 
+
+    def test_edit_avatar_writes_key_into_file(self):
+        """v690 回归：canonical() 按 ROW_KEY_ORDER 重建行时曾无声剥掉 avatar 键——
+        edit --avatar 成功返回≠键真在文件里，必须读盘断言。"""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow unavailable")
+        work = self.dir / "av.json"
+        img = self.dir / "pic.jpg"
+        Image.new("RGBA", (300, 200), (10, 160, 90, 255)).save(str(img))
+        code, _, err = run_cli("init", "--out", str(work))
+        self.assertEqual(code, 0, err)
+        code, _, err = run_cli("add", "--file", str(work), "--name", "甲", "--month", "2026-12")
+        self.assertEqual(code, 0, err)
+        row_id = read(work)["supporters"][0]["id"]
+        code, _, err = run_cli("edit", "--file", str(work), "--id", row_id, "--avatar", str(img))
+        self.assertEqual(code, 0, err)
+        on_disk = read(work)["supporters"][0]
+        self.assertIn("avatar", on_disk, "edit --avatar 后 avatar 键必须落盘（canonical 剥键回归）")
+        self.assertTrue(str(on_disk["avatar"]).startswith(
+            "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"))
+        self.assertTrue((self.dir / "assets").exists(), "webp 头像应写入数据分支 assets/")
+
 class SupportersDemoIsolationTests(unittest.TestCase):
     """demo 隔离：演示文档可作校验输入，但源码与分发面零出现。"""
 
