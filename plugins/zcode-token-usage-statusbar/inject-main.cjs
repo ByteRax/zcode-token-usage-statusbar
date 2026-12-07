@@ -639,6 +639,10 @@ function resetBadgeEnabled() { return readCfgCached().reset_badge_enabled !== fa
  * false 才关）。本进程只读写这一份真值——条目的隐藏由扩展进程按同一份配置执行，见
  * specs/context-insights-extension.md §12。 */
 function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled !== false; }
+/* 「ZCode 更新后自动重启一次以装载状态栏」（⚙ 面板，默认关）：config.json 的 heal_second_jump_enabled，
+ * 只有显式 true 才开——修复链「自动修复后不替用户重启」是明文规则，开关即豁免凭据；
+ * 真值消费方是 patch_install.py 的 second-jump 等待器（直接读同一份 config.json）。 */
+function healSecondJumpEnabled() { return readCfgCached().heal_second_jump_enabled === true; }
 /* v344 增强提示词开关：config.json 的 enhance_enabled（缺省开，显式 false 才关）。
  * 关闭即停按钮渲染与 prompt-enhance 动作入口（动作入口 fail-closed 双保险）；
  * 调用仍按用户主动点击发起，不加任何后台周期行为。 */
@@ -779,11 +783,67 @@ function watchDb() { return pumpSync("watchDb"); }
  * 间隔启动时定死（仿下方 heartbeat 注册期读配置先例）：显式 true 是开发档 2s，缺省 5s
  * 收敛常驻 stat 开销（热更新最晚多等 3s 生效）；false 仍每次 tick 现读、即时禁用。 */
 const hotTickMs = (readCfg() || readCfgDefaults()).hot_reload === true ? 2000 : 5000;   // 读失败沿用默认（5s）
+/* ---------- v684 app.asar 换名（TCC「App Management」根治）----------
+ * 安装链（Python，住在应用外的数据目录）写 /Applications 里的应用包＝「别的应用在改应用」，
+ * 会被 TCC App Management 拦（2026-12-07 4.2.0 实测）；而运行中的 ZCode 改自己的包＝自我
+ * 更新语义零授权（宿主自己的更新器同款）。Python 把待换包备好并在 RUNTIME 落
+ * asar-swap-request.json 后，本节随热更节拍消费：形状/新鲜度/归属门（只认本进程
+ * resourcesPath 的 app.asar）→ renameSync → 写 ack → 撤请求。任何校验失败 ack ok:false
+ * 撤请求，Python 回退直改＋授权指引——宁可回退，不冒险换坏宿主。用 originalFs 绕开
+ * Electron 对 *.asar 的归档感知 fs（rename/stat 语义要保持原生）；普通 Node 单测无该模块
+ * 时回退普通 fs（无归档补丁，等价）。 */
+function consumeAsarSwapRequest() {
+  /* v684 审查：消费器挂在 heal_second_jump_enabled 显式 true 上——无门控常开＝把改自身
+   * asar 的授权开放给本机任意用户级进程（伪造请求→换入任意文件→下次启动进程内执行）。
+   * 开关即豁免凭据，与 second-jump 同一哲学；Python 侧同门，避免未开关时空等 25s。 */
+  if (readCfgCached().heal_second_jump_enabled !== true) return;
+  const reqPath = path.join(HERE, "asar-swap-request.json");
+  const ackPath = path.join(HERE, "asar-swap-ack.json");
+  const nodeFs = originalFs || fs;
+  let req;
+  try {
+    req = JSON.parse(nodeFs.readFileSync(reqPath, "utf-8"));
+  } catch (e) {
+    return;   // 常态：无请求文件
+  }
+  const finish = (data) => {
+    try { nodeFs.writeFileSync(ackPath, JSON.stringify(data)); } catch (e) { }
+    try { nodeFs.unlinkSync(reqPath); } catch (e) { }
+  };
+  try {
+    const now = Date.now();
+    if (!req || req.version !== 1 || typeof req.id !== "string" || typeof req.stage !== "string"
+        || typeof req.target !== "string" || typeof req.size !== "number"
+        || !Number.isFinite(req.createdAt)) {
+      return finish({ version: 1, id: String((req && req.id) || ""), ok: false, why: "invalid" });
+    }
+    /* createdAt 毫秒为契约单位；容错秒值（<1e11）自动 ×1000，防两侧单位漂移（v684 审查 BLOCKER）。
+     * 新鲜度窗 2 分钟：Python 25s 等待＋撤请求是常态，窗只覆盖写方崩溃残留；同窗内同路径
+     * 重写半成品且尺寸撞车的窗口随之收窄。 */
+    const created = req.createdAt < 1e11 ? req.createdAt * 1000 : req.createdAt;
+    if (now - created > 2 * 60 * 1000 || created - now > 60000) {
+      return finish({ version: 1, id: req.id, ok: false, why: "stale" });
+    }
+    const ownAsar = path.join(process.resourcesPath, "app.asar");
+    if (path.resolve(req.target) !== path.resolve(ownAsar)) {
+      return finish({ version: 1, id: req.id, ok: false, why: "target mismatch" });
+    }
+    if (nodeFs.statSync(req.stage).size !== req.size) {
+      return finish({ version: 1, id: req.id, ok: false, why: "size mismatch" });
+    }
+    nodeFs.renameSync(req.stage, req.target);
+    finish({ version: 1, id: req.id, ok: true, swappedAt: now });
+    LOG("[zusage] app.asar swapped in-process（App Management 零授权路径）");
+  } catch (e) {
+    finish({ version: 1, id: String((req && req.id) || ""), ok: false, why: String((e && e.message) || e).slice(0, 200) });
+  }
+}
 function hotTickBody() {
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
   syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
   if (cfg && typeof assetsFrameRefresh === "function") assetsFrameRefresh(cfg);   // 会话资源中心能力帧刷新点（specs/session-assets-invoke.md §2.3）：早于下面的热更门控，不受其暂停
+  consumeAsarSwapRequest();   // v684：asar 换名请求早于热更门控消费，不受规则 28 的隐藏暂停影响（会话启动窗口必须能换）
   /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
    * 显式 false 仍是每次 tick 现读、即时禁用。 */
   if (cfg.hot_reload === false || mainPaused(cfg)) return;
@@ -825,7 +885,7 @@ function pushPluginState(wc, state) {
   try { hostVersion = String(app.getVersion() || ""); } catch (e) { hostVersion = ""; }
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
-    resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
+    resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), healSecondJumpEnabled: healSecondJumpEnabled(), restartNotice: readCfgCached().restart_notice !== false,
     enhanceEnabled: enhanceEnabled(), suggestEnabled: suggestEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
     mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
@@ -2791,6 +2851,7 @@ function setResetBadgeEnabled(enabled, wc, requestId) { return settingsRoute("se
 function setAutoResetCardPrefs(patch, wc, requestId) { return settingsRoute("setAutoResetCardPrefs", [patch, wc, requestId], wc, requestId); }
 function setSessionAssetsEnabled(enabled, wc, requestId) { return settingsRoute("setSessionAssetsEnabled", [enabled, wc, requestId], wc, requestId); }
 function setInsightsEntryEnabled(enabled, wc, requestId) { return settingsRoute("setInsightsEntryEnabled", [enabled, wc, requestId], wc, requestId); }
+function setHealSecondJumpEnabled(enabled, wc, requestId) { return settingsRoute("setHealSecondJumpEnabled", [enabled, wc, requestId], wc, requestId); }
 /* ---------- 请求路由登记：action 前缀 → 域（表驱动，实现在各 domain-<组>.cjs 的 handleRequest）----------
  * 每项 [前缀, 域组, 域不可用形状, 处理器抛错形状]。pollPluginRequests 在白名单分支末尾按表转发，
  * 域内加子动作不改内核；新上一个带固定前缀的域 = MAIN_DOMAINS 一行 + 这里一行。前缀互不重叠、
@@ -3648,6 +3709,8 @@ async function pollPluginRequests() {
           setSessionAssetsEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "insights-entry" && typeof req.enabled === "boolean") {
           setInsightsEntryEnabled(req.enabled, wc, req.requestId);
+        } else if (req && req.action === "heal-second-jump" && typeof req.enabled === "boolean") {
+          setHealSecondJumpEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "auto-reset-card" && req.patch && typeof req.patch === "object") {
           setAutoResetCardPrefs(req.patch, wc, req.requestId);   // v613：⚙ 自动使用重置卡参数写入
         } else if (req && req.action === "mobile-relay") {

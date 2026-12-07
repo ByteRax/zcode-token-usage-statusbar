@@ -106,7 +106,7 @@ test("pushPluginState carries fastfetch:1 capability flag for old-loader handsha
     readCfgCached: () => ({}),
     quotaEnabled: () => true,
     resetBadgeEnabled: () => true,
-    insightsEntryEnabled: () => true,
+    insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,
     enhanceEnabled: () => false,
     suggestEnabled: () => false,
     enhanceProviderView: () => null,

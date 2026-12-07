@@ -1389,7 +1389,7 @@ test('mobile mode hides desktop-only sections and general rows that depend on th
   for (const sec of ['resmon', 'mascot']) {
     assert.match(html, new RegExp('<section class="zu-settings-section" data-sec="' + sec + '" hidden>'), sec + ' section body is hidden with a single attribute');
   }
-  assert.doesNotMatch(html, /class="zu-task-bg-badge"|class="zu-smooth-caret-cfg"|class="zu-pico-enable"|class="zu-insights-entry"/,
+  assert.doesNotMatch(html, /class="zu-task-bg-badge"|class="zu-smooth-caret-cfg"|class="zu-pico-enable"|class="zu-insights-entry"|class="zu-heal-second-jump"/,
     'desktop-host-only general rows are not rendered on the mobile page');
   assert.match(html, /data-k="subRate"/, 'unrelated rows stay available');
   assert.equal(context.activeSettingsSec(), 'general', 'a visible remembered section stays active');
@@ -3541,6 +3541,73 @@ test('insights entry wiring stays three-way bound and the main-process contract 
   assert.ok(im.includes('req.action === "insights-entry" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
   const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
   assert.ok(settings.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));           // 写入键名与扩展进程读取的一致
+});
+
+/* v684：⚙「通用」→「更新后自动重启以装载状态栏」开关（默认关，显式 true 才开；旧主进程置灰）。 */
+function healSecondJumpToggle(p, checked) {
+  const box = p.get('.zu-heal-second-jump'); box.checked = checked;
+  box.classList.contains = name => name === 'zu-heal-second-jump';
+  p.api.change({ target: box });
+}
+
+test('heal second jump toggle defaults off, consumes booleans only, and a legacy main process disables it', () => {
+  for (const value of [undefined, null, 'true', 1, [], {}]) {
+    const h = relaySettingsHarness({ healSecondJumpEnabled: value }), p = h.panel();
+    assert.equal(h.context.state.healSecondJumpEnabled, false, '非布尔按关：' + JSON.stringify(value));
+    assert.equal(h.context.state.healSecondJumpSupported, false, '非布尔视为旧主进程：' + JSON.stringify(value));
+    assert.equal(p.get('.zu-heal-second-jump').checked, false);
+    assert.equal(p.get('.zu-heal-second-jump').disabled, true);
+  }
+  for (const lang of ['zh', 'en']) {
+    const h = relaySettingsHarness({}, lang), p = h.panel();
+    assert.match(p.get('.zu-heal-second-jump-status').textContent, lang === 'zh' ? /完全退出并重启.*升级/ : /quit ZCode completely.*upgrade/);
+    healSecondJumpToggle(p, true);
+    assert.equal(h.context.window.__zusagePluginRequests.length, 0, '旧主进程不认识这个动作：置灰期间点击不入队');
+    assert.equal(h.context.state.healSecondJumpEnabled, false, '乐观更新也不发生');
+  }
+  // 广播里没有布尔字段时保持关；带上显式 true 后立刻可用，勾选态跟随真值
+  const h = relaySettingsHarness({}), p = h.panel();
+  h.broadcast({ rateLine: true });
+  assert.equal(p.get('.zu-heal-second-jump').disabled, true);
+  assert.equal(p.get('.zu-heal-second-jump').checked, false);
+  h.broadcast({ rateLine: true, healSecondJumpEnabled: true });
+  assert.equal(h.context.state.healSecondJumpSupported, true);
+  assert.equal(p.get('.zu-heal-second-jump').disabled, false);
+  assert.equal(p.get('.zu-heal-second-jump').checked, true);
+  assert.equal(p.get('.zu-heal-second-jump-status').textContent, '');
+});
+
+test('heal second jump toggle saves through heal-second-jump with an optimistic update, rolls back on failure and stays desktop-only', () => {
+  const h = relaySettingsHarness({ healSecondJumpEnabled: true }), p = h.panel();
+  assert.equal(p.get('.zu-heal-second-jump').disabled, false);
+  assert.equal(p.get('.zu-heal-second-jump').checked, true);
+  healSecondJumpToggle(p, false);
+  const req = h.context.window.__zusagePluginRequests.at(-1);
+  assert.deepEqual([req.action, req.enabled], ['heal-second-jump', false]);
+  assert.equal(h.context.state.healSecondJumpEnabled, false, '乐观更新');
+  h.receipt(false);
+  assert.equal(h.context.state.healSecondJumpEnabled, true, '写失败回退到点击前的真值');
+  assert.equal(p.get('.zu-heal-second-jump').checked, true, '回退后勾选框回显真值');
+  healSecondJumpToggle(p, false);
+  h.receipt(true);
+  assert.equal(h.context.state.healSecondJumpEnabled, false, '成功保持乐观值');
+  h.broadcast({ healSecondJumpEnabled: true, rateLine: true });
+  assert.equal(h.context.state.healSecondJumpEnabled, true, '广播覆盖本地状态');
+  // 远控页面（mobileMode）没有桌面主进程：不渲染这一行
+  const mobile = relaySettingsHarness({ healSecondJumpEnabled: true }, 'zh', { mobileMode: true }).panel();
+  assert.doesNotMatch(mobile.el.innerHTML, /zu-heal-second-jump/);
+});
+
+test('heal second jump wiring stays three-way bound and the main-process contract holds', () => {
+  assert.ok(source.includes('class="zu-heal-second-jump"'));             // 渲染
+  assert.ok(source.includes('querySelector(".zu-heal-second-jump")'));   // 回显
+  assert.ok(source.includes('contains("zu-heal-second-jump")'));         // change 委托
+  const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  assert.match(im, /function healSecondJumpEnabled\(\) \{ return readCfgCached\(\)\.heal_second_jump_enabled === true; \}/);   // 真值方向（缺省关）
+  assert.ok(im.includes('healSecondJumpEnabled: healSecondJumpEnabled(),'));            // 随插件状态推送
+  assert.ok(im.includes('req.action === "heal-second-jump" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.ok(settings.includes('updateConfig(HERE, { heal_second_jump_enabled: enabled }'));          // 写入键名与 Python 消费方读取的一致
 });
 
 test('close button keeps an ::after hit area larger than its own box (reworking the head must not drop it)', () => {

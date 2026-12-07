@@ -145,6 +145,21 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
   }
 }
 
+/* 「ZCode 更新后自动重启一次以装载状态栏」开关（⚙ 面板，默认关——修复链「不替用户重启」
+ * 是明文规则，显式 true 即豁免凭据；patch_install.py 的 second-jump 等待器直接读此键）。 */
+async function setHealSecondJumpEnabled(enabled, wc, requestId) {
+  try {
+    const { updateConfig } = pluginUpdaterModule();
+    await updateConfig(HERE, { heal_second_jump_enabled: enabled }, pythonArgv());
+    invalidateCfgCache();
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true });
+  } catch (e) {
+    LOG("heal_second_jump_enabled toggle failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+
 module.exports = { id: "settings", abi: 1, dependencies: [], stateVersion: 1,
   create() {
     return {
@@ -159,7 +174,7 @@ module.exports = { id: "settings", abi: 1, dependencies: [], stateVersion: 1,
         } catch (e) { return { ok: false, detail: "settings wiring missing" }; }
       },
       quiesce() { return scope.idle(); },   // 排水：经路由受理的配置写；时限与超时策略由监督核按组登记——超时推迟换代，不在写盘中途切换
-      api: { setAnswerRateLine, setRestartNotice, setResetBadgeEnabled, setAutoResetCardPrefs, setSessionAssetsEnabled, setInsightsEntryEnabled },
+      api: { setAnswerRateLine, setRestartNotice, setResetBadgeEnabled, setAutoResetCardPrefs, setSessionAssetsEnabled, setInsightsEntryEnabled, setHealSecondJumpEnabled },
     };
   },
 };
