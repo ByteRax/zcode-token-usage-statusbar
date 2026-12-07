@@ -127,6 +127,11 @@ function makeWorld(opts) {
     L: (zh, en) => (o.langEn ? en : zh),
     zuPetClient: o.noClient ? undefined : w.client,
   };
+  if (o.preview) {   /* 预览轮播用例：rAF 桩只入队不推进（hold/caption 是同步逻辑，不依赖帧推进） */
+    w.rafQueue = [];
+    sb.requestAnimationFrame = (cb) => (w.rafQueue.push(cb), w.rafQueue.length);
+    sb.cancelAnimationFrame = () => {};
+  }
   if (o.attribution) sb.PC4_WEATHER_ATTRIBUTION = o.attribution;
   for (const p of ['05-pet-env-ui.js']) {
     // eslint-disable-next-line no-unsanitized/method
@@ -393,4 +398,40 @@ test('env: 挂载/卸载无泄漏——重复 mount 先摘旧根；unmount 后�
   cb.fire('change');
   await flush();
   assert.equal(w.hubPatches.length, n + 1, '每次 change 恰一条提交');
+});
+
+test('env: 预览轮播——挂载入队 rAF、dayNight=false 时昼夜场景标注「（摆件已关）」', () => {
+  const w = makeWorld({ preview: true });
+  w.setDoc((d) => { d.environment.dayNight = false; });
+  const { root } = mountEnv(w);
+  const name = q(root, 'zu-pe4-prev-name');
+  assert.ok(name, '预览标注节点存在');
+  assert.equal(name.textContent, '昼夜摆件（摆件已关）', '首场景昼夜 + 开关关闭标注');
+  const canvas = root.querySelector('.zu-pe4-prev-canvas');
+  assert.ok(canvas && typeof canvas.getContext === 'function', 'canvas 可取 2d 上下文（prevStart 不再空转）');
+  assert.equal(w.rafQueue.length, 1, 'rAF 循环已入队（挂载即启动）');
+  const mode = q(root, 'zu-pe4-prev-mode');
+  assert.equal(mode.textContent, '自动轮播', '初始为轮播态');
+});
+
+test('env: 预览轮播——chip 点选固定/再点恢复，aria-pressed 与模式小字同步', () => {
+  const w = makeWorld({ preview: true });
+  const { root } = mountEnv(w);
+  const chips = root.querySelectorAll('.zu-pe4-prev-chip');
+  assert.equal(chips.length, 8, '八个场景 chip');
+  chips[3].fire('click');   // 雷雨
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雷雨', '固定到点选场景');
+  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已固定 · 再点一次恢复轮播', '模式小字切固定态');
+  assert.equal(chips[3].getAttribute('aria-pressed'), 'true', '被点 chip 高亮');
+  assert.equal(chips[0].getAttribute('aria-pressed'), 'false', '其它 chip 不亮');
+  chips[3].fire('click');   // 再点恢复
+  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '自动轮播', '回到轮播态');
+  assert.equal(chips[3].getAttribute('aria-pressed'), 'false', '高亮解除');
+});
+
+test('env: 经典伙伴卡容器 padding 与下间距存在（v671 间距修复锁）', () => {
+  const src = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.match(src, /\.zu-pet3-classic-card\{container-type:inline-size;container-name:zu-pet3classic;margin:0 0 12px;padding:12px\}/, 'classic-card 有容器内边距与卡片下间距');
+  assert.match(src, /\.zu-settings \.zu-mascot-roster-grid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(108px,1fr\)\);gap:8px;margin-bottom:10px\}/, 'roster-grid 不再自补 padding（由容器统一）');
+  assert.match(src, /\.zu-settings \.zu-mascot-presets\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(108px,1fr\)\);gap:8px\}/, 'presets 行不再自补 padding/margin');
 });

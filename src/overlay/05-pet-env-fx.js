@@ -56,7 +56,7 @@ function pc4EnvSceneCol(name) {
 /* ---------- 共享绘制核心（正式层与设置面板预览同一套代码；PC4 Beta 预览轮播） ----------
  * 粒子数规则、推进语义（dt=0 静态帧只画不推进）与正式层完全一致；预览不占 PC4_ENV_FX_SLOT，
  * 只消费本组函数。所有色值经 pc4EnvSceneCol（ZU_TOKENS.scene），分片零散落色值。
- * 周期性内容（雾带漂移/雷闪）只在 dt>0 的动态帧生效：静态帧按固定相位画基础形，不动画化。 */
+ * 周期性内容（雾带漂移/雷闪/热浪气泡）只在 dt>0 的动态帧生效：静态帧不闪不漂不升（雷在静态帧无指示，本批声明的语义）。 */
 
 /* 各类粒子数（与 pc4EnvFxBuildParticles 构建规则一一对应；fog 恒 0）。 */
 function pc4EnvFxExpectedCount(cat, want) {
@@ -124,7 +124,7 @@ function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
  * 纯静态装饰（不闪不转），静态帧与动态帧同形。 */
 function pc4EnvFxDrawDayNight(ctx, w, h, isDay) {
   if (!ctx || w <= 0 || h <= 0) return;
-  var cx = w - 26, cy = 26, r = 9;
+  var cx = w - 26, cy = Math.min(26, h * 0.5), r = 9;   /* 矮画布自适应：光晕（r*2.2）在 h<52 时上下贴边内收 */
   var col = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
   if (!col) return;
   var i, ang;

@@ -131,7 +131,7 @@ var zuPetEnv = (function () {
       rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时间切换伙伴小窝的昼夜装饰。", "Switches the habitat prop between day and night.")) +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
-      '<span class="zu-pe4-prev-name" role="status"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
+      '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
       '<div class="zu-pet3-row zu-pe4-prev-chips" role="group" aria-label="' + escHtml(t("预览场景选择", "Preview scenes")) + '">' +
       (function () {
         var chips = "";
@@ -407,6 +407,7 @@ var zuPetEnv = (function () {
     render();
     hub.submit(function (out) {
       st.saveBusy = false;
+      prevCaption();   /* dayNight 等配置生效后即时刷新预览标注（不等下一次轮播换页） */
       var msg = "";
       if (out && out.ok !== true) {
         if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
