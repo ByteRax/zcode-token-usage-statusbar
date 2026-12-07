@@ -58,7 +58,7 @@ class DomainGroupsTests(unittest.TestCase):
 
     def test_parses_the_real_kernel(self):
         groups = rl.domain_groups(ROOT)
-        self.assertEqual(sorted(groups), ["git", "market-settings", "project-icons", "release-notes", "turn-text", "usage-detail"])
+        self.assertEqual(sorted(groups), ["git", "market-settings", "project-icons", "release-notes", "stats-pump", "turn-text", "usage-detail"])
         # 引导层登记的每一份域文件都必须是仓库里的真文件、且走分发台账（漏登记的域在部署时就会缺件）
         for group, files in groups.items():
             with self.subTest(group=group):

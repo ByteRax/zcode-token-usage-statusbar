@@ -18,7 +18,8 @@ const nodeFs = require("node:fs");
 const BIG_SLICE = sliceInject("function pushSysmonTo(wc, frame) {", "\n/* ---------- v202 更新日志");
 const SWEEP_SLICE = sliceInject("let sysmonPruned = false;", "if (sysmonPruned) sysmonSyncSubscribed();", { includeEnd: true });
 const DESTROY_SLICE = sliceInject("windowQuotaSelections.delete(wc.id);", "if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();", { includeEnd: true });
-const SERVE_SLICE = sliceInject("function startResident() {", "function killResidentForUpgrade()");
+/* startResident 实现在常驻查询泵域（domain-stats-pump.cjs）：切片尾是它后面的统一查询入口注释 */
+const SERVE_SLICE = sliceInject("function startResident() {", "\n/* 统一查询入口：resident", { file: "domain-stats-pump.cjs" });
 /* 跨分片计量钩子切片（review 04 m-1：rcRelay 抛错不得波及既有链路） */
 function sliceFile(rel, startMark, endMark, keep) {
   const src = nodeFs.readFileSync(pathModule.join(__dirname, "..", rel), "utf8");
@@ -881,7 +882,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
   const proc = { pid: 4242, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const spawnCalls = [];
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -903,7 +904,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
 test("serve track wiring is a zero-overhead passthrough without the relay", () => {
   const proc = { pid: 7, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -1181,7 +1182,7 @@ test("puller metering hook: throwing rcRelay rx keeps bounded read intact (m-1)"
 test("serve track/untrack throwing relay keeps resident lifecycle intact (m-1)", () => {
   const proc = { pid: 9, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),

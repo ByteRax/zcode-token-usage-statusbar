@@ -85,7 +85,7 @@ done
 
 ## 重启要求
 ```bash
-git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
+git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
 ```
 
 无输出：不例行追加重启声明；确需写「无需重启」时，按 [install-release.md §8](../../../../docs/rules/install-release.md) 核实实际加载路径。

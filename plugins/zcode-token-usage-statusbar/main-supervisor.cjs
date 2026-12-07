@@ -7,6 +7,8 @@
  * 名字在装配期抛错。生命周期：module.exports = { id, abi, dependencies, stateVersion, create(context) }；
  * create(context) -> instance { prepare?, activate(scope), health?, quiesce?, resume?, exportState?, importState?,
  * replay?, dispose?, api }。activate 在门控关闭的作用域上装配资源，指针切换后才放行副作用。
+ * 资源所有权：定时器、监听、watcher、子进程、在途操作登记在代际作用域上，释放时统一回收；域自己收尾过的子进程用
+ * scope.releaseChild 出册——作用域只对没出册的兜底 kill，否则换代与退出会重复杀。
  *
  * 代际来源：启动读规范路径（失败回退上次可用快照）；运行期只认 ready 清单——部署工具先写文件、最后原子
  * 发布 <运行目录>/.main-gen/ready/<组>.json（schema、group、transactionId、epoch、files[{name, sha256}]）。
@@ -193,6 +195,8 @@ function createScope(gen, env) {
       child.on("close", () => r.children.delete(child));
       return child;
     },
+    /* 域已自行收尾的子进程出册：释放时不再对它重复 kill（与 releaseWatchers 同款——所有权在域，作用域只兜底）。 */
+    releaseChild(child) { r.children.delete(child); },
     on(emitter, event, fn) {
       if (!admit("listener")) return () => { };
       /* 回调按代际门控：排水/释放后宿主事件再触发也不执行旧代逻辑 */
@@ -882,6 +886,8 @@ function createMainRuntime(env) {
     invokeNow,
     callSync,
     status: (id) => { const rec = byId.get(id); if (!rec) throw new Error("组未登记：" + String(id)); return groupEvidence(rec); },
+    /* 该组此刻有在用代且宿主未退出。内核的同步转发（callSync）据此先判「域不可用」，不必把域内抛错也当成不可用吞掉。 */
+    ready: (id) => { const rec = byId.get(id); return rtState !== TERMINAL && !!(rec && rec.active && !rec.active.disposed); },
     evidence,
   };
   return runtime;

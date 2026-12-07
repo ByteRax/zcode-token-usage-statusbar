@@ -13,7 +13,9 @@ const { sliceInject } = require('./helpers/overlay-extract.cjs');
 // （库存在才用，3.17.x 兼容）> ~/.zcode/cli/db。issue #294 补两库并存的新鲜度
 // 仲裁：候选 db.sqlite/-wal 最新 mtime 落后 HOME 默认库即回落（-shm 不算）。
 // 切出「db 活动戳」整段跑各分支。
-const block = sliceInject('/* db 活动戳', '/* 远端状态按');
+// dbStamp 随常驻查询泵迁入 domain-stats-pump.cjs（只用 dbFile / path / fs）：切片拼在内核段后面
+const block = sliceInject('/* db 活动戳', '/* 远端粘性标记、待重试表与身份→目标键映射是常驻查询泵域的状态')   // 结束锚原是「/* 远端状态按」
+  + '\n' + sliceInject('function dbStamp() {', '\n/* 远端状态按 (sid, workspaceIdentity) 隔离', { file: 'domain-stats-pump.cjs' });
 
 function makeHome(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-dbdir-'));

@@ -10,7 +10,7 @@
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
 | 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs` | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
 | 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
 
@@ -24,9 +24,26 @@
   `domainInvoke`／`domainInvokeNow`／`domainSync` 恒转发给当前在用代，内核其余代码不直接引用域内函数。
 - **监督核** `main-supervisor.cjs`（冷文件）：装配域、管代际事务、资源作用域（定时器、监听、watcher、子进程、
   在途操作）、落盘快照与证据。装配时域模块经 `new Function` 求值，`require` 被禁，依赖只能取自
-  `__zusageBind(module)` 的严格白名单。
+  `__zusageBind(module)` 的严格白名单。子进程归代际跟踪：域自己 `kill` 过的用 `scope.releaseChild` 出册，作用域释放时
+  只对没出册的兜底 `kill`——否则换代与退出会重复杀。
 - **业务域** `domain-<组>.cjs`：顶层只有声明；`module.exports = { id, abi: 1, dependencies: [], stateVersion, create(context) }`；
   实例提供 `prepare`、`activate(scope)`、`health`、`quiesce`、`resume`、`exportState`／`importState`、`replay`、`dispose`、`api`。
+
+常驻查询泵（`stats-pump`：db 活动戳、会话需求收集、常驻 python 进程、载荷处理与补推基线、按修订下发缓存、db 目录监听）是第一个
+带跨请求状态、又被内核多处同步调用的域，接线与其余域不同：
+
+- **同步转发**：内核留一组同名转发函数（`maybeSpawn`、`requestStatsWake`、`handlePayload`、`stopResident` 等），经 `pumpSync`
+  同步转给在用代。域不在用（缺文件、装配失败、旧 loader、已释放）时转发回 `undefined`／`false`，不抛；域内抛错照常上抛
+  （监督核的 `ready(id)` 用来区分这两种情况）。
+- **留在引导层的**：窗口事实及其兜底修剪、推送出口与按窗口去重、宿主会话库路径解析（`dbFile`／`dbDir`，宠物素材库与系统状态
+  采样器也在用）、额度子系统、热更节拍。泵在用时每轮查询前回调 `pruneDeadWindows`；泵不在用时引导层在 `maybeSpawn` 的节拍上
+  自己扫——修剪不取决于业务域是否可用。
+- **排水**（`drainMs` 5 秒，超时 `defer`）：等在途查询与页面会话需求收集自然结算，排水期不再开新查询，不杀查询，超时推迟换代。
+  排新工作的定时器（补拉、db 事件节流、常驻重启、空闲回收、watcher 重挂）一律走代际门控定时器并记到期时刻：排水开始时把欠着的
+  收进欠账，排水中新排的只记账，恢复（换代推迟或回退）按剩余延时补排，换代成功随旧代作废。已受理查询自己的看门狗与进程事件
+  不经代际门控——排水期必须能结算。
+- **跨代交接**（`exportState`／`importState`）：补推基线、去重键、按修订下发缓存、推送计数、远端重试表。常驻进程与一次性查询
+  进程是本代资源：旧代释放时停掉，在途请求按有意作废结算、不通告；新代 `replay` 重新预热常驻进程并补拍一帧。
 
 ## 3. 代际事务
 
@@ -99,13 +116,34 @@ sha256，按登记顺序换行相连）。
 - 引导层已更新、进程没重启：磁盘上的登记与运行中的不同，部署工具报「完全重启后生效」，不发清单。
 - 域在启动时装配失败：只停用该域（路由回「不可用」的失败形状），其它域与宿主照常；规范路径损坏时回退
   last-known-good 快照并记 `RESTART_REQUIRED`。
+- 常驻查询泵域不在用：不查询、不推统计帧，状态条拿不到统计；额度补推改用空壳基帧，额度不随统计消失
+  （`tests/inject-quota-without-stats.test.cjs`）；窗口事实的修剪由引导层兜底。补上域文件并发清单后在原进程里上线。
 - 热更显式关闭：文件部署、清单保留、不换代，重启后按规范路径装配。
 - 体检 `/zusage-doctor` 的「主进程业务域」一行读 `evidence.json`：只有运行中的监督核有停用或降级的组才是 `[WARN]`。
 
 ## 8. 已知限制
 
-- 覆盖范围：现有六个域。常驻查询泵、增强、账号管家只读部分、资源监控等仍在引导层里，改动它们仍要重启；
-  新抽一个域的步骤与坑见 `tests.md` §1 与 `main-supervisor.cjs` 头注释。
+- 覆盖范围：现有七个域。增强、账号管家只读部分、资源监控等仍在引导层里，改动它们仍要重启；
+  新抽一个域的步骤与坑见 `docs/rules/tests.md` §1、本文 §9 与 `main-supervisor.cjs` 头注释。
+- 常驻查询泵有意留在引导层的部分：宿主会话库路径解析（另有使用方，不随泵停用）与额度子系统（持凭据，属敏感事务）。
 - 既有热换子模块仍是 `require.cache` 热换，没有代际、排水与证据；把它们纳入监督核是后续工作。
 - 敏感事务（安装更新、账号切换、核销、真实文件操作、asar 与远控补丁）不进域，保持冷语义。
 - 等证据依赖监督核在热更节拍核对清单：窗口全部隐藏（非开发档）时会一直等，`deploy_hot.py` 如实报等不到。
+
+## 9. 抽取有状态域的坑
+
+抽常驻查询泵时实测，下一次抽带状态的域（增强、账号管家只读部分）前先过一遍：
+
+- **同一 realm 的静默落名**：域模块由内核在其所在 realm 求值，域里没绑定、也没自己声明的自由名字不报错，而是落到内核的脚本级
+  声明上——漏搬一个函数，调用会经内核的同名转发函数绕回域自己（栈溢出）；仍留在内核的函数会被按全局名误用。
+  `tests/inject-main-runtime.test.cjs` 末尾的扫描按真实域文件把关；域内局部别名不要沿用内核变量名。
+- **域停用不一定是红，也可能是空绿**：改成同名转发的函数在没接监督核的整份夹具里恒回 `undefined`，「某事不发生」类断言照旧
+  通过。迁完后对这类夹具逐个 grep 转发名，靠它产生前置状态的用例一律接线。迁移断言时泵内状态走内核测试接缝
+  （`statsState`／`statsSet`）；退出后代已释放、接缝回 `undefined`，改断言「域已不在用」。
+- **绑定行解构的是白名单的成员**：`deps: { a, b }` 之后正文写 `a`，没有名为 `deps` 的变量；上下文隐式名（`opTimeout` 等）要显式解构。
+- **跟着业务函数搬走的引导层杂务**：窗口事实修剪原先挂在泵的查询节拍里，泵停用后没人做。引导层保留原函数并加自己的兜底路径，
+  用「域停用」形态的用例锁住。
+- **重复 kill**：域在 `dispose` 里停了子进程，作用域释放又对在册的兜底一次（§2）。只数 `kill` 次数分不出「域自己收尾」
+  与「被兜底回收」，验收要另找可观察证据（如资源中心的注销）。
+- **验收用例的可观察点**：夹具的定时器不自己到点，按登记号触发；上一帧实耗是真实毫秒数，越过慢帧冷却门要先经接缝归零；
+  载荷与 `spawn` 参数生在 vm realm，断言前 JSON 往返或展开；排水期的欠账要在「在途查询未结算」的同步段里观察。

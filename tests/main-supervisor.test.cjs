@@ -244,10 +244,16 @@ test("createScope: nothing registers before activate; quiesced and disposed gene
   scope.watch("/again", {}, () => {});
   scope.releaseWatchers();
   assert.equal(scope.counts().watchers, 0, "排水主动释放 watcher 并出册");
+  /* 域自己 kill 过的子进程出册：释放阶段不重复 kill；没出册的仍由作用域兜底回收 */
+  const handled = new EventEmitter();
+  handled.kill = () => { killed.push(2); };
+  scope.trackChild(handled);
+  scope.releaseChild(handled);
+  assert.equal(scope.counts().children, 1, "域已收尾的子进程出册，兜底只留给没出册的");
   scope.dispose("test");
   assert.equal(timers.size, 0);
   assert.deepEqual(closed, ["/repo", "/again"], "出册后释放阶段不重复关");
-  assert.deepEqual(killed, [1]);
+  assert.deepEqual(killed, [1], "没出册的子进程兜底 kill 一次；域已收尾出册的不重复 kill");
   assert.equal(emitter.listenerCount("ping"), 0);
   assert.deepEqual(aborted, [1]);
   assert.deepEqual(disposed, ["b", "a"], "释放器后进先出");
@@ -1122,4 +1128,20 @@ test("registry validation refuses malformed groups before anything loads", () =>
   assert.throws(() => createMainRuntime(Object.assign({}, base, { groups: [g({ drainTimeout: "yolo" })] })), /drainTimeout/);
   assert.throws(() => createMainRuntime(Object.assign({}, base, { groups: [g({ deps: null })] })), /deps 必须是对象/);
   assert.throws(() => createMainRuntime(Object.assign({}, base, { here: "" })), /here 必填/);
+});
+
+test("ready(id) reports whether the group has a live generation right now", (t) => {
+  const f = fixture(t);
+  assert.equal(f.rt.ready("demo"), false, "启动前没有在用代");
+  assert.equal(f.rt.ready("nope"), false, "未登记的组");
+  f.rt.boot();
+  assert.equal(f.rt.ready("demo"), true);
+  f.rt.shutdown();
+  assert.equal(f.rt.ready("demo"), false, "宿主退出后没有在用代");
+  const broken = fixture(t, { groups: [{ id: "demo", files: [FILE], services: ["LOG", "execFile"], deps: { tag: "t", ctl: {} }, drainMs: 40 }] });
+  broken.write(demoSource({ version: "v1", activate: 'throw new Error("boom");' }));
+  broken.rt.boot();
+  assert.equal(broken.ev().state, "DISABLED");
+  assert.equal(broken.rt.ready("demo"), false, "装配失败的域没有在用代");
+  assert.throws(() => broken.rt.callSync("demo", "parse", ["x"]), /不可用/, "callSync 对停用的域仍抛「不可用」：内核的同步转发先问 ready，域内抛错才照常上抛");
 });

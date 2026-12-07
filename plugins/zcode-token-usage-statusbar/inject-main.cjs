@@ -72,7 +72,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -80,6 +80,9 @@ for (const name of LOADER_TRACKED) {
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
+/* 主进程业务域监督核的实例（文件尾部「主进程业务域」一节创建）。声明前置：常驻查询泵的转发函数在模块求值期间
+ * 就可能被调用（额度初始化会读最近一次成功快照），而实例要等域登记之后才创建。 */
+let mainRuntime = null;
 /* ---------- 统一 Python 运行时解析（python-runtime.cjs 热模块）----------
  * config python_path 过期/托管资源轮换后，旧口径（只读这一个值）会 ENOENT 永久卡死；解析器按
  * config → 托管稳定入口 → 平台默认 候选链探测并缓存，冷启动窗/解析器缺席时回退旧口径不变。 */
@@ -306,44 +309,6 @@ function applyRevDedup(wcId, obj) {
   else sentRevByWc.delete(wcId);
 }
 
-/* 快照按修订下发：常驻 serve 请求带 since（各块已知
- * rev），zusage.py 对 rev 未变的块只回 {field_rev} 省略块体；revCache 记「请求集合 →
- * 上一帧块缓存」，响应处理时先回填再存 lastGoodPayload / 推送——渲染端收到的每帧仍是
- * 语义完整的全量帧，规则 27 的按窗口 _ref 去重与 need-full-snapshot 补推照常工作，渲染
- * 端零改动、无能力握手。reqKey=JSON.stringify([sids, scopes])（maybeSpawn 已排序，同集合
- * 同键）：集合/范围变了整体不附 since、不拼不同请求的缓存。只在常驻路径附 since
- * （legacySpawn 一次性进程 rev 必不重复，附了永远落空）；legacySpawn 的成功响应仍刷新
- * 缓存（无害：常驻重启后首批 since 必不匹配，Python 回全量自愈）。降级帧（块体与 _rev
- * 都缺）不回填、该字段本轮不进缓存（下一帧不发 since，Python 重发全量）。随主进程生灭，
- * 不落盘。 */
-let revCache = null;   // { reqKey, blocks: { field: { rev, val } } }
-function revReqKey(request) {
-  return JSON.stringify([request.sids || [], request.scopes || []]);
-}
-function revSinceFor(request) {
-  if (!revCache || revCache.reqKey !== revReqKey(request)) return null;
-  const since = {};
-  for (let i = 0; i < REV_FIELDS.length; i++) {
-    const b = revCache.blocks[REV_FIELDS[i]];
-    if (b && typeof b.rev === "string" && b.rev && b.val && typeof b.val === "object") since[REV_FIELDS[i]] = b.rev;
-  }
-  return Object.keys(since).length ? since : null;
-}
-function revMergeInto(payload, reqKey, sinceSent) {
-  const blocks = {};
-  for (let i = 0; i < REV_FIELDS.length; i++) {
-    const field = REV_FIELDS[i];
-    if (sinceSent && sinceSent[field] && payload[field] === undefined && typeof payload[field + "_rev"] === "string") {
-      /* 块体省略（rev 未变）：rev 与缓存一致才回填；不一致（防御）按降级丢弃不回填 */
-      const cached = revCache && revCache.reqKey === reqKey ? revCache.blocks[field] : null;
-      if (cached && cached.rev === payload[field + "_rev"] && cached.val && typeof cached.val === "object") payload[field] = cached.val;
-    }
-    const val = payload[field], rev = payload[field + "_rev"];
-    if (val !== null && typeof val === "object" && typeof rev === "string" && rev) blocks[field] = { rev, val };
-  }
-  revCache = Object.keys(blocks).length ? { reqKey, blocks } : null;
-}
-
 function pushOnce(wc, payload) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !payload || typeof payload !== "object") return;
   /* isLocalHostPage：用量快照是数据出口，与 pollPluginRequests 的信任边界同口径——
@@ -368,13 +333,8 @@ function pushOnce(wc, payload) {
 /* 规则 22 / 28：渲染端切回可见（300ms 槽）经插件请求通道请求立即补拉一帧。不等 activity_min_ms
  * 间隔，但仍受规则 16 的慢帧冷却约束（冷却期内保留请求，由到点的 scheduleRetry 补拍）；查询在途
  * 或正在收集 wants 时忽略——那一帧本来就会推。返回是否受理（回执给渲染端）。 */
-let wakePending = false;
-function requestStatsWake() {
-  if (shuttingDown || busy || collectingWants || wakePending) return false;
-  wakePending = true;
-  maybeSpawn();
-  return true;
-}
+/* 实现在常驻查询泵域（domain-stats-pump.cjs）：返回是否受理（回执给渲染端），域停用时回 false（回执 busy）。 */
+function requestStatsWake() { return pumpSync("requestStatsWake") === true; }
 
 /* 规则 28：主进程后台节奏按宿主窗口状态分档。判定只读宿主窗口状态
  * （BrowserWindow 的可见 / 最小化 / 焦点），不落盘。取不到窗口句柄的窗口（极简桩、非 BrowserWindow
@@ -453,7 +413,6 @@ function hookHostWindowActivity(wc) {
  * 变化即作废该窗——会话切换仍即时生效，渲染端自发的 pane 级切换（无 IPC）最晚 5s 被看到。
  * 主进程内存，不落盘。 */
 const WANTS_REUSE_MS = 5000;
-let wantsCacheAt = 0;
 const wantsCache = new Map();   // webContents.id → wants 求值返回串
 /* 作废代际：在途的 wants 求值结算时对不上就丢弃。作废缓存的那一刻可能正有一次求值在途——页面加载时渲染进程忙，
  * 求值会排在注入脚本之后执行，读到的是新浮层尚未认领输入框时的空回退串；它若在作废之后才结算，会把空串当
@@ -670,60 +629,10 @@ function dbDir() {
   if (!DB_DIR) DB_DIR = path.dirname(dbFile());
   return DB_DIR;
 }
-function dbStamp() {
-  let m = 0;
-  const file = dbFile();
-  const dir = path.dirname(file);
-  const base = path.basename(file) || "db.sqlite";
-  for (const f of [base, base + "-wal", base + "-shm"]) {
-    try { m = Math.max(m, fs.statSync(path.join(dir, f)).mtimeMs); } catch (e) { }
-  }
-  return m;
-}
 
-/* 远端状态按 (sid, workspaceIdentity) 隔离；显式可信 scope 首查失败也续查。
- * 请求直接携带 identity，不依赖上一份 payload 的临时目标序号。
- * 最后成功 remote 标记保留 10 分钟，pending 保证失败后持续恢复。 */
-const REMOTE_STICKY_MS = 10 * 60 * 1000;
-const remoteSids = new Map();      // sid → lastSeen ms
-const pendingSids = new Map();     // sid → next attempt ms
-let targetByIdentity = new Map();  // workspaceIdentity → 目标键（最近一次 payload）
-function isRemoteSid(s) {
-  const t = remoteSids.get(s);
-  if (t === undefined) return false;
-  if (Date.now() - t > REMOTE_STICKY_MS) { remoteSids.delete(s); return false; }
-  return true;
-}
-function remotePollMs() {
-  const r = readCfgCached().remote;
-  return Math.max(1000, (r && r.poll_ms | 0) || 3000);
-}
+/* 远端粘性标记、待重试表与身份→目标键映射是常驻查询泵域的状态；isRemoteSid 留作转发（测试接缝用）。 */
+function isRemoteSid(s) { return pumpSync("isRemoteSid", s) === true; }
 
-let busy = false;
-let pushCount = 0;
-let diagBootPending = true;   // 规则 26：首个成功落盘的 diag 之前为真（见 handlePayload）
-let lastSpawn = 0;    // 上次发起查询时刻（activity_min_ms 限频用）
-let lastQueryMs = 0;  // 上一帧实际耗时（规则 16：慢帧自适应冷却，占空比封顶约 50%）
-let lastDoneAt = 0;   // 上一帧结算时刻（冷却从结算起算：从发起起算时慢帧结算瞬间间隔已满，仍会无缝连发）
-let lastStamp = 0;    // 上次拉取时的 db mtime（去重：无新写入不拉）
-let lastWants = "";   // 上次查询用的会话 id 集合（变化即拉，防"会话切了但 db 没写入"滞留旧数据）
-let lastRequest = { sids: [], scopes: [] };
-let lastSourceStamp = "";
-function scopeKey(sid, identity) { return JSON.stringify([sid, identity || ""]); }
-function requestKeys(request) {
-  return request.sids.map((sid) => scopeKey(sid, "")).concat(request.scopes.map((s) => scopeKey(s.sid, s.workspaceIdentity)));
-}
-function sourceStamp() {
-  const home = (process.env && process.env.ZCODE_DESKTOP_HOME_DIR) || app.getPath("home");
-  const files = [CONFIG, path.join(home, ".zcode", "v2", "setting.json")];
-  return files.map((file) => { try { const s = fs.statSync(file); return `${s.mtimeMs}:${s.size}`; } catch (e) { return "missing"; } }).join("|");
-}
-let lastHadRemote = false;
-
-function remoteDisabled() {
-  const remote = readCfgCached().remote || {};
-  return remote.auto === false && remote.enabled === false;
-}
 /* 额度开关真值：config.json 的 quota_enabled（v111 起缺省开，显式 false 才关）——与
  * answer_rate_line 同款真值方向。凭据仍只在内存、只发官方域，关闭即停解密与联网。 */
 function quotaEnabled() { return readCfgCached().quota_enabled !== false; }
@@ -753,13 +662,6 @@ function quotaDetailPrefs() {
     compare: c.quota_detail_compare !== false, snapshot: c.quota_detail_snapshot === true,
     retentionDays: days === 30 || days === 180 ? days : 90, cacheMinutes: cacheMin === 5 || cacheMin === 30 ? cacheMin : 10 };
 }
-function clearRemoteRecovery() {
-  remoteSids.clear();
-  pendingSids.clear();
-  lastHadRemote = false;
-  clearTimeout(retryTimer);
-  retryTimer = 0;
-}
 function syncQuotaProviders() {
   if (shuttingDown || !quotaClient || !quotaDataEnabled()) return;
   const providers = new Set();
@@ -777,8 +679,9 @@ function syncQuotaProviders() {
     }
     if (allowFixedSources && selection.fixedSourceId) fixedSources.add(selection.fixedSourceId);
   }
-  if (hasWindow && !hasSelections && lastGoodPayload) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
-    for (const row of [lastGoodPayload.session, ...(lastGoodPayload.recent || [])]) {
+  const good = pumpSync("lastGoodPayload");   // 最近一次成功快照在常驻查询泵域里
+  if (hasWindow && !hasSelections && good) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
+    for (const row of [good.session, ...(good.recent || [])]) {
       const id = row && row.last && row.last.provider_id;
       if (id) providers.add(id);
     }
@@ -809,352 +712,42 @@ function handleQuotaProviders(wc, req) {
     for (const target of webContents.getAllWebContents()) pushOnce(target, payload);
   }
 }
-function handlePayload(payload) {
-  const disabled = remoteDisabled();
-  if (disabled) clearRemoteRecovery();
-  // serve 的 error 是查询失败，不是空快照；不可清掉重试状态和最后成功数据显示。
-  if (!payload || typeof payload !== "object" || payload.error) return;
-  lastGoodPayload = payload;
-  if (quotaClient && quotaDataEnabled()) {
-    /* 额度三步与统计推送隔离：任一步抛错只记日志，本帧按
-     * 不含 quota 的原快照继续推送——额度模块异常不得让状态条停在零值。 */
-    try {
-      if (payload.scnet_estimate !== undefined) quotaClient.noteSnapshotExtras({ scnet: payload.scnet_estimate });
-      syncQuotaProviders();
-      payload = Object.assign({}, payload, { quota: quotaClient.view() });
-    } catch (e) { LOG("quota update failed; pushing stats without quota:", e && e.message); }
-  }
-  const now = Date.now();
-  const marks = new Set();
-  for (const r of (payload.recent || [])) if (r && r.remote && r.sid && !r.remote_error && !r.remote_missing) {
-    const key = scopeKey(r.sid, r.workspace_identity);
-    marks.add(key);
-    remoteSids.set(key, now);
-  }
-  const idents = new Map();
-  for (const t of (payload.remote_targets || [])) {
-    if (!t || !t.key) continue;
-    for (const id of (t.identities || [])) if (id) idents.set(String(id), String(t.key));
-  }
-  targetByIdentity = idents;
-  const notLocal = new Set(Array.isArray(payload.not_local) ? payload.not_local : []);
-  const poll = remotePollMs();
-  const keys = requestKeys(lastRequest);
-  for (const key of keys) {
-    const [sid, identity] = JSON.parse(key);
-    if (marks.has(key)) { pendingSids.delete(key); continue; }
-    const remote = readCfgCached().remote || {};
-    if (identity && !(remote.auto === false && remote.enabled === false) || (notLocal.has(sid) && payload.remote_enabled && remote.enabled === true)) pendingSids.set(key, now + poll);
-    else { pendingSids.delete(key); remoteSids.delete(key); }
-  }
-  for (const key of pendingSids.keys()) if (!keys.includes(key)) pendingSids.delete(key);
-  if (disabled) clearRemoteRecovery(); // 关闭期间返回的迟到成功快照也不能重建粘性标记。
-  else lastHadRemote = keys.some((key) => isRemoteSid(key) || pendingSids.has(key));
-  for (const wc of webContents.getAllWebContents()) pushOnce(wc, payload);
-  /* 定位诊断：收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json（多窗口互不覆盖）。
-   * 规则 26诊断落盘门控：首个推送帧（pushCount === 1）恒写——
-   * install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入链路已加载；此后仅 config.diag === true
-   * （显式开启）时按原节奏（每 15 次推送）收集，diag 缺省 / false / 非布尔一律关闭（缺省由开改关，
-   * 省掉常驻 executeJavaScript + 同步写盘）。
-   * diagBootPending：首帧时渲染端可能尚未注入（__zusageDiag 不存在，读回 "null" 不落盘）——这不算
-   * 「首帧已写」，否则默认关的用户 monitor 永远等不到注入证据；于是沿每 15 次的节奏续探，直到首次
-   * 成功落盘为止（失败探测只多一次 evaluate，不写盘）。 */
-  pushCount++;
-  const diagOn = readCfgCached().diag === true;
-  if (pushCount === 1 || (pushCount % 15 === 1 && (diagOn || diagBootPending))) collectDiag();
-}
+/* 载荷处理（远端粘性与待重试表、额度合并、按窗口推送、diag 落盘门控）：实现在常驻查询泵域，这里只转发。 */
+function handlePayload(payload) { return pumpSync("handlePayload", payload); }
 
-/* 收集每个窗口各自的 __zusageDiag 写 diag-<n>.json（多窗口互不覆盖）。泵侧按上面的门控调用；
- * injectOverlay 成功后若首份 diag 还没落盘也补探一次——首帧可能早于注入（读回 null），而空闲会话
- * 的下一帧要等到第 16 次推送才来，install_monitor 会在 120 秒后才见不到注入证据。 */
-function collectDiag() {
-  let idx = 0;
-  for (const wc of webContents.getAllWebContents()) {
-    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
-    const file = path.join(HERE, "diag-" + idx + ".json");
-    idx++;
-    /* 只读宿主本地页（与 pushOnce / pollPluginRequests 同口径）：外部页面既没有 __zusageDiag，
-     * 也不能把它返回的任意内容落盘。文件序号仍按窗口顺序编，不受跳过影响。 */
-    if (!isLocalHostPage(wc)) continue;
-    wc.executeJavaScript("JSON.stringify(window.__zusageDiag||null)", true)
-      .then((s) => {
-        if (s && s !== "null") {
-          diagBootPending = false;
-          try {
-            const obj = JSON.parse(s);
-            obj.pump = {
-              version: 10,
-              resident: !!pyRes,
-              activeMap: Array.from(activeSid.entries()).slice(0, 12),
-              wants: lastWants,
-            };
-            obj.enginePatch = enginePatcher ? enginePatcher.status() : null;
-            fs.writeFileSync(file, JSON.stringify(obj));
-          } catch (e2) {
-            try { fs.writeFileSync(file, s); } catch (e) { }
-          }
-        }
-      })
-      .catch(() => { });
-  }
-}
+/* 诊断落盘（每个窗口各自的 __zusageDiag 写 diag-<n>.json，多窗口互不覆盖）：实现在常驻查询泵域，这里只转发。
+ * collectDiagIfPending 供 injectOverlay 成功后补探——首帧可能早于注入（读回 null 不落盘），而空闲会话的
+ * 下一帧要等到第 16 次推送才来，install_monitor 会在 120 秒后才见不到注入证据。 */
+function collectDiag() { return pumpSync("collectDiag"); }
+function collectDiagIfPending() { return pumpSync("collectDiagIfPending"); }
 
-/* ---------- 常驻查询进程（v8）：zusage.py serve，stdin 请求行 / stdout 响应行 ---------- */
-let pyRes = null;        // { proc, buf, waiters: [fn], born }
-let pyFail = 0;          // 启动 30s 内退出次数（>=3 判不稳定，回退一次性 spawn）
-let pyBackoff = 1000;
-let residentRestartTimer = 0, residentIdleTimer = 0;
+/* ---------- 常驻查询泵（stats-pump 域）的稳定转发 ----------
+ * 泵的实现（常驻 python 进程、一次性回退查询、调度、载荷处理、db 目录监听）在 domain-stats-pump.cjs，由
+ * main-supervisor.cjs 按代际装配；本文件只留同名转发函数，内核与测试接缝照旧按名字调用。转发一律同步（泵的入口
+ * 都是同步起停、异步结算）：经 pumpSync 交给此刻的在用代；域停用（装配失败、监督核缺席、宿主退出中）时回
+ * undefined / false——状态条拿不到统计，宿主与其它功能照常。 */
 let shuttingDown = false;
 function hasWindows() {
   return webContents.getAllWebContents().some((wc) => isMainWindowState(wc) && !wc.isDestroyed());
 }
-function residentAllowed() {
-  return !shuttingDown && readCfgCached().resident !== false && pyFail < 3 && hasWindows();
-}
-function stopResident(restart = false) {
-  clearTimeout(residentRestartTimer);
-  clearTimeout(residentIdleTimer);
-  const state = pyRes;
-  if (!state) return;
-  state.intentional = true;
-  state.restart = restart;
-  /* 有意停掉常驻进程（热更重启 / 升级 / 配置 / 退出）时，在途请求在同一调用栈里被作废结算：
-   * statsStopIntentional 只在这段同步窗口内为真，runQuery 据此不作失败通告。 */
-  statsStopIntentional = true;
-  try {
-    try { state.proc.kill(); } catch (e) { }
-    state.finish();
-  } finally { statsStopIntentional = false; }
-}
-/* 空闲回收阈值：冷启动实测 ~2.1s（解释器 26ms +
- * import zusage 552ms + 一次性 json 首帧 1.49–1.61s 大库），30s 短于一次「读回答 + 思考」
- * 的典型间隙，几乎每个新轮次都在重付冷启动；120s 覆盖绝大多数间隙，同时把常驻生命
- * 周期上界钉在 2 分钟（空闲零 CPU；serve 侧 _SERVE_IDLE_S=60s 先行重建连接）。不设配置键。 */
-const RESIDENT_IDLE_MS = 120000;
-function armResidentIdle() {
-  clearTimeout(residentIdleTimer);
-  if (pyRes) residentIdleTimer = setTimeout(() => stopResident(), RESIDENT_IDLE_MS);
-}
-function startResident() {
-  if (pyRes || !residentAllowed()) return;
-  let proc;
-  const pa = pythonArgv();
-  try { proc = spawn(pa.exe, pa.pre.concat([ZUSAGE, "serve"]), { windowsHide: true }); }
-  catch (e) { LOG("resident spawn failed:", e.message); reprobePython("resident-spawn-throw"); pyFail++; return; }
-  proc.on("error", (e) => { reprobePython("resident-spawn-error:" + (e.code || e.message)); });
-  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch };
-  pyRes = state;
-  LOG("resident python starting");
-  /* 资源中心：登记自有常驻子进程——只记 pid 与出生
-   * 时刻，不记命令行；中继由 sysmon-client.cjs 提供，采样器未部署时 undefined 零开销直通。 */
-  const resmonRelay = globalThis.__zusageResmon;
-  if (resmonRelay && typeof resmonRelay.track === "function") { try { resmonRelay.track(proc, { id: "serve" }); } catch (e) { } }
-  state.finish = () => {
-    if (state.finished) return;
-    state.finished = true;
-    if (resmonRelay && typeof resmonRelay.untrack === "function" && proc.pid > 0) { try { resmonRelay.untrack(proc.pid); } catch (e) { } }
-    if (pyRes === state) pyRes = null;
-    clearTimeout(residentIdleTimer);
-    const pending = state.waiters;
-    state.waiters = [];
-    pending.forEach((w) => w(null));
-    if (state.intentional) {
-      if (state.restart && residentAllowed()) residentRestartTimer = setTimeout(startResident, 0);
-      return;
-    }
-    if (Date.now() - state.born < 30000) {
-      pyFail++;
-      if (pyFail >= 3) { LOG("resident unstable (3 early exits), fallback to one-shot spawn"); return; }
-      if (residentAllowed()) residentRestartTimer = setTimeout(startResident, pyBackoff);
-      pyBackoff = Math.min(pyBackoff * 2, 30000);
-    } else {
-      pyFail = 0;
-      pyBackoff = 1000;
-      if (residentAllowed()) residentRestartTimer = setTimeout(startResident, 0);
-    }
-  };
-  const fail = (e) => {
-    LOG("resident failed:", e.message);
-    try { proc.kill(); } catch (e2) { }
-    state.finish();
-  };
-  proc.on("error", fail);
-  proc.stdin.on("error", fail);
-  proc.on("close", state.finish);
-  proc.stdout.on("data", (d) => {
-    if (state.finished) return;
-    state.buf += d.toString("utf8");
-    if (state.buf.length > 8 * 1024 * 1024) {   // 无 newline 的异常输出不再无界累积（超时哨兵兜底前先止血）
-      LOG("resident stdout overflow, dropping buffer");
-      state.buf = "";
-      return;
-    }
-    let i;
-    while ((i = state.buf.indexOf("\n")) >= 0) {
-      const line = state.buf.slice(0, i);
-      state.buf = state.buf.slice(i + 1);
-      const w = state.waiters.shift();
-      if (!w) continue;
-      let payload = null;
-      try { payload = JSON.parse(line); } catch (e) { }
-      w(payload);
-    }
-  });
-  proc.stderr.on("data", () => { });
-  armResidentIdle();
-  /* 进程级错误处理在 startResident 体内统一走 fail/close（state.finish 带退避重启与
-   * intentional 标记），main 侧旧版分段处理不再需要 */
-}
-function killResidentForUpgrade() { stopResident(true); }
+function residentAllowed() { return pumpSync("residentAllowed") === true; }
+function stopResident(restart = false) { return pumpSync("stopResident", restart); }
+function startResident() { return pumpSync("startResident"); }
+function killResidentForUpgrade() { return pumpSync("killResidentForUpgrade"); }
 
-/* 统一查询入口：resident 可用走 JSON 行协议（scopes 路由请求），否则一次性 spawn。
- * 每笔请求只结算一次；error 载荷转 pendingSids 由远端重试链兜底。 */
-function runQuery(request) {
-  busy = true;
-  const startedAt = Date.now();
-  let settled = false;
-  /* 按修订下发：先算本请求可带的 since；响应到达先
-   * 回填省略块再进 lastGoodPayload / 推送，两处拿到的都是完整帧。 */
-  const reqKey = revReqKey(request);
-  const sinceSent = revSinceFor(request);
-  const done = (payload, cancelled) => {
-    if (settled) return;
-    settled = true;
-    busy = false;
-    if (payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
-    /* 规则 16：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
-     * 大库/长会话单帧可能远慢于 activity_min_ms：限频若只从「发起」起算，慢帧结算瞬间间隔
-     * 已满，下一帧零间隔紧接着发出，serve 连续执行把单核占满（占空比 ≈100%）。上限 15s
-     * 防异常值把刷新频率永久拖死。 */
-    const nowDone = Date.now();
-    const spent = nowDone - startedAt;
-    if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; }
-    const keys = requestKeys(request);
-    if (payload && !payload.error) {
-      statsError = null;
-      /* 成功帧无条件成为补推基线（没有窗口时不推送）：否则上一份带 stats_error 的通告帧会在
-       * 重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。判空口径与 handlePayload 的
-       * 入口一致（只收对象）：真值标量行进不了基线。 */
-      if (payload && typeof payload === "object") lastGoodPayload = payload;
-      if (!shuttingDown && hasWindows()) handlePayload(payload);
-    } else {
-      /* 统计查询失败通告：只负责可见性，下面的远端重试链照旧。
-       * cancelled：在途请求被有意停掉常驻进程作废（热更重启 / 升级 / 退出），不是查询失败，不通告。 */
-      if (!cancelled) noteStatsError(payload);
-      if (remoteDisabled()) {
-        clearRemoteRecovery();
-      } else {
-        for (const key of keys) pendingSids.set(key, Date.now() + remotePollMs());
-        lastHadRemote = keys.length > 0;
-      }
-    }
-    if (!shuttingDown && lastHadRemote && hasWindows()) scheduleRetry(remotePollMs());
-    armResidentIdle();
-  };
-  /* since 只附在常驻请求行上；legacySpawn 一次性
-   * json 的请求行保持原样（新进程 rev 必不重复，附了永远落空），无 since 行逐字节同旧。 */
-  const line = JSON.stringify(request);
-  const residentLine = sinceSent ? JSON.stringify(Object.assign({}, request, { since: sinceSent })) : line;
-  if (residentAllowed()) {
-    clearTimeout(residentRestartTimer);
-    if (!pyRes) startResident();
-    if (pyRes && pyRes.proc.stdin.writable) {
-      clearTimeout(residentIdleTimer);
-      const state = pyRes;
-      let timedOut = false;   // 超时哨兵杀进程属于查询失败（与有意重启区分），结算时仍要通告
-      const waiter = (payload) => { clearTimeout(timer); done(payload, !payload && !timedOut && statsStopIntentional); };
-      /* 规则 16：慢帧场景下 15s 硬超时会杀掉仍在正常计算（但更慢）的常驻进程，
-       * 连带丢掉全部内存缓存、下一帧从冷启动重来（8,237 条消息的会话可达此量级）。
-       * 放宽到 max(15s, 2×上帧耗时)；lastQueryMs 封顶 15s，故上限实为 30s；快帧时仍是原 15000ms。 */
-      const timer = setTimeout(() => {
-        timedOut = true;
-        LOG("resident query timeout, restarting it");
-        stopResident(true);
-      }, Math.max(15000, lastQueryMs * 2));
-      state.waiters.push(waiter);
-      try {
-        state.proc.stdin.write(residentLine + "\n", (error) => {
-          if (error && !state.finished) {
-            LOG("resident write failed:", error.message);
-            try { state.proc.kill(); } catch (e) { }
-            state.finish();
-          }
-        });
-      } catch (e) {
-        LOG("resident write failed:", e.message);
-        try { state.proc.kill(); } catch (e2) { }
-        state.finish();
-      }
-      return;
-    }
-  }
-  legacySpawn(line, done);
-}
+/* 统一查询入口（常驻 JSON 行协议 / 一次性回退）：实现在常驻查询泵域；这个转发只有测试接缝经 evalCode 直呼。 */
+function runQuery(request) { return pumpSync("runQuery", request); }
 
-/* 回退路径：沿用同款 JSON scope 请求（resident=false 不丢隔离），error/close/timeout 共用单次结算。 */
-function legacySpawn(line, done) {
-  const args = [ZUSAGE, "json"];
-  if (line) args.push(line);
-  let py;
-  const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true }); }
-  catch (e) { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-throw"); done(null); return; }
-  let out = "", finished = false;   // out 上限 8MB：异常输出止血（15s 超时兜底前不无界累积）
-  const finish = (payload) => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(killTimer);
-    done(payload);
-  };
-  const killTimer = setTimeout(() => {
-    LOG("query timeout, killing");
-    try { py.kill(); } catch (e) { }
-    finish(null);
-  }, 15000);
-  py.stdout.on("data", (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
-  py.stderr.on("data", () => { });
-  py.on("error", (e) => { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-error:" + (e.code || e.message)); finish(null); });
-  py.on("close", () => {
-    let payload = null;
-    try { payload = JSON.parse(out); } catch (e) { }
-    finish(payload);
-  });
-}
-
-/* 触发式拉取：db 有新写入（mtime 变化）才 spawn 查询；限频不满足时安排补拉，
- * 保证限频窗口结束后最后一笔写入的数据一定被取到。 */
-let retryTimer = 0;
-function scheduleRetry(ms) {
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(maybeSpawn, ms);
-}
-let collectingWants = false;
+/* 补拉：限频不满足时安排补拉，保证限频窗口结束后最后一笔写入的数据一定被取到。实现在常驻查询泵域。 */
+function scheduleRetry(ms) { return pumpSync("scheduleRetry", ms); }
 function maybeSpawn() {
-  if (shuttingDown) return;
-  if (!hasWindows()) {
-    clearTimeout(retryTimer);
-    lastHadRemote = false;
-    stopResident();
-    activeSid.clear();
-    lastWants = "";
-    lastStamp = 0;
-    wakePending = false;      // 规则 22/28：无窗时丢弃未消费的唤醒请求
-    invalidateWants();
-    return;
-  }
-  if (busy || collectingWants) { scheduleRetry(300); return; }
-  const st = dbStamp();
-  const cfg = readCfgCached();
-  if (remoteDisabled()) clearRemoteRecovery();
-  const wait = Math.max(300, cfg.activity_min_ms | 0 || 1500);
-  /* 先取各窗口的"当前会话 id"：主进程 IPC 映射（应用自己上报的焦点会话，v6）优先，
-   * overlay 从 localStorage 键读出的 __zusageWantSid 兜底；无窗口时直接短路（空闲零进程的
-   * 设计意图）；executeJavaScript 挂 1s 超时，防渲染进程卡死导致泵永不 settle。
-   * v8：全部窗口都已在 IPC 映射表里（含"已同步但无会话"的空串）时跳过整轮 eval ——
-   * mine 模式下 WantSid 已非主数据源，省掉活跃期每 1.5s × N 窗口的页面求值。 */
-  const wcs = webContents.getAllWebContents().filter((wc) => isMainWindowState(wc) && !wc.isDestroyed());
-  if (!wcs.length) return;
-  const liveIds = new Set(wcs.map((wc) => wc.id));
+  /* 泵域不在用（残缺安装 / 装配失败 / 已释放）时，窗口事实的兜底修剪由引导层自己扫——修剪不该取决于业务域是否可用；
+   * 泵在用时由它在每轮查询前回调 pruneDeadWindows（位置与前置条件照旧），这里不重复扫。 */
+  if (!(mainRuntime && mainRuntime.ready("stats-pump"))) sweepDeadWindows();
+  return pumpSync("maybeSpawn");
+}
+/* 已销毁窗口的映射兜底修剪（原在 maybeSpawn 内）：窗口事实归引导层所有、跨代存活，泵在每轮查询前按活窗口集合回调。 */
+function pruneDeadWindows(liveIds) {
   for (const id of activeSid.keys()) if (!liveIds.has(id)) activeSid.delete(id);
   for (const id of remoteEvidence.keys()) if (!liveIds.has(id)) remoteEvidence.delete(id);
   /* 已销毁窗口的映射一并修剪（destroyed 回调漏注册时兜底），防长进程内按死 wc.id 无界累积 */
@@ -1169,184 +762,29 @@ function maybeSpawn() {
   for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
   for (const id of wantsCache.keys()) if (!liveIds.has(id)) wantsCache.delete(id);
   for (const id of wantsGen.keys()) if (!liveIds.has(id)) wantsGen.delete(id);
-  /* 规则 28：wants 5s 内复用——全部窗口都有 5s 内的成功求值串时跳过本轮页面求值（每窗一次
-   * executeJavaScript 是泵在渲染端的主进程外开销），直接用缓存拼请求；请求集未变仍由下方短路
-   * 不重算。窗口集合变化 / 导航重载 / 窗口 IPC（焦点会话、工作区、任务）已各自作废对应缓存。 */
-  const wantsFresh = Date.now() - wantsCacheAt < WANTS_REUSE_MS && wcs.every((wc) => wantsCache.has(wc.id));
-  const withTimeout = (p, ms) => {
-    let timer;
-    return Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(""), ms); })])
-      .finally(() => clearTimeout(timer));
-  };
-  /* 各窗口的 pane 会话 id（v10，__zusageWantSids 数组，分屏多实例状态条用）+ 旧单值兜底；
-   * v12 附带 __zusageSidWs（sid→workspaceIdentity）与 __zusagePaneScopes（pane 绑定，
-   * 多服务器路由）。 */
-  collectingWants = true;
-  const readWantsJs = '(function(){var a=window.__zusageWantSids;if(!a||!a.length){a=window.__zusageWantSid?[window.__zusageWantSid]:[]}return JSON.stringify({s:a,w:window.__zusageSidWs||{},p:window.__zusagePaneScopes||{}})})()';
-  /* 发起时的作废代际：结算时对不上（求值期间该窗被重注入 / 导航 / 窗口 IPC 作废）就不进缓存 */
-  const genAll = wantsGenAll, genOf = new Map(wcs.map((wc) => [wc.id, wantsGen.get(wc.id) || 0]));
-  /* Promise.resolve().then 包裹：renderer 同步销毁时 executeJavaScript 直接 throw，
-   * 转成 rejected promise 交给 catch 吞掉，别把整轮收集锁死 */
-  Promise.all(wcs.map((wc) => wantsFresh
-    ? Promise.resolve(wantsCache.get(wc.id))
-    : withTimeout(Promise.resolve().then(() => wc.executeJavaScript(readWantsJs, true)).catch(() => ""), 1000)))
-    .then((vals) => {
-      if (!wantsFresh) {   // 规则 28：真实求值的结果进缓存；读失败的空串不缓存（下一拍重读）
-        let kept = false;
-        for (let i = 0; i < wcs.length; i++) {
-          if (wantsGenAll !== genAll || (wantsGen.get(wcs[i].id) || 0) !== genOf.get(wcs[i].id)) continue;   // 求值期间已作废：结果是作废前的页面状态，丢弃
-          if (vals[i]) wantsCache.set(wcs[i].id, vals[i]); else wantsCache.delete(wcs[i].id);
-          kept = true;
-        }
-        if (kept) wantsCacheAt = Date.now();   // 有窗口被丢弃时它没有缓存项，下一拍 wantsFresh 不成立、重新求值
-      }
-      if (shuttingDown || !hasWindows()) { stopResident(); return; }
-      /* 汇总全部窗口的全部 pane 会话（去重）：request.sids 无 identity、
-       * request.scopes 带 workspaceIdentity（远端路由键）；add 的去重按 (sid, identity) 对。 */
-      const request = { sids: [], scopes: [] };
-      const add = (sid, identity) => {
-        if (identity) {
-          if (!request.scopes.some((s) => s.sid === sid && s.workspaceIdentity === identity)) request.scopes.push({ sid, workspaceIdentity: identity });
-        } else if (!request.sids.includes(sid)) request.sids.push(sid);
-      };
-      wcs.forEach((wc, i) => {
-        let parsed = {};
-        try { parsed = JSON.parse(vals[i] || "{}"); } catch (e) { }
-        const wants = Array.isArray(parsed.s) ? parsed.s.slice() : [];
-        if (activeSid.get(wc.id)) wants.push(activeSid.get(wc.id));
-        const workspaces = windowWorkspaces.get(wc.id) || [];
-        const trusted = new Set(workspaces.filter((w) => w.kind === "remote" && REMOTE_IDENTITY_RE.test(w.identity)).map((w) => w.identity));
-        const tasks = windowTasks.get(wc.id);
-        const bindings = {};
-        for (const [pid, pane] of Object.entries(parsed.p || {})) {
-          if (!pane || !wants.includes(pane.sid) || typeof pane.sid !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(pane.sid)) continue;
-          bindings[pid] = ""; // 本地/未知 pane 显式隔离，不能从同 sid 远端绑定继承。
-          if (pane.identity === "" || (pid === "workspace-main" && !Object.prototype.hasOwnProperty.call(pane, "identity"))) {
-            // 工作区同步可能只含 connected remotes，不能证明主 pane 当前属于远端。
-            add(pane.sid, "");
-            continue;
-          }
-          if (!trusted.has(pane.identity)) continue;
-          const taskScopes = tasks && tasks.get(pane.sid);
-          if (taskScopes && !taskScopes.has(pane.identity)) continue;
-          bindings[pid] = pane.identity;
-          add(pane.sid, pane.identity);
-        }
-        for (const sid of wants) {
-          if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(sid)) continue;
-          const raw = parsed.w && parsed.w[sid];
-          const candidates = (Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : []).filter((id) => trusted.has(id));
-          const taskScopes = tasks && tasks.get(sid);
-          const eligible = [...new Set(candidates)].filter((id) => !taskScopes || taskScopes.has(id));
-          const primary = parsed.p && parsed.p["workspace-main"];
-          if (primary && primary.sid === sid && !Object.prototype.hasOwnProperty.call(primary, "identity")) continue;
-          if (eligible.length === 1) {
-            bindings[sid] = eligible[0];
-            add(sid, eligible[0]);
-          } else if (!request.scopes.some((s) => s.sid === sid)) {
-            // 本地/未知不能自动借唯一历史SSH通道；Python JSON无scope默认只查本地。
-            add(sid, "");
-          }
-        }
-        scopeBindings.set(wc.id, bindings);
-        /* 远端任务证据只取本窗 wants 里的 sid：无关 sid 的远端任务不能把本地 pane 一并判死。 */
-        let evidence = trusted.size > 0;
-        if (!evidence && tasks) {
-          for (const sid of wants) {
-            const scopes = tasks.get(sid);
-            if (scopes && [...scopes].some((id) => REMOTE_IDENTITY_RE.test(id))) { evidence = true; break; }
-          }
-        }
-        remoteEvidence.set(wc.id, evidence);
-      });
-      request.sids.sort();
-      request.scopes.sort((a, b) => scopeKey(a.sid, a.workspaceIdentity).localeCompare(scopeKey(b.sid, b.workspaceIdentity)));
-      const key = JSON.stringify(request);
-      const src = sourceStamp();
-      const keys = requestKeys(request);
-      const now = Date.now();
-      const remoteActive = keys.some((s) => isRemoteSid(s));
-      const pendingDue = keys.some((s) => { const t = pendingSids.get(s); return t !== undefined && t <= now; });
-      /* 规则 22/28：stats-wake 置位的 wakePending 让本帧越过「请求集未变」短路与 activity_min_ms
-       * 限频（切回可见立即补拉一帧）；下面的规则 16 冷却门仍生效。 */
-      const forced = wakePending;
-      if (!forced && key === lastWants && src === lastSourceStamp && st && st === lastStamp && !remoteActive && !pendingDue) return;
-      const effWait = (remoteActive || pendingDue) ? remotePollMs() : wait;
-      /* 规则 16 慢帧冷却：结算后须再等 ≥ 上帧实耗才放行 → 占空比 T/(T+T) ≤ 50%。对所有帧生效、
-       * 不设「T > 有效间隔」门槛：真库实测冷帧 ~1.05s 低于 activity_min_ms(1.5s)，有门槛时冷却不介入，
-       * 占空比仍达 ~70%（T 贴近间隔时近 100%），且在 T 跨过间隔处从 ~100% 骤降到 50%（不连续）。
-       * T ≤ 有效间隔/2 时该门被上面的旧限频门覆盖（下一帧 ≥ 发起+间隔 ≥ 结算+T），行为逐字不变。 */
-      const cool = lastDoneAt + lastQueryMs - now;
-      if (cool > 0) { scheduleRetry(cool + 50); return; }   // 冷却期内 wakePending 保留：到点的补拍即唤醒帧
-      if (!forced && now - lastSpawn < effWait) { scheduleRetry(effWait - (now - lastSpawn) + 50); return; }
-      wakePending = false;
-      lastWants = key;
-      lastSourceStamp = src;
-      lastRequest = request;
-      lastHadRemote = remoteActive || pendingDue || request.scopes.length > 0;
-      if (st) lastStamp = st;
-      lastSpawn = now;
-      runQuery(request);
-    })
-    .catch(() => { })
-    .finally(() => { collectingWants = false; });
+}
+/* 泵域不在用时的同款扫描：前置条件与原 maybeSpawn 头部一致（退出中 / 无窗 / 没有宿主本地页窗口时不扫）。 */
+function sweepDeadWindows() {
+  if (shuttingDown || !hasWindows()) return;
+  const wcs = webContents.getAllWebContents().filter((wc) => isMainWindowState(wc) && !wc.isDestroyed());
+  if (wcs.length) pruneDeadWindows(new Set(wcs.map((wc) => wc.id)));
+}
+/* 远端轮询间隔（config.remote.poll_ms，下限 1s）：常驻查询泵与手机中继共用的配置口径，留在引导层——泵经依赖取用。 */
+function remotePollMs() {
+  const r = readCfgCached().remote;
+  return Math.max(1000, (r && r.poll_ms | 0) || 3000);
 }
 
-/* 监听 db 目录：WAL/主库一有写入就触发拉取；完全空闲时零进程零轮询。
- * 规则 28：事件触发的对账间隔按上一帧实耗动态退避——
- * lastQueryMs < 300 → 300ms，< 800 → 800ms，否则 1500ms（慢帧用户不再被每次写入立刻拖进下一帧）。
- * 实现是「突发首事件起一个档位时长内必对账、后到事件不顺延」的节流，不是尾随去抖：去抖间隔拉长后，
- * 流式期持续写入（事件间隔恒小于去抖）会把定时器无限重置、泵被饿死；节流保证任一写入之后 ≤ 一个
- * 档位时长必有 maybeSpawn（其内 activity_min_ms 限频与规则 16 冷却照旧），突发结束后的最后一笔
- * 同样不漏。 */
-let debounceTimer = 0;
-let dbWatcher = null;
-function dbEventDelayMs() {
-  const t = lastQueryMs;
-  return t >= 800 ? 1500 : t >= 300 ? 800 : 300;
-}
-function fireDbEvent() {
-  debounceTimer = 0;
-  maybeSpawn();
-  /* v348：远控页面用量与桌面用量采用相同的刷新触发条件——DB 写入（每次请求落库）即对账推送，
-   * 不再由 mobile-relay 自己 1.5s 轮询；查询节流在其内部（MIN_PUSH_INTERVAL_MS）。 */
-  try { if (mobileRelay) mobileRelay.pump(); } catch (e) { }
-  /* Pet 3.0：系统通知服务复用同一 DB 事件——fs.watch 是主进程 OS 级监听，
-   * 不受窗口可见性影响，是全部窗口隐藏时仍能拿到真实终态的唯一通路。服务未开启通知时立即返回，零额外工作。 */
-  try { if (typeof petLibrary !== "undefined" && petLibrary && typeof petLibrary.onDbEvent === "function") petLibrary.onDbEvent(); } catch (e) { }   // typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定
-}
-function onDbEvent(ev, f) {
-  const base = path.basename(dbFile()) || "db.sqlite";
-  if (f && !String(f).startsWith(base)) return;
-  if (debounceTimer) return;   // 本突发已排程：不顺延（见上）
-  debounceTimer = setTimeout(fireDbEvent, dbEventDelayMs());
-  if (debounceTimer && typeof debounceTimer.unref === "function") debounceTimer.unref();
-}
-function watchDb() {
-  if (dbWatcher) return;
-  try {
-    dbWatcher = fs.watch(dbDir(), onDbEvent);
-    dbWatcher.on("error", () => {
-      LOG("db watcher error, re-arm in 5s");
-      try { dbWatcher.close(); } catch (e) { }
-      dbWatcher = null;
-      setTimeout(watchDb, 5000);
-    });
-    LOG("watching", dbDir());
-  } catch (e) {
-    LOG("fs.watch failed, retry in 5s:", e.message);
-    setTimeout(watchDb, 5000);
-  }
-}
+/* db 目录监听（规则 28 的按上帧耗时节流）与 db 事件分发：实现在常驻查询泵域（domain-stats-pump.cjs），这里只留同名转发函数。 */
+function fireDbEvent() { return pumpSync("fireDbEvent"); }
+function onDbEvent(ev, f) { return pumpSync("onDbEvent", ev, f); }
+function watchDb() { return pumpSync("watchDb"); }
 
 /* overlay / zusage.py 热更新检查（stat mtime，开销可忽略）；config.hot_reload=false 可关闭
  * （发布/稳定形态：改文件需重启 ZCode 才生效），开关改动随下次心跳生效。
  * zusage.py 变化时重启常驻进程（serve 进程驻内存的是旧代码）；顺带 stat config mtime。
  * 间隔启动时定死（仿下方 heartbeat 注册期读配置先例）：显式 true 是开发档 2s，缺省 5s
  * 收敛常驻 stat 开销（热更新最晚多等 3s 生效）；false 仍每次 tick 现读、即时禁用。 */
-let overlayMtimeKnown = false;
-let zusageMtime = 0;
-let pricingMtime = 0;
 const hotTickMs = (readCfg() || readCfgDefaults()).hot_reload === true ? 2000 : 5000;   // 读失败沿用默认（5s）
 function hotTickBody() {
   const cfg = readCfgCached();
@@ -1359,69 +797,26 @@ function hotTickBody() {
     hotReloadIfChanged();
     if (typeof mainRuntime !== "undefined" && mainRuntime) mainRuntime.tick();   // 主进程业务域：核对 ready 清单与规范路径字节，按需换代
     hotReloadMainModules();   // v258：主进程 .cjs 子模块同拍热换（八个：六基础模块 + sysmon-client.cjs + mobile-relay.cjs；mtime 轮询，与 renderer 资产同节奏）
-  try {
-    const m = fs.statSync(ZUSAGE).mtimeMs;
-    if (overlayMtimeKnown && m !== zusageMtime && pyRes) {
-      LOG("zusage.py changed, restarting resident python");
-      killResidentForUpgrade();
-    }
-    zusageMtime = m;
-    // v202：token_pricing.py 被 zusage.py import（常驻进程驻内存旧代码），同款热重启
-    try {
-      const pm = fs.statSync(path.join(path.dirname(ZUSAGE), "token_pricing.py")).mtimeMs;
-      if (overlayMtimeKnown && pricingMtime !== 0 && pm !== pricingMtime && pyRes) {
-        LOG("token_pricing.py changed, restarting resident python");
-        killResidentForUpgrade();
-      }
-      pricingMtime = pm;
-    } catch (e2) {
-      pricingMtime = 0;   // 文件未部署（旧运行目录）：随 zusage.py 重启自然加载
-    }
-    overlayMtimeKnown = true;
-  } catch (e) { }
+  pumpSync("checkScriptMtime");   // zusage.py / token_pricing.py 变了就重启常驻进程（实现在常驻查询泵域）
 }
 setInterval(hotTickBody, hotTickMs);
 /* 兜底心跳：防文件事件丢失。规则 28：全部窗口隐藏且 hot_reload !== true 时暂停（恢复可见由
  * syncMainCadence 立即补一拍）；定时器拓扑不变，暂停只是该拍不查询。 */
 setInterval(() => { if (!mainPaused(readCfgCached())) maybeSpawn(); }, Math.max(10000, (readCfg() || readCfgDefaults()).heartbeat_ms | 0 || 30000));
-watchDb();
-maybeSpawn();   // 启动先拉一次
 
 let modelPuller = null;
 let modelPullerModule = null;   // v521 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
-let lastGoodPayload = null;   // 补推基帧：最近一次成功的统计快照（原始载荷，不含 quota），补推时再合并当时的额度视图
-/* 补推基帧：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
+/* 最近一次成功的统计快照（lastGoodPayload）是常驻查询泵域的状态，经 pumpSync("lastGoodPayload") 取。
+ * 补推基帧：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
  * 额度由主进程独立查询，不随统计查询失败一起消失——此前各补推入口都以 lastGoodPayload 非空为前提，统计持续失败时
  * 已查成功的额度永远到不了界面（chip 被摘除，⚙ 面板却显示「查询成功」）。空壳只含四个空统计字段：不带 error
  * （渲染端对带 error 的帧整帧丢弃）、不带 rev 字段（触发不了 need-full-snapshot）。四处额度补推入口与统计失败
  * 通告一律经此取基帧。 */
 function quotaPushBase() {
-  return lastGoodPayload || { recent: [], session: {}, last_turn: {}, today: {} };
-}
-/* 统计查询失败记录：{ message, at }，成功帧清空、不落盘。
- * 通告载荷并入 lastGoodPayload（数据部分是 quotaPushBase()：上一次成功快照或空壳），额度重推 / 补推 / 重注入暖推自然带上。 */
-let statsError = null;
-/* stopResident 的同步调用栈内为真：在途请求被有意作废（热更重启 / 升级 / 配置 / 退出），不算查询失败。 */
-let statsStopIntentional = false;
-function noteStatsError(payload) {
-  if (shuttingDown || !hasWindows()) return;
-  const message = String((payload && payload.error) || "no response").slice(0, 160);
-  if (statsError && statsError.message === message) return;   // 同一条失败不重推（远端重试链约 3 秒一次）
-  statsError = { message, at: Date.now() };
-  /* 通告帧同时带上额度：统计一帧未成功时，界面上的额度 chip 只靠额度补推帧
-   * 维持，通告若不带 quota，渲染端会按「帧无 quota 即隐藏」把 chip 摘掉，直到下一次额度结算。开关口径与 handlePayload
-   * 相同；额度视图取不到只记日志、通告照发（同 handlePayload 的额度隔离）。 */
-  const extra = {};
-  if (quotaClient && quotaDataEnabled()) {
-    try { extra.quota = quotaClient.view(); } catch (e) { LOG("quota view failed; announcing stats error without quota:", e && e.message); }
-  }
-  const notice = Object.assign({}, quotaPushBase(), extra, { stats_error: statsError });
-  lastGoodPayload = notice;
-  LOG("stats query failed:", message);
-  for (const wc of webContents.getAllWebContents()) pushOnce(wc, notice);
+  return pumpSync("lastGoodPayload") || { recent: [], session: {}, last_turn: {}, today: {} };
 }
 let quotaClient = null;
 /* 宠物素材库（specs/pet-library.md，v554）：主进程热模块 pet-library.cjs 的模块级实例。
@@ -1469,9 +864,10 @@ function pushPluginState(wc, state) {
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
  * 规则 27 的 need-full-snapshot 用它在清掉 rev 记录后立即补一帧全量；无快照返回 false。 */
 function pushLastGoodFull(wc) {
-  if (!lastGoodPayload) return false;
+  const good = pumpSync("lastGoodPayload");
+  if (!good) return false;
   const warm = (quotaClient && quotaEnabled())
-    ? Object.assign({}, lastGoodPayload, { quota: quotaClient.view() }) : lastGoodPayload;
+    ? Object.assign({}, good, { quota: quotaClient.view() }) : good;
   pushOnce(wc, warm);
   return true;
 }
@@ -5987,8 +5383,13 @@ const MAIN_DOMAINS = [
     deps: { HERE, webContents, isMainWindowState, isLocalHostPage, deliverPluginRequest } },
   { id: "market-settings", files: ["domain-market-settings.cjs"], services: ["LOG", "fs", "path"], drainMs: 3000,   // 配置写：排水等已受理的写走完（含 ≤2s 等锁），超时推迟换代；监听面随代际重建
     deps: { randomBytes, HERE, webContents, isMainWindowState, isLocalHostPage, deliverPluginRequest, pushPluginState } },
+  { id: "stats-pump", files: ["domain-stats-pump.cjs"], services: ["LOG", "fs", "path", "spawn"], drainMs: 5000, drainTimeout: "defer",   // 常驻查询泵：排水等在途查询与 wants 收集结算；超时推迟换代、不打断查询（常驻进程随旧代回收，新代惰性重启）
+    deps: { CONFIG, ZUSAGE, HERE, app, webContents, readCfgCached, pythonArgv, reprobePython, pushOnce, isMainWindowState, isLocalHostPage, hasWindows, dbFile, dbDir,
+      REV_FIELDS, WANTS_REUSE_MS, REMOTE_IDENTITY_RE, activeSid, windowWorkspaces, windowTasks, scopeBindings, remoteEvidence, wantsCache, wantsGen, invalidateWants, pruneDeadWindows, remotePollMs,
+      wantsGenAll: () => wantsGenAll, isShuttingDown: () => shuttingDown, quotaDataEnabled, quotaPushBase, syncQuotaProviders,
+      quotaClientNow: () => quotaClient, mobileRelayNow: () => mobileRelay, petLibraryNow: () => petLibrary,
+      enginePatchStatus: () => (typeof enginePatcher !== "undefined" && enginePatcher ? enginePatcher.status() : null) } },
 ];
-let mainRuntime = null;
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）
   return mainRuntime ? mainRuntime.invoke(groupId, method, args)
     : Promise.reject(new Error("主进程监督核未加载：" + groupId + "." + method));
@@ -6000,6 +5401,9 @@ function domainSync(groupId, method, args) {
 function domainInvokeNow(groupId, method, args) {   // 清理类路由（窗口销毁）：不等在途的换代事务，立即交给在用代
   return mainRuntime ? mainRuntime.invokeNow(groupId, method, args)
     : Promise.reject(new Error("主进程监督核未加载：" + groupId + "." + method));
+}
+function pumpSync(method, ...args) {   // 常驻查询泵（stats-pump 域）的同步路由：域停用（装配失败、监督核缺席、宿主退出中）回 undefined，域内抛错照常上抛（与抽取前同一条调用栈）
+  return mainRuntime && mainRuntime.ready("stats-pump") ? mainRuntime.callSync("stats-pump", method, args) : undefined;
 }
 function syncDomainHashes(ev) {   // 重启契约只认各域在用代真正持有的字节：没有在用代就不持有摘要（不许销账）
   const hotAt = Date.now();
@@ -6046,6 +5450,10 @@ try {
   LOG("main runtime unavailable (domains disabled):", e.message);
 }
 
+/* 启动先拉一次：泵在 stats-pump 域里，监督核启动（上方的 boot）之后才有在用代，所以排在这里。
+ * 自带 try：泵自己抛错只打日志，既不该被当成「装配失败」而停掉全部域，也不该炸掉整个引导层。 */
+try { maybeSpawn(); } catch (e) { LOG("stats pump start failed:", e && e.message); }
+
 function injectOverlay(wc, reload = false) {
   if (!overlaySrc || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;   // 外部页面不注入（数据面门控，同 pollPluginRequests）
   /* 规则 27：首注入 / 重注入 = 渲染端全局缓存换代，rev 记录作废，下一帧必为全量（下方暖推即全量）。
@@ -6066,13 +5474,14 @@ function injectOverlay(wc, reload = false) {
      * 直接短路，新窗口/整页重载后若无新写入就没有下一次推送，条只能停在零值。overlay
      * 装好立刻喂上一帧，数据随后由正常查询链刷新；quota 合并与 onUpdate 补推同款。无统计快照时只要额度开着也推
      * （空壳 + quota），否则统计持续失败期间新注入的页面永远等不到额度。 */
-    if (lastGoodPayload || (quotaClient && quotaEnabled())) {
+    const warmBase = pumpSync("lastGoodPayload");   // 最近成功快照在常驻查询泵域里；泵域停用时没有快照，只要额度开着仍推空壳 + quota
+    if (warmBase || (quotaClient && quotaEnabled())) {
       const warm = (quotaClient && quotaEnabled())
-        ? Object.assign({}, quotaPushBase(), { quota: quotaClient.view() }) : lastGoodPayload;
+        ? Object.assign({}, quotaPushBase(), { quota: quotaClient.view() }) : warmBase;
       pushOnce(wc, warm);
     }
     /* 规则 26：首份 diag 还没落盘（首帧早于注入）时，渲染端既已就绪就立即补探一次 */
-    if (diagBootPending) collectDiag();
+    collectDiagIfPending();
     /* 规则 28：注入入口那次作废只管得住它之前发起的求值（代际对不上会丢弃）。注入在途期间发起的求值排在注入
      * 脚本之后执行，读到的是浮层首个有效 refreshWants 之前的空回退串（输入框未就绪），而它算「成功读」会缓存 5s——
      * 新窗口 / 整页重载后，分栏里的非聚焦会话与远端绑定要等下一个触发点才被看到（聚焦会话恒由 activeSid 带上，
@@ -6114,13 +5523,7 @@ const hook = (wc) => {
     if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();   // v356：窗口销毁摘订阅，末窗关闭即停采样
     invalidateMobileTarget(wc.id);
     syncQuotaProviders();
-    if (!hasWindows()) {
-      clearTimeout(retryTimer);
-      lastHadRemote = false;
-      lastWants = "";
-      lastStamp = 0;
-      stopResident();
-    }
+    if (!hasWindows()) pumpSync("onWindowsGone");   // 末窗关闭：撤补拉定时器、清去重键、停常驻进程（实现在常驻查询泵域）
   });
   wc.on("did-start-navigation", (event, url, inPlace, isMainFrame) => {
     if (isMainFrame === false || inPlace) return;
@@ -6155,8 +5558,10 @@ app.on("browser-window-focus", onHostWindowActivity);
 /* 测试接缝：vm 沙箱加载后取内部引用复现真实控制流；生产加载方（asar 动态 import）不用它。 */
 if (typeof module === "object" && module && module.exports) {
   module.exports.__zusageTest = {
-    handlePayload, maybeSpawn, isRemoteSid, remoteSids, pendingSids,
-    targetByIdentity: () => targetByIdentity,
+    handlePayload, maybeSpawn, isRemoteSid,   // 常驻查询泵：内核留的是同名转发函数
+    remoteSids: () => pumpSync("remoteSids"), pendingSids: () => pumpSync("pendingSids"),   // 活的 Map（在 stats-pump 域里）
+    targetByIdentity: () => pumpSync("targetByIdentity"),
+    statsState: () => pumpSync("state"), statsSet: (patch) => pumpSync("testSet", patch),   // 泵内状态的读 / 改写（测试接缝）
     gitTick,
     parseGitPorcelain: (...a) => domainSync("git", "parseGitPorcelain", a),
     parseNumstat: (...a) => domainSync("git", "parseNumstat", a),
@@ -6177,8 +5582,8 @@ if (typeof module === "object" && module && module.exports) {
     /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
     pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
     windowActivity, syncMainCadence, pluginPollDue,
-    perfState: () => ({ sentRevByWc, wantsCache, sent: (id) => ({ ...(sentRevByWc.get(id) || {}) }),
-      wakePending, mainPausedNow, pushCount, diagBootPending }),
+    perfState: () => { const ps = pumpSync("state") || {}; return { sentRevByWc, wantsCache, sent: (id) => ({ ...(sentRevByWc.get(id) || {}) }), mainPausedNow,
+      wakePending: !!ps.wakePending, pushCount: ps.pushCount | 0, diagBootPending: ps.diagBootPending !== false }; },   // 后三项是常驻查询泵域的状态
   };
 }
 
@@ -6201,15 +5606,9 @@ function disposePluginOnQuit() {
   }
   if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.dispose === "function") { try { sysmonClient.dispose(); } catch (e) { } }
   if (typeof sysmonClient !== "undefined") sysmonClient = null;
-  clearTimeout(retryTimer);
-  clearTimeout(debounceTimer);
-  debounceTimer = 0;
-  wakePending = false;
   clearTimeout(pendingZipDebounce);
-  stopResident();
   disposeQuotaSubsystem();   // v258：连同凭据目录 watcher 一并释放（此前 watcher 从不关闭）
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
-  if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
   if (typeof mainRuntime !== "undefined" && mainRuntime) mainRuntime.shutdown();   // 主进程业务域（git 等）：定时器、watcher、子进程随代际作用域一并释放

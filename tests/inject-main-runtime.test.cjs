@@ -36,8 +36,9 @@ function harness(t, opts = {}) {
     try { files.set(path.join(RT, name), mainRuntime.readRuntimeModule(name)); } catch (e) { /* 仓库里没有的文件按缺失处理 */ }
   }
   files.set(path.join(RT, "runtime_lock.py"), "# 销账脚本在场即可（内容不执行）：--ack-restart 经 execFile 替身记录\n");
-  const timers = new Map(), intervals = [], windows = [], execs = [], watches = [], logs = [], acks = [], spawned = [];
+  const timers = new Map(), intervals = [], windows = [], execs = [], watches = [], logs = [], acks = [], spawned = [], relays = [];
   const appHandlers = new Map();   // app.on 登记的监听（web-contents-created 等）：用例按需触发
+  const ipcMain = new EventEmitter();   // 宿主 IPC 发射器：窗口事实的监听登记在这里（换代前后按名清点，防重复注册）
   const state = { busy: false, config: "{}", hidden: false, domain: opts.domain || REAL, holdStatus: 0, holdRevparse: 0, held: [], mtimes: {}, livePids: new Set([4242]),
     domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
@@ -109,13 +110,14 @@ function harness(t, opts = {}) {
         app: { getPath: () => path.join(FX, "home"), on(ev, fn) { if (!appHandlers.has(ev)) appHandlers.set(ev, []); appHandlers.get(ev).push(fn); } },
         // 宿主窗口句柄：内核要求 BrowserWindow 是函数且带 fromWebContents；窗口可见性由 state.hidden 驱动
         BrowserWindow: Object.assign(function BrowserWindow() { }, { fromWebContents: () => ({ isVisible: () => !state.hidden, isMinimized: () => false, isFocused: () => !state.hidden, on() {} }) }),
-        webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter(),
+        webContents: { getAllWebContents: () => windows }, ipcMain,
       };
       if (name === "child_process") return {
         spawn(cmd, args) {
           const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
           p.stdin = new EventEmitter(); p.stdin.writable = true; p.killed = 0; p.kill = () => { p.killed++; return true; };
-          p.args = args; spawned.push(p); return p;   // 一次性子进程（turn-text 等域）：由用例决定何时关闭
+          p.stdin.write = (line, cb) => { (p.lines = p.lines || []).push(String(line)); if (cb) cb(); };   // 常驻查询泵的 JSON 行协议：请求行记在进程上
+          p.pid = 40000 + spawned.length; p.args = args; spawned.push(p); return p;   // pid 供资源中心登记 / 注销（常驻查询泵域）
         },
         execFile(cmd, args, o, cb) {
           execs.push({ cmd, args });
@@ -125,6 +127,12 @@ function harness(t, opts = {}) {
           cb(null, respond(args), "");
         },
       };
+      if (name === "./mobile-relay.cjs") {   // 手机中继替身（只在 opts.mobileRelay 时给：缺省照旧建不起来，不影响其余用例）
+        if (!opts.mobileRelay) throw new Error(name);
+        return { createMobileRelay: (options) => {
+          const relay = { options, pushes: 0, disabled: 0, disposed: 0, pump() {}, push() { this.pushes++; }, disable() { this.disabled++; }, dispose() { this.disposed++; } };
+          relays.push(relay); return relay; } };
+      }
       if (name === "./plugin-release.cjs") return {   // 既有热主模块的替身：更新日志域经内核访问器取到的就是它
         createNotesCache: () => ({}),
         createNotesService: () => { notesBuilt++; return { getNotes: async (p) => ({ ok: true, version: p.version }), getList: async (p) => ({ ok: true, releases: [], force: p.force }) }; },
@@ -158,11 +166,13 @@ function harness(t, opts = {}) {
     return manifest;
   };
   const addWindow = (gitPaths) => {
-    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], pathsReads: 0,
+    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], pathsReads: 0,
       getType: () => "window", isDestroyed: () => false, getURL: () => HOST_URL,
       executeJavaScript: async (js) => {
         if (js.includes("__zusageGitPaths")) { wc.pathsReads++; return JSON.stringify(wc.gitPaths); }
         if (js.includes("__zusagePluginRequests")) return wc.requests.splice(0, 8);
+        if (wc.wantSids !== undefined && js.includes("__zusageWantSids")) return JSON.stringify({ s: wc.wantSids, w: wc.wantIdents || {}, p: {} });   // 常驻查询泵读本窗的会话需求（wantIdents：会话 → workspaceIdentity；没设 wantSids 的窗口照旧答 null）
+        if (js.startsWith("window.__zusageUpdate && window.__zusageUpdate(")) wc.statsPushes.push(js);   // 统计帧（常驻查询泵推送）
         if (js.startsWith("window.__zusageGitState") || js.startsWith("window.__zusagePluginResult")) wc.pushes.push(js);
         if (js.startsWith("window.__zusageDeliverTurnText")) { wc.turnText.push(js); return "null"; }   // turn-text 域的富文本回推
         if (js.startsWith("window.__zusageProjectIcons")) { wc.iconPushes.push(js); return "null"; }   // project-icons 域的提交广播
@@ -183,7 +193,7 @@ function harness(t, opts = {}) {
     return manifest;
   };
   const settle = async () => { const st = await settleGroup("git"); await flush(4); return st; };   // git 域换代后的 replay → gitTick 要多跑几拍
-  return { api, state, files, logs, acks, execs, watches, intervals, timers, spawned, fds, ev, git, group, settle, settleGroup, flush, deploy, deployGroup, addWindow, repoWatches, releaseHeld, sandbox,
+  return { api, state, files, logs, acks, execs, watches, intervals, timers, spawned, fds, ev, git, group, settle, settleGroup, flush, deploy, deployGroup, addWindow, repoWatches, releaseHeld, sandbox, ipcMain, relays,
     emitApp: (ev, ...args) => { for (const fn of appHandlers.get(ev) || []) fn(...args); },
     notedAcks: () => notedAcks, notesBuilt: () => notesBuilt, setConfig: (text) => { state.config = text; configMtime++; } };
 }
@@ -1143,4 +1153,370 @@ test("[project-icons/market-settings] a missing domain file answers with the ori
   assert.ok(wc.pushes.some((js) => js.includes('"id":"req-after"')), "轮询不中断：后续请求照常回执");
   assert.equal(h.files.has(ICONS_FILE) || h.files.has(MARKET_FILE), false, "不落盘");
   assert.equal(h.group("git").state, "ACTIVE", "其它域照常");
+});
+
+/* ---------- 常驻查询泵不在用时的降级形态 ---------- */
+test("[stats-pump] dead-window pruning does not depend on the pump: a disabled or missing pump domain still sweeps on the kernel's own tick", async (t) => {
+  const forms = [
+    { noSupervisor: true },   // 旧 loader：没有监督核，各域停用
+    { domains: { "domain-stats-pump.cjs": null } },   // 运行目录缺泵域文件：该域 DISABLED
+    { domains: { "domain-stats-pump.cjs": "(((" } },   // 泵域文件损坏：装配失败、没有可用快照，该域 DISABLED
+    {},   // 泵在用：由它在每轮查询前回调（原 maybeSpawn 中段的位置）
+  ];
+  for (const opts of forms) {
+    const h = harness(t, opts);
+    const maps = h.api.ipcState();
+    const live = h.addWindow(), dead = h.addWindow();
+    maps.activeSid.set(live.id, "sid_live"); maps.activeSid.set(dead.id, "sid_dead");
+    maps.windowWorkspaces.set(live.id, [{ kind: "remote", identity: "ssh://live" }]); maps.windowWorkspaces.set(dead.id, [{ kind: "remote", identity: "ssh://dead" }]);
+    maps.scopeBindings.set(dead.id, { "workspace-main": "ssh://dead" }); maps.remoteEvidence.set(dead.id, true); maps.remoteEvidence.set(live.id, false);
+    dead.isDestroyed = () => true;   // destroyed 回调漏注册：只剩兜底扫描这一条路
+    assert.equal(h.api.maybeSpawn(), undefined, "转发函数恒回 undefined（域内状态不经返回值外露）");
+    assert.deepEqual([...maps.activeSid.keys()], [live.id], JSON.stringify(opts) + "：死窗口的会话映射被扫掉");
+    assert.equal(maps.windowWorkspaces.has(dead.id), false);
+    assert.deepEqual(maps.windowWorkspaces.get(live.id), [{ kind: "remote", identity: "ssh://live" }], "存活窗口的映射不动");
+    assert.equal(maps.scopeBindings.has(dead.id), false);
+    assert.equal(maps.remoteEvidence.has(dead.id), false);
+    assert.equal(maps.remoteEvidence.get(live.id), false, "存活窗口的事实不动");
+  }
+});
+
+/* ---------- stats-pump 域：常驻查询泵（会话库查询、补推基线、按修订下发缓存、db 目录监听） ---------- */
+const PUMP = mainRuntime.readRuntimeModule("domain-stats-pump.cjs");
+const PUMP_IDLE = "const RESIDENT_IDLE_MS = 120000;";
+const PUMP_HEALTH = '? { ok: true } : { ok: false, detail: "stats pump wiring missing" };';
+assert.equal(PUMP.split(PUMP_IDLE).length, 2, "夹具锚点：常驻空闲回收阈值");
+assert.equal(PUMP.split(PUMP_HEALTH).length, 2, "夹具锚点：健康探针");
+const PUMP2 = PUMP.replace(PUMP_IDLE, "const RESIDENT_IDLE_MS = 120001;");   // 业务改动：空闲回收阈值 +1ms（经状态接缝可观察）
+const PUMP_SICK = PUMP.replace(PUMP_HEALTH, '? { ok: false, detail: "probe failed" } : { ok: false, detail: "stats pump wiring missing" };');
+const PUMP_FILE = "domain-stats-pump.cjs";
+const DB_FILE = path.join(FX, "home", ".zcode", "cli", "db", "db.sqlite");
+const ASK = { sids: ["sid_a"], scopes: [] };
+const STATS_HEAD = "window.__zusageUpdate && window.__zusageUpdate(";
+const frames = (wc) => wc.statsPushes.filter((js) => js.startsWith(STATS_HEAD)).map((js) => JSON.parse(js.slice(STATS_HEAD.length, js.lastIndexOf(")"))));
+const residents = (h) => h.spawned.filter((p) => p.args.includes("serve"));
+const dbWatches = (h) => h.watches.filter((w) => w.dir === path.dirname(DB_FILE));
+const pumpLine = (today) => Buffer.from(JSON.stringify({ recent: [{ sid: "sid_a" }], today: { requests: today },
+  speed_history: { turns: ["t1"], source: "x", truncated: false }, speed_history_rev: "R1" }) + "\n");
+const lastRequest = (p) => JSON.parse(p.lines[p.lines.length - 1]);
+const owedDb = (h) => { const s = h.api.statsState(); return [s.pending.db, s.timers.db !== 0]; };   // [欠着 db 节流, 手里有句柄]
+const listenersOf = (emitter) => emitter.eventNames().sort().map((n) => [n, emitter.listenerCount(n)]);
+const fireTimer = (h, id) => { const x = h.timers.get(id); h.timers.delete(id); x.fn(); };   // 夹具的定时器不自己到点：按登记号触发
+/* 让泵发起一帧：窗口报上会话需求，泵经页面求值拿到后向常驻进程写请求行。走渲染端切回可见用的 stats-wake
+ * （越过「请求集未变」短路与限频）。上一帧实耗是夹具里的真实毫秒数，先归零越过慢帧冷却门。 */
+async function pumpAsk(h, wc) {
+  wc.wantSids = ASK.sids;
+  h.api.statsSet({ lastQueryMs: 0 });
+  assert.equal(h.api.requestStatsWake(), true);
+  await h.flush();
+}
+const settlePump = async (h) => {   // 泵域排水时限 5 秒：等事务走到终态（最多 15 秒），再多让几拍收尾
+  const deadline = Date.now() + 15000;
+  while (TRANSIENT.includes(h.group("stats-pump").state) && Date.now() < deadline) await h.flush(1, 5);
+  await h.flush(6);
+  return h.group("stats-pump");
+};
+
+test("[stats-pump] an in-flight query drains before the swap and is answered once by the old generation; state hands over and the new generation serves the next frame in the same process", async (t) => {
+  const h = harness(t);
+  assert.equal(h.acks[0][PUMP_FILE], sha(PUMP), "启动销账带的是实际装配的泵域字节摘要");
+  assert.equal(dbWatches(h).length, 1, "db 目录监听是代际资源：启动即建");
+  const wc = h.addWindow();
+  await pumpAsk(h, wc);
+  const old = residents(h)[0];
+  assert.deepEqual(lastRequest(old), ASK, "首帧：请求集不带 since");
+  const instance = h.ev().runtimeInstanceId;
+  const intervalsBefore = h.intervals.length, ipcBefore = listenersOf(h.ipcMain);
+  h.deployGroup("stats-pump", { [PUMP_FILE]: PUMP2 });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("stats-pump").state, "DRAINING", "在途查询没回完：换代停在排水段，不打断");
+  assert.equal(old.killed, 0);
+  old.stdout.emit("data", pumpLine(3));
+  const after = await h.settleGroup("stats-pump");
+  assert.equal(after.generation, 2, "查询回完即切换");
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3], "在途请求由旧代回执一次");
+  assert.equal(h.ev().runtimeInstanceId, instance, "同一引导实例：没有重启、没有重建监督核");
+  assert.equal(h.ev().identity.pid, 4242, "同一主进程 PID");
+  // 旧代全回收：常驻进程只 kill 一次，定时器 / 监听 / 子进程账本归零；新代重建监听面，没有多建
+  assert.equal(old.killed, 1, "旧代常驻进程随代回收，只 kill 一次");
+  assert.deepEqual(after.lastOutcome.oldResources, IDLE, "旧代释放后账本归零");
+  assert.deepEqual(dbWatches(h).map((w) => w.closed), [1, 0], "db 目录监听随代重建：旧的关一次，在用的恰为新代那一个");
+  assert.equal(h.intervals.length, intervalsBefore, "内核常驻节拍不重复注册");
+  assert.deepEqual(listenersOf(h.ipcMain), ipcBefore, "窗口事实的 IPC 监听归引导层：不随代际增减");
+  assert.equal(h.api.hotModuleState().hashes[PUMP_FILE], sha(PUMP2), "重启契约只认在用代持有的字节");
+  assert.equal(h.acks[h.acks.length - 1][PUMP_FILE], sha(PUMP2), "换代提交后销账带新代摘要");
+  // 跨代交接：补推基线、去重键、按修订缓存、推送计数原样交给新代；业务行为随新文件变化
+  const s = h.api.statsState();
+  assert.deepEqual([s.pushCount, s.lastWants, s.residentIdleMs], [1, JSON.stringify(ASK), 120001], "换代后：业务行为真实变化（空闲阈值）");
+  assert.deepEqual(JSON.parse(JSON.stringify(s.lastGoodPayload.today)), { requests: 3 }, "补推基线交接");   // 载荷生在 vm realm：JSON 往返归一再比
+  assert.deepEqual(Object.keys(s.revCache.blocks), ["speed_history"], "按修订下发缓存交接");
+  assert.equal(residents(h).length, 2, "新代 replay 重新预热常驻进程（旧代的已随代回收）");
+  assert.deepEqual([s.pending.retry, s.draining, s.disposed], [true, false, false], "新代补拍一帧：旧代排水期欠下的对账由它顶上");
+  // 新代服务下一帧：路由不改，缓存交接后首帧照旧带 since
+  h.state.mtimes[DB_FILE] = 5;   // db 有新写入
+  await pumpAsk(h, wc);
+  const cur = residents(h)[1];
+  assert.equal(h.spawned.length, 2, "帧走新代预热的常驻进程：不另起进程");
+  assert.deepEqual(lastRequest(cur), { ...ASK, since: { speed_history: "R1" } }, "新代首帧带 since");
+  cur.stdout.emit("data", pumpLine(4));
+  await h.flush();
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3, 4]);
+  // 新代的补拍到点：请求集与 db 戳都没变，照旧短路，不多起进程
+  fireTimer(h, s.timers.retry);
+  await h.flush();
+  assert.deepEqual([h.api.statsState().pending.retry, h.spawned.length], [false, 2], "补拍按去重短路");
+  assert.deepEqual(h.group("stats-pump").resources, { timeouts: 1, intervals: 0, watchers: 1, children: 1, listeners: 0, abortControllers: 0, disposers: 0, operations: 0 },
+    "在用代只剩：空闲回收定时器 + db 监听 + 常驻进程");
+  // 旧代进程迟到的输出不推送；全量补推走新代的基线
+  old.stdout.emit("data", pumpLine(99));
+  old.emit("close", 0);
+  await h.flush();
+  assert.equal(h.api.pushLastGoodFull(wc), true);
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3, 4, 4], "旧代迟到的输出不推送；补推是新代的基线");
+});
+
+test("[stats-pump] a candidate failing its health probe rolls back: the old generation keeps its resident and re-arms the db throttle it owed when the drain began", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  await pumpAsk(h, wc);
+  const old = residents(h)[0];
+  old.stdout.emit("data", pumpLine(3));
+  await h.flush();
+  await pumpAsk(h, wc);                       // 第二帧在途
+  assert.equal(h.api.statsState().busy, true);
+  h.sandbox.onDbEvent("change", "db.sqlite");   // db 有新写入：节流 300ms 后对账
+  assert.deepEqual(owedDb(h), [true, true]);
+  h.deployGroup("stats-pump", { [PUMP_FILE]: PUMP_SICK });
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("stats-pump").state, "DRAINING");
+  assert.deepEqual(owedDb(h), [true, false], "排水开始：欠着的定时器收进欠账（清句柄、留到期时刻）");
+  h.sandbox.scheduleRetry(1000);   // 排水期里旧代自己排的新工作（在途请求收尾时的远端补拉就是这条路）
+  { const x = h.api.statsState(); assert.deepEqual([x.pending.retry, x.timers.retry], [true, 0], "排水中新排的只记账，不挂句柄"); }
+  old.stdout.emit("data", pumpLine(4));
+  /* 同一个同步段里：在途查询刚结算、排水承诺还没兑现——旧代已空闲但仍在排水，这时来一拍不得再开新查询 */
+  h.api.maybeSpawn();
+  { const x = h.api.statsState(); assert.deepEqual([x.pending.retry, x.timers.retry, x.collectingWants], [true, 0, false], "排水期不再开新查询：只记一笔欠账"); }
+  const st = await h.settleGroup("stats-pump");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(st.lastOutcome.state, "ROLLED_BACK");
+  assert.equal(st.lastOutcome.restoredBy, "resume");
+  assert.equal(old.killed, 0, "回退：旧代常驻进程不动");
+  assert.equal(h.api.statsState().residentIdleMs, 120000, "仍是旧行为");
+  assert.equal(h.api.hotModuleState().hashes[PUMP_FILE], sha(PUMP), "没通过验证就不更新重启契约");
+  assert.equal(h.acks.length, 1, "回退不销账");
+  assert.deepEqual(owedDb(h), [true, true], "恢复：欠账按剩余延时补排");
+  assert.notEqual(h.api.statsState().timers.retry, 0, "排水中记下的补拉同样补排");
+  h.state.mtimes[DB_FILE] = 5;
+  fireTimer(h, h.api.statsState().timers.db);   // 补排的 db 节流到点：旧代的对账照常执行
+  await h.flush();
+  assert.deepEqual(owedDb(h), [false, false], "到点的节流已执行");
+  assert.equal(h.api.statsState().pending.retry, true, "距上一帧不足限频间隔：对账记为补拉（旧代照常工作）");
+  await pumpAsk(h, wc);                         // 渲染端切回可见：立即补一帧
+  assert.equal(residents(h).length, 1, "仍是旧代的同一个常驻进程在服务");
+  assert.deepEqual(lastRequest(old), { ...ASK, since: { speed_history: "R1" } });
+  old.stdout.emit("data", pumpLine(6));
+  await h.flush();
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3, 4, 6]);
+});
+
+test("[stats-pump] a query that outlives the drain deadline defers the swap without being killed: the old generation keeps serving and the swap lands on a later tick", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  await pumpAsk(h, wc);
+  const slow = residents(h)[0];
+  h.deployGroup("stats-pump", { [PUMP_FILE]: PUMP2 });
+  h.api.mainRuntimeTick();
+  const st = await settlePump(h);
+  assert.equal(st.state, "ACTIVE");
+  assert.equal(st.generation, 1, "没切换");
+  assert.equal(st.lastOutcome.state, "DEFERRED_BUSY");
+  assert.match(st.lastOutcome.reason, /排水超时/);
+  assert.equal(st.lastOutcome.durationMs >= 4900, true, "确实等到排水时限才放弃");
+  assert.equal(slow.killed, 0, "在途查询不因换代被杀");
+  assert.deepEqual(owedDb(h), [false, false], "推迟：旧代已恢复（排水中记的欠账不再挂着）");
+  assert.equal(h.api.statsState().residentIdleMs, 120000, "仍是旧行为");
+  assert.equal(h.api.hotModuleState().hashes[PUMP_FILE], sha(PUMP), "没切换就不更新重启契约");
+  slow.stdout.emit("data", pumpLine(3));
+  await h.flush();
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3], "旧代照常回执");
+  h.api.mainRuntimeTick();
+  await h.flush();
+  assert.equal(h.group("stats-pump").generation, 1, "退避拍：暂缓后的第一拍不重试");
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("stats-pump");
+  assert.equal(after.generation, 2, "退避过后补上换代");
+  assert.equal(slow.killed, 1, "旧代常驻进程随代回收");
+  assert.equal(residents(h).length, 2);
+  assert.equal(h.acks.length, 2, "启动一次、推迟不销账、补上换代一次");
+});
+
+test("[stats-pump] quit reclaims an in-flight one-shot query without announcing it and stops the resident exactly once", async (t) => {
+  const q = harness(t);
+  q.setConfig(JSON.stringify({ resident: false }));   // 一次性查询回退路径
+  const wc = q.addWindow();
+  await pumpAsk(q, wc);
+  const one = q.spawned[0];
+  assert.deepEqual([...one.args.slice(1)], ["json", JSON.stringify(ASK)], "一次性查询：请求行直接作为参数");   // args 生在 vm realm：展开再比
+  assert.equal(q.api.statsState().busy, true);
+  assert.equal([...q.timers.values()].some((x) => x.ms === 15000), true, "在途查询受看门狗监管");
+  q.api.disposePluginOnQuit();
+  assert.equal(one.killed, 1, "退出：在途一次性查询随代回收，只 kill 一次");
+  assert.equal(q.api.statsState(), undefined, "退出后内核转发一律回 undefined");
+  assert.equal([...q.timers.values()].some((x) => x.ms === 15000), false, "看门狗一并清除");
+  one.emit("close", 0);
+  await q.flush();
+  assert.deepEqual(frames(wc), [], "被回收的查询不通告：没有统计帧，也没有 stats_error");
+  assert.equal(q.group("stats-pump").state, "SHUTTING_DOWN");
+
+  const r = harness(t);
+  const relay = { tracked: [], untracked: [] };   // 资源中心的中继替身：常驻进程起即登记、收尾即注销
+  r.sandbox.__zusageResmon = { track: (proc, meta) => relay.tracked.push([proc.pid, meta.id]), untrack: (pid) => relay.untracked.push(pid) };
+  const wc2 = r.addWindow();
+  await pumpAsk(r, wc2);
+  const res = residents(r)[0];
+  assert.deepEqual(relay.tracked, [[res.pid, "serve"]], "常驻进程起即登记进资源中心");
+  res.stdout.emit("data", pumpLine(3));
+  await r.flush();
+  r.api.disposePluginOnQuit();
+  assert.equal(res.killed, 1, "退出：常驻进程只 kill 一次");
+  assert.deepEqual(relay.untracked, [res.pid], "经 stopResident 收尾：资源中心的登记同步注销（不只是被作用域兜底 kill）");
+  assert.deepEqual(dbWatches(r).map((w) => w.closed), [1], "db 目录监听随代关闭");
+  assert.equal([...r.timers.values()].some((x) => x.ms === 120000), false, "空闲回收定时器随代清除");
+  res.emit("close", 0);
+  await r.flush();
+  assert.deepEqual(frames(wc2).map((f) => f.today.requests), [3], "退出路径不起任何通告");
+  assert.equal(r.spawned.length, 1, "退出后不排重启");
+  assert.equal(r.group("stats-pump").resources, null, "代已释放：证据里不再挂账本（归零在换代路径的 oldResources 上验）");
+});
+
+test("[stats-pump] a domain missing or broken in the runtime directory is disabled without touching the rest; a fixed deployment brings the pump up in the same process", async (t) => {
+  const d = harness(t, { domains: { [PUMP_FILE]: null } });
+  assert.equal(d.group("stats-pump").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[PUMP_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  assert.equal(d.api.statsState(), undefined);
+  assert.equal(dbWatches(d).length, 0, "域停用：不监听 db 目录");
+  const wc = d.addWindow();
+  wc.wantSids = ASK.sids;
+  d.api.maybeSpawn();
+  d.api.handlePayload({ recent: [], today: { requests: 9 } });
+  d.api.onDbEvent("change", "db.sqlite");
+  await d.flush();
+  assert.equal(d.spawned.length, 0, "不起进程");
+  assert.deepEqual(frames(wc), [], "不推统计帧");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = harness(t, { domains: { [PUMP_FILE]: PUMP + "\n((" } });
+  assert.equal(b.group("stats-pump").state, "DISABLED");
+  assert.match(b.group("stats-pump").reason, /未通过静态守卫/);
+  assert.equal(b.api.statsState(), undefined, "装配失败的泵同样停用：内核转发不抛");
+  assert.equal(b.group("git").state, "ACTIVE");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("stats-pump", { [PUMP_FILE]: PUMP });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("stats-pump");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  assert.equal(dbWatches(d).length, 1, "域上线即建监听");
+  await pumpAsk(d, wc);
+  assert.equal(residents(d).length, 1);
+  residents(d)[0].stdout.emit("data", pumpLine(3));
+  await d.flush();
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [3], "补上域文件后泵在原进程里开始服务");
+  assert.equal(d.acks[d.acks.length - 1][PUMP_FILE], sha(PUMP), "上线提交后销账带域字节摘要");
+});
+
+/* ---------- 域文件不得借用内核作用域里的名字 ----------
+ * 域模块由内核在其所在 realm 用 new Function 求值（要看到同一个 process / globalThis），所以域里没绑定、也没自己声明的
+ * 自由名字不会报错，而是静默落到内核 inject-main.cjs 的脚本级声明上（抽常驻查询泵时实测：域里漏搬
+ * killResidentForUpgrade，调用经内核的同名转发函数绕回域自己，栈溢出；remoteDisabled 同理被按内核全局误用）。 */
+test("a real domain never leans on a kernel-scope name it did not bind", () => {
+  const { stripForScan } = require("../main-supervisor.cjs");
+  const kernelNames = new Set();
+  for (const line of source.split("\n")) {
+    const m = /^(?:async function|function|const|let)\s+([A-Za-z_$][\w$]*)/.exec(line);
+    if (m) kernelNames.add(m[1]);
+  }
+  assert.ok(kernelNames.has("pushOnce") && kernelNames.has("readCfgCached"), "夹具锚点：内核脚本级声明");
+  const files = ["domain-git.cjs", ...DOMAIN_FILES];
+  assert.equal(files.length, new Set(files).size);
+  assert.ok(files.includes("domain-stats-pump.cjs"), "夹具锚点：常驻查询泵域在列");
+  for (const name of files) {
+    const stripped = stripForScan(mainRuntime.readRuntimeModule(name));
+    const bound = new Set();
+    const bind = /^[ \t]*(?:const|let|var)[ \t]*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}[ \t]*=[ \t]*__zusageBind[ \t]*\([ \t]*module[ \t]*\)[ \t]*;/m.exec(stripped);
+    assert.ok(bind, name + "：找不到绑定语句");
+    for (const token of bind[1].match(/[A-Za-z_$][\w$]*\s*:?/g) || []) if (!token.endsWith(":")) bound.add(token.trim());
+    for (const line of stripped.split("\n")) {
+      const d = /^(?:async function|function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/.exec(line);
+      if (d) bound.add(d[1]);
+    }
+    const leaked = new Set();
+    for (const m of stripped.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$:])/g)) {   // 排除属性键（后面跟冒号）；调用与简写属性都算引用
+      if (kernelNames.has(m[1]) && !bound.has(m[1])) leaked.add(m[1]);
+    }
+    assert.deepEqual([...leaked], [], name + "：用到内核作用域里的名字却没在绑定行登记");
+  }
+});
+
+/* ---------- 内核不得按全局名引用只在域里声明的函数 ----------
+ * 与上一条相反方向的同一类事故：实现搬进域，内核还留着一处按名字用。抽常驻查询泵时实测：initMobileRelay 把
+ * remotePollMs 交给手机中继，而它已随泵进了域——ReferenceError 被初始化自带的 try/catch 吞成一行
+ * 「mobile relay unavailable」，真机上手机中继从此静默不可用，测试却全绿。静态扫描与下一条运行时用例一起守。 */
+test("the kernel never references a function that only a domain declares", () => {
+  const { stripForScan } = require("../main-supervisor.cjs");
+  const kernel = stripForScan(source);
+  const visible = new Set();   // 内核里某处声明过的名字（脚本级、函数体内、形参、解构）：宁漏报不误报
+  const params = (list) => { for (const part of list.split(",")) { const id = /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(part); if (id) visible.add(id[1]); } };
+  for (const m of kernel.matchAll(/(?:async\s+)?function\b\s*([A-Za-z_$][\w$]*)?\s*\(([^()]*)\)/g)) { if (m[1]) visible.add(m[1]); params(m[2]); }
+  for (const m of kernel.matchAll(/(?<![\w$.])(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) visible.add(m[1]);
+  for (const m of kernel.matchAll(/(?<![\w$.])(?:const|let|var)\s*[{[]([^=]*?)[}\]]\s*=/g)) for (const id of m[1].match(/[A-Za-z_$][\w$]*/g) || []) visible.add(id);
+  for (const m of kernel.matchAll(/\(([^()]*)\)\s*=>/g)) params(m[1]);
+  for (const m of kernel.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=>/g)) visible.add(m[1]);
+  for (const m of kernel.matchAll(/catch\s*\(([^()]*)\)/g)) params(m[1]);
+  assert.ok(visible.has("remotePollMs") && visible.has("pushOnce"), "夹具锚点：内核脚本级声明");
+  const leaks = [];
+  for (const name of ["domain-git.cjs", ...DOMAIN_FILES]) {
+    for (const d of stripForScan(mainRuntime.readRuntimeModule(name)).matchAll(/^(?:async function|function)\s+([A-Za-z_$][\w$]*)/gm)) {
+      const fn = d[1];
+      if (visible.has(fn)) continue;
+      // 排除属性键（测试接缝与路由表里同名键后面跟冒号）；调用、简写属性、裸引用都算
+      if (new RegExp("(?<![\\w$.])" + fn.replace(/\$/g, "\\$") + "(?![\\w$\\s]*:)").test(kernel)) leaks.push(name + ":" + fn);
+    }
+  }
+  assert.deepEqual(leaks, [], "内核按全局名引用了只在域里声明的函数：运行时才抛 ReferenceError，常被业务自带的 try/catch 吞掉");
+});
+
+/* 远端轮询间隔（config.remote.poll_ms，下限 1s）是手机中继与常驻查询泵共用的配置口径：函数留在引导层，泵经依赖取用。
+ * 中继建不起来时别处不报错、只留一行日志，所以这条用例要真的把它建起来，并让泵走一遍远端续查的排程。 */
+test("[stats-pump] the mobile relay and the pump read the same remote poll interval; boot leaves no ReferenceError in the log", async (t) => {
+  const h = harness(t, { mobileRelay: true });
+  assert.deepEqual(h.logs.filter((line) => /is not defined/.test(line)), [], "启动日志里没有 ReferenceError");
+  assert.equal(h.relays.length, 1, "引导层建起了手机中继");
+  const relay = h.relays[0];
+  assert.equal(typeof relay.options.getRemotePollMs, "function");
+  assert.equal(relay.options.getRemotePollMs(), 3000, "缺省 3 秒");
+  const ID = "remote:ssh:host:/project", key = JSON.stringify(["sid_a", ID]);
+  const wc = h.addWindow();
+  h.ipcMain.emit("zcode:sync-web-remote-control-workspaces", { sender: wc }, [{ kind: "remote", workspacePath: "/project", workspaceIdentity: ID }]);
+  wc.wantSids = ASK.sids; wc.wantIdents = { sid_a: [ID] };
+  await pumpAsk(h, wc);
+  assert.deepEqual(lastRequest(residents(h)[0]), { sids: [], scopes: [{ sid: "sid_a", workspaceIdentity: ID }] }, "远端会话按 workspaceIdentity 进请求集");
+  let before = Date.now();
+  residents(h)[0].stdout.emit("data", pumpLine(1));
+  await h.flush();
+  const first = h.api.statsState().pendingSids.get(key);
+  assert.ok(first >= before + 3000 && first <= Date.now() + 3000, "泵给远端会话排的续查间隔是缺省 3 秒，实际 " + (first - before) + "ms");
+  h.setConfig(JSON.stringify({ remote: { poll_ms: 1500 } }));
+  assert.equal(relay.options.getRemotePollMs(), 1500, "中继读配置");
+  h.state.mtimes[DB_FILE] = 5;   // db 有新写入：下一帧不被「请求集未变」短路
+  await pumpAsk(h, wc);
+  before = Date.now();
+  residents(h)[0].stdout.emit("data", pumpLine(2));
+  await h.flush();
+  const second = h.api.statsState().pendingSids.get(key);
+  assert.ok(second >= before + 1500 && second <= Date.now() + 1500, "泵读同一份配置，实际 " + (second - before) + "ms");
+  assert.deepEqual(frames(wc).map((f) => f.today.requests), [1, 2]);
 });

@@ -22,7 +22,7 @@ const HOST_PAGE = pathToFileURL(path.join(FX, "resources", "app", "out", "render
 const OUTSIDE_PAGE = pathToFileURL(path.join(FX, "elsewhere", "index.html")).href;
 
 const HANDLERS = sliceInject("const QUOTA_DETAIL_LOCAL_KEYS", "\n/* 移动端推送开关");
-const PREFS_FN = sliceInject("function quotaDetailPrefs() {", "\nfunction clearRemoteRecovery()");
+const PREFS_FN = sliceInject("function quotaDetailPrefs() {", "\nfunction syncQuotaProviders() {");   // 结束锚原是 clearRemoteRecovery（已随常驻查询泵迁入 domain-stats-pump.cjs）
 const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 对象转宿主 realm 再 deepEqual
 const LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
 

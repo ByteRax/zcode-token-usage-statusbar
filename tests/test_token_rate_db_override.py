@@ -533,7 +533,8 @@ class NodeMainBridgeParityTest(Fixture):
         node_driver = (
             "const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');"
             "const { sliceInject } = require('./tests/helpers/overlay-extract.cjs');"
-            "const block = sliceInject('/* db 活动戳', '/* 远端状态按');"
+            # 结束锚原是「/* 远端状态按」：那段状态已随常驻查询泵迁入 domain-stats-pump.cjs
+            "const block = sliceInject('/* db 活动戳', '/* 远端粘性标记、待重试表与身份→目标键映射是常驻查询泵域的状态');"
             "const sb = vm.createContext({"
             "  process: { env: process.env }, path, fs,"
             "  CONFIG: process.env.TEST_SCRIPT_CONFIG,"
