@@ -50,6 +50,9 @@ class SkillAssetTests(unittest.TestCase):
         for rel, data in entries.items():
             self.assertTrue(data, "empty skill entry: " + rel)
         self.assertTrue(entries["SKILL.md"].startswith(b"---\nname: zcode-statusbar-install\n"))
+        maint = entries["references/maintenance.md"].decode("utf-8")
+        self.assertIn('overlay_install.py" remove', maint)
+        self.assertNotIn('overlay_install.py" uninstall', maint)
 
     def test_collect_rejects_unexpected_files(self):
         copy = self.base / ("src-copy-" + os.urandom(4).hex())
