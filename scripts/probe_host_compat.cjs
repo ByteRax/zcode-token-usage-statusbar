@@ -65,6 +65,9 @@ async function evaluateLive(port = 9229) {
     setTimeout(() => reject(new Error("cdp timeout")), 5000).unref();
   });
   ws.close();
+  if (result && typeof result === "object") {
+    result.target = { title: page.title || "", url: page.url || "" };   // v670 审查修复：结果带目标标识，多窗口时连错目标可人工核对
+  }
   return result;
 }
 

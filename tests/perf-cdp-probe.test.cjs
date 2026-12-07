@@ -33,3 +33,14 @@ test("isTrustedMainFrameContext rejects non-default and cross-frame contexts", (
   assert.equal(isTrustedMainFrameContext({ executionContextId: 3 }, frames, "main"), false);
   assert.equal(isTrustedMainFrameContext({ executionContextId: 99 }, frames, "main"), false);
 });
+
+test("probeOne samples only plugin-marked trusted main frames (source contract, R2 变异⑦⑧)", () => {
+  const src = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "..", "scripts", "perf_cdp_probe.cjs"), "utf8");
+  assert.ok(src.includes("window.__zusageGen || window.__zusageDiag"),
+    "marker 门缺失：非插件页面可能被采样");
+  assert.ok(/expression: expr,[\s\S]{0,160}contextId: trustedCtxId/.test(src),
+    "采样 evaluate（expression: expr）必须钉在可信主帧上下文上（R3：带顺序的断言，marker 调用不顶数）");
+  assert.ok(/marker\.result\.value === true\)\) return null/.test(src),
+    "marker 未通过必须放弃该目标（不得落到默认首目标采样）");
+});

@@ -1,4 +1,6 @@
-/* 05-diag-perf.js —— 按需 10 秒渲染性能体检（空闲态 0 rAF / 0 Observer / 0 定时器 / 0 DOM 监听）。 */
+/* 05-diag-perf.js —— 按需 10 秒渲染性能体检（空闲态 0 rAF / 0 Observer / 0 定时器 / 0 DOM 监听）。
+ * v670 随 #768 审查修复批入账：无帧样本判 nodata 而非 ok、复制回执按真实写入结果、
+ * 去掉恒为 0 的 jumps 指标、armed/run 记属主实例（多实例页 dispose 不再互掐采样）。 */
 var __perfDiag = (function () {
   var BURST_MS = 10000;
   var LOAF_MS = 50;
@@ -9,6 +11,7 @@ var __perfDiag = (function () {
     armed: false,
     running: false,
     result: null,
+    owner: null,   // v670：arm() 传入的属主令牌，dispose 只许属主取消
   };
   var activeRun = null;
 
@@ -64,7 +67,7 @@ var __perfDiag = (function () {
     if (topScripts.length > TOP_N) topScripts.length = TOP_N;
 
     state.result = {
-      verdict: verdict(p95, gt100),
+      verdict: frames.length ? verdict(p95, gt100) : "nodata",   // v670：无帧（如窗口隐藏 rAF 不派发）不得谎报 ok
       durationMs: Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - r.startedAt),
       frameCount: frames.length,
       p95Ms: p95,
@@ -80,12 +83,11 @@ var __perfDiag = (function () {
         other: Math.round(r.attr.other * 10) / 10,
       },
       topScripts: topScripts,
-      jumps: r.jumps,
     };
     return state.result;
   }
 
-  function startBurst(durationMs) {
+  function startBurst(durationMs, owner) {
     if (activeRun) stopRun(false);
     state.armed = false;
     state.running = true;
@@ -103,7 +105,7 @@ var __perfDiag = (function () {
       styleAndLayoutMs: 0,
       attr: { zusage: 0, host: 0, other: 0 },
       scriptTotals: Object.create(null),
-      jumps: 0,
+      owner: owner === undefined ? state.owner : owner,   // v670：属主随 run 记账
       lafObs: null,
     };
     activeRun = r;
@@ -159,8 +161,9 @@ var __perfDiag = (function () {
     return true;
   }
 
-  function arm() {
+  function arm(owner) {
     state.armed = true;
+    state.owner = owner === undefined ? state.owner : owner;   // v670：属主令牌（缺省沿用旧值，兼容无参调用）
     return true;
   }
 
@@ -170,8 +173,13 @@ var __perfDiag = (function () {
     return true;
   }
 
-  function onChatView() {
-    if (state.armed && !state.running) return startBurst(BURST_MS);
+  function cancelIfOwner(owner) {
+    if (state.owner !== null && owner !== undefined && state.owner !== owner) return false;   // v670：非属主的 dispose 不掐别人的采样
+    return cancel();
+  }
+
+  function onChatView(owner) {
+    if (state.armed && !state.running) return startBurst(BURST_MS, owner);
     return false;
   }
 
@@ -181,7 +189,7 @@ var __perfDiag = (function () {
     return [
       "RaxBox Render-Perf Checkup (desensitized)",
       "verdict=" + r.verdict + " p95=" + r.p95Ms + "ms max=" + r.maxMs + "ms frames=" + r.frameCount,
-      "gt50=" + r.gt50 + " gt100=" + r.gt100 + " laf=" + r.lafCount + " jumps=" + r.jumps,
+      "gt50=" + r.gt50 + " gt100=" + r.gt100 + " laf=" + r.lafCount,
       "attrib(ms): zusage=" + r.attribution.zusage + " host=" + r.attribution.host + " other=" + r.attribution.other,
     ].join("\n");
   }
@@ -190,14 +198,19 @@ var __perfDiag = (function () {
     var text = getSummary();
     if (!text) return false;
     if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      try { navigator.clipboard.writeText(text); return true; } catch (_) { /* fallback */ }
+      try {
+        var p = navigator.clipboard.writeText(text);   // v670：writeText 是异步的，回执以真实写入结果为准（rejected → false）
+        if (p && typeof p.then === "function") return p.then(function () { return true; }, function () { return false; });
+        return true;
+      } catch (_) { /* 同步异常按失败 */ }
     }
-    return text;
+    return false;
   }
 
   var api = {
     arm: arm,
     cancel: cancel,
+    cancelIfOwner: cancelIfOwner,
     onChatView: onChatView,
     startBurst: startBurst,
     stop: function () { return stopRun(true); },

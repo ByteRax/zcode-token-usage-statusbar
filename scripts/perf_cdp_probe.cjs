@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 "use strict";
-/* perf_cdp_probe.cjs —— 只读 CDP 实时性能探针（默认端口 9229，零写入/零副作用）。
- * 用法：node scripts/perf_cdp_probe.cjs [--port 9229] [--sec 5] [--out <file.json>] [--json] */
+/* perf_cdp_probe.cjs —— 只读 CDP 实时性能探针（默认端口 9229；默认零写入/零副作用，--out 显式写报告文件例外）。
+ * v670 审查修复：可信主帧校验真正接线——只在带插件标记（__zusageGen/__zusageDiag）的可信主帧上下文里采样，
+ * 非插件页面一律不跑 rAF 循环。用法：node scripts/perf_cdp_probe.cjs [--port 9229] [--sec 5] [--out <file.json>] [--json] */
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -65,6 +66,7 @@ class Cdp {
     this.ws = new WebSocket(wsUrl);
     this.id = 0;
     this.pending = new Map();
+    this.listeners = new Map();
     this.ws.addEventListener("message", (ev) => {
       const msg = JSON.parse(String(ev.data));
       if (msg.id && this.pending.has(msg.id)) {
@@ -72,12 +74,20 @@ class Cdp {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || "cdp error"));
         else resolve(msg.result);
+        return;
+      }
+      if (msg.method && this.listeners.has(msg.method)) {
+        for (const h of this.listeners.get(msg.method)) h(msg.params);
       }
     });
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener("open", resolve, { once: true });
       this.ws.addEventListener("error", () => reject(new Error("ws error")), { once: true });
     });
+  }
+  on(method, handler) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(handler);
   }
   send(method, params) {
     const id = ++this.id;
@@ -101,15 +111,50 @@ function metricMap(res) {
   return map;
 }
 
-async function runProbe(opts) {
-  if (typeof WebSocket !== "function") throw new Error("Node >= 21 required (global WebSocket)");
-  const targets = await httpGetJson(`http://127.0.0.1:${opts.port}/json/list`);
-  const page = targets.find((t) => t && t.type === "page" && t.webSocketDebuggerUrl && !String(t.url || "").startsWith("devtools://"));
-  if (!page) throw new Error("no eligible page target on port " + opts.port);
-
+async function probeOne(page, opts) {
   const cdp = new Cdp(page.webSocketDebuggerUrl);
   await cdp.ready;
   try {
+    // v670 审查修复：isTrustedMainFrameContext 真正接线——建执行上下文与主帧台账，锁定可信主帧 contextId
+    const contextFrames = new Map();
+    cdp.on("Runtime.executionContextCreated", (p) => {
+      const c = p && p.context;
+      if (!c) return;
+      const aux = c.auxData || {};
+      contextFrames.set(c.id, {
+        isDefault: aux.isDefault !== false,
+        contextType: "default",
+        frameId: aux.frameId || null,
+      });
+    });
+    await cdp.send("Runtime.enable");
+    await cdp.send("Page.enable").catch(() => { /* Page 域不可用不阻塞，主帧校验退化为不比 frameId */ });
+    let mainFrameId = null;
+    try {
+      const ft = await cdp.send("Page.getFrameTree");
+      mainFrameId = ft && ft.frameTree && ft.frameTree.frame ? ft.frameTree.frame.id : null;
+    } catch (_) { /* ignore */ }
+    await new Promise((resolve) => { const t = setTimeout(resolve, 60); if (t && typeof t.unref === "function") t.unref(); });
+    const findTrustedCtx = () => {
+      for (const id of contextFrames.keys()) {
+        if (isTrustedMainFrameContext({ executionContextId: id }, contextFrames, mainFrameId)) return id;
+      }
+      return null;
+    };
+    let trustedCtxId = findTrustedCtx();
+    if (trustedCtxId == null) {
+      // v670（R2 复审）：慢页面的上下文事件可能迟到，再等一拍重扫；仍没有才放弃（fail-safe 方向不变）
+      await new Promise((resolve) => { const t = setTimeout(resolve, 150); if (t && typeof t.unref === "function") t.unref(); });
+      trustedCtxId = findTrustedCtx();
+    }
+    if (trustedCtxId == null) return null;   // 找不到可信主帧上下文：不在此页采样
+    const marker = await cdp.send("Runtime.evaluate", {
+      expression: "!!(window.__zusageGen || window.__zusageDiag)",
+      contextId: trustedCtxId,
+      returnByValue: true,
+    });
+    if (!(marker && marker.result && marker.result.value === true)) return null;   // 非插件主帧：绝不把 rAF 采样循环跑进用户页面
+
     await cdp.send("Performance.enable");
     const m0 = metricMap(await cdp.send("Performance.getMetrics"));
     const expr = `(async () => {
@@ -131,18 +176,37 @@ async function runProbe(opts) {
         verdict: (p95 <= 34 && gt100 === 0) ? "HEALTHY" : (p95 <= 90 ? "WARN" : "STALLED")
       };
     })()`;
-    const evalRes = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    const evalRes = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true, contextId: trustedCtxId });
     const m1 = metricMap(await cdp.send("Performance.getMetrics"));
     return {
       port: opts.port,
       sec: opts.sec,
       target: { title: page.title || "", url: page.url || "" },
+      trustedMainFrame: true,
       metricsDelta: diffMetrics(m0, m1),
       render: evalRes && evalRes.result ? evalRes.result.value : null,
     };
   } finally {
     cdp.close();
   }
+}
+
+async function runProbe(opts) {
+  if (typeof WebSocket !== "function") throw new Error("Node >= 21 required (global WebSocket)");
+  const targets = await httpGetJson(`http://127.0.0.1:${opts.port}/json/list`);
+  const candidates = targets.filter((t) => t && t.type === "page" && t.webSocketDebuggerUrl && !String(t.url || "").startsWith("devtools://"));
+  if (!candidates.length) throw new Error("no eligible page target on port " + opts.port);
+  let lastError = null;
+  for (const page of candidates) {
+    try {
+      const report = await probeOne(page, opts);
+      if (report) return report;   // 只采带插件标记的可信主帧；其余目标跳过
+    } catch (e) {
+      lastError = e;   // v670（R2 复审）：目标级失败不静默吞掉，最终错误带上最后一条真实原因
+    }
+  }
+  const reason = lastError ? `；最后目标错误：${lastError.message}` : "";
+  throw new Error(`plugin main frame not found on port ${opts.port}（已检查 ${candidates.length} 个页面目标；非插件页面一律不采样${reason}）`);
 }
 
 async function main() {
