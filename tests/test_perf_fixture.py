@@ -39,9 +39,21 @@ LEGACY_TABLES = HOST_TABLES - {"session_target", "workflow_run", "workflow_activ
 FULL_COUNTS = {"session": 12, "model_usage": 76, "turn_usage": 7, "tool_usage": 4, "session_target": 1,
                "session_task_link": 2, "dwf_run": 1, "dwf_node": 2, "dwf_event": 5, "dwf_actor": 2,
                "session_runtime_presence": 3, "todo": 3}
-HOST_INDEXES = {"model_usage_query_source_idx", "model_usage_trace_idx", "model_usage_session_turn_idx",
-                "model_usage_started_model_idx", "turn_usage_started_idx", "tool_usage_session_turn_idx",
-                "tool_usage_started_tool_idx", "tool_usage_session_tool_call_idx", "session_parent_idx"}
+# 宿主实库在这 17 张表上的全部次要索引（照录，含表达式索引）；autoindex 另算
+HOST_INDEXES = {
+    "session_trace_idx", "session_task_type_idx", "session_parent_idx", "session_workspace_idx", "session_project_idx",
+    "model_usage_query_source_idx", "model_usage_trace_idx", "model_usage_session_turn_idx",
+    "model_usage_started_model_idx", "turn_usage_started_idx",
+    "tool_usage_session_turn_idx", "tool_usage_started_tool_idx", "tool_usage_session_tool_call_idx",
+    "workflow_run_definition_idx", "workflow_run_parent_session_idx", "workflow_run_cwd_status_idx",
+    "workflow_activity_child_session_idx", "workflow_activity_run_status_idx",
+    "session_task_link_activity_idx", "session_task_link_parent_idx", "session_task_link_root_workflow_idx",
+    "dwf_run_cwd_idx", "dwf_run_parent_session_idx", "dwf_node_artifact_idx", "dwf_node_run_idx",
+    "dwf_event_artifact_idx", "dwf_actor_run_idx", "todo_session_idx",
+    "message_session_sequence_idx", "message_session_time_created_id_idx",
+    "part_session_message_sequence_idx", "part_message_sequence_idx", "part_session_idx", "part_message_id_id_idx",
+    "session_entry_time_created_idx", "session_entry_session_type_idx", "session_entry_session_idx",
+}
 
 
 def tables_of(con):
@@ -102,8 +114,21 @@ class PerfFixtureSchemaTests(unittest.TestCase):
         for table in sorted(HOST_TABLES):
             self.assertEqual(con.execute("select count(*) from %s" % table).fetchone()[0],
                              FULL_COUNTS.get(table, 0), table)
-        names = {r[0] for r in con.execute("select name from sqlite_master where type='index'")}
-        self.assertTrue(HOST_INDEXES <= names, HOST_INDEXES - names)
+        names = {r[0] for r in con.execute(
+            "select name from sqlite_master where type='index' and name not like 'sqlite_%'")}
+        self.assertEqual(names, HOST_INDEXES, "次要索引集合必须与宿主实库逐名相同")
+        # 表级 UNIQUE 约束各有一个 autoindex：session_task_link(child_session_id)、workflow_activity(run_id, call_path, attempt)
+        self.assertEqual(con.execute("select count(*) from pragma_index_list('workflow_activity') where origin='u'").fetchone()[0], 1)
+        rw = sqlite3.connect(str(self.dir / "full" / "db.sqlite"))   # 约束要有写入才触发的了：单独开一个可写连接试
+        self.addCleanup(rw.close)
+        rw.execute("insert into workflow_run values ('wf-dup','d','n','script',null,'/synthetic/project',null,'h',null,null,"
+                   "'pending',null,null,0,null,null,1,1,1,null)")
+        activity = "insert into workflow_activity (id, run_id, call_index, call_path, type, input_hash, status, " \
+                   "time_created, time_updated) values (?,'wf-dup',0,'/x','agent','h','completed',1,1)"
+        rw.execute(activity, ("a1",))
+        with self.assertRaises(sqlite3.IntegrityError):
+            rw.execute(activity, ("a2",))
+        rw.rollback()
         self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
 
@@ -143,6 +168,86 @@ class PerfFixtureSchemaTests(unittest.TestCase):
         self.assertEqual(rows[0], ("s00000000", fx.at("scale")))
         self.assertEqual(rows[-1][0], "s00000999")
         self.assertEqual(len({r[1] for r in rows}), 1000, "每条请求的时刻互不相同，游标排序无歧义")
+
+    def test_every_row_keeps_host_time_identities(self):
+        """实库恒等式对夹具每一行成立：请求时长与首字延迟由三个时间列推出；工具上报执行时长不大于墙钟。"""
+        con = self.open("full")
+        con.row_factory = sqlite3.Row
+        bad = [r["id"] for r in con.execute("select * from model_usage") if r["duration_ms"] != r["completed_at"] - r["started_at"]]
+        self.assertEqual(bad, [], "duration_ms 必须 = completed_at − started_at")
+        bad = [r["id"] for r in con.execute("select * from model_usage") if r["first_token_at"] is not None
+               and r["first_token_at"] > r["started_at"] and r["time_to_first_token_ms"] != r["first_token_at"] - r["started_at"]]
+        self.assertEqual(bad, [], "time_to_first_token_ms 必须 = first_token_at − started_at")
+        self.assertEqual(con.execute("select count(*) from model_usage where first_token_at <= started_at "
+                                     "and time_to_first_token_ms is not null").fetchone()[0], 0, "首字即开始的行不记首字延迟")
+        over = con.execute("select count(*) from tool_usage where completed_at is not null and duration_ms > "
+                           "completed_at - started_at").fetchone()[0]
+        self.assertEqual(over, 0, "工具上报执行时长不得大于墙钟")
+        self.assertEqual(con.execute("select count(*) from model_usage where input_tokens < cache_read_input_tokens").fetchone()[0], 0,
+                         "输入已含缓存")
+
+    def test_turn_and_tool_rows_are_pinned(self):
+        """轮表与工具表的关键行内容：后续实现拿它们当区间与口径的实体，改坏了必须有断言红。"""
+        con = self.open("full")
+        con.row_factory = sqlite3.Row
+        a = fx.SID["a"]
+        turns = {r["turn_id"]: dict(r) for r in con.execute("select * from turn_usage where session_id=?", (a,))}
+        self.assertEqual((turns["turn_weighted"]["duration_ms"], turns["turn_weighted"]["model_request_count"],
+                          turns["turn_weighted"]["output_tokens"]), (30000, 3, 2300))
+        self.assertEqual((turns["turn_parallel"]["started_at"], turns["turn_parallel"]["completed_at"]),
+                         (fx.at("a", 1), fx.at("a", 1) + 20000))
+        self.assertEqual((turns["turn_mixed"]["duration_ms"], turns["turn_mixed"]["tool_call_count"]), (15000, 1))
+        self.assertNotIn("turn_live", turns, "进行中的轮没有轮表行")
+        rel = con.execute("select * from turn_usage where session_id=?", (fx.SID["b"],)).fetchone()
+        self.assertEqual((rel["model_request_count"], rel["duration_ms"], rel["output_tokens"]), (10, 183000, 8120))
+        tools = {r["id"]: dict(r) for r in con.execute("select * from tool_usage")}
+        base = fx.at("a", 2)
+        self.assertEqual((tools["tl-m1"]["started_at"], tools["tl-m1"]["completed_at"], tools["tl-m1"]["duration_ms"]),
+                         (base + 5000, base + 12000, 7000))
+        ask = tools["tl-ask"]
+        self.assertEqual((ask["duration_ms"], ask["completed_at"] - ask["started_at"]), (14000, 180000),
+                         "等用户类工具：上报执行时长远小于墙钟，差额是等待")
+        self.assertEqual((ask["tool_name"], ask["status"], ask["approval_status"]), ("AskUserQuestion", "completed", "none"))
+        err = tools["tl-err"]
+        self.assertEqual((err["status"], err["exit_code"], err["error_type"]), ("error", 1, "tool_execution_failed"))
+        live = tools["tl-live"]
+        self.assertEqual((live["status"], live["completed_at"], live["duration_ms"], live["time_to_first_output_ms"]),
+                         ("running", None, -1, -1), "进行中的工具行：缺 completed_at、时长是 −1 哨兵")
+
+    def test_scenario_spans_bind_to_fixture_rows(self):
+        """期望值 JSON 里的区间跨度与夹具行逐值绑定：夹具行被平移或改长，这里先红。"""
+        sc = fx.scenarios()
+        con = self.open("full")
+        con.row_factory = sqlite3.Row
+        for name, turn, hour, ids in (("parallel", "turn_parallel", 1, ("p1", "p2")), ("mixed", "turn_mixed", 2, ("m1", "tl-m1"))):
+            base = fx.at("a", hour)
+            self.assertEqual(sc[name]["wall_ms"][1] - sc[name]["wall_ms"][0], sc[name]["expected"]["wall"])
+            for span in sc[name]["spans"]:
+                row = con.execute("select * from %s where id=?" % ("tool_usage" if span["id"].startswith("tl-") else "model_usage"),
+                                  (span["id"],)).fetchone()
+                kind = "tool" if span["id"].startswith("tl-") else "generation"
+                self.assertEqual(span["category"], kind, span["id"])
+                self.assertEqual((base + span["start"], base + span["end"]),
+                                 (row["started_at"], row["completed_at"]), span["id"])
+            turn_row = con.execute("select * from turn_usage where session_id=? and turn_id=?", (fx.SID["a"], turn)).fetchone()
+            self.assertEqual((turn_row["started_at"], turn_row["completed_at"]),
+                             (base + sc[name]["wall_ms"][0], base + sc[name]["wall_ms"][1]), name)
+
+    def test_reliability_counts_read_from_database(self):
+        """可靠性期望 8 / 1 / 1 是从库里数出来的，不是 JSON 自洽算术。"""
+        want = fx.scenarios()["reliability"]["from_db"]
+        con = self.open("full")
+        # 宿主状态值 error 在指标字典里叫失败（failed）；取消是独立终态
+        got = dict(con.execute("select status, count(*) from model_usage where session_id=? group by status",
+                               (fx.SID["b"],)).fetchall())
+        self.assertEqual({"completed": got.get("completed"), "failed": got.get("error"), "cancelled": got.get("cancelled")}, want)
+        self.assertEqual(con.execute("select count(*) from model_usage where session_id=? and cancelled_by_user=1",
+                                     (fx.SID["b"],)).fetchone()[0], 1, "取消行由用户发起")
+        self.assertEqual(con.execute("select count(*) from model_usage where session_id=? and status='error' "
+                                     "and error_type='server_error'", (fx.SID["b"],)).fetchone()[0], 1)
+        retry = con.execute("select count(*), sum(retry_count > 0), sum(error_type = 'rate_limited') "
+                            "from model_usage where session_id=?", (fx.SID["retry"],)).fetchone()
+        self.assertEqual(tuple(retry), (10, 3, 3), "重试会话：十条里三条带重试计数与限流错误类型")
 
     def test_deterministic_rebuild_is_byte_identical(self):
         a = fx.build(self.dir / "a", "full")

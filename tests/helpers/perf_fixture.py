@@ -218,6 +218,9 @@ CREATE TABLE workflow_run (
         time_started integer,
         time_updated integer not null,
         time_completed integer);
+CREATE INDEX workflow_run_definition_idx ON workflow_run(definition_id);
+CREATE INDEX workflow_run_parent_session_idx ON workflow_run(parent_session_id);
+CREATE INDEX workflow_run_cwd_status_idx ON workflow_run(cwd, status, time_updated desc);
 
 CREATE TABLE workflow_activity (
         id text primary key,
@@ -239,7 +242,11 @@ CREATE TABLE workflow_activity (
         time_created integer not null,
         time_started integer,
         time_updated integer not null,
-        time_completed integer);
+        time_completed integer,
+        unique(run_id, call_path, attempt));
+CREATE INDEX workflow_activity_child_session_idx ON workflow_activity(child_session_id);
+CREATE INDEX workflow_activity_run_status_idx ON workflow_activity(run_id, status, call_index);
+
 
 CREATE TABLE session_task_link (
         id text primary key,
@@ -259,6 +266,9 @@ CREATE TABLE session_task_link (
         time_created integer not null,
         time_updated integer not null,
         unique(child_session_id));
+CREATE INDEX session_task_link_activity_idx ON session_task_link(activity_id);
+CREATE INDEX session_task_link_parent_idx ON session_task_link(parent_link_id);
+CREATE INDEX session_task_link_root_workflow_idx ON session_task_link(root_workflow_run_id, depth, path);
 
 CREATE TABLE dwf_run (
         id text primary key,
@@ -308,6 +318,11 @@ CREATE TABLE dwf_event (
         time_created integer not null,
         unique(run_id, sequence));
 
+CREATE INDEX dwf_run_cwd_idx ON dwf_run(cwd, time_updated);
+CREATE INDEX dwf_run_parent_session_idx ON dwf_run(parent_session_id);
+CREATE INDEX dwf_node_artifact_idx ON dwf_node(run_id, artifact_id);
+CREATE INDEX dwf_node_run_idx ON dwf_node(run_id);
+
 CREATE TABLE dwf_actor (
         id integer primary key autoincrement,
         run_id text not null references dwf_run(id) on delete cascade,
@@ -320,6 +335,9 @@ CREATE TABLE dwf_actor (
         time_created integer not null,
         time_updated integer not null,
         unique(run_id, site_id, ordinal));
+
+CREATE INDEX dwf_actor_run_idx ON dwf_actor(run_id);
+CREATE INDEX dwf_event_artifact_idx ON dwf_event(run_id, json_extract(payload_json, '$.artifactId'), sequence);
 
 CREATE TABLE session_runtime_presence (
         session_id text not null,
@@ -337,6 +355,8 @@ CREATE TABLE todo (
         time_updated integer not null,
         primary key(session_id, position));
 
+CREATE INDEX todo_session_idx ON todo(session_id);
+
 CREATE TABLE message (
         id text primary key,
         session_id text not null references session(id) on delete cascade,
@@ -345,6 +365,7 @@ CREATE TABLE message (
         data text not null,
         sequence integer);
 CREATE INDEX message_session_sequence_idx ON message(session_id, sequence, time_created, id);
+CREATE INDEX message_session_time_created_id_idx ON message(session_id, time_created, id);
 
 CREATE TABLE part (
         id text primary key,
@@ -355,6 +376,9 @@ CREATE TABLE part (
         data text not null,
         sequence integer);
 CREATE INDEX part_session_message_sequence_idx ON part(session_id, message_id, sequence);
+CREATE INDEX part_message_sequence_idx ON part(message_id, sequence, time_created, id);
+CREATE INDEX part_session_idx ON part(session_id);
+CREATE INDEX part_message_id_id_idx ON part(message_id, id);
 
 CREATE TABLE session_entry (
         id text primary key,
@@ -363,7 +387,9 @@ CREATE TABLE session_entry (
         time_created integer not null,
         time_updated integer not null,
         data text not null);
+CREATE INDEX session_entry_time_created_idx ON session_entry(time_created);
 CREATE INDEX session_entry_session_type_idx ON session_entry(session_id, type);
+CREATE INDEX session_entry_session_idx ON session_entry(session_id);
 """
 
 # 旧宿主形态要摘掉的列与整表（可选列一律由读方按 PRAGMA table_info 探测后降级）

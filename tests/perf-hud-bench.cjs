@@ -14,8 +14,17 @@
  * - 50 次开合前后各取一次（先强制 GC）window / document / body 的事件监听数与堆；
  *   空闲段统计定时器回调次数与脚本、布局耗时增量。
  *
+ * 量不到的东西（别拿它下结论）：
+ * - 「渲染延迟」含调试协议往返与事件调度，不含光栅化与合成；为避开浮层对指针移动的 150ms 节流，
+ *   每次归位后等一拍再移入，所以快速划过场景还要再加最多一个节流窗。
+ * - 监听数只数 window / document / body 三个目标的本层监听，元素级与子树监听不可见。
+ * - 定时器计数只覆盖插桩之后新建的定时器，开机期常驻定时器与 0 延时的一次性定时器不计；
+ *   脚本耗时含本工具自己的逐帧循环，是单线程脚本时间，不是进程 CPU 百分点。
+ * - 这里是隔离浏览器里的浮层页面：没有宿主、主进程域与常驻 Python，量不到进程 RSS 与真实 CPU。
+ *
  * 用法：node tests/perf-hud-bench.cjs [--mode v3|hud] [--runs 60] [--idle-ms 10000] [--hover-delay 0]
- *                                   [--json <路径>] [--chrome <可执行文件>]
+ *                                   [--smoke] [--json <路径>] [--chrome <可执行文件>]
+ *   --smoke  只量 1 次打开，跳过 50 次开合与空闲段（发现集里的冒烟用例用）。
  * 退出码：0 量到样本；2 起不来或没有样本（不代表被测通过或预算达标）。 */
 'use strict';
 const fs = require('node:fs');
@@ -26,7 +35,9 @@ const { execFileSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf('--' + name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : dflt; };
 const MODE = opt('mode', 'v3');
-const RUNS = Math.max(1, Number(opt('runs', 60)) | 0);
+const SMOKE = args.includes('--smoke');
+const WARMUP = 5;
+const RUNS = SMOKE ? 1 : Math.max(1, Number(opt('runs', 60)) | 0);
 const IDLE_MS = Math.max(0, Number(opt('idle-ms', 10000)) | 0);
 const HOVER_DELAY = Math.max(0, Number(opt('hover-delay', 0)) | 0);
 if (MODE !== 'v3' && MODE !== 'hud') { console.error('--mode 只认 v3 或 hud'); process.exit(2); }
@@ -74,8 +85,13 @@ function stats(list) {
   const b = await fx.startBrowser({ after: fn => after.push(fn) });
   const ls = {};
   ls['zusage3.tipHoverMs'] = String(HOVER_DELAY);   // 0 = 划过即显：不写这个键就吃 500ms 缺省门槛
+  const overlaySrc = fs.readFileSync(path.join(REPO, 'overlay.js'), 'utf8');
+  if (MODE === 'hud' && overlaySrc.indexOf('zu-perf-hud') < 0) {
+    console.error('跳过：当前 overlay.js 里没有性能 HUD（zu-perf-hud），HUD 模式要等它实现后才有意义');
+    process.exit(2);
+  }
   if (MODE === 'hud') ls['zusage3.hudMode'] = JSON.stringify('v4');
-  await fx.reset(b, { ls });
+  await fx.reset(b, { ls, withKernel: true });   // 线上注入序：先 turn-stats.js 再 overlay.js
   await b.call('Performance.enable');   // Performance.getMetrics 要先启用
   await b.evaluate(`window.__zusageUpdate(${JSON.stringify(snap)})`);
   await b.waitFor(CELL_MOUNTED, 'speed cell did not mount', 400);
@@ -131,8 +147,8 @@ function stats(list) {
     return { script_ms: d('ScriptDuration'), task_ms: d('TaskDuration'), layout_ms: d('LayoutDuration') };
   };
 
-  /* 4. 预热 5 次（不计样本），再量 --runs 次 */
-  for (let i = 0; i < 5; i++) { await open(); await close(); }
+  /* 4. 预热 WARMUP 次（不计样本），再量 --runs 次 */
+  for (let i = 0; i < WARMUP; i++) { await open(); await close(); }
   const first = await open();
   const mut = [first.mut], frame = [first.frame];
   for (let i = 1; i < RUNS; i++) { const r = await open(); mut.push(r.mut); frame.push(r.frame); await fx.delay(30); }
@@ -148,21 +164,32 @@ function stats(list) {
   await close(); await fx.delay(200);
   const heapClosed = await heap();
 
-  /* 6. 50 次开合前后：监听数与堆 */
-  const before = { listeners: await listeners(), heap: await heap() };
-  for (let i = 0; i < 50; i++) { await open(); await close(); }
-  await fx.delay(500);
-  const afterCycles = { listeners: await listeners(), heap: await heap() };
+  /* 6. 50 次开合前后：监听数与堆（--smoke 跳过） */
+  let before = null, afterCycles = null;
+  if (!SMOKE) {
+    before = { listeners: await listeners(), heap: await heap() };
+    for (let i = 0; i < 50; i++) { await open(); await close(); }
+    await fx.delay(500);
+    afterCycles = { listeners: await listeners(), heap: await heap() };
+  }
 
   /* 7. 空闲：无输入、浮层关闭 */
-  await b.evaluate(`(() => { const s = window.__bench; s.timeouts = 0; s.intervals = 0; s.count = true; })()`);
-  const idlePerf = await perfDelta(IDLE_MS);
-  const idle = await b.evaluate(`(() => { const s = window.__bench; s.count = false; return { timeouts: s.timeouts, intervals: s.intervals }; })()`);
+  let idlePerf = { script_ms: null, task_ms: null, layout_ms: null }, idle = { timeouts: null, intervals: null };
+  if (!SMOKE && IDLE_MS > 0) {
+    await b.evaluate(`(() => { const s = window.__bench; s.timeouts = 0; s.intervals = 0; s.count = true; })()`);
+    idlePerf = await perfDelta(IDLE_MS);
+    idle = await b.evaluate(`(() => { const s = window.__bench; s.count = false; return { timeouts: s.timeouts, intervals: s.intervals }; })()`);
+  }
   const browser = await b.evaluate(`({ ua: navigator.userAgent, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio })`);
+  const pluginVersion = (overlaySrc.match(/^\s*var VERSION = "(v\d+)";/m) || [])[1] || null;
   const out = {
-    schema: 1, mode: MODE, hover_delay_ms: HOVER_DELAY, runs: RUNS, idle_ms: IDLE_MS,
-    environment: { node: process.version, platform: process.platform, arch: process.arch, cpu: os.cpus()[0].model.trim(),
-      cores: os.cpus().length, load: os.loadavg().map(v => round(v)), browser,
+    schema: 2, mode: MODE, hover_delay_ms: HOVER_DELAY, runs: RUNS, idle_ms: SMOKE ? 0 : IDLE_MS, warmup: WARMUP, smoke: SMOKE,
+    environment: {
+      node: process.version, platform: process.platform, os_release: os.release(), arch: process.arch,
+      cpu: os.cpus()[0].model.trim(), cores: os.cpus().length, load: os.loadavg().map(v => round(v)), browser,
+      host: "isolated-chromium（无宿主：不含主进程域与常驻 Python）", plugin_version: pluginVersion,
+      turn_stats: true, fixture: "tests/helpers/perf_fixture.py full · 会话 sess_main_a · 快照经真实 zusage.py json",
+      warm_cold: "暖（预热 " + WARMUP + " 次后取样）；首开单列 first_open_ms",
       overlay_bytes: fs.statSync(path.join(REPO, 'overlay.js')).size, frame_bytes: Buffer.byteLength(JSON.stringify(snap)) },
     render_ms: { dom_visible: stats(mut), first_frame: stats(frame) }, first_open_ms: round(first.mut),
     cell: { w: round(cell.w, 1), h: round(cell.h, 1) },
@@ -180,8 +207,10 @@ function stats(list) {
   console.log(`  渲染延迟（其后首帧） P50 ${out.render_ms.first_frame.p50}ms · P95 ${out.render_ms.first_frame.p95}ms`);
   console.log(`  DOM 节点：关闭 ${out.dom.total_closed} · 打开 ${out.dom.total_open}（浮层子树 ${out.dom.panel_subtree}；浮层常驻 DOM 靠显隐）`);
   console.log(`  堆 MB：打开 ${out.heap_mb.open} · 关闭 ${out.heap_mb.closed}`);
-  console.log(`  50 次开合：监听 ${JSON.stringify(before.listeners)} → ${JSON.stringify(afterCycles.listeners)} · 堆 ${before.heap} → ${afterCycles.heap} MB`);
-  console.log(`  空闲 ${IDLE_MS}ms：定时器回调 ${out.idle.timer_callbacks}（interval ${out.idle.interval_callbacks}）· 脚本 ${out.idle.script_ms}ms · 布局 ${out.idle.layout_ms}ms`);
-  console.log(`  环境：${browser.ua} · ${browser.vw}×${browser.vh} @${browser.dpr} · ${out.environment.cpu} ${out.environment.cores} 核 · load ${out.environment.load.join('/')} · overlay ${out.environment.overlay_bytes} 字节 · 帧 ${out.environment.frame_bytes} 字节`);
+  if (!SMOKE) {
+    console.log(`  50 次开合：监听 ${JSON.stringify(before.listeners)} → ${JSON.stringify(afterCycles.listeners)} · 堆 ${before.heap} → ${afterCycles.heap} MB`);
+    console.log(`  空闲 ${IDLE_MS}ms：定时器回调 ${out.idle.timer_callbacks}（interval ${out.idle.interval_callbacks}）· 脚本 ${out.idle.script_ms}ms · 布局 ${out.idle.layout_ms}ms`);
+  }
+  console.log(`  环境：${browser.ua} · ${browser.vw}×${browser.vh} @${browser.dpr} · ${out.environment.platform} ${out.environment.os_release} ${out.environment.arch} · ${out.environment.cpu} ${out.environment.cores} 核 · load ${out.environment.load.join('/')} · 插件 ${pluginVersion} · overlay ${out.environment.overlay_bytes} 字节 · 帧 ${out.environment.frame_bytes} 字节`);
   for (const fn of after.reverse()) { try { await fn(); } catch {} }
 })().catch(err => { console.error(err && err.stack || err); process.exit(2); });
