@@ -65175,6 +65175,7 @@ function zuRcTopMenuKey(e) {
           liveStatsCur = null;
           speedTipSess = ""; speedChartHover = -1; speedTipRebuild = null;
           speedSel.range = "recent"; speedSel.period = "recent"; speedSel.dim = "time"; speedSel.focus = "";
+          projTipKey = ""; projTipPj = null;   /* v674.2：恢复被 v674.1 误删的换绑定清理（该行原为三合一行，projTipList 已退役不再恢复；删除时未核对同行邻居——回归由 overlay-mobile-context「A 切 B 清项目明细归属键」钉住） */
 
           if (tipStats) hideTip(true, "escape");
           if (subPanel) subPopClose(false, "mobile-binding");
