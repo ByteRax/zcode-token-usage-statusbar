@@ -18,8 +18,11 @@ const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/over
  * 以后确需改动时同步更新此指纹并在台账写明。 */
 const RESPONSIVE_CORE_SHA256 = 'e58a78bea618fbad2d6977cf76156a2e40f466b423ac7869126f3ae3a346bcfc';
 /* tools 变体（statCompactStyle("tools")）整段 <style> 的 sha256，v533 实测等于 v530 基线同一夹具的渲染结果
- * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。 */
-const TOOLS_STYLE_SHA256 = '1c857bee2abb9294b3970fd2cddb2a31d84b1c925eb61dc3be2c2a93a8e44184';
+ * （6010 字节）。本规格不许改工具卡：以后确需改 tools 时同步更新此指纹。
+ * v664 重钉（6010→6050 字节）：五变体共享的 .tbody 规则加 max-height:calc(100vh - 36px)!important——
+ * v331 项目卡 36px 帽推广到全部统计卡变体（12-07 用户规格「不超过窗口高度不出滚动条」），
+ * tools 卡与四卡同帽，样式结构（选择器 / 作用域 / 不含响应式核心）未变。 */
+const TOOLS_STYLE_SHA256 = '69e4323fca2fe4dab9391bf89b01067098b1c8f1790ed1c8d8da08fbb5ef585f';
 const SHARD = '07-instance-render-and-tips.js';
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
@@ -407,4 +410,32 @@ test('v550 范围胶囊里的「详情」图标按文字行盒垂直居中：四
     assert.ok(rs.some((x) => x.body === 'font-size:calc(var(--ui-font-size,14px) - 3px)!important'), v + '：骨架字号行逐字节保留（tools 样式串指纹锁着）');
   }
   /* tools 变体不受影响：由上面的逐字节指纹用例锁定 */
+});
+
+test('v664 表体内滚帽：每个统计卡变体渲染出的 .tbody 规则都带 calc(100vh - 36px) 帽，项目卡不再单列', { timeout: 20000 }, () => {
+  /* 12-07 用户规格「不超过窗口高度不出滚动条」：v331 项目卡的视口帽推广到全部统计卡变体，压过 06 基础
+   * .tbody 规则的 60vh 帽。渲染级断言（真跑 statCompactStyle 的 style 串），不只锁源码。
+   * 覆盖 statCompactStyle 的全部五个调用变体（turn / session / today / project，全部项目模式复用项目卡 / tools）。
+   * 帽值 36 = 根帽 100vh-24 扣根纵向可达 chrome（上边框 1 + 上内距 10 + 下边框 1）。 */
+  const variants = [
+    ['turn', turnFixture(), undefined],
+    ['session', turnFixture(), undefined],
+    ['today', turnFixture(), undefined],
+    ['project', projectFixture(), undefined],
+    ['tools', toolsPayload(), { show: { tools: true } }],
+  ];
+  for (const [variant, data, statePatch] of variants) {
+    const style = styleOf(renderStat(data, variant, statePatch));
+    const sel = '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody';
+    const hit = rules(style).filter(r => r.list.includes(sel));
+    assert.equal(hit.length, 1, variant + ': 共享 .tbody 规则恰一条');
+    assert.ok(hit[0].body.includes('max-height:calc(100vh - 36px)!important'), variant + ': .tbody 规则带窗口档内滚帽');
+    assert.ok(hit[0].body.includes('overflow-y:auto!important'), variant + ': 超窗仍转表体内滚');
+    /* 帽不被同一样式串里的别的规则改写（层叠靠后或特异性更高的 .tbody 规则会悄悄把帽改回 60vh） */
+    const capSetters = rules(style).filter(r => r.list.some(s => /\.tbody(?![\w-])/.test(s)) && /max-height:/.test(r.body));
+    assert.equal(capSetters.length, 1, variant + '：样式里对 .tbody 设 max-height 的规则只有共享规则这一条');
+  }
+  const projectStyle = styleOf(renderStat(projectFixture(), 'project'));
+  assert.ok(!projectStyle.includes('.zusage-tip-root:has(.zu-stat-tip--project) .tbody{max-height'),
+    '项目卡旧字面规则退役（帽由共享规则承载）');
 });
