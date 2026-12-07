@@ -40,16 +40,17 @@
     if (!c || typeof c !== "object") return true;
     return c.market_enabled !== false && c.market_nav_enabled !== false;
   }
-  /* v681 直开优先：文件链（主进程 1s 取队拍→写 ext-open-request→扩展→宿主）固定成本约 2s＝用户实测
-   * 「点开 2 秒才出现容器」。改为渲染端 fiber 上溯找宿主 onOpenTab（11 分片上下文明细同款、已在产线
-   * 验证）直接递标签描述符开视图，毫秒级；找不到才回退 open-ext-view 文件链。视图 id 用清单里的
-   * 全 viewId（plugId + "/market"，plugId 从锚点 data-extension-item 去掉 "/insights" 尾段取）。 */
-  function zuMktNavOpen() {
+  /* v681/v682 直开优先：文件链（主进程 1s 取队拍→写 ext-open-request→扩展→宿主）固定成本约 2s＝用户实测
+   * 「点开 2 秒才出现容器」。渲染端 fiber 上溯找宿主 onOpenTab（11 分片上下文明细同款、已在产线验证）
+   * 直接递标签描述符开视图，毫秒级；找不到才回退 open-ext-view 文件链。视图 id 用清单里的全 viewId
+   * （plugId + "/market"，plugId 从锚点 data-extension-item 去掉 "/insights" 尾段取，缺锚点用插件常量）。
+   * v682 拆出 zuMktNavOpenDirect 供行情芯片点击共用（11 分片 typeof 守卫跨片调用），成功返回 true。 */
+  function zuMktNavOpenDirect() {
     try {
       var anchor = document.querySelector(ZU_MKT_NAV_ANCHOR_SEL);
       var itemAttr = anchor ? String(anchor.getAttribute("data-extension-item") || "") : "";
       var slash = itemAttr.lastIndexOf("/");
-      var plugId = slash > 0 ? itemAttr.slice(0, slash) : "";
+      var plugId = slash > 0 ? itemAttr.slice(0, slash) : (itemAttr.length > 9 ? itemAttr.slice(0, -9) : "");
       if (plugId) {
         var startEl = anchor || document.body;
         var ks = Object.keys(startEl), fk = "";
@@ -68,12 +69,16 @@
               title: { "zh-CN": "市场行情", "en-US": "Market" },
               icon: "activity"
             });
-            return;
+            return true;
           }
           f = f.return;
         }
       }
     } catch (eDirect) { }
+    return false;
+  }
+  function zuMktNavOpen() {
+    if (zuMktNavOpenDirect()) return;
     if (typeof requestHostAction !== "function") { zuMktNavFails(); return; }
     requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });   // 兜底文件链（11 分片芯片同款）
   }
