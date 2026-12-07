@@ -1,6 +1,19 @@
 {
   "schemaVersion": 1,
-  "revision": 0,
-  "updatedAt": "2026-12-07T17:42:20Z",
-  "supporters": []
+  "revision": 2,
+  "updatedAt": "2026-12-07T18:50:05Z",
+  "supporters": [
+    {
+      "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
+      "anonymous": false,
+      "name": "GrowlR",
+      "month": "2026-12"
+    },
+    {
+      "id": "99e16fff-c125-4edd-81f1-840fc1087d34",
+      "anonymous": false,
+      "name": "梁舜尧",
+      "month": "2026-12"
+    }
+  ]
 }
