@@ -619,6 +619,24 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
         self.assertTrue(all(not any("junit" in part for part in step[2]) for step in split),
                         "逐文件模式下每一步就是一个文件，不需要 junit")
 
+    def test_junit_probe_sends_the_report_to_stdout_and_leaves_no_file_behind(self):
+        # os.devnull 在 Windows 上是裸名 nul：当「文件目标」交给 Node 的 junit 报告器时，它按字面文件名
+        # 在 cwd 里落一个 nul 文件（Windows 上普通路径删不掉）。探针的输出本来就由 capture_output 接住。
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = list(argv)
+            seen["cwd"] = kwargs.get("cwd")
+            return subprocess.CompletedProcess(list(argv), 0, b"<testsuites/>", b"")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check_all.subprocess, "run", side_effect=fake_run):
+                self.assertTrue(check_all._probe_junit("node", tmp))
+            self.assertEqual([entry.name for entry in Path(tmp).iterdir()], [], "探针文件用完即删，也不留别的文件")
+        self.assertEqual(seen["cwd"], tmp)
+        self.assertEqual(" ".join(seen["argv"]),
+                         "node --test --test-reporter=junit --test-reporter-destination=stdout junit-probe.test.cjs")
+
     # ---- 失败定位 ----
 
     def test_parse_junit_aggregates_failures_per_file(self):
