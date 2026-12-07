@@ -265,6 +265,9 @@ function mktJin10SourceCreate(instruments) {
       const ts = pubTime ? provParseBj(pubTime.slice(0, 10), pubTime.slice(11, 16)) : null;
       const title = o.title == null ? null : String(o.title);
       const star = provNum(o.star);
+      const affectTxt = o.affect_txt == null ? null : String(o.affect_txt);   // 上游方向文案：利多/利好 → bullish，利空 → bearish，其余不猜
+      const affect = affectTxt === "利多" || affectTxt === "利好" ? "bullish"
+        : (affectTxt === "利空" ? "bearish" : null);
       events.push({
         id: "jin10:" + provStableHash(pubTime + "|" + title),   // 上游无 id：稳定哈希
         sourceId: "jin10",
@@ -277,6 +280,7 @@ function mktJin10SourceCreate(instruments) {
         previous: o.previous == null ? null : String(o.previous),
         unit: null,
         status: o.actual != null ? "released" : "scheduled",
+        affect,
         updatedAt: null,
       });
       if (ts != null && (latest == null || ts > latest)) latest = ts;

@@ -794,6 +794,7 @@ function createQuotaClient(opts) {
   const autoSt = { inFlight: 0, inFlightSeq: 0, ctl: null, disposed: false, cooldownUntil: 0,
     frozen: false, frozenReason: "", consecFails: 0, nextRetryAt: 0, idemKey: "",
     lastDecision: null, lastResult: null, log: [], pendingOk: null,
+    seenResetsAt: 0, seenUsedAt: 0,   // 外部重置同步的观察锚（只前进；热换随实例清零，首见重学）
     cfgEnabled: false, reopenArmed: false };   // v623：开关翻转解冻的边沿状态（cfgEnabled=上一拍是否开启；reopenArmed=关过待解冻）
   const ARC_LOG_CAP = 30;
   /* v613 记录日志（设置弹框排查用）：内存环 30 条，仅事件种类/当时 percent/短说明——无凭据、无幂等键、
@@ -879,10 +880,45 @@ function createQuotaClient(opts) {
     if (autoSt.reopenArmed && cfg.enabled === true) { autoSt.reopenArmed = false; autoThaw(); }   // 开关重开：解冻（spec §4）
     autoSt.cfgEnabled = cfg.enabled === true;
   }
+  /* 外部重置同步（12-07 用户报告「自动使用 5 小时重置卡后两张 chip 不刷新」）：5 小时重置卡不止本引擎会
+   * 核销——宿主自己的 autoplay 也会（真机实证：宿主核销后弹「5 小时额度已重置」，本插件额度链靠高水位
+   * 快查 25 秒后碰巧自愈、reset 链按 2 分钟 TTL 滞后 150 秒，横幅出现时重置卡 chip 与套餐额度 chip 仍是
+   * 旧值）。我们自己核销成功本就有 nextAt=0 强刷两条链，外部核销缺同样的钩子。任一条链先观察到重置证据，
+   * 就把另一条按需唤醒：
+   *   额度源 resetsAt 前跳超 SLACK（翻窗：被核销或自然滚动）→ 唤醒 reset 链（其数据早于本次结算才唤）；
+   *   reset 链 lastUsedAt 出现新值（有人核销了卡）→ 唤醒 bigmodel 额度源（其数据早于核销时刻才唤）。
+   * 唤醒纪律对齐 pokeReset：只唤 ok 态（网络退避/rate/parse/auth 冻结的语义不被事件越过）；在途由既有
+   * inFlight 守卫拦下；seen 只前进，同一事件至多各唤一次，互唤必收敛（唤起的结算再进来时 seen 已更新、
+   * 数据已新鲜）。挂在 maybeAutoReset 顶部：它是两条链结算的唯一交汇点，且早退（configError/退避/冷却）
+   * 都不影响 chip 一致性。与是否启用自动核销无关——展示层一致性是通用行为，零稳态新增请求。 */
+  function autoSyncExternalReset(q, r) {
+    const qs = states.get("bigmodel");
+    const rs = resetStates.get(RESET_FAMILIES[0].fam);
+    if (q && q.status === "ok" && q.fiveHour && typeof q.fiveHour.resetsAt === "number" &&
+        Number.isFinite(q.fiveHour.resetsAt)) {
+      if (autoSt.seenResetsAt && q.fiveHour.resetsAt > autoSt.seenResetsAt + AUTO_RESTART_SLACK_MS &&
+          rs && rs.status === "ok" && rs.fetchedAt && qs && qs.fetchedAt && rs.fetchedAt < qs.fetchedAt) {
+        rs.nextAt = 0;
+        tickReset();
+      }
+      autoSt.seenResetsAt = q.fiveHour.resetsAt;
+    }
+    if (r && r.status === "ok" && r.lastUsedAt > 0 && r.lastUsedAt > autoSt.seenUsedAt) {
+      autoSt.seenUsedAt = r.lastUsedAt;   // 先记账再唤醒：同一 lastUsedAt 值至多唤一次（也挡服务端时钟略超前时的重复唤）
+      /* 新鲜度门两端都用本地时钟（与上面 resetsAt 分支对称）：额度数据不早于 reset 链这次观察才视为已新鲜，
+       * 服务端钟滞后不会漏唤（lastUsedAt 是服务端时间，跨钟直接比会漏）；代价是额度恰已新鲜时多一次幂等拉取。 */
+      if (qs && qs.status === "ok" && qs.fetchedAt && rs && rs.fetchedAt && qs.fetchedAt < rs.fetchedAt) {
+        qs.nextAt = 0;
+        tick();
+      }
+    }
+  }
   function maybeAutoReset(trigger) {
     if (autoSt.disposed || autoSt.inFlight) return;
     const cfg = autoCfgRead();
     const t = now();
+    const q = autoQuotaSnapshot(t), r = autoResetSnapshot(t);   // 上提快照：外部重置同步与判定共用同一份
+    autoSyncExternalReset(q, r);
     /* 配置损坏（阈值越界/不可读）也是一次判定：照常落 lastDecision（reason=config_error）并停下——不落的话
      * 视图里「最近决策」会停在上一拍的结果（存量 max=0 真机实证）。v623：排在退避早退之前，B/C 类退避窗
      * （最长 10 分钟）内配置变坏时这段也走得到。帧不在这里另推：两个调用点结算后各有一次常规推帧
@@ -894,7 +930,7 @@ function createQuotaClient(opts) {
     }
     if (now() < autoSt.nextRetryAt) return;
     const input = { cfg, nowMs: t, quotaOn: quotaOn(), resetOn: resetOn(),
-      quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
+      quota: q, reset: r,
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
     const d = evaluateAutoReset(input);
     if (d.ok) arcLog("hit", d.decision.percent, "", { ce: t + (d.decision.cardRemainMs || 0), w: "5h", via: d.decision.via });   // v619 降噪：只记使用前后与异常，节拍跳过（三条件未达）不记；v633：附目标卡到期与窗口；via=命中的那条规则

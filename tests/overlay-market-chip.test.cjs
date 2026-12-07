@@ -50,7 +50,13 @@ test('[MKT-CHIP-3] 浮层芯片：挂载/兜回/摘除与点击通道', () => {
   assert.match(S11, /st\.chip && typeof st\.chip === "object"/, 'chip 形状门');
   assert.match(S11, /'\[data-testid="chat-model-select-trigger"\]'/, '锚点=模型选择触发按钮（trailing 容器）');
   assert.match(S11, /host\.insertBefore\(mktChipEl, anchor\)/, '位置兜回：模型选择按钮之前');
-  assert.match(S11, /querySelector\("\.zu-mkt-chip-t"\)\.textContent = chip\.text/, '扩展文案 textContent 直写（纯文本不过 innerHTML）');
+  // v671 方向三角：涨跌幅前 ▲/▼ 取代正负号（曾按用户先用需求做着色，真机验收后应用户要求移除——方向只靠三角不靠颜色）
+  assert.match(S11, /querySelector\("\.zu-mkt-chip-t"\)/, '文本容器仍经 querySelector 直写');
+  assert.match(S11, /var pm = chip\.text\.match\(\/\[\+\\-\]/, '涨跌幅段=首个带符号百分比（formatPct 产物形状）');
+  assert.match(S11, /var pctPrefix = pm\[0\]\.charAt\(0\) === "-" \? "▼" : pm\[0\]\.charAt\(0\) === "\+" \? "▲" : "";/, '三角随符号：跌=实心下三角、涨=实心上三角、0.00% 无三角');
+  assert.match(S11, /pctPrefix \? pctPrefix \+ pm\[0\]\.slice\(1\) : pm\[0\]/, '三角取代正负号');
+  assert.doesNotMatch(S11, /zu-mkt-up|zu-mkt-down|data-zu-mkt-cm/, '着色整批移除（方向只靠三角不靠颜色）');
+  assert.match(S11, /tEl\.textContent = chip\.text;/, '无百分比段（compact/错误形态）整段纯文本直写');
   assert.match(S11, /requestHostAction\("nativeContext", "open-ext-view", \{ viewId: "market" \}\)/, '点击=open-ext-view market（open-market 命令同效）');
   assert.match(S11, /zuChipHoverArm\(elT, function \(\) \{ showMktTip\(elT\); \}\)/, '悬停门槛：路过不弹');
   // 三个既有对账点全部接线（数据点 ×2 + DOM 对账 ×1）
@@ -75,6 +81,12 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
-  assert.match(S06, /var VERSION = "v674";/, 'VERSION 随批次顺延（v662 统计卡瓦片栅格，v663 每日巡检修复批，v664 统计卡表体内滚帽提至窗口档，v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 合并后审查修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批）');
+<<<<<<< HEAD
+  assert.match(S06, /var VERSION = "v675";/, 'VERSION 随批次顺延（v662 统计卡瓦片栅格，v663 每日巡检修复批，v664 统计卡表体内滚帽提至窗口档，v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 合并后审查修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批）');
+=======
+  assert.doesNotMatch(S06, /\.zu-mkt-chip \.zu-mkt-up|\.zu-mkt-chip \.zu-mkt-down|data-zu-mkt-cm/, '着色 CSS 整批移除（方向只靠三角）');
+  assert.match(S06, /var VERSION = "v675";/, 'VERSION 随批次顺延（v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批，v674 行情芯片方向三角＋资产短名单字）');
+>>>>>>> fork/main
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
+  assert.match(SRC, /行情芯片方向三角/, 'v674 台账行在案');
 });

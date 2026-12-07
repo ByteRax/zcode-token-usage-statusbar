@@ -17,6 +17,7 @@ const AUTO_USE_TIMEOUT_MS = 15 * 1000;     // /use 超时（对齐宿主 qi=15e3
 const AUTO_RETRY_BASE_MS = 2 * 60 * 1000;  // B 类短退避 / C 类首次同键重试退避
 const AUTO_GIVEUP_MS = 10 * 60 * 1000;     // C 类连续 2 次后的长退避
 const AUTO_CONSEC_FAILS_FREEZE = 3;        // C 类连续失败冻结阈值（止损，防异常风暴）
+const AUTO_RESTART_SLACK_MS = 60 * 1000;   // 翻窗判定裕量：额度源 resetsAt 前跳超过它才算窗口重启（滤服务端秒级抖动）
 
 function clampAutoInt(v, lo, hi, def) {
   if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v) return def;

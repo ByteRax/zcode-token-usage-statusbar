@@ -71,10 +71,10 @@ const OVERVIEW_IDS = [
 /* 芯片 / 草稿用的显示名投影（与数据契约 §2 资产目录同源的展示层摘录；短名 ≤4 汉字）。
  * 未列出的品种从 instrumentId 末段派生 symbol，不猜中文名。 */
 const ASSET_LABELS = {
-  "commodity:spot:XAUUSD": { zh: "现货黄金", short: "黄金", symbol: "XAUUSD", decimals: 2 },
-  "commodity:spot:XAGUSD": { zh: "现货白银", short: "白银", symbol: "XAGUSD", decimals: 2 },
-  "commodity:spot:XPTUSD": { zh: "现货铂金", short: "铂金", symbol: "XPTUSD", decimals: 2 },
-  "commodity:spot:XPDUSD": { zh: "现货钯金", short: "钯金", symbol: "XPDUSD", decimals: 2 },
+  "commodity:spot:XAUUSD": { zh: "现货黄金", short: "金", symbol: "XAUUSD", decimals: 2 },   // v671 芯片短名对齐参考样式（金 3,669.70 ▲0.25%）；银/铂/钯随批单字
+  "commodity:spot:XAGUSD": { zh: "现货白银", short: "银", symbol: "XAGUSD", decimals: 2 },
+  "commodity:spot:XPTUSD": { zh: "现货铂金", short: "铂", symbol: "XPTUSD", decimals: 2 },
+  "commodity:spot:XPDUSD": { zh: "现货钯金", short: "钯", symbol: "XPDUSD", decimals: 2 },
   "futures:NYMEX:CL:continuous": { zh: "WTI原油", short: "原油", symbol: "CL", decimals: 2 },
   "futures:ICE:BRN:continuous": { zh: "布伦特原油", short: "布油", symbol: "BRN", decimals: 2 },
   "fx:USD:JPY": { zh: "美元/日元", short: "美日", symbol: "USDJPY", decimals: 2 },
