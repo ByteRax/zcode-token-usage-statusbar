@@ -813,13 +813,14 @@ def process_alive(pid):
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.restype = ctypes.c_void_p
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        SYNCHRONIZE = 0x00200000
+        SYNCHRONIZE = 0x00100000
         STILL_ACTIVE = 259
         # 进程退出后只要还有句柄开着（调用方自己的 subprocess.Popen 就持有一个），进程对象仍在，
         # 只看 OpenProcess 成功会把已退出的进程报成存活。首选带 SYNCHRONIZE 打开再等一次——已终止
-        # 的进程对象是触发态，WaitForSingleObject 立即返回 WAIT_OBJECT_0；本机实测 SYNCHRONIZE 也
-        # 可能被拒（连自己的子进程都报 ERROR_ACCESS_DENIED），那时退回只读权限用退出码判：不是
-        # STILL_ACTIVE 就是已经退出。两条路都判不出的按旧语义「宁可信其在」。
+        # 的进程对象是触发态，WaitForSingleObject 立即返回 WAIT_OBJECT_0；err 5（进程不归当前用户/
+        # 受保护进程）退回只读权限用退出码判：不是 STILL_ACTIVE 就是已经退出。两条路都判不出的按旧
+        # 语义「宁可信其在」。（SYNCHRONIZE=0x00100000；曾误写 0x00200000——access mask 保留位、
+        # 任何进程都批不下来，Wait 主路径整体不可达而行为碰巧由回退路兜对，被审查真机对照抓出。）
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if handle:
             try:

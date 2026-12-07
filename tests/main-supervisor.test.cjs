@@ -93,7 +93,7 @@ function rmTree(root) {
     for (const name of names) {
       const p = path.join(dir, name);
       let st; try { st = fs.lstatSync(p); } catch (e) { continue; }
-      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标：链接交给 rmSync 本身删
+      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标；rmSync 对目录 junction 会顺链删目标内容（与改前基线一致，夹具不产生 junction）
       if (st.isDirectory()) walk(p);
       try { fs.chmodSync(p, st.isDirectory() ? 0o700 : 0o200); } catch (e) { }
     }

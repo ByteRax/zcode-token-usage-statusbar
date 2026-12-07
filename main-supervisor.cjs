@@ -386,7 +386,7 @@ function createMainRuntime(env) {
       const abs = nodePath.join(dir, name);
       let st;
       try { st = fs.lstatSync(abs); } catch (e) { continue; }
-      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标：链接交给 rmSync 本身删
+      if (st.isSymbolicLink()) continue;   // chmod 会跟着链接改到目标；rmSync 对目录 junction 会顺链删目标内容（与改前基线一致，快照协议不产生 junction）
       if (st.isDirectory()) rmTree(abs);
       try { fs.chmodSync(abs, st.isDirectory() ? 0o700 : 0o200); } catch (e) { }
     }

@@ -295,16 +295,22 @@ class ProcessAliveTests(unittest.TestCase):
     def test_windows_opens_the_process_and_treats_access_denied_as_alive(self):
         import ctypes
         # 两段式调用契约（2026-12 修「已退出但句柄未关被报成存活」）：首选 QUERY|SYNCHRONIZE 打开再
-        # Wait 判终止；SYNCHRONIZE 被拒（err 5）时回退只读权限用退出码判。锁三点：拿到句柄 → 活 +
-        # 恰好关一次；两段都拒（err 5）→ 活；非 5 错误 → 不在。
+        # Wait 判终止；打开被拒（err 5，如不归当前用户/受保护进程）时回退只读权限用退出码判。锁定
+        # 四点：拿到句柄 → 活 + 真的 Wait + 恰好关一次；两段都拒（err 5）→ 活；非 5 错误 → 不在；
+        # 回退路拿到句柄且退出码非 STILL_ACTIVE → 不在（这条让「退出码判死」不再依赖 err 5 的机器）。
         kernel32 = mock.Mock()
-        kernel32.OpenProcess.side_effect = [ctypes.c_void_p(1234), None, None, None]
+        kernel32.OpenProcess.side_effect = [ctypes.c_void_p(1234), None, None, None, None, ctypes.c_void_p(5678)]
+
+        def fake_exit_code(_handle, ptr):
+            ptr._obj.value = 0   # 已退出（0 ≠ STILL_ACTIVE）
+            return 1
+        kernel32.GetExitCodeProcess.side_effect = fake_exit_code
         dll = mock.patch.object(ctypes, "WinDLL", return_value=kernel32, create=True)   # 非 Windows 上没有 WinDLL / get_last_error
-        errors = mock.patch.object(ctypes, "get_last_error", side_effect=[5, 5, 87], create=True)
+        errors = mock.patch.object(ctypes, "get_last_error", side_effect=[5, 5, 87, 5], create=True)
         with mock.patch.object(RL.os, "name", "nt"), dll, errors:
             self.assertTrue(RL.process_alive(4242), "句柄拿到：进程在，随后关句柄")
             # 钉死 Wait 契约：拿到句柄后必须真的等终止态——退化成「OpenProcess 成功即按活」时，
-            # 真进程兜底测试在 Q|S 对已退出子进程被拒的机器（实测如此）上检不出来。
+            # 真进程兜底测试在 Q|S 对已退出子进程被拒的机器上检不出来。
             kernel32.WaitForSingleObject.assert_called_once()
             self.assertEqual(kernel32.WaitForSingleObject.call_args.args[0].value, 1234)
             self.assertEqual(kernel32.WaitForSingleObject.call_args.args[1], 0)
@@ -312,6 +318,7 @@ class ProcessAliveTests(unittest.TestCase):
             self.assertEqual(kernel32.CloseHandle.call_args.args[0].value, 1234)
             self.assertTrue(RL.process_alive(4243), "两段都被拒（err 5）：进程在，只是不归当前用户")
             self.assertFalse(RL.process_alive(4244), "ERROR_INVALID_PARAMETER：没有这个进程")
+            self.assertFalse(RL.process_alive(4245), "回退路拿到句柄、退出码非 STILL_ACTIVE：已退出")
 
 
 if __name__ == "__main__":
