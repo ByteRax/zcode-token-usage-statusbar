@@ -22,6 +22,12 @@
  *
  * 不读宿主 DOM 之外的任何东西；不联网；不写配置。opts 注入 {canvasFactory, now, raf, caf,
  * resizeObserver, hidden, dpr, rng}——测试全打桩；生产缺省取全局实现。
+ *
+ * 绘制观感（PC4 Beta 预览轮播批）：七类视觉为雨双层圆帽线+落地溅弧/雪远近层+近层六角星芒/
+ * 闪电伪随机窗闪（分叉+局部光晕，不闪全屏）/四边霜环+菱形晶粒/三条渐隐雾带（动态帧极慢漂）/
+ * 下半区细波纹+上升小气泡/弧形流线+自转小叶；太阳=微光晕+八向光芒，月亮=月牙+双星。
+ * 绘制与粒子构建抽成分片级共享函数（pc4EnvFx*），设置面板预览轮播（05-pet-env-ui）与正式层
+ * 同一套代码；预览自管 rAF、不占 PC4_ENV_FX_SLOT 槽位。
  * ------------------------------------------------------------------------- */
 
 /* 单层槽位：每个 overlay 注入（=每个窗口）至多一个挂活的环境层。 */
@@ -45,6 +51,323 @@ function pc4EnvSceneCol(name) {
     }
   } catch (eT) { }
   return "";
+}
+
+/* ---------- 共享绘制核心（正式层与设置面板预览同一套代码；PC4 Beta 预览轮播） ----------
+ * 粒子数规则、推进语义（dt=0 静态帧只画不推进）与正式层完全一致；预览不占 PC4_ENV_FX_SLOT，
+ * 只消费本组函数。所有色值经 pc4EnvSceneCol（ZU_TOKENS.scene），分片零散落色值。
+ * 周期性内容（雾带漂移/雷闪/热浪气泡）只在 dt>0 的动态帧生效：静态帧不闪不漂不升（雷在静态帧无指示，本批声明的语义）。 */
+
+/* 各类粒子数（与 pc4EnvFxBuildParticles 构建规则一一对应；fog 恒 0）。 */
+function pc4EnvFxExpectedCount(cat, want) {
+  if (!cat) return 0;
+  if (cat === "thunder") return Math.max(1, Math.floor(want / 2));
+  if (cat === "heat") return Math.min(want, 8);
+  if (cat === "frost") return Math.min(want, 16);
+  return want;   // rain/snow/wind；fog 不用粒子（雾带按几何直接画）
+}
+
+/* 粒子构建：字段随观感扩展（near=雨近批、splash=雨溅落计时、big=雪近层星芒、phase=风叶旋转），
+ * 数量规则与拆分前逐字节一致（tests/overlay-pet-env-fx.test.cjs 粒子预算锁定）。 */
+function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
+  var out = [];
+  if (!cat || w <= 0 || h <= 0 || !(n > 0)) return out;
+  var i, edge, m;
+  if (cat === "rain" || cat === "thunder") {
+    var count = cat === "thunder" ? Math.max(1, Math.floor(n / 2)) : n;
+    for (i = 0; i < count; i++) {
+      out.push({
+        x: rng() * w, y: rng() * h,
+        vy: 90 + rng() * 120, vx: 18 + rng() * 14,
+        len: 7 + rng() * 9, seed: rng(),
+        near: rng() < 0.45, splash: 0
+      });
+    }
+  } else if (cat === "snow") {
+    for (i = 0; i < n; i++) {
+      var sr = 1 + rng() * 1.7;
+      out.push({
+        x: rng() * w, y: rng() * h,
+        vy: 14 + rng() * 18, sway: 6 + rng() * 10, phase: rng() * 6.28,
+        r: sr, seed: rng(), big: sr > 1.9
+      });
+    }
+  } else if (cat === "wind") {
+    for (i = 0; i < n; i++) {
+      out.push({
+        x: rng() * w, y: rng() * h,
+        vx: 60 + rng() * 60, len: 10 + rng() * 14, leaf: rng() < 0.3,
+        phase: rng() * 6.28, seed: rng()
+      });
+    }
+  } else if (cat === "heat") {
+    for (i = 0; i < Math.min(n, 8); i++) {
+      out.push({
+        x: w * (0.15 + 0.7 * rng()), base: h * (0.55 + 0.35 * rng()),
+        amp: 2 + rng() * 2, phase: rng() * 6.28, seed: rng(), rise: rng() * 30
+      });
+    }
+  } else if (cat === "frost") {
+    /* 霜雾边缘晶粒：贴边静态小晶粒，区别于普通雪（不下落） */
+    for (i = 0; i < Math.min(n, 16); i++) {
+      edge = rng();
+      m = 14;
+      var fx2 = edge < 0.5 ? (rng() < 0.5 ? m : w - m) : rng() * w;
+      var fy2 = edge < 0.5 ? rng() * h : (rng() < 0.5 ? m : h - m);
+      out.push({ x: fx2, y: fy2, r: 1 + rng() * 1.6, seed: rng() });
+    }
+  }
+  return out;
+}
+
+/* 昼夜摆件（右上角 w-26,26）：太阳=核心圆+双层微光晕+八向光芒；月亮=月牙 path+双星。
+ * 纯静态装饰（不闪不转），静态帧与动态帧同形。 */
+function pc4EnvFxDrawDayNight(ctx, w, h, isDay) {
+  if (!ctx || w <= 0 || h <= 0) return;
+  var cx = w - 26, cy = Math.min(26, h * 0.5), r = 9;   /* 矮画布自适应：光晕（r*2.2）在 h<52 时上下贴边内收 */
+  var col = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
+  if (!col) return;
+  var i, ang;
+  ctx.save();
+  if (isDay) {
+    /* 双层微光晕（低 alpha 同心圆，替代径向渐变：替身 ctx 无 createRadialGradient 也可画） */
+    ctx.globalAlpha = 0.10;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 2.2, 0, 6.2832); ctx.fill();
+    ctx.globalAlpha = 0.16;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 1.55, 0, 6.2832); ctx.fill();
+    /* 核心圆 */
+    ctx.globalAlpha = 0.62;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.2832); ctx.fill();
+    /* 八向光芒（圆帽短线） */
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (i = 0; i < 8; i++) {
+      ang = i * 0.7854;   // π/4
+      ctx.moveTo(cx + Math.cos(ang) * r * 1.35, cy + Math.sin(ang) * r * 1.35);
+      ctx.lineTo(cx + Math.cos(ang) * r * 1.95, cy + Math.sin(ang) * r * 1.95);
+    }
+    ctx.stroke();
+  } else {
+    /* 月牙：外弧（朝右开口）+ 偏移内弧反向闭合（fill 隐式闭合，替身 ctx 无 closePath 也可画） */
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -1.05, 1.05, false);
+    ctx.arc(cx - 4.5, cy, r * 0.86, 0.92, -0.92, true);
+    ctx.fill();
+    /* 双星（小十字）点缀在左侧 */
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.lineCap = "round";
+    var stars = [[cx - 15, cy - 9, 2.4], [cx - 9, cy + 10, 1.8]];
+    for (i = 0; i < stars.length; i++) {
+      var sx = stars[i][0], sy = stars[i][1], sl = stars[i][2];
+      ctx.beginPath();
+      ctx.moveTo(sx - sl, sy); ctx.lineTo(sx + sl, sy);
+      ctx.moveTo(sx, sy - sl); ctx.lineTo(sx, sy + sl);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/* 七类天气观感（dt>0 时推进粒子并做周期内容；dt=0 静态帧只画不推进、不闪、不漂）。 */
+function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
+  if (!ctx || !cat || w <= 0 || h <= 0) return;
+  var i, p, col;
+  if (cat === "rain" || cat === "thunder") {
+    /* 雨：近/远两批（近批粗长亮）；落地短溅弧。雷雨同层雨略淡，闪电按伪随机窗闪现。 */
+    ctx.lineCap = "round";
+    for (i = 0; i < particles.length; i++) {
+      p = particles[i];
+      if (dt > 0) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.splash > 0) p.splash -= dt;
+      }
+      if (p.y > h + 12) { p.y = -12; p.x = p.seed * w; if (dt > 0) p.splash = 0.3; }
+      if (p.x > w + 12) p.x = -12;
+      ctx.globalAlpha = (cat === "thunder" ? 0.22 : 0.3) * (p.near ? 1.35 : 0.7);
+      if (ctx.globalAlpha > 0.42) ctx.globalAlpha = 0.42;
+      ctx.strokeStyle = pc4EnvSceneCol("env-rain");
+      ctx.lineWidth = p.near ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - p.vx * 0.06 * (p.near ? 1.25 : 0.8), p.y - p.len * (p.near ? 1.3 : 0.75));
+      ctx.stroke();
+      /* 溅落小弧（近批且在层底才画） */
+      if (p.near && p.splash > 0 && p.y > h - 10) {
+        ctx.globalAlpha = 0.3 * (p.splash / 0.3);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(p.x, h - 2, 2.4, 3.34, 6.1);
+        ctx.stroke();
+      }
+    }
+    if (cat === "thunder" && dt > 0) {
+      /* 闪电：6s 伪随机窗闪 0.18s（局部小区域，不闪全屏）；分叉锯齿+底部光晕 */
+      var tphase = (tMs / 1000 + 2.1) % 6;
+      if (tphase < 0.18) {
+        var bx = w * 0.5, by = h * 0.22;
+        var bcol = pc4EnvSceneCol("env-bolt");
+        ctx.globalAlpha = 0.16;
+        ctx.fillStyle = bcol;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(bx, by + 14, 34, 16, 0, 0, 6.2832);
+        else ctx.arc(bx, by + 14, 22, 0, 6.2832);
+        ctx.fill();
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = bcol;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - 5, by + 9);
+        ctx.lineTo(bx + 1, by + 11);
+        ctx.lineTo(bx - 4, by + 21);
+        ctx.stroke();
+        /* 侧支 */
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx - 2, by + 10);
+        ctx.lineTo(bx + 5, by + 16);
+        ctx.stroke();
+      }
+    }
+  } else if (cat === "snow") {
+    /* 雪：远层小点慢、近层大点带六角星芒（big），sway 摇摆 */
+    col = pc4EnvSceneCol("env-snow");
+    for (i = 0; i < particles.length; i++) {
+      p = particles[i];
+      if (dt > 0) {
+        p.phase += dt * 1.2;
+        p.y += p.vy * dt;
+        p.x += Math.sin(p.phase) * p.sway * dt;
+      }
+      if (p.y > h + 4) { p.y = -4; p.x = p.seed * w; }
+      ctx.globalAlpha = p.big ? 0.6 : 0.34;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+      ctx.fill();
+      if (p.big) {
+        ctx.globalAlpha = 0.4;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 0.8;
+        var kr = p.r * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(p.x - kr, p.y); ctx.lineTo(p.x + kr, p.y);
+        ctx.moveTo(p.x, p.y - kr); ctx.lineTo(p.x, p.y + kr);
+        ctx.moveTo(p.x - kr * 0.7, p.y - kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y + kr * 0.7);
+        ctx.moveTo(p.x - kr * 0.7, p.y + kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y - kr * 0.7);
+        ctx.stroke();
+      }
+    }
+  } else if (cat === "frost") {
+    /* 霜：四边渐弱霜环（上重下轻；替身 ctx 无 fillRect 时跳过霜环只画晶粒）+ 贴边菱形晶粒 */
+    col = pc4EnvSceneCol("env-frost");
+    if (typeof ctx.fillRect === "function") {
+      var edge = Math.min(12, h * 0.28);
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.3;
+      ctx.fillRect(0, 0, w, edge);                 /* 上边重 */
+      ctx.globalAlpha = 0.2;
+      ctx.fillRect(0, h - edge * 0.6, w, edge * 0.6);   /* 下边轻 */
+      ctx.fillRect(0, 0, edge * 0.7, h);           /* 左 */
+      ctx.fillRect(w - edge * 0.7, 0, edge * 0.7, h);   /* 右 */
+    }
+    for (i = 0; i < particles.length; i++) {
+      p = particles[i];
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - p.r);
+      ctx.lineTo(p.x + p.r * 0.7, p.y);
+      ctx.lineTo(p.x, p.y + p.r);
+      ctx.lineTo(p.x - p.r * 0.7, p.y);
+      ctx.fill();   /* fill 隐式闭合（替身 ctx 无 closePath） */
+    }
+  } else if (cat === "fog") {
+    /* 三条水平雾带（左右渐隐椭圆），动态帧极慢漂移；静态帧固定相位 */
+    col = pc4EnvSceneCol("env-fog");
+    for (i = 0; i < 3; i++) {
+      var drift = dt > 0 ? Math.sin(tMs * 0.00008 + i * 2.1) * w * 0.03 : 0;
+      var fx = w * (0.22 + 0.28 * i) + drift;
+      var fy = h * (0.45 + 0.14 * i);
+      ctx.globalAlpha = 0.15 + i * 0.02;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, w * 0.24, h * 0.1, 0, 0, 6.2832);
+      else ctx.arc(fx, fy, h * 0.09, 0, 6.2832);
+      ctx.fill();
+    }
+  } else if (cat === "heat") {
+    /* 热浪：下半区双层细波纹 + 缓慢上升小气泡（升顶渐隐循环） */
+    col = pc4EnvSceneCol("env-heat");
+    for (i = 0; i < particles.length; i++) {
+      p = particles[i];
+      if (dt > 0) p.phase += dt * 2.4;
+      ctx.globalAlpha = 0.18;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.base);
+      ctx.quadraticCurveTo(p.x + 8, p.base - p.amp, p.x + 16, p.base);
+      ctx.quadraticCurveTo(p.x + 24, p.base + p.amp * (0.5 + 0.5 * Math.sin(p.phase)), p.x + 32, p.base);
+      ctx.stroke();
+      /* 上升气泡 */
+      var cycle = ((dt > 0 ? tMs * 0.012 : 0) + p.rise) % 30;
+      var byy = p.base - 4 - cycle;
+      ctx.globalAlpha = 0.26 * (1 - cycle / 30);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(p.x + 6 + Math.sin(p.phase) * 3, byy, 1.4, 0, 6.2832);
+      ctx.fill();
+    }
+  } else if (cat === "wind") {
+    /* 风：两层弧形流线（quadratic 上扬）+ 旋转小叶（椭圆自转） */
+    col = pc4EnvSceneCol("env-wind");
+    ctx.lineCap = "round";
+    for (i = 0; i < particles.length; i++) {
+      p = particles[i];
+      if (dt > 0) {
+        p.x += p.vx * dt;
+        p.phase += dt * 3;
+      }
+      if (p.x > w + 20) { p.x = -20; p.y = p.seed * h; }
+      ctx.globalAlpha = i % 2 === 0 ? 0.32 : 0.18;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = i % 2 === 0 ? 1.4 : 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.quadraticCurveTo(p.x - p.len * 0.5, p.y - 3, p.x - p.len, p.y - 1);
+      ctx.stroke();
+      if (p.leaf) {
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = pc4EnvSceneCol("env-leaf");
+        if (typeof ctx.translate === "function" && typeof ctx.rotate === "function") {
+          ctx.save();
+          ctx.translate(p.x - p.len * 0.5, p.y + 2);
+          ctx.rotate(Math.sin(p.phase) * 0.9);
+          ctx.beginPath();
+          if (typeof ctx.ellipse === "function") ctx.ellipse(0, 0, 2.6, 1.1, 0, 0, 6.2832);
+          else ctx.arc(0, 0, 1.8, 0, 6.2832);
+          ctx.fill();
+          ctx.restore();
+        } else {   /* 替身 ctx 无变换：退化画圆点叶 */
+          ctx.beginPath();
+          ctx.arc(p.x - p.len * 0.5, p.y + 2, 1.8, 0, 6.2832);
+          ctx.fill();
+        }
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 function pc4CreateEnvFx(opts) {
@@ -122,62 +445,13 @@ function pc4CreateEnvFx(opts) {
     return Math.max(0, Math.floor(base));
   }
 
-  /* 各类粒子数（与 rebuildParticles 的构建规则一一对应，供档位变化后的重建判定）。 */
+  /* 各类粒子数（共享核心同规则，供档位变化后的重建判定）。 */
   function expectedParticleCount(cat, want) {
-    if (!cat) return 0;
-    if (cat === "thunder") return Math.max(1, Math.floor(want / 2));
-    if (cat === "heat") return Math.min(want, 8);
-    if (cat === "frost") return Math.min(want, 16);
-    return want;   // rain/snow/wind；fog 不用粒子（静态雾层直接按几何画）
+    return pc4EnvFxExpectedCount(cat, want);
   }
 
   function rebuildParticles() {
-    particles = [];
-    if (!category || geo.w <= 0 || geo.h <= 0) return;
-    var n = particleBudget();
-    var i, p;
-    if (category === "rain" || category === "thunder") {
-      var count = category === "thunder" ? Math.max(1, Math.floor(n / 2)) : n;
-      for (i = 0; i < count; i++) {
-        particles.push({
-          x: rng() * geo.w, y: rng() * geo.h,
-          vy: 90 + rng() * 120, vx: 18 + rng() * 14,
-          len: 7 + rng() * 9, seed: rng()
-        });
-      }
-    } else if (category === "snow") {
-      for (i = 0; i < n; i++) {
-        particles.push({
-          x: rng() * geo.w, y: rng() * geo.h,
-          vy: 14 + rng() * 18, sway: 6 + rng() * 10, phase: rng() * 6.28,
-          r: 1 + rng() * 1.4, seed: rng()
-        });
-      }
-    } else if (category === "wind") {
-      for (i = 0; i < n; i++) {
-        particles.push({
-          x: rng() * geo.w, y: rng() * geo.h,
-          vx: 60 + rng() * 60, len: 10 + rng() * 14, leaf: rng() < 0.3, seed: rng()
-        });
-      }
-    } else if (category === "heat") {
-      for (i = 0; i < Math.min(n, 8); i++) {
-        particles.push({
-          x: geo.w * (0.15 + 0.7 * rng()), base: geo.h * (0.55 + 0.35 * rng()),
-          amp: 2 + rng() * 2, phase: rng() * 6.28, seed: rng()
-        });
-      }
-    } else if (category === "frost") {
-      /* 霜雾边缘晶粒：贴边静态小晶粒，区别于普通雪（不下落） */
-      for (i = 0; i < Math.min(n, 16); i++) {
-        var edge = rng();
-        var m = 14;
-        var x = edge < 0.5 ? (rng() < 0.5 ? m : geo.w - m) : rng() * geo.w;
-        var y = edge < 0.5 ? rng() * geo.h : (rng() < 0.5 ? m : geo.h - m);
-        particles.push({ x: x, y: y, r: 1 + rng() * 1.6, seed: rng() });
-      }
-    }
-    /* fog：无粒子，静态雾层在 drawCategory 按几何直接画 */
+    particles = pc4EnvFxBuildParticles(category, geo.w, geo.h, particleBudget(), rng);
   }
 
   function rebuildParticlesIfNeeded() {
@@ -238,121 +512,13 @@ function pc4CreateEnvFx(opts) {
     if (!ctx || state.dayNight !== true || geo.w <= 0) return;
     var isDay = dnBucketNow() === 1;
     lastDnBucket = isDay ? 1 : 0;
-    var cx = geo.w - 26, cy = 26, r = 9;
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, 6.2832);
-    ctx.fill();
-    if (!isDay) {
-      ctx.fillStyle = pc4EnvSceneCol("env-moon-crater");
-      ctx.beginPath();
-      ctx.arc(cx - 3, cy - 2, r * 0.45, 0, 6.2832);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
+    pc4EnvFxDrawDayNight(ctx, geo.w, geo.h, isDay);
   }
 
-  function drawCategory(dt) {
+  function drawCategory(dt, tMs) {
     if (!ctx || !category) return;
-    var i, p;
-    ctx.lineWidth = 1;
-    if (category === "rain" || category === "thunder") {
-      ctx.globalAlpha = category === "thunder" ? 0.28 : 0.32;
-      ctx.strokeStyle = pc4EnvSceneCol("env-rain");
-      ctx.beginPath();
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        if (p.y > geo.h + 12) { p.y = -12; p.x = p.seed * geo.w; }
-        if (p.x > geo.w + 12) p.x = -12;
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.vx * 0.06, p.y - p.len);
-      }
-      ctx.stroke();
-      if (category === "thunder") {
-        /* 小区域静态闪电图标：局部锯齿折线，不闪全屏 */
-        var bx = geo.w * 0.5, by = geo.h * 0.3;
-        ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = pc4EnvSceneCol("env-bolt");
-        ctx.beginPath();
-        ctx.moveTo(bx, by);
-        ctx.lineTo(bx - 5, by + 9);
-        ctx.lineTo(bx + 1, by + 11);
-        ctx.lineTo(bx - 4, by + 21);
-        ctx.stroke();
-      }
-    } else if (category === "snow") {
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = pc4EnvSceneCol("env-snow");
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        p.phase += dt * 1.2;
-        p.y += p.vy * dt;
-        p.x += Math.sin(p.phase) * p.sway * dt;
-        if (p.y > geo.h + 4) { p.y = -4; p.x = p.seed * geo.w; }
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, 6.2832);
-        ctx.fill();
-      }
-    } else if (category === "frost") {
-      ctx.globalAlpha = 0.4;
-      ctx.fillStyle = pc4EnvSceneCol("env-frost");
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, 6.2832);
-        ctx.fill();
-      }
-    } else if (category === "fog") {
-      /* 半透明局部雾层：静态、低透明度、不铺满 */
-      ctx.globalAlpha = 0.16;
-      ctx.fillStyle = pc4EnvSceneCol("env-fog");
-      for (i = 0; i < 3; i++) {
-        var fx = geo.w * (0.22 + 0.28 * i);
-        var fy = geo.h * (0.45 + 0.14 * i);
-        ctx.beginPath();
-        if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, geo.w * 0.22, geo.h * 0.09, 0, 0, 6.2832);
-        else ctx.arc(fx, fy, geo.h * 0.08, 0, 6.2832);
-        ctx.fill();
-      }
-    } else if (category === "heat") {
-      /* 暖色极细热浪：小幅正弦摆动，禁止扭曲正文（ alpha 低、高度限制在下半区） */
-      ctx.globalAlpha = 0.22;
-      ctx.strokeStyle = pc4EnvSceneCol("env-heat");
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        p.phase += dt * 2.4;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.base);
-        ctx.quadraticCurveTo(p.x + 8, p.base - p.amp, p.x + 16, p.base);
-        ctx.quadraticCurveTo(p.x + 24, p.base + p.amp * (0.5 + 0.5 * Math.sin(p.phase)), p.x + 32, p.base);
-        ctx.stroke();
-      }
-    } else if (category === "wind") {
-      ctx.globalAlpha = 0.3;
-      ctx.strokeStyle = pc4EnvSceneCol("env-wind");
-      ctx.beginPath();
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        p.x += p.vx * dt;
-        if (p.x > geo.w + 20) { p.x = -20; p.y = p.seed * geo.h; }
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.len, p.y + 1.5);
-      }
-      ctx.stroke();
-      ctx.globalAlpha = 0.45;
-      ctx.fillStyle = pc4EnvSceneCol("env-leaf");
-      for (i = 0; i < particles.length; i++) {
-        p = particles[i];
-        if (!p.leaf) continue;
-        ctx.beginPath();
-        ctx.arc(p.x - p.len * 0.5, p.y + 2, 1.6, 0, 6.2832);
-        ctx.fill();
-      }
-    }
-    ctx.globalAlpha = 1;
+    /* tMs 由 paint 传入（不在此调 now()：时间桩序列的消耗次数是测试合同的一部分） */
+    pc4EnvFxDrawCategory(ctx, geo.w, geo.h, category, particles, dt, typeof tMs === "number" ? tMs : 0);
   }
 
   function paint(n, staticFrame) {
@@ -365,7 +531,7 @@ function pc4CreateEnvFx(opts) {
     /* F-P2④：静态帧 dt 恒 0——reduced-motion/降级的补帧不推进粒子（逐拍 update 不得把静态层动画化） */
     var dt = !staticFrame && lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
     drawDayNight();
-    drawCategory(dt);
+    drawCategory(dt, n);
     lastPaint = n;
     /* 长帧测量只随真实动态帧（F-P2③）：静态帧不测量、不清零 longStreak；reduced-motion 的恒
      * 静态也不进此测量。清零只发生在本帧真实动态推进且帧耗健康时。 */

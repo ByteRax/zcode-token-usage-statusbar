@@ -556,8 +556,13 @@
           if (skName) verb = skName + L("·执行中", "·executing");
         }
         if (stats.runningTool.name === "Agent" && subSum && subSum.rate != null && subSum.count > 0 &&
-            typeof subSum.at === "number" && Date.now() - subSum.at >= 0 && Date.now() - subSum.at <= 3000)
-          return { cls: "dim",
+            typeof subSum.at === "number" && Date.now() - subSum.at >= 0 && Date.now() - subSum.at <= 3000) {
+          /* v672（用户规格「速度 chip 子代理面也取 t/s 档位色」）：合计速率按原始值套同一张
+           * TPS_BANDS（与估算/完成态同表；无效值回退 dim 绝不判低速）。v127 时代合计嵌在状态词
+           * 里维持 dim，v461 起格面已是「子·X t/s」数值面，颜色规则随之对齐；刻意不写 band
+           * 字段——tooltip 左卡与统计卡胶囊按 v241/v242 定案保持子代理中性 dim 现状不变。 */
+          var subBand = tpsBand(subSum.rate);
+          return { cls: subBand ? subBand.cls : "dim",
                    text: verb + (subSum.count > 1 ? " ×" + subSum.count : "") +
                      L(" · 估 ", " · est ") + subSum.rate.toFixed(1) + L(" t/s", " t/s"),
                    phase: "tool",
@@ -565,6 +570,7 @@
                    activeCount: subSum.count, speedValue: subSum.rate,
                    speedIsEstimated: true, speedSource: "subagent",
                    noteText: L(subSum.count + " 个子代理合计（估算）", subSum.count + " sub-agent(s) combined (est.)") };
+        }
         /* v181（v187 补回，PR #161 合并时遗漏消费分支）：宿主把当前段尾部连续 ≥2 的只读工具行
          * 合成「查阅」组、非只读 shell 合成「终端」组（顶栏「查阅 · 正在执行」同源，组标题是
          * 渲染层合成的）——运行行落在组尾时状态词跟随组标签而不是逐工具动词，与消息流一致；
