@@ -375,7 +375,7 @@ MARKET_PROVIDER_ADMISSION = [
 
 装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
 的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；`needsCredential` 的源（金十）还要
-`credentialGet(id)` 真值才登记（无 Token 不进路由链，查询不空转；`setCredential` 变更后按指纹即刻重建，MC-SVC-74）。
+`credentialGet(id)` 真值才登记（无 Token 不进路由链，查询不空转；`setCredential` 变更后按指纹即刻重建，MC-SVC-84）。
 已准入的源还要配置里启用（`providers[id].enabled === true`；2026-12-07 起三源默认开启，文件显式值覆盖默认）才登记。
 生产登记表的内容（四源 APPROVED、批准带日期与证据、金十 needsCredential）由 MC-PROV-36 / MC-PROD-01 锁定；
 它与挂载层镜像的一致由 MC-PROD-05 锁定（镜像按生效准入呈现：金十未设 Token 为 BLOCKED）。

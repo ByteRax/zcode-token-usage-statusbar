@@ -763,7 +763,7 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
     fs.writeFileSync(ackPath, JSON.stringify({ id: reqBody.id, ok: false, error: "credential-store-failed" }), "utf8");
   }, 150);
   await env.call({ action: "market-credential-write", requestId: "cw2", credential: { action: "set", token: "tok-1234567890" } });
-  assert.deepEqual(resultOf(env), { ok: false, error: "credential credential-store-failed" }, "扩展侧失败原样回面板");
+  assert.deepEqual(resultOf(env), { ok: false, error: "credential-store-failed" }, "扩展侧失败码原样回面板（无前缀，文案归面板专句）");
   // 超时：扩展不在（无 ack）→ 有界等待后回错；更早的旧 ack（id 不匹配）不冒充本笔回执
   fs.writeFileSync(ackPath, JSON.stringify({ id: "stale-ack", ok: true }), "utf8");
   await env.call({ action: "market-credential-write", requestId: "cw3", credential: { action: "set", token: "tok-1234567890" } });

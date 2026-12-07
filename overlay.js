@@ -14568,6 +14568,12 @@ function zuMktFailText(res) {
   if (res && res.error && typeof res.error === "object" && res.error.code === "busy") {
     return L("行情设置正在被别处写入，请稍后再试", "Market settings are being saved elsewhere; try again shortly");
   }
+  if (res && typeof res.error === "string" && res.error === "expired") {
+    return L("保存请求已超时失效，请重新保存", "The save request expired; please save again");
+  }
+  if (res && typeof res.error === "string" && res.error === "credential-store-failed") {
+    return L("Token 写入插件私密文件失败（权限或被占用），请重试", "Failed to write the token to the plugin's private file (permissions or file in use); try again");
+  }
   if (res && res.status === "invalid-input") {
     var ks = Array.isArray(res.keys) ? res.keys : (Array.isArray(res.invalidKeys) ? res.invalidKeys : []);
     /* 括号与顿号随语言：英文界面用半角括号与「, 」（静态文案经 L() 给英文半角，动态拼接处同口径） */
