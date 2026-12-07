@@ -13544,6 +13544,221 @@ var ZU_CS_QR_ASSETS = {
     standard: "data:image/png;base64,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d+89ct8TJ2t18rw33vdG3tH7nN+/n+d9343Pe+Jpv1dTnravfPkGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAIDI9/QA/FlrrZH77r0/vnZq5hvX6sTU8544mfnGdZ46R09bqxt/r05MvV/e5x3923z5BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAyNfr9ZqegV9Ya3187d77Byd539TMJ/edMvWOTty4zlPs5/fd+LvxtPd74sa1unFfnbhxnW/kyzcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAES+pwe4yVpreoTfNjXz3vu6+56s1Y335X03vt8b99XU897I3njfjf+DZv63+fINAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAACRr9frNT1Daq318bV77+vue+Jk5ilT72jK0573xNQ5OnHj79WNbtwbN7rxf/CE8/u+G9/vCV++AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAg8j09AP+mvffH1661fnCSf9uNa3WyN6ZMrfONa/W0s38y89Ra3bivpty4J6fe741rNcWXbwAAiIhvAACIiG8AAIiIbwAAiIhvAACIiG8AAIiIbwAAiIhvAACIiG8AAIiIbwAAiIhvAACIiG8AAIiIbwAAiIhvAACIiG8AAIiIbwAAiIhvAACIiG8AAIiIbwAAiHy9Xq/pGVJrrY+v3Xv/4CT/tpN1fpqTfXXjOjtH/Ak3noUb+b1qTLXK1Dt62v+CL98AABAR3wAAEBHfAAAQEd8AABAR3wAAEBHfAAAQEd8AABAR3wAAEBHfAAAQEd8AABAR3wAAEBHfAAAQEd8AABAR3wAAEBHfAAAQEd8AABAR3wAAEBHfAAAQEd8AABD5nh6gtvf++Nq11sh9T5zMfGJqnU/cOPOJqed92jm6cV/dOPOJpz3viRuf92n/+ydunPlGvnwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEDke3qA2lrr42v33tfdd2rmG9f5xpmn7nvixrU6ceM638jz/tuco4Z1bvjyDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAEfENAAAR8Q0AABHxDQAAka/X6zU9wzXWWiP33Xt/fK2Z/35Ta+W+/7Ybz9HUO7pxP58wc8Nvzvuetla+fAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQOTr9XpNz5Baa3187d77uvueOJn5xI3rPLVWU27ck1Mzn/C877vx/D7tHfE+v7H/Nl++AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAgIr4BACAivgEAICK+AQAg8vV6vaZngB+z1poe4bftvT++9mnPO+Vknaee98aZb/S0Mzj1vDfuSWvFf/HlGwAAIuIbAAAi4hsAACLiGwAAIuIbAAAi4hsAACLiGwAAIuIbAAAi4hsAACLiGwAAIuIbAAAi4hsAACLiGwAAIuIbAAAi4hsAACLiGwAAIuIbAAAi4hsAACLiGwAAIl+v12t6htRaa3oEfmHvPT3Cb7txX02t88lancx84zs6ceM5mjK1J6fceAbdtzH1O3njOTrhyzcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAES+pwe4yd57eoRrrLWuu+/J+z25dmrmqXc0dY6etlZT++pppvYG77Of33fj7+SNfPkGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAICI+AYAgIj4BgCAiPgGAIDI9/QAT7HWmh7ht+29p0dITb2jp63zlBvf78nMT7vvFOvcuHHmKdbq7+fLNwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARL6nB4CftPceue9aa+TaEydrNfW8JzNP7Y0pU+t8o6mzcGLqvieetq+e9o5ufN4pvnwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEDke3oA+ElrrZH77r0/vnZq5pP7et7G1H1vPEdTbnxHZoZZvnwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEDke3qAp9h7T4/wCCfrvNYauXZq5hv35I3rPOXG98vfb+os3Hj2p87g0573Rr58AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBA5Ov1ek3PkFprTY/AL+y9R+57496YWqsbnbzfk3W+cV+dmForZ6Fx436+8T/lab85Tzu/vnwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEBEfAMAQER8AwBARHwDAEDk6/V6Tc8AAACP4Ms3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABExDcAAETENwAARMQ3AABE/g+4FMM5xPCPtAAAAABJRU5ErkJggg=="
   }
 };
+/* 05-diag-perf.js —— 按需 10 秒渲染性能体检（空闲态 0 rAF / 0 Observer / 0 定时器 / 0 DOM 监听）。 */
+var __perfDiag = (function () {
+  var BURST_MS = 10000;
+  var LOAF_MS = 50;
+  var SCRIPT_MIN_MS = 16;
+  var TOP_N = 5;
+
+  var state = {
+    armed: false,
+    running: false,
+    result: null,
+  };
+  var activeRun = null;
+
+  function percent(sorted, p) {
+    if (!sorted.length) return 0;
+    var idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+    return Math.round(sorted[idx] * 10) / 10;
+  }
+
+  function verdict(p95, gt100) {
+    if (p95 <= 34 && gt100 === 0) return "ok";
+    if (p95 <= 90) return "warn";
+    return "bad";
+  }
+
+  function classifySource(url) {
+    var s = String(url || "");
+    if (/zusage-overlay|zcode-token-usage-statusbar/i.test(s)) return "zusage";
+    if (!s || /^about:client/i.test(s)) return "other";
+    return "host";
+  }
+
+  function stopRun(commit) {
+    var r = activeRun;
+    if (!r) return null;
+    activeRun = null;
+    state.running = false;
+    r.stopped = true;
+    if (r.timer) clearTimeout(r.timer);
+    if (r.rafId && typeof cancelAnimationFrame === "function") {
+      try { cancelAnimationFrame(r.rafId); } catch (_) { /* ignore */ }
+    }
+    if (r.lafObs) {
+      try { r.lafObs.disconnect(); } catch (_) { /* ignore */ }
+    }
+    if (!commit) return null;
+
+    var frames = r.frames.slice().sort(function (a, b) { return a - b; });
+    var p95 = percent(frames, 0.95);
+    var maxMs = frames.length ? Math.round(frames[frames.length - 1] * 10) / 10 : 0;
+    var gt50 = 0;
+    var gt100 = 0;
+    for (var i = 0; i < frames.length; i++) {
+      if (frames[i] >= 50) gt50++;
+      if (frames[i] > 100) gt100++;
+    }
+    var topScripts = [];
+    var keys = Object.keys(r.scriptTotals);
+    for (var j = 0; j < keys.length; j++) {
+      topScripts.push({ source: keys[j], ms: Math.round(r.scriptTotals[keys[j]] * 10) / 10 });
+    }
+    topScripts.sort(function (a, b) { return b.ms - a.ms; });
+    if (topScripts.length > TOP_N) topScripts.length = TOP_N;
+
+    state.result = {
+      verdict: verdict(p95, gt100),
+      durationMs: Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - r.startedAt),
+      frameCount: frames.length,
+      p95Ms: p95,
+      maxMs: maxMs,
+      gt50: gt50,
+      gt100: gt100,
+      lafSupported: r.lafSupported,
+      lafCount: r.lafCount,
+      styleAndLayoutMs: Math.round(r.styleAndLayoutMs * 10) / 10,
+      attribution: {
+        zusage: Math.round(r.attr.zusage * 10) / 10,
+        host: Math.round(r.attr.host * 10) / 10,
+        other: Math.round(r.attr.other * 10) / 10,
+      },
+      topScripts: topScripts,
+      jumps: r.jumps,
+    };
+    return state.result;
+  }
+
+  function startBurst(durationMs) {
+    if (activeRun) stopRun(false);
+    state.armed = false;
+    state.running = true;
+    var ms = Math.max(500, Math.min(30000, Number(durationMs) || BURST_MS));
+    var nowFn = function () { return typeof performance !== "undefined" ? performance.now() : Date.now(); };
+    var r = {
+      startedAt: nowFn(),
+      frames: [],
+      lastRaf: 0,
+      rafId: 0,
+      timer: 0,
+      stopped: false,
+      lafSupported: false,
+      lafCount: 0,
+      styleAndLayoutMs: 0,
+      attr: { zusage: 0, host: 0, other: 0 },
+      scriptTotals: Object.create(null),
+      jumps: 0,
+      lafObs: null,
+    };
+    activeRun = r;
+
+    if (typeof requestAnimationFrame === "function") {
+      var tick = function (t) {
+        if (r.stopped) return;
+        if (r.lastRaf > 0) {
+          var dt = t - r.lastRaf;
+          if (dt >= 0 && dt < 60000) r.frames.push(dt);
+        }
+        r.lastRaf = t;
+        r.rafId = requestAnimationFrame(tick);
+      };
+      r.rafId = requestAnimationFrame(tick);
+    }
+
+    if (typeof PerformanceObserver === "function") {
+      try {
+        r.lafObs = new PerformanceObserver(function (list) {
+          var entries = list.getEntries();
+          for (var i = 0; i < entries.length; i++) {
+            var e = entries[i];
+            if ((Number(e.duration) || 0) < LOAF_MS) continue;
+            r.lafCount++;
+            if (e.styleAndLayoutStart && e.startTime !== undefined) {
+              var frameEnd = Number(e.startTime) + Number(e.duration);
+              var sl = Math.max(0, frameEnd - Number(e.styleAndLayoutStart));
+              if (Number.isFinite(sl)) r.styleAndLayoutMs += sl;
+            }
+            var scripts = e.scripts || [];
+            for (var s = 0; s < scripts.length; s++) {
+              var sc = scripts[s];
+              var d = Number(sc && sc.duration) || 0;
+              if (d < SCRIPT_MIN_MS) continue;
+              var url = (sc && sc.sourceURL) || "";
+              var bucket = classifySource(url);
+              r.attr[bucket] += d;
+              var label = url || "(anonymous)";
+              r.scriptTotals[label] = (r.scriptTotals[label] || 0) + d;
+            }
+          }
+        });
+        r.lafObs.observe({ type: "long-animation-frame", buffered: false });
+        r.lafSupported = true;
+      } catch (_) {
+        r.lafObs = null;
+      }
+    }
+
+    r.timer = setTimeout(function () { stopRun(true); }, ms);
+    if (r.timer && typeof r.timer.unref === "function") r.timer.unref();
+    return true;
+  }
+
+  function arm() {
+    state.armed = true;
+    return true;
+  }
+
+  function cancel() {
+    state.armed = false;
+    stopRun(false);
+    return true;
+  }
+
+  function onChatView() {
+    if (state.armed && !state.running) return startBurst(BURST_MS);
+    return false;
+  }
+
+  function getSummary() {
+    var r = state.result;
+    if (!r) return "";
+    return [
+      "RaxBox Render-Perf Checkup (desensitized)",
+      "verdict=" + r.verdict + " p95=" + r.p95Ms + "ms max=" + r.maxMs + "ms frames=" + r.frameCount,
+      "gt50=" + r.gt50 + " gt100=" + r.gt100 + " laf=" + r.lafCount + " jumps=" + r.jumps,
+      "attrib(ms): zusage=" + r.attribution.zusage + " host=" + r.attribution.host + " other=" + r.attribution.other,
+    ].join("\n");
+  }
+
+  function copySummary() {
+    var text = getSummary();
+    if (!text) return false;
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try { navigator.clipboard.writeText(text); return true; } catch (_) { /* fallback */ }
+    }
+    return text;
+  }
+
+  var api = {
+    arm: arm,
+    cancel: cancel,
+    onChatView: onChatView,
+    startBurst: startBurst,
+    stop: function () { return stopRun(true); },
+    getState: function () { return { armed: state.armed, running: state.running, hasResult: !!state.result }; },
+    getResult: function () { return state.result; },
+    getSummary: getSummary,
+    copySummary: copySummary,
+    classifySource: classifySource,
+    verdict: verdict,
+  };
+  try {
+    if (typeof window !== "undefined") window.__zusagePerfDiag = api;
+  } catch (_) { /* ignore */ }
+  return api;
+})();
   /* ---------- v521 增强会话上下文采集（prompt-enhance.md（git 历史）「会话上下文」） ----------
    * ✦ 增强点击时的同步一次有界读取：经渲染桥 v3 的只读会话 store（__zusageGetExistingConversationStore，
    * 桥零改动）取本 pane 会话的 snapshot.rows.window，交给 zuEcBuild（05-enhance-context-core.js，
@@ -59135,6 +59350,7 @@ function zuRcTopMenuKey(e) {
       }
       previousPanelFocus = null;
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页关闭后若无其他兴趣源则停采样（签名不变零开销；typeof 守卫兼容切片沙箱）
+      if (typeof __perfDiag !== "undefined" && __perfDiag && typeof __perfDiag.onChatView === "function") { try { __perfDiag.onChatView(); } catch (ePdClose) { } }
     }
     panel.addEventListener("scroll", syncSettingsScroll, true);
     panel.addEventListener("scroll", function () { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); }, true);
@@ -69503,12 +69719,53 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       hideTip(true, "gear-open");   // 移向齿轮的路上可能触发过条目 tooltip，开面板时一并收掉
       if (typeof hideUpdNoteTip === "function") hideUpdNoteTip();   // v413：悬停日志卡与面板互斥
       var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
-      if (activeNav && activeNav.focus) activeNav.focus();
-      else {
-        var closeBtn = panel.querySelector(".zu-settings-close");
-        if (closeBtn && closeBtn.focus) closeBtn.focus();
-      }
+      var closeBtn = panel.querySelector(".zu-settings-close");
+      if (closeBtn && closeBtn.focus && !(activeNav && activeNav.focus)) closeBtn.focus();
+      if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
       return true;
+    }
+    function syncPerfDiagRow() {
+      if (typeof __perfDiag === "undefined" || !__perfDiag || !panel.querySelector) return;
+      try {
+        var pdRow = panel.querySelector("[data-zu-perf-diag]");
+        var pdStat = pdRow && pdRow.querySelector ? pdRow.querySelector("[data-zu-perf-stat]") : null;
+        if (!pdRow) {
+          var hostCard = panel.querySelector('section[data-sec="general"] .zu-settings-card') || panel;
+          pdRow = document.createElement("div");
+          pdRow.setAttribute("data-zu-perf-diag", "1");
+          pdRow.className = "zu-update-actions";
+          pdRow.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 0 2px;";
+          var pdArmBtn = document.createElement("button");
+          pdArmBtn.type = "button";
+          pdArmBtn.textContent = L("武装 10s 性能体检", "Arm 10s perf checkup");
+          var pdCopyBtn = document.createElement("button");
+          pdCopyBtn.type = "button";
+          pdCopyBtn.textContent = L("复制体检摘要", "Copy perf summary");
+          pdStat = document.createElement("span");
+          pdStat.setAttribute("data-zu-perf-stat", "1");
+          pdStat.className = "pnote";
+          pdStat.style.margin = "0";
+          pdArmBtn.addEventListener("click", function () {
+            __perfDiag.arm();
+            pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          });
+          pdCopyBtn.addEventListener("click", function () {
+            var ok = __perfDiag.copySummary();
+            pdStat.textContent = ok ? L("已复制脱敏摘要", "Summary copied") : L("尚无体检数据", "No result yet");
+          });
+          pdRow.appendChild(pdArmBtn);
+          pdRow.appendChild(pdCopyBtn);
+          pdRow.appendChild(pdStat);
+          hostCard.appendChild(pdRow);
+        }
+        if (pdStat && __perfDiag.getState) {
+          var st = __perfDiag.getState();
+          var res = __perfDiag.getResult ? __perfDiag.getResult() : null;
+          if (st.running) pdStat.textContent = L("正在后台采样 10s…", "Sampling 10s in background…");
+          else if (st.armed) pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          else if (res) pdStat.textContent = L("最近体检：", "Last checkup: ") + res.verdict + " (P95 " + res.p95Ms + "ms)";
+        }
+      } catch (ePd) { }
     }
     gear.__zuOpenSettings = openSettings;   /* v566：供外层分片（如 05-resmon-tooltip）走统一入口直达分区，不误 ack 待重启红点 */
     /* v413：待重启红点时悬停/聚焦 ⚙ 弹更新日志卡（壳与收放是 01 分片文档级单例）。
@@ -70263,6 +70520,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         state.lang = t2.value;
         persist();
         buildPanel();   // 面板自身文案随语言重建（含 radio 勾选态）
+        if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
         rebuildExcBubble();
         renderAll(true);   // 条面单位与 tooltip 文案随语言刷新（含各实例面板文案重建）
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));
@@ -77097,6 +77355,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         try { zuSettingsCoord.deactivate(settingsOwnerId); } catch (eDeact) { }
       }
       if (typeof epTestStop === "function") epTestStop();
+      if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancel) { try { __perfDiag.cancel(); } catch (e) { } }
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
@@ -77397,6 +77656,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       } catch (e) { FATAL.statsWakeErr = String(e); }
     }, 300);
   }
-/* 产物末尾以 `})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
+/* 产物末尾以 `//# sourceURL=zusage-overlay.js
+})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
  * 需要访问闭包内 state 与 renderAll；12 是最后一个分片，必须保留该收尾。 */
+//# sourceURL=zusage-overlay.js
 })();

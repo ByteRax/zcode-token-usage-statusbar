@@ -1676,6 +1676,29 @@ def _injection_blocked(pi):
 LAST_DIAG = None   # 最近一次 run_hook 的兼容性诊断；session-start.py 读走记入 plugin-session-start.json
 
 
+def _sync_launchd_watcher(runtime, pi, *, enabled=True):
+    """Best-effort cross-platform app.asar watcher sync (macOS launchd / Linux systemd / Windows schtasks)."""
+    if not (sys.platform == "darwin" or sys.platform.startswith("linux") or sys.platform == "win32"):
+        return
+    if (os.environ.get("ZUSAGE_PLUGIN_RUNTIME") or os.environ.get("ZUSAGE_PLUGIN_ASAR")) and not os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        return
+    try:
+        if enabled:
+            if optout_marker(runtime).exists():
+                return
+            if hasattr(pi, "ensure_asar_watcher"):
+                pi.ensure_asar_watcher(asar_path=pi.ASAR, runtime_path=runtime, quiet=True)
+            elif hasattr(pi, "ensure_launchd_watcher") and sys.platform == "darwin":
+                pi.ensure_launchd_watcher(asar_path=pi.ASAR, runtime_path=runtime, quiet=True)
+        else:
+            if hasattr(pi, "remove_asar_watcher"):
+                pi.remove_asar_watcher(runtime_path=runtime, quiet=True)
+            elif hasattr(pi, "remove_launchd_watcher") and sys.platform == "darwin":
+                pi.remove_launchd_watcher(quiet=True)
+    except Exception:
+        pass
+
+
 def run_hook():
     """SessionStart hook 主体：返回 hook 协议 JSON dict。任何异常都转成合法输出，
     绝不影响会话；patch_install 的人类可读输出重定向到 stderr，保证 stdout 纯 JSON。"""
@@ -1712,6 +1735,7 @@ def run_hook():
             if optout_marker(runtime).exists():
                 return out
             save_runtime_config(runtime, pi)
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             _revive_orphan_pending(pi)
             LAST_DIAG["bridge"] = "present"
             LAST_DIAG["mobileRelay"] = "present"
@@ -1763,6 +1787,7 @@ def run_hook():
             return out  # 本机没有可定位的桌面客户端（远程会话等），静默
         save_runtime_config(runtime, pi)
         if st:
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge, mobile = ensure_archive_patches(pi, snapshot=snapshot)
             if bridge.get("status") != "pending" and mobile.get("status") != "pending":
                 _revive_orphan_pending(pi)
@@ -1794,6 +1819,7 @@ def run_hook():
             ok = _install_overlay(runtime, pi)
         if ok:
             _clear_asar_cache(runtime)
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge = ensure_renderer_bridge(pi, quiet_monitor=True)
             clear_markers(runtime)
             LAST_DIAG["bridge"] = bridge.get("status")
@@ -2360,6 +2386,30 @@ def doctor(runtime, pi):
             add("WARN", "解释器探针", f"{detail}：探针未通过",
                 "版本过低/缺 sqlite3 时换用可用解释器；偶发超时可重跑本命令")
 
+    def watcher():
+        state, err = _doctor_json(runtime / "asar-watch-state.json")
+        if err:
+            add("WARN", "自愈状态", f"asar-watch-state.json {err}")
+        elif state and state.get("failed"):
+            add("WARN", "自愈状态", "上次后台自愈重打包失败（已退避防空转）",
+                "检查 ZCode 目录写权限或重跑 /install-overlay")
+        elif state and state.get("pending"):
+            add("OK", "自愈状态", "已排定待替换包，完全退出 ZCode 后自动收尾")
+        else:
+            add("OK", "自愈状态", "正常（无待处理失败）")
+
+        registered = False
+        if sys.platform == "darwin" and hasattr(pi, "launchd_plist_path"):
+            registered = pi.launchd_plist_path().is_file()
+        elif sys.platform.startswith("linux") and hasattr(pi, "systemd_unit_paths"):
+            u_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=False)
+            s_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=True)
+            registered = u_path.is_file() or s_path.is_file()
+        elif sys.platform == "win32":
+            registered = (runtime / "asar-watcher-task.sha256").is_file()
+        add("OK", "自愈监听", "已就绪" if registered else "未注册（可用 install.py --watch 或 /install-overlay 启用）")
+        add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")
+
     lines.append(f"zcode-token-usage-statusbar 体检（只读）  {time.strftime('%Y-%m-%d %H:%M:%S')}")
     section("运行环境", environment)
     section("Python 运行时", python_runtime)
@@ -2369,6 +2419,7 @@ def doctor(runtime, pi):
     section("运行目录", runtime_state)
     section("更新", updates)
     section("原生链路", native_link)
+    section("后台自愈与性能", watcher)
     lines.extend(("", f"体检结果: OK {counts['OK']} / WARN {counts['WARN']} / FAIL {counts['FAIL']}"))
     if ranked:
         ranked.sort(key=lambda pair: pair[0])
@@ -2411,6 +2462,7 @@ def main():
         _clear_asar_cache(runtime)
         ok = _install_overlay(runtime, pi)
         if ok:
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge = ensure_renderer_bridge(pi)
             if bridge.get("status") == "pending":
                 print("客户端运行中，逐问速率行补丁已排定：完全退出 ZCode 后自动完成替换。")
@@ -2425,6 +2477,7 @@ def main():
         _clear_asar_cache(runtime)
         _remove_main_gen(runtime)   # 业务域代际缓存：卸载后不再有待激活的清单
         ok = pi.remove()
+        _sync_launchd_watcher(runtime, pi, enabled=False)
         if ok:
             remove_renderer_bridge(pi)
         if ok and not write_marker(optout_marker(runtime)):
