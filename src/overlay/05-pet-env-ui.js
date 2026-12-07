@@ -15,6 +15,19 @@
 
 var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com";   // CC BY 4.0 署名（常驻链接文字；无常量时的兜底）
 
+/* 预览轮播（PC4 Beta）：昼夜摆件 + 七类天气，与正式层同一套绘制（05-pet-env-fx 共享函数）。
+ * 自管 rAF（零定时器纪律），不占 PC4_ENV_FX_SLOT；替身环境（无 canvas 上下文）全链守卫空转。 */
+var ZU_PE4_PREV_DEMOS = [
+  { id: "daynight", zh: "昼夜摆件", en: "Day/night prop" },
+  { id: "rain", zh: "雨", en: "Rain" },
+  { id: "snow", zh: "雪", en: "Snow" },
+  { id: "thunder", zh: "雷雨", en: "Thunderstorm" },
+  { id: "fog", zh: "雾", en: "Fog" },
+  { id: "frost", zh: "霜雾", en: "Rime" },
+  { id: "heat", zh: "高温热浪", en: "Heat" },
+  { id: "wind", zh: "大风", en: "Wind" }
+];
+
 var zuPetEnv = (function () {
   var st = {
     host: null, hub: null, root: null,
@@ -23,6 +36,7 @@ var zuPetEnv = (function () {
     view: null, stale: false, fetchedAt: 0,
     candidates: null, cityInput: "",
     lastError: "", disposed: false, viewSig: "",
+    prev: null               // 预览轮播状态 {canvas,ctx,raf,idx,since,lastPaint,particles,lastW}
   };
 
   function t(zh, en) {
@@ -115,6 +129,19 @@ var zuPetEnv = (function () {
       rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
       rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时间切换伙伴小窝的昼夜装饰。", "Switches the habitat prop between day and night.")) +
+      '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
+      '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
+      '<span class="zu-pe4-prev-name" role="status"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
+      '<div class="zu-pet3-row zu-pe4-prev-chips" role="group" aria-label="' + escHtml(t("预览场景选择", "Preview scenes")) + '">' +
+      (function () {
+        var chips = "";
+        for (var ci = 0; ci < ZU_PE4_PREV_DEMOS.length; ci++) {
+          chips += '<button type="button" class="zu-pe4-prev-chip" data-prev-idx="' + ci + '" aria-pressed="false">' +
+            escHtml(t(ZU_PE4_PREV_DEMOS[ci].zh, ZU_PE4_PREV_DEMOS[ci].en)) + "</button>";
+        }
+        return chips;
+      })() +
+      "</div>" +
       "</div></div>";
     /* 天气 */
     h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
@@ -393,6 +420,150 @@ var zuPetEnv = (function () {
     });
   }
 
+  /* ---------- 预览轮播（昼夜 + 七类天气；与正式层同一套绘制，自管 rAF 不占槽位） ---------- */
+  function prevDemoOf(idx) {
+    return ZU_PE4_PREV_DEMOS[idx % ZU_PE4_PREV_DEMOS.length] || ZU_PE4_PREV_DEMOS[0];
+  }
+  function prevReduceMotion() {
+    try {
+      if (typeof matchMedia === "function") return matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+    } catch (e) { }
+    return false;
+  }
+  function prevIsDay() {
+    try {
+      var hr = new Date().getHours();
+      return hr >= 6 && hr < 18;
+    } catch (e) { return true; }
+  }
+  function prevStop() {
+    var pv = st.prev;
+    st.prev = null;
+    if (pv && pv.raf !== 0 && typeof cancelAnimationFrame === "function") {
+      try { cancelAnimationFrame(pv.raf); } catch (e) { }
+    }
+  }
+  function prevCaption() {
+    var root = st.root;
+    if (!root) return;
+    var el = root.querySelector(".zu-pe4-prev-name");
+    var pv = st.prev;
+    if (el) {
+      var demo = prevDemoOf(pv ? pv.idx : 0);
+      var name = t(demo.zh, demo.en);
+      if (demo.id === "daynight" && cfgVal("environment.dayNight") !== true) name += t("（摆件已关）", " (prop off)");
+      if (el.textContent !== name) el.textContent = name;
+    }
+    prevChipSync();
+  }
+  /* chip 高亮与模式小字：hold>=0 固定态 / 轮播态。 */
+  function prevChipSync() {
+    var root = st.root;
+    if (!root) return;
+    var pv = st.prev;
+    var cur = pv ? (pv.hold >= 0 ? pv.hold : pv.idx) : -1;
+    var holding = !!(pv && pv.hold >= 0);
+    var chips = root.querySelectorAll(".zu-pe4-prev-chip");
+    for (var i = 0; i < chips.length; i++) {
+      var want = holding && i === cur ? "true" : "false";
+      if (chips[i].getAttribute("aria-pressed") !== want) chips[i].setAttribute("aria-pressed", want);
+    }
+    var hint = root.querySelector(".zu-pe4-prev-mode");
+    if (hint) {
+      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume") : t("自动轮播", "Auto rotating");
+      if (hint.textContent !== txt) hint.textContent = txt;
+    }
+  }
+  /* 点 chip 固定/解除；预览未就绪（替身环境）时静默。 */
+  function prevHold(idx) {
+    var pv = st.prev;
+    if (!pv) return;
+    pv.hold = pv.hold === idx ? -1 : idx;
+    pv.since = 0;
+    pv.lastPaint = 0;
+    if (pv.hold >= 0) pv.idx = pv.hold;
+    prevMeasure(pv, true);
+    prevCaption();
+    prevPaintFrame(pv, 0, 0);   // 立即出一帧静态底，动态帧随后接管
+  }
+  function prevMeasure(pv, rebuild) {
+    var wrap = pv.canvas.parentNode;
+    var w = 0;
+    try { w = wrap && typeof wrap.offsetWidth === "number" ? wrap.offsetWidth : 0; } catch (e) { }
+    if (w <= 0) w = 240;
+    var h = 56;
+    var d = 1;
+    try {
+      if (typeof devicePixelRatio === "number" && isFinite(devicePixelRatio) && devicePixelRatio > 0) d = Math.min(devicePixelRatio, 2);
+    } catch (e2) { }
+    pv.d = d;
+    try { pv.canvas.width = Math.max(1, Math.floor(w * d)); pv.canvas.height = Math.floor(h * d); } catch (e3) { }
+    pv.canvas.style.width = "100%";
+    pv.canvas.style.height = h + "px";
+    pv.w = w; pv.h = h;
+    var demo = prevDemoOf(pv.idx);
+    pv.particles = demo.id === "daynight" ? [] :
+      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, 24, Math.random) : []);
+  }
+  function prevPaintFrame(pv, dt, ts) {
+    var ctx = pv.ctx;
+    if (!ctx) return;
+    var demo = prevDemoOf(pv.idx);
+    try {
+      if (ctx.setTransform) ctx.setTransform(pv.d || 1, 0, 0, pv.d || 1, 0, 0);
+      ctx.clearRect(0, 0, pv.canvas.width, pv.canvas.height);
+    } catch (e) { return; }
+    if (demo.id === "daynight") {
+      if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
+        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay());
+      }
+    } else if (typeof pc4EnvFxDrawCategory === "function") {
+      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts);
+    }
+  }
+  function prevTick(ts) {
+    var pv = st.prev;
+    if (!pv) return;
+    pv.raf = 0;
+    if (st.disposed || !st.root || st.root.parentNode == null) return;   // 面板已摘：停车
+    var gone = false;
+    try { gone = pv.canvas.offsetParent == null; } catch (e) { }          // 面板 hidden：保活不画
+    if (typeof document !== "undefined" && document.hidden === true) gone = true;
+    if (!gone) {
+      if (!pv.since) pv.since = ts;
+      if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
+      if (pv.hold < 0 && ts - pv.since >= 2800) {   // 轮播换页（rAF 时间戳驱动，零定时器）
+        pv.since = ts;
+        pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
+        pv.lastPaint = 0;
+        prevCaption();
+        prevMeasure(pv, true);
+      }
+      var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
+      if (!throttle) {
+        var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
+        prevPaintFrame(pv, dt, ts);
+        pv.lastPaint = ts;
+      }
+    }
+    if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+  }
+  function prevStart() {
+    prevStop();
+    var root = st.root;
+    if (!root) return;
+    var canvas = root.querySelector(".zu-pe4-prev-canvas");
+    if (!canvas || typeof canvas.getContext !== "function") return;
+    var ctx = null;
+    try { ctx = canvas.getContext("2d"); } catch (e) { }
+    if (!ctx) return;
+    if (typeof requestAnimationFrame !== "function") return;
+    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1 };
+    prevMeasure(st.prev, true);
+    prevCaption();
+    st.prev.raf = requestAnimationFrame(prevTick);
+  }
+
   /* ---------- 面板挂载 ---------- */
   function mountHub(host, hub) {
     if (st.disposed || !host || typeof host.appendChild !== "function") return null;
@@ -409,9 +580,11 @@ var zuPetEnv = (function () {
     if (input) input.addEventListener("input", function () { st.cityInput = String(input.value == null ? "" : input.value); });
     render();
     getWeather();   /* 只读：默认不发刷新/搜索请求 */
+    prevStart();
     return root;
   }
   function unmountHub() {
+    prevStop();
     if (st.root && st.root.parentNode) { try { st.root.parentNode.removeChild(st.root); } catch (e) { } }
     st.root = null;
     st.host = null;
@@ -466,6 +639,11 @@ var zuPetEnv = (function () {
       var el = ev && ev.target;
       if (!el || !el.classList) return;
       var hub = st.hub;
+      if (el.classList.contains("zu-pe4-prev-chip")) {
+        var idx = parseInt(el.getAttribute("data-prev-idx"), 10);
+        if (isFinite(idx) && idx >= 0) prevHold(idx);
+        return;
+      }
       if (el.classList.contains("zu-pe4-search")) {
         var input = root.querySelector(".zu-pe4-city");
         st.cityInput = String(input && input.value != null ? input.value : "");

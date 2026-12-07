@@ -1506,14 +1506,14 @@
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px;padding:12px 14px}" +
       ".zu-settings .zu-ec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;min-width:0}" +
       ".zu-settings .zu-mascot-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px}.zu-settings .zu-mascot-heading .cap{margin:0}.zu-settings .zu-mascot-heading .zu-mascot-guide{margin-left:auto;max-width:100%}" +
-      ".zu-settings .zu-mascot-roster-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px;padding:12px 12px 0}" +
+      ".zu-settings .zu-mascot-roster-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px}" +
       ".zu-settings .zu-mascot-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px 8px;border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));cursor:pointer;font:inherit}" +
       ".zu-settings .zu-mascot-card[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-settings .zu-mascot-card-title{display:flex;align-items:center;gap:6px;font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));white-space:nowrap}" +
       ".zu-settings .zu-mascot-dot{width:8px;height:8px;border-radius:3px;flex:0 0 auto}" +
       ".zu-settings .zu-mascot-pill{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       ".zu-settings .zu-mascot-card[aria-pressed=\"true\"] .zu-mascot-pill{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}" +
-      ".zu-settings .zu-mascot-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px;padding:0 12px}" +
+      ".zu-settings .zu-mascot-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px}" +
       ".zu-settings .zu-mascot-preset-btn{padding:6px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
       ".zu-settings .zu-mascot-preset-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));font-weight:600}" +
       ".zu-settings .zu-mascot-preview-stage{position:relative;height:96px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));overflow:hidden;margin:0 12px 10px}" +
@@ -1623,7 +1623,7 @@
       "@container (min-width:680px){.zu-settings .zu-pet3-listmode{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}" +
       ".zu-settings .zu-pet3-classic-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:8px}" +
       ".zu-settings .zu-pet3-actor-total{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
-      ".zu-settings .zu-pet3-classic-card{container-type:inline-size;container-name:zu-pet3classic}" +
+      ".zu-settings .zu-pet3-classic-card{container-type:inline-size;container-name:zu-pet3classic;margin:0 0 12px;padding:12px}" +
       ".zu-settings .zu-pet3-classic-grid{grid-template-columns:1fr;gap:6px;margin-bottom:10px;padding:0}" +
       ".zu-settings .zu-pet3-classic{flex-direction:row;justify-content:flex-start;gap:8px;padding:5px 10px;min-height:36px;text-align:left}" +
       ".zu-settings .zu-pet3-classic .zu-mascot-card-title{flex:1 1 auto;min-width:0}" +

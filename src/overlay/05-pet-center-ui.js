@@ -277,6 +277,16 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pe4-statusrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
   ".zu-settings .zu-pe4-attrlink{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
   ".zu-settings .zu-pe4-attrlink:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  ".zu-settings .zu-pe4-prevrow{display:block}" +
+  ".zu-settings .zu-pe4-prevwrap{display:block;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));padding:6px 8px;position:relative;overflow:hidden}" +
+  ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +
+  ".zu-settings .zu-pe4-prev-name{display:inline-block;margin-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
+  ".zu-settings .zu-pe4-prev-mode{float:right;margin-top:4px;color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
+  ".zu-settings .zu-pe4-prev-chips{display:flex;gap:6px;flex-wrap:wrap}" +
+  ".zu-settings .zu-pe4-prev-chip{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));cursor:pointer}" +
+  ".zu-settings .zu-pe4-prev-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5))}" +
+  ".zu-settings .zu-pe4-prev-chip:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  ".zu-settings .zu-pe4-prev-chip[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
   ".zu-settings .zu-lab-head{margin:0 0 8px}" +
   ".zu-settings .zu-lab-badge{display:inline-flex;gap:8px;align-items:center;padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#d97706));color:var(--zu-ui-c-warning,var(--color-warning,#d97706));font-weight:600;letter-spacing:.08em}" +
   ".zu-settings .zu-lab-badge-note{font-weight:400;letter-spacing:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
