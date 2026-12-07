@@ -2791,9 +2791,17 @@ function setResetBadgeEnabled(enabled, wc, requestId) { return settingsRoute("se
 function setAutoResetCardPrefs(patch, wc, requestId) { return settingsRoute("setAutoResetCardPrefs", [patch, wc, requestId], wc, requestId); }
 function setSessionAssetsEnabled(enabled, wc, requestId) { return settingsRoute("setSessionAssetsEnabled", [enabled, wc, requestId], wc, requestId); }
 function setInsightsEntryEnabled(enabled, wc, requestId) { return settingsRoute("setInsightsEntryEnabled", [enabled, wc, requestId], wc, requestId); }
-/* ---------- 套餐额度消耗明细：稳定路由（实现在 domain-quota-detail.cjs，规格 specs/main-process-domains.md §2）---------- */
-function handleQuotaDetailRequest(req, wc) {   // 域不在用：按原处理器对「旧热模块」的形状回执
-  return domainInvoke("quota-detail", "handleQuotaDetailRequest", [req, wc]).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" }));
+/* ---------- 请求路由登记：action 前缀 → 域（表驱动，实现在各 domain-<组>.cjs 的 handleRequest）----------
+ * 每项 [前缀, 域组, 域不可用形状, 处理器抛错形状]。pollPluginRequests 在白名单分支末尾按表转发，
+ * 域内加子动作不改内核；新上一个带固定前缀的域 = MAIN_DOMAINS 一行 + 这里一行。前缀互不重叠、
+ * 也不与白名单动作重叠；未知动作仍走「unknown action」兜底。不按字符串动态执行：分发的组名来自
+ * 这张登记表，方法名恒为 handleRequest。 */
+const DOMAIN_ACTION_PREFIXES = [
+  ["quota-detail-", "quota-detail", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],
+];
+function domainActionRoute(action) {
+  for (const entry of DOMAIN_ACTION_PREFIXES) if (action.indexOf(entry[0]) === 0) return entry;
+  return null;
 }
 function quotaDetailLocateCaps() {   // 同步视图：域不在用时与域内「扩展不可用」的形状一致（locate false，不自动放开定位与授权）
   return mainRuntime && mainRuntime.ready("quota-detail") ? mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps")
@@ -3704,8 +3712,6 @@ async function pollPluginRequests() {
           deliverPluginRequest(wc, req.requestId, pushed ? { ok: true } : { ok: false, error: "no snapshot" });
         } else if (req && typeof req.action === "string" && req.action.indexOf("resmon-") === 0) {   // 资源中心（冷文件接线）：固定白名单动作在 handleResmonRequest 内逐个校验，未知动作 ok:false
           handleResmonRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "resmon action failed" }));
-        } else if (req && typeof req.action === "string" && req.action.indexOf("quota-detail-") === 0 && typeof req.requestId === "string") {   // 套餐额度消耗明细（冷接线）：固定前缀，子动作在 handleQuotaDetailRequest 内逐个校验
-          handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，九视图子动作在 handleUsageDetailRequest 内逐个校验
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("market-") === 0 && typeof req.requestId === "string") {   // 行情设置（D07′ 冷接线）：market-config-get/set/reset 在 handleMarketSettingsRequest 内逐个校验
@@ -3830,6 +3836,10 @@ async function pollPluginRequests() {
               setTimeout(quitNow, 30);
             });
           }
+        } else if (req && typeof req.action === "string" && typeof req.requestId === "string" && typeof domainActionRoute === "function" && domainActionRoute(req.action)) {   // 域动作（表驱动的前缀路由）：实现在各域的 handleRequest，域内加子动作不改内核；域不可用按登记形状回执。typeof 守卫：本分支是新引入的间接层，unknown-action 兜底（v180）不得因旧切片沙箱没有这个符号而整批掉底
+          const entry = domainActionRoute(req.action);
+          domainInvoke(entry[1], "handleRequest", [req, wc])
+            .catch(() => deliverPluginRequest(wc, req.requestId, Object.assign({}, mainRuntime && mainRuntime.ready(entry[1]) ? entry[3] : entry[2])));
         } else if (req && typeof req.requestId === "string") {   // v180 issue #158：白名单外动作兜底回执——
           // 浮层热更/主进程冷加载的版本错位窗口里，未知动作不再静默丢弃，浮层据此给出「主进程是旧版本」的明确指引
           deliverPluginRequest(wc, req.requestId, { ok: false, error: "unknown action: " + String(req.action).slice(0, 60) });

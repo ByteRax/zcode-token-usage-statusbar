@@ -76,10 +76,18 @@
 套餐额度消耗明细（`quota-detail`：偏好读写、`quota-detail-local` 本机调用记录查询、`quota-detail-locate`／`grant` 与
 扩展进程的文件握手、其余转交额度客户端）只迁「可读采样、展示」这一半：
 
-- **留在引导层的**：请求入口的同名路由、`pushPluginState` 每帧要读的能力标记（同步视图 `quotaDetailLocateCaps`，
+- **留在引导层的**：`pushPluginState` 每帧要读的能力标记（同步视图 `quotaDetailLocateCaps`，
   域不在用时回「扩展不可用」形状，不自动放开定位与授权）、偏好真值 `quotaDetailPrefs`（状态帧与额度客户端的创建
   也要读）、额度客户端的归属（凭据、解密、自动续跑／核销不随本域搬迁，域经取值函数现读）、窗口销毁钩子里的
-  一行转发（`forgetWindow`，走 `domainInvokeNow`）。
+  一行转发（`forgetWindow`，走 `domainInvokeNow`）。请求入口走下面的前缀登记表（本域是首个消费者）。
+
+请求路由登记（`DOMAIN_ACTION_PREFIXES`，H3b-3）：内核只留一张表（每项 `[前缀, 域组, 域不可用形状, 处理器抛错形状]`）
+和 `pollPluginRequests` 白名单分支末尾的一条表驱动分支——按表转发 `domainInvoke(组, "handleRequest")`，域的 api
+提供 `handleRequest` 别名（与原处理器同一函数）。前缀互不重叠、也不与白名单动作重叠；未知动作仍走
+「unknown action」兜底；不按字符串动态执行（组名来自登记表、方法名恒为 `handleRequest`）。带固定前缀的新域
+上线 = `MAIN_DOMAINS` 一行 + 登记表一行 + 域 api 的 `handleRequest`；域内加子动作不改内核。quota-detail 的
+分发形状：域不可用回 `{ ok: false, status: "unavailable", reason: "restart_required" }`，处理器抛错回
+`… reason: "internal"`（与抽取前一致）。
 - **排水**（`drainMs` 3 秒，超时 `defer`）：`quiesce` 同时等路由跟踪的在途调用（偏好写、握手）与本机查询的在途表；
   看门狗与握手轮询绑定作用域的操作定时器（`opTimeout`），排水期照常有效。
 - **跨代交接**：只有启动时刻（扩展状态文件「新鲜」判定的基准——换代不是重启）；在途表不交接（切换时必为空）。

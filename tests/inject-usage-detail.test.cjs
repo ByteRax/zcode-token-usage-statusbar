@@ -463,7 +463,7 @@ test("usage-detail: pushPluginState carries usageDetail capability flag (rendere
 test("usage-detail: pollPluginRequests routes the usage-detail- prefix without disturbing existing actions (sampling)", async () => {
   const slice = getInjectSlice("pollPluginRequests");
   assert.ok(slice.indexOf('req.action.indexOf("usage-detail-") === 0') > 0, "usage-detail- 前缀分支必须在切片内");
-  assert.ok(slice.indexOf('req.action.indexOf("quota-detail-") === 0') > 0, "quota-detail- 前缀分支保持在场（既有动作抽样）");
+  assert.ok(slice.indexOf("domainActionRoute(req.action)") > 0, "quota-detail- 已并入内核的前缀登记表：表驱动分支保持在场（既有动作抽样）");
   const routed = [], quotaRouted = [], deliveries = [];
   const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, executeJavaScript: async () => [
     { action: "usage-detail-requests", requestId: "ud-1" },
@@ -477,7 +477,8 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     handleUsageDetailRequest: (r) => { routed.push(r); return Promise.resolve(); },
-    handleQuotaDetailRequest: (r) => { quotaRouted.push(r); return Promise.resolve(); },
+    domainActionRoute: (action) => (action.indexOf("quota-detail-") === 0 ? ["quota-detail-", "quota-detail", {}, {}] : null),   // 域动作改走登记表：桩与内核同形
+    domainInvoke: (group, method, args) => { quotaRouted.push(args[0]); return Promise.resolve(); },
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });
@@ -491,7 +492,7 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
   vm.runInNewContext(slice + "\npollPluginRequests();", {
     path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc2] }, isMainWindowState: () => true,
-    handleUsageDetailRequest: () => Promise.resolve(), handleQuotaDetailRequest: () => Promise.resolve(),
+    handleUsageDetailRequest: () => Promise.resolve(), domainActionRoute: () => null, domainInvoke: () => Promise.resolve(),
     deliverPluginRequest: (w, id, result) => { fallback.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });

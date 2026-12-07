@@ -298,7 +298,8 @@ test('pet library: pollPluginRequests routes pet-lib-/pet-config- prefixes witho
     fileURLToPath: require('url').fileURLToPath, webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     handlePetLibraryRequest: (r) => { petRouted.push(r); return Promise.resolve(); },
-    handleQuotaDetailRequest: (r) => { quotaRouted.push(r); return Promise.resolve(); },
+    domainActionRoute: (action) => (action.indexOf("quota-detail-") === 0 ? ["quota-detail-", "quota-detail", {}, {}] : null),   // 域动作改走登记表：桩与内核同形
+    domainInvoke: (group, method, args) => { quotaRouted.push(args[0]); return Promise.resolve(); },
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });

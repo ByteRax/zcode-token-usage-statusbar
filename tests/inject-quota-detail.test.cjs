@@ -245,9 +245,10 @@ test("local action: beyond the per-window cap the oldest in-flight query is term
   assert.equal(inflight(env), 0, "在途表清空");
 });
 
-test("pollPluginRequests routes the quota-detail- prefix only with a requestId and only on local host pages (S01)", async () => {
+test("pollPluginRequests routes the registered prefix table only with a requestId and only on local host pages (S01)", async () => {
   const slice = getInjectSlice("pollPluginRequests");
-  assert.ok(slice.indexOf('req.action.indexOf("quota-detail-") === 0') > 0, "前缀分支必须在切片内");
+  assert.ok(slice.indexOf("domainActionRoute(req.action)") > 0, "表驱动分支必须在切片内");
+  assert.match(SOURCE, /const DOMAIN_ACTION_PREFIXES = \[\n  \["quota-detail-", "quota-detail", \{ ok: false, status: "unavailable", reason: "restart_required" \}, \{ ok: false, status: "unavailable", reason: "internal" \}\],\n\];/, "内核登记表：前缀 → 域组与「域不可用 / 处理器抛错」两种回执形状");
   for (const [req, url, expected] of [
     [{ action: "quota-detail-caps", requestId: "qd-1" }, HOST_PAGE, "routed"],
     [{ action: "quota-detail-caps" }, HOST_PAGE, "silent"],          // 无 requestId 无处投递
@@ -260,12 +261,17 @@ test("pollPluginRequests routes the quota-detail- prefix only with a requestId a
       path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
       fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] },
       isMainWindowState: () => true,
-      handleQuotaDetailRequest: (r) => { routed.push(r); return Promise.resolve(); },
+      domainActionRoute: (action) => (action.indexOf("quota-detail-") === 0 ? ["quota-detail-", "quota-detail", {}, {}] : null),   // 与内核登记表同形：命中才转发
+      domainInvoke: (group, method, args) => { routed.push({ group, method, req: args[0] }); return Promise.resolve(); },
       deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
       LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
     });
     await new Promise((r) => setTimeout(r, 20));
-    if (expected === "routed") { assert.equal(routed.length, 1); assert.equal(routed[0].requestId, "qd-1"); }
+    if (expected === "routed") {
+      assert.equal(routed.length, 1);
+      assert.deepEqual([routed[0].group, routed[0].method], ["quota-detail", "handleRequest"], "分发恒走登记表给的组与 handleRequest");
+      assert.equal(routed[0].req.requestId, "qd-1");
+    }
     else { assert.equal(routed.length, 0); assert.equal(deliveries.length, 0, expected); }
   }
   /* 白名单外动作兜底不变 */
@@ -274,7 +280,8 @@ test("pollPluginRequests routes the quota-detail- prefix only with a requestId a
   vm.runInNewContext(slice + "\npollPluginRequests();", {
     path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] }, isMainWindowState: () => true,
-    handleQuotaDetailRequest: () => Promise.resolve(),
+    domainActionRoute: () => null,
+    domainInvoke: () => Promise.resolve(),
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });
@@ -318,8 +325,9 @@ test("structural lock: the quota detail domain never logs or relays credentials,
   assert.doesNotMatch(DOMAIN_SRC, /require\s*\(/, "域模块不能自己 require：依赖一律取自 __zusageBind");
   assert.match(DOMAIN_SRC, /const \{ updateConfig \} = pluginUpdaterModule\(\);/, "配置事务只经内核给的 pluginUpdaterModule 取当前模块");
   assert.match(DOMAIN_SRC, /opTimeout: setTimeout, clearTimeout, scope,/, "定时器绑定作用域的操作定时器：看门狗与握手轮询排水期照常有效，释放时一并清除");
-  const route = SOURCE.slice(SOURCE.indexOf("function handleQuotaDetailRequest(req, wc)"), SOURCE.indexOf("/* ---------- 会话资源中心 P2"));
-  assert.doesNotMatch(route, /require\(/, "内核只剩稳定路由：不再自己碰配置事务模块");
+  const route = SOURCE.slice(SOURCE.indexOf("/* ---------- 请求路由登记"), SOURCE.indexOf("/* ---------- 会话资源中心 P2"));
+  assert.doesNotMatch(route, /require\(/, "内核只剩表驱动的路由登记：不再自己碰配置事务模块");
+  assert.doesNotMatch(route, /handleQuotaDetailRequest/, "内核不再按名引用域内处理器：分发走 handleRequest");
   const qdSrc = fs.readFileSync(path.join(__dirname, "..", "quota-client.cjs"), "utf8");
   for (const m of qdSrc.matchAll(/require\("([^"]+)"\)/g)) assert.ok(["crypto", "fs", "os", "path"].includes(m[1]), "额度客户端模块依赖: " + m[1]);
 });

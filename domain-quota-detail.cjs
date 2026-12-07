@@ -281,7 +281,7 @@ module.exports = { id: "quota-detail", abi: 1, dependencies: [], stateVersion: 1
       dispose() {   // 退出（或被替换——排水后在途表必为空）：在途查询按「已终止」收尾，子进程由域自己 kill 一次并出册；之后的 close 只收尾不回包
         for (const wcId of Array.from(quotaDetailLocalInflight.keys())) forgetQuotaDetailWindow(wcId);
       },
-      api: { handleQuotaDetailRequest, quotaDetailLocateCaps, forgetWindow: forgetQuotaDetailWindow,
+      api: { handleRequest: handleQuotaDetailRequest, quotaDetailLocateCaps, forgetWindow: forgetQuotaDetailWindow,
         state: () => ({ inflight: quotaDetailLocalInflight.size, waiters: quotaDetailWaiters.size, bootAt: quotaDetailBootAt }) },
     };
   },

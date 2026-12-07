@@ -2009,7 +2009,7 @@ const makeQuotaClient = () => ({   // 内核持有的额度客户端替身：服
 const qdHarness = (t, extra = {}) => harness(t, Object.assign({ quotaClient: makeQuotaClient() }, extra));
 const extStatus = (h, extra) => { h.files.set(STATUS_FILE, JSON.stringify(Object.assign({ v: 1, openSession: true, grantRequest: true, sessionsGranted: false, ts: Date.now() }, extra))); };
 
-test("[quota-detail] renderer requests reach the domain through the unchanged kernel route; a deployed swap changes behaviour in the same process and the boot time carries over", async (t) => {
+test("[quota-detail] renderer requests reach the domain through the registered prefix route; a deployed swap changes behaviour in the same process and the boot time carries over", async (t) => {
   const h = qdHarness(t);
   assert.equal(h.group("quota-detail").state, "ACTIVE");
   assert.equal(h.acks[0][QD_FILE], sha(QD), "启动销账带的是实际装配的域字节摘要");
@@ -2022,6 +2022,7 @@ test("[quota-detail] renderer requests reach the domain through the unchanged ke
   await new Promise((r) => setTimeout(r, 40));
   qdRequest(wc, "qd-1", { action: "quota-detail-local", kind: "tool", view: "summary", limit: 50 });
   qdRequest(wc, "qd-2", { action: "quota-detail-caps" });
+  qdRequest(wc, "qd-look", { action: "no-quota-detail-caps" });   // 包含但不以登记前缀开头：不算命中（变异防守：前缀匹配放宽成「包含」曾在这里存活）
   await h.api.pollPluginRequests();
   await h.flush();
   const first = qdChildren(h);
@@ -2034,6 +2035,7 @@ test("[quota-detail] renderer requests reach the domain through the unchanged ke
   await h.flush();
   assert.deepEqual(qdReply(wc, "qd-1"), { v: 1, ok: true, status: "ready", data: { rows: [] }, epoch: 7, id: "qd-1" }, "回执带内核额度客户端盖的账号代际");
   assert.deepEqual(qdReply(wc, "qd-2"), { ok: true, echoed: "quota-detail-caps", epoch: 7, caps: { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }, id: "qd-2" }, "服务端类动作转交内核持有的额度客户端，能力标记由域补上");
+  assert.deepEqual(qdReply(wc, "qd-look"), { ok: false, error: "unknown action: no-quota-detail-caps", id: "qd-look" }, "包含但不以登记前缀开头的动作不算命中：走 unknown action 兜底，不进域");
   assert.equal(qdTimers(h, 20000), watchdogs0, "查询结束即清看门狗");
   assert.deepEqual(h.group("quota-detail").resources, IDLE);
 
