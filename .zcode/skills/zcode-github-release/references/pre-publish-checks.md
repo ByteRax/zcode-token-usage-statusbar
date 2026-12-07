@@ -91,3 +91,4 @@ git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs dom
 无输出：不例行追加重启声明；确需写「无需重启」时，按 [install-release.md §8](../../../../docs/rules/install-release.md) 核实实际加载路径。
 
 - 只改热文件时，对显式关闭热重载的用户同样要在相关条目补重启句，不能写「无需重启」。
+- 有输出时心里分两档：inject-main.cjs、main-supervisor.cjs、account-*.cjs 与安装链文件是真冷（所有人都要重启）；只出现热换子模块与 domain-*.cjs 时，运行中的版本已带热换／监督核的用户零重启，旧版本用户仍要重启——重启句照写。
