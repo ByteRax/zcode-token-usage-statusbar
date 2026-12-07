@@ -742,7 +742,11 @@ test('v638 元信息项目桶数（仅全部项目模式）：计数用 projects
 
 test('v338 源码契约锁：.tbody 视口帽 36px 与展开按钮路径 growUp 接线', () => {
   // 变异复审：36px 值无行为锁（改回 24px 全绿）——源码契约断言钉住
-  assert.match(source, /\.zusage-tip-root:has\(\.zu-stat-tip--project\) \.tbody\{max-height:calc\(100vh - 36px\)!important\}/);
+  // （v664 起 36px 帽由五变体共享规则承载（variant 插值），项目字面规则退役；60vh 基础帽被压过。
+  //   渲染级的行为锁在 tests/overlay-stat-visual-hierarchy.test.cjs「v664 表体内滚帽」）
+  assert.match(source, /\.zusage-tip-root:has\(\.zu-stat-tip--' \+ variant \+ '\) \.tbody\{box-sizing:border-box\!important;max-height:calc\(100vh - 36px\)\!important/);
+  assert.doesNotMatch(source, /\.zusage-tip-root:has\(\.zu-stat-tip--project\) \.tbody\{max-height/, '项目卡不再单列表体帽（v664 起由五变体共享规则承载）');
+  assert.match(source, /v664：\.tbody 内滚帽=calc\(100vh - 36px\)——v331 项目卡特例推广到全部统计卡变体/);
   // 展开按钮两路径接线（VM 中 tipFor 恒空走不到，只能源码锁）：基线采集先于局部更新、growUp 随后
   const calls = source.match(/projTipPositionGrowUp\(tipFor, prevBottom\);/g) || [];
   assert.equal(calls.length, 2, 'applyModels/applyProjects 两处接线各一次');
