@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "updatedAt": "2026-12-08T10:00:00Z",
+  "supporters": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "anonymous": false,
+      "name": "GrowlR",
+      "month": "2026-12",
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000a2",
+      "anonymous": true,
+      "name": null,
+      "month": null
+    }
+  ]
+}
