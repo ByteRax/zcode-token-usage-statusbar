@@ -300,6 +300,9 @@ test('source: openSupportersModal defined after openContactSupportModal, list co
   assert.ok(iCs >= 0 && iSup > iCs, '名单弹窗在联系弹窗之后定义（同风格单层互切）');
   assert.match(supSource, /pluginRequest\("supporters-get", \{ force: /, 'IPC 契约：supporters-get + force 形参');
   assert.match(supSource, /zu-sup-ov/, '壳专属类名');
+  /* 真渲染回归（PR #786 后抓到）：display:flex/grid 类会压过 [hidden] 的 UA 规则，06 必须带显隐压过规则 */
+  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-ov \[hidden\]\{display:none!important\}/,
+    '.zu-sup-ov 必须带 [hidden] 显隐压过规则（缺它折叠态搜索框/分页钮真渲染常显）');
   assert.match(supSource, /textContent/g, '渲染走 textContent');
   /* 名单动态字段绝不进 innerHTML：innerHTML= 赋值仅限 zuIcon 图标三处（头像心形/标题心形/statebox 状态图标），骨架经壳 innerHTML 一次成型 */
   const inner = supSource.match(/\.innerHTML\s*=/g) || [];
