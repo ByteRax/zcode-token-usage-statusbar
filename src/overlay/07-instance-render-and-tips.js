@@ -1108,7 +1108,7 @@
     }
     /* ---------- v670 模型排行交互（排序指标/方向、行选中、展开收起）----------
      * 委托挂 tip 根，与其它 Inspector 委托同生同灭。行选中与图表分析同源：
-     * 写 statRankPick[src]，statChartMount 播种进 picked.groupKey/highlight，
+     * 写 statRankPick[src]，statChartRender 数据落地播种进 picked.groupKey/highlight，
      * 图表排行按钮的选中变化经 statChartActivate 回写本表（联动一致）。 */
     var lastRankMoreBtn = null, lastRankMoreId = "";   // v674.1：按下已提交标记不限时（对齐 statSortActivate A10-F2）
     function statRankSrcOfKind(kind) {

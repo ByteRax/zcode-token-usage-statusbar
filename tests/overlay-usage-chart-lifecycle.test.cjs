@@ -60,6 +60,26 @@ function followRender(ctx) {
   vm.runInContext('(function () {\n' + source.slice(start, end) + '\n})()', ctx);
 }
 
+test('v674.2 数据落地侧行→图播种：明细点行后图表首开，活选中按名解析进 picked（变异锁）', () => {
+  const { ctx, host, requests } = fixture('session');
+  ctx.statRankPick.sess = 'mmm-big';   // 明细视图先行点行（此时 statChartState 为空，sync 早退）
+  ctx.statChartMount();
+  assert.equal(requests.length, 1);
+  /* 数据落地：真实 parts（modelId=mmm-big）→ grouped 组键=JSON(["mmm-big"]) */
+  requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1',
+    items: [{ modelId: 'mmm-big', bucketStartMs: 1000, bucketEndMs: 2000, costEstUsd: 0, costUnits: '0' }],
+    meta: { costAvailable: true } });
+  assert.equal(ctx.statChartState && ctx.statChartState.picked && ctx.statChartState.picked.groupKey,
+    '["mmm-big"]', '行选中经落地播种进 picked（组键空间）；M-1 播种块删除即红');
+  assert.equal(ctx.statChartState.options.highlight, '["mmm-big"]');
+  /* 行取消走生产路径（statRankDoPick → statRankChartSync 清 picked）→ 渲染期不再播种复活 */
+  delete ctx.statRankPick.sess;
+  ctx.statRankChartSync('sess');
+  assert.equal(ctx.statChartState.picked && ctx.statChartState.picked.groupKey, undefined, '取消后不复活');
+  ctx.statChartRender();
+  assert.equal(ctx.statChartState.picked && ctx.statChartState.picked.groupKey, undefined, '渲染期不复活');
+});
+
 test('图表分片只在趋势/排行视图进 DOM，重绘同范围不重复查询（v638 T22）', () => {
   const { ctx, host, requests } = fixture();
   /* v638：statChartShell 退役——明细视图无 .zu-chart-section → mount 零查询 */
