@@ -77,7 +77,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -897,6 +897,7 @@ function pushPluginState(wc, state) {
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
     usageDetail: true,   // 统计详情中心能力标记：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
     usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
+    supporters: true,   // 鸣谢与支持能力标记：缺标记=旧主进程没有 supporters- 分支，渲染端不发现名单请求
     /* 会话资源中心能力帧（specs/session-assets-invoke.md §2.3）：enabled=主进程读到的开关（严格 true）、
      * bridge 恒 true——字段存在本身说明主桥版本含 assets-open；extension=ext-status.json 的 sessionAssets
      * 且文件新鲜。渲染端三者全真才注入菜单入口；旧 loader 缺整个字段，含义不变（不注入入口）。
@@ -2859,6 +2860,7 @@ function setHealSecondJumpEnabled(enabled, wc, requestId) { return settingsRoute
  * 这张登记表，方法名恒为 handleRequest。 */
 const DOMAIN_ACTION_PREFIXES = [
   ["quota-detail-", "quota-detail", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],
+  ["supporters-", "supporters", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],   // 前缀不与白名单动作重叠：supporters-get 是固定 action，supporters-<其它> 进域后按 invalid_request 拒
 ];
 function domainActionRoute(action) {
   for (const entry of DOMAIN_ACTION_PREFIXES) if (action.indexOf(entry[0]) === 0) return entry;
@@ -3939,6 +3941,9 @@ const MAIN_DOMAINS = [
   { id: "settings", files: ["domain-settings.cjs"], services: ["LOG"], drainMs: 3000, drainTimeout: "defer",   // ⚙ 纯配置开关：排水等已受理的写走完；超时推迟换代，不在写盘中途切换
     deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow: () => quotaClient,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
+  { id: "supporters", files: ["domain-supporters.cjs"], services: ["LOG", "fs", "path"], drainMs: 6000, drainTimeout: "defer",   // 只读公开名单：排水等在途 GET+缓存写走完（网络 ≤5s）；超时推迟换代，不在写盘中途切换
+    deps: { HERE, deliverPluginRequest, httpsLib: (() => { try { return require("https"); } catch (e) { return { request: () => { throw new Error("https unavailable"); } }; } })(),   // 生产恒是真 https 模块；切片沙箱没有它时给「即用即抛」替身，装配照常（与 netOnline 同款兜底）
+      netOnline: () => { try { return require("electron").net.isOnline(); } catch (e) { return true; } } } },
   { id: "sysmon", files: ["domain-sysmon.cjs"], services: ["LOG", "path"], drainMs: 1500, drainTimeout: "defer",   // 系统状态采样：处理器全是同步簿记，排水无在途可等；采样器实例随代重建，订阅/配置/协商/项目卷随代交接
     deps: { deliverPluginRequest, isMainWindowState, isLocalHostPage, webContents, hostDbFile: () => dbFile(),
       fastfetchManagerNow: () => fastfetchManager, hiddenNow: () => mainPausedNow,

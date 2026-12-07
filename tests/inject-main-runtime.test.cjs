@@ -2677,3 +2677,66 @@ test("[stats-pump] the mobile relay and the pump read the same remote poll inter
   assert.ok(second >= before + 1500 && second <= Date.now() + 1500, "泵读同一份配置，实际 " + (second - before) + "ms");
   assert.deepEqual(frames(wc).map((f) => f.today.requests), [1, 2]);
 });
+
+/* ---------- supporters 域：鸣谢与支持名单（固定 action supporters-get；内核级只验路由、登记形状、
+ * 状态帧能力标记与换代动作，域内校验/缓存/网络语义在 tests/domain-supporters.test.cjs 的切片沙箱里验。
+ * 网络行为用桩域代演：kernel-fixture 的 httpsLib 只许装配、不许发请求） ---------- */
+const SUP_FILE = "domain-supporters.cjs";
+const SUP_STUB = [
+  '"use strict";',
+  'const { scope, deps: { deliverPluginRequest } } = __zusageBind(module);',
+  'const seen = [];',
+  'module.exports = { id: "supporters", abi: 1, dependencies: [], stateVersion: 1,',
+  '  create() { return { activate() { }, health() { return { ok: true }; }, quiesce() { return scope.idle(); },',
+  '    api: { handleRequest(req, wc) { seen.push(req && req.requestId); deliverPluginRequest(wc, req.requestId, { ok: true, action: req.action, force: req.force === true }); } } }; } };',
+].join("\n");
+
+test("[supporters] a supporters-get request reaches the domain through the registered prefix route; prefix siblings and unknown actions keep their fallback shapes; the state frame carries the capability flag", async (t) => {
+  const h = harness(t, { domains: { [SUP_FILE]: SUP_STUB } });
+  assert.equal(h.group("supporters").state, "ACTIVE");
+  assert.equal(h.acks[0][SUP_FILE], sha(SUP_STUB), "启动销账带的是实际装配的域字节摘要");
+  const wc = h.addWindow();
+  rmRequest(wc, "sp-1", { action: "supporters-get" });
+  rmRequest(wc, "sp-force", { action: "supporters-get", force: true });
+  rmRequest(wc, "sp-sib", { action: "supporters-peek" });   // 前缀命中但非固定 action：进域裁决，不走 unknown 兜底
+  rmRequest(wc, "sp-unknown", { action: "no-such-action" });
+  wc.requests.push({ action: "rate-line", enabled: false, requestId: "sp-frame" });   // 顺手拨一个无关开关：驱动一帧状态广播
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "sp-1"), { ok: true, action: "supporters-get", force: false, id: "sp-1" });
+  assert.deepEqual(rmReply(wc, "sp-force"), { ok: true, action: "supporters-get", force: true, id: "sp-force" });
+  assert.deepEqual(rmReply(wc, "sp-sib"), { ok: true, action: "supporters-peek", force: false, id: "sp-sib" }, "supporters- 前缀都进域：由域按白名单裁决");
+  assert.deepEqual(rmReply(wc, "sp-unknown"), { ok: false, error: "unknown action: no-such-action", id: "sp-unknown" }, "未知动作兜底不受新前缀影响");
+  const frame = wc.stateFrames[wc.stateFrames.length - 1];
+  assert.equal(frame.supporters, true, "状态帧带能力标记：渲染端据此发现名单请求");
+});
+
+test("[supporters] a missing or broken domain file answers with the registered unavailable shape without touching the rest; a fixed deployment brings it up in the same process", async (t) => {
+  const d = harness(t, { domains: { [SUP_FILE]: null } });
+  assert.equal(d.group("supporters").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[SUP_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  rmRequest(wc, "sp-off", { action: "supporters-get" });
+  wc.requests.push({ action: "rate-line", enabled: false, requestId: "sp-after" });   // 与域无关的开关照常
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "sp-off"), { ok: false, status: "unavailable", reason: "restart_required", id: "sp-off" });
+  assert.equal(parseReply(noteReplies(wc, "sp-after")[0]).ok, true, "轮询不中断：后续请求照常回执");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const b = harness(t, { domains: { [SUP_FILE]: SUP_STUB + "\n((" } });
+  assert.equal(b.group("supporters").state, "DISABLED");
+  assert.equal(b.group("git").state, "ACTIVE", "坏文件只拖垮本组");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("supporters", { [SUP_FILE]: SUP_STUB });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("supporters");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  rmRequest(wc, "sp-live", { action: "supporters-get", force: true });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "sp-live"), { ok: true, action: "supporters-get", force: true, id: "sp-live" }, "补上域文件后原进程内开始受理");
+  assert.equal(d.acks[d.acks.length - 1][SUP_FILE], sha(SUP_STUB), "上线提交后销账带域字节摘要");
+});

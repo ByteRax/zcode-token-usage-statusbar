@@ -532,8 +532,9 @@
      * → v676 模型排行去圆角边框（2026-12-07 用户规格，参考 Magpie 排行设计）：分析壳 .zu-ana 不再套独立圆角卡（原 border 1px + radius 10px + 左右 8px 内边距 + 6px 10px 外边距），改与扩展区同节奏——仅上方 1px 分隔线（边框 Token）、左右圆角 0、左右内边距 10px，与 KPI/扩展区/页脚左右缘同宽对齐；四卡同改（tools 卡无分析壳不受影响）；排行/趋势图表视图共用该壳，内部 .zu-chart-section 图表卡保持原样。回归：tests/overlay-stat-visual-hierarchy 新增渲染级行为锁（四卡逐变体钉 border:0 / border-top 1px Token / radius 0 / padding 左右 10px，tools 卡零规则）；真浏览器量测（壳左缘 420 = 扩展区 = KPI = 页脚，右缘 992 同宽）。编 v676：v675 已上树（#776），取其后空位，并行在途批次撞号时按合入顺序顺延
      * → v683 速度格子并行子代理个数角标（2026-12-07 用户规格「多个子代理的速度是叠加的，用户看起来会以为是一个的速度」）：子代理面数值是全部运行中子代理估算 t/s 之和（v97），个数此前只在全称（aria-label/data-zu-full 的 ×N、tooltip「N 个子代理合计」、菜单）——v461 已证「子×N」文本进不了固定宽格面（「子×N·1286.5」被省略成「子…」）；现并行 ≥2 时条面格在图标右上角挂数字角标（07 zuSpeedIconHtml 加 cnt 参出 .zu-siw 包裹 + .zu-si-cnt，06 绝对定位与令牌字号 calc(var(--ui-font-size,14px)-5px)、继承当前色无裸色，不占文本宽度、窄档与药丸紧张档去标签去单位也去不掉；aria-hidden 不与全称 ×N 重复播报），精简 chip（无图标）面内上标「子³ 831.6t/s」（zuSpeedFace autoWidth 分支带 sup 字段、zuSpeedFaceHtml 出 <sup class="zu-sp-sup">，按内容定宽无宽度压力、带个数时点让位；英文 A³）；并行数增减（2 个变 3 个、3 个变 2 个）进 08 相位签名（07 新 helper zuSpeedSubCnt/zuSpeedPhaseSig，08 typeof 守卫调用同 zuSpDispPick 惯例）——同相位快速路径只重写面、图标不动，签名失配走既有整格重写链；zuBarSpeedView 的 activeCount 桥字段不变、引擎与数据链零改动。回归：tests/overlay-speed-slot.test.cjs 角标、上标与签名断言，变异 M1–M8 全杀（阈值恰为 2、同相位个数变化整格重写各有专钉）；视觉以无头 Chrome 按真函数+宿主同款注入 CSS 做四档面型像素验收（角标不裁、上标成字）。编 v683：main 基线 v674，fork/main 已落 v675（#776）与 v676（模型排行去圆角边框）、行情扩展线占 v677 至 v679、左栏直开线占 v682，按占号顺延取下一空位
      * → v684 更新后自动第二跳（opt-in 默认关）+ watcher 文案（2026-12-07 用户需求「点击更新后启动就变化」）：ZCode 更新器换完 app.asar 立刻自动重启，新实例可能赶在自愈落盘之前启动（状态栏缺席，需手动再启动一次；实测本机自愈全程约 1 秒，赛跑有胜率但无保证）。①patch_install.py：watch_heal 成功且客户端在跑（= 该实例启动早于自愈落盘）时，在 config.json heal_second_jump_enabled === true（缺省关，「自动修复后不替用户重启」明文规则的显式豁免）下原子落 asar-second-jump.json 标记（version/asar 归属/30 分钟新鲜度/60 秒未来偏斜门）并脱离式拉起 second-jump 等待器；等待器原子认领（os.replace 成 .claimed，并发第二个落空）后轮询判据——客户端全退→放弃（用户自己关了，下次启动自然带上）、在跑主进程全部启动于 healedAt 之后（5 秒 slack）→放弃（已带上注入）、~/.zcode/projects 会话静默 ≥300 秒才动作、30 分钟窗口内从未静默→过期；动作=桌面通知预告→温和退出（macOS AppleEvent quit / Windows taskkill 不带 /F / Linux SIGTERM，25 秒未退出即放弃）→按 install_monitor._maybe_relaunch 同款安全审查裸拉起（提权不拉起、exe 推导不出不拉起、不带任何 argv）→12 秒内确认新进程并通知，全程 [second-jump] 行写入 watcher 日志；②⚙ 面板「更新后自动重启以装载状态栏」开关五件套（06 行声明+状态行、00 启动态+supported、01 帧合并、09 勾选同步+乐观点击，远控页不渲染，旧主进程置灰提示重启），domain-settings setHealSecondJumpEnabled、inject-main heal-second-jump 动作路由+healSecondJumpEnabled 状态字段+同名 getter；③修正两处「约需十几秒」重打包文案（实测改为「通常一两秒；慢盘或杀软实时扫描下更久」）；④macOS Gatekeeper「已损坏」根因修复（4.2.0 更新实测复现+用户手动豁免后退出重启复验）：更新器换下的新包带 provenance（系统保护属性，用户态 xattr 清不掉），Resources 里新增的锁/暂存包/改写的 asar 任一项都破 Developer ID 封条，首启即被拒——自愈失败的尝试也落了锁与暂存包，更新器自动重启那一拍被弹窗挡死、语法自检子进程被 SIGKILL，用户被迫手动豁免；修复走「延迟注入」路线（用户拍板 B，弃重签优先）：watch_heal 在 macOS 且客户端未运行时整段静默让位（bundle 之外的 RUNTIME 状态也不写），注入交给 SessionStart 安装链——应用跑起来后胜利在先，落笔不再威胁首启，Windows/Linux 无此执法保持原路径；_macos_reseal_after_write 挂两处 asar 替换点之后（桥快路径+主替换）兜底：xattr 探测 bundle 无隔离/来源标记＝旧 bundle 破封条照常启动（4.1.2 全周期实证），不动厂商签名＝零钥匙串再认证；带标记才清隔离+codesign --verify（未破绝不动签名），再 --force --deep -s - ad-hoc 重签（bundle 结构门；工具失败仅提示手动豁免不阻塞；已知残留：带标记 bundle 每次更新后首次取凭据可能要一次钥匙串密码，重签换身份的固有代价）；⑤App Management 根治（loader 换名，用户拍板「现在继续做」）：TCC 拦截的根因＝动手的 Python 住在应用外的数据目录（系统眼里「别的应用在改应用」），而运行中的 ZCode 改自己的包＝自我更新语义零授权（宿主更新器同款）——_replace_pending 在 macOS 走 _try_loader_swap：RUNTIME 落 asar-swap-request.json（version/id/stage/target/size/createdAt 契约，25 秒等 ack），inject-main 热更节拍 consumeAsarSwapRequest 消费（originalFs 绕开 *.asar 归档感知 fs；归属门只认本进程 resourcesPath 的 app.asar；形状/新鲜度/尺寸门任一失败即 ack ok:false 撤请求不冒险），renameSync 完成换名后 ack 回显 id；Python 见 ok 即零授权完成替换且不再重签（零钥匙串成本），失败/超时回退直改＋自动打开 App Management 设置页指引；请求文件双方随手撤，防 loader 迟到双换。回归：SecondJump、MacosReseal、LoaderSwap 全套+inject-asar-swap 十例+watch_heal 让位门+变异审查补的边界用例+Windows 收尾用例补 IS_MAC 桩。编 v684：市场线 feat/market-nav-inject 已在途占用 v677–v682（含并入的 arc 记录弹框条目）、速度格角标批已占 v683（#778 已合入 main），按合入顺序取其后空位，并行在途批次撞号时按合入顺序顺延
+     * → v685 鸣谢与支持（specs/supporters.md）：设置底栏新增「鸣谢与支持」入口（contact 后、feedback 前），独立名单弹窗复用 openMpShell 壳（九态视图/展开搜索分页/单层互切二维码弹窗）；远程公开名单按需只读取数（domain-supporters.cjs 新域 + supporters-get），二维码资产与展示零改动
      */
-    var VERSION = "v684";
+    var VERSION = "v685";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1945,9 +1946,11 @@
       ".zu-settings .zu-settings-foot-spacer{flex:1 1 auto;min-width:0}" +
       /* 反馈按钮（v70）：常驻底栏右缘，点击经 window.open 交由系统默认浏览器打开 issues */
       ".zu-settings .zu-settings-feedback-status{flex:0 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
-      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
+      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch,.zu-settings .zu-settings-supporters{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;padding:3px 10px;cursor:pointer}" +
+      /* v685 鸣谢与支持底栏入口：心形暖金点缀（warning 同族强调色），文字色随上组共享规则 */
+      ".zu-settings .zu-settings-supporters svg{margin-right:4px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
@@ -2000,8 +2003,64 @@
       ".zu-cs-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
       ".zu-cs-btn:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-cs-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
-      ".zu-cs-ov button:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
+      ".zu-cs-ov button:focus-visible,.zu-sup-ov button:focus-visible,.zu-sup-ov input:focus-visible,.zu-sup-ov select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
       "@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-ov .zu-mp-modal{padding:16px}.zu-cs-qrbox{margin-left:auto;margin-right:auto;width:min(196px,100%)}}" +
+      /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
+       * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）、
+       * ≤460px 两列/≤340px 单列；壳基座 520px 宽/76vh max-height/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
+      ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
+      ".zu-sup-body{overflow:auto;min-height:0;display:flex;flex-direction:column}" +
+      ".zu-sup-gratitude{padding:1px 0 14px}" +
+      ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 3px);font-weight:650;line-height:1.45}" +
+      ".zu-sup-gratitude p{margin:5px 0 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      ".zu-sup-rule{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 10px}" +
+      ".zu-sup-listhead strong{font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-sup-metarow{display:flex;align-items:center;gap:8px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-sup-refresh{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer;border:1px solid transparent;background:none;flex:0 0 auto}" +
+      ".zu-sup-refresh:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-sup-refresh:disabled{opacity:.5;cursor:default}" +
+      ".zu-sup-refresh svg{width:14px;height:14px}" +
+      ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 10px;line-height:1.5}" +
+      ".zu-sup-status-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      ".zu-sup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 12px;margin:3px 0 14px}" +
+      ".zu-sup-person{display:flex;align-items:center;gap:8px;min-width:0}" +
+      ".zu-sup-avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
+      ".zu-sup-avatar svg{width:14px;height:14px}" +
+      ".zu-sup-text{min-width:0}" +
+      ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
+      ".zu-sup-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:29px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);border:1px solid transparent;border-radius:6px;cursor:pointer;background:none}" +
+      ".zu-sup-more:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-sup-filter{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}" +
+      ".zu-sup-filter input,.zu-sup-filter select{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:6px;padding:6px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);min-height:31px;min-width:0}" +
+      ".zu-sup-filter input{flex:1 1 110px}" +
+      ".zu-sup-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin:10px 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+      ".zu-sup-pg{display:inline-flex;align-items:center;justify-content:center;min-height:29px;padding:3px 10px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
+      ".zu-sup-pg:disabled{opacity:.5;cursor:default}" +
+      ".zu-sup-statebox{text-align:center;padding:22px 10px 26px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.65;font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-sup-statebox svg{display:block;margin:0 auto;width:22px;height:22px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      ".zu-sup-statebox strong{display:block;margin:5px 0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zu-sup-retry{margin-top:10px;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
+      ".zu-sup-retry:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-sup-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 0;margin-top:auto;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-sup-foot small{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:7px;padding:7px 10px;min-height:32px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer}" +
+      ".zu-sup-cta:hover{border-color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      /* 二维码弹窗底部的名单互切入口行（v685）：单层互切（名单弹窗内另有对应回入口） */
+      ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
+      ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
+      ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      "@media (max-width:460px){.zu-sup-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.zu-sup-ov .zu-mp-modal{padding:16px}.zu-sup-cta{width:100%}}" +
+      "@media (max-width:340px){.zu-sup-grid{grid-template-columns:1fr}}" +
+      /* 网格断点按弹窗实测宽度（specs §1「按可用内容宽度实际测量」）：@container 命中 461–549px 视口带
+       * （弹窗 <460px 但视口媒体查询够不着的区间）；支持的宿主由后者覆盖 @media 的列数，旧宿主回落 @media。 */
+      "@container (max-width:460px){.zu-sup-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}" +
+      "@container (max-width:340px){.zu-sup-grid{grid-template-columns:1fr}}" +
+      /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
+       * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
+      ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn{color:#946200}" +
+      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */
       ".zu-sub{cursor:pointer}" +
@@ -3526,7 +3585,7 @@
       L("数据库统计：只读本地用量库（默认 ~/.zcode/cli/db/db.sqlite，跟随宿主 dataBaseDir 迁移），请求完成后入库；总 token 为输入加输出，缓存已含在输入中，思考已含在输出中。", "Database statistics: read-only from the local usage database (default ~/.zcode/cli/db/db.sqlite; follows the host dataBaseDir migration), written after requests complete. Total tokens = input + output; cache is included in input and thinking in output.") + '</div><div class="pnote">' +
       L("生成速度：只读渲染器状态桥在生成时按字符增量估算，完成后切换为真实速度；桥不可用时回退数据库最近有效段。", "Generation speed: the read-only renderer bridge estimates from text deltas while running and uses actual speed after completion; without the bridge it falls back to the latest valid database segment.") + '</div><div class="pnote">' +
       L("提示词增强：主动增强或测试时会向相应供应商发送草稿，可能消耗额度或产生费用。", "Prompt enhancement: running an enhancement or a test sends the draft to the relevant provider and may use quota or incur charges.") + '</div><div class="pnote">' +
-      L("联网边界：额度源查询对应账号的套餐或余额接口；插件更新可联网下载代码与读取发布日志（源码渠道为注册仓库的同号 Release 参考），「联系与支持」弹窗的二维码为插件内置资源，展示不联网。额度不是本地 token 统计推算值。SSH 数据查询使用已配置通道。开启移动端统计推送后，数据经宿主官方中继转发；载荷无端到端加密（E2EE），服务器可见当前会话 ID 与数值统计（含今日合计、项目聚合，可能包含其他会话贡献），不含正文、工作区路径或凭据。该开关仅控制插件统计推送，不影响宿主远控。", "Network boundaries: quota sources query account plan/balance endpoints; plugin updates can download code and read release notes (source channels read the registered repo's same-version release as reference); the Contact & Support dialog uses QR codes bundled with the plugin — displaying them never touches the network. Quota is not inferred from local token usage. SSH statistics use configured connections. When mobile statistics push is enabled, data passes through the host's official relay without end-to-end encryption (E2EE); the server can see the current session ID and numerical statistics (including today's total and project aggregates, which may include contributions from other sessions), but no message content, workspace paths or credentials. This switch controls only the plugin's statistics push and does not affect the host's remote control.") + '</div><div class="pnote">' +
+      L("联网边界：额度源查询对应账号的套餐或余额接口；插件更新可联网下载代码与读取发布日志（源码渠道为注册仓库的同号 Release 参考），「联系与支持」弹窗的二维码为插件内置资源，展示不联网。鸣谢与支持名单为按需读取的公开静态快照（仅打开名单时请求，不上传统计）。额度不是本地 token 统计推算值。SSH 数据查询使用已配置通道。开启移动端统计推送后，数据经宿主官方中继转发；载荷无端到端加密（E2EE），服务器可见当前会话 ID 与数值统计（含今日合计、项目聚合，可能包含其他会话贡献），不含正文、工作区路径或凭据。该开关仅控制插件统计推送，不影响宿主远控。", "Network boundaries: quota sources query account plan/balance endpoints; plugin updates can download code and read release notes (source channels read the registered repo's same-version release as reference); the Contact & Support dialog uses QR codes bundled with the plugin — displaying them never touches the network. The Supporters list is a public static snapshot fetched on demand (only when the list is opened) and no statistics are uploaded. Quota is not inferred from local token usage. SSH statistics use configured connections. When mobile statistics push is enabled, data passes through the host's official relay without end-to-end encryption (E2EE); the server can see the current session ID and numerical statistics (including today's total and project aggregates, which may include contributions from other sessions), but no message content, workspace paths or credentials. This switch controls only the plugin's statistics push and does not affect the host's remote control.") + '</div><div class="pnote">' +
       '</div><div class="zu-credits-title">' + L("上游开源项目与灵感致谢", "Upstream open-source projects & inspiration credits") + '</div><div class="zu-credits-grid">' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/xhwxt/zcode-token-usage-statusbar" href="https://github.com/xhwxt/zcode-token-usage-statusbar" title="xhwxt/zcode-token-usage-statusbar — MIT · 本项目上游"><span class="zu-credit-top"><span class="zu-credit-name">xhwxt/zcode-token-usage-statusbar</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ' + L("本项目上游源码", "Upstream source of this project") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/ck-ys/zcode-lagfix" href="https://github.com/ck-ys/zcode-lagfix" title="ck-ys/zcode-lagfix — MIT · ck-ys"><span class="zu-credit-top"><span class="zu-credit-name">ck-ys/zcode-lagfix</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ck-ys</span></a>' +
@@ -3542,6 +3601,9 @@
       '<span class="zu-settings-foot-spacer" aria-hidden="true"></span>' +
       '<span class="zu-settings-feedback-status" role="status" aria-live="polite"></span>' +
       '<button type="button" class="zu-settings-contact">' + L("联系与支持", "Contact & Support") + '</button>' +
+      /* 鸣谢与支持（v685）：移动远控页不渲染（TEST-MATRIX IPC02「非支持 capability 不暴露不可用控制」；
+       * 桌面旧主进程仍渲染入口、点开走 UNAVAILABLE 视图）。行级 mobileMode 门与 v583 分区隐藏同款。 */
+      ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<button type="button" class="zu-settings-supporters">' + (typeof zuIcon === "function" ? zuIcon("heart", 13) : "") + L("鸣谢与支持", "Supporters") + '</button>') +
       '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
       panel.querySelectorAll('input[name=zu-lang]').forEach(function (r) {
         r.checked = state.lang === r.value;

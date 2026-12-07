@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "updatedAt": "2026-12-07T13:00:00Z",
+  "supporters": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "anonymous": false,
+      "name": "a",
+      "month": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "anonymous": false,
+      "name": "b",
+      "month": null
+    }
+  ]
+}
