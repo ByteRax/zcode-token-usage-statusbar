@@ -28,6 +28,12 @@ class PEl {
     this.scrollTop = 0;
     this.focusCount = 0;
     this._text = '';
+    if (this.tag === 'canvas') {   /* v671 预览轮播：只有 canvas 挂 2d 桩（真 DOM 非 canvas 无此方法） */
+      this.getContext = function (kind) {
+        this.__ctx = this.__ctx || { canvas: this, clears: 0, clearRect() { this.clears++; }, setTransform() {} };
+        return kind === '2d' ? this.__ctx : null;
+      };
+    }
     this._opts = [];   // select 的选项缓存（children 之外的便捷读取）
     const self = this;
     this.style = { setProperty(k, v) { this['$' + k] = v; } };
