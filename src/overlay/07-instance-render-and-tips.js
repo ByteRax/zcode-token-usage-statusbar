@@ -179,9 +179,22 @@
       for (var i = 0; i < rows.length; i++) { m[rows[i][0]] = rows[i]; m[rows[i][1]] = rows[i]; }
       return function (lab) { var r = m[lab]; return r ? L(r[2], r[3]) : lab; };
     })();
+    /* v683 子代理并行数：zuBarSpeedView 的 activeCount（子代理速率桥 count）守卫读取，
+     * 非子代理视图/缺字段/非有限值一律 0（不足 2 也不显示）。条面图标角标与精简 chip 上标共用这一出口。 */
+    function zuSpeedSubCnt(view) {
+      return view && view.kind === "subagent" && typeof view.activeCount === "number" && isFinite(view.activeCount) && view.activeCount >= 2 ? view.activeCount : 0;
+    }
+    /* v683 相位签名：角标个数进签名——08 原地更新同相位只重写面（图标不动），并行数 2→3/3→2
+     * 必须让签名失配、走既有「整格重写」链才换角标。07 render 与 08 updateLive 同用本函数，
+     * 两处签名口径必须一致。 */
+    function zuSpeedPhaseSig(view) {
+      var phase = view && view.phase ? view.phase : "";
+      var cnt = zuSpeedSubCnt(view);
+      return cnt ? phase + "#" + cnt : phase;
+    }
     function zuSpeedFace(view, autoWidth) {
       if (!view) return null;
-      var k = view.kind, lab = "", val = "", unit = "", glue = false, unitGlue = false;
+      var k = view.kind, lab = "", val = "", unit = "", glue = false, unitGlue = false, faceSubSup = 0;
       if (k === "subagent") {
         /* v461（用户规格「代理 28.8 t/s 改为 子·X」）+ v485（用户规格「展示得下的时候不要隐藏 t/s」）：
          * 子代理面 = 标签 + 贴紧的数值；固定宽 6.6em 里放得下就带单位（实机 CDP 量宽）：
@@ -194,6 +207,11 @@
         if (val && (autoWidth || val.length < 6)) { unit = "t/s"; unitGlue = true; }   // 单位贴紧（zu-sp-unit-glue）：chip 恒带；固定宽 ≤5 字符带
         /* 点沿用 v461 长度制（<6 带点）；唯一例外=固定宽里 5 字符带点与单位放不下，点让位给单位 */
         lab = (val.length < 6 && !(!autoWidth && val.length === 5)) ? L("子·", "Ag·") : L("子", "A");
+        /* v683（用户规格「多个子代理的速度是叠加的，用户看起来会以为是一个的速度」）：精简 chip
+         * （autoWidth、无图标）的并行数作上标跟在「子」后——chip 按内容定宽无宽度压力，带个数时
+         * 点让位（「子³」直接表多个）。条面格（固定宽）不进面：5 字符带单位预算仅 3.5px（v485），
+         * 上标进文本会把标签压回省略号，并行数走图标角标（zuSpeedIconHtml）。 */
+        if (autoWidth) { var chipCnt = zuSpeedSubCnt(view); if (chipCnt >= 2) { lab = L("子", "A"); faceSubSup = chipCnt; } }
       } else if (k === "estimate") {
         /* v454：生成中也不带「生成」标签（用户指示），与完成态同面；流光动画区分生成中，aria/tooltip 全称不变 */
         lab = ""; val = zuSpNum(view.speedValue, true); unit = "t/s";
@@ -233,6 +251,7 @@
       var face = { label: lab, value: val, unit: unit, glue: glue };
       if (unitGlue) face.unitGlue = true;   // v485：只有带单位的子代理面带 unitGlue（其余面的对象形状不变）
       if (view.avgFace) face.avg = true;   // v476：只有会话均兜底面带 avg（其余面的对象形状不变）
+      if (faceSubSup >= 2) face.sup = faceSubSup;   // v683：只有带并行数的精简 chip 子代理面带 sup（条面格不带，走图标角标）
       return face;
     }
     /* 速度格稳定占位：格面=标签 + 数值 + 单位三个 span，文案由上方展示模型 zuSpeedFace 从结构化
@@ -246,14 +265,21 @@
       /* v461：子代理面（glue）的标签与数值贴紧——zu-sp-glue 用负外边距抵消 .zu-live 的 gap（06 分片）；
        * v485：子代理面的单位同样贴紧（zu-sp-unit-glue，与标签 glue 同款机制） */
       var glue = !!f.glue;
-      return '<span class="zu-sp-label' + (glue ? " zu-sp-glue" : "") + (f.avg ? " zu-sp-avg" : "") + '">' + ttEsc(f.label) + '</span><span class="zu-sp-val">' + ttEsc(f.value) + '</span>' +
+      return '<span class="zu-sp-label' + (glue ? " zu-sp-glue" : "") + (f.avg ? " zu-sp-avg" : "") + '">' + ttEsc(f.label) +
+        (f.sup ? '<sup class="zu-sp-sup">' + f.sup + '</sup>' : "") +   // v683：精简 chip 的并行数上标（.zu-sp-sup，06 分片）
+        '</span><span class="zu-sp-val">' + ttEsc(f.value) + '</span>' +
         (f.unit ? '<span class="zu-sp-unit dim' + (f.unitGlue ? " zu-sp-unit-glue" : "") + '">' + ttEsc(f.unit) + '</span>' : "");
     }
-    /* 速度格图标：思考=动效脑、工具=扳手、其余相位=闪电。07 整条渲染与 08 原地换图标共用同一出口。 */
-    function zuSpeedIconHtml(phase) {
-      return phase === "thinking" ? zuIcoThinking()
+    /* 速度格图标：思考=动效脑、工具=扳手、其余相位=闪电。07 整条渲染与 08 原地换图标共用同一出口。
+     * v683：并行 ≥2 的子代理面在图标右上角挂数字角标（.zu-siw 相对包裹 + .zu-si-cnt 绝对定位，
+     * 样式在 06 分片）——不占格面文本宽度（5 字符带单位预算仅 3.5px，文本上标必裁）；角标
+     * aria-hidden，数量在全称（aria-label/data-zu-full 的 ×N）里已有，不重复播报。 */
+    function zuSpeedIconHtml(phase, cnt) {
+      var svg = phase === "thinking" ? zuIcoThinking()
         : phase === "tool" ? ico('<path d="M14.5 2.5a6 6 0 0 0-5.6 8.1L3.3 16.2a3.2 3.2 0 0 0 4.5 4.5l5.6-5.6a6 6 0 0 0 8.1-5.6l-4.1 3-3.8-3.8 3-4.1a6 6 0 0 0-2.1-2.1z"/>')
         : ico('<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>');
+      if (cnt >= 2) return '<span class="zu-siw">' + svg + '<span class="zu-si-cnt" aria-hidden="true">' + cnt + '</span></span>';
+      return svg;
     }
     /* 速度格全称：aria-label 供读屏（格面精简/省略时仍得全文），data-zu-full 供「···」菜单显示完整状态词。
      * 两处来源不同：aria-label 取展示视图（与格面同节奏，高频速度更新不触发重复播报）；
@@ -2801,9 +2827,9 @@
       var speedView = typeof zuSpDispPick === "function" ? zuSpDispPick(speedRaw, Date.now()) : speedRaw;
       if (speedView) {
         liveKindCur = "live";
-        livePhaseCur = speedView.phase || "";
+        livePhaseCur = zuSpeedPhaseSig(speedView);   // v683：带角标个数的签名（与 08 updateLive 同口径）
         liveIconCur = speedView.phase === "thinking" ? "think" : speedView.phase === "tool" ? "tool" : speedView.phase ? "generate" : "bolt";
-        it(zuSpeedIconHtml(speedView.phase) +
+        it(zuSpeedIconHtml(speedView.phase, zuSpeedSubCnt(speedView)) +
           '<span class="zu-live ' + speedView.cls + (speedView.word ? " zu-shimmer" : "") + (speedView.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(speedView) + "</span>",
           buildLiveTip(speedRaw), "zu-speed", zuSpeedCellAttrs(speedView.text, speedRaw && speedRaw.text));
       } else if ((sessAvg || dbTps) && isFinite(sessAvg || dbTps) && (sessAvg || dbTps) > 0) {
