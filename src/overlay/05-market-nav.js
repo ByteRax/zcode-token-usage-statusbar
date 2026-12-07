@@ -5,8 +5,10 @@
    * 按钮只借类名/结构与悬停态，剥宿主身份属性（data-testid / data-extension-* / id，防宿主
    * 选择器/集合误认，v486 同款纪律），图标 zuIcon("activity")（清单声明的 lucide 名，ZU_ICONS
    * 现有条目）、文案 L()、代际属性随节点（热重载旧代残留可识别替换）。
-   * 点击复用行情芯片同款通道 requestHostAction("nativeContext","open-ext-view",{viewId:"market"})
-   * （11 分片芯片同款；视图仍开在侧边面板，主桥与扩展宿主白名单已放行），壳缺席记 FATAL 不抛。
+   * 点击 v681 直开优先：fiber 上溯找宿主 onOpenTab 直接递 extension-view 标签描述符（11 分片上下文
+   * 明细同款、产线验证过）——文件链（主进程 1s 取队拍→写 ext-open-request→扩展→宿主）固定成本约 2s，
+   * 用户实测「点开 2 秒才出现容器」；找不到 onOpenTab 才回退行情芯片同款通道
+   * requestHostAction("nativeContext","open-ext-view",{viewId:"market"})，壳缺席记 FATAL 不抛。
    * 门控=state.marketSettings.config 的 market_enabled && market_nav_enabled（与行情扩展
    * applySlotVisibility 同口径）；渲染端尚无配置数据（未收到 get/推送）按清单默认显示。
    * 远控页（mobileMode）无宿主侧栏：boot 早退、sync 摘除本代节点。
@@ -38,9 +40,42 @@
     if (!c || typeof c !== "object") return true;
     return c.market_enabled !== false && c.market_nav_enabled !== false;
   }
+  /* v681 直开优先：文件链（主进程 1s 取队拍→写 ext-open-request→扩展→宿主）固定成本约 2s＝用户实测
+   * 「点开 2 秒才出现容器」。改为渲染端 fiber 上溯找宿主 onOpenTab（11 分片上下文明细同款、已在产线
+   * 验证）直接递标签描述符开视图，毫秒级；找不到才回退 open-ext-view 文件链。视图 id 用清单里的
+   * 全 viewId（plugId + "/market"，plugId 从锚点 data-extension-item 去掉 "/insights" 尾段取）。 */
   function zuMktNavOpen() {
+    try {
+      var anchor = document.querySelector(ZU_MKT_NAV_ANCHOR_SEL);
+      var itemAttr = anchor ? String(anchor.getAttribute("data-extension-item") || "") : "";
+      var slash = itemAttr.lastIndexOf("/");
+      var plugId = slash > 0 ? itemAttr.slice(0, slash) : "";
+      if (plugId) {
+        var startEl = anchor || document.body;
+        var ks = Object.keys(startEl), fk = "";
+        for (var fi = 0; fi < ks.length; fi++) {
+          if (ks[fi].indexOf("__reactFiber$") === 0) { fk = ks[fi]; break; }
+        }
+        var f = fk ? startEl[fk] : null, depth = 0;
+        while (f && depth++ < 220) {
+          var mp = f.memoizedProps;
+          if (mp && typeof mp === "object" && typeof mp.onOpenTab === "function") {
+            var fullViewId = plugId + "/market";
+            mp.onOpenTab({
+              id: "extension-view:" + fullViewId,
+              type: "extension-view",
+              viewId: fullViewId,
+              title: { "zh-CN": "市场行情", "en-US": "Market" },
+              icon: "activity"
+            });
+            return;
+          }
+          f = f.return;
+        }
+      }
+    } catch (eDirect) { }
     if (typeof requestHostAction !== "function") { zuMktNavFails(); return; }
-    requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });
+    requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });   // 兜底文件链（11 分片芯片同款）
   }
   function zuMktNavBuild(anchor) {
     if (!anchor || typeof anchor.cloneNode !== "function") return null;

@@ -167,6 +167,10 @@ function makeCtx(opts) {
     body: sb.body,
     createElement(t) { return new FakeEl(t); },
     createTextNode(s) { const n = new FakeEl('#text'); n.textContent = s; return n; },
+    querySelector(sel) {
+      if (sel === ANCHOR_SEL) return sb.anchor;   // v681 直开：fiber 上溯从锚点起步
+      throw new Error('unexpected document.querySelector: ' + sel);
+    },
     querySelectorAll(sel) {
       if (sel === ANCHOR_SEL || sel === '[' + ATTR + ']') return sb.body.querySelectorAll(sel);
       throw new Error('unexpected document.querySelectorAll: ' + sel);
@@ -244,7 +248,21 @@ test('开关门控：market_enabled=false 不注入；已注入的节点隐藏�
   assert.equal(mine(ctx)[0].style.display, '', '配置重开=恢复显示');
 });
 
-test('点击走 open-ext-view 通道打开 market 视图（与行情芯片同款）', () => {
+test('v681 直开：锚点 fiber 上有宿主 onOpenTab 时直接递 extension-view 描述符（不走文件链）', () => {
+  const ctx = makeCtx();
+  ctx.zuMktNavSync();
+  const opened = [];
+  ctx.anchor['__reactFiber$t1'] = { memoizedProps: { onOpenTab: (tab) => opened.push(tab) }, return: null };
+  mine(ctx)[0].click();
+  assert.equal(ctx.calls.length, 0, '直开命中：不落 open-ext-view 文件链');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].type, 'extension-view');
+  assert.equal(opened[0].viewId, 'zcode-token-usage-statusbar@zusage-marketplace/market');
+  assert.equal(opened[0].id, 'extension-view:zcode-token-usage-statusbar@zusage-marketplace/market');
+  delete ctx.anchor['__reactFiber$t1'];
+});
+
+test('点击无 fiber 时走 open-ext-view 通道兜底（与行情芯片同款）', () => {
   const ctx = makeCtx();
   ctx.zuMktNavSync();
   mine(ctx)[0].click();
