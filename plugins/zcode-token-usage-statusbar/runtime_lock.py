@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 _MKSTEMP_ATTEMPTS = 16
+_BINARY = getattr(os, "O_BINARY", 0)   # Windows 上 CRT 文本／二进制模式的开关；POSIX 没有这个标志位（取 0）
 
 
 def bounded_mkstemp(prefix, dir=None, suffix=""):
@@ -26,12 +27,15 @@ def bounded_mkstemp(prefix, dir=None, suffix=""):
     Windows 的 2^31-1，等于无限挂起（issue #360）；新形态（3.13.13+ 与 3.14.4+）
     自限 TMP_MAX=20 不再挂起、受保护目录上最终仍原样抛 PermissionError，但仍有
     20 次无谓重试且行为跨版本不一致。os.open 的单次失败是快错：只有
-    FileExistsError（随机名碰撞）才换名重试，至多 _MKSTEMP_ATTEMPTS 次。"""
+    FileExistsError（随机名碰撞）才换名重试，至多 _MKSTEMP_ATTEMPTS 次。
+    返回的 fd 与 tempfile.mkstemp 一样是二进制的：Windows 上 os.open 缺省走 CRT
+    文本模式，裸 os.write 会把每个 LF 翻成 CRLF，经它落盘的 UTF-16（schtasks
+    任务 XML）从第一个换行起错位。"""
     directory = os.fspath(dir) if dir is not None else tempfile.gettempdir()
     for _ in range(_MKSTEMP_ATTEMPTS):
         name = os.path.join(directory, prefix + os.urandom(8).hex() + suffix)
         try:
-            return os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), name
+            return os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | _BINARY, 0o600), name
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "No usable temporary file name found")
