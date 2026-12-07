@@ -157,10 +157,10 @@ test('v638 session tip: request group rows (tools/retries/code changes), models 
   assert.doesNotMatch(ext, /代码变更/, '无 d.code 不渲染');
   const withCode = noStyle(render(sessionFixture({}, { code: { add: 120, del: 30, files: 4 } })));
   assert.match(extOf(withCode), /<div class="zu-ext-tile" title="\+120 \/ -30"><div class="zu-ext-tl">代码变更<\/div><div class="zu-ext-tv">\+120 \/ -30（4 文件）<\/div><\/div>/);
-  assert.match(raw, /zu-turn-models/, '模型表在独立滚动区');
+  assert.match(raw, /zu-mrank/, 'v670 模型排行容器（无独立滚动区，折叠+展开承载）');
   const noModels = noStyle(render(sessionFixture({ models: [] })));
   /* v661 扩展区表格复用 zu-stat-table 基类——空表断言改钉模型区独有类 */
-assert.doesNotMatch(noModels, /zu-pj-mhead|zu-turn-models|zu-model-rank/, '无模型不渲染空表');
+assert.doesNotMatch(noModels, /zu-mrank|zu-mr-row/, '无模型不渲染空排行');
   assert.match(noModels, /暂无模型明细/, '空态由分析壳占位说明承载');
   assert.doesNotMatch(metaOf(noModels), /个模型/, '空数组不当 0（价表失败降级形态）');
   // 旧快照耗时字段缺失：性能组只剩重查询指引行（不伪造 0s），速度仍显 —
@@ -178,8 +178,8 @@ test('v638 session tip: first open is detail-only analysis with zero chart DOM (
   const body = noStyle(render(sessionFixture()));
   assert.doesNotMatch(body, /<canvas/, 'T22: 首次打开零 canvas');
   assert.doesNotMatch(body, /zu-chart-section/, 'rank/trend 未选时不挂 chart 分片');
-  assert.match(body, /<span class="zu-ana-title">模型分析<\/span>/);
-  assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 1, '夹具无图表能力时仅明细一个 tab');
+  assert.doesNotMatch(body, /zu-ana-title|模型分析/, '分析壳头部不渲染标题文字');
+  assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 0, '夹具无图表能力：单页签按钮不渲染（死按钮）');
 });
 
 test('v300 session tip: cost gating collapses fee everywhere; locale stable', () => {

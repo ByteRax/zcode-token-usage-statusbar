@@ -186,23 +186,28 @@ function harness({ costLS = null, kmbLS = null, lang = 'zh' } = {}) {
     window.__zuDrawTip(tip, false);
     return tip.firstChild.innerHTML;
   }
-  function clickMore(html) {
+  /* v670：模型排行展开按钮 .zu-mr-more 由 07 分片 statRankActivate 承接——向全部
+   * pointerdown 监听派发（生产同款，其余 handler 对不匹配目标空转），行数经重绘核数 */
+  function clickMore(src) {
     const tip = tipRoot();
     if (!tip.children.length) {
       const tbody = new Element('div'); tbody.className = 'tbody';
       tip.appendChild(tbody);
     }
-    const key = html.match(/data-key="([^"]+)"/)[1];
-    const rowsEl = new Element(); rowsEl.setAttribute('data-zu-pj-rows', '1');
-    const rootEl = new Element(); rootEl.queries.set('[data-zu-pj-rows]', rowsEl);
-    const pjBtn = new Element('button');
-    pjBtn.setAttribute('data-key', key);
-    pjBtn.closest = sel => (sel === '.zu-project-tip' ? rootEl : null);
-    const fakeTarget = { closest: sel => (sel === '.zu-pj-more' ? pjBtn : null) };
-    tip.listeners.get('click')[0]({ target: fakeTarget, stopPropagation() {} });
-    return { rowsEl, pjBtn };
+    src = src || 'pj:cur:models';
+    const btn = new Element('button');
+    btn.setAttribute('data-zu-mr-more', src);
+    /* statRankApply 经 tip.querySelector 取行容器——桩 Element 走 queries 表，预登记 */
+    const rowsEl = new Element();
+    tip.queries.set('[data-zu-mr-rows="' + src + '"]', rowsEl);
+    const fakeTarget = { closest: sel => (sel === '[data-zu-mr-more]' ? btn : null) };
+    tip.listeners.get('pointerdown').forEach(fn => {
+      try { fn({ type: 'pointerdown', target: fakeTarget, button: 0, stopPropagation() {}, preventDefault() {} }); } catch (e) { /* 夹具事件字段不全 */ }
+    });
+    return { pjBtn: btn, rowsEl };
   }
-  return { window, body, inject, tick, boot, buildComposer, payload, tipRoot, tips, store, drawProjectTip, clickMore };
+  function rankRowsOf(html) { return (html.match(/class="zu-mr-row/g) || []).length; }
+  return { window, body, inject, tick, boot, buildComposer, payload, tipRoot, tips, store, drawProjectTip, clickMore, rankRowsOf };
 }
 
 function setup(h) {
@@ -219,28 +224,26 @@ function withProjectModels(h, models, extra) {
 }
 
 
-test('默认 6 项折叠：N=12 显 6 行 + 展开按钮；展开为 12 行；收起恢复；aria 同步；刷新不折回', () => {
+test('v670 排行默认折叠：N=12 显 6 行 + 展开按钮；展开为 12 行；收起恢复；aria 同步；刷新不折回', () => {
   const h = harness(); setup(h);
   const models = Array.from({ length: 12 }, (_, i) => (
     { model: 'pj-m-' + String(12 - i).padStart(2, '0'), requests: 10 - i, total: 9000 - i * 700, cost_usd: 0.5 + i * 0.1 }));
   const firstP = withProjectModels(h, models);
   const html = h.drawProjectTip();
-  const bodyRows = (html.split('data-zu-pj-rows>')[1] || '').match(/<tr(?:\s[^>]*)?>/g) || [];
-  assert.equal(bodyRows.length, 6);
-  /* v638 D03：截断按钮只声称已载入部分——「展开已加载 N 项」，不再把总数标成已加载 */
-  assert.match(html, /展开已加载 12 项/);
+  assert.equal(h.rankRowsOf(html), 6);
+  assert.match(html, /查看全部 12 个模型/);
   assert.match(html, /aria-expanded="false"/);
-  const { rowsEl, pjBtn } = h.clickMore(html);
+  const { pjBtn, rowsEl } = h.clickMore();
   assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
+  assert.equal(h.rankRowsOf(rowsEl.innerHTML), 12, '局部更新重建 12 行');
   assert.match(rowsEl.innerHTML, /pj-m-01/);
   h.window.__zusageUpdate(firstP);   // 同归属数据刷新：重发同一 payload（started 不漂移）
   const htmlOpen = h.drawProjectTip();
   assert.match(htmlOpen, /aria-expanded="true"/, '整卡重建后展开按钮 aria 同步');
-  assert.equal(((htmlOpen.split('data-zu-pj-rows>')[1] || '').match(/<tr(?:\s[^>]*)?>/g) || []).length, 12, '刷新不折回');
-  const { rowsEl: rows2, pjBtn: btn2 } = h.clickMore(htmlOpen);
+  assert.equal(h.rankRowsOf(htmlOpen), 12, '刷新不折回');
+  const { pjBtn: btn2, rowsEl: rows2 } = h.clickMore();
   assert.equal(btn2.getAttribute('aria-expanded'), 'false');
-  assert.equal((rows2.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 6);
+  assert.equal(h.rankRowsOf(rows2.innerHTML), 6, '收起恢复 6 行');
 });
 
 test('N=0/1/6/7 的按钮显隐与降级；排序副本不变异（冻结数组）', () => {
@@ -249,14 +252,14 @@ test('N=0/1/6/7 的按钮显隐与降级；排序副本不变异（冻结数组�
     withProjectModels(h, Array.from({ length: n }, (_, i) => ({ model: 'x' + i, requests: 1, total: (n - i) * 10, cost_usd: 0 })));
     const html = h.drawProjectTip();
     const bare = html.replace(/<style>[\s\S]*?<\/style>/g, '');   // v303 内联 style 含同名选择器文本，先剥
-    assert.equal(/zu-pj-more/.test(bare), hasBtn, 'N=' + n);
-    if (n === 0) assert.doesNotMatch(bare, /zu-pj-table/);
+    assert.equal(/zu-mr-more/.test(bare), hasBtn, 'N=' + n);
+    if (n === 0) assert.doesNotMatch(bare, /zu-mrank/);
   }
   const h = harness(); setup(h);
   const frozen = Object.freeze([{ model: 'b-small', requests: 1, total: 5 }, { model: 'a-big', requests: 2, total: 999 }]);
   withProjectModels(h, frozen);
   /* v303 pname 也带 title（全文可查）——matchAll 收窄到模型名单元格的 title */
-  const order = [...h.drawProjectTip().matchAll(/zu-pj-mname zu-model-fit" title="([^"]+)"/g)].map(m => m[1]);
+  const order = [...h.drawProjectTip().matchAll(/zu-mr-name zu-model-fit" title="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(order, ['a-big', 'b-small']);
   assert.deepEqual(frozen.map(m => m.model), ['b-small', 'a-big']);   // 原数组未被排序修改
 });
@@ -268,14 +271,15 @@ test('费用语义：0 有效、缺失显 —、开关关收 KPI 格与表格费
     { model: 'unpriced', requests: 2, total: 50 },
   ]);
   const html = h.drawProjectTip();
-  assert.ok(html.indexOf('priced') >= 0, 'TBODY: ' + (html.split('data-zu-pj-rows>')[1] || 'NONE').slice(0, 400));
-  // v534 §5：Token 格可带占比薄条（占比分母=卡总量；门控不成立时不渲染）
-  assert.match(html, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="unpriced">unpriced<\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">50(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd" data-l="平均速度">\u2014<\/td><td class="zu-c-cost" data-l="费用">\u2014<\/td>/);
+  assert.ok(html.indexOf('priced') >= 0, 'RANK: ' + (html.split('zu-mrank')[1] || 'NONE').slice(0, 400));
+  // v670：主数值走 fmt（forceKmb 同链）；占比条宽度=原始数值/全模型合计（非格式化串）
+  assert.match(html, /<span class="zu-mr-name zu-model-fit" title="unpriced">unpriced<\/span><span class="zu-mr-val" title="50">50<\/span>/);
+  assert.match(html, /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · —<\/span>/, '缺速度显 —');
   const h2 = harness({ kmbLS: '1' }); setup(h2);
   withProjectModels(h2, [{ model: 'k', requests: 12345, total: 1234567, cost_usd: 1 }]);
   const html2 = h2.drawProjectTip();
-  assert.match(html2, /<td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1.23M(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td>/);        // token 走强制 K/M/B
-  assert.match(html2, /<td class="zu-c-req" data-l="请求次数">1.23万<\/td>/);        // 次数不受 forceKmb 影响（保持万/亿口径）
+  assert.match(html2, /<span class="zu-mr-val" title="1234567">1.23M<\/span>/);   // token 走强制 K/M/B
+  assert.match(html2, /1.23万 次请求/, '次数不受 forceKmb 影响（保持万/亿口径）');
   const h3 = harness({ costLS: '0' }); setup(h3);
   withProjectModels(h3, [{ model: 'k', requests: 1, total: 10, cost_usd: 1 }]);
   const html3 = h3.drawProjectTip();
@@ -288,20 +292,20 @@ test('归属键变化重置展开态；长模型名 title 全文；切其它格�
   const models = Array.from({ length: 8 }, (_, i) => ({ model: 'long-' + i, requests: 1, total: 100 - i, cost_usd: 0 }));
   withProjectModels(h, models);
   h.drawProjectTip();
-  const { pjBtn } = h.clickMore(h.drawProjectTip());
+  const { pjBtn } = h.clickMore();
   assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
   const p2 = h.payload({ withCost: true });
   p2.recent[0].project.started += 999;   // 归属键变化
   p2.recent[0].project.models = models;
   h.window.__zusageUpdate(p2);
   assert.match(h.drawProjectTip(), /aria-expanded="false"/);   // 展开态重置
-  assert.match(h.drawProjectTip(), /title="long-5"/);   // 重置后折叠态：仅前 6 行
+  assert.match(h.drawProjectTip(), /title="long-5"/);   // 重置后折叠态：仅前 6 行（展开态随 owner 复位）
   assert.equal(h.tips().filter(x => String(x).indexOf('zu-project-tip') > 0).length, 1);   // 仅项目格一份
   const p3 = h.payload({ withCost: true });
   delete p3.recent[0].project.models;
   h.window.__zusageUpdate(p3);
   const html3 = h.drawProjectTip();
-  assert.doesNotMatch(html3.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-pj-table/);
+  assert.doesNotMatch(html3.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-mrank/);
   assert.match(html3, /zu-turn-kpis/, 'v303 四行 KPI 容器');
 });
 
@@ -352,88 +356,73 @@ test('双语：en 标题/范围/按钮走 L() 同链；Escape keydown 委托已�
   assert.match(html, /zu-pj-tab[^>]*aria-selected="true"[^>]*>Current</);
   assert.match(html, /zu-pj-tab[^>]*aria-selected="false"[^>]*>All projects</);
   assert.doesNotMatch(html, /zu-pj-scope/, 'v331 范围胶囊已删除');
-  /* v638 D03：展开按钮英文文案同步新截断语义（只展开已载入部分） */
-  assert.match(html, /Expand loaded 8/);
+  /* v670：展开按钮英文文案（无上游截断总数=查看全部） */
+  assert.match(html, /View all 8 models/);
   assert.ok(h.tipRoot().listeners.get('keydown'), 'Escape handler wired on tip');
 });
 
-test('v329: pointerdown 展开模型明细 + 阻止冒泡与默认行为，后续 click 幂等不重复收起', () => {
+test('v670: pointerdown 展开模型排行 + 阻止冒泡与默认行为，后续 click 幂等不重复收起', () => {
   const h = harness(); setup(h);
   const models = Array.from({ length: 12 }, (_, i) => (
     { model: 'pj-m-' + String(12 - i).padStart(2, '0'), requests: 10 - i, total: 9000 - i * 700, cost_usd: 0.5 + i * 0.1 }));
   withProjectModels(h, models);
-  const html = h.drawProjectTip();
+  h.drawProjectTip();
   const tip = h.tipRoot();
-  const key = html.match(/data-key="([^"]+)"/)[1];
-  const rowsEl = new Element(); rowsEl.setAttribute('data-zu-pj-rows', '1');
-  const rootEl = new Element(); rootEl.queries.set('[data-zu-pj-rows]', rowsEl);
-  const pjBtn = new Element('button');
-  pjBtn.setAttribute('data-key', key);
-  pjBtn.closest = sel => (sel === '.zu-project-tip' ? rootEl : null);
-  const fakeTarget = { closest: sel => (sel === '.zu-pj-more' ? pjBtn : null) };
+  const mrBtn = new Element('button');
+  mrBtn.setAttribute('data-zu-mr-more', 'pj:cur:models');
+  const fakeTarget = { closest: sel => (sel === '[data-zu-mr-more]' ? mrBtn : null) };
+  const ev = (type, sp, pd) => ({ type, target: fakeTarget, button: 0, stopPropagation: sp, preventDefault: pd });
 
   let spCalled = false, pdCalled = false;
-  // 1. pointerdown 触发
-  tip.listeners.get('pointerdown')[0]({
-    type: 'pointerdown',
-    target: fakeTarget,
-    stopPropagation: () => { spCalled = true; },
-    preventDefault: () => { pdCalled = true; },
+  // 1. pointerdown 触发（向全部监听派发，其余 handler 对不匹配目标空转）
+  tip.listeners.get('pointerdown').forEach(fn => {
+    try { fn(ev('pointerdown', () => { spCalled = true; }, () => { pdCalled = true; })); } catch (e) { }
   });
   assert.equal(spCalled, true, 'pointerdown 必须 stopPropagation');
   assert.equal(pdCalled, true, 'pointerdown 必须 preventDefault');
-  assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
+  assert.equal(mrBtn.getAttribute('aria-expanded'), 'true');
+  assert.match(String(mrBtn.innerHTML), /收起模型排行/);
 
   // 2. 紧随其后的 click（由指针抬起产生）保持幂等，不翻转回折叠态
-  tip.listeners.get('click')[0]({
-    type: 'click',
-    target: fakeTarget,
-    stopPropagation: () => {},
-    preventDefault: () => {},
+  tip.listeners.get('click').forEach(fn => {
+    try { fn(ev('click', () => {}, () => {})); } catch (e) { }
   });
-  assert.equal(pjBtn.getAttribute('aria-expanded'), 'true', '紧跟 pointerdown 的 click 不得 double-toggle');
-  assert.equal((rowsEl.innerHTML.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12);
+  assert.equal(mrBtn.getAttribute('aria-expanded'), 'true', '紧跟 pointerdown 的 click 不得 double-toggle');
 
-  // 3. mousedown 阻止冒泡与默认行为（防止冒泡至宿主触发失焦）
+  // 3. mousedown 阻止冒泡与默认行为（防止冒泡至宿主触发失焦；项目明细表 .zu-pj-more 链路保留）
+  const pjBtn2 = new Element('button');
+  const fakePj = { closest: sel => (sel === '.zu-pj-more' ? pjBtn2 : null) };
   let mdSp = false, mdPd = false;
-  tip.listeners.get('mousedown')[0]({
-    type: 'mousedown',
-    target: fakeTarget,
-    stopPropagation: () => { mdSp = true; },
-    preventDefault: () => { mdPd = true; },
+  tip.listeners.get('mousedown').forEach(fn => {
+    try { fn({ type: 'mousedown', target: fakePj, stopPropagation: () => { mdSp = true; }, preventDefault: () => { mdPd = true; } }); } catch (e) { }
   });
   assert.equal(mdSp, true, 'mousedown 必须 stopPropagation');
   assert.equal(mdPd, true, 'mousedown 必须 preventDefault');
 });
 
-test('v329: 按住超过 400ms 再松开，click 仍被一次性吞掉，不二次翻转', () => {
+test('v670: 按住超过 400ms 再松开，click 仍被一次性吞掉；无前置 pointerdown 的 click（键盘）正常翻转', () => {
   const h = harness(); setup(h);
   const models = Array.from({ length: 12 }, (_, i) => (
     { model: 'pj-m-' + String(12 - i).padStart(2, '0'), requests: 10 - i, total: 9000 - i * 700, cost_usd: 0.5 + i * 0.1 }));
   withProjectModels(h, models);
-  const html = h.drawProjectTip();
+  h.drawProjectTip();
   const tip = h.tipRoot();
-  const key = html.match(/data-key="([^"]+)"/)[1];
-  const rowsEl = new Element(); rowsEl.setAttribute('data-zu-pj-rows', '1');
-  const rootEl = new Element(); rootEl.queries.set('[data-zu-pj-rows]', rowsEl);
-  const pjBtn = new Element('button');
-  pjBtn.setAttribute('data-key', key);
-  pjBtn.closest = sel => (sel === '.zu-project-tip' ? rootEl : null);
-  const fakeTarget = { closest: sel => (sel === '.zu-pj-more' ? pjBtn : null) };
-  const ev = type => ({ type, target: fakeTarget, stopPropagation: () => {}, preventDefault: () => {} });
+  const mrBtn = new Element('button');
+  mrBtn.setAttribute('data-zu-mr-more', 'pj:cur:models');
+  const fakeTarget = { closest: sel => (sel === '[data-zu-mr-more]' ? mrBtn : null) };
+  const ev = type => ({ type, target: fakeTarget, button: 0, stopPropagation() {}, preventDefault() {} });
   const realNow = Date.now;
   let t = realNow();
   Date.now = () => t;
   try {
-    tip.listeners.get('pointerdown')[0](ev('pointerdown'));
-    assert.equal(pjBtn.getAttribute('aria-expanded'), 'true');
+    tip.listeners.get('pointerdown').forEach(fn => { try { fn(ev('pointerdown')); } catch (e) { } });
+    assert.equal(mrBtn.getAttribute('aria-expanded'), 'true');
     t += 900;   // 按住 900ms 再松开
-    tip.listeners.get('click')[0](ev('click'));
-    assert.equal(pjBtn.getAttribute('aria-expanded'), 'true', '长按后的 click 不得把刚展开的明细收回');
-    // 无前置 pointerdown 的 click（键盘 Enter）仍正常翻转
-    tip.listeners.get('click')[0](ev('click'));
-    assert.equal(pjBtn.getAttribute('aria-expanded'), 'false', '键盘 click 正常切换');
+    tip.listeners.get('click').forEach(fn => { try { fn(ev('click')); } catch (e) { } });
+    assert.equal(mrBtn.getAttribute('aria-expanded'), 'true', '长按后的 click 不得把刚展开的排行收回');
+    // 无前置 pointerdown 的 click（键盘 Enter 合成）仍正常翻转
+    tip.listeners.get('click').forEach(fn => { try { fn(ev('click')); } catch (e) { } });
+    assert.equal(mrBtn.getAttribute('aria-expanded'), 'false', '键盘 click 正常切换');
   } finally { Date.now = realNow; }
 });
 
@@ -592,7 +581,7 @@ test('v638 分析单区两视图各自展开（整卡重建核数）+ 切范围�
   const models = Array.from({ length: 12 }, (_, i) => (
     { model: 'm-' + String(12 - i).padStart(2, '0'), requests: 1, total: 8000 - i * 500, cost_usd: 1 }));
   const projRowsOf = html => (((html.split('data-zu-pj-projects>')[1] || '').split('</table>')[0]).match(/<tr(?:\s[^>]*)?>/g) || []).length;
-  const modelRowsOf = html => (((html.split('data-zu-pj-rows>')[1] || '').split('</table>')[0]).match(/<tr(?:\s[^>]*)?>/g) || []).length;
+  const modelRowsOf = html => (html.match(/class="zu-mr-row/g) || []).length;   // v670 模型排行行
   const bare = html => html.replace(/<style>[\s\S]*?<\/style>/g, '');
 
   /* Projects 视图（默认）：项目明细 5 行 → 展开 8 → 重建保持 → 切范围重置回 5 */
@@ -618,16 +607,27 @@ test('v638 分析单区两视图各自展开（整卡重建核数）+ 切范围�
   /* v642.2：非图表环境子 Tab 收敛（F-R2-05）——偏好生效以视图内容断言（模型表在场、
    * 项目表不在场），不再锚定被收敛掉的子 Tab 标记 */
   const modelsHtml2 = bare(h2.tipRoot().firstChild.innerHTML);
-  assert.ok(modelsHtml2.indexOf('data-zu-pj-rows') >= 0 && modelsHtml2.indexOf('data-zu-pj-projects') < 0,
-    '偏好生效进入 Models 视图（模型明细表在场、项目明细表不在场）');
-  assert.equal(modelRowsOf(bare(h2.tipRoot().firstChild.innerHTML)), 6, '默认前 6 行');
-  const rModel = clickMoreKind(h2, undefined);
-  assert.equal(rModel.btn.getAttribute('aria-expanded'), 'true');
+  assert.ok(modelsHtml2.indexOf('zu-mrank') >= 0 && modelsHtml2.indexOf('data-zu-pj-projects') < 0,
+    '偏好生效进入 Models 视图（模型排行在场、项目明细表不在场）');
+  assert.equal(modelRowsOf(modelsHtml2), 6, '默认前 6 行');
+  /* v670：模型排行展开经 statRankActivate（zu-mr-more）局部重建 */
+  const mrBtn = new Element('button');
+  mrBtn.setAttribute('data-zu-mr-more', 'pj:all:models');
+  const mrRows = new Element();
+  h2.tipRoot().queries.set('[data-zu-mr-rows="pj:all:models"]', mrRows);
+  const fakeMr = { closest: sel => (sel === '[data-zu-mr-more]' ? mrBtn : null) };
+  h2.tipRoot().listeners.get('pointerdown').forEach(fn => {
+    try { fn({ type: 'pointerdown', target: fakeMr, button: 0, stopPropagation() {}, preventDefault() {} }); } catch (e) { }
+  });
+  assert.equal(mrBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(h2.rankRowsOf(mrRows.innerHTML), 12, '局部更新重建 12 行');
   h2.window.__zusageUpdate(p02);
-  assert.equal(modelRowsOf(bare(h2.drawProjectTip())), 12, '整卡重建后模型明细展开保持');
+  assert.equal(modelRowsOf(bare(h2.drawProjectTip())), 12, '整卡重建后模型排行展开保持');
   clickTab(h2, 'cur');
   clickTab(h2, 'all');
-  assert.equal(modelRowsOf(bare(h2.tipRoot().firstChild.innerHTML)), 12, '切范围保留模型明细展开');
+  /* v670：展开态按数据源分键（pj:all:models 独立保存），切范围往返后回到 all 仍保持展开
+   * （与旧 projTipExpanded 的「切范围保留」口径一致；选中态才按范围切换清理） */
+  assert.equal(modelRowsOf(bare(h2.tipRoot().firstChild.innerHTML)), 12, '切范围往返保留 all 范围的展开态');
 });
 
 test('v331 缺 all_projects 字段：全部项目显「暂不可用」，切回当前项目正常；归属键变化重置范围', () => {
@@ -727,6 +727,11 @@ test('v638 元信息项目桶数（仅全部项目模式）：计数用 projects
   h.window.__zusageUpdate(p1);
   bare = h.drawProjectTip().replace(/<style>[\s\S]*?<\/style>/g, '');
   assert.match(bare, /57 个项目桶/, '截断时显截断前真实数');
+  /* 用户规格（2026-12-07）：表下「在详情查看全部 M 个项目」链接删除——右上角详情入口
+   * 在全部项目模式下已打开 all_projects 详情；展开按钮保留 */
+  assert.match(bare, /展开已加载 8 项/, '展开已加载按钮仍在');
+  assert.doesNotMatch(bare, /在详情查看全部/, '不再渲染详情中心同义链接');
+  assert.doesNotMatch(bare, /data-zu-detailview="projects"/, '不再产出 projects 直跳入口');
   // 费用关：元信息规模段不受费用开关影响
   const h3 = harness({ costLS: '0' }); setup(h3);
   withAllProjects(h3, allProjectsFixture());
@@ -747,10 +752,12 @@ test('v338 源码契约锁：.tbody 视口帽 36px 与展开按钮路径 growUp 
   assert.match(source, /\.zusage-tip-root:has\(\.zu-stat-tip--' \+ variant \+ '\) \.tbody\{box-sizing:border-box\!important;max-height:calc\(100vh - 36px\)\!important/);
   assert.doesNotMatch(source, /\.zusage-tip-root:has\(\.zu-stat-tip--project\) \.tbody\{max-height/, '项目卡不再单列表体帽（v664 起由五变体共享规则承载）');
   assert.match(source, /v664：\.tbody 内滚帽=calc\(100vh - 36px\)——v331 项目卡特例推广到全部统计卡变体/);
-  // 展开按钮两路径接线（VM 中 tipFor 恒空走不到，只能源码锁）：基线采集先于局部更新、growUp 随后
+  // 展开按钮接线（VM 中 tipFor 恒空走不到，只能源码锁）：基线采集先于局部更新、growUp 随后
+  // v670：项目明细表走 applyProjects；模型排行展开在 statRankDoMore（带 GrowUp 分支）
   const calls = source.match(/projTipPositionGrowUp\(tipFor, prevBottom\);/g) || [];
-  assert.equal(calls.length, 2, 'applyModels/applyProjects 两处接线各一次');
-  // 4 = 两处展开接线 + rebuild 条件守卫 + 函数声明行（grep 语义：声明也含 "()"）
+  assert.equal(calls.length, 1, 'applyProjects 一处直呼接线');
+  assert.match(source, /projTipPositionGrowUp\(tipFor, \(typeof projTipPrevBottom/, 'statRankDoMore 的项目卡 GrowUp 分支');
+  // 4 = applyProjects 展开 + rebuild 条件守卫 + statRankDoMore 展开 + 函数声明行
   assert.equal((source.match(/projTipPrevBottom\(\)/g) || []).length, 4,
     '三条路径均在内容变更前采集基线（2 展开 + 1 rebuild 守卫 + 1 声明行）');
 });

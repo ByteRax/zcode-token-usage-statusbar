@@ -1708,8 +1708,10 @@
             var zuMode = mw >= zuIdeal - 32 ? "full" : mw >= 440 ? "compact" : mw >= 360 ? "narrow" : "tiny";
             if (statRoot.getAttribute("data-zu-mode") !== zuMode) {
               statRoot.setAttribute("data-zu-mode", zuMode);
-              /* 档位变化重跑 fit：重建路径 fitModelNames 在模式生效前按旧帽量测过缩 */
-              if ((zuMode === "narrow" || zuMode === "tiny") && typeof fitModelNames === "function") fitModelNames(tip);
+              /* 档位变化一律重跑 fit：首帧 fitModelNames 在模式属性还没写时量过宽度，
+               * 那时首列吃的是变体 100px 帽，模型名被一路缩到 10px 并写成行内 !important；
+               * 之后档位放宽（full 首列 32%）却只有降到 narrow/tiny 才重量，字号就一直小着 */
+              if (typeof fitModelNames === "function") fitModelNames(tip);
             }
           }
         }

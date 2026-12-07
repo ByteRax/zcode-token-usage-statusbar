@@ -87,7 +87,7 @@ const projFixture = () => baseData('standard', {
   },
 });
 
-const modelRows = tip => (tip.match(/<tr><td class="zu-c-name zu-pj-mname zu-model-fit"/g) || []).length;
+const modelRows = tip => (tip.match(/class="zu-mr-row/g) || []).length;   // v670 排行行
 const extHiddenOf = kind => new RegExp('<div class="zu-ins-ext" id="zu-ins-ext-' + kind + '" hidden>');
 
 test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比/范围说明收起；核心与分析区明细保留', () => {
@@ -108,7 +108,7 @@ test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比
   assert.doesNotMatch(raw, /zu-comp-bar|zu-tok-share|title="占总量/, '构成条与占比文字收起');
   /* 详情入口与分析区明细（compact 恒明细、零图表） */
   assert.match(raw, /zu-detail-btn/, '详情入口保留');
-  assert.match(raw, /zu-ana-tab on" data-zu-ana-view="detail"/, '分析区恒明细');
+  assert.doesNotMatch(raw, /zu-ana-tab/, 'compact 恒明细：单页签不渲染死按钮');
   const sess = noStyle(tipOf(ctx, baseData(), 'session'));
   assert.doesNotMatch(sess, /zu-ins-scope|所属项目/, '会话卡范围说明收起');
   assert.match(sess, /次请求/, '会话卡规模段保留');
@@ -118,7 +118,7 @@ test('v638 compact：项目卡模型明细前 3（展开按钮=「展开已加�
   const ctx = mkCtx('compact');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   assert.equal(modelRows(tip), 3, '模型表默认前 3');
-  assert.match(tip, /展开已加载 12 项/, '展开按钮阈值随切片数（D03：不声称已加载总数）');
+  assert.match(tip, /查看全部 12 个模型/, '展开按钮阈值随切片数（v670 排行文案）');
   assert.match(tip, /<div class="zu-ins-ext">/, '项目卡扩展区常驻');
   /* 非法值（残留 garbage）回 standard：切片 6、元信息全段、扩展区默认收起 */
   const bad = mkCtx('garbage');
@@ -138,7 +138,7 @@ test('v638 standard：元信息全段、扩展区默认收起、项目模型表�
   assert.match(raw, /<div class="zu-ins-ext">/, 'standard 档扩展区常驻');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   assert.equal(modelRows(tip), 6, 'standard 项目模型表前 6');
-  assert.match(tip, /zu-ana-tab on" data-zu-ana-view="detail"/, '首次打开恒明细');
+  assert.doesNotMatch(tip, /zu-ana-tab/, '无图表能力恒明细：单页签不渲染死按钮');
   assert.doesNotMatch(tip, /zu-chart-section/, 'T22：概览不挂图表壳');
   assert.equal(ctx.window.__zusagePluginRequests.length, 0, '卡内零查询');
 });

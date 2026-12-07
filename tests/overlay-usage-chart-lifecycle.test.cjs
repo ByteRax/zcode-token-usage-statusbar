@@ -17,6 +17,9 @@ function fixture(kind = 'project') {
   const ctx = vm.createContext({
     window: { __zusagePluginState: { usageChart: true } }, mobileMode: false,
     document: { activeElement: null },
+    /* v670：图表挂载/渲染会读排行选中态做播种——切片不含排行状态区，桩空对象 */
+    statRankPick: {}, projTipModelsSrc: 'pj:cur:models',
+    statRankSrcOfKind(kind) { return kind === 'project' ? 'pj:cur:models' : (kind === 'session' ? 'sess' : kind); },
     state: { cost: true }, projTipScope: 'cur', statDetailData: { turn: { sessionId: 's1', turnId: 't1' }, session: { sessionId: 's1' }, project: { sessionId: 's1', projectId: 'p1', directory: '/project' } },
     raw: { sid: 's1', workspacePath: '/project' }, remote: false,
     statDetailScopeNow() { return ctx.raw; }, statDetailRemoteNow() { return ctx.remote; },

@@ -262,7 +262,7 @@ const GOLD_FORMS = {
     'var(--color-hover,#e5e5e5)',
     'var(--color-hover,rgba(0,0,0,.06))',
     'var(--color-hover,rgba(128,128,128,.12))',
-    'var(--color-hover,rgba(128,128,128,.18))',
+    // .18 写法随 v670 模型表排行段（旧 R 块整行占比条回退）退役——排行条底用 .12 一致写法
     'var(--color-hover,rgba(128,128,128,.2))',
     'var(--color-hover,rgba(255,255,255,.03))',
 'var(--color-hover,rgba(255,255,255,.035))',

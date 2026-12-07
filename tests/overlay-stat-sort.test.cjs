@@ -86,11 +86,11 @@ function tipOf(ctx, data, variant) {
 }
 
 const rowsOf = (tip) => (tip.match(/<tr(?:\s[^>]*)?><td class="zu-c-name[^]*?<\/tr>/g) || []);
-const namesOf = (tip) => rowsOf(tip).map(r => (r.match(/zu-model-fit[^>]*>(?:<div[^>]*>[^]*?<\/div>)?([a-z-]+)</) || [])[1]);
+const namesOf = (tip) => (tip.match(/zu-mr-name zu-model-fit" title="([^"]+)"/g) || []).map(r => (r.match(/title="([^"]+)"/) || [])[1]);   // v670 排行行
 const headOf = (tip, cls) => (tip.match(new RegExp('<th class="' + cls + '"[^>]*>[^<]*')) || [''])[0];
 const stEq = (st, want) => assert.equal(JSON.stringify(st), JSON.stringify(want));
 
-test('v534 §5 原始精度排序、稳定次键、缺失置末（升/降）', () => {
+test('v670 排行 + v534 §5 原始精度排序、稳定次键、缺失置末（升/降）', () => {
   const ctx = mkCtx();
   let tip = tipOf(ctx, baseData(), 'session');
   /* 默认 Token 降序：原始精度 2000000000 > 99999；同值 99999 按名称次键 aaa-mid < zzz-small */
@@ -114,59 +114,55 @@ test('v534 §5 原始精度排序、稳定次键、缺失置末（升/降）', (
   assert.deepEqual(namesOf(tip), ['aaa-mid', 'zzz-small', 'mmm-big'], 'cost 升序 0 有效居首');
 });
 
-test('v534 §5 费用关：费用列与费用排序整体不出现，生效态回默认', () => {
+test('v670 费用关：行内费用段与费用排序选项整体不出现，生效态回默认', () => {
   const ctx = mkCtx({ state: { cost: 0 } });
   ctx.statSortSt.sess = { k: 'cost', dir: 'asc' };   // 费用关后残留态必须失效
   const tip = tipOf(ctx, baseData(), 'session');
-  assert.doesNotMatch(tip, /zu-c-cost/, '费用列不出现');
-  assert.doesNotMatch(tip, /data-zu-sort="cost"/, '无费用排序入口');
+  assert.doesNotMatch(tip, /<option value="cost"/, '无费用排序选项');
+  assert.doesNotMatch(tip.replace(/<style>[\s\S]*?<\/style>/g, ''), /tip-fxq/, '无行内费用说明图标');
   assert.deepEqual(namesOf(tip), ['mmm-big', 'aaa-mid', 'zzz-small'], '费用残留态失效回 Token 默认');
 });
 
-test('v534 §5 aria-sort 三态循环：首次降序→再升序→第三次回默认（Token 恒承载默认态）', () => {
+test('v670 排序控件三态：切指标默认降序→方向切升序→切回 Token（下拉选中态同步）', () => {
   const ctx = mkCtx();
+  const selOf = tip => (tip.match(/<select class="zu-mr-sort"[^>]*>([^]*?)<\/select>/) || [''])[1];
+  const dirOf = tip => (tip.match(/<button type="button" class="zu-mr-dir"[^>]*>([↓↑])</) || [''])[1];
   let tip = tipOf(ctx, baseData(), 'session');
-  assert.match(headOf(tip, 'zu-c-tok'), /aria-sort="descending"/, '默认 Token 降序');
-  assert.match(headOf(tip, 'zu-c-req'), /aria-sort="none"/);
+  assert.match(selOf(tip), /<option value="total" selected>/, '默认 Token');
+  assert.equal(dirOf(tip), '↓', '默认降序');
   const req = { getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') };
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(headOf(tip, 'zu-c-req'), /aria-sort="descending"/, 'requests 首次降序');
-  assert.match(headOf(tip, 'zu-c-tok'), /aria-sort="none"/, 'Token 让位');
-  assert.match(headOf(tip, 'zu-c-req'), /请求次数 ↓$/, '箭头随态');
-  ctx.statSortCommit(req);
+  assert.match(selOf(tip), /<option value="requests" selected>/, 'requests 选中');
+  assert.equal(dirOf(tip), '↓', '首次降序');
+  assert.deepEqual(namesOf(tip), ['zzz-small', 'aaa-mid', 'mmm-big']);
+  ctx.statSortSt.sess = { k: 'requests', dir: 'asc' };   // 方向按钮路径（statRankDoDir 同款落态）
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(headOf(tip, 'zu-c-req'), /aria-sort="ascending"/);
-  assert.match(headOf(tip, 'zu-c-req'), /请求次数 ↑$/);
-  ctx.statSortCommit(req);
+  assert.equal(dirOf(tip), '↑', '升序箭头');
+  assert.deepEqual(namesOf(tip), ['mmm-big', 'aaa-mid', 'zzz-small']);
+  ctx.statSortSt.sess = null;   // 第三次回默认（Token 降序）
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(headOf(tip, 'zu-c-req'), /aria-sort="none"/, '第三次回默认');
-  assert.match(headOf(tip, 'zu-c-tok'), /aria-sort="descending"/, 'Token 回默认降序');
-  assert.match(headOf(tip, 'zu-c-tok'), /Token 用量 ↓$/, '默认箭头文案与 v533 前一致');
+  assert.match(selOf(tip), /<option value="total" selected>/, 'Token 回默认');
+  assert.equal(dirOf(tip), '↓');
+  assert.deepEqual(namesOf(tip), ['mmm-big', 'aaa-mid', 'zzz-small']);
 });
-
-test('v638 表头右侧兜底文案随排序态变化；sortfiller 恒在（工具注记迁扩展区不再挤占表头）', () => {
+test('用户规格（2026-12-07）：「按用量排序」行删除——不再渲染 sortfiller；表头排序与工具注记不受影响', () => {
   const ctx = mkCtx();
   const req = { getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') };
   let tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</, '默认态兜底文案不变且带 sortfiller 标记');
+  assert.doesNotMatch(tip, /data-zu-sortfiller|按用量排序/, '默认态不再渲染兜底文案');
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↓</, '非默认态=按 {列} {↓}');
-  ctx.statSortCommit(req);
-  tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↑</, '升序箭头');
-  ctx.statSortCommit(req);
-  tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</, '回默认恢复');
-  /* v638：工具注记迁扩展区请求组，表头兜底文案与 sortfiller 恒在（旧「注记优先」语义退役） */
+  assert.doesNotMatch(tip, /data-zu-sortfiller|按 请求/, '排序后也不出状态文案');
+  assert.deepEqual(namesOf(tip), ['zzz-small', 'aaa-mid', 'mmm-big'], '排序仍生效（行序变化）');
+  /* v638：工具注记在扩展区请求组，不受本改动影响 */
   const dNote = baseData();
   dNote.session.tool_calls = 2;
-  ctx.statSortCommit(req);
   const tipNote = tipOf(ctx, dNote, 'session');
-  assert.match(tipNote, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↓</, '有注记时兜底文案与 sortfiller 仍在');
+  assert.doesNotMatch(tipNote, /data-zu-sortfiller/, '有注记时也不出兜底文案');
   assert.match(tipNote, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
 });
+
 
 test('v534 §5 pointerdown 先行 + click 同列幂等吞掉；keydown Enter/Space 等价', () => {
   const ctx = mkCtx();
@@ -233,42 +229,25 @@ test('v534 §5 项目卡双 Tab 排序隔离；归属键变化整体复位', () 
   stEq(c4.statSortSt, {}, '归属键变化复位全部排序态');
 });
 
-test('v534-r2 F1：排序原地重建保留表体定位属性，排序后展开/收起行数正确', () => {
+test('v670 排序原地重建：行容器原地刷新、展开态保持、排序点击不重建整卡', () => {
   const ctx = mkCtx();
-  /* 12 模型项目卡（total 乱序给排序留空间）；tip/table 用 stub——重建串与属性因果都在断言里 */
-  const models12 = Array.from({ length: 12 }, (_, i) => ({ model: 'pm-' + (11 - i), requests: 1, total: 100 + i }));
-  ctx.projTipPj = { total: 1200, models: models12 };
-  ctx.projTipKey = 'k1';
-  ctx.projTipExpanded = false;
-  let tblHtml = '<thead></thead><tbody data-zu-pj-rows><tr></tr></tbody>';
-  const tbl = {
-    querySelector(sel) {
-      if (sel === 'tbody') return { getAttribute: k => (k === 'data-zu-pj-rows' && tblHtml.indexOf('data-zu-pj-rows') >= 0) ? '' : null };
-      if (sel.indexOf('th[data-zu-sort=') === 0) return { focus() { } };
-      return null;
-    },
-    set innerHTML(v) { tblHtml = v; },
-    get innerHTML() { return tblHtml; },
-  };
-  ctx.tip = { querySelector: sel => (sel.indexOf('th[data-zu-sortsrc=') === 0) ? { closest: () => tbl } : null };
-  ctx.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'pj:cur:models' : 'requests') });
-  assert.ok(tblHtml.indexOf('<tbody data-zu-pj-rows>') >= 0, '重建 tbody 保留 data-zu-pj-rows（F1 主断言）');
-  assert.ok(tblHtml.indexOf('data-zu-pj-projects') < 0, '不串另一个表的属性');
-  /* 属性在 → projTipApplyModels 找得到表体：排序后展开 12 行 / 收起 6 行；
-   * 若属性丢失（回归 F1 原始缺陷），root.querySelector 返回 null、行数不变 → 红 */
-  let rowsHtml = '';
-  ctx.fitModelNames = () => { };   // 切片不含 02 分片的 fitModelNames，apply 内直呼需桩
-  ctx.tipFor = null;               // 同理：tipFor 声明在 08 分片（apply 尾部 grow-up 分支）
-  const rowsEl = { set innerHTML(v) { rowsHtml = v; } };
-  const root = { querySelector: sel => (sel === '[data-zu-pj-rows]' && tblHtml.indexOf('data-zu-pj-rows') >= 0) ? rowsEl : null };
-  const btn = { getAttribute: () => 'k1', closest: () => root, setAttribute() { }, set innerHTML(v) { void v; } };
-  assert.equal(ctx.projTipApplyModels(btn, true), true);
-  assert.equal((rowsHtml.match(/<tr(?:\s[^>]*)?>/g) || []).length, 12, '排序后展开=全量 12 行');
-  ctx.projTipApplyModels(btn, false);
-  assert.equal((rowsHtml.match(/<tr(?:\s[^>]*)?>/g) || []).length, 6, '排序后收起=前 6 行');
-  assert.deepEqual((rowsHtml.match(/title="pm-\d+"/g) || []).map(v => v.slice(7, -1)).slice(0, 2), ['pm-0', 'pm-1'], '行序=排序态（requests 同值名称次键）');
+  const d = baseData();
+  d.session.models = Array.from({ length: 9 }, (_, i) => (
+    { model: 'm-' + String(9 - i).padStart(2, '0'), requests: 1, total: 900 - i * 100, cost_usd: 0 }));
+  tipOf(ctx, inVM(ctx, d), 'session');   // 构建 statSortCtx['sess']
+  const body = { innerHTML: '' };
+  ctx.tip = { querySelector: sel => (sel === '[data-zu-mr-rows="sess"]' ? body : null) };
+  ctx.statRankExpand.sess = true;   // 预置展开态
+  ctx.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
+  const rows = (body.innerHTML.match(/class="zu-mr-row/g) || []).length;
+  assert.equal(rows, 9, '原地重建保持展开行数（不丢展开态、不重建整卡）');
+  const names = (body.innerHTML.match(/title="(m-\d+)"/g) || []).map(x => x.slice(7, -1));
+  assert.deepEqual(names, ['m-01', 'm-02', 'm-03', 'm-04', 'm-05', 'm-06', 'm-07', 'm-08', 'm-09'], 'requests 同值按名称次键升序');
+  // 无行容器（收起态 tip 已关）时静默返回，状态仍落
+  ctx.tip = { querySelector: () => null };
+  ctx.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
+  stEq(ctx.statSortSt.sess, { k: 'requests', dir: 'asc' }, '无容器时状态照常更新');
 });
-
 test('v534-r2 F2：右/中键 pointerdown 不翻转也不拦默认', () => {
   const ctx = mkCtx();
   const th = { getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') };
@@ -344,9 +323,7 @@ test('v534 §5 排序缓存：同帧重复渲染不重复排序（计数断言�
   assert.equal(ctx.__sorts - n1, 3, '新帧换了数组引用才重排（本轮/会话/今日三表各一次）');
 });
 
-test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧重建；注记在场时照常刷新）', () => {
-  /* 本轮 / 会话累计 / 今日合计三张卡均验证：首次渲染挂 data-zu-sortfiller，
-   * 空闲态点击表头（仅走 statSortCommit → statSortApply，不再调 html(data)）同步刷新右侧文案 */
+test('用户规格（2026-12-07）：三卡、英文与注记在场时都不再渲染排序兜底文案', () => {
   for (const [variant, src] of [['turn', 'turn'], ['session', 'sess'], ['today', 'today']]) {
     const ctx = mkCtx();
     const d = baseData();
@@ -356,65 +333,24 @@ test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧�
     ];
     d.today.models = d.last_turn.models.map(m => ({ ...m }));
     const initial = tipOf(ctx, d, variant);
-    assert.match(initial, new RegExp('zu-pj-morder" data-zu-sortfiller="' + src + '">按用量排序<'), variant + ' 初始渲染带 sortfiller');
-    let tblHtml = '<thead></thead><tbody></tbody>';
-    const tbl = {
-      querySelector() { return null; },
-      set innerHTML(v) { tblHtml = v; },
-      get innerHTML() { return tblHtml; },
-    };
-    const filler = { innerHTML: '按用量排序' };
-    ctx.tip = {
-      querySelector(sel) {
-        if (sel === 'th[data-zu-sortsrc="' + src + '"]') return { closest: () => tbl };
-        if (sel === '[data-zu-sortfiller="' + src + '"]') return filler;
-        return null;
-      },
-    };
-    const reqTh = { getAttribute: k => (k === 'data-zu-sortsrc' ? src : 'requests') };
-    ctx.statSortCommit(reqTh);
-    assert.equal(filler.innerHTML, '按 请求 ↓', variant + ' 降序原地刷新');
-    ctx.statSortCommit(reqTh);
-    assert.equal(filler.innerHTML, '按 请求 ↑', variant + ' 升序原地刷新');
-    ctx.statSortCommit(reqTh);
-    assert.equal(filler.innerHTML, '按用量排序', variant + ' 第三次回默认原地恢复');
+    assert.doesNotMatch(initial, /data-zu-sortfiller/, variant + ' 不再挂 sortfiller');
+    assert.doesNotMatch(initial, /按用量排序/, variant + ' 不再渲染默认兜底文案');
+    ctx.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? src : 'requests') });
+    const after = tipOf(ctx, d, variant);
+    assert.doesNotMatch(after, /按 请求/, variant + ' 排序后也不出状态文案');
+    assert.match(after, /<option value="requests" selected>/, variant + ' 下拉选中态同步');
   }
-  /* 英文文案同样同步 */
+  /* 英文文案同样删除 */
   const ctxEn = mkCtx({ en: true });
-  tipOf(ctxEn, baseData(), 'session');
-  const fillerEn = { innerHTML: 'by usage' };
-  const tblEn = { querySelector() { return null; }, innerHTML: '' };
-  ctxEn.tip = {
-    querySelector(sel) {
-      if (sel === 'th[data-zu-sortsrc="sess"]') return { closest: () => tblEn };
-      if (sel === '[data-zu-sortfiller="sess"]') return fillerEn;
-      return null;
-    },
-  };
-  ctxEn.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
-  assert.equal(fillerEn.innerHTML, 'by Requests ↓', '英文原地刷新');
-  /* v638：工具注记迁扩展区后 sortfiller 恒在——注记在场时排序照常原地刷新兜底文案 */
+  assert.doesNotMatch(tipOf(ctxEn, baseData(), 'session'), /by usage/, '英文兜底文案同删');
+  /* 注记在场（已迁扩展区）同样不出兜底文案 */
   const ctxNote = mkCtx();
   const dNote = baseData();
   dNote.last_turn.retries = 1;
   dNote.session.tool_calls = 2;
   dNote.today.tool_calls = 3;
-  const srcOf = { turn: 'turn', session: 'sess', today: 'today' };
   for (const variant of ['turn', 'session', 'today']) {
-    const html = tipOf(ctxNote, dNote, variant);
-    assert.match(html, /data-zu-sortfiller/, variant + ' sortfiller 恒在（注记已迁扩展区）');
-    assert.match(html, new RegExp('zu-pj-morder" data-zu-sortfiller="' + srcOf[variant] + '">按用量排序<'), variant + ' 兜底文案默认态');
+    assert.doesNotMatch(tipOf(ctxNote, dNote, variant), /data-zu-sortfiller/, variant + ' 注记在场也不出兜底文案');
   }
   assert.match(tipOf(ctxNote, dNote, 'session'), /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
-  const fillerNote = { innerHTML: '按用量排序' };
-  const tblNote = { querySelector() { return null; }, innerHTML: '' };
-  ctxNote.tip = {
-    querySelector(sel) {
-      if (sel === 'th[data-zu-sortsrc="sess"]') return { closest: () => tblNote };
-      if (sel === '[data-zu-sortfiller="sess"]') return fillerNote;
-      return null;
-    },
-  };
-  ctxNote.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
-  assert.equal(fillerNote.innerHTML, '按 请求 ↓', '注记在场时原地刷新照常（不再被注记压制）');
 });

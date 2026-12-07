@@ -284,22 +284,13 @@
       return '<div class="rt-row rt-pin"><b>' + ttEsc(k) + '</b><span>' + ttAtomHtml(ttEsc(v)) + "</span></div>";
     }
     function ttNote(v) { return '<div class="rt-note">' + ttEsc(v) + "</div>"; }
-    /* v534 §5：表头右侧兜底文案随排序态——默认「按用量排序」，非默认「按 {列} {↓|↑}」。
-     * 副本置于早段切片区间供夹具装载；生产以 v202 后的正本为准（同签名覆盖）。 */
-    function statHeadFiller(src) {
-      var st = (typeof statSortState === "function") ? statSortState(src) : null;
-      if (!st) return ttEsc(L("按用量排序", "by usage"));
-      var col = st.k === "total" ? L("Token", "Tokens")
-        : st.k === "requests" ? L("请求", "Requests")
-        : st.k === "avg_tps" ? L("均速", "Avg speed") : L("费用", "Cost");
-      return ttEsc(L("按 ", "by ") + col + (st.dir === "asc" ? " ↑" : " ↓"));
-    }
+    /* v670：statHeadFiller 退役（「按用量排序」行删除，排序态由排行头下拉+方向按钮承载） */
     /* ---------- v535 统计卡密度 ----------
      * 只改「拼哪些行/格与明细切片数」：compact 隐藏规模行/耗时行/范围说明行/输入输出副行
      * （statKpi sub）与构成条、占比条（调用点内联门控），明细切片 3；standard=现状；
      * detail=standard 全部 + 明细切片 8 + 输入副行增显缓存写入 + 规模行下「趋势 · 分布」
      * 直跳链接（turn scope 不支持不渲染）。样式/组类/阶梯/断点零改动、零新 CSS 类。
-     * 位置在 statHeadFiller 之后、v202 注释之前的早段 helpers 区——切片夹具
+     * 位置在早段 helpers 区——切片夹具
      * （fmt→档位表、fmtTime→v202、ttEsc→stubFor 各族区间）随段装载，引用不断链。 */
     function zuDensity() {
       return (state && (state.density === "compact" || state.density === "detail")) ? state.density : "standard";
@@ -576,6 +567,19 @@
       }
       var toolbar = '<div class="zu-chart-freshness"><span>' + ttEsc(timing) + '</span><button type="button" class="zu-chart-refresh" data-zu-chart-refresh' + (statChartState.requestId ? ' disabled' : '') + '>' + ttEsc(L("刷新", "Refresh")) + '</button></div>';
       statChartState.grouped = zuChartGroup(frame.items, opts.split, opts.metric);
+      /* v670：排行行选中的模型在图表数据落地后按显示名匹配组（keyName 同源），命中才播种
+       * picked.groupKey——图表 chips/下钻与排行选中同源；名称对不上不伪造选中 */
+      var rankSeed = statChartState.rankPickName;
+      if (rankSeed && !(statChartState.picked && statChartState.picked.groupKey != null) && statChartState.grouped) {
+        var seedG = statChartState.grouped.groups.filter(function (g4) {
+          return g4.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ") === rankSeed;
+        })[0];
+        if (seedG) {
+          statChartState.picked = statChartState.picked || {};
+          statChartState.picked.groupKey = seedG.key;
+          if (!statChartState.options.highlight) statChartState.options.highlight = seedG.key;
+        }
+      }
       host.innerHTML = notice + toolbar + zuChartMarkup(frame.items, opts, L, opts.formatAxis);
       host.__zuChartRendered = true;
       host.__zuChartCost = !!state.cost;
@@ -652,6 +656,10 @@
         lastStarted: 0, stale: false, dirty: false, pendingData: null, needsRender: false, rebuilding: false,
         pointerRankId: "", focusKey: "", highlightOwner: "",
         options: { metric: "tokens", split: "model", mode: "bars" } };
+      /* v670：排行行选中的模型随图表记录携带（数据落地后按显示名匹配组再播种，
+       * 见 statChartRender——图表组键是 parts JSON，显示名需经 grouped 匹配） */
+      var seedPick = statRankPick[statRankSrcOfKind(kind)];
+      if (seedPick) record.rankPickName = seedPick;
       statChartState = record;
       host.textContent = L("正在加载图表…", "Loading chart…");
       host.__zuChartRendered = false;
@@ -809,6 +817,16 @@
       var hadGroup = st.picked.groupKey;
       st.picked = null;
       if (hadGroup && st.options.highlight === hadGroup) st.options.highlight = "";
+      /* v670：Esc 清图表选中同步清排行行选中（不残留旧范围/旧选中） */
+      if (hadGroup) {
+        var srcE = statRankSrcOfKind(st.kind);
+        delete statRankPick[srcE];
+        var rowsE = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + srcE + '"]') : []);
+        for (var rE = 0; rE < rowsE.length; rE++) {
+          if (rowsE[rE].classList) rowsE[rE].classList.remove("on");
+          if (rowsE[rE].setAttribute) rowsE[rE].setAttribute("aria-pressed", "false");
+        }
+      }
       statChartRender();
       return true;
     }
@@ -905,6 +923,23 @@
         var pickedG2 = statChartState.picked = statChartState.picked || {};
         if (pickedG2.groupKey === value) { delete pickedG2.groupKey; if (opts.highlight === value) opts.highlight = ""; }
         else pickedG2.groupKey = value;
+        /* v670：图表选中变化回写排行行选中（按显示名匹配，双向联动一致） */
+        (function () {
+          var srcC = statRankSrcOfKind(statChartState.kind);
+          var nameC = "";
+          if (pickedG2.groupKey != null && statChartState.grouped) {
+            var gC = statChartState.grouped.groups.filter(function (g5) { return g5.key === pickedG2.groupKey; })[0];
+            if (gC) nameC = gC.parts.map(function (pp) { return pp || L("未知", "Unknown"); }).join(" · ");
+          }
+          if (nameC) statRankPick[srcC] = nameC; else delete statRankPick[srcC];
+          var rowsC = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + srcC + '"]') : []);
+          for (var rC = 0; rC < rowsC.length; rC++) {
+            var nmC = rowsC[rC].getAttribute("data-zu-rank-pick") || "";
+            var onC = !!nameC && nmC === nameC;
+            if (rowsC[rC].classList) rowsC[rC].classList[onC ? "add" : "remove"]("on");
+            if (rowsC[rC].setAttribute) rowsC[rC].setAttribute("aria-pressed", onC ? "true" : "false");
+          }
+        })();
         statChartRender();
         if (focused && tip.querySelectorAll) {
           var ranks2 = tip.querySelectorAll('button[data-zu-chart-pick]');
@@ -1086,6 +1121,115 @@
       e.stopPropagation();
       statInspectorActivate({ type: "click", button: 0, __zuSyntheticClick: true, target: el, stopPropagation: function () { }, preventDefault: function () { } });
     }
+    /* ---------- v670 模型排行交互（排序指标/方向、行选中、展开收起）----------
+     * 委托挂 tip 根，与其它 Inspector 委托同生同灭。行选中与图表分析同源：
+     * 写 statRankPick[src]，statChartMount 播种进 picked.groupKey/highlight，
+     * 图表排行按钮的选中变化经 statChartActivate 回写本表（联动一致）。 */
+    var lastRankMoreAt = 0, lastRankMoreBtn = null;
+    function statRankSrcOfKind(kind) {
+      if (kind === "project") return projTipModelsSrc;
+      return kind === "session" ? "sess" : kind;
+    }
+    function statRankChartSync(src, name) {
+      if (!statChartState || !statChartState.data) return;
+      if (statRankSrcOfKind(statChartState.kind) !== src) return;
+      if (name) {
+        statChartState.picked = statChartState.picked || {};
+        statChartState.picked.groupKey = name;
+        statChartState.options.highlight = name;
+      } else if (statChartState.picked) {
+        delete statChartState.picked.groupKey;
+        if (statChartState.options.highlight) statChartState.options.highlight = "";
+      }
+      statChartRender();
+    }
+    function statRankDoDir(btn) {
+      var src = btn.getAttribute("data-zu-mr-dir") || "";
+      statSortSt[src] = { k: statRankMetricOf(src), dir: statRankDirOf(src) === "asc" ? "desc" : "asc" };
+      statRankApply(src);
+      btn.textContent = statRankDirOf(src) === "asc" ? "↑" : "↓";
+      btn.setAttribute("aria-label", statRankDirOf(src) === "asc" ? L("切为降序", "Sort descending") : L("切为升序", "Sort ascending"));
+    }
+    function statRankDoPick(row) {
+      var src = row.getAttribute("data-zu-rank-src") || "";
+      var name = row.getAttribute("data-zu-rank-pick") || "";
+      var next = (statRankPick[src] === name) ? null : name;   // 再次点击同一模型=取消选中
+      if (next) statRankPick[src] = next; else delete statRankPick[src];
+      var rows = (tip.querySelectorAll ? tip.querySelectorAll('[data-zu-rank-src="' + src + '"]') : []);
+      for (var i = 0; i < rows.length; i++) {
+        var nm = rows[i].getAttribute("data-zu-rank-pick") || "";
+        var on = !!next && nm === next;
+        if (rows[i].classList) rows[i].classList[on ? "add" : "remove"]("on");
+        if (rows[i].setAttribute) rows[i].setAttribute("aria-pressed", on ? "true" : "false");
+      }
+      statRankChartSync(src, next);
+    }
+    function statRankDoMore(btn) {
+      var src = btn.getAttribute("data-zu-mr-more") || "";
+      statRankExpand[src] = !statRankExpand[src];
+      statRankApply(src);
+      btn.setAttribute("aria-expanded", statRankExpand[src] ? "true" : "false");
+      btn.innerHTML = statRankMoreLabel(src);
+      /* 展开/收起高度变化：项目卡走既有底边固定 GrowUp，三卡走既有定位钳制 */
+      if (typeof tipFor !== "undefined" && tipFor) {
+        if (src === projTipModelsSrc && typeof projTipPositionGrowUp === "function")
+          projTipPositionGrowUp(tipFor, (typeof projTipPrevBottom === "function" ? projTipPrevBottom() : 0));
+        else if (typeof positionTip === "function") positionTip(tipFor, true);
+      }
+    }
+    function statRankActivate(e) {
+      var dirBtn = e.target && e.target.closest && e.target.closest("[data-zu-mr-dir]");
+      if (dirBtn) {
+        if (e.type === "change") return false;
+        if (e.type === "pointerdown" && e.button) return true;
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        if (e.type === "pointerdown") { statRankDoDir(dirBtn); lastRankMoreAt = Date.now(); lastRankMoreBtn = dirBtn; }
+        else if (lastRankMoreBtn === dirBtn && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
+        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoDir(dirBtn); }   // 键盘/合成 click 无前置按下
+        return true;
+      }
+      var pickRow = e.target && e.target.closest && e.target.closest("[data-zu-rank-pick]");
+      if (pickRow) {
+        if (e.type === "pointerdown" && e.button) return true;
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        if (e.type === "pointerdown") { statRankDoPick(pickRow); lastRankMoreAt = Date.now(); lastRankMoreBtn = pickRow; }
+        else if (lastRankMoreBtn === pickRow && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
+        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoPick(pickRow); }
+        return true;
+      }
+      var moreBtn = e.target && e.target.closest && e.target.closest("[data-zu-mr-more]");
+      if (moreBtn) {
+        if (e.type === "pointerdown" && e.button) return true;
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        if (e.type === "pointerdown") { statRankDoMore(moreBtn); lastRankMoreAt = Date.now(); lastRankMoreBtn = moreBtn; }
+        else if (lastRankMoreBtn === moreBtn && Date.now() - lastRankMoreAt < 3000) { lastRankMoreAt = 0; lastRankMoreBtn = null; }
+        else { lastRankMoreAt = 0; lastRankMoreBtn = null; statRankDoMore(moreBtn); }
+        return true;
+      }
+      if (e.type === "change") {
+        var sel = e.target && e.target.closest && e.target.closest("[data-zu-mr-metric]");
+        if (!sel) return false;
+        e.stopPropagation();
+        var srcS = sel.getAttribute("data-zu-mr-metric") || "";
+        statSortSt[srcS] = { k: sel.value || "total", dir: "desc" };   // 切指标默认降序（费用关时 cost 态自动失效回 Token）
+        statRankApply(srcS);
+        var dirS = tip.querySelector('[data-zu-mr-dir="' + srcS + '"]');
+        if (dirS && dirS.textContent !== "↓") { dirS.textContent = "↓"; dirS.setAttribute("aria-label", L("切为升序", "Sort ascending")); }
+        return true;
+      }
+      return false;
+    }
+    function statRankKeydown(e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      var row = e.target && e.target.closest && e.target.closest("[data-zu-rank-pick]");
+      if (!row) return;
+      e.preventDefault();
+      e.stopPropagation();
+      statRankActivate({ type: "click", button: 0, target: row, stopPropagation: function () { }, preventDefault: function () { } });
+    }
     /* ---------- v202 预估费用（USD 快照原值 × 快照 fx 汇率）----------
      * 汇率由 zusage.py 侧 12h 同步（models.dev 牌价 + er-api 汇率），快照只带 USD 原值
      * 与 fx 视图；这里才取整到分。无有效汇率诚实降级 $ 原值，不编造汇率。 */
@@ -1115,9 +1259,9 @@
     /* ---------- v214 项目累计统计卡（buildProjectTipHTML）----------
      * 层级：标题与范围 → 三项核心指标 → 用量明细 → 运行规模 → 模型明细表 → 时间范围。
      * 费用完整复用既有链路（pj.cost_usd / m1.cost_usd / fmtMoney，0 是有效金额，缺失显 "—"）。
-     * 展开态保存在实例（projTipKey/projTipExpanded），归属键=sid+":"+起始时刻，项目变化自动重置；
-     * 展开/收起走局部更新（projTipApplyModels）不重建整卡；数据刷新仍走 tipSig 全量签名。 */
-    var projTipKey = "", projTipExpanded = false, projTipList = null;
+     * 展开态保存在实例（projTipKey），归属键=sid+":"+起始时刻，项目变化自动重置；
+     * v670：模型排行的展开/选中态在 statRankExpand/statRankPick（按数据源分键）；数据刷新仍走 tipSig 全量签名。 */
+    var projTipKey = "";
     /* v331 双范围 Tab：projTipScope="cur"|"all"（归属键变化时重置回 cur）；projTipProjExpanded
      * 是项目明细独立展开态（与模型明细 projTipExpanded 互不联动）；projTipPj=Tab 同步
      * 重编的数据源快照（下一帧 render 以新数据覆盖）。specs/all-projects-usage.md */
@@ -1130,6 +1274,9 @@
      * 同帧重复渲染命中缓存不重排，新帧换了数组引用才重排）；statSortCtx 存本轮/会话/今日
      * 表的构建期数据引用（列表+卡总量），点击时原地重建表节点（thead+tbody innerHTML）。 */
     var statSortOwner = "", statSortSt = {}, statSortCache = {}, statSortCtx = {};
+    /* v670 模型排行（Magpie 风格）：行选中态与展开态按数据源分键；归属键变化随
+     * statSortSt 一并整体复位（范围切换清理旧选中，后台刷新同 owner 保留）。 */
+    var statRankPick = {}, statRankExpand = {};
     /* 项目卡「当前模型明细」表的数据源 id（buildProjectTipHTML 每帧按 Tab 写入，
      * projTipApplyModels 局部更新与排序点击共用），展开态 projTipList 与之配套。 */
     var projTipModelsSrc = "pj:cur:models";
@@ -1186,23 +1333,17 @@
      * 排序不改变行数，高度不变，无需 grow-up；键盘激活后焦点归还同列新 th。 */
     function statSortApply(src, focusKey) {
       if (typeof tip === "undefined" || !tip) return;
+      /* v670：三卡与项目模型明细已改排行列表（无表头 th），排序经 statRankApply 原地重建行；
+       * 仅项目明细表（pj:all:proj）保留 th 排序路径。 */
+      if (src === "turn" || src === "sess" || src === "today" || src === "pj:cur:models" || src === "pj:all:models") {
+        statRankApply(src);
+        return;
+      }
       var th0 = tip.querySelector('th[data-zu-sortsrc="' + src + '"]');
       var tbl = th0 && th0.closest ? th0.closest("table") : null;
       if (!tbl) return;
       var thead = "", rowsHtml = "";
-      if (src === "turn" || src === "sess" || src === "today") {
-        var c3 = statSortCtx[src];
-        if (!c3 || !c3.list || !c3.list.length) return;
-        thead = statModelsHead(src);
-        rowsHtml = statModelsRows(statSorted(src, c3.list, statModelName), c3.total);
-      } else if (src === "pj:cur:models" || src === "pj:all:models") {
-        var pjv = (src === "pj:all:models") ? allProjectsData() : projTipPj;
-        if (!pjv || !pjv.models || !pjv.models.length) return;
-        var fullM = statSorted(src, pjv.models, statModelName);
-        if (src === projTipModelsSrc) projTipList = fullM;   // 展开态缓存随排序同步
-        thead = pjModelsHead(src);
-        rowsHtml = pjRowsHTML((projTipExpanded && src === projTipModelsSrc) ? fullM : fullM.slice(0, zuDetailSlice(6)), true, src, pjv.total);
-      } else if (src === "pj:all:proj") {
+      if (src === "pj:all:proj") {
         var ap2 = allProjectsData();
         if (!ap2 || !ap2.projects || !ap2.projects.length) return;
         var fullP = statSorted(src, ap2.projects, statProjName);
@@ -1220,8 +1361,6 @@
         else if (oldTb.getAttribute("data-zu-pj-projects") != null) tbAttr = " data-zu-pj-projects";
       }
       tbl.innerHTML = "<thead>" + thead + "</thead><tbody" + tbAttr + ">" + rowsHtml + "</tbody>";
-      var filler = tip.querySelector ? tip.querySelector('[data-zu-sortfiller="' + src + '"]') : null;
-      if (filler) filler.innerHTML = statHeadFiller(src);
       if (typeof fitModelNames === "function") { try { fitModelNames(tbl); } catch (e) { } }
       if (focusKey) {
         var nth = tbl.querySelector('th[data-zu-sort="' + focusKey + '"]');
@@ -1294,23 +1433,8 @@
         '<span class="zu-tok-value">' + ttEsc(fmt(val || 0)) +
         (share ? '<span class="zu-tok-share">' + ttEsc(share) + '</span>' : "") + '</span></td>';
     }
-    function statModelRowStart(val, total) {
-      if (zuDensity() !== "compact" && total > 0 && typeof val === "number" && isFinite(val) && val > 0 && val <= total) {
-        var pct = Math.round(val / total * 100);
-        if (pct > 0) return '<tr class="zu-has-share" style="--zu-model-share:' + pct + '%">';
-      }
-      return '<tr>';
-    }
+    /* v670：statModelRowStart 退役——旧模型表的行级占比条由排行行的 .zu-mr-bar 承载 */
     /* v638：statScaleNote 退役——范围说明并入元信息行（zu-ins-scope 次级段） */
-    /* v534 §5：表头右侧兜底文案随排序态——默认「按用量排序」，非默认「按 {列} {↓|↑}」 */
-    function statHeadFiller(src) {
-      var st = statSortState(src);
-      if (!st) return ttEsc(L("按用量排序", "by usage"));
-      var col = st.k === "total" ? L("Token", "Tokens")
-        : st.k === "requests" ? L("请求", "Requests")
-        : st.k === "avg_tps" ? L("均速", "Avg speed") : L("费用", "Cost");
-      return ttEsc(L("按 ", "by ") + col + (st.dir === "asc" ? " ↑" : " ↓"));
-    }
     function escAttr(s) { return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     /* v412 模型行首列副行（速度·费用）：节点常驻 HTML，full/compact 由 CSS 隐藏、
      * narrow/tiny（速度/费用列收起时）显示——列收缩是展示调整，数据不丢。
@@ -1324,28 +1448,8 @@
        * 对已转义串再 escAttr 会双重转义（&amp;lt;），title 悬停显示错文本 */
       return '<div class="zu-md-sub" title="' + escAttr(raw.join(" · ")) + '">' + raw.map(ttEsc).join(" · ") + '</div>';
     }
-    /* v534：src/total 两参供排序点击原地重建与 Token 格占比条（分母=本卡 total，
-     * 不是已显示模型之和；0<model.total≤total 才画，title「占总量 NN%」） */
-    function pjRowsHTML(list, full, src, cardTotal) {
-      var showCost = !!state.cost;   // ⚙ 开关关：费用列整体不渲染（与费用行同语义）
-      /* v412 列类 + tiny 卡片化字段名（data-l 经 CSS ::before 呈现） */
-      var lb = { tok: escAttr(L("Token 用量", "Tokens")), req: escAttr(L("请求次数", "Requests")), cost: escAttr(L("费用", "Cost")) };
-      return list.map(function (m1) {
-        var name = m1.model || L("未知模型", "unknown");
-        return statModelRowStart(m1.total, cardTotal) +
-          '<td class="zu-c-name zu-pj-mname zu-model-fit"' + (full ? ' title="' + escAttr(name) + '"' : '') + '>' + ttEsc(name) + mdSubHtml(modelTpsText(m1), m1.cost_usd) + '</td>' +
-          statTokCell(m1.total, cardTotal, lb.tok) +
-          '<td class="zu-c-req" data-l="' + lb.req + '">' + ttEsc(countFmt(m1.requests || 0)) + '</td>' +
-          '<td class="zu-c-spd" data-l="' + escAttr(L("平均速度", "Avg speed")) + '">' + ttEsc(modelTpsText(m1)) + '</td>' +
-          (showCost ? '<td class="zu-c-cost" data-l="' + lb.cost + '">' + (typeof m1.cost_usd === "number" && isFinite(m1.cost_usd) ? ttEsc(fmtMoney(m1.cost_usd)) : "—") + '</td>' : "") +
-          '</tr>';
-      }).join("");
-    }
-    function pjRowsFor(pj, expanded) {
-      /* 上游 _project_usage 已按 total 降序；此处对副本再排序（稳定），不改快照原数组 */
-      var list = (pj.models || []).slice().sort(function (a, b) { return (b.total || 0) - (a.total || 0); });
-      return expanded ? list : list.slice(0, 6);
-    }
+    /* v670：pjRowsHTML/pjRowsFor 退役——项目卡模型明细改共用 statModelRank 排行列表；
+     * 项目明细表（pjProjRowsHTML/pjProjRowsFor）不受影响 */
     /* ---------- v331 全部项目模式----------
      * 数据源=桌面快照顶层 all_projects（zusage._all_projects_usage）。旧主进程/旧
      * Python/远端帧缺字段返回 null，调用方显式降级「暂不可用」，不借当前项目数据冒充。 */
@@ -1405,14 +1509,7 @@
       var list = statSorted(src || "pj:all:proj", ap.projects || [], statProjName);
       return expanded ? list : list.slice(0, zuDetailSlice(5));   // v535：compact 3 / detail 8
     }
-    /* v534：三张明细表表头构建（html 渲染与排序点击原地重建共用同一产出） */
-    function pjModelsHead(src) {
-      return '<tr><th class="zu-c-name">' + ttEsc(L("模型明细", "Models")) + '</th>' +
-        statSortTh(src, "zu-c-tok", "total", L("Token 用量", "Tokens")) +
-        statSortTh(src, "zu-c-req", "requests", L("请求次数", "Requests")) +
-        statSortTh(src, "zu-c-spd", "avg_tps", L("平均速度", "Avg speed")) +
-        (state.cost ? statSortTh(src, "zu-c-cost", "cost", L("预估费用", "Est. cost")) : "") + '</tr>';
-    }
+    /* v670：pjModelsHead 退役——模型排行表头由 statModelRank 的 zu-mr-head 承载 */
     function pjProjHead(src) {
       return '<tr><th class="zu-c-name">' + ttEsc(L("项目明细", "Projects")) + '</th>' +
         statSortTh(src, "zu-c-tok", "total", L("Token 用量", "Tokens")) +
@@ -1439,32 +1536,28 @@
           '<div class="zu-stat-note">' + ttEsc(L("全部项目统计暂不可用", "All-projects stats unavailable")) + '</div></div>';
       }
       var v = all || pj;   // cur=pj；all=全部项目聚合（字段名与 project 行同构，KPI/明细/时间共用）
-      var expanded = projTipExpanded;
       /* v534：模型明细按排序态出全量副本（statSortCache 按「数组引用+排序键」缓存）；
        * 当前 Tab 的数据源 id 供排序点击原地重建与展开态局部更新共用 */
       var srcModels = "pj:" + (isAll ? "all" : "cur") + ":models";
       projTipModelsSrc = srcModels;
-      statSortCtx[srcModels] = { list: (v.models || []), total: v.total };
+      statSortCtx[srcModels] = { list: (v.models || []), total: v.total, modelsTotal: v.models_total };
       var fullList = statSorted(srcModels, v.models || [], statModelName);
-      projTipList = fullList;
-      var shown = expanded ? fullList : fullList.slice(0, zuDetailSlice(6));   // v535：compact 3 / detail 8
       var hasModels = fullList.length > 0;
       var hitPct = (v.input > 0 && isFinite(v.input)) ? Math.round((v.cache_read || 0) / v.input * 100) : -1;
       var showCost = !!state.cost;   // ⚙ 开关关：核心键值估价项与表头费用列不渲染
       /* v638 Inspector：分析视图（all=Projects/Models/Trend，
-       * Models 内含明细|排行二态；cur=明细/排行/趋势）；D03 截断文案=「展开已加载 N 项」
-       * +「在详情查看全部」，不声称已加载总数。 */
+       * Models 内含明细|排行二态；cur=明细/排行/趋势）；D03 截断文案=「展开已加载 N 项」，
+       * 不声称已加载总数。 */
       var anaView = statAnaView("project");
       /* v331 项目明细（仅全部项目模式；分析区 Projects 视图内容）：四列同款表格，
        * 默认前 5，展开态 projTipProjExpanded 独立；空列表显空态不渲染表头。 */
       var plist = (v.projects || []);
-      /* v638（D03）：截断时按钮文案=展开已加载 N 项（只展开已载入部分），
-       * 「在详情查看全部 M 项」为详情中心链接；不把总数标成已加载。 */
+      /* v638（D03）：截断时按钮文案=展开已加载 N 项（只展开已载入部分），不把总数标成已加载。
+       * 用户规格（2026-12-07）：原「在详情查看全部 M 个项目」链接删除——卡片右上角的详情
+       * 入口已能打开详情中心，表下再放一条同义链接是重复入口。 */
       var projMoreBtn = (plist.length > zuDetailSlice(5)
         ? '<button type="button" class="zu-pj-more" data-kind="proj" data-key="' + escAttr(ownerKey) + '" aria-expanded="' + (projTipProjExpanded ? "true" : "false") + '">' +
-          (projTipProjExpanded ? ttEsc(L("收起", "Show less")) : ttEsc(L("展开已加载 " + plist.length + " 项", "Expand loaded " + plist.length)) + ' ▾') + '</button>' +
-          '<span class="zu-pj-mnote" role="button" tabindex="0" data-zu-detail="all_projects" data-zu-detailview="projects"' + (statDetailRemoteNow() ? ' aria-disabled="true"' : "") + '>' +
-          ttEsc(L("在详情查看全部 " + (v.projects_total || plist.length) + " 个项目", "See all " + (v.projects_total || plist.length) + " projects in details")) + '</span>'
+          (projTipProjExpanded ? ttEsc(L("收起", "Show less")) : ttEsc(L("展开已加载 " + plist.length + " 项", "Expand loaded " + plist.length)) + ' ▾') + '</button>'
         : "");
       var projBlock = !all ? "" :
         '<div class="zu-pj-models">' +
@@ -1477,6 +1570,7 @@
         '</div>';
       /* 分析区 detail 类内容：all+projects=项目明细；all+models=模型明细表（含明细|排行
        * 二态子切换）；其余=模型明细表 */
+      /* v670：模型明细改 Magpie 风格排行列表（与三卡共用 statModelRank）；「明细」视图即排行 */
       var modelsDetailHtml = (hasModels
         ? (all && (typeof statChartAvailable === "function" && statChartAvailable() && !statDetailRemoteNow())
           /* v638（D03）：Models 入口内含 明细|排行 二态子切换；v642.2（review F-R2-05）：
@@ -1486,14 +1580,7 @@
             '<button type="button" class="zu-ana-subtab' + (anaView === "modelrank" ? " on" : "") + '" data-zu-ana-view="modelrank" aria-selected="' + (anaView === "modelrank" ? "true" : "false") + '">' + ttEsc(L("排行", "Ranking")) + '</button>' +
             '</div>'
           : "") +
-          '<div class="zu-pj-models">' +
-          '<table class="zu-pj-table zu-model-rank"><thead>' + pjModelsHead(srcModels) + '</thead>' +
-          '<tbody data-zu-pj-rows>' + pjRowsHTML(shown, true, srcModels, v.total) + '</tbody></table>' +
-          (fullList.length > zuDetailSlice(6)
-            ? '<button type="button" class="zu-pj-more" data-key="' + escAttr(ownerKey) + '" aria-expanded="' + (expanded ? "true" : "false") + '" aria-controls="zu-pj-rows">' +
-              (expanded ? ttEsc(L("收起", "Show less")) : ttEsc(L("展开已加载 " + fullList.length + " 项", "Expand loaded " + fullList.length)) + ' ▾') + '</button>'
-            : "") +
-          '</div>'
+          statModelRank(v.models, srcModels, v.total, v.models_total)
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaEntries = all
         ? [["projects", L("Projects", "Projects")], ["models", L("Models", "Models")], ["trend", L("Trend", "Trend")]]
@@ -1556,21 +1643,8 @@
     }
     /* 展开/收起的局部更新：只替换模型行与按钮态，不重建整卡（滚动/焦点/选择不受扰）。
      * 内容串纳入 expanded 态，数据刷新整卡重建时保持展开；归属键不匹配则忽略。 */
-    function projTipApplyModels(btn, targetExpanded) {
-      var root = btn.closest && btn.closest(".zu-project-tip");
-      if (!root || btn.getAttribute("data-key") !== projTipKey) return false;
-      if (typeof targetExpanded === "boolean") projTipExpanded = targetExpanded;   // v331：守卫通过才落状态
-      var prevBottom = projTipPrevBottom();
-      var shown = projTipExpanded ? projTipList : projTipList.slice(0, zuDetailSlice(6));
-      var rows = root.querySelector("[data-zu-pj-rows]");
-      if (rows) { rows.innerHTML = pjRowsHTML(shown, true, projTipModelsSrc, (statSortCtx[projTipModelsSrc] || {}).total); fitModelNames(rows); }
-      btn.setAttribute("aria-expanded", projTipExpanded ? "true" : "false");
-      btn.innerHTML = projTipExpanded
-        ? ttEsc(L("收起", "Show less"))
-        : ttEsc(L("展开已加载 " + projTipList.length + " 项", "Expand loaded " + projTipList.length)) + " ▾";   // v638 D03 文案与初始渲染一致
-      if (tipFor) projTipPositionGrowUp(tipFor, prevBottom);
-      return true;
-    }
+    /* v670：projTipApplyModels 退役——模型排行展开/收起由 statRankDoMore 统一承接
+     * （项目卡 GrowUp 定位分支保留在其中），不再有独立模型区局部更新函数 */
     /* v331：项目明细展开/收起的局部更新（同 projTipApplyModels 不重建整卡）；
      * 展开态 projTipProjExpanded 独立，数据源=当前帧 all_projects（缺帧静默忽略，
      * 返回 false 交调用方保持原状态）。展开按钮计数用 projects_total（截断前真实数）。 */
@@ -1617,7 +1691,9 @@
        * 变体 td padding (0,3,1)、变体三列 KPI (0,2,0)）——首列帽解除与列隐藏统一走
        * 「.zu-turn-models/.zu-pj-table 前缀 + td.zu-c-* 加类 + tbody 中缀」高特异性形态，
        * 列隐藏恒排在 td 变形规则之后（同特异性时后写胜）。 */
-      function tinySet(S, statTd, pjTd, statTd1, pjTd1, statHide, pjHide) {
+      /* v670：tiny 卡片化只剩项目明细表（模型明细改排行列表自带响应式；tools 卡不在
+       * 响应式范围），statTd/statHide 形参随模型表退役 */
+      function tinySet(S, pjTd, pjTd1, pjHide) {
         return '' +
           S + ' .zu-turn-kpis.zu-turn-kpis{grid-template-columns:repeat(2,1fr)!important}' +
           S + ' .zu-krow-total .zu-stat-kpi:first-child{grid-column:1/-1!important}' +
@@ -1626,18 +1702,16 @@
           S + ' .zu-turn-kpis--trio .zu-stat-kpi:nth-child(3){grid-column:1/-1!important}' +
           S + ' .zu-stat-time span{flex:0 0 100%!important;white-space:normal!important}' +
           S + ' .zu-md-sub{display:block!important}' +
-          S + ' .zu-stat-table,' + S + ' table.zu-pj-table{display:block!important;width:100%!important}' +
-          S + ' .zu-stat-table thead,' + S + ' table.zu-pj-table thead{display:none!important}' +
-          S + ' .zu-stat-table tbody,' + S + ' table.zu-pj-table tbody{display:block!important}' +
-          S + ' .zu-stat-table tbody tr,' + S + ' table.zu-pj-table tbody tr{display:block!important;padding:6px 0!important;border-top:1px solid var(--color-popover-border,rgba(255,255,255,.08))!important}' +
-          S + ' .zu-stat-table tbody tr:first-child,' + S + ' table.zu-pj-table tbody tr:first-child{border-top:0!important;padding-top:0!important}' +
-          statTd + '{display:flex!important;justify-content:space-between!important;align-items:baseline!important;gap:10px!important;border-top:0!important;height:auto!important;padding:2px 0!important;max-width:none!important}' +
+          S + ' table.zu-pj-table{display:block!important;width:100%!important}' +
+          S + ' table.zu-pj-table thead{display:none!important}' +
+          S + ' table.zu-pj-table tbody{display:block!important}' +
+          S + ' table.zu-pj-table tbody tr{display:block!important;padding:6px 0!important;border-top:1px solid var(--color-popover-border,rgba(255,255,255,.08))!important}' +
+          S + ' table.zu-pj-table tbody tr:first-child{border-top:0!important;padding-top:0!important}' +
           pjTd + '{display:flex!important;justify-content:space-between!important;align-items:baseline!important;gap:10px!important;border-top:0!important;height:auto!important;padding:2px 0!important;max-width:none!important}' +
-          statTd1 + pjTd1 + '{display:block!important;max-width:none!important}' +
-          statHide + '{display:none!important}' +
+          pjTd1 + '{display:block!important;max-width:none!important}' +
           pjHide + '{display:none!important}' +
           S + ' td[data-l]::before{content:attr(data-l);flex:none!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:400!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important}' +
-          '.zusage-tip-root.zu-light ' + S + ' .zu-stat-table tbody tr,.zusage-tip-root.zu-light ' + S + ' table.zu-pj-table tbody tr{border-top-color:rgba(0,0,0,.08)!important}';
+          '.zusage-tip-root.zu-light ' + S + ' table.zu-pj-table tbody tr{border-top-color:rgba(0,0,0,.08)!important}';
       }
       return '' +
         /* 模型明细行内副行（速度·费用）：构建时常驻 HTML，full/compact 隐藏、narrow 起显示 */
@@ -1647,11 +1721,11 @@
         N + ' .zu-krow-total .zu-stat-kpi:first-child{grid-column:1/-1!important}' +
         N + ' .zu-krow-total .zu-stat-kpi:nth-child(2){border-left:0!important;padding-left:0!important}' +
         N + ' .zu-stat-time span{flex:0 0 100%!important}' +
-        /* narrow：模型/项目表 3 列——速度、费用列隐藏，数据由首列副行承载；
-         * 首列帽放宽到 170px 给副行留宽（压过变体 100/150px 帽，特异性高一档） */
-        N + ' .zu-c-spd,' + N + ' .zu-c-cost{display:none!important}' +
+        /* narrow：项目明细表费用列隐藏改首列副行承载（模型明细已改排行，自带辅助行）；
+         * 首列帽放宽到 170px 给副行留宽（压过变体帽，特异性高一档）；
+         * v670：排行辅助行窄档自然换行 */
+        N + ' table.zu-pj-table td.zu-c-cost{display:none!important}' +
         N + ' .zu-md-sub{display:block!important}' +
-        N + ' .zu-turn-models .zu-stat-table td:first-child,' + N + ' .zu-turn-models .zu-stat-table th:first-child{max-width:170px!important}' +
         N + ' .zu-pj-table td:first-child,' + N + ' .zu-pj-table th:first-child{max-width:170px!important}' +
         /* narrow：项目名换行到标题第二行独占整行，Tab 保持第一行右侧 */
         N + ' .zu-pj-title,.zu-stat-tip--project[data-zu-mode="tiny"] .zu-pj-title{flex-wrap:wrap!important}' +
@@ -1659,22 +1733,16 @@
         /* tiny：KPI 两列（总用量整行）、模型/项目表卡片化（thead 收起、行成卡、
          * 值行「字段名…值」两端对齐、名称行整行含副行）、速度/费用列隐藏改副行承载 */
         tinySet(T,
-          T + ' .zu-turn-models .zu-stat-table tbody td',
           T + ' table.zu-pj-table tbody td',
-          T + ' .zu-turn-models .zu-stat-table tbody td:first-child,',
           T + ' table.zu-pj-table tbody td:first-child',
-          T + ' .zu-turn-models .zu-stat-table tbody td.zu-c-spd,' + T + ' .zu-turn-models .zu-stat-table tbody td.zu-c-cost',
-          T + ' table.zu-pj-table tbody td.zu-c-spd,' + T + ' table.zu-pj-table tbody td.zu-c-cost') +
+          T + ' table.zu-pj-table tbody td.zu-c-cost') +
         /* @media 兜底（模式属性陈旧时的安全档）：与 tiny 段同构的规则集、不带模式属性
          * 限定（属性可能停留在旧档）；特异性按变体规则逐一核对（KPI 双类、tbody 中缀） */
         '@media (max-width:375px){' +
         tinySet(C,
-          C + ' .zu-turn-models .zu-stat-table tbody td',
           C + ' .zu-pj-table.zu-pj-table tbody td',
-          C + ' .zu-turn-models .zu-stat-table tbody td:first-child,',
           C + ' .zu-pj-table.zu-pj-table tbody td:first-child',
-          C + ' .zu-turn-models .zu-stat-table tbody td.zu-c-spd,' + C + ' .zu-turn-models .zu-stat-table tbody td.zu-c-cost',
-          C + ' .zu-pj-table.zu-pj-table tbody td.zu-c-spd,' + C + ' .zu-pj-table.zu-pj-table tbody td.zu-c-cost') +
+          C + ' .zu-pj-table.zu-pj-table tbody td.zu-c-cost') +
         '}';
     }
     /* v215 统计卡公共片段（六卡共用）：head/KPI/明细/规模/表格/时间。数据全部真实字段。 */
@@ -1699,7 +1767,6 @@
        * 回退字面量按设计系统约定取宿主深色主题权威值：宿主变量缺席时 tooltip 底走 06 的
        * 深色回退，此时派生出亮绿落在深底上仍达标（实测约 13:1） */
       var hitLight = 'color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) 49%, var(--zu-ui-c-text,var(--color-foreground,#f8f8f8)))';
-      var R = V + ' table.zu-model-rank.zu-model-rank';
       var rankColors = [
         'var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))',
         'var(--zu-ui-c-chart-2,var(--color-usage-chart-2,#46bf72))',
@@ -1794,9 +1861,9 @@
         V + ' .zu-stat-table tbody td,' + V + ' table.zu-pj-table tbody td{height:auto!important;padding-top:3px!important;padding-bottom:3px!important;border-top:0!important}' +
         /* 行悬停：语义悬停底（tools 卡同名规则不受影响） */
         V + ' .zu-stat-table tbody tr:hover,' + V + ' table.zu-pj-table tbody tr:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))!important}' +
-        /* full 档首列改表宽百分比（模型表 32% / 项目卡两表 35%，理想宽下约 165/185/255px）；
-         * compact/narrow/tiny 档由变体帽与窄档规则接管（模式属性互斥，特异性各高一档） */
-        V + '[data-zu-mode="full"] .zu-turn-models .zu-stat-table th:first-child,' + V + '[data-zu-mode="full"] .zu-turn-models .zu-stat-table td:first-child{max-width:32%!important}' +
+        /* full 档项目明细表首列表宽百分比（35%，理想宽下约 255px）；compact/narrow/tiny
+         * 档由变体帽与窄档规则接管（模式属性互斥，特异性各高一档）。
+         * v670：模型明细改排行列表，旧模型表 32% 首列帽退役 */
         V + '[data-zu-mode="full"] table.zu-pj-table th:first-child,' + V + '[data-zu-mode="full"] table.zu-pj-table td:first-child{max-width:35%!important}' +
         /* 范围说明与工具注记为次级文本；构成条保留真实比例并减弱视觉权重。 */
         V + ' .zu-scale-note{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;padding:0 2px!important}' +
@@ -1816,30 +1883,36 @@
         V + ' .zu-c-tok .zu-tok-value{display:inline-flex!important;align-items:baseline!important;justify-content:flex-end!important;flex-wrap:wrap!important;column-gap:4px!important;min-width:0!important;max-width:100%!important}' +
         V + ' .zu-c-tok .zu-tok-share{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important}' +
         V + ' .zu-pj-table .zu-pj-path{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
-        /* 模型排序表保留原有列与表头，表体按排名列表排列；项目表不受影响。 */
-        R + '{display:block!important;width:100%!important}' +
-        R + ' thead{display:table!important;width:100%!important;table-layout:fixed!important}' +
-        R + ' tbody{display:block!important;width:100%!important}' +
-        R + ' tbody tr{display:grid!important;grid-template-columns:minmax(0,1fr) auto auto!important;column-gap:12px!important;row-gap:3px!important;padding:7px 2px!important;border-top:0!important}' +
-        R + ' tbody tr td{display:block!important;min-width:0!important;max-width:none!important;width:auto!important;height:auto!important;padding:0!important;border:0!important;white-space:normal!important;text-align:left!important}' +
-        R + ' tbody tr td.zu-c-name{grid-column:1/3!important;grid-row:1!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;font-weight:600!important}' +
-        R + ' tbody tr td.zu-c-name::before{content:""!important;display:inline-block!important;width:8px!important;height:8px!important;margin-right:7px!important;border-radius:2px!important;background:var(--zu-rank-color)!important}' +
-        R + ' tbody tr td.zu-c-tok{grid-column:3!important;grid-row:1!important;text-align:right!important;font-weight:600!important}' +
-        R + ' tbody tr td.zu-c-req,' + R + ' tbody tr td.zu-c-spd,' + R + ' tbody tr td.zu-c-cost{display:block!important;grid-row:3!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
-        R + '.zu-model-rank tbody tr td.zu-c-spd,' + R + '.zu-model-rank tbody tr td.zu-c-cost{display:block!important}' +
-        R + ' tbody tr td.zu-c-req::before,' + R + ' tbody tr td.zu-c-spd::before,' + R + ' tbody tr td.zu-c-cost::before{content:attr(data-l) " "!important;font:inherit!important;color:inherit!important}' +
-        R + ' tbody tr td.zu-c-tok::before{content:none!important}' +
-        R + ' tbody tr .zu-md-sub{display:none!important}' +
-        R + ' tbody tr.zu-has-share::after{content:""!important;display:block!important;grid-column:1/-1!important;grid-row:2!important;height:4px!important;border-radius:2px!important;background:linear-gradient(to right,var(--zu-rank-color) 0 var(--zu-model-share),var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.18))) var(--zu-model-share) 100%)!important}' +
-        rankColors.map(function (color, i) { return R + ' tbody tr:nth-child(6n+' + (i + 1) + '){--zu-rank-color:' + color + '!important}'; }).join('') +
-        /* 图表按身份着色，旧表按行号着色；两者同时存在时旧表使用主题中性色。 */
-        V + ':has(.zu-chart-section canvas.zu-chart-svg) table.zu-model-rank.zu-model-rank tbody tr{--zu-rank-color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
-        V + '[data-zu-mode="narrow"] ' + 'table.zu-model-rank.zu-model-rank tbody tr,' + V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank tbody tr{grid-template-columns:minmax(0,1fr) auto!important}' +
-        V + '[data-zu-mode="narrow"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-name,' + V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-name{grid-column:1!important}' +
-        V + '[data-zu-mode="narrow"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-tok,' + V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-tok{grid-column:2!important}' +
-        V + '[data-zu-mode="narrow"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-cost,' + V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank tbody tr td.zu-c-cost{grid-row:4!important;grid-column:1/-1!important}' +
-        V + '[data-zu-mode="tiny"] table.zu-model-rank.zu-model-rank thead{display:none!important}' +
-        '@media (max-width:375px){' + R + ' thead{display:none!important}' + R + ' tbody tr{grid-template-columns:minmax(0,1fr) auto!important}' + R + ' tbody tr td.zu-c-name{grid-column:1!important}' + R + ' tbody tr td.zu-c-tok{grid-column:2!important}' + R + ' tbody tr td.zu-c-cost{grid-row:4!important;grid-column:1/-1!important}}' +
+        /* ---------- v670 模型排行（Magpie 风格）----------
+         * 无表头/无边框/无嵌套卡片：标题行（模型排行 · N | 排序下拉+方向）+ 三层行
+         * （名称与主指标 / 3px 身份色占比条 / 辅助统计）。颜色复用 .zu-chart-color-N
+         * 身份色（上方已有定义）；不新增色字面量；字号走 --ui-font-size 阶梯。 */
+        V + ' .zu-mr-head{display:flex;align-items:baseline;column-gap:8px;margin:0 0 2px;min-width:0}' +
+        V + ' .zu-mr-title{font-size:var(--ui-font-size,14px);font-weight:600;flex:none}' +
+        V + ' .zu-mr-count{font-weight:400;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        V + ' .zu-mr-tools{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}' +
+        V + ' .zu-mr-sort{appearance:none;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:inherit;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));border:0;border-radius:5px;padding:2px 6px;cursor:pointer;max-width:130px}' +
+        V + ' .zu-mr-dir{appearance:none;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1;color:inherit;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));border:0;border-radius:5px;padding:3px 7px;cursor:pointer}' +
+        V + ' .zu-mr-sort:focus-visible,' + V + ' .zu-mr-dir:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}' +
+        V + ' .zu-mr-row{padding:6px 2px 7px;border-radius:6px;min-width:0}' +
+        V + ' .zu-mr-row[data-zu-rank-pick]{cursor:pointer}' +
+        V + ' .zu-mr-row:hover,' + V + ' .zu-mr-row:focus-visible{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
+        V + ' .zu-mr-row.on{background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}' +
+        V + ' .zu-mr-row:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:-1px}' +
+        V + ' .zu-mr-l1{display:flex;align-items:center;column-gap:6px;min-width:0}' +
+        V + ' .zu-mr-dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}' +
+        V + ' .zu-mr-name{font-size:var(--ui-font-size,14px);font-weight:500;min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        V + ' .zu-mr-val{margin-left:auto;flex:none;font-size:calc(var(--ui-font-size,14px) + 1px);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}' +
+        V + ' .zu-mr-bar{height:3px;border-radius:999px;margin:4px 2px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));overflow:hidden}' +
+        V + ' .zu-mr-fill{display:block;height:100%;border-radius:999px}' +
+        V + ' .zu-mr-l2{display:flex;align-items:baseline;column-gap:8px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));min-width:0}' +
+        V + ' .zu-mr-l2 .zu-mr-r{margin-left:auto;text-align:right;white-space:nowrap;display:inline-flex;align-items:baseline;column-gap:4px}' +
+        V + ' .zu-mr-l2 .tip-fxq{align-self:center}' +
+        V + ' .zu-mr-more{display:block;margin:6px auto 0;background:none;border:0;color:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));font:inherit;font-size:var(--ui-font-size,14px);cursor:pointer;padding:4px 12px;border-radius:8px}' +
+        V + ' .zu-mr-more:hover{text-decoration:underline}' +
+        /* 窄档：辅助统计自然换行，数值/单位/金额完整优先 */
+        V + '[data-zu-mode="narrow"] .zu-mr-l2,' + V + '[data-zu-mode="tiny"] .zu-mr-l2{flex-wrap:wrap;row-gap:1px}' +
+
         /* 可排序表头：指针态与键盘焦点态（无 z-index、无裸色字面量）；tiny 档表头隐藏
          * → 排序入口不可达是已知取舍，描边规则不波及 */
         V + ' [data-zu-sort]{cursor:pointer!important}' +
@@ -1884,8 +1957,7 @@
         /* 分析壳：区头 + 分段 + 视图体 */
         V + ' .zu-ana{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;border-radius:10px!important;margin:6px 10px 2px!important;padding:6px 8px 4px!important;min-width:0!important}' +
         V + ' .zu-ana-head{display:flex!important;align-items:center!important;column-gap:8px!important;margin-bottom:5px!important;min-width:0!important}' +
-        V + ' .zu-ana-title{flex:none!important;font-size:calc(var(--ui-font-size,14px) + 1px)!important;font-weight:600!important}' +
-        V + ' .zu-ana-tabs{display:inline-flex!important;flex-wrap:wrap!important;gap:2px!important;padding:2px!important;border-radius:8px!important;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important;margin-left:auto!important}' +
+        V + ' .zu-ana-tabs{display:inline-flex!important;flex-wrap:wrap!important;gap:2px!important;padding:2px!important;border-radius:8px!important;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important;margin-right:auto!important}' +
         V + ' .zu-ana-tab{appearance:none!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;padding:3px 9px!important;cursor:pointer!important;white-space:nowrap!important}' +
         V + ' .zu-ana-tab.on{background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;box-shadow:0 1px 3px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.1)))!important}' +
         V + ' .zu-ana-tab:disabled{opacity:.5!important;cursor:not-allowed!important}' +
@@ -1969,11 +2041,11 @@
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-kpis--trio{grid-template-columns:repeat(3,1fr)!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-dsub{font-size:calc(var(--ui-font-size,14px) - 4px)!important;margin-top:1px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-pj-mhead{margin:0!important}' +
-          '' + '.zu-stat-tip--' + variant + ' .zu-pj-mtitle{font-size:calc(var(--ui-font-size,14px) + 1px)!important}' +
+          /* v670：.zu-pj-mtitle 规则退役（模型明细标题行不再产出） */
           '' + '.zu-stat-tip--' + variant + ' .zu-pj-morder{display:block!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
           '.zu-turn-sep{font-style:normal!important;opacity:.6!important;margin:0 3px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table{margin:0!important}' +
-          (variant === "tools" ? "" : '.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table th:first-child,.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table td:first-child{max-width:100px!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}') +
+          /* v670：旧模型表首列 100px 帽随模型表退役（.zu-turn-models 滚动规则保留给 tools 卡工具表） */
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models th{padding:1px 3px!important;white-space:nowrap!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models td{padding:2px 3px!important;white-space:nowrap!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models{flex:1 1 auto!important;min-height:0!important;overflow:auto!important;scrollbar-width:thin!important}' +
@@ -2166,10 +2238,19 @@
       var body = isChartView ? '<div class="zu-chart-section zu-ana--' + (view === "trend" ? "trendpane" : "rankpane") + '" data-zu-chart-kind="' + escAttr(kind) + '" aria-live="polite">' +
         ttEsc(L("正在加载图表…", "Loading chart…")) + '</div>' :
         '<div class="zu-ana-detail">' + detailHtml + '</div>';
+      /* 用户规格（2026-12-07）：分析壳头部不渲染标题文字（原「模型分析」/「资源分析」），
+       * 只留视图分段与右侧排序状态（后者仅明细视图出，图表视图无表可排序）。
+       * 只有一个页签时不渲染按钮：它已是当前视图，点了只会存一遍偏好再重绘、画面不变
+       * （compact 密度与无图表能力都落这条）；右侧也没有内容时整行不渲染，不留空行 */
+      var showTabs = tabs.length > 1;
+      var headRight = isChartView ? "" : (headRightHtml || "");
+      var head = (showTabs || headRight)
+        ? '<div class="zu-ana-head">' +
+          (showTabs ? '<span class="zu-ana-tabs" role="tablist" aria-label="' + escAttr(L("分析视图", "Analysis view")) + '">' + btns + '</span>' : "") +
+          headRight + '</div>'
+        : "";
       return '<div class="zu-ana' + (kind === "today" ? " zu-ana--today" : "") + '" data-zu-ana-kind="' + escAttr(k) + '">' +
-        '<div class="zu-ana-head"><span class="zu-ana-title">' + ttEsc(k === "all_projects" ? L("资源分析", "Analysis") : L("模型分析", "Model analysis")) + '</span>' +
-        '<span class="zu-ana-tabs" role="tablist" aria-label="' + escAttr(L("分析视图", "Analysis view")) + '">' + btns + '</span>' +
-        (headRightHtml || "") + '</div>' + body + '</div>';
+        head + body + '</div>';
     }
     /* v202 本轮/今日 tooltip 的模型明细块（与会话/项目 rt-models 同构：token·次数·费用·?） */
     function modelsBlock(models) {
@@ -2192,41 +2273,139 @@
      * 渲染共用同一产出；排序改走 statSorted（副本、按「数组引用+排序键」缓存）；
      * Token 数值旁及 title 带占比（分母=本卡 total，不是已显示模型之和）。tools 卡仍走
      * statTable，不受影响。 */
-    function statModelsHead(src) {
-      return '<tr>' +
-        '<th class="zu-c-name">' + ttEsc(L("模型", "Model")) + '</th>' +
-        statSortTh(src, "zu-c-tok", "total", L("Token 用量", "Tokens")) +
-        statSortTh(src, "zu-c-req", "requests", L("请求次数", "Requests")) +
-        statSortTh(src, "zu-c-spd", "avg_tps", L("平均速度", "Avg speed")) +
-        (state.cost ? statSortTh(src, "zu-c-cost", "cost", L("预估费用", "Est. cost")) : "") +
-        '</tr>';
+    /* ---------- v670 模型排行（Magpie 风格，四卡共用）----------
+     * 三层行结构：名称+主指标 / 微型占比条 / 辅助统计。取色走图表身份色（zuChartColor，
+     * 同一模型与柱状/折线图同色）；占比条分母=完整模型集合按指标的原始数值合计
+     * （avg_tps 不可加，用有效最大值相对比较），排序/折叠/展开不改变分母；
+     * 排序复用 statSortSt/statSorted（原始精度、缺失置末、名称稳定次键）。
+     * 行点击选中与图表分析联动（statChartState.picked.groupKey/highlight 同源）。 */
+    function statRankMetricOf(src) {
+      var st = statSortState(src);
+      return (st && st.k) || "total";
     }
-    function statModelsRows(list, cardTotal) {
-      var lb = { tok: escAttr(L("Token 用量", "Tokens")), req: escAttr(L("请求次数", "Requests")), cost: escAttr(L("费用", "Cost")) };
-      return list.map(function (m1) {
-        var name = m1.model || L("未知模型", "unknown");
-        return statModelRowStart(m1.total, cardTotal) +
-          '<td class="zu-c-name zu-pj-mname zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + mdSubHtml(modelTpsText(m1), m1.cost_usd) + '</td>' +
-          statTokCell(m1.total, cardTotal, lb.tok) +
-          '<td class="zu-c-req" data-l="' + lb.req + '">' + ttEsc(countFmt(m1.requests || 0)) + '</td>' +
-          '<td class="zu-c-spd" data-l="' + escAttr(L("平均速度", "Avg speed")) + '">' + ttEsc(modelTpsText(m1)) + '</td>' +
-          (state.cost ? '<td class="zu-c-cost" data-l="' + lb.cost + '">' + (typeof m1.cost_usd === "number" && isFinite(m1.cost_usd) ? ttEsc(fmtMoney(m1.cost_usd)) : "—") + '</td>' : "") +
-          '</tr>';
-      }).join("");
+    function statRankDirOf(src) {
+      var st = statSortState(src);
+      return (st && st.dir) || "desc";
     }
-    function statModelsTable(models, headRight, tableOnly, src, cardTotal) {
+    /* 完整模型集合的占比分母：可加指标（total/requests/cost）取原始数值合计，
+     * avg_tps 取有效值（有限正数）最大值；无有效数据返回 null（不画条不出占比）。 */
+    function statRankDen(models, k) {
+      var sum = 0, max = 0, any = false;
+      for (var i = 0; i < models.length; i++) {
+        var m1 = models[i] || {};
+        if (k === "avg_tps") {
+          var v = m1.avg_tps;
+          if (typeof v === "number" && isFinite(v) && v > 0) { max = Math.max(max, v); any = true; }
+          continue;
+        }
+        var u = k === "requests" ? m1.requests : (k === "cost" ? m1.cost_usd : m1.total);
+        if (typeof u === "number" && isFinite(u) && u >= 0) { sum += u; any = true; }
+      }
+      if (!any) return null;
+      return k === "avg_tps" ? (max > 0 ? max : null) : sum;
+    }
+    function statRankShareText(val, den) {
+      if (den == null || !(den > 0) || typeof val !== "number" || !isFinite(val) || val < 0) return "";
+      var pct = Math.round(val / den * 100);
+      return pct > 0 ? pct + "%" : "";
+    }
+    function statRankPrimary(m1, k) {
+      if (k === "requests") return { text: countFmt(m1.requests || 0), raw: String(m1.requests || 0) };
+      if (k === "avg_tps") {
+        var t = modelTpsText(m1);
+        return { text: t, raw: (t === "—") ? "" : String(m1.avg_tps) };
+      }
+      if (k === "cost") {
+        var ok = typeof m1.cost_usd === "number" && isFinite(m1.cost_usd);
+        return { text: ok ? fmtMoney(m1.cost_usd) : "—", raw: ok ? String(m1.cost_usd) : "" };
+      }
+      return { text: fmt(m1.total || 0), raw: String(m1.total || 0) };
+    }
+    /* 单行三层结构；on=选中；interactive=多模型才可点选（单模型选中无意义） */
+    function statRankRow(src, m1, den, interactive) {
+      var k = statRankMetricOf(src);
+      var name = m1.model || L("未知模型", "unknown");
+      var colorCls = "zu-chart-color-" + (typeof zuChartColor === "function" ? zuChartColor("model", name) : 0);
+      var on = statRankPick[src] === name;
+      var prim = statRankPrimary(m1, k);
+      var primTitle = prim.raw ? escAttr(prim.raw) : "";
+      /* 占比条与右侧占比：可加指标按占分母比例；avg_tps 不出占比（相对条已由分母=max 承载） */
+      var val = k === "requests" ? m1.requests : (k === "cost" ? m1.cost_usd : m1.total);
+      var additive = k !== "avg_tps";
+      var barW = 0, share = additive ? statRankShareText(val, den) : "";
+      if (den != null && den > 0 && typeof val === "number" && isFinite(val) && val > 0) barW = Math.min(100, Math.round(val / den * 100));
+      if (!additive && den != null && typeof val === "number" && isFinite(val) && val > 0) barW = Math.min(100, Math.round(val / den * 100));
+      var l2r = "";
+      if (share) l2r += '<span>' + ttEsc(share) + '</span>';
+      if (state.cost && typeof m1.cost_usd === "number" && isFinite(m1.cost_usd)) {
+        l2r += (l2r ? '<i class="zu-turn-sep">·</i>' : "") + '<span>' + ttEsc(fmtMoney(m1.cost_usd)) + '</span>' + fxqIcon([m1]);
+      }
+      return '<div class="zu-mr-row' + (on ? " on" : "") + '"' +
+        (interactive ? ' role="button" tabindex="0" aria-pressed="' + (on ? "true" : "false") + '" data-zu-rank-pick="' + escAttr(name) + '"' : "") +
+        ' data-zu-rank-src="' + escAttr(src) + '">' +
+        '<div class="zu-mr-l1"><i class="zu-mr-dot ' + colorCls + '"></i>' +
+        '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
+        '<span class="zu-mr-val' + (primTitle ? '"' : '"') + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
+        '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '"' + (barW > 0 ? ' style="width:' + barW + '%"' : "") + '></i></div>' +
+        '<div class="zu-mr-l2"><span class="zu-mr-l">' + ttEsc(countFmt(m1.requests || 0) + L(" 次请求", " requests") + L(" · ", " · ") + modelTpsText(m1)) + '</span>' +
+        (l2r ? '<span class="zu-mr-r">' + l2r + '</span>' : "") + '</div>' +
+        '</div>';
+    }
+    function statRankRows(src, models, cardTotal, modelsTotal) {
+      var fullList = statSorted(src, models, statModelName);
+      var k = statRankMetricOf(src);
+      var den = statRankDen(fullList, k);
+      var interactive = fullList.length > 1;
+      var shown = statRankExpand[src] ? fullList : fullList.slice(0, zuDetailSlice(6));
+      return shown.map(function (m1) { return statRankRow(src, m1, den, interactive); }).join("");
+    }
+    function statRankMoreLabel(src) {
+      var c = statSortCtx[src] || {};
+      var n = (c.list || []).length;
+      var expanded = !!statRankExpand[src];
+      if (expanded) return ttEsc(L("收起模型排行", "Collapse model ranking")) + " ⌃";
+      /* 上游截断且带真实总数时区分已加载与全部，不把不完整数据称作全部 */
+      if (typeof c.modelsTotal === "number" && c.modelsTotal > n)
+        return ttEsc(L("展开已加载 " + n + " 个模型", "Expand loaded " + n + " models")) + " ⌄";
+      return ttEsc(L("查看全部 " + n + " 个模型", "View all " + n + " models")) + " ⌄";
+    }
+    function statModelRank(models, src, cardTotal, modelsTotal) {
       if (!models || !models.length) return "";
-      /* v534：src 在手时记构建期引用（列表+卡总量），排序点击据此原地重建 */
-      if (src) statSortCtx[src] = { list: models, total: cardTotal };
-      /* v412：th/td 带列类（zu-c-*）与 tiny 卡片化字段名（data-l），首列副行承载
-       * narrow 档收起的速度/费用；
-       * v299：headRight=表头行右侧自定义 HTML（已转义/可信），缺省/空串维持
-       * 「按用量排序」；tableOnly=只出表格（标题行固定在滚动区外、表体独立滚动） */
-      var head = tableOnly ? "" :
-        '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder"' + (!headRight && src ? ' data-zu-sortfiller="' + src + '"' : "") + '>' + (headRight ? headRight : statHeadFiller(src)) + '</div></div>';
-      return head +
-        '<table class="zu-stat-table zu-model-rank"><thead>' + statModelsHead(src) + '</thead><tbody>' +
-        statModelsRows(statSorted(src, models, statModelName), cardTotal) + '</tbody></table>';
+      statSortCtx[src] = { list: models, total: cardTotal, modelsTotal: modelsTotal };
+      var fullList = statSorted(src, models, statModelName);
+      var multi = fullList.length > 1;
+      var k = statRankMetricOf(src), dir = statRankDirOf(src);
+      var opt = function (v, label) {
+        return '<option value="' + v + '"' + (k === v ? ' selected' : '') + '>' + ttEsc(label) + '</option>';
+      };
+      var head = '<div class="zu-mr-head"><span class="zu-mr-title">' + ttEsc(L("模型排行", "Model ranking")) +
+        '<span class="zu-mr-count">' + ttEsc(L(" · " + fullList.length + " 个模型", " · " + fullList.length + " models")) + '</span></span>' +
+        (multi ? '<span class="zu-mr-tools">' +
+          '<select class="zu-mr-sort" data-zu-mr-metric="' + escAttr(src) + '" aria-label="' + escAttr(L("排序指标", "Rank metric")) + '">' +
+          opt("total", L("Token 用量", "Tokens")) + opt("requests", L("请求次数", "Requests")) +
+          opt("avg_tps", L("平均速度", "Avg speed")) +
+          (state.cost ? opt("cost", L("预估费用", "Est. cost")) : "") +
+          '</select>' +
+          '<button type="button" class="zu-mr-dir" data-zu-mr-dir="' + escAttr(src) + '" aria-label="' +
+          escAttr(dir === "asc" ? L("切为降序", "Sort descending") : L("切为升序", "Sort ascending")) + '">' + (dir === "asc" ? "↑" : "↓") + '</button></span>' : "") +
+        '</div>';
+      var sliceN = zuDetailSlice(6);
+      var more = (fullList.length > sliceN)
+        ? '<button type="button" class="zu-mr-more" data-zu-mr-more="' + escAttr(src) + '" aria-expanded="' + (statRankExpand[src] ? "true" : "false") + '">' + statRankMoreLabel(src) + '</button>'
+        : "";
+      return '<div class="zu-mrank">' + head +
+        '<div class="zu-mr-body" data-zu-mr-rows="' + escAttr(src) + '">' + statRankRows(src, models, cardTotal, modelsTotal) + '</div>' +
+        more + '</div>';
+    }
+    /* 排序指标/方向变化：原地重建排行行（排序态在 statSortSt，行集合与展开态不变） */
+    function statRankApply(src) {
+      if (typeof tip === "undefined" || !tip || !tip.querySelector) return;
+      var c = statSortCtx[src];
+      if (!c || !c.list || !c.list.length) return;
+      var body = tip.querySelector('[data-zu-mr-rows="' + src + '"]');
+      if (!body) return;
+      body.innerHTML = statRankRows(src, c.list, c.total, c.modelsTotal);
+      if (typeof fitModelNames === "function") { try { fitModelNames(body); } catch (e) { } }
     }
     /* v248：KPI 费用 ? 图标随卡携带模型上下文——data-model/data-rates=按用量最多模型、
      * data-mcount=模型数、data-mscope=计价范围名词（气泡多模型时显示「计价范围」行）。
@@ -2500,6 +2679,7 @@
       var statOwner = (pickedSid || "") + ":" + (sess.started || 0);
       if (statOwner !== statSortOwner) {
         statSortOwner = statOwner; statSortSt = {}; statSortCache = {}; statSortCtx = {};
+        statRankPick = {}; statRankExpand = {};   // v670：选中与展开随范围切换清理，不残留旧范围数据
       }
       /* v534-r2 F3：费用关→开不残留费用排序态——关闭期间把涉及费用列的排序态复位为
        * 默认（删除 cost 键），重开费用后首击按「首次激活 = 降序」处理，不会直接变升序。
@@ -2768,9 +2948,7 @@
           /* 分析壳（v638）：明细=模型明细表（零查询）；rank/trend 才挂 chart 分片（T22：
            * 首次打开零图表查询）；工具注记迁扩展区，表头右侧回归排序兜底文案 */
           statAnalysisShell("turn", statAnaView("turn"), ((lt.models && lt.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder" data-zu-sortfiller="turn">' +
-              statHeadFiller("turn") + '</div></div>' +
-              '<div class="zu-turn-models">' + statModelsTable(lt.models, null, true, "turn", lt.total) + '</div>'
+            ? statModelRank(lt.models, "turn", lt.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>')) +
           '<div class="zu-stat-time">' +
             '<b>' + ttEsc(L("时间范围", "Time span")) + '</b>' +
@@ -2827,9 +3005,7 @@
           }) +
           /* 分析壳（v638）：明细=模型明细表；rank/trend 才挂 chart 分片（T22） */
           statAnalysisShell("session", statAnaView("session"), ((sess.models && sess.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder" data-zu-sortfiller="sess">' +
-              statHeadFiller("sess") + '</div></div>' +
-              '<div class="zu-turn-models">' + statModelsTable(sess.models, null, true, "sess", sess.total) + '</div>'
+            ? statModelRank(sess.models, "sess", sess.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>')) +
           '<div class="zu-stat-time">' +
             '<b>' + ttEsc(L("时间范围", "Time span")) + '</b><span>' +
@@ -2874,9 +3050,7 @@
           }) +
           /* 分析壳（v638）：明细=模型明细表；rank/trend 才挂 chart 分片（T22） */
           statAnalysisShell("today", statAnaView("today"), ((today.models && today.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder" data-zu-sortfiller="today">' +
-              statHeadFiller("today") + '</div></div>' +
-              '<div class="zu-turn-models">' + statModelsTable(today.models, null, true, "today", today.total) + '</div>'
+            ? statModelRank(today.models, "today", today.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>')) +
           '<div class="zu-stat-time">' +
             '<b>' + ttEsc(L("时间范围", "Time span")) + '</b><span>' +
@@ -2888,7 +3062,7 @@
         statDetailData.project = { sessionId: sess.sid || "", projectId: pj.project_id || "", directory: pj.directory || "", chartStamp: statChartStamp(pj) };
         var pjKey = (pickedSid || "") + ":" + (pj.started || 0);   // v214 项目卡归属键：项目变化（started 变）自动重置展开态
         /* v331：归属键变化同时重置范围 Tab 与项目明细展开态（新项目回到默认当前项目视角） */
-        if (pjKey !== projTipKey) { projTipKey = pjKey; projTipExpanded = false; projTipScope = "cur"; projTipProjExpanded = false; }
+        if (pjKey !== projTipKey) { projTipKey = pjKey; projTipScope = "cur"; projTipProjExpanded = false; }   // v670：模型排行展开态随 statRankExpand 按 owner 复位
         it(ico('<path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2h7.3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2z"/>') +
           '<span class="v">' + fmt(pj.total) + "</span>" +
           (state.theme === "pill" ? "" :
@@ -3158,6 +3332,11 @@
     tip.addEventListener("pointerdown", statInspectorActivate);
     tip.addEventListener("click", statInspectorActivate);
     tip.addEventListener("keydown", statInspectorKeydown);
+    /* v670 模型排行交互委托：同 tip 根、同生同灭（change 承接排序指标下拉） */
+    tip.addEventListener("pointerdown", statRankActivate);
+    tip.addEventListener("click", statRankActivate);
+    tip.addEventListener("keydown", statRankKeydown);
+    tip.addEventListener("change", statRankActivate);
     tip.addEventListener("pointerdown", statChartActivate);
     tip.addEventListener("click", statChartActivate);
     tip.addEventListener("pointermove", statChartPointer);

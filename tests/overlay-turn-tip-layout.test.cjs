@@ -158,10 +158,9 @@ test('v534 turn tip: tool calls gated by tools_source in meta segment and reques
   const fb = noStyle(render(fixture({ tools_source: 'fallback' })));
   assert.doesNotMatch(metaOf(fb), /次工具/, '回退帧不显工具数值');
   assert.doesNotMatch(extOf(fb), /工具调用/);
-  // 分析壳表头右侧回归排序兜底文案（工具注记已迁扩展区）；旧 scale 行容器不回归
-  const mhead = raw.slice(raw.indexOf('zu-pj-mhead'), raw.indexOf('zu-turn-models'));
-  assert.match(mhead, /按用量排序/);
-  assert.doesNotMatch(mhead, /工具调用/, '表头右侧不含工具调用段');
+  // 分析壳头部整行不渲染（单页签 + 排序兜底文案已删）；标题文字也已删；旧 scale 行容器不回归
+  assert.doesNotMatch(raw, /zu-ana-head|按用量排序|data-zu-sortfiller/, '头部整行不渲染、无排序兜底文案');
+  assert.doesNotMatch(raw, /模型分析|模型明细/, '不含标题文字');
   assert.doesNotMatch(raw, /zu-stat-scale/, '旧 scale 行容器不回归');
 });
 
@@ -178,17 +177,17 @@ test('v299 turn tip: cost gating leaves no empty card', () => {
   const noFee = noStyle(render(fixture({ cost_usd: undefined })));
   assert.doesNotMatch(coreOf(noFee), /估价|tip-fxq/, '缺 cost_usd 不渲染估价');
   assert.doesNotMatch(noFee, /平均费用\/次/);
-  assert.match(noFee, /预估费用/, '开关开时模型表费用列保留（行内缺价显 —）');
+  assert.match(noFee, /<span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>\$2\.70<\/span>/, '开关开时排行行费用段保留（模型自带 cost_usd，随 fx 折算）');
 });
 
-test('v299 turn tip: multi-model table sorted desc inside scroll zone', () => {
+test('v670 turn tip: multi-model rank list sorted desc, full list rendered, long names titled', () => {
   const many = Array.from({ length: 10 }, (_, i) => (
     { model: 'model-' + i, requests: 1, total: 1000 - i, cost_usd: 0.1 }));
   const raw = noStyle(render(fixture({ models: many })));
-  assert.match(raw, /zu-turn-models/, '模型区独立滚动容器');
-  const zone = raw.slice(raw.indexOf('zu-turn-models'), raw.indexOf('zu-stat-time'));
-  assert.equal((zone.match(/<tr>/g) || []).length, 11, '表头+10 行全渲染（区内滚动承载）');
-  const names = [...stripAll(zone).matchAll(/model-\d/g)].map(m => m[0]);
+  assert.match(raw, /zu-mrank/, '排行容器');
+  assert.equal((raw.match(/class="zu-mr-row/g) || []).length, 6, 'standard 档默认前 6 行 + 展开按钮');
+  assert.match(raw, /查看全部 10 个模型/, '更多按钮');
+  const names = [...raw.matchAll(/zu-mr-name zu-model-fit" title="(model-\d)"/g)].map(m => m[1]);
   assert.deepEqual(names.slice(0, 3), ['model-0', 'model-1', 'model-2'], '按 Token 用量降序');
   // 长模型名：title 属性完整名可访问
   const longRaw = render(fixture({ models: [{ model: 'x'.repeat(80), requests: 1, total: 5, cost_usd: 0.01 }] }));
@@ -242,9 +241,9 @@ test('v638 turn tip: first open is detail-only analysis with zero chart DOM (T22
     assert.doesNotMatch(body, /<canvas/, 'T22: 首次打开零 canvas（' + (density || 'standard') + '）');
     assert.doesNotMatch(body, /zu-chart-section/, 'rank/trend 未选时不挂 chart 分片');
     assert.match(body, /<div class="zu-ana" data-zu-ana-kind="turn">/);
-    assert.match(body, /<span class="zu-ana-title">模型分析<\/span>/);
-    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 1, '夹具无图表能力时仅明细一个 tab');
-    assert.match(body, /<button type="button" class="zu-ana-tab on" data-zu-ana-view="detail" aria-selected="true">明细<\/button>/);
+    assert.doesNotMatch(body, /zu-ana-title|模型分析/, '分析壳头部不渲染标题文字');
+    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 0, '夹具无图表能力：单页签按钮不渲染（点了也不会变的死按钮）');
+    assert.doesNotMatch(body, /zu-ana-tab/, '无页签按钮');
   }
 });
 

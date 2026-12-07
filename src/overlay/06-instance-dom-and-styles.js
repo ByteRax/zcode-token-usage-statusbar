@@ -523,8 +523,9 @@
      * → v663 每日巡检修复批（Windows 每日巡检 WDA-117 / WDA-118，2026-12-07）：①行情芯片详情卡 .zusage-mkt-tip 接进 dispose 清理链——v661 建了体级共享卡却漏了 cleanupRateTip，dispose 后文档里留 1 个插件节点（overlay-lifecycle「dispose leaves nothing behind」与 overlay-panel-detach「dispose 后文档里没有面板节点」两例在主线确定性红，全平台）；②build_overlay 的 VERSION 台账折叠由「正则不中即静默跳过」改为报错——#759 在台账块注释末尾残留一行合并冲突标记，折叠静默失效，产物的 VERSION 声明失去同行台账注释（发版前「VERSION 代际检查」必红），标记行随本批删除；回归锁 tests/overlay-notes 的 cleanupRateTip 清理链（行为锁在 overlay-lifecycle 两例与 overlay-panel-detach 一例）与 tests/test_plugin_package 折叠失败用例；notes / substat / subagent-row 三处代际钉与 market-chip 版本钉随批顺延；编 v663：主线 v662 之后的下一个空位（#756 预留 v668），并行在途批次撞号时按合入顺序顺延
      * → v664 统计卡表体内滚帽提至窗口档（12-07 用户规格「不超过窗口高度不出滚动条」）：v331 项目卡特例推广到全部统计卡变体——07 分片五变体共享的 .tbody 规则加 max-height:calc(100vh - 36px)!important 压过 06 基础规则的 60vh 帽，上限=根帽 100vh-24 扣根纵向可达 chrome（上边框1+上内距10+下边框1，合计 36px；下内距10 在 overflow 裁切窗 padding box 内不占预算），内容不超窗完整展示（无内滚）、页脚可达，超窗仍由根 max-height 封顶转表体内滚；项目卡旧字面规则退役。回归：tests/overlay-project-tip.test.cjs 源码契约锁改钉共享规则，tests/overlay-stat-visual-hierarchy.test.cjs 新增渲染级行为锁（逐变体断言 .tbody 规则带帽）并重钉 tools 样式指纹。同批原拟的另一笔「更多统计」展开向上生长未带入：#758（v662）已移除「更多统计」按钮与折叠，该开关分支在 main 上不存在
      * → v669 行情默认源开启 + 金十自备 Token 门（2026-12-07 维护者决定）：①已准入数据源默认开启——新浪/腾讯/东财在主进程桥与扩展归一化里默认 enabled:true（文件显式值覆盖默认，手动关过的不动；总开关仍默认关），服务层第三道同意门放宽为「缺记录的 APPROVED 源放行」（默认开启不经显式开关；显式开启照旧写记录，有记录仍须与当前登记一致，准入改判 fail-closed 语义不变），设置投影 reconfirm 只认「记录与登记不符」；②金十改用户自备 Token 模式准入——登记表 APPROVED+needsCredential（manifest 自述同步），登记门加 credentialGet（无 Token 不登记、不进路由链），setCredential 按指纹变化即刻重建登记表（设 Token 入册、清 Token 出册），扩展 admissionOf 无 Token 降回 BLOCKED（状态文件与面板一致），主进程同意镜像 jin10→APPROVED；③⚙ 面板金十行内凭据（样式同行情扩展设置页）：粘贴 Token（密码框，只写不读）＋保存＋清除，写路径=主进程 market-credential-write→运行目录 market-credential-request.json（0600，Token 只在此短暂落盘、扩展消费即删）→行情扩展执行凭据落盘事务（D26/D07′ 不变）并回 market-credential-ack.json→主进程按 id 匹配、有界等待 5 秒回面板，成功清空输入、失败保留草稿，凭据状态以状态文件 credentialSet 为唯一事实源（面板徽标「未设置 Token」/视图 ✓ 两边一致）；「如何申请 Token ↗」openExternal 开 https://mcp.jin10.com/app/，未设 Token 徽标「未准入」改「未设置 Token」，脚注随改；④删除 AI 查行情（只读 MCP）第二道门（ADR D34，维护者决定）：`market_mcp_enabled` 键与 `mcp.set_enabled` 动作删除（主进程/扩展白名单收口，存量键读取方忽略、写回原样保留），网关 mcp 角色权限矩阵去掉 disabled 分支，只读行情工具此后只由宿主 .mcp.json 门与行情总开关控制，面板与视图的开关行随之移除；规格 market-settings-panel / market-data-contract §6 / market-architecture D27+D32+D33+D34 同步；编 v669：主线落库 v664（#756 中间态曾标 v668），取其后空位，并行在途批次撞号时按合入顺序顺延
+     * → v670 模型明细重构为 Magpie 风格排行列表（用户规格；2026-12-07）：四张统计卡（本轮/会话累计/今日合计/项目累计）共用 statModelRank 三层行组件——①标题行「模型排行 · N 个模型」+右侧排序控件（select 指标 Token/请求/均速/费用随 state.cost 门控 + ↓/↑ 方向按钮，单模型隐藏控件；「按用量排序」状态行与「模型分析/模型明细」标题行彻底退役）；②行=名称（色点+500 字重+省略+title 全名）与主指标（+1px 600 tabular）/3px 身份色占比条/辅助行（左=请求·速度，右=占比·费用+行内费用说明图标）；取色走 zuChartColor 身份哈希复用 .zu-chart-color-N 图表调色板（dot 与 fill 同类，同模型恒同色；与图表的 modelKey 身份在 provider 拆分场景可能异色，按显示名取色为快照侧最优一致）；占比分母=完整模型集合按指标的原始数值合计（avg_tps 不可加用有效最大值相对比较），排序/折叠/展开不改分母、不用格式化串；③排序复用 statSortSt/statSorted（原始精度、缺失置末、名称次键），指标下拉默认降序、方向按钮切换，费用关时 cost 残留态自动失效回 Token；排序点击经 statRankApply 原地重建行容器（不重建整卡）；④行点击选中与图表联动：statRankPick 按数据源分键，图表数据落地按显示名匹配组播种 picked.groupKey（chips/下钻同源），图表排行按钮选中变化/Esc 清除双向回写行选中，范围/归属键变化整体清理；⑤展开/收起：compact 3/standard 6/detail 8 复用三档切片，按钮「查看全部 N 个模型 ⌄/收起模型排行 ⌃」（上游带 models_total 截断时改「展开已加载 N 个模型」不冒充全量），项目卡走既有 GrowUp 底边固定、三卡走 positionTip 钳制，展开态 statRankExpand 按数据源分键；⑥样式：无表头/无边框/无嵌套卡片/无渐变阴影，字号走 --ui-font-size 阶梯（标题/名称 0、主数值 +1/600、辅助 −2、点 8px、条 3px 圆角、行距 6px、hover 用 surface-hover Token），窄档辅助行自然换行；⑦退役：statModelsTable/Head/Rows、pjRowsHTML/For、pjModelsHead、statModelRowStart、statHeadFiller、zu-turn-models 模型滚动区、R 排行卡片段与图表在场中性色覆盖（--zu-rank-color 行号着色体系整体退役）、projTipApplyModels/projTipExpanded/projTipList（展开统一走 statRankDoMore）；项目明细表（pj-table）与 tools 卡表格不受影响；tiny 卡片化 tinySet 收敛为项目表专属。回归：stat-sort/stat-responsive/stat-density/stat-kpi-differentiation/stat-visual-hierarchy（RESPONSIVE_CORE/TOOLS_STYLE 指纹随批更新）/usage-chart-core（取色改身份哈希断言）/turn/session/today/cost/project-tip/tooltip-span；真浏览器三档（1509/420/380）截图与结构探针核验。编 v670：v669 已上树，取其后空位，并行在途批次撞号时按合入顺序顺延
      */
-    var VERSION = "v669";
+    var VERSION = "v670";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3804,13 +3805,9 @@
         lastMoreDownAt = 0;
         if (swallow) return true;
       }
-      if (btn.getAttribute("data-kind") === "proj") {
-        /* v331：项目明细展开态独立于模型明细；apply* 守卫通过才落状态（review MINOR：
-         * 先翻后守卫会在帧间丢 all_projects/归属键已换时空翻，下帧整卡重建自己展开） */
-        projTipApplyProjects(btn, !projTipProjExpanded);
-      } else {
-        projTipApplyModels(btn, !projTipExpanded);
-      }
+      /* v331/v670：仅剩项目明细表的展开（data-kind="proj"）；模型排行的展开按钮
+       * 是 .zu-mr-more（data-zu-mr-more），由 07 分片的 statRankActivate 承接 */
+      projTipApplyProjects(btn, !projTipProjExpanded);
       return true;
     }
     /* v331 项目卡双范围 Tab（当前项目/全部项目）：与 speedTabActivate 同款时序——
@@ -3998,7 +3995,7 @@
        * v331：双范围 Tab 同入名单 */
       var t = e.target;
       if (!t || !t.closest) return;
-      var interactive = t.closest(".zu-pj-more") || t.closest(".zu-pj-tab") || t.closest(".zu-sv-tab") || t.closest("[data-zu-sys-th]") || t.closest(".zu-chart-section button") ||
+      var interactive = t.closest(".zu-pj-more") || t.closest(".zu-mr-more") || t.closest(".zu-mr-sort") || t.closest(".zu-mr-dir") || t.closest(".zu-mr-row") || t.closest(".zu-pj-tab") || t.closest(".zu-sv-tab") || t.closest("[data-zu-sys-th]") || t.closest(".zu-chart-section button") ||
         t.closest(".zu-sv3-fbar") || (t.closest(".zu-sv3-fpop") && !t.classList.contains("zu-sv3-fpop-input")) ||
         t.closest(".zu-sv3-mnav") || t.closest(".zu-sv3-mpop") ||   /* v479：月份导航胶囊与月历弹层 */
         t.closest(".zu-sv3-more") || t.closest(".zu-sv3-empty-wrap");   /* v384 筛选区 + v387 空态动作入名单；搜索输入框豁免 */
