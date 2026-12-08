@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": 15,
-  "updatedAt": "2026-12-08T05:47:43Z",
+  "revision": 19,
+  "updatedAt": "2026-12-08T10:37:32Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
@@ -44,6 +44,20 @@
       "name": "郁coder",
       "month": "2026-12-08",
       "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yucoder.webp"
+    },
+    {
+      "id": "4215d5f4-6973-4393-b2c3-9e866920fbff",
+      "anonymous": false,
+      "name": "山里人",
+      "month": "2026-12-08",
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/shanliren.webp"
+    },
+    {
+      "id": "d503a173-58db-41bb-a218-ff3afc2dc7e9",
+      "anonymous": false,
+      "name": "eclipse",
+      "month": "2026-12-08",
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/eclipse.webp"
     }
   ]
 }
