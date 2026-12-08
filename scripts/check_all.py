@@ -2007,11 +2007,20 @@ def _fast_gate_proof_ok(cfg):
 
 def _fast_gate_breaker_active():
     """熔断器（spec 03「漏测熔断」）：状态文件在＝scoped 停签，直到有人按再认证流程删掉它。
-    内容损坏也按「在」处理：安全状态宁可保守。"""
+    只有「文件不存在」是无熔断的正常态；文件在但读不了/内容损坏/形状不对一律保守按「在」
+    处理（返回原因占位）——安全状态宁可保守。变异审查 2026-12-08 实证：损坏 JSON 曾走
+    ValueError 分支返回 None＝熔断被无视，与本文档意图相反。"""
+    path = _runtime.fast_gate_breaker_path(ROOT)
     try:
-        state = json.loads(_runtime.fast_gate_breaker_path(ROOT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None   # 没有熔断器：正常态
+    except OSError:
+        return {"reason": "breaker_state_unreadable"}   # 在但读不了：保守按在
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        return {"reason": "corrupt_breaker_state"}   # 在但 JSON 损坏：保守按在
     return state if isinstance(state, dict) else {"reason": "corrupt_breaker_state"}
 
 

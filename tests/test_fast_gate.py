@@ -149,6 +149,27 @@ class FastGateEnablementTests(unittest.TestCase):
         out2 = self._enable(breaker={"reason": "corrupt_breaker_state"})
         self.assertFalse(out2["scoped_allowed"], "损坏的熔断状态也按「在」处理")
 
+    def test_corrupt_breaker_file_blocks_via_real_reader(self):
+        # 变异审查 2026-12-08 MAJOR-2：损坏分支必须走真函数验证——mock 替身让真函数体从未执行。
+        # 实证比审查判定更深一层：损坏 JSON 原本真的返回 None（熔断被无视）＝产品缺陷，已修
+        breaker = Path(self.tmp.name) / "breaker.json"
+        with mock.patch.object(check_all._runtime, "fast_gate_breaker_path", return_value=breaker), \
+             mock.patch.object(check_all, "_fast_gate_config", return_value=_cfg(self.tmp.name)), \
+             mock.patch.object(check_all, "_fast_gate_proof_ok", return_value=(True, [])):
+            breaker.write_text("{broken", encoding="utf-8")
+            self.assertIsNotNone(check_all._fast_gate_breaker_active(), "JSON 损坏按「在」处理")
+            breaker.write_text("[]", encoding="utf-8")
+            self.assertIsNotNone(check_all._fast_gate_breaker_active(), "JSON 合法但非 dict 同样按「在」处理")
+            out = check_all._fast_gate_enablement(_plan())
+        self.assertFalse(out["scoped_allowed"], "损坏熔断状态＝scoped 停签")
+        self.assertTrue(any(r.startswith("circuit_breaker:") for r in out["reasons"]))
+
+    def test_missing_breaker_file_means_no_breaker(self):
+        # 保守语义的边界：只有「文件不存在」才是无熔断正常态（其余在但坏/读不了都按「在」）
+        with mock.patch.object(check_all._runtime, "fast_gate_breaker_path",
+                               return_value=Path(self.tmp.name) / "absent.json"):
+            self.assertIsNone(check_all._fast_gate_breaker_active(), "文件不存在＝无熔断")
+
 
 class FastGateProofTests(unittest.TestCase):
     """_fast_gate_proof_ok 对真实文件的核验：登记摘要、阈值、时限、仓库相对路径。"""

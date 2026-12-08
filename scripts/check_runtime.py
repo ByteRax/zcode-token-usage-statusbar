@@ -724,10 +724,11 @@ def append_ledger_row(path, row, timeout_s=5.0):
     Concurrency contract (AQE 2.0 spec 03): rows from different candidates
     must never interleave half-written — the count-then-append pair happens
     under one exclusive lock, and the lock file itself is never unlinked
-    (same HeavyRunLock discipline as the heavy check). Lock timeout or IO
-    failure raises OSError; the caller (check_all._ledger_append) decides
-    whether that is fatal — for the heavy check it is not: the ledger feeds
-    statistics and anchor budget, not the verdict.
+    (same HeavyRunLock discipline as the heavy check). Lock timeout raises
+    LockTimeoutError (RuntimeError family), IO failure raises OSError; the
+    caller (check_all._ledger_append) catches both and decides whether that
+    is fatal — for the heavy check it is not: the ledger feeds statistics
+    and anchor budget, not the verdict.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
