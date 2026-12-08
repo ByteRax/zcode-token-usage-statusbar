@@ -553,8 +553,9 @@
      * → v698 名单秒开（用户体验反馈）：supLastGood 会话级内存缓存——打开先渲上一次有效名单（「正在刷新」提示）再后台更新，消除反复开关的 loading 空窗；首开仍 loading（跨重启由域磁盘缓存兜底）
      * → v700 限额恢复自动续跑 4.2 适配 + 早发豁免空闲门（2026-12-08 用户实报「重置 5 小时额度后没触发自动续跑，是不是 4.2 失效了」；号段让渡：并行在途的 RaxBox HUD v41 本地集成构建 raxbox-hud-v41-integ 未提交、等用户本地验收，已占 v699 落到运行目录，本批顺延取 v700，HUD 线落库时按合入顺序原则重排）：ZCode 4.2 把限额横幅从 v4-session-quota-banner 换成 conversation-credits 系列且文案不再带重置时刻（真机 DOM 实证），前台武装路径整条失活、只剩 db 对账路径，而它自动切会话前的「用户空闲 30 秒」门与「用户盯着横幅等续跑」主场景互斥（真机：15:43 撞限、15:47 手动重置，早发一直 wait，16:03 用户点宿主「续期」后条目被对账撤下，全程零发送）——横幅锚点扩 conversation-credits-buy（region 上溯与 sid 校验不变，非会话区自然不武装）、文案解析不出时刻按额度源 fiveHour 窗口兜底（撞限时刻窗口 resetsAt 恰为限额重置时刻；数据缺席/源非 ok/stale/无 resetsAt 仍不武装，fail-closed 口径不变；旧文本时刻优先）；早发路径豁免空闲门（维护者拍板：重置已发生+开关已开=授权尽快续跑，发完照旧切回），到点路径照旧等空闲。回归：tests/overlay-quota-auto-resume.test.cjs 三案（4.2 武装+秒毫秒自适应 / 兜底 fail-closed 五态+旧文案优先 / 早发豁免+到点对照）。编 v700：原编 v699，与未落库的 HUD v41 集成构建撞号让渡，按并行在途占用顺延
      * → v701 资源与性能中心 v0.4.6 同步收尾（上游基线补记 16d1254b）：报告新增「长帧构成」段（≥100ms 长帧明细环按本插件/无脚本帧/第三方前 3 归类并排，self 环按帧窗归并给出「回调之后同一任务里的其它工作」差值，明细无注入来源时提示源码地址可能未生效）与补页按触发方式三类聚合（滚动/初始/其它：行数求和、总耗时/常规中位数/最长，差分推断条目不进聚合，下界口径如实标注）；修 jump.max 与 nav.maxPx 被当毫秒显示成「240ms/64ms」的量纲错误（位移是像素，新增 px 格式化，钉死错误单位的测试随改）；关再开「画面跳动归因」清最近一次成功补页时刻（重开后 500ms 内的跳动不再被旧时刻误归为紧跟补页）；主进程日志轮转候选位耗尽（readdir 瞬时失败退化 max 扫描等防御路径）从「丢弃本批」改为上游同款「继续写最新一代归档」，样本绝不丢、每进程只告警一次；维护页「宿主/上游参考」文案、注册表与补丁分片头注释、THIRD_PARTY_NOTICES 的上游基线一并补记 v0.4.5=520b224f 与 v0.4.6=16d1254b；验收脚本 PATCH_KEYS 补 stormGuard 成 14 项。「节流窗口」报告段按架构分歧不移植：本实现风暴期下限实时计算不落样本环，无按窗口分组的载体（上游对持久日志样本做）。真机验收与 4.2.0 登记已随本批落地（登记表条目、证据注释与镜像钉测试同批）
+     * → v702 鸣谢弹窗方案 A+ 紧凑改版（2026-12-08 设计定稿；v701 号段与主线在途批撞号并档）：名单即主体——紧凑头/五列 Grid 三行滚动/底栏单行/壳 border-box 钉死，详见本分支 faa60d25 提交与 specs §1；同批并入名单新鲜度 TTL 24h→5min（用户指定）：domain-supporters REVALIDATE_MS 24h→5min——validatedAt 5min 内非 force 零网络、过期打开名单自动重验（手动刷新仍即时 force）；304 重启 TTL 语义不变，7 天离线展示窗不变；specs §2 同步，域测试年龄 1h→1min 适配（27/27 绿）。渲染端零逻辑改动，仅台账/版本号。编 v702：紧随 v701 本分支顺延
      */
-    var VERSION = "v701";
+    var VERSION = "v702";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2031,75 +2032,88 @@
       ".zu-cs-ov button:focus-visible,.zu-sup-ov button:focus-visible,.zu-sup-ov input:focus-visible,.zu-sup-ov select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
       "@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-ov .zu-mp-modal{padding:16px}.zu-cs-qrbox{margin-left:auto;margin-right:auto;width:min(196px,100%)}}" +
       /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
-       * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）、
-       * ≤460px 两列/≤340px 单列；壳基座 520px 宽/76vh max-height/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
-      ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +
-      /* 标题心形（09 注入的 span）：宿主页面样式 reset 会把弹层内 svg 置 display:block（QA lab 宿主页无此
-       * 规则，2026-12-08 真机实报）——span 必须 atomic inline-level 才与标题文本同行；间距/基线/暖金
-       * 色全部收拢到本规则，09 不再写内联样式。 */
+       * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）。
+       * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为标题行+一行感谢文案，
+       * 五列网格固定行高、最多完整三行，超出仅名单区独立滚动；body 整体不再纵滚，头/工具栏/底栏常驻。
+       * 壳基座 520px 宽/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
+      ".zu-sup-ov .zu-mp-modal{box-sizing:border-box;width:min(520px,calc(100vw - 32px));padding:16px 20px 12px;gap:0;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);container-type:inline-size}" +
+      /* box-sizing 钉 border-box：宽「520 含边框」（specs §1）与高度帽在两种宿主 reset 口径下行为
+       * 归一——帽=视口-32 即含内边距/边框的可见总高（上下各留 16px），不随宿主 box-sizing 漂移
+       * （v697 在真机测得壳受 content-box 约束，本弹窗显式钉死不再依赖该假设；100dvh 不支持时
+       * 回落上一行 100vh）。
+       * 标题行 16px/600+18px 心形（行高 1.4 收头部总高）；标题心形（09 注入的 span）atomic inline
+       * （v688：宿主 svg:block reset 会拆行，间距/基线/暖金色收拢到本规则）。 */
+      ".zu-sup-ov .zu-mp-title{font-size:calc(var(--ui-font-size,14px) + 2px);line-height:1.4}" +
+      ".zu-sup-ov .zu-mp-head{flex:0 0 auto}" +
       ".zu-sup-ov .zu-mp-title>span{display:inline-flex;align-items:center;vertical-align:-2px;margin-right:6px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      /* 显隐压过 UA：.zu-sup-filter/.zu-sup-pager/.zu-sup-more/.zu-sup-grid 的 display:flex/grid 类规则
-       * 会盖掉 [hidden] 的 UA display:none（.zu-cs-overview[hidden] 同款先例）——缺这条，折叠态
-       * 搜索框与分页钮在真渲染下常显（2026-12-07 真机渲染验收抓到，vm 测试看不到计算样式） */
-      ".zu-sup-ov [hidden]{display:none!important}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
-      ".zu-sup-body{overflow:auto;min-height:0;display:flex;flex-direction:column}" +
-      /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字；宿主 svg:block reset 在此正好块级居中 */
-      ".zu-sup-gratitude{display:flex;flex-direction:column;align-items:center;gap:10px;padding:4px 0 16px;text-align:center}" +
-      ".zu-sup-gratitude .zu-sup-hero-ico svg{display:block;width:30px;height:30px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:650;line-height:1.45}" +
-      ".zu-sup-gratitude .zu-sup-hero-sub{margin:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6}" +
+      /* 显隐压过 UA：.zu-sup-grid 的 display:grid 类规则会盖掉 [hidden] 的 UA display:none
+       * （.zu-cs-overview[hidden] 同款先例；v687 真机渲染验收抓到，vm 测试看不到计算样式） */
+      ".zu-sup-ov [hidden]{display:none!important}" +
+      /* v701：高度压力全在名单滚动区——body 其余子项固定不缩，滚动区可缩（低视口先缩名单） */
+      ".zu-sup-body{min-height:0;display:flex;flex-direction:column}" +
+      ".zu-sup-sub,.zu-sup-rule,.zu-sup-listhead,.zu-sup-status,.zu-sup-statebox,.zu-sup-foot{flex:0 0 auto}" +
+      ".zu-sup-sub{margin:8px 0 12px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}" +
       ".zu-sup-rule{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
-      ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 10px}" +
+      ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:28px;padding:10px 0 6px}" +
       ".zu-sup-listhead strong{font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-sup-metarow{display:flex;align-items:center;gap:8px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       ".zu-sup-refresh{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer;border:1px solid transparent;background:none;flex:0 0 auto}" +
       ".zu-sup-refresh:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-sup-refresh:disabled{opacity:.5;cursor:default}" +
       ".zu-sup-refresh svg{width:14px;height:14px}" +
-      ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 10px;line-height:1.5}" +
+      ".zu-sup-refresh.zu-sup-spin svg{animation:zuSupSpin .8s linear infinite}" +   /* v701：刷新中轻量旋转；reduced-motion 下方整体关闭 */
+      "@keyframes zuSupSpin{to{transform:rotate(360deg)}}" +
+      ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 8px;line-height:1.5}" +
       ".zu-sup-status-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-grid{display:flex;flex-wrap:wrap;justify-content:space-around;align-items:flex-start;gap:20px 8px;margin:3px 0 6px}.zu-sup-person{flex:0 1 30%;min-width:118px}" +
-      /* 竖排卡（2026-12-08 用户结构稿）：头像上/名/月居中列；avatar 提到 52px */
-      ".zu-sup-person{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0;text-align:center;padding:2px 0}" +
-      ".zu-sup-avatar{position:relative;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
+      /* v701 核心：@container 断点即设计表 §8（≥468→5 列 / 372–467→4 / 276–371→3 / 180–275→2 /
+        * <180→1，取上沿写 max-width），命中的容器=壳 .zu-sup-ov .zu-mp-modal（inline-size 容器，
+        * 其内容盒宽=名单可用宽；容器查询不命中自身，滚动容器上的 container-type 是死声明故不写）；
+        * 名单滚动条 8px 占内容宽（478-8=470≥468 仍 5 列）。滚动区 max-height=三行整高
+        * （3×78+2×14），不足三行时随内容收缩、弹窗高度自适应；overscroll-behavior:contain
+        * 防滚动传递到后方设置页。 */
+      ".zu-sup-scroll{--sup-cols:5;--sup-row:78px;--sup-rowgap:14px;min-height:0;flex:0 1 auto;max-height:calc(var(--sup-row)*3 + var(--sup-rowgap)*2);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin:0}" +
+      ".zu-sup-scroll::-webkit-scrollbar{width:8px}" +
+      ".zu-sup-scroll::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
+      ".zu-sup-grid{display:grid;grid-template-columns:repeat(var(--sup-cols),minmax(0,1fr));grid-auto-rows:var(--sup-row);column-gap:12px;row-gap:var(--sup-rowgap);min-width:0}" +
+      /* 单元=无边框轻量网格：40 头像 +6 名 16 +2 日期 14 = 78px 行高（设计 §6.3）；最后一行不居中 */
+      ".zu-sup-person{display:flex;flex-direction:column;align-items:center;min-width:0;text-align:center}" +
+      ".zu-sup-avatar{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg);transition:transform .15s}" +
+      ".zu-sup-person:hover .zu-sup-avatar{transform:scale(1.05)}" +   /* 悬停轻放大：纯 transform 不重排；单元不可点击，不加 pointer 光标 */
       ".zu-sup-avatar svg{width:20px;height:20px}" +
       ".zu-sup-avatar-img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}" +
       ".zu-sup-text{min-width:0;max-width:100%}" +
-      ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
-      ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
-      ".zu-sup-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:29px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);border:1px solid transparent;border-radius:6px;cursor:pointer;background:none}" +
-      ".zu-sup-more:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-sup-filter{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}" +
-      ".zu-sup-filter input,.zu-sup-filter select{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:6px;padding:6px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);min-height:31px;min-width:0}" +
-      ".zu-sup-filter input{flex:1 1 110px}" +
-      ".zu-sup-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin:10px 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
-      ".zu-sup-pg{display:inline-flex;align-items:center;justify-content:center;min-height:29px;padding:3px 10px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
-      ".zu-sup-pg:disabled{opacity:.5;cursor:default}" +
-      ".zu-sup-statebox{text-align:center;padding:22px 10px 26px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.65;font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-sup-name{display:block;margin-top:6px;font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
+      ".zu-sup-month{display:block;margin-top:2px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.25;font-variant-numeric:tabular-nums}" +
+      ".zu-sup-statebox{text-align:center;padding:16px 10px 18px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.65;font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-sup-statebox svg{display:block;margin:0 auto;width:22px;height:22px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       ".zu-sup-statebox strong{display:block;margin:5px 0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sup-retry{margin-top:10px;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
       ".zu-sup-retry:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      /* foot（2026-12-08 用户结构稿）：居中列——副行 / 排名与免责小字 / 胶囊 CTA */
-      ".zu-sup-foot{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 2px;margin-top:auto;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));text-align:center}" +
-      ".zu-sup-foot .zu-sup-foot-line{margin:0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.6}" +
-      ".zu-sup-foot .zu-sup-foot-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.6}" +
-      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:999px;padding:9px 20px;min-height:34px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer}" +
+      /* v701 底栏单行：左声明（可自然换行，不隐藏）+ 右支持按钮（低饱和强调底、7px 小圆角，非胶囊）；
+       * v702 用户实拍反馈：分割线离内容太贴——脚线上下各留 12px 呼吸（对齐标题区 16px 的节奏） */
+      ".zu-sup-foot{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:12px 0 2px;margin-top:12px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-sup-foot .zu-sup-foot-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.6;min-width:0}" +
+      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:7px;padding:4px 12px;min-height:30px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer}" +
       ".zu-sup-cta:hover{background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 20%,transparent)}" +
       /* 二维码弹窗底部的名单互切入口行（v685）：单层互切（名单弹窗内另有对应回入口） */
       ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
       ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
       ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      "@media (max-width:460px){.zu-sup-person{flex-basis:44%}.zu-sup-ov .zu-mp-modal{padding:16px}.zu-sup-cta{width:100%}}" +
-      "@media (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
-      /* 网格断点按弹窗实测宽度（specs §1「按可用内容宽度实际测量」）：@container 命中 461–549px 视口带
-       * （弹窗 <460px 但视口媒体查询够不着的区间）；支持的宿主由后者覆盖 @media 的列数，旧宿主回落 @media。 */
-      "@container (max-width:460px){.zu-sup-person{flex-basis:44%}}" +
-      "@container (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
+      /* v701 响应式：旧宿主（无 @container）按视口近似降列（弹窗=100vw-32、内容=弹窗-42 再扣滚动条），
+       * 现代宿主由下方 @container 同名变量按名单实际宽度精确覆盖（后置规则胜出）。 */
+      "@media (max-width:541px){.zu-sup-scroll{--sup-cols:4}}" +
+      "@media (max-width:445px){.zu-sup-scroll{--sup-cols:3}}" +
+      "@media (max-width:349px){.zu-sup-scroll{--sup-cols:2}}" +
+      "@media (max-width:254px){.zu-sup-scroll{--sup-cols:1}}" +
+      "@container (max-width:467px){.zu-sup-scroll{--sup-cols:4}}" +
+      "@container (max-width:371px){.zu-sup-scroll{--sup-cols:3}}" +
+      "@container (max-width:275px){.zu-sup-scroll{--sup-cols:2}}" +
+      "@container (max-width:179px){.zu-sup-scroll{--sup-cols:1}}" +
+      "@media (max-width:460px){.zu-sup-ov .zu-mp-modal{padding:16px 14px 12px}.zu-sup-cta{flex-basis:100%}}" +   /* 极窄：按钮独立成行，声明完整保留 */
       /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
        * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
       ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +
-      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}.zu-sup-avatar{transition:none!important}.zu-sup-refresh.zu-sup-spin svg{animation:none!important}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */
       ".zu-sub{cursor:pointer}" +
