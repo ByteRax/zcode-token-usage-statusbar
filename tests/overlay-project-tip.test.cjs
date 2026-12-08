@@ -560,8 +560,8 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /103 个会话/);
   assert.match(bare, /3 个项目桶/);
   assert.match(bare, /缓存读取<\/div><div class="zu-ext-tv">9\.7万</, '缓存原值在扩展区用量瓦片');
-  // 分析壳：Projects/Models/Trend 三入口，Projects（项目明细）为默认视图
-  assert.match(bare, /data-zu-ana-view="projects" aria-selected="true">Projects</);
+  // 分析壳：Projects/Models/Trend 三入口（v709 归位线中文化「项目/模型/趋势」，英文侧不变），Projects（项目明细）为默认视图
+  assert.match(bare, /data-zu-ana-view="projects" aria-selected="true">项目</);
   assert.match(bare, /data-zu-ana-view="models"/);
   assert.match(bare, /data-zu-ana-view="trend"/);
   assert.doesNotMatch(bare, /模型明细/, 'Projects 视图不含模型明细表（Models 入口才渲染）');

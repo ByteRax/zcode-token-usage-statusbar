@@ -136,12 +136,16 @@ test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 
   assert.match(styleOf(allTip), /width:min\(900px,calc\(100vw - 16px\)\)!important;max-width:min\(900px/, 'modelrank 趋势宽档 900');
   assert.match(allTip, /zu-chart-section zu-ana--rankpane/, 'modelrank 挂排行窗格');
   /* 不再有「有图表能力一律 900」：能力可用但无已存偏好（或视图=明细/项目）时恒概览宽 */
+  /* v661 宽度与视图解耦（用户实报三视图切换窗体宽度来回跳）：有图表能力恒趋势宽档，
+   * 明细/无偏好视图不再回概览档——data-zu-w 恒定，切换不重定位 */
   const chartable = { pre: seed => { seed.window.__zusagePluginState = { usageChart: true }; } };
   const turn = styleOf(renderStat(projData(), 'turn', {}, chartable));
-  assert.match(turn, /width:min\(540px,calc\(100vw - 16px\)\)!important/, '图表能力可用、无偏好：turn 仍概览宽 540');
+  assert.match(turn, /width:min\(680px,calc\(100vw - 16px\)\)!important/, 'v661 图表能力可用：turn 恒趋势宽档 680（明细视图同宽不跳）');
   const proj = styleOf(renderStat(projData(), 'project', {}, chartable));
-  assert.match(proj, /width:min\(760px,calc\(100vw - 16px\)\)!important/, '图表能力可用、无偏好：project 仍概览宽 760');
-  assert.doesNotMatch(proj, /width:min\(900px/, 'project 概览不再拉到 900');
+  assert.match(proj, /width:min\(900px,calc\(100vw - 16px\)\)!important/, 'v661 图表能力可用：project 恒趋势宽档 900');
+  /* 无图表能力（含远端）恒明细视图不存在切换，仍概览档 */
+  const noChart = styleOf(renderStat(projData(), 'turn', {}, { pre: seed => { seed.window.__zusagePluginState = {}; } }));
+  assert.match(noChart, /width:min\(540px,calc\(100vw - 16px\)\)!important/, 'v661 无图表能力：turn 回概览档 540');
 });
 
 test('v412 共享响应式核心只注入四卡：tools 卡无 :is 核心，四卡有且不含 --tools 字样', () => {

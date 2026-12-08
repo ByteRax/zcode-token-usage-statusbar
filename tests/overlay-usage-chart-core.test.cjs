@@ -245,7 +245,7 @@ test('v638 分析壳视图门控：明细零画布、rank/trend 挂分片、远�
   const shellWindow = {};   // 宿主域持有引用：stub 读宿主闭包而非 VM 全局（realm 陷阱）
   const shellCtx = vm.createContext({ window: shellWindow, mobileMode: false, statDetailRemoteNow: () => false,
     statChartAvailable: () => !!(shellWindow.__zusagePluginState && shellWindow.__zusagePluginState.usageChart === true),
-    statAnaKind: k => k, zuDensity: () => 'standard', L: zh => zh, ttEsc: s => s, escAttr: s => s });
+    statAnaKind: k => k, zuDensity: () => 'standard', L: zh => zh, ttEsc: s => s, escAttr: s => s, statAnaPrevBodyH: 0 });   // v709：loading 占位 min-height 读前一视图高度，切片沙箱给无前视图默认
   vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* v202 本轮/今日 tooltip 的模型明细块'), shellCtx);   // v661.4 瓦片函数移至 statAnalysisShell 之前，边界锚后移
   const shellOf = (view, entries) => shellCtx.statAnalysisShell('turn', view, '<table class="t"></table>', '', entries);
   assert.match(shellOf('detail'), /class="zu-ana-detail"/, '明细视图=调用方明细块');
@@ -388,8 +388,9 @@ test('时段选项显示年份，并区分夏令时回拨中的两个相同小�
     path.join(__dirname, '../src/overlay/05-usage-chart-core.js'), path.join(__dirname, '../src/overlay/05-usage-chart-view.js')],
   { encoding: 'utf8', env: { ...process.env, TZ: 'America/New_York' } });
   assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stdout, /2024\/11\/3 01:00 UTC-04:00/);
-  assert.match(child.stdout, /2024\/11\/3 01:00 UTC-05:00/);
+  /* v709（原 v664）：UTC 后缀默认去除；仅本地串重复（夏令时回拨同名小时）的选项追回偏移消歧 */
+  assert.match(child.stdout, /<option value="1730610000000">2024\/11\/3 01:00 UTC-04:00<\/option>/);
+  assert.match(child.stdout, /<option value="1730613600000">2024\/11\/3 01:00 UTC-05:00<\/option>/);
   const year1 = new Date(2024, 0, 1).getTime(), year2 = new Date(2025, 0, 1).getTime();
   const data = [year1, year2].map(t => ({ ...rows[0], bucketStartMs: t, bucketEndMs: t + 86400000 }));
   const html = ctx.zuChartMarkup(data, { metric: 'tokens', split: 'model', bucket: 'day' });

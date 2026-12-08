@@ -1,14 +1,25 @@
   function zuChartTimeLabel(ms, bucket, detailed) {
     var d = new Date(ms), date = (detailed ? d.getFullYear() + "/" : "") + (d.getMonth() + 1) + "/" + d.getDate();
     if (bucket !== "hour") return date;
-    var label = date + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-    if (detailed) {
-      var offset = -d.getTimezoneOffset(), abs = Math.abs(offset);
-      label += " UTC" + (offset >= 0 ? "+" : "-") + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
-    }
-    return label;
+    /* v664：时区后缀（UTC+08:00 等）默认去除（用户 12-07）——取数时间/图表范围/悬停标题
+     * 只显本地日期时间。唯一例外见 zuChartBucketOptions：夏令时回拨的下拉重复串才追回偏移消歧。 */
+    return date + (bucket === "hour" ? " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") : "");
   }
 
+  function zuChartTzSuffix(ms) {
+    var d = new Date(ms), offset = -d.getTimezoneOffset(), abs = Math.abs(offset);
+    return " UTC" + (offset >= 0 ? "+" : "-") + String(Math.floor(abs / 60)).padStart(2, "0") + ":" + String(abs % 60).padStart(2, "0");
+  }
+  /* v664：时段下拉选项——本地串重复（夏令时回拨同一小时出现两次）才给重复项追回偏移消歧，
+   * 其余时刻一律干净无 UTC。 */
+  function zuChartBucketOptions(validBins, options) {
+    var labeled = validBins.map(function (b) { return zuChartTimeLabel(b.startMs, options.bucket, true); });
+    var seen = {}, dup = {};
+    labeled.forEach(function (l) { if (seen[l]) dup[l] = true; seen[l] = true; });
+    return validBins.map(function (b, i) {
+      return { ms: b.startMs, text: labeled[i] + (dup[labeled[i]] ? zuChartTzSuffix(b.startMs) : "") + (b.clipped ? "（起点受限）" : "") };
+    });
+  }
   function zuChartGeometry(bins, width, axisWidth) {
     var left = Math.min(width - 70, Math.max(60, (axisWidth || 0) + 10));
     var right = width - 8, start = left + 16, end = right - 16;
@@ -125,9 +136,9 @@
     if (!grouped.groups.length) return '<div class="zu-chart-controls">' + buttons + '</div><div class="zu-chart-empty">' + text(label("暂无数据", "No data")) + '</div>';
     if (metric === "traffic") return '<div class="zu-chart-controls">' + buttons + '</div><div class="zu-chart-empty">' + text(label("流量数据不可用", "Traffic unavailable")) + '</div>';
     var validBins = grouped.bins.filter(function (b) { return typeof b.endMs === "number" && isFinite(b.endMs) && b.endMs > b.startMs; });
-    var bucketControls = validBins.length ? '<div class="zu-chart-bucket"><label>' + text(label("时段", "Time bucket")) + ' <select data-zu-chart-bucket-select>' + validBins.map(function (b) {
-      return '<option value="' + b.startMs + '">' + text(zuChartTimeLabel(b.startMs, options.bucket, true) +
-        (b.clipped ? label("（起点受限）", " (limited start)") : "")) + '</option>';
+    var bucketOpts = validBins.length ? zuChartBucketOptions(validBins, options) : [];
+    var bucketControls = validBins.length ? '<div class="zu-chart-bucket"><label>' + text(label("时段", "Time bucket")) + ' <select data-zu-chart-bucket-select>' + bucketOpts.map(function (o) {
+      return '<option value="' + o.ms + '">' + text(o.text) + '</option>';
     }).join("") + '</select></label><button type="button" data-zu-chart-bucket' + (zuChartBucketDrillable(validBins[0]) ? '' : ' disabled') + '>' + text(label("查看该时段请求", "View requests")) + '</button></div><div class="zu-chart-bucket-detail" role="status" hidden></div>' : '';
     /* v641 选中态：点击图表先选桶、点击排行先选组，
      * 选中 chips + 显式「查看请求」才下钻；重复点击同组/同桶取消。多选对比≠下钻过滤，
