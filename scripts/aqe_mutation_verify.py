@@ -113,8 +113,8 @@ def validate_spec(spec):
         if m["old"] == m["new"]:
             raise SpecError(f"{m['id']}: old/new 相同，不是变异")
         raw_file = m["file"]
-        if not isinstance(raw_file, str):
-            raise SpecError(f"{m['id']}: file 必须是字符串路径")
+        if not isinstance(raw_file, str) or "\x00" in raw_file:
+            raise SpecError(f"{m['id']}: file 必须是不含 NUL 的字符串路径")
         fp = Path(raw_file)
         win_p = PureWindowsPath(raw_file)
         posix_p = PurePosixPath(raw_file)
@@ -181,7 +181,7 @@ def is_main_worktree(root):
     def git(*a):
         try:
             return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,
-                                  timeout=15, creationflags=_NO_WINDOW)
+                                  encoding="utf-8", errors="replace", timeout=15, creationflags=_NO_WINDOW)
         except Exception:
             return None
 

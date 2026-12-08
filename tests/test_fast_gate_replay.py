@@ -199,7 +199,8 @@ class L1PoolTests(unittest.TestCase):
                 import subprocess as sp
                 node_exe = _node_like_exe()
                 if node_exe is None:
-                    self.skipTest("需要 Node（或 ZCode.exe 当 node）校验 JS 语法")
+                    self.skipTest(f"需要 Node（或 ZCode.exe 当 node）校验 {rel} 语法")
+                # 必须带 ELECTRON_RUN_AS_NODE=1：缺该变量时 Electron 会忽略 --check 静默退出 0，失去语法校验作用
                 proc = sp.run([str(node_exe), "--check", str(target)], stdin=sp.DEVNULL,
                               capture_output=True, env=dict(os.environ, ELECTRON_RUN_AS_NODE="1"),
                               creationflags=_NO_WINDOW)

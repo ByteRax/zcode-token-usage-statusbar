@@ -199,6 +199,8 @@ class MutationVerifyTests(unittest.TestCase):
               "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # Windows 盘符相对路径
             [{"id": "MUT-WIN-UP", "description": "d", "file": r"..\escape.py",
               "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # Windows 反斜杠上溯
+            [{"id": "MUT-NUL", "description": "d", "file": "calc\x00.py",
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # 嵌入 NUL 字节
             [{"id": "MUT-DUP", "description": "d", "file": "calc.py",
               "old": "a", "new": "b", "guard_cmd": GUARD_OK},
              {"id": "MUT-DUP", "description": "d", "file": "calc.py",
@@ -239,6 +241,14 @@ class MutationVerifyTests(unittest.TestCase):
             self.assertTrue(mv.is_main_worktree(sub), "主检出的子目录同样必须识别为主检出")
             with self.assertRaises(mv.SpecError):
                 mv.resolve_run_root(sub, "in-place", None)
+
+    def test_in_place_refuses_filesystem_root_and_home(self):
+        # 锁住跨平台根目录护栏（POSIX '/' 与 Windows 盘根如 'C:\\' 均须拒绝 --mode in-place）
+        fs_root = Path(self.root.resolve().anchor)
+        with self.assertRaises(mv.SpecError):
+            mv.resolve_run_root(fs_root, "in-place", None)
+        with self.assertRaises(mv.SpecError):
+            mv.resolve_run_root(Path.home().resolve(), "in-place", None)
 
 
 if __name__ == "__main__":
