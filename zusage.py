@@ -1344,6 +1344,7 @@ _SPEED_HISTORY_TTL_MS = 2000      # 2s 短缓存（常驻泵 1.5s 拉一次，�
 _SPEED_HISTORY_STALE_MS = 10 * 60 * 1000
 _SPEED_CACHE = {}                 # 独立缓存：不与 _cached_agg 的 scan/today 共用上限 8 的 _AGG_CACHE
 _SPEED_WM = {}                    # 轮表缓存的 model_usage 水位（TTL 过期后水位未变续用，见 _WM_MAX_AGE_MS）
+_SPEED_META = {}                  # 标题/项目归属变化与 model_usage 水位分开校验
 # v384：全历史按本地自然日聚合，解决 6000 轮截断。
 _SPEED_DAYS_MAX_DAYS = 550        # 覆盖窗口：截至今天（含）往前 N 个本地日；truncated 时渲染端明示
 _SPEED_DAYS_MAX_MODELS = 8        # 日桶 msl 每模型条目上限（超出 capFlag=1，日级总量仍精确）
@@ -1481,6 +1482,21 @@ def _cached_project(dbkey, key, fn, con=None):
     if rev is not None:
         after_st = _incr_get(con, force_sync=True)
         after_rev = _project_rev_token(after_st, con, key, fresh=True)
+        if key != _ALLPROJ_CACHE_KEY:
+            all_full = (dbkey, _ALLPROJ_CACHE_KEY)
+            if all_full in _PROJ_CACHE:
+                all_rev = _project_rev_token(after_st, con, _ALLPROJ_CACHE_KEY, fresh=True)
+                if _PROJ_REV.get(all_full) != all_rev:
+                    _PROJ_CACHE.pop(all_full, None)
+                    _PROJ_WM.pop(all_full, None)
+                    _PROJ_REV.pop(all_full, None)
+            for cached_key, cached_rev in list(_PROJ_REV.items()):
+                if (cached_key[0] == dbkey and cached_key[1][0] == key[0]
+                        and cached_key != full
+                        and (len(cached_rev) != 3 or cached_rev[2] != after_rev[2])):
+                    _PROJ_CACHE.pop(cached_key, None)
+                    _PROJ_WM.pop(cached_key, None)
+                    _PROJ_REV.pop(cached_key, None)
         if after_rev != rev:
             rev = None
             wm = None
@@ -1700,10 +1716,14 @@ class _IncrState:
         # max_rid > self.last_rowid: 校验旧水位锚点并拉取增量行
         if self.last_rowid > 0 and (anchor_id is None or anchor_id != self.last_rowid_id):
             return False
-        delta = con.execute(
+        cursor = con.execute(
             f"select {_INCR_DELTA_COLS} from model_usage where rowid > ? and rowid <= ? order by rowid asc",
             (self.last_rowid, max_rid),
-        ).fetchall()
+        )
+        try:
+            delta = cursor.fetchall()
+        finally:
+            cursor.close()
         if self.row_count + len(delta) != cnt:
             return False
         if delta:
@@ -1774,19 +1794,14 @@ class _IncrState:
             if "all_projects" in shadow.ready:
                 shadow._apply_all_projects(delta)
             if "speed_history" in shadow.ready:
-                unseen = {key for key in {(r[2], r[3]) for r in delta}
-                          if key[1] is not None and key not in shadow.sh_turns}
-                for sid, tid in sorted(unseen):
-                    history = con.execute(
-                        f"""select {_INCR_DELTA_COLS} from model_usage
-                            where rowid <= ? and session_id=? and turn_id=? and status='completed'
-                              and (query_source is null or query_source='main_turn')""",
-                        (self.last_rowid, sid, tid))
-                    try:
-                        shadow._apply_speed_history(history)
-                    finally:
-                        history.close()
-                shadow._apply_speed_history(delta)
+                if shadow._speed_delta_safe(con, delta, max_rid):
+                    shadow._apply_speed_history(delta)
+                else:
+                    shadow.ready.discard("speed_history")
+                    shadow.sh_turns = None
+                    shadow.sh_truncated = False
+                    shadow.last_rowid = max_rid
+                    shadow._ensure_speed_history(con)
             if "speed_days" in shadow.ready:
                 shadow._apply_speed_days(delta)
             shadow.sync_seq += 1
@@ -2299,25 +2314,44 @@ class _IncrState:
         return out
 
     # ---- 5. speed_history ----
-    def _ensure_speed_history(self, con):
-        if "speed_history" in self.ready:
-            return
-        windows = [tuple(r) for r in con.execute(
+    def _speed_delta_safe(self, con, delta, max_rid):
+        """只有不会重选 Top-N 窗口时才复用已保留的轮次；否则回完整窗口重建。"""
+        if any(r[3] is None for r in delta):
+            return False
+        incoming = {(r[2], r[3]) for r in delta
+                    if r[6] == "completed" and (r[7] is None or r[7] == "main_turn")
+                    and r[20] is not None}
+        if len(self.sh_turns) < _SPEED_HISTORY_MAX_TURNS:
+            self.sh_truncated = self._speed_window(con, max_rid)[1]
+            return len(self.sh_turns) + len(incoming) <= _SPEED_HISTORY_MAX_TURNS + 64
+        if any(key not in self.sh_turns for key in incoming):
+            return False
+        old_window = self._speed_window(con, self.last_rowid)
+        new_window = self._speed_window(con, max_rid)
+        self.sh_truncated = new_window[1]
+        return old_window == new_window
+
+    def _speed_window(self, con, rowid):
+        members = tuple(tuple(row) for row in con.execute(
             """select session_id, turn_id, max(completed_at) as ct
                from model_usage where rowid <= ? and status='completed'
                  and (query_source is null or query_source='main_turn')
                  and completed_at is not null
                group by session_id, turn_id order by ct desc limit ?""",
-            (self.last_rowid, _SPEED_HISTORY_MAX_TURNS),
-        )]
-        window_n = con.execute(
+            (rowid, _SPEED_HISTORY_MAX_TURNS)))
+        count = con.execute(
             """select count(*) from (select session_id, turn_id from model_usage
                where rowid <= ? and status='completed'
                  and (query_source is null or query_source='main_turn')
                group by session_id, turn_id limit ?)""",
-            (self.last_rowid, _SPEED_HISTORY_MAX_TURNS + 1),
-        ).fetchone()[0]
-        self.sh_truncated = window_n > _SPEED_HISTORY_MAX_TURNS
+            (rowid, _SPEED_HISTORY_MAX_TURNS + 1)).fetchone()[0]
+        return members, count > _SPEED_HISTORY_MAX_TURNS
+
+    def _ensure_speed_history(self, con):
+        if "speed_history" in self.ready:
+            return
+        windows, self.sh_truncated = self._speed_window(con, self.last_rowid)
+        windows = list(windows)
         self.sh_turns = {}
         if windows:
             def rows():
@@ -2361,6 +2395,7 @@ class _IncrState:
     def _apply_speed_history(self, delta, trim=True):
         turns = self.sh_turns
         covers = self.covers
+        had_keys = set(turns)
         for r in delta:
             if r[6] != "completed":
                 continue
@@ -2419,9 +2454,18 @@ class _IncrState:
             if len(turns) > _SPEED_HISTORY_MAX_TURNS + 64:
                 ordered = sorted(turns.items(), key=lambda kv: -kv[1]["t"])
                 self.sh_turns = dict(ordered[:_SPEED_HISTORY_MAX_TURNS])
+            elif len(turns) > _SPEED_HISTORY_MAX_TURNS and any(
+                    key not in had_keys for key in turns):
+                ordered = sorted(turns.items(), key=lambda kv: -kv[1]["t"])
+                self.sh_turns = dict(ordered[:_SPEED_HISTORY_MAX_TURNS])
 
     def get_speed_history(self, con):
         self._ensure_speed_history(con)
+        if _pricing is not None:
+            for turn in self.sh_turns.values():
+                if turn.get("_g") != _pricing._GEN:
+                    turn["_c"] = None
+                    turn["_g"] = _pricing._GEN
         srows = {}
         try:
             for r in con.execute("select id, title, project_id, directory from session"):
@@ -2526,14 +2570,18 @@ class _IncrState:
         self.sd_days = {}
         # 流式消费：游标直接进 _apply_speed_days，不 fetchall 整表（10 万行 21 列
         # 一次性入内存峰值 ~94MB；游标逐行消费后峰值与行数无关）
-        self._apply_speed_days(con.execute(
+        rows = con.execute(
             f"""select {_INCR_DELTA_COLS} from model_usage
                 where rowid <= ? and status='completed'
                   and (query_source is null or query_source='main_turn')
                   and completed_at is not null""",
             (self.last_rowid,),
-        ))
-        self.ready.add("speed_days")
+        )
+        try:
+            self._apply_speed_days(rows)
+            self.ready.add("speed_days")
+        finally:
+            rows.close()
 
     def _apply_speed_days(self, delta):
         days = self.sd_days
@@ -2805,6 +2853,8 @@ def _project_members(con, project_id, pkey, fresh=False):
     cache_key = ("members", project_id, pkey)
     if not fresh and scope is not None and scope[0] is con and cache_key in scope[3]:
         return scope[3][cache_key]
+    if scope is not None and scope[0] is con:
+        scope[3].pop("session_meta", None)
     rows = con.execute(
         """select id, directory from session where project_id=?
            and parent_id is null and substr(id,1,?)!='sess_subagent'""",
@@ -2827,8 +2877,6 @@ def _project_members(con, project_id, pkey, fresh=False):
               "signature": (tuple(tuple(row) for row in rows),
                             tuple((child, tuple(sorted(parents)))
                                   for child, parents in sorted(parent_to_mains.items())))}
-    if scope is not None and scope[0] is con:
-        scope[3][cache_key] = result
     return result
 
 
@@ -2840,7 +2888,7 @@ def _project_rev_token(st, con, key, fresh=False):
         if not fresh and scope is not None and scope[0] is con and "session_meta" in scope[3]:
             metadata = scope[3]["session_meta"]
         else:
-            metadata = tuple(con.execute(
+            metadata = tuple(tuple(row) for row in con.execute(
                 "select id,project_id,directory,parent_id from session order by rowid"))
             if scope is not None and scope[0] is con:
                 scope[3]["session_meta"] = metadata
@@ -2852,7 +2900,39 @@ def _project_rev_token(st, con, key, fresh=False):
         if changed is None:
             return (st.epoch, st.sync_seq, "untrusted-membership")
         revision = max(revision, changed)
-    return (st.epoch, revision, members["signature"])
+    return (st.epoch, st.sync_seq if st.unknown_membership else revision, members["signature"])
+
+
+def _speed_pricing_gen():
+    if _pricing is None:
+        return None
+    try:
+        _pricing.current_table()
+        return _pricing._GEN
+    except Exception:
+        return None
+
+
+def _speed_value_metadata(val):
+    """缓存指纹只含实际输出依赖，且与刚生成的值来自同一次计算。"""
+    return tuple((sid, val["snames"][index], val["pids"][index][0], val["pids"][index][1])
+                 for index, sid in enumerate(val.get("sids", ())))
+
+
+def _speed_session_metadata(con, sids):
+    """TTL 到期后仅复核当前轮表引用的会话；不按全库会话数分配大元组。"""
+    rows = {}
+    ordered = tuple(sorted(set(sids)))
+    for offset in range(0, len(ordered), 500):
+        part = ordered[offset:offset + 500]
+        qm = ",".join("?" * len(part))
+        for row in con.execute(
+                f"select id,title,project_id,directory from session where id in ({qm})", part):
+            sid = row[0]
+            pdir = ((row[3] or "") or "").replace("\\", "/").rstrip("/")
+            rows[sid] = (sid, ((row[1] or "") or sid)[:120], row[2] or "",
+                         pdir.rsplit("/", 1)[-1] if pdir else (row[2] or sid))
+    return tuple(rows[sid] for sid in ordered if sid in rows)
 
 
 def _canon_model_name(existing, candidate):
@@ -3580,6 +3660,7 @@ def _session_compactions(con, sids):
     revisions = {}
     dbkey = _db_cache_key(con)
     st = _incr_get(con) if dbkey is not None else None
+    after_st = _incr_get(con, force_sync=True) if dbkey is not None else None
     for sid in sids:
         key = (dbkey, sid)
         rev = ((st.epoch, st.sess_rev.get(sid, 0))
@@ -4978,11 +5059,15 @@ def _speed_history_cached(con, sid=""):
     key = dbkey
     hit = _SPEED_CACHE.get(key)
     now = int(time.time() * 1000)
+    pricing_gen = _speed_pricing_gen()
     if hit:
         if now - hit[0] < _SPEED_HISTORY_TTL_MS:
             return hit[1]
+        cached_meta = _SPEED_META.get(key)
+        metadata = _speed_session_metadata(con, hit[1].get("sids", ()))
         # 冷算 0.15~0.7s（大库）：流式期间 model_usage 恒定，水位未变就别重扫（泵 1.5s < TTL 2s 曾致约一半帧重算）
-        if _wm_alive(_SPEED_WM, key, hit, con, now):
+        if (cached_meta == (metadata, pricing_gen)
+                and _wm_alive(_SPEED_WM, key, hit, con, now)):
             return hit[1]
     wm = _usage_watermark(con)
     val = _speed_history(con, sid)
@@ -4990,7 +5075,10 @@ def _speed_history_cached(con, sid=""):
     if len(_SPEED_CACHE) > 4:
         _SPEED_CACHE.clear()
         _SPEED_WM.clear()
+        _SPEED_META.clear()
+    metadata = _speed_value_metadata(val)
     _SPEED_CACHE[key] = (now, val)
+    _SPEED_META[key] = (metadata, pricing_gen)
     if wm is None or not (isinstance(val, dict) and val.get("turns")):
         _SPEED_WM.pop(key, None)   # 空轮表可能是查询降级（session 表读失败等）的结果：不延长，仍按 TTL 重试
     else:

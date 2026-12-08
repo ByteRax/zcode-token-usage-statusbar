@@ -38,7 +38,8 @@ create table part (session_id text, data text, time_created integer, time_update
 
 
 def _clear_caches():
-    for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_SPEED_CACHE", "_SPEED_WM",
+    for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                 "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META",
                  "_SESS_CACHE", "_SESS_WM", "_TASK_CACHE", "_TASK_AT"):
         getattr(zusage, name).clear()
 

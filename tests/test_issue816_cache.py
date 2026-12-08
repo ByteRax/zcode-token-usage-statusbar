@@ -19,7 +19,8 @@ class Issue816CacheTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="issue816-cache-")
         self.addCleanup(self.tmp.cleanup)
         for name in ("_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV", "_SESS_CACHE", "_SESS_WM",
-                     "_SESS_REV", "_COMPACT_CACHE", "_INCR_STATES"):
+                     "_SESS_REV", "_COMPACT_CACHE", "_SPEED_CACHE",
+                     "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM", "_INCR_STATES"):
             getattr(zusage, name).clear()
             self.addCleanup(getattr(zusage, name).clear)
         self.db = str(Path(self.tmp.name) / "usage.sqlite")
@@ -313,7 +314,7 @@ class Issue816CacheTests(unittest.TestCase):
         self.usage("r2", "s1")
         real = zusage._IncrState._apply_speed_history
 
-        def fail(state, delta):
+        def fail(state, delta, trim=True):
             real(state, delta)
             raise sqlite3.Error("injected after all_projects")
 
@@ -332,7 +333,7 @@ class Issue816CacheTests(unittest.TestCase):
         self.usage("r2", "s1")
         real = zusage._IncrState._apply_speed_history
 
-        def fail(state, delta):
+        def fail(state, delta, trim=True):
             real(state, delta)
             raise sqlite3.Error("injected after all_projects")
 
@@ -522,8 +523,12 @@ class Issue816CacheTests(unittest.TestCase):
         key = (zusage._db_cache_key(self.con), zusage._ALLPROJ_CACHE_KEY)
         stamp, value = zusage._PROJ_CACHE[key]
         zusage._PROJ_CACHE[key] = (stamp - zusage._AGG_TTL_MS - 1, value)
-        self.con.execute("update session set parent_id=null where id='b'")
-        self.con.commit()
+        writer = sqlite3.connect(self.db)
+        try:
+            writer.execute("update session set parent_id=null where id='b'")
+            writer.commit()
+        finally:
+            writer.close()
         after = zusage._all_projects_usage(self.con)
         self.assertEqual(sorted(p["total"] for p in after["projects"]), [100, 100])
 
@@ -537,7 +542,7 @@ class Issue816CacheTests(unittest.TestCase):
         self.usage("r2", "s1")
         real = zusage._IncrState._apply_speed_history
 
-        def fail(state, delta):
+        def fail(state, delta, trim=True):
             real(state, delta)
             raise sqlite3.Error("injected after all_projects")
 

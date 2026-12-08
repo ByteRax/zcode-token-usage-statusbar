@@ -29,6 +29,9 @@ function harness({ windows = 1, legacyVisibility = false, quotaThrows = false } 
   let relayPumps = 0;
   let petEvents = 0;
   let quotaTicks = 0;
+  const quotaExtras = [];
+  const providerUpdates = [];
+  const providerTicks = [];
   const app = new EventEmitter();
   app.getPath = () => path.join(FX, "home");
   app.getVersion = () => "fixture";
@@ -114,8 +117,11 @@ function harness({ windows = 1, legacyVisibility = false, quotaThrows = false } 
       if (name === "./quota-client.cjs") return {
         resolveQuotaPaths: () => ({}), decryptValue: () => null, deriveCipherKey: () => null,
         createQuotaClient: () => ({
-          view: () => { if (quotaThrows) throw new Error("quota exploded"); return { remaining: 88 }; }, setProviders() {}, tick() { quotaTicks++; }, sourcesConfig: () => [],
-          noteSnapshotExtras() {}, credentialsChanged() {}, dispose() {}, refresh: () => false,
+          view: () => { if (quotaThrows) throw new Error("quota exploded"); return { remaining: 88 }; },
+          setProviders(providers, sources) { providerUpdates.push({ providers, sources }); },
+          tick() { quotaTicks++; providerTicks.push({ at: Date.now(), providers: providerUpdates.at(-1) || null }); },
+          sourcesConfig: () => [],
+          noteSnapshotExtras(extras) { quotaExtras.push(extras); }, credentialsChanged() {}, dispose() {}, refresh: () => false,
           refreshSource: () => false, pokeReset: () => 0,
         }),
       };
@@ -151,8 +157,16 @@ function harness({ windows = 1, legacyVisibility = false, quotaThrows = false } 
       return replacement;
     },
     counts: () => ({ relayPumps, petEvents, quotaTicks }),
+    quotaExtras,
+    providerUpdates,
+    providerTicks,
     wantsReads: () => api ? sandbox.webContents : null,
     evalCode: (code) => vm.runInContext(code, sandbox),
+    debugWindow() {
+      const group = vm.runInContext("module.exports.__zusageTest.mainRuntimeEvidence().groups['stats-pump'].generation", sandbox);
+      return { activity: vm.runInContext("windowActivity()", sandbox), paused: vm.runInContext("mainPausedNow", sandbox),
+        hidden: vm.runInContext("[...hiddenWindows]", sandbox), group };
+    },
     runTimer(ms) {
       const entry = [...timers].find(([, timer]) => timer.ms === ms);
       assert.ok(entry, `missing timer ${ms}; pending ${JSON.stringify([...timers.values()].map((t) => t.ms))}`);
@@ -528,6 +542,93 @@ test("PUMP-03/07: a hidden in-flight success or error remains owed until its win
     assert.equal(payloadOf(wc.pushes[0]).stats_error && payloadOf(wc.pushes[0]).stats_error.message,
                  error ? "hidden failed" : undefined);
   }
+});
+
+test("PUMP-07: hidden SCNet/provider updates settle and restore with the current quota", async () => {
+  const h = harness();
+  await flush(); await h.settle();
+  const wc = h.wcs[0];
+  h.evalCode('runQuery({sids:["sid"],scopes:[]})');
+  assert.equal(h.api.statsState().busy, true);
+  wc.flags.visible = false;
+  h.api.hotTickBody();
+  wc.pushes.length = 0;
+  const quotaBefore = h.counts().quotaTicks;
+  h.advance(30000);
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(Object.assign(revFrame("scnet", "hidden"), {
+    session: { sid: "sid", last: { provider_id: "fresh-provider" } },
+    scnet_estimate: { remaining: 42 },
+  })) + "\n"));
+  await flush();
+  assert.equal(JSON.stringify(h.quotaExtras.at(-1)), JSON.stringify({ scnet: { remaining: 42 } }));
+  assert.ok(h.providerUpdates.some((update) => update.providers.includes("fresh-provider")));
+  assert.ok(h.providerTicks.some((tick) => tick.at >= 130000));
+  assert.ok(h.counts().quotaTicks > quotaBefore, "provider freshness is refreshed while hidden");
+  assert.equal(h.debugWindow().activity, "hidden");
+  assert.equal(wc.pushes.length, 0);
+  h.api.statsSet({ busy: false });
+  wc.flags.visible = true;
+  wc.win.emit("show");
+  await flush();
+  assert.equal(wc.pushes.length, 1);
+  const restored = payloadOf(wc.pushes[0]);
+  assert.equal(restored.marker, "hidden");
+  assert.equal(restored.quota.remaining, 88);
+});
+
+test("PUMP-07: hidden success replaces an old failure before the next visible frame", async () => {
+  const h = harness();
+  await flush(); await h.settle(revFrame("r1", "one"));
+  const wc = h.wcs[0];
+  h.evalCode('runQuery({sids:["sid"],scopes:[]})');
+  wc.flags.visible = false;
+  h.api.hotTickBody();
+  h.procs.at(-1).stdout.emit("data", Buffer.from('{"error":"temporary"}\n'));
+  await flush();
+  h.api.statsSet({ busy: false });
+  wc.pushes.length = 0;
+  wc.flags.visible = true;
+  wc.win.emit("show");
+  await flush();
+  assert.equal(wc.pushes.at(-1) && payloadOf(wc.pushes.at(-1)).stats_error.message, "temporary");
+  wc.pushes.length = 0;
+  h.evalCode('runQuery({sids:["sid"],scopes:[]})');
+  wc.flags.visible = false;
+  h.api.hotTickBody();
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(revFrame("r2", "recovered")) + "\n"));
+  await flush();
+  assert.equal(wc.pushes.length, 0);
+  assert.equal(h.api.statsState().statsError, null);
+  wc.flags.visible = true;
+  wc.win.emit("show");
+  await flush();
+  const restored = payloadOf(wc.pushes[0]);
+  assert.equal(restored.marker, "recovered");
+  assert.equal(restored.stats_error, undefined);
+  assert.equal(restored.quota.remaining, 88);
+});
+
+test("PUMP-07: a hidden success clears the failure before any visible recovery", async () => {
+  const h = harness();
+  await flush(); await h.settle(revFrame("r1", "one"));
+  h.evalCode('runQuery({sids:["sid"],scopes:[]})');
+  h.procs.at(-1).stdout.emit("data", Buffer.from('{"error":"temporary"}\n'));
+  await flush();
+  h.api.statsSet({ busy: false });
+  h.wcs[0].pushes.length = 0;
+  h.evalCode('runQuery({sids:["sid"],scopes:[]})');
+  h.wcs[0].flags.visible = false;
+  h.api.hotTickBody();
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(revFrame("r2", "recovered")) + "\n"));
+  await flush();
+  assert.equal(h.api.statsState().statsError, null);
+  assert.equal(h.wcs[0].pushes.length, 0);
+  h.wcs[0].flags.visible = true;
+  h.wcs[0].win.emit("show");
+  await flush();
+  const restored = payloadOf(h.wcs[0].pushes.at(-1));
+  assert.equal(restored.marker, "recovered");
+  assert.equal(restored.stats_error, undefined);
 });
 
 test("PUMP-09: direct query entry is hidden-gated; unknown window handles keep legacy behavior", async () => {
