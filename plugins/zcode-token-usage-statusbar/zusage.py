@@ -2364,7 +2364,7 @@ class _IncrState:
             cur.close()
 
         if want_sh and not sh_overflow:
-            for sh_key in [k for k, v in sh_turns.items() if not v.pop("_has_ct", False)]:
+            for sh_key in [k for k, v in sh_turns.items() if not v.pop("_has_ct")]:
                 del sh_turns[sh_key]
             for null_sid, null_cnt in sh_null_counts.items():
                 if null_cnt > 500 and (null_sid, None) in sh_turns:

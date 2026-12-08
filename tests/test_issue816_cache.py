@@ -1219,6 +1219,46 @@ class Issue816CacheTests(unittest.TestCase):
         self.assertIsNot(st_after, st)
         self.assertFalse(st_after.covers.covers("prov-ttl", "m1"))
 
+        # 增量分支（max_rid 前进）同样遵守 _COVERS_TTL_S：过期后新写必须复核 SQL 而不盲信旧 covers_agg
+        with mock.patch.object(zusage.time, "monotonic", side_effect=lambda: mono[0]):
+            st_after._ensure_unified(self.con)
+            self.assertTrue(st_after.covers_agg_valid)
+            for i in range(6):
+                self.con.execute("update model_usage set time_to_first_token_ms=3000 where id=?", ("ttl%d" % i,))
+            self.usage("plain-ttl-delta", "s1")
+            mono[0] += zusage._COVERS_TTL_S + 1.0
+            st_delta = zusage._incr_get(self.con)
+        self.assertIsNot(st_delta, st_after)
+        self.assertTrue(st_delta.covers.covers("prov-ttl", "m1"))
+
+    def test_snapshot_prefetch_guards_stub_connection_without_row_factory(self):
+        # 桩连接（row_factory 非 sqlite3.Row）下帧内预取必须跳过，不触发 tool_usage 批查 KeyError
+        class StubCursor(list):
+            def fetchone(self):
+                return self[0] if self else None
+
+            def fetchall(self):
+                return list(self)
+
+        stub = mock.Mock()
+        stub.row_factory = None
+        executed = []
+
+        def fake_exec(sql, params=()):
+            executed.append(sql)
+            return StubCursor([(0, 0)])
+
+        stub.execute.side_effect = fake_exec
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+                mock.patch.object(zusage, "_remote_setup", return_value=None), \
+                mock.patch.object(zusage, "_today_usage", return_value=(0,) * 16), \
+                mock.patch.object(zusage, "_scan_session_ids", return_value=[("s1", 1000)]), \
+                mock.patch.object(zusage, "_session_snapshot",
+                                  side_effect=lambda c, s, cfg: zusage._empty_snapshot(s, cfg)):
+            res = zusage.snapshot("s1", serve_con=stub)
+        self.assertEqual(res["session"]["sid"], "s1")
+        self.assertFalse(any("from tool_usage where session_id in" in s.lower() for s in executed))
+
 
 if __name__ == "__main__":
     unittest.main()
